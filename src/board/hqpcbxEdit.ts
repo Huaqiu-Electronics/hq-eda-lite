@@ -154,14 +154,62 @@ function assertAngle45(x1, y1, x2, y2) {
 }
 
 /**
+ * 归一化折线顶点（mm）。支持 points:[[x,y],...] 或多段 x1/y1/x2/y2。
+ * @param {any} track
+ * @returns {{x:number,y:number}[]}
+ */
+function normalizePointsMm(track: {
+  points?: unknown;
+  x1?: number;
+  y1?: number;
+  x2?: number;
+  y2?: number;
+}): { x: number; y: number }[] {
+  if (Array.isArray(track.points) && track.points.length >= 2) {
+    const pts: { x: number; y: number }[] = [];
+    for (const p of track.points) {
+      if (Array.isArray(p) && p.length >= 2) {
+        pts.push({ x: Number(p[0]), y: Number(p[1]) });
+      } else if (p && typeof p === "object") {
+        const o = p as { x?: number; y?: number };
+        pts.push({ x: Number(o.x), y: Number(o.y) });
+      } else {
+        throw new Error("invalid point in points[]");
+      }
+    }
+    if (pts.length < 2) throw new Error("points need >= 2 vertices");
+    for (const p of pts) {
+      if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) {
+        throw new Error("point coords must be finite mm");
+      }
+    }
+    return pts;
+  }
+  if (
+    track.x1 == null ||
+    track.y1 == null ||
+    track.x2 == null ||
+    track.y2 == null
+  ) {
+    throw new Error("need points[] or x1,y1,x2,y2");
+  }
+  return [
+    { x: Number(track.x1), y: Number(track.y1) },
+    { x: Number(track.x2), y: Number(track.y2) },
+  ];
+}
+
+/**
+ * 在 .hqpcbx 追加一条走线（可多段折线：一点径 → 多 segment，同一 path）。
  * @param {string} filePath
  * @param {{
- *   x1:number,y1:number,x2:number,y2:number,
+ *   points?: Array<[number,number]|{x:number,y:number}>,
+ *   x1?:number,y1?:number,x2?:number,y2?:number,
  *   width?:number, layer?:number, net?:string, netId?:number
- * }} track  坐标/线宽单位 mm
- * @returns {{pathId:string,segmentId:string,net:string,layer:number,widthMm:number}}
+ * }} track  坐标/线宽单位 mm；points 优先于 x1..y2
+ * @returns {{pathId:string,segmentIds:string[],points:number[][],net:string,layer:number,widthMm:number}}
  */
-function addTrackToHqpcbx(filePath, track) {
+function addTrackToHqpcbx(filePath: string, track: Record<string, unknown>) {
   const abs = path.resolve(filePath);
   if (path.extname(abs).toLowerCase() !== ".hqpcbx") {
     throw new Error("add track only supports .hqpcbx");
@@ -169,33 +217,40 @@ function addTrackToHqpcbx(filePath, track) {
   const text = fs.readFileSync(abs, "utf8");
   const doc = parseSections(text);
 
-  const x1 = toDbu(track.x1);
-  const y1 = toDbu(track.y1);
-  const x2 = toDbu(track.x2);
-  const y2 = toDbu(track.y2);
-  assertAngle45(x1, y1, x2, y2);
+  const ptsMm = normalizePointsMm(track as Parameters<typeof normalizePointsMm>[0]);
+  const ptsDbu = ptsMm.map((p) => ({ x: toDbu(p.x), y: toDbu(p.y) }));
+  for (let i = 0; i < ptsDbu.length - 1; i++) {
+    assertAngle45(
+      ptsDbu[i].x,
+      ptsDbu[i].y,
+      ptsDbu[i + 1].x,
+      ptsDbu[i + 1].y
+    );
+  }
 
   const widthMm = track.width != null ? Number(track.width) : 0.25;
   const width = toDbu(widthMm);
-  const layer = track.layer != null ? track.layer | 0 : 0;
-  const netId = track.netId != null ? track.netId | 0 : 1;
+  const layer = track.layer != null ? (track.layer as number) | 0 : 0;
+  const netId = track.netId != null ? (track.netId as number) | 0 : 1;
   const net = String(track.net || "GND");
+  const segCount = ptsDbu.length - 1;
 
-  let pathTable = doc.tables.get("trace_path");
-  let segTable = doc.tables.get("trace_segment");
-  let nodeTable = doc.tables.get("object_node");
+  const pathTable = doc.tables.get("trace_path");
+  const segTable = doc.tables.get("trace_segment");
+  const nodeTable = doc.tables.get("object_node");
   if (!pathTable || !segTable || !nodeTable) {
     throw new Error("hqpcbx missing trace_path / trace_segment / object_node");
   }
 
   const pathLocal = nextLocal(pathTable, TABLE_TRACE_PATH);
-  const segLocal = nextLocal(segTable, TABLE_TRACE_SEG);
-  const nodeLocal = nextObjectNodeLocal(nodeTable);
+  let segLocal = nextLocal(segTable, TABLE_TRACE_SEG);
+  let nodeLocal = nextObjectNodeLocal(nodeTable);
   const pathId = typedId(TABLE_TRACE_PATH, pathLocal);
-  const segId = typedId(TABLE_TRACE_SEG, segLocal);
   const nodePathId = typedId(TABLE_OBJECT_NODE, nodeLocal);
-  const nodeSegId = typedId(TABLE_OBJECT_NODE, nodeLocal + 1);
+  nodeLocal += 1;
 
+  const first = ptsDbu[0];
+  const last = ptsDbu[ptsDbu.length - 1];
   // layer 顶层 0 可省略为空字段（与样例一致）
   const layerField = layer === 0 ? "" : String(layer);
   const pathRow = [
@@ -208,47 +263,66 @@ function addTrackToHqpcbx(filePath, track) {
     "",
     "",
     "",
-    "1",
-    String(x1),
-    String(y1),
-    String(x2),
-    String(y2),
+    String(segCount),
+    String(first.x),
+    String(first.y),
+    String(last.x),
+    String(last.y),
   ].join("|");
-  const segRow = [
-    segId,
-    layerField,
-    "",
-    "1",
-    String(x1),
-    String(y1),
-    String(x2),
-    String(y2),
-    String(width),
-    "",
-    "",
-    "",
-    "",
-    JSON.stringify({ net, netId }),
-  ].join("|");
+
+  const segmentIds: string[] = [];
   const sortBase = nodeTable.rows.length + 1;
-  const nodePathRow = [nodePathId, pathId, "", String(sortBase)].join("|");
-  const nodeSegRow = [nodeSegId, segId, nodePathId, String(sortBase + 1)].join("|");
+  const nodeRows: string[] = [
+    [nodePathId, pathId, "", String(sortBase)].join("|"),
+  ];
+
+  for (let i = 0; i < segCount; i++) {
+    const a = ptsDbu[i];
+    const b = ptsDbu[i + 1];
+    const segId = typedId(TABLE_TRACE_SEG, segLocal);
+    segLocal += 1;
+    segmentIds.push(segId);
+    const segRow = [
+      segId,
+      layerField,
+      String(i),
+      "1",
+      String(a.x),
+      String(a.y),
+      String(b.x),
+      String(b.y),
+      String(width),
+      "",
+      "",
+      "",
+      "",
+      JSON.stringify({ net, netId }),
+    ].join("|");
+    segTable.rows.push(segRow);
+    const nodeSegId = typedId(TABLE_OBJECT_NODE, nodeLocal);
+    nodeLocal += 1;
+    nodeRows.push(
+      [nodeSegId, segId, nodePathId, String(sortBase + 1 + i)].join("|")
+    );
+  }
 
   pathTable.rows.push(pathRow);
-  segTable.rows.push(segRow);
-  nodeTable.rows.push(nodePathRow, nodeSegRow);
+  nodeTable.rows.push(...nodeRows);
 
   fs.writeFileSync(abs, serializeSections(doc), "utf8");
   return {
     pathId,
-    segmentId: segId,
+    segmentIds,
+    segmentId: segmentIds[0],
     net,
     layer,
     widthMm,
-    x1: track.x1,
-    y1: track.y1,
-    x2: track.x2,
-    y2: track.y2,
+    points: ptsMm.map((p) => [p.x, p.y]),
+    x1: ptsMm[0].x,
+    y1: ptsMm[0].y,
+    x2: ptsMm[ptsMm.length - 1].x,
+    y2: ptsMm[ptsMm.length - 1].y,
+    segmentCount: segCount,
   };
 }
 

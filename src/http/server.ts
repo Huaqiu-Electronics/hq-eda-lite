@@ -431,16 +431,22 @@ class LiteServer {
       ).trim();
       if (!sid) throw new Error("missing session");
       const rec = this.requireEditableSession(sid);
-      const track = addTrackToHqpcbx(rec.board, {
-        x1: Number(body.x1),
-        y1: Number(body.y1),
-        x2: Number(body.x2),
-        y2: Number(body.y2),
+      const payload: Record<string, unknown> = {
         width: body.width != null ? Number(body.width) : undefined,
         layer: body.layer != null ? Number(body.layer) : undefined,
         net: body.net,
         netId: body.netId != null ? Number(body.netId) : undefined,
-      });
+      };
+      // 多段折线：points:[[x,y],...]；兼容单段 x1..y2
+      if (Array.isArray(body.points) && body.points.length >= 2) {
+        payload.points = body.points;
+      } else {
+        payload.x1 = Number(body.x1);
+        payload.y1 = Number(body.y1);
+        payload.x2 = Number(body.x2);
+        payload.y2 = Number(body.y2);
+      }
+      const track = addTrackToHqpcbx(rec.board, payload);
       this.afterBoardEdit(sid, "track.add");
       writeJSON(res, { ok: true, session: sid, board: rec.board, track }, 201);
     } catch (e) {

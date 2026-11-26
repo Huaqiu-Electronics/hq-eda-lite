@@ -336,16 +336,27 @@ function buildOpenApi(opts) {
           tags: ["pcb"],
           summary: "增加走线（.hqpcbx）",
           description:
-            "在会话板文件中追加 trace_path + trace_segment（45° 角锁）。坐标单位 mm。也可用 POST /api/session/{id}/tracks。",
+            "在会话板文件中追加一条 trace_path + 若干 trace_segment（45° 角锁）。" +
+            "多段折线传 `points:[[x,y],...]`（≥2 点）；单段仍可用 x1,y1,x2,y2。单位 mm。",
           requestBody: {
             required: true,
             content: {
               "application/json": {
                 schema: {
                   type: "object",
-                  required: ["session", "x1", "y1", "x2", "y2"],
+                  required: ["session"],
                   properties: {
                     session: { type: "string" },
+                    points: {
+                      type: "array",
+                      description: "折线顶点 mm，长度≥2；优先于 x1..y2",
+                      items: {
+                        type: "array",
+                        items: { type: "number" },
+                        minItems: 2,
+                        maxItems: 2,
+                      },
+                    },
                     x1: { type: "number" },
                     y1: { type: "number" },
                     x2: { type: "number" },
@@ -357,8 +368,24 @@ function buildOpenApi(opts) {
                   },
                 },
                 examples: {
+                  sample_polyline: {
+                    summary: "多段折线（H+45°+V）",
+                    value: {
+                      session: "demo",
+                      points: [
+                        [5, -5],
+                        [20, -5],
+                        [28, -13],
+                        [28, -25],
+                      ],
+                      width: 0.25,
+                      layer: 0,
+                      net: "GND",
+                      netId: 1,
+                    },
+                  },
                   sample_h_line: {
-                    summary: "样例板上水平走线",
+                    summary: "单段水平走线",
                     value: {
                       session: "demo",
                       x1: 5,
