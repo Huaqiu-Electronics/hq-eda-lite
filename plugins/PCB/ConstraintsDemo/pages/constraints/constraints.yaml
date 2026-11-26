@@ -1,0 +1,12 @@
+title: "Constraints&Design rules"
+modal: true
+statusText: "Constraints"
+window:
+  width: 1060
+  height: 779
+data:
+  windowTitle: "Constraints&Design rules"
+  status: "Ready"
+  titleLabel: "Design Constraints"
+  layerTreeExpandIcon: "icons/light/LayerDisPlayDownArrowLight.png"
+  layerTreeCollapseIcon: "icons/light/LayerDisPlayRightArrowLight.png"

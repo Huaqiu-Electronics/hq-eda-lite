@@ -1,0 +1,11 @@
+<div class="priority-page">
+  <div class="priority-content">
+    <div class="priority-line">1.同级间距取严格值，比如一个net间距是0.1，一个间距是0.2,则取0.2</div>
+    <div class="priority-line">2.Rule area内间距规则Rule area class-class&gt;&gt;Rule area class&gt;&gt;Rule area&gt;Net</div>
+    <div class="priority-line">3.Rule area外间距规则Net&gt;Net group&gt;Class-class&gt;Net class&gt;Board</div>
+    <div class="priority-line">4.差分对对外间距：单独对差分对设置的Different net spacing rule&gt;Spacing(Diff-Diff/Diff-Power/GND/Diff-Single net)&gt;Board</div>
+    <div class="priority-line">5.差分对对外间距：单独对差分设置的Different net spacing=单独对net设置的Different net spacing，不可对差分对中的一条网络单独设置Different net spacing</div>
+    <div class="priority-line">6.差分对内间距：Diff. track width&gt;Net，网络属于差分对的话，以差分对规则为准</div>
+    <div class="priority-line">7.差分与Rule area：Diff&gt;Rule area</div>
+  </div>
+</div>

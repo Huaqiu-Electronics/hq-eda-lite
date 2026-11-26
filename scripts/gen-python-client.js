@@ -1,0 +1,355 @@
+#!/usr/bin/env node
+/**
+ * 从 OpenAPI（buildOpenApi）生成 Python 客户端到 client/python/hqpcb_lite/。
+ * 由 scripts/sync.sh|.cmd 调用；也可单独：node scripts/gen-python-client.js
+ */
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+const { buildOpenApi, sampleBoardPath } = require("../src/http/openapi");
+
+const LITE_ROOT = path.resolve(__dirname, "..");
+const OUT_PKG = path.join(LITE_ROOT, "client", "python", "hqpcb_lite");
+const OUT_OPENAPI = path.join(LITE_ROOT, "openapi.json");
+
+/** @type {Record<string,string>} */
+const OP_ID_TABLE = {
+  "get /api/health": "get_health",
+  "get /api/info": "get_info",
+  "get /api/session": "list_sessions",
+  "post /api/session": "create_session",
+  "get /api/session/{id}": "get_session",
+  "delete /api/session/{id}": "delete_session",
+  "get /api/pcb/scene": "get_scene",
+  "get /api/pcb/step": "get_step",
+  "get /api/pcb/events": "get_events",
+  "post /api/pcb/notify": "post_notify",
+  "post /api/pcb/shutdown": "post_shutdown",
+  "get /api/plugins": "list_plugins",
+  "get /api/plugins/{id}/{file}": "get_plugin_file",
+  "post /api/plugin/host": "post_plugin_host",
+  "get /api/plugin/host/pull": "pull_plugin_host",
+  "post /api/plugin/host/reply": "reply_plugin_host",
+  "get /openapi.json": "get_openapi",
+  "get /swagger": "get_swagger",
+  "get /pcbview": "get_pcbview",
+};
+
+/**
+ * @param {string} method
+ * @param {string} p
+ * @returns {string}
+ */
+function deriveOpId(method, p) {
+  const key = String(method || "").toLowerCase() + " " + p;
+  if (OP_ID_TABLE[key]) return OP_ID_TABLE[key];
+  const parts = String(p || "")
+    .split("/")
+    .filter(Boolean)
+    .map((seg) => {
+      if (seg.startsWith("{") && seg.endsWith("}")) {
+        return "by_" + seg.slice(1, -1).replace(/[^a-zA-Z0-9_]/g, "_");
+      }
+      return seg.replace(/[^a-zA-Z0-9_]/g, "_");
+    });
+  return String(method || "op").toLowerCase() + "_" + (parts.join("_") || "root");
+}
+
+/**
+ * @param {string} name
+ * @returns {string}
+ */
+function pySafe(name) {
+  const n = String(name).replace(/[^a-zA-Z0-9_]/g, "_");
+  if (/^[0-9]/.test(n)) return "p_" + n;
+  const kw = new Set([
+    "from",
+    "class",
+    "def",
+    "import",
+    "return",
+    "pass",
+    "None",
+    "True",
+    "False",
+    "global",
+    "async",
+    "await",
+  ]);
+  return kw.has(n) ? n + "_" : n;
+}
+
+/**
+ * @param {string} s
+ * @returns {string}
+ */
+function pyStr(s) {
+  return JSON.stringify(String(s));
+}
+
+/**
+ * @param {object} doc
+ * @returns {string}
+ */
+function renderClient(doc) {
+  const sample = sampleBoardPath();
+  /** @type {Array<{opId:string,method:string,path:string,summary:string,params:any[],hasBody:boolean}>} */
+  const ops = [];
+  for (const [p, item] of Object.entries(doc.paths || {})) {
+    for (const method of Object.keys(item)) {
+      if (!["get", "post", "put", "patch", "delete"].includes(method)) continue;
+      const op = item[method];
+      const params = Array.isArray(op.parameters)
+        ? op.parameters.map((x) => ({
+            name: x.name,
+            in: x.in,
+            required: !!x.required,
+          }))
+        : [];
+      ops.push({
+        opId: pySafe(op.operationId || deriveOpId(method, p)),
+        method: method.toUpperCase(),
+        path: p,
+        summary: String(op.summary || ""),
+        params,
+        hasBody: !!(op.requestBody && op.requestBody.content),
+      });
+    }
+  }
+
+  const methods = ops
+    .map((op) => {
+      const pathParams = op.params.filter((x) => x.in === "path");
+      const queryParams = op.params.filter((x) => x.in === "query");
+      const args = ["self"];
+      for (const p of pathParams) args.push(pySafe(p.name) + ": str");
+      for (const p of queryParams) {
+        args.push(
+          p.required
+            ? pySafe(p.name) + ": str"
+            : pySafe(p.name) + ": Optional[str] = None"
+        );
+      }
+      if (op.hasBody) args.push("body: Optional[Dict[str, Any]] = None");
+      args.push("**kwargs: Any");
+
+      let pathExpr = pyStr(op.path);
+      for (const p of pathParams) {
+        pathExpr +=
+          '.replace("{' +
+          p.name +
+          '}", quote(str(' +
+          pySafe(p.name) +
+          '), safe=""))';
+      }
+
+      const lines = [];
+      lines.push("    def " + op.opId + "(" + args.join(", ") + ") -> Any:");
+      lines.push(
+        '        """' +
+          (op.summary || op.opId).replace(/\\/g, "\\\\").replace(/"""/g, "''") +
+          " (" +
+          op.method +
+          " " +
+          op.path +
+          ')."""'
+      );
+      lines.push("        path = " + pathExpr);
+      if (queryParams.length) {
+        lines.push("        q: Dict[str, str] = {}");
+        for (const p of queryParams) {
+          const n = pySafe(p.name);
+          if (p.required) {
+            lines.push('        q["' + p.name + '"] = str(' + n + ")");
+          } else {
+            lines.push("        if " + n + " is not None:");
+            lines.push('            q["' + p.name + '"] = str(' + n + ")");
+          }
+        }
+      }
+      if (op.hasBody) {
+        lines.push(
+          '        payload = body if body is not None else kwargs.pop("json", None)'
+        );
+      } else {
+        lines.push("        payload = None");
+      }
+      if (queryParams.length) {
+        lines.push(
+          "        return self._request(" +
+            pyStr(op.method) +
+            ", path, query=q, json_body=payload, **kwargs)"
+        );
+      } else {
+        lines.push(
+          "        return self._request(" +
+            pyStr(op.method) +
+            ", path, json_body=payload, **kwargs)"
+        );
+      }
+      return lines.join("\n") + "\n";
+    })
+    .join("\n");
+
+  return [
+    "# -*- coding: utf-8 -*-",
+    '"""hqpcb-lite REST 客户端（由 scripts/gen-python-client.js 根据 OpenAPI 生成，勿手改）。"""',
+    "from __future__ import annotations",
+    "",
+    "import json",
+    "from typing import Any, Dict, Optional",
+    "from urllib.error import HTTPError, URLError",
+    "from urllib.parse import quote, urlencode, urlsplit, urlunsplit",
+    "from urllib.request import Request, urlopen",
+    "",
+    "SAMPLE_BOARD = " + pyStr(sample),
+    "OPENAPI_TITLE = " + pyStr((doc.info && doc.info.title) || "hqpcb-lite"),
+    "OPENAPI_VERSION = " + pyStr((doc.info && doc.info.version) || ""),
+    "",
+    "",
+    "class HqpcbLiteError(RuntimeError):",
+    '    """HTTP / 协议错误。"""',
+    "",
+    "    def __init__(self, message: str, status: int = 0, body: Any = None) -> None:",
+    "        super().__init__(message)",
+    "        self.status = status",
+    "        self.body = body",
+    "",
+    "",
+    "class HqpcbLiteClient:",
+    '    """hqpcb-lite OpenAPI 客户端（stdlib urllib，无第三方依赖）。"""',
+    "",
+    "    def __init__(self, base_url: str, timeout: float = 30.0) -> None:",
+    '        """base_url 形如 http://127.0.0.1:PORT ；timeout 单位秒。"""',
+    '        self.base_url = str(base_url or "").rstrip("/") + "/"',
+    "        self.timeout = float(timeout)",
+    "",
+    "    def _url(self, path: str, query: Optional[Dict[str, str]] = None) -> str:",
+    '        p = str(path or "")',
+    '        if not p.startswith("/"):',
+    '            p = "/" + p',
+    "        parts = urlsplit(self.base_url)",
+    '        url = urlunsplit((parts.scheme, parts.netloc, p, "", ""))',
+    "        if query:",
+    '            url = url + "?" + urlencode(query)',
+    "        return url",
+    "",
+    "    def _request(",
+    "        self,",
+    "        method: str,",
+    "        path: str,",
+    "        query: Optional[Dict[str, str]] = None,",
+    "        json_body: Any = None,",
+    "        raw: bool = False,",
+    "        **kwargs: Any,",
+    "    ) -> Any:",
+    '        if "raw" in kwargs:',
+    '            raw = bool(kwargs.pop("raw"))',
+    "        url = self._url(path, query)",
+    "        data = None",
+    '        headers = {"Accept": "*/*"}',
+    "        if json_body is not None:",
+    '            data = json.dumps(json_body).encode("utf-8")',
+    '            headers["Content-Type"] = "application/json; charset=utf-8"',
+    "        req = Request(url, data=data, headers=headers, method=str(method).upper())",
+    "        try:",
+    "            with urlopen(req, timeout=self.timeout) as resp:",
+    "                blob = resp.read()",
+    '                ctype = (resp.headers.get("Content-Type") or "").lower()',
+    "                if raw:",
+    "                    return blob",
+    '                if "application/json" in ctype or (blob[:1] in (b"{", b"[")):',
+    "                    try:",
+    '                        return json.loads(blob.decode("utf-8"))',
+    "                    except Exception:",
+    "                        return blob",
+    '                if ctype.startswith("text/") or "javascript" in ctype:',
+    '                    return blob.decode("utf-8", errors="replace")',
+    "                return blob",
+    "        except HTTPError as e:",
+    "            try:",
+    "                raw_body = e.read()",
+    "                try:",
+    '                    body: Any = json.loads(raw_body.decode("utf-8"))',
+    "                except Exception:",
+    '                    body = raw_body.decode("utf-8", errors="replace")',
+    "            except Exception:",
+    '                body = ""',
+    "            raise HqpcbLiteError(",
+    '                "HTTP %s %s: %s" % (e.code, method, path),',
+    "                status=int(e.code),",
+    "                body=body,",
+    "            ) from e",
+    "        except URLError as e:",
+    '            raise HqpcbLiteError("request failed: %s" % (e.reason,)) from e',
+    "",
+    "    # --- OpenAPI operations ---",
+    "",
+    methods,
+    "    def create_session_sample(self, readonly: bool = False) -> Any:",
+    '        """用捆绑样例 samples/04_all_basics.hqpcbx 申请会话。"""',
+    '        return self.create_session(body={"board": SAMPLE_BOARD, "readonly": bool(readonly)})',
+    "",
+  ].join("\n");
+}
+
+function main() {
+  const doc = buildOpenApi({
+    sampleBoard: sampleBoardPath(),
+    sessionMode: "multi",
+  });
+  // 给每个 operation 写入稳定 operationId，便于 OpenAPI 与客户端对齐
+  for (const [p, item] of Object.entries(doc.paths || {})) {
+    for (const method of Object.keys(item)) {
+      if (!["get", "post", "put", "patch", "delete"].includes(method)) continue;
+      if (!item[method].operationId) {
+        item[method].operationId = deriveOpId(method, p);
+      }
+    }
+  }
+
+  fs.writeFileSync(OUT_OPENAPI, JSON.stringify(doc, null, 2) + "\n", "utf8");
+  fs.mkdirSync(OUT_PKG, { recursive: true });
+  fs.writeFileSync(path.join(OUT_PKG, "client.py"), renderClient(doc), "utf8");
+  fs.writeFileSync(
+    path.join(OUT_PKG, "__init__.py"),
+    [
+      "# -*- coding: utf-8 -*-",
+      '"""hqpcb-lite Python 客户端（OpenAPI 生成）。"""',
+      "from .client import SAMPLE_BOARD, HqpcbLiteClient, HqpcbLiteError",
+      "",
+      '__all__ = ["HqpcbLiteClient", "HqpcbLiteError", "SAMPLE_BOARD"]',
+      "",
+    ].join("\n"),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(LITE_ROOT, "client", "python", "README.md"),
+    [
+      "# hqpcb-lite Python client",
+      "",
+      "由 `scripts/sync.sh`（或 `node scripts/gen-python-client.js`）根据 OpenAPI 生成。",
+      "",
+      "```python",
+      "import sys",
+      "sys.path.insert(0, 'client/python')",
+      "from hqpcb_lite import HqpcbLiteClient, SAMPLE_BOARD",
+      "",
+      "c = HqpcbLiteClient('http://127.0.0.1:PORT')",
+      "print(c.get_health())",
+      "s = c.create_session_sample()",
+      "sid = s['session']['id']",
+      "scene = c.get_scene(session=sid, raw=True)",
+      "```",
+      "",
+    ].join("\n"),
+    "utf8"
+  );
+
+  console.log("wrote " + path.relative(LITE_ROOT, OUT_OPENAPI));
+  console.log("wrote " + path.relative(LITE_ROOT, path.join(OUT_PKG, "client.py")));
+  console.log("paths " + Object.keys(doc.paths || {}).length);
+}
+
+main();

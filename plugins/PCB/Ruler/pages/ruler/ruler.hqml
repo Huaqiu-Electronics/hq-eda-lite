@@ -1,0 +1,42 @@
+<div class="ruler-page">
+  <form-item label="{{ typeLabel }}" label-width="72px">
+    <button-group class="type-row" hq-model="measureType" bindchange="onMeasureTypeChange">
+      <button value="shortest">{{ typeShortest }}</button>
+      <button value="two_points">{{ typeTwoPoints }}</button>
+    </button-group>
+  </form-item>
+
+  <form-item label="{{ textSizeLabel }}" label-width="72px">
+    <input
+      class="text-size-input"
+      type="number"
+      hq-model="fontSize"
+      on-change="onFontSizeChange"
+    />
+  </form-item>
+
+  <form-item label="{{ autoClearLabel }}" label-width="72px">
+    <switch hq-model="autoClear" bindchange="onAutoClearChange"/>
+  </form-item>
+
+  <div class="clear-row">
+    <button class="clear-btn" on-click="onClearResults">{{ clearResults }}</button>
+  </div>
+
+  <div class="result-box">
+    <form-item label="{{ distanceLabel }}" label-width="88px">
+      <input class="result-input" type="text" hq-model="distanceText" readonly="true" />
+    </form-item>
+    <form-item label="{{ xLabel }}" label-width="88px">
+      <input class="result-input" type="text" hq-model="xText" readonly="true" />
+    </form-item>
+    <form-item label="{{ yLabel }}" label-width="88px">
+      <input class="result-input" type="text" hq-model="yText" readonly="true" />
+    </form-item>
+    <form-item label="{{ manhattanLabel }}" label-width="88px">
+      <input class="result-input" type="text" hq-model="manhattanText" readonly="true" />
+    </form-item>
+  </div>
+
+  <div class="hint">{{ statusHint }}</div>
+</div>

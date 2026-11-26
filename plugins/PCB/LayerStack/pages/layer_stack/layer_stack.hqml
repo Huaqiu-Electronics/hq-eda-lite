@@ -1,0 +1,117 @@
+<div class="layer-stack-page" data-theme="{{ host_theme }}">
+  <div hq-if="loading" class="info-panel">正在加载层叠数据…</div>
+  <div hq-if="loadError" class="error-panel">{{ loadError }}</div>
+  <div hq-if="notice" class="notice-panel">{{ notice }}</div>
+
+  <div class="layer-stack-layout">
+    <div class="left-column">
+      <div class="button-row scope-tabs">
+        <div hq-if="capabilities.scopeDefault.visible"><button on-click="selectDefault" disabled="{{ capabilities.scopeDefault.disabled }}" selected-readonly="{{ isDefaultScope }}">{{ defaultScopeLabel }}</button></div>
+        <div hq-if="capabilities.scopeCurrent.visible"><button on-click="selectCurrent" disabled="{{ capabilities.scopeCurrent.disabled }}" selected-readonly="{{ isCurrentScope }}">{{ currentScopeLabel }}</button></div>
+      </div>
+
+      <div class="left-pane">
+        <div hq-if="isCurrentScope">
+          <div class="summary-card">
+            <p class="section-title">Layer stack</p>
+            <input class="current-template-name" hq-model="currentTemplateName" on-change="renameCurrentTemplate" tooltip="{{ currentTemplateName }}" />
+            <div class="current-summary-spacer" style="height:278px;min-height:278px;max-height:278px"></div>
+            <div class="current-summary-stats">
+              <p>{{ boardThicknessLabel }}：{{ currentTemplate.boardThickness }}</p>
+              <p>{{ signalLayersLabel }}：{{ currentTemplate.signalLayers }}</p>
+              <p>{{ planeLayersLabel }}：{{ currentTemplate.planeLayers }}</p>
+            </div>
+          </div>
+          <div class="left-action-row">
+            <button class="import-action" on-click="requestAction" data-intent="import-current" disabled="{{ capabilities.currentImport.disabled }}">{{ currentImportLabel }}</button>
+          </div>
+        </div>
+
+        <div hq-if="capabilities.defaultTemplateList.enabled" class="default-template-group" style="height:432px;position:relative">
+          <p class="section-title">{{ defaultTemplatesTitle }}</p>
+          <div class="template-toolbar">
+            <img class="template-tool-icon" style="width:12px;height:12px" src="assets/copy_dark.png" on-click="requestAction" data-intent="copy-template" />
+            <div class="template-tool-icon" style="width:12px;height:12px">
+              <div hq-if="capabilities.templateDelete.enabled">
+                <img class="template-tool-icon" style="width:12px;height:12px" src="assets/delete_dark.png" on-click="requestAction" data-intent="delete-template" />
+              </div>
+              <div hq-if="capabilities.templateDelete.disabled">
+                <img class="template-tool-icon" style="width:12px;height:12px;opacity:0.45" src="assets/delete_dark.png" />
+              </div>
+            </div>
+            <img class="template-tool-icon" style="width:12px;height:12px" src="assets/Download_dark.png" on-click="requestAction" data-intent="assign-template" />
+          </div>
+          <virtual-list class="template-list" items="defaultTemplates" item-height="30" hq-for-item="template" style="height:248px;min-height:248px;max-height:248px">
+            <div class="template-row">
+              <button class="template-select" on-click="selectDefaultTemplate" disabled="{{ template.selectDisabled }}" data-template-id="{{ template.id }}" selected-readonly="{{ template.isActive }}">{{ template.title }}</button>
+            </div>
+          </virtual-list>
+          <div class="default-count-spacer" style="height:8px;min-height:8px;max-height:8px"></div>
+          <div class="layer-count-control">
+            <img class="template-tool-icon" style="width:12px;height:12px" src="assets/add_dark.png" on-click="requestAction" data-intent="add-template" />
+            <input type="text" pattern="[0-9]{0,3}" hq-model="defaultLayerCount" disabled="{{ capabilities.templateAdd.disabled }}" />
+            <span>Layer</span>
+          </div>
+          <div class="left-action-row default-footer" style="position:absolute;top:410px;left:0px;width:184px;height:22px">
+            <button class="import-action" on-click="requestAction" data-intent="import-default" disabled="{{ capabilities.defaultImport.disabled }}">{{ defaultImportLabel }}</button>
+            <button class="restore-defaults-action" on-click="requestAction" data-intent="restore-defaults" disabled="{{ capabilities.restoreDefaults.disabled }}">{{ restoreDefaultsLabel }}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="right-column">
+      <div class="button-row right-tabs">
+        <div hq-if="capabilities.physicalTab.visible"><button on-click="selectPhysical" disabled="{{ capabilities.physicalTab.disabled }}" selected-readonly="{{ selection.isPhysical }}">{{ physicalTabLabel }}</button></div>
+        <div hq-if="capabilities.systemTab.visible"><button on-click="selectSystem" disabled="{{ capabilities.systemTab.disabled }}" selected-readonly="{{ selection.isSystem }}">{{ systemTabLabel }}</button></div>
+        <p hq-if="isCurrentScope" class="page-scope">{{ currentScopeLabel }}：</p>
+        <p hq-if="isDefaultScope" class="page-scope">{{ defaultScopeLabel }}</p>
+        <p class="page-title">{{ activeTemplate.title }}</p>
+        <div class="fpc-spacer"></div>
+        <div class="materials-list-placeholder"><button disabled="true">Materials list</button></div>
+      </div>
+
+      <div class="right-pane">
+        <div hq-if="selection.isPhysical" class="layer-action-row">
+          <button on-click="requestAction" data-intent="add" disabled="{{ capabilities.addLayer.disabled }}">{{ addLayerLabel }}</button>
+          <select class="insert-control" hq-model="physicalInsertPosition" hq-option-values="selection.physicalInsertDirections" disabled="{{ capabilities.insertPosition.disabled }}"><option value="above">{{ aboveLabel }}</option><option value="below">{{ belowLabel }}</option></select>
+          <select class="insert-control" hq-model="physicalLayerType" disabled="{{ capabilities.layerType.disabled }}"><option value="conductor">{{ conductorLabel }}</option><option value="dielectric">{{ dielectricLabel }}</option></select>
+          <button on-click="requestAction" data-intent="delete" disabled="{{ capabilities.deleteLayer.disabled }}">{{ deleteLayerLabel }}</button>
+          <div class="fpc-spacer"></div>
+          <div hq-if="capabilities.toggleFpc.enabled" class="fpc-control"><switch class="fpc-switch" checked="activeTemplate.fpcEnabled" bindchange="toggleFpc"/><span>{{ fpcLabel }}</span></div>
+          <div hq-if="capabilities.toggleFpc.disabled" class="fpc-control"><switch class="fpc-switch" checked="activeTemplate.fpcEnabled" disabled="true"/><span>{{ fpcLabel }}</span></div>
+        </div>
+
+        <div hq-if="selection.isSystem" class="layer-action-row">
+          <button on-click="requestAction" data-intent="add-system" disabled="{{ capabilities.addSystemLayer.disabled }}">{{ addLayerLabel }}</button>
+          <select class="insert-control" hq-model="systemInsertPosition" disabled="{{ capabilities.systemInsertPosition.disabled }}"><option value="above">{{ aboveLabel }}</option><option value="below">{{ belowLabel }}</option></select>
+          <button on-click="requestAction" data-intent="delete-system" disabled="{{ capabilities.deleteSystemLayer.disabled }}">{{ deleteLayerLabel }}</button>
+        </div>
+
+        <div class="layer-stack-table">
+          <qml-loader class="layer-stack-grid" source="qml/LayerStackGrid.qml" prop-string-page-type="{{ selection.tab }}" prop-string-color-scheme="{{ host_theme }}" prop-string-edit-enabled="{{ gridEditEnabled }}" prop-string-close-edit-token="{{ closeEditToken }}" prop-list-rows="{{ activeGridRows }}" prop-list-selected-node-ids="{{ selection.selectedNodeIds }}" on-row-selected="onGridRowSelected" on-cell-edited="onGridCellEdited" on-close-edit-finished="onGridCloseEditFinished" />
+        </div>
+        <div hq-for="validation.session" hq-for-item="validationError" class="error-panel">{{ validationError.message }}</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="bottom-bar">
+    <div class="button-row bottom-actions">
+      <div class="apply-action"><button on-click="saveChanges" disabled="{{ showCloseConfirm }}">{{ applyLabel }}</button></div>
+      <div class="save-template-action"><button on-click="requestAction" data-intent="save-as-template" disabled="{{ capabilities.saveAsTemplate.disabled }}">{{ saveAsTemplateLabel }}</button></div>
+    </div>
+  </div>
+  <div hq-if="showCloseConfirm" class="close-confirm-overlay" on-click="ignoreCloseBackdrop">
+    <div class="close-confirm-dialog">
+      <p class="close-confirm-title">未保存的修改</p>
+      <p>关闭 Layer Stack 前，是否保存对层叠模板的修改？</p>
+      <p hq-if="closeSaveError" class="error-panel">{{ closeSaveError }}</p>
+      <div class="close-confirm-actions">
+        <button on-click="confirmChanges" disabled="{{ savingClose }}">{{ applyLabel }}</button>
+        <button on-click="discardAndClose" disabled="{{ savingClose }}">不保存</button>
+        <button on-click="cancelClose" disabled="{{ savingClose }}">取消</button>
+      </div>
+    </div>
+  </div>
+</div>

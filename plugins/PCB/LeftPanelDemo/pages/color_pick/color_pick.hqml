@@ -1,0 +1,17 @@
+<div class="dialog-page">
+  <div class="title-row" style="height:24px">{{ colorDialogTitle }}</div>
+  <color-picker
+    hq-model="pickColor"
+    colors="#aa0000,#ff0000,#ff9900,#ffff00,#00ff00,#00dddd,#4488dd,#dd7766,#e59a9a,#f2cd8b,#eee18c,#afd096,#a9c9c0,#9dbce5,#cc2200,#dd0000,#e8942f,#f0bd27,#69a849,#438b8d"
+    on-change="onColorChange">
+  </color-picker>
+  <div class="current-row" style="display:flex;height:28px">
+    <div class="current-swatch" style="width:28px;height:28px;background-color:{{ pickColor }}"></div>
+    <div class="current-value" style="width:210px;height:28px">{{ pickColor }}</div>
+  </div>
+  <div class="button-row" style="display:flex;height:30px">
+    <div class="button-spacer" style="width:132px;height:24px"></div>
+    <div class="dlg-btn" style="width:72px;height:24px" on-click="confirmColor">{{ okLabel }}</div>
+    <div class="dlg-btn" style="width:72px;height:24px" on-click="cancelColor">{{ cancelLabel }}</div>
+  </div>
+</div>

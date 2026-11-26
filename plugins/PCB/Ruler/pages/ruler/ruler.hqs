@@ -1,0 +1,88 @@
+/**
+ * @file ruler.hqs
+ * @brief 尺子面板：选项经 hqc 投递宿主；结果经 runtime 总线快照回写。
+ */
+Page({
+  data: {},
+
+  onLoad() {
+    var self = this;
+    var rt =
+      typeof runtime !== "undefined" && runtime
+        ? runtime
+        : this.runtime
+          ? this.runtime
+          : null;
+    if (rt && typeof rt.subscribeDataEvent === "function") {
+      rt.subscribeDataEvent("pcb.data.action.ruler.snapshot", function (_topic, payloadJson) {
+        var payload = {};
+        try {
+          payload =
+            typeof payloadJson === "string" ? JSON.parse(payloadJson || "{}") : payloadJson || {};
+        } catch (_e) {
+          payload = {};
+        }
+        self.setData({
+          measureType: payload.measureType != null ? String(payload.measureType) : self.data.measureType,
+          fontSize: payload.fontSize != null ? String(payload.fontSize) : self.data.fontSize,
+          autoClear: payload.autoClear != null ? !!payload.autoClear : self.data.autoClear,
+          distanceText: payload.distanceText != null ? String(payload.distanceText) : "",
+          xText: payload.xText != null ? String(payload.xText) : "",
+          yText: payload.yText != null ? String(payload.yText) : "",
+          manhattanText: payload.manhattanText != null ? String(payload.manhattanText) : "",
+          statusHint: payload.statusHint != null ? String(payload.statusHint) : self.data.statusHint,
+        });
+      });
+    }
+  },
+
+  methods: {
+    onMeasureTypeChange: function (value) {
+      var type = String(value || "two_points");
+      if (type !== "shortest" && type !== "two_points") {
+        type = "two_points";
+      }
+      this.setData({ measureType: type });
+      if (typeof hqc !== "undefined" && hqc && typeof hqc.applyOptions === "function") {
+        hqc.applyOptions({ measureType: type });
+      }
+    },
+    onFontSizeChange: function (value) {
+      var raw = value != null && value.detail != null ? value.detail.value : value;
+      var text = String(raw == null ? "" : raw).trim();
+      var n = Number(text);
+      if (!Number.isFinite(n) || n <= 0) {
+        return;
+      }
+      this.setData({ fontSize: text });
+      if (typeof hqc !== "undefined" && hqc && typeof hqc.applyOptions === "function") {
+        hqc.applyOptions({ fontSize: n });
+      }
+    },
+    onAutoClearChange: function (value) {
+      var on = false;
+      if (typeof value === "boolean") {
+        on = value;
+      } else if (value && typeof value === "object" && value.detail != null) {
+        on = !!value.detail.value;
+      } else {
+        on = !!value;
+      }
+      this.setData({ autoClear: on });
+      if (typeof hqc !== "undefined" && hqc && typeof hqc.applyOptions === "function") {
+        hqc.applyOptions({ autoClear: on });
+      }
+    },
+    onClearResults: function () {
+      this.setData({
+        distanceText: "",
+        xText: "",
+        yText: "",
+        manhattanText: "",
+      });
+      if (typeof hqc !== "undefined" && hqc && typeof hqc.clearResults === "function") {
+        hqc.clearResults({});
+      }
+    },
+  },
+});

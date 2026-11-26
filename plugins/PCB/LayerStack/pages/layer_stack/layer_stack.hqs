@@ -1,0 +1,381 @@
+/* Layer Stack 页面控制器：数据与用户意图均通过 hqc 宿主适配器传递。 */
+
+function updateFromResult(page, result) {
+  if (!result) {
+    page.setData({ loadError: "Layer Stack 未返回结果，请关闭后重试。", loading: false });
+    return;
+  }
+  if (result.snapshot) {
+    const patch = result.snapshot;
+    patch.loading = false;
+    patch.loadError = "";
+    if (result.notice) patch.notice = result.notice.message;
+    page.setData(patch);
+  }
+  if (!result.ok) {
+    const message = result.error && result.error.message ? result.error.message : "Layer Stack 操作失败。";
+    page.setData({ loadError: message, loading: false });
+  }
+}
+
+function invoke(page, method, request, after) {
+  if (!page.hqc || typeof page.hqc[method] !== "function") {
+    page.setData({ loading: false, loadError: "Layer Stack API 初始化失败；请关闭页面后重试。" });
+    if (after) after(null);
+    return;
+  }
+  try {
+    const pending = page.hqc[method](request || {});
+    if (pending && typeof pending.then === "function") {
+      pending.then(function (result) {
+        updateFromResult(page, result);
+        if (after) after(result);
+      }).catch(function (exception) {
+        page.setData({ loading: false, loadError: "Layer Stack API 调用失败：" + String(exception) });
+        if (after) after(null);
+      });
+      return;
+    }
+    updateFromResult(page, pending);
+    if (after) after(pending);
+  } catch (exception) {
+    page.setData({ loading: false, loadError: "Layer Stack API 调用失败：" + String(exception) });
+    if (after) after(null);
+  }
+}
+
+function closeLayerStack(page) {
+  if (page.dlg && typeof page.dlg.close === "function") page.dlg.close();
+}
+
+function checkCloseDraft(page) {
+  if (!page._closeRequested || page._closeEditToken || page._editPending) return;
+  page._closeRequested = false;
+  if (page.data.dirty) {
+    page.setData({ showCloseConfirm: true });
+    return;
+  }
+  invoke(page, "requestClose", {}, function (result) {
+    if (result && result.ok && result.closeAllowed) closeLayerStack(page);
+    else if (page.data.dirty) page.setData({ showCloseConfirm: true, loadError: "" });
+  });
+}
+
+Page({
+  onLoad() {
+    const page = this;
+    // 订阅后续 formal snap（WebView 异步推送），避免首开空表后不再刷新。
+    if (page.hqc && typeof page.hqc.onState === "function") {
+      page._offState = page.hqc.onState(function (snapshot) {
+        if (!snapshot) return;
+        updateFromResult(page, { ok: true, snapshot: snapshot });
+      });
+    }
+    invoke(page, "readInitialState", {});
+  },
+  onUnload() {
+    if (typeof this._offState === "function") {
+      try { this._offState(); } catch (_e) { /* ignore */ }
+      this._offState = null;
+    }
+    if (this.hqc && typeof this.hqc.pageUnloaded === "function") {
+      this.hqc.pageUnloaded({ reason: "page-unload" });
+    }
+  },
+  methods: {
+    renameCurrentTemplate(event) {
+      const detail = event && event.detail ? event.detail : {};
+      const value = detail.value !== undefined ? detail.value : this.data.currentTemplateName;
+      // 回车可能同时触发 accepted 和 editingFinished，同一名称只提交一次。
+      if (String(value || "").trim() === String(this.data.currentTemplate && this.data.currentTemplate.title || "")) return;
+      if (this._editPending && this._nameEditValue === String(value || "")) return;
+      this._nameEditValue = String(value || "");
+      // 复用单元格编辑的排队与 Save 等待机制，避免焦点离开输入框时丢失名称。
+      this.onGridCellEdited({ detail: { nodeId: JSON.stringify({
+        nodeId: "current", field: "templateName", value: String(value || ""),
+      }) } });
+    },
+    selectCurrent() {
+      invoke(this, "selectScope", { scope: "current", revision: this.data.revision });
+    },
+    selectDefault() {
+      const templates = this.data.defaultTemplates || [];
+      invoke(this, "selectScope", {
+        scope: "default",
+        templateId: templates.length ? templates[0].id : "",
+        revision: this.data.revision,
+      });
+    },
+    selectDefaultTemplate(event) {
+      const templateId = event && event.currentTarget && event.currentTarget.dataset
+        ? String(event.currentTarget.dataset.templateId || "") : "";
+      invoke(this, "selectScope", { scope: "default", templateId: templateId, revision: this.data.revision });
+    },
+    selectPhysical() {
+      invoke(this, "selectTab", { tab: "physical", revision: this.data.revision });
+    },
+    selectSystem() {
+      invoke(this, "selectTab", { tab: "system", revision: this.data.revision });
+    },
+    onGridRowSelected(event) {
+      const detail = event && event.detail ? event.detail : {};
+      let nodeId = String(detail && detail.nodeId || "");
+      if (!nodeId) return;
+      let lastNodeId = "";
+      if (nodeId.startsWith("[")) {
+        try {
+          const endpoints = JSON.parse(nodeId);
+          if (endpoints.length !== 2 || !endpoints[0] || !endpoints[1]) return;
+          nodeId = endpoints[0];
+          lastNodeId = endpoints[1];
+        } catch (_ignored) {
+          return;
+        }
+      }
+      const selection = this.data.selection || {};
+      const tab = selection.isSystem ? "system" : "physical";
+      // 切行与编辑共用会话版本，必须等旧单元格提交后再发送选行请求。
+      if (this._editPending) {
+        this._rowAfterEdit = { nodeId: nodeId, lastNodeId: lastNodeId, tab: tab };
+        return;
+      }
+      invoke(this, "selectRow", {
+        nodeId: nodeId,
+        lastNodeId: lastNodeId,
+        tab: tab,
+        revision: this.data.revision,
+      });
+    },
+    onGridCellEdited(event) {
+      const detail = event && event.detail ? event.detail : {};
+      let patch = {};
+      try {
+        patch = JSON.parse(String(detail && detail.nodeId || ""));
+      } catch (_ignored) {
+        patch = {};
+      }
+      const nodeId = String(patch && patch.nodeId || "");
+      const field = String(patch && patch.field || "");
+      const value = patch && patch.value !== undefined && patch.value !== null ? String(patch.value) : "";
+      if (!nodeId || !field) {
+        this.setData({ loadError: "层叠单元格编辑载荷无效。" });
+        return;
+      }
+      // 点击复选框可能同时结束文本编辑，按顺序提交并使用宿主返回的新版本。
+      if (this._editPending) {
+        if (!this._queuedCellEdits) this._queuedCellEdits = [];
+        this._queuedCellEdits.push(event);
+        return;
+      }
+      const page = this;
+      page._editPending = (page._editPending || 0) + 1;
+      invoke(page, "updatePhysicalField", {
+        nodeId: nodeId,
+        field: field,
+        value: value,
+        revision: page.data.revision,
+      }, function (result) {
+        page._editPending = Math.max(0, (page._editPending || 1) - 1);
+        if (page._editPending !== 0) return;
+        if (page._queuedCellEdits && page._queuedCellEdits.length && result && result.ok) {
+          page.onGridCellEdited(page._queuedCellEdits.shift());
+          return;
+        }
+        page._queuedCellEdits = [];
+        const row = page._rowAfterEdit;
+        const apply = page._applyAfterEdit;
+        const file = page._fileAfterEdit;
+        page._rowAfterEdit = null;
+        page._applyAfterEdit = false;
+        page._fileAfterEdit = null;
+        if (!result || !result.ok) {
+          if (page._closeRequested) {
+            page._closeRequested = false;
+            if (page.data.dirty) page.setData({ showCloseConfirm: true });
+          }
+          return;
+        }
+        const applyDraft = function () {
+          if (apply) invoke(page, "apply", { revision: page.data.revision });
+          else if (file && !page._closeRequested) page.runTemplateFile(file);
+          checkCloseDraft(page);
+        };
+        if (row) {
+          invoke(page, "selectRow", {
+            nodeId: row.nodeId, lastNodeId: row.lastNodeId, tab: row.tab, revision: page.data.revision,
+          }, applyDraft);
+        } else {
+          applyDraft();
+        }
+      });
+    },
+    toggleFpc(event) {
+      const detail = event && event.detail ? event.detail : {};
+      const value = typeof detail.value === "boolean"
+        ? detail.value
+        : !(this.data.activeTemplate && this.data.activeTemplate.fpcEnabled);
+      invoke(this, "setFpcEnabled", { value: value, revision: this.data.revision });
+    },
+    requestAction(event) {
+      if (this.data.showCloseConfirm || this._closeRequested) return;
+      const intent = event && event.currentTarget && event.currentTarget.dataset
+        ? String(event.currentTarget.dataset.intent || "") : "";
+      if (!intent) {
+        this.setData({ loadError: "Layer Stack 操作缺少意图。" });
+        return;
+      }
+      const capabilityByIntent = {
+        "add-template": "templateAdd",
+        "copy-template": "templateCopy",
+        "delete-template": "templateDelete",
+        "assign-template": "templateAssign",
+        "import-current": "currentImport",
+        "import-default": "defaultImport",
+        "save-as-template": "saveAsTemplate",
+        "restore-defaults": "restoreDefaults",
+      };
+      const capabilityKey = capabilityByIntent[intent];
+      const capability = capabilityKey && this.data.capabilities
+        ? this.data.capabilities[capabilityKey] : null;
+      if (capability && capability.disabled) {
+        return;
+      }
+      if (intent === "import-current" || intent === "import-default" || intent === "save-as-template" || intent === "restore-defaults") {
+        const page = this;
+        const browse = function () {
+          if (page._editPending) page._fileAfterEdit = intent;
+          else page.runTemplateFile(intent);
+        };
+        // 等失焦触发的单元格提交完成，再冻结文件操作使用的草稿版本。
+        if (typeof setTimeout === "function") setTimeout(browse, 0);
+        else browse();
+        return;
+      }
+      if (intent === "add-template") {
+        const value = String(this.data.defaultLayerCount).trim();
+        const count = Number(value);
+        if (!/^[0-9]{1,3}$/.test(value) || count < 2 || count > 999) {
+          this.setData({ loadError: "请输入 2 到 999 之间的整数层数。" });
+          return;
+        }
+        invoke(this, "requestAction", { intent: intent, layerCount: count, revision: this.data.revision });
+        return;
+      }
+      const selection = this.data.selection || {};
+      // 边界层固定使用唯一合法方向，保留内层下拉框原来的选择。
+      let insertPosition = this.data.physicalInsertPosition;
+      if (selection.isSystem) insertPosition = this.data.systemInsertPosition;
+      else if (selection.insertBelowOnly) insertPosition = "below";
+      else if (selection.insertAboveOnly) insertPosition = "above";
+      invoke(this, "requestAction", {
+        intent: intent,
+        tab: selection.isSystem ? "system" : "physical",
+        selectedNodeIds: selection.selectedNodeIds || [],
+        insertPosition: insertPosition,
+        layerType: this.data.physicalLayerType,
+        revision: this.data.revision,
+      });
+    },
+    runTemplateFile(intent) {
+      // 恢复默认由宿主读取新建工程使用的随附模板，页面无需选择文件。
+      const targetId = String(this.data.activeTemplateId || "");
+      const targetRevision = String(this.data.revision);
+      if (intent === "restore-defaults") {
+        invoke(this, "requestAction", { intent: intent, targetId: targetId, targetRevision: targetRevision });
+        return;
+      }
+      if (!this.hq || typeof this.hq.chooseFile !== "function") {
+        this.setData({ loadError: "无法打开层叠模板文件选择器。" });
+        return;
+      }
+      const page = this;
+      const exporting = intent === "save-as-template";
+      // 对话框打开期间冻结目标，防止异步回调使用后来切换的模板。
+      this.hq.chooseFile({
+        title: exporting ? page.data.saveAsTemplateLabel : page.data.defaultImportLabel,
+        accept: ".lyr,.xml",
+        mode: exporting ? "save" : "open",
+        multiple: false,
+        success: function (result) {
+          const files = (result && result.files) || [];
+          const path = files.length ? String(files[0].path || "") : "";
+          if (!path) return;
+          invoke(page, "requestAction", {
+            intent: intent, path: path, targetId: targetId, targetRevision: targetRevision,
+          });
+        },
+      });
+    },
+    saveChanges() {
+      if (this.data.showCloseConfirm || this._closeRequested) return;
+      const page = this;
+      // 先让 QML TextInput 失焦提交 editingFinished；若因此触发异步 updatePhysicalField，
+      // 须等其回写最新 revision 后再 apply，避免 stale_revision。
+      const run = function () {
+        if (page.data.showCloseConfirm || page._closeRequested) return;
+        if (page._editPending) {
+          page._applyAfterEdit = true;
+          return;
+        }
+        invoke(page, "apply", { revision: page.data.revision });
+      };
+      if (typeof setTimeout === "function") {
+        setTimeout(run, 0);
+      } else {
+        run();
+      }
+    },
+    applyChanges() {
+      if (this.data.showCloseConfirm || this._closeRequested) return;
+      invoke(this, "apply", { revision: this.data.revision });
+    },
+    confirmChanges() {
+      if (!this.data.showCloseConfirm || this.data.savingClose) return;
+      const page = this;
+      page.setData({ savingClose: true, closeSaveError: "" });
+      invoke(this, "confirm", { revision: this.data.revision }, function (result) {
+        if (result && result.ok && result.closeAllowed) {
+          closeLayerStack(page);
+          return;
+        }
+        const error = result && result.error;
+        page.setData({
+          savingClose: false,
+          closeSaveError: error && error.message ? error.message : page.data.loadError || "层叠保存尚未完成。",
+        });
+      });
+    },
+    ignoreCloseBackdrop() {
+      // 遮罩接收空白处点击，防止触发下方的普通 Save。
+    },
+    cancelDialog() {
+      this.closeDialog();
+    },
+    closeDialog() {
+      if (this._closeRequested || this.data.showCloseConfirm) return;
+      this._closeRequested = true;
+      if (this.data.loading || this.data.gridEditEnabled !== "true") {
+        checkCloseDraft(this);
+        return;
+      }
+      // 顶栏关闭不保证输入框失焦，先让表格结束编辑并将修改交给临时草稿。
+      this._closeEditToken = String(Number(this.data.closeEditToken || 0) + 1);
+      this.setData({ closeEditToken: this._closeEditToken });
+    },
+    onGridCloseEditFinished(event) {
+      const detail = event && event.detail ? event.detail : {};
+      if (!this._closeEditToken || detail.nodeId !== this._closeEditToken) return;
+      this._closeEditToken = null;
+      checkCloseDraft(this);
+    },
+    discardAndClose() {
+      if (this.data.savingClose) return;
+      closeLayerStack(this);
+    },
+    cancelClose() {
+      if (this.data.savingClose) return;
+      this._closeRequested = false;
+      this.setData({ showCloseConfirm: false, closeSaveError: "" });
+    },
+  },
+});

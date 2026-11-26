@@ -1,0 +1,64 @@
+/* 独立取色对话框。 */
+
+:root {
+  --hqml-spacing: 6px;
+}
+
+.dialog-page {
+  width: 320px;
+  height: 252px;
+  padding: 8px;
+  background-color: #303030;
+  color: #f2f2f2;
+}
+
+.title-row {
+  height: 24px;
+  color: #f2f2f2;
+  font-size: 12px;
+  line-height: 24px;
+}
+
+.current-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+  height: 28px;
+}
+
+.current-swatch {
+  width: 28px;
+  height: 28px;
+  border: 1px solid #777777;
+}
+
+.current-value {
+  width: 210px;
+  height: 28px;
+  color: #f2f2f2;
+  font-size: 12px;
+  line-height: 28px;
+}
+
+.button-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+  height: 30px;
+}
+
+.button-spacer {
+  width: 132px;
+  height: 24px;
+}
+
+.dlg-btn {
+  width: 72px;
+  height: 24px;
+  border: 1px solid #666666;
+  background-color: #505050;
+  color: #ffffff;
+  font-size: 12px;
+  line-height: 24px;
+  text-align: center;
+}

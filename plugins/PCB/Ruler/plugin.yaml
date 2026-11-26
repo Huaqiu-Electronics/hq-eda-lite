@@ -1,0 +1,23 @@
+id: builtin.ruler
+name: Ruler
+version: 0.2.0
+runtime: go_wasm
+# 桌面 Wasmtime 实例直接调用 guest-events；同一组件也用于构建页内 jco。
+entry: plugin.wasip2.wasm
+# HQML 经 entry.js + show_mp_panel；画布测量由 Go Action（HostedEdaAction 桥）+ apply_measure_prev。
+execution: embedded
+pages:
+  ruler: pages/ruler/ruler
+i18n:
+  defaultLocale: zh-CN
+  locales:
+    - zh-CN
+    - en-US
+menus:
+  - path: View/Ruler
+    command: builtin.ruler.open
+    titleKey: menu.ruler
+    needsProject: true
+    icons:
+      enable: icons/{theme}/ruler.png
+      disable: icons/{theme}/ruler_n.png

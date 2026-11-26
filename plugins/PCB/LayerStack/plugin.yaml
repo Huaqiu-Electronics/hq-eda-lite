@@ -1,0 +1,21 @@
+id: builtin.layer_stack
+name: Layer Stack
+version: 0.1.3
+runtime: javascript
+entry:
+  - main.js
+qml:
+  layer_stack_grid: qml/LayerStackGridDialog.qml
+i18n:
+  defaultLocale: zh-CN
+  locales:
+    - zh-CN
+    - en-US
+# 经 hq.EDAAction(base: LayerStackSetting) 绑定主工程 LayerStackSettingAction，消费正式层叠。
+pages:
+  layer_stack: pages/layer_stack/layer_stack
+# 菜单：path/command 由宿主按本段自动注册。
+menus:
+  - path: Setup/Layer Stack
+    command: builtin.layer_stack.open
+    titleKey: menu.layer_stack

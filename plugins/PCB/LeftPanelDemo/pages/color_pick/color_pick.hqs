@@ -1,0 +1,40 @@
+/**
+ * @file color_pick.hqs
+ * @brief 独立取色对话框：确认或取消时经 hqa 回传结果，再关闭自身。
+ */
+
+Page({
+  data: {},
+
+  onLoad(option) {
+    console.log("[color_pick] onLoad", option);
+  },
+
+  methods: {
+    onColorChange(e) {
+      var color = e && e.detail ? String(e.detail.value || "") : "";
+      if (color) {
+        this.setData({ pickColor: color });
+      }
+    },
+
+    confirmColor() {
+      var color = String(this.data.pickColor || "");
+      if (this.hqa && typeof this.hqa.confirmColor === "function") {
+        this.hqa.confirmColor(color);
+      }
+      if (this.dlg && typeof this.dlg.close === "function") {
+        this.dlg.close();
+      }
+    },
+
+    cancelColor() {
+      if (this.hqa && typeof this.hqa.cancelColor === "function") {
+        this.hqa.cancelColor();
+      }
+      if (this.dlg && typeof this.dlg.close === "function") {
+        this.dlg.close();
+      }
+    },
+  },
+});

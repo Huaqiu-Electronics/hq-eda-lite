@@ -1,0 +1,272 @@
+/* 层显示 Dock：固定列树表。
+   主体颜色使用宿主 global.hqss 的 --hq-* 语义令牌；层树行底色按主题补充局部变量。 */
+
+:root {
+  --hqml-spacing: 0px;
+  --hq-page-background: var(--hq-panel-bg);
+}
+
+/* 左侧 dock 原型：宽度跟随宿主面板右边界，内容区由树表和工具条一起伸缩。 */
+.dock-page {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--hq-panel-bg);
+  color: var(--hq-text);
+}
+
+/* 页签条由 <tabs> 组件渲染；颜色不写属性时组件自动绑定 --hq-* 主题默认，
+   这里只约束整体尺寸。高度不要写死：<tabs fill-height> 运行时占满 dock 高度。 */
+.dock-tabs {
+  width: 100%;
+}
+
+.dock-tab-page {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 6px 0 0;
+  background-color: var(--hq-panel-bg);
+  color: var(--hq-text);
+}
+
+.scheme-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: 24px;
+}
+
+.scheme-label {
+  width: 62px;
+  height: 24px;
+  color: var(--hq-text);
+  font-size: 12px;
+  font-weight: bold;
+  line-height: 24px;
+  text-align: right;
+  vertical-align: middle;
+}
+
+.scheme-picker {
+  height: 20px;
+  font-size: 11px;
+  background-color: var(--hq-surface);
+  color: var(--hq-text);
+}
+
+.tree-table {
+  box-sizing: border-box;
+  width: 100%;
+  border-left: 1px solid var(--hq-border);
+  border-right: 1px solid var(--hq-border);
+  border-top: 1px solid var(--hq-border);
+  border-bottom: 1px solid var(--hq-border);
+  background-color: var(--hq-surface);
+}
+
+.view-table {
+  margin-top: 0;
+}
+
+.tree-row-slot {
+  width: 100%;
+  height: 23px;
+}
+
+.tree-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 23px;
+  padding: 0;
+  border-bottom: 1px solid var(--hq-border);
+}
+
+.all-row,
+.group-row {
+  background-color: var(--hq-layer-group-bg);
+}
+
+.child-row {
+  background-color: var(--hq-surface);
+}
+
+.eye-cell,
+.twisty-cell,
+.fill-cell,
+.mode-chip {
+  padding: 0;
+  border-radius: 0;
+}
+
+.eye-cell {
+  width: 13px;
+  height: 13px;
+  color: var(--hq-text-secondary);
+  font-size: 10px;
+  font-weight: bold;
+  line-height: 22px;
+  text-align: center;
+}
+
+.eye-icon {
+  padding: 0;
+  margin: 0;
+}
+
+.all-leading-actions {
+  display: flex;
+  align-items: center;
+  width: 54px;
+  gap: 8px;
+  padding-left: 4px;
+  height: 22px;
+}
+
+.twisty-cell {
+  width: 12px;
+  height: 22px;
+  color: var(--hq-text);
+  font-size: 10px;
+  font-weight: bold;
+  line-height: 22px;
+  text-align: center;
+}
+
+.all-label,
+.group-name,
+.plain-group-name,
+.child-name,
+.selectable-label {
+  color: var(--hq-text);
+  font-size: 12px;
+  font-weight: bold;
+  line-height: 22px;
+  vertical-align: middle;
+}
+
+.all-label {
+  width: 30px;
+  height: 22px;
+  vertical-align: middle;
+}
+
+/* All 行中间占位随 dock 宽度伸缩，保持右侧复选框贴近右边界。 */
+.selectable-label {
+  height: 22px;
+  text-align: right;
+  vertical-align: middle;
+}
+
+.group-name {
+  width: 118px;
+  height: 22px;
+}
+
+.plain-group-name {
+  width: 190px;
+  height: 22px;
+}
+
+.child-name {
+  width: 182px;
+  height: 22px;
+  font-size: 11px;
+}
+.all-fill-actions {
+  display: flex;
+  align-items: center;
+  vertical-align: middle;
+  width: 58px;
+  margin-top: 4px;
+  gap: 8px;
+  height: 22px;
+}
+
+.fill-cell {
+  width: 14px;
+  height: 14px;
+}
+
+.fill-icon {
+  padding: 0;
+  margin: 0;
+}
+
+.mode-chip {
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  margin-right: 2px;
+  background-color: var(--hq-accent);
+  color: var(--hq-accent-text);
+  font-size: 11px;
+  font-weight: bold;
+  line-height: 18px;
+  text-align: center;
+}
+
+.mode-p {
+  background-color: var(--hq-text-secondary);
+}
+
+.select-box {
+  width: 10px;
+  height: 10px;
+}
+
+.select-icon {
+  padding: 0;
+  margin: 0;
+}
+
+.all-selectable-gap {
+  width: 8px;
+  height: 22px;
+}
+
+.all-checkbox-right-inset {
+  width: 25px;
+  height: 22px;
+}
+
+.style-popup {
+  position: absolute;
+  left: 42px;
+  top: 62px;
+  width: 176px;
+  padding: 6px;
+  border: 1px solid var(--hq-border);
+  border-radius: 4px;
+  background-color: var(--hq-surface-elevated);
+  color: var(--hq-text);
+  z-index: 10;
+}
+
+.style-popup-title {
+  width: 164px;
+  height: 18px;
+  color: var(--hq-text);
+  font-size: 12px;
+  font-weight: bold;
+  line-height: 18px;
+}
+
+.style-popup-row {
+  width: 164px;
+  height: 17px;
+  color: var(--hq-text-secondary);
+  font-size: 11px;
+  line-height: 17px;
+}
+
+.group-check,
+.child-check {
+  margin-left: 0;
+}
+
+.child-indent {
+  width: 24px;
+  height: 22px;
+}

@@ -1,0 +1,234 @@
+# -*- coding: utf-8 -*-
+"""hqpcb-lite REST 客户端（由 scripts/gen-python-client.js 根据 OpenAPI 生成，勿手改）。"""
+from __future__ import annotations
+
+import json
+from typing import Any, Dict, Optional
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlencode, urlsplit, urlunsplit
+from urllib.request import Request, urlopen
+
+SAMPLE_BOARD = "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+OPENAPI_TITLE = "hqpcb-lite"
+OPENAPI_VERSION = "0.1.0"
+
+
+class HqpcbLiteError(RuntimeError):
+    """HTTP / 协议错误。"""
+
+    def __init__(self, message: str, status: int = 0, body: Any = None) -> None:
+        super().__init__(message)
+        self.status = status
+        self.body = body
+
+
+class HqpcbLiteClient:
+    """hqpcb-lite OpenAPI 客户端（stdlib urllib，无第三方依赖）。"""
+
+    def __init__(self, base_url: str, timeout: float = 30.0) -> None:
+        """base_url 形如 http://127.0.0.1:PORT ；timeout 单位秒。"""
+        self.base_url = str(base_url or "").rstrip("/") + "/"
+        self.timeout = float(timeout)
+
+    def _url(self, path: str, query: Optional[Dict[str, str]] = None) -> str:
+        p = str(path or "")
+        if not p.startswith("/"):
+            p = "/" + p
+        parts = urlsplit(self.base_url)
+        url = urlunsplit((parts.scheme, parts.netloc, p, "", ""))
+        if query:
+            url = url + "?" + urlencode(query)
+        return url
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        query: Optional[Dict[str, str]] = None,
+        json_body: Any = None,
+        raw: bool = False,
+        **kwargs: Any,
+    ) -> Any:
+        if "raw" in kwargs:
+            raw = bool(kwargs.pop("raw"))
+        url = self._url(path, query)
+        data = None
+        headers = {"Accept": "*/*"}
+        if json_body is not None:
+            data = json.dumps(json_body).encode("utf-8")
+            headers["Content-Type"] = "application/json; charset=utf-8"
+        req = Request(url, data=data, headers=headers, method=str(method).upper())
+        try:
+            with urlopen(req, timeout=self.timeout) as resp:
+                blob = resp.read()
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                if raw:
+                    return blob
+                if "application/json" in ctype or (blob[:1] in (b"{", b"[")):
+                    try:
+                        return json.loads(blob.decode("utf-8"))
+                    except Exception:
+                        return blob
+                if ctype.startswith("text/") or "javascript" in ctype:
+                    return blob.decode("utf-8", errors="replace")
+                return blob
+        except HTTPError as e:
+            try:
+                raw_body = e.read()
+                try:
+                    body: Any = json.loads(raw_body.decode("utf-8"))
+                except Exception:
+                    body = raw_body.decode("utf-8", errors="replace")
+            except Exception:
+                body = ""
+            raise HqpcbLiteError(
+                "HTTP %s %s: %s" % (e.code, method, path),
+                status=int(e.code),
+                body=body,
+            ) from e
+        except URLError as e:
+            raise HqpcbLiteError("request failed: %s" % (e.reason,)) from e
+
+    # --- OpenAPI operations ---
+
+    def get_health(self, **kwargs: Any) -> Any:
+        """健康检查 (GET /api/health)."""
+        path = "/api/health"
+        payload = None
+        return self._request("GET", path, json_body=payload, **kwargs)
+
+    def get_info(self, **kwargs: Any) -> Any:
+        """进程与会话信息 (GET /api/info)."""
+        path = "/api/info"
+        payload = None
+        return self._request("GET", path, json_body=payload, **kwargs)
+
+    def list_sessions(self, **kwargs: Any) -> Any:
+        """列举会话 (GET /api/session)."""
+        path = "/api/session"
+        payload = None
+        return self._request("GET", path, json_body=payload, **kwargs)
+
+    def create_session(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """申请会话（一会话 = 一板 + 一 viewUrl） (POST /api/session)."""
+        path = "/api/session"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def get_session(self, id: str, **kwargs: Any) -> Any:
+        """查询会话 (GET /api/session/{id})."""
+        path = "/api/session/{id}".replace("{id}", quote(str(id), safe=""))
+        payload = None
+        return self._request("GET", path, json_body=payload, **kwargs)
+
+    def delete_session(self, id: str, **kwargs: Any) -> Any:
+        """关闭会话 (DELETE /api/session/{id})."""
+        path = "/api/session/{id}".replace("{id}", quote(str(id), safe=""))
+        payload = None
+        return self._request("DELETE", path, json_body=payload, **kwargs)
+
+    def get_scene(self, session: Optional[str] = None, path: Optional[str] = None, **kwargs: Any) -> Any:
+        """Cloud Scene（gzip NDJSON） (GET /api/pcb/scene)."""
+        path = "/api/pcb/scene"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if path is not None:
+            q["path"] = str(path)
+        payload = None
+        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+
+    def get_step(self, def_: str, session: Optional[str] = None, path: Optional[str] = None, **kwargs: Any) -> Any:
+        """按 def 取 STEP 二进制 (GET /api/pcb/step)."""
+        path = "/api/pcb/step"
+        q: Dict[str, str] = {}
+        q["def"] = str(def_)
+        if session is not None:
+            q["session"] = str(session)
+        if path is not None:
+            q["path"] = str(path)
+        payload = None
+        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+
+    def get_events(self, session: Optional[str] = None, **kwargs: Any) -> Any:
+        """SSE 事件流 (GET /api/pcb/events)."""
+        path = "/api/pcb/events"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        payload = None
+        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+
+    def post_notify(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """推送 scene.reload / patch (POST /api/pcb/notify)."""
+        path = "/api/pcb/notify"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def post_shutdown(self, **kwargs: Any) -> Any:
+        """关闭 lite 进程 (POST /api/pcb/shutdown)."""
+        path = "/api/pcb/shutdown"
+        payload = None
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def list_plugins(self, **kwargs: Any) -> Any:
+        """插件清单 (GET /api/plugins)."""
+        path = "/api/plugins"
+        payload = None
+        return self._request("GET", path, json_body=payload, **kwargs)
+
+    def get_plugin_file(self, id: str, file: str, **kwargs: Any) -> Any:
+        """插件静态文件 (GET /api/plugins/{id}/{file})."""
+        path = "/api/plugins/{id}/{file}".replace("{id}", quote(str(id), safe="")).replace("{file}", quote(str(file), safe=""))
+        payload = None
+        return self._request("GET", path, json_body=payload, **kwargs)
+
+    def post_plugin_host(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """兑现 Guest host op（本机独立） (POST /api/plugin/host)."""
+        path = "/api/plugin/host"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def pull_plugin_host(self, wait: Optional[str] = None, **kwargs: Any) -> Any:
+        """拉取挂起的 host 任务（可选桥） (GET /api/plugin/host/pull)."""
+        path = "/api/plugin/host/pull"
+        q: Dict[str, str] = {}
+        if wait is not None:
+            q["wait"] = str(wait)
+        payload = None
+        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+
+    def reply_plugin_host(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """回复 host 任务 (POST /api/plugin/host/reply)."""
+        path = "/api/plugin/host/reply"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def get_openapi(self, **kwargs: Any) -> Any:
+        """本 OpenAPI 文档 (GET /openapi.json)."""
+        path = "/openapi.json"
+        payload = None
+        return self._request("GET", path, json_body=payload, **kwargs)
+
+    def get_swagger(self, **kwargs: Any) -> Any:
+        """Swagger UI 页面 (GET /swagger)."""
+        path = "/swagger"
+        payload = None
+        return self._request("GET", path, json_body=payload, **kwargs)
+
+    def get_pcbview(self, session: Optional[str] = None, path: Optional[str] = None, readonly: Optional[str] = None, **kwargs: Any) -> Any:
+        """浏览器 pcbcloud_view 壳 (GET /pcbview)."""
+        path = "/pcbview"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if path is not None:
+            q["path"] = str(path)
+        if readonly is not None:
+            q["readonly"] = str(readonly)
+        payload = None
+        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+
+    def create_session_sample(self, readonly: bool = False) -> Any:
+        """用捆绑样例 samples/04_all_basics.hqpcbx 申请会话。"""
+        return self.create_session(body={"board": SAMPLE_BOARD, "readonly": bool(readonly)})

@@ -1,0 +1,112 @@
+title: "Layer Stack"
+modal: true
+statusText: "Layer Stack"
+window:
+  width: 951
+  height: 566
+scroll:
+  enabled: true
+  vertical: auto
+  horizontal: auto
+data:
+  loading: true
+  showCloseConfirm: false
+  savingClose: false
+  closeSaveError: ""
+  closeEditToken: "0"
+  loadError: ""
+  notice: ""
+  revision: 0
+  defaultLayerCount: 2
+  physicalInsertPosition: "below"
+  physicalLayerType: "conductor"
+  systemInsertPosition: "above"
+  scope: "current"
+  isCurrentScope: true
+  isDefaultScope: false
+  currentTemplate:
+    title: "加载中"
+    boardThickness: "—"
+    signalLayers: 0
+    planeLayers: 0
+  defaultTemplates: []
+  activeTemplate:
+    title: "加载中"
+    boardThickness: "—"
+    thicknessWithoutMasks: "—"
+    signalLayers: 0
+    planeLayers: 0
+    physicalNodes: []
+    systemNodes: []
+    fpcEnabled: false
+  activeGridRows: []
+  gridEditEnabled: "false"
+  selection:
+    physicalInsertDirections: ["above", "below"]
+    insertBelowOnly: false
+    insertAboveOnly: false
+    tab: "physical"
+    isPhysical: true
+    isSystem: false
+    selectedNodeIds: []
+    selectedNodeId: ""
+    selectedRowLabel: "未选择层。"
+  validation:
+    session: []
+  capabilities:
+    scopeCurrent: { visible: true, enabled: true, disabled: false }
+    scopeDefault: { visible: true, enabled: true, disabled: false }
+    physicalTab: { visible: true, enabled: true, disabled: false }
+    systemTab: { visible: true, enabled: true, disabled: false }
+    defaultTemplateList: { visible: false }
+    selectDefaultTemplate: { visible: false, enabled: false, disabled: true }
+    toggleFpc: { visible: true, enabled: false, disabled: true }
+    addLayer: { visible: true, enabled: true, disabled: false }
+    insertPosition: { visible: true, enabled: true, disabled: false }
+    layerType: { visible: true, enabled: true, disabled: false }
+    deleteLayer: { visible: true, enabled: true, disabled: false }
+    addSystemLayer: { visible: true, enabled: true, disabled: false }
+    systemInsertPosition: { visible: true, enabled: true, disabled: false }
+    deleteSystemLayer: { visible: true, enabled: true, disabled: false }
+    currentImport: { visible: true, enabled: false, disabled: true }
+    saveAsTemplate: { visible: true, enabled: false, disabled: true }
+    templateAdd: { visible: true, enabled: false, disabled: true }
+    templateCopy: { visible: true, enabled: false, disabled: true }
+    templateDelete: { visible: true, enabled: false, disabled: true }
+    templateAssign: { visible: true, enabled: false, disabled: true }
+    defaultImport: { visible: true, enabled: false, disabled: true }
+    restoreDefaults: { visible: true, enabled: false, disabled: true }
+    cancel: { visible: true, enabled: true, disabled: false }
+    apply: { visible: true, enabled: false, disabled: true }
+    confirm: { visible: true, enabled: false, disabled: true }
+  scopeTitle: "作用域"
+  currentScopeLabel: "Current"
+  defaultScopeLabel: "Default"
+  currentSummaryTitle: "当前工程"
+  defaultTemplatesTitle: "Layer stack template"
+  boardThicknessLabel: "板厚"
+  totalThicknessLabel: "总厚度"
+  thicknessWithoutMasksLabel: "厚度（不含阻焊）"
+  signalLayersLabel: "Signal 层数"
+  planeLayersLabel: "Plane 层数"
+  physicalTabLabel: "Physical"
+  systemTabLabel: "System"
+  fpcLabel: "FPC mode"
+  currentImportLabel: "Import"
+  saveAsTemplateLabel: "Save as template"
+  templateAddLabel: "Add"
+  templateCopyLabel: "Copy"
+  templateDeleteLabel: "Delete"
+  templateAssignLabel: "Apply to current"
+  layerCountLabel: "New"
+  defaultImportLabel: "Import"
+  restoreDefaultsLabel: "Restore default"
+  addLayerLabel: "Add layer"
+  deleteLayerLabel: "Delete layer"
+  aboveLabel: "Above"
+  belowLabel: "Below"
+  conductorLabel: "Conductor"
+  dielectricLabel: "Dielectric"
+  cancelLabel: "取消"
+  applyLabel: "保存"
+  confirmLabel: "确定"

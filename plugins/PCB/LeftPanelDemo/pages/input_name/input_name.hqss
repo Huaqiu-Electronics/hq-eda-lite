@@ -1,0 +1,53 @@
+/* 独立命名弹窗：Name 一行、输入框整行、OK/Cancel 右对齐。
+   颜色一律用宿主 global.hqss 的 --hq-* 语义令牌，深浅主题自动跟随。 */
+
+:root {
+  --hqml-spacing: 2px;
+}
+
+.dialog-page {
+  width: 196px;
+  padding: 4px;
+  background-color: var(--hq-bg);
+  color: var(--hq-text);
+}
+
+.name-label {
+  height: 16px;
+  color: var(--hq-text);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.name-input {
+  width: 188px;
+  height: 22px;
+  border: 1px solid var(--hq-accent);
+  background-color: var(--hq-surface);
+  color: var(--hq-text);
+  font-size: 11px;
+}
+
+.button-row {
+  display: flex;
+  gap: 4px;
+  margin-top: 4px;
+  height: 22px;
+}
+
+.button-spacer {
+  width: 72px;
+  height: 20px;
+}
+
+/* 自绘按钮：<button> 组件自带内边距导致文字被省略且尺寸不可控，改用 div + on-click。 */
+.dlg-btn {
+  width: 54px;
+  height: 20px;
+  border: 1px solid var(--hq-border);
+  background-color: var(--hq-surface);
+  color: var(--hq-text);
+  font-size: 11px;
+  line-height: 20px;
+  text-align: center;
+}

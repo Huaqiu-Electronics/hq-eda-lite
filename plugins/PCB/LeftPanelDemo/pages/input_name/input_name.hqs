@@ -1,0 +1,34 @@
+/**
+ * @file input_name.hqs
+ * @brief 独立命名弹窗：确认时经 hqa.confirmName 把名字回传宿主（main.js），再关闭自身。
+ */
+
+Page({
+  data: {},
+
+  onLoad(option) {
+    console.log("[input_name] onLoad", option);
+  },
+
+  methods: {
+    confirmName() {
+      var name = String(this.data.inputName || "").trim();
+      if (!name) {
+        this.setData({ status: String(this.data.nameRequiredStatus || "Name required") });
+        return;
+      }
+      if (this.hqa && typeof this.hqa.confirmName === "function") {
+        this.hqa.confirmName(name);
+      }
+      if (this.dlg && typeof this.dlg.close === "function") {
+        this.dlg.close();
+      }
+    },
+
+    cancelName() {
+      if (this.dlg && typeof this.dlg.close === "function") {
+        this.dlg.close();
+      }
+    },
+  },
+});

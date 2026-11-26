@@ -1,0 +1,6 @@
+plugin.wasm
+plugin.wasip2.wasm
+*.wasm.raw
+# M6 jco 产物本地生成（scripts/jco_transpile_tip.sh）；体积大，不入库。
+jco/
+.cache/

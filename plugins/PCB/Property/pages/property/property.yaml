@@ -1,0 +1,115 @@
+title: "Property"
+modal: false
+scroll:
+  enabled: true
+  vertical: auto
+  horizontal: off
+data:
+  activeTab: "select"
+  tabSelect: "Select"
+  tabSnap: "Snap"
+  applyText: "Apply"
+  colProperty: "Property"
+  colValue: "Value"
+  selectSummaryPrimary: "Multiple objects ( 0 )"
+  selectSummarySecondary: "None"
+  selectPropertyRows: []
+  propertyApplyAvailable: false
+  filterAllOn: "All on"
+  filterAllOff: "All off"
+  filterTrack: "Track"
+  filterTrackSegment: "Track segment"
+  filterLine: "Line"
+  filterVia: "Via"
+  filterMechanical: "Mechanical"
+  filterTestpoint: "Testpoint"
+  filterArea: "Area"
+  filterTeardrop: "Teardrop"
+  filterComponent: "Component"
+  filterPin: "Pin"
+  filterPad: "Pad"
+  filterComponentSymbol: "Component symbol"
+  filterDrillHole: "Drill hole"
+  filterSlotHole: "Slot hole"
+  filterHoleSymbol: "Hole symbol"
+  filterHoleCharacter: "Hole character"
+  filterRats: "Rats"
+  filterText: "Text"
+  filterDimension: "Dimension"
+  snapAllOnLabel: "All on"
+  snapAllOffLabel: "All off"
+  snapGroupSegment: "Segment"
+  snapGroupArc: "Arc"
+  snapGroupPad: "Pad"
+  snapGroupShape: "Shape"
+  snapGroupFootprint: "Footprint"
+  snapVertex: "Vertex"
+  snapMidpoint: "Midpoint"
+  snapIntersection: "Intersection"
+  snapEdgeNonZero: "Edge(non-0 width)"
+  snapCenterLine: "Center line"
+  snapEnd: "End"
+  snapCenterPoint: "Center point"
+  snapCornerPoint: "Corner point"
+  snapEdge: "Edge"
+  snapOrigin: "Origin"
+  selectAllOn: false
+  selectAllOff: true
+  selectTrack: false
+  selectTrackSegment: false
+  selectLine: false
+  selectVia: false
+  selectMechanical: false
+  selectTestpoint: false
+  selectArea: false
+  selectTeardrop: false
+  selectComponent: false
+  selectPin: false
+  selectPad: false
+  selectComponentSymbol: false
+  selectDrillHole: false
+  selectSlotHole: false
+  selectHoleSymbol: false
+  selectHoleCharacter: false
+  selectRats: false
+  selectText: false
+  selectDimension: false
+  selectTrackDisabled: false
+  selectTrackSegmentDisabled: false
+  selectLineDisabled: false
+  selectViaDisabled: false
+  selectMechanicalDisabled: false
+  selectTestpointDisabled: false
+  selectAreaDisabled: false
+  selectTeardropDisabled: false
+  selectComponentDisabled: false
+  selectPinDisabled: false
+  selectPadDisabled: false
+  selectComponentSymbolDisabled: false
+  selectDrillHoleDisabled: false
+  selectSlotHoleDisabled: false
+  selectHoleSymbolDisabled: false
+  selectHoleCharacterDisabled: false
+  selectRatsDisabled: false
+  selectTextDisabled: false
+  selectDimensionDisabled: false
+  snapCheckboxCheckedIcon: "icons/light/checked.png"
+  snapCheckboxUncheckedIcon: "icons/light/unchecked.png"
+  snapAllOn: false
+  snapAllOff: true
+  snapSegmentVertex: false
+  snapSegmentMidpoint: false
+  snapSegmentIntersection: false
+  snapSegmentEdge: false
+  snapSegmentCenterLine: false
+  snapArcEnd: false
+  snapArcMidpoint: false
+  snapArcCenterPoint: false
+  snapArcCornerPoint: false
+  snapArcEdge: false
+  snapArcCenterLine: false
+  snapPadCenterPoint: false
+  snapPadEdge: false
+  snapShapeCenterPoint: false
+  snapFootprintCenterPoint: false
+  snapFootprintOrigin: false

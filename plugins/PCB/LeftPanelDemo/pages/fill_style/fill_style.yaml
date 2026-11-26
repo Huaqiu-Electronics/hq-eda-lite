@@ -1,0 +1,126 @@
+title: "Display Mode"
+modal: true
+statusText: "Fill style"
+window:
+  width: 470
+  height: 450
+data:
+  basicColorsLabel: "Basic Colors"
+  customColorsLabel: "Custom Colors"
+  customColor0: "#555555"
+  customColor1: "#555555"
+  customColor2: "#555555"
+  customColor3: "#555555"
+  customColor4: "#555555"
+  customColor5: "#555555"
+  customColor6: "#555555"
+  customColor7: "#555555"
+  customColor8: "#555555"
+  displayModeLabel: "Display Mode"
+  optionsLabel: "Options"
+  outlineLabel: "Outline"
+  solidLabel: "Solid"
+  lineLabel: "Line"
+  hatchLabel: "Hatch"
+  angleLabel: "Angle(°):"
+  pitchLabel: "Pitch(px):"
+  widthLabel: "Width(px):"
+  okLabel: "OK"
+  cancelLabel: "Cancel"
+  dialogPageWidth: "470"
+  dialogPageHeight: "450"
+  openScene: "all_hatch"
+  showColor: true
+  showLineHatch: true
+  showHatchOptions: true
+  showOutlineSolid: true
+  colorValue: "#e51f36"
+  alphaValue: "100"
+  modeValue: "line"
+  modeOutline: false
+  modeOutlineOff: true
+  modeSolid: false
+  modeSolidOff: true
+  modeLine: true
+  modeLineOff: false
+  modeHatch: false
+  modeHatchOff: true
+  basicColors:
+    - { color: "#aa0000", selected: true, selectedOff: false }
+    - { color: "#ff0000", selected: false, selectedOff: true }
+    - { color: "#ff9900", selected: false, selectedOff: true }
+    - { color: "#ffff00", selected: false, selectedOff: true }
+    - { color: "#00ff00", selected: false, selectedOff: true }
+    - { color: "#00dddd", selected: false, selectedOff: true }
+    - { color: "#4488dd", selected: false, selectedOff: true }
+    - { color: "#dd7766", selected: false, selectedOff: true }
+    - { color: "#e59a9a", selected: false, selectedOff: true }
+    - { color: "#f2cd8b", selected: false, selectedOff: true }
+    - { color: "#eee18c", selected: false, selectedOff: true }
+    - { color: "#afd096", selected: false, selectedOff: true }
+    - { color: "#a9c9c0", selected: false, selectedOff: true }
+    - { color: "#9dbce5", selected: false, selectedOff: true }
+    - { color: "#cc2200", selected: false, selectedOff: true }
+    - { color: "#dd0000", selected: false, selectedOff: true }
+    - { color: "#e8942f", selected: false, selectedOff: true }
+    - { color: "#f0bd27", selected: false, selectedOff: true }
+    - { color: "#69a849", selected: false, selectedOff: true }
+    - { color: "#438b8d", selected: false, selectedOff: true }
+    - { color: "#f4f4e8", selected: false, selectedOff: true }
+  customColors:
+    - { color: "#555555", selected: false, selectedOff: true }
+    - { color: "#555555", selected: false, selectedOff: true }
+    - { color: "#555555", selected: false, selectedOff: true }
+    - { color: "#555555", selected: false, selectedOff: true }
+    - { color: "#555555", selected: false, selectedOff: true }
+    - { color: "#555555", selected: false, selectedOff: true }
+    - { color: "#555555", selected: false, selectedOff: true }
+    - { color: "#555555", selected: false, selectedOff: true }
+    - { color: "#555555", selected: false, selectedOff: true }
+  angleValue: "45"
+  lineRotation: "45"
+  crossRotation: "135"
+  angle0: false
+  angle0Off: true
+  angle45: true
+  angle45Off: false
+  angle90: false
+  angle90Off: true
+  angle135: false
+  angle135Off: true
+  pitchOptions:
+    - "1"
+    - "2"
+    - "3"
+    - "4"
+    - "5"
+    - "6"
+    - "7"
+    - "8"
+    - "9"
+    - "10"
+    - "11"
+    - "12"
+    - "13"
+    - "14"
+    - "15"
+  pitchIndex: "4"
+  pitchValue: "5"
+  widthOptions:
+    - "1"
+    - "2"
+    - "3"
+    - "4"
+    - "5"
+    - "6"
+    - "7"
+    - "8"
+    - "9"
+    - "10"
+    - "11"
+    - "12"
+    - "13"
+    - "14"
+    - "15"
+  widthIndex: "0"
+  widthValue: "1"

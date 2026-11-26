@@ -1,0 +1,572 @@
+/**
+ * hqpcb-lite OpenAPI 3.0（Swagger 示例默认用 samples/04_all_basics.hqpcbx）。
+ */
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+
+/**
+ * lite/samples/04_all_basics.hqpcbx 绝对路径（Try it out 可直接用）。
+ * @returns {string}
+ */
+function sampleBoardPath() {
+  return path.resolve(__dirname, "..", "..", "samples", "04_all_basics.hqpcbx");
+}
+
+/**
+ * @param {{version?:string, sessionMode?:string, sampleBoard?:string}} [opts]
+ * @returns {object}
+ */
+function buildOpenApi(opts) {
+  opts = opts || {};
+  const version = String(opts.version || "0.1.0");
+  const sessionMode = String(opts.sessionMode || "multi");
+  const sample =
+    String(opts.sampleBoard || "").trim() || sampleBoardPath();
+  const sampleExists = fs.existsSync(sample);
+
+  const sessionSchema = {
+    type: "object",
+    properties: {
+      id: { type: "string", description: "会话 id" },
+      board: { type: "string", description: "板文件绝对路径" },
+      readonly: { type: "boolean" },
+      createdAt: { type: "string", format: "date-time" },
+      viewUrl: { type: "string", description: "浏览器打开 URL" },
+      mode: { type: "string", enum: ["multi", "single"] },
+    },
+  };
+
+  return {
+    openapi: "3.0.3",
+    info: {
+      title: "hqpcb-lite",
+      description:
+        "独立 Node HTTP 网关：会话（multi|single）+ Scene + 插件静态。仅 REST，无 Arrow/RPC。" +
+        "当前 sessionMode=" +
+        sessionMode +
+        "。\n\n" +
+        "**示例工程**：`samples/04_all_basics.hqpcbx`\n\n" +
+        "绝对路径（本机）：`" +
+        sample +
+        "`" +
+        (sampleExists ? "（文件存在）" : "（文件缺失，请检查 lite/samples）") +
+        "\n\n" +
+        "建议流程：`POST /api/session` → 用返回的 `viewUrl` 打开 → `GET /api/pcb/scene?session=`。",
+      version,
+    },
+    servers: [{ url: "/", description: "本机 hqpcb-lite" }],
+    tags: [
+      { name: "meta", description: "健康与信息" },
+      { name: "session", description: "会话申请 / 列举 / 关闭" },
+      { name: "pcb", description: "Scene / STEP / SSE / 通知" },
+      { name: "plugins", description: "插件清单与静态资源" },
+      { name: "host", description: "浏览器 Guest host op" },
+      { name: "docs", description: "本 OpenAPI / Swagger" },
+    ],
+    paths: {
+      "/api/health": {
+        get: {
+          tags: ["meta"],
+          summary: "健康检查",
+          responses: {
+            "200": {
+              description: "OK",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean" },
+                      port: { type: "integer" },
+                      version: { type: "string" },
+                      pid: { type: "integer" },
+                      host: { type: "string" },
+                      sessionMode: { type: "string" },
+                      sessions: { type: "integer" },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      "/api/info": {
+        get: {
+          tags: ["meta"],
+          summary: "进程与会话信息",
+          responses: {
+            "200": {
+              description: "OK",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean" },
+                      standalone: { type: "boolean" },
+                      sampleBoard: { type: "string" },
+                      sessions: { type: "array", items: sessionSchema },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      "/api/session": {
+        get: {
+          tags: ["session"],
+          summary: "列举会话",
+          responses: {
+            "200": {
+              description: "会话列表",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean" },
+                      mode: { type: "string" },
+                      sessions: { type: "array", items: sessionSchema },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        post: {
+          tags: ["session"],
+          summary: "申请会话（一会话 = 一板 + 一 viewUrl）",
+          description:
+            "示例使用捆绑样例 `samples/04_all_basics.hqpcbx`。single 模式下新建会替换旧会话。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["board"],
+                  properties: {
+                    board: {
+                      type: "string",
+                      description: "绝对路径 .hqpcb / .hqpcbx（亦接受 path）",
+                      example: sample,
+                    },
+                    path: { type: "string" },
+                    readonly: { type: "boolean", example: false },
+                    id: { type: "string", description: "可选固定会话 id" },
+                    sessionId: { type: "string" },
+                  },
+                },
+                examples: {
+                  all_basics: {
+                    summary: "samples/04_all_basics.hqpcbx",
+                    value: { board: sample, readonly: false },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": {
+              description: "已创建",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean" },
+                      session: sessionSchema,
+                    },
+                  },
+                },
+              },
+            },
+            "400": { description: "参数或板路径错误" },
+          },
+        },
+      },
+      "/api/session/{id}": {
+        get: {
+          tags: ["session"],
+          summary: "查询会话",
+          parameters: [
+            {
+              name: "id",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+              example: "demo01",
+            },
+          ],
+          responses: {
+            "200": {
+              description: "会话详情",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean" },
+                      session: sessionSchema,
+                    },
+                  },
+                },
+              },
+            },
+            "404": { description: "未知会话" },
+          },
+        },
+        delete: {
+          tags: ["session"],
+          summary: "关闭会话",
+          parameters: [
+            {
+              name: "id",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "已关闭" },
+            "404": { description: "未知会话" },
+          },
+        },
+      },
+      "/api/pcb/scene": {
+        get: {
+          tags: ["pcb"],
+          summary: "Cloud Scene（gzip NDJSON）",
+          description:
+            "优先 `session=`；也可用 `path=` 直接指向样例板（无需先建会话）。",
+          parameters: [
+            {
+              name: "session",
+              in: "query",
+              schema: { type: "string" },
+              description: "会话 id（优先）",
+            },
+            {
+              name: "path",
+              in: "query",
+              schema: { type: "string" },
+              description: "板绝对路径（无会话时）",
+              example: sample,
+            },
+          ],
+          responses: {
+            "200": {
+              description: "gzip NDJSON",
+              content: {
+                "application/x-ndjson": {
+                  schema: { type: "string", format: "binary" },
+                },
+              },
+            },
+            "400": { description: "缺少 session/path" },
+            "404": { description: "板不存在" },
+          },
+        },
+      },
+      "/api/pcb/step": {
+        get: {
+          tags: ["pcb"],
+          summary: "按 def 取 STEP 二进制",
+          parameters: [
+            {
+              name: "def",
+              in: "query",
+              required: true,
+              schema: { type: "string" },
+              example: "Footprint:R_0805",
+            },
+            {
+              name: "session",
+              in: "query",
+              schema: { type: "string" },
+            },
+            {
+              name: "path",
+              in: "query",
+              schema: { type: "string" },
+              example: sample,
+            },
+          ],
+          responses: {
+            "200": {
+              description: "octet-stream",
+              content: {
+                "application/octet-stream": {
+                  schema: { type: "string", format: "binary" },
+                },
+              },
+            },
+            "404": { description: "未找到" },
+          },
+        },
+      },
+      "/api/pcb/events": {
+        get: {
+          tags: ["pcb"],
+          summary: "SSE 事件流",
+          parameters: [
+            {
+              name: "session",
+              in: "query",
+              schema: { type: "string" },
+              description: "绑定会话 SSE；缺省为全局 hub",
+            },
+          ],
+          responses: {
+            "200": {
+              description: "text/event-stream",
+              content: {
+                "text/event-stream": { schema: { type: "string" } },
+              },
+            },
+          },
+        },
+      },
+      "/api/pcb/notify": {
+        post: {
+          tags: ["pcb"],
+          summary: "推送 scene.reload / patch",
+          requestBody: {
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    session: { type: "string" },
+                    reload: { type: "string", example: "manual" },
+                  },
+                },
+                examples: {
+                  reload_all_basics: {
+                    summary: "触发 reload",
+                    value: { reload: "manual" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已广播" },
+          },
+        },
+      },
+      "/api/pcb/shutdown": {
+        post: {
+          tags: ["pcb"],
+          summary: "关闭 lite 进程",
+          responses: {
+            "200": { description: "即将停止" },
+          },
+        },
+      },
+      "/api/plugins": {
+        get: {
+          tags: ["plugins"],
+          summary: "插件清单",
+          responses: {
+            "200": {
+              description: "插件列表",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean" },
+                      plugins: { type: "array", items: { type: "object" } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      "/api/plugins/{id}/{file}": {
+        get: {
+          tags: ["plugins"],
+          summary: "插件静态文件",
+          parameters: [
+            {
+              name: "id",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+            {
+              name: "file",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          responses: {
+            "200": { description: "文件内容" },
+            "404": { description: "不存在" },
+          },
+        },
+      },
+      "/api/plugin/host": {
+        post: {
+          tags: ["host"],
+          summary: "兑现 Guest host op（本机独立）",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["op"],
+                  properties: {
+                    op: {
+                      type: "string",
+                      description: "如 project_path / execute_cmdlet",
+                    },
+                    args: { type: "object" },
+                  },
+                },
+                examples: {
+                  ping: {
+                    summary: "ping",
+                    value: { op: "execute_cmdlet", args: { line: "ping" } },
+                  },
+                  project_path_sample: {
+                    summary: "project_path → 04_all_basics",
+                    value: { op: "project_path", args: { path: sample } },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description: "结果",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean" },
+                      result: { type: "string" },
+                      error: { type: "string" },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      "/api/plugin/host/pull": {
+        get: {
+          tags: ["host"],
+          summary: "拉取挂起的 host 任务（可选桥）",
+          parameters: [
+            {
+              name: "wait",
+              in: "query",
+              schema: { type: "integer", maximum: 25000 },
+            },
+          ],
+          responses: {
+            "200": { description: "任务或 empty" },
+          },
+        },
+      },
+      "/api/plugin/host/reply": {
+        post: {
+          tags: ["host"],
+          summary: "回复 host 任务",
+          requestBody: {
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    id: { type: "string" },
+                    ok: { type: "boolean" },
+                    result: { type: "string" },
+                    error: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "是否完成" },
+          },
+        },
+      },
+      "/openapi.json": {
+        get: {
+          tags: ["docs"],
+          summary: "本 OpenAPI 文档",
+          responses: {
+            "200": {
+              description: "OpenAPI 3 JSON",
+              content: {
+                "application/json": { schema: { type: "object" } },
+              },
+            },
+          },
+        },
+      },
+      "/swagger": {
+        get: {
+          tags: ["docs"],
+          summary: "Swagger UI 页面",
+          responses: {
+            "200": {
+              description: "HTML",
+              content: {
+                "text/html": { schema: { type: "string" } },
+              },
+            },
+          },
+        },
+      },
+      "/pcbview": {
+        get: {
+          tags: ["meta"],
+          summary: "浏览器 pcbcloud_view 壳",
+          description: "可用样例板 path 直接打开（或先 POST /api/session 再用 session=）。",
+          parameters: [
+            {
+              name: "session",
+              in: "query",
+              schema: { type: "string" },
+            },
+            {
+              name: "path",
+              in: "query",
+              schema: { type: "string" },
+              example: sample,
+            },
+            {
+              name: "readonly",
+              in: "query",
+              schema: { type: "string", enum: ["0", "1"] },
+              example: "0",
+            },
+          ],
+          responses: {
+            "200": { description: "HTML" },
+          },
+        },
+      },
+    },
+    "x-sample-board": sample,
+  };
+}
+
+module.exports = { buildOpenApi, sampleBoardPath };

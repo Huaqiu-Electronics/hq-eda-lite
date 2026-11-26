@@ -1,0 +1,1184 @@
+/**
+ * @file left_panel.hqs
+ * @brief 管理层显示 Dock 原型的静态行表与轻量交互状态。
+ */
+
+function boolText(v) {
+  return v ? "o" : "-";
+}
+
+function ds(e) {
+  return e && e.currentTarget && e.currentTarget.dataset ? e.currentTarget.dataset : {};
+}
+
+function toIndex(v) {
+  var n = Number(v);
+  return isFinite(n) && n >= 0 ? Math.floor(n) : -1;
+}
+
+/**
+ * data 经 C++ QVariantList 转回 JS 后可能是仅含 length 的类数组对象，
+ * Array.isArray 为 false；统一转成真数组再处理。
+ */
+function listOf(v) {
+  if (Array.isArray(v)) {
+    return v;
+  }
+  var out = [];
+  if (v && typeof v === "object" && typeof v.length === "number") {
+    for (var i = 0; i < v.length; i++) {
+      out.push(v[i]);
+    }
+  }
+  return out;
+}
+
+function cloneValue(v) {
+  if (Array.isArray(v)) {
+    return v.map(function (item) {
+      return cloneValue(item);
+    });
+  }
+  if (v && typeof v === "object" && typeof v.length === "number") {
+    return listOf(v).map(function (item) {
+      return cloneValue(item);
+    });
+  }
+  if (v && typeof v === "object") {
+    var copy = {};
+    for (var k in v) {
+      if (Object.prototype.hasOwnProperty.call(v, k)) {
+        copy[k] = cloneValue(v[k]);
+      }
+    }
+    return copy;
+  }
+  return v;
+}
+
+function cloneRows(rows) {
+  var src = listOf(rows);
+  return src.map(function (row) {
+    var copy = {};
+    for (var k in row) {
+      if (Object.prototype.hasOwnProperty.call(row, k)) {
+        copy[k] = cloneValue(row[k]);
+      }
+    }
+    return copy;
+  });
+}
+
+function cloneTree(nodes) {
+  return listOf(nodes).map(function (node) {
+    var copy = {};
+    for (var k in node) {
+      if (Object.prototype.hasOwnProperty.call(node, k) && k !== "children") {
+        copy[k] = cloneValue(node[k]);
+      }
+    }
+    var children = listOf(node.children);
+    if (children.length) {
+      copy.children = cloneTree(children);
+    }
+    return copy;
+  });
+}
+
+function setTreeVisible(nodes, visible) {
+  listOf(nodes).forEach(function (node) {
+    if (node.visible !== undefined) {
+      node.visible = visible;
+    }
+    setTreeVisible(node.children, visible);
+  });
+}
+
+function setTreeFillMode(nodes, mode) {
+  listOf(nodes).forEach(function (node) {
+    if (node.color !== undefined && node.color !== null && String(node.color || "").length > 0) {
+      node.fillMode = mode;
+    }
+    setTreeFillMode(node.children, mode);
+  });
+}
+
+function collectTreeIds(nodes, out) {
+  listOf(nodes).forEach(function (node) {
+    out.push(String(node.id));
+    collectTreeIds(node.children, out);
+  });
+}
+
+function setTreeNodeVisible(nodes, key, on) {
+  var list = listOf(nodes);
+  for (var i = 0; i < list.length; i++) {
+    if (String(list[i].id) === key) {
+      list[i].visible = on;
+      return true;
+    }
+    if (setTreeNodeVisible(list[i].children, key, on)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 就地改写可见性（不换节点引用）：命中节点后可选级联子树，并向上重算 group.visible。
+ * tree-view 点眼睛已 __pcbBuildFlat；页面禁止再 setData(layerTree) 以免 ~200ms 整表重建。
+ * @param {*} nodes 层/View 树根（与 this.data 同源）。
+ * @param {string} key 目标节点 id。
+ * @param {boolean} on 目标可见性。
+ * @return {boolean} 是否命中并改写。
+ */
+function mutateTreeVisibleInPlace(nodes, key, on) {
+  var list = listOf(nodes);
+  for (var i = 0; i < list.length; i++) {
+    var node = list[i];
+    if (!node || typeof node !== "object") {
+      continue;
+    }
+    // 命中：写自身，分组则级联子层（与 cmdlet / 指纹对齐）。
+    if (String(node.id) === key) {
+      node.visible = on;
+      var kids = listOf(node.children);
+      if (kids.length) {
+        setTreeVisible(kids, on);
+      }
+      return true;
+    }
+    if (mutateTreeVisibleInPlace(node.children, key, on)) {
+      // 祖先 group.visible 与「任一子可见」保持一致，供 allVisible / 指纹。
+      node.visible = anyChildVisible(node.children);
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 浅拷贝节点（children 仍共用引用，供路径克隆）。
+ * @param {object} node 原节点。
+ * @return {object} 新对象。
+ */
+function shallowCopyNode(node) {
+  var copy = {};
+  if (!node || typeof node !== "object") {
+    return copy;
+  }
+  for (var k in node) {
+    if (Object.prototype.hasOwnProperty.call(node, k)) {
+      copy[k] = node[k];
+    }
+  }
+  return copy;
+}
+
+/**
+ * 子节点是否任一可见（与层表 query 里 group.visible 推导一致）。
+ * @param {Array} children 子节点列表。
+ * @return {boolean}
+ */
+function anyChildVisible(children) {
+  var list = listOf(children);
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && list[i].visible !== false) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 深拷贝子树并把所有带 visible 的节点设为 on（分组眼睛级联用）。
+ * @param {Array} nodes 子树。
+ * @param {boolean} on 目标可见性。
+ * @return {Array} 新子树。
+ */
+function cloneSubtreeSetVisible(nodes, on) {
+  return listOf(nodes).map(function (node) {
+    var copy = shallowCopyNode(node);
+    if (copy.visible !== undefined) {
+      copy.visible = on;
+    }
+    var kids = listOf(node.children);
+    if (kids.length) {
+      copy.children = cloneSubtreeSetVisible(kids, on);
+    }
+    return copy;
+  });
+}
+
+/**
+ * 路径克隆更新可见性：未改动的兄弟子树保持原引用，避免整树 cloneTree + setData。
+ * 点到分组时级联子层，并向上重算 group.visible，便于 snapshot 指纹命中跳过二次 setData。
+ * @param {Array} nodes 原树。
+ * @param {string} key 目标节点 id。
+ * @param {boolean} on 目标可见性。
+ * @return {Array} 若命中则新根数组，否则原引用。
+ */
+function patchTreeNodeVisible(nodes, key, on) {
+  var list = listOf(nodes);
+  var changed = false;
+  var out = [];
+  for (var i = 0; i < list.length; i++) {
+    var node = list[i];
+    if (!node || typeof node !== "object") {
+      out.push(node);
+      continue;
+    }
+    if (String(node.id) === key) {
+      var hit = shallowCopyNode(node);
+      hit.visible = on;
+      var hitKids = listOf(node.children);
+      if (hitKids.length) {
+        // 分组眼睛：子层一并改，与 applyLayerVisibleCmdletForKey 写宿主一致。
+        hit.children = cloneSubtreeSetVisible(hitKids, on);
+      }
+      out.push(hit);
+      changed = true;
+      continue;
+    }
+    var childList = listOf(node.children);
+    if (childList.length) {
+      var newChildren = patchTreeNodeVisible(childList, key, on);
+      if (newChildren !== childList) {
+        var gcopy = shallowCopyNode(node);
+        gcopy.children = newChildren;
+        gcopy.visible = anyChildVisible(newChildren);
+        out.push(gcopy);
+        changed = true;
+        continue;
+      }
+    }
+    out.push(node);
+  }
+  return changed ? out : nodes;
+}
+
+/**
+ * 判断是否为层树叶子（可单独开关显示）；不依赖 kind/isLayer，避免 setData 往返丢字段。
+ * @param {object} node 树节点。
+ * @return {boolean} 无子节点且非显式 group 时为 true。
+ */
+function isLayerLeafNode(node) {
+  if (!node || typeof node !== "object") {
+    return false;
+  }
+  if (String(node.kind || "") === "group") {
+    return false;
+  }
+  if (listOf(node.children).length > 0) {
+    return false;
+  }
+  return !!(node.id != null && String(node.id) !== "");
+}
+
+/**
+ * 收集「仅显示此节点」时需要保持可见的层 id / layerType（含分组下全部叶子层）。
+ * @param {object} node 目标树节点。
+ * @param {object} keepSet 输出：层 id -> true。
+ * @param {number[]} [keepTypes] 可选输出：叶子上的 layerType 整型（供 only_this 避免层名空格拆词）。
+ */
+function collectOnlyThisLayerIds(node, keepSet, keepTypes) {
+  if (!node || typeof node !== "object") {
+    return;
+  }
+  var children = listOf(node.children);
+  if (children.length) {
+    children.forEach(function (child) {
+      collectOnlyThisLayerIds(child, keepSet, keepTypes);
+    });
+    return;
+  }
+  if (!isLayerLeafNode(node) && !isLayerTreeNode(node)) {
+    return;
+  }
+  var id = String(node.id || "");
+  if (!id) {
+    return;
+  }
+  keepSet[id] = true;
+  if (keepTypes && typeof keepTypes.push === "function") {
+    // Conductor1 的 layerType 为 0，不能用「非 0」判断。
+    if (node.layerType != null && node.layerType !== "") {
+      var lt = Number(node.layerType);
+      if (isFinite(lt) && lt >= 0) {
+        keepTypes.push(lt);
+      }
+    }
+  }
+}
+
+/**
+ * 将层树可见性改为仅保留 keepSet 中的叶子层；分组可见性由子层推导。
+ * @param {Array} nodes 层树根列表。
+ * @param {object} keepSet 应保持可见的层 id 集合。
+ * @return {boolean} 是否仍有任一叶子层可见。
+ */
+function applyOnlyThisVisibility(nodes, keepSet) {
+  var anyVisible = false;
+  listOf(nodes).forEach(function (node) {
+    if (!node || typeof node !== "object") {
+      return;
+    }
+    var children = listOf(node.children);
+    if (children.length) {
+      var childAny = applyOnlyThisVisibility(children, keepSet);
+      node.visible = childAny;
+      if (childAny) {
+        anyVisible = true;
+      }
+      return;
+    }
+    if (!isLayerLeafNode(node) && !isLayerTreeNode(node)) {
+      return;
+    }
+    node.visible = !!keepSet[String(node.id)];
+    if (node.visible) {
+      anyVisible = true;
+    }
+  });
+  return anyVisible;
+}
+
+function findTreeNodeById(nodes, key) {
+  var list = listOf(nodes);
+  for (var i = 0; i < list.length; i++) {
+    if (String(list[i].id) === key) {
+      return list[i];
+    }
+    var child = findTreeNodeById(list[i].children, key);
+    if (child) {
+      return child;
+    }
+  }
+  return null;
+}
+
+function findTreeNodeVisibility(nodes, key, parentVisible) {
+  var list = listOf(nodes);
+  for (var i = 0; i < list.length; i++) {
+    var node = list[i];
+    var ownVisible = node.visible !== false;
+    var effectiveVisible = parentVisible && ownVisible;
+    if (String(node.id) === key) {
+      return {
+        node: node,
+        effectiveVisible: effectiveVisible,
+      };
+    }
+    var child = findTreeNodeVisibility(node.children, key, effectiveVisible);
+    if (child) {
+      return child;
+    }
+  }
+  return null;
+}
+
+function styleTargetFromNode(node, effectiveVisible, scope) {
+  var fillMode = String((node && node.fillMode) || "");
+  if (!fillMode && node && node.outline) {
+    fillMode = "outline";
+  }
+  if (!fillMode) {
+    fillMode = scope === "view" ? "solid" : "";
+  }
+  return {
+    id: String((node && node.id) || ""),
+    title: String((node && (node.title || node.name)) || ""),
+    scope: String(scope || ""),
+    color: String((node && node.color) || ""),
+    fillMode: fillMode,
+    fillAngle: Number(node && node.fillAngle) || 0,
+    fillPitch: Number(node && node.fillPitch) || 0,
+    fillWidth: Number(node && node.fillWidth) || 0,
+    alpha: Number(node && node.alpha) || 0,
+    visible: node ? node.visible !== false : true,
+    effectiveVisible: !!effectiveVisible,
+  };
+}
+
+function rowVisible(row) {
+  return row && row.visible !== false && row.visibleText !== "-";
+}
+
+function isLayerTreeNode(node) {
+  return !!(node && node.id && (node.kind === "layer" || node.isLayer));
+}
+
+function isViewTreeNode(node) {
+  return !!(node && node.id && (node.kind === "view" || node.isView));
+}
+
+function forEachLayerNode(nodes, fn) {
+  listOf(nodes).forEach(function (node) {
+    if (!node || typeof node !== "object") {
+      return;
+    }
+    if (isLayerTreeNode(node)) {
+      fn(String(node.id), node);
+    }
+    forEachLayerNode(node.children, fn);
+  });
+}
+
+function forEachViewNode(nodes, fn) {
+  listOf(nodes).forEach(function (node) {
+    if (!node || typeof node !== "object") {
+      return;
+    }
+    if (isViewTreeNode(node)) {
+      fn(String(node.id), node);
+    }
+    forEachViewNode(node.children, fn);
+  });
+}
+
+function forEachVisibleLayerNode(nodes, fn) {
+  listOf(nodes).forEach(function (node) {
+    if (!node || typeof node !== "object") {
+      return;
+    }
+    if ((isLayerTreeNode(node) || isLayerLeafNode(node)) && node.visible !== undefined) {
+      fn(String(node.id), node.visible !== false);
+    }
+    forEachVisibleLayerNode(node.children, fn);
+  });
+}
+
+/**
+ * 判断层树中是否所有叶子层均为可见。
+ * @param {Array} nodes 层树根列表。
+ * @return {boolean} 存在叶子层且全部可见时为 true。
+ */
+function isAllLayersVisible(nodes) {
+  var found = false;
+  var allOn = true;
+  forEachVisibleLayerNode(nodes, function (_id, visible) {
+    found = true;
+    if (!visible) {
+      allOn = false;
+    }
+  });
+  return found && allOn;
+}
+
+/**
+ * 弹出系统原生右键菜单（经 hqa thenable 桥异步回传结果）。
+ * @param {object} page 当前页实例，须有 hqa.showContextMenu。
+ * @param {string[]} items 菜单项文案。
+ * @param {object} detail 右键事件 detail，可含 globalX/globalY。
+ * @param {function({ok:boolean, cancel:boolean, tapIndex:number, label:string}):void} onResult
+ *        点选或取消后的回调；hqa 返回 thenable，不可同步读 ok/tapIndex。
+ */
+function showLayerSystemMenu(page, items, detail, onResult) {
+  var empty = { ok: false, cancel: true, tapIndex: -1, label: "" };
+  function finish(res) {
+    if (typeof onResult === "function") {
+      onResult(res || empty);
+    }
+  }
+  if (!page || !page.hqa || typeof page.hqa.showContextMenu !== "function") {
+    console.log("[left_panel] showContextMenu unavailable");
+    finish(empty);
+    return;
+  }
+  var d = detail || {};
+  var opts = { items: listOf(items) };
+  var gx = Number(d.globalX);
+  var gy = Number(d.globalY);
+  if (isFinite(gx) && isFinite(gy)) {
+    opts.x = Math.round(gx);
+    opts.y = Math.round(gy);
+  }
+  try {
+    var ret = page.hqa.showContextMenu(opts);
+    if (ret && typeof ret.then === "function") {
+      ret.then(
+        function (res) {
+          finish(res);
+        },
+        function (err) {
+          console.log(
+            "[left_panel] showContextMenu rejected",
+            String(err && err.message ? err.message : err)
+          );
+          finish(empty);
+        }
+      );
+      return;
+    }
+    finish(ret);
+  } catch (err) {
+    console.log("[left_panel] showContextMenu failed", String(err && err.message ? err.message : err));
+    finish(empty);
+  }
+}
+
+function applyLayerVisibleCmdletForKey(page, tree, key, visible) {
+  if (!page || !page.hqa || typeof page.hqa.setLayerVisible !== "function") {
+    return;
+  }
+  var node = findTreeNodeById(tree, key);
+  if (!node) {
+    return;
+  }
+  if (isLayerTreeNode(node)) {
+    page.hqa.setLayerVisible(String(key), visible, "temp");
+    return;
+  }
+  forEachLayerNode(node.children, function (layerId) {
+    page.hqa.setLayerVisible(layerId, visible, "temp");
+  });
+}
+
+function applyViewVisibleCmdletForKey(page, tree, key, visible) {
+  if (!page || !page.hqa || typeof page.hqa.setViewVisible !== "function") {
+    return;
+  }
+  var node = findTreeNodeById(tree, key);
+  if (!node) {
+    return;
+  }
+  if (isViewTreeNode(node)) {
+    page.hqa.setViewVisible(String(key), visible);
+    return;
+  }
+  forEachViewNode(node.children, function (viewId) {
+    page.hqa.setViewVisible(viewId, visible);
+  });
+}
+
+function applyLayerDisplayBulkCmdlet(page, tree, stylePatch) {
+  if (!page || !page.hqa || typeof page.hqa.applyLayerDisplayBulkFromTree !== "function") {
+    return;
+  }
+  page.hqa.applyLayerDisplayBulkFromTree(tree, stylePatch);
+}
+
+function applyLayerVisibleCmdlet(page, tree) {
+  if (!page || !page.hqa || typeof page.hqa.setLayerVisible !== "function") {
+    return;
+  }
+  forEachVisibleLayerNode(tree, function (id, visible) {
+    page.hqa.setLayerVisible(id, visible, "temp");
+  });
+}
+
+function applyLayerSelectableCmdletForKey(page, tree, key, selectable) {
+  if (!page || !page.hqa || typeof page.hqa.setLayerSelectable !== "function") {
+    return;
+  }
+  var node = findTreeNodeById(tree, key);
+  if (!node) {
+    return;
+  }
+  if (isLayerTreeNode(node)) {
+    page.hqa.setLayerSelectable(String(key), selectable, "temp");
+    return;
+  }
+  forEachLayerNode(node.children, function (layerId) {
+    page.hqa.setLayerSelectable(layerId, selectable, "temp");
+  });
+}
+
+function applyLayerSelectableCmdlet(page, tree, checkedKeys) {
+  if (!page || !page.hqa || typeof page.hqa.setLayerSelectable !== "function") {
+    return;
+  }
+  var checked = listOf(checkedKeys);
+  var checkedSet = {};
+  for (var i = 0; i < checked.length; i++) {
+    checkedSet[String(checked[i])] = true;
+  }
+  forEachLayerNode(tree, function (layerId) {
+    page.hqa.setLayerSelectable(layerId, !!checkedSet[String(layerId)], "temp");
+  });
+}
+
+function allTreeIds(page) {
+  var ids = [];
+  collectTreeIds(page.data.layerTree, ids);
+  return ids;
+}
+
+function isAllChecked(page, checkedKeys) {
+  var total = allTreeIds(page);
+  if (!total.length) {
+    return false;
+  }
+  var checked = listOf(checkedKeys);
+  var set = {};
+  for (var j = 0; j < checked.length; j++) {
+    set[String(checked[j])] = true;
+  }
+  for (var i = 0; i < total.length; i++) {
+    if (!set[total[i]]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function setRows(page, key, rows, status) {
+  var patch = {};
+  patch[key] = rows;
+  patch.status = status || page.data.status;
+  page.setData(patch);
+}
+
+function setActiveTab(page, name) {
+  var isView = String(name || "layer") === "view";
+  page.setData({
+    activeTab: isView ? "view" : "layer",
+    showLayerTab: !isView,
+    showViewTab: isView,
+    status: "Tab -> " + (isView ? "view" : "layer"),
+  });
+}
+
+Page({
+  // 色块填充由这些字段驱动（tree-view 的 color-fill-* 绑定它们）。必须在初始 data 声明，
+  // 否则 hq_s_fillMode 等到首次 setData 才出现，且 line/hatch 需要 angle：未初始化时
+  // Number(undefined)=NaN 会让网格线画不出来。默认值与树生成器 color-fill-* 一致（45/4/1）。
+  data: {
+    fillMode: "solid",
+    fillAngle: "45",
+    fillPitch: "5",
+    fillWidth: "1",
+  },
+
+  onLoad(option) {
+    console.log("[left_panel] onLoad", option);
+    setActiveTab(this, this.data.activeTab || "layer");
+    this.setData({
+      allSelectable: isAllChecked(this, this.data.selectableLayerIds),
+      status: String(this.data.statusLoaded || "Layer display prototype ready"),
+    });
+  },
+
+  methods: {
+    openLayerTab() {
+      setActiveTab(this, "layer");
+    },
+
+    openViewTab() {
+      setActiveTab(this, "view");
+    },
+
+    onTabChange(e) {
+      var detail = e && e.detail ? e.detail : {};
+      setActiveTab(this, detail.name || "layer");
+    },
+
+    onLayerSetChange(e) {
+      var v = e && e.detail ? e.detail.value : "";
+      var idx = v && typeof v === "object" && v.value != null ? v.value : v;
+      var n = toIndex(idx);
+      var list = Array.isArray(this.data.layerSets) ? this.data.layerSets : [];
+      var name = list[n] || list[0] || "Default";
+      this.setData({
+        selectedLayerSetIndex: String(n >= 0 ? n : 0),
+        status: "Layer set -> " + name,
+      });
+    },
+
+    saveLayerSet() {
+      // 独立弹窗：经 hqa 让 main.js 调 runtime.showMPModal 打开 input_name 页；
+      // OK 后由 main.js 直接 setData 写回本页 layerSets。
+      if (this.hqa && typeof this.hqa.openSaveLayerSetDialog === "function") {
+        this.hqa.openSaveLayerSetDialog();
+        this.setData({ status: String(this.data.statusInputLayerSetName || "Input layer set name") });
+        return;
+      }
+      this.setData({ status: String(this.data.statusSaveDialogUnavailable || "Save dialog unavailable") });
+    },
+
+    importLayerSet() {
+      this.setData({ status: String(this.data.statusImportLayerSetMock || "Import layer set (mock)") });
+    },
+
+    exportLayerSet() {
+      this.setData({ status: String(this.data.statusExportLayerSetMock || "Export layer set (mock)") });
+    },
+
+    openFillStyleDialog() {
+      // 右键网格填充图标：独立弹窗配置填充样式；OK 后 main.js 直接 setData 写回本页。
+      if (this.hqa && typeof this.hqa.openFillStyleDialog === "function") {
+        this.hqa.openFillStyleDialog();
+        this.setData({ status: String(this.data.statusConfigureFillStyle || "Configure fill style") });
+        return;
+      }
+      this.setData({ status: String(this.data.statusFillStyleDialogUnavailable || "Fill style dialog unavailable") });
+    },
+
+    setAllFillMode(e) {
+      var mode = String(ds(e).fillMode || "solid");
+      var tree = cloneTree(this.data.layerTree);
+      setTreeFillMode(tree, mode);
+      this.setData({
+        layerTree: tree,
+        fillMode: mode,
+        status: "All fill mode -> " + mode,
+      });
+      applyLayerDisplayBulkCmdlet(this, tree, { mode: mode });
+    },
+
+    toggleAllVisible() {
+      // setData 全量推状态 ~200ms；setViewData 只推补丁（实测 ~3–30ms）且新树引用可触发 tree-view RebuildFlat。
+      var next = !this.data.allVisible;
+      var t0 = Date.now();
+      var tree = cloneTree(this.data.layerTree);
+      setTreeVisible(tree, next);
+      var cloneMs = Date.now() - t0;
+      var patch = {
+        layerTree: tree,
+        allVisible: next,
+        allVisibleText: boolText(next),
+        status: "All visible -> " + boolText(next),
+      };
+      var tPush = Date.now();
+      if (typeof this.setViewData === "function") {
+        this.setViewData(patch);
+      } else {
+        this.setData(patch);
+      }
+      console.log(
+        "[left_panel][layerSwitch] allVisiblePushMs=" +
+          (Date.now() - tPush) +
+          " cloneMs=" +
+          cloneMs +
+          " via=" +
+          (typeof this.setViewData === "function" ? "setViewData" : "setData") +
+          " on=" +
+          (next ? "1" : "0")
+      );
+      applyLayerVisibleCmdlet(this, tree);
+    },
+
+    toggleAllSelectable() {
+      var tree = cloneTree(this.data.layerTree);
+      var ids = allTreeIds(this);
+      var next = !isAllChecked(this, this.data.selectableLayerIds);
+      console.log("[left_panel] toggleAllSelectable next=" + next + " treeIds=" + ids.length);
+      this.setData({
+        allSelectable: next,
+        selectableLayerIds: next ? ids : [],
+        status: "All selectable -> " + boolText(next),
+      });
+      applyLayerSelectableCmdlet(this, tree, next ? ids : []);
+    },
+
+    onLayerVisibleChange(e) {
+      var d = e && e.detail ? e.detail : {};
+      // tree-view 已翻转并 __pcbBuildFlat；任意 setData（含仅标量）仍 ~200ms，故此处零 setData。
+      var key = String(d.key || "");
+      var on = !!d.on;
+      var tree = this.data.layerTree;
+      var t0 = Date.now();
+      mutateTreeVisibleInPlace(tree, key, on);
+      // 仅改 JS data 供指纹/跳过；不推 QML（顶栏 All 眼可能短暂滞后，下次 reload 对齐）。
+      var allOn = isAllLayersVisible(tree);
+      this.data.allVisible = allOn;
+      this.data.allVisibleText = boolText(allOn);
+      this.data.status = String(d.label || "") + " visible -> " + boolText(on);
+      console.log(
+        "[left_panel][layerSwitch] visibleSetDataMs=0 skipSetData=1 mutMs=" +
+          (Date.now() - t0) +
+          " key=" +
+          key +
+          " on=" +
+          (on ? "1" : "0")
+      );
+      if (key) {
+        applyLayerVisibleCmdletForKey(this, tree, key, on);
+      }
+    },
+
+    onLayerSwatchClick(e) {
+      var d = e && e.detail ? e.detail : {};
+      var key = String(d.key || "");
+      var cur = findTreeNodeById(this.data.layerTree, key);
+      if (!cur || !cur.color) {
+        return;
+      }
+      var nextOn = cur.visible === false;
+      // 色块未走 __pcbToggleNodeFlag，须路径克隆 setData(layerTree) 才能刷新眼睛。
+      var tree = patchTreeNodeVisible(this.data.layerTree, key, nextOn);
+      var node = findTreeNodeById(tree, key);
+      var state = findTreeNodeVisibility(tree, key, true);
+      var target = styleTargetFromNode(node, state ? state.effectiveVisible : nextOn, "layer");
+      var allOn = isAllLayersVisible(tree);
+      console.log("[left_panel] layer swatch click key=" + key + " visible=" + boolText(nextOn) + " effective=" + boolText(target.effectiveVisible));
+      this.setData({
+        layerTree: tree,
+        selectedStyleTarget: target,
+        allVisible: allOn,
+        allVisibleText: boolText(allOn),
+        status: target.title + " visible -> " + boolText(nextOn),
+      });
+      if (this.hqa && typeof this.hqa.setLayerVisible === "function" && isLayerTreeNode(node)) {
+        this.hqa.setLayerVisible(key, nextOn, "temp");
+      }
+    },
+
+    onLayerSwatchRightClick(e) {
+      var d = e && e.detail ? e.detail : {};
+      var key = String(d.key || "");
+      var node = d.node || findTreeNodeById(this.data.layerTree, key);
+      if (!node) {
+        return;
+      }
+      var target = styleTargetFromNode(node, d.effectiveVisible !== false, "layer");
+      var onlyThisLabel = String(this.data.onlyThisLabel || "Only This");
+      var styleLabel = String(this.data.fillStyleMenuLabel || "Fill Style...");
+      var self = this;
+      this.setData({
+        stylePopupVisible: false,
+        selectedStyleTarget: target,
+        status: "Style target -> " + target.title,
+      });
+      showLayerSystemMenu(this, [onlyThisLabel, styleLabel], d, function (res) {
+        if (!res || res.cancel || !res.ok) {
+          return;
+        }
+        var idx = Number(res.tapIndex);
+        console.log("[left_panel] swatch menu tapIndex=" + idx + " label=" + String(res.label || ""));
+        if (idx === 0) {
+          self.applyOnlyThisLayer(String(target.id || key), String(target.title || key));
+          return;
+        }
+        if (idx === 1 && self.hqa && typeof self.hqa.openFullFillStyleDialog === "function") {
+          self.hqa.openFullFillStyleDialog(target);
+        }
+      });
+    },
+
+    onLayerSelect(e) {
+      var d = e && e.detail ? e.detail : {};
+      var key = String(d.key || "");
+      var node = d.node || findTreeNodeById(this.data.layerTree, key);
+      // 分组节点不可设为当前层；仅叶子 layer 节点写回 LayerSchema。
+      if (!isLayerTreeNode(node)) {
+        return;
+      }
+      // tree-view 已通过 current-key-model patch 写过 currentLayerId 时勿再 setData，减少 sync/重建。
+      if (String(this.data.currentLayerId || "") !== key) {
+        this.setData({
+          currentLayerId: key,
+        });
+      }
+      if (this.hqa && typeof this.hqa.selectCurrentLayer === "function") {
+        this.hqa.selectCurrentLayer(key);
+      }
+    },
+
+    /**
+     * 层树行右键：系统菜单含 Only This；叶子层另提供 Fill Style。
+     * @param {object} e 树节点右键事件，detail 含 key/label/node/globalX/globalY。
+     */
+    onLayerNodeRightClick(e) {
+      var d = e && e.detail ? e.detail : {};
+      var key = String(d.key || "");
+      if (!key) {
+        return;
+      }
+      var node = d.node || findTreeNodeById(this.data.layerTree, key);
+      if (!node) {
+        return;
+      }
+      var title = String(node.title || node.name || d.label || key);
+      var onlyThisLabel = String(this.data.onlyThisLabel || "Only This");
+      var styleLabel = String(this.data.fillStyleMenuLabel || "Fill Style...");
+      var canStyle = isLayerTreeNode(node) && !!node.color;
+      var items = [onlyThisLabel];
+      var styleTarget = null;
+      if (canStyle) {
+        items.push(styleLabel);
+        var state = findTreeNodeVisibility(this.data.layerTree, key, true);
+        styleTarget = styleTargetFromNode(node, state ? state.effectiveVisible : true, "layer");
+        this.setData({
+          stylePopupVisible: false,
+          selectedStyleTarget: styleTarget,
+        });
+      }
+      var self = this;
+      console.log("[left_panel] layer node right-click key=" + key + " title=" + title);
+      showLayerSystemMenu(this, items, d, function (res) {
+        if (!res || res.cancel || !res.ok) {
+          return;
+        }
+        var idx = Number(res.tapIndex);
+        console.log("[left_panel] layer menu tapIndex=" + idx + " label=" + String(res.label || ""));
+        if (idx === 0) {
+          self.applyOnlyThisLayer(key, title);
+          return;
+        }
+        if (idx === 1 && canStyle && self.hqa && typeof self.hqa.openFullFillStyleDialog === "function") {
+          self.hqa.openFullFillStyleDialog(styleTarget || self.data.selectedStyleTarget || {});
+        }
+      });
+    },
+
+    /**
+     * 仅显示指定层节点（叶子层或其分组下全部叶子层），其余层隐藏并写回宿主。
+     * @param {string} key 目标节点 id。
+     * @param {string} title 用于状态栏展示的节点标题。
+     */
+    applyOnlyThisLayer(key, title) {
+      var tree = cloneTree(this.data.layerTree);
+      var node = findTreeNodeById(tree, String(key || ""));
+      if (!node) {
+        console.log("[left_panel] applyOnlyThisLayer miss key=" + String(key || ""));
+        return;
+      }
+      var keepSet = {};
+      var keepTypes = [];
+      collectOnlyThisLayerIds(node, keepSet, keepTypes);
+      applyOnlyThisVisibility(tree, keepSet);
+      var allOn = isAllLayersVisible(tree);
+      var selected = this.data.selectedStyleTarget || {};
+      var patch = {
+        layerTree: tree,
+        allVisible: allOn,
+        allVisibleText: boolText(allOn),
+        status: (this.data.onlyThisLabel || "Only This") + " -> " + String(title || key || ""),
+      };
+      if (selected.id) {
+        var state = findTreeNodeVisibility(tree, String(selected.id), true);
+        if (state && state.node) {
+          patch.selectedStyleTarget = styleTargetFromNode(state.node, state.effectiveVisible, "layer");
+        }
+      }
+      var isLeaf = isLayerLeafNode(node) || isLayerTreeNode(node);
+      if (isLeaf && String(this.data.currentLayerId || "") !== String(key)) {
+        patch.currentLayerId = String(key);
+      }
+      var keepIds = Object.keys(keepSet);
+      console.log(
+        "[left_panel] applyOnlyThisLayer key=" +
+          String(key) +
+          " keep=" +
+          keepIds.join(",") +
+          " types=" +
+          keepTypes.join(",")
+      );
+      this.setData(patch);
+      // 优先传 layerType 整型，避免「Soldermask Top」等层名被 cmdlet 空格拆词失败。
+      var keepArg = keepTypes.length ? keepTypes : keepIds;
+      if (this.hqa && typeof this.hqa.setOnlyThisLayers === "function") {
+        this.hqa.setOnlyThisLayers(keepArg, "temp");
+      } else {
+        applyLayerVisibleCmdlet(this, tree);
+      }
+      if (isLeaf && this.hqa && typeof this.hqa.selectCurrentLayer === "function") {
+        this.hqa.selectCurrentLayer(String(key));
+      }
+    },
+
+    onLayerSelectableChange(e) {
+      var d = e && e.detail ? e.detail : {};
+      var keys = listOf(d.checkedKeys);
+      this.setData({
+        selectableLayerIds: keys,
+        allSelectable: isAllChecked(this, keys),
+        status: String(d.label || "") + " selectable -> " + boolText(!!d.checked),
+      });
+      var key = String(d.key || "");
+      if (key) {
+        applyLayerSelectableCmdletForKey(this, this.data.layerTree, key, !!d.checked);
+      }
+    },
+
+    onLayerBadgeToggle(e) {
+      var d = e && e.detail ? e.detail : {};
+      var key = String(d.key || "");
+      var badgeIndex = toIndex(d.badgeIndex);
+      var tree = cloneTree(this.data.layerTree);
+      var node = findTreeNodeById(tree, key);
+      if (!node || badgeIndex < 0) {
+        return;
+      }
+      var badges = listOf(node.badges).slice();
+      if (badgeIndex >= badges.length) {
+        return;
+      }
+      var active = !!d.active;
+      var badge = badges[badgeIndex];
+      if (!badge || typeof badge !== "object") {
+        badge = {
+          key: String(d.badgeKey || badgeIndex),
+          label: String(d.badgeLabel || d.badgeKey || badgeIndex),
+          active: active,
+        };
+        badges[badgeIndex] = badge;
+      } else {
+        badge.active = active;
+      }
+      node.badges = badges;
+      var badgeLabel = String(badge.label || badge.key || d.badgeLabel || "");
+      console.log("[left_panel] badge toggle key=" + key + " badge=" + badgeLabel + " active=" + boolText(active));
+      this.setData({
+        layerTree: tree,
+        status: String(d.label || key) + " " + badgeLabel + " -> " + boolText(active),
+      });
+    },
+
+    toggleRowSelectable(e) {
+      var d = ds(e);
+      var listName = d.list || "layerRows";
+      var rows = cloneRows(this.data[listName]);
+      var rowIndex = toIndex(d.rowIndex);
+      var row = rowIndex >= 0 && rowIndex < rows.length ? rows[rowIndex] : null;
+      if (!row) return;
+      row.selectable = !row.selectable;
+      var patch = {};
+      patch[listName] = rows;
+      patch.status = row.title + " selectable -> " + boolText(row.selectable);
+      this.setData(patch);
+    },
+
+    toggleGroupVisible(e) {
+      var rows = cloneRows(this.data.layerRows);
+      var rowIndex = toIndex(ds(e).rowIndex);
+      var row = rowIndex >= 0 && rowIndex < rows.length ? rows[rowIndex] : null;
+      if (!row) {
+        return;
+      }
+      row.visible = !rowVisible(row);
+      row.visibleText = boolText(row.visible);
+      setRows(this, "layerRows", rows, row.title + " visible -> " + row.visibleText);
+      if (row.id && row.isLayer && this.hqa && typeof this.hqa.setLayerVisible === "function") {
+        this.hqa.setLayerVisible(String(row.id), row.visible, "temp");
+      }
+    },
+
+    selectLayerRow(e) {
+      var rows = Array.isArray(this.data.layerRows) ? this.data.layerRows : [];
+      var rowIndex = toIndex(ds(e).rowIndex);
+      var row = rowIndex >= 0 && rowIndex < rows.length ? rows[rowIndex] : null;
+      if (!row || !row.isLayer) {
+        return;
+      }
+      this.setData({
+        currentLayerId: row.id,
+        status: "Current layer -> " + row.title,
+      });
+      if (this.hqa && typeof this.hqa.selectCurrentLayer === "function") {
+        this.hqa.selectCurrentLayer(row.id);
+      }
+    },
+
+    toggleViewGray() {
+      var cur = this.data.viewGray;
+      var on = cur === true || cur === 1 || String(cur) === "1" || String(cur).toLowerCase() === "true";
+      var next = !on;
+      var icon = next
+        ? (this.data.layerCheckboxCheckedIcon || "icons/light/checked.png")
+        : (this.data.layerCheckboxUncheckedIcon || "icons/light/unchecked.png");
+      this.setData({
+        viewGray: next ? 1 : 0,
+        viewGrayIcon: icon,
+        status: (this.data.viewGrayLabel || "Grayscale") + " -> " + boolText(next),
+      });
+      if (this.hqa && typeof this.hqa.setViewGray === "function") {
+        this.hqa.setViewGray(next);
+      }
+    },
+
+    onViewVisibleChange(e) {
+      var d = e && e.detail ? e.detail : {};
+      // 同层眼睛：零 setData，仅就地改 JS data + cmdlet。
+      var key = String(d.key || "");
+      var on = !!d.on;
+      var tree = this.data.viewTree;
+      mutateTreeVisibleInPlace(tree, key, on);
+      this.data.status = String(d.label || "") + " visible -> " + boolText(on);
+      if (key) {
+        applyViewVisibleCmdletForKey(this, tree, key, on);
+      }
+    },
+
+    onViewSwatchClick(e) {
+      var d = e && e.detail ? e.detail : {};
+      var key = String(d.key || "");
+      var cur = findTreeNodeById(this.data.viewTree, key);
+      if (!cur || !cur.color) {
+        return;
+      }
+      var nextOn = cur.visible === false;
+      var tree = patchTreeNodeVisible(this.data.viewTree, key, nextOn);
+      var node = findTreeNodeById(tree, key);
+      var state = findTreeNodeVisibility(tree, key, true);
+      var target = styleTargetFromNode(node, state ? state.effectiveVisible : nextOn, "view");
+      console.log("[left_panel] view swatch click key=" + key + " visible=" + boolText(nextOn) + " effective=" + boolText(target.effectiveVisible));
+      this.setData({
+        viewTree: tree,
+        selectedStyleTarget: target,
+        status: target.title + " visible -> " + boolText(nextOn),
+      });
+      if (this.hqa && typeof this.hqa.setViewVisible === "function" && isViewTreeNode(node)) {
+        this.hqa.setViewVisible(key, nextOn);
+      }
+    },
+
+    onViewSwatchRightClick(e) {
+      var d = e && e.detail ? e.detail : {};
+      var node = d.node || {};
+      var target = styleTargetFromNode(node, d.effectiveVisible !== false, "view");
+      console.log("[left_panel] view swatch style key=" + target.id + " color=" + target.color + " visible=" + boolText(target.visible) + " effective=" + boolText(target.effectiveVisible));
+      this.setData({
+        stylePopupVisible: false,
+        selectedStyleTarget: target,
+        status: "Style target -> " + target.title,
+      });
+      if (this.hqa && typeof this.hqa.openFullFillStyleDialog === "function") {
+        this.hqa.openFullFillStyleDialog(target);
+      }
+    },
+
+    onViewBadgeToggle(e) {
+      var d = e && e.detail ? e.detail : {};
+      var key = String(d.key || "");
+      var badgeIndex = toIndex(d.badgeIndex);
+      var tree = cloneTree(this.data.viewTree);
+      var node = findTreeNodeById(tree, key);
+      if (!node || badgeIndex < 0) {
+        return;
+      }
+      var badges = listOf(node.badges).slice();
+      if (badgeIndex >= badges.length) {
+        return;
+      }
+      var active = !!d.active;
+      var badge = badges[badgeIndex];
+      if (!badge || typeof badge !== "object") {
+        badge = {
+          key: String(d.badgeKey || badgeIndex),
+          label: String(d.badgeLabel || d.badgeKey || badgeIndex),
+          active: active,
+        };
+        badges[badgeIndex] = badge;
+      } else {
+        badge.active = active;
+      }
+      node.badges = badges;
+      var badgeLabel = String(badge.label || badge.key || d.badgeLabel || "");
+      console.log("[left_panel] view badge toggle key=" + key + " badge=" + badgeLabel + " active=" + boolText(active));
+      this.setData({
+        viewTree: tree,
+        status: String(d.label || key) + " " + badgeLabel + " -> " + boolText(active),
+      });
+    },
+
+    onViewSelect(e) {
+      var d = e && e.detail ? e.detail : {};
+      this.setData({
+        currentViewId: String(d.key || ""),
+        status: "Current view option -> " + String(d.label || ""),
+      });
+    },
+  },
+});

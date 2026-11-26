@@ -1,0 +1,9 @@
+title: "Clearance priority"
+modal: true
+statusText: "Clearance priority"
+window:
+  width: 1052
+  height: 360
+data:
+  windowTitle: "Clearance priority"
+  status: "Ready"

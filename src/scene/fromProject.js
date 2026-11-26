@@ -1,0 +1,697 @@
+/**
+ * ORM ProjectTables → pcbcloud_view Cloud Scene / NDJSON.gz（业务投影，非 ORM）。
+ */
+"use strict";
+
+const zlib = require("zlib");
+const { cellInt, cellNum, decodeBlobCell } = require("../../orm");
+
+const MM_TO_DBU = 1e6;
+const BOARD_LAYER = 3000;
+const MAX_TRACES = 50000;
+const MAX_VIAS = 50000;
+const MAX_PADS = 50000;
+const MAX_PATHS = 50000;
+
+/** @param {number} v */
+function mm(v) {
+  return v / MM_TO_DBU;
+}
+
+/** @param {[number,number,number,number]} c */
+function hexColor(c) {
+  return (
+    "#" +
+    (c[0] & 255).toString(16).padStart(2, "0") +
+    (c[1] & 255).toString(16).padStart(2, "0") +
+    (c[2] & 255).toString(16).padStart(2, "0")
+  );
+}
+
+/** @param {number} layerId */
+function defaultColor(layerId) {
+  if (layerId === 0) return [200, 52, 52, 255];
+  if (layerId === 1) return [77, 127, 196, 255];
+  if (layerId === BOARD_LAYER) return [220, 200, 40, 255];
+  if (layerId === 1004) return [242, 237, 161, 255];
+  return [180, 180, 180, 255];
+}
+
+/**
+ * @param {number} figureType
+ * @param {number} layerId
+ * @param {string} name
+ */
+function areaKind(figureType, layerId, name) {
+  const n = String(name || "").toLowerCase();
+  if (figureType === 3 || layerId === BOARD_LAYER || n.includes("outline")) return "board";
+  if (figureType === 4 || layerId === 4000 || n.includes("keepin")) return "keepin";
+  if (figureType === 5 || n.includes("package")) return "package";
+  return "area";
+}
+
+/**
+ * @param {string} raw
+ * @param {string} key
+ */
+function jsonField(raw, key) {
+  if (!raw) return null;
+  try {
+    const obj = JSON.parse(raw);
+    if (obj && typeof obj === "object" && key in obj) return obj[key];
+  } catch (_) {}
+  return null;
+}
+
+/**
+ * @param {Record<number,string>} netNames
+ * @param {number} netId
+ * @param {string} [rawJson]
+ */
+function resolveNet(netNames, netId, rawJson) {
+  const fromJson = jsonField(rawJson || "", "net");
+  if (fromJson != null && String(fromJson)) return String(fromJson);
+  if (netId && netNames[netId]) return netNames[netId];
+  return "";
+}
+
+/**
+ * @param {number} x1
+ * @param {number} y1
+ * @param {number} x2
+ * @param {number} y2
+ * @param {number} cx
+ * @param {number} cy
+ * @param {boolean} clockwise
+ */
+function arcPoints(x1, y1, x2, y2, cx, cy, clockwise) {
+  const r = Math.max(Math.hypot(x1 - cx, y1 - cy), Math.hypot(x2 - cx, y2 - cy));
+  if (r <= 1e-9) return { xs: [x1, x2], ys: [y1, y2] };
+  let a0 = Math.atan2(y1 - cy, x1 - cx);
+  let a1 = Math.atan2(y2 - cy, x2 - cx);
+  let delta = a1 - a0;
+  if (clockwise) {
+    while (delta > 0) delta -= Math.PI * 2;
+    if (delta === 0) delta = -Math.PI * 2;
+  } else {
+    while (delta < 0) delta += Math.PI * 2;
+    if (delta === 0) delta = Math.PI * 2;
+  }
+  const n = 24;
+  const xs = new Array(n + 1);
+  const ys = new Array(n + 1);
+  for (let i = 0; i <= n; i++) {
+    const a = a0 + (delta * i) / n;
+    xs[i] = cx + r * Math.cos(a);
+    ys[i] = cy + r * Math.sin(a);
+  }
+  xs[0] = x1;
+  ys[0] = y1;
+  xs[n] = x2;
+  ys[n] = y2;
+  return { xs, ys };
+}
+
+/**
+ * @param {number} cx
+ * @param {number} cy
+ * @param {number} radius
+ */
+function circlePoly(cx, cy, radius) {
+  const n = 48;
+  const xs = [];
+  const ys = [];
+  for (let i = 0; i < n; i++) {
+    const ang = (2 * Math.PI * i) / n;
+    xs.push(cx + radius * Math.cos(ang));
+    ys.push(cy + radius * Math.sin(ang));
+  }
+  xs.push(xs[0]);
+  ys.push(ys[0]);
+  return { xs, ys };
+}
+
+/** @param {number[][]} pts */
+function bbox(pts) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of pts) {
+    if (p[0] < minX) minX = p[0];
+    if (p[1] < minY) minY = p[1];
+    if (p[0] > maxX) maxX = p[0];
+    if (p[1] > maxY) maxY = p[1];
+  }
+  return [minX, minY, maxX, maxY];
+}
+
+/**
+ * @param {import('../../orm/load').ProjectTables} proj
+ */
+function projectToBoardItems(proj) {
+  /** @type {any[]} */
+  const items = [];
+  /** @type {Map<number,[number,number,number,number]>} */
+  const colors = new Map();
+  /** @type {Map<number,{name:string,group:string}>} */
+  const layerMeta = new Map();
+  /** @type {Map<string,string>} */
+  const layerAliases = new Map();
+  /** @type {Record<number,string>} */
+  const netNames = {};
+
+  for (const row of proj.rows("layer_configuration")) {
+    const lid = cellInt(row, "id");
+    colors.set(lid, [
+      Math.max(0, Math.min(255, cellInt(row, "r", 200))),
+      Math.max(0, Math.min(255, cellInt(row, "g", 200))),
+      Math.max(0, Math.min(255, cellInt(row, "b", 200))),
+      Math.max(0, Math.min(255, cellInt(row, "a", 255))),
+    ]);
+  }
+  for (const row of proj.rows("layer")) {
+    const lid = cellInt(row, "layer_id");
+    layerMeta.set(lid, {
+      name: row.logical_layer_name || row.cad_layer_name || "Layer" + lid,
+      group: row.layer_group || "",
+    });
+  }
+  for (const row of proj.rows("layer_stack")) {
+    const sysId = String(row.system_id || "").trim();
+    const alias = String(row.layer_name || "").trim();
+    if (sysId && alias) layerAliases.set(sysId, alias);
+  }
+  for (const row of proj.rows("constraint_net")) {
+    const nid = cellInt(row, "id");
+    const nname = String(row.netname || "").trim();
+    if (nid && nname) netNames[nid] = nname;
+  }
+
+  /** @type {Map<number,any>} */
+  const areaFigs = new Map();
+  for (const row of proj.rows("area_figure")) {
+    const fid = cellInt(row, "id");
+    if (!fid) continue;
+    areaFigs.set(fid, {
+      figure_type: cellInt(row, "figure_type", -1),
+      name: row.figure_name || "",
+      geometry_type: cellInt(row, "geometry_type"),
+      layer_id: cellInt(row, "layer_id"),
+      ox: cellNum(row, "origin_x_mm"),
+      oy: cellNum(row, "origin_y_mm"),
+      width: cellNum(row, "width_mm"),
+      height: cellNum(row, "height_mm"),
+      diameter: cellNum(row, "diameter_mm"),
+      is_filled: cellInt(row, "is_filled") !== 0,
+    });
+  }
+  /** @type {Map<number,number>} */
+  const contourToFig = new Map();
+  for (const row of proj.rows("area_figure_contour")) {
+    const cid = cellInt(row, "id");
+    const figId = cellInt(row, "area_figure_id");
+    if (cid && figId) contourToFig.set(cid, figId);
+  }
+  /** @type {Map<number,any[]>} */
+  const segsByContour = new Map();
+  for (const row of proj.rows("area_figure_segment")) {
+    const cid = cellInt(row, "contour_id");
+    if (!cid) continue;
+    if (!segsByContour.has(cid)) segsByContour.set(cid, []);
+    segsByContour.get(cid).push({
+      seq: cellInt(row, "seq_no"),
+      st: cellInt(row, "segment_type", 1),
+      x1: cellNum(row, "x1"),
+      y1: cellNum(row, "y1"),
+      x2: cellNum(row, "x2"),
+      y2: cellNum(row, "y2"),
+      cx: cellNum(row, "cx"),
+      cy: cellNum(row, "cy"),
+      rad: cellNum(row, "radius"),
+      cw: cellInt(row, "clockwise") !== 0,
+    });
+  }
+
+  const emitted = new Set();
+  for (const [cid, figId] of contourToFig) {
+    const meta = areaFigs.get(figId);
+    if (!meta) continue;
+    if (meta.geometry_type === 2 && meta.diameter > 0) continue;
+    const rawSegs = (segsByContour.get(cid) || []).slice().sort((a, b) => a.seq - b.seq);
+    if (!rawSegs.length) continue;
+    const lid = meta.layer_id || BOARD_LAYER;
+    const kind = areaKind(meta.figure_type, lid, meta.name);
+    const xs = [];
+    const ys = [];
+    for (const s of rawSegs) {
+      if (!xs.length) {
+        xs.push(s.x1);
+        ys.push(s.y1);
+      }
+      if (s.st === 2 && Math.abs(s.rad) > 0) {
+        const arc = arcPoints(s.x1, s.y1, s.x2, s.y2, s.cx, s.cy, s.cw);
+        xs.push(...arc.xs.slice(1));
+        ys.push(...arc.ys.slice(1));
+      } else {
+        xs.push(s.x2);
+        ys.push(s.y2);
+      }
+    }
+    if (xs.length < 2) continue;
+    items.push({
+      kind,
+      layer_id: lid,
+      xs,
+      ys,
+      filled: meta.is_filled || kind === "area",
+    });
+    emitted.add(figId);
+  }
+
+  for (const [figId, meta] of areaFigs) {
+    if (meta.geometry_type === 2 && meta.diameter > 0) {
+      const lid = meta.layer_id || BOARD_LAYER;
+      const kind = areaKind(meta.figure_type, lid, meta.name);
+      const poly = circlePoly(meta.ox, meta.oy, meta.diameter * 0.5);
+      items.push({
+        kind,
+        layer_id: lid,
+        xs: poly.xs,
+        ys: poly.ys,
+        filled: meta.is_filled || kind === "area",
+      });
+      emitted.add(figId);
+      continue;
+    }
+    if (emitted.has(figId)) continue;
+    const kind = areaKind(meta.figure_type, meta.layer_id, meta.name);
+    if (kind !== "board" || (Math.abs(meta.width) <= 0 && Math.abs(meta.height) <= 0)) continue;
+    const lid = meta.layer_id || BOARD_LAYER;
+    const { ox, oy, width: w, height: h } = meta;
+    items.push({
+      kind: "board",
+      layer_id: lid,
+      xs: [ox, ox + w, ox + w, ox, ox],
+      ys: [oy, oy, oy + h, oy + h, oy],
+    });
+  }
+
+  let nTrace = 0;
+  for (const row of proj.rows("trace_segment")) {
+    if (nTrace >= MAX_TRACES) break;
+    nTrace++;
+    const type = cellInt(row, "segment_type", 1);
+    const x1 = cellNum(row, "x1_mm");
+    const y1 = cellNum(row, "y1_mm");
+    const x2 = cellNum(row, "x2_mm");
+    const y2 = cellNum(row, "y2_mm");
+    const w = cellNum(row, "width_mm");
+    const cx = cellNum(row, "cx_mm");
+    const cy = cellNum(row, "cy_mm");
+    const cw = cellInt(row, "clockwise") !== 0;
+    const net = resolveNet(netNames, cellInt(row, "net_id"), row.raw_geom_json || "");
+    const lid = cellInt(row, "layer_id");
+    if (type === 2 && (Math.abs(cx) > 0 || Math.abs(cy) > 0 || Math.abs(x1 - x2) > 0 || Math.abs(y1 - y2) > 0)) {
+      const arc = arcPoints(x1, y1, x2, y2, cx, cy, cw);
+      items.push({ kind: "trace", layer_id: lid, xs: arc.xs, ys: arc.ys, width: w, net });
+    } else {
+      items.push({ kind: "trace", layer_id: lid, xs: [x1, x2], ys: [y1, y2], width: w, net });
+    }
+  }
+
+  let nVia = 0;
+  for (const row of proj.rows("via")) {
+    if (nVia >= MAX_VIAS) break;
+    nVia++;
+    const minX = cellNum(row, "bbox_min_x");
+    const minY = cellNum(row, "bbox_min_y");
+    const maxX = cellNum(row, "bbox_max_x");
+    const maxY = cellNum(row, "bbox_max_y");
+    const dx = Math.abs(maxX - minX);
+    const dy = Math.abs(maxY - minY);
+    const dia = dx > 0 && dy > 0 ? Math.max(dx, dy) : 400000;
+    items.push({
+      kind: "via",
+      layer_id: cellInt(row, "layer_from_id"),
+      xs: [cellNum(row, "x_mm")],
+      ys: [cellNum(row, "y_mm")],
+      width: dia,
+      filled: true,
+      net: resolveNet(netNames, cellInt(row, "net_id")),
+    });
+  }
+
+  /** @type {Map<number,any>} */
+  const pinDefs = new Map();
+  for (const row of proj.rows("symbol_pin_def")) {
+    const pid = cellInt(row, "id");
+    if (pid) {
+      pinDefs.set(pid, {
+        raw: row.raw_pin_obj || "",
+        pin_number: String(row.pin_number || "").trim(),
+        pin_name: String(row.pin_name || "").trim(),
+      });
+    }
+  }
+  let nPad = 0;
+  for (const row of proj.rows("component_pin")) {
+    if (nPad >= MAX_PADS) break;
+    nPad++;
+    const defId = cellInt(row, "symbol_pin_def_id");
+    const meta = pinDefs.get(defId) || {};
+    let wMm = Number(jsonField(meta.raw || "", "widthMm"));
+    if (!Number.isFinite(wMm) || wMm <= 0) wMm = 0.5;
+    let hMm = Number(jsonField(meta.raw || "", "heightMm"));
+    if (!Number.isFinite(hMm) || hMm <= 0) hMm = wMm;
+    items.push({
+      kind: "pad",
+      layer_id: cellInt(row, "layer_from_id"),
+      xs: [cellNum(row, "abs_x_mm")],
+      ys: [cellNum(row, "abs_y_mm")],
+      width: wMm * MM_TO_DBU,
+      height: hMm * MM_TO_DBU,
+      filled: true,
+      net: resolveNet(netNames, cellInt(row, "net_id")),
+      pin_num: meta.pin_number || "",
+      pin_name: meta.pin_name || "",
+    });
+  }
+
+  /** @type {Map<number,{layer:number,width:number}>} */
+  const pathWidths = new Map();
+  for (const row of proj.rows("graphic_path")) {
+    pathWidths.set(cellInt(row, "id"), {
+      layer: cellInt(row, "layer_id"),
+      width: cellNum(row, "line_width_mm", 100000),
+    });
+  }
+  let nPath = 0;
+  for (const row of proj.rows("graphic_path_segment")) {
+    if (nPath >= MAX_PATHS) break;
+    nPath++;
+    const meta = pathWidths.get(cellInt(row, "graphic_path_id")) || {
+      layer: 1004,
+      width: 100000,
+    };
+    items.push({
+      kind: "path",
+      layer_id: meta.layer,
+      xs: [cellNum(row, "x1_mm"), cellNum(row, "x2_mm")],
+      ys: [cellNum(row, "y1_mm"), cellNum(row, "y2_mm")],
+      width: meta.width,
+    });
+  }
+
+  for (const row of proj.rows("graphic_label")) {
+    const text = row.text || "";
+    if (!text) continue;
+    items.push({
+      kind: "label",
+      layer_id: cellInt(row, "layer_id"),
+      xs: [cellNum(row, "origin_x_mm")],
+      ys: [cellNum(row, "origin_y_mm")],
+      width: Math.max(cellNum(row, "font_size_mm"), cellNum(row, "text_height_mm")),
+      text,
+    });
+  }
+
+  for (const row of proj.rows("copper_pour")) {
+    const minX = cellNum(row, "min_x");
+    const minY = cellNum(row, "min_y");
+    const maxX = cellNum(row, "max_x");
+    const maxY = cellNum(row, "max_y");
+    if (Math.abs(maxX - minX) <= 0 && Math.abs(maxY - minY) <= 0) continue;
+    items.push({
+      kind: "copper",
+      layer_id: cellInt(row, "layer_id"),
+      xs: [minX, maxX, maxX, minX, minX],
+      ys: [minY, minY, maxY, maxY, minY],
+      filled: true,
+      net: resolveNet(netNames, cellInt(row, "net_id"), row.raw_geom_json || ""),
+    });
+  }
+
+  for (const [lid, meta] of layerMeta) {
+    const alias = layerAliases.get(meta.name);
+    if (alias) meta.name = alias;
+  }
+
+  const used = new Set(items.map((it) => it.layer_id));
+  /** @type {any[]} */
+  const layers = [];
+  let zi = 0;
+  for (const lid of used) {
+    const meta = layerMeta.get(lid) || { name: "Layer" + lid, group: "" };
+    layers.push({
+      id: lid,
+      name: meta.name,
+      group: meta.group || "other",
+      color: hexColor(colors.get(lid) || defaultColor(lid)),
+      visible: true,
+      z: -(++zi),
+    });
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const it of items) {
+    for (let k = 0; k < it.xs.length; k++) {
+      const x = it.xs[k];
+      const y = it.ys[k];
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+  }
+
+  return {
+    items,
+    layers,
+    hasBounds: Number.isFinite(minX),
+    min_x: Number.isFinite(minX) ? minX : 0,
+    min_y: Number.isFinite(minY) ? minY : 0,
+    max_x: Number.isFinite(maxX) ? maxX : 0,
+    max_y: Number.isFinite(maxY) ? maxY : 0,
+  };
+}
+
+/**
+ * @param {any} scene
+ */
+function boardToCloud(scene) {
+  const layersOut = scene.layers || [];
+  const traces = [];
+  const vias = [];
+  const pads = [];
+  const paths = [];
+  const coppers = [];
+  const outlines = [];
+  const texts = [];
+  let oid = 1;
+
+  for (const it of scene.items || []) {
+    const kind = String(it.kind || "").toLowerCase();
+    const lid = it.layer_id | 0;
+    const xs = it.xs || [];
+    const ys = it.ys || [];
+    const wMm = it.width ? mm(it.width) : 0;
+    const hMm = it.height ? mm(it.height) : 0;
+    const net = it.net || "";
+
+    if (kind === "trace" && xs.length >= 2) {
+      for (let i = 0; i < xs.length - 1; i++) {
+        traces.push({
+          id: oid++,
+          layer_id: lid,
+          x1: mm(xs[i]),
+          y1: mm(ys[i]),
+          x2: mm(xs[i + 1]),
+          y2: mm(ys[i + 1]),
+          width: wMm || 0.2,
+          net,
+        });
+      }
+    } else if (kind === "via" && xs.length) {
+      vias.push({
+        id: oid++,
+        x: mm(xs[0]),
+        y: mm(ys[0]),
+        r: Math.max(0.05, (wMm || 0.4) * 0.5),
+        from_layer: lid,
+        net,
+      });
+    } else if ((kind === "pad" || kind === "pin") && xs.length) {
+      pads.push({
+        id: oid++,
+        x: mm(xs[0]),
+        y: mm(ys[0]),
+        w: wMm || 0.5,
+        h: hMm || wMm || 0.5,
+        layer_id: lid,
+        net,
+        pin_num: it.pin_num || "",
+        pin_name: it.pin_name || "",
+      });
+    } else if ((kind === "path" || kind === "silk") && xs.length >= 2) {
+      for (let i = 0; i < xs.length - 1; i++) {
+        paths.push({
+          layer_id: lid,
+          x1: mm(xs[i]),
+          y1: mm(ys[i]),
+          x2: mm(xs[i + 1]),
+          y2: mm(ys[i + 1]),
+          width: wMm || 0.15,
+        });
+      }
+    } else if ((kind === "copper" || kind === "pour") && xs.length >= 3) {
+      const pts = xs.map((x, i) => [mm(x), mm(ys[i])]);
+      const b = bbox(pts);
+      coppers.push({
+        id: oid++,
+        layer_id: lid,
+        region_id: oid,
+        points: pts,
+        hole: false,
+        min_x: b[0],
+        min_y: b[1],
+        max_x: b[2],
+        max_y: b[3],
+        net,
+      });
+    } else if (
+      ["board", "outline", "keepin", "area", "package"].includes(kind) &&
+      xs.length >= 2
+    ) {
+      const pts = xs.map((x, i) => [mm(x), mm(ys[i])]);
+      const b = bbox(pts);
+      outlines.push({
+        points: pts,
+        layer_id: lid,
+        kind,
+        min_x: b[0],
+        min_y: b[1],
+        max_x: b[2],
+        max_y: b[3],
+      });
+    } else if (kind === "label" && xs.length) {
+      texts.push({
+        id: oid++,
+        x: mm(xs[0]),
+        y: mm(ys[0]),
+        text: String(it.text || ""),
+        layer_id: lid,
+        size: wMm || 1.0,
+        designator: false,
+      });
+    }
+  }
+
+  const pad = 2.0;
+  const bounds = scene.hasBounds
+    ? {
+        min_x: mm(scene.min_x) - pad,
+        min_y: mm(scene.min_y) - pad,
+        max_x: mm(scene.max_x) + pad,
+        max_y: mm(scene.max_y) + pad,
+      }
+    : { min_x: 0, min_y: 0, max_x: 1, max_y: 1 };
+
+  const netSet = new Set();
+  for (const arr of [traces, vias, pads, coppers]) {
+    for (const x of arr) if (x.net) netSet.add(x.net);
+  }
+  const nets = [...netSet].sort();
+
+  return {
+    fmt: 17,
+    unit: "mm",
+    bounds,
+    layers: layersOut,
+    components: [],
+    vias,
+    traces,
+    coppers,
+    pads,
+    paths,
+    outlines,
+    texts,
+    barcodes: [],
+    browser: { nets: nets.map((n) => ({ name: n })) },
+    stats: {
+      components: 0,
+      vias: vias.length,
+      traces: traces.length,
+      coppers: coppers.length,
+      pads: pads.length,
+      outlines: outlines.length,
+      nets: nets.length,
+    },
+    truncated: false,
+    message: "ok",
+  };
+}
+
+/**
+ * @param {any} sc
+ * @returns {Buffer}
+ */
+function cloudToNdjson(sc) {
+  const lines = [];
+  const chunk = (obj) => lines.push(JSON.stringify(obj));
+  chunk({
+    part: "meta",
+    fmt: sc.fmt || 17,
+    unit: sc.unit || "mm",
+    bounds: sc.bounds,
+    layers: sc.layers || [],
+    stats: sc.stats || {},
+    truncated: !!sc.truncated,
+    message: sc.message || "ok",
+  });
+  for (const key of ["outlines", "components", "vias", "traces"]) {
+    chunk({ part: key, [key]: sc[key] || [] });
+  }
+  const coppers = sc.coppers || [];
+  const batch = 2500;
+  if (!coppers.length) {
+    chunk({ part: "coppers", coppers: [], append: false, more: false });
+  } else {
+    for (let i = 0; i < coppers.length; i += batch) {
+      const end = Math.min(i + batch, coppers.length);
+      chunk({
+        part: "coppers",
+        coppers: coppers.slice(i, end),
+        append: i > 0,
+        more: end < coppers.length,
+        total: coppers.length,
+      });
+    }
+  }
+  for (const key of ["pads", "paths", "texts", "barcodes", "browser"]) {
+    chunk({ part: key, [key]: sc[key] || (key === "browser" ? {} : []) });
+  }
+  chunk({ part: "done" });
+  return Buffer.from(lines.join("\n") + "\n", "utf8");
+}
+
+/**
+ * @param {import('../../orm/load').ProjectTables} proj
+ * @returns {Buffer}
+ */
+function projectToSceneGzip(proj) {
+  const board = projectToBoardItems(proj);
+  const cloud = boardToCloud(board);
+  return zlib.gzipSync(cloudToNdjson(cloud));
+}
+
+module.exports = {
+  projectToBoardItems,
+  boardToCloud,
+  cloudToNdjson,
+  projectToSceneGzip,
+  decodeBlobCell,
+};

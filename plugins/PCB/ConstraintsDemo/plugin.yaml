@@ -1,0 +1,29 @@
+id: sample.constraints.demo
+name: Constraints Demo Plugin
+version: 1.0.0
+runtime: javascript
+entry:
+  - main.js
+permissions:
+  - io::read
+  - io::write
+i18n:
+  defaultLocale: zh-CN
+  locales:
+    - zh-CN
+    - en-US
+theme:
+  tokens: themes/{theme}/tokens.yaml
+# 华秋小程序四件套：键供 HqmlBundle / showMPModal 加载（pages/<名>/<名> 不带扩展名）。
+# 与 LeftPanelDemo 同一套机制，区别仅在打开方式：本插件经 showMPModal 弹出 dialog，不入 dock。
+pages:
+  constraints: pages/constraints/constraints
+  clearance_priority: pages/clearance_priority/clearance_priority
+# 菜单：path/command 由宿主按本段自动注册；图标对齐 PCBEdit design_rule（{theme}=dark|light）。
+menus:
+  - path: Setup/Constraints
+    command: constraints_demo
+    titleKey: menu.constraints
+    icons:
+      enable: icons/{theme}/design_rule.png
+      disable: icons/{theme}/design_rule_n.png

@@ -1,0 +1,24 @@
+{
+  "name": "hqpcb-lite",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Standalone Node HTTP + REST sessions for Web PCB (pcbcloud_view)",
+  "type": "commonjs",
+  "bin": {
+    "hqpcb-lite": "./bin/hqpcb-lite.js"
+  },
+  "main": "./src/app/index.js",
+  "scripts": {
+    "start": "node bin/hqpcb-lite.js",
+    "lite": "node bin/hqpcb-lite.js",
+    "sync": "bash scripts/sync.sh",
+    "sync-plugins": "bash scripts/sync.sh",
+    "gen-python-client": "node scripts/gen-python-client.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "swagger-ui-dist": "^5.36.0"
+  }
+}

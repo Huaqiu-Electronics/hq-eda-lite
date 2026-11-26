@@ -1,0 +1,43 @@
+id: sample.leftpanel.demo
+# 与 pcbEdit 层显示 dock 一致：英文 Layer / 中文「层显示」（见 i18n）。
+name: Layer
+version: 1.0.0
+runtime: javascript
+entry:
+  - main.js
+permissions:
+  - io::read
+i18n:
+  defaultLocale: zh-CN
+  locales:
+    - zh-CN
+    - en-US
+# 华秋小程序四件套：键供 HqmlBundle 容器加载（pages/<名>/<名> 不带扩展名）。
+# Release 预编译见 sync.cmake（left_panel / input_name / fill_style* / color_pick）。
+pages:
+  left_panel: pages/left_panel/left_panel
+  input_name: pages/input_name/input_name
+  fill_style: pages/fill_style/fill_style
+  fill_style_compact:
+    path: pages/fill_style/fill_style
+    config:
+      window:
+        width: 470
+        height: 230
+      data:
+        dialogPageHeight: "230"
+        showColor: false
+        showOutlineSolid: false
+  color_pick: pages/color_pick/color_pick
+# 宿主按 key=leftpanel 打开；内容由 openCommand 注入左侧 dock 宿主。
+panels:
+  - key: leftpanel
+    titleKey: menu.layer
+    area: left
+    lazyContent: true
+    openCommand: left_panel_demo
+menus:
+  - path: View/Layer
+    command: left_panel_demo
+    titleKey: menu.layer
+    needsProject: false

@@ -1,0 +1,2458 @@
+// 层显示（LeftPanelDemo）— 把 HQML 四件套页面（pages/left_panel）注入宿主左侧 dock。
+// 复用华秋小程序容器的完整生命周期（编译 + 数据绑定 + setData），与右侧 Command 同一套
+// showCommandPanel 机制；区别仅在交给宿主前把命令面板 slot 设为 "left"，从而落到左 dock。
+// i18n：页面文案放在插件 i18n/*.yaml；loadPage 会注入为 data.i18n。
+//       HqmlBundle 会按宿主语言合并 data.i18n，并在语言切换时自动刷新页面数据。
+// 面板名对齐 pcbEdit：英文 Layer，中文「层显示」。
+
+const CMD_LEFT_PANEL = "left_panel_demo";
+const LEFT_PANEL_BUNDLE = "left_panel";
+const INPUT_NAME_BUNDLE = "input_name";
+const FILL_STYLE_BUNDLE = "fill_style";
+const FILL_STYLE_COMPACT_BUNDLE = "fill_style_compact";
+const TOPIC_LANGUAGE_APPLY = "pcb.ctrl.config.language.apply";
+const TOPIC_THEME_APPLY = "pcb.ctrl.config.theme.apply";
+const TOPIC_LAYER_SCHEMA_SNAPSHOT = "pcb.data.layer_schema.snapshot";
+const TOPIC_LAYER_VISIBILITY = "pcb.data.layer_schema.layer_visibility_changed";
+const TOPIC_LAYER_STACK_CHANGED = "pcb.data.layer_stack.changed";
+const TOPIC_WS_REBIND = "ctrl.mainWindowWorkspaceRebind";
+const TOPIC_WS_REBIND_ALT = "mainWindowWorkspaceRebind";
+const SQL_LAYER_SCHEMA_LAYERS =
+  "select top_layer_type, top_layer_id, top_layer_title, ordinal, layer_type, layer_id, title, visible, selectable, color, alpha, fill_method, fill_angle, fill_pitch, fill_width, is_current from runtime.layer_schema_layers order by top_layer_type, ordinal";
+const SQL_VIEW_OPTIONS =
+  "select top_view_type, top_view_id, top_view_title, ordinal, view_type, view_id, title, visible, color, alpha, fill_method, fill_angle, fill_pitch, fill_width from runtime.view_options order by top_view_type, ordinal";
+const SQL_VIEW_GRAY = "select grayscale from runtime.view_gray";
+const LAYER_CHECKBOX_BLACK_CHECKED_ICON = "icons/black/checked.png";
+const LAYER_CHECKBOX_BLACK_UNCHECKED_ICON = "icons/black/unchecked.png";
+const LAYER_CHECKBOX_LIGHT_CHECKED_ICON = "icons/light/checked.png";
+const LAYER_CHECKBOX_LIGHT_UNCHECKED_ICON = "icons/light/unchecked.png";
+const LAYER_VISIBILITY_DARK_OPEN_ICON = "icons/black/LayerDisPlayOpen.png";
+const LAYER_VISIBILITY_DARK_CLOSE_ICON = "icons/black/LayerDisPlayClose.png";
+const LAYER_VISIBILITY_LIGHT_OPEN_ICON = "icons/light/LayerDisPlayOpenLight.png";
+const LAYER_VISIBILITY_LIGHT_CLOSE_ICON = "icons/light/LayerDisPlayCloseLight.png";
+const LAYER_TREE_DARK_EXPAND_ICON = "icons/black/LayerDisPlayDownArrow.png";
+const LAYER_TREE_DARK_COLLAPSE_ICON = "icons/black/LayerDisPlayRightArrow.png";
+const LAYER_TREE_LIGHT_EXPAND_ICON = "icons/light/LayerDisPlayDownArrowLight.png";
+const LAYER_TREE_LIGHT_COLLAPSE_ICON = "icons/light/LayerDisPlayRightArrowLight.png";
+let gRuntime = null;
+let gLeftPanelContainer = null;
+let gLanguageSubscriptionInstalled = false;
+let gLayerSchemaSubscriptionInstalled = false;
+let gWsRebindSubscriptionInstalled = false;
+let gLanguagePollStarted = false;
+let gLastPanelLang = "";
+let gLastPanelTheme = "";
+let gLayerSchemaQueryGen = 0;
+let gViewOptionsQueryGen = 0;
+let gViewGrayQueryGen = 0;
+let gLeftPanelDataQueryGen = 0;
+let gLayerSchemaReloadTimer = 0;
+/** 合并多次 setData：非空时 apply* 只写入该对象，由调用方一次 setData。 */
+let gLeftPanelSetDataBatch = null;
+/** 开关层 setData 基准是否已跑过（开板后自动测一次）。 */
+let gVisSetDataBenchDone = false;
+/** 下次层表重查时强制整树替换（击败 tree-view 在稳定 node-key 下缓存旧 title）。 */
+let gForceLayerTreeReload = false;
+
+// 兼容旧宿主：部分内置 HqmlBundle 版本在 applyI18nToData 内部查找裸 normalizeLocaleTag。
+var normalizeLocaleTag =
+  typeof globalThis !== "undefined" &&
+  globalThis.PcbHqmlBundleNs &&
+  typeof globalThis.PcbHqmlBundleNs.normalizeLocaleTag === "function"
+    ? globalThis.PcbHqmlBundleNs.normalizeLocaleTag
+    : function (tag) {
+        return String(tag || "").trim().replace(/_/g, "-").toLowerCase();
+      };
+
+App({
+  onAppInit() {
+    gRuntime = this.runtime;
+    gRuntime.registerCommandCallback(
+      CMD_LEFT_PANEL,
+      (_args) => openLeftPanel(gRuntime),
+      panelTitleForLang(gRuntime),
+      panelDescForLang(gRuntime)
+    );
+  },
+  onWndInit() {
+    gRuntime = this.runtime;
+    // 左侧 dock 改由宿主 interactive_ready 后触发 CMD_LEFT_PANEL，避免与第四波插件装载争用事件循环。
+    installLanguageLiveRefresh(gRuntime);
+  },
+});
+
+function currentHostLang(runtime) {
+  try {
+    return String(runtime.hostLang() || "zh-CN");
+  } catch (_e) {
+    return "zh-CN";
+  }
+}
+
+function currentHostTheme(runtime) {
+  try {
+    return String(runtime.hostTheme() || "light");
+  } catch (_e) {
+    return "light";
+  }
+}
+
+function normLang(l) {
+  return String(l || "").toLowerCase().indexOf("zh") === 0 ? "zh-CN" : "en-US";
+}
+
+/**
+ * @brief 层显示面板短名（对齐 pcbEdit dock：Layer / 层显示）。
+ * @param {*} runtime 插件 runtime。
+ * @returns {string} 当前宿主语言下的面板标题。
+ */
+function panelTitleForLang(runtime) {
+  return normLang(currentHostLang(runtime)) === "zh-CN" ? "层显示" : "Layer";
+}
+
+/**
+ * @brief 打开层显示命令的说明文案。
+ * @param {*} runtime 插件 runtime。
+ * @returns {string} 当前宿主语言下的命令说明。
+ */
+function panelDescForLang(runtime) {
+  return normLang(currentHostLang(runtime)) === "zh-CN"
+    ? "打开层显示面板"
+    : "Open the layer display panel";
+}
+
+function normTheme(theme) {
+  return String(theme || "").toLowerCase().indexOf("dark") >= 0 ? "dark" : "light";
+}
+
+function applyLayerThemeIcons(data, theme) {
+  if (!data || typeof data !== "object") {
+    return;
+  }
+  var normalized = normTheme(theme);
+  data.host_theme = normalized;
+  data.layerCheckboxCheckedIcon =
+    normalized === "dark" ? LAYER_CHECKBOX_BLACK_CHECKED_ICON : LAYER_CHECKBOX_LIGHT_CHECKED_ICON;
+  data.layerCheckboxUncheckedIcon =
+    normalized === "dark" ? LAYER_CHECKBOX_BLACK_UNCHECKED_ICON : LAYER_CHECKBOX_LIGHT_UNCHECKED_ICON;
+  data.layerVisibilityOpenIcon =
+    normalized === "dark" ? LAYER_VISIBILITY_DARK_OPEN_ICON : LAYER_VISIBILITY_LIGHT_OPEN_ICON;
+  data.layerVisibilityCloseIcon =
+    normalized === "dark" ? LAYER_VISIBILITY_DARK_CLOSE_ICON : LAYER_VISIBILITY_LIGHT_CLOSE_ICON;
+  data.layerTreeExpandIcon =
+    normalized === "dark" ? LAYER_TREE_DARK_EXPAND_ICON : LAYER_TREE_LIGHT_EXPAND_ICON;
+  data.layerTreeCollapseIcon =
+    normalized === "dark" ? LAYER_TREE_DARK_COLLAPSE_ICON : LAYER_TREE_LIGHT_COLLAPSE_ICON;
+  var grayOn =
+    data.viewGray === true ||
+    data.viewGray === 1 ||
+    String(data.viewGray) === "1" ||
+    String(data.viewGray).toLowerCase() === "true";
+  data.viewGrayIcon = grayOn ? data.layerCheckboxCheckedIcon : data.layerCheckboxUncheckedIcon;
+}
+
+function boolFromSql(v) {
+  var s = String(v == null ? "" : v).toLowerCase();
+  return s === "true" || s === "1" || s === "yes" || s === "on";
+}
+
+function queryRowsAsObjects(ds) {
+  var columns = ds && ds.columns ? ds.columns : [];
+  var rows = ds && ds.rows ? ds.rows : [];
+  var out = [];
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i];
+    var obj = {};
+    for (var c = 0; c < columns.length; c++) {
+      obj[String(columns[c])] = row && row[c] != null ? row[c] : "";
+    }
+    out.push(obj);
+  }
+  return out;
+}
+
+function layerTreeFromQueryRows(rows) {
+  // 虚拟表以文本传输列值；按数值序号恢复宿主层序，不能沿用 SQL 的字典序。
+  rows = rows.slice().sort(function (a, b) {
+    return Number(a.top_layer_type) - Number(b.top_layer_type) ||
+      Number(a.ordinal) - Number(b.ordinal);
+  });
+  var groups = [];
+  var byGroup = {};
+  var selectableLayerIds = [];
+  var currentLayerId = "";
+  var allVisible = rows.length > 0;
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i] || {};
+    var groupId = String(row.top_layer_id || "");
+    if (!groupId) {
+      groupId = "group_" + String(row.top_layer_title || "layers").toLowerCase().replace(/\s+/g, "_");
+    }
+    var group = byGroup[groupId];
+    if (!group) {
+      const groupTitle = String(row.top_layer_title || groupId);
+      const topLayerType = Number(row.top_layer_type) || 0;
+      group = {
+        id: groupId,
+        title: groupTitle,
+        kind: "group",
+        topLayerType: topLayerType,
+        visible: false,
+        children: [],
+      };
+      // S/P 当前是 Conductor 分组的页面内状态按钮；SQL 重建树时需要恢复 YAML 中的默认定义。
+      if (topLayerType === 0 || groupId === "group_conductor" || groupTitle.toLowerCase() === "conductor") {
+        group.badges = [
+          { key: "S", label: "S", active: true },
+          { key: "P", label: "P", active: true },
+        ];
+      }
+      byGroup[groupId] = group;
+      groups.push(group);
+    }
+    var layerId = String(row.layer_id || "");
+    if (!layerId) {
+      continue;
+    }
+    var visible = boolFromSql(row.visible);
+    var selectable = boolFromSql(row.selectable);
+    var layer = {
+      id: layerId,
+      layerType: Number(row.layer_type) || 0,
+      title: String(row.title || layerId),
+      kind: "layer",
+      isLayer: true,
+      visible: visible,
+      selectable: selectable,
+      color: String(row.color || "#ffffff"),
+      alpha: Number(row.alpha) || 255,
+      fillMode: String(row.fill_method || "solid"),
+      fillAngle: Number(row.fill_angle) || 0,
+      fillPitch: Number(row.fill_pitch) || 5,
+      fillWidth: Number(row.fill_width) || 1,
+    };
+    group.children.push(layer);
+    group.visible = group.visible || visible;
+    allVisible = allVisible && visible;
+    if (selectable) {
+      selectableLayerIds.push(layerId);
+    }
+    if (boolFromSql(row.is_current)) {
+      currentLayerId = layerId;
+    }
+  }
+  for (var g = 0; g < groups.length; g++) {
+    var children = groups[g].children || [];
+    var allSelectable = children.length > 0;
+    for (var j = 0; j < children.length; j++) {
+      if (!children[j].selectable) {
+        allSelectable = false;
+        break;
+      }
+    }
+    if (allSelectable) {
+      selectableLayerIds.push(groups[g].id);
+    }
+  }
+  return {
+    layerTree: groups,
+    selectableLayerIds: selectableLayerIds,
+    currentLayerId: currentLayerId || (rows[0] ? String(rows[0].layer_id || "") : ""),
+    allVisible: allVisible,
+  };
+}
+
+/**
+ * 层树结构指纹（不含 visible/selectable）。开关层后若仅眼睛变化，用路径合并而非整树替换。
+ */
+function layerSchemaStructureSig(nodes) {
+  var parts = [];
+  function walk(list) {
+    var arr = listFromMaybeArray(list);
+    for (var i = 0; i < arr.length; i++) {
+      var n = arr[i] || {};
+      parts.push(
+        [
+          String(n.id || ""),
+          String(n.kind || ""),
+          String(n.title || ""),
+          String(n.color || ""),
+          String(Number(n.alpha) || 0),
+          String(n.fillMode || ""),
+          String(Number(n.fillAngle) || 0),
+          String(Number(n.fillPitch) || 0),
+          String(Number(n.fillWidth) || 0),
+        ].join("\x1f")
+      );
+      walk(n.children);
+    }
+  }
+  walk(nodes);
+  return parts.join("\x1e");
+}
+
+/**
+ * 层树显示指纹（不含徽标等纯本地态）。用于判断 snapshot 是否只需改 current，避免整树 setData 闪烁。
+ */
+function layerSchemaTreeSig(nodes) {
+  var parts = [];
+  function walk(list) {
+    var arr = listFromMaybeArray(list);
+    for (var i = 0; i < arr.length; i++) {
+      var n = arr[i] || {};
+      parts.push(
+        [
+          String(n.id || ""),
+          String(n.kind || ""),
+          String(n.title || ""),
+          n.visible === false ? "0" : "1",
+          n.selectable ? "1" : "0",
+          String(n.color || ""),
+          String(Number(n.alpha) || 0),
+          String(n.fillMode || ""),
+          String(Number(n.fillAngle) || 0),
+          String(Number(n.fillPitch) || 0),
+          String(Number(n.fillWidth) || 0),
+        ].join("\x1f")
+      );
+      walk(n.children);
+    }
+  }
+  walk(nodes);
+  return parts.join("\x1e");
+}
+
+/**
+ * 在结构不变时，把 model 的 visible/selectable 路径合并进 prev（兄弟子树共用引用）。
+ * @param {*} prevNodes 页面当前树。
+ * @param {*} modelNodes 查询结果树。
+ * @return {*} 若有变更则新根，否则原 prevNodes。
+ */
+function mergeLayerTreeVisFlags(prevNodes, modelNodes) {
+  var prevList = listFromMaybeArray(prevNodes);
+  var modelList = listFromMaybeArray(modelNodes);
+  if (prevList.length !== modelList.length) {
+    return modelNodes;
+  }
+  var changed = false;
+  var out = [];
+  for (var i = 0; i < prevList.length; i++) {
+    var prev = prevList[i] || {};
+    var model = modelList[i] || {};
+    if (String(prev.id || "") !== String(model.id || "")) {
+      return modelNodes;
+    }
+    var childMerged = mergeLayerTreeVisFlags(prev.children, model.children);
+    var visChanged = (prev.visible === false) !== (model.visible === false);
+    var selChanged = !!prev.selectable !== !!model.selectable;
+    var kidsChanged = childMerged !== listFromMaybeArray(prev.children);
+    if (!visChanged && !selChanged && !kidsChanged) {
+      out.push(prev);
+      continue;
+    }
+    var copy = {};
+    for (var k in prev) {
+      if (Object.prototype.hasOwnProperty.call(prev, k) && k !== "children") {
+        copy[k] = prev[k];
+      }
+    }
+    copy.visible = model.visible !== false;
+    copy.selectable = !!model.selectable;
+    if (kidsChanged) {
+      copy.children = childMerged;
+    } else if (listFromMaybeArray(prev.children).length) {
+      copy.children = prev.children;
+    }
+    out.push(copy);
+    changed = true;
+  }
+  return changed ? out : prevNodes;
+}
+
+function sortedIdSig(ids) {
+  return listFromMaybeArray(ids)
+    .map(String)
+    .slice()
+    .sort()
+    .join("\x1f");
+}
+
+/**
+ * View 树结构指纹（不含 visible）。开关 View 眼睛时用于路径合并。
+ */
+function viewOptionsStructureSig(nodes) {
+  var parts = [];
+  function walk(list) {
+    var arr = listFromMaybeArray(list);
+    for (var i = 0; i < arr.length; i++) {
+      var n = arr[i] || {};
+      parts.push(
+        [
+          String(n.id || ""),
+          String(n.kind || ""),
+          String(n.title || ""),
+          String(n.color || ""),
+          String(Number(n.alpha) || 0),
+          n.outline ? "1" : "0",
+          String(n.fillMode || ""),
+          String(Number(n.fillAngle) || 0),
+          String(Number(n.fillPitch) || 0),
+          String(Number(n.fillWidth) || 0),
+          String(Number(n.topViewType) || Number(n.viewType) || 0),
+        ].join("\x1f")
+      );
+      walk(n.children);
+    }
+  }
+  walk(nodes);
+  return parts.join("\x1e");
+}
+
+/**
+ * View 选项树指纹（不含 Board/Footprint 徽标本地态）。
+ * 选层等 snapshot 重查时若指纹不变则跳过 viewTree setData。
+ */
+function viewOptionsTreeSig(nodes) {
+  var parts = [];
+  function walk(list) {
+    var arr = listFromMaybeArray(list);
+    for (var i = 0; i < arr.length; i++) {
+      var n = arr[i] || {};
+      parts.push(
+        [
+          String(n.id || ""),
+          String(n.kind || ""),
+          String(n.title || ""),
+          n.visible === false ? "0" : "1",
+          String(n.color || ""),
+          String(Number(n.alpha) || 0),
+          n.outline ? "1" : "0",
+          String(n.fillMode || ""),
+          String(Number(n.fillAngle) || 0),
+          String(Number(n.fillPitch) || 0),
+          String(Number(n.fillWidth) || 0),
+          String(Number(n.topViewType) || Number(n.viewType) || 0),
+        ].join("\x1f")
+      );
+      walk(n.children);
+    }
+  }
+  walk(nodes);
+  return parts.join("\x1e");
+}
+
+/**
+ * View 树仅合并 visible（结构不变时路径克隆）。
+ * @param {*} prevNodes 当前 viewTree。
+ * @param {*} modelNodes 查询结果。
+ * @return {*} 有变更则新根，否则原引用。
+ */
+function mergeViewTreeVisFlags(prevNodes, modelNodes) {
+  var prevList = listFromMaybeArray(prevNodes);
+  var modelList = listFromMaybeArray(modelNodes);
+  if (prevList.length !== modelList.length) {
+    return modelNodes;
+  }
+  var changed = false;
+  var out = [];
+  for (var i = 0; i < prevList.length; i++) {
+    var prev = prevList[i] || {};
+    var model = modelList[i] || {};
+    if (String(prev.id || "") !== String(model.id || "")) {
+      return modelNodes;
+    }
+    var childMerged = mergeViewTreeVisFlags(prev.children, model.children);
+    var visChanged = (prev.visible === false) !== (model.visible === false);
+    var kidsChanged = childMerged !== listFromMaybeArray(prev.children);
+    if (!visChanged && !kidsChanged) {
+      out.push(prev);
+      continue;
+    }
+    var copy = {};
+    for (var k in prev) {
+      if (Object.prototype.hasOwnProperty.call(prev, k) && k !== "children") {
+        copy[k] = prev[k];
+      }
+    }
+    copy.visible = model.visible !== false;
+    if (kidsChanged) {
+      copy.children = childMerged;
+    } else if (listFromMaybeArray(prev.children).length) {
+      copy.children = prev.children;
+    }
+    out.push(copy);
+    changed = true;
+  }
+  return changed ? out : prevNodes;
+}
+
+function leftPanelSetData(patch) {
+  var container = gLeftPanelContainer;
+  if (!container || container.closed || !patch || typeof patch !== "object") {
+    return;
+  }
+  var keys = Object.keys(patch);
+  if (!keys.length) {
+    return;
+  }
+  if (gLeftPanelSetDataBatch) {
+    for (var i = 0; i < keys.length; i++) {
+      gLeftPanelSetDataBatch[keys[i]] = patch[keys[i]];
+    }
+    return;
+  }
+  container.setData(patch);
+}
+
+function applyLayerSchemaQueryResult(ds) {
+  var container = gLeftPanelContainer;
+  if (!container || container.closed || !container.data) {
+    console.log("[LeftPanelDemo] skip layer apply: container unavailable");
+    return;
+  }
+  var rows = queryRowsAsObjects(ds || {});
+  if (!rows.length) {
+    console.log("[LeftPanelDemo] layer schema query returned no rows");
+    return;
+  }
+  var model = layerTreeFromQueryRows(rows);
+  var prev = container.data || {};
+  var forceTree = gForceLayerTreeReload;
+  gForceLayerTreeReload = false;
+  // 结构与显示字段未变时（例如仅 layer_schema.select），只 patch 选中/勾选，勿替换 layerTree。
+  if (!forceTree && layerSchemaTreeSig(prev.layerTree) === layerSchemaTreeSig(model.layerTree)) {
+    var patch = {};
+    if (String(prev.currentLayerId || "") !== String(model.currentLayerId || "")) {
+      patch.currentLayerId = model.currentLayerId;
+    }
+    if (sortedIdSig(prev.selectableLayerIds) !== sortedIdSig(model.selectableLayerIds)) {
+      patch.selectableLayerIds = model.selectableLayerIds;
+      patch.allSelectable = model.selectableLayerIds.length > 0;
+    }
+    if (!!prev.allVisible !== !!model.allVisible) {
+      patch.allVisible = model.allVisible;
+      patch.allVisibleText = model.allVisible ? "o" : "-";
+    }
+    if (Object.keys(patch).length > 0) {
+      leftPanelSetData(patch);
+    }
+    return;
+  }
+  // 仅眼睛/可选变化（HQS 已乐观写或 telnet 开关层）：路径合并 visible，勿整树换新对象。
+  if (
+    !forceTree &&
+    layerSchemaStructureSig(prev.layerTree) === layerSchemaStructureSig(model.layerTree)
+  ) {
+    var mergedTree = mergeLayerTreeVisFlags(prev.layerTree, model.layerTree);
+    var visPatch = {};
+    if (mergedTree !== prev.layerTree) {
+      visPatch.layerTree = mergedTree;
+    }
+    if (sortedIdSig(prev.selectableLayerIds) !== sortedIdSig(model.selectableLayerIds)) {
+      visPatch.selectableLayerIds = model.selectableLayerIds;
+      visPatch.allSelectable = model.selectableLayerIds.length > 0;
+    }
+    if (!!prev.allVisible !== !!model.allVisible) {
+      visPatch.allVisible = model.allVisible;
+      visPatch.allVisibleText = model.allVisible ? "o" : "-";
+    }
+    if (String(prev.currentLayerId || "") !== String(model.currentLayerId || "")) {
+      visPatch.currentLayerId = model.currentLayerId;
+    }
+    if (Object.keys(visPatch).length > 0) {
+      leftPanelSetData(visPatch);
+    }
+    return;
+  }
+  // Layer Stack 改名后强制先清空再写入，避免 tree-view 按稳定 id 复用旧 label。
+  // 批处理模式下空树会被最终 layerTree 覆盖，无需单独刷一帧。
+  if (forceTree && !gLeftPanelSetDataBatch) {
+    leftPanelSetData({ layerTree: [] });
+  }
+  leftPanelSetData({
+    layerTree: model.layerTree,
+    selectableLayerIds: model.selectableLayerIds,
+    currentLayerId: model.currentLayerId,
+    allVisible: model.allVisible,
+    allVisibleText: model.allVisible ? "o" : "-",
+    allSelectable: model.selectableLayerIds.length > 0,
+    status: String(container.data.statusLayerSchemaLoaded || "Layer schema loaded"),
+  });
+}
+
+/**
+ * 合并短时间内多次 snapshot，避免 setTimeout(0)+gen 与 Promise 排队互相踩掉最后一次 apply。
+ * @param {*} runtime
+ * @returns {void}
+ */
+function scheduleLayerSchemaReload(runtime) {
+  var rt = runtime || gRuntime;
+  if (gLayerSchemaReloadTimer && typeof clearTimeout === "function") {
+    clearTimeout(gLayerSchemaReloadTimer);
+    gLayerSchemaReloadTimer = 0;
+  }
+  // 打开工程时主线程可能刚退出阻塞；用 0 延迟合并连发 snapshot，勿再等 50ms。
+  if (typeof setTimeout !== "function") {
+    reloadLeftPanelDataFromQuery(rt);
+    return;
+  }
+  // 诊断：snapshot 事件到真正开查的排队延迟（singleShot 0）。
+  var schedAt = Date.now();
+  gLayerSchemaReloadTimer = setTimeout(function () {
+    gLayerSchemaReloadTimer = 0;
+    console.log(
+      "[LeftPanelDemo][layerSwitch] snapshotReload queuedMs=" + (Date.now() - schedAt)
+    );
+    reloadLeftPanelDataFromQuery(rt);
+  }, 0);
+}
+
+/**
+ * 等层表/视图/灰度三份 query 都 settle。
+ * @details runtime.query 返回桥接 thenable（非原生 Promise）；勿用 Promise.all，QJSEngine 下可能永不回调。
+ * @param {*} runtime 插件 runtime。
+ * @param {function(*,*,*):void} onReady 三份结果。
+ * @param {function(*):void} onFail 任一查询失败。
+ * @returns {void}
+ */
+function whenLeftPanelQueriesReady(runtime, onReady, onFail) {
+  var pLayer = runtime.query(SQL_LAYER_SCHEMA_LAYERS);
+  var pView = runtime.query(SQL_VIEW_OPTIONS);
+  var pGray = runtime.query(SQL_VIEW_GRAY);
+  pLayer.then(
+    function (layerDs) {
+      pView.then(
+        function (viewDs) {
+          pGray.then(
+            function (grayDs) {
+              onReady(layerDs, viewDs, grayDs);
+            },
+            onFail
+          );
+        },
+        onFail
+      );
+    },
+    onFail
+  );
+}
+
+/**
+ * 并行查询层表 / 视图 / 灰度，收齐后一次 setData，避免开面板连刷三帧。
+ * @param {*} runtime
+ * @returns {void}
+ */
+function reloadLeftPanelDataFromQuery(runtime) {
+  var rt = runtime || gRuntime;
+  if (!rt || typeof rt.query !== "function") {
+    console.log("[LeftPanelDemo] runtime.query unavailable");
+    return;
+  }
+  var gen = ++gLeftPanelDataQueryGen;
+  ++gLayerSchemaQueryGen;
+  ++gViewOptionsQueryGen;
+  ++gViewGrayQueryGen;
+  // 诊断：三路 runtime.query（层/视图/灰度）+ 一次 setData 的总耗时。
+  var queryAt = Date.now();
+  var onAll = function (layerDs, viewDs, grayDs) {
+    if (gen !== gLeftPanelDataQueryGen) {
+      return;
+    }
+    var queryMs = Date.now() - queryAt;
+    var container = gLeftPanelContainer;
+    if (!container || container.closed || !container.data) {
+      return;
+    }
+    gLeftPanelSetDataBatch = {};
+    var applyAt = Date.now();
+    try {
+      applyLayerSchemaQueryResult(layerDs || {});
+      applyViewOptionsQueryResult(viewDs || {});
+      applyViewGrayQueryResult(grayDs || {});
+    } finally {
+      var batch = gLeftPanelSetDataBatch;
+      gLeftPanelSetDataBatch = null;
+      // HQS 已乐观写过 currentLayerId / 指纹跳过 view 后，去掉与 data 同值的标量，避免空刷或仅同值 patch。
+      if (batch) {
+        var data = container.data || {};
+        var bk = Object.keys(batch);
+        for (var bi = 0; bi < bk.length; bi++) {
+          var key = bk[bi];
+          var val = batch[key];
+          if (val !== null && typeof val === "object") {
+            continue;
+          }
+          if (data[key] === val || String(data[key]) === String(val)) {
+            delete batch[key];
+          }
+        }
+      }
+      var keyList = batch ? Object.keys(batch) : [];
+      if (keyList.length > 0) {
+        container.setData(batch);
+      }
+      console.log(
+        "[LeftPanelDemo][layerSwitch] panelReload queryMs=" +
+          queryMs +
+          " applySetDataMs=" +
+          (Date.now() - applyAt) +
+          " keys=" +
+          keyList.join(",")
+      );
+    }
+  };
+  var onFail = function (err) {
+    if (gen !== gLeftPanelDataQueryGen) {
+      return;
+    }
+    console.log("[LeftPanelDemo] left panel data query failed", String(err || ""));
+  };
+  try {
+    whenLeftPanelQueriesReady(rt, onAll, onFail);
+  } catch (e) {
+    console.log("[LeftPanelDemo] left panel data query exception", String(e && e.message ? e.message : e));
+  }
+}
+
+function reloadLayerSchemaFromQuery(runtime) {
+  var rt = runtime || gRuntime;
+  if (!rt || typeof rt.query !== "function") {
+    console.log("[LeftPanelDemo] runtime.query unavailable");
+    return;
+  }
+  var gen = ++gLayerSchemaQueryGen;
+  try {
+    rt.query(SQL_LAYER_SCHEMA_LAYERS).then(
+      function (ds) {
+        if (gen !== gLayerSchemaQueryGen) {
+          return;
+        }
+        applyLayerSchemaQueryResult(ds || {});
+      },
+      function (err) {
+        if (gen !== gLayerSchemaQueryGen) {
+          return;
+        }
+        console.log("[LeftPanelDemo] layer schema query failed", String(err || ""));
+      }
+    );
+  } catch (e) {
+    console.log("[LeftPanelDemo] layer schema query exception", String(e && e.message ? e.message : e));
+  }
+}
+
+function viewTreeFromQueryRows(rows) {
+  var groups = [];
+  var byGroup = {};
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i] || {};
+    var groupId = String(row.top_view_id || "");
+    if (!groupId) {
+      groupId = "group_" + String(row.top_view_title || "view").toLowerCase().replace(/\s+/g, "_");
+    }
+    var group = byGroup[groupId];
+    if (!group) {
+      var topType = Number(row.top_view_type) || 0;
+      group = {
+        id: groupId,
+        title: String(row.top_view_title || groupId),
+        kind: "group",
+        topViewType: topType,
+        visible: false,
+        children: [],
+      };
+      // All Objects 组保留 Board/Footprint 徽标；后端 isBoardVisible/isFootPrintVisible 暂未进 view_options 表，
+      // 故此处为前端默认值，徽标开关仍走 onViewBadgeToggle 本地回写（与 layer 徽标一致）。
+      if (topType === 0) {
+        group.badges = [
+          { key: "board", label: "Board", active: true },
+          { key: "footprint", label: "Footprint", active: true },
+        ];
+      }
+      byGroup[groupId] = group;
+      groups.push(group);
+    }
+    var viewId = String(row.view_id || "");
+    if (!viewId) {
+      continue;
+    }
+    var visible = boolFromSql(row.visible);
+    var fillMode = String(row.fill_method || "solid").trim().toLowerCase() || "solid";
+    var node = {
+      id: viewId,
+      viewType: Number(row.view_type) || 0,
+      title: String(row.title || viewId),
+      kind: "view",
+      visible: visible,
+      color: String(row.color || "#ffffff"),
+      alpha: Number(row.alpha) || 255,
+      outline: fillMode === "outline",
+      fillMode: fillMode,
+      fillAngle: Number(row.fill_angle) || 0,
+      fillPitch: Number(row.fill_pitch) || 5,
+      fillWidth: Number(row.fill_width) || 1,
+    };
+    group.children.push(node);
+    group.visible = group.visible || visible;
+  }
+  return { viewTree: groups };
+}
+
+function applyViewOptionsQueryResult(ds) {
+  var container = gLeftPanelContainer;
+  if (!container || container.closed || !container.data) {
+    return;
+  }
+  var rows = queryRowsAsObjects(ds || {});
+  if (!rows.length) {
+    console.log("[LeftPanelDemo] view options query returned no rows");
+    return;
+  }
+  var model = viewTreeFromQueryRows(rows);
+  var prev = container.data || {};
+  // 切层/可见性未改 View 时指纹相同：勿 setData 整棵 viewTree（此前每次 select 都刷，HQML 约 190ms+）。
+  if (viewOptionsTreeSig(prev.viewTree) === viewOptionsTreeSig(model.viewTree)) {
+    return;
+  }
+  // 仅眼睛变化：路径合并，保留未改动的兄弟子树引用。
+  if (viewOptionsStructureSig(prev.viewTree) === viewOptionsStructureSig(model.viewTree)) {
+    var mergedView = mergeViewTreeVisFlags(prev.viewTree, model.viewTree);
+    if (mergedView !== prev.viewTree) {
+      leftPanelSetData({ viewTree: mergedView });
+    }
+    return;
+  }
+  leftPanelSetData({
+    viewTree: model.viewTree,
+  });
+}
+
+function applyViewGrayQueryResult(ds) {
+  var container = gLeftPanelContainer;
+  if (!container || container.closed || !container.data) {
+    return;
+  }
+  var rows = queryRowsAsObjects(ds || {});
+  // 无行或未写入时默认彩色（关闭灰度）。
+  var on = false;
+  if (rows.length) {
+    var raw = rows[0].grayscale;
+    on = raw === true || raw === 1 || String(raw).toLowerCase() === "true" || String(raw) === "1";
+  }
+  var checked = container.data.layerCheckboxCheckedIcon || "icons/light/checked.png";
+  var unchecked = container.data.layerCheckboxUncheckedIcon || "icons/light/unchecked.png";
+  var nextGray = on ? 1 : 0;
+  var nextIcon = on ? checked : unchecked;
+  var prev = container.data || {};
+  // 灰度未变则跳过，避免与 viewTree 一并拖进一次昂贵 setData。
+  if (Number(prev.viewGray) === nextGray && String(prev.viewGrayIcon || "") === String(nextIcon)) {
+    return;
+  }
+  leftPanelSetData({
+    viewGray: nextGray,
+    viewGrayIcon: nextIcon,
+  });
+}
+
+function reloadViewGrayFromQuery(runtime) {
+  var rt = runtime || gRuntime;
+  if (!rt || typeof rt.query !== "function") {
+    return;
+  }
+  var gen = ++gViewGrayQueryGen;
+  try {
+    rt.query(SQL_VIEW_GRAY).then(
+      function (ds) {
+        if (gen !== gViewGrayQueryGen) {
+          return;
+        }
+        applyViewGrayQueryResult(ds || {});
+      },
+      function (err) {
+        if (gen !== gViewGrayQueryGen) {
+          return;
+        }
+        console.log("[LeftPanelDemo] view gray query failed", String(err || ""));
+      }
+    );
+  } catch (e) {
+    console.log("[LeftPanelDemo] view gray query exception", String(e && e.message ? e.message : e));
+  }
+}
+
+/**
+ * 通过 cmdlet 设置画布灰度显示。
+ * @param {boolean} gray 为 true 时开启亮度灰阶。
+ * @returns {Promise<*>} executeCmdlet 结果。
+ */
+function setViewGray(gray) {
+  var rt = gRuntime;
+  if (!rt || typeof rt.executeCmdlet !== "function") {
+    console.log("[LeftPanelDemo] executeCmdlet unavailable for setViewGray");
+    return Promise.resolve(1);
+  }
+  return rt.executeCmdlet("layer_schema.view_gray " + (gray ? "1" : "0"));
+}
+
+function reloadViewOptionsFromQuery(runtime) {
+  var rt = runtime || gRuntime;
+  if (!rt || typeof rt.query !== "function") {
+    console.log("[LeftPanelDemo] runtime.query unavailable (view options)");
+    return;
+  }
+  var gen = ++gViewOptionsQueryGen;
+  try {
+    rt.query(SQL_VIEW_OPTIONS).then(
+      function (ds) {
+        if (gen !== gViewOptionsQueryGen) {
+          return;
+        }
+        applyViewOptionsQueryResult(ds || {});
+      },
+      function (err) {
+        if (gen !== gViewOptionsQueryGen) {
+          return;
+        }
+        console.log("[LeftPanelDemo] view options query failed", String(err || ""));
+      }
+    );
+  } catch (e) {
+    console.log("[LeftPanelDemo] view options query exception", String(e && e.message ? e.message : e));
+  }
+  reloadViewGrayFromQuery(rt);
+}
+
+function langFromLanguageApplyPayload(payloadJson) {
+  try {
+    var payload = JSON.parse(String(payloadJson || "{}"));
+    var raw = String(payload.language || "").trim();
+    if (raw && raw.toLowerCase() !== "system") {
+      return normLang(raw);
+    }
+  } catch (_e) {
+  }
+  return "";
+}
+
+function applyI18nToData(data, lang) {
+  var ns =
+    typeof globalThis !== "undefined" && globalThis.PcbHqmlBundleNs ? globalThis.PcbHqmlBundleNs : null;
+  if (ns && typeof ns.applyI18nToData === "function") {
+    ns.applyI18nToData(data, lang);
+    return;
+  }
+  var table = data && data.i18n;
+  if (!table || typeof table !== "object") {
+    return;
+  }
+  var key = normLang(lang);
+  var bundle = table[key] || table[key.toLowerCase()];
+  if (!bundle && key === "zh-CN") {
+    bundle = table.zh || table["zh-cn"];
+  }
+  if (!bundle && key === "en-US") {
+    bundle = table.en || table["en-us"];
+  }
+  if (!bundle || typeof bundle !== "object") {
+    return;
+  }
+  for (var k in bundle) {
+    if (Object.prototype.hasOwnProperty.call(bundle, k)) {
+      data[k] = bundle[k];
+    }
+  }
+}
+
+function refreshLeftPanelUi(runtime, langHint, themeHint) {
+  var container = gLeftPanelContainer;
+  if (!container || container.closed || !container.data) {
+    console.log("[LeftPanelDemo] live UI refresh skipped: no active container");
+    return;
+  }
+  var lang = normLang(langHint || currentHostLang(runtime));
+  var theme = normTheme(themeHint || currentHostTheme(runtime));
+  if (lang === gLastPanelLang && theme === gLastPanelTheme) {
+    return;
+  }
+  gLastPanelLang = lang;
+  gLastPanelTheme = theme;
+  console.log("[LeftPanelDemo] live UI refresh", lang, theme);
+  container.data.host_lang = lang;
+  container.data.hostLang = lang;
+  container.data.lang = lang;
+  applyLayerThemeIcons(container.data, theme);
+  applyI18nToData(container.data, lang);
+  if (container.data.statusMode === "ticked") {
+    container.data.status = String(container.data.statusTicked || "") + " " + Number(container.data.tickCount || 0);
+  } else if (container.data.statusMode === "echoed") {
+    container.data.status = container.data.statusEchoed;
+  } else {
+    container.data.status = container.data.statusLoaded;
+  }
+  if (container.stash) {
+    container.stash.lastLang = lang;
+    container.stash.lastTheme = theme;
+    try {
+      if (typeof HqHtmlToQml !== "undefined" && typeof HqHtmlToQml.processHqss === "function") {
+        var vp = container.stash.vp || {};
+        var hr = HqHtmlToQml.processHqss(
+          container.stash.hqssText || "",
+          container.stash.bundleDir || "",
+          container.stash.pluginRoot || "",
+          {
+            window_width: Number(vp.window_width || vp.width || 1024),
+            window_height: Number(vp.window_height || vp.height || 768),
+            color_scheme: theme,
+            locale: lang,
+          },
+          container.stash.globalHqss || ""
+        );
+        if (hr && hr.ok) {
+          container._activeSheet = String(hr.active_sheet || "");
+          if (hr.vars && typeof hr.vars === "object") {
+            container.data.hqss = container.data.hqss || {};
+            container.data.hqss.vars = hr.vars;
+          }
+        }
+      }
+    } catch (eTheme) {
+      console.log("[LeftPanelDemo] live theme process failed", String(eTheme && eTheme.message ? eTheme.message : eTheme));
+    }
+  }
+  if (typeof container.recompileAndSwapInnerQmlForLayoutBinding === "function") {
+    try {
+      if (container.recompileAndSwapInnerQmlForLayoutBinding()) {
+        return;
+      }
+    } catch (e) {
+      console.log("[LeftPanelDemo] live theme recompile failed", String(e && e.message ? e.message : e));
+    }
+  }
+  if (typeof container.pushStateToQml === "function") {
+    container.pushStateToQml();
+  }
+}
+
+function startLanguagePolling(runtime) {
+  if (gLanguagePollStarted || !runtime) {
+    return;
+  }
+  gLanguagePollStarted = true;
+  function poll() {
+    try {
+      if (gLeftPanelContainer && !gLeftPanelContainer.closed) {
+        var lang = normLang(currentHostLang(gRuntime || runtime));
+        if (lang !== gLastPanelLang) {
+          refreshLeftPanelUi(gRuntime || runtime, lang, currentHostTheme(gRuntime || runtime));
+        } else {
+          var theme = normTheme(currentHostTheme(gRuntime || runtime));
+          if (theme !== gLastPanelTheme) {
+            refreshLeftPanelUi(gRuntime || runtime, lang, theme);
+          }
+        }
+      }
+    } catch (e) {
+      console.log("[LeftPanelDemo] language poll failed", String(e && e.message ? e.message : e));
+    }
+    setTimeout(poll, 250);
+  }
+  setTimeout(poll, 250);
+}
+
+function installLanguageLiveRefresh(runtime) {
+  if (gLanguageSubscriptionInstalled || !runtime || typeof runtime.subscribeControlEvent !== "function") {
+    return;
+  }
+  setTimeout(function () {
+    if (gLanguageSubscriptionInstalled) {
+      return;
+    }
+    try {
+      runtime.subscribeControlEvent(TOPIC_LANGUAGE_APPLY, function (_topic, payloadJson) {
+        console.log("[LeftPanelDemo] language apply event", String(payloadJson || ""));
+        refreshLeftPanelUi(gRuntime || runtime, langFromLanguageApplyPayload(payloadJson), "");
+      });
+      runtime.subscribeControlEvent(TOPIC_THEME_APPLY, function () {
+        refreshLeftPanelUi(gRuntime || runtime, "", currentHostTheme(gRuntime || runtime));
+      });
+      gLanguageSubscriptionInstalled = true;
+    } catch (e) {
+      console.log("[LeftPanelDemo] language live refresh subscribe failed", String(e && e.message ? e.message : e));
+    }
+  }, 0);
+}
+
+function installLayerSchemaRefresh(runtime) {
+  if (gLayerSchemaSubscriptionInstalled || !runtime || typeof runtime.subscribeDataEvent !== "function") {
+    return;
+  }
+  try {
+    runtime.subscribeDataEvent(TOPIC_LAYER_SCHEMA_SNAPSHOT, function (_topic, payloadJson) {
+      // 换板 / 打开工程快照带 forceTreeReload：必须整树替换，否则指纹相同时仍显示上一工程。
+      try {
+        var raw = payloadJson;
+        var payload = null;
+        if (typeof raw === "string" && raw.length > 0) {
+          payload = JSON.parse(raw);
+        } else if (raw && typeof raw === "object") {
+          payload = raw;
+        }
+        if (payload && (payload.forceTreeReload === true || payload.forceTreeReload === 1
+            || payload.forceTreeReload === "true" || payload.forceTreeReload === "1")) {
+          gForceLayerTreeReload = true;
+        }
+      } catch (e) {
+        // 忽略解析失败，仍按常规重查。
+      }
+      // 合并延后重查：等 openNew 先 init 完层表，并避开 SqlHost 嵌套循环里连发 snapshot 踩掉 apply。
+      scheduleLayerSchemaReload(gRuntime || runtime);
+    });
+    // Layer Stack 保存后广播；强制整树刷新层标题别名。
+    runtime.subscribeDataEvent(TOPIC_LAYER_STACK_CHANGED, function () {
+      gForceLayerTreeReload = true;
+      scheduleLayerSchemaReload(gRuntime || runtime);
+    });
+    // 开关层：宿主只发 layer_visibility_changed（不发 snapshot）。面板路径克隆 setData，并打计时便于验证。
+    runtime.subscribeDataEvent(TOPIC_LAYER_VISIBILITY, function (_topic, payloadJson) {
+      applyLayerVisibilityBusToPanel(payloadJson);
+    });
+    gLayerSchemaSubscriptionInstalled = true;
+  } catch (e) {
+    console.log("[LeftPanelDemo] layer schema refresh subscribe failed", String(e && e.message ? e.message : e));
+  }
+}
+
+/**
+ * 多 PCB Tab 换绑完成：强制整树重查，不依赖 snapshot 是否被指纹跳过。
+ * @param {*} runtime 插件 runtime。
+ * @returns {void}
+ */
+function installWorkspaceRebindRefresh(runtime) {
+  if (gWsRebindSubscriptionInstalled || !runtime || typeof runtime.subscribeControlEvent !== "function") {
+    return;
+  }
+  function onRebind(_topic, payloadJson) {
+    var phase = "";
+    try {
+      var raw = payloadJson;
+      var payload = null;
+      if (typeof raw === "string" && raw.length > 0) {
+        payload = JSON.parse(raw);
+      } else if (raw && typeof raw === "object") {
+        payload = raw;
+      }
+      phase = payload ? String(payload.rebindPhase || "") : "";
+    } catch (e) {
+      phase = "";
+    }
+    // begin 阶段 query 面可能仍指旧区；只在 complete 后重查。
+    if (phase && phase !== "complete") {
+      return;
+    }
+    gForceLayerTreeReload = true;
+    scheduleLayerSchemaReload(gRuntime || runtime);
+  }
+  try {
+    runtime.subscribeControlEvent(TOPIC_WS_REBIND, onRebind);
+    runtime.subscribeControlEvent(TOPIC_WS_REBIND_ALT, onRebind);
+    gWsRebindSubscriptionInstalled = true;
+  } catch (e) {
+    console.log("[LeftPanelDemo] workspace rebind subscribe failed", String(e && e.message ? e.message : e));
+  }
+}
+
+/**
+ * 把命名结果写回左侧 dock 的 Layer sets 下拉框：重名直接选中，否则追加并选中。
+ */
+function applyLayerSetName(name) {
+  var container = gLeftPanelContainer;
+  var trimmed = String(name || "").trim();
+  if (!trimmed || !container || container.closed || !container.data) {
+    return;
+  }
+  var src = container.data.layerSets;
+  var sets = [];
+  if (src && typeof src === "object" && typeof src.length === "number") {
+    for (var i = 0; i < src.length; i++) {
+      sets.push(String(src[i]));
+    }
+  }
+  var idx = sets.indexOf(trimmed);
+  if (idx < 0) {
+    sets.push(trimmed);
+    idx = sets.length - 1;
+  }
+  container.setData({
+    layerSets: sets,
+    selectedLayerSetIndex: String(idx),
+    status: "Layer set saved -> " + trimmed,
+  });
+}
+
+/**
+ * 打开独立命名弹窗（input_name 页 → showMPModal 原生对话框窗口）；
+ * 弹窗 OK 时经 hqa.confirmName 回到这里写回下拉框。
+ */
+function listFromMaybeArray(v) {
+  if (Array.isArray(v)) {
+    return v;
+  }
+  var out = [];
+  if (v && typeof v === "object" && typeof v.length === "number") {
+    for (var i = 0; i < v.length; i++) {
+      out.push(v[i]);
+    }
+  }
+  return out;
+}
+
+function shallowCopyTreeNode(node) {
+  var copy = {};
+  if (!node || typeof node !== "object") {
+    return copy;
+  }
+  for (var k in node) {
+    if (Object.prototype.hasOwnProperty.call(node, k)) {
+      copy[k] = node[k];
+    }
+  }
+  return copy;
+}
+
+function anyTreeChildVisible(children) {
+  var list = listFromMaybeArray(children);
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && list[i].visible !== false) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function cloneSubtreeSetVisible(nodes, on) {
+  return listFromMaybeArray(nodes).map(function (node) {
+    var copy = shallowCopyTreeNode(node);
+    if (copy.visible !== undefined) {
+      copy.visible = on;
+    }
+    var kids = listFromMaybeArray(node.children);
+    if (kids.length) {
+      copy.children = cloneSubtreeSetVisible(kids, on);
+    }
+    return copy;
+  });
+}
+
+/**
+ * 就地改写层树可见性（与 left_panel.hqs mutateTreeVisibleInPlace 同源）。
+ * @param {*} nodes 树根。
+ * @param {string} key 节点 id。
+ * @param {boolean} on 目标可见。
+ * @return {boolean} 是否命中。
+ */
+function mutateTreeVisibleInPlace(nodes, key, on) {
+  var list = listFromMaybeArray(nodes);
+  for (var i = 0; i < list.length; i++) {
+    var node = list[i];
+    if (!node || typeof node !== "object") {
+      continue;
+    }
+    if (String(node.id) === key) {
+      node.visible = on;
+      var kids = listFromMaybeArray(node.children);
+      if (kids.length) {
+        setTreeVisibleInPlace(kids, on);
+      }
+      return true;
+    }
+    if (mutateTreeVisibleInPlace(node.children, key, on)) {
+      node.visible = anyTreeChildVisible(node.children);
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 子树就地统一 visible（分组级联）。
+ * @param {*} nodes 子树。
+ * @param {boolean} on 目标可见。
+ * @returns {void}
+ */
+function setTreeVisibleInPlace(nodes, on) {
+  listFromMaybeArray(nodes).forEach(function (node) {
+    if (!node) {
+      return;
+    }
+    if (node.visible !== undefined) {
+      node.visible = on;
+    }
+    setTreeVisibleInPlace(node.children, on);
+  });
+}
+
+/**
+ * 路径克隆更新层/View 树可见性（与 left_panel.hqs 同源逻辑）。
+ * @param {*} nodes 原树。
+ * @param {string} key 节点 id。
+ * @param {boolean} on 目标可见。
+ * @return {*} 有变更则新根，否则原引用。
+ */
+function patchTreeNodeVisible(nodes, key, on) {
+  var list = listFromMaybeArray(nodes);
+  var changed = false;
+  var out = [];
+  for (var i = 0; i < list.length; i++) {
+    var node = list[i];
+    if (!node || typeof node !== "object") {
+      out.push(node);
+      continue;
+    }
+    if (String(node.id) === key) {
+      var hit = shallowCopyTreeNode(node);
+      hit.visible = on;
+      var hitKids = listFromMaybeArray(node.children);
+      if (hitKids.length) {
+        hit.children = cloneSubtreeSetVisible(hitKids, on);
+      }
+      out.push(hit);
+      changed = true;
+      continue;
+    }
+    var childList = listFromMaybeArray(node.children);
+    if (childList.length) {
+      var newChildren = patchTreeNodeVisible(childList, key, on);
+      if (newChildren !== childList) {
+        var gcopy = shallowCopyTreeNode(node);
+        gcopy.children = newChildren;
+        gcopy.visible = anyTreeChildVisible(newChildren);
+        out.push(gcopy);
+        changed = true;
+        continue;
+      }
+    }
+    out.push(node);
+  }
+  return changed ? out : nodes;
+}
+
+function findTreeNodeById(nodes, key) {
+  var list = listFromMaybeArray(nodes);
+  for (var i = 0; i < list.length; i++) {
+    if (String(list[i].id) === String(key)) {
+      return list[i];
+    }
+    var child = findTreeNodeById(list[i].children, key);
+    if (child) {
+      return child;
+    }
+  }
+  return null;
+}
+
+function isAllLayerLeavesVisible(nodes) {
+  var found = false;
+  var allOn = true;
+  function walk(list) {
+    var arr = listFromMaybeArray(list);
+    for (var i = 0; i < arr.length; i++) {
+      var n = arr[i] || {};
+      var kids = listFromMaybeArray(n.children);
+      if (kids.length) {
+        walk(kids);
+        continue;
+      }
+      if (n.visible === undefined) {
+        continue;
+      }
+      found = true;
+      if (n.visible === false) {
+        allOn = false;
+      }
+    }
+  }
+  walk(nodes);
+  return found && allOn;
+}
+
+/**
+ * 消费 layer_visibility_changed：若面板树尚未对齐则路径克隆 setData 并打计时。
+ * @param {string|object} payloadJson 总线载荷。
+ * @returns {void}
+ */
+function applyLayerVisibilityBusToPanel(payloadJson) {
+  var container = gLeftPanelContainer;
+  if (!container || container.closed || !container.data) {
+    return;
+  }
+  var payload = null;
+  try {
+    if (typeof payloadJson === "string" && payloadJson.length > 0) {
+      payload = JSON.parse(payloadJson);
+    } else if (payloadJson && typeof payloadJson === "object") {
+      payload = payloadJson;
+    }
+  } catch (e) {
+    return;
+  }
+  if (!payload) {
+    return;
+  }
+  var id = String(payload.layerId || "").trim();
+  if (!id) {
+    return;
+  }
+  var on = payload.visible === true || payload.visible === 1 || String(payload.visible) === "1";
+  var prevTree = container.data.layerTree;
+  var cur = findTreeNodeById(prevTree, id);
+  // HQS 已乐观写过：跳过二次 setData（验证日志 keys 侧可见 skipped=1）。
+  if (cur && (cur.visible !== false) === on) {
+    console.log(
+      "[LeftPanelDemo][layerSwitch] visiblePanelSetDataMs=0 skipped=1 id=" + id + " on=" + (on ? "1" : "0")
+    );
+    return;
+  }
+  var tMut = Date.now();
+  var hit = mutateTreeVisibleInPlace(prevTree, id, on);
+  var mutMs = Date.now() - tMut;
+  if (!hit) {
+    console.log(
+      "[LeftPanelDemo][layerSwitch] visiblePanelSetDataMs=0 skipped=1 miss id=" + id
+    );
+    return;
+  }
+  var allOn = isAllLayerLeavesVisible(prevTree);
+  // 总线侧也不 setData：任意 patch 仍 ~200ms；树已就地对齐，UI 眼由用户点击路径刷新。
+  if (container.data) {
+    container.data.allVisible = allOn;
+    container.data.allVisibleText = allOn ? "o" : "-";
+  }
+  console.log(
+    "[LeftPanelDemo][layerSwitch] visiblePanelSetDataMs=0 skipSetData=1 mutMs=" +
+      mutMs +
+      " skipped=0 id=" +
+      id +
+      " on=" +
+      (on ? "1" : "0")
+  );
+}
+
+/**
+ * 开板后自动基准：就地 mutate + 仅标量 setData（目标 &lt;100ms），对照路径克隆整树。
+ * @returns {void}
+ */
+function scheduleVisSetDataBench() {
+  if (gVisSetDataBenchDone || typeof setTimeout !== "function") {
+    return;
+  }
+  gVisSetDataBenchDone = true;
+  setTimeout(function () {
+    var container = gLeftPanelContainer;
+    if (!container || container.closed || !container.data) {
+      gVisSetDataBenchDone = false;
+      return;
+    }
+    var tree0 = container.data.layerTree;
+    var leafId = "";
+    function findLeaf(nodes) {
+      var arr = listFromMaybeArray(nodes);
+      for (var i = 0; i < arr.length; i++) {
+        var n = arr[i] || {};
+        var kids = listFromMaybeArray(n.children);
+        if (kids.length) {
+          var f = findLeaf(kids);
+          if (f) {
+            return f;
+          }
+          continue;
+        }
+        if (n.id != null && String(n.id) !== "") {
+          return String(n.id);
+        }
+      }
+      return "";
+    }
+    leafId = findLeaf(tree0);
+    if (!leafId) {
+      console.log("[LeftPanelDemo][layerSwitch] visSetDataBench skip: no leaf");
+      return;
+    }
+    var cur = findTreeNodeById(tree0, leafId);
+    var origOn = !cur || cur.visible !== false;
+    function oneShotZeroSetData(on, tag) {
+      var t0 = Date.now();
+      mutateTreeVisibleInPlace(container.data.layerTree, leafId, on);
+      var allOn = isAllLayerLeavesVisible(container.data.layerTree);
+      container.data.allVisible = allOn;
+      container.data.allVisibleText = allOn ? "o" : "-";
+      console.log(
+        "[LeftPanelDemo][layerSwitch] visSetDataBench " +
+          tag +
+          " id=" +
+          leafId +
+          " setDataMs=0 skipSetData=1 totalMs=" +
+          (Date.now() - t0)
+      );
+    }
+    oneShotZeroSetData(!origOn, "zero_toggle");
+    oneShotZeroSetData(origOn, "zero_restore");
+    oneShotZeroSetData(!origOn, "zero_warm");
+    oneShotZeroSetData(origOn, "zero_warm_restore");
+    // 对照：仅标量 setData（仍慢，证明不能靠瘦 patch）。
+    function oneShotScalar(on, tag) {
+      var tMut = Date.now();
+      mutateTreeVisibleInPlace(container.data.layerTree, leafId, on);
+      var mutMs = Date.now() - tMut;
+      var allOn = isAllLayerLeavesVisible(container.data.layerTree);
+      var tSet = Date.now();
+      container.setData({
+        allVisible: allOn,
+        allVisibleText: allOn ? "o" : "-",
+        status: "visBench " + tag,
+      });
+      console.log(
+        "[LeftPanelDemo][layerSwitch] visSetDataBench " +
+          tag +
+          " id=" +
+          leafId +
+          " setDataMs=" +
+          (Date.now() - tSet) +
+          " mutMs=" +
+          mutMs
+      );
+    }
+    oneShotScalar(!origOn, "scalar_toggle");
+    oneShotScalar(origOn, "scalar_restore");
+    // 对照：路径克隆 + setData(layerTree)。
+    function oneShotPath(on, tag) {
+      var tPatch = Date.now();
+      var tree = patchTreeNodeVisible(container.data.layerTree, leafId, on);
+      var patchMs = Date.now() - tPatch;
+      var tSet = Date.now();
+      if (tree !== container.data.layerTree) {
+        container.setData({
+          layerTree: tree,
+          allVisible: isAllLayerLeavesVisible(tree),
+          allVisibleText: isAllLayerLeavesVisible(tree) ? "o" : "-",
+        });
+      }
+      console.log(
+        "[LeftPanelDemo][layerSwitch] visSetDataBench " +
+          tag +
+          " id=" +
+          leafId +
+          " setDataMs=" +
+          (Date.now() - tSet) +
+          " patchMs=" +
+          patchMs
+      );
+    }
+    oneShotPath(!origOn, "path_toggle");
+    oneShotPath(origOn, "path_restore");
+    // 对照：整树深拷贝 + setData（优化前路径），同叶翻转一次。
+    function deepCloneTree(nodes) {
+      return listFromMaybeArray(nodes).map(function (node) {
+        var copy = shallowCopyTreeNode(node);
+        var kids = listFromMaybeArray(node.children);
+        if (kids.length) {
+          copy.children = deepCloneTree(kids);
+        }
+        return copy;
+      });
+    }
+    var tDeep = Date.now();
+    var deep = deepCloneTree(container.data.layerTree);
+    var deepCloneMs = Date.now() - tDeep;
+    function setVisDeep(nodes, key, on) {
+      var list = listFromMaybeArray(nodes);
+      for (var i = 0; i < list.length; i++) {
+        if (String(list[i].id) === key) {
+          list[i].visible = on;
+          return true;
+        }
+        if (setVisDeep(list[i].children, key, on)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    setVisDeep(deep, leafId, !origOn);
+    var tDeepSet = Date.now();
+    container.setData({ layerTree: deep });
+    console.log(
+      "[LeftPanelDemo][layerSwitch] visSetDataBench fullClone id=" +
+        leafId +
+        " cloneMs=" +
+        deepCloneMs +
+        " setDataMs=" +
+        (Date.now() - tDeepSet)
+    );
+    oneShot(origOn, "after_full_restore");
+  }, 200);
+}
+
+function updateTreeNodeStyle(nodes, targetId, style) {
+  var list = listFromMaybeArray(nodes);
+  for (var i = 0; i < list.length; i++) {
+    var node = list[i];
+    if (!node || typeof node !== "object") {
+      continue;
+    }
+    if (String(node.id || "") === targetId) {
+      node.color = String(style.color || node.color || "");
+      node.alpha = Number(style.alpha) || Number(node.alpha) || 0;
+      node.fillMode = String(style.mode || node.fillMode || "solid");
+      node.fillAngle = Number(style.angle) || 0;
+      node.fillPitch = Math.max(1, Number(style.pitch) || 5);
+      node.fillWidth = Math.max(1, Number(style.width) || 1);
+      if (node.kind === "view") {
+        node.outline = String(node.fillMode || "").toLowerCase() === "outline";
+      }
+      return node;
+    }
+    var found = updateTreeNodeStyle(node.children, targetId, style);
+    if (found) {
+      return found;
+    }
+  }
+  return null;
+}
+
+function updateAllTreeNodeStyles(nodes, style) {
+  var list = listFromMaybeArray(nodes);
+  var count = 0;
+  for (var i = 0; i < list.length; i++) {
+    var node = list[i];
+    if (!node || typeof node !== "object") {
+      continue;
+    }
+    if (node.color !== undefined && node.color !== null && String(node.color || "").length > 0) {
+      node.fillMode = String(style.mode || node.fillMode || "solid");
+      node.fillAngle = Number(style.angle) || 0;
+      node.fillPitch = Math.max(1, Number(style.pitch) || 5);
+      node.fillWidth = Math.max(1, Number(style.width) || 1);
+      count += 1;
+    }
+    count += updateAllTreeNodeStyles(node.children, style);
+  }
+  return count;
+}
+
+/** 是否为可写 layer_schema 的真实层节点（排除 group_* 分组）。 */
+function isLayerTreeNode(node) {
+  return !!(node && node.id && (node.kind === "layer" || node.isLayer));
+}
+
+/** 深度遍历层树，仅对真实层节点调用 fn(layerId, node)。 */
+function forEachLayerNode(nodes, fn) {
+  var list = listFromMaybeArray(nodes);
+  for (var i = 0; i < list.length; i++) {
+    var node = list[i];
+    if (!node || typeof node !== "object") {
+      continue;
+    }
+    if (isLayerTreeNode(node)) {
+      fn(String(node.id), node);
+    }
+    forEachLayerNode(node.children, fn);
+  }
+}
+
+/**
+ * 按树节点当前颜色/填充与 stylePatch 合并后，逐层下发 layer_schema.display。
+ * @param {Array|object} nodes 层树根或子树。
+ * @param {object} stylePatch 覆盖字段：mode/angle/pitch/width/color/alpha（缺省取节点值）。
+ */
+function applyLayerDisplayBulkFromTree(nodes, stylePatch) {
+  var patch = stylePatch && typeof stylePatch === "object" ? stylePatch : {};
+  forEachLayerNode(nodes, function (layerId, node) {
+    var color = String(patch.color || node.color || "").trim();
+    if (!color) {
+      return;
+    }
+    var alpha = patch.alpha;
+    if (alpha == null || alpha === "" || Number(alpha) === 0) {
+      alpha = node.alpha;
+    }
+    setLayerDisplay(layerId, {
+      color: color,
+      alpha: alpha,
+      mode: String(patch.mode || node.fillMode || "line"),
+      angle: patch.angle != null ? Number(patch.angle) : Number(node.fillAngle) || 0,
+      pitch: patch.pitch != null ? Math.max(1, Number(patch.pitch)) : Math.max(1, Number(node.fillPitch) || 5),
+      width: patch.width != null ? Math.max(1, Number(patch.width)) : Math.max(1, Number(node.fillWidth) || 1),
+    });
+  });
+}
+
+function openInputNameDialog(runtime) {
+  if (!runtime || typeof runtime.showMPModal !== "function") {
+    console.log("[LeftPanelDemo] showMPModal unavailable");
+    return 0;
+  }
+  var r = runtime.showMPModal(INPUT_NAME_BUNDLE, {
+    confirmName: function (name) {
+      applyLayerSetName(name);
+    },
+  });
+  if (!r || !r.ok) {
+    console.log("[LeftPanelDemo] input_name modal failed: " + (r && r.error ? String(r.error) : "unknown"));
+    return 0;
+  }
+  return Number(r.dialogId) || 0;
+}
+
+/**
+ * 规范化取色结果：Qt 常给 #AARRGGBB，cmdlet 要 #RRGGBB + 独立 alpha。
+ * @param {string} color 色值（可含 #）。
+ * @param {number|string} alphaHint 已有 alpha（0–255）；8 位色优先生效。
+ * @returns {{color:string, alpha:number}}
+ */
+function normalizeLayerColorArg(color, alphaHint) {
+  var c = String(color || "").trim();
+  var a = Number(alphaHint);
+  if (!isFinite(a) || a < 0) {
+    a = 255;
+  } else if (a > 255) {
+    a = 255;
+  }
+  if (c.charAt(0) === "#") {
+    c = c.slice(1);
+  }
+  if (c.length === 8 && /^[0-9a-fA-F]+$/.test(c)) {
+    // Qt HexArgb：AARRGGBB
+    a = parseInt(c.slice(0, 2), 16);
+    c = c.slice(2);
+  } else if (c.length !== 6 || !/^[0-9a-fA-F]+$/.test(c)) {
+    return { color: String(color || "").trim(), alpha: Math.round(a) };
+  }
+  return { color: "#" + c.toLowerCase(), alpha: Math.round(a) };
+}
+
+/**
+ * 层/视图 alpha：SQL 与 Raster 为 0–255；fill_style 对话框 yaml 为 0–100 百分数。
+ * @param {number|string} a255 0–255 不透明度。
+ * @returns {number} 0–100 百分数。
+ */
+function alpha255ToUiPercent(a255) {
+  var n = Number(a255);
+  if (!isFinite(n) || n < 0) {
+    return 100;
+  }
+  if (n > 255) {
+    n = 255;
+  }
+  return Math.round((n / 255) * 100);
+}
+
+/**
+ * fill_style 百分数（或旧直写 0–255）→ Raster/SQL 的 0–255。
+ * @param {number|string} p UI 百分数；>100 时视为已是 0–255。
+ * @returns {number} 0–255。
+ */
+function uiPercentToAlpha255(p) {
+  var n = Number(p);
+  if (!isFinite(n) || n < 0) {
+    return 255;
+  }
+  if (n > 100) {
+    return Math.min(255, Math.round(n));
+  }
+  return Math.round((n / 100) * 255);
+}
+
+/**
+ * 通过 cmdlet 设置层显示配置（颜色 + 填充方式，写入 LayerSchemaService 并经 DataBus 通知 Raster）。
+ */
+function setLayerDisplay(layerId, style) {
+  var id = String(layerId || "").trim();
+  var cfg = style && typeof style === "object" ? style : {};
+  var rawColor = String(cfg.color || "").trim();
+  if (!id || !rawColor) {
+    return Promise.resolve(1);
+  }
+  var rt = gRuntime;
+  if (!rt || typeof rt.executeCmdlet !== "function") {
+    console.log("[LeftPanelDemo] executeCmdlet unavailable for setLayerDisplay");
+    return Promise.resolve(1);
+  }
+  var normalized = normalizeLayerColorArg(rawColor, cfg.alpha);
+  var color = normalized.color;
+  var alpha = normalized.alpha;
+  var mode = String(cfg.mode || "line").trim().toLowerCase();
+  if (mode !== "outline" && mode !== "solid" && mode !== "line" && mode !== "hatch") {
+    mode = "line";
+  }
+  var angle = Number(cfg.angle);
+  if (!isFinite(angle)) {
+    angle = 0;
+  }
+  var pitch = Number(cfg.pitch);
+  if (!isFinite(pitch) || pitch < 1) {
+    pitch = 5;
+  }
+  var width = Number(cfg.width);
+  if (!isFinite(width) || width < 1) {
+    width = 1;
+  }
+  return rt.executeCmdlet(
+    "layer_schema.display " +
+      id +
+      " " +
+      color +
+      " " +
+      Math.round(alpha) +
+      " " +
+      mode +
+      " " +
+      Math.round(angle) +
+      " " +
+      Math.round(pitch) +
+      " " +
+      Math.round(width)
+  );
+}
+
+/**
+ * 通过 cmdlet 设置 View Options 可见性（写入 LayerSchema，并触发 Raster tip/选中样式同步）。
+ */
+function setViewVisible(viewId, visible) {
+  var id = String(viewId || "").trim();
+  if (!id) {
+    return Promise.resolve(1);
+  }
+  var rt = gRuntime;
+  if (!rt || typeof rt.executeCmdlet !== "function") {
+    console.log("[LeftPanelDemo] executeCmdlet unavailable for setViewVisible");
+    return Promise.resolve(1);
+  }
+  var vis = visible ? "1" : "0";
+  return rt.executeCmdlet("layer_schema.view_visible " + id + " " + vis);
+}
+
+/**
+ * 通过 cmdlet 设置 View Options 显示配置（颜色 + fillMode/angle/pitch/width，写入 LayerSchema）。
+ * Pre-selected 同步 hover 槽；Selected 同步 select 槽；Highlight 同步 style_highlight_style；
+ * Rats 同步 type_* 飞线 class；System Text 同步 tip_style_*。
+ */
+function setViewDisplay(viewId, style) {
+  var id = String(viewId || "").trim();
+  var cfg = style && typeof style === "object" ? style : {};
+  var rawColor = String(cfg.color || "").trim();
+  if (!id || !rawColor) {
+    return Promise.resolve(1);
+  }
+  var rt = gRuntime;
+  if (!rt || typeof rt.executeCmdlet !== "function") {
+    console.log("[LeftPanelDemo] executeCmdlet unavailable for setViewDisplay");
+    return Promise.resolve(1);
+  }
+  // 与 setLayerDisplay 相同：把 #AARRGGBB 拆成 #RRGGBB + alpha
+  var normalized = normalizeLayerColorArg(rawColor, cfg.alpha);
+  var color = normalized.color;
+  var alpha = normalized.alpha;
+  var mode = String(cfg.mode || "solid").trim().toLowerCase();
+  if (mode !== "outline" && mode !== "solid" && mode !== "line" && mode !== "hatch") {
+    mode = "solid";
+  }
+  var angle = Math.round(Number(cfg.angle) || 0);
+  var pitch = Math.max(1, Math.round(Number(cfg.pitch) || 5));
+  var width = Math.max(1, Math.round(Number(cfg.width) || 1));
+  return rt.executeCmdlet(
+    "layer_schema.view_display " +
+      id +
+      " " +
+      color +
+      " " +
+      Math.round(alpha) +
+      " " +
+      mode +
+      " " +
+      angle +
+      " " +
+      pitch +
+      " " +
+      width
+  );
+}
+
+/**
+ * 把填充样式写回左侧 dock，并保存可供其他入口复用的完整显示配置。
+ */
+function applyFillStyle(style, target) {
+  var container = gLeftPanelContainer;
+  var cfg = style && typeof style === "object" ? style : {};
+  if (!container || container.closed || !container.data) {
+    return;
+  }
+  var mode = String(cfg.mode || "line");
+  var angle = Number(cfg.angle) || 0;
+  var pitch = Math.max(1, Number(cfg.pitch) || 5);
+  var width = Math.max(1, Number(cfg.width) || 1);
+  var targetInfo = target && typeof target === "object" ? target : null;
+  var targetId = targetInfo ? String(targetInfo.id || "") : "";
+  if (targetId) {
+    var scope = String(targetInfo.scope || "layer");
+    var treeKey = scope === "view" ? "viewTree" : "layerTree";
+    var tree = listFromMaybeArray(container.data[treeKey]);
+    var updated = updateTreeNodeStyle(tree, targetId, {
+      mode: mode,
+      color: String(cfg.color || ""),
+      alpha: Number(cfg.alpha) || 0,
+      angle: angle,
+      pitch: pitch,
+      width: width,
+    });
+    if (updated) {
+      var patch = {
+        selectedStyleTarget: {
+          id: String(updated.id || ""),
+          title: String(updated.title || updated.name || targetInfo.title || ""),
+          scope: scope,
+          color: String(updated.color || ""),
+          fillMode: String(updated.fillMode || ""),
+          fillAngle: Number(updated.fillAngle) || 0,
+          fillPitch: Number(updated.fillPitch) || 0,
+          fillWidth: Number(updated.fillWidth) || 0,
+          alpha: Number(updated.alpha) || 0,
+          visible: updated.visible !== false,
+          effectiveVisible: targetInfo.effectiveVisible !== false,
+        },
+        status:
+          "Fill style -> " + String(updated.title || updated.id || targetId) + " " + mode + " " + angle + " pitch " + pitch + " width " + width,
+      };
+      patch[treeKey] = tree;
+      container.setData(patch);
+      if (scope === "layer" && targetId) {
+        setLayerDisplay(targetId, {
+          color: String(cfg.color || ""),
+          alpha: Number(cfg.alpha),
+          mode: mode,
+          angle: angle,
+          pitch: pitch,
+          width: width,
+        });
+      } else if (scope === "view" && targetId) {
+        setViewDisplay(targetId, {
+          color: String(cfg.color || ""),
+          alpha: Number(cfg.alpha),
+          mode: mode,
+          angle: angle,
+          pitch: pitch,
+          width: width,
+        });
+      }
+      return;
+    }
+  }
+  var allTree = listFromMaybeArray(container.data.layerTree);
+  updateAllTreeNodeStyles(allTree, {
+    mode: mode,
+    color: String(cfg.color || ""),
+    alpha: Number(cfg.alpha) || 0,
+    angle: angle,
+    pitch: pitch,
+    width: width,
+  });
+  container.setData({
+    layerTree: allTree,
+    fillMode: mode,
+    fillAngle: String(angle),
+    fillPitch: String(pitch),
+    fillWidth: String(width),
+    fillStyleConfig: {
+      mode: mode,
+      color: String(cfg.color || ""),
+      alpha: Number(cfg.alpha) || 0,
+      angle: angle,
+      pitch: pitch,
+      width: width,
+    },
+    status:
+      "Fill style -> " + mode + " " + angle + "° pitch " + pitch + " width " + width,
+  });
+  applyLayerDisplayBulkFromTree(allTree, {
+    mode: mode,
+    color: String(cfg.color || ""),
+    alpha: Number(cfg.alpha) || 0,
+    angle: angle,
+    pitch: pitch,
+    width: width,
+  });
+}
+
+/**
+ * 打开独立取色对话框，并返回在用户确认或取消时完成的 thenable。
+ */
+function openColorPickDialog(runtime, currentColor) {
+  var colorDialogTitle =
+    gLeftPanelContainer && gLeftPanelContainer.data
+      ? String(gLeftPanelContainer.data.colorDialogTitle || "Select Color")
+      : "Select Color";
+  var raw =
+    runtime && typeof runtime.chooseColor === "function"
+      ? runtime.chooseColor({
+          title: colorDialogTitle,
+          color: String(currentColor || "#ffffff"),
+          showAlphaChannel: true,
+        })
+      : { ok: false, cancel: true, color: "" };
+  // WebView chooseColor 可能返回 thenable；桌面为同步 {ok,color}。
+  function finish(result) {
+    var value = result && result.ok ? String(result.color || "") : "";
+    return {
+      then: function (onFulfilled) {
+        if (onFulfilled) {
+          onFulfilled(value);
+        }
+        return this;
+      },
+    };
+  }
+  if (raw && typeof raw.then === "function") {
+    return {
+      then: function (onFulfilled, onRejected) {
+        return raw.then(
+          function (result) {
+            var wrapped = finish(result);
+            return wrapped.then(onFulfilled);
+          },
+          onRejected
+        );
+      },
+    };
+  }
+  return finish(raw);
+}
+
+/**
+ * 打开填充样式对话框（fill_style 页 → showMPModal 独立窗口）；OK 时经 hqa.confirmFillStyle 回到这里写回。
+ */
+function openFillStyleDialog(runtime, options) {
+  if (!runtime || typeof runtime.showMPModal !== "function") {
+    console.log("[LeftPanelDemo] showMPModal unavailable");
+    return 0;
+  }
+  var opts = options && typeof options === "object" ? options : {};
+  var compact = !!opts.compact;
+  var target = opts.target && typeof opts.target === "object" ? opts.target : null;
+  var current = target && target.id
+    ? {
+        mode: target.fillMode,
+        color: target.color,
+        alpha: target.alpha,
+        angle: target.fillAngle,
+        pitch: target.fillPitch,
+        width: target.fillWidth,
+      }
+    : gLeftPanelContainer && gLeftPanelContainer.data
+    ? gLeftPanelContainer.data.fillStyleConfig || {}
+    : {};
+  var showOutlineSolid = !compact;
+  var currentMode = String(current.mode || "line");
+  if (!showOutlineSolid && currentMode !== "line" && currentMode !== "hatch") {
+    currentMode = "line";
+  }
+  var currentAngle = Number(current.angle) || 0;
+  var optionValues = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"];
+  var pitchIndex = optionValues.indexOf(String(Number(current.pitch) || 5));
+  var widthIndex = optionValues.indexOf(String(Number(current.width) || 1));
+  var modalCtx = {
+    openScene: "all_hatch",
+    showLineHatch: true,
+    showHatchOptions: true,
+    // 完整窗需容纳色板+模式+选项+OK/Cancel；与 fill_style.yaml window.height 对齐，避免预编译/合并后高度回落裁切按钮。
+    dialogPageWidth: "470",
+    dialogPageHeight: compact ? "230" : "450",
+    showColor: showOutlineSolid,
+    showOutlineSolid: showOutlineSolid,
+    colorValue: String(current.color || "#e51f36"),
+    // 对话框按 0–100 百分数编辑；节点/SQL 存 0–255。
+    alphaValue: String(alpha255ToUiPercent(current.alpha == null ? 255 : current.alpha)),
+    modeValue: currentMode,
+    modeOutline: currentMode === "outline",
+    modeOutlineOff: currentMode !== "outline",
+    modeSolid: currentMode === "solid",
+    modeSolidOff: currentMode !== "solid",
+    modeLine: currentMode === "line",
+    modeLineOff: currentMode !== "line",
+    modeHatch: currentMode === "hatch",
+    modeHatchOff: currentMode !== "hatch",
+    angleValue: String(currentAngle),
+    lineRotation: String(currentAngle),
+    crossRotation: String(currentAngle + 90),
+    angle0: currentAngle === 0,
+    angle0Off: currentAngle !== 0,
+    angle45: currentAngle === 45,
+    angle45Off: currentAngle !== 45,
+    angle90: currentAngle === 90,
+    angle90Off: currentAngle !== 90,
+    angle135: currentAngle === 135,
+    angle135Off: currentAngle !== 135,
+    pitchIndex: String(pitchIndex >= 0 ? pitchIndex : 0),
+    pitchValue: String(Number(current.pitch) || 5),
+    widthIndex: String(widthIndex >= 0 ? widthIndex : 0),
+    widthValue: String(Number(current.width) || 1),
+  };
+  var r = runtime.showMPModal(
+    compact ? FILL_STYLE_COMPACT_BUNDLE : FILL_STYLE_BUNDLE,
+    {
+      confirmFillStyle: function (style) {
+        var payload = style && typeof style === "object" ? Object.assign({}, style) : {};
+        payload.alpha = uiPercentToAlpha255(payload.alpha);
+        applyFillStyle(payload, target);
+      },
+      pickColor: function (_index, currentColor) {
+        return openColorPickDialog(runtime, currentColor);
+      },
+    },
+    modalCtx
+  );
+  if (!r || !r.ok) {
+    console.log("[LeftPanelDemo] fill_style modal failed: " + (r && r.error ? String(r.error) : "unknown"));
+    return 0;
+  }
+  return Number(r.dialogId) || 0;
+}
+
+function leftPanelHostMethods(runtime) {
+  return {
+    openSaveLayerSetDialog: function () {
+      return openInputNameDialog(gRuntime || runtime);
+    },
+    openFillStyleDialog: function () {
+      return openFillStyleDialog(gRuntime || runtime, { compact: true });
+    },
+    openFullFillStyleDialog: function () {
+      return openFillStyleDialog(gRuntime || runtime, { compact: false, target: arguments[0] });
+    },
+    showContextMenu: function (opts) {
+      var rt = gRuntime || runtime;
+      if (!rt || typeof rt.showContextMenu !== "function") {
+        console.log("[LeftPanelDemo] showContextMenu unavailable");
+        return { ok: false, cancel: true, tapIndex: -1, label: "" };
+      }
+      try {
+        return rt.showContextMenu(opts || {}) || { ok: false, cancel: true, tapIndex: -1, label: "" };
+      } catch (err) {
+        console.log("[LeftPanelDemo] showContextMenu failed", String(err && err.message ? err.message : err));
+        return { ok: false, cancel: true, tapIndex: -1, label: "" };
+      }
+    },
+    selectCurrentLayer: function (layerId) {
+      var id = String(layerId || "").trim();
+      if (!id) {
+        return Promise.resolve(1);
+      }
+      var rt = gRuntime || runtime;
+      if (!rt || typeof rt.executeCmdlet !== "function") {
+        console.log("[LeftPanelDemo] executeCmdlet unavailable for selectCurrentLayer");
+        return Promise.resolve(1);
+      }
+      // 诊断：HQML→executeCmdlet(RPC) 往返；与 telnet 同命令对比可看出插件桥开销。
+      var t0 = Date.now();
+      var p = rt.executeCmdlet("layer_schema.select " + id);
+      if (p && typeof p.then === "function") {
+        return p.then(
+          function (rc) {
+            console.log(
+              "[LeftPanelDemo][layerSwitch] selectCurrentLayer id=" +
+                id +
+                " cmdletMs=" +
+                (Date.now() - t0) +
+                " rc=" +
+                String(rc)
+            );
+            // 页面高亮先于 RPC；失败必须由宿主真源恢复，不能留下假切层。
+            if (Number(rc) !== 0) reloadLayerSchemaFromQuery(rt);
+            return rc;
+          },
+          function (err) {
+            console.log(
+              "[LeftPanelDemo][layerSwitch] selectCurrentLayer FAIL id=" +
+                id +
+                " cmdletMs=" +
+                (Date.now() - t0) +
+                " err=" +
+                String(err && err.message ? err.message : err)
+            );
+            reloadLayerSchemaFromQuery(rt);
+            throw err;
+          }
+        );
+      }
+      console.log(
+        "[LeftPanelDemo][layerSwitch] selectCurrentLayer id=" +
+          id +
+          " cmdletMs=" +
+          (Date.now() - t0) +
+          " sync"
+      );
+      return p;
+    },
+    setLayerVisible: function (layerId, visible, scope) {
+      var id = String(layerId || "").trim();
+      if (!id) {
+        return Promise.resolve(1);
+      }
+      var rt = gRuntime || runtime;
+      if (!rt || typeof rt.executeCmdlet !== "function") {
+        console.log("[LeftPanelDemo] executeCmdlet unavailable for setLayerVisible");
+        return Promise.resolve(1);
+      }
+      var vis = visible ? "1" : "0";
+      var sc = String(scope || "temp").trim().toLowerCase();
+      if (sc !== "perm" && sc !== "permanent") {
+        sc = "temp";
+      } else {
+        sc = "perm";
+      }
+      // 诊断：可见性切换的插件 executeCmdlet 耗时（不含此前 HQS cloneTree/setData）。
+      var t0 = Date.now();
+      var p = rt.executeCmdlet("layer_schema.visible " + id + " " + vis + " " + sc);
+      if (p && typeof p.then === "function") {
+        return p.then(
+          function (rc) {
+            console.log(
+              "[LeftPanelDemo][layerSwitch] setLayerVisible id=" +
+                id +
+                " vis=" +
+                vis +
+                " cmdletMs=" +
+                (Date.now() - t0) +
+                " rc=" +
+                String(rc)
+            );
+            return rc;
+          },
+          function (err) {
+            console.log(
+              "[LeftPanelDemo][layerSwitch] setLayerVisible FAIL id=" +
+                id +
+                " cmdletMs=" +
+                (Date.now() - t0)
+            );
+            throw err;
+          }
+        );
+      }
+      return p;
+    },
+    setOnlyThisLayers: function (layerIds, scope) {
+      var ids = [];
+      if (Array.isArray(layerIds)) {
+        for (var i = 0; i < layerIds.length; i++) {
+          var one = String(layerIds[i] != null ? layerIds[i] : "").trim();
+          if (one) {
+            ids.push(one);
+          }
+        }
+      } else {
+        var single = String(layerIds != null ? layerIds : "").trim();
+        if (single) {
+          ids.push(single);
+        }
+      }
+      if (!ids.length) {
+        return Promise.resolve(1);
+      }
+      var rt = gRuntime || runtime;
+      if (!rt || typeof rt.executeCmdlet !== "function") {
+        console.log("[LeftPanelDemo] executeCmdlet unavailable for setOnlyThisLayers");
+        return Promise.resolve(1);
+      }
+      var sc = String(scope || "temp").trim().toLowerCase();
+      if (sc !== "perm" && sc !== "permanent") {
+        sc = "temp";
+      } else {
+        sc = "perm";
+      }
+      return rt.executeCmdlet("layer_schema.only_this " + ids.join(" ") + " " + sc);
+    },
+    setLayerSelectable: function (layerId, selectable, scope) {
+      var id = String(layerId || "").trim();
+      if (!id) {
+        return Promise.resolve(1);
+      }
+      var rt = gRuntime || runtime;
+      if (!rt || typeof rt.executeCmdlet !== "function") {
+        console.log("[LeftPanelDemo] executeCmdlet unavailable for setLayerSelectable");
+        return Promise.resolve(1);
+      }
+      var sel = selectable ? "1" : "0";
+      var sc = String(scope || "temp").trim().toLowerCase();
+      if (sc !== "perm" && sc !== "permanent") {
+        sc = "temp";
+      } else {
+        sc = "perm";
+      }
+      return rt.executeCmdlet("layer_schema.selectable " + id + " " + sel + " " + sc);
+    },
+    setLayerDisplay: function (layerId, style) {
+      return setLayerDisplay(layerId, style);
+    },
+    setViewVisible: function (viewId, visible) {
+      return setViewVisible(viewId, visible);
+    },
+    setViewDisplay: function (viewId, style) {
+      return setViewDisplay(viewId, style);
+    },
+    setViewGray: function (gray) {
+      return setViewGray(!!gray);
+    },
+    applyLayerDisplayBulkFromTree: function (nodes, stylePatch) {
+      applyLayerDisplayBulkFromTree(nodes, stylePatch);
+    },
+  };
+}
+
+/**
+ * 收齐层表/视图/灰度 + 主题图标为一次 patch。
+ * @details openWithHost→prepareState 会重建 container.data，故不能在 open 前写 data；
+ *          应把本 patch 经 hostCtx 传入，由 prepareState 合并后再首次 pushStateToQml。
+ * @param {*} layerDs 层表查询结果。
+ * @param {*} viewDs 视图选项查询结果。
+ * @param {*} grayDs 灰度查询结果。
+ * @param {string} theme 宿主主题（light/dark）。
+ * @returns {Object} 供 hostCtx / setData 使用的扁平 patch。
+ */
+function collectLeftPanelSeedPatch(layerDs, viewDs, grayDs, theme) {
+  var stub = { data: {}, closed: false };
+  var prev = gLeftPanelContainer;
+  gLeftPanelContainer = stub;
+  gLeftPanelSetDataBatch = {};
+  try {
+    applyLayerThemeIcons(stub.data, theme);
+    applyLayerSchemaQueryResult(layerDs || {});
+    applyViewOptionsQueryResult(viewDs || {});
+    applyViewGrayQueryResult(grayDs || {});
+  } finally {
+    var batch = gLeftPanelSetDataBatch || {};
+    gLeftPanelSetDataBatch = null;
+    gLeftPanelContainer = prev;
+  }
+  var patch = {};
+  var sk = Object.keys(stub.data);
+  for (var i = 0; i < sk.length; i++) {
+    patch[sk[i]] = stub.data[sk[i]];
+  }
+  var bk = Object.keys(batch);
+  for (var j = 0; j < bk.length; j++) {
+    patch[bk[j]] = batch[bk[j]];
+  }
+  return patch;
+}
+
+/**
+ * 查齐数据后打开左侧 dock：seed 经 hostCtx 在首次 push 前注入。
+ * @param {*} runtime 插件 runtime。
+ * @param {*} HB HqmlBundle API。
+ * @param {*} layerDs 层表查询结果。
+ * @param {*} viewDs 视图选项查询结果。
+ * @param {*} grayDs 灰度查询结果。
+ * @returns {number} CommandResult：0 成功，1 失败。
+ */
+function presentLeftPanel(runtime, HB, layerDs, viewDs, grayDs) {
+  var theme = currentHostTheme(runtime);
+  var seed = collectLeftPanelSeedPatch(layerDs, viewDs, grayDs, theme);
+  var hostCtx = {};
+  var seedKeys = Object.keys(seed);
+  for (var i = 0; i < seedKeys.length; i++) {
+    hostCtx[seedKeys[i]] = seed[seedKeys[i]];
+  }
+  hostCtx.hostLang = currentHostLang(runtime);
+  var container = HB.createContainer(runtime, LEFT_PANEL_BUNDLE, {}, {
+    hostCtx: hostCtx,
+    hostMethods: leftPanelHostMethods(runtime),
+  });
+  var dialogId = container.openWithHost(function (qml, context) {
+    context.__pcb_command_panel_slot = "left";
+    return runtime.showCommandPanel(qml, context);
+  });
+  if (container.dlg) {
+    gLeftPanelContainer = container;
+    // 兜底：若 prepareState 未带上业务字段，再一次 setData（仍单帧）。
+    var needPush = false;
+    for (var k = 0; k < seedKeys.length; k++) {
+      var key = seedKeys[k];
+      if (container.data[key] === undefined) {
+        needPush = true;
+        break;
+      }
+    }
+    if (needPush && typeof container.setData === "function") {
+      container.setData(seed);
+    }
+    gLastPanelLang = normLang(container.data && (container.data.host_lang || container.data.hostLang || container.data.lang));
+    gLastPanelTheme = normTheme(container.data && container.data.host_theme);
+    startLanguagePolling(runtime);
+    console.log("[LeftPanelDemo] active left panel container ready (data-first hostCtx)");
+  }
+  return container.dlg ? 0 : 1;
+}
+
+function openLeftPanel(runtime) {
+  installLanguageLiveRefresh(runtime);
+  installLayerSchemaRefresh(runtime);
+  installWorkspaceRebindRefresh(runtime);
+  const HB =
+    typeof HqmlBundle !== "undefined" && HqmlBundle
+      ? HqmlBundle
+      : typeof globalThis !== "undefined"
+        ? globalThis.HqmlBundle
+        : null;
+  if (!HB || typeof HB.createContainer !== "function") {
+    console.log("[LeftPanelDemo] HqmlBundle unavailable");
+    return 1;
+  }
+  // 已打开：只重查并一次 setData，勿再 openWithHost。
+  // 宿主曾被其它面板（如 Sch sch_hier）clearPanelContainer 时 dlg 已死但 closed 未置位。
+  if (gLeftPanelContainer && gLeftPanelContainer.dlg && !gLeftPanelContainer.closed) {
+    var stillAlive = false;
+    try {
+      stillAlive =
+        typeof gLeftPanelContainer.dlg.dialogId === "function" &&
+        Number(gLeftPanelContainer.dlg.dialogId() || 0) > 0;
+    } catch (e) {
+      stillAlive = false;
+    }
+    if (stillAlive) {
+      // 切 PCB Tab 再开：必须整树替换，勿走指纹跳过。
+      gForceLayerTreeReload = true;
+      reloadLeftPanelDataFromQuery(runtime);
+      return 0;
+    }
+    gLeftPanelContainer.closed = true;
+    gLeftPanelContainer = null;
+  }
+  // 先查齐层表/视图/灰度，再 create+open，避免空壳先显示再连刷。
+  if (!runtime || typeof runtime.query !== "function") {
+    console.log("[LeftPanelDemo] runtime.query unavailable; open without schema data");
+    return presentLeftPanel(runtime, HB, {}, {}, {});
+  }
+  var gen = ++gLeftPanelDataQueryGen;
+  ++gLayerSchemaQueryGen;
+  ++gViewOptionsQueryGen;
+  ++gViewGrayQueryGen;
+  var onReady = function (layerDs, viewDs, grayDs) {
+    if (gen !== gLeftPanelDataQueryGen) {
+      return;
+    }
+    presentLeftPanel(runtime, HB, layerDs, viewDs, grayDs);
+  };
+  var onFail = function (err) {
+    if (gen !== gLeftPanelDataQueryGen) {
+      return;
+    }
+    console.log("[LeftPanelDemo] open data query failed", String(err || ""));
+    presentLeftPanel(runtime, HB, {}, {}, {});
+  };
+  try {
+    whenLeftPanelQueriesReady(runtime, onReady, onFail);
+  } catch (e) {
+    console.log("[LeftPanelDemo] open data query exception", String(e && e.message ? e.message : e));
+    return presentLeftPanel(runtime, HB, {}, {}, {});
+  }
+  // 异步展示：命令先返回成功；面板在数据就绪后注入。
+  return 0;
+}

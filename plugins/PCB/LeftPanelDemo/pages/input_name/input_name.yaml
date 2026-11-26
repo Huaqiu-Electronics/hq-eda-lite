@@ -1,0 +1,13 @@
+title: "Input name"
+modal: true
+statusText: "Input name"
+# 模态窗口尺寸（height 为标题栏下内容区高度，整窗再加 40px 顶栏）；不写则默认 980×620。
+window:
+  width: 200
+  height: 86
+data:
+  nameLabel: "Name"
+  okLabel: "OK"
+  cancelLabel: "Cancel"
+  nameRequiredStatus: "Name required"
+  inputName: ""

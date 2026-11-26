@@ -1,0 +1,12 @@
+node_modules/
+npm-debug.log*
+.DS_Store
+*.tmp
+.idea/
+**/__pycache__/
+*.py[cod]
+# 同步脚本排除失败时的本地构建垃圾（正式插件树仍应提交）
+plugins/**/.cache/
+plugins/**/node_modules/
+plugins/**/Debug/
+plugins/**/Release/

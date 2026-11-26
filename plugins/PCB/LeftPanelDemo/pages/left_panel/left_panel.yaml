@@ -1,0 +1,616 @@
+title: "Layer"
+modal: false
+statusText: "Layer dock ready"
+scroll:
+  enabled: true
+  vertical: auto
+  horizontal: off
+data:
+  activeTab: "layer"
+  showLayerTab: true
+  showViewTab: false
+  tabLayer: "Layer"
+  tabViewOptions: "View options"
+  layerSetsLabel: "Layers sets"
+  selectedLayerSetIndex: "0"
+  allLabel: "All"
+  selectableLabel: "Selectable"
+  onlyThisLabel: "Only This"
+  fillStyleMenuLabel: "Fill Style..."
+  cancelLabel: "Cancel"
+  viewGrayLabel: "Grayscale"
+  viewGray: 0
+  viewGrayIcon: "icons/light/unchecked.png"
+  statusLoaded: "Layer display prototype ready"
+  status: "Layer display prototype ready"
+  statusLayerSchemaLoaded: "Layer schema loaded"
+  statusInputLayerSetName: "Input layer set name"
+  statusSaveDialogUnavailable: "Save dialog unavailable"
+  statusImportLayerSetMock: "Import layer set (mock)"
+  statusExportLayerSetMock: "Export layer set (mock)"
+  statusConfigureFillStyle: "Configure fill style"
+  statusFillStyleDialogUnavailable: "Fill style dialog unavailable"
+  host_theme: "light"
+  layerCheckboxCheckedIcon: "icons/light/checked.png"
+  layerCheckboxUncheckedIcon: "icons/light/unchecked.png"
+  layerVisibilityOpenIcon: "icons/light/LayerDisPlayOpenLight.png"
+  layerVisibilityCloseIcon: "icons/light/LayerDisPlayCloseLight.png"
+  layerTreeExpandIcon: "icons/light/LayerDisPlayDownArrowLight.png"
+  layerTreeCollapseIcon: "icons/light/LayerDisPlayRightArrowLight.png"
+  allVisible: true
+  allVisibleText: "o"
+  allSelectable: true
+  fillMode: "solid"
+  fillAngle: "45"
+  fillPitch: "1"
+  fillWidth: "5"
+  fillStyleConfig:
+    mode: "line"
+    color: "#e51f36"
+    alpha: 100
+    angle: 45
+    pitch: 1
+    width: 5
+  currentLayerId: ""
+  currentViewId: ""
+  stylePopupVisible: false
+  selectedStyleTarget:
+    id: ""
+    title: ""
+    color: ""
+    visible: true
+    effectiveVisible: true
+  selectableLayerIds:
+    - "group_conductor"
+    - "conductor1"
+    - "conductor2"
+    - "conductor3"
+    - "conductor4"
+    - "group_mask"
+    - "solderTop"
+    - "solderBottom"
+    - "pasteTop"
+    - "pasteBottom"
+    - "silkscreenTop"
+    - "silkscreenBottom"
+    - "group_component"
+    - "componentAreaTop"
+    - "componentAreaBottom"
+    - "assemblyTop"
+    - "assemblyBottom"
+    - "group_constraint"
+    - "footprintKeepin"
+    - "heightLimit"
+    - "ruleArea"
+    - "group_board"
+    - "boardOutline"
+    - "throughVia"
+    - "blindVia"
+    - "pinHole"
+    - "backdrillHole"
+    - "panelOutline"
+    - "zoneOutline"
+    - "bendArea"
+    - "bendLine"
+    - "cavity"
+    - "componentGroupTop"
+    - "componentGroupBottom"
+    - "userLayer1"
+    - "userLayer2"
+    - "userLayer3"
+    - "userLayer4"
+    - "userLayer5"
+    - "userLayer6"
+    - "userLayer7"
+    - "userLayer8"
+    - "userLayer9"
+    - "userLayer10"
+  layerSets:
+    - "Default"
+    - "Assembly"
+    - "Review"
+  layerTree:
+    - id: "group_conductor"
+      title: "Conductor"
+      visible: true
+      badges:
+        - key: "S"
+          label: "S"
+          active: true
+        - key: "P"
+          label: "P"
+          active: true
+      children:
+        - id: "conductor1"
+          title: "Top"
+          color: "#e51f36"
+          visible: true
+        - id: "conductor2"
+          title: "L"
+          color: "#827300"
+          visible: true
+        - id: "conductor3"
+          title: "L3"
+          color: "#25d8c8"
+          visible: true
+        - id: "conductor4"
+          title: "L4"
+          color: "#24b94f"
+          visible: true
+        - id: "conductor5"
+          title: "L5"
+          color: "#9268e8"
+          visible: true
+        - id: "conductor6"
+          title: "Bottom"
+          color: "#2114d8"
+          visible: true
+    - id: "group_mask"
+      title: "Mask"
+      visible: true
+      children:
+        - id: "solderTop"
+          title: "Soldermask Top"
+          color: "#a00080"
+          visible: true
+        - id: "solderBottom"
+          title: "Soldermask Bottom"
+          color: "#ee00d8"
+          visible: true
+        - id: "pasteTop"
+          title: "Pastemask Top"
+          color: "#7b4a18"
+          visible: true
+        - id: "pasteBottom"
+          title: "Pastemask Bottom"
+          color: "#a22b2b"
+          visible: true
+        - id: "silkscreenTop"
+          title: "Silkscreen Top"
+          color: "#e6ef00"
+          visible: true
+        - id: "silkscreenBottom"
+          title: "Silkscreen Bottom"
+          color: "#e1a500"
+          visible: true
+        - id: "coverlayTop"
+          title: "Coverlay Top"
+          color: "#a64ba0"
+          visible: true
+        - id: "coverlayBottom"
+          title: "Coverlay Bottom"
+          color: "#42548f"
+          visible: true
+        - id: "stiffenerTop"
+          title: "Stiffener Top"
+          color: "#39958f"
+          visible: true
+        - id: "stiffenerBottom"
+          title: "Stiffener Bottom"
+          color: "#983caf"
+          visible: true
+    - id: "group_component"
+      title: "Component"
+      visible: true
+      children:
+        - id: "componentAreaTop"
+          title: "Component Area Top"
+          color: "#30431c"
+          visible: true
+        - id: "componentAreaBottom"
+          title: "Component Area Bottom"
+          color: "#555044"
+          visible: true
+        - id: "assemblyTop"
+          title: "Assembly Top"
+          color: "#6c703c"
+          visible: true
+        - id: "assemblyBottom"
+          title: "Assembly Bottom"
+          color: "#6f175f"
+          visible: true
+    - id: "group_board"
+      title: "Board"
+      visible: true
+      children:
+        - id: "boardOutline"
+          title: "Board Outline"
+          color: "#188d35"
+          visible: true
+        - id: "throughVia"
+          title: "Through Via Hole"
+          color: "#2edca8"
+          visible: true
+        - id: "blindVia"
+          title: "Blind & Buried Via Hole"
+          color: "#9346b0"
+          visible: true
+        - id: "pinHole"
+          title: "Pin Hole"
+          color: "#46672c"
+          visible: true
+        - id: "backdrillHole"
+          title: "Backdrill Hole"
+          color: "#4767e8"
+          visible: true
+        - id: "panelOutline"
+          title: "Panel Outline"
+          color: "#642052"
+          visible: true
+        - id: "zoneOutline"
+          title: "Zone Outline"
+          color: "#83580e"
+          visible: true
+        - id: "bendArea"
+          title: "Bend Area"
+          color: "#249847"
+          visible: true
+        - id: "bendLine"
+          title: "Bend Line"
+          color: "#792033"
+          visible: true
+        - id: "cavity"
+          title: "Cavity"
+          color: "#81264f"
+          visible: true
+    - id: "group_constraint"
+      title: "Constraint"
+      visible: true
+      children:
+        - id: "routeKeepin"
+          title: "Route Keepin"
+          color: "#305c24"
+          visible: true
+        - id: "footprintKeepin"
+          title: "Footprint Keepin"
+          color: "#846a10"
+          visible: true
+        - id: "heightArea"
+          title: "Height Area"
+          color: "#5b324d"
+          visible: true
+        - id: "polarGrid"
+          title: "Polar Grid"
+          color: "#3493ae"
+          visible: true
+        - id: "componentGroupTop"
+          title: "Component Group Top"
+          color: "#791d18"
+          visible: true
+        - id: "componentGroupBottom"
+          title: "Component Group Bottom"
+          color: "#2c9c8d"
+          visible: true
+    - id: "group_keepout"
+      title: "Keepout"
+      visible: true
+      children:
+        - id: "keepout1"
+          title: "Keepout1"
+          color: "#252874"
+          visible: true
+        - id: "keepout2"
+          title: "Keepout2"
+          color: "#7b175c"
+          visible: true
+        - id: "keepout3"
+          title: "Keepout3"
+          color: "#456a28"
+          visible: true
+        - id: "keepout4"
+          title: "Keepout4"
+          color: "#0a9519"
+          visible: true
+        - id: "keepout5"
+          title: "Keepout5"
+          color: "#68652b"
+          visible: true
+        - id: "keepout6"
+          title: "Keepout6"
+          color: "#cb1f0e"
+          visible: true
+    - id: "group_manufacturing"
+      title: "Manufacturing"
+      visible: true
+      children:
+        - id: "dimensionTop"
+          title: "Dimension Top"
+          color: "#9144a3"
+          visible: true
+        - id: "dimensionBottom"
+          title: "Dimension Bottom"
+          color: "#5d593d"
+          visible: true
+        - id: "probTop"
+          title: "Prob Top"
+          color: "#4f5498"
+          visible: true
+        - id: "probBottom"
+          title: "Prob Bottom"
+          color: "#7c2932"
+          visible: true
+        - id: "ncDrillFigure"
+          title: "NC Drill Figure"
+          color: "#5e9638"
+          visible: true
+        - id: "ncDrillLegend"
+          title: "NC Drill Legend"
+          color: "#15953c"
+          visible: true
+        - id: "plotOutline"
+          title: "Plot Outline"
+          color: "#b5bc00"
+          visible: true
+        - id: "crossSectionChart"
+          title: "Cross Section Chart"
+          color: "#686141"
+          visible: true
+        - id: "routePath"
+          title: "Route Path"
+          color: "#a83283"
+          visible: true
+    - id: "group_user"
+      title: "User"
+      visible: true
+      children:
+        - id: "userLayer1"
+          title: "User Layer 1"
+          color: "#315796"
+          visible: true
+        - id: "userLayer2"
+          title: "User Layer 2"
+          color: "#879b91"
+          visible: true
+        - id: "userLayer3"
+          title: "User Layer 3"
+          color: "#5d5926"
+          visible: true
+        - id: "userLayer4"
+          title: "User Layer 4"
+          color: "#355778"
+          visible: true
+        - id: "userLayer5"
+          title: "User Layer 5"
+          color: "#9a3b43"
+          visible: true
+        - id: "userLayer6"
+          title: "User Layer 6"
+          color: "#605321"
+          visible: true
+        - id: "userLayer7"
+          title: "User Layer 7"
+          color: "#7b8c16"
+          visible: true
+        - id: "userLayer8"
+          title: "User Layer 8"
+          color: "#8b841d"
+          visible: true
+        - id: "userLayer9"
+          title: "User Layer 9"
+          color: "#477e21"
+          visible: true
+        - id: "userLayer10"
+          title: "User Layer 10"
+          color: "#805f35"
+          visible: true
+  layerRows:
+    - id: "group_conductor"
+      kind: "modeGroup"
+      isModeGroup: true
+      title: "Conductor"
+      visible: true
+      visibleText: "o"
+      expandedText: "v"
+      selectable: true
+    - id: "conductor1"
+      kind: "layer"
+      isLayer: true
+      title: "Conductor1  Signal"
+      color: "#e51f36"
+      swatchRed: true
+      selectable: true
+    - id: "conductor2"
+      kind: "layer"
+      isLayer: true
+      title: "Conductor2  Plane"
+      color: "#d21acb"
+      swatchPurple: true
+      selectable: true
+    - id: "conductor3"
+      kind: "layer"
+      isLayer: true
+      title: "Conductor3  Plane"
+      color: "#2fb84a"
+      swatchGreen: true
+      selectable: true
+    - id: "conductor4"
+      kind: "layer"
+      isLayer: true
+      title: "Conductor4  Signal"
+      color: "#a000aa"
+      swatchPurple: true
+      selectable: true
+    - id: "group_mask"
+      kind: "plainGroup"
+      isPlainGroup: true
+      title: "Mask"
+      visible: true
+      visibleText: "o"
+      expandedText: "v"
+      selectable: true
+    - id: "solderTop"
+      kind: "layer"
+      isLayer: true
+      title: "Solder Top"
+      color: "#bb00cc"
+      swatchPurple: true
+      selectable: true
+    - id: "solderBottom"
+      kind: "layer"
+      isLayer: true
+      title: "Solder Bottom"
+      color: "#ff00d8"
+      swatchPurple: true
+      selectable: true
+    - id: "pasteTop"
+      kind: "layer"
+      isLayer: true
+      title: "Paste Top"
+      color: "#7b4a18"
+      swatchBrown: true
+      selectable: true
+    - id: "pasteBottom"
+      kind: "layer"
+      isLayer: true
+      title: "Paste Bottom"
+      color: "#cc2f2f"
+      swatchRed: true
+      selectable: true
+    - id: "silkscreenTop"
+      kind: "layer"
+      isLayer: true
+      title: "Silkscreen Top"
+      color: "#8737e8"
+      swatchPurple: true
+      selectable: true
+    - id: "silkscreenBottom"
+      kind: "layer"
+      isLayer: true
+      title: "Silkscreen Bottom"
+      color: "#43c6c6"
+      swatchCyan: true
+      selectable: true
+    - id: "group_component_top"
+      kind: "plainGroup"
+      isPlainGroup: true
+      title: "Component"
+      visible: true
+      visibleText: "o"
+      expandedText: "v"
+      selectable: true
+    - id: "componentAreaTop"
+      kind: "layer"
+      isLayer: true
+      title: "Component Area Top"
+      color: "#ff4c4c"
+      swatchRed: true
+      selectable: true
+    - id: "componentAreaBottom"
+      kind: "layer"
+      isLayer: true
+      title: "Component Area Bottom"
+      color: "#d12bd1"
+      swatchPurple: true
+      selectable: true
+    - id: "assemblyTop"
+      kind: "layer"
+      isLayer: true
+      title: "Assembly Top"
+      color: "#f04040"
+      swatchRed: true
+      selectable: true
+    - id: "assemblyBottom"
+      kind: "layer"
+      isLayer: true
+      title: "Assembly Bottom"
+      color: "#b42bd1"
+      swatchPurple: true
+      selectable: true
+    - id: "group_constraint_expanded"
+      kind: "plainGroup"
+      isPlainGroup: true
+      title: "Constraint"
+      visible: true
+      visibleText: "o"
+      expandedText: "v"
+      selectable: true
+    - id: "footprintKeepin"
+      kind: "layer"
+      isLayer: true
+      title: "Footprint Keepin"
+      color: "#7250ff"
+      swatchPurple: true
+      selectable: true
+    - id: "heightLimit"
+      kind: "layer"
+      isLayer: true
+      title: "Height Limit"
+      color: "#f04a4a"
+      swatchRed: true
+      selectable: true
+    - id: "ruleArea"
+      kind: "layer"
+      isLayer: true
+      title: "Rule Area"
+      color: "#ffb11f"
+      swatchOrange: true
+      selectable: true
+    - id: "group_component_bottom"
+      kind: "plainGroup"
+      isPlainGroup: true
+      title: "Component"
+      visible: true
+      visibleText: "o"
+      expandedText: "v"
+      selectable: true
+    - id: "componentAreaTop2"
+      kind: "layer"
+      isLayer: true
+      title: "Component Area Top"
+      color: "#55d8a8"
+      swatchGreen: true
+      selectable: true
+    - id: "componentAreaBottom2"
+      kind: "layer"
+      isLayer: true
+      title: "Component Area Bottom"
+      color: "#37b8b8"
+      swatchCyan: true
+      selectable: true
+    - id: "assemblyTop2"
+      kind: "layer"
+      isLayer: true
+      title: "Assembly Top"
+      color: "#ff5c4a"
+      swatchRed: true
+      selectable: true
+    - id: "assemblyBottom2"
+      kind: "layer"
+      isLayer: true
+      title: "Assembly Bottom"
+      color: "#aaaaaa"
+      swatchGray: true
+      selectable: true
+    - id: "group_board"
+      kind: "plainGroup"
+      isPlainGroup: true
+      title: "Board"
+      visible: true
+      visibleText: "o"
+      expandedText: ">"
+      selectable: true
+    - id: "group_constraint"
+      kind: "plainGroup"
+      isPlainGroup: true
+      title: "Constraint"
+      visible: true
+      visibleText: "o"
+      expandedText: ">"
+      selectable: true
+    - id: "group_manufacturing"
+      kind: "plainGroup"
+      isPlainGroup: true
+      title: "Manufacturing"
+      visible: true
+      visibleText: "o"
+      expandedText: ">"
+      selectable: true
+    - id: "group_user"
+      kind: "plainGroup"
+      isPlainGroup: true
+      title: "User"
+      visible: true
+      visibleText: "o"
+      expandedText: ">"
+      selectable: true
+  viewTree: []

@@ -1,0 +1,184 @@
+﻿<div class="dock-page">
+  <tabs
+    class="dock-tabs"
+    type="card"
+    fill-height="true"
+    hq-model="activeTab"
+    tab-width="104"
+    tab-height="24"
+    tab-gap="2"
+    tab-radius="2"
+    tab-border-width="0"
+    background-color="var(--hq-tab-bg)"
+    active-background-color="var(--hq-tab-selected-bg)"
+    inactive-color="var(--hq-tab-text)"
+    active-color="var(--hq-tab-selected-text)"
+    hover-background-color="var(--hq-control-hover-bg)"
+    hover-color="var(--hq-tab-text)"
+    tab-bottom-left-radius="0"
+    tab-bottom-right-radius="0"
+    pane-gap="0"
+    pane-padding="0"
+    pane-bordered="false"
+    on-change="onTabChange">
+    <tab-pane title="{{ tabLayer }}" name="layer">
+      <div class="dock-tab-page layer-tab-page">
+        <div class="scheme-toolbar" style="display:flex;height:24px">
+          <div class="scheme-label" style="width:62px;height:24px">{{ layerSetsLabel }}</div>
+          <picker class="scheme-picker" style="flex-grow:1;flex-shrink:1;min-width:80px;height:20px" option-height="20" mode="selector" hq-range="layerSets" hq-model="selectedLayerSetIndex" on-change="onLayerSetChange"></picker>
+          <image src="icons/save.png" style="width:14px;height:14px" on-click="saveLayerSet" />
+          <image src="icons/LayerDisPlayImport.png" style="width:14px;height:14px" on-click="importLayerSet" />
+          <image src="icons/LayerDisPlayExport.png" style="width:14px;height:14px" on-click="exportLayerSet" />
+        </div>
+
+        <div class="tree-table layer-table">
+          <div class="tree-row all-row" style="display:flex;align-items:center;height:23px">
+            <div class="all-leading-actions">
+              <img class="eye-cell eye-icon" style="width:12px;height:8px" src="{{ allVisible ? layerVisibilityOpenIcon : layerVisibilityCloseIcon }}" on-click="toggleAllVisible" />
+              <div class="all-label" style="width:30px;height:22px">{{ allLabel }}</div>
+            </div>
+            <div class="all-fill-actions">
+              <img class="fill-cell fill-icon" style="width:14px;height:14px" src="icons/NotFilled.png" on-click="setAllFillMode" data-fill-mode="outline" />
+              <img class="fill-cell fill-icon" style="width:14px;height:14px" src="icons/ColorBlockFilling.png" on-click="setAllFillMode" data-fill-mode="solid" />
+              <img class="fill-cell fill-icon" style="width:14px;height:14px" src="icons/LineGridFilling.png" on-click="setAllFillMode" on-rightclick="openFillStyleDialog" data-fill-mode="hatch" />
+            </div>
+            <div class="selectable-label" style="flex-grow:1;flex-shrink:1;min-width:54px;height:22px">{{ selectableLabel }}</div>
+            <div class="all-selectable-gap" style="width:8px;height:22px"></div>
+            <img class="select-box select-icon" style="width:10px;height:10px" src="{{ allSelectable ? layerCheckboxCheckedIcon : layerCheckboxUncheckedIcon }}" on-click="toggleAllSelectable" />
+            <div class="all-checkbox-right-inset" style="width:25px;height:22px"></div>
+          </div>
+          <tree-view
+            data="layerTree"
+            node-key="id"
+            label-field="title"
+            children-field="children"
+            default-expand-all="true"
+            expand-icon-src="{{ layerTreeExpandIcon }}"
+            collapse-icon-src="{{ layerTreeCollapseIcon }}"
+            highlight-current="true"
+            highlight-current-content-only="true"
+            current-key-model="currentLayerId"
+            color-field="color"
+            color-swatch-size="12"
+            color-label-gap="6"
+            color-fill-mode="fillMode"
+            color-fill-angle="fillAngle"
+            color-fill-pitch="fillPitch"
+            color-fill-width="fillWidth"
+            on-color-click="onLayerSwatchClick"
+            on-color-rightclick="onLayerSwatchRightClick"
+            show-toggle="true"
+            toggle-field="visible"
+            toggle-leaves="false"
+            toggle-position="leading"
+            toggle-icon-on-src="{{ layerVisibilityOpenIcon }}"
+            toggle-icon-off-src="{{ layerVisibilityCloseIcon }}"
+            toggle-icon-width="12"
+            toggle-icon-height="8"
+            on-toggle="onLayerVisibleChange"
+            badges-field="badges"
+            badge-key-field="key"
+            badge-label-field="label"
+            badge-active-field="active"
+            badge-background="#2f8ed8"
+            badge-inactive-background="#5f6874"
+            badge-color="#ffffff"
+            on-badge-toggle="onLayerBadgeToggle"
+            group-background-color="var(--hq-layer-group-bg)"
+            child-background-color="var(--hq-layer-child-bg)"
+            show-checkbox="true"
+            checkbox-position="right"
+            checkbox-checked-src="{{ layerCheckboxCheckedIcon }}"
+            checkbox-unchecked-src="{{ layerCheckboxUncheckedIcon }}"
+            checkbox-icon-size="10"
+            check-on-click-node="false"
+            check-on-click-leaf="false"
+            checked-keys="selectableLayerIds"
+            row-height="23"
+            indent="12"
+            child-content-left="30"
+            height="fill"
+            fill-bottom-inset="0"
+            scrollbar-gutter-width="12"
+            scrollbar-gutter-background="var(--hq-scrollbar-bg)"
+            scrollbar-gutter-border-color="var(--hq-scrollbar-border)"
+            bordered="false"
+            border-radius="0"
+            on-current-change="onLayerSelect"
+            on-node-rightclick="onLayerNodeRightClick"
+            on-check-change="onLayerSelectableChange" />
+          <div class="style-popup" hq-if="stylePopupVisible">
+            <div class="style-popup-title">{{ selectedStyleTarget.title }}</div>
+            <div class="style-popup-row">Color {{ selectedStyleTarget.color }}</div>
+            <div class="style-popup-row">Visible {{ selectedStyleTarget.visible ? 'On' : 'Off' }}</div>
+          </div>
+        </div>
+      </div>
+    </tab-pane>
+    <tab-pane title="{{ tabViewOptions }}" name="view">
+      <div class="dock-tab-page view-tab-page">
+        <div class="tree-row all-row" style="display:flex;align-items:center;height:23px">
+          <div class="all-leading-actions">
+            <img class="select-box select-icon" style="width:10px;height:10px" src="{{ viewGrayIcon }}" on-click="toggleViewGray" />
+            <div class="all-label" style="width:auto;min-width:60px;height:22px;margin-left:8px">{{ viewGrayLabel }}</div>
+          </div>
+        </div>
+        <div class="tree-table view-table">
+          <tree-view
+            data="viewTree"
+            node-key="id"
+            label-field="title"
+            children-field="children"
+            default-expand-all="true"
+            expand-icon-src="{{ layerTreeExpandIcon }}"
+            collapse-icon-src="{{ layerTreeCollapseIcon }}"
+            highlight-current="true"
+            highlight-current-content-only="true"
+            current-key-model="currentViewId"
+            color-field="color"
+            color-swatch-size="12"
+            color-label-gap="6"
+            on-color-click="onViewSwatchClick"
+            on-color-rightclick="onViewSwatchRightClick"
+            show-toggle="true"
+            toggle-field="visible"
+            toggle-leaves="false"
+            toggle-position="leading"
+            toggle-icon-on-src="{{ layerVisibilityOpenIcon }}"
+            toggle-icon-off-src="{{ layerVisibilityCloseIcon }}"
+            toggle-icon-width="12"
+            toggle-icon-height="8"
+            on-toggle="onViewVisibleChange"
+            badges-field="badges"
+            badge-key-field="key"
+            badge-label-field="label"
+            badge-active-field="active"
+            badge-background="#2f8ed8"
+            badge-inactive-background="#5f6874"
+            badge-color="#ffffff"
+            badge-position="left"
+            badge-gap="16"
+            on-badge-toggle="onViewBadgeToggle"
+            group-background-color="var(--hq-layer-group-bg)"
+            child-background-color="var(--hq-layer-child-bg)"
+            row-height="23"
+            indent="12"
+            child-content-left="30"
+            height="fill"
+            fill-bottom-inset="0"
+            scrollbar-gutter-width="12"
+            scrollbar-gutter-background="var(--hq-scrollbar-bg)"
+            scrollbar-gutter-border-color="var(--hq-scrollbar-border)"
+            bordered="false"
+            border-radius="0"
+            on-current-change="onViewSelect" />
+          <div class="style-popup" hq-if="stylePopupVisible">
+            <div class="style-popup-title">{{ selectedStyleTarget.title }}</div>
+            <div class="style-popup-row">Color {{ selectedStyleTarget.color }}</div>
+            <div class="style-popup-row">Visible {{ selectedStyleTarget.visible ? 'On' : 'Off' }}</div>
+          </div>
+        </div>
+      </div>
+    </tab-pane>
+  </tabs>
+</div>

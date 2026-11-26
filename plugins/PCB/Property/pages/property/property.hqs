@@ -1,0 +1,238 @@
+Page({
+  methods: {
+    onTabChange(e) {
+      var detail = e && e.detail ? e.detail : {};
+      var activeTab = String(detail.value || detail.name || "select");
+      this.setData({ activeTab: activeTab });
+    },
+
+    applyPropertyChanges() {
+      if (this.hqa && typeof this.hqa.applyProperties === "function") {
+        this.hqa.applyProperties(this.data.selectPropertyRows || []);
+      }
+    },
+
+    onPropertyCellEdit(e) {
+      var detail = e && e.detail ? e.detail : {};
+      var index = Number(detail.index);
+      if (!isFinite(index) || index < 0 || String(detail.field || "") !== "value") {
+        return;
+      }
+      var rows = (this.data.selectPropertyRows || []).slice();
+      if (index >= rows.length) {
+        return;
+      }
+      var row = Object.assign({}, rows[index] || {});
+      row.value = detail.value;
+      rows[index] = row;
+      this.setData({ selectPropertyRows: rows, propertyApplyAvailable: true });
+    },
+
+    applySelectFilterExclusions(e) {
+      var dataset = e && e.currentTarget && e.currentTarget.dataset
+        ? e.currentTarget.dataset
+        : {};
+      var filterName = String(dataset.filter || "");
+      if (!filterName) {
+        return;
+      }
+      // 宿主约束与按钮禁用共用字段，防止程序触发事件绕过禁用状态。
+      if (this.data[filterName + "Disabled"] === true) {
+        var reset = {};
+        reset[filterName] = false;
+        this.setData(reset);
+        return;
+      }
+      // Web HQML 不会像桌面那样在 on-click 前自动翻转 selected，须在此切换。
+      var nextValue = !this.data[filterName];
+      var exclusions = {
+        selectTrack: ["selectTrackSegment"],
+        selectTrackSegment: ["selectTrack"],
+        selectComponent: ["selectComponentSymbol", "selectPin", "selectPad"],
+        selectComponentSymbol: ["selectComponent"],
+        selectPin: ["selectComponent", "selectPad"],
+        selectPad: ["selectPin", "selectComponent", "selectVia", "selectMechanical", "selectTestpoint"],
+        selectDrillHole: ["selectPin", "selectVia", "selectMechanical", "selectTestpoint"],
+        selectSlotHole: ["selectPin", "selectVia", "selectMechanical", "selectTestpoint"],
+        selectHoleSymbol: ["selectPin", "selectVia", "selectMechanical", "selectTestpoint"],
+        selectHoleCharacter: ["selectPin", "selectVia", "selectMechanical", "selectTestpoint"],
+        selectVia: ["selectPad"],
+        selectMechanical: ["selectPad"],
+        selectTestpoint: ["selectPad"]
+      };
+      var patch = { selectAllOn: false, selectAllOff: false };
+      patch[filterName] = nextValue;
+      if (nextValue) {
+        var disabledFilters = exclusions[filterName] || [];
+        for (var index = 0; index < disabledFilters.length; index += 1) {
+          patch[disabledFilters[index]] = false;
+        }
+      }
+      this.setData(patch);
+      if (this.hqa && typeof this.hqa.setFilter === "function") {
+        this.hqa.setFilter(filterName, nextValue);
+      }
+    },
+
+    // All on 保留原默认组合，并将当前工具禁止的类型强制关闭。
+    setSelectPatch(patch) {
+      var data = this.data;
+      var next = Object.assign({}, patch || {});
+      Object.keys(next).forEach(function (key) {
+        if (data[key + "Disabled"] === true) {
+          next[key] = false;
+        }
+      });
+      this.setData(next);
+    },
+
+    enableAllSelectFilters() {
+      // 直接 setData，避免 Web 端 methods 互调丢失 this 时 全开无响应。
+      var patch = {
+        selectAllOn: true,
+        selectAllOff: false,
+        selectTrack: true,
+        selectTrackSegment: false,
+        selectLine: true,
+        selectVia: true,
+        selectMechanical: true,
+        selectTestpoint: true,
+        selectArea: true,
+        selectTeardrop: true,
+        selectComponent: true,
+        selectPin: false,
+        selectPad: false,
+        selectComponentSymbol: false,
+        selectDrillHole: true,
+        selectSlotHole: true,
+        selectHoleSymbol: true,
+        selectHoleCharacter: true,
+        selectRats: true,
+        selectText: true,
+        selectDimension: true
+      };
+      if (typeof this.setSelectPatch === "function") {
+        this.setSelectPatch(patch);
+      } else {
+        this.setData(patch);
+      }
+      if (this.hqa && typeof this.hqa.setFilter === "function") {
+        this.hqa.setFilter("selectAll", true);
+      }
+    },
+
+    disableAllSelectFilters() {
+      var patch = {
+        selectAllOn: false,
+        selectAllOff: true,
+        selectTrack: false,
+        selectTrackSegment: false,
+        selectLine: false,
+        selectVia: false,
+        selectMechanical: false,
+        selectTestpoint: false,
+        selectArea: false,
+        selectTeardrop: false,
+        selectComponent: false,
+        selectPin: false,
+        selectPad: false,
+        selectComponentSymbol: false,
+        selectDrillHole: false,
+        selectSlotHole: false,
+        selectHoleSymbol: false,
+        selectHoleCharacter: false,
+        selectRats: false,
+        selectText: false,
+        selectDimension: false
+      };
+      if (typeof this.setSelectPatch === "function") {
+        this.setSelectPatch(patch);
+      } else {
+        this.setData(patch);
+      }
+      if (this.hqa && typeof this.hqa.setFilter === "function") {
+        this.hqa.setFilter("selectAll", false);
+      }
+    },
+
+    setSnapFilter(filterName) {
+      var nextValue = !this.data[filterName];
+      var patch = {
+        snapAllOn: false,
+        snapAllOff: false
+      };
+      patch[filterName] = nextValue;
+      this.setData(patch);
+      if (this.hqa && typeof this.hqa.setFilter === "function") {
+        this.hqa.setFilter(filterName, nextValue);
+      }
+    },
+
+    toggleSnapSegmentVertex() { this.setSnapFilter("snapSegmentVertex"); },
+    toggleSnapSegmentMidpoint() { this.setSnapFilter("snapSegmentMidpoint"); },
+    toggleSnapSegmentEdge() { this.setSnapFilter("snapSegmentEdge"); },
+    toggleSnapSegmentCenterLine() { this.setSnapFilter("snapSegmentCenterLine"); },
+    toggleSnapArcEnd() { this.setSnapFilter("snapArcEnd"); },
+    toggleSnapArcMidpoint() { this.setSnapFilter("snapArcMidpoint"); },
+    toggleSnapArcCenterPoint() { this.setSnapFilter("snapArcCenterPoint"); },
+    toggleSnapArcEdge() { this.setSnapFilter("snapArcEdge"); },
+    toggleSnapArcCenterLine() { this.setSnapFilter("snapArcCenterLine"); },
+    toggleSnapPadCenterPoint() { this.setSnapFilter("snapPadCenterPoint"); },
+    toggleSnapPadEdge() { this.setSnapFilter("snapPadEdge"); },
+    toggleSnapShapeCenterPoint() { this.setSnapFilter("snapShapeCenterPoint"); },
+    toggleSnapFootprintCenterPoint() { this.setSnapFilter("snapFootprintCenterPoint"); },
+    toggleSnapFootprintOrigin() { this.setSnapFilter("snapFootprintOrigin"); },
+
+    enableAllSnapOptions() {
+      this.setData({
+        snapAllOn: true,
+        snapAllOff: false,
+        snapSegmentVertex: true,
+        snapSegmentMidpoint: true,
+        snapSegmentIntersection: true,
+        snapSegmentEdge: true,
+        snapSegmentCenterLine: true,
+        snapArcEnd: true,
+        snapArcMidpoint: true,
+        snapArcCenterPoint: true,
+        snapArcCornerPoint: true,
+        snapArcEdge: true,
+        snapArcCenterLine: true,
+        snapPadCenterPoint: true,
+        snapPadEdge: true,
+        snapShapeCenterPoint: true,
+        snapFootprintCenterPoint: true,
+        snapFootprintOrigin: true
+      });
+      if (this.hqa && typeof this.hqa.setFilter === "function") {
+        this.hqa.setFilter("snapAll", true);
+      }
+    },
+
+    disableAllSnapOptions() {
+      this.setData({
+        snapAllOn: false,
+        snapAllOff: true,
+        snapSegmentVertex: false,
+        snapSegmentMidpoint: false,
+        snapSegmentIntersection: false,
+        snapSegmentEdge: false,
+        snapSegmentCenterLine: false,
+        snapArcEnd: false,
+        snapArcMidpoint: false,
+        snapArcCenterPoint: false,
+        snapArcCornerPoint: false,
+        snapArcEdge: false,
+        snapArcCenterLine: false,
+        snapPadCenterPoint: false,
+        snapPadEdge: false,
+        snapShapeCenterPoint: false,
+        snapFootprintCenterPoint: false,
+        snapFootprintOrigin: false
+      });
+      if (this.hqa && typeof this.hqa.setFilter === "function") {
+        this.hqa.setFilter("snapAll", false);
+      }
+    }
+  }
+});

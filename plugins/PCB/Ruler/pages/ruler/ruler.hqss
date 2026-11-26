@@ -1,0 +1,71 @@
+/* ruler: 测量面板；主题跟页面 data-pcb-theme（WebView 顶栏切换），不跟系统 prefers。 */
+:root,
+[data-pcb-theme="dark"] {
+  --ruler-bg: var(--hq-bg, var(--hq-page-background, #000000));
+  --ruler-text: var(--hq-text, #ffffff);
+  --ruler-muted: var(--hq-text-secondary, #b0b0b0);
+  --ruler-border: var(--hq-border, #2a2a2a);
+  --ruler-input-bg: var(--hq-control-bg, #121212);
+}
+
+[data-pcb-theme="light"] {
+  --ruler-bg: var(--hq-page-background, #ffffff);
+  --ruler-text: var(--hq-text, #111111);
+  --ruler-muted: var(--hq-text-secondary, #666666);
+  --ruler-border: var(--hq-border, #d0d0d0);
+  --ruler-input-bg: var(--hq-control-bg, #ffffff);
+  --hq-page-background: #ffffff;
+}
+
+.ruler-page {
+  padding: 10px 12px;
+  min-height: 100%;
+  box-sizing: border-box;
+  background-color: var(--ruler-bg);
+  color: var(--ruler-text);
+}
+
+.type-row {
+  gap: 6px;
+}
+
+.text-size-input,
+.result-input {
+  width: 180px;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--ruler-border);
+  border-radius: 2px;
+  background-color: var(--ruler-input-bg);
+  color: var(--ruler-text);
+  font-size: 12px;
+}
+
+.clear-row {
+  display: flex;
+  flex-direction: row;
+  justify-content: center;
+  margin: 12px 0 14px 0;
+}
+
+.clear-btn {
+  min-width: 96px;
+  height: 26px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+.result-box {
+  margin-top: 4px;
+  padding: 8px 6px 4px 6px;
+  border: 1px solid var(--ruler-border);
+  border-radius: 2px;
+}
+
+.hint {
+  margin-top: 12px;
+  font-size: 11px;
+  color: var(--ruler-muted);
+  line-height: 1.4;
+}

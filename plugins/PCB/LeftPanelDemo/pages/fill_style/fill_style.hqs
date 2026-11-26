@@ -1,0 +1,163 @@
+/**
+ * @file fill_style.hqs
+ * @brief 填充样式对话框：Display Mode（Line/Hatch）+ Angle/Pitch/Width；
+ *        OK 时经 hqa.confirmFillStyle 把配置回传宿主（main.js），再关闭自身。
+ */
+
+function ds(e) {
+  return e && e.currentTarget && e.currentTarget.dataset ? e.currentTarget.dataset : {};
+}
+
+function toIndex(v) {
+  var n = Number(v);
+  return isFinite(n) && n >= 0 ? Math.floor(n) : -1;
+}
+
+function listOf(v) {
+  if (Array.isArray(v)) {
+    return v;
+  }
+  var out = [];
+  if (v && typeof v === "object" && typeof v.length === "number") {
+    for (var i = 0; i < v.length; i++) {
+      out.push(v[i]);
+    }
+  }
+  return out;
+}
+
+/** hq-if 只认布尔字段：每个角度配 on/off 一对互补布尔做选中态。 */
+function anglePatch(v) {
+  return {
+    angleValue: String(v),
+    lineRotation: String(v),
+    crossRotation: String(v + 90),
+    angle0: v === 0,
+    angle0Off: v !== 0,
+    angle45: v === 45,
+    angle45Off: v !== 45,
+    angle90: v === 90,
+    angle90Off: v !== 90,
+    angle135: v === 135,
+    angle135Off: v !== 135,
+  };
+}
+
+function modePatch(v) {
+  return {
+    modeValue: v,
+    modeOutline: v === "outline",
+    modeOutlineOff: v !== "outline",
+    modeSolid: v === "solid",
+    modeSolidOff: v !== "solid",
+    modeLine: v === "line",
+    modeLineOff: v !== "line",
+    modeHatch: v === "hatch",
+    modeHatchOff: v !== "hatch",
+  };
+}
+
+function optionAt(list, idx, fallback) {
+  var arr = listOf(list);
+  var n = toIndex(idx);
+  var v = n >= 0 && n < arr.length ? arr[n] : arr[0];
+  var num = Number(v);
+  return isFinite(num) ? num : fallback;
+}
+
+Page({
+  data: {},
+
+  onLoad(option) {
+    console.log("[fill_style] onLoad", option);
+  },
+
+  methods: {
+    selectDisplayMode(e) {
+      var mode = String(ds(e).mode || "line");
+      this.setData(modePatch(mode));
+    },
+
+    selectPaletteColor(e) {
+      var color = String(ds(e).color || "");
+      if (color) {
+        this.setData({ colorValue: color });
+      }
+    },
+
+    /** 右键自定义色块：经 hqa.pickColor 打开独立取色页面，并在确认后回写该格。 */
+    editCustomColor(e) {
+      var idx = toIndex(ds(e).index);
+      if (idx < 0 || idx > 8) {
+        return;
+      }
+      if (!this.hqa || typeof this.hqa.pickColor !== "function") {
+        return;
+      }
+      var page = this;
+      var currentColor = String(this.data["customColor" + idx] || "#ffffff");
+      this.hqa.pickColor(idx, currentColor).then(function (color) {
+        var value = String(color || "");
+        if (!value) {
+          return;
+        }
+        var patch = { colorValue: value };
+        patch["customColor" + idx] = value;
+        page.setData(patch);
+      });
+    },
+
+    selectAngle(e) {
+      var v = Number(ds(e).angle);
+      if (!isFinite(v)) {
+        return;
+      }
+      this.setData(anglePatch(v));
+    },
+
+    onPitchChange(e) {
+      var v = e && e.detail ? e.detail.value : "";
+      var idx = v && typeof v === "object" && v.value != null ? v.value : v;
+      var n = toIndex(idx);
+      var safeIndex = n >= 0 ? n : 0;
+      this.setData({
+        pitchIndex: String(safeIndex),
+        pitchValue: String(optionAt(this.data.pitchOptions, safeIndex, 5)),
+      });
+    },
+
+    onWidthChange(e) {
+      var v = e && e.detail ? e.detail.value : "";
+      var idx = v && typeof v === "object" && v.value != null ? v.value : v;
+      var n = toIndex(idx);
+      var safeIndex = n >= 0 ? n : 0;
+      this.setData({
+        widthIndex: String(safeIndex),
+        widthValue: String(optionAt(this.data.widthOptions, safeIndex, 1)),
+      });
+    },
+
+    confirmFillStyle() {
+      var payload = {
+        mode: String(this.data.modeValue || "line"),
+        color: String(this.data.colorValue || ""),
+        alpha: Number(this.data.alphaValue) || 0,
+        angle: Number(this.data.angleValue) || 0,
+        pitch: optionAt(this.data.pitchOptions, this.data.pitchIndex, 1),
+        width: optionAt(this.data.widthOptions, this.data.widthIndex, 5),
+      };
+      if (this.hqa && typeof this.hqa.confirmFillStyle === "function") {
+        this.hqa.confirmFillStyle(payload);
+      }
+      if (this.dlg && typeof this.dlg.close === "function") {
+        this.dlg.close();
+      }
+    },
+
+    cancelFillStyle() {
+      if (this.dlg && typeof this.dlg.close === "function") {
+        this.dlg.close();
+      }
+    },
+  },
+});

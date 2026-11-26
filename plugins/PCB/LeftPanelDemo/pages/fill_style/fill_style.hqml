@@ -1,0 +1,113 @@
+<div class="dialog-page" style="width:{{ dialogPageWidth }}px;height:{{ dialogPageHeight }}px;min-height:{{ dialogPageHeight }}px">
+  <div hq-if="showColor">
+  <div class="top-row" style="display:flex;height:188px">
+    <div class="group-panel basic-colors-panel" style="width:310px">
+      <div class="panel-title" style="height:12px">{{ basicColorsLabel }}</div>
+      <div class="basic-colors-grid" style="display:flex;flex-wrap:wrap;width:310px;height:130px">
+        <div class="color-swatch" style="width:28px;height:28px;background-color:#aa0000" on-click="selectPaletteColor" data-color="#aa0000"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:#ff0000" on-click="selectPaletteColor" data-color="#ff0000"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:#ff9900" on-click="selectPaletteColor" data-color="#ff9900"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:#ffff00" on-click="selectPaletteColor" data-color="#ffff00"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:#00ff00" on-click="selectPaletteColor" data-color="#00ff00"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:#00dddd" on-click="selectPaletteColor" data-color="#00dddd"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:#4488dd" on-click="selectPaletteColor" data-color="#4488dd"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:#dd7766" on-click="selectPaletteColor" data-color="#dd7766"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:#e59a9a" on-click="selectPaletteColor" data-color="#e59a9a"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:#f2cd8b" on-click="selectPaletteColor" data-color="#f2cd8b"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:#eee18c" on-click="selectPaletteColor" data-color="#eee18c"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:#afd096" on-click="selectPaletteColor" data-color="#afd096"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:#a9c9c0" on-click="selectPaletteColor" data-color="#a9c9c0"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:#9dbce5" on-click="selectPaletteColor" data-color="#9dbce5"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:#cc2200" on-click="selectPaletteColor" data-color="#cc2200"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:#dd0000" on-click="selectPaletteColor" data-color="#dd0000"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:#e8942f" on-click="selectPaletteColor" data-color="#e8942f"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:#f0bd27" on-click="selectPaletteColor" data-color="#f0bd27"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:#69a849" on-click="selectPaletteColor" data-color="#69a849"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:#438b8d" on-click="selectPaletteColor" data-color="#438b8d"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:#f4f4e8" on-click="selectPaletteColor" data-color="#f4f4e8"></div>
+      </div>
+    </div>
+    <div class="group-panel custom-colors-panel" style="width:132px">
+      <div class="panel-title" style="height:12px">{{ customColorsLabel }}</div>
+      <div class="custom-colors-grid" style="display:flex;flex-wrap:wrap;width:120px;height:120px">
+        <div class="color-swatch" style="width:28px;height:28px;background-color:{{ customColor0 }}" on-click="selectPaletteColor" data-color="{{ customColor0 }}" on-rightclick="editCustomColor" data-index="0"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:{{ customColor1 }}" on-click="selectPaletteColor" data-color="{{ customColor1 }}" on-rightclick="editCustomColor" data-index="1"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:{{ customColor2 }}" on-click="selectPaletteColor" data-color="{{ customColor2 }}" on-rightclick="editCustomColor" data-index="2"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:{{ customColor3 }}" on-click="selectPaletteColor" data-color="{{ customColor3 }}" on-rightclick="editCustomColor" data-index="3"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:{{ customColor4 }}" on-click="selectPaletteColor" data-color="{{ customColor4 }}" on-rightclick="editCustomColor" data-index="4"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:{{ customColor5 }}" on-click="selectPaletteColor" data-color="{{ customColor5 }}" on-rightclick="editCustomColor" data-index="5"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:{{ customColor6 }}" on-click="selectPaletteColor" data-color="{{ customColor6 }}" on-rightclick="editCustomColor" data-index="6"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:{{ customColor7 }}" on-click="selectPaletteColor" data-color="{{ customColor7 }}" on-rightclick="editCustomColor" data-index="7"></div>
+        <div class="color-swatch" style="width:28px;height:28px;background-color:{{ customColor8 }}" on-click="selectPaletteColor" data-color="{{ customColor8 }}" on-rightclick="editCustomColor" data-index="8"></div>
+      </div>
+    </div>
+  </div>
+  </div>
+
+  <div class="bottom-row" style="display:flex;height:162px">
+    <div class="group-panel mode-panel" hq-if="showLineHatch" style="width:220px;height:160px">
+      <div class="panel-title" style="height:12px">{{ displayModeLabel }}</div>
+      <div class="mode-row" style="display:flex;height:76px">
+        <div class="mode-item" hq-if="showOutlineSolid" style="width:54px">
+          <div hq-if="modeOutline" class="mode-preview mode-preview-active" style="width:42px;height:42px" on-click="selectDisplayMode" data-mode="outline"><div class="preview-canvas" style="width:36px;height:36px"><div class="preview-outline-edge outline-top" style="width:36px;height:2px;background-color:{{ colorValue }}"></div><div class="preview-outline-edge outline-bottom" style="width:36px;height:2px;background-color:{{ colorValue }}"></div><div class="preview-outline-edge outline-left" style="width:2px;height:36px;background-color:{{ colorValue }}"></div><div class="preview-outline-edge outline-right" style="width:2px;height:36px;background-color:{{ colorValue }}"></div></div></div>
+          <div hq-if="modeOutlineOff" class="mode-preview" style="width:42px;height:42px" on-click="selectDisplayMode" data-mode="outline"><div class="preview-canvas" style="width:36px;height:36px"><div class="preview-outline-edge outline-top" style="width:36px;height:2px;background-color:{{ colorValue }}"></div><div class="preview-outline-edge outline-bottom" style="width:36px;height:2px;background-color:{{ colorValue }}"></div><div class="preview-outline-edge outline-left" style="width:2px;height:36px;background-color:{{ colorValue }}"></div><div class="preview-outline-edge outline-right" style="width:2px;height:36px;background-color:{{ colorValue }}"></div></div></div>
+          <div class="mode-name" style="height:18px">{{ outlineLabel }}</div>
+        </div>
+        <div class="mode-item" hq-if="showOutlineSolid" style="width:54px">
+          <div hq-if="modeSolid" class="mode-preview mode-preview-active" style="width:42px;height:42px" on-click="selectDisplayMode" data-mode="solid"><div class="preview-canvas" style="width:36px;height:36px;background-color:{{ colorValue }}"></div></div>
+          <div hq-if="modeSolidOff" class="mode-preview" style="width:42px;height:42px" on-click="selectDisplayMode" data-mode="solid"><div class="preview-canvas" style="width:36px;height:36px;background-color:{{ colorValue }}"></div></div>
+          <div class="mode-name" style="height:18px">{{ solidLabel }}</div>
+        </div>
+        <div class="mode-item" style="width:54px">
+          <div hq-if="modeLine" class="mode-preview mode-preview-active" style="width:42px;height:42px" on-click="selectDisplayMode" data-mode="line"><fill-pattern-preview class="fill-pattern-preview-canvas" mode="line" angle="angleValue" pitch="pitchValue" line-width="widthValue" color="colorValue"></fill-pattern-preview></div>
+          <div hq-if="modeLineOff" class="mode-preview" style="width:42px;height:42px" on-click="selectDisplayMode" data-mode="line"><fill-pattern-preview class="fill-pattern-preview-canvas" mode="line" angle="angleValue" pitch="pitchValue" line-width="widthValue" color="colorValue"></fill-pattern-preview></div>
+          <div class="mode-name" style="height:18px">{{ lineLabel }}</div>
+        </div>
+        <div class="mode-item" style="width:54px">
+          <div hq-if="modeHatch" class="mode-preview mode-preview-active" style="width:42px;height:42px" on-click="selectDisplayMode" data-mode="hatch"><fill-pattern-preview class="fill-pattern-preview-canvas" mode="hatch" angle="angleValue" pitch="pitchValue" line-width="widthValue" color="colorValue"></fill-pattern-preview></div>
+          <div hq-if="modeHatchOff" class="mode-preview" style="width:42px;height:42px" on-click="selectDisplayMode" data-mode="hatch"><fill-pattern-preview class="fill-pattern-preview-canvas" mode="hatch" angle="angleValue" pitch="pitchValue" line-width="widthValue" color="colorValue"></fill-pattern-preview></div>
+          <div class="mode-name" style="height:18px">{{ hatchLabel }}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="group-panel options-panel" hq-if="showHatchOptions" style="width:222px;height:160px">
+      <div class="panel-title" style="height:12px">{{ optionsLabel }}</div>
+      <div class="option-row" style="display:flex;height:24px">
+        <div class="option-label" style="width:76px;height:24px">{{ angleLabel }}</div>
+        <div class="angle-slot" style="width:30px;height:24px">
+          <div hq-if="angle0" class="angle-btn angle-btn-active" style="width:30px;height:24px" on-click="selectAngle" data-angle="0">0</div>
+          <div hq-if="angle0Off" class="angle-btn" style="width:30px;height:24px" on-click="selectAngle" data-angle="0">0</div>
+        </div>
+        <div class="angle-slot" style="width:30px;height:24px">
+          <div hq-if="angle45" class="angle-btn angle-btn-active" style="width:30px;height:24px" on-click="selectAngle" data-angle="45">45</div>
+          <div hq-if="angle45Off" class="angle-btn" style="width:30px;height:24px" on-click="selectAngle" data-angle="45">45</div>
+        </div>
+        <div class="angle-slot" style="width:30px;height:24px">
+          <div hq-if="angle90" class="angle-btn angle-btn-active" style="width:30px;height:24px" on-click="selectAngle" data-angle="90">90</div>
+          <div hq-if="angle90Off" class="angle-btn" style="width:43px;height:24px" on-click="selectAngle" data-angle="90">90</div>
+        </div>
+        <div class="angle-slot" style="width:30px;height:24px">
+          <div hq-if="angle135" class="angle-btn angle-btn-active" style="width:30px;height:24px" on-click="selectAngle" data-angle="135">135</div>
+          <div hq-if="angle135Off" class="angle-btn" style="width:30px;height:24px" on-click="selectAngle" data-angle="135">135</div>
+        </div>
+      </div>
+      <div class="option-row-spacer" style="height:8px"></div>
+      <div class="option-row" style="display:flex;height:24px">
+        <div class="option-label" style="width:76px;height:24px">{{ pitchLabel }}</div>
+        <picker class="option-picker" style="width:120px;height:24px" option-height="24" mode="selector" hq-range="pitchOptions" hq-model="pitchIndex" on-change="onPitchChange"></picker>
+      </div>
+<!--      <div class="option-row-spacer" style="height:4px"></div>-->
+      <div class="option-row" style="display:flex;height:24px">
+        <div class="option-label" style="width:76px;height:24px">{{ widthLabel }}</div>
+        <picker class="option-picker" style="width:120px;height:24px" option-height="24" mode="selector" hq-range="widthOptions" hq-model="widthIndex" on-change="onWidthChange"></picker>
+      </div>
+    </div>
+  </div>
+
+  <div class="button-row" style="display:flex;height:30px">
+    <div class="dlg-btn" style="width:80px;height:24px" on-click="confirmFillStyle">{{ okLabel }}</div>
+    <div class="dlg-btn" style="width:80px;height:24px" on-click="cancelFillStyle">{{ cancelLabel }}</div>
+  </div>
+
+</div>

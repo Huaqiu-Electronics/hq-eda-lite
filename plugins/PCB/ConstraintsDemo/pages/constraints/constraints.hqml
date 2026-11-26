@@ -1,0 +1,828 @@
+<div class="constraints-page">
+  <dropdown hq-if="showWidthMenu" trigger="contextmenu" virtual-triggering="true" virtual-coordinate="global" open-model="showWidthMenu" virtual-x="{{ widthMenuX }}" virtual-y="{{ widthMenuY }}" placement="bottom-start" on-command="onWidthMenuCommand" on-visible-change="onWidthMenuVisible">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="add" label="Add" disabled="{{ widthEditDisabled }}">Add</dropdown-item>
+      <dropdown-item command="delete" label="Delete" disabled="{{ widthNoDelete }}">Delete</dropdown-item>
+      <dropdown-item command="rename" label="Rename" disabled="{{ widthNoRename }}">Rename</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <dropdown hq-if="showViaPadAddMenu" trigger="contextmenu" virtual-triggering="true" virtual-coordinate="global" open-model="showViaPadAddMenu" virtual-x="{{ viaPadMenuX }}" virtual-y="{{ viaPadMenuY }}" placement="bottom-start" on-command="onViaPadMenuCommand" on-visible-change="onViaPadMenuVisible">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="add" label="Add" disabled="{{ viaEditDisabled }}">Add</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <dropdown hq-if="showViaPadSelectionMenu" trigger="contextmenu" virtual-triggering="true" virtual-coordinate="global" open-model="showViaPadSelectionMenu" virtual-x="{{ viaPadMenuX }}" virtual-y="{{ viaPadMenuY }}" placement="bottom-start" on-command="onViaPadMenuCommand" on-visible-change="onViaPadMenuVisible">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="add" label="Add" disabled="{{ viaEditDisabled }}">Add</dropdown-item>
+      <dropdown-item command="delete" label="Delete" disabled="{{ viaEditDisabled }}">Delete</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <div hq-if="showWidthNameEdit" class="width-name-shade" on-click="onWidthNameBackdrop">
+    <div class="width-name-dialog">
+      <div class="width-name-title">{{ widthNameTitle }}</div>
+      <input class="width-name-input" hq-model="widthNameText" placeholder="Rule name" />
+      <div class="width-name-error">{{ widthNameError }}</div>
+      <button class="width-name-ok" on-click="onWidthNameConfirm">OK</button>
+      <button class="width-name-cancel" on-click="onWidthNameCancel">Cancel</button>
+    </div>
+  </div>
+  <div hq-if="showViaDialog" class="width-name-shade">
+    <div class="via-edit-dialog">
+      <div class="via-dialog-title">{{ viaDialogTitle }}</div>
+      <div hq-if="viaNewMode" class="via-new-fields">
+        <span>Name</span><input hq-model="viaDialogName" placeholder="Via name" />
+        <span>Diameter (mm)</span><input hq-model="viaDiameter" />
+        <span>Drill (mm)</span><input hq-model="viaDrill" />
+      </div>
+      <div hq-if="viaPickMode" class="via-pick-fields">
+        <span>Padstack</span><picker mode="selector" hq-range="viaPickNames" hq-model="viaPickIndex" />
+        <div hq-if="viaBbMode" class="via-bb-fields">
+          <span>Name</span><input hq-model="viaDialogName" placeholder="BB via name" />
+          <span>From</span><picker mode="selector" hq-range="viaLayerNames" hq-model="viaFromIndex" />
+          <span>To</span><picker mode="selector" hq-range="viaLayerNames" hq-model="viaToIndex" />
+        </div>
+      </div>
+      <div class="via-dialog-error">{{ viaDialogError }}</div>
+      <button class="via-dialog-ok" on-click="onViaDialogConfirm">OK</button>
+      <button class="via-dialog-cancel" on-click="onViaDialogCancel">Cancel</button>
+    </div>
+  </div>
+  <div hq-if="showConstraintDialog" class="width-name-shade">
+    <div hq-if="constraintNameOnly" class="netclass-name-dialog">
+      <div class="netclass-name-titlebar"></div>
+      <image class="netclass-name-icon" src="icons/app.png" />
+      <div class="netclass-name-title">Tips</div>
+      <div class="netclass-name-close" on-click="onConstraintDialogCancel">×</div>
+      <div class="netclass-name-label">Please enter a name</div>
+      <input class="netclass-name-input" hq-model="constraintDialogName" />
+      <button class="netclass-name-ok" on-click="onConstraintDialogConfirm">OK</button>
+      <button class="netclass-name-cancel" on-click="onConstraintDialogCancel">Cancel</button>
+      <div hq-if="constraintNameError" class="netclass-name-error-box">
+        <div class="netclass-name-error">{{ constraintDialogError }}</div>
+      </div>
+    </div>
+    <div hq-if="constraintMemberEdit" class="constraint-edit-dialog">
+      <div class="constraint-dialog-title">{{ constraintDialogTitle }}</div>
+      <div class="constraint-dialog-name-label">{{ constraintDialogLabel }}</div>
+      <input class="constraint-dialog-name" hq-model="constraintDialogName" />
+      <div hq-if="constraintMemberEdit" class="constraint-dialog-members-label">网络 ID（多个 ID 以逗号分隔）</div>
+      <input hq-if="constraintMemberEdit" class="constraint-dialog-members" hq-model="constraintDialogMembers" />
+      <div class="constraint-dialog-hint">{{ constraintDialogHint }}</div>
+      <div class="constraint-dialog-error">{{ constraintDialogError }}</div>
+      <button class="constraint-dialog-ok" on-click="onConstraintDialogConfirm">OK</button>
+      <button class="constraint-dialog-cancel" on-click="onConstraintDialogCancel">Cancel</button>
+    </div>
+  </div>
+  <div class="toolbar">
+    <div class="toolbar-left">
+      <div class="menu-item menu-item-setup" on-click="openToolbarMenu" data-menu="setup">Setup</div>
+      <div class="menu-item menu-item-edit" on-click="openToolbarMenu" data-menu="edit">Edit</div>
+      <div class="menu-item menu-item-import" on-click="openToolbarMenu" data-menu="import">Import</div>
+      <div class="menu-item menu-item-export" on-click="openToolbarMenu" data-menu="export">Export</div>
+      <div class="menu-item menu-item-query" on-click="openToolbarMenu" data-menu="query">Query</div>
+    </div>
+     <div class="toolbar-middle"> </div>
+    <div class="toolbar-right">
+      <span class="priority-link">Clearance priority</span>
+      <image class="toolbar-priority-icon" src="icons/about.png" on-click="onPriorityIconClick" />
+    </div>
+  </div>
+
+  <div hq-if="showSetupMenu" class="menu-popup setup-menu-popup">
+    <div class="menu-command menu-row-0" on-click="onMenuCommand" data-command="analyze">Analyze</div>
+    <div class="menu-command menu-row-1" on-click="onMenuCommand" data-command="xnet-mode">Xnet Mode</div>
+    <div class="menu-command menu-row-2" on-click="onMenuCommand" data-command="rebuild-xnet">Rebuild Xnet</div>
+    <div class="menu-command menu-row-3" on-click="onMenuCommand" data-command="passive-component">Passive component</div>
+    <div class="menu-command menu-row-4" on-click="onMenuCommand" data-command="via-length">Via length</div>
+    <div class="menu-command menu-row-5" on-click="onMenuCommand" data-command="unit">Unit</div>
+  </div>
+  <div hq-if="showEditMenu" class="menu-popup edit-menu-popup">
+    <div class="menu-command menu-row-0" on-click="onMenuCommand" data-command="undo">Undo</div>
+    <div class="menu-command menu-row-1" on-click="onMenuCommand" data-command="redo">Redo</div>
+  </div>
+  <div hq-if="showImportMenu" class="menu-popup import-menu-popup">
+    <div class="menu-command menu-row-0" on-click="onMenuCommand" data-command="import-design-ruler">ImportDesignRuler</div>
+    <div class="menu-command menu-row-1" on-click="onMenuCommand" data-command="import-constraint">ImportConstraint</div>
+  </div>
+  <div hq-if="showExportMenu" class="menu-popup export-menu-popup">
+    <div class="menu-command menu-row-0" on-click="onMenuCommand" data-command="export-design-ruler">ExportDesignRuler</div>
+    <div class="menu-command menu-row-1" on-click="onMenuCommand" data-command="export-constraint">ExportConstraint</div>
+  </div>
+  <div hq-if="showQueryMenu" class="menu-popup query-menu-popup">
+    <div class="menu-command menu-row-0" on-click="onMenuCommand" data-command="query">Query</div>
+  </div>
+  <dropdown hq-if="showNetsContextMenuWithPinPair" trigger="contextmenu" virtual-triggering="true" open-model="showNetsContextMenuWithPinPair" virtual-x="{{ netsContextMenu.pageX }}" virtual-y="{{ netsContextMenu.pageY }}" placement="bottom-start" on-command="onNetsContextMenuCommand" on-visible-change="onNetsContextMenuVisibleChange">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="create-net-class" label="Create net class">Create net class</dropdown-item>
+      <dropdown-item command="create-net-group" label="Create net group">Create net group</dropdown-item>
+      <dropdown-item command="create-match-group" label="Create match group">Create match group</dropdown-item>
+      <dropdown-item command="create-pin-pair" label="Create pin pair">Create pin pair</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <dropdown hq-if="showNetsContextMenuWithDiff" trigger="contextmenu" virtual-triggering="true" open-model="showNetsContextMenuWithDiff" virtual-x="{{ netsContextMenu.pageX }}" virtual-y="{{ netsContextMenu.pageY }}" placement="bottom-start" on-command="onNetsContextMenuCommand" on-visible-change="onNetsContextMenuVisibleChange">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="create-net-class" label="Create net class">Create net class</dropdown-item>
+      <dropdown-item command="create-net-group" label="Create net group">Create net group</dropdown-item>
+      <dropdown-item command="create-match-group" label="Create match group">Create match group</dropdown-item>
+      <dropdown-item command="create-diff-pair" label="Create differential pair">Create differential pair</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <dropdown hq-if="showNetsContextMenuBaseOnly" trigger="contextmenu" virtual-triggering="true" open-model="showNetsContextMenuBaseOnly" virtual-x="{{ netsContextMenu.pageX }}" virtual-y="{{ netsContextMenu.pageY }}" placement="bottom-start" on-command="onNetsContextMenuCommand" on-visible-change="onNetsContextMenuVisibleChange">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="create-net-class" label="Create net class">Create net class</dropdown-item>
+      <dropdown-item command="create-net-group" label="Create net group">Create net group</dropdown-item>
+      <dropdown-item command="create-match-group" label="Create match group">Create match group</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <dropdown hq-if="showNetClassBaseContextMenu" trigger="contextmenu" virtual-triggering="true" open-model="showNetClassBaseContextMenu" virtual-x="{{ netClassContextMenu.pageX }}" virtual-y="{{ netClassContextMenu.pageY }}" placement="bottom-start" on-command="onNetClassContextMenuCommand" on-visible-change="onNetClassContextMenuVisibleChange">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="expand-all" label="Expand All">Expand All</dropdown-item>
+      <dropdown-item command="collapse-all" label="Collapse All">Collapse All</dropdown-item>
+      <dropdown-item command="new-net-class" label="New net class">New net class</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <dropdown hq-if="showNetClassSelectedContextMenu" trigger="contextmenu" virtual-triggering="true" open-model="showNetClassSelectedContextMenu" virtual-x="{{ netClassContextMenu.pageX }}" virtual-y="{{ netClassContextMenu.pageY }}" placement="bottom-start" on-command="onNetClassContextMenuCommand" on-visible-change="onNetClassContextMenuVisibleChange">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="expand-all" label="Expand All">Expand All</dropdown-item>
+      <dropdown-item command="collapse-all" label="Collapse All">Collapse All</dropdown-item>
+      <dropdown-item command="new-net-class" label="New net class">New net class</dropdown-item>
+      <dropdown-item command="delete-net-class" label="Delete net class">Delete net class</dropdown-item>
+      <dropdown-item command="edit-member" label="Edit member">Edit member</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <dropdown hq-if="showNetClassMemberContextMenu" trigger="contextmenu" virtual-triggering="true" open-model="showNetClassMemberContextMenu" virtual-x="{{ netClassContextMenu.pageX }}" virtual-y="{{ netClassContextMenu.pageY }}" placement="bottom-start" on-command="onNetClassContextMenuCommand" on-visible-change="onNetClassContextMenuVisibleChange">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="expand-all" label="Expand All">Expand All</dropdown-item>
+      <dropdown-item command="collapse-all" label="Collapse All">Collapse All</dropdown-item>
+      <dropdown-item command="new-net-class" label="New net class">New net class</dropdown-item>
+      <dropdown-item command="delete-member" label="Delete member">Delete member</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <dropdown hq-if="showDiffPairBaseContextMenu" trigger="contextmenu" virtual-triggering="true" open-model="showDiffPairBaseContextMenu" virtual-x="{{ diffPairContextMenu.pageX }}" virtual-y="{{ diffPairContextMenu.pageY }}" placement="bottom-start" on-command="onDiffPairContextMenuCommand" on-visible-change="onDiffPairContextMenuVisibleChange">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="expand-all" label="Expand All">Expand All</dropdown-item>
+      <dropdown-item command="collapse-all" label="Collapse All">Collapse All</dropdown-item>
+      <dropdown-item command="new-diff-pair" label="new Diff. pair">new Diff. pair</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <dropdown hq-if="showDiffPairSelectedContextMenu" trigger="contextmenu" virtual-triggering="true" open-model="showDiffPairSelectedContextMenu" virtual-x="{{ diffPairContextMenu.pageX }}" virtual-y="{{ diffPairContextMenu.pageY }}" placement="bottom-start" on-command="onDiffPairContextMenuCommand" on-visible-change="onDiffPairContextMenuVisibleChange">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="expand-all" label="Expand All">Expand All</dropdown-item>
+      <dropdown-item command="collapse-all" label="Collapse All">Collapse All</dropdown-item>
+      <dropdown-item command="new-diff-pair" label="new Diff. pair">new Diff. pair</dropdown-item>
+      <dropdown-item command="delete-diff-pair" label="Delete differential pair">Delete differential pair</dropdown-item>
+      <dropdown-item command="modify" label="Modify">Modify</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <dropdown hq-if="showDiffPairMemberContextMenu" trigger="contextmenu" virtual-triggering="true" open-model="showDiffPairMemberContextMenu" virtual-x="{{ diffPairContextMenu.pageX }}" virtual-y="{{ diffPairContextMenu.pageY }}" placement="bottom-start" on-command="onDiffPairContextMenuCommand" on-visible-change="onDiffPairContextMenuVisibleChange">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="expand-all" label="Expand All">Expand All</dropdown-item>
+      <dropdown-item command="collapse-all" label="Collapse All">Collapse All</dropdown-item>
+      <dropdown-item command="new-diff-pair" label="new Diff. pair">new Diff. pair</dropdown-item>
+      <dropdown-item command="delete-member" label="Delete member">Delete member</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <dropdown hq-if="showNetGroupBaseContextMenu" trigger="contextmenu" virtual-triggering="true" open-model="showNetGroupBaseContextMenu" virtual-x="{{ netGroupContextMenu.pageX }}" virtual-y="{{ netGroupContextMenu.pageY }}" placement="bottom-start" on-command="onNetGroupContextMenuCommand" on-visible-change="onNetGroupContextMenuVisibleChange">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="expand-all" label="Expand All">Expand All</dropdown-item>
+      <dropdown-item command="collapse-all" label="Collapse All">Collapse All</dropdown-item>
+      <dropdown-item command="new-net-group" label="New net group">New net group</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <dropdown hq-if="showNetGroupSelectedContextMenu" trigger="contextmenu" virtual-triggering="true" open-model="showNetGroupSelectedContextMenu" virtual-x="{{ netGroupContextMenu.pageX }}" virtual-y="{{ netGroupContextMenu.pageY }}" placement="bottom-start" on-command="onNetGroupContextMenuCommand" on-visible-change="onNetGroupContextMenuVisibleChange">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="expand-all" label="Expand All">Expand All</dropdown-item>
+      <dropdown-item command="collapse-all" label="Collapse All">Collapse All</dropdown-item>
+      <dropdown-item command="new-net-group" label="New net group">New net group</dropdown-item>
+      <dropdown-item command="delete-net-group" label="Delete net group">Delete net group</dropdown-item>
+      <dropdown-item command="add-member" label="Add member">Add member</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <dropdown hq-if="showNetGroupMemberContextMenu" trigger="contextmenu" virtual-triggering="true" open-model="showNetGroupMemberContextMenu" virtual-x="{{ netGroupContextMenu.pageX }}" virtual-y="{{ netGroupContextMenu.pageY }}" placement="bottom-start" on-command="onNetGroupContextMenuCommand" on-visible-change="onNetGroupContextMenuVisibleChange">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="expand-all" label="Expand All">Expand All</dropdown-item>
+      <dropdown-item command="collapse-all" label="Collapse All">Collapse All</dropdown-item>
+      <dropdown-item command="new-net-group" label="New net group">New net group</dropdown-item>
+      <dropdown-item command="delete-member" label="Delete member">Delete member</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <dropdown hq-if="showMatchGroupBaseContextMenu" trigger="contextmenu" virtual-triggering="true" open-model="showMatchGroupBaseContextMenu" virtual-x="{{ matchGroupContextMenu.pageX }}" virtual-y="{{ matchGroupContextMenu.pageY }}" placement="bottom-start" on-command="onMatchGroupContextMenuCommand" on-visible-change="onMatchGroupContextMenuVisibleChange">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="expand-all" label="Expand All">Expand All</dropdown-item>
+      <dropdown-item command="collapse-all" label="Collapse All">Collapse All</dropdown-item>
+      <dropdown-item command="new-match-group-net" label="New Match group(net)">New Match group(net)</dropdown-item>
+      <dropdown-item command="new-match-group-pinpair" label="New Match group(pinpair)">New Match group(pinpair)</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <dropdown hq-if="showMatchGroupSelectedContextMenu" trigger="contextmenu" virtual-triggering="true" open-model="showMatchGroupSelectedContextMenu" virtual-x="{{ matchGroupContextMenu.pageX }}" virtual-y="{{ matchGroupContextMenu.pageY }}" placement="bottom-start" on-command="onMatchGroupContextMenuCommand" on-visible-change="onMatchGroupContextMenuVisibleChange">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="expand-all" label="Expand All">Expand All</dropdown-item>
+      <dropdown-item command="collapse-all" label="Collapse All">Collapse All</dropdown-item>
+      <dropdown-item command="new-match-group-net" label="New Match group(net)">New Match group(net)</dropdown-item>
+      <dropdown-item command="new-match-group-pinpair" label="New Match group(pinpair)">New Match group(pinpair)</dropdown-item>
+      <dropdown-item command="delete-match-group" label="Delete match group">Delete match group</dropdown-item>
+      <dropdown-item command="add-net" label="Add net">Add net</dropdown-item>
+      <dropdown-item command="add-pinpair" label="Add pinpair">Add pinpair</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <dropdown hq-if="showMatchGroupMemberContextMenu" trigger="contextmenu" virtual-triggering="true" open-model="showMatchGroupMemberContextMenu" virtual-x="{{ matchGroupContextMenu.pageX }}" virtual-y="{{ matchGroupContextMenu.pageY }}" placement="bottom-start" on-command="onMatchGroupContextMenuCommand" on-visible-change="onMatchGroupContextMenuVisibleChange">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="expand-all" label="Expand All">Expand All</dropdown-item>
+      <dropdown-item command="collapse-all" label="Collapse All">Collapse All</dropdown-item>
+      <dropdown-item command="new-match-group-net" label="New Match group(net)">New Match group(net)</dropdown-item>
+      <dropdown-item command="new-match-group-pinpair" label="New Match group(pinpair)">New Match group(pinpair)</dropdown-item>
+      <dropdown-item command="delete-member" label="Delete member">Delete member</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <dropdown hq-if="showPinPairBaseContextMenu" trigger="contextmenu" virtual-triggering="true" open-model="showPinPairBaseContextMenu" virtual-x="{{ pinPairContextMenu.pageX }}" virtual-y="{{ pinPairContextMenu.pageY }}" placement="bottom-start" on-command="onPinPairContextMenuCommand" on-visible-change="onPinPairContextMenuVisibleChange">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="expand-all" label="Expand All">Expand All</dropdown-item>
+      <dropdown-item command="collapse-all" label="Collapse All">Collapse All</dropdown-item>
+      <dropdown-item command="new-pin-pair" label="New PinPair">New PinPair</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <dropdown hq-if="showPinPairSelectedContextMenu" trigger="contextmenu" virtual-triggering="true" open-model="showPinPairSelectedContextMenu" virtual-x="{{ pinPairContextMenu.pageX }}" virtual-y="{{ pinPairContextMenu.pageY }}" placement="bottom-start" on-command="onPinPairContextMenuCommand" on-visible-change="onPinPairContextMenuVisibleChange">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="expand-all" label="Expand All">Expand All</dropdown-item>
+      <dropdown-item command="collapse-all" label="Collapse All">Collapse All</dropdown-item>
+      <dropdown-item command="new-pin-pair" label="New PinPair">New PinPair</dropdown-item>
+      <dropdown-item command="delete-pin-pair" label="Delete pin pair">Delete pin pair</dropdown-item>
+      <dropdown-item command="add-member" label="Add member">Add member</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <dropdown hq-if="showPinPairMemberContextMenu" trigger="contextmenu" virtual-triggering="true" open-model="showPinPairMemberContextMenu" virtual-x="{{ pinPairContextMenu.pageX }}" virtual-y="{{ pinPairContextMenu.pageY }}" placement="bottom-start" on-command="onPinPairContextMenuCommand" on-visible-change="onPinPairContextMenuVisibleChange">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="expand-all" label="Expand All">Expand All</dropdown-item>
+      <dropdown-item command="collapse-all" label="Collapse All">Collapse All</dropdown-item>
+      <dropdown-item command="new-pin-pair" label="New PinPair">New PinPair</dropdown-item>
+      <dropdown-item command="delete-member" label="Delete member">Delete member</dropdown-item>
+      <dropdown-item command="create-match-group" label="Create match group">Create match group</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <dropdown hq-if="showRuleAreaSelectedContextMenu" trigger="contextmenu" virtual-triggering="true" open-model="showRuleAreaSelectedContextMenu" virtual-x="{{ ruleAreaContextMenu.pageX }}" virtual-y="{{ ruleAreaContextMenu.pageY }}" placement="bottom-start" on-command="onRuleAreaContextMenuCommand" on-visible-change="onRuleAreaContextMenuVisibleChange">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="expand-all" label="Expand All">Expand All</dropdown-item>
+      <dropdown-item command="collapse-all" label="Collapse All">Collapse All</dropdown-item>
+      <dropdown-item command="add" label="Add">Add</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <dropdown hq-if="showRuleAreaMemberContextMenu" trigger="contextmenu" virtual-triggering="true" open-model="showRuleAreaMemberContextMenu" virtual-x="{{ ruleAreaContextMenu.pageX }}" virtual-y="{{ ruleAreaContextMenu.pageY }}" placement="bottom-start" on-command="onRuleAreaContextMenuCommand" on-visible-change="onRuleAreaContextMenuVisibleChange">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="expand-all" label="Expand All">Expand All</dropdown-item>
+      <dropdown-item command="collapse-all" label="Collapse All">Collapse All</dropdown-item>
+      <dropdown-item command="delete" label="Delete">Delete</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+  <dropdown hq-if="showPartGroupContextMenu" trigger="contextmenu" virtual-triggering="true" open-model="showPartGroupContextMenu" virtual-x="{{ partGroupContextMenu.pageX }}" virtual-y="{{ partGroupContextMenu.pageY }}" placement="bottom-start" on-command="onPartGroupContextMenuCommand" on-visible-change="onPartGroupContextMenuVisibleChange">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="new" label="New Group">New Group</dropdown-item>
+      <dropdown-item command="delete" label="Delete">Delete</dropdown-item>
+      <dropdown-item command="rename" label="Rename">Rename</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
+
+  <div class="body stacked-body">
+    <div class="workbench constraint-workbench">
+      <div class="constraint-save-note">{{ constraintWriteNote }}</div>
+      <button class="constraint-reload v4-apply-button" on-click="onConstraintReload" disabled="{{ constraintReloadOff }}">Reload</button>
+      <div class="constraint-apply">
+        <div hq-if="constraintApplyOn" class="design-apply-page"><button class="v4-apply-button design-apply-ready" on-click="onConstraintApply">Apply</button></div>
+        <div hq-if="constraintApplyOff" class="design-apply-page"><button class="v4-apply-button design-apply-idle" disabled="true">Apply</button></div>
+      </div>
+      <div class="left-stack">
+        <div class="section-label">▾ Constraints</div>
+        <div class="left-pane section-left-pane">
+        <tree-view
+        data="constraintTreeData"
+        node-key="id"
+        label-field="label"
+        children-field="children"
+        disabled-field="disabled"
+        current-key-model="selectedConstraintPage"
+        default-expand-all="true"
+        expand-icon-src="{{ layerTreeExpandIcon }}"
+        collapse-icon-src="{{ layerTreeCollapseIcon }}"
+        highlight-current="true"
+        height="246"
+        row-height="22"
+        indent="8"
+        child-content-left="40"
+        group-background-color="var(--table-bg)"
+        child-background-color="var(--table-bg)"
+        on-node-click="onConstraintTreeNodeClick" />
+        </div>
+      </div>
+
+      <div class="right-pane section-right-pane constraint-right-pane">
+      <div hq-if="showPageHeader" class="page-header">
+        <div class="page-title">{{ currentTitle }}</div>
+        <div class="page-source">{{ currentSource }}</div>
+      </div>
+
+      <!-- 外部树控制页签；内容首次访问时创建，之后保留实例和滚动位置。 -->
+      <tabs header-visible="false" hq-model="selectedConstraintPage" pane-gap="0" pane-padding="0" pane-radius="0">
+      <tab-pane name="constraint.nets"><div class="page-block">
+        <tabs type="card" tab-height="24" tab-width="68" tab-gap="1" tab-radius="2" tab-border-width="0" pane-padding="0" border-color="transparent" background-color="var(--rule-header-bg)" active-background-color="var(--hq-tab-selected-bg)" inactive-color="var(--rule-text-color)" active-color="var(--hq-tab-selected-text)" hover-background-color="var(--hq-control-hover-bg)" hover-color="var(--hq-tab-text)"
+          hq-model="activeTabs.constraintNets" on-change="onTabChange">
+          <tab-pane title="Spacing" name="spacing">
+            <virtual-table class="dark-virtual-table" items="constraintNetsSpacingRows" dynamic-columns="constraintNetsSpacingRowsWriteCols" row-height="24" style="width: 836px; height: 175px" row-key="id" resizable-columns="true" horizontal-scrollbar-policy="always" fill-header-remainder="false" scrollbar-track-width="8" header-font-bold="false" selection-mode="multiple" selection-checkboxes="false" on-cell-edit="onCellEdit" on-cell-click="onNetsCellClick" on-cell-rightclick="onNetsCellRightClick" on-body-rightclick="onNetsBlankRightClick">
+              <table-column field="markColor" title=" " width="42" frozen="true" editable="true" editor-type="color" />
+              <table-column field="netName" title="Net Name" width="170" frozen="true" editable="true" />
+              <table-column field="differentNetSpacing" title="Different net spacing" width="190" editable="true" editor-type="select" editor-options="Default,Power,HighSpeed" />
+              <table-column field="sameNetSpacing" title="Same net spacing" width="170" editable="true" editor-type="select" editor-options="Default,Power,HighSpeed" />
+            </virtual-table>
+          </tab-pane>
+          <tab-pane title="Physical" name="physical">
+            <virtual-table class="dark-virtual-table" items="constraintNetsPhysicalRows" dynamic-columns="constraintNetsPhysicalRowsWriteCols" row-height="24" style="width: 836px; height: 175px" row-key="id" resizable-columns="true" horizontal-scrollbar-policy="always" fill-header-remainder="false" scrollbar-track-width="8" header-font-bold="false" selection-mode="multiple" selection-checkboxes="false" on-cell-edit="onCellEdit" on-cell-click="onNetsCellClick" on-cell-rightclick="onNetsCellRightClick" on-body-rightclick="onNetsBlankRightClick">
+              <table-column field="markColor" title=" " width="42" frozen="true" editable="true" editor-type="color" />
+              <table-column field="netName" title="Net Name" width="170" frozen="true" editable="true" />
+              <table-column field="widthRule" title="Width rule" width="160" editable="true" editor-type="select" editor-options="Default,Power,Signal" />
+              <table-column field="defaultVia" title="Default via" width="160" editable="true" editor-type="select" editor-options="0.7_0.5,Micro via,via0.3-0.2" />
+            </virtual-table>
+          </tab-pane>
+          <tab-pane title="Properties" name="properties">
+            <virtual-table class="dark-virtual-table" items="constraintNetsPropertyRows" dynamic-columns="constraintNetsPropertyRowsWriteCols" row-height="24" style="width: 836px; height: 175px" row-key="id" resizable-columns="true" horizontal-scrollbar-policy="always" fill-header-remainder="false" scrollbar-track-width="8" header-font-bold="false" selection-mode="multiple" selection-checkboxes="false" on-cell-edit="onCellEdit" on-cell-click="onNetsCellClick" on-cell-rightclick="onNetsCellRightClick" on-body-rightclick="onNetsBlankRightClick">
+              <table-column field="markColor" title=" " width="42" frozen="true" editable="true" editor-type="color" />
+              <table-column field="netName" title="Net Name" width="150" frozen="true" editable="true" />
+              <table-column field="type" title="Type" width="120" editable="true" />
+              <table-column field="voltage" title="Voltage(V)" width="110" editable="true" editor-type="number" />
+              <table-column field="requiredTestpoint" title="Required testpoint" width="160" editable="true" editor-type="select" editor-options="No,Yes" />
+              <table-column field="actualTestpoint" title="Actual testpoint" width="150" />
+              <table-column field="backdrillMaxPthStub" title="Backdrill max. pth stub" width="170" editable="true" editor-type="number" />
+              <table-column field="ratsDisplay" title="Rats" width="70" icon-field="ratsIcon" icon-width="10" icon-height="10" icon-hit-width="28" icon-clickable="true" />
+            </virtual-table>
+          </tab-pane>
+          <tab-pane title="Electrical" name="electrical">
+            <virtual-table class="dark-virtual-table" items="constraintNetsElectricalRows" dynamic-columns="constraintNetsElectricalRowsWriteCols" row-height="24" style="width: 836px; height: 175px" row-key="id" resizable-columns="true" horizontal-scrollbar-policy="always" fill-header-remainder="false" scrollbar-track-width="8" header-font-bold="false" selection-mode="multiple" selection-checkboxes="false" on-cell-edit="onCellEdit" on-cell-click="onNetsCellClick" on-cell-rightclick="onNetsCellRightClick" on-body-rightclick="onNetsBlankRightClick">
+              <table-column field="markColor" title=" " width="42" frozen="true" editable="true" editor-type="color" />
+              <table-column field="netName" title="Net Name" width="150" frozen="true" editable="true" />
+              <table-column field="topology" title="Topology" width="120" editable="true" editor-type="select" editor-options=",Min spanning tree,Daisy chain,Source load daisy chain,Star,Far end cluster" />
+              <table-column field="stub" title="Max. stub length" width="150" editable="true" editor-type="number" />
+              <table-column field="viaCount" title="Via count" width="100" editable="true" editor-type="number" />
+              <table-column field="targetImpedence" title="Target impedence(Ω)" width="150" editable="true" editor-type="number" />
+              <table-column field="actualImpedence" title="Actual impedence(Ω)" width="150" />
+              <table-column field="pinPairsMode" title="Pin pairs mode" width="140" editable="true" editor-type="select" editor-options=",Longest Pin Pair,Longest Driver/Receiver,All Drivers/All Receivers" />
+              <table-column field="pin1Delay" title="Pin1 delay(mm)" width="130" editable="true" editor-type="number" />
+              <table-column field="pin2Delay" title="Pin2 delay(mm)" width="130" editable="true" editor-type="number" />
+              <table-column field="minPropDelay" title="Min. prop delay(mm)" width="160" editable="true" editor-type="number" />
+              <table-column field="maxPropDelay" title="Max. prop delay(mm)" width="160" editable="true" editor-type="number" />
+              <table-column field="actualDelay" title="Actual delay(mm)" width="140" />
+              <table-column field="minTotalEtchLength" title="Min. total etch length(mm)" width="190" editable="true" editor-type="number" />
+              <table-column field="maxTotalEtchLength" title="Max. total etch length(mm)" width="190" editable="true" editor-type="number" />
+              <table-column field="actualTotalEtchLength" title="Actual total etch length(mm)" width="200" />
+            </virtual-table>
+          </tab-pane>
+        </tabs>
+      </div></tab-pane>
+
+      <tab-pane name="constraint.netClass"><div class="page-block">
+        <tabs type="card" tab-height="24" tab-width="68" tab-gap="1" tab-radius="2" tab-border-width="0" pane-padding="0" border-color="transparent" background-color="var(--rule-header-bg)" active-background-color="var(--hq-tab-selected-bg)" inactive-color="var(--rule-text-color)" active-color="var(--hq-tab-selected-text)" hover-background-color="var(--hq-control-hover-bg)" hover-color="var(--hq-tab-text)"
+          hq-model="activeTabs.constraintNetClass" on-change="onTabChange">
+          <tab-pane title="Spacing" name="spacing">
+            <virtual-table class="dark-virtual-table" items="constraintNetClassSpacingRows" dynamic-columns="constraintNetClassSpacingRowsWriteCols" row-height="24" style="width: 836px; height: 186px" row-key="id" resizable-columns="true" horizontal-scrollbar-policy="always" scrollbar-track-width="8" header-font-bold="false" on-cell-edit="onCellEdit" on-cell-click="onNetClassCellClick" on-cell-rightclick="onNetClassCellRightClick" on-body-rightclick="onNetClassBlankRightClick">
+              <table-column field="name" title="Name" width="160" frozen="true" editable="true" icon-field="expandIcon" icon-width="12" icon-height="12" icon-gap="4" icon-hit-width="18" icon-clickable="true" />
+              <table-column field="member" title="Member" width="240" frozen="true" />
+              <table-column field="differentNetSpacing" title="Different net spacing" width="190" editable="true" editor-type="select" editor-options="Default,Power,HighSpeed" />
+              <table-column field="sameNetSpacing" title="Same net spacing" width="170" editable="true" editor-type="select" editor-options="Default,Power,HighSpeed" />
+            </virtual-table>
+          </tab-pane>
+          <tab-pane title="Physical" name="physical">
+            <virtual-table class="dark-virtual-table" items="constraintNetClassPhysicalRows" dynamic-columns="constraintNetClassPhysicalRowsWriteCols" row-height="24" style="width: 836px; height: 186px" row-key="id" resizable-columns="true" header-font-bold="false" on-cell-edit="onCellEdit" on-cell-click="onNetClassCellClick" on-cell-rightclick="onNetClassCellRightClick" on-body-rightclick="onNetClassBlankRightClick">
+              <table-column field="name" title="Name" width="160" frozen="true" editable="true" icon-field="expandIcon" icon-width="12" icon-height="12" icon-gap="4" icon-hit-width="18" icon-clickable="true" />
+              <table-column field="member" title="Member" width="240" frozen="true" />
+              <table-column field="widthRule" title="Width rule" width="170" editable="true" editor-type="select" editor-options="Default,Power,Signal" />
+              <table-column field="defaultVia" title="Default via" width="150" editable="true" editor-type="select" editor-options="0.7_0.5,Micro via,via0.3-0.2" />
+            </virtual-table>
+          </tab-pane>
+        </tabs>
+      </div></tab-pane>
+
+      <tab-pane name="constraint.netClassClass"><div class="page-block">
+        <virtual-table class="dark-virtual-table" items="constraintNetClassClassRows" dynamic-columns="constraintNetClassClassColumns" row-height="24" style="width: 836px; height: 216px" row-key="id" resizable-columns="true" horizontal-scrollbar-policy="always" fill-header-remainder="false" scrollbar-track-width="8" header-font-bold="false" on-cell-edit="onCellEdit" />
+      </div></tab-pane>
+
+      <tab-pane name="constraint.diffPair"><div class="page-block">
+        <tabs type="card" tab-height="24" tab-width="68" tab-gap="1" tab-radius="2" tab-border-width="0" pane-padding="0" border-color="transparent" background-color="var(--rule-header-bg)" active-background-color="var(--hq-tab-selected-bg)" inactive-color="var(--rule-text-color)" active-color="var(--hq-tab-selected-text)" hover-background-color="var(--hq-control-hover-bg)" hover-color="var(--hq-tab-text)"
+          hq-model="activeTabs.constraintDiffPair" on-change="onTabChange">
+          <tab-pane title="Spacing" name="spacing">
+            <virtual-table class="dark-virtual-table" items="constraintDiffPairRows" dynamic-columns="constraintDiffPairRowsWriteCols" row-height="24" style="width: 836px; height: 186px" row-key="id" resizable-columns="true" horizontal-scrollbar-policy="always" scrollbar-track-width="8" header-font-bold="false" on-cell-edit="onCellEdit" on-cell-click="onDiffPairCellClick" on-cell-rightclick="onDiffPairCellRightClick" on-body-rightclick="onDiffPairBlankRightClick">
+              <table-column field="name" title="Name" width="160" frozen="true" editable="true" icon-field="expandIcon" icon-width="12" icon-height="12" icon-gap="4" icon-hit-width="18" icon-clickable="true" />
+              <table-column field="member" title="Member" width="230" frozen="true" />
+              <table-column field="differentNetSpacing" title="Different net spacing" width="190" editable="true" editor-type="select" editor-options="Default,Power,HighSpeed" />
+              <table-column field="sameNetSpacing" title="Same net spacing" width="170" editable="true" editor-type="select" editor-options="Default,Power,HighSpeed" />
+            </virtual-table>
+          </tab-pane>
+          <tab-pane title="Physical" name="physical">
+            <virtual-table class="dark-virtual-table" items="constraintDiffPairPhysicalRows" dynamic-columns="constraintDiffPairPhysicalRowsWriteCols" row-height="24" style="width: 836px; height: 186px" row-key="id" resizable-columns="true" header-font-bold="false" on-cell-edit="onCellEdit" on-cell-click="onDiffPairCellClick" on-cell-rightclick="onDiffPairCellRightClick" on-body-rightclick="onDiffPairBlankRightClick">
+              <table-column field="name" title="Name" width="160" frozen="true" editable="true" icon-field="expandIcon" icon-width="12" icon-height="12" icon-gap="4" icon-hit-width="18" icon-clickable="true" />
+              <table-column field="member" title="Member" width="230" frozen="true" />
+              <table-column field="widthRule" title="Diff. track width rule" width="210" editable="true" editor-type="select" editor-options="Diff default,HighSpeed" />
+              <table-column field="defaultVia" title="Default via" width="150" editable="true" editor-type="select" editor-options="0.7_0.5,Micro via,via0.3-0.2" />
+            </virtual-table>
+          </tab-pane>
+          <tab-pane title="Electrical" name="electrical">
+            <virtual-table class="dark-virtual-table" items="constraintDiffPairElectricalRows" dynamic-columns="constraintDiffPairElectricalRowsWriteCols" row-height="24" style="width: 836px; height: 186px" row-key="id" resizable-columns="true" header-font-bold="false" on-cell-edit="onCellEdit" on-cell-click="onDiffPairCellClick" on-cell-rightclick="onDiffPairCellRightClick" on-body-rightclick="onDiffPairBlankRightClick">
+              <table-column field="name" title="Name" width="150" frozen="true" editable="true" icon-field="expandIcon" icon-width="12" icon-height="12" icon-gap="4" icon-hit-width="18" icon-clickable="true" />
+              <table-column field="member" title="Member" width="210" frozen="true" />
+              <table-column field="uncoupled" title="Max. uncoupled length(mm)" width="200" editable="true" editor-type="number" />
+              <table-column field="actualUncoupled" title="Actual uncoupled length(mm)" width="200" />
+              <table-column field="staticTol" title="Static tolerance(mm)" width="160" editable="true" editor-type="number" />
+              <table-column field="actualStaticTol" title="Actual static tolerance" width="180" />
+              <table-column field="dynamicMaxLength" title="Dynamic Max. length(mm)" width="190" editable="true" editor-type="number" />
+              <table-column field="dynamicTol" title="Dynamic tolerance" width="160" editable="true" editor-type="number" />
+              <table-column field="actualDynamicTol" title="Actual dynamic tolerance" width="190" />
+            </virtual-table>
+          </tab-pane>
+        </tabs>
+      </div></tab-pane>
+
+      <tab-pane name="constraint.netGroup"><div class="page-block">
+        <tabs type="card" tab-height="24" tab-width="68" tab-gap="1" tab-radius="2" tab-border-width="0" pane-padding="0" border-color="transparent" background-color="var(--rule-header-bg)" active-background-color="var(--hq-tab-selected-bg)" inactive-color="var(--rule-text-color)" active-color="var(--hq-tab-selected-text)" hover-background-color="var(--hq-control-hover-bg)" hover-color="var(--hq-tab-text)"
+          hq-model="activeTabs.constraintNetGroup" on-change="onTabChange">
+          <tab-pane title="Spacing" name="spacing">
+            <virtual-table class="dark-virtual-table" items="constraintNetGroupRows" dynamic-columns="constraintNetGroupRowsWriteCols" row-height="24" style="width: 836px; height: 186px" row-key="id" resizable-columns="true" horizontal-scrollbar-policy="always" scrollbar-track-width="8" header-font-bold="false" on-cell-edit="onCellEdit" on-cell-click="onNetGroupCellClick" on-cell-rightclick="onNetGroupCellRightClick" on-body-rightclick="onNetGroupBlankRightClick">
+              <table-column field="name" title="Name" width="160" frozen="true" editable="true" icon-field="expandIcon" icon-width="12" icon-height="12" icon-gap="4" icon-hit-width="18" icon-clickable="true" />
+              <table-column field="member" title="Member" width="260" frozen="true" />
+              <table-column field="differentNetSpacing" title="Different net spacing" width="190" editable="true" editor-type="select" editor-options="Default,Power,HighSpeed" />
+              <table-column field="sameNetSpacing" title="Same net spacing" width="170" editable="true" editor-type="select" editor-options="Default,Power,HighSpeed" />
+            </virtual-table>
+          </tab-pane>
+          <tab-pane title="Physical" name="physical">
+            <virtual-table class="dark-virtual-table" items="constraintNetGroupPhysicalRows" dynamic-columns="constraintNetGroupPhysicalRowsWriteCols" row-height="24" style="width: 836px; height: 186px" row-key="id" resizable-columns="true" header-font-bold="false" on-cell-edit="onCellEdit" on-cell-click="onNetGroupCellClick" on-cell-rightclick="onNetGroupCellRightClick" on-body-rightclick="onNetGroupBlankRightClick">
+              <table-column field="name" title="Name" width="160" frozen="true" editable="true" icon-field="expandIcon" icon-width="12" icon-height="12" icon-gap="4" icon-hit-width="18" icon-clickable="true" />
+              <table-column field="member" title="Member" width="260" frozen="true" />
+              <table-column field="widthRule" title="Width rule" width="170" editable="true" editor-type="select" editor-options="Default,Power,Signal" />
+              <table-column field="defaultVia" title="Default via" width="150" editable="true" editor-type="select" editor-options="0.7_0.5,Micro via,via0.3-0.2" />
+            </virtual-table>
+          </tab-pane>
+          <tab-pane title="Properties" name="properties">
+            <virtual-table class="dark-virtual-table" items="constraintNetGroupPropertyRows" dynamic-columns="constraintNetGroupPropertyRowsWriteCols" row-height="24" style="width: 836px; height: 186px" row-key="id" resizable-columns="true" header-font-bold="false" on-cell-edit="onCellEdit" on-cell-click="onNetGroupCellClick" on-cell-rightclick="onNetGroupCellRightClick" on-body-rightclick="onNetGroupBlankRightClick">
+              <table-column field="name" title="Name" width="160" frozen="true" editable="true" icon-field="expandIcon" icon-width="12" icon-height="12" icon-gap="4" icon-hit-width="18" icon-clickable="true" />
+              <table-column field="member" title="Member" width="260" frozen="true" />
+              <table-column field="type" title="Type" width="120" editable="true" editor-type="select" editor-options="Signal,Power" />
+              <table-column field="voltage" title="Voltage" width="120" editable="true" editor-type="number" />
+              <table-column field="requiredTestpoint" title="Required testpoint" width="170" editable="true" editor-type="select" editor-options="No,Yes" />
+              <table-column field="actualTestpoint" title="Actual testpoint" width="150" />
+              <table-column field="backdrillMaxPthStub" title="Backdrill max. pth stub" width="180" editable="true" editor-type="number" />
+            </virtual-table>
+          </tab-pane>
+          <tab-pane title="Electrical" name="electrical">
+            <virtual-table class="dark-virtual-table" items="constraintNetGroupElectricalRows" dynamic-columns="constraintNetGroupElectricalRowsWriteCols" row-height="24" style="width: 836px; height: 186px" row-key="id" resizable-columns="true" header-font-bold="false" on-cell-edit="onCellEdit" on-cell-click="onNetGroupCellClick" on-cell-rightclick="onNetGroupCellRightClick" on-body-rightclick="onNetGroupBlankRightClick">
+              <table-column field="name" title="" width="150" frozen="true" editable="true" icon-field="expandIcon" icon-width="12" icon-height="12" icon-gap="4" icon-hit-width="18" icon-clickable="true" />
+              <table-column field="member" title="Net Name" width="150" frozen="true" />
+              <table-column field="topology" title="Topology" width="120" editable="true" editor-type="select" editor-options=",Min spanning tree,Daisy chain,Source load daisy chain,Star,Far end cluster" />
+              <table-column field="stub" title="Max. stub length" width="150" editable="true" editor-type="number" />
+              <table-column field="viaCount" title="Via count" width="100" editable="true" editor-type="number" />
+              <table-column field="targetImpedence" title="Target impedence(Ω)" width="150" editable="true" editor-type="number" />
+              <table-column field="actualImpedence" title="Actual impedence(Ω)" width="150" />
+              <table-column field="pinPairsMode" title="Pin pairs mode" width="140" editable="true" editor-type="select" editor-options=",Longest Pin Pair,Longest Driver/Receiver,All Drivers/All Receivers" />
+              <table-column field="pin1Delay" title="Pin1 delay(mm)" width="130" editable="true" editor-type="number" />
+              <table-column field="pin2Delay" title="Pin2 delay(mm)" width="130" editable="true" editor-type="number" />
+              <table-column field="minPropDelay" title="Min. prop delay(mm)" width="160" editable="true" editor-type="number" />
+              <table-column field="maxPropDelay" title="Max. prop delay(mm)" width="160" editable="true" editor-type="number" />
+              <table-column field="actualDelay" title="Actual delay(mm)" width="140" />
+              <table-column field="minTotalEtchLength" title="Min. total etch length(mm)" width="190" editable="true" editor-type="number" />
+              <table-column field="maxTotalEtchLength" title="Max. total etch length(mm)" width="190" editable="true" editor-type="number" />
+              <table-column field="actualTotalEtchLength" title="Actual total etch length(mm)" width="200" />
+            </virtual-table>
+          </tab-pane>
+        </tabs>
+      </div></tab-pane>
+
+      <tab-pane name="constraint.pinPair"><div class="page-block">
+        <virtual-table class="dark-virtual-table" items="constraintPinPairRows" dynamic-columns="constraintPinPairRowsWriteCols" row-height="24" style="width: 836px; height: 186px" row-key="id" resizable-columns="true" header-font-bold="false" on-cell-edit="onCellEdit" on-cell-click="onPinPairCellClick" on-cell-rightclick="onPinPairCellRightClick" on-body-rightclick="onPinPairBlankRightClick">
+          <table-column field="netName" title="Net name" width="150" frozen="true" editable="true" icon-field="expandIcon" icon-width="12" icon-height="12" icon-gap="4" icon-hit-width="18" icon-clickable="true" />
+          <table-column field="pinPair" title="Pin pair" width="180" frozen="true" editable="true" />
+          <table-column field="pin1Delay" title="Pin1 delay(mm)" width="130" editable="true" editor-type="number" />
+          <table-column field="pin2Delay" title="Pin2 delay(mm)" width="130" editable="true" editor-type="number" />
+          <table-column field="minPropDelay" title="Min. prop delay(mm)" width="160" editable="true" editor-type="number" />
+          <table-column field="maxPropDelay" title="Max. prop delay(mm)" width="160" editable="true" editor-type="number" />
+          <table-column field="actualPropDelay" title="Actual prop delay(mm)" width="170" />
+        </virtual-table>
+      </div></tab-pane>
+
+      <tab-pane name="constraint.matchGroup"><div class="page-block">
+        <virtual-table class="dark-virtual-table" items="constraintMatchGroupRows" dynamic-columns="constraintMatchGroupRowsWriteCols" row-height="24" style="width: 836px; height: 186px" row-key="id" resizable-columns="true" header-font-bold="false" on-cell-edit="onCellEdit" on-cell-click="onMatchGroupCellClick" on-cell-rightclick="onMatchGroupCellRightClick" on-body-rightclick="onMatchGroupBlankRightClick">
+          <table-column field="matchGroupName" title="Match group name" width="180" frozen="true" editable="true" icon-field="expandIcon" icon-width="12" icon-height="12" icon-gap="4" icon-hit-width="18" icon-clickable="true" />
+          <table-column field="member" title="Member" width="160" frozen="true" />
+          <table-column field="pinPair" title="Pin pair" width="180" frozen="true" />
+          <table-column field="pinPairMode" title="Pin pair mode" width="140" />
+          <table-column field="pin1Delay" title="Pin1 delay(mm)" width="130" editable="true" editor-type="number" />
+          <table-column field="pin2Delay" title="Pin2 delay(mm)" width="130" editable="true" editor-type="number" />
+          <table-column field="relativeDelay" title="Relative delay(mm)" width="160" editable="true" editor-type="number" />
+          <table-column field="baseline" title="Baseline" width="120" editable="true" />
+          <table-column field="actualLength" title="Actual length(mm)" width="160" />
+          <table-column field="actualDelay" title="Actual delay(mm)" width="140" />
+        </virtual-table>
+      </div></tab-pane>
+
+      <tab-pane name="constraint.ruleArea"><div class="page-block">
+        <virtual-table class="dark-virtual-table" items="constraintRuleAreaRows" row-height="24" style="width: 836px; height: 186px" row-key="id" resizable-columns="true" header-font-bold="false" on-cell-edit="onCellEdit" on-cell-click="onRuleAreaCellClick" on-cell-rightclick="onRuleAreaCellRightClick" on-body-rightclick="onRuleAreaBlankRightClick">
+          <table-column field="areaList" title="Area list" width="170" frozen="true" editable="true" icon-field="expandIcon" icon-width="12" icon-height="12" icon-gap="4" icon-hit-width="18" icon-clickable="true" />
+          <table-column field="className" title="Class" width="130" frozen="true" />
+          <table-column field="differentNetSpacing" title="Different net spacing" width="190" />
+          <table-column field="sameNetSpacing" title="Same net spacing" width="170" />
+          <table-column field="widthRule" title="Width rule" width="150" />
+          <table-column field="defaultVia" title="Default via" width="150" />
+        </virtual-table>
+      </div></tab-pane>
+
+      <tab-pane name="constraint.part"><div class="page-block">
+        <div class="part-layout">
+          <div class="part-table">
+            <virtual-table class="dark-virtual-table" items="constraintPartRows" row-height="24" style="width: 586px; height: 216px" row-key="id" resizable-columns="true" header-font-bold="false" on-cell-edit="onPartCellEdit" on-cell-click="onPartCellClick">
+              <table-column field="refDes" title="Ref-Des" width="95" frozen="true" editable="true" icon-field="expandIcon" icon-width="12" icon-height="12" icon-gap="4" icon-hit-width="18" icon-clickable="true" />
+              <table-column field="pin" title="Pin" width="70" frozen="true" />
+              <table-column field="partName" title="Part name" width="110" />
+              <table-column field="footprint" title="Footprint" width="95" />
+              <table-column field="model" title="Model" width="90" />
+              <table-column field="pinDelay" title="Pin delay(mm)" width="120" />
+              <table-column field="nonPassiveDisplay" title="Non-passive" width="110" />
+            </virtual-table>
+          </div>
+
+          <div class="part-group-panel">
+            <div class="part-group-label">元器件分组待接通</div>
+            <div hq-if="partGroupsReady" class="part-transfer-grid">
+              <div class="part-ungrouped-block">
+                <div class="part-group-label">Ungrouped Part</div>
+                <div class="part-transfer-list">
+                  <div hq-for="partUngroupedRows" hq-for-item="row" hq-for-index="ui" class="part-transfer-item" on-click="onPartUngroupedItemClick" data-key="{{ row.key }}">{{ row.displayLabel }}</div>
+                </div>
+              </div>
+              <div class="part-transfer-actions">
+                <image class="transfer-action-button" src="icons/add_right.png" on-click="onPartGroupAddMembers" />
+                <image class="transfer-action-button" src="icons/add_left.png" on-click="onPartGroupRemoveMembers" />
+              </div>
+              <div class="part-member-block">
+                <div class="part-group-label">{{ partCurrentGroupLabel }}</div>
+                <div class="part-transfer-list part-member-list">
+                  <div hq-for="partMemberRows" hq-for-item="row" hq-for-index="mi" class="part-transfer-item" on-click="onPartMemberItemClick" data-key="{{ row.key }}">{{ row.displayLabel }}</div>
+                </div>
+              </div>
+              <div class="part-group-block">
+                <div class="part-group-footer">
+                  <div class="part-group-label">Component group</div>
+                </div>
+                <div class="part-group-list">
+                  <div class="part-group-list-context-layer" on-rightclick="onPartGroupListRightClick"></div>
+                  <div hq-for="partGroupRows" hq-for-item="row" hq-for-index="gi" class="part-group-list-item" on-click="onPartGroupRowClick" data-name="{{ row.name }}" data-index="{{ gi }}">{{ row.displayLabel }}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div></tab-pane>
+      </tabs>
+
+      <div hq-if="showConstraintGenericPage" class="page-block">
+        <div class="placeholder">
+          <div class="placeholder-title">{{ currentTitle }}</div>
+          <div class="placeholder-line">Source: {{ currentSource }}</div>
+          <div class="placeholder-line">Constraints placeholder page with stable node id.</div>
+          <div class="placeholder-line">Next stage: bind real service data and editing behavior.</div>
+        </div>
+      </div>
+
+      </div>
+    </div>
+
+    <div class="workbench design-workbench">
+      <div class="design-save-note">Design rule must be saved after changing</div>
+      <!-- 所有设计子页共用同一组激活/禁用外观及点击入口。 -->
+      <div class="design-apply">
+        <div hq-if="ruleApplyOn" class="design-apply-page">
+          <button class="tool-button v4-apply-button design-apply-ready" on-click="onApply">Apply</button>
+        </div>
+        <div hq-if="ruleApplyOff" class="design-apply-page">
+          <button class="tool-button secondary v4-apply-button design-apply-idle" disabled="true">Apply</button>
+        </div>
+      </div>
+      <div class="left-stack">
+        <div class="section-label">▾ Designrule</div>
+        <div class="left-pane section-left-pane">
+        <tree-view
+        data="designTreeData"
+        node-key="id"
+        label-field="label"
+        children-field="children"
+        disabled-field="disabled"
+        current-key-model="selectedDesignPage"
+        default-expand-all="true"
+        expand-icon-src="{{ layerTreeExpandIcon }}"
+        collapse-icon-src="{{ layerTreeCollapseIcon }}"
+        highlight-current="true"
+        height="366"
+        row-height="22"
+        indent="8"
+        child-content-left="40"
+        group-background-color="var(--table-bg)"
+        child-background-color="var(--table-bg)"
+        on-node-click="onDesignTreeNodeClick" />
+        </div>
+      </div>
+
+      <div class="right-pane section-right-pane design-right-pane">
+      <!-- 外部树控制页签；内容首次访问时创建，之后保留实例和滚动位置。 -->
+      <tabs header-visible="false" hq-model="selectedDesignPage" pane-gap="0" pane-padding="0" pane-radius="0">
+      <tab-pane name="design.via"><div class="page-block">
+        <div class="via-layout">
+          <div class="via-upper-row">
+            <div class="via-side">
+              <div class="qualified-padstack-header">
+                <span class="section-title">Qualified padstack</span>
+                <div class="qualified-padstack-actions">
+                  <button class="tool-button via-small-button" on-click="onViaNew" disabled="{{ viaEditDisabled }}">New</button>
+                  <button class="tool-button via-small-button" on-click="onViaPadAdd" disabled="{{ viaEditDisabled }}">Add</button>
+                </div>
+              </div>
+              <div class="list-box qualified-padstack-list">
+                <virtual-table class="dark-virtual-table" items="viaPadRows" row-key="id" row-height="22" header-visible="false" selection-mode="multiple" selection-checkboxes="false" style="width:219px;height:90px" on-selection-change="onViaPadSelectionChange" on-cell-rightclick="onViaPadRightClick" on-body-rightclick="onViaPadRightClick">
+                  <table-column field="name" title=" " width="219" />
+                </virtual-table>
+              </div>
+              <div class="section-title qualified-via-title">Qualified via</div>
+              <div class="v4-icon-button qualified-via-add" on-click="onViaAdd"><img class="v4-action-icon" src="icons/rule_down.png" /></div>
+              <div class="list-box qualified-via-list">
+                <virtual-table class="dark-virtual-table" items="viaQualifiedRows" row-key="id" row-height="22" header-visible="false" selection-mode="single" selection-checkboxes="false" style="width:219px;height:90px" on-cell-click="onViaClick">
+                  <table-column field="name" title=" " width="219" />
+                </virtual-table>
+              </div>
+              <div class="form-row via-default-row"><span>Default</span><picker mode="selector" hq-range="viaDefaultNames" hq-model="viaDefaultIndex" on-change="onViaDefault" disabled="{{ viaEditDisabled }}" /></div>
+            </div>
+            <div class="via-main">
+              <div class="section-header">
+                <span>Blind and buried via</span>
+                <div class="v4-icon-button bb-add-icon" on-click="onViaBbAdd"><img class="v4-action-icon" src="icons/rule_add.png" /></div>
+                <div class="v4-icon-button bb-delete-icon" on-click="onViaBbDelete"><img class="v4-action-icon" src="icons/rule_delete.png" /></div>
+              </div>
+              <virtual-table class="dark-virtual-table" items="designViaRows" dynamic-columns="viaBbColumns" row-height="24" style="width:611px;height:240px" row-key="id" selection-mode="single" selection-checkboxes="false" resizable-columns="true" header-font-bold="false" on-cell-edit="onViaBbEdit" on-cell-click="onViaBbClick" />
+            </div>
+            <div class="padstack-detail-panel">
+              <div class="section-tab-label">Padstack spacing</div>
+              <div class="padstack-detail-body">
+                <div class="padstack-picker-area">
+                  <div class="padstack-picker-block padstack1-picker">
+                    <div class="section-title padstack-picker-title">Padstack1</div>
+                    <virtual-table class="dark-virtual-table padstack-choice-table" items="viaSpace1Rows" row-key="id" row-height="22" header-visible="false" selection-mode="single" selection-checkboxes="false" style="width:219px;height:85px" on-cell-click="onViaSpace1"><table-column field="name" title=" " width="219" /></virtual-table>
+                  </div>
+                  <div class="padstack-picker-block padstack2-picker">
+                    <div class="section-title padstack-picker-title">Padstack2</div>
+                    <virtual-table class="dark-virtual-table padstack-choice-table" items="viaSpace2Rows" row-key="id" row-height="22" header-visible="false" selection-mode="single" selection-checkboxes="false" style="width:219px;height:85px" on-cell-click="onViaSpace2"><table-column field="name" title=" " width="219" /></virtual-table>
+                  </div>
+                  <div class="v4-icon-button padstack-add-button" on-click="onViaSpaceAdd"><img class="v4-action-icon" src="icons/add_right.png" /></div>
+                </div>
+                <div class="padstack-spacing-table-wrap">
+                  <virtual-table class="dark-virtual-table" items="designPadstackSpacingRows" row-height="23" style="width:297px;height:112px" row-key="id" selection-mode="single" selection-checkboxes="false" header-font-bold="false" on-cell-edit="onViaSpaceEdit" on-cell-click="onViaSpaceClick">
+                    <table-column field="padstack1" title="Padstack1" width="98" />
+                    <table-column field="padstack2" title="Padstack2" width="101" />
+                    <table-column field="clearance" title="Clearance" width="98" editable="true" editor-type="number" />
+                  </virtual-table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div></tab-pane>
+
+      <tab-pane name="design.trackWidth"><div class="page-block">
+        <div class="track-width-layout">
+          <div class="section-title track-width-title">Width rule</div>
+          <div class="rule-list track-width-rule-list">
+            <virtual-table class="dark-virtual-table" items="widthRules" row-key="id" row-height="22" style="width: 141px; height: 231px" header-visible="false" grid-lines="false" selection-mode="single" selection-checkboxes="false" resizable-columns="false" on-cell-click="onWidthSelect" on-cell-rightclick="onWidthRightClick" on-body-rightclick="onWidthRightClick">
+              <table-column field="name" title=" " width="141" />
+            </virtual-table>
+          </div>
+          <div class="track-width-default-label">Default track width</div>
+          <picker class="track-width-default-combo" mode="selector" hq-range="widthRuleNames" hq-model="widthDefaultIndex" on-change="onWidthDefault" disabled="{{ widthEditDisabled }}"></picker>
+          <div class="track-width-table-wrap">
+            <virtual-table class="dark-virtual-table" items="designTrackWidthRows" row-height="24" style="width: 502px; height: 231px" row-key="id" resizable-columns="true" header-font-bold="false" on-cell-edit="onCellEdit">
+              <table-column field="layer" title=" " width="100" frozen="true" />
+              <table-column field="defaultWidth" title="Default" width="100" editable="true" editor-type="number" />
+              <table-column field="minWidth" title="Min. width" width="100" editable="true" editor-type="number" />
+              <table-column field="maxWidth" title="Max. width" width="100" editable="true" editor-type="number" />
+              <table-column field="neck" title="Neck" width="100" editable="true" editor-type="number" />
+            </virtual-table>
+          </div>
+        </div>
+      </div></tab-pane>
+
+      <tab-pane name="design.diffTrackWidth"><div class="page-block">
+        <div class="diff-track-width-layout">
+          <div class="section-title diff-track-width-title">Diff. width rule</div>
+          <div class="rule-list diff-track-width-rule-list">
+            <virtual-table items="diffRuleRows" row-key="id" row-height="22" header-visible="false" selection-mode="single" selection-checkboxes="false" style="width:141px;height:231px" on-cell-click="onDiffSelect"><table-column field="name" title="Rule" width="141" /></virtual-table>
+          </div>
+          <div class="diff-track-width-default-label">Default diff. track width</div>
+          <picker class="diff-track-width-default-combo" mode="selector" hq-range="diffRuleNames" hq-model="diffDefaultIndex" on-change="onDiffDefault" disabled="{{ designEditDisabled }}" />
+          <div class="diff-track-width-table-wrap">
+            <virtual-table class="dark-virtual-table" items="designDiffTrackWidthRows" dynamic-columns="diffColumns" row-height="30" style="width:694px;height:231px" row-key="id" selection-checkboxes="false" resizable-columns="true" header-font-bold="false" on-cell-edit="onDesignCellEdit" />
+          </div>
+        </div>
+      </div></tab-pane>
+
+      <tab-pane name="design.spacing"><div class="page-block">
+        <div class="spacing-rule-layout">
+          <div class="section-title spacing-rule-title">Spacing rule</div>
+          <div class="list-box spacing-rule-list">
+            <virtual-table items="spacingRuleRows" row-key="id" row-height="20" header-visible="false" grid-lines="false" selection-mode="single" selection-checkboxes="false" style="width:73px;height:240px" on-cell-click="onSpacingSelect"><table-column field="name" title="Rule" width="73" /></virtual-table>
+          </div>
+          <div class="list-box spacing-layer-list">
+            <virtual-table items="spacingLayerRows" row-key="id" row-height="20" header-visible="false" grid-lines="false" selection-mode="single" selection-checkboxes="false" style="width:73px;height:240px" on-cell-click="onSpacingLayer"><table-column field="name" title="Layer" width="73" /></virtual-table>
+          </div>
+          <div class="spacing-table-area">
+            <virtual-table class="dark-virtual-table" items="designSpacingRows" dynamic-columns="spacingColumns" row-height="24" style="width:691px;height:240px" row-key="id" selection-checkboxes="false" resizable-columns="true" header-font-bold="false" on-cell-edit="onDesignCellEdit" />
+          </div>
+          <div class="spacing-combo-grid">
+            <div class="spacing-field different-net-spacing-field">
+              <div class="section-title">Different net spacing rule</div>
+              <picker class="spacing-rule-picker" style="width: 141px; height: 20px" option-height="20" mode="selector" hq-range="spacingRuleOptions" hq-model="differentNetSpacingRuleIndex" on-change="onSpacingRulePick" data-slot="0" disabled="{{ designEditDisabled }}"></picker>
+            </div>
+            <div class="spacing-field same-net-spacing-field">
+              <div class="section-title">Same net spacing rule</div>
+              <picker class="spacing-rule-picker" style="width: 141px; height: 20px" option-height="20" mode="selector" hq-range="spacingRuleOptions" hq-model="sameNetSpacingRuleIndex" on-change="onSpacingRulePick" data-slot="1" disabled="{{ designEditDisabled }}"></picker>
+            </div>
+            <div class="spacing-field diff-to-diff-field">
+              <div class="section-title">Diff. to Diff.</div>
+              <picker class="spacing-rule-picker" style="width: 141px; height: 20px" option-height="20" mode="selector" hq-range="spacingRuleOptions" hq-model="diffToDiffSpacingRuleIndex" on-change="onSpacingRulePick" data-slot="2" disabled="{{ designEditDisabled }}"></picker>
+            </div>
+            <div class="spacing-field diff-to-single-field">
+              <div class="section-title">Diff. to single net</div>
+              <picker class="spacing-rule-picker" style="width: 141px; height: 20px" option-height="20" mode="selector" hq-range="spacingRuleOptions" hq-model="diffToSingleSpacingRuleIndex" on-change="onSpacingRulePick" data-slot="3" disabled="{{ designEditDisabled }}"></picker>
+            </div>
+            <div class="spacing-field diff-to-power-field">
+              <div class="section-title">Diff. to Power/GND</div>
+              <picker class="spacing-rule-picker" style="width: 141px; height: 20px" option-height="20" mode="selector" hq-range="spacingRuleOptions" hq-model="diffToPowerSpacingRuleIndex" on-change="onSpacingRulePick" data-slot="4" disabled="{{ designEditDisabled }}"></picker>
+            </div>
+          </div>
+        </div>
+      </div></tab-pane>
+
+      <tab-pane name="design.componentSpacing"><div class="page-block">
+        <div class="component-spacing-layout">
+          <div class="section-title">General</div>
+          <div class="component-spacing-table-wrap">
+            <virtual-table class="dark-virtual-table" items="designComponentSpacingRows" dynamic-columns="componentColumns" row-height="30" style="width:600px;height:182px" row-key="id" header-visible="false" selection-checkboxes="false" resizable-columns="true" on-cell-edit="onDesignCellEdit" />
+          </div>
+        </div>
+      </div></tab-pane>
+
+      <tab-pane name="design.board"><div class="page-block">
+        <div class="v4-small-table-page board-spacing-page">
+          <virtual-table class="dark-virtual-table" items="designBoardRows" dynamic-columns="boardColumns" row-height="30" style="width:780px;height:184px" row-key="id" selection-checkboxes="false" resizable-columns="true" header-font-bold="false" on-cell-edit="onDesignCellEdit" />
+        </div>
+      </div></tab-pane>
+
+      <tab-pane name="design.viaOnSmdPad"><div class="page-block">
+        <div class="via-on-smd-page">
+          <div class="via-on-smd-pin"><span class="smd-allowed-label">Via On SMD Pin:</span><picker class="smd-allowed-picker" mode="selector" hq-range="smdChoices" hq-model="smdAllowedIndex" on-change="onSmdAllowed" disabled="{{ designEditDisabled }}" /></div>
+          <div class="smd-options">
+            <div class="smd-check-row" on-click="onSmdToggle" data-id="23"><img class="smd-check-icon" src="{{ smdBlindIcon }}" /><span class="smd-check-label">Blind Via Required</span></div>
+            <div class="smd-check-row" on-click="onSmdToggle" data-id="24"><img class="smd-check-icon" src="{{ smdFullyIcon }}" /><span class="smd-check-label">Fully Required</span></div>
+            <div class="smd-check-row" on-click="onSmdToggle" data-id="25"><img class="smd-check-icon" src="{{ smdCenteredIcon }}" /><span class="smd-check-label">Centered Required</span></div>
+          </div>
+        </div>
+      </div></tab-pane>
+      </tabs>
+
+      <div hq-if="showDesignGenericPage" class="page-block">
+        <div class="placeholder">
+          <div class="placeholder-title">{{ currentTitle }}</div>
+          <div class="placeholder-line">Source: {{ currentSource }}</div>
+          <div class="placeholder-line">Design rules placeholder page with stable node id.</div>
+          <div class="placeholder-line">Next stage: bind real service data and editing behavior.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  </div>
+
+  <div class="status-bar">
+    <span>{{ selectedPage }}</span>
+    <span class="status-text">{{ currentStatus }}</span>
+  </div>
+</div>

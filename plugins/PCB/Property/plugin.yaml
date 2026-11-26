@@ -1,0 +1,28 @@
+id: builtin.property
+name: Property
+version: 1.0.0
+runtime: javascript
+entry:
+  - property_i18n.js
+  - main.js
+permissions:
+  - io::read
+i18n:
+  defaultLocale: en-US
+  locales:
+    - en-US
+    - zh-CN
+# Release 预编译见 sync.cmake（property）。
+pages:
+  property: pages/property/property
+# 宿主按 key=property 打开；内容由 openCommand 注入右侧 property 宿主。
+panels:
+  - key: property
+    titleKey: menu.property
+    area: right
+    lazyContent: true
+    openCommand: property
+menus:
+  - path: View/Property
+    command: property
+    titleKey: menu.property
