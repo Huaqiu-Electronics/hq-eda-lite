@@ -1,9 +1,7 @@
 /**
  * STEP BLOB 解包（对齐 Go pcbview.UnwrapStepBlob）。
  */
-"use strict";
-
-const zlib = require("zlib");
+import zlib from "zlib";
 
 const STEP_ZIP_PREFIX = "PCBSTEPZIP:";
 
@@ -67,4 +65,4 @@ function readStepFromProject(proj, comDefId) {
   return unwrapStepBlob(blob);
 }
 
-module.exports = { unwrapStepBlob, readStepFromProject };
+export { unwrapStepBlob, readStepFromProject };

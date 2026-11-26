@@ -5,20 +5,28 @@
   "description": "Standalone Node HTTP + REST sessions + built-in PCB web viewer",
   "type": "commonjs",
   "bin": {
-    "hqpcb-lite": "./bin/hqpcb-lite.js"
+    "hqpcb-lite": "./dist/bin/hqpcb-lite.js"
   },
-  "main": "./src/app/index.js",
+  "main": "./dist/src/app/index.js",
   "scripts": {
-    "start": "node bin/hqpcb-lite.js",
-    "lite": "node bin/hqpcb-lite.js",
+    "build": "tsc -p tsconfig.json && tsc -p web/tsconfig.json",
+    "start": "npm run build && node dist/bin/hqpcb-lite.js",
+    "lite": "tsx bin/hqpcb-lite.ts",
+    "dev": "tsx bin/hqpcb-lite.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit",
     "sync": "bash scripts/sync.sh",
     "sync-plugins": "bash scripts/sync.sh",
-    "gen-python-client": "node scripts/gen-python-client.js"
+    "gen-python-client": "tsx scripts/gen-python-client.ts"
   },
   "engines": {
     "node": ">=20"
   },
   "dependencies": {
     "swagger-ui-dist": "^5.36.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
   }
 }

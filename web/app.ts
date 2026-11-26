@@ -1,0 +1,392 @@
+/**
+ * hqpcb-lite 自有 PCB 2D 查看器：拉取 /api/pcb/scene，Canvas 绘制。
+ * 不依赖 AiAgentBase / pcbcloud_view。
+ */
+
+type Pt2 = [number, number];
+
+type LayerInfo = { id: number; color?: string };
+
+type OutlineItem = {
+  points?: Pt2[];
+  layer_id?: number;
+  kind?: string;
+};
+
+type CopperItem = {
+  points?: Pt2[];
+  layer_id?: number;
+};
+
+type SegItem = {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  width?: number;
+  layer_id?: number;
+};
+
+type PadItem = {
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+  layer_id?: number;
+};
+
+type ViaItem = {
+  x: number;
+  y: number;
+  r?: number;
+};
+
+type TextItem = {
+  x: number;
+  y: number;
+  text?: string;
+};
+
+type SceneStats = {
+  traces?: number;
+  vias?: number;
+  pads?: number;
+  outlines?: number;
+};
+
+type Scene = {
+  bounds: { min_x: number; min_y: number; max_x: number; max_y: number };
+  layers: LayerInfo[];
+  outlines: OutlineItem[];
+  traces: SegItem[];
+  vias: ViaItem[];
+  pads: PadItem[];
+  paths: SegItem[];
+  coppers: CopperItem[];
+  texts: TextItem[];
+  stats: SceneStats;
+  message?: string;
+};
+
+const qs = new URLSearchParams(location.search);
+const sessionId = (qs.get("session") || "").trim();
+const boardPath = (qs.get("path") || "").trim();
+const readonly = qs.get("readonly") === "1";
+
+const canvas = document.getElementById("board") as HTMLCanvasElement;
+const ctx = canvas.getContext("2d") as CanvasRenderingContext2D;
+const titleEl = document.getElementById("title") as HTMLElement;
+const hudEl = document.getElementById("hud") as HTMLElement;
+const statusEl = document.getElementById("status") as HTMLElement;
+
+let scene: Scene = emptyScene();
+let camera = { x: 0, y: 0, scale: 10 };
+let dragging = false;
+let lastPtr = { x: 0, y: 0 };
+
+function emptyScene(): Scene {
+  return {
+    bounds: { min_x: 0, min_y: 0, max_x: 1, max_y: 1 },
+    layers: [],
+    outlines: [],
+    traces: [],
+    vias: [],
+    pads: [],
+    paths: [],
+    coppers: [],
+    texts: [],
+    stats: {},
+  };
+}
+
+function setStatus(msg: string): void {
+  statusEl.textContent = msg;
+}
+
+function setHud(text: string): void {
+  hudEl.textContent = text;
+}
+
+async function readBodyBytes(res: Response): Promise<Uint8Array> {
+  // fetch 在多数浏览器会对 Content-Encoding: gzip 自动解压；
+  // 此时 body 已是明文，但 headers 仍可能带 gzip → 不可只认 header，须看魔数。
+  const buf = new Uint8Array(await res.arrayBuffer());
+  const stillGzip = buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b;
+  if (!stillGzip) return buf;
+  if (typeof DecompressionStream === "undefined") {
+    throw new Error("浏览器不支持 DecompressionStream，无法解压 scene gzip");
+  }
+  const ds = new DecompressionStream("gzip");
+  const stream = new Blob([buf]).stream().pipeThrough(ds);
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+function parseNdjson(text: string): Scene {
+  const out = emptyScene();
+  for (const line of text.split("\n")) {
+    const s = line.trim();
+    if (!s) continue;
+    let obj: Record<string, unknown>;
+    try {
+      obj = JSON.parse(s) as Record<string, unknown>;
+    } catch (_) {
+      continue;
+    }
+    const part = obj.part;
+    if (part === "meta") {
+      out.bounds = (obj.bounds as Scene["bounds"]) || out.bounds;
+      out.layers = (obj.layers as LayerInfo[]) || [];
+      out.stats = (obj.stats as SceneStats) || {};
+      out.message = (obj.message as string) || "";
+    } else if (part === "outlines") out.outlines = (obj.outlines as OutlineItem[]) || [];
+    else if (part === "traces") out.traces = (obj.traces as SegItem[]) || [];
+    else if (part === "vias") out.vias = (obj.vias as ViaItem[]) || [];
+    else if (part === "pads") out.pads = (obj.pads as PadItem[]) || [];
+    else if (part === "paths") out.paths = (obj.paths as SegItem[]) || [];
+    else if (part === "texts") out.texts = (obj.texts as TextItem[]) || [];
+    else if (part === "coppers") {
+      const chunk = (obj.coppers as CopperItem[]) || [];
+      if (obj.append) out.coppers = out.coppers.concat(chunk);
+      else out.coppers = chunk;
+    }
+  }
+  return out;
+}
+
+function layerColor(layerId?: number): string {
+  const lid = (layerId ?? 0) | 0;
+  const hit = (scene.layers || []).find((l) => (l.id | 0) === lid);
+  if (hit && hit.color) return hit.color;
+  if (lid === 0) return "#c83434";
+  if (lid === 1) return "#4d7fc4";
+  if (lid === 3000) return "#dcc828";
+  if (lid === 1004) return "#f2eda1";
+  return "#b4b4b4";
+}
+
+function resize(): void {
+  const dpr = Math.max(1, window.devicePixelRatio || 1);
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  canvas.width = Math.max(1, Math.floor(w * dpr));
+  canvas.height = Math.max(1, Math.floor(h * dpr));
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  paint();
+}
+
+function fit(): void {
+  const b = scene.bounds || { min_x: 0, min_y: 0, max_x: 1, max_y: 1 };
+  const bw = Math.max(1e-3, b.max_x - b.min_x);
+  const bh = Math.max(1e-3, b.max_y - b.min_y);
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  const pad = 24;
+  const sx = (w - pad * 2) / bw;
+  const sy = (h - pad * 2) / bh;
+  camera.scale = Math.max(0.5, Math.min(sx, sy));
+  camera.x = w / 2 - ((b.min_x + b.max_x) / 2) * camera.scale;
+  // 文档 Y 向上；Canvas Y 向下 → 翻转
+  camera.y = h / 2 + ((b.min_y + b.max_y) / 2) * camera.scale;
+  paint();
+}
+
+function worldToScreen(x: number, y: number): { x: number; y: number } {
+  return {
+    x: camera.x + x * camera.scale,
+    y: camera.y - y * camera.scale,
+  };
+}
+
+function paint(): void {
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  ctx.clearRect(0, 0, w, h);
+
+  for (const o of scene.outlines || []) {
+    const pts = o.points || [];
+    if (pts.length < 2) continue;
+    ctx.beginPath();
+    const p0 = worldToScreen(pts[0][0], pts[0][1]);
+    ctx.moveTo(p0.x, p0.y);
+    for (let i = 1; i < pts.length; i++) {
+      const p = worldToScreen(pts[i][0], pts[i][1]);
+      ctx.lineTo(p.x, p.y);
+    }
+    ctx.strokeStyle = layerColor(o.layer_id);
+    ctx.lineWidth = o.kind === "board" ? 2 : 1;
+    ctx.stroke();
+  }
+
+  for (const c of scene.coppers || []) {
+    const pts = c.points || [];
+    if (pts.length < 3) continue;
+    ctx.beginPath();
+    const p0 = worldToScreen(pts[0][0], pts[0][1]);
+    ctx.moveTo(p0.x, p0.y);
+    for (let i = 1; i < pts.length; i++) {
+      const p = worldToScreen(pts[i][0], pts[i][1]);
+      ctx.lineTo(p.x, p.y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = layerColor(c.layer_id) + "55";
+    ctx.fill();
+  }
+
+  for (const t of scene.traces || []) {
+    const a = worldToScreen(t.x1, t.y1);
+    const b = worldToScreen(t.x2, t.y2);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.strokeStyle = layerColor(t.layer_id);
+    ctx.lineWidth = Math.max(1, (t.width || 0.2) * camera.scale);
+    ctx.lineCap = "round";
+    ctx.stroke();
+  }
+
+  for (const t of scene.paths || []) {
+    const a = worldToScreen(t.x1, t.y1);
+    const b = worldToScreen(t.x2, t.y2);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.strokeStyle = layerColor(t.layer_id);
+    ctx.lineWidth = Math.max(1, (t.width || 0.15) * camera.scale);
+    ctx.stroke();
+  }
+
+  for (const p of scene.pads || []) {
+    const c = worldToScreen(p.x, p.y);
+    const ww = Math.max(2, (p.w || 0.5) * camera.scale);
+    const hh = Math.max(2, (p.h || 0.5) * camera.scale);
+    ctx.fillStyle = layerColor(p.layer_id);
+    ctx.fillRect(c.x - ww / 2, c.y - hh / 2, ww, hh);
+  }
+
+  for (const v of scene.vias || []) {
+    const c = worldToScreen(v.x, v.y);
+    const r = Math.max(1.5, (v.r || 0.2) * camera.scale);
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, r, 0, Math.PI * 2);
+    ctx.fillStyle = "#c8c8c8";
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, r * 0.45, 0, Math.PI * 2);
+    ctx.fillStyle = "#1a1a1a";
+    ctx.fill();
+  }
+
+  ctx.fillStyle = "#e7eef7";
+  ctx.font = Math.max(10, 1.2 * camera.scale) + "px IBM Plex Sans, sans-serif";
+  for (const t of scene.texts || []) {
+    if (!t.text) continue;
+    const c = worldToScreen(t.x, t.y);
+    ctx.fillText(String(t.text), c.x, c.y);
+  }
+}
+
+async function loadScene(): Promise<void> {
+  const params = new URLSearchParams();
+  if (sessionId) params.set("session", sessionId);
+  else if (boardPath) params.set("path", boardPath);
+  else throw new Error("缺少 session= 或 path=");
+
+  setStatus("loading scene…");
+  const res = await fetch("/api/pcb/scene?" + params.toString());
+  if (!res.ok) throw new Error("scene HTTP " + res.status + " " + (await res.text()));
+  const bytes = await readBodyBytes(res);
+  const text = new TextDecoder("utf-8").decode(bytes);
+  scene = parseNdjson(text);
+  const st = scene.stats || {};
+  titleEl.textContent =
+    (sessionId ? "session " + sessionId : boardPath) +
+    (readonly ? " · readonly" : "");
+  setHud(
+    [
+      "traces " + (st.traces || scene.traces.length),
+      "vias " + (st.vias || scene.vias.length),
+      "pads " + (st.pads || scene.pads.length),
+      "outlines " + (st.outlines || scene.outlines.length),
+      "layers " + (scene.layers || []).length,
+    ].join("\n")
+  );
+  fit();
+  setStatus("ok · fmt scene · unit mm");
+}
+
+function bindInput(): void {
+  canvas.addEventListener("pointerdown", (ev) => {
+    dragging = true;
+    canvas.classList.add("dragging");
+    canvas.setPointerCapture(ev.pointerId);
+    lastPtr = { x: ev.clientX, y: ev.clientY };
+  });
+  canvas.addEventListener("pointerup", (ev) => {
+    dragging = false;
+    canvas.classList.remove("dragging");
+    try {
+      canvas.releasePointerCapture(ev.pointerId);
+    } catch (_) {}
+  });
+  canvas.addEventListener("pointermove", (ev) => {
+    if (!dragging) return;
+    const dx = ev.clientX - lastPtr.x;
+    const dy = ev.clientY - lastPtr.y;
+    lastPtr = { x: ev.clientX, y: ev.clientY };
+    camera.x += dx;
+    camera.y += dy;
+    paint();
+  });
+  canvas.addEventListener(
+    "wheel",
+    (ev) => {
+      ev.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const mx = ev.clientX - rect.left;
+      const my = ev.clientY - rect.top;
+      const beforeX = (mx - camera.x) / camera.scale;
+      const beforeY = (camera.y - my) / camera.scale;
+      const factor = ev.deltaY < 0 ? 1.12 : 1 / 1.12;
+      camera.scale = Math.min(5000, Math.max(0.2, camera.scale * factor));
+      camera.x = mx - beforeX * camera.scale;
+      camera.y = my + beforeY * camera.scale;
+      paint();
+    },
+    { passive: false }
+  );
+
+  const btnFit = document.getElementById("btnFit") as HTMLButtonElement;
+  const btnReload = document.getElementById("btnReload") as HTMLButtonElement;
+  btnFit.onclick = () => fit();
+  btnReload.onclick = () => {
+    loadScene().catch((e: unknown) => {
+      const err = e as { message?: string };
+      setStatus(String(err && err.message ? err.message : e));
+    });
+  };
+}
+
+function bindSse(): void {
+  const params = new URLSearchParams();
+  if (sessionId) params.set("session", sessionId);
+  const es = new EventSource("/api/pcb/events?" + params.toString());
+  es.addEventListener("scene.reload", () => {
+    loadScene().catch(() => {});
+  });
+  es.addEventListener("hello", () => setStatus("sse connected"));
+  es.onerror = () => {
+    /* 浏览器会自动重连 */
+  };
+}
+
+window.addEventListener("resize", resize);
+bindInput();
+resize();
+
+loadScene()
+  .then(() => bindSse())
+  .catch((e: unknown) => {
+    const err = e as { message?: string };
+    setStatus(String(err && err.message ? err.message : e));
+    setHud("加载失败\n" + String(err && err.message ? err.message : e));
+  });

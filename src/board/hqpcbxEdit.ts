@@ -1,11 +1,9 @@
 /**
  * .hqpcbx 文本编辑：追加走线（trace_path + trace_segment + object_node）并写回。
  */
-"use strict";
-
-const fs = require("fs");
-const path = require("path");
-const { splitPipe, parseColumnSpec } = require("../../orm/codec/plainText");
+import fs from "fs";
+import path from "path";
+import { splitPipe, parseColumnSpec } from "../../orm/codec/plainText";
 
 const TABLE_TRACE_PATH = 28;
 const TABLE_TRACE_SEG = 31;
@@ -276,11 +274,4 @@ function saveHqpcbx(srcPath, destPath) {
   return { path: dest, bytes: fs.statSync(dest).size };
 }
 
-module.exports = {
-  addTrackToHqpcbx,
-  saveHqpcbx,
-  typedId,
-  toDbu,
-  TABLE_TRACE_PATH,
-  TABLE_TRACE_SEG,
-};
+export { addTrackToHqpcbx, saveHqpcbx, typedId, toDbu, TABLE_TRACE_PATH, TABLE_TRACE_SEG };

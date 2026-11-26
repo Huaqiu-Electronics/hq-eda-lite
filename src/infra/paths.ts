@@ -2,15 +2,25 @@
  * 解析 lite/web 前端资源、lite/plugins、可选 pcbview-extract。
  * 不依赖 Common/AiAgentBase。
  */
-"use strict";
+import fs from "fs";
+import path from "path";
+import os from "os";
 
-const fs = require("fs");
-const path = require("path");
-const os = require("os");
-
-/** @returns {string} lite/ 根目录。 */
-function liteRoot() {
-  return path.resolve(__dirname, "..", "..");
+/** @returns {string} lite/ 根目录（兼容 src/ 与 dist/src/）。 */
+function liteRoot(): string {
+  let dir = __dirname;
+  for (let i = 0; i < 8; i++) {
+    if (
+      fs.existsSync(path.join(dir, "package.json")) &&
+      fs.existsSync(path.join(dir, "web"))
+    ) {
+      return dir;
+    }
+    const parent = path.resolve(dir, "..");
+    if (parent === dir) break;
+    dir = parent;
+  }
+  throw new Error("lite root not found from " + __dirname);
 }
 
 /** @returns {string} 仓库根（lite/ 的上一级；submodule 场景下为宿主仓）。 */
@@ -152,14 +162,4 @@ function defaultPortFile() {
   return path.join(xdg, "hqpcb", "web-local.json");
 }
 
-module.exports = {
-  liteRoot,
-  repoRoot,
-  resolveAssetsDir,
-  resolvePluginsRoot,
-  resolveExtractBin,
-  validateBoardPath,
-  defaultPortFile,
-  isAssetsDir,
-  isPluginsRoot,
-};
+export { liteRoot, repoRoot, resolveAssetsDir, resolvePluginsRoot, resolveExtractBin, validateBoardPath, defaultPortFile, isAssetsDir, isPluginsRoot };

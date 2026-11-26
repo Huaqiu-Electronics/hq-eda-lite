@@ -1,19 +1,18 @@
 /**
  * Scene gzip 缓存：ORM 投影（.hqpcbx/.hqpcb）或 pcbview-extract（.hqpcb 可选旁路）。
  */
-"use strict";
-
-const fs = require("fs");
-const os = require("os");
-const path = require("path");
-const { spawnSync } = require("child_process");
-const { loadProject } = require("../../orm");
-const { projectToSceneGzip } = require("./fromProject");
-const { resolveExtractBin } = require("../infra/paths");
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { spawnSync } from "child_process";
+import { loadProject } from "../../orm";
+import { projectToSceneGzip } from "./fromProject";
+import { resolveExtractBin } from "../infra/paths";
 
 class SceneCache {
+  map: Map<string, { mtimeMs: number; gzip: Buffer }>;
+
   constructor() {
-    /** @type {Map<string,{mtimeMs:number,gzip:Buffer}>} */
     this.map = new Map();
   }
 
@@ -84,4 +83,4 @@ class SceneCache {
   }
 }
 
-module.exports = { SceneCache };
+export { SceneCache };

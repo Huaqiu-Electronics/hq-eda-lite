@@ -1,16 +1,25 @@
 /**
  * 浏览器 Guest host op 队列（可选 pull/reply；独立模式下主路径走 hostOps）。
  */
-"use strict";
+type HostJob = {
+  id: string;
+  op: string;
+  args: unknown;
+  createdAt: number;
+  resolve: (v: { ok: boolean; result: string; error: string }) => void;
+  reject: (e: unknown) => void;
+};
 
 class HostBridge {
+  pending: HostJob[];
+  byId: Map<string, HostJob>;
+  seq: number;
+  waiters: Array<() => void>;
+
   constructor() {
-    /** @type {Array<{id:string,op:string,args:any,createdAt:number,resolve:Function,reject:Function}>} */
     this.pending = [];
-    /** @type {Map<string, any>} */
     this.byId = new Map();
     this.seq = 0;
-    /** @type {Array<Function>} */
     this.waiters = [];
   }
 
@@ -109,4 +118,4 @@ class HostBridge {
   }
 }
 
-module.exports = { HostBridge };
+export { HostBridge };

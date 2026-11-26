@@ -1,4 +1,8 @@
 node_modules/
+dist/
+web/*.js.map
+*.tsbuildinfo
+
 npm-debug.log*
 .DS_Store
 *.tmp

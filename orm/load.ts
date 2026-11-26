@@ -2,42 +2,36 @@
  * 装载工程表：.hqpcbx 文本 / .hqpcb SQLite（只读）。
  * 表结构权威在 generated/；本文件只做装载编排。
  */
-"use strict";
-
-const fs = require("fs");
-const path = require("path");
-const {
+import fs from "fs";
+import path from "path";
+import {
   splitPipe,
   parseColumnSpec,
   bindPositional,
   decodeBlobCell,
-} = require("./codec/plainText");
-const { VIEW_TABLES } = require("./generated");
+} from "./codec/plainText";
+import { VIEW_TABLES } from "./generated";
 
-/**
- * @typedef {object} ProjectTables
- * @property {string} path
- * @property {string} kind  hqpcbx | hqpcb
- * @property {(name:string)=>Record<string,string>[]} rows
- * @property {()=>string[]} tableNames
- * @property {(comDefId:string|number)=>Buffer|null} stepBlob
- */
+export interface ProjectTables {
+  path: string;
+  kind: string;
+  rows: (name: string) => Record<string, string>[];
+  tableNames: () => string[];
+  stepBlob: (comDefId: string | number) => Buffer | null;
+}
 
 /**
  * @param {string} filePath
  * @returns {ProjectTables}
  */
-function loadHqpcbx(filePath) {
+function loadHqpcbx(filePath: string): ProjectTables {
   const abs = path.resolve(filePath);
   const text = fs.readFileSync(abs, "utf8");
-  /** @type {Map<string, Record<string,string>[]>} */
-  const bag = new Map();
-  /** @type {Map<number, Buffer>} */
-  const steps = new Map();
+  const bag = new Map<string, Record<string, string>[]>();
+  const steps = new Map<number, Buffer>();
 
-  let table = null;
-  /** @type {{name:string,def:string}[]} */
-  let columns = [];
+  let table: string | null = null;
+  let columns: { name: string; def: string }[] = [];
 
   for (const raw of text.split(/\r?\n/)) {
     if (!raw) continue;
@@ -47,7 +41,7 @@ function loadHqpcbx(filePath) {
       columns = parts
         .slice(1)
         .map(parseColumnSpec)
-        .filter(Boolean)
+        .filter((c): c is NonNullable<typeof c> => !!c)
         .map((c) => ({ name: c.name, def: c.def }));
       if (!bag.has(table)) bag.set(table, []);
       continue;
@@ -59,8 +53,8 @@ function loadHqpcbx(filePath) {
     }
     if (raw.startsWith("file:")) continue;
     if (!table || !columns.length) continue;
-    const row = bindPositional(columns, splitPipe(raw));
-    bag.get(table).push(row);
+    const row = bindPositional(columns, splitPipe(raw)) as Record<string, string>;
+    bag.get(table!)!.push(row);
     if (table === "component_def") {
       const id = Number(row.id || 0);
       const cell = row.step || "";
@@ -80,15 +74,14 @@ function loadHqpcbx(filePath) {
  * @param {string} filePath
  * @returns {ProjectTables}
  */
-function openHqpcb(filePath) {
+function openHqpcb(filePath: string): ProjectTables {
   const abs = path.resolve(filePath);
   let DatabaseSync;
   try {
     DatabaseSync = require("node:sqlite").DatabaseSync;
-  } catch (e) {
-    throw new Error(
-      "node:sqlite required for .hqpcb ORM open: " + (e && e.message ? e.message : e)
-    );
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    throw new Error("node:sqlite required for .hqpcb ORM open: " + msg);
   }
   const db = new DatabaseSync(abs, { readOnly: true });
   /** @type {Map<string, Record<string,string>[]>} */
@@ -124,7 +117,7 @@ function openHqpcb(filePath) {
  * @param {string} filePath
  * @returns {ProjectTables}
  */
-function loadProject(filePath) {
+function loadProject(filePath: string): ProjectTables {
   const abs = path.resolve(filePath);
   const ext = path.extname(abs).toLowerCase();
   if (ext === ".hqpcbx") return loadHqpcbx(abs);
@@ -136,9 +129,8 @@ function loadProject(filePath) {
  * @param {any} row
  * @returns {Record<string,string>}
  */
-function stringifyRow(row) {
-  /** @type {Record<string,string>} */
-  const out = {};
+function stringifyRow(row: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {};
   for (const k of Object.keys(row || {})) {
     const v = row[k];
     if (v == null) out[k] = "";
@@ -148,32 +140,26 @@ function stringifyRow(row) {
   return out;
 }
 
-/**
- * @param {string} abs
- * @param {string} kind
- * @param {Map<string, Record<string,string>[]>} bag
- * @param {Map<number, Buffer>} steps
- * @returns {ProjectTables}
- */
-function makeProject(abs, kind, bag, steps) {
+function makeProject(
+  abs: string,
+  kind: string,
+  bag: Map<string, Record<string, string>[]>,
+  steps: Map<number, Buffer>
+): ProjectTables {
   return {
     path: abs,
     kind,
-    rows(name) {
+    rows(name: string) {
       return bag.get(String(name)) || [];
     },
     tableNames() {
       return [...bag.keys()];
     },
-    stepBlob(comDefId) {
+    stepBlob(comDefId: string | number) {
       const id = Math.trunc(Number(comDefId));
       return steps.get(id) || null;
     },
   };
 }
 
-module.exports = {
-  loadHqpcbx,
-  openHqpcb,
-  loadProject,
-};
+export { loadHqpcbx, openHqpcb, loadProject };

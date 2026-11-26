@@ -2,36 +2,40 @@
  * 会话中枢：一会话 = 一块板 + 一个 view URL。
  * mode=single：同时仅一个会话；mode=multi：可并存多个。
  */
-"use strict";
+import crypto from "crypto";
+import fs from "fs";
+import path from "path";
+import { validateBoardPath } from "../infra/paths";
+import { SseHub } from "../http/sse";
 
-const crypto = require("crypto");
-const fs = require("fs");
-const path = require("path");
-const { validateBoardPath } = require("../infra/paths");
-const { SseHub } = require("../http/sse");
-
-/**
- * @typedef {object} SessionRec
- * @property {string} id
- * @property {string} board 绝对路径
- * @property {boolean} readonly
- * @property {string} createdAt ISO
- * @property {import('../http/sse').SseHub} sse
- */
+export interface SessionRec {
+  id: string;
+  board: string;
+  readonly: boolean;
+  createdAt: string;
+  sse: SseHub;
+}
 
 class SessionHub {
+  mode: "single" | "multi";
+  baseUrl: string;
+  readonlyDefault: boolean;
+  map: Map<string, SessionRec>;
+  currentId: string;
+
   /**
    * @param {{mode?:string, baseUrl?:string, readonlyDefault?:boolean}} opts
    */
-  constructor(opts) {
+  constructor(opts: {
+    mode?: string;
+    baseUrl?: string;
+    readonlyDefault?: boolean;
+  }) {
     const mode = String(opts.mode || "multi").toLowerCase();
-    /** @type {'single'|'multi'} */
     this.mode = mode === "single" ? "single" : "multi";
     this.baseUrl = String(opts.baseUrl || "").replace(/\/$/, "");
     this.readonlyDefault = !!opts.readonlyDefault;
-    /** @type {Map<string, SessionRec>} */
     this.map = new Map();
-    /** 单会话模式下的当前 id */
     this.currentId = "";
   }
 
@@ -174,4 +178,4 @@ class SessionHub {
   }
 }
 
-module.exports = { SessionHub };
+export { SessionHub };

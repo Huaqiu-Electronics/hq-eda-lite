@@ -6,15 +6,16 @@ Node.js **独立** HTTP + 会话网关：纯本机打开 `.hqpcb` / `.hqpcbx`，
 
 ```text
 lite/
-  bin/hqpcb-lite.js
-  web/                           # ★ 自有前端（Canvas Scene 查看器）
+  bin/hqpcb-lite.ts              # CLI 入口（源）
+  dist/                          # tsc 输出（npm run build）
+  web/app.ts                     # ★ 自有前端（Canvas；build 产出 app.js）
   samples/04_all_basics.hqpcbx   # Swagger / 冒烟示例板
   plugins/                       # 运行期插件树
   openapi.json                   # OpenAPI 快照（sync 生成）
   client/python/hqpcb_lite/      # Python REST client（sync 由 OpenAPI 生成）
   scripts/sync.sh|.cmd           # 同步插件 + 生成 Python client
-  orm/
-  src/
+  orm/                           # TypeScript ORM
+  src/                           # HTTP / session / scene
 ```
 
 ## 同步（插件 + Python client）
@@ -69,8 +70,10 @@ curl -s -X POST localhost:$PORT/api/session \
 
 ```bash
 cd lite && npm install && npm run sync
-node bin/hqpcb-lite.js --session-mode multi
-node bin/hqpcb-lite.js --board samples/04_all_basics.hqpcbx --open-browser
+npm run build
+npm start -- --session-mode multi
+# 开发（tsx，无需先 build）
+npm run lite -- --board samples/04_all_basics.hqpcbx --open-browser
 ```
 
 | 参数 | 说明 |
@@ -94,7 +97,7 @@ curl -s -X POST localhost:18760/api/pcb/save -H 'Content-Type: application/json'
 Python 一键演示（开样例 → 浏览器 → 加线 → 保存）：
 
 ```bash
-python3 scripts/demo_add_track.py
+python3 samples/demo_add_track.py
 ```
 
 

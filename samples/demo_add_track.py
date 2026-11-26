@@ -5,15 +5,13 @@
 依赖：本机已安装 Node（用于拉起 hqpcb-lite）；Python 3.9+ 标准库即可。
 
 用法（在 lite/ 目录）：
-  python3 scripts/demo_add_track.py
+  python3 samples/demo_add_track.py
 """
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
-import sys
 import time
 import urllib.error
 import urllib.request
@@ -57,9 +55,12 @@ def ensure_server() -> subprocess.Popen | None:
     if health_ok():
         print(f"[demo] reuse server {BASE}")
         return None
-    bin_js = LITE_ROOT / "bin" / "hqpcb-lite.js"
+    bin_js = LITE_ROOT / "dist" / "bin" / "hqpcb-lite.js"
     if not bin_js.is_file():
-        raise SystemExit(f"missing {bin_js}")
+        raise SystemExit(
+            f"missing {bin_js}\n"
+            f"run: cd {LITE_ROOT} && npm run build"
+        )
     print(f"[demo] starting hqpcb-lite on {DEFAULT_PORT}")
     proc = subprocess.Popen(
         ["node", str(bin_js), "--port", str(DEFAULT_PORT), "--session-mode", "multi"],

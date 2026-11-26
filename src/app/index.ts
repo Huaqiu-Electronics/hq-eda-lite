@@ -1,30 +1,40 @@
 /**
  * hqpcb-lite 进程入口：HTTP + 会话中枢（独立运行，仅 REST）。
  */
-"use strict";
-
-const http = require("http");
-const path = require("path");
-const fs = require("fs");
-const { spawn } = require("child_process");
-const { LiteServer, DEFAULT_PORT } = require("../http/server");
-const { SessionHub } = require("../session/hub");
-const {
+import http from "http";
+import path from "path";
+import fs from "fs";
+import { spawn } from "child_process";
+import { LiteServer, DEFAULT_PORT } from "../http/server";
+import { SessionHub } from "../session/hub";
+import {
   resolveAssetsDir,
   resolvePluginsRoot,
   validateBoardPath,
   defaultPortFile,
-} = require("../infra/paths");
-const { writePortFile, removePortFileIfOurs } = require("../infra/portfile");
+} from "../infra/paths";
+import { writePortFile, removePortFileIfOurs } from "../infra/portfile";
 
-/** @type {null|{server:LiteServer,httpServer:import('http').Server,result:any,portFile:string,done:Promise<void>,resolveDone:Function,sessions:SessionHub}} */
-let active = null;
+type ActiveRuntime = {
+  server: LiteServer;
+  httpServer: import("http").Server;
+  result: Record<string, unknown>;
+  portFile: string;
+  done: Promise<void>;
+  resolveDone: (() => void) | null;
+  sessions: SessionHub;
+};
+
+let active: ActiveRuntime | null = null;
 
 /**
  * @param {string} listen
  * @param {Function} handler
  */
-function listenHttp(listen, handler) {
+function listenHttp(
+  listen: string,
+  handler: (req: import("http").IncomingMessage, res: import("http").ServerResponse) => void
+): Promise<{ server: import("http").Server; port: number; url: string }> {
   return new Promise((resolve, reject) => {
     let addr = String(listen || "").trim();
     if (!addr || addr === "random" || addr.endsWith(":0")) {
@@ -147,8 +157,8 @@ async function start(cfg) {
     );
   }
 
-  let resolveDone;
-  const done = new Promise((resolve) => {
+  let resolveDone: (() => void) | null = null;
+  const done = new Promise<void>((resolve) => {
     resolveDone = resolve;
   });
 
@@ -204,9 +214,9 @@ async function stop() {
       reason: "pcbweb.stop",
     });
   } catch (_) {}
-  await new Promise((resolve) => {
+  await new Promise<void>((resolve) => {
     cur.httpServer.close(() => resolve());
-    setTimeout(resolve, 2000);
+    setTimeout(() => resolve(), 2000);
   });
   removePortFileIfOurs(cur.portFile, process.pid);
   if (cur.resolveDone) cur.resolveDone();
@@ -238,4 +248,4 @@ function openBrowser(url) {
   } catch (_) {}
 }
 
-module.exports = { start, stop, wait, openBrowser };
+export { start, stop, wait, openBrowser };

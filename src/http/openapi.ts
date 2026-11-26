@@ -1,10 +1,8 @@
 /**
  * hqpcb-lite OpenAPI 3.0（Swagger 示例默认用 samples/04_all_basics.hqpcbx）。
  */
-"use strict";
-
-const fs = require("fs");
-const path = require("path");
+import fs from "fs";
+import path from "path";
 
 /**
  * lite/samples/04_all_basics.hqpcbx 绝对路径（Try it out 可直接用）。
@@ -645,4 +643,4 @@ function buildOpenApi(opts) {
   };
 }
 
-module.exports = { buildOpenApi, sampleBoardPath };
+export { buildOpenApi, sampleBoardPath };

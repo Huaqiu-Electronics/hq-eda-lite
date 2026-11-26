@@ -1,8 +1,6 @@
 /**
  * 本机独立兑现浏览器 plugin host op。
  */
-"use strict";
-
 const VERSION = "0.1.0";
 
 /**
@@ -65,4 +63,4 @@ function fulfillHostOp(op, args, ctx) {
   return null;
 }
 
-module.exports = { fulfillHostOp, VERSION };
+export { fulfillHostOp, VERSION };

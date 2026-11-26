@@ -2,8 +2,6 @@
  * GENERATED-STUB：Scene / 只读预览用到的表名清单。
  * 数据字典导出后应覆盖为全量表注册（含列元数据）。
  */
-"use strict";
-
 /** @type {readonly string[]} */
 const VIEW_TABLES = Object.freeze([
   "layer_configuration",
@@ -24,4 +22,4 @@ const VIEW_TABLES = Object.freeze([
   "copper_pour",
 ]);
 
-module.exports = { VIEW_TABLES };
+export { VIEW_TABLES };

@@ -1,10 +1,8 @@
 /**
  * 本地 Swagger UI（swagger-ui-dist），避免 COEP 拦截 CDN。
  */
-"use strict";
-
-const fs = require("fs");
-const path = require("path");
+import fs from "fs";
+import path from "path";
 
 /**
  * @returns {string} swagger-ui-dist 绝对目录
@@ -97,9 +95,4 @@ function safeJoin(root, rel) {
   return full;
 }
 
-module.exports = {
-  resolveSwaggerUiDir,
-  swaggerHtml,
-  contentTypeFor,
-  safeJoin,
-};
+export { resolveSwaggerUiDir, swaggerHtml, contentTypeFor, safeJoin };

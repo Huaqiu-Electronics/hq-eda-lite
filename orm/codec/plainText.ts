@@ -2,8 +2,6 @@
  * .hqpcbx 纯文本帧编解码（管道转义 / begin 列头 / BLOB）。
  * 格式契约稳定；表结构见 ../generated。
  */
-"use strict";
-
 /**
  * 按 hqpcbx 规则拆 `|` 字段（支持 `\\` `\n` `\|` `\b`）。
  * @param {string} line
@@ -105,7 +103,7 @@ function decodeBlobCell(cell) {
  * @param {string} key
  * @param {number} [fb]
  */
-function cellNum(row, key, fb) {
+function cellNum(row: Record<string, string>, key: string, fb?: number): number {
   const v = row[key];
   if (v == null || v === "") return fb || 0;
   const n = Number(v);
@@ -117,15 +115,8 @@ function cellNum(row, key, fb) {
  * @param {string} key
  * @param {number} [fb]
  */
-function cellInt(row, key, fb) {
+function cellInt(row: Record<string, string>, key: string, fb?: number): number {
   return Math.trunc(cellNum(row, key, fb));
 }
 
-module.exports = {
-  splitPipe,
-  parseColumnSpec,
-  bindPositional,
-  decodeBlobCell,
-  cellNum,
-  cellInt,
-};
+export { splitPipe, parseColumnSpec, bindPositional, decodeBlobCell, cellNum, cellInt };

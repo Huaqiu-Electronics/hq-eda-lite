@@ -3,11 +3,9 @@
  * 从 OpenAPI（buildOpenApi）生成 Python 客户端到 client/python/hqpcb_lite/。
  * 由 scripts/sync.sh|.cmd 调用；也可单独：node scripts/gen-python-client.js
  */
-"use strict";
-
-const fs = require("fs");
-const path = require("path");
-const { buildOpenApi, sampleBoardPath } = require("../src/http/openapi");
+import fs from "fs";
+import path from "path";
+import { buildOpenApi, sampleBoardPath } from "../src/http/openapi";
 
 const LITE_ROOT = path.resolve(__dirname, "..");
 const OUT_PKG = path.join(LITE_ROOT, "client", "python", "hqpcb_lite");

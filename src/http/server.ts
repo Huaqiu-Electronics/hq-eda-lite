@@ -1,28 +1,26 @@
 /**
  * HTTP 路由：对齐 Interop/PcbWeb（health/scene/SSE/notify/plugins/host/静态）。
  */
-"use strict";
-
-const fs = require("fs");
-const http = require("http");
-const path = require("path");
-const { URL } = require("url");
-const { SseHub } = require("./sse");
-const { HostBridge } = require("./hostBridge");
-const { SceneCache } = require("../scene/cache");
-const { loadProject } = require("../../orm");
-const { readStepFromProject } = require("../scene/stepUnwrap");
-const { knownPlugins, setPluginContentType } = require("./plugins");
-const { validateBoardPath } = require("../infra/paths");
-const { fulfillHostOp } = require("./hostOps");
-const { buildOpenApi, sampleBoardPath } = require("./openapi");
-const {
+import fs from "fs";
+import http from "http";
+import path from "path";
+import { URL } from "url";
+import { SseHub } from "./sse";
+import { HostBridge } from "./hostBridge";
+import { SceneCache } from "../scene/cache";
+import { loadProject } from "../../orm";
+import { readStepFromProject } from "../scene/stepUnwrap";
+import { knownPlugins, setPluginContentType } from "./plugins";
+import { validateBoardPath } from "../infra/paths";
+import { fulfillHostOp } from "./hostOps";
+import { buildOpenApi, sampleBoardPath } from "./openapi";
+import {
   resolveSwaggerUiDir,
   swaggerHtml,
   contentTypeFor,
   safeJoin,
-} = require("./swagger");
-const { addTrackToHqpcbx, saveHqpcbx } = require("../board/hqpcbxEdit");
+} from "./swagger";
+import { addTrackToHqpcbx, saveHqpcbx } from "../board/hqpcbxEdit";
 
 const VERSION = "0.1.0";
 /** 默认监听端口（未指定 --listen / :0 时）。 */
@@ -47,7 +45,11 @@ function isLoopback(req) {
  * @param {any} obj
  * @param {number} [code]
  */
-function writeJSON(res, obj, code) {
+function writeJSON(
+  res: import("http").ServerResponse,
+  obj: unknown,
+  code?: number
+) {
   const body = JSON.stringify(obj);
   res.writeHead(code || 200, {
     "Content-Type": "application/json; charset=utf-8",
@@ -91,24 +93,37 @@ function safeJoinUnder(assetsRoot, urlPath) {
 }
 
 class LiteServer {
+  assets: string;
+  plugins: string;
+  port: number;
+  version: string;
+  sse: SseHub;
+  bridge: HostBridge;
+  scene: SceneCache;
+  sessions: import("../session/hub").SessionHub | null;
+  httpServer: http.Server | null;
+  onShutdown: (() => void) | null;
+  swaggerUiDir: string;
+
   /**
    * @param {{assets:string,plugins:string,port?:number,sessions?:import('../session/hub').SessionHub}} opts
    */
-  constructor(opts) {
+  constructor(opts: {
+    assets: string;
+    plugins: string;
+    port?: number;
+    sessions?: import("../session/hub").SessionHub;
+  }) {
     this.assets = opts.assets;
     this.plugins = opts.plugins || "";
-    this.port = opts.port | 0;
+    this.port = (opts.port || 0) | 0;
     this.version = VERSION;
     this.sse = new SseHub();
     this.bridge = new HostBridge();
     this.scene = new SceneCache();
-    /** @type {import('../session/hub').SessionHub|null} */
     this.sessions = opts.sessions || null;
-    /** @type {http.Server|null} */
     this.httpServer = null;
-    /** @type {(() => void)|null} */
     this.onShutdown = null;
-    /** @type {string} */
     this.swaggerUiDir = "";
     try {
       this.swaggerUiDir = resolveSwaggerUiDir();
@@ -388,7 +403,12 @@ class LiteServer {
    * @param {URL|null} u
    * @param {string} [forcedSession]
    */
-  async handlePcbTrack(req, res, u, forcedSession) {
+  async handlePcbTrack(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
     if (req.method !== "POST") {
       res.writeHead(405, { "Content-Type": "text/plain" });
       res.end("POST only");
@@ -439,7 +459,12 @@ class LiteServer {
    * @param {URL|null} u
    * @param {string} [forcedSession]
    */
-  async handlePcbSave(req, res, u, forcedSession) {
+  async handlePcbSave(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
     if (req.method !== "POST") {
       res.writeHead(405, { "Content-Type": "text/plain" });
       res.end("POST only");
@@ -648,16 +673,20 @@ class LiteServer {
       res.end("POST only");
       return;
     }
-    const body = await readJSON(req);
+    const body = (await readJSON(req)) as {
+      session?: string;
+      sessionId?: string;
+      reload?: string;
+      [k: string]: unknown;
+    };
     const sid = String(
       (body && (body.session || body.sessionId)) ||
         (u && u.searchParams.get("session")) ||
         ""
     ).trim();
-    /** @type {import('./sse').SseHub[]} */
-    const hubs = [];
+    const hubs: SseHub[] = [];
     if (sid && this.sessions && this.sessions.get(sid)) {
-      hubs.push(this.sessions.get(sid).sse);
+      hubs.push(this.sessions.get(sid)!.sse);
     } else if (this.sessions && this.sessions.map.size) {
       for (const rec of this.sessions.map.values()) hubs.push(rec.sse);
       hubs.push(this.sse);
@@ -712,7 +741,7 @@ class LiteServer {
       return;
     }
     const list = knownPlugins(this.plugins).map((p) => {
-      const item = {
+      const item: Record<string, unknown> = {
         id: p.id,
         name: p.name,
         entry: p.entry,
@@ -721,7 +750,9 @@ class LiteServer {
         aot: !!p.aot,
         base: "/api/plugins/" + p.id + "/",
       };
-      if (p.aotRoot) item.aotRoot = p.aotRoot;
+      if ((p as { aotRoot?: string }).aotRoot) {
+        item.aotRoot = (p as { aotRoot?: string }).aotRoot;
+      }
       return item;
     });
     writeJSON(res, { ok: true, plugins: list });
@@ -900,4 +931,4 @@ class LiteServer {
   }
 }
 
-module.exports = { LiteServer, writeJSON, DEFAULT_PORT };
+export { LiteServer, writeJSON, DEFAULT_PORT };

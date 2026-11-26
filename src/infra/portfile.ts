@@ -1,10 +1,8 @@
 /**
  * 与 Go hqpcb-web 同契约的 port-file 发现记录。
  */
-"use strict";
-
-const fs = require("fs");
-const path = require("path");
+import fs from "fs";
+import path from "path";
 
 /**
  * @param {string} filePath
@@ -50,4 +48,4 @@ function removePortFileIfOurs(filePath, pid) {
   }
 }
 
-module.exports = { writePortFile, readPortFile, removePortFileIfOurs };
+export { writePortFile, readPortFile, removePortFileIfOurs };

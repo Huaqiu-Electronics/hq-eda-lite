@@ -1,11 +1,10 @@
 /**
  * SSE hub：hello / heartbeat / scene.patch / scene.reload / session.closed。
  */
-"use strict";
-
 class SseHub {
+  clients: Set<import("http").ServerResponse>;
+
   constructor() {
-    /** @type {Set<import('http').ServerResponse>} */
     this.clients = new Set();
   }
 
@@ -44,4 +43,4 @@ class SseHub {
   }
 }
 
-module.exports = { SseHub };
+export { SseHub };

@@ -1,10 +1,10 @@
 /**
  * ORM ProjectTables → Cloud Scene NDJSON.gz（lite/web 与兼容 fmt=17）。
  */
-"use strict";
+import zlib from "zlib";
+import { cellInt, cellNum, decodeBlobCell } from "../../orm";
 
-const zlib = require("zlib");
-const { cellInt, cellNum, decodeBlobCell } = require("../../orm");
+export { decodeBlobCell };
 
 const MM_TO_DBU = 1e6;
 const BOARD_LAYER = 3000;
@@ -68,7 +68,11 @@ function jsonField(raw, key) {
  * @param {number} netId
  * @param {string} [rawJson]
  */
-function resolveNet(netNames, netId, rawJson) {
+function resolveNet(
+  netNames: Record<number, string>,
+  netId: number,
+  rawJson?: string
+): string {
   const fromJson = jsonField(rawJson || "", "net");
   if (fromJson != null && String(fromJson)) return String(fromJson);
   if (netId && netNames[netId]) return netNames[netId];
@@ -688,10 +692,4 @@ function projectToSceneGzip(proj) {
   return zlib.gzipSync(cloudToNdjson(cloud));
 }
 
-module.exports = {
-  projectToBoardItems,
-  boardToCloud,
-  cloudToNdjson,
-  projectToSceneGzip,
-  decodeBlobCell,
-};
+export { projectToBoardItems, boardToCloud, cloudToNdjson, projectToSceneGzip };

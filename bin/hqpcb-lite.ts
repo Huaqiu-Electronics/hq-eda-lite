@@ -6,10 +6,8 @@
  *   node bin/hqpcb-lite.js --session-mode multi
  *   curl -X POST localhost:PORT/api/session -d '{"board":".../samples/04_all_basics.hqpcbx"}'
  */
-"use strict";
-
-const { start, wait, openBrowser } = require("../src/app");
-const { DEFAULT_PORT } = require("../src/http/server");
+import { start, stop, wait, openBrowser } from "../src/app";
+import { DEFAULT_PORT } from "../src/http/server";
 
 function usage() {
   process.stderr.write(
@@ -160,7 +158,6 @@ async function main() {
 
   const onSignal = () => {
     process.stderr.write("hqpcb-lite: shutting down\n");
-    const { stop } = require("../src/app");
     stop()
       .catch(() => {})
       .finally(() => process.exit(0));
