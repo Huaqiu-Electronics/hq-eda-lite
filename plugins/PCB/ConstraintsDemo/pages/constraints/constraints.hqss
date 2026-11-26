@@ -42,6 +42,11 @@
   --rule-select-bg: #b6d7f2;
   --rule-grid-color: #c5c5c5;
   --rule-text-color: #111827;
+  --rules-dialog-bg: #ffffff;
+  --rules-dialog-frame: #a5adba;
+  --rules-dialog-title-bg: #e9edf3;
+  --rules-dialog-title-text: #18202b;
+  --rules-dialog-title-hover: #d6dce6;
 }
 
 .constraints-page {
@@ -77,6 +82,11 @@
     --rule-select-bg: #45505e;
     --rule-grid-color: #303030;
     --rule-text-color: #ffffff;
+    --rules-dialog-bg: #24272b;
+    --rules-dialog-frame: #626872;
+    --rules-dialog-title-bg: #191c20;
+    --rules-dialog-title-text: #ffffff;
+    --rules-dialog-title-hover: #383e46;
   }
 }
 
@@ -236,6 +246,26 @@
 .menu-command:hover {
   background: var(--menu-hover);
   color: var(--title-text);
+}
+
+.via-pad-popup {
+  position: relative;
+  width: 120px;
+  height: 26px;
+  background: var(--menu-popup-bg);
+}
+
+.via-pad-popup-selection { height: 52px; }
+
+@media (prefers-color-scheme: dark) {
+  .via-pad-popup { background: #000000; }
+  .via-pad-popup .menu-command { color: #ffffff; }
+  .via-pad-popup .menu-command:hover { background: #333333; color: #ffffff; }
+  .constraints-page picker {
+    background-color: #000000;
+    --hqml-picker-option-background: #000000;
+    --hqml-picker-option-hover-background: #333333;
+  }
 }
 
 
@@ -746,6 +776,17 @@
   left: 159px;
 }
 
+/* 虚拟表的空白区域没有行代理，由整块表格容器提供底色和外框。 */
+.design-right-pane .design-table-surface {
+  background: var(--table-bg);
+  border: 1px solid var(--table-border);
+}
+
+.via-bb-table-wrap {
+  width: 611px;
+  height: 240px;
+}
+
 .list-box {
   background: var(--panel);
   border: 1px solid var(--line);
@@ -878,6 +919,8 @@
   position: absolute;
   left: 0;
   top: 20px;
+  width: 219px;
+  height: 85px;
 }
 
 .padstack-add-button {
@@ -991,26 +1034,68 @@
   overflow: hidden;
 }
 
-.width-name-shade {
+.rules-dialog-shade {
   position: absolute;
   left: 0;
   top: 0;
   width: 1060px;
   height: 779px;
-  background: rgba(0, 0, 0, 0.35);
+  background: rgba(0, 0, 0, 0.58);
   z-index: 100;
 }
-.width-name-dialog {
+.rules-dialog {
   position: absolute;
+  background: var(--rules-dialog-bg);
+  border: 1px solid var(--rules-dialog-frame);
+  border-radius: 8px;
+  color: var(--text);
+}
+.rules-dialog-titlebar {
+  position: absolute;
+  left: 1px;
+  top: 1px;
+  right: 1px;
+  height: 32px;
+  background: var(--rules-dialog-title-bg);
+  border-radius: 7px;
+}
+.rules-dialog-title {
+  position: absolute;
+  left: 16px;
+  top: 1px;
+  height: 32px;
+  line-height: 32px;
+  color: var(--rules-dialog-title-text);
+  font-weight: 600;
+}
+.rules-dialog-drag {
+  position: absolute;
+  left: 1px;
+  right: 34px;
+  top: 1px;
+  height: 32px;
+  z-index: 1;
+}
+.rules-dialog-close {
+  position: absolute;
+  right: 4px;
+  top: 3px;
+  width: 28px;
+  height: 26px;
+  line-height: 26px;
+  text-align: center;
+  font-size: 18px;
+  color: var(--rules-dialog-title-text);
+  border-radius: 4px;
+}
+.rules-dialog-close:hover { background: var(--rules-dialog-title-hover); }
+.width-name-dialog {
   left: 380px;
   top: 180px;
   width: 340px;
   height: 160px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  color: var(--text);
 }
-.width-name-title { position: absolute; left: 16px; top: 12px; width: 308px; height: 22px; }
+.width-name-title { width: 282px; }
 .width-name-input {
   position: absolute;
   left: 16px;
@@ -1303,11 +1388,13 @@
   top: 40px;
 }
 
-.board-spacing-page .dark-virtual-table {
+.board-spacing-table-wrap {
   position: absolute;
   left: 9px;
   /* 顶部预留公共 Apply 的 22px 高度及间距，避免宽表格与按钮相交。 */
   top: 40px;
+  width: 780px;
+  height: 184px;
 }
 
 .form-card {
@@ -1533,8 +1620,8 @@
 }
 
 /* Via 页面编辑控件沿用约束页主题变量，弹窗只保留一个输入绑定。 */
-.via-edit-dialog { position: absolute; left: 340px; top: 150px; width: 400px; height: 350px; background: var(--panel); color: var(--text); border: 1px solid var(--line); }
-.via-dialog-title { position: absolute; left: 16px; top: 12px; width: 368px; height: 24px; }
+.via-edit-dialog { left: 340px; top: 150px; width: 400px; height: 350px; }
+.via-dialog-title { width: 342px; }
 .via-new-fields { position: absolute; left: 16px; top: 46px; width: 368px; height: 210px; display: flex; flex-direction: column; }
 .via-pick-fields { position: absolute; left: 16px; top: 46px; width: 368px; height: 235px; display: flex; flex-direction: column; }
 .via-bb-fields { display: flex; flex-direction: column; }
@@ -1561,8 +1648,8 @@
 .constraint-save-note { position:absolute; left:198px; top:3px; width:630px; height:20px; line-height:20px; color:var(--hq-accent); overflow:hidden; }
 .constraint-apply { position:absolute; left:974px; top:1px; width:62px; height:22px; z-index:5; }
 .constraint-reload { position:absolute; left:900px; top:1px; width:62px; height:22px; z-index:5; }
-.constraint-edit-dialog { position:absolute; left:260px; top:150px; width:540px; height:310px; background:var(--panel); color:var(--text); border:1px solid var(--line); }
-.constraint-dialog-title { position:absolute; left:16px; top:12px; width:508px; height:26px; }
+.constraint-edit-dialog { left:260px; top:150px; width:540px; height:310px; }
+.constraint-dialog-title { width:482px; }
 .constraint-dialog-name-label { position:absolute; left:16px; top:44px; width:508px; height:22px; }
 .constraint-dialog-name { position:absolute; left:16px; top:68px; width:508px; height:26px; background:var(--field-bg); color:var(--text); }
 .constraint-dialog-members-label { position:absolute; left:16px; top:104px; width:508px; height:22px; }
@@ -1573,14 +1660,12 @@
 .constraint-dialog-cancel { position:absolute; left:444px; top:270px; width:80px; height:26px; }
 
 /* Nets 新建网络类使用 V4 的紧凑命名框，标题栏复用应用图标，正文沿用页面主题。 */
-.netclass-name-dialog { position:absolute; left:430px; top:300px; width:200px; height:120px; background:var(--bg); color:var(--text); }
-.netclass-name-titlebar { position:absolute; left:0; top:0; width:200px; height:30px; background:#ffffff; }
-.netclass-name-icon { position:absolute; left:8px; top:7px; width:16px; height:16px; }
-.netclass-name-title { position:absolute; left:30px; top:0; width:140px; height:30px; line-height:30px; color:#000000; font-size:12px; }
-.netclass-name-close { position:absolute; left:170px; top:0; width:30px; height:30px; line-height:30px; text-align:center; color:#000000; font-size:18px; }
+.netclass-name-dialog { left:430px; top:300px; width:200px; height:120px; }
+.netclass-name-icon { position:absolute; left:8px; top:9px; width:16px; height:16px; }
+.rules-dialog-title.netclass-name-title { left:30px; width:132px; }
 .netclass-name-label { position:absolute; left:11px; top:40px; width:178px; height:20px; line-height:20px; color:var(--text); font-size:12px; }
 .netclass-name-input { position:absolute; left:11px; top:63px; width:178px; height:20px; background:var(--field-bg); color:var(--text); border:1px solid var(--blue); border-radius:2px; font-size:12px; }
 .netclass-name-ok { position:absolute; left:63px; top:89px; width:60px; height:20px; padding:0; background:var(--button-bg); color:var(--button-text); border-radius:2px; font-size:12px; }
 .netclass-name-cancel { position:absolute; left:129px; top:89px; width:60px; height:20px; padding:0; background:var(--button-bg); color:var(--button-text); border-radius:2px; font-size:12px; }
-.netclass-name-error-box { position:absolute; left:0; top:120px; width:200px; height:64px; background:var(--bg); }
+.netclass-name-error-box { position:absolute; left:0; top:120px; width:200px; height:64px; background:var(--rules-dialog-bg); border:1px solid var(--rules-dialog-frame); border-radius:8px; }
 .netclass-name-error { position:absolute; left:11px; top:0; width:178px; height:56px; color:var(--text); font-size:11px; overflow:hidden; }

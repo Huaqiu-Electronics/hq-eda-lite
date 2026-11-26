@@ -8,12 +8,13 @@ Node.js **独立** HTTP + 会话网关：纯本机打开 `.hqpcb` / `.hqpcbx`，
 lite/
   bin/hqpcb-lite.ts              # CLI 入口（源）
   dist/                          # tsc 输出（npm run build）
-  web/app.ts                     # ★ 自有前端（Canvas；build 产出 app.js）
+  pcbview/                       # 独立仓 sync 副本（monorepo 下优先读原始 pcbcloud_view）
+  web/app.ts                     # 精简 Canvas 回退（--assets web）
   samples/04_all_basics.hqpcbx   # Swagger / 冒烟示例板
-  plugins/                       # 运行期插件树
+  plugins/                       # 独立仓 sync 副本（monorepo 下优先读 Plugins/Buildins）
   openapi.json                   # OpenAPI 快照（sync 生成）
   client/python/hqpcb_lite/      # Python REST client（sync 由 OpenAPI 生成）
-  scripts/sync.sh|.cmd           # 同步插件 + 生成 Python client
+  scripts/sync.sh|.cmd           # 同步插件 + pcbview + Python client
   orm/                           # TypeScript ORM
   src/                           # HTTP / session / scene
 ```
@@ -31,10 +32,11 @@ scripts\sync.cmd
 npm run sync
 ```
 
-做两件事：
+做三件事：
 
 1. 从 `Plugins/Buildins` 复制 Ruler / LeftPanelDemo / Property / LayerStack / ConstraintsDemo → `lite/plugins`
-2. 根据 OpenAPI 写出 `openapi.json` 与 `client/python/hqpcb_lite/`
+2. 同步 `pcbcloud_view` → `lite/pcbview`（默认查看器，含 Left/Property HQML 宿主）
+3. 根据 OpenAPI 写出 `openapi.json` 与 `client/python/hqpcb_lite/`
 
 可选：`PCB_LITE_PLUGINS_SRC` 指定插件源根。运行时仍可用 `--plugins` / `PCB_WEB_PLUGINS` 覆盖插件目录。
 
@@ -85,19 +87,20 @@ npm run lite -- --board samples/04_all_basics.hqpcbx --open-browser
 ### 走线 / 保存
 
 ```bash
-# 增加走线（mm，须 H/V/45°）
+# 增加走线（mm，须 H/V/45°；多段用 points）
 curl -s -X POST localhost:18760/api/pcb/track -H 'Content-Type: application/json' \
-  -d '{"session":"<id>","x1":5,"y1":-5,"x2":25,"y2":-5,"width":0.25,"net":"GND","netId":1}'
+  -d '{"session":"<id>","points":[[5,-5],[20,-5],[28,-13],[28,-25]],"width":0.25,"net":"GND","netId":1}'
 
 # 保存（可选 path 另存）
 curl -s -X POST localhost:18760/api/pcb/save -H 'Content-Type: application/json' \
   -d '{"session":"<id>"}'
 ```
 
-Python 一键演示（开样例 → 浏览器 → 加线 → 保存）：
+Python 一键演示（开样例 → 浏览器 → 随机多段折线带停顿 → 保存）：
 
 ```bash
 python3 samples/demo_add_track.py
+# 可选：PCB_DEMO_SEED=42 PCB_DEMO_TRACKS=5 PCB_DEMO_PAUSE_TRACK=2
 ```
 
 

@@ -3519,6 +3519,26 @@ function setPageView(page, patch) {
 }
 
 /**
+ * @brief 按工程导体层顺序构造线宽表的显示行，不改变规则草稿及其主键。
+ * @param draft 含规则记录及导体层别名的快照。
+ * @param rule 当前选中的线宽规则名。
+ * @param keyPrefix 显示行键前缀，区分普通线宽与差分线宽。
+ * @returns 当前规则的独立显示行，按数值 layerId 从 Top 到 Bottom 排列。
+ */
+function widthRowsInStackOrder(draft, rule, keyPrefix) {
+  var labels = new Map(draft.layers.map(function (layer) {
+    return [String(layer.id), layer.title];
+  }));
+  // 新层的规则记录会追加到数据库末尾，规则主键顺序不等于板层顺序。
+  return draft.rows.filter(function (row) { return row.rule === rule; })
+    .sort(function (a, b) { return Number(a.layerId) - Number(b.layerId); })
+    .map(function (row) {
+      return Object.assign({}, row, { id: keyPrefix + row.layerId,
+        layer: labels.get(String(row.layerId)) || row.layerId });
+    });
+}
+
+/**
  * @brief 从工作区权威快照构造线宽规则列表和当前规则的层表格。
  * @param page 当前页面，草稿保存在页面会话中，关闭窗口自然丢弃。
  * @param selected 希望选中的规则名，不存在时选择第一项。
@@ -3530,11 +3550,7 @@ function renderWidthRules(page, selected) {
   var names = [];
   draft.rows.forEach(function (row) { if (names.indexOf(row.rule) < 0) names.push(row.rule); });
   var chosen = names.indexOf(selected) >= 0 ? selected : (names[0] || "");
-  var layers = {};
-  draft.layers.forEach(function (layer) { layers[String(layer.id)] = layer.title; });
-  var rows = draft.rows.filter(function (row) { return row.rule === chosen; }).map(function (row) {
-    return Object.assign({}, row, { id: "width-layer-" + row.layerId, layer: layers[row.layerId] || row.layerId });
-  });
+  var rows = widthRowsInStackOrder(draft, chosen, "width-layer-");
   // All 只存在于显示模型；每列分别汇总，不一致时用空白表示混合值。
   if (rows.length) {
     var all = { id: "width-all", layer: "All" };
@@ -3781,10 +3797,7 @@ function renderDesignRules(page, nextState) {
     var names = [];
     draft.rows.forEach(function (r) { if (names.indexOf(r.rule) < 0) names.push(r.rule); });
     var chosen = names.indexOf(view.data.diffSelected) >= 0 ? view.data.diffSelected : (names[0] || "");
-    var labels = {}; draft.layers.forEach(function (r) { labels[r.id] = r.title; });
-    var rows = draft.rows.filter(function (r) { return r.rule === chosen; }).map(function (r) {
-      return Object.assign({}, r, { id: "diff-layer-" + r.layerId, layer: labels[r.layerId] || r.layerId });
-    });
+    var rows = widthRowsInStackOrder(draft, chosen, "diff-layer-");
     var fields = ["defaultWidth", "minWidth", "maxWidth", "neck", "defaultGap", "minGap", "charZ", "neckGap"];
     var titles = ["Default", "Min. width", "Max. width", "Neck", "Default gap", "Min. gap", "Char. Z", "Neck gap"];
     if (rows.length) {
@@ -5005,7 +5018,7 @@ Page({
       this.setData({ showWidthNameEdit: false, widthNameError: "", widthNameText: "", widthRuleName: this.data.widthSelected });
     },
     // 名称输入期间遮罩消费背景点击，不能穿透到规则表格。
-    onWidthNameBackdrop() {},
+    onRulesDialogBackdrop() {},
     /** @brief 确认名称后复用现有草稿编辑；取消或非法名称不修改规则。 */
     onWidthNameConfirm() {
       if (!this.data.showWidthNameEdit || this.data.widthEditDisabled) return;
@@ -7085,7 +7098,8 @@ Page({
     },
     onViaPadMenuCommand(event) {
       this.setData({ showViaPadAddMenu: false, showViaPadSelectionMenu: false });
-      var command = viaDetail(event).command;
+      if (this.data.viaEditDisabled) return;
+      var command = eventDataset(event).command;
       if (command === "add") this.onViaPadAdd();
       if (command === "delete") this.onViaPadDelete();
     },

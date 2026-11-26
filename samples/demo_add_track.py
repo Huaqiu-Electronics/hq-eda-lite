@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""hqpcb-lite 演示：打开样例板 → 浏览器 → 增加走线 → 保存。
+"""hqpcb-lite 演示：打开样例板 → 浏览器 → 随机走线（带停顿）→ 保存。
 
 依赖：本机已安装 Node（用于拉起 hqpcb-lite）；Python 3.9+ 标准库即可。
 
 用法（在 lite/ 目录）：
   python3 samples/demo_add_track.py
+  PCB_DEMO_SEED=42 PCB_DEMO_TRACKS=5 python3 samples/demo_add_track.py
 """
 from __future__ import annotations
 
 import json
+import os
+import random
 import shutil
 import subprocess
 import time
@@ -23,6 +26,14 @@ DEFAULT_PORT = 18760
 BASE = f"http://127.0.0.1:{DEFAULT_PORT}"
 SAMPLE = LITE_ROOT / "samples" / "04_all_basics.hqpcbx"
 WORK = LITE_ROOT / "samples" / "work_04_all_basics.hqpcbx"
+
+# 样例板大致可用区（mm，文档 Y 向上；板框约 0..60 × 0..-40）
+BOARD_X0, BOARD_X1 = 2.0, 58.0
+BOARD_Y0, BOARD_Y1 = -38.0, -2.0
+# 演示停顿（秒）：开浏览器后 / 每条走线后 / 保存前
+PAUSE_AFTER_BROWSER = float(os.environ.get("PCB_DEMO_PAUSE_BROWSER", "2.5"))
+PAUSE_AFTER_TRACK = float(os.environ.get("PCB_DEMO_PAUSE_TRACK", "1.5"))
+PAUSE_BEFORE_SAVE = float(os.environ.get("PCB_DEMO_PAUSE_SAVE", "1.0"))
 
 
 def http_json(method: str, url: str, body: dict | None = None, timeout: float = 30.0):
@@ -80,9 +91,84 @@ def ensure_server() -> subprocess.Popen | None:
     raise SystemExit("hqpcb-lite start timeout")
 
 
+def pause(seconds: float, reason: str) -> None:
+    if seconds <= 0:
+        return
+    print(f"[demo] pause {seconds:.1f}s ({reason})")
+    time.sleep(seconds)
+
+
+def _clamp(v: float, lo: float, hi: float) -> float:
+    return min(hi, max(lo, v))
+
+
+def _next_vertex(
+    rng: random.Random, x: float, y: float
+) -> tuple[float, float]:
+    """从 (x,y) 走出下一段 H/V/45°，尽量留在板内。"""
+    for _ in range(24):
+        kind = rng.choice(("h", "v", "diag"))
+        length = rng.uniform(4.0, 14.0)
+        if kind == "h":
+            x2 = _clamp(x + rng.choice((-1, 1)) * length, BOARD_X0, BOARD_X1)
+            y2 = y
+        elif kind == "v":
+            x2 = x
+            y2 = _clamp(y + rng.choice((-1, 1)) * length, BOARD_Y0, BOARD_Y1)
+        else:
+            sx = rng.choice((-1, 1))
+            sy = rng.choice((-1, 1))
+            step = length / (2**0.5)
+            x2 = _clamp(x + sx * step, BOARD_X0, BOARD_X1)
+            dx = x2 - x
+            y2 = _clamp(y + sy * abs(dx), BOARD_Y0, BOARD_Y1)
+            dy = y2 - y
+            # 夹边后强制 |dx|==|dy|
+            if abs(abs(dx) - abs(dy)) > 1e-9:
+                x2 = _clamp(x + (1 if dx >= 0 else -1) * abs(dy), BOARD_X0, BOARD_X1)
+        if abs(x2 - x) + abs(y2 - y) < 0.5:
+            continue
+        # 最终角锁检查（DBU 级）
+        dx = round((x2 - x) * 1e6)
+        dy = round((y2 - y) * 1e6)
+        if dx == 0 and dy == 0:
+            continue
+        if dx == 0 or dy == 0 or abs(dx) == abs(dy):
+            return round(x2, 3), round(y2, 3)
+    # 兜底：短水平段
+    x2 = _clamp(x + rng.choice((-1, 1)) * 5.0, BOARD_X0, BOARD_X1)
+    return round(x2, 3), round(y, 3)
+
+
+def random_track_mm(rng: random.Random) -> dict:
+    """在板内随机一条多段折线（每段 H/V/45°）。"""
+    n_seg = rng.randint(2, 5)  # 段数 → 顶点数 = n_seg+1
+    x = round(rng.uniform(BOARD_X0, BOARD_X1), 3)
+    y = round(rng.uniform(BOARD_Y0, BOARD_Y1), 3)
+    points = [[x, y]]
+    for _ in range(n_seg):
+        x, y = _next_vertex(rng, x, y)
+        points.append([x, y])
+    width = round(rng.choice((0.15, 0.2, 0.25, 0.3, 0.4)), 3)
+    layer = rng.choice((0, 1))
+    return {
+        "points": points,
+        "width": width,
+        "layer": layer,
+        "net": "GND",
+        "netId": 1,
+    }
+
+
 def main() -> int:
     if not SAMPLE.is_file():
         raise SystemExit(f"sample not found: {SAMPLE}")
+
+    seed_env = os.environ.get("PCB_DEMO_SEED", "").strip()
+    seed = int(seed_env) if seed_env else random.randrange(1, 1_000_000)
+    rng = random.Random(seed)
+    n_tracks = max(1, int(os.environ.get("PCB_DEMO_TRACKS", "3")))
+    print(f"[demo] seed={seed} tracks={n_tracks}")
 
     # 1) 复制样例到工作副本，避免改坏仓库样例
     shutil.copy2(SAMPLE, WORK)
@@ -102,40 +188,32 @@ def main() -> int:
         print(f"[demo] session={sid}")
         print(f"[demo] viewUrl={view}")
 
-        # 3) 打开浏览器
+        # 3) 打开浏览器并停顿，便于观察初始画面
         webbrowser.open(view)
         print("[demo] browser opened")
-        time.sleep(1.0)
+        pause(PAUSE_AFTER_BROWSER, "wait viewer / plugins")
 
-        # 4) 增加走线（水平，符合 45° 角锁）
-        track = http_json(
-            "POST",
-            f"{BASE}/api/pcb/track",
-            {
-                "session": sid,
-                "x1": 5.0,
-                "y1": -5.0,
-                "x2": 25.0,
-                "y2": -5.0,
-                "width": 0.25,
-                "layer": 0,
-                "net": "GND",
-                "netId": 1,
-            },
-        )
-        print("[demo] track =", json.dumps(track.get("track"), ensure_ascii=False))
+        # 4) 逐条随机走线，每条之间停顿
+        for i in range(n_tracks):
+            body = random_track_mm(rng)
+            body["session"] = sid
+            print(f"[demo] track[{i + 1}/{n_tracks}] req =", json.dumps(body, ensure_ascii=False))
+            track = http_json("POST", f"{BASE}/api/pcb/track", body)
+            print(
+                f"[demo] track[{i + 1}/{n_tracks}] =",
+                json.dumps(track.get("track"), ensure_ascii=False),
+            )
+            pause(PAUSE_AFTER_TRACK, "view track on canvas")
 
-        # 5) 保存
+        # 5) 保存前再停一下
+        pause(PAUSE_BEFORE_SAVE, "before save")
         saved = http_json("POST", f"{BASE}/api/pcb/save", {"session": sid})
         print("[demo] saved =", json.dumps(saved.get("saved"), ensure_ascii=False))
         print("[demo] done")
         return 0
     finally:
         if proc is not None:
-            # 演示结束不强制关服，便于继续看浏览器；需要时可取消注释：
-            # try: http_json("POST", f"{BASE}/api/pcb/shutdown")
-            # except Exception: pass
-            # proc.terminate()
+            # 演示结束不强制关服，便于继续看浏览器
             pass
 
 

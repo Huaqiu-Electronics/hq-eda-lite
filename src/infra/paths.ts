@@ -46,24 +46,40 @@ function isAssetsDir(dir) {
 }
 
 /**
- * 默认使用 lite/web（自有前端）。可用 --assets / PCB_WEB_ASSETS 覆盖。
+ * 默认优先 PCB_V5 原始 pcbcloud_view（改源即生效）；
+ * 其次 lite/pcbview（独立 submodule sync）；再回退 lite/web。
  * @param {string} [flagDir]
  * @returns {string}
  */
-function resolveAssetsDir(flagDir) {
+function resolveAssetsDir(flagDir?: string): string {
   const explicit =
     String(flagDir || "").trim() || String(process.env.PCB_WEB_ASSETS || "").trim();
   if (explicit) {
     const abs = path.resolve(explicit);
     if (!isAssetsDir(abs)) {
-      throw new Error("not a lite web assets dir: " + abs + " (need index.html + app.js)");
+      throw new Error(
+        "not a lite web assets dir: " + abs + " (need index.html + app.js|boot.js)"
+      );
     }
     return abs;
   }
+  // monorepo：直接读 Plugins/.../pcbcloud_view，改原始前端无需再 sync
+  const upstream = path.join(
+    repoRoot(),
+    "Plugins",
+    "Buildins",
+    "Common",
+    "AiAgentBase",
+    "preview",
+    "pcbcloud_view"
+  );
+  if (isAssetsDir(upstream)) return upstream;
+  const pcbview = path.join(liteRoot(), "pcbview");
+  if (isAssetsDir(pcbview)) return pcbview;
   const bundled = path.join(liteRoot(), "web");
   if (isAssetsDir(bundled)) return bundled;
   throw new Error(
-    "lite/web assets not found (run from hqpcb-lite tree or set --assets / PCB_WEB_ASSETS)"
+    "pcbcloud_view / lite/pcbview / lite/web not found (checkout PCB_V5 or npm run sync)"
   );
 }
 
@@ -90,11 +106,12 @@ function isPluginsRoot(dir) {
 }
 
 /**
- * 默认使用 lite/plugins（scripts/sync.sh 同步）。
+ * 默认优先 PCB_V5 原始 Plugins/Buildins（改 Left/Property 等即生效）；
+ * 其次 lite/plugins（独立 submodule sync）。
  * @param {string} [flagDir]
  * @returns {string} 空串表示禁用插件下发
  */
-function resolvePluginsRoot(flagDir) {
+function resolvePluginsRoot(flagDir?: string): string {
   const explicit =
     String(flagDir || "").trim() || String(process.env.PCB_WEB_PLUGINS || "").trim();
   if (explicit) {
@@ -102,6 +119,9 @@ function resolvePluginsRoot(flagDir) {
     if (!isPluginsRoot(abs)) throw new Error("not a plugins root: " + abs);
     return abs;
   }
+  // monorepo：直读原始内置插件树
+  const upstream = path.join(repoRoot(), "Plugins", "Buildins");
+  if (isPluginsRoot(upstream)) return upstream;
   const bundled = path.join(liteRoot(), "plugins");
   if (isPluginsRoot(bundled)) return bundled;
   return "";

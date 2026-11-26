@@ -7,42 +7,50 @@
       <dropdown-item command="rename" label="Rename" disabled="{{ widthNoRename }}">Rename</dropdown-item>
     </dropdown-menu>
   </dropdown>
-  <dropdown hq-if="showViaPadAddMenu" trigger="contextmenu" virtual-triggering="true" virtual-coordinate="global" open-model="showViaPadAddMenu" virtual-x="{{ viaPadMenuX }}" virtual-y="{{ viaPadMenuY }}" placement="bottom-start" on-command="onViaPadMenuCommand" on-visible-change="onViaPadMenuVisible">
+  <dropdown hq-if="showViaPadAddMenu" trigger="contextmenu" virtual-triggering="true" virtual-coordinate="global" open-model="showViaPadAddMenu" virtual-x="{{ viaPadMenuX }}" virtual-y="{{ viaPadMenuY }}" placement="bottom-start" on-visible-change="onViaPadMenuVisible">
     <div class="nets-context-menu-trigger"></div>
     <dropdown-menu>
-      <dropdown-item command="add" label="Add" disabled="{{ viaEditDisabled }}">Add</dropdown-item>
+      <div class="via-pad-popup"><div class="menu-command menu-row-0" on-click="onViaPadMenuCommand" data-command="add">Add</div></div>
     </dropdown-menu>
   </dropdown>
-  <dropdown hq-if="showViaPadSelectionMenu" trigger="contextmenu" virtual-triggering="true" virtual-coordinate="global" open-model="showViaPadSelectionMenu" virtual-x="{{ viaPadMenuX }}" virtual-y="{{ viaPadMenuY }}" placement="bottom-start" on-command="onViaPadMenuCommand" on-visible-change="onViaPadMenuVisible">
+  <dropdown hq-if="showViaPadSelectionMenu" trigger="contextmenu" virtual-triggering="true" virtual-coordinate="global" open-model="showViaPadSelectionMenu" virtual-x="{{ viaPadMenuX }}" virtual-y="{{ viaPadMenuY }}" placement="bottom-start" on-visible-change="onViaPadMenuVisible">
     <div class="nets-context-menu-trigger"></div>
     <dropdown-menu>
-      <dropdown-item command="add" label="Add" disabled="{{ viaEditDisabled }}">Add</dropdown-item>
-      <dropdown-item command="delete" label="Delete" disabled="{{ viaEditDisabled }}">Delete</dropdown-item>
+      <div class="via-pad-popup via-pad-popup-selection">
+        <div class="menu-command menu-row-0" on-click="onViaPadMenuCommand" data-command="add">Add</div>
+        <div class="menu-command menu-row-1" on-click="onViaPadMenuCommand" data-command="delete">Delete</div>
+      </div>
     </dropdown-menu>
   </dropdown>
-  <div hq-if="showWidthNameEdit" class="width-name-shade" on-click="onWidthNameBackdrop">
-    <div class="width-name-dialog">
-      <div class="width-name-title">{{ widthNameTitle }}</div>
+  <div hq-if="showWidthNameEdit" class="rules-dialog-shade" on-click="onRulesDialogBackdrop">
+    <div class="rules-dialog width-name-dialog">
+      <div class="rules-dialog-titlebar"></div>
+      <div class="rules-dialog-title width-name-title">{{ widthNameTitle }}</div>
+      <qml-loader class="rules-dialog-drag" source="qml/RulesDialogDrag.qml" />
+      <div class="rules-dialog-close" on-click="onWidthNameCancel">×</div>
       <input class="width-name-input" hq-model="widthNameText" placeholder="Rule name" />
       <div class="width-name-error">{{ widthNameError }}</div>
       <button class="width-name-ok" on-click="onWidthNameConfirm">OK</button>
       <button class="width-name-cancel" on-click="onWidthNameCancel">Cancel</button>
     </div>
   </div>
-  <div hq-if="showViaDialog" class="width-name-shade">
-    <div class="via-edit-dialog">
-      <div class="via-dialog-title">{{ viaDialogTitle }}</div>
+  <div hq-if="showViaDialog" class="rules-dialog-shade" on-click="onRulesDialogBackdrop">
+    <div class="rules-dialog via-edit-dialog">
+      <div class="rules-dialog-titlebar"></div>
+      <div class="rules-dialog-title via-dialog-title">{{ viaDialogTitle }}</div>
+      <qml-loader class="rules-dialog-drag" source="qml/RulesDialogDrag.qml" />
+      <div class="rules-dialog-close" on-click="onViaDialogCancel">×</div>
       <div hq-if="viaNewMode" class="via-new-fields">
         <span>Name</span><input hq-model="viaDialogName" placeholder="Via name" />
         <span>Diameter (mm)</span><input hq-model="viaDiameter" />
         <span>Drill (mm)</span><input hq-model="viaDrill" />
       </div>
       <div hq-if="viaPickMode" class="via-pick-fields">
-        <span>Padstack</span><picker mode="selector" hq-range="viaPickNames" hq-model="viaPickIndex" />
+        <span>Padstack</span><picker mode="selector" option-height="26" hq-range="viaPickNames" hq-model="viaPickIndex" />
         <div hq-if="viaBbMode" class="via-bb-fields">
           <span>Name</span><input hq-model="viaDialogName" placeholder="BB via name" />
-          <span>From</span><picker mode="selector" hq-range="viaLayerNames" hq-model="viaFromIndex" />
-          <span>To</span><picker mode="selector" hq-range="viaLayerNames" hq-model="viaToIndex" />
+          <span>From</span><picker mode="selector" option-height="26" hq-range="viaLayerNames" hq-model="viaFromIndex" />
+          <span>To</span><picker mode="selector" option-height="26" hq-range="viaLayerNames" hq-model="viaToIndex" />
         </div>
       </div>
       <div class="via-dialog-error">{{ viaDialogError }}</div>
@@ -50,12 +58,13 @@
       <button class="via-dialog-cancel" on-click="onViaDialogCancel">Cancel</button>
     </div>
   </div>
-  <div hq-if="showConstraintDialog" class="width-name-shade">
-    <div hq-if="constraintNameOnly" class="netclass-name-dialog">
-      <div class="netclass-name-titlebar"></div>
+  <div hq-if="showConstraintDialog" class="rules-dialog-shade" on-click="onRulesDialogBackdrop">
+    <div hq-if="constraintNameOnly" class="rules-dialog netclass-name-dialog">
+      <div class="rules-dialog-titlebar"></div>
       <image class="netclass-name-icon" src="icons/app.png" />
-      <div class="netclass-name-title">Tips</div>
-      <div class="netclass-name-close" on-click="onConstraintDialogCancel">×</div>
+      <div class="rules-dialog-title netclass-name-title">Tips</div>
+      <qml-loader class="rules-dialog-drag" source="qml/RulesDialogDrag.qml" />
+      <div class="rules-dialog-close" on-click="onConstraintDialogCancel">×</div>
       <div class="netclass-name-label">Please enter a name</div>
       <input class="netclass-name-input" hq-model="constraintDialogName" />
       <button class="netclass-name-ok" on-click="onConstraintDialogConfirm">OK</button>
@@ -64,8 +73,11 @@
         <div class="netclass-name-error">{{ constraintDialogError }}</div>
       </div>
     </div>
-    <div hq-if="constraintMemberEdit" class="constraint-edit-dialog">
-      <div class="constraint-dialog-title">{{ constraintDialogTitle }}</div>
+    <div hq-if="constraintMemberEdit" class="rules-dialog constraint-edit-dialog">
+      <div class="rules-dialog-titlebar"></div>
+      <div class="rules-dialog-title constraint-dialog-title">{{ constraintDialogTitle }}</div>
+      <qml-loader class="rules-dialog-drag" source="qml/RulesDialogDrag.qml" />
+      <div class="rules-dialog-close" on-click="onConstraintDialogCancel">×</div>
       <div class="constraint-dialog-name-label">{{ constraintDialogLabel }}</div>
       <input class="constraint-dialog-name" hq-model="constraintDialogName" />
       <div hq-if="constraintMemberEdit" class="constraint-dialog-members-label">网络 ID（多个 ID 以逗号分隔）</div>
@@ -660,19 +672,19 @@
                   <button class="tool-button via-small-button" on-click="onViaPadAdd" disabled="{{ viaEditDisabled }}">Add</button>
                 </div>
               </div>
-              <div class="list-box qualified-padstack-list">
+              <div class="list-box design-table-surface qualified-padstack-list">
                 <virtual-table class="dark-virtual-table" items="viaPadRows" row-key="id" row-height="22" header-visible="false" selection-mode="multiple" selection-checkboxes="false" style="width:219px;height:90px" on-selection-change="onViaPadSelectionChange" on-cell-rightclick="onViaPadRightClick" on-body-rightclick="onViaPadRightClick">
                   <table-column field="name" title=" " width="219" />
                 </virtual-table>
               </div>
               <div class="section-title qualified-via-title">Qualified via</div>
               <div class="v4-icon-button qualified-via-add" on-click="onViaAdd"><img class="v4-action-icon" src="icons/rule_down.png" /></div>
-              <div class="list-box qualified-via-list">
+              <div class="list-box design-table-surface qualified-via-list">
                 <virtual-table class="dark-virtual-table" items="viaQualifiedRows" row-key="id" row-height="22" header-visible="false" selection-mode="single" selection-checkboxes="false" style="width:219px;height:90px" on-cell-click="onViaClick">
                   <table-column field="name" title=" " width="219" />
                 </virtual-table>
               </div>
-              <div class="form-row via-default-row"><span>Default</span><picker mode="selector" hq-range="viaDefaultNames" hq-model="viaDefaultIndex" on-change="onViaDefault" disabled="{{ viaEditDisabled }}" /></div>
+              <div class="form-row via-default-row"><span>Default</span><picker mode="selector" option-height="24" hq-range="viaDefaultNames" hq-model="viaDefaultIndex" on-change="onViaDefault" disabled="{{ viaEditDisabled }}" /></div>
             </div>
             <div class="via-main">
               <div class="section-header">
@@ -680,7 +692,9 @@
                 <div class="v4-icon-button bb-add-icon" on-click="onViaBbAdd"><img class="v4-action-icon" src="icons/rule_add.png" /></div>
                 <div class="v4-icon-button bb-delete-icon" on-click="onViaBbDelete"><img class="v4-action-icon" src="icons/rule_delete.png" /></div>
               </div>
-              <virtual-table class="dark-virtual-table" items="designViaRows" dynamic-columns="viaBbColumns" row-height="24" style="width:611px;height:240px" row-key="id" selection-mode="single" selection-checkboxes="false" resizable-columns="true" header-font-bold="false" on-cell-edit="onViaBbEdit" on-cell-click="onViaBbClick" />
+              <div class="design-table-surface via-bb-table-wrap">
+                <virtual-table class="dark-virtual-table" items="designViaRows" dynamic-columns="viaBbColumns" row-height="24" style="width:611px;height:240px" row-key="id" selection-mode="single" selection-checkboxes="false" resizable-columns="true" header-font-bold="false" on-cell-edit="onViaBbEdit" on-cell-click="onViaBbClick" />
+              </div>
             </div>
             <div class="padstack-detail-panel">
               <div class="section-tab-label">Padstack spacing</div>
@@ -688,15 +702,19 @@
                 <div class="padstack-picker-area">
                   <div class="padstack-picker-block padstack1-picker">
                     <div class="section-title padstack-picker-title">Padstack1</div>
-                    <virtual-table class="dark-virtual-table padstack-choice-table" items="viaSpace1Rows" row-key="id" row-height="22" header-visible="false" selection-mode="single" selection-checkboxes="false" style="width:219px;height:85px" on-cell-click="onViaSpace1"><table-column field="name" title=" " width="219" /></virtual-table>
+                    <div class="design-table-surface padstack-choice-table">
+                      <virtual-table class="dark-virtual-table" items="viaSpace1Rows" row-key="id" row-height="22" header-visible="false" selection-mode="single" selection-checkboxes="false" style="width:219px;height:85px" on-cell-click="onViaSpace1"><table-column field="name" title=" " width="219" /></virtual-table>
+                    </div>
                   </div>
                   <div class="padstack-picker-block padstack2-picker">
                     <div class="section-title padstack-picker-title">Padstack2</div>
-                    <virtual-table class="dark-virtual-table padstack-choice-table" items="viaSpace2Rows" row-key="id" row-height="22" header-visible="false" selection-mode="single" selection-checkboxes="false" style="width:219px;height:85px" on-cell-click="onViaSpace2"><table-column field="name" title=" " width="219" /></virtual-table>
+                    <div class="design-table-surface padstack-choice-table">
+                      <virtual-table class="dark-virtual-table" items="viaSpace2Rows" row-key="id" row-height="22" header-visible="false" selection-mode="single" selection-checkboxes="false" style="width:219px;height:85px" on-cell-click="onViaSpace2"><table-column field="name" title=" " width="219" /></virtual-table>
+                    </div>
                   </div>
                   <div class="v4-icon-button padstack-add-button" on-click="onViaSpaceAdd"><img class="v4-action-icon" src="icons/add_right.png" /></div>
                 </div>
-                <div class="padstack-spacing-table-wrap">
+                <div class="design-table-surface padstack-spacing-table-wrap">
                   <virtual-table class="dark-virtual-table" items="designPadstackSpacingRows" row-height="23" style="width:297px;height:112px" row-key="id" selection-mode="single" selection-checkboxes="false" header-font-bold="false" on-cell-edit="onViaSpaceEdit" on-cell-click="onViaSpaceClick">
                     <table-column field="padstack1" title="Padstack1" width="98" />
                     <table-column field="padstack2" title="Padstack2" width="101" />
@@ -712,14 +730,14 @@
       <tab-pane name="design.trackWidth"><div class="page-block">
         <div class="track-width-layout">
           <div class="section-title track-width-title">Width rule</div>
-          <div class="rule-list track-width-rule-list">
+          <div class="rule-list design-table-surface track-width-rule-list">
             <virtual-table class="dark-virtual-table" items="widthRules" row-key="id" row-height="22" style="width: 141px; height: 231px" header-visible="false" grid-lines="false" selection-mode="single" selection-checkboxes="false" resizable-columns="false" on-cell-click="onWidthSelect" on-cell-rightclick="onWidthRightClick" on-body-rightclick="onWidthRightClick">
               <table-column field="name" title=" " width="141" />
             </virtual-table>
           </div>
           <div class="track-width-default-label">Default track width</div>
-          <picker class="track-width-default-combo" mode="selector" hq-range="widthRuleNames" hq-model="widthDefaultIndex" on-change="onWidthDefault" disabled="{{ widthEditDisabled }}"></picker>
-          <div class="track-width-table-wrap">
+          <picker class="track-width-default-combo" mode="selector" option-height="24" hq-range="widthRuleNames" hq-model="widthDefaultIndex" on-change="onWidthDefault" disabled="{{ widthEditDisabled }}"></picker>
+          <div class="design-table-surface track-width-table-wrap">
             <virtual-table class="dark-virtual-table" items="designTrackWidthRows" row-height="24" style="width: 502px; height: 231px" row-key="id" resizable-columns="true" header-font-bold="false" on-cell-edit="onCellEdit">
               <table-column field="layer" title=" " width="100" frozen="true" />
               <table-column field="defaultWidth" title="Default" width="100" editable="true" editor-type="number" />
@@ -734,12 +752,12 @@
       <tab-pane name="design.diffTrackWidth"><div class="page-block">
         <div class="diff-track-width-layout">
           <div class="section-title diff-track-width-title">Diff. width rule</div>
-          <div class="rule-list diff-track-width-rule-list">
+          <div class="rule-list design-table-surface diff-track-width-rule-list">
             <virtual-table items="diffRuleRows" row-key="id" row-height="22" header-visible="false" selection-mode="single" selection-checkboxes="false" style="width:141px;height:231px" on-cell-click="onDiffSelect"><table-column field="name" title="Rule" width="141" /></virtual-table>
           </div>
           <div class="diff-track-width-default-label">Default diff. track width</div>
-          <picker class="diff-track-width-default-combo" mode="selector" hq-range="diffRuleNames" hq-model="diffDefaultIndex" on-change="onDiffDefault" disabled="{{ designEditDisabled }}" />
-          <div class="diff-track-width-table-wrap">
+          <picker class="diff-track-width-default-combo" mode="selector" option-height="24" hq-range="diffRuleNames" hq-model="diffDefaultIndex" on-change="onDiffDefault" disabled="{{ designEditDisabled }}" />
+          <div class="design-table-surface diff-track-width-table-wrap">
             <virtual-table class="dark-virtual-table" items="designDiffTrackWidthRows" dynamic-columns="diffColumns" row-height="30" style="width:694px;height:231px" row-key="id" selection-checkboxes="false" resizable-columns="true" header-font-bold="false" on-cell-edit="onDesignCellEdit" />
           </div>
         </div>
@@ -748,13 +766,13 @@
       <tab-pane name="design.spacing"><div class="page-block">
         <div class="spacing-rule-layout">
           <div class="section-title spacing-rule-title">Spacing rule</div>
-          <div class="list-box spacing-rule-list">
+          <div class="list-box design-table-surface spacing-rule-list">
             <virtual-table items="spacingRuleRows" row-key="id" row-height="20" header-visible="false" grid-lines="false" selection-mode="single" selection-checkboxes="false" style="width:73px;height:240px" on-cell-click="onSpacingSelect"><table-column field="name" title="Rule" width="73" /></virtual-table>
           </div>
-          <div class="list-box spacing-layer-list">
+          <div class="list-box design-table-surface spacing-layer-list">
             <virtual-table items="spacingLayerRows" row-key="id" row-height="20" header-visible="false" grid-lines="false" selection-mode="single" selection-checkboxes="false" style="width:73px;height:240px" on-cell-click="onSpacingLayer"><table-column field="name" title="Layer" width="73" /></virtual-table>
           </div>
-          <div class="spacing-table-area">
+          <div class="design-table-surface spacing-table-area">
             <virtual-table class="dark-virtual-table" items="designSpacingRows" dynamic-columns="spacingColumns" row-height="24" style="width:691px;height:240px" row-key="id" selection-checkboxes="false" resizable-columns="true" header-font-bold="false" on-cell-edit="onDesignCellEdit" />
           </div>
           <div class="spacing-combo-grid">
@@ -785,7 +803,7 @@
       <tab-pane name="design.componentSpacing"><div class="page-block">
         <div class="component-spacing-layout">
           <div class="section-title">General</div>
-          <div class="component-spacing-table-wrap">
+          <div class="design-table-surface component-spacing-table-wrap">
             <virtual-table class="dark-virtual-table" items="designComponentSpacingRows" dynamic-columns="componentColumns" row-height="30" style="width:600px;height:182px" row-key="id" header-visible="false" selection-checkboxes="false" resizable-columns="true" on-cell-edit="onDesignCellEdit" />
           </div>
         </div>
@@ -793,13 +811,15 @@
 
       <tab-pane name="design.board"><div class="page-block">
         <div class="v4-small-table-page board-spacing-page">
-          <virtual-table class="dark-virtual-table" items="designBoardRows" dynamic-columns="boardColumns" row-height="30" style="width:780px;height:184px" row-key="id" selection-checkboxes="false" resizable-columns="true" header-font-bold="false" on-cell-edit="onDesignCellEdit" />
+          <div class="design-table-surface board-spacing-table-wrap">
+            <virtual-table class="dark-virtual-table" items="designBoardRows" dynamic-columns="boardColumns" row-height="30" style="width:780px;height:184px" row-key="id" selection-checkboxes="false" resizable-columns="true" header-font-bold="false" on-cell-edit="onDesignCellEdit" />
+          </div>
         </div>
       </div></tab-pane>
 
       <tab-pane name="design.viaOnSmdPad"><div class="page-block">
         <div class="via-on-smd-page">
-          <div class="via-on-smd-pin"><span class="smd-allowed-label">Via On SMD Pin:</span><picker class="smd-allowed-picker" mode="selector" hq-range="smdChoices" hq-model="smdAllowedIndex" on-change="onSmdAllowed" disabled="{{ designEditDisabled }}" /></div>
+          <div class="via-on-smd-pin"><span class="smd-allowed-label">Via On SMD Pin:</span><picker class="smd-allowed-picker" mode="selector" option-height="20" hq-range="smdChoices" hq-model="smdAllowedIndex" on-change="onSmdAllowed" disabled="{{ designEditDisabled }}" /></div>
           <div class="smd-options">
             <div class="smd-check-row" on-click="onSmdToggle" data-id="23"><img class="smd-check-icon" src="{{ smdBlindIcon }}" /><span class="smd-check-label">Blind Via Required</span></div>
             <div class="smd-check-row" on-click="onSmdToggle" data-id="24"><img class="smd-check-icon" src="{{ smdFullyIcon }}" /><span class="smd-check-label">Fully Required</span></div>

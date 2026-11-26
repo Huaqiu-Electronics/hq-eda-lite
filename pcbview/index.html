@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>PCBView</title>
+<link rel="stylesheet" href="./webview/pcbView.css"/>
+<style>
+  /* 首屏禁止整页纵向滚动：壳占满视口，溢出只在内部面板。 */
+  html, body {
+    margin: 0; padding: 0; height: 100%; width: 100%;
+    overflow: hidden; overscroll-behavior: none;
+  }
+  /* WebView 壳：对齐 PCB_V5 菜单/工具栏/底栏 dock/状态栏 */
+  .shell {
+    --hq-tab-bg: #2a2f36;
+    --hq-tab-text: #c9d3de;
+    --hq-tab-selected-bg: #2f8ed8;
+    --hq-tab-selected-text: #ffffff;
+    --hq-control-hover-bg: #3a424e;
+    --hqml-button-selected-color: #ffffff;
+    height: 100%; max-height: 100%;
+    overflow: hidden;
+    grid-template-rows: 32px 28px 32px 1fr 24px;
+  }
+  .shell[data-theme="light"] {
+    --bg: #f4f6f8; --panel: #ffffff; --panel-2: #eef2f7; --line: #d5dde8;
+    --text: #1a2332; --muted: #5a6a7e; --accent: #2f6fed;
+    --hq-tab-bg: #D1D8E8;
+    --hq-tab-text: #202020;
+    --hq-tab-selected-bg: #3295E6;
+    --hq-control-hover-bg: #B6D7F2;
+  }
+  /* 壳条：浅色时 titlebar/menubar/toolbar/statusbar/dockTab 跟主题翻。 */
+  .shell[data-theme="light"] .titlebar {
+    background: #e8ecf2; color: var(--text);
+  }
+  .shell[data-theme="light"] .titlebar .brand { color: #2f6fed; }
+  .shell[data-theme="light"] .titlebar .title { color: var(--text); }
+  .shell[data-theme="light"] .menubar {
+    background: #eef2f7; color: var(--muted);
+  }
+  .shell[data-theme="light"] .menu-root:hover > .menu-label,
+  .shell[data-theme="light"] .menu-root.open > .menu-label {
+    background: #dce3ee; color: var(--text);
+  }
+  .shell[data-theme="light"] .menu-popup {
+    background: #ffffff; border-color: var(--line);
+    box-shadow: 0 8px 24px rgba(26, 35, 50, 0.18);
+  }
+  .shell[data-theme="light"] .menu-item:hover {
+    background: #e8ecf2; color: var(--text);
+  }
+  .toolbar {
+    display: flex; gap: 6px; align-items: center; flex-wrap: nowrap;
+    padding: 0 8px; background: #191c21; border-bottom: 1px solid var(--line);
+    overflow-x: auto;
+  }
+  .shell[data-theme="light"] .toolbar { background: #eef2f7; }
+  .shell[data-theme="light"] .statusbar {
+    background: #e8ecf2; color: var(--muted); border-top-color: var(--line);
+  }
+  .shell[data-theme="light"] .dock-tabs {
+    background: #eef2f7; border-top-color: var(--line);
+  }
+  .shell[data-theme="light"] .dock-tabs button {
+    color: var(--muted); background: transparent;
+  }
+  .shell[data-theme="light"] .dock-tabs button.active {
+    color: var(--text); box-shadow: inset 0 -2px 0 var(--accent);
+  }
+  .shell[data-theme="light"] .left,
+  .shell[data-theme="light"] .right {
+    background: var(--panel);
+  }
+  .toolbar button, .toolbar select {
+    appearance: none; border: 1px solid var(--line); background: var(--panel-2);
+    color: var(--text); border-radius: 2px; height: 24px; padding: 0 8px;
+    font: inherit; font-size: 12px; cursor: pointer;
+  }
+  .toolbar button.active, .toolbar button:hover { border-color: var(--accent); }
+  .toolbar .spacer { flex: 1; }
+  .toolbar .muted { color: var(--muted); font-size: 12px; }
+  .shell .body {
+    display: grid;
+    grid-template-columns: 300px 1fr 320px;
+    min-height: 0;
+    transition: grid-template-columns 0.15s ease;
+  }
+  .shell .body.left-collapsed { grid-template-columns: 0 1fr 320px; }
+  .shell .body.right-collapsed { grid-template-columns: 300px 1fr 0; }
+  .shell .body.left-collapsed.right-collapsed { grid-template-columns: 0 1fr 0; }
+  .shell .body.left-collapsed .left,
+  .shell .body.right-collapsed .right {
+    overflow: hidden; border: 0; min-width: 0; padding: 0;
+  }
+  .workspace { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+  .workspace .drawer-fab {
+    position: absolute; top: 50%; z-index: 6; transform: translateY(-50%);
+    width: 18px; height: 48px; padding: 0; border: 1px solid var(--line);
+    background: var(--panel); color: var(--muted); cursor: pointer; font-size: 12px;
+  }
+  .workspace .drawer-fab.left { left: 0; border-radius: 0 4px 4px 0; }
+  .workspace .drawer-fab.right { right: 0; border-radius: 4px 0 0 4px; }
+  #pcb-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #pcb-3d.board3d-host { position: absolute; inset: 0; }
+  #pcb-select-band {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    pointer-events: none; display: none; z-index: 3;
+  }
+  #pcb-ctx-menu {
+    position: fixed; z-index: 1000; min-width: 168px; display: none;
+    background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.35); padding: 4px 0;
+  }
+  #pcb-ctx-menu .pcb-ctx-item {
+    display: block; width: 100%; text-align: left; border: 0; background: transparent;
+    color: inherit; padding: 6px 12px; cursor: pointer; font: inherit;
+  }
+  #pcb-ctx-menu .pcb-ctx-item:hover { background: var(--accent); color: #fff; }
+  #pcb-ctx-menu .pcb-ctx-sep { height: 1px; margin: 4px 0; background: var(--line); }
+  /* 仅约束右侧 dock 栈内 pane；勿用裸 .right-pane（会误伤 LayerStack HQML 内部同名 class）。 */
+  .right-stack > .right-pane {
+    display: none; flex: 1; min-height: 0; overflow: hidden; flex-direction: column;
+  }
+  .right-stack > .right-pane.active { display: flex; }
+  /* 非活动右栏彻底不占位，避免与属性栏对半分高。 */
+  .right-stack > .right-pane:not(.active) {
+    display: none !important; flex: 0 0 0 !important;
+    height: 0 !important; min-height: 0 !important; max-height: 0 !important;
+    overflow: hidden !important; pointer-events: none;
+  }
+  .right-stack > .right-pane.active {
+    display: flex !important; flex: 1 1 auto !important;
+    min-height: 0 !important; height: auto !important; max-height: none !important;
+    align-self: stretch;
+  }
+  #pcb-plugin-panel { min-height: 0; }
+  /* 属性栏锁宽并吃满 dock 剩余高度。 */
+  /* 属性栏：吃满右侧 dock 剩余高度（命令栏隐藏时不占位）。 */
+  .right, .right-stack {
+    display: flex !important; flex-direction: column !important;
+    min-height: 0 !important; height: 100% !important; align-self: stretch;
+  }
+  #pcb-props {
+    display: flex !important; flex-direction: column !important;
+    overflow: hidden; min-width: 0; max-width: 100%;
+    flex: 1 1 auto !important; min-height: 0 !important; height: 100% !important;
+  }
+  #pcb-props > * {
+    min-width: 0; max-width: 100%; min-height: 0;
+    flex: 1 1 auto !important; height: 100% !important; box-sizing: border-box;
+  }
+  #pcb-props .prop-page { width: 100%; max-width: 100%; overflow: auto; }
+  /* Property HQML：仅活动页 flex；勿对全部 .select-tab-page 强制 display（会盖过 hidden）。 */
+  #pcb-props > .web-hqml-root,
+  .web-hqml-root,
+  .web-hqml-root .property-page,
+  .web-hqml-root .property-tabs,
+  .web-hqml-root .web-hqml-tabs {
+    display: flex; flex-direction: column;
+    min-height: 0; height: 100% !important; flex: 1 1 auto !important;
+    box-sizing: border-box; overflow: hidden;
+  }
+  .web-hqml-root .select-tab-page[hidden] {
+    display: none !important;
+  }
+  .web-hqml-root .select-tab-page:not([hidden]) {
+    display: flex; flex-direction: column;
+    min-height: 0; flex: 1 1 auto; overflow: hidden; box-sizing: border-box;
+  }
+  .web-hqml-root .web-hqml-tab-bar {
+    display: flex; flex: 0 0 auto; gap: 2px; padding: 6px 8px 0;
+  }
+  .web-hqml-root .web-hqml-tab-btn {
+    appearance: none; border: 0; background: var(--hq-tab-bg); color: var(--hq-tab-text);
+    padding: 4px 12px; font: inherit; font-size: 12px; cursor: pointer; border-radius: 2px 2px 0 0;
+  }
+  .web-hqml-root .web-hqml-tab-btn.active {
+    background: var(--hq-tab-selected-bg); color: #fff;
+  }
+  .web-hqml-root .web-hqml-tab-pane[hidden] {
+    display: none !important;
+  }
+  .web-hqml-root .web-hqml-tab-pane:not([hidden]) {
+    flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column;
+  }
+  /* WebView 覆盖桌面固定高度：过滤区随内容增高，表在剩余空间内滚动。 */
+  .web-hqml-root .select-action-box {
+    display: flex; flex-direction: column; gap: 4px;
+    height: auto !important; min-height: 0 !important; max-height: none !important;
+    flex: 0 0 auto; overflow: visible; position: relative; z-index: 1;
+  }
+  .web-hqml-root .select-action-row {
+    display: flex; flex-direction: row; flex-wrap: wrap;
+    gap: 4px; height: auto !important; min-height: 20px; align-items: center;
+    overflow: visible;
+  }
+  .web-hqml-root .select-filter-button {
+    display: inline-flex; align-items: center; justify-content: center;
+    height: 22px !important; min-height: 22px !important; max-width: 100%;
+    padding: 0 6px !important; flex: 0 0 auto;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    border: 1px solid var(--line); border-radius: 2px;
+    background: var(--hq-tab-bg); color: var(--hq-tab-text); cursor: pointer;
+    font: inherit; font-size: 11px; box-sizing: border-box;
+  }
+  .web-hqml-root .select-filter-button[selected="true"],
+  .web-hqml-root .select-filter-button.selected {
+    background: var(--hq-tab-selected-bg); color: #fff; border-color: var(--hq-tab-selected-bg);
+  }
+  .web-hqml-root .select-summary { flex: 0 0 auto; }
+  .web-hqml-root .select-property-table,
+  .web-hqml-root .web-hqml-vtable {
+    position: relative; z-index: 0;
+    height: auto !important; min-height: 120px !important;
+    max-height: none !important; flex: 1 1 auto !important; overflow: auto;
+  }
+  /* 覆盖 Property HQSS / 内联固定 550px，表随 dock 拉高。 */
+  #pcb-props .select-property-table,
+  #pcb-props .web-hqml-vtable {
+    height: auto !important; min-height: 160px !important;
+    max-height: none !important; flex: 1 1 auto !important;
+  }
+  .web-hqml-root .select-footer { flex: 0 0 auto; }
+  .web-hqml-vtable table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .web-hqml-vtable th, .web-hqml-vtable td {
+    padding: 3px 6px; border-bottom: 1px solid var(--line); text-align: left;
+  }
+  .web-hqml-vtable th { position: sticky; top: 0; background: var(--panel); color: var(--muted); }
+  .pcb-mp-modal-overlay {
+    position: fixed; inset: 0; z-index: 2000; background: rgba(0,0,0,.55);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .pcb-mp-modal {
+    display: flex; flex-direction: column;
+    /* 实色，避免 LayerStack HQML 未铺底时整窗透明。 */
+    background: #2a2f36; background: var(--panel, #2a2f36);
+    color: #d7dee6; color: var(--text, #d7dee6);
+    border: 1px solid #3a424e; border: 1px solid var(--line, #3a424e);
+    border-radius: 8px;
+    box-shadow: 0 16px 48px rgba(0,0,0,.55); overflow: hidden;
+  }
+  .pcb-mp-modal-title {
+    flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 12px; border-bottom: 1px solid var(--line, #3a424e); font-weight: 600;
+    background: #23282f;
+  }
+  .pcb-mp-modal-close {
+    appearance: none; border: 0; background: transparent; color: var(--muted, #8b96a5);
+    font-size: 20px; line-height: 1; cursor: pointer;
+  }
+  .pcb-mp-modal-body {
+    flex: 1; min-height: 0; overflow: auto; padding: 0;
+    background: #373737;
+  }
+  .pcb-mp-modal-body .web-hqml-root { height: 100%; background: #373737; }
+  /* Constraints：HQSS 绝对定位依赖固定画布；禁止 body 滚动打散上下 workbench。 */
+  #pcb-constraints-modal .pcb-mp-modal-body {
+    overflow: hidden;
+    background: #383838;
+  }
+  #pcb-constraints-modal .pcb-mp-modal-body .web-hqml-root {
+    overflow: hidden;
+    position: relative;
+  }
+  #pcb-constraints-modal .web-hqml-root .constraints-page {
+    position: relative;
+    width: 1060px;
+    height: 779px;
+    overflow: hidden;
+    font-family: "SourceHanSans", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  #pcb-constraints-modal .web-hqml-tab-bar {
+    display: flex; flex-wrap: nowrap; gap: 1px; flex: 0 0 auto;
+  }
+  #pcb-constraints-modal .web-hqml-tab-btn {
+    appearance: none; border: 0; padding: 0 10px; height: 24px; font-size: 12px;
+    background: var(--hq-tab-bg, #444); color: var(--hq-tab-text, #fff); cursor: pointer;
+  }
+  #pcb-constraints-modal .web-hqml-tab-btn.active {
+    background: var(--hq-tab-selected-bg, #2f8ed8); color: #fff;
+  }
+  /* LayerStack 表：保证 qml-loader 转换的 HTML 表可见，不被空壳盖住。 */
+  .pcb-mp-modal-body .layer-stack-table,
+  .pcb-mp-modal-body .web-hqml-qml-loader,
+  .pcb-mp-modal-body .web-layer-stack-grid {
+    display: block !important; min-height: 280px !important;
+    overflow: auto !important; visibility: visible !important;
+  }
+  .pcb-mp-modal-body .web-layer-stack-grid table {
+    display: table !important; width: 100%;
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "./webview/vendor/three/three.module.js",
+    "three/examples/jsm/controls/OrbitControls.js": "./webview/vendor/three/examples/jsm/controls/OrbitControls.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="pcbview-root" class="shell" data-theme="dark" data-lang="zh">
+  <div class="titlebar">
+    <div class="brand" id="pcb-brand">华秋EDA</div>
+    <div class="title" id="pcb-title">PCBView</div>
+    <div class="actions">
+      <span id="pcb-readonly" class="muted" style="display:none;border:1px solid var(--line);border-radius:4px;padding:2px 6px;font-size:11px">只读</span>
+    </div>
+  </div>
+  <div class="menubar" id="pcb-menubar" role="menubar"></div>
+  <div class="toolbar" id="pcb-toolbar">
+    <button type="button" data-mode="2d" class="active">2D</button>
+    <button type="button" data-mode="3d">3D</button>
+    <button type="button" id="btn-zin" title="Zoom in">+</button>
+    <button type="button" id="btn-zout" title="Zoom out">−</button>
+    <button type="button" id="btn-fit" data-i18n="fit">适应</button>
+    <button type="button" id="btn-flip" data-i18n="flip">翻转显示</button>
+    <button type="button" id="btn-ruler" title="Ruler">Ruler</button>
+    <button type="button" id="btn-layer-stack" title="Layer Stack">层叠</button>
+    <button type="button" id="btn-theme" data-i18n="theme">浅色</button>
+    <button type="button" id="btn-lang">EN</button>
+    <select id="sel-unit" title="Unit">
+      <option value="mm">mm</option>
+      <option value="mil">mil</option>
+      <option value="inch">inch</option>
+      <option value="cm">cm</option>
+    </select>
+    <span class="spacer"></span>
+    <span class="muted" id="unit-hint">单位 mm · Y 向上</span>
+  </div>
+  <div class="body" id="pcb-body">
+    <aside class="left" id="drawer-left" aria-label="left-dock">
+      <div class="left-stack">
+        <div id="panel-layers" class="left-panel"></div>
+        <div id="panel-browser" class="object-browser" style="display:none"></div>
+        <div id="pcb-layers" style="display:none"></div>
+      </div>
+      <div class="dock-tabs dock-tabs-bottom" id="left-dock-tabs">
+        <button type="button" data-left-tab="browser">对象浏览器</button>
+        <button type="button" data-left-tab="layers" class="active">层</button>
+      </div>
+    </aside>
+    <div class="workspace">
+      <button type="button" class="drawer-fab left" id="btn-drawer-left" title="折叠左侧">‹</button>
+      <canvas id="pcb-canvas" class="canvas"></canvas>
+      <canvas id="pcb-measure-overlay" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:2"></canvas>
+      <svg id="pcb-select-band" aria-hidden="true">
+        <rect id="pcb-select-band-rect" class="select-band" fill="none"/>
+        <line id="pcb-select-band-x1" class="select-band-x"/>
+        <line id="pcb-select-band-x2" class="select-band-x"/>
+      </svg>
+      <div id="pcb-3d" class="board3d-host view-off"></div>
+      <button type="button" class="drawer-fab right" id="btn-drawer-right" title="折叠右侧">›</button>
+    </div>
+    <div id="pcb-ctx-menu" role="menu" aria-hidden="true"></div>
+    <aside class="right" id="drawer-right" aria-label="right-dock">
+      <div class="right-stack">
+        <div id="pcb-plugin-panel" class="right-pane command-panel" data-right-pane="command">
+          <div class="muted" id="pcb-command-empty" style="padding:8px">Ruler / 命令面板</div>
+        </div>
+        <div id="pcb-props" class="right-pane property-panel active" data-right-pane="property"></div>
+      </div>
+      <div class="dock-tabs dock-tabs-bottom" id="right-dock-tabs">
+        <button type="button" data-dock-right="command">命令</button>
+        <button type="button" data-dock-right="property" class="active">属性</button>
+      </div>
+    </aside>
+  </div>
+  <div class="statusbar" id="pcb-statusbar">
+    <span class="mono" id="sb-xy">X: —  Y: —</span>
+    <span id="sb-sel">Sel: 0</span>
+    <span id="sb-unit">Unit: mm</span>
+    <span class="path" id="pcb-status">…</span>
+  </div>
+</div>
+<script>
+  (function () {
+    var cfg = window.__PCBVIEW__ || {};
+    var qs = new URLSearchParams(location.search || "");
+    var session = qs.get("session");
+    var path = qs.get("path");
+    if (session) {
+      cfg.sceneUrl = "/api/pcb/scene?session=" + encodeURIComponent(session);
+      cfg.session = session;
+      if (path) {
+        var slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+        cfg.title = slash >= 0 ? path.slice(slash + 1) : path;
+      } else {
+        cfg.title = "session " + session;
+      }
+    } else if (path) {
+      cfg.sceneUrl = "/api/pcb/scene?path=" + encodeURIComponent(path);
+      var slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+      cfg.title = slash >= 0 ? path.slice(slash + 1) : path;
+    }
+    var ro = qs.get("readonly");
+    if (ro === null || ro === "") {
+      cfg.readonly = false;
+    } else {
+      cfg.readonly = ro === "1" || ro === "true";
+    }
+    if (!cfg.sceneUrl) cfg.sceneUrl = "./stream.ndjson.gz";
+    if (!cfg.title) cfg.title = document.title || "PCBView";
+    window.__PCBVIEW__ = cfg;
+    var t = document.getElementById("pcb-title");
+    if (t) t.textContent = cfg.title;
+  })();
+</script>
+<script type="module" src="./boot.js?v=aot-tabs-1"></script>
+</body>
+</html>
