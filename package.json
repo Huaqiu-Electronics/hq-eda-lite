@@ -9,7 +9,7 @@
   },
   "main": "./dist/src/app/index.js",
   "scripts": {
-    "build": "tsc -p tsconfig.json && tsc -p web/tsconfig.json",
+    "build": "tsc -p tsconfig.json && tsc -p web/tsconfig.json && node scripts/copy-runtime-assets.mjs",
     "start": "npm run build && node dist/bin/hqpcb-lite.js",
     "lite": "tsx bin/hqpcb-lite.ts",
     "dev": "tsx bin/hqpcb-lite.ts",

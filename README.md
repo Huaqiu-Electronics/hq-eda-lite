@@ -7,11 +7,11 @@ Node.js **独立** HTTP + 会话网关：纯本机打开 `.hqpcb` / `.hqpcbx`，
 ```text
 lite/
   bin/hqpcb-lite.ts              # CLI 入口（源）
-  dist/                          # tsc 输出（npm run build）
-  pcbview/                       # 独立仓 sync 副本（monorepo 下优先读原始 pcbcloud_view）
-  web/app.ts                     # 精简 Canvas 回退（--assets web）
-  samples/04_all_basics.hqpcbx   # Swagger / 冒烟示例板
-  plugins/                       # 独立仓 sync 副本（monorepo 下优先读 Plugins/Buildins）
+  dist/                          # tsc + 静态资源（web/pcbview/plugins/samples）
+  pcbview/                       # sync 副本；build 拷入 dist/；monorepo 优先读原始 pcbcloud_view
+  web/app.ts                     # 精简 Canvas 回退（--assets web）；build 拷入 dist/
+  samples/04_all_basics.hqpcbx   # 样例板；build 拷入 dist/
+  plugins/                       # sync 副本；build 拷入 dist/；monorepo 优先读 Plugins/Buildins
   openapi.json                   # OpenAPI 快照（sync 生成）
   client/python/hqpcb_lite/      # Python REST client（sync 由 OpenAPI 生成）
   scripts/sync.sh|.cmd           # 同步插件 + pcbview + Python client

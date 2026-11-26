@@ -6,26 +6,66 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 
-/** @returns {string} lite/ 根目录（兼容 src/ 与 dist/src/）。 */
-function liteRoot(): string {
+/**
+ * 含 package.json 的包根（lite/），用于定位宿主仓；与 dist 运行根分离。
+ * @param {string} dir
+ * @returns {boolean}
+ */
+function isPackageRootDir(dir: string): boolean {
+  return (
+    fs.existsSync(path.join(dir, "package.json")) &&
+    (fs.existsSync(path.join(dir, "web")) ||
+      fs.existsSync(path.join(dir, "bin")) ||
+      fs.existsSync(path.join(dir, "dist")))
+  );
+}
+
+/**
+ * dist 运行根：build 后拷入了 web/pcbview/plugins。
+ * @param {string} dir
+ * @returns {boolean}
+ */
+function isDistRuntimeDir(dir: string): boolean {
+  const hasUi =
+    fs.existsSync(path.join(dir, "web")) ||
+    fs.existsSync(path.join(dir, "pcbview"));
+  if (!hasUi) return false;
+  return (
+    fs.existsSync(path.join(dir, "RUNTIME_ASSETS.json")) ||
+    fs.existsSync(path.join(dir, "bin", "hqpcb-lite.js"))
+  );
+}
+
+/** @returns {string} 包根 lite/（含 package.json）。 */
+function packageRoot(): string {
   let dir = __dirname;
   for (let i = 0; i < 8; i++) {
-    if (
-      fs.existsSync(path.join(dir, "package.json")) &&
-      fs.existsSync(path.join(dir, "web"))
-    ) {
-      return dir;
-    }
+    if (isPackageRootDir(dir)) return dir;
     const parent = path.resolve(dir, "..");
     if (parent === dir) break;
     dir = parent;
   }
-  throw new Error("lite root not found from " + __dirname);
+  throw new Error("package root not found from " + __dirname);
 }
 
-/** @returns {string} 仓库根（lite/ 的上一级；submodule 场景下为宿主仓）。 */
-function repoRoot() {
-  return path.resolve(liteRoot(), "..");
+/**
+ * 运行期资源根：优先 dist/（自包含），否则 lite/。
+ * @returns {string}
+ */
+function liteRoot(): string {
+  let dir = __dirname;
+  for (let i = 0; i < 8; i++) {
+    if (isDistRuntimeDir(dir)) return dir;
+    const parent = path.resolve(dir, "..");
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return packageRoot();
+}
+
+/** @returns {string} 仓库根（packageRoot 的上一级；submodule 场景下为宿主仓）。 */
+function repoRoot(): string {
+  return path.resolve(packageRoot(), "..");
 }
 
 /**
@@ -46,8 +86,11 @@ function isAssetsDir(dir) {
 }
 
 /**
- * 默认优先 PCB_V5 原始 pcbcloud_view（改源即生效）；
- * 其次 lite/pcbview（独立 submodule sync）；再回退 lite/web。
+ * 资源目录优先级：
+ * 1) --assets / PCB_WEB_ASSETS
+ * 2) monorepo 原始 pcbcloud_view（开发改源）
+ * 3) 运行根下 pcbview（lite/ 或 dist/）
+ * 4) 运行根下 web
  * @param {string} [flagDir]
  * @returns {string}
  */
@@ -63,6 +106,7 @@ function resolveAssetsDir(flagDir?: string): string {
     }
     return abs;
   }
+  const root = liteRoot();
   // monorepo：直接读 Plugins/.../pcbcloud_view，改原始前端无需再 sync
   const upstream = path.join(
     repoRoot(),
@@ -74,12 +118,14 @@ function resolveAssetsDir(flagDir?: string): string {
     "pcbcloud_view"
   );
   if (isAssetsDir(upstream)) return upstream;
-  const pcbview = path.join(liteRoot(), "pcbview");
+  const pcbview = path.join(root, "pcbview");
   if (isAssetsDir(pcbview)) return pcbview;
-  const bundled = path.join(liteRoot(), "web");
+  const bundled = path.join(root, "web");
   if (isAssetsDir(bundled)) return bundled;
   throw new Error(
-    "pcbcloud_view / lite/pcbview / lite/web not found (checkout PCB_V5 or npm run sync)"
+    "pcbcloud_view / pcbview / web not found under " +
+      root +
+      " (npm run sync && npm run build)"
   );
 }
 
@@ -106,8 +152,7 @@ function isPluginsRoot(dir) {
 }
 
 /**
- * 默认优先 PCB_V5 原始 Plugins/Buildins（改 Left/Property 等即生效）；
- * 其次 lite/plugins（独立 submodule sync）。
+ * 插件根优先级：显式 → monorepo Plugins/Buildins → 运行根 plugins（lite/ 或 dist/）。
  * @param {string} [flagDir]
  * @returns {string} 空串表示禁用插件下发
  */
@@ -182,4 +227,15 @@ function defaultPortFile() {
   return path.join(xdg, "hqpcb", "web-local.json");
 }
 
-export { liteRoot, repoRoot, resolveAssetsDir, resolvePluginsRoot, resolveExtractBin, validateBoardPath, defaultPortFile, isAssetsDir, isPluginsRoot };
+export {
+  liteRoot,
+  packageRoot,
+  repoRoot,
+  resolveAssetsDir,
+  resolvePluginsRoot,
+  resolveExtractBin,
+  validateBoardPath,
+  defaultPortFile,
+  isAssetsDir,
+  isPluginsRoot,
+};
