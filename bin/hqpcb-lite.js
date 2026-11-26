@@ -14,7 +14,7 @@ function usage() {
   process.stderr.write(
     "usage: hqpcb-lite [flags]\n" +
       "  --listen ADDR          默认 127.0.0.1:0\n" +
-      "  --assets DIR           pcbcloud_view（或 PCB_WEB_ASSETS）\n" +
+      "  --assets DIR           前端目录（默认 lite/web；或 PCB_WEB_ASSETS）\n" +
       "  --plugins DIR          插件根（默认 lite/plugins；或 PCB_WEB_PLUGINS）\n" +
       "  --board PATH           启动时创建首个会话（.hqpcb/.hqpcbx）\n" +
       "  --session-mode MODE    multi|single（默认 multi；或 PCB_LITE_SESSION_MODE）\n" +

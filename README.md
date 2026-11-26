@@ -1,12 +1,13 @@
 # hqpcb-lite
 
-Node.js **独立** HTTP + 会话网关：纯本机打开 `.hqpcb` / `.hqpcbx`，服务浏览器 `pcbcloud_view`。**仅 REST**，不依赖 `PCB_V5_Service` / Arrow / RPC。
+Node.js **独立** HTTP + 会话网关：纯本机打开 `.hqpcb` / `.hqpcbx`，自带 `lite/web` 2D 查看器。**仅 REST**，不依赖 `PCB_V5_Service` / Arrow / RPC / `AiAgentBase`。
 
 ## 目录层次
 
 ```text
 lite/
   bin/hqpcb-lite.js
+  web/                           # ★ 自有前端（Canvas Scene 查看器）
   samples/04_all_basics.hqpcbx   # Swagger / 冒烟示例板
   plugins/                       # 运行期插件树
   openapi.json                   # OpenAPI 快照（sync 生成）
@@ -91,6 +92,6 @@ OpenAPI：`/openapi.json`（与仓库内 `openapi.json` 同源生成）。示例
 | `/openapi.json` | OpenAPI 3 文档 |
 | `POST/GET /api/session` | 申请 / 列举 |
 | `GET/DELETE /api/session/:id` | 查询 / 关闭 |
-| `/pcbview?session=&path=` | 浏览器壳 |
+| `/pcbview?session=&path=` | 自有 2D 查看器（lite/web） |
 | `/api/pcb/scene?session=` 或 `path=` | Scene |
 | `/api/pcb/events?session=` | 会话 SSE |

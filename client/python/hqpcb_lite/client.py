@@ -217,7 +217,7 @@ class HqpcbLiteClient:
         return self._request("GET", path, json_body=payload, **kwargs)
 
     def get_pcbview(self, session: Optional[str] = None, path: Optional[str] = None, readonly: Optional[str] = None, **kwargs: Any) -> Any:
-        """浏览器 pcbcloud_view 壳 (GET /pcbview)."""
+        """lite 自有 PCB 查看器 (GET /pcbview)."""
         path = "/pcbview"
         q: Dict[str, str] = {}
         if session is not None:

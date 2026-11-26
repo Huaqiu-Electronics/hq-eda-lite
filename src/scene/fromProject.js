@@ -1,5 +1,5 @@
 /**
- * ORM ProjectTables → pcbcloud_view Cloud Scene / NDJSON.gz（业务投影，非 ORM）。
+ * ORM ProjectTables → Cloud Scene NDJSON.gz（lite/web 与兼容 fmt=17）。
  */
 "use strict";
 

@@ -144,7 +144,7 @@ class SessionHub {
    */
   toPublic(rec) {
     const ro = rec.readonly ? "1" : "0";
-    // path= 保留给 pcbcloud_view boot；session= 供 API/SSE 绑定会话。
+    // path= 保留给 web 查看器；session= 供 API/SSE 绑定会话。
     const viewUrl =
       this.baseUrl +
       "/pcbview?session=" +

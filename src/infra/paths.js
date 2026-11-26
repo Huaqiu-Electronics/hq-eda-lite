@@ -1,5 +1,6 @@
 /**
- * 解析 pcbcloud_view / lite/plugins / pcbview-extract / 仓库根。
+ * 解析 lite/web 前端资源、lite/plugins、可选 pcbview-extract。
+ * 不依赖 Common/AiAgentBase。
  */
 "use strict";
 
@@ -9,11 +10,10 @@ const os = require("os");
 
 /** @returns {string} lite/ 根目录。 */
 function liteRoot() {
-  // lite/src/infra → 上两级到 lite/
   return path.resolve(__dirname, "..", "..");
 }
 
-/** @returns {string} 仓库根（lite/ 的上一级）。 */
+/** @returns {string} 仓库根（lite/ 的上一级；submodule 场景下为宿主仓）。 */
 function repoRoot() {
   return path.resolve(liteRoot(), "..");
 }
@@ -27,7 +27,8 @@ function isAssetsDir(dir) {
     if (!fs.statSync(dir).isDirectory()) return false;
     return (
       fs.existsSync(path.join(dir, "index.html")) &&
-      fs.existsSync(path.join(dir, "boot.js"))
+      (fs.existsSync(path.join(dir, "app.js")) ||
+        fs.existsSync(path.join(dir, "boot.js")))
     );
   } catch (_) {
     return false;
@@ -35,27 +36,25 @@ function isAssetsDir(dir) {
 }
 
 /**
+ * 默认使用 lite/web（自有前端）。可用 --assets / PCB_WEB_ASSETS 覆盖。
  * @param {string} [flagDir]
  * @returns {string}
  */
 function resolveAssetsDir(flagDir) {
-  const explicit = String(flagDir || "").trim() || String(process.env.PCB_WEB_ASSETS || "").trim();
+  const explicit =
+    String(flagDir || "").trim() || String(process.env.PCB_WEB_ASSETS || "").trim();
   if (explicit) {
     const abs = path.resolve(explicit);
     if (!isAssetsDir(abs)) {
-      throw new Error("not a pcbcloud_view dir: " + abs + " (need index.html + boot.js)");
+      throw new Error("not a lite web assets dir: " + abs + " (need index.html + app.js)");
     }
     return abs;
   }
-  const candidates = [
-    path.join(repoRoot(), "Plugins", "Buildins", "Common", "AiAgentBase", "preview", "pcbcloud_view"),
-    path.join(path.dirname(process.execPath), "pcbcloud_view"),
-  ];
-  for (const c of candidates) {
-    const abs = path.resolve(c);
-    if (isAssetsDir(abs)) return abs;
-  }
-  throw new Error("pcbcloud_view assets not found (set --assets or PCB_WEB_ASSETS)");
+  const bundled = path.join(liteRoot(), "web");
+  if (isAssetsDir(bundled)) return bundled;
+  throw new Error(
+    "lite/web assets not found (run from hqpcb-lite tree or set --assets / PCB_WEB_ASSETS)"
+  );
 }
 
 /**
@@ -81,8 +80,7 @@ function isPluginsRoot(dir) {
 }
 
 /**
- * 默认使用 lite/plugins（由 scripts/sync-plugins.sh|.cmd 从 Buildins 同步）。
- * 不再默认回落到仓库 Plugins/Buildins，避免运行时依赖外部树。
+ * 默认使用 lite/plugins（scripts/sync.sh 同步）。
  * @param {string} [flagDir]
  * @returns {string} 空串表示禁用插件下发
  */
@@ -100,6 +98,7 @@ function resolvePluginsRoot(flagDir) {
 }
 
 /**
+ * 可选旁路：仅 .hqpcb ORM 失败时使用。不依赖 AiAgentBase。
  * @returns {string}
  */
 function resolveExtractBin() {
@@ -107,17 +106,6 @@ function resolveExtractBin() {
   if (env && fs.existsSync(env)) return path.resolve(env);
   const candidates = [
     path.join(repoRoot(), "Interop", "PcbViewExtract", "pcbview-extract"),
-    path.join(
-      repoRoot(),
-      "Plugins",
-      "Buildins",
-      "Common",
-      "AiAgentBase",
-      "preview",
-      "pcbcloud_view",
-      "bin",
-      "pcbview-extract"
-    ),
   ];
   if (process.platform === "win32") {
     candidates.push(
@@ -128,12 +116,11 @@ function resolveExtractBin() {
     if (fs.existsSync(c)) return c;
   }
   throw new Error(
-    "pcbview-extract not found (build Interop/PcbViewExtract or set PCB_VIEW_EXTRACT)"
+    "pcbview-extract not found (ORM-only for .hqpcbx; set PCB_VIEW_EXTRACT for .hqpcb fallback)"
   );
 }
 
 /**
- * 校验工程路径：接受绝对路径的 .hqpcb / .hqpcbx。
  * @param {string} abs
  */
 function validateBoardPath(abs) {

@@ -2,7 +2,7 @@
   "name": "hqpcb-lite",
   "version": "0.1.0",
   "private": true,
-  "description": "Standalone Node HTTP + REST sessions for Web PCB (pcbcloud_view)",
+  "description": "Standalone Node HTTP + REST sessions + built-in PCB web viewer",
   "type": "commonjs",
   "bin": {
     "hqpcb-lite": "./bin/hqpcb-lite.js"

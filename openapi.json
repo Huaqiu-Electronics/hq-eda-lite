@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "hqpcb-lite",
-    "description": "独立 Node HTTP 网关：会话（multi|single）+ Scene + 插件静态。仅 REST，无 Arrow/RPC。当前 sessionMode=multi。\n\n**示例工程**：`samples/04_all_basics.hqpcbx`\n\n绝对路径（本机）：`/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx`（文件存在）\n\n建议流程：`POST /api/session` → 用返回的 `viewUrl` 打开 → `GET /api/pcb/scene?session=`。",
+    "description": "独立 Node HTTP 网关：会话（multi|single）+ Scene + 自有 web 前端 + 插件静态。仅 REST，无 Arrow/RPC / AiAgentBase。当前 sessionMode=multi。\n\n**示例工程**：`samples/04_all_basics.hqpcbx`\n\n绝对路径（本机）：`/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx`（文件存在）\n\n建议流程：`POST /api/session` → 用返回的 `viewUrl` 打开 → `GET /api/pcb/scene?session=`。",
     "version": "0.1.0"
   },
   "servers": [
@@ -842,8 +842,8 @@
         "tags": [
           "meta"
         ],
-        "summary": "浏览器 pcbcloud_view 壳",
-        "description": "可用样例板 path 直接打开（或先 POST /api/session 再用 session=）。",
+        "summary": "lite 自有 PCB 查看器",
+        "description": "可用样例板 path 直接打开（或先 POST /api/session 再用 session=）。前端位于 lite/web。",
         "parameters": [
           {
             "name": "session",

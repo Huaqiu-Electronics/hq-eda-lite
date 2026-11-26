@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>hqpcb-lite</title>
+  <link rel="stylesheet" href="/app.css"/>
+</head>
+<body>
+  <div class="app">
+    <header class="bar">
+      <div class="brand">hqpcb-lite</div>
+      <div class="title" id="title">未加载</div>
+      <div class="actions">
+        <button type="button" id="btnFit" title="适应窗口">适应</button>
+        <button type="button" id="btnReload" title="重新加载 Scene">刷新</button>
+        <a class="link" href="/swagger" target="_blank" rel="noopener">API</a>
+      </div>
+    </header>
+    <main class="stage">
+      <canvas id="board"></canvas>
+      <aside class="hud" id="hud">加载中…</aside>
+    </main>
+    <footer class="status" id="status">ready</footer>
+  </div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

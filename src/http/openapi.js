@@ -43,7 +43,7 @@ function buildOpenApi(opts) {
     info: {
       title: "hqpcb-lite",
       description:
-        "独立 Node HTTP 网关：会话（multi|single）+ Scene + 插件静态。仅 REST，无 Arrow/RPC。" +
+        "独立 Node HTTP 网关：会话（multi|single）+ Scene + 自有 web 前端 + 插件静态。仅 REST，无 Arrow/RPC / AiAgentBase。" +
         "当前 sessionMode=" +
         sessionMode +
         "。\n\n" +
@@ -538,8 +538,8 @@ function buildOpenApi(opts) {
       "/pcbview": {
         get: {
           tags: ["meta"],
-          summary: "浏览器 pcbcloud_view 壳",
-          description: "可用样例板 path 直接打开（或先 POST /api/session 再用 session=）。",
+          summary: "lite 自有 PCB 查看器",
+          description: "可用样例板 path 直接打开（或先 POST /api/session 再用 session=）。前端位于 lite/web。",
           parameters: [
             {
               name: "session",
