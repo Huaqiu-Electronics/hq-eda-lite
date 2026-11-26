@@ -22,8 +22,11 @@ const {
   contentTypeFor,
   safeJoin,
 } = require("./swagger");
+const { addTrackToHqpcbx, saveHqpcbx } = require("../board/hqpcbxEdit");
 
 const VERSION = "0.1.0";
+/** 默认监听端口（未指定 --listen / :0 时）。 */
+const DEFAULT_PORT = 18760;
 
 /**
  * @param {import('http').IncomingMessage} req
@@ -161,6 +164,10 @@ class LiteServer {
     }
     if (p === "/api/pcb/scene") return this.handleScene(req, res, u);
     if (p === "/api/pcb/step") return this.handleStep(req, res, u);
+    if (p === "/api/pcb/track" || p === "/api/pcb/tracks") {
+      return this.handlePcbTrack(req, res, u);
+    }
+    if (p === "/api/pcb/save") return this.handlePcbSave(req, res, u);
     if (p === "/api/pcb/events") return this.handleEvents(req, res, u);
     if (p === "/api/pcb/notify") return this.handleNotify(req, res, u);
     if (p === "/api/pcb/shutdown") return this.handleShutdown(req, res);
@@ -301,21 +308,29 @@ class LiteServer {
   }
 
   /**
-   * REST：GET/DELETE /api/session/:id
+   * REST：GET/DELETE /api/session/:id ；POST …/tracks|save
    * @param {import('http').IncomingMessage} req
    * @param {import('http').ServerResponse} res
    * @param {string} pathname
    */
-  handleSessionItem(req, res, pathname) {
+  async handleSessionItem(req, res, pathname) {
     if (!this.sessions) {
       writeJSON(res, { ok: false, error: "sessions disabled" }, 503);
       return;
     }
     const rest = pathname.replace(/^\/api\/sessions?\//, "").replace(/\/$/, "");
-    const id = decodeURIComponent(rest.split("/")[0] || "");
+    const parts = rest.split("/").filter(Boolean);
+    const id = decodeURIComponent(parts[0] || "");
+    const action = (parts[1] || "").toLowerCase();
     if (!id) {
       writeJSON(res, { ok: false, error: "empty session id" }, 400);
       return;
+    }
+    if (action === "tracks" || action === "track") {
+      return this.handlePcbTrack(req, res, null, id);
+    }
+    if (action === "save") {
+      return this.handlePcbSave(req, res, null, id);
     }
     if (req.method === "GET") {
       const rec = this.sessions.get(id);
@@ -333,6 +348,138 @@ class LiteServer {
     }
     res.writeHead(405, { "Content-Type": "text/plain" });
     res.end("GET/DELETE only");
+  }
+
+  /**
+   * 解析会话板路径；拒绝 readonly。
+   * @param {string} sessionId
+   * @returns {import('../session/hub').SessionRec}
+   */
+  requireEditableSession(sessionId) {
+    if (!this.sessions) throw new Error("sessions disabled");
+    const rec = this.sessions.get(sessionId);
+    if (!rec) throw new Error("unknown session: " + sessionId);
+    if (rec.readonly) throw new Error("session is readonly");
+    return rec;
+  }
+
+  /**
+   * 编辑后清 scene 缓存并 SSE 通知。
+   * @param {string} sessionId
+   * @param {string} reason
+   */
+  afterBoardEdit(sessionId, reason) {
+    this.scene.clear();
+    const rec = this.sessions && this.sessions.get(sessionId);
+    const hubs = [];
+    if (rec) hubs.push(rec.sse);
+    hubs.push(this.sse);
+    for (const h of hubs) {
+      try {
+        h.broadcast("scene.reload", { reason, session: sessionId || null });
+      } catch (_) {}
+    }
+  }
+
+  /**
+   * POST 增加走线。body: {session?, x1,y1,x2,y2, width?, layer?, net?, netId?}（mm）
+   * @param {import('http').IncomingMessage} req
+   * @param {import('http').ServerResponse} res
+   * @param {URL|null} u
+   * @param {string} [forcedSession]
+   */
+  async handlePcbTrack(req, res, u, forcedSession) {
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST only");
+      return;
+    }
+    let body;
+    try {
+      body = await readJSON(req);
+    } catch (_) {
+      res.writeHead(400, { "Content-Type": "text/plain" });
+      res.end("bad json");
+      return;
+    }
+    try {
+      const sid = String(
+        forcedSession ||
+          (body && (body.session || body.sessionId)) ||
+          (u && u.searchParams.get("session")) ||
+          ""
+      ).trim();
+      if (!sid) throw new Error("missing session");
+      const rec = this.requireEditableSession(sid);
+      const track = addTrackToHqpcbx(rec.board, {
+        x1: Number(body.x1),
+        y1: Number(body.y1),
+        x2: Number(body.x2),
+        y2: Number(body.y2),
+        width: body.width != null ? Number(body.width) : undefined,
+        layer: body.layer != null ? Number(body.layer) : undefined,
+        net: body.net,
+        netId: body.netId != null ? Number(body.netId) : undefined,
+      });
+      this.afterBoardEdit(sid, "track.add");
+      writeJSON(res, { ok: true, session: sid, board: rec.board, track }, 201);
+    } catch (e) {
+      writeJSON(
+        res,
+        { ok: false, error: String(e && e.message ? e.message : e) },
+        400
+      );
+    }
+  }
+
+  /**
+   * POST 保存工程。body: {session?, path?}（path 可选另存）
+   * @param {import('http').IncomingMessage} req
+   * @param {import('http').ServerResponse} res
+   * @param {URL|null} u
+   * @param {string} [forcedSession]
+   */
+  async handlePcbSave(req, res, u, forcedSession) {
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST only");
+      return;
+    }
+    let body;
+    try {
+      body = await readJSON(req);
+    } catch (_) {
+      body = {};
+    }
+    try {
+      const sid = String(
+        forcedSession ||
+          (body && (body.session || body.sessionId)) ||
+          (u && u.searchParams.get("session")) ||
+          ""
+      ).trim();
+      if (!sid) throw new Error("missing session");
+      const rec = this.requireEditableSession(sid);
+      const dest = String((body && (body.path || body.dest || body.to)) || "").trim();
+      const saved = saveHqpcbx(rec.board, dest || rec.board);
+      if (dest && path.resolve(dest) !== path.resolve(rec.board)) {
+        // 另存后切会话板路径
+        rec.board = path.resolve(dest);
+      }
+      this.afterBoardEdit(sid, "board.save");
+      writeJSON(res, {
+        ok: true,
+        session: sid,
+        board: rec.board,
+        saved,
+      });
+    } catch (e) {
+      writeJSON(
+        res,
+        { ok: false, error: String(e && e.message ? e.message : e) },
+        400
+      );
+    }
   }
 
   /**
@@ -753,4 +900,4 @@ class LiteServer {
   }
 }
 
-module.exports = { LiteServer, writeJSON };
+module.exports = { LiteServer, writeJSON, DEFAULT_PORT };

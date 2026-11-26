@@ -159,6 +159,18 @@ class HqpcbLiteClient:
         payload = None
         return self._request("GET", path, query=q, json_body=payload, **kwargs)
 
+    def post_api_pcb_track(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """增加走线（.hqpcbx） (POST /api/pcb/track)."""
+        path = "/api/pcb/track"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def post_api_pcb_save(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """保存工程（.hqpcbx） (POST /api/pcb/save)."""
+        path = "/api/pcb/save"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
     def post_notify(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
         """推送 scene.reload / patch (POST /api/pcb/notify)."""
         path = "/api/pcb/notify"

@@ -333,6 +333,82 @@ function buildOpenApi(opts) {
           },
         },
       },
+      "/api/pcb/track": {
+        post: {
+          tags: ["pcb"],
+          summary: "增加走线（.hqpcbx）",
+          description:
+            "在会话板文件中追加 trace_path + trace_segment（45° 角锁）。坐标单位 mm。也可用 POST /api/session/{id}/tracks。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session", "x1", "y1", "x2", "y2"],
+                  properties: {
+                    session: { type: "string" },
+                    x1: { type: "number" },
+                    y1: { type: "number" },
+                    x2: { type: "number" },
+                    y2: { type: "number" },
+                    width: { type: "number", example: 0.25 },
+                    layer: { type: "integer", example: 0 },
+                    net: { type: "string", example: "GND" },
+                    netId: { type: "integer", example: 1 },
+                  },
+                },
+                examples: {
+                  sample_h_line: {
+                    summary: "样例板上水平走线",
+                    value: {
+                      session: "demo",
+                      x1: 5,
+                      y1: -5,
+                      x2: 25,
+                      y2: -5,
+                      width: 0.25,
+                      layer: 0,
+                      net: "GND",
+                      netId: 1,
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": { description: "已追加并写盘" },
+            "400": { description: "参数错误 / readonly" },
+          },
+        },
+      },
+      "/api/pcb/save": {
+        post: {
+          tags: ["pcb"],
+          summary: "保存工程（.hqpcbx）",
+          description:
+            "显式保存；可选 path 另存。走线接口已即时写盘，save 用于确认/另存。也可用 POST /api/session/{id}/save。",
+          requestBody: {
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session"],
+                  properties: {
+                    session: { type: "string" },
+                    path: { type: "string", description: "另存绝对路径" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已保存" },
+            "400": { description: "失败" },
+          },
+        },
+      },
       "/api/pcb/notify": {
         post: {
           tags: ["pcb"],

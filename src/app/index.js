@@ -7,7 +7,7 @@ const http = require("http");
 const path = require("path");
 const fs = require("fs");
 const { spawn } = require("child_process");
-const { LiteServer } = require("../http/server");
+const { LiteServer, DEFAULT_PORT } = require("../http/server");
 const { SessionHub } = require("../session/hub");
 const {
   resolveAssetsDir,
@@ -114,7 +114,10 @@ async function start(cfg) {
     sessions,
   });
 
-  const listened = await listenHttp(cfg.listen || "127.0.0.1:0", lite.handler());
+  const listenAddr =
+    String(cfg.listen || process.env.PCB_LITE_LISTEN || "").trim() ||
+    "127.0.0.1:" + DEFAULT_PORT;
+  const listened = await listenHttp(listenAddr, lite.handler());
   lite.port = listened.port;
   lite.httpServer = listened.server;
   sessions.setBaseUrl(listened.url);

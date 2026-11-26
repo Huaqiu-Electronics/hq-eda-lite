@@ -65,6 +65,8 @@ curl -s -X POST localhost:$PORT/api/session \
 
 ## 启动
 
+默认端口 **18760**（可用 `--port` / `--listen` / `PCB_LITE_LISTEN` 覆盖；`:0` 仍可随机端口）。
+
 ```bash
 cd lite && npm install && npm run sync
 node bin/hqpcb-lite.js --session-mode multi
@@ -73,8 +75,28 @@ node bin/hqpcb-lite.js --board samples/04_all_basics.hqpcbx --open-browser
 
 | 参数 | 说明 |
 |------|------|
+| `--port N` | 监听 `127.0.0.1:N`（默认 18760） |
 | `--session-mode` | `multi` \| `single` |
 | `--board` | 启动时创建首个会话 |
+
+### 走线 / 保存
+
+```bash
+# 增加走线（mm，须 H/V/45°）
+curl -s -X POST localhost:18760/api/pcb/track -H 'Content-Type: application/json' \
+  -d '{"session":"<id>","x1":5,"y1":-5,"x2":25,"y2":-5,"width":0.25,"net":"GND","netId":1}'
+
+# 保存（可选 path 另存）
+curl -s -X POST localhost:18760/api/pcb/save -H 'Content-Type: application/json' \
+  -d '{"session":"<id>"}'
+```
+
+Python 一键演示（开样例 → 浏览器 → 加线 → 保存）：
+
+```bash
+python3 scripts/demo_add_track.py
+```
+
 
 ## Swagger
 
@@ -94,4 +116,6 @@ OpenAPI：`/openapi.json`（与仓库内 `openapi.json` 同源生成）。示例
 | `GET/DELETE /api/session/:id` | 查询 / 关闭 |
 | `/pcbview?session=&path=` | 自有 2D 查看器（lite/web） |
 | `/api/pcb/scene?session=` 或 `path=` | Scene |
+| `POST /api/pcb/track` | 增加走线（`.hqpcbx`） |
+| `POST /api/pcb/save` | 保存 / 另存 |
 | `/api/pcb/events?session=` | 会话 SSE |

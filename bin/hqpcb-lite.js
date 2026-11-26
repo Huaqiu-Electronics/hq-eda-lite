@@ -9,11 +9,15 @@
 "use strict";
 
 const { start, wait, openBrowser } = require("../src/app");
+const { DEFAULT_PORT } = require("../src/http/server");
 
 function usage() {
   process.stderr.write(
     "usage: hqpcb-lite [flags]\n" +
-      "  --listen ADDR          默认 127.0.0.1:0\n" +
+      "  --listen ADDR          默认 127.0.0.1:" +
+      DEFAULT_PORT +
+      "（:0/random 仍可临时端口）\n" +
+      "  --port N               同 --listen 127.0.0.1:N\n" +
       "  --assets DIR           前端目录（默认 lite/web；或 PCB_WEB_ASSETS）\n" +
       "  --plugins DIR          插件根（默认 lite/plugins；或 PCB_WEB_PLUGINS）\n" +
       "  --board PATH           启动时创建首个会话（.hqpcb/.hqpcbx）\n" +
@@ -27,7 +31,7 @@ function usage() {
 
 function parseArgs(argv) {
   const opts = {
-    listen: "127.0.0.1:0",
+    listen: "127.0.0.1:" + DEFAULT_PORT,
     assets: "",
     plugins: "",
     board: "",
@@ -45,6 +49,11 @@ function parseArgs(argv) {
     }
     if (a === "--listen") {
       opts.listen = String(argv[++i] || "").trim() || opts.listen;
+      continue;
+    }
+    if (a === "--port") {
+      const n = String(argv[++i] || "").trim();
+      opts.listen = "127.0.0.1:" + (n || DEFAULT_PORT);
       continue;
     }
     if (a === "--assets") {
