@@ -547,6 +547,8 @@ function wireTabs(tabsEl, data, callHandler, onChange, modelKey, opts) {
         b.classList.toggle('active', b.dataset.name === resolved)
       })
     }
+    // 新活动页在显示后重新建立填充链；隐藏页不能据 display:none 推断布局。
+    layoutFillHeight(tabsEl.closest('.web-hqml-root'))
   }
 
   if (bar) {
@@ -581,6 +583,64 @@ function wireTabs(tabsEl, data, callHandler, onChange, modelKey, opts) {
     }
   }
   show(active)
+}
+
+/**
+ * @brief 将声明填充高度的组件连接到所属 HQML 根或显式尺寸边界。
+ * @param {HTMLElement|null} root 已挂载的 HQML 根；为空或尚未挂载时不处理。
+ * @details 只调整填充组件的祖先路径，不依赖业务 id/class；保留横向 Flex、Grid、
+ * 固定高度和绝对定位边界。普通兄弟保留内容高度，剩余高度由填充项共享。
+ */
+function layoutFillHeight(root) {
+  if (!root || !root.isConnected) return
+  const paths = new Set()
+  const containers = new Set()
+  const boundaries = new Set()
+  for (const leaf of root.querySelectorAll('[data-hqml-fill-height]')) {
+    let node = leaf
+    while (node && root.contains(node)) {
+      paths.add(node)
+      if (node !== leaf) containers.add(node)
+      const style = getComputedStyle(node)
+      // Typed OM 保留 auto/% 语义，避免把浏览器计算后的内容像素高误判为固定高。
+      const height = node.computedStyleMap?.().get('height')?.toString() || node.style.height || 'auto'
+      const fixed = /^(?:\d*\.)?\d+px$/.test(height) && parseFloat(height) > 0
+      if (node === root || fixed || style.position === 'absolute' || style.position === 'fixed') {
+        boundaries.add(node)
+        break
+      }
+      node = node.parentElement
+    }
+  }
+  // 先补齐普通块容器，再根据父级轴向分配剩余空间；不覆盖已声明的布局类型。
+  for (const node of containers) {
+    const style = getComputedStyle(node)
+    if (!node.hidden && (style.display === 'block' || style.display === 'inline-block')) {
+      node.style.display = 'flex'
+      node.style.flexDirection = 'column'
+    }
+    node.style.minHeight = '0'
+    if (style.overflowY === 'visible') node.style.overflow = 'hidden'
+  }
+  for (const node of paths) {
+    node.style.minHeight = '0'
+    if (boundaries.has(node)) continue
+    const parent = node.parentElement
+    const style = parent && getComputedStyle(parent)
+    // 横向容器的主轴是宽度，纵向填充只伸展交叉轴，不能改写各列宽度。
+    if (style && style.display.includes('flex')) {
+      if (style.flexDirection.startsWith('column')) node.style.flex = '1 1 0'
+      else node.style.alignSelf = 'stretch'
+    }
+  }
+  for (const parent of containers) {
+    const style = getComputedStyle(parent)
+    if (!style.display.includes('flex') || !style.flexDirection.startsWith('column')) continue
+    for (const child of parent.children) {
+      // 工具条和表头不在填充路径中；保留其内容高度，滚动由叶组件承接。
+      if (!paths.has(child)) child.style.flexShrink = '0'
+    }
+  }
 }
 
 /**
@@ -799,6 +859,10 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
         continue
       }
       const attrs = parseAttrs(attrsRaw)
+      // 与宿主组件契约一致：fill-height/fill 为布尔声明，height="fill" 为尺寸声明。
+      const fillHeight = String(attrExpr(attrs.height || '', data)).trim().toLowerCase() === 'fill' ||
+        ('fill-height' in attrs && (attrs['fill-height'] === '' || truthy(attrExpr(attrs['fill-height'], data)))) ||
+        ('fill' in attrs && (attrs.fill === '' || truthy(attrExpr(attrs.fill, data))))
       // hq-if 假值：整段不入 DOM（含子树），避免 ObjectBrowser 多视图叠层乱版。
       if (attrs['hq-if'] && !truthy(pathGet(data, attrs['hq-if']))) {
         if (selfClose) continue
@@ -812,6 +876,7 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
       if (tag === 'virtual-table') {
         const el = document.createElement('div')
         el.className = `${attrs.class || ''} web-hqml-vtable`.trim()
+        if (fillHeight) el.dataset.hqmlFillHeight = 'true'
         if (attrs.style) el.setAttribute('style', interpolate(attrs.style, data))
         el.style.overflow = el.style.overflow || 'auto'
         el.style.minHeight = el.style.minHeight || '0'
@@ -923,6 +988,7 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
       if (tag === 'tree-view') {
         const el = document.createElement('div')
         el.className = `${attrs.class || ''} web-hqml-tree-host`.trim()
+        if (fillHeight) el.dataset.hqmlFillHeight = 'true'
         el.style.flex = '1'
         el.style.minHeight = '0'
         el.style.overflow = 'auto'
@@ -934,6 +1000,7 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
       if (tag === 'qml-loader') {
         const el = document.createElement('div')
         el.className = (attrs.class || '') + ' web-hqml-qml-loader'
+        if (fillHeight) el.dataset.hqmlFillHeight = 'true'
         el.style.flex = '1'
         el.style.minHeight = '0'
         el.style.overflow = 'hidden'
@@ -1084,6 +1151,8 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
         }
       }
       if (styleVal) el.setAttribute('style', (el.getAttribute('style') || '') + ';' + styleVal)
+      // 显式填充属性由通用布局阶段消费，普通页面无需约定容器名称。
+      if (fillHeight) el.dataset.hqmlFillHeight = 'true'
       // 内联 style 可能含 display:flex；hq-if 假值必须最后强制隐藏。
       if (hqIfHide) {
         el.classList.add('hqml-if-hidden')
@@ -1149,6 +1218,7 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
   function render() {
     root.innerHTML = ''
     root.appendChild(renderNode(hqml))
+    layoutFillHeight(root)
   }
 
   if (hqc) {
