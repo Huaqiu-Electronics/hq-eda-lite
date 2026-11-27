@@ -331,6 +331,78 @@ function buildOpenApi(opts) {
           },
         },
       },
+      "/api/pcb/gerber": {
+        get: {
+          tags: ["pcb"],
+          summary: "导出 Gerber zip（GET）",
+          description:
+            "工程表 → circuit-json → Gerber/Excellon，打包为 zip。无光绘对话框。" +
+            "参数 `session` 或 `path`。ORM 列来自数据字典 stub（`lite/orm/generated`）。",
+          parameters: [
+            {
+              name: "session",
+              in: "query",
+              schema: { type: "string" },
+            },
+            {
+              name: "path",
+              in: "query",
+              schema: { type: "string" },
+              example: sample,
+            },
+          ],
+          responses: {
+            "200": {
+              description: "application/zip",
+              content: {
+                "application/zip": {
+                  schema: { type: "string", format: "binary" },
+                },
+              },
+            },
+            "400": { description: "缺参数 / 无效路径" },
+            "500": { description: "导出失败" },
+          },
+        },
+        post: {
+          tags: ["pcb"],
+          summary: "导出 Gerber zip（POST）",
+          description:
+            "同 GET；body 可带 `session` / `path`。返回 zip（含各层 .gbr、drill 与 `_circuit.json`）。",
+          requestBody: {
+            required: false,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    session: { type: "string" },
+                    path: { type: "string", example: sample },
+                  },
+                },
+                examples: {
+                  by_path: {
+                    summary: "按样例板路径",
+                    value: { path: sample },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description: "application/zip",
+              content: {
+                "application/zip": {
+                  schema: { type: "string", format: "binary" },
+                },
+              },
+            },
+            "400": { description: "缺参数 / 无效路径" },
+            "500": { description: "导出失败" },
+          },
+        },
+      },
       "/api/pcb/track": {
         post: {
           tags: ["pcb"],

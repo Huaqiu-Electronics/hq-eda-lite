@@ -21,6 +21,7 @@ import {
   safeJoin,
 } from "./swagger";
 import { addTrackToHqpcbx, saveHqpcbx } from "../board/hqpcbxEdit";
+import { exportGerberZip } from "../export/gerber";
 
 const VERSION = "0.1.0";
 /** 默认监听端口（未指定 --listen / :0 时）。 */
@@ -183,6 +184,7 @@ class LiteServer {
       return this.handlePcbTrack(req, res, u);
     }
     if (p === "/api/pcb/save") return this.handlePcbSave(req, res, u);
+    if (p === "/api/pcb/gerber") return this.handlePcbGerber(req, res, u);
     if (p === "/api/pcb/events") return this.handleEvents(req, res, u);
     if (p === "/api/pcb/notify") return this.handleNotify(req, res, u);
     if (p === "/api/pcb/shutdown") return this.handleShutdown(req, res);
@@ -509,6 +511,94 @@ class LiteServer {
         res,
         { ok: false, error: String(e && e.message ? e.message : e) },
         400
+      );
+    }
+  }
+
+  /**
+   * POST/GET 导出 Gerber zip（circuit-json 中介；无对话框）。
+   * query/body: session= 或 path=
+   * @param {import('http').IncomingMessage} req
+   * @param {import('http').ServerResponse} res
+   * @param {URL|null} u
+   */
+  async handlePcbGerber(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null
+  ) {
+    if (req.method !== "POST" && req.method !== "GET") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("GET/POST only");
+      return;
+    }
+    let body: Record<string, unknown> = {};
+    if (req.method === "POST") {
+      try {
+        const raw = await readJSON(req);
+        body =
+          raw && typeof raw === "object" && !Array.isArray(raw)
+            ? (raw as Record<string, unknown>)
+            : {};
+      } catch (_) {
+        body = {};
+      }
+    }
+    let abs: string;
+    let sessionId = "";
+    try {
+      const session =
+        String(
+          (body && (body.session || body.sessionId)) ||
+            (u && u.searchParams.get("session")) ||
+            ""
+        ).trim();
+      const boardPath = String(
+        (body && (body.path || body.board)) ||
+          (u && u.searchParams.get("path")) ||
+          ""
+      ).trim();
+      if (this.sessions) {
+        const resolved = this.sessions.resolveBoard({
+          session,
+          path: boardPath,
+        });
+        abs = resolved.board;
+        sessionId = resolved.session ? resolved.session.id : "";
+      } else {
+        if (!boardPath) throw new Error("missing path= or session=");
+        abs = path.resolve(boardPath);
+        validateBoardPath(abs);
+      }
+    } catch (e) {
+      writeJSON(
+        res,
+        { ok: false, error: String(e && (e as Error).message ? (e as Error).message : e) },
+        400
+      );
+      return;
+    }
+
+    try {
+      const result = await exportGerberZip(abs);
+      const base = path.basename(abs, path.extname(abs)) || "board";
+      const headers: Record<string, string> = {
+        "Content-Type": "application/zip",
+        "Content-Disposition":
+          'attachment; filename="' + base + '.gerbers.zip"',
+        "Content-Length": String(result.zip.length),
+        "Cache-Control": "no-store",
+        "X-PCB-Path": abs,
+        "X-PCB-Gerber-Files": String(result.fileCount),
+      };
+      if (sessionId) headers["X-PCB-Session"] = sessionId;
+      res.writeHead(200, headers);
+      res.end(result.zip);
+    } catch (e) {
+      writeJSON(
+        res,
+        { ok: false, error: String(e && (e as Error).message ? (e as Error).message : e) },
+        500
       );
     }
   }

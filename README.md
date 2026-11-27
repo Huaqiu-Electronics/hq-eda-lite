@@ -94,13 +94,21 @@ curl -s -X POST localhost:18760/api/pcb/track -H 'Content-Type: application/json
 # 保存（可选 path 另存）
 curl -s -X POST localhost:18760/api/pcb/save -H 'Content-Type: application/json' \
   -d '{"session":"<id>"}'
+
+# 导出 Gerber zip（无对话框；ORM→circuit-json→Gerber）
+curl -s -OJ "localhost:18760/api/pcb/gerber?path=$(pwd)/samples/04_all_basics.hqpcbx"
+# 或 session：curl -s -OJ "localhost:18760/api/pcb/gerber?session=<id>"
 ```
 
-Python 一键演示（开样例 → 浏览器 → 随机多段折线带停顿 → 保存）：
+查看器菜单 **文件 → 光绘 (Gerber)** 同样调用该 API 下载 zip。
+
+Python 一键演示（开样例 → 浏览器 → 随机多段折线带停顿 → 保存 → Gerber zip）：
 
 ```bash
 python3 samples/demo_add_track.py
 # 可选：PCB_DEMO_SEED=42 PCB_DEMO_TRACKS=5 PCB_DEMO_PAUSE_TRACK=2
+# Gerber：默认写出 samples/work_04_all_basics.gerbers.zip
+#   PCB_DEMO_GERBER=0 跳过；PCB_DEMO_GERBER_OUT=/tmp/a.zip 指定路径
 ```
 
 
@@ -124,4 +132,9 @@ OpenAPI：`/openapi.json`（与仓库内 `openapi.json` 同源生成）。示例
 | `/api/pcb/scene?session=` 或 `path=` | Scene |
 | `POST /api/pcb/track` | 增加走线（`.hqpcbx`） |
 | `POST /api/pcb/save` | 保存 / 另存 |
+| `GET/POST /api/pcb/gerber` | 导出 Gerber zip（`session` 或 `path`） |
 | `/api/pcb/events?session=` | 会话 SSE |
+
+### ORM（数据字典）
+
+表名与列元数据在 [`orm/generated/`](orm/generated/)（`VIEW_TABLES` / `TABLE_META`）。过渡 stub 可用 `npm run gen-orm-stub` 从样例 `.hqpcbx` 再生；正式由数据字典导出覆盖同目录。

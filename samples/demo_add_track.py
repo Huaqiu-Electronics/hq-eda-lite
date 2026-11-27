@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""hqpcb-lite 演示：打开样例板 → 浏览器 → 随机走线（带停顿）→ 保存。
+"""hqpcb-lite 演示：打开样例板 → 浏览器 → 随机走线（带停顿）→ 保存 → 导出 Gerber。
 
 依赖：本机已安装 Node（用于拉起 hqpcb-lite）；Python 3.9+ 标准库即可。
 
 用法（在 lite/ 目录）：
   python3 samples/demo_add_track.py
   PCB_DEMO_SEED=42 PCB_DEMO_TRACKS=5 python3 samples/demo_add_track.py
+  PCB_DEMO_GERBER=0 python3 samples/demo_add_track.py   # 跳过 Gerber
+  PCB_DEMO_GERBER_OUT=/tmp/out.gerbers.zip python3 samples/demo_add_track.py
 """
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ import shutil
 import subprocess
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -26,14 +29,16 @@ DEFAULT_PORT = 18760
 BASE = f"http://127.0.0.1:{DEFAULT_PORT}"
 SAMPLE = LITE_ROOT / "samples" / "04_all_basics.hqpcbx"
 WORK = LITE_ROOT / "samples" / "work_04_all_basics.hqpcbx"
+DEFAULT_GERBER_OUT = LITE_ROOT / "samples" / "work_04_all_basics.gerbers.zip"
 
 # 样例板大致可用区（mm，文档 Y 向上；板框约 0..60 × 0..-40）
 BOARD_X0, BOARD_X1 = 2.0, 58.0
 BOARD_Y0, BOARD_Y1 = -38.0, -2.0
-# 演示停顿（秒）：开浏览器后 / 每条走线后 / 保存前
+# 演示停顿（秒）：开浏览器后 / 每条走线后 / 保存前 / Gerber 前
 PAUSE_AFTER_BROWSER = float(os.environ.get("PCB_DEMO_PAUSE_BROWSER", "2.5"))
 PAUSE_AFTER_TRACK = float(os.environ.get("PCB_DEMO_PAUSE_TRACK", "1.5"))
 PAUSE_BEFORE_SAVE = float(os.environ.get("PCB_DEMO_PAUSE_SAVE", "1.0"))
+PAUSE_BEFORE_GERBER = float(os.environ.get("PCB_DEMO_PAUSE_GERBER", "0.5"))
 
 
 def http_json(method: str, url: str, body: dict | None = None, timeout: float = 30.0):
@@ -54,6 +59,34 @@ def http_json(method: str, url: str, body: dict | None = None, timeout: float = 
         raise RuntimeError(f"HTTP {e.code} {method} {url}: {detail}") from e
 
 
+def http_download(url: str, dest: Path, timeout: float = 120.0) -> dict:
+    """GET 二进制（Gerber zip）并写入 dest；返回响应头摘要。"""
+    req = urllib.request.Request(url, method="GET", headers={"Accept": "application/zip,*/*"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+            headers = {k.lower(): v for k, v in resp.headers.items()}
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", errors="replace")
+        hint = ""
+        if e.code == 404 and "/api/pcb/gerber" in url:
+            hint = (
+                "\n[hint] 当前 hqpcb-lite 进程没有 /api/pcb/gerber。"
+                "请先停掉旧进程再 build 重启：\n"
+                f"  lsof -nP -iTCP:{DEFAULT_PORT} -sTCP:LISTEN\n"
+                f"  cd {LITE_ROOT} && npm run build && npm start -- --port {DEFAULT_PORT}"
+            )
+        raise RuntimeError(f"HTTP {e.code} GET {url}: {detail}{hint}") from e
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(raw)
+    return {
+        "path": str(dest),
+        "bytes": len(raw),
+        "content_type": headers.get("content-type", ""),
+        "gerber_files": headers.get("x-pcb-gerber-files", ""),
+    }
+
+
 def health_ok() -> bool:
     try:
         j = http_json("GET", f"{BASE}/api/health", timeout=2.0)
@@ -62,8 +95,34 @@ def health_ok() -> bool:
         return False
 
 
+def gerber_route_ok() -> bool:
+    """探测 OpenAPI 是否声明 /api/pcb/gerber（旧进程会缺此路由）。"""
+    try:
+        req = urllib.request.Request(
+            f"{BASE}/openapi.json", method="GET", headers={"Accept": "application/json"}
+        )
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            doc = json.loads(resp.read().decode("utf-8"))
+        paths = doc.get("paths") or {}
+        return "/api/pcb/gerber" in paths
+    except Exception:
+        return False
+
+
 def ensure_server() -> subprocess.Popen | None:
+    want_gerber = os.environ.get("PCB_DEMO_GERBER", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
     if health_ok():
+        if want_gerber and not gerber_route_ok():
+            raise SystemExit(
+                f"[demo] 端口 {DEFAULT_PORT} 上的 hqpcb-lite 过旧（无 /api/pcb/gerber）。\n"
+                f"请停掉旧进程后重跑本脚本，或：\n"
+                f"  cd {LITE_ROOT} && npm run build && npm start -- --port {DEFAULT_PORT}"
+            )
         print(f"[demo] reuse server {BASE}")
         return None
     bin_js = LITE_ROOT / "dist" / "bin" / "hqpcb-lite.js"
@@ -209,6 +268,24 @@ def main() -> int:
         pause(PAUSE_BEFORE_SAVE, "before save")
         saved = http_json("POST", f"{BASE}/api/pcb/save", {"session": sid})
         print("[demo] saved =", json.dumps(saved.get("saved"), ensure_ascii=False))
+
+        # 6) 导出 Gerber zip（ORM → circuit-json → Gerber；无对话框）
+        want_gerber = os.environ.get("PCB_DEMO_GERBER", "1").strip().lower() not in (
+            "0",
+            "false",
+            "no",
+            "off",
+        )
+        if want_gerber:
+            pause(PAUSE_BEFORE_GERBER, "before gerber")
+            out_env = os.environ.get("PCB_DEMO_GERBER_OUT", "").strip()
+            gerber_out = Path(out_env) if out_env else DEFAULT_GERBER_OUT
+            q = urllib.parse.urlencode({"session": sid})
+            meta = http_download(f"{BASE}/api/pcb/gerber?{q}", gerber_out)
+            print("[demo] gerber =", json.dumps(meta, ensure_ascii=False))
+        else:
+            print("[demo] gerber skipped (PCB_DEMO_GERBER=0)")
+
         print("[demo] done")
         return 0
     finally:

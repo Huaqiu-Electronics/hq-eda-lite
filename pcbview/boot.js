@@ -1565,6 +1565,56 @@ async function main() {
     document.addEventListener('click', closeAll)
   }
 
+  /** 导出 Gerber zip（无对话框；走 /api/pcb/gerber）。 */
+  async function exportGerberZip() {
+    const u = new URL(String(sceneUrl || ''), location.origin)
+    const session = u.searchParams.get('session') || ''
+    const boardPath = boardPathOf()
+    if (!session && !boardPath) {
+      setStatus(lang === 'en' ? 'No board for Gerber export' : '无板文件，无法导出 Gerber')
+      return
+    }
+    setStatus(lang === 'en' ? 'Exporting Gerber…' : '正在导出 Gerber…')
+    try {
+      const q = new URLSearchParams()
+      if (session) q.set('session', session)
+      else if (boardPath) q.set('path', boardPath)
+      const res = await fetch('/api/pcb/gerber?' + q.toString(), { method: 'GET' })
+      if (!res.ok) {
+        let msg = 'HTTP ' + res.status
+        try {
+          const j = await res.json()
+          if (j && j.error) msg = String(j.error)
+        } catch {
+          try {
+            msg = await res.text()
+          } catch {
+            /* ignore */
+          }
+        }
+        throw new Error(msg)
+      }
+      const blob = await res.blob()
+      const name =
+        (boardPath ? String(boardPath).split(/[/\\]/).pop() : 'board')
+          .replace(/\.(hqpcbx?|pcb)$/i, '') + '.gerbers.zip'
+      const a = document.createElement('a')
+      const href = URL.createObjectURL(blob)
+      a.href = href
+      a.download = name
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      setTimeout(() => URL.revokeObjectURL(href), 2000)
+      setStatus(lang === 'en' ? 'Gerber zip downloaded' : 'Gerber 已下载')
+    } catch (e) {
+      setStatus(
+        (lang === 'en' ? 'Gerber export failed: ' : 'Gerber 导出失败: ') +
+          (e && e.message ? e.message : String(e))
+      )
+    }
+  }
+
   function runMenuAction(action) {
     if (action === 'reload') return void reloadFromUrl()
     if (action === 'exit') {
@@ -1575,6 +1625,7 @@ async function main() {
       }
       return
     }
+    if (action === 'export-gerber') return void exportGerberZip()
     if (action === 'setup-layer-stack') return void openLayerStack()
     if (action === 'setup-constraints') return void openConstraints()
     if (action === 'view-3d') return setMode(mode === '3d' ? '2d' : '3d')
