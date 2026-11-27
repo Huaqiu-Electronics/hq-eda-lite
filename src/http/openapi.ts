@@ -368,7 +368,7 @@ function buildOpenApi(opts) {
           tags: ["pcb"],
           summary: "导出 Gerber zip（POST）",
           description:
-            "同 GET；body 可带 `session` / `path`。返回 zip（含各层 .gbr、drill 与 `_circuit.json`）。",
+            "同 GET；body 可带 `session` / `path`。返回 zip（含各层 .gbr 与 drill）。",
           requestBody: {
             required: false,
             content: {

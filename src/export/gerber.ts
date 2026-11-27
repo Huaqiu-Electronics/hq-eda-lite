@@ -57,8 +57,6 @@ async function exportGerberZip(boardPath: string): Promise<GerberExportResult> {
   for (const name of names) {
     folder.file(name, String(files[name] ?? ""));
   }
-  // 调试用：附带 circuit-json 快照（小工程可接受）
-  folder.file("_circuit.json", JSON.stringify(circuitJson, null, 2));
 
   const buf = await zip.generateAsync({
     type: "nodebuffer",
