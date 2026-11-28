@@ -10,7 +10,7 @@
   "main": "./dist/src/app/index.js",
   "scripts": {
     "build": "npm run build:native && tsc -p tsconfig.json && tsc -p web/tsconfig.json && node scripts/copy-runtime-assets.mjs",
-    "build:native": "bash scripts/build-gerbv-native.sh",
+    "build:native": "node scripts/build-gerbv-native.mjs",
     "start": "npm run build && node dist/bin/hqpcb-lite.js",
     "lite": "tsx bin/hqpcb-lite.ts",
     "dev": "tsx bin/hqpcb-lite.ts",

@@ -100,7 +100,7 @@ curl -s -OJ "localhost:18760/api/pcb/gerber?path=$(pwd)/samples/04_all_basics.hq
 # 或 session：curl -s -OJ "localhost:18760/api/pcb/gerber?session=<id>"
 ```
 
-查看器菜单 **文件 → 光绘 (Gerber)** 同样调用该 API 下载 zip。底层为 [efa/gerbv](https://github.com/efa/gerbv) 的 libgerbv（GPL-2.0）Node 封装：`native/gerbv-node`。
+查看器菜单 **文件 → 光绘 (Gerber)** 同样调用该 API 下载 zip。底层为 [efa/gerbv](https://github.com/efa/gerbv) 的 libgerbv（GPL-2.0）Node 封装：`native/gerbv-node`（`prebuilds/<os>-<arch>/` + CI：`.github/workflows/lite-gerbv-node.yml`）。详见 `native/gerbv-node/README.md`。
 
 Python 一键演示（开样例 → 浏览器 → 随机多段折线带停顿 → 保存 → Gerber zip）：
 
