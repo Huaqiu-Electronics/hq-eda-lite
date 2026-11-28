@@ -35,7 +35,7 @@ function which(bin) {
   const r = spawnSync(
     process.platform === "win32" ? "where" : "which",
     [bin],
-    { encoding: "utf8", shell: true }
+    { encoding: "utf8", shell: process.platform === "win32" }
   );
   return r.status === 0 ? String(r.stdout).split(/\r?\n/)[0].trim() : "";
 }
@@ -105,11 +105,22 @@ function cmakePrefixArgs() {
   }
   if (process.env.VCPKG_ROOT) {
     const triplet = process.env.VCPKG_DEFAULT_TRIPLET || "x64-windows";
-    prefixes.push(path.join(process.env.VCPKG_ROOT, "installed", triplet));
+    const installed = path.join(process.env.VCPKG_ROOT, "installed", triplet);
+    prefixes.push(installed);
     args.push(
       "-DCMAKE_TOOLCHAIN_FILE=" +
         path.join(process.env.VCPKG_ROOT, "scripts", "buildsystems", "vcpkg.cmake")
     );
+    // 让 PkgConfig 能找到 vcpkg 的 glib .pc
+    const pc = path.join(installed, "lib", "pkgconfig");
+    if (fs.existsSync(pc)) {
+      const prev = process.env.PKG_CONFIG_PATH || "";
+      process.env.PKG_CONFIG_PATH = prev ? pc + path.delimiter + prev : pc;
+    }
+    const pkgconfBin = path.join(installed, "tools", "pkgconf");
+    if (fs.existsSync(pkgconfBin)) {
+      process.env.PATH = pkgconfBin + path.delimiter + (process.env.PATH || "");
+    }
   }
   if (prefixes.length) {
     args.push("-DCMAKE_PREFIX_PATH=" + prefixes.join(";"));
@@ -137,7 +148,6 @@ function main() {
   ];
   if (nodeIncPath) {
     configure.push("-DCMAKE_JS_INC=" + nodeIncPath);
-    configure.push("-DNODE_INC=" + nodeIncPath);
   }
 
   run(cmake, configure);
