@@ -336,7 +336,7 @@ function buildOpenApi(opts) {
           tags: ["pcb"],
           summary: "导出 Gerber zip（GET）",
           description:
-            "工程表 → circuit-json → Gerber/Excellon，打包为 zip。无光绘对话框。" +
+            "工程表几何 → libgerbv（efa/gerbv）→ RS-274X/Drill，打包为 zip。无光绘对话框。" +
             "参数 `session` 或 `path`。ORM 列来自数据字典 stub（`lite/orm/generated`）。",
           parameters: [
             {

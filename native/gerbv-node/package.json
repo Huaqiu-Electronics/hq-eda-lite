@@ -1,0 +1,31 @@
+{
+  "name": "gerbv-node",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Node N-API binding for libgerbv (efa/gerbv) RS-274X/Drill export",
+  "license": "GPL-2.0-or-later",
+  "main": "index.js",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node scripts/cmake-build.js && node scripts/pack-prebuild.js",
+    "pack": "node scripts/pack-prebuild.js",
+    "smoke": "node scripts/smoke.js",
+    "install:deps": "npm install --no-fund --no-audit"
+  },
+  "files": [
+    "index.js",
+    "prebuilds/**",
+    "src/**",
+    "include/**",
+    "shim/**",
+    "CMakeLists.txt",
+    "scripts/**",
+    "README.md"
+  ],
+  "dependencies": {
+    "node-addon-api": "^8.9.2"
+  }
+}

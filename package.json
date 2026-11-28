@@ -9,7 +9,8 @@
   },
   "main": "./dist/src/app/index.js",
   "scripts": {
-    "build": "tsc -p tsconfig.json && tsc -p web/tsconfig.json && node scripts/copy-runtime-assets.mjs",
+    "build": "npm run build:native && tsc -p tsconfig.json && tsc -p web/tsconfig.json && node scripts/copy-runtime-assets.mjs",
+    "build:native": "bash scripts/build-gerbv-native.sh",
     "start": "npm run build && node dist/bin/hqpcb-lite.js",
     "lite": "tsx bin/hqpcb-lite.ts",
     "dev": "tsx bin/hqpcb-lite.ts",
@@ -23,14 +24,8 @@
     "node": ">=20"
   },
   "dependencies": {
-    "@tscircuit/circuit-json-util": "^0.0.129",
-    "@tscircuit/math-utils": "^0.0.39",
-    "circuit-json": "^0.0.513",
-    "circuit-json-to-gerber": "^0.0.126",
-    "format-si-unit": "^0.0.14",
     "jszip": "^3.10.1",
-    "swagger-ui-dist": "^5.36.0",
-    "zod": "^4.6.7"
+    "swagger-ui-dist": "^5.36.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

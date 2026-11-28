@@ -65,6 +65,23 @@ function main() {
     console.log("  ok openapi.json");
   }
 
+  // libgerbv Node addon
+  const addonSrc = path.join(
+    LITE_ROOT,
+    "native",
+    "gerbv-node",
+    "build",
+    "gerbv_node.node"
+  );
+  const addonDstDir = path.join(DIST, "native", "gerbv-node");
+  if (fs.existsSync(addonSrc)) {
+    fs.mkdirSync(addonDstDir, { recursive: true });
+    fs.copyFileSync(addonSrc, path.join(addonDstDir, "gerbv_node.node"));
+    console.log("  ok native/gerbv-node/gerbv_node.node");
+  } else {
+    console.warn("  warn: missing " + addonSrc + " (Gerber export needs npm run build:native)");
+  }
+
   // dist 可作为运行根：有 web/pcbview，供 liteRoot() 识别
   const stamp = {
     generatedBy: "scripts/copy-runtime-assets.mjs",

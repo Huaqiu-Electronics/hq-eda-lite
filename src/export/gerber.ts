@@ -1,9 +1,9 @@
 /**
- * 工程 → circuit-json → Gerber/Excellon zip（无光绘对话框）。
+ * 工程 → libgerbv 几何 → Gerber/Excellon zip（无光绘对话框）。
  */
 import path from "path";
 import { loadProject } from "../../orm";
-import { projectToCircuitJson } from "./toCircuitJson";
+import { projectToGerberFiles } from "./toGerbv";
 
 export interface GerberExportResult {
   zip: Buffer;
@@ -13,49 +13,22 @@ export interface GerberExportResult {
 }
 
 /**
- * 动态加载 ESM 包（lite 为 CJS）。
- * @returns {Promise<{convertCircuitJsonToGerberFiles: Function, JSZip: any}>}
- */
-async function loadGerberDeps() {
-  const gerberMod = await import("circuit-json-to-gerber");
-  const jszipMod = await import("jszip");
-  const convert =
-    gerberMod.convertCircuitJsonToGerberFiles ||
-    (gerberMod as any).default?.convertCircuitJsonToGerberFiles;
-  if (typeof convert !== "function") {
-    throw new Error("circuit-json-to-gerber: convertCircuitJsonToGerberFiles missing");
-  }
-  const JSZip = (jszipMod as any).default || jszipMod;
-  return { convertCircuitJsonToGerberFiles: convert, JSZip };
-}
-
-/**
  * @param {string} boardPath .hqpcbx / .hqpcb
  * @returns {Promise<GerberExportResult>}
  */
 async function exportGerberZip(boardPath: string): Promise<GerberExportResult> {
   const abs = path.resolve(boardPath);
   const proj = loadProject(abs);
-  const circuitJson = projectToCircuitJson(proj);
-  if (!circuitJson.length) {
-    throw new Error("gerber: empty circuit-json from " + abs);
-  }
+  const { files } = projectToGerberFiles(proj);
 
-  const { convertCircuitJsonToGerberFiles, JSZip } = await loadGerberDeps();
-  const files = convertCircuitJsonToGerberFiles(circuitJson) as Record<
-    string,
-    string
-  >;
-  const names = Object.keys(files || {});
-  if (!names.length) {
-    throw new Error("gerber: converter returned no files");
-  }
-
-  const zip = new JSZip();
+  const jszipMod = await import("jszip");
+  const JSZip = (jszipMod as { default?: unknown }).default || jszipMod;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const zip = new (JSZip as any)();
   const base = path.basename(abs, path.extname(abs)) || "board";
   const folder = zip.folder(base) || zip;
-  for (const name of names) {
-    folder.file(name, String(files[name] ?? ""));
+  for (const f of files) {
+    folder.file(f.name, f.data);
   }
 
   const buf = await zip.generateAsync({
@@ -64,10 +37,10 @@ async function exportGerberZip(boardPath: string): Promise<GerberExportResult> {
   });
   return {
     zip: Buffer.from(buf),
-    fileCount: names.length,
-    fileNames: names,
-    circuitJsonCount: circuitJson.length,
+    fileCount: files.length,
+    fileNames: files.map((f) => f.name),
+    circuitJsonCount: 0,
   };
 }
 
-export { exportGerberZip, loadGerberDeps };
+export { exportGerberZip };

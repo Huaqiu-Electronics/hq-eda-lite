@@ -2,6 +2,10 @@ node_modules/
 dist/
 web/*.js.map
 *.tsbuildinfo
+# libgerbv native
+native/gerbv/
+native/gerbv-node/build/
+native/gerbv-node/node_modules/
 
 npm-debug.log*
 .DS_Store
