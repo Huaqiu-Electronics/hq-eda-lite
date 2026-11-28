@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * 跨平台入口：拉 efa/gerbv → npm install → cmake build → pack prebuild → smoke。
- * lite/package.json 的 build:native 调用本脚本（Windows 无需 bash）。
+ * 在 node_modules/js-gerbv 内执行原生构建 + smoke。
+ * 依赖：npm install 已装上 js-gerbv（github:Huaqiu-Electronics/js-gerbv）。
  */
+import { createRequire } from "module";
 import { spawnSync } from "child_process";
 import fs from "fs";
 import path from "path";
@@ -10,45 +11,40 @@ import { fileURLToPath } from "url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const LITE_ROOT = path.resolve(__dirname, "..");
-const GERBV_SRC = path.join(LITE_ROOT, "native", "gerbv");
-const ADDON = path.join(LITE_ROOT, "native", "gerbv-node");
+const require = createRequire(path.join(LITE_ROOT, "package.json"));
 
-function run(cmd, args, opts = {}) {
-  console.log("+", cmd, args.join(" "));
+function run(cmd, args, cwd) {
+  console.log("+", cmd, args.join(" "), "(cwd=" + cwd + ")");
   const r = spawnSync(cmd, args, {
     stdio: "inherit",
-    cwd: opts.cwd || LITE_ROOT,
+    cwd,
     env: process.env,
     shell: process.platform === "win32",
   });
   if (r.status !== 0) process.exit(r.status == null ? 1 : r.status);
 }
 
-function ensureGerbv() {
-  const header = path.join(GERBV_SRC, "src", "gerbv.h");
-  if (fs.existsSync(header)) return;
-  console.log("[gerbv] cloning https://github.com/efa/gerbv …");
-  fs.mkdirSync(path.dirname(GERBV_SRC), { recursive: true });
-  run("git", ["clone", "--depth", "1", "https://github.com/efa/gerbv.git", GERBV_SRC]);
+function resolvePkgRoot() {
+  try {
+    return path.dirname(require.resolve("js-gerbv/package.json"));
+  } catch {
+    const fallback = path.join(LITE_ROOT, "node_modules", "js-gerbv");
+    if (fs.existsSync(path.join(fallback, "package.json"))) return fallback;
+    console.error(
+      "error: js-gerbv not installed. Run: npm install  " +
+        "(dependency github:Huaqiu-Electronics/js-gerbv)"
+    );
+    process.exit(1);
+  }
 }
 
 function main() {
-  ensureGerbv();
-  if (!fs.existsSync(path.join(ADDON, "node_modules", "node-addon-api"))) {
-    run("npm", ["install", "--no-fund", "--no-audit"], { cwd: ADDON });
+  const root = resolvePkgRoot();
+  if (!fs.existsSync(path.join(root, "node_modules", "node-addon-api"))) {
+    run("npm", ["install", "--no-fund", "--no-audit"], root);
   }
-  run("npm", ["run", "build"], { cwd: ADDON });
-  // 冒烟：失败不阻断 pack（CI 另有 smoke step），本机给出明确信号
-  const smoke = spawnSync("npm", ["run", "smoke"], {
-    stdio: "inherit",
-    cwd: ADDON,
-    shell: process.platform === "win32",
-    env: process.env,
-  });
-  if (smoke.status !== 0) {
-    console.warn("warn: gerbv-node smoke failed (status " + smoke.status + ")");
-    process.exit(smoke.status == null ? 1 : smoke.status);
-  }
+  run("npm", ["run", "build"], root);
+  run("npm", ["run", "smoke"], root);
 }
 
 main();

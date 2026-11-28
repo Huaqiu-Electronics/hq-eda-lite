@@ -1,10 +1,6 @@
 /**
- * 加载 libgerbv Node addon（efa/gerbv 核心 + N-API）。
- * 经 native/gerbv-node/index.js 解析 prebuilds/<platform>-<arch> 或 build/。
+ * 加载 js-gerbv（libgerbv Node N-API；仓库 Huaqiu-Electronics/js-gerbv）。
  */
-import fs from "fs";
-import path from "path";
-
 export type GerbvImage = unknown;
 
 export interface GerbvNative {
@@ -33,52 +29,31 @@ export interface GerbvNative {
 let cached: GerbvNative | null = null;
 
 /**
- * 候选包根：dist/native/gerbv-node、源码树 native/gerbv-node。
+ * @returns js-gerbv 导出对象
  */
-function packageRoots(): string[] {
-  return [
-    path.join(__dirname, "..", "..", "native", "gerbv-node"),
-    path.join(__dirname, "..", "..", "..", "native", "gerbv-node"),
-  ];
-}
-
-/**
- * 解析可 require 的入口（index.js）或裸 .node（兼容旧拷贝）。
- */
-function resolveEntry(): string {
-  for (const root of packageRoots()) {
-    const indexJs = path.join(root, "index.js");
-    if (fs.existsSync(indexJs)) return indexJs;
-  }
-  const key = process.platform + "-" + process.arch;
-  const bare: string[] = [];
-  for (const root of packageRoots()) {
-    bare.push(
-      path.join(root, "prebuilds", key, "gerbv_node.node"),
-      path.join(root, "gerbv_node.node"),
-      path.join(root, "build", "gerbv_node.node")
-    );
-  }
-  for (const p of bare) {
-    if (fs.existsSync(p)) return p;
-  }
-  throw new Error(
-    "gerbv-node not found; run: npm run build:native  (see lite/native/gerbv-node/README.md)"
-  );
-}
-
-/** @returns {GerbvNative} */
 function loadGerbvNative(): GerbvNative {
   if (cached) return cached;
-  const entry = resolveEntry();
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  cached = require(entry) as GerbvNative;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    cached = require("js-gerbv") as GerbvNative;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      "js-gerbv not available (" +
+        msg +
+        "). Run: npm install && npm run build:native  " +
+        "(https://github.com/Huaqiu-Electronics/js-gerbv)"
+    );
+  }
   return cached!;
 }
 
-/** @deprecated 保留导出供调试；优先用 loadGerbvNative。 */
+/**
+ * 调试用：返回已加载 addon 路径（若模块暴露 __addonPath）。
+ */
 function resolveAddonPath(): string {
-  return resolveEntry();
+  const mod = loadGerbvNative() as GerbvNative & { __addonPath?: string };
+  return mod.__addonPath || require.resolve("js-gerbv");
 }
 
 export { loadGerbvNative, resolveAddonPath };

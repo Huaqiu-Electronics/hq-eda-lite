@@ -24,6 +24,7 @@
     "node": ">=20"
   },
   "dependencies": {
+    "js-gerbv": "github:Huaqiu-Electronics/js-gerbv#main",
     "jszip": "^3.10.1",
     "swagger-ui-dist": "^5.36.0"
   },

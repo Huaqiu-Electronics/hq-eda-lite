@@ -1,3 +1,0 @@
-#ifndef GERBV_SHIM_GDKKEYSYMS_H
-#define GERBV_SHIM_GDKKEYSYMS_H
-#endif

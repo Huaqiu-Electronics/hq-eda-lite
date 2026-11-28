@@ -2,12 +2,7 @@ node_modules/
 dist/
 web/*.js.map
 *.tsbuildinfo
-# libgerbv native（prebuilds/ 可由 CI 产出后按需提交；build 不入库）
-native/gerbv/
-native/gerbv-node/build/
-native/gerbv-node/node_modules/
-# 本机临时 pack 可忽略；若要提交多平台二进制请强制 add
-# native/gerbv-node/prebuilds/
+# Gerber 原生插件已迁至 https://github.com/Huaqiu-Electronics/js-gerbv
 
 npm-debug.log*
 .DS_Store

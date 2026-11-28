@@ -5,11 +5,13 @@
  */
 import fs from "fs";
 import path from "path";
+import { createRequire } from "module";
 import { fileURLToPath } from "url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const LITE_ROOT = path.resolve(__dirname, "..");
 const DIST = path.join(LITE_ROOT, "dist");
+const requireFromLite = createRequire(path.join(LITE_ROOT, "package.json"));
 
 /**
  * @param {string} src
@@ -65,39 +67,20 @@ function main() {
     console.log("  ok openapi.json");
   }
 
-  // libgerbv Node addon：index.js + 当前平台 prebuild（含 Windows DLL）
-  const addonRoot = path.join(LITE_ROOT, "native", "gerbv-node");
-  const addonDstDir = path.join(DIST, "native", "gerbv-node");
-  const platformKey = process.platform + "-" + process.arch;
-  const indexSrc = path.join(addonRoot, "index.js");
-  const prebuildSrc = path.join(addonRoot, "prebuilds", platformKey);
-  const buildNode = path.join(addonRoot, "build", "gerbv_node.node");
-
-  if (fs.existsSync(indexSrc)) {
-    fs.mkdirSync(addonDstDir, { recursive: true });
-    fs.copyFileSync(indexSrc, path.join(addonDstDir, "index.js"));
-    console.log("  ok native/gerbv-node/index.js");
-
-    if (fs.existsSync(prebuildSrc)) {
-      const dstPre = path.join(addonDstDir, "prebuilds", platformKey);
-      fs.rmSync(dstPre, { recursive: true, force: true });
-      fs.cpSync(prebuildSrc, dstPre, { recursive: true });
-      console.log("  ok native/gerbv-node/prebuilds/" + platformKey);
-    } else if (fs.existsSync(buildNode)) {
-      // 未 pack 时退回 build/ → 写成当前平台 prebuild 布局，index.js 可加载
-      const dstPre = path.join(addonDstDir, "prebuilds", platformKey);
-      fs.mkdirSync(dstPre, { recursive: true });
-      fs.copyFileSync(buildNode, path.join(dstPre, "gerbv_node.node"));
-      console.log("  ok native/gerbv-node/prebuilds/" + platformKey + " (from build/)");
+  // js-gerbv：运行期 require('js-gerbv')；此处仅检查 addon 是否已编
+  try {
+    const pkgRoot = path.dirname(requireFromLite.resolve("js-gerbv/package.json"));
+    const key = process.platform + "-" + process.arch;
+    const nodePath = path.join(pkgRoot, "prebuilds", key, "gerbv_node.node");
+    if (fs.existsSync(nodePath)) {
+      console.log("  ok js-gerbv prebuild " + key);
+    } else if (fs.existsSync(path.join(pkgRoot, "build", "gerbv_node.node"))) {
+      console.log("  ok js-gerbv build/gerbv_node.node (pack optional)");
     } else {
-      console.warn(
-        "  warn: no prebuild/" +
-          platformKey +
-          " or build/gerbv_node.node (run npm run build:native)"
-      );
+      console.warn("  warn: js-gerbv addon missing — run npm run build:native");
     }
-  } else {
-    console.warn("  warn: missing " + indexSrc);
+  } catch {
+    console.warn("  warn: js-gerbv not installed");
   }
 
   // dist 可作为运行根：有 web/pcbview，供 liteRoot() 识别

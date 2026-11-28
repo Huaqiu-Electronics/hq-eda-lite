@@ -1,9 +1,0 @@
-{
-  "platform": "darwin",
-  "arch": "arm64",
-  "key": "darwin-arm64",
-  "node": "v24.20.0",
-  "modules": "137",
-  "napi": "10",
-  "packedAt": "2026-11-28T06:01:49.656Z"
-}
