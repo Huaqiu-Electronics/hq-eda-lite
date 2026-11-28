@@ -100,7 +100,7 @@ curl -s -OJ "localhost:18760/api/pcb/gerber?path=$(pwd)/samples/04_all_basics.hq
 # 或 session：curl -s -OJ "localhost:18760/api/pcb/gerber?session=<id>"
 ```
 
-查看器菜单 **文件 → 光绘 (Gerber)** 同样调用该 API 下载 zip。底层为独立模块 [js-gerbv](https://github.com/Huaqiu-Electronics/js-gerbv)（libgerbv / efa/gerbv，GPL-2.0）：`npm run build:native` 在 `node_modules/js-gerbv` 内编译。
+查看器菜单 **文件 → 光绘 (Gerber)** 同样调用该 API 下载 zip。底层为 npm 包 [`@huaqiu/js-gerbv`](https://www.npmjs.com/package/@huaqiu/js-gerbv)（libgerbv / efa/gerbv；含 darwin-arm64 / win32-x64 prebuild）。无预编译平台可 `GERBV_FORCE_BUILD=1 npm run build:native`。
 
 Python 一键演示（开样例 → 浏览器 → 随机多段折线带停顿 → 保存 → Gerber zip）：
 

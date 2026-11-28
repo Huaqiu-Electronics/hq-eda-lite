@@ -67,20 +67,24 @@ function main() {
     console.log("  ok openapi.json");
   }
 
-  // js-gerbv：运行期 require('js-gerbv')；此处仅检查 addon 是否已编
+  // @huaqiu/js-gerbv：运行期 require；检查当前平台 prebuild
   try {
-    const pkgRoot = path.dirname(requireFromLite.resolve("js-gerbv/package.json"));
+    const pkgRoot = path.dirname(
+      requireFromLite.resolve("@huaqiu/js-gerbv/package.json")
+    );
     const key = process.platform + "-" + process.arch;
     const nodePath = path.join(pkgRoot, "prebuilds", key, "gerbv_node.node");
     if (fs.existsSync(nodePath)) {
-      console.log("  ok js-gerbv prebuild " + key);
-    } else if (fs.existsSync(path.join(pkgRoot, "build", "gerbv_node.node"))) {
-      console.log("  ok js-gerbv build/gerbv_node.node (pack optional)");
+      console.log("  ok @huaqiu/js-gerbv prebuild " + key);
     } else {
-      console.warn("  warn: js-gerbv addon missing — run npm run build:native");
+      console.warn(
+        "  warn: @huaqiu/js-gerbv missing prebuild for " +
+          key +
+          " — GERBV_FORCE_BUILD=1 npm run build:native"
+      );
     }
   } catch {
-    console.warn("  warn: js-gerbv not installed");
+    console.warn("  warn: @huaqiu/js-gerbv not installed");
   }
 
   // dist 可作为运行根：有 web/pcbview，供 liteRoot() 识别

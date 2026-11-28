@@ -1,5 +1,5 @@
 /**
- * 加载 js-gerbv（libgerbv Node N-API；仓库 Huaqiu-Electronics/js-gerbv）。
+ * 加载 @huaqiu/js-gerbv（npm 已发布；含 darwin-arm64 / win32-x64 prebuild）。
  */
 export type GerbvImage = unknown;
 
@@ -26,23 +26,25 @@ export interface GerbvNative {
   backend: string;
 }
 
+const PKG = "@huaqiu/js-gerbv";
+
 let cached: GerbvNative | null = null;
 
 /**
- * @returns js-gerbv 导出对象
+ * @returns @huaqiu/js-gerbv 导出对象
  */
 function loadGerbvNative(): GerbvNative {
   if (cached) return cached;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    cached = require("js-gerbv") as GerbvNative;
+    cached = require(PKG) as GerbvNative;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(
-      "js-gerbv not available (" +
+      PKG +
+        " not available (" +
         msg +
-        "). Run: npm install && npm run build:native  " +
-        "(https://github.com/Huaqiu-Electronics/js-gerbv)"
+        "). Run: npm install  (https://www.npmjs.com/package/@huaqiu/js-gerbv)"
     );
   }
   return cached!;
@@ -53,7 +55,7 @@ function loadGerbvNative(): GerbvNative {
  */
 function resolveAddonPath(): string {
   const mod = loadGerbvNative() as GerbvNative & { __addonPath?: string };
-  return mod.__addonPath || require.resolve("js-gerbv");
+  return mod.__addonPath || require.resolve(PKG);
 }
 
 export { loadGerbvNative, resolveAddonPath };

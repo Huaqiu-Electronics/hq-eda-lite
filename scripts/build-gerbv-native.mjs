@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * 在 node_modules/js-gerbv 内执行原生构建 + smoke。
- * 依赖：npm install 已装上 js-gerbv（github:Huaqiu-Electronics/js-gerbv）。
+ * 校验 npm 包 @huaqiu/js-gerbv 可加载（默认用发布的 prebuild）。
+ * 设 GERBV_FORCE_BUILD=1 时才在包目录内重新 cmake 编译。
  */
 import { createRequire } from "module";
 import { spawnSync } from "child_process";
@@ -12,6 +12,7 @@ import { fileURLToPath } from "url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const LITE_ROOT = path.resolve(__dirname, "..");
 const require = createRequire(path.join(LITE_ROOT, "package.json"));
+const PKG = "@huaqiu/js-gerbv";
 
 function run(cmd, args, cwd) {
   console.log("+", cmd, args.join(" "), "(cwd=" + cwd + ")");
@@ -26,25 +27,50 @@ function run(cmd, args, cwd) {
 
 function resolvePkgRoot() {
   try {
-    return path.dirname(require.resolve("js-gerbv/package.json"));
+    return path.dirname(require.resolve(PKG + "/package.json"));
   } catch {
-    const fallback = path.join(LITE_ROOT, "node_modules", "js-gerbv");
-    if (fs.existsSync(path.join(fallback, "package.json"))) return fallback;
-    console.error(
-      "error: js-gerbv not installed. Run: npm install  " +
-        "(dependency github:Huaqiu-Electronics/js-gerbv)"
-    );
+    console.error("error: " + PKG + " not installed. Run: npm install");
     process.exit(1);
   }
 }
 
 function main() {
   const root = resolvePkgRoot();
-  if (!fs.existsSync(path.join(root, "node_modules", "node-addon-api"))) {
-    run("npm", ["install", "--no-fund", "--no-audit"], root);
+  const key = process.platform + "-" + process.arch;
+  const pre = path.join(root, "prebuilds", key, "gerbv_node.node");
+  console.log(PKG + " ->", root);
+
+  if (process.env.GERBV_FORCE_BUILD === "1") {
+    if (!fs.existsSync(path.join(root, "node_modules", "node-addon-api"))) {
+      run("npm", ["install", "--no-fund", "--no-audit"], root);
+    }
+    run("npm", ["run", "build"], root);
+  } else if (!fs.existsSync(pre)) {
+    console.warn(
+      "warn: no prebuild for " +
+        key +
+        " in published package; set GERBV_FORCE_BUILD=1 to compile locally"
+    );
   }
-  run("npm", ["run", "build"], root);
-  run("npm", ["run", "smoke"], root);
+
+  // smoke：直接 require 包入口
+  const gerbv = require(PKG);
+  const img = gerbv.createImage();
+  gerbv.addLine(img, 0, 0, 0.5, 0, 0.01);
+  const buf = gerbv.exportRs274x(img);
+  if (!buf || buf.length < 32) {
+    console.error("smoke failed: export too small");
+    process.exit(1);
+  }
+  console.log(
+    "smoke ok",
+    "backend=",
+    gerbv.backend,
+    "path=",
+    gerbv.__addonPath || pre,
+    "bytes=",
+    buf.length
+  );
 }
 
 main();
