@@ -19,7 +19,6 @@ import shutil
 import subprocess
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -57,34 +56,6 @@ def http_json(method: str, url: str, body: dict | None = None, timeout: float = 
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"HTTP {e.code} {method} {url}: {detail}") from e
-
-
-def http_download(url: str, dest: Path, timeout: float = 120.0) -> dict:
-    """GET 二进制（Gerber zip）并写入 dest；返回响应头摘要。"""
-    req = urllib.request.Request(url, method="GET", headers={"Accept": "application/zip,*/*"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read()
-            headers = {k.lower(): v for k, v in resp.headers.items()}
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode("utf-8", errors="replace")
-        hint = ""
-        if e.code == 404 and "/api/pcb/gerber" in url:
-            hint = (
-                "\n[hint] 当前 hqpcb-lite 进程没有 /api/pcb/gerber。"
-                "请先停掉旧进程再 build 重启：\n"
-                f"  lsof -nP -iTCP:{DEFAULT_PORT} -sTCP:LISTEN\n"
-                f"  cd {LITE_ROOT} && npm run build && npm start -- --port {DEFAULT_PORT}"
-            )
-        raise RuntimeError(f"HTTP {e.code} GET {url}: {detail}{hint}") from e
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(raw)
-    return {
-        "path": str(dest),
-        "bytes": len(raw),
-        "content_type": headers.get("content-type", ""),
-        "gerber_files": headers.get("x-pcb-gerber-files", ""),
-    }
 
 
 def health_ok() -> bool:
@@ -279,9 +250,13 @@ def main() -> int:
         if want_gerber:
             pause(PAUSE_BEFORE_GERBER, "before gerber")
             out_env = os.environ.get("PCB_DEMO_GERBER_OUT", "").strip()
-            gerber_out = Path(out_env) if out_env else DEFAULT_GERBER_OUT
-            q = urllib.parse.urlencode({"session": sid})
-            meta = http_download(f"{BASE}/api/pcb/gerber?{q}", gerber_out)
+            gerber_out = Path(out_env).resolve() if out_env else DEFAULT_GERBER_OUT.resolve()
+            gerber_out.parent.mkdir(parents=True, exist_ok=True)
+            meta = http_json(
+                "POST",
+                f"{BASE}/api/pcb/gerber",
+                {"session": sid, "out": str(gerber_out)},
+            )
             print("[demo] gerber =", json.dumps(meta, ensure_ascii=False))
         else:
             print("[demo] gerber skipped (PCB_DEMO_GERBER=0)")

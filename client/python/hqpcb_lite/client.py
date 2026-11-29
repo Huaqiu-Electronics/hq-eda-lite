@@ -159,6 +159,62 @@ class HqpcbLiteClient:
         payload = None
         return self._request("GET", path, query=q, json_body=payload, **kwargs)
 
+    def export_gerber(self, session: Optional[str] = None, path: Optional[str] = None, out: Optional[str] = None, **kwargs: Any) -> Any:
+        """导出 Gerber zip（GET） (GET /api/pcb/gerber)."""
+        path = "/api/pcb/gerber"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if path is not None:
+            q["path"] = str(path)
+        if out is not None:
+            q["out"] = str(out)
+        payload = None
+        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+
+    def export_gerber_post(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """导出 Gerber zip（POST） (POST /api/pcb/gerber)."""
+        path = "/api/pcb/gerber"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def export_png(self, session: Optional[str] = None, path: Optional[str] = None, out: Optional[str] = None, scale: Optional[str] = None, dpi: Optional[str] = None, layer: Optional[str] = None, layers: Optional[str] = None, background: Optional[str] = None, regionX: Optional[str] = None, regionY: Optional[str] = None, regionWidth: Optional[str] = None, regionHeight: Optional[str] = None, **kwargs: Any) -> Any:
+        """导出 PNG（GET） (GET /api/pcb/png)."""
+        path = "/api/pcb/png"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if path is not None:
+            q["path"] = str(path)
+        if out is not None:
+            q["out"] = str(out)
+        if scale is not None:
+            q["scale"] = str(scale)
+        if dpi is not None:
+            q["dpi"] = str(dpi)
+        if layer is not None:
+            q["layer"] = str(layer)
+        if layers is not None:
+            q["layers"] = str(layers)
+        if background is not None:
+            q["background"] = str(background)
+        if regionX is not None:
+            q["regionX"] = str(regionX)
+        if regionY is not None:
+            q["regionY"] = str(regionY)
+        if regionWidth is not None:
+            q["regionWidth"] = str(regionWidth)
+        if regionHeight is not None:
+            q["regionHeight"] = str(regionHeight)
+        payload = None
+        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+
+    def export_png_post(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """导出 PNG（POST） (POST /api/pcb/png)."""
+        path = "/api/pcb/png"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
     def post_api_pcb_track(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
         """增加走线（.hqpcbx） (POST /api/pcb/track)."""
         path = "/api/pcb/track"

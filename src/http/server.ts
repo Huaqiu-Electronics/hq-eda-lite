@@ -11,7 +11,7 @@ import { SceneCache } from "../scene/cache";
 import { loadProject } from "../../orm";
 import { readStepFromProject } from "../scene/stepUnwrap";
 import { knownPlugins, setPluginContentType } from "./plugins";
-import { validateBoardPath } from "../infra/paths";
+import { validateBoardPath, validateOutputPath } from "../infra/paths";
 import { fulfillHostOp } from "./hostOps";
 import { buildOpenApi, sampleBoardPath } from "./openapi";
 import {
@@ -22,6 +22,7 @@ import {
 } from "./swagger";
 import { addTrackToHqpcbx, saveHqpcbx } from "../board/hqpcbxEdit";
 import { exportGerberZip } from "../export/gerber";
+import { exportProjectPng, type PngExportOpts } from "../export/png";
 
 const VERSION = "0.1.0";
 /** 默认监听端口（未指定 --listen / :0 时）。 */
@@ -60,9 +61,27 @@ function writeJSON(
 }
 
 /**
- * @param {import('http').IncomingMessage} req
- * @returns {Promise<any>}
+ * body/query 中的导出落盘路径：`out` | `output` | `save`。
  */
+function pickOutputPath(
+  body: Record<string, unknown>,
+  u: URL | null | undefined,
+  allowedExt?: string[]
+): string {
+  const raw = String(
+    (body && (body.out || body.output || body.save)) ||
+      (u && (u.searchParams.get("out") || u.searchParams.get("output") || u.searchParams.get("save"))) ||
+      ""
+  ).trim();
+  if (!raw) return "";
+  return validateOutputPath(path.resolve(raw), allowedExt);
+}
+
+function writeFileAtomic(abs: string, data: Buffer) {
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, data);
+}
+
 function readJSON(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -185,6 +204,7 @@ class LiteServer {
     }
     if (p === "/api/pcb/save") return this.handlePcbSave(req, res, u);
     if (p === "/api/pcb/gerber") return this.handlePcbGerber(req, res, u);
+    if (p === "/api/pcb/png") return this.handlePcbPng(req, res, u);
     if (p === "/api/pcb/events") return this.handleEvents(req, res, u);
     if (p === "/api/pcb/notify") return this.handleNotify(req, res, u);
     if (p === "/api/pcb/shutdown") return this.handleShutdown(req, res);
@@ -579,8 +599,38 @@ class LiteServer {
       return;
     }
 
+    let outPath = "";
+    try {
+      outPath = pickOutputPath(body, u, [".zip"]);
+    } catch (e) {
+      writeJSON(
+        res,
+        {
+          ok: false,
+          error: String(
+            e && (e as Error).message ? (e as Error).message : e
+          ),
+        },
+        400
+      );
+      return;
+    }
+
     try {
       const result = await exportGerberZip(abs);
+      if (outPath) {
+        writeFileAtomic(outPath, result.zip);
+        writeJSON(res, {
+          ok: true,
+          path: outPath,
+          bytes: result.zip.length,
+          fileCount: result.fileCount,
+          fileNames: result.fileNames,
+          board: abs,
+          session: sessionId || undefined,
+        });
+        return;
+      }
       const base = path.basename(abs, path.extname(abs)) || "board";
       const headers: Record<string, string> = {
         "Content-Type": "application/zip",
@@ -598,6 +648,206 @@ class LiteServer {
       writeJSON(
         res,
         { ok: false, error: String(e && (e as Error).message ? (e as Error).message : e) },
+        500
+      );
+    }
+  }
+
+  /**
+   * POST/GET 导出 PNG（区域/DPI/单层或多层 zIndex）。
+   * query/body: session= 或 path=；out=；scale(默认10) / dpi / region / layers …
+   * @param {import('http').IncomingMessage} req
+   * @param {import('http').ServerResponse} res
+   * @param {URL|null} u
+   */
+  async handlePcbPng(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null
+  ) {
+    if (req.method !== "POST" && req.method !== "GET") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("GET/POST only");
+      return;
+    }
+    let body: Record<string, unknown> = {};
+    if (req.method === "POST") {
+      try {
+        const raw = await readJSON(req);
+        body =
+          raw && typeof raw === "object" && !Array.isArray(raw)
+            ? (raw as Record<string, unknown>)
+            : {};
+      } catch (_) {
+        body = {};
+      }
+    }
+    let abs: string;
+    let sessionId = "";
+    try {
+      const session = String(
+        (body && (body.session || body.sessionId)) ||
+          (u && u.searchParams.get("session")) ||
+          ""
+      ).trim();
+      const boardPath = String(
+        (body && (body.path || body.board)) ||
+          (u && u.searchParams.get("path")) ||
+          ""
+      ).trim();
+      if (this.sessions) {
+        const resolved = this.sessions.resolveBoard({
+          session,
+          path: boardPath,
+        });
+        abs = resolved.board;
+        sessionId = resolved.session ? resolved.session.id : "";
+      } else {
+        if (!boardPath) throw new Error("missing path= or session=");
+        abs = path.resolve(boardPath);
+        validateBoardPath(abs);
+      }
+    } catch (e) {
+      writeJSON(
+        res,
+        {
+          ok: false,
+          error: String(
+            e && (e as Error).message ? (e as Error).message : e
+          ),
+        },
+        400
+      );
+      return;
+    }
+
+    const q = u ? u.searchParams : null;
+    const num = (key: string, fallback?: number): number | undefined => {
+      const fromBody = body[key];
+      if (typeof fromBody === "number" && Number.isFinite(fromBody)) return fromBody;
+      if (typeof fromBody === "string" && fromBody.trim() !== "") {
+        const n = Number(fromBody);
+        if (Number.isFinite(n)) return n;
+      }
+      if (q && q.has(key)) {
+        const n = Number(q.get(key));
+        if (Number.isFinite(n)) return n;
+      }
+      return fallback;
+    };
+    const str = (key: string, fallback?: string): string | undefined => {
+      const fromBody = body[key];
+      if (typeof fromBody === "string" && fromBody.trim() !== "") return fromBody;
+      if (q && q.has(key)) {
+        const v = q.get(key);
+        if (v != null && v !== "") return v;
+      }
+      return fallback;
+    };
+
+    const opts: PngExportOpts = {};
+    const scale = num("scale");
+    if (scale != null) opts.scale = scale;
+    const dpi = num("dpi");
+    if (dpi != null) opts.dpi = dpi;
+    const width = num("width");
+    if (width != null) opts.width = width;
+    const height = num("height");
+    if (height != null) opts.height = height;
+    const padding = num("padding");
+    if (padding != null) opts.padding = padding;
+    const background = str("background");
+    if (background) opts.background = background;
+
+    // region: body.region 对象，或 query regionMinX… / regionX…
+    if (body.region && typeof body.region === "object" && !Array.isArray(body.region)) {
+      opts.region = body.region as PngExportOpts["region"];
+    } else if (q) {
+      if (q.has("regionMinX")) {
+        opts.region = {
+          minX: Number(q.get("regionMinX")),
+          minY: Number(q.get("regionMinY")),
+          maxX: Number(q.get("regionMaxX")),
+          maxY: Number(q.get("regionMaxY")),
+        };
+      } else if (q.has("regionX")) {
+        opts.region = {
+          x: Number(q.get("regionX")),
+          y: Number(q.get("regionY")),
+          width: Number(q.get("regionWidth")),
+          height: Number(q.get("regionHeight")),
+        };
+      }
+    }
+
+    if (Array.isArray(body.layers)) {
+      opts.layers = body.layers as PngExportOpts["layers"];
+    } else if (typeof body.layer === "string" && body.layer.trim()) {
+      opts.layers = [body.layer.trim()];
+    } else if (q && q.has("layer")) {
+      opts.layers = [String(q.get("layer"))];
+    } else if (q && q.has("layers")) {
+      // query layers=Conductor1,Silkscreen Top → 纯层名列表
+      opts.layers = String(q.get("layers"))
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+
+    let outPath = "";
+    try {
+      outPath = pickOutputPath(body, u, [".png"]);
+    } catch (e) {
+      writeJSON(
+        res,
+        {
+          ok: false,
+          error: String(
+            e && (e as Error).message ? (e as Error).message : e
+          ),
+        },
+        400
+      );
+      return;
+    }
+
+    try {
+      const result = exportProjectPng(abs, opts);
+      if (outPath) {
+        writeFileAtomic(outPath, result.png);
+        writeJSON(res, {
+          ok: true,
+          path: outPath,
+          bytes: result.png.length,
+          layers: result.layers,
+          layerCount: result.layerCount,
+          board: abs,
+          session: sessionId || undefined,
+        });
+        return;
+      }
+      const base = path.basename(abs, path.extname(abs)) || "board";
+      const headers: Record<string, string> = {
+        "Content-Type": "image/png",
+        "Content-Disposition": 'attachment; filename="' + base + '.png"',
+        "Content-Length": String(result.png.length),
+        "Cache-Control": "no-store",
+        "X-PCB-Path": abs,
+        "X-PCB-Png-Layers": result.layers.join(","),
+        "X-PCB-Png-Layer-Count": String(result.layerCount),
+      };
+      if (sessionId) headers["X-PCB-Session"] = sessionId;
+      res.writeHead(200, headers);
+      res.end(result.png);
+    } catch (e) {
+      writeJSON(
+        res,
+        {
+          ok: false,
+          error: String(
+            e && (e as Error).message ? (e as Error).message : e
+          ),
+        },
         500
       );
     }

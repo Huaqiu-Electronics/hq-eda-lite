@@ -3,6 +3,7 @@
  * 坐标：ORM 为 mm/DBU；libgerbv create_* 为 inch。
  *
  * 覆盖：走线/丝印/线型图元（直线·弧·椭圆弧·Bezier2/3）；
+ * graphic_label → addText（Hershey；中文等走 TTF/OTF fontFile）；
  * area_figure / copper_pour 带孔填充多边形（外环 DARK + 孔 CLEAR/%LPC*%），
  * 边支持直线/弧/贝塞尔采样；圆/椭圆/矩形/圆角矩形/正多边形。
  */
@@ -15,6 +16,7 @@ import {
   type GerbvPolygon,
   type GerbvPolyline,
 } from "./gerbvNative";
+import { resolveFontFile, textNeedsTtf } from "./cjkFont";
 import {
   chainSegments,
   circlePoly,
@@ -52,7 +54,26 @@ export interface GerberFromProject {
   files: GerberLayerFile[];
 }
 
-type LayerKind = "copper" | "silk" | "outline" | "mask" | "other";
+export type LayerKind = "copper" | "silk" | "outline" | "mask" | "other";
+
+/** 工程 → gerbv 图层（供 Gerber / PNG 共用） */
+export interface GerbvBuiltLayer {
+  layerId: number;
+  /** 系统名：logical_layer_name / cad_layer_name */
+  name: string;
+  /**
+   * 用户可见 alias：优先 layer_stack.layer_name（如 Top/L2），
+   * 否则回退 name。
+   */
+  alias: string;
+  kind: LayerKind;
+  image: GerbvImage;
+}
+
+export interface GerbvFromProject {
+  layers: GerbvBuiltLayer[];
+  drill: GerbvImage | null;
+}
 
 function classifyLayer(
   lid: number,
@@ -403,26 +424,41 @@ function isHoleContour(contourType: number): boolean {
 }
 
 /**
- * @param {ProjectTables} proj
- * @returns {GerberFromProject}
+ * 工程表 → 各层 gerbv image（坐标已换算为 inch）。
  */
-function projectToGerberFiles(proj: ProjectTables): GerberFromProject {
+function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   const gerbv = loadGerbvNative();
-  const meta = new Map<number, { conductor: boolean; group: string; name: string }>();
+  const meta = new Map<
+    number,
+    { conductor: boolean; group: string; name: string; alias: string }
+  >();
   for (const row of proj.rows("layer")) {
     const lid = cellInt(row, "layer_id");
+    const name = String(row.logical_layer_name || row.cad_layer_name || "L" + lid);
     meta.set(lid, {
       conductor: cellInt(row, "is_conductor") !== 0,
       group: String(row.layer_group || ""),
-      name: String(row.logical_layer_name || row.cad_layer_name || "L" + lid),
+      name,
+      alias: name,
     });
+  }
+  // layer_stack.layer_name = 用户 alias（Top/L2…）；system_id 对齐 logical/cad 名
+  for (const row of proj.rows("layer_stack")) {
+    const sysId = String(row.system_id || "").trim();
+    const alias = String(row.layer_name || "").trim();
+    if (!sysId || !alias) continue;
+    for (const m of meta.values()) {
+      if (m.name === sysId || m.name.replace(/\s+/g, "") === sysId.replace(/\s+/g, "")) {
+        m.alias = alias;
+      }
+    }
   }
 
   const images = new Map<number, GerbvImage>();
   const ensure = (lid: number): GerbvImage => {
     let img = images.get(lid);
     if (!img) {
-      img = gerbv.createImage();
+      img = gerbv.createImage({ unit: "inch", precision: 6 });
       images.set(lid, img);
     }
     return img!;
@@ -496,7 +532,7 @@ function projectToGerberFiles(proj: ProjectTables): GerberFromProject {
   }
 
   // —— vias ——
-  const drillImg = gerbv.createImage();
+  const drillImg = gerbv.createImage({ unit: "inch", precision: 6 });
   let hasDrill = false;
   for (const row of proj.rows("via")) {
     const x = mm(cellNum(row, "x_mm"));
@@ -876,33 +912,142 @@ function projectToGerberFiles(proj: ProjectTables): GerberFromProject {
     } catch (_) {}
   }
 
-  const files: GerberLayerFile[] = [];
+  // —— graphic_label → js-gerbv addText（ASCII=Hershey；中文等=TTF）——
+  for (const row of proj.rows("graphic_label")) {
+    const text = String(row.text || "");
+    if (!text) continue;
+    const lid = cellInt(row, "layer_id", 1004);
+    const img = ensure(lid);
+    if (typeof img.addText !== "function") {
+      throw new Error(
+        "js-gerbv addText unavailable — upgrade @huaqiu/js-gerbv for silk text"
+      );
+    }
+    const xMm = mm(cellNum(row, "origin_x_mm"));
+    const yMm = mm(cellNum(row, "origin_y_mm"));
+    const heightMm = Math.max(
+      mm(cellNum(row, "font_size_mm")),
+      mm(cellNum(row, "text_height_mm")),
+      0.4
+    );
+    let strokeMm = mm(cellNum(row, "stroke_width_mm"));
+    if (!(strokeMm > 0)) {
+      try {
+        const props = JSON.parse(String(row.properties_json || "{}"));
+        if (props && Number(props.thicknessMm) > 0) {
+          strokeMm = Number(props.thicknessMm);
+        }
+      } catch (_) {}
+    }
+    if (!(strokeMm > 0)) strokeMm = heightMm * 0.12;
+
+    const alignRaw = String(row.text_align || "left").toLowerCase();
+    const align =
+      alignRaw === "center" || alignRaw === "middle"
+        ? "center"
+        : alignRaw === "right"
+          ? "right"
+          : "left";
+
+    const baseline = String(row.text_baseline || row.origin_type || "")
+      .toLowerCase()
+      .replace(/_/g, "");
+    let valign: "baseline" | "bottom" | "center" | "top" = "baseline";
+    if (baseline.includes("top")) valign = "top";
+    else if (baseline.includes("bottom")) valign = "bottom";
+    else if (baseline.includes("center") || baseline.includes("middle"))
+      valign = "center";
+
+    const gapMm = mm(cellNum(row, "line_gap"));
+    const lineGap =
+      heightMm > 0 && gapMm > 0 ? Math.max(0.8, gapMm / heightMm) : 1.2;
+    const angle = Number(row.rotation_deg) || 0;
+    // mirrored：js-gerbv 暂无镜像字；底面丝印常见 180° 已由 rotation 表达
+
+    const textOpts: {
+      height: number;
+      strokeWidth: number;
+      align: "left" | "center" | "right";
+      valign: "baseline" | "bottom" | "center" | "top";
+      angle: number;
+      lineGap: number;
+      fontFile?: string;
+    } = {
+      height: inch(heightMm),
+      strokeWidth: inch(strokeMm),
+      align,
+      valign,
+      angle,
+      lineGap,
+    };
+
+    const wantTtf = textNeedsTtf(text, {
+      isUseTtfonts: cellInt(row, "is_use_ttfonts", 0) !== 0,
+      fontType: String(row.font_type || ""),
+      fontFamily: String(row.font_family || ""),
+    });
+    if (wantTtf) {
+      const fontFile = resolveFontFile(String(row.font_family || ""));
+      if (!fontFile) {
+        throw new Error(
+          "png/gerber: Chinese/TTF text needs a TTF/OTF font. " +
+            "Set HQPCB_FONT to a .ttf path (TTC not supported), e.g. Arial Unicode.ttf"
+        );
+      }
+      textOpts.fontFile = fontFile;
+    }
+
+    img.addText(inch(xMm), inch(yMm), text, textOpts);
+  }
+
+  const layers: GerbvBuiltLayer[] = [];
   for (const [lid, img] of images) {
     const m = meta.get(lid) || {
       conductor: false,
       group: "",
       name: "L" + lid,
+      alias: "L" + lid,
     };
-    const kind = classifyLayer(lid, meta);
-    const buf = img.exportRs274x();
-    if (!buf || !buf.length) continue;
-    files.push({
-      name: layerFileName(kind, lid, m.name),
-      data: Buffer.from(buf),
+    layers.push({
+      layerId: lid,
+      name: m.name,
+      alias: m.alias || m.name,
+      kind: classifyLayer(lid, meta),
+      image: img,
     });
   }
 
-  if (hasDrill) {
-    const buf = drillImg.exportDrill();
+  return {
+    layers,
+    drill: hasDrill ? drillImg : null,
+  };
+}
+
+/**
+ * @param {ProjectTables} proj
+ * @returns {GerberFromProject}
+ */
+function projectToGerberFiles(proj: ProjectTables): GerberFromProject {
+  const built = projectToGerbvLayers(proj);
+  const files: GerberLayerFile[] = [];
+  for (const L of built.layers) {
+    const buf = L.image.exportRs274x();
+    if (!buf || !buf.length) continue;
+    files.push({
+      name: layerFileName(L.kind, L.layerId, L.name),
+      data: Buffer.from(buf),
+    });
+  }
+  if (built.drill) {
+    const buf = built.drill.exportDrill();
     if (buf && buf.length) {
       files.push({ name: "Drill.TXT", data: Buffer.from(buf) });
     }
   }
-
   if (!files.length) {
     throw new Error("gerbv: no geometry exported from project");
   }
   return { files };
 }
 
-export { projectToGerberFiles, inch, mm };
+export { projectToGerberFiles, projectToGerbvLayers, classifyLayer, inch, mm };

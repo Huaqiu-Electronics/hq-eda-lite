@@ -133,10 +133,74 @@ export interface GerbvImage {
     diam: number,
     width: number
   ): GerbvImage;
+  name?: string;
+  zIndex?: number;
   createPolygon?(x: number, y: number): GerbvPolygon;
   createPolyline?(x: number, y: number, width: number): GerbvPolyline;
+  setLayerColor?(color: string | { r: number; g: number; b: number; a?: number }): GerbvImage;
+  setColor?(color: string | { r: number; g: number; b: number; a?: number }): GerbvImage;
+  setObjectColor?(
+    color: string | { r: number; g: number; b: number; a?: number } | null
+  ): GerbvImage;
+  setNetColor?(
+    color: string | { r: number; g: number; b: number; a?: number } | null
+  ): GerbvImage;
+  /**
+   * 矢量文字。默认 Hershey；`fontFile` 为 TTF/OTF 时走 opentype（可中文）。
+   * 坐标/尺寸为 createImage 的 unit。
+   */
+  addText?(
+    x: number,
+    y: number,
+    text: string,
+    opts?: {
+      height?: number;
+      strokeWidth?: number;
+      align?: "left" | "center" | "right";
+      valign?: "baseline" | "bottom" | "center" | "top";
+      angle?: number;
+      letterSpacing?: number;
+      lineGap?: number;
+      /** TTF/OTF 绝对路径（非 TTC） */
+      fontFile?: string;
+    }
+  ): GerbvImage;
   exportRs274x(): Buffer;
   exportDrill(): Buffer;
+  exportPng?(opts?: GerbvPngExportOpts): Buffer;
+}
+
+export type GerbvColor =
+  | string
+  | { r: number; g: number; b: number; a?: number };
+
+export interface GerbvPngRegionMinMax {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+export interface GerbvPngRegionXY {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface GerbvPngExportOpts {
+  width?: number;
+  height?: number;
+  padding?: number;
+  dpi?: number;
+  region?: GerbvPngRegionMinMax | GerbvPngRegionXY;
+  background?: GerbvColor;
+  foreground?: GerbvColor;
+}
+
+export interface GerbvPngLayerRef {
+  image: GerbvImage;
+  zIndex?: number;
 }
 
 export type GerbvUnit = "inch" | "in" | "mm";
@@ -146,8 +210,23 @@ export interface GerbvCreateImageOptions {
   precision?: number;
 }
 
+export interface GerbvDocument {
+  createLayer(opts?: {
+    name?: string;
+    color?: GerbvColor;
+    zIndex?: number;
+  }): GerbvImage;
+  layers: GerbvImage[];
+  exportPng(opts?: GerbvPngExportOpts & { layers?: GerbvImage[] }): Buffer;
+}
+
 export interface GerbvNative {
   createImage(opts?: GerbvCreateImageOptions): GerbvImage;
+  createDocument?(opts?: GerbvCreateImageOptions): GerbvDocument;
+  exportPngLayers?(
+    layers: Array<GerbvImage | GerbvPngLayerRef>,
+    opts?: GerbvPngExportOpts
+  ): Buffer;
   backend: string;
 }
 

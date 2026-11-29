@@ -539,13 +539,491 @@
         "operationId": "get_events"
       }
     },
+    "/api/pcb/gerber": {
+      "get": {
+        "tags": [
+          "pcb"
+        ],
+        "summary": "导出 Gerber zip（GET）",
+        "description": "工程表几何 → libgerbv → RS-274X/Drill zip。传绝对路径 `out` 时服务端直接写盘并返回 JSON；不传 `out` 则返回 application/zip 附件。",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+          },
+          {
+            "name": "out",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "落盘绝对路径（.zip）；有则写文件并返回 JSON",
+            "example": "/tmp/board.gerbers.zip"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "有 out → JSON；无 out → zip 二进制",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "bytes": {
+                      "type": "integer"
+                    },
+                    "fileCount": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              },
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "缺参数 / 无效路径"
+          },
+          "500": {
+            "description": "导出失败"
+          }
+        },
+        "operationId": "export_gerber"
+      },
+      "post": {
+        "tags": [
+          "pcb"
+        ],
+        "summary": "导出 Gerber zip（POST）",
+        "description": "同 GET；body 可带 `session` / `path` / `out`。有 `out` 时服务端写盘返回 JSON。",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string",
+                    "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+                  },
+                  "out": {
+                    "type": "string",
+                    "description": "落盘绝对路径（.zip）",
+                    "example": "/tmp/board.gerbers.zip"
+                  }
+                }
+              },
+              "examples": {
+                "by_path": {
+                  "summary": "按样例板路径并写盘",
+                  "value": {
+                    "path": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx",
+                    "out": "/tmp/board.gerbers.zip"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "有 out → JSON；无 out → zip",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "缺参数 / 无效路径"
+          },
+          "500": {
+            "description": "导出失败"
+          }
+        },
+        "operationId": "export_gerber_post"
+      }
+    },
+    "/api/pcb/png": {
+      "get": {
+        "tags": [
+          "pcb"
+        ],
+        "summary": "导出 PNG（GET）",
+        "description": "工程 → libgerbv → PNG。传绝对路径 `out` 时服务端写盘并返回 JSON；否则返回 image/png。选层用 **layer**（`layer_stack.layer_name`，否则 `logical_layer_name`），不用 layer_id。支持 scale（放大倍率，默认 10：相对 800px 画布放大 10 倍）、dpi、区域（mm）、layer / layers。",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+          },
+          {
+            "name": "out",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "落盘绝对路径（.png）",
+            "example": "/tmp/board.png"
+          },
+          {
+            "name": "scale",
+            "in": "query",
+            "schema": {
+              "type": "number",
+              "default": 10
+            },
+            "description": "放大倍率，默认 10（未设 dpi/width 时 width≈800×scale）",
+            "example": 10
+          },
+          {
+            "name": "dpi",
+            "in": "query",
+            "schema": {
+              "type": "number"
+            },
+            "description": "显式 DPI；若设置则覆盖 scale",
+            "example": 1500
+          },
+          {
+            "name": "layer",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "单层名，如 Conductor1 / Top",
+            "example": "Conductor1"
+          },
+          {
+            "name": "layers",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "逗号分隔多层名",
+            "example": "Conductor1,Silkscreen Top"
+          },
+          {
+            "name": "background",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "example": "#0b132b"
+          },
+          {
+            "name": "regionX",
+            "in": "query",
+            "schema": {
+              "type": "number"
+            },
+            "description": "裁剪区左下 x（mm）"
+          },
+          {
+            "name": "regionY",
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "regionWidth",
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "regionHeight",
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "有 out → JSON；无 out → PNG 二进制",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "bytes": {
+                      "type": "integer"
+                    },
+                    "layers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "缺参数 / 无效路径"
+          },
+          "500": {
+            "description": "导出失败"
+          }
+        },
+        "operationId": "export_png"
+      },
+      "post": {
+        "tags": [
+          "pcb"
+        ],
+        "summary": "导出 PNG（POST）",
+        "description": "同 GET；body 用 `layer` / `layers[].layer` 选层（非 layer_id）。有 `out` 时服务端写盘。区域为 mm。",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string",
+                    "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+                  },
+                  "out": {
+                    "type": "string",
+                    "description": "落盘绝对路径（.png）",
+                    "example": "/tmp/multi.png"
+                  },
+                  "scale": {
+                    "type": "number",
+                    "default": 10,
+                    "description": "放大倍率，默认 10；未设 dpi/width 时 width≈800×scale（约放大 10 倍）",
+                    "example": 10
+                  },
+                  "dpi": {
+                    "type": "number",
+                    "description": "显式 DPI（覆盖 scale）",
+                    "example": 1500
+                  },
+                  "width": {
+                    "type": "integer"
+                  },
+                  "height": {
+                    "type": "integer"
+                  },
+                  "padding": {
+                    "type": "integer",
+                    "example": 16
+                  },
+                  "background": {
+                    "type": "string",
+                    "example": "#0b132b"
+                  },
+                  "region": {
+                    "type": "object",
+                    "description": "mm；minX..maxY 或 x,y,width,height",
+                    "properties": {
+                      "minX": {
+                        "type": "number"
+                      },
+                      "minY": {
+                        "type": "number"
+                      },
+                      "maxX": {
+                        "type": "number"
+                      },
+                      "maxY": {
+                        "type": "number"
+                      },
+                      "x": {
+                        "type": "number"
+                      },
+                      "y": {
+                        "type": "number"
+                      },
+                      "width": {
+                        "type": "number"
+                      },
+                      "height": {
+                        "type": "number"
+                      }
+                    }
+                  },
+                  "layer": {
+                    "type": "string",
+                    "description": "单层名快捷字段",
+                    "example": "Conductor1"
+                  },
+                  "layers": {
+                    "type": "array",
+                    "description": "层列表：对象 `{layer,color,zIndex}` 或层名字符串",
+                    "items": {
+                      "oneOf": [
+                        {
+                          "type": "string",
+                          "example": "Conductor1"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "layer": {
+                              "type": "string",
+                              "example": "Conductor1",
+                              "description": "层名（layer_stack.layer_name 或 logical_layer_name）"
+                            },
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "copper",
+                                "silk",
+                                "outline",
+                                "mask",
+                                "other"
+                              ]
+                            },
+                            "color": {
+                              "type": "string",
+                              "example": "#d4b21a"
+                            },
+                            "zIndex": {
+                              "type": "integer",
+                              "example": 10
+                            }
+                          },
+                          "required": [
+                            "layer"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              "examples": {
+                "multi": {
+                  "summary": "多层写盘（按 layer 名，scale=10）",
+                  "value": {
+                    "path": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx",
+                    "out": "/tmp/multi.png",
+                    "scale": 10,
+                    "background": "#0b132b",
+                    "region": {
+                      "x": 0,
+                      "y": -40,
+                      "width": 60,
+                      "height": 40
+                    },
+                    "layers": [
+                      {
+                        "layer": "Conductor1",
+                        "color": "#d4b21a",
+                        "zIndex": 5
+                      },
+                      {
+                        "layer": "Silkscreen Top",
+                        "color": "#f5f5f5",
+                        "zIndex": 20
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "有 out → JSON；无 out → PNG",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "缺参数 / 无效路径"
+          },
+          "500": {
+            "description": "导出失败"
+          }
+        },
+        "operationId": "export_png_post"
+      }
+    },
     "/api/pcb/track": {
       "post": {
         "tags": [
           "pcb"
         ],
         "summary": "增加走线（.hqpcbx）",
-        "description": "在会话板文件中追加 trace_path + trace_segment（45° 角锁）。坐标单位 mm。也可用 POST /api/session/{id}/tracks。",
+        "description": "在会话板文件中追加一条 trace_path + 若干 trace_segment（45° 角锁）。多段折线传 `points:[[x,y],...]`（≥2 点）；单段仍可用 x1,y1,x2,y2。单位 mm。",
         "requestBody": {
           "required": true,
           "content": {
@@ -553,15 +1031,23 @@
               "schema": {
                 "type": "object",
                 "required": [
-                  "session",
-                  "x1",
-                  "y1",
-                  "x2",
-                  "y2"
+                  "session"
                 ],
                 "properties": {
                   "session": {
                     "type": "string"
+                  },
+                  "points": {
+                    "type": "array",
+                    "description": "折线顶点 mm，长度≥2；优先于 x1..y2",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    }
                   },
                   "x1": {
                     "type": "number"
@@ -594,8 +1080,36 @@
                 }
               },
               "examples": {
+                "sample_polyline": {
+                  "summary": "多段折线（H+45°+V）",
+                  "value": {
+                    "session": "demo",
+                    "points": [
+                      [
+                        5,
+                        -5
+                      ],
+                      [
+                        20,
+                        -5
+                      ],
+                      [
+                        28,
+                        -13
+                      ],
+                      [
+                        28,
+                        -25
+                      ]
+                    ],
+                    "width": 0.25,
+                    "layer": 0,
+                    "net": "GND",
+                    "netId": 1
+                  }
+                },
                 "sample_h_line": {
-                  "summary": "样例板上水平走线",
+                  "summary": "单段水平走线",
                   "value": {
                     "session": "demo",
                     "x1": 5,

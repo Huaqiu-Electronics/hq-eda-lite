@@ -210,6 +210,30 @@ function validateBoardPath(abs) {
 }
 
 /**
+ * 导出落盘路径：必须绝对路径；可选校验扩展名。
+ * @param {string} abs
+ * @param {string[]} [allowedExt] 如 [".png", ".zip"]；空则不限
+ */
+function validateOutputPath(abs: string, allowedExt?: string[]) {
+  if (!abs || typeof abs !== "string") throw new Error("out path required");
+  if (!path.isAbsolute(abs)) throw new Error("out path must be absolute");
+  const cleaned = path.normalize(abs);
+  const base = path.basename(cleaned);
+  if (!base || base === "." || base === "..") throw new Error("invalid out path");
+  if (cleaned.includes("\0")) throw new Error("invalid out path");
+  if (allowedExt && allowedExt.length) {
+    const ext = path.extname(cleaned).toLowerCase();
+    const ok = allowedExt.some((e) => e.toLowerCase() === ext);
+    if (!ok) {
+      throw new Error(
+        "out extension must be " + allowedExt.join("|") + " (got " + ext + ")"
+      );
+    }
+  }
+  return cleaned;
+}
+
+/**
  * @returns {string}
  */
 function defaultPortFile() {
@@ -235,6 +259,7 @@ export {
   resolvePluginsRoot,
   resolveExtractBin,
   validateBoardPath,
+  validateOutputPath,
   defaultPortFile,
   isAssetsDir,
   isPluginsRoot,

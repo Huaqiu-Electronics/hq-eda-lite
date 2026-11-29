@@ -336,8 +336,8 @@ function buildOpenApi(opts) {
           tags: ["pcb"],
           summary: "导出 Gerber zip（GET）",
           description:
-            "工程表几何 → libgerbv（efa/gerbv）→ RS-274X/Drill，打包为 zip。无光绘对话框。" +
-            "参数 `session` 或 `path`。ORM 列来自数据字典 stub（`lite/orm/generated`）。",
+            "工程表几何 → libgerbv → RS-274X/Drill zip。传绝对路径 `out` 时服务端直接写盘并返回 JSON；" +
+            "不传 `out` 则返回 application/zip 附件。",
           parameters: [
             {
               name: "session",
@@ -350,11 +350,29 @@ function buildOpenApi(opts) {
               schema: { type: "string" },
               example: sample,
             },
+            {
+              name: "out",
+              in: "query",
+              schema: { type: "string" },
+              description: "落盘绝对路径（.zip）；有则写文件并返回 JSON",
+              example: "/tmp/board.gerbers.zip",
+            },
           ],
           responses: {
             "200": {
-              description: "application/zip",
+              description: "有 out → JSON；无 out → zip 二进制",
               content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean" },
+                      path: { type: "string" },
+                      bytes: { type: "integer" },
+                      fileCount: { type: "integer" },
+                    },
+                  },
+                },
                 "application/zip": {
                   schema: { type: "string", format: "binary" },
                 },
@@ -368,7 +386,7 @@ function buildOpenApi(opts) {
           tags: ["pcb"],
           summary: "导出 Gerber zip（POST）",
           description:
-            "同 GET；body 可带 `session` / `path`。返回 zip（含各层 .gbr 与 drill）。",
+            "同 GET；body 可带 `session` / `path` / `out`。有 `out` 时服务端写盘返回 JSON。",
           requestBody: {
             required: false,
             content: {
@@ -378,12 +396,20 @@ function buildOpenApi(opts) {
                   properties: {
                     session: { type: "string" },
                     path: { type: "string", example: sample },
+                    out: {
+                      type: "string",
+                      description: "落盘绝对路径（.zip）",
+                      example: "/tmp/board.gerbers.zip",
+                    },
                   },
                 },
                 examples: {
                   by_path: {
-                    summary: "按样例板路径",
-                    value: { path: sample },
+                    summary: "按样例板路径并写盘",
+                    value: {
+                      path: sample,
+                      out: "/tmp/board.gerbers.zip",
+                    },
                   },
                 },
               },
@@ -391,9 +417,243 @@ function buildOpenApi(opts) {
           },
           responses: {
             "200": {
-              description: "application/zip",
+              description: "有 out → JSON；无 out → zip",
               content: {
+                "application/json": {
+                  schema: { type: "object" },
+                },
                 "application/zip": {
+                  schema: { type: "string", format: "binary" },
+                },
+              },
+            },
+            "400": { description: "缺参数 / 无效路径" },
+            "500": { description: "导出失败" },
+          },
+        },
+      },
+      "/api/pcb/png": {
+        get: {
+          tags: ["pcb"],
+          summary: "导出 PNG（GET）",
+          description:
+            "工程 → libgerbv → PNG。传绝对路径 `out` 时服务端写盘并返回 JSON；否则返回 image/png。" +
+            "选层用 **layer**（`layer_stack.layer_name`，否则 `logical_layer_name`），不用 layer_id。" +
+            "支持 scale（放大倍率，默认 10：相对 800px 画布放大 10 倍）、dpi、区域（mm）、layer / layers。",
+          parameters: [
+            { name: "session", in: "query", schema: { type: "string" } },
+            {
+              name: "path",
+              in: "query",
+              schema: { type: "string" },
+              example: sample,
+            },
+            {
+              name: "out",
+              in: "query",
+              schema: { type: "string" },
+              description: "落盘绝对路径（.png）",
+              example: "/tmp/board.png",
+            },
+            {
+              name: "scale",
+              in: "query",
+              schema: { type: "number", default: 10 },
+              description:
+                "放大倍率，默认 10（未设 dpi/width 时 width≈800×scale）",
+              example: 10,
+            },
+            {
+              name: "dpi",
+              in: "query",
+              schema: { type: "number" },
+              description: "显式 DPI；若设置则覆盖 scale",
+              example: 1500,
+            },
+            {
+              name: "layer",
+              in: "query",
+              schema: { type: "string" },
+              description: "单层名，如 Conductor1 / Top",
+              example: "Conductor1",
+            },
+            {
+              name: "layers",
+              in: "query",
+              schema: { type: "string" },
+              description: "逗号分隔多层名",
+              example: "Conductor1,Silkscreen Top",
+            },
+            {
+              name: "background",
+              in: "query",
+              schema: { type: "string" },
+              example: "#0b132b",
+            },
+            {
+              name: "regionX",
+              in: "query",
+              schema: { type: "number" },
+              description: "裁剪区左下 x（mm）",
+            },
+            { name: "regionY", in: "query", schema: { type: "number" } },
+            { name: "regionWidth", in: "query", schema: { type: "number" } },
+            { name: "regionHeight", in: "query", schema: { type: "number" } },
+          ],
+          responses: {
+            "200": {
+              description: "有 out → JSON；无 out → PNG 二进制",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean" },
+                      path: { type: "string" },
+                      bytes: { type: "integer" },
+                      layers: {
+                        type: "array",
+                        items: { type: "string" },
+                      },
+                    },
+                  },
+                },
+                "image/png": {
+                  schema: { type: "string", format: "binary" },
+                },
+              },
+            },
+            "400": { description: "缺参数 / 无效路径" },
+            "500": { description: "导出失败" },
+          },
+        },
+        post: {
+          tags: ["pcb"],
+          summary: "导出 PNG（POST）",
+          description:
+            "同 GET；body 用 `layer` / `layers[].layer` 选层（非 layer_id）。" +
+            "有 `out` 时服务端写盘。区域为 mm。",
+          requestBody: {
+            required: false,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    session: { type: "string" },
+                    path: { type: "string", example: sample },
+                    out: {
+                      type: "string",
+                      description: "落盘绝对路径（.png）",
+                      example: "/tmp/multi.png",
+                    },
+                    scale: {
+                      type: "number",
+                      default: 10,
+                      description:
+                        "放大倍率，默认 10；未设 dpi/width 时 width≈800×scale（约放大 10 倍）",
+                      example: 10,
+                    },
+                    dpi: {
+                      type: "number",
+                      description: "显式 DPI（覆盖 scale）",
+                      example: 1500,
+                    },
+                    width: { type: "integer" },
+                    height: { type: "integer" },
+                    padding: { type: "integer", example: 16 },
+                    background: { type: "string", example: "#0b132b" },
+                    region: {
+                      type: "object",
+                      description: "mm；minX..maxY 或 x,y,width,height",
+                      properties: {
+                        minX: { type: "number" },
+                        minY: { type: "number" },
+                        maxX: { type: "number" },
+                        maxY: { type: "number" },
+                        x: { type: "number" },
+                        y: { type: "number" },
+                        width: { type: "number" },
+                        height: { type: "number" },
+                      },
+                    },
+                    layer: {
+                      type: "string",
+                      description: "单层名快捷字段",
+                      example: "Conductor1",
+                    },
+                    layers: {
+                      type: "array",
+                      description:
+                        "层列表：对象 `{layer,color,zIndex}` 或层名字符串",
+                      items: {
+                        oneOf: [
+                          {
+                            type: "string",
+                            example: "Conductor1",
+                          },
+                          {
+                            type: "object",
+                            properties: {
+                              layer: {
+                                type: "string",
+                                example: "Conductor1",
+                                description:
+                                  "层名（layer_stack.layer_name 或 logical_layer_name）",
+                              },
+                              kind: {
+                                type: "string",
+                                enum: [
+                                  "copper",
+                                  "silk",
+                                  "outline",
+                                  "mask",
+                                  "other",
+                                ],
+                              },
+                              color: { type: "string", example: "#d4b21a" },
+                              zIndex: { type: "integer", example: 10 },
+                            },
+                            required: ["layer"],
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+                examples: {
+                  multi: {
+                    summary: "多层写盘（按 layer 名，scale=10）",
+                    value: {
+                      path: sample,
+                      out: "/tmp/multi.png",
+                      scale: 10,
+                      background: "#0b132b",
+                      region: { x: 0, y: -40, width: 60, height: 40 },
+                      layers: [
+                        {
+                          layer: "Conductor1",
+                          color: "#d4b21a",
+                          zIndex: 5,
+                        },
+                        {
+                          layer: "Silkscreen Top",
+                          color: "#f5f5f5",
+                          zIndex: 20,
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description: "有 out → JSON；无 out → PNG",
+              content: {
+                "application/json": { schema: { type: "object" } },
+                "image/png": {
                   schema: { type: "string", format: "binary" },
                 },
               },

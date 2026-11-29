@@ -102,7 +102,7 @@ curl -s -OJ "localhost:18760/api/pcb/gerber?path=$(pwd)/samples/04_all_basics.hq
 
 查看器菜单 **文件 → 光绘 (Gerber)** 同样调用该 API 下载 zip。底层为 npm 包 [`@huaqiu/js-gerbv`](https://www.npmjs.com/package/@huaqiu/js-gerbv)（libgerbv / efa/gerbv；含 darwin-arm64 / win32-x64 prebuild）。无预编译平台可 `GERBV_FORCE_BUILD=1 npm run build:native`。
 
-导出覆盖：走线/丝印/`line_figure` 的直线（G01）·圆弧（G02/G03）·Bezier2/3（`addBezier2|3`，js-gerbv 侧采样）；区域用 `createPolygon` / `addPolygonLine|Arc|Bezier2|Bezier3` / `endArea`（带孔 `%LPC*%`）；圆/椭圆/矩形/圆角矩形/正多边形；过孔 flash + Drill。
+导出覆盖：走线/丝印/`line_figure` 的直线（G01）·圆弧（G02/G03）·Bezier2/3（`addBezier2|3`，js-gerbv 侧采样）；区域用 `createPolygon` / `addPolygonLine|Arc|Bezier2|Bezier3` / `endArea`（带孔 H/V cut-in）；圆/椭圆/矩形/圆角矩形/正多边形；过孔 flash + Drill。
 
 Python 一键演示（开样例 → 浏览器 → 随机多段折线带停顿 → 保存 → Gerber zip）：
 
@@ -111,7 +111,16 @@ python3 samples/demo_add_track.py
 # 可选：PCB_DEMO_SEED=42 PCB_DEMO_TRACKS=5 PCB_DEMO_PAUSE_TRACK=2
 # Gerber：默认写出 samples/work_04_all_basics.gerbers.zip
 #   PCB_DEMO_GERBER=0 跳过；PCB_DEMO_GERBER_OUT=/tmp/a.zip 指定路径
+
+# 经生成的 Python client：session → gerber/png（layers[].layer + out 写盘）
+python3 samples/demo_gerbv_png.py
+# → samples/out_gerbv_png/{board.gerbers.zip,single_copper.png,multi.png,silk_chinese.png}
+# 中文丝印需本机 TTF（默认 Arial Unicode 等）；或 HQPCB_FONT=/path/to.ttf
+
+python3 samples/demo_restart_server.py   # 独立：post_shutdown → 再拉起
 ```
+
+
 
 
 ## Swagger
