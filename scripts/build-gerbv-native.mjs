@@ -56,8 +56,19 @@ function main() {
   // smoke：直接 require 包入口
   const gerbv = require(PKG);
   const img = gerbv.createImage();
-  gerbv.addLine(img, 0, 0, 0.5, 0, 0.01);
-  const buf = gerbv.exportRs274x(img);
+  img.addLine(0, 0, 0.5, 0, 0.01);
+  if (typeof img.createPolygon === "function") {
+    const poly = img.createPolygon(0, 0);
+    poly.addPolygonLine(0.2, 0).addPolygonLine(0.2, 0.15);
+    poly.addCircleHole(0.08, 0.06, 0.04);
+    poly.endArea();
+  }
+  if (typeof img.createPolyline === "function") {
+    const pl = img.createPolyline(0, 0.3, 0.01);
+    pl.addPolylineLine(0.3, 0.3);
+    pl.endPolyline();
+  }
+  const buf = img.exportRs274x();
   if (!buf || buf.length < 32) {
     console.error("smoke failed: export too small");
     process.exit(1);
@@ -66,6 +77,8 @@ function main() {
     "smoke ok",
     "backend=",
     gerbv.backend,
+    "img.createPolygon=",
+    typeof img.createPolygon === "function",
     "path=",
     gerbv.__addonPath || pre,
     "bytes=",

@@ -1,0 +1,356 @@
+/**
+ * 段采样：直线 / 圆弧 / 椭圆弧 / 二次&三次贝塞尔 → 折线点列（DBU 或任意线性单位）。
+ * GeometrySegmentKind: 1 Line / 2 Arc / 3 EllipticArc / 4 Bezier2 / 5 Bezier3
+ * （0 也按直线处理）
+ */
+
+export interface SegInput {
+  st: number;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  cx?: number;
+  cy?: number;
+  /** Bezier3 第二控制点；缺省时退化为二次 */
+  c2x?: number;
+  c2y?: number;
+  rad?: number;
+  radY?: number;
+  cw?: boolean;
+  startAngleDeg?: number;
+  sweepAngleDeg?: number;
+}
+
+export interface Polyline {
+  xs: number[];
+  ys: number[];
+}
+
+function arcPoints(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  cx: number,
+  cy: number,
+  clockwise: boolean,
+  steps = 24
+): Polyline {
+  const r = Math.max(Math.hypot(x1 - cx, y1 - cy), Math.hypot(x2 - cx, y2 - cy));
+  if (r <= 1e-9) return { xs: [x1, x2], ys: [y1, y2] };
+  const a0 = Math.atan2(y1 - cy, x1 - cx);
+  const a1 = Math.atan2(y2 - cy, x2 - cx);
+  let delta = a1 - a0;
+  if (clockwise) {
+    while (delta > 0) delta -= Math.PI * 2;
+    if (delta === 0) delta = -Math.PI * 2;
+  } else {
+    while (delta < 0) delta += Math.PI * 2;
+    if (delta === 0) delta = Math.PI * 2;
+  }
+  const n = Math.max(8, Math.min(64, Math.ceil((Math.abs(delta) / Math.PI) * steps)));
+  const xs = new Array(n + 1);
+  const ys = new Array(n + 1);
+  for (let i = 0; i <= n; i++) {
+    const a = a0 + (delta * i) / n;
+    xs[i] = cx + r * Math.cos(a);
+    ys[i] = cy + r * Math.sin(a);
+  }
+  xs[0] = x1;
+  ys[0] = y1;
+  xs[n] = x2;
+  ys[n] = y2;
+  return { xs, ys };
+}
+
+function bezier2Points(
+  x1: number,
+  y1: number,
+  c1x: number,
+  c1y: number,
+  x2: number,
+  y2: number,
+  steps = 16
+): Polyline {
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const u = 1 - t;
+    xs.push(u * u * x1 + 2 * u * t * c1x + t * t * x2);
+    ys.push(u * u * y1 + 2 * u * t * c1y + t * t * y2);
+  }
+  return { xs, ys };
+}
+
+function bezier3Points(
+  x1: number,
+  y1: number,
+  c1x: number,
+  c1y: number,
+  c2x: number,
+  c2y: number,
+  x2: number,
+  y2: number,
+  steps = 20
+): Polyline {
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const u = 1 - t;
+    xs.push(
+      u * u * u * x1 + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * x2
+    );
+    ys.push(
+      u * u * u * y1 + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * y2
+    );
+  }
+  return { xs, ys };
+}
+
+function ellipticArcPoints(
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  startDeg: number,
+  sweepDeg: number,
+  steps = 24
+): Polyline {
+  const rX = Math.abs(rx) || 1;
+  const rY = Math.abs(ry) || rX;
+  const sweep = sweepDeg || 360;
+  const n = Math.max(8, Math.min(64, Math.ceil((Math.abs(sweep) / 360) * steps * 2)));
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (let i = 0; i <= n; i++) {
+    const a = ((startDeg + (sweep * i) / n) * Math.PI) / 180;
+    xs.push(cx + rX * Math.cos(a));
+    ys.push(cy + rY * Math.sin(a));
+  }
+  return { xs, ys };
+}
+
+/** 正圆折线（闭合，末点=首点） */
+function circlePoly(cx: number, cy: number, radius: number, n = 48): Polyline {
+  return ellipticArcPoints(cx, cy, radius, radius, 0, 360, n);
+}
+
+/** 轴对齐矩形（闭合） */
+function rectPoly(ox: number, oy: number, w: number, h: number): Polyline {
+  return {
+    xs: [ox, ox + w, ox + w, ox, ox],
+    ys: [oy, oy, oy + h, oy + h, oy],
+  };
+}
+
+/** 圆角矩形（闭合） */
+function roundRectPoly(
+  ox: number,
+  oy: number,
+  w: number,
+  h: number,
+  radius: number,
+  arcSteps = 8
+): Polyline {
+  const r = Math.max(0, Math.min(radius, Math.abs(w) / 2, Math.abs(h) / 2));
+  if (r <= 1e-9) return rectPoly(ox, oy, w, h);
+  const x0 = ox;
+  const y0 = oy;
+  const x1 = ox + w;
+  const y1 = oy + h;
+  const xs: number[] = [];
+  const ys: number[] = [];
+  const pushArc = (cx: number, cy: number, a0: number, a1: number) => {
+    for (let i = 0; i <= arcSteps; i++) {
+      const a = a0 + ((a1 - a0) * i) / arcSteps;
+      xs.push(cx + r * Math.cos(a));
+      ys.push(cy + r * Math.sin(a));
+    }
+  };
+  // 从底边左圆角起顺时针外环（CCW：左下→右下→右上→左上）
+  pushArc(x0 + r, y0 + r, Math.PI, Math.PI * 1.5);
+  pushArc(x1 - r, y0 + r, Math.PI * 1.5, Math.PI * 2);
+  pushArc(x1 - r, y1 - r, 0, Math.PI * 0.5);
+  pushArc(x0 + r, y1 - r, Math.PI * 0.5, Math.PI);
+  xs.push(xs[0]);
+  ys.push(ys[0]);
+  return { xs, ys };
+}
+
+/** 正多边形（闭合）；radius 为外接圆半径 */
+function regularPolygon(
+  cx: number,
+  cy: number,
+  radius: number,
+  sides: number,
+  rotationDeg = 0
+): Polyline {
+  const n = Math.max(3, sides | 0);
+  const rot = (rotationDeg * Math.PI) / 180;
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const a = rot + (2 * Math.PI * i) / n;
+    xs.push(cx + radius * Math.cos(a));
+    ys.push(cy + radius * Math.sin(a));
+  }
+  xs.push(xs[0]);
+  ys.push(ys[0]);
+  return { xs, ys };
+}
+
+/** 椭圆（闭合） */
+function ellipsePoly(cx: number, cy: number, rx: number, ry: number, n = 48): Polyline {
+  return ellipticArcPoints(cx, cy, rx, ry, 0, 360, n);
+}
+
+/**
+ * 将一段几何采样为折线（含起点与终点）。
+ */
+function sampleSegment(s: SegInput): Polyline {
+  const st = s.st | 0;
+  const cx = s.cx ?? 0;
+  const cy = s.cy ?? 0;
+  if (st === 2) {
+    return arcPoints(s.x1, s.y1, s.x2, s.y2, cx, cy, !!s.cw);
+  }
+  if (st === 3) {
+    const rx = Math.abs(s.rad || 0) || Math.hypot(s.x1 - cx, s.y1 - cy);
+    const ry = Math.abs(s.radY || 0) || rx;
+    if (s.sweepAngleDeg) {
+      return ellipticArcPoints(cx, cy, rx, ry, s.startAngleDeg || 0, s.sweepAngleDeg);
+    }
+    return arcPoints(s.x1, s.y1, s.x2, s.y2, cx, cy, !!s.cw);
+  }
+  if (st === 4) {
+    return bezier2Points(s.x1, s.y1, cx, cy, s.x2, s.y2);
+  }
+  if (st === 5) {
+    const c2x = s.c2x ?? cx;
+    const c2y = s.c2y ?? cy;
+    return bezier3Points(s.x1, s.y1, cx, cy, c2x, c2y, s.x2, s.y2);
+  }
+  return { xs: [s.x1, s.x2], ys: [s.y1, s.y2] };
+}
+
+/**
+ * 串联多段为一条折线（跳过各段重复起点）。
+ */
+function chainSegments(segs: SegInput[]): Polyline {
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const s of segs) {
+    const poly = sampleSegment(s);
+    if (!poly.xs.length) continue;
+    if (!xs.length) {
+      xs.push(...poly.xs);
+      ys.push(...poly.ys);
+    } else {
+      xs.push(...poly.xs.slice(1));
+      ys.push(...poly.ys.slice(1));
+    }
+  }
+  return { xs, ys };
+}
+
+/**
+ * 从 extra_json / geom JSON 解析 Bezier3 第二控制点。
+ */
+function parseControl2(extra: string | null | undefined): { c2x: number; c2y: number } | null {
+  if (!extra) return null;
+  try {
+    const obj = JSON.parse(extra);
+    const c2 = obj?.control2 || obj?.c2;
+    if (c2 && (c2.x != null || c2.X != null)) {
+      return { c2x: Number(c2.x ?? c2.X), c2y: Number(c2.y ?? c2.Y) };
+    }
+    if (obj?.c2x != null) return { c2x: Number(obj.c2x), c2y: Number(obj.c2y) };
+  } catch (_) {}
+  return null;
+}
+
+/**
+ * 从 copper_pour / area raw_geom_json 的 outline/holes.segments 解析段。
+ * kind: 1 Line / 2 Arc / 4 Bezier2 / 5 Bezier3
+ */
+function segsFromGeomJsonRing(ring: unknown): SegInput[] {
+  if (!ring || typeof ring !== "object") return [];
+  const r = ring as {
+    segments?: Array<Record<string, unknown>>;
+    points?: Array<{ x?: unknown; y?: unknown }>;
+  };
+  const out: SegInput[] = [];
+  if (Array.isArray(r.segments) && r.segments.length) {
+    for (const s of r.segments) {
+      const kind = Number(s.kind ?? s.segment_kind ?? s.segment_type ?? 1) || 1;
+      const start = (s.start || {}) as { x?: unknown; y?: unknown };
+      const end = (s.end || {}) as { x?: unknown; y?: unknown };
+      const center = (s.center || {}) as { x?: unknown; y?: unknown };
+      const c1 = (s.control1 || s.control || {}) as { x?: unknown; y?: unknown };
+      const c2 = (s.control2 || {}) as { x?: unknown; y?: unknown };
+      const x1 = Number(start.x ?? s.x1 ?? 0);
+      const y1 = Number(start.y ?? s.y1 ?? 0);
+      const x2 = Number(end.x ?? s.x2 ?? 0);
+      const y2 = Number(end.y ?? s.y2 ?? 0);
+      const isBez = kind === 4 || kind === 5;
+      out.push({
+        st: kind,
+        x1,
+        y1,
+        x2,
+        y2,
+        cx: Number(isBez ? c1.x ?? center.x ?? 0 : center.x ?? c1.x ?? 0),
+        cy: Number(isBez ? c1.y ?? center.y ?? 0 : center.y ?? c1.y ?? 0),
+        c2x: c2.x != null ? Number(c2.x) : undefined,
+        c2y: c2.y != null ? Number(c2.y) : undefined,
+        rad: Number(s.radius_x ?? s.radius ?? 0),
+        radY: Number(s.radius_y ?? 0),
+        cw: !!(s.clockwise ?? s.cw),
+        startAngleDeg: Number(s.start_angle_degrees ?? s.start_angle_deg ?? 0),
+        sweepAngleDeg: Number(s.sweep_angle_degrees ?? s.sweep_angle_deg ?? 0),
+      });
+    }
+    return out;
+  }
+  if (Array.isArray(r.points) && r.points.length >= 2) {
+    for (let i = 0; i < r.points.length - 1; i++) {
+      out.push({
+        st: 1,
+        x1: Number(r.points[i].x),
+        y1: Number(r.points[i].y),
+        x2: Number(r.points[i + 1].x),
+        y2: Number(r.points[i + 1].y),
+      });
+    }
+    const a = r.points[0];
+    const b = r.points[r.points.length - 1];
+    if (Number(a.x) !== Number(b.x) || Number(a.y) !== Number(b.y)) {
+      out.push({
+        st: 1,
+        x1: Number(b.x),
+        y1: Number(b.y),
+        x2: Number(a.x),
+        y2: Number(a.y),
+      });
+    }
+  }
+  return out;
+}
+
+export {
+  arcPoints,
+  bezier2Points,
+  bezier3Points,
+  circlePoly,
+  rectPoly,
+  roundRectPoly,
+  regularPolygon,
+  ellipsePoly,
+  sampleSegment,
+  chainSegments,
+  parseControl2,
+  segsFromGeomJsonRing,
+};

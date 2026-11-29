@@ -253,10 +253,26 @@ function projectToBoardItems(proj) {
         xs.push(s.x1);
         ys.push(s.y1);
       }
-      if (s.st === 2 && Math.abs(s.rad) > 0) {
+      if (s.st === 2) {
         const arc = arcPoints(s.x1, s.y1, s.x2, s.y2, s.cx, s.cy, s.cw);
         xs.push(...arc.xs.slice(1));
         ys.push(...arc.ys.slice(1));
+      } else if (s.st === 4) {
+        const n = 16;
+        for (let i = 1; i <= n; i++) {
+          const t = i / n;
+          const u = 1 - t;
+          xs.push(u * u * s.x1 + 2 * u * t * s.cx + t * t * s.x2);
+          ys.push(u * u * s.y1 + 2 * u * t * s.cy + t * t * s.y2);
+        }
+      } else if (s.st === 5) {
+        const n = 20;
+        for (let i = 1; i <= n; i++) {
+          const t = i / n;
+          const u = 1 - t;
+          xs.push(u * u * u * s.x1 + 3 * u * u * t * s.cx + 3 * u * t * t * s.cx + t * t * t * s.x2);
+          ys.push(u * u * u * s.y1 + 3 * u * u * t * s.cy + 3 * u * t * t * s.cy + t * t * t * s.y2);
+        }
       } else {
         xs.push(s.x2);
         ys.push(s.y2);
@@ -316,12 +332,49 @@ function projectToBoardItems(proj) {
     const cw = cellInt(row, "clockwise") !== 0;
     const net = resolveNet(netNames, cellInt(row, "net_id"), row.raw_geom_json || "");
     const lid = cellInt(row, "layer_id");
-    if (type === 2 && (Math.abs(cx) > 0 || Math.abs(cy) > 0 || Math.abs(x1 - x2) > 0 || Math.abs(y1 - y2) > 0)) {
+    let xs;
+    let ys;
+    if (type === 2) {
       const arc = arcPoints(x1, y1, x2, y2, cx, cy, cw);
-      items.push({ kind: "trace", layer_id: lid, xs: arc.xs, ys: arc.ys, width: w, net });
+      xs = arc.xs;
+      ys = arc.ys;
+    } else if (type === 4) {
+      // Bezier2：控制点在 cx/cy
+      const n = 16;
+      xs = [];
+      ys = [];
+      for (let i = 0; i <= n; i++) {
+        const t = i / n;
+        const u = 1 - t;
+        xs.push(u * u * x1 + 2 * u * t * cx + t * t * x2);
+        ys.push(u * u * y1 + 2 * u * t * cy + t * t * y2);
+      }
+    } else if (type === 5) {
+      // Bezier3：control1=cx/cy；control2 尽量从 raw_geom_json 取
+      let c2x = cx;
+      let c2y = cy;
+      try {
+        const raw = JSON.parse(row.raw_geom_json || "");
+        const c2 = raw?.control2 || raw?.c2;
+        if (c2) {
+          c2x = Number(c2.x ?? c2.X ?? c2x);
+          c2y = Number(c2.y ?? c2.Y ?? c2y);
+        }
+      } catch (_) {}
+      const n = 20;
+      xs = [];
+      ys = [];
+      for (let i = 0; i <= n; i++) {
+        const t = i / n;
+        const u = 1 - t;
+        xs.push(u * u * u * x1 + 3 * u * u * t * cx + 3 * u * t * t * c2x + t * t * t * x2);
+        ys.push(u * u * u * y1 + 3 * u * u * t * cy + 3 * u * t * t * c2y + t * t * t * y2);
+      }
     } else {
-      items.push({ kind: "trace", layer_id: lid, xs: [x1, x2], ys: [y1, y2], width: w, net });
+      xs = [x1, x2];
+      ys = [y1, y2];
     }
+    items.push({ kind: "trace", layer_id: lid, xs, ys, width: w, net });
   }
 
   let nVia = 0;
@@ -390,21 +443,146 @@ function projectToBoardItems(proj) {
       width: cellNum(row, "line_width_mm", 100000),
     });
   }
-  let nPath = 0;
+  /** @type {Map<number,any[]>} */
+  const pathSegs = new Map();
   for (const row of proj.rows("graphic_path_segment")) {
-    if (nPath >= MAX_PATHS) break;
-    nPath++;
-    const meta = pathWidths.get(cellInt(row, "graphic_path_id")) || {
-      layer: 1004,
-      width: 100000,
-    };
-    items.push({
-      kind: "path",
-      layer_id: meta.layer,
-      xs: [cellNum(row, "x1_mm"), cellNum(row, "x2_mm")],
-      ys: [cellNum(row, "y1_mm"), cellNum(row, "y2_mm")],
-      width: meta.width,
+    const pid = cellInt(row, "graphic_path_id");
+    if (!pathSegs.has(pid)) pathSegs.set(pid, []);
+    pathSegs.get(pid).push({
+      seq: cellInt(row, "seq_no"),
+      st: cellInt(row, "segment_type", 1),
+      x1: cellNum(row, "x1_mm"),
+      y1: cellNum(row, "y1_mm"),
+      x2: cellNum(row, "x2_mm"),
+      y2: cellNum(row, "y2_mm"),
+      cx: cellNum(row, "cx_mm"),
+      cy: cellNum(row, "cy_mm"),
+      cw: cellInt(row, "clockwise") !== 0,
     });
+  }
+  let nPath = 0;
+  for (const [pid, segs] of pathSegs) {
+    if (nPath >= MAX_PATHS) break;
+    const meta = pathWidths.get(pid) || { layer: 1004, width: 100000 };
+    segs.sort((a, b) => a.seq - b.seq);
+    const xs = [];
+    const ys = [];
+    for (const s of segs) {
+      if (nPath >= MAX_PATHS) break;
+      nPath++;
+      let px;
+      let py;
+      if (s.st === 2) {
+        const arc = arcPoints(s.x1, s.y1, s.x2, s.y2, s.cx, s.cy, s.cw);
+        px = arc.xs;
+        py = arc.ys;
+      } else if (s.st === 4) {
+        const n = 16;
+        px = [];
+        py = [];
+        for (let i = 0; i <= n; i++) {
+          const t = i / n;
+          const u = 1 - t;
+          px.push(u * u * s.x1 + 2 * u * t * s.cx + t * t * s.x2);
+          py.push(u * u * s.y1 + 2 * u * t * s.cy + t * t * s.y2);
+        }
+      } else if (s.st === 5) {
+        const n = 20;
+        px = [];
+        py = [];
+        for (let i = 0; i <= n; i++) {
+          const t = i / n;
+          const u = 1 - t;
+          // 无第二控制点列时退化为二次
+          px.push(u * u * u * s.x1 + 3 * u * u * t * s.cx + 3 * u * t * t * s.cx + t * t * t * s.x2);
+          py.push(u * u * u * s.y1 + 3 * u * u * t * s.cy + 3 * u * t * t * s.cy + t * t * t * s.y2);
+        }
+      } else {
+        px = [s.x1, s.x2];
+        py = [s.y1, s.y2];
+      }
+      if (!xs.length) {
+        xs.push(...px);
+        ys.push(...py);
+      } else {
+        xs.push(...px.slice(1));
+        ys.push(...py.slice(1));
+      }
+    }
+    if (xs.length >= 2) {
+      items.push({
+        kind: "path",
+        layer_id: meta.layer,
+        xs,
+        ys,
+        width: meta.width,
+      });
+    }
+  }
+
+  // line_figure：同 graphic_path，支持直线/弧/贝塞尔
+  /** @type {Map<number,{layer:number,width:number}>} */
+  const lineMeta = new Map();
+  for (const row of proj.rows("line_figure")) {
+    lineMeta.set(cellInt(row, "id"), {
+      layer: cellInt(row, "layer_id"),
+      width: cellNum(row, "line_width_mm", 100000),
+    });
+  }
+  /** @type {Map<number,any[]>} */
+  const lineSegMap = new Map();
+  for (const row of proj.rows("line_figure_segment")) {
+    const fid = cellInt(row, "line_figure_id");
+    if (!lineSegMap.has(fid)) lineSegMap.set(fid, []);
+    lineSegMap.get(fid).push({
+      seq: cellInt(row, "seq_no"),
+      st: cellInt(row, "segment_type", 1),
+      x1: cellNum(row, "x1_mm"),
+      y1: cellNum(row, "y1_mm"),
+      x2: cellNum(row, "x2_mm"),
+      y2: cellNum(row, "y2_mm"),
+      cx: cellNum(row, "cx_mm"),
+      cy: cellNum(row, "cy_mm"),
+      cw: cellInt(row, "clockwise") !== 0,
+    });
+  }
+  for (const [fid, segs] of lineSegMap) {
+    const meta = lineMeta.get(fid) || { layer: 1004, width: 100000 };
+    segs.sort((a, b) => a.seq - b.seq);
+    const xs = [];
+    const ys = [];
+    for (const s of segs) {
+      let px;
+      let py;
+      if (s.st === 2) {
+        const arc = arcPoints(s.x1, s.y1, s.x2, s.y2, s.cx, s.cy, s.cw);
+        px = arc.xs;
+        py = arc.ys;
+      } else if (s.st === 4) {
+        const n = 16;
+        px = [];
+        py = [];
+        for (let i = 0; i <= n; i++) {
+          const t = i / n;
+          const u = 1 - t;
+          px.push(u * u * s.x1 + 2 * u * t * s.cx + t * t * s.x2);
+          py.push(u * u * s.y1 + 2 * u * t * s.cy + t * t * s.y2);
+        }
+      } else {
+        px = [s.x1, s.x2];
+        py = [s.y1, s.y2];
+      }
+      if (!xs.length) {
+        xs.push(...px);
+        ys.push(...py);
+      } else {
+        xs.push(...px.slice(1));
+        ys.push(...py.slice(1));
+      }
+    }
+    if (xs.length >= 2) {
+      items.push({ kind: "path", layer_id: meta.layer, xs, ys, width: meta.width });
+    }
   }
 
   for (const row of proj.rows("graphic_label")) {

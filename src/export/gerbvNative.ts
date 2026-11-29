@@ -1,28 +1,153 @@
 /**
  * 加载 @huaqiu/js-gerbv（npm 已发布；含 darwin-arm64 / win32-x64 prebuild）。
  */
-export type GerbvImage = unknown;
 
-export interface GerbvNative {
-  createImage(): GerbvImage;
+/** 任意轮廓孔：createHole(x,y) 已含起点；add* 只给下一点 */
+export interface GerbvHole {
+  addPolygonLine(x: number, y: number): GerbvHole;
+  addPolygonArc(
+    cx: number,
+    cy: number,
+    x: number,
+    y: number,
+    clockwise?: boolean
+  ): GerbvHole;
+  addPolygonBezier2(
+    c1x: number,
+    c1y: number,
+    x: number,
+    y: number
+  ): GerbvHole;
+  addPolygonBezier3(
+    c1x: number,
+    c1y: number,
+    c2x: number,
+    c2y: number,
+    x: number,
+    y: number
+  ): GerbvHole;
+  endHole(): void;
+}
+
+/** region：createPolygon(x,y) 含起点；add* 只给下一点 */
+export interface GerbvPolygon {
+  addPolygonLine(x: number, y: number): GerbvPolygon;
+  addPolygonArc(
+    cx: number,
+    cy: number,
+    x: number,
+    y: number,
+    clockwise?: boolean
+  ): GerbvPolygon;
+  addPolygonBezier2(
+    c1x: number,
+    c1y: number,
+    x: number,
+    y: number
+  ): GerbvPolygon;
+  addPolygonBezier3(
+    c1x: number,
+    c1y: number,
+    c2x: number,
+    c2y: number,
+    x: number,
+    y: number
+  ): GerbvPolygon;
+  createHole(x: number, y: number): GerbvHole;
+  addCircleHole(cx: number, cy: number, diam: number): GerbvPolygon;
+  endArea(): void;
+}
+
+/** 多段线：createPolyline(x,y,w) 含起点；add* 只给下一点 */
+export interface GerbvPolyline {
+  addPolylineLine(x: number, y: number): GerbvPolyline;
+  addPolylineArc(
+    cx: number,
+    cy: number,
+    x: number,
+    y: number,
+    clockwise?: boolean
+  ): GerbvPolyline;
+  addPolylineBezier2(
+    c1x: number,
+    c1y: number,
+    x: number,
+    y: number
+  ): GerbvPolyline;
+  addPolylineBezier3(
+    c1x: number,
+    c1y: number,
+    c2x: number,
+    c2y: number,
+    x: number,
+    y: number
+  ): GerbvPolyline;
+  endPolyline(): void;
+}
+
+/** createImage 返回的方法式 image 对象 */
+export interface GerbvImage {
   addLine(
-    image: GerbvImage,
     x1: number,
     y1: number,
     x2: number,
     y2: number,
-    widthInch: number
-  ): void;
-  addFlashCircle(image: GerbvImage, x: number, y: number, diamInch: number): void;
-  addRect(
-    image: GerbvImage,
-    x: number,
-    y: number,
-    widthInch: number,
-    heightInch: number
-  ): void;
-  exportRs274x(image: GerbvImage): Buffer;
-  exportDrill(image: GerbvImage): Buffer;
+    width: number
+  ): GerbvImage;
+  addArc?(
+    cx: number,
+    cy: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    width: number,
+    clockwise?: boolean
+  ): GerbvImage;
+  addBezier2?(
+    x1: number,
+    y1: number,
+    c1x: number,
+    c1y: number,
+    x2: number,
+    y2: number,
+    width: number
+  ): GerbvImage;
+  addBezier3?(
+    x1: number,
+    y1: number,
+    c1x: number,
+    c1y: number,
+    c2x: number,
+    c2y: number,
+    x2: number,
+    y2: number,
+    width: number
+  ): GerbvImage;
+  addFlashCircle(x: number, y: number, diam: number): GerbvImage;
+  addRect(x: number, y: number, width: number, height: number): GerbvPolygon;
+  addCircle?(cx: number, cy: number, diam: number): GerbvPolygon;
+  addCircleRing?(
+    cx: number,
+    cy: number,
+    diam: number,
+    width: number
+  ): GerbvImage;
+  createPolygon?(x: number, y: number): GerbvPolygon;
+  createPolyline?(x: number, y: number, width: number): GerbvPolyline;
+  exportRs274x(): Buffer;
+  exportDrill(): Buffer;
+}
+
+export type GerbvUnit = "inch" | "in" | "mm";
+
+export interface GerbvCreateImageOptions {
+  unit?: GerbvUnit;
+  precision?: number;
+}
+
+export interface GerbvNative {
+  createImage(opts?: GerbvCreateImageOptions): GerbvImage;
   backend: string;
 }
 
@@ -30,9 +155,6 @@ const PKG = "@huaqiu/js-gerbv";
 
 let cached: GerbvNative | null = null;
 
-/**
- * @returns @huaqiu/js-gerbv 导出对象
- */
 function loadGerbvNative(): GerbvNative {
   if (cached) return cached;
   try {
@@ -50,9 +172,6 @@ function loadGerbvNative(): GerbvNative {
   return cached!;
 }
 
-/**
- * 调试用：返回已加载 addon 路径（若模块暴露 __addonPath）。
- */
 function resolveAddonPath(): string {
   const mod = loadGerbvNative() as GerbvNative & { __addonPath?: string };
   return mod.__addonPath || require.resolve(PKG);
