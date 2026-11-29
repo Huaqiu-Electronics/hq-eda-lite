@@ -1,7 +1,14 @@
 #!/usr/bin/env node
 /**
- * 将运行期静态资源拷入 dist/，使 node dist/bin/hqpcb-lite.js 自包含。
- * 拷贝：web、pcbview（若有）、plugins（若有）、samples、openapi.json
+ * 将运行期静态资源 + 精简生产依赖装入 dist/，使 dist 可单独拷走运行：
+ *   cd dist && node bin/hqpcb-lite.js
+ *   cd dist && npm start
+ * Windows: dist\hqpcb-lite.cmd
+ *
+ * 不拷贝 samples/。
+ * 瘦身：不跑完整 npm install；按需从 lite/node_modules 拷贝并裁剪。
+ *   PCB_DIST_PREBUILDS=all|current|win32-x64,darwin-arm64  （默认 current）
+ *   PCB_DIST_OCCT=0  去掉 pcbview/webview/vendor/occt（默认保留）
  */
 import fs from "fs";
 import path from "path";
@@ -16,8 +23,9 @@ const requireFromLite = createRequire(path.join(LITE_ROOT, "package.json"));
 /**
  * @param {string} src
  * @param {string} dst
+ * @param {(p: string) => boolean} [extraFilter]
  */
-function copyDir(src, dst) {
+function copyDir(src, dst, extraFilter) {
   fs.cpSync(src, dst, {
     recursive: true,
     force: true,
@@ -27,9 +35,343 @@ function copyDir(src, dst) {
         return false;
       }
       if (base === "Debug" || base === "Release") return false;
+      if (extraFilter && !extraFilter(p)) return false;
       return true;
     },
   });
+}
+
+/**
+ * @returns {{ name: string, version: string, dependencies: Record<string, string>, engines?: object, description?: string }}
+ */
+function readLitePkg() {
+  return JSON.parse(
+    fs.readFileSync(path.join(LITE_ROOT, "package.json"), "utf8")
+  );
+}
+
+/** 写入 dist/package.json，便于独立 npm start / 依赖解析。 */
+function writeDistPackageJson() {
+  const src = readLitePkg();
+  const distPkg = {
+    name: src.name,
+    version: src.version,
+    private: true,
+    description: (src.description || "") + " (dist runtime)",
+    type: "commonjs",
+    bin: {
+      "hqpcb-lite": "./bin/hqpcb-lite.js",
+    },
+    main: "./src/app/index.js",
+    scripts: {
+      start: "node bin/hqpcb-lite.js",
+    },
+    engines: src.engines,
+    dependencies: src.dependencies || {},
+  };
+  fs.writeFileSync(
+    path.join(DIST, "package.json"),
+    JSON.stringify(distPkg, null, 2) + "\n"
+  );
+  console.log("  ok package.json");
+}
+
+/** Windows / Unix 根目录启动器（避免 `node bin` 误用）。 */
+function writeLaunchers() {
+  const cmd = `@echo off\r\nnode "%~dp0bin\\hqpcb-lite.js" %*\r\n`;
+  fs.writeFileSync(path.join(DIST, "hqpcb-lite.cmd"), cmd);
+  const sh = `#!/usr/bin/env bash
+set -euo pipefail
+exec node "$(cd "$(dirname "$0")" && pwd)/bin/hqpcb-lite.js" "$@"
+`;
+  const shPath = path.join(DIST, "hqpcb-lite");
+  fs.writeFileSync(shPath, sh);
+  try {
+    fs.chmodSync(shPath, 0o755);
+  } catch {
+    /* Windows 可能无 chmod */
+  }
+  fs.writeFileSync(
+    path.join(DIST, "hqpcb-lite.js"),
+    "#!/usr/bin/env node\nrequire(\"./bin/hqpcb-lite.js\");\n"
+  );
+  console.log("  ok hqpcb-lite.cmd / hqpcb-lite / hqpcb-lite.js");
+}
+
+/** @returns {Set<string>|null} null = keep all */
+function prebuildKeysWanted() {
+  const raw = String(process.env.PCB_DIST_PREBUILDS || "current").trim();
+  if (!raw || raw === "current") {
+    return new Set([process.platform + "-" + process.arch]);
+  }
+  if (raw === "all") return null;
+  return new Set(
+    raw
+      .split(/[,;\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+}
+
+/**
+ * @param {string} name
+ * @param {string} [fromDir]
+ * @returns {string}
+ */
+function resolvePkgRoot(name, fromDir) {
+  const req = fromDir
+    ? createRequire(path.join(fromDir, "package.json"))
+    : requireFromLite;
+  // 部分包 exports 禁止 package.json subpath，先直读 node_modules
+  const scoped = name.startsWith("@");
+  const candidates = [];
+  if (fromDir) {
+    candidates.push(path.join(fromDir, "node_modules", ...name.split("/")));
+  }
+  candidates.push(path.join(LITE_ROOT, "node_modules", ...name.split("/")));
+  for (const c of candidates) {
+    if (fs.existsSync(path.join(c, "package.json"))) return c;
+  }
+  try {
+    const main = req.resolve(name);
+    let dir = path.dirname(main);
+    for (let i = 0; i < 8; i++) {
+      if (fs.existsSync(path.join(dir, "package.json"))) {
+        try {
+          const pkg = JSON.parse(
+            fs.readFileSync(path.join(dir, "package.json"), "utf8")
+          );
+          if (pkg.name === name) return dir;
+        } catch {
+          /* continue */
+        }
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  } catch {
+    /* fallthrough */
+  }
+  throw new Error("cannot resolve " + name);
+}
+
+/**
+ * @param {string} dir
+ * @returns {string[]}
+ */
+function listPkgDeps(dir) {
+  try {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.join(dir, "package.json"), "utf8")
+    );
+    return Object.keys(pkg.dependencies || {});
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * @param {string[]} roots
+ * @returns {Map<string, string>}
+ */
+function collectProdClosure(roots) {
+  /** @type {Map<string, string>} */
+  const out = new Map();
+  const skip = new Set(["node-addon-api", "node-api-headers"]);
+  /** @type {{ name: string, from?: string }[]} */
+  const queue = roots.map((name) => ({ name }));
+  while (queue.length) {
+    const item = queue.pop();
+    if (!item || !item.name || out.has(item.name) || skip.has(item.name)) continue;
+    let root;
+    try {
+      root = resolvePkgRoot(item.name, item.from);
+    } catch {
+      console.warn("  warn: unresolved " + item.name);
+      continue;
+    }
+    out.set(item.name, root);
+    for (const dep of listPkgDeps(root)) {
+      if (!out.has(dep) && !skip.has(dep)) {
+        queue.push({ name: dep, from: root });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * @param {string} srcRoot
+ * @param {string} dstRoot
+ * @param {(abs: string, rel: string) => boolean} keep
+ */
+function copyPkgFiltered(srcRoot, dstRoot, keep) {
+  fs.mkdirSync(dstRoot, { recursive: true });
+  const walk = (rel) => {
+    const abs = rel ? path.join(srcRoot, rel) : srcRoot;
+    const st = fs.statSync(abs);
+    if (st.isDirectory()) {
+      if (rel && !keep(abs, rel)) return;
+      if (rel) fs.mkdirSync(path.join(dstRoot, rel), { recursive: true });
+      for (const name of fs.readdirSync(abs)) {
+        walk(rel ? path.join(rel, name) : name);
+      }
+      return;
+    }
+    if (!keep(abs, rel)) return;
+    const out = path.join(dstRoot, rel);
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.copyFileSync(abs, out);
+  };
+  walk("");
+}
+
+/**
+ * @param {string} name
+ * @param {string} srcRoot
+ * @param {string} dstRoot
+ * @param {Set<string>|null} prebuilds
+ */
+function copyOnePkg(name, srcRoot, dstRoot, prebuilds) {
+  if (name === "swagger-ui-dist") {
+    const keep = new Set([
+      "package.json",
+      "index.js",
+      "swagger-ui.css",
+      "swagger-ui-bundle.js",
+      "swagger-ui-standalone-preset.js",
+      "favicon-16x16.png",
+      "favicon-32x32.png",
+    ]);
+    copyPkgFiltered(srcRoot, dstRoot, (_abs, rel) => keep.has(rel));
+    return;
+  }
+
+  if (name === "@huaqiu/js-gerbv") {
+    copyPkgFiltered(srcRoot, dstRoot, (_abs, rel) => {
+      if (!rel) return true;
+      const top = rel.split(path.sep)[0];
+      if (
+        top === "src" ||
+        top === "scripts" ||
+        top === "examples" ||
+        top === "include" ||
+        top === "CMakeLists.txt" ||
+        top === "vcpkg.json" ||
+        top === "README.md"
+      ) {
+        return false;
+      }
+      if (top === "prebuilds") {
+        if (prebuilds == null) return true;
+        const parts = rel.split(path.sep);
+        if (parts.length === 1) return true;
+        return prebuilds.has(parts[1]);
+      }
+      return true;
+    });
+    return;
+  }
+
+  if (name === "opentype.js") {
+    const keepFile = path.join("dist", "opentype.js");
+    copyPkgFiltered(srcRoot, dstRoot, (_abs, rel) => {
+      if (!rel) return true;
+      if (rel === "package.json" || rel === "LICENSE") return true;
+      if (rel === "dist") return true; // 需进入目录才能拷文件
+      if (rel === keepFile) return true;
+      return false;
+    });
+    return;
+  }
+
+  copyPkgFiltered(srcRoot, dstRoot, (abs, rel) => {
+    if (!rel) return true;
+    const base = path.basename(abs);
+    if (base.endsWith(".map")) return false;
+    if (base === "test" || base === "tests" || base === "__tests__") return false;
+    if (
+      base === "docs" ||
+      base === "doc" ||
+      base === "example" ||
+      base === "examples"
+    ) {
+      return false;
+    }
+    return true;
+  });
+}
+
+/** 从 lite/node_modules 精简拷贝到 dist/node_modules。 */
+function vendorProdDeps() {
+  const nm = path.join(DIST, "node_modules");
+  fs.rmSync(nm, { recursive: true, force: true });
+  fs.rmSync(path.join(DIST, "package-lock.json"), { force: true });
+
+  const litePkg = readLitePkg();
+  const roots = Object.keys(litePkg.dependencies || {});
+  const prebuilds = prebuildKeysWanted();
+  const closure = collectProdClosure(roots);
+
+  for (const [name, srcRoot] of closure) {
+    const dstRoot = path.join(nm, ...name.split("/"));
+    copyOnePkg(name, srcRoot, dstRoot, prebuilds);
+  }
+
+  const keys =
+    prebuilds == null ? "all" : [...prebuilds].join(",") || "(none)";
+  console.log(
+    "  ok node_modules (vendored, " +
+      closure.size +
+      " pkgs; gerbv prebuilds=" +
+      keys +
+      ")"
+  );
+}
+
+/**
+ * @param {string} p
+ * @returns {boolean}
+ */
+function pcbviewFilter(p) {
+  // 默认保留 occt；PCB_DIST_OCCT=0 时去掉以瘦身
+  if (String(process.env.PCB_DIST_OCCT || "1").trim() === "0") {
+    const norm = p.split(path.sep).join("/");
+    if (norm.includes("/webview/vendor/occt")) return false;
+  }
+  return true;
+}
+
+/**
+ * @param {string} dir
+ * @returns {number}
+ */
+function dirBytes(dir) {
+  let total = 0;
+  const walk = (d) => {
+    for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, ent.name);
+      if (ent.isDirectory()) walk(p);
+      else {
+        try {
+          total += fs.statSync(p).size;
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  };
+  walk(dir);
+  return total;
+}
+
+/**
+ * @param {number} n
+ * @returns {string}
+ */
+function fmtMb(n) {
+  return (n / (1024 * 1024)).toFixed(1) + "M";
 }
 
 function main() {
@@ -38,11 +380,16 @@ function main() {
     process.exit(1);
   }
 
+  const staleSamples = path.join(DIST, "samples");
+  if (fs.existsSync(staleSamples)) {
+    fs.rmSync(staleSamples, { recursive: true, force: true });
+    console.log("  removed dist/samples");
+  }
+
   const jobs = [
     { name: "web", required: true },
-    { name: "pcbview", required: false },
+    { name: "pcbview", required: false, filter: pcbviewFilter },
     { name: "plugins", required: false },
-    { name: "samples", required: false },
   ];
 
   for (const job of jobs) {
@@ -57,7 +404,7 @@ function main() {
       continue;
     }
     fs.rmSync(dst, { recursive: true, force: true });
-    copyDir(src, dst);
+    copyDir(src, dst, job.filter);
     console.log("  ok " + job.name + " -> dist/" + job.name);
   }
 
@@ -67,10 +414,14 @@ function main() {
     console.log("  ok openapi.json");
   }
 
-  // @huaqiu/js-gerbv：运行期 require；检查当前平台 prebuild
+  writeDistPackageJson();
+  writeLaunchers();
+  vendorProdDeps();
+
   try {
+    const requireFromDist = createRequire(path.join(DIST, "package.json"));
     const pkgRoot = path.dirname(
-      requireFromLite.resolve("@huaqiu/js-gerbv/package.json")
+      requireFromDist.resolve("@huaqiu/js-gerbv/package.json")
     );
     const key = process.platform + "-" + process.arch;
     const nodePath = path.join(pkgRoot, "prebuilds", key, "gerbv_node.node");
@@ -80,23 +431,34 @@ function main() {
       console.warn(
         "  warn: @huaqiu/js-gerbv missing prebuild for " +
           key +
-          " — GERBV_FORCE_BUILD=1 npm run build:native"
+          " — set PCB_DIST_PREBUILDS=all or GERBV_FORCE_BUILD=1 npm run build:native"
       );
     }
   } catch {
-    console.warn("  warn: @huaqiu/js-gerbv not installed");
+    console.warn("  warn: @huaqiu/js-gerbv not vendored");
   }
 
-  // dist 可作为运行根：有 web/pcbview，供 liteRoot() 识别
   const stamp = {
     generatedBy: "scripts/copy-runtime-assets.mjs",
     at: new Date().toISOString(),
+    standalone: true,
+    slim: true,
+    prebuilds: String(process.env.PCB_DIST_PREBUILDS || "current"),
+    occt: String(process.env.PCB_DIST_OCCT || "1").trim() !== "0",
+    run: {
+      unix: "cd dist && node bin/hqpcb-lite.js",
+      windows: "cd dist && node .\\bin\\hqpcb-lite.js   (or hqpcb-lite.cmd)",
+    },
   };
   fs.writeFileSync(
     path.join(DIST, "RUNTIME_ASSETS.json"),
     JSON.stringify(stamp, null, 2) + "\n"
   );
-  console.log("runtime assets copied into dist/");
+
+  const bytes = dirBytes(DIST);
+  console.log(
+    "runtime assets copied into dist/ (standalone slim, ~" + fmtMb(bytes) + ")"
+  );
 }
 
 main();

@@ -7,10 +7,10 @@ Node.js **独立** HTTP + 会话网关：纯本机打开 `.hqpcb` / `.hqpcbx`，
 ```text
 lite/
   bin/hqpcb-lite.ts              # CLI 入口（源）
-  dist/                          # tsc + 静态资源（web/pcbview/plugins/samples）
+  dist/                          # tsc + 静态资源（web/pcbview/plugins；不含 samples）
   pcbview/                       # sync 副本；build 拷入 dist/；monorepo 优先读原始 pcbcloud_view
   web/app.ts                     # 精简 Canvas 回退（--assets web）；build 拷入 dist/
-  samples/04_all_basics.hqpcbx   # 样例板；build 拷入 dist/
+  samples/04_all_basics.hqpcbx   # 样例板（仅源码树；不进 dist）
   plugins/                       # sync 副本；build 拷入 dist/；monorepo 优先读 Plugins/Buildins
   openapi.json                   # OpenAPI 快照（sync 生成）
   client/python/hqpcb_lite/      # Python REST client（sync 由 OpenAPI 生成）
@@ -77,6 +77,22 @@ npm start -- --session-mode multi
 # 开发（tsx，无需先 build）
 npm run lite -- --board samples/04_all_basics.hqpcbx --open-browser
 ```
+
+`npm run build` 后 **`dist/` 自包含且已瘦身**（精简 `node_modules`、默认仅当前平台 gerbv prebuild；含 occt WASM；不含 samples），可单独拷走运行：
+
+```bash
+cd dist
+node bin/hqpcb-lite.js --session-mode multi
+# 或
+npm start -- --session-mode multi
+# Windows
+hqpcb-lite.cmd --session-mode multi
+# 亦可：node hqpcb-lite.js …
+```
+
+注意：不要写成 `node bin`（会把 `bin` 当成模块名）；正确是 `node bin/hqpcb-lite.js` 或 `node .\bin\hqpcb-lite.js`。
+
+可选环境变量（build 时）：`PCB_DIST_PREBUILDS=all` 打包全部 gerbv 预编译；`PCB_DIST_OCCT=0` 去掉 occt WASM 以再瘦身。
 
 | 参数 | 说明 |
 |------|------|
