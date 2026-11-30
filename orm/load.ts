@@ -21,6 +21,33 @@ export interface ProjectTables {
 }
 
 /**
+ * Allegro 等导出的 KV 行：`table|id|key：value|key：value|…`（全角或半角冒号）。
+ * @param {string} raw
+ * @returns {{ table: string, row: Record<string, string> }|null}
+ */
+function parseKvHqpcbxLine(raw: string): { table: string; row: Record<string, string> } | null {
+  const parts = splitPipe(raw);
+  if (parts.length < 2) return null;
+  const table = parts[0];
+  if (!table || table.includes(":")) return null;
+  const row: Record<string, string> = { id: parts[1] };
+  for (let i = 2; i < parts.length; i++) {
+    const cell = parts[i];
+    let idx = cell.indexOf("："); // fullwidth
+    let keyLen = 1;
+    if (idx < 0) {
+      idx = cell.indexOf(":");
+      keyLen = 1;
+    }
+    if (idx <= 0) continue;
+    const key = cell.slice(0, idx);
+    const val = cell.slice(idx + keyLen);
+    if (key) row[key] = val;
+  }
+  return { table, row };
+}
+
+/**
  * @param {string} filePath
  * @returns {ProjectTables}
  */
@@ -32,10 +59,12 @@ function loadHqpcbx(filePath: string): ProjectTables {
 
   let table: string | null = null;
   let columns: { name: string; def: string }[] = [];
+  let sawBegin = false;
 
   for (const raw of text.split(/\r?\n/)) {
     if (!raw) continue;
     if (raw.startsWith("begin:")) {
+      sawBegin = true;
       const parts = splitPipe(raw.slice(6));
       table = parts[0] || "";
       columns = parts
@@ -52,16 +81,41 @@ function loadHqpcbx(filePath: string): ProjectTables {
       continue;
     }
     if (raw.startsWith("file:")) continue;
-    if (!table || !columns.length) continue;
-    const row = bindPositional(columns, splitPipe(raw)) as Record<string, string>;
-    bag.get(table!)!.push(row);
-    if (table === "component_def") {
-      const id = Number(row.id || 0);
-      const cell = row.step || "";
-      if (id && cell && cell.length > 8) {
-        try {
-          steps.set(Math.trunc(id), decodeBlobCell(cell));
-        } catch (_) {}
+
+    // 标准 begin/列位格式
+    if (table && columns.length) {
+      const row = bindPositional(columns, splitPipe(raw)) as Record<string, string>;
+      bag.get(table!)!.push(row);
+      if (table === "component_def") {
+        const id = Number(row.id || 0);
+        const cell = row.step || "";
+        if (id && cell && cell.length > 8) {
+          try {
+            steps.set(Math.trunc(id), decodeBlobCell(cell));
+          } catch (_) {}
+        }
+      }
+      continue;
+    }
+
+    // 无 begin 头：Allegro KV 行
+    if (!sawBegin) {
+      const kv = parseKvHqpcbxLine(raw);
+      if (!kv) continue;
+      let list = bag.get(kv.table);
+      if (!list) {
+        list = [];
+        bag.set(kv.table, list);
+      }
+      list.push(kv.row);
+      if (kv.table === "component_def") {
+        const id = Number(kv.row.id || 0);
+        const cell = kv.row.step || "";
+        if (id && cell && cell.length > 8) {
+          try {
+            steps.set(Math.trunc(id), decodeBlobCell(cell));
+          } catch (_) {}
+        }
       }
     }
   }
