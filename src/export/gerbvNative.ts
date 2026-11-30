@@ -1,5 +1,5 @@
 /**
- * 加载 @huaqiu/js-gerbv（npm 已发布；含 darwin-arm64 / win32-x64 prebuild）。
+ * 加载 @huaqiu/js-gerbv（npm；≥0.2 为 pure-js，无需 native prebuild）。
  */
 
 /** 任意轮廓孔：createHole(x,y) 已含起点；add* 只给下一点 */

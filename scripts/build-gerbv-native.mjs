@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * 校验 npm 包 @huaqiu/js-gerbv 可加载（默认用发布的 prebuild）。
- * 设 GERBV_FORCE_BUILD=1 时才在包目录内重新 cmake 编译。
+ * 校验 npm 包 @huaqiu/js-gerbv 可加载。
+ * ≥0.2 为 pure-js；旧版可用 GERBV_FORCE_BUILD=1 在包目录 cmake。
  */
 import { createRequire } from "module";
 import { spawnSync } from "child_process";
@@ -40,21 +40,22 @@ function main() {
   const pre = path.join(root, "prebuilds", key, "gerbv_node.node");
   console.log(PKG + " ->", root);
 
-  if (process.env.GERBV_FORCE_BUILD === "1") {
-    if (!fs.existsSync(path.join(root, "node_modules", "node-addon-api"))) {
-      run("npm", ["install", "--no-fund", "--no-audit"], root);
-    }
-    run("npm", ["run", "build"], root);
-  } else if (!fs.existsSync(pre)) {
-    console.warn(
-      "warn: no prebuild for " +
-        key +
-        " in published package; set GERBV_FORCE_BUILD=1 to compile locally"
-    );
-  }
-
   // smoke：直接 require 包入口
   const gerbv = require(PKG);
+  if (gerbv.backend !== "pure-js") {
+    if (process.env.GERBV_FORCE_BUILD === "1") {
+      if (!fs.existsSync(path.join(root, "node_modules", "node-addon-api"))) {
+        run("npm", ["install", "--no-fund", "--no-audit"], root);
+      }
+      run("npm", ["run", "build"], root);
+    } else if (!fs.existsSync(pre)) {
+      console.warn(
+        "warn: no prebuild for " +
+          key +
+          " in published package; set GERBV_FORCE_BUILD=1 to compile locally"
+      );
+    }
+  }
   const img = gerbv.createImage();
   img.addLine(0, 0, 0.5, 0, 0.01);
   if (typeof img.createPolygon === "function") {

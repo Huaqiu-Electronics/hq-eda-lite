@@ -420,19 +420,25 @@ function main() {
 
   try {
     const requireFromDist = createRequire(path.join(DIST, "package.json"));
-    const pkgRoot = path.dirname(
-      requireFromDist.resolve("@huaqiu/js-gerbv/package.json")
-    );
-    const key = process.platform + "-" + process.arch;
-    const nodePath = path.join(pkgRoot, "prebuilds", key, "gerbv_node.node");
-    if (fs.existsSync(nodePath)) {
-      console.log("  ok @huaqiu/js-gerbv prebuild " + key);
+    const gerbv = requireFromDist("@huaqiu/js-gerbv");
+    const ver = requireFromDist("@huaqiu/js-gerbv/package.json").version;
+    if (gerbv && gerbv.backend === "pure-js") {
+      console.log("  ok @huaqiu/js-gerbv@" + ver + " (pure-js)");
     } else {
-      console.warn(
-        "  warn: @huaqiu/js-gerbv missing prebuild for " +
-          key +
-          " — set PCB_DIST_PREBUILDS=all or GERBV_FORCE_BUILD=1 npm run build:native"
+      const pkgRoot = path.dirname(
+        requireFromDist.resolve("@huaqiu/js-gerbv/package.json")
       );
+      const key = process.platform + "-" + process.arch;
+      const nodePath = path.join(pkgRoot, "prebuilds", key, "gerbv_node.node");
+      if (fs.existsSync(nodePath)) {
+        console.log("  ok @huaqiu/js-gerbv@" + ver + " prebuild " + key);
+      } else {
+        console.warn(
+          "  warn: @huaqiu/js-gerbv missing prebuild for " +
+            key +
+            " — set PCB_DIST_PREBUILDS=all or GERBV_FORCE_BUILD=1 npm run build:native"
+        );
+      }
     }
   } catch {
     console.warn("  warn: @huaqiu/js-gerbv not vendored");

@@ -78,7 +78,7 @@ npm start -- --session-mode multi
 npm run lite -- --board samples/04_all_basics.hqpcbx --open-browser
 ```
 
-`npm run build` 后 **`dist/` 自包含且已瘦身**（精简 `node_modules`、默认仅当前平台 gerbv prebuild；含 occt WASM；不含 samples），可单独拷走运行：
+`npm run build` 后 **`dist/` 自包含且已瘦身**（精简 `node_modules`；含 occt WASM；不含 samples），可单独拷走运行：
 
 ```bash
 cd dist
@@ -92,7 +92,7 @@ hqpcb-lite.cmd --session-mode multi
 
 注意：不要写成 `node bin`（会把 `bin` 当成模块名）；正确是 `node bin/hqpcb-lite.js` 或 `node .\bin\hqpcb-lite.js`。
 
-可选环境变量（build 时）：`PCB_DIST_PREBUILDS=all` 打包全部 gerbv 预编译；`PCB_DIST_OCCT=0` 去掉 occt WASM 以再瘦身。
+可选环境变量（build 时）：`PCB_DIST_OCCT=0` 去掉 occt WASM 以再瘦身。
 
 | 参数 | 说明 |
 |------|------|
@@ -116,7 +116,7 @@ curl -s -OJ "localhost:18760/api/pcb/gerber?path=$(pwd)/samples/04_all_basics.hq
 # 或 session：curl -s -OJ "localhost:18760/api/pcb/gerber?session=<id>"
 ```
 
-查看器菜单 **文件 → 光绘 (Gerber)** 同样调用该 API 下载 zip。底层为 npm 包 [`@huaqiu/js-gerbv`](https://www.npmjs.com/package/@huaqiu/js-gerbv)（libgerbv / efa/gerbv；含 darwin-arm64 / win32-x64 prebuild）。无预编译平台可 `GERBV_FORCE_BUILD=1 npm run build:native`。
+查看器菜单 **文件 → 光绘 (Gerber)** 同样调用该 API 下载 zip。底层为 npm 包 [`@huaqiu/js-gerbv`](https://www.npmjs.com/package/@huaqiu/js-gerbv)（≥0.2 pure-js Gerber/Drill/PNG）。
 
 导出覆盖：走线/丝印/`line_figure` 的直线（G01）·圆弧（G02/G03）·Bezier2/3（`addBezier2|3`，js-gerbv 侧采样）；区域用 `createPolygon` / `addPolygonLine|Arc|Bezier2|Bezier3` / `endArea`（带孔 H/V cut-in）；圆/椭圆/矩形/圆角矩形/正多边形；过孔 flash + Drill。
 
