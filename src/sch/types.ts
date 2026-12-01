@@ -54,6 +54,12 @@ export type SchPinRow = {
   number: string;
   name: string;
   type: string;
+  /** 电气热点（页坐标，Y 向下）。 */
+  x?: number;
+  y?: number;
+  /** 管脚线段起点（页坐标）。 */
+  x0?: number;
+  y0?: number;
 };
 
 export type SchSelGroup = {
@@ -62,6 +68,8 @@ export type SchSelGroup = {
   title?: string;
   value?: string;
   detail?: string;
+  /** 电源/地符号（global 实例）。 */
+  power?: boolean;
   connPts?: Pt[];
   /** 元件扩展属性（Datasheet / MPN 等）。 */
   props?: SchPropRow[];

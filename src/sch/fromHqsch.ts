@@ -656,7 +656,15 @@ function addSymbol(
     });
     for (const p of pts) uniteBox(page, p);
   }
-  const pinRows: { number: string; name: string; type: string }[] = [];
+  const pinRows: {
+    number: string;
+    name: string;
+    type: string;
+    x: number;
+    y: number;
+    x0: number;
+    y0: number;
+  }[] = [];
   for (const pin of sym.pins) {
     const a = mapLocal(pin.start, locX, locY, rot, mir);
     const b = mapLocal(pin.hot, locX, locY, rot, mir);
@@ -668,6 +676,10 @@ function addSymbol(
       number: pin.number || "",
       name: pin.name || "",
       type: pinTypeLabel(pin.type),
+      x: b.x,
+      y: b.y,
+      x0: a.x,
+      y0: a.y,
     });
     if (
       showPinNames &&
@@ -1079,6 +1091,9 @@ function addSymbolInsts(
       theme,
       dark
     );
+    if (isPower && gid >= 0 && gid < page.groups.length) {
+      page.groups[gid].power = true;
+    }
     if (absAttrs) {
       addAbsAttrs(page, inst, gid, theme, dark, fonts);
     }

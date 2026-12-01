@@ -12,6 +12,10 @@ function detailOf(e) {
 }
 
 Page({
+  onReady() {
+    this.emitFilters();
+    this.emitGrid();
+  },
   methods: {
     toggleSection(e) {
       var section = String(ds(e).section || "");
@@ -22,6 +26,25 @@ Page({
       var patch = {};
       patch[key] = !this.data[key];
       this.setData(patch);
+    },
+
+    onSelectPin(e) {
+      var idx = Number(ds(e).index);
+      if (!isFinite(idx) || idx < 0) {
+        return;
+      }
+      var rows = (this.data.compPinRows || []).slice();
+      for (var i = 0; i < rows.length; i++) {
+        rows[i] = Object.assign({}, rows[i], { selected: i === idx });
+      }
+      this.setData({ compPinRows: rows, selectedPinIndex: idx });
+      if (typeof hqc !== "undefined" && hqc && typeof hqc.selectPin === "function") {
+        hqc.selectPin({
+          groupId: Number(this.data.selectedGroupId),
+          pinIndex: idx,
+          pin: rows[idx] || null
+        });
+      }
     },
 
     toggleFilter(e) {

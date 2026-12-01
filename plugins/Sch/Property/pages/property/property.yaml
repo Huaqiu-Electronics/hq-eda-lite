@@ -7,6 +7,8 @@ scroll:
 data:
   hasSelection: false
   noSelection: true
+  selectedGroupId: -1
+  selectedPinIndex: -1
   compPropRows: []
   compPinRows: []
   # sections

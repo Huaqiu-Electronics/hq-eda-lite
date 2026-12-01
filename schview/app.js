@@ -1,7 +1,7 @@
 /**
  * HQSch 预览：/api/sch/scene + 左右 HQML 面板 + 深浅色 / 中英文切换。
  */
-import { createSchPanels } from "./panels.js?v=20261201e";
+import { createSchPanels } from "./panels.js?v=20261201f";
 
 const qs = new URLSearchParams(location.search);
 const sessionId = (qs.get("session") || "").trim();
@@ -110,8 +110,38 @@ let lastPtr = { x: 0, y: 0 };
 let ptrDown = { x: 0, y: 0, moved: false };
 /** @type {number|null} */
 let selectedGroupId = null;
+/** @type {number|null} */
+let selectedPinIndex = null;
+/** @type {Record<string, boolean>} */
+let selectFilters = {
+  all: true,
+  wire: false,
+  netLabel: false,
+  busEntry: false,
+  pin: false,
+  noConnect: false,
+  component: false,
+  power: false,
+  offsheet: false,
+  titleBlock: false,
+  graphic: false,
+  text: false,
+  bus: false,
+  sheet: false,
+};
+/** @type {{ style:string, electricalSnap:string, graphicSnap:string }} */
+let gridOptions = {
+  style: "line",
+  electricalSnap: "1/1",
+  graphicSnap: "1/1",
+};
 /** @type {ReturnType<typeof createSchPanels> | null} */
 let schPanels = null;
+
+function filterAllows(kind) {
+  if (selectFilters.all) return true;
+  return !!selectFilters[kind];
+}
 
 function selectPageIndex(i) {
   const n = Number(i) | 0;
@@ -119,6 +149,7 @@ function selectPageIndex(i) {
   pageIndex = Math.max(0, Math.min(n, doc.pages.length - 1));
   pageSel.value = String(pageIndex);
   selectedGroupId = null;
+  selectedPinIndex = null;
   schPanels?.showSelection?.(null);
   updateTitleHud();
   fit();
@@ -151,13 +182,83 @@ function groupBounds(page, gid) {
   return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
 }
 
+function distPointSeg(px, py, ax, ay, bx, by) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  if (len2 < 1e-9) return Math.hypot(px - ax, py - ay);
+  let t = ((px - ax) * dx + (py - ay) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+function hitTestPin(wx, wy) {
+  if (!filterAllows("pin")) return null;
+  const page = currentPage();
+  const tol = 8 / Math.max(0.001, camera.scale);
+  /** @type {{ groupId:number, pinIndex:number, d:number }|null} */
+  let best = null;
+  for (const g of page.groups || []) {
+    if (!g || g.kind !== "symbol") continue;
+    const pins = g.pins || [];
+    for (let i = 0; i < pins.length; i++) {
+      const pin = pins[i];
+      let d = Infinity;
+      if (pin && pin.x != null && pin.y != null) {
+        d = Math.hypot(wx - pin.x, wy - pin.y);
+        if (pin.x0 != null && pin.y0 != null) {
+          d = Math.min(d, distPointSeg(wx, wy, pin.x0, pin.y0, pin.x, pin.y));
+        }
+      } else {
+        const c = (g.connPts || [])[i];
+        if (!c) continue;
+        d = Math.hypot(wx - c.x, wy - c.y);
+      }
+      if (d <= tol && (!best || d < best.d)) {
+        best = { groupId: g.id, pinIndex: i, d };
+      }
+    }
+  }
+  return best;
+}
+
+function hitTestWire(wx, wy) {
+  if (!filterAllows("wire")) return null;
+  const page = currentPage();
+  const tol = 6 / Math.max(0.001, camera.scale);
+  /** @type {{ groupId:number, d:number }|null} */
+  let best = null;
+  for (const p of page.prims || []) {
+    if (!p || (p.role !== "wire" && p.role !== "wireAlias")) continue;
+    const pts = p.pts || [];
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      if (!a || !b) continue;
+      const d = distPointSeg(wx, wy, a.x, a.y, b.x, b.y);
+      if (d <= tol && (!best || d < best.d)) {
+        best = { groupId: p.groupId | 0, d };
+      }
+    }
+  }
+  return best;
+}
+
 function hitTestSymbol(wx, wy) {
+  const allowComp = filterAllows("component");
+  const allowPower = filterAllows("power");
+  if (!allowComp && !allowPower) return null;
   const page = currentPage();
   const pad = 6 / Math.max(0.001, camera.scale);
   /** @type {{ id:number, area:number }[]} */
   const hits = [];
   for (const g of page.groups || []) {
     if (!g || g.kind !== "symbol") continue;
+    if (g.power) {
+      if (!allowPower) continue;
+    } else if (!allowComp) {
+      continue;
+    }
     const b = groupBounds(page, g.id);
     if (!b) continue;
     if (
@@ -174,17 +275,40 @@ function hitTestSymbol(wx, wy) {
   return hits[0].id;
 }
 
+/**
+ * @returns {{ kind:"pin"|"wire"|"symbol", groupId:number, pinIndex?:number }|null}
+ */
+function hitTest(wx, wy) {
+  const pin = hitTestPin(wx, wy);
+  if (pin) return { kind: "pin", groupId: pin.groupId, pinIndex: pin.pinIndex };
+  const wire = hitTestWire(wx, wy);
+  if (wire) return { kind: "wire", groupId: wire.groupId };
+  const sid = hitTestSymbol(wx, wy);
+  if (sid != null) return { kind: "symbol", groupId: sid };
+  return null;
+}
+
 function findGroup(gid) {
   const page = currentPage();
   return (page.groups || []).find((g) => g && g.id === gid) || null;
 }
 
-function selectSymbol(gid) {
+function applySelection(gid, pinIndex) {
   selectedGroupId = gid == null || !isFinite(Number(gid)) ? null : Number(gid);
+  selectedPinIndex =
+    pinIndex == null || !isFinite(Number(pinIndex)) || Number(pinIndex) < 0
+      ? null
+      : Number(pinIndex);
   const g = selectedGroupId == null ? null : findGroup(selectedGroupId);
-  schPanels?.showSelection?.(g);
+  schPanels?.showSelection?.(g, selectedPinIndex);
   const langZh = lang !== "en";
-  if (g) {
+  if (g && selectedPinIndex != null) {
+    const pin = (g.pins || [])[selectedPinIndex];
+    const label = pin
+      ? `${pin.number || ""}${pin.name ? " " + pin.name : ""}`.trim()
+      : String(selectedPinIndex);
+    setStatus(langZh ? `已选中管脚 ${label}` : `Selected pin ${label}`);
+  } else if (g) {
     setStatus(
       langZh
         ? `已选中 ${g.title || g.value || g.id}`
@@ -192,6 +316,40 @@ function selectSymbol(gid) {
     );
   }
   paint();
+}
+
+function selectSymbol(gid) {
+  applySelection(gid, null);
+}
+
+function selectPin(args) {
+  const gid = Number(args && args.groupId);
+  const pinIndex = Number(args && args.pinIndex);
+  if (!isFinite(gid) || gid < 0) return;
+  applySelection(gid, pinIndex);
+}
+
+function setSelectFilters(args) {
+  if (!args || typeof args !== "object") return;
+  selectFilters = Object.assign({}, selectFilters, args);
+}
+
+function setGridOptions(args) {
+  if (!args || typeof args !== "object") return;
+  if (args.style != null) gridOptions.style = String(args.style);
+  if (args.electricalSnap != null) {
+    gridOptions.electricalSnap = String(args.electricalSnap);
+  }
+  if (args.graphicSnap != null) gridOptions.graphicSnap = String(args.graphicSnap);
+  paint();
+}
+
+function gridPitch() {
+  const base = 10;
+  const snap = String(gridOptions.electricalSnap || "1/1");
+  if (snap === "1/2") return base / 2;
+  if (snap === "1/10") return base / 10;
+  return base;
 }
 
 function t() {
@@ -475,8 +633,94 @@ function paintPrim(p) {
   }
 }
 
+function paintGrid(page) {
+  const style = String(gridOptions.style || "line");
+  if (style === "none") return;
+  const box = page.box;
+  if (!box || !(box.w > 0) || !(box.h > 0)) return;
+  let pitch = gridPitch();
+  while (pitch * camera.scale < 6) pitch *= 2;
+  if (!(pitch > 0)) return;
+  const tl = screenToWorld(0, 0);
+  const br = screenToWorld(canvas.clientWidth, canvas.clientHeight);
+  const minX = Math.max(box.x, Math.min(tl.x, br.x));
+  const maxX = Math.min(box.x + box.w, Math.max(tl.x, br.x));
+  const minY = Math.max(box.y, Math.min(tl.y, br.y));
+  const maxY = Math.min(box.y + box.h, Math.max(tl.y, br.y));
+  if (!(maxX > minX) || !(maxY > minY)) return;
+  const x0 = Math.ceil(minX / pitch) * pitch;
+  const y0 = Math.ceil(minY / pitch) * pitch;
+  const color = theme === "dark" ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.12)";
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = 1;
+  if (style === "dot") {
+    for (let x = x0; x <= maxX + 1e-6; x += pitch) {
+      for (let y = y0; y <= maxY + 1e-6; y += pitch) {
+        const s = worldToScreen(x, y);
+        ctx.fillRect(s.x - 0.75, s.y - 0.75, 1.5, 1.5);
+      }
+    }
+  } else {
+    for (let x = x0; x <= maxX + 1e-6; x += pitch) {
+      const a = worldToScreen(x, minY);
+      const b = worldToScreen(x, maxY);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+    for (let y = y0; y <= maxY + 1e-6; y += pitch) {
+      const a = worldToScreen(minX, y);
+      const b = worldToScreen(maxX, y);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
 function paintSelection(page) {
   if (selectedGroupId == null) return;
+  const g = findGroup(selectedGroupId);
+  if (selectedPinIndex != null && g && Array.isArray(g.pins)) {
+    const pin = g.pins[selectedPinIndex];
+    let hx = null;
+    let hy = null;
+    if (pin && pin.x != null && pin.y != null) {
+      hx = pin.x;
+      hy = pin.y;
+    } else if (g.connPts && g.connPts[selectedPinIndex]) {
+      hx = g.connPts[selectedPinIndex].x;
+      hy = g.connPts[selectedPinIndex].y;
+    }
+    if (hx != null && hy != null) {
+      const s = worldToScreen(hx, hy);
+      ctx.save();
+      ctx.strokeStyle = "#e6c84a";
+      ctx.fillStyle = "rgba(230, 200, 74, 0.35)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      if (pin && pin.x0 != null && pin.y0 != null) {
+        const a = worldToScreen(pin.x0, pin.y0);
+        const b = worldToScreen(pin.x, pin.y);
+        ctx.setLineDash([]);
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+      ctx.restore();
+      return;
+    }
+  }
   const b = groupBounds(page, selectedGroupId);
   if (!b) return;
   const a = worldToScreen(b.x, b.y);
@@ -500,6 +744,7 @@ function paint() {
   const h = canvas.clientHeight;
   ctx.clearRect(0, 0, w, h);
   const page = currentPage();
+  paintGrid(page);
   for (const p of page.prims || []) paintPrim(p);
   paintSelection(page);
 }
@@ -616,8 +861,16 @@ canvas.addEventListener("pointerup", (ev) => {
   const sx = ev.clientX - rect.left;
   const sy = ev.clientY - rect.top;
   const wpt = screenToWorld(sx, sy);
-  const hit = hitTestSymbol(wpt.x, wpt.y);
-  selectSymbol(hit);
+  const hit = hitTest(wpt.x, wpt.y);
+  if (!hit) {
+    applySelection(null, null);
+    return;
+  }
+  if (hit.kind === "pin") {
+    applySelection(hit.groupId, hit.pinIndex);
+  } else {
+    applySelection(hit.groupId, null);
+  }
 });
 canvas.addEventListener(
   "wheel",
@@ -650,6 +903,9 @@ schPanels = createSchPanels({
   getPageIndex: () => pageIndex,
   setPageIndex: selectPageIndex,
   selectSymbol,
+  selectPin,
+  setSelectFilters,
+  setGridOptions,
   getTheme: () => theme,
   getLang: () => lang,
   setStatus,

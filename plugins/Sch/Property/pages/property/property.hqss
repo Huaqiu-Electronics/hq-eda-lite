@@ -242,6 +242,16 @@
   padding: 0;
 }
 
+.pin-row:hover {
+  background-color: var(--hq-control-hover-bg);
+}
+
+.pin-row:selected,
+.pin-row.selected {
+  background-color: var(--hq-tab-selected-bg);
+  color: var(--hqml-button-selected-color, #ffffff);
+}
+
 .pin-head {
   border-bottom: 1px solid var(--hq-border);
   font-weight: 600;
