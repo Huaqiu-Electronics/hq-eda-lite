@@ -6,6 +6,7 @@ import os from "os";
 import path from "path";
 import { spawnSync } from "child_process";
 import { loadProject } from "../../orm";
+import { safeRealpath } from "../board/boardEdit";
 import { projectToSceneGzip } from "./fromProject";
 import { resolveExtractBin } from "../infra/paths";
 
@@ -20,37 +21,42 @@ class SceneCache {
     this.map.clear();
   }
 
+  invalidate(boardPath: string) {
+    this.map.delete(safeRealpath(boardPath));
+  }
+
   /**
    * @param {string} absBoard
    * @param {number} mtimeMs
    * @returns {Buffer}
    */
   getOrExtract(absBoard, mtimeMs) {
-    const hit = this.map.get(absBoard);
+    const key = safeRealpath(absBoard);
+    const hit = this.map.get(key);
     if (hit && hit.mtimeMs === mtimeMs && hit.gzip && hit.gzip.length) {
       return hit.gzip;
     }
-    const ext = path.extname(absBoard).toLowerCase();
+    const ext = path.extname(key).toLowerCase();
     let gzip;
     if (ext === ".hqpcbx") {
       // 纯 Node ORM → Scene
-      gzip = projectToSceneGzip(loadProject(absBoard));
+      gzip = projectToSceneGzip(loadProject(key));
     } else if (ext === ".hqpcb") {
       // 优先 ORM（node:sqlite）；失败再旁路 extract
       try {
-        gzip = projectToSceneGzip(loadProject(absBoard));
+        gzip = projectToSceneGzip(loadProject(key));
       } catch (e) {
         process.stderr.write(
           "hqpcb-lite: ORM hqpcb scene fallback to extract: " +
             (e && e.message ? e.message : e) +
             "\n"
         );
-        gzip = this.extractHqpcb(absBoard);
+        gzip = this.extractHqpcb(key);
       }
     } else {
       throw new Error("unsupported board ext: " + ext);
     }
-    this.map.set(absBoard, { mtimeMs, gzip });
+    this.map.set(key, { mtimeMs, gzip });
     return gzip;
   }
 

@@ -3,6 +3,9 @@
  */
 import zlib from "zlib";
 import { cellInt, cellNum, decodeBlobCell } from "../../orm";
+import { conductorLayers } from "../board/layerSpan";
+import { pinGeometry } from "../board/pinGeometry";
+import { componentView } from "../board/objectViews";
 
 export { decodeBlobCell };
 
@@ -192,16 +195,21 @@ function projectToBoardItems(proj) {
     if (nid && nname) netNames[nid] = nname;
   }
 
-  /** @type {Map<number,any>} */
+  /** @type {Map<string,any>} */
   const areaFigs = new Map();
   for (const row of proj.rows("area_figure")) {
-    const fid = cellInt(row, "id");
+    const fid = row.id;
     if (!fid) continue;
+    const rawLid = String(row.layer_id ?? "").trim();
+    const parsedLid = rawLid === "" ? null : Number(rawLid);
     areaFigs.set(fid, {
       figure_type: cellInt(row, "figure_type", -1),
       name: row.figure_name || "",
       geometry_type: cellInt(row, "geometry_type"),
-      layer_id: cellInt(row, "layer_id"),
+      layer_id:
+        parsedLid !== null && Number.isFinite(parsedLid)
+          ? Math.trunc(parsedLid)
+          : null,
       ox: cellNum(row, "origin_x_mm"),
       oy: cellNum(row, "origin_y_mm"),
       width: cellNum(row, "width_mm"),
@@ -210,17 +218,23 @@ function projectToBoardItems(proj) {
       is_filled: cellInt(row, "is_filled") !== 0,
     });
   }
-  /** @type {Map<number,number>} */
+  const areaLayer = (meta) =>
+    meta.figure_type === 3 || meta.layer_id === BOARD_LAYER
+      ? BOARD_LAYER
+      : meta.layer_id !== null
+        ? meta.layer_id
+        : BOARD_LAYER;
+  /** @type {Map<string,string>} */
   const contourToFig = new Map();
   for (const row of proj.rows("area_figure_contour")) {
-    const cid = cellInt(row, "id");
-    const figId = cellInt(row, "area_figure_id");
+    const cid = row.id;
+    const figId = row.area_figure_id;
     if (cid && figId) contourToFig.set(cid, figId);
   }
-  /** @type {Map<number,any[]>} */
+  /** @type {Map<string,any[]>} */
   const segsByContour = new Map();
   for (const row of proj.rows("area_figure_segment")) {
-    const cid = cellInt(row, "contour_id");
+    const cid = row.contour_id;
     if (!cid) continue;
     if (!segsByContour.has(cid)) segsByContour.set(cid, []);
     segsByContour.get(cid).push({
@@ -244,7 +258,7 @@ function projectToBoardItems(proj) {
     if (meta.geometry_type === 2 && meta.diameter > 0) continue;
     const rawSegs = (segsByContour.get(cid) || []).slice().sort((a, b) => a.seq - b.seq);
     if (!rawSegs.length) continue;
-    const lid = meta.layer_id || BOARD_LAYER;
+    const lid = areaLayer(meta);
     const kind = areaKind(meta.figure_type, lid, meta.name);
     const xs = [];
     const ys = [];
@@ -291,7 +305,7 @@ function projectToBoardItems(proj) {
 
   for (const [figId, meta] of areaFigs) {
     if (meta.geometry_type === 2 && meta.diameter > 0) {
-      const lid = meta.layer_id || BOARD_LAYER;
+      const lid = areaLayer(meta);
       const kind = areaKind(meta.figure_type, lid, meta.name);
       const poly = circlePoly(meta.ox, meta.oy, meta.diameter * 0.5);
       items.push({
@@ -305,9 +319,9 @@ function projectToBoardItems(proj) {
       continue;
     }
     if (emitted.has(figId)) continue;
-    const kind = areaKind(meta.figure_type, meta.layer_id, meta.name);
+    const lid = areaLayer(meta);
+    const kind = areaKind(meta.figure_type, lid, meta.name);
     if (kind !== "board" || (Math.abs(meta.width) <= 0 && Math.abs(meta.height) <= 0)) continue;
-    const lid = meta.layer_id || BOARD_LAYER;
     const { ox, oy, width: w, height: h } = meta;
     items.push({
       kind: "board",
@@ -390,6 +404,9 @@ function projectToBoardItems(proj) {
     const dia = dx > 0 && dy > 0 ? Math.max(dx, dy) : 400000;
     items.push({
       kind: "via",
+      id: row.id,
+      to_layer: cellInt(row, "layer_to_id"),
+      blind_buried: cellInt(row, "is_blind_buried") !== 0,
       layer_id: cellInt(row, "layer_from_id"),
       xs: [cellNum(row, "x_mm")],
       ys: [cellNum(row, "y_mm")],
@@ -399,54 +416,43 @@ function projectToBoardItems(proj) {
     });
   }
 
-  /** @type {Map<number,any>} */
-  const pinDefs = new Map();
-  for (const row of proj.rows("symbol_pin_def")) {
-    const pid = cellInt(row, "id");
-    if (pid) {
-      pinDefs.set(pid, {
-        raw: row.raw_pin_obj || "",
-        pin_number: String(row.pin_number || "").trim(),
-        pin_name: String(row.pin_name || "").trim(),
+  const pins = pinGeometry(proj);
+  const copper = new Set(conductorLayers(proj));
+  for (const row of proj.rows("component_pin").slice(0, MAX_PADS)) {
+    const { pads, owner, def } = pins.projectPin(row);
+    for (const p of pads) {
+      if (copper.size && !copper.has(p.layer)) continue;
+      items.push({
+        kind: "pad",
+        owner,
+        angle: p.angle,
+        shape: p.shape,
+        layer_id: Number(p.layer),
+        xs: [p.x],
+        ys: [p.y],
+        width: p.w,
+        height: p.h,
+        filled: true,
+        net: resolveNet(netNames, cellInt(row, "net_id")),
+        pin_num: def?.pin_number || "",
+        pin_name: def?.pin_name || "",
       });
     }
   }
-  let nPad = 0;
-  for (const row of proj.rows("component_pin")) {
-    if (nPad >= MAX_PADS) break;
-    nPad++;
-    const defId = cellInt(row, "symbol_pin_def_id");
-    const meta = pinDefs.get(defId) || {};
-    let wMm = Number(jsonField(meta.raw || "", "widthMm"));
-    if (!Number.isFinite(wMm) || wMm <= 0) wMm = 0.5;
-    let hMm = Number(jsonField(meta.raw || "", "heightMm"));
-    if (!Number.isFinite(hMm) || hMm <= 0) hMm = wMm;
-    items.push({
-      kind: "pad",
-      layer_id: cellInt(row, "layer_from_id"),
-      xs: [cellNum(row, "abs_x_mm")],
-      ys: [cellNum(row, "abs_y_mm")],
-      width: wMm * MM_TO_DBU,
-      height: hMm * MM_TO_DBU,
-      filled: true,
-      net: resolveNet(netNames, cellInt(row, "net_id")),
-      pin_num: meta.pin_number || "",
-      pin_name: meta.pin_name || "",
-    });
-  }
 
-  /** @type {Map<number,{layer:number,width:number}>} */
+  /** @type {Map<string,{layer:number,width:number}>} */
   const pathWidths = new Map();
   for (const row of proj.rows("graphic_path")) {
-    pathWidths.set(cellInt(row, "id"), {
+    pathWidths.set(row.id, {
       layer: cellInt(row, "layer_id"),
       width: cellNum(row, "line_width_mm", 100000),
     });
   }
-  /** @type {Map<number,any[]>} */
+  /** @type {Map<string,any[]>} */
   const pathSegs = new Map();
   for (const row of proj.rows("graphic_path_segment")) {
-    const pid = cellInt(row, "graphic_path_id");
+    const pid = row.graphic_path_id;
+    if (!pid) continue;
     if (!pathSegs.has(pid)) pathSegs.set(pid, []);
     pathSegs.get(pid).push({
       seq: cellInt(row, "seq_no"),
@@ -521,18 +527,19 @@ function projectToBoardItems(proj) {
   }
 
   // line_figure：同 graphic_path，支持直线/弧/贝塞尔
-  /** @type {Map<number,{layer:number,width:number}>} */
+  /** @type {Map<string,{layer:number,width:number}>} */
   const lineMeta = new Map();
   for (const row of proj.rows("line_figure")) {
-    lineMeta.set(cellInt(row, "id"), {
+    lineMeta.set(row.id, {
       layer: cellInt(row, "layer_id"),
       width: cellNum(row, "line_width_mm", 100000),
     });
   }
-  /** @type {Map<number,any[]>} */
+  /** @type {Map<string,any[]>} */
   const lineSegMap = new Map();
   for (const row of proj.rows("line_figure_segment")) {
-    const fid = cellInt(row, "line_figure_id");
+    const fid = row.line_figure_id;
+    if (!fid) continue;
     if (!lineSegMap.has(fid)) lineSegMap.set(fid, []);
     lineSegMap.get(fid).push({
       seq: cellInt(row, "seq_no"),
@@ -594,6 +601,9 @@ function projectToBoardItems(proj) {
       xs: [cellNum(row, "origin_x_mm")],
       ys: [cellNum(row, "origin_y_mm")],
       width: Math.max(cellNum(row, "font_size_mm"), cellNum(row, "text_height_mm")),
+      angle: cellNum(row, "rotation_deg"),
+      mirrored: cellInt(row, "is_mirrored") !== 0,
+      designator: cellInt(row, "is_designator") !== 0,
       text,
     });
   }
@@ -653,6 +663,7 @@ function projectToBoardItems(proj) {
   return {
     items,
     layers,
+    components: proj.rows("component_instance").map(componentView),
     hasBounds: Number.isFinite(minX),
     min_x: Number.isFinite(minX) ? minX : 0,
     min_y: Number.isFinite(minY) ? minY : 0,
@@ -699,7 +710,9 @@ function boardToCloud(scene) {
       }
     } else if (kind === "via" && xs.length) {
       vias.push({
-        id: oid++,
+        id: it.id,
+        to_layer: it.to_layer,
+        blind_buried: !!it.blind_buried,
         x: mm(xs[0]),
         y: mm(ys[0]),
         r: Math.max(0.05, (wMm || 0.4) * 0.5),
@@ -709,6 +722,10 @@ function boardToCloud(scene) {
     } else if ((kind === "pad" || kind === "pin") && xs.length) {
       pads.push({
         id: oid++,
+        root_id: it.owner?.id,
+        refdes: it.owner?.refdes,
+        rot: it.angle,
+        shape: it.shape,
         x: mm(xs[0]),
         y: mm(ys[0]),
         w: wMm || 0.5,
@@ -767,7 +784,9 @@ function boardToCloud(scene) {
         text: String(it.text || ""),
         layer_id: lid,
         size: wMm || 1.0,
-        designator: false,
+        rot: Number(it.angle || 0),
+        mirrored: !!it.mirrored,
+        designator: !!it.designator,
       });
     }
   }
@@ -793,7 +812,7 @@ function boardToCloud(scene) {
     unit: "mm",
     bounds,
     layers: layersOut,
-    components: [],
+    components: scene.components || [],
     vias,
     traces,
     coppers,
@@ -804,7 +823,7 @@ function boardToCloud(scene) {
     barcodes: [],
     browser: { nets: nets.map((n) => ({ name: n })) },
     stats: {
-      components: 0,
+      components: scene.components?.length || 0,
       vias: vias.length,
       traces: traces.length,
       coppers: coppers.length,

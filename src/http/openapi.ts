@@ -1,23 +1,26 @@
 /**
  * hqpcb-lite OpenAPI 3.0（Swagger 示例默认用 samples/04_all_basics.hqpcbx）。
  */
+import { boardObjectPaths } from "./boardObjectApi";
 import fs from "fs";
 import path from "path";
 
-/**
- * lite/samples/04_all_basics.hqpcbx 绝对路径（Try it out 可直接用）。
- * @returns {string}
- */
-function sampleBoardPath() {
-  return path.resolve(__dirname, "..", "..", "samples", "04_all_basics.hqpcbx");
+function bundledSamplePath(file: string) {
+  const root = path.resolve(__dirname, "..", "..");
+  const sample = path.join("samples", file);
+  const local = path.join(root, sample);
+  if (!fs.existsSync(local) && path.basename(root) === "dist") {
+    return path.resolve(root, "..", sample);
+  }
+  return local;
 }
 
-/**
- * lite/samples/music.HQSch 绝对路径。
- * @returns {string}
- */
+function sampleBoardPath() {
+  return bundledSamplePath("04_all_basics.hqpcbx");
+}
+
 function sampleSchPath() {
-  return path.resolve(__dirname, "..", "..", "samples", "music.HQSch");
+  return bundledSamplePath("music.HQSch");
 }
 
 /**
@@ -32,8 +35,13 @@ function buildOpenApi(opts) {
     String(opts.sampleBoard || "").trim() || sampleBoardPath();
   const sampleSch =
     String(opts.sampleSch || "").trim() || sampleSchPath();
-  const sampleExists = fs.existsSync(sample);
-  const sampleSchExists = fs.existsSync(sampleSch);
+  const sampleSchStatus = path.isAbsolute(sampleSch)
+    ? (fs.existsSync(sampleSch) ? "（存在）" : "（缺失）")
+    : "";
+  const sampleHint = path.isAbsolute(sample)
+    ? "绝对路径（本机）：`" + sample + "`" +
+      (fs.existsSync(sample) ? "（文件存在）" : "（文件缺失，请检查 lite/samples）")
+    : "调用时请将示例路径替换为服务端板文件的绝对路径。";
 
   const sessionSchema = {
     type: "object",
@@ -63,15 +71,13 @@ function buildOpenApi(opts) {
         "当前 sessionMode=" +
         sessionMode +
         "。\n\n" +
-        "**PCB 样例**：`samples/04_all_basics.hqpcbx` → `" +
-        sample +
-        "`" +
-        (sampleExists ? "（存在）" : "（缺失）") +
+        "**示例工程**：`samples/04_all_basics.hqpcbx`\n\n" +
+        sampleHint +
         "\n\n" +
         "**HQSch 样例**（version-4 sexpr）：`samples/music.HQSch` → `" +
         sampleSch +
         "`" +
-        (sampleSchExists ? "（存在）" : "（缺失）") +
+        sampleSchStatus +
         "\n\n" +
         "PCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\n" +
         "Sch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。",
@@ -746,6 +752,7 @@ function buildOpenApi(opts) {
           },
         },
       },
+      ...boardObjectPaths,
       "/api/pcb/track": {
         post: {
           tags: ["pcb"],
@@ -779,7 +786,23 @@ function buildOpenApi(opts) {
                     width: { type: "number", example: 0.25 },
                     layer: { type: "integer", example: 0 },
                     net: { type: "string", example: "GND" },
-                    netId: { type: "integer", example: 1 },
+                    netId: { oneOf: [{ type: "string" }, { type: "integer" }], example: 1 },
+                    vias: {
+                      type: "array",
+                      description: "随该走线同事务写入的同网络过孔列表；任一失败整笔回滚",
+                      items: {
+                        type: "object",
+                        required: ["x", "y"],
+                        properties: {
+                          x: { type: "number" },
+                          y: { type: "number" },
+                          padstackId: { type: "string" },
+                          padstack: { type: "string" },
+                          netId: { oneOf: [{ type: "string" }, { type: "integer" }] },
+                          net: { type: "string" },
+                        },
+                      },
+                    },
                   },
                 },
                 examples: {
@@ -819,7 +842,11 @@ function buildOpenApi(opts) {
           },
           responses: {
             "201": { description: "已追加并写盘" },
-            "400": { description: "参数错误 / readonly" },
+            "400": { description: "参数、角度、网络或过孔参数无效" },
+            "403": { description: "会话只读、DesignReadOnly 或非 .hqpcbx 文件" },
+            "404": { description: "未知会话或板文件" },
+            "409": { description: "板内状态冲突" },
+            "500": { description: "内部或文件 I/O 错误" },
           },
         },
       },

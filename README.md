@@ -156,6 +156,39 @@ curl -s -X POST localhost:18760/api/session -H 'Content-Type: application/json' 
   -d "{\"board\":\"$(pwd)/samples/music.HQSch\",\"readonly\":true}"
 ```
 
+### 器件和过孔编辑
+
+通过 REST 或生成的 Python 客户端编辑可写会话的 `.hqpcbx`。坐标、线宽和间距使用毫米，角度使用度。对象 ID 是十进制字符串，调用方应原样传回。一次请求中的走线、过孔及其关联几何一起写入，成功后查看器会收到 `scene.reload`。可以用只读会话或文件路径查询 `.hqpcbx` 和 `.hqpcb`。
+
+| 操作 | 接口和参数 |
+|------|------------|
+| 查器件 | `GET /api/pcb/components`，按 `ref` 位号前缀或 `id` 筛选，可给 `limit` |
+| 放置、移动、旋转、翻面 | `POST /api/pcb/components`，`action=place` 需要 `x,y`。已有器件用完整位号或 ID。新器件传新位号，并用 `symbolDefId` 复用板内封装，或用 `fpt` 路径、`fptXml` 文本导入外部封装。移动用 `action=move`，支持绝对坐标、`dx,dy`、绝对 `angle` 和 `side=top/bottom` |
+| 查板内定义 | `GET /api/pcb/metadata` 返回网络、过孔焊盘栈和可复用的封装 |
+| 查过孔 | `GET /api/pcb/vias`，按 `id` 或 `netId` 筛选，可给 `limit` |
+| 增删、移动过孔 | `POST /api/pcb/vias`，`action=add` 需要 `x,y` 和已有网络的 `netId` 或 `net`。可用 `padstackId` 或 `padstack` 选择板内具有居中圆焊盘的镀孔焊盘栈。移动和删除用 `action=move/delete` 和过孔 ID |
+| 走线带过孔 | `POST /api/pcb/track` 的 `vias` 数组接收过孔坐标和可选焊盘栈，沿用走线网络 |
+| 移线推孔 | `POST /api/pcb/track/slide`，传入 `pathId,segmentId,delta`。走线创建结果和场景的 `traces` 都提供这两个 ID。`delta` 沿线段起点到终点的左法线取正，`shoveVias=true` 允许推开异网过孔，`clearance` 默认 0.2 mm |
+
+以仓库样例的可写副本为例，下面的 Python 调用将 R1 翻到底层，再在 GND 网络上添加一个过孔。成功写入后可以关闭会话，用新会话打开同一文件核对结果。
+
+```python
+from hqpcb_lite import HqpcbLiteClient
+
+c = HqpcbLiteClient("http://127.0.0.1:18760")
+sid = c.create_session({"board": "/path/to/work.hqpcbx"})["session"]["id"]
+r1 = c.list_components(session=sid, ref="R1")["components"][0]
+c.edit_component({"session": sid, "action": "move", "id": r1["id"],
+                  "dx": 2, "angle": 90, "side": "bottom"})
+via = c.edit_via({"session": sid, "action": "add", "net": "GND",
+                  "x": 17, "y": -4})["via"]
+print(c.list_vias(session=sid, id=via["id"]))
+```
+
+封装导入覆盖常用贴片与圆孔通孔焊盘，以及线、圆弧、折线、矩形和文字。当前移线支持水平、垂直及 45° 直线段，保留两端锚点。移线会拉断同层同网支线时返回 `409`。
+
+已连接过孔默认拒绝移动和删除。显式传 `rerouteConnected=true` 可随孔修整相连的同网直线，返回 `affectedTracks`。新孔位和改写线段按所在铜层校验 0.2 mm 的局部净距，遇到异网障碍或锁定对象时整笔回滚。删除时显式传 `detachConnected=true` 可移除过孔并保留已有走线，响应的 `detachedTracks` 列出相关走线。板边、禁布区和差分对等规则仍需全板 DRC 验证。
+
 ## Swagger
 
 ```text

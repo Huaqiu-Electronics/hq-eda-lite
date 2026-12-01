@@ -9,6 +9,9 @@
  */
 import { cellInt, cellNum } from "../../orm";
 import type { ProjectTables } from "../../orm";
+import { conductorLayers, copperSpan } from "../board/layerSpan";
+import { viaPadDiametersByLayer } from "../board/objectViews";
+import { pinGeometry } from "../board/pinGeometry";
 import {
   loadGerbvNative,
   type GerbvHole,
@@ -78,9 +81,19 @@ export interface GerbvBuiltLayer {
   image: GerbvImage;
 }
 
+export interface GerbvDrillLayer {
+  name: string;
+  fromLayer: number;
+  toLayer: number;
+  through: boolean;
+  plated: boolean;
+  image: GerbvImage;
+}
+
 export interface GerbvFromProject {
   layers: GerbvBuiltLayer[];
   drill: GerbvImage | null;
+  drills: GerbvDrillLayer[];
 }
 
 function classifyLayer(
@@ -468,6 +481,113 @@ function segFromRow(
   };
 }
 
+function addMirroredText(
+  img: GerbvImage,
+  ox: number,
+  oy: number,
+  text: string,
+  textOpts: Parameters<NonNullable<GerbvImage["addText"]>>[3]
+) {
+  if (typeof img.addText !== "function") return;
+  const rawAngle = Number(textOpts?.angle) || 0;
+  const normAngle = Number.isFinite(rawAngle)
+    ? ((rawAngle % 360) + 360) % 360
+    : 0;
+  const rad = (normAngle * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const mapPoint = (lx: number, ly: number): [number, number] => {
+    const mx = -lx;
+    return [ox + mx * cos - ly * sin, oy + mx * sin + ly * cos];
+  };
+  type ContourCmd = Record<string, unknown>;
+  const mapCmds = (cmds: ContourCmd[]) =>
+    (cmds || []).map((c) => {
+      const next: ContourCmd = { ...c };
+      if (typeof c.x === "number" && typeof c.y === "number") {
+        const [x, y] = mapPoint(c.x, c.y);
+        next.x = x;
+        next.y = y;
+      }
+      if (typeof c.c1x === "number" && typeof c.c1y === "number") {
+        const [c1x, c1y] = mapPoint(c.c1x, c.c1y);
+        next.c1x = c1x;
+        next.c1y = c1y;
+      }
+      if (typeof c.c2x === "number" && typeof c.c2y === "number") {
+        const [c2x, c2y] = mapPoint(c.c2x, c.c2y);
+        next.c2x = c2x;
+        next.c2y = c2y;
+      }
+      return next;
+    });
+
+  const target = img as GerbvImage & {
+    __drawContour?: (cmds: ContourCmd[], clear?: boolean) => unknown;
+    __fillWithHoles?: (outerCmds: ContourCmd[], holeCmdsList: ContourCmd[][]) => unknown;
+  };
+  const origAddLine = target.addLine;
+  const origAddBezier2 = target.addBezier2;
+  const origAddBezier3 = target.addBezier3;
+  const origDrawContour = target.__drawContour;
+  const origFillWithHoles = target.__fillWithHoles;
+
+  target.addLine = (x1, y1, x2, y2, w) => {
+    const [wx1, wy1] = mapPoint(x1, y1);
+    const [wx2, wy2] = mapPoint(x2, y2);
+    return origAddLine.call(target, wx1, wy1, wx2, wy2, w);
+  };
+  if (origAddBezier2) {
+    target.addBezier2 = (x1, y1, c1x, c1y, x2, y2, w) => {
+      const [wx1, wy1] = mapPoint(x1, y1);
+      const [wc1x, wc1y] = mapPoint(c1x, c1y);
+      const [wx2, wy2] = mapPoint(x2, y2);
+      return origAddBezier2.call(target, wx1, wy1, wc1x, wc1y, wx2, wy2, w);
+    };
+  }
+  if (origAddBezier3) {
+    target.addBezier3 = (x1, y1, c1x, c1y, c2x, c2y, x2, y2, w) => {
+      const [wx1, wy1] = mapPoint(x1, y1);
+      const [wc1x, wc1y] = mapPoint(c1x, c1y);
+      const [wc2x, wc2y] = mapPoint(c2x, c2y);
+      const [wx2, wy2] = mapPoint(x2, y2);
+      return origAddBezier3.call(
+        target,
+        wx1,
+        wy1,
+        wc1x,
+        wc1y,
+        wc2x,
+        wc2y,
+        wx2,
+        wy2,
+        w
+      );
+    };
+  }
+  if (origDrawContour) {
+    target.__drawContour = (cmds, clear) =>
+      origDrawContour.call(target, mapCmds(cmds), clear);
+  }
+  if (origFillWithHoles) {
+    target.__fillWithHoles = (outerCmds, holeCmdsList) =>
+      origFillWithHoles.call(
+        target,
+        mapCmds(outerCmds),
+        (holeCmdsList || []).map(mapCmds)
+      );
+  }
+  try {
+    target.addText!(0, 0, text, { ...textOpts, angle: 0 });
+  } finally {
+    target.addLine = origAddLine;
+    if (origAddBezier2) target.addBezier2 = origAddBezier2;
+    if (origAddBezier3) target.addBezier3 = origAddBezier3;
+    if (origDrawContour) target.__drawContour = origDrawContour;
+    if (origFillWithHoles) target.__fillWithHoles = origFillWithHoles;
+  }
+}
+
 function isHoleContour(contourType: number): boolean {
   // 1=外环；2=孔；其它非 0/1 也按孔处理
   return contourType === 2 || contourType > 2;
@@ -536,59 +656,93 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   }
 
   // —— pads ——
-  const pinDefs = new Map<number, { w: number; h: number; shape?: string }>();
-  for (const row of proj.rows("symbol_pin_def")) {
-    const pid = cellInt(row, "id");
-    if (!pid) continue;
-    let wMm = 0.5;
-    let hMm = 0.5;
-    let shape = "rect";
-    try {
-      const raw = row.raw_pin_obj || "";
-      if (raw) {
-        const obj = JSON.parse(String(raw));
-        if (obj && Number(obj.widthMm) > 0) wMm = Number(obj.widthMm);
-        if (obj && Number(obj.heightMm) > 0) hMm = Number(obj.heightMm);
-        if (obj && obj.shape) shape = String(obj.shape);
-      }
-    } catch (_) {}
-    pinDefs.set(pid, { w: wMm, h: hMm, shape });
-  }
+  const copperOrder = conductorLayers(proj);
+  const throughFrom = copperOrder.length ? Number(copperOrder[0]) : 0;
+  const throughTo = copperOrder.length
+    ? Number(copperOrder[copperOrder.length - 1])
+    : 1;
+  const drillGroups = new Map<
+    string,
+    GerbvDrillLayer & { sortA: number; sortB: number }
+  >();
+  const ensureDrill = (
+    key: string,
+    name: string,
+    fromLayer: number,
+    toLayer: number,
+    through: boolean,
+    plated: boolean,
+    sortA: number,
+    sortB: number,
+  ): GerbvImage => {
+    let entry = drillGroups.get(key);
+    if (!entry) {
+      entry = {
+        name,
+        fromLayer,
+        toLayer,
+        through,
+        plated,
+        image: gerbv.createImage({ unit: "inch", precision: 6 }),
+        sortA,
+        sortB,
+      };
+      drillGroups.set(key, entry);
+    }
+    return entry.image;
+  };
+  const pins = pinGeometry(proj);
   for (const row of proj.rows("component_pin")) {
-    const def = pinDefs.get(cellInt(row, "symbol_pin_def_id")) || { w: 0.5, h: 0.5 };
-    const lid = cellInt(row, "layer_from_id");
-    const cx = mm(cellNum(row, "abs_x_mm"));
-    const cy = mm(cellNum(row, "abs_y_mm"));
-    const sh = (def.shape || "rect").toLowerCase();
-    if (sh.includes("circle") || sh.includes("round") || sh === "oval") {
-      if (Math.abs(def.w - def.h) < 1e-6) {
-        const layer = ensure(lid);
-        if (typeof layer.addCircle === "function") {
-          layer.addCircle(inch(cx), inch(cy), inch(def.w)).endArea();
+    const { pads, hole, plated } = pins.projectPin(row);
+    for (const p of pads) {
+      const img = ensure(Number(p.layer));
+      const normAngle = Number.isFinite(p.angle)
+        ? ((p.angle % 360) + 360) % 360
+        : 0;
+      const rad = (normAngle * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      if (p.shape === "circle" || p.shape === "round") {
+        if (Math.abs(p.w - p.h) < 1e-6) {
+          img.addFlashCircle(dbuToInch(p.x), dbuToInch(p.y), dbuToInch(p.w));
         } else {
-          layer.addFlashCircle(inch(cx), inch(cy), inch(def.w));
+          const poly = ellipsePoly(0, 0, p.w / 2, p.h / 2);
+          const xs = poly.xs.map((v, i) => p.x + v * cos - poly.ys[i] * sin);
+          const ys = poly.ys.map((v, i) => p.y + poly.xs[i] * sin + v * cos);
+          fillPolyPoints(img, xs, ys);
         }
-      } else {
-        const poly = ellipsePoly(cx * MM_TO_DBU, cy * MM_TO_DBU, (def.w / 2) * MM_TO_DBU, (def.h / 2) * MM_TO_DBU);
-        fillPolyPoints(ensure(lid), poly.xs, poly.ys);
+        continue;
       }
-    } else {
-      ensure(lid)
-        .addRect(
-          inch(cx - def.w / 2),
-          inch(cy - def.h / 2),
-          inch(def.w),
-          inch(def.h)
-        )
-        .endArea();
+      const radius = ["oval", "obround", "oblong"].includes(p.shape)
+        ? Math.min(p.w, p.h) / 2
+        : p.radius;
+      const poly = roundRectPoly(-p.w / 2, -p.h / 2, p.w, p.h, radius);
+      const xs = poly.xs.map((v, i) => p.x + v * cos - poly.ys[i] * sin);
+      const ys = poly.ys.map((v, i) => p.y + poly.xs[i] * sin + v * cos);
+      fillPolyPoints(img, xs, ys);
+    }
+    if (hole > 0) {
+      ensureDrill(
+        plated ? "through:pth" : "through:npth",
+        plated ? "Drill.TXT" : "Drill_NPTH.TXT",
+        throughFrom,
+        throughTo,
+        true,
+        plated,
+        plated ? -2 : -1,
+        -1,
+      ).addFlashCircle(
+        dbuToInch(cellNum(row, "abs_x_mm")),
+        dbuToInch(cellNum(row, "abs_y_mm")),
+        dbuToInch(hole),
+      );
     }
   }
 
   tBench = benchMark("traces+pads", tBench);
 
   // —— vias ——
-  const drillImg = gerbv.createImage({ unit: "inch", precision: 6 });
-  let hasDrill = false;
+  const viaLayerPads = viaPadDiametersByLayer(proj);
   for (const row of proj.rows("via")) {
     const x = mm(cellNum(row, "x_mm"));
     const y = mm(cellNum(row, "y_mm"));
@@ -598,35 +752,109 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     const maxY = cellNum(row, "bbox_max_y");
     const dx = Math.abs(maxX - minX);
     const dy = Math.abs(maxY - minY);
-    const outer = Math.max(0.2, mm(dx > 0 && dy > 0 ? Math.max(dx, dy) : 400000));
-    const hole = Math.max(0.1, outer * 0.45);
+    const outer = Math.max(
+      0.2,
+      mm(dx > 0 && dy > 0 ? Math.max(dx, dy) : 400000),
+    );
+    const hole =
+      mm(pins.holes.get(row.padstackdef_id) || 0) ||
+      Math.max(0.1, outer * 0.45);
+    const viaPlated = pins.holePlated.get(row.padstackdef_id) ?? true;
     const from = cellInt(row, "layer_from_id");
     const to = cellInt(row, "layer_to_id", 1);
-    for (const lid of new Set([from, to, 0, 1])) {
-      if (!meta.has(lid) && lid !== from && lid !== to) continue;
-      ensure(lid).addFlashCircle(inch(x), inch(y), inch(outer));
+    const fromStr = String(from);
+    const toStr = String(to);
+    if (copperOrder.length >= 2) {
+      if (
+        !copperOrder.includes(fromStr) ||
+        !copperOrder.includes(toStr) ||
+        fromStr === toStr
+      ) {
+        throw new Error(
+          `gerbv: via ${row.id} has invalid copper layer span ${fromStr}..${toStr}`,
+        );
+      }
+      const span = copperSpan(copperOrder, fromStr, toStr);
+      for (const layer of span) {
+        const layerPadDbu = viaLayerPads.get(row.padstackdef_id)?.get(layer);
+        const layerOuter =
+          layerPadDbu && layerPadDbu > 0 ? mm(layerPadDbu) : outer;
+        ensure(Number(layer)).addFlashCircle(
+          inch(x),
+          inch(y),
+          inch(layerOuter),
+        );
+      }
+      const spanStart = span[0];
+      const spanEnd = span[span.length - 1];
+      const prefix = viaPlated ? "Drill" : "Drill_NPTH";
+      const drillTarget =
+        span.length === copperOrder.length
+          ? ensureDrill(
+              viaPlated ? "through:pth" : "through:npth",
+              viaPlated ? "Drill.TXT" : "Drill_NPTH.TXT",
+              throughFrom,
+              throughTo,
+              true,
+              viaPlated,
+              viaPlated ? -2 : -1,
+              -1,
+            )
+          : ensureDrill(
+              `span:${spanStart}-${spanEnd}:${viaPlated ? "pth" : "npth"}`,
+              `${prefix}_L${spanStart}-L${spanEnd}.TXT`,
+              Number(spanStart),
+              Number(spanEnd),
+              false,
+              viaPlated,
+              copperOrder.indexOf(spanStart),
+              copperOrder.indexOf(spanEnd),
+            );
+      drillTarget.addFlashCircle(inch(x), inch(y), inch(hole));
+    } else {
+      for (const layer of copperSpan(copperOrder, fromStr, toStr)) {
+        const layerPadDbu = viaLayerPads.get(row.padstackdef_id)?.get(layer);
+        const layerOuter =
+          layerPadDbu && layerPadDbu > 0 ? mm(layerPadDbu) : outer;
+        ensure(Number(layer)).addFlashCircle(
+          inch(x),
+          inch(y),
+          inch(layerOuter),
+        );
+      }
+      ensureDrill(
+        viaPlated ? "through:pth" : "through:npth",
+        viaPlated ? "Drill.TXT" : "Drill_NPTH.TXT",
+        throughFrom,
+        throughTo,
+        true,
+        viaPlated,
+        viaPlated ? -2 : -1,
+        -1,
+      ).addFlashCircle(inch(x), inch(y), inch(hole));
     }
-    drillImg.addFlashCircle(inch(x), inch(y), inch(hole));
-    hasDrill = true;
   }
 
   tBench = benchMark("vias", tBench);
 
   // —— graphic_path（闭合则填充，否则描边；边含弧/贝塞尔）——
   const pathMeta = new Map<
-    number,
+    string,
     { layer: number; width: number; closed: boolean }
   >();
   for (const row of proj.rows("graphic_path")) {
-    pathMeta.set(cellInt(row, "id"), {
+    const id = String(row.id || "").trim();
+    if (!id || id === "0") continue;
+    pathMeta.set(id, {
       layer: cellInt(row, "layer_id"),
       width: Math.max(0.05, mm(cellNum(row, "line_width_mm", 100000)) || 0.15),
       closed: cellInt(row, "is_closed") !== 0,
     });
   }
-  const pathSegs = new Map<number, (SegInput & { seq: number })[]>();
+  const pathSegs = new Map<string, (SegInput & { seq: number })[]>();
   for (const row of proj.rows("graphic_path_segment")) {
-    const pid = cellInt(row, "graphic_path_id");
+    const pid = String(row.graphic_path_id || "").trim();
+    if (!pid || pid === "0") continue;
     if (!pathSegs.has(pid)) pathSegs.set(pid, []);
     const seg = segFromRow(
       row,
@@ -649,17 +877,20 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   }
 
   // —— line_figure ——
-  const lineMeta = new Map<number, { layer: number; width: number; closed: boolean }>();
+  const lineMeta = new Map<string, { layer: number; width: number; closed: boolean }>();
   for (const row of proj.rows("line_figure")) {
-    lineMeta.set(cellInt(row, "id"), {
+    const id = String(row.id || "").trim();
+    if (!id || id === "0") continue;
+    lineMeta.set(id, {
       layer: cellInt(row, "layer_id"),
       width: Math.max(0.05, mm(cellNum(row, "line_width_mm", 100000)) || 0.15),
       closed: cellInt(row, "is_closed") !== 0,
     });
   }
-  const lineSegs = new Map<number, (SegInput & { seq: number })[]>();
+  const lineSegs = new Map<string, (SegInput & { seq: number })[]>();
   for (const row of proj.rows("line_figure_segment")) {
-    const fid = cellInt(row, "line_figure_id");
+    const fid = String(row.line_figure_id || "").trim();
+    if (!fid || fid === "0") continue;
     if (!lineSegs.has(fid)) lineSegs.set(fid, []);
     const seg = segFromRow(
       row,
@@ -687,7 +918,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   type AreaFig = {
     figure_type: number;
     geometry_type: number;
-    layer_id: number;
+    layer_id: number | null;
     ox: number;
     oy: number;
     width: number;
@@ -699,14 +930,19 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     is_filled: boolean;
     name: string;
   };
-  const areaFigs = new Map<number, AreaFig>();
+  const areaFigs = new Map<string, AreaFig>();
   for (const row of proj.rows("area_figure")) {
-    const fid = cellInt(row, "id");
-    if (!fid) continue;
+    const fid = String(row.id || "").trim();
+    if (!fid || fid === "0") continue;
+    const rawLid = String(row.layer_id ?? "").trim();
+    const parsedLid = rawLid === "" ? null : Number(rawLid);
     areaFigs.set(fid, {
       figure_type: cellInt(row, "figure_type", -1),
       geometry_type: cellInt(row, "geometry_type"),
-      layer_id: cellInt(row, "layer_id"),
+      layer_id:
+        parsedLid !== null && Number.isFinite(parsedLid)
+          ? Math.trunc(parsedLid)
+          : null,
       ox: cellNum(row, "origin_x_mm"),
       oy: cellNum(row, "origin_y_mm"),
       width: cellNum(row, "width_mm"),
@@ -721,17 +957,17 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   }
 
   type ContourMeta = {
-    figId: number;
+    figId: string;
     type: number;
     seq: number;
     segs: (SegInput & { seq: number })[];
   };
-  const contoursByFig = new Map<number, ContourMeta[]>();
-  const contourIdToMeta = new Map<number, ContourMeta>();
+  const contoursByFig = new Map<string, ContourMeta[]>();
+  const contourIdToMeta = new Map<string, ContourMeta>();
   for (const row of proj.rows("area_figure_contour")) {
-    const cid = cellInt(row, "id");
-    const figId = cellInt(row, "area_figure_id");
-    if (!cid || !figId) continue;
+    const cid = String(row.id || "").trim();
+    const figId = String(row.area_figure_id || "").trim();
+    if (!cid || cid === "0" || !figId || figId === "0") continue;
     const metaC: ContourMeta = {
       figId,
       type: cellInt(row, "contour_type", 1),
@@ -743,17 +979,22 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     contoursByFig.get(figId)!.push(metaC);
   }
   for (const row of proj.rows("area_figure_segment")) {
-    const cid = cellInt(row, "contour_id");
+    const cid = String(row.contour_id || "").trim();
+    if (!cid || cid === "0") continue;
     const metaC = contourIdToMeta.get(cid);
     if (!metaC) continue;
     const seg = segFromRow(row, "x1", "y1", "x2", "y2", "cx", "cy", "radius");
     metaC.segs.push({ ...seg, seq: cellInt(row, "seq_no") });
   }
 
-  const emittedFigs = new Set<number>();
+  const emittedFigs = new Set<string>();
   for (const [figId, fig] of areaFigs) {
     const lid =
-      fig.layer_id === 3000 || fig.figure_type === 3 ? 3000 : fig.layer_id || 3000;
+      fig.layer_id === 3000 || fig.figure_type === 3
+        ? 3000
+        : fig.layer_id !== null
+          ? fig.layer_id
+          : 3000;
     const img = ensure(lid);
     const strokeOnly = !fig.is_filled || fig.figure_type === 3;
     const list = (contoursByFig.get(figId) || []).slice().sort((a, b) => a.seq - b.seq);
@@ -817,19 +1058,22 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   tBench = benchMark("area_figure", tBench);
 
   // —— copper_pour：外环 DARK + 孔 CLEAR；边含弧/贝塞尔 ——
-  const pourLayer = new Map<number, number>();
-  const pourRaw = new Map<number, string>();
+  const pourLayer = new Map<string, number>();
+  const pourRaw = new Map<string, string>();
   for (const row of proj.rows("copper_pour")) {
-    pourLayer.set(cellInt(row, "id"), cellInt(row, "layer_id"));
-    pourRaw.set(cellInt(row, "id"), String(row.raw_geom_json || ""));
+    const id = String(row.id || "").trim();
+    if (!id || id === "0") continue;
+    pourLayer.set(id, cellInt(row, "layer_id"));
+    pourRaw.set(id, String(row.raw_geom_json || ""));
   }
-  const geomLayer = new Map<number, number>();
-  const geomPour = new Map<number, number>();
-  const actualGeom = new Set<number>();
-  const baseGeom = new Set<number>();
+  const geomLayer = new Map<string, number>();
+  const geomPour = new Map<string, string>();
+  const actualGeom = new Set<string>();
+  const baseGeom = new Set<string>();
   for (const row of proj.rows("copper_pour_geometry")) {
-    const gid = cellInt(row, "id");
-    const pourId = cellInt(row, "pour_id");
+    const gid = String(row.id || "").trim();
+    const pourId = String(row.pour_id || "").trim();
+    if (!gid || gid === "0") continue;
     const role = String(row.geom_role || "").toUpperCase();
     geomLayer.set(gid, pourLayer.get(pourId) ?? 0);
     geomPour.set(gid, pourId);
@@ -843,22 +1087,26 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         ? baseGeom
         : new Set([...geomLayer.keys()]);
 
-  const regionGeom = new Map<number, number>();
+  const regionGeom = new Map<string, string>();
   for (const row of proj.rows("copper_pour_region")) {
-    regionGeom.set(cellInt(row, "id"), cellInt(row, "geometry_id"));
+    const id = String(row.id || "").trim();
+    const gid = String(row.geometry_id || "").trim();
+    if (!id || id === "0" || !gid || gid === "0") continue;
+    regionGeom.set(id, gid);
   }
 
   type PourContour = {
-    regionId: number;
+    regionId: string;
     type: number;
     seq: number;
     segs: (SegInput & { seq: number })[];
   };
   const pourContours: PourContour[] = [];
-  const pourContourById = new Map<number, PourContour>();
+  const pourContourById = new Map<string, PourContour>();
   for (const row of proj.rows("copper_pour_contour")) {
-    const cid = cellInt(row, "id");
-    const rid = cellInt(row, "region_id");
+    const cid = String(row.id || "").trim();
+    const rid = String(row.region_id || "").trim();
+    if (!cid || cid === "0" || !rid || rid === "0") continue;
     const pc: PourContour = {
       regionId: rid,
       type: cellInt(row, "contour_type", 1),
@@ -869,7 +1117,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     pourContours.push(pc);
   }
   for (const row of proj.rows("copper_pour_segment")) {
-    const cid = cellInt(row, "contour_id");
+    const cid = String(row.contour_id || "").trim();
+    if (!cid || cid === "0") continue;
     const pc = pourContourById.get(cid);
     if (!pc) continue;
     const seg = segFromRow(
@@ -888,13 +1137,13 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   tBench = benchMark("copper_pour index+segs", tBench);
 
   /** region_id → contours */
-  const byRegion = new Map<number, PourContour[]>();
+  const byRegion = new Map<string, PourContour[]>();
   for (const pc of pourContours) {
     if (!byRegion.has(pc.regionId)) byRegion.set(pc.regionId, []);
     byRegion.get(pc.regionId)!.push(pc);
   }
 
-  const emittedRegions = new Set<number>();
+  const emittedRegions = new Set<string>();
   let pourFillN = 0;
   const pourFillT0 = process.hrtime.bigint();
   for (const [rid, list] of byRegion) {
@@ -1036,8 +1285,11 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     const gapMm = mm(cellNum(row, "line_gap"));
     const lineGap =
       heightMm > 0 && gapMm > 0 ? Math.max(0.8, gapMm / heightMm) : 1.2;
-    const angle = Number(row.rotation_deg) || 0;
-    // mirrored：js-gerbv 暂无镜像字；底面丝印常见 180° 已由 rotation 表达
+    const rawAngle = Number(row.rotation_deg) || 0;
+    const angle = Number.isFinite(rawAngle)
+      ? ((rawAngle % 360) + 360) % 360
+      : 0;
+    const mirrored = cellInt(row, "is_mirrored") !== 0;
 
     const textOpts: {
       height: number;
@@ -1072,7 +1324,11 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       textOpts.fontFile = fontFile;
     }
 
-    img.addText(inch(xMm), inch(yMm), text, textOpts);
+    if (mirrored) {
+      addMirroredText(img, inch(xMm), inch(yMm), text, textOpts);
+    } else {
+      img.addText(inch(xMm), inch(yMm), text, textOpts);
+    }
   }
 
   const layers: GerbvBuiltLayer[] = [];
@@ -1092,10 +1348,26 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     });
   }
 
+  const drillsList = [...drillGroups.values()].sort(
+    (a, b) =>
+      a.sortA - b.sortA ||
+      a.sortB - b.sortB ||
+      (a.plated === b.plated ? 0 : a.plated ? -1 : 1),
+  );
+  const drills: GerbvDrillLayer[] = drillsList.map(
+    ({ sortA: _a, sortB: _b, ...d }) => d,
+  );
+  const throughDrill =
+    drills.find((d) => d.through && d.plated)?.image ??
+    drills.find((d) => d.through)?.image ??
+    drills[0]?.image ??
+    null;
+
   benchMark("labels+pack layers", tBench);
   return {
     layers,
-    drill: hasDrill ? drillImg : null,
+    drill: throughDrill,
+    drills,
   };
 }
 
@@ -1116,10 +1388,19 @@ function projectToGerberFiles(proj: ProjectTables): GerberFromProject {
       data: Buffer.from(buf),
     });
   }
-  if (built.drill) {
-    const buf = built.drill.exportDrill();
+  for (const D of built.drills) {
+    const buf = D.image.exportDrill();
     if (buf && buf.length) {
-      files.push({ name: "Drill.TXT", data: Buffer.from(buf) });
+      const text = Buffer.from(buf).toString("utf8");
+      const eol = text.includes("\r\n") ? "\r\n" : "\n";
+      const comment = [
+        `;DRILL_SPAN: L${D.fromLayer}-L${D.toLayer}`,
+        `;DRILL_PLATING: ${D.plated ? "PTH" : "NPTH"}`,
+      ].join(eol);
+      const annotated = /^M48\r?$/m.test(text)
+        ? text.replace(/^(M48\r?$)/m, `$1${eol}${comment}`)
+        : `${comment}${eol}${text}`;
+      files.push({ name: D.name, data: Buffer.from(annotated, "utf8") });
     }
   }
   benchMark("exportRs274x+drill", tBench);

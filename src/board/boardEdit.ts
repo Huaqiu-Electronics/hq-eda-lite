@@ -1,0 +1,341 @@
+import fs from "node:fs";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import {
+  bindPositional,
+  parseColumnSpec,
+  splitPipe,
+} from "../../orm/codec/plainText";
+import { parseSections, serializeSections, typedId } from "./sections";
+
+export type Row = Record<string, string>;
+export type Input = Record<string, unknown>;
+export type HttpErrorStatus = 400 | 403 | 404 | 409 | 500;
+type Section = { header: string; rows: string[] };
+
+export class BoardError extends Error {
+  readonly status: HttpErrorStatus;
+  constructor(status: HttpErrorStatus, message: string) {
+    super(message);
+    this.name = "BoardError";
+    this.status = status;
+  }
+}
+
+export function boardError(status: HttpErrorStatus, message: string) {
+  return new BoardError(status, message);
+}
+
+export function safeRealpath(filePath: string): string {
+  const abs = path.resolve(filePath);
+  try {
+    return fs.realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+
+const boardLocks = new Map<string, Promise<unknown>>();
+
+export async function withBoardFileLock<T>(
+  filePath: string,
+  fn: () => T | Promise<T>,
+): Promise<T> {
+  const key = safeRealpath(filePath);
+  const prev = boardLocks.get(key) ?? Promise.resolve();
+  const run = prev.then(
+    () => fn(),
+    () => fn(),
+  );
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  boardLocks.set(key, tail);
+  try {
+    return await run;
+  } finally {
+    if (boardLocks.get(key) === tail) {
+      boardLocks.delete(key);
+    }
+  }
+}
+
+function encode(value: string): string {
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/\n/g, "\\n")
+    .replace(/\|/g, "\\|");
+}
+
+class EditableTable {
+  readonly rows: Row[];
+  private readonly indexes = new Map<string, Map<string, Row[]>>();
+  // Only stable identity and ownership columns are indexed during a transaction.
+  lookup(
+    column: "id" | "object_id" | "parent_node_id",
+    value: string,
+  ): readonly Row[] {
+    let index = this.indexes.get(column);
+    if (!index) {
+      index = new Map();
+      for (const row of this.rows) {
+        if (!index.has(row[column])) index.set(row[column], []);
+        index.get(row[column])!.push(row);
+      }
+      this.indexes.set(column, index);
+    }
+    return index.get(value) ?? [];
+  }
+  private readonly columns;
+  private readonly original = new Map<Row, { line: string; values: Row }>();
+  constructor(private section: Section) {
+    this.columns = splitPipe(section.header.slice(6))
+      .slice(1)
+      .map(parseColumnSpec);
+    if (this.columns.some((c) => !c))
+      throw boardError(400, "invalid table header");
+    this.rows = section.rows.map((line) => {
+      const row = bindPositional(this.columns, splitPipe(line)) as Row;
+      this.original.set(row, { line, values: { ...row } });
+      return row;
+    });
+  }
+
+  add(values: Row) {
+    const row = Object.assign(bindPositional(this.columns, []) as Row, values);
+    this.rows.push(row);
+    for (const [key, index] of this.indexes) {
+      if (!index.has(row[key])) index.set(row[key], []);
+      index.get(row[key])!.push(row);
+    }
+    return row;
+  }
+
+  remove(row: Row) {
+    const i = this.rows.indexOf(row);
+    if (i >= 0) {
+      this.rows.splice(i, 1);
+      this.indexes.clear();
+    }
+  }
+
+  flush() {
+    this.section.rows = this.rows.map((row) => {
+      const old = this.original.get(row);
+      if (old && Object.keys(row).every((k) => row[k] === old.values[k]))
+        return old.line;
+      for (const k of Object.keys(row)) {
+        if (!this.columns.some((c) => c!.name === k))
+          throw boardError(400, "board schema missing column " + k);
+      }
+      return this.columns
+        .map((c) => (row[c!.name] === c!.def ? "" : encode(row[c!.name])))
+        .join("|");
+    });
+  }
+}
+
+export class BoardEdit {
+  private readonly sections: ReturnType<typeof parseSections>;
+  private readonly tables = new Map<string, EditableTable>();
+  private readonly ids = new Map<string, bigint>();
+  private siblingOrder?: Map<string, number>;
+  constructor(text: string) {
+    this.sections = parseSections(text);
+  }
+
+  table(name: string) {
+    let table = this.tables.get(name);
+    if (!table) {
+      const section = this.sections.tables.get(name);
+      if (!section) throw boardError(400, "board missing table " + name);
+      table = new EditableTable(section);
+      this.tables.set(name, table);
+    }
+    return table;
+  }
+
+  rows(name: string): Row[] {
+    return this.sections.tables.has(name) ? this.table(name).rows : [];
+  }
+
+  private readMaxId(name: string, type: number): bigint {
+    let max = BigInt(typedId(type, 0));
+    const typeBig = BigInt(type);
+    for (const row of this.rows(name)) {
+      if (!/^\d+$/.test(row.id)) continue;
+      const id = BigInt(row.id);
+      if (id >> 48n === typeBig && id > max) max = id;
+    }
+    const markerKey = "pcb_lite.max_id." + name;
+    for (const row of this.rows("global")) {
+      if (row.key !== markerKey || !/^\d+$/.test(row.value)) continue;
+      const val = BigInt(row.value);
+      if (val >> 48n === typeBig && val > max) max = val;
+    }
+    return max;
+  }
+
+  recordMaxId(name: string, type: number, idStr: string) {
+    if (!/^\d+$/.test(idStr)) return;
+    const val = BigInt(idStr);
+    const typeBig = BigInt(type);
+    if (val >> 48n !== typeBig) return;
+    const cur = this.ids.get(name) ?? this.readMaxId(name, type);
+    const nextMax = val > cur ? val : cur;
+    this.ids.set(name, nextMax);
+    if (!this.sections.tables.has("global")) {
+      const section = {
+        header: "begin:global|id:INTEGER:-1|key:TEXT:''|value:TEXT:''",
+        rows: [] as string[],
+        end: "end:global",
+      };
+      this.sections.tables.set("global", section);
+      const finishIdx = this.sections.lines.findIndex(
+        (line) => typeof line === "string" && line.trim() === "file:finish",
+      );
+      if (finishIdx >= 0) {
+        this.sections.lines.splice(finishIdx, 0, section);
+      } else {
+        const lastIdx = this.sections.lines.length - 1;
+        if (lastIdx >= 0 && this.sections.lines[lastIdx] === "") {
+          this.sections.lines.splice(lastIdx, 0, section);
+        } else {
+          this.sections.lines.push(section);
+        }
+      }
+    }
+    const markerKey = "pcb_lite.max_id." + name;
+    const globalTable = this.table("global");
+    const existing = globalTable.rows.find((r) => r.key === markerKey);
+    if (existing) {
+      existing.value = String(nextMax);
+      return;
+    }
+    let minId = 0;
+    for (const r of globalTable.rows) {
+      const n = Number(r.id);
+      if (Number.isFinite(n) && n < minId) minId = Math.trunc(n);
+    }
+    const gid = Math.min(-100, minId - 1);
+    globalTable.add({
+      id: String(gid),
+      key: markerKey,
+      value: String(nextMax),
+    });
+  }
+
+  nextId(name: string, type: number) {
+    const max = this.ids.get(name) ?? this.readMaxId(name, type);
+    const next = String(max + 1n);
+    this.recordMaxId(name, type, next);
+    return next;
+  }
+
+  addNode(objectId: string, parent = "0") {
+    const id = this.nextId("object_node", 18);
+    if (!this.siblingOrder) {
+      this.siblingOrder = new Map();
+      for (const node of this.rows("object_node"))
+        this.siblingOrder.set(
+          node.parent_node_id,
+          Math.max(
+            this.siblingOrder.get(node.parent_node_id) ?? 0,
+            Number(node.sort_order),
+          ),
+        );
+    }
+    const order = (this.siblingOrder.get(parent) ?? 0) + 1;
+    this.siblingOrder.set(parent, order);
+    this.table("object_node").add({
+      id,
+      object_id: objectId,
+      parent_node_id: parent,
+      sort_order: String(order),
+    });
+    return id;
+  }
+
+  children(objectId: string) {
+    const nodes = this.table("object_node");
+    const parent = nodes.lookup("object_id", objectId)[0];
+    const children = new Set<string>();
+    if (!parent) return children;
+    const pending = [parent];
+    const visited = new Set([parent.id]);
+    while (pending.length) {
+      for (const node of nodes.lookup("parent_node_id", pending.pop()!.id)) {
+        if (visited.has(node.id))
+          throw boardError(409, "cycle in object tree");
+        visited.add(node.id);
+        children.add(node.object_id);
+        pending.push(node);
+      }
+    }
+    return children;
+  }
+
+  serialize() {
+    for (const table of this.tables.values()) table.flush();
+    return serializeSections(this.sections);
+  }
+}
+
+export function editBoard<T>(file: string, edit: (board: BoardEdit) => T): T {
+  if (path.extname(file).toLowerCase() !== ".hqpcbx")
+    throw boardError(403, "editing requires writable .hqpcbx");
+  let target: string;
+  try {
+    target = fs.realpathSync(file);
+  } catch {
+    throw boardError(404, "board not found: " + file);
+  }
+  const board = new BoardEdit(fs.readFileSync(target, "utf8"));
+  const result = edit(board);
+  const data = board.serialize();
+  const tmp = target + "." + randomUUID() + ".tmp";
+  try {
+    fs.writeFileSync(tmp, data, { flag: "wx", mode: fs.statSync(target).mode });
+    fs.renameSync(tmp, target);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+  return result;
+}
+
+export function numberArg(value: unknown, name: string) {
+  if (typeof value !== "number" || !Number.isFinite(value))
+    throw boardError(400, name + " must be a finite number");
+  return value;
+}
+
+export function dbu(value: number) {
+  const n = Math.round(value * 1e6);
+  if (!Number.isSafeInteger(n))
+    throw boardError(400, "coordinate out of range");
+  return n;
+}
+
+export function targetPosition(row: Row, args: Input) {
+  if (
+    (args.x !== undefined || args.y !== undefined) &&
+    (args.dx !== undefined || args.dy !== undefined)
+  )
+    throw boardError(400, "use absolute or relative coordinates");
+  if (args.x !== undefined || args.y !== undefined)
+    return {
+      x: args.x === undefined ? Number(row.x_mm) : dbu(numberArg(args.x, "x")),
+      y: args.y === undefined ? Number(row.y_mm) : dbu(numberArg(args.y, "y")),
+    };
+  return {
+    x: dbu(
+      Number(row.x_mm) / 1e6 +
+        (args.dx !== undefined ? numberArg(args.dx, "dx") : 0),
+    ),
+    y: dbu(
+      Number(row.y_mm) / 1e6 +
+        (args.dy !== undefined ? numberArg(args.dy, "dy") : 0),
+    ),
+  };
+}

@@ -5,13 +5,10 @@
  */
 import fs from "fs";
 import path from "path";
-import {
-  buildOpenApi,
-  sampleBoardPath,
-  sampleSchPath,
-} from "../src/http/openapi";
+import { buildOpenApi } from "../src/http/openapi";
 
 const LITE_ROOT = path.resolve(__dirname, "..");
+const SAMPLE_BOARD = "samples/04_all_basics.hqpcbx";
 const OUT_PKG = path.join(LITE_ROOT, "client", "python", "hqpcb_lite");
 const OUT_OPENAPI = path.join(LITE_ROOT, "openapi.json");
 
@@ -101,7 +98,7 @@ function pyStr(s) {
  * @returns {string}
  */
 function renderClient(doc) {
-  const sample = sampleBoardPath();
+  const sample = SAMPLE_BOARD;
   /** @type {Array<{opId:string,method:string,path:string,summary:string,params:any[],hasBody:boolean}>} */
   const ops = [];
   for (const [p, item] of Object.entries(doc.paths || {})) {
@@ -163,7 +160,10 @@ function renderClient(doc) {
           op.path +
           ')."""'
       );
-      lines.push("        path = " + pathExpr);
+      const endpointVar = queryParams.some((p) => p.name === "path")
+        ? "endpoint"
+        : "path";
+      lines.push("        " + endpointVar + " = " + pathExpr);
       if (queryParams.length) {
         lines.push("        q: Dict[str, str] = {}");
         for (const p of queryParams) {
@@ -187,13 +187,17 @@ function renderClient(doc) {
         lines.push(
           "        return self._request(" +
             pyStr(op.method) +
-            ", path, query=q, json_body=payload, **kwargs)"
+            ", " +
+            endpointVar +
+            ", query=q, json_body=payload, **kwargs)"
         );
       } else {
         lines.push(
           "        return self._request(" +
             pyStr(op.method) +
-            ", path, json_body=payload, **kwargs)"
+            ", " +
+            endpointVar +
+            ", json_body=payload, **kwargs)"
         );
       }
       return lines.join("\n") + "\n";
@@ -213,7 +217,7 @@ function renderClient(doc) {
     "from urllib.request import Request, urlopen",
     "",
     "SAMPLE_BOARD = " + pyStr(sample),
-    "SAMPLE_SCH = " + pyStr(sampleSchPath()),
+    "SAMPLE_SCH = " + pyStr("samples/music.HQSch"),
     "OPENAPI_TITLE = " + pyStr((doc.info && doc.info.title) || "hqpcb-lite"),
     "OPENAPI_VERSION = " + pyStr((doc.info && doc.info.version) || ""),
     "",
@@ -305,18 +309,33 @@ function renderClient(doc) {
     methods,
     "    def create_session_sample(self, readonly: bool = False) -> Any:",
     '        """用捆绑样例 samples/04_all_basics.hqpcbx 申请会话。"""',
-    '        return self.create_session(body={"board": SAMPLE_BOARD, "readonly": bool(readonly)})',
+    "        board = SAMPLE_BOARD",
+    "        try:",
+    "            info = self.get_info()",
+    '            if isinstance(info, dict) and info.get("sampleBoard"):',
+    '                board = str(info["sampleBoard"])',
+    "        except Exception:",
+    "            pass",
+    '        return self.create_session(body={"board": board, "readonly": bool(readonly)})',
     "",
     "    def create_session_sample_sch(self, readonly: bool = True) -> Any:",
     '        """用捆绑样例 samples/music.HQSch 申请原理图会话。"""',
-    '        return self.create_session(body={"board": SAMPLE_SCH, "readonly": bool(readonly)})',
+    "        board = SAMPLE_SCH",
+    "        try:",
+    "            info = self.get_info()",
+    '            if isinstance(info, dict) and info.get("sampleSch"):',
+    '                board = str(info["sampleSch"])',
+    "        except Exception:",
+    "            pass",
+    '        return self.create_session(body={"board": board, "readonly": bool(readonly)})',
     "",
   ].join("\n");
 }
 
 function main() {
   const doc = buildOpenApi({
-    sampleBoard: sampleBoardPath(),
+    sampleBoard: SAMPLE_BOARD,
+    sampleSch: "samples/music.HQSch",
     sessionMode: "multi",
   });
   // 给每个 operation 写入稳定 operationId，便于 OpenAPI 与客户端对齐

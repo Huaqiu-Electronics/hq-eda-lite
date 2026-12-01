@@ -26,6 +26,17 @@ import {
   safeJoin,
 } from "./swagger";
 import { addTrackToHqpcbx, saveHqpcbx } from "../board/hqpcbxEdit";
+import {
+  BoardError,
+  boardError,
+  editBoard,
+  safeRealpath,
+  withBoardFileLock,
+} from "../board/boardEdit";
+import { componentView, viaDrillDiameters, viaView } from "../board/objectViews";
+import { editComponent } from "../board/components";
+import { slideTrack } from "../board/slideTrack";
+import { editViaDetailed, listBoardMetadata } from "../board/vias";
 import { exportGerberZip } from "../export/gerber";
 import { exportProjectPng, type PngExportOpts } from "../export/png";
 import { SchSceneCache } from "../sch/cache";
@@ -216,6 +227,10 @@ class LiteServer {
     if (p === "/api/pcb/scene") return this.handleScene(req, res, u);
     if (p === "/api/sch/scene") return this.handleSchScene(req, res, u);
     if (p === "/api/pcb/step") return this.handleStep(req, res, u);
+    if (p === "/api/pcb/components") return this.handleComponents(req, res, u);
+    if (p === "/api/pcb/metadata") return this.handleMetadata(req, res, u);
+    if (p === "/api/pcb/vias") return this.handleVias(req, res, u);
+    if (p === "/api/pcb/track/slide") return this.handleTrackSlide(req, res, u);
     if (p === "/api/pcb/track" || p === "/api/pcb/tracks") {
       return this.handlePcbTrack(req, res, u);
     }
@@ -422,33 +437,297 @@ class LiteServer {
    * @returns {import('../session/hub').SessionRec}
    */
   requireEditableSession(sessionId) {
-    if (!this.sessions) throw new Error("sessions disabled");
+    if (!this.sessions) throw boardError(500, "sessions disabled");
+    if (!sessionId) throw boardError(400, "missing session");
     const rec = this.sessions.get(sessionId);
-    if (!rec) throw new Error("unknown session: " + sessionId);
-    if (rec.readonly) throw new Error("session is readonly");
+    if (!rec) throw boardError(404, "unknown session: " + sessionId);
+    if (rec.readonly) throw boardError(403, "session is readonly");
     return rec;
   }
 
+  resolveReadableBoard(sessionParam: string | null, pathParam: string | null) {
+    const sid = String(sessionParam || "").trim();
+    const p = String(pathParam || "").trim();
+    if (sid) {
+      if (!this.sessions) throw boardError(500, "sessions disabled");
+      const rec = this.sessions.get(sid);
+      if (!rec) throw boardError(404, "unknown session: " + sid);
+      if (!fs.existsSync(rec.board)) {
+        throw boardError(404, "board not found: " + rec.board);
+      }
+      return { session: rec, board: rec.board };
+    }
+    if (p) {
+      const abs = path.resolve(p);
+      try {
+        validateBoardPath(abs);
+      } catch (err) {
+        throw boardError(400, err instanceof Error ? err.message : String(err));
+      }
+      if (!fs.existsSync(abs)) {
+        throw boardError(404, "board not found: " + abs);
+      }
+      return { session: null, board: abs };
+    }
+    if (this.sessions && this.sessions.mode === "single" && this.sessions.currentId) {
+      const rec = this.sessions.get(this.sessions.currentId);
+      if (rec) {
+        if (!fs.existsSync(rec.board)) {
+          throw boardError(404, "board not found: " + rec.board);
+        }
+        return { session: rec, board: rec.board };
+      }
+    }
+    throw boardError(400, "missing session= or path=");
+  }
+
   /**
-   * 编辑后清 scene 缓存并 SSE 通知。
+   * 编辑后清 scene 缓存并 SSE 通知同文件所有活跃会话。
    * @param {string} sessionId
    * @param {string} reason
    */
   afterBoardEdit(sessionId, reason) {
-    this.scene.clear();
     const rec = this.sessions && this.sessions.get(sessionId);
-    const hubs = [];
-    if (rec) hubs.push(rec.sse);
-    hubs.push(this.sse);
-    for (const h of hubs) {
-      try {
-        h.broadcast("scene.reload", { reason, session: sessionId || null });
-      } catch (_) {}
+    if (rec) {
+      this.scene.invalidate(rec.board);
+      const targetReal = safeRealpath(rec.board);
+      const hubs = new Set<SseHub>();
+      for (const s of this.sessions!.map.values()) {
+        if (safeRealpath(s.board) === targetReal) {
+          hubs.add(s.sse);
+        }
+      }
+      hubs.add(this.sse);
+      for (const h of hubs) {
+        try {
+          h.broadcast("scene.reload", { reason, session: sessionId || null });
+        } catch (_) {}
+      }
+      return;
+    }
+    this.scene.clear();
+    try {
+      this.sse.broadcast("scene.reload", { reason, session: sessionId || null });
+    } catch (_) {}
+  }
+
+  parsePositiveLimit(url: URL): number {
+    if (!url.searchParams.has("limit")) return Infinity;
+    const rawLimit = String(url.searchParams.get("limit") || "").trim();
+    if (!/^\d+$/.test(rawLimit)) {
+      throw boardError(400, "limit must be a positive integer");
+    }
+    const limit = Number(rawLimit);
+    if (!Number.isSafeInteger(limit) || limit < 1) {
+      throw boardError(400, "limit must be a positive integer");
+    }
+    return limit;
+  }
+
+  async readEditableBodyAndSession(
+    req: import("http").IncomingMessage,
+    url: URL,
+  ) {
+    let rawBody: unknown;
+    try {
+      rawBody = await readJSON(req);
+    } catch {
+      throw boardError(400, "bad json");
+    }
+    if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+      throw boardError(400, "request body must be a JSON object");
+    }
+    const body = rawBody as Record<string, unknown>;
+    const rawSid =
+      body.session !== undefined
+        ? body.session
+        : (url.searchParams.get("session") ?? "");
+    if (typeof rawSid !== "string") {
+      throw boardError(400, "session must be a string");
+    }
+    const sid = rawSid.trim();
+    const rec = this.requireEditableSession(sid);
+    if (path.extname(rec.board).toLowerCase() !== ".hqpcbx") {
+      throw boardError(403, "editing requires writable .hqpcbx");
+    }
+    return { body, rec };
+  }
+
+  writeBoardError(res: import("http").ServerResponse, error: unknown) {
+    const status = error instanceof BoardError ? error.status : 500;
+    writeJSON(
+      res,
+      {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      },
+      status,
+    );
+  }
+
+  async handleMetadata(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    url: URL,
+  ) {
+    if (req.method !== "GET") {
+      writeJSON(res, { ok: false, error: "method not allowed" }, 405);
+      return;
+    }
+    try {
+      const { board } = this.resolveReadableBoard(
+        url.searchParams.get("session"),
+        url.searchParams.get("path"),
+      );
+      const project = loadProject(board);
+      writeJSON(res, { ok: true, ...listBoardMetadata(project) });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  async handleComponents(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    url: URL,
+  ) {
+    if (req.method !== "GET" && req.method !== "POST") {
+      writeJSON(res, { ok: false, error: "method not allowed" }, 405);
+      return;
+    }
+    try {
+      if (req.method === "GET") {
+        const { board } = this.resolveReadableBoard(
+          url.searchParams.get("session"),
+          url.searchParams.get("path"),
+        );
+        const id = url.searchParams.get("id");
+        const ref = url.searchParams.get("ref");
+        const limit = this.parsePositiveLimit(url);
+        const project = loadProject(board);
+        const rows = project
+          .rows("component_instance")
+          .filter(
+            (row) =>
+              (!id || row.id === id) &&
+              (!ref || row.refdes.toLowerCase().startsWith(ref.toLowerCase())),
+          );
+        const items = rows.slice(0, limit);
+        writeJSON(res, {
+          ok: true,
+          total: rows.length,
+          count: items.length,
+          components: items.map(componentView),
+        });
+        return;
+      }
+
+      const { body, rec } = await this.readEditableBodyAndSession(req, url);
+      const component = await withBoardFileLock(rec.board, () => {
+        const change = editBoard(rec.board, (board) =>
+          editComponent(board, body),
+        );
+        this.afterBoardEdit(rec.id, "component." + String(body.action || ""));
+        return change;
+      });
+      writeJSON(res, {
+        ok: true,
+        session: rec.id,
+        component,
+      });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  async handleVias(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    url: URL,
+  ) {
+    if (req.method !== "GET" && req.method !== "POST") {
+      writeJSON(res, { ok: false, error: "method not allowed" }, 405);
+      return;
+    }
+    try {
+      if (req.method === "GET") {
+        const { board } = this.resolveReadableBoard(
+          url.searchParams.get("session"),
+          url.searchParams.get("path"),
+        );
+        const id = url.searchParams.get("id");
+        const netId = url.searchParams.get("netId");
+        const limit = this.parsePositiveLimit(url);
+        const project = loadProject(board);
+        const drills = viaDrillDiameters(project);
+        const rows = project
+          .rows("via")
+          .filter(
+            (row) =>
+              (!id || row.id === id) && (!netId || row.net_id === netId),
+          );
+        const items = rows.slice(0, limit);
+        writeJSON(res, {
+          ok: true,
+          total: rows.length,
+          count: items.length,
+          vias: items.map((r) => viaView(r, drills.get(r.padstackdef_id))),
+        });
+        return;
+      }
+
+      const { body, rec } = await this.readEditableBodyAndSession(req, url);
+      const result = await withBoardFileLock(rec.board, () => {
+        const change = editBoard(rec.board, (board) =>
+          editViaDetailed(board, body),
+        );
+        this.afterBoardEdit(rec.id, "via." + String(body.action || ""));
+        return change;
+      });
+      writeJSON(res, {
+        ok: true,
+        session: rec.id,
+        via: result.via,
+        ...(result.affectedTracks !== undefined
+          ? { affectedTracks: result.affectedTracks }
+          : {}),
+        ...(result.detachedTracks !== undefined
+          ? { detachedTracks: result.detachedTracks }
+          : {}),
+      });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  async handleTrackSlide(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    url: URL,
+  ) {
+    if (req.method !== "POST") {
+      writeJSON(res, { ok: false, error: "method not allowed" }, 405);
+      return;
+    }
+    try {
+      const { body, rec } = await this.readEditableBodyAndSession(req, url);
+      const track = await withBoardFileLock(rec.board, () => {
+        const change = editBoard(rec.board, (board) => slideTrack(board, body));
+        this.afterBoardEdit(rec.id, "track.slide");
+        return change;
+      });
+      writeJSON(res, {
+        ok: true,
+        session: rec.id,
+        track,
+      });
+    } catch (error) {
+      this.writeBoardError(res, error);
     }
   }
 
   /**
-   * POST 增加走线。body: {session?, x1,y1,x2,y2, width?, layer?, net?, netId?}（mm）
+   * POST 增加走线（及可选过孔）。body: {session?, points|x1,y1,x2,y2, width?, layer?, net?, netId?, vias?}（mm）
    * @param {import('http').IncomingMessage} req
    * @param {import('http').ServerResponse} res
    * @param {URL|null} u
@@ -465,47 +744,52 @@ class LiteServer {
       res.end("POST only");
       return;
     }
-    let body;
     try {
-      body = await readJSON(req);
-    } catch (_) {
-      res.writeHead(400, { "Content-Type": "text/plain" });
-      res.end("bad json");
-      return;
-    }
-    try {
-      const sid = String(
-        forcedSession ||
-          (body && (body.session || body.sessionId)) ||
-          (u && u.searchParams.get("session")) ||
-          ""
-      ).trim();
-      if (!sid) throw new Error("missing session");
-      const rec = this.requireEditableSession(sid);
-      const payload: Record<string, unknown> = {
-        width: body.width != null ? Number(body.width) : undefined,
-        layer: body.layer != null ? Number(body.layer) : undefined,
-        net: body.net,
-        netId: body.netId != null ? Number(body.netId) : undefined,
-      };
-      // 多段折线：points:[[x,y],...]；兼容单段 x1..y2
-      if (Array.isArray(body.points) && body.points.length >= 2) {
-        payload.points = body.points;
-      } else {
-        payload.x1 = Number(body.x1);
-        payload.y1 = Number(body.y1);
-        payload.x2 = Number(body.x2);
-        payload.y2 = Number(body.y2);
+      let rawBody: unknown;
+      try {
+        rawBody = await readJSON(req);
+      } catch {
+        throw boardError(400, "bad json");
       }
-      const track = addTrackToHqpcbx(rec.board, payload);
-      this.afterBoardEdit(sid, "track.add");
+      if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+        throw boardError(400, "request body must be a JSON object");
+      }
+      const body = rawBody as Record<string, unknown>;
+      const rawSid =
+        forcedSession ||
+        (body.session !== undefined
+          ? body.session
+          : body.sessionId !== undefined
+            ? body.sessionId
+            : (u && u.searchParams.get("session")) || "");
+      if (typeof rawSid !== "string") {
+        throw boardError(400, "session must be a string");
+      }
+      const sid = rawSid.trim();
+      const rec = this.requireEditableSession(sid);
+      if (path.extname(rec.board).toLowerCase() !== ".hqpcbx") {
+        throw boardError(403, "editing requires writable .hqpcbx");
+      }
+      const payload: Record<string, unknown> = {
+        width: body.width,
+        layer: body.layer,
+        vias: body.vias,
+        net: body.net,
+        netId: body.netId,
+        points: body.points,
+        x1: body.x1,
+        y1: body.y1,
+        x2: body.x2,
+        y2: body.y2,
+      };
+      const track = await withBoardFileLock(rec.board, () => {
+        const change = addTrackToHqpcbx(rec.board, payload);
+        this.afterBoardEdit(sid, "track.add");
+        return change;
+      });
       writeJSON(res, { ok: true, session: sid, board: rec.board, track }, 201);
-    } catch (e) {
-      writeJSON(
-        res,
-        { ok: false, error: String(e && e.message ? e.message : e) },
-        400
-      );
+    } catch (error) {
+      this.writeBoardError(res, error);
     }
   }
 
@@ -527,9 +811,13 @@ class LiteServer {
       res.end("POST only");
       return;
     }
-    let body;
+    let body: Record<string, unknown> = {};
     try {
-      body = await readJSON(req);
+      const raw = await readJSON(req);
+      body =
+        raw && typeof raw === "object" && !Array.isArray(raw)
+          ? (raw as Record<string, unknown>)
+          : {};
     } catch (_) {
       body = {};
     }
@@ -540,27 +828,25 @@ class LiteServer {
           (u && u.searchParams.get("session")) ||
           ""
       ).trim();
-      if (!sid) throw new Error("missing session");
       const rec = this.requireEditableSession(sid);
       const dest = String((body && (body.path || body.dest || body.to)) || "").trim();
-      const saved = saveHqpcbx(rec.board, dest || rec.board);
-      if (dest && path.resolve(dest) !== path.resolve(rec.board)) {
-        // 另存后切会话板路径
-        rec.board = path.resolve(dest);
-      }
-      this.afterBoardEdit(sid, "board.save");
+      const saved = await withBoardFileLock(rec.board, () => {
+        const resSave = saveHqpcbx(rec.board, dest || rec.board);
+        if (dest && path.resolve(dest) !== path.resolve(rec.board)) {
+          // 另存后切会话板路径
+          rec.board = path.resolve(dest);
+        }
+        this.afterBoardEdit(sid, "board.save");
+        return resSave;
+      });
       writeJSON(res, {
         ok: true,
         session: sid,
         board: rec.board,
         saved,
       });
-    } catch (e) {
-      writeJSON(
-        res,
-        { ok: false, error: String(e && e.message ? e.message : e) },
-        400
-      );
+    } catch (error) {
+      this.writeBoardError(res, error);
     }
   }
 

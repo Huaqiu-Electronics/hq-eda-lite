@@ -9,8 +9,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
-SAMPLE_BOARD = "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
-SAMPLE_SCH = "/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch"
+SAMPLE_BOARD = "samples/04_all_basics.hqpcbx"
+SAMPLE_SCH = "samples/music.HQSch"
 OPENAPI_TITLE = "hqpcb-lite"
 OPENAPI_VERSION = "0.1.0"
 
@@ -137,18 +137,18 @@ class HqpcbLiteClient:
 
     def get_scene(self, session: Optional[str] = None, path: Optional[str] = None, **kwargs: Any) -> Any:
         """Cloud Scene（gzip NDJSON） (GET /api/pcb/scene)."""
-        path = "/api/pcb/scene"
+        endpoint = "/api/pcb/scene"
         q: Dict[str, str] = {}
         if session is not None:
             q["session"] = str(session)
         if path is not None:
             q["path"] = str(path)
         payload = None
-        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+        return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
 
     def get_sch_scene(self, session: Optional[str] = None, path: Optional[str] = None, theme: Optional[str] = None, **kwargs: Any) -> Any:
         """HQSch Scene（gzip JSON，fmt=sch-dto-1） (GET /api/sch/scene)."""
-        path = "/api/sch/scene"
+        endpoint = "/api/sch/scene"
         q: Dict[str, str] = {}
         if session is not None:
             q["session"] = str(session)
@@ -157,11 +157,11 @@ class HqpcbLiteClient:
         if theme is not None:
             q["theme"] = str(theme)
         payload = None
-        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+        return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
 
     def get_step(self, def_: str, session: Optional[str] = None, path: Optional[str] = None, **kwargs: Any) -> Any:
         """按 def 取 STEP 二进制 (GET /api/pcb/step)."""
-        path = "/api/pcb/step"
+        endpoint = "/api/pcb/step"
         q: Dict[str, str] = {}
         q["def"] = str(def_)
         if session is not None:
@@ -169,7 +169,7 @@ class HqpcbLiteClient:
         if path is not None:
             q["path"] = str(path)
         payload = None
-        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+        return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
 
     def get_events(self, session: Optional[str] = None, **kwargs: Any) -> Any:
         """SSE 事件流 (GET /api/pcb/events)."""
@@ -182,7 +182,7 @@ class HqpcbLiteClient:
 
     def export_gerber(self, session: Optional[str] = None, path: Optional[str] = None, out: Optional[str] = None, **kwargs: Any) -> Any:
         """导出 Gerber zip（GET） (GET /api/pcb/gerber)."""
-        path = "/api/pcb/gerber"
+        endpoint = "/api/pcb/gerber"
         q: Dict[str, str] = {}
         if session is not None:
             q["session"] = str(session)
@@ -191,7 +191,7 @@ class HqpcbLiteClient:
         if out is not None:
             q["out"] = str(out)
         payload = None
-        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+        return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
 
     def export_gerber_post(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
         """导出 Gerber zip（POST） (POST /api/pcb/gerber)."""
@@ -201,7 +201,7 @@ class HqpcbLiteClient:
 
     def export_png(self, session: Optional[str] = None, path: Optional[str] = None, out: Optional[str] = None, scale: Optional[str] = None, dpi: Optional[str] = None, layer: Optional[str] = None, layers: Optional[str] = None, background: Optional[str] = None, regionX: Optional[str] = None, regionY: Optional[str] = None, regionWidth: Optional[str] = None, regionHeight: Optional[str] = None, **kwargs: Any) -> Any:
         """导出 PNG（GET） (GET /api/pcb/png)."""
-        path = "/api/pcb/png"
+        endpoint = "/api/pcb/png"
         q: Dict[str, str] = {}
         if session is not None:
             q["session"] = str(session)
@@ -228,11 +228,74 @@ class HqpcbLiteClient:
         if regionHeight is not None:
             q["regionHeight"] = str(regionHeight)
         payload = None
-        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+        return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
 
     def export_png_post(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
         """导出 PNG（POST） (POST /api/pcb/png)."""
         path = "/api/pcb/png"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def get_board_metadata(self, session: Optional[str] = None, path: Optional[str] = None, **kwargs: Any) -> Any:
+        """查询板内网络、合格过孔焊盘栈及封装符号元数据 (GET /api/pcb/metadata)."""
+        endpoint = "/api/pcb/metadata"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if path is not None:
+            q["path"] = str(path)
+        payload = None
+        return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
+
+    def list_components(self, session: Optional[str] = None, id: Optional[str] = None, path: Optional[str] = None, ref: Optional[str] = None, limit: Optional[str] = None, **kwargs: Any) -> Any:
+        """查询器件实例 (GET /api/pcb/components)."""
+        endpoint = "/api/pcb/components"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if id is not None:
+            q["id"] = str(id)
+        if path is not None:
+            q["path"] = str(path)
+        if ref is not None:
+            q["ref"] = str(ref)
+        if limit is not None:
+            q["limit"] = str(limit)
+        payload = None
+        return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
+
+    def edit_component(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """放置、导入新封装、平移、旋转或翻面器件 (POST /api/pcb/components)."""
+        path = "/api/pcb/components"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def list_vias(self, session: Optional[str] = None, id: Optional[str] = None, path: Optional[str] = None, netId: Optional[str] = None, limit: Optional[str] = None, **kwargs: Any) -> Any:
+        """按对象 ID 或网络查询过孔 (GET /api/pcb/vias)."""
+        endpoint = "/api/pcb/vias"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if id is not None:
+            q["id"] = str(id)
+        if path is not None:
+            q["path"] = str(path)
+        if netId is not None:
+            q["netId"] = str(netId)
+        if limit is not None:
+            q["limit"] = str(limit)
+        payload = None
+        return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
+
+    def edit_via(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """新增、移动或删除独立过孔 (POST /api/pcb/vias)."""
+        path = "/api/pcb/vias"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def slide_track(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """平移直线段并按选项推挤过孔与修整相关走线（毫米） (POST /api/pcb/track/slide)."""
+        path = "/api/pcb/track/slide"
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 
@@ -307,7 +370,7 @@ class HqpcbLiteClient:
 
     def get_pcbview(self, session: Optional[str] = None, path: Optional[str] = None, readonly: Optional[str] = None, **kwargs: Any) -> Any:
         """lite 自有 PCB 查看器 (GET /pcbview)."""
-        path = "/pcbview"
+        endpoint = "/pcbview"
         q: Dict[str, str] = {}
         if session is not None:
             q["session"] = str(session)
@@ -316,11 +379,11 @@ class HqpcbLiteClient:
         if readonly is not None:
             q["readonly"] = str(readonly)
         payload = None
-        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+        return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
 
     def get_schview(self, session: Optional[str] = None, path: Optional[str] = None, readonly: Optional[str] = None, **kwargs: Any) -> Any:
         """lite HQSch 查看器 (GET /schview)."""
-        path = "/schview"
+        endpoint = "/schview"
         q: Dict[str, str] = {}
         if session is not None:
             q["session"] = str(session)
@@ -329,12 +392,26 @@ class HqpcbLiteClient:
         if readonly is not None:
             q["readonly"] = str(readonly)
         payload = None
-        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+        return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
 
     def create_session_sample(self, readonly: bool = False) -> Any:
         """用捆绑样例 samples/04_all_basics.hqpcbx 申请会话。"""
-        return self.create_session(body={"board": SAMPLE_BOARD, "readonly": bool(readonly)})
+        board = SAMPLE_BOARD
+        try:
+            info = self.get_info()
+            if isinstance(info, dict) and info.get("sampleBoard"):
+                board = str(info["sampleBoard"])
+        except Exception:
+            pass
+        return self.create_session(body={"board": board, "readonly": bool(readonly)})
 
     def create_session_sample_sch(self, readonly: bool = True) -> Any:
         """用捆绑样例 samples/music.HQSch 申请原理图会话。"""
-        return self.create_session(body={"board": SAMPLE_SCH, "readonly": bool(readonly)})
+        board = SAMPLE_SCH
+        try:
+            info = self.get_info()
+            if isinstance(info, dict) and info.get("sampleSch"):
+                board = str(info["sampleSch"])
+        except Exception:
+            pass
+        return self.create_session(body={"board": board, "readonly": bool(readonly)})
