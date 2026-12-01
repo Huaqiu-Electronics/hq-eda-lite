@@ -1,0 +1,18 @@
+# ObjectBrowser：对象浏览器 HQML 面板。
+# Debug：全量源码，不预编译。
+# Release：桌面使用预编译 QML；同时保留浏览器需要的 HQML/HQSS 布局资源。
+
+set(PCB_PLUGIN_SYNC_INCLUDE "")
+set(PCB_PLUGIN_SYNC_EXCLUDE "")
+set(PCB_PLUGIN_HQML_PRECOMPILE OFF)
+set(PCB_PLUGIN_HQML_PRECOMPILE_BUNDLES "")
+set(PCB_PLUGIN_HQML_PRECOMPILE_THEMES light dark)
+set(PCB_PLUGIN_HQML_PRECOMPILE_LOCALES zh-CN en-US)
+# Web 布局不能使用桌面 QML；最终 pack 仍将 JS 入口合并为唯一 main.bundle.js。
+set(PCB_PLUGIN_KEEP_HQML_SOURCES ON)
+
+if(PCB_BUILTIN_SYNC_FAMILY STREQUAL "RELEASE")
+    set(PCB_PLUGIN_HQML_PRECOMPILE ON)
+    set(PCB_PLUGIN_HQML_PRECOMPILE_BUNDLES object_browser)
+    set(PCB_PLUGIN_HQML_AOT_MODE page)
+endif()

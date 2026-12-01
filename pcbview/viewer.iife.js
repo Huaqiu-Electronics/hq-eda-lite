@@ -36199,6 +36199,7 @@ void main() {
     function renderViewOptions() {
       if (!leftView) return;
       ensureViewDefaults();
+      leftView.setAttribute("data-pcbview-fallback", "");
       leftView.innerHTML = "";
       const tree = el("div", "tree-table");
       const L = lang();
@@ -36288,6 +36289,7 @@ void main() {
     function renderLayers() {
       if (host.pluginLayers) return;
       if (!leftLayers) return;
+      leftLayers.setAttribute("data-pcbview-fallback", "");
       leftLayers.innerHTML = "";
       const sc = scene();
       const layers = sc?.layers || [];
@@ -36479,6 +36481,7 @@ void main() {
     function renderBrowser() {
       if (!leftBrowser) return;
       if (host.pluginBrowser && leftBrowser.querySelector(".web-hqml-root")) return;
+      leftBrowser.setAttribute("data-pcbview-fallback", "");
       leftBrowser.innerHTML = "";
       const br = browser();
       const typeRow = el("div", "ob-type-row");
@@ -36690,6 +36693,7 @@ void main() {
     function renderProps() {
       if (!rightProps) return;
       if (host.pluginProps || rightProps.querySelector(".web-hqml-root")) return;
+      rightProps.setAttribute("data-pcbview-fallback", "");
       rightProps.innerHTML = "";
       if (state.rightTab !== "select") {
         rightProps.appendChild(el("p", "ob-empty", "\u6355\u6349\u9009\u9879\uFF08\u53EA\u8BFB\u9884\u89C8\u672A\u542F\u7528\uFF09"));
@@ -37326,22 +37330,27 @@ void main() {
     }
     return full;
   }
-  function getTreeExpandState(host, dataKey) {
-    const root = host && host.closest && host.closest(".web-hqml-root") || host || document.body;
-    let byKey = treeExpandByRoot.get(root);
-    if (!byKey) {
-      byKey = /* @__PURE__ */ new Map();
-      treeExpandByRoot.set(root, byKey);
-    }
+  function resolveStyleAssets(cssText, assetBase, assetBlobMap) {
+    return String(cssText || "").replace(
+      /url\(\s*(?:(["'])(.*?)\1|([^)]*))\s*\)/gi,
+      (match, quote, quoted, unquoted) => {
+        const src = String(quote ? quoted : unquoted).trim();
+        if (!src || /^(?:#|[a-z][\w+.-]*:|\/\/)/i.test(src)) return match;
+        return `url(${JSON.stringify(resolveAsset(src, assetBase, assetBlobMap))})`;
+      }
+    );
+  }
+  function getTreeExpandState(states, dataKey) {
     const key = String(dataKey || "tree");
-    let st = byKey.get(key);
+    let st = states.get(key);
     if (!st) {
-      st = { expanded: /* @__PURE__ */ new Set(), seeded: false };
-      byKey.set(key, st);
+      st = { expanded: /* @__PURE__ */ new Set(), userCollapsed: /* @__PURE__ */ new Set(), seeded: false };
+      states.set(key, st);
     }
+    if (!st.userCollapsed) st.userCollapsed = /* @__PURE__ */ new Set();
     return st;
   }
-  function expandAncestorsOf(nodes, nodeKey, childrenField, currentKey, expanded) {
+  function expandAncestorsOf(nodes, nodeKey, childrenField, currentKey, expanded, userCollapsed) {
     const want = String(currentKey || "");
     if (!want) return;
     const walk = (list, trail) => {
@@ -37351,11 +37360,16 @@ void main() {
         const kids = n[childrenField];
         const next = k ? trail.concat([k]) : trail;
         if (k && k === want) {
-          for (const a of trail) expanded.add(a);
+          for (const a of trail) {
+            if (userCollapsed && userCollapsed.has(a)) continue;
+            expanded.add(a);
+          }
           return true;
         }
         if (Array.isArray(kids) && kids.length && walk(kids, next)) {
-          if (k) expanded.add(k);
+          if (k) {
+            if (!userCollapsed || !userCollapsed.has(k)) expanded.add(k);
+          }
           return true;
         }
       }
@@ -37363,7 +37377,7 @@ void main() {
     };
     walk(nodes, []);
   }
-  function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap) {
+  function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap, treeStates, ownerRoot) {
     host.innerHTML = "";
     host.classList.add("web-hqml-tree");
     const dataKey = attrs.data || "layerTree";
@@ -37389,16 +37403,41 @@ void main() {
     const expandIcon = resolveAsset(interpolate(attrs["expand-icon-src"] || "", data), assetBase, assetBlobMap);
     const collapseIcon = resolveAsset(interpolate(attrs["collapse-icon-src"] || "", data), assetBase, assetBlobMap);
     const defaultExpandAll = String(attrs["default-expand-all"] || "") === "true";
-    const expandOnRowClickRaw = String(attrs["expand-on-row-click"] || "").toLowerCase();
-    const expandOnRowClick = expandOnRowClickRaw === "true" || expandOnRowClickRaw === "1" || expandOnRowClickRaw === "middle";
+    const expandOnRowClickRaw = String(attrs["expand-on-row-click"] || "true").toLowerCase();
+    const expandOnRowClickOff = expandOnRowClickRaw === "false" || expandOnRowClickRaw === "0" || expandOnRowClickRaw === "off";
+    const expandOnRowClickMiddleOnly = expandOnRowClickRaw === "middle";
+    const expandOnRowClick = !expandOnRowClickOff;
     const onToggle = attrs["on-toggle"] || "";
     const onSelect = attrs["on-current-change"] || "";
     const onColorClick = attrs["on-color-click"] || "";
     const onCheck = attrs["on-check-change"] || "";
     const onBadge = attrs["on-badge-toggle"] || "";
     const badgesField = attrs["badges-field"] || "badges";
-    const ui = getTreeExpandState(host, dataKey);
+    const pixels = (name, fallback) => {
+      const value = parseInt(attrs[name], 10);
+      return Number.isFinite(value) ? Math.max(0, value) : fallback;
+    };
+    const indent = pixels("indent", 18);
+    const childLeft = attrs["child-content-left"] != null ? pixels("child-content-left", 0) : -1;
+    const swatchSize = pixels("color-swatch-size", 12);
+    const colorGap = pixels("color-label-gap", 4);
+    const toggleLeading = attrs["toggle-position"] === "leading";
+    const toggleLeaves = attrs["toggle-leaves"] !== "false";
+    const badgeLeading = attrs["badge-position"] === "left";
+    const badgeGap = pixels("badge-gap", 6);
+    const contentOnly = attrs["highlight-current-content-only"] === "true";
+    const checkboxRight = attrs["checkbox-position"] === "right";
+    const checkboxSize = pixels("checkbox-icon-size", 10);
+    const gutter = pixels("scrollbar-gutter-width", 0);
+    if (gutter) {
+      host.dataset.scrollbarGutter = String(gutter);
+      host.style.setProperty("--web-tree-scrollbar-width", `${gutter}px`);
+      host.style.scrollbarGutter = "stable";
+    }
+    const currentKeyModel = attrs["current-key-model"] || "";
+    const ui = getTreeExpandState(treeStates, dataKey);
     const expanded = ui.expanded;
+    const userCollapsed = ui.userCollapsed;
     if (!ui.seeded) {
       ui.seeded = true;
       const seed = (list, depth) => {
@@ -37413,7 +37452,19 @@ void main() {
       };
       seed(nodes, 0);
     }
-    expandAncestorsOf(nodes, nodeKey, childrenField, currentKey, expanded);
+    expandAncestorsOf(nodes, nodeKey, childrenField, currentKey, expanded, userCollapsed);
+    function toggleRowExpand(rowKey, depth) {
+      if (!rowKey) return false;
+      if (expandOnRowClickMiddleOnly && depth < 1) return false;
+      if (expanded.has(rowKey)) {
+        expanded.delete(rowKey);
+        userCollapsed.add(rowKey);
+      } else {
+        expanded.add(rowKey);
+        userCollapsed.delete(rowKey);
+      }
+      return true;
+    }
     function walk(list, depth) {
       const arr = Array.isArray(list) ? list : [];
       for (const node of arr) {
@@ -37423,19 +37474,22 @@ void main() {
         const hasKids = Array.isArray(kids) && kids.length > 0;
         const isOpen = hasKids && expanded.has(key);
         const row = document.createElement("div");
-        row.className = "web-hqml-tree-row" + (key && key === currentKey ? " current" : "");
+        row.className = "web-hqml-tree-row" + (key && key === currentKey ? " current" : "") + (contentOnly ? " content-only" : "");
         row.style.display = "flex";
+        row.style.position = "relative";
         row.style.alignItems = "center";
-        row.style.paddingLeft = `${8 + depth * 12}px`;
+        const arrowLeft = (showToggle && toggleLeading ? 24 : 0) + depth * indent;
+        const naturalLeft = arrowLeft + 20 + (showToggle && !toggleLeading ? 24 : 0);
+        const contentLeft = !hasKids && childLeft >= 0 ? Math.min(childLeft, naturalLeft) : naturalLeft;
+        row.style.paddingLeft = `${contentLeft}px`;
+        row.style.paddingRight = showCheckbox && checkboxRight ? "4px" : "0";
         row.style.minHeight = `${rowHeightPx}px`;
         row.style.height = `${rowHeightPx}px`;
         row.style.boxSizing = "border-box";
-        row.style.gap = "4px";
+        row.style.gap = "0";
         row.style.cursor = "pointer";
         row.style.flexShrink = "0";
-        if (hasKids) {
-          row.style.background = "var(--hq-layer-group-bg, rgba(255,255,255,0.04))";
-        }
+        row.style.setProperty("--web-tree-row-bg", hasKids ? attrs["group-background-color"] || "var(--hq-layer-group-bg, transparent)" : attrs["child-background-color"] || "transparent");
         if (hasKids) {
           const exp = document.createElement("img");
           exp.className = "web-hqml-tree-exp";
@@ -37443,40 +37497,44 @@ void main() {
           exp.width = 10;
           exp.height = 10;
           exp.alt = "";
+          exp.style.cssText = `position:absolute;left:${arrowLeft + 3}px;width:8px;height:8px`;
           exp.style.cursor = "pointer";
           exp.addEventListener("click", (ev) => {
             ev.stopPropagation();
-            if (expanded.has(key)) expanded.delete(key);
-            else expanded.add(key);
-            renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap);
+            if (expanded.has(key)) {
+              expanded.delete(key);
+              userCollapsed.add(key);
+            } else {
+              expanded.add(key);
+              userCollapsed.delete(key);
+            }
+            renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap, treeStates, ownerRoot);
           });
           row.appendChild(exp);
-        } else {
-          const pad = document.createElement("span");
-          pad.style.width = "10px";
-          pad.style.flexShrink = "0";
-          row.appendChild(pad);
         }
-        const iconRaw = node.icon || node.iconSrc || "";
+        const iconRaw = node[attrs["node-icon-field"] || "icon"] || node.iconSrc || "";
         if (iconRaw) {
           const ic = document.createElement("img");
           ic.className = "web-hqml-tree-icon";
           ic.src = resolveAsset(String(iconRaw), assetBase, assetBlobMap);
-          ic.width = 14;
-          ic.height = 14;
+          ic.width = pixels("node-icon-width", 14);
+          ic.height = pixels("node-icon-height", 14);
           ic.alt = "";
           ic.style.flexShrink = "0";
+          ic.style.marginRight = "4px";
           ic.style.objectFit = "contain";
           row.appendChild(ic);
         }
-        if (showToggle) {
+        if (showToggle && (hasKids || toggleLeaves) && node[toggleField] !== void 0) {
           const eye = document.createElement("img");
           eye.className = "web-hqml-tree-eye";
           const on = node[toggleField] !== false;
           eye.src = on ? toggleOn : toggleOff;
-          eye.width = 12;
-          eye.height = 8;
+          eye.width = pixels("toggle-icon-width", 12);
+          eye.height = pixels("toggle-icon-height", 8);
           eye.alt = "";
+          eye.style.position = "absolute";
+          eye.style.left = `${(toggleLeading ? 0 : arrowLeft + 20) + (20 - eye.width) / 2}px`;
           eye.addEventListener("click", (ev) => {
             ev.stopPropagation();
             const next = !(node[toggleField] !== false);
@@ -37493,12 +37551,13 @@ void main() {
         if (colorField && node[colorField]) {
           const sw = document.createElement("span");
           sw.className = "web-hqml-tree-swatch";
-          sw.style.width = "12px";
-          sw.style.height = "12px";
+          sw.style.width = `${swatchSize}px`;
+          sw.style.height = `${swatchSize}px`;
           sw.style.display = "inline-block";
           sw.style.background = String(node[colorField]);
           sw.style.borderRadius = "2px";
           sw.style.flexShrink = "0";
+          sw.style.marginRight = `${colorGap}px`;
           sw.addEventListener("click", (ev) => {
             ev.stopPropagation();
             if (onColorClick) {
@@ -37507,65 +37566,135 @@ void main() {
           });
           row.appendChild(sw);
         }
+        const content = document.createElement("div");
+        content.className = "web-hqml-tree-content";
+        content.style.cssText = "display:flex;align-items:center;flex:1;min-width:0;height:100%";
+        content.style.gap = `${badgeGap}px`;
+        if (showCheckbox && checkboxRight) content.style.marginRight = "8px";
+        const lab = document.createElement("span");
+        lab.className = "web-hqml-tree-label";
+        lab.textContent = String(node[labelField] ?? key);
+        lab.style.flex = badgeLeading ? "0 1 auto" : "1";
+        lab.style.minWidth = "0";
+        lab.style.overflow = "hidden";
+        lab.style.textOverflow = "ellipsis";
+        lab.style.whiteSpace = "nowrap";
+        content.appendChild(lab);
+        row.appendChild(content);
+        const badgeRow = document.createElement("span");
+        badgeRow.className = "web-hqml-tree-badges";
+        badgeRow.style.cssText = "display:flex;align-items:center;gap:3px;flex:0 0 auto";
         const badges = node[badgesField];
         if (Array.isArray(badges)) {
-          for (const b of badges) {
+          for (const [badgeIndex, b] of badges.entries()) {
             if (!b) continue;
             const btn = document.createElement("button");
             btn.type = "button";
-            btn.textContent = String(b.label || b.key || "");
-            btn.className = "web-hqml-badge" + (b.active ? " active" : "");
+            const badgeKey = b[attrs["badge-key-field"] || "key"] ?? String(badgeIndex);
+            const badgeLabel = b[attrs["badge-label-field"] || "label"] ?? badgeKey;
+            const activeField = attrs["badge-active-field"] || "active";
+            btn.textContent = String(badgeLabel);
+            btn.className = "web-hqml-badge" + (b[activeField] ? " active" : "");
             btn.style.fontSize = "10px";
             btn.style.padding = "0 4px";
             btn.style.border = "none";
             btn.style.borderRadius = "2px";
-            btn.style.background = b.active ? "#2f8ed8" : "#5f6874";
-            btn.style.color = "#fff";
+            btn.style.background = b[activeField] ? attrs["badge-background"] || "#2f8ed8" : attrs["badge-inactive-background"] || "#5f6874";
+            btn.style.color = attrs["badge-color"] || "#fff";
+            const badgeHeight = Math.min(16, rowHeightPx);
+            btn.style.flex = "0 0 auto";
+            btn.style.boxSizing = "border-box";
+            btn.style.minWidth = "0";
+            btn.style.height = `${badgeHeight}px`;
+            btn.style.minHeight = "0";
+            btn.style.lineHeight = `${badgeHeight}px`;
             btn.addEventListener("click", (ev) => {
               ev.stopPropagation();
+              b[activeField] = !b[activeField];
+              btn.classList.toggle("active", b[activeField]);
+              btn.style.background = b[activeField] ? attrs["badge-background"] || "#2f8ed8" : attrs["badge-inactive-background"] || "#5f6874";
               if (onBadge) {
                 callHandler(onBadge, {
-                  detail: { key, badgeKey: b.key, active: !b.active, node }
+                  detail: {
+                    key,
+                    label: node[labelField],
+                    badgeKey,
+                    badgeLabel,
+                    badgeIndex,
+                    badge: b,
+                    active: b[activeField],
+                    node
+                  }
                 });
               }
             });
-            row.appendChild(btn);
+            badgeRow.appendChild(btn);
           }
         }
-        const lab = document.createElement("span");
-        lab.className = "web-hqml-tree-label";
-        lab.textContent = String(node[labelField] ?? key);
-        lab.style.flex = "1";
-        lab.style.overflow = "hidden";
-        lab.style.textOverflow = "ellipsis";
-        lab.style.whiteSpace = "nowrap";
-        row.appendChild(lab);
+        if (badgeRow.childElementCount) content.appendChild(badgeRow);
         if (node.rowId != null) row.dataset.rowId = String(node.rowId);
         if (node.nodeKind != null) row.dataset.nodeKind = String(node.nodeKind);
         if (node.objectType != null) row.dataset.objectType = String(node.objectType);
-        if (showCheckbox && !hasKids) {
+        if (hasKids) row.dataset.hasKids = "1";
+        row.dataset.treeDepth = String(depth);
+        row.dataset.nodeKey = key;
+        if (showCheckbox) {
+          const checkSlot = document.createElement("span");
+          checkSlot.className = "web-hqml-tree-check";
+          checkSlot.style.cssText = "display:flex;align-items:center;justify-content:center;flex:0 0 28px;height:100%";
           const cb = document.createElement("img");
           const checked = checkedSet.has(key);
           cb.src = checked ? checkOn : checkOff;
-          cb.width = 10;
-          cb.height = 10;
+          cb.width = checkboxSize;
+          cb.height = checkboxSize;
           cb.alt = "";
           cb.addEventListener("click", (ev) => {
             ev.stopPropagation();
+            const next = !checkedSet.has(key);
+            function updateChecked(item) {
+              const itemKey = String(item[nodeKey] ?? "");
+              if (next) checkedSet.add(itemKey);
+              else checkedSet.delete(itemKey);
+              if (attrs["check-strictly"] !== "true") {
+                for (const child of item[childrenField] || []) updateChecked(child);
+              }
+            }
+            updateChecked(node);
+            function syncParents(items) {
+              for (const item of items) {
+                const children = item[childrenField] || [];
+                if (!children.length) continue;
+                syncParents(children);
+                const parentKey = String(item[nodeKey] ?? "");
+                if (children.every((child) => checkedSet.has(String(child[nodeKey] ?? "")))) checkedSet.add(parentKey);
+                else checkedSet.delete(parentKey);
+              }
+            }
+            if (attrs["check-strictly"] !== "true") syncParents(nodes);
+            for (const image of host.querySelectorAll(".web-hqml-tree-check img")) {
+              image.src = checkedSet.has(image.dataset.key) ? checkOn : checkOff;
+            }
             if (onCheck) {
               callHandler(onCheck, {
-                detail: { key, checked: !checked, node }
+                detail: { key, label: node[labelField], checked: next, checkedKeys: [...checkedSet], node }
               });
             }
           });
-          row.appendChild(cb);
+          cb.dataset.key = key;
+          checkSlot.appendChild(cb);
+          if (checkboxRight) row.appendChild(checkSlot);
+          else row.insertBefore(checkSlot, content);
         }
         row.addEventListener("click", () => {
           let rowExpandedToggled = false;
-          if (expandOnRowClick && hasKids && depth >= 1 && key) {
-            if (expanded.has(key)) expanded.delete(key);
-            else expanded.add(key);
-            rowExpandedToggled = true;
+          if (expandOnRowClick && hasKids) {
+            rowExpandedToggled = toggleRowExpand(key, depth);
+            if (currentKeyModel) {
+              try {
+                pathSet(data, currentKeyModel, key);
+              } catch {
+              }
+            }
           }
           if (onSelect) {
             callHandler(onSelect, { detail: { key, node } });
@@ -37583,8 +37712,12 @@ void main() {
               }
             });
           }
-          if (rowExpandedToggled) {
-            renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap);
+          if (!rowExpandedToggled) return;
+          const root = ownerRoot || host && host.closest && host.closest(".web-hqml-root") || host;
+          const safeKey = String(dataKey || "").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+          const liveHost = root && root.querySelector && root.querySelector(`.web-hqml-tree-host[data-tree-key="${safeKey}"]`) || (host.isConnected ? host : null);
+          if (liveHost) {
+            renderTreeView(liveHost, attrs, data, callHandler, assetBase, assetBlobMap, treeStates, ownerRoot);
           }
         });
         host.appendChild(row);
@@ -37655,7 +37788,9 @@ void main() {
         btn.dataset.name = name;
         btn.className = "web-hqml-tab-btn" + (name === active ? " active" : "");
         if (tabWidth) {
-          btn.style.minWidth = /px$/.test(tabWidth) ? tabWidth : `${tabWidth}px`;
+          const w = /px$/.test(tabWidth) ? tabWidth : `${tabWidth}px`;
+          btn.style.width = w;
+          btn.style.minWidth = w;
         } else {
           btn.style.minWidth = "72px";
         }
@@ -37663,6 +37798,8 @@ void main() {
           const h = /px$/.test(tabHeight) ? tabHeight : `${tabHeight}px`;
           btn.style.minHeight = h;
           btn.style.height = h;
+          btn.style.paddingTop = "0";
+          btn.style.paddingBottom = "0";
         } else {
           btn.style.minHeight = "28px";
         }
@@ -37726,13 +37863,18 @@ void main() {
   }
   function mountHqml(hqml, page, mount, hqc, opts) {
     mount.innerHTML = "";
+    mount.removeAttribute("data-pcbview-fallback");
+    if (opts && opts.styleElement) mount.appendChild(opts.styleElement);
     let data = { ...page.data || {} };
     const methods = page.methods || {};
     const assetBase = opts && opts.assetBase || "";
     const assetBlobMap = opts && opts.assetBlobMap || null;
     const hqa = opts && opts.hqa || page.hqa || null;
+    const treeStates = /* @__PURE__ */ new Map();
     const root = document.createElement("div");
     root.className = "web-hqml-root";
+    root.dataset.hqmlScope = panelScope(mount);
+    if (opts && opts.bundleId) root.dataset.hqmlBundle = opts.bundleId;
     root.style.height = "100%";
     root.style.overflow = "auto";
     const hostTheme = String(data.host_theme || data.hostTheme || "dark").toLowerCase();
@@ -38010,11 +38152,12 @@ void main() {
         if (tag === "tree-view") {
           const el3 = document.createElement("div");
           el3.className = `${attrs.class || ""} web-hqml-tree-host`.trim();
+          el3.dataset.treeKey = String(attrs.data || "layerTree");
           if (fillHeight) el3.dataset.hqmlFillHeight = "true";
           el3.style.flex = "1";
           el3.style.minHeight = "0";
           el3.style.overflow = "auto";
-          renderTreeView(el3, attrs, data, callHandler, assetBase, assetBlobMap);
+          renderTreeView(el3, attrs, data, callHandler, assetBase, assetBlobMap, treeStates, root);
           stack[stack.length - 1].appendChild(el3);
           continue;
         }
@@ -38229,12 +38372,38 @@ void main() {
     const scope = String(scopeSel || ".web-hqml-root").trim() || ".web-hqml-root";
     const css = String(cssText || "").replace(/\/\*[\s\S]*?\*\//g, "");
     function scopeSelectors(selectors) {
-      return selectors.split(",").map((raw) => {
-        const sel = raw.trim();
+      const parts = [];
+      let start = 0;
+      let depth = 0;
+      let quote = "";
+      for (let i = 0; i < selectors.length; i++) {
+        const c = selectors[i];
+        if (c === "\\") {
+          i++;
+          continue;
+        }
+        if (quote) {
+          if (c === quote) quote = "";
+          continue;
+        }
+        if (c === '"' || c === "'") {
+          quote = c;
+          continue;
+        }
+        if (c === "(" || c === "[") depth++;
+        else if (c === ")" || c === "]") depth--;
+        else if (c === "," && depth === 0) {
+          parts.push(selectors.slice(start, i));
+          start = i + 1;
+        }
+      }
+      parts.push(selectors.slice(start));
+      return parts.map((raw) => {
+        const sel = raw.trim().replace(/^(?:(?::root|html|body)\s+)+/, "");
         if (!sel) return "";
-        if (sel === ":root" || sel === "html" || sel === "body") return scope;
         if (sel.startsWith(scope + " ") || sel === scope) return sel;
-        if (sel.startsWith(":root")) return scope + sel.slice(5);
+        const root = /^(?::root|html|body|\.web-hqml-root)(?=$|[\s.#\[:>+~])/.exec(sel);
+        if (root) return scope + sel.slice(root[0].length);
         return `${scope} ${sel}`;
       }).filter(Boolean).join(", ");
     }
@@ -38304,8 +38473,16 @@ ${scopeBlock(inner)}
     }
     return scopeBlock(css);
   }
+  function panelScope(mount) {
+    if (!mount.dataset.hqmlScope) {
+      const words = crypto.getRandomValues(new Uint32Array(2));
+      mount.dataset.hqmlScope = `panel-${words[0].toString(16)}-${words[1].toString(16)}`;
+    }
+    return mount.dataset.hqmlScope;
+  }
   async function openPluginPanel(base, bundleId, mount, hqc, i18n, loadText, extra) {
     const prefix = base.endsWith("/") ? base : base + "/";
+    const scopeId = panelScope(mount);
     const locale = resolvePanelLocale();
     const hqmlUrl = `${prefix}pages/${bundleId}/${bundleId}.hqml`;
     const hqsUrl = `${prefix}pages/${bundleId}/${bundleId}.hqs`;
@@ -38333,18 +38510,20 @@ ${scopeBlock(inner)}
       getText(pageYamlUrl, false),
       loadBoth ? getText(otherI18nUrl, false) : Promise.resolve("")
     ]);
-    if (hqss) {
+    let panelStyle;
+    {
       const legacy = document.getElementById("web-hqml-style");
       if (legacy && legacy.parentNode) legacy.parentNode.removeChild(legacy);
-      const styleId = `web-hqml-style-${String(bundleId || "page").replace(/[^\w-]/g, "_")}`;
+      const styleId = `web-hqml-style-${scopeId}`;
       let style = document.getElementById(styleId);
       if (!style) {
         style = document.createElement("style");
         style.id = styleId;
         style.setAttribute("data-web-hqml-bundle", String(bundleId || ""));
-        document.head.appendChild(style);
       }
-      style.textContent = scopeHqss(hqss, ".web-hqml-root");
+      const resolvedHqss = resolveStyleAssets(hqss, prefix, extra && extra.assetBlobMap);
+      style.textContent = scopeHqss(resolvedHqss, `.web-hqml-root:where([data-hqml-scope="${scopeId}"])`);
+      panelStyle = style;
     }
     const fromFile = i18nText ? parseFlatYaml(i18nText) : {};
     const fromPage = pageYamlText ? parsePageYamlLocale(pageYamlText, locale) : {};
@@ -38444,6 +38623,8 @@ ${scopeBlock(inner)}
     });
     page.hqa = extra && extra.hqa || null;
     const api = mountHqml(hqml, page, mount, hqc, {
+      bundleId,
+      styleElement: panelStyle,
       assetBase: prefix,
       hqa: page.hqa,
       assetBlobMap: extra && extra.assetBlobMap || null
@@ -38453,7 +38634,7 @@ ${scopeBlock(inner)}
     api.hqa = page.hqa;
     return api;
   }
-  var TAG_MAP, treeExpandByRoot;
+  var TAG_MAP;
   var init_webHqml = __esm({
     "webview/webHqml.js"() {
       init_webLayerStack();
@@ -38481,7 +38662,6 @@ ${scopeBlock(inner)}
         "virtual-table": "div",
         "table-column": "div"
       };
-      treeExpandByRoot = /* @__PURE__ */ new WeakMap();
     }
   });
 
@@ -39387,22 +39567,27 @@ ${scopeBlock(inner)}
     }
     return full;
   }
-  function getTreeExpandState2(host, dataKey) {
-    const root = host && host.closest && host.closest(".web-hqml-root") || host || document.body;
-    let byKey = treeExpandByRoot2.get(root);
-    if (!byKey) {
-      byKey = /* @__PURE__ */ new Map();
-      treeExpandByRoot2.set(root, byKey);
-    }
+  function resolveStyleAssets2(cssText, assetBase, assetBlobMap) {
+    return String(cssText || "").replace(
+      /url\(\s*(?:(["'])(.*?)\1|([^)]*))\s*\)/gi,
+      (match, quote, quoted, unquoted) => {
+        const src = String(quote ? quoted : unquoted).trim();
+        if (!src || /^(?:#|[a-z][\w+.-]*:|\/\/)/i.test(src)) return match;
+        return `url(${JSON.stringify(resolveAsset2(src, assetBase, assetBlobMap))})`;
+      }
+    );
+  }
+  function getTreeExpandState2(states, dataKey) {
     const key = String(dataKey || "tree");
-    let st = byKey.get(key);
+    let st = states.get(key);
     if (!st) {
-      st = { expanded: /* @__PURE__ */ new Set(), seeded: false };
-      byKey.set(key, st);
+      st = { expanded: /* @__PURE__ */ new Set(), userCollapsed: /* @__PURE__ */ new Set(), seeded: false };
+      states.set(key, st);
     }
+    if (!st.userCollapsed) st.userCollapsed = /* @__PURE__ */ new Set();
     return st;
   }
-  function expandAncestorsOf2(nodes, nodeKey, childrenField, currentKey, expanded) {
+  function expandAncestorsOf2(nodes, nodeKey, childrenField, currentKey, expanded, userCollapsed) {
     const want = String(currentKey || "");
     if (!want) return;
     const walk = (list, trail) => {
@@ -39412,11 +39597,16 @@ ${scopeBlock(inner)}
         const kids = n[childrenField];
         const next = k ? trail.concat([k]) : trail;
         if (k && k === want) {
-          for (const a of trail) expanded.add(a);
+          for (const a of trail) {
+            if (userCollapsed && userCollapsed.has(a)) continue;
+            expanded.add(a);
+          }
           return true;
         }
         if (Array.isArray(kids) && kids.length && walk(kids, next)) {
-          if (k) expanded.add(k);
+          if (k) {
+            if (!userCollapsed || !userCollapsed.has(k)) expanded.add(k);
+          }
           return true;
         }
       }
@@ -39424,7 +39614,7 @@ ${scopeBlock(inner)}
     };
     walk(nodes, []);
   }
-  function renderTreeView2(host, attrs, data, callHandler, assetBase, assetBlobMap) {
+  function renderTreeView2(host, attrs, data, callHandler, assetBase, assetBlobMap, treeStates, ownerRoot) {
     host.innerHTML = "";
     host.classList.add("web-hqml-tree");
     const dataKey = attrs.data || "layerTree";
@@ -39450,16 +39640,41 @@ ${scopeBlock(inner)}
     const expandIcon = resolveAsset2(interpolate2(attrs["expand-icon-src"] || "", data), assetBase, assetBlobMap);
     const collapseIcon = resolveAsset2(interpolate2(attrs["collapse-icon-src"] || "", data), assetBase, assetBlobMap);
     const defaultExpandAll = String(attrs["default-expand-all"] || "") === "true";
-    const expandOnRowClickRaw = String(attrs["expand-on-row-click"] || "").toLowerCase();
-    const expandOnRowClick = expandOnRowClickRaw === "true" || expandOnRowClickRaw === "1" || expandOnRowClickRaw === "middle";
+    const expandOnRowClickRaw = String(attrs["expand-on-row-click"] || "true").toLowerCase();
+    const expandOnRowClickOff = expandOnRowClickRaw === "false" || expandOnRowClickRaw === "0" || expandOnRowClickRaw === "off";
+    const expandOnRowClickMiddleOnly = expandOnRowClickRaw === "middle";
+    const expandOnRowClick = !expandOnRowClickOff;
     const onToggle = attrs["on-toggle"] || "";
     const onSelect = attrs["on-current-change"] || "";
     const onColorClick = attrs["on-color-click"] || "";
     const onCheck = attrs["on-check-change"] || "";
     const onBadge = attrs["on-badge-toggle"] || "";
     const badgesField = attrs["badges-field"] || "badges";
-    const ui = getTreeExpandState2(host, dataKey);
+    const pixels = (name, fallback) => {
+      const value = parseInt(attrs[name], 10);
+      return Number.isFinite(value) ? Math.max(0, value) : fallback;
+    };
+    const indent = pixels("indent", 18);
+    const childLeft = attrs["child-content-left"] != null ? pixels("child-content-left", 0) : -1;
+    const swatchSize = pixels("color-swatch-size", 12);
+    const colorGap = pixels("color-label-gap", 4);
+    const toggleLeading = attrs["toggle-position"] === "leading";
+    const toggleLeaves = attrs["toggle-leaves"] !== "false";
+    const badgeLeading = attrs["badge-position"] === "left";
+    const badgeGap = pixels("badge-gap", 6);
+    const contentOnly = attrs["highlight-current-content-only"] === "true";
+    const checkboxRight = attrs["checkbox-position"] === "right";
+    const checkboxSize = pixels("checkbox-icon-size", 10);
+    const gutter = pixels("scrollbar-gutter-width", 0);
+    if (gutter) {
+      host.dataset.scrollbarGutter = String(gutter);
+      host.style.setProperty("--web-tree-scrollbar-width", `${gutter}px`);
+      host.style.scrollbarGutter = "stable";
+    }
+    const currentKeyModel = attrs["current-key-model"] || "";
+    const ui = getTreeExpandState2(treeStates, dataKey);
     const expanded = ui.expanded;
+    const userCollapsed = ui.userCollapsed;
     if (!ui.seeded) {
       ui.seeded = true;
       const seed = (list, depth) => {
@@ -39474,7 +39689,19 @@ ${scopeBlock(inner)}
       };
       seed(nodes, 0);
     }
-    expandAncestorsOf2(nodes, nodeKey, childrenField, currentKey, expanded);
+    expandAncestorsOf2(nodes, nodeKey, childrenField, currentKey, expanded, userCollapsed);
+    function toggleRowExpand(rowKey, depth) {
+      if (!rowKey) return false;
+      if (expandOnRowClickMiddleOnly && depth < 1) return false;
+      if (expanded.has(rowKey)) {
+        expanded.delete(rowKey);
+        userCollapsed.add(rowKey);
+      } else {
+        expanded.add(rowKey);
+        userCollapsed.delete(rowKey);
+      }
+      return true;
+    }
     function walk(list, depth) {
       const arr = Array.isArray(list) ? list : [];
       for (const node of arr) {
@@ -39484,19 +39711,22 @@ ${scopeBlock(inner)}
         const hasKids = Array.isArray(kids) && kids.length > 0;
         const isOpen = hasKids && expanded.has(key);
         const row = document.createElement("div");
-        row.className = "web-hqml-tree-row" + (key && key === currentKey ? " current" : "");
+        row.className = "web-hqml-tree-row" + (key && key === currentKey ? " current" : "") + (contentOnly ? " content-only" : "");
         row.style.display = "flex";
+        row.style.position = "relative";
         row.style.alignItems = "center";
-        row.style.paddingLeft = `${8 + depth * 12}px`;
+        const arrowLeft = (showToggle && toggleLeading ? 24 : 0) + depth * indent;
+        const naturalLeft = arrowLeft + 20 + (showToggle && !toggleLeading ? 24 : 0);
+        const contentLeft = !hasKids && childLeft >= 0 ? Math.min(childLeft, naturalLeft) : naturalLeft;
+        row.style.paddingLeft = `${contentLeft}px`;
+        row.style.paddingRight = showCheckbox && checkboxRight ? "4px" : "0";
         row.style.minHeight = `${rowHeightPx}px`;
         row.style.height = `${rowHeightPx}px`;
         row.style.boxSizing = "border-box";
-        row.style.gap = "4px";
+        row.style.gap = "0";
         row.style.cursor = "pointer";
         row.style.flexShrink = "0";
-        if (hasKids) {
-          row.style.background = "var(--hq-layer-group-bg, rgba(255,255,255,0.04))";
-        }
+        row.style.setProperty("--web-tree-row-bg", hasKids ? attrs["group-background-color"] || "var(--hq-layer-group-bg, transparent)" : attrs["child-background-color"] || "transparent");
         if (hasKids) {
           const exp = document.createElement("img");
           exp.className = "web-hqml-tree-exp";
@@ -39504,40 +39734,44 @@ ${scopeBlock(inner)}
           exp.width = 10;
           exp.height = 10;
           exp.alt = "";
+          exp.style.cssText = `position:absolute;left:${arrowLeft + 3}px;width:8px;height:8px`;
           exp.style.cursor = "pointer";
           exp.addEventListener("click", (ev) => {
             ev.stopPropagation();
-            if (expanded.has(key)) expanded.delete(key);
-            else expanded.add(key);
-            renderTreeView2(host, attrs, data, callHandler, assetBase, assetBlobMap);
+            if (expanded.has(key)) {
+              expanded.delete(key);
+              userCollapsed.add(key);
+            } else {
+              expanded.add(key);
+              userCollapsed.delete(key);
+            }
+            renderTreeView2(host, attrs, data, callHandler, assetBase, assetBlobMap, treeStates, ownerRoot);
           });
           row.appendChild(exp);
-        } else {
-          const pad = document.createElement("span");
-          pad.style.width = "10px";
-          pad.style.flexShrink = "0";
-          row.appendChild(pad);
         }
-        const iconRaw = node.icon || node.iconSrc || "";
+        const iconRaw = node[attrs["node-icon-field"] || "icon"] || node.iconSrc || "";
         if (iconRaw) {
           const ic = document.createElement("img");
           ic.className = "web-hqml-tree-icon";
           ic.src = resolveAsset2(String(iconRaw), assetBase, assetBlobMap);
-          ic.width = 14;
-          ic.height = 14;
+          ic.width = pixels("node-icon-width", 14);
+          ic.height = pixels("node-icon-height", 14);
           ic.alt = "";
           ic.style.flexShrink = "0";
+          ic.style.marginRight = "4px";
           ic.style.objectFit = "contain";
           row.appendChild(ic);
         }
-        if (showToggle) {
+        if (showToggle && (hasKids || toggleLeaves) && node[toggleField] !== void 0) {
           const eye = document.createElement("img");
           eye.className = "web-hqml-tree-eye";
           const on = node[toggleField] !== false;
           eye.src = on ? toggleOn : toggleOff;
-          eye.width = 12;
-          eye.height = 8;
+          eye.width = pixels("toggle-icon-width", 12);
+          eye.height = pixels("toggle-icon-height", 8);
           eye.alt = "";
+          eye.style.position = "absolute";
+          eye.style.left = `${(toggleLeading ? 0 : arrowLeft + 20) + (20 - eye.width) / 2}px`;
           eye.addEventListener("click", (ev) => {
             ev.stopPropagation();
             const next = !(node[toggleField] !== false);
@@ -39554,12 +39788,13 @@ ${scopeBlock(inner)}
         if (colorField && node[colorField]) {
           const sw = document.createElement("span");
           sw.className = "web-hqml-tree-swatch";
-          sw.style.width = "12px";
-          sw.style.height = "12px";
+          sw.style.width = `${swatchSize}px`;
+          sw.style.height = `${swatchSize}px`;
           sw.style.display = "inline-block";
           sw.style.background = String(node[colorField]);
           sw.style.borderRadius = "2px";
           sw.style.flexShrink = "0";
+          sw.style.marginRight = `${colorGap}px`;
           sw.addEventListener("click", (ev) => {
             ev.stopPropagation();
             if (onColorClick) {
@@ -39568,65 +39803,135 @@ ${scopeBlock(inner)}
           });
           row.appendChild(sw);
         }
+        const content = document.createElement("div");
+        content.className = "web-hqml-tree-content";
+        content.style.cssText = "display:flex;align-items:center;flex:1;min-width:0;height:100%";
+        content.style.gap = `${badgeGap}px`;
+        if (showCheckbox && checkboxRight) content.style.marginRight = "8px";
+        const lab = document.createElement("span");
+        lab.className = "web-hqml-tree-label";
+        lab.textContent = String(node[labelField] ?? key);
+        lab.style.flex = badgeLeading ? "0 1 auto" : "1";
+        lab.style.minWidth = "0";
+        lab.style.overflow = "hidden";
+        lab.style.textOverflow = "ellipsis";
+        lab.style.whiteSpace = "nowrap";
+        content.appendChild(lab);
+        row.appendChild(content);
+        const badgeRow = document.createElement("span");
+        badgeRow.className = "web-hqml-tree-badges";
+        badgeRow.style.cssText = "display:flex;align-items:center;gap:3px;flex:0 0 auto";
         const badges = node[badgesField];
         if (Array.isArray(badges)) {
-          for (const b of badges) {
+          for (const [badgeIndex, b] of badges.entries()) {
             if (!b) continue;
             const btn = document.createElement("button");
             btn.type = "button";
-            btn.textContent = String(b.label || b.key || "");
-            btn.className = "web-hqml-badge" + (b.active ? " active" : "");
+            const badgeKey = b[attrs["badge-key-field"] || "key"] ?? String(badgeIndex);
+            const badgeLabel = b[attrs["badge-label-field"] || "label"] ?? badgeKey;
+            const activeField = attrs["badge-active-field"] || "active";
+            btn.textContent = String(badgeLabel);
+            btn.className = "web-hqml-badge" + (b[activeField] ? " active" : "");
             btn.style.fontSize = "10px";
             btn.style.padding = "0 4px";
             btn.style.border = "none";
             btn.style.borderRadius = "2px";
-            btn.style.background = b.active ? "#2f8ed8" : "#5f6874";
-            btn.style.color = "#fff";
+            btn.style.background = b[activeField] ? attrs["badge-background"] || "#2f8ed8" : attrs["badge-inactive-background"] || "#5f6874";
+            btn.style.color = attrs["badge-color"] || "#fff";
+            const badgeHeight = Math.min(16, rowHeightPx);
+            btn.style.flex = "0 0 auto";
+            btn.style.boxSizing = "border-box";
+            btn.style.minWidth = "0";
+            btn.style.height = `${badgeHeight}px`;
+            btn.style.minHeight = "0";
+            btn.style.lineHeight = `${badgeHeight}px`;
             btn.addEventListener("click", (ev) => {
               ev.stopPropagation();
+              b[activeField] = !b[activeField];
+              btn.classList.toggle("active", b[activeField]);
+              btn.style.background = b[activeField] ? attrs["badge-background"] || "#2f8ed8" : attrs["badge-inactive-background"] || "#5f6874";
               if (onBadge) {
                 callHandler(onBadge, {
-                  detail: { key, badgeKey: b.key, active: !b.active, node }
+                  detail: {
+                    key,
+                    label: node[labelField],
+                    badgeKey,
+                    badgeLabel,
+                    badgeIndex,
+                    badge: b,
+                    active: b[activeField],
+                    node
+                  }
                 });
               }
             });
-            row.appendChild(btn);
+            badgeRow.appendChild(btn);
           }
         }
-        const lab = document.createElement("span");
-        lab.className = "web-hqml-tree-label";
-        lab.textContent = String(node[labelField] ?? key);
-        lab.style.flex = "1";
-        lab.style.overflow = "hidden";
-        lab.style.textOverflow = "ellipsis";
-        lab.style.whiteSpace = "nowrap";
-        row.appendChild(lab);
+        if (badgeRow.childElementCount) content.appendChild(badgeRow);
         if (node.rowId != null) row.dataset.rowId = String(node.rowId);
         if (node.nodeKind != null) row.dataset.nodeKind = String(node.nodeKind);
         if (node.objectType != null) row.dataset.objectType = String(node.objectType);
-        if (showCheckbox && !hasKids) {
+        if (hasKids) row.dataset.hasKids = "1";
+        row.dataset.treeDepth = String(depth);
+        row.dataset.nodeKey = key;
+        if (showCheckbox) {
+          const checkSlot = document.createElement("span");
+          checkSlot.className = "web-hqml-tree-check";
+          checkSlot.style.cssText = "display:flex;align-items:center;justify-content:center;flex:0 0 28px;height:100%";
           const cb = document.createElement("img");
           const checked = checkedSet.has(key);
           cb.src = checked ? checkOn : checkOff;
-          cb.width = 10;
-          cb.height = 10;
+          cb.width = checkboxSize;
+          cb.height = checkboxSize;
           cb.alt = "";
           cb.addEventListener("click", (ev) => {
             ev.stopPropagation();
+            const next = !checkedSet.has(key);
+            function updateChecked(item) {
+              const itemKey = String(item[nodeKey] ?? "");
+              if (next) checkedSet.add(itemKey);
+              else checkedSet.delete(itemKey);
+              if (attrs["check-strictly"] !== "true") {
+                for (const child of item[childrenField] || []) updateChecked(child);
+              }
+            }
+            updateChecked(node);
+            function syncParents(items) {
+              for (const item of items) {
+                const children = item[childrenField] || [];
+                if (!children.length) continue;
+                syncParents(children);
+                const parentKey = String(item[nodeKey] ?? "");
+                if (children.every((child) => checkedSet.has(String(child[nodeKey] ?? "")))) checkedSet.add(parentKey);
+                else checkedSet.delete(parentKey);
+              }
+            }
+            if (attrs["check-strictly"] !== "true") syncParents(nodes);
+            for (const image of host.querySelectorAll(".web-hqml-tree-check img")) {
+              image.src = checkedSet.has(image.dataset.key) ? checkOn : checkOff;
+            }
             if (onCheck) {
               callHandler(onCheck, {
-                detail: { key, checked: !checked, node }
+                detail: { key, label: node[labelField], checked: next, checkedKeys: [...checkedSet], node }
               });
             }
           });
-          row.appendChild(cb);
+          cb.dataset.key = key;
+          checkSlot.appendChild(cb);
+          if (checkboxRight) row.appendChild(checkSlot);
+          else row.insertBefore(checkSlot, content);
         }
         row.addEventListener("click", () => {
           let rowExpandedToggled = false;
-          if (expandOnRowClick && hasKids && depth >= 1 && key) {
-            if (expanded.has(key)) expanded.delete(key);
-            else expanded.add(key);
-            rowExpandedToggled = true;
+          if (expandOnRowClick && hasKids) {
+            rowExpandedToggled = toggleRowExpand(key, depth);
+            if (currentKeyModel) {
+              try {
+                pathSet2(data, currentKeyModel, key);
+              } catch {
+              }
+            }
           }
           if (onSelect) {
             callHandler(onSelect, { detail: { key, node } });
@@ -39644,8 +39949,12 @@ ${scopeBlock(inner)}
               }
             });
           }
-          if (rowExpandedToggled) {
-            renderTreeView2(host, attrs, data, callHandler, assetBase, assetBlobMap);
+          if (!rowExpandedToggled) return;
+          const root = ownerRoot || host && host.closest && host.closest(".web-hqml-root") || host;
+          const safeKey = String(dataKey || "").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+          const liveHost = root && root.querySelector && root.querySelector(`.web-hqml-tree-host[data-tree-key="${safeKey}"]`) || (host.isConnected ? host : null);
+          if (liveHost) {
+            renderTreeView2(liveHost, attrs, data, callHandler, assetBase, assetBlobMap, treeStates, ownerRoot);
           }
         });
         host.appendChild(row);
@@ -39716,7 +40025,9 @@ ${scopeBlock(inner)}
         btn.dataset.name = name;
         btn.className = "web-hqml-tab-btn" + (name === active ? " active" : "");
         if (tabWidth) {
-          btn.style.minWidth = /px$/.test(tabWidth) ? tabWidth : `${tabWidth}px`;
+          const w = /px$/.test(tabWidth) ? tabWidth : `${tabWidth}px`;
+          btn.style.width = w;
+          btn.style.minWidth = w;
         } else {
           btn.style.minWidth = "72px";
         }
@@ -39724,6 +40035,8 @@ ${scopeBlock(inner)}
           const h = /px$/.test(tabHeight) ? tabHeight : `${tabHeight}px`;
           btn.style.minHeight = h;
           btn.style.height = h;
+          btn.style.paddingTop = "0";
+          btn.style.paddingBottom = "0";
         } else {
           btn.style.minHeight = "28px";
         }
@@ -39787,13 +40100,18 @@ ${scopeBlock(inner)}
   }
   function mountHqml2(hqml, page, mount, hqc, opts) {
     mount.innerHTML = "";
+    mount.removeAttribute("data-pcbview-fallback");
+    if (opts && opts.styleElement) mount.appendChild(opts.styleElement);
     let data = { ...page.data || {} };
     const methods = page.methods || {};
     const assetBase = opts && opts.assetBase || "";
     const assetBlobMap = opts && opts.assetBlobMap || null;
     const hqa = opts && opts.hqa || page.hqa || null;
+    const treeStates = /* @__PURE__ */ new Map();
     const root = document.createElement("div");
     root.className = "web-hqml-root";
+    root.dataset.hqmlScope = panelScope2(mount);
+    if (opts && opts.bundleId) root.dataset.hqmlBundle = opts.bundleId;
     root.style.height = "100%";
     root.style.overflow = "auto";
     const hostTheme = String(data.host_theme || data.hostTheme || "dark").toLowerCase();
@@ -40071,11 +40389,12 @@ ${scopeBlock(inner)}
         if (tag === "tree-view") {
           const el3 = document.createElement("div");
           el3.className = `${attrs.class || ""} web-hqml-tree-host`.trim();
+          el3.dataset.treeKey = String(attrs.data || "layerTree");
           if (fillHeight) el3.dataset.hqmlFillHeight = "true";
           el3.style.flex = "1";
           el3.style.minHeight = "0";
           el3.style.overflow = "auto";
-          renderTreeView2(el3, attrs, data, callHandler, assetBase, assetBlobMap);
+          renderTreeView2(el3, attrs, data, callHandler, assetBase, assetBlobMap, treeStates, root);
           stack[stack.length - 1].appendChild(el3);
           continue;
         }
@@ -40290,12 +40609,38 @@ ${scopeBlock(inner)}
     const scope = String(scopeSel || ".web-hqml-root").trim() || ".web-hqml-root";
     const css = String(cssText || "").replace(/\/\*[\s\S]*?\*\//g, "");
     function scopeSelectors(selectors) {
-      return selectors.split(",").map((raw) => {
-        const sel = raw.trim();
+      const parts = [];
+      let start = 0;
+      let depth = 0;
+      let quote = "";
+      for (let i = 0; i < selectors.length; i++) {
+        const c = selectors[i];
+        if (c === "\\") {
+          i++;
+          continue;
+        }
+        if (quote) {
+          if (c === quote) quote = "";
+          continue;
+        }
+        if (c === '"' || c === "'") {
+          quote = c;
+          continue;
+        }
+        if (c === "(" || c === "[") depth++;
+        else if (c === ")" || c === "]") depth--;
+        else if (c === "," && depth === 0) {
+          parts.push(selectors.slice(start, i));
+          start = i + 1;
+        }
+      }
+      parts.push(selectors.slice(start));
+      return parts.map((raw) => {
+        const sel = raw.trim().replace(/^(?:(?::root|html|body)\s+)+/, "");
         if (!sel) return "";
-        if (sel === ":root" || sel === "html" || sel === "body") return scope;
         if (sel.startsWith(scope + " ") || sel === scope) return sel;
-        if (sel.startsWith(":root")) return scope + sel.slice(5);
+        const root = /^(?::root|html|body|\.web-hqml-root)(?=$|[\s.#\[:>+~])/.exec(sel);
+        if (root) return scope + sel.slice(root[0].length);
         return `${scope} ${sel}`;
       }).filter(Boolean).join(", ");
     }
@@ -40365,8 +40710,16 @@ ${scopeBlock(inner)}
     }
     return scopeBlock(css);
   }
+  function panelScope2(mount) {
+    if (!mount.dataset.hqmlScope) {
+      const words = crypto.getRandomValues(new Uint32Array(2));
+      mount.dataset.hqmlScope = `panel-${words[0].toString(16)}-${words[1].toString(16)}`;
+    }
+    return mount.dataset.hqmlScope;
+  }
   async function openPluginPanel2(base, bundleId, mount, hqc, i18n, loadText, extra) {
     const prefix = base.endsWith("/") ? base : base + "/";
+    const scopeId = panelScope2(mount);
     const locale = resolvePanelLocale2();
     const hqmlUrl = `${prefix}pages/${bundleId}/${bundleId}.hqml`;
     const hqsUrl = `${prefix}pages/${bundleId}/${bundleId}.hqs`;
@@ -40394,18 +40747,20 @@ ${scopeBlock(inner)}
       getText(pageYamlUrl, false),
       loadBoth ? getText(otherI18nUrl, false) : Promise.resolve("")
     ]);
-    if (hqss) {
+    let panelStyle;
+    {
       const legacy = document.getElementById("web-hqml-style");
       if (legacy && legacy.parentNode) legacy.parentNode.removeChild(legacy);
-      const styleId = `web-hqml-style-${String(bundleId || "page").replace(/[^\w-]/g, "_")}`;
+      const styleId = `web-hqml-style-${scopeId}`;
       let style = document.getElementById(styleId);
       if (!style) {
         style = document.createElement("style");
         style.id = styleId;
         style.setAttribute("data-web-hqml-bundle", String(bundleId || ""));
-        document.head.appendChild(style);
       }
-      style.textContent = scopeHqss2(hqss, ".web-hqml-root");
+      const resolvedHqss = resolveStyleAssets2(hqss, prefix, extra && extra.assetBlobMap);
+      style.textContent = scopeHqss2(resolvedHqss, `.web-hqml-root:where([data-hqml-scope="${scopeId}"])`);
+      panelStyle = style;
     }
     const fromFile = i18nText ? parseFlatYaml2(i18nText) : {};
     const fromPage = pageYamlText ? parsePageYamlLocale2(pageYamlText, locale) : {};
@@ -40505,6 +40860,8 @@ ${scopeBlock(inner)}
     });
     page.hqa = extra && extra.hqa || null;
     const api = mountHqml2(hqml, page, mount, hqc, {
+      bundleId,
+      styleElement: panelStyle,
       assetBase: prefix,
       hqa: page.hqa,
       assetBlobMap: extra && extra.assetBlobMap || null
@@ -40514,7 +40871,7 @@ ${scopeBlock(inner)}
     api.hqa = page.hqa;
     return api;
   }
-  var TAG_MAP2, treeExpandByRoot2;
+  var TAG_MAP2;
   var init_webHqml2 = __esm({
     "webview/webHqml.js?v=aot-tabs-1"() {
       init_webLayerStack();
@@ -40542,7 +40899,6 @@ ${scopeBlock(inner)}
         "virtual-table": "div",
         "table-column": "div"
       };
-      treeExpandByRoot2 = /* @__PURE__ */ new WeakMap();
     }
   });
 

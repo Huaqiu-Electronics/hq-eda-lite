@@ -1,0 +1,672 @@
+/**
+ * @file object_browser.hqs
+ * @brief 初始化 Object Browser 页面并维护查询数据与演示数据的筛选和级联状态。
+ */
+
+/**
+ * @brief 将页面交互诊断写入应用日志与控制台。
+ * @param[in] message 需要记录的诊断文本；允许为空。
+ * @return 无。
+ */
+function browserUiLog(message) {
+  var text = "[ObjectBrowser:UI] " + String(message || "");
+  try {
+    if (typeof runtime !== "undefined" && runtime && typeof runtime.logInfo === "function") {
+      runtime.logInfo(text);
+    }
+  } catch (error) {
+    console.log("[ObjectBrowser:UI] runtime.logInfo failed", String(error || "unknown"));
+  }
+  console.log(text);
+}
+
+/**
+ * @brief 调用 ObjectBrowser 宿主方法并兼容页面桥接的两种入口。
+ * @param[in] page 当前页面实例；不可为空。
+ * @param[in] name 宿主方法名。
+ * @param[in] argument 传给宿主的参数对象。
+ * @retval true 已找到并调用宿主方法。
+ * @retval false 当前页面没有可用宿主桥。
+ */
+function browserCallHost(page, name, argument) {
+  var methodName = String(name || "");
+  if (page && page.hqa && typeof page.hqa[methodName] === "function") {
+    page.hqa[methodName](argument);
+    return true;
+  }
+  if (page && page.hqc && typeof page.hqc[methodName] === "function") {
+    page.hqc[methodName](argument);
+    return true;
+  }
+  if (page && typeof page.callHost === "function") {
+    page.callHost(methodName, argument);
+    return true;
+  }
+  var session = typeof globalThis !== "undefined" ? globalThis.__pcb_plugin_mp_session : null;
+  if (session && session.methods && typeof session.methods[methodName] === "function") {
+    session.methods[methodName](argument);
+    return true;
+  }
+  return false;
+}
+
+/**
+ * @brief 将任意输入规范化为用于模糊匹配的小写文本。
+ * @param[in] value 待规范化的值；允许为空。
+ * @return 去除首尾空白并转换为小写的文本。
+ */
+function browserQuery(value) {
+  return String(value || "").trim().toLowerCase();
+}
+
+/**
+ * @brief 从表格选择事件中解析当前行。
+ * @param[in] event virtual-table 的选择事件。
+ * @param[in] rows 当前表格可见行，用于按索引回退解析。
+ * @return 选中的行对象；取消选择或无法解析时返回 null。
+ */
+function browserEventRow(event, rows) {
+  var detail = event && event.detail ? event.detail : {};
+  if (detail.selected === false) {
+    return null;
+  }
+  if (detail.row && typeof detail.row === "object") {
+    return detail.row;
+  }
+  var index = Number(detail.index);
+  return isFinite(index) && index >= 0 && index < rows.length ? rows[index] : null;
+}
+
+/**
+ * @brief 按名称过滤表格演示行。
+ * @param[in] rows 完整的演示行数组。
+ * @param[in] query 搜索文本；空文本保留全部行。
+ * @return 新的可见行数组，不修改源数组。
+ */
+function browserFilterRows(rows, query) {
+  var keyword = browserQuery(query);
+  var source = Array.isArray(rows) ? rows : [];
+  if (!keyword) {
+    return source.slice();
+  }
+  return source.filter(function (row) {
+    return browserQuery(row && row.name).indexOf(keyword) >= 0;
+  });
+}
+
+/**
+ * @brief 根据一级表格选择和树搜索条件生成可见树。
+ * @param[in] rows 完整树源数据。
+ * @param[in] rangeKey 一级表格选择的范围键；空值表示尚未选择。
+ * @param[in] query 树节点搜索文本。
+ * @return 深度复制后的可见树，仅包含命中的父节点和子节点。
+ */
+function browserBuildTree(rows, rangeKey, query) {
+  var source = Array.isArray(rows) ? rows : [];
+  var selectedKey = String(rangeKey || "");
+  var keyword = browserQuery(query);
+  if (!selectedKey) {
+    return [];
+  }
+  var allSelected = selectedKey.indexOf("__all_") === 0;
+  var result = [];
+  for (var index = 0; index < source.length; index++) {
+    var node = source[index] || {};
+    if (!allSelected && String(node.rangeKey || "") !== selectedKey) {
+      continue;
+    }
+    var parentMatches = !keyword || browserQuery(node.title).indexOf(keyword) >= 0;
+    var sourceChildren = Array.isArray(node.children) ? node.children : [];
+    var children = sourceChildren.filter(function (child) {
+      return parentMatches || browserQuery(child && child.title).indexOf(keyword) >= 0;
+    }).map(function (child) {
+      return Object.assign({}, child);
+    });
+    if (parentMatches || children.length) {
+      result.push(Object.assign({}, node, { children: children }));
+    }
+  }
+  return result;
+}
+
+/**
+ * @brief 统计树中叶子节点数量。
+ * @param[in] rows 当前可见树节点。
+ * @return 所有一级节点的子节点数量之和。
+ */
+function browserLeafCount(rows) {
+  return (Array.isArray(rows) ? rows : []).reduce(function (total, row) {
+    return total + (Array.isArray(row && row.children) ? row.children.length : 0);
+  }, 0);
+}
+
+/**
+ * @brief 在树数组中按节点 id 或 rangeKey 查找完整节点。
+ * @param[in] rows 当前树源数组。
+ * @param[in] key 事件节点 key 或 id。
+ * @return 命中的完整节点；未命中时返回 null。
+ */
+function browserFindTreeNode(rows, key) {
+  var target = String(key || "");
+  var source = Array.isArray(rows) ? rows : [];
+  for (var index = 0; index < source.length; index += 1) {
+    var node = source[index] || {};
+    if (String(node.id || "") === target || String(node.rangeKey || "") === target) {
+      return node;
+    }
+  }
+  return null;
+}
+
+/**
+ * @brief 生成带数量前缀的区段标题。
+ * @param[in] count 当前可见数据数量。
+ * @param[in] label 已本地化的区段名称。
+ * @return 形如“(3) Components”的标题。
+ */
+function browserTitle(count, label) {
+  return "(" + String(Math.max(0, Number(count) || 0)) + ") " + String(label || "");
+}
+
+/**
+ * @brief 统计一级类型表中不含“全部”行的可见类型数。
+ * @param[in] rows 当前可见类型行。
+ * @return 非“全部”行的数量。
+ */
+function browserTypeCount(rows) {
+  return (Array.isArray(rows) ? rows : []).filter(function (row) {
+    return row && row.isAll !== true;
+  }).length;
+}
+
+/**
+ * @brief 返回不依赖 YAML 隐藏字段的完整演示数据。
+ * @param[in] page 当前页面实例，用于取得已本地化的分类名称。
+ * @param[in] name 演示数据集名称。
+ * @return 对应数据集的新数组；未知名称返回空数组。
+ */
+function browserDemoSource(page, name) {
+  var data = page && page.data ? page.data : {};
+  var sources = {
+    componentTypes: [],
+    componentTree: [],
+    footprintTypes: [],
+    footprintTree: [],
+    groupTypes: [],
+    netTypes: [],
+    netTree: [],
+    padstackTypes: [],
+    padstacks: [],
+    padstackInstances: [],
+  };
+  return Array.isArray(sources[name]) ? sources[name] : [];
+}
+
+/**
+ * @brief 读取页面源数组，并在 HQML 未保留隐藏数组时回退到 HQS 演示数据。
+ * @param[in] page 当前页面实例。
+ * @param[in] field YAML 中的源数据字段名。
+ * @param[in] demoName HQS 演示数据集名称。
+ * @return 可安全用于过滤的数据源数组。
+ */
+function browserSource(page, field, demoName) {
+  var rows = page && page.data ? page.data[field] : null;
+  return Array.isArray(rows) && rows.length ? rows : browserDemoSource(page, demoName);
+}
+
+/**
+ * @brief 重建一种树形对象的一级表格与下方树。
+ * @param[in,out] page 当前页面实例。
+ * @param[in] config 数据字段和标题字段配置。
+ * @return 无。
+ */
+function browserRefreshTree(page, config) {
+  var typeRows = browserFilterRows(
+    browserSource(page, config.typeSource, config.typeDemo),
+    page.data[config.typeSearch]
+  );
+  var tree = browserBuildTree(
+    browserSource(page, config.treeSource, config.treeDemo),
+    page.data[config.selectedKey],
+    page.data[config.nameSearch]
+  );
+  var treeCount = config.countLeaves ? browserLeafCount(tree) : tree.length;
+  var patch = {};
+  patch[config.typeRows] = typeRows;
+  patch[config.treeRows] = tree;
+  patch[config.typeTitle] = browserTitle(browserTypeCount(typeRows), page.data[config.typeLabel]);
+  patch[config.treeTitle] = browserTitle(treeCount, page.data[config.treeLabel]);
+  page.setData(patch);
+}
+
+/**
+ * @brief 按 V4 的单表结构刷新实际组名称列表。
+ * @param[in,out] page 当前页面实例。
+ * @return 无。
+ */
+function browserRefreshGroups(page) {
+  var rows = browserFilterRows(
+    browserSource(page, "groupTypeSource", "groupTypes"),
+    page.data.groupTypeSearch
+  );
+  page.setData({
+    groupTypeRows: rows,
+    groupTypesTitle: browserTitle(rows.length, page.data.groupTypesLabel),
+  });
+}
+
+var TREE_CONFIGS = {
+  component: {
+    typeDemo: "componentTypes",
+    treeDemo: "componentTree",
+    typeSource: "componentTypeSource",
+    typeRows: "componentTypeRows",
+    typeSearch: "componentTypeSearch",
+    typeTitle: "componentTypesTitle",
+    typeLabel: "componentTypesLabel",
+    treeSource: "componentTreeSource",
+    treeRows: "componentTree",
+    nameSearch: "componentNameSearch",
+    treeTitle: "componentsTitle",
+    treeLabel: "componentsLabel",
+    selectedKey: "selectedComponentKey",
+    countLeaves: false,
+  },
+  footprint: {
+    typeDemo: "footprintTypes",
+    treeDemo: "footprintTree",
+    typeSource: "footprintTypeSource",
+    typeRows: "footprintTypeRows",
+    typeSearch: "footprintTypeSearch",
+    typeTitle: "footprintTypesTitle",
+    typeLabel: "footprintTypesLabel",
+    treeSource: "footprintTreeSource",
+    treeRows: "footprintTree",
+    nameSearch: "footprintNameSearch",
+    treeTitle: "footprintsTitle",
+    treeLabel: "footprintsLabel",
+    selectedKey: "selectedFootprintKey",
+    countLeaves: false,
+  },
+  net: {
+    typeDemo: "netTypes",
+    treeDemo: "netTree",
+    typeSource: "netTypeSource",
+    typeRows: "netTypeRows",
+    typeSearch: "netTypeSearch",
+    typeTitle: "netTypesTitle",
+    typeLabel: "netTypesLabel",
+    treeSource: "netTreeSource",
+    treeRows: "netTree",
+    nameSearch: "netNameSearch",
+    treeTitle: "netsTitle",
+    treeLabel: "netsLabel",
+    selectedKey: "selectedNetKey",
+    countLeaves: false,
+  },
+};
+
+/**
+ * @brief 重建焊盘栈三级表格的可见数据。
+ * @param[in,out] page 当前页面实例。
+ * @return 无。
+ */
+function browserRefreshPads(page) {
+  var typeRows = browserFilterRows(
+    browserSource(page, "padstackTypeSource", "padstackTypes"),
+    page.data.padstackTypeSearch
+  );
+  var selectedType = String(page.data.selectedPadTypeKey || "");
+  var padRows = selectedType ? browserSource(page, "padstackSource", "padstacks").filter(function (row) {
+    var typeMatches = String(row && row.rangeKey || "") === selectedType;
+    return typeMatches && browserQuery(row && row.name).indexOf(browserQuery(page.data.padstackNameSearch)) >= 0;
+  }).map(function (row) {
+    return Object.assign({}, row);
+  }) : [];
+  var selectedPad = String(page.data.selectedPadstackKey || "");
+  var instanceRows = selectedPad ? browserSource(page, "padstackInstanceSource", "padstackInstances").filter(function (row) {
+    var padMatches = String(row && row.padstackKey || "") === selectedPad;
+    return padMatches && browserQuery(row && row.name).indexOf(browserQuery(page.data.padstackInstanceSearch)) >= 0;
+  }).map(function (row) {
+    return Object.assign({}, row);
+  }) : [];
+  page.setData({
+    padstackTypeRows: typeRows,
+    padstackRows: padRows,
+    padstackInstanceRows: instanceRows,
+    padstackTypesTitle: browserTitle(browserTypeCount(typeRows), page.data.padstackTypesLabel),
+    padstacksTitle: browserTitle(padRows.length, page.data.padstacksLabel),
+    padstackInstancesTitle: browserTitle(instanceRows.length, page.data.instancesLabel),
+  });
+}
+
+Page({
+  data: {},
+
+  methods: {
+    /**
+     * @brief 切换五类对象的纯 UI 页面。
+     * @param[in] event 下拉框变化事件，detail.value 为对象类型。
+     * @return 无。
+     */
+    onObjectTypeChange(event) {
+      var detail = event && event.detail ? event.detail : {};
+      var value = detail.value && typeof detail.value === "object"
+        ? detail.value.value
+        : detail.value;
+      var objectType = String(value || "components");
+      browserUiLog(
+        "object type dropdown changed raw=" + JSON.stringify(detail) +
+          " resolved=" + JSON.stringify(objectType)
+      );
+      this.setData({
+        objectType: objectType,
+        showComponents: objectType === "components",
+        showFootprints: objectType === "footprints",
+        showGroups: objectType === "groups",
+        showNets: objectType === "nets",
+        showPadstacks: objectType === "padstacks",
+      });
+      if (objectType === "groups") {
+        browserRefreshGroups(this);
+        var groupsCalled = browserCallHost(this, "reloadGroups", {
+          reason: "object-type-dropdown-groups",
+        });
+        browserUiLog("groups option reloadGroups called=" + String(groupsCalled));
+      }
+      if (objectType === "components" || objectType === "footprints" || objectType === "nets" || objectType === "padstacks") {
+        var typeRows = objectType === "components"
+          ? this.data.componentTypeRows
+          : (objectType === "footprints"
+            ? this.data.footprintTypeRows
+            : (objectType === "nets" ? this.data.netTypeRows : this.data.padstackTypeRows));
+        var treeSource = objectType === "components"
+          ? this.data.componentTreeSource
+          : (objectType === "footprints"
+            ? this.data.footprintTreeSource
+            : (objectType === "nets" ? this.data.netTreeSource : this.data.padstackSource));
+        browserUiLog(
+          objectType + " option selected currentTypeRows=" +
+            String(Array.isArray(typeRows) ? typeRows.length : 0) +
+            " currentTreeGroups=" +
+            String(Array.isArray(treeSource) ? treeSource.length : 0)
+        );
+        var called = browserCallHost(this, "reloadObjects", {
+          reason: "object-type-dropdown-" + objectType,
+        });
+        browserUiLog(objectType + " option reloadObjects called=" + String(called));
+      }
+    },
+
+    /**
+     * @brief 处理元件、封装、组或网络一级表格选择并生成下方树。
+     * @param[in] event 表格选择事件；currentTarget.dataset.kind 指明对象类型。
+     * @return 无。
+     */
+    onTreeTypeSelect(event) {
+      var dataset = event && event.currentTarget ? event.currentTarget.dataset : {};
+      var kind = String(dataset.kind || "");
+      var config = TREE_CONFIGS[kind];
+      if (!config) {
+        return;
+      }
+      var rows = Array.isArray(this.data[config.typeRows]) ? this.data[config.typeRows] : [];
+      var row = browserEventRow(event, rows);
+      if (!row) {
+        browserUiLog("type selection ignored kind=" + kind + " reason=no-row");
+        return;
+      }
+      browserUiLog(
+        "type selection kind=" + kind +
+          " row=" + JSON.stringify(row) +
+          " rowCount=" + String(rows.length)
+      );
+      var patch = {};
+      patch[config.selectedKey] = String(row.rangeKey || "");
+      this.setData(patch);
+      browserRefreshTree(this, config);
+      browserUiLog(
+        "type selection applied kind=" + kind +
+          " selectedKey=" + JSON.stringify(patch[config.selectedKey]) +
+          " visibleTreeCount=" + String(Array.isArray(this.data[config.treeRows]) ? this.data[config.treeRows].length : 0)
+      );
+    },
+
+    /**
+     * @brief 点击组表格任意单元格时，复用 Edit Group 入口替换画布成员选择。
+     * @param[in] event 表格点击事件；detail.row 提供稳定组 ID。
+     * @return 无。
+     */
+    onGroupCellClick(event) {
+      var rows = Array.isArray(this.data.groupTypeRows) ? this.data.groupTypeRows : [];
+      var row = browserEventRow(event, rows);
+      if (!row || !row.id) return;
+      browserCallHost(this, "selectGroup", { id: String(row.id) });
+    },
+
+    /**
+     * @brief 单击元件引脚子节点时，按选择与缩放开关请求宿主更新画布。
+     * @param[in] event tree-view 节点事件；detail.node 提供引脚 rowId 与节点类型。
+     * @return 无。
+     */
+    onPinNodeClick(event) {
+      var detail = event && event.detail ? event.detail : {};
+      var node = detail.node && typeof detail.node === "object" ? detail.node : null;
+      var nodeKind = String(node && node.nodeKind || "");
+      if (!node || (nodeKind !== "component" && nodeKind !== "componentPin") ||
+          (!this.data.selectEnabled && !this.data.zoomEnabled)) {
+        return;
+      }
+      var rowId = String(node.rowId || "").trim();
+      var objectType = String(node.objectType || (nodeKind === "component" ? "component" : "pin")).trim();
+      if (!/^[1-9][0-9]*$/.test(rowId)) {
+        return;
+      }
+      browserCallHost(this, "selectObject", {
+        rowId: rowId,
+        objectType: objectType,
+        select: !!this.data.selectEnabled,
+        append: !this.data.clearSelectionEnabled,
+        zoom: !!this.data.zoomEnabled,
+        dim: !!this.data.dimEnabled,
+      });
+    },
+
+    /**
+     * @brief 单击网络根节点或对象子节点时，按四个选项请求宿主更新画布。
+     * @param[in] event tree-view 节点事件；根节点提供 objects，子节点提供 rowId 与 objectType。
+     * @return 无。
+     */
+    onNetNodeClick(event) {
+      var detail = event && event.detail ? event.detail : {};
+      var node = detail.node && typeof detail.node === "object" ? detail.node : null;
+      if (node && String(node.nodeKind || "") === "net" && !Array.isArray(node.children)) {
+        node = browserFindTreeNode(this.data.netTreeSource, detail.key || node.id || node.rangeKey) ||
+          browserFindTreeNode(this.data.netTree, detail.key || node.id || node.rangeKey) ||
+          node;
+      }
+      if (!node || (!this.data.selectEnabled && !this.data.zoomEnabled)) {
+        return;
+      }
+      if (String(node.nodeKind || "") === "net" && Array.isArray(node.children)) {
+        var netChildren = node.children;
+        browserUiLog(
+          "net entity aggregate click title=" + JSON.stringify(node.title || "") +
+            " rowId=" + JSON.stringify(String(node.rowId || "")) +
+            " objects=" + String(netChildren.length) +
+            " select=" + String(!!this.data.selectEnabled) +
+            " zoom=" + String(!!this.data.zoomEnabled)
+        );
+        browserCallHost(this, "selectObjects", {
+          objects: netChildren,
+          select: !!this.data.selectEnabled,
+          append: !this.data.clearSelectionEnabled,
+          zoom: !!this.data.zoomEnabled,
+          dim: !!this.data.dimEnabled,
+        });
+        return;
+      }
+      if (String(node.nodeKind || "") === "net") {
+        return;
+      }
+      var rowId = String(node.rowId || "").trim();
+      var objectType = String(node.objectType || "").trim();
+      if (!/^[1-9][0-9]*$/.test(rowId) || !objectType) {
+        return;
+      }
+      browserCallHost(this, "selectObject", {
+        rowId: rowId,
+        objectType: objectType,
+        select: !!this.data.selectEnabled,
+        append: !this.data.clearSelectionEnabled,
+        zoom: !!this.data.zoomEnabled,
+        dim: !!this.data.dimEnabled,
+      });
+    },
+
+    /**
+     * @brief 处理焊盘栈类型选择并生成第二级焊盘栈表格。
+     * @param[in] event 焊盘栈类型表格选择事件。
+     * @return 无。
+     */
+    onPadTypeSelect(event) {
+      var rows = Array.isArray(this.data.padstackTypeRows) ? this.data.padstackTypeRows : [];
+      var row = browserEventRow(event, rows);
+      if (!row) {
+        return;
+      }
+      this.setData({
+        selectedPadTypeKey: String(row.rangeKey || ""),
+        selectedPadstackKey: "",
+      });
+      browserRefreshPads(this);
+    },
+
+    /**
+     * @brief 处理第二级焊盘栈选择并生成第三级实例表格。
+     * @param[in] event 焊盘栈表格选择事件。
+     * @return 无。
+     */
+    onPadstackSelect(event) {
+      var rows = Array.isArray(this.data.padstackRows) ? this.data.padstackRows : [];
+      var row = browserEventRow(event, rows);
+      if (!row) {
+        return;
+      }
+      this.setData({ selectedPadstackKey: String(row.id || "") });
+      browserRefreshPads(this);
+      if (!this.data.selectEnabled && !this.data.zoomEnabled) {
+        return;
+      }
+      var objects = Array.isArray(this.data.padstackInstanceRows)
+        ? this.data.padstackInstanceRows
+        : [];
+      browserUiLog(
+        "padstack aggregate click name=" + JSON.stringify(row.name || "") +
+          " objects=" + String(objects.length) +
+          " select=" + String(!!this.data.selectEnabled) +
+          " zoom=" + String(!!this.data.zoomEnabled)
+      );
+      browserCallHost(this, "selectObjects", {
+        objects: objects,
+        select: !!this.data.selectEnabled,
+        append: !this.data.clearSelectionEnabled,
+        zoom: !!this.data.zoomEnabled,
+        dim: !!this.data.dimEnabled,
+      });
+    },
+
+    /**
+     * @brief 单击焊盘栈实例时，按选择与缩放开关处理对应 Pin 或 Via。
+     * @param[in] event 第三级实例表格选择事件；当前行提供 rowId 与 objectType。
+     * @return 无。
+     */
+    onPadstackInstanceSelect(event) {
+      var rows = Array.isArray(this.data.padstackInstanceRows)
+        ? this.data.padstackInstanceRows
+        : [];
+      var row = browserEventRow(event, rows);
+      if (!row || (!this.data.selectEnabled && !this.data.zoomEnabled)) {
+        return;
+      }
+      var rowId = String(row.rowId || "").trim();
+      var objectType = String(row.objectType || "").trim();
+      if (!/^[1-9][0-9]*$/.test(rowId) || !objectType) {
+        return;
+      }
+      browserCallHost(this, "selectObject", {
+        rowId: rowId,
+        objectType: objectType,
+        select: !!this.data.selectEnabled,
+        append: !this.data.clearSelectionEnabled,
+        zoom: !!this.data.zoomEnabled,
+        dim: !!this.data.dimEnabled,
+      });
+    },
+
+    /**
+     * @brief 统一处理十一个搜索框的即时过滤。
+     * @param[in] event 输入事件；dataset.search 指明搜索字段和刷新目标。
+     * @return 无。
+     */
+    onSearchInput(event) {
+      var detail = event && event.detail ? event.detail : {};
+      var dataset = event && event.currentTarget ? event.currentTarget.dataset : {};
+      var search = String(dataset.search || "");
+      var map = {
+        componentType: ["componentTypeSearch", "component"],
+        componentName: ["componentNameSearch", "component"],
+        footprintType: ["footprintTypeSearch", "footprint"],
+        footprintName: ["footprintNameSearch", "footprint"],
+        groupType: ["groupTypeSearch", "groups"],
+        netType: ["netTypeSearch", "net"],
+        netName: ["netNameSearch", "net"],
+        padstackType: ["padstackTypeSearch", "padstack"],
+        padstackName: ["padstackNameSearch", "padstack"],
+        padstackInstance: ["padstackInstanceSearch", "padstack"],
+      };
+      var target = map[search];
+      if (!target) {
+        return;
+      }
+      var patch = {};
+      patch[target[0]] = String(detail.value || "");
+      this.setData(patch);
+      if (target[1] === "padstack") {
+        browserRefreshPads(this);
+      } else if (target[1] === "groups") {
+        browserRefreshGroups(this);
+      } else {
+        browserRefreshTree(this, TREE_CONFIGS[target[1]]);
+      }
+    },
+
+    /**
+     * @brief 切换页面顶部的演示复选状态和对应图标。
+     * @param[in] event 点击事件；dataset.option 为布尔状态字段名。
+     * @return 无。
+     */
+    toggleOption(event) {
+      var dataset = event && event.currentTarget ? event.currentTarget.dataset : {};
+      var option = String(dataset.option || "");
+      if (!option || !Object.prototype.hasOwnProperty.call(this.data, option)) {
+        return;
+      }
+      var patch = {};
+      var enabled = !this.data[option];
+      patch[option] = enabled;
+      var iconFields = {
+        dimEnabled: "dimIcon",
+        selectEnabled: "selectIcon",
+        zoomEnabled: "zoomIcon",
+        clearSelectionEnabled: "clearSelectionIcon",
+      };
+      if (iconFields[option]) {
+        patch[iconFields[option]] = enabled
+          ? this.data.checkboxCheckedIcon
+          : this.data.checkboxUncheckedIcon;
+      }
+      this.setData(patch);
+    },
+  },
+});

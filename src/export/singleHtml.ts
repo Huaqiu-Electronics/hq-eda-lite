@@ -1,6 +1,6 @@
 /**
  * 将会话板文件打成单一自包含 HTML（对齐 PCB_V5 pack_single）。
- * - PCB：scene + viewer.iife + 嵌入 LeftPanel/Property HQML（jsPluginStaticGzip）
+ * - PCB：scene + viewer.iife + 嵌入 LeftPanel/Property/ObjectBrowser HQML（jsPluginStaticGzip）
  * - Sch：scene + schview + webHqml + 嵌入 Sch LeftPanel/Property HQML
  * 与 lite 一致：有左右面板；无菜单 / command 面板。
  */
@@ -72,6 +72,12 @@ const PCB_PLUGIN_SPECS: PluginSpec[] = [
     id: "builtin.property",
     name: "Property",
     folder: "PCB/Property",
+    entry: "main.js",
+  },
+  {
+    id: "builtin.object_browser",
+    name: "Object Browser",
+    folder: "PCB/ObjectBrowser",
     entry: "main.js",
   },
 ];
@@ -334,6 +340,10 @@ function packPcbHtml(
       <div class="left-stack">
         <div id="panel-layers" class="left-panel" style="display:flex"></div>
         <div id="panel-browser" class="object-browser" style="display:none"></div>
+      </div>
+      <div class="dock-tabs dock-tabs-bottom" id="left-dock-tabs">
+        <button type="button" data-left-tab="browser">${opts.lang === "en" ? "Browser" : "对象浏览器"}</button>
+        <button type="button" data-left-tab="layers" class="active">${opts.lang === "en" ? "Layer" : "层"}</button>
       </div>
     </aside>
     <button type="button" class="drawer-toggle" id="btn-drawer-left" title="折叠左侧">‹</button>

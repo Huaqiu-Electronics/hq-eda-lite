@@ -183,6 +183,7 @@ export function createPanels(host) {
   function renderViewOptions() {
     if (!leftView) return
     ensureViewDefaults()
+    leftView.setAttribute('data-pcbview-fallback', '')
     leftView.innerHTML = ''
     const tree = el('div', 'tree-table')
     const L = lang()
@@ -280,6 +281,7 @@ export function createPanels(host) {
     // WebView 已挂 LeftPanel HQML 时勿覆盖 #panel-layers。
     if (host.pluginLayers) return
     if (!leftLayers) return
+    leftLayers.setAttribute('data-pcbview-fallback', '')
     leftLayers.innerHTML = ''
     const sc = scene()
     const layers = sc?.layers || []
@@ -484,6 +486,7 @@ export function createPanels(host) {
     if (!leftBrowser) return
     // 真插件 ObjectBrowser 已挂 HQML 时勿用 panels.js 覆盖。
     if (host.pluginBrowser && leftBrowser.querySelector('.web-hqml-root')) return
+    leftBrowser.setAttribute('data-pcbview-fallback', '')
     leftBrowser.innerHTML = ''
     const br = browser()
 
@@ -702,6 +705,7 @@ export function createPanels(host) {
     if (!rightProps) return
     // 插件 Property HQML 已挂载时禁止 HTML 回退覆写（避免 boot 竞态把面板打乱）。
     if (host.pluginProps || rightProps.querySelector('.web-hqml-root')) return
+    rightProps.setAttribute('data-pcbview-fallback', '')
     rightProps.innerHTML = ''
     if (state.rightTab !== 'select') {
       rightProps.appendChild(el('p', 'ob-empty', '捕捉选项（只读预览未启用）'))

@@ -23,6 +23,7 @@ PLUGINS=(
   "PCB/Ruler"
   "PCB/LeftPanelDemo"
   "PCB/Property"
+  "PCB/ObjectBrowser"
   "PCB/LayerStack"
   "PCB/ConstraintsDemo"
   "Sch/LeftPanel"
