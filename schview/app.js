@@ -1,7 +1,7 @@
 /**
  * HQSch 预览：/api/sch/scene + 左右 HQML 面板 + 深浅色 / 中英文切换。
  */
-import { createSchPanels } from "./panels.js?v=20261201f";
+import { createSchPanels } from "./panels.js?v=20261201m";
 
 const qs = new URLSearchParams(location.search);
 const sessionId = (qs.get("session") || "").trim();
@@ -106,28 +106,36 @@ let doc = { fmt: "sch-dto-1", path: "", pages: [] };
 let pageIndex = 0;
 let camera = { x: 0, y: 0, scale: 1 };
 let dragging = false;
+/** @type {""|"pan"|"box"} */
+let dragMode = "";
+let spacePan = false;
 let lastPtr = { x: 0, y: 0 };
-let ptrDown = { x: 0, y: 0, moved: false };
+let ptrDown = { x: 0, y: 0, sx: 0, sy: 0, moved: false };
+/** @type {{ active:boolean, x:number, y:number, w:number, h:number, contain:boolean }} */
+let selectBand = { active: false, x: 0, y: 0, w: 0, h: 0, contain: false };
+const DRAG_THRESH_PX = 4;
 /** @type {number|null} */
 let selectedGroupId = null;
+/** @type {number[]} */
+let selectedGroupIds = [];
 /** @type {number|null} */
 let selectedPinIndex = null;
 /** @type {Record<string, boolean>} */
 let selectFilters = {
   all: true,
-  wire: false,
-  netLabel: false,
-  busEntry: false,
-  pin: false,
-  noConnect: false,
-  component: false,
-  power: false,
-  offsheet: false,
-  titleBlock: false,
-  graphic: false,
-  text: false,
-  bus: false,
-  sheet: false,
+  wire: true,
+  netLabel: true,
+  busEntry: true,
+  pin: true,
+  noConnect: true,
+  component: true,
+  power: true,
+  offsheet: true,
+  titleBlock: true,
+  graphic: true,
+  text: true,
+  bus: true,
+  sheet: true,
 };
 /** @type {{ style:string, electricalSnap:string, graphicSnap:string }} */
 let gridOptions = {
@@ -149,6 +157,7 @@ function selectPageIndex(i) {
   pageIndex = Math.max(0, Math.min(n, doc.pages.length - 1));
   pageSel.value = String(pageIndex);
   selectedGroupId = null;
+  selectedGroupIds = [];
   selectedPinIndex = null;
   schPanels?.showSelection?.(null);
   updateTitleHud();
@@ -293,16 +302,50 @@ function findGroup(gid) {
   return (page.groups || []).find((g) => g && g.id === gid) || null;
 }
 
-function applySelection(gid, pinIndex) {
-  selectedGroupId = gid == null || !isFinite(Number(gid)) ? null : Number(gid);
+/**
+ * @param {number[]|number|null|undefined} gids
+ * @param {number|null|undefined} pinIndex
+ * @param {string} [statusTag]
+ */
+function applySelection(gids, pinIndex, statusTag) {
+  let ids = [];
+  if (Array.isArray(gids)) {
+    ids = gids
+      .map((x) => Number(x))
+      .filter((x) => isFinite(x) && x >= 0);
+  } else if (gids != null && isFinite(Number(gids))) {
+    ids = [Number(gids)];
+  }
+  // de-dup keep order
+  const seen = new Set();
+  selectedGroupIds = [];
+  for (const id of ids) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    selectedGroupIds.push(id);
+  }
+  selectedGroupId = selectedGroupIds.length ? selectedGroupIds[0] : null;
   selectedPinIndex =
-    pinIndex == null || !isFinite(Number(pinIndex)) || Number(pinIndex) < 0
-      ? null
-      : Number(pinIndex);
+    selectedGroupIds.length === 1 &&
+    pinIndex != null &&
+    isFinite(Number(pinIndex)) &&
+    Number(pinIndex) >= 0
+      ? Number(pinIndex)
+      : null;
   const g = selectedGroupId == null ? null : findGroup(selectedGroupId);
-  schPanels?.showSelection?.(g, selectedPinIndex);
+  schPanels?.showSelection?.(
+    selectedGroupIds.length <= 1 ? g : g,
+    selectedPinIndex
+  );
   const langZh = lang !== "en";
-  if (g && selectedPinIndex != null) {
+  if (selectedGroupIds.length > 1) {
+    const tag = statusTag || (langZh ? "框选" : "Box");
+    setStatus(
+      langZh
+        ? `${tag}：${selectedGroupIds.length} 个对象`
+        : `${tag}: ${selectedGroupIds.length} object(s)`
+    );
+  } else if (g && selectedPinIndex != null) {
     const pin = (g.pins || [])[selectedPinIndex];
     const label = pin
       ? `${pin.number || ""}${pin.name ? " " + pin.name : ""}`.trim()
@@ -314,8 +357,75 @@ function applySelection(gid, pinIndex) {
         ? `已选中 ${g.title || g.value || g.id}`
         : `Selected ${g.title || g.value || g.id}`
     );
+  } else {
+    setStatus(langZh ? "未选中" : "Nothing selected");
   }
   paint();
+}
+
+function rectsOverlap(a, b) {
+  return !(
+    a.x + a.w < b.x ||
+    b.x + b.w < a.x ||
+    a.y + a.h < b.y ||
+    b.y + b.h < a.y
+  );
+}
+
+function rectContains(outer, inner) {
+  return (
+    outer.x <= inner.x &&
+    outer.y <= inner.y &&
+    outer.x + outer.w >= inner.x + inner.w &&
+    outer.y + outer.h >= inner.y + inner.h
+  );
+}
+
+/**
+ * @param {number} wx1
+ * @param {number} wy1
+ * @param {number} wx2
+ * @param {number} wy2
+ * @param {"intersect"|"contain"} mode
+ * @returns {number[]}
+ */
+function pickInRect(wx1, wy1, wx2, wy2, mode) {
+  const page = currentPage();
+  const box = {
+    x: Math.min(wx1, wx2),
+    y: Math.min(wy1, wy2),
+    w: Math.abs(wx2 - wx1),
+    h: Math.abs(wy2 - wy1),
+  };
+  if (!(box.w > 0) || !(box.h > 0)) return [];
+  const allowComp = filterAllows("component");
+  const allowPower = filterAllows("power");
+  const allowWire = filterAllows("wire");
+  /** @type {number[]} */
+  const hits = [];
+  const seen = new Set();
+  for (const g of page.groups || []) {
+    if (!g) continue;
+    if (g.kind === "wire") {
+      if (!allowWire) continue;
+    } else if (g.kind === "symbol") {
+      if (g.power) {
+        if (!allowPower) continue;
+      } else if (!allowComp) {
+        continue;
+      }
+    } else if (!selectFilters.all) {
+      continue;
+    }
+    const b = groupBounds(page, g.id);
+    if (!b || !(b.w >= 0) || !(b.h >= 0)) continue;
+    const ok =
+      mode === "contain" ? rectContains(box, b) : rectsOverlap(box, b);
+    if (!ok || seen.has(g.id)) continue;
+    seen.add(g.id);
+    hits.push(g.id);
+  }
+  return hits;
 }
 
 function selectSymbol(gid) {
@@ -683,45 +793,8 @@ function paintGrid(page) {
   ctx.restore();
 }
 
-function paintSelection(page) {
-  if (selectedGroupId == null) return;
-  const g = findGroup(selectedGroupId);
-  if (selectedPinIndex != null && g && Array.isArray(g.pins)) {
-    const pin = g.pins[selectedPinIndex];
-    let hx = null;
-    let hy = null;
-    if (pin && pin.x != null && pin.y != null) {
-      hx = pin.x;
-      hy = pin.y;
-    } else if (g.connPts && g.connPts[selectedPinIndex]) {
-      hx = g.connPts[selectedPinIndex].x;
-      hy = g.connPts[selectedPinIndex].y;
-    }
-    if (hx != null && hy != null) {
-      const s = worldToScreen(hx, hy);
-      ctx.save();
-      ctx.strokeStyle = "#e6c84a";
-      ctx.fillStyle = "rgba(230, 200, 74, 0.35)";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(s.x, s.y, 7, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      if (pin && pin.x0 != null && pin.y0 != null) {
-        const a = worldToScreen(pin.x0, pin.y0);
-        const b = worldToScreen(pin.x, pin.y);
-        ctx.setLineDash([]);
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.stroke();
-      }
-      ctx.restore();
-      return;
-    }
-  }
-  const b = groupBounds(page, selectedGroupId);
+function paintGroupHighlight(page, gid) {
+  const b = groupBounds(page, gid);
   if (!b) return;
   const a = worldToScreen(b.x, b.y);
   const c = worldToScreen(b.x + b.w, b.y + b.h);
@@ -739,6 +812,71 @@ function paintSelection(page) {
   ctx.restore();
 }
 
+function paintSelection(page) {
+  if (selectedPinIndex != null && selectedGroupId != null) {
+    const g = findGroup(selectedGroupId);
+    if (g && Array.isArray(g.pins)) {
+      const pin = g.pins[selectedPinIndex];
+      let hx = null;
+      let hy = null;
+      if (pin && pin.x != null && pin.y != null) {
+        hx = pin.x;
+        hy = pin.y;
+      } else if (g.connPts && g.connPts[selectedPinIndex]) {
+        hx = g.connPts[selectedPinIndex].x;
+        hy = g.connPts[selectedPinIndex].y;
+      }
+      if (hx != null && hy != null) {
+        const s = worldToScreen(hx, hy);
+        ctx.save();
+        ctx.strokeStyle = "#e6c84a";
+        ctx.fillStyle = "rgba(230, 200, 74, 0.35)";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        if (pin && pin.x0 != null && pin.y0 != null) {
+          const a = worldToScreen(pin.x0, pin.y0);
+          const b = worldToScreen(pin.x, pin.y);
+          ctx.setLineDash([]);
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+        }
+        ctx.restore();
+        return;
+      }
+    }
+  }
+  const ids = selectedGroupIds.length
+    ? selectedGroupIds
+    : selectedGroupId != null
+      ? [selectedGroupId]
+      : [];
+  for (const gid of ids) paintGroupHighlight(page, gid);
+}
+
+function paintSelectBand() {
+  if (!selectBand.active || selectBand.w < 2 || selectBand.h < 2) return;
+  ctx.save();
+  if (selectBand.contain) {
+    ctx.strokeStyle = "#3cb371";
+    ctx.fillStyle = "rgba(60, 179, 113, 0.12)";
+    ctx.setLineDash([4, 3]);
+  } else {
+    ctx.strokeStyle = "#3295e6";
+    ctx.fillStyle = "rgba(50, 149, 230, 0.12)";
+    ctx.setLineDash([6, 4]);
+  }
+  ctx.lineWidth = 1.5;
+  ctx.fillRect(selectBand.x, selectBand.y, selectBand.w, selectBand.h);
+  ctx.strokeRect(selectBand.x, selectBand.y, selectBand.w, selectBand.h);
+  ctx.restore();
+}
+
 function paint() {
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
@@ -747,6 +885,7 @@ function paint() {
   paintGrid(page);
   for (const p of page.prims || []) paintPrim(p);
   paintSelection(page);
+  paintSelectBand();
 }
 
 function fillPageSelect() {
@@ -760,21 +899,55 @@ function fillPageSelect() {
   pageSel.value = String(pageIndex);
 }
 
-async function loadScene() {
-  const params = new URLSearchParams();
-  if (sessionId) params.set("session", sessionId);
-  else if (boardPath) params.set("path", boardPath);
-  else throw new Error(t().missingQuery);
-  params.set("theme", theme);
-
-  setStatus(t().statusLoading);
-  const res = await fetch("/api/sch/scene?" + params.toString());
-  if (!res.ok) {
-    throw new Error("scene HTTP " + res.status + " " + (await res.text()));
+async function gunzipBase64ToText(b64) {
+  const raw = Uint8Array.from(atob(String(b64 || "")), (c) => c.charCodeAt(0));
+  if (typeof DecompressionStream === "undefined") {
+    throw new Error(t().decompressUnsupported);
   }
-  const bytes = await readBodyBytes(res);
-  const text = new TextDecoder("utf-8").decode(bytes);
+  const stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const buf = await new Response(stream).arrayBuffer();
+  return new TextDecoder("utf-8").decode(buf);
+}
+
+async function loadEmbeddedScene() {
+  const cfg = typeof window !== "undefined" ? window.__SCHVIEW__ || null : null;
+  if (!cfg || typeof cfg !== "object") return false;
+  if (cfg.theme) theme = normalizeTheme(cfg.theme);
+  if (cfg.lang) lang = normalizeLang(cfg.lang);
+  let text = "";
+  if (cfg.sceneDoc && typeof cfg.sceneDoc === "object") {
+    doc = cfg.sceneDoc;
+    return true;
+  }
+  if (cfg.sceneText) {
+    text = String(cfg.sceneText);
+  } else if (cfg.sceneGzBase64) {
+    text = await gunzipBase64ToText(cfg.sceneGzBase64);
+  } else {
+    return false;
+  }
   doc = JSON.parse(text);
+  return true;
+}
+
+async function loadScene() {
+  setStatus(t().statusLoading);
+  const embedded = await loadEmbeddedScene();
+  if (!embedded) {
+    const params = new URLSearchParams();
+    if (sessionId) params.set("session", sessionId);
+    else if (boardPath) params.set("path", boardPath);
+    else throw new Error(t().missingQuery);
+    params.set("theme", theme);
+
+    const res = await fetch("/api/sch/scene?" + params.toString());
+    if (!res.ok) {
+      throw new Error("scene HTTP " + res.status + " " + (await res.text()));
+    }
+    const bytes = await readBodyBytes(res);
+    const text = new TextDecoder("utf-8").decode(bytes);
+    doc = JSON.parse(text);
+  }
   if (!doc.pages || !doc.pages.length) throw new Error(t().emptyPages);
   pageIndex = Math.min(pageIndex, doc.pages.length - 1);
   imageCache.clear();
@@ -784,6 +957,8 @@ async function loadScene() {
       if (p && p.kind === "image" && p.imageSrc) getImageEntry(p.imageSrc);
     }
   }
+  applyThemeChrome();
+  applyChromeI18n();
   fillPageSelect();
   updateTitleHud();
   setStatus(t().statusOk(doc.pages.length));
@@ -791,11 +966,25 @@ async function loadScene() {
   schPanels?.refreshData?.();
 }
 
+function isOfflineEmbedded() {
+  return !!(
+    typeof window !== "undefined" &&
+    window.__SCHVIEW__ &&
+    window.__SCHVIEW__.offlineEmbedded
+  );
+}
+
 function setTheme(next) {
   theme = normalizeTheme(next);
   writePref(LS_THEME, theme);
   applyThemeChrome();
   syncUrlPrefs();
+  if (isOfflineEmbedded()) {
+    // 离线包内 scene 色已按打包 theme 烘焙；壳主题 + 重挂 HQML 面板图标。
+    paint();
+    schPanels?.start?.().catch(() => {});
+    return;
+  }
   loadScene()
     .then(() => schPanels?.start?.())
     .catch((e) => {
@@ -833,44 +1022,138 @@ btnLang.addEventListener("click", () => {
   setLang(lang === "zh" ? "en" : "zh");
 });
 
+// 对齐 pcbview：中键平移；左键点选/框选（右拖=包含，左拖=触及）；空格/Alt+左键亦可平移。
+canvas.addEventListener("auxclick", (ev) => {
+  if (ev.button === 1) ev.preventDefault();
+});
+canvas.addEventListener("mousedown", (ev) => {
+  if (ev.button === 1) ev.preventDefault();
+});
+window.addEventListener("keydown", (ev) => {
+  if (ev.code === "Space") spacePan = true;
+});
+window.addEventListener("keyup", (ev) => {
+  if (ev.code === "Space") spacePan = false;
+});
+
+function canvasLocal(ev) {
+  const rect = canvas.getBoundingClientRect();
+  return { sx: ev.clientX - rect.left, sy: ev.clientY - rect.top };
+}
+
+function endDrag(ev) {
+  if (!dragging) return;
+  const mode0 = dragMode;
+  const moved = ptrDown.moved;
+  const pressSx = ptrDown.sx;
+  const pressSy = ptrDown.sy;
+  dragging = false;
+  dragMode = "";
+  selectBand.active = false;
+  canvas.classList.remove("dragging");
+  canvas.style.cursor = "";
+  try {
+    canvas.releasePointerCapture?.(ev.pointerId);
+  } catch (_) {
+    /* ignore */
+  }
+  if (mode0 === "pan") {
+    paint();
+    return;
+  }
+  const { sx, sy } = canvasLocal(ev);
+  if (mode0 !== "box") return;
+  if (!moved || Math.hypot(sx - pressSx, sy - pressSy) < DRAG_THRESH_PX) {
+    const wpt = screenToWorld(sx, sy);
+    const hit = hitTest(wpt.x, wpt.y);
+    if (!hit) {
+      applySelection(null, null);
+      return;
+    }
+    if (hit.kind === "pin") {
+      applySelection(hit.groupId, hit.pinIndex);
+    } else {
+      applySelection(hit.groupId, null);
+    }
+    return;
+  }
+  const a = screenToWorld(pressSx, pressSy);
+  const b = screenToWorld(sx, sy);
+  const boxMode = sx < pressSx ? "contain" : "intersect";
+  const hits = pickInRect(a.x, a.y, b.x, b.y, boxMode);
+  const langZh = lang !== "en";
+  const tag =
+    boxMode === "contain"
+      ? langZh
+        ? "包含"
+        : "Contain"
+      : langZh
+        ? "触及"
+        : "Intersect";
+  applySelection(hits, null, tag);
+}
+
 canvas.addEventListener("pointerdown", (ev) => {
+  const { sx, sy } = canvasLocal(ev);
   dragging = true;
-  ptrDown = { x: ev.clientX, y: ev.clientY, moved: false };
-  canvas.classList.add("dragging");
+  ptrDown = { x: ev.clientX, y: ev.clientY, sx, sy, moved: false };
   lastPtr = { x: ev.clientX, y: ev.clientY };
+  selectBand = { active: false, x: 0, y: 0, w: 0, h: 0, contain: false };
+  const panBtn =
+    ev.button === 1 || (ev.button === 0 && (spacePan || ev.altKey));
+  if (panBtn) {
+    if (ev.button === 1) ev.preventDefault();
+    dragMode = "pan";
+    canvas.classList.add("dragging");
+    canvas.style.cursor = "grabbing";
+    canvas.setPointerCapture(ev.pointerId);
+    return;
+  }
+  if (ev.button !== 0) {
+    dragging = false;
+    dragMode = "";
+    return;
+  }
+  dragMode = "box";
+  selectBand = {
+    active: true,
+    x: sx,
+    y: sy,
+    w: 0,
+    h: 0,
+    contain: false,
+  };
   canvas.setPointerCapture(ev.pointerId);
 });
 canvas.addEventListener("pointermove", (ev) => {
   if (!dragging) return;
+  const { sx, sy } = canvasLocal(ev);
   const dx = ev.clientX - lastPtr.x;
   const dy = ev.clientY - lastPtr.y;
-  if (Math.abs(ev.clientX - ptrDown.x) + Math.abs(ev.clientY - ptrDown.y) > 4) {
+  if (Math.hypot(sx - ptrDown.sx, sy - ptrDown.sy) >= DRAG_THRESH_PX) {
     ptrDown.moved = true;
   }
   lastPtr = { x: ev.clientX, y: ev.clientY };
-  camera.x += dx;
-  camera.y += dy;
-  paint();
-});
-canvas.addEventListener("pointerup", (ev) => {
-  const wasDrag = ptrDown.moved;
-  dragging = false;
-  canvas.classList.remove("dragging");
-  if (wasDrag) return;
-  const rect = canvas.getBoundingClientRect();
-  const sx = ev.clientX - rect.left;
-  const sy = ev.clientY - rect.top;
-  const wpt = screenToWorld(sx, sy);
-  const hit = hitTest(wpt.x, wpt.y);
-  if (!hit) {
-    applySelection(null, null);
+  if (dragMode === "pan") {
+    camera.x += dx;
+    camera.y += dy;
+    paint();
     return;
   }
-  if (hit.kind === "pin") {
-    applySelection(hit.groupId, hit.pinIndex);
-  } else {
-    applySelection(hit.groupId, null);
+  if (dragMode === "box") {
+    selectBand.x = Math.min(ptrDown.sx, sx);
+    selectBand.y = Math.min(ptrDown.sy, sy);
+    selectBand.w = Math.abs(sx - ptrDown.sx);
+    selectBand.h = Math.abs(sy - ptrDown.sy);
+    selectBand.contain = sx < ptrDown.sx;
+    selectBand.active = true;
+    paint();
   }
+});
+canvas.addEventListener("pointerup", endDrag);
+canvas.addEventListener("pointercancel", endDrag);
+canvas.addEventListener("contextmenu", (ev) => {
+  ev.preventDefault();
 });
 canvas.addEventListener(
   "wheel",

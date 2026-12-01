@@ -158,20 +158,41 @@ Page({
     },
 
     notifyObjSelect(key) {
-      var idx = -1;
-      if (this.data.objIndexById && this.data.objIndexById[key] != null) {
-        idx = Number(this.data.objIndexById[key]);
-      }
+      var row = rowFromRows(this.data.objIndexRows, key);
+      var idx = row ? Number(row.index) : -1;
+      var pinIndex = row && row.pinIndex != null ? Number(row.pinIndex) : -1;
+      var groupId = row && row.groupId != null ? Number(row.groupId) : idx;
       if (idx < 0) {
-        idx = indexFromRows(this.data.objIndexRows, key);
-      }
-      if (idx < 0) {
-        var m = String(key).match(/(?:obj|prim)[_-]?(\d+)/i);
-        if (m) {
-          idx = Number(m[1]);
+        if (this.data.objIndexById && this.data.objIndexById[key] != null) {
+          idx = Number(this.data.objIndexById[key]);
+          groupId = idx;
         }
       }
       if (idx < 0) {
+        var mPin = String(key).match(/^(?:pin|netpin)[_-](\d+)[_-](\d+)/i);
+        if (mPin) {
+          groupId = Number(mPin[1]);
+          pinIndex = Number(mPin[2]);
+          idx = groupId;
+        }
+      }
+      if (idx < 0) {
+        var m = String(key).match(/(?:obj|prim|net)[_-]?(\d+)/i);
+        if (m) {
+          idx = Number(m[1]);
+          groupId = idx;
+        }
+      }
+      if (idx < 0) {
+        return;
+      }
+      if (
+        pinIndex >= 0 &&
+        typeof hqc !== "undefined" &&
+        hqc &&
+        typeof hqc.selectPin === "function"
+      ) {
+        hqc.selectPin({ groupId: groupId, pinIndex: pinIndex });
         return;
       }
       if (typeof hqc !== "undefined" && hqc && typeof hqc.selectObj === "function") {
@@ -181,16 +202,24 @@ Page({
   }
 });
 
-function indexFromRows(rows, key) {
+function rowFromRows(rows, key) {
   var list = Array.isArray(rows) ? rows : [];
   var want = String(key || "");
   for (var i = 0; i < list.length; i++) {
     if (String(list[i].id || "") === want) {
-      var n = Number(list[i].index);
-      return isFinite(n) ? n : -1;
+      return list[i];
     }
   }
-  return -1;
+  return null;
+}
+
+function indexFromRows(rows, key) {
+  var row = rowFromRows(rows, key);
+  if (!row) {
+    return -1;
+  }
+  var n = Number(row.index);
+  return isFinite(n) ? n : -1;
 }
 
 function cloneTree(nodes) {

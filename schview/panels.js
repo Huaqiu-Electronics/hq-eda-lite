@@ -1,12 +1,101 @@
 /**
  * SchView 左右 HQML dock：挂载 builtin.sch.leftpanel / builtin.sch.property。
  */
-import { openPluginPanel } from "/webview/webHqml.js?v=sch-panels-4";
+import { openPluginPanel } from "/webview/webHqml.js?v=sch-row-expand-1";
 
 const LEFT_ID = "builtin.sch.leftpanel";
 const LEFT_BUNDLE = "left_panel";
 const PROP_ID = "builtin.sch.property";
 const PROP_BUNDLE = "property";
+
+/** @returns {Record<string, any>} */
+function viewCfg() {
+  if (typeof window === "undefined") return {};
+  return window.__SCHVIEW__ || window.__PCBVIEW__ || {};
+}
+
+/**
+ * gzip+base64 → ArrayBuffer（单一 HTML 嵌入插件静态）。
+ * @param {string} b64
+ * @returns {Promise<ArrayBuffer>}
+ */
+async function gunzipB64(b64) {
+  const bin = Uint8Array.from(atob(String(b64 || "")), (c) => c.charCodeAt(0));
+  if (typeof DecompressionStream === "undefined") {
+    throw new Error("DecompressionStream unavailable");
+  }
+  return new Response(
+    new Blob([bin]).stream().pipeThrough(new DecompressionStream("gzip"))
+  ).arrayBuffer();
+}
+
+/**
+ * 单文件：jsPluginStaticGzip[pluginId] 文本加载器。
+ * @param {string} pluginId
+ * @returns {null | ((url: string, required?: boolean) => Promise<string>)}
+ */
+function makeEmbeddedLoader(pluginId) {
+  const table = (viewCfg().jsPluginStaticGzip || {})[pluginId];
+  if (!table || typeof table !== "object") return null;
+  const prefix = `/api/plugins/${pluginId}/`;
+  return async (url, required) => {
+    let rel = String(url || "");
+    if (rel.startsWith(prefix)) rel = rel.slice(prefix.length);
+    else {
+      const marker = "/api/plugins/";
+      const i = rel.indexOf(marker);
+      if (i >= 0) {
+        const rest = rel.slice(i + marker.length);
+        const slash = rest.indexOf("/");
+        rel = slash >= 0 ? rest.slice(slash + 1) : rest;
+      }
+    }
+    rel = rel.replace(/^\.\//, "");
+    const b64 = table[rel];
+    if (!b64) {
+      if (required) throw new Error("jsPluginStaticGzip missing: " + pluginId + "/" + rel);
+      return "";
+    }
+    const ab = await gunzipB64(String(b64));
+    return new TextDecoder().decode(ab);
+  };
+}
+
+/**
+ * 图标等二进制 → blob URL 表。
+ * @param {string} pluginId
+ * @returns {Promise<Record<string, string>>}
+ */
+async function buildAssetBlobMap(pluginId) {
+  const table = (viewCfg().jsPluginStaticGzip || {})[pluginId];
+  if (!table || typeof table !== "object") return {};
+  const prefix = `/api/plugins/${pluginId}/`;
+  /** @type {Record<string, string>} */
+  const map = {};
+  for (const [rel, b64] of Object.entries(table)) {
+    if (!/\.(png|svg|jpe?g|gif|webp)$/i.test(rel)) continue;
+    try {
+      const ab = await gunzipB64(String(b64));
+      const ext = rel.split(".").pop().toLowerCase();
+      const mime =
+        ext === "svg"
+          ? "image/svg+xml"
+          : ext === "jpg" || ext === "jpeg"
+            ? "image/jpeg"
+            : ext === "gif"
+              ? "image/gif"
+              : ext === "webp"
+                ? "image/webp"
+                : "image/png";
+      const url = URL.createObjectURL(new Blob([ab], { type: mime }));
+      map[rel] = url;
+      map[prefix + rel] = url;
+    } catch (e) {
+      console.warn("[schview] asset blob", pluginId, rel, e);
+    }
+  }
+  return map;
+}
 
 /**
  * @param {object} host
@@ -34,14 +123,23 @@ export function createSchPanels(host) {
     };
   }
 
+  const ICONS = {
+    folder: "icons/folder.svg",
+    sheet: "icons/sheet.svg",
+    page: "icons/page.svg",
+    component: "icons/component.svg",
+    pin: "icons/pin.svg",
+    net: "icons/net.svg",
+  };
+
   /**
    * 文件树：Design Resources → 文档 →（可选按 / 前缀分组）→ 页。
-   * 标题含 `/` 为 4 层；不含则为 3 层。
+   * 标题含 `/` 为 4 层；不含则为 3 层。节点带目录/页图标。
    * @param {string} fileName
    * @param {any[]} pages
    */
   function buildFileTree(fileName, pages) {
-    /** @type {Map<string, { id:string, title:string, children:any[] }>} */
+    /** @type {Map<string, { id:string, title:string, icon:string, children:any[] }>} */
     const folders = new Map();
     /** @type {any[]} */
     const looseLeaves = [];
@@ -59,18 +157,25 @@ export function createSchPanels(host) {
         const leafTitle = parts.slice(1).join("/") || parts[parts.length - 1];
         let folder = folders.get(folderTitle);
         if (!folder) {
+          const isSheet = /schematic/i.test(folderTitle);
           folder = {
             id: `folder_${folderTitle}`,
             title: folderTitle,
+            icon: isSheet ? ICONS.sheet : ICONS.folder,
             children: [],
           };
           folders.set(folderTitle, folder);
         }
-        folder.children.push({ id: leafId, title: leafTitle });
+        folder.children.push({
+          id: leafId,
+          title: leafTitle,
+          icon: ICONS.page,
+        });
       } else {
         looseLeaves.push({
           id: leafId,
           title: parts[0] || raw,
+          icon: ICONS.page,
         });
       }
     });
@@ -80,16 +185,55 @@ export function createSchPanels(host) {
       {
         id: "design_resources",
         title: "Design Resources",
+        icon: ICONS.folder,
         children: [
           {
             id: "sch_doc",
             title: fileName || "Schematic",
+            icon: ICONS.folder,
             children: docChildren,
           },
         ],
       },
     ];
     return { fileTree, pageIndexRows };
+  }
+
+  /**
+   * 将导线端点吸附到最近元件管脚，供网络树第三层显示 REF.NUM。
+   * @param {any} page
+   * @param {{x:number,y:number}} pt
+   * @param {number} tol
+   */
+  function nearestSymbolPin(page, pt, tol) {
+    /** @type {{ groupId:number, ref:string, pinIndex:number, number:string, d:number }|null} */
+    let best = null;
+    for (const g of page.groups || []) {
+      if (!g || g.kind !== "symbol") continue;
+      const pins = g.pins || [];
+      for (let i = 0; i < pins.length; i++) {
+        const pin = pins[i] || {};
+        let x = pin.x;
+        let y = pin.y;
+        if (x == null || y == null) {
+          const c = (g.connPts || [])[i];
+          if (!c) continue;
+          x = c.x;
+          y = c.y;
+        }
+        const d = Math.hypot(pt.x - x, pt.y - y);
+        if (d <= tol && (!best || d < best.d)) {
+          best = {
+            groupId: g.id,
+            ref: String(g.title || g.id),
+            pinIndex: i,
+            number: String(pin.number || i + 1),
+            d,
+          };
+        }
+      }
+    }
+    return best;
   }
 
   function buildTrees(doc, pageIndex) {
@@ -104,43 +248,99 @@ export function createSchPanels(host) {
     const symbols = groups.filter((g) => g && g.kind === "symbol");
     const wires = groups.filter((g) => g && g.kind === "wire");
 
+    /** @type {{ id:string, index:number, groupId?:number, pinIndex?:number }[]} */
+    const objIndexRows = [];
+
     const componentTree = [
       {
         id: "comp_root",
-        title: `${page.title || "SCHEMATIC"}(${symbols.length})`,
-        children: symbols.map((g) => ({
-          id: `obj_${g.id}`,
-          title: g.value ? `${g.title} (${g.value})` : String(g.title || g.id),
-        })),
+        title: `${String(page.title || "SCHEMATIC").split("/").pop()}(${symbols.length})`,
+        icon: ICONS.sheet,
+        children: symbols.map((g) => {
+          const ref = String(g.title || g.id);
+          objIndexRows.push({ id: `obj_${g.id}`, index: Number(g.id), groupId: Number(g.id) });
+          const pinKids = (g.pins || []).map((pin, i) => {
+            const num = String((pin && pin.number) || i + 1);
+            const pinId = `pin_${g.id}_${i}`;
+            objIndexRows.push({
+              id: pinId,
+              index: Number(g.id),
+              groupId: Number(g.id),
+              pinIndex: i,
+            });
+            return {
+              id: pinId,
+              title: `${ref}.${num}`,
+              icon: ICONS.pin,
+              groupId: Number(g.id),
+              pinIndex: i,
+            };
+          });
+          return {
+            id: `obj_${g.id}`,
+            title: g.value ? `${ref} (${g.value})` : ref,
+            icon: ICONS.component,
+            children: pinKids.length ? pinKids : undefined,
+          };
+        }),
       },
     ];
 
-    /** @type {Map<string, {id:string,title:string,children:any[]}>} */
+    /** @type {Map<string, {id:string,title:string,icon:string,children:any[], _seen:Set<string>}>} */
     const netMap = new Map();
+    const pinTol = 8;
     for (const g of wires) {
       const name = String(g.title || "").trim() || `N${g.id}`;
       let node = netMap.get(name);
       if (!node) {
-        node = { id: `net_${name}`, title: name, children: [] };
+        node = {
+          id: `net_${name}`,
+          title: name,
+          icon: ICONS.net,
+          children: [],
+          _seen: new Set(),
+        };
         netMap.set(name, node);
       }
-      node.children.push({
-        id: `netpin_${g.id}`,
-        title: g.detail || g.value || `seg ${g.id}`,
-      });
+      for (const pt of g.connPts || []) {
+        if (!pt) continue;
+        const hit = nearestSymbolPin(page, pt, pinTol);
+        if (!hit) continue;
+        const pinTitle = `${hit.ref}.${hit.number}`;
+        if (node._seen.has(pinTitle)) continue;
+        node._seen.add(pinTitle);
+        const pinId = `netpin_${hit.groupId}_${hit.pinIndex}`;
+        objIndexRows.push({
+          id: pinId,
+          index: hit.groupId,
+          groupId: hit.groupId,
+          pinIndex: hit.pinIndex,
+        });
+        node.children.push({
+          id: pinId,
+          title: pinTitle,
+          icon: ICONS.pin,
+          groupId: hit.groupId,
+          pinIndex: hit.pinIndex,
+        });
+      }
     }
-    const netChildren = Array.from(netMap.values()).sort((a, b) =>
-      String(a.title).localeCompare(String(b.title))
-    );
+    const netChildren = Array.from(netMap.values())
+      .map((n) => {
+        const { _seen, ...rest } = n;
+        rest.children.sort((a, b) => String(a.title).localeCompare(String(b.title)));
+        return rest;
+      })
+      .sort((a, b) => String(a.title).localeCompare(String(b.title)));
     const netTree = [
       {
         id: "net_root",
         title: `Net(${netChildren.length})`,
+        icon: ICONS.net,
         children: netChildren,
       },
     ];
 
-    const objIndexRows = symbols.map((g) => ({ id: `obj_${g.id}`, index: Number(g.id) }));
     const pageTitle = (pages[pageIndex] && pages[pageIndex].title) || "PAGE1";
     const pageLeaf =
       String(pageTitle).indexOf("/") >= 0
@@ -244,8 +444,22 @@ export function createSchPanels(host) {
       compPinRows: pins,
     });
     if (leftApi && typeof leftApi.setData === "function") {
-      leftApi.setData({ currentComponentId: `obj_${group.id}` });
+      leftApi.setData({
+        currentComponentId:
+          pinSel >= 0 ? `pin_${group.id}_${pinSel}` : `obj_${group.id}`,
+        currentNetId: pinSel >= 0 ? `netpin_${group.id}_${pinSel}` : "",
+      });
     }
+  }
+
+  function syncHostChrome(lang) {
+    const cfg = viewCfg();
+    window.__PCBVIEW__ = Object.assign({}, window.__PCBVIEW__ || {}, cfg, {
+      theme: host.getTheme?.() || "light",
+      lang,
+      jsPluginStaticGzip: cfg.jsPluginStaticGzip || (window.__PCBVIEW__ || {}).jsPluginStaticGzip,
+      plugins: cfg.plugins || (window.__PCBVIEW__ || {}).plugins,
+    });
   }
 
   async function mountLeft() {
@@ -253,23 +467,23 @@ export function createSchPanels(host) {
     leftMount.innerHTML = "";
     const lang = host.getLang?.() === "en" ? "en" : "zh";
     try {
-      window.__PCBVIEW__ = Object.assign({}, window.__PCBVIEW__ || {}, {
-        theme: host.getTheme?.() || "light",
-        lang,
-      });
+      syncHostChrome(lang);
+      const loadText = makeEmbeddedLoader(LEFT_ID);
+      const assetBlobMap = await buildAssetBlobMap(LEFT_ID);
       leftApi = await openPluginPanel(
         `/api/plugins/${LEFT_ID}/`,
         LEFT_BUNDLE,
         leftMount,
         makeHqc(),
         undefined,
-        undefined,
+        loadText || undefined,
         {
           initialData: {
             ...buildTrees(host.getDoc(), host.getPageIndex()),
             activeTab: "files",
           },
           loadBothLocales: true,
+          assetBlobMap,
         }
       );
       host.setStatus?.(lang === "en" ? "Left panel ready" : "左侧面板就绪");
@@ -285,18 +499,17 @@ export function createSchPanels(host) {
     rightMount.innerHTML = "";
     const lang = host.getLang?.() === "en" ? "en" : "zh";
     try {
-      window.__PCBVIEW__ = Object.assign({}, window.__PCBVIEW__ || {}, {
-        theme: host.getTheme?.() || "light",
-        lang,
-      });
+      syncHostChrome(lang);
       const trees = buildTrees(host.getDoc(), host.getPageIndex());
+      const loadText = makeEmbeddedLoader(PROP_ID);
+      const assetBlobMap = await buildAssetBlobMap(PROP_ID);
       rightApi = await openPluginPanel(
         `/api/plugins/${PROP_ID}/`,
         PROP_BUNDLE,
         rightMount,
         makeHqc(),
         undefined,
-        undefined,
+        loadText || undefined,
         {
           initialData: {
             pageName: trees.pageName,
@@ -305,6 +518,7 @@ export function createSchPanels(host) {
             host_theme: trees.host_theme,
           },
           loadBothLocales: true,
+          assetBlobMap,
         }
       );
       host.setStatus?.(lang === "en" ? "Property panel ready" : "属性面板就绪");

@@ -85,6 +85,9 @@ html, body { margin: 0; height: 100%; overflow: hidden; }
   border-radius: 2px; font: inherit; padding: 0 4px;
 }
 .left-stack, .right-stack { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.left-panel, .property-panel, .right-pane {
+  flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
+}
 /* 壳层底栏 Dock：对齐 index.html / pcbView.css，勿用过小 padding。 */
 .dock-tabs {
   display: flex; gap: 0; margin: 0; padding: 0;
@@ -102,24 +105,30 @@ html, body { margin: 0; height: 100%; overflow: hidden; }
 .shell[data-theme="light"] .dock-tabs button { background: #dfe8e3; color: var(--muted); }
 .shell[data-theme="light"] .dock-tabs button.active { background: var(--accent); color: #fff; }
 
-/* HQML 内嵌页签（LeftPanel 层/显示项、Property 选择/捕捉） */
-.web-hqml-root {
-  --hq-tab-bg: #4E4E4E;
-  --hq-tab-text: #d7dee6;
+/* HQML 内嵌页签/过滤器：与在线 index.html 面板覆盖一致（离线不得另起一套观感） */
+.shell, .web-hqml-root {
+  --hq-tab-bg: #2a2f36;
+  --hq-tab-text: #c9d3de;
   --hq-tab-selected-bg: #2f8ed8;
   --hq-tab-selected-text: #ffffff;
+  --hq-control-hover-bg: #3a424e;
+  --hqml-button-selected-color: #ffffff;
+}
+.web-hqml-root {
   --hq-panel-bg: var(--panel);
+  --hq-bg: var(--panel);
   --hq-text: var(--text);
   --hq-surface: var(--panel-2);
   --hq-border: var(--line);
-  --hq-control-hover-bg: #3a4048;
 }
+.shell[data-theme="light"],
 .shell[data-theme="light"] .web-hqml-root {
   --hq-tab-bg: #D1D8E8;
-  --hq-tab-text: #163028;
-  --hq-tab-selected-bg: #2f8ed8;
-  --hq-control-hover-bg: #c5cedd;
+  --hq-tab-text: #202020;
+  --hq-tab-selected-bg: #3295E6;
+  --hq-control-hover-bg: #B6D7F2;
 }
+#pcb-props > .web-hqml-root,
 #panel-props > .web-hqml-root,
 #panel-layers > .web-hqml-root,
 #panel-browser > .web-hqml-root,
@@ -132,25 +141,72 @@ html, body { margin: 0; height: 100%; overflow: hidden; }
   min-height: 0; height: 100% !important; flex: 1 1 auto !important;
   box-sizing: border-box; overflow: hidden;
 }
+.web-hqml-root .select-tab-page[hidden] { display: none !important; }
+.web-hqml-root .select-tab-page:not([hidden]) {
+  display: flex; flex-direction: column;
+  min-height: 0; flex: 1 1 auto; overflow: hidden; box-sizing: border-box;
+}
 .web-hqml-root .web-hqml-tab-bar {
-  display: flex; flex: 0 0 auto; align-items: stretch;
-  gap: 2px; padding: 6px 8px 0; min-height: 32px;
+  display: flex; flex: 0 0 auto; gap: 2px; padding: 6px 8px 0;
   background: transparent;
 }
 .web-hqml-root .web-hqml-tab-btn {
   appearance: none; border: 0;
   background: var(--hq-tab-bg); color: var(--hq-tab-text);
-  min-width: 72px; min-height: 28px; padding: 6px 14px;
-  font: inherit; font-size: 12px; line-height: 1.2; cursor: pointer;
+  padding: 4px 12px; font: inherit; font-size: 12px; cursor: pointer;
   border-radius: 2px 2px 0 0;
 }
 .web-hqml-root .web-hqml-tab-btn.active {
-  background: var(--hq-tab-selected-bg); color: var(--hq-tab-selected-text, #fff);
+  background: var(--hq-tab-selected-bg); color: #fff;
 }
 .web-hqml-root .web-hqml-tab-pane[hidden] { display: none !important; }
 .web-hqml-root .web-hqml-tab-pane:not([hidden]) {
   flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column;
 }
+/* 与在线一致：过滤区随内容增高，按钮带边框 + selected 高亮 */
+.web-hqml-root .select-action-box {
+  display: flex; flex-direction: column; gap: 4px;
+  height: auto !important; min-height: 0 !important; max-height: none !important;
+  flex: 0 0 auto; overflow: visible; position: relative; z-index: 1;
+}
+.web-hqml-root .select-action-row {
+  display: flex; flex-direction: row; flex-wrap: wrap;
+  gap: 4px; height: auto !important; min-height: 20px; align-items: center;
+  overflow: visible;
+}
+.web-hqml-root .select-filter-button {
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 22px !important; min-height: 22px !important; max-width: 100%;
+  padding: 0 6px !important; flex: 0 0 auto;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  border: 1px solid var(--line); border-radius: 2px;
+  background: var(--hq-tab-bg); color: var(--hq-tab-text); cursor: pointer;
+  font: inherit; font-size: 11px; box-sizing: border-box;
+}
+.web-hqml-root .select-filter-button[selected="true"],
+.web-hqml-root .select-filter-button.selected {
+  background: var(--hq-tab-selected-bg); color: #fff; border-color: var(--hq-tab-selected-bg);
+}
+.web-hqml-root .select-summary { flex: 0 0 auto; }
+.web-hqml-root .select-property-table,
+.web-hqml-root .web-hqml-vtable {
+  position: relative; z-index: 0;
+  height: auto !important; min-height: 120px !important;
+  max-height: none !important; flex: 1 1 auto !important; overflow: auto;
+}
+#pcb-props .select-property-table,
+#pcb-props .web-hqml-vtable,
+#panel-props .select-property-table,
+#panel-props .web-hqml-vtable {
+  height: auto !important; min-height: 160px !important;
+  max-height: none !important; flex: 1 1 auto !important;
+}
+.web-hqml-root .select-footer { flex: 0 0 auto; }
+.web-hqml-vtable table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.web-hqml-vtable th, .web-hqml-vtable td {
+  padding: 3px 6px; border-bottom: 1px solid var(--line); text-align: left;
+}
+.web-hqml-vtable th { position: sticky; top: 0; background: var(--panel); color: var(--muted); }
 .viewport {
   position: relative; min-width: 0; background: var(--canvas-bg); overflow: hidden;
 }

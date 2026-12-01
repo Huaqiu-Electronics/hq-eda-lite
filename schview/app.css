@@ -120,6 +120,38 @@ html, body {
   min-height: 100%;
 }
 
+/* 勿用外壳 toolbar button 样式覆盖 HQML 过滤/网格压下态 */
+.dock-body .web-hqml-root button {
+  appearance: none;
+  border: 1px solid var(--hq-border, #d5dde8);
+  background: var(--hq-tab-bg, #d1d8e8);
+  color: var(--hq-tab-text, #202020);
+  height: auto;
+  min-height: 0;
+  padding: 0 4px;
+  font: inherit;
+}
+
+.dock-body .web-hqml-root button:hover {
+  border-color: var(--hq-border, #d5dde8);
+  background: var(--hq-control-hover-bg, #b6d7f2);
+  color: var(--hq-text, #1a2332);
+}
+
+.dock-body .web-hqml-root button.selected,
+.dock-body .web-hqml-root button[selected] {
+  border-color: var(--hq-tab-selected-bg, #3295e6);
+  background: var(--hq-tab-selected-bg, #3295e6);
+  color: var(--hqml-button-selected-color, #ffffff);
+}
+
+.dock-body .web-hqml-root button.selected:hover,
+.dock-body .web-hqml-root button[selected]:hover {
+  border-color: var(--hq-tab-selected-bg, #3295e6);
+  background: var(--hq-tab-selected-bg, #3295e6);
+  color: var(--hqml-button-selected-color, #ffffff);
+}
+
 .bar {
   display: flex;
   align-items: center;
@@ -203,7 +235,8 @@ button:hover, .link:hover {
   width: 100%;
   height: 100%;
   display: block;
-  cursor: grab;
+  cursor: default;
+  touch-action: none;
 }
 
 #board.dragging { cursor: grabbing; }

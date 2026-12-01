@@ -56,25 +56,42 @@
 }
 
 .filter-btn {
+  box-sizing: border-box;
   height: 22px;
   min-height: 22px;
   margin: 0;
   padding: 0 4px;
+  border: 1px solid var(--hq-border);
   border-radius: 2px;
-  background-color: var(--hq-tab-bg);
-  color: var(--hq-tab-text);
+  background-color: var(--hq-tab-bg, #d1d8e8);
+  color: var(--hq-tab-text, #202020);
   font-size: 11px;
+  cursor: pointer;
 }
 
 .filter-btn:hover {
-  background-color: var(--hq-control-hover-bg);
-  color: var(--hq-tab-selected-text);
+  background-color: var(--hq-control-hover-bg, #b6d7f2);
+  color: var(--hq-text, #1a2332);
 }
 
+.filter-btn[selected],
 .filter-btn:selected,
-.filter-btn.selected {
-  background-color: var(--hq-tab-selected-bg);
+.filter-btn.selected,
+button.filter-btn[selected],
+button.filter-btn.selected {
+  border-color: var(--hq-tab-selected-bg, #3295e6);
+  background-color: var(--hq-tab-selected-bg, #3295e6);
   color: var(--hqml-button-selected-color, #ffffff);
+}
+
+.filter-btn[selected]:hover,
+.filter-btn.selected:hover,
+button.filter-btn[selected]:hover,
+button.filter-btn.selected:hover {
+  border-color: var(--hq-tab-selected-bg, #3295e6);
+  background-color: var(--hq-tab-selected-bg, #3295e6);
+  color: var(--hqml-button-selected-color, #ffffff);
+  filter: brightness(1.05);
 }
 
 .field-row {
@@ -136,24 +153,42 @@
 }
 
 .seg-btn {
+  box-sizing: border-box;
   height: 22px;
   min-height: 22px;
   margin: 0;
   padding: 0;
+  border: 1px solid var(--hq-border);
   border-radius: 2px;
-  background-color: var(--hq-tab-bg);
-  color: var(--hq-tab-text);
+  background-color: var(--hq-tab-bg, #d1d8e8);
+  color: var(--hq-tab-text, #202020);
   font-size: 11px;
+  cursor: pointer;
 }
 
 .seg-btn:hover {
-  background-color: var(--hq-control-hover-bg);
+  background-color: var(--hq-control-hover-bg, #b6d7f2);
+  color: var(--hq-text, #1a2332);
 }
 
+.seg-btn[selected],
 .seg-btn:selected,
-.seg-btn.selected {
-  background-color: var(--hq-tab-selected-bg);
+.seg-btn.selected,
+button.seg-btn[selected],
+button.seg-btn.selected {
+  border-color: var(--hq-tab-selected-bg, #3295e6);
+  background-color: var(--hq-tab-selected-bg, #3295e6);
   color: var(--hqml-button-selected-color, #ffffff);
+}
+
+.seg-btn[selected]:hover,
+.seg-btn.selected:hover,
+button.seg-btn[selected]:hover,
+button.seg-btn.selected:hover {
+  border-color: var(--hq-tab-selected-bg, #3295e6);
+  background-color: var(--hq-tab-selected-bg, #3295e6);
+  color: var(--hqml-button-selected-color, #ffffff);
+  filter: brightness(1.05);
 }
 
 .sub-title {

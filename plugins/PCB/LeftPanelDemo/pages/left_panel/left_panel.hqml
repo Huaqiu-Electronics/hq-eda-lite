@@ -117,9 +117,9 @@
     </tab-pane>
     <tab-pane title="{{ tabViewOptions }}" name="view">
       <div class="dock-tab-page view-tab-page">
-        <div class="tree-row all-row" style="display:flex;align-items:center;height:23px">
+        <div class="tree-row all-row" style="display:flex;align-items:center;height:23px" on-click="toggleViewGray">
           <div class="all-leading-actions">
-            <img class="select-box select-icon" style="width:10px;height:10px" src="{{ viewGrayIcon }}" on-click="toggleViewGray" />
+            <img class="select-box select-icon" style="width:10px;height:10px" src="{{ viewGrayIcon }}" />
             <div class="all-label" style="width:auto;min-width:60px;height:22px;margin-left:8px">{{ viewGrayLabel }}</div>
           </div>
         </div>

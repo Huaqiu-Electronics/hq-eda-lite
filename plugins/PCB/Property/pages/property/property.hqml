@@ -25,8 +25,8 @@
       <div class="tab-page select-tab-page" style="display: flex; flex-direction: column; gap: 8px; padding: 8px">
         <div class="select-action-box" style="width: 100%; height: 218px; min-height: 218px">
           <div class="select-action-row" style="display: flex; flex-direction: row; gap: 4px">
-            <button class="select-filter-button" style="width:48px" disabled="{{ selectAllDisabled }}" on-click="enableAllSelectFilters">{{ filterAllOn }}</button>
-            <button class="select-filter-button" style="width:48px" disabled="{{ selectAllDisabled }}" on-click="disableAllSelectFilters">{{ filterAllOff }}</button>
+            <button class="select-filter-button" style="width:48px" selected="{{ selectAllOn }}" disabled="{{ selectAllDisabled }}" on-click="enableAllSelectFilters">{{ filterAllOn }}</button>
+            <button class="select-filter-button" style="width:48px" selected="{{ selectAllOff }}" disabled="{{ selectAllDisabled }}" on-click="disableAllSelectFilters">{{ filterAllOff }}</button>
           </div>
           <div class="select-action-row" style="display: flex; flex-direction: row; gap: 4px">
             <button class="select-filter-button" style="width:44px" selected="{{ selectTrack }}" selected-readonly="{{ selectTrack }}" on-click="applySelectFilterExclusions" disabled="{{ selectTrackDisabled }}" data-filter="selectTrack">{{ filterTrack }}</button>

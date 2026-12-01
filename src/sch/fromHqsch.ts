@@ -38,7 +38,14 @@ type SymGeom = {
   rects: { a: Pt; b: Pt; color?: string; filled?: boolean }[];
   ellipses: { a: Pt; b: Pt; color?: string }[];
   polys: { pts: Pt[]; color?: string; closed?: boolean }[];
-  pins: { start: Pt; hot: Pt; name: string; number: string; type: number }[];
+  pins: {
+    start: Pt;
+    hot: Pt;
+    name: string;
+    number: string;
+    pos: number;
+    type: number;
+  }[];
   texts: {
     at: Pt;
     text: string;
@@ -49,13 +56,20 @@ type SymGeom = {
   bitmaps: { a: Pt; b: Pt; src: string }[];
   bbox: { a: Pt; b: Pt } | null;
   pinNamesVisible: boolean;
+  pinNumbersVisible: boolean;
+};
+
+type PackageCell = {
+  nview: SymGeom;
+  /** pin pos → 物理管脚号（来自 cell/phy pinnum）。 */
+  pinNumByPos: Map<number, string>;
 };
 
 type PackageDef = {
   name: string;
   lib: string;
   homo: boolean;
-  cells: { nview: SymGeom }[];
+  cells: PackageCell[];
 };
 
 type DesignCache = {
@@ -458,8 +472,41 @@ function readGeomInto(sym: SymGeom, node: SList, fonts: FontTable) {
         if (val) number = val;
       }
     }
-    if (start && hot) sym.pins.push({ start, hot, name, number, type });
+    if (start && hot) sym.pins.push({ start, hot, name, number, pos, type });
   }
+}
+
+/** hot 相对 start 的朝外方向（页坐标，Y 向下）。 */
+function pinOutwardSide(
+  start: Pt,
+  hot: Pt
+): "left" | "right" | "up" | "down" {
+  const dx = hot.x - start.x;
+  const dy = hot.y - start.y;
+  if (Math.abs(dx) >= Math.abs(dy)) return dx < 0 ? "left" : "right";
+  return dy < 0 ? "up" : "down";
+}
+
+function parsePhyPinNums(phy: SList | null): Map<number, string> {
+  const map = new Map<number, string>();
+  if (!phy) return map;
+  for (const pn of children(phy, "pinnum")) {
+    const num = pn.kids[0] != null ? String(pn.kids[0]).trim() : "";
+    const pos = Number(pn.kids[1]);
+    if (!num || !isFinite(pos) || pos <= 0) continue;
+    map.set(pos | 0, num);
+  }
+  return map;
+}
+
+function resolvePinNumber(
+  pin: { pos: number; number: string },
+  pinNumByPos?: Map<number, string> | null
+): string {
+  if (pinNumByPos && pin.pos > 0 && pinNumByPos.has(pin.pos)) {
+    return String(pinNumByPos.get(pin.pos));
+  }
+  return pin.number || (pin.pos > 0 ? String(pin.pos) : "");
 }
 
 /** HQSch pin (type) → 属性面板文案。 */
@@ -499,6 +546,7 @@ function parseSymbol(node: SList, fonts: FontTable): SymGeom {
     bitmaps: [],
     bbox: null,
     pinNamesVisible: numChild(node, "pinnamevis", 1) !== 0,
+    pinNumbersVisible: numChild(node, "pinnumvis", 1) !== 0,
   };
   const bbox = child(node, "bbox");
   if (bbox) {
@@ -528,15 +576,24 @@ function parseCache(cacheNode: SList | null, fonts: FontTable): DesignCache {
       const name = listName(k);
       const lib = atomChild(k, "lib") || "";
       const homo = numChild(k, "homo", 0) === 1;
-      const cells: { nview: SymGeom }[] = [];
+      const cells: PackageCell[] = [];
       for (const cell of children(k, "cell")) {
         const nv = child(cell, "nview") || children(cell, "nview")[0];
-        if (nv) cells.push({ nview: parseSymbol(nv, fonts) });
+        if (!nv) continue;
+        cells.push({
+          nview: parseSymbol(nv, fonts),
+          pinNumByPos: parsePhyPinNums(child(cell, "phy")),
+        });
       }
       // 有的写出把 nview 直接挂在 package 下
       if (!cells.length) {
         const nv = child(k, "nview");
-        if (nv) cells.push({ nview: parseSymbol(nv, fonts) });
+        if (nv) {
+          cells.push({
+            nview: parseSymbol(nv, fonts),
+            pinNumByPos: parsePhyPinNums(child(k, "phy")),
+          });
+        }
       }
       cache.packages.push({ name, lib, homo, cells });
       continue;
@@ -592,7 +649,9 @@ function addSymbol(
   detail: string,
   showPinNames: boolean,
   theme: ThemeColors,
-  dark: boolean
+  dark: boolean,
+  pinNumByPos?: Map<number, string> | null,
+  showPinNumbers?: boolean
 ): number {
   let title = refDes;
   if (!title || title.startsWith("$")) title = sym.name;
@@ -665,6 +724,12 @@ function addSymbol(
     x0: number;
     y0: number;
   }[] = [];
+  const drawPinNums =
+    showPinNumbers != null ? !!showPinNumbers : !!sym.pinNumbersVisible;
+  const nameInset = 6;
+  const numGap = 2;
+  const numLift = 1.5;
+  const pinFont = 7;
   for (const pin of sym.pins) {
     const a = mapLocal(pin.start, locX, locY, rot, mir);
     const b = mapLocal(pin.hot, locX, locY, rot, mir);
@@ -672,8 +737,9 @@ function addSymbol(
       tagLast(page, gid, "symbolPin");
     }
     pushConn(page, gid, b);
+    const pinNumber = resolvePinNumber(pin, pinNumByPos);
     pinRows.push({
-      number: pin.number || "",
+      number: pinNumber,
       name: pin.name || "",
       type: pinTypeLabel(pin.type),
       x: b.x,
@@ -681,6 +747,7 @@ function addSymbol(
       x0: a.x,
       y0: a.y,
     });
+    const side = pinOutwardSide(a, b);
     if (
       showPinNames &&
       pin.name &&
@@ -688,14 +755,56 @@ function addSymbol(
       pin.name !== "~" &&
       !pin.name.startsWith("$")
     ) {
+      // 管脚名画在符号框内侧，与管脚水平对齐。
+      let namePos: Pt = { x: a.x, y: a.y };
+      let nameAlign: SchTextAlign = "left";
+      let nameBaseline: SchTextBaseline = "middle";
+      if (side === "left") {
+        namePos = { x: a.x + nameInset, y: a.y };
+        nameAlign = "left";
+      } else if (side === "right") {
+        namePos = { x: a.x - nameInset, y: a.y };
+        nameAlign = "right";
+      } else if (side === "up") {
+        namePos = { x: a.x, y: a.y + nameInset };
+        nameAlign = "center";
+        nameBaseline = "top";
+      } else {
+        namePos = { x: a.x, y: a.y - nameInset };
+        nameAlign = "center";
+        nameBaseline = "alphabetic";
+      }
       if (
-        pushText(
-          page,
-          { x: b.x + 2, y: b.y - 2 },
-          pin.name,
-          textInk,
-          8
-        )
+        pushText(page, namePos, pin.name, textInk, pinFont, {
+          align: nameAlign,
+          baseline: nameBaseline,
+        })
+      ) {
+        tagLast(page, gid, "symbolText");
+      }
+    }
+    if (drawPinNums && pinNumber) {
+      // 管脚号画在框外管脚短线旁（略偏上）。
+      let numPos: Pt = { x: a.x, y: a.y - numLift };
+      let numAlign: SchTextAlign = "left";
+      if (side === "left") {
+        numPos = { x: a.x - numGap, y: a.y - numLift };
+        numAlign = "right";
+      } else if (side === "right") {
+        numPos = { x: a.x + numGap, y: a.y - numLift };
+        numAlign = "left";
+      } else if (side === "up") {
+        numPos = { x: a.x + numLift, y: a.y - numGap };
+        numAlign = "left";
+      } else {
+        numPos = { x: a.x + numLift, y: a.y + numGap };
+        numAlign = "left";
+      }
+      if (
+        pushText(page, numPos, pinNumber, textInk, pinFont, {
+          align: numAlign,
+          baseline: "alphabetic",
+        })
       ) {
         tagLast(page, gid, "symbolText");
       }
@@ -936,7 +1045,9 @@ function addParts(
       pkgName,
       cell.nview.pinNamesVisible,
       theme,
-      dark
+      dark,
+      cell.pinNumByPos,
+      cell.nview.pinNumbersVisible
     );
     if (disp.showRef && disp.refOff && ref) {
       if (
@@ -1182,16 +1293,33 @@ function addDrawn(
       }
       pushConn(page, gid, p0);
       if (name && name.trim() && name !== "~" && !name.startsWith("$")) {
-        // 名写在短线外侧
-        const tx =
-          edge === dl
-            ? p1.x - 2
-            : edge === dr
-              ? p1.x + 2
-              : p1.x + 2;
-        const ty =
-          edge === db || edge === dt ? p1.y : p1.y - 2;
-        if (pushText(page, { x: tx, y: ty }, name, theme.text, 8)) {
+        // 端口名画在层次块框内侧（对齐华秋编辑器），短线在外侧。
+        const nameInset = 4;
+        let namePos: Pt = { x: p0.x, y: p0.y };
+        let nameAlign: SchTextAlign = "left";
+        let nameBaseline: SchTextBaseline = "middle";
+        if (edge === dl) {
+          namePos = { x: p0.x + nameInset, y: p0.y };
+          nameAlign = "left";
+        } else if (edge === dr) {
+          namePos = { x: p0.x - nameInset, y: p0.y };
+          nameAlign = "right";
+        } else if (edge === db) {
+          // 设计坐标底边 → flip 后为更大的 y（向下）
+          namePos = { x: p0.x, y: p0.y - nameInset };
+          nameAlign = "center";
+          nameBaseline = "alphabetic";
+        } else {
+          namePos = { x: p0.x, y: p0.y + nameInset };
+          nameAlign = "center";
+          nameBaseline = "top";
+        }
+        if (
+          pushText(page, namePos, name, theme.text, 8, {
+            align: nameAlign,
+            baseline: nameBaseline,
+          })
+        ) {
           tagLast(page, gid, "symbolText");
         }
       }

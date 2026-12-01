@@ -141,6 +141,10 @@ python3 samples/demo_restart_server.py   # 独立：post_shutdown → 再拉起
 
 # HQSch（version-4 明文 sexpr）预览：session → /schview → /api/sch/scene
 python3 samples/demo_hqsch_preview.py
+
+# 单一 HTML：session → POST /api/session/{id}/export/html（PCB + Sch）
+python3 samples/demo_export_html.py
+# → samples/out_html/{04_all_basics.pcb.html,music.sch.html}
 ```
 
 ### HQSch 预览（子集）

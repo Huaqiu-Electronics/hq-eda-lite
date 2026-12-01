@@ -271,6 +271,76 @@ function resolveAsset(src, assetBase, assetBlobMap) {
 }
 
 /**
+ * tree-view 展开状态：挂在 .web-hqml-root 上（setData 会重建 host，不能挂 host）。
+ * @type {WeakMap<Element, Map<string, { expanded:Set<string>, seeded:boolean }>>}
+ */
+const treeExpandByRoot = new WeakMap()
+
+/**
+ * @param {HTMLElement} host
+ * @param {string} dataKey
+ * @returns {{ expanded:Set<string>, seeded:boolean }}
+ */
+function getTreeExpandState(host, dataKey) {
+  const root =
+    (host && host.closest && host.closest('.web-hqml-root')) || host || document.body
+  let byKey = treeExpandByRoot.get(root)
+  if (!byKey) {
+    byKey = new Map()
+    treeExpandByRoot.set(root, byKey)
+  }
+  const key = String(dataKey || 'tree')
+  let st = byKey.get(key)
+  if (!st) {
+    // userCollapsed：用户整行点折叠后，避免 expandAncestorsOf 因旧 currentKey 又强行展开。
+    st = { expanded: new Set(), userCollapsed: new Set(), seeded: false }
+    byKey.set(key, st)
+  }
+  if (!st.userCollapsed) st.userCollapsed = new Set()
+  return st
+}
+
+/**
+ * 确保 currentKey 的祖先节点保持展开（选中叶子时不丢路径）。
+ * @param {any[]} nodes
+ * @param {string} nodeKey
+ * @param {string} childrenField
+ * @param {string} currentKey
+ * @param {Set<string>} expanded
+ * @param {Set<string>} [userCollapsed]
+ */
+function expandAncestorsOf(nodes, nodeKey, childrenField, currentKey, expanded, userCollapsed) {
+  const want = String(currentKey || '')
+  if (!want) return
+  const walk = (list, trail) => {
+    for (const n of Array.isArray(list) ? list : []) {
+      if (!n || typeof n !== 'object') continue
+      const k = String(n[nodeKey] ?? '')
+      const kids = n[childrenField]
+      const next = k ? trail.concat([k]) : trail
+      if (k && k === want) {
+        for (const a of trail) {
+          // 选中的就是该节点本身：只展开祖先，不强迫它自己展开。
+          if (userCollapsed && userCollapsed.has(a)) continue
+          expanded.add(a)
+        }
+        return true
+      }
+      if (Array.isArray(kids) && kids.length && walk(kids, next)) {
+        // 选中后代时必须展开祖先；同时清掉 userCollapsed。
+        if (k) {
+          expanded.add(k)
+          if (userCollapsed) userCollapsed.delete(k)
+        }
+        return true
+      }
+    }
+    return false
+  }
+  walk(nodes, [])
+}
+
+/**
  * 渲染 LeftPanel 风格 tree-view（可见性眼 + 色块 + 可选勾选）。
  * @param {HTMLElement} host
  * @param {object} attrs
@@ -308,12 +378,53 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap)
   const checkOff = resolveAsset(interpolate(attrs['checkbox-unchecked-src'] || '', data), assetBase, assetBlobMap)
   const expandIcon = resolveAsset(interpolate(attrs['expand-icon-src'] || '', data), assetBase, assetBlobMap)
   const collapseIcon = resolveAsset(interpolate(attrs['collapse-icon-src'] || '', data), assetBase, assetBlobMap)
+  const defaultExpandAll = String(attrs['default-expand-all'] || '') === 'true'
+  // 默认整行可展开/折叠；仅显式 false/0/off 关闭。middle=只非根层。
+  const expandOnRowClickRaw = String(attrs['expand-on-row-click'] || 'true').toLowerCase()
+  const expandOnRowClickOff =
+    expandOnRowClickRaw === 'false' || expandOnRowClickRaw === '0' || expandOnRowClickRaw === 'off'
+  const expandOnRowClickMiddleOnly = expandOnRowClickRaw === 'middle'
+  const expandOnRowClick = !expandOnRowClickOff
   const onToggle = attrs['on-toggle'] || ''
   const onSelect = attrs['on-current-change'] || ''
   const onColorClick = attrs['on-color-click'] || ''
   const onCheck = attrs['on-check-change'] || ''
   const onBadge = attrs['on-badge-toggle'] || ''
   const badgesField = attrs['badges-field'] || 'badges'
+  const currentKeyModel = attrs['current-key-model'] || ''
+
+  // setData 会重建 tree host；展开态必须挂在稳定的 .web-hqml-root 上。
+  const ui = getTreeExpandState(host, dataKey)
+  const expanded = ui.expanded
+  const userCollapsed = ui.userCollapsed
+  if (!ui.seeded) {
+    ui.seeded = true
+    const seed = (list, depth) => {
+      for (const n of Array.isArray(list) ? list : []) {
+        if (!n || typeof n !== 'object') continue
+        const kids0 = n[childrenField]
+        const has = Array.isArray(kids0) && kids0.length > 0
+        const k0 = String(n[nodeKey] ?? '')
+        if (has && k0 && (defaultExpandAll || depth === 0)) expanded.add(k0)
+        if (has) seed(kids0, depth + 1)
+      }
+    }
+    seed(nodes, 0)
+  }
+  expandAncestorsOf(nodes, nodeKey, childrenField, currentKey, expanded, userCollapsed)
+
+  function toggleRowExpand(rowKey, depth) {
+    if (!rowKey) return false
+    if (expandOnRowClickMiddleOnly && depth < 1) return false
+    if (expanded.has(rowKey)) {
+      expanded.delete(rowKey)
+      userCollapsed.add(rowKey)
+    } else {
+      expanded.add(rowKey)
+      userCollapsed.delete(rowKey)
+    }
+    return true
+  }
 
   function walk(list, depth) {
     const arr = Array.isArray(list) ? list : []
@@ -322,6 +433,7 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap)
       const key = String(node[nodeKey] ?? '')
       const kids = node[childrenField]
       const hasKids = Array.isArray(kids) && kids.length > 0
+      const isOpen = hasKids && expanded.has(key)
       const row = document.createElement('div')
       row.className = 'web-hqml-tree-row' + (key && key === currentKey ? ' current' : '')
       row.style.display = 'flex'
@@ -340,15 +452,36 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap)
       if (hasKids) {
         const exp = document.createElement('img')
         exp.className = 'web-hqml-tree-exp'
-        exp.src = expandIcon || ''
+        exp.src = (isOpen ? expandIcon : collapseIcon) || expandIcon || ''
         exp.width = 10
         exp.height = 10
         exp.alt = ''
+        exp.style.cursor = 'pointer'
+        exp.addEventListener('click', (ev) => {
+          ev.stopPropagation()
+          toggleRowExpand(key, depth)
+          renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap)
+        })
         row.appendChild(exp)
       } else {
         const pad = document.createElement('span')
         pad.style.width = '10px'
+        pad.style.flexShrink = '0'
         row.appendChild(pad)
+      }
+
+      // 目录/页/管脚等节点图标（Sch 文件树 / 元件树 / 网络树）
+      const iconRaw = node.icon || node.iconSrc || ''
+      if (iconRaw) {
+        const ic = document.createElement('img')
+        ic.className = 'web-hqml-tree-icon'
+        ic.src = resolveAsset(String(iconRaw), assetBase, assetBlobMap)
+        ic.width = 14
+        ic.height = 14
+        ic.alt = ''
+        ic.style.flexShrink = '0'
+        ic.style.objectFit = 'contain'
+        row.appendChild(ic)
       }
 
       if (showToggle) {
@@ -425,11 +558,15 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap)
       lab.style.overflow = 'hidden'
       lab.style.textOverflow = 'ellipsis'
       lab.style.whiteSpace = 'nowrap'
+      lab.style.cursor = 'pointer'
       row.appendChild(lab)
       // 供调试/宿主读取：节点业务 id（ObjectBrowser selectObject 依赖 rowId）。
       if (node.rowId != null) row.dataset.rowId = String(node.rowId)
       if (node.nodeKind != null) row.dataset.nodeKind = String(node.nodeKind)
       if (node.objectType != null) row.dataset.objectType = String(node.objectType)
+      if (hasKids) row.dataset.hasKids = '1'
+      row.dataset.treeDepth = String(depth)
+      row.dataset.nodeKey = key
 
       if (showCheckbox && !hasKids) {
         const cb = document.createElement('img')
@@ -450,6 +587,19 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap)
       }
 
       row.addEventListener('click', () => {
+        // 有子节点：整行点击即可展开/折叠（不只点最前箭头）。
+        let rowExpandedToggled = false
+        if (expandOnRowClick && hasKids) {
+          rowExpandedToggled = toggleRowExpand(key, depth)
+          // 先把 currentKey 切到本行，避免仍指向子节点时 expandAncestorsOf 再次展开。
+          if (currentKeyModel) {
+            try {
+              pathSet(data, currentKeyModel, key)
+            } catch {
+              /* ignore */
+            }
+          }
+        }
         if (onSelect) {
           callHandler(onSelect, { detail: { key, node } })
         }
@@ -467,10 +617,23 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap)
             },
           })
         }
+        if (!rowExpandedToggled) return
+        // setData 会拆掉旧 host；在稳定 root 上找到同源 dataKey 的活 host 再刷。
+        const root =
+          (host && host.closest && host.closest('.web-hqml-root')) || host
+        const safeKey = String(dataKey || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+        const liveHost =
+          (root &&
+            root.querySelector &&
+            root.querySelector(`.web-hqml-tree-host[data-tree-key="${safeKey}"]`)) ||
+          (host.isConnected ? host : null)
+        if (liveHost) {
+          renderTreeView(liveHost, attrs, data, callHandler, assetBase, assetBlobMap)
+        }
       })
 
       host.appendChild(row)
-      if (hasKids) walk(kids, depth + 1)
+      if (hasKids && isOpen) walk(kids, depth + 1)
     }
   }
 
@@ -988,6 +1151,7 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
       if (tag === 'tree-view') {
         const el = document.createElement('div')
         el.className = `${attrs.class || ''} web-hqml-tree-host`.trim()
+        el.dataset.treeKey = String(attrs.data || 'layerTree')
         if (fillHeight) el.dataset.hqmlFillHeight = 'true'
         el.style.flex = '1'
         el.style.minHeight = '0'

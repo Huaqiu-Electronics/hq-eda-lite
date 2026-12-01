@@ -39,6 +39,7 @@ import { slideTrack } from "../board/slideTrack";
 import { editViaDetailed, listBoardMetadata } from "../board/vias";
 import { exportGerberZip } from "../export/gerber";
 import { exportProjectPng, type PngExportOpts } from "../export/png";
+import { packSingleHtml } from "../export/singleHtml";
 import { SchSceneCache } from "../sch/cache";
 import { isHqschPath } from "../sch/fromHqsch";
 
@@ -237,6 +238,9 @@ class LiteServer {
     if (p === "/api/pcb/save") return this.handlePcbSave(req, res, u);
     if (p === "/api/pcb/gerber") return this.handlePcbGerber(req, res, u);
     if (p === "/api/pcb/png") return this.handlePcbPng(req, res, u);
+    if (p === "/api/pcb/html" || p === "/api/sch/html" || p === "/api/export/html") {
+      return this.handleExportHtml(req, res, u, p);
+    }
     if (p === "/api/pcb/events") return this.handleEvents(req, res, u);
     if (p === "/api/pcb/notify") return this.handleNotify(req, res, u);
     if (p === "/api/pcb/shutdown") return this.handleShutdown(req, res);
@@ -412,6 +416,9 @@ class LiteServer {
     }
     if (action === "save") {
       return this.handlePcbSave(req, res, null, id);
+    }
+    if (action === "export" && (parts[2] || "").toLowerCase() === "html") {
+      return this.handleExportHtml(req, res, null, "/api/session/export/html", id);
     }
     if (req.method === "GET") {
       const rec = this.sessions.get(id);
@@ -1162,6 +1169,175 @@ class LiteServer {
           error: String(
             e && (e as Error).message ? (e as Error).message : e
           ),
+        },
+        500
+      );
+    }
+  }
+
+  /**
+   * 导出单一自包含 HTML：PCB / Sch。
+   * 路径：POST /api/session/{id}/export/html | /api/pcb/html | /api/sch/html | /api/export/html
+   * body/query：session|path、out、theme、lang
+   * @param {import('http').IncomingMessage} req
+   * @param {import('http').ServerResponse} res
+   * @param {URL|null} u
+   * @param {string} routePath
+   * @param {string} [forcedSessionId]
+   */
+  async handleExportHtml(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    u: URL | null,
+    routePath: string,
+    forcedSessionId?: string
+  ) {
+    if (req.method !== "POST" && req.method !== "GET") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST or GET");
+      return;
+    }
+    let body: Record<string, unknown> = {};
+    if (req.method === "POST") {
+      try {
+        body = (await readJSON(req)) as Record<string, unknown>;
+      } catch (e) {
+        writeJSON(
+          res,
+          {
+            ok: false,
+            error: String(e && (e as Error).message ? (e as Error).message : e),
+          },
+          400
+        );
+        return;
+      }
+    }
+    const sessionParam =
+      forcedSessionId ||
+      String(
+        (body && body.session) ||
+          (u && u.searchParams.get("session")) ||
+          ""
+      ).trim();
+    const pathParam = String(
+      (body && (body.path || body.board)) ||
+        (u && (u.searchParams.get("path") || u.searchParams.get("board"))) ||
+        ""
+    ).trim();
+
+    let abs = "";
+    let sessionId = "";
+    try {
+      const resolved = this.resolveReadableBoard(sessionParam || null, pathParam || null);
+      abs = resolved.board;
+      sessionId = resolved.session ? resolved.session.id : "";
+    } catch (e) {
+      const err = e as { status?: number; message?: string };
+      writeJSON(
+        res,
+        { ok: false, error: String(err.message || e) },
+        err.status || 400
+      );
+      return;
+    }
+
+    const route = String(routePath || "");
+    const wantSch =
+      route.includes("/sch/") ||
+      isHqschPath(abs) ||
+      docKindOf(abs) === "sch";
+    if (route.includes("/pcb/") && wantSch) {
+      writeJSON(res, { ok: false, error: "use /api/sch/html for .hqsch" }, 400);
+      return;
+    }
+    if (route.includes("/sch/") && !wantSch) {
+      writeJSON(res, { ok: false, error: "use /api/pcb/html for board files" }, 400);
+      return;
+    }
+
+    const themeRaw = String(
+      (body && body.theme) || (u && u.searchParams.get("theme")) || "light"
+    )
+      .trim()
+      .toLowerCase();
+    const theme: "light" | "dark" =
+      themeRaw === "dark" || themeRaw === "1" ? "dark" : "light";
+    const langRaw = String(
+      (body && body.lang) || (u && u.searchParams.get("lang")) || "zh"
+    )
+      .trim()
+      .toLowerCase();
+    const lang: "zh" | "en" =
+      langRaw === "en" || langRaw === "en-us" ? "en" : "zh";
+
+    let outPath = "";
+    try {
+      outPath = pickOutputPath(body, u || undefined, [".html", ".htm"]);
+    } catch (e) {
+      writeJSON(
+        res,
+        {
+          ok: false,
+          error: String(e && (e as Error).message ? (e as Error).message : e),
+        },
+        400
+      );
+      return;
+    }
+
+    try {
+      let sceneGz: Buffer;
+      if (wantSch) {
+        let st = fs.statSync(abs);
+        sceneGz = this.schScene.getOrBuild(abs, st.mtimeMs, theme);
+      } else {
+        let st = fs.statSync(abs);
+        sceneGz = this.scene.getOrExtract(abs, st.mtimeMs);
+      }
+      if (!this.schviewRoot && wantSch) {
+        throw new Error("schview missing; ensure lite/schview exists");
+      }
+      const packed = packSingleHtml(abs, sceneGz, {
+        theme,
+        lang,
+        pcbAssetsRoot: this.assets,
+        schviewRoot: this.schviewRoot || path.join(this.assets, "..", "schview"),
+        pluginsRoot: this.plugins,
+        title: path.basename(abs, path.extname(abs)),
+      });
+      if (outPath) {
+        writeFileAtomic(outPath, packed.html);
+        writeJSON(res, {
+          ok: true,
+          path: outPath,
+          bytes: packed.bytes,
+          kind: packed.kind,
+          title: packed.title,
+          board: abs,
+          session: sessionId || undefined,
+        });
+        return;
+      }
+      const base = path.basename(abs, path.extname(abs)) || packed.kind;
+      const headers: Record<string, string> = {
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Disposition":
+          'attachment; filename="' + base + "." + packed.kind + '.html"',
+        "Content-Length": String(packed.bytes),
+        "Cache-Control": "no-store",
+        "X-PCB-Path": abs,
+        "X-HTML-Kind": packed.kind,
+      };
+      if (sessionId) headers["X-PCB-Session"] = sessionId;
+      res.writeHead(200, headers);
+      res.end(packed.html);
+    } catch (e) {
+      writeJSON(
+        res,
+        {
+          ok: false,
+          error: String(e && (e as Error).message ? (e as Error).message : e),
         },
         500
       );
