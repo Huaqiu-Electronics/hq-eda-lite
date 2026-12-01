@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "hqpcb-lite",
-    "description": "独立 Node HTTP 网关：会话（multi|single）+ Scene + 自有 web 前端 + 插件静态。仅 REST，无 Arrow/RPC / AiAgentBase。当前 sessionMode=multi。\n\n**PCB 样例**：`samples/04_all_basics.hqpcbx` → `/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx`（存在）\n\n**HQSch 样例**（version-4 sexpr）：`samples/music.HQSch` → `/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch`（存在）\n\nPCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\nSch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。",
+    "description": "独立 Node HTTP 网关：会话（multi|single）+ Scene + 自有 web 前端 + 插件静态。仅 REST，无 Arrow/RPC / AiAgentBase。当前 sessionMode=multi。\n\n**示例工程**：`samples/04_all_basics.hqpcbx`\n\n调用时请将示例路径替换为服务端板文件的绝对路径。\n\n**HQSch 样例**（version-4 sexpr）：`samples/music.HQSch` → `samples/music.HQSch`\n\nPCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\nSch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。",
     "version": "0.1.0"
   },
   "servers": [
@@ -249,7 +249,7 @@
                   "board": {
                     "type": "string",
                     "description": "绝对路径 .hqpcb / .hqpcbx / .hqsch（亦接受 path）",
-                    "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+                    "example": "samples/04_all_basics.hqpcbx"
                   },
                   "path": {
                     "type": "string"
@@ -271,14 +271,14 @@
                 "all_basics": {
                   "summary": "samples/04_all_basics.hqpcbx",
                   "value": {
-                    "board": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx",
+                    "board": "samples/04_all_basics.hqpcbx",
                     "readonly": false
                   }
                 },
                 "hqsch_music": {
                   "summary": "samples/music.HQSch",
                   "value": {
-                    "board": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch",
+                    "board": "samples/music.HQSch",
                     "readonly": true
                   }
                 }
@@ -475,7 +475,7 @@
               "type": "string"
             },
             "description": "板绝对路径（无会话时）",
-            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+            "example": "samples/04_all_basics.hqpcbx"
           }
         ],
         "responses": {
@@ -523,7 +523,7 @@
               "type": "string"
             },
             "description": ".HQSch 绝对路径",
-            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch"
+            "example": "samples/music.HQSch"
           },
           {
             "name": "theme",
@@ -620,7 +620,7 @@
             "schema": {
               "type": "string"
             },
-            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+            "example": "samples/04_all_basics.hqpcbx"
           }
         ],
         "responses": {
@@ -694,7 +694,7 @@
             "schema": {
               "type": "string"
             },
-            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+            "example": "samples/04_all_basics.hqpcbx"
           },
           {
             "name": "out",
@@ -764,7 +764,7 @@
                   },
                   "path": {
                     "type": "string",
-                    "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+                    "example": "samples/04_all_basics.hqpcbx"
                   },
                   "out": {
                     "type": "string",
@@ -777,7 +777,7 @@
                 "by_path": {
                   "summary": "按样例板路径并写盘",
                   "value": {
-                    "path": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx",
+                    "path": "samples/04_all_basics.hqpcbx",
                     "out": "/tmp/board.gerbers.zip"
                   }
                 }
@@ -833,7 +833,7 @@
             "schema": {
               "type": "string"
             },
-            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+            "example": "samples/04_all_basics.hqpcbx"
           },
           {
             "name": "out",
@@ -980,7 +980,7 @@
                   },
                   "path": {
                     "type": "string",
-                    "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+                    "example": "samples/04_all_basics.hqpcbx"
                   },
                   "out": {
                     "type": "string",
@@ -1096,7 +1096,7 @@
                 "multi": {
                   "summary": "多层写盘（按 layer 名，scale=10）",
                   "value": {
-                    "path": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx",
+                    "path": "samples/04_all_basics.hqpcbx",
                     "out": "/tmp/multi.png",
                     "scale": 10,
                     "background": "#0b132b",
@@ -1149,6 +1149,1644 @@
           }
         },
         "operationId": "export_png_post"
+      }
+    },
+    "/api/pcb/metadata": {
+      "get": {
+        "tags": [
+          "pcb"
+        ],
+        "operationId": "get_board_metadata",
+        "summary": "查询板内网络、合格过孔焊盘栈及封装符号元数据",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Board nets, qualified via padstacks, and symbol definitions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "nets",
+                    "viaPadstacks",
+                    "symbols"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "nets": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "name"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "viaPadstacks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "name",
+                          "fromLayer",
+                          "toLayer",
+                          "padDiameter",
+                          "drillDiameter",
+                          "blindBuried"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "fromLayer": {
+                            "type": "integer"
+                          },
+                          "toLayer": {
+                            "type": "integer"
+                          },
+                          "padDiameter": {
+                            "type": "number"
+                          },
+                          "drillDiameter": {
+                            "type": "number"
+                          },
+                          "blindBuried": {
+                            "type": "boolean"
+                          }
+                        }
+                      }
+                    },
+                    "symbols": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "name",
+                          "packageName",
+                          "pinCount"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "packageName": {
+                            "type": "string"
+                          },
+                          "pinCount": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query parameter or unsupported board path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Session or board file not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal or I/O error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pcb/components": {
+      "get": {
+        "tags": [
+          "pcb"
+        ],
+        "operationId": "list_components",
+        "summary": "查询器件实例",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ref",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching board components, decimal string IDs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "total",
+                    "count",
+                    "components"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "total": {
+                      "type": "integer"
+                    },
+                    "count": {
+                      "type": "integer"
+                    },
+                    "components": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "refdes",
+                          "symbolDefId",
+                          "side",
+                          "package",
+                          "x",
+                          "y",
+                          "angle",
+                          "mirrored",
+                          "layer_id",
+                          "placed",
+                          "com_def_id"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "description": "十进制字符串 64 位对象 ID"
+                          },
+                          "refdes": {
+                            "type": "string"
+                          },
+                          "symbolDefId": {
+                            "type": "string"
+                          },
+                          "side": {
+                            "type": "string",
+                            "enum": [
+                              "top",
+                              "bottom"
+                            ]
+                          },
+                          "package": {
+                            "type": "string"
+                          },
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          },
+                          "angle": {
+                            "type": "number"
+                          },
+                          "mirrored": {
+                            "type": "boolean"
+                          },
+                          "layer_id": {
+                            "type": "integer"
+                          },
+                          "placed": {
+                            "type": "boolean"
+                          },
+                          "com_def_id": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query parameter or unsupported board path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Session or board file not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal or I/O error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "pcb"
+        ],
+        "operationId": "edit_component",
+        "summary": "放置、导入新封装、平移、旋转或翻面器件",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "session",
+                  "action"
+                ],
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "place",
+                      "move"
+                    ]
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "ref": {
+                    "type": "string"
+                  },
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  },
+                  "dx": {
+                    "type": "number"
+                  },
+                  "dy": {
+                    "type": "number"
+                  },
+                  "angle": {
+                    "type": "number"
+                  },
+                  "side": {
+                    "type": "string",
+                    "enum": [
+                      "top",
+                      "bottom"
+                    ]
+                  },
+                  "fpt": {
+                    "type": "string"
+                  },
+                  "fptXml": {
+                    "type": "string"
+                  },
+                  "symbolDefId": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved to the session board",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "session",
+                    "component"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "session": {
+                      "type": "string"
+                    },
+                    "component": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "refdes",
+                        "symbolDefId",
+                        "side",
+                        "package",
+                        "x",
+                        "y",
+                        "angle",
+                        "mirrored",
+                        "layer_id",
+                        "placed",
+                        "com_def_id"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "description": "十进制字符串 64 位对象 ID"
+                        },
+                        "refdes": {
+                          "type": "string"
+                        },
+                        "symbolDefId": {
+                          "type": "string"
+                        },
+                        "side": {
+                          "type": "string",
+                          "enum": [
+                            "top",
+                            "bottom"
+                          ]
+                        },
+                        "package": {
+                          "type": "string"
+                        },
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        },
+                        "angle": {
+                          "type": "number"
+                        },
+                        "mirrored": {
+                          "type": "boolean"
+                        },
+                        "layer_id": {
+                          "type": "integer"
+                        },
+                        "placed": {
+                          "type": "boolean"
+                        },
+                        "com_def_id": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request payload, unsupported FPT content, or parameter conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Read-only session, DesignReadOnly board, or non-.hqpcbx file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown session, board/FPT file, symbol_def, or component",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "State conflict (duplicate ref, unplaced move, ambiguous target, or locked owned graphic)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal or file I/O error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pcb/vias": {
+      "get": {
+        "tags": [
+          "pcb"
+        ],
+        "operationId": "list_vias",
+        "summary": "按对象 ID 或网络查询过孔",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "netId",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching board vias, decimal string IDs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "total",
+                    "count",
+                    "vias"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "total": {
+                      "type": "integer"
+                    },
+                    "count": {
+                      "type": "integer"
+                    },
+                    "vias": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "netId",
+                          "padstackId",
+                          "name",
+                          "x",
+                          "y",
+                          "fromLayer",
+                          "toLayer",
+                          "blindBuried",
+                          "padDiameter",
+                          "drillDiameter",
+                          "fixed",
+                          "locked"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "description": "十进制字符串 64 位过孔 ID"
+                          },
+                          "netId": {
+                            "type": "string"
+                          },
+                          "padstackId": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          },
+                          "fromLayer": {
+                            "type": "integer"
+                          },
+                          "toLayer": {
+                            "type": "integer"
+                          },
+                          "blindBuried": {
+                            "type": "boolean"
+                          },
+                          "padDiameter": {
+                            "type": "number"
+                          },
+                          "drillDiameter": {
+                            "type": "number"
+                          },
+                          "fixed": {
+                            "type": "boolean"
+                          },
+                          "locked": {
+                            "type": "boolean"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query parameter or unsupported board path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Session or board file not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal or I/O error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "pcb"
+        ],
+        "operationId": "edit_via",
+        "summary": "新增、移动或删除独立过孔",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "session",
+                  "action"
+                ],
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "add",
+                      "move",
+                      "delete"
+                    ]
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  },
+                  "dx": {
+                    "type": "number"
+                  },
+                  "dy": {
+                    "type": "number"
+                  },
+                  "netId": {
+                    "type": "string"
+                  },
+                  "net": {
+                    "type": "string"
+                  },
+                  "padstackId": {
+                    "type": "string"
+                  },
+                  "padstack": {
+                    "type": "string"
+                  },
+                  "rerouteConnected": {
+                    "type": "boolean"
+                  },
+                  "detachConnected": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved to the session board",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "session",
+                    "via"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "session": {
+                      "type": "string"
+                    },
+                    "via": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "required": [
+                            "id",
+                            "netId",
+                            "padstackId",
+                            "name",
+                            "x",
+                            "y",
+                            "fromLayer",
+                            "toLayer",
+                            "blindBuried",
+                            "padDiameter",
+                            "drillDiameter",
+                            "fixed",
+                            "locked"
+                          ],
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "description": "十进制字符串 64 位过孔 ID"
+                            },
+                            "netId": {
+                              "type": "string"
+                            },
+                            "padstackId": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "x": {
+                              "type": "number"
+                            },
+                            "y": {
+                              "type": "number"
+                            },
+                            "fromLayer": {
+                              "type": "integer"
+                            },
+                            "toLayer": {
+                              "type": "integer"
+                            },
+                            "blindBuried": {
+                              "type": "boolean"
+                            },
+                            "padDiameter": {
+                              "type": "number"
+                            },
+                            "drillDiameter": {
+                              "type": "number"
+                            },
+                            "fixed": {
+                              "type": "boolean"
+                            },
+                            "locked": {
+                              "type": "boolean"
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "required": [
+                            "id",
+                            "deleted"
+                          ],
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "deleted": {
+                              "type": "boolean",
+                              "enum": [
+                                true
+                              ]
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    "affectedTracks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "pathId",
+                          "layer",
+                          "segmentIds",
+                          "addedSegmentIds",
+                          "start",
+                          "end"
+                        ],
+                        "properties": {
+                          "pathId": {
+                            "type": "string"
+                          },
+                          "layer": {
+                            "type": "integer"
+                          },
+                          "segmentIds": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "addedSegmentIds": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "start": {
+                            "type": "array",
+                            "items": {
+                              "type": "number"
+                            },
+                            "minItems": 2,
+                            "maxItems": 2
+                          },
+                          "end": {
+                            "type": "array",
+                            "items": {
+                              "type": "number"
+                            },
+                            "minItems": 2,
+                            "maxItems": 2
+                          }
+                        }
+                      }
+                    },
+                    "detachedTracks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "pathId",
+                          "layer",
+                          "segmentIds",
+                          "endpoint"
+                        ],
+                        "properties": {
+                          "pathId": {
+                            "type": "string"
+                          },
+                          "layer": {
+                            "type": "integer"
+                          },
+                          "segmentIds": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "endpoint": {
+                            "type": "array",
+                            "items": {
+                              "type": "number"
+                            },
+                            "minItems": 2,
+                            "maxItems": 2
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameters, net, or padstack selection/ambiguity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Read-only session, DesignReadOnly board, or non-.hqpcbx file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown session, board file, or via",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Via is locked, fixed, connected to copper, or has dependent objects",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal or file I/O error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pcb/track/slide": {
+      "post": {
+        "tags": [
+          "pcb"
+        ],
+        "operationId": "slide_track",
+        "summary": "平移直线段并按选项推挤过孔与修整相关走线（毫米）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "session",
+                  "pathId",
+                  "segmentId",
+                  "delta"
+                ],
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "pathId": {
+                    "type": "string"
+                  },
+                  "segmentId": {
+                    "type": "string"
+                  },
+                  "delta": {
+                    "type": "number"
+                  },
+                  "clearance": {
+                    "type": "number"
+                  },
+                  "shoveVias": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved to the session board",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "session",
+                    "track"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "session": {
+                      "type": "string"
+                    },
+                    "track": {
+                      "type": "object",
+                      "required": [
+                        "pathId",
+                        "segmentId",
+                        "layer",
+                        "segmentIds",
+                        "points",
+                        "pushedViaIds",
+                        "pushedVias",
+                        "affectedTracks"
+                      ],
+                      "properties": {
+                        "pathId": {
+                          "type": "string"
+                        },
+                        "segmentId": {
+                          "type": "string"
+                        },
+                        "layer": {
+                          "type": "integer"
+                        },
+                        "segmentIds": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "points": {
+                          "type": "array",
+                          "items": {
+                            "type": "array",
+                            "items": {
+                              "type": "number"
+                            },
+                            "minItems": 2,
+                            "maxItems": 2
+                          }
+                        },
+                        "pushedViaIds": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "pushedVias": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "id",
+                              "from",
+                              "to"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "from": {
+                                "type": "array",
+                                "items": {
+                                  "type": "number"
+                                },
+                                "minItems": 2,
+                                "maxItems": 2
+                              },
+                              "to": {
+                                "type": "array",
+                                "items": {
+                                  "type": "number"
+                                },
+                                "minItems": 2,
+                                "maxItems": 2
+                              }
+                            }
+                          }
+                        },
+                        "affectedTracks": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "pathId",
+                              "layer",
+                              "segmentIds",
+                              "addedSegmentIds",
+                              "start",
+                              "end"
+                            ],
+                            "properties": {
+                              "pathId": {
+                                "type": "string"
+                              },
+                              "layer": {
+                                "type": "integer"
+                              },
+                              "segmentIds": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "addedSegmentIds": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "start": {
+                                "type": "array",
+                                "items": {
+                                  "type": "number"
+                                },
+                                "minItems": 2,
+                                "maxItems": 2
+                              },
+                              "end": {
+                                "type": "array",
+                                "items": {
+                                  "type": "number"
+                                },
+                                "minItems": 2,
+                                "maxItems": 2
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid slide parameters or distance exceeds segment length",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Read-only session, DesignReadOnly board, or non-.hqpcbx file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown session, board file, trace path, or segment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Locked path/via, non-straight segment, insufficient clearance, or obstruction",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal or file I/O error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/pcb/track": {
@@ -1208,8 +2846,53 @@
                     "example": "GND"
                   },
                   "netId": {
-                    "type": "integer",
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "integer"
+                      }
+                    ],
                     "example": 1
+                  },
+                  "vias": {
+                    "type": "array",
+                    "description": "随该走线同事务写入的同网络过孔列表；任一失败整笔回滚",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "x",
+                        "y"
+                      ],
+                      "properties": {
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        },
+                        "padstackId": {
+                          "type": "string"
+                        },
+                        "padstack": {
+                          "type": "string"
+                        },
+                        "netId": {
+                          "oneOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "integer"
+                            }
+                          ]
+                        },
+                        "net": {
+                          "type": "string"
+                        }
+                      }
+                    }
                   }
                 }
               },
@@ -1265,7 +2948,19 @@
             "description": "已追加并写盘"
           },
           "400": {
-            "description": "参数错误 / readonly"
+            "description": "参数、角度、网络或过孔参数无效"
+          },
+          "403": {
+            "description": "会话只读、DesignReadOnly 或非 .hqpcbx 文件"
+          },
+          "404": {
+            "description": "未知会话或板文件"
+          },
+          "409": {
+            "description": "板内状态冲突"
+          },
+          "500": {
+            "description": "内部或文件 I/O 错误"
           }
         },
         "operationId": "post_api_pcb_track"
@@ -1471,7 +3166,7 @@
                   "value": {
                     "op": "project_path",
                     "args": {
-                      "path": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+                      "path": "samples/04_all_basics.hqpcbx"
                     }
                   }
                 }
@@ -1629,7 +3324,7 @@
             "schema": {
               "type": "string"
             },
-            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+            "example": "samples/04_all_basics.hqpcbx"
           },
           {
             "name": "readonly",
@@ -1673,7 +3368,7 @@
             "schema": {
               "type": "string"
             },
-            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch"
+            "example": "samples/music.HQSch"
           },
           {
             "name": "readonly",
@@ -1697,6 +3392,6 @@
       }
     }
   },
-  "x-sample-board": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx",
-  "x-sample-sch": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch"
+  "x-sample-board": "samples/04_all_basics.hqpcbx",
+  "x-sample-sch": "samples/music.HQSch"
 }

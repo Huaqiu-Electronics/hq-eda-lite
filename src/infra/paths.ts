@@ -233,6 +233,21 @@ function resolveSchviewDir(): string {
   );
 }
 
+function validateFootprintPath(abs: string): string {
+  if (!abs || typeof abs !== "string") throw new Error("fpt path required");
+  if (abs.includes("\0")) throw new Error("invalid fpt path");
+  if (!path.isAbsolute(abs)) throw new Error("fpt path must be absolute");
+  const cleaned = path.normalize(abs);
+  const base = path.basename(cleaned);
+  if (!base || base === "." || base === "..") {
+    throw new Error("invalid fpt path");
+  }
+  if (path.extname(cleaned).toLowerCase() !== ".fpt") {
+    throw new Error("expected an .fpt file (got " + path.extname(cleaned) + ")");
+  }
+  return cleaned;
+}
+
 /**
  * 导出落盘路径：必须绝对路径；可选校验扩展名。
  * @param {string} abs
@@ -284,6 +299,7 @@ export {
   resolveExtractBin,
   resolveSchviewDir,
   validateBoardPath,
+  validateFootprintPath,
   validateOutputPath,
   defaultPortFile,
   docKindOf,

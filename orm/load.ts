@@ -55,7 +55,7 @@ function loadHqpcbx(filePath: string): ProjectTables {
   const abs = path.resolve(filePath);
   const text = fs.readFileSync(abs, "utf8");
   const bag = new Map<string, Record<string, string>[]>();
-  const steps = new Map<number, Buffer>();
+  const steps = new Map<string, Buffer>();
 
   let table: string | null = null;
   let columns: { name: string; def: string }[] = [];
@@ -87,11 +87,11 @@ function loadHqpcbx(filePath: string): ProjectTables {
       const row = bindPositional(columns, splitPipe(raw)) as Record<string, string>;
       bag.get(table!)!.push(row);
       if (table === "component_def") {
-        const id = Number(row.id || 0);
+        const id = row.id;
         const cell = row.step || "";
         if (id && cell && cell.length > 8) {
           try {
-            steps.set(Math.trunc(id), decodeBlobCell(cell));
+            steps.set(id, decodeBlobCell(cell));
           } catch (_) {}
         }
       }
@@ -109,11 +109,11 @@ function loadHqpcbx(filePath: string): ProjectTables {
       }
       list.push(kv.row);
       if (kv.table === "component_def") {
-        const id = Number(kv.row.id || 0);
+        const id = kv.row.id;
         const cell = kv.row.step || "";
         if (id && cell && cell.length > 8) {
           try {
-            steps.set(Math.trunc(id), decodeBlobCell(cell));
+            steps.set(id, decodeBlobCell(cell));
           } catch (_) {}
         }
       }
@@ -140,12 +140,13 @@ function openHqpcb(filePath: string): ProjectTables {
   const db = new DatabaseSync(abs, { readOnly: true });
   /** @type {Map<string, Record<string,string>[]>} */
   const bag = new Map();
-  /** @type {Map<number, Buffer>} */
+  /** @type {Map<string, Buffer>} */
   const steps = new Map();
 
   for (const name of VIEW_TABLES) {
     try {
       const stmt = db.prepare("SELECT * FROM " + name);
+      stmt.setReadBigInts(true);
       const rows = stmt.all().map((r) => stringifyRow(r));
       bag.set(name, rows);
     } catch (_) {
@@ -154,11 +155,13 @@ function openHqpcb(filePath: string): ProjectTables {
   }
 
   try {
-    const stepRows = db.prepare("SELECT id, step FROM component_def").all();
+    const stmt = db.prepare("SELECT id, step FROM component_def");
+    stmt.setReadBigInts(true);
+    const stepRows = stmt.all();
     for (const r of stepRows) {
       if (r && r.step && r.id != null) {
         const buf = Buffer.isBuffer(r.step) ? r.step : Buffer.from(r.step);
-        if (buf.length >= 32) steps.set(Math.trunc(Number(r.id)), buf);
+        if (buf.length >= 32) steps.set(String(r.id), buf);
       }
     }
   } catch (_) {}
@@ -188,7 +191,7 @@ function stringifyRow(row: Record<string, unknown>): Record<string, string> {
   for (const k of Object.keys(row || {})) {
     const v = row[k];
     if (v == null) out[k] = "";
-    else if (Buffer.isBuffer(v)) out[k] = "\\b" + v.toString("base64") + " ";
+    else if (v instanceof Uint8Array) out[k] = "\\b" + Buffer.from(v).toString("base64") + " ";
     else out[k] = String(v);
   }
   return out;
@@ -198,7 +201,7 @@ function makeProject(
   abs: string,
   kind: string,
   bag: Map<string, Record<string, string>[]>,
-  steps: Map<number, Buffer>
+  steps: Map<string, Buffer>
 ): ProjectTables {
   return {
     path: abs,
@@ -210,8 +213,7 @@ function makeProject(
       return [...bag.keys()];
     },
     stepBlob(comDefId: string | number) {
-      const id = Math.trunc(Number(comDefId));
-      return steps.get(id) || null;
+      return steps.get(String(comDefId)) || null;
     },
   };
 }
