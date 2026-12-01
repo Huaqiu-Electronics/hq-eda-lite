@@ -1,7 +1,7 @@
 /**
  * HQSch 预览：/api/sch/scene + 左右 HQML 面板 + 深浅色 / 中英文切换。
  */
-import { createSchPanels } from "./panels.js?v=20261201m";
+import { createSchPanels } from "./panels.js?v=20261201o";
 
 const qs = new URLSearchParams(location.search);
 const sessionId = (qs.get("session") || "").trim();
@@ -9,6 +9,7 @@ const boardPath = (qs.get("path") || "").trim();
 
 const I18N = {
   zh: {
+    brand: "华秋EDA",
     notLoaded: "未加载",
     page: "页",
     fit: "适应",
@@ -34,6 +35,7 @@ const I18N = {
       `格式 ${fmt || "?"}\n页数 ${pages}\n图元 ${prims}\n组 ${groups}\n主题 ${theme}`,
   },
   en: {
+    brand: "Huaqiu EDA",
     notLoaded: "Not loaded",
     page: "Page",
     fit: "Fit",

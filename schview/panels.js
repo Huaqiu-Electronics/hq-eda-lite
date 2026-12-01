@@ -1,7 +1,7 @@
 /**
  * SchView 左右 HQML dock：挂载 builtin.sch.leftpanel / builtin.sch.property。
  */
-import { openPluginPanel } from "/webview/webHqml.js?v=sch-row-expand-1";
+import { openPluginPanel } from "/webview/webHqml.js?v=sch-row-expand-2";
 
 const LEFT_ID = "builtin.sch.leftpanel";
 const LEFT_BUNDLE = "left_panel";

@@ -376,7 +376,7 @@ function packSchHtml(
       .replace(/<link[^>]*>/gi, "");
   }
   if (!bodyHtml.trim()) {
-    bodyHtml = `<div class="app"><header class="bar"><div class="brand">SchView</div><div class="title" id="title"></div>
+    bodyHtml = `<div class="app"><header class="bar"><div class="brand" id="sch-brand" data-i18n="brand">华秋EDA</div><div class="title" id="title"></div>
 <select id="pageSel"></select>
 <button type="button" id="btnTheme">Theme</button>
 <button type="button" id="btnLang">Lang</button>
@@ -409,7 +409,7 @@ function packSchHtml(
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>${titleEsc} — SchView</title>
+<title>${titleEsc} — 华秋EDA</title>
 <style>${css}</style>
 </head>
 <body>

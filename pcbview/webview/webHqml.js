@@ -271,30 +271,26 @@ function resolveAsset(src, assetBase, assetBlobMap) {
 }
 
 /**
- * tree-view 展开状态：挂在 .web-hqml-root 上（setData 会重建 host，不能挂 host）。
- * @type {WeakMap<Element, Map<string, { expanded:Set<string>, seeded:boolean }>>}
+ * tree-view 展开状态：按 dataKey 全局保存。
+ * 不能挂在 tree host 上（setData 会拆掉）；也不能只靠 WeakMap(root)，
+ * 因为整行点击后对已脱离 DOM 的 host 再 render 会拿不到 root，导致丢状态。
+ * @type {Map<string, { expanded:Set<string>, userCollapsed:Set<string>, seeded:boolean }>}
  */
-const treeExpandByRoot = new WeakMap()
+const treeExpandByDataKey = new Map()
 
 /**
  * @param {HTMLElement} host
  * @param {string} dataKey
- * @returns {{ expanded:Set<string>, seeded:boolean }}
+ * @returns {{ expanded:Set<string>, userCollapsed:Set<string>, seeded:boolean }}
  */
 function getTreeExpandState(host, dataKey) {
-  const root =
-    (host && host.closest && host.closest('.web-hqml-root')) || host || document.body
-  let byKey = treeExpandByRoot.get(root)
-  if (!byKey) {
-    byKey = new Map()
-    treeExpandByRoot.set(root, byKey)
-  }
+  void host
   const key = String(dataKey || 'tree')
-  let st = byKey.get(key)
+  let st = treeExpandByDataKey.get(key)
   if (!st) {
     // userCollapsed：用户整行点折叠后，避免 expandAncestorsOf 因旧 currentKey 又强行展开。
     st = { expanded: new Set(), userCollapsed: new Set(), seeded: false }
-    byKey.set(key, st)
+    treeExpandByDataKey.set(key, st)
   }
   if (!st.userCollapsed) st.userCollapsed = new Set()
   return st
@@ -459,7 +455,14 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap)
         exp.style.cursor = 'pointer'
         exp.addEventListener('click', (ev) => {
           ev.stopPropagation()
-          toggleRowExpand(key, depth)
+          // 箭头不受 middle 限制，始终可点。
+          if (expanded.has(key)) {
+            expanded.delete(key)
+            userCollapsed.add(key)
+          } else {
+            expanded.add(key)
+            userCollapsed.delete(key)
+          }
           renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap)
         })
         row.appendChild(exp)
