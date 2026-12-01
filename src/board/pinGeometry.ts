@@ -1,6 +1,5 @@
 import type { Row } from "./boardEdit";
 import { pinOwners, worldPinAngle } from "./objectViews";
-import { mirroredLayers } from "./layerSpan";
 
 type Project = { rows(name: string): Row[] };
 
@@ -26,7 +25,6 @@ function normalizePadShape(rawShape: unknown, fallbackGeomType?: number): string
 // All lengths and world positions are DBU. Only the file format's rotation is in degrees.
 export function pinGeometry(project: Project) {
   const owners = pinOwners(project);
-  const mirror = mirroredLayers(project);
   const defs = new Map(project.rows("symbol_pin_def").map((r) => [r.id, r]));
   const nodes = project.rows("object_node");
   const objects = new Map(nodes.map((n) => [n.id, n.object_id]));
@@ -75,13 +73,13 @@ export function pinGeometry(project: Project) {
       const geometry = geometries.get(def?.padstack_def_id || "") || [];
       // KiCad：pad (at)/pin.abs = 孔位；offset = 孔→铜皮中心（局部）；
       // ShapePos = hole + RotCW(offset, orient)。勿用数学 CCW，否则 90° 偏孔会反号。
+      // pad_geometry.layer_id 已是板级绝对层（底面 SMD 为 B.Cu/Mask）；
+      // is_mirrored 只翻局部 offset/角度，不能再对层做 top↔bottom，否则底面焊盘会画到顶层。
       const pads = geometry.map((g) => {
         const dx = sign * (Number(g.offset_x_mm) || 0);
         const dy = Number(g.offset_y_mm) || 0;
-        const layer =
-          (sign < 0 ? mirror.get(g.layer_id) : undefined) ?? g.layer_id;
         return {
-          layer,
+          layer: g.layer_id,
           x: x + dx * cosA + dy * sinA,
           y: y - dx * sinA + dy * cosA,
           w: Number(g.width_mm) || Number(g.diameter_mm) || 0,

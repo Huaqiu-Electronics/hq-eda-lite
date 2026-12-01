@@ -1060,18 +1060,36 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
 
   tBench = benchMark("vias", tBench);
 
-  // —— graphic_path（闭合则填充，否则描边；边含弧/贝塞尔）——
+  // —— graphic_path：填充圆/多边形走 area_figure；此处一律描边（含闭合轮廓）——
+  // source_shape_type=4 圆常无 segment，按 origin + width/height 直径 parametric 输出。
+  const PATH_SHAPE_CIRCLE = 4;
   const pathMeta = new Map<
     string,
-    { layer: number; width: number; closed: boolean }
+    {
+      layer: number;
+      width: number;
+      shape: number;
+      ox: number;
+      oy: number;
+      diam: number;
+    }
   >();
   for (const row of proj.rows("graphic_path")) {
     const id = String(row.id || "").trim();
     if (!id || id === "0") continue;
+    const wStore = cellNum(row, "width_mm");
+    const hStore = cellNum(row, "height_mm");
+    const diamStore =
+      wStore > 0 && hStore > 0
+        ? Math.min(wStore, hStore)
+        : Math.max(wStore, hStore);
     pathMeta.set(id, {
       layer: cellInt(row, "layer_id"),
       width: Math.max(0.05, mm(cellNum(row, "line_width_mm", 100000)) || 0.15),
-      closed: cellInt(row, "is_closed") !== 0,
+      shape: cellInt(row, "source_shape_type"),
+      ox: cellNum(row, "origin_x_mm"),
+      oy: cellNum(row, "origin_y_mm"),
+      diam: mm(diamStore),
     });
   }
   const pathSegs = new Map<string, (SegInput & { seq: number })[]>();
@@ -1091,23 +1109,42 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     );
     pathSegs.get(pid)!.push({ ...seg, seq: cellInt(row, "seq_no") });
   }
-  for (const [pid, segs] of pathSegs) {
-    const m = pathMeta.get(pid) || { layer: 1004, width: 0.15, closed: false };
-    if (!segs.length) continue;
+  const strokeCirclePath = (
+    img: GerbvImage,
+    ox: number,
+    oy: number,
+    diamMm: number,
+    widthMm: number
+  ) => {
+    if (!(diamMm > 0)) return;
+    const wMm = Math.max(0.01, widthMm);
+    // addCircleRing 的 d 为外径（中径 = d/2 - w/2）；几何圆直径 diam → 外径 diam+w
+    if (typeof img.addCircleRing === "function") {
+      img.addCircleRing(dbuMm(ox), dbuMm(oy), diamMm + wMm, wMm);
+      return;
+    }
+    const poly = circlePoly(ox, oy, (diamMm * MM_TO_DBU) * 0.5, 64);
+    strokePoly(img, poly.xs, poly.ys, widthMm);
+  };
+  for (const [pid, m] of pathMeta) {
+    if (m.shape === PATH_SHAPE_CIRCLE && m.diam > 0) {
+      strokeCirclePath(ensure(m.layer), m.ox, m.oy, m.diam, m.width);
+      continue;
+    }
+    const segs = pathSegs.get(pid);
+    if (!segs || !segs.length) continue;
     segs.sort((a, b) => a.seq - b.seq);
-    if (m.closed) fillContourSegs(ensure(m.layer), segs);
-    else strokeSegs(ensure(m.layer), segs, m.width);
+    strokeSegs(ensure(m.layer), segs, m.width);
   }
 
-  // —— line_figure ——
-  const lineMeta = new Map<string, { layer: number; width: number; closed: boolean }>();
+  // —— line_figure（同 graphic_path：描边）——
+  const lineMeta = new Map<string, { layer: number; width: number }>();
   for (const row of proj.rows("line_figure")) {
     const id = String(row.id || "").trim();
     if (!id || id === "0") continue;
     lineMeta.set(id, {
       layer: cellInt(row, "layer_id"),
       width: Math.max(0.05, mm(cellNum(row, "line_width_mm", 100000)) || 0.15),
-      closed: cellInt(row, "is_closed") !== 0,
     });
   }
   const lineSegs = new Map<string, (SegInput & { seq: number })[]>();
@@ -1128,11 +1165,10 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     lineSegs.get(fid)!.push({ ...seg, seq: cellInt(row, "seq_no") });
   }
   for (const [fid, segs] of lineSegs) {
-    const m = lineMeta.get(fid) || { layer: 1004, width: 0.15, closed: false };
+    const m = lineMeta.get(fid) || { layer: 1004, width: 0.15 };
     if (!segs.length) continue;
     segs.sort((a, b) => a.seq - b.seq);
-    if (m.closed) fillContourSegs(ensure(m.layer), segs);
-    else strokeSegs(ensure(m.layer), segs, m.width);
+    strokeSegs(ensure(m.layer), segs, m.width);
   }
 
   tBench = benchMark("graphic_path+line", tBench);
@@ -1335,6 +1371,16 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     } catch (_) {}
     if (!(strokeMm > 0)) strokeMm = heightMm * 0.12;
     if (!(charWidthMm > 0)) charWidthMm = heightMm;
+    // KiCad EDA_TEXT::GetEffectiveTextPenWidth → ClampTextPenSize(..., strict=false)：
+    // maxPen = 0.25 * min(|size.x|, |size.y|)。字粗 pen 超过字号 1/4 时 Gerber 会夹紧
+    // （如 size 1.524×1.016、thickness 0.3048 → 0.254），导出需同口径。
+    {
+      const minGlyph = Math.min(Math.abs(heightMm), Math.abs(charWidthMm));
+      if (minGlyph > 0) {
+        const maxPen = 0.25 * minGlyph;
+        if (strokeMm > maxPen) strokeMm = maxPen;
+      }
+    }
 
     const alignRaw = String(row.text_align || "left").toLowerCase();
     const align =
