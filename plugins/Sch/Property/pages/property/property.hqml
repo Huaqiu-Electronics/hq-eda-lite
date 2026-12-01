@@ -3,7 +3,7 @@
     <!-- 选择过滤器：始终可用 -->
     <div class="section">
       <div class="section-header" style="display:flex;align-items:center" on-click="toggleSection" data-section="filter">
-        <span class="section-caret">{{ filterExpanded ? "▼" : "▶" }}</span>
+        <span class="section-caret">{{ filterExpanded ? '▼' : '▶' }}</span>
         <span class="section-title">{{ sectionFilter }}</span>
       </div>
       <div class="section-body filter-body" hq-if="filterExpanded">
@@ -21,7 +21,7 @@
     <!-- 网格：始终可用 -->
     <div class="section">
       <div class="section-header" style="display:flex;align-items:center" on-click="toggleSection" data-section="grid">
-        <span class="section-caret">{{ gridExpanded ? "▼" : "▶" }}</span>
+        <span class="section-caret">{{ gridExpanded ? '▼' : '▶' }}</span>
         <span class="section-title">{{ sectionGrid }}</span>
       </div>
       <div class="section-body" hq-if="gridExpanded">
@@ -48,13 +48,14 @@
     <div hq-if="hasSelection">
       <div class="section">
         <div class="section-header" style="display:flex;align-items:center" on-click="toggleSection" data-section="general">
-          <span class="section-caret">{{ generalExpanded ? "▼" : "▶" }}</span>
+          <span class="section-caret">{{ generalExpanded ? '▼' : '▶' }}</span>
           <span class="section-title">{{ sectionGeneral }}</span>
         </div>
         <div class="section-body" hq-if="generalExpanded">
           <virtual-list
             class="prop-list"
             items="compPropRows"
+            item-height="22"
             hq-for-item="item"
             hq-for-index="idx">
             <div class="prop-row" style="display:flex;align-items:center;height:22px">
@@ -67,7 +68,7 @@
 
       <div class="section">
         <div class="section-header" style="display:flex;align-items:center" on-click="toggleSection" data-section="pins">
-          <span class="section-caret">{{ pinsExpanded ? "▼" : "▶" }}</span>
+          <span class="section-caret">{{ pinsExpanded ? '▼' : '▶' }}</span>
           <span class="section-title">{{ sectionPins }}</span>
         </div>
         <div class="section-body" hq-if="pinsExpanded">
@@ -79,6 +80,7 @@
           <virtual-list
             class="pin-list"
             items="compPinRows"
+            item-height="22"
             hq-for-item="item"
             hq-for-index="idx">
             <div
@@ -100,7 +102,7 @@
     <div hq-if="noSelection">
       <div class="section">
         <div class="section-header" style="display:flex;align-items:center" on-click="toggleSection" data-section="page">
-          <span class="section-caret">{{ pageExpanded ? "▼" : "▶" }}</span>
+          <span class="section-caret">{{ pageExpanded ? '▼' : '▶' }}</span>
           <span class="section-title">{{ sectionPage }}</span>
         </div>
         <div class="section-body" hq-if="pageExpanded">
