@@ -261,15 +261,39 @@ type PartDisp = {
   showVal: boolean;
   refOff: Pt | null;
   valOff: Pt | null;
+  refAlign: SchTextAlign;
+  valAlign: SchTextAlign;
+  refFontHt: number;
+  valFontHt: number;
 };
 
-function parsePartDisplay(part: SList, ref: string, value: string): PartDisp {
+function parsePartDisplay(
+  part: SList,
+  ref: string,
+  value: string,
+  fonts: FontTable
+): PartDisp {
   let showRef = !!ref && !ref.startsWith("$");
   let showVal = !!value && !value.startsWith("$") && value.length <= 32;
   let refOff: Pt | null = null;
   let valOff: Pt | null = null;
+  let refAlign: SchTextAlign = "left";
+  let valAlign: SchTextAlign = "left";
+  let refFontHt = 8;
+  let valFontHt = 8;
   const attrs = child(part, "attrs");
-  if (!attrs) return { showRef, showVal, refOff, valOff };
+  if (!attrs) {
+    return {
+      showRef,
+      showVal,
+      refOff,
+      valOff,
+      refAlign,
+      valAlign,
+      refFontHt,
+      valFontHt,
+    };
+  }
   for (const aNode of attrs.kids) {
     if (!isList(aNode) || aNode.tag !== "attr") continue;
     const name = typeof aNode.kids[0] === "string" ? aNode.kids[0] : "";
@@ -287,16 +311,32 @@ function parsePartDisplay(part: SList, ref: string, value: string): PartDisp {
     if (name === "Part Reference" || name === "Reference") {
       showRef = dt !== 0 && !!ref && !ref.startsWith("$");
       if (at) refOff = at;
+      refAlign = tjToAlign(numChild(aNode, "tj", 0));
+      refFontHt = resolveFontHt(aNode, fonts, null, null, 8);
     } else if (name === "Value") {
       showVal =
         dt !== 0 && !!value && !value.startsWith("$") && value.length <= 32;
       if (at) valOff = at;
+      valAlign = tjToAlign(numChild(aNode, "tj", 0));
+      valFontHt = resolveFontHt(aNode, fonts, null, null, 8);
     }
   }
-  return { showRef, showVal, refOff, valOff };
+  return {
+    showRef,
+    showVal,
+    refOff,
+    valOff,
+    refAlign,
+    valAlign,
+    refFontHt,
+    valFontHt,
+  };
 }
 
-/** 实例属性局部偏移 → 预览坐标（对齐 SchDtoBuild）。 */
+/**
+ * 实例属性局部偏移 → 预览坐标（对齐 SchDtoBuild）。
+ * attr(at) 是文本框顶角；绘制须用 textBaseline=top，勿用 alphabetic（会整体上偏约字高）。
+ */
 function partAttrPreview(partAt: Pt, off: Pt): Pt {
   return { x: partAt.x + off.x, y: flipY(partAt.y - off.y) };
 }
@@ -1018,7 +1058,8 @@ function addParts(
   cache: DesignCache,
   page: SchPageDto,
   theme: ThemeColors,
-  dark: boolean
+  dark: boolean,
+  fonts: FontTable
 ) {
   for (const part of children(pageNode, "part")) {
     const pkgName = atomChild(part, "pkg") || "";
@@ -1032,7 +1073,7 @@ function addParts(
     const value = atomChild(part, "value") || "";
     const rot = numChild(part, "rot", 0);
     const mir = numChild(part, "mirror", 0);
-    const disp = parsePartDisplay(part, ref, value);
+    const disp = parsePartDisplay(part, ref, value, fonts);
     const gid = addSymbol(
       page,
       cell.nview,
@@ -1050,27 +1091,24 @@ function addParts(
       cell.nview.pinNumbersVisible
     );
     if (disp.showRef && disp.refOff && ref) {
+      const pos = partAttrPreview(at, disp.refOff);
       if (
-        pushText(
-          page,
-          partAttrPreview(at, disp.refOff),
-          ref,
-          theme.text,
-          8
-        )
+        pushText(page, pos, ref, theme.text, disp.refFontHt, {
+          align: disp.refAlign,
+          // attr(at)=顶角；alphabetic 会把整块字上抬约一个字高（观感偏 8~10 mil）。
+          baseline: "top",
+        })
       ) {
         tagLast(page, gid, "symbolText");
       }
     }
     if (disp.showVal && disp.valOff && value) {
+      const pos = partAttrPreview(at, disp.valOff);
       if (
-        pushText(
-          page,
-          partAttrPreview(at, disp.valOff),
-          value,
-          theme.text,
-          8
-        )
+        pushText(page, pos, value, theme.text, disp.valFontHt, {
+          align: disp.valAlign,
+          baseline: "top",
+        })
       ) {
         tagLast(page, gid, "symbolText");
       }
@@ -1384,7 +1422,7 @@ function projectPage(
   const page = emptyPage(title || listName(pageNode) || "PAGE");
   addPageGfx(pageNode, page, theme, dark, fonts);
   addWires(pageNode, page, theme);
-  addParts(pageNode, cache, page, theme, dark);
+  addParts(pageNode, cache, page, theme, dark, fonts);
   addDrawn(pageNode, page, theme, dark);
   addSymbolInsts(pageNode, cache, page, theme, dark, fonts);
   if (page.box) {

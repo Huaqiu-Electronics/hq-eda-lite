@@ -1,7 +1,7 @@
 /**
  * HQSch 预览：/api/sch/scene + 左右 HQML 面板 + 深浅色 / 中英文切换。
  */
-import { createSchPanels } from "./panels.js?v=20261201o";
+import { createSchPanels } from "./panels.js?v=20261201p";
 
 const qs = new URLSearchParams(location.search);
 const sessionId = (qs.get("session") || "").trim();
@@ -201,6 +201,87 @@ function distPointSeg(px, py, ax, ay, bx, by) {
   let t = ((px - ax) * dx + (py - ay) * dy) / len2;
   t = Math.max(0, Math.min(1, t));
   return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+/** 电气吸附容差（页坐标）。 */
+const PIN_CONNECT_TOL = 8;
+
+/**
+ * @param {string|number|null|undefined} type
+ * @returns {boolean}
+ */
+function isPowerPinType(type) {
+  const s = String(type || "").trim().toLowerCase();
+  return s === "power" || s === "7";
+}
+
+/**
+ * 收集已接到导线端点/线段或其他管脚热点的 pin 键：`${groupId}:${pinIndex}`。
+ * @param {any} page
+ * @returns {Set<string>}
+ */
+function buildConnectedPinKeys(page) {
+  /** @type {Set<string>} */
+  const connected = new Set();
+  const tol = PIN_CONNECT_TOL;
+  /** @type {{ gid:number, i:number, x:number, y:number }[]} */
+  const pins = [];
+  for (const g of page.groups || []) {
+    if (!g || g.kind !== "symbol") continue;
+    const list = g.pins || [];
+    for (let i = 0; i < list.length; i++) {
+      const pin = list[i];
+      if (!pin || pin.x == null || pin.y == null) continue;
+      pins.push({ gid: g.id, i, x: Number(pin.x), y: Number(pin.y) });
+    }
+  }
+  /** @type {{ x:number, y:number }[]} */
+  const hotPts = [];
+  /** @type {{ a:{x:number,y:number}, b:{x:number,y:number} }[]} */
+  const wireSegs = [];
+  for (const g of page.groups || []) {
+    if (!g) continue;
+    if (g.kind === "wire") {
+      const cps = g.connPts || [];
+      for (const c of cps) {
+        if (c && c.x != null && c.y != null) hotPts.push({ x: c.x, y: c.y });
+      }
+      if (cps.length >= 2 && cps[0] && cps[1]) {
+        wireSegs.push({ a: cps[0], b: cps[1] });
+      }
+    } else if (g.power && Array.isArray(g.connPts)) {
+      for (const c of g.connPts) {
+        if (c && c.x != null && c.y != null) hotPts.push({ x: c.x, y: c.y });
+      }
+    }
+  }
+  for (const pin of pins) {
+    const key = pin.gid + ":" + pin.i;
+    for (const h of hotPts) {
+      if (Math.hypot(pin.x - h.x, pin.y - h.y) <= tol) {
+        connected.add(key);
+        break;
+      }
+    }
+    if (connected.has(key)) continue;
+    for (const seg of wireSegs) {
+      if (distPointSeg(pin.x, pin.y, seg.a.x, seg.a.y, seg.b.x, seg.b.y) <= tol) {
+        connected.add(key);
+        break;
+      }
+    }
+  }
+  for (let i = 0; i < pins.length; i++) {
+    for (let j = i + 1; j < pins.length; j++) {
+      const a = pins[i];
+      const b = pins[j];
+      if (Math.hypot(a.x - b.x, a.y - b.y) <= tol) {
+        connected.add(a.gid + ":" + a.i);
+        connected.add(b.gid + ":" + b.i);
+      }
+    }
+  }
+  return connected;
 }
 
 function hitTestPin(wx, wy) {
@@ -879,6 +960,35 @@ function paintSelectBand() {
   ctx.restore();
 }
 
+/**
+ * 非 Power 管脚若未接到导线/其他管脚，在热点画 5×5 未连接框。
+ * @param {any} page
+ */
+function paintNoConnectMarkers(page) {
+  if (!filterAllows("noConnect")) return;
+  const connected = buildConnectedPinKeys(page);
+  const color = theme === "dark" ? "#ff5a5a" : "#e02020";
+  const half = 2.5 * camera.scale;
+  const lw = Math.max(1, Math.min(2, camera.scale * 0.12 + 0.7));
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = lw;
+  ctx.setLineDash([]);
+  for (const g of page.groups || []) {
+    if (!g || g.kind !== "symbol") continue;
+    const pins = g.pins || [];
+    for (let i = 0; i < pins.length; i++) {
+      const pin = pins[i];
+      if (!pin || pin.x == null || pin.y == null) continue;
+      if (isPowerPinType(pin.type)) continue;
+      if (connected.has(g.id + ":" + i)) continue;
+      const s = worldToScreen(pin.x, pin.y);
+      ctx.strokeRect(s.x - half, s.y - half, half * 2, half * 2);
+    }
+  }
+  ctx.restore();
+}
+
 function paint() {
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
@@ -886,6 +996,7 @@ function paint() {
   const page = currentPage();
   paintGrid(page);
   for (const p of page.prims || []) paintPrim(p);
+  paintNoConnectMarkers(page);
   paintSelection(page);
   paintSelectBand();
 }
