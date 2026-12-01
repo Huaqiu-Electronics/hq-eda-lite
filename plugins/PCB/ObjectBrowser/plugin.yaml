@@ -1,0 +1,29 @@
+id: builtin.object_browser
+name: Object Browser
+version: 0.1.0
+runtime: javascript
+entry:
+  - object_browser_components.js
+  - object_browser_nets.js
+  - object_browser_padstacks.js
+  - object_browser_query.js
+  - object_browser_host.js
+  - main.js
+permissions:
+  - io::read
+i18n:
+  defaultLocale: en-US
+  locales:
+    - en-US
+    - zh-CN
+# Release 预编译见 sync.cmake（object_browser）。
+pages:
+  object_browser: pages/object_browser/object_browser
+# 宿主按 key=project 打开；内容由 openCommand 注入左侧 Object Browser 宿主。
+panels:
+  - key: project
+    titleKey: menu.object_browser
+    title: Object Browser
+    area: left
+    lazyContent: true
+    openCommand: builtin.object_browser.open

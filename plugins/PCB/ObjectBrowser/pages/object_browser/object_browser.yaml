@@ -1,0 +1,103 @@
+title: "Object Browser"
+modal: false
+scroll:
+  enabled: false
+data:
+  objectTypeLabel: "Object type"
+  componentsOptionText: "Components"
+  footprintsOptionText: "Footprints"
+  groupsOptionText: "Groups"
+  netsOptionText: "Nets"
+  padstacksOptionText: "Padstacks"
+  objectType: "components"
+  showComponents: true
+  showFootprints: false
+  showGroups: false
+  showNets: false
+  showPadstacks: false
+  dimLabel: "Dim"
+  selectLabel: "Select"
+  zoomLabel: "Zoom"
+  clearSelectionLabel: "Clear Selection"
+  allComponentsText: "<All Components>"
+  allFootprintsText: "<All Footprints>"
+  allNetsText: "<All Nets>"
+  allText: "All"
+  throughPinText: "Through pin"
+  smdPinText: "SMD pin"
+  testpointText: "Testpoint"
+  viaText: "Via"
+  mechanicalText: "Mechanical"
+  toolingText: "Tooling"
+  mountingText: "Mounting"
+  fiducialText: "Fiducial"
+  bondFingerText: "Bond finger"
+  diePadText: "Die pad"
+  checkboxCheckedIcon: "icons/black/checked.png"
+  checkboxUncheckedIcon: "icons/black/unchecked.png"
+  dimIcon: "icons/black/unchecked.png"
+  selectIcon: "icons/black/checked.png"
+  zoomIcon: "icons/black/checked.png"
+  clearSelectionIcon: "icons/black/checked.png"
+  dimEnabled: false
+  selectEnabled: true
+  zoomEnabled: true
+  clearSelectionEnabled: true
+  componentTypesLabel: "Component Types"
+  componentsLabel: "Components"
+  footprintTypesLabel: "Footprint Types"
+  footprintsLabel: "Footprints"
+  groupTypesLabel: "Group Types"
+  netTypesLabel: "Net Classes/Groups"
+  netsLabel: "Nets/ENets"
+  padstackTypesLabel: "Padstack Types"
+  padstacksLabel: "Padstacks"
+  instancesLabel: "Instances"
+  componentTypesTitle: "(0) Component Types"
+  componentsTitle: "(0) Components"
+  componentTypeSearch: ""
+  componentNameSearch: ""
+  componentTreeExpandIcon: "icons/expand.png"
+  componentTreeCollapseIcon: "icons/collapse.png"
+  componentTypeRows: []
+  componentTypeSource: []
+  componentTree: []
+  componentTreeSource: []
+  selectedComponentKey: ""
+  componentDataRevision: "0"
+  footprintTypesTitle: "(0) Footprint Types"
+  footprintsTitle: "(0) Footprints"
+  footprintTypeSearch: ""
+  footprintNameSearch: ""
+  footprintTypeRows: []
+  footprintTypeSource: []
+  footprintTree: []
+  footprintTreeSource: []
+  selectedFootprintKey: ""
+  groupTypesTitle: "(0) Group Types"
+  groupTypeSearch: ""
+  groupTypeRows: []
+  groupTypeSource: []
+  netTypesTitle: "(0) Net Classes/Groups"
+  netsTitle: "(0) Nets"
+  netTypeSearch: ""
+  netNameSearch: ""
+  netTypeRows: []
+  netTypeSource: []
+  netTree: []
+  netTreeSource: []
+  selectedNetKey: ""
+  padstackTypesTitle: "(0) Padstack Types"
+  padstacksTitle: "(0) Padstacks"
+  padstackInstancesTitle: "(0) Instances"
+  padstackTypeSearch: ""
+  padstackNameSearch: ""
+  padstackInstanceSearch: ""
+  padstackTypeRows: []
+  padstackTypeSource: []
+  padstackRows: []
+  padstackSource: []
+  padstackInstanceRows: []
+  padstackInstanceSource: []
+  selectedPadTypeKey: ""
+  selectedPadstackKey: ""
