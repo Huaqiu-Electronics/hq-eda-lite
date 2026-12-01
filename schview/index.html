@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>SchView — hqpcb-lite</title>
+  <link rel="stylesheet" href="/schview/app.css"/>
+</head>
+<body>
+  <div class="app">
+    <header class="bar">
+      <div class="brand">SchView</div>
+      <div class="title" id="title" data-i18n="notLoaded">未加载</div>
+      <label class="page-pick">
+        <span data-i18n="page">页</span>
+        <select id="pageSel"></select>
+      </label>
+      <div class="actions">
+        <button type="button" id="btnTheme" data-i18n-title="themeTitle" title="切换深色/浅色">浅色</button>
+        <button type="button" id="btnLang" data-i18n-title="langTitle" title="Switch language">中文</button>
+        <button type="button" id="btnFit" data-i18n="fit" data-i18n-title="fitTitle" title="适应窗口">适应</button>
+        <button type="button" id="btnReload" data-i18n="reload" data-i18n-title="reloadTitle" title="重新加载">刷新</button>
+        <a class="link" href="/swagger" target="_blank" rel="noopener">API</a>
+      </div>
+    </header>
+    <main class="stage">
+      <canvas id="board"></canvas>
+      <aside class="hud" id="hud" data-i18n="loading">加载中…</aside>
+    </main>
+    <footer class="status" id="status">ready</footer>
+  </div>
+  <script type="module" src="/schview/app.js"></script>
+</body>
+</html>

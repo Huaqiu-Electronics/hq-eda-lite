@@ -2,6 +2,7 @@
 """hqpcb-lite REST 客户端（由 scripts/gen-python-client.js 根据 OpenAPI 生成，勿手改）。"""
 from __future__ import annotations
 
+import gzip
 import json
 from typing import Any, Dict, Optional
 from urllib.error import HTTPError, URLError
@@ -9,6 +10,7 @@ from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 SAMPLE_BOARD = "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+SAMPLE_SCH = "/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch"
 OPENAPI_TITLE = "hqpcb-lite"
 OPENAPI_VERSION = "0.1.0"
 
@@ -62,14 +64,20 @@ class HqpcbLiteClient:
             with urlopen(req, timeout=self.timeout) as resp:
                 blob = resp.read()
                 ctype = (resp.headers.get("Content-Type") or "").lower()
+                cenc = (resp.headers.get("Content-Encoding") or "").lower()
                 if raw:
                     return blob
+                if "gzip" in cenc or (len(blob) >= 2 and blob[0] == 0x1F and blob[1] == 0x8B):
+                    try:
+                        blob = gzip.decompress(blob)
+                    except Exception:
+                        pass
                 if "application/json" in ctype or (blob[:1] in (b"{", b"[")):
                     try:
                         return json.loads(blob.decode("utf-8"))
                     except Exception:
                         return blob
-                if ctype.startswith("text/") or "javascript" in ctype:
+                if ctype.startswith("text/") or "javascript" in ctype or "ndjson" in ctype:
                     return blob.decode("utf-8", errors="replace")
                 return blob
         except HTTPError as e:
@@ -110,7 +118,7 @@ class HqpcbLiteClient:
         return self._request("GET", path, json_body=payload, **kwargs)
 
     def create_session(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
-        """申请会话（一会话 = 一板 + 一 viewUrl） (POST /api/session)."""
+        """申请会话（一会话 = 一文档 + 一 viewUrl） (POST /api/session)."""
         path = "/api/session"
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
@@ -135,6 +143,19 @@ class HqpcbLiteClient:
             q["session"] = str(session)
         if path is not None:
             q["path"] = str(path)
+        payload = None
+        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+
+    def get_sch_scene(self, session: Optional[str] = None, path: Optional[str] = None, theme: Optional[str] = None, **kwargs: Any) -> Any:
+        """HQSch Scene（gzip JSON，fmt=sch-dto-1） (GET /api/sch/scene)."""
+        path = "/api/sch/scene"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if path is not None:
+            q["path"] = str(path)
+        if theme is not None:
+            q["theme"] = str(theme)
         payload = None
         return self._request("GET", path, query=q, json_body=payload, **kwargs)
 
@@ -297,6 +318,23 @@ class HqpcbLiteClient:
         payload = None
         return self._request("GET", path, query=q, json_body=payload, **kwargs)
 
+    def get_schview(self, session: Optional[str] = None, path: Optional[str] = None, readonly: Optional[str] = None, **kwargs: Any) -> Any:
+        """lite HQSch 查看器 (GET /schview)."""
+        path = "/schview"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if path is not None:
+            q["path"] = str(path)
+        if readonly is not None:
+            q["readonly"] = str(readonly)
+        payload = None
+        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+
     def create_session_sample(self, readonly: bool = False) -> Any:
         """用捆绑样例 samples/04_all_basics.hqpcbx 申请会话。"""
         return self.create_session(body={"board": SAMPLE_BOARD, "readonly": bool(readonly)})
+
+    def create_session_sample_sch(self, readonly: bool = True) -> Any:
+        """用捆绑样例 samples/music.HQSch 申请原理图会话。"""
+        return self.create_session(body={"board": SAMPLE_SCH, "readonly": bool(readonly)})

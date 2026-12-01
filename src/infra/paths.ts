@@ -201,12 +201,36 @@ function resolveExtractBin() {
 function validateBoardPath(abs) {
   if (!path.isAbsolute(abs)) throw new Error("path must be absolute");
   const ext = path.extname(abs).toLowerCase();
-  if (ext !== ".hqpcb" && ext !== ".hqpcbx") {
-    throw new Error("only .hqpcb / .hqpcbx supported (got " + ext + ")");
+  if (ext !== ".hqpcb" && ext !== ".hqpcbx" && ext !== ".hqsch") {
+    throw new Error(
+      "only .hqpcb / .hqpcbx / .hqsch supported (got " + ext + ")"
+    );
   }
   const cleaned = path.normalize(abs);
   const base = path.basename(cleaned);
   if (base === "." || base === "..") throw new Error("invalid path");
+}
+
+/** 文档类型：PCB 板或原理图。 */
+function docKindOf(abs: string): "pcb" | "sch" {
+  return path.extname(abs).toLowerCase() === ".hqsch" ? "sch" : "pcb";
+}
+
+/**
+ * schview 静态资源根（lite/schview 或 dist/schview）。
+ * @returns {string}
+ */
+function resolveSchviewDir(): string {
+  const candidates = [
+    path.join(liteRoot(), "schview"),
+    path.join(packageRoot(), "schview"),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(path.join(c, "index.html"))) return c;
+  }
+  throw new Error(
+    "schview not found under " + liteRoot() + " (need schview/index.html)"
+  );
 }
 
 /**
@@ -258,9 +282,11 @@ export {
   resolveAssetsDir,
   resolvePluginsRoot,
   resolveExtractBin,
+  resolveSchviewDir,
   validateBoardPath,
   validateOutputPath,
   defaultPortFile,
+  docKindOf,
   isAssetsDir,
   isPluginsRoot,
 };

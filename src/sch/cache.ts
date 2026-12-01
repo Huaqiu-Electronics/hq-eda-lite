@@ -1,0 +1,43 @@
+/**
+ * HQSch scene gzip 缓存（mtime + theme 命中）。
+ */
+import fs from "fs";
+import { hqschSceneToGzip, loadHqschScene } from "./fromHqsch";
+
+class SchSceneCache {
+  map: Map<string, { mtimeMs: number; gzip: Buffer }>;
+
+  constructor() {
+    this.map = new Map();
+  }
+
+  clear() {
+    this.map.clear();
+  }
+
+  /**
+   * @param absSch 绝对路径
+   * @param mtimeMs 文件 mtime
+   * @param theme light | dark
+   */
+  getOrBuild(
+    absSch: string,
+    mtimeMs: number,
+    theme: "light" | "dark" = "light"
+  ): Buffer {
+    const key = absSch + "::" + theme;
+    const hit = this.map.get(key);
+    if (hit && hit.mtimeMs === mtimeMs && hit.gzip && hit.gzip.length) {
+      return hit.gzip;
+    }
+    if (!fs.existsSync(absSch)) {
+      throw new Error("HQSch not found: " + absSch);
+    }
+    const doc = loadHqschScene(absSch, { dark: theme === "dark" });
+    const gzip = hqschSceneToGzip(doc);
+    this.map.set(key, { mtimeMs, gzip });
+    return gzip;
+  }
+}
+
+export { SchSceneCache };

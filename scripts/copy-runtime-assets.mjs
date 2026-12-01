@@ -389,6 +389,7 @@ function main() {
   const jobs = [
     { name: "web", required: true },
     { name: "pcbview", required: false, filter: pcbviewFilter },
+    { name: "schview", required: false },
     { name: "plugins", required: false },
   ];
 

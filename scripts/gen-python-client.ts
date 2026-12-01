@@ -5,7 +5,11 @@
  */
 import fs from "fs";
 import path from "path";
-import { buildOpenApi, sampleBoardPath } from "../src/http/openapi";
+import {
+  buildOpenApi,
+  sampleBoardPath,
+  sampleSchPath,
+} from "../src/http/openapi";
 
 const LITE_ROOT = path.resolve(__dirname, "..");
 const OUT_PKG = path.join(LITE_ROOT, "client", "python", "hqpcb_lite");
@@ -20,6 +24,7 @@ const OP_ID_TABLE = {
   "get /api/session/{id}": "get_session",
   "delete /api/session/{id}": "delete_session",
   "get /api/pcb/scene": "get_scene",
+  "get /api/sch/scene": "get_sch_scene",
   "get /api/pcb/step": "get_step",
   "get /api/pcb/events": "get_events",
   "post /api/pcb/notify": "post_notify",
@@ -36,6 +41,7 @@ const OP_ID_TABLE = {
   "get /openapi.json": "get_openapi",
   "get /swagger": "get_swagger",
   "get /pcbview": "get_pcbview",
+  "get /schview": "get_schview",
 };
 
 /**
@@ -199,6 +205,7 @@ function renderClient(doc) {
     '"""hqpcb-lite REST 客户端（由 scripts/gen-python-client.js 根据 OpenAPI 生成，勿手改）。"""',
     "from __future__ import annotations",
     "",
+    "import gzip",
     "import json",
     "from typing import Any, Dict, Optional",
     "from urllib.error import HTTPError, URLError",
@@ -206,6 +213,7 @@ function renderClient(doc) {
     "from urllib.request import Request, urlopen",
     "",
     "SAMPLE_BOARD = " + pyStr(sample),
+    "SAMPLE_SCH = " + pyStr(sampleSchPath()),
     "OPENAPI_TITLE = " + pyStr((doc.info && doc.info.title) || "hqpcb-lite"),
     "OPENAPI_VERSION = " + pyStr((doc.info && doc.info.version) || ""),
     "",
@@ -259,14 +267,20 @@ function renderClient(doc) {
     "            with urlopen(req, timeout=self.timeout) as resp:",
     "                blob = resp.read()",
     '                ctype = (resp.headers.get("Content-Type") or "").lower()',
+    '                cenc = (resp.headers.get("Content-Encoding") or "").lower()',
     "                if raw:",
     "                    return blob",
+    '                if "gzip" in cenc or (len(blob) >= 2 and blob[0] == 0x1F and blob[1] == 0x8B):',
+    "                    try:",
+    "                        blob = gzip.decompress(blob)",
+    "                    except Exception:",
+    "                        pass",
     '                if "application/json" in ctype or (blob[:1] in (b"{", b"[")):',
     "                    try:",
     '                        return json.loads(blob.decode("utf-8"))',
     "                    except Exception:",
     "                        return blob",
-    '                if ctype.startswith("text/") or "javascript" in ctype:',
+    '                if ctype.startswith("text/") or "javascript" in ctype or "ndjson" in ctype:',
     '                    return blob.decode("utf-8", errors="replace")',
     "                return blob",
     "        except HTTPError as e:",
@@ -292,6 +306,10 @@ function renderClient(doc) {
     "    def create_session_sample(self, readonly: bool = False) -> Any:",
     '        """用捆绑样例 samples/04_all_basics.hqpcbx 申请会话。"""',
     '        return self.create_session(body={"board": SAMPLE_BOARD, "readonly": bool(readonly)})',
+    "",
+    "    def create_session_sample_sch(self, readonly: bool = True) -> Any:",
+    '        """用捆绑样例 samples/music.HQSch 申请原理图会话。"""',
+    '        return self.create_session(body={"board": SAMPLE_SCH, "readonly": bool(readonly)})',
     "",
   ].join("\n");
 }
@@ -319,9 +337,9 @@ function main() {
     [
       "# -*- coding: utf-8 -*-",
       '"""hqpcb-lite Python 客户端（OpenAPI 生成）。"""',
-      "from .client import SAMPLE_BOARD, HqpcbLiteClient, HqpcbLiteError",
+      "from .client import SAMPLE_BOARD, SAMPLE_SCH, HqpcbLiteClient, HqpcbLiteError",
       "",
-      '__all__ = ["HqpcbLiteClient", "HqpcbLiteError", "SAMPLE_BOARD"]',
+      '__all__ = ["HqpcbLiteClient", "HqpcbLiteError", "SAMPLE_BOARD", "SAMPLE_SCH"]',
       "",
     ].join("\n"),
     "utf8"
@@ -336,13 +354,16 @@ function main() {
       "```python",
       "import sys",
       "sys.path.insert(0, 'client/python')",
-      "from hqpcb_lite import HqpcbLiteClient, SAMPLE_BOARD",
+      "from hqpcb_lite import HqpcbLiteClient, SAMPLE_BOARD, SAMPLE_SCH",
       "",
       "c = HqpcbLiteClient('http://127.0.0.1:PORT')",
       "print(c.get_health())",
       "s = c.create_session_sample()",
       "sid = s['session']['id']",
       "scene = c.get_scene(session=sid, raw=True)",
+      "",
+      "sch = c.create_session_sample_sch()",
+      "sch_scene = c.get_sch_scene(session=sch['session']['id'])",
       "```",
       "",
     ].join("\n"),

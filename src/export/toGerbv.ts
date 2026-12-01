@@ -32,6 +32,14 @@ import {
 
 const MM_TO_INCH = 1 / 25.4;
 const MM_TO_DBU = 1e6;
+const BENCH = process.env.GERBER_BENCH === "1";
+
+function benchMark(label: string, t0: bigint): bigint {
+  if (!BENCH) return t0;
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  console.error(`[gerber-bench] ${label} ${ms.toFixed(0)}ms`);
+  return process.hrtime.bigint();
+}
 
 function mm(v: number): number {
   return v / MM_TO_DBU;
@@ -427,6 +435,7 @@ function isHoleContour(contourType: number): boolean {
  * 工程表 → 各层 gerbv image（坐标已换算为 inch）。
  */
 function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
+  let tBench = process.hrtime.bigint();
   const gerbv = loadGerbvNative();
   const meta = new Map<
     number,
@@ -463,6 +472,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     }
     return img!;
   };
+
+  tBench = benchMark("meta/layers", tBench);
 
   // —— traces（直线 / 弧 / 贝塞尔）——
   for (const row of proj.rows("trace_segment")) {
@@ -531,6 +542,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     }
   }
 
+  tBench = benchMark("traces+pads", tBench);
+
   // —— vias ——
   const drillImg = gerbv.createImage({ unit: "inch", precision: 6 });
   let hasDrill = false;
@@ -554,6 +567,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     drillImg.addFlashCircle(inch(x), inch(y), inch(hole));
     hasDrill = true;
   }
+
+  tBench = benchMark("vias", tBench);
 
   // —— graphic_path（闭合则填充，否则描边；边含弧/贝塞尔）——
   const pathMeta = new Map<
@@ -623,6 +638,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     if (m.closed) fillContourSegs(ensure(m.layer), segs);
     else strokeSegs(ensure(m.layer), segs, m.width);
   }
+
+  tBench = benchMark("graphic_path+line", tBench);
 
   // —— area_figure：多轮廓（外环+孔），边=直线/弧/贝塞尔 ——
   type AreaFig = {
@@ -755,6 +772,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     }
   }
 
+  tBench = benchMark("area_figure", tBench);
+
   // —— copper_pour：外环 DARK + 孔 CLEAR；边含弧/贝塞尔 ——
   const pourLayer = new Map<number, number>();
   const pourRaw = new Map<number, string>();
@@ -824,6 +843,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     );
     pc.segs.push({ ...seg, seq: cellInt(row, "seq_no") });
   }
+  tBench = benchMark("copper_pour index+segs", tBench);
 
   /** region_id → contours */
   const byRegion = new Map<number, PourContour[]>();
@@ -833,6 +853,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   }
 
   const emittedRegions = new Set<number>();
+  let pourFillN = 0;
+  const pourFillT0 = process.hrtime.bigint();
   for (const [rid, list] of byRegion) {
     const gid = regionGeom.get(rid);
     if (gid == null || !useGeom.has(gid)) continue;
@@ -853,8 +875,17 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         fillRegionWithHoleSegs(img, outers[i], [], false);
       }
       emittedRegions.add(rid);
+      pourFillN++;
+      if (BENCH && (pourFillN % 50 === 0 || holes.length > 500)) {
+        const ms = Number(process.hrtime.bigint() - pourFillT0) / 1e6;
+        console.error(
+          `[gerber-bench] copper_pour fill ${pourFillN} regions (+${holes.length} holes) ${ms.toFixed(0)}ms`
+        );
+      }
     }
   }
+
+  tBench = benchMark("copper_pour fill regions", tBench);
 
   // raw_geom_json 兜底（表段缺失时）
   for (const [pourId, raw] of pourRaw) {
@@ -890,6 +921,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       fillRegionWithHoleSegs(ensure(lid), outerSegs, holeLists, false);
     }
   }
+
+  tBench = benchMark("copper_pour raw_geom_json", tBench);
 
   // —— graphic_object.geom_json（通用几何兜底）——
   for (const row of proj.rows("graphic_object")) {
@@ -1017,6 +1050,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     });
   }
 
+  benchMark("labels+pack layers", tBench);
   return {
     layers,
     drill: hasDrill ? drillImg : null,
@@ -1028,7 +1062,9 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
  * @returns {GerberFromProject}
  */
 function projectToGerberFiles(proj: ProjectTables): GerberFromProject {
+  let tBench = process.hrtime.bigint();
   const built = projectToGerbvLayers(proj);
+  tBench = benchMark("projectToGerbvLayers", tBench);
   const files: GerberLayerFile[] = [];
   for (const L of built.layers) {
     const buf = L.image.exportRs274x();
@@ -1044,6 +1080,7 @@ function projectToGerberFiles(proj: ProjectTables): GerberFromProject {
       files.push({ name: "Drill.TXT", data: Buffer.from(buf) });
     }
   }
+  benchMark("exportRs274x+drill", tBench);
   if (!files.length) {
     throw new Error("gerbv: no geometry exported from project");
   }

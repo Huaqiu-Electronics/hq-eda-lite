@@ -13,6 +13,14 @@ function sampleBoardPath() {
 }
 
 /**
+ * lite/samples/music.HQSch 绝对路径。
+ * @returns {string}
+ */
+function sampleSchPath() {
+  return path.resolve(__dirname, "..", "..", "samples", "music.HQSch");
+}
+
+/**
  * @param {{version?:string, sessionMode?:string, sampleBoard?:string}} [opts]
  * @returns {object}
  */
@@ -22,16 +30,26 @@ function buildOpenApi(opts) {
   const sessionMode = String(opts.sessionMode || "multi");
   const sample =
     String(opts.sampleBoard || "").trim() || sampleBoardPath();
+  const sampleSch =
+    String(opts.sampleSch || "").trim() || sampleSchPath();
   const sampleExists = fs.existsSync(sample);
+  const sampleSchExists = fs.existsSync(sampleSch);
 
   const sessionSchema = {
     type: "object",
     properties: {
       id: { type: "string", description: "会话 id" },
-      board: { type: "string", description: "板文件绝对路径" },
+      board: {
+        type: "string",
+        description: "文档绝对路径（.hqpcb / .hqpcbx / .hqsch）",
+      },
+      kind: { type: "string", enum: ["pcb", "sch"], description: "文档类型" },
       readonly: { type: "boolean" },
       createdAt: { type: "string", format: "date-time" },
-      viewUrl: { type: "string", description: "浏览器打开 URL" },
+      viewUrl: {
+        type: "string",
+        description: "浏览器打开 URL（PCB→/pcbview，Sch→/schview）",
+      },
       mode: { type: "string", enum: ["multi", "single"] },
     },
   };
@@ -45,13 +63,18 @@ function buildOpenApi(opts) {
         "当前 sessionMode=" +
         sessionMode +
         "。\n\n" +
-        "**示例工程**：`samples/04_all_basics.hqpcbx`\n\n" +
-        "绝对路径（本机）：`" +
+        "**PCB 样例**：`samples/04_all_basics.hqpcbx` → `" +
         sample +
         "`" +
-        (sampleExists ? "（文件存在）" : "（文件缺失，请检查 lite/samples）") +
+        (sampleExists ? "（存在）" : "（缺失）") +
         "\n\n" +
-        "建议流程：`POST /api/session` → 用返回的 `viewUrl` 打开 → `GET /api/pcb/scene?session=`。",
+        "**HQSch 样例**（version-4 sexpr）：`samples/music.HQSch` → `" +
+        sampleSch +
+        "`" +
+        (sampleSchExists ? "（存在）" : "（缺失）") +
+        "\n\n" +
+        "PCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\n" +
+        "Sch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。",
       version,
     },
     servers: [{ url: "/", description: "本机 hqpcb-lite" }],
@@ -59,6 +82,7 @@ function buildOpenApi(opts) {
       { name: "meta", description: "健康与信息" },
       { name: "session", description: "会话申请 / 列举 / 关闭" },
       { name: "pcb", description: "Scene / STEP / SSE / 通知" },
+      { name: "sch", description: "HQSch Scene / schview" },
       { name: "plugins", description: "插件清单与静态资源" },
       { name: "host", description: "浏览器 Guest host op" },
       { name: "docs", description: "本 OpenAPI / Swagger" },
@@ -139,9 +163,9 @@ function buildOpenApi(opts) {
         },
         post: {
           tags: ["session"],
-          summary: "申请会话（一会话 = 一板 + 一 viewUrl）",
+          summary: "申请会话（一会话 = 一文档 + 一 viewUrl）",
           description:
-            "示例使用捆绑样例 `samples/04_all_basics.hqpcbx`。single 模式下新建会替换旧会话。",
+            "PCB 样例 `samples/04_all_basics.hqpcbx`；原理图样例 `samples/music.HQSch`（version-4 sexpr）。single 模式下新建会替换旧会话。",
           requestBody: {
             required: true,
             content: {
@@ -152,7 +176,8 @@ function buildOpenApi(opts) {
                   properties: {
                     board: {
                       type: "string",
-                      description: "绝对路径 .hqpcb / .hqpcbx（亦接受 path）",
+                      description:
+                        "绝对路径 .hqpcb / .hqpcbx / .hqsch（亦接受 path）",
                       example: sample,
                     },
                     path: { type: "string" },
@@ -165,6 +190,10 @@ function buildOpenApi(opts) {
                   all_basics: {
                     summary: "samples/04_all_basics.hqpcbx",
                     value: { board: sample, readonly: false },
+                  },
+                  hqsch_music: {
+                    summary: "samples/music.HQSch",
+                    value: { board: sampleSch, readonly: true },
                   },
                 },
               },
@@ -269,6 +298,60 @@ function buildOpenApi(opts) {
             },
             "400": { description: "缺少 session/path" },
             "404": { description: "板不存在" },
+          },
+        },
+      },
+      "/api/sch/scene": {
+        get: {
+          tags: ["sch"],
+          summary: "HQSch Scene（gzip JSON，fmt=sch-dto-1）",
+          description:
+            "仅支持 version-4 明文 S-expression `.HQSch`。优先 `session=`；也可用 `path=`。" +
+            "返回 SchPageDto 风格多页文档（mil，Y 向下）。子集：导线/页标注/part+nview/global|port|offpage。",
+          parameters: [
+            {
+              name: "session",
+              in: "query",
+              schema: { type: "string" },
+              description: "会话 id（优先）",
+            },
+            {
+              name: "path",
+              in: "query",
+              schema: { type: "string" },
+              description: ".HQSch 绝对路径",
+              example: sampleSch,
+            },
+            {
+              name: "theme",
+              in: "query",
+              schema: { type: "string", enum: ["light", "dark"] },
+              description: "投影配色（对齐 SchDtoBuild dark）",
+              example: "light",
+            },
+          ],
+          responses: {
+            "200": {
+              description: "gzip application/json",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      fmt: { type: "string", example: "sch-dto-1" },
+                      version: { type: "number" },
+                      path: { type: "string" },
+                      theme: { type: "string", enum: ["light", "dark"] },
+                      pageCount: { type: "integer" },
+                      pages: { type: "array", items: { type: "object" } },
+                    },
+                  },
+                },
+              },
+            },
+            "400": { description: "缺少 session/path 或非 .hqsch" },
+            "404": { description: "文件不存在" },
+            "500": { description: "解析/投影失败" },
           },
         },
       },
@@ -972,7 +1055,8 @@ function buildOpenApi(opts) {
         get: {
           tags: ["meta"],
           summary: "lite 自有 PCB 查看器",
-          description: "可用样例板 path 直接打开（或先 POST /api/session 再用 session=）。前端位于 lite/web。",
+          description:
+            "可用样例板 path 直接打开（或先 POST /api/session 再用 session=）。前端位于 lite/web / pcbview。",
           parameters: [
             {
               name: "session",
@@ -997,9 +1081,40 @@ function buildOpenApi(opts) {
           },
         },
       },
+      "/schview": {
+        get: {
+          tags: ["sch"],
+          summary: "lite HQSch 查看器",
+          description:
+            "Canvas 预览 SchPageDto。可用 `path=` 直开 `samples/music.HQSch`，或先 POST /api/session。",
+          parameters: [
+            {
+              name: "session",
+              in: "query",
+              schema: { type: "string" },
+            },
+            {
+              name: "path",
+              in: "query",
+              schema: { type: "string" },
+              example: sampleSch,
+            },
+            {
+              name: "readonly",
+              in: "query",
+              schema: { type: "string", enum: ["0", "1"] },
+              example: "1",
+            },
+          ],
+          responses: {
+            "200": { description: "HTML" },
+          },
+        },
+      },
     },
     "x-sample-board": sample,
+    "x-sample-sch": sampleSch,
   };
 }
 
-export { buildOpenApi, sampleBoardPath };
+export { buildOpenApi, sampleBoardPath, sampleSchPath };

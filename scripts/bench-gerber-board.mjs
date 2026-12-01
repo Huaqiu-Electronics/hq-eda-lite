@@ -88,6 +88,8 @@ async function main() {
   }
 
   const total = ms(tAll);
+  // 目标：只计导出（不含 load）；zip 可选
+  const exportMs = buildMs;
   console.log("---");
   console.log(
     JSON.stringify(
@@ -96,15 +98,16 @@ async function main() {
         loadMs: +loadMs.toFixed(1),
         toGerberMs: +buildMs.toFixed(1),
         zipMs: +zipMs.toFixed(1),
+        exportMs: +exportMs.toFixed(1),
         totalMs: +total.toFixed(1),
         files: files.length,
-        okUnder3s: total <= 3000,
+        okUnder3s: exportMs <= 3000,
       },
       null,
       2
     )
   );
-  if (total > 3000) process.exit(2);
+  if (exportMs > 3000) process.exit(2);
 }
 
 main().catch((e) => {

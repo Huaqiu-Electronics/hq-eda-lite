@@ -5,12 +5,13 @@
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
-import { validateBoardPath } from "../infra/paths";
+import { docKindOf, validateBoardPath } from "../infra/paths";
 import { SseHub } from "../http/sse";
 
 export interface SessionRec {
   id: string;
   board: string;
+  kind: "pcb" | "sch";
   readonly: boolean;
   createdAt: string;
   sse: SseHub;
@@ -75,6 +76,7 @@ class SessionHub {
     const rec = {
       id,
       board: abs,
+      kind: docKindOf(abs),
       readonly: opts.readonly != null ? !!opts.readonly : this.readonlyDefault,
       createdAt: new Date().toISOString(),
       sse: new SseHub(),
@@ -148,10 +150,13 @@ class SessionHub {
    */
   toPublic(rec) {
     const ro = rec.readonly ? "1" : "0";
+    const kind = rec.kind || docKindOf(rec.board);
+    const viewPath = kind === "sch" ? "/schview" : "/pcbview";
     // path= 保留给 web 查看器；session= 供 API/SSE 绑定会话。
     const viewUrl =
       this.baseUrl +
-      "/pcbview?session=" +
+      viewPath +
+      "?session=" +
       encodeURIComponent(rec.id) +
       "&readonly=" +
       ro +
@@ -160,6 +165,7 @@ class SessionHub {
     return {
       id: rec.id,
       board: rec.board,
+      kind,
       readonly: rec.readonly,
       createdAt: rec.createdAt,
       viewUrl,

@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "hqpcb-lite",
-    "description": "独立 Node HTTP 网关：会话（multi|single）+ Scene + 自有 web 前端 + 插件静态。仅 REST，无 Arrow/RPC / AiAgentBase。当前 sessionMode=multi。\n\n**示例工程**：`samples/04_all_basics.hqpcbx`\n\n绝对路径（本机）：`/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx`（文件存在）\n\n建议流程：`POST /api/session` → 用返回的 `viewUrl` 打开 → `GET /api/pcb/scene?session=`。",
+    "description": "独立 Node HTTP 网关：会话（multi|single）+ Scene + 自有 web 前端 + 插件静态。仅 REST，无 Arrow/RPC / AiAgentBase。当前 sessionMode=multi。\n\n**PCB 样例**：`samples/04_all_basics.hqpcbx` → `/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx`（存在）\n\n**HQSch 样例**（version-4 sexpr）：`samples/music.HQSch` → `/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch`（存在）\n\nPCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\nSch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。",
     "version": "0.1.0"
   },
   "servers": [
@@ -23,6 +23,10 @@
     {
       "name": "pcb",
       "description": "Scene / STEP / SSE / 通知"
+    },
+    {
+      "name": "sch",
+      "description": "HQSch Scene / schview"
     },
     {
       "name": "plugins",
@@ -116,7 +120,15 @@
                           },
                           "board": {
                             "type": "string",
-                            "description": "板文件绝对路径"
+                            "description": "文档绝对路径（.hqpcb / .hqpcbx / .hqsch）"
+                          },
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "pcb",
+                              "sch"
+                            ],
+                            "description": "文档类型"
                           },
                           "readonly": {
                             "type": "boolean"
@@ -127,7 +139,7 @@
                           },
                           "viewUrl": {
                             "type": "string",
-                            "description": "浏览器打开 URL"
+                            "description": "浏览器打开 URL（PCB→/pcbview，Sch→/schview）"
                           },
                           "mode": {
                             "type": "string",
@@ -179,7 +191,15 @@
                           },
                           "board": {
                             "type": "string",
-                            "description": "板文件绝对路径"
+                            "description": "文档绝对路径（.hqpcb / .hqpcbx / .hqsch）"
+                          },
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "pcb",
+                              "sch"
+                            ],
+                            "description": "文档类型"
                           },
                           "readonly": {
                             "type": "boolean"
@@ -190,7 +210,7 @@
                           },
                           "viewUrl": {
                             "type": "string",
-                            "description": "浏览器打开 URL"
+                            "description": "浏览器打开 URL（PCB→/pcbview，Sch→/schview）"
                           },
                           "mode": {
                             "type": "string",
@@ -214,8 +234,8 @@
         "tags": [
           "session"
         ],
-        "summary": "申请会话（一会话 = 一板 + 一 viewUrl）",
-        "description": "示例使用捆绑样例 `samples/04_all_basics.hqpcbx`。single 模式下新建会替换旧会话。",
+        "summary": "申请会话（一会话 = 一文档 + 一 viewUrl）",
+        "description": "PCB 样例 `samples/04_all_basics.hqpcbx`；原理图样例 `samples/music.HQSch`（version-4 sexpr）。single 模式下新建会替换旧会话。",
         "requestBody": {
           "required": true,
           "content": {
@@ -228,7 +248,7 @@
                 "properties": {
                   "board": {
                     "type": "string",
-                    "description": "绝对路径 .hqpcb / .hqpcbx（亦接受 path）",
+                    "description": "绝对路径 .hqpcb / .hqpcbx / .hqsch（亦接受 path）",
                     "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
                   },
                   "path": {
@@ -253,6 +273,13 @@
                   "value": {
                     "board": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx",
                     "readonly": false
+                  }
+                },
+                "hqsch_music": {
+                  "summary": "samples/music.HQSch",
+                  "value": {
+                    "board": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch",
+                    "readonly": true
                   }
                 }
               }
@@ -279,7 +306,15 @@
                         },
                         "board": {
                           "type": "string",
-                          "description": "板文件绝对路径"
+                          "description": "文档绝对路径（.hqpcb / .hqpcbx / .hqsch）"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "pcb",
+                            "sch"
+                          ],
+                          "description": "文档类型"
                         },
                         "readonly": {
                           "type": "boolean"
@@ -290,7 +325,7 @@
                         },
                         "viewUrl": {
                           "type": "string",
-                          "description": "浏览器打开 URL"
+                          "description": "浏览器打开 URL（PCB→/pcbview，Sch→/schview）"
                         },
                         "mode": {
                           "type": "string",
@@ -350,7 +385,15 @@
                         },
                         "board": {
                           "type": "string",
-                          "description": "板文件绝对路径"
+                          "description": "文档绝对路径（.hqpcb / .hqpcbx / .hqsch）"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "pcb",
+                            "sch"
+                          ],
+                          "description": "文档类型"
                         },
                         "readonly": {
                           "type": "boolean"
@@ -361,7 +404,7 @@
                         },
                         "viewUrl": {
                           "type": "string",
-                          "description": "浏览器打开 URL"
+                          "description": "浏览器打开 URL（PCB→/pcbview，Sch→/schview）"
                         },
                         "mode": {
                           "type": "string",
@@ -455,6 +498,97 @@
           }
         },
         "operationId": "get_scene"
+      }
+    },
+    "/api/sch/scene": {
+      "get": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "HQSch Scene（gzip JSON，fmt=sch-dto-1）",
+        "description": "仅支持 version-4 明文 S-expression `.HQSch`。优先 `session=`；也可用 `path=`。返回 SchPageDto 风格多页文档（mil，Y 向下）。子集：导线/页标注/part+nview/global|port|offpage。",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "会话 id（优先）"
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": ".HQSch 绝对路径",
+            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch"
+          },
+          {
+            "name": "theme",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "light",
+                "dark"
+              ]
+            },
+            "description": "投影配色（对齐 SchDtoBuild dark）",
+            "example": "light"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "gzip application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "fmt": {
+                      "type": "string",
+                      "example": "sch-dto-1"
+                    },
+                    "version": {
+                      "type": "number"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "theme": {
+                      "type": "string",
+                      "enum": [
+                        "light",
+                        "dark"
+                      ]
+                    },
+                    "pageCount": {
+                      "type": "integer"
+                    },
+                    "pages": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "缺少 session/path 或非 .hqsch"
+          },
+          "404": {
+            "description": "文件不存在"
+          },
+          "500": {
+            "description": "解析/投影失败"
+          }
+        },
+        "operationId": "get_sch_scene"
       }
     },
     "/api/pcb/step": {
@@ -1480,7 +1614,7 @@
           "meta"
         ],
         "summary": "lite 自有 PCB 查看器",
-        "description": "可用样例板 path 直接打开（或先 POST /api/session 再用 session=）。前端位于 lite/web。",
+        "description": "可用样例板 path 直接打开（或先 POST /api/session 再用 session=）。前端位于 lite/web / pcbview。",
         "parameters": [
           {
             "name": "session",
@@ -1517,7 +1651,52 @@
         },
         "operationId": "get_pcbview"
       }
+    },
+    "/schview": {
+      "get": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "lite HQSch 查看器",
+        "description": "Canvas 预览 SchPageDto。可用 `path=` 直开 `samples/music.HQSch`，或先 POST /api/session。",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch"
+          },
+          {
+            "name": "readonly",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "0",
+                "1"
+              ]
+            },
+            "example": "1"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTML"
+          }
+        },
+        "operationId": "get_schview"
+      }
     }
   },
-  "x-sample-board": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+  "x-sample-board": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx",
+  "x-sample-sch": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch"
 }

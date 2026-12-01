@@ -11,9 +11,14 @@ import { SceneCache } from "../scene/cache";
 import { loadProject } from "../../orm";
 import { readStepFromProject } from "../scene/stepUnwrap";
 import { knownPlugins, setPluginContentType } from "./plugins";
-import { validateBoardPath, validateOutputPath } from "../infra/paths";
+import {
+  docKindOf,
+  resolveSchviewDir,
+  validateBoardPath,
+  validateOutputPath,
+} from "../infra/paths";
 import { fulfillHostOp } from "./hostOps";
-import { buildOpenApi, sampleBoardPath } from "./openapi";
+import { buildOpenApi, sampleBoardPath, sampleSchPath } from "./openapi";
 import {
   resolveSwaggerUiDir,
   swaggerHtml,
@@ -23,6 +28,8 @@ import {
 import { addTrackToHqpcbx, saveHqpcbx } from "../board/hqpcbxEdit";
 import { exportGerberZip } from "../export/gerber";
 import { exportProjectPng, type PngExportOpts } from "../export/png";
+import { SchSceneCache } from "../sch/cache";
+import { isHqschPath } from "../sch/fromHqsch";
 
 const VERSION = "0.1.0";
 /** 默认监听端口（未指定 --listen / :0 时）。 */
@@ -120,6 +127,8 @@ class LiteServer {
   sse: SseHub;
   bridge: HostBridge;
   scene: SceneCache;
+  schScene: SchSceneCache;
+  schviewRoot: string;
   sessions: import("../session/hub").SessionHub | null;
   httpServer: http.Server | null;
   onShutdown: (() => void) | null;
@@ -141,6 +150,13 @@ class LiteServer {
     this.sse = new SseHub();
     this.bridge = new HostBridge();
     this.scene = new SceneCache();
+    this.schScene = new SchSceneCache();
+    this.schviewRoot = "";
+    try {
+      this.schviewRoot = resolveSchviewDir();
+    } catch (_) {
+      this.schviewRoot = "";
+    }
     this.sessions = opts.sessions || null;
     this.httpServer = null;
     this.onShutdown = null;
@@ -198,6 +214,7 @@ class LiteServer {
       return this.handleSessionItem(req, res, p);
     }
     if (p === "/api/pcb/scene") return this.handleScene(req, res, u);
+    if (p === "/api/sch/scene") return this.handleSchScene(req, res, u);
     if (p === "/api/pcb/step") return this.handleStep(req, res, u);
     if (p === "/api/pcb/track" || p === "/api/pcb/tracks") {
       return this.handlePcbTrack(req, res, u);
@@ -216,6 +233,17 @@ class LiteServer {
     if (p === "/openapi.json") return this.handleOpenApi(res);
     if (p === "/swagger" || p === "/swagger/") return this.handleSwaggerIndex(res);
     if (p.startsWith("/swagger/ui/")) return this.handleSwaggerAsset(res, p);
+    if (p === "/schview" || p === "/schview/") {
+      if (!this.schviewRoot) {
+        res.writeHead(503, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("schview missing; ensure lite/schview exists");
+        return;
+      }
+      return this.serveFile(res, path.join(this.schviewRoot, "index.html"));
+    }
+    if (p.startsWith("/schview/")) {
+      return this.handleSchviewStatic(req, res, p);
+    }
     if (p === "/pcbview" || p === "/") return this.serveFile(res, path.join(this.assets, "index.html"));
     return this.handleStatic(req, res, p);
   }
@@ -292,6 +320,7 @@ class LiteServer {
       pid: process.pid,
       standalone: true,
       sampleBoard: sampleBoardPath(),
+      sampleSch: sampleSchPath(),
       host: "hqpcb-lite",
       sessionMode: this.sessions ? this.sessions.mode : "",
       sessions: this.sessions ? this.sessions.list() : [],
@@ -884,6 +913,11 @@ class LiteServer {
       res.end(String(e.message || e));
       return;
     }
+    if (isHqschPath(abs) || docKindOf(abs) === "sch") {
+      res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("use /api/sch/scene for .hqsch");
+      return;
+    }
     let st;
     try {
       st = fs.statSync(abs);
@@ -910,6 +944,103 @@ class LiteServer {
       res.writeHead(code, { "Content-Type": "text/plain; charset=utf-8" });
       res.end(msg);
     }
+  }
+
+  /**
+   * HQSch SchPageDto scene（gzip JSON，fmt=sch-dto-1）。
+   * @param {import('http').IncomingMessage} req
+   * @param {import('http').ServerResponse} res
+   * @param {URL} u
+   */
+  handleSchScene(req, res, u) {
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("GET only");
+      return;
+    }
+    let abs;
+    let sessionId = "";
+    try {
+      const resolved = this.sessions
+        ? this.sessions.resolveBoard({
+            session: u.searchParams.get("session") || "",
+            path: u.searchParams.get("path") || "",
+          })
+        : {
+            session: null,
+            board: (() => {
+              const board = String(u.searchParams.get("path") || "").trim();
+              if (!board) throw new Error("missing path=");
+              const p = path.resolve(board);
+              validateBoardPath(p);
+              return p;
+            })(),
+          };
+      abs = resolved.board;
+      sessionId = resolved.session ? resolved.session.id : "";
+    } catch (e) {
+      res.writeHead(400, { "Content-Type": "text/plain" });
+      res.end(String(e.message || e));
+      return;
+    }
+    if (!isHqschPath(abs)) {
+      res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("only .hqsch supported on /api/sch/scene");
+      return;
+    }
+    let st;
+    try {
+      st = fs.statSync(abs);
+    } catch (e) {
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end(String(e.message || e));
+      return;
+    }
+    const themeRaw = String(u.searchParams.get("theme") || "light")
+      .trim()
+      .toLowerCase();
+    const theme: "light" | "dark" =
+      themeRaw === "dark" || themeRaw === "1" ? "dark" : "light";
+    try {
+      const payload = this.schScene.getOrBuild(abs, st.mtimeMs, theme);
+      const headers: Record<string, string | number> = {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Encoding": "gzip",
+        "Cache-Control": "no-store",
+        "X-SCH-Path": abs,
+        "X-SCH-Theme": theme,
+        "Content-Length": payload.length,
+      };
+      if (sessionId) headers["X-SCH-Session"] = sessionId;
+      res.writeHead(200, headers);
+      res.end(payload);
+    } catch (e) {
+      const msg = String(e && e.message ? e.message : e);
+      const code = /not found/i.test(msg) ? 404 : 500;
+      res.writeHead(code, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end(msg);
+    }
+  }
+
+  /**
+   * @param {import('http').IncomingMessage} req
+   * @param {import('http').ServerResponse} res
+   * @param {string} pathname
+   */
+  handleSchviewStatic(req, res, pathname) {
+    if (!this.schviewRoot) {
+      res.writeHead(503, { "Content-Type": "text/plain" });
+      res.end("schview missing");
+      return;
+    }
+    const rel = pathname.slice("/schview/".length);
+    const full = safeJoinUnder(this.schviewRoot, rel);
+    if (!full || !fs.existsSync(full) || !fs.statSync(full).isFile()) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    this.serveFile(res, full);
   }
 
   /**

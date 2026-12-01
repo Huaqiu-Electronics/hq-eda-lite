@@ -1,0 +1,427 @@
+/**
+ * HQSch 预览：/api/sch/scene + 深浅色 / 中英文切换。
+ */
+const qs = new URLSearchParams(location.search);
+const sessionId = (qs.get("session") || "").trim();
+const boardPath = (qs.get("path") || "").trim();
+
+const I18N = {
+  zh: {
+    notLoaded: "未加载",
+    page: "页",
+    fit: "适应",
+    fitTitle: "适应窗口",
+    reload: "刷新",
+    reloadTitle: "重新加载",
+    themeTitle: "切换深色/浅色",
+    langTitle: "切换语言",
+    themeLight: "浅色",
+    themeDark: "深色",
+    langZh: "中文",
+    langEn: "EN",
+    loading: "加载中…",
+    loadFailed: "加载失败",
+    missingQuery: "缺少 session= 或 path=",
+    decompressUnsupported: "浏览器不支持 DecompressionStream，无法解压 scene gzip",
+    emptyPages: "无可用页",
+    statusLoading: "正在加载原理图…",
+    statusOk: (n) => `就绪 · ${n} 页`,
+    pageFallback: (i) => `第 ${i} 页`,
+    hud: (fmt, pages, prims, groups, theme) =>
+      `格式 ${fmt || "?"}\n页数 ${pages}\n图元 ${prims}\n组 ${groups}\n主题 ${theme}`,
+  },
+  en: {
+    notLoaded: "Not loaded",
+    page: "Page",
+    fit: "Fit",
+    fitTitle: "Fit to window",
+    reload: "Reload",
+    reloadTitle: "Reload scene",
+    themeTitle: "Toggle light/dark",
+    langTitle: "Switch language",
+    themeLight: "Light",
+    themeDark: "Dark",
+    langZh: "中文",
+    langEn: "EN",
+    loading: "Loading…",
+    loadFailed: "Load failed",
+    missingQuery: "Missing session= or path=",
+    decompressUnsupported: "DecompressionStream unavailable; cannot gunzip scene",
+    emptyPages: "Empty pages",
+    statusLoading: "Loading schematic…",
+    statusOk: (n) => `OK · ${n} page(s)`,
+    pageFallback: (i) => `Page ${i}`,
+    hud: (fmt, pages, prims, groups, theme) =>
+      `fmt ${fmt || "?"}\npages ${pages}\nprims ${prims}\ngroups ${groups}\ntheme ${theme}`,
+  },
+};
+
+const LS_THEME = "hqpcb-schview-theme";
+const LS_LANG = "hqpcb-schview-lang";
+
+function readPref(key, fallback) {
+  try {
+    const v = localStorage.getItem(key);
+    return v != null && v !== "" ? v : fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function writePref(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch (_) {}
+}
+
+function normalizeTheme(v) {
+  const s = String(v || "").toLowerCase();
+  return s === "dark" || s === "1" ? "dark" : "light";
+}
+
+function normalizeLang(v) {
+  const s = String(v || "").toLowerCase();
+  if (s === "en" || s === "en-us" || s === "english") return "en";
+  return "zh";
+}
+
+let theme = normalizeTheme(qs.get("theme") || readPref(LS_THEME, "light"));
+let lang = normalizeLang(qs.get("lang") || qs.get("locale") || readPref(LS_LANG, "zh"));
+
+const canvas = document.getElementById("board");
+const ctx = canvas.getContext("2d");
+const titleEl = document.getElementById("title");
+const hudEl = document.getElementById("hud");
+const statusEl = document.getElementById("status");
+const pageSel = document.getElementById("pageSel");
+const btnTheme = document.getElementById("btnTheme");
+const btnLang = document.getElementById("btnLang");
+
+/** @type {{ fmt:string, path:string, theme?:string, pages: any[] }} */
+let doc = { fmt: "sch-dto-1", path: "", pages: [] };
+let pageIndex = 0;
+let camera = { x: 0, y: 0, scale: 1 };
+let dragging = false;
+let lastPtr = { x: 0, y: 0 };
+
+function t() {
+  return I18N[lang] || I18N.zh;
+}
+
+function setStatus(msg) {
+  statusEl.textContent = msg;
+}
+
+function setHud(text) {
+  hudEl.textContent = text;
+}
+
+function applyChromeI18n() {
+  document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    const key = el.getAttribute("data-i18n");
+    const val = t()[key];
+    if (typeof val === "string") el.textContent = val;
+  });
+  document.querySelectorAll("[data-i18n-title]").forEach((el) => {
+    const key = el.getAttribute("data-i18n-title");
+    const val = t()[key];
+    if (typeof val === "string") el.title = val;
+  });
+  btnTheme.textContent = theme === "dark" ? t().themeDark : t().themeLight;
+  btnLang.textContent = lang === "en" ? t().langEn : t().langZh;
+}
+
+function applyThemeChrome() {
+  document.documentElement.setAttribute("data-theme", theme);
+  btnTheme.textContent = theme === "dark" ? t().themeDark : t().themeLight;
+}
+
+function syncUrlPrefs() {
+  const u = new URL(location.href);
+  u.searchParams.set("theme", theme);
+  u.searchParams.set("lang", lang);
+  history.replaceState(null, "", u.toString());
+}
+
+function currentPage() {
+  return (doc.pages && doc.pages[pageIndex]) || {
+    title: "",
+    box: null,
+    prims: [],
+    groups: [],
+  };
+}
+
+function updateTitleHud() {
+  const page = currentPage();
+  const file = doc.path ? doc.path.split(/[/\\]/).pop() : "HQSch";
+  titleEl.textContent = file + " · " + (page.title || "");
+  setHud(
+    t().hud(
+      doc.fmt,
+      (doc.pages && doc.pages.length) || 0,
+      (page.prims && page.prims.length) || 0,
+      (page.groups && page.groups.length) || 0,
+      doc.theme || theme
+    )
+  );
+}
+
+async function readBodyBytes(res) {
+  const buf = new Uint8Array(await res.arrayBuffer());
+  const stillGzip = buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b;
+  if (!stillGzip) return buf;
+  if (typeof DecompressionStream === "undefined") {
+    throw new Error(t().decompressUnsupported);
+  }
+  const ds = new DecompressionStream("gzip");
+  const stream = new Blob([buf]).stream().pipeThrough(ds);
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+function resize() {
+  const dpr = Math.max(1, window.devicePixelRatio || 1);
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  canvas.width = Math.max(1, Math.floor(w * dpr));
+  canvas.height = Math.max(1, Math.floor(h * dpr));
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  paint();
+}
+
+function fit() {
+  const page = currentPage();
+  const b = page.box || { x: 0, y: 0, w: 100, h: 100 };
+  const bw = Math.max(1e-3, b.w);
+  const bh = Math.max(1e-3, b.h);
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  const pad = 28;
+  const sx = (w - pad * 2) / bw;
+  const sy = (h - pad * 2) / bh;
+  camera.scale = Math.max(0.05, Math.min(sx, sy));
+  camera.x = w / 2 - (b.x + b.w / 2) * camera.scale;
+  camera.y = h / 2 - (b.y + b.h / 2) * camera.scale;
+  paint();
+}
+
+function worldToScreen(x, y) {
+  return {
+    x: camera.x + x * camera.scale,
+    y: camera.y + y * camera.scale,
+  };
+}
+
+function strokeWidth(logical) {
+  return Math.max(1, (logical || 1.2) * Math.min(2.5, camera.scale * 0.08 + 0.6));
+}
+
+function paintPrim(p) {
+  const color = p.color || (theme === "dark" ? "#78b4e6" : "#286ec8");
+  const pts = p.pts || [];
+  if (p.kind === "line" && pts.length >= 2) {
+    const a = worldToScreen(pts[0].x, pts[0].y);
+    const b = worldToScreen(pts[1].x, pts[1].y);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = strokeWidth(p.width);
+    ctx.lineCap = "round";
+    ctx.stroke();
+    return;
+  }
+  if (p.kind === "rect" && pts.length >= 2) {
+    const a = worldToScreen(pts[0].x, pts[0].y);
+    const b = worldToScreen(pts[1].x, pts[1].y);
+    const x = Math.min(a.x, b.x);
+    const y = Math.min(a.y, b.y);
+    const w = Math.abs(b.x - a.x);
+    const h = Math.abs(b.y - a.y);
+    if (p.filled) {
+      ctx.fillStyle = color + "33";
+      ctx.fillRect(x, y, w, h);
+    }
+    ctx.strokeStyle = color;
+    ctx.lineWidth = strokeWidth(p.width);
+    ctx.strokeRect(x, y, w, h);
+    return;
+  }
+  if (p.kind === "ellipse" && pts.length >= 2) {
+    const a = worldToScreen(pts[0].x, pts[0].y);
+    const b = worldToScreen(pts[1].x, pts[1].y);
+    const cx = (a.x + b.x) / 2;
+    const cy = (a.y + b.y) / 2;
+    const rx = Math.abs(b.x - a.x) / 2;
+    const ry = Math.abs(b.y - a.y) / 2;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, Math.max(0.5, rx), Math.max(0.5, ry), 0, 0, Math.PI * 2);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = strokeWidth(p.width);
+    ctx.stroke();
+    return;
+  }
+  if (p.kind === "poly" && pts.length >= 2) {
+    ctx.beginPath();
+    const p0 = worldToScreen(pts[0].x, pts[0].y);
+    ctx.moveTo(p0.x, p0.y);
+    for (let i = 1; i < pts.length; i++) {
+      const q = worldToScreen(pts[i].x, pts[i].y);
+      ctx.lineTo(q.x, q.y);
+    }
+    if (p.closed) ctx.closePath();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = strokeWidth(p.width);
+    ctx.stroke();
+    return;
+  }
+  if (p.kind === "dot" && pts.length >= 1) {
+    const c = worldToScreen(pts[0].x, pts[0].y);
+    const r = Math.max(2, strokeWidth(p.width || 1.5));
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, r, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+    return;
+  }
+  if (p.kind === "text" && pts.length >= 1 && p.text) {
+    const c = worldToScreen(pts[0].x, pts[0].y);
+    const ht = Math.max(9, ((p.fontHt || 8) * camera.scale) / 8);
+    ctx.fillStyle = color || (theme === "dark" ? "#e6e6e6" : "#141414");
+    ctx.font = ht + "px IBM Plex Sans, sans-serif";
+    ctx.fillText(String(p.text), c.x, c.y);
+  }
+}
+
+function paint() {
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  ctx.clearRect(0, 0, w, h);
+  const page = currentPage();
+  for (const p of page.prims || []) paintPrim(p);
+}
+
+function fillPageSelect() {
+  pageSel.innerHTML = "";
+  (doc.pages || []).forEach((pg, i) => {
+    const opt = document.createElement("option");
+    opt.value = String(i);
+    opt.textContent = pg.title || t().pageFallback(i + 1);
+    pageSel.appendChild(opt);
+  });
+  pageSel.value = String(pageIndex);
+}
+
+async function loadScene() {
+  const params = new URLSearchParams();
+  if (sessionId) params.set("session", sessionId);
+  else if (boardPath) params.set("path", boardPath);
+  else throw new Error(t().missingQuery);
+  params.set("theme", theme);
+
+  setStatus(t().statusLoading);
+  const res = await fetch("/api/sch/scene?" + params.toString());
+  if (!res.ok) {
+    throw new Error("scene HTTP " + res.status + " " + (await res.text()));
+  }
+  const bytes = await readBodyBytes(res);
+  const text = new TextDecoder("utf-8").decode(bytes);
+  doc = JSON.parse(text);
+  if (!doc.pages || !doc.pages.length) throw new Error(t().emptyPages);
+  pageIndex = Math.min(pageIndex, doc.pages.length - 1);
+  fillPageSelect();
+  updateTitleHud();
+  setStatus(t().statusOk(doc.pages.length));
+  fit();
+}
+
+function setTheme(next) {
+  theme = normalizeTheme(next);
+  writePref(LS_THEME, theme);
+  applyThemeChrome();
+  syncUrlPrefs();
+  loadScene().catch((e) => {
+    setStatus(String(e && e.message ? e.message : e));
+  });
+}
+
+function setLang(next) {
+  lang = normalizeLang(next);
+  writePref(LS_LANG, lang);
+  applyChromeI18n();
+  fillPageSelect();
+  if (doc.pages && doc.pages.length) {
+    updateTitleHud();
+    setStatus(t().statusOk(doc.pages.length));
+  }
+  syncUrlPrefs();
+}
+
+pageSel.addEventListener("change", () => {
+  pageIndex = Number(pageSel.value) | 0;
+  updateTitleHud();
+  fit();
+});
+
+document.getElementById("btnFit").addEventListener("click", fit);
+document.getElementById("btnReload").addEventListener("click", () => {
+  loadScene().catch((e) => {
+    setStatus(String(e && e.message ? e.message : e));
+  });
+});
+btnTheme.addEventListener("click", () => {
+  setTheme(theme === "dark" ? "light" : "dark");
+});
+btnLang.addEventListener("click", () => {
+  setLang(lang === "zh" ? "en" : "zh");
+});
+
+canvas.addEventListener("pointerdown", (ev) => {
+  dragging = true;
+  canvas.classList.add("dragging");
+  lastPtr = { x: ev.clientX, y: ev.clientY };
+  canvas.setPointerCapture(ev.pointerId);
+});
+canvas.addEventListener("pointermove", (ev) => {
+  if (!dragging) return;
+  const dx = ev.clientX - lastPtr.x;
+  const dy = ev.clientY - lastPtr.y;
+  lastPtr = { x: ev.clientX, y: ev.clientY };
+  camera.x += dx;
+  camera.y += dy;
+  paint();
+});
+canvas.addEventListener("pointerup", () => {
+  dragging = false;
+  canvas.classList.remove("dragging");
+});
+canvas.addEventListener(
+  "wheel",
+  (ev) => {
+    ev.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    const before = {
+      x: (mx - camera.x) / camera.scale,
+      y: (my - camera.y) / camera.scale,
+    };
+    const factor = ev.deltaY > 0 ? 0.9 : 1.1;
+    camera.scale = Math.max(0.02, Math.min(40, camera.scale * factor));
+    camera.x = mx - before.x * camera.scale;
+    camera.y = my - before.y * camera.scale;
+    paint();
+  },
+  { passive: false }
+);
+
+window.addEventListener("resize", resize);
+applyThemeChrome();
+applyChromeI18n();
+syncUrlPrefs();
+resize();
+loadScene().catch((e) => {
+  setStatus(String(e && e.message ? e.message : e));
+  setHud(t().loadFailed);
+});

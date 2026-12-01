@@ -1,6 +1,6 @@
 # hqpcb-lite
 
-Node.js **独立** HTTP + 会话网关：纯本机打开 `.hqpcb` / `.hqpcbx`，自带 `lite/web` 2D 查看器。**仅 REST**，不依赖 `PCB_V5_Service` / Arrow / RPC / `AiAgentBase`。
+Node.js **独立** HTTP + 会话网关：纯本机打开 `.hqpcb` / `.hqpcbx` / `.HQSch`（version-4 明文 sexpr），自带 PCB / Sch 2D 查看器。**仅 REST**，不依赖 `PCB_V5_Service` / Arrow / RPC / `AiAgentBase`。
 
 ## 目录层次
 
@@ -11,12 +11,14 @@ lite/
   pcbview/                       # sync 副本；build 拷入 dist/；monorepo 优先读原始 pcbcloud_view
   web/app.ts                     # 精简 Canvas 回退（--assets web）；build 拷入 dist/
   samples/04_all_basics.hqpcbx   # 样例板（仅源码树；不进 dist）
+  samples/music.HQSch            # 原理图样例 Music（version-4 明文 sexpr）
+  schview/                       # HQSch Canvas 预览；build 拷入 dist/
   plugins/                       # sync 副本；build 拷入 dist/；monorepo 优先读 Plugins/Buildins
   openapi.json                   # OpenAPI 快照（sync 生成）
   client/python/hqpcb_lite/      # Python REST client（sync 由 OpenAPI 生成）
   scripts/sync.sh|.cmd           # 同步插件 + pcbview + Python client
   orm/                           # TypeScript ORM
-  src/                           # HTTP / session / scene
+  src/                           # HTTP / session / scene / sch
 ```
 
 ## 同步（插件 + Python client）
@@ -45,12 +47,14 @@ npm run sync
 ```python
 import sys
 sys.path.insert(0, "client/python")
-from hqpcb_lite import HqpcbLiteClient, SAMPLE_BOARD
+from hqpcb_lite import HqpcbLiteClient, SAMPLE_BOARD, SAMPLE_SCH
 
 c = HqpcbLiteClient("http://127.0.0.1:PORT")
 print(c.get_health())
-s = c.create_session_sample()          # 使用 samples/04_all_basics.hqpcbx
+s = c.create_session_sample()          # samples/04_all_basics.hqpcbx → /pcbview
 scene = c.get_scene(session=s["session"]["id"], raw=True)
+sch = c.create_session_sample_sch()    # samples/music.HQSch → /schview
+sch_scene = c.get_sch_scene(session=sch["session"]["id"])
 ```
 
 ## 会话
@@ -134,10 +138,23 @@ python3 samples/demo_gerbv_png.py
 # 中文丝印需本机 TTF（默认 Arial Unicode 等）；或 HQPCB_FONT=/path/to.ttf
 
 python3 samples/demo_restart_server.py   # 独立：post_shutdown → 再拉起
+
+# HQSch（version-4 明文 sexpr）预览：session → /schview → /api/sch/scene
+python3 samples/demo_hqsch_preview.py
 ```
 
+### HQSch 预览（子集）
 
+流程对齐 PCB：`POST /api/session`（`board=*.HQSch`）→ `viewUrl` 指向 `/schview` → `GET /api/sch/scene` 返回 gzip JSON（`fmt=sch-dto-1`，SchPageDto 风格，mil / Y 向下）。
 
+纯 TypeScript 解析，**不依赖 Qt/C++**；仅支持 **version-4 明文 S-expression**（Binary / zlib 旧盘格式拒绝）。首版投影子集：导线与别名、页标注（line/rect/poly/text）、`part`+cache `nview` 几何、global/port/offpage/titleblk 符号。
+
+```bash
+npm run lite -- --board samples/music.HQSch --open-browser
+# 或
+curl -s -X POST localhost:18760/api/session -H 'Content-Type: application/json' \
+  -d "{\"board\":\"$(pwd)/samples/music.HQSch\",\"readonly\":true}"
+```
 
 ## Swagger
 
@@ -155,8 +172,10 @@ OpenAPI：`/openapi.json`（与仓库内 `openapi.json` 同源生成）。示例
 | `/openapi.json` | OpenAPI 3 文档 |
 | `POST/GET /api/session` | 申请 / 列举 |
 | `GET/DELETE /api/session/:id` | 查询 / 关闭 |
-| `/pcbview?session=&path=` | 自有 2D 查看器（lite/web） |
-| `/api/pcb/scene?session=` 或 `path=` | Scene |
+| `/pcbview?session=&path=` | PCB 2D 查看器 |
+| `/schview?session=&path=` | HQSch 2D 查看器（`schview/`） |
+| `/api/pcb/scene?session=` 或 `path=` | PCB Scene |
+| `/api/sch/scene?session=` 或 `path=` | HQSch Scene（gzip JSON / sch-dto-1） |
 | `POST /api/pcb/track` | 增加走线（`.hqpcbx`） |
 | `POST /api/pcb/save` | 保存 / 另存 |
 | `GET/POST /api/pcb/gerber` | 导出 Gerber zip（`session` 或 `path`） |
