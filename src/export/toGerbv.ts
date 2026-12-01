@@ -953,9 +953,19 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         p as { customPts?: { x: number; y: number }[] }
       ).customPts;
       const customAnchor = (
-        p as { customAnchor?: "rect" | "circle" }
+        p as { customAnchor?: "rect" | "circle"; customMerged?: boolean }
       ).customAnchor;
+      const customMerged = Boolean(
+        (p as { customMerged?: boolean }).customMerged,
+      );
       if (customPts && customPts.length >= 3) {
+        // merged 阻焊：导入侧已 Merge+ROUND 外扩，只填轮廓（对齐 KiCad FreePoly）。
+        if (customMerged) {
+          const xs = customPts.map((q) => p.x + q.x * cos + q.y * sin);
+          const ys = customPts.map((q) => p.y - q.x * sin + q.y * cos);
+          fillPolyPoints(img, xs, ys);
+          continue;
+        }
         // KiCad custom = union(anchor(size), primitives)；缺锚区会少一大块铜/阻焊。
         const anchor = customAnchor || "rect";
         if (anchor === "circle" && Math.abs(p.w - p.h) < 1e-6) {

@@ -80,12 +80,14 @@ export function pinGeometry(project: Project) {
         const dy = Number(g.offset_y_mm) || 0;
         let customPts: { x: number; y: number }[] | undefined;
         let customAnchor: "rect" | "circle" | undefined;
+        let customMerged = false;
         const raw = String(g.raw_geom_json || "");
         if (raw.includes("pts") || raw.includes("anchor")) {
           try {
             const obj = JSON.parse(raw) as {
               pts?: [number, number][];
               anchor?: string;
+              merged?: boolean;
             };
             if (Array.isArray(obj.pts) && obj.pts.length >= 3) {
               // raw 为 mm；导出与其它焊盘字段统一用 DBU
@@ -96,6 +98,8 @@ export function pinGeometry(project: Project) {
             }
             const a = String(obj.anchor || "").toLowerCase();
             if (a === "circle" || a === "rect") customAnchor = a;
+            // 阻焊已并集+ROUND 外扩的单一轮廓，导出勿再叠锚区。
+            customMerged = obj.merged === true;
           } catch {
             /* ignore */
           }
@@ -111,6 +115,7 @@ export function pinGeometry(project: Project) {
           radius: Number(g.corner_radius_mm) || 0,
           customPts,
           customAnchor,
+          customMerged,
         };
       });
       if (!pads.length) {
@@ -127,6 +132,7 @@ export function pinGeometry(project: Project) {
           angle,
           shape: normalizePadShape(raw.shape),
           radius: 0,
+          customMerged: false,
           customPts: undefined,
           customAnchor: undefined,
         });
