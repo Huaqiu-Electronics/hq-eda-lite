@@ -341,8 +341,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; }
 }
 .web-hqml-root .web-hqml-tree-row {
   flex-shrink: 0 !important;
-  min-height: 28px !important;
-  height: 28px !important;
+  /* 行高由各 tree-view 的 row-height 决定，壳层不覆盖层面板等组件的尺寸声明。 */
   box-sizing: border-box;
   padding-right: 6px;
 }

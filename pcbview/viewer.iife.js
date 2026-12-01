@@ -37426,6 +37426,7 @@ void main() {
           b.classList.toggle("active", b.dataset.name === resolved);
         });
       }
+      layoutFillHeight(tabsEl.closest(".web-hqml-root"));
     }
     if (bar) {
       for (const pane of panes) {
@@ -37458,6 +37459,53 @@ void main() {
       }
     }
     show(active);
+  }
+  function layoutFillHeight(root) {
+    if (!root || !root.isConnected) return;
+    const paths = /* @__PURE__ */ new Set();
+    const containers = /* @__PURE__ */ new Set();
+    const boundaries = /* @__PURE__ */ new Set();
+    for (const leaf of root.querySelectorAll("[data-hqml-fill-height]")) {
+      let node = leaf;
+      while (node && root.contains(node)) {
+        paths.add(node);
+        if (node !== leaf) containers.add(node);
+        const style = getComputedStyle(node);
+        const height = node.computedStyleMap?.().get("height")?.toString() || node.style.height || "auto";
+        const fixed = /^(?:\d*\.)?\d+px$/.test(height) && parseFloat(height) > 0;
+        if (node === root || fixed || style.position === "absolute" || style.position === "fixed") {
+          boundaries.add(node);
+          break;
+        }
+        node = node.parentElement;
+      }
+    }
+    for (const node of containers) {
+      const style = getComputedStyle(node);
+      if (!node.hidden && (style.display === "block" || style.display === "inline-block")) {
+        node.style.display = "flex";
+        node.style.flexDirection = "column";
+      }
+      node.style.minHeight = "0";
+      if (style.overflowY === "visible") node.style.overflow = "hidden";
+    }
+    for (const node of paths) {
+      node.style.minHeight = "0";
+      if (boundaries.has(node)) continue;
+      const parent = node.parentElement;
+      const style = parent && getComputedStyle(parent);
+      if (style && style.display.includes("flex")) {
+        if (style.flexDirection.startsWith("column")) node.style.flex = "1 1 0";
+        else node.style.alignSelf = "stretch";
+      }
+    }
+    for (const parent of containers) {
+      const style = getComputedStyle(parent);
+      if (!style.display.includes("flex") || !style.flexDirection.startsWith("column")) continue;
+      for (const child of parent.children) {
+        if (!paths.has(child)) child.style.flexShrink = "0";
+      }
+    }
   }
   function mountHqml(hqml, page, mount, hqc, opts) {
     mount.innerHTML = "";
@@ -37626,6 +37674,7 @@ void main() {
           continue;
         }
         const attrs = parseAttrs(attrsRaw);
+        const fillHeight = String(attrExpr(attrs.height || "", data)).trim().toLowerCase() === "fill" || "fill-height" in attrs && (attrs["fill-height"] === "" || truthy(attrExpr(attrs["fill-height"], data))) || "fill" in attrs && (attrs.fill === "" || truthy(attrExpr(attrs.fill, data)));
         if (attrs["hq-if"] && !truthy(pathGet(data, attrs["hq-if"]))) {
           if (selfClose) continue;
           const openEnd = m.index + m[0].length;
@@ -37636,6 +37685,7 @@ void main() {
         if (tag === "virtual-table") {
           const el3 = document.createElement("div");
           el3.className = `${attrs.class || ""} web-hqml-vtable`.trim();
+          if (fillHeight) el3.dataset.hqmlFillHeight = "true";
           if (attrs.style) el3.setAttribute("style", interpolate(attrs.style, data));
           el3.style.overflow = el3.style.overflow || "auto";
           el3.style.minHeight = el3.style.minHeight || "0";
@@ -37743,6 +37793,7 @@ void main() {
         if (tag === "tree-view") {
           const el3 = document.createElement("div");
           el3.className = `${attrs.class || ""} web-hqml-tree-host`.trim();
+          if (fillHeight) el3.dataset.hqmlFillHeight = "true";
           el3.style.flex = "1";
           el3.style.minHeight = "0";
           el3.style.overflow = "auto";
@@ -37753,6 +37804,7 @@ void main() {
         if (tag === "qml-loader") {
           const el3 = document.createElement("div");
           el3.className = (attrs.class || "") + " web-hqml-qml-loader";
+          if (fillHeight) el3.dataset.hqmlFillHeight = "true";
           el3.style.flex = "1";
           el3.style.minHeight = "0";
           el3.style.overflow = "hidden";
@@ -37887,6 +37939,7 @@ void main() {
           }
         }
         if (styleVal) el2.setAttribute("style", (el2.getAttribute("style") || "") + ";" + styleVal);
+        if (fillHeight) el2.dataset.hqmlFillHeight = "true";
         if (hqIfHide) {
           el2.classList.add("hqml-if-hidden");
           el2.style.setProperty("display", "none", "important");
@@ -37941,6 +37994,7 @@ void main() {
     function render() {
       root.innerHTML = "";
       root.appendChild(renderNode(hqml));
+      layoutFillHeight(root);
     }
     if (hqc) {
       window.hqc = hqc;
@@ -39328,6 +39382,7 @@ ${scopeBlock(inner)}
           b.classList.toggle("active", b.dataset.name === resolved);
         });
       }
+      layoutFillHeight2(tabsEl.closest(".web-hqml-root"));
     }
     if (bar) {
       for (const pane of panes) {
@@ -39360,6 +39415,53 @@ ${scopeBlock(inner)}
       }
     }
     show(active);
+  }
+  function layoutFillHeight2(root) {
+    if (!root || !root.isConnected) return;
+    const paths = /* @__PURE__ */ new Set();
+    const containers = /* @__PURE__ */ new Set();
+    const boundaries = /* @__PURE__ */ new Set();
+    for (const leaf of root.querySelectorAll("[data-hqml-fill-height]")) {
+      let node = leaf;
+      while (node && root.contains(node)) {
+        paths.add(node);
+        if (node !== leaf) containers.add(node);
+        const style = getComputedStyle(node);
+        const height = node.computedStyleMap?.().get("height")?.toString() || node.style.height || "auto";
+        const fixed = /^(?:\d*\.)?\d+px$/.test(height) && parseFloat(height) > 0;
+        if (node === root || fixed || style.position === "absolute" || style.position === "fixed") {
+          boundaries.add(node);
+          break;
+        }
+        node = node.parentElement;
+      }
+    }
+    for (const node of containers) {
+      const style = getComputedStyle(node);
+      if (!node.hidden && (style.display === "block" || style.display === "inline-block")) {
+        node.style.display = "flex";
+        node.style.flexDirection = "column";
+      }
+      node.style.minHeight = "0";
+      if (style.overflowY === "visible") node.style.overflow = "hidden";
+    }
+    for (const node of paths) {
+      node.style.minHeight = "0";
+      if (boundaries.has(node)) continue;
+      const parent = node.parentElement;
+      const style = parent && getComputedStyle(parent);
+      if (style && style.display.includes("flex")) {
+        if (style.flexDirection.startsWith("column")) node.style.flex = "1 1 0";
+        else node.style.alignSelf = "stretch";
+      }
+    }
+    for (const parent of containers) {
+      const style = getComputedStyle(parent);
+      if (!style.display.includes("flex") || !style.flexDirection.startsWith("column")) continue;
+      for (const child of parent.children) {
+        if (!paths.has(child)) child.style.flexShrink = "0";
+      }
+    }
   }
   function mountHqml2(hqml, page, mount, hqc, opts) {
     mount.innerHTML = "";
@@ -39528,6 +39630,7 @@ ${scopeBlock(inner)}
           continue;
         }
         const attrs = parseAttrs(attrsRaw);
+        const fillHeight = String(attrExpr2(attrs.height || "", data)).trim().toLowerCase() === "fill" || "fill-height" in attrs && (attrs["fill-height"] === "" || truthy2(attrExpr2(attrs["fill-height"], data))) || "fill" in attrs && (attrs.fill === "" || truthy2(attrExpr2(attrs.fill, data)));
         if (attrs["hq-if"] && !truthy2(pathGet2(data, attrs["hq-if"]))) {
           if (selfClose) continue;
           const openEnd = m.index + m[0].length;
@@ -39538,6 +39641,7 @@ ${scopeBlock(inner)}
         if (tag === "virtual-table") {
           const el3 = document.createElement("div");
           el3.className = `${attrs.class || ""} web-hqml-vtable`.trim();
+          if (fillHeight) el3.dataset.hqmlFillHeight = "true";
           if (attrs.style) el3.setAttribute("style", interpolate2(attrs.style, data));
           el3.style.overflow = el3.style.overflow || "auto";
           el3.style.minHeight = el3.style.minHeight || "0";
@@ -39645,6 +39749,7 @@ ${scopeBlock(inner)}
         if (tag === "tree-view") {
           const el3 = document.createElement("div");
           el3.className = `${attrs.class || ""} web-hqml-tree-host`.trim();
+          if (fillHeight) el3.dataset.hqmlFillHeight = "true";
           el3.style.flex = "1";
           el3.style.minHeight = "0";
           el3.style.overflow = "auto";
@@ -39655,6 +39760,7 @@ ${scopeBlock(inner)}
         if (tag === "qml-loader") {
           const el3 = document.createElement("div");
           el3.className = (attrs.class || "") + " web-hqml-qml-loader";
+          if (fillHeight) el3.dataset.hqmlFillHeight = "true";
           el3.style.flex = "1";
           el3.style.minHeight = "0";
           el3.style.overflow = "hidden";
@@ -39789,6 +39895,7 @@ ${scopeBlock(inner)}
           }
         }
         if (styleVal) el2.setAttribute("style", (el2.getAttribute("style") || "") + ";" + styleVal);
+        if (fillHeight) el2.dataset.hqmlFillHeight = "true";
         if (hqIfHide) {
           el2.classList.add("hqml-if-hidden");
           el2.style.setProperty("display", "none", "important");
@@ -39843,6 +39950,7 @@ ${scopeBlock(inner)}
     function render() {
       root.innerHTML = "";
       root.appendChild(renderNode(hqml));
+      layoutFillHeight2(root);
     }
     if (hqc) {
       window.hqc = hqc;
@@ -41347,7 +41455,9 @@ ${scopeBlock(inner)}
       const embedTable = (pcbCfg2().jsPluginStaticGzip || {})[pluginId];
       const listed = PLUGIN_ENTRY_FILES[pluginId];
       const urls = [];
-      if (listed && listed.length) {
+      if (embedTable && embedTable["main.bundle.js"]) {
+        urls.push(base + "main.bundle.js");
+      } else if (listed && listed.length) {
         for (const name of listed) {
           if (embedTable && !embedTable[name] && name !== "main.js" && name !== "main.bundle.js") {
             continue;
@@ -43041,6 +43151,50 @@ ${scopeBlock(inner)}
       }
       document.addEventListener("click", closeAll);
     }
+    async function exportGerberZip() {
+      const u = new URL(String(sceneUrl || ""), location.origin);
+      const session = u.searchParams.get("session") || "";
+      const boardPath = boardPathOf();
+      if (!session && !boardPath) {
+        setStatus(lang === "en" ? "No board for Gerber export" : "\u65E0\u677F\u6587\u4EF6\uFF0C\u65E0\u6CD5\u5BFC\u51FA Gerber");
+        return;
+      }
+      setStatus(lang === "en" ? "Exporting Gerber\u2026" : "\u6B63\u5728\u5BFC\u51FA Gerber\u2026");
+      try {
+        const q2 = new URLSearchParams();
+        if (session) q2.set("session", session);
+        else if (boardPath) q2.set("path", boardPath);
+        const res = await fetch("/api/pcb/gerber?" + q2.toString(), { method: "GET" });
+        if (!res.ok) {
+          let msg = "HTTP " + res.status;
+          try {
+            const j = await res.json();
+            if (j && j.error) msg = String(j.error);
+          } catch {
+            try {
+              msg = await res.text();
+            } catch {
+            }
+          }
+          throw new Error(msg);
+        }
+        const blob = await res.blob();
+        const name = (boardPath ? String(boardPath).split(/[/\\]/).pop() : "board").replace(/\.(hqpcbx?|pcb)$/i, "") + ".gerbers.zip";
+        const a = document.createElement("a");
+        const href = URL.createObjectURL(blob);
+        a.href = href;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(href), 2e3);
+        setStatus(lang === "en" ? "Gerber zip downloaded" : "Gerber \u5DF2\u4E0B\u8F7D");
+      } catch (e) {
+        setStatus(
+          (lang === "en" ? "Gerber export failed: " : "Gerber \u5BFC\u51FA\u5931\u8D25: ") + (e && e.message ? e.message : String(e))
+        );
+      }
+    }
     function runMenuAction(action) {
       if (action === "reload") return void reloadFromUrl();
       if (action === "exit") {
@@ -43050,6 +43204,7 @@ ${scopeBlock(inner)}
         }
         return;
       }
+      if (action === "export-gerber") return void exportGerberZip();
       if (action === "setup-layer-stack") return void openLayerStack();
       if (action === "setup-constraints") return void openConstraints();
       if (action === "view-3d") return setMode(mode === "3d" ? "2d" : "3d");

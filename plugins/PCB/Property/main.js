@@ -1,4 +1,5 @@
 const CMD_PROPERTY = "property";
+const CMD_PROPERTY_SELECTION = "property.selection.details";
 const PROPERTY_BUNDLE = "property";
 const PROPERTY_CHECKBOX_BLACK_CHECKED_ICON = "icons/black/checked.png";
 const PROPERTY_CHECKBOX_BLACK_UNCHECKED_ICON = "icons/black/unchecked.png";
@@ -99,7 +100,7 @@ function schedulePropertySelectionSync(runtime) {
     if (!gPropertyContainer || gPropertyContainer.closed) {
       return;
     }
-    runtime.executeCmdlet("property.selection.sync");
+    runtime.executeCmdlet(CMD_PROPERTY_SELECTION);
   }, 0);
 }
 
@@ -167,6 +168,20 @@ function loadPropertySelection(runtime, payloadJson) {
   }
 
   const ref = selection[0];
+  if (ref.footprint_leaf) {
+    showFootprintLeaf(ref.footprint_leaf);
+    return;
+  }
+  if (ref.track_properties) {
+    const track = trackPropertyItem(ref);
+    applyPropertySelectionState({
+      selectSummaryPrimary: propertySelectionCountText(1),
+      selectSummarySecondary: propertySummaryTypeLabel(track.displayInfo),
+      selectPropertyRows: track.rows,
+      propertyApplyAvailable: false,
+    });
+    return;
+  }
   const rowId = normalizedRowId(ref.row_id);
   const sourceInfo = propertySourceInfo(ref, rowId);
   const sourceRows = sourceReferenceRows(ref, sourceInfo);
@@ -366,6 +381,9 @@ function queryMultiPropertySelectionItems(runtime, uniqueRefs) {
   }
 
   const kindInfo = prepared[0].sourceInfo;
+  if (kindInfo.table === "trace_path" && prepared.every(function (item) { return !!item.ref.track_properties; })) {
+    return Promise.resolve(prepared.map(function (item) { return trackPropertyItem(item.ref); }));
+  }
   const rowIds = prepared.map(function (item) { return item.rowId; }).filter(Boolean);
   if (!rowIds.length) {
     return Promise.resolve(prepared.map(function (item) {
@@ -378,6 +396,7 @@ function queryMultiPropertySelectionItems(runtime, uniqueRefs) {
     return queryDirectPropertyTableIn(runtime, kindInfo, keyColumn, rowIds).then(function (typedDataset) {
       const byId = datasetObjectsByKey(typedDataset, keyColumn, kindInfo.fallbackKeyColumn);
       return prepared.map(function (item) {
+        if (item.ref.track_properties) return trackPropertyItem(item.ref);
         const typed = byId[item.rowId];
         if (!typed) {
           return { displayInfo: kindInfo, rows: datasetErrorRows(typedDataset) };
@@ -425,6 +444,7 @@ function queryMultiPropertySelectionItems(runtime, uniqueRefs) {
 }
 
 function queryPropertyRowsForRef(runtime, ref) {
+  if (ref.track_properties) return Promise.resolve(trackPropertyItem(ref));
   const rowId = normalizedRowId(ref && ref.row_id);
   const sourceInfo = propertySourceInfo(ref, rowId);
   if (!rowId) {
@@ -457,6 +477,43 @@ function queryPropertyRowsForRef(runtime, ref) {
       const displayInfo = propertyDisplayInfo(kindInfo, typed);
       return { displayInfo: displayInfo, rows: v4PropertyRows(displayInfo, catalog, typed) };
     });
+  });
+}
+
+/** 整轨快照与普通属性表共用行格式，单选和多选显示一致。 */
+function trackPropertyItem(ref) {
+  const displayInfo = propertyKindInfo(20);
+  return { displayInfo: displayInfo, rows: v4PropertyRows(displayInfo, {}, ref.track_properties) };
+}
+
+/** 显示实际选中的单层焊盘、圆钻孔或槽孔。 */
+function showFootprintLeaf(leaf) {
+  const rows = [];
+  function add(label, value, key) {
+    rows.push(propertyRow(propertyT(label), value == null ? "" : String(value), key, label));
+  }
+  function dimension(label, key) {
+    add(label, leaf[key] == null ? "" : componentFixedText(leaf[key], 3), key);
+  }
+  add("Coordinate", componentFixedText(leaf.x, 3) + "," + componentFixedText(leaf.y, 3), "coordinate");
+  add("Layer", leaf.layer, "layer");
+  if (leaf.label === "Pad") add("Net", leaf.net_name, "net");
+  if (leaf.label === "SlotDrill") {
+    dimension("Length", "length");
+    dimension("Width", "width");
+  } else if (leaf.rect_angle != null) {
+    add("Rect angle", componentFixedText(leaf.rect_angle, 4), "rect_angle");
+    dimension("Rect height", "rect_height");
+    dimension("Rect width", "rect_width");
+  } else if (leaf.radius != null) {
+    dimension("Radius", "radius");
+  }
+  if (leaf.label === "Pad") add("Thermal connection", leaf.thermal_connection, "thermal_connection");
+  applyPropertySelectionState({
+    selectSummaryPrimary: propertySelectionCountText(1),
+    selectSummarySecondary: propertyT(leaf.label),
+    selectPropertyRows: rows,
+    propertyApplyAvailable: false,
   });
 }
 
@@ -664,7 +721,7 @@ function encodedNodeTableInfo(rowId) {
     10: { label: "Component", table: "component", keyColumn: "row_id", directTable: true, skipIdentity: true },
     11: { label: "Pin", table: "component_pin", directTable: true },
     27: { label: "Rats", table: "rat", keyColumn: "id", directTable: true, skipIdentity: true },
-    28: { label: "Route Path", table: "trace_path", keyColumn: "id", directTable: true },
+    28: { label: "Track", table: "trace_path", keyColumn: "row_id", directTable: true, skipIdentity: true },
     31: { label: "Track Segment", v4Label: "Track", table: "trace_segment", keyColumn: "id", directTable: true },
     32: { label: "Via", table: "via", keyColumn: "id", fallbackKeyColumn: "row_id", directTable: true },
     54: { label: "LineFigure", table: "line_figure", keyColumn: "id", directTable: true },
@@ -842,6 +899,12 @@ function appendV4Identity(rows, used, kindInfo, catalog, typed) {
   }
   appendV4Row(rows, used, "General", "Type", kindInfo.v4Label || kindInfo.label, "kind");
   appendV4Row(rows, used, "General", "Layer", firstExistingValue(typed, ["layer_name", "layer_row_id", "layer_id"], firstExistingValue(catalog, ["layer_row_id"])), "layer");
+  if (kindInfo.table === "component_pin" || kindInfo.table === "component_pin_detail") {
+    // Pin 虚拟表把当前网络名称放在 source_net_name，未连网时保留空值。
+    const netName = firstExistingValue(typed, ["source_net_name", "net_name"], "");
+    rows.push(propertyRow(propertyPathText("General", "Net"), netName, "net", "Net"));
+    return;
+  }
   appendV4Row(rows, used, "General", "Net", firstExistingValue(typed, ["net_name", "net_row_id", "net_id"], firstExistingValue(catalog, ["net_row_id"])), "net");
 }
 
@@ -849,6 +912,9 @@ function appendV4ObjectRows(rows, used, kindInfo, typed) {
   switch (kindInfo.table) {
   case "track_segment":
     appendV4TrackRows(rows, used, typed);
+    return true;
+  case "trace_path":
+    appendV4TrackRows(rows, used, typed, true);
     return true;
   case "trace_segment":
     appendV4TrackSegmentRows(rows, used, typed);
@@ -909,9 +975,7 @@ function appendV4ObjectRows(rows, used, kindInfo, typed) {
     appendV4Row(rows, used, "Pin", "Name", fieldValue(typed, "pin_name"), "pin_name");
     appendV4Row(rows, used, "Pin", "Component", fieldValue(typed, "component_row_id"), "component_row_id");
     appendV4Row(rows, used, "Pin", "Pad Definition", fieldValue(typed, "pad_definition_row_id"), "pad_definition_row_id");
-    appendV4Row(rows, used, "Electrical", "Net", fieldValue(typed, "net_row_id"), "net_row_id");
     appendV4Row(rows, used, "Source", "Component", fieldValue(typed, "source_component"), "source_component");
-    appendV4Row(rows, used, "Source", "Net Name", fieldValue(typed, "source_net_name"), "source_net_name");
     return true;
   case "free_pad":
     appendV4Row(rows, used, "Pad", "Padstack", firstExistingValue(typed, ["padstack_definition_row_id", "padstack_def_row_id"]), "padstack_definition_row_id");
@@ -1049,14 +1113,21 @@ function appendV4ObjectRows(rows, used, kindInfo, typed) {
 
 
 
-function appendV4TrackRows(rows, used, typed) {
+function appendV4TrackRows(rows, used, typed, wholeTrack) {
   appendV4Row(rows, used, "", "Layer", firstExistingValue(typed, ["layer_name", "layer_row_id", "layer_id"]), "layer");
-  appendV4RawRow(rows, "Line Length", trackLengthText(typed));
-  appendV4Row(rows, used, "", "Line endcap", firstExistingValue(typed, ["line_endcap", "endcap"], "circle"), "line_endcap");
-  appendV4Row(rows, used, "", "Line type", firstExistingValue(typed, ["line_type"], "solid"), "line_type");
-  appendV4Row(rows, used, "", "Locked", objectLockedText(typed), "locked");
-  appendV4Row(rows, used, "", "Net", firstExistingValue(typed, ["net_name", "net_row_id", "net_id"]), "net");
-  appendV4RawRow(rows, "Line Width", trackWidthText(typed));
+  appendV4RawRow(rows, "Line Length", wholeTrack ? trackDimensionText(typed, "line_length_mm", 3) : trackLengthText(typed));
+  if (!wholeTrack) {
+    appendV4Row(rows, used, "", "Line endcap", firstExistingValue(typed, ["line_endcap", "endcap"], "circle"), "line_endcap");
+    appendV4Row(rows, used, "", "Line type", firstExistingValue(typed, ["line_type"], "solid"), "line_type");
+  }
+  appendV4Row(rows, used, "", "Locked", wholeTrack
+    ? propertyT(truthyValue(fieldValue(typed, "is_locked")) ? "True" : "False") : objectLockedText(typed), "locked");
+  if (wholeTrack) {
+    appendV4RawRow(rows, "Net", firstExistingValue(typed, ["net_name"], ""));
+  } else {
+    appendV4Row(rows, used, "", "Net", firstExistingValue(typed, ["net_name", "net_row_id", "net_id"]), "net");
+  }
+  appendV4RawRow(rows, "Line Width", wholeTrack ? trackDimensionText(typed, "width_mm", 3) : trackWidthText(typed));
 }
 
 function appendV4TrackSegmentRows(rows, used, typed) {
@@ -1209,11 +1280,13 @@ function trackLengthText(object) {
 }
 
 function trackWidthText(object) {
-  const width = Number(fieldValue(object, "width_mm"));
-  if (!Number.isFinite(width)) {
-    return "";
-  }
-  return componentFixedText(width, 4);
+  return trackDimensionText(object, "width_mm", 4);
+}
+
+function trackDimensionText(object, field, digits) {
+  const raw = fieldValue(object, field);
+  const value = Number(raw);
+  return raw != null && raw !== "" && Number.isFinite(value) ? componentFixedText(value, digits) : "";
 }
 
 function trackPointText(object, xField, yField) {
@@ -1588,17 +1661,17 @@ function lineFigurePatchFromRows(rows) {
 
 function applyLineFigureProperties(runtime, rows) {
   if (!gPropertyEditTarget || gPropertyEditTarget.table !== "line_figure") {
-    return runtime.executeCmdlet("property.selection.sync");
+    return runtime.executeCmdlet(CMD_PROPERTY_SELECTION);
   }
   const patch = lineFigurePatchFromRows(rows);
   if (!Object.keys(patch).length) {
-    return runtime.executeCmdlet("property.selection.sync");
+    return runtime.executeCmdlet(CMD_PROPERTY_SELECTION);
   }
   const encoded = encodeURIComponent(JSON.stringify(patch));
   return runtime.executeCmdlet(
     "line_figure.properties " + String(gPropertyEditTarget.rowId) + " " + encoded
   ).then(function () {
-    return runtime.executeCmdlet("property.selection.sync");
+    return runtime.executeCmdlet(CMD_PROPERTY_SELECTION);
   });
 }
 
@@ -1946,7 +2019,7 @@ function propertyKindInfo(kind) {
     16: { label: "Padstack Definition", table: "padstack_def", keyColumn: "id" },
     17: { label: "Area Figure", table: "area_figure", keyColumn: "id" },
     18: { label: "Graphic Path", table: "graphic_path", keyColumn: "id", directTable: true },
-    20: { label: "Route Path", table: "trace_path", keyColumn: "id", directTable: true },
+    20: { label: "Track", table: "trace_path", keyColumn: "row_id", directTable: true, skipIdentity: true },
     21: { label: "Pin", table: "component_pin", directTable: true },
     22: { label: "Via", table: "via", keyColumn: "id", fallbackKeyColumn: "row_id", directTable: true },
     23: { label: "LineFigure", table: "line_figure", keyColumn: "id", directTable: true },
@@ -2131,7 +2204,7 @@ function refreshPropertyUi(runtime, langHint, themeHint) {
     container.pushStateToQml();
   }
   if (langChanged && runtime && typeof runtime.executeCmdlet === "function") {
-    runtime.executeCmdlet("property.selection.sync");
+    runtime.executeCmdlet(CMD_PROPERTY_SELECTION);
   }
 }
 
@@ -2255,7 +2328,7 @@ function openPropertyPanel(runtime, tab) {
     holdPropertyUi();
     try {
       runtime.executeCmdlet("property.filter.sync");
-      runtime.executeCmdlet("property.selection.sync");
+      runtime.executeCmdlet(CMD_PROPERTY_SELECTION);
     } finally {
       setTimeout(function () {
         releasePropertyUi();
@@ -2315,7 +2388,7 @@ function presentPropertyPanel(runtime, HB) {
         return runtime.executeCmdlet("property.filter.sync");
       },
       syncSelection: function () {
-        return runtime.executeCmdlet("property.selection.sync");
+        return runtime.executeCmdlet(CMD_PROPERTY_SELECTION);
       },
     },
   });
@@ -2350,7 +2423,7 @@ function presentPropertyPanel(runtime, HB) {
     holdPropertyUi();
     try {
       runtime.executeCmdlet("property.filter.sync");
-      runtime.executeCmdlet("property.selection.sync");
+      runtime.executeCmdlet(CMD_PROPERTY_SELECTION);
     } finally {
       setTimeout(function () {
         releasePropertyUi();

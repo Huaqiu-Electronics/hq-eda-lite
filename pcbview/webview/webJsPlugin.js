@@ -1535,7 +1535,10 @@ export function createWebJsPluginHost(opts) {
     const embedTable = (pcbCfg().jsPluginStaticGzip || {})[pluginId]
     const listed = PLUGIN_ENTRY_FILES[pluginId]
     const urls = []
-    if (listed && listed.length) {
+    if (embedTable && embedTable['main.bundle.js']) {
+      // 离线 Release 包已经合并全部入口，只执行 bundle，避免再次执行源入口及辅助模块。
+      urls.push(base + 'main.bundle.js')
+    } else if (listed && listed.length) {
       for (const name of listed) {
         // 嵌入表缺可选文件时跳过（如 property_i18n）。
         if (embedTable && !embedTable[name] && name !== 'main.js' && name !== 'main.bundle.js') {

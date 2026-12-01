@@ -1,0 +1,233 @@
+/**
+ * @file left_panel.hqs
+ * @brief 原理图左侧：文件 / 元件树 / 网络树交互。
+ */
+
+function ds(e) {
+  return e && e.currentTarget && e.currentTarget.dataset ? e.currentTarget.dataset : {};
+}
+
+function detailOf(e) {
+  return e && e.detail ? e.detail : {};
+}
+
+function nodeKeyFromEvent(e) {
+  var d = detailOf(e);
+  var raw = d.key != null ? d.key : d.id != null ? d.id : d.nodeKey;
+  if (raw == null || raw === "") {
+    var data = ds(e);
+    raw = data.key != null ? data.key : data.id;
+  }
+  return raw == null ? "" : String(raw);
+}
+
+function pageIndexFromId(id) {
+  var s = String(id || "");
+  var m = s.match(/page[_-]?(\d+)/i);
+  if (m) {
+    return Number(m[1]);
+  }
+  if (s.indexOf("PAGE") === 0) {
+    var n = Number(s.replace(/PAGE/i, ""));
+    return isFinite(n) ? Math.max(0, n - 1) : -1;
+  }
+  return -1;
+}
+
+Page({
+  methods: {
+    onTabChange(e) {
+      var d = detailOf(e);
+      var tab = String(d.value || d.name || this.data.activeTab || "files");
+      this.setData({ activeTab: tab, searchText: "" });
+      this.applySearchFilter("");
+    },
+
+    ensureTreeCache() {
+      if (!Array.isArray(this.data.fileTreeAll) || !this.data.fileTreeAll.length) {
+        this.data.fileTreeAll = cloneTree(this.data.fileTree || []);
+      }
+      if (!Array.isArray(this.data.componentTreeAll) || !this.data.componentTreeAll.length) {
+        this.data.componentTreeAll = cloneTree(this.data.componentTree || []);
+      }
+      if (!Array.isArray(this.data.netTreeAll) || !this.data.netTreeAll.length) {
+        this.data.netTreeAll = cloneTree(this.data.netTree || []);
+      }
+    },
+
+    onSearchInput(e) {
+      var d = detailOf(e);
+      var text = d.value != null ? String(d.value) : String(this.data.searchText || "");
+      this.setData({ searchText: text });
+      this.applySearchFilter(text);
+    },
+
+    onRefresh() {
+      this.setData({ searchText: "" });
+      this.applySearchFilter("");
+      if (typeof hqc !== "undefined" && hqc && typeof hqc.refreshTrees === "function") {
+        hqc.refreshTrees({});
+      }
+    },
+
+    applySearchFilter(keyword) {
+      this.ensureTreeCache();
+      var kw = String(keyword || "").trim().toLowerCase();
+      var patch = {};
+      if (!kw) {
+        patch.fileTree = cloneTree(this.data.fileTreeAll || []);
+        patch.componentTree = cloneTree(this.data.componentTreeAll || []);
+        patch.netTree = cloneTree(this.data.netTreeAll || []);
+        this.setData(patch);
+        return;
+      }
+      patch.fileTree = filterTree(this.data.fileTreeAll || [], kw);
+      patch.componentTree = filterTree(this.data.componentTreeAll || [], kw);
+      patch.netTree = filterTree(this.data.netTreeAll || [], kw);
+      this.setData(patch);
+    },
+
+    onFileSelect(e) {
+      var key = nodeKeyFromEvent(e);
+      if (!key) {
+        return;
+      }
+      this.setData({ currentFileId: key });
+      this.notifyPageSelect(key);
+    },
+
+    onFileNodeClick(e) {
+      var key = nodeKeyFromEvent(e);
+      if (!key) {
+        return;
+      }
+      this.setData({ currentFileId: key });
+      this.notifyPageSelect(key);
+    },
+
+    notifyPageSelect(key) {
+      var idx = pageIndexFromId(key);
+      if (idx < 0 && this.data.pageIndexById && this.data.pageIndexById[key] != null) {
+        idx = Number(this.data.pageIndexById[key]);
+      }
+      if (idx < 0) {
+        idx = indexFromRows(this.data.pageIndexRows, key);
+      }
+      if (idx < 0) {
+        return;
+      }
+      if (typeof hqc !== "undefined" && hqc && typeof hqc.selectPage === "function") {
+        hqc.selectPage({ index: idx });
+      }
+    },
+
+    onComponentSelect(e) {
+      var key = nodeKeyFromEvent(e);
+      if (!key) {
+        return;
+      }
+      this.setData({ currentComponentId: key });
+      this.notifyObjSelect(key);
+    },
+
+    onComponentNodeClick(e) {
+      var key = nodeKeyFromEvent(e);
+      if (!key) {
+        return;
+      }
+      this.setData({ currentComponentId: key });
+      this.notifyObjSelect(key);
+    },
+
+    onNetSelect(e) {
+      var key = nodeKeyFromEvent(e);
+      if (!key) {
+        return;
+      }
+      this.setData({ currentNetId: key });
+      this.notifyObjSelect(key);
+    },
+
+    onNetNodeClick(e) {
+      var key = nodeKeyFromEvent(e);
+      if (!key) {
+        return;
+      }
+      this.setData({ currentNetId: key });
+      this.notifyObjSelect(key);
+    },
+
+    notifyObjSelect(key) {
+      var idx = -1;
+      if (this.data.objIndexById && this.data.objIndexById[key] != null) {
+        idx = Number(this.data.objIndexById[key]);
+      }
+      if (idx < 0) {
+        idx = indexFromRows(this.data.objIndexRows, key);
+      }
+      if (idx < 0) {
+        var m = String(key).match(/(?:obj|prim)[_-]?(\d+)/i);
+        if (m) {
+          idx = Number(m[1]);
+        }
+      }
+      if (idx < 0) {
+        return;
+      }
+      if (typeof hqc !== "undefined" && hqc && typeof hqc.selectObj === "function") {
+        hqc.selectObj({ index: idx });
+      }
+    }
+  }
+});
+
+function indexFromRows(rows, key) {
+  var list = Array.isArray(rows) ? rows : [];
+  var want = String(key || "");
+  for (var i = 0; i < list.length; i++) {
+    if (String(list[i].id || "") === want) {
+      var n = Number(list[i].index);
+      return isFinite(n) ? n : -1;
+    }
+  }
+  return -1;
+}
+
+function cloneTree(nodes) {
+  var src = Array.isArray(nodes) ? nodes : [];
+  return src.map(function (node) {
+    var copy = {};
+    for (var k in node) {
+      if (Object.prototype.hasOwnProperty.call(node, k) && k !== "children") {
+        copy[k] = node[k];
+      }
+    }
+    if (node && node.children) {
+      copy.children = cloneTree(node.children);
+    }
+    return copy;
+  });
+}
+
+function filterTree(nodes, kw) {
+  var src = Array.isArray(nodes) ? nodes : [];
+  var out = [];
+  for (var i = 0; i < src.length; i++) {
+    var node = src[i] || {};
+    var title = String(node.title || "").toLowerCase();
+    var kids = filterTree(node.children || [], kw);
+    if (title.indexOf(kw) >= 0 || kids.length) {
+      var copy = {};
+      for (var k in node) {
+        if (Object.prototype.hasOwnProperty.call(node, k) && k !== "children") {
+          copy[k] = node[k];
+        }
+      }
+      if (kids.length) {
+        copy.children = kids;
+      }
+      out.push(copy);
+    }
+  }
+  return out;
+}

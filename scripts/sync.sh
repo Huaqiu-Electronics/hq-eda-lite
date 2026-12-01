@@ -25,6 +25,8 @@ PLUGINS=(
   "PCB/Property"
   "PCB/LayerStack"
   "PCB/ConstraintsDemo"
+  "Sch/LeftPanel"
+  "Sch/Property"
 )
 
 EXCLUDES=(

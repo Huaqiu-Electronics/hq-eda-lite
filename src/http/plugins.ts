@@ -148,6 +148,36 @@ function knownPlugins(root) {
     out.push(ent);
   }
 
+  const schLeft = firstJsPluginDir(root, ["Sch/LeftPanel", "LeftPanel"]);
+  if (schLeft) {
+    const ent = {
+      id: "builtin.sch.leftpanel",
+      name: "SchLeftPanel",
+      dir: schLeft,
+      entry: jsPluginEntry(schLeft),
+      runtime: "javascript",
+      jco: false,
+      aot: false,
+    };
+    fillAotMeta(ent, schLeft);
+    out.push(ent);
+  }
+
+  const schProperty = firstJsPluginDir(root, ["Sch/Property"]);
+  if (schProperty) {
+    const ent = {
+      id: "builtin.sch.property",
+      name: "SchProperty",
+      dir: schProperty,
+      entry: jsPluginEntry(schProperty),
+      runtime: "javascript",
+      jco: false,
+      aot: false,
+    };
+    fillAotMeta(ent, schProperty);
+    out.push(ent);
+  }
+
   return out;
 }
 

@@ -3,7 +3,14 @@
  * 坐标：设计 mil，Y 向下（预览约定）。
  */
 
-export type SchPrimKind = "line" | "rect" | "ellipse" | "poly" | "text" | "dot";
+export type SchPrimKind =
+  | "line"
+  | "rect"
+  | "ellipse"
+  | "poly"
+  | "text"
+  | "dot"
+  | "image";
 
 export type SchPrimRole =
   | "other"
@@ -32,11 +39,21 @@ export type SchPrim = {
   textAlign?: SchTextAlign;
   /** 垂直锚点；有 min/max 文本框时用 top，否则 alphabetic。 */
   textBaseline?: SchTextBaseline;
+  /** image：data URL（如 data:image/png;base64,...）。 */
+  imageSrc?: string;
   filled?: boolean;
   closed?: boolean;
   zIndex?: number;
   groupId?: number;
   role?: SchPrimRole;
+};
+
+export type SchPropRow = { key: string; value: string };
+
+export type SchPinRow = {
+  number: string;
+  name: string;
+  type: string;
 };
 
 export type SchSelGroup = {
@@ -46,6 +63,10 @@ export type SchSelGroup = {
   value?: string;
   detail?: string;
   connPts?: Pt[];
+  /** 元件扩展属性（Datasheet / MPN 等）。 */
+  props?: SchPropRow[];
+  /** 元件管脚表。 */
+  pins?: SchPinRow[];
 };
 
 export type SchPageDto = {

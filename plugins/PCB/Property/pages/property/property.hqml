@@ -25,41 +25,41 @@
       <div class="tab-page select-tab-page" style="display: flex; flex-direction: column; gap: 8px; padding: 8px">
         <div class="select-action-box" style="width: 100%; height: 218px; min-height: 218px">
           <div class="select-action-row" style="display: flex; flex-direction: row; gap: 4px">
-            <button class="select-filter-button" style="width:48px" selected="{{ selectAllOn }}" on-click="enableAllSelectFilters">{{ filterAllOn }}</button>
-            <button class="select-filter-button" style="width:48px" selected="{{ selectAllOff }}" on-click="disableAllSelectFilters">{{ filterAllOff }}</button>
+            <button class="select-filter-button" style="width:48px" disabled="{{ selectAllDisabled }}" on-click="enableAllSelectFilters">{{ filterAllOn }}</button>
+            <button class="select-filter-button" style="width:48px" disabled="{{ selectAllDisabled }}" on-click="disableAllSelectFilters">{{ filterAllOff }}</button>
           </div>
           <div class="select-action-row" style="display: flex; flex-direction: row; gap: 4px">
-            <button class="select-filter-button" style="width:44px" selected="{{ selectTrack }}" on-click="applySelectFilterExclusions" disabled="{{ selectTrackDisabled }}" data-filter="selectTrack">{{ filterTrack }}</button>
-            <button class="select-filter-button" style="width:100px" selected="{{ selectTrackSegment }}" on-click="applySelectFilterExclusions" disabled="{{ selectTrackSegmentDisabled }}" data-filter="selectTrackSegment">{{ filterTrackSegment }}</button>
-            <button class="select-filter-button" style="width:36px" selected="{{ selectLine }}" on-click="applySelectFilterExclusions" disabled="{{ selectLineDisabled }}" data-filter="selectLine">{{ filterLine }}</button>
+            <button class="select-filter-button" style="width:44px" selected="{{ selectTrack }}" selected-readonly="{{ selectTrack }}" on-click="applySelectFilterExclusions" disabled="{{ selectTrackDisabled }}" data-filter="selectTrack">{{ filterTrack }}</button>
+            <button class="select-filter-button" style="width:100px" selected="{{ selectTrackSegment }}" selected-readonly="{{ selectTrackSegment }}" on-click="applySelectFilterExclusions" disabled="{{ selectTrackSegmentDisabled }}" data-filter="selectTrackSegment">{{ filterTrackSegment }}</button>
+            <button class="select-filter-button" style="width:36px" selected="{{ selectLine }}" selected-readonly="{{ selectLine }}" on-click="applySelectFilterExclusions" disabled="{{ selectLineDisabled }}" data-filter="selectLine">{{ filterLine }}</button>
           </div>
           <div class="select-action-row" style="display: flex; flex-direction: row; gap: 4px">
-            <button class="select-filter-button" style="width:48px" selected="{{ selectVia }}" on-click="applySelectFilterExclusions" disabled="{{ selectViaDisabled }}" data-filter="selectVia">{{ filterVia }}</button>
-            <button class="select-filter-button" style="width:82px" selected="{{ selectMechanical }}" on-click="applySelectFilterExclusions" disabled="{{ selectMechanicalDisabled }}" data-filter="selectMechanical">{{ filterMechanical }}</button>
-            <button class="select-filter-button" style="width:72px" selected="{{ selectTestpoint }}" on-click="applySelectFilterExclusions" disabled="{{ selectTestpointDisabled }}" data-filter="selectTestpoint">{{ filterTestpoint }}</button>
+            <button class="select-filter-button" style="width:48px" selected="{{ selectVia }}" selected-readonly="{{ selectVia }}" on-click="applySelectFilterExclusions" disabled="{{ selectViaDisabled }}" data-filter="selectVia">{{ filterVia }}</button>
+            <button class="select-filter-button" style="width:82px" selected="{{ selectMechanical }}" selected-readonly="{{ selectMechanical }}" on-click="applySelectFilterExclusions" disabled="{{ selectMechanicalDisabled }}" data-filter="selectMechanical">{{ filterMechanical }}</button>
+            <button class="select-filter-button" style="width:72px" selected="{{ selectTestpoint }}" selected-readonly="{{ selectTestpoint }}" on-click="applySelectFilterExclusions" disabled="{{ selectTestpointDisabled }}" data-filter="selectTestpoint">{{ filterTestpoint }}</button>
           </div>
           <div class="select-action-row" style="display: flex; flex-direction: row; gap: 4px">
-            <button class="select-filter-button" style="width:38px" selected="{{ selectArea }}" on-click="applySelectFilterExclusions" disabled="{{ selectAreaDisabled }}" data-filter="selectArea">{{ filterArea }}</button>
-            <button class="select-filter-button" style="width:66px" selected="{{ selectTeardrop }}" on-click="applySelectFilterExclusions" disabled="{{ selectTeardropDisabled }}" data-filter="selectTeardrop">{{ filterTeardrop }}</button>
+            <button class="select-filter-button" style="width:38px" selected="{{ selectArea }}" selected-readonly="{{ selectArea }}" on-click="applySelectFilterExclusions" disabled="{{ selectAreaDisabled }}" data-filter="selectArea">{{ filterArea }}</button>
+            <button class="select-filter-button" style="width:66px" selected="{{ selectTeardrop }}" selected-readonly="{{ selectTeardrop }}" on-click="applySelectFilterExclusions" disabled="{{ selectTeardropDisabled }}" data-filter="selectTeardrop">{{ filterTeardrop }}</button>
           </div>
           <div class="select-action-row" style="display: flex; flex-direction: row; gap: 4px">
-            <button class="select-filter-button" style="width:68px" selected="{{ selectComponent }}" on-click="applySelectFilterExclusions" disabled="{{ selectComponentDisabled }}" data-filter="selectComponent">{{ filterComponent }}</button>
-            <button class="select-filter-button" style="width:40px" selected="{{ selectPin }}" on-click="applySelectFilterExclusions" disabled="{{ selectPinDisabled }}" data-filter="selectPin">{{ filterPin }}</button>
-            <button class="select-filter-button" style="width:40px" selected="{{ selectPad }}" on-click="applySelectFilterExclusions" disabled="{{ selectPadDisabled }}" data-filter="selectPad">{{ filterPad }}</button>
-            <button class="select-filter-button" style="width:112px" selected="{{ selectComponentSymbol }}" on-click="applySelectFilterExclusions" disabled="{{ selectComponentSymbolDisabled }}" data-filter="selectComponentSymbol">{{ filterComponentSymbol }}</button>
+            <button class="select-filter-button" style="width:68px" selected="{{ selectComponent }}" selected-readonly="{{ selectComponent }}" on-click="applySelectFilterExclusions" disabled="{{ selectComponentDisabled }}" data-filter="selectComponent">{{ filterComponent }}</button>
+            <button class="select-filter-button" style="width:40px" selected="{{ selectPin }}" selected-readonly="{{ selectPin }}" on-click="applySelectFilterExclusions" disabled="{{ selectPinDisabled }}" data-filter="selectPin">{{ filterPin }}</button>
+            <button class="select-filter-button" style="width:40px" selected="{{ selectPad }}" selected-readonly="{{ selectPad }}" on-click="applySelectFilterExclusions" disabled="{{ selectPadDisabled }}" data-filter="selectPad">{{ filterPad }}</button>
+            <button class="select-filter-button" style="width:112px" selected="{{ selectComponentSymbol }}" selected-readonly="{{ selectComponentSymbol }}" on-click="applySelectFilterExclusions" disabled="{{ selectComponentSymbolDisabled }}" data-filter="selectComponentSymbol">{{ filterComponentSymbol }}</button>
           </div>
           <div class="select-action-row" style="display: flex; flex-direction: row; gap: 4px">
-            <button class="select-filter-button" style="width:68px" selected="{{ selectDrillHole }}" on-click="applySelectFilterExclusions" disabled="{{ selectDrillHoleDisabled }}" data-filter="selectDrillHole">{{ filterDrillHole }}</button>
-            <button class="select-filter-button" style="width:64px" selected="{{ selectSlotHole }}" on-click="applySelectFilterExclusions" disabled="{{ selectSlotHoleDisabled }}" data-filter="selectSlotHole">{{ filterSlotHole }}</button>
+            <button class="select-filter-button" style="width:68px" selected="{{ selectDrillHole }}" selected-readonly="{{ selectDrillHole }}" on-click="applySelectFilterExclusions" disabled="{{ selectDrillHoleDisabled }}" data-filter="selectDrillHole">{{ filterDrillHole }}</button>
+            <button class="select-filter-button" style="width:64px" selected="{{ selectSlotHole }}" selected-readonly="{{ selectSlotHole }}" on-click="applySelectFilterExclusions" disabled="{{ selectSlotHoleDisabled }}" data-filter="selectSlotHole">{{ filterSlotHole }}</button>
           </div>
           <div class="select-action-row" style="display: flex; flex-direction: row; gap: 4px">
-            <button class="select-filter-button" style="width:80px" selected="{{ selectHoleSymbol }}" on-click="applySelectFilterExclusions" disabled="{{ selectHoleSymbolDisabled }}" data-filter="selectHoleSymbol">{{ filterHoleSymbol }}</button>
-            <button class="select-filter-button" style="width:100px" selected="{{ selectHoleCharacter }}" on-click="applySelectFilterExclusions" disabled="{{ selectHoleCharacterDisabled }}" data-filter="selectHoleCharacter">{{ filterHoleCharacter }}</button>
+            <button class="select-filter-button" style="width:80px" selected="{{ selectHoleSymbol }}" selected-readonly="{{ selectHoleSymbol }}" on-click="applySelectFilterExclusions" disabled="{{ selectHoleSymbolDisabled }}" data-filter="selectHoleSymbol">{{ filterHoleSymbol }}</button>
+            <button class="select-filter-button" style="width:100px" selected="{{ selectHoleCharacter }}" selected-readonly="{{ selectHoleCharacter }}" on-click="applySelectFilterExclusions" disabled="{{ selectHoleCharacterDisabled }}" data-filter="selectHoleCharacter">{{ filterHoleCharacter }}</button>
           </div>
           <div class="select-action-row" style="display: flex; flex-direction: row; gap: 4px">
-            <button class="select-filter-button" style="width:48px" selected="{{ selectRats }}" on-click="applySelectFilterExclusions" disabled="{{ selectRatsDisabled }}" data-filter="selectRats">{{ filterRats }}</button>
-            <button class="select-filter-button" style="width:48px" selected="{{ selectText }}" on-click="applySelectFilterExclusions" disabled="{{ selectTextDisabled }}" data-filter="selectText">{{ filterText }}</button>
-            <button class="select-filter-button" style="width:80px" selected="{{ selectDimension }}" on-click="applySelectFilterExclusions" disabled="{{ selectDimensionDisabled }}" data-filter="selectDimension">{{ filterDimension }}</button>
+            <button class="select-filter-button" style="width:48px" selected="{{ selectRats }}" selected-readonly="{{ selectRats }}" on-click="applySelectFilterExclusions" disabled="{{ selectRatsDisabled }}" data-filter="selectRats">{{ filterRats }}</button>
+            <button class="select-filter-button" style="width:48px" selected="{{ selectText }}" selected-readonly="{{ selectText }}" on-click="applySelectFilterExclusions" disabled="{{ selectTextDisabled }}" data-filter="selectText">{{ filterText }}</button>
+            <button class="select-filter-button" style="width:80px" selected="{{ selectDimension }}" selected-readonly="{{ selectDimension }}" on-click="applySelectFilterExclusions" disabled="{{ selectDimensionDisabled }}" data-filter="selectDimension">{{ filterDimension }}</button>
           </div>
         </div>
         <div class="select-summary">

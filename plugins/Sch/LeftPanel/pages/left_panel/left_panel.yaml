@@ -1,0 +1,152 @@
+title: "Sch Navigator"
+modal: false
+scroll:
+  enabled: true
+  vertical: auto
+  horizontal: off
+data:
+  activeTab: "files"
+  tabFiles: "文件"
+  tabComponents: "元件树"
+  tabNets: "网络树"
+  searchPlaceholder: "搜索"
+  searchText: ""
+  currentFileId: "page_page1"
+  currentComponentId: ""
+  currentNetId: ""
+  treeExpandIcon: "icons/black/LayerDisPlayDownArrow.png"
+  treeCollapseIcon: "icons/black/LayerDisPlayRightArrow.png"
+  pageIndexById:
+    page_page1: 0
+    page_es8311: 1
+    page_esp32: 2
+    page_ldo: 3
+    page_typec: 4
+  objIndexById: {}
+  fileTree:
+    - id: "design_resources"
+      title: "Design Resources"
+      children:
+        - id: "music_hqsch"
+          title: "Music.HQSch"
+          children:
+            - id: "schematic1"
+              title: "SCHEMATIC1"
+              children:
+                - id: "page_page1"
+                  title: "PAGE1"
+            - id: "mod_es8311"
+              title: "ES8311"
+              children:
+                - id: "page_es8311"
+                  title: "PAGE1"
+            - id: "mod_esp32"
+              title: "ESP32-C3FH4"
+              children:
+                - id: "page_esp32"
+                  title: "PAGE1"
+            - id: "mod_ldo"
+              title: "LDO"
+              children:
+                - id: "page_ldo"
+                  title: "PAGE1"
+            - id: "mod_typec"
+              title: "TYPE-C"
+              children:
+                - id: "page_typec"
+                  title: "PAGE1"
+  fileTreeAll: []
+  componentTree:
+    - id: "comp_root"
+      title: "SCHEMATIC1(69)"
+      children:
+        - id: "comp_es8311"
+          title: "ES8311 (ES8311)"
+          children:
+            - id: "comp_c1"
+              title: "C1 (CL05A105KA5NQNC)"
+              children:
+                - id: "comp_c1_1"
+                  title: "C1.1"
+                - id: "comp_c1_2"
+                  title: "C1.2"
+            - id: "comp_c2"
+              title: "C2 (CL05A105KA5NQNC)"
+            - id: "comp_c3"
+              title: "C3 (CL05B104KO5NNNC)"
+            - id: "comp_r1"
+              title: "R1 (RC0402JR-0710KL)"
+            - id: "comp_u1"
+              title: "U1 (ES8311)"
+        - id: "comp_esp32"
+          title: "ESP32-C3FH4 (ESP32-C3FH4)"
+          children:
+            - id: "comp_c10"
+              title: "C10 (CL05A105KA5NQNC)"
+            - id: "comp_r10"
+              title: "R10 (RC0402JR-070RL)"
+            - id: "comp_u2"
+              title: "U2 (ESP32-C3FH4)"
+        - id: "comp_ldo"
+          title: "LDO (ME6211C33M5G_N)"
+        - id: "comp_typec"
+          title: "TYPE-C (TYPE-C-31-M-12)"
+        - id: "comp_f1"
+          title: "F1 (0ZCJ0012FF2E)"
+        - id: "comp_s1"
+          title: "S1 (TS-1187A-B-A-B)"
+        - id: "comp_s2"
+          title: "S2 (TS-1187A-B-A-B)"
+  componentTreeAll: []
+  netTree:
+    - id: "net_root"
+      title: "Net(54)"
+      children:
+        - id: "net_3v3"
+          title: "+3V3"
+          children:
+            - id: "net_3v3_r13_1"
+              title: "R13.1"
+            - id: "net_3v3_u2_3"
+              title: "U2.3"
+            - id: "net_3v3_c10_1"
+              title: "C10.1"
+        - id: "net_gnd"
+          title: "GND"
+          children:
+            - id: "net_gnd_c1_2"
+              title: "C1.2"
+            - id: "net_gnd_u2_1"
+              title: "U2.1"
+        - id: "net_n032881"
+          title: "N032881"
+        - id: "net_n032882"
+          title: "N032882"
+        - id: "net_n032883"
+          title: "N032883"
+        - id: "net_i2s_bclk"
+          title: "I2S_BCLK"
+        - id: "net_i2s_lrck"
+          title: "I2S_LRCK"
+        - id: "net_i2s_dout"
+          title: "I2S_DOUT"
+        - id: "net_i2s_din"
+          title: "I2S_DIN"
+        - id: "net_usb_dp"
+          title: "USB_DP"
+        - id: "net_usb_dn"
+          title: "USB_DN"
+  netTreeAll: []
+  i18n:
+    zh-CN:
+      tabFiles: "文件"
+      tabComponents: "元件树"
+      tabNets: "网络树"
+      searchPlaceholder: "搜索"
+      title: "原理图导航"
+    en-US:
+      tabFiles: "Files"
+      tabComponents: "Components"
+      tabNets: "Nets"
+      searchPlaceholder: "Search"
+      title: "Sch Navigator"

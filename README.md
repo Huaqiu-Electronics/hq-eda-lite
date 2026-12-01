@@ -36,7 +36,7 @@ npm run sync
 
 做三件事：
 
-1. 从 `Plugins/Buildins` 复制 Ruler / LeftPanelDemo / Property / LayerStack / ConstraintsDemo → `lite/plugins`
+1. 从 `Plugins/Buildins` 复制 Ruler / LeftPanelDemo / Property / LayerStack / ConstraintsDemo / Sch LeftPanel / Sch Property → `lite/plugins`
 2. 同步 `pcbcloud_view` → `lite/pcbview`（默认查看器，含 Left/Property HQML 宿主）
 3. 根据 OpenAPI 写出 `openapi.json` 与 `client/python/hqpcb_lite/`
 

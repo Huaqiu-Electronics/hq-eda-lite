@@ -1,0 +1,108 @@
+<div class="property-page" style="display:flex;flex-direction:column">
+  <div class="prop-scroll" style="display:flex;flex-direction:column;flex-grow:1">
+    <!-- 元件选中：常规 + 管脚 -->
+    <div hq-if="hasSelection">
+      <div class="section">
+        <div class="section-header" style="display:flex;align-items:center" on-click="toggleSection" data-section="general">
+          <span class="section-caret">{{ generalExpanded ? "▼" : "▶" }}</span>
+          <span class="section-title">{{ sectionGeneral }}</span>
+        </div>
+        <div class="section-body" hq-if="generalExpanded">
+          <virtual-list
+            class="prop-list"
+            items="compPropRows"
+            hq-for-item="item"
+            hq-for-index="idx">
+            <div class="prop-row" style="display:flex;align-items:center;height:22px">
+              <p class="prop-key">{{ item.key }}</p>
+              <p class="prop-val">{{ item.value }}</p>
+            </div>
+          </virtual-list>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-header" style="display:flex;align-items:center" on-click="toggleSection" data-section="pins">
+          <span class="section-caret">{{ pinsExpanded ? "▼" : "▶" }}</span>
+          <span class="section-title">{{ sectionPins }}</span>
+        </div>
+        <div class="section-body" hq-if="pinsExpanded">
+          <div class="pin-head" style="display:flex">
+            <p class="pin-col pin-num">{{ pinColNumber }}</p>
+            <p class="pin-col pin-name">{{ pinColName }}</p>
+            <p class="pin-col pin-type">{{ pinColType }}</p>
+          </div>
+          <virtual-list
+            class="pin-list"
+            items="compPinRows"
+            hq-for-item="item"
+            hq-for-index="idx">
+            <div class="pin-row" style="display:flex;align-items:center;height:22px">
+              <p class="pin-col pin-num">{{ item.number }}</p>
+              <p class="pin-col pin-name">{{ item.name }}</p>
+              <p class="pin-col pin-type">{{ item.type }}</p>
+            </div>
+          </virtual-list>
+        </div>
+      </div>
+    </div>
+
+    <!-- 未选中：页属性 / 过滤器 / 网格 -->
+    <div hq-if="noSelection">
+      <div class="section">
+        <div class="section-header" style="display:flex;align-items:center" on-click="toggleSection" data-section="filter">
+          <span class="section-caret">{{ filterExpanded ? "▼" : "▶" }}</span>
+          <span class="section-title">{{ sectionFilter }}</span>
+        </div>
+        <div class="section-body filter-body" hq-if="filterExpanded">
+          <div class="filter-grid" style="display:flex;flex-wrap:wrap">
+            <button class="filter-btn" style="width:48px" selected="{{ filterAll }}" on-click="toggleFilter" data-filter="filterAll">{{ filterAllLabel }}</button>
+            <button class="filter-btn" style="width:48px" selected="{{ filterWire }}" on-click="toggleFilter" data-filter="filterWire">{{ filterWireLabel }}</button>
+            <button class="filter-btn" style="width:72px" selected="{{ filterNetLabel }}" on-click="toggleFilter" data-filter="filterNetLabel">{{ filterNetLabelLabel }}</button>
+            <button class="filter-btn" style="width:48px" selected="{{ filterPin }}" on-click="toggleFilter" data-filter="filterPin">{{ filterPinLabel }}</button>
+            <button class="filter-btn" style="width:48px" selected="{{ filterComponent }}" on-click="toggleFilter" data-filter="filterComponent">{{ filterComponentLabel }}</button>
+            <button class="filter-btn" style="width:72px" selected="{{ filterPower }}" on-click="toggleFilter" data-filter="filterPower">{{ filterPowerLabel }}</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-header" style="display:flex;align-items:center" on-click="toggleSection" data-section="page">
+          <span class="section-caret">{{ pageExpanded ? "▼" : "▶" }}</span>
+          <span class="section-title">{{ sectionPage }}</span>
+        </div>
+        <div class="section-body" hq-if="pageExpanded">
+          <div class="field-row" style="display:flex;align-items:center">
+            <span class="field-label">{{ nameLabel }}</span>
+            <input class="field-input" type="text" hq-model="pageName" />
+          </div>
+          <div class="field-row" style="display:flex;align-items:center">
+            <span class="field-label">{{ pageNoLabel }}</span>
+            <input class="field-input field-input-sm" type="number" hq-model="pageNo" />
+          </div>
+          <div class="field-row" style="display:flex;align-items:center">
+            <span class="field-label">{{ pageCountLabel }}</span>
+            <span class="field-value">{{ pageCount }}</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-header" style="display:flex;align-items:center" on-click="toggleSection" data-section="grid">
+          <span class="section-caret">{{ gridExpanded ? "▼" : "▶" }}</span>
+          <span class="section-title">{{ sectionGrid }}</span>
+        </div>
+        <div class="section-body" hq-if="gridExpanded">
+          <div class="field-row" style="display:flex;align-items:center">
+            <span class="field-label">{{ styleLabel }}</span>
+            <div class="seg" style="display:flex">
+              <button class="seg-btn" style="width:40px" selected="{{ gridStyleDot }}" on-click="setGridStyle" data-style="dot">{{ styleDot }}</button>
+              <button class="seg-btn" style="width:40px" selected="{{ gridStyleLine }}" on-click="setGridStyle" data-style="line">{{ styleLine }}</button>
+              <button class="seg-btn" style="width:40px" selected="{{ gridStyleNone }}" on-click="setGridStyle" data-style="none">{{ styleNone }}</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

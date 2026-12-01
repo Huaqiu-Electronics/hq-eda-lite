@@ -1,0 +1,216 @@
+/**
+ * @file property.hqs
+ * @brief 原理图属性面板：选择过滤器 / 常规 / 网格 / 网格参考。
+ */
+
+function ds(e) {
+  return e && e.currentTarget && e.currentTarget.dataset ? e.currentTarget.dataset : {};
+}
+
+function detailOf(e) {
+  return e && e.detail ? e.detail : {};
+}
+
+Page({
+  methods: {
+    toggleSection(e) {
+      var section = String(ds(e).section || "");
+      if (!section) {
+        return;
+      }
+      var key = section + "Expanded";
+      var patch = {};
+      patch[key] = !this.data[key];
+      this.setData(patch);
+    },
+
+    toggleFilter(e) {
+      var name = String(ds(e).filter || "");
+      if (!name) {
+        return;
+      }
+      if (name === "filterAll") {
+        var on = !this.data.filterAll;
+        this.setData({
+          filterAll: on,
+          filterWire: on,
+          filterNetLabel: on,
+          filterBusEntry: on,
+          filterPin: on,
+          filterNoConnect: on,
+          filterComponent: on,
+          filterPower: on,
+          filterOffsheet: on,
+          filterTitleBlock: on,
+          filterGraphic: on,
+          filterText: on,
+          filterBus: on,
+          filterSheet: on
+        });
+        this.emitFilters();
+        return;
+      }
+      var patch = {};
+      patch[name] = !this.data[name];
+      patch.filterAll = false;
+      this.setData(patch);
+      this.emitFilters();
+    },
+
+    emitFilters() {
+      if (typeof hqc !== "undefined" && hqc && typeof hqc.setSelectFilters === "function") {
+        hqc.setSelectFilters({
+          all: !!this.data.filterAll,
+          wire: !!this.data.filterWire,
+          netLabel: !!this.data.filterNetLabel,
+          busEntry: !!this.data.filterBusEntry,
+          pin: !!this.data.filterPin,
+          noConnect: !!this.data.filterNoConnect,
+          component: !!this.data.filterComponent,
+          power: !!this.data.filterPower,
+          offsheet: !!this.data.filterOffsheet,
+          titleBlock: !!this.data.filterTitleBlock,
+          graphic: !!this.data.filterGraphic,
+          text: !!this.data.filterText,
+          bus: !!this.data.filterBus,
+          sheet: !!this.data.filterSheet
+        });
+      }
+    },
+
+    onPageNameChange(e) {
+      var d = detailOf(e);
+      var value = d.value != null ? String(d.value) : String(this.data.pageName || "");
+      this.setData({ pageName: value });
+      this.emitPageMeta();
+    },
+
+    onPageNoChange(e) {
+      var d = detailOf(e);
+      var value = d.value != null ? String(d.value) : String(this.data.pageNo || "");
+      this.setData({ pageNo: value });
+      this.emitPageMeta();
+    },
+
+    onSyncPage() {
+      if (typeof hqc !== "undefined" && hqc && typeof hqc.syncPageMeta === "function") {
+        hqc.syncPageMeta({});
+      }
+    },
+
+    emitPageMeta() {
+      if (typeof hqc !== "undefined" && hqc && typeof hqc.setPageMeta === "function") {
+        hqc.setPageMeta({
+          name: String(this.data.pageName || ""),
+          pageNo: Number(this.data.pageNo || 1)
+        });
+      }
+    },
+
+    setGridStyle(e) {
+      var style = String(ds(e).style || "line");
+      this.setData({
+        gridStyle: style,
+        gridStyleDot: style === "dot",
+        gridStyleLine: style === "line",
+        gridStyleNone: style === "none"
+      });
+      this.emitGrid();
+    },
+
+    setElectricalSnap(e) {
+      var snap = String(ds(e).snap || "1/1");
+      this.setData({
+        electricalSnap: snap,
+        electricalSnap11: snap === "1/1",
+        electricalSnap12: snap === "1/2",
+        electricalSnap110: snap === "1/10"
+      });
+      this.emitGrid();
+    },
+
+    setGraphicSnap(e) {
+      var snap = String(ds(e).snap || "1/1");
+      this.setData({
+        graphicSnap: snap,
+        graphicSnap11: snap === "1/1",
+        graphicSnap12: snap === "1/2",
+        graphicSnap110: snap === "1/10"
+      });
+      this.emitGrid();
+    },
+
+    emitGrid() {
+      if (typeof hqc !== "undefined" && hqc && typeof hqc.setGridOptions === "function") {
+        hqc.setGridOptions({
+          style: String(this.data.gridStyle || "line"),
+          electricalSnap: String(this.data.electricalSnap || "1/1"),
+          graphicSnap: String(this.data.graphicSnap || "1/1")
+        });
+      }
+    },
+
+    setHNumbering(e) {
+      var mode = String(ds(e).mode || "digits");
+      this.setData({
+        hNumbering: mode,
+        hNumberDigits: mode === "digits",
+        hNumberLetters: mode === "letters"
+      });
+      this.emitGridRef();
+    },
+
+    setHSequence(e) {
+      var mode = String(ds(e).mode || "asc");
+      this.setData({
+        hSequence: mode,
+        hSeqAsc: mode === "asc",
+        hSeqDesc: mode === "desc"
+      });
+      this.emitGridRef();
+    },
+
+    setVNumbering(e) {
+      var mode = String(ds(e).mode || "letters");
+      this.setData({
+        vNumbering: mode,
+        vNumberDigits: mode === "digits",
+        vNumberLetters: mode === "letters"
+      });
+      this.emitGridRef();
+    },
+
+    setVSequence(e) {
+      var mode = String(ds(e).mode || "asc");
+      this.setData({
+        vSequence: mode,
+        vSeqAsc: mode === "asc",
+        vSeqDesc: mode === "desc"
+      });
+      this.emitGridRef();
+    },
+
+    onGridRefChange() {
+      this.emitGridRef();
+    },
+
+    emitGridRef() {
+      if (typeof hqc !== "undefined" && hqc && typeof hqc.setGridReference === "function") {
+        hqc.setGridReference({
+          horizontal: {
+            quantity: Number(this.data.hQuantity || 5),
+            numbering: String(this.data.hNumbering || "digits"),
+            sequence: String(this.data.hSequence || "asc"),
+            width: Number(this.data.hWidth || 2.54)
+          },
+          vertical: {
+            quantity: Number(this.data.vQuantity || 4),
+            numbering: String(this.data.vNumbering || "letters"),
+            sequence: String(this.data.vSequence || "asc"),
+            width: Number(this.data.vWidth || 2.54)
+          }
+        });
+      }
+    }
+  }
+});

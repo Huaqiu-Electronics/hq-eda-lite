@@ -1,6 +1,8 @@
 /**
- * HQSch 预览：/api/sch/scene + 深浅色 / 中英文切换。
+ * HQSch 预览：/api/sch/scene + 左右 HQML 面板 + 深浅色 / 中英文切换。
  */
+import { createSchPanels } from "./panels.js?v=20261201e";
+
 const qs = new URLSearchParams(location.search);
 const sessionId = (qs.get("session") || "").trim();
 const boardPath = (qs.get("path") || "").trim();
@@ -27,6 +29,7 @@ const I18N = {
     statusLoading: "正在加载原理图…",
     statusOk: (n) => `就绪 · ${n} 页`,
     pageFallback: (i) => `第 ${i} 页`,
+    propsTitle: "属性",
     hud: (fmt, pages, prims, groups, theme) =>
       `格式 ${fmt || "?"}\n页数 ${pages}\n图元 ${prims}\n组 ${groups}\n主题 ${theme}`,
   },
@@ -51,6 +54,7 @@ const I18N = {
     statusLoading: "Loading schematic…",
     statusOk: (n) => `OK · ${n} page(s)`,
     pageFallback: (i) => `Page ${i}`,
+    propsTitle: "Properties",
     hud: (fmt, pages, prims, groups, theme) =>
       `fmt ${fmt || "?"}\npages ${pages}\nprims ${prims}\ngroups ${groups}\ntheme ${theme}`,
   },
@@ -103,6 +107,92 @@ let pageIndex = 0;
 let camera = { x: 0, y: 0, scale: 1 };
 let dragging = false;
 let lastPtr = { x: 0, y: 0 };
+let ptrDown = { x: 0, y: 0, moved: false };
+/** @type {number|null} */
+let selectedGroupId = null;
+/** @type {ReturnType<typeof createSchPanels> | null} */
+let schPanels = null;
+
+function selectPageIndex(i) {
+  const n = Number(i) | 0;
+  if (!doc.pages || !doc.pages.length) return;
+  pageIndex = Math.max(0, Math.min(n, doc.pages.length - 1));
+  pageSel.value = String(pageIndex);
+  selectedGroupId = null;
+  schPanels?.showSelection?.(null);
+  updateTitleHud();
+  fit();
+  schPanels?.refreshData?.();
+}
+
+function screenToWorld(sx, sy) {
+  return {
+    x: (sx - camera.x) / camera.scale,
+    y: (sy - camera.y) / camera.scale,
+  };
+}
+
+function groupBounds(page, gid) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of page.prims || []) {
+    if ((p.groupId | 0) !== gid) continue;
+    for (const pt of p.pts || []) {
+      if (!pt) continue;
+      minX = Math.min(minX, pt.x);
+      minY = Math.min(minY, pt.y);
+      maxX = Math.max(maxX, pt.x);
+      maxY = Math.max(maxY, pt.y);
+    }
+  }
+  if (!isFinite(minX)) return null;
+  return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+}
+
+function hitTestSymbol(wx, wy) {
+  const page = currentPage();
+  const pad = 6 / Math.max(0.001, camera.scale);
+  /** @type {{ id:number, area:number }[]} */
+  const hits = [];
+  for (const g of page.groups || []) {
+    if (!g || g.kind !== "symbol") continue;
+    const b = groupBounds(page, g.id);
+    if (!b) continue;
+    if (
+      wx >= b.x - pad &&
+      wx <= b.x + b.w + pad &&
+      wy >= b.y - pad &&
+      wy <= b.y + b.h + pad
+    ) {
+      hits.push({ id: g.id, area: Math.max(1, b.w * b.h) });
+    }
+  }
+  if (!hits.length) return null;
+  hits.sort((a, b) => a.area - b.area);
+  return hits[0].id;
+}
+
+function findGroup(gid) {
+  const page = currentPage();
+  return (page.groups || []).find((g) => g && g.id === gid) || null;
+}
+
+function selectSymbol(gid) {
+  selectedGroupId = gid == null || !isFinite(Number(gid)) ? null : Number(gid);
+  const g = selectedGroupId == null ? null : findGroup(selectedGroupId);
+  schPanels?.showSelection?.(g);
+  const langZh = lang !== "en";
+  if (g) {
+    setStatus(
+      langZh
+        ? `已选中 ${g.title || g.value || g.id}`
+        : `Selected ${g.title || g.value || g.id}`
+    );
+  }
+  paint();
+}
 
 function t() {
   return I18N[lang] || I18N.zh;
@@ -217,6 +307,75 @@ function strokeWidth(logical) {
   return Math.max(1, (logical || 1.2) * Math.min(2.5, camera.scale * 0.08 + 0.6));
 }
 
+/**
+ * COEP(require-corp) 下 data: URL 的 Image 可能不触发 onload；
+ * 改为 base64 → Blob → createImageBitmap / ObjectURL。
+ * @type {Map<string, { status:'loading'|'ok'|'err', bmp?: ImageBitmap, img?: HTMLImageElement }>}
+ */
+const imageCache = new Map();
+
+function dataUrlToBytes(src) {
+  const m = /^data:([^;,]+)?(;base64)?,([\s\S]*)$/.exec(String(src || ""));
+  if (!m) return null;
+  const b64 = m[2] ? m[3] : null;
+  if (!b64) return null;
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return { mime: m[1] || "image/png", bytes };
+}
+
+function getImageEntry(src) {
+  const key = String(src || "");
+  if (!key) return null;
+  let ent = imageCache.get(key);
+  if (ent) return ent;
+  ent = { status: "loading" };
+  imageCache.set(key, ent);
+  const parsed = dataUrlToBytes(key);
+  if (!parsed) {
+    ent.status = "err";
+    return ent;
+  }
+  const blob = new Blob([parsed.bytes], { type: parsed.mime });
+  const finishOk = (bmp, img) => {
+    ent.bmp = bmp || undefined;
+    ent.img = img || undefined;
+    ent.status = "ok";
+    paint();
+  };
+  if (typeof createImageBitmap === "function") {
+    createImageBitmap(blob)
+      .then((bmp) => finishOk(bmp, null))
+      .catch(() => {
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => {
+          URL.revokeObjectURL(url);
+          finishOk(null, img);
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(url);
+          ent.status = "err";
+        };
+        img.src = url;
+      });
+  } else {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      finishOk(null, img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      ent.status = "err";
+    };
+    img.src = url;
+  }
+  return ent;
+}
+
 function paintPrim(p) {
   const color = p.color || (theme === "dark" ? "#78b4e6" : "#286ec8");
   const pts = p.pts || [];
@@ -285,6 +444,20 @@ function paintPrim(p) {
     ctx.fill();
     return;
   }
+  if (p.kind === "image" && pts.length >= 2 && p.imageSrc) {
+    const a = worldToScreen(pts[0].x, pts[0].y);
+    const b = worldToScreen(pts[1].x, pts[1].y);
+    const x = Math.min(a.x, b.x);
+    const y = Math.min(a.y, b.y);
+    const w = Math.max(1, Math.abs(b.x - a.x));
+    const h = Math.max(1, Math.abs(b.y - a.y));
+    const ent = getImageEntry(p.imageSrc);
+    if (ent && ent.status === "ok") {
+      const drawable = ent.bmp || ent.img;
+      if (drawable) ctx.drawImage(drawable, x, y, w, h);
+    }
+    return;
+  }
   if (p.kind === "text" && pts.length >= 1 && p.text) {
     const c = worldToScreen(pts[0].x, pts[0].y);
     // fontHt 为设计 mil；与几何同乘 camera.scale，不再 /8 压小。
@@ -302,12 +475,33 @@ function paintPrim(p) {
   }
 }
 
+function paintSelection(page) {
+  if (selectedGroupId == null) return;
+  const b = groupBounds(page, selectedGroupId);
+  if (!b) return;
+  const a = worldToScreen(b.x, b.y);
+  const c = worldToScreen(b.x + b.w, b.y + b.h);
+  const x = Math.min(a.x, c.x) - 4;
+  const y = Math.min(a.y, c.y) - 4;
+  const ww = Math.abs(c.x - a.x) + 8;
+  const hh = Math.abs(c.y - a.y) + 8;
+  ctx.save();
+  ctx.strokeStyle = "#e6c84a";
+  ctx.lineWidth = 2;
+  ctx.setLineDash([6, 4]);
+  ctx.strokeRect(x, y, ww, hh);
+  ctx.fillStyle = "rgba(230, 200, 74, 0.12)";
+  ctx.fillRect(x, y, ww, hh);
+  ctx.restore();
+}
+
 function paint() {
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
   ctx.clearRect(0, 0, w, h);
   const page = currentPage();
   for (const p of page.prims || []) paintPrim(p);
+  paintSelection(page);
 }
 
 function fillPageSelect() {
@@ -338,10 +532,18 @@ async function loadScene() {
   doc = JSON.parse(text);
   if (!doc.pages || !doc.pages.length) throw new Error(t().emptyPages);
   pageIndex = Math.min(pageIndex, doc.pages.length - 1);
+  imageCache.clear();
+  // 预热图框 bitmap，避免首帧空白
+  for (const pg of doc.pages || []) {
+    for (const p of pg.prims || []) {
+      if (p && p.kind === "image" && p.imageSrc) getImageEntry(p.imageSrc);
+    }
+  }
   fillPageSelect();
   updateTitleHud();
   setStatus(t().statusOk(doc.pages.length));
   fit();
+  schPanels?.refreshData?.();
 }
 
 function setTheme(next) {
@@ -349,9 +551,11 @@ function setTheme(next) {
   writePref(LS_THEME, theme);
   applyThemeChrome();
   syncUrlPrefs();
-  loadScene().catch((e) => {
-    setStatus(String(e && e.message ? e.message : e));
-  });
+  loadScene()
+    .then(() => schPanels?.start?.())
+    .catch((e) => {
+      setStatus(String(e && e.message ? e.message : e));
+    });
 }
 
 function setLang(next) {
@@ -364,12 +568,11 @@ function setLang(next) {
     setStatus(t().statusOk(doc.pages.length));
   }
   syncUrlPrefs();
+  schPanels?.start?.().catch(() => {});
 }
 
 pageSel.addEventListener("change", () => {
-  pageIndex = Number(pageSel.value) | 0;
-  updateTitleHud();
-  fit();
+  selectPageIndex(Number(pageSel.value) | 0);
 });
 
 document.getElementById("btnFit").addEventListener("click", fit);
@@ -387,6 +590,7 @@ btnLang.addEventListener("click", () => {
 
 canvas.addEventListener("pointerdown", (ev) => {
   dragging = true;
+  ptrDown = { x: ev.clientX, y: ev.clientY, moved: false };
   canvas.classList.add("dragging");
   lastPtr = { x: ev.clientX, y: ev.clientY };
   canvas.setPointerCapture(ev.pointerId);
@@ -395,14 +599,25 @@ canvas.addEventListener("pointermove", (ev) => {
   if (!dragging) return;
   const dx = ev.clientX - lastPtr.x;
   const dy = ev.clientY - lastPtr.y;
+  if (Math.abs(ev.clientX - ptrDown.x) + Math.abs(ev.clientY - ptrDown.y) > 4) {
+    ptrDown.moved = true;
+  }
   lastPtr = { x: ev.clientX, y: ev.clientY };
   camera.x += dx;
   camera.y += dy;
   paint();
 });
-canvas.addEventListener("pointerup", () => {
+canvas.addEventListener("pointerup", (ev) => {
+  const wasDrag = ptrDown.moved;
   dragging = false;
   canvas.classList.remove("dragging");
+  if (wasDrag) return;
+  const rect = canvas.getBoundingClientRect();
+  const sx = ev.clientX - rect.left;
+  const sy = ev.clientY - rect.top;
+  const wpt = screenToWorld(sx, sy);
+  const hit = hitTestSymbol(wpt.x, wpt.y);
+  selectSymbol(hit);
 });
 canvas.addEventListener(
   "wheel",
@@ -429,7 +644,20 @@ applyThemeChrome();
 applyChromeI18n();
 syncUrlPrefs();
 resize();
-loadScene().catch((e) => {
-  setStatus(String(e && e.message ? e.message : e));
-  setHud(t().loadFailed);
+
+schPanels = createSchPanels({
+  getDoc: () => doc,
+  getPageIndex: () => pageIndex,
+  setPageIndex: selectPageIndex,
+  selectSymbol,
+  getTheme: () => theme,
+  getLang: () => lang,
+  setStatus,
 });
+
+loadScene()
+  .then(() => schPanels.start())
+  .catch((e) => {
+    setStatus(String(e && e.message ? e.message : e));
+    setHud(t().loadFailed);
+  });

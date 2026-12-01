@@ -382,6 +382,7 @@
     var qs = new URLSearchParams(location.search || "");
     var session = qs.get("session");
     var path = qs.get("path");
+    // hqpcb-lite / 会话网关：优先 session=（可带 path 仅作标题）
     if (session) {
       cfg.sceneUrl = "/api/pcb/scene?session=" + encodeURIComponent(session);
       cfg.session = session;

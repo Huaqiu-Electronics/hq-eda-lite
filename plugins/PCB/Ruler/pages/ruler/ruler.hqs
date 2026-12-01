@@ -46,6 +46,12 @@ Page({
       if (typeof hqc !== "undefined" && hqc && typeof hqc.applyOptions === "function") {
         hqc.applyOptions({ measureType: type });
       }
+      // 两点模式直接取坐标，最短距离模式才开放对象筛选。
+      var rt = typeof runtime !== "undefined" && runtime ? runtime : this.runtime;
+      if (rt && typeof rt.executeCmdlet === "function") {
+        var mode = type === "shortest" ? "Shortest" : "TwoPoints";
+        rt.executeCmdlet("property.filter.set mode/RulerAction/" + mode + " true");
+      }
     },
     onFontSizeChange: function (value) {
       var raw = value != null && value.detail != null ? value.detail.value : value;

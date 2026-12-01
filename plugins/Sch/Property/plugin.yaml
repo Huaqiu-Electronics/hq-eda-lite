@@ -1,0 +1,28 @@
+id: builtin.sch.property
+name: SchProperty
+version: 1.0.0
+runtime: javascript
+entry:
+  - main.js
+permissions:
+  - io::read
+i18n:
+  defaultLocale: zh-CN
+  locales:
+    - zh-CN
+    - en-US
+pages:
+  property: pages/property/property
+panels:
+  - key: sch_property
+    titleKey: menu.property
+    area: right
+    lazyContent: true
+    openCommand: sch_property
+menus:
+  - path: View/Sch Property
+    command: sch_property
+    titleKey: menu.property
+    needsProject: false
+    views:
+      - Sch

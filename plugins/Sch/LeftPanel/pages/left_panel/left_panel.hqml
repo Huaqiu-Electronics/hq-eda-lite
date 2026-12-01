@@ -1,0 +1,141 @@
+<div class="dock-page">
+  <tabs
+    class="dock-tabs"
+    type="card"
+    fill-height="true"
+    hq-model="activeTab"
+    tab-width="72"
+    tab-height="24"
+    tab-gap="2"
+    tab-radius="2"
+    tab-border-width="0"
+    background-color="var(--hq-tab-bg)"
+    active-background-color="var(--hq-tab-selected-bg)"
+    inactive-color="var(--hq-tab-text)"
+    active-color="var(--hq-tab-selected-text)"
+    hover-background-color="var(--hq-control-hover-bg)"
+    hover-color="var(--hq-tab-text)"
+    tab-bottom-left-radius="0"
+    tab-bottom-right-radius="0"
+    pane-gap="0"
+    pane-padding="0"
+    pane-bordered="false"
+    on-change="onTabChange">
+    <tab-pane title="{{ tabFiles }}" name="files">
+      <div class="dock-tab-page">
+        <div class="search-row" style="display:flex;align-items:center">
+          <div class="search-box" style="position:relative;flex-grow:1;flex-shrink:1;min-width:0;height:24px">
+            <input
+              class="search-input"
+              style="position:absolute;left:0;right:0;top:0;bottom:0;min-width:0"
+              type="text"
+              hq-model="searchText"
+              placeholder="{{ searchPlaceholder }}"
+              bindinput="onSearchInput" />
+            <img class="search-icon" style="position:absolute;right:6px;top:5px;width:12px;height:12px" src="icons/magnifier.png" />
+          </div>
+          <button class="refresh-btn" style="width:24px;height:24px" on-click="onRefresh">↻</button>
+        </div>
+        <div class="tree-shell">
+          <tree-view
+            class="nav-tree"
+            data="fileTree"
+            node-key="id"
+            label-field="title"
+            children-field="children"
+            default-expand-all="true"
+            expand-icon-src="{{ treeExpandIcon }}"
+            collapse-icon-src="{{ treeCollapseIcon }}"
+            highlight-current="true"
+            highlight-current-content-only="true"
+            current-key-model="currentFileId"
+            row-height="24"
+            indent="12"
+            height="fill"
+            bordered="false"
+            border-radius="0"
+            on-current-change="onFileSelect"
+            on-node-click="onFileNodeClick" />
+        </div>
+      </div>
+    </tab-pane>
+
+    <tab-pane title="{{ tabComponents }}" name="components">
+      <div class="dock-tab-page">
+        <div class="search-row" style="display:flex;align-items:center">
+          <div class="search-box" style="position:relative;flex-grow:1;flex-shrink:1;min-width:0;height:24px">
+            <input
+              class="search-input"
+              style="position:absolute;left:0;right:0;top:0;bottom:0;min-width:0"
+              type="text"
+              hq-model="searchText"
+              placeholder="{{ searchPlaceholder }}"
+              bindinput="onSearchInput" />
+            <img class="search-icon" style="position:absolute;right:6px;top:5px;width:12px;height:12px" src="icons/magnifier.png" />
+          </div>
+          <button class="refresh-btn" style="width:24px;height:24px" on-click="onRefresh">↻</button>
+        </div>
+        <div class="tree-shell">
+          <tree-view
+            class="nav-tree"
+            data="componentTree"
+            node-key="id"
+            label-field="title"
+            children-field="children"
+            default-expand-all="false"
+            expand-icon-src="{{ treeExpandIcon }}"
+            collapse-icon-src="{{ treeCollapseIcon }}"
+            highlight-current="true"
+            highlight-current-content-only="true"
+            current-key-model="currentComponentId"
+            row-height="24"
+            indent="12"
+            height="fill"
+            bordered="false"
+            border-radius="0"
+            on-current-change="onComponentSelect"
+            on-node-click="onComponentNodeClick" />
+        </div>
+      </div>
+    </tab-pane>
+
+    <tab-pane title="{{ tabNets }}" name="nets">
+      <div class="dock-tab-page">
+        <div class="search-row" style="display:flex;align-items:center">
+          <div class="search-box" style="position:relative;flex-grow:1;flex-shrink:1;min-width:0;height:24px">
+            <input
+              class="search-input"
+              style="position:absolute;left:0;right:0;top:0;bottom:0;min-width:0"
+              type="text"
+              hq-model="searchText"
+              placeholder="{{ searchPlaceholder }}"
+              bindinput="onSearchInput" />
+            <img class="search-icon" style="position:absolute;right:6px;top:5px;width:12px;height:12px" src="icons/magnifier.png" />
+          </div>
+          <button class="refresh-btn" style="width:24px;height:24px" on-click="onRefresh">↻</button>
+        </div>
+        <div class="tree-shell">
+          <tree-view
+            class="nav-tree"
+            data="netTree"
+            node-key="id"
+            label-field="title"
+            children-field="children"
+            default-expand-all="false"
+            expand-icon-src="{{ treeExpandIcon }}"
+            collapse-icon-src="{{ treeCollapseIcon }}"
+            highlight-current="true"
+            highlight-current-content-only="true"
+            current-key-model="currentNetId"
+            row-height="24"
+            indent="12"
+            height="fill"
+            bordered="false"
+            border-radius="0"
+            on-current-change="onNetSelect"
+            on-node-click="onNetNodeClick" />
+        </div>
+      </div>
+    </tab-pane>
+  </tabs>
+</div>
