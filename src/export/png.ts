@@ -6,7 +6,6 @@ import path from "path";
 import { loadProject } from "../../orm";
 import { loadGerbvNative, type GerbvPngExportOpts } from "./gerbvNative";
 import {
-  inch,
   projectToGerbvLayers,
   type GerbvBuiltLayer,
   type LayerKind,
@@ -80,25 +79,6 @@ function normKey(s: string): string {
     .trim()
     .toLowerCase()
     .replace(/\s+/g, "");
-}
-
-function regionMmToInch(
-  region: NonNullable<PngExportOpts["region"]>
-): GerbvPngExportOpts["region"] {
-  if ("minX" in region) {
-    return {
-      minX: inch(region.minX),
-      minY: inch(region.minY),
-      maxX: inch(region.maxX),
-      maxY: inch(region.maxY),
-    };
-  }
-  return {
-    x: inch(region.x),
-    y: inch(region.y),
-    width: inch(region.width),
-    height: inch(region.height),
-  };
 }
 
 function findByLayerName(
@@ -212,7 +192,8 @@ function exportProjectPng(
   if (typeof opts.height === "number" && opts.height > 0) {
     pngOpts.height = opts.height;
   }
-  if (opts.region) pngOpts.region = regionMmToInch(opts.region);
+  // js-gerbv 默认单位 mm，region 与板坐标一致直接传入
+  if (opts.region) pngOpts.region = opts.region;
 
   let png: Buffer;
   if (picked.length === 1 && typeof picked[0].layer.image.exportPng === "function") {

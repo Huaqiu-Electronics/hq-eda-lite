@@ -12,6 +12,14 @@ function normalizePadShape(rawShape: unknown, fallbackGeomType?: number): string
   if (s === "circle" || s === "round") return "circle";
   if (s === "rectangle" || s === "rect" || s === "square") return "rect";
   if (s === "oval" || s === "obround" || s === "oblong") return "oval";
+  if (
+    s === "roundrect" ||
+    s === "rounded_rectangle" ||
+    s === "roundedrect" ||
+    s === "rounded-rectangle"
+  ) {
+    return "roundrect";
+  }
   return s;
 }
 
@@ -59,23 +67,28 @@ export function pinGeometry(project: Project) {
         : 0;
       const rad = (normAngle * Math.PI) / 180,
         sign = Number(owner?.is_mirrored) ? -1 : 1;
+      // KiCad RotatePoint 在 Y-up 下为正角顺时针：90° → (x,y)->(y,-x)
+      const cosA = Math.cos(rad);
+      const sinA = Math.sin(rad);
       const x = Number(pin.abs_x_mm),
         y = Number(pin.abs_y_mm);
       const geometry = geometries.get(def?.padstack_def_id || "") || [];
+      // KiCad：pad (at)/pin.abs = 孔位；offset = 孔→铜皮中心（局部）；
+      // ShapePos = hole + RotCW(offset, orient)。勿用数学 CCW，否则 90° 偏孔会反号。
       const pads = geometry.map((g) => {
-        const dx = sign * Number(g.offset_x_mm),
-          dy = Number(g.offset_y_mm);
+        const dx = sign * (Number(g.offset_x_mm) || 0);
+        const dy = Number(g.offset_y_mm) || 0;
         const layer =
           (sign < 0 ? mirror.get(g.layer_id) : undefined) ?? g.layer_id;
         return {
           layer,
-          x: x + dx * Math.cos(rad) - dy * Math.sin(rad),
-          y: y + dx * Math.sin(rad) + dy * Math.cos(rad),
-          w: Number(g.width_mm) || Number(g.diameter_mm),
-          h: Number(g.height_mm) || Number(g.diameter_mm),
-          angle: angle + sign * Number(g.rotation_deg),
+          x: x + dx * cosA + dy * sinA,
+          y: y - dx * sinA + dy * cosA,
+          w: Number(g.width_mm) || Number(g.diameter_mm) || 0,
+          h: Number(g.height_mm) || Number(g.diameter_mm) || 0,
+          angle: angle + sign * (Number(g.rotation_deg) || 0),
           shape: normalizePadShape(g.shape_class, Number(g.geometry_type)),
-          radius: Number(g.corner_radius_mm),
+          radius: Number(g.corner_radius_mm) || 0,
         };
       });
       if (!pads.length) {
@@ -99,6 +112,8 @@ export function pinGeometry(project: Project) {
         owner,
         def,
         hole: holes.get(def?.padstack_def_id) || 0,
+        holeX: x,
+        holeY: y,
         plated: holePlated.get(def?.padstack_def_id) ?? true,
       };
     },
