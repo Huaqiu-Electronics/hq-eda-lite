@@ -27,7 +27,7 @@
     "node": ">=20"
   },
   "dependencies": {
-    "@huaqiu/js-gerbv": "^0.2.1",
+    "@huaqiu/js-gerbv": "^0.2.2",
     "@xmldom/xmldom": "^0.9.12",
     "jszip": "^3.10.1",
     "swagger-ui-dist": "^5.36.0"

@@ -111,7 +111,7 @@ function themeColors(dark: boolean): ThemeColors {
       };
 }
 
-/** 深色主题下过暗的文件色抬亮，避免看不见。 */
+/** 深色主题下过暗的文件色抬亮，避免看不见。近黑直接换 fallback（墨色/线色）。 */
 function adaptColor(hex: string | null | undefined, dark: boolean, fallback: string): string {
   if (!hex) return fallback;
   if (!dark) return hex;
@@ -123,7 +123,9 @@ function adaptColor(hex: string | null | undefined, dark: boolean, fallback: str
   const b = n & 255;
   const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
   if (lum >= 0.45) return hex;
-  const lift = (c: number) => Math.min(255, Math.round(c + (255 - c) * 0.55));
+  // 设计里常见 (c 0 0 0 *) 黑线：抬成灰仍偏暗，直接用主题墨色。
+  if (lum < 0.18) return fallback;
+  const lift = (c: number) => Math.min(255, Math.round(c + (255 - c) * 0.72));
   const rr = lift(r).toString(16).padStart(2, "0");
   const gg = lift(g).toString(16).padStart(2, "0");
   const bb = lift(b).toString(16).padStart(2, "0");

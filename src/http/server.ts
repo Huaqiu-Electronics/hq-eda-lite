@@ -1288,9 +1288,13 @@ class LiteServer {
 
     try {
       let sceneGz: Buffer;
+      let schSceneGzByTheme: { light: Buffer; dark: Buffer } | undefined;
       if (wantSch) {
         let st = fs.statSync(abs);
-        sceneGz = this.schScene.getOrBuild(abs, st.mtimeMs, theme);
+        const lightGz = this.schScene.getOrBuild(abs, st.mtimeMs, "light");
+        const darkGz = this.schScene.getOrBuild(abs, st.mtimeMs, "dark");
+        schSceneGzByTheme = { light: lightGz, dark: darkGz };
+        sceneGz = theme === "dark" ? darkGz : lightGz;
       } else {
         let st = fs.statSync(abs);
         sceneGz = this.scene.getOrExtract(abs, st.mtimeMs);
@@ -1305,6 +1309,7 @@ class LiteServer {
         schviewRoot: this.schviewRoot || path.join(this.assets, "..", "schview"),
         pluginsRoot: this.plugins,
         title: path.basename(abs, path.extname(abs)),
+        schSceneGzByTheme,
       });
       if (outPath) {
         writeFileAtomic(outPath, packed.html);

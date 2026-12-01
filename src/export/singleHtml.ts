@@ -22,6 +22,10 @@ export type SingleHtmlOpts = {
   schviewRoot: string;
   /** plugins 根（含 PCB/ / Sch/） */
   pluginsRoot?: string;
+  /**
+   * Sch 离线双主题 scene（gzip）。有则切换浅/深色时换 scene，避免黑线在深色壳上看不见。
+   */
+  schSceneGzByTheme?: { light: Buffer; dark: Buffer };
 };
 
 export type SingleHtmlResult = {
@@ -401,10 +405,17 @@ function packSchHtml(
   }
   const pluginsRoot = resolvePluginsRoot(opts.pluginsRoot, opts.pcbAssetsRoot);
   const embed = buildJsPluginsEmbed(pluginsRoot, SCH_PLUGIN_SPECS);
-  const sceneB64 = sceneGz.toString("base64");
-  const cfgObj = {
+  const byTheme = opts.schSceneGzByTheme;
+  const lightGz = byTheme && byTheme.light ? byTheme.light : sceneGz;
+  const darkGz = byTheme && byTheme.dark ? byTheme.dark : sceneGz;
+  const sceneB64 = (opts.theme === "dark" ? darkGz : lightGz).toString("base64");
+  const cfgObj: Record<string, unknown> = {
     title: opts.title,
     sceneGzBase64: sceneB64,
+    sceneGzBase64ByTheme: {
+      light: lightGz.toString("base64"),
+      dark: darkGz.toString("base64"),
+    },
     lang: opts.lang,
     theme: opts.theme,
     offlineEmbedded: true,

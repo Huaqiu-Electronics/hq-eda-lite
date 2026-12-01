@@ -573,16 +573,102 @@ function applyChromeI18n() {
   btnLang.textContent = lang === "en" ? t().langEn : t().langZh;
 }
 
+/** 壳层 token：内联写到 <html>，避免 Safari 在系统深色下仍吃 prefers-color-scheme / 旧 CSS。 */
+function themeChromeVars(th) {
+  const light = th !== "dark";
+  return light
+    ? {
+        "--bg": "#f4f6f8",
+        "--panel": "#ffffff",
+        "--panel-2": "#eef2f7",
+        "--line": "#d5dde8",
+        "--text": "#1a2332",
+        "--muted": "#5a6a7e",
+        "--accent": "#2f6fed",
+        "--canvas": "#fafbfc",
+        "--hud-bg": "rgba(255, 255, 255, 0.92)",
+        "--bar-grad-top": "#eef2f7",
+        "--status-bg": "#e8ecf2",
+        "--control-bg": "#ffffff",
+        "--hq-color-scheme": "light",
+        "--hq-bg": "#ffffff",
+        "--hq-panel-bg": "rgb(222, 228, 240)",
+        "--hq-surface": "#ffffff",
+        "--hq-border": "#d5dde8",
+        "--hq-text": "#1a2332",
+        "--hq-text-secondary": "#5a6a7e",
+        "--hq-tab-bg": "#d1d8e8",
+        "--hq-tab-text": "#202020",
+        "--hq-tab-selected-bg": "#3295e6",
+        "--hq-tab-selected-text": "#ffffff",
+        "--hq-control-hover-bg": "#b6d7f2",
+        "--hqml-button-selected-color": "#ffffff",
+      }
+    : {
+        "--bg": "#0e1116",
+        "--panel": "#161b22",
+        "--panel-2": "#1a212b",
+        "--line": "#2a3340",
+        "--text": "#e7eef7",
+        "--muted": "#8b9bb0",
+        "--accent": "#3d9cf0",
+        "--canvas": "#12171e",
+        "--hud-bg": "rgba(22, 27, 34, 0.92)",
+        "--bar-grad-top": "#1a212b",
+        "--status-bg": "#12171e",
+        "--control-bg": "#10151c",
+        "--hq-color-scheme": "dark",
+        "--hq-bg": "#1e1e1e",
+        "--hq-panel-bg": "#000000",
+        "--hq-surface": "#2a2f36",
+        "--hq-border": "#3a424e",
+        "--hq-text": "#e7eef7",
+        "--hq-text-secondary": "#8b9bb0",
+        "--hq-tab-bg": "#2a2f36",
+        "--hq-tab-text": "#c9d3de",
+        "--hq-tab-selected-bg": "#2f8ed8",
+        "--hq-tab-selected-text": "#ffffff",
+        "--hq-control-hover-bg": "#3a424e",
+        "--hqml-button-selected-color": "#ffffff",
+      };
+}
+
 function applyThemeChrome() {
-  document.documentElement.setAttribute("data-theme", theme);
+  const root = document.documentElement;
+  root.setAttribute("data-theme", theme);
+  // Safari：only 阻止系统深色强行改页面配色；再内联 token，不依赖选择器胜出。
+  root.style.colorScheme = theme === "dark" ? "only dark" : "only light";
+  const vars = themeChromeVars(theme);
+  for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v);
+  if (document.body) {
+    document.body.style.background = vars["--bg"];
+    document.body.style.color = vars["--text"];
+  }
+  const stage = document.querySelector(".stage");
+  if (stage) stage.style.background = vars["--canvas"];
+  document.querySelectorAll(".web-hqml-root").forEach((el) => {
+    el.dataset.theme = theme;
+  });
+  try {
+    let meta = document.querySelector('meta[name="color-scheme"]');
+    if (!meta) {
+      meta = document.createElement("meta");
+      meta.setAttribute("name", "color-scheme");
+      document.head.appendChild(meta);
+    }
+    // 只声明当前主题，避免 Safari 当成 light dark 双支持后跟系统深色。
+    meta.setAttribute("content", theme);
+  } catch (_) {}
   btnTheme.textContent = theme === "dark" ? t().themeDark : t().themeLight;
 }
 
 function syncUrlPrefs() {
-  const u = new URL(location.href);
-  u.searchParams.set("theme", theme);
-  u.searchParams.set("lang", lang);
-  history.replaceState(null, "", u.toString());
+  try {
+    const u = new URL(location.href);
+    u.searchParams.set("theme", theme);
+    u.searchParams.set("lang", lang);
+    history.replaceState(null, "", u.toString());
+  } catch (_) {}
 }
 
 function currentPage() {
@@ -727,9 +813,39 @@ function getImageEntry(src) {
   return ent;
 }
 
+/**
+ * 画布显示色：深色主题下抬亮近黑描边（离线包常按浅色烘焙 scene，切深色壳时否则看不见）。
+ * 与 fromHqsch.adaptColor 对齐。
+ */
+function displayColor(raw, fallbackDark, fallbackLight) {
+  const fallback = theme === "dark" ? fallbackDark : fallbackLight;
+  if (!raw) return fallback;
+  if (theme !== "dark") return raw;
+  const m = /^#([0-9a-f]{6})$/i.exec(String(raw));
+  if (!m) return raw;
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  if (lum >= 0.45) return raw;
+  if (lum < 0.18) return fallback;
+  const lift = (c) => Math.min(255, Math.round(c + (255 - c) * 0.72));
+  return (
+    "#" +
+    lift(r).toString(16).padStart(2, "0") +
+    lift(g).toString(16).padStart(2, "0") +
+    lift(b).toString(16).padStart(2, "0")
+  );
+}
+
 function paintPrim(p) {
-  const color = p.color || (theme === "dark" ? "#78b4e6" : "#286ec8");
   const pts = p.pts || [];
+  const color = displayColor(
+    p.color,
+    p.kind === "text" ? "#e6e6e6" : "#c8d2e6",
+    p.kind === "text" ? "#141414" : "#286ec8"
+  );
   if (p.kind === "line" && pts.length >= 2) {
     const a = worldToScreen(pts[0].x, pts[0].y);
     const b = worldToScreen(pts[1].x, pts[1].y);
@@ -813,7 +929,7 @@ function paintPrim(p) {
     const c = worldToScreen(pts[0].x, pts[0].y);
     // fontHt 为设计 mil；与几何同乘 camera.scale，不再 /8 压小。
     const ht = Math.max(1, (p.fontHt > 0 ? p.fontHt : 8) * camera.scale);
-    ctx.fillStyle = color || (theme === "dark" ? "#e6e6e6" : "#141414");
+    ctx.fillStyle = color;
     ctx.font = ht + "px IBM Plex Sans, sans-serif";
     const align = p.textAlign === "center" || p.textAlign === "right" ? p.textAlign : "left";
     const baseline =
@@ -993,6 +1109,9 @@ function paint() {
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
   ctx.clearRect(0, 0, w, h);
+  // 不依赖 CSS 透底：Safari 系统深色时 transparent canvas 可能仍显暗。
+  ctx.fillStyle = theme === "dark" ? "#12171e" : "#fafbfc";
+  ctx.fillRect(0, 0, w, h);
   const page = currentPage();
   paintGrid(page);
   for (const p of page.prims || []) paintPrim(p);
@@ -1022,11 +1141,26 @@ async function gunzipBase64ToText(b64) {
   return new TextDecoder("utf-8").decode(buf);
 }
 
+function embeddedSceneGzForTheme(cfg, wantTheme) {
+  const by = cfg && cfg.sceneGzBase64ByTheme;
+  if (by && typeof by === "object") {
+    const hit = wantTheme === "dark" ? by.dark : by.light;
+    if (hit) return String(hit);
+  }
+  if (cfg && cfg.sceneGzBase64) return String(cfg.sceneGzBase64);
+  return "";
+}
+
 async function loadEmbeddedScene() {
   const cfg = typeof window !== "undefined" ? window.__SCHVIEW__ || null : null;
   if (!cfg || typeof cfg !== "object") return false;
-  if (cfg.theme) theme = normalizeTheme(cfg.theme);
-  if (cfg.lang) lang = normalizeLang(cfg.lang);
+  // 勿在每次 reload 用打包 theme 覆盖用户已选浅/深色（OS 深色时尤其明显）。
+  if (cfg.theme && !qs.get("theme") && !readPref(LS_THEME, "")) {
+    theme = normalizeTheme(cfg.theme);
+  }
+  if (cfg.lang && !qs.get("lang") && !qs.get("locale") && !readPref(LS_LANG, "")) {
+    lang = normalizeLang(cfg.lang);
+  }
   let text = "";
   if (cfg.sceneDoc && typeof cfg.sceneDoc === "object") {
     doc = cfg.sceneDoc;
@@ -1034,10 +1168,10 @@ async function loadEmbeddedScene() {
   }
   if (cfg.sceneText) {
     text = String(cfg.sceneText);
-  } else if (cfg.sceneGzBase64) {
-    text = await gunzipBase64ToText(cfg.sceneGzBase64);
   } else {
-    return false;
+    const gzB64 = embeddedSceneGzForTheme(cfg, theme);
+    if (!gzB64) return false;
+    text = await gunzipBase64ToText(gzB64);
   }
   doc = JSON.parse(text);
   return true;
@@ -1092,14 +1226,10 @@ function setTheme(next) {
   writePref(LS_THEME, theme);
   applyThemeChrome();
   syncUrlPrefs();
-  if (isOfflineEmbedded()) {
-    // 离线包内 scene 色已按打包 theme 烘焙；壳主题 + 重挂 HQML 面板图标。
-    paint();
-    schPanels?.start?.().catch(() => {});
-    return;
-  }
+  // online / 离线双 scene：都重新 load，保证线色与壳主题一致。
   loadScene()
     .then(() => schPanels?.start?.())
+    .then(() => applyThemeChrome())
     .catch((e) => {
       setStatus(String(e && e.message ? e.message : e));
     });
@@ -1309,7 +1439,15 @@ schPanels = createSchPanels({
 
 loadScene()
   .then(() => schPanels.start())
+  .then(() => applyThemeChrome())
   .catch((e) => {
     setStatus(String(e && e.message ? e.message : e));
     setHud(t().loadFailed);
   });
+
+window.__SCHVIEW_APP__ = {
+  getTheme: () => theme,
+  setTheme,
+  getLang: () => lang,
+  ready: true,
+};

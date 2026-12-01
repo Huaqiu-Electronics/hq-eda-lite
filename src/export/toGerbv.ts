@@ -640,8 +640,10 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   for (const row of proj.rows("copper_pour")) {
     const id = String(row.id || "").trim();
     if (!id || id === "0") continue;
-    pourLayer.set(id, cellInt(row, "layer_id"));
-    pourRaw.set(id, String(row.raw_geom_json || ""));
+    const lid = cellInt(row, "layer_id");
+    pourLayer.set(id, lid);
+    const rawStr = String(row.raw_geom_json || "");
+    pourRaw.set(id, rawStr);
   }
   const geomLayer = new Map<string, number>();
   const geomPour = new Map<string, string>();
@@ -723,11 +725,19 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   const emittedRegions = new Set<string>();
   let pourFillN = 0;
   const pourFillT0 = process.hrtime.bigint();
+  // KiCad 先画主铺铜(含清铜孔)、后画无孔碎岛；若碎岛先画再被巨型 %LPC*% 清掉会丢铜。
+  // 因此：带孔 region 先写，纯外环碎岛后写。
+  type PreparedPour = {
+    rid: string;
+    lid: number;
+    outers: SegInput[][];
+    holes: SegInput[][];
+  };
+  const prepared: PreparedPour[] = [];
   for (const [rid, list] of byRegion) {
     const gid = regionGeom.get(rid);
     if (gid == null || !useGeom.has(gid)) continue;
     const lid = geomLayer.get(gid) ?? 0;
-    const img = ensure(lid);
     list.sort((a, b) => a.seq - b.seq);
     const outers: SegInput[][] = [];
     const holes: SegInput[][] = [];
@@ -737,19 +747,27 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       if (isHoleContour(c.type)) holes.push(c.segs);
       else outers.push(c.segs);
     }
-    if (outers.length) {
-      fillRegionWithHoleSegs(img, outers[0], holes, false);
-      for (let i = 1; i < outers.length; i++) {
-        fillRegionWithHoleSegs(img, outers[i], [], false);
-      }
-      emittedRegions.add(rid);
-      pourFillN++;
-      if (BENCH && (pourFillN % 50 === 0 || holes.length > 500)) {
-        const ms = Number(process.hrtime.bigint() - pourFillT0) / 1e6;
-        console.error(
-          `[gerber-bench] copper_pour fill ${pourFillN} regions (+${holes.length} holes) ${ms.toFixed(0)}ms`
-        );
-      }
+    if (!outers.length) continue;
+    prepared.push({ rid, lid, outers, holes });
+  }
+  prepared.sort((a, b) => {
+    const ah = a.holes.length > 0 ? 0 : 1;
+    const bh = b.holes.length > 0 ? 0 : 1;
+    return ah - bh;
+  });
+  for (const { rid, lid, outers, holes } of prepared) {
+    const img = ensure(lid);
+    fillRegionWithHoleSegs(img, outers[0], holes, false);
+    for (let i = 1; i < outers.length; i++) {
+      fillRegionWithHoleSegs(img, outers[i], [], false);
+    }
+    emittedRegions.add(rid);
+    pourFillN++;
+    if (BENCH && (pourFillN % 50 === 0 || holes.length > 500)) {
+      const ms = Number(process.hrtime.bigint() - pourFillT0) / 1e6;
+      console.error(
+        `[gerber-bench] copper_pour fill ${pourFillN} regions (+${holes.length} holes) ${ms.toFixed(0)}ms`
+      );
     }
   }
 
@@ -1385,6 +1403,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     }
 
     if (mirrored) {
+      // valign=center 已按 KiCad 1.17/stroke fudge 对齐；镜像旋转后无需再做 0.2*H 锚点平移。
       addMirroredText(img, xMm, yMm, text, textOpts);
     } else {
       img.addText(xMm, yMm, text, textOpts);
