@@ -9,7 +9,11 @@
  */
 import { cellInt, cellNum } from "../../orm";
 import type { ProjectTables } from "../../orm";
-import { conductorLayers, copperSpan } from "../board/layerSpan";
+import {
+  conductorLayers,
+  copperSpan,
+  normalizeCopperLayerId,
+} from "../board/layerSpan";
 import { viaPadDiametersByLayer } from "../board/objectViews";
 import { pinGeometry } from "../board/pinGeometry";
 import {
@@ -105,13 +109,22 @@ function classifyLayer(
   return "other";
 }
 
-function layerFileName(kind: LayerKind, lid: number, name: string): string {
+function layerFileName(
+  kind: LayerKind,
+  lid: number,
+  name: string,
+  copperOrder: string[] = []
+): string {
   const safe = String(name || "L" + lid).replace(/[^\w.-]+/g, "_");
   if (kind === "outline") return "BoardOutline.GKO";
   if (kind === "silk") return lid === 1005 ? "SilkBottom.GBO" : "SilkTop.GTO";
   if (kind === "copper") {
-    if (lid === 0) return "CopperTop.GTL";
-    if (lid === 1) return "CopperBottom.GBL";
+    const key = normalizeCopperLayerId(lid);
+    const idx = copperOrder.indexOf(key);
+    if (copperOrder.length >= 1 && idx === 0) return "CopperTop.GTL";
+    if (copperOrder.length >= 2 && idx === copperOrder.length - 1) {
+      return "CopperBottom.GBL";
+    }
     return `Copper${safe}.G${lid}`;
   }
   return `${safe}.GBR`;
@@ -520,18 +533,30 @@ function addMirroredText(
   const target = img as GerbvImage & {
     __drawContour?: (cmds: ContourCmd[], clear?: boolean) => unknown;
     __fillWithHoles?: (outerCmds: ContourCmd[], holeCmdsList: ContourCmd[][]) => unknown;
+    addRect?: (x: number, y: number, width: number, height: number) => {
+      addPolygonLine?(x: number, y: number): unknown;
+      endArea?(): void;
+    };
+    createPolygon?: (
+      x: number,
+      y: number
+    ) => {
+      addPolygonLine?(x: number, y: number): unknown;
+      endArea?(): void;
+    };
   };
   const origAddLine = target.addLine;
   const origAddBezier2 = target.addBezier2;
   const origAddBezier3 = target.addBezier3;
   const origDrawContour = target.__drawContour;
   const origFillWithHoles = target.__fillWithHoles;
+  const origAddRect = target.addRect;
 
-  target.addLine = (x1, y1, x2, y2, w) => {
+  target.addLine = ((x1: number, y1: number, x2: number, y2: number, w: number, clear?: boolean) => {
     const [wx1, wy1] = mapPoint(x1, y1);
     const [wx2, wy2] = mapPoint(x2, y2);
-    return origAddLine.call(target, wx1, wy1, wx2, wy2, w);
-  };
+    return (origAddLine as Function).call(target, wx1, wy1, wx2, wy2, w, clear);
+  }) as typeof target.addLine;
   if (origAddBezier2) {
     target.addBezier2 = (x1, y1, c1x, c1y, x2, y2, w) => {
       const [wx1, wy1] = mapPoint(x1, y1);
@@ -572,6 +597,20 @@ function addMirroredText(
         (holeCmdsList || []).map(mapCmds)
       );
   }
+  // 阴文包围盒：把轴对齐矩形四角映射后再铺多边形（旋转/镜像后仍正确）。
+  if (origAddRect && target.createPolygon) {
+    target.addRect = (x, y, width, height) => {
+      const [x0, y0] = mapPoint(x, y);
+      const [x1, y1] = mapPoint(x + width, y);
+      const [x2, y2] = mapPoint(x + width, y + height);
+      const [x3, y3] = mapPoint(x, y + height);
+      const poly = target.createPolygon!(x0, y0);
+      poly.addPolygonLine?.(x1, y1);
+      poly.addPolygonLine?.(x2, y2);
+      poly.addPolygonLine?.(x3, y3);
+      return poly;
+    };
+  }
   try {
     target.addText!(0, 0, text, { ...textOpts, angle: 0 });
   } finally {
@@ -580,6 +619,7 @@ function addMirroredText(
     if (origAddBezier3) target.addBezier3 = origAddBezier3;
     if (origDrawContour) target.__drawContour = origDrawContour;
     if (origFillWithHoles) target.__fillWithHoles = origFillWithHoles;
+    if (origAddRect) target.addRect = origAddRect;
   }
 }
 
@@ -751,9 +791,28 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     prepared.push({ rid, lid, outers, holes });
   }
   prepared.sort((a, b) => {
+    // 带孔主铺铜先画；其后同层其它带孔岛再 LPD 盖上（避免大铺铜 %LPC*% 清掉先画的邻网铜）。
+    // 无孔碎岛最后画。
     const ah = a.holes.length > 0 ? 0 : 1;
     const bh = b.holes.length > 0 ? 0 : 1;
-    return ah - bh;
+    if (ah !== bh) return ah - bh;
+    const areaApprox = (p: PreparedPour) => {
+      let minX = Infinity,
+        minY = Infinity,
+        maxX = -Infinity,
+        maxY = -Infinity;
+      for (const ring of p.outers) {
+        for (const s of ring) {
+          minX = Math.min(minX, s.x1, s.x2);
+          minY = Math.min(minY, s.y1, s.y2);
+          maxX = Math.max(maxX, s.x1, s.x2);
+          maxY = Math.max(maxY, s.y1, s.y2);
+        }
+      }
+      if (!Number.isFinite(minX)) return 0;
+      return (maxX - minX) * (maxY - minY);
+    };
+    return areaApprox(b) - areaApprox(a);
   });
   for (const { rid, lid, outers, holes } of prepared) {
     const img = ensure(lid);
@@ -874,6 +933,15 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   for (const row of proj.rows("component_pin")) {
     const { pads, hole, holeX, holeY, plated } = pins.projectPin(row);
     for (const p of pads) {
+      // 焊盘外径≤钻孔：无环形铜（KiCad 不画铜）；阻焊/锡膏开窗仍保留。
+      const layerKey = normalizeCopperLayerId(p.layer);
+      if (
+        hole > 0 &&
+        copperOrder.includes(layerKey) &&
+        Math.max(p.w, p.h) <= hole + 1000
+      ) {
+        continue;
+      }
       const img = ensure(Number(p.layer));
       const normAngle = Number.isFinite(p.angle)
         ? ((p.angle % 360) + 360) % 360
@@ -881,13 +949,57 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       const rad = (normAngle * Math.PI) / 180;
       const cos = Math.cos(rad);
       const sin = Math.sin(rad);
+      const customPts = (
+        p as { customPts?: { x: number; y: number }[] }
+      ).customPts;
+      const customAnchor = (
+        p as { customAnchor?: "rect" | "circle" }
+      ).customAnchor;
+      if (customPts && customPts.length >= 3) {
+        // KiCad custom = union(anchor(size), primitives)；缺锚区会少一大块铜/阻焊。
+        const anchor = customAnchor || "rect";
+        if (anchor === "circle" && Math.abs(p.w - p.h) < 1e-6) {
+          img.addFlashCircle(dbuMm(p.x), dbuMm(p.y), dbuMm(p.w));
+        } else if (anchor === "circle") {
+          const poly = ellipsePoly(0, 0, p.w / 2, p.h / 2);
+          const axs = poly.xs.map((v, i) => p.x + v * cos + poly.ys[i] * sin);
+          const ays = poly.ys.map(
+            (v, i) => p.y - poly.xs[i] * sin + v * cos,
+          );
+          fillPolyPoints(img, axs, ays);
+        } else {
+          // rect anchor：非正交时走多边形；轴对齐用 flash。
+          const { flash, swap } = orthogFlash(normAngle);
+          const flashRect = (img as unknown as { addFlashRect?: Function })
+            .addFlashRect;
+          if (flash && typeof flashRect === "function") {
+            const fw = swap ? p.h : p.w;
+            const fh = swap ? p.w : p.h;
+            flashRect.call(img, dbuMm(p.x), dbuMm(p.y), dbuMm(fw), dbuMm(fh));
+          } else {
+            const poly = roundRectPoly(-p.w / 2, -p.h / 2, p.w, p.h, 0);
+            const axs = poly.xs.map(
+              (v, i) => p.x + v * cos + poly.ys[i] * sin,
+            );
+            const ays = poly.ys.map(
+              (v, i) => p.y - poly.xs[i] * sin + v * cos,
+            );
+            fillPolyPoints(img, axs, ays);
+          }
+        }
+        // primitives：局部点按 KiCad RotatePoint（顺时针）旋到板坐标后填充。
+        const xs = customPts.map((q) => p.x + q.x * cos + q.y * sin);
+        const ys = customPts.map((q) => p.y - q.x * sin + q.y * cos);
+        fillPolyPoints(img, xs, ys);
+        continue;
+      }
       if (p.shape === "circle" || p.shape === "round") {
         if (Math.abs(p.w - p.h) < 1e-6) {
           img.addFlashCircle(dbuMm(p.x), dbuMm(p.y), dbuMm(p.w));
         } else {
           const poly = ellipsePoly(0, 0, p.w / 2, p.h / 2);
-          const xs = poly.xs.map((v, i) => p.x + v * cos - poly.ys[i] * sin);
-          const ys = poly.ys.map((v, i) => p.y + poly.xs[i] * sin + v * cos);
+          const xs = poly.xs.map((v, i) => p.x + v * cos + poly.ys[i] * sin);
+          const ys = poly.ys.map((v, i) => p.y - poly.xs[i] * sin + v * cos);
           fillPolyPoints(img, xs, ys);
         }
         continue;
@@ -932,16 +1044,16 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         } else {
           const radius = Math.min(p.w, p.h) / 2;
           const poly = roundRectPoly(-p.w / 2, -p.h / 2, p.w, p.h, radius);
-          const xs = poly.xs.map((v, i) => p.x + v * cos - poly.ys[i] * sin);
-          const ys = poly.ys.map((v, i) => p.y + poly.xs[i] * sin + v * cos);
+          const xs = poly.xs.map((v, i) => p.x + v * cos + poly.ys[i] * sin);
+          const ys = poly.ys.map((v, i) => p.y - poly.xs[i] * sin + v * cos);
           fillPolyPoints(img, xs, ys);
         }
         continue;
       }
       const radius = isOval ? Math.min(p.w, p.h) / 2 : p.radius;
       const poly = roundRectPoly(-p.w / 2, -p.h / 2, p.w, p.h, radius);
-      const xs = poly.xs.map((v, i) => p.x + v * cos - poly.ys[i] * sin);
-      const ys = poly.ys.map((v, i) => p.y + poly.xs[i] * sin + v * cos);
+      const xs = poly.xs.map((v, i) => p.x + v * cos + poly.ys[i] * sin);
+      const ys = poly.ys.map((v, i) => p.y - poly.xs[i] * sin + v * cos);
       fillPolyPoints(img, xs, ys);
     }
     if (hole > 0) {
@@ -983,23 +1095,35 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       mm(pins.holes.get(row.padstackdef_id) || 0) ||
       Math.max(0.1, outer * 0.45);
     const viaPlated = pins.holePlated.get(row.padstackdef_id) ?? true;
-    let from = cellInt(row, "layer_from_id");
-    let to = cellInt(row, "layer_to_id", 1);
-    // Allegro 偶发 from=to=0 / 空跨层：回退为整板通孔，避免导出中断
+    // 空 layer_from_id = F.Cu；勿用 cellInt 再 String，否则 ""→0→"0" 与铜层序脱节前已规范化，
+    // 但 Number("")===0 回写后再 indexOf("0") 在未规范化序上会失败。
+    let fromStr = normalizeCopperLayerId(row.layer_from_id);
+    let toStr = normalizeCopperLayerId(
+      row.layer_to_id === "" || row.layer_to_id == null
+        ? copperOrder[copperOrder.length - 1] ?? "1"
+        : row.layer_to_id
+    );
     if (copperOrder.length >= 2) {
-      const fromOk = copperOrder.includes(String(from));
-      const toOk = copperOrder.includes(String(to));
-      if (!fromOk || !toOk || String(from) === String(to)) {
-        from = Number(copperOrder[0]);
-        to = Number(copperOrder[copperOrder.length - 1]);
+      const fromOk = copperOrder.includes(fromStr);
+      const toOk = copperOrder.includes(toStr);
+      if (!fromOk || !toOk || fromStr === toStr) {
+        fromStr = copperOrder[0];
+        toStr = copperOrder[copperOrder.length - 1];
       }
     }
-    const fromStr = String(from);
-    const toStr = String(to);
     if (copperOrder.length >= 2) {
       const span = copperSpan(copperOrder, fromStr, toStr);
-      for (const layer of span) {
-        const layerPadDbu = viaLayerPads.get(row.padstackdef_id)?.get(layer);
+      const stackPads = viaLayerPads.get(row.padstackdef_id);
+      // padstack 无该层铜环（KiCad remove_unused_layers）→ 不 flash，勿回退 bbox。
+      const flashLayers =
+        stackPads && stackPads.size > 0
+          ? span.filter((layer) => {
+              const d = stackPads.get(layer);
+              return d != null && d > 0;
+            })
+          : span;
+      for (const layer of flashLayers) {
+        const layerPadDbu = stackPads?.get(layer);
         const layerOuter =
           layerPadDbu && layerPadDbu > 0 ? mm(layerPadDbu) : outer;
         ensure(Number(layer)).addFlashCircle(
@@ -1035,8 +1159,12 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
             );
       drillTarget.addFlashCircle(x, y, hole);
     } else {
+      const stackPads = viaLayerPads.get(row.padstackdef_id);
       for (const layer of copperSpan(copperOrder, fromStr, toStr)) {
-        const layerPadDbu = viaLayerPads.get(row.padstackdef_id)?.get(layer);
+        const layerPadDbu = stackPads?.get(layer);
+        if (stackPads && stackPads.size > 0 && !(layerPadDbu && layerPadDbu > 0)) {
+          continue;
+        }
         const layerOuter =
           layerPadDbu && layerPadDbu > 0 ? mm(layerPadDbu) : outer;
         ensure(Number(layer)).addFlashCircle(
@@ -1422,6 +1550,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       angle: number;
       lineGap: number;
       fontFile?: string;
+      inverted?: boolean;
     } = {
       height: heightMm,
       charWidth: charWidthMm,
@@ -1430,6 +1559,9 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       valign,
       angle,
       lineGap,
+      inverted:
+        cellInt(row, "is_inverted") !== 0 ||
+        cellInt(row, "is_inverted_rect") !== 0,
     };
 
     const wantTtf = textNeedsTtf(text, {
@@ -1504,12 +1636,13 @@ function projectToGerberFiles(proj: ProjectTables): GerberFromProject {
   let tBench = process.hrtime.bigint();
   const built = projectToGerbvLayers(proj);
   tBench = benchMark("projectToGerbvLayers", tBench);
+  const copperOrder = conductorLayers(proj);
   const files: GerberLayerFile[] = [];
   for (const L of built.layers) {
     const buf = L.image.exportRs274x();
     if (!buf || !buf.length) continue;
     files.push({
-      name: layerFileName(L.kind, L.layerId, L.name),
+      name: layerFileName(L.kind, L.layerId, L.name, copperOrder),
       data: Buffer.from(buf),
     });
   }

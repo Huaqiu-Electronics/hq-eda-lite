@@ -78,6 +78,28 @@ export function pinGeometry(project: Project) {
       const pads = geometry.map((g) => {
         const dx = sign * (Number(g.offset_x_mm) || 0);
         const dy = Number(g.offset_y_mm) || 0;
+        let customPts: { x: number; y: number }[] | undefined;
+        let customAnchor: "rect" | "circle" | undefined;
+        const raw = String(g.raw_geom_json || "");
+        if (raw.includes("pts") || raw.includes("anchor")) {
+          try {
+            const obj = JSON.parse(raw) as {
+              pts?: [number, number][];
+              anchor?: string;
+            };
+            if (Array.isArray(obj.pts) && obj.pts.length >= 3) {
+              // raw 为 mm；导出与其它焊盘字段统一用 DBU
+              customPts = obj.pts.map(([px, py]) => ({
+                x: sign * px * 1e6,
+                y: py * 1e6,
+              }));
+            }
+            const a = String(obj.anchor || "").toLowerCase();
+            if (a === "circle" || a === "rect") customAnchor = a;
+          } catch {
+            /* ignore */
+          }
+        }
         return {
           layer: g.layer_id,
           x: x + dx * cosA + dy * sinA,
@@ -87,6 +109,8 @@ export function pinGeometry(project: Project) {
           angle: angle + sign * (Number(g.rotation_deg) || 0),
           shape: normalizePadShape(g.shape_class, Number(g.geometry_type)),
           radius: Number(g.corner_radius_mm) || 0,
+          customPts,
+          customAnchor,
         };
       });
       if (!pads.length) {
@@ -103,6 +127,8 @@ export function pinGeometry(project: Project) {
           angle,
           shape: normalizePadShape(raw.shape),
           radius: 0,
+          customPts: undefined,
+          customAnchor: undefined,
         });
       }
       return {

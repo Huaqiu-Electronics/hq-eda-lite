@@ -66,7 +66,9 @@ export function viaPadDiametersByLayer(project: {
       Number(g.height_mm) || 0,
     );
     if (!(d > 0)) continue;
-    const layer = String(g.layer_id);
+    // Begin/F.Cu 常为空 layer_id，与 conductorLayers 的 "0" 对齐
+    const layer =
+      String(g.layer_id ?? "").trim() === "" ? "0" : String(g.layer_id);
     let layers = byStack.get(stackId);
     if (!layers) {
       layers = new Map<string, number>();
