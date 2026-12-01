@@ -25,6 +25,8 @@ import type {
   SchSceneDoc,
   SchSelGroup,
   SchSelKind,
+  SchTextAlign,
+  SchTextBaseline,
 } from "./types";
 
 type SymGeom = {
@@ -34,7 +36,13 @@ type SymGeom = {
   ellipses: { a: Pt; b: Pt; color?: string }[];
   polys: { pts: Pt[]; color?: string; closed?: boolean }[];
   pins: { start: Pt; hot: Pt; name: string }[];
-  texts: { at: Pt; text: string; fontHt?: number }[];
+  texts: {
+    at: Pt;
+    text: string;
+    fontHt?: number;
+    align?: SchTextAlign;
+    baseline?: SchTextBaseline;
+  }[];
   bbox: { a: Pt; b: Pt } | null;
   pinNamesVisible: boolean;
 };
@@ -179,14 +187,15 @@ function tagLast(page: SchPageDto, gid: number, role: SchPrimRole) {
   p.role = role;
 }
 
+/** @returns 是否真正追加了图元（供 tagLast，避免零长线误标上一条文字）。 */
 function pushLine(
   page: SchPageDto,
   a: Pt,
   b: Pt,
   color: string,
   width: number
-) {
-  if (Math.hypot(a.x - b.x, a.y - b.y) < 0.2) return;
+): boolean {
+  if (Math.hypot(a.x - b.x, a.y - b.y) < 0.2) return false;
   const prim: SchPrim = {
     kind: "line",
     pts: [a, b],
@@ -196,6 +205,7 @@ function pushLine(
   page.prims.push(prim);
   uniteBox(page, a);
   uniteBox(page, b);
+  return true;
 }
 
 function pushText(
@@ -203,17 +213,74 @@ function pushText(
   pos: Pt,
   text: string,
   color: string,
-  fontHt: number
-) {
-  if (!text) return;
+  fontHt: number,
+  opts?: { align?: SchTextAlign; baseline?: SchTextBaseline }
+): boolean {
+  const s = String(text || "").trim();
+  if (!s) return false;
   page.prims.push({
     kind: "text",
     pts: [pos],
-    text,
+    text: s,
     color,
     fontHt: fontHt > 0 ? fontHt : 0,
+    textAlign: opts && opts.align ? opts.align : "left",
+    textBaseline: opts && opts.baseline ? opts.baseline : "alphabetic",
   });
   uniteBox(page, pos);
+  return true;
+}
+
+function tjToAlign(tj: number): SchTextAlign {
+  if (tj === 2) return "center";
+  if (tj === 3) return "right";
+  return "left";
+}
+
+/** part 显示属性：at 为局部偏移；dt 缺省 0 = 不显示（§1.2 / §2.7）。 */
+type PartDisp = {
+  showRef: boolean;
+  showVal: boolean;
+  refOff: Pt | null;
+  valOff: Pt | null;
+};
+
+function parsePartDisplay(part: SList, ref: string, value: string): PartDisp {
+  let showRef = !!ref && !ref.startsWith("$");
+  let showVal = !!value && !value.startsWith("$") && value.length <= 32;
+  let refOff: Pt | null = null;
+  let valOff: Pt | null = null;
+  const attrs = child(part, "attrs");
+  if (!attrs) return { showRef, showVal, refOff, valOff };
+  for (const aNode of attrs.kids) {
+    if (!isList(aNode) || aNode.tag !== "attr") continue;
+    const name = typeof aNode.kids[0] === "string" ? aNode.kids[0] : "";
+    const hasDisp = !!(
+      child(aNode, "at") ||
+      child(aNode, "dt") ||
+      child(aNode, "fid") ||
+      child(aNode, "font") ||
+      child(aNode, "tj") ||
+      child(aNode, "c")
+    );
+    if (!hasDisp) continue;
+    const dt = numChild(aNode, "dt", 0); // 省略 = 0 = DoNotDisplay
+    const at = pointChild(aNode, "at");
+    if (name === "Part Reference" || name === "Reference") {
+      showRef = dt !== 0 && !!ref && !ref.startsWith("$");
+      if (at) refOff = at;
+    } else if (name === "Value") {
+      showVal =
+        dt !== 0 && !!value && !value.startsWith("$") && value.length <= 32;
+      if (at) valOff = at;
+    }
+  }
+  return { showRef, showVal, refOff, valOff };
+}
+
+/** 实例属性局部偏移 → 预览坐标（对齐 SchDtoBuild）。 */
+function partAttrPreview(partAt: Pt, off: Pt): Pt {
+  return { x: partAt.x + off.x, y: flipY(partAt.y - off.y) };
 }
 
 function parsePointList(list: SList | null): Pt | null {
@@ -297,17 +364,25 @@ function readGeomInto(sym: SymGeom, node: SList) {
     return;
   }
   if (node.tag === "text") {
-    const at = pointChild(node, "at");
+    // at/min 为文本框角点（符号本地 Y 向下）；有 min/max 时锚在顶部。
+    const min = pointChild(node, "min");
+    const max = pointChild(node, "max");
+    const at = pointChild(node, "at") || min;
     const s = atomChild(node, "s") || "";
     if (at && s) {
-      const min = pointChild(node, "min");
-      const max = pointChild(node, "max");
       let fontHt = 8;
       if (min && max) {
         const h = Math.abs(max.y - min.y);
         if (h >= 2 && h <= 400) fontHt = h;
       }
-      sym.texts.push({ at, text: s, fontHt });
+      const tj = numChild(node, "tj", 0);
+      sym.texts.push({
+        at: min || at,
+        text: s,
+        fontHt,
+        align: tjToAlign(tj),
+        baseline: min && max ? "top" : "alphabetic",
+      });
     }
     return;
   }
@@ -433,14 +508,17 @@ function addSymbol(
   const textInk = theme.text;
 
   for (const ln of sym.lines) {
-    pushLine(
-      page,
-      mapLocal(ln.a, locX, locY, rot, mir),
-      mapLocal(ln.b, locX, locY, rot, mir),
-      adaptColor(ln.color, dark, ink),
-      1.4
-    );
-    tagLast(page, gid, "symbolBody");
+    if (
+      pushLine(
+        page,
+        mapLocal(ln.a, locX, locY, rot, mir),
+        mapLocal(ln.b, locX, locY, rot, mir),
+        adaptColor(ln.color, dark, ink),
+        1.4
+      )
+    ) {
+      tagLast(page, gid, "symbolBody");
+    }
   }
   for (const r of sym.rects) {
     const a = mapLocal(r.a, locX, locY, rot, mir);
@@ -488,35 +566,50 @@ function addSymbol(
   for (const pin of sym.pins) {
     const a = mapLocal(pin.start, locX, locY, rot, mir);
     const b = mapLocal(pin.hot, locX, locY, rot, mir);
-    pushLine(page, a, b, ink, 1.2);
-    tagLast(page, gid, "symbolPin");
+    if (pushLine(page, a, b, ink, 1.2)) {
+      tagLast(page, gid, "symbolPin");
+    }
     pushConn(page, gid, b);
     if (
       showPinNames &&
       pin.name &&
+      pin.name.trim() &&
       pin.name !== "~" &&
       !pin.name.startsWith("$")
     ) {
-      pushText(
-        page,
-        { x: b.x + 2, y: b.y - 2 },
-        pin.name,
-        textInk,
-        8
-      );
-      tagLast(page, gid, "symbolText");
+      if (
+        pushText(
+          page,
+          { x: b.x + 2, y: b.y - 2 },
+          pin.name,
+          textInk,
+          8
+        )
+      ) {
+        tagLast(page, gid, "symbolText");
+      }
     }
   }
   for (const t of sym.texts) {
-    if (t.text.startsWith("$") || t.text.includes("TitleBlock")) continue;
-    pushText(
-      page,
-      mapLocal(t.at, locX, locY, rot, mir),
-      t.text,
-      textInk,
-      t.fontHt || 8
-    );
-    tagLast(page, gid, "symbolText");
+    if (
+      !t.text.trim() ||
+      t.text.startsWith("$") ||
+      t.text.includes("TitleBlock")
+    ) {
+      continue;
+    }
+    if (
+      pushText(
+        page,
+        mapLocal(t.at, locX, locY, rot, mir),
+        t.text,
+        textInk,
+        t.fontHt || 8,
+        { align: t.align, baseline: t.baseline }
+      )
+    ) {
+      tagLast(page, gid, "symbolText");
+    }
   }
   if (refDes && !refDes.startsWith("$")) {
     let pos: Pt;
@@ -526,10 +619,11 @@ function addSymbol(
     } else {
       pos = { x: locX + 4, y: flipY(locY) - 6 };
     }
-    pushText(page, pos, refDes, textInk, 8);
-    tagLast(page, gid, "symbolText");
+    if (pushText(page, pos, refDes, textInk, 8)) {
+      tagLast(page, gid, "symbolText");
+    }
   }
-  if (value && value.length <= 24) {
+  if (value && value.length <= 32) {
     let pos: Pt;
     if (sym.bbox) {
       pos = mapLocal(sym.bbox.b, locX, locY, rot, mir);
@@ -537,8 +631,9 @@ function addSymbol(
     } else {
       pos = { x: locX + 4, y: flipY(locY) + 10 };
     }
-    pushText(page, pos, value, textInk, 8);
-    tagLast(page, gid, "symbolText");
+    if (pushText(page, pos, value, textInk, 8)) {
+      tagLast(page, gid, "symbolText");
+    }
   }
   return gid;
 }
@@ -566,8 +661,9 @@ function addWires(
         "",
         bus ? "bus" : ""
       );
-      pushLine(page, a, b, theme.wire, bus ? 3 : 1.4);
-      tagLast(page, gid, "wire");
+      if (pushLine(page, a, b, theme.wire, bus ? 3 : 1.4)) {
+        tagLast(page, gid, "wire");
+      }
       pushConn(page, gid, a);
       pushConn(page, gid, b);
       for (const al of children(w, "alias")) {
@@ -577,8 +673,9 @@ function addWires(
         const pos = loc
           ? { x: loc.x, y: flipY(loc.y) }
           : { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-        pushText(page, pos, name, theme.alias, 8);
-        tagLast(page, gid, "wireAlias");
+        if (pushText(page, pos, name, theme.alias, 8)) {
+          tagLast(page, gid, "wireAlias");
+        }
       }
     }
     // bus 内嵌套 net
@@ -644,11 +741,16 @@ function addPageGfx(
   for (const t of children(pageNode, "textinst")) {
     const s = atomChild(t, "s") || "";
     if (!s || s.startsWith("$")) continue;
-    let loc = pointChild(t, "at");
     const min = pointChild(t, "min");
     const max = pointChild(t, "max");
-    if ((!loc || (Math.abs(loc.x) < 1 && Math.abs(loc.y) < 1)) && min && max) {
-      loc = { x: 0.5 * (min.x + max.x), y: 0.5 * (min.y + max.y) };
+    let loc = pointChild(t, "at");
+    // 有文本框时锚在 min（顶边），与符号内 text 一致
+    if (min) loc = min;
+    else if (
+      (!loc || (Math.abs(loc.x) < 1 && Math.abs(loc.y) < 1)) &&
+      max
+    ) {
+      loc = max;
     }
     if (!loc) continue;
     let fontHt = 8;
@@ -656,12 +758,17 @@ function addPageGfx(
       const h = Math.abs(max.y - min.y);
       if (h >= 2 && h <= 400) fontHt = h;
     }
+    const tj = numChild(t, "tj", 0);
     pushText(
       page,
       { x: loc.x, y: flipY(loc.y) },
       s,
       adaptColor(colorChild(t, "c"), dark, theme.text),
-      fontHt
+      fontHt,
+      {
+        align: tjToAlign(tj),
+        baseline: min && max ? "top" : "alphabetic",
+      }
     );
   }
 }
@@ -685,20 +792,97 @@ function addParts(
     const value = atomChild(part, "value") || "";
     const rot = numChild(part, "rot", 0);
     const mir = numChild(part, "mirror", 0);
-    addSymbol(
+    const disp = parsePartDisplay(part, ref, value);
+    const gid = addSymbol(
       page,
       cell.nview,
       at.x,
       at.y,
       rot,
       mir,
-      ref,
-      value,
+      disp.showRef && !disp.refOff ? ref : "",
+      disp.showVal && !disp.valOff ? value : "",
       pkgName,
       cell.nview.pinNamesVisible,
       theme,
       dark
     );
+    if (disp.showRef && disp.refOff && ref) {
+      if (
+        pushText(
+          page,
+          partAttrPreview(at, disp.refOff),
+          ref,
+          theme.text,
+          8
+        )
+      ) {
+        tagLast(page, gid, "symbolText");
+      }
+    }
+    if (disp.showVal && disp.valOff && value) {
+      if (
+        pushText(
+          page,
+          partAttrPreview(at, disp.valOff),
+          value,
+          theme.text,
+          8
+        )
+      ) {
+        tagLast(page, gid, "symbolText");
+      }
+    }
+    if (gid >= 0 && gid < page.groups.length) {
+      if (disp.showRef && ref) page.groups[gid].title = ref;
+      if (disp.showVal && value) page.groups[gid].value = value;
+    }
+  }
+}
+
+/**
+ * titleblk / global / port 的 attr(at) 为页面绝对坐标（§1.4）；
+ * 仅投影 dt≠0 且有非空值的显示项。
+ */
+function addAbsAttrs(
+  page: SchPageDto,
+  inst: SList,
+  gid: number,
+  theme: ThemeColors,
+  dark: boolean
+) {
+  const attrs = child(inst, "attrs");
+  if (!attrs) return;
+  for (const aNode of attrs.kids) {
+    if (!isList(aNode) || aNode.tag !== "attr") continue;
+    const dt = numChild(aNode, "dt", 0);
+    if (dt === 0) continue;
+    const loc = pointChild(aNode, "at");
+    if (!loc) continue;
+    // 值：第二个 kid 为 atom；空值不画（勿回退成属性名）
+    const val = typeof aNode.kids[1] === "string" ? aNode.kids[1].trim() : "";
+    if (!val) continue;
+    const tj = numChild(aNode, "tj", 0);
+    const cNode = child(aNode, "c");
+    const alpha =
+      cNode && cNode.kids.length >= 4 ? Number(cNode.kids[3]) : 1;
+    const raw = colorChild(aNode, "c");
+    const ink =
+      !raw || (Number.isFinite(alpha) && alpha === 0)
+        ? theme.text
+        : adaptColor(raw, dark, theme.text);
+    if (
+      pushText(
+        page,
+        { x: loc.x, y: flipY(loc.y) },
+        val,
+        ink,
+        8,
+        { align: tjToAlign(tj), baseline: "alphabetic" }
+      )
+    ) {
+      tagLast(page, gid, "symbolText");
+    }
   }
 }
 
@@ -712,7 +896,8 @@ function addSymbolInsts(
   const draw = (
     inst: SList,
     map: Map<string, SymGeom>,
-    isPower: boolean
+    isPower: boolean,
+    absAttrs: boolean
   ) => {
     const symName =
       atomChild(inst, "sym") || atomChild(inst, "nm") || listName(inst);
@@ -729,28 +914,38 @@ function addSymbolInsts(
         else label = "";
       }
     }
-    addSymbol(
+    const gid = addSymbol(
       page,
       sym,
       at.x,
       at.y,
       numChild(inst, "rot", 0),
       numChild(inst, "mirror", 0),
-      label,
+      // 有绝对 attrs 时勿再在默认位置重复打位号
+      absAttrs ? "" : label,
       "",
       sym.name,
       false,
       theme,
       dark
     );
+    if (absAttrs) {
+      addAbsAttrs(page, inst, gid, theme, dark);
+    }
   };
-  for (const g of children(pageNode, "global")) draw(g, cache.globals, true);
-  for (const p of children(pageNode, "port")) draw(p, cache.ports, false);
-  for (const o of children(pageNode, "offpage")) draw(o, cache.offpages, false);
-  // titleblk 内嵌 syminst（§8.5）
+  for (const g of children(pageNode, "global")) {
+    draw(g, cache.globals, true, true);
+  }
+  for (const p of children(pageNode, "port")) {
+    draw(p, cache.ports, false, true);
+  }
+  for (const o of children(pageNode, "offpage")) {
+    draw(o, cache.offpages, false, true);
+  }
+  // titleblk 内嵌 syminst（§8.5）；attr 为页绝对坐标
   for (const t of children(pageNode, "titleblk")) {
     const inst = child(t, "syminst");
-    if (inst) draw(inst, cache.titles, false);
+    if (inst) draw(inst, cache.titles, false, true);
   }
 }
 
@@ -817,10 +1012,11 @@ function addDrawn(
 
       const p0 = { x: hot.x, y: flipY(hot.y) };
       const p1 = { x: outer.x, y: flipY(outer.y) };
-      pushLine(page, p0, p1, ink, 1.2);
-      tagLast(page, gid, "symbolPin");
+      if (pushLine(page, p0, p1, ink, 1.2)) {
+        tagLast(page, gid, "symbolPin");
+      }
       pushConn(page, gid, p0);
-      if (name && name !== "~" && !name.startsWith("$")) {
+      if (name && name.trim() && name !== "~" && !name.startsWith("$")) {
         // 名写在短线外侧
         const tx =
           edge === dl
@@ -830,43 +1026,56 @@ function addDrawn(
               : p1.x + 2;
         const ty =
           edge === db || edge === dt ? p1.y : p1.y - 2;
-        pushText(page, { x: tx, y: ty }, name, theme.text, 8);
-        tagLast(page, gid, "symbolText");
+        if (pushText(page, { x: tx, y: ty }, name, theme.text, 8)) {
+          tagLast(page, gid, "symbolText");
+        }
       }
     }
 
-    // Reference / Value：优先 attrs 上绝对坐标
+    // Reference / Value：drawn 的 attr(at) 为页绝对坐标；dt 缺省 0 = 不显示
     let refAt: Pt | null = null;
     let valAt: Pt | null = null;
+    let showRef = !!ref && !ref.startsWith("$");
+    let showVal = !!value && value.length <= 48;
     const attrs = child(drawn, "attrs");
     if (attrs) {
       for (const aNode of attrs.kids) {
         if (!isList(aNode) || aNode.tag !== "attr") continue;
         const an = typeof aNode.kids[0] === "string" ? aNode.kids[0] : "";
+        const hasDisp = !!(
+          child(aNode, "at") ||
+          child(aNode, "dt") ||
+          child(aNode, "fid")
+        );
+        if (!hasDisp) continue;
+        const dt = numChild(aNode, "dt", 0);
         const loc = pointChild(aNode, "at");
-        if (!loc) continue;
         if (an === "Reference" || an === "Part Reference") {
-          refAt = { x: loc.x, y: flipY(loc.y) };
+          showRef = dt !== 0 && !!ref;
+          if (loc) refAt = { x: loc.x, y: flipY(loc.y) };
         } else if (an === "Value") {
-          valAt = { x: loc.x, y: flipY(loc.y) };
+          showVal = dt !== 0 && !!value && value.length <= 48;
+          if (loc) valAt = { x: loc.x, y: flipY(loc.y) };
         }
       }
     }
-    if (ref && !ref.startsWith("$")) {
+    if (showRef && ref) {
       const pos = refAt || {
         x: (x0 + x1) / 2,
         y: flipY(y1) - 8,
       };
-      pushText(page, pos, ref, theme.text, 10);
-      tagLast(page, gid, "symbolText");
+      if (pushText(page, pos, ref, theme.text, 10)) {
+        tagLast(page, gid, "symbolText");
+      }
     }
-    if (value && value.length <= 48) {
+    if (showVal && value) {
       const pos = valAt || {
         x: (x0 + x1) / 2,
         y: flipY(y0) + 12,
       };
-      pushText(page, pos, value, theme.text, 10);
-      tagLast(page, gid, "symbolText");
+      if (pushText(page, pos, value, theme.text, 10)) {
+        tagLast(page, gid, "symbolText");
+      }
     }
   }
 }

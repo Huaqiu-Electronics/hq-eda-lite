@@ -287,9 +287,17 @@ function paintPrim(p) {
   }
   if (p.kind === "text" && pts.length >= 1 && p.text) {
     const c = worldToScreen(pts[0].x, pts[0].y);
-    const ht = Math.max(9, ((p.fontHt || 8) * camera.scale) / 8);
+    // fontHt 为设计 mil；与几何同乘 camera.scale，不再 /8 压小。
+    const ht = Math.max(1, (p.fontHt > 0 ? p.fontHt : 8) * camera.scale);
     ctx.fillStyle = color || (theme === "dark" ? "#e6e6e6" : "#141414");
     ctx.font = ht + "px IBM Plex Sans, sans-serif";
+    const align = p.textAlign === "center" || p.textAlign === "right" ? p.textAlign : "left";
+    const baseline =
+      p.textBaseline === "top" || p.textBaseline === "middle" || p.textBaseline === "alphabetic"
+        ? p.textBaseline
+        : "alphabetic";
+    ctx.textAlign = align;
+    ctx.textBaseline = baseline;
     ctx.fillText(String(p.text), c.x, c.y);
   }
 }

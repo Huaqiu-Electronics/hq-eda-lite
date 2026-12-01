@@ -364,6 +364,39 @@ function fillRegionWithHoles(
   poly.endArea();
 }
 
+/** SegInput[] → appendRegionLpc 命令（inch；弧保留，其它落直线） */
+function segsToLpcCmds(segs: SegInput[]): object[] {
+  if (!segs.length) return [];
+  const cmds: object[] = [
+    { t: "L", x: dbuToInch(segs[0].x1), y: dbuToInch(segs[0].y1) },
+  ];
+  for (const s of segs) {
+    const st = s.st | 0;
+    if (st === 2) {
+      cmds.push({
+        t: "A",
+        cx: dbuToInch(s.cx ?? 0),
+        cy: dbuToInch(s.cy ?? 0),
+        x: dbuToInch(s.x2),
+        y: dbuToInch(s.y2),
+        cw: !!s.cw,
+      });
+    } else if (st === 3 || st === 4 || st === 5) {
+      const sampled = chainSegments([s]);
+      for (let i = 1; i < sampled.xs.length; i++) {
+        cmds.push({
+          t: "L",
+          x: dbuToInch(sampled.xs[i]),
+          y: dbuToInch(sampled.ys[i]),
+        });
+      }
+    } else {
+      cmds.push({ t: "L", x: dbuToInch(s.x2), y: dbuToInch(s.y2) });
+    }
+  }
+  return cmds;
+}
+
 /** 外环 + 孔（段列表） */
 function fillRegionWithHoleSegs(
   img: GerbvImage,
@@ -375,6 +408,15 @@ function fillRegionWithHoleSegs(
   if (strokeOnly) {
     strokeSegs(img, outerSegs, 0.1);
     for (const hs of holeSegLists) strokeSegs(img, hs, 0.1);
+    return;
+  }
+  // 铜皮快路径：直接 RS-274X，避免 nets / createHole
+  if (typeof img.appendRegionLpc === "function") {
+    const outer = segsToLpcCmds(outerSegs);
+    const holes = holeSegLists
+      .filter((h) => h.length >= 1)
+      .map((h) => segsToLpcCmds(h));
+    if (outer.length >= 2) img.appendRegionLpc(outer, holes);
     return;
   }
   if (typeof img.createPolygon !== "function") {
@@ -860,14 +902,14 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     if (gid == null || !useGeom.has(gid)) continue;
     const lid = geomLayer.get(gid) ?? 0;
     const img = ensure(lid);
-    const ordered = list.slice().sort((a, b) => a.seq - b.seq);
+    list.sort((a, b) => a.seq - b.seq);
     const outers: SegInput[][] = [];
     const holes: SegInput[][] = [];
-    for (const c of ordered) {
-      const segs = c.segs.slice().sort((a, b) => a.seq - b.seq);
-      if (segs.length < 1) continue;
-      if (isHoleContour(c.type)) holes.push(segs);
-      else outers.push(segs);
+    for (const c of list) {
+      c.segs.sort((a, b) => a.seq - b.seq);
+      if (c.segs.length < 1) continue;
+      if (isHoleContour(c.type)) holes.push(c.segs);
+      else outers.push(c.segs);
     }
     if (outers.length) {
       fillRegionWithHoleSegs(img, outers[0], holes, false);

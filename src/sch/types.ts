@@ -18,6 +18,9 @@ export type SchSelKind = "lone" | "symbol" | "wire";
 
 export type Pt = { x: number; y: number };
 
+export type SchTextAlign = "left" | "center" | "right";
+export type SchTextBaseline = "top" | "alphabetic" | "middle";
+
 export type SchPrim = {
   kind: SchPrimKind;
   pts: Pt[];
@@ -25,6 +28,10 @@ export type SchPrim = {
   color?: string;
   width?: number;
   fontHt?: number;
+  /** 水平对齐；缺省 left。 */
+  textAlign?: SchTextAlign;
+  /** 垂直锚点；有 min/max 文本框时用 top，否则 alphabetic。 */
+  textBaseline?: SchTextBaseline;
   filled?: boolean;
   closed?: boolean;
   zIndex?: number;

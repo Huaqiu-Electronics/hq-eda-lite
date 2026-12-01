@@ -165,6 +165,14 @@ export interface GerbvImage {
       fontFile?: string;
     }
   ): GerbvImage;
+  /**
+   * 外环 DARK + 多孔 CLEAR，直接写 RS-274X（不经 nets；铜皮快路径）。
+   * cmds: {t:'L'|'A', x,y, cx?,cy?, cw?}，单位与 createImage 一致。
+   */
+  appendRegionLpc?(
+    outerCmds: object[],
+    holeCmdsList?: object[][]
+  ): GerbvImage;
   exportRs274x(): Buffer;
   exportDrill(): Buffer;
   exportPng?(opts?: GerbvPngExportOpts): Buffer;
