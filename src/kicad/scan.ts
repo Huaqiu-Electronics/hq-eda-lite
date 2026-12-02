@@ -105,6 +105,48 @@ function parseCircleNode(node: KicadNode): KicadCircle | null {
   };
 }
 
+/** KiCad `(hide)` / `(hide yes)` — missing means visible. */
+function isTextHidden(node: KicadNode): boolean {
+  const hide = child(node, "hide");
+  if (!hide) return false;
+  const v = atomAt(hide, 1).trim().toLowerCase();
+  return !v || v === "yes" || v === "true";
+}
+
+/** KiCad `(unlocked)` / `(unlocked yes)` — missing means keep_upright. */
+function isTextUnlocked(node: KicadNode): boolean {
+  const unlocked = child(node, "unlocked");
+  if (!unlocked) return false;
+  const v = atomAt(unlocked, 1).trim().toLowerCase();
+  return !v || v === "yes" || v === "true";
+}
+
+/** Keep-upright：收束到 (-90, 90]（与 V5 KicadPcbScan 一致）。 */
+function keepUprightDeg(angleDeg: number): number {
+  let a = angleDeg;
+  while (a > 90) a -= 180;
+  while (a <= -90) a += 180;
+  return a;
+}
+
+function fpTextDrawAngleDeg(fileAngleDeg: number, unlocked: boolean): number {
+  return unlocked ? fileAngleDeg : keepUprightDeg(fileAngleDeg);
+}
+
+/** 封装图形目标层（丝印/装配/院子/铜/阻焊/锡膏/Edge.Cuts）。 */
+function isFpGfxLayer(layer: string): boolean {
+  const L = layer.toLowerCase();
+  return (
+    L === "edge.cuts" ||
+    L.includes("silk") ||
+    L.includes("crtyd") ||
+    L.includes("fab") ||
+    L.includes("cu") ||
+    L.includes("mask") ||
+    L.includes("paste")
+  );
+}
+
 function parseTextNode(
   node: KicadNode,
   ownerRef: string,
@@ -112,6 +154,7 @@ function parseTextNode(
 ): KicadText | null {
   // (gr_text "…" (at …) (layer …) (effects (font (size h w) (thickness t)) (justify …)))
   // (fp_text reference|value|user "…" …)
+  if (isTextHidden(node)) return null;
   let text = "";
   let kind = head(node);
   if (kind === "fp_text") {
@@ -126,6 +169,7 @@ function parseTextNode(
   } else {
     return null;
   }
+  if (!text.trim()) return null;
   const at = readAt(node);
   if (!at) return null;
   const effects = child(node, "effects");
@@ -148,6 +192,7 @@ function parseTextNode(
     }
   }
   const layerNode = child(node, "layer");
+  const layer = readLayer(node) || prop1(node, "layer");
   const mirrored =
     !!justify &&
     justify.kids.some((k) => !k.isList && k.atom.toLowerCase() === "mirror");
@@ -159,13 +204,14 @@ function parseTextNode(
     heightMm: height,
     charWidthMm: charWidth,
     thicknessMm: thickness,
-    layer: readLayer(node) || prop1(node, "layer"),
+    layer,
     mirrored,
     textAlign,
     textBaseline,
     ownerRef,
     isDesignator,
     knockout: layerHasKnockout(node) || (!!layerNode && atomAt(layerNode, 2) === "knockout"),
+    unlocked: isTextUnlocked(node),
   };
 }
 
@@ -388,13 +434,19 @@ function addFpGraphics(board: KicadBoard, fp: KicadNode, ownerRef: string) {
   }
   for (const t of children(fp, "fp_text")) {
     const text = parseTextNode(t, ownerRef, atomAt(t, 1) === "reference");
-    if (text) board.texts.push(text);
+    if (!text) continue;
+    if (!isFpGfxLayer(text.layer)) continue;
+    board.texts.push(text);
   }
   for (const t of children(fp, "property")) {
-    // visible properties already covered if they have at/layer; skip invisible
+    // 与 V5 一致：仅 Reference/Value 承担可见封装文字；其它属性不落板。
+    const key = atomAt(t, 1);
+    if (key !== "Reference" && key !== "Value") continue;
     if (!child(t, "at")) continue;
-    const text = parseTextNode(t, ownerRef, atomAt(t, 1) === "Reference");
-    if (text) board.texts.push(text);
+    const text = parseTextNode(t, ownerRef, key === "Reference");
+    if (!text) continue;
+    if (text.layer && !isFpGfxLayer(text.layer)) continue;
+    board.texts.push(text);
   }
 }
 
@@ -647,15 +699,19 @@ function transformLocalText(
   ox: number,
   oy: number,
   angleDeg: number,
+  onBottom = false,
 ): KicadText {
   const rad = (angleDeg * Math.PI) / 180;
   const c = Math.cos(rad);
   const s = Math.sin(rad);
+  // 板文件 `(at … angle)` 对封装文字是绝对角；勿加 place.angleDeg。
+  // 未 unlocked 时做 keep_upright，与 PCB_TEXT::GetDrawRotation 一致。
   return {
     ...text,
     xMm: ox + text.xMm * c + text.yMm * s,
     yMm: oy - text.xMm * s + text.yMm * c,
-    angleDeg: text.angleDeg + angleDeg,
+    angleDeg: fpTextDrawAngleDeg(text.angleDeg, !!text.unlocked),
+    mirrored: onBottom || text.mirrored,
   };
 }
 
@@ -900,6 +956,7 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
         fp.xMm,
         fp.yMm,
         fp.angleDeg,
+        fp.onBottom,
       );
     }
   }

@@ -80,6 +80,8 @@ export type KicadText = {
   ownerRef: string;
   isDesignator: boolean;
   knockout: boolean;
+  /** KiCad `(unlocked yes)`：关闭 keep_upright，角度随封装任意旋转。 */
+  unlocked?: boolean;
 };
 
 export type KicadPt = {

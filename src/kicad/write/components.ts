@@ -6,12 +6,27 @@ import { WriteCtx, resolveNet } from "./context";
 
 function geomType(shape: string): number {
   const s = shape.toLowerCase();
-  if (s === "rect") return 1;
+  if (s === "rect" || s === "rectangle" || s === "square") return 1;
   if (s === "circle") return 2;
   if (s === "roundrect") return 3;
   if (s === "oval" || s === "ellipse") return 4;
   if (s === "custom") return 5;
   return 1;
+}
+
+function shapeClassOf(gtype: number): string {
+  switch (gtype) {
+    case 2:
+      return "circle";
+    case 3:
+      return "roundrect";
+    case 4:
+      return "oval";
+    case 5:
+      return "custom";
+    default:
+      return "rect";
+  }
 }
 
 function padstackKey(pad: KicadPad): string {
@@ -114,9 +129,10 @@ function ensurePadstack(
       layer_id: String(layer),
       pad_use_type: "1",
       geometry_type: String(gtype),
+      shape_class: shapeClassOf(gtype),
       width_mm: String(ww),
       height_mm: String(hh),
-      diameter_mm: String(Math.max(ww, hh)),
+      diameter_mm: gtype === 2 ? String(Math.max(ww, hh)) : "0",
       corner_radius_mm: String(cr),
       offset_x_mm: String(offX),
       offset_y_mm: String(offY),
@@ -138,30 +154,46 @@ function ensurePadstack(
     addGeom("End", botCu, w, h, gt, corner, customJson);
   }
 
+  // KiCad plot：mask = 铜尺寸+2×margin；rect+margin→roundrect(r=margin)；
+  // roundrect 保持比例，半径按外扩后短边重算（与 V5 KicadPadWrite 一致）。
   const margin = pad.hasSolderMaskMargin ? pad.solderMaskMarginMm : 0;
-  const expandMm = (mm: number) => mmToStore(mm + 2 * margin);
+  const maskGeom = () => {
+    let sizeX = pad.sizeXMm + 2 * margin;
+    let sizeY = (pad.sizeYMm || pad.sizeXMm) + 2 * margin;
+    if (sizeX < 0) sizeX = 0;
+    if (sizeY < 0) sizeY = 0;
+    let gtype = gt;
+    let cr = corner;
+    if (margin > 0 && gt === 1) {
+      gtype = 3;
+      cr = mmToStore(margin);
+    } else if (gt === 3) {
+      cr = mmToStore(Math.min(sizeX, sizeY) * pad.roundRatio);
+    }
+    return { sizeX, sizeY, gtype, cr };
+  };
   if (wantsMask(pad.layers, "top") || (thru && pad.hasSolderMaskMargin)) {
-    const gtype = gt === 1 && margin > 0 ? 3 : gt;
-    const cr = gtype === 3 ? mmToStore(margin) : corner;
+    const m = maskGeom();
     addGeom(
       "Solder_Top",
       1000,
-      expandMm(pad.sizeXMm),
-      expandMm(pad.sizeYMm),
-      gtype,
-      cr,
+      mmToStore(m.sizeX),
+      mmToStore(m.sizeY),
+      m.gtype,
+      m.cr,
+      gt === 5 ? customJson : undefined,
     );
   }
   if (wantsMask(pad.layers, "bottom") || (thru && pad.hasSolderMaskMargin)) {
-    const gtype = gt === 1 && margin > 0 ? 3 : gt;
-    const cr = gtype === 3 ? mmToStore(margin) : corner;
+    const m = maskGeom();
     addGeom(
       "Solder_Bottom",
       1001,
-      expandMm(pad.sizeXMm),
-      expandMm(pad.sizeYMm),
-      gtype,
-      cr,
+      mmToStore(m.sizeX),
+      mmToStore(m.sizeY),
+      m.gtype,
+      m.cr,
+      gt === 5 ? customJson : undefined,
     );
   }
   if (wantsPaste(pad.layers, "top")) {

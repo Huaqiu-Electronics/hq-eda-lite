@@ -7,7 +7,14 @@ function normalizePadShape(rawShape: unknown, fallbackGeomType?: number): string
   const s = String(rawShape || "")
     .trim()
     .toLowerCase();
-  if (!s) return fallbackGeomType === 2 ? "circle" : "rect";
+  if (!s) {
+    // geometry_type: 1=rect 2=circle 3=roundrect 4=oval 5=custom
+    if (fallbackGeomType === 2) return "circle";
+    if (fallbackGeomType === 3) return "roundrect";
+    if (fallbackGeomType === 4) return "oval";
+    if (fallbackGeomType === 5) return "custom";
+    return "rect";
+  }
   if (s === "circle" || s === "round") return "circle";
   if (s === "rectangle" || s === "rect" || s === "square") return "rect";
   if (s === "oval" || s === "obround" || s === "oblong") return "oval";

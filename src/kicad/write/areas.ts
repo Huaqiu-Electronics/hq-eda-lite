@@ -208,6 +208,7 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
       owner_type: "0",
       obj_type: "2",
       figure_type: "0",
+      figure_name: "kicad_filled_poly",
       geometry_type: "4",
       layer_id: String(layerId),
       source_shape_type: "3",
@@ -216,6 +217,35 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
     });
     ctx.board.addNode(figId);
     writeContour(ctx, figId, poly.pts, 1, 0);
+    ctx.stats.filledWritten++;
+  }
+
+  // 填充圆：参数化直径（geometry_type=2），与 V5 KicadAreaWrite 一致。
+  for (const circle of src.circles) {
+    if (!circle.filled || !(circle.radiusMm > 0)) continue;
+    if (/edge\.cuts/i.test(circle.layer)) continue;
+    const layerId = mapKicadLayer(circle.layer, ctx.copper);
+    if (layerId == null) continue;
+    const figId = ctx.board.nextId("area_figure", TBL.AreaFigure);
+    const dia = mmToStore(circle.radiusMm * 2);
+    ctx.board.table("area_figure").add({
+      id: figId,
+      owner_type: "0",
+      obj_type: "1",
+      figure_type: "0",
+      figure_name: "kicad_filled_circle",
+      geometry_type: "2",
+      layer_id: String(layerId),
+      source_shape_type: "4",
+      usage_raw: circle.layer,
+      origin_x_mm: String(mmToStore(circle.cxMm)),
+      origin_y_mm: String(mmToStore(circle.cyMm)),
+      width_mm: String(dia),
+      height_mm: String(dia),
+      diameter_mm: String(dia),
+      is_filled: "1",
+    });
+    ctx.board.addNode(figId);
     ctx.stats.filledWritten++;
   }
 }

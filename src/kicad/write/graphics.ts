@@ -111,18 +111,23 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
 
   for (const circle of board.circles) {
     if (circle.layer.toLowerCase() === "edge.cuts") continue;
+    // 纯填充圆只走 area_figure；带线宽时 fill+stroke，仍写描边环（与 V5 一致）。
+    if (circle.filled && !(circle.widthMm > 0)) continue;
     const layerId = mapKicadLayer(circle.layer, copper);
     if (layerId === undefined || !(circle.radiusMm > 0)) continue;
+    // 与 V5 KicadGfxWrite 一致：origin = 圆心；width/height = 直径。
+    // toGerbv 对 source_shape_type=4 按圆心+直径描环。
     const pathId = edit.nextId("graphic_path", TableId.GraphicPath);
+    const diam = dbu(circle.radiusMm * 2);
     edit.table("graphic_path").add({
       id: pathId,
       layer_id: String(layerId),
       source_shape_type: String(SOURCE_CIRCLE),
       usage_raw: circle.layer,
-      origin_x_mm: String(dbu(circle.cxMm - circle.radiusMm)),
-      origin_y_mm: String(dbu(circle.cyMm - circle.radiusMm)),
-      width_mm: String(dbu(circle.radiusMm * 2)),
-      height_mm: String(dbu(circle.radiusMm * 2)),
+      origin_x_mm: String(dbu(circle.cxMm)),
+      origin_y_mm: String(dbu(circle.cyMm)),
+      width_mm: String(diam),
+      height_mm: String(diam),
       line_width_mm: String(dbu(circle.widthMm > 0 ? circle.widthMm : 0.15)),
       is_closed: "1",
     });
@@ -152,6 +157,8 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
 
   for (const poly of board.polys) {
     if (poly.layer.toLowerCase() === "edge.cuts") continue;
+    // 纯填充只走 area_figure；fill+width 时仍写轮廓描边。
+    if (poly.filled && !(poly.widthMm > 0)) continue;
     const layerId = mapKicadLayer(poly.layer, copper);
     if (layerId === undefined || poly.pts.length < 2) continue;
     let minX = poly.pts[0].xMm;
@@ -210,40 +217,101 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
       ? text.text
       : resolveBoardText(text.text, board.sheet, board.sourcePath);
     if (!display.trim()) continue;
-    const labelId = edit.nextId("graphic_label", TableId.GraphicLabel);
-    const height = dbu(text.heightMm > 0 ? text.heightMm : 1);
-    const width =
-      text.charWidthMm > 0 ? dbu(text.charWidthMm) : height;
-    edit.table("graphic_label").add({
-      id: labelId,
-      layer_id: String(layerId),
-      origin_x_mm: String(dbu(text.xMm)),
-      origin_y_mm: String(dbu(text.yMm)),
-      font_family: "StrokeSans",
-      font_type: "stroke",
-      stroke_font: "sansserif",
-      stroke_width_mm: String(dbu(text.thicknessMm > 0 ? text.thicknessMm : 0.15)),
-      is_designator: text.isDesignator ? "1" : "",
-      font_size_mm: String(height),
-      text_width_mm: String(width),
-      text_height_mm: String(height),
-      text_align: text.textAlign || "center",
-      text_baseline: text.textBaseline || "middle",
-      origin_type: "top_left",
-      orientation: "horizontal",
-      text: display,
-      rotation_deg: String(text.angleDeg || 0),
-      is_mirrored: text.mirrored ? "1" : "",
-      is_inverted: text.knockout ? "1" : "",
-      properties_json: JSON.stringify({
-        thicknessMm: Number(text.thicknessMm.toFixed(4)),
-        kicadMultiline: false,
-        kicadMirror: !!text.mirrored,
-      }),
-    });
+    // 与 V5 KicadGfxWrite 对齐：丢掉首尾空行；多行拆成多条 label；
+    // 行距 = height * 1.68 * 0.9583；Y 翻转后 ox = x - along*sinA。
+    const lines = display.split("\n");
+    while (lines.length && lines[0] === "") lines.shift();
+    while (lines.length && lines[lines.length - 1] === "") lines.pop();
+    if (!lines.length) continue;
+
+    const heightMm = text.heightMm > 0 ? text.heightMm : 1;
+    const charWidthMm = text.charWidthMm > 0 ? text.charWidthMm : heightMm;
+    const thicknessMm = text.thicknessMm > 0 ? text.thicknessMm : 0.15;
+    const pitch = heightMm * 1.68 * 0.9583;
+    const layoutAngleDeg = text.mirrored
+      ? text.angleDeg + 180
+      : text.angleDeg;
+    const rad = (layoutAngleDeg * Math.PI) / 180;
+    const sinA = Math.sin(rad);
+    const cosA = Math.cos(rad);
+    const vAlign = (text.textBaseline || "").trim().toLowerCase();
+    const lineCount = lines.length;
+    let v0 = 0;
+    if (vAlign === "middle" || vAlign === "center") {
+      v0 = (lineCount - 1) * 0.5 * pitch;
+    } else if (vAlign === "bottom") {
+      v0 = (lineCount - 1) * pitch;
+    }
+    const hAlign = (text.textAlign || "left").trim().toLowerCase();
+    let originType = "top_left";
+    if (hAlign === "left") {
+      originType =
+        vAlign === "bottom"
+          ? "bottom_left"
+          : vAlign === "middle" || vAlign === "center"
+            ? "middle_left"
+            : "top_left";
+    } else if (hAlign === "right") {
+      originType =
+        vAlign === "bottom"
+          ? "bottom_right"
+          : vAlign === "middle" || vAlign === "center"
+            ? "middle_right"
+            : "top_right";
+    } else {
+      originType =
+        vAlign === "bottom"
+          ? "bottom_center"
+          : vAlign === "top"
+            ? "top_center"
+            : "center";
+    }
+    let aAbs = Math.abs(text.angleDeg) % 180;
+    if (aAbs > 90) aAbs = 180 - aAbs;
+    const orientation = aAbs >= 45 ? "vertical" : "horizontal";
     const parent = text.ownerRef ? parentByRef.get(text.ownerRef) : undefined;
-    edit.addNode(labelId, parent ?? "0");
-    labelWritten++;
+
+    for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+      const line = lines[lineIdx];
+      if (line === "" && lines.length > 1) continue;
+      const along = v0 - lineIdx * pitch;
+      const ox = text.xMm - along * sinA;
+      const oy = text.yMm + along * cosA;
+      const glyphCount = Math.max(1, line.length);
+      const labelId = edit.nextId("graphic_label", TableId.GraphicLabel);
+      edit.table("graphic_label").add({
+        id: labelId,
+        layer_id: String(layerId),
+        origin_x_mm: String(dbu(ox)),
+        origin_y_mm: String(dbu(oy)),
+        font_family: "StrokeSans",
+        font_type: "stroke",
+        stroke_font: "sansserif",
+        stroke_width_mm: String(dbu(thicknessMm)),
+        is_designator: text.isDesignator ? "1" : "",
+        font_size_mm: String(dbu(heightMm)),
+        text_width_mm: String(dbu(charWidthMm * glyphCount)),
+        text_height_mm: String(dbu(heightMm)),
+        line_gap: String(dbu(pitch)),
+        text_align: text.textAlign || "left",
+        text_baseline: text.textBaseline || "top",
+        origin_type: originType,
+        orientation,
+        text: line,
+        rotation_deg: String(text.angleDeg || 0),
+        is_mirrored: text.mirrored ? "1" : "",
+        is_inverted: text.knockout ? "1" : "",
+        is_special_deal: text.knockout ? "1" : "",
+        properties_json: JSON.stringify({
+          thicknessMm: Number(thicknessMm.toFixed(4)),
+          charWidthMm: Number(charWidthMm.toFixed(4)),
+          kicadMultiline: lines.length > 1,
+          kicadMirror: !!text.mirrored,
+        }),
+      });
+      edit.addNode(labelId, parent ?? "0");
+      labelWritten++;
+    }
   }
 
   stats.arcWritten = arcWritten;

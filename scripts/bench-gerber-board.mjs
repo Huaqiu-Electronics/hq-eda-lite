@@ -108,13 +108,14 @@ async function main() {
         exportMs: +exportMs.toFixed(1),
         totalMs: +total.toFixed(1),
         files: files.length,
+        okUnder4s: exportMs <= 4000,
         okUnder5s: exportMs <= 5000,
       },
       null,
       2
     )
   );
-  if (exportMs > 5000) process.exit(2);
+  if (exportMs > 4000) process.exit(2);
 }
 
 main().catch((e) => {
