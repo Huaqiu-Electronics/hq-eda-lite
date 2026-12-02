@@ -298,6 +298,20 @@ function fillPolyPoints(img: GerbvImage, xsDbu: number[], ysDbu: number[]) {
   poly.endArea();
 }
 
+/** 局部多边形按逆时针（CCW）焊盘角旋到板坐标后填充，与 distPointToPad / pinGeometry 一致 */
+function fillRotatedPolyCcw(
+  img: GerbvImage,
+  cx: number,
+  cy: number,
+  poly: Polyline,
+  cos: number,
+  sin: number,
+) {
+  const xs = poly.xs.map((v, i) => cx + v * cos - poly.ys[i] * sin);
+  const ys = poly.ys.map((v, i) => cy + poly.xs[i] * sin + v * cos);
+  fillPolyPoints(img, xs, ys);
+}
+
 /** 起点已在 create*；只追加各段终点 */
 function appendContourEdges(target: ContourTarget, segs: SegInput[]) {
   for (const s of segs) {
@@ -1031,9 +1045,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
           img.addFlashCircle(dbuMm(p.x), dbuMm(p.y), dbuMm(p.w));
         } else {
           const poly = ellipsePoly(0, 0, p.w / 2, p.h / 2);
-          const xs = poly.xs.map((v, i) => p.x + v * cos + poly.ys[i] * sin);
-          const ys = poly.ys.map((v, i) => p.y - poly.xs[i] * sin + v * cos);
-          fillPolyPoints(img, xs, ys);
+          fillRotatedPolyCcw(img, p.x, p.y, poly, cos, sin);
         }
         continue;
       }
@@ -1078,17 +1090,13 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         } else {
           const radius = Math.min(p.w, p.h) / 2;
           const poly = roundRectPoly(-p.w / 2, -p.h / 2, p.w, p.h, radius);
-          const xs = poly.xs.map((v, i) => p.x + v * cos + poly.ys[i] * sin);
-          const ys = poly.ys.map((v, i) => p.y - poly.xs[i] * sin + v * cos);
-          fillPolyPoints(img, xs, ys);
+          fillRotatedPolyCcw(img, p.x, p.y, poly, cos, sin);
         }
         continue;
       }
       const radius = isOval ? Math.min(p.w, p.h) / 2 : p.radius;
       const poly = roundRectPoly(-p.w / 2, -p.h / 2, p.w, p.h, radius);
-      const xs = poly.xs.map((v, i) => p.x + v * cos + poly.ys[i] * sin);
-      const ys = poly.ys.map((v, i) => p.y - poly.xs[i] * sin + v * cos);
-      fillPolyPoints(img, xs, ys);
+      fillRotatedPolyCcw(img, p.x, p.y, poly, cos, sin);
     }
     if (hole > 0) {
       const span =

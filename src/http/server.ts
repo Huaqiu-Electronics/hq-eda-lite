@@ -1382,8 +1382,9 @@ class LiteServer {
         schSceneGzByTheme = { light: lightGz, dark: darkGz };
         sceneGz = theme === "dark" ? darkGz : lightGz;
       } else {
-        let st = fs.statSync(abs);
-        sceneGz = this.scene.getOrExtract(abs, st.mtimeMs);
+        const draft = this.sessionDraft(sessionId);
+        const cacheVersion = this.sceneVersion(abs, draft);
+        sceneGz = this.scene.getOrExtract(abs, cacheVersion, draft?.database.project(abs));
       }
       if (!this.schviewRoot && wantSch) {
         throw new Error("schview missing; ensure lite/schview exists");
