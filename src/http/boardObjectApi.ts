@@ -53,6 +53,16 @@ const componentSchema = {
   },
 };
 
+const componentDeleteSchema = {
+  type: "object",
+  required: ["id", "refdes", "deleted"],
+  properties: {
+    id: text,
+    refdes: text,
+    deleted: { type: "boolean", enum: [true] },
+  },
+};
+
 const viaSchema = {
   type: "object",
   required: [
@@ -166,7 +176,7 @@ const editComponentResponseSchema = {
   properties: {
     ok: { type: "boolean", enum: [true] },
     session: text,
-    component: componentSchema,
+    component: { oneOf: [componentSchema, componentDeleteSchema] },
     warnings: {
       type: "array",
       description: "KiCad 转换警告，行列对应提交的封装文本。",
@@ -387,7 +397,7 @@ export const boardObjectPaths = {
     post: {
       tags: ["pcb"],
       operationId: "edit_component",
-      summary: "放置、导入新封装、平移、旋转或翻面器件",
+      summary: "放置、导入新封装、平移、旋转、翻面、取消放置或删除器件",
       requestBody: {
         required: true,
         content: {
@@ -397,7 +407,7 @@ export const boardObjectPaths = {
               required: ["session", "action"],
               properties: {
                 session: text,
-                action: { type: "string", enum: ["place", "move"] },
+                action: { type: "string", enum: ["place", "move", "unplace", "delete"] },
                 id: text,
                 ref: text,
                 x: number,
@@ -406,6 +416,7 @@ export const boardObjectPaths = {
                 dy: number,
                 angle: number,
                 side: { type: "string", enum: ["top", "bottom"] },
+                detachConnected: bool,
                 fpt: text,
                 fptXml: text,
                 kicadMod: {

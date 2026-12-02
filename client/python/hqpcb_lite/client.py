@@ -141,6 +141,18 @@ class HqpcbLiteClient:
         payload = None
         return self._request("POST", path, json_body=payload, **kwargs)
 
+    def undo_board_edit(self, id: str, **kwargs: Any) -> Any:
+        """撤销同一工程最近一步未保存编辑并增量刷新视图 (POST /api/session/{id}/undo)."""
+        path = "/api/session/{id}/undo".replace("{id}", quote(str(id), safe=""))
+        payload = None
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def redo_board_edit(self, id: str, **kwargs: Any) -> Any:
+        """重做同一工程最近一次撤销的编辑并增量刷新视图 (POST /api/session/{id}/redo)."""
+        path = "/api/session/{id}/redo".replace("{id}", quote(str(id), safe=""))
+        payload = None
+        return self._request("POST", path, json_body=payload, **kwargs)
+
     def export_session_html(self, id: str, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
         """导出单一自包含 HTML（PCB 或 Sch） (POST /api/session/{id}/export/html)."""
         path = "/api/session/{id}/export/html".replace("{id}", quote(str(id), safe=""))
@@ -306,7 +318,7 @@ class HqpcbLiteClient:
         return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
 
     def edit_component(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
-        """放置、导入新封装、平移、旋转或翻面器件 (POST /api/pcb/components)."""
+        """放置、导入新封装、平移、旋转、翻面、取消放置或删除器件 (POST /api/pcb/components)."""
         path = "/api/pcb/components"
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)

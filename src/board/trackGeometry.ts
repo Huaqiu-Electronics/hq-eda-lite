@@ -353,11 +353,9 @@ function segmentToPolylineDistance(
   return minD;
 }
 
-export function distSegmentToTraceSegment(
-  a: Point,
-  b: Point,
+function sampleTracePolyline(
   seg: Row,
-): number | null {
+): { xs: number[]; ys: number[]; err: number } | null {
   const st = Number(seg.segment_type || 1);
   const x1 = Number(seg.x1_mm);
   const y1 = Number(seg.y1_mm);
@@ -368,12 +366,12 @@ export function distSegmentToTraceSegment(
   const cw = Number(seg.clockwise) !== 0;
 
   if (st === 0 || st === 1) {
-    return segmentDistance(a, b, { x: x1, y: y1 }, { x: x2, y: y2 });
+    return { xs: [x1, x2], ys: [y1, y2], err: 0 };
   }
   if (st === 2 || (st === 3 && !hasEllipticParams(seg.raw_geom_json))) {
     const { r1, r2, r, a0, delta } = arcSweep(x1, y1, x2, y2, cx, cy, cw);
     if (r <= 1e-9) {
-      return segmentDistance(a, b, { x: x1, y: y1 }, { x: x2, y: y2 });
+      return { xs: [x1, x2], ys: [y1, y2], err: 0 };
     }
     const steps = 64;
     const xs = new Array<number>(steps + 1);
@@ -387,17 +385,16 @@ export function distSegmentToTraceSegment(
     ys[0] = y1;
     xs[steps] = x2;
     ys[steps] = y2;
-    const minD = segmentToPolylineDistance(a, b, xs, ys);
     const err =
       r * (1 - Math.cos(Math.abs(delta) / (2 * steps))) + Math.abs(r1 - r2);
-    return Math.max(0, minD - err);
+    return { xs, ys, err };
   }
   if (st === 4) {
     const steps = 64;
     const poly = bezier2Points(x1, y1, cx, cy, x2, y2, steps);
     const err =
       Math.hypot(x1 - 2 * cx + x2, y1 - 2 * cy + y2) / (4 * steps * steps);
-    return Math.max(0, segmentToPolylineDistance(a, b, poly.xs, poly.ys) - err);
+    return { ...poly, err };
   }
   if (st === 5) {
     const steps = 64;
@@ -412,7 +409,54 @@ export function distSegmentToTraceSegment(
           Math.hypot(cx - 2 * c2x + x2, cy - 2 * c2y + y2),
         )) /
       (4 * steps * steps);
-    return Math.max(0, segmentToPolylineDistance(a, b, poly.xs, poly.ys) - err);
+    return { ...poly, err };
   }
   return null;
+}
+
+export function distSegmentToTraceSegment(
+  a: Point,
+  b: Point,
+  seg: Row,
+): number | null {
+  const poly = sampleTracePolyline(seg);
+  if (!poly) return null;
+  return Math.max(0, segmentToPolylineDistance(a, b, poly.xs, poly.ys) - poly.err);
+}
+
+export function distTraceSegmentToPad(
+  seg: Row,
+  pad: PadProjection,
+): number | null {
+  const poly = sampleTracePolyline(seg);
+  if (!poly) return null;
+  let minD = Infinity;
+  for (let i = 0; i < poly.xs.length - 1; i++) {
+    const d = distSegmentToPad(
+      { x: poly.xs[i], y: poly.ys[i] },
+      { x: poly.xs[i + 1], y: poly.ys[i + 1] },
+      pad,
+    );
+    if (d < minD) minD = d;
+  }
+  return Number.isFinite(minD) ? Math.max(0, minD - poly.err) : null;
+}
+
+export function distTraceSegments(segA: Row, segB: Row): number | null {
+  const polyA = sampleTracePolyline(segA);
+  const polyB = sampleTracePolyline(segB);
+  if (!polyA || !polyB) return null;
+  let minD = Infinity;
+  for (let i = 0; i < polyA.xs.length - 1; i++) {
+    const d = segmentToPolylineDistance(
+      { x: polyA.xs[i], y: polyA.ys[i] },
+      { x: polyA.xs[i + 1], y: polyA.ys[i + 1] },
+      polyB.xs,
+      polyB.ys,
+    );
+    if (d < minD) minD = d;
+  }
+  return Number.isFinite(minD)
+    ? Math.max(0, minD - polyA.err - polyB.err)
+    : null;
 }

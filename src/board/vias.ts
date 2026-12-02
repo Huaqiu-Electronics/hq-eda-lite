@@ -14,7 +14,7 @@ import {
   DEFAULT_TRACK_CLEARANCE_MM,
 } from "./copperClearance";
 import { conductorLayers, copperSpan } from "./layerSpan";
-import { viaDrillDiameters, viaPadDiametersByLayer, viaView } from "./objectViews";
+import { isUnplacedOwned, viaDrillDiameters, viaPadDiametersByLayer, viaView } from "./objectViews";
 import { resolvePadstackForAdd, resolveQualifiedViaPadstacks } from "./viaPadstacks";
 import { pinGeometry } from "./pinGeometry";
 import {
@@ -73,6 +73,7 @@ function checkViaNonTraceConnections(
 ): string | null {
   const pins = pinGeometry(board);
   for (const pin of board.rows("component_pin")) {
+    if (isUnplacedOwned(pins.owners, pin.id)) continue;
     const pinNet = String(pin.net_id || "").trim();
     if (isKnownNet(pinNet) && pinNet !== netId) continue;
     const { pads, hole } = pins.projectPin(pin);

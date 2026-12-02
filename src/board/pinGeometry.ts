@@ -79,6 +79,7 @@ export function pinGeometry(project: Project) {
     holePlated.set(stackId, dt !== 2);
   }
   return {
+    owners,
     holes,
     holePlated,
     projectPin(pin: Row) {

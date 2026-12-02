@@ -538,6 +538,23 @@
                           ]
                         }
                       }
+                    },
+                    "history": {
+                      "type": "object",
+                      "properties": {
+                        "canUndo": {
+                          "type": "boolean"
+                        },
+                        "canRedo": {
+                          "type": "boolean"
+                        },
+                        "undoDepth": {
+                          "type": "integer"
+                        },
+                        "redoDepth": {
+                          "type": "integer"
+                        }
+                      }
                     }
                   }
                 }
@@ -617,6 +634,23 @@
                           ]
                         }
                       }
+                    },
+                    "history": {
+                      "type": "object",
+                      "properties": {
+                        "canUndo": {
+                          "type": "boolean"
+                        },
+                        "canRedo": {
+                          "type": "boolean"
+                        },
+                        "undoDepth": {
+                          "type": "integer"
+                        },
+                        "redoDepth": {
+                          "type": "integer"
+                        }
+                      }
                     }
                   }
                 }
@@ -681,6 +715,144 @@
           },
           "404": {
             "description": "未知会话"
+          }
+        }
+      }
+    },
+    "/api/session/{id}/undo": {
+      "post": {
+        "tags": [
+          "session"
+        ],
+        "operationId": "undo_board_edit",
+        "summary": "撤销同一工程最近一步未保存编辑并增量刷新视图",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "session": {
+                      "type": "string"
+                    },
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "undo"
+                      ]
+                    },
+                    "canUndo": {
+                      "type": "boolean"
+                    },
+                    "canRedo": {
+                      "type": "boolean"
+                    },
+                    "undoDepth": {
+                      "type": "integer"
+                    },
+                    "redoDepth": {
+                      "type": "integer"
+                    },
+                    "version": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "需可写的 .hqpcbx 会话"
+          },
+          "404": {
+            "description": "未知会话"
+          },
+          "409": {
+            "description": "无可撤销步骤"
+          }
+        }
+      }
+    },
+    "/api/session/{id}/redo": {
+      "post": {
+        "tags": [
+          "session"
+        ],
+        "operationId": "redo_board_edit",
+        "summary": "重做同一工程最近一次撤销的编辑并增量刷新视图",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已重做",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "session": {
+                      "type": "string"
+                    },
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "redo"
+                      ]
+                    },
+                    "canUndo": {
+                      "type": "boolean"
+                    },
+                    "canRedo": {
+                      "type": "boolean"
+                    },
+                    "undoDepth": {
+                      "type": "integer"
+                    },
+                    "redoDepth": {
+                      "type": "integer"
+                    },
+                    "version": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "需可写的 .hqpcbx 会话"
+          },
+          "404": {
+            "description": "未知会话"
+          },
+          "409": {
+            "description": "无可重做步骤"
           }
         }
       }
@@ -2304,7 +2476,7 @@
           "pcb"
         ],
         "operationId": "edit_component",
-        "summary": "放置、导入新封装、平移、旋转或翻面器件",
+        "summary": "放置、导入新封装、平移、旋转、翻面、取消放置或删除器件",
         "requestBody": {
           "required": true,
           "content": {
@@ -2323,7 +2495,9 @@
                     "type": "string",
                     "enum": [
                       "place",
-                      "move"
+                      "move",
+                      "unplace",
+                      "delete"
                     ]
                   },
                   "id": {
@@ -2353,6 +2527,9 @@
                       "top",
                       "bottom"
                     ]
+                  },
+                  "detachConnected": {
+                    "type": "boolean"
                   },
                   "fpt": {
                     "type": "string"
@@ -2395,64 +2572,90 @@
                       "type": "string"
                     },
                     "component": {
-                      "type": "object",
-                      "required": [
-                        "id",
-                        "refdes",
-                        "symbolDefId",
-                        "side",
-                        "package",
-                        "x",
-                        "y",
-                        "angle",
-                        "mirrored",
-                        "layer_id",
-                        "placed",
-                        "com_def_id"
-                      ],
-                      "properties": {
-                        "id": {
-                          "type": "string",
-                          "description": "十进制字符串 64 位对象 ID"
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "required": [
+                            "id",
+                            "refdes",
+                            "symbolDefId",
+                            "side",
+                            "package",
+                            "x",
+                            "y",
+                            "angle",
+                            "mirrored",
+                            "layer_id",
+                            "placed",
+                            "com_def_id"
+                          ],
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "description": "十进制字符串 64 位对象 ID"
+                            },
+                            "refdes": {
+                              "type": "string"
+                            },
+                            "symbolDefId": {
+                              "type": "string"
+                            },
+                            "side": {
+                              "type": "string",
+                              "enum": [
+                                "top",
+                                "bottom"
+                              ]
+                            },
+                            "package": {
+                              "type": "string"
+                            },
+                            "x": {
+                              "type": "number"
+                            },
+                            "y": {
+                              "type": "number"
+                            },
+                            "angle": {
+                              "type": "number"
+                            },
+                            "mirrored": {
+                              "type": "boolean"
+                            },
+                            "layer_id": {
+                              "type": "integer"
+                            },
+                            "placed": {
+                              "type": "boolean"
+                            },
+                            "com_def_id": {
+                              "type": "string"
+                            }
+                          }
                         },
-                        "refdes": {
-                          "type": "string"
-                        },
-                        "symbolDefId": {
-                          "type": "string"
-                        },
-                        "side": {
-                          "type": "string",
-                          "enum": [
-                            "top",
-                            "bottom"
-                          ]
-                        },
-                        "package": {
-                          "type": "string"
-                        },
-                        "x": {
-                          "type": "number"
-                        },
-                        "y": {
-                          "type": "number"
-                        },
-                        "angle": {
-                          "type": "number"
-                        },
-                        "mirrored": {
-                          "type": "boolean"
-                        },
-                        "layer_id": {
-                          "type": "integer"
-                        },
-                        "placed": {
-                          "type": "boolean"
-                        },
-                        "com_def_id": {
-                          "type": "string"
+                        {
+                          "type": "object",
+                          "required": [
+                            "id",
+                            "refdes",
+                            "deleted"
+                          ],
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "refdes": {
+                              "type": "string"
+                            },
+                            "deleted": {
+                              "type": "boolean",
+                              "enum": [
+                                true
+                              ]
+                            }
+                          }
                         }
-                      }
+                      ]
                     },
                     "warnings": {
                       "type": "array",

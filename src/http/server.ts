@@ -437,6 +437,22 @@ class LiteServer {
       }
       return;
     }
+    if (action === "undo" || action === "redo") {
+      if (req.method !== "POST") {
+        writeJSON(res, { ok: false, error: "POST only" }, 405);
+        return;
+      }
+      try {
+        const rec = this.requireEditableSession(id);
+        if (path.extname(rec.board).toLowerCase() !== ".hqpcbx")
+          throw boardError(403, action + " requires a writable .hqpcbx project");
+        const step = await this.applyHistoryStep(rec, action);
+        writeJSON(res, { ok: true, session: id, action, ...step.history, version: step.version });
+      } catch (error) {
+        this.writeBoardError(res, error);
+      }
+      return;
+    }
     if (action === "save") {
       return this.handlePcbSave(req, res, null, id);
     }
@@ -449,7 +465,11 @@ class LiteServer {
         writeJSON(res, { ok: false, error: "unknown session" }, 404);
         return;
       }
-      writeJSON(res, { ok: true, session: this.sessions.toPublic(rec) });
+      writeJSON(res, {
+        ok: true,
+        session: this.sessions.toPublic(rec),
+        history: this.sessions.documents.historyState(rec.board),
+      });
       return;
     }
     if (req.method === "DELETE") {
@@ -538,6 +558,65 @@ class LiteServer {
       hub.broadcast("scene.reload", { reason, session: sessionId });
   }
 
+  private capturePatchBaseline(source: string, hubs: Set<SseHub>) {
+    if (![...hubs].some(h => h.patchClients.size)) return undefined;
+    try {
+      const draft = this.sessions!.documents.get(source);
+      const base = this.sceneVersion(source, draft);
+      const before = this.scene.snapshot(source, base, draft?.database.project(source));
+      return { base, before };
+    } catch {
+      return undefined;
+    }
+  }
+
+  private publishBoardDelta<T>(
+    source: string,
+    sessionId: string,
+    reason: string,
+    hubs: Set<SseHub>,
+    baseline: { base: string; before: CloudScene } | undefined,
+    result?: T,
+    fastPatch?: (scene: CloudScene, result: T) => ReturnType<typeof moveInteriorVia>,
+  ) {
+    let patch;
+    if (baseline) {
+      try {
+        const draft = this.sessions!.documents.get(source)!;
+        const revision = this.sceneVersion(source, draft);
+        const fast = result !== undefined ? fastPatch?.(baseline.before, result) : undefined;
+        if (fast) this.scene.remember(source, revision, fast.scene);
+        const delta = fast?.patch ?? diffScene(
+          baseline.before,
+          this.scene.snapshot(source, revision, draft.database.project(source)),
+        );
+        patch = { ...delta, base: baseline.base, revision, reason, session: sessionId };
+      } catch { /* The edit is committed even if patch projection fails. */ }
+    }
+    if (!patch) this.scene.invalidate(source);
+    for (const hub of hubs) {
+      if (patch && hub.patchClients.size) hub.broadcast("scene.patch", patch, "patch");
+      hub.broadcast("scene.reload", { reason, session: sessionId }, patch ? "legacy" : undefined);
+    }
+  }
+
+  private applyHistoryStep(
+    rec: import("../session/hub").SessionRec,
+    dir: "undo" | "redo",
+  ) {
+    const source = rec.board;
+    return withBoardFileLock(source, () => {
+      if (this.sessions?.get(rec.id) !== rec || rec.board !== source)
+        throw boardError(409, "editing session has changed");
+      const hubs = this.boardHubs(source);
+      const baseline = this.capturePatchBaseline(source, hubs);
+      const documents = this.sessions.documents;
+      const step = dir === "undo" ? documents.undo(source) : documents.redo(source);
+      this.publishBoardDelta(source, rec.id, "board." + dir, hubs, baseline);
+      return step;
+    });
+  }
+
   private applyBoardEdit<T>(
     rec: import("../session/hub").SessionRec,
     reason: string,
@@ -550,32 +629,9 @@ class LiteServer {
         throw boardError(409, "editing session has changed");
       const documents = this.sessions.documents;
       const hubs = this.boardHubs(source);
-      let before: CloudScene | undefined, base: string;
-      if ([...hubs].some(h => h.patchClients.size)) {
-        try {
-          const draft = documents.get(source);
-          base = this.sceneVersion(source, draft);
-          before = this.scene.snapshot(source, base, draft?.database.project(source));
-        } catch { /* A viewer without a usable baseline recovers via a snapshot. */ }
-      }
+      const baseline = this.capturePatchBaseline(source, hubs);
       const result = documents.edit(source, edit);
-      let patch;
-      if (before) {
-        try {
-          const draft = documents.get(source)!;
-          const revision = this.sceneVersion(source, draft);
-          const fast = fastPatch?.(before, result);
-          if (fast) this.scene.remember(source, revision, fast.scene);
-          const delta = fast?.patch ?? diffScene(before,
-            this.scene.snapshot(source, revision, draft.database.project(source)));
-          patch = { ...delta, base, revision, reason, session: rec.id };
-        } catch { /* The edit is committed even if patch projection fails. */ }
-      }
-      if (!patch) this.scene.invalidate(source);
-      for (const hub of hubs) {
-        if (patch && hub.patchClients.size) hub.broadcast("scene.patch", patch, "patch");
-        hub.broadcast("scene.reload", { reason, session: rec.id }, patch ? "legacy" : undefined);
-      }
+      this.publishBoardDelta(source, rec.id, reason, hubs, baseline, result, fastPatch);
       return result;
     });
   }

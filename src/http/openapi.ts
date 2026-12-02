@@ -217,6 +217,15 @@ function buildOpenApi(opts) {
                     properties: {
                       ok: { type: "boolean" },
                       session: sessionSchema,
+                      history: {
+                        type: "object",
+                        properties: {
+                          canUndo: { type: "boolean" },
+                          canRedo: { type: "boolean" },
+                          undoDepth: { type: "integer" },
+                          redoDepth: { type: "integer" },
+                        },
+                      },
                     },
                   },
                 },
@@ -249,6 +258,15 @@ function buildOpenApi(opts) {
                     properties: {
                       ok: { type: "boolean" },
                       session: sessionSchema,
+                      history: {
+                        type: "object",
+                        properties: {
+                          canUndo: { type: "boolean" },
+                          canRedo: { type: "boolean" },
+                          undoDepth: { type: "integer" },
+                          redoDepth: { type: "integer" },
+                        },
+                      },
                     },
                   },
                 },
@@ -280,6 +298,70 @@ function buildOpenApi(opts) {
           summary: "放弃同一工程全部未保存修改，所有共享会话恢复磁盘版本",
           parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
           responses: { "200": { description: "已放弃" }, "403": { description: "需可写的 .hqpcbx 会话" }, "404": { description: "未知会话" } },
+        },
+      },
+      "/api/session/{id}/undo": {
+        post: {
+          tags: ["session"], operationId: "undo_board_edit",
+          summary: "撤销同一工程最近一步未保存编辑并增量刷新视图",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          responses: {
+            "200": {
+              description: "已撤销",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean" },
+                      session: { type: "string" },
+                      action: { type: "string", enum: ["undo"] },
+                      canUndo: { type: "boolean" },
+                      canRedo: { type: "boolean" },
+                      undoDepth: { type: "integer" },
+                      redoDepth: { type: "integer" },
+                      version: { type: "integer" },
+                    },
+                  },
+                },
+              },
+            },
+            "403": { description: "需可写的 .hqpcbx 会话" },
+            "404": { description: "未知会话" },
+            "409": { description: "无可撤销步骤" },
+          },
+        },
+      },
+      "/api/session/{id}/redo": {
+        post: {
+          tags: ["session"], operationId: "redo_board_edit",
+          summary: "重做同一工程最近一次撤销的编辑并增量刷新视图",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          responses: {
+            "200": {
+              description: "已重做",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean" },
+                      session: { type: "string" },
+                      action: { type: "string", enum: ["redo"] },
+                      canUndo: { type: "boolean" },
+                      canRedo: { type: "boolean" },
+                      undoDepth: { type: "integer" },
+                      redoDepth: { type: "integer" },
+                      version: { type: "integer" },
+                    },
+                  },
+                },
+              },
+            },
+            "403": { description: "需可写的 .hqpcbx 会话" },
+            "404": { description: "未知会话" },
+            "409": { description: "无可重做步骤" },
+          },
         },
       },
       "/api/session/{id}/export/html": {

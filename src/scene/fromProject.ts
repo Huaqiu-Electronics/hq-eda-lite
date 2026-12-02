@@ -5,7 +5,7 @@ import zlib from "zlib";
 import { cellInt, cellNum, decodeBlobCell } from "../../orm";
 import { conductorLayers } from "../board/layerSpan";
 import { pinGeometry } from "../board/pinGeometry";
-import { componentView } from "../board/objectViews";
+import { componentView, isUnplacedOwned, pinOwners } from "../board/objectViews";
 
 export { decodeBlobCell };
 
@@ -195,11 +195,13 @@ function projectToBoardItems(proj) {
     if (nid && nname) netNames[nid] = nname;
   }
 
+  const owners = pinOwners(proj);
+
   /** @type {Map<string,any>} */
   const areaFigs = new Map();
   for (const row of proj.rows("area_figure")) {
     const fid = row.id;
-    if (!fid) continue;
+    if (!fid || isUnplacedOwned(owners, fid)) continue;
     const rawLid = String(row.layer_id ?? "").trim();
     const parsedLid = rawLid === "" ? null : Number(rawLid);
     areaFigs.set(fid, {
@@ -420,6 +422,7 @@ function projectToBoardItems(proj) {
   const copper = new Set(conductorLayers(proj));
   for (const row of proj.rows("component_pin").slice(0, MAX_PADS)) {
     const { pads, owner, def } = pins.projectPin(row);
+    if (owner && Number(owner.placed_flag) === 0) continue;
     for (const p of pads) {
       if (copper.size && !copper.has(p.layer)) continue;
       if (p.outline) {
@@ -476,6 +479,7 @@ function projectToBoardItems(proj) {
   let nPath = 0;
   for (const [pid, segs] of pathSegs) {
     if (nPath >= MAX_PATHS) break;
+    if (isUnplacedOwned(owners, pid)) continue;
     const meta = pathWidths.get(pid) || { layer: 1004, width: 100000 };
     segs.sort((a, b) => a.seq - b.seq);
     const xs = [];
@@ -561,6 +565,7 @@ function projectToBoardItems(proj) {
     });
   }
   for (const [fid, segs] of lineSegMap) {
+    if (isUnplacedOwned(owners, fid)) continue;
     const meta = lineMeta.get(fid) || { layer: 1004, width: 100000 };
     segs.sort((a, b) => a.seq - b.seq);
     const xs = [];
@@ -601,7 +606,7 @@ function projectToBoardItems(proj) {
 
   for (const row of proj.rows("graphic_label")) {
     const text = row.text || "";
-    if (!text) continue;
+    if (!text || isUnplacedOwned(owners, row.id)) continue;
     items.push({
       kind: "label",
       layer_id: cellInt(row, "layer_id"),

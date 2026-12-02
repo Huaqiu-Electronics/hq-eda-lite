@@ -14,7 +14,7 @@ import {
   copperSpan,
   normalizeCopperLayerId,
 } from "../board/layerSpan";
-import { viaPadDiametersByLayer } from "../board/objectViews";
+import { isUnplacedOwned, viaPadDiametersByLayer } from "../board/objectViews";
 import { footprintViaId } from "../board/footprintVias";
 import { pinGeometry } from "../board/pinGeometry";
 import {
@@ -963,7 +963,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     return { flash: false, swap: false };
   };
   for (const row of proj.rows("component_pin")) {
-    const { pads, hole, holeX, holeY, plated, def } = pins.projectPin(row);
+    const { pads, hole, holeX, holeY, plated, def, owner } = pins.projectPin(row);
+    if (owner && Number(owner.placed_flag) === 0) continue;
     for (const p of pads) {
       // 焊盘外径≤钻孔：无环形铜（KiCad 不画铜）；阻焊/锡膏开窗仍保留。
       const layerKey = normalizeCopperLayerId(p.layer);
@@ -1258,6 +1259,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     strokePoly(img, poly.xs, poly.ys, widthMm);
   };
   for (const [pid, m] of pathMeta) {
+    if (isUnplacedOwned(pins.owners, pid)) continue;
     if (m.shape === PATH_SHAPE_CIRCLE && m.diam > 0) {
       strokeCirclePath(ensure(m.layer), m.ox, m.oy, m.diam, m.width);
       continue;
@@ -1296,6 +1298,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     lineSegs.get(fid)!.push({ ...seg, seq: cellInt(row, "seq_no") });
   }
   for (const [fid, segs] of lineSegs) {
+    if (isUnplacedOwned(pins.owners, fid)) continue;
     const m = lineMeta.get(fid) || { layer: 1004, width: 0.15 };
     if (!segs.length) continue;
     segs.sort((a, b) => a.seq - b.seq);
@@ -1323,7 +1326,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   const areaFigs = new Map<string, AreaFig>();
   for (const row of proj.rows("area_figure")) {
     const fid = String(row.id || "").trim();
-    if (!fid || fid === "0") continue;
+    if (!fid || fid === "0" || isUnplacedOwned(pins.owners, fid)) continue;
     const rawLid = String(row.layer_id ?? "").trim();
     const parsedLid = rawLid === "" ? null : Number(rawLid);
     areaFigs.set(fid, {
@@ -1449,6 +1452,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
 
   // —— graphic_object.geom_json（通用几何兜底）——
   for (const row of proj.rows("graphic_object")) {
+    const oid = String(row.id || "").trim();
+    if (oid && isUnplacedOwned(pins.owners, oid)) continue;
     const lid = cellInt(row, "layer_id");
     const raw = String(row.geom_json || "");
     if (!raw) continue;
@@ -1471,7 +1476,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   // —— graphic_label → js-gerbv addText（ASCII=Hershey；中文等=TTF）——
   for (const row of proj.rows("graphic_label")) {
     const text = String(row.text || "");
-    if (!text) continue;
+    if (!text || isUnplacedOwned(pins.owners, String(row.id || "").trim())) continue;
     const lid = cellInt(row, "layer_id", 1004);
     const img = ensure(lid);
     if (typeof img.addText !== "function") {
