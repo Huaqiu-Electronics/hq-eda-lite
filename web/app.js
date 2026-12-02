@@ -1,8 +1,4 @@
-"use strict";
-/**
- * hqpcb-lite 自有 PCB 2D 查看器：拉取 /api/pcb/scene，Canvas 绘制。
- * 不依赖 AiAgentBase / pcbcloud_view。
- */
+import { connectSceneEvents } from "./sceneSync.js";
 const qs = new URLSearchParams(location.search);
 const sessionId = (qs.get("session") || "").trim();
 const boardPath = (qs.get("path") || "").trim();
@@ -70,6 +66,10 @@ function parseNdjson(text) {
             out.stats = obj.stats || {};
             out.message = obj.message || "";
         }
+        else if (part === "components" || part === "barcodes")
+            out[part] = obj[part] || [];
+        else if (part === "browser")
+            out.browser = obj.browser;
         else if (part === "outlines")
             out.outlines = obj.outlines || [];
         else if (part === "traces")
@@ -235,6 +235,12 @@ async function loadScene() {
     const bytes = await readBodyBytes(res);
     const text = new TextDecoder("utf-8").decode(bytes);
     scene = parseNdjson(text);
+    scene.syncRevision = res.headers.get("X-PCB-Revision") ?? undefined;
+    updateHud();
+    fit();
+    setStatus("ok · fmt scene · unit mm");
+}
+function updateHud() {
     const st = scene.stats || {};
     titleEl.textContent =
         (sessionId ? "session " + sessionId : boardPath) +
@@ -246,9 +252,8 @@ async function loadScene() {
         "outlines " + (st.outlines || scene.outlines.length),
         "layers " + (scene.layers || []).length,
     ].join("\n"));
-    fit();
-    setStatus("ok · fmt scene · unit mm");
 }
+let requestReload = loadScene;
 function bindInput() {
     canvas.addEventListener("pointerdown", (ev) => {
         dragging = true;
@@ -291,24 +296,18 @@ function bindInput() {
     const btnReload = document.getElementById("btnReload");
     btnFit.onclick = () => fit();
     btnReload.onclick = () => {
-        loadScene().catch((e) => {
+        requestReload().catch((e) => {
             const err = e;
             setStatus(String(err && err.message ? err.message : e));
         });
     };
 }
 function bindSse() {
-    const params = new URLSearchParams();
-    if (sessionId)
-        params.set("session", sessionId);
-    const es = new EventSource("/api/pcb/events?" + params.toString());
-    es.addEventListener("scene.reload", () => {
-        loadScene().catch(() => { });
-    });
-    es.addEventListener("hello", () => setStatus("sse connected"));
-    es.onerror = () => {
-        /* 浏览器会自动重连 */
-    };
+    requestReload = connectSceneEvents(sessionId, () => scene, next => {
+        scene = next;
+        updateHud();
+        paint();
+    }, loadScene);
 }
 window.addEventListener("resize", resize);
 bindInput();
