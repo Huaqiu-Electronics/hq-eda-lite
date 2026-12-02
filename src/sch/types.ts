@@ -67,6 +67,8 @@ export type SchSelGroup = {
   kind: SchSelKind;
   title?: string;
   value?: string;
+  /** part/drawn 的 `(guid …)`，用于页内 occ 的 `instocc (refid N)` 匹配。 */
+  refId?: number;
   detail?: string;
   /** 电源/地符号（global 实例）。 */
   power?: boolean;
@@ -79,9 +81,26 @@ export type SchSelGroup = {
 
 export type SchPageDto = {
   title: string;
+  /** Occurrence 视图路径（如 `/`、`/ES8312`）；缺省表示非 occ 展开页。 */
+  occPath?: string;
+  /** UI 导航标题，如 `ES8311(/ES8312)/PAGE1`。 */
+  navTitle?: string;
+  /** 物理页键 `sch/PAGE`。 */
+  baseKey?: string;
   box: { x: number; y: number; w: number; h: number } | null;
   prims: SchPrim[];
   groups: SchSelGroup[];
+};
+
+/** Occurrence Mode 文件树（对齐 ProjectTreeModel::insertSchemWhenSubModule）。 */
+export type SchNavTreeNode = {
+  kind: "sch" | "page";
+  title: string;
+  /** 该页节点在层次中的 occurrence 路径；仅 kind=page 时有效。 */
+  occPath?: string;
+  /** 扁平 pages[] 下标；仅 kind=page 时有效。 */
+  pageIndex?: number;
+  children?: SchNavTreeNode[];
 };
 
 export type SchSceneDoc = {
@@ -91,4 +110,7 @@ export type SchSceneDoc = {
   theme: "light" | "dark";
   pageCount: number;
   pages: SchPageDto[];
+  rootSchematic?: string;
+  /** Occurrence 导航根（根原理图位于 "/")。 */
+  navTree?: SchNavTreeNode;
 };

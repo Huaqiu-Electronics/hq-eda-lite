@@ -19,6 +19,7 @@ import {
 } from "./sexpr";
 import type {
   Pt,
+  SchNavTreeNode,
   SchPageDto,
   SchPrim,
   SchPrimRole,
@@ -969,6 +970,42 @@ function addWires(
   for (const bus of children(pageNode, "bus")) emitNet(bus, true);
 }
 
+/**
+ * 三线或四线端点重合处补 junction 圆点（半径 2 mil）。
+ */
+function addJunctions(page: SchPageDto, theme: ThemeColors) {
+  const counts = new Map<string, { x: number; y: number; n: number }>();
+  const countEnd = (pt: Pt) => {
+    const x = Math.round(pt.x);
+    const y = Math.round(pt.y);
+    const key = x + "," + y;
+    const hit = counts.get(key);
+    if (hit) {
+      hit.n += 1;
+    } else {
+      counts.set(key, { x, y, n: 1 });
+    }
+  };
+  for (const prim of page.prims) {
+    if (!prim || prim.kind !== "line" || prim.role !== "wire") continue;
+    const pts = prim.pts;
+    if (!pts || pts.length < 2) continue;
+    countEnd(pts[0]);
+    countEnd(pts[1]);
+  }
+  for (const hit of counts.values()) {
+    if (hit.n !== 3 && hit.n !== 4) continue;
+    page.prims.push({
+      kind: "dot",
+      pts: [{ x: hit.x, y: hit.y }],
+      color: theme.wire,
+      width: 2,
+      filled: true,
+      role: "junction",
+    });
+  }
+}
+
 function addPageGfx(
   pageNode: SList,
   page: SchPageDto,
@@ -1115,7 +1152,9 @@ function addParts(
         tagLast(page, gid, "symbolText");
       }
     }
+    const partGuid = numChild(part, "guid", -1);
     if (gid >= 0 && gid < page.groups.length) {
+      if (partGuid >= 0) page.groups[gid].refId = partGuid;
       if (disp.showRef && ref) page.groups[gid].title = ref;
       if (disp.showVal && value) page.groups[gid].value = value;
       if (!page.groups[gid].value && value) page.groups[gid].value = value;
@@ -1245,6 +1284,10 @@ function addSymbolInsts(
     if (isPower && gid >= 0 && gid < page.groups.length) {
       page.groups[gid].power = true;
     }
+    const instGuid = numChild(inst, "guid", -1);
+    if (instGuid >= 0 && gid >= 0 && gid < page.groups.length) {
+      page.groups[gid].refId = instGuid;
+    }
     if (absAttrs) {
       addAbsAttrs(page, inst, gid, theme, dark, fonts);
     }
@@ -1288,6 +1331,10 @@ function addDrawn(
     const value = atomChild(drawn, "value") || "";
     const detail = atomChild(drawn, "cview") || "";
     const gid = beginGroup(page, "symbol", ref || value, value, detail);
+    const drawnGuid = numChild(drawn, "guid", -1);
+    if (drawnGuid >= 0 && gid >= 0 && gid < page.groups.length) {
+      page.groups[gid].refId = drawnGuid;
+    }
 
     const a = { x: min.x, y: flipY(min.y) };
     const b = { x: max.x, y: flipY(max.y) };
@@ -1332,6 +1379,17 @@ function addDrawn(
         tagLast(page, gid, "symbolPin");
       }
       pushConn(page, gid, p0);
+      const pos = numChild(pi, "pos", 0);
+      if (!page.groups[gid].pins) page.groups[gid].pins = [];
+      page.groups[gid].pins!.push({
+        number: String(pos),
+        name,
+        type: "",
+        x: p0.x,
+        y: p0.y,
+        x0: p1.x,
+        y0: p1.y,
+      });
       if (name && name.trim() && name !== "~" && !name.startsWith("$")) {
         // 端口名画在层次块框内侧（对齐华秋编辑器），短线在外侧。
         const nameInset = 4;
@@ -1413,6 +1471,297 @@ function addDrawn(
   }
 }
 
+function pageIndexKey(sch: string, page: string, occPath: string): string {
+  return `${sch}/${page}@${occPath}`;
+}
+
+function formatNavTitle(sch: string, page: string, occPath: string): string {
+  if (!occPath || occPath === "/") return `${sch}/${page}`;
+  return `${sch}(${occPath})/${page}`;
+}
+
+function clonePageDto(src: SchPageDto): SchPageDto {
+  return JSON.parse(JSON.stringify(src)) as SchPageDto;
+}
+
+function findOccNode(pageNode: SList, occPath: string): SList | null {
+  const occs = children(pageNode, "occ");
+  for (const occ of occs) {
+    const name = listName(occ);
+    if (name === occPath) return occ;
+  }
+  if (occPath === "/" || occPath === "") {
+    for (const occ of occs) {
+      const name = listName(occ);
+      if (name === "" || name === "/") return occ;
+    }
+  }
+  return null;
+}
+
+function parseOccAttrMap(instNode: SList): Map<string, string> {
+  const m = new Map<string, string>();
+  const attrs = child(instNode, "attrs");
+  if (!attrs) return m;
+  for (const k of attrs.kids) {
+    if (!isList(k) || k.tag !== "attr") continue;
+    const name = typeof k.kids[0] === "string" ? k.kids[0] : "";
+    const val =
+      k.kids.length > 1 && typeof k.kids[1] === "string" ? k.kids[1] : "";
+    if (name) m.set(name, val);
+  }
+  return m;
+}
+
+type OccInstDelta = {
+  refId: number;
+  attrs: Map<string, string>;
+  ports: { key: string; port: string }[];
+};
+
+function collectPortOccFrom(occInst: SList): { key: string; port: string }[] {
+  const ports: { key: string; port: string }[] = [];
+  for (const pk of occInst.kids) {
+    if (!isList(pk) || pk.tag !== "portocc") continue;
+    const key = atomChild(pk, "key") || "";
+    let port = atomChild(pk, "port") ?? "";
+    if (port === " ") port = "";
+    if (key) ports.push({ key, port });
+  }
+  return ports;
+}
+
+/** 对齐 CommonFuc::ReadOccurrence：instocc / titleocc / powerocc / offpageocc。 */
+function collectOccInstDeltas(occNode: SList, out: OccInstDelta[]) {
+  const walk = (list: SList) => {
+    for (const k of list.kids) {
+      if (!isList(k)) continue;
+      const tag = k.tag;
+      if (
+        tag === "instocc" ||
+        tag === "titleocc" ||
+        tag === "powerocc" ||
+        tag === "offpageocc"
+      ) {
+        const refId = numChild(k, "refid", -1);
+        if (refId >= 0) {
+          out.push({
+            refId,
+            attrs: parseOccAttrMap(k),
+            ports: collectPortOccFrom(k),
+          });
+        }
+        if (tag === "instocc") walk(k);
+      }
+    }
+  };
+  walk(occNode);
+}
+
+function patchGroupText(
+  page: SchPageDto,
+  groupId: number,
+  oldText: string,
+  newText: string,
+  role: SchPrimRole = "symbolText"
+) {
+  if (!oldText || oldText === newText) return;
+  for (const p of page.prims) {
+    if (
+      p.groupId === groupId &&
+      p.kind === "text" &&
+      (!p.role || p.role === role) &&
+      p.text === oldText
+    ) {
+      p.text = newText;
+    }
+  }
+}
+
+function patchPropRow(g: SchSelGroup, key: string, val: string) {
+  if (!key) return;
+  if (!g.props) g.props = [];
+  const row = g.props.find((r) => r.key === key);
+  if (row) row.value = val;
+  else g.props.push({ key, value: val });
+}
+
+function normOccRef(attrs: Map<string, string>): string | undefined {
+  const pr = attrs.get("Part Reference");
+  if (pr != null && pr !== "") return pr;
+  const ref = attrs.get("Reference");
+  if (ref != null && ref !== "") return ref;
+  return undefined;
+}
+
+function applyUserPropsToGroup(
+  page: SchPageDto,
+  g: SchSelGroup,
+  attrs: Map<string, string>
+) {
+  if (!attrs.size) return;
+  const oldTitle = g.title || "";
+  const oldVal = g.value || "";
+  const refVal = normOccRef(attrs);
+  const valAttr = attrs.get("Value");
+  if (refVal !== undefined) {
+    g.title = refVal;
+    patchGroupText(page, g.id, oldTitle, refVal);
+    patchPropRow(g, "位号", refVal);
+  }
+  if (valAttr !== undefined && valAttr !== "") {
+    g.value = valAttr;
+    patchGroupText(page, g.id, oldVal, valAttr);
+    patchPropRow(g, "值", valAttr);
+  }
+  for (const [key, val] of attrs) {
+    if (key === "Part Reference" || key === "Reference" || key === "Value") {
+      continue;
+    }
+    if (!val) continue;
+    const row = g.props?.find((r) => r.key === key);
+    const oldDisplay = row?.value;
+    patchPropRow(g, key, val);
+    if (oldDisplay && oldDisplay !== val) {
+      patchGroupText(page, g.id, oldDisplay, val);
+    }
+  }
+}
+
+function applyPortOccToGroup(
+  page: SchPageDto,
+  g: SchSelGroup,
+  ports: { key: string; port: string }[]
+) {
+  if (!ports.length || !g.pins?.length) return;
+  const pins = g.pins;
+  const allKeyZero = ports.every((p) => p.key === "0" || p.key === "");
+  if (allKeyZero && ports.length === pins.length) {
+    ports.forEach((po, i) => {
+      const pin = pins[i];
+      if (!pin) return;
+      const oldName = pin.name || "";
+      if (po.port !== oldName) {
+        pin.name = po.port;
+        if (po.port) patchGroupText(page, g.id, oldName, po.port);
+        else if (oldName) patchGroupText(page, g.id, oldName, "");
+      }
+    });
+    return;
+  }
+  for (const { key, port } of ports) {
+    if (!key) continue;
+    const pin = pins.find(
+      (p) => p.number === key || p.number === String(Number(key))
+    );
+    if (!pin) continue;
+    const oldName = pin.name || "";
+    if (port !== oldName) {
+      pin.name = port;
+      if (port) patchGroupText(page, g.id, oldName, port);
+      else if (oldName) patchGroupText(page, g.id, oldName, "");
+    }
+  }
+}
+
+/**
+ * 页内 `(occ …)`：对齐 Jupiter ReadOccurrence（part/drawn/symbol/titleblk 用户属性 + 块/元件 portocc）。
+ */
+function applyOccurrence(page: SchPageDto, occNode: SList) {
+  const deltas: OccInstDelta[] = [];
+  collectOccInstDeltas(occNode, deltas);
+  for (const { refId, attrs, ports } of deltas) {
+    const g = page.groups.find((x) => x.refId === refId);
+    if (!g) continue;
+    applyUserPropsToGroup(page, g, attrs);
+    applyPortOccToGroup(page, g, ports);
+  }
+}
+
+type OccView = { sch: string; page: string; occPath: string };
+
+function collectOccViews(
+  schMap: Map<string, SList>,
+  schName: string,
+  occPath: string,
+  out: OccView[]
+) {
+  const schNode = schMap.get(schName);
+  if (!schNode) return;
+  for (const pg of children(schNode, "page")) {
+    const pageName = listName(pg) || "PAGE1";
+    out.push({ sch: schName, page: pageName, occPath });
+    for (const drawn of children(pg, "drawn")) {
+      if (!isHierarchyDrawn(drawn)) continue;
+      const cview = atomChild(drawn, "cview") || "";
+      const ref = atomChild(drawn, "ref") || atomChild(drawn, "nm") || cview;
+      const childOcc = occPath === "/" ? `/${ref}` : `${occPath}/${ref}`;
+      collectOccViews(schMap, cview, childOcc, out);
+    }
+  }
+}
+
+/** 层次块 drawn：cview 引用子原理图，occ 路径用 ref 拼接（对齐 insertSchemWhenSubModule）。 */
+function isHierarchyDrawn(drawn: SList): boolean {
+  const clib = atomChild(drawn, "clib") || "";
+  if (clib) return false;
+  const cview = atomChild(drawn, "cview") || "";
+  if (!cview) return false;
+  return numChild(drawn, "cvtype", 0) === 1;
+}
+
+function buildOccSchNode(
+  schMap: Map<string, SList>,
+  pageIndexByKey: Map<string, number>,
+  schName: string,
+  occPath: string
+): SchNavTreeNode | null {
+  const schNode = schMap.get(schName);
+  if (!schNode) return null;
+  const title = occPath === "/" ? schName : `${schName}(${occPath})`;
+  const out: SchNavTreeNode = { kind: "sch", title, children: [] };
+  for (const pg of children(schNode, "page")) {
+    const pageName = listName(pg) || "PAGE1";
+    const key = pageIndexKey(schName, pageName, occPath);
+    const pageIndex = pageIndexByKey.get(key);
+    const pageNav: SchNavTreeNode = {
+      kind: "page",
+      title: pageName,
+      occPath,
+      pageIndex,
+    };
+    const pageKids: SchNavTreeNode[] = [];
+    for (const drawn of children(pg, "drawn")) {
+      if (!isHierarchyDrawn(drawn)) continue;
+      const cview = atomChild(drawn, "cview") || "";
+      const ref = atomChild(drawn, "ref") || atomChild(drawn, "nm") || cview;
+      const childOcc =
+        occPath === "/" ? `/${ref}` : `${occPath}/${ref}`;
+      const sub = buildOccSchNode(schMap, pageIndexByKey, cview, childOcc);
+      if (sub) pageKids.push(sub);
+    }
+    if (pageKids.length) pageNav.children = pageKids;
+    out.children!.push(pageNav);
+  }
+  return out;
+}
+
+function buildOccNavTree(
+  root: SList,
+  pageIndexByKey: Map<string, number>
+): { rootSchematic: string; navTree: SchNavTreeNode } | null {
+  const rootSchName = atomChild(root, "root") || "";
+  if (!rootSchName) return null;
+  const schMap = new Map<string, SList>();
+  for (const sch of children(root, "schematic")) {
+    const name = listName(sch);
+    if (name) schMap.set(name, sch);
+  }
+  const navTree = buildOccSchNode(schMap, pageIndexByKey, rootSchName, "/");
+  if (!navTree) return null;
+  return { rootSchematic: rootSchName, navTree };
+}
+
 function projectPage(
   pageNode: SList,
   cache: DesignCache,
@@ -1427,6 +1776,7 @@ function projectPage(
   addParts(pageNode, cache, page, theme, dark, fonts);
   addDrawn(pageNode, page, theme, dark);
   addSymbolInsts(pageNode, cache, page, theme, dark, fonts);
+  addJunctions(page, theme);
   if (page.box) {
     const m = Math.max(40, Math.max(page.box.w, page.box.h) * 0.04);
     page.box = {
@@ -1471,20 +1821,56 @@ export function loadHqschScene(
   }
   const fonts = parseFontTable(root);
   const cache = parseCache(child(root, "cache"), fonts);
-  const pages: SchPageDto[] = [];
+  const schMap = new Map<string, SList>();
   for (const sch of children(root, "schematic")) {
-    const schName = listName(sch);
-    for (const pg of children(sch, "page")) {
-      const title =
-        (schName ? schName + "/" : "") + (listName(pg) || "PAGE");
-      const dto = projectPage(pg, cache, title, theme, dark, fonts);
+    const name = listName(sch);
+    if (name) schMap.set(name, sch);
+  }
+  const baseByKey = new Map<string, SchPageDto>();
+  const pageNodeByKey = new Map<string, SList>();
+  for (const [schName, schNode] of schMap) {
+    for (const pg of children(schNode, "page")) {
+      const pageName = listName(pg) || "PAGE1";
+      const baseKey = `${schName}/${pageName}`;
+      const dto = projectPage(pg, cache, baseKey, theme, dark, fonts);
       if (!dto.box && !dto.prims.length) continue;
+      baseByKey.set(baseKey, dto);
+      pageNodeByKey.set(baseKey, pg);
+    }
+  }
+  const rootSchName = atomChild(root, "root") || "";
+  const pages: SchPageDto[] = [];
+  const pageIndexByKey = new Map<string, number>();
+  if (rootSchName && schMap.has(rootSchName)) {
+    const views: OccView[] = [];
+    collectOccViews(schMap, rootSchName, "/", views);
+    for (const v of views) {
+      const baseKey = `${v.sch}/${v.page}`;
+      const base = baseByKey.get(baseKey);
+      const pgNode = pageNodeByKey.get(baseKey);
+      if (!base || !pgNode) continue;
+      const dto = clonePageDto(base);
+      const occNode = findOccNode(pgNode, v.occPath);
+      if (occNode) applyOccurrence(dto, occNode);
+      dto.baseKey = baseKey;
+      dto.occPath = v.occPath;
+      dto.navTitle = formatNavTitle(v.sch, v.page, v.occPath);
+      dto.title = baseKey;
+      const idx = pages.length;
       pages.push(dto);
+      pageIndexByKey.set(pageIndexKey(v.sch, v.page, v.occPath), idx);
+    }
+  } else {
+    for (const dto of baseByKey.values()) {
+      const idx = pages.length;
+      pages.push(dto);
+      pageIndexByKey.set(dto.title, idx);
     }
   }
   if (!pages.length) {
     throw new Error("HQSch has no drawable pages: " + abs);
   }
+  const occNav = buildOccNavTree(root, pageIndexByKey);
   return {
     fmt: "sch-dto-1",
     version: version || 4,
@@ -1492,6 +1878,8 @@ export function loadHqschScene(
     theme: dark ? "dark" : "light",
     pageCount: pages.length,
     pages,
+    rootSchematic: occNav?.rootSchematic,
+    navTree: occNav?.navTree,
   };
 }
 

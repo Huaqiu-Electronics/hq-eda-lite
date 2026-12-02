@@ -139,10 +139,9 @@ let selectFilters = {
   bus: true,
   sheet: true,
 };
-/** @type {{ style:string, electricalSnap:string, graphicSnap:string }} */
+/** @type {{ style:string, graphicSnap:string }} */
 let gridOptions = {
   style: "line",
-  electricalSnap: "1/1",
   graphicSnap: "1/1",
 };
 /** @type {ReturnType<typeof createSchPanels> | null} */
@@ -180,7 +179,9 @@ function groupBounds(page, gid) {
   let maxX = -Infinity;
   let maxY = -Infinity;
   for (const p of page.prims || []) {
-    if ((p.groupId | 0) !== gid) continue;
+    // 接点圆点没有分组，只作标记，不进入任何选中框。
+    if (!p || p.role === "junction") continue;
+    if (typeof p.groupId !== "number" || p.groupId !== gid) continue;
     for (const pt of p.pts || []) {
       if (!pt) continue;
       minX = Math.min(minX, pt.x);
@@ -530,16 +531,13 @@ function setSelectFilters(args) {
 function setGridOptions(args) {
   if (!args || typeof args !== "object") return;
   if (args.style != null) gridOptions.style = String(args.style);
-  if (args.electricalSnap != null) {
-    gridOptions.electricalSnap = String(args.electricalSnap);
-  }
   if (args.graphicSnap != null) gridOptions.graphicSnap = String(args.graphicSnap);
   paint();
 }
 
 function gridPitch() {
   const base = 10;
-  const snap = String(gridOptions.electricalSnap || "1/1");
+  const snap = String(gridOptions.graphicSnap || "1/1");
   if (snap === "1/2") return base / 2;
   if (snap === "1/10") return base / 10;
   return base;
@@ -683,7 +681,8 @@ function currentPage() {
 function updateTitleHud() {
   const page = currentPage();
   const file = doc.path ? doc.path.split(/[/\\]/).pop() : "HQSch";
-  titleEl.textContent = file + " · " + (page.title || "");
+  titleEl.textContent =
+    file + " · " + (page.navTitle || page.title || "");
   setHud(
     t().hud(
       doc.fmt,
@@ -904,7 +903,11 @@ function paintPrim(p) {
   }
   if (p.kind === "dot" && pts.length >= 1) {
     const c = worldToScreen(pts[0].x, pts[0].y);
-    const r = Math.max(2, strokeWidth(p.width || 1.5));
+    // junction 半径 2 mil，随视图缩放；其它圆点仍按线宽。
+    const r =
+      p.role === "junction"
+        ? Math.max(1.5, 2 * camera.scale)
+        : Math.max(2, strokeWidth(p.width || 1.5));
     ctx.beginPath();
     ctx.arc(c.x, c.y, r, 0, Math.PI * 2);
     ctx.fillStyle = color;
@@ -1125,7 +1128,7 @@ function fillPageSelect() {
   (doc.pages || []).forEach((pg, i) => {
     const opt = document.createElement("option");
     opt.value = String(i);
-    opt.textContent = pg.title || t().pageFallback(i + 1);
+    opt.textContent = pg.navTitle || pg.title || t().pageFallback(i + 1);
     pageSel.appendChild(opt);
   });
   pageSel.value = String(pageIndex);
