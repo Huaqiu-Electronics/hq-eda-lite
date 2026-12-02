@@ -41,6 +41,209 @@
       "description": "本 OpenAPI / Swagger"
     }
   ],
+  "components": {
+    "schemas": {
+      "ComponentFootprint": {
+        "type": "object",
+        "required": [
+          "ok",
+          "component",
+          "revision",
+          "pins",
+          "padstacks"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "component": {
+            "type": "object",
+            "required": [
+              "id",
+              "refdes",
+              "symbolDefId",
+              "side",
+              "package",
+              "x",
+              "y",
+              "angle",
+              "mirrored",
+              "layer_id",
+              "placed",
+              "com_def_id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "十进制字符串 64 位对象 ID"
+              },
+              "refdes": {
+                "type": "string"
+              },
+              "symbolDefId": {
+                "type": "string"
+              },
+              "side": {
+                "type": "string",
+                "enum": [
+                  "top",
+                  "bottom"
+                ]
+              },
+              "package": {
+                "type": "string"
+              },
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "angle": {
+                "type": "number"
+              },
+              "mirrored": {
+                "type": "boolean"
+              },
+              "layer_id": {
+                "type": "integer"
+              },
+              "placed": {
+                "type": "boolean"
+              },
+              "com_def_id": {
+                "type": "string"
+              }
+            }
+          },
+          "revision": {
+            "type": "string"
+          },
+          "padstacks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "geometries": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "layerId": {
+                        "type": "string"
+                      },
+                      "use": {
+                        "type": "string"
+                      },
+                      "shape": {
+                        "type": "string"
+                      },
+                      "widthMm": {
+                        "type": "number"
+                      },
+                      "heightMm": {
+                        "type": "number"
+                      },
+                      "outline": {
+                        "type": "array",
+                        "minItems": 3,
+                        "maxItems": 1024,
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "x",
+                            "y"
+                          ],
+                          "properties": {
+                            "x": {
+                              "type": "number"
+                            },
+                            "y": {
+                              "type": "number"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "pins": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "number",
+                "viaId",
+                "padstackId",
+                "netId",
+                "x",
+                "y",
+                "rotation"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "number": {
+                  "type": "string"
+                },
+                "viaId": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "padstackId": {
+                  "type": "string"
+                },
+                "netId": {
+                  "type": "string"
+                },
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                },
+                "rotation": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        }
+      },
+      "FootprintError": {
+        "type": "object",
+        "required": [
+          "ok",
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "enum": [
+              false
+            ]
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
   "paths": {
     "/api/health": {
       "get": {
@@ -452,6 +655,36 @@
         "operationId": "delete_session"
       }
     },
+    "/api/session/{id}/discard": {
+      "post": {
+        "tags": [
+          "session"
+        ],
+        "operationId": "discard_board_edits",
+        "summary": "放弃同一工程全部未保存修改，所有共享会话恢复磁盘版本",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已放弃"
+          },
+          "403": {
+            "description": "需可写的 .hqpcbx 会话"
+          },
+          "404": {
+            "description": "未知会话"
+          }
+        }
+      }
+    },
     "/api/pcb/scene": {
       "get": {
         "tags": [
@@ -656,6 +889,17 @@
               "type": "string"
             },
             "description": "绑定会话 SSE；缺省为全局 hub"
+          },
+          {
+            "name": "patch",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            },
+            "description": "与 session 同用以接收带 base、revision 的增量场景。版本不连续时重新获取场景。"
           }
         ],
         "responses": {
@@ -1359,6 +1603,266 @@
         }
       }
     },
+    "/api/pcb/components/footprint": {
+      "get": {
+        "tags": [
+          "pcb"
+        ],
+        "operationId": "get_component_footprint",
+        "summary": "读取器件实例的引脚、焊盘栈和分层几何",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Target footprint with component-local pin coordinates (mm) and rotation (degrees)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComponentFootprint"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FootprintError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Board or session is read-only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FootprintError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown target or session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FootprintError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale revision, ambiguous pin or connectivity conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FootprintError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "pcb"
+        ],
+        "operationId": "edit_component_footprint",
+        "summary": "按版本原子写回指定实例的封装引脚、焊盘尺寸和轮廓",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "session",
+                  "id",
+                  "revision"
+                ],
+                "anyOf": [
+                  {
+                    "required": [
+                      "changes"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "padstackChanges"
+                    ]
+                  }
+                ],
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "revision": {
+                    "type": "string"
+                  },
+                  "pinId": {
+                    "type": "string",
+                    "description": "仅将 padstackChanges 应用到此引脚实例；省略时作用于本器件使用该焊盘栈的所有引脚。"
+                  },
+                  "padstackChanges": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "padstackId",
+                        "geometryId"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "padstackId": {
+                          "type": "string"
+                        },
+                        "geometryId": {
+                          "type": "string"
+                        },
+                        "widthMm": {
+                          "type": "number"
+                        },
+                        "heightMm": {
+                          "type": "number"
+                        },
+                        "outline": {
+                          "type": "array",
+                          "minItems": 3,
+                          "maxItems": 1024,
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "x",
+                              "y"
+                            ],
+                            "properties": {
+                              "x": {
+                                "type": "number"
+                              },
+                              "y": {
+                                "type": "number"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "changes": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "id"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        },
+                        "rotation": {
+                          "type": "number"
+                        },
+                        "number": {
+                          "type": "string"
+                        },
+                        "remove": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Target footprint with component-local pin coordinates (mm) and rotation (degrees)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComponentFootprint"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FootprintError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Board or session is read-only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FootprintError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown target or session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FootprintError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale revision, ambiguous pin or connectivity conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FootprintError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/pcb/components": {
       "get": {
         "tags": [
@@ -1636,6 +2140,10 @@
                   "fptXml": {
                     "type": "string"
                   },
+                  "kicadMod": {
+                    "type": "string",
+                    "description": "单个 .kicad_mod 的完整文本。用于 place，与 fpt、fptXml、symbolDefId 互斥。"
+                  },
                   "symbolDefId": {
                     "type": "string"
                   }
@@ -1723,6 +2231,29 @@
                         },
                         "com_def_id": {
                           "type": "string"
+                        }
+                      }
+                    },
+                    "warnings": {
+                      "type": "array",
+                      "description": "KiCad 转换警告，行列对应提交的封装文本。",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "message",
+                          "line",
+                          "column"
+                        ],
+                        "properties": {
+                          "message": {
+                            "type": "string"
+                          },
+                          "line": {
+                            "type": "integer"
+                          },
+                          "column": {
+                            "type": "integer"
+                          }
                         }
                       }
                     }
@@ -2972,7 +3503,7 @@
           "pcb"
         ],
         "summary": "保存工程（.hqpcbx）",
-        "description": "显式保存；可选 path 另存。走线接口已即时写盘，save 用于确认/另存。也可用 POST /api/session/{id}/save。",
+        "description": "将当前工程工作副本写入 .hqpcbx；可选 path 另存。也可用 POST /api/session/{id}/save。",
         "requestBody": {
           "content": {
             "application/json": {
@@ -3000,6 +3531,9 @@
           },
           "400": {
             "description": "失败"
+          },
+          "409": {
+            "description": "磁盘原件已改动，或另存目标存在未保存编辑"
           }
         },
         "operationId": "post_api_pcb_save"

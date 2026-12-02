@@ -135,6 +135,12 @@ class HqpcbLiteClient:
         payload = None
         return self._request("DELETE", path, json_body=payload, **kwargs)
 
+    def discard_board_edits(self, id: str, **kwargs: Any) -> Any:
+        """放弃同一工程全部未保存修改，所有共享会话恢复磁盘版本 (POST /api/session/{id}/discard)."""
+        path = "/api/session/{id}/discard".replace("{id}", quote(str(id), safe=""))
+        payload = None
+        return self._request("POST", path, json_body=payload, **kwargs)
+
     def get_scene(self, session: Optional[str] = None, path: Optional[str] = None, **kwargs: Any) -> Any:
         """Cloud Scene（gzip NDJSON） (GET /api/pcb/scene)."""
         endpoint = "/api/pcb/scene"
@@ -171,12 +177,14 @@ class HqpcbLiteClient:
         payload = None
         return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
 
-    def get_events(self, session: Optional[str] = None, **kwargs: Any) -> Any:
+    def get_events(self, session: Optional[str] = None, patch: Optional[str] = None, **kwargs: Any) -> Any:
         """SSE 事件流 (GET /api/pcb/events)."""
         path = "/api/pcb/events"
         q: Dict[str, str] = {}
         if session is not None:
             q["session"] = str(session)
+        if patch is not None:
+            q["patch"] = str(patch)
         payload = None
         return self._request("GET", path, query=q, json_body=payload, **kwargs)
 
@@ -246,6 +254,21 @@ class HqpcbLiteClient:
             q["path"] = str(path)
         payload = None
         return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
+
+    def get_component_footprint(self, session: str, id: str, **kwargs: Any) -> Any:
+        """读取器件实例的引脚、焊盘栈和分层几何 (GET /api/pcb/components/footprint)."""
+        path = "/api/pcb/components/footprint"
+        q: Dict[str, str] = {}
+        q["session"] = str(session)
+        q["id"] = str(id)
+        payload = None
+        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+
+    def edit_component_footprint(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """按版本原子写回指定实例的封装引脚、焊盘尺寸和轮廓 (POST /api/pcb/components/footprint)."""
+        path = "/api/pcb/components/footprint"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
 
     def list_components(self, session: Optional[str] = None, id: Optional[str] = None, path: Optional[str] = None, ref: Optional[str] = None, limit: Optional[str] = None, **kwargs: Any) -> Any:
         """查询器件实例 (GET /api/pcb/components)."""
