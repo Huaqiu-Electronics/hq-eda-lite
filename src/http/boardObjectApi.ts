@@ -167,6 +167,15 @@ const editComponentResponseSchema = {
     ok: { type: "boolean", enum: [true] },
     session: text,
     component: componentSchema,
+    warnings: {
+      type: "array",
+      description: "KiCad 转换警告，行列对应提交的封装文本。",
+      items: {
+        type: "object",
+        required: ["message", "line", "column"],
+        properties: { message: text, line: integer, column: integer },
+      },
+    },
   },
 };
 
@@ -267,6 +276,44 @@ const slideTrackResponseSchema = {
   },
 };
 
+const outlineSchema = { type: "array", minItems: 3, maxItems: 1024, items: {
+  type: "object", required: ["x", "y"], properties: { x: number, y: number },
+} };
+const footprintSnapshot = {
+  type: "object",
+  required: ["ok", "component", "revision", "pins", "padstacks"],
+  properties: {
+    ok: bool, component: componentSchema, revision: text,
+    padstacks: { type: "array", items: { type: "object", properties: {
+      id: text, name: text, geometries: { type: "array", items: { type: "object", properties: {
+        id: text, layerId: text, use: text, shape: text, widthMm: number, heightMm: number, outline: outlineSchema,
+      } } },
+    } } },
+    pins: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["id", "number", "viaId", "padstackId", "netId", "x", "y", "rotation"],
+        properties: {
+          id: text, number: text, viaId: { type: "string", nullable: true },
+          padstackId: text, netId: text, x: number, y: number, rotation: number,
+        },
+      },
+    },
+  },
+};
+
+export const footprintSchemas = { ComponentFootprint: footprintSnapshot, FootprintError: errorResponseSchema };
+const errorRef = { $ref: "#/components/schemas/FootprintError" };
+
+const footprintResponses = {
+  "200": jsonResponse("Target footprint with component-local pin coordinates (mm) and rotation (degrees)", { $ref: "#/components/schemas/ComponentFootprint" }),
+  "400": jsonResponse("Invalid request", errorRef),
+  "403": jsonResponse("Board or session is read-only", errorRef),
+  "404": jsonResponse("Unknown target or session", errorRef),
+  "409": jsonResponse("Stale revision, ambiguous pin or connectivity conflict", errorRef),
+};
+
 export const boardObjectPaths = {
   "/api/pcb/metadata": {
     get: {
@@ -283,6 +330,33 @@ export const boardObjectPaths = {
         "404": jsonResponse("Session or board file not found", errorResponseSchema),
         "500": jsonResponse("Internal or I/O error", errorResponseSchema),
       },
+    },
+  },
+  "/api/pcb/components/footprint": {
+    get: {
+      tags: ["pcb"], operationId: "get_component_footprint", summary: "读取器件实例的引脚、焊盘栈和分层几何",
+      parameters: ["session", "id"].map(name => ({ name, in: "query", required: true, schema: text })),
+      responses: footprintResponses,
+    },
+    post: {
+      tags: ["pcb"], operationId: "edit_component_footprint", summary: "按版本原子写回指定实例的封装引脚、焊盘尺寸和轮廓",
+      requestBody: { required: true, content: { "application/json": { schema: {
+        type: "object", required: ["session", "id", "revision"],
+        anyOf: [{ required: ["changes"] }, { required: ["padstackChanges"] }],
+        properties: {
+          session: text, id: text, revision: text,
+          pinId: { type: "string", description: "仅将 padstackChanges 应用到此引脚实例；省略时作用于本器件使用该焊盘栈的所有引脚。" },
+          padstackChanges: { type: "array", minItems: 1, items: {
+            type: "object", required: ["padstackId", "geometryId"], additionalProperties: false,
+            properties: { padstackId: text, geometryId: text, widthMm: number, heightMm: number, outline: outlineSchema },
+          } },
+          changes: { type: "array", minItems: 1, items: {
+            type: "object", required: ["id"], additionalProperties: false,
+            properties: { id: text, x: number, y: number, rotation: number, number: text, remove: { type: "boolean", enum: [true] } },
+          } },
+        },
+      } } } },
+      responses: footprintResponses,
     },
   },
   "/api/pcb/components": {
@@ -334,6 +408,10 @@ export const boardObjectPaths = {
                 side: { type: "string", enum: ["top", "bottom"] },
                 fpt: text,
                 fptXml: text,
+                kicadMod: {
+                  type: "string",
+                  description: "单个 .kicad_mod 的完整文本。用于 place，与 fpt、fptXml、symbolDefId 互斥。",
+                },
                 symbolDefId: text,
               },
             },

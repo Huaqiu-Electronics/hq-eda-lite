@@ -391,6 +391,7 @@ function main() {
     { name: "pcbview", required: false, filter: pcbviewFilter },
     { name: "schview", required: false },
     { name: "plugins", required: false },
+    { name: "vendor", required: true },
   ];
 
   for (const job of jobs) {

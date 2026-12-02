@@ -7,6 +7,7 @@ import path from "path";
 import { URL } from "url";
 import { SseHub } from "./sse";
 import { HostBridge } from "./hostBridge";
+import { diffScene, moveInteriorVia, type CloudScene } from "../scene/patch";
 import { SceneCache } from "../scene/cache";
 import { loadProject } from "../../orm";
 import { readStepFromProject } from "../scene/stepUnwrap";
@@ -25,18 +26,21 @@ import {
   contentTypeFor,
   safeJoin,
 } from "./swagger";
-import { addTrackToHqpcbx, saveHqpcbx } from "../board/hqpcbxEdit";
+import { appendTrackAndVias } from "../board/hqpcbxEdit";
 import {
+  BoardEdit,
   BoardError,
   boardError,
-  editBoard,
   safeRealpath,
   withBoardFileLock,
 } from "../board/boardEdit";
 import { componentView, viaDrillDiameters, viaView } from "../board/objectViews";
+import { editComponentFootprint, readComponentFootprint } from "../board/componentFootprint";
 import { editComponent } from "../board/components";
+import { prepareComponentPlacement } from "./kicadPlacement";
 import { slideTrack } from "../board/slideTrack";
-import { editViaDetailed, listBoardMetadata } from "../board/vias";
+import { listBoardMetadata } from "../board/boardMetadata";
+import { editViaDetailed } from "../board/vias";
 import { exportGerberZip } from "../export/gerber";
 import { exportProjectPng, type PngExportOpts } from "../export/png";
 import { SchSceneCache } from "../sch/cache";
@@ -216,6 +220,7 @@ class LiteServer {
     const u = new URL(req.url || "/", "http://127.0.0.1");
     const p = u.pathname;
 
+    if (p === "/sceneSync.js") return this.serveFile(res, path.join(__dirname, "../../web/sceneSync.js"));
     if (p === "/api/health") return this.handleHealth(res);
     if (p === "/api/info") return this.handleInfo(res);
     if (p === "/api/session" || p === "/api/sessions") {
@@ -227,6 +232,7 @@ class LiteServer {
     if (p === "/api/pcb/scene") return this.handleScene(req, res, u);
     if (p === "/api/sch/scene") return this.handleSchScene(req, res, u);
     if (p === "/api/pcb/step") return this.handleStep(req, res, u);
+    if (p === "/api/pcb/components/footprint") return this.handleComponentFootprint(req, res, u);
     if (p === "/api/pcb/components") return this.handleComponents(req, res, u);
     if (p === "/api/pcb/metadata") return this.handleMetadata(req, res, u);
     if (p === "/api/pcb/vias") return this.handleVias(req, res, u);
@@ -410,6 +416,23 @@ class LiteServer {
     if (action === "tracks" || action === "track") {
       return this.handlePcbTrack(req, res, null, id);
     }
+    if (action === "discard") {
+      if (req.method !== "POST") {
+        writeJSON(res, { ok: false, error: "POST only" }, 405);
+        return;
+      }
+      try {
+        const rec = this.requireEditableSession(id);
+        if (path.extname(rec.board).toLowerCase() !== ".hqpcbx")
+          throw boardError(403, "discard requires a .hqpcbx project");
+        this.sessions.documents.discard(rec.board);
+        this.afterBoardEdit(id, "board.discard");
+        writeJSON(res, { ok: true, session: id });
+      } catch (error) {
+        this.writeBoardError(res, error);
+      }
+      return;
+    }
     if (action === "save") {
       return this.handlePcbSave(req, res, null, id);
     }
@@ -445,6 +468,11 @@ class LiteServer {
     return rec;
   }
 
+  private sessionDraft(id: string | undefined) {
+    const rec = id ? this.sessions?.get(id) : null;
+    return rec && this.sessions?.documents.get(rec.board);
+  }
+
   resolveReadableBoard(sessionParam: string | null, pathParam: string | null) {
     const sid = String(sessionParam || "").trim();
     const p = String(pathParam || "").trim();
@@ -452,7 +480,7 @@ class LiteServer {
       if (!this.sessions) throw boardError(500, "sessions disabled");
       const rec = this.sessions.get(sid);
       if (!rec) throw boardError(404, "unknown session: " + sid);
-      if (!fs.existsSync(rec.board)) {
+      if (!this.sessions.documents.get(rec.board) && !fs.existsSync(rec.board)) {
         throw boardError(404, "board not found: " + rec.board);
       }
       return { session: rec, board: rec.board };
@@ -472,7 +500,7 @@ class LiteServer {
     if (this.sessions && this.sessions.mode === "single" && this.sessions.currentId) {
       const rec = this.sessions.get(this.sessions.currentId);
       if (rec) {
-        if (!fs.existsSync(rec.board)) {
+        if (!this.sessions.documents.get(rec.board) && !fs.existsSync(rec.board)) {
           throw boardError(404, "board not found: " + rec.board);
         }
         return { session: rec, board: rec.board };
@@ -481,34 +509,68 @@ class LiteServer {
     throw boardError(400, "missing session= or path=");
   }
 
-  /**
-   * 编辑后清 scene 缓存并 SSE 通知同文件所有活跃会话。
-   * @param {string} sessionId
-   * @param {string} reason
-   */
-  afterBoardEdit(sessionId, reason) {
-    const rec = this.sessions && this.sessions.get(sessionId);
-    if (rec) {
-      this.scene.invalidate(rec.board);
-      const targetReal = safeRealpath(rec.board);
-      const hubs = new Set<SseHub>();
-      for (const s of this.sessions!.map.values()) {
-        if (safeRealpath(s.board) === targetReal) {
-          hubs.add(s.sse);
-        }
-      }
-      hubs.add(this.sse);
-      for (const h of hubs) {
+  private boardHubs(file: string) {
+    const target = safeRealpath(file);
+    const hubs = new Set([this.sse]);
+    for (const rec of this.sessions!.map.values())
+      if (safeRealpath(rec.board) === target) hubs.add(rec.sse);
+    return hubs;
+  }
+
+  private sceneVersion(file: string, draft?: { version: number }) {
+    if (draft) return "draft-" + draft.version;
+    const stat = fs.statSync(file, { bigint: true });
+    return [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join("-");
+  }
+
+  afterBoardEdit(sessionId: string, reason: string) {
+    const rec = this.sessions!.get(sessionId);
+    if (!rec) return;
+    this.scene.invalidate(rec.board);
+    for (const hub of this.boardHubs(rec.board))
+      hub.broadcast("scene.reload", { reason, session: sessionId });
+  }
+
+  private applyBoardEdit<T>(
+    rec: import("../session/hub").SessionRec,
+    reason: string,
+    edit: (board: BoardEdit) => T,
+    source = rec.board,
+    fastPatch?: (scene: CloudScene, result: T) => ReturnType<typeof moveInteriorVia>,
+  ) {
+    return withBoardFileLock(source, () => {
+      if (this.sessions?.get(rec.id) !== rec || rec.board !== source)
+        throw boardError(409, "editing session has changed");
+      const documents = this.sessions.documents;
+      const hubs = this.boardHubs(source);
+      let before: CloudScene | undefined, base: string;
+      if ([...hubs].some(h => h.patchClients.size)) {
         try {
-          h.broadcast("scene.reload", { reason, session: sessionId || null });
-        } catch (_) {}
+          const draft = documents.get(source);
+          base = this.sceneVersion(source, draft);
+          before = this.scene.snapshot(source, base, draft?.database.project(source));
+        } catch { /* A viewer without a usable baseline recovers via a snapshot. */ }
       }
-      return;
-    }
-    this.scene.clear();
-    try {
-      this.sse.broadcast("scene.reload", { reason, session: sessionId || null });
-    } catch (_) {}
+      const result = documents.edit(source, edit);
+      let patch;
+      if (before) {
+        try {
+          const draft = documents.get(source)!;
+          const revision = this.sceneVersion(source, draft);
+          const fast = fastPatch?.(before, result);
+          if (fast) this.scene.remember(source, revision, fast.scene);
+          const delta = fast?.patch ?? diffScene(before,
+            this.scene.snapshot(source, revision, draft.database.project(source)));
+          patch = { ...delta, base, revision, reason, session: rec.id };
+        } catch { /* The edit is committed even if patch projection fails. */ }
+      }
+      if (!patch) this.scene.invalidate(source);
+      for (const hub of hubs) {
+        if (patch && hub.patchClients.size) hub.broadcast("scene.patch", patch, "patch");
+        hub.broadcast("scene.reload", { reason, session: rec.id }, patch ? "legacy" : undefined);
+      }
+      return result;
+    });
   }
 
   parsePositiveLimit(url: URL): number {
@@ -575,12 +637,37 @@ class LiteServer {
       return;
     }
     try {
-      const { board } = this.resolveReadableBoard(
+      const { board, session } = this.resolveReadableBoard(
         url.searchParams.get("session"),
         url.searchParams.get("path"),
       );
-      const project = loadProject(board);
+      const project = this.sessionDraft(session?.id)?.database.project(board) ?? loadProject(board);
       writeJSON(res, { ok: true, ...listBoardMetadata(project) });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  async handleComponentFootprint(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+    const scope = (rec: { id: string; board: string; createdAt: string }) =>
+      JSON.stringify([rec.id, safeRealpath(rec.board), rec.createdAt]);
+    try {
+      if (req.method === "GET") {
+        const sid = url.searchParams.get("session");
+        if (!sid) throw boardError(400, "session is required");
+        const { session, board } = this.resolveReadableBoard(sid, null);
+        if (path.extname(board).toLowerCase() !== ".hqpcbx") throw boardError(400, "footprint editing requires .hqpcbx");
+        const document = this.sessions!.documents.get(board)?.database.readBoard() ?? new BoardEdit(fs.readFileSync(board, "utf8"));
+        writeJSON(res, { ok: true, ...readComponentFootprint(document, url.searchParams.get("id"), scope(session!)) });
+      } else if (req.method === "POST") {
+        const { body, rec } = await this.readEditableBodyAndSession(req, url);
+        const result = await this.applyBoardEdit(
+          rec, "component.footprint", board => editComponentFootprint(board, body, scope(rec)),
+        );
+        writeJSON(res, { ok: true, ...result });
+      } else {
+        writeJSON(res, { ok: false, error: "method not allowed" }, 405);
+      }
     } catch (error) {
       this.writeBoardError(res, error);
     }
@@ -597,14 +684,14 @@ class LiteServer {
     }
     try {
       if (req.method === "GET") {
-        const { board } = this.resolveReadableBoard(
+        const { board, session } = this.resolveReadableBoard(
           url.searchParams.get("session"),
           url.searchParams.get("path"),
         );
         const id = url.searchParams.get("id");
         const ref = url.searchParams.get("ref");
         const limit = this.parsePositiveLimit(url);
-        const project = loadProject(board);
+        const project = this.sessionDraft(session?.id)?.database.project(board) ?? loadProject(board);
         const rows = project
           .rows("component_instance")
           .filter(
@@ -623,17 +710,16 @@ class LiteServer {
       }
 
       const { body, rec } = await this.readEditableBodyAndSession(req, url);
-      const component = await withBoardFileLock(rec.board, () => {
-        const change = editBoard(rec.board, (board) =>
-          editComponent(board, body),
-        );
-        this.afterBoardEdit(rec.id, "component." + String(body.action || ""));
-        return change;
-      });
+      const source = rec.board;
+      const { args, warnings } = await prepareComponentPlacement(body);
+      const component = await this.applyBoardEdit(
+        rec, "component." + String(body.action || ""), board => editComponent(board, args), source,
+      );
       writeJSON(res, {
         ok: true,
         session: rec.id,
         component,
+        ...(warnings && { warnings }),
       });
     } catch (error) {
       this.writeBoardError(res, error);
@@ -651,14 +737,14 @@ class LiteServer {
     }
     try {
       if (req.method === "GET") {
-        const { board } = this.resolveReadableBoard(
+        const { board, session } = this.resolveReadableBoard(
           url.searchParams.get("session"),
           url.searchParams.get("path"),
         );
         const id = url.searchParams.get("id");
         const netId = url.searchParams.get("netId");
         const limit = this.parsePositiveLimit(url);
-        const project = loadProject(board);
+        const project = this.sessionDraft(session?.id)?.database.project(board) ?? loadProject(board);
         const drills = viaDrillDiameters(project);
         const rows = project
           .rows("via")
@@ -677,13 +763,13 @@ class LiteServer {
       }
 
       const { body, rec } = await this.readEditableBodyAndSession(req, url);
-      const result = await withBoardFileLock(rec.board, () => {
-        const change = editBoard(rec.board, (board) =>
-          editViaDetailed(board, body),
-        );
-        this.afterBoardEdit(rec.id, "via." + String(body.action || ""));
-        return change;
-      });
+      const result = await this.applyBoardEdit(
+        rec, "via." + String(body.action || ""), board => editViaDetailed(board, body), rec.board,
+        (scene, change) => {
+          if (body.action === "move" && !body.rerouteConnected && "x" in change.via)
+            return moveInteriorVia(scene, change.via.id, change.via.x, change.via.y);
+        },
+      );
       writeJSON(res, {
         ok: true,
         session: rec.id,
@@ -711,11 +797,9 @@ class LiteServer {
     }
     try {
       const { body, rec } = await this.readEditableBodyAndSession(req, url);
-      const track = await withBoardFileLock(rec.board, () => {
-        const change = editBoard(rec.board, (board) => slideTrack(board, body));
-        this.afterBoardEdit(rec.id, "track.slide");
-        return change;
-      });
+      const track = await this.applyBoardEdit(
+        rec, "track.slide", board => slideTrack(board, body),
+      );
       writeJSON(res, {
         ok: true,
         session: rec.id,
@@ -782,11 +866,9 @@ class LiteServer {
         x2: body.x2,
         y2: body.y2,
       };
-      const track = await withBoardFileLock(rec.board, () => {
-        const change = addTrackToHqpcbx(rec.board, payload);
-        this.afterBoardEdit(sid, "track.add");
-        return change;
-      });
+      const track = await this.applyBoardEdit(
+        rec, "track.add", board => appendTrackAndVias(board, payload),
+      );
       writeJSON(res, { ok: true, session: sid, board: rec.board, track }, 201);
     } catch (error) {
       this.writeBoardError(res, error);
@@ -830,11 +912,15 @@ class LiteServer {
       ).trim();
       const rec = this.requireEditableSession(sid);
       const dest = String((body && (body.path || body.dest || body.to)) || "").trim();
-      const saved = await withBoardFileLock(rec.board, () => {
-        const resSave = saveHqpcbx(rec.board, dest || rec.board);
+      const source = rec.board;
+      const saved = await withBoardFileLock(source, () => {
+        if (this.sessions?.get(sid) !== rec || rec.board !== source)
+          throw boardError(409, "saving session has changed");
+        const resSave = this.sessions.documents.save(source, dest || source);
         if (dest && path.resolve(dest) !== path.resolve(rec.board)) {
           // 另存后切会话板路径
           rec.board = path.resolve(dest);
+          this.sessions.releaseBoard(source);
         }
         this.afterBoardEdit(sid, "board.save");
         return resSave;
@@ -932,7 +1018,7 @@ class LiteServer {
     }
 
     try {
-      const result = await exportGerberZip(abs);
+      const result = await exportGerberZip(abs, this.sessionDraft(sessionId)?.database.project(abs));
       if (outPath) {
         writeFileAtomic(outPath, result.zip);
         writeJSON(res, {
@@ -1127,7 +1213,7 @@ class LiteServer {
     }
 
     try {
-      const result = exportProjectPng(abs, opts);
+      const result = exportProjectPng(abs, opts, this.sessionDraft(sessionId)?.database.project(abs));
       if (outPath) {
         writeFileAtomic(outPath, result.png);
         writeJSON(res, {
@@ -1204,21 +1290,23 @@ class LiteServer {
       res.end("use /api/sch/scene for .hqsch");
       return;
     }
-    let st;
+    const draft = this.sessionDraft(sessionId);
+    let cacheVersion: string;
     try {
-      st = fs.statSync(abs);
+      cacheVersion = this.sceneVersion(abs, draft);
     } catch (e) {
       res.writeHead(404, { "Content-Type": "text/plain" });
       res.end(String(e.message || e));
       return;
     }
     try {
-      const payload = this.scene.getOrExtract(abs, st.mtimeMs);
+      const payload = this.scene.getOrExtract(abs, cacheVersion, draft?.database.project(abs));
       const headers = {
         "Content-Type": "application/x-ndjson",
         "Content-Encoding": "gzip",
         "Cache-Control": "no-store",
         "X-PCB-Path": abs,
+        "X-PCB-Revision": cacheVersion,
         "Content-Length": payload.length,
       };
       if (sessionId) headers["X-PCB-Session"] = sessionId;
@@ -1346,27 +1434,19 @@ class LiteServer {
       res.end("missing def=");
       return;
     }
-    let abs;
+    let abs: string;
+    let sessionId: string | undefined;
     try {
-      abs = this.sessions
-        ? this.sessions.resolveBoard({
-            session: u.searchParams.get("session") || "",
-            path: u.searchParams.get("path") || "",
-          }).board
-        : (() => {
-            const board = String(u.searchParams.get("path") || "").trim();
-            if (!board) throw new Error("missing path=");
-            const p = path.resolve(board);
-            validateBoardPath(p);
-            return p;
-          })();
+      const resolved = this.resolveReadableBoard(u.searchParams.get("session"), u.searchParams.get("path"));
+      abs = resolved.board;
+      sessionId = resolved.session?.id;
     } catch (e) {
       res.writeHead(400, { "Content-Type": "text/plain" });
       res.end(String(e.message || e));
       return;
     }
     try {
-      const blob = readStepFromProject(loadProject(abs), defStr);
+      const blob = readStepFromProject(this.sessionDraft(sessionId)?.database.project(abs) ?? loadProject(abs), defStr);
       res.writeHead(200, {
         "Content-Type": "application/octet-stream",
         "Cache-Control": "no-store",
@@ -1404,11 +1484,18 @@ class LiteServer {
       sid && this.sessions && this.sessions.get(sid)
         ? this.sessions.get(sid).sse
         : this.sse;
-    hub.add(res);
+    const rec = sid && this.sessions?.get(sid);
+    const patches = !!rec && u.searchParams.get("patch") === "1";
+    let revision: string | undefined;
+    if (patches) {
+      try { revision = this.sceneVersion(rec.board, this.sessionDraft(sid)); } catch {}
+    }
+    hub.add(res, patches);
     hub.sendOne(res, "hello", {
       ok: true,
       port: this.port,
       host: "hqpcb-lite",
+      revision,
       session: sid || null,
       sessionMode: this.sessions ? this.sessions.mode : "",
     });
@@ -1460,7 +1547,7 @@ class LiteServer {
       if (body && body.reload) {
         h.broadcast("scene.reload", { reason: String(body.reload), session: sid || null });
       } else {
-        h.broadcast("scene.patch", body || {});
+        h.broadcast("scene.patch", body || {}, "legacy");
         h.broadcast("scene.reload", { reason: "render.patch", session: sid || null });
       }
     }

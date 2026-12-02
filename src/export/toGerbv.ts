@@ -11,6 +11,7 @@ import { cellInt, cellNum } from "../../orm";
 import type { ProjectTables } from "../../orm";
 import { conductorLayers, copperSpan } from "../board/layerSpan";
 import { viaPadDiametersByLayer } from "../board/objectViews";
+import { footprintViaId } from "../board/footprintVias";
 import { pinGeometry } from "../board/pinGeometry";
 import {
   loadGerbvNative,
@@ -691,11 +692,29 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     }
     return entry.image;
   };
+  function drillForSpan(plated: boolean, span: string[] = copperOrder) {
+    const kind = plated ? "pth" : "npth";
+    const prefix = plated ? "Drill" : "Drill_NPTH";
+    if (span.length === copperOrder.length) {
+      return ensureDrill("through:" + kind, prefix + ".TXT", throughFrom, throughTo,
+        true, plated, plated ? -2 : -1, -1);
+    }
+    const from = span[0];
+    const to = span[span.length - 1];
+    return ensureDrill(`span:${from}-${to}:${kind}`, `${prefix}_L${from}-L${to}.TXT`,
+      Number(from), Number(to), false, plated, copperOrder.indexOf(from), copperOrder.indexOf(to));
+  }
+
   const pins = pinGeometry(proj);
   for (const row of proj.rows("component_pin")) {
-    const { pads, hole, plated } = pins.projectPin(row);
+    const { pads, hole, plated, def } = pins.projectPin(row);
     for (const p of pads) {
       const img = ensure(Number(p.layer));
+      if (p.outline) {
+        const closed = [...p.outline, p.outline[0]];
+        fillPolyPoints(img, closed.map(pt => pt.x), closed.map(pt => pt.y));
+        continue;
+      }
       const normAngle = Number.isFinite(p.angle)
         ? ((p.angle % 360) + 360) % 360
         : 0;
@@ -722,16 +741,10 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       fillPolyPoints(img, xs, ys);
     }
     if (hole > 0) {
-      ensureDrill(
-        plated ? "through:pth" : "through:npth",
-        plated ? "Drill.TXT" : "Drill_NPTH.TXT",
-        throughFrom,
-        throughTo,
-        true,
-        plated,
-        plated ? -2 : -1,
-        -1,
-      ).addFlashCircle(
+      const span = def && footprintViaId(def)
+        ? copperSpan(copperOrder, row.layer_from_id, row.layer_to_id)
+        : copperOrder;
+      drillForSpan(plated, span).addFlashCircle(
         dbuToInch(cellNum(row, "abs_x_mm")),
         dbuToInch(cellNum(row, "abs_y_mm")),
         dbuToInch(hole),
@@ -785,31 +798,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
           inch(layerOuter),
         );
       }
-      const spanStart = span[0];
-      const spanEnd = span[span.length - 1];
-      const prefix = viaPlated ? "Drill" : "Drill_NPTH";
-      const drillTarget =
-        span.length === copperOrder.length
-          ? ensureDrill(
-              viaPlated ? "through:pth" : "through:npth",
-              viaPlated ? "Drill.TXT" : "Drill_NPTH.TXT",
-              throughFrom,
-              throughTo,
-              true,
-              viaPlated,
-              viaPlated ? -2 : -1,
-              -1,
-            )
-          : ensureDrill(
-              `span:${spanStart}-${spanEnd}:${viaPlated ? "pth" : "npth"}`,
-              `${prefix}_L${spanStart}-L${spanEnd}.TXT`,
-              Number(spanStart),
-              Number(spanEnd),
-              false,
-              viaPlated,
-              copperOrder.indexOf(spanStart),
-              copperOrder.indexOf(spanEnd),
-            );
+      const drillTarget = drillForSpan(viaPlated, span);
       drillTarget.addFlashCircle(inch(x), inch(y), inch(hole));
     } else {
       for (const layer of copperSpan(copperOrder, fromStr, toStr)) {
@@ -822,16 +811,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
           inch(layerOuter),
         );
       }
-      ensureDrill(
-        viaPlated ? "through:pth" : "through:npth",
-        viaPlated ? "Drill.TXT" : "Drill_NPTH.TXT",
-        throughFrom,
-        throughTo,
-        true,
-        viaPlated,
-        viaPlated ? -2 : -1,
-        -1,
-      ).addFlashCircle(inch(x), inch(y), inch(hole));
+      drillForSpan(viaPlated).addFlashCircle(inch(x), inch(y), inch(hole));
     }
   }
 

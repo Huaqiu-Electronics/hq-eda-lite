@@ -15,10 +15,18 @@ export function addGraphics(
   unit: number,
   ref: string,
 ) {
+  const info = directChild(root, "FileInfo");
+  // This producer writes arc angles and winding in the Venus screen coordinate system.
+  const venusArcAngles =
+    info && directChild(info, "AppInfo")?.getAttribute("Name") === "kicad-to-venus";
   for (const layer of elements(root, "Layer")) {
     const shapes = directChild(layer, "Shapes") ?? elements(layer, "Shapes")[0];
     if (!shapes) continue;
-    const lid = layerId(board, layer.getAttribute("Name"));
+    const layerName = layer.getAttribute("Name");
+    if (layerName === "Keepout/Keepout") {
+      throw boardError(400, "unsupported FPT keepout rules");
+    }
+    const lid = layerId(board, layerName);
     for (const shape of directChildren(shapes)) {
       const x = attr(shape, "OriginX");
       const y = attr(shape, "OriginY");
@@ -59,7 +67,8 @@ export function addGraphics(
           throw boardError(400, "invalid FPT arc radius");
         }
         points = ["StartAngle", "EndAngle"].map((k) => {
-          const a = (attr(shape, k) * Math.PI) / 180;
+          const degrees = attr(shape, k) * (venusArcAngles ? -1 : 1);
+          const a = (degrees * Math.PI) / 180;
           return [x + radius * Math.cos(a), y + radius * Math.sin(a)];
         });
       } else if (shape.tagName === "Path") {
@@ -169,12 +178,10 @@ export function addGraphics(
         const [a, b] = points.slice(i - 1, i + 1);
         const sid = board.nextId("graphic_path_segment", 9);
         board.addNode(sid, pathNode);
-        const cwFlag =
-          shape.getAttribute("Anticlockwise") === "true"
-            ? "0"
-            : shape.getAttribute("Clockwise") === "false"
-              ? "0"
-              : "1";
+        const anticlockwise =
+          shape.getAttribute("Anticlockwise") === "true" ||
+          shape.getAttribute("Clockwise") === "false";
+        const clockwise = venusArcAngles ? anticlockwise : !anticlockwise;
         board.table("graphic_path_segment").add({
           id: sid,
           graphic_path_id: id,
@@ -185,7 +192,7 @@ export function addGraphics(
                 cx_mm: String(dbu(x * unit)),
                 cy_mm: String(dbu(y * unit)),
                 radius_mm: String(dbu(attr(shape, "Radius") * unit)),
-                clockwise: cwFlag,
+                clockwise: clockwise ? "1" : "0",
               }
             : {}),
           x1_mm: String(dbu(a[0] * unit)),

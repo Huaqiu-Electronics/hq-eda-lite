@@ -120,3 +120,10 @@ function cellInt(row: Record<string, string>, key: string, fb?: number): number 
 }
 
 export { splitPipe, parseColumnSpec, bindPositional, decodeBlobCell, cellNum, cellInt };
+
+export function encodeCell(value: string): string {
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/\n/g, "\\n")
+    .replace(/\|/g, "\\|");
+}

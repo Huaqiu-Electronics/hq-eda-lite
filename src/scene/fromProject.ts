@@ -422,6 +422,13 @@ function projectToBoardItems(proj) {
     const { pads, owner, def } = pins.projectPin(row);
     for (const p of pads) {
       if (copper.size && !copper.has(p.layer)) continue;
+      if (p.outline) {
+        items.push({ kind: "copper", layer_id: Number(p.layer), owner, filled: true,
+          xs: p.outline.map(pt => pt.x), ys: p.outline.map(pt => pt.y),
+          pin_id: row.id, pin_num: def?.pin_number || "",
+          net: resolveNet(netNames, cellInt(row, "net_id")) });
+        continue;
+      }
       items.push({
         kind: "pad",
         owner,
@@ -751,6 +758,7 @@ function boardToCloud(scene) {
       const b = bbox(pts);
       coppers.push({
         id: oid++,
+        ...(it.pin_id && { root_id: it.owner?.id, refdes: it.owner?.refdes, pin_id: it.pin_id, pin_num: it.pin_num }),
         layer_id: lid,
         region_id: oid,
         points: pts,

@@ -7,15 +7,13 @@ import {
   DEFAULT_TRACK_CLEARANCE_MM,
 } from "./copperClearance";
 import {
-  AffectedTrackSummary,
   Point,
   distPointToSegment,
   distSegmentToTraceSegment,
   ends,
   parseNetIdFromJson,
-  replaceSegment,
-  routeSegments,
 } from "./trackGeometry";
+import { replaceSegment, routeSegments, type AffectedTrackSummary } from "./trackSegments";
 import {
   createViaLayerRadiusLookup,
   moveConnectedVia,
@@ -252,6 +250,7 @@ export function slideTrack(board: BoardEdit, args: Input) {
       destination.y,
       changed,
     );
+    const lookup = buildTraceParentLookup(board);
     pushedViaIds.push(via.id);
     pushedVias.push({
       id: via.id,
@@ -259,7 +258,7 @@ export function slideTrack(board: BoardEdit, args: Input) {
       to: [destination.x / 1e6, destination.y / 1e6],
     });
     for (const item of rerouted) {
-      const route = routesById.get(item.pathId);
+      const route = lookup.routesById.get(item.pathId);
       if (!route) continue;
       let entry = affectedMap.get(route.id);
       if (!entry) {

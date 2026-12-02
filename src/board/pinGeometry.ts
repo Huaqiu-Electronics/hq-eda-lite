@@ -1,16 +1,35 @@
+import { storedOutline } from "./padOutline";
 import type { Row } from "./boardEdit";
 import { pinOwners, worldPinAngle } from "./objectViews";
 import { mirroredLayers } from "./layerSpan";
 
 type Project = { rows(name: string): Row[] };
 
-function normalizePadShape(rawShape: unknown, fallbackGeomType?: number): string {
+const GEOM_TYPE_SHAPES: Record<number, string> = {
+  1: "rect",
+  2: "circle",
+  3: "oval",
+  4: "rounded_rectangle",
+};
+
+export function normalizePadShape(
+  rawShape: unknown,
+  fallbackGeomType?: number,
+  defaultShape = "rect",
+): string {
   const s = String(rawShape || "")
     .trim()
     .toLowerCase();
-  if (!s) return fallbackGeomType === 2 ? "circle" : "rect";
+  if (!s) {
+    return (
+      (fallbackGeomType !== undefined
+        ? GEOM_TYPE_SHAPES[fallbackGeomType]
+        : undefined) || defaultShape
+    );
+  }
   if (s === "circle" || s === "round") return "circle";
-  if (s === "rectangle" || s === "rect" || s === "square") return "rect";
+  if (s === "rectangle" || s === "rect") return "rect";
+  if (s === "square") return "square";
   if (s === "oval" || s === "obround" || s === "oblong") return "oval";
   return s;
 }
@@ -25,6 +44,7 @@ export function pinGeometry(project: Project) {
   const parent = new Map(
     nodes.map((n) => [n.object_id, objects.get(n.parent_node_id)]),
   );
+  const outlines = new Map<string, ReturnType<typeof storedOutline>>();
   const geometries = new Map<string, Row[]>();
   const validLayers = new Set(project.rows("layer").map((r) => r.layer_id));
   for (const g of project.rows("pad_geometry")) {
@@ -67,13 +87,20 @@ export function pinGeometry(project: Project) {
           dy = Number(g.offset_y_mm);
         const layer =
           (sign < 0 ? mirror.get(g.layer_id) : undefined) ?? g.layer_id;
+        const cx = x + dx * Math.cos(rad) - dy * Math.sin(rad);
+        const cy = y + dx * Math.sin(rad) + dy * Math.cos(rad);
+        const padAngle = angle + sign * Number(g.rotation_deg);
+        const theta = padAngle * Math.PI / 180;
+        if (!outlines.has(g.id)) outlines.set(g.id, storedOutline(g));
+        const outline = outlines.get(g.id)?.map(pt => ({
+          x: cx + sign * pt.x * Math.cos(theta) - pt.y * Math.sin(theta),
+          y: cy + sign * pt.x * Math.sin(theta) + pt.y * Math.cos(theta),
+        }));
         return {
-          layer,
-          x: x + dx * Math.cos(rad) - dy * Math.sin(rad),
-          y: y + dx * Math.sin(rad) + dy * Math.cos(rad),
+          layer, x: cx, y: cy, outline,
           w: Number(g.width_mm) || Number(g.diameter_mm),
           h: Number(g.height_mm) || Number(g.diameter_mm),
-          angle: angle + sign * Number(g.rotation_deg),
+          angle: padAngle,
           shape: normalizePadShape(g.shape_class, Number(g.geometry_type)),
           radius: Number(g.corner_radius_mm),
         };
@@ -92,6 +119,7 @@ export function pinGeometry(project: Project) {
           angle,
           shape: normalizePadShape(raw.shape),
           radius: 0,
+          outline: undefined,
         });
       }
       return {

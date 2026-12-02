@@ -1,4 +1,4 @@
-import { Element } from "@xmldom/xmldom";
+import { DOMParser, Element } from "@xmldom/xmldom";
 import { BoardEdit, boardError } from "./boardEdit";
 import { conductorLayers } from "./layerSpan";
 
@@ -97,4 +97,38 @@ export function layerId(board: BoardEdit, input: string | null): string {
     throw boardError(400, "unknown FPT layer: " + input);
   }
   return id;
+}
+
+export function parseFootprintXml(xml: string): Element {
+  if (/<!(?:DOCTYPE|ENTITY)\b/i.test(xml)) {
+    throw boardError(400, "DOCTYPE and ENTITY declarations are not allowed in FPT XML");
+  }
+
+  const parseErrors: string[] = [];
+  let doc;
+  try {
+    doc = new DOMParser({
+      onError(level, msg) {
+        if (level === "error" || level === "fatalError") {
+          parseErrors.push(String(msg));
+        }
+      },
+    }).parseFromString(xml, "application/xml");
+  } catch (error) {
+    throw boardError(
+      400,
+      "invalid FPT XML: " + (error instanceof Error ? error.message : String(error)),
+    );
+  }
+  if (parseErrors.length || !doc?.documentElement) {
+    throw boardError(
+      400,
+      "invalid FPT XML: " + (parseErrors[0] || "missing root element"),
+    );
+  }
+  const root = doc.documentElement;
+  if (root.tagName !== "Footprint") {
+    throw boardError(400, "expected FPT Footprint root element");
+  }
+  return root;
 }

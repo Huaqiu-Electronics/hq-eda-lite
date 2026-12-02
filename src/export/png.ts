@@ -3,7 +3,7 @@
  * 选层用 layer（layer_stack.layer_name，否则 logical_layer_name），不用 layer_id。
  */
 import path from "path";
-import { loadProject } from "../../orm";
+import { loadProject, type ProjectTables } from "../../orm";
 import { loadGerbvNative, type GerbvPngExportOpts } from "./gerbvNative";
 import {
   inch,
@@ -169,10 +169,11 @@ function pickLayers(
  */
 function exportProjectPng(
   boardPath: string,
-  opts: PngExportOpts = {}
+  opts: PngExportOpts = {},
+  workingProject?: ProjectTables
 ): PngExportResult {
   const abs = path.resolve(boardPath);
-  const proj = loadProject(abs);
+  const proj = workingProject ?? loadProject(abs);
   const built = projectToGerbvLayers(proj);
   if (!built.layers.length) {
     throw new Error("png: no geometry exported from project");
