@@ -295,8 +295,10 @@ const footprintSnapshot = {
   properties: {
     ok: bool, component: componentSchema, revision: text,
     padstacks: { type: "array", items: { type: "object", properties: {
-      id: text, name: text, geometries: { type: "array", items: { type: "object", properties: {
-        id: text, layerId: text, use: text, shape: text, widthMm: number, heightMm: number, outline: outlineSchema,
+      id: text, name: text,
+      drill: { type: "object", nullable: true, properties: { id: text, diameterMm: number, plated: bool } },
+      geometries: { type: "array", items: { type: "object", properties: {
+        id: text, layerId: text, use: text, shape: text, widthMm: number, heightMm: number, cornerRadiusMm: number, outline: outlineSchema,
       } } },
     } } },
     pins: {
@@ -357,8 +359,17 @@ export const boardObjectPaths = {
           session: text, id: text, revision: text,
           pinId: { type: "string", description: "仅将 padstackChanges 应用到此引脚实例；省略时作用于本器件使用该焊盘栈的所有引脚。" },
           padstackChanges: { type: "array", minItems: 1, items: {
-            type: "object", required: ["padstackId", "geometryId"], additionalProperties: false,
-            properties: { padstackId: text, geometryId: text, widthMm: number, heightMm: number, outline: outlineSchema },
+            type: "object", required: ["padstackId"], additionalProperties: false,
+            properties: {
+              padstackId: text,
+              geometryId: text,
+              widthMm: number,
+              heightMm: number,
+              cornerRadiusMm: number,
+              outline: outlineSchema,
+              drillDiameterMm: number,
+              plated: bool,
+            },
           } },
           changes: { type: "array", minItems: 1, items: {
             type: "object", required: ["id"], additionalProperties: false,

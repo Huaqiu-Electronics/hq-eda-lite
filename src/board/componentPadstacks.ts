@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Element } from "@xmldom/xmldom";
 import { BoardEdit, boardError, dbu, numberArg, type Row } from "./boardEdit";
 import {
+  directChild,
   directChildren,
   elements,
   parseFootprintXml,
@@ -39,19 +40,31 @@ function shapeOf(g: Row) {
 
 export function componentPadstacks(board: BoardEdit, defs: Row[]) {
   return [...new Set(defs.map((d) => d.padstack_def_id))].map((id) => {
-    const { stack, pads } = stackRows(board, id);
+    const { stack, pads, drills } = stackRows(board, id);
+    const d0 = drills[0];
     return {
       id,
       name: stack.padstack_name,
-      geometries: pads.map((g) => ({
-        id: g.id,
-        layerId: g.layer_id,
-        use: g.pad_use_type,
-        shape: shapeOf(g),
-        widthMm: (Number(g.width_mm) || Number(g.diameter_mm)) / 1e6,
-        heightMm: (Number(g.height_mm) || Number(g.diameter_mm)) / 1e6,
-        outline: storedOutline(g)?.map((p) => ({ x: p.x / 1e6, y: p.y / 1e6 })),
-      })),
+      drill: d0
+        ? {
+            id: d0.id,
+            diameterMm: Number(d0.diameter_mm) / 1e6,
+            plated: Number(d0.drill_type || stack.drill_type || 1) !== 2,
+          }
+        : null,
+      geometries: pads.map((g) => {
+        const cr = Number(g.corner_radius_mm) / 1e6;
+        return {
+          id: g.id,
+          layerId: g.layer_id,
+          use: g.pad_use_type,
+          shape: shapeOf(g),
+          widthMm: (Number(g.width_mm) || Number(g.diameter_mm)) / 1e6,
+          heightMm: (Number(g.height_mm) || Number(g.diameter_mm)) / 1e6,
+          ...(cr > 0 ? { cornerRadiusMm: cr } : {}),
+          outline: storedOutline(g)?.map((p) => ({ x: p.x / 1e6, y: p.y / 1e6 })),
+        };
+      }),
     };
   });
 }
@@ -94,34 +107,61 @@ function sourcePad(stack: Element, g: Row) {
       g.layer_scope,
   );
   if (matches.length !== 1) throw boardError(409, "ambiguous source pad layer");
+  const wantTags =
+    g.pad_use_type === "2"
+      ? ["ThermalPad"]
+      : g.pad_use_type === "3"
+        ? ["AntiPad"]
+        : ["RegularPad", "Pad"];
   const pads = directChildren(matches[0]).filter((p) =>
-    ["RegularPad", "Pad"].includes(p.tagName),
+    wantTags.includes(p.tagName),
   );
-  if (pads.length !== 1) throw boardError(409, "ambiguous source regular pad");
+  if (pads.length !== 1) throw boardError(409, "ambiguous source pad element");
   return pads[0];
 }
 
-type Change = {
-  geometryId: string;
+type GeomChange = {
+  padstackId: string;
+  geometryId?: string;
   widthMm?: number;
   heightMm?: number;
+  cornerRadiusMm?: number;
   outline?: unknown;
+  drillDiameterMm?: number;
+  plated?: boolean;
 };
+
+type DrillChange = {
+  drillDiameterMm?: number;
+  plated?: boolean;
+};
+
+const ALLOWED_CHANGE_KEYS = new Set([
+  "padstackId",
+  "geometryId",
+  "widthMm",
+  "heightMm",
+  "cornerRadiusMm",
+  "outline",
+  "drillDiameterMm",
+  "plated",
+]);
 
 function editGeometry(
   g: Row,
-  change: Change,
+  change: GeomChange,
   pad: Element | undefined,
   scale: number,
 ) {
   const shape = shapeOf(g);
-  if (g.pad_use_type !== "1" || g.layer_id === "-1")
-    throw boardError(400, "expected a regular pad on a physical layer");
+  if (!["1", "2", "3"].includes(g.pad_use_type) || g.layer_id === "-1")
+    throw boardError(400, "expected a regular, thermal, or anti pad on a physical layer");
   if (change.outline !== undefined) {
     if (
       !["polygon", "shapesymbol", "shape_symbol"].includes(shape) ||
       change.widthMm !== undefined ||
-      change.heightMm !== undefined
+      change.heightMm !== undefined ||
+      change.cornerRadiusMm !== undefined
     ) {
       throw boardError(
         400,
@@ -132,7 +172,11 @@ function editGeometry(
     replaceStoredOutline(g, pts);
     if (pad) writePadOutline(pad, scale, pts);
   } else {
-    if (change.widthMm === undefined && change.heightMm === undefined)
+    if (
+      change.widthMm === undefined &&
+      change.heightMm === undefined &&
+      change.cornerRadiusMm === undefined
+    )
       throw boardError(400, "expected pad dimensions or outline");
     if (
       ![
@@ -148,6 +192,9 @@ function editGeometry(
     ) {
       throw boardError(400, "unsupported pad geometry for resizing: " + shape);
     }
+    if (change.cornerRadiusMm !== undefined && shape !== "rounded_rectangle") {
+      throw boardError(400, "cornerRadiusMm applies only to rounded_rectangle pads");
+    }
     const width =
       change.widthMm === undefined
         ? Number(g.width_mm) || Number(g.diameter_mm)
@@ -156,17 +203,25 @@ function editGeometry(
       change.heightMm === undefined
         ? Number(g.height_mm) || Number(g.diameter_mm)
         : dbu(numberArg(change.heightMm, "heightMm"));
+    const cornerRadius =
+      change.cornerRadiusMm === undefined
+        ? Number(g.corner_radius_mm) || 0
+        : dbu(numberArg(change.cornerRadiusMm, "cornerRadiusMm"));
     const square =
       shape === "square" ||
       pad?.getAttribute("Geometry")?.toLowerCase() === "square";
     if (
       Math.min(width, height) <= 0 ||
+      cornerRadius < 0 ||
       ((shape === "circle" || square) && width !== height) ||
-      Number(g.corner_radius_mm) * 2 > Math.min(width, height)
+      cornerRadius * 2 > Math.min(width, height)
     )
-      throw boardError(400, "invalid pad dimensions");
+      throw boardError(400, "invalid pad dimensions or corner radius");
     g.width_mm = String(width);
     g.height_mm = String(height);
+    if (change.cornerRadiusMm !== undefined) {
+      g.corner_radius_mm = String(cornerRadius);
+    }
     if (shape === "circle") g.diameter_mm = String(width);
     if (pad) {
       if (shape === "circle")
@@ -175,9 +230,54 @@ function editGeometry(
         pad.setAttribute("Width", String(width / 1e6 / scale));
       if (shape !== "circle" || pad.hasAttribute("Height"))
         pad.setAttribute("Height", String(height / 1e6 / scale));
+      if (change.cornerRadiusMm !== undefined)
+        pad.setAttribute("CornerRadius", String(cornerRadius / 1e6 / scale));
     }
   }
   if (pad) g.raw_vx_item = pad.toString();
+}
+
+function applyDrillChange(
+  clone: Row,
+  newDrill: Row | undefined,
+  drillCount: number,
+  change: DrillChange,
+  xml: Element | undefined,
+  scale: number,
+) {
+  if (drillCount === 0 || !newDrill) {
+    throw boardError(400, "padstack has no drill");
+  }
+  if (drillCount !== 1) {
+    throw boardError(409, "padstack has multiple drills");
+  }
+  if (Number(newDrill.slot_width_mm) > 0 || Number(newDrill.slot_height_mm) > 0) {
+    throw boardError(409, "slot drill editing is not supported");
+  }
+  let diaDbu: number | undefined;
+  if (change.drillDiameterMm !== undefined) {
+    diaDbu = dbu(numberArg(change.drillDiameterMm, "drillDiameterMm"));
+    if (diaDbu <= 0) throw boardError(400, "drillDiameterMm must be positive");
+    newDrill.diameter_mm = String(diaDbu);
+  }
+  if (change.plated !== undefined) {
+    if (typeof change.plated !== "boolean") {
+      throw boardError(400, "plated must be a boolean");
+    }
+    const drillType = change.plated ? "1" : "2";
+    newDrill.drill_type = drillType;
+    clone.drill_type = drillType;
+  }
+  if (xml) {
+    const drillEl = directChild(xml, "Drill") ?? elements(xml, "Drill")[0];
+    const holeEl = elements(xml, "Hole")[0];
+    if (change.plated !== undefined && drillEl) {
+      drillEl.setAttribute("Plating", change.plated ? "Plated" : "NonPlated");
+    }
+    if (diaDbu !== undefined && holeEl) {
+      holeEl.setAttribute("FinishedSize", String(diaDbu / 1e6 / scale));
+    }
+  }
 }
 
 export function editComponentPadstacks(
@@ -188,7 +288,10 @@ export function editComponentPadstacks(
   split?: { element?: Element },
 ) {
   const used = new Set(defs.map((def) => def.padstack_def_id));
-  const groups = new Map<string, Map<string, Change>>();
+  const groups = new Map<
+    string,
+    { edits: Map<string, GeomChange>; drill?: DrillChange }
+  >();
   for (const c of changes) {
     if (
       !c ||
@@ -196,28 +299,47 @@ export function editComponentPadstacks(
       !("padstackId" in c) ||
       typeof c.padstackId !== "string" ||
       !used.has(c.padstackId) ||
-      !("geometryId" in c) ||
-      typeof c.geometryId !== "string" ||
-      Object.keys(c).some(
-        (k) =>
-          ![
-            "padstackId",
-            "geometryId",
-            "widthMm",
-            "heightMm",
-            "outline",
-          ].includes(k),
-      )
+      Object.keys(c).some((k) => !ALLOWED_CHANGE_KEYS.has(k))
     ) {
-      throw boardError(400, "expected an owned padstack and geometry ID");
+      throw boardError(400, "expected an owned padstack change");
     }
-    if (!groups.has(c.padstackId)) groups.set(c.padstackId, new Map());
-    const edits = groups.get(c.padstackId)!;
-    if (edits.has(c.geometryId))
-      throw boardError(400, "duplicate pad geometry change");
-    edits.set(c.geometryId, c as Change);
+    const item = c as GeomChange;
+    const hasGeomEdit =
+      item.geometryId !== undefined ||
+      item.widthMm !== undefined ||
+      item.heightMm !== undefined ||
+      item.cornerRadiusMm !== undefined ||
+      item.outline !== undefined;
+    const hasDrillEdit =
+      item.drillDiameterMm !== undefined || item.plated !== undefined;
+    if (!hasGeomEdit && !hasDrillEdit) {
+      throw boardError(400, "expected geometry or drill change");
+    }
+    if (hasGeomEdit && (typeof item.geometryId !== "string" || !item.geometryId.trim())) {
+      throw boardError(400, "expected a geometryId for pad geometry change");
+    }
+    let group = groups.get(item.padstackId);
+    if (!group) {
+      group = { edits: new Map() };
+      groups.set(item.padstackId, group);
+    }
+    if (hasGeomEdit && item.geometryId) {
+      if (group.edits.has(item.geometryId)) {
+        throw boardError(400, "duplicate pad geometry change");
+      }
+      group.edits.set(item.geometryId, item);
+    }
+    if (hasDrillEdit) {
+      if (group.drill) {
+        throw boardError(400, "duplicate padstack drill change");
+      }
+      group.drill = {
+        drillDiameterMm: item.drillDiameterMm,
+        plated: item.plated,
+      };
+    }
   }
-  for (const [id, edits] of groups) {
+  for (const [id, { edits, drill: drillEdit }] of groups) {
     const { stack, owned, pads, drills } = stackRows(board, id);
     if (
       owned.size !== pads.length + drills.length ||
@@ -285,10 +407,15 @@ export function editComponentPadstacks(
       if (g.layer_id === stack.layer_from_id && g.pad_use_type === "1")
         primary = g;
     }
+    const newDrills: Row[] = [];
     for (const drill of drills) {
       const drillId = board.nextId("drill_geometry", 4);
-      board.table("drill_geometry").add({ ...drill, id: drillId });
+      const row = board.table("drill_geometry").add({ ...drill, id: drillId });
       board.addNode(drillId, owner);
+      newDrills.push(row);
+    }
+    if (drillEdit) {
+      applyDrillChange(clone, newDrills[0], newDrills.length, drillEdit, xml, scale);
     }
     if (xml) clone.raw_definition = xml.toString();
     for (const def of defs.filter((d) => d.padstack_def_id === id)) {

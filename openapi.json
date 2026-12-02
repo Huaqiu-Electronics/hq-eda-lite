@@ -130,6 +130,21 @@
                 "name": {
                   "type": "string"
                 },
+                "drill": {
+                  "type": "object",
+                  "nullable": true,
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "diameterMm": {
+                      "type": "number"
+                    },
+                    "plated": {
+                      "type": "boolean"
+                    }
+                  }
+                },
                 "geometries": {
                   "type": "array",
                   "items": {
@@ -151,6 +166,9 @@
                         "type": "number"
                       },
                       "heightMm": {
+                        "type": "number"
+                      },
+                      "cornerRadiusMm": {
                         "type": "number"
                       },
                       "outline": {
@@ -2122,8 +2140,7 @@
                     "items": {
                       "type": "object",
                       "required": [
-                        "padstackId",
-                        "geometryId"
+                        "padstackId"
                       ],
                       "additionalProperties": false,
                       "properties": {
@@ -2137,6 +2154,9 @@
                           "type": "number"
                         },
                         "heightMm": {
+                          "type": "number"
+                        },
+                        "cornerRadiusMm": {
                           "type": "number"
                         },
                         "outline": {
@@ -2158,6 +2178,12 @@
                               }
                             }
                           }
+                        },
+                        "drillDiameterMm": {
+                          "type": "number"
+                        },
+                        "plated": {
+                          "type": "boolean"
                         }
                       }
                     }
