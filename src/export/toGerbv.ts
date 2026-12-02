@@ -1088,6 +1088,37 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
 
   // —— vias ——
   const viaLayerPads = viaPadDiametersByLayer(proj);
+  // KiCad remove_unused_layers：除端层/zone_layer_connections 外，走线端点落到过孔
+  // 的层仍保留铜环（jetson In2/In5/In7 缺失正因只信了静态 padstack）。
+  const TRACE_VIA_EPS_MM = 0.02;
+  const TRACE_VIA_EPS2 = TRACE_VIA_EPS_MM * TRACE_VIA_EPS_MM;
+  const traceEndsByLayer = new Map<string, Array<{ x: number; y: number }>>();
+  for (const row of proj.rows("trace_segment")) {
+    const layer = normalizeCopperLayerId(row.layer_id);
+    let list = traceEndsByLayer.get(layer);
+    if (!list) {
+      list = [];
+      traceEndsByLayer.set(layer, list);
+    }
+    list.push({
+      x: mm(cellNum(row, "x1_mm")),
+      y: mm(cellNum(row, "y1_mm")),
+    });
+    list.push({
+      x: mm(cellNum(row, "x2_mm")),
+      y: mm(cellNum(row, "y2_mm")),
+    });
+  }
+  const layerHasTraceAt = (layer: string, x: number, y: number): boolean => {
+    const list = traceEndsByLayer.get(layer);
+    if (!list) return false;
+    for (const p of list) {
+      const dx = p.x - x;
+      const dy = p.y - y;
+      if (dx * dx + dy * dy <= TRACE_VIA_EPS2) return true;
+    }
+    return false;
+  };
   for (const row of proj.rows("via")) {
     const x = mm(cellNum(row, "x_mm"));
     const y = mm(cellNum(row, "y_mm"));
@@ -1125,17 +1156,30 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       const span = copperSpan(copperOrder, fromStr, toStr);
       const stackPads = viaLayerPads.get(row.padstackdef_id);
       // padstack 无该层铜环（KiCad remove_unused_layers）→ 不 flash，勿回退 bbox。
+      // 但若该层有走线端点落在过孔上，KiCad 仍保留铜环，需补 flash。
       const flashLayers =
         stackPads && stackPads.size > 0
           ? span.filter((layer) => {
               const d = stackPads.get(layer);
-              return d != null && d > 0;
+              if (d != null && d > 0) return true;
+              return layerHasTraceAt(layer, x, y);
             })
           : span;
+      // 走线补层用既有铜环直径（任一 padstack 层），否则 outer。
+      let stackPadFallback = 0;
+      if (stackPads) {
+        for (const d of stackPads.values()) {
+          if (d > stackPadFallback) stackPadFallback = d;
+        }
+      }
       for (const layer of flashLayers) {
         const layerPadDbu = stackPads?.get(layer);
         const layerOuter =
-          layerPadDbu && layerPadDbu > 0 ? mm(layerPadDbu) : outer;
+          layerPadDbu && layerPadDbu > 0
+            ? mm(layerPadDbu)
+            : stackPadFallback > 0
+              ? mm(stackPadFallback)
+              : outer;
         ensure(Number(layer)).addFlashCircle(
           x,
           y,
@@ -1200,6 +1244,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
 
   // —— graphic_path：填充圆/多边形走 area_figure；此处一律描边（含闭合轮廓）——
   // source_shape_type=4 圆常无 segment，按 origin + width/height 直径 parametric 输出。
+  // 勿把线宽抬到 ≥0.05：KiCad 填充 fp_poly 常带 width≈0.002 的“描边”，
+  // 抬高后会在 area_figure 外包一圈假墨（jetson logo/OSHW F.Mask XOR）。
   const PATH_SHAPE_CIRCLE = 4;
   const pathMeta = new Map<
     string,
@@ -1210,6 +1256,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       ox: number;
       oy: number;
       diam: number;
+      closed: boolean;
     }
   >();
   for (const row of proj.rows("graphic_path")) {
@@ -1221,13 +1268,15 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       wStore > 0 && hStore > 0
         ? Math.min(wStore, hStore)
         : Math.max(wStore, hStore);
+    const rawW = mm(cellNum(row, "line_width_mm", 100000));
     pathMeta.set(id, {
       layer: cellInt(row, "layer_id"),
-      width: Math.max(0.05, mm(cellNum(row, "line_width_mm", 100000)) || 0.15),
+      width: rawW > 1e-9 ? rawW : 0.15,
       shape: cellInt(row, "source_shape_type"),
       ox: cellNum(row, "origin_x_mm"),
       oy: cellNum(row, "origin_y_mm"),
       diam: mm(diamStore),
+      closed: cellInt(row, "is_closed") !== 0,
     });
   }
   const pathSegs = new Map<string, (SegInput & { seq: number })[]>();
@@ -1265,6 +1314,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     strokePoly(img, poly.xs, poly.ys, widthMm);
   };
   for (const [pid, m] of pathMeta) {
+    // 闭合填充轮廓的极细描边由 area_figure 承担；再 stroke 会叠假边。
+    if (m.closed && m.width < 0.02) continue;
     if (m.shape === PATH_SHAPE_CIRCLE && m.diam > 0) {
       strokeCirclePath(ensure(m.layer), m.ox, m.oy, m.diam, m.width);
       continue;
@@ -1280,9 +1331,10 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   for (const row of proj.rows("line_figure")) {
     const id = String(row.id || "").trim();
     if (!id || id === "0") continue;
+    const rawW = mm(cellNum(row, "line_width_mm", 100000));
     lineMeta.set(id, {
       layer: cellInt(row, "layer_id"),
-      width: Math.max(0.05, mm(cellNum(row, "line_width_mm", 100000)) || 0.15),
+      width: rawW > 1e-9 ? rawW : 0.15,
     });
   }
   const lineSegs = new Map<string, (SegInput & { seq: number })[]>();

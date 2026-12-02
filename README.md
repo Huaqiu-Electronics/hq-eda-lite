@@ -70,6 +70,16 @@ curl -s -X POST localhost:$PORT/api/session \
   -d "{\"board\":\"$(pwd)/samples/04_all_basics.hqpcbx\"}"
 ```
 
+### 导入 KiCad PCB
+
+独立解析 `.kicad_pcb`（同目录 `.kicad_pro` 自动合并），写出 `.hqpcbx`，创建会话并返回 `session`（含 `viewUrl`）。**不调用 V5 CLI**。
+
+```bash
+curl -s -X POST localhost:$PORT/api/pcb/import/kicad \
+  -H 'Content-Type: application/json' \
+  -d "{\"kicad\":\"/abs/board.kicad_pcb\",\"hqpcbx\":\"/abs/out/board.hqpcbx\",\"overwrite\":true}"
+```
+
 ## 启动
 
 默认端口 **18760**（可用 `--port` / `--listen` / `PCB_LITE_LISTEN` 覆盖；`:0` 仍可随机端口）。

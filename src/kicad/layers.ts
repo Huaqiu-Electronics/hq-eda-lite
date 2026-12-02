@@ -1,0 +1,96 @@
+/** Map KiCad layer names → LayerType ids (MAXIMUM_SUB_LAYERS = 1000). */
+
+export const MAXIMUM_SUB_LAYERS = 1000;
+
+export const LayerType = {
+  Conductor1: 0,
+  SoldermaskTop: 1000,
+  SoldermaskBottom: 1001,
+  PastemaskTop: 1002,
+  PastemaskBottom: 1003,
+  SilkTop: 1004,
+  SilkBottom: 1005,
+  ComponentAreaTop: 2000,
+  ComponentAreaBottom: 2001,
+  AssemblyTop: 2002,
+  AssemblyBottom: 2003,
+  Outline: 3000,
+  ThroughViaHole: 3001,
+  BlindBuriedViaHole: 3002,
+  Keepout1: 5000,
+} as const;
+
+export function mapKicadLayer(
+  layer: string,
+  copperCount: number,
+): number | undefined {
+  if (copperCount < 2) return undefined;
+  const name = layer.trim();
+  const lower = name.toLowerCase();
+  if (lower === "f.cu" || lower === "top") return LayerType.Conductor1;
+  if (lower === "b.cu" || lower === "bottom")
+    return LayerType.Conductor1 + copperCount - 1;
+  if (lower.startsWith("in") && lower.endsWith(".cu")) {
+    const idx = Number.parseInt(name.slice(2, name.length - 3), 10);
+    if (Number.isFinite(idx) && idx >= 1 && idx + 1 <= copperCount) {
+      return LayerType.Conductor1 + idx;
+    }
+  }
+  if (lower === "edge.cuts") return LayerType.Outline;
+  if (lower.includes("silk")) {
+    return lower.startsWith("b.") ? LayerType.SilkBottom : LayerType.SilkTop;
+  }
+  if (lower.includes("fab")) {
+    return lower.startsWith("b.")
+      ? LayerType.AssemblyBottom
+      : LayerType.AssemblyTop;
+  }
+  if (lower.includes("crtyd")) {
+    return lower.startsWith("b.")
+      ? LayerType.ComponentAreaBottom
+      : LayerType.ComponentAreaTop;
+  }
+  if (
+    lower.includes("user") ||
+    lower.includes("dwgs") ||
+    lower.includes("cmts") ||
+    lower.includes("eco") ||
+    lower === "margin"
+  ) {
+    return undefined;
+  }
+  if (lower.includes("mask")) {
+    return lower.startsWith("b.")
+      ? LayerType.SoldermaskBottom
+      : LayerType.SoldermaskTop;
+  }
+  if (lower.includes("paste")) {
+    return lower.startsWith("b.")
+      ? LayerType.PastemaskBottom
+      : LayerType.PastemaskTop;
+  }
+  return undefined;
+}
+
+/** Area/keepout mapper: unknown → Keepout1 (matches AreaWrite fallback). */
+export function mapAreaLayer(
+  layer: string,
+  copperCount: number,
+): number {
+  const id = mapKicadLayer(layer, copperCount);
+  return id === undefined ? LayerType.Keepout1 : id;
+}
+
+export function dbu(mm: number): number {
+  return Math.round(mm * 1e6);
+}
+
+/** Alias used by some writers. */
+export const mmToStore = dbu;
+export const LAYER = {
+  ...LayerType,
+  BoardOutline: LayerType.Outline,
+  SoldermaskTop: LayerType.SoldermaskTop,
+  SilkscreenTop: LayerType.SilkTop,
+  SilkscreenBottom: LayerType.SilkBottom,
+};

@@ -90,9 +90,11 @@ export function pinGeometry(project: Project) {
               merged?: boolean;
             };
             if (Array.isArray(obj.pts) && obj.pts.length >= 3) {
-              // raw 为 mm；导出与其它焊盘字段统一用 DBU
+              // raw 为 mm；导出与其它焊盘字段统一用 DBU。
+              // 勿对 pts 再乘 is_mirrored 符号：导入已按板坐标写入 pad 局部轮廓，
+              // 再翻 X 会把底面 custom（PowerPAK 等）镜到错误一侧（B Mask/B.Cu XOR）。
               customPts = obj.pts.map(([px, py]) => ({
-                x: sign * px * 1e6,
+                x: px * 1e6,
                 y: py * 1e6,
               }));
             }

@@ -1,0 +1,221 @@
+import type { KicadBoard, KicadLine, KicadPt } from "../types";
+import { LAYER, mapKicadLayer, mmToStore } from "../layers";
+import { TBL } from "./ids";
+import type { WriteCtx } from "./context";
+
+function chainOutline(lines: KicadLine[]): KicadPt[][] {
+  const unused = lines.map((l) => ({
+    a: { xMm: l.x1Mm, yMm: l.y1Mm },
+    b: { xMm: l.x2Mm, yMm: l.y2Mm },
+  }));
+  const rings: KicadPt[][] = [];
+  const eq = (p: KicadPt, q: KicadPt) =>
+    Math.hypot(p.xMm - q.xMm, p.yMm - q.yMm) < 1e-6;
+
+  while (unused.length) {
+    const first = unused.pop()!;
+    const ring: KicadPt[] = [first.a, first.b];
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (let i = 0; i < unused.length; i++) {
+        const seg = unused[i];
+        const head = ring[0];
+        const tail = ring[ring.length - 1];
+        if (eq(seg.a, tail)) {
+          ring.push(seg.b);
+          unused.splice(i, 1);
+          grew = true;
+          break;
+        }
+        if (eq(seg.b, tail)) {
+          ring.push(seg.a);
+          unused.splice(i, 1);
+          grew = true;
+          break;
+        }
+        if (eq(seg.a, head)) {
+          ring.unshift(seg.b);
+          unused.splice(i, 1);
+          grew = true;
+          break;
+        }
+        if (eq(seg.b, head)) {
+          ring.unshift(seg.a);
+          unused.splice(i, 1);
+          grew = true;
+          break;
+        }
+      }
+    }
+    if (ring.length >= 3) rings.push(ring);
+  }
+  return rings;
+}
+
+function writeContour(
+  ctx: WriteCtx,
+  figureId: string,
+  pts: KicadPt[],
+  contourType: number,
+  seq: number,
+) {
+  const cid = ctx.board.nextId("area_figure_contour", TBL.AreaFigureContour);
+  ctx.board.table("area_figure_contour").add({
+    id: cid,
+    area_figure_id: figureId,
+    contour_type: String(contourType),
+    seq_no: String(seq),
+  });
+  // Drop explicit duplicate closing vertex so % wrap yields one edge per side.
+  let ring = pts;
+  if (ring.length >= 2) {
+    const a = ring[0];
+    const b = ring[ring.length - 1];
+    if (
+      Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm) < 1e-6
+    ) {
+      ring = ring.slice(0, -1);
+    }
+  }
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) % ring.length];
+    const sid = ctx.board.nextId("area_figure_segment", TBL.AreaFigureSegment);
+    ctx.board.table("area_figure_segment").add({
+      id: sid,
+      contour_id: cid,
+      seq_no: String(i),
+      segment_type: b.isArc ? "2" : "1",
+      x1: String(mmToStore(a.xMm)),
+      y1: String(mmToStore(a.yMm)),
+      x2: String(mmToStore(b.xMm)),
+      y2: String(mmToStore(b.yMm)),
+      cx: b.isArc ? String(mmToStore(b.cxMm ?? 0)) : "0",
+      cy: b.isArc ? String(mmToStore(b.cyMm ?? 0)) : "0",
+      radius: b.isArc ? String(mmToStore(b.radiusMm ?? 0)) : "0",
+      clockwise: b.isArc && b.clockwise ? "1" : "0",
+    });
+  }
+}
+
+export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
+  // Board outline from Edge.Cuts lines (+ arcs as lines approx via endpoints)
+  const edgeLines = src.graphics.filter((l) => /edge\.cuts/i.test(l.layer));
+  for (const arc of src.arcs) {
+    if (/edge\.cuts/i.test(arc.layer)) {
+      edgeLines.push({
+        x1Mm: arc.x1Mm,
+        y1Mm: arc.y1Mm,
+        x2Mm: arc.x2Mm,
+        y2Mm: arc.y2Mm,
+        widthMm: arc.widthMm,
+        layer: arc.layer,
+        ownerRef: "",
+      });
+    }
+  }
+  const rings = chainOutline(edgeLines);
+  if (rings.length) {
+    // largest ring by bbox area as outer
+    const scored = rings.map((r) => {
+      let minX = Infinity,
+        minY = Infinity,
+        maxX = -Infinity,
+        maxY = -Infinity;
+      for (const p of r) {
+        minX = Math.min(minX, p.xMm);
+        minY = Math.min(minY, p.yMm);
+        maxX = Math.max(maxX, p.xMm);
+        maxY = Math.max(maxY, p.yMm);
+      }
+      return { r, area: (maxX - minX) * (maxY - minY), minX, minY, maxX, maxY };
+    });
+    scored.sort((a, b) => b.area - a.area);
+    const figId = ctx.board.nextId("area_figure", TBL.AreaFigure);
+    const outer = scored[0];
+    ctx.board.table("area_figure").add({
+      id: figId,
+      owner_type: "0",
+      obj_type: "2",
+      figure_type: "3",
+      figure_name: "BoardOutline",
+      geometry_type: "4",
+      layer_id: String(LAYER.BoardOutline),
+      source_shape_type: "3",
+      usage_raw: "Edge.Cuts",
+      origin_x_mm: String(mmToStore(outer.minX)),
+      origin_y_mm: String(mmToStore(outer.minY)),
+      width_mm: String(mmToStore(outer.maxX - outer.minX)),
+      height_mm: String(mmToStore(outer.maxY - outer.minY)),
+      is_filled: "0",
+    });
+    ctx.board.addNode(figId);
+    writeContour(ctx, figId, outer.r, 1, 0);
+    scored.slice(1).forEach((h, i) => writeContour(ctx, figId, h.r, 2, i + 1));
+    ctx.stats.outlineWritten++;
+  }
+
+  // Keepouts
+  for (const zone of src.zones) {
+    if (!zone.isKeepout) continue;
+    const pts = zone.outline;
+    if (pts.length < 3) continue;
+    const figId = ctx.board.nextId("area_figure", TBL.AreaFigure);
+    let minX = Infinity,
+      minY = Infinity,
+      maxX = -Infinity,
+      maxY = -Infinity;
+    for (const p of pts) {
+      minX = Math.min(minX, p.xMm);
+      minY = Math.min(minY, p.yMm);
+      maxX = Math.max(maxX, p.xMm);
+      maxY = Math.max(maxY, p.yMm);
+    }
+    ctx.board.table("area_figure").add({
+      id: figId,
+      owner_type: "0",
+      obj_type: "2",
+      figure_type: "2",
+      figure_name: "Keepout",
+      geometry_type: "4",
+      layer_id: String(LAYER.Keepout1),
+      source_shape_type: "3",
+      usage_raw: (zone.layers.length ? zone.layers : [zone.layer]).join(","),
+      origin_x_mm: String(mmToStore(minX)),
+      origin_y_mm: String(mmToStore(minY)),
+      width_mm: String(mmToStore(maxX - minX)),
+      height_mm: String(mmToStore(maxY - minY)),
+      is_filled: "1",
+      raw_geom_json: JSON.stringify({
+        keepoutRules: zone.keepoutRules || "",
+      }),
+    });
+    ctx.board.addNode(figId);
+    writeContour(ctx, figId, pts, 1, 0);
+    ctx.stats.keepoutWritten++;
+  }
+
+  // filled polys → area
+  for (const poly of src.polys) {
+    if (!poly.filled || poly.pts.length < 3) continue;
+    if (/edge\.cuts/i.test(poly.layer)) continue;
+    const layerId = mapKicadLayer(poly.layer, ctx.copper);
+    if (layerId == null) continue;
+    const figId = ctx.board.nextId("area_figure", TBL.AreaFigure);
+    ctx.board.table("area_figure").add({
+      id: figId,
+      owner_type: "0",
+      obj_type: "2",
+      figure_type: "0",
+      geometry_type: "4",
+      layer_id: String(layerId),
+      source_shape_type: "3",
+      usage_raw: poly.layer,
+      is_filled: "1",
+    });
+    ctx.board.addNode(figId);
+    writeContour(ctx, figId, poly.pts, 1, 0);
+    ctx.stats.filledWritten++;
+  }
+}

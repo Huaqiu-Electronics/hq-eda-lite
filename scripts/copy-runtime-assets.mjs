@@ -421,6 +421,21 @@ function main() {
     }
   }
 
+  // KiCad import skeleton asset (read at runtime from dist/src/kicad/assets)
+  const kicadAssetsSrc = path.join(LITE_ROOT, "src", "kicad", "assets");
+  const kicadAssetsDst = path.join(DIST, "src", "kicad", "assets");
+  if (fs.existsSync(kicadAssetsSrc)) {
+    fs.mkdirSync(kicadAssetsDst, { recursive: true });
+    for (const name of fs.readdirSync(kicadAssetsSrc)) {
+      if (!name.endsWith(".hqpcbx")) continue;
+      fs.copyFileSync(
+        path.join(kicadAssetsSrc, name),
+        path.join(kicadAssetsDst, name),
+      );
+      console.log("  ok src/kicad/assets/" + name);
+    }
+  }
+
   const openapi = path.join(LITE_ROOT, "openapi.json");
   if (fs.existsSync(openapi)) {
     fs.copyFileSync(openapi, path.join(DIST, "openapi.json"));

@@ -1,0 +1,307 @@
+import crypto from "crypto";
+import type { KicadBoard, KicadFp, KicadPad } from "../types";
+import { mapKicadLayer, mmToStore } from "../layers";
+import { TBL } from "./ids";
+import { WriteCtx, resolveNet } from "./context";
+
+function geomType(shape: string): number {
+  const s = shape.toLowerCase();
+  if (s === "rect") return 1;
+  if (s === "circle") return 2;
+  if (s === "roundrect") return 3;
+  if (s === "oval" || s === "ellipse") return 4;
+  if (s === "custom") return 5;
+  return 1;
+}
+
+function padstackKey(pad: KicadPad): string {
+  const payload = JSON.stringify({
+    attr: pad.attr,
+    shape: pad.shape,
+    sizeX: pad.sizeXMm,
+    sizeY: pad.sizeYMm,
+    drill: pad.drillMm,
+    drillX: pad.drillXMm,
+    drillY: pad.drillYMm,
+    drillOval: pad.drillOval,
+    offX: pad.drillOffsetXMm,
+    offY: pad.drillOffsetYMm,
+    round: pad.roundRatio,
+    angle: pad.angleDeg,
+    layers: [...pad.layers].sort(),
+    mask: pad.hasSolderMaskMargin ? pad.solderMaskMarginMm : null,
+    anchor: pad.customAnchor,
+    pts: pad.customPts,
+  });
+  return "kicad_" + crypto.createHash("sha256").update(payload).digest("hex").slice(0, 16);
+}
+
+function wantsCopper(layers: string[], which: "top" | "bottom" | "inner"): boolean {
+  const joined = layers.join(",").toLowerCase();
+  if (joined.includes("*.cu")) return true;
+  if (which === "top") return layers.some((l) => /^f\.cu$/i.test(l));
+  if (which === "bottom") return layers.some((l) => /^b\.cu$/i.test(l));
+  return false;
+}
+
+function wantsMask(layers: string[], which: "top" | "bottom"): boolean {
+  const joined = layers.join(",").toLowerCase();
+  if (joined.includes("*.mask")) return true;
+  return layers.some((l) =>
+    which === "top" ? /f\..*mask/i.test(l) : /b\..*mask/i.test(l),
+  );
+}
+
+function wantsPaste(layers: string[], which: "top" | "bottom"): boolean {
+  const joined = layers.join(",").toLowerCase();
+  if (joined.includes("*.paste")) return true;
+  return layers.some((l) =>
+    which === "top" ? /f\..*paste/i.test(l) : /b\..*paste/i.test(l),
+  );
+}
+
+function ensurePadstack(
+  ctx: WriteCtx,
+  cache: Map<string, string>,
+  pad: KicadPad,
+): string {
+  const key = padstackKey(pad);
+  if (cache.has(key)) return cache.get(key)!;
+  const thru = /thru/i.test(pad.attr);
+  const topCu = 0;
+  const botCu = ctx.copper - 1;
+  const stackId = ctx.board.nextId("padstack_def", TBL.PadstackDef);
+  ctx.board.table("padstack_def").add({
+    id: stackId,
+    padstack_name: key,
+    definition_key: key,
+    unit_name: "mm",
+    object_type: thru ? "2" : "1",
+    drill_type: thru && pad.drillMm > 0 ? "1" : "0",
+    layer_from_id: String(topCu),
+    layer_to_id: String(thru ? botCu : topCu),
+  });
+  const node = ctx.board.addNode(stackId);
+  const gt = geomType(pad.shape);
+  const w = mmToStore(pad.sizeXMm);
+  const h = mmToStore(pad.sizeYMm);
+  const corner =
+    gt === 3 ? mmToStore(Math.min(pad.sizeXMm, pad.sizeYMm) * pad.roundRatio) : 0;
+  const offX = mmToStore(pad.drillOffsetXMm);
+  const offY = mmToStore(pad.drillOffsetYMm);
+  const customJson =
+    gt === 5
+      ? JSON.stringify({
+          kicadShape: "custom",
+          anchor: pad.customAnchor || "rect",
+          pts: pad.customPts.map((p) => [p.xMm, p.yMm]),
+        })
+      : "";
+
+  const addGeom = (
+    scope: string,
+    layer: number,
+    ww: number,
+    hh: number,
+    gtype: number,
+    cr: number,
+    raw?: string,
+  ) => {
+    const gid = ctx.board.nextId("pad_geometry", TBL.PadGeometry);
+    ctx.board.table("pad_geometry").add({
+      id: gid,
+      layer_scope: scope,
+      layer_id: String(layer),
+      pad_use_type: "1",
+      geometry_type: String(gtype),
+      width_mm: String(ww),
+      height_mm: String(hh),
+      diameter_mm: String(Math.max(ww, hh)),
+      corner_radius_mm: String(cr),
+      offset_x_mm: String(offX),
+      offset_y_mm: String(offY),
+      rotation_deg: "0",
+      raw_geom_json: raw || "",
+    });
+    ctx.board.addNode(gid, node);
+  };
+
+  if (wantsCopper(pad.layers, "top") || thru) {
+    addGeom("Begin", topCu, w, h, gt, corner, customJson);
+  }
+  if (thru && ctx.copper > 2) {
+    for (let i = 1; i < ctx.copper - 1; i++) {
+      addGeom(`Inner_${i}`, i, w, h, gt, corner, customJson);
+    }
+  }
+  if (wantsCopper(pad.layers, "bottom") || thru) {
+    addGeom("End", botCu, w, h, gt, corner, customJson);
+  }
+
+  const margin = pad.hasSolderMaskMargin ? pad.solderMaskMarginMm : 0;
+  const expandMm = (mm: number) => mmToStore(mm + 2 * margin);
+  if (wantsMask(pad.layers, "top") || (thru && pad.hasSolderMaskMargin)) {
+    const gtype = gt === 1 && margin > 0 ? 3 : gt;
+    const cr = gtype === 3 ? mmToStore(margin) : corner;
+    addGeom(
+      "Solder_Top",
+      1000,
+      expandMm(pad.sizeXMm),
+      expandMm(pad.sizeYMm),
+      gtype,
+      cr,
+    );
+  }
+  if (wantsMask(pad.layers, "bottom") || (thru && pad.hasSolderMaskMargin)) {
+    const gtype = gt === 1 && margin > 0 ? 3 : gt;
+    const cr = gtype === 3 ? mmToStore(margin) : corner;
+    addGeom(
+      "Solder_Bottom",
+      1001,
+      expandMm(pad.sizeXMm),
+      expandMm(pad.sizeYMm),
+      gtype,
+      cr,
+    );
+  }
+  if (wantsPaste(pad.layers, "top")) {
+    addGeom("Paste_Top", 1002, w, h, gt, corner);
+  }
+  if (wantsPaste(pad.layers, "bottom")) {
+    addGeom("Paste_Bottom", 1003, w, h, gt, corner);
+  }
+
+  if (thru && pad.drillMm > 0) {
+    const did = ctx.board.nextId("drill_geometry", TBL.DrillGeometry);
+    if (pad.drillOval) {
+      ctx.board.table("drill_geometry").add({
+        id: did,
+        drill_name: key,
+        drill_type: "2",
+        shape_name: "oval",
+        diameter_mm: String(mmToStore(pad.drillMm)),
+        slot_width_mm: String(mmToStore(pad.drillXMm || pad.drillMm)),
+        slot_height_mm: String(mmToStore(pad.drillYMm || pad.drillMm)),
+      });
+    } else {
+      ctx.board.table("drill_geometry").add({
+        id: did,
+        drill_name: key,
+        drill_type: "1",
+        diameter_mm: String(mmToStore(pad.drillMm)),
+      });
+    }
+    ctx.board.addNode(did, node);
+  }
+
+  cache.set(key, stackId);
+  return stackId;
+}
+
+function mapLocal(
+  ox: number,
+  oy: number,
+  angleDeg: number,
+  lx: number,
+  ly: number,
+): { x: number; y: number } {
+  const rad = (angleDeg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  return {
+    x: ox + lx * c + ly * s,
+    y: oy - lx * s + ly * c,
+  };
+}
+
+export function writeComponents(ctx: WriteCtx, src: KicadBoard) {
+  const padCache = new Map<string, string>();
+  const bot = ctx.copper - 1;
+
+  src.footprints.forEach((fp, index) => {
+    const compId = ctx.board.nextId("component_instance", TBL.ComponentInstance);
+    ctx.board.table("component_instance").add({
+      id: compId,
+      refdes: fp.refdes,
+      instance_name: fp.value,
+      package_name: fp.libId,
+      symbol_def_id: "0",
+      com_def_id: "0",
+      x_mm: String(mmToStore(fp.xMm)),
+      y_mm: String(mmToStore(fp.yMm)),
+      angle_deg: String(fp.angleDeg),
+      is_mirrored: fp.onBottom ? "1" : "0",
+      layer_id: String(fp.onBottom ? bot : 0),
+      placed_flag: "1",
+    });
+    const compNode = ctx.board.addNode(compId);
+    if (fp.refdes) ctx.parentByRef.set(fp.refdes, compNode);
+    ctx.parentByRef.set("\x1finstance:" + index, compNode);
+    ctx.stats.placeWritten++;
+
+    // symbol_def per instance
+    const symId = ctx.board.nextId("symbol_def", TBL.SymbolDef);
+    ctx.board.table("symbol_def").add({
+      id: symId,
+      footprint_name: fp.libId,
+      package_name: fp.libId,
+      definition_key: fp.libId,
+    });
+    const symNode = ctx.board.addNode(symId);
+
+    for (const pad of fp.pads) {
+      const stackId = ensurePadstack(ctx, padCache, pad);
+      const pinDefId = ctx.board.nextId("symbol_pin_def", TBL.SymbolPinDef);
+      const thru = /thru/i.test(pad.attr);
+      ctx.board.table("symbol_pin_def").add({
+        id: pinDefId,
+        padstack_def_id: stackId,
+        pin_number: pad.number,
+        pin_name: pad.number,
+        loc_x_mm: String(mmToStore(pad.xMm)),
+        loc_y_mm: String(mmToStore(pad.yMm)),
+        rotation_deg: String(pad.angleDeg),
+        padstack_object_type: thru ? "2" : "1",
+        raw_pin_obj: JSON.stringify({
+          number: pad.number,
+          padstackName: padstackKey(pad),
+          offsetXMm: pad.drillOffsetXMm,
+          offsetYMm: pad.drillOffsetYMm,
+          rotationDeg: pad.angleDeg,
+          widthMm: pad.sizeXMm,
+          heightMm: pad.sizeYMm,
+          zoneConnection: pad.zoneConnect,
+          thermalGapMm: pad.thermalGapMm,
+          thermalWidthMm: pad.thermalWidthMm,
+        }),
+      });
+      ctx.board.addNode(pinDefId, symNode);
+
+      const abs = mapLocal(fp.xMm, fp.yMm, fp.angleDeg, pad.xMm, pad.yMm);
+      let netId = 0;
+      if (pad.netName) {
+        netId = ctx.nets.idByName.get(pad.netName.trim()) || 0;
+      } else if (pad.netId) {
+        netId = resolveNet(ctx.nets, pad.netId).id;
+      }
+      const pinId = ctx.board.nextId("component_pin", TBL.ComponentPin);
+      const from = thru ? 0 : fp.onBottom ? bot : 0;
+      const to = thru ? bot : from;
+      ctx.board.table("component_pin").add({
+        id: pinId,
+        symbol_pin_def_id: pinDefId,
+        net_id: String(netId),
+        abs_x_mm: String(mmToStore(abs.x)),
+        abs_y_mm: String(mmToStore(abs.y)),
+        layer_from_id: String(from),
+        layer_to_id: String(to),
+      });
+      ctx.board.addNode(pinId, compNode);
+      ctx.stats.padWritten++;
+    }
+
+    // update component with symbol_def_id
+    const row = ctx.board.rows("component_instance").find((r) => r.id === compId);
+    if (row) row.symbol_def_id = symId;
+  });
+}

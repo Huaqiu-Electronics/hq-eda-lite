@@ -42,6 +42,7 @@ import { exportProjectPng, type PngExportOpts } from "../export/png";
 import { packSingleHtml } from "../export/singleHtml";
 import { SchSceneCache } from "../sch/cache";
 import { isHqschPath } from "../sch/fromHqsch";
+import { convertKicadPcbToHqpcbx } from "../kicad";
 
 const VERSION = "0.1.0";
 /** 默认监听端口（未指定 --listen / :0 时）。 */
@@ -235,6 +236,9 @@ class LiteServer {
     if (p === "/api/pcb/track" || p === "/api/pcb/tracks") {
       return this.handlePcbTrack(req, res, u);
     }
+    if (p === "/api/pcb/import/kicad" || p === "/api/session/import/kicad") {
+      return this.handleKicadImport(req, res);
+    }
     if (p === "/api/pcb/save") return this.handlePcbSave(req, res, u);
     if (p === "/api/pcb/gerber") return this.handlePcbGerber(req, res, u);
     if (p === "/api/pcb/png") return this.handlePcbPng(req, res, u);
@@ -351,6 +355,65 @@ class LiteServer {
    * @param {import('http').IncomingMessage} req
    * @param {import('http').ServerResponse} res
    */
+
+  /**
+   * POST /api/pcb/import/kicad — 独立读取 .kicad_pcb（+可选 .kicad_pro），写出 .hqpcbx，创建会话并保持打开。
+   * body: { kicad|kicad_pcb|source, hqpcbx|board|path|output, overwrite?, readonly?, id|sessionId? }
+   */
+  async handleKicadImport(req, res) {
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST only");
+      return;
+    }
+    if (!this.sessions) {
+      writeJSON(res, { ok: false, error: "sessions disabled" }, 503);
+      return;
+    }
+    let body;
+    try {
+      body = await readJSON(req);
+    } catch (_) {
+      res.writeHead(400, { "Content-Type": "text/plain" });
+      res.end("bad json");
+      return;
+    }
+    try {
+      const kicad = String(
+        body.kicad || body.kicad_pcb || body.source || "",
+      ).trim();
+      const hqpcbx = String(
+        body.hqpcbx || body.board || body.path || body.output || "",
+      ).trim();
+      if (!kicad) throw new Error("missing kicad / kicad_pcb path");
+      if (!hqpcbx) throw new Error("missing hqpcbx / board path");
+      const kicadAbs = path.resolve(kicad);
+      const hqpcbxAbs = path.resolve(hqpcbx);
+      if (path.extname(kicadAbs).toLowerCase() !== ".kicad_pcb") {
+        throw new Error("kicad path must end with .kicad_pcb");
+      }
+      if (path.extname(hqpcbxAbs).toLowerCase() !== ".hqpcbx") {
+        throw new Error("hqpcbx path must end with .hqpcbx");
+      }
+      const stats = convertKicadPcbToHqpcbx({
+        kicadPath: kicadAbs,
+        hqpcbxPath: hqpcbxAbs,
+        overwrite: body.overwrite !== false,
+      });
+      const pub = this.sessions.create(hqpcbxAbs, {
+        readonly: body.readonly,
+        id: body.id || body.sessionId,
+      });
+      writeJSON(res, { ok: true, session: pub, stats }, 201);
+    } catch (e) {
+      writeJSON(
+        res,
+        { ok: false, error: String(e && e.message ? e.message : e) },
+        400,
+      );
+    }
+  }
+
   async handleSessionCollection(req, res) {
     if (!this.sessions) {
       writeJSON(res, { ok: false, error: "sessions disabled" }, 503);

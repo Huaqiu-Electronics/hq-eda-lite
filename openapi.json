@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "hqpcb-lite",
-    "description": "独立 Node HTTP 网关：会话（multi|single）+ Scene + 自有 web 前端 + 插件静态。仅 REST，无 Arrow/RPC / AiAgentBase。当前 sessionMode=multi。\n\n**示例工程**：`samples/04_all_basics.hqpcbx`\n\n调用时请将示例路径替换为服务端板文件的绝对路径。\n\n**HQSch 样例**（version-4 sexpr）：`samples/music.HQSch` → `samples/music.HQSch`\n\nPCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\nSch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。\n单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
+    "description": "独立 Node HTTP 网关：会话（multi|single）+ Scene + 自有 web 前端 + 插件静态。仅 REST，无 Arrow/RPC / AiAgentBase。当前 sessionMode=multi。\n\n**示例工程**：`samples/04_all_basics.hqpcbx`\n\n绝对路径（本机）：`/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx`（文件存在）\n\n**HQSch 样例**（version-4 sexpr）：`samples/music.HQSch` → `/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch`（存在）\n\nPCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\nSch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。\n单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
     "version": "0.1.0"
   },
   "servers": [
@@ -82,8 +82,7 @@
               }
             }
           }
-        },
-        "operationId": "get_health"
+        }
       }
     },
     "/api/info": {
@@ -156,8 +155,7 @@
               }
             }
           }
-        },
-        "operationId": "get_info"
+        }
       }
     },
     "/api/session": {
@@ -227,8 +225,7 @@
               }
             }
           }
-        },
-        "operationId": "list_sessions"
+        }
       },
       "post": {
         "tags": [
@@ -249,7 +246,7 @@
                   "board": {
                     "type": "string",
                     "description": "绝对路径 .hqpcb / .hqpcbx / .hqsch（亦接受 path）",
-                    "example": "samples/04_all_basics.hqpcbx"
+                    "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
                   },
                   "path": {
                     "type": "string"
@@ -271,14 +268,14 @@
                 "all_basics": {
                   "summary": "samples/04_all_basics.hqpcbx",
                   "value": {
-                    "board": "samples/04_all_basics.hqpcbx",
+                    "board": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx",
                     "readonly": false
                   }
                 },
                 "hqsch_music": {
                   "summary": "samples/music.HQSch",
                   "value": {
-                    "board": "samples/music.HQSch",
+                    "board": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch",
                     "readonly": true
                   }
                 }
@@ -344,8 +341,7 @@
           "400": {
             "description": "参数或板路径错误"
           }
-        },
-        "operationId": "create_session"
+        }
       }
     },
     "/api/session/{id}": {
@@ -423,8 +419,7 @@
           "404": {
             "description": "未知会话"
           }
-        },
-        "operationId": "get_session"
+        }
       },
       "delete": {
         "tags": [
@@ -448,8 +443,7 @@
           "404": {
             "description": "未知会话"
           }
-        },
-        "operationId": "delete_session"
+        }
       }
     },
     "/api/session/{id}/export/html": {
@@ -526,8 +520,7 @@
           "500": {
             "description": "导出失败"
           }
-        },
-        "operationId": "export_session_html"
+        }
       }
     },
     "/api/pcb/html": {
@@ -549,7 +542,7 @@
                   },
                   "path": {
                     "type": "string",
-                    "example": "samples/04_all_basics.hqpcbx"
+                    "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
                   },
                   "out": {
                     "type": "string",
@@ -597,8 +590,7 @@
           "500": {
             "description": "导出失败"
           }
-        },
-        "operationId": "export_pcb_html"
+        }
       }
     },
     "/api/sch/html": {
@@ -620,7 +612,7 @@
                   },
                   "path": {
                     "type": "string",
-                    "example": "samples/music.HQSch"
+                    "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch"
                   },
                   "out": {
                     "type": "string",
@@ -668,8 +660,7 @@
           "500": {
             "description": "导出失败"
           }
-        },
-        "operationId": "export_sch_html"
+        }
       }
     },
     "/api/pcb/scene": {
@@ -695,7 +686,7 @@
               "type": "string"
             },
             "description": "板绝对路径（无会话时）",
-            "example": "samples/04_all_basics.hqpcbx"
+            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
           }
         ],
         "responses": {
@@ -716,8 +707,7 @@
           "404": {
             "description": "板不存在"
           }
-        },
-        "operationId": "get_scene"
+        }
       }
     },
     "/api/sch/scene": {
@@ -743,7 +733,7 @@
               "type": "string"
             },
             "description": ".HQSch 绝对路径",
-            "example": "samples/music.HQSch"
+            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch"
           },
           {
             "name": "theme",
@@ -807,8 +797,7 @@
           "500": {
             "description": "解析/投影失败"
           }
-        },
-        "operationId": "get_sch_scene"
+        }
       }
     },
     "/api/pcb/step": {
@@ -840,7 +829,7 @@
             "schema": {
               "type": "string"
             },
-            "example": "samples/04_all_basics.hqpcbx"
+            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
           }
         ],
         "responses": {
@@ -858,8 +847,7 @@
           "404": {
             "description": "未找到"
           }
-        },
-        "operationId": "get_step"
+        }
       }
     },
     "/api/pcb/events": {
@@ -889,8 +877,7 @@
               }
             }
           }
-        },
-        "operationId": "get_events"
+        }
       }
     },
     "/api/pcb/gerber": {
@@ -914,7 +901,7 @@
             "schema": {
               "type": "string"
             },
-            "example": "samples/04_all_basics.hqpcbx"
+            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
           },
           {
             "name": "out",
@@ -963,8 +950,7 @@
           "500": {
             "description": "导出失败"
           }
-        },
-        "operationId": "export_gerber"
+        }
       },
       "post": {
         "tags": [
@@ -984,7 +970,7 @@
                   },
                   "path": {
                     "type": "string",
-                    "example": "samples/04_all_basics.hqpcbx"
+                    "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
                   },
                   "out": {
                     "type": "string",
@@ -997,7 +983,7 @@
                 "by_path": {
                   "summary": "按样例板路径并写盘",
                   "value": {
-                    "path": "samples/04_all_basics.hqpcbx",
+                    "path": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx",
                     "out": "/tmp/board.gerbers.zip"
                   }
                 }
@@ -1028,8 +1014,7 @@
           "500": {
             "description": "导出失败"
           }
-        },
-        "operationId": "export_gerber_post"
+        }
       }
     },
     "/api/pcb/png": {
@@ -1053,7 +1038,7 @@
             "schema": {
               "type": "string"
             },
-            "example": "samples/04_all_basics.hqpcbx"
+            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
           },
           {
             "name": "out",
@@ -1179,8 +1164,7 @@
           "500": {
             "description": "导出失败"
           }
-        },
-        "operationId": "export_png"
+        }
       },
       "post": {
         "tags": [
@@ -1200,7 +1184,7 @@
                   },
                   "path": {
                     "type": "string",
-                    "example": "samples/04_all_basics.hqpcbx"
+                    "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
                   },
                   "out": {
                     "type": "string",
@@ -1316,7 +1300,7 @@
                 "multi": {
                   "summary": "多层写盘（按 layer 名，scale=10）",
                   "value": {
-                    "path": "samples/04_all_basics.hqpcbx",
+                    "path": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx",
                     "out": "/tmp/multi.png",
                     "scale": 10,
                     "background": "#0b132b",
@@ -1367,8 +1351,7 @@
           "500": {
             "description": "导出失败"
           }
-        },
-        "operationId": "export_png_post"
+        }
       }
     },
     "/api/pcb/metadata": {
@@ -3182,8 +3165,131 @@
           "500": {
             "description": "内部或文件 I/O 错误"
           }
+        }
+      }
+    },
+    "/api/pcb/import/kicad": {
+      "post": {
+        "tags": [
+          "pcb"
+        ],
+        "summary": "导入 KiCad PCB → hqpcbx 并打开会话",
+        "description": "独立解析 `.kicad_pcb`（同目录 `.kicad_pro` 自动合并），写出 `.hqpcbx`，创建会话并返回 session（含 viewUrl）。不调用 V5 CLI。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "kicad",
+                  "hqpcbx"
+                ],
+                "properties": {
+                  "kicad": {
+                    "type": "string",
+                    "description": "绝对路径 .kicad_pcb（亦接受 kicad_pcb / source）"
+                  },
+                  "hqpcbx": {
+                    "type": "string",
+                    "description": "输出绝对路径 .hqpcbx（亦接受 board / path / output）"
+                  },
+                  "overwrite": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "readonly": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "id": {
+                    "type": "string",
+                    "description": "可选固定会话 id"
+                  },
+                  "sessionId": {
+                    "type": "string"
+                  }
+                }
+              },
+              "examples": {
+                "import_sample": {
+                  "summary": "导入样例板",
+                  "value": {
+                    "kicad": "/abs/Samples/Boards/src/01_tracks_vias.kicad_pcb",
+                    "hqpcbx": "/abs/out/01_tracks_vias.hqpcbx",
+                    "overwrite": true
+                  }
+                }
+              }
+            }
+          }
         },
-        "operationId": "post_api_pcb_track"
+        "responses": {
+          "201": {
+            "description": "已转换并创建会话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "session": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "description": "会话 id"
+                        },
+                        "board": {
+                          "type": "string",
+                          "description": "文档绝对路径（.hqpcb / .hqpcbx / .hqsch）"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "pcb",
+                            "sch"
+                          ],
+                          "description": "文档类型"
+                        },
+                        "readonly": {
+                          "type": "boolean"
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "viewUrl": {
+                          "type": "string",
+                          "description": "浏览器打开 URL（PCB→/pcbview，Sch→/schview）"
+                        },
+                        "mode": {
+                          "type": "string",
+                          "enum": [
+                            "multi",
+                            "single"
+                          ]
+                        }
+                      }
+                    },
+                    "stats": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "路径或解析失败"
+          },
+          "503": {
+            "description": "sessions disabled"
+          }
+        }
       }
     },
     "/api/pcb/save": {
@@ -3221,8 +3327,7 @@
           "400": {
             "description": "失败"
           }
-        },
-        "operationId": "post_api_pcb_save"
+        }
       }
     },
     "/api/pcb/notify": {
@@ -3261,8 +3366,7 @@
           "200": {
             "description": "已广播"
           }
-        },
-        "operationId": "post_notify"
+        }
       }
     },
     "/api/pcb/shutdown": {
@@ -3275,8 +3379,7 @@
           "200": {
             "description": "即将停止"
           }
-        },
-        "operationId": "post_shutdown"
+        }
       }
     },
     "/api/plugins": {
@@ -3307,8 +3410,7 @@
               }
             }
           }
-        },
-        "operationId": "list_plugins"
+        }
       }
     },
     "/api/plugins/{id}/{file}": {
@@ -3342,8 +3444,7 @@
           "404": {
             "description": "不存在"
           }
-        },
-        "operationId": "get_plugin_file"
+        }
       }
     },
     "/api/plugin/host": {
@@ -3386,7 +3487,7 @@
                   "value": {
                     "op": "project_path",
                     "args": {
-                      "path": "samples/04_all_basics.hqpcbx"
+                      "path": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
                     }
                   }
                 }
@@ -3416,8 +3517,7 @@
               }
             }
           }
-        },
-        "operationId": "post_plugin_host"
+        }
       }
     },
     "/api/plugin/host/pull": {
@@ -3440,8 +3540,7 @@
           "200": {
             "description": "任务或 empty"
           }
-        },
-        "operationId": "pull_plugin_host"
+        }
       }
     },
     "/api/plugin/host/reply": {
@@ -3477,8 +3576,7 @@
           "200": {
             "description": "是否完成"
           }
-        },
-        "operationId": "reply_plugin_host"
+        }
       }
     },
     "/openapi.json": {
@@ -3498,8 +3596,7 @@
               }
             }
           }
-        },
-        "operationId": "get_openapi"
+        }
       }
     },
     "/swagger": {
@@ -3519,8 +3616,7 @@
               }
             }
           }
-        },
-        "operationId": "get_swagger"
+        }
       }
     },
     "/pcbview": {
@@ -3544,7 +3640,7 @@
             "schema": {
               "type": "string"
             },
-            "example": "samples/04_all_basics.hqpcbx"
+            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
           },
           {
             "name": "readonly",
@@ -3563,8 +3659,7 @@
           "200": {
             "description": "HTML"
           }
-        },
-        "operationId": "get_pcbview"
+        }
       }
     },
     "/schview": {
@@ -3588,7 +3683,7 @@
             "schema": {
               "type": "string"
             },
-            "example": "samples/music.HQSch"
+            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch"
           },
           {
             "name": "readonly",
@@ -3607,11 +3702,10 @@
           "200": {
             "description": "HTML"
           }
-        },
-        "operationId": "get_schview"
+        }
       }
     }
   },
-  "x-sample-board": "samples/04_all_basics.hqpcbx",
-  "x-sample-sch": "samples/music.HQSch"
+  "x-sample-board": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx",
+  "x-sample-sch": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch"
 }

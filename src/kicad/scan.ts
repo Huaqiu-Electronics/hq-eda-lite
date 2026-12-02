@@ -1,0 +1,941 @@
+import fs from "fs";
+import {
+  KicadNode,
+  atomAt,
+  child,
+  children,
+  head,
+  parseKicadSexpr,
+} from "./sexp";
+import {
+  arcFromSME,
+  layerHasKnockout,
+  numAtom,
+  numInt,
+  numReal,
+  parseArc,
+  parseCircle,
+  propertyValue,
+  readAt,
+  readLayer,
+  readNetId,
+  readNetName,
+  readPts,
+  readStrokeWidth,
+  readWidth,
+  readXy,
+  readYes,
+} from "./scanUtil";
+import {
+  KicadArc,
+  KicadBoard,
+  KicadCircle,
+  KicadFp,
+  KicadFpModel,
+  KicadLine,
+  KicadNetClass,
+  KicadPad,
+  KicadPoly,
+  KicadSeg,
+  KicadStackLayer,
+  KicadText,
+  KicadVia,
+  KicadViaSize,
+  KicadZone,
+  emptyBoard,
+} from "./types";
+
+function prop1(node: KicadNode, name: string): string {
+  const c = child(node, name);
+  return c ? atomAt(c, 1) : "";
+}
+
+function numProp(node: KicadNode, name: string, fallback = 0): number {
+  const v = Number(prop1(node, name));
+  return Number.isFinite(v) ? v : fallback;
+}
+
+function countCopper(layers: KicadNode): number {
+  let n = 0;
+  for (const k of layers.kids.slice(1)) {
+    if (!k.isList) continue;
+    // (0 "F.Cu" signal) or (F.Cu signal)
+    const a1 = atomAt(k, 1);
+    const a2 = atomAt(k, 2);
+    const name = a1.includes(".Cu") || a1 === "F.Cu" || a1 === "B.Cu" ? a1 : a2;
+    const typ = name === a1 ? a2 : atomAt(k, 3);
+    if (/Cu$/i.test(name) || typ === "signal" || typ === "power" || typ === "mixed") {
+      if (/\.Cu$/i.test(name) || /^F\.Cu$/i.test(name) || /^B\.Cu$/i.test(name) || /^In\d+\.Cu$/i.test(name)) {
+        n++;
+      }
+    }
+  }
+  return Math.max(2, n || 2);
+}
+
+function parseArcNode(node: KicadNode): KicadArc | null {
+  const parsed = parseArc(node) || arcFromSME(node);
+  if (!parsed) return null;
+  return {
+    ...parsed,
+    widthMm: readStrokeWidth(node, 0.15),
+    layer: readLayer(node) || prop1(node, "layer"),
+    ownerRef: parsed.ownerRef || "",
+  };
+}
+
+function parseCircleNode(node: KicadNode): KicadCircle | null {
+  const center = readXy(node, "center");
+  const end = readXy(node, "end");
+  if (!center || !end) return null;
+  const fill = child(node, "fill");
+  const filled =
+    !!fill &&
+    (atomAt(fill, 1) === "yes" ||
+      atomAt(fill, 1) === "solid" ||
+      atomAt(fill, 1) === "true");
+  return {
+    cxMm: center.x,
+    cyMm: center.y,
+    radiusMm: Math.hypot(end.x - center.x, end.y - center.y),
+    widthMm: readStrokeWidth(node, 0.15),
+    filled,
+    layer: readLayer(node) || prop1(node, "layer"),
+    ownerRef: "",
+  };
+}
+
+function parseTextNode(
+  node: KicadNode,
+  ownerRef: string,
+  isDesignator: boolean,
+): KicadText | null {
+  // (gr_text "…" (at …) (layer …) (effects (font (size h w) (thickness t)) (justify …)))
+  // (fp_text reference|value|user "…" …)
+  let text = "";
+  let kind = head(node);
+  if (kind === "fp_text") {
+    const role = atomAt(node, 1);
+    text = atomAt(node, 2);
+    isDesignator = role === "reference";
+  } else if (kind === "gr_text") {
+    text = atomAt(node, 1);
+  } else if (kind === "property") {
+    text = atomAt(node, 2);
+    isDesignator = atomAt(node, 1) === "Reference";
+  } else {
+    return null;
+  }
+  const at = readAt(node);
+  if (!at) return null;
+  const effects = child(node, "effects");
+  const font = effects ? child(effects, "font") : null;
+  const size = font ? child(font, "size") : null;
+  const height = size ? numReal(atomAt(size, 1), 1) : 1;
+  const charWidth = size ? numReal(atomAt(size, 2), height) : height;
+  const thickness = font ? numProp(font, "thickness", 0.15) : 0.15;
+  let textAlign = "center";
+  let textBaseline = "middle";
+  const justify = effects ? child(effects, "justify") : null;
+  if (justify) {
+    for (let i = 1; i < justify.kids.length; i++) {
+      const j = atomAt(justify, i).toLowerCase();
+      if (j === "left" || j === "right" || j === "center") textAlign = j;
+      if (j === "top" || j === "bottom" || j === "middle") textBaseline = j;
+      if (j === "mirror") {
+        /* mirrored via separate flag below */
+      }
+    }
+  }
+  const layerNode = child(node, "layer");
+  const mirrored =
+    !!justify &&
+    justify.kids.some((k) => !k.isList && k.atom.toLowerCase() === "mirror");
+  return {
+    text,
+    xMm: at.x,
+    yMm: at.y,
+    angleDeg: at.angle,
+    heightMm: height,
+    charWidthMm: charWidth,
+    thicknessMm: thickness,
+    layer: readLayer(node) || prop1(node, "layer"),
+    mirrored,
+    textAlign,
+    textBaseline,
+    ownerRef,
+    isDesignator,
+    knockout: layerHasKnockout(node) || (!!layerNode && atomAt(layerNode, 2) === "knockout"),
+  };
+}
+
+function parsePad(node: KicadNode): KicadPad | null {
+  const number = atomAt(node, 1);
+  const typ = atomAt(node, 2); // thru_hole / smd / …
+  const shape = atomAt(node, 3);
+  const at = readAt(node);
+  if (!at) return null;
+  const size = child(node, "size");
+  const sizeX = size ? numReal(atomAt(size, 1)) : 0;
+  const sizeY = size ? numReal(atomAt(size, 2)) : sizeX;
+  let drillMm = 0;
+  let drillX = 0;
+  let drillY = 0;
+  let drillOval = false;
+  let offX = 0;
+  let offY = 0;
+  const drill = child(node, "drill");
+  if (drill) {
+    const oval = atomAt(drill, 1) === "oval";
+    if (oval) {
+      drillOval = true;
+      drillX = numReal(atomAt(drill, 2));
+      drillY = numReal(atomAt(drill, 3));
+      drillMm = Math.max(drillX, drillY);
+    } else {
+      drillMm = numReal(atomAt(drill, 1));
+    }
+    const offset = child(drill, "offset");
+    if (offset) {
+      offX = numReal(atomAt(offset, 1));
+      offY = numReal(atomAt(offset, 2));
+    }
+  }
+  const layersNode = child(node, "layers");
+  const layers: string[] = [];
+  if (layersNode) {
+    for (let i = 1; i < layersNode.kids.length; i++) {
+      const a = atomAt(layersNode, i);
+      if (a) layers.push(a);
+    }
+  }
+  const roundrect = child(node, "roundrect_rratio");
+  const options = child(node, "options");
+  const anchor = options ? prop1(options, "anchor") : "";
+  const primitives = child(node, "primitives");
+  const customPts = primitives
+    ? children(primitives, "gr_poly").flatMap((p) => readPts(p))
+    : [];
+
+  const zoneConnectRaw = prop1(node, "zone_connect");
+  const zoneConnect =
+    zoneConnectRaw === "" ? -1 : Number(zoneConnectRaw);
+  const thermalGap = child(node, "thermal_gap");
+  const thermalWidth = child(node, "thermal_width");
+  const smm = child(node, "solder_mask_margin");
+
+  return {
+    number,
+    attr: typ,
+    shape,
+    xMm: at.x,
+    yMm: at.y,
+    angleDeg: at.angle,
+    sizeXMm: sizeX,
+    sizeYMm: sizeY,
+    drillMm,
+    drillXMm: drillX,
+    drillYMm: drillY,
+    drillOval,
+    drillOffsetXMm: offX,
+    drillOffsetYMm: offY,
+    roundRatio: roundrect ? numReal(atomAt(roundrect, 1)) : 0,
+    layers,
+    netId: readNetId(node),
+    netName: readNetName(node),
+    zoneConnect: Number.isFinite(zoneConnect) ? zoneConnect : -1,
+    thermalGapMm: thermalGap ? numReal(atomAt(thermalGap, 1)) : -1,
+    thermalWidthMm: thermalWidth ? numReal(atomAt(thermalWidth, 1)) : -1,
+    hasSolderMaskMargin: !!smm,
+    solderMaskMarginMm: smm ? numReal(atomAt(smm, 1)) : 0,
+    customAnchor: anchor,
+    customPts,
+  };
+}
+
+function parseModel(node: KicadNode): KicadFpModel {
+  const pathRaw = atomAt(node, 1);
+  const offset = child(node, "offset") || child(node, "at");
+  const xyz = offset ? child(offset, "xyz") : null;
+  const scale = child(node, "scale");
+  const sxyz = scale ? child(scale, "xyz") : null;
+  const rotate = child(node, "rotate");
+  const rxyz = rotate ? child(rotate, "xyz") : null;
+  return {
+    pathRaw,
+    offsetXMm: xyz ? numReal(atomAt(xyz, 1)) : 0,
+    offsetYMm: xyz ? numReal(atomAt(xyz, 2)) : 0,
+    offsetZMm: xyz ? numReal(atomAt(xyz, 3)) : 0,
+    scaleX: sxyz ? numReal(atomAt(sxyz, 1), 1) : 1,
+    scaleY: sxyz ? numReal(atomAt(sxyz, 2), 1) : 1,
+    scaleZ: sxyz ? numReal(atomAt(sxyz, 3), 1) : 1,
+    rotXDeg: rxyz ? numReal(atomAt(rxyz, 1)) : 0,
+    rotYDeg: rxyz ? numReal(atomAt(rxyz, 2)) : 0,
+    rotZDeg: rxyz ? numReal(atomAt(rxyz, 3)) : 0,
+    hidden: readYes(node, "hide"),
+  };
+}
+
+function parseFootprint(node: KicadNode): KicadFp | null {
+  const libId = atomAt(node, 1);
+  const at = readAt(node);
+  if (!at) return null;
+  const layer = readLayer(node) || prop1(node, "layer") || "F.Cu";
+  const onBottom = /^B\./i.test(layer);
+  const refdes =
+    propertyValue(node, "Reference") ||
+    (() => {
+      for (const t of children(node, "fp_text")) {
+        if (atomAt(t, 1) === "reference") return atomAt(t, 2);
+      }
+      return "";
+    })();
+  const value =
+    propertyValue(node, "Value") ||
+    (() => {
+      for (const t of children(node, "fp_text")) {
+        if (atomAt(t, 1) === "value") return atomAt(t, 2);
+      }
+      return "";
+    })();
+  const zoneConnectRaw = prop1(node, "zone_connect");
+  const smm = child(node, "solder_mask_margin");
+  const pads = children(node, "pad")
+    .map(parsePad)
+    .filter((p): p is KicadPad => !!p);
+  const models = children(node, "model")
+    .map(parseModel)
+    .filter((m) => !m.hidden);
+
+  return {
+    libId,
+    refdes,
+    value,
+    xMm: at.x,
+    yMm: at.y,
+    angleDeg: at.angle,
+    layer,
+    onBottom,
+    zoneConnect: zoneConnectRaw === "" ? -1 : Number(zoneConnectRaw),
+    hasSolderMaskMargin: !!smm,
+    solderMaskMarginMm: smm ? numInt(atomAt(smm, 1)) : 0,
+    pads,
+    models,
+  };
+}
+
+function addFpGraphics(board: KicadBoard, fp: KicadNode, ownerRef: string) {
+  for (const gr of children(fp, "fp_line")) {
+    const s = readXy(gr, "start");
+    const e = readXy(gr, "end");
+    if (!s || !e) continue;
+    board.graphics.push({
+      x1Mm: s.x,
+      y1Mm: s.y,
+      x2Mm: e.x,
+      y2Mm: e.y,
+      widthMm: readStrokeWidth(gr, 0.15),
+      layer: readLayer(gr) || prop1(gr, "layer"),
+      ownerRef,
+    });
+  }
+  for (const gr of children(fp, "fp_arc")) {
+    const a = parseArcNode(gr);
+    if (a) {
+      a.ownerRef = ownerRef;
+      board.arcs.push(a);
+    }
+  }
+  for (const gr of children(fp, "fp_circle")) {
+    const c = parseCircleNode(gr);
+    if (c) {
+      c.ownerRef = ownerRef;
+      board.circles.push(c);
+    }
+  }
+  for (const gr of children(fp, "fp_poly")) {
+    const pts = readPts(gr);
+    if (pts.length < 3) continue;
+    const fill = child(gr, "fill");
+    board.polys.push({
+      pts,
+      widthMm: readStrokeWidth(gr, 0.12),
+      filled:
+        !!fill &&
+        (atomAt(fill, 1) === "yes" ||
+          atomAt(fill, 1) === "solid" ||
+          atomAt(fill, 1) === "true"),
+      layer: readLayer(gr) || prop1(gr, "layer"),
+      ownerRef,
+    });
+  }
+  for (const gr of children(fp, "fp_rect")) {
+    const s = readXy(gr, "start");
+    const e = readXy(gr, "end");
+    if (!s || !e) continue;
+    board.polys.push({
+      pts: [
+        { xMm: s.x, yMm: s.y },
+        { xMm: e.x, yMm: s.y },
+        { xMm: e.x, yMm: e.y },
+        { xMm: s.x, yMm: e.y },
+      ],
+      widthMm: readStrokeWidth(gr, 0.12),
+      filled: false,
+      layer: readLayer(gr) || prop1(gr, "layer"),
+      ownerRef,
+    });
+  }
+  for (const t of children(fp, "fp_text")) {
+    const text = parseTextNode(t, ownerRef, atomAt(t, 1) === "reference");
+    if (text) board.texts.push(text);
+  }
+  for (const t of children(fp, "property")) {
+    // visible properties already covered if they have at/layer; skip invisible
+    if (!child(t, "at")) continue;
+    const text = parseTextNode(t, ownerRef, atomAt(t, 1) === "Reference");
+    if (text) board.texts.push(text);
+  }
+}
+
+function parseZone(node: KicadNode): KicadZone {
+  const layersNode = child(node, "layers");
+  const layers: string[] = [];
+  if (layersNode) {
+    for (let i = 1; i < layersNode.kids.length; i++) {
+      const a = atomAt(layersNode, i);
+      if (a) layers.push(a);
+    }
+  }
+  const layer = prop1(node, "layer") || layers[0] || "";
+  const keepout = child(node, "keepout");
+  let keepoutRules = "";
+  if (keepout) {
+    const parts: string[] = [];
+    for (const k of keepout.kids.slice(1)) {
+      if (!k.isList) continue;
+      parts.push(`${head(k)}=${atomAt(k, 1)}`);
+    }
+    keepoutRules = parts.join(";");
+  }
+  const outline: ReturnType<typeof readPts> = [];
+  for (const poly of children(node, "polygon")) {
+    outline.push(...readPts(poly));
+  }
+  const fills = [];
+  for (const fp of children(node, "filled_polygon")) {
+    fills.push({
+      layer: prop1(fp, "layer") || layer,
+      pts: readPts(fp),
+    });
+  }
+  const rules: Record<string, unknown> = {};
+  for (const key of [
+    "connect_pads",
+    "min_thickness",
+    "filled_areas_thickness",
+    "fill",
+    "hatch_thickness",
+    "hatch_gap",
+    "hatch_orientation",
+    "hatch_smoothing_level",
+    "hatch_smoothing_value",
+    "hatch_border_algorithm",
+    "hatch_min_hole_area",
+  ]) {
+    const c = child(node, key);
+    if (c) rules[key] = c.kids.slice(1).map((k) => (k.isList ? head(k) : k.atom));
+  }
+  return {
+    rules,
+    netId: readNetId(node),
+    netName: readNetName(node),
+    layer,
+    layers: layers.length ? layers : layer ? [layer] : [],
+    isKeepout: !!keepout,
+    keepoutRules,
+    outline,
+    fills,
+  };
+}
+
+function parseNetClass(node: KicadNode): KicadNetClass {
+  const nc: KicadNetClass = {
+    name: atomAt(node, 1) || prop1(node, "name"),
+    hasClearance: false,
+    clearanceMm: 0,
+    hasWidth: false,
+    traceWidthMm: 0,
+    hasViaDia: false,
+    viaDiaMm: 0,
+    hasViaDrill: false,
+    viaDrillMm: 0,
+    hasDpWidth: false,
+    dpWidthMm: 0,
+    hasDpGap: false,
+    dpGapMm: 0,
+    hasDpViaGap: false,
+    dpViaGapMm: 0,
+    hasMicroDia: false,
+    microDiaMm: 0,
+    hasMicroDrill: false,
+    microDrillMm: 0,
+    netNames: [],
+  };
+  const set = (key: string, field: keyof KicadNetClass, has: keyof KicadNetClass) => {
+    const c = child(node, key);
+    if (!c) return;
+    const v = numReal(atomAt(c, 1));
+    (nc as any)[has] = true;
+    (nc as any)[field] = v;
+  };
+  set("clearance", "clearanceMm", "hasClearance");
+  set("trace_width", "traceWidthMm", "hasWidth");
+  set("track_width", "traceWidthMm", "hasWidth");
+  set("via_dia", "viaDiaMm", "hasViaDia");
+  set("via_diameter", "viaDiaMm", "hasViaDia");
+  set("via_drill", "viaDrillMm", "hasViaDrill");
+  set("diff_pair_width", "dpWidthMm", "hasDpWidth");
+  set("diff_pair_gap", "dpGapMm", "hasDpGap");
+  set("diff_pair_via_gap", "dpViaGapMm", "hasDpViaGap");
+  set("microvia_dia", "microDiaMm", "hasMicroDia");
+  set("microvia_drill", "microDrillMm", "hasMicroDrill");
+  for (const a of children(node, "add_net")) {
+    const name = atomAt(a, 1);
+    if (name) nc.netNames.push(name);
+  }
+  return nc;
+}
+
+function parseSetup(node: KicadNode, board: KicadBoard) {
+  const s = board.setup;
+  const set = (
+    keys: string[],
+    apply: (v: number) => void,
+  ) => {
+    for (const k of keys) {
+      const c = child(node, k);
+      if (c) {
+        apply(numReal(atomAt(c, 1)));
+        return;
+      }
+    }
+  };
+  set(["trace_clearance", "min_clearance"], (v) => {
+    s.hasClearance = true;
+    s.clearanceMm = v;
+  });
+  set(["last_trace_width", "copper_line_width"], (v) => {
+    s.hasWidth = true;
+    s.traceWidthMm = v;
+  });
+  set(["via_size"], (v) => {
+    s.hasViaDia = true;
+    s.viaDiaMm = v;
+  });
+  set(["via_drill"], (v) => {
+    s.hasViaDrill = true;
+    s.viaDrillMm = v;
+  });
+  set(["min_track_width"], (v) => {
+    s.hasMinTrack = true;
+    s.minTrackMm = v;
+  });
+  set(["min_hole_to_hole"], (v) => {
+    s.hasHoleToHole = true;
+    s.holeToHoleMm = v;
+  });
+  set(["min_copper_edge_clearance"], (v) => {
+    s.hasEdgeClearance = true;
+    s.edgeClearanceMm = v;
+  });
+  const smm = child(node, "solder_mask_margin");
+  if (smm) {
+    s.hasSolderMaskMargin = true;
+    s.solderMaskMarginMm = numReal(atomAt(smm, 1));
+  }
+  const stackup = child(node, "stackup");
+  if (stackup) {
+    for (const lay of children(stackup, "layer")) {
+      const sl: KicadStackLayer = {
+        name: atomAt(lay, 1),
+        type: prop1(lay, "type"),
+        color: prop1(lay, "color"),
+        hasThickness: !!child(lay, "thickness"),
+        thicknessMm: numProp(lay, "thickness"),
+        material: prop1(lay, "material"),
+        hasEpsilon: !!child(lay, "epsilon_r"),
+        epsilonR: numProp(lay, "epsilon_r"),
+        hasLoss: !!child(lay, "loss_tangent"),
+        lossTangent: numProp(lay, "loss_tangent"),
+        cuRole: "",
+      };
+      board.stackup.layers.push(sl);
+    }
+    board.stackup.copperFinish = prop1(stackup, "copper_finish");
+    const dc = child(stackup, "dielectric_constraints");
+    if (dc) {
+      board.stackup.hasDielectricConstraints = true;
+      board.stackup.dielectricConstraints = readYes(stackup, "dielectric_constraints");
+    }
+  }
+}
+
+function transformLocalLine(
+  line: KicadLine,
+  ox: number,
+  oy: number,
+  angleDeg: number,
+): KicadLine {
+  const rad = (angleDeg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  const map = (x: number, y: number) => ({
+    x: ox + x * c + y * s,
+    y: oy - x * s + y * c,
+  });
+  const a = map(line.x1Mm, line.y1Mm);
+  const b = map(line.x2Mm, line.y2Mm);
+  return { ...line, x1Mm: a.x, y1Mm: a.y, x2Mm: b.x, y2Mm: b.y };
+}
+
+function transformLocalArc(
+  arc: KicadArc,
+  ox: number,
+  oy: number,
+  angleDeg: number,
+): KicadArc {
+  const rad = (angleDeg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  const map = (x: number, y: number) => ({
+    x: ox + x * c + y * s,
+    y: oy - x * s + y * c,
+  });
+  const a = map(arc.x1Mm, arc.y1Mm);
+  const b = map(arc.x2Mm, arc.y2Mm);
+  const ctr = map(arc.cxMm, arc.cyMm);
+  return {
+    ...arc,
+    x1Mm: a.x,
+    y1Mm: a.y,
+    x2Mm: b.x,
+    y2Mm: b.y,
+    cxMm: ctr.x,
+    cyMm: ctr.y,
+  };
+}
+
+function transformLocalCircle(
+  circle: KicadCircle,
+  ox: number,
+  oy: number,
+  angleDeg: number,
+): KicadCircle {
+  const rad = (angleDeg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  return {
+    ...circle,
+    cxMm: ox + circle.cxMm * c + circle.cyMm * s,
+    cyMm: oy - circle.cxMm * s + circle.cyMm * c,
+  };
+}
+
+function transformLocalText(
+  text: KicadText,
+  ox: number,
+  oy: number,
+  angleDeg: number,
+): KicadText {
+  const rad = (angleDeg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  return {
+    ...text,
+    xMm: ox + text.xMm * c + text.yMm * s,
+    yMm: oy - text.xMm * s + text.yMm * c,
+    angleDeg: text.angleDeg + angleDeg,
+  };
+}
+
+function transformLocalPoly(
+  poly: KicadPoly,
+  ox: number,
+  oy: number,
+  angleDeg: number,
+): KicadPoly {
+  const rad = (angleDeg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  return {
+    ...poly,
+    pts: poly.pts.map((p) => {
+      const x = ox + p.xMm * c + p.yMm * s;
+      const y = oy - p.xMm * s + p.yMm * c;
+      if (!p.isArc) return { ...p, xMm: x, yMm: y };
+      const cx = ox + (p.cxMm ?? 0) * c + (p.cyMm ?? 0) * s;
+      const cy = oy - (p.cxMm ?? 0) * s + (p.cyMm ?? 0) * c;
+      return { ...p, xMm: x, yMm: y, cxMm: cx, cyMm: cy };
+    }),
+  };
+}
+
+/**
+ * Scan a parsed (kicad_pcb …) root into KicadBoard (KiCad coordinates, Y-down).
+ */
+export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
+  if (head(root) !== "kicad_pcb") {
+    throw new Error("root is not kicad_pcb");
+  }
+  const board = emptyBoard();
+  board.sourcePath = sourcePath;
+  board.version = numProp(root, "version");
+  const layers = child(root, "layers");
+  if (layers) board.copperCount = countCopper(layers);
+
+  for (const net of children(root, "net")) {
+    const id = numInt(atomAt(net, 1));
+    const name = atomAt(net, 2);
+    if (!name && id === 0) continue;
+    board.nets.push({ id, name });
+  }
+
+  for (const seg of children(root, "segment")) {
+    const s = readXy(seg, "start");
+    const e = readXy(seg, "end");
+    if (!s || !e) continue;
+    board.segments.push({
+      x1Mm: s.x,
+      y1Mm: s.y,
+      x2Mm: e.x,
+      y2Mm: e.y,
+      widthMm: readStrokeWidth(seg, 0.25) || numProp(seg, "width", 0.25),
+      layer: prop1(seg, "layer"),
+      netId: numProp(seg, "net"),
+      isArc: false,
+      cxMm: 0,
+      cyMm: 0,
+      radiusMm: 0,
+      clockwise: false,
+    });
+  }
+
+  for (const arcNode of children(root, "arc")) {
+    // track arc
+    const a = parseArcNode(arcNode);
+    if (!a) continue;
+    const item: KicadSeg = {
+      x1Mm: a.x1Mm,
+      y1Mm: a.y1Mm,
+      x2Mm: a.x2Mm,
+      y2Mm: a.y2Mm,
+      widthMm: readStrokeWidth(arcNode, 0.25) || numProp(arcNode, "width", 0.25),
+      layer: prop1(arcNode, "layer"),
+      netId: numProp(arcNode, "net"),
+      isArc: true,
+      cxMm: a.cxMm,
+      cyMm: a.cyMm,
+      radiusMm: a.radiusMm,
+      clockwise: a.clockwise,
+    };
+    board.segments.push(item);
+  }
+
+  for (const via of children(root, "via")) {
+    const at = readAt(via);
+    if (!at) continue;
+    const layersN = child(via, "layers");
+    const item: KicadVia = {
+      xMm: at.x,
+      yMm: at.y,
+      sizeMm: numProp(via, "size", 0.5),
+      drillMm: numProp(via, "drill", 0.3),
+      layerFrom: layersN ? atomAt(layersN, 1) : "F.Cu",
+      layerTo: layersN ? atomAt(layersN, 2) : "B.Cu",
+      netId: numProp(via, "net"),
+      isMicro: false,
+      removeUnusedLayers: false,
+      keepEndLayers: true,
+      zoneLayerConnections: [],
+    };
+    const micro = prop1(via, "microvia").toLowerCase();
+    const viaType = prop1(via, "via_type").toLowerCase();
+    let bareMicro = false;
+    for (const k of via.kids) {
+      if ((!k.isList && k.atom.toLowerCase() === "micro") || (k.isList && head(k) === "micro")) {
+        bareMicro = true;
+        break;
+      }
+    }
+    item.isMicro =
+      bareMicro || micro === "yes" || micro === "true" || viaType === "micro";
+    const ru = prop1(via, "remove_unused_layers").toLowerCase();
+    item.removeUnusedLayers = ru === "yes" || ru === "true";
+    if (item.removeUnusedLayers) {
+      const ke = prop1(via, "keep_end_layers").toLowerCase();
+      item.keepEndLayers = !(ke === "no" || ke === "false");
+      const zlc = child(via, "zone_layer_connections");
+      if (zlc) {
+        for (let i = 1; i < zlc.kids.length; i++) {
+          const n = atomAt(zlc, i).trim();
+          if (n) item.zoneLayerConnections.push(n);
+        }
+      }
+    }
+    board.vias.push(item);
+  }
+
+  for (const gr of children(root, "gr_line")) {
+    const s = readXy(gr, "start");
+    const e = readXy(gr, "end");
+    if (!s || !e) continue;
+    board.graphics.push({
+      x1Mm: s.x,
+      y1Mm: s.y,
+      x2Mm: e.x,
+      y2Mm: e.y,
+      widthMm: readStrokeWidth(gr, 0.15),
+      layer: readLayer(gr) || prop1(gr, "layer"),
+      ownerRef: "",
+    });
+  }
+  for (const gr of children(root, "gr_arc")) {
+    const a = parseArcNode(gr);
+    if (a) board.arcs.push(a);
+  }
+  for (const gr of children(root, "gr_circle")) {
+    const c = parseCircleNode(gr);
+    if (c) board.circles.push(c);
+  }
+  for (const gr of children(root, "gr_poly")) {
+    const pts = readPts(gr);
+    if (pts.length < 3) continue;
+    const fill = child(gr, "fill");
+    board.polys.push({
+      pts,
+      widthMm: readStrokeWidth(gr, 0.12),
+      filled:
+        !!fill &&
+        (atomAt(fill, 1) === "yes" ||
+          atomAt(fill, 1) === "solid" ||
+          atomAt(fill, 1) === "true"),
+      layer: readLayer(gr) || prop1(gr, "layer"),
+      ownerRef: "",
+    });
+  }
+  for (const gr of children(root, "gr_rect")) {
+    const s = readXy(gr, "start");
+    const e = readXy(gr, "end");
+    if (!s || !e) continue;
+    board.polys.push({
+      pts: [
+        { xMm: s.x, yMm: s.y },
+        { xMm: e.x, yMm: s.y },
+        { xMm: e.x, yMm: e.y },
+        { xMm: s.x, yMm: e.y },
+      ],
+      widthMm: readStrokeWidth(gr, 0.12),
+      filled: false,
+      layer: readLayer(gr) || prop1(gr, "layer"),
+      ownerRef: "",
+    });
+  }
+  for (const gr of children(root, "gr_text")) {
+    const t = parseTextNode(gr, "", false);
+    if (t) board.texts.push(t);
+  }
+
+  // footprints (and legacy modules)
+  const fps = [
+    ...children(root, "footprint"),
+    ...children(root, "module"),
+  ];
+  for (const fpNode of fps) {
+    const fp = parseFootprint(fpNode);
+    if (!fp) continue;
+    board.footprints.push(fp);
+    // fp graphics are in local coords — convert to board coords now
+    const beforeG = board.graphics.length;
+    const beforeA = board.arcs.length;
+    const beforeC = board.circles.length;
+    const beforeP = board.polys.length;
+    const beforeT = board.texts.length;
+    addFpGraphics(board, fpNode, fp.refdes);
+    for (let i = beforeG; i < board.graphics.length; i++) {
+      board.graphics[i] = transformLocalLine(
+        board.graphics[i],
+        fp.xMm,
+        fp.yMm,
+        fp.angleDeg,
+      );
+    }
+    for (let i = beforeA; i < board.arcs.length; i++) {
+      board.arcs[i] = transformLocalArc(
+        board.arcs[i],
+        fp.xMm,
+        fp.yMm,
+        fp.angleDeg,
+      );
+    }
+    for (let i = beforeC; i < board.circles.length; i++) {
+      board.circles[i] = transformLocalCircle(
+        board.circles[i],
+        fp.xMm,
+        fp.yMm,
+        fp.angleDeg,
+      );
+    }
+    for (let i = beforeP; i < board.polys.length; i++) {
+      board.polys[i] = transformLocalPoly(
+        board.polys[i],
+        fp.xMm,
+        fp.yMm,
+        fp.angleDeg,
+      );
+    }
+    for (let i = beforeT; i < board.texts.length; i++) {
+      board.texts[i] = transformLocalText(
+        board.texts[i],
+        fp.xMm,
+        fp.yMm,
+        fp.angleDeg,
+      );
+    }
+  }
+
+  for (const z of children(root, "zone")) {
+    board.zones.push(parseZone(z));
+  }
+  for (const nc of children(root, "net_class")) {
+    board.netClasses.push(parseNetClass(nc));
+  }
+  const setup = child(root, "setup");
+  if (setup) parseSetup(setup, board);
+
+  const paper = child(root, "paper");
+  if (paper) {
+    board.sheet.paperName = atomAt(paper, 1) || "A4";
+    for (let i = 2; i < paper.kids.length; i++) {
+      if (atomAt(paper, i) === "portrait") board.sheet.landscape = false;
+    }
+  }
+  const tb = child(root, "title_block");
+  if (tb) {
+    board.sheet.title = prop1(tb, "title");
+    board.sheet.date = prop1(tb, "date");
+    board.sheet.revision = prop1(tb, "rev");
+    board.sheet.company = prop1(tb, "company");
+    for (const c of children(tb, "comment")) {
+      board.sheet.comments.push(atomAt(c, 2) || atomAt(c, 1));
+    }
+  }
+
+  return board;
+}
+
+export function loadKicadBoardFile(filePath: string): KicadBoard {
+  const text = fs.readFileSync(filePath, "utf8");
+  const root = parseKicadSexpr(text);
+  return scanKicadBoard(root, filePath);
+}

@@ -978,6 +978,68 @@ function buildOpenApi(opts) {
           },
         },
       },
+      "/api/pcb/import/kicad": {
+        post: {
+          tags: ["pcb"],
+          summary: "导入 KiCad PCB → hqpcbx 并打开会话",
+          description:
+            "独立解析 `.kicad_pcb`（同目录 `.kicad_pro` 自动合并），写出 `.hqpcbx`，创建会话并返回 session（含 viewUrl）。不调用 V5 CLI。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["kicad", "hqpcbx"],
+                  properties: {
+                    kicad: {
+                      type: "string",
+                      description: "绝对路径 .kicad_pcb（亦接受 kicad_pcb / source）",
+                    },
+                    hqpcbx: {
+                      type: "string",
+                      description: "输出绝对路径 .hqpcbx（亦接受 board / path / output）",
+                    },
+                    overwrite: { type: "boolean", default: true },
+                    readonly: { type: "boolean", default: false },
+                    id: { type: "string", description: "可选固定会话 id" },
+                    sessionId: { type: "string" },
+                  },
+                },
+                examples: {
+                  import_sample: {
+                    summary: "导入样例板",
+                    value: {
+                      kicad: "/abs/Samples/Boards/src/01_tracks_vias.kicad_pcb",
+                      hqpcbx: "/abs/out/01_tracks_vias.hqpcbx",
+                      overwrite: true,
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": {
+              description: "已转换并创建会话",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean" },
+                      session: sessionSchema,
+                      stats: { type: "object", additionalProperties: true },
+                    },
+                  },
+                },
+              },
+            },
+            "400": { description: "路径或解析失败" },
+            "503": { description: "sessions disabled" },
+          },
+        },
+      },
       "/api/pcb/save": {
         post: {
           tags: ["pcb"],
