@@ -36,7 +36,7 @@ npm run sync
 
 做三件事：
 
-1. 从 `Plugins/Buildins` 复制 Ruler / LeftPanelDemo / Property / LayerStack / ConstraintsDemo → `lite/plugins`
+1. 从 `Plugins/Buildins` 复制 Ruler / LeftPanelDemo / Property / LayerStack / ConstraintsDemo / Sch LeftPanel / Sch Property → `lite/plugins`
 2. 同步 `pcbcloud_view` → `lite/pcbview`（默认查看器，含 Left/Property HQML 宿主）
 3. 根据 OpenAPI 写出 `openapi.json` 与 `client/python/hqpcb_lite/`
 
@@ -145,6 +145,10 @@ python3 samples/demo_restart_server.py   # 独立：post_shutdown → 再拉起
 
 # HQSch（version-4 明文 sexpr）预览：session → /schview → /api/sch/scene
 python3 samples/demo_hqsch_preview.py
+
+# 单一 HTML：session → POST /api/session/{id}/export/html（PCB + Sch）
+python3 samples/demo_export_html.py
+# → samples/out_html/{04_all_basics.pcb.html,music.sch.html}
 ```
 
 ### HQSch 预览（子集）

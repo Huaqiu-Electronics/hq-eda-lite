@@ -1,17 +1,25 @@
 import type { Row } from "./boardEdit";
 
+/** KiCad/HQPCB F.Cu 常写空 layer_id；与数字 0 视为同一铜层键。 */
+export function normalizeCopperLayerId(id: string | number | null | undefined): string {
+  const s = String(id ?? "").trim();
+  return s === "" ? "0" : s;
+}
+
 export function conductorLayers(project: { rows(name: string): Row[] }) {
   return project
     .rows("layer")
     .filter((r) => Number(r.is_conductor))
     .sort((a, b) => Number(a.conductor_index) - Number(b.conductor_index))
-    .map((r) => r.layer_id);
+    .map((r) => normalizeCopperLayerId(r.layer_id));
 }
 
 export function copperSpan(order: string[], from: string, to: string) {
-  const a = order.indexOf(from),
-    b = order.indexOf(to);
-  if (a < 0 || b < 0) return [...new Set([from, to])];
+  const fromN = normalizeCopperLayerId(from);
+  const toN = normalizeCopperLayerId(to);
+  const a = order.indexOf(fromN),
+    b = order.indexOf(toN);
+  if (a < 0 || b < 0) return [...new Set([fromN, toN])];
   return order.slice(Math.min(a, b), Math.max(a, b) + 1);
 }
 

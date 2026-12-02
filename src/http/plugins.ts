@@ -118,6 +118,22 @@ function knownPlugins(root) {
     }
   }
 
+  // ObjectBrowser 与 LeftPanel 一样由 Lite 随包提供源码、页面与图标。
+  const objectBrowser = firstJsPluginDir(root, ["PCB/ObjectBrowser", "ObjectBrowser"]);
+  if (objectBrowser) {
+    const ent = {
+      id: "builtin.object_browser",
+      name: "Object Browser",
+      dir: objectBrowser,
+      entry: jsPluginEntry(objectBrowser),
+      runtime: "javascript",
+      jco: false,
+      aot: false,
+    };
+    fillAotMeta(ent, objectBrowser);
+    out.push(ent);
+  }
+
   const layerStack = firstJsPluginDir(root, ["PCB/LayerStack", "LayerStack"]);
   if (layerStack) {
     const ent = {
@@ -145,6 +161,36 @@ function knownPlugins(root) {
       aot: false,
     };
     fillAotMeta(ent, constraints);
+    out.push(ent);
+  }
+
+  const schLeft = firstJsPluginDir(root, ["Sch/LeftPanel", "LeftPanel"]);
+  if (schLeft) {
+    const ent = {
+      id: "builtin.sch.leftpanel",
+      name: "SchLeftPanel",
+      dir: schLeft,
+      entry: jsPluginEntry(schLeft),
+      runtime: "javascript",
+      jco: false,
+      aot: false,
+    };
+    fillAotMeta(ent, schLeft);
+    out.push(ent);
+  }
+
+  const schProperty = firstJsPluginDir(root, ["Sch/Property"]);
+  if (schProperty) {
+    const ent = {
+      id: "builtin.sch.property",
+      name: "SchProperty",
+      dir: schProperty,
+      entry: jsPluginEntry(schProperty),
+      runtime: "javascript",
+      jco: false,
+      aot: false,
+    };
+    fillAotMeta(ent, schProperty);
     out.push(ent);
   }
 

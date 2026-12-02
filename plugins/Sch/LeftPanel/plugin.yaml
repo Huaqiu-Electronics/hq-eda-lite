@@ -1,0 +1,28 @@
+id: builtin.sch.leftpanel
+name: SchLeftPanel
+version: 1.0.0
+runtime: javascript
+entry:
+  - main.js
+permissions:
+  - io::read
+i18n:
+  defaultLocale: zh-CN
+  locales:
+    - zh-CN
+    - en-US
+pages:
+  left_panel: pages/left_panel/left_panel
+panels:
+  - key: sch_leftpanel
+    titleKey: menu.leftpanel
+    area: left
+    lazyContent: true
+    openCommand: sch_left_panel
+menus:
+  - path: View/Sch Left Panel
+    command: sch_left_panel
+    titleKey: menu.leftpanel
+    needsProject: false
+    views:
+      - Sch

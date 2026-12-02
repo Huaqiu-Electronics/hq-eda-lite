@@ -54,7 +54,8 @@ data:
   snapEdge: "Edge"
   snapOrigin: "Origin"
   selectAllOn: false
-  selectAllOff: true
+  selectAllOff: false
+  selectAllDisabled: true
   selectTrack: false
   selectTrackSegment: false
   selectLine: false
@@ -74,25 +75,25 @@ data:
   selectRats: false
   selectText: false
   selectDimension: false
-  selectTrackDisabled: false
-  selectTrackSegmentDisabled: false
-  selectLineDisabled: false
-  selectViaDisabled: false
-  selectMechanicalDisabled: false
-  selectTestpointDisabled: false
-  selectAreaDisabled: false
-  selectTeardropDisabled: false
-  selectComponentDisabled: false
-  selectPinDisabled: false
-  selectPadDisabled: false
-  selectComponentSymbolDisabled: false
-  selectDrillHoleDisabled: false
-  selectSlotHoleDisabled: false
-  selectHoleSymbolDisabled: false
-  selectHoleCharacterDisabled: false
-  selectRatsDisabled: false
-  selectTextDisabled: false
-  selectDimensionDisabled: false
+  selectTrackDisabled: true
+  selectTrackSegmentDisabled: true
+  selectLineDisabled: true
+  selectViaDisabled: true
+  selectMechanicalDisabled: true
+  selectTestpointDisabled: true
+  selectAreaDisabled: true
+  selectTeardropDisabled: true
+  selectComponentDisabled: true
+  selectPinDisabled: true
+  selectPadDisabled: true
+  selectComponentSymbolDisabled: true
+  selectDrillHoleDisabled: true
+  selectSlotHoleDisabled: true
+  selectHoleSymbolDisabled: true
+  selectHoleCharacterDisabled: true
+  selectRatsDisabled: true
+  selectTextDisabled: true
+  selectDimensionDisabled: true
   snapCheckboxCheckedIcon: "icons/light/checked.png"
   snapCheckboxUncheckedIcon: "icons/light/unchecked.png"
   snapAllOn: false

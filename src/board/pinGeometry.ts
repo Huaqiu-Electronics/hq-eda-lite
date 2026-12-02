@@ -1,7 +1,7 @@
 import { storedOutline } from "./padOutline";
 import type { Row } from "./boardEdit";
 import { pinOwners, worldPinAngle } from "./objectViews";
-import { mirroredLayers } from "./layerSpan";
+import { conductorLayers, copperSpan, mirroredLayers, normalizeCopperLayerId } from "./layerSpan";
 
 type Project = { rows(name: string): Row[] };
 
@@ -31,12 +31,23 @@ export function normalizePadShape(
   if (s === "rectangle" || s === "rect") return "rect";
   if (s === "square") return "square";
   if (s === "oval" || s === "obround" || s === "oblong") return "oval";
+  if (
+    s === "roundrect" ||
+    s === "rounded_rectangle" ||
+    s === "roundedrect" ||
+    s === "rounded-rectangle"
+  ) {
+    return "rounded_rectangle";
+  }
   return s;
 }
 
 // All lengths and world positions are DBU. Only the file format's rotation is in degrees.
 export function pinGeometry(project: Project) {
   const owners = pinOwners(project);
+  const copperOrder = conductorLayers(project);
+  const copperSet = new Set(copperOrder);
+  const topCopper = copperOrder[0] || "0";
   const mirror = mirroredLayers(project);
   const defs = new Map(project.rows("symbol_pin_def").map((r) => [r.id, r]));
   const nodes = project.rows("object_node");
@@ -79,30 +90,77 @@ export function pinGeometry(project: Project) {
         : 0;
       const rad = (normAngle * Math.PI) / 180,
         sign = Number(owner?.is_mirrored) ? -1 : 1;
+      // KiCad RotatePoint 在 Y-up 下为正角顺时针：90° → (x,y)->(y,-x)
+      const cosA = Math.cos(rad);
+      const sinA = Math.sin(rad);
       const x = Number(pin.abs_x_mm),
         y = Number(pin.abs_y_mm);
       const geometry = geometries.get(def?.padstack_def_id || "") || [];
+      const pinSpan = new Set(
+        copperSpan(copperOrder, pin.layer_from_id, pin.layer_to_id),
+      );
+      const geomCopper = geometry
+        .map((g) => normalizeCopperLayerId(g.layer_id))
+        .filter((l) => copperSet.has(l));
+      const alreadyBottomSmd =
+        sign < 0 &&
+        geomCopper.length > 0 &&
+        !geomCopper.includes(topCopper) &&
+        geomCopper.every((l) => pinSpan.has(l));
+      const shouldMirrorLayer = sign < 0 && !alreadyBottomSmd;
       const pads = geometry.map((g) => {
-        const dx = sign * Number(g.offset_x_mm),
-          dy = Number(g.offset_y_mm);
+        const dx = sign * (Number(g.offset_x_mm) || 0);
+        const dy = Number(g.offset_y_mm) || 0;
         const layer =
-          (sign < 0 ? mirror.get(g.layer_id) : undefined) ?? g.layer_id;
-        const cx = x + dx * Math.cos(rad) - dy * Math.sin(rad);
-        const cy = y + dx * Math.sin(rad) + dy * Math.cos(rad);
-        const padAngle = angle + sign * Number(g.rotation_deg);
-        const theta = padAngle * Math.PI / 180;
+          (shouldMirrorLayer ? mirror.get(g.layer_id) : undefined) ?? g.layer_id;
+        const cx = x + dx * cosA - dy * sinA;
+        const cy = y + dx * sinA + dy * cosA;
+        const padAngle = angle + sign * (Number(g.rotation_deg) || 0);
+        const theta = (padAngle * Math.PI) / 180;
         if (!outlines.has(g.id)) outlines.set(g.id, storedOutline(g));
-        const outline = outlines.get(g.id)?.map(pt => ({
+        const outline = outlines.get(g.id)?.map((pt) => ({
           x: cx + sign * pt.x * Math.cos(theta) - pt.y * Math.sin(theta),
           y: cy + sign * pt.x * Math.sin(theta) + pt.y * Math.cos(theta),
         }));
+        let customPts: { x: number; y: number }[] | undefined;
+        let customAnchor: "rect" | "circle" | undefined;
+        let customMerged = false;
+        const raw = String(g.raw_geom_json || "");
+        if (raw.includes("pts") || raw.includes("anchor")) {
+          try {
+            const obj = JSON.parse(raw) as {
+              pts?: [number, number][];
+              anchor?: string;
+              merged?: boolean;
+            };
+            if (Array.isArray(obj.pts) && obj.pts.length >= 3) {
+              // raw 为 mm；导出与其它焊盘字段统一用 DBU
+              customPts = obj.pts.map(([px, py]) => ({
+                x: sign * px * 1e6,
+                y: py * 1e6,
+              }));
+            }
+            const a = String(obj.anchor || "").toLowerCase();
+            if (a === "circle" || a === "rect") customAnchor = a;
+            // 阻焊已并集+ROUND 外扩的单一轮廓，导出勿再叠锚区。
+            customMerged = obj.merged === true;
+          } catch {
+            /* ignore */
+          }
+        }
         return {
-          layer, x: cx, y: cy, outline,
-          w: Number(g.width_mm) || Number(g.diameter_mm),
-          h: Number(g.height_mm) || Number(g.diameter_mm),
+          layer,
+          x: cx,
+          y: cy,
+          outline,
+          w: Number(g.width_mm) || Number(g.diameter_mm) || 0,
+          h: Number(g.height_mm) || Number(g.diameter_mm) || 0,
           angle: padAngle,
           shape: normalizePadShape(g.shape_class, Number(g.geometry_type)),
-          radius: Number(g.corner_radius_mm),
+          radius: Number(g.corner_radius_mm) || 0,
+          customPts,
+          customAnchor,
+          customMerged,
         };
       });
       if (!pads.length) {
@@ -120,6 +178,9 @@ export function pinGeometry(project: Project) {
           shape: normalizePadShape(raw.shape),
           radius: 0,
           outline: undefined,
+          customMerged: false,
+          customPts: undefined,
+          customAnchor: undefined,
         });
       }
       return {
@@ -127,6 +188,8 @@ export function pinGeometry(project: Project) {
         owner,
         def,
         hole: holes.get(def?.padstack_def_id) || 0,
+        holeX: x,
+        holeY: y,
         plated: holePlated.get(def?.padstack_def_id) ?? true,
       };
     },

@@ -271,6 +271,79 @@ function resolveAsset(src, assetBase, assetBlobMap) {
 }
 
 /**
+ * HQSS 会变成内联 style，资源 URL 按插件根解析；单文件导出优先使用嵌入资源。
+ * @param {string} cssText 插件原始样式。
+ * @param {string} assetBase 插件资源根 URL。
+ * @param {Record<string, string>} [assetBlobMap] 嵌入图片的 blob:/data: 地址表。
+ * @returns {string} 已重写相对资源 URL 的样式，外部 URL 和片段引用保持原值。
+ */
+function resolveStyleAssets(cssText, assetBase, assetBlobMap) {
+  return String(cssText || '').replace(/url\(\s*(?:(["'])(.*?)\1|([^)]*))\s*\)/gi,
+    (match, quote, quoted, unquoted) => {
+      const src = String(quote ? quoted : unquoted).trim()
+      if (!src || /^(?:#|[a-z][\w+.-]*:|\/\/)/i.test(src)) return match
+      return `url(${JSON.stringify(resolveAsset(src, assetBase, assetBlobMap))})`
+    })
+}
+
+/**
+ * tree-view 展开状态由面板实例持有；setData 重建树 DOM 时继续复用。
+ * @param {Map} states 当前面板的树状态映射。
+ * @param {string} dataKey
+ * @returns {{ expanded:Set<string>, userCollapsed:Set<string>, seeded:boolean }}
+ */
+function getTreeExpandState(states, dataKey) {
+  const key = String(dataKey || 'tree')
+  let st = states.get(key)
+  if (!st) {
+    // userCollapsed：用户整行点折叠后，避免 expandAncestorsOf 因旧 currentKey 又强行展开。
+    st = { expanded: new Set(), userCollapsed: new Set(), seeded: false }
+    states.set(key, st)
+  }
+  if (!st.userCollapsed) st.userCollapsed = new Set()
+  return st
+}
+
+/**
+ * 确保 currentKey 的祖先节点保持展开（选中叶子时不丢路径）。
+ * @param {any[]} nodes
+ * @param {string} nodeKey
+ * @param {string} childrenField
+ * @param {string} currentKey
+ * @param {Set<string>} expanded
+ * @param {Set<string>} [userCollapsed]
+ */
+function expandAncestorsOf(nodes, nodeKey, childrenField, currentKey, expanded, userCollapsed) {
+  const want = String(currentKey || '')
+  if (!want) return
+  const walk = (list, trail) => {
+    for (const n of Array.isArray(list) ? list : []) {
+      if (!n || typeof n !== 'object') continue
+      const k = String(n[nodeKey] ?? '')
+      const kids = n[childrenField]
+      const next = k ? trail.concat([k]) : trail
+      if (k && k === want) {
+        for (const a of trail) {
+          // 选中的就是该节点本身：只展开祖先，不强迫它自己展开。
+          if (userCollapsed && userCollapsed.has(a)) continue
+          expanded.add(a)
+        }
+        return true
+      }
+      if (Array.isArray(kids) && kids.length && walk(kids, next)) {
+        // 自动补齐选中路径，但保留用户主动折叠的祖先。
+        if (k) {
+          if (!userCollapsed || !userCollapsed.has(k)) expanded.add(k)
+        }
+        return true
+      }
+    }
+    return false
+  }
+  walk(nodes, [])
+}
+
+/**
  * 渲染 LeftPanel 风格 tree-view（可见性眼 + 色块 + 可选勾选）。
  * @param {HTMLElement} host
  * @param {object} attrs
@@ -278,8 +351,10 @@ function resolveAsset(src, assetBase, assetBlobMap) {
  * @param {(name:string, ev:object) => void} callHandler
  * @param {string} assetBase
  * @param {Record<string, string>} [assetBlobMap]
+ * @param {Map} treeStates 当前面板持有的树展开状态，跨 setData 复用。
+ * @param {HTMLElement} ownerRoot 当前面板根节点，用于旧行事件找到重建后的树。
  */
-function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap) {
+function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap, treeStates, ownerRoot) {
   host.innerHTML = ''
   host.classList.add('web-hqml-tree')
   const dataKey = attrs.data || 'layerTree'
@@ -308,12 +383,75 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap)
   const checkOff = resolveAsset(interpolate(attrs['checkbox-unchecked-src'] || '', data), assetBase, assetBlobMap)
   const expandIcon = resolveAsset(interpolate(attrs['expand-icon-src'] || '', data), assetBase, assetBlobMap)
   const collapseIcon = resolveAsset(interpolate(attrs['collapse-icon-src'] || '', data), assetBase, assetBlobMap)
+  const defaultExpandAll = String(attrs['default-expand-all'] || '') === 'true'
+  // 默认整行可展开/折叠；仅显式 false/0/off 关闭。middle=只非根层。
+  const expandOnRowClickRaw = String(attrs['expand-on-row-click'] || 'true').toLowerCase()
+  const expandOnRowClickOff =
+    expandOnRowClickRaw === 'false' || expandOnRowClickRaw === '0' || expandOnRowClickRaw === 'off'
+  const expandOnRowClickMiddleOnly = expandOnRowClickRaw === 'middle'
+  const expandOnRowClick = !expandOnRowClickOff
   const onToggle = attrs['on-toggle'] || ''
   const onSelect = attrs['on-current-change'] || ''
   const onColorClick = attrs['on-color-click'] || ''
   const onCheck = attrs['on-check-change'] || ''
   const onBadge = attrs['on-badge-toggle'] || ''
   const badgesField = attrs['badges-field'] || 'badges'
+  // 与桌面 tree-view 使用相同的列契约，业务页面无需为 Web 另写布局。
+  const pixels = (name, fallback) => {
+    const value = parseInt(attrs[name], 10)
+    return Number.isFinite(value) ? Math.max(0, value) : fallback
+  }
+  const indent = pixels('indent', 18)
+  const childLeft = attrs['child-content-left'] != null ? pixels('child-content-left', 0) : -1
+  const swatchSize = pixels('color-swatch-size', 12)
+  const colorGap = pixels('color-label-gap', 4)
+  const toggleLeading = attrs['toggle-position'] === 'leading'
+  const toggleLeaves = attrs['toggle-leaves'] !== 'false'
+  const badgeLeading = attrs['badge-position'] === 'left'
+  const badgeGap = pixels('badge-gap', 6)
+  const contentOnly = attrs['highlight-current-content-only'] === 'true'
+  const checkboxRight = attrs['checkbox-position'] === 'right'
+  const checkboxSize = pixels('checkbox-icon-size', 10)
+  const gutter = pixels('scrollbar-gutter-width', 0)
+  if (gutter) {
+    host.dataset.scrollbarGutter = String(gutter)
+    host.style.setProperty('--web-tree-scrollbar-width', `${gutter}px`)
+    host.style.scrollbarGutter = 'stable'
+  }
+  const currentKeyModel = attrs['current-key-model'] || ''
+
+  // setData 会重建 tree host；展开态由当前挂载实例的稳定 Map 持有。
+  const ui = getTreeExpandState(treeStates, dataKey)
+  const expanded = ui.expanded
+  const userCollapsed = ui.userCollapsed
+  if (!ui.seeded) {
+    ui.seeded = true
+    const seed = (list, depth) => {
+      for (const n of Array.isArray(list) ? list : []) {
+        if (!n || typeof n !== 'object') continue
+        const kids0 = n[childrenField]
+        const has = Array.isArray(kids0) && kids0.length > 0
+        const k0 = String(n[nodeKey] ?? '')
+        if (has && k0 && (defaultExpandAll || depth === 0)) expanded.add(k0)
+        if (has) seed(kids0, depth + 1)
+      }
+    }
+    seed(nodes, 0)
+  }
+  expandAncestorsOf(nodes, nodeKey, childrenField, currentKey, expanded, userCollapsed)
+
+  function toggleRowExpand(rowKey, depth) {
+    if (!rowKey) return false
+    if (expandOnRowClickMiddleOnly && depth < 1) return false
+    if (expanded.has(rowKey)) {
+      expanded.delete(rowKey)
+      userCollapsed.add(rowKey)
+    } else {
+      expanded.add(rowKey)
+      userCollapsed.delete(rowKey)
+    }
+    return true
+  }
 
   function walk(list, depth) {
     const arr = Array.isArray(list) ? list : []
@@ -322,43 +460,78 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap)
       const key = String(node[nodeKey] ?? '')
       const kids = node[childrenField]
       const hasKids = Array.isArray(kids) && kids.length > 0
+      const isOpen = hasKids && expanded.has(key)
       const row = document.createElement('div')
-      row.className = 'web-hqml-tree-row' + (key && key === currentKey ? ' current' : '')
+      row.className = 'web-hqml-tree-row' + (key && key === currentKey ? ' current' : '') +
+        (contentOnly ? ' content-only' : '')
       row.style.display = 'flex'
+      row.style.position = 'relative'
       row.style.alignItems = 'center'
-      row.style.paddingLeft = `${8 + depth * 12}px`
+      const arrowLeft = (showToggle && toggleLeading ? 24 : 0) + depth * indent
+      const naturalLeft = arrowLeft + 20 + (showToggle && !toggleLeading ? 24 : 0)
+      const contentLeft = !hasKids && childLeft >= 0 ? Math.min(childLeft, naturalLeft) : naturalLeft
+      row.style.paddingLeft = `${contentLeft}px`
+      // 右侧 28px 勾选列保留 4px 边距，与滚动条外侧“全部”行的勾选图标对齐。
+      row.style.paddingRight = showCheckbox && checkboxRight ? '4px' : '0'
       row.style.minHeight = `${rowHeightPx}px`
       row.style.height = `${rowHeightPx}px`
       row.style.boxSizing = 'border-box'
-      row.style.gap = '4px'
+      row.style.gap = '0'
       row.style.cursor = 'pointer'
       row.style.flexShrink = '0'
-      if (hasKids) {
-        row.style.background = 'var(--hq-layer-group-bg, rgba(255,255,255,0.04))'
-      }
+      row.style.setProperty('--web-tree-row-bg', hasKids
+        ? (attrs['group-background-color'] || 'var(--hq-layer-group-bg, transparent)')
+        : (attrs['child-background-color'] || 'transparent'))
 
       if (hasKids) {
         const exp = document.createElement('img')
         exp.className = 'web-hqml-tree-exp'
-        exp.src = expandIcon || ''
+        exp.src = (isOpen ? expandIcon : collapseIcon) || expandIcon || ''
         exp.width = 10
         exp.height = 10
         exp.alt = ''
+        exp.style.cssText = `position:absolute;left:${arrowLeft + 3}px;width:8px;height:8px`
+        exp.style.cursor = 'pointer'
+        exp.addEventListener('click', (ev) => {
+          ev.stopPropagation()
+          // 箭头不受 middle 限制，始终可点。
+          if (expanded.has(key)) {
+            expanded.delete(key)
+            userCollapsed.add(key)
+          } else {
+            expanded.add(key)
+            userCollapsed.delete(key)
+          }
+          renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap, treeStates, ownerRoot)
+        })
         row.appendChild(exp)
-      } else {
-        const pad = document.createElement('span')
-        pad.style.width = '10px'
-        row.appendChild(pad)
       }
 
-      if (showToggle) {
+      // 目录/页/管脚等节点图标（Sch 文件树 / 元件树 / 网络树）
+      const iconRaw = node[attrs['node-icon-field'] || 'icon'] || node.iconSrc || ''
+      if (iconRaw) {
+        const ic = document.createElement('img')
+        ic.className = 'web-hqml-tree-icon'
+        ic.src = resolveAsset(String(iconRaw), assetBase, assetBlobMap)
+        ic.width = pixels('node-icon-width', 14)
+        ic.height = pixels('node-icon-height', 14)
+        ic.alt = ''
+        ic.style.flexShrink = '0'
+        ic.style.marginRight = '4px'
+        ic.style.objectFit = 'contain'
+        row.appendChild(ic)
+      }
+
+      if (showToggle && (hasKids || toggleLeaves) && node[toggleField] !== undefined) {
         const eye = document.createElement('img')
         eye.className = 'web-hqml-tree-eye'
         const on = node[toggleField] !== false
         eye.src = on ? toggleOn : toggleOff
-        eye.width = 12
-        eye.height = 8
+        eye.width = pixels('toggle-icon-width', 12)
+        eye.height = pixels('toggle-icon-height', 8)
         eye.alt = ''
+        eye.style.position = 'absolute'
+        eye.style.left = `${(toggleLeading ? 0 : arrowLeft + 20) + (20 - eye.width) / 2}px`
         eye.addEventListener('click', (ev) => {
           ev.stopPropagation()
           const next = !(node[toggleField] !== false)
@@ -377,12 +550,13 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap)
       if (colorField && node[colorField]) {
         const sw = document.createElement('span')
         sw.className = 'web-hqml-tree-swatch'
-        sw.style.width = '12px'
-        sw.style.height = '12px'
+        sw.style.width = `${swatchSize}px`
+        sw.style.height = `${swatchSize}px`
         sw.style.display = 'inline-block'
         sw.style.background = String(node[colorField])
         sw.style.borderRadius = '2px'
         sw.style.flexShrink = '0'
+        sw.style.marginRight = `${colorGap}px`
         sw.addEventListener('click', (ev) => {
           ev.stopPropagation()
           if (onColorClick) {
@@ -392,64 +566,140 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap)
         row.appendChild(sw)
       }
 
+      // 名称始终先于徽标；right 贴名称列右端，left 紧跟文字并保留 badge-gap。
+      const content = document.createElement('div')
+      content.className = 'web-hqml-tree-content'
+      content.style.cssText = 'display:flex;align-items:center;flex:1;min-width:0;height:100%'
+      content.style.gap = `${badgeGap}px`
+      if (showCheckbox && checkboxRight) content.style.marginRight = '8px'
+      const lab = document.createElement('span')
+      lab.className = 'web-hqml-tree-label'
+      lab.textContent = String(node[labelField] ?? key)
+      lab.style.flex = badgeLeading ? '0 1 auto' : '1'
+      lab.style.minWidth = '0'
+      lab.style.overflow = 'hidden'
+      lab.style.textOverflow = 'ellipsis'
+      lab.style.whiteSpace = 'nowrap'
+      content.appendChild(lab)
+      row.appendChild(content)
+      const badgeRow = document.createElement('span')
+      badgeRow.className = 'web-hqml-tree-badges'
+      badgeRow.style.cssText = 'display:flex;align-items:center;gap:3px;flex:0 0 auto'
       const badges = node[badgesField]
       if (Array.isArray(badges)) {
-        for (const b of badges) {
+        for (const [badgeIndex, b] of badges.entries()) {
           if (!b) continue
           const btn = document.createElement('button')
           btn.type = 'button'
-          btn.textContent = String(b.label || b.key || '')
-          btn.className = 'web-hqml-badge' + (b.active ? ' active' : '')
+          const badgeKey = b[attrs['badge-key-field'] || 'key'] ?? String(badgeIndex)
+          const badgeLabel = b[attrs['badge-label-field'] || 'label'] ?? badgeKey
+          const activeField = attrs['badge-active-field'] || 'active'
+          btn.textContent = String(badgeLabel)
+          btn.className = 'web-hqml-badge' + (b[activeField] ? ' active' : '')
           btn.style.fontSize = '10px'
           btn.style.padding = '0 4px'
           btn.style.border = 'none'
           btn.style.borderRadius = '2px'
-          btn.style.background = b.active ? '#2f8ed8' : '#5f6874'
-          btn.style.color = '#fff'
+          btn.style.background = b[activeField]
+            ? (attrs['badge-background'] || '#2f8ed8') : (attrs['badge-inactive-background'] || '#5f6874')
+          btn.style.color = attrs['badge-color'] || '#fff'
+          // 树徽标保持紧凑，不参与页签均分；按钮高度不得撑出当前树行。
+          const badgeHeight = Math.min(16, rowHeightPx)
+          btn.style.flex = '0 0 auto'
+          btn.style.boxSizing = 'border-box'
+          btn.style.minWidth = '0'
+          btn.style.height = `${badgeHeight}px`
+          btn.style.minHeight = '0'
+          btn.style.lineHeight = `${badgeHeight}px`
           btn.addEventListener('click', (ev) => {
             ev.stopPropagation()
+            b[activeField] = !b[activeField]
+            btn.classList.toggle('active', b[activeField])
+            btn.style.background = b[activeField]
+              ? (attrs['badge-background'] || '#2f8ed8') : (attrs['badge-inactive-background'] || '#5f6874')
             if (onBadge) {
               callHandler(onBadge, {
-                detail: { key, badgeKey: b.key, active: !b.active, node },
+                detail: { key, label: node[labelField], badgeKey, badgeLabel, badgeIndex,
+                  badge: b, active: b[activeField], node },
               })
             }
           })
-          row.appendChild(btn)
+          badgeRow.appendChild(btn)
         }
       }
-
-      const lab = document.createElement('span')
-      lab.className = 'web-hqml-tree-label'
-      lab.textContent = String(node[labelField] ?? key)
-      lab.style.flex = '1'
-      lab.style.overflow = 'hidden'
-      lab.style.textOverflow = 'ellipsis'
-      lab.style.whiteSpace = 'nowrap'
-      row.appendChild(lab)
+      if (badgeRow.childElementCount) content.appendChild(badgeRow)
       // 供调试/宿主读取：节点业务 id（ObjectBrowser selectObject 依赖 rowId）。
       if (node.rowId != null) row.dataset.rowId = String(node.rowId)
       if (node.nodeKind != null) row.dataset.nodeKind = String(node.nodeKind)
       if (node.objectType != null) row.dataset.objectType = String(node.objectType)
+      if (hasKids) row.dataset.hasKids = '1'
+      row.dataset.treeDepth = String(depth)
+      row.dataset.nodeKey = key
 
-      if (showCheckbox && !hasKids) {
+      if (showCheckbox) {
+        const checkSlot = document.createElement('span')
+        checkSlot.className = 'web-hqml-tree-check'
+        checkSlot.style.cssText = 'display:flex;align-items:center;justify-content:center;flex:0 0 28px;height:100%'
         const cb = document.createElement('img')
         const checked = checkedSet.has(key)
         cb.src = checked ? checkOn : checkOff
-        cb.width = 10
-        cb.height = 10
+        cb.width = checkboxSize
+        cb.height = checkboxSize
         cb.alt = ''
         cb.addEventListener('click', (ev) => {
           ev.stopPropagation()
+          const next = !checkedSet.has(key)
+          // 分组勾选级联子节点，并发送完整 checkedKeys，供现有 HQS 回写可选状态。
+          function updateChecked(item) {
+            const itemKey = String(item[nodeKey] ?? '')
+            if (next) checkedSet.add(itemKey)
+            else checkedSet.delete(itemKey)
+            if (attrs['check-strictly'] !== 'true') {
+              for (const child of item[childrenField] || []) updateChecked(child)
+            }
+          }
+          updateChecked(node)
+          // 非严格模式下父节点由子节点汇总，避免叶子取消后分组仍显示全选。
+          function syncParents(items) {
+            for (const item of items) {
+              const children = item[childrenField] || []
+              if (!children.length) continue
+              syncParents(children)
+              const parentKey = String(item[nodeKey] ?? '')
+              if (children.every(child => checkedSet.has(String(child[nodeKey] ?? '')))) checkedSet.add(parentKey)
+              else checkedSet.delete(parentKey)
+            }
+          }
+          if (attrs['check-strictly'] !== 'true') syncParents(nodes)
+          for (const image of host.querySelectorAll('.web-hqml-tree-check img')) {
+            image.src = checkedSet.has(image.dataset.key) ? checkOn : checkOff
+          }
           if (onCheck) {
             callHandler(onCheck, {
-              detail: { key, checked: !checked, node },
+              detail: { key, label: node[labelField], checked: next, checkedKeys: [...checkedSet], node },
             })
           }
         })
-        row.appendChild(cb)
+        cb.dataset.key = key
+        checkSlot.appendChild(cb)
+        if (checkboxRight) row.appendChild(checkSlot)
+        else row.insertBefore(checkSlot, content)
       }
 
       row.addEventListener('click', () => {
+        // 有子节点：整行点击即可展开/折叠（不只点最前箭头）。
+        let rowExpandedToggled = false
+        if (expandOnRowClick && hasKids) {
+          rowExpandedToggled = toggleRowExpand(key, depth)
+          // 先把 currentKey 切到本行，避免仍指向子节点时 expandAncestorsOf 再次展开。
+          if (currentKeyModel) {
+            try {
+              pathSet(data, currentKeyModel, key)
+            } catch {
+              /* ignore */
+            }
+          }
+        }
         if (onSelect) {
           callHandler(onSelect, { detail: { key, node } })
         }
@@ -467,10 +717,23 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap)
             },
           })
         }
+        if (!rowExpandedToggled) return
+        // setData 会拆掉旧 host；在稳定 root 上找到同源 dataKey 的活 host 再刷。
+        const root =
+          ownerRoot || (host && host.closest && host.closest('.web-hqml-root')) || host
+        const safeKey = String(dataKey || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+        const liveHost =
+          (root &&
+            root.querySelector &&
+            root.querySelector(`.web-hqml-tree-host[data-tree-key="${safeKey}"]`)) ||
+          (host.isConnected ? host : null)
+        if (liveHost) {
+          renderTreeView(liveHost, attrs, data, callHandler, assetBase, assetBlobMap, treeStates, ownerRoot)
+        }
       })
 
       host.appendChild(row)
-      if (hasKids) walk(kids, depth + 1)
+      if (hasKids && isOpen) walk(kids, depth + 1)
     }
   }
 
@@ -562,7 +825,9 @@ function wireTabs(tabsEl, data, callHandler, onChange, modelKey, opts) {
       btn.className = 'web-hqml-tab-btn' + (name === active ? ' active' : '')
       // 契约：tab-width/tab-height 来自 <tabs> 属性；缺省仍保持可点尺寸。
       if (tabWidth) {
-        btn.style.minWidth = /px$/.test(tabWidth) ? tabWidth : `${tabWidth}px`
+        const w = /px$/.test(tabWidth) ? tabWidth : `${tabWidth}px`
+        btn.style.width = w
+        btn.style.minWidth = w
       } else {
         btn.style.minWidth = '72px'
       }
@@ -570,6 +835,9 @@ function wireTabs(tabsEl, data, callHandler, onChange, modelKey, opts) {
         const h = /px$/.test(tabHeight) ? tabHeight : `${tabHeight}px`
         btn.style.minHeight = h
         btn.style.height = h
+        // 声明高度包含内边距，避免浏览器默认按钮盒模型把 24px 页签撑高。
+        btn.style.paddingTop = '0'
+        btn.style.paddingBottom = '0'
       } else {
         btn.style.minHeight = '28px'
       }
@@ -648,10 +916,14 @@ function layoutFillHeight(root) {
  * @param {object} page
  * @param {HTMLElement} mount
  * @param {object} hqc
- * @param {{ assetBase?: string, hqa?: object, assetBlobMap?: Record<string, string> }} [opts]
+ * @param {{ assetBase?: string, hqa?: object, assetBlobMap?: Record<string, string>, bundleId?: string, styleElement?: HTMLStyleElement }} [opts]
+ * 页面选项；styleElement 在首次渲染前挂载，以便填充布局读取最终 HQSS 尺寸。
  */
 export function mountHqml(hqml, page, mount, hqc, opts) {
   mount.innerHTML = ''
+  mount.removeAttribute('data-pcbview-fallback')
+  // 样式必须先于 render/layoutFillHeight 生效，同时继续随挂载容器释放。
+  if (opts && opts.styleElement) mount.appendChild(opts.styleElement)
   // data 与 api.data 必须始终同一引用；宿主可通过 adoptData 接到 container.data，
   // 避免 ObjectBrowser 异步 reload 用旧副本把 show*/dimEnabled 盖回默认。
   let data = { ...(page.data || {}) }
@@ -659,8 +931,11 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
   const assetBase = (opts && opts.assetBase) || ''
   const assetBlobMap = (opts && opts.assetBlobMap) || null
   const hqa = (opts && opts.hqa) || page.hqa || null
+  const treeStates = new Map()
   const root = document.createElement('div')
   root.className = 'web-hqml-root'
+  root.dataset.hqmlScope = panelScope(mount)
+  if (opts && opts.bundleId) root.dataset.hqmlBundle = opts.bundleId
   root.style.height = '100%'
   root.style.overflow = 'auto'
   // 宿主深浅色写入根节点，供 LayerStack 等 HQSS [data-theme] 选择器。
@@ -988,11 +1263,12 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
       if (tag === 'tree-view') {
         const el = document.createElement('div')
         el.className = `${attrs.class || ''} web-hqml-tree-host`.trim()
+        el.dataset.treeKey = String(attrs.data || 'layerTree')
         if (fillHeight) el.dataset.hqmlFillHeight = 'true'
         el.style.flex = '1'
         el.style.minHeight = '0'
         el.style.overflow = 'auto'
-        renderTreeView(el, attrs, data, callHandler, assetBase, assetBlobMap)
+        renderTreeView(el, attrs, data, callHandler, assetBase, assetBlobMap, treeStates, root)
         stack[stack.length - 1].appendChild(el)
         continue
       }
@@ -1253,15 +1529,29 @@ function scopeHqss(cssText, scopeSel) {
    * @returns {string}
    */
   function scopeSelectors(selectors) {
-    return selectors
-      .split(',')
+    // 函数伪类与属性值内的逗号不是选择器分隔符，例如 :is(.a, .b)。
+    const parts = []
+    let start = 0
+    let depth = 0
+    let quote = ''
+    for (let i = 0; i < selectors.length; i++) {
+      const c = selectors[i]
+      if (c === '\\') { i++; continue }
+      if (quote) { if (c === quote) quote = ''; continue }
+      if (c === '"' || c === "'") { quote = c; continue }
+      if (c === '(' || c === '[') depth++
+      else if (c === ')' || c === ']') depth--
+      else if (c === ',' && depth === 0) { parts.push(selectors.slice(start, i)); start = i + 1 }
+    }
+    parts.push(selectors.slice(start))
+    return parts
       .map((raw) => {
-        const sel = raw.trim()
+        const sel = raw.trim().replace(/^(?:(?::root|html|body)\s+)+/, '')
         if (!sel) return ''
         // 页面变量落到挂载根，不再改写全局 :root / html / body
-        if (sel === ':root' || sel === 'html' || sel === 'body') return scope
         if (sel.startsWith(scope + ' ') || sel === scope) return sel
-        if (sel.startsWith(':root')) return scope + sel.slice(5)
+        const root = /^(?::root|html|body|\.web-hqml-root)(?=$|[\s.#\[:>+~])/.exec(sel)
+        if (root) return scope + sel.slice(root[0].length)
         return `${scope} ${sel}`
       })
       .filter(Boolean)
@@ -1343,6 +1633,19 @@ function scopeHqss(cssText, scopeSel) {
 }
 
 /**
+ * 为挂载容器保留稳定的样式标识；重开同一面板复用，同一 bundle 的不同实例互相隔离。
+ * @param {HTMLElement} mount 页面挂载容器，标识随该 DOM 容器存活。
+ * @returns {string} 仅含字母、数字和连字符的实例标识，可安全插入 CSS 属性选择器。
+ */
+function panelScope(mount) {
+  if (!mount.dataset.hqmlScope) {
+    const words = crypto.getRandomValues(new Uint32Array(2))
+    mount.dataset.hqmlScope = `panel-${words[0].toString(16)}-${words[1].toString(16)}`
+  }
+  return mount.dataset.hqmlScope
+}
+
+/**
  * 从插件包 URL 拉取 HQML + HQS 并挂载。
  * @param {string} base `/api/plugins/sample.leftpanel.demo/`
  * @param {string} bundleId `left_panel`
@@ -1354,6 +1657,7 @@ function scopeHqss(cssText, scopeSel) {
  */
 export async function openPluginPanel(base, bundleId, mount, hqc, i18n, loadText, extra) {
   const prefix = base.endsWith('/') ? base : base + '/'
+  const scopeId = panelScope(mount)
   const locale = resolvePanelLocale()
   const hqmlUrl = `${prefix}pages/${bundleId}/${bundleId}.hqml`
   const hqsUrl = `${prefix}pages/${bundleId}/${bundleId}.hqs`
@@ -1385,21 +1689,23 @@ export async function openPluginPanel(base, bundleId, mount, hqc, i18n, loadText
     loadBoth ? getText(otherI18nUrl, false) : Promise.resolve(''),
   ])
 
-  if (hqss) {
+  let panelStyle
+  {
     // 清掉历史无作用域全局 style，避免旧会话残留继续污染主壳
     const legacy = document.getElementById('web-hqml-style')
     if (legacy && legacy.parentNode) legacy.parentNode.removeChild(legacy)
-    // 按 bundle 独立 style，重复打开时覆盖而非无限追加
-    const styleId = `web-hqml-style-${String(bundleId || 'page').replace(/[^\w-]/g, '_')}`
+    // 样式属于挂载实例；同名 bundle 可同时打开，且重开空样式页会清除旧规则。
+    const styleId = `web-hqml-style-${scopeId}`
     let style = document.getElementById(styleId)
     if (!style) {
       style = document.createElement('style')
       style.id = styleId
       style.setAttribute('data-web-hqml-bundle', String(bundleId || ''))
-      document.head.appendChild(style)
     }
-    // 作用域限制在 .web-hqml-root，阻断对主壳 TAB / toolbar 的污染
-    style.textContent = scopeHqss(hqss, '.web-hqml-root')
+    // :where 不增加选择器优先级，保持 HQSS 与公共组件样式原有的覆盖关系。
+    const resolvedHqss = resolveStyleAssets(hqss, prefix, extra && extra.assetBlobMap)
+    style.textContent = scopeHqss(resolvedHqss, `.web-hqml-root:where([data-hqml-scope="${scopeId}"])`)
+    panelStyle = style
   }
 
   const fromFile = i18nText ? parseFlatYaml(i18nText) : {}
@@ -1517,6 +1823,8 @@ export async function openPluginPanel(base, bundleId, mount, hqc, i18n, loadText
   page.hqa = (extra && extra.hqa) || null
 
   const api = mountHqml(hqml, page, mount, hqc, {
+    bundleId,
+    styleElement: panelStyle,
     assetBase: prefix,
     hqa: page.hqa,
     assetBlobMap: (extra && extra.assetBlobMap) || null,

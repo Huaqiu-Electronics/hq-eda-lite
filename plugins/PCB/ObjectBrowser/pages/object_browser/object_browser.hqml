@@ -1,0 +1,475 @@
+<div class="object-browser-page">
+  <div class="object-type-row" style="display:flex;flex-direction:row">
+    <span class="object-type-label">{{ objectTypeLabel }}</span>
+    <select class="object-type-select" hq-model="objectType" on-change="onObjectTypeChange">
+      <option value="components">{{ componentsOptionText }}</option>
+      <option value="footprints">{{ footprintsOptionText }}</option>
+      <option value="groups">{{ groupsOptionText }}</option>
+      <option value="nets">{{ netsOptionText }}</option>
+      <option value="padstacks">{{ padstacksOptionText }}</option>
+    </select>
+  </div>
+
+  <div class="object-options" style="display:flex;flex-direction:column">
+    <div class="object-option-row" style="display:flex;flex-direction:row">
+      <div class="object-option">
+        <img
+          class="object-checkbox"
+          style="width:14px;height:14px"
+          src="{{ dimEnabled ? checkboxCheckedIcon : checkboxUncheckedIcon }}"
+          on-click="toggleOption"
+          data-option="dimEnabled" />
+        <p class="object-option-text">{{ dimLabel }}</p>
+      </div>
+      <div class="object-option">
+        <img
+          class="object-checkbox"
+          style="width:14px;height:14px"
+          src="{{ selectEnabled ? checkboxCheckedIcon : checkboxUncheckedIcon }}"
+          on-click="toggleOption"
+          data-option="selectEnabled" />
+        <p class="object-option-text">{{ selectLabel }}</p>
+      </div>
+    </div>
+    <div class="object-option-row" style="display:flex;flex-direction:row">
+      <div class="object-option">
+        <img
+          class="object-checkbox"
+          style="width:14px;height:14px"
+          src="{{ zoomEnabled ? checkboxCheckedIcon : checkboxUncheckedIcon }}"
+          on-click="toggleOption"
+          data-option="zoomEnabled" />
+        <p class="object-option-text">{{ zoomLabel }}</p>
+      </div>
+      <div class="object-option">
+        <img
+          class="object-checkbox"
+          style="width:14px;height:14px"
+          src="{{ clearSelectionEnabled ? checkboxCheckedIcon : checkboxUncheckedIcon }}"
+          on-click="toggleOption"
+          data-option="clearSelectionEnabled" />
+        <p class="object-option-text">{{ clearSelectionLabel }}</p>
+      </div>
+    </div>
+  </div>
+
+  <div hq-if="showComponents" class="components-view" style="display:flex;flex-direction:column">
+    <div class="component-section-header" style="display:flex;flex-direction:row">
+      <p
+        class="component-section-title"
+        style="flex-grow:1;flex-shrink:1;min-width:0"
+        show-overflow-tooltip="true">{{ componentTypesTitle }}</p>
+      <div
+        class="component-search-box"
+        style="position:relative;width:120px;height:24px;flex-grow:0;flex-shrink:0">
+        <input
+          class="component-search-input"
+          style="position:absolute;left:0;right:0;top:0;bottom:0;min-width:0"
+          type="text"
+          hq-model="componentTypeSearch"
+          bindinput="onSearchInput"
+          data-search="componentType" />
+        <div
+          class="component-search-icon"
+          style="position:absolute;right:3px;top:6px;width:12px;height:11px"></div>
+      </div>
+    </div>
+
+    <div class="component-vertical-spacer" style="height:8px"></div>
+
+    <virtual-table
+      class="component-type-table"
+      items="componentTypeRows"
+      row-height="28"
+      row-key="id"
+      selection-mode="single"
+      on-selection-change="onTreeTypeSelect"
+      data-kind="component"
+      resizable-columns="false"
+      fill-header-remainder="true"
+      header-visible="false"
+      grid-lines="true">
+      <table-column field="name" title=" " width="120" stretch="true" />
+      <table-column field="count" title=" " width="40" align="center" />
+    </virtual-table>
+
+    <div class="component-vertical-spacer" style="height:8px"></div>
+
+    <div class="component-section-header" style="display:flex;flex-direction:row">
+      <p
+        class="component-section-title"
+        style="flex-grow:1;flex-shrink:1;min-width:0"
+        show-overflow-tooltip="true">{{ componentsTitle }}</p>
+      <div
+        class="component-search-box"
+        style="position:relative;width:120px;height:24px;flex-grow:0;flex-shrink:0">
+        <input
+          class="component-search-input"
+          style="position:absolute;left:0;right:0;top:0;bottom:0;min-width:0"
+          type="text"
+          hq-model="componentNameSearch"
+          bindinput="onSearchInput"
+          data-search="componentName" />
+        <div
+          class="component-search-icon"
+          style="position:absolute;right:3px;top:6px;width:12px;height:11px"></div>
+      </div>
+    </div>
+
+    <div class="component-vertical-spacer" style="height:8px"></div>
+
+    <tree-view
+      class="component-tree"
+      data="componentTree"
+      node-key="id"
+      label-field="title"
+      children-field="children"
+      default-expand-all="false"
+      expand-icon-src="{{ componentTreeExpandIcon }}"
+      collapse-icon-src="{{ componentTreeCollapseIcon }}"
+      node-icon-field="icon"
+      node-icon-width="16"
+      node-icon-height="16"
+      highlight-current="true"
+      row-height="28"
+      indent="14"
+      height="fill"
+      bordered="true"
+      on-node-click="onPinNodeClick"
+      border-radius="0" />
+  </div>
+
+  <div hq-if="showFootprints" class="components-view footprints-view" style="display:flex;flex-direction:column">
+    <div class="component-section-header" style="display:flex;flex-direction:row">
+      <p
+        class="component-section-title"
+        style="flex-grow:1;flex-shrink:1;min-width:0"
+        show-overflow-tooltip="true">{{ footprintTypesTitle }}</p>
+      <div
+        class="component-search-box"
+        style="position:relative;width:120px;height:24px;flex-grow:0;flex-shrink:0">
+        <input
+          class="component-search-input"
+          style="position:absolute;left:0;right:0;top:0;bottom:0;min-width:0"
+          type="text"
+          hq-model="footprintTypeSearch"
+          bindinput="onSearchInput"
+          data-search="footprintType" />
+        <div
+          class="component-search-icon"
+          style="position:absolute;right:3px;top:6px;width:12px;height:11px"></div>
+      </div>
+    </div>
+
+    <div class="component-vertical-spacer" style="height:8px"></div>
+
+    <virtual-table
+      class="component-type-table"
+      items="footprintTypeRows"
+      row-height="28"
+      row-key="id"
+      selection-mode="single"
+      on-selection-change="onTreeTypeSelect"
+      data-kind="footprint"
+      resizable-columns="false"
+      fill-header-remainder="true"
+      header-visible="false"
+      grid-lines="true">
+      <table-column field="name" title=" " width="120" stretch="true" />
+      <table-column field="count" title=" " width="40" align="center" />
+    </virtual-table>
+
+    <div class="component-vertical-spacer" style="height:8px"></div>
+
+    <div class="component-section-header" style="display:flex;flex-direction:row">
+      <p
+        class="component-section-title"
+        style="flex-grow:1;flex-shrink:1;min-width:0"
+        show-overflow-tooltip="true">{{ footprintsTitle }}</p>
+      <div
+        class="component-search-box"
+        style="position:relative;width:120px;height:24px;flex-grow:0;flex-shrink:0">
+        <input
+          class="component-search-input"
+          style="position:absolute;left:0;right:0;top:0;bottom:0;min-width:0"
+          type="text"
+          hq-model="footprintNameSearch"
+          bindinput="onSearchInput"
+          data-search="footprintName" />
+        <div
+          class="component-search-icon"
+          style="position:absolute;right:3px;top:6px;width:12px;height:11px"></div>
+      </div>
+    </div>
+
+    <div class="component-vertical-spacer" style="height:8px"></div>
+
+    <tree-view
+      class="component-tree"
+      data="footprintTree"
+      node-key="id"
+      label-field="title"
+      children-field="children"
+      default-expand-all="false"
+      expand-icon-src="{{ componentTreeExpandIcon }}"
+      collapse-icon-src="{{ componentTreeCollapseIcon }}"
+      node-icon-field="icon"
+      node-icon-width="16"
+      node-icon-height="16"
+      highlight-current="true"
+      row-height="28"
+      indent="14"
+      height="fill"
+      bordered="true"
+      on-node-click="onPinNodeClick"
+      border-radius="0" />
+  </div>
+  <div hq-if="showGroups" class="components-view groups-view" style="display:flex;flex-direction:column">
+    <div class="component-section-header" style="display:flex;flex-direction:row">
+      <p
+        class="component-section-title"
+        style="flex-grow:1;flex-shrink:1;min-width:0"
+        show-overflow-tooltip="true">{{ groupTypesTitle }}</p>
+      <div
+        class="component-search-box"
+        style="position:relative;width:120px;height:24px;flex-grow:0;flex-shrink:0">
+        <input
+          class="component-search-input"
+          style="position:absolute;left:0;right:0;top:0;bottom:0;min-width:0"
+          type="text"
+          hq-model="groupTypeSearch"
+          bindinput="onSearchInput"
+          data-search="groupType" />
+        <div
+          class="component-search-icon"
+          style="position:absolute;right:3px;top:6px;width:12px;height:11px"></div>
+      </div>
+    </div>
+
+    <div class="component-vertical-spacer" style="height:8px"></div>
+
+    <virtual-table
+      class="component-type-table"
+      items="groupTypeRows"
+      on-cell-click="onGroupCellClick"
+      row-height="28"
+      row-key="id"
+      selection-mode="single"
+      resizable-columns="false"
+      fill-header-remainder="true"
+      header-visible="false"
+      grid-lines="true">
+      <table-column field="name" title=" " width="120" stretch="true" />
+      <table-column field="count" title=" " width="40" align="center" />
+    </virtual-table>
+  </div>
+  <div hq-if="showNets" class="components-view nets-view" style="display:flex;flex-direction:column">
+    <div class="component-section-header" style="display:flex;flex-direction:row">
+      <p
+        class="component-section-title"
+        style="flex-grow:1;flex-shrink:1;min-width:0"
+        show-overflow-tooltip="true">{{ netTypesTitle }}</p>
+      <div
+        class="component-search-box"
+        style="position:relative;width:120px;height:24px;flex-grow:0;flex-shrink:0">
+        <input
+          class="component-search-input"
+          style="position:absolute;left:0;right:0;top:0;bottom:0;min-width:0"
+          type="text"
+          hq-model="netTypeSearch"
+          bindinput="onSearchInput"
+          data-search="netType" />
+        <div
+          class="component-search-icon"
+          style="position:absolute;right:3px;top:6px;width:12px;height:11px"></div>
+      </div>
+    </div>
+
+    <div class="component-vertical-spacer" style="height:8px"></div>
+
+    <virtual-table
+      class="component-type-table"
+      items="netTypeRows"
+      row-height="28"
+      row-key="id"
+      selection-mode="single"
+      on-selection-change="onTreeTypeSelect"
+      data-kind="net"
+      resizable-columns="false"
+      fill-header-remainder="true"
+      header-visible="false"
+      grid-lines="true">
+      <table-column field="name" title=" " width="120" stretch="true" />
+      <table-column field="count" title=" " width="40" align="center" />
+    </virtual-table>
+
+    <div class="component-vertical-spacer" style="height:8px"></div>
+
+    <div class="component-section-header" style="display:flex;flex-direction:row">
+      <p
+        class="component-section-title"
+        style="flex-grow:1;flex-shrink:1;min-width:0"
+        show-overflow-tooltip="true">{{ netsTitle }}</p>
+      <div
+        class="component-search-box"
+        style="position:relative;width:120px;height:24px;flex-grow:0;flex-shrink:0">
+        <input
+          class="component-search-input"
+          style="position:absolute;left:0;right:0;top:0;bottom:0;min-width:0"
+          type="text"
+          hq-model="netNameSearch"
+          bindinput="onSearchInput"
+          data-search="netName" />
+        <div
+          class="component-search-icon"
+          style="position:absolute;right:3px;top:6px;width:12px;height:11px"></div>
+      </div>
+    </div>
+
+    <div class="component-vertical-spacer" style="height:8px"></div>
+
+    <tree-view
+      class="component-tree"
+      data="netTree"
+      node-key="id"
+      label-field="title"
+      children-field="children"
+      default-expand-all="false"
+      expand-icon-src="{{ componentTreeExpandIcon }}"
+      collapse-icon-src="{{ componentTreeCollapseIcon }}"
+      node-icon-field="icon"
+      node-icon-width="16"
+      node-icon-height="16"
+      highlight-current="true"
+      event-node-slim="true"
+      row-height="28"
+      indent="14"
+      height="fill"
+      bordered="true"
+      border-radius="0"
+      on-node-click="onNetNodeClick" />
+  </div>
+  <div hq-if="showPadstacks" class="components-view padstacks-view" style="display:flex;flex-direction:column">
+    <div class="component-section-header" style="display:flex;flex-direction:row">
+      <p
+        class="component-section-title"
+        style="flex-grow:1;flex-shrink:1;min-width:0"
+        show-overflow-tooltip="true">{{ padstackTypesTitle }}</p>
+      <div
+        class="component-search-box"
+        style="position:relative;width:120px;height:24px;flex-grow:0;flex-shrink:0">
+        <input
+          class="component-search-input"
+          style="position:absolute;left:0;right:0;top:0;bottom:0;min-width:0"
+          type="text"
+          hq-model="padstackTypeSearch"
+          bindinput="onSearchInput"
+          data-search="padstackType" />
+        <div
+          class="component-search-icon"
+          style="position:absolute;right:3px;top:6px;width:12px;height:11px"></div>
+      </div>
+    </div>
+
+    <div class="component-vertical-spacer" style="height:8px"></div>
+
+    <virtual-table
+      class="component-type-table"
+      items="padstackTypeRows"
+      row-height="28"
+      row-key="id"
+      selection-mode="single"
+      on-selection-change="onPadTypeSelect"
+      resizable-columns="false"
+      horizontal-scrollbar-policy="never"
+      fill-header-remainder="true"
+      header-visible="false"
+      grid-lines="true">
+      <table-column field="name" title=" " width="120" stretch="true" />
+      <table-column field="count" title=" " width="40" align="center" />
+    </virtual-table>
+
+    <div class="component-vertical-spacer" style="height:8px"></div>
+
+    <div class="component-section-header" style="display:flex;flex-direction:row">
+      <p
+        class="component-section-title"
+        style="flex-grow:1;flex-shrink:1;min-width:0"
+        show-overflow-tooltip="true">{{ padstacksTitle }}</p>
+      <div
+        class="component-search-box"
+        style="position:relative;width:120px;height:24px;flex-grow:0;flex-shrink:0">
+        <input
+          class="component-search-input"
+          style="position:absolute;left:0;right:0;top:0;bottom:0;min-width:0"
+          type="text"
+          hq-model="padstackNameSearch"
+          bindinput="onSearchInput"
+          data-search="padstackName" />
+        <div
+          class="component-search-icon"
+          style="position:absolute;right:3px;top:6px;width:12px;height:11px"></div>
+      </div>
+    </div>
+
+    <div class="component-vertical-spacer" style="height:8px"></div>
+
+    <virtual-table
+      class="component-type-table"
+      items="padstackRows"
+      row-height="28"
+      row-key="id"
+      selection-mode="single"
+      on-selection-change="onPadstackSelect"
+      resizable-columns="false"
+      horizontal-scrollbar-policy="never"
+      fill-header-remainder="true"
+      header-visible="false"
+      grid-lines="true">
+      <table-column field="name" title=" " width="120" stretch="true" />
+      <table-column field="count" title=" " width="40" align="center" />
+    </virtual-table>
+
+    <div class="component-vertical-spacer" style="height:8px"></div>
+
+    <div class="component-section-header" style="display:flex;flex-direction:row">
+      <p
+        class="component-section-title"
+        style="flex-grow:1;flex-shrink:1;min-width:0"
+        show-overflow-tooltip="true">{{ padstackInstancesTitle }}</p>
+      <div
+        class="component-search-box"
+        style="position:relative;width:120px;height:24px;flex-grow:0;flex-shrink:0">
+        <input
+          class="component-search-input"
+          style="position:absolute;left:0;right:0;top:0;bottom:0;min-width:0"
+          type="text"
+          hq-model="padstackInstanceSearch"
+          bindinput="onSearchInput"
+          data-search="padstackInstance" />
+        <div
+          class="component-search-icon"
+          style="position:absolute;right:3px;top:6px;width:12px;height:11px"></div>
+      </div>
+    </div>
+
+    <div class="component-vertical-spacer" style="height:8px"></div>
+
+    <virtual-table
+      class="component-type-table padstack-instance-table"
+      style="flex-grow:1;flex-shrink:1;min-height:160px"
+      items="padstackInstanceRows"
+      row-height="28"
+      row-key="id"
+      selection-mode="single"
+      on-selection-change="onPadstackInstanceSelect"
+      resizable-columns="false"
+      horizontal-scrollbar-policy="never"
+      fill-header-remainder="true"
+      header-visible="false"
+      grid-lines="true">
+      <table-column field="index" title=" " width="40" align="center" />
+      <table-column field="name" title=" " width="120" stretch="true" />
+    </virtual-table>
+  </div>
+</div>

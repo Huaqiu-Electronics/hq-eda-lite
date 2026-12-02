@@ -6,6 +6,7 @@
     "outDir": "dist",
     "rootDir": ".",
     "strict": false,
+    "allowJs": true,
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true,
@@ -14,6 +15,6 @@
     "resolveJsonModule": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "orm/**/*.ts", "bin/**/*.ts", "scripts/gen-python-client.ts"],
+  "include": ["src/**/*.ts", "src/**/*.js", "orm/**/*.ts", "bin/**/*.ts", "scripts/gen-python-client.ts"],
   "exclude": ["node_modules", "dist", "plugins", "web", "client", "samples"]
 }

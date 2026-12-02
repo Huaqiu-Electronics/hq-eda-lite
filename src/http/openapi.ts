@@ -80,7 +80,8 @@ function buildOpenApi(opts) {
         sampleSchStatus +
         "\n\n" +
         "PCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\n" +
-        "Sch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。",
+        "Sch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。\n" +
+        "单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
       version,
     },
     servers: [{ url: "/", description: "本机 hqpcb-lite" }],
@@ -279,6 +280,133 @@ function buildOpenApi(opts) {
           summary: "放弃同一工程全部未保存修改，所有共享会话恢复磁盘版本",
           parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
           responses: { "200": { description: "已放弃" }, "403": { description: "需可写的 .hqpcbx 会话" }, "404": { description: "未知会话" } },
+        },
+      },
+      "/api/session/{id}/export/html": {
+        post: {
+          tags: ["session"],
+          summary: "导出单一自包含 HTML（PCB 或 Sch）",
+          description:
+            "先 `POST /api/session` 打开板文件，再对本接口导出。" +
+            "PCB 嵌入 scene+viewer；Sch 嵌入 scene+schview（离线无 HQML dock）。" +
+            "有 `out` 时写盘返回 JSON；无 `out` 时直接下载 HTML。",
+          parameters: [
+            {
+              name: "id",
+              in: "path",
+              required: true,
+              schema: { type: "string" },
+            },
+          ],
+          requestBody: {
+            required: false,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    out: {
+                      type: "string",
+                      description: "绝对路径 .html",
+                      example: "/tmp/music.sch.html",
+                    },
+                    theme: { type: "string", enum: ["light", "dark"] },
+                    lang: { type: "string", enum: ["zh", "en"] },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description: "有 out → JSON；无 out → HTML 附件",
+              content: {
+                "application/json": { schema: { type: "object" } },
+                "text/html": {
+                  schema: { type: "string", format: "binary" },
+                },
+              },
+            },
+            "400": { description: "参数错误" },
+            "404": { description: "未知会话" },
+            "500": { description: "导出失败" },
+          },
+        },
+      },
+      "/api/pcb/html": {
+        post: {
+          tags: ["pcb"],
+          summary: "导出 PCB 单一 HTML",
+          description:
+            "优先 `session=`；也可用 `path=`。等价于会话 export/html（仅板文件）。",
+          requestBody: {
+            required: false,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    session: { type: "string" },
+                    path: { type: "string", example: sample },
+                    out: { type: "string", example: "/tmp/board.pcb.html" },
+                    theme: { type: "string", enum: ["light", "dark"] },
+                    lang: { type: "string", enum: ["zh", "en"] },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description: "有 out → JSON；无 out → HTML",
+              content: {
+                "application/json": { schema: { type: "object" } },
+                "text/html": {
+                  schema: { type: "string", format: "binary" },
+                },
+              },
+            },
+            "400": { description: "缺参数 / 非板文件" },
+            "500": { description: "导出失败" },
+          },
+        },
+      },
+      "/api/sch/html": {
+        post: {
+          tags: ["sch"],
+          summary: "导出 Sch 单一 HTML",
+          description:
+            "优先 `session=`；也可用 `path=`。仅 `.HQSch`。",
+          requestBody: {
+            required: false,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    session: { type: "string" },
+                    path: { type: "string", example: sampleSch },
+                    out: { type: "string", example: "/tmp/music.sch.html" },
+                    theme: { type: "string", enum: ["light", "dark"] },
+                    lang: { type: "string", enum: ["zh", "en"] },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description: "有 out → JSON；无 out → HTML",
+              content: {
+                "application/json": { schema: { type: "object" } },
+                "text/html": {
+                  schema: { type: "string", format: "binary" },
+                },
+              },
+            },
+            "400": { description: "缺参数 / 非 .hqsch" },
+            "500": { description: "导出失败" },
+          },
         },
       },
       "/api/pcb/scene": {

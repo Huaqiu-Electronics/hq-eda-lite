@@ -23,7 +23,7 @@ import {
 } from './webview/property.js'
 import { createPanels } from './panels.js'
 import { createWebGoWasmHost } from './webview/webGoWasm.js'
-import { createWebJsPluginHost } from './webview/webJsPlugin.js'
+import { createWebJsPluginHost } from './webview/webJsPlugin.js?v=prop-filter-1'
 
 const I18N = {
   zh: {
@@ -743,8 +743,33 @@ async function main() {
     }
   }
 
+  /** 层显示「灰度显示」：boot 侧缓存，避免仅依赖插件闭包 / __PCBVIEW__ 时漏刷。 */
+  let viewGrayPaint = false
+
+  function readViewGray() {
+    if (viewGrayPaint) return true
+    try {
+      if (jsPluginHost?.getViewGray?.()) return true
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (typeof window !== 'undefined' && window.__PCBVIEW__ && window.__PCBVIEW__.viewGray) return true
+    } catch {
+      /* ignore */
+    }
+    return false
+  }
+
   function paint() {
     if (mode !== '2d' || !canvas || !scene) return
+    const gray = readViewGray()
+    // CSS 滤镜兜底：WebGL uniform 漏传时画布仍立刻变灰，效果与桌面灰度一致可感知。
+    try {
+      canvas.style.filter = gray ? 'grayscale(1)' : 'none'
+    } catch {
+      /* ignore */
+    }
     rn.draw({
       canvas,
       scene,
@@ -773,6 +798,7 @@ async function main() {
       selectedKeys,
       hoverKey,
       highlightNet,
+      gray,
       // 变暗：有高亮网络或已选对象时压暗其余（对齐桌面 setDimUnselected）。
       dim: !!panels?.state?.ob?.dim && (selectedKeys.size > 0 || !!highlightNet),
     })
@@ -1742,6 +1768,17 @@ async function main() {
           if (canvas) canvas.style.background = hex
           applyChrome()
         },
+        onViewGray: (on) => {
+          viewGrayPaint = !!on
+          try {
+            if (typeof window !== 'undefined') {
+              window.__PCBVIEW__ = Object.assign({}, window.__PCBVIEW__ || {}, { viewGray: !!on })
+            }
+          } catch {
+            /* ignore */
+          }
+          schedulePaint()
+        },
         onCurrentLayer: (id) => {
           setStatus((lang === 'en' ? 'Current layer: ' : '当前层: ') + id)
         },
@@ -1796,13 +1833,21 @@ async function main() {
           panelsHost.pluginProps = false
         }
       }
-      try {
-        await jsPluginHost.startObjectBrowser()
-      } catch (be) {
-        console.warn('[boot] ObjectBrowser plugin', be)
-        setStatus('ObjectBrowser: ' + (be?.message || be))
-        const hqmlOk = !!(browserMount && browserMount.querySelector('.web-hqml-root'))
-        panelsHost.pluginBrowser = !!(hqmlOk || jsPluginHost?.isObjectBrowserStarted?.())
+      const hasObEmbed = !!(
+        cfg.jsPluginStaticGzip &&
+        cfg.jsPluginStaticGzip['builtin.object_browser']
+      )
+      if (browserMount && (!offlinePack || hasObEmbed)) {
+        try {
+          await jsPluginHost.startObjectBrowser()
+        } catch (be) {
+          console.warn('[boot] ObjectBrowser plugin', be)
+          if (!offlinePack) {
+            setStatus('ObjectBrowser: ' + (be?.message || be))
+          }
+          const hqmlOk = !!(browserMount && browserMount.querySelector('.web-hqml-root'))
+          panelsHost.pluginBrowser = !!(hqmlOk || jsPluginHost?.isObjectBrowserStarted?.())
+        }
       }
       jsPluginHost.notifyChrome?.({ theme, lang })
       return true
@@ -1875,7 +1920,16 @@ async function main() {
     } else if (offlinePack && !pluginOk) {
       panelsHost.pluginProps = false
     }
-    if (jsPluginHost && !jsPluginHost.isObjectBrowserStarted?.()) {
+    const hasObEmbed = !!(
+      cfg.jsPluginStaticGzip &&
+      cfg.jsPluginStaticGzip['builtin.object_browser']
+    )
+    if (
+      jsPluginHost &&
+      !jsPluginHost.isObjectBrowserStarted?.() &&
+      ($('#panel-browser') || document.getElementById('panel-browser')) &&
+      (!offlinePack || hasObEmbed)
+    ) {
       try {
         await jsPluginHost.startObjectBrowser()
       } catch (be) {

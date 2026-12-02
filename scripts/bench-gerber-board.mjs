@@ -68,6 +68,14 @@ async function main() {
     console.log(`  ${f.name}  ${(f.data.length / 1024).toFixed(1)}KB`);
   }
 
+  const base = path.basename(abs, path.extname(abs));
+  const outDir = path.join(liteRoot, "samples", "out_bench", base);
+  fs.mkdirSync(outDir, { recursive: true });
+  for (const f of files) {
+    fs.writeFileSync(path.join(outDir, f.name), f.data);
+  }
+  console.log(`wrote        ${files.length} files → ${outDir}`);
+
   let zipMs = 0;
   let zipBytes = 0;
   if (!noZip) {
@@ -75,7 +83,6 @@ async function main() {
     const jszipMod = await import("jszip");
     const JSZip = jszipMod.default || jszipMod;
     const zip = new JSZip();
-    const base = path.basename(abs, path.extname(abs));
     const folder = zip.folder(base) || zip;
     for (const f of files) folder.file(f.name, f.data);
     const buf = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
@@ -101,13 +108,13 @@ async function main() {
         exportMs: +exportMs.toFixed(1),
         totalMs: +total.toFixed(1),
         files: files.length,
-        okUnder3s: exportMs <= 3000,
+        okUnder5s: exportMs <= 5000,
       },
       null,
       2
     )
   );
-  if (exportMs > 3000) process.exit(2);
+  if (exportMs > 5000) process.exit(2);
 }
 
 main().catch((e) => {

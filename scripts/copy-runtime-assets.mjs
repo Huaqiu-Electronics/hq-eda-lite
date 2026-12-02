@@ -410,6 +410,18 @@ function main() {
     console.log("  ok " + job.name + " -> dist/" + job.name);
   }
 
+  // 兜底：src/service 下原生 JS（如 ConstraintsService.js）须出现在 dist，供已编译 index 引用。
+  const serviceSrc = path.join(LITE_ROOT, "src", "service");
+  const serviceDst = path.join(DIST, "src", "service");
+  if (fs.existsSync(serviceSrc)) {
+    fs.mkdirSync(serviceDst, { recursive: true });
+    for (const name of fs.readdirSync(serviceSrc)) {
+      if (!name.endsWith(".js")) continue;
+      fs.copyFileSync(path.join(serviceSrc, name), path.join(serviceDst, name));
+      console.log("  ok src/service/" + name);
+    }
+  }
+
   const openapi = path.join(LITE_ROOT, "openapi.json");
   if (fs.existsSync(openapi)) {
     fs.copyFileSync(openapi, path.join(DIST, "openapi.json"));

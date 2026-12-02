@@ -64,9 +64,8 @@
 }
 
 .select-filter-button:active,
-.select-filter-button.selected,
-.select-filter-button[selected="true"],
-.select-filter-button[selected] {
+.select-filter-button:selected,
+.select-filter-button.selected {
   background-color: var(--hq-tab-selected-bg);
   color: var(--hqml-button-selected-color);
 }

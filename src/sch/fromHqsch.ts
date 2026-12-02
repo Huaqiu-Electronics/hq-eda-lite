@@ -29,13 +29,23 @@ import type {
   SchTextBaseline,
 } from "./types";
 
+/** fid → 字高（设计 mil；ftable (h) 取绝对值）。 */
+type FontTable = Map<number, number>;
+
 type SymGeom = {
   name: string;
   lines: { a: Pt; b: Pt; color?: string }[];
   rects: { a: Pt; b: Pt; color?: string; filled?: boolean }[];
   ellipses: { a: Pt; b: Pt; color?: string }[];
   polys: { pts: Pt[]; color?: string; closed?: boolean }[];
-  pins: { start: Pt; hot: Pt; name: string }[];
+  pins: {
+    start: Pt;
+    hot: Pt;
+    name: string;
+    number: string;
+    pos: number;
+    type: number;
+  }[];
   texts: {
     at: Pt;
     text: string;
@@ -43,15 +53,23 @@ type SymGeom = {
     align?: SchTextAlign;
     baseline?: SchTextBaseline;
   }[];
+  bitmaps: { a: Pt; b: Pt; src: string }[];
   bbox: { a: Pt; b: Pt } | null;
   pinNamesVisible: boolean;
+  pinNumbersVisible: boolean;
+};
+
+type PackageCell = {
+  nview: SymGeom;
+  /** pin pos → 物理管脚号（来自 cell/phy pinnum）。 */
+  pinNumByPos: Map<number, string>;
 };
 
 type PackageDef = {
   name: string;
   lib: string;
   homo: boolean;
-  cells: { nview: SymGeom }[];
+  cells: PackageCell[];
 };
 
 type DesignCache = {
@@ -93,7 +111,7 @@ function themeColors(dark: boolean): ThemeColors {
       };
 }
 
-/** 深色主题下过暗的文件色抬亮，避免看不见。 */
+/** 深色主题下过暗的文件色抬亮，避免看不见。近黑直接换 fallback（墨色/线色）。 */
 function adaptColor(hex: string | null | undefined, dark: boolean, fallback: string): string {
   if (!hex) return fallback;
   if (!dark) return hex;
@@ -105,7 +123,9 @@ function adaptColor(hex: string | null | undefined, dark: boolean, fallback: str
   const b = n & 255;
   const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
   if (lum >= 0.45) return hex;
-  const lift = (c: number) => Math.min(255, Math.round(c + (255 - c) * 0.55));
+  // 设计里常见 (c 0 0 0 *) 黑线：抬成灰仍偏暗，直接用主题墨色。
+  if (lum < 0.18) return fallback;
+  const lift = (c: number) => Math.min(255, Math.round(c + (255 - c) * 0.72));
   const rr = lift(r).toString(16).padStart(2, "0");
   const gg = lift(g).toString(16).padStart(2, "0");
   const bb = lift(b).toString(16).padStart(2, "0");
@@ -243,15 +263,39 @@ type PartDisp = {
   showVal: boolean;
   refOff: Pt | null;
   valOff: Pt | null;
+  refAlign: SchTextAlign;
+  valAlign: SchTextAlign;
+  refFontHt: number;
+  valFontHt: number;
 };
 
-function parsePartDisplay(part: SList, ref: string, value: string): PartDisp {
+function parsePartDisplay(
+  part: SList,
+  ref: string,
+  value: string,
+  fonts: FontTable
+): PartDisp {
   let showRef = !!ref && !ref.startsWith("$");
   let showVal = !!value && !value.startsWith("$") && value.length <= 32;
   let refOff: Pt | null = null;
   let valOff: Pt | null = null;
+  let refAlign: SchTextAlign = "left";
+  let valAlign: SchTextAlign = "left";
+  let refFontHt = 8;
+  let valFontHt = 8;
   const attrs = child(part, "attrs");
-  if (!attrs) return { showRef, showVal, refOff, valOff };
+  if (!attrs) {
+    return {
+      showRef,
+      showVal,
+      refOff,
+      valOff,
+      refAlign,
+      valAlign,
+      refFontHt,
+      valFontHt,
+    };
+  }
   for (const aNode of attrs.kids) {
     if (!isList(aNode) || aNode.tag !== "attr") continue;
     const name = typeof aNode.kids[0] === "string" ? aNode.kids[0] : "";
@@ -269,16 +313,32 @@ function parsePartDisplay(part: SList, ref: string, value: string): PartDisp {
     if (name === "Part Reference" || name === "Reference") {
       showRef = dt !== 0 && !!ref && !ref.startsWith("$");
       if (at) refOff = at;
+      refAlign = tjToAlign(numChild(aNode, "tj", 0));
+      refFontHt = resolveFontHt(aNode, fonts, null, null, 8);
     } else if (name === "Value") {
       showVal =
         dt !== 0 && !!value && !value.startsWith("$") && value.length <= 32;
       if (at) valOff = at;
+      valAlign = tjToAlign(numChild(aNode, "tj", 0));
+      valFontHt = resolveFontHt(aNode, fonts, null, null, 8);
     }
   }
-  return { showRef, showVal, refOff, valOff };
+  return {
+    showRef,
+    showVal,
+    refOff,
+    valOff,
+    refAlign,
+    valAlign,
+    refFontHt,
+    valFontHt,
+  };
 }
 
-/** 实例属性局部偏移 → 预览坐标（对齐 SchDtoBuild）。 */
+/**
+ * 实例属性局部偏移 → 预览坐标（对齐 SchDtoBuild）。
+ * attr(at) 是文本框顶角；绘制须用 textBaseline=top，勿用 alphabetic（会整体上偏约字高）。
+ */
 function partAttrPreview(partAt: Pt, off: Pt): Pt {
   return { x: partAt.x + off.x, y: flipY(partAt.y - off.y) };
 }
@@ -291,7 +351,49 @@ function parsePointList(list: SList | null): Pt | null {
   return { x, y };
 }
 
-function readGeomInto(sym: SymGeom, node: SList) {
+/** 读根 (ftable (f N (h H) ...))；负 h 取绝对值（GDI 字符高约定）。 */
+function parseFontTable(root: SList): FontTable {
+  const out: FontTable = new Map();
+  const ft = child(root, "ftable");
+  if (!ft) return out;
+  for (const k of ft.kids) {
+    if (!isList(k) || k.tag !== "f") continue;
+    const id = Number(k.kids[0]);
+    if (!Number.isFinite(id)) continue;
+    const hRaw = numChild(k, "h", 0);
+    const h = Math.abs(hRaw);
+    if (h > 0 && h <= 400) out.set(id, h);
+  }
+  return out;
+}
+
+/**
+ * 字高：优先 fid→ftable（对齐华秋编辑器），否则文本框高，再否则 8。
+ * SchDtoBuild 偏爱框高会把 Title 标签撑得过大。
+ */
+function resolveFontHt(
+  node: SList,
+  fonts: FontTable,
+  min: Pt | null,
+  max: Pt | null,
+  fallback = 8
+): number {
+  const fidNode = child(node, "fid");
+  if (fidNode && typeof fidNode.kids[0] === "string") {
+    const id = Number(fidNode.kids[0]);
+    if (Number.isFinite(id) && fonts.has(id)) {
+      const h = fonts.get(id)!;
+      if (h >= 2 && h <= 400) return h;
+    }
+  }
+  if (min && max) {
+    const rh = Math.abs(max.y - min.y);
+    if (rh >= 2 && rh <= 400) return Math.min(rh, 12);
+  }
+  return fallback;
+}
+
+function readGeomInto(sym: SymGeom, node: SList, fonts: FontTable) {
   if (node.tag === "line") {
     const a = pointChild(node, "start");
     const b = pointChild(node, "end");
@@ -364,24 +466,33 @@ function readGeomInto(sym: SymGeom, node: SList) {
     return;
   }
   if (node.tag === "text") {
-    // at/min 为文本框角点（符号本地 Y 向下）；有 min/max 时锚在顶部。
+    // at/min 为文本框角点；有 min/max 时锚在顶部。
     const min = pointChild(node, "min");
     const max = pointChild(node, "max");
     const at = pointChild(node, "at") || min;
     const s = atomChild(node, "s") || "";
     if (at && s) {
-      let fontHt = 8;
-      if (min && max) {
-        const h = Math.abs(max.y - min.y);
-        if (h >= 2 && h <= 400) fontHt = h;
-      }
       const tj = numChild(node, "tj", 0);
       sym.texts.push({
         at: min || at,
         text: s,
-        fontHt,
+        fontHt: resolveFontHt(node, fonts, min, max, 8),
         align: tjToAlign(tj),
         baseline: min && max ? "top" : "alphabetic",
+      });
+    }
+    return;
+  }
+  if (node.tag === "bitmap") {
+    const a = pointChild(node, "min");
+    const b = pointChild(node, "max");
+    const b64 = atomChild(node, "b64") || "";
+    if (a && b && b64) {
+      const compact = b64.replace(/\s+/g, "");
+      sym.bitmaps.push({
+        a,
+        b,
+        src: "data:image/png;base64," + compact,
       });
     }
     return;
@@ -390,11 +501,81 @@ function readGeomInto(sym: SymGeom, node: SList) {
     const start = pointChild(node, "start");
     const hot = pointChild(node, "hot");
     const name = atomChild(node, "nm") || "";
-    if (start && hot) sym.pins.push({ start, hot, name });
+    const pos = numChild(node, "pos", 0);
+    const type = numChild(node, "type", 0);
+    let number = pos > 0 ? String(pos) : "";
+    const attrs = child(node, "attrs");
+    if (attrs) {
+      for (const aNode of attrs.kids) {
+        if (!isList(aNode) || aNode.tag !== "attr") continue;
+        const key = typeof aNode.kids[0] === "string" ? aNode.kids[0] : "";
+        if (key !== "PinNumber") continue;
+        const val = typeof aNode.kids[1] === "string" ? aNode.kids[1].trim() : "";
+        if (val) number = val;
+      }
+    }
+    if (start && hot) sym.pins.push({ start, hot, name, number, pos, type });
   }
 }
 
-function parseSymbol(node: SList): SymGeom {
+/** hot 相对 start 的朝外方向（页坐标，Y 向下）。 */
+function pinOutwardSide(
+  start: Pt,
+  hot: Pt
+): "left" | "right" | "up" | "down" {
+  const dx = hot.x - start.x;
+  const dy = hot.y - start.y;
+  if (Math.abs(dx) >= Math.abs(dy)) return dx < 0 ? "left" : "right";
+  return dy < 0 ? "up" : "down";
+}
+
+function parsePhyPinNums(phy: SList | null): Map<number, string> {
+  const map = new Map<number, string>();
+  if (!phy) return map;
+  for (const pn of children(phy, "pinnum")) {
+    const num = pn.kids[0] != null ? String(pn.kids[0]).trim() : "";
+    const pos = Number(pn.kids[1]);
+    if (!num || !isFinite(pos) || pos <= 0) continue;
+    map.set(pos | 0, num);
+  }
+  return map;
+}
+
+function resolvePinNumber(
+  pin: { pos: number; number: string },
+  pinNumByPos?: Map<number, string> | null
+): string {
+  if (pinNumByPos && pin.pos > 0 && pinNumByPos.has(pin.pos)) {
+    return String(pinNumByPos.get(pin.pos));
+  }
+  return pin.number || (pin.pos > 0 ? String(pin.pos) : "");
+}
+
+/** HQSch pin (type) → 属性面板文案。 */
+function pinTypeLabel(type: number): string {
+  switch (type | 0) {
+    case 0:
+      return "Input";
+    case 1:
+      return "Bidirectional";
+    case 2:
+      return "Output";
+    case 3:
+      return "OpenCollector";
+    case 4:
+      return "Passive";
+    case 5:
+      return "HiZ";
+    case 6:
+      return "OpenEmitter";
+    case 7:
+      return "Power";
+    default:
+      return String(type);
+  }
+}
+
+function parseSymbol(node: SList, fonts: FontTable): SymGeom {
   const name = listName(node);
   const sym: SymGeom = {
     name,
@@ -404,8 +585,10 @@ function parseSymbol(node: SList): SymGeom {
     polys: [],
     pins: [],
     texts: [],
+    bitmaps: [],
     bbox: null,
     pinNamesVisible: numChild(node, "pinnamevis", 1) !== 0,
+    pinNumbersVisible: numChild(node, "pinnumvis", 1) !== 0,
   };
   const bbox = child(node, "bbox");
   if (bbox) {
@@ -415,12 +598,12 @@ function parseSymbol(node: SList): SymGeom {
   }
   for (const k of node.kids) {
     if (!isList(k)) continue;
-    readGeomInto(sym, k);
+    readGeomInto(sym, k, fonts);
   }
   return sym;
 }
 
-function parseCache(cacheNode: SList | null): DesignCache {
+function parseCache(cacheNode: SList | null, fonts: FontTable): DesignCache {
   const cache: DesignCache = {
     packages: [],
     globals: new Map(),
@@ -435,36 +618,45 @@ function parseCache(cacheNode: SList | null): DesignCache {
       const name = listName(k);
       const lib = atomChild(k, "lib") || "";
       const homo = numChild(k, "homo", 0) === 1;
-      const cells: { nview: SymGeom }[] = [];
+      const cells: PackageCell[] = [];
       for (const cell of children(k, "cell")) {
         const nv = child(cell, "nview") || children(cell, "nview")[0];
-        if (nv) cells.push({ nview: parseSymbol(nv) });
+        if (!nv) continue;
+        cells.push({
+          nview: parseSymbol(nv, fonts),
+          pinNumByPos: parsePhyPinNums(child(cell, "phy")),
+        });
       }
       // 有的写出把 nview 直接挂在 package 下
       if (!cells.length) {
         const nv = child(k, "nview");
-        if (nv) cells.push({ nview: parseSymbol(nv) });
+        if (nv) {
+          cells.push({
+            nview: parseSymbol(nv, fonts),
+            pinNumByPos: parsePhyPinNums(child(k, "phy")),
+          });
+        }
       }
       cache.packages.push({ name, lib, homo, cells });
       continue;
     }
     if (k.tag === "global") {
-      const s = parseSymbol(k);
+      const s = parseSymbol(k, fonts);
       cache.globals.set(s.name, s);
       continue;
     }
     if (k.tag === "port") {
-      const s = parseSymbol(k);
+      const s = parseSymbol(k, fonts);
       cache.ports.set(s.name, s);
       continue;
     }
     if (k.tag === "offpage") {
-      const s = parseSymbol(k);
+      const s = parseSymbol(k, fonts);
       cache.offpages.set(s.name, s);
       continue;
     }
     if (k.tag === "title") {
-      const s = parseSymbol(k);
+      const s = parseSymbol(k, fonts);
       cache.titles.set(s.name, s);
     }
   }
@@ -499,7 +691,9 @@ function addSymbol(
   detail: string,
   showPinNames: boolean,
   theme: ThemeColors,
-  dark: boolean
+  dark: boolean,
+  pinNumByPos?: Map<number, string> | null,
+  showPinNumbers?: boolean
 ): number {
   let title = refDes;
   if (!title || title.startsWith("$")) title = sym.name;
@@ -563,6 +757,21 @@ function addSymbol(
     });
     for (const p of pts) uniteBox(page, p);
   }
+  const pinRows: {
+    number: string;
+    name: string;
+    type: string;
+    x: number;
+    y: number;
+    x0: number;
+    y0: number;
+  }[] = [];
+  const drawPinNums =
+    showPinNumbers != null ? !!showPinNumbers : !!sym.pinNumbersVisible;
+  const nameInset = 6;
+  const numGap = 2;
+  const numLift = 1.5;
+  const pinFont = 7;
   for (const pin of sym.pins) {
     const a = mapLocal(pin.start, locX, locY, rot, mir);
     const b = mapLocal(pin.hot, locX, locY, rot, mir);
@@ -570,6 +779,17 @@ function addSymbol(
       tagLast(page, gid, "symbolPin");
     }
     pushConn(page, gid, b);
+    const pinNumber = resolvePinNumber(pin, pinNumByPos);
+    pinRows.push({
+      number: pinNumber,
+      name: pin.name || "",
+      type: pinTypeLabel(pin.type),
+      x: b.x,
+      y: b.y,
+      x0: a.x,
+      y0: a.y,
+    });
+    const side = pinOutwardSide(a, b);
     if (
       showPinNames &&
       pin.name &&
@@ -577,18 +797,63 @@ function addSymbol(
       pin.name !== "~" &&
       !pin.name.startsWith("$")
     ) {
+      // 管脚名画在符号框内侧，与管脚水平对齐。
+      let namePos: Pt = { x: a.x, y: a.y };
+      let nameAlign: SchTextAlign = "left";
+      let nameBaseline: SchTextBaseline = "middle";
+      if (side === "left") {
+        namePos = { x: a.x + nameInset, y: a.y };
+        nameAlign = "left";
+      } else if (side === "right") {
+        namePos = { x: a.x - nameInset, y: a.y };
+        nameAlign = "right";
+      } else if (side === "up") {
+        namePos = { x: a.x, y: a.y + nameInset };
+        nameAlign = "center";
+        nameBaseline = "top";
+      } else {
+        namePos = { x: a.x, y: a.y - nameInset };
+        nameAlign = "center";
+        nameBaseline = "alphabetic";
+      }
       if (
-        pushText(
-          page,
-          { x: b.x + 2, y: b.y - 2 },
-          pin.name,
-          textInk,
-          8
-        )
+        pushText(page, namePos, pin.name, textInk, pinFont, {
+          align: nameAlign,
+          baseline: nameBaseline,
+        })
       ) {
         tagLast(page, gid, "symbolText");
       }
     }
+    if (drawPinNums && pinNumber) {
+      // 管脚号画在框外管脚短线旁（略偏上）。
+      let numPos: Pt = { x: a.x, y: a.y - numLift };
+      let numAlign: SchTextAlign = "left";
+      if (side === "left") {
+        numPos = { x: a.x - numGap, y: a.y - numLift };
+        numAlign = "right";
+      } else if (side === "right") {
+        numPos = { x: a.x + numGap, y: a.y - numLift };
+        numAlign = "left";
+      } else if (side === "up") {
+        numPos = { x: a.x + numLift, y: a.y - numGap };
+        numAlign = "left";
+      } else {
+        numPos = { x: a.x + numLift, y: a.y + numGap };
+        numAlign = "left";
+      }
+      if (
+        pushText(page, numPos, pinNumber, textInk, pinFont, {
+          align: numAlign,
+          baseline: "alphabetic",
+        })
+      ) {
+        tagLast(page, gid, "symbolText");
+      }
+    }
+  }
+  if (gid >= 0 && gid < page.groups.length && pinRows.length) {
+    page.groups[gid].pins = pinRows;
   }
   for (const t of sym.texts) {
     if (
@@ -598,10 +863,16 @@ function addSymbol(
     ) {
       continue;
     }
+    const pos = mapLocal(t.at, locX, locY, rot, mir);
+    // 略离线框中心线，避免贴边/压线（对齐华秋编辑器观感）。
+    if (t.baseline === "top") {
+      pos.y += 2.5;
+      if (!t.align || t.align === "left") pos.x += 3;
+    }
     if (
       pushText(
         page,
-        mapLocal(t.at, locX, locY, rot, mir),
+        pos,
         t.text,
         textInk,
         t.fontHt || 8,
@@ -610,6 +881,19 @@ function addSymbol(
     ) {
       tagLast(page, gid, "symbolText");
     }
+  }
+  for (const bm of sym.bitmaps) {
+    const a = mapLocal(bm.a, locX, locY, rot, mir);
+    const b = mapLocal(bm.b, locX, locY, rot, mir);
+    page.prims.push({
+      kind: "image",
+      pts: [a, b],
+      imageSrc: bm.src,
+      groupId: gid,
+      role: "symbolBody",
+    });
+    uniteBox(page, a);
+    uniteBox(page, b);
   }
   if (refDes && !refDes.startsWith("$")) {
     let pos: Pt;
@@ -689,7 +973,8 @@ function addPageGfx(
   pageNode: SList,
   page: SchPageDto,
   theme: ThemeColors,
-  dark: boolean
+  dark: boolean,
+  fonts: FontTable
 ) {
   for (const ln of children(pageNode, "lineinst")) {
     const a0 = pointChild(ln, "start");
@@ -753,21 +1038,18 @@ function addPageGfx(
       loc = max;
     }
     if (!loc) continue;
-    let fontHt = 8;
-    if (min && max) {
-      const h = Math.abs(max.y - min.y);
-      if (h >= 2 && h <= 400) fontHt = h;
-    }
+    const fontHt = resolveFontHt(t, fonts, min, max, 8);
     const tj = numChild(t, "tj", 0);
+    const baseline: SchTextBaseline = min && max ? "top" : "alphabetic";
     pushText(
       page,
-      { x: loc.x, y: flipY(loc.y) },
+      { x: loc.x, y: flipY(loc.y) + (baseline === "top" ? 1.5 : 0) },
       s,
       adaptColor(colorChild(t, "c"), dark, theme.text),
       fontHt,
       {
         align: tjToAlign(tj),
-        baseline: min && max ? "top" : "alphabetic",
+        baseline,
       }
     );
   }
@@ -778,7 +1060,8 @@ function addParts(
   cache: DesignCache,
   page: SchPageDto,
   theme: ThemeColors,
-  dark: boolean
+  dark: boolean,
+  fonts: FontTable
 ) {
   for (const part of children(pageNode, "part")) {
     const pkgName = atomChild(part, "pkg") || "";
@@ -792,7 +1075,7 @@ function addParts(
     const value = atomChild(part, "value") || "";
     const rot = numChild(part, "rot", 0);
     const mir = numChild(part, "mirror", 0);
-    const disp = parsePartDisplay(part, ref, value);
+    const disp = parsePartDisplay(part, ref, value, fonts);
     const gid = addSymbol(
       page,
       cell.nview,
@@ -805,30 +1088,29 @@ function addParts(
       pkgName,
       cell.nview.pinNamesVisible,
       theme,
-      dark
+      dark,
+      cell.pinNumByPos,
+      cell.nview.pinNumbersVisible
     );
     if (disp.showRef && disp.refOff && ref) {
+      const pos = partAttrPreview(at, disp.refOff);
       if (
-        pushText(
-          page,
-          partAttrPreview(at, disp.refOff),
-          ref,
-          theme.text,
-          8
-        )
+        pushText(page, pos, ref, theme.text, disp.refFontHt, {
+          align: disp.refAlign,
+          // attr(at)=顶角；alphabetic 会把整块字上抬约一个字高（观感偏 8~10 mil）。
+          baseline: "top",
+        })
       ) {
         tagLast(page, gid, "symbolText");
       }
     }
     if (disp.showVal && disp.valOff && value) {
+      const pos = partAttrPreview(at, disp.valOff);
       if (
-        pushText(
-          page,
-          partAttrPreview(at, disp.valOff),
-          value,
-          theme.text,
-          8
-        )
+        pushText(page, pos, value, theme.text, disp.valFontHt, {
+          align: disp.valAlign,
+          baseline: "top",
+        })
       ) {
         tagLast(page, gid, "symbolText");
       }
@@ -836,6 +1118,29 @@ function addParts(
     if (gid >= 0 && gid < page.groups.length) {
       if (disp.showRef && ref) page.groups[gid].title = ref;
       if (disp.showVal && value) page.groups[gid].value = value;
+      if (!page.groups[gid].value && value) page.groups[gid].value = value;
+      if (!page.groups[gid].detail) page.groups[gid].detail = pkgName;
+      const propRows: { key: string; value: string }[] = [];
+      const pushProp = (key: string, val: string) => {
+        if (!key || !val) return;
+        propRows.push({ key, value: val });
+      };
+      pushProp("名称", pkgName || value || ref);
+      pushProp("值", value || pkgName);
+      pushProp("位号", ref);
+      pushProp("PCB封装", pkgName);
+      const attrs = child(part, "attrs");
+      if (attrs) {
+        for (const aNode of attrs.kids) {
+          if (!isList(aNode) || aNode.tag !== "attr") continue;
+          const key = typeof aNode.kids[0] === "string" ? String(aNode.kids[0]).trim() : "";
+          const val = typeof aNode.kids[1] === "string" ? String(aNode.kids[1]).trim() : "";
+          if (!key || !val) continue;
+          if (key === "Part Reference" || key === "Value") continue;
+          pushProp(key, val);
+        }
+      }
+      page.groups[gid].props = propRows;
     }
   }
 }
@@ -849,7 +1154,8 @@ function addAbsAttrs(
   inst: SList,
   gid: number,
   theme: ThemeColors,
-  dark: boolean
+  dark: boolean,
+  fonts: FontTable
 ) {
   const attrs = child(inst, "attrs");
   if (!attrs) return;
@@ -871,14 +1177,20 @@ function addAbsAttrs(
       !raw || (Number.isFinite(alpha) && alpha === 0)
         ? theme.text
         : adaptColor(raw, dark, theme.text);
+    const fontHt = resolveFontHt(aNode, fonts, null, null, 10);
+    // attr(at) 与符号 text(min) 一样是文本框顶角，不是 baseline。
+    const align = tjToAlign(tj);
     if (
       pushText(
         page,
-        { x: loc.x, y: flipY(loc.y) },
+        {
+          x: loc.x + (align === "left" ? 3 : 0),
+          y: flipY(loc.y) + 2.5,
+        },
         val,
         ink,
-        8,
-        { align: tjToAlign(tj), baseline: "alphabetic" }
+        fontHt,
+        { align, baseline: "top" }
       )
     ) {
       tagLast(page, gid, "symbolText");
@@ -891,7 +1203,8 @@ function addSymbolInsts(
   cache: DesignCache,
   page: SchPageDto,
   theme: ThemeColors,
-  dark: boolean
+  dark: boolean,
+  fonts: FontTable
 ) {
   const draw = (
     inst: SList,
@@ -929,8 +1242,11 @@ function addSymbolInsts(
       theme,
       dark
     );
+    if (isPower && gid >= 0 && gid < page.groups.length) {
+      page.groups[gid].power = true;
+    }
     if (absAttrs) {
-      addAbsAttrs(page, inst, gid, theme, dark);
+      addAbsAttrs(page, inst, gid, theme, dark, fonts);
     }
   };
   for (const g of children(pageNode, "global")) {
@@ -1017,16 +1333,33 @@ function addDrawn(
       }
       pushConn(page, gid, p0);
       if (name && name.trim() && name !== "~" && !name.startsWith("$")) {
-        // 名写在短线外侧
-        const tx =
-          edge === dl
-            ? p1.x - 2
-            : edge === dr
-              ? p1.x + 2
-              : p1.x + 2;
-        const ty =
-          edge === db || edge === dt ? p1.y : p1.y - 2;
-        if (pushText(page, { x: tx, y: ty }, name, theme.text, 8)) {
+        // 端口名画在层次块框内侧（对齐华秋编辑器），短线在外侧。
+        const nameInset = 4;
+        let namePos: Pt = { x: p0.x, y: p0.y };
+        let nameAlign: SchTextAlign = "left";
+        let nameBaseline: SchTextBaseline = "middle";
+        if (edge === dl) {
+          namePos = { x: p0.x + nameInset, y: p0.y };
+          nameAlign = "left";
+        } else if (edge === dr) {
+          namePos = { x: p0.x - nameInset, y: p0.y };
+          nameAlign = "right";
+        } else if (edge === db) {
+          // 设计坐标底边 → flip 后为更大的 y（向下）
+          namePos = { x: p0.x, y: p0.y - nameInset };
+          nameAlign = "center";
+          nameBaseline = "alphabetic";
+        } else {
+          namePos = { x: p0.x, y: p0.y + nameInset };
+          nameAlign = "center";
+          nameBaseline = "top";
+        }
+        if (
+          pushText(page, namePos, name, theme.text, 8, {
+            align: nameAlign,
+            baseline: nameBaseline,
+          })
+        ) {
           tagLast(page, gid, "symbolText");
         }
       }
@@ -1085,14 +1418,15 @@ function projectPage(
   cache: DesignCache,
   title: string,
   theme: ThemeColors,
-  dark: boolean
+  dark: boolean,
+  fonts: FontTable
 ): SchPageDto {
   const page = emptyPage(title || listName(pageNode) || "PAGE");
-  addPageGfx(pageNode, page, theme, dark);
+  addPageGfx(pageNode, page, theme, dark, fonts);
   addWires(pageNode, page, theme);
-  addParts(pageNode, cache, page, theme, dark);
+  addParts(pageNode, cache, page, theme, dark, fonts);
   addDrawn(pageNode, page, theme, dark);
-  addSymbolInsts(pageNode, cache, page, theme, dark);
+  addSymbolInsts(pageNode, cache, page, theme, dark, fonts);
   if (page.box) {
     const m = Math.max(40, Math.max(page.box.w, page.box.h) * 0.04);
     page.box = {
@@ -1135,14 +1469,15 @@ export function loadHqschScene(
       throw new Error("unsupported HQSch sexpr version: " + version);
     }
   }
-  const cache = parseCache(child(root, "cache"));
+  const fonts = parseFontTable(root);
+  const cache = parseCache(child(root, "cache"), fonts);
   const pages: SchPageDto[] = [];
   for (const sch of children(root, "schematic")) {
     const schName = listName(sch);
     for (const pg of children(sch, "page")) {
       const title =
         (schName ? schName + "/" : "") + (listName(pg) || "PAGE");
-      const dto = projectPage(pg, cache, title, theme, dark);
+      const dto = projectPage(pg, cache, title, theme, dark, fonts);
       if (!dto.box && !dto.prims.length) continue;
       pages.push(dto);
     }

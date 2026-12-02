@@ -27,7 +27,7 @@
     "node": "^22.13.0 || >=23.4.0"
   },
   "dependencies": {
-    "@huaqiu/js-gerbv": "^0.2.1",
+    "@huaqiu/js-gerbv": "^0.2.2",
     "@xmldom/xmldom": "^0.9.12",
     "jszip": "^3.10.1",
     "kicad-to-venus": "file:vendor/kicad-to-venus-0.1.1.tgz",

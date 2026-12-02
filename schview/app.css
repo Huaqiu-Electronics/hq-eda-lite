@@ -1,5 +1,7 @@
+/* only light/dark：Safari 系统深色时禁止自动跟 OS 改配色。JS 还会内联同套 token。 */
 :root,
 html[data-theme="light"] {
+  color-scheme: only light;
   --bg: #f4f6f8;
   --panel: #ffffff;
   --panel-2: #eef2f7;
@@ -12,9 +14,22 @@ html[data-theme="light"] {
   --bar-grad-top: #eef2f7;
   --status-bg: #e8ecf2;
   --control-bg: #ffffff;
+  --hq-bg: #ffffff;
+  --hq-panel-bg: rgb(222, 228, 240);
+  --hq-surface: #ffffff;
+  --hq-border: #d5dde8;
+  --hq-text: #1a2332;
+  --hq-text-secondary: #5a6a7e;
+  --hq-tab-bg: #d1d8e8;
+  --hq-tab-text: #202020;
+  --hq-tab-selected-bg: #3295e6;
+  --hq-tab-selected-text: #ffffff;
+  --hq-control-hover-bg: #b6d7f2;
+  --hqml-button-selected-color: #ffffff;
 }
 
 html[data-theme="dark"] {
+  color-scheme: only dark;
   --bg: #0e1116;
   --panel: #161b22;
   --panel-2: #1a212b;
@@ -27,6 +42,18 @@ html[data-theme="dark"] {
   --bar-grad-top: #1a212b;
   --status-bg: #12171e;
   --control-bg: #10151c;
+  --hq-bg: #1e1e1e;
+  --hq-panel-bg: #000000;
+  --hq-surface: #2a2f36;
+  --hq-border: #3a424e;
+  --hq-text: #e7eef7;
+  --hq-text-secondary: #8b9bb0;
+  --hq-tab-bg: #2a2f36;
+  --hq-tab-text: #c9d3de;
+  --hq-tab-selected-bg: #2f8ed8;
+  --hq-tab-selected-text: #ffffff;
+  --hq-control-hover-bg: #3a424e;
+  --hqml-button-selected-color: #ffffff;
 }
 
 * { box-sizing: border-box; }
@@ -43,6 +70,89 @@ html, body {
   height: 100%;
   display: grid;
   grid-template-rows: 40px 1fr 24px;
+}
+
+.workspace {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr) 300px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.dock {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--panel);
+  border-color: var(--line);
+  border-style: solid;
+  border-width: 0;
+  overflow: hidden;
+}
+
+.left-dock {
+  border-right-width: 1px;
+}
+
+.right-dock {
+  border-left-width: 1px;
+}
+
+.dock-title {
+  flex: 0 0 28px;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.dock-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+  background: var(--hq-bg);
+}
+
+.dock-body .web-hqml-root {
+  min-height: 100%;
+}
+
+/* 勿用外壳 toolbar button 样式覆盖 HQML 过滤/网格压下态 */
+.dock-body .web-hqml-root button {
+  appearance: none;
+  border: 1px solid var(--hq-border, #d5dde8);
+  background: var(--hq-tab-bg, #d1d8e8);
+  color: var(--hq-tab-text, #202020);
+  height: auto;
+  min-height: 0;
+  padding: 0 4px;
+  font: inherit;
+}
+
+.dock-body .web-hqml-root button:hover {
+  border-color: var(--hq-border, #d5dde8);
+  background: var(--hq-control-hover-bg, #b6d7f2);
+  color: var(--hq-text, #1a2332);
+}
+
+.dock-body .web-hqml-root button.selected,
+.dock-body .web-hqml-root button[selected] {
+  border-color: var(--hq-tab-selected-bg, #3295e6);
+  background: var(--hq-tab-selected-bg, #3295e6);
+  color: var(--hqml-button-selected-color, #ffffff);
+}
+
+.dock-body .web-hqml-root button.selected:hover,
+.dock-body .web-hqml-root button[selected]:hover {
+  border-color: var(--hq-tab-selected-bg, #3295e6);
+  background: var(--hq-tab-selected-bg, #3295e6);
+  color: var(--hqml-button-selected-color, #ffffff);
 }
 
 .bar {
@@ -118,6 +228,8 @@ button:hover, .link:hover {
 
 .stage {
   position: relative;
+  min-width: 0;
+  min-height: 0;
   overflow: hidden;
   background: var(--canvas);
 }
@@ -126,7 +238,8 @@ button:hover, .link:hover {
   width: 100%;
   height: 100%;
   display: block;
-  cursor: grab;
+  cursor: default;
+  touch-action: none;
 }
 
 #board.dragging { cursor: grabbing; }

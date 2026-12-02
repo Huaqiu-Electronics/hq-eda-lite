@@ -11,8 +11,9 @@
     margin: 0; padding: 0; height: 100%; width: 100%;
     overflow: hidden; overscroll-behavior: none;
   }
+  /* 壳层选择器排除 HQML 根及其后代，避免通用布局和按钮样式进入插件。 */
   /* WebView 壳：对齐 PCB_V5 菜单/工具栏/底栏 dock/状态栏 */
-  .shell {
+  .shell:where(:not(.web-hqml-root, .web-hqml-root *)) {
     --hq-tab-bg: #2a2f36;
     --hq-tab-text: #c9d3de;
     --hq-tab-selected-bg: #2f8ed8;
@@ -23,7 +24,7 @@
     overflow: hidden;
     grid-template-rows: 32px 28px 32px 1fr 24px;
   }
-  .shell[data-theme="light"] {
+  .shell[data-theme="light"]:where(:not(.web-hqml-root, .web-hqml-root *)) {
     --bg: #f4f6f8; --panel: #ffffff; --panel-2: #eef2f7; --line: #d5dde8;
     --text: #1a2332; --muted: #5a6a7e; --accent: #2f6fed;
     --hq-tab-bg: #D1D8E8;
@@ -32,140 +33,143 @@
     --hq-control-hover-bg: #B6D7F2;
   }
   /* 壳条：浅色时 titlebar/menubar/toolbar/statusbar/dockTab 跟主题翻。 */
-  .shell[data-theme="light"] .titlebar {
+  .shell[data-theme="light"] .titlebar:where(:not(.web-hqml-root, .web-hqml-root *)) {
     background: #e8ecf2; color: var(--text);
   }
-  .shell[data-theme="light"] .titlebar .brand { color: #2f6fed; }
-  .shell[data-theme="light"] .titlebar .title { color: var(--text); }
-  .shell[data-theme="light"] .menubar {
+  .shell[data-theme="light"] .titlebar .brand:where(:not(.web-hqml-root, .web-hqml-root *)) { color: #2f6fed; }
+  .shell[data-theme="light"] .titlebar .title:where(:not(.web-hqml-root, .web-hqml-root *)) { color: var(--text); }
+  .shell[data-theme="light"] .menubar:where(:not(.web-hqml-root, .web-hqml-root *)) {
     background: #eef2f7; color: var(--muted);
   }
-  .shell[data-theme="light"] .menu-root:hover > .menu-label,
-  .shell[data-theme="light"] .menu-root.open > .menu-label {
+  .shell[data-theme="light"] .menu-root:hover > .menu-label:where(:not(.web-hqml-root, .web-hqml-root *)),
+  .shell[data-theme="light"] .menu-root.open > .menu-label:where(:not(.web-hqml-root, .web-hqml-root *)) {
     background: #dce3ee; color: var(--text);
   }
-  .shell[data-theme="light"] .menu-popup {
+  .shell[data-theme="light"] .menu-popup:where(:not(.web-hqml-root, .web-hqml-root *)) {
     background: #ffffff; border-color: var(--line);
     box-shadow: 0 8px 24px rgba(26, 35, 50, 0.18);
   }
-  .shell[data-theme="light"] .menu-item:hover {
+  .shell[data-theme="light"] .menu-item:hover:where(:not(.web-hqml-root, .web-hqml-root *)) {
     background: #e8ecf2; color: var(--text);
   }
-  .toolbar {
+  .toolbar:where(:not(.web-hqml-root, .web-hqml-root *)) {
     display: flex; gap: 6px; align-items: center; flex-wrap: nowrap;
     padding: 0 8px; background: #191c21; border-bottom: 1px solid var(--line);
     overflow-x: auto;
   }
-  .shell[data-theme="light"] .toolbar { background: #eef2f7; }
-  .shell[data-theme="light"] .statusbar {
+  .shell[data-theme="light"] .toolbar:where(:not(.web-hqml-root, .web-hqml-root *)) { background: #eef2f7; }
+  .shell[data-theme="light"] .statusbar:where(:not(.web-hqml-root, .web-hqml-root *)) {
     background: #e8ecf2; color: var(--muted); border-top-color: var(--line);
   }
-  .shell[data-theme="light"] .dock-tabs {
+  .shell[data-theme="light"] .dock-tabs:where(:not(.web-hqml-root, .web-hqml-root *)) {
     background: #eef2f7; border-top-color: var(--line);
   }
-  .shell[data-theme="light"] .dock-tabs button {
+  .shell[data-theme="light"] .dock-tabs button:where(:not(.web-hqml-root, .web-hqml-root *)) {
     color: var(--muted); background: transparent;
   }
-  .shell[data-theme="light"] .dock-tabs button.active {
+  .shell[data-theme="light"] .dock-tabs button.active:where(:not(.web-hqml-root, .web-hqml-root *)) {
     color: var(--text); box-shadow: inset 0 -2px 0 var(--accent);
   }
-  .shell[data-theme="light"] .left,
-  .shell[data-theme="light"] .right {
+  .shell[data-theme="light"] .left:where(:not(.web-hqml-root, .web-hqml-root *)),
+  .shell[data-theme="light"] .right:where(:not(.web-hqml-root, .web-hqml-root *)) {
     background: var(--panel);
   }
-  .toolbar button, .toolbar select {
+  .toolbar button:where(:not(.web-hqml-root, .web-hqml-root *)),
+  .toolbar select:where(:not(.web-hqml-root, .web-hqml-root *)) {
     appearance: none; border: 1px solid var(--line); background: var(--panel-2);
     color: var(--text); border-radius: 2px; height: 24px; padding: 0 8px;
     font: inherit; font-size: 12px; cursor: pointer;
   }
-  .toolbar button.active, .toolbar button:hover { border-color: var(--accent); }
-  .toolbar .spacer { flex: 1; }
-  .toolbar .muted { color: var(--muted); font-size: 12px; }
-  .shell .body {
+  .toolbar button.active:where(:not(.web-hqml-root, .web-hqml-root *)),
+  .toolbar button:hover:where(:not(.web-hqml-root, .web-hqml-root *)) { border-color: var(--accent); }
+  .toolbar .spacer:where(:not(.web-hqml-root, .web-hqml-root *)) { flex: 1; }
+  .toolbar .muted:where(:not(.web-hqml-root, .web-hqml-root *)) { color: var(--muted); font-size: 12px; }
+  .shell .body:where(:not(.web-hqml-root, .web-hqml-root *)) {
     display: grid;
     grid-template-columns: 300px 1fr 320px;
     min-height: 0;
     transition: grid-template-columns 0.15s ease;
   }
-  .shell .body.left-collapsed { grid-template-columns: 0 1fr 320px; }
-  .shell .body.right-collapsed { grid-template-columns: 300px 1fr 0; }
-  .shell .body.left-collapsed.right-collapsed { grid-template-columns: 0 1fr 0; }
-  .shell .body.left-collapsed .left,
-  .shell .body.right-collapsed .right {
+  .shell .body.left-collapsed:where(:not(.web-hqml-root, .web-hqml-root *)) { grid-template-columns: 0 1fr 320px; }
+  .shell .body.right-collapsed:where(:not(.web-hqml-root, .web-hqml-root *)) { grid-template-columns: 300px 1fr 0; }
+  .shell .body.left-collapsed.right-collapsed:where(:not(.web-hqml-root, .web-hqml-root *)) { grid-template-columns: 0 1fr 0; }
+  .shell .body.left-collapsed .left:where(:not(.web-hqml-root, .web-hqml-root *)),
+  .shell .body.right-collapsed .right:where(:not(.web-hqml-root, .web-hqml-root *)) {
     overflow: hidden; border: 0; min-width: 0; padding: 0;
   }
-  .workspace { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
-  .workspace .drawer-fab {
+  .workspace:where(:not(.web-hqml-root, .web-hqml-root *)) { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+  .workspace .drawer-fab:where(:not(.web-hqml-root, .web-hqml-root *)) {
     position: absolute; top: 50%; z-index: 6; transform: translateY(-50%);
     width: 18px; height: 48px; padding: 0; border: 1px solid var(--line);
     background: var(--panel); color: var(--muted); cursor: pointer; font-size: 12px;
   }
-  .workspace .drawer-fab.left { left: 0; border-radius: 0 4px 4px 0; }
-  .workspace .drawer-fab.right { right: 0; border-radius: 4px 0 0 4px; }
-  #pcb-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-  #pcb-3d.board3d-host { position: absolute; inset: 0; }
-  #pcb-select-band {
+  .workspace .drawer-fab.left:where(:not(.web-hqml-root, .web-hqml-root *)) { left: 0; border-radius: 0 4px 4px 0; }
+  .workspace .drawer-fab.right:where(:not(.web-hqml-root, .web-hqml-root *)) { right: 0; border-radius: 4px 0 0 4px; }
+  #pcb-canvas:where(:not(.web-hqml-root, .web-hqml-root *)) { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #pcb-3d.board3d-host:where(:not(.web-hqml-root, .web-hqml-root *)) { position: absolute; inset: 0; }
+  #pcb-select-band:where(:not(.web-hqml-root, .web-hqml-root *)) {
     position: absolute; inset: 0; width: 100%; height: 100%;
     pointer-events: none; display: none; z-index: 3;
   }
-  #pcb-ctx-menu {
+  #pcb-ctx-menu:where(:not(.web-hqml-root, .web-hqml-root *)) {
     position: fixed; z-index: 1000; min-width: 168px; display: none;
     background: var(--panel); color: var(--text); border: 1px solid var(--line);
     border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.35); padding: 4px 0;
   }
-  #pcb-ctx-menu .pcb-ctx-item {
+  #pcb-ctx-menu .pcb-ctx-item:where(:not(.web-hqml-root, .web-hqml-root *)) {
     display: block; width: 100%; text-align: left; border: 0; background: transparent;
     color: inherit; padding: 6px 12px; cursor: pointer; font: inherit;
   }
-  #pcb-ctx-menu .pcb-ctx-item:hover { background: var(--accent); color: #fff; }
-  #pcb-ctx-menu .pcb-ctx-sep { height: 1px; margin: 4px 0; background: var(--line); }
+  #pcb-ctx-menu .pcb-ctx-item:hover:where(:not(.web-hqml-root, .web-hqml-root *)) { background: var(--accent); color: #fff; }
+  #pcb-ctx-menu .pcb-ctx-sep:where(:not(.web-hqml-root, .web-hqml-root *)) { height: 1px; margin: 4px 0; background: var(--line); }
   /* 仅约束右侧 dock 栈内 pane；勿用裸 .right-pane（会误伤 LayerStack HQML 内部同名 class）。 */
-  .right-stack > .right-pane {
+  .right-stack > .right-pane:where(:not(.web-hqml-root, .web-hqml-root *)) {
     display: none; flex: 1; min-height: 0; overflow: hidden; flex-direction: column;
   }
-  .right-stack > .right-pane.active { display: flex; }
+  .right-stack > .right-pane.active:where(:not(.web-hqml-root, .web-hqml-root *)) { display: flex; }
   /* 非活动右栏彻底不占位，避免与属性栏对半分高。 */
-  .right-stack > .right-pane:not(.active) {
+  .right-stack > .right-pane:not(.active):where(:not(.web-hqml-root, .web-hqml-root *)) {
     display: none !important; flex: 0 0 0 !important;
     height: 0 !important; min-height: 0 !important; max-height: 0 !important;
     overflow: hidden !important; pointer-events: none;
   }
-  .right-stack > .right-pane.active {
+  .right-stack > .right-pane.active:where(:not(.web-hqml-root, .web-hqml-root *)) {
     display: flex !important; flex: 1 1 auto !important;
     min-height: 0 !important; height: auto !important; max-height: none !important;
     align-self: stretch;
   }
-  #pcb-plugin-panel { min-height: 0; }
+  #pcb-plugin-panel:where(:not(.web-hqml-root, .web-hqml-root *)) { min-height: 0; }
   /* 属性栏锁宽并吃满 dock 剩余高度。 */
   /* 属性栏：吃满右侧 dock 剩余高度（命令栏隐藏时不占位）。 */
-  .right, .right-stack {
+  .right:where(:not(.web-hqml-root, .web-hqml-root *)),
+  .right-stack:where(:not(.web-hqml-root, .web-hqml-root *)) {
     display: flex !important; flex-direction: column !important;
     min-height: 0 !important; height: 100% !important; align-self: stretch;
   }
-  #pcb-props {
+  #pcb-props:where(:not(.web-hqml-root, .web-hqml-root *)) {
     display: flex !important; flex-direction: column !important;
     overflow: hidden; min-width: 0; max-width: 100%;
     flex: 1 1 auto !important; min-height: 0 !important; height: 100% !important;
   }
-  #pcb-props > * {
+  #pcb-props > .web-hqml-root {
     min-width: 0; max-width: 100%; min-height: 0;
     flex: 1 1 auto !important; height: 100% !important; box-sizing: border-box;
   }
-  #pcb-props .prop-page { width: 100%; max-width: 100%; overflow: auto; }
+  #pcb-props .prop-page:where(:not(.web-hqml-root, .web-hqml-root *)) { width: 100%; max-width: 100%; overflow: auto; }
   /* Property HQML：仅活动页 flex；勿对全部 .select-tab-page 强制 display（会盖过 hidden）。 */
   #pcb-props > .web-hqml-root,
   .web-hqml-root,
-  .web-hqml-root .property-page,
-  .web-hqml-root .property-tabs,
+  .web-hqml-root:where([data-hqml-bundle="property"]) .property-page,
+  .web-hqml-root:where([data-hqml-bundle="property"]) .property-tabs,
   .web-hqml-root .web-hqml-tabs {
     display: flex; flex-direction: column;
     min-height: 0; height: 100% !important; flex: 1 1 auto !important;
     box-sizing: border-box; overflow: hidden;
   }
-  .web-hqml-root .select-tab-page[hidden] {
+  .web-hqml-root:where([data-hqml-bundle="property"]) .select-tab-page[hidden] {
     display: none !important;
   }
-  .web-hqml-root .select-tab-page:not([hidden]) {
+  .web-hqml-root:where([data-hqml-bundle="property"]) .select-tab-page:not([hidden]) {
     display: flex; flex-direction: column;
     min-height: 0; flex: 1 1 auto; overflow: hidden; box-sizing: border-box;
   }
@@ -173,6 +177,7 @@
     display: flex; flex: 0 0 auto; gap: 2px; padding: 6px 8px 0;
   }
   .web-hqml-root .web-hqml-tab-btn {
+    box-sizing: border-box; flex: 0 0 auto;
     appearance: none; border: 0; background: var(--hq-tab-bg); color: var(--hq-tab-text);
     padding: 4px 12px; font: inherit; font-size: 12px; cursor: pointer; border-radius: 2px 2px 0 0;
   }
@@ -186,17 +191,17 @@
     flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column;
   }
   /* WebView 覆盖桌面固定高度：过滤区随内容增高，表在剩余空间内滚动。 */
-  .web-hqml-root .select-action-box {
+  .web-hqml-root:where([data-hqml-bundle="property"]) .select-action-box {
     display: flex; flex-direction: column; gap: 4px;
     height: auto !important; min-height: 0 !important; max-height: none !important;
     flex: 0 0 auto; overflow: visible; position: relative; z-index: 1;
   }
-  .web-hqml-root .select-action-row {
+  .web-hqml-root:where([data-hqml-bundle="property"]) .select-action-row {
     display: flex; flex-direction: row; flex-wrap: wrap;
     gap: 4px; height: auto !important; min-height: 20px; align-items: center;
     overflow: visible;
   }
-  .web-hqml-root .select-filter-button {
+  .web-hqml-root:where([data-hqml-bundle="property"]) .select-filter-button {
     display: inline-flex; align-items: center; justify-content: center;
     height: 22px !important; min-height: 22px !important; max-width: 100%;
     padding: 0 6px !important; flex: 0 0 auto;
@@ -205,34 +210,35 @@
     background: var(--hq-tab-bg); color: var(--hq-tab-text); cursor: pointer;
     font: inherit; font-size: 11px; box-sizing: border-box;
   }
-  .web-hqml-root .select-filter-button[selected="true"],
-  .web-hqml-root .select-filter-button.selected {
+  .web-hqml-root:where([data-hqml-bundle="property"]) .select-filter-button[selected="true"],
+  .web-hqml-root:where([data-hqml-bundle="property"]) .select-filter-button.selected {
     background: var(--hq-tab-selected-bg); color: #fff; border-color: var(--hq-tab-selected-bg);
   }
-  .web-hqml-root .select-summary { flex: 0 0 auto; }
-  .web-hqml-root .select-property-table,
+  .web-hqml-root:where([data-hqml-bundle="property"]) .select-summary { flex: 0 0 auto; }
+  .web-hqml-root:where([data-hqml-bundle="property"]) .select-property-table,
   .web-hqml-root .web-hqml-vtable {
     position: relative; z-index: 0;
     height: auto !important; min-height: 120px !important;
     max-height: none !important; flex: 1 1 auto !important; overflow: auto;
   }
   /* 覆盖 Property HQSS / 内联固定 550px，表随 dock 拉高。 */
-  #pcb-props .select-property-table,
+  #pcb-props .select-property-table:where(:not(.web-hqml-root, .web-hqml-root *)),
   #pcb-props .web-hqml-vtable {
     height: auto !important; min-height: 160px !important;
     max-height: none !important; flex: 1 1 auto !important;
   }
-  .web-hqml-root .select-footer { flex: 0 0 auto; }
+  .web-hqml-root:where([data-hqml-bundle="property"]) .select-footer { flex: 0 0 auto; }
   .web-hqml-vtable table { width: 100%; border-collapse: collapse; font-size: 12px; }
-  .web-hqml-vtable th, .web-hqml-vtable td {
+  .web-hqml-vtable th,
+  .web-hqml-vtable td {
     padding: 3px 6px; border-bottom: 1px solid var(--line); text-align: left;
   }
   .web-hqml-vtable th { position: sticky; top: 0; background: var(--panel); color: var(--muted); }
-  .pcb-mp-modal-overlay {
+  .pcb-mp-modal-overlay:where(:not(.web-hqml-root, .web-hqml-root *)) {
     position: fixed; inset: 0; z-index: 2000; background: rgba(0,0,0,.55);
     display: flex; align-items: center; justify-content: center;
   }
-  .pcb-mp-modal {
+  .pcb-mp-modal:where(:not(.web-hqml-root, .web-hqml-root *)) {
     display: flex; flex-direction: column;
     /* 实色，避免 LayerStack HQML 未铺底时整窗透明。 */
     background: #2a2f36; background: var(--panel, #2a2f36);
@@ -241,22 +247,22 @@
     border-radius: 8px;
     box-shadow: 0 16px 48px rgba(0,0,0,.55); overflow: hidden;
   }
-  .pcb-mp-modal-title {
+  .pcb-mp-modal-title:where(:not(.web-hqml-root, .web-hqml-root *)) {
     flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between;
     padding: 8px 12px; border-bottom: 1px solid var(--line, #3a424e); font-weight: 600;
     background: #23282f;
   }
-  .pcb-mp-modal-close {
+  .pcb-mp-modal-close:where(:not(.web-hqml-root, .web-hqml-root *)) {
     appearance: none; border: 0; background: transparent; color: var(--muted, #8b96a5);
     font-size: 20px; line-height: 1; cursor: pointer;
   }
-  .pcb-mp-modal-body {
+  .pcb-mp-modal-body:where(:not(.web-hqml-root, .web-hqml-root *)) {
     flex: 1; min-height: 0; overflow: auto; padding: 0;
     background: #373737;
   }
   .pcb-mp-modal-body .web-hqml-root { height: 100%; background: #373737; }
   /* Constraints：HQSS 绝对定位依赖固定画布；禁止 body 滚动打散上下 workbench。 */
-  #pcb-constraints-modal .pcb-mp-modal-body {
+  #pcb-constraints-modal .pcb-mp-modal-body:where(:not(.web-hqml-root, .web-hqml-root *)) {
     overflow: hidden;
     background: #383838;
   }
@@ -282,7 +288,7 @@
     background: var(--hq-tab-selected-bg, #2f8ed8); color: #fff;
   }
   /* LayerStack 表：保证 qml-loader 转换的 HTML 表可见，不被空壳盖住。 */
-  .pcb-mp-modal-body .layer-stack-table,
+  .pcb-mp-modal-body .layer-stack-table:where(:not(.web-hqml-root, .web-hqml-root *)),
   .pcb-mp-modal-body .web-hqml-qml-loader,
   .pcb-mp-modal-body .web-layer-stack-grid {
     display: block !important; min-height: 280px !important;
@@ -382,6 +388,7 @@
     var qs = new URLSearchParams(location.search || "");
     var session = qs.get("session");
     var path = qs.get("path");
+    // hqpcb-lite / 会话网关：优先 session=（可带 path 仅作标题）
     if (session) {
       cfg.sceneUrl = "/api/pcb/scene?session=" + encodeURIComponent(session);
       cfg.session = session;
@@ -409,6 +416,6 @@
     if (t) t.textContent = cfg.title;
   })();
 </script>
-<script type="module" src="./boot.js?v=aot-tabs-1"></script>
+<script type="module" src="./boot.js?v=prop-filter-1"></script>
 </body>
 </html>

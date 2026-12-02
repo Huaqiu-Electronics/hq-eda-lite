@@ -141,6 +141,24 @@ class HqpcbLiteClient:
         payload = None
         return self._request("POST", path, json_body=payload, **kwargs)
 
+    def export_session_html(self, id: str, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """导出单一自包含 HTML（PCB 或 Sch） (POST /api/session/{id}/export/html)."""
+        path = "/api/session/{id}/export/html".replace("{id}", quote(str(id), safe=""))
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def export_pcb_html(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """导出 PCB 单一 HTML (POST /api/pcb/html)."""
+        path = "/api/pcb/html"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def export_sch_html(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """导出 Sch 单一 HTML (POST /api/sch/html)."""
+        path = "/api/sch/html"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
     def get_scene(self, session: Optional[str] = None, path: Optional[str] = None, **kwargs: Any) -> Any:
         """Cloud Scene（gzip NDJSON） (GET /api/pcb/scene)."""
         endpoint = "/api/pcb/scene"

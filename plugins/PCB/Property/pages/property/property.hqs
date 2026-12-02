@@ -43,7 +43,7 @@ Page({
         this.setData(reset);
         return;
       }
-      // Web HQML 不会像桌面那样在 on-click 前自动翻转 selected，须在此切换。
+      // 按钮只读绑定选中态，页面统一翻转一次后提交给宿主。
       var nextValue = !this.data[filterName];
       var exclusions = {
         selectTrack: ["selectTrackSegment"],
@@ -74,83 +74,14 @@ Page({
       }
     },
 
-    // All on 保留原默认组合，并将当前工具禁止的类型强制关闭。
-    setSelectPatch(patch) {
-      var data = this.data;
-      var next = Object.assign({}, patch || {});
-      Object.keys(next).forEach(function (key) {
-        if (data[key + "Disabled"] === true) {
-          next[key] = false;
-        }
-      });
-      this.setData(next);
-    },
-
     enableAllSelectFilters() {
-      // 直接 setData，避免 Web 端 methods 互调丢失 this 时 全开无响应。
-      var patch = {
-        selectAllOn: true,
-        selectAllOff: false,
-        selectTrack: true,
-        selectTrackSegment: false,
-        selectLine: true,
-        selectVia: true,
-        selectMechanical: true,
-        selectTestpoint: true,
-        selectArea: true,
-        selectTeardrop: true,
-        selectComponent: true,
-        selectPin: false,
-        selectPad: false,
-        selectComponentSymbol: false,
-        selectDrillHole: true,
-        selectSlotHole: true,
-        selectHoleSymbol: true,
-        selectHoleCharacter: true,
-        selectRats: true,
-        selectText: true,
-        selectDimension: true
-      };
-      if (typeof this.setSelectPatch === "function") {
-        this.setSelectPatch(patch);
-      } else {
-        this.setData(patch);
-      }
-      if (this.hqa && typeof this.hqa.setFilter === "function") {
+      if (!this.data.selectAllDisabled && this.hqa && typeof this.hqa.setFilter === "function") {
         this.hqa.setFilter("selectAll", true);
       }
     },
 
     disableAllSelectFilters() {
-      var patch = {
-        selectAllOn: false,
-        selectAllOff: true,
-        selectTrack: false,
-        selectTrackSegment: false,
-        selectLine: false,
-        selectVia: false,
-        selectMechanical: false,
-        selectTestpoint: false,
-        selectArea: false,
-        selectTeardrop: false,
-        selectComponent: false,
-        selectPin: false,
-        selectPad: false,
-        selectComponentSymbol: false,
-        selectDrillHole: false,
-        selectSlotHole: false,
-        selectHoleSymbol: false,
-        selectHoleCharacter: false,
-        selectRats: false,
-        selectText: false,
-        selectDimension: false
-      };
-      if (typeof this.setSelectPatch === "function") {
-        this.setSelectPatch(patch);
-      } else {
-        this.setData(patch);
-      }
-      if (this.hqa && typeof this.hqa.setFilter === "function") {
+      if (!this.data.selectAllDisabled && this.hqa && typeof this.hqa.setFilter === "function") {
         this.hqa.setFilter("selectAll", false);
       }
     },

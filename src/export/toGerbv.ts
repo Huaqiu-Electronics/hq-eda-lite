@@ -1,6 +1,6 @@
 /**
  * hqpcb ProjectTables → libgerbv 几何 → RS-274X / Drill。
- * 坐标：ORM 为 mm/DBU；libgerbv create_* 为 inch。
+ * 坐标：ORM 为 mm/DBU；js-gerbv create_* 默认 mm。
  *
  * 覆盖：走线/丝印/线型图元（直线·弧·椭圆弧·Bezier2/3）；
  * graphic_label → addText（Hershey；中文等走 TTF/OTF fontFile）；
@@ -9,7 +9,11 @@
  */
 import { cellInt, cellNum } from "../../orm";
 import type { ProjectTables } from "../../orm";
-import { conductorLayers, copperSpan } from "../board/layerSpan";
+import {
+  conductorLayers,
+  copperSpan,
+  normalizeCopperLayerId,
+} from "../board/layerSpan";
 import { viaPadDiametersByLayer } from "../board/objectViews";
 import { footprintViaId } from "../board/footprintVias";
 import { pinGeometry } from "../board/pinGeometry";
@@ -34,7 +38,6 @@ import {
   type SegInput,
 } from "./geomSample";
 
-const MM_TO_INCH = 1 / 25.4;
 const MM_TO_DBU = 1e6;
 const BENCH = process.env.GERBER_BENCH === "1";
 
@@ -49,12 +52,8 @@ function mm(v: number): number {
   return v / MM_TO_DBU;
 }
 
-function inch(mmVal: number): number {
-  return mmVal * MM_TO_INCH;
-}
-
-function dbuToInch(v: number): number {
-  return inch(mm(v));
+function dbuMm(v: number): number {
+  return mm(v);
 }
 
 export interface GerberLayerFile {
@@ -111,13 +110,22 @@ function classifyLayer(
   return "other";
 }
 
-function layerFileName(kind: LayerKind, lid: number, name: string): string {
+function layerFileName(
+  kind: LayerKind,
+  lid: number,
+  name: string,
+  copperOrder: string[] = []
+): string {
   const safe = String(name || "L" + lid).replace(/[^\w.-]+/g, "_");
   if (kind === "outline") return "BoardOutline.GKO";
   if (kind === "silk") return lid === 1005 ? "SilkBottom.GBO" : "SilkTop.GTO";
   if (kind === "copper") {
-    if (lid === 0) return "CopperTop.GTL";
-    if (lid === 1) return "CopperBottom.GBL";
+    const key = normalizeCopperLayerId(lid);
+    const idx = copperOrder.indexOf(key);
+    if (copperOrder.length >= 1 && idx === 0) return "CopperTop.GTL";
+    if (copperOrder.length >= 2 && idx === copperOrder.length - 1) {
+      return "CopperBottom.GBL";
+    }
     return `Copper${safe}.G${lid}`;
   }
   return `${safe}.GBR`;
@@ -125,21 +133,21 @@ function layerFileName(kind: LayerKind, lid: number, name: string): string {
 
 function strokePoly(img: GerbvImage, xsDbu: number[], ysDbu: number[], widthMm: number) {
   if (xsDbu.length < 2) return;
-  const w = inch(Math.max(0.01, widthMm));
+  const w = Math.max(0.01, widthMm);
   if (typeof img.createPolyline === "function") {
-    const pl = img.createPolyline(dbuToInch(xsDbu[0]), dbuToInch(ysDbu[0]), w);
+    const pl = img.createPolyline(dbuMm(xsDbu[0]), dbuMm(ysDbu[0]), w);
     for (let i = 1; i < xsDbu.length; i++) {
-      pl.addPolylineLine(dbuToInch(xsDbu[i]), dbuToInch(ysDbu[i]));
+      pl.addPolylineLine(dbuMm(xsDbu[i]), dbuMm(ysDbu[i]));
     }
     pl.endPolyline();
     return;
   }
   for (let i = 0; i < xsDbu.length - 1; i++) {
     img.addLine(
-      dbuToInch(xsDbu[i]),
-      dbuToInch(ysDbu[i]),
-      dbuToInch(xsDbu[i + 1]),
-      dbuToInch(ysDbu[i + 1]),
+      dbuMm(xsDbu[i]),
+      dbuMm(ysDbu[i]),
+      dbuMm(xsDbu[i + 1]),
+      dbuMm(ysDbu[i + 1]),
       w
     );
   }
@@ -152,37 +160,37 @@ function appendPolylineEdges(pl: GerbvPolyline, segs: SegInput[]) {
     const cy = s.cy ?? 0;
     if (st === 2) {
       pl.addPolylineArc(
-        dbuToInch(cx),
-        dbuToInch(cy),
-        dbuToInch(s.x2),
-        dbuToInch(s.y2),
+        dbuMm(cx),
+        dbuMm(cy),
+        dbuMm(s.x2),
+        dbuMm(s.y2),
         !!s.cw
       );
     } else if (st === 4) {
       pl.addPolylineBezier2(
-        dbuToInch(cx),
-        dbuToInch(cy),
-        dbuToInch(s.x2),
-        dbuToInch(s.y2)
+        dbuMm(cx),
+        dbuMm(cy),
+        dbuMm(s.x2),
+        dbuMm(s.y2)
       );
     } else if (st === 5) {
       const c2x = s.c2x ?? cx;
       const c2y = s.c2y ?? cy;
       pl.addPolylineBezier3(
-        dbuToInch(cx),
-        dbuToInch(cy),
-        dbuToInch(c2x),
-        dbuToInch(c2y),
-        dbuToInch(s.x2),
-        dbuToInch(s.y2)
+        dbuMm(cx),
+        dbuMm(cy),
+        dbuMm(c2x),
+        dbuMm(c2y),
+        dbuMm(s.x2),
+        dbuMm(s.y2)
       );
     } else if (st === 3) {
       const sampled = chainSegments([s]);
       for (let i = 1; i < sampled.xs.length; i++) {
-        pl.addPolylineLine(dbuToInch(sampled.xs[i]), dbuToInch(sampled.ys[i]));
+        pl.addPolylineLine(dbuMm(sampled.xs[i]), dbuMm(sampled.ys[i]));
       }
     } else {
-      pl.addPolylineLine(dbuToInch(s.x2), dbuToInch(s.y2));
+      pl.addPolylineLine(dbuMm(s.x2), dbuMm(s.y2));
     }
   }
 }
@@ -192,13 +200,13 @@ function appendPolylineEdges(pl: GerbvPolyline, segs: SegInput[]) {
  */
 function strokeSegs(img: GerbvImage, segs: SegInput[], widthMm: number) {
   if (!segs.length) return;
-  const wInch = inch(Math.max(0.01, widthMm));
+  const wMm = Math.max(0.01, widthMm);
   if (typeof img.createPolyline === "function") {
     const first = segs[0];
     const pl = img.createPolyline(
-      dbuToInch(first.x1),
-      dbuToInch(first.y1),
-      wInch
+      dbuMm(first.x1),
+      dbuMm(first.y1),
+      wMm
     );
     appendPolylineEdges(pl, segs);
     pl.endPolyline();
@@ -210,26 +218,26 @@ function strokeSegs(img: GerbvImage, segs: SegInput[], widthMm: number) {
     const cy = s.cy ?? 0;
     if (st === 2 && typeof img.addArc === "function") {
       img.addArc(
-        dbuToInch(cx),
-        dbuToInch(cy),
-        dbuToInch(s.x1),
-        dbuToInch(s.y1),
-        dbuToInch(s.x2),
-        dbuToInch(s.y2),
-        wInch,
+        dbuMm(cx),
+        dbuMm(cy),
+        dbuMm(s.x1),
+        dbuMm(s.y1),
+        dbuMm(s.x2),
+        dbuMm(s.y2),
+        wMm,
         !!s.cw
       );
       continue;
     }
     if (st === 4 && typeof img.addBezier2 === "function") {
       img.addBezier2(
-        dbuToInch(s.x1),
-        dbuToInch(s.y1),
-        dbuToInch(cx),
-        dbuToInch(cy),
-        dbuToInch(s.x2),
-        dbuToInch(s.y2),
-        wInch
+        dbuMm(s.x1),
+        dbuMm(s.y1),
+        dbuMm(cx),
+        dbuMm(cy),
+        dbuMm(s.x2),
+        dbuMm(s.y2),
+        wMm
       );
       continue;
     }
@@ -237,15 +245,15 @@ function strokeSegs(img: GerbvImage, segs: SegInput[], widthMm: number) {
       const c2x = s.c2x ?? cx;
       const c2y = s.c2y ?? cy;
       img.addBezier3(
-        dbuToInch(s.x1),
-        dbuToInch(s.y1),
-        dbuToInch(cx),
-        dbuToInch(cy),
-        dbuToInch(c2x),
-        dbuToInch(c2y),
-        dbuToInch(s.x2),
-        dbuToInch(s.y2),
-        wInch
+        dbuMm(s.x1),
+        dbuMm(s.y1),
+        dbuMm(cx),
+        dbuMm(cy),
+        dbuMm(c2x),
+        dbuMm(c2y),
+        dbuMm(s.x2),
+        dbuMm(s.y2),
+        wMm
       );
       continue;
     }
@@ -255,11 +263,11 @@ function strokeSegs(img: GerbvImage, segs: SegInput[], widthMm: number) {
       continue;
     }
     img.addLine(
-      dbuToInch(s.x1),
-      dbuToInch(s.y1),
-      dbuToInch(s.x2),
-      dbuToInch(s.y2),
-      wInch
+      dbuMm(s.x1),
+      dbuMm(s.y1),
+      dbuMm(s.x2),
+      dbuMm(s.y2),
+      wMm
     );
   }
 }
@@ -274,7 +282,7 @@ function appendPolyPointsFrom(
   from = 1
 ) {
   for (let i = from; i < xsDbu.length; i++) {
-    target.addPolygonLine(dbuToInch(xsDbu[i]), dbuToInch(ysDbu[i]));
+    target.addPolygonLine(dbuMm(xsDbu[i]), dbuMm(ysDbu[i]));
   }
 }
 
@@ -285,7 +293,7 @@ function fillPolyPoints(img: GerbvImage, xsDbu: number[], ysDbu: number[]) {
     strokePoly(img, xsDbu, ysDbu, 0.1);
     return;
   }
-  const poly = img.createPolygon(dbuToInch(xsDbu[0]), dbuToInch(ysDbu[0]));
+  const poly = img.createPolygon(dbuMm(xsDbu[0]), dbuMm(ysDbu[0]));
   appendPolyPointsFrom(poly, xsDbu, ysDbu, 1);
   poly.endArea();
 }
@@ -298,40 +306,40 @@ function appendContourEdges(target: ContourTarget, segs: SegInput[]) {
     const cy = s.cy ?? 0;
     if (st === 2) {
       target.addPolygonArc(
-        dbuToInch(cx),
-        dbuToInch(cy),
-        dbuToInch(s.x2),
-        dbuToInch(s.y2),
+        dbuMm(cx),
+        dbuMm(cy),
+        dbuMm(s.x2),
+        dbuMm(s.y2),
         !!s.cw
       );
     } else if (st === 4) {
       target.addPolygonBezier2(
-        dbuToInch(cx),
-        dbuToInch(cy),
-        dbuToInch(s.x2),
-        dbuToInch(s.y2)
+        dbuMm(cx),
+        dbuMm(cy),
+        dbuMm(s.x2),
+        dbuMm(s.y2)
       );
     } else if (st === 5) {
       const c2x = s.c2x ?? cx;
       const c2y = s.c2y ?? cy;
       target.addPolygonBezier3(
-        dbuToInch(cx),
-        dbuToInch(cy),
-        dbuToInch(c2x),
-        dbuToInch(c2y),
-        dbuToInch(s.x2),
-        dbuToInch(s.y2)
+        dbuMm(cx),
+        dbuMm(cy),
+        dbuMm(c2x),
+        dbuMm(c2y),
+        dbuMm(s.x2),
+        dbuMm(s.y2)
       );
     } else if (st === 3) {
       const sampled = chainSegments([s]);
       for (let i = 1; i < sampled.xs.length; i++) {
         target.addPolygonLine(
-          dbuToInch(sampled.xs[i]),
-          dbuToInch(sampled.ys[i])
+          dbuMm(sampled.xs[i]),
+          dbuMm(sampled.ys[i])
         );
       }
     } else {
-      target.addPolygonLine(dbuToInch(s.x2), dbuToInch(s.y2));
+      target.addPolygonLine(dbuMm(s.x2), dbuMm(s.y2));
     }
   }
 }
@@ -345,7 +353,7 @@ function fillContourSegs(img: GerbvImage, segs: SegInput[]) {
     return;
   }
   const first = segs[0];
-  const poly = img.createPolygon(dbuToInch(first.x1), dbuToInch(first.y1));
+  const poly = img.createPolygon(dbuMm(first.x1), dbuMm(first.y1));
   appendContourEdges(poly, segs);
   poly.endArea();
 }
@@ -367,18 +375,22 @@ function fillRegionWithHoles(
     strokePoly(img, outer.xs, outer.ys, 0.1);
     return;
   }
-  const poly = img.createPolygon(dbuToInch(outer.xs[0]), dbuToInch(outer.ys[0]));
+  const poly = img.createPolygon(dbuMm(outer.xs[0]), dbuMm(outer.ys[0]));
   appendPolyPointsFrom(poly, outer.xs, outer.ys, 1);
   for (const h of holes) {
     if (h.xs.length < 3) continue;
-    const hole = poly.createHole(dbuToInch(h.xs[0]), dbuToInch(h.ys[0]));
+    const hole = poly.createHole(dbuMm(h.xs[0]), dbuMm(h.ys[0]));
     appendPolyPointsFrom(hole, h.xs, h.ys, 1);
     hole.endHole();
   }
   poly.endArea();
 }
 
-/** SegInput[] → appendRegionLpc 命令（inch；弧保留，其它落直线） */
+function dbuToInch(v: number): number {
+  return dbuMm(v) / 25.4;
+}
+
+/** SegInput[] → appendRegionLpc 命令（@huaqiu/js-gerbv@0.2.1 直接以 inch 写入 %MOIN*%；弧保留，其它落直线） */
 function segsToLpcCmds(segs: SegInput[]): object[] {
   if (!segs.length) return [];
   const cmds: object[] = [
@@ -438,12 +450,12 @@ function fillRegionWithHoleSegs(
     return;
   }
   const first = outerSegs[0];
-  const poly = img.createPolygon(dbuToInch(first.x1), dbuToInch(first.y1));
+  const poly = img.createPolygon(dbuMm(first.x1), dbuMm(first.y1));
   appendContourEdges(poly, outerSegs);
   for (const hs of holeSegLists) {
     if (!hs.length) continue;
     const hf = hs[0];
-    const hole = poly.createHole(dbuToInch(hf.x1), dbuToInch(hf.y1));
+    const hole = poly.createHole(dbuMm(hf.x1), dbuMm(hf.y1));
     appendContourEdges(hole, hs);
     hole.endHole();
   }
@@ -526,18 +538,30 @@ function addMirroredText(
   const target = img as GerbvImage & {
     __drawContour?: (cmds: ContourCmd[], clear?: boolean) => unknown;
     __fillWithHoles?: (outerCmds: ContourCmd[], holeCmdsList: ContourCmd[][]) => unknown;
+    addRect?: (x: number, y: number, width: number, height: number) => {
+      addPolygonLine?(x: number, y: number): unknown;
+      endArea?(): void;
+    };
+    createPolygon?: (
+      x: number,
+      y: number
+    ) => {
+      addPolygonLine?(x: number, y: number): unknown;
+      endArea?(): void;
+    };
   };
   const origAddLine = target.addLine;
   const origAddBezier2 = target.addBezier2;
   const origAddBezier3 = target.addBezier3;
   const origDrawContour = target.__drawContour;
   const origFillWithHoles = target.__fillWithHoles;
+  const origAddRect = target.addRect;
 
-  target.addLine = (x1, y1, x2, y2, w) => {
+  target.addLine = ((x1: number, y1: number, x2: number, y2: number, w: number, clear?: boolean) => {
     const [wx1, wy1] = mapPoint(x1, y1);
     const [wx2, wy2] = mapPoint(x2, y2);
-    return origAddLine.call(target, wx1, wy1, wx2, wy2, w);
-  };
+    return (origAddLine as Function).call(target, wx1, wy1, wx2, wy2, w, clear);
+  }) as typeof target.addLine;
   if (origAddBezier2) {
     target.addBezier2 = (x1, y1, c1x, c1y, x2, y2, w) => {
       const [wx1, wy1] = mapPoint(x1, y1);
@@ -578,6 +602,20 @@ function addMirroredText(
         (holeCmdsList || []).map(mapCmds)
       );
   }
+  // 阴文包围盒：把轴对齐矩形四角映射后再铺多边形（旋转/镜像后仍正确）。
+  if (origAddRect && target.createPolygon) {
+    target.addRect = (x, y, width, height) => {
+      const [x0, y0] = mapPoint(x, y);
+      const [x1, y1] = mapPoint(x + width, y);
+      const [x2, y2] = mapPoint(x + width, y + height);
+      const [x3, y3] = mapPoint(x, y + height);
+      const poly = target.createPolygon!(x0, y0);
+      poly.addPolygonLine?.(x1, y1);
+      poly.addPolygonLine?.(x2, y2);
+      poly.addPolygonLine?.(x3, y3);
+      return poly;
+    };
+  }
   try {
     target.addText!(0, 0, text, { ...textOpts, angle: 0 });
   } finally {
@@ -586,6 +624,7 @@ function addMirroredText(
     if (origAddBezier3) target.addBezier3 = origAddBezier3;
     if (origDrawContour) target.__drawContour = origDrawContour;
     if (origFillWithHoles) target.__fillWithHoles = origFillWithHoles;
+    if (origAddRect) target.addRect = origAddRect;
   }
 }
 
@@ -595,7 +634,7 @@ function isHoleContour(contourType: number): boolean {
 }
 
 /**
- * 工程表 → 各层 gerbv image（坐标已换算为 inch）。
+ * 工程表 → 各层 gerbv image（坐标 mm）。
  */
 function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   let tBench = process.hrtime.bigint();
@@ -630,13 +669,210 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   const ensure = (lid: number): GerbvImage => {
     let img = images.get(lid);
     if (!img) {
-      img = gerbv.createImage({ unit: "inch", precision: 6 });
+      img = gerbv.createImage({ unit: "mm", precision: 6 });
       images.set(lid, img);
     }
     return img!;
   };
 
   tBench = benchMark("meta/layers", tBench);
+
+  // —— copper_pour 必须在走线/焊盘之前 ——
+  // %LPC*% 挖孔会清掉已画铜；KiCad zone 是后置正极性填充，不伤 trace。
+  // —— copper_pour：外环 DARK + 孔 CLEAR；边含弧/贝塞尔 ——
+  const pourLayer = new Map<string, number>();
+  const pourRaw = new Map<string, string>();
+  for (const row of proj.rows("copper_pour")) {
+    const id = String(row.id || "").trim();
+    if (!id || id === "0") continue;
+    const lid = cellInt(row, "layer_id");
+    pourLayer.set(id, lid);
+    const rawStr = String(row.raw_geom_json || "");
+    pourRaw.set(id, rawStr);
+  }
+  const geomLayer = new Map<string, number>();
+  const geomPour = new Map<string, string>();
+  const actualGeom = new Set<string>();
+  const baseGeom = new Set<string>();
+  for (const row of proj.rows("copper_pour_geometry")) {
+    const gid = String(row.id || "").trim();
+    const pourId = String(row.pour_id || "").trim();
+    if (!gid || gid === "0") continue;
+    const role = String(row.geom_role || "").toUpperCase();
+    geomLayer.set(gid, pourLayer.get(pourId) ?? 0);
+    geomPour.set(gid, pourId);
+    if (role === "ACTUAL") actualGeom.add(gid);
+    else if (role === "BASE") baseGeom.add(gid);
+  }
+  const useGeom =
+    actualGeom.size > 0
+      ? actualGeom
+      : baseGeom.size > 0
+        ? baseGeom
+        : new Set([...geomLayer.keys()]);
+
+  const regionGeom = new Map<string, string>();
+  for (const row of proj.rows("copper_pour_region")) {
+    const id = String(row.id || "").trim();
+    const gid = String(row.geometry_id || "").trim();
+    if (!id || id === "0" || !gid || gid === "0") continue;
+    regionGeom.set(id, gid);
+  }
+
+  type PourContour = {
+    regionId: string;
+    type: number;
+    seq: number;
+    segs: (SegInput & { seq: number })[];
+  };
+  const pourContours: PourContour[] = [];
+  const pourContourById = new Map<string, PourContour>();
+  for (const row of proj.rows("copper_pour_contour")) {
+    const cid = String(row.id || "").trim();
+    const rid = String(row.region_id || "").trim();
+    if (!cid || cid === "0" || !rid || rid === "0") continue;
+    const pc: PourContour = {
+      regionId: rid,
+      type: cellInt(row, "contour_type", 1),
+      seq: cellInt(row, "seq_no"),
+      segs: [],
+    };
+    pourContourById.set(cid, pc);
+    pourContours.push(pc);
+  }
+  for (const row of proj.rows("copper_pour_segment")) {
+    const cid = String(row.contour_id || "").trim();
+    if (!cid || cid === "0") continue;
+    const pc = pourContourById.get(cid);
+    if (!pc) continue;
+    const seg = segFromRow(
+      row,
+      "x1",
+      "y1",
+      "x2",
+      "y2",
+      "cx",
+      "cy",
+      "radius",
+      "extra_json"
+    );
+    pc.segs.push({ ...seg, seq: cellInt(row, "seq_no") });
+  }
+  tBench = benchMark("copper_pour index+segs", tBench);
+
+  /** region_id → contours */
+  const byRegion = new Map<string, PourContour[]>();
+  for (const pc of pourContours) {
+    if (!byRegion.has(pc.regionId)) byRegion.set(pc.regionId, []);
+    byRegion.get(pc.regionId)!.push(pc);
+  }
+
+  const emittedRegions = new Set<string>();
+  let pourFillN = 0;
+  const pourFillT0 = process.hrtime.bigint();
+  // KiCad 先画主铺铜(含清铜孔)、后画无孔碎岛；若碎岛先画再被巨型 %LPC*% 清掉会丢铜。
+  // 因此：带孔 region 先写，纯外环碎岛后写。
+  type PreparedPour = {
+    rid: string;
+    lid: number;
+    outers: SegInput[][];
+    holes: SegInput[][];
+  };
+  const prepared: PreparedPour[] = [];
+  for (const [rid, list] of byRegion) {
+    const gid = regionGeom.get(rid);
+    if (gid == null || !useGeom.has(gid)) continue;
+    const lid = geomLayer.get(gid) ?? 0;
+    list.sort((a, b) => a.seq - b.seq);
+    const outers: SegInput[][] = [];
+    const holes: SegInput[][] = [];
+    for (const c of list) {
+      c.segs.sort((a, b) => a.seq - b.seq);
+      if (c.segs.length < 1) continue;
+      if (isHoleContour(c.type)) holes.push(c.segs);
+      else outers.push(c.segs);
+    }
+    if (!outers.length) continue;
+    prepared.push({ rid, lid, outers, holes });
+  }
+  prepared.sort((a, b) => {
+    // 带孔主铺铜先画；其后同层其它带孔岛再 LPD 盖上（避免大铺铜 %LPC*% 清掉先画的邻网铜）。
+    // 无孔碎岛最后画。
+    const ah = a.holes.length > 0 ? 0 : 1;
+    const bh = b.holes.length > 0 ? 0 : 1;
+    if (ah !== bh) return ah - bh;
+    const areaApprox = (p: PreparedPour) => {
+      let minX = Infinity,
+        minY = Infinity,
+        maxX = -Infinity,
+        maxY = -Infinity;
+      for (const ring of p.outers) {
+        for (const s of ring) {
+          minX = Math.min(minX, s.x1, s.x2);
+          minY = Math.min(minY, s.y1, s.y2);
+          maxX = Math.max(maxX, s.x1, s.x2);
+          maxY = Math.max(maxY, s.y1, s.y2);
+        }
+      }
+      if (!Number.isFinite(minX)) return 0;
+      return (maxX - minX) * (maxY - minY);
+    };
+    return areaApprox(b) - areaApprox(a);
+  });
+  for (const { rid, lid, outers, holes } of prepared) {
+    const img = ensure(lid);
+    fillRegionWithHoleSegs(img, outers[0], holes, false);
+    for (let i = 1; i < outers.length; i++) {
+      fillRegionWithHoleSegs(img, outers[i], [], false);
+    }
+    emittedRegions.add(rid);
+    pourFillN++;
+    if (BENCH && (pourFillN % 50 === 0 || holes.length > 500)) {
+      const ms = Number(process.hrtime.bigint() - pourFillT0) / 1e6;
+      console.error(
+        `[gerber-bench] copper_pour fill ${pourFillN} regions (+${holes.length} holes) ${ms.toFixed(0)}ms`
+      );
+    }
+  }
+
+  tBench = benchMark("copper_pour fill regions", tBench);
+
+  // raw_geom_json 兜底（表段缺失时）
+  for (const [pourId, raw] of pourRaw) {
+    if (!raw) continue;
+    let obj: {
+      base?: { outline?: unknown; holes?: unknown[] };
+      actual?: { outline?: unknown; holes?: unknown[] };
+    };
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    const pack = obj.actual?.outline ? obj.actual : obj.base;
+    if (!pack?.outline) continue;
+    const lid = pourLayer.get(pourId) ?? 0;
+    // 若该 pour 已有 ACTUAL/BASE region 导出则跳过
+    let already = false;
+    for (const [gid, pid] of geomPour) {
+      if (pid !== pourId || !useGeom.has(gid)) continue;
+      for (const [rid, g] of regionGeom) {
+        if (g === gid && emittedRegions.has(rid)) already = true;
+      }
+    }
+    if (already) continue;
+    const outerSegs = segsFromGeomJsonRing(pack.outline);
+    const holeLists: SegInput[][] = [];
+    for (const h of pack.holes || []) {
+      const hs = segsFromGeomJsonRing(h);
+      if (hs.length) holeLists.push(hs);
+    }
+    if (outerSegs.length) {
+      fillRegionWithHoleSegs(ensure(lid), outerSegs, holeLists, false);
+    }
+  }
+
+  tBench = benchMark("copper_pour raw_geom_json", tBench);
 
   // —— traces（直线 / 弧 / 贝塞尔）——
   for (const row of proj.rows("trace_segment")) {
@@ -684,7 +920,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         toLayer,
         through,
         plated,
-        image: gerbv.createImage({ unit: "inch", precision: 6 }),
+        image: gerbv.createImage({ unit: "mm", precision: 6 }),
         sortA,
         sortB,
       };
@@ -706,9 +942,24 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   }
 
   const pins = pinGeometry(proj);
+  const orthogFlash = (angleDeg: number): { flash: boolean; swap: boolean } => {
+    const a = ((angleDeg % 180) + 180) % 180;
+    if (a < 0.05 || a > 179.95) return { flash: true, swap: false };
+    if (Math.abs(a - 90) < 0.05) return { flash: true, swap: true };
+    return { flash: false, swap: false };
+  };
   for (const row of proj.rows("component_pin")) {
-    const { pads, hole, plated, def } = pins.projectPin(row);
+    const { pads, hole, holeX, holeY, plated, def } = pins.projectPin(row);
     for (const p of pads) {
+      // 焊盘外径≤钻孔：无环形铜（KiCad 不画铜）；阻焊/锡膏开窗仍保留。
+      const layerKey = normalizeCopperLayerId(p.layer);
+      if (
+        hole > 0 &&
+        copperOrder.includes(layerKey) &&
+        Math.max(p.w, p.h) <= hole + 1000
+      ) {
+        continue;
+      }
       const img = ensure(Number(p.layer));
       if (p.outline) {
         const closed = [...p.outline, p.outline[0]];
@@ -721,33 +972,133 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       const rad = (normAngle * Math.PI) / 180;
       const cos = Math.cos(rad);
       const sin = Math.sin(rad);
+      const customPts = (
+        p as { customPts?: { x: number; y: number }[] }
+      ).customPts;
+      const customAnchor = (
+        p as { customAnchor?: "rect" | "circle"; customMerged?: boolean }
+      ).customAnchor;
+      const customMerged = Boolean(
+        (p as { customMerged?: boolean }).customMerged,
+      );
+      if (customPts && customPts.length >= 3) {
+        // merged 阻焊：导入侧已 Merge+ROUND 外扩，只填轮廓（对齐 KiCad FreePoly）。
+        if (customMerged) {
+          const xs = customPts.map((q) => p.x + q.x * cos + q.y * sin);
+          const ys = customPts.map((q) => p.y - q.x * sin + q.y * cos);
+          fillPolyPoints(img, xs, ys);
+          continue;
+        }
+        // KiCad custom = union(anchor(size), primitives)；缺锚区会少一大块铜/阻焊。
+        const anchor = customAnchor || "rect";
+        if (anchor === "circle" && Math.abs(p.w - p.h) < 1e-6) {
+          img.addFlashCircle(dbuMm(p.x), dbuMm(p.y), dbuMm(p.w));
+        } else if (anchor === "circle") {
+          const poly = ellipsePoly(0, 0, p.w / 2, p.h / 2);
+          const axs = poly.xs.map((v, i) => p.x + v * cos + poly.ys[i] * sin);
+          const ays = poly.ys.map(
+            (v, i) => p.y - poly.xs[i] * sin + v * cos,
+          );
+          fillPolyPoints(img, axs, ays);
+        } else {
+          // rect anchor：非正交时走多边形；轴对齐用 flash。
+          const { flash, swap } = orthogFlash(normAngle);
+          const flashRect = (img as unknown as { addFlashRect?: Function })
+            .addFlashRect;
+          if (flash && typeof flashRect === "function") {
+            const fw = swap ? p.h : p.w;
+            const fh = swap ? p.w : p.h;
+            flashRect.call(img, dbuMm(p.x), dbuMm(p.y), dbuMm(fw), dbuMm(fh));
+          } else {
+            const poly = roundRectPoly(-p.w / 2, -p.h / 2, p.w, p.h, 0);
+            const axs = poly.xs.map(
+              (v, i) => p.x + v * cos + poly.ys[i] * sin,
+            );
+            const ays = poly.ys.map(
+              (v, i) => p.y - poly.xs[i] * sin + v * cos,
+            );
+            fillPolyPoints(img, axs, ays);
+          }
+        }
+        // primitives：局部点按 KiCad RotatePoint（顺时针）旋到板坐标后填充。
+        const xs = customPts.map((q) => p.x + q.x * cos + q.y * sin);
+        const ys = customPts.map((q) => p.y - q.x * sin + q.y * cos);
+        fillPolyPoints(img, xs, ys);
+        continue;
+      }
       if (p.shape === "circle" || p.shape === "round") {
         if (Math.abs(p.w - p.h) < 1e-6) {
-          img.addFlashCircle(dbuToInch(p.x), dbuToInch(p.y), dbuToInch(p.w));
+          img.addFlashCircle(dbuMm(p.x), dbuMm(p.y), dbuMm(p.w));
         } else {
           const poly = ellipsePoly(0, 0, p.w / 2, p.h / 2);
-          const xs = poly.xs.map((v, i) => p.x + v * cos - poly.ys[i] * sin);
-          const ys = poly.ys.map((v, i) => p.y + poly.xs[i] * sin + v * cos);
+          const xs = poly.xs.map((v, i) => p.x + v * cos + poly.ys[i] * sin);
+          const ys = poly.ys.map((v, i) => p.y - poly.xs[i] * sin + v * cos);
           fillPolyPoints(img, xs, ys);
         }
         continue;
       }
-      const radius = ["oval", "obround", "oblong"].includes(p.shape)
-        ? Math.min(p.w, p.h) / 2
-        : p.radius;
+      const isOval = ["oval", "obround", "oblong"].includes(p.shape);
+      const isRect =
+        p.shape === "rect" || p.shape === "rectangle" || p.shape === "square";
+      const isRoundRect =
+        p.shape === "roundrect" || p.shape === "rounded_rectangle";
+      const { flash, swap } = orthogFlash(normAngle);
+      // 轴对齐矩形/椭圆/圆角矩形：Gerber R/O/AMRoundRect，对齐 KiCad plot。
+      const flashRect = (img as unknown as { addFlashRect?: Function })
+        .addFlashRect;
+      const flashObround = (img as unknown as { addFlashObround?: Function })
+        .addFlashObround;
+      const flashRoundRect = (
+        img as unknown as { addFlashRoundRect?: Function }
+      ).addFlashRoundRect;
+      if (
+        flash &&
+        (isRect || isOval || isRoundRect) &&
+        typeof flashRect === "function"
+      ) {
+        const fw = swap ? p.h : p.w;
+        const fh = swap ? p.w : p.h;
+        if (isOval && typeof flashObround === "function") {
+          flashObround.call(img, dbuMm(p.x), dbuMm(p.y), dbuMm(fw), dbuMm(fh));
+        } else if (
+          isRoundRect &&
+          typeof flashRoundRect === "function" &&
+          Number(p.radius) > 0
+        ) {
+          flashRoundRect.call(
+            img,
+            dbuMm(p.x),
+            dbuMm(p.y),
+            dbuMm(fw),
+            dbuMm(fh),
+            dbuMm(p.radius),
+          );
+        } else if (isRect || isRoundRect) {
+          flashRect.call(img, dbuMm(p.x), dbuMm(p.y), dbuMm(fw), dbuMm(fh));
+        } else {
+          const radius = Math.min(p.w, p.h) / 2;
+          const poly = roundRectPoly(-p.w / 2, -p.h / 2, p.w, p.h, radius);
+          const xs = poly.xs.map((v, i) => p.x + v * cos + poly.ys[i] * sin);
+          const ys = poly.ys.map((v, i) => p.y - poly.xs[i] * sin + v * cos);
+          fillPolyPoints(img, xs, ys);
+        }
+        continue;
+      }
+      const radius = isOval ? Math.min(p.w, p.h) / 2 : p.radius;
       const poly = roundRectPoly(-p.w / 2, -p.h / 2, p.w, p.h, radius);
-      const xs = poly.xs.map((v, i) => p.x + v * cos - poly.ys[i] * sin);
-      const ys = poly.ys.map((v, i) => p.y + poly.xs[i] * sin + v * cos);
+      const xs = poly.xs.map((v, i) => p.x + v * cos + poly.ys[i] * sin);
+      const ys = poly.ys.map((v, i) => p.y - poly.xs[i] * sin + v * cos);
       fillPolyPoints(img, xs, ys);
     }
     if (hole > 0) {
-      const span = def && footprintViaId(def)
-        ? copperSpan(copperOrder, row.layer_from_id, row.layer_to_id)
-        : copperOrder;
+      const span =
+        def && footprintViaId(def)
+          ? copperSpan(copperOrder, row.layer_from_id, row.layer_to_id)
+          : copperOrder;
       drillForSpan(plated, span).addFlashCircle(
-        dbuToInch(cellNum(row, "abs_x_mm")),
-        dbuToInch(cellNum(row, "abs_y_mm")),
-        dbuToInch(hole),
+        dbuMm(typeof holeX === "number" ? holeX : cellNum(row, "abs_x_mm")),
+        dbuMm(typeof holeY === "number" ? holeY : cellNum(row, "abs_y_mm")),
+        dbuMm(hole),
       );
     }
   }
@@ -773,62 +1124,95 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       mm(pins.holes.get(row.padstackdef_id) || 0) ||
       Math.max(0.1, outer * 0.45);
     const viaPlated = pins.holePlated.get(row.padstackdef_id) ?? true;
-    const from = cellInt(row, "layer_from_id");
-    const to = cellInt(row, "layer_to_id", 1);
-    const fromStr = String(from);
-    const toStr = String(to);
+    // 空 layer_from_id = F.Cu；勿用 cellInt 再 String，否则 ""→0→"0" 与铜层序脱节前已规范化，
+    // 但 Number("")===0 回写后再 indexOf("0") 在未规范化序上会失败。
+    let fromStr = normalizeCopperLayerId(row.layer_from_id);
+    let toStr = normalizeCopperLayerId(
+      row.layer_to_id === "" || row.layer_to_id == null
+        ? copperOrder[copperOrder.length - 1] ?? "1"
+        : row.layer_to_id
+    );
     if (copperOrder.length >= 2) {
-      if (
-        !copperOrder.includes(fromStr) ||
-        !copperOrder.includes(toStr) ||
-        fromStr === toStr
-      ) {
-        throw new Error(
-          `gerbv: via ${row.id} has invalid copper layer span ${fromStr}..${toStr}`,
-        );
+      const fromOk = copperOrder.includes(fromStr);
+      const toOk = copperOrder.includes(toStr);
+      if (!fromOk || !toOk || fromStr === toStr) {
+        fromStr = copperOrder[0];
+        toStr = copperOrder[copperOrder.length - 1];
       }
+    }
+    if (copperOrder.length >= 2) {
       const span = copperSpan(copperOrder, fromStr, toStr);
-      for (const layer of span) {
-        const layerPadDbu = viaLayerPads.get(row.padstackdef_id)?.get(layer);
+      const stackPads = viaLayerPads.get(row.padstackdef_id);
+      // padstack 无该层铜环（KiCad remove_unused_layers）→ 不 flash，勿回退 bbox。
+      const flashLayers =
+        stackPads && stackPads.size > 0
+          ? span.filter((layer) => {
+              const d = stackPads.get(layer);
+              return d != null && d > 0;
+            })
+          : span;
+      for (const layer of flashLayers) {
+        const layerPadDbu = stackPads?.get(layer);
         const layerOuter =
           layerPadDbu && layerPadDbu > 0 ? mm(layerPadDbu) : outer;
         ensure(Number(layer)).addFlashCircle(
-          inch(x),
-          inch(y),
-          inch(layerOuter),
+          x,
+          y,
+          layerOuter,
         );
       }
-      const drillTarget = drillForSpan(viaPlated, span);
-      drillTarget.addFlashCircle(inch(x), inch(y), inch(hole));
+      drillForSpan(viaPlated, span).addFlashCircle(x, y, hole);
     } else {
+      const stackPads = viaLayerPads.get(row.padstackdef_id);
       for (const layer of copperSpan(copperOrder, fromStr, toStr)) {
-        const layerPadDbu = viaLayerPads.get(row.padstackdef_id)?.get(layer);
+        const layerPadDbu = stackPads?.get(layer);
+        if (stackPads && stackPads.size > 0 && !(layerPadDbu && layerPadDbu > 0)) {
+          continue;
+        }
         const layerOuter =
           layerPadDbu && layerPadDbu > 0 ? mm(layerPadDbu) : outer;
         ensure(Number(layer)).addFlashCircle(
-          inch(x),
-          inch(y),
-          inch(layerOuter),
+          x,
+          y,
+          layerOuter,
         );
       }
-      drillForSpan(viaPlated).addFlashCircle(inch(x), inch(y), inch(hole));
+      drillForSpan(viaPlated).addFlashCircle(x, y, hole);
     }
   }
 
   tBench = benchMark("vias", tBench);
 
-  // —— graphic_path（闭合则填充，否则描边；边含弧/贝塞尔）——
+  // —— graphic_path：填充圆/多边形走 area_figure；此处一律描边（含闭合轮廓）——
+  // source_shape_type=4 圆常无 segment，按 origin + width/height 直径 parametric 输出。
+  const PATH_SHAPE_CIRCLE = 4;
   const pathMeta = new Map<
     string,
-    { layer: number; width: number; closed: boolean }
+    {
+      layer: number;
+      width: number;
+      shape: number;
+      ox: number;
+      oy: number;
+      diam: number;
+    }
   >();
   for (const row of proj.rows("graphic_path")) {
     const id = String(row.id || "").trim();
     if (!id || id === "0") continue;
+    const wStore = cellNum(row, "width_mm");
+    const hStore = cellNum(row, "height_mm");
+    const diamStore =
+      wStore > 0 && hStore > 0
+        ? Math.min(wStore, hStore)
+        : Math.max(wStore, hStore);
     pathMeta.set(id, {
       layer: cellInt(row, "layer_id"),
       width: Math.max(0.05, mm(cellNum(row, "line_width_mm", 100000)) || 0.15),
-      closed: cellInt(row, "is_closed") !== 0,
+      shape: cellInt(row, "source_shape_type"),
+      ox: cellNum(row, "origin_x_mm"),
+      oy: cellNum(row, "origin_y_mm"),
+      diam: mm(diamStore),
     });
   }
   const pathSegs = new Map<string, (SegInput & { seq: number })[]>();
@@ -848,23 +1232,42 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     );
     pathSegs.get(pid)!.push({ ...seg, seq: cellInt(row, "seq_no") });
   }
-  for (const [pid, segs] of pathSegs) {
-    const m = pathMeta.get(pid) || { layer: 1004, width: 0.15, closed: false };
-    if (!segs.length) continue;
+  const strokeCirclePath = (
+    img: GerbvImage,
+    ox: number,
+    oy: number,
+    diamMm: number,
+    widthMm: number
+  ) => {
+    if (!(diamMm > 0)) return;
+    const wMm = Math.max(0.01, widthMm);
+    // addCircleRing 的 d 为外径（中径 = d/2 - w/2）；几何圆直径 diam → 外径 diam+w
+    if (typeof img.addCircleRing === "function") {
+      img.addCircleRing(dbuMm(ox), dbuMm(oy), diamMm + wMm, wMm);
+      return;
+    }
+    const poly = circlePoly(ox, oy, (diamMm * MM_TO_DBU) * 0.5, 64);
+    strokePoly(img, poly.xs, poly.ys, widthMm);
+  };
+  for (const [pid, m] of pathMeta) {
+    if (m.shape === PATH_SHAPE_CIRCLE && m.diam > 0) {
+      strokeCirclePath(ensure(m.layer), m.ox, m.oy, m.diam, m.width);
+      continue;
+    }
+    const segs = pathSegs.get(pid);
+    if (!segs || !segs.length) continue;
     segs.sort((a, b) => a.seq - b.seq);
-    if (m.closed) fillContourSegs(ensure(m.layer), segs);
-    else strokeSegs(ensure(m.layer), segs, m.width);
+    strokeSegs(ensure(m.layer), segs, m.width);
   }
 
-  // —— line_figure ——
-  const lineMeta = new Map<string, { layer: number; width: number; closed: boolean }>();
+  // —— line_figure（同 graphic_path：描边）——
+  const lineMeta = new Map<string, { layer: number; width: number }>();
   for (const row of proj.rows("line_figure")) {
     const id = String(row.id || "").trim();
     if (!id || id === "0") continue;
     lineMeta.set(id, {
       layer: cellInt(row, "layer_id"),
       width: Math.max(0.05, mm(cellNum(row, "line_width_mm", 100000)) || 0.15),
-      closed: cellInt(row, "is_closed") !== 0,
     });
   }
   const lineSegs = new Map<string, (SegInput & { seq: number })[]>();
@@ -885,11 +1288,10 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     lineSegs.get(fid)!.push({ ...seg, seq: cellInt(row, "seq_no") });
   }
   for (const [fid, segs] of lineSegs) {
-    const m = lineMeta.get(fid) || { layer: 1004, width: 0.15, closed: false };
+    const m = lineMeta.get(fid) || { layer: 1004, width: 0.15 };
     if (!segs.length) continue;
     segs.sort((a, b) => a.seq - b.seq);
-    if (m.closed) fillContourSegs(ensure(m.layer), segs);
-    else strokeSegs(ensure(m.layer), segs, m.width);
+    strokeSegs(ensure(m.layer), segs, m.width);
   }
 
   tBench = benchMark("graphic_path+line", tBench);
@@ -1037,164 +1439,6 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
 
   tBench = benchMark("area_figure", tBench);
 
-  // —— copper_pour：外环 DARK + 孔 CLEAR；边含弧/贝塞尔 ——
-  const pourLayer = new Map<string, number>();
-  const pourRaw = new Map<string, string>();
-  for (const row of proj.rows("copper_pour")) {
-    const id = String(row.id || "").trim();
-    if (!id || id === "0") continue;
-    pourLayer.set(id, cellInt(row, "layer_id"));
-    pourRaw.set(id, String(row.raw_geom_json || ""));
-  }
-  const geomLayer = new Map<string, number>();
-  const geomPour = new Map<string, string>();
-  const actualGeom = new Set<string>();
-  const baseGeom = new Set<string>();
-  for (const row of proj.rows("copper_pour_geometry")) {
-    const gid = String(row.id || "").trim();
-    const pourId = String(row.pour_id || "").trim();
-    if (!gid || gid === "0") continue;
-    const role = String(row.geom_role || "").toUpperCase();
-    geomLayer.set(gid, pourLayer.get(pourId) ?? 0);
-    geomPour.set(gid, pourId);
-    if (role === "ACTUAL") actualGeom.add(gid);
-    else if (role === "BASE") baseGeom.add(gid);
-  }
-  const useGeom =
-    actualGeom.size > 0
-      ? actualGeom
-      : baseGeom.size > 0
-        ? baseGeom
-        : new Set([...geomLayer.keys()]);
-
-  const regionGeom = new Map<string, string>();
-  for (const row of proj.rows("copper_pour_region")) {
-    const id = String(row.id || "").trim();
-    const gid = String(row.geometry_id || "").trim();
-    if (!id || id === "0" || !gid || gid === "0") continue;
-    regionGeom.set(id, gid);
-  }
-
-  type PourContour = {
-    regionId: string;
-    type: number;
-    seq: number;
-    segs: (SegInput & { seq: number })[];
-  };
-  const pourContours: PourContour[] = [];
-  const pourContourById = new Map<string, PourContour>();
-  for (const row of proj.rows("copper_pour_contour")) {
-    const cid = String(row.id || "").trim();
-    const rid = String(row.region_id || "").trim();
-    if (!cid || cid === "0" || !rid || rid === "0") continue;
-    const pc: PourContour = {
-      regionId: rid,
-      type: cellInt(row, "contour_type", 1),
-      seq: cellInt(row, "seq_no"),
-      segs: [],
-    };
-    pourContourById.set(cid, pc);
-    pourContours.push(pc);
-  }
-  for (const row of proj.rows("copper_pour_segment")) {
-    const cid = String(row.contour_id || "").trim();
-    if (!cid || cid === "0") continue;
-    const pc = pourContourById.get(cid);
-    if (!pc) continue;
-    const seg = segFromRow(
-      row,
-      "x1",
-      "y1",
-      "x2",
-      "y2",
-      "cx",
-      "cy",
-      "radius",
-      "extra_json"
-    );
-    pc.segs.push({ ...seg, seq: cellInt(row, "seq_no") });
-  }
-  tBench = benchMark("copper_pour index+segs", tBench);
-
-  /** region_id → contours */
-  const byRegion = new Map<string, PourContour[]>();
-  for (const pc of pourContours) {
-    if (!byRegion.has(pc.regionId)) byRegion.set(pc.regionId, []);
-    byRegion.get(pc.regionId)!.push(pc);
-  }
-
-  const emittedRegions = new Set<string>();
-  let pourFillN = 0;
-  const pourFillT0 = process.hrtime.bigint();
-  for (const [rid, list] of byRegion) {
-    const gid = regionGeom.get(rid);
-    if (gid == null || !useGeom.has(gid)) continue;
-    const lid = geomLayer.get(gid) ?? 0;
-    const img = ensure(lid);
-    list.sort((a, b) => a.seq - b.seq);
-    const outers: SegInput[][] = [];
-    const holes: SegInput[][] = [];
-    for (const c of list) {
-      c.segs.sort((a, b) => a.seq - b.seq);
-      if (c.segs.length < 1) continue;
-      if (isHoleContour(c.type)) holes.push(c.segs);
-      else outers.push(c.segs);
-    }
-    if (outers.length) {
-      fillRegionWithHoleSegs(img, outers[0], holes, false);
-      for (let i = 1; i < outers.length; i++) {
-        fillRegionWithHoleSegs(img, outers[i], [], false);
-      }
-      emittedRegions.add(rid);
-      pourFillN++;
-      if (BENCH && (pourFillN % 50 === 0 || holes.length > 500)) {
-        const ms = Number(process.hrtime.bigint() - pourFillT0) / 1e6;
-        console.error(
-          `[gerber-bench] copper_pour fill ${pourFillN} regions (+${holes.length} holes) ${ms.toFixed(0)}ms`
-        );
-      }
-    }
-  }
-
-  tBench = benchMark("copper_pour fill regions", tBench);
-
-  // raw_geom_json 兜底（表段缺失时）
-  for (const [pourId, raw] of pourRaw) {
-    if (!raw) continue;
-    let obj: {
-      base?: { outline?: unknown; holes?: unknown[] };
-      actual?: { outline?: unknown; holes?: unknown[] };
-    };
-    try {
-      obj = JSON.parse(raw);
-    } catch {
-      continue;
-    }
-    const pack = obj.actual?.outline ? obj.actual : obj.base;
-    if (!pack?.outline) continue;
-    const lid = pourLayer.get(pourId) ?? 0;
-    // 若该 pour 已有 ACTUAL/BASE region 导出则跳过
-    let already = false;
-    for (const [gid, pid] of geomPour) {
-      if (pid !== pourId || !useGeom.has(gid)) continue;
-      for (const [rid, g] of regionGeom) {
-        if (g === gid && emittedRegions.has(rid)) already = true;
-      }
-    }
-    if (already) continue;
-    const outerSegs = segsFromGeomJsonRing(pack.outline);
-    const holeLists: SegInput[][] = [];
-    for (const h of pack.holes || []) {
-      const hs = segsFromGeomJsonRing(h);
-      if (hs.length) holeLists.push(hs);
-    }
-    if (outerSegs.length) {
-      fillRegionWithHoleSegs(ensure(lid), outerSegs, holeLists, false);
-    }
-  }
-
-  tBench = benchMark("copper_pour raw_geom_json", tBench);
-
   // —— graphic_object.geom_json（通用几何兜底）——
   for (const row of proj.rows("graphic_object")) {
     const lid = cellInt(row, "layer_id");
@@ -1235,15 +1479,31 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       0.4
     );
     let strokeMm = mm(cellNum(row, "stroke_width_mm"));
-    if (!(strokeMm > 0)) {
-      try {
-        const props = JSON.parse(String(row.properties_json || "{}"));
-        if (props && Number(props.thicknessMm) > 0) {
-          strokeMm = Number(props.thicknessMm);
-        }
-      } catch (_) {}
-    }
+    let charWidthMm = 0;
+    /** KiCad justify mirror：导入常把镜像收成 +180° 且 is_mirrored=0，需还原真镜像 */
+    let kicadMirror = false;
+    try {
+      const props = JSON.parse(String(row.properties_json || "{}"));
+      if (props && Number(props.thicknessMm) > 0) {
+        strokeMm = strokeMm > 0 ? strokeMm : Number(props.thicknessMm);
+      }
+      if (props && Number(props.charWidthMm) > 0) {
+        charWidthMm = Number(props.charWidthMm);
+      }
+      if (props && props.kicadMirror === true) kicadMirror = true;
+    } catch (_) {}
     if (!(strokeMm > 0)) strokeMm = heightMm * 0.12;
+    if (!(charWidthMm > 0)) charWidthMm = heightMm;
+    // KiCad EDA_TEXT::GetEffectiveTextPenWidth → ClampTextPenSize(..., strict=false)：
+    // maxPen = 0.25 * min(|size.x|, |size.y|)。字粗 pen 超过字号 1/4 时 Gerber 会夹紧
+    // （如 size 1.524×1.016、thickness 0.3048 → 0.254），导出需同口径。
+    {
+      const minGlyph = Math.min(Math.abs(heightMm), Math.abs(charWidthMm));
+      if (minGlyph > 0) {
+        const maxPen = 0.25 * minGlyph;
+        if (strokeMm > maxPen) strokeMm = maxPen;
+      }
+    }
 
     const alignRaw = String(row.text_align || "left").toLowerCase();
     const align =
@@ -1266,26 +1526,37 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     const lineGap =
       heightMm > 0 && gapMm > 0 ? Math.max(0.8, gapMm / heightMm) : 1.2;
     const rawAngle = Number(row.rotation_deg) || 0;
-    const angle = Number.isFinite(rawAngle)
+    let angle = Number.isFinite(rawAngle)
       ? ((rawAngle % 360) + 360) % 360
       : 0;
-    const mirrored = cellInt(row, "is_mirrored") !== 0;
+    const flagMirrored = cellInt(row, "is_mirrored") !== 0;
+    // 仅 properties 标记、未写 is_mirrored：角度里已含 +180，绘制前减掉并用 addMirroredText
+    const mirrored = flagMirrored || kicadMirror;
+    if (kicadMirror && !flagMirrored) {
+      angle = ((angle - 180) % 360 + 360) % 360;
+    }
 
     const textOpts: {
       height: number;
+      charWidth: number;
       strokeWidth: number;
       align: "left" | "center" | "right";
       valign: "baseline" | "bottom" | "center" | "top";
       angle: number;
       lineGap: number;
       fontFile?: string;
+      inverted?: boolean;
     } = {
-      height: inch(heightMm),
-      strokeWidth: inch(strokeMm),
+      height: heightMm,
+      charWidth: charWidthMm,
+      strokeWidth: strokeMm,
       align,
       valign,
       angle,
       lineGap,
+      inverted:
+        cellInt(row, "is_inverted") !== 0 ||
+        cellInt(row, "is_inverted_rect") !== 0,
     };
 
     const wantTtf = textNeedsTtf(text, {
@@ -1305,9 +1576,10 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     }
 
     if (mirrored) {
-      addMirroredText(img, inch(xMm), inch(yMm), text, textOpts);
+      // valign=center 已按 KiCad 1.17/stroke fudge 对齐；镜像旋转后无需再做 0.2*H 锚点平移。
+      addMirroredText(img, xMm, yMm, text, textOpts);
     } else {
-      img.addText(inch(xMm), inch(yMm), text, textOpts);
+      img.addText(xMm, yMm, text, textOpts);
     }
   }
 
@@ -1359,12 +1631,13 @@ function projectToGerberFiles(proj: ProjectTables): GerberFromProject {
   let tBench = process.hrtime.bigint();
   const built = projectToGerbvLayers(proj);
   tBench = benchMark("projectToGerbvLayers", tBench);
+  const copperOrder = conductorLayers(proj);
   const files: GerberLayerFile[] = [];
   for (const L of built.layers) {
     const buf = L.image.exportRs274x();
     if (!buf || !buf.length) continue;
     files.push({
-      name: layerFileName(L.kind, L.layerId, L.name),
+      name: layerFileName(L.kind, L.layerId, L.name, copperOrder),
       data: Buffer.from(buf),
     });
   }
@@ -1390,4 +1663,4 @@ function projectToGerberFiles(proj: ProjectTables): GerberFromProject {
   return { files };
 }
 
-export { projectToGerberFiles, projectToGerbvLayers, classifyLayer, inch, mm };
+export { projectToGerberFiles, projectToGerbvLayers, classifyLayer, mm, dbuMm };

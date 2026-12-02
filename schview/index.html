@@ -3,13 +3,14 @@
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
-  <title>SchView — hqpcb-lite</title>
-  <link rel="stylesheet" href="/schview/app.css"/>
+  <title>华秋EDA</title>
+  <meta name="color-scheme" content="light"/>
+  <link rel="stylesheet" href="/schview/app.css?v=20261201u"/>
 </head>
 <body>
   <div class="app">
     <header class="bar">
-      <div class="brand">SchView</div>
+      <div class="brand" id="sch-brand" data-i18n="brand">华秋EDA</div>
       <div class="title" id="title" data-i18n="notLoaded">未加载</div>
       <label class="page-pick">
         <span data-i18n="page">页</span>
@@ -23,12 +24,21 @@
         <a class="link" href="/swagger" target="_blank" rel="noopener">API</a>
       </div>
     </header>
-    <main class="stage">
-      <canvas id="board"></canvas>
-      <aside class="hud" id="hud" data-i18n="loading">加载中…</aside>
-    </main>
+    <div class="workspace">
+      <aside class="dock left-dock" id="left-dock">
+        <div class="dock-body" id="sch-left-panel"></div>
+      </aside>
+      <main class="stage">
+        <canvas id="board"></canvas>
+        <aside class="hud" id="hud" data-i18n="loading">加载中…</aside>
+      </main>
+      <aside class="dock right-dock" id="right-dock">
+        <div class="dock-title" data-i18n="propsTitle">属性</div>
+        <div class="dock-body" id="sch-right-panel"></div>
+      </aside>
+    </div>
     <footer class="status" id="status">ready</footer>
   </div>
-  <script type="module" src="/schview/app.js"></script>
+  <script type="module" src="/schview/app.js?v=20261201u"></script>
 </body>
 </html>

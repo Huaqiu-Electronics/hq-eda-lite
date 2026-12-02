@@ -24,7 +24,82 @@ const CONSTRAINTS_BUNDLE = 'constraints'
 const TOPIC_LAYER_SCHEMA_SNAPSHOT = 'pcb.data.layer_schema.snapshot'
 const TOPIC_LAYER_VISIBILITY = 'pcb.data.layer_schema.layer_visibility_changed'
 const TOPIC_PROPERTY_SELECTION = 'pcb.data.property.selection.changed'
+const TOPIC_PROPERTY_FILTER = 'pcb.data.property.filter.changed'
 const TOPIC_LAYER_STACK_SNAP = 'pcb.data.action.layer_stack.snapshot'
+
+/** Property 选择过滤器字段（对齐桌面 PropertyFilter::fields / BoardIdleAction）。 */
+const PROPERTY_SELECT_FILTER_KEYS = [
+  'selectTrack',
+  'selectTrackSegment',
+  'selectLine',
+  'selectVia',
+  'selectMechanical',
+  'selectTestpoint',
+  'selectArea',
+  'selectTeardrop',
+  'selectComponent',
+  'selectPin',
+  'selectPad',
+  'selectComponentSymbol',
+  'selectDrillHole',
+  'selectSlotHole',
+  'selectHoleSymbol',
+  'selectHoleCharacter',
+  'selectRats',
+  'selectText',
+  'selectDimension',
+]
+
+/** BoardIdle 默认可勾选（defaults）；其余 allowed 可选手动打开。 */
+const PROPERTY_SELECT_FILTER_DEFAULTS = new Set([
+  'selectTrack',
+  'selectLine',
+  'selectVia',
+  'selectMechanical',
+  'selectTestpoint',
+  'selectArea',
+  'selectTeardrop',
+  'selectComponent',
+  'selectRats',
+  'selectText',
+  'selectDimension',
+])
+
+/** 单项互斥（与 Property property.hqs exclusions 对齐）。 */
+const PROPERTY_SELECT_FILTER_EXCLUSIONS = {
+  selectTrack: ['selectTrackSegment'],
+  selectTrackSegment: ['selectTrack'],
+  selectComponent: ['selectComponentSymbol', 'selectPin', 'selectPad'],
+  selectComponentSymbol: ['selectComponent'],
+  selectPin: ['selectComponent', 'selectPad'],
+  selectPad: ['selectPin', 'selectComponent', 'selectVia', 'selectMechanical', 'selectTestpoint'],
+  selectDrillHole: ['selectPin', 'selectVia', 'selectMechanical', 'selectTestpoint'],
+  selectSlotHole: ['selectPin', 'selectVia', 'selectMechanical', 'selectTestpoint'],
+  selectHoleSymbol: ['selectPin', 'selectVia', 'selectMechanical', 'selectTestpoint'],
+  selectHoleCharacter: ['selectPin', 'selectVia', 'selectMechanical', 'selectTestpoint'],
+  selectVia: ['selectPad'],
+  selectMechanical: ['selectPad'],
+  selectTestpoint: ['selectPad'],
+}
+
+const PROPERTY_SNAP_FILTER_KEYS = [
+  'snapSegmentVertex',
+  'snapSegmentMidpoint',
+  'snapSegmentIntersection',
+  'snapSegmentEdge',
+  'snapSegmentCenterLine',
+  'snapArcEnd',
+  'snapArcMidpoint',
+  'snapArcCenterPoint',
+  'snapArcCornerPoint',
+  'snapArcEdge',
+  'snapArcCenterLine',
+  'snapPadCenterPoint',
+  'snapPadEdge',
+  'snapShapeCenterPoint',
+  'snapFootprintCenterPoint',
+  'snapFootprintOrigin',
+]
 
 /** 离线单文件：各插件入口脚本顺序（与 pack_single._JS_PLUGIN_SPECS 对齐）。 */
 const PLUGIN_ENTRY_FILES = {
@@ -447,6 +522,14 @@ export function createWebJsPluginHost(opts) {
   let dialogSeq = 1
   let currentLayerId = null
   let viewGray = false
+  /** @type {Record<string, boolean>} */
+  const propertySelectFilters = Object.create(null)
+  for (const k of PROPERTY_SELECT_FILTER_KEYS) {
+    propertySelectFilters[k] = PROPERTY_SELECT_FILTER_DEFAULTS.has(k)
+  }
+  /** @type {Record<string, boolean>} */
+  const propertySnapFilters = Object.create(null)
+  for (const k of PROPERTY_SNAP_FILTER_KEYS) propertySnapFilters[k] = false
   let started = false
   let propertyStarted = false
   let objectBrowserStarted = false
@@ -521,6 +604,79 @@ export function createWebJsPluginHost(opts) {
         cb(key, json)
       } catch (e) {
         console.warn('[webJsPlugin] dataBus', e)
+      }
+    }
+  }
+
+  /**
+   * 组装 Property 选择/捕捉过滤器权威状态（离线对齐 BoardIdleAction）。
+   * @returns {Record<string, boolean|string>}
+   */
+  function buildPropertyFilterState() {
+    /** @type {Record<string, boolean|string>} */
+    const state = {
+      actionAvailable: true,
+      actionName: 'BoardIdleAction',
+      selectAllDisabled: false,
+    }
+    let checkedCount = 0
+    for (const key of PROPERTY_SELECT_FILTER_KEYS) {
+      const on = !!propertySelectFilters[key]
+      state[key] = on
+      state[key + 'Disabled'] = false
+      if (on) checkedCount += 1
+    }
+    state.selectAllOn =
+      checkedCount === PROPERTY_SELECT_FILTER_DEFAULTS.size &&
+      PROPERTY_SELECT_FILTER_KEYS.every(
+        (k) => !!propertySelectFilters[k] === PROPERTY_SELECT_FILTER_DEFAULTS.has(k),
+      )
+    state.selectAllOff = checkedCount === 0
+    let snapOn = 0
+    for (const key of PROPERTY_SNAP_FILTER_KEYS) {
+      const on = !!propertySnapFilters[key]
+      state[key] = on
+      if (on) snapOn += 1
+    }
+    state.snapAllOn = snapOn === PROPERTY_SNAP_FILTER_KEYS.length
+    state.snapAllOff = snapOn === 0
+    return state
+  }
+
+  function publishPropertyFilterState() {
+    publishDataEvent(TOPIC_PROPERTY_FILTER, buildPropertyFilterState())
+  }
+
+  /**
+   * 应用 property.filter.set（全开/全关/单项 + 互斥）。
+   * @param {string} filterKey
+   * @param {boolean} selected
+   */
+  function applyPropertyFilterSet(filterKey, selected) {
+    const key = String(filterKey || '')
+    const on = !!selected
+    if (key === 'selectAll') {
+      for (const k of PROPERTY_SELECT_FILTER_KEYS) {
+        propertySelectFilters[k] = on ? PROPERTY_SELECT_FILTER_DEFAULTS.has(k) : false
+      }
+      return
+    }
+    if (key === 'snapAll') {
+      for (const k of PROPERTY_SNAP_FILTER_KEYS) propertySnapFilters[k] = on
+      return
+    }
+    if (Object.prototype.hasOwnProperty.call(propertySnapFilters, key)) {
+      propertySnapFilters[key] = on
+      return
+    }
+    if (!PROPERTY_SELECT_FILTER_KEYS.includes(key)) return
+    propertySelectFilters[key] = on
+    if (on) {
+      const excluded = PROPERTY_SELECT_FILTER_EXCLUSIONS[key] || []
+      for (const other of excluded) {
+        if (Object.prototype.hasOwnProperty.call(propertySelectFilters, other)) {
+          propertySelectFilters[other] = false
+        }
       }
     }
   }
@@ -1019,6 +1175,18 @@ export function createWebJsPluginHost(opts) {
     }
     if (name.indexOf('view_gray') >= 0 || name === 'view.gray' || name === 'layer_schema.view_gray') {
       viewGray = parts[1] === '1' || parts[1] === 'true' || parts.includes('1')
+      try {
+        const cfg = pcbCfg()
+        cfg.viewGray = viewGray
+        if (typeof window !== 'undefined') window.__PCBVIEW__ = cfg
+      } catch (_e) {
+        /* ignore */
+      }
+      try {
+        opts.onViewGray?.(viewGray)
+      } catch (_e) {
+        /* ignore */
+      }
       opts.onInvalidate?.()
       return 0
     }
@@ -1030,7 +1198,15 @@ export function createWebJsPluginHost(opts) {
       publishDataEvent(TOPIC_PROPERTY_SELECTION, payload)
       return 0
     }
-    if (name === 'property.filter.sync' || name === 'property.filter.set') {
+    if (name === 'property.filter.sync') {
+      publishPropertyFilterState()
+      return 0
+    }
+    if (name === 'property.filter.set') {
+      const filterKey = String(parts[1] || '')
+      const selected = parts[2] === '1' || parts[2] === 'true'
+      applyPropertyFilterSet(filterKey, selected)
+      publishPropertyFilterState()
       return 0
     }
     // ObjectBrowser：选择 / 变暗 / 缩放到画布（离线无桌面 RasterNext）。
@@ -1535,7 +1711,10 @@ export function createWebJsPluginHost(opts) {
     const embedTable = (pcbCfg().jsPluginStaticGzip || {})[pluginId]
     const listed = PLUGIN_ENTRY_FILES[pluginId]
     const urls = []
-    if (listed && listed.length) {
+    if (embedTable && embedTable['main.bundle.js']) {
+      // 离线 Release 包已经合并全部入口，只执行 bundle，避免再次执行源入口及辅助模块。
+      urls.push(base + 'main.bundle.js')
+    } else if (listed && listed.length) {
       for (const name of listed) {
         // 嵌入表缺可选文件时跳过（如 property_i18n）。
         if (embedTable && !embedTable[name] && name !== 'main.js' && name !== 'main.bundle.js') {
@@ -1840,6 +2019,10 @@ export function createWebJsPluginHost(opts) {
     return constraintsStarted
   }
 
+  function getViewGray() {
+    return !!viewGray
+  }
+
   return {
     startLeftPanel,
     startProperty,
@@ -1852,6 +2035,7 @@ export function createWebJsPluginHost(opts) {
     isObjectBrowserStarted,
     isLayerStackStarted,
     isConstraintsStarted,
+    getViewGray,
     loadJsPlugin,
     notifyChrome,
     notifySelectionChanged,

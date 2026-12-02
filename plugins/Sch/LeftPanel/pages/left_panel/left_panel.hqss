@@ -1,0 +1,74 @@
+:root {
+  --hqml-spacing: 0px;
+  --hq-page-background: var(--hq-panel-bg);
+}
+
+.dock-page {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--hq-panel-bg);
+  color: var(--hq-text);
+}
+
+.dock-tabs {
+  width: 100%;
+}
+
+.dock-tab-page {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 6px 0 6px;
+  background-color: var(--hq-panel-bg);
+  color: var(--hq-text);
+}
+
+.search-row {
+  gap: 4px;
+  width: 100%;
+  height: 24px;
+  margin-bottom: 6px;
+}
+
+.search-box {
+  box-sizing: border-box;
+  border: 1px solid var(--hq-border);
+  border-radius: 2px;
+  background-color: var(--hq-surface);
+}
+
+.search-input {
+  box-sizing: border-box;
+  padding: 0 22px 0 8px;
+  border: none;
+  background-color: transparent;
+  color: var(--hq-text);
+  font-size: 12px;
+}
+
+.refresh-btn {
+  flex-grow: 0;
+  flex-shrink: 0;
+  padding: 0;
+  border-radius: 2px;
+  background-color: var(--hq-tab-bg);
+  color: var(--hq-tab-text);
+  font-size: 14px;
+}
+
+.refresh-btn:hover {
+  background-color: var(--hq-control-hover-bg);
+}
+
+.tree-shell {
+  box-sizing: border-box;
+  width: 100%;
+  flex-grow: 1;
+  min-height: 120px;
+  border: 1px solid var(--hq-border);
+  background-color: var(--hq-surface);
+}
+
+.nav-tree {
+  width: 100%;
+}
