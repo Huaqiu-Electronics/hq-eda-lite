@@ -378,6 +378,7 @@ async function main() {
     if (box) {
       box.hidden = false
       box.dataset.kind = kind || 'run'
+      box.querySelectorAll('.open-saveas').forEach((node) => node.remove())
     }
     if (fill) fill.style.width = Math.max(0, Math.min(100, Number(pct) || 0)) + '%'
     if (label) label.textContent = text
@@ -1692,6 +1693,148 @@ async function main() {
 
   let projectFileInput = null
   let choosingProject = false
+  /** 菜单打开的源文件。handle 可写回同一文件；input 回退时没有句柄。 */
+  let openedSource = null
+
+  function suggestedSaveName(name) {
+    const base = String(name || 'project').replace(/\.hqpcbx$/i, '') || 'project'
+    return base + '_另存.hqpcbx'
+  }
+
+  function readonlySaveMessage(name) {
+    return `源文件为只读，不能保存。可以另存为 ${suggestedSaveName(name)}。`
+  }
+
+  function pickProjectSource() {
+    if (typeof window.showOpenFilePicker === 'function') {
+      return window.showOpenFilePicker({
+        multiple: false,
+        types: [{ description: 'HQPCB', accept: { 'application/octet-stream': ['.hqpcbx'] } }],
+      }).then(async (handles) => {
+        const handle = handles && handles[0]
+        if (!handle) return null
+        const file = await handle.getFile()
+        return { file, handle }
+      }).catch((error) => {
+        if (error && error.name === 'AbortError') return null
+        throw error
+      })
+    }
+    return chooseProjectFile().then((file) => (file ? { file, handle: null } : null))
+  }
+
+  async function writeProjectFile(handle, text) {
+    const writable = await handle.createWritable()
+    await writable.write(text)
+    await writable.close()
+  }
+
+  function downloadHqpcbx(name, text) {
+    const blob = new Blob([text], { type: 'application/octet-stream' })
+    const a = document.createElement('a')
+    const href = URL.createObjectURL(blob)
+    a.href = href
+    a.download = name
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(href), 2000)
+  }
+
+  function rememberSavedSource(name, handle, detached) {
+    openedSource = { name, handle: handle || null, detached: !!detached }
+    cfg.title = name
+    document.title = name
+    const titleEl = $('#pcb-title')
+    if (titleEl) titleEl.textContent = name
+  }
+
+  function currentSession() {
+    return cfg.session || new URLSearchParams(location.search).get('session') || ''
+  }
+
+  function currentProjectName() {
+    return (openedSource && openedSource.name) || cfg.title || 'project.hqpcbx'
+  }
+
+  function hqpcbxFileTypes() {
+    return [{ description: 'HQPCB', accept: { 'application/octet-stream': ['.hqpcbx'] } }]
+  }
+
+  /** 必须在点击当次同步调用，否则浏览器会丢掉用户手势。 */
+  function pickSaveTarget(suggested) {
+    if (typeof window.showSaveFilePicker !== 'function') return Promise.resolve({ missing: true })
+    try {
+      return window.showSaveFilePicker({
+        suggestedName: suggested,
+        types: hqpcbxFileTypes(),
+      }).then((handle) => ({ handle })).catch((error) => {
+        if (error && error.name === 'AbortError') return { cancelled: true }
+        return { missing: true }
+      })
+    } catch {
+      return Promise.resolve({ missing: true })
+    }
+  }
+
+  async function requestProjectText(session, exportOnly) {
+    const res = await fetch('/api/pcb/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({ session, returnText: true, exportOnly: !!exportOnly }),
+    })
+    const body = await res.json().catch(() => null)
+    const text = body && typeof body.text === 'string' ? body.text : ''
+    return { res, body, text }
+  }
+
+  /** 只读或无法写回时，提示另存为给定的 .hqpcbx 名称。按钮点击才写文件。 */
+  function askSaveAs(message, suggested, text) {
+    pinStatus(message)
+    const box = $('#pcb-open-progress')
+    const label = box && box.querySelector('.open-progress-text')
+    const fill = box && box.querySelector('.open-progress-fill')
+    if (box) {
+      box.hidden = false
+      box.dataset.kind = 'fail'
+    }
+    if (fill) fill.style.width = '100%'
+    if (label) label.textContent = message
+    if (!box || !text) return
+    box.querySelectorAll('.open-saveas').forEach((node) => node.remove())
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'open-saveas'
+    button.textContent = '另存为 ' + suggested
+    button.style.cssText = 'flex:0 0 auto;height:18px;padding:0 8px;font-size:11px;cursor:pointer'
+    button.addEventListener('click', async () => {
+      button.disabled = true
+      try {
+        if (typeof window.showSaveFilePicker === 'function') {
+          const handle = await window.showSaveFilePicker({
+            suggestedName: suggested,
+            types: [{ description: 'HQPCB', accept: { 'application/octet-stream': ['.hqpcbx'] } }],
+          })
+          await writeProjectFile(handle, text)
+          rememberSavedSource(handle.name || suggested, handle, true)
+          pinStatus('已另存为 ' + (handle.name || suggested))
+          if (label) label.textContent = '已另存为 ' + (handle.name || suggested)
+          button.remove()
+          return
+        }
+      } catch (error) {
+        if (error && error.name === 'AbortError') {
+          button.disabled = false
+          return
+        }
+      }
+      downloadHqpcbx(suggested, text)
+      pinStatus('已另存为 ' + suggested)
+      if (label) label.textContent = '已另存为 ' + suggested
+      button.remove()
+    })
+    box.appendChild(button)
+  }
 
   /** 同一个文件框重复使用。每次新建 display:none 的 input，第二次选择经常不触发 change。 */
   function chooseProjectFile() {
@@ -1759,11 +1902,13 @@ async function main() {
   function openHqpcbxFromMenu() {
     if (choosingProject) return
     choosingProject = true
-    const pending = chooseProjectFile()
+    const pending = pickProjectSource()
     void (async () => {
       try {
-        const file = await pending
+        const picked = await pending
+        const file = picked && picked.file
         if (!file) return
+        openedSource = { name: file.name, handle: picked.handle || null }
         const sizeLabel = !file.size
           ? ''
           : file.size < 1048576
@@ -1821,8 +1966,128 @@ async function main() {
     })()
   }
 
+  /** 文件 → 另存为：把当前工程写到用户选定的另一个 .hqpcbx，不改源文件。 */
+  function saveAsHqpcbxFromMenu() {
+    const session = currentSession()
+    if (!session) {
+      pinStatus('没有打开的工程，不能另存为。')
+      return
+    }
+    const suggested = suggestedSaveName(currentProjectName())
+    const pending = pickSaveTarget(suggested)
+    void (async () => {
+      try {
+        const picked = await pending
+        if (picked && picked.cancelled) return
+        await showOpenProgress(40, '正在另存为…')
+        const { text } = await requestProjectText(session, true)
+        if (!text.includes('file:finish')) {
+          await showOpenProgress(100, '另存为失败。', 'fail')
+          pinStatus('另存为失败。')
+          return
+        }
+        const handle = picked && picked.handle
+        const name = (handle && handle.name) || suggested
+        if (handle) {
+          await writeProjectFile(handle, text)
+          rememberSavedSource(name, handle, true)
+        } else {
+          downloadHqpcbx(name, text)
+        }
+        await showOpenProgress(100, '已另存为 ' + name, 'ok')
+        pinStatus('已另存为 ' + name)
+      } catch (error) {
+        if (error && error.name === 'AbortError') return
+        await showOpenProgress(100, '另存为失败。', 'fail')
+        pinStatus('另存为失败。')
+      }
+    })()
+  }
+
+  /** 文件 → 保存：写回打开时的同一 .hqpcbx。只读则提示另存为给定名称。 */
+  function saveHqpcbxFromMenu() {
+    const session = currentSession()
+    if (!session) {
+      pinStatus('没有打开的工程，不能保存。')
+      return
+    }
+    void (async () => {
+      try {
+        const detached = !!(openedSource && openedSource.detached && openedSource.handle)
+        await showOpenProgress(40, '正在保存…')
+        if (detached) {
+          const { text } = await requestProjectText(session, true)
+          if (!text.includes('file:finish')) {
+            await showOpenProgress(100, '保存失败。', 'fail')
+            pinStatus('保存失败。')
+            return
+          }
+          try {
+            await writeProjectFile(openedSource.handle, text)
+            await showOpenProgress(100, '已保存 ' + openedSource.name, 'ok')
+            pinStatus('已保存 ' + openedSource.name)
+          } catch (error) {
+            if (error && error.name === 'AbortError') return
+            askSaveAs(readonlySaveMessage(openedSource.name), suggestedSaveName(openedSource.name), text)
+          }
+          return
+        }
+        const { res, body, text } = await requestProjectText(session, false)
+        const sourceName = currentProjectName()
+        if (body && body.readonly) {
+          askSaveAs(
+            body.message || readonlySaveMessage(sourceName),
+            body.suggestedName || suggestedSaveName(sourceName),
+            body.text || '',
+          )
+          return
+        }
+        if (!res.ok || !body || body.ok === false) {
+          const message = (body && (body.message || body.error)) || '保存失败。'
+          await showOpenProgress(100, message, 'fail')
+          pinStatus(message)
+          return
+        }
+        if (!text.includes('file:finish')) {
+          await showOpenProgress(100, '保存失败。', 'fail')
+          pinStatus('保存失败。')
+          return
+        }
+        if (openedSource && openedSource.handle) {
+          try {
+            await writeProjectFile(openedSource.handle, text)
+            await showOpenProgress(100, '已保存 ' + sourceName, 'ok')
+            pinStatus('已保存 ' + sourceName)
+            return
+          } catch (error) {
+            if (error && error.name === 'AbortError') return
+            askSaveAs(readonlySaveMessage(sourceName), suggestedSaveName(sourceName), text)
+            return
+          }
+        }
+        if (openedSource && !openedSource.handle) {
+          askSaveAs(
+            `不能写回源文件。可以另存为 ${suggestedSaveName(sourceName)}。`,
+            suggestedSaveName(sourceName),
+            text,
+          )
+          return
+        }
+        const savedPath = body.saved && body.saved.path ? String(body.saved.path) : sourceName
+        const savedName = savedPath.split(/[/\\]/).pop() || sourceName
+        await showOpenProgress(100, '已保存 ' + savedName, 'ok')
+        pinStatus('已保存 ' + savedName)
+      } catch {
+        await showOpenProgress(100, '保存失败。', 'fail')
+        pinStatus('保存失败。')
+      }
+    })()
+  }
+
   function runMenuAction(action) {
     if (action === 'open-hqpcbx') return void openHqpcbxFromMenu()
+    if (action === 'save-hqpcbx') return void saveHqpcbxFromMenu()
+    if (action === 'save-as-hqpcbx') return void saveAsHqpcbxFromMenu()
     if (action === 'reload') return void requestReload()
     if (action === 'exit') {
       try {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { RTreeDAO } from "../orm/RTreeJS";
@@ -240,6 +241,142 @@ test("a second hqpcbx open gets its own scene", async () => {
     assert.doesNotMatch(secondScene, /"refdes":"R1"/);
   } finally {
     for (const rec of sessions.list()) sessions.close(rec.id);
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+test("save writes edits back to the same hqpcbx and refuses a readonly source", async () => {
+  const sessions = new SessionHub({ mode: "multi", baseUrl: "http://127.0.0.1" });
+  const lite = new LiteServer({
+    assets: path.join(__dirname, "../pcbview"),
+    plugins: path.join(__dirname, "../plugins"),
+    sessions,
+  });
+  const server = http.createServer((req, res) => {
+    lite.dispatch(req, res).catch((error) => {
+      res.writeHead(500);
+      res.end(String(error));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hqpcb-save-"));
+  const file = path.join(dir, "board.hqpcbx");
+  const original = minimal("dict_version|1.0");
+  fs.writeFileSync(file, original, "utf8");
+  async function open() {
+    const res = await fetch("http://127.0.0.1:" + port + "/api/pcb/open", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: file }),
+    });
+    return await res.json() as { ok: boolean; session?: { id?: string; viewUrl?: string } };
+  }
+  async function save(session: string) {
+    const res = await fetch("http://127.0.0.1:" + port + "/api/pcb/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session, returnText: true }),
+    });
+    return { status: res.status, json: await res.json() as {
+      ok: boolean;
+      readonly?: boolean;
+      message?: string;
+      suggestedName?: string;
+      text?: string;
+    } };
+  }
+  try {
+    const opened = await open();
+    const session = opened.session?.id || new URL(opened.session?.viewUrl || "").searchParams.get("session") || "";
+    sessions.documents.edit(file, (board) => {
+      const row = board.rows("project_meta").find((item) => item.key === "dict_version");
+      if (!row) throw new Error("missing dict_version");
+      row.value = "1.0-edited";
+    });
+    const written = await save(session);
+    assert.equal(written.json.ok, true, JSON.stringify(written.json));
+    assert.match(fs.readFileSync(file, "utf8"), /1\.0-edited/);
+    assert.match(written.json.text || "", /1\.0-edited/);
+
+    fs.chmodSync(file, 0o444);
+    sessions.documents.edit(file, (board) => {
+      const row = board.rows("project_meta").find((item) => item.key === "dict_version");
+      if (!row) throw new Error("missing dict_version");
+      row.value = "should-not-write";
+    });
+    const blocked = await save(session);
+    assert.equal(blocked.status, 403);
+    assert.equal(blocked.json.readonly, true);
+    assert.equal(blocked.json.suggestedName, "board_另存.hqpcbx");
+    assert.match(blocked.json.message || "", /源文件为只读，不能保存。可以另存为 board_另存\.hqpcbx。/);
+    assert.match(blocked.json.text || "", /should-not-write/);
+    assert.doesNotMatch(fs.readFileSync(file, "utf8"), /should-not-write/);
+  } finally {
+    try { fs.chmodSync(file, 0o666); } catch { /* already removed */ }
+    fs.rmSync(dir, { recursive: true, force: true });
+    for (const rec of sessions.list()) sessions.close(rec.id);
+    closeOpenedProject(file);
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+test("save as writes another hqpcbx and leaves the source file unchanged", async () => {
+  const sessions = new SessionHub({ mode: "multi", baseUrl: "http://127.0.0.1" });
+  const lite = new LiteServer({
+    assets: path.join(__dirname, "../pcbview"),
+    plugins: path.join(__dirname, "../plugins"),
+    sessions,
+  });
+  const server = http.createServer((req, res) => {
+    lite.dispatch(req, res).catch((error) => {
+      res.writeHead(500);
+      res.end(String(error));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hqpcb-saveas-"));
+  const file = path.join(dir, "board.hqpcbx");
+  const dest = path.join(dir, "other.hqpcbx");
+  fs.writeFileSync(file, minimal("dict_version|1.0"), "utf8");
+  try {
+    const opened = await (await fetch("http://127.0.0.1:" + port + "/api/pcb/open", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: file }),
+    })).json() as { session?: { id?: string; viewUrl?: string } };
+    const session = opened.session?.id || new URL(opened.session?.viewUrl || "").searchParams.get("session") || "";
+    sessions.documents.edit(file, (board) => {
+      const row = board.rows("project_meta").find((item) => item.key === "dict_version");
+      if (!row) throw new Error("missing dict_version");
+      row.value = "save-as-copy";
+    });
+    const exported = await (await fetch("http://127.0.0.1:" + port + "/api/pcb/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session, exportOnly: true }),
+    })).json() as { ok: boolean; text?: string };
+    assert.equal(exported.ok, true);
+    assert.match(exported.text || "", /save-as-copy/);
+    assert.doesNotMatch(fs.readFileSync(file, "utf8"), /save-as-copy/);
+
+    const saved = await (await fetch("http://127.0.0.1:" + port + "/api/pcb/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session, path: dest }),
+    })).json() as { ok: boolean; board?: string };
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+    assert.equal(path.resolve(saved.board || ""), path.resolve(dest));
+    assert.match(fs.readFileSync(dest, "utf8"), /save-as-copy/);
+    assert.doesNotMatch(fs.readFileSync(file, "utf8"), /save-as-copy/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    for (const rec of sessions.list()) sessions.close(rec.id);
+    closeOpenedProject(file);
+    closeOpenedProject(dest);
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
 });

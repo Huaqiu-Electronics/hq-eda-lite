@@ -141,6 +141,25 @@ curl -s -X POST localhost:18760/api/pcb/open \
 
 没有磁盘路径时传 `{ "name", "text" }`，`text` 为 `.hqpcbx` 全文。
 
+### 文件 → 保存 / 另存为
+
+打开并编辑之后，菜单 **文件 → 保存** 把当前工程写回打开时的同一个 `.hqpcbx`。状态栏显示「已保存 原名.hqpcbx」。
+
+源文件只读时不覆盖。状态栏显示「源文件为只读，不能保存。可以另存为 原名_另存.hqpcbx。」，并给出同名按钮。原文件字节不变，未保存的编辑留在另存内容里。确认后写入 `原名_另存.hqpcbx`，之后再点保存就写这个新文件。浏览器拿不到可写句柄时，提示「不能写回源文件。可以另存为 原名_另存.hqpcbx。」
+
+**文件 → 另存为** 弹出保存位置，默认名是 `原名_另存.hqpcbx`，可以改成别的 `.hqpcbx`。当前工程（含未保存编辑）写入新文件，源文件保持不动。标题换成新文件名，之后的保存写这个新文件。状态栏显示「已另存为 新文件名.hqpcbx」。没有保存对话框时，按默认名下载。
+
+`POST /api/pcb/save` 的请求体：
+
+| 字段 | 作用 |
+|------|------|
+| `session` | 当前会话 |
+| `returnText` | 为 `true` 时，成功响应带 `.hqpcbx` 全文 |
+| `exportOnly` | 为 `true` 时只返回全文，不写盘、不丢弃未保存编辑。菜单另存为用这个 |
+| `path` | 另存到另一绝对路径，并将会话切到该文件。源文件不改 |
+
+同一路径且源文件只读时返回 403，`readonly` 为 `true`，并带 `message`、`suggestedName`（`原名_另存.hqpcbx`）和全文 `text`。磁盘原件与工作副本不一致，或另存目标已有未保存编辑时返回 409。
+
 首次编辑时，Node.js 按 `.hqpcbx` 的表头将数据导入内存 SQLite。同一工程的会话共享这份工作库。每次编辑在一个事务内提交，保存时从已提交的表导出 `.hqpcbx`。应用编辑后可按会话查询、预览或导出，调用 `POST /api/pcb/save` 后才更新工程文件。`POST /api/session/{id}/discard` 放弃该工程的全部未保存编辑；关闭最后一个会话也会释放工作副本。直接使用 `path=` 查询读取磁盘版本。
 
 通过会话的 `viewUrl` 打开的查看器在编辑提交后接收 `scene.patch`，按场景版本替换变化的图元。首次加载、版本不连续、保存或放弃时读取完整场景。自建客户端可用 `GET /api/pcb/events?session=<id>&patch=1` 订阅，从首次场景响应的 `X-PCB-Revision` 检查 patch 的 `base`，应用后使用 `revision`。
@@ -152,9 +171,12 @@ curl -s -X POST localhost:18760/api/pcb/open \
 curl -s -X POST localhost:18760/api/pcb/track -H 'Content-Type: application/json' \
   -d '{"session":"<id>","points":[[5,-5],[20,-5],[28,-13],[28,-25]],"width":0.25,"net":"GND","netId":1}'
 
-# 保存（可选 path 另存）
+# 保存到当前工程
 curl -s -X POST localhost:18760/api/pcb/save -H 'Content-Type: application/json' \
   -d '{"session":"<id>"}'
+# 另存为另一路径（源文件不变，会话改指向新文件）
+curl -s -X POST localhost:18760/api/pcb/save -H 'Content-Type: application/json' \
+  -d "{\"session\":\"<id>\",\"path\":\"$(pwd)/out/board_另存.hqpcbx\"}"
 
 # 导出 Gerber zip（无对话框；ORM 几何 → libgerbv → RS-274X/Drill）
 curl -s -OJ "localhost:18760/api/pcb/gerber?path=$(pwd)/samples/04_all_basics.hqpcbx"
@@ -282,7 +304,7 @@ OpenAPI：`/openapi.json`（与仓库内 `openapi.json` 同源生成）。示例
 | `/api/pcb/scene?session=` 或 `path=` | PCB Scene |
 | `/api/sch/scene?session=` 或 `path=` | HQSch Scene（gzip JSON / sch-dto-1） |
 | `POST /api/pcb/track` | 增加走线（`.hqpcbx`） |
-| `POST /api/pcb/save` | 保存 / 另存 |
+| `POST /api/pcb/save` | 保存同一 `.hqpcbx`；只读返回 403 与另存名；`path` 另存；`exportOnly` 只取全文 |
 | `GET/POST /api/pcb/gerber` | 导出 Gerber zip（`session` 或 `path`） |
 | `/api/pcb/events?session=` | 会话 SSE |
 
