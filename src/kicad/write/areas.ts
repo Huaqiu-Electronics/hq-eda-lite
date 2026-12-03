@@ -221,8 +221,11 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
   }
 
   // 填充圆：参数化直径（geometry_type=2），与 V5 KicadAreaWrite 一致。
+  // 带线宽的 fill+stroke 只走 graphic_path（KiCad 弧线实心圆）；再写 area_figure
+  // 会叠一层几何直径 G36，与描边外径 XOR（jetson Silk 圆 diam=0.1 / C=0.125）。
   for (const circle of src.circles) {
     if (!circle.filled || !(circle.radiusMm > 0)) continue;
+    if (circle.widthMm > 0) continue;
     if (/edge\.cuts/i.test(circle.layer)) continue;
     const layerId = mapKicadLayer(circle.layer, ctx.copper);
     if (layerId == null) continue;

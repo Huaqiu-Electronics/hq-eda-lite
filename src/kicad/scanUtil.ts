@@ -10,6 +10,7 @@ import {
 } from "./sexp";
 import type { KicadArc, KicadCircle, KicadPad, KicadPt, KicadSheetMeta } from "./types";
 import { emptyPt } from "./types";
+import { unionRings } from "./customPadUnion";
 
 export function numReal(text: string, fallback = 0): number {
   const v = Number.parseFloat(String(text).trim());
@@ -216,7 +217,7 @@ export function readTextEffects(node: KicadNode): {
   return { mirrored, textAlign, textBaseline };
 }
 
-/** Simple custom pad poly union: take first gr_poly ring (full union skipped). */
+/** custom：全部 gr_poly 布尔并集（对齐 V5 / KiCad MergePrimitivesAsPolygon）。 */
 export function parsePad(padNode: KicadNode): KicadPad | undefined {
   if (!padNode.isList) return undefined;
   const pad: KicadPad = {
@@ -297,20 +298,22 @@ export function parsePad(padNode: KicadNode): KicadPad | undefined {
   }
   const primitives = child(padNode, "primitives");
   if (primitives) {
+    const rings: { x: number; y: number }[][] = [];
     for (const kid of primitives.kids) {
       if (!kid.isList || head(kid) !== "gr_poly") continue;
       const pts = child(kid, "pts");
       if (!pts) continue;
-      const ring: KicadPt[] = [];
+      const ring: { x: number; y: number }[] = [];
       for (const xy of pts.kids) {
         if (!xy.isList || head(xy) !== "xy") continue;
-        ring.push(emptyPt(numReal(atomAt(xy, 1)), numReal(atomAt(xy, 2))));
+        ring.push({
+          x: numReal(atomAt(xy, 1)),
+          y: numReal(atomAt(xy, 2)),
+        });
       }
-      if (ring.length >= 3) {
-        pad.customPts = ring;
-        break;
-      }
+      if (ring.length >= 3) rings.push(ring);
     }
+    pad.customPts = unionRings(rings).map((p) => emptyPt(p.x, p.y));
   }
   return pad;
 }

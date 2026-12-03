@@ -37,6 +37,7 @@ import {
   type Polyline,
   type SegInput,
 } from "./geomSample";
+import { mergeCustomPadOutline } from "../kicad/customPadUnion";
 
 const MM_TO_DBU = 1e6;
 const BENCH = process.env.GERBER_BENCH === "1";
@@ -201,6 +202,11 @@ function appendPolylineEdges(pl: GerbvPolyline, segs: SegInput[]) {
 function strokeSegs(img: GerbvImage, segs: SegInput[], widthMm: number) {
   if (!segs.length) return;
   const wMm = Math.max(0.01, widthMm);
+  // KiCad 无零长 D03；hqpcbx 偶发 start==end 占位段 → addLine 变 flash，丝印 XOR 噪点。
+  segs = segs.filter(
+    (s) => Math.hypot(s.x2 - s.x1, s.y2 - s.y1) > 1e-6,
+  );
+  if (!segs.length) return;
   if (typeof img.createPolyline === "function") {
     const first = segs[0];
     const pl = img.createPolyline(
@@ -400,25 +406,21 @@ function fillRegionWithHoles(
   poly.endArea();
 }
 
-function dbuToInch(v: number): number {
-  return dbuMm(v) / 25.4;
-}
-
-/** SegInput[] → appendRegionLpc 命令（@huaqiu/js-gerbv@0.2.1 直接以 inch 写入 %MOIN*%；弧保留，其它落直线） */
+/** SegInput[] → appendRegionLpc 命令（与 createImage({unit:'mm'}) 一致，坐标用 mm） */
 function segsToLpcCmds(segs: SegInput[]): object[] {
   if (!segs.length) return [];
   const cmds: object[] = [
-    { t: "L", x: dbuToInch(segs[0].x1), y: dbuToInch(segs[0].y1) },
+    { t: "L", x: dbuMm(segs[0].x1), y: dbuMm(segs[0].y1) },
   ];
   for (const s of segs) {
     const st = s.st | 0;
     if (st === 2) {
       cmds.push({
         t: "A",
-        cx: dbuToInch(s.cx ?? 0),
-        cy: dbuToInch(s.cy ?? 0),
-        x: dbuToInch(s.x2),
-        y: dbuToInch(s.y2),
+        cx: dbuMm(s.cx ?? 0),
+        cy: dbuMm(s.cy ?? 0),
+        x: dbuMm(s.x2),
+        y: dbuMm(s.y2),
         cw: !!s.cw,
       });
     } else if (st === 3 || st === 4 || st === 5) {
@@ -426,12 +428,12 @@ function segsToLpcCmds(segs: SegInput[]): object[] {
       for (let i = 1; i < sampled.xs.length; i++) {
         cmds.push({
           t: "L",
-          x: dbuToInch(sampled.xs[i]),
-          y: dbuToInch(sampled.ys[i]),
+          x: dbuMm(sampled.xs[i]),
+          y: dbuMm(sampled.ys[i]),
         });
       }
     } else {
-      cmds.push({ t: "L", x: dbuToInch(s.x2), y: dbuToInch(s.y2) });
+      cmds.push({ t: "L", x: dbuMm(s.x2), y: dbuMm(s.y2) });
     }
   }
   return cmds;
@@ -965,6 +967,13 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   for (const row of proj.rows("component_pin")) {
     const { pads, hole, holeX, holeY, plated, def, owner } = pins.projectPin(row);
     if (owner && Number(owner.placed_flag) === 0) continue;
+    // 同源 padstack 铜圆角：mask roundrect 半径应为 copper_r+margin。
+    const copperRoundRect = pads.find(
+      (c) =>
+        (c.shape === "roundrect" || c.shape === "rounded_rectangle") &&
+        copperOrder.includes(normalizeCopperLayerId(c.layer)) &&
+        Number(c.radius) >= 0,
+    );
     for (const p of pads) {
       // 焊盘外径≤钻孔：无环形铜（KiCad 不画铜）；阻焊/锡膏开窗仍保留。
       const layerKey = normalizeCopperLayerId(p.layer);
@@ -997,11 +1006,47 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         (p as { customMerged?: boolean }).customMerged,
       );
       if (customPts && customPts.length >= 3) {
-        // merged 阻焊：导入侧已 Merge+ROUND 外扩，只填轮廓（对齐 KiCad FreePoly）。
-        if (customMerged) {
-          const xs = customPts.map((q) => p.x + q.x * cos + q.y * sin);
-          const ys = customPts.map((q) => p.y - q.x * sin + q.y * cos);
-          fillPolyPoints(img, xs, ys);
+        // KiCad custom → AMFreePoly；铜/阻焊均 Merge(anchor∪prims)。
+        let useMerged = customMerged;
+        let mergedPts = customPts;
+        if (!useMerged) {
+          const outline = mergeCustomPadOutline(
+            customAnchor || "rect",
+            p.w / MM_TO_DBU,
+            p.h / MM_TO_DBU,
+            [
+              customPts.map((q) => ({
+                x: q.x / MM_TO_DBU,
+                y: q.y / MM_TO_DBU,
+              })),
+            ],
+            0,
+          );
+          if (outline.length >= 3) {
+            useMerged = true;
+            mergedPts = outline.map((q) => ({
+              x: q.x * MM_TO_DBU,
+              y: q.y * MM_TO_DBU,
+            }));
+          }
+        }
+        if (useMerged) {
+          // KiCad：AMFreePoly 局部点 + ADD 旋角 = -normAngle。
+          const flashFreePoly = (
+            img as unknown as { addFlashFreePoly?: Function }
+          ).addFlashFreePoly;
+          const ptsMm = mergedPts.map((q) => ({
+            x: q.x / MM_TO_DBU,
+            y: q.y / MM_TO_DBU,
+          }));
+          const rotDeg = -normAngle;
+          if (typeof flashFreePoly === "function" && ptsMm.length >= 3) {
+            flashFreePoly.call(img, dbuMm(p.x), dbuMm(p.y), ptsMm, rotDeg);
+          } else {
+            const xs = mergedPts.map((q) => p.x + q.x * cos + q.y * sin);
+            const ys = mergedPts.map((q) => p.y - q.x * sin + q.y * cos);
+            fillPolyPoints(img, xs, ys);
+          }
           continue;
         }
         // KiCad custom = union(anchor(size), primitives)；缺锚区会少一大块铜/阻焊。
@@ -1057,6 +1102,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         p.shape === "roundrect" || p.shape === "rounded_rectangle";
       const { flash, swap } = orthogFlash(normAngle);
       // 轴对齐矩形/椭圆/圆角矩形：Gerber R/O/AMRoundRect，对齐 KiCad plot。
+      // 90°：交换 fw/fh，角序保持 [-hx,-hy,hx,-hy,hx,hy,-hx,hy]（勿再 [hy,hx] 错配）。
       const flashRect = (img as unknown as { addFlashRect?: Function })
         .addFlashRect;
       const flashObround = (img as unknown as { addFlashObround?: Function })
@@ -1078,13 +1124,29 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
           typeof flashRoundRect === "function" &&
           Number(p.radius) > 0
         ) {
+          let rr = Number(p.radius);
+          const lid = Number(p.layer);
+          if (
+            (lid === 1000 || lid === 1001) &&
+            copperRoundRect &&
+            copperRoundRect !== p
+          ) {
+            // mask_r = copper_r + margin；margin≈½(短边差)。
+            const m =
+              0.5 *
+              (Math.min(p.w, p.h) -
+                Math.min(copperRoundRect.w, copperRoundRect.h));
+            if (m > 500) {
+              rr = Number(copperRoundRect.radius) + m;
+            }
+          }
           flashRoundRect.call(
             img,
             dbuMm(p.x),
             dbuMm(p.y),
             dbuMm(fw),
             dbuMm(fh),
-            dbuMm(p.radius),
+            dbuMm(rr),
           );
         } else if (isRect || isRoundRect) {
           flashRect.call(img, dbuMm(p.x), dbuMm(p.y), dbuMm(fw), dbuMm(fh));
@@ -1309,8 +1371,9 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   };
   for (const [pid, m] of pathMeta) {
     if (isUnplacedOwned(pins.owners, pid)) continue;
-    // 闭合填充轮廓的极细描边由 area_figure 承担；再 stroke 会叠假边。
-    if (m.closed && m.width < 0.02) continue;
+    // KiCad 填充 poly 仍描边（常见 width=0.01）；跳过会在 Mask logo 等处留下
+    // 1px file1_only 细缝。仅跳过真正零宽占位。勿把缺省线宽抬到 ≥0.05。
+    if (m.closed && !(m.width > 1e-9)) continue;
     if (m.shape === PATH_SHAPE_CIRCLE && m.diam > 0) {
       strokeCirclePath(ensure(m.layer), m.ox, m.oy, m.diam, m.width);
       continue;
@@ -1318,7 +1381,13 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     const segs = pathSegs.get(pid);
     if (!segs || !segs.length) continue;
     segs.sort((a, b) => a.seq - b.seq);
-    strokeSegs(ensure(m.layer), segs, m.width);
+    // Mask 填充 poly：KiCad 同轮廓 hairline 描边；在 2540DPI 下 width≈0.002 仍不够盖住
+    // 与光栅器差 1px 的 file1_only 细缝，抬到 0.01（1px@2540）对齐边缘而不致假墨。
+    let strokeW = m.width;
+    if (m.closed && (m.layer === 1000 || m.layer === 1001) && strokeW > 0 && strokeW < 0.01) {
+      strokeW = 0.01;
+    }
+    strokeSegs(ensure(m.layer), segs, strokeW);
   }
 
   // —— line_figure（同 graphic_path：描边）——
@@ -1432,6 +1501,17 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     metaC.segs.push({ ...seg, seq: cellInt(row, "seq_no") });
   }
 
+  // graphic_path 圆（source_shape_type=4）已按 KiCad 弧线实心圆描边；同位置的
+  // area_figure 填充圆勿再 G36，否则几何直径与外径 XOR。
+  const circlePathKeys = new Set<string>();
+  for (const [, m] of pathMeta) {
+    if (m.shape === PATH_SHAPE_CIRCLE && m.diam > 0) {
+      circlePathKeys.add(
+        `${m.layer}:${Math.round(m.ox)}:${Math.round(m.oy)}`
+      );
+    }
+  }
+
   const emittedFigs = new Set<string>();
   for (const [figId, fig] of areaFigs) {
     const lid =
@@ -1467,6 +1547,11 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     const gt = fig.geometry_type;
     let poly: Polyline | null = null;
     if (gt === 2 && fig.diameter > 0) {
+      const key = `${lid}:${Math.round(fig.ox)}:${Math.round(fig.oy)}`;
+      if (circlePathKeys.has(key)) {
+        emittedFigs.add(figId);
+        continue;
+      }
       poly = circlePoly(fig.ox, fig.oy, fig.diameter * 0.5);
     } else if (gt === 3 && fig.width && fig.height) {
       poly = roundRectPoly(fig.ox, fig.oy, fig.width, fig.height, fig.corner_radius);
@@ -1611,6 +1696,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       lineGap: number;
       fontFile?: string;
       inverted?: boolean;
+      mirrorX?: boolean;
     } = {
       height: heightMm,
       charWidth: charWidthMm,
@@ -1640,7 +1726,11 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       textOpts.fontFile = fontFile;
     }
 
-    if (mirrored) {
+    if (mirrored && textOpts.inverted) {
+      // 阴文须先 mirrorX 再算 knockout AABB（mirror(AABB)≠AABB(mirror)）；
+      // addMirroredText 后镜像会让镂空与 KiCad 错位（jetson B Silk 显著差）。
+      img.addText(xMm, yMm, text, { ...textOpts, mirrorX: true });
+    } else if (mirrored) {
       // valign=center 已按 KiCad 1.17/stroke fudge 对齐；镜像旋转后无需再做 0.2*H 锚点平移。
       addMirroredText(img, xMm, yMm, text, textOpts);
     } else {

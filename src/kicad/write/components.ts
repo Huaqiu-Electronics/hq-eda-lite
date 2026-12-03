@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import type { KicadBoard, KicadFp, KicadPad } from "../types";
 import { mapKicadLayer, mmToStore } from "../layers";
+import { mergeCustomPadOutline } from "../customPadUnion";
 import { TBL } from "./ids";
 import { WriteCtx, resolveNet } from "./context";
 
@@ -112,6 +113,26 @@ function ensurePadstack(
           pts: pad.customPts.map((p) => [p.xMm, p.yMm]),
         })
       : "";
+  /** 阻焊：anchor∪prims（+margin ROUND）单一 FreePoly，导出勿再叠锚区。 */
+  const maskCustomJson = (): string | undefined => {
+    if (gt !== 5) return undefined;
+    const margin = pad.hasSolderMaskMargin ? pad.solderMaskMarginMm : 0;
+    const copperY = pad.sizeYMm || pad.sizeXMm;
+    const merged = mergeCustomPadOutline(
+      pad.customAnchor || "rect",
+      pad.sizeXMm,
+      copperY,
+      [pad.customPts.map((p) => ({ x: p.xMm, y: p.yMm }))],
+      margin,
+    );
+    if (merged.length < 3) return customJson;
+    return JSON.stringify({
+      kicadShape: "custom",
+      anchor: pad.customAnchor || "rect",
+      merged: true,
+      pts: merged.map((p) => [p.x, p.y]),
+    });
+  };
 
   const addGeom = (
     scope: string,
@@ -155,7 +176,7 @@ function ensurePadstack(
   }
 
   // KiCad plot：mask = 铜尺寸+2×margin；rect+margin→roundrect(r=margin)；
-  // roundrect 保持比例，半径按外扩后短边重算（与 V5 KicadPadWrite 一致）。
+  // roundrect：mask_r = copper_r + margin（与 V5 KicadPadWrite 一致）。
   const margin = pad.hasSolderMaskMargin ? pad.solderMaskMarginMm : 0;
   const maskGeom = () => {
     let sizeX = pad.sizeXMm + 2 * margin;
@@ -165,36 +186,56 @@ function ensurePadstack(
     let gtype = gt;
     let cr = corner;
     if (margin > 0 && gt === 1) {
+      // KiCad：矩形阻焊开窗 → roundrect，圆角半径=margin。
       gtype = 3;
       cr = mmToStore(margin);
     } else if (gt === 3) {
-      cr = mmToStore(Math.min(sizeX, sizeY) * pad.roundRatio);
+      // KiCad plot：mask 圆角 = 铜圆角 + margin（非外扩后短边×ratio）。
+      const copperR =
+        Math.min(pad.sizeXMm, pad.sizeYMm || pad.sizeXMm) * pad.roundRatio;
+      cr = mmToStore(copperR + margin);
     }
     return { sizeX, sizeY, gtype, cr };
   };
   if (wantsMask(pad.layers, "top") || (thru && pad.hasSolderMaskMargin)) {
     const m = maskGeom();
-    addGeom(
-      "Solder_Top",
-      1000,
-      mmToStore(m.sizeX),
-      mmToStore(m.sizeY),
-      m.gtype,
-      m.cr,
-      gt === 5 ? customJson : undefined,
-    );
+    const rawMask = maskCustomJson();
+    let mw = mmToStore(m.sizeX);
+    let mh = mmToStore(m.sizeY);
+    if (rawMask && gt === 5) {
+      try {
+        const obj = JSON.parse(rawMask) as { pts?: [number, number][] };
+        if (obj.pts?.length) {
+          const xs = obj.pts.map((p) => p[0]);
+          const ys = obj.pts.map((p) => p[1]);
+          mw = mmToStore(Math.max(...xs) - Math.min(...xs));
+          mh = mmToStore(Math.max(...ys) - Math.min(...ys));
+        }
+      } catch {
+        /* keep */
+      }
+    }
+    addGeom("Solder_Top", 1000, mw, mh, m.gtype, m.cr, rawMask);
   }
   if (wantsMask(pad.layers, "bottom") || (thru && pad.hasSolderMaskMargin)) {
     const m = maskGeom();
-    addGeom(
-      "Solder_Bottom",
-      1001,
-      mmToStore(m.sizeX),
-      mmToStore(m.sizeY),
-      m.gtype,
-      m.cr,
-      gt === 5 ? customJson : undefined,
-    );
+    const rawMask = maskCustomJson();
+    let mw = mmToStore(m.sizeX);
+    let mh = mmToStore(m.sizeY);
+    if (rawMask && gt === 5) {
+      try {
+        const obj = JSON.parse(rawMask) as { pts?: [number, number][] };
+        if (obj.pts?.length) {
+          const xs = obj.pts.map((p) => p[0]);
+          const ys = obj.pts.map((p) => p[1]);
+          mw = mmToStore(Math.max(...xs) - Math.min(...xs));
+          mh = mmToStore(Math.max(...ys) - Math.min(...ys));
+        }
+      } catch {
+        /* keep */
+      }
+    }
+    addGeom("Solder_Bottom", 1001, mw, mh, m.gtype, m.cr, rawMask);
   }
   if (wantsPaste(pad.layers, "top")) {
     addGeom("Paste_Top", 1002, w, h, gt, corner);

@@ -155,6 +155,7 @@ export interface GerbvImage {
     text: string,
     opts?: {
       height?: number;
+      charWidth?: number;
       strokeWidth?: number;
       align?: "left" | "center" | "right";
       valign?: "baseline" | "bottom" | "center" | "top";
@@ -163,6 +164,9 @@ export interface GerbvImage {
       lineGap?: number;
       /** TTF/OTF 绝对路径（非 TTC） */
       fontFile?: string;
+      inverted?: boolean;
+      /** 先本地 X 镜像再旋转（阴文 knockout AABB 须用此序） */
+      mirrorX?: boolean;
     }
   ): GerbvImage;
   /**

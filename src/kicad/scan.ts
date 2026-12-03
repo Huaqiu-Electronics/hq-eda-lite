@@ -26,6 +26,7 @@ import {
   readXy,
   readYes,
 } from "./scanUtil";
+import { unionRings } from "./customPadUnion";
 import {
   KicadArc,
   KicadBoard,
@@ -259,8 +260,13 @@ function parsePad(node: KicadNode): KicadPad | null {
   const options = child(node, "options");
   const anchor = options ? prop1(options, "anchor") : "";
   const primitives = child(node, "primitives");
+  // 全部 gr_poly 布尔并集（勿 flatMap 串成自交环；对齐 V5 KicadScanUtil）。
   const customPts = primitives
-    ? children(primitives, "gr_poly").flatMap((p) => readPts(p))
+    ? unionRings(
+        children(primitives, "gr_poly")
+          .map((p) => readPts(p).map((pt) => ({ x: pt.xMm, y: pt.yMm })))
+          .filter((r) => r.length >= 3),
+      ).map((p) => ({ xMm: p.x, yMm: p.y, isArc: false }))
     : [];
 
   const zoneConnectRaw = prop1(node, "zone_connect");
