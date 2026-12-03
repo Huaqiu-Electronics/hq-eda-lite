@@ -37078,6 +37078,8 @@ void main() {
     const rows = Array.isArray(props.rows) ? props.rows : [];
     const selected = new Set((props.selectedNodeIds || []).map(String));
     const cols = pageType === "system" ? SYSTEM_COLS : PHYSICAL_COLS;
+    const editable = ["true", "1"].includes(String(props.editEnabled));
+    const finishEdits = [];
     const light = String(props.colorScheme || "").toLowerCase() === "light";
     const theme = light ? {
       surface: "#f8f8f8",
@@ -37150,14 +37152,38 @@ void main() {
         td.style.overflow = "hidden";
         td.style.textOverflow = "ellipsis";
         td.style.whiteSpace = "nowrap";
+        const field = col.key;
+        if (editable && handlers?.onCellEdited && nodeId) {
+          const commit = (value) => callHandler(handlers.onCellEdited, {
+            currentTarget: td,
+            detail: { nodeId: JSON.stringify({ nodeId, field, value }) }
+          });
+          if (EDITABLE_FIELDS.has(field) && (pageType === "physical" || field === "name" && row.editable === true)) {
+            const editor = props.bindCellEditor?.(td, row[field], { title: col.title, field }, commit);
+            if (editor) finishEdits.push(editor.finish);
+          } else if (pageType === "physical" && row.editable === true && SUPPRESSION_FIELDS.has(field) && typeof row[field] === "boolean") {
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.checked = row[field];
+            checkbox.setAttribute("aria-label", col.title);
+            checkbox.addEventListener("click", (event) => event.stopPropagation());
+            checkbox.addEventListener("change", () => {
+              const value = checkbox.checked;
+              checkbox.checked = row[field];
+              commit(value);
+            });
+            td.replaceChildren(checkbox);
+          }
+        }
         tr.appendChild(td);
       }
       tbody.appendChild(tr);
     }
     table.appendChild(tbody);
     host.appendChild(table);
+    return () => finishEdits.forEach((finish) => finish());
   }
-  var PHYSICAL_COLS, SYSTEM_COLS;
+  var PHYSICAL_COLS, SYSTEM_COLS, EDITABLE_FIELDS, SUPPRESSION_FIELDS;
   var init_webLayerStack = __esm({
     "webview/webLayerStack.js"() {
       PHYSICAL_COLS = [
@@ -37178,6 +37204,8 @@ void main() {
         { title: "Layer Name", key: "name", width: 180 },
         { title: "System ID", key: "systemId", width: 132 }
       ];
+      EDITABLE_FIELDS = /* @__PURE__ */ new Set(["name", "thickness", "conductivity", "dielectricConstant", "lossTangent"]);
+      SUPPRESSION_FIELDS = /* @__PURE__ */ new Set(["unusedPinSuppression", "unusedViaSuppression"]);
     }
   });
 
@@ -37447,6 +37475,78 @@ void main() {
         detail: { ...pointerDetail(event), ...detail }
       });
     });
+  }
+  function bindCellEditor(cell, value, column, commit) {
+    const original = String(value ?? "");
+    let finish = null;
+    cell.tabIndex = 0;
+    cell.style.cursor = "text";
+    const start = () => {
+      if (finish) return;
+      const type = column.editorType || "text";
+      const input = document.createElement(type === "select" ? "select" : "input");
+      input.setAttribute("aria-label", column.title || column.field || "");
+      input.style.cssText = "width:100%;box-sizing:border-box;color:inherit;background:var(--hq-input-bg);font:inherit";
+      if (type === "select") {
+        const options = [.../* @__PURE__ */ new Set([original, ...(column.editorOptions || []).map(String)])];
+        for (const optionValue of options) {
+          const option = document.createElement("option");
+          option.value = optionValue;
+          option.textContent = optionValue;
+          input.appendChild(option);
+        }
+      } else {
+        input.type = type;
+        if (type === "number") input.step = "any";
+      }
+      input.value = original;
+      if (type === "color" && !original) input.value = "#000000";
+      const initial = input.value;
+      finish = (save, refocus = false) => {
+        if (!finish) return;
+        finish = null;
+        const next = input.value;
+        const valid = input.validity.valid && (type !== "number" || next !== "" && Number.isFinite(Number(next)));
+        cell.textContent = original;
+        if (refocus && cell.isConnected) cell.focus({ preventScroll: true });
+        if (save && valid && next !== initial) commit(next);
+      };
+      input.addEventListener("click", (event) => event.stopPropagation());
+      input.addEventListener("blur", () => finish?.(true));
+      if (type === "select" || type === "color") input.addEventListener("change", () => finish?.(true));
+      input.addEventListener("keydown", (event) => {
+        if (event.isComposing || event.key !== "Enter" && event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        finish?.(event.key === "Enter", true);
+      });
+      cell.replaceChildren(input);
+      input.focus();
+      if (type === "text" || type === "number") input.select();
+    };
+    cell.addEventListener("dblclick", start);
+    cell.addEventListener("keydown", (event) => {
+      if (event.target !== cell || event.key !== "Enter" && event.key !== "F2") return;
+      event.preventDefault();
+      start();
+    });
+    return { start, finish: () => finish?.(true) };
+  }
+  function selectTableRow(state, visible, key, multiple, event) {
+    const additive = multiple && (event.ctrlKey || event.metaKey);
+    const anchorIndex = visible.indexOf(state.anchor);
+    if (multiple && event.shiftKey && anchorIndex >= 0) {
+      const index = visible.indexOf(key);
+      if (!additive) state.keys.clear();
+      for (const item of visible.slice(Math.min(index, anchorIndex), Math.max(index, anchorIndex) + 1)) {
+        state.keys.add(item);
+      }
+      return;
+    }
+    if (!additive) state.keys.clear();
+    if (additive && state.keys.has(key)) state.keys.delete(key);
+    else state.keys.add(key);
+    state.anchor = key;
   }
   function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap, treeStates, ownerRoot) {
     host.innerHTML = "";
@@ -37967,7 +38067,10 @@ void main() {
     const hqa = opts && opts.hqa || page.hqa || null;
     const treeStates = /* @__PURE__ */ new Map();
     const inputControls = /* @__PURE__ */ new Map();
+    const tableStates = /* @__PURE__ */ new Map();
+    const tableCells = /* @__PURE__ */ new Map();
     let dropdowns = /* @__PURE__ */ new Map();
+    let layerGrid = null;
     const root = document.createElement("div");
     root.className = "web-hqml-root";
     root.dataset.hqmlScope = panelScope(mount);
@@ -38001,8 +38104,20 @@ void main() {
       return data;
     }
     function setData(patch) {
+      const previousGrid = layerGrid;
       Object.assign(data, patch || {});
+      const token = previousGrid?.readToken();
+      const closingGrid = token && token !== previousGrid.token ? previousGrid : null;
+      if (closingGrid) {
+        closingGrid.token = token;
+        closingGrid.finish();
+      }
       render();
+      if (closingGrid) {
+        queueMicrotask(() => {
+          if (root.isConnected) callHandler(closingGrid.onFinished, { detail: { nodeId: token } });
+        });
+      }
     }
     function bindModel(el2, key, type, opts2) {
       if (!key) return;
@@ -38227,24 +38342,44 @@ void main() {
           const headerVisible = String(attrs["header-visible"] ?? "true").toLowerCase() !== "false";
           const onSel = attrs["on-selection-change"] || "";
           const onCellClick = attrs["on-cell-click"];
+          const onCellEdit = attrs["on-cell-edit"];
           const onCellRightClick = attrs["on-cell-rightclick"];
           const onBodyRightClick = attrs["on-body-rightclick"];
           const rowKey = attrs["row-key"] || "id";
+          const selectionMode = attrs["selection-mode"] || (onSel ? "single" : "none");
+          const tableId = JSON.stringify([attrs.id || "", itemsPath, attrs["data-kind"] || "", onCellClick || ""]);
+          const state = tableStates.get(tableId) || { keys: /* @__PURE__ */ new Set(), anchor: "", lastClick: null };
+          tableStates.set(tableId, state);
+          const entries = arr.map((row, index) => {
+            const key = row?.[rowKey] == null ? "" : String(row[rowKey]);
+            return { row, index, key, id: key || `#row:${index}` };
+          });
+          const visibleKeys = entries.filter(({ row }) => row?.__selectable !== false).map(({ id }) => id);
+          for (const { row, id } of entries) {
+            if (row?.__selected === true) state.keys.add(id);
+            else if (row?.__selected === false) state.keys.delete(id);
+          }
           if (attrs["data-kind"]) el3.dataset.kind = String(attrs["data-kind"]);
           const openEnd = m.index + m[0].length;
           const extracted = extractInner(src, openEnd, tag);
           const colRe = /<table-column\s+([^>]*)\/?>/gi;
-          const cols = [];
+          const staticColumns = [];
           let cm;
           while (cm = colRe.exec(extracted.inner || "")) {
             const ca = parseAttrs(cm[1] || "");
-            cols.push({
+            staticColumns.push({
               field: ca.field || "",
               title: interpolate(ca.title || ca.field || "", data),
               width: ca.width || "",
-              align: ca.align || ""
+              align: ca.align || "",
+              editable: truthy(attrExpr(ca.editable || "", data)),
+              editorType: ca["editor-type"],
+              editorOptions: ca["editor-options"]?.split(",").map((option) => option.trim())
             });
           }
+          const columnsBinding = attrs["dynamic-columns"];
+          const dynamicColumns = pathGet(data, columnsBinding) ?? attrExpr(columnsBinding, data);
+          const cols = Array.isArray(dynamicColumns) && dynamicColumns.length ? dynamicColumns : staticColumns;
           const table = document.createElement("table");
           table.className = "web-hqml-vtable-table";
           if (!headerVisible) el3.classList.add("no-header");
@@ -38264,29 +38399,53 @@ void main() {
             table.appendChild(thead);
           }
           const tbody = document.createElement("tbody");
-          arr.forEach((row, index) => {
+          entries.forEach(({ row, index, key, id }) => {
             const tr = document.createElement("tr");
             tr.style.height = `${rowH}px`;
-            const key = row && row[rowKey] != null ? String(row[rowKey]) : "";
             if (key) tr.dataset.key = key;
-            if (onSel) {
-              tr.style.cursor = "pointer";
-              tr.addEventListener("click", () => {
-                tbody.querySelectorAll("tr.selected").forEach((x) => x.classList.remove("selected"));
-                tr.classList.add("selected");
-                callHandler(onSel, {
-                  currentTarget: el3,
-                  detail: {
-                    key,
-                    row,
-                    index,
-                    selected: true,
-                    keys: key ? [key] : [],
-                    rows: row ? [row] : []
+            const canSelect = selectionMode !== "none" && row?.__selectable !== false;
+            const updateHighlight = () => {
+              tr.classList.toggle("selected", state.keys.has(id));
+              if (canSelect) tr.setAttribute("aria-selected", String(state.keys.has(id)));
+            };
+            updateHighlight();
+            const cellDetails = /* @__PURE__ */ new Map();
+            if (canSelect || onCellClick) {
+              if (canSelect) tr.style.cursor = "pointer";
+              tr.addEventListener("click", (event) => {
+                const detail = cellDetails.get(event.target.closest("td"));
+                if (canSelect) {
+                  selectTableRow(state, visibleKeys, id, selectionMode === "multiple", event);
+                  for (const child of tbody.children) {
+                    const selected = state.keys.has(child.dataset.selectionId);
+                    child.classList.toggle("selected", selected);
+                    if (child.hasAttribute("aria-selected")) child.setAttribute("aria-selected", String(selected));
                   }
+                  if (onSel) {
+                    const selected = entries.filter((entry) => state.keys.has(entry.id));
+                    const keys = selected.map((entry) => entry.key).filter(Boolean);
+                    callHandler(onSel, {
+                      currentTarget: el3,
+                      detail: {
+                        key,
+                        row,
+                        index,
+                        selected: state.keys.has(id),
+                        keys,
+                        selectedKeys: keys,
+                        rows: selected.map((entry) => entry.row)
+                      }
+                    });
+                  }
+                }
+                if (onCellClick && detail) callHandler(onCellClick, {
+                  currentTarget: el3,
+                  target: event.target,
+                  detail: { ...pointerDetail(event), ...detail }
                 });
               });
             }
+            tr.dataset.selectionId = id;
             for (const [columnIndex, c] of cols.entries()) {
               const td = document.createElement("td");
               const value = row?.[c.field];
@@ -38296,17 +38455,41 @@ void main() {
               if (c.align) td.style.textAlign = c.align;
               if (c.width) td.style.width = `${c.width}px`;
               const describeCell = () => ({ key, row, index, field: c.field, columnIndex, value });
-              if (onCellClick) {
-                td.style.cursor = "pointer";
-                td.addEventListener("click", (event) => {
-                  callHandler(onCellClick, {
+              if (onCellClick) cellDetails.set(td, describeCell());
+              bindContextMenu(td, onCellRightClick, callHandler, describeCell, el3);
+              const editableFields = row?.__editableFields;
+              let editor;
+              if (onCellEdit && truthy(c.editable) && !row?.readOnly && (!Array.isArray(editableFields) || editableFields.includes(c.field))) {
+                editor = bindCellEditor(td, value, c, (next) => {
+                  callHandler(onCellEdit, {
                     currentTarget: el3,
-                    target: event.target,
-                    detail: { ...pointerDetail(event), ...describeCell() }
+                    detail: { ...describeCell(), value: next }
                   });
                 });
+                if (key) {
+                  const cellId = JSON.stringify([tableId, key, c.field]);
+                  td.dataset.hqmlCell = cellId;
+                  tableCells.set(cellId, td);
+                }
               }
-              bindContextMenu(td, onCellRightClick, callHandler, describeCell, el3);
+              if (onCellClick && !editor) td.style.cursor = "pointer";
+              if (editor) {
+                td.addEventListener("click", (event) => {
+                  const last = state.lastClick;
+                  const cellId = td.dataset.hqmlCell;
+                  const sameCell = cellId && last?.id === cellId && event.timeStamp - last.time < 450 && Math.abs(event.clientX - last.x) <= 4 && Math.abs(event.clientY - last.y) <= 4;
+                  if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+                    state.lastClick = sameCell ? null : { id: cellId, time: event.timeStamp, x: event.clientX, y: event.clientY };
+                    if (event.detail > 1 || sameCell) {
+                      state.lastClick = null;
+                      event.stopPropagation();
+                      editor.start();
+                      return;
+                    }
+                  } else state.lastClick = null;
+                  td.focus({ preventScroll: true });
+                });
+              }
               tr.appendChild(td);
             }
             tbody.appendChild(tr);
@@ -38362,22 +38545,26 @@ void main() {
           const editEnabled = String(attrExpr(attrs["prop-string-edit-enabled"] || "false", data) || "false");
           const rows = attrExpr(attrs["prop-list-rows"] || "", data);
           const selectedNodeIds = attrExpr(attrs["prop-list-selected-node-ids"] || "", data);
-          renderLayerStackGrid(
+          const readToken = () => String(attrExpr(attrs["prop-string-close-edit-token"] || "", data) || "");
+          const finish = renderLayerStackGrid(
             el3,
             {
               pageType,
               colorScheme,
               editEnabled,
               rows: Array.isArray(rows) ? rows : [],
-              selectedNodeIds: Array.isArray(selectedNodeIds) ? selectedNodeIds : []
+              selectedNodeIds: Array.isArray(selectedNodeIds) ? selectedNodeIds : [],
+              bindCellEditor
             },
             callHandler,
             {
               onRowSelected: attrs["on-row-selected"] || "",
-              onCellEdited: attrs["on-cell-edited"] || "",
-              onCloseEditFinished: attrs["on-close-edit-finished"] || ""
+              onCellEdited: attrs["on-cell-edited"] || ""
             }
           );
+          if (attrs["on-close-edit-finished"]) {
+            layerGrid = { readToken, token: readToken(), finish, onFinished: attrs["on-close-edit-finished"] };
+          }
           stack[stack.length - 1].appendChild(el3);
           continue;
         }
@@ -38553,11 +38740,14 @@ void main() {
       return frag;
     }
     function render() {
+      layerGrid = null;
       const active = root.ownerDocument.activeElement;
       const entry = Array.from(inputControls).find(([, controls]) => controls.includes(active));
       const activeIndex = entry ? entry[1].indexOf(active) : -1;
       const selection = entry && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
       inputControls.clear();
+      const activeCellId = active?.dataset?.hqmlCell;
+      tableCells.clear();
       const previousDropdowns = dropdowns;
       dropdowns = /* @__PURE__ */ new Map();
       const currentDropdowns = dropdowns;
@@ -38570,6 +38760,8 @@ void main() {
         if (selection && replacement === root.ownerDocument.activeElement) {
           replacement.setSelectionRange(...selection);
         }
+      } else if (activeCellId) {
+        tableCells.get(activeCellId)?.focus({ preventScroll: true });
       }
       for (const [model, { menu, attrs, visibleHandler }] of currentDropdowns) {
         if (typeof menu.showPopover !== "function" || !menu.isConnected) continue;
@@ -39899,6 +40091,78 @@ ${scopeBlock(inner)}
       });
     });
   }
+  function bindCellEditor2(cell, value, column, commit) {
+    const original = String(value ?? "");
+    let finish = null;
+    cell.tabIndex = 0;
+    cell.style.cursor = "text";
+    const start = () => {
+      if (finish) return;
+      const type = column.editorType || "text";
+      const input = document.createElement(type === "select" ? "select" : "input");
+      input.setAttribute("aria-label", column.title || column.field || "");
+      input.style.cssText = "width:100%;box-sizing:border-box;color:inherit;background:var(--hq-input-bg);font:inherit";
+      if (type === "select") {
+        const options = [.../* @__PURE__ */ new Set([original, ...(column.editorOptions || []).map(String)])];
+        for (const optionValue of options) {
+          const option = document.createElement("option");
+          option.value = optionValue;
+          option.textContent = optionValue;
+          input.appendChild(option);
+        }
+      } else {
+        input.type = type;
+        if (type === "number") input.step = "any";
+      }
+      input.value = original;
+      if (type === "color" && !original) input.value = "#000000";
+      const initial = input.value;
+      finish = (save, refocus = false) => {
+        if (!finish) return;
+        finish = null;
+        const next = input.value;
+        const valid = input.validity.valid && (type !== "number" || next !== "" && Number.isFinite(Number(next)));
+        cell.textContent = original;
+        if (refocus && cell.isConnected) cell.focus({ preventScroll: true });
+        if (save && valid && next !== initial) commit(next);
+      };
+      input.addEventListener("click", (event) => event.stopPropagation());
+      input.addEventListener("blur", () => finish?.(true));
+      if (type === "select" || type === "color") input.addEventListener("change", () => finish?.(true));
+      input.addEventListener("keydown", (event) => {
+        if (event.isComposing || event.key !== "Enter" && event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        finish?.(event.key === "Enter", true);
+      });
+      cell.replaceChildren(input);
+      input.focus();
+      if (type === "text" || type === "number") input.select();
+    };
+    cell.addEventListener("dblclick", start);
+    cell.addEventListener("keydown", (event) => {
+      if (event.target !== cell || event.key !== "Enter" && event.key !== "F2") return;
+      event.preventDefault();
+      start();
+    });
+    return { start, finish: () => finish?.(true) };
+  }
+  function selectTableRow2(state, visible, key, multiple, event) {
+    const additive = multiple && (event.ctrlKey || event.metaKey);
+    const anchorIndex = visible.indexOf(state.anchor);
+    if (multiple && event.shiftKey && anchorIndex >= 0) {
+      const index = visible.indexOf(key);
+      if (!additive) state.keys.clear();
+      for (const item of visible.slice(Math.min(index, anchorIndex), Math.max(index, anchorIndex) + 1)) {
+        state.keys.add(item);
+      }
+      return;
+    }
+    if (!additive) state.keys.clear();
+    if (additive && state.keys.has(key)) state.keys.delete(key);
+    else state.keys.add(key);
+    state.anchor = key;
+  }
   function renderTreeView2(host, attrs, data, callHandler, assetBase, assetBlobMap, treeStates, ownerRoot) {
     host.innerHTML = "";
     host.classList.add("web-hqml-tree");
@@ -40418,7 +40682,10 @@ ${scopeBlock(inner)}
     const hqa = opts && opts.hqa || page.hqa || null;
     const treeStates = /* @__PURE__ */ new Map();
     const inputControls = /* @__PURE__ */ new Map();
+    const tableStates = /* @__PURE__ */ new Map();
+    const tableCells = /* @__PURE__ */ new Map();
     let dropdowns = /* @__PURE__ */ new Map();
+    let layerGrid = null;
     const root = document.createElement("div");
     root.className = "web-hqml-root";
     root.dataset.hqmlScope = panelScope2(mount);
@@ -40452,8 +40719,20 @@ ${scopeBlock(inner)}
       return data;
     }
     function setData(patch) {
+      const previousGrid = layerGrid;
       Object.assign(data, patch || {});
+      const token = previousGrid?.readToken();
+      const closingGrid = token && token !== previousGrid.token ? previousGrid : null;
+      if (closingGrid) {
+        closingGrid.token = token;
+        closingGrid.finish();
+      }
       render();
+      if (closingGrid) {
+        queueMicrotask(() => {
+          if (root.isConnected) callHandler(closingGrid.onFinished, { detail: { nodeId: token } });
+        });
+      }
     }
     function bindModel(el2, key, type, opts2) {
       if (!key) return;
@@ -40678,24 +40957,44 @@ ${scopeBlock(inner)}
           const headerVisible = String(attrs["header-visible"] ?? "true").toLowerCase() !== "false";
           const onSel = attrs["on-selection-change"] || "";
           const onCellClick = attrs["on-cell-click"];
+          const onCellEdit = attrs["on-cell-edit"];
           const onCellRightClick = attrs["on-cell-rightclick"];
           const onBodyRightClick = attrs["on-body-rightclick"];
           const rowKey = attrs["row-key"] || "id";
+          const selectionMode = attrs["selection-mode"] || (onSel ? "single" : "none");
+          const tableId = JSON.stringify([attrs.id || "", itemsPath, attrs["data-kind"] || "", onCellClick || ""]);
+          const state = tableStates.get(tableId) || { keys: /* @__PURE__ */ new Set(), anchor: "", lastClick: null };
+          tableStates.set(tableId, state);
+          const entries = arr.map((row, index) => {
+            const key = row?.[rowKey] == null ? "" : String(row[rowKey]);
+            return { row, index, key, id: key || `#row:${index}` };
+          });
+          const visibleKeys = entries.filter(({ row }) => row?.__selectable !== false).map(({ id }) => id);
+          for (const { row, id } of entries) {
+            if (row?.__selected === true) state.keys.add(id);
+            else if (row?.__selected === false) state.keys.delete(id);
+          }
           if (attrs["data-kind"]) el3.dataset.kind = String(attrs["data-kind"]);
           const openEnd = m.index + m[0].length;
           const extracted = extractInner(src, openEnd, tag);
           const colRe = /<table-column\s+([^>]*)\/?>/gi;
-          const cols = [];
+          const staticColumns = [];
           let cm;
           while (cm = colRe.exec(extracted.inner || "")) {
             const ca = parseAttrs(cm[1] || "");
-            cols.push({
+            staticColumns.push({
               field: ca.field || "",
               title: interpolate2(ca.title || ca.field || "", data),
               width: ca.width || "",
-              align: ca.align || ""
+              align: ca.align || "",
+              editable: truthy2(attrExpr2(ca.editable || "", data)),
+              editorType: ca["editor-type"],
+              editorOptions: ca["editor-options"]?.split(",").map((option) => option.trim())
             });
           }
+          const columnsBinding = attrs["dynamic-columns"];
+          const dynamicColumns = pathGet2(data, columnsBinding) ?? attrExpr2(columnsBinding, data);
+          const cols = Array.isArray(dynamicColumns) && dynamicColumns.length ? dynamicColumns : staticColumns;
           const table = document.createElement("table");
           table.className = "web-hqml-vtable-table";
           if (!headerVisible) el3.classList.add("no-header");
@@ -40715,29 +41014,53 @@ ${scopeBlock(inner)}
             table.appendChild(thead);
           }
           const tbody = document.createElement("tbody");
-          arr.forEach((row, index) => {
+          entries.forEach(({ row, index, key, id }) => {
             const tr = document.createElement("tr");
             tr.style.height = `${rowH}px`;
-            const key = row && row[rowKey] != null ? String(row[rowKey]) : "";
             if (key) tr.dataset.key = key;
-            if (onSel) {
-              tr.style.cursor = "pointer";
-              tr.addEventListener("click", () => {
-                tbody.querySelectorAll("tr.selected").forEach((x) => x.classList.remove("selected"));
-                tr.classList.add("selected");
-                callHandler(onSel, {
-                  currentTarget: el3,
-                  detail: {
-                    key,
-                    row,
-                    index,
-                    selected: true,
-                    keys: key ? [key] : [],
-                    rows: row ? [row] : []
+            const canSelect = selectionMode !== "none" && row?.__selectable !== false;
+            const updateHighlight = () => {
+              tr.classList.toggle("selected", state.keys.has(id));
+              if (canSelect) tr.setAttribute("aria-selected", String(state.keys.has(id)));
+            };
+            updateHighlight();
+            const cellDetails = /* @__PURE__ */ new Map();
+            if (canSelect || onCellClick) {
+              if (canSelect) tr.style.cursor = "pointer";
+              tr.addEventListener("click", (event) => {
+                const detail = cellDetails.get(event.target.closest("td"));
+                if (canSelect) {
+                  selectTableRow2(state, visibleKeys, id, selectionMode === "multiple", event);
+                  for (const child of tbody.children) {
+                    const selected = state.keys.has(child.dataset.selectionId);
+                    child.classList.toggle("selected", selected);
+                    if (child.hasAttribute("aria-selected")) child.setAttribute("aria-selected", String(selected));
                   }
+                  if (onSel) {
+                    const selected = entries.filter((entry) => state.keys.has(entry.id));
+                    const keys = selected.map((entry) => entry.key).filter(Boolean);
+                    callHandler(onSel, {
+                      currentTarget: el3,
+                      detail: {
+                        key,
+                        row,
+                        index,
+                        selected: state.keys.has(id),
+                        keys,
+                        selectedKeys: keys,
+                        rows: selected.map((entry) => entry.row)
+                      }
+                    });
+                  }
+                }
+                if (onCellClick && detail) callHandler(onCellClick, {
+                  currentTarget: el3,
+                  target: event.target,
+                  detail: { ...pointerDetail2(event), ...detail }
                 });
               });
             }
+            tr.dataset.selectionId = id;
             for (const [columnIndex, c] of cols.entries()) {
               const td = document.createElement("td");
               const value = row?.[c.field];
@@ -40747,17 +41070,41 @@ ${scopeBlock(inner)}
               if (c.align) td.style.textAlign = c.align;
               if (c.width) td.style.width = `${c.width}px`;
               const describeCell = () => ({ key, row, index, field: c.field, columnIndex, value });
-              if (onCellClick) {
-                td.style.cursor = "pointer";
-                td.addEventListener("click", (event) => {
-                  callHandler(onCellClick, {
+              if (onCellClick) cellDetails.set(td, describeCell());
+              bindContextMenu2(td, onCellRightClick, callHandler, describeCell, el3);
+              const editableFields = row?.__editableFields;
+              let editor;
+              if (onCellEdit && truthy2(c.editable) && !row?.readOnly && (!Array.isArray(editableFields) || editableFields.includes(c.field))) {
+                editor = bindCellEditor2(td, value, c, (next) => {
+                  callHandler(onCellEdit, {
                     currentTarget: el3,
-                    target: event.target,
-                    detail: { ...pointerDetail2(event), ...describeCell() }
+                    detail: { ...describeCell(), value: next }
                   });
                 });
+                if (key) {
+                  const cellId = JSON.stringify([tableId, key, c.field]);
+                  td.dataset.hqmlCell = cellId;
+                  tableCells.set(cellId, td);
+                }
               }
-              bindContextMenu2(td, onCellRightClick, callHandler, describeCell, el3);
+              if (onCellClick && !editor) td.style.cursor = "pointer";
+              if (editor) {
+                td.addEventListener("click", (event) => {
+                  const last = state.lastClick;
+                  const cellId = td.dataset.hqmlCell;
+                  const sameCell = cellId && last?.id === cellId && event.timeStamp - last.time < 450 && Math.abs(event.clientX - last.x) <= 4 && Math.abs(event.clientY - last.y) <= 4;
+                  if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+                    state.lastClick = sameCell ? null : { id: cellId, time: event.timeStamp, x: event.clientX, y: event.clientY };
+                    if (event.detail > 1 || sameCell) {
+                      state.lastClick = null;
+                      event.stopPropagation();
+                      editor.start();
+                      return;
+                    }
+                  } else state.lastClick = null;
+                  td.focus({ preventScroll: true });
+                });
+              }
               tr.appendChild(td);
             }
             tbody.appendChild(tr);
@@ -40813,22 +41160,26 @@ ${scopeBlock(inner)}
           const editEnabled = String(attrExpr2(attrs["prop-string-edit-enabled"] || "false", data) || "false");
           const rows = attrExpr2(attrs["prop-list-rows"] || "", data);
           const selectedNodeIds = attrExpr2(attrs["prop-list-selected-node-ids"] || "", data);
-          renderLayerStackGrid(
+          const readToken = () => String(attrExpr2(attrs["prop-string-close-edit-token"] || "", data) || "");
+          const finish = renderLayerStackGrid(
             el3,
             {
               pageType,
               colorScheme,
               editEnabled,
               rows: Array.isArray(rows) ? rows : [],
-              selectedNodeIds: Array.isArray(selectedNodeIds) ? selectedNodeIds : []
+              selectedNodeIds: Array.isArray(selectedNodeIds) ? selectedNodeIds : [],
+              bindCellEditor: bindCellEditor2
             },
             callHandler,
             {
               onRowSelected: attrs["on-row-selected"] || "",
-              onCellEdited: attrs["on-cell-edited"] || "",
-              onCloseEditFinished: attrs["on-close-edit-finished"] || ""
+              onCellEdited: attrs["on-cell-edited"] || ""
             }
           );
+          if (attrs["on-close-edit-finished"]) {
+            layerGrid = { readToken, token: readToken(), finish, onFinished: attrs["on-close-edit-finished"] };
+          }
           stack[stack.length - 1].appendChild(el3);
           continue;
         }
@@ -41004,11 +41355,14 @@ ${scopeBlock(inner)}
       return frag;
     }
     function render() {
+      layerGrid = null;
       const active = root.ownerDocument.activeElement;
       const entry = Array.from(inputControls).find(([, controls]) => controls.includes(active));
       const activeIndex = entry ? entry[1].indexOf(active) : -1;
       const selection = entry && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
       inputControls.clear();
+      const activeCellId = active?.dataset?.hqmlCell;
+      tableCells.clear();
       const previousDropdowns = dropdowns;
       dropdowns = /* @__PURE__ */ new Map();
       const currentDropdowns = dropdowns;
@@ -41021,6 +41375,8 @@ ${scopeBlock(inner)}
         if (selection && replacement === root.ownerDocument.activeElement) {
           replacement.setSelectionRange(...selection);
         }
+      } else if (activeCellId) {
+        tableCells.get(activeCellId)?.focus({ preventScroll: true });
       }
       for (const [model, { menu, attrs, visibleHandler }] of currentDropdowns) {
         if (typeof menu.showPopover !== "function" || !menu.isConnected) continue;

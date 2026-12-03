@@ -405,6 +405,96 @@ function bindContextMenu(el, handler, callHandler, describe, currentTarget = el)
 }
 
 /**
+ * 给获准编辑的表格单元格绑定就地编辑，返回可在关闭表格前调用的提交函数。
+ * @param {HTMLTableCellElement} cell 编辑目标。
+ * @param {*} value 原始值。
+ * @param {{editorType?: string, editorOptions?: string[]}} column 编辑器配置。
+ * @param {(value: string) => void} commit 仅在值有效且改变时向页面提交。
+ * @returns {{start: () => void, finish: () => void}} 启动或结束编辑；重复结束无操作。
+ */
+function bindCellEditor(cell, value, column, commit) {
+  const original = String(value ?? '')
+  let finish = null
+  cell.tabIndex = 0
+  cell.style.cursor = 'text'
+  const start = () => {
+    if (finish) return
+    const type = column.editorType || 'text'
+    const input = document.createElement(type === 'select' ? 'select' : 'input')
+    input.setAttribute('aria-label', column.title || column.field || '')
+    input.style.cssText = 'width:100%;box-sizing:border-box;color:inherit;background:var(--hq-input-bg);font:inherit'
+    if (type === 'select') {
+      const options = [...new Set([original, ...(column.editorOptions || []).map(String)])]
+      for (const optionValue of options) {
+        const option = document.createElement('option')
+        option.value = optionValue
+        option.textContent = optionValue
+        input.appendChild(option)
+      }
+    } else {
+      input.type = type
+      if (type === 'number') input.step = 'any'
+    }
+    input.value = original
+    if (type === 'color' && !original) input.value = '#000000'
+    const initial = input.value
+    finish = (save, refocus = false) => {
+      if (!finish) return
+      finish = null
+      const next = input.value
+      const valid = input.validity.valid && (type !== 'number' || (next !== '' && Number.isFinite(Number(next))))
+      cell.textContent = original
+      if (refocus && cell.isConnected) cell.focus({ preventScroll: true })
+      if (save && valid && next !== initial) commit(next)
+    }
+    input.addEventListener('click', (event) => event.stopPropagation())
+    input.addEventListener('blur', () => finish?.(true))
+    if (type === 'select' || type === 'color') input.addEventListener('change', () => finish?.(true))
+    input.addEventListener('keydown', (event) => {
+      if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return
+      event.preventDefault()
+      event.stopPropagation()
+      finish?.(event.key === 'Enter', true)
+    })
+    cell.replaceChildren(input)
+    input.focus()
+    if (type === 'text' || type === 'number') input.select()
+  }
+  cell.addEventListener('dblclick', start)
+  cell.addEventListener('keydown', (event) => {
+    if (event.target !== cell || (event.key !== 'Enter' && event.key !== 'F2')) return
+    event.preventDefault()
+    start()
+  })
+  return { start, finish: () => finish?.(true) }
+}
+
+/**
+ * 根据当前可见行顺序更新表格选区。过滤隐藏的行不参与范围计算。
+ * @param {{keys:Set<string>, anchor:string}} state 表格在多次渲染间保留的选区。
+ * @param {string[]} visible 当前可选择的行标识。
+ * @param {string} key 本次选择的行标识。
+ * @param {boolean} multiple 是否允许多选。
+ * @param {MouseEvent} event 鼠标事件，支持 Ctrl、Command 和 Shift。
+ */
+function selectTableRow(state, visible, key, multiple, event) {
+  const additive = multiple && (event.ctrlKey || event.metaKey)
+  const anchorIndex = visible.indexOf(state.anchor)
+  if (multiple && event.shiftKey && anchorIndex >= 0) {
+    const index = visible.indexOf(key)
+    if (!additive) state.keys.clear()
+    for (const item of visible.slice(Math.min(index, anchorIndex), Math.max(index, anchorIndex) + 1)) {
+      state.keys.add(item)
+    }
+    return
+  }
+  if (!additive) state.keys.clear()
+  if (additive && state.keys.has(key)) state.keys.delete(key)
+  else state.keys.add(key)
+  state.anchor = key
+}
+
+/**
  * 渲染 LeftPanel 风格 tree-view（可见性眼 + 色块 + 可选勾选）。
  * @param {HTMLElement} host
  * @param {object} attrs
@@ -1018,7 +1108,10 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
   const hqa = (opts && opts.hqa) || page.hqa || null
   const treeStates = new Map()
   const inputControls = new Map()
+  const tableStates = new Map()
+  const tableCells = new Map()
   let dropdowns = new Map()
+  let layerGrid = null
   const root = document.createElement('div')
   root.className = 'web-hqml-root'
   root.dataset.hqmlScope = panelScope(mount)
@@ -1062,8 +1155,21 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
   }
 
   function setData(patch) {
+    const previousGrid = layerGrid
     Object.assign(data, patch || {})
+    // 关闭令牌到来时，先把仍聚焦的单元格提交给页面的草稿流程。
+    const token = previousGrid?.readToken()
+    const closingGrid = token && token !== previousGrid.token ? previousGrid : null
+    if (closingGrid) {
+      closingGrid.token = token
+      closingGrid.finish()
+    }
     render()
+    if (closingGrid) {
+      queueMicrotask(() => {
+        if (root.isConnected) callHandler(closingGrid.onFinished, { detail: { nodeId: token } })
+      })
+    }
   }
 
   /**
@@ -1342,25 +1448,46 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
         const headerVisible = String(attrs['header-visible'] ?? 'true').toLowerCase() !== 'false'
         const onSel = attrs['on-selection-change'] || ''
         const onCellClick = attrs['on-cell-click']
+        const onCellEdit = attrs['on-cell-edit']
         const onCellRightClick = attrs['on-cell-rightclick']
         const onBodyRightClick = attrs['on-body-rightclick']
         const rowKey = attrs['row-key'] || 'id'
+        const selectionMode = attrs['selection-mode'] || (onSel ? 'single' : 'none')
+        const tableId = JSON.stringify([attrs.id || '', itemsPath, attrs['data-kind'] || '', onCellClick || ''])
+        const state = tableStates.get(tableId) || { keys: new Set(), anchor: '', lastClick: null }
+        tableStates.set(tableId, state)
+        const entries = arr.map((row, index) => {
+          const key = row?.[rowKey] == null ? '' : String(row[rowKey])
+          return { row, index, key, id: key || `#row:${index}` }
+        })
+        const visibleKeys = entries.filter(({ row }) => row?.__selectable !== false).map(({ id }) => id)
+        // 页面给出的选区优先；未声明选中的行由渲染器按行键维护。
+        for (const { row, id } of entries) {
+          if (row?.__selected === true) state.keys.add(id)
+          else if (row?.__selected === false) state.keys.delete(id)
+        }
         // ObjectBrowser：data-kind=component|footprint|… 供 onTreeTypeSelect 读 currentTarget.dataset
         if (attrs['data-kind']) el.dataset.kind = String(attrs['data-kind'])
         const openEnd = m.index + m[0].length
         const extracted = extractInner(src, openEnd, tag)
         const colRe = /<table-column\s+([^>]*)\/?>/gi
-        const cols = []
+        const staticColumns = []
         let cm
         while ((cm = colRe.exec(extracted.inner || ''))) {
           const ca = parseAttrs(cm[1] || '')
-          cols.push({
+          staticColumns.push({
             field: ca.field || '',
             title: interpolate(ca.title || ca.field || '', data),
             width: ca.width || '',
             align: ca.align || '',
+            editable: truthy(attrExpr(ca.editable || '', data)),
+            editorType: ca['editor-type'],
+            editorOptions: ca['editor-options']?.split(',').map((option) => option.trim()),
           })
         }
+        const columnsBinding = attrs['dynamic-columns']
+        const dynamicColumns = pathGet(data, columnsBinding) ?? attrExpr(columnsBinding, data)
+        const cols = Array.isArray(dynamicColumns) && dynamicColumns.length ? dynamicColumns : staticColumns
         const table = document.createElement('table')
         table.className = 'web-hqml-vtable-table'
         if (!headerVisible) el.classList.add('no-header')
@@ -1380,29 +1507,46 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
           table.appendChild(thead)
         }
         const tbody = document.createElement('tbody')
-        arr.forEach((row, index) => {
+        entries.forEach(({ row, index, key, id }) => {
           const tr = document.createElement('tr')
           tr.style.height = `${rowH}px`
-          const key = row && row[rowKey] != null ? String(row[rowKey]) : ''
           if (key) tr.dataset.key = key
-          if (onSel) {
-            tr.style.cursor = 'pointer'
-            tr.addEventListener('click', () => {
-              tbody.querySelectorAll('tr.selected').forEach((x) => x.classList.remove('selected'))
-              tr.classList.add('selected')
-              callHandler(onSel, {
+          const canSelect = selectionMode !== 'none' && row?.__selectable !== false
+          const updateHighlight = () => {
+            tr.classList.toggle('selected', state.keys.has(id))
+            if (canSelect) tr.setAttribute('aria-selected', String(state.keys.has(id)))
+          }
+          updateHighlight()
+          const cellDetails = new Map()
+          if (canSelect || onCellClick) {
+            if (canSelect) tr.style.cursor = 'pointer'
+            tr.addEventListener('click', (event) => {
+              const detail = cellDetails.get(event.target.closest('td'))
+              if (canSelect) {
+                selectTableRow(state, visibleKeys, id, selectionMode === 'multiple', event)
+                for (const child of tbody.children) {
+                  const selected = state.keys.has(child.dataset.selectionId)
+                  child.classList.toggle('selected', selected)
+                  if (child.hasAttribute('aria-selected')) child.setAttribute('aria-selected', String(selected))
+                }
+                if (onSel) {
+                  const selected = entries.filter((entry) => state.keys.has(entry.id))
+                  const keys = selected.map((entry) => entry.key).filter(Boolean)
+                  callHandler(onSel, {
+                    currentTarget: el,
+                    detail: { key, row, index, selected: state.keys.has(id), keys, selectedKeys: keys,
+                      rows: selected.map((entry) => entry.row) },
+                  })
+                }
+              }
+              if (onCellClick && detail) callHandler(onCellClick, {
                 currentTarget: el,
-                detail: {
-                  key,
-                  row,
-                  index,
-                  selected: true,
-                  keys: key ? [key] : [],
-                  rows: row ? [row] : [],
-                },
+                target: event.target,
+                detail: { ...pointerDetail(event), ...detail },
               })
             })
           }
+          tr.dataset.selectionId = id
           for (const [columnIndex, c] of cols.entries()) {
             const td = document.createElement('td')
             const value = row?.[c.field]
@@ -1412,17 +1556,44 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
             if (c.align) td.style.textAlign = c.align
             if (c.width) td.style.width = `${c.width}px`
             const describeCell = () => ({ key, row, index, field: c.field, columnIndex, value })
-            if (onCellClick) {
-              td.style.cursor = 'pointer'
-              td.addEventListener('click', (event) => {
-                callHandler(onCellClick, {
+            if (onCellClick) cellDetails.set(td, describeCell())
+            bindContextMenu(td, onCellRightClick, callHandler, describeCell, el)
+            const editableFields = row?.__editableFields
+            let editor
+            if (onCellEdit && truthy(c.editable) && !row?.readOnly &&
+                (!Array.isArray(editableFields) || editableFields.includes(c.field))) {
+              editor = bindCellEditor(td, value, c, (next) => {
+                callHandler(onCellEdit, {
                   currentTarget: el,
-                  target: event.target,
-                  detail: { ...pointerDetail(event), ...describeCell() },
+                  detail: { ...describeCell(), value: next },
                 })
               })
+              if (key) {
+                const cellId = JSON.stringify([tableId, key, c.field])
+                td.dataset.hqmlCell = cellId
+                tableCells.set(cellId, td)
+              }
             }
-            bindContextMenu(td, onCellRightClick, callHandler, describeCell, el)
+            if (onCellClick && !editor) td.style.cursor = 'pointer'
+            if (editor) {
+              td.addEventListener('click', (event) => {
+                const last = state.lastClick
+                const cellId = td.dataset.hqmlCell
+                const sameCell = cellId && last?.id === cellId &&
+                  event.timeStamp - last.time < 450 &&
+                  Math.abs(event.clientX - last.x) <= 4 && Math.abs(event.clientY - last.y) <= 4
+                if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+                  state.lastClick = sameCell ? null : { id: cellId, time: event.timeStamp, x: event.clientX, y: event.clientY }
+                  if (event.detail > 1 || sameCell) {
+                    state.lastClick = null
+                    event.stopPropagation()
+                    editor.start()
+                    return
+                  }
+                } else state.lastClick = null
+                td.focus({ preventScroll: true })
+              })
+            }
             tr.appendChild(td)
           }
           tbody.appendChild(tr)
@@ -1484,7 +1655,8 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
         const editEnabled = String(attrExpr(attrs['prop-string-edit-enabled'] || 'false', data) || 'false')
         const rows = attrExpr(attrs['prop-list-rows'] || '', data)
         const selectedNodeIds = attrExpr(attrs['prop-list-selected-node-ids'] || '', data)
-        renderLayerStackGrid(
+        const readToken = () => String(attrExpr(attrs['prop-string-close-edit-token'] || '', data) || '')
+        const finish = renderLayerStackGrid(
           el,
           {
             pageType,
@@ -1492,14 +1664,17 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
             editEnabled,
             rows: Array.isArray(rows) ? rows : [],
             selectedNodeIds: Array.isArray(selectedNodeIds) ? selectedNodeIds : [],
+            bindCellEditor,
           },
           callHandler,
           {
             onRowSelected: attrs['on-row-selected'] || '',
             onCellEdited: attrs['on-cell-edited'] || '',
-            onCloseEditFinished: attrs['on-close-edit-finished'] || '',
           },
         )
+        if (attrs['on-close-edit-finished']) {
+          layerGrid = { readToken, token: readToken(), finish, onFinished: attrs['on-close-edit-finished'] }
+        }
         stack[stack.length - 1].appendChild(el)
         continue
       }
@@ -1703,6 +1878,7 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
   }
 
   function render() {
+    layerGrid = null
     const active = root.ownerDocument.activeElement
     const entry = Array.from(inputControls).find(([, controls]) => controls.includes(active))
     const activeIndex = entry ? entry[1].indexOf(active) : -1
@@ -1710,6 +1886,8 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
       ? [active.selectionStart, active.selectionEnd, active.selectionDirection]
       : null
     inputControls.clear()
+    const activeCellId = active?.dataset?.hqmlCell
+    tableCells.clear()
     const previousDropdowns = dropdowns
     dropdowns = new Map()
     const currentDropdowns = dropdowns
@@ -1723,6 +1901,8 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
       if (selection && replacement === root.ownerDocument.activeElement) {
         replacement.setSelectionRange(...selection)
       }
+    } else if (activeCellId) {
+      tableCells.get(activeCellId)?.focus({ preventScroll: true })
     }
     for (const [model, { menu, attrs, visibleHandler }] of currentDropdowns) {
       if (typeof menu.showPopover !== 'function' || !menu.isConnected) continue
