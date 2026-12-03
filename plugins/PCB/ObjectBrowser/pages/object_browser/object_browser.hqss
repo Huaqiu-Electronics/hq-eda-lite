@@ -31,6 +31,18 @@
   min-width: 130px;
   height: 26px;
   font-size: 12px;
+  background-color: var(--hq-input-bg);
+  color: var(--hq-text);
+  border: 1px solid var(--hq-input-border-color);
+}
+
+/* 原生下拉箭头和选项列表跟随 WebView 宿主主题。 */
+:root[data-theme="dark"] .object-type-select {
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] .object-type-select {
+  color-scheme: light;
 }
 
 .object-options {
@@ -114,6 +126,7 @@
   height: 22px;
   padding-right: 18px;
   border: none;
+  color: var(--hq-text);
   background-color: transparent;
 }
 

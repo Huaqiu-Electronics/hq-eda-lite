@@ -932,6 +932,7 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
   const assetBlobMap = (opts && opts.assetBlobMap) || null
   const hqa = (opts && opts.hqa) || page.hqa || null
   const treeStates = new Map()
+  const inputControls = new Map()
   const root = document.createElement('div')
   root.className = 'web-hqml-root'
   root.dataset.hqmlScope = panelScope(mount)
@@ -983,7 +984,7 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
    * @param {HTMLElement} el 绑定控件。
    * @param {string} key data 路径（顶层键或 a.b）。
    * @param {string} type checkbox|text。
-   * @param {{ skipChangeListen?: boolean }} [opts] skipChangeListen：已有 on-change 时只灌初值，避免先 setData 再丢 show* 标志。
+   * @param {{ skipChangeListen?: boolean, skipInputListen?: boolean }} [opts] 显式事件处理器负责对应的模型同步。
    */
   function bindModel(el, key, type, opts) {
     if (!key) return
@@ -1010,10 +1011,12 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
           setData({ [key]: el.value })
         })
       }
-      el.addEventListener('input', () => {
-        // 顶层键直接写；嵌套路径等 change 时 setData。
-        if (key.indexOf('.') < 0) data[key] = el.value
-      })
+      if (!opts?.skipInputListen) {
+        el.addEventListener('input', () => {
+          // 顶层键直接写；嵌套路径等 change 时 setData。
+          if (key.indexOf('.') < 0) data[key] = el.value
+        })
+      }
     }
   }
 
@@ -1025,6 +1028,41 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
     } catch (err) {
       console.warn('[webHqml] handler error', name, err)
     }
+  }
+
+  /**
+   * 绑定实时输入；输入法组字结束后再同步模型和触发页面处理器。
+   * @param {HTMLElement} el 当前渲染轮次的控件。
+   * @param {string} handler 页面方法名。
+   * @param {string} model 可选的模型路径。
+   */
+  function bindInput(el, handler, model) {
+    // 同一方法可服务多个输入框；模型和 data 属性用于在重绘后找回原控件。
+    const key = JSON.stringify([el.tagName, el.type, el.id, handler, model, el.dataset])
+    const controls = inputControls.get(key) || []
+    controls.push(el)
+    inputControls.set(key, controls)
+
+    let composing = false
+    let lastValue = el.type === 'checkbox' ? el.checked : el.value
+    const dispatch = () => {
+      if (!root.contains(el)) return
+      const value = el.type === 'checkbox' ? el.checked : el.value
+      if (value === lastValue) return
+      lastValue = value
+      if (model) pathSet(data, model, value)
+      callHandler(handler, { detail: { value }, currentTarget: el, target: el })
+    }
+
+    el.addEventListener('compositionstart', () => { composing = true })
+    el.addEventListener('compositionend', () => {
+      composing = false
+      // 某些宿主在 compositionend 后还会派发最终 input；dispatch 会合并相同值。
+      queueMicrotask(dispatch)
+    })
+    el.addEventListener('input', (event) => {
+      if (!composing && !event.isComposing) dispatch()
+    })
   }
 
   function parseAttrs(attrsRaw) {
@@ -1352,6 +1390,7 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
 
       let hqModel = ''
       let onClick = ''
+      let onInput = ''
       let onChange = ''
       let bindChange = ''
       let styleVal = ''
@@ -1363,6 +1402,8 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
           hqModel = val
         } else if (name === 'on-click' || name === 'bindtap') {
           onClick = val
+        } else if (name === 'bindinput') {
+          onInput = val
         } else if (name === 'on-change') {
           onChange = val
         } else if (name === 'bindchange') {
@@ -1452,9 +1493,11 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
         // 供 </select> 闭合时回写；option 尚未入 DOM 时提前赋 value 会失效。
         if (htmlTag === 'select') el.dataset.hqModel = hqModel
         bindModel(el, hqModel, el.type === 'checkbox' ? 'checkbox' : 'text', {
-          skipChangeListen: !!(changeHandler && tag !== 'tabs'),
+          skipChangeListen: !!((changeHandler || onInput) && tag !== 'tabs'),
+          skipInputListen: !!onInput,
         })
       }
+      if (onInput) bindInput(el, onInput, hqModel)
       if (onClick) {
         el.addEventListener('click', (ev) => {
           ev.preventDefault()
@@ -1492,9 +1535,24 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
   }
 
   function render() {
+    const active = root.ownerDocument.activeElement
+    const entry = Array.from(inputControls).find(([, controls]) => controls.includes(active))
+    const activeIndex = entry ? entry[1].indexOf(active) : -1
+    const selection = entry && typeof active.selectionStart === 'number'
+      ? [active.selectionStart, active.selectionEnd, active.selectionDirection]
+      : null
+    inputControls.clear()
     root.innerHTML = ''
     root.appendChild(renderNode(hqml))
     layoutFillHeight(root)
+    // 刷新筛选结果会重建 DOM，将焦点和选区恢复到对应的输入框。
+    const replacement = entry && inputControls.get(entry[0])?.[activeIndex]
+    if (replacement) {
+      replacement.focus({ preventScroll: true })
+      if (selection && replacement === root.ownerDocument.activeElement) {
+        replacement.setSelectionRange(...selection)
+      }
+    }
   }
 
   if (hqc) {
