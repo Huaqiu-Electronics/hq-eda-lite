@@ -394,6 +394,81 @@ function resolveFontHt(
   return fallback;
 }
 
+const ARC_TAU = Math.PI * 2;
+
+/**
+ * 极角射线与椭圆的交点。
+ * 符号进画布时 Y 取反（GetJsonArcForSymbol 的 bChangeY），正弦落在文件 Y 的反方向。
+ */
+function ellipsePolarPoint(
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  angle: number
+): Pt {
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const rrx = rx > 1e-9 ? rx : 1e-9;
+  const rry = ry > 1e-9 ? ry : 1e-9;
+  const invLen = Math.hypot(cos / rrx, sin / rry);
+  return { x: cx + cos / invLen, y: cy - sin / invLen };
+}
+
+/** 文件坐标先翻 Y，再按 GetAngleForPoint 得到 [0, 2π)。 */
+function ellipsePolarAngle(x: number, y: number, cx: number, cy: number): number {
+  const dx = x - cx;
+  const dy = -(y - cy);
+  if (dx === 0) {
+    if (dy > 0) return Math.PI / 2;
+    if (dy < 0) return Math.PI * 1.5;
+    return 0;
+  }
+  let angle = Math.atan2(dy, dx);
+  if (angle < 0) angle += ARC_TAU;
+  return angle;
+}
+
+/**
+ * HQSch arc 的 min/max 是整椭圆外接框，start/end 是弧端点。
+ * 翻 Y 后从起点极角沿增大方向扫到终点。
+ * 没有端点时仍画下半椭圆。
+ */
+function ellipseArcPoints(
+  min: Pt,
+  max: Pt,
+  start: Pt | null,
+  end: Pt | null
+): Pt[] {
+  const cx = (min.x + max.x) / 2;
+  const cy = (min.y + max.y) / 2;
+  const rx = Math.abs(max.x - min.x) / 2;
+  const ry = Math.abs(max.y - min.y) / 2;
+  let a0 = 0;
+  let span = Math.PI;
+  if (start && end) {
+    a0 = ellipsePolarAngle(start.x, start.y, cx, cy);
+    const a1 = ellipsePolarAngle(end.x, end.y, cx, cy);
+    span = a0 <= a1 ? a1 - a0 : ARC_TAU - a0 + a1;
+  }
+  const seg = Math.max(8, Math.min(64, Math.ceil((span / Math.PI) * 24)));
+  const pts: Pt[] = [];
+  for (let i = 0; i <= seg; i++) {
+    const dist = (span * i) / seg;
+    if (start && end) {
+      let ang = a0 + dist;
+      if (ang >= ARC_TAU) ang -= ARC_TAU;
+      pts.push(ellipsePolarPoint(cx, cy, rx, ry, ang));
+    } else {
+      const ang = (Math.PI * i) / seg;
+      pts.push({ x: cx + rx * Math.cos(ang), y: cy - ry * Math.sin(ang) });
+    }
+  }
+  if (start) pts[0] = { x: start.x, y: start.y };
+  if (end) pts[pts.length - 1] = { x: end.x, y: end.y };
+  return pts;
+}
+
 function readGeomInto(sym: SymGeom, node: SList, fonts: FontTable) {
   if (node.tag === "line") {
     const a = pointChild(node, "start");
@@ -448,21 +523,18 @@ function readGeomInto(sym: SymGeom, node: SList, fonts: FontTable) {
     const a = pointChild(node, "min");
     const b = pointChild(node, "max");
     if (a && b) {
-      // 半椭圆折线近似（对齐 SchDtoBuild）
-      const cx = (a.x + b.x) / 2;
-      const cy = (a.y + b.y) / 2;
-      const rx = Math.abs(b.x - a.x) / 2;
-      const ry = Math.abs(b.y - a.y) / 2;
-      const pts: Pt[] = [];
-      const seg = 24;
-      for (let i = 0; i <= seg; i++) {
-        const ang = (Math.PI * i) / seg;
-        pts.push({ x: cx + rx * Math.cos(ang), y: cy - ry * Math.sin(ang) });
+      const pts = ellipseArcPoints(
+        a,
+        b,
+        pointChild(node, "start"),
+        pointChild(node, "end")
+      );
+      if (pts.length >= 2) {
+        sym.polys.push({
+          pts,
+          color: colorChild(node, "c") || undefined,
+        });
       }
-      sym.polys.push({
-        pts,
-        color: colorChild(node, "c") || undefined,
-      });
     }
     return;
   }
@@ -1762,6 +1834,57 @@ function buildOccNavTree(
   return { rootSchematic: rootSchName, navTree };
 }
 
+const PAGE_TOP = 1400;
+
+/** 分区区号。字母为 A 起；ascending 为假时从另一端数。 */
+function zoneLabels(count: number, letters: boolean, ascending: boolean): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < count; i++) {
+    out.push(letters ? String.fromCharCode(65 + (i % 26)) : String(i + 1));
+  }
+  if (!ascending) out.reverse();
+  return out;
+}
+
+/**
+ * sizeinfo → 画布页框。画布单位 10mil；页顶锚在 1400。
+ * 标尺宽 hw/vw 为毫米，换算与 setRuleWidth(mm/25.4*100) 一致。
+ */
+function readPageFrame(pageNode: SList): SchPageDto["frame"] {
+  const info = child(pageNode, "sizeinfo");
+  if (!info) return undefined;
+  const metric = numChild(info, "metric", 0);
+  const sw = numChild(info, "w", 0);
+  const sh = numChild(info, "h", 0);
+  if (!(sw > 0) || !(sh > 0)) return undefined;
+  const mmPerStored = metric ? 0.001 : 0.0254;
+  const pageW = Math.trunc((sw * mmPerStored) / 0.254);
+  const pageH = Math.trunc((sh * mmPerStored) / 0.254);
+  if (pageW <= 0 || pageH <= 0) return undefined;
+  const hCount = Math.max(0, numChild(pageNode, "hcnt", 0));
+  const vCount = Math.max(0, numChild(pageNode, "vcnt", 0));
+  return {
+    x: 0,
+    y: -PAGE_TOP,
+    w: pageW,
+    h: pageH,
+    border: numChild(pageNode, "bdvis", 1) !== 0,
+    zones: numChild(pageNode, "gridvis", 1) !== 0,
+    hCount,
+    vCount,
+    hBand: Math.max(0, Math.round((numChild(pageNode, "hw", 0) * 100) / 25.4)),
+    vBand: Math.max(0, Math.round((numChild(pageNode, "vw", 0) * 100) / 25.4)),
+    hLabels:
+      numChild(pageNode, "hvis", 1) === 0
+        ? []
+        : zoneLabels(hCount, numChild(pageNode, "hchar", 0) !== 0, numChild(pageNode, "hasc", 0) === 0),
+    vLabels:
+      numChild(pageNode, "vvis", 1) === 0
+        ? []
+        : zoneLabels(vCount, numChild(pageNode, "vchar", 0) !== 0, numChild(pageNode, "vasc", 0) === 0),
+  };
+}
+
 function projectPage(
   pageNode: SList,
   cache: DesignCache,
@@ -1771,12 +1894,18 @@ function projectPage(
   fonts: FontTable
 ): SchPageDto {
   const page = emptyPage(title || listName(pageNode) || "PAGE");
+  page.frame = readPageFrame(pageNode);
   addPageGfx(pageNode, page, theme, dark, fonts);
   addWires(pageNode, page, theme);
   addParts(pageNode, cache, page, theme, dark, fonts);
   addDrawn(pageNode, page, theme, dark);
   addSymbolInsts(pageNode, cache, page, theme, dark, fonts);
   addJunctions(page, theme);
+  const frame = page.frame;
+  if (frame && frame.border) {
+    uniteBox(page, { x: frame.x, y: frame.y });
+    uniteBox(page, { x: frame.x + frame.w, y: frame.y + frame.h });
+  }
   if (page.box) {
     const m = Math.max(40, Math.max(page.box.w, page.box.h) * 0.04);
     page.box = {
