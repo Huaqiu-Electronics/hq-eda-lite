@@ -1,5 +1,6 @@
 import { boardError, type Input } from "../board/boardEdit";
 import { MAX_FPT_BYTES } from "../board/footprint";
+import { convertFootprint } from "../kicadToVenus/index";
 
 interface ConversionWarning {
   message: string;
@@ -25,7 +26,6 @@ export async function prepareComponentPlacement(
     throw boardError(400, "KiCad footprint exceeds 10 MB limit");
   }
 
-  const { convertFootprint } = await import("kicad-to-venus");
   try {
     const { xml, warnings } = convertFootprint(kicadMod);
     return { args: { ...placement, fptXml: xml }, warnings };

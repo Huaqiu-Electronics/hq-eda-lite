@@ -385,13 +385,13 @@ function main() {
     fs.rmSync(staleSamples, { recursive: true, force: true });
     console.log("  removed dist/samples");
   }
+  fs.rmSync(path.join(DIST, "vendor"), { recursive: true, force: true });
 
   const jobs = [
     { name: "web", required: true },
     { name: "pcbview", required: false, filter: pcbviewFilter },
     { name: "schview", required: false },
     { name: "plugins", required: false },
-    { name: "vendor", required: true },
   ];
 
   for (const job of jobs) {
@@ -435,6 +435,14 @@ function main() {
       );
       console.log("  ok src/kicad/assets/" + name);
     }
+  }
+
+  const kicadVendorSrc = path.join(LITE_ROOT, "src", "kicadToVenus", "vendor");
+  const kicadVendorDst = path.join(DIST, "src", "kicadToVenus", "vendor");
+  if (fs.existsSync(kicadVendorSrc)) {
+    fs.rmSync(kicadVendorDst, { recursive: true, force: true });
+    copyDir(kicadVendorSrc, kicadVendorDst, (p) => !p.endsWith(".d.ts"));
+    console.log("  ok src/kicadToVenus/vendor -> dist/src/kicadToVenus/vendor");
   }
 
   const openapi = path.join(LITE_ROOT, "openapi.json");
