@@ -261,3 +261,5 @@ OpenAPI：`/openapi.json`（与仓库内 `openapi.json` 同源生成）。示例
 ### ORM（数据字典）
 
 表名与列元数据在 [`orm/generated/`](orm/generated/)（`VIEW_TABLES` / `TABLE_META`）。过渡 stub 可用 `npm run gen-orm-stub` 从样例 `.hqpcbx` 再生；正式由数据字典导出覆盖同目录。
+
+空间索引在 [`orm/RTreeJS/`](orm/RTreeJS/)，说明见 [`orm/README.md`](orm/README.md)。运行实现为 `RTreeDAO.ts`、`RTreeSQLBuilder.ts`、`RTreeStrategy.ts`；`RTreeDAO` 从 `orm` 导出，默认虚表 `hq_eda_objects_rtree`：空表按 Morton 码打包直写 shadow 表，小批量走 `INSERT OR REPLACE`，大批量优先原地改节点 MBR，纯平移只偏移子树并重聚合祖先。
