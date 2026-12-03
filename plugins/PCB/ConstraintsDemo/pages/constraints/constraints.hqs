@@ -3222,6 +3222,12 @@ function reloadConstraintTable(page, label, sql, applyRows) {
 
 /** @brief 为尚无写能力的页面保留读取错误，切换页面后仍可看到原因并重试。 */
 function constraintReadFailure(page, section, error) {
+  var waiting = page._constraintAfterLoad;
+  if (waiting && waiting.section === section && !page._constraintDialog) {
+    page._constraintAfterLoad = null;
+    var message = "读取失败：" + String(error && error.message || error) + "。请点击 Reload 后重试。";
+    setPageView(page, { currentStatus: message, constraintWriteNote: message });
+  }
   if (section !== "part" && section !== "ruleArea") return;
   var note = "读取失败：" + String(error && error.message || error);
   var patch = {}; patch[section === "part" ? "partReadNote" : "ruleAreaReadNote"] = note;
@@ -4141,7 +4147,8 @@ function acceptConstraintRead(page, section, snapshot) {
     if (waiting && waiting.section === section) {
       page._constraintAfterLoad = null;
       setPageView(page, { constraintDialogError: "宿主未返回约束编辑数据，请更新宿主后重新加载", constraintNameError: true,
-        currentStatus: "未取得约束编辑快照，不能创建或修改网络类" });
+        constraintWriteNote: "未取得约束编辑数据，请重启 Lite 后重试",
+        currentStatus: "未取得约束编辑快照，不能创建或修改约束记录" });
     }
     return;
   }
@@ -4255,7 +4262,10 @@ function projectConstraintRows(page, section) {
     views.forEach(function (view) {
       var old = base.find(function (item) { return item.id === view._recordId; });
       var row = Object.assign({}, old || { id: "" });
-      if (section === "pinPair") row.netid = constraintNetId(entry, group.netName);
+      if (section === "pinPair") {
+        row.netid = constraintNetId(entry, group.netName);
+        if (!old && entry.snapshot.canAddRecords) row.matchGroup = view.matchGroup;
+      }
       else {
         row.name = String(section === "matchGroup" ? group.matchGroupName : group.name);
         row.member = (group.members || []).map(function (member) { return member._netId || constraintNetId(entry, member.member); }).join(" ");
@@ -4314,6 +4324,8 @@ function syncConstraintApply(page, section) {
   var on = !!entry && !!entry.dirty && !entry.busy && !entry.snapshot.readOnly && entry.snapshot.canWrite !== false;
   var readNote = selected === "part" ? page.data.partReadNote : selected === "ruleArea" ? page.data.ruleAreaReadNote :
     entry && entry.snapshot.canWrite === false ? entry.snapshot.writeNote : "";
+  if (page._constraintAfterLoad && page._constraintAfterLoad.section === selected && !entry)
+    readNote = "正在读取约束数据，完成后打开编辑窗口…";
   if (readNote && entry && entry.snapshot.readOnly) readNote = "工程为只读；" + readNote;
   setPageView(page, Object.assign(columns, { constraintApplyOn: on, constraintApplyOff: !on,
     constraintReloadOff: !!entry && entry.busy,
@@ -4329,6 +4341,10 @@ function editConstraintCell(page, detail) {
   if (["nets", "netClass", "netClassClass", "diffPair", "netGroup", "pinPair", "matchGroup"].indexOf(section) < 0) return false;
   var entry = constraintEntry(page, section);
   if (!entry || entry.busy || entry.snapshot.readOnly || entry.snapshot.canWrite === false) return true;
+  if (entry.snapshot.writeFields && id.indexOf("draft-") === 0) {
+    setPageView(page, { currentStatus: "请先 Apply 创建记录，再编辑约束字段" });
+    return true;
+  }
   var value = normalizeEditedValue(detail.value), patch = {};
   if (section === "nets") {
     var fields = constraintFields(section), path = Object.keys(fields).map(function (key) { return fields[key]; }).find(function (item) { return item.split(".")[1] === field; });
@@ -4399,6 +4415,25 @@ function applyConstraintDraft(page) {
         });
         return { id: row.id, fields: fields };
       }).filter(function (change) { return Object.keys(change.fields).length > 0; });
+      if (current.canAddRecords) {
+        payload.added = submitted.filter(function (row) { return !row.id; }).map(function (row) {
+          if (section === "pinPair") return { name: row.pinpair, netId: row.netid, matchGroup: row.matchGroup };
+          return { name: row.name, members: String(row.member || "").split(/\s+/).filter(Boolean) };
+        });
+      }
+      if (current.manageRecords) {
+        var ids = new Set(submitted.map(function (row) { return row.id; }));
+        payload.removed = current.rows.filter(function (row) { return !ids.has(row.id); })
+          .map(function (row) { return row.id; });
+      }
+      if (current.manageMembers) {
+        payload.members = submitted.filter(function (row) {
+          var previous = original.get(row.id);
+          return previous && String(previous.member || "").trim() !== String(row.member || "").trim();
+        }).map(function (row) {
+          return { id: row.id, members: String(row.member || "").split(/\s+/).filter(Boolean) };
+        });
+      }
       delete payload.rows;
     }
     return page.hqa.constraintRules(payload);
@@ -4429,8 +4464,11 @@ function applyConstraintDraft(page) {
 function openConstraintDialog(page, section, id, nets) {
   var entry = constraintEntry(page, section);
   var networkEntry = constraintEntry(page, "nets");
-  if ((entry || networkEntry) && (entry || networkEntry).snapshot.manageRecords === false) {
-    setPageView(page, Object.assign(menuVisibility(""), { currentStatus: "当前支持修改已有记录的约束字段" }));
+  var liteRecords = networkEntry && networkEntry.snapshot.manageMembers === false;
+  if ((entry && ((entry.snapshot.manageRecords === false && !entry.snapshot.canAddRecords) ||
+      (id && entry.snapshot.manageMembers === false))) ||
+      (!entry && liteRecords && ["netClass", "diffPair", "netGroup", "matchGroup", "pinPair"].indexOf(section) < 0)) {
+    setPageView(page, Object.assign(menuVisibility(""), { currentStatus: "当前页面不支持此约束操作" }));
     return;
   }
   var selected = (nets || []).filter(function (value, index, values) { return values.indexOf(value) === index; });
@@ -4450,6 +4488,10 @@ function openConstraintDialog(page, section, id, nets) {
   }
   if (!entry) {
     page._constraintAfterLoad = { section: section, id: id, nets: nets };
+    if (!fromNets) setPageView(page, Object.assign(menuVisibility(""), {
+      currentStatus: "正在读取约束数据，完成后打开编辑窗口…",
+      constraintWriteNote: "正在读取约束数据，完成后打开编辑窗口…",
+    }));
     if (section === "nets") reloadConstraintNetsAllRows(page);
     else reloadConstraintServiceRows(page, "constraint." + section);
     return;
@@ -4462,11 +4504,15 @@ function openConstraintDialog(page, section, id, nets) {
   page._constraintDialog = { section: section, id: id || "", nets: names.slice(), fromNets: false };
   setPageView(page, Object.assign(menuVisibility(""), { showConstraintDialog: true, constraintDialogError: "",
     constraintNameOnly: false, constraintNameError: false,
+    constraintDialogNeedsMatchGroup: section === "pinPair" && !!entry.snapshot.canAddRecords,
+    constraintDialogShowNetworkHint: section !== "pinPair" || !entry.snapshot.canAddRecords,
+    constraintDialogMatchGroup: "",
     constraintDialogTitle: section === "pinPair" ? "Pin pair：填写所属网络及引脚对名称" : "编辑名称与网络成员（使用网络 ID，以逗号分隔）",
     constraintDialogLabel: "名称 / Pin pair", constraintMemberEdit: true,
     constraintDialogName: group ? String(group.matchGroupName || group.name || "") : "",
     constraintDialogMembers: section === "pinPair" ? String(group ? constraintNetId(entry, group.netName) : names[0] || "") : names.join(", "),
-    constraintDialogHint: (entry.snapshot.nets || []).map(function (net) { return net.id + " = " + net.name; }).join("； ") }));
+    constraintDialogHint: (section === "matchGroup" && entry.snapshot.canAddRecords ? "第一个成员作为基准网络。 " : "") +
+      (entry.snapshot.nets || []).map(function (net) { return net.id + " = " + net.name; }).join("； ") }));
 }
 
 /** @brief 确认成员弹窗，只写入当前页草稿，真实持久化仍需 Apply。 */
@@ -4486,12 +4532,23 @@ function confirmConstraintDialog(page) {
     return (entry.snapshot.nets || []).some(function (net) { return net.id === id; }) ? id : "invalid:" + id;
   }) : tokens.map(function (text) { return constraintNetId(entry, text); });
   var unique = ids.filter(function (id, index) { return ids.indexOf(id) === index; });
+  var matchGroup = String(page.data.constraintDialogMatchGroup || "").trim();
   var error = !name || name.length > 128 ? "请输入 1–128 个字符的名称" : ids.some(function (id) { return id.indexOf("invalid:") === 0; }) ? "成员必须是下方列出的工程网络 ID 或完整名称" :
     unique.length !== ids.length ? "成员不能重复" : section === "diffPair" && ids.length !== 2 ? "差分对需要两个不同网络" : section === "pinPair" && ids.length !== 1 ? "引脚对需要指定一个所属网络" : "";
   // 错误面板使用固定像素尺寸，避免动态 CSS 高度在转换后丢失约束。
   if (error) { setPageView(page, { constraintDialogError: error, constraintNameError: true }); return; }
+  if (entry.snapshot.canAddRecords && ((section === "matchGroup" && !ids.length) ||
+      (section === "pinPair" && !matchGroup))) {
+    setPageView(page, { constraintDialogError: section === "matchGroup" ? "匹配组至少需要一个网络" : "请填写已有匹配组名称",
+      constraintNameError: true });
+    return;
+  }
   var key = constraintGroupKey(section), groups = (page.data[key] || []).slice();
   var existing = groups.find(function (group) { return group.id === dialog.id; });
+  if (existing && entry.snapshot.writeFields && name !== (section === "matchGroup" ? existing.matchGroupName : existing.name)) {
+    setPageView(page, { constraintDialogError: "修改成员时请保留原名称", constraintNameError: true });
+    return;
+  }
   if (dialog.fromNets) {
     // 与 V4 一致：先完整校验再创建；任何冲突都不能部分创建或迁移旧类成员。
     if (groups.some(function (item) { return item.name === name; })) {
@@ -4510,10 +4567,12 @@ function confirmConstraintDialog(page) {
     var net = entry.snapshot.nets.find(function (item) { return item.id === ids[0]; });
     group = groups.find(function (item) { return item.netName === net.name; });
     if (!group) { group = { id: "ppg-net-" + ids[0], netName: net.name, members: [] }; groups.push(group); }
-    group.members = (group.members || []).concat([{ id: group.id + "-new-" + Date.now(), _recordId: "", pinPair: name, minPropDelay: "", maxPropDelay: "" }]);
+    group.members = (group.members || []).concat([{ id: group.id + "-new-" + Date.now(), _recordId: "", pinPair: name,
+      matchGroup: matchGroup, minPropDelay: "", maxPropDelay: "" }]);
   } else {
     var factory = section === "netClass" ? createNetClassGroup : section === "diffPair" ? createDiffPairGroup : section === "netGroup" ? createNetGroup : createMatchGroup;
-    group = existing ? Object.assign({}, existing) : factory(name, groups.length + 1);
+    group = existing ? Object.assign({}, existing) : section === "matchGroup" ?
+      createMatchGroup(name, "net", groups.length + 1) : factory(name, groups.length + 1);
     if (!existing) { group._recordId = ""; group.id = "draft-" + section + "-" + Date.now(); }
     group[section === "matchGroup" ? "matchGroupName" : "name"] = name;
     // 新组继承默认规则，移除样例构造器内硬编码的过孔名称。
@@ -4526,7 +4585,8 @@ function confirmConstraintDialog(page) {
     if (existing) groups = groups.map(function (item) { return item.id === dialog.id ? group : item; });
     else groups.push(group);
   }
-  if (!dialog.fromNets && ["netClass", "netGroup", "matchGroup"].indexOf(section) >= 0) {
+  if ((!entry.snapshot.writeFields || (entry.snapshot.manageMembers && existing)) &&
+      !dialog.fromNets && ["netClass", "netGroup", "matchGroup"].indexOf(section) >= 0) {
     groups = groups.map(function (item) {
       if (item.id === group.id) return item;
       var next = Object.assign({}, item, { members: (item.members || []).filter(function (member) {
@@ -4550,6 +4610,7 @@ function confirmConstraintDialog(page) {
 /** @brief 把创建及成员菜单绑定到真实工程数据，保留原有展开和删除逻辑。 */
 function constraintMenu(page, section, command, menu) {
   var entry = constraintEntry(page, section);
+  var createCommands = ["new-net-class", "new-diff-pair", "new-net-group", "new-match-group-net", "new-pin-pair"];
   var creation = { "create-net-class": "netClass", "create-net-group": "netGroup", "create-match-group": "matchGroup",
     "create-diff-pair": "diffPair", "create-pin-pair": "pinPair" };
   if (section === "nets" && creation[command]) {
@@ -4558,22 +4619,37 @@ function constraintMenu(page, section, command, menu) {
     if (!ids.length) { setPageView(page, { currentStatus: "请先选择工程网络" }); return true; }
     openConstraintDialog(page, creation[command], "", ids); return true;
   }
+  if (!entry && createCommands.indexOf(command) >= 0) {
+    openConstraintDialog(page, section, "", []);
+    return true;
+  }
   if (!entry || entry.busy || entry.snapshot.readOnly) return true;
-  if (entry.snapshot.manageRecords === false && /^(new-|create-|add-|delete-|remove-|edit-member)/.test(command)) {
+  var createRecord = entry.snapshot.canAddRecords && /^(new-match-group-net|new-pin-pair)$/.test(command);
+  var editMembers = entry.snapshot.manageMembers && /^(edit-member|add-net|add-member|delete-member)$/.test(command);
+  if (!createRecord && !editMembers && entry.snapshot.manageRecords === false && /^(new-|create-|add-|delete-|remove-|edit-member)/.test(command)) {
     setPageView(page, Object.assign(menuVisibility(""), { currentStatus: "当前支持修改已有记录的约束字段" }));
     return true;
   }
+  if (entry.snapshot.manageMembers === false && /^(edit-member|add-net|add-member|delete-member)$/.test(command)) {
+    setPageView(page, Object.assign(menuVisibility(""), { currentStatus: "当前支持新增和删除，暂不支持修改已有记录的成员" }));
+    return true;
+  }
   var matrixDraft = constraintEntry(page, "netClassClass");
+  if (section === "diffPair" && entry.snapshot.manageMembers && command === "delete-member") {
+    setPageView(page, Object.assign(menuVisibility(""), { currentStatus: "差分对需要两个网络，请在 Modify 中替换成员" }));
+    return true;
+  }
   if (section === "netClass" && command === "delete-net-class" && matrixDraft && matrixDraft.dirty) {
     setPageView(page, { currentStatus: "类间矩阵有未提交草稿，请先 Apply 或 Reload 后再删除网络类" }); return true;
   }
   if (command === "new-match-group-pinpair" || command === "add-pinpair" || command === "create-match-group") {
     setPageView(page, Object.assign(menuVisibility(""), { currentStatus: "当前数据字典的 Match group 成员为网络 ID；引脚对匹配组尚无对应存储字段" })); return true;
   }
-  if (["new-net-class", "new-diff-pair", "new-net-group", "new-match-group-net", "new-pin-pair"].indexOf(command) >= 0) {
+  if (createCommands.indexOf(command) >= 0) {
     openConstraintDialog(page, section, "", []); return true;
   }
-  if (["edit-member", "add-net", "add-member"].indexOf(command) >= 0 && menu.hasSelection) {
+  if ((["edit-member", "add-net", "add-member"].indexOf(command) >= 0 ||
+      (section === "diffPair" && entry.snapshot.manageMembers && command === "modify")) && menu.hasSelection) {
     openConstraintDialog(page, section, menu.rowId, []); return true;
   }
   return false;
@@ -5531,6 +5607,8 @@ Page({
         this.setData(Object.assign(nextState, rebuildNetClassRows(this.data, nextState), {
           currentStatus: "Deleted Net class: " + targetName,
         }));
+        if (constraintEntry(this, "netClass").snapshot.writeFields)
+          syncConstraintApply(this, "netClass");
         return;
       }
       if (command === "edit-member" && menu.hasSelection) {
@@ -5558,6 +5636,7 @@ Page({
         this.setData(Object.assign(nextState, rebuildNetClassRows(this.data, nextState), {
           currentStatus: "Deleted member: " + String(menu.selectedMemberNames && menu.selectedMemberNames.join(", ") || menu.selectedMemberIds.join(", ")),
         }));
+        if (constraintEntry(this, "netClass").snapshot.manageMembers) syncConstraintApply(this, "netClass");
         return;
       }
       this.setData({
@@ -5736,6 +5815,8 @@ Page({
         this.setData(Object.assign(nextState, rebuildDiffPairRows(this.data, nextState), {
           currentStatus: "Deleted differential pair: " + targetName,
         }));
+        if (constraintEntry(this, "diffPair").snapshot.writeFields)
+          syncConstraintApply(this, "diffPair");
         return;
       }
       if (command === "modify" && menu.hasSelection) {
@@ -5942,6 +6023,8 @@ Page({
         this.setData(Object.assign(nextState, rebuildNetGroupRows(this.data, nextState), {
           currentStatus: "Deleted net group: " + targetName,
         }));
+        if (constraintEntry(this, "netGroup").snapshot.writeFields)
+          syncConstraintApply(this, "netGroup");
         return;
       }
       if (command === "add-member" && menu.hasSelection) {
@@ -5978,6 +6061,7 @@ Page({
           currentStatus: "Deleted net group member: "
             + String(menu.selectedMemberNames && menu.selectedMemberNames.join(", ") || menu.selectedMemberIds.join(", ")),
         }));
+        if (constraintEntry(this, "netGroup").snapshot.manageMembers) syncConstraintApply(this, "netGroup");
         return;
       }
       this.setData({
@@ -6184,6 +6268,7 @@ Page({
           currentStatus: "Deleted match group member: "
             + String(menu.selectedMemberNames && menu.selectedMemberNames.join(", ") || menu.selectedMemberIds.join(", ")),
         }));
+        if (constraintEntry(this, "matchGroup").snapshot.manageMembers) syncConstraintApply(this, "matchGroup");
         return;
       }
       this.setData({

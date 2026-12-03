@@ -82,7 +82,9 @@
       <input class="constraint-dialog-name" hq-model="constraintDialogName" />
       <div hq-if="constraintMemberEdit" class="constraint-dialog-members-label">网络 ID（多个 ID 以逗号分隔）</div>
       <input hq-if="constraintMemberEdit" class="constraint-dialog-members" hq-model="constraintDialogMembers" />
-      <div class="constraint-dialog-hint">{{ constraintDialogHint }}</div>
+      <div hq-if="constraintDialogShowNetworkHint" class="constraint-dialog-hint">{{ constraintDialogHint }}</div>
+      <div hq-if="constraintDialogNeedsMatchGroup" class="constraint-dialog-match-group-label">已有匹配组名称</div>
+      <input hq-if="constraintDialogNeedsMatchGroup" class="constraint-dialog-match-group" hq-model="constraintDialogMatchGroup" />
       <div class="constraint-dialog-error">{{ constraintDialogError }}</div>
       <button class="constraint-dialog-ok" on-click="onConstraintDialogConfirm">OK</button>
       <button class="constraint-dialog-cancel" on-click="onConstraintDialogCancel">Cancel</button>
