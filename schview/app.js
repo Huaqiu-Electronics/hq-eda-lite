@@ -896,6 +896,10 @@ function paintPrim(p) {
       ctx.lineTo(q.x, q.y);
     }
     if (p.closed) ctx.closePath();
+    if (p.filled) {
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
     ctx.strokeStyle = color;
     ctx.lineWidth = strokeWidth(p.width);
     ctx.stroke();

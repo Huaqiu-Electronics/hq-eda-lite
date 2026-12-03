@@ -1380,16 +1380,130 @@ function addSymbolInsts(
   }
 }
 
+/** schem_block_pin::SetLocation：GRIDSPACE*0.4 与 *1.2。 */
+const BLOCK_PIN_HALF = 4;
+const BLOCK_PIN_LEN = 12;
+
+type BlockPinEdge = "L" | "R" | "T" | "B";
+type BlockPinKind = "in" | "out" | "bi" | "passive";
+
+/** HQSch portinst type 与 Vx_baseHeadFile.h 的 PIN_* 一致。 */
+function blockPinKind(type: number): BlockPinKind {
+  if (type === 1) return "bi";
+  if (type === 0) return "in";
+  if (type === 4 || type === 7) return "passive";
+  return "out";
+}
+
 /**
- * 层次块 drawn：方框 + portinst 短线/名（hot/start 已是页绝对坐标）。
+ * 引脚外接矩形，文件坐标 Y 向上。
+ * L/R 沿边向块内伸出；T 是较小 Y（SetLocation 的 TOP），B 是较大 Y。
+ */
+function blockPinBox(edge: BlockPinEdge, x: number, y: number) {
+  if (edge === "L") {
+    return { l: x, r: x + BLOCK_PIN_LEN, b: y - BLOCK_PIN_HALF, t: y + BLOCK_PIN_HALF };
+  }
+  if (edge === "R") {
+    return { l: x - BLOCK_PIN_LEN, r: x, b: y - BLOCK_PIN_HALF, t: y + BLOCK_PIN_HALF };
+  }
+  if (edge === "T") {
+    return { l: x - BLOCK_PIN_HALF, r: x + BLOCK_PIN_HALF, b: y, t: y + BLOCK_PIN_LEN };
+  }
+  return { l: x - BLOCK_PIN_HALF, r: x + BLOCK_PIN_HALF, b: y - BLOCK_PIN_LEN, t: y };
+}
+
+/** schem_block_pin 的 DrawInput/Output/Bidirectional/Passive，顶点为文件坐标。 */
+function blockPinFilePts(
+  edge: BlockPinEdge,
+  x: number,
+  y: number,
+  kind: BlockPinKind
+): Pt[] {
+  const box = blockPinBox(edge, x, y);
+  const l = box.l;
+  const r = box.r;
+  const b = box.b;
+  const t = box.t;
+  const w = r - l;
+  const h = t - b;
+  const midX = l + w / 2;
+  const midY = b + h / 2;
+  const lr = edge === "L" || edge === "R";
+  if (kind === "passive") {
+    return [
+      { x: l, y: b },
+      { x: r, y: b },
+      { x: r, y: t },
+      { x: l, y: t },
+    ];
+  }
+  if (kind === "bi") {
+    if (lr) {
+      return [
+        { x: l, y: midY },
+        { x: l + w / 3, y: b },
+        { x: l + (2 * w) / 3, y: b },
+        { x: r, y: midY },
+        { x: l + (2 * w) / 3, y: t },
+        { x: l + w / 3, y: t },
+      ];
+    }
+    return [
+      { x: midX, y: b },
+      { x: l, y: b + h / 3 },
+      { x: r, y: b + h / 3 },
+      { x: midX, y: t },
+      { x: r, y: b + (2 * h) / 3 },
+      { x: l, y: b + (2 * h) / 3 },
+    ];
+  }
+  if (kind === "in") {
+    if (lr) {
+      return [
+        { x: l, y: b },
+        { x: l + (2 * w) / 3, y: b },
+        { x: r, y: midY },
+        { x: l + (2 * w) / 3, y: t },
+        { x: l, y: t },
+      ];
+    }
+    return [
+      { x: l, y: b },
+      { x: l, y: b + (2 * h) / 3 },
+      { x: midX, y: t },
+      { x: r, y: b + (2 * h) / 3 },
+      { x: r, y: b },
+    ];
+  }
+  if (lr) {
+    return [
+      { x: r, y: b },
+      { x: l + w / 3, y: b },
+      { x: l, y: midY },
+      { x: l + w / 3, y: t },
+      { x: r, y: t },
+    ];
+  }
+  return [
+    { x: l, y: t },
+    { x: l, y: b + h / 3 },
+    { x: midX, y: b },
+    { x: r, y: b + h / 3 },
+    { x: r, y: t },
+  ];
+}
+
+/**
+ * 层次块 drawn：方框 + portinst 电气形状/名（hot 为页绝对坐标）。
+ * 属性 at 在角度 0 时是文字框左上角（Y 向上的较大 Y）。
  */
 function addDrawn(
   pageNode: SList,
   page: SchPageDto,
   theme: ThemeColors,
-  dark: boolean
+  dark: boolean,
+  fonts: FontTable
 ) {
-  const STUB = 12;
   for (const drawn of children(pageNode, "drawn")) {
     const min = pointChild(drawn, "min");
     const max = pointChild(drawn, "max");
@@ -1438,56 +1552,68 @@ function addDrawn(
       const dr = Math.abs(hot.x - x1);
       const db = Math.abs(hot.y - y0);
       const dt = Math.abs(hot.y - y1);
-      const edge = Math.min(dl, dr, db, dt);
-      const outer = { x: hot.x, y: hot.y };
-      if (edge === dl) outer.x = hot.x - STUB;
-      else if (edge === dr) outer.x = hot.x + STUB;
-      else if (edge === db) outer.y = hot.y - STUB;
-      else outer.y = hot.y + STUB;
-
+      const edgeDist = Math.min(dl, dr, db, dt);
+      const edge: BlockPinEdge =
+        edgeDist === dl ? "L" : edgeDist === dr ? "R" : edgeDist === db ? "T" : "B";
+      const kind = blockPinKind(numChild(pi, "type", 0));
       const p0 = { x: hot.x, y: flipY(hot.y) };
-      const p1 = { x: outer.x, y: flipY(outer.y) };
-      if (pushLine(page, p0, p1, ink, 1.2)) {
-        tagLast(page, gid, "symbolPin");
-      }
+      const filePts = blockPinFilePts(edge, hot.x, hot.y, kind);
+      const polyPts = filePts.map((p) => ({ x: p.x, y: flipY(p.y) }));
+      page.prims.push({
+        kind: "poly",
+        pts: polyPts,
+        color: ink,
+        width: 1,
+        filled: true,
+        closed: true,
+        groupId: gid,
+        role: "symbolPin",
+      });
+      for (const p of polyPts) uniteBox(page, p);
       pushConn(page, gid, p0);
       const pos = numChild(pi, "pos", 0);
+      const pinType =
+        kind === "in"
+          ? "input"
+          : kind === "out"
+            ? "output"
+            : kind === "bi"
+              ? "bidirectional"
+              : numChild(pi, "type", 0) === 7
+                ? "power"
+                : "passive";
       if (!page.groups[gid].pins) page.groups[gid].pins = [];
       page.groups[gid].pins!.push({
         number: String(pos),
         name,
-        type: "",
+        type: pinType,
         x: p0.x,
         y: p0.y,
-        x0: p1.x,
-        y0: p1.y,
+        x0: p0.x,
+        y0: p0.y,
       });
       if (name && name.trim() && name !== "~" && !name.startsWith("$")) {
-        // 端口名画在层次块框内侧（对齐华秋编辑器），短线在外侧。
-        const nameInset = 4;
-        let namePos: Pt = { x: p0.x, y: p0.y };
+        // DrawPinName：名字贴在引脚框内侧，顶边比热点高半个引脚加 1。
+        let namePos: Pt = p0;
         let nameAlign: SchTextAlign = "left";
-        let nameBaseline: SchTextBaseline = "middle";
-        if (edge === dl) {
-          namePos = { x: p0.x + nameInset, y: p0.y };
+        const nameTop = hot.y + BLOCK_PIN_HALF + 1;
+        if (edge === "L") {
+          namePos = { x: hot.x + BLOCK_PIN_LEN + 2, y: flipY(nameTop) };
           nameAlign = "left";
-        } else if (edge === dr) {
-          namePos = { x: p0.x - nameInset, y: p0.y };
+        } else if (edge === "R") {
+          namePos = { x: hot.x - BLOCK_PIN_LEN - 2, y: flipY(nameTop) };
           nameAlign = "right";
-        } else if (edge === db) {
-          // 设计坐标底边 → flip 后为更大的 y（向下）
-          namePos = { x: p0.x, y: p0.y - nameInset };
+        } else if (edge === "T") {
+          namePos = { x: hot.x, y: flipY(hot.y + BLOCK_PIN_LEN + 2) };
           nameAlign = "center";
-          nameBaseline = "alphabetic";
         } else {
-          namePos = { x: p0.x, y: p0.y + nameInset };
+          namePos = { x: hot.x, y: flipY(hot.y - BLOCK_PIN_LEN - 2) };
           nameAlign = "center";
-          nameBaseline = "top";
         }
         if (
           pushText(page, namePos, name, theme.text, 8, {
             align: nameAlign,
-            baseline: nameBaseline,
+            baseline: "top",
           })
         ) {
           tagLast(page, gid, "symbolText");
@@ -1498,6 +1624,10 @@ function addDrawn(
     // Reference / Value：drawn 的 attr(at) 为页绝对坐标；dt 缺省 0 = 不显示
     let refAt: Pt | null = null;
     let valAt: Pt | null = null;
+    let refFont = 8;
+    let valFont = 8;
+    let refColor = theme.text;
+    let valColor = theme.text;
     let showRef = !!ref && !ref.startsWith("$");
     let showVal = !!value && value.length <= 48;
     const attrs = child(drawn, "attrs");
@@ -1513,11 +1643,17 @@ function addDrawn(
         if (!hasDisp) continue;
         const dt = numChild(aNode, "dt", 0);
         const loc = pointChild(aNode, "at");
+        const fontHt = resolveFontHt(aNode, fonts, null, null, 8);
+        const color = adaptColor(colorChild(aNode, "c"), dark, theme.text);
         if (an === "Reference" || an === "Part Reference") {
           showRef = dt !== 0 && !!ref;
+          refFont = fontHt;
+          refColor = color;
           if (loc) refAt = { x: loc.x, y: flipY(loc.y) };
         } else if (an === "Value") {
           showVal = dt !== 0 && !!value && value.length <= 48;
+          valFont = fontHt;
+          valColor = color;
           if (loc) valAt = { x: loc.x, y: flipY(loc.y) };
         }
       }
@@ -1525,18 +1661,26 @@ function addDrawn(
     if (showRef && ref) {
       const pos = refAt || {
         x: (x0 + x1) / 2,
-        y: flipY(y1) - 8,
+        y: flipY(y1) - refFont,
       };
-      if (pushText(page, pos, ref, theme.text, 10)) {
+      if (
+        pushText(page, pos, ref, refColor, refFont, {
+          baseline: "top",
+        })
+      ) {
         tagLast(page, gid, "symbolText");
       }
     }
     if (showVal && value) {
       const pos = valAt || {
         x: (x0 + x1) / 2,
-        y: flipY(y0) + 12,
+        y: flipY(y0),
       };
-      if (pushText(page, pos, value, theme.text, 10)) {
+      if (
+        pushText(page, pos, value, valColor, valFont, {
+          baseline: "top",
+        })
+      ) {
         tagLast(page, gid, "symbolText");
       }
     }
@@ -1898,7 +2042,7 @@ function projectPage(
   addPageGfx(pageNode, page, theme, dark, fonts);
   addWires(pageNode, page, theme);
   addParts(pageNode, cache, page, theme, dark, fonts);
-  addDrawn(pageNode, page, theme, dark);
+  addDrawn(pageNode, page, theme, dark, fonts);
   addSymbolInsts(pageNode, cache, page, theme, dark, fonts);
   addJunctions(page, theme);
   const frame = page.frame;
