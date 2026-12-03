@@ -261,6 +261,103 @@
     background: #373737;
   }
   .pcb-mp-modal-body .web-hqml-root { height: 100%; background: #373737; }
+  /* 填充样式的外层和 HQML 内层都可能滚动，主题从弹窗内容区向下继承。 */
+  #pcb-fill-style-modal .pcb-mp-modal-body {
+    color-scheme: var(--hq-color-scheme, dark);
+    scrollbar-color: #666e78 var(--hq-scrollbar-bg, #121212);
+  }
+  /* 窗口高度由内容和 Web 标题栏共同决定，窄视口再启用滚动。 */
+  #pcb-fill-style-modal .pcb-mp-modal,
+  #pcb-fill-style-modal .web-hqml-root {
+    height: auto !important;
+  }
+  #pcb-fill-style-modal .web-hqml-root {
+    overflow: visible !important;
+  }
+  #pcb-fill-style-modal .dialog-page {
+    display: grid;
+    gap: 12px;
+    box-sizing: border-box;
+    width: 100% !important;
+    padding: 16px;
+    height: auto !important;
+    min-height: 0 !important;
+  }
+  #pcb-fill-style-modal :is(.top-row, .bottom-row) {
+    display: grid !important;
+    gap: 12px;
+    width: 100%;
+    height: auto !important;
+  }
+  #pcb-fill-style-modal .top-row {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  }
+  #pcb-fill-style-modal .bottom-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #pcb-fill-style-modal .group-panel {
+    box-sizing: border-box;
+    width: auto !important;
+    height: auto !important;
+    min-width: 0;
+    padding: 12px;
+    border-radius: 4px;
+  }
+  #pcb-fill-style-modal .color-swatch {
+    box-sizing: border-box;
+  }
+  #pcb-fill-style-modal :is(.basic-colors-grid, .custom-colors-grid) {
+    display: grid !important;
+    grid-template-columns: repeat(auto-fill, 28px);
+    gap: 10px;
+    width: auto !important;
+    height: auto !important;
+    min-width: 0;
+    min-height: 0;
+    margin-right: 0;
+  }
+  #pcb-fill-style-modal .basic-colors-grid {
+    max-width: 256px;
+  }
+  #pcb-fill-style-modal .custom-colors-grid {
+    max-width: 104px;
+  }
+  #pcb-fill-style-modal .mode-row {
+    flex-wrap: wrap;
+    gap: 10px;
+    height: auto !important;
+    margin-top: 14px;
+  }
+  #pcb-fill-style-modal .option-row {
+    align-items: center;
+  }
+  #pcb-fill-style-modal .button-row {
+    justify-content: flex-end;
+    align-items: end;
+    gap: 10px;
+    height: auto !important;
+    margin-top: 0;
+    padding-top: 12px;
+    border-top: 1px solid var(--hq-border);
+  }
+  #pcb-fill-style-modal .dlg-btn {
+    height: 28px !important;
+    line-height: 28px;
+  }
+  @media (max-width: 550px) {
+    #pcb-fill-style-modal :is(.top-row, .bottom-row) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .web-hqml-root .all-fill-actions .fill-icon {
+    cursor: pointer;
+  }
+  .web-hqml-root .all-fill-actions[data-active-fill="outline"] [data-fill-mode="outline"],
+  .web-hqml-root .all-fill-actions[data-active-fill="solid"] [data-fill-mode="solid"],
+  .web-hqml-root .all-fill-actions[data-active-fill="hatch"] [data-fill-mode="hatch"] {
+    outline: 1px solid var(--hq-accent);
+    outline-offset: 2px;
+  }
   /* Constraints：HQSS 绝对定位依赖固定画布；禁止 body 滚动打散上下 workbench。 */
   #pcb-constraints-modal .pcb-mp-modal-body:where(:not(.web-hqml-root, .web-hqml-root *)) {
     overflow: hidden;

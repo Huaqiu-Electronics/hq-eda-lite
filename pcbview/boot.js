@@ -431,10 +431,18 @@ async function main() {
   const layerOn = {}
   const layerSel = {}
   const layerColor = {}
+  const layerFill = {}
+  const layerFillStyle = {}
 
   /** 首屏写入 layerOn，供 LeftPanel 合成与 2D 绘制共用（禁布/组件区默认关）。 */
   function ensureDefaultLayerOn(sc) {
     for (const l of sc?.layers || []) {
+      layerFill[l.id] ??= l.fill_method || l.fillMethod || 'solid'
+      layerFillStyle[l.id] ??= {
+        angle: Number(l.fill_angle ?? 45),
+        pitch: Number(l.fill_pitch) || 5,
+        width: Number(l.fill_width) || 1,
+      }
       if (layerOn[l.id] !== undefined) continue
       layerOn[l.id] = defaultLayerVisible(l)
       if (layerSel[l.id] === undefined) layerSel[l.id] = true
@@ -478,6 +486,7 @@ async function main() {
   let scene3d = null
   let panels = null
   let ctxMenuEl = null
+  let cancelCtxMenu = null
 
   const viewColors = {
     background: theme === 'light' ? '#ffffff' : '#050607',
@@ -794,6 +803,8 @@ async function main() {
       viewMirror,
       layerOn,
       layerColor,
+      layerFill,
+      layerFillStyle,
       viewColors,
       selectedKeys,
       hoverKey,
@@ -1046,14 +1057,16 @@ async function main() {
   }
 
   function hideCtxMenu() {
-    if (ctxMenuEl) ctxMenuEl.style.display = 'none'
+    if (ctxMenuEl) {
+      ctxMenuEl.style.display = 'none'
+      ctxMenuEl.setAttribute('aria-hidden', 'true')
+    }
+    const cancel = cancelCtxMenu
+    cancelCtxMenu = null
+    cancel?.()
   }
 
   function showCtxMenu(clientX, clientY) {
-    if (!ctxMenuEl) {
-      ctxMenuEl = document.getElementById('pcb-ctx-menu')
-    }
-    if (!ctxMenuEl) return
     const zh = lang !== 'en'
     const items = [
       { label: zh ? '选择重叠对象' : 'Select overlapped', action: 'select-overlapped' },
@@ -1068,6 +1081,14 @@ async function main() {
       { sep: true },
       { label: zh ? '清除选择' : 'Clear selection', action: 'deselect-all' },
     ]
+    renderCtxMenu(items, clientX, clientY, (it) => runCtxAction(it.action))
+  }
+
+  // 画布和插件共用菜单容器，打开新菜单时取消旧菜单的等待结果。
+  function renderCtxMenu(items, clientX, clientY, select) {
+    hideCtxMenu()
+    ctxMenuEl ||= document.getElementById('pcb-ctx-menu')
+    if (!ctxMenuEl || !items.length) return false
     ctxMenuEl.innerHTML = ''
     for (const it of items) {
       if (it.sep) {
@@ -1081,18 +1102,34 @@ async function main() {
       b.className = 'pcb-ctx-item'
       b.textContent = it.label
       b.addEventListener('click', () => {
+        cancelCtxMenu = null
         hideCtxMenu()
-        runCtxAction(it.action)
+        select(it)
       })
       ctxMenuEl.appendChild(b)
     }
     ctxMenuEl.style.display = 'block'
+    ctxMenuEl.setAttribute('aria-hidden', 'false')
     const vw = window.innerWidth || 800
     const vh = window.innerHeight || 600
     const mw = ctxMenuEl.offsetWidth || 160
     const mh = ctxMenuEl.offsetHeight || 200
-    ctxMenuEl.style.left = `${Math.min(clientX, vw - mw - 8)}px`
-    ctxMenuEl.style.top = `${Math.min(clientY, vh - mh - 8)}px`
+    ctxMenuEl.style.left = `${Math.max(0, Math.min(clientX, vw - mw - 8))}px`
+    ctxMenuEl.style.top = `${Math.max(0, Math.min(clientY, vh - mh - 8))}px`
+    return true
+  }
+
+  /** @param {{items?: string[], x?: number, y?: number}} request 插件菜单项及视口坐标。 */
+  function showPluginContextMenu(request) {
+    const cancel = { ok: false, cancel: true, tapIndex: -1, label: '' }
+    const items = (request.items || []).map((label, tapIndex) => ({ label, tapIndex }))
+    return new Promise((resolve) => {
+      const shown = renderCtxMenu(items, request.x ?? 0, request.y ?? 0, (item) => {
+        resolve({ ok: true, cancel: false, ...item })
+      })
+      if (!shown) resolve(cancel)
+      else cancelCtxMenu = () => resolve(cancel)
+    })
   }
 
   function runCtxAction(action) {
@@ -1194,6 +1231,7 @@ async function main() {
     if (e.button === 1) e.preventDefault()
   })
   window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') hideCtxMenu()
     if (e.code === 'Space') spacePan = true
   })
   window.addEventListener('keyup', (e) => {
@@ -1748,10 +1786,13 @@ async function main() {
         panelMount: mount,
         propertyMount: propMount,
         browserMount,
+        showContextMenu: showPluginContextMenu,
         getScene: () => scene,
         layerOn,
         layerSel,
         layerColor,
+        layerFill,
+        layerFillStyle,
         viewOn,
         viewColors,
         getSelectionHits: () => selectionHits,

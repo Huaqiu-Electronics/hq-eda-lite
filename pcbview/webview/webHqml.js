@@ -68,6 +68,8 @@ function parsePageYamlData(text) {
   const lines = String(text || '').split(/\r?\n/)
   let inData = false
   let dataIndent = -1
+  let fieldIndent = -1
+  let listKey = ''
   for (const raw of lines) {
     if (!raw.trim() || raw.trim().startsWith('#')) continue
     const indent = raw.match(/^\s*/)[0].length
@@ -80,13 +82,18 @@ function parsePageYamlData(text) {
       continue
     }
     if (indent <= dataIndent) break
-    // 跳过 data 下嵌套块（i18n: / 列表）
-    if (trimmed.endsWith(':') && !trimmed.includes(': ')) continue
-    if (trimmed.startsWith('-')) continue
+    if (fieldIndent < 0) fieldIndent = indent
+    // 读取 data 的直属标量列表，跳过嵌套对象和更深层的字段。
+    if (indent > fieldIndent) {
+      const item = listKey && /^-\s+(.+)$/.exec(trimmed)
+      if (item) (out[listKey] ||= []).push(item[1].replace(/^(["'])(.*)\1$/, '$2'))
+      continue
+    }
     const m = trimmed.match(/^([^:]+):\s*(.*)$/)
     if (!m) continue
     const key = m[1].trim()
     let val = m[2].trim()
+    listKey = val === '' ? key : ''
     if (
       (val.startsWith('"') && val.endsWith('"')) ||
       (val.startsWith("'") && val.endsWith("'"))
@@ -343,6 +350,60 @@ function expandAncestorsOf(nodes, nodeKey, childrenField, currentKey, expanded, 
   walk(nodes, [])
 }
 
+/** @param {MouseEvent} event 原生鼠标事件；同时提供宿主菜单与页面菜单使用的坐标。 */
+function pointerDetail(event) {
+  return {
+    globalX: event.screenX, globalY: event.screenY,
+    clientX: event.clientX, clientY: event.clientY,
+    pageX: event.pageX, pageY: event.pageY,
+    ctrlKey: event.ctrlKey, shiftKey: event.shiftKey,
+    altKey: event.altKey, metaKey: event.metaKey,
+  }
+}
+
+/**
+ * 把 HQML 填充预览绑定为 Web 重复条纹；网格叠加垂直方向的第二组条纹。
+ * @param {HTMLElement} el 预览图元，尺寸由页面样式指定。
+ * @param {object} attrs 模式及角度、间距、线宽、颜色绑定。
+ * @param {object} data 当前页面模型；重绘时重新解析绑定。
+ */
+function paintFillPatternPreview(el, attrs, data) {
+  const read = (key) => pathGet(data, attrs[key]) ?? attrExpr(attrs[key] || '', data)
+  const angle = Number(read('angle')) || 0
+  const width = Math.max(1, Number(read('line-width')) || 1)
+  // 预览至少留出 1px 空隙，让线或网格与实填色块保持可辨识。
+  const period = Math.max(width + 1, Number(read('pitch')) || 5)
+  const color = read('color') || 'currentColor'
+  const stripes = (degrees) =>
+    `repeating-linear-gradient(${degrees}deg, ${color} 0 ${width}px, transparent ${width}px ${period}px)`
+  el.style.backgroundImage = attrs.mode === 'hatch' || attrs.mode === 'grid'
+    ? [stripes(angle), stripes(angle + 90)].join(', ')
+    : stripes(angle)
+}
+
+/**
+ * 转发声明的右键事件；详情为空时让原生事件继续传播。
+ * @param {HTMLElement} el 接收原生事件的元素。
+ * @param {string} handler HQS 方法名。
+ * @param {Function} callHandler 页面方法派发器。
+ * @param {Function} describe 返回控件详情或 null。
+ * @param {HTMLElement} [currentTarget=el] HQS 事件所属控件。
+ */
+function bindContextMenu(el, handler, callHandler, describe, currentTarget = el) {
+  if (!handler) return
+  el.addEventListener('contextmenu', (event) => {
+    const detail = describe(event)
+    if (!detail) return
+    event.preventDefault()
+    event.stopPropagation()
+    callHandler(handler, {
+      currentTarget,
+      target: event.target,
+      detail: { ...pointerDetail(event), ...detail },
+    })
+  })
+}
+
 /**
  * 渲染 LeftPanel 风格 tree-view（可见性眼 + 色块 + 可选勾选）。
  * @param {HTMLElement} host
@@ -363,6 +424,7 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap,
   const labelField = attrs['label-field'] || 'title'
   const childrenField = attrs['children-field'] || 'children'
   const colorField = attrs['color-field'] || 'color'
+  const colorFillModeField = attrs['color-fill-mode']
   const toggleField = attrs['toggle-field'] || 'visible'
   // ObjectBrowser 等无眼睛图的树：未显式开 show-toggle 且无 toggle 图标时不画眼睛。
   const hasToggleIcon = !!(attrs['toggle-icon-on-src'] || attrs['toggle-icon-off-src'])
@@ -373,6 +435,8 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap,
   const showCheckbox = attrs['show-checkbox'] === 'true'
   const rowHeightPx = Math.max(18, parseInt(String(attrs['row-height'] || '28'), 10) || 28)
   const onNodeClick = attrs['on-node-click'] || ''
+  const onNodeRightClick = attrs['on-node-rightclick']
+  const onColorRightClick = attrs['on-color-rightclick']
   const checkedKeys = pathGet(data, attrs['checked-keys'] || '') || []
   const checkedSet = new Set((Array.isArray(checkedKeys) ? checkedKeys : []).map(String))
   const currentKey = String(pathGet(data, attrs['current-key-model'] || '') || data.currentLayerId || '')
@@ -453,11 +517,13 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap,
     return true
   }
 
-  function walk(list, depth) {
+  function walk(list, depth, parentVisible = () => true) {
     const arr = Array.isArray(list) ? list : []
     for (const node of arr) {
       if (!node || typeof node !== 'object') continue
       const key = String(node[nodeKey] ?? '')
+      const visible = () => parentVisible() && node[toggleField] !== false
+      const nodeDetail = () => ({ key, label: node[labelField] ?? key, node, effectiveVisible: visible() })
       const kids = node[childrenField]
       const hasKids = Array.isArray(kids) && kids.length > 0
       const isOpen = hasKids && expanded.has(key)
@@ -482,6 +548,7 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap,
       row.style.setProperty('--web-tree-row-bg', hasKids
         ? (attrs['group-background-color'] || 'var(--hq-layer-group-bg, transparent)')
         : (attrs['child-background-color'] || 'transparent'))
+      bindContextMenu(row, onNodeRightClick, callHandler, nodeDetail)
 
       if (hasKids) {
         const exp = document.createElement('img')
@@ -553,7 +620,21 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap,
         sw.style.width = `${swatchSize}px`
         sw.style.height = `${swatchSize}px`
         sw.style.display = 'inline-block'
-        sw.style.background = String(node[colorField])
+        const color = String(node[colorField])
+        const fill = colorFillModeField ? node[colorFillModeField] : 'solid'
+        if (fill === 'outline') {
+          sw.style.boxShadow = `inset 0 0 0 1px ${color}`
+        } else if (fill === 'line' || fill === 'hatch' || fill === 'grid') {
+          paintFillPatternPreview(sw, {
+            mode: fill,
+            color: colorField,
+            angle: attrs['color-fill-angle'],
+            pitch: attrs['color-fill-pitch'],
+            'line-width': attrs['color-fill-width'],
+          }, node)
+        } else {
+          sw.style.backgroundColor = color
+        }
         sw.style.borderRadius = '2px'
         sw.style.flexShrink = '0'
         sw.style.marginRight = `${colorGap}px`
@@ -563,6 +644,10 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap,
             callHandler(onColorClick, { detail: { key, node, color: node[colorField] } })
           }
         })
+        bindContextMenu(sw, onColorRightClick, callHandler, () => ({
+          ...nodeDetail(),
+          color: node[colorField],
+        }))
         row.appendChild(sw)
       }
 
@@ -733,7 +818,7 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap,
       })
 
       host.appendChild(row)
-      if (hasKids && isOpen) walk(kids, depth + 1)
+      if (hasKids && isOpen) walk(kids, depth + 1, visible)
     }
   }
 
@@ -933,6 +1018,7 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
   const hqa = (opts && opts.hqa) || page.hqa || null
   const treeStates = new Map()
   const inputControls = new Map()
+  let dropdowns = new Map()
   const root = document.createElement('div')
   root.className = 'web-hqml-root'
   root.dataset.hqmlScope = panelScope(mount)
@@ -1120,7 +1206,37 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
     return { inner: '', end: startIdx }
   }
 
-  function renderNode(src) {
+  /**
+   * 渲染一个由页面模型控制的虚拟下拉菜单，使用浏览器的顶层与轻触关闭行为。
+   * @param {object} attrs dropdown 属性。
+   * @param {string} content dropdown-menu 的 HQML 内容。
+   * @returns {HTMLElement} 当前渲染轮次的菜单元素。
+   */
+  function renderDropdown(attrs, content) {
+    const menu = document.createElement('div')
+    menu.className = 'web-hqml-dropdown'
+    menu.setAttribute('popover', 'auto')
+    const model = attrs['open-model']
+    const commandHandler = attrs['on-command']
+    const visibleHandler = attrs['on-visible-change']
+    const record = { menu, attrs, visibleHandler }
+    dropdowns.set(model, record)
+    menu.appendChild(renderNode(content, commandHandler))
+    menu.addEventListener('toggle', (event) => {
+      if (event.newState !== 'closed' || dropdowns.get(model) !== record || !menu.isConnected) return
+      // 轻触关闭或 Escape 先清模型，业务可在可见性回调中更新相关状态。
+      dropdowns.delete(model)
+      pathSet(data, model, false)
+      callHandler(visibleHandler, { currentTarget: menu, detail: { visible: false } })
+    })
+    menu.addEventListener('click', (event) => {
+      // 普通 HQML 子元素仍用原有 on-click，菜单在命令处理结束后关闭。
+      if (event.target.closest('[data-command]') && menu.matches(':popover-open')) menu.hidePopover()
+    })
+    return menu
+  }
+
+  function renderNode(src, dropdownCommand) {
     src = src.replace(/<!--[\s\S]*?-->/g, '')
     const re = /<\/?([a-zA-Z0-9_-]+)([^>]*)\/?>|([^<]+)/g
     const frag = document.createDocumentFragment()
@@ -1184,6 +1300,32 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
         re.lastIndex = extracted.end
         continue
       }
+      if (tag === 'dropdown' && attrs['virtual-triggering'] === 'true' && attrs['open-model']) {
+        const extracted = extractInner(src, re.lastIndex, tag)
+        const content = /<dropdown-menu\b[^>]*>([\s\S]*?)<\/dropdown-menu>/.exec(extracted.inner)
+        if (content && truthy(pathGet(data, attrs['open-model']))) {
+          stack[stack.length - 1].appendChild(renderDropdown(attrs, content[1]))
+        }
+        re.lastIndex = extracted.end
+        continue
+      }
+      if (tag === 'dropdown-item') {
+        const extracted = extractInner(src, re.lastIndex, tag)
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.textContent = interpolate(attrs.label || extracted.inner.trim(), data)
+        button.dataset.command = interpolate(attrs.command || '', data)
+        button.disabled = 'disabled' in attrs && (attrs.disabled === '' || truthy(attrExpr(attrs.disabled, data)))
+        button.addEventListener('click', (event) => {
+          callHandler(dropdownCommand, {
+            currentTarget: event.currentTarget,
+            detail: { command: button.dataset.command },
+          })
+        })
+        stack[stack.length - 1].appendChild(button)
+        re.lastIndex = extracted.end
+        continue
+      }
 
       // Property / ObjectBrowser virtual-table → HTML 表
       if (tag === 'virtual-table') {
@@ -1199,6 +1341,9 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
         const rowH = Math.max(18, parseInt(String(attrs['row-height'] || '28'), 10) || 28)
         const headerVisible = String(attrs['header-visible'] ?? 'true').toLowerCase() !== 'false'
         const onSel = attrs['on-selection-change'] || ''
+        const onCellClick = attrs['on-cell-click']
+        const onCellRightClick = attrs['on-cell-rightclick']
+        const onBodyRightClick = attrs['on-body-rightclick']
         const rowKey = attrs['row-key'] || 'id'
         // ObjectBrowser：data-kind=component|footprint|… 供 onTreeTypeSelect 读 currentTarget.dataset
         if (attrs['data-kind']) el.dataset.kind = String(attrs['data-kind'])
@@ -1258,19 +1403,35 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
               })
             })
           }
-          for (const c of cols) {
+          for (const [columnIndex, c] of cols.entries()) {
             const td = document.createElement('td')
-            td.textContent = row && c.field != null ? String(row[c.field] ?? '') : ''
+            const value = row?.[c.field]
+            td.textContent = String(value ?? '')
             td.style.height = `${rowH}px`
             td.style.lineHeight = `${rowH}px`
             if (c.align) td.style.textAlign = c.align
             if (c.width) td.style.width = `${c.width}px`
+            const describeCell = () => ({ key, row, index, field: c.field, columnIndex, value })
+            if (onCellClick) {
+              td.style.cursor = 'pointer'
+              td.addEventListener('click', (event) => {
+                callHandler(onCellClick, {
+                  currentTarget: el,
+                  target: event.target,
+                  detail: { ...pointerDetail(event), ...describeCell() },
+                })
+              })
+            }
+            bindContextMenu(td, onCellRightClick, callHandler, describeCell, el)
             tr.appendChild(td)
           }
           tbody.appendChild(tr)
         })
         table.appendChild(tbody)
         el.appendChild(table)
+        bindContextMenu(el, onBodyRightClick, callHandler, (event) => (
+          event.target.closest('td, th') ? null : {}
+        ))
         stack[stack.length - 1].appendChild(el)
         re.lastIndex = extracted.end
         continue
@@ -1345,6 +1506,7 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
 
       const htmlTag = TAG_MAP[tag] || 'div'
       const el = document.createElement(htmlTag)
+      if (tag === 'fill-pattern-preview') paintFillPatternPreview(el, attrs, data)
       if (tag === 'form-item') el.classList.add('hq-form-item')
       if (tag === 'button-group') el.classList.add('hq-button-group')
       if (tag === 'switch') {
@@ -1390,6 +1552,7 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
 
       let hqModel = ''
       let onClick = ''
+      let onRightClick = ''
       let onInput = ''
       let onChange = ''
       let bindChange = ''
@@ -1402,6 +1565,8 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
           hqModel = val
         } else if (name === 'on-click' || name === 'bindtap') {
           onClick = val
+        } else if (name === 'on-rightclick') {
+          onRightClick = val
         } else if (name === 'bindinput') {
           onInput = val
         } else if (name === 'on-change') {
@@ -1498,6 +1663,9 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
         })
       }
       if (onInput) bindInput(el, onInput, hqModel)
+      bindContextMenu(el, onRightClick, callHandler, () => ({
+        value: el.dataset.value ?? el.value,
+      }))
       if (onClick) {
         el.addEventListener('click', (ev) => {
           ev.preventDefault()
@@ -1542,6 +1710,9 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
       ? [active.selectionStart, active.selectionEnd, active.selectionDirection]
       : null
     inputControls.clear()
+    const previousDropdowns = dropdowns
+    dropdowns = new Map()
+    const currentDropdowns = dropdowns
     root.innerHTML = ''
     root.appendChild(renderNode(hqml))
     layoutFillHeight(root)
@@ -1551,6 +1722,31 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
       replacement.focus({ preventScroll: true })
       if (selection && replacement === root.ownerDocument.activeElement) {
         replacement.setSelectionRange(...selection)
+      }
+    }
+    for (const [model, { menu, attrs, visibleHandler }] of currentDropdowns) {
+      if (typeof menu.showPopover !== 'function' || !menu.isConnected) continue
+      menu.showPopover()
+      const x = Number(interpolate(attrs['virtual-x'] || '0', data)) || 0
+      const y = Number(interpolate(attrs['virtual-y'] || '0', data)) || 0
+      menu.style.left = `${Math.max(0, Math.min(x, window.innerWidth - menu.offsetWidth))}px`
+      menu.style.top = `${Math.max(0, Math.min(y, window.innerHeight - menu.offsetHeight))}px`
+      if (!previousDropdowns.has(model)) {
+        queueMicrotask(() => {
+          if (dropdowns.has(model) && root.isConnected) {
+            callHandler(visibleHandler, { currentTarget: dropdowns.get(model).menu, detail: { visible: true } })
+          }
+        })
+      }
+    }
+    for (const [model, { menu, visibleHandler }] of previousDropdowns) {
+      if (!currentDropdowns.has(model)) {
+        queueMicrotask(() => {
+          const replacement = Array.from(dropdowns.values()).some((record) => record.visibleHandler === visibleHandler)
+          if (!dropdowns.has(model) && !replacement && root.isConnected) {
+            callHandler(visibleHandler, { currentTarget: menu, detail: { visible: false } })
+          }
+        })
       }
     }
   }

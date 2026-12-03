@@ -374,8 +374,11 @@ function thenableResolve(value) {
  * @param {Record<string|number, boolean>} layerOn
  * @param {Record<string|number, boolean>} layerSel
  * @param {string|number|null} currentId
+ * @param {object} layerColor 当前颜色覆盖。
+ * @param {object} layerFill 当前填充模式覆盖。
+ * @param {object} layerFillStyle 当前填充角度和像素参数覆盖。
  */
-function synthesizeLayerSchema(scene, layerOn, layerSel, currentId, layerColor) {
+function synthesizeLayerSchema(scene, layerOn, layerSel, currentId, layerColor, layerFill, layerFillStyle) {
   const columns = [
     'top_layer_type',
     'top_layer_id',
@@ -406,6 +409,7 @@ function synthesizeLayerSchema(scene, layerOn, layerSel, currentId, layerColor) 
       currentId != null && (String(currentId) === String(id) || Number(currentId) === id)
     const col =
       (layerColor && (layerColor[id] || layerColor[String(id)])) || l.color || '#888888'
+    const style = layerFillStyle?.[id]
     rows.push([
       String(top),
       `group_${top}`,
@@ -418,10 +422,10 @@ function synthesizeLayerSchema(scene, layerOn, layerSel, currentId, layerColor) 
       selectable ? '1' : '0',
       String(col),
       String(l.alpha != null ? l.alpha : 255),
-      String(l.fill_method || l.fillMethod || 'solid'),
-      String(l.fill_angle != null ? l.fill_angle : 45),
-      String(l.fill_pitch != null ? l.fill_pitch : 5),
-      String(l.fill_width != null ? l.fill_width : 1),
+      String(layerFill?.[id] || l.fill_method || l.fillMethod || 'solid'),
+      String(style?.angle ?? l.fill_angle ?? 45),
+      String(style?.pitch ?? l.fill_pitch ?? 5),
+      String(style?.width ?? l.fill_width ?? 1),
       isCur ? '1' : '0',
     ])
   }
@@ -493,6 +497,8 @@ function synthesizeViewOptions(viewOn, viewColors) {
  * @param {Record<string|number, boolean>} opts.layerOn
  * @param {Record<string|number, boolean>} opts.layerSel
  * @param {Record<string|number, string>} [opts.layerColor]
+ * @param {Record<string|number, string>} [opts.layerFill]
+ * @param {Record<string|number, {angle: number, pitch: number, width: number}>} [opts.layerFillStyle] 角度为度，间距和线宽为像素。
  * @param {Record<string, boolean>} [opts.viewOn]
  * @param {Record<string, string>} [opts.viewColors]
  * @param {() => object[]} [opts.getSelectionHits]
@@ -762,6 +768,8 @@ export function createWebJsPluginHost(opts) {
               opts.layerSel || {},
               currentLayerId,
               opts.layerColor || {},
+              opts.layerFill,
+              opts.layerFillStyle,
             ),
           )
         }
@@ -864,8 +872,21 @@ export function createWebJsPluginHost(opts) {
         }
       },
       showMPModal(bundleId, pageOpts, winOpts) {
+        if (bundleId === 'fill_style') {
+          return openPluginModal(runtime, bundleId, pageOpts || {}, {
+            window_width: 520,
+            window_height: Number(winOpts?.dialogPageHeight),
+          }, {
+            modalDomId: 'pcb-fill-style-modal',
+            title: runtime.hostLang() === 'en' ? 'Fill Style' : '填充样式',
+            initialData: winOpts,
+          })
+        }
         const mp = runtime.startMiniProgram({ methods: (pageOpts && pageOpts.hostMethods) || {} })
         return mp.showMPModal(bundleId, pageOpts, winOpts)
+      },
+      showContextMenu(request) {
+        return opts.showContextMenu?.(request)
       },
       closeCommandPanel() {
         return 0
@@ -940,7 +961,7 @@ export function createWebJsPluginHost(opts) {
    * @param {string} bundleId
    * @param {object} methods hqc 宿主方法
    * @param {{ window_width?: number, window_height?: number }} winOpts
-   * @param {{ modalDomId?: string, title?: string, onApi?: function }} [modalOpts]
+   * @param {{ modalDomId?: string, title?: string, onApi?: function, initialData?: object }} [modalOpts]
    */
   function openPluginModal(runtime, bundleId, methods, winOpts, modalOpts) {
     const dialogId = dialogSeq++
@@ -1023,6 +1044,7 @@ export function createWebJsPluginHost(opts) {
         host_theme: runtime.hostTheme(),
         host_lang: runtime.hostLang(),
         hostLang: runtime.hostLang(),
+        ...modalOpts?.initialData,
         ...(bootSnap
           ? {
               ...bootSnap,
@@ -1140,6 +1162,17 @@ export function createWebJsPluginHost(opts) {
       const id = parts[1]
       const color = normHexColor(parts[2])
       if (id && opts.layerColor) {
+        const mode = parts[4]
+        if (opts.layerFill && ['outline', 'solid', 'line', 'hatch'].includes(mode)) {
+          opts.layerFill[id] = mode
+          if (opts.layerFillStyle) {
+            opts.layerFillStyle[id] = {
+              angle: Number(parts[5]) || 0,
+              pitch: Math.max(1, Number(parts[6]) || 5),
+              width: Math.max(1, Number(parts[7]) || 1),
+            }
+          }
+        }
         opts.layerColor[id] = color
         const num = Number(id)
         if (!Number.isNaN(num)) opts.layerColor[num] = color

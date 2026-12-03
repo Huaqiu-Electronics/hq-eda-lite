@@ -10,7 +10,7 @@
   height: 100%;
   padding: 8px;
   color: var(--hq-text);
-  background-color: var(--hq-bg);
+  background-color: var(--hq-surface, var(--hq-bg));
 }
 
 .object-type-row {
