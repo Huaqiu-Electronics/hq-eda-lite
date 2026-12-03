@@ -1,0 +1,157 @@
+diff --git a/pcbview/boot.js b/pcbview/boot.js
+index 1592e30..341d23a 100644
+--- a/pcbview/boot.js
++++ b/pcbview/boot.js
+@@ -296,4 +296,5 @@ async function loadNdjson(url, onProgress) {
+   }
+   if (!scene.bounds) scene.bounds = { min_x: 0, min_y: 0, max_x: 1, max_y: 1 }
++  scene.syncRevision = res.headers.get('X-PCB-Revision')
+   return scene
+ }
+@@ -349,42 +350,4 @@ function b64ToU8(b64) {
+ }
+ 
+-function connectPatchSSE(sceneUrl, onReload, onSessionClosed) {
+-  // Local hqpcb-web SSE: scene.patch / scene.reload → re-fetch NDJSON.
+-  try {
+-    const es = new EventSource('/api/pcb/events')
+-    let closed = false
+-    es.addEventListener('scene.reload', () => {
+-      if (!closed) onReload?.()
+-    })
+-    es.addEventListener('scene.patch', () => {
+-      // Opaque native patches: reload scene for correctness.
+-      if (!closed) onReload?.()
+-    })
+-    es.addEventListener('session.closed', () => {
+-      closed = true
+-      try {
+-        es.close()
+-      } catch {
+-        /* ignore */
+-      }
+-      onSessionClosed?.()
+-    })
+-    es.onerror = () => {
+-      if (closed) {
+-        try {
+-          es.close()
+-        } catch {
+-          /* ignore */
+-        }
+-        return
+-      }
+-      /* keep EventSource auto-reconnect while session live */
+-    }
+-    return es
+-  } catch {
+-    return null
+-  }
+-}
+-
+ async function main() {
+   const root = $('#pcbview-root')
+@@ -460,4 +423,5 @@ async function main() {
+ 
+   let scene = null
++  let requestReload = reloadFromUrl
+   let mode = '2d'
+   let selectedKeys = new Set()
+@@ -947,5 +911,21 @@ async function main() {
+   }
+ 
+-  async function rebuild3d() {
++  let rebuilding3d = null
++  let refresh3d = false
++  function rebuild3d() {
++    refresh3d = true
++    if (!rebuilding3d) {
++      rebuilding3d = (async () => {
++        while (refresh3d && mode === '3d') {
++          refresh3d = false
++          await buildCurrent3d()
++        }
++      })().catch(e => setStatus('3D error: ' + (e?.message || e)))
++        .finally(() => { rebuilding3d = null })
++    }
++    return rebuilding3d
++  }
++
++  async function buildCurrent3d() {
+     if (!scene || !host3d) return
+     setStatus('Building 3D from 2D…')
+@@ -1617,5 +1597,5 @@ async function main() {
+ 
+   function runMenuAction(action) {
+-    if (action === 'reload') return void reloadFromUrl()
++    if (action === 'reload') return void requestReload()
+     if (action === 'exit') {
+       try {
+@@ -1850,4 +1830,13 @@ async function main() {
+   }
+ 
++  function displaySceneStatus() {
++    const st = scene.stats || {}
++    const stepN = (scene.components || []).filter((c) => c.has_step).length
++    setStatus(
++      `OK · traces=${st.traces ?? scene.traces?.length ?? 0} vias=${st.vias ?? scene.vias?.length ?? 0} pads=${st.pads ?? scene.pads?.length ?? 0}` +
++        (stepN ? ` · step=${stepN}` : '')
++    )
++  }
++
+   async function applyLoadedScene(next) {
+     scene = next
+@@ -1857,10 +1846,5 @@ async function main() {
+     // 大板优先首帧：先 fit+paint，再挂插件，缩短“白屏/卡死”体感。
+     fit()
+-    const st = scene.stats || {}
+-    const stepN = (scene.components || []).filter((c) => c.has_step).length
+-    setStatus(
+-      `OK · traces=${st.traces ?? scene.traces?.length ?? 0} vias=${st.vias ?? scene.vias?.length ?? 0} pads=${st.pads ?? scene.pads?.length ?? 0}` +
+-        (stepN ? ` · step=${stepN}` : '')
+-    )
++    displaySceneStatus()
+     schedulePaint()
+     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+@@ -1918,4 +1902,5 @@ async function main() {
+       setStatus('Reload error: ' + (e?.message || e))
+       console.error(e)
++      throw e
+     }
+   }
+@@ -1933,13 +1918,26 @@ async function main() {
+     await applyLoadedScene(next)
+     if (String(sceneUrl).startsWith('/api/pcb/scene')) {
+-      connectPatchSSE(
+-        sceneUrl,
+-        () => {
+-          void reloadFromUrl()
+-        },
+-        () => {
+-          enterFrozenReadonly()
+-        },
+-      )
++      const { connectSceneEvents } = await import('/sceneSync.js')
++      let patchFrame = 0
++      requestReload = connectSceneEvents(cfg.session || '', () => scene, next => {
++        // The renderer uses the bounds corner as its origin. Preserve the user's camera.
++        view.ox += (next.bounds.min_x - scene.bounds.min_x) * view.scale
++        view.oy += (scene.bounds.max_y - next.bounds.max_y) * view.scale
++        // Index-based picks no longer identify the same objects after insertions/deletions.
++        if (selectionHits.length && ['vias', 'traces', 'pads', 'paths', 'texts', 'coppers', 'outlines']
++          .some(key => next[key]?.length !== scene[key]?.length)) applySelection([], [])
++        lastPickStack = []
++        scene = next
++        if (!patchFrame) patchFrame = requestAnimationFrame(() => {
++          patchFrame = 0
++          ensureDefaultLayerOn(scene)
++          rn.invalidate()
++          panels.refresh()
++          jsPluginHost?.notifySelectionChanged?.()
++          displaySceneStatus()
++          paint()
++          if (mode === '3d') void rebuild3d()
++        })
++      }, reloadFromUrl, enterFrozenReadonly)
+     }
+   } catch (e) {

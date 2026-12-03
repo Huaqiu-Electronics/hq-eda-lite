@@ -1,7 +1,7 @@
 /**
  * hqpcb-lite OpenAPI 3.0（Swagger 示例默认用 samples/04_all_basics.hqpcbx）。
  */
-import { boardObjectPaths } from "./boardObjectApi";
+import { boardObjectPaths, footprintSchemas } from "./boardObjectApi";
 import fs from "fs";
 import path from "path";
 
@@ -94,6 +94,7 @@ function buildOpenApi(opts) {
       { name: "host", description: "浏览器 Guest host op" },
       { name: "docs", description: "本 OpenAPI / Swagger" },
     ],
+    components: { schemas: footprintSchemas },
     paths: {
       "/api/health": {
         get: {
@@ -216,6 +217,15 @@ function buildOpenApi(opts) {
                     properties: {
                       ok: { type: "boolean" },
                       session: sessionSchema,
+                      history: {
+                        type: "object",
+                        properties: {
+                          canUndo: { type: "boolean" },
+                          canRedo: { type: "boolean" },
+                          undoDepth: { type: "integer" },
+                          redoDepth: { type: "integer" },
+                        },
+                      },
                     },
                   },
                 },
@@ -248,6 +258,15 @@ function buildOpenApi(opts) {
                     properties: {
                       ok: { type: "boolean" },
                       session: sessionSchema,
+                      history: {
+                        type: "object",
+                        properties: {
+                          canUndo: { type: "boolean" },
+                          canRedo: { type: "boolean" },
+                          undoDepth: { type: "integer" },
+                          redoDepth: { type: "integer" },
+                        },
+                      },
                     },
                   },
                 },
@@ -270,6 +289,78 @@ function buildOpenApi(opts) {
           responses: {
             "200": { description: "已关闭" },
             "404": { description: "未知会话" },
+          },
+        },
+      },
+      "/api/session/{id}/discard": {
+        post: {
+          tags: ["session"], operationId: "discard_board_edits",
+          summary: "放弃同一工程全部未保存修改，所有共享会话恢复磁盘版本",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          responses: { "200": { description: "已放弃" }, "403": { description: "需可写的 .hqpcbx 会话" }, "404": { description: "未知会话" } },
+        },
+      },
+      "/api/session/{id}/undo": {
+        post: {
+          tags: ["session"], operationId: "undo_board_edit",
+          summary: "撤销同一工程最近一步未保存编辑并增量刷新视图",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          responses: {
+            "200": {
+              description: "已撤销",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean" },
+                      session: { type: "string" },
+                      action: { type: "string", enum: ["undo"] },
+                      canUndo: { type: "boolean" },
+                      canRedo: { type: "boolean" },
+                      undoDepth: { type: "integer" },
+                      redoDepth: { type: "integer" },
+                      version: { type: "integer" },
+                    },
+                  },
+                },
+              },
+            },
+            "403": { description: "需可写的 .hqpcbx 会话" },
+            "404": { description: "未知会话" },
+            "409": { description: "无可撤销步骤" },
+          },
+        },
+      },
+      "/api/session/{id}/redo": {
+        post: {
+          tags: ["session"], operationId: "redo_board_edit",
+          summary: "重做同一工程最近一次撤销的编辑并增量刷新视图",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          responses: {
+            "200": {
+              description: "已重做",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean" },
+                      session: { type: "string" },
+                      action: { type: "string", enum: ["redo"] },
+                      canUndo: { type: "boolean" },
+                      canRedo: { type: "boolean" },
+                      undoDepth: { type: "integer" },
+                      redoDepth: { type: "integer" },
+                      version: { type: "integer" },
+                    },
+                  },
+                },
+              },
+            },
+            "403": { description: "需可写的 .hqpcbx 会话" },
+            "404": { description: "未知会话" },
+            "409": { description: "无可重做步骤" },
           },
         },
       },
@@ -536,6 +627,10 @@ function buildOpenApi(opts) {
               in: "query",
               schema: { type: "string" },
               description: "绑定会话 SSE；缺省为全局 hub",
+            },
+            {
+              name: "patch", in: "query", schema: { type: "string", enum: ["1"] },
+              description: "与 session 同用以接收带 base、revision 的增量场景。版本不连续时重新获取场景。",
             },
           ],
           responses: {
@@ -1045,7 +1140,7 @@ function buildOpenApi(opts) {
           tags: ["pcb"],
           summary: "保存工程（.hqpcbx）",
           description:
-            "显式保存；可选 path 另存。走线接口已即时写盘，save 用于确认/另存。也可用 POST /api/session/{id}/save。",
+            "将当前工程工作副本写入 .hqpcbx；可选 path 另存。也可用 POST /api/session/{id}/save。",
           requestBody: {
             content: {
               "application/json": {
@@ -1063,6 +1158,7 @@ function buildOpenApi(opts) {
           responses: {
             "200": { description: "已保存" },
             "400": { description: "失败" },
+            "409": { description: "磁盘原件已改动，或另存目标存在未保存编辑" },
           },
         },
       },

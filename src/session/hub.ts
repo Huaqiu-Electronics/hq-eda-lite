@@ -3,6 +3,8 @@
  * mode=single：同时仅一个会话；mode=multi：可并存多个。
  */
 import crypto from "crypto";
+import { BoardDocuments } from "./boardDocuments";
+import { safeRealpath } from "../board/boardEdit";
 import fs from "fs";
 import path from "path";
 import { docKindOf, validateBoardPath } from "../infra/paths";
@@ -23,6 +25,7 @@ class SessionHub {
   readonlyDefault: boolean;
   map: Map<string, SessionRec>;
   currentId: string;
+  readonly documents = new BoardDocuments();
 
   /**
    * @param {{mode?:string, baseUrl?:string, readonlyDefault?:boolean}} opts
@@ -103,11 +106,18 @@ class SessionHub {
       });
     } catch (_) {}
     this.map.delete(rec.id);
+    this.releaseBoard(rec.board);
     if (this.currentId === rec.id) {
       const next = this.map.keys().next();
       this.currentId = next.done ? "" : next.value;
     }
     return true;
+  }
+
+  releaseBoard(file: string) {
+    const key = safeRealpath(file);
+    if (![...this.map.values()].some(rec => safeRealpath(rec.board) === key))
+      this.documents.discard(file);
   }
 
   /** @param {string} id @returns {SessionRec|null} */

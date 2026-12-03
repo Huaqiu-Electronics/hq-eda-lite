@@ -24,7 +24,7 @@
     "gen-python-client": "tsx scripts/gen-python-client.ts"
   },
   "engines": {
-    "node": ">=20"
+    "node": "^22.13.0 || >=23.4.0"
   },
   "dependencies": {
     "@huaqiu/js-gerbv": "^0.2.2",

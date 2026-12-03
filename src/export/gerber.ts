@@ -2,7 +2,7 @@
  * 工程 → libgerbv 几何 → Gerber/Excellon zip（无光绘对话框）。
  */
 import path from "path";
-import { loadProject } from "../../orm";
+import { loadProject, type ProjectTables } from "../../orm";
 import { projectToGerberFiles } from "./toGerbv";
 
 export interface GerberExportResult {
@@ -16,9 +16,9 @@ export interface GerberExportResult {
  * @param {string} boardPath .hqpcbx / .hqpcb
  * @returns {Promise<GerberExportResult>}
  */
-async function exportGerberZip(boardPath: string): Promise<GerberExportResult> {
+async function exportGerberZip(boardPath: string, workingProject?: ProjectTables): Promise<GerberExportResult> {
   const abs = path.resolve(boardPath);
-  const proj = loadProject(abs);
+  const proj = workingProject ?? loadProject(abs);
   const { files } = projectToGerberFiles(proj);
 
   const jszipMod = await import("jszip");
