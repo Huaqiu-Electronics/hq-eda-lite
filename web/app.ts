@@ -1,3 +1,4 @@
+import { connectSceneEvents } from "./sceneSync.js";
 /**
  * hqpcb-lite 自有 PCB 2D 查看器：拉取 /api/pcb/scene，Canvas 绘制。
  * 不依赖 AiAgentBase / pcbcloud_view。
@@ -55,6 +56,10 @@ type SceneStats = {
 };
 
 type Scene = {
+  syncRevision?: string;
+  components?: unknown[];
+  barcodes?: unknown[];
+  browser?: unknown;
   bounds: { min_x: number; min_y: number; max_x: number; max_y: number };
   layers: LayerInfo[];
   outlines: OutlineItem[];
@@ -138,7 +143,9 @@ function parseNdjson(text: string): Scene {
       out.layers = (obj.layers as LayerInfo[]) || [];
       out.stats = (obj.stats as SceneStats) || {};
       out.message = (obj.message as string) || "";
-    } else if (part === "outlines") out.outlines = (obj.outlines as OutlineItem[]) || [];
+    } else if (part === "components" || part === "barcodes") out[part] = (obj[part] as unknown[]) || [];
+    else if (part === "browser") out.browser = obj.browser;
+    else if (part === "outlines") out.outlines = (obj.outlines as OutlineItem[]) || [];
     else if (part === "traces") out.traces = (obj.traces as SegItem[]) || [];
     else if (part === "vias") out.vias = (obj.vias as ViaItem[]) || [];
     else if (part === "pads") out.pads = (obj.pads as PadItem[]) || [];
@@ -297,6 +304,13 @@ async function loadScene(): Promise<void> {
   const bytes = await readBodyBytes(res);
   const text = new TextDecoder("utf-8").decode(bytes);
   scene = parseNdjson(text);
+  scene.syncRevision = res.headers.get("X-PCB-Revision") ?? undefined;
+  updateHud();
+  fit();
+  setStatus("ok · fmt scene · unit mm");
+}
+
+function updateHud() {
   const st = scene.stats || {};
   titleEl.textContent =
     (sessionId ? "session " + sessionId : boardPath) +
@@ -310,9 +324,9 @@ async function loadScene(): Promise<void> {
       "layers " + (scene.layers || []).length,
     ].join("\n")
   );
-  fit();
-  setStatus("ok · fmt scene · unit mm");
 }
+
+let requestReload = loadScene;
 
 function bindInput(): void {
   canvas.addEventListener("pointerdown", (ev) => {
@@ -359,7 +373,7 @@ function bindInput(): void {
   const btnReload = document.getElementById("btnReload") as HTMLButtonElement;
   btnFit.onclick = () => fit();
   btnReload.onclick = () => {
-    loadScene().catch((e: unknown) => {
+    requestReload().catch((e: unknown) => {
       const err = e as { message?: string };
       setStatus(String(err && err.message ? err.message : e));
     });
@@ -367,16 +381,11 @@ function bindInput(): void {
 }
 
 function bindSse(): void {
-  const params = new URLSearchParams();
-  if (sessionId) params.set("session", sessionId);
-  const es = new EventSource("/api/pcb/events?" + params.toString());
-  es.addEventListener("scene.reload", () => {
-    loadScene().catch(() => {});
-  });
-  es.addEventListener("hello", () => setStatus("sse connected"));
-  es.onerror = () => {
-    /* 浏览器会自动重连 */
-  };
+  requestReload = connectSceneEvents(sessionId, () => scene, next => {
+    scene = next as Scene;
+    updateHud();
+    paint();
+  }, loadScene);
 }
 
 window.addEventListener("resize", resize);

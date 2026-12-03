@@ -71,16 +71,11 @@ data:
   styleDot: "点"
   styleLine: "线"
   styleNone: "无"
-  electricalSnapLabel: "电气网格捕捉"
   graphicSnapLabel: "图形/文本网格捕捉"
   gridStyle: "line"
   gridStyleDot: false
   gridStyleLine: true
   gridStyleNone: false
-  electricalSnap: "1/1"
-  electricalSnap11: true
-  electricalSnap12: false
-  electricalSnap110: false
   graphicSnap: "1/1"
   graphicSnap11: true
   graphicSnap12: false
@@ -146,7 +141,6 @@ data:
       styleDot: "点"
       styleLine: "线"
       styleNone: "无"
-      electricalSnapLabel: "电气网格捕捉"
       graphicSnapLabel: "图形/文本网格捕捉"
       horizontalLabel: "水平"
       verticalLabel: "垂直"
@@ -187,7 +181,6 @@ data:
       styleDot: "Dot"
       styleLine: "Line"
       styleNone: "None"
-      electricalSnapLabel: "Electrical Snap"
       graphicSnapLabel: "Graphic/Text Snap"
       horizontalLabel: "Horizontal"
       verticalLabel: "Vertical"

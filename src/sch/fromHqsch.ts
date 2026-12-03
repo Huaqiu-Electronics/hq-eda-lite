@@ -19,6 +19,7 @@ import {
 } from "./sexpr";
 import type {
   Pt,
+  SchNavTreeNode,
   SchPageDto,
   SchPrim,
   SchPrimRole,
@@ -393,6 +394,81 @@ function resolveFontHt(
   return fallback;
 }
 
+const ARC_TAU = Math.PI * 2;
+
+/**
+ * 极角射线与椭圆的交点。
+ * 符号进画布时 Y 取反（GetJsonArcForSymbol 的 bChangeY），正弦落在文件 Y 的反方向。
+ */
+function ellipsePolarPoint(
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  angle: number
+): Pt {
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const rrx = rx > 1e-9 ? rx : 1e-9;
+  const rry = ry > 1e-9 ? ry : 1e-9;
+  const invLen = Math.hypot(cos / rrx, sin / rry);
+  return { x: cx + cos / invLen, y: cy - sin / invLen };
+}
+
+/** 文件坐标先翻 Y，再按 GetAngleForPoint 得到 [0, 2π)。 */
+function ellipsePolarAngle(x: number, y: number, cx: number, cy: number): number {
+  const dx = x - cx;
+  const dy = -(y - cy);
+  if (dx === 0) {
+    if (dy > 0) return Math.PI / 2;
+    if (dy < 0) return Math.PI * 1.5;
+    return 0;
+  }
+  let angle = Math.atan2(dy, dx);
+  if (angle < 0) angle += ARC_TAU;
+  return angle;
+}
+
+/**
+ * HQSch arc 的 min/max 是整椭圆外接框，start/end 是弧端点。
+ * 翻 Y 后从起点极角沿增大方向扫到终点。
+ * 没有端点时仍画下半椭圆。
+ */
+function ellipseArcPoints(
+  min: Pt,
+  max: Pt,
+  start: Pt | null,
+  end: Pt | null
+): Pt[] {
+  const cx = (min.x + max.x) / 2;
+  const cy = (min.y + max.y) / 2;
+  const rx = Math.abs(max.x - min.x) / 2;
+  const ry = Math.abs(max.y - min.y) / 2;
+  let a0 = 0;
+  let span = Math.PI;
+  if (start && end) {
+    a0 = ellipsePolarAngle(start.x, start.y, cx, cy);
+    const a1 = ellipsePolarAngle(end.x, end.y, cx, cy);
+    span = a0 <= a1 ? a1 - a0 : ARC_TAU - a0 + a1;
+  }
+  const seg = Math.max(8, Math.min(64, Math.ceil((span / Math.PI) * 24)));
+  const pts: Pt[] = [];
+  for (let i = 0; i <= seg; i++) {
+    const dist = (span * i) / seg;
+    if (start && end) {
+      let ang = a0 + dist;
+      if (ang >= ARC_TAU) ang -= ARC_TAU;
+      pts.push(ellipsePolarPoint(cx, cy, rx, ry, ang));
+    } else {
+      const ang = (Math.PI * i) / seg;
+      pts.push({ x: cx + rx * Math.cos(ang), y: cy - ry * Math.sin(ang) });
+    }
+  }
+  if (start) pts[0] = { x: start.x, y: start.y };
+  if (end) pts[pts.length - 1] = { x: end.x, y: end.y };
+  return pts;
+}
+
 function readGeomInto(sym: SymGeom, node: SList, fonts: FontTable) {
   if (node.tag === "line") {
     const a = pointChild(node, "start");
@@ -447,21 +523,18 @@ function readGeomInto(sym: SymGeom, node: SList, fonts: FontTable) {
     const a = pointChild(node, "min");
     const b = pointChild(node, "max");
     if (a && b) {
-      // 半椭圆折线近似（对齐 SchDtoBuild）
-      const cx = (a.x + b.x) / 2;
-      const cy = (a.y + b.y) / 2;
-      const rx = Math.abs(b.x - a.x) / 2;
-      const ry = Math.abs(b.y - a.y) / 2;
-      const pts: Pt[] = [];
-      const seg = 24;
-      for (let i = 0; i <= seg; i++) {
-        const ang = (Math.PI * i) / seg;
-        pts.push({ x: cx + rx * Math.cos(ang), y: cy - ry * Math.sin(ang) });
+      const pts = ellipseArcPoints(
+        a,
+        b,
+        pointChild(node, "start"),
+        pointChild(node, "end")
+      );
+      if (pts.length >= 2) {
+        sym.polys.push({
+          pts,
+          color: colorChild(node, "c") || undefined,
+        });
       }
-      sym.polys.push({
-        pts,
-        color: colorChild(node, "c") || undefined,
-      });
     }
     return;
   }
@@ -969,6 +1042,42 @@ function addWires(
   for (const bus of children(pageNode, "bus")) emitNet(bus, true);
 }
 
+/**
+ * 三线或四线端点重合处补 junction 圆点（半径 2 mil）。
+ */
+function addJunctions(page: SchPageDto, theme: ThemeColors) {
+  const counts = new Map<string, { x: number; y: number; n: number }>();
+  const countEnd = (pt: Pt) => {
+    const x = Math.round(pt.x);
+    const y = Math.round(pt.y);
+    const key = x + "," + y;
+    const hit = counts.get(key);
+    if (hit) {
+      hit.n += 1;
+    } else {
+      counts.set(key, { x, y, n: 1 });
+    }
+  };
+  for (const prim of page.prims) {
+    if (!prim || prim.kind !== "line" || prim.role !== "wire") continue;
+    const pts = prim.pts;
+    if (!pts || pts.length < 2) continue;
+    countEnd(pts[0]);
+    countEnd(pts[1]);
+  }
+  for (const hit of counts.values()) {
+    if (hit.n !== 3 && hit.n !== 4) continue;
+    page.prims.push({
+      kind: "dot",
+      pts: [{ x: hit.x, y: hit.y }],
+      color: theme.wire,
+      width: 2,
+      filled: true,
+      role: "junction",
+    });
+  }
+}
+
 function addPageGfx(
   pageNode: SList,
   page: SchPageDto,
@@ -1115,7 +1224,9 @@ function addParts(
         tagLast(page, gid, "symbolText");
       }
     }
+    const partGuid = numChild(part, "guid", -1);
     if (gid >= 0 && gid < page.groups.length) {
+      if (partGuid >= 0) page.groups[gid].refId = partGuid;
       if (disp.showRef && ref) page.groups[gid].title = ref;
       if (disp.showVal && value) page.groups[gid].value = value;
       if (!page.groups[gid].value && value) page.groups[gid].value = value;
@@ -1245,6 +1356,10 @@ function addSymbolInsts(
     if (isPower && gid >= 0 && gid < page.groups.length) {
       page.groups[gid].power = true;
     }
+    const instGuid = numChild(inst, "guid", -1);
+    if (instGuid >= 0 && gid >= 0 && gid < page.groups.length) {
+      page.groups[gid].refId = instGuid;
+    }
     if (absAttrs) {
       addAbsAttrs(page, inst, gid, theme, dark, fonts);
     }
@@ -1265,16 +1380,130 @@ function addSymbolInsts(
   }
 }
 
+/** schem_block_pin::SetLocation：GRIDSPACE*0.4 与 *1.2。 */
+const BLOCK_PIN_HALF = 4;
+const BLOCK_PIN_LEN = 12;
+
+type BlockPinEdge = "L" | "R" | "T" | "B";
+type BlockPinKind = "in" | "out" | "bi" | "passive";
+
+/** HQSch portinst type 与 Vx_baseHeadFile.h 的 PIN_* 一致。 */
+function blockPinKind(type: number): BlockPinKind {
+  if (type === 1) return "bi";
+  if (type === 0) return "in";
+  if (type === 4 || type === 7) return "passive";
+  return "out";
+}
+
 /**
- * 层次块 drawn：方框 + portinst 短线/名（hot/start 已是页绝对坐标）。
+ * 引脚外接矩形，文件坐标 Y 向上。
+ * L/R 沿边向块内伸出；T 是较小 Y（SetLocation 的 TOP），B 是较大 Y。
+ */
+function blockPinBox(edge: BlockPinEdge, x: number, y: number) {
+  if (edge === "L") {
+    return { l: x, r: x + BLOCK_PIN_LEN, b: y - BLOCK_PIN_HALF, t: y + BLOCK_PIN_HALF };
+  }
+  if (edge === "R") {
+    return { l: x - BLOCK_PIN_LEN, r: x, b: y - BLOCK_PIN_HALF, t: y + BLOCK_PIN_HALF };
+  }
+  if (edge === "T") {
+    return { l: x - BLOCK_PIN_HALF, r: x + BLOCK_PIN_HALF, b: y, t: y + BLOCK_PIN_LEN };
+  }
+  return { l: x - BLOCK_PIN_HALF, r: x + BLOCK_PIN_HALF, b: y - BLOCK_PIN_LEN, t: y };
+}
+
+/** schem_block_pin 的 DrawInput/Output/Bidirectional/Passive，顶点为文件坐标。 */
+function blockPinFilePts(
+  edge: BlockPinEdge,
+  x: number,
+  y: number,
+  kind: BlockPinKind
+): Pt[] {
+  const box = blockPinBox(edge, x, y);
+  const l = box.l;
+  const r = box.r;
+  const b = box.b;
+  const t = box.t;
+  const w = r - l;
+  const h = t - b;
+  const midX = l + w / 2;
+  const midY = b + h / 2;
+  const lr = edge === "L" || edge === "R";
+  if (kind === "passive") {
+    return [
+      { x: l, y: b },
+      { x: r, y: b },
+      { x: r, y: t },
+      { x: l, y: t },
+    ];
+  }
+  if (kind === "bi") {
+    if (lr) {
+      return [
+        { x: l, y: midY },
+        { x: l + w / 3, y: b },
+        { x: l + (2 * w) / 3, y: b },
+        { x: r, y: midY },
+        { x: l + (2 * w) / 3, y: t },
+        { x: l + w / 3, y: t },
+      ];
+    }
+    return [
+      { x: midX, y: b },
+      { x: l, y: b + h / 3 },
+      { x: r, y: b + h / 3 },
+      { x: midX, y: t },
+      { x: r, y: b + (2 * h) / 3 },
+      { x: l, y: b + (2 * h) / 3 },
+    ];
+  }
+  if (kind === "in") {
+    if (lr) {
+      return [
+        { x: l, y: b },
+        { x: l + (2 * w) / 3, y: b },
+        { x: r, y: midY },
+        { x: l + (2 * w) / 3, y: t },
+        { x: l, y: t },
+      ];
+    }
+    return [
+      { x: l, y: b },
+      { x: l, y: b + (2 * h) / 3 },
+      { x: midX, y: t },
+      { x: r, y: b + (2 * h) / 3 },
+      { x: r, y: b },
+    ];
+  }
+  if (lr) {
+    return [
+      { x: r, y: b },
+      { x: l + w / 3, y: b },
+      { x: l, y: midY },
+      { x: l + w / 3, y: t },
+      { x: r, y: t },
+    ];
+  }
+  return [
+    { x: l, y: t },
+    { x: l, y: b + h / 3 },
+    { x: midX, y: b },
+    { x: r, y: b + h / 3 },
+    { x: r, y: t },
+  ];
+}
+
+/**
+ * 层次块 drawn：方框 + portinst 电气形状/名（hot 为页绝对坐标）。
+ * 属性 at 在角度 0 时是文字框左上角（Y 向上的较大 Y）。
  */
 function addDrawn(
   pageNode: SList,
   page: SchPageDto,
   theme: ThemeColors,
-  dark: boolean
+  dark: boolean,
+  fonts: FontTable
 ) {
-  const STUB = 12;
   for (const drawn of children(pageNode, "drawn")) {
     const min = pointChild(drawn, "min");
     const max = pointChild(drawn, "max");
@@ -1288,6 +1517,10 @@ function addDrawn(
     const value = atomChild(drawn, "value") || "";
     const detail = atomChild(drawn, "cview") || "";
     const gid = beginGroup(page, "symbol", ref || value, value, detail);
+    const drawnGuid = numChild(drawn, "guid", -1);
+    if (drawnGuid >= 0 && gid >= 0 && gid < page.groups.length) {
+      page.groups[gid].refId = drawnGuid;
+    }
 
     const a = { x: min.x, y: flipY(min.y) };
     const b = { x: max.x, y: flipY(max.y) };
@@ -1319,45 +1552,68 @@ function addDrawn(
       const dr = Math.abs(hot.x - x1);
       const db = Math.abs(hot.y - y0);
       const dt = Math.abs(hot.y - y1);
-      const edge = Math.min(dl, dr, db, dt);
-      const outer = { x: hot.x, y: hot.y };
-      if (edge === dl) outer.x = hot.x - STUB;
-      else if (edge === dr) outer.x = hot.x + STUB;
-      else if (edge === db) outer.y = hot.y - STUB;
-      else outer.y = hot.y + STUB;
-
+      const edgeDist = Math.min(dl, dr, db, dt);
+      const edge: BlockPinEdge =
+        edgeDist === dl ? "L" : edgeDist === dr ? "R" : edgeDist === db ? "T" : "B";
+      const kind = blockPinKind(numChild(pi, "type", 0));
       const p0 = { x: hot.x, y: flipY(hot.y) };
-      const p1 = { x: outer.x, y: flipY(outer.y) };
-      if (pushLine(page, p0, p1, ink, 1.2)) {
-        tagLast(page, gid, "symbolPin");
-      }
+      const filePts = blockPinFilePts(edge, hot.x, hot.y, kind);
+      const polyPts = filePts.map((p) => ({ x: p.x, y: flipY(p.y) }));
+      page.prims.push({
+        kind: "poly",
+        pts: polyPts,
+        color: ink,
+        width: 1,
+        filled: true,
+        closed: true,
+        groupId: gid,
+        role: "symbolPin",
+      });
+      for (const p of polyPts) uniteBox(page, p);
       pushConn(page, gid, p0);
+      const pos = numChild(pi, "pos", 0);
+      const pinType =
+        kind === "in"
+          ? "input"
+          : kind === "out"
+            ? "output"
+            : kind === "bi"
+              ? "bidirectional"
+              : numChild(pi, "type", 0) === 7
+                ? "power"
+                : "passive";
+      if (!page.groups[gid].pins) page.groups[gid].pins = [];
+      page.groups[gid].pins!.push({
+        number: String(pos),
+        name,
+        type: pinType,
+        x: p0.x,
+        y: p0.y,
+        x0: p0.x,
+        y0: p0.y,
+      });
       if (name && name.trim() && name !== "~" && !name.startsWith("$")) {
-        // 端口名画在层次块框内侧（对齐华秋编辑器），短线在外侧。
-        const nameInset = 4;
-        let namePos: Pt = { x: p0.x, y: p0.y };
+        // DrawPinName：名字贴在引脚框内侧，顶边比热点高半个引脚加 1。
+        let namePos: Pt = p0;
         let nameAlign: SchTextAlign = "left";
-        let nameBaseline: SchTextBaseline = "middle";
-        if (edge === dl) {
-          namePos = { x: p0.x + nameInset, y: p0.y };
+        const nameTop = hot.y + BLOCK_PIN_HALF + 1;
+        if (edge === "L") {
+          namePos = { x: hot.x + BLOCK_PIN_LEN + 2, y: flipY(nameTop) };
           nameAlign = "left";
-        } else if (edge === dr) {
-          namePos = { x: p0.x - nameInset, y: p0.y };
+        } else if (edge === "R") {
+          namePos = { x: hot.x - BLOCK_PIN_LEN - 2, y: flipY(nameTop) };
           nameAlign = "right";
-        } else if (edge === db) {
-          // 设计坐标底边 → flip 后为更大的 y（向下）
-          namePos = { x: p0.x, y: p0.y - nameInset };
+        } else if (edge === "T") {
+          namePos = { x: hot.x, y: flipY(hot.y + BLOCK_PIN_LEN + 2) };
           nameAlign = "center";
-          nameBaseline = "alphabetic";
         } else {
-          namePos = { x: p0.x, y: p0.y + nameInset };
+          namePos = { x: hot.x, y: flipY(hot.y - BLOCK_PIN_LEN - 2) };
           nameAlign = "center";
-          nameBaseline = "top";
         }
         if (
           pushText(page, namePos, name, theme.text, 8, {
             align: nameAlign,
-            baseline: nameBaseline,
+            baseline: "top",
           })
         ) {
           tagLast(page, gid, "symbolText");
@@ -1368,6 +1624,10 @@ function addDrawn(
     // Reference / Value：drawn 的 attr(at) 为页绝对坐标；dt 缺省 0 = 不显示
     let refAt: Pt | null = null;
     let valAt: Pt | null = null;
+    let refFont = 8;
+    let valFont = 8;
+    let refColor = theme.text;
+    let valColor = theme.text;
     let showRef = !!ref && !ref.startsWith("$");
     let showVal = !!value && value.length <= 48;
     const attrs = child(drawn, "attrs");
@@ -1383,11 +1643,17 @@ function addDrawn(
         if (!hasDisp) continue;
         const dt = numChild(aNode, "dt", 0);
         const loc = pointChild(aNode, "at");
+        const fontHt = resolveFontHt(aNode, fonts, null, null, 8);
+        const color = adaptColor(colorChild(aNode, "c"), dark, theme.text);
         if (an === "Reference" || an === "Part Reference") {
           showRef = dt !== 0 && !!ref;
+          refFont = fontHt;
+          refColor = color;
           if (loc) refAt = { x: loc.x, y: flipY(loc.y) };
         } else if (an === "Value") {
           showVal = dt !== 0 && !!value && value.length <= 48;
+          valFont = fontHt;
+          valColor = color;
           if (loc) valAt = { x: loc.x, y: flipY(loc.y) };
         }
       }
@@ -1395,22 +1661,372 @@ function addDrawn(
     if (showRef && ref) {
       const pos = refAt || {
         x: (x0 + x1) / 2,
-        y: flipY(y1) - 8,
+        y: flipY(y1) - refFont,
       };
-      if (pushText(page, pos, ref, theme.text, 10)) {
+      if (
+        pushText(page, pos, ref, refColor, refFont, {
+          baseline: "top",
+        })
+      ) {
         tagLast(page, gid, "symbolText");
       }
     }
     if (showVal && value) {
       const pos = valAt || {
         x: (x0 + x1) / 2,
-        y: flipY(y0) + 12,
+        y: flipY(y0),
       };
-      if (pushText(page, pos, value, theme.text, 10)) {
+      if (
+        pushText(page, pos, value, valColor, valFont, {
+          baseline: "top",
+        })
+      ) {
         tagLast(page, gid, "symbolText");
       }
     }
   }
+}
+
+function pageIndexKey(sch: string, page: string, occPath: string): string {
+  return `${sch}/${page}@${occPath}`;
+}
+
+function formatNavTitle(sch: string, page: string, occPath: string): string {
+  if (!occPath || occPath === "/") return `${sch}/${page}`;
+  return `${sch}(${occPath})/${page}`;
+}
+
+function clonePageDto(src: SchPageDto): SchPageDto {
+  return JSON.parse(JSON.stringify(src)) as SchPageDto;
+}
+
+function findOccNode(pageNode: SList, occPath: string): SList | null {
+  const occs = children(pageNode, "occ");
+  for (const occ of occs) {
+    const name = listName(occ);
+    if (name === occPath) return occ;
+  }
+  if (occPath === "/" || occPath === "") {
+    for (const occ of occs) {
+      const name = listName(occ);
+      if (name === "" || name === "/") return occ;
+    }
+  }
+  return null;
+}
+
+function parseOccAttrMap(instNode: SList): Map<string, string> {
+  const m = new Map<string, string>();
+  const attrs = child(instNode, "attrs");
+  if (!attrs) return m;
+  for (const k of attrs.kids) {
+    if (!isList(k) || k.tag !== "attr") continue;
+    const name = typeof k.kids[0] === "string" ? k.kids[0] : "";
+    const val =
+      k.kids.length > 1 && typeof k.kids[1] === "string" ? k.kids[1] : "";
+    if (name) m.set(name, val);
+  }
+  return m;
+}
+
+type OccInstDelta = {
+  refId: number;
+  attrs: Map<string, string>;
+  ports: { key: string; port: string }[];
+};
+
+function collectPortOccFrom(occInst: SList): { key: string; port: string }[] {
+  const ports: { key: string; port: string }[] = [];
+  for (const pk of occInst.kids) {
+    if (!isList(pk) || pk.tag !== "portocc") continue;
+    const key = atomChild(pk, "key") || "";
+    let port = atomChild(pk, "port") ?? "";
+    if (port === " ") port = "";
+    if (key) ports.push({ key, port });
+  }
+  return ports;
+}
+
+/** 对齐 CommonFuc::ReadOccurrence：instocc / titleocc / powerocc / offpageocc。 */
+function collectOccInstDeltas(occNode: SList, out: OccInstDelta[]) {
+  const walk = (list: SList) => {
+    for (const k of list.kids) {
+      if (!isList(k)) continue;
+      const tag = k.tag;
+      if (
+        tag === "instocc" ||
+        tag === "titleocc" ||
+        tag === "powerocc" ||
+        tag === "offpageocc"
+      ) {
+        const refId = numChild(k, "refid", -1);
+        if (refId >= 0) {
+          out.push({
+            refId,
+            attrs: parseOccAttrMap(k),
+            ports: collectPortOccFrom(k),
+          });
+        }
+        if (tag === "instocc") walk(k);
+      }
+    }
+  };
+  walk(occNode);
+}
+
+function patchGroupText(
+  page: SchPageDto,
+  groupId: number,
+  oldText: string,
+  newText: string,
+  role: SchPrimRole = "symbolText"
+) {
+  if (!oldText || oldText === newText) return;
+  for (const p of page.prims) {
+    if (
+      p.groupId === groupId &&
+      p.kind === "text" &&
+      (!p.role || p.role === role) &&
+      p.text === oldText
+    ) {
+      p.text = newText;
+    }
+  }
+}
+
+function patchPropRow(g: SchSelGroup, key: string, val: string) {
+  if (!key) return;
+  if (!g.props) g.props = [];
+  const row = g.props.find((r) => r.key === key);
+  if (row) row.value = val;
+  else g.props.push({ key, value: val });
+}
+
+function normOccRef(attrs: Map<string, string>): string | undefined {
+  const pr = attrs.get("Part Reference");
+  if (pr != null && pr !== "") return pr;
+  const ref = attrs.get("Reference");
+  if (ref != null && ref !== "") return ref;
+  return undefined;
+}
+
+function applyUserPropsToGroup(
+  page: SchPageDto,
+  g: SchSelGroup,
+  attrs: Map<string, string>
+) {
+  if (!attrs.size) return;
+  const oldTitle = g.title || "";
+  const oldVal = g.value || "";
+  const refVal = normOccRef(attrs);
+  const valAttr = attrs.get("Value");
+  if (refVal !== undefined) {
+    g.title = refVal;
+    patchGroupText(page, g.id, oldTitle, refVal);
+    patchPropRow(g, "位号", refVal);
+  }
+  if (valAttr !== undefined && valAttr !== "") {
+    g.value = valAttr;
+    patchGroupText(page, g.id, oldVal, valAttr);
+    patchPropRow(g, "值", valAttr);
+  }
+  for (const [key, val] of attrs) {
+    if (key === "Part Reference" || key === "Reference" || key === "Value") {
+      continue;
+    }
+    if (!val) continue;
+    const row = g.props?.find((r) => r.key === key);
+    const oldDisplay = row?.value;
+    patchPropRow(g, key, val);
+    if (oldDisplay && oldDisplay !== val) {
+      patchGroupText(page, g.id, oldDisplay, val);
+    }
+  }
+}
+
+function applyPortOccToGroup(
+  page: SchPageDto,
+  g: SchSelGroup,
+  ports: { key: string; port: string }[]
+) {
+  if (!ports.length || !g.pins?.length) return;
+  const pins = g.pins;
+  const allKeyZero = ports.every((p) => p.key === "0" || p.key === "");
+  if (allKeyZero && ports.length === pins.length) {
+    ports.forEach((po, i) => {
+      const pin = pins[i];
+      if (!pin) return;
+      const oldName = pin.name || "";
+      if (po.port !== oldName) {
+        pin.name = po.port;
+        if (po.port) patchGroupText(page, g.id, oldName, po.port);
+        else if (oldName) patchGroupText(page, g.id, oldName, "");
+      }
+    });
+    return;
+  }
+  for (const { key, port } of ports) {
+    if (!key) continue;
+    const pin = pins.find(
+      (p) => p.number === key || p.number === String(Number(key))
+    );
+    if (!pin) continue;
+    const oldName = pin.name || "";
+    if (port !== oldName) {
+      pin.name = port;
+      if (port) patchGroupText(page, g.id, oldName, port);
+      else if (oldName) patchGroupText(page, g.id, oldName, "");
+    }
+  }
+}
+
+/**
+ * 页内 `(occ …)`：对齐 Jupiter ReadOccurrence（part/drawn/symbol/titleblk 用户属性 + 块/元件 portocc）。
+ */
+function applyOccurrence(page: SchPageDto, occNode: SList) {
+  const deltas: OccInstDelta[] = [];
+  collectOccInstDeltas(occNode, deltas);
+  for (const { refId, attrs, ports } of deltas) {
+    const g = page.groups.find((x) => x.refId === refId);
+    if (!g) continue;
+    applyUserPropsToGroup(page, g, attrs);
+    applyPortOccToGroup(page, g, ports);
+  }
+}
+
+type OccView = { sch: string; page: string; occPath: string };
+
+function collectOccViews(
+  schMap: Map<string, SList>,
+  schName: string,
+  occPath: string,
+  out: OccView[]
+) {
+  const schNode = schMap.get(schName);
+  if (!schNode) return;
+  for (const pg of children(schNode, "page")) {
+    const pageName = listName(pg) || "PAGE1";
+    out.push({ sch: schName, page: pageName, occPath });
+    for (const drawn of children(pg, "drawn")) {
+      if (!isHierarchyDrawn(drawn)) continue;
+      const cview = atomChild(drawn, "cview") || "";
+      const ref = atomChild(drawn, "ref") || atomChild(drawn, "nm") || cview;
+      const childOcc = occPath === "/" ? `/${ref}` : `${occPath}/${ref}`;
+      collectOccViews(schMap, cview, childOcc, out);
+    }
+  }
+}
+
+/** 层次块 drawn：cview 引用子原理图，occ 路径用 ref 拼接（对齐 insertSchemWhenSubModule）。 */
+function isHierarchyDrawn(drawn: SList): boolean {
+  const clib = atomChild(drawn, "clib") || "";
+  if (clib) return false;
+  const cview = atomChild(drawn, "cview") || "";
+  if (!cview) return false;
+  return numChild(drawn, "cvtype", 0) === 1;
+}
+
+function buildOccSchNode(
+  schMap: Map<string, SList>,
+  pageIndexByKey: Map<string, number>,
+  schName: string,
+  occPath: string
+): SchNavTreeNode | null {
+  const schNode = schMap.get(schName);
+  if (!schNode) return null;
+  const title = occPath === "/" ? schName : `${schName}(${occPath})`;
+  const out: SchNavTreeNode = { kind: "sch", title, children: [] };
+  for (const pg of children(schNode, "page")) {
+    const pageName = listName(pg) || "PAGE1";
+    const key = pageIndexKey(schName, pageName, occPath);
+    const pageIndex = pageIndexByKey.get(key);
+    const pageNav: SchNavTreeNode = {
+      kind: "page",
+      title: pageName,
+      occPath,
+      pageIndex,
+    };
+    const pageKids: SchNavTreeNode[] = [];
+    for (const drawn of children(pg, "drawn")) {
+      if (!isHierarchyDrawn(drawn)) continue;
+      const cview = atomChild(drawn, "cview") || "";
+      const ref = atomChild(drawn, "ref") || atomChild(drawn, "nm") || cview;
+      const childOcc =
+        occPath === "/" ? `/${ref}` : `${occPath}/${ref}`;
+      const sub = buildOccSchNode(schMap, pageIndexByKey, cview, childOcc);
+      if (sub) pageKids.push(sub);
+    }
+    if (pageKids.length) pageNav.children = pageKids;
+    out.children!.push(pageNav);
+  }
+  return out;
+}
+
+function buildOccNavTree(
+  root: SList,
+  pageIndexByKey: Map<string, number>
+): { rootSchematic: string; navTree: SchNavTreeNode } | null {
+  const rootSchName = atomChild(root, "root") || "";
+  if (!rootSchName) return null;
+  const schMap = new Map<string, SList>();
+  for (const sch of children(root, "schematic")) {
+    const name = listName(sch);
+    if (name) schMap.set(name, sch);
+  }
+  const navTree = buildOccSchNode(schMap, pageIndexByKey, rootSchName, "/");
+  if (!navTree) return null;
+  return { rootSchematic: rootSchName, navTree };
+}
+
+const PAGE_TOP = 1400;
+
+/** 分区区号。字母为 A 起；ascending 为假时从另一端数。 */
+function zoneLabels(count: number, letters: boolean, ascending: boolean): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < count; i++) {
+    out.push(letters ? String.fromCharCode(65 + (i % 26)) : String(i + 1));
+  }
+  if (!ascending) out.reverse();
+  return out;
+}
+
+/**
+ * sizeinfo → 画布页框。画布单位 10mil；页顶锚在 1400。
+ * 标尺宽 hw/vw 为毫米，换算与 setRuleWidth(mm/25.4*100) 一致。
+ */
+function readPageFrame(pageNode: SList): SchPageDto["frame"] {
+  const info = child(pageNode, "sizeinfo");
+  if (!info) return undefined;
+  const metric = numChild(info, "metric", 0);
+  const sw = numChild(info, "w", 0);
+  const sh = numChild(info, "h", 0);
+  if (!(sw > 0) || !(sh > 0)) return undefined;
+  const mmPerStored = metric ? 0.001 : 0.0254;
+  const pageW = Math.trunc((sw * mmPerStored) / 0.254);
+  const pageH = Math.trunc((sh * mmPerStored) / 0.254);
+  if (pageW <= 0 || pageH <= 0) return undefined;
+  const hCount = Math.max(0, numChild(pageNode, "hcnt", 0));
+  const vCount = Math.max(0, numChild(pageNode, "vcnt", 0));
+  return {
+    x: 0,
+    y: -PAGE_TOP,
+    w: pageW,
+    h: pageH,
+    border: numChild(pageNode, "bdvis", 1) !== 0,
+    zones: numChild(pageNode, "gridvis", 1) !== 0,
+    hCount,
+    vCount,
+    hBand: Math.max(0, Math.round((numChild(pageNode, "hw", 0) * 100) / 25.4)),
+    vBand: Math.max(0, Math.round((numChild(pageNode, "vw", 0) * 100) / 25.4)),
+    hLabels:
+      numChild(pageNode, "hvis", 1) === 0
+        ? []
+        : zoneLabels(hCount, numChild(pageNode, "hchar", 0) !== 0, numChild(pageNode, "hasc", 0) === 0),
+    vLabels:
+      numChild(pageNode, "vvis", 1) === 0
+        ? []
+        : zoneLabels(vCount, numChild(pageNode, "vchar", 0) !== 0, numChild(pageNode, "vasc", 0) === 0),
+  };
 }
 
 function projectPage(
@@ -1422,11 +2038,18 @@ function projectPage(
   fonts: FontTable
 ): SchPageDto {
   const page = emptyPage(title || listName(pageNode) || "PAGE");
+  page.frame = readPageFrame(pageNode);
   addPageGfx(pageNode, page, theme, dark, fonts);
   addWires(pageNode, page, theme);
   addParts(pageNode, cache, page, theme, dark, fonts);
-  addDrawn(pageNode, page, theme, dark);
+  addDrawn(pageNode, page, theme, dark, fonts);
   addSymbolInsts(pageNode, cache, page, theme, dark, fonts);
+  addJunctions(page, theme);
+  const frame = page.frame;
+  if (frame && frame.border) {
+    uniteBox(page, { x: frame.x, y: frame.y });
+    uniteBox(page, { x: frame.x + frame.w, y: frame.y + frame.h });
+  }
   if (page.box) {
     const m = Math.max(40, Math.max(page.box.w, page.box.h) * 0.04);
     page.box = {
@@ -1471,20 +2094,56 @@ export function loadHqschScene(
   }
   const fonts = parseFontTable(root);
   const cache = parseCache(child(root, "cache"), fonts);
-  const pages: SchPageDto[] = [];
+  const schMap = new Map<string, SList>();
   for (const sch of children(root, "schematic")) {
-    const schName = listName(sch);
-    for (const pg of children(sch, "page")) {
-      const title =
-        (schName ? schName + "/" : "") + (listName(pg) || "PAGE");
-      const dto = projectPage(pg, cache, title, theme, dark, fonts);
+    const name = listName(sch);
+    if (name) schMap.set(name, sch);
+  }
+  const baseByKey = new Map<string, SchPageDto>();
+  const pageNodeByKey = new Map<string, SList>();
+  for (const [schName, schNode] of schMap) {
+    for (const pg of children(schNode, "page")) {
+      const pageName = listName(pg) || "PAGE1";
+      const baseKey = `${schName}/${pageName}`;
+      const dto = projectPage(pg, cache, baseKey, theme, dark, fonts);
       if (!dto.box && !dto.prims.length) continue;
+      baseByKey.set(baseKey, dto);
+      pageNodeByKey.set(baseKey, pg);
+    }
+  }
+  const rootSchName = atomChild(root, "root") || "";
+  const pages: SchPageDto[] = [];
+  const pageIndexByKey = new Map<string, number>();
+  if (rootSchName && schMap.has(rootSchName)) {
+    const views: OccView[] = [];
+    collectOccViews(schMap, rootSchName, "/", views);
+    for (const v of views) {
+      const baseKey = `${v.sch}/${v.page}`;
+      const base = baseByKey.get(baseKey);
+      const pgNode = pageNodeByKey.get(baseKey);
+      if (!base || !pgNode) continue;
+      const dto = clonePageDto(base);
+      const occNode = findOccNode(pgNode, v.occPath);
+      if (occNode) applyOccurrence(dto, occNode);
+      dto.baseKey = baseKey;
+      dto.occPath = v.occPath;
+      dto.navTitle = formatNavTitle(v.sch, v.page, v.occPath);
+      dto.title = baseKey;
+      const idx = pages.length;
       pages.push(dto);
+      pageIndexByKey.set(pageIndexKey(v.sch, v.page, v.occPath), idx);
+    }
+  } else {
+    for (const dto of baseByKey.values()) {
+      const idx = pages.length;
+      pages.push(dto);
+      pageIndexByKey.set(dto.title, idx);
     }
   }
   if (!pages.length) {
     throw new Error("HQSch has no drawable pages: " + abs);
   }
+  const occNav = buildOccNavTree(root, pageIndexByKey);
   return {
     fmt: "sch-dto-1",
     version: version || 4,
@@ -1492,6 +2151,8 @@ export function loadHqschScene(
     theme: dark ? "dark" : "light",
     pageCount: pages.length,
     pages,
+    rootSchematic: occNav?.rootSchematic,
+    navTree: occNav?.navTree,
   };
 }
 

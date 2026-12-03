@@ -4985,11 +4985,13 @@ Page({
       if (!this.data.showDesignTrackWidth || this.data.showWidthNameEdit) return;
       var detail = event && event.detail ? event.detail : {};
       if (detail.row && detail.row.name) this.onWidthSelect(event);
-      // 菜单自行将屏幕坐标映射到容器，保留 2 px 的鼠标右下间距。
-      if (!Number.isFinite(detail.globalX) || !Number.isFinite(detail.globalY)) return;
+      // Web 菜单使用视口坐标；桌面宿主继续提供屏幕坐标。
+      var x = detail.clientX == null ? detail.globalX : detail.clientX;
+      var y = detail.clientY == null ? detail.globalY : detail.clientY;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
       this.setData(Object.assign(menuVisibility(""), { showWidthMenu: true,
-        widthMenuX: detail.globalX + 2,
-        widthMenuY: detail.globalY + 2 }));
+        widthMenuX: x + 2,
+        widthMenuY: y + 2 }));
     },
     onWidthMenuVisible(event) {
       if (!(event && event.detail && event.detail.visible)) this.setData({ showWidthMenu: false });
@@ -7079,7 +7081,9 @@ Page({
     onViaPadRightClick(event) {
       if (!this.data.showDesignVia || this.data.viaEditDisabled || this.data.showViaDialog) return;
       var detail = viaDetail(event);
-      if (!Number.isFinite(detail.globalX) || !Number.isFinite(detail.globalY)) return;
+      var x = detail.clientX == null ? detail.globalX : detail.clientX;
+      var y = detail.clientY == null ? detail.globalY : detail.clientY;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
       var selected = this.data.viaPadSelectedNames;
       var target = detail.row && detail.row.name;
       // 右键命中选中行时保留整组，右键命中其他行时只选该行。
@@ -7088,8 +7092,8 @@ Page({
         viaPadSelectedNames: selected,
         showViaPadAddMenu: selected.length === 0,
         showViaPadSelectionMenu: selected.length > 0,
-        viaPadMenuX: detail.globalX + 2,
-        viaPadMenuY: detail.globalY + 2,
+        viaPadMenuX: x + 2,
+        viaPadMenuY: y + 2,
       }));
       renderViaRules(this);
     },

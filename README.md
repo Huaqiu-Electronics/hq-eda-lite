@@ -1,6 +1,6 @@
 # hqpcb-lite
 
-Node.js **独立** HTTP + 会话网关：纯本机打开 `.hqpcb` / `.hqpcbx` / `.HQSch`（version-4 明文 sexpr），自带 PCB / Sch 2D 查看器。**仅 REST**，不依赖 `PCB_V5_Service` / Arrow / RPC / `AiAgentBase`。
+Node.js 22.13 及以上版本（23.x 需 23.4 或更高）的**独立** HTTP + 会话网关：纯本机打开 `.hqpcb` / `.hqpcbx` / `.HQSch`（version-4 明文 sexpr），自带 PCB / Sch 2D 查看器。**仅 REST**，不依赖 `PCB_V5_Service` / Arrow / RPC / `AiAgentBase`。
 
 ## 目录层次
 
@@ -8,7 +8,7 @@ Node.js **独立** HTTP + 会话网关：纯本机打开 `.hqpcb` / `.hqpcbx` / 
 lite/
   bin/hqpcb-lite.ts              # CLI 入口（源）
   dist/                          # tsc + 静态资源（web/pcbview/plugins；不含 samples）
-  pcbview/                       # sync 副本；build 拷入 dist/；monorepo 优先读原始 pcbcloud_view
+  pcbview/                       # 同步上游查看器并应用 Lite 增量同步适配；build 拷入 dist/
   web/app.ts                     # 精简 Canvas 回退（--assets web）；build 拷入 dist/
   samples/04_all_basics.hqpcbx   # 样例板（仅源码树；不进 dist）
   samples/music.HQSch            # 原理图样例 Music（version-4 明文 sexpr）
@@ -114,6 +114,10 @@ hqpcb-lite.cmd --session-mode multi
 | `--session-mode` | `multi` \| `single` |
 | `--board` | 启动时创建首个会话 |
 
+首次编辑时，Node.js 按 `.hqpcbx` 的表头将数据导入内存 SQLite。同一工程的会话共享这份工作库。每次编辑在一个事务内提交，保存时从已提交的表导出 `.hqpcbx`。应用编辑后可按会话查询、预览或导出，调用 `POST /api/pcb/save` 后才更新工程文件。`POST /api/session/{id}/discard` 放弃该工程的全部未保存编辑；关闭最后一个会话也会释放工作副本。直接使用 `path=` 查询读取磁盘版本。
+
+通过会话的 `viewUrl` 打开的查看器在编辑提交后接收 `scene.patch`，按场景版本替换变化的图元。首次加载、版本不连续、保存或放弃时读取完整场景。自建客户端可用 `GET /api/pcb/events?session=<id>&patch=1` 订阅，从首次场景响应的 `X-PCB-Revision` 检查 patch 的 `base`，应用后使用 `revision`。
+
 ### 走线 / 保存
 
 ```bash
@@ -177,7 +181,8 @@ curl -s -X POST localhost:18760/api/session -H 'Content-Type: application/json' 
 | 操作 | 接口和参数 |
 |------|------------|
 | 查器件 | `GET /api/pcb/components`，按 `ref` 位号前缀或 `id` 筛选，可给 `limit` |
-| 放置、移动、旋转、翻面 | `POST /api/pcb/components`，`action=place` 需要 `x,y`。已有器件用完整位号或 ID。新器件传新位号，并用 `symbolDefId` 复用板内封装，或用 `fpt` 路径、`fptXml` 文本导入外部封装。移动用 `action=move`，支持绝对坐标、`dx,dy`、绝对 `angle` 和 `side=top/bottom` |
+| 放置、移动、旋转、翻面 | `POST /api/pcb/components`，`action=place` 需要 `x,y`。已有器件用完整位号或 ID。新器件传新位号，并用 `symbolDefId` 复用板内封装，或用 `fpt` 路径、`fptXml` 文本导入 FPT。也可用 `kicadMod` 传单个 `.kicad_mod` 的完整文本，响应的 `warnings` 给出转换警告及源行列。支持带圆形钻孔和铜焊盘的封装内过孔，随器件变换、克隆并按层跨度导出钻孔。移动用 `action=move`，支持绝对坐标、`dx,dy`、绝对 `angle` 和 `side=top/bottom` |
+| 读取或修改指定实例的引脚及焊盘栈 | `GET /api/pcb/components/footprint?session=…&id=…` 返回局部坐标、引脚 ID、脚号、封装孔 ID、焊盘栈、网络和版本。向同一路径 `POST` 提交 `session,id,revision,changes`，可修改已有引脚的位置、旋转、脚号，或显式删除未连网引脚。`padstacks` 列出栈和分层几何，`padstackChanges` 按栈 ID 和几何 ID 修改，可与引脚修改一并提交。 |
 | 查板内定义 | `GET /api/pcb/metadata` 返回网络、过孔焊盘栈和可复用的封装 |
 | 查过孔 | `GET /api/pcb/vias`，按 `id` 或 `netId` 筛选，可给 `limit` |
 | 增删、移动过孔 | `POST /api/pcb/vias`，`action=add` 需要 `x,y` 和已有网络的 `netId` 或 `net`。可用 `padstackId` 或 `padstack` 选择板内具有居中圆焊盘的镀孔焊盘栈。移动和删除用 `action=move/delete` 和过孔 ID |
@@ -198,6 +203,31 @@ via = c.edit_via({"session": sid, "action": "add", "net": "GND",
                   "x": 17, "y": -4})["via"]
 print(c.list_vias(session=sid, id=via["id"]))
 ```
+
+用同一个会话读出 R1，再把一个引脚沿封装局部 X 轴移动 0.25 mm。写入成功会返回目标实例的新封装定义 ID 和版本；原定义仍可用于放置其他器件。该版本绑定当前会话、器件和整份板文件，并发写入后需重新读取。删除或改号已连网引脚会返回 `409`，整批修改回滚。
+
+```python
+snapshot = c.get_component_footprint(session=sid, id=r1["id"])
+pin = snapshot["pins"][0]
+edited = c.edit_component_footprint({
+    "session": sid, "id": r1["id"], "revision": snapshot["revision"],
+    "changes": [{"id": pin["id"], "x": pin["x"] + 0.25}],
+})
+```
+
+对同一块样例板，下面的调用把 R1 的顶铜矩形焊盘加宽 0.2 mm。实例中引用该栈的引脚共用新尺寸。其他器件仍引用原栈。写入后从返回值获取新栈和几何 ID。
+
+```python
+stack = next(s for s in edited["padstacks"] if s["id"] == edited["pins"][0]["padstackId"])
+top = next(g for g in stack["geometries"] if g["layerId"] == "0" and g["use"] == "1")
+edited = c.edit_component_footprint({
+    "session": sid, "id": r1["id"], "revision": edited["revision"],
+    "padstackChanges": [{"padstackId": stack["id"], "geometryId": top["id"],
+                         "widthMm": top["widthMm"] + 0.2}],
+})
+```
+
+层 ID 指封装定义中的层，器件翻面时映射到对应的物理层。可调整常规焊盘（圆、方形、矩形、长圆、圆角矩形）的宽高，圆和方形须保持等宽高。对于带 `outline` 的异形焊盘，可提交完整局部顶点数组 `[{"x": …, "y": …}, …]` 替换轮廓，单位为毫米，末点自动连回首点。支持单个实心直线轮廓（3–1024 个顶点），包括 KiCad 转出的单轮廓梯形、自定义焊盘及 FPT 的 `Polygon Points` 或绝对 `M/L/Z` 路径。带孔、多轮廓、曲线、描边和自交输入会返回错误。场景显示变换后的铜轮廓，Gerber 使用对应铜层、阻焊层或锡膏层的实际几何。钻孔由栈中的钻孔定义决定。
 
 封装导入覆盖常用贴片与圆孔通孔焊盘，以及线、圆弧、折线、矩形和文字。当前移线支持水平、垂直及 45° 直线段，保留两端锚点。移线会拉断同层同网支线时返回 `409`。
 
@@ -231,3 +261,5 @@ OpenAPI：`/openapi.json`（与仓库内 `openapi.json` 同源生成）。示例
 ### ORM（数据字典）
 
 表名与列元数据在 [`orm/generated/`](orm/generated/)（`VIEW_TABLES` / `TABLE_META`）。过渡 stub 可用 `npm run gen-orm-stub` 从样例 `.hqpcbx` 再生；正式由数据字典导出覆盖同目录。
+
+空间索引在 [`orm/RTreeJS/`](orm/RTreeJS/)，说明见 [`orm/README.md`](orm/README.md)。运行实现为 `RTreeDAO.ts`、`RTreeSQLBuilder.ts`、`RTreeStrategy.ts`；`RTreeDAO` 从 `orm` 导出，默认虚表 `hq_eda_objects_rtree`：空表按 Morton 码打包直写 shadow 表，小批量走 `INSERT OR REPLACE`，大批量优先原地改节点 MBR，纯平移只偏移子树并重聚合祖先。

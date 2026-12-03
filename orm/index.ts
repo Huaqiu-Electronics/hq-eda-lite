@@ -1,8 +1,24 @@
 /**
- * lite ORM 对外入口（codec + generated + load）。
- * generated/ 由数据字典覆盖；业务只经本入口访问表/列元数据。
+ * lite ORM 对外入口（codec + generated + load + RTree）。
+ * generated/ 由数据字典覆盖；业务只经本入口访问表/列元数据与 RTree。
  */
 export * from "./codec/plainText";
 export * from "./generated";
 export { loadHqpcbx, openHqpcb, loadProject } from "./load";
 export type { ProjectTables } from "./load";
+export {
+  RTreeDAO,
+  RTreeError,
+  RTreeBulkUpdateStrategy,
+  RTREE_DEFAULT_TABLE,
+  createRTreeRow,
+  chooseBulkUpdateStrategy,
+} from "./RTreeJS";
+export type {
+  RTreeRow,
+  RTreePointHit,
+  RTreeDynamicSQL,
+  RTreeBatchWriteResult,
+  RTreeDatabase,
+  ObjectNodeRecord,
+} from "./RTreeJS";

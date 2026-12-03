@@ -229,6 +229,40 @@ body {
   0% { transform: translateX(-120%); }
   100% { transform: translateX(420%); }
 }
+.web-hqml-dropdown {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  min-width: 168px;
+  max-height: 90vh;
+  overflow: auto;
+  padding: 4px 0;
+  border: 1px solid var(--hq-table-border);
+  border-radius: 6px;
+  background: var(--hq-surface-elevated);
+  color: var(--hq-text);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .35);
+}
+.web-hqml-dropdown > button {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 6px 12px;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.web-hqml-dropdown > button:enabled:hover,
+.web-hqml-dropdown > button:focus-visible {
+  background: var(--hq-control-hover-bg);
+}
+.web-hqml-dropdown > button:disabled {
+  opacity: .55;
+  cursor: default;
+}
+
 .left:where(:not(.web-hqml-root, .web-hqml-root *)),
 .right:where(:not(.web-hqml-root, .web-hqml-root *)) {
   background: var(--panel);
@@ -369,7 +403,7 @@ body {
   border-top: 0;
   padding: 8px;
   display: flex; flex-direction: column; gap: 10px;
-  background: #1c2026;
+  background: var(--hq-panel-bg, var(--panel));
   color: var(--text);
   min-width: 260px;
 }
@@ -1428,4 +1462,12 @@ body {
 }
 .web-hqml-root .web-hqml-tree-host[data-scrollbar-gutter]::-webkit-scrollbar {
   width: var(--web-tree-scrollbar-width);
+}
+
+/* 焊盘栈内外层滚动容器跟随查看器主题。 */
+[data-pcb-theme="dark"] #panel-browser:has(.padstacks-view),
+[data-pcb-theme="dark"] #panel-browser:has(.padstacks-view) .web-hqml-root,
+[data-pcb-theme="dark"] #panel-browser .padstacks-view .web-hqml-vtable {
+  color-scheme: dark;
+  scrollbar-color: #666e78 var(--hq-surface, #121212);
 }

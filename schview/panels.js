@@ -133,12 +133,91 @@ export function createSchPanels(host) {
   };
 
   /**
-   * 文件树：Design Resources → 文档 →（可选按 / 前缀分组）→ 页。
-   * 标题含 `/` 为 4 层；不含则为 3 层。节点带目录/页图标。
+   * Occurrence Mode：Design Resources → 文档 → 根原理图 → 页 → 子原理图 NAME(/occ) → …
+   * @param {string} fileName
+   * @param {object} doc scene（含 navTree）
+   */
+  function buildFileTreeOcc(fileName, doc) {
+    /** @type {{ id:string, index:number }[]} */
+    const pageIndexRows = [];
+    /** @type {Record<string, number>} */
+    const pageIndexById = {};
+    const nav = doc && doc.navTree;
+    if (!nav) {
+      const legacy = buildFileTreeFlat(fileName, (doc && doc.pages) || []);
+      return { ...legacy, pageIndexById: {} };
+    }
+
+    /**
+     * @param {any} node
+     * @returns {any}
+     */
+    function navToUi(node) {
+      if (!node) return null;
+      if (node.kind === "sch") {
+        const id =
+          "sch_" +
+          String(node.title || "sch")
+            .replace(/[^\w./()-]/g, "_")
+            .replace(/\//g, "_");
+        const kids = (node.children || [])
+          .map((c) => navToUi(c))
+          .filter(Boolean);
+        return {
+          id,
+          title: String(node.title || ""),
+          icon: ICONS.sheet,
+          children: kids.length ? kids : undefined,
+        };
+      }
+      if (node.kind === "page") {
+        const idx =
+          node.pageIndex != null && isFinite(Number(node.pageIndex))
+            ? Number(node.pageIndex)
+            : -1;
+        const leafId = idx >= 0 ? `page_${idx}` : `page_${String(node.title || "PAGE")}`;
+        if (idx >= 0) {
+          pageIndexRows.push({ id: leafId, index: idx });
+          pageIndexById[leafId] = idx;
+        }
+        const kids = (node.children || [])
+          .map((c) => navToUi(c))
+          .filter(Boolean);
+        return {
+          id: leafId,
+          title: String(node.title || "PAGE1"),
+          icon: ICONS.page,
+          children: kids.length ? kids : undefined,
+        };
+      }
+      return null;
+    }
+
+    const schRoot = navToUi(nav);
+    const fileTree = [
+      {
+        id: "design_resources",
+        title: "Design Resources",
+        icon: ICONS.folder,
+        children: [
+          {
+            id: "sch_doc",
+            title: fileName || "Schematic",
+            icon: ICONS.folder,
+            children: schRoot ? [schRoot] : [],
+          },
+        ],
+      },
+    ];
+    return { fileTree, pageIndexRows, pageIndexById };
+  }
+
+  /**
+   * Instance Mode（扁平）：Design Resources → 文档 →（按 sch 名分组）→ 页。
    * @param {string} fileName
    * @param {any[]} pages
    */
-  function buildFileTree(fileName, pages) {
+  function buildFileTreeFlat(fileName, pages) {
     /** @type {Map<string, { id:string, title:string, icon:string, children:any[] }>} */
     const folders = new Map();
     /** @type {any[]} */
@@ -239,9 +318,10 @@ export function createSchPanels(host) {
   function buildTrees(doc, pageIndex) {
     const pages = (doc && doc.pages) || [];
     const fileName = doc && doc.path ? String(doc.path).split(/[/\\]/).pop() : "Schematic";
-    const built = buildFileTree(fileName, pages);
+    const built = buildFileTreeOcc(fileName, doc);
     const fileTree = built.fileTree;
     const pageIndexRows = built.pageIndexRows;
+    const pageIndexById = built.pageIndexById || {};
 
     const page = pages[pageIndex] || pages[0] || { groups: [], title: "" };
     const groups = page.groups || [];
@@ -356,6 +436,7 @@ export function createSchPanels(host) {
       netTreeAll: netTree,
       currentFileId: `page_${Math.max(0, pageIndex)}`,
       pageIndexRows,
+      pageIndexById,
       objIndexRows,
       pageName: pageLeaf || pageTitle,
       pageNo: String((pageIndex | 0) + 1),
@@ -385,8 +466,6 @@ export function createSchPanels(host) {
       setSelectFilters(args) {
         host.setSelectFilters?.(args || {});
       },
-      setPageMeta() {},
-      syncPageMeta() {},
       setGridOptions(args) {
         host.setGridOptions?.(args || {});
       },

@@ -3,6 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   bindPositional,
+  encodeCell,
   parseColumnSpec,
   splitPipe,
 } from "../../orm/codec/plainText";
@@ -59,13 +60,6 @@ export async function withBoardFileLock<T>(
       boardLocks.delete(key);
     }
   }
-}
-
-function encode(value: string): string {
-  return value
-    .replace(/\\/g, "\\\\")
-    .replace(/\n/g, "\\n")
-    .replace(/\|/g, "\\|");
 }
 
 class EditableTable {
@@ -130,7 +124,7 @@ class EditableTable {
           throw boardError(400, "board schema missing column " + k);
       }
       return this.columns
-        .map((c) => (row[c!.name] === c!.def ? "" : encode(row[c!.name])))
+        .map((c) => (row[c!.name] === c!.def ? "" : encodeCell(row[c!.name])))
         .join("|");
     });
   }
@@ -141,8 +135,8 @@ export class BoardEdit {
   private readonly tables = new Map<string, EditableTable>();
   private readonly ids = new Map<string, bigint>();
   private siblingOrder?: Map<string, number>;
-  constructor(text: string) {
-    this.sections = parseSections(text);
+  constructor(source: string | ReturnType<typeof parseSections>) {
+    this.sections = typeof source === "string" ? parseSections(source) : source;
   }
 
   table(name: string) {
@@ -276,9 +270,13 @@ export class BoardEdit {
     return children;
   }
 
-  serialize() {
+  toSections() {
     for (const table of this.tables.values()) table.flush();
-    return serializeSections(this.sections);
+    return this.sections;
+  }
+
+  serialize() {
+    return serializeSections(this.toSections());
   }
 }
 
@@ -293,15 +291,18 @@ export function editBoard<T>(file: string, edit: (board: BoardEdit) => T): T {
   }
   const board = new BoardEdit(fs.readFileSync(target, "utf8"));
   const result = edit(board);
-  const data = board.serialize();
+  writeBoardFile(target, board.serialize());
+  return result;
+}
+
+export function writeBoardFile(target: string, data: string) {
   const tmp = target + "." + randomUUID() + ".tmp";
   try {
-    fs.writeFileSync(tmp, data, { flag: "wx", mode: fs.statSync(target).mode });
+    fs.writeFileSync(tmp, data, { flag: "wx", mode: fs.statSync(target, { throwIfNoEntry: false })?.mode });
     fs.renameSync(tmp, target);
   } finally {
     fs.rmSync(tmp, { force: true });
   }
-  return result;
 }
 
 export function numberArg(value: unknown, name: string) {

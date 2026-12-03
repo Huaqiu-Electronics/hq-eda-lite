@@ -107,7 +107,9 @@ function resolveAssetsDir(flagDir?: string): string {
     return abs;
   }
   const root = liteRoot();
-  // monorepo：直接读 Plugins/.../pcbcloud_view，改原始前端无需再 sync
+  // 共用场景格式，但 Lite 的会话查看器还包含增量同步适配。
+  const pcbview = path.join(root, "pcbview");
+  if (isAssetsDir(pcbview)) return pcbview;
   const upstream = path.join(
     repoRoot(),
     "Plugins",
@@ -118,8 +120,6 @@ function resolveAssetsDir(flagDir?: string): string {
     "pcbcloud_view"
   );
   if (isAssetsDir(upstream)) return upstream;
-  const pcbview = path.join(root, "pcbview");
-  if (isAssetsDir(pcbview)) return pcbview;
   const bundled = path.join(root, "web");
   if (isAssetsDir(bundled)) return bundled;
   throw new Error(

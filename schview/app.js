@@ -139,10 +139,9 @@ let selectFilters = {
   bus: true,
   sheet: true,
 };
-/** @type {{ style:string, electricalSnap:string, graphicSnap:string }} */
+/** @type {{ style:string, graphicSnap:string }} */
 let gridOptions = {
   style: "line",
-  electricalSnap: "1/1",
   graphicSnap: "1/1",
 };
 /** @type {ReturnType<typeof createSchPanels> | null} */
@@ -180,7 +179,9 @@ function groupBounds(page, gid) {
   let maxX = -Infinity;
   let maxY = -Infinity;
   for (const p of page.prims || []) {
-    if ((p.groupId | 0) !== gid) continue;
+    // 接点圆点没有分组，只作标记，不进入任何选中框。
+    if (!p || p.role === "junction") continue;
+    if (typeof p.groupId !== "number" || p.groupId !== gid) continue;
     for (const pt of p.pts || []) {
       if (!pt) continue;
       minX = Math.min(minX, pt.x);
@@ -530,16 +531,13 @@ function setSelectFilters(args) {
 function setGridOptions(args) {
   if (!args || typeof args !== "object") return;
   if (args.style != null) gridOptions.style = String(args.style);
-  if (args.electricalSnap != null) {
-    gridOptions.electricalSnap = String(args.electricalSnap);
-  }
   if (args.graphicSnap != null) gridOptions.graphicSnap = String(args.graphicSnap);
   paint();
 }
 
 function gridPitch() {
   const base = 10;
-  const snap = String(gridOptions.electricalSnap || "1/1");
+  const snap = String(gridOptions.graphicSnap || "1/1");
   if (snap === "1/2") return base / 2;
   if (snap === "1/10") return base / 10;
   return base;
@@ -683,7 +681,8 @@ function currentPage() {
 function updateTitleHud() {
   const page = currentPage();
   const file = doc.path ? doc.path.split(/[/\\]/).pop() : "HQSch";
-  titleEl.textContent = file + " · " + (page.title || "");
+  titleEl.textContent =
+    file + " · " + (page.navTitle || page.title || "");
   setHud(
     t().hud(
       doc.fmt,
@@ -897,6 +896,10 @@ function paintPrim(p) {
       ctx.lineTo(q.x, q.y);
     }
     if (p.closed) ctx.closePath();
+    if (p.filled) {
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
     ctx.strokeStyle = color;
     ctx.lineWidth = strokeWidth(p.width);
     ctx.stroke();
@@ -904,7 +907,11 @@ function paintPrim(p) {
   }
   if (p.kind === "dot" && pts.length >= 1) {
     const c = worldToScreen(pts[0].x, pts[0].y);
-    const r = Math.max(2, strokeWidth(p.width || 1.5));
+    // junction 半径 2 mil，随视图缩放；其它圆点仍按线宽。
+    const r =
+      p.role === "junction"
+        ? Math.max(1.5, 2 * camera.scale)
+        : Math.max(2, strokeWidth(p.width || 1.5));
     ctx.beginPath();
     ctx.arc(c.x, c.y, r, 0, Math.PI * 2);
     ctx.fillStyle = color;
@@ -942,10 +949,107 @@ function paintPrim(p) {
   }
 }
 
+function paintPageFrame(page) {
+  const f = page && page.frame;
+  if (!f || !f.border || !(f.w > 0) || !(f.h > 0)) return;
+  const color = theme === "dark" ? "#c5cad3" : "#111111";
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineJoin = "miter";
+  ctx.setLineDash([]);
+  const strokeRect = (x, y, w, h, lw) => {
+    if (!(w > 0) || !(h > 0)) return;
+    const a = worldToScreen(x, y);
+    const b = worldToScreen(x + w, y + h);
+    ctx.lineWidth = lw;
+    ctx.strokeRect(
+      Math.min(a.x, b.x),
+      Math.min(a.y, b.y),
+      Math.abs(b.x - a.x),
+      Math.abs(b.y - a.y)
+    );
+  };
+  const strokeLine = (x0, y0, x1, y1) => {
+    const a = worldToScreen(x0, y0);
+    const b = worldToScreen(x1, y1);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+  };
+  strokeRect(f.x, f.y, f.w, f.h, 1.25);
+  const hb = Math.max(0, f.hBand || 0);
+  const vb = Math.max(0, f.vBand || 0);
+  if (hb > 0 || vb > 0) {
+    strokeRect(f.x + vb, f.y + hb, f.w - vb * 2, f.h - hb * 2, 1.75);
+  }
+  if (f.zones) {
+    ctx.lineWidth = 1;
+    const hc = f.hCount | 0;
+    const vc = f.vCount | 0;
+    if (hc > 1 && hb > 0) {
+      const dx = f.w / hc;
+      for (let i = 1; i < hc; i++) {
+        const x = f.x + dx * i;
+        strokeLine(x, f.y, x, f.y + hb);
+        strokeLine(x, f.y + f.h - hb, x, f.y + f.h);
+      }
+    }
+    if (vc > 1 && vb > 0) {
+      const dy = f.h / vc;
+      for (let i = 1; i < vc; i++) {
+        const y = f.y + dy * i;
+        strokeLine(f.x, y, f.x + vb, y);
+        strokeLine(f.x + f.w - vb, y, f.x + f.w, y);
+      }
+    }
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const hLabels = f.hLabels || [];
+    const vLabels = f.vLabels || [];
+    if (hb > 0 && hLabels.length) {
+      ctx.font = Math.max(1, hb * camera.scale * 0.55) + "px IBM Plex Sans, sans-serif";
+      const dx = f.w / hLabels.length;
+      for (let i = 0; i < hLabels.length; i++) {
+        const x = f.x + dx * (i + 0.5);
+        let s = worldToScreen(x, f.y + hb / 2);
+        ctx.fillText(String(hLabels[i]), s.x, s.y);
+        s = worldToScreen(x, f.y + f.h - hb / 2);
+        ctx.fillText(String(hLabels[i]), s.x, s.y);
+      }
+    }
+    if (vb > 0 && vLabels.length) {
+      ctx.font = Math.max(1, vb * camera.scale * 0.55) + "px IBM Plex Sans, sans-serif";
+      const dy = f.h / vLabels.length;
+      for (let i = 0; i < vLabels.length; i++) {
+        const y = f.y + dy * (i + 0.5);
+        let s = worldToScreen(f.x + vb / 2, y);
+        ctx.fillText(String(vLabels[i]), s.x, s.y);
+        s = worldToScreen(f.x + f.w - vb / 2, y);
+        ctx.fillText(String(vLabels[i]), s.x, s.y);
+      }
+    }
+  }
+  ctx.restore();
+}
+
+function frameInnerBox(page) {
+  const f = page && page.frame;
+  if (!f || !f.border || !(f.w > 0) || !(f.h > 0)) return null;
+  const hb = Math.max(0, f.hBand || 0);
+  const vb = Math.max(0, f.vBand || 0);
+  const w = f.w - vb * 2;
+  const h = f.h - hb * 2;
+  if (!(w > 0) || !(h > 0)) return null;
+  return { x: f.x + vb, y: f.y + hb, w: w, h: h };
+}
+
 function paintGrid(page) {
   const style = String(gridOptions.style || "line");
   if (style === "none") return;
-  const box = page.box;
+  const inner = frameInnerBox(page);
+  const box = inner || page.box;
   if (!box || !(box.w > 0) || !(box.h > 0)) return;
   let pitch = gridPitch();
   while (pitch * camera.scale < 6) pitch *= 2;
@@ -961,6 +1065,18 @@ function paintGrid(page) {
   const y0 = Math.ceil(minY / pitch) * pitch;
   const color = theme === "dark" ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.12)";
   ctx.save();
+  if (inner) {
+    const a = worldToScreen(inner.x, inner.y);
+    const b = worldToScreen(inner.x + inner.w, inner.y + inner.h);
+    ctx.beginPath();
+    ctx.rect(
+      Math.min(a.x, b.x),
+      Math.min(a.y, b.y),
+      Math.abs(b.x - a.x),
+      Math.abs(b.y - a.y)
+    );
+    ctx.clip();
+  }
   ctx.strokeStyle = color;
   ctx.fillStyle = color;
   ctx.lineWidth = 1;
@@ -1114,6 +1230,7 @@ function paint() {
   ctx.fillRect(0, 0, w, h);
   const page = currentPage();
   paintGrid(page);
+  paintPageFrame(page);
   for (const p of page.prims || []) paintPrim(p);
   paintNoConnectMarkers(page);
   paintSelection(page);
@@ -1125,7 +1242,7 @@ function fillPageSelect() {
   (doc.pages || []).forEach((pg, i) => {
     const opt = document.createElement("option");
     opt.value = String(i);
-    opt.textContent = pg.title || t().pageFallback(i + 1);
+    opt.textContent = pg.navTitle || pg.title || t().pageFallback(i + 1);
     pageSel.appendChild(opt);
   });
   pageSel.value = String(pageIndex);

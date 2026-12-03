@@ -1,7 +1,7 @@
 import { splitPipe } from "../../orm/codec/plainText";
 
-type Section = { header: string; rows: string[]; end: string };
-type Document = {
+export type Section = { header: string; rows: string[]; end: string };
+export type BoardSections = {
   tables: Map<string, Section>;
   lines: (string | Section)[];
   newline: string;
@@ -16,9 +16,9 @@ export function toDbu(mm: number) {
 }
 
 // Keep comments, frame order, line endings and the final newline on round-trip.
-export function parseSections(text: string): Document {
+export function parseSections(text: string): BoardSections {
   const newline = text.includes("\r\n") ? "\r\n" : "\n";
-  const doc: Document = { tables: new Map(), lines: [], newline };
+  const doc: BoardSections = { tables: new Map(), lines: [], newline };
   let current: Section | undefined;
   let name = "";
   for (const line of text.split(/\r?\n/)) {
@@ -43,7 +43,7 @@ export function parseSections(text: string): Document {
   return doc;
 }
 
-export function serializeSections(doc: Document) {
+export function serializeSections(doc: BoardSections) {
   const output: string[] = [];
   for (const line of doc.lines) {
     if (typeof line === "string") output.push(line);

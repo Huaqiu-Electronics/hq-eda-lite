@@ -135,6 +135,24 @@ class HqpcbLiteClient:
         payload = None
         return self._request("DELETE", path, json_body=payload, **kwargs)
 
+    def discard_board_edits(self, id: str, **kwargs: Any) -> Any:
+        """放弃同一工程全部未保存修改，所有共享会话恢复磁盘版本 (POST /api/session/{id}/discard)."""
+        path = "/api/session/{id}/discard".replace("{id}", quote(str(id), safe=""))
+        payload = None
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def undo_board_edit(self, id: str, **kwargs: Any) -> Any:
+        """撤销同一工程最近一步未保存编辑并增量刷新视图 (POST /api/session/{id}/undo)."""
+        path = "/api/session/{id}/undo".replace("{id}", quote(str(id), safe=""))
+        payload = None
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def redo_board_edit(self, id: str, **kwargs: Any) -> Any:
+        """重做同一工程最近一次撤销的编辑并增量刷新视图 (POST /api/session/{id}/redo)."""
+        path = "/api/session/{id}/redo".replace("{id}", quote(str(id), safe=""))
+        payload = None
+        return self._request("POST", path, json_body=payload, **kwargs)
+
     def export_session_html(self, id: str, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
         """导出单一自包含 HTML（PCB 或 Sch） (POST /api/session/{id}/export/html)."""
         path = "/api/session/{id}/export/html".replace("{id}", quote(str(id), safe=""))
@@ -189,12 +207,14 @@ class HqpcbLiteClient:
         payload = None
         return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
 
-    def get_events(self, session: Optional[str] = None, **kwargs: Any) -> Any:
+    def get_events(self, session: Optional[str] = None, patch: Optional[str] = None, **kwargs: Any) -> Any:
         """SSE 事件流 (GET /api/pcb/events)."""
         path = "/api/pcb/events"
         q: Dict[str, str] = {}
         if session is not None:
             q["session"] = str(session)
+        if patch is not None:
+            q["patch"] = str(patch)
         payload = None
         return self._request("GET", path, query=q, json_body=payload, **kwargs)
 
@@ -265,6 +285,21 @@ class HqpcbLiteClient:
         payload = None
         return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
 
+    def get_component_footprint(self, session: str, id: str, **kwargs: Any) -> Any:
+        """读取器件实例的引脚、焊盘栈和分层几何 (GET /api/pcb/components/footprint)."""
+        path = "/api/pcb/components/footprint"
+        q: Dict[str, str] = {}
+        q["session"] = str(session)
+        q["id"] = str(id)
+        payload = None
+        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+
+    def edit_component_footprint(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """按版本原子写回指定实例的封装引脚、焊盘尺寸和轮廓 (POST /api/pcb/components/footprint)."""
+        path = "/api/pcb/components/footprint"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
     def list_components(self, session: Optional[str] = None, id: Optional[str] = None, path: Optional[str] = None, ref: Optional[str] = None, limit: Optional[str] = None, **kwargs: Any) -> Any:
         """查询器件实例 (GET /api/pcb/components)."""
         endpoint = "/api/pcb/components"
@@ -283,7 +318,7 @@ class HqpcbLiteClient:
         return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
 
     def edit_component(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
-        """放置、导入新封装、平移、旋转或翻面器件 (POST /api/pcb/components)."""
+        """放置、导入新封装、平移、旋转、翻面、取消放置或删除器件 (POST /api/pcb/components)."""
         path = "/api/pcb/components"
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
@@ -320,6 +355,12 @@ class HqpcbLiteClient:
     def post_api_pcb_track(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
         """增加走线（.hqpcbx） (POST /api/pcb/track)."""
         path = "/api/pcb/track"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def post_api_pcb_import_kicad(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """导入 KiCad PCB → hqpcbx 并打开会话 (POST /api/pcb/import/kicad)."""
+        path = "/api/pcb/import/kicad"
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 

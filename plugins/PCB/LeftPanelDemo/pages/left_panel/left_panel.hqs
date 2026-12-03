@@ -487,8 +487,8 @@ function showLayerSystemMenu(page, items, detail, onResult) {
   }
   var d = detail || {};
   var opts = { items: listOf(items) };
-  var gx = Number(d.globalX);
-  var gy = Number(d.globalY);
+  var gx = Number(d.clientX == null ? d.globalX : d.clientX);
+  var gy = Number(d.clientY == null ? d.globalY : d.clientY);
   if (isFinite(gx) && isFinite(gy)) {
     opts.x = Math.round(gx);
     opts.y = Math.round(gy);

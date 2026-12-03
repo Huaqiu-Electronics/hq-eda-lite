@@ -1,0 +1,6 @@
+clipper.cjs is the unmodified clipper.js from clipper-lib 6.4.2 (CommonJS).
+Source: https://registry.npmjs.org/clipper-lib/-/clipper-lib-6.4.2.tgz
+Upstream: https://github.com/junmer/clipper-lib
+Archive integrity: sha512-knglhjQX5ihNj/XCIs6zCHrTemdvHY3LPZP9XB2nq2/3igyYMFueFXtfp84baJvEE+f8pO1ZS4UVeEgmLnAprQ==
+See LICENSE-clipper.txt and the copyright notices in clipper.cjs.
+The bundled JSBN code by Tom Wu has its own license in LICENSE-jsbn.txt.

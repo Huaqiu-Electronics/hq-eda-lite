@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { DOMParser, type Element } from "@xmldom/xmldom";
+import type { Element } from "@xmldom/xmldom";
 import { validateFootprintPath } from "../infra/paths";
 import { BoardEdit, Row, boardError, dbu } from "./boardEdit";
+import { outlineFields, parsePadOutline } from "./padOutline";
 import { addGraphics } from "./footprintGraphics";
 import {
   attr,
@@ -10,12 +11,14 @@ import {
   elements,
   layerId,
   optionalAttr,
+  parseFootprintXml,
   units,
 } from "./footprintXml";
+import { footprintViaIds, hasStoredFootprintVias } from "./footprintVias";
 import { instantiateSymbol } from "./instantiateSymbol";
 import { conductorLayers } from "./layerSpan";
 
-const MAX_FPT_BYTES = 10 * 1024 * 1024;
+export const MAX_FPT_BYTES = 10 * 1024 * 1024;
 
 function normalizeShape(raw: string): { shapeClass: string; geomType: string } {
   if (raw === "circle" || raw === "round") {
@@ -39,40 +42,11 @@ export function importFootprintXml(
   ref: string,
   fallbackName = "Footprint",
 ): Row {
-  if (/<!(?:DOCTYPE|ENTITY)\b/i.test(xml)) {
-    throw boardError(400, "DOCTYPE and ENTITY declarations are not allowed in FPT XML");
-  }
-
-  const parseErrors: string[] = [];
-  let doc;
-  try {
-    doc = new DOMParser({
-      onError(level, msg) {
-        if (level === "error" || level === "fatalError") {
-          parseErrors.push(String(msg));
-        }
-      },
-    }).parseFromString(xml, "application/xml");
-  } catch (error) {
-    throw boardError(
-      400,
-      "invalid FPT XML: " + (error instanceof Error ? error.message : String(error)),
-    );
-  }
-  if (parseErrors.length || !doc?.documentElement) {
-    throw boardError(
-      400,
-      "invalid FPT XML: " + (parseErrors[0] || "missing root element"),
-    );
-  }
-  const root = doc.documentElement;
-  if (root.tagName !== "Footprint") {
-    throw boardError(400, "expected FPT Footprint root element");
-  }
-
+  const root = parseFootprintXml(xml);
+  const vias = footprintViaIds(root);
   const existing = board
     .rows("symbol_def")
-    .find((r) => r.raw_definition === xml);
+    .find((r) => r.raw_definition === xml && hasStoredFootprintVias(board, r.id, vias));
   if (existing) {
     return instantiateSymbol(board, existing.id, ref);
   }
@@ -114,6 +88,7 @@ export function importFootprintXml(
       w: number;
       h: number;
       shape: string;
+      drilled: boolean;
       from: string;
       to: string;
     }
@@ -326,7 +301,10 @@ export function importFootprintXml(
           continue;
         }
 
-        const { shapeClass, geomType } = normalizeShape(rawShape);
+        const polygon = rawShape === "shape_symbol" ? outlineFields(parsePadOutline(pad, su)) : undefined;
+        const { shapeClass, geomType } = polygon
+          ? { shapeClass: polygon.shape_class, geomType: polygon.geometry_type }
+          : normalizeShape(rawShape);
         const rawDia = optionalAttr(pad, "Diameter");
         const rawW = optionalAttr(pad, "Width");
         const rawH = optionalAttr(pad, "Height");
@@ -334,7 +312,10 @@ export function importFootprintXml(
         let wMm: number;
         let hMm: number;
         let cornerMm = attr(pad, "CornerRadius", 0) * su;
-        if (
+        if (polygon) {
+          wMm = Number(polygon.width_mm) / 1e6;
+          hMm = Number(polygon.height_mm) / 1e6;
+        } else if (
           !required &&
           rawDia === undefined &&
           rawW === undefined &&
@@ -397,18 +378,22 @@ export function importFootprintXml(
             raw_vx_item: pad.toString(),
             geometry_type: geomType,
             shape_class: shapeClass,
+            ...(polygon && { raw_geom_json: polygon.raw_geom_json }),
             pad_use_type: padUseType,
           });
           board.addNode(gid, node);
         }
         if (!mask && padUseType === "1" && !stacks.has(stackName)) {
-          stacks.set(stackName, { id, w: wMm, h: hMm, shape: shapeClass, from, to });
+          stacks.set(stackName, {
+            id, w: wMm, h: hMm, shape: shapeClass, drilled: dbu(drillDiaMm) > 0, from, to,
+          });
         }
       }
     }
   }
 
-  for (const pin of elements(root, "Pin")) {
+  for (const pin of [...elements(root, "Pin"), ...vias.keys()]) {
+    const viaId = vias.get(pin);
     const rawMech = (
       pin.getAttribute("IsMechanical") ??
       pin.getAttribute("Mechanical") ??
@@ -421,8 +406,8 @@ export function importFootprintXml(
     }
     const isMechanical = rawMech === "true" || rawMech === "1";
     const isMech = isMechanical ? "1" : "0";
-    const pinNumber = (pin.getAttribute("Number") || "").trim();
-    if (!pinNumber && !isMechanical) {
+    const pinNumber = viaId ? "" : (pin.getAttribute("Number") || "").trim();
+    if (!viaId && !pinNumber && !isMechanical) {
       throw boardError(400, "FPT Pin missing Number");
     }
     const padstackName = (pin.getAttribute("Padstack") || "").trim();
@@ -430,10 +415,13 @@ export function importFootprintXml(
     if (!s) {
       throw boardError(400, "unknown FPT pin padstack: " + padstackName);
     }
+    if (viaId && !s.drilled) {
+      throw boardError(400, "FPT Via requires a drilled padstack: " + padstackName);
+    }
     const x = String(dbu(attr(pin, "OriginX", 0) * unit));
     const y = String(dbu(attr(pin, "OriginY", 0) * unit));
     const rot = String(attr(pin, "Rotation", 0));
-    const pinName = (pin.getAttribute("Name") || pinNumber).trim();
+    const pinName = viaId ? "" : (pin.getAttribute("Name") || pinNumber).trim();
     const id = board.nextId("symbol_pin_def", 3);
     board.table("symbol_pin_def").add({
       id,
@@ -445,6 +433,7 @@ export function importFootprintXml(
       rotation_deg: rot,
       is_mechanical: isMech,
       raw_pin_obj: JSON.stringify({
+        ...(viaId && { isVia: true, viaId }),
         widthMm: s.w,
         heightMm: s.h,
         shape: s.shape,
@@ -519,6 +508,13 @@ export function importFootprint(
   }
 
   if (symbolId !== undefined) {
+    const symbol = board.rows("symbol_def").find((row) => row.id === symbolId);
+    if (symbol && /<Via[\s/>]/.test(symbol.raw_definition)) {
+      const vias = footprintViaIds(parseFootprintXml(symbol.raw_definition));
+      if (!hasStoredFootprintVias(board, symbolId, vias)) {
+        throw boardError(409, "stored footprint is missing Via definitions; reimport the source FPT");
+      }
+    }
     return instantiateSymbol(board, symbolId, cleanRef);
   }
   if (source.fptXml !== undefined) {

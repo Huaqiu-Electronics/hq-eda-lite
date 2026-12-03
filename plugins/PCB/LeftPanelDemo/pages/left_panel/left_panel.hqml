@@ -37,7 +37,7 @@
               <img class="eye-cell eye-icon" style="width:12px;height:8px" src="{{ allVisible ? layerVisibilityOpenIcon : layerVisibilityCloseIcon }}" on-click="toggleAllVisible" />
               <div class="all-label" style="width:30px;height:22px">{{ allLabel }}</div>
             </div>
-            <div class="all-fill-actions">
+            <div class="all-fill-actions" data-active-fill="{{ fillMode }}">
               <img class="fill-cell fill-icon" style="width:14px;height:14px" src="icons/NotFilled.png" on-click="setAllFillMode" data-fill-mode="outline" />
               <img class="fill-cell fill-icon" style="width:14px;height:14px" src="icons/ColorBlockFilling.png" on-click="setAllFillMode" data-fill-mode="solid" />
               <img class="fill-cell fill-icon" style="width:14px;height:14px" src="icons/LineGridFilling.png" on-click="setAllFillMode" on-rightclick="openFillStyleDialog" data-fill-mode="hatch" />

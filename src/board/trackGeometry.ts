@@ -2,21 +2,13 @@ import {
   bezier2Points,
   bezier3Points,
   parseControl2,
-} from "../export/geomSample";
-import { BoardEdit, Row, boardError } from "./boardEdit";
+} from "../geometry/bezier";
+import type { Row } from "./boardEdit";
 
 export type Point = { x: number; y: number };
 
-export type AffectedTrackSummary = {
-  pathId: string;
-  layer: number;
-  segmentIds: string[];
-  addedSegmentIds: string[];
-  start: [number, number];
-  end: [number, number];
-};
-
 export type PadProjection = {
+  outline?: Point[];
   x: number;
   y: number;
   w: number;
@@ -184,11 +176,22 @@ export function distPointToPadLocal(
   return Math.hypot(Math.max(0, Math.abs(lx) - hw), Math.max(0, Math.abs(ly) - hh));
 }
 
+function outlineDistance(p: Point, points: Point[], end?: Point) {
+  let inside = false, distance = Infinity;
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i], b = points[(i + 1) % points.length];
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < a.x + (p.y-a.y)*(b.x-a.x)/(b.y-a.y)) inside = !inside;
+    distance = Math.min(distance, end ? segmentDistance(p, end, a, b) : distPointToSegment(p.x,p.y,a.x,a.y,b.x,b.y));
+  }
+  return inside ? 0 : distance;
+}
+
 export function distPointToPad(
   px: number,
   py: number,
   pad: PadProjection,
 ): number {
+  if (pad.outline) return outlineDistance({ x: px, y: py }, pad.outline);
   const deg = ((pad.angle % 360) + 360) % 360;
   const rad = (deg * Math.PI) / 180;
   const dx = px - pad.x;
@@ -251,6 +254,7 @@ export function distSegmentToPad(
   b: Point,
   pad: PadProjection,
 ): number {
+  if (pad.outline) return outlineDistance(a, pad.outline, b);
   const deg = ((pad.angle % 360) + 360) % 360;
   const rad = (deg * Math.PI) / 180;
   const cos = Math.cos(rad);
@@ -349,11 +353,9 @@ function segmentToPolylineDistance(
   return minD;
 }
 
-export function distSegmentToTraceSegment(
-  a: Point,
-  b: Point,
+function sampleTracePolyline(
   seg: Row,
-): number | null {
+): { xs: number[]; ys: number[]; err: number } | null {
   const st = Number(seg.segment_type || 1);
   const x1 = Number(seg.x1_mm);
   const y1 = Number(seg.y1_mm);
@@ -364,12 +366,12 @@ export function distSegmentToTraceSegment(
   const cw = Number(seg.clockwise) !== 0;
 
   if (st === 0 || st === 1) {
-    return segmentDistance(a, b, { x: x1, y: y1 }, { x: x2, y: y2 });
+    return { xs: [x1, x2], ys: [y1, y2], err: 0 };
   }
   if (st === 2 || (st === 3 && !hasEllipticParams(seg.raw_geom_json))) {
     const { r1, r2, r, a0, delta } = arcSweep(x1, y1, x2, y2, cx, cy, cw);
     if (r <= 1e-9) {
-      return segmentDistance(a, b, { x: x1, y: y1 }, { x: x2, y: y2 });
+      return { xs: [x1, x2], ys: [y1, y2], err: 0 };
     }
     const steps = 64;
     const xs = new Array<number>(steps + 1);
@@ -383,17 +385,16 @@ export function distSegmentToTraceSegment(
     ys[0] = y1;
     xs[steps] = x2;
     ys[steps] = y2;
-    const minD = segmentToPolylineDistance(a, b, xs, ys);
     const err =
       r * (1 - Math.cos(Math.abs(delta) / (2 * steps))) + Math.abs(r1 - r2);
-    return Math.max(0, minD - err);
+    return { xs, ys, err };
   }
   if (st === 4) {
     const steps = 64;
     const poly = bezier2Points(x1, y1, cx, cy, x2, y2, steps);
     const err =
       Math.hypot(x1 - 2 * cx + x2, y1 - 2 * cy + y2) / (4 * steps * steps);
-    return Math.max(0, segmentToPolylineDistance(a, b, poly.xs, poly.ys) - err);
+    return { ...poly, err };
   }
   if (st === 5) {
     const steps = 64;
@@ -408,95 +409,54 @@ export function distSegmentToTraceSegment(
           Math.hypot(cx - 2 * c2x + x2, cy - 2 * c2y + y2),
         )) /
       (4 * steps * steps);
-    return Math.max(0, segmentToPolylineDistance(a, b, poly.xs, poly.ys) - err);
+    return { ...poly, err };
   }
   return null;
 }
 
-export function routeSegments(board: BoardEdit, path: Row): Row[] {
-  const table = board.table("trace_segment");
-  return Array.from(board.children(path.id))
-    .flatMap((id) => table.lookup("id", id))
-    .sort((a, b) => Number(a.seq_no) - Number(b.seq_no));
+export function distSegmentToTraceSegment(
+  a: Point,
+  b: Point,
+  seg: Row,
+): number | null {
+  const poly = sampleTracePolyline(seg);
+  if (!poly) return null;
+  return Math.max(0, segmentToPolylineDistance(a, b, poly.xs, poly.ys) - poly.err);
 }
 
-// Replace one straight segment, retaining its ID for the first leg and the path ID for every leg.
-export function replaceSegment(
-  board: BoardEdit,
-  path: Row,
-  segment: Row,
-  points: Point[],
-): Row[] {
-  const nodes = board.table("object_node");
-  const parent = nodes.lookup("object_id", path.id)[0];
-  if (!parent || Number(segment.segment_type || 1) !== 1) {
-    throw boardError(409, "expected an owned straight segment");
+export function distTraceSegmentToPad(
+  seg: Row,
+  pad: PadProjection,
+): number | null {
+  const poly = sampleTracePolyline(seg);
+  if (!poly) return null;
+  let minD = Infinity;
+  for (let i = 0; i < poly.xs.length - 1; i++) {
+    const d = distSegmentToPad(
+      { x: poly.xs[i], y: poly.ys[i] },
+      { x: poly.xs[i + 1], y: poly.ys[i + 1] },
+      pad,
+    );
+    if (d < minD) minD = d;
   }
-  const segments = routeSegments(board, path);
-  const index = segments.indexOf(segment);
-  if (index < 0) {
-    throw boardError(409, "segment not on path");
+  return Number.isFinite(minD) ? Math.max(0, minD - poly.err) : null;
+}
+
+export function distTraceSegments(segA: Row, segB: Row): number | null {
+  const polyA = sampleTracePolyline(segA);
+  const polyB = sampleTracePolyline(segB);
+  if (!polyA || !polyB) return null;
+  let minD = Infinity;
+  for (let i = 0; i < polyA.xs.length - 1; i++) {
+    const d = segmentToPolylineDistance(
+      { x: polyA.xs[i], y: polyA.ys[i] },
+      { x: polyA.xs[i + 1], y: polyA.ys[i + 1] },
+      polyB.xs,
+      polyB.ys,
+    );
+    if (d < minD) minD = d;
   }
-  if (!nodes.lookup("object_id", segment.id)[0]) {
-    throw boardError(409, "segment missing object_node");
-  }
-  if (points.length < 2) {
-    throw boardError(400, "replaceSegment requires at least 2 points");
-  }
-  const legs: Row[] = [];
-  for (let i = 1; i < points.length; i++) {
-    const a = points[i - 1];
-    const b = points[i];
-    if (a.x === b.x && a.y === b.y) {
-      throw boardError(409, "edit would collapse a track segment");
-    }
-    const leg =
-      i === 1
-        ? segment
-        : board.table("trace_segment").add({
-            ...segment,
-            id: board.nextId("trace_segment", 31),
-          });
-    Object.assign(leg, {
-      segment_type: "1",
-      x1_mm: String(a.x),
-      y1_mm: String(a.y),
-      x2_mm: String(b.x),
-      y2_mm: String(b.y),
-      cx_mm: "0",
-      cy_mm: "0",
-      radius_mm: "0",
-      clockwise: "0",
-    });
-    if (i > 1) board.addNode(leg.id, parent.id);
-    legs.push(leg);
-  }
-  segments.splice(index, 1, ...legs);
-  const order = segments
-    .map((r) => nodes.lookup("object_id", r.id)[0])
-    .map((n) => (n ? Number(n.sort_order) : 0))
-    .sort((a, b) => a - b);
-  segments.forEach((r, i) => {
-    const node = nodes.lookup("object_id", r.id)[0];
-    if (node) node.sort_order = String(order[i]);
-    r.seq_no = String(i);
-  });
-  Object.assign(path, {
-    segment_count: String(segments.length),
-    x1_mm: segments[0].x1_mm,
-    y1_mm: segments[0].y1_mm,
-    x2_mm: segments[segments.length - 1].x2_mm,
-    y2_mm: segments[segments.length - 1].y2_mm,
-  });
-  const owned = board.children(path.id);
-  for (const endpoint of board
-    .rows("trace_path_endpoint")
-    .filter((r) => owned.has(r.id))) {
-    const role = String(endpoint.endpointRole || "").toLowerCase();
-    if (role !== "start" && role !== "end") continue;
-    const first = role === "start";
-    endpoint.xMm = String(Number(first ? path.x1_mm : path.x2_mm) / 1e6);
-    endpoint.yMm = String(Number(first ? path.y1_mm : path.y2_mm) / 1e6);
-  }
-  return legs;
+  return Number.isFinite(minD)
+    ? Math.max(0, minD - polyA.err - polyB.err)
+    : null;
 }

@@ -33,14 +33,6 @@
             <button class="seg-btn" style="width:40px" selected="{{ gridStyleNone }}" on-click="setGridStyle" data-style="none">{{ styleNone }}</button>
           </div>
         </div>
-        <div class="field-row" style="display:flex;align-items:center">
-          <span class="field-label field-label-wide">{{ electricalSnapLabel }}</span>
-          <div class="seg" style="display:flex">
-            <button class="seg-btn" style="width:40px" selected="{{ electricalSnap11 }}" on-click="setElectricalSnap" data-snap="1/1">1/1</button>
-            <button class="seg-btn" style="width:40px" selected="{{ electricalSnap12 }}" on-click="setElectricalSnap" data-snap="1/2">1/2</button>
-            <button class="seg-btn" style="width:44px" selected="{{ electricalSnap110 }}" on-click="setElectricalSnap" data-snap="1/10">1/10</button>
-          </div>
-        </div>
       </div>
     </div>
 
@@ -108,11 +100,11 @@
         <div class="section-body" hq-if="pageExpanded">
           <div class="field-row" style="display:flex;align-items:center">
             <span class="field-label">{{ nameLabel }}</span>
-            <input class="field-input" type="text" hq-model="pageName" />
+            <span class="field-value">{{ pageName }}</span>
           </div>
           <div class="field-row" style="display:flex;align-items:center">
             <span class="field-label">{{ pageNoLabel }}</span>
-            <input class="field-input field-input-sm" type="number" hq-model="pageNo" />
+            <span class="field-value">{{ pageNo }}</span>
           </div>
           <div class="field-row" style="display:flex;align-items:center">
             <span class="field-label">{{ pageCountLabel }}</span>

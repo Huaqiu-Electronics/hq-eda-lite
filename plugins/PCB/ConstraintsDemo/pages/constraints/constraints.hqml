@@ -96,7 +96,6 @@
       <div class="menu-item menu-item-export" on-click="openToolbarMenu" data-menu="export">Export</div>
       <div class="menu-item menu-item-query" on-click="openToolbarMenu" data-menu="query">Query</div>
     </div>
-     <div class="toolbar-middle"> </div>
     <div class="toolbar-right">
       <span class="priority-link">Clearance priority</span>
       <image class="toolbar-priority-icon" src="icons/about.png" on-click="onPriorityIconClick" />
@@ -673,14 +672,14 @@
                 </div>
               </div>
               <div class="list-box design-table-surface qualified-padstack-list">
-                <virtual-table class="dark-virtual-table" items="viaPadRows" row-key="id" row-height="22" header-visible="false" selection-mode="multiple" selection-checkboxes="false" style="width:219px;height:90px" on-selection-change="onViaPadSelectionChange" on-cell-rightclick="onViaPadRightClick" on-body-rightclick="onViaPadRightClick">
+                <virtual-table class="dark-virtual-table" items="viaPadRows" row-key="id" row-height="22" header-visible="false" selection-mode="multiple" selection-checkboxes="false" style="width:219px;height:76px" on-selection-change="onViaPadSelectionChange" on-cell-rightclick="onViaPadRightClick" on-body-rightclick="onViaPadRightClick">
                   <table-column field="name" title=" " width="219" />
                 </virtual-table>
               </div>
               <div class="section-title qualified-via-title">Qualified via</div>
               <div class="v4-icon-button qualified-via-add" on-click="onViaAdd"><img class="v4-action-icon" src="icons/rule_down.png" /></div>
               <div class="list-box design-table-surface qualified-via-list">
-                <virtual-table class="dark-virtual-table" items="viaQualifiedRows" row-key="id" row-height="22" header-visible="false" selection-mode="single" selection-checkboxes="false" style="width:219px;height:90px" on-cell-click="onViaClick">
+                <virtual-table class="dark-virtual-table" items="viaQualifiedRows" row-key="id" row-height="22" header-visible="false" selection-mode="single" selection-checkboxes="false" style="width:219px;height:76px" on-cell-click="onViaClick">
                   <table-column field="name" title=" " width="219" />
                 </virtual-table>
               </div>
@@ -693,7 +692,7 @@
                 <div class="v4-icon-button bb-delete-icon" on-click="onViaBbDelete"><img class="v4-action-icon" src="icons/rule_delete.png" /></div>
               </div>
               <div class="design-table-surface via-bb-table-wrap">
-                <virtual-table class="dark-virtual-table" items="designViaRows" dynamic-columns="viaBbColumns" row-height="24" style="width:611px;height:240px" row-key="id" selection-mode="single" selection-checkboxes="false" resizable-columns="true" header-font-bold="false" on-cell-edit="onViaBbEdit" on-cell-click="onViaBbClick" />
+                <virtual-table class="dark-virtual-table" items="designViaRows" dynamic-columns="viaBbColumns" row-height="24" style="width:611px;height:212px" row-key="id" selection-mode="single" selection-checkboxes="false" resizable-columns="true" header-font-bold="false" on-cell-edit="onViaBbEdit" on-cell-click="onViaBbClick" />
               </div>
             </div>
             <div class="padstack-detail-panel">

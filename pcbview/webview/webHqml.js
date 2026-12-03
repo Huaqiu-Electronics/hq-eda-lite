@@ -68,6 +68,8 @@ function parsePageYamlData(text) {
   const lines = String(text || '').split(/\r?\n/)
   let inData = false
   let dataIndent = -1
+  let fieldIndent = -1
+  let listKey = ''
   for (const raw of lines) {
     if (!raw.trim() || raw.trim().startsWith('#')) continue
     const indent = raw.match(/^\s*/)[0].length
@@ -80,13 +82,18 @@ function parsePageYamlData(text) {
       continue
     }
     if (indent <= dataIndent) break
-    // 跳过 data 下嵌套块（i18n: / 列表）
-    if (trimmed.endsWith(':') && !trimmed.includes(': ')) continue
-    if (trimmed.startsWith('-')) continue
+    if (fieldIndent < 0) fieldIndent = indent
+    // 读取 data 的直属标量列表，跳过嵌套对象和更深层的字段。
+    if (indent > fieldIndent) {
+      const item = listKey && /^-\s+(.+)$/.exec(trimmed)
+      if (item) (out[listKey] ||= []).push(item[1].replace(/^(["'])(.*)\1$/, '$2'))
+      continue
+    }
     const m = trimmed.match(/^([^:]+):\s*(.*)$/)
     if (!m) continue
     const key = m[1].trim()
     let val = m[2].trim()
+    listKey = val === '' ? key : ''
     if (
       (val.startsWith('"') && val.endsWith('"')) ||
       (val.startsWith("'") && val.endsWith("'"))
@@ -343,6 +350,150 @@ function expandAncestorsOf(nodes, nodeKey, childrenField, currentKey, expanded, 
   walk(nodes, [])
 }
 
+/** @param {MouseEvent} event 原生鼠标事件；同时提供宿主菜单与页面菜单使用的坐标。 */
+function pointerDetail(event) {
+  return {
+    globalX: event.screenX, globalY: event.screenY,
+    clientX: event.clientX, clientY: event.clientY,
+    pageX: event.pageX, pageY: event.pageY,
+    ctrlKey: event.ctrlKey, shiftKey: event.shiftKey,
+    altKey: event.altKey, metaKey: event.metaKey,
+  }
+}
+
+/**
+ * 把 HQML 填充预览绑定为 Web 重复条纹；网格叠加垂直方向的第二组条纹。
+ * @param {HTMLElement} el 预览图元，尺寸由页面样式指定。
+ * @param {object} attrs 模式及角度、间距、线宽、颜色绑定。
+ * @param {object} data 当前页面模型；重绘时重新解析绑定。
+ */
+function paintFillPatternPreview(el, attrs, data) {
+  const read = (key) => pathGet(data, attrs[key]) ?? attrExpr(attrs[key] || '', data)
+  const angle = Number(read('angle')) || 0
+  const width = Math.max(1, Number(read('line-width')) || 1)
+  // 预览至少留出 1px 空隙，让线或网格与实填色块保持可辨识。
+  const period = Math.max(width + 1, Number(read('pitch')) || 5)
+  const color = read('color') || 'currentColor'
+  const stripes = (degrees) =>
+    `repeating-linear-gradient(${degrees}deg, ${color} 0 ${width}px, transparent ${width}px ${period}px)`
+  el.style.backgroundImage = attrs.mode === 'hatch' || attrs.mode === 'grid'
+    ? [stripes(angle), stripes(angle + 90)].join(', ')
+    : stripes(angle)
+}
+
+/**
+ * 转发声明的右键事件；详情为空时让原生事件继续传播。
+ * @param {HTMLElement} el 接收原生事件的元素。
+ * @param {string} handler HQS 方法名。
+ * @param {Function} callHandler 页面方法派发器。
+ * @param {Function} describe 返回控件详情或 null。
+ * @param {HTMLElement} [currentTarget=el] HQS 事件所属控件。
+ */
+function bindContextMenu(el, handler, callHandler, describe, currentTarget = el) {
+  if (!handler) return
+  el.addEventListener('contextmenu', (event) => {
+    const detail = describe(event)
+    if (!detail) return
+    event.preventDefault()
+    event.stopPropagation()
+    callHandler(handler, {
+      currentTarget,
+      target: event.target,
+      detail: { ...pointerDetail(event), ...detail },
+    })
+  })
+}
+
+/**
+ * 给获准编辑的表格单元格绑定就地编辑，返回可在关闭表格前调用的提交函数。
+ * @param {HTMLTableCellElement} cell 编辑目标。
+ * @param {*} value 原始值。
+ * @param {{editorType?: string, editorOptions?: string[]}} column 编辑器配置。
+ * @param {(value: string) => void} commit 仅在值有效且改变时向页面提交。
+ * @returns {{start: () => void, finish: () => void}} 启动或结束编辑；重复结束无操作。
+ */
+function bindCellEditor(cell, value, column, commit) {
+  const original = String(value ?? '')
+  let finish = null
+  cell.tabIndex = 0
+  cell.style.cursor = 'text'
+  const start = () => {
+    if (finish) return
+    const type = column.editorType || 'text'
+    const input = document.createElement(type === 'select' ? 'select' : 'input')
+    input.setAttribute('aria-label', column.title || column.field || '')
+    input.style.cssText = 'width:100%;box-sizing:border-box;color:inherit;background:var(--hq-input-bg);font:inherit'
+    if (type === 'select') {
+      const options = [...new Set([original, ...(column.editorOptions || []).map(String)])]
+      for (const optionValue of options) {
+        const option = document.createElement('option')
+        option.value = optionValue
+        option.textContent = optionValue
+        input.appendChild(option)
+      }
+    } else {
+      input.type = type
+      if (type === 'number') input.step = 'any'
+    }
+    input.value = original
+    if (type === 'color' && !original) input.value = '#000000'
+    const initial = input.value
+    finish = (save, refocus = false) => {
+      if (!finish) return
+      finish = null
+      const next = input.value
+      const valid = input.validity.valid && (type !== 'number' || (next !== '' && Number.isFinite(Number(next))))
+      cell.textContent = original
+      if (refocus && cell.isConnected) cell.focus({ preventScroll: true })
+      if (save && valid && next !== initial) commit(next)
+    }
+    input.addEventListener('click', (event) => event.stopPropagation())
+    input.addEventListener('blur', () => finish?.(true))
+    if (type === 'select' || type === 'color') input.addEventListener('change', () => finish?.(true))
+    input.addEventListener('keydown', (event) => {
+      if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return
+      event.preventDefault()
+      event.stopPropagation()
+      finish?.(event.key === 'Enter', true)
+    })
+    cell.replaceChildren(input)
+    input.focus()
+    if (type === 'text' || type === 'number') input.select()
+  }
+  cell.addEventListener('dblclick', start)
+  cell.addEventListener('keydown', (event) => {
+    if (event.target !== cell || (event.key !== 'Enter' && event.key !== 'F2')) return
+    event.preventDefault()
+    start()
+  })
+  return { start, finish: () => finish?.(true) }
+}
+
+/**
+ * 根据当前可见行顺序更新表格选区。过滤隐藏的行不参与范围计算。
+ * @param {{keys:Set<string>, anchor:string}} state 表格在多次渲染间保留的选区。
+ * @param {string[]} visible 当前可选择的行标识。
+ * @param {string} key 本次选择的行标识。
+ * @param {boolean} multiple 是否允许多选。
+ * @param {MouseEvent} event 鼠标事件，支持 Ctrl、Command 和 Shift。
+ */
+function selectTableRow(state, visible, key, multiple, event) {
+  const additive = multiple && (event.ctrlKey || event.metaKey)
+  const anchorIndex = visible.indexOf(state.anchor)
+  if (multiple && event.shiftKey && anchorIndex >= 0) {
+    const index = visible.indexOf(key)
+    if (!additive) state.keys.clear()
+    for (const item of visible.slice(Math.min(index, anchorIndex), Math.max(index, anchorIndex) + 1)) {
+      state.keys.add(item)
+    }
+    return
+  }
+  if (!additive) state.keys.clear()
+  if (additive && state.keys.has(key)) state.keys.delete(key)
+  else state.keys.add(key)
+  state.anchor = key
+}
+
 /**
  * 渲染 LeftPanel 风格 tree-view（可见性眼 + 色块 + 可选勾选）。
  * @param {HTMLElement} host
@@ -363,6 +514,7 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap,
   const labelField = attrs['label-field'] || 'title'
   const childrenField = attrs['children-field'] || 'children'
   const colorField = attrs['color-field'] || 'color'
+  const colorFillModeField = attrs['color-fill-mode']
   const toggleField = attrs['toggle-field'] || 'visible'
   // ObjectBrowser 等无眼睛图的树：未显式开 show-toggle 且无 toggle 图标时不画眼睛。
   const hasToggleIcon = !!(attrs['toggle-icon-on-src'] || attrs['toggle-icon-off-src'])
@@ -373,6 +525,8 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap,
   const showCheckbox = attrs['show-checkbox'] === 'true'
   const rowHeightPx = Math.max(18, parseInt(String(attrs['row-height'] || '28'), 10) || 28)
   const onNodeClick = attrs['on-node-click'] || ''
+  const onNodeRightClick = attrs['on-node-rightclick']
+  const onColorRightClick = attrs['on-color-rightclick']
   const checkedKeys = pathGet(data, attrs['checked-keys'] || '') || []
   const checkedSet = new Set((Array.isArray(checkedKeys) ? checkedKeys : []).map(String))
   const currentKey = String(pathGet(data, attrs['current-key-model'] || '') || data.currentLayerId || '')
@@ -453,11 +607,13 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap,
     return true
   }
 
-  function walk(list, depth) {
+  function walk(list, depth, parentVisible = () => true) {
     const arr = Array.isArray(list) ? list : []
     for (const node of arr) {
       if (!node || typeof node !== 'object') continue
       const key = String(node[nodeKey] ?? '')
+      const visible = () => parentVisible() && node[toggleField] !== false
+      const nodeDetail = () => ({ key, label: node[labelField] ?? key, node, effectiveVisible: visible() })
       const kids = node[childrenField]
       const hasKids = Array.isArray(kids) && kids.length > 0
       const isOpen = hasKids && expanded.has(key)
@@ -482,6 +638,7 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap,
       row.style.setProperty('--web-tree-row-bg', hasKids
         ? (attrs['group-background-color'] || 'var(--hq-layer-group-bg, transparent)')
         : (attrs['child-background-color'] || 'transparent'))
+      bindContextMenu(row, onNodeRightClick, callHandler, nodeDetail)
 
       if (hasKids) {
         const exp = document.createElement('img')
@@ -553,7 +710,21 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap,
         sw.style.width = `${swatchSize}px`
         sw.style.height = `${swatchSize}px`
         sw.style.display = 'inline-block'
-        sw.style.background = String(node[colorField])
+        const color = String(node[colorField])
+        const fill = colorFillModeField ? node[colorFillModeField] : 'solid'
+        if (fill === 'outline') {
+          sw.style.boxShadow = `inset 0 0 0 1px ${color}`
+        } else if (fill === 'line' || fill === 'hatch' || fill === 'grid') {
+          paintFillPatternPreview(sw, {
+            mode: fill,
+            color: colorField,
+            angle: attrs['color-fill-angle'],
+            pitch: attrs['color-fill-pitch'],
+            'line-width': attrs['color-fill-width'],
+          }, node)
+        } else {
+          sw.style.backgroundColor = color
+        }
         sw.style.borderRadius = '2px'
         sw.style.flexShrink = '0'
         sw.style.marginRight = `${colorGap}px`
@@ -563,6 +734,10 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap,
             callHandler(onColorClick, { detail: { key, node, color: node[colorField] } })
           }
         })
+        bindContextMenu(sw, onColorRightClick, callHandler, () => ({
+          ...nodeDetail(),
+          color: node[colorField],
+        }))
         row.appendChild(sw)
       }
 
@@ -733,7 +908,7 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap,
       })
 
       host.appendChild(row)
-      if (hasKids && isOpen) walk(kids, depth + 1)
+      if (hasKids && isOpen) walk(kids, depth + 1, visible)
     }
   }
 
@@ -932,6 +1107,11 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
   const assetBlobMap = (opts && opts.assetBlobMap) || null
   const hqa = (opts && opts.hqa) || page.hqa || null
   const treeStates = new Map()
+  const inputControls = new Map()
+  const tableStates = new Map()
+  const tableCells = new Map()
+  let dropdowns = new Map()
+  let layerGrid = null
   const root = document.createElement('div')
   root.className = 'web-hqml-root'
   root.dataset.hqmlScope = panelScope(mount)
@@ -975,15 +1155,28 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
   }
 
   function setData(patch) {
+    const previousGrid = layerGrid
     Object.assign(data, patch || {})
+    // 关闭令牌到来时，先把仍聚焦的单元格提交给页面的草稿流程。
+    const token = previousGrid?.readToken()
+    const closingGrid = token && token !== previousGrid.token ? previousGrid : null
+    if (closingGrid) {
+      closingGrid.token = token
+      closingGrid.finish()
+    }
     render()
+    if (closingGrid) {
+      queueMicrotask(() => {
+        if (root.isConnected) callHandler(closingGrid.onFinished, { detail: { nodeId: token } })
+      })
+    }
   }
 
   /**
    * @param {HTMLElement} el 绑定控件。
    * @param {string} key data 路径（顶层键或 a.b）。
    * @param {string} type checkbox|text。
-   * @param {{ skipChangeListen?: boolean }} [opts] skipChangeListen：已有 on-change 时只灌初值，避免先 setData 再丢 show* 标志。
+   * @param {{ skipChangeListen?: boolean, skipInputListen?: boolean }} [opts] 显式事件处理器负责对应的模型同步。
    */
   function bindModel(el, key, type, opts) {
     if (!key) return
@@ -1010,10 +1203,12 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
           setData({ [key]: el.value })
         })
       }
-      el.addEventListener('input', () => {
-        // 顶层键直接写；嵌套路径等 change 时 setData。
-        if (key.indexOf('.') < 0) data[key] = el.value
-      })
+      if (!opts?.skipInputListen) {
+        el.addEventListener('input', () => {
+          // 顶层键直接写；嵌套路径等 change 时 setData。
+          if (key.indexOf('.') < 0) data[key] = el.value
+        })
+      }
     }
   }
 
@@ -1025,6 +1220,41 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
     } catch (err) {
       console.warn('[webHqml] handler error', name, err)
     }
+  }
+
+  /**
+   * 绑定实时输入；输入法组字结束后再同步模型和触发页面处理器。
+   * @param {HTMLElement} el 当前渲染轮次的控件。
+   * @param {string} handler 页面方法名。
+   * @param {string} model 可选的模型路径。
+   */
+  function bindInput(el, handler, model) {
+    // 同一方法可服务多个输入框；模型和 data 属性用于在重绘后找回原控件。
+    const key = JSON.stringify([el.tagName, el.type, el.id, handler, model, el.dataset])
+    const controls = inputControls.get(key) || []
+    controls.push(el)
+    inputControls.set(key, controls)
+
+    let composing = false
+    let lastValue = el.type === 'checkbox' ? el.checked : el.value
+    const dispatch = () => {
+      if (!root.contains(el)) return
+      const value = el.type === 'checkbox' ? el.checked : el.value
+      if (value === lastValue) return
+      lastValue = value
+      if (model) pathSet(data, model, value)
+      callHandler(handler, { detail: { value }, currentTarget: el, target: el })
+    }
+
+    el.addEventListener('compositionstart', () => { composing = true })
+    el.addEventListener('compositionend', () => {
+      composing = false
+      // 某些宿主在 compositionend 后还会派发最终 input；dispatch 会合并相同值。
+      queueMicrotask(dispatch)
+    })
+    el.addEventListener('input', (event) => {
+      if (!composing && !event.isComposing) dispatch()
+    })
   }
 
   function parseAttrs(attrsRaw) {
@@ -1082,7 +1312,37 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
     return { inner: '', end: startIdx }
   }
 
-  function renderNode(src) {
+  /**
+   * 渲染一个由页面模型控制的虚拟下拉菜单，使用浏览器的顶层与轻触关闭行为。
+   * @param {object} attrs dropdown 属性。
+   * @param {string} content dropdown-menu 的 HQML 内容。
+   * @returns {HTMLElement} 当前渲染轮次的菜单元素。
+   */
+  function renderDropdown(attrs, content) {
+    const menu = document.createElement('div')
+    menu.className = 'web-hqml-dropdown'
+    menu.setAttribute('popover', 'auto')
+    const model = attrs['open-model']
+    const commandHandler = attrs['on-command']
+    const visibleHandler = attrs['on-visible-change']
+    const record = { menu, attrs, visibleHandler }
+    dropdowns.set(model, record)
+    menu.appendChild(renderNode(content, commandHandler))
+    menu.addEventListener('toggle', (event) => {
+      if (event.newState !== 'closed' || dropdowns.get(model) !== record || !menu.isConnected) return
+      // 轻触关闭或 Escape 先清模型，业务可在可见性回调中更新相关状态。
+      dropdowns.delete(model)
+      pathSet(data, model, false)
+      callHandler(visibleHandler, { currentTarget: menu, detail: { visible: false } })
+    })
+    menu.addEventListener('click', (event) => {
+      // 普通 HQML 子元素仍用原有 on-click，菜单在命令处理结束后关闭。
+      if (event.target.closest('[data-command]') && menu.matches(':popover-open')) menu.hidePopover()
+    })
+    return menu
+  }
+
+  function renderNode(src, dropdownCommand) {
     src = src.replace(/<!--[\s\S]*?-->/g, '')
     const re = /<\/?([a-zA-Z0-9_-]+)([^>]*)\/?>|([^<]+)/g
     const frag = document.createDocumentFragment()
@@ -1146,6 +1406,32 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
         re.lastIndex = extracted.end
         continue
       }
+      if (tag === 'dropdown' && attrs['virtual-triggering'] === 'true' && attrs['open-model']) {
+        const extracted = extractInner(src, re.lastIndex, tag)
+        const content = /<dropdown-menu\b[^>]*>([\s\S]*?)<\/dropdown-menu>/.exec(extracted.inner)
+        if (content && truthy(pathGet(data, attrs['open-model']))) {
+          stack[stack.length - 1].appendChild(renderDropdown(attrs, content[1]))
+        }
+        re.lastIndex = extracted.end
+        continue
+      }
+      if (tag === 'dropdown-item') {
+        const extracted = extractInner(src, re.lastIndex, tag)
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.textContent = interpolate(attrs.label || extracted.inner.trim(), data)
+        button.dataset.command = interpolate(attrs.command || '', data)
+        button.disabled = 'disabled' in attrs && (attrs.disabled === '' || truthy(attrExpr(attrs.disabled, data)))
+        button.addEventListener('click', (event) => {
+          callHandler(dropdownCommand, {
+            currentTarget: event.currentTarget,
+            detail: { command: button.dataset.command },
+          })
+        })
+        stack[stack.length - 1].appendChild(button)
+        re.lastIndex = extracted.end
+        continue
+      }
 
       // Property / ObjectBrowser virtual-table → HTML 表
       if (tag === 'virtual-table') {
@@ -1161,23 +1447,47 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
         const rowH = Math.max(18, parseInt(String(attrs['row-height'] || '28'), 10) || 28)
         const headerVisible = String(attrs['header-visible'] ?? 'true').toLowerCase() !== 'false'
         const onSel = attrs['on-selection-change'] || ''
+        const onCellClick = attrs['on-cell-click']
+        const onCellEdit = attrs['on-cell-edit']
+        const onCellRightClick = attrs['on-cell-rightclick']
+        const onBodyRightClick = attrs['on-body-rightclick']
         const rowKey = attrs['row-key'] || 'id'
+        const selectionMode = attrs['selection-mode'] || (onSel ? 'single' : 'none')
+        const tableId = JSON.stringify([attrs.id || '', itemsPath, attrs['data-kind'] || '', onCellClick || ''])
+        const state = tableStates.get(tableId) || { keys: new Set(), anchor: '', lastClick: null }
+        tableStates.set(tableId, state)
+        const entries = arr.map((row, index) => {
+          const key = row?.[rowKey] == null ? '' : String(row[rowKey])
+          return { row, index, key, id: key || `#row:${index}` }
+        })
+        const visibleKeys = entries.filter(({ row }) => row?.__selectable !== false).map(({ id }) => id)
+        // 页面给出的选区优先；未声明选中的行由渲染器按行键维护。
+        for (const { row, id } of entries) {
+          if (row?.__selected === true) state.keys.add(id)
+          else if (row?.__selected === false) state.keys.delete(id)
+        }
         // ObjectBrowser：data-kind=component|footprint|… 供 onTreeTypeSelect 读 currentTarget.dataset
         if (attrs['data-kind']) el.dataset.kind = String(attrs['data-kind'])
         const openEnd = m.index + m[0].length
         const extracted = extractInner(src, openEnd, tag)
         const colRe = /<table-column\s+([^>]*)\/?>/gi
-        const cols = []
+        const staticColumns = []
         let cm
         while ((cm = colRe.exec(extracted.inner || ''))) {
           const ca = parseAttrs(cm[1] || '')
-          cols.push({
+          staticColumns.push({
             field: ca.field || '',
             title: interpolate(ca.title || ca.field || '', data),
             width: ca.width || '',
             align: ca.align || '',
+            editable: truthy(attrExpr(ca.editable || '', data)),
+            editorType: ca['editor-type'],
+            editorOptions: ca['editor-options']?.split(',').map((option) => option.trim()),
           })
         }
+        const columnsBinding = attrs['dynamic-columns']
+        const dynamicColumns = pathGet(data, columnsBinding) ?? attrExpr(columnsBinding, data)
+        const cols = Array.isArray(dynamicColumns) && dynamicColumns.length ? dynamicColumns : staticColumns
         const table = document.createElement('table')
         table.className = 'web-hqml-vtable-table'
         if (!headerVisible) el.classList.add('no-header')
@@ -1197,42 +1507,102 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
           table.appendChild(thead)
         }
         const tbody = document.createElement('tbody')
-        arr.forEach((row, index) => {
+        entries.forEach(({ row, index, key, id }) => {
           const tr = document.createElement('tr')
           tr.style.height = `${rowH}px`
-          const key = row && row[rowKey] != null ? String(row[rowKey]) : ''
           if (key) tr.dataset.key = key
-          if (onSel) {
-            tr.style.cursor = 'pointer'
-            tr.addEventListener('click', () => {
-              tbody.querySelectorAll('tr.selected').forEach((x) => x.classList.remove('selected'))
-              tr.classList.add('selected')
-              callHandler(onSel, {
+          const canSelect = selectionMode !== 'none' && row?.__selectable !== false
+          const updateHighlight = () => {
+            tr.classList.toggle('selected', state.keys.has(id))
+            if (canSelect) tr.setAttribute('aria-selected', String(state.keys.has(id)))
+          }
+          updateHighlight()
+          const cellDetails = new Map()
+          if (canSelect || onCellClick) {
+            if (canSelect) tr.style.cursor = 'pointer'
+            tr.addEventListener('click', (event) => {
+              const detail = cellDetails.get(event.target.closest('td'))
+              if (canSelect) {
+                selectTableRow(state, visibleKeys, id, selectionMode === 'multiple', event)
+                for (const child of tbody.children) {
+                  const selected = state.keys.has(child.dataset.selectionId)
+                  child.classList.toggle('selected', selected)
+                  if (child.hasAttribute('aria-selected')) child.setAttribute('aria-selected', String(selected))
+                }
+                if (onSel) {
+                  const selected = entries.filter((entry) => state.keys.has(entry.id))
+                  const keys = selected.map((entry) => entry.key).filter(Boolean)
+                  callHandler(onSel, {
+                    currentTarget: el,
+                    detail: { key, row, index, selected: state.keys.has(id), keys, selectedKeys: keys,
+                      rows: selected.map((entry) => entry.row) },
+                  })
+                }
+              }
+              if (onCellClick && detail) callHandler(onCellClick, {
                 currentTarget: el,
-                detail: {
-                  key,
-                  row,
-                  index,
-                  selected: true,
-                  keys: key ? [key] : [],
-                  rows: row ? [row] : [],
-                },
+                target: event.target,
+                detail: { ...pointerDetail(event), ...detail },
               })
             })
           }
-          for (const c of cols) {
+          tr.dataset.selectionId = id
+          for (const [columnIndex, c] of cols.entries()) {
             const td = document.createElement('td')
-            td.textContent = row && c.field != null ? String(row[c.field] ?? '') : ''
+            const value = row?.[c.field]
+            td.textContent = String(value ?? '')
             td.style.height = `${rowH}px`
             td.style.lineHeight = `${rowH}px`
             if (c.align) td.style.textAlign = c.align
             if (c.width) td.style.width = `${c.width}px`
+            const describeCell = () => ({ key, row, index, field: c.field, columnIndex, value })
+            if (onCellClick) cellDetails.set(td, describeCell())
+            bindContextMenu(td, onCellRightClick, callHandler, describeCell, el)
+            const editableFields = row?.__editableFields
+            let editor
+            if (onCellEdit && truthy(c.editable) && !row?.readOnly &&
+                (!Array.isArray(editableFields) || editableFields.includes(c.field))) {
+              editor = bindCellEditor(td, value, c, (next) => {
+                callHandler(onCellEdit, {
+                  currentTarget: el,
+                  detail: { ...describeCell(), value: next },
+                })
+              })
+              if (key) {
+                const cellId = JSON.stringify([tableId, key, c.field])
+                td.dataset.hqmlCell = cellId
+                tableCells.set(cellId, td)
+              }
+            }
+            if (onCellClick && !editor) td.style.cursor = 'pointer'
+            if (editor) {
+              td.addEventListener('click', (event) => {
+                const last = state.lastClick
+                const cellId = td.dataset.hqmlCell
+                const sameCell = cellId && last?.id === cellId &&
+                  event.timeStamp - last.time < 450 &&
+                  Math.abs(event.clientX - last.x) <= 4 && Math.abs(event.clientY - last.y) <= 4
+                if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+                  state.lastClick = sameCell ? null : { id: cellId, time: event.timeStamp, x: event.clientX, y: event.clientY }
+                  if (event.detail > 1 || sameCell) {
+                    state.lastClick = null
+                    event.stopPropagation()
+                    editor.start()
+                    return
+                  }
+                } else state.lastClick = null
+                td.focus({ preventScroll: true })
+              })
+            }
             tr.appendChild(td)
           }
           tbody.appendChild(tr)
         })
         table.appendChild(tbody)
         el.appendChild(table)
+        bindContextMenu(el, onBodyRightClick, callHandler, (event) => (
+          event.target.closest('td, th') ? null : {}
+        ))
         stack[stack.length - 1].appendChild(el)
         re.lastIndex = extracted.end
         continue
@@ -1285,7 +1655,8 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
         const editEnabled = String(attrExpr(attrs['prop-string-edit-enabled'] || 'false', data) || 'false')
         const rows = attrExpr(attrs['prop-list-rows'] || '', data)
         const selectedNodeIds = attrExpr(attrs['prop-list-selected-node-ids'] || '', data)
-        renderLayerStackGrid(
+        const readToken = () => String(attrExpr(attrs['prop-string-close-edit-token'] || '', data) || '')
+        const finish = renderLayerStackGrid(
           el,
           {
             pageType,
@@ -1293,20 +1664,24 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
             editEnabled,
             rows: Array.isArray(rows) ? rows : [],
             selectedNodeIds: Array.isArray(selectedNodeIds) ? selectedNodeIds : [],
+            bindCellEditor,
           },
           callHandler,
           {
             onRowSelected: attrs['on-row-selected'] || '',
             onCellEdited: attrs['on-cell-edited'] || '',
-            onCloseEditFinished: attrs['on-close-edit-finished'] || '',
           },
         )
+        if (attrs['on-close-edit-finished']) {
+          layerGrid = { readToken, token: readToken(), finish, onFinished: attrs['on-close-edit-finished'] }
+        }
         stack[stack.length - 1].appendChild(el)
         continue
       }
 
       const htmlTag = TAG_MAP[tag] || 'div'
       const el = document.createElement(htmlTag)
+      if (tag === 'fill-pattern-preview') paintFillPatternPreview(el, attrs, data)
       if (tag === 'form-item') el.classList.add('hq-form-item')
       if (tag === 'button-group') el.classList.add('hq-button-group')
       if (tag === 'switch') {
@@ -1352,6 +1727,8 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
 
       let hqModel = ''
       let onClick = ''
+      let onRightClick = ''
+      let onInput = ''
       let onChange = ''
       let bindChange = ''
       let styleVal = ''
@@ -1363,6 +1740,10 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
           hqModel = val
         } else if (name === 'on-click' || name === 'bindtap') {
           onClick = val
+        } else if (name === 'on-rightclick') {
+          onRightClick = val
+        } else if (name === 'bindinput') {
+          onInput = val
         } else if (name === 'on-change') {
           onChange = val
         } else if (name === 'bindchange') {
@@ -1452,9 +1833,14 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
         // 供 </select> 闭合时回写；option 尚未入 DOM 时提前赋 value 会失效。
         if (htmlTag === 'select') el.dataset.hqModel = hqModel
         bindModel(el, hqModel, el.type === 'checkbox' ? 'checkbox' : 'text', {
-          skipChangeListen: !!(changeHandler && tag !== 'tabs'),
+          skipChangeListen: !!((changeHandler || onInput) && tag !== 'tabs'),
+          skipInputListen: !!onInput,
         })
       }
+      if (onInput) bindInput(el, onInput, hqModel)
+      bindContextMenu(el, onRightClick, callHandler, () => ({
+        value: el.dataset.value ?? el.value,
+      }))
       if (onClick) {
         el.addEventListener('click', (ev) => {
           ev.preventDefault()
@@ -1492,9 +1878,57 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
   }
 
   function render() {
+    layerGrid = null
+    const active = root.ownerDocument.activeElement
+    const entry = Array.from(inputControls).find(([, controls]) => controls.includes(active))
+    const activeIndex = entry ? entry[1].indexOf(active) : -1
+    const selection = entry && typeof active.selectionStart === 'number'
+      ? [active.selectionStart, active.selectionEnd, active.selectionDirection]
+      : null
+    inputControls.clear()
+    const activeCellId = active?.dataset?.hqmlCell
+    tableCells.clear()
+    const previousDropdowns = dropdowns
+    dropdowns = new Map()
+    const currentDropdowns = dropdowns
     root.innerHTML = ''
     root.appendChild(renderNode(hqml))
     layoutFillHeight(root)
+    // 刷新筛选结果会重建 DOM，将焦点和选区恢复到对应的输入框。
+    const replacement = entry && inputControls.get(entry[0])?.[activeIndex]
+    if (replacement) {
+      replacement.focus({ preventScroll: true })
+      if (selection && replacement === root.ownerDocument.activeElement) {
+        replacement.setSelectionRange(...selection)
+      }
+    } else if (activeCellId) {
+      tableCells.get(activeCellId)?.focus({ preventScroll: true })
+    }
+    for (const [model, { menu, attrs, visibleHandler }] of currentDropdowns) {
+      if (typeof menu.showPopover !== 'function' || !menu.isConnected) continue
+      menu.showPopover()
+      const x = Number(interpolate(attrs['virtual-x'] || '0', data)) || 0
+      const y = Number(interpolate(attrs['virtual-y'] || '0', data)) || 0
+      menu.style.left = `${Math.max(0, Math.min(x, window.innerWidth - menu.offsetWidth))}px`
+      menu.style.top = `${Math.max(0, Math.min(y, window.innerHeight - menu.offsetHeight))}px`
+      if (!previousDropdowns.has(model)) {
+        queueMicrotask(() => {
+          if (dropdowns.has(model) && root.isConnected) {
+            callHandler(visibleHandler, { currentTarget: dropdowns.get(model).menu, detail: { visible: true } })
+          }
+        })
+      }
+    }
+    for (const [model, { menu, visibleHandler }] of previousDropdowns) {
+      if (!currentDropdowns.has(model)) {
+        queueMicrotask(() => {
+          const replacement = Array.from(dropdowns.values()).some((record) => record.visibleHandler === visibleHandler)
+          if (!dropdowns.has(model) && !replacement && root.isConnected) {
+            callHandler(visibleHandler, { currentTarget: menu, detail: { visible: false } })
+          }
+        })
+      }
+    }
   }
 
   if (hqc) {

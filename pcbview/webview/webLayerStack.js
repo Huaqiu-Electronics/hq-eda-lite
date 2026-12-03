@@ -24,6 +24,8 @@ const SYSTEM_COLS = [
   { title: 'Layer Name', key: 'name', width: 180 },
   { title: 'System ID', key: 'systemId', width: 132 },
 ]
+const EDITABLE_FIELDS = new Set(['name', 'thickness', 'conductivity', 'dielectricConstant', 'lossTangent'])
+const SUPPRESSION_FIELDS = new Set(['unusedPinSuppression', 'unusedViaSuppression'])
 
 /**
  * 单行 scene → 插件 physicalNodes/systemNodes 字段。
@@ -203,15 +205,18 @@ export function sceneToLayerStackSnap(scene) {
 /**
  * 在 host 上渲染 LayerStackGrid 风格 HTML 表。
  * @param {HTMLElement} host
- * @param {{ pageType?: string, rows?: object[], selectedNodeIds?: string[], editEnabled?: string, colorScheme?: string }} props
+ * @param {{ pageType?: string, rows?: object[], selectedNodeIds?: string[], editEnabled?: string, colorScheme?: string, bindCellEditor?: Function }} props
  * @param {(name: string, ev: object) => void} callHandler
- * @param {{ onRowSelected?: string, onCellEdited?: string, onCloseEditFinished?: string }} handlers
+ * @param {{ onRowSelected?: string, onCellEdited?: string }} handlers
+ * @returns {() => void} 提交表格当前编辑，供关闭令牌处理。
  */
 export function renderLayerStackGrid(host, props, callHandler, handlers) {
   const pageType = String(props.pageType || 'physical') === 'system' ? 'system' : 'physical'
   const rows = Array.isArray(props.rows) ? props.rows : []
   const selected = new Set((props.selectedNodeIds || []).map(String))
   const cols = pageType === 'system' ? SYSTEM_COLS : PHYSICAL_COLS
+  const editable = ['true', '1'].includes(String(props.editEnabled))
+  const finishEdits = []
   const light = String(props.colorScheme || '').toLowerCase() === 'light'
   const theme = light
     ? {
@@ -290,10 +295,35 @@ export function renderLayerStackGrid(host, props, callHandler, handlers) {
       td.style.overflow = 'hidden'
       td.style.textOverflow = 'ellipsis'
       td.style.whiteSpace = 'nowrap'
+      const field = col.key
+      if (editable && handlers?.onCellEdited && nodeId) {
+        const commit = (value) => callHandler(handlers.onCellEdited, {
+          currentTarget: td,
+          detail: { nodeId: JSON.stringify({ nodeId, field, value }) },
+        })
+        if (EDITABLE_FIELDS.has(field) && (pageType === 'physical' || (field === 'name' && row.editable === true))) {
+          const editor = props.bindCellEditor?.(td, row[field], { title: col.title, field }, commit)
+          if (editor) finishEdits.push(editor.finish)
+        } else if (pageType === 'physical' && row.editable === true && SUPPRESSION_FIELDS.has(field) &&
+                   typeof row[field] === 'boolean') {
+          const checkbox = document.createElement('input')
+          checkbox.type = 'checkbox'
+          checkbox.checked = row[field]
+          checkbox.setAttribute('aria-label', col.title)
+          checkbox.addEventListener('click', (event) => event.stopPropagation())
+          checkbox.addEventListener('change', () => {
+            const value = checkbox.checked
+            checkbox.checked = row[field]
+            commit(value)
+          })
+          td.replaceChildren(checkbox)
+        }
+      }
       tr.appendChild(td)
     }
     tbody.appendChild(tr)
   }
   table.appendChild(tbody)
   host.appendChild(table)
+  return () => finishEdits.forEach((finish) => finish())
 }

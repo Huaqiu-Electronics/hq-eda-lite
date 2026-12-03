@@ -1,5 +1,16 @@
 (() => {
+  var __create = Object.create;
+  var __defProp = Object.defineProperty;
+  var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
   var __getOwnPropNames = Object.getOwnPropertyNames;
+  var __getProtoOf = Object.getPrototypeOf;
+  var __hasOwnProp = Object.prototype.hasOwnProperty;
+  var __require = /* @__PURE__ */ ((x) => typeof require !== "undefined" ? require : typeof Proxy !== "undefined" ? new Proxy(x, {
+    get: (a, b) => (typeof require !== "undefined" ? require : a)[b]
+  }) : x)(function(x) {
+    if (typeof require !== "undefined") return require.apply(this, arguments);
+    throw Error('Dynamic require of "' + x + '" is not supported');
+  });
   var __esm = (fn, res, err) => function __init() {
     if (err) throw err[0];
     try {
@@ -8,13 +19,29 @@
       throw err = [e], e;
     }
   };
-  var __commonJS = (cb, mod) => function __require() {
+  var __commonJS = (cb, mod) => function __require2() {
     try {
       return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
     } catch (e) {
       throw mod = 0, e;
     }
   };
+  var __copyProps = (to, from, except, desc) => {
+    if (from && typeof from === "object" || typeof from === "function") {
+      for (let key of __getOwnPropNames(from))
+        if (!__hasOwnProp.call(to, key) && key !== except)
+          __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+    }
+    return to;
+  };
+  var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+    // If the importer is in node compatibility mode or this is not an ESM
+    // file that has been converted to a CommonJS file using a Babel-
+    // compatible transform (i.e. "__esModule" has not been set), then set
+    // "default" to the CommonJS "module.exports" for node compatibility.
+    isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+    mod
+  ));
 
   // webview/rnShader.js
   var RN_VS, RN_FS;
@@ -37051,6 +37078,8 @@ void main() {
     const rows = Array.isArray(props.rows) ? props.rows : [];
     const selected = new Set((props.selectedNodeIds || []).map(String));
     const cols = pageType === "system" ? SYSTEM_COLS : PHYSICAL_COLS;
+    const editable = ["true", "1"].includes(String(props.editEnabled));
+    const finishEdits = [];
     const light = String(props.colorScheme || "").toLowerCase() === "light";
     const theme = light ? {
       surface: "#f8f8f8",
@@ -37123,14 +37152,38 @@ void main() {
         td.style.overflow = "hidden";
         td.style.textOverflow = "ellipsis";
         td.style.whiteSpace = "nowrap";
+        const field = col.key;
+        if (editable && handlers?.onCellEdited && nodeId) {
+          const commit = (value) => callHandler(handlers.onCellEdited, {
+            currentTarget: td,
+            detail: { nodeId: JSON.stringify({ nodeId, field, value }) }
+          });
+          if (EDITABLE_FIELDS.has(field) && (pageType === "physical" || field === "name" && row.editable === true)) {
+            const editor = props.bindCellEditor?.(td, row[field], { title: col.title, field }, commit);
+            if (editor) finishEdits.push(editor.finish);
+          } else if (pageType === "physical" && row.editable === true && SUPPRESSION_FIELDS.has(field) && typeof row[field] === "boolean") {
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.checked = row[field];
+            checkbox.setAttribute("aria-label", col.title);
+            checkbox.addEventListener("click", (event) => event.stopPropagation());
+            checkbox.addEventListener("change", () => {
+              const value = checkbox.checked;
+              checkbox.checked = row[field];
+              commit(value);
+            });
+            td.replaceChildren(checkbox);
+          }
+        }
         tr.appendChild(td);
       }
       tbody.appendChild(tr);
     }
     table.appendChild(tbody);
     host.appendChild(table);
+    return () => finishEdits.forEach((finish) => finish());
   }
-  var PHYSICAL_COLS, SYSTEM_COLS;
+  var PHYSICAL_COLS, SYSTEM_COLS, EDITABLE_FIELDS, SUPPRESSION_FIELDS;
   var init_webLayerStack = __esm({
     "webview/webLayerStack.js"() {
       PHYSICAL_COLS = [
@@ -37151,6 +37204,8 @@ void main() {
         { title: "Layer Name", key: "name", width: 180 },
         { title: "System ID", key: "systemId", width: 132 }
       ];
+      EDITABLE_FIELDS = /* @__PURE__ */ new Set(["name", "thickness", "conductivity", "dielectricConstant", "lossTangent"]);
+      SUPPRESSION_FIELDS = /* @__PURE__ */ new Set(["unusedPinSuppression", "unusedViaSuppression"]);
     }
   });
 
@@ -37178,6 +37233,8 @@ void main() {
     const lines = String(text || "").split(/\r?\n/);
     let inData = false;
     let dataIndent = -1;
+    let fieldIndent = -1;
+    let listKey = "";
     for (const raw of lines) {
       if (!raw.trim() || raw.trim().startsWith("#")) continue;
       const indent = raw.match(/^\s*/)[0].length;
@@ -37190,12 +37247,17 @@ void main() {
         continue;
       }
       if (indent <= dataIndent) break;
-      if (trimmed.endsWith(":") && !trimmed.includes(": ")) continue;
-      if (trimmed.startsWith("-")) continue;
+      if (fieldIndent < 0) fieldIndent = indent;
+      if (indent > fieldIndent) {
+        const item = listKey && /^-\s+(.+)$/.exec(trimmed);
+        if (item) (out[listKey] ||= []).push(item[1].replace(/^(["'])(.*)\1$/, "$2"));
+        continue;
+      }
       const m = trimmed.match(/^([^:]+):\s*(.*)$/);
       if (!m) continue;
       const key = m[1].trim();
       let val = m[2].trim();
+      listKey = val === "" ? key : "";
       if (val.startsWith('"') && val.endsWith('"') || val.startsWith("'") && val.endsWith("'")) {
         val = val.slice(1, -1);
       }
@@ -37377,6 +37439,115 @@ void main() {
     };
     walk(nodes, []);
   }
+  function pointerDetail(event) {
+    return {
+      globalX: event.screenX,
+      globalY: event.screenY,
+      clientX: event.clientX,
+      clientY: event.clientY,
+      pageX: event.pageX,
+      pageY: event.pageY,
+      ctrlKey: event.ctrlKey,
+      shiftKey: event.shiftKey,
+      altKey: event.altKey,
+      metaKey: event.metaKey
+    };
+  }
+  function paintFillPatternPreview(el2, attrs, data) {
+    const read = (key) => pathGet(data, attrs[key]) ?? attrExpr(attrs[key] || "", data);
+    const angle = Number(read("angle")) || 0;
+    const width = Math.max(1, Number(read("line-width")) || 1);
+    const period = Math.max(width + 1, Number(read("pitch")) || 5);
+    const color = read("color") || "currentColor";
+    const stripes = (degrees) => `repeating-linear-gradient(${degrees}deg, ${color} 0 ${width}px, transparent ${width}px ${period}px)`;
+    el2.style.backgroundImage = attrs.mode === "hatch" || attrs.mode === "grid" ? [stripes(angle), stripes(angle + 90)].join(", ") : stripes(angle);
+  }
+  function bindContextMenu(el2, handler, callHandler, describe, currentTarget = el2) {
+    if (!handler) return;
+    el2.addEventListener("contextmenu", (event) => {
+      const detail = describe(event);
+      if (!detail) return;
+      event.preventDefault();
+      event.stopPropagation();
+      callHandler(handler, {
+        currentTarget,
+        target: event.target,
+        detail: { ...pointerDetail(event), ...detail }
+      });
+    });
+  }
+  function bindCellEditor(cell, value, column, commit) {
+    const original = String(value ?? "");
+    let finish = null;
+    cell.tabIndex = 0;
+    cell.style.cursor = "text";
+    const start = () => {
+      if (finish) return;
+      const type = column.editorType || "text";
+      const input = document.createElement(type === "select" ? "select" : "input");
+      input.setAttribute("aria-label", column.title || column.field || "");
+      input.style.cssText = "width:100%;box-sizing:border-box;color:inherit;background:var(--hq-input-bg);font:inherit";
+      if (type === "select") {
+        const options = [.../* @__PURE__ */ new Set([original, ...(column.editorOptions || []).map(String)])];
+        for (const optionValue of options) {
+          const option = document.createElement("option");
+          option.value = optionValue;
+          option.textContent = optionValue;
+          input.appendChild(option);
+        }
+      } else {
+        input.type = type;
+        if (type === "number") input.step = "any";
+      }
+      input.value = original;
+      if (type === "color" && !original) input.value = "#000000";
+      const initial = input.value;
+      finish = (save, refocus = false) => {
+        if (!finish) return;
+        finish = null;
+        const next = input.value;
+        const valid = input.validity.valid && (type !== "number" || next !== "" && Number.isFinite(Number(next)));
+        cell.textContent = original;
+        if (refocus && cell.isConnected) cell.focus({ preventScroll: true });
+        if (save && valid && next !== initial) commit(next);
+      };
+      input.addEventListener("click", (event) => event.stopPropagation());
+      input.addEventListener("blur", () => finish?.(true));
+      if (type === "select" || type === "color") input.addEventListener("change", () => finish?.(true));
+      input.addEventListener("keydown", (event) => {
+        if (event.isComposing || event.key !== "Enter" && event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        finish?.(event.key === "Enter", true);
+      });
+      cell.replaceChildren(input);
+      input.focus();
+      if (type === "text" || type === "number") input.select();
+    };
+    cell.addEventListener("dblclick", start);
+    cell.addEventListener("keydown", (event) => {
+      if (event.target !== cell || event.key !== "Enter" && event.key !== "F2") return;
+      event.preventDefault();
+      start();
+    });
+    return { start, finish: () => finish?.(true) };
+  }
+  function selectTableRow(state, visible, key, multiple, event) {
+    const additive = multiple && (event.ctrlKey || event.metaKey);
+    const anchorIndex = visible.indexOf(state.anchor);
+    if (multiple && event.shiftKey && anchorIndex >= 0) {
+      const index = visible.indexOf(key);
+      if (!additive) state.keys.clear();
+      for (const item of visible.slice(Math.min(index, anchorIndex), Math.max(index, anchorIndex) + 1)) {
+        state.keys.add(item);
+      }
+      return;
+    }
+    if (!additive) state.keys.clear();
+    if (additive && state.keys.has(key)) state.keys.delete(key);
+    else state.keys.add(key);
+    state.anchor = key;
+  }
   function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap, treeStates, ownerRoot) {
     host.innerHTML = "";
     host.classList.add("web-hqml-tree");
@@ -37386,6 +37557,7 @@ void main() {
     const labelField = attrs["label-field"] || "title";
     const childrenField = attrs["children-field"] || "children";
     const colorField = attrs["color-field"] || "color";
+    const colorFillModeField = attrs["color-fill-mode"];
     const toggleField = attrs["toggle-field"] || "visible";
     const hasToggleIcon = !!(attrs["toggle-icon-on-src"] || attrs["toggle-icon-off-src"]);
     const showToggleAttr = attrs["show-toggle"];
@@ -37393,6 +37565,8 @@ void main() {
     const showCheckbox = attrs["show-checkbox"] === "true";
     const rowHeightPx = Math.max(18, parseInt(String(attrs["row-height"] || "28"), 10) || 28);
     const onNodeClick = attrs["on-node-click"] || "";
+    const onNodeRightClick = attrs["on-node-rightclick"];
+    const onColorRightClick = attrs["on-color-rightclick"];
     const checkedKeys = pathGet(data, attrs["checked-keys"] || "") || [];
     const checkedSet = new Set((Array.isArray(checkedKeys) ? checkedKeys : []).map(String));
     const currentKey = String(pathGet(data, attrs["current-key-model"] || "") || data.currentLayerId || "");
@@ -37465,11 +37639,13 @@ void main() {
       }
       return true;
     }
-    function walk(list, depth) {
+    function walk(list, depth, parentVisible = () => true) {
       const arr = Array.isArray(list) ? list : [];
       for (const node of arr) {
         if (!node || typeof node !== "object") continue;
         const key = String(node[nodeKey] ?? "");
+        const visible = () => parentVisible() && node[toggleField] !== false;
+        const nodeDetail = () => ({ key, label: node[labelField] ?? key, node, effectiveVisible: visible() });
         const kids = node[childrenField];
         const hasKids = Array.isArray(kids) && kids.length > 0;
         const isOpen = hasKids && expanded.has(key);
@@ -37490,6 +37666,7 @@ void main() {
         row.style.cursor = "pointer";
         row.style.flexShrink = "0";
         row.style.setProperty("--web-tree-row-bg", hasKids ? attrs["group-background-color"] || "var(--hq-layer-group-bg, transparent)" : attrs["child-background-color"] || "transparent");
+        bindContextMenu(row, onNodeRightClick, callHandler, nodeDetail);
         if (hasKids) {
           const exp = document.createElement("img");
           exp.className = "web-hqml-tree-exp";
@@ -37554,7 +37731,21 @@ void main() {
           sw.style.width = `${swatchSize}px`;
           sw.style.height = `${swatchSize}px`;
           sw.style.display = "inline-block";
-          sw.style.background = String(node[colorField]);
+          const color = String(node[colorField]);
+          const fill = colorFillModeField ? node[colorFillModeField] : "solid";
+          if (fill === "outline") {
+            sw.style.boxShadow = `inset 0 0 0 1px ${color}`;
+          } else if (fill === "line" || fill === "hatch" || fill === "grid") {
+            paintFillPatternPreview(sw, {
+              mode: fill,
+              color: colorField,
+              angle: attrs["color-fill-angle"],
+              pitch: attrs["color-fill-pitch"],
+              "line-width": attrs["color-fill-width"]
+            }, node);
+          } else {
+            sw.style.backgroundColor = color;
+          }
           sw.style.borderRadius = "2px";
           sw.style.flexShrink = "0";
           sw.style.marginRight = `${colorGap}px`;
@@ -37564,6 +37755,10 @@ void main() {
               callHandler(onColorClick, { detail: { key, node, color: node[colorField] } });
             }
           });
+          bindContextMenu(sw, onColorRightClick, callHandler, () => ({
+            ...nodeDetail(),
+            color: node[colorField]
+          }));
           row.appendChild(sw);
         }
         const content = document.createElement("div");
@@ -37721,7 +37916,7 @@ void main() {
           }
         });
         host.appendChild(row);
-        if (hasKids && isOpen) walk(kids, depth + 1);
+        if (hasKids && isOpen) walk(kids, depth + 1, visible);
       }
     }
     walk(nodes, 0);
@@ -37871,6 +38066,11 @@ void main() {
     const assetBlobMap = opts && opts.assetBlobMap || null;
     const hqa = opts && opts.hqa || page.hqa || null;
     const treeStates = /* @__PURE__ */ new Map();
+    const inputControls = /* @__PURE__ */ new Map();
+    const tableStates = /* @__PURE__ */ new Map();
+    const tableCells = /* @__PURE__ */ new Map();
+    let dropdowns = /* @__PURE__ */ new Map();
+    let layerGrid = null;
     const root = document.createElement("div");
     root.className = "web-hqml-root";
     root.dataset.hqmlScope = panelScope(mount);
@@ -37904,8 +38104,20 @@ void main() {
       return data;
     }
     function setData(patch) {
+      const previousGrid = layerGrid;
       Object.assign(data, patch || {});
+      const token = previousGrid?.readToken();
+      const closingGrid = token && token !== previousGrid.token ? previousGrid : null;
+      if (closingGrid) {
+        closingGrid.token = token;
+        closingGrid.finish();
+      }
       render();
+      if (closingGrid) {
+        queueMicrotask(() => {
+          if (root.isConnected) callHandler(closingGrid.onFinished, { detail: { nodeId: token } });
+        });
+      }
     }
     function bindModel(el2, key, type, opts2) {
       if (!key) return;
@@ -37932,9 +38144,11 @@ void main() {
             setData({ [key]: el2.value });
           });
         }
-        el2.addEventListener("input", () => {
-          if (key.indexOf(".") < 0) data[key] = el2.value;
-        });
+        if (!opts2?.skipInputListen) {
+          el2.addEventListener("input", () => {
+            if (key.indexOf(".") < 0) data[key] = el2.value;
+          });
+        }
       }
     }
     function callHandler(name, arg) {
@@ -37945,6 +38159,32 @@ void main() {
       } catch (err) {
         console.warn("[webHqml] handler error", name, err);
       }
+    }
+    function bindInput(el2, handler, model) {
+      const key = JSON.stringify([el2.tagName, el2.type, el2.id, handler, model, el2.dataset]);
+      const controls = inputControls.get(key) || [];
+      controls.push(el2);
+      inputControls.set(key, controls);
+      let composing = false;
+      let lastValue = el2.type === "checkbox" ? el2.checked : el2.value;
+      const dispatch = () => {
+        if (!root.contains(el2)) return;
+        const value = el2.type === "checkbox" ? el2.checked : el2.value;
+        if (value === lastValue) return;
+        lastValue = value;
+        if (model) pathSet(data, model, value);
+        callHandler(handler, { detail: { value }, currentTarget: el2, target: el2 });
+      };
+      el2.addEventListener("compositionstart", () => {
+        composing = true;
+      });
+      el2.addEventListener("compositionend", () => {
+        composing = false;
+        queueMicrotask(dispatch);
+      });
+      el2.addEventListener("input", (event) => {
+        if (!composing && !event.isComposing) dispatch();
+      });
     }
     function parseAttrs(attrsRaw) {
       const attrs = {};
@@ -37992,7 +38232,28 @@ void main() {
       }
       return { inner: "", end: startIdx };
     }
-    function renderNode(src) {
+    function renderDropdown(attrs, content) {
+      const menu = document.createElement("div");
+      menu.className = "web-hqml-dropdown";
+      menu.setAttribute("popover", "auto");
+      const model = attrs["open-model"];
+      const commandHandler = attrs["on-command"];
+      const visibleHandler = attrs["on-visible-change"];
+      const record = { menu, attrs, visibleHandler };
+      dropdowns.set(model, record);
+      menu.appendChild(renderNode(content, commandHandler));
+      menu.addEventListener("toggle", (event) => {
+        if (event.newState !== "closed" || dropdowns.get(model) !== record || !menu.isConnected) return;
+        dropdowns.delete(model);
+        pathSet(data, model, false);
+        callHandler(visibleHandler, { currentTarget: menu, detail: { visible: false } });
+      });
+      menu.addEventListener("click", (event) => {
+        if (event.target.closest("[data-command]") && menu.matches(":popover-open")) menu.hidePopover();
+      });
+      return menu;
+    }
+    function renderNode(src, dropdownCommand) {
       src = src.replace(/<!--[\s\S]*?-->/g, "");
       const re = /<\/?([a-zA-Z0-9_-]+)([^>]*)\/?>|([^<]+)/g;
       const frag = document.createDocumentFragment();
@@ -38041,6 +38302,32 @@ void main() {
           re.lastIndex = extracted.end;
           continue;
         }
+        if (tag === "dropdown" && attrs["virtual-triggering"] === "true" && attrs["open-model"]) {
+          const extracted = extractInner(src, re.lastIndex, tag);
+          const content = /<dropdown-menu\b[^>]*>([\s\S]*?)<\/dropdown-menu>/.exec(extracted.inner);
+          if (content && truthy(pathGet(data, attrs["open-model"]))) {
+            stack[stack.length - 1].appendChild(renderDropdown(attrs, content[1]));
+          }
+          re.lastIndex = extracted.end;
+          continue;
+        }
+        if (tag === "dropdown-item") {
+          const extracted = extractInner(src, re.lastIndex, tag);
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = interpolate(attrs.label || extracted.inner.trim(), data);
+          button.dataset.command = interpolate(attrs.command || "", data);
+          button.disabled = "disabled" in attrs && (attrs.disabled === "" || truthy(attrExpr(attrs.disabled, data)));
+          button.addEventListener("click", (event) => {
+            callHandler(dropdownCommand, {
+              currentTarget: event.currentTarget,
+              detail: { command: button.dataset.command }
+            });
+          });
+          stack[stack.length - 1].appendChild(button);
+          re.lastIndex = extracted.end;
+          continue;
+        }
         if (tag === "virtual-table") {
           const el3 = document.createElement("div");
           el3.className = `${attrs.class || ""} web-hqml-vtable`.trim();
@@ -38054,22 +38341,45 @@ void main() {
           const rowH = Math.max(18, parseInt(String(attrs["row-height"] || "28"), 10) || 28);
           const headerVisible = String(attrs["header-visible"] ?? "true").toLowerCase() !== "false";
           const onSel = attrs["on-selection-change"] || "";
+          const onCellClick = attrs["on-cell-click"];
+          const onCellEdit = attrs["on-cell-edit"];
+          const onCellRightClick = attrs["on-cell-rightclick"];
+          const onBodyRightClick = attrs["on-body-rightclick"];
           const rowKey = attrs["row-key"] || "id";
+          const selectionMode = attrs["selection-mode"] || (onSel ? "single" : "none");
+          const tableId = JSON.stringify([attrs.id || "", itemsPath, attrs["data-kind"] || "", onCellClick || ""]);
+          const state = tableStates.get(tableId) || { keys: /* @__PURE__ */ new Set(), anchor: "", lastClick: null };
+          tableStates.set(tableId, state);
+          const entries = arr.map((row, index) => {
+            const key = row?.[rowKey] == null ? "" : String(row[rowKey]);
+            return { row, index, key, id: key || `#row:${index}` };
+          });
+          const visibleKeys = entries.filter(({ row }) => row?.__selectable !== false).map(({ id }) => id);
+          for (const { row, id } of entries) {
+            if (row?.__selected === true) state.keys.add(id);
+            else if (row?.__selected === false) state.keys.delete(id);
+          }
           if (attrs["data-kind"]) el3.dataset.kind = String(attrs["data-kind"]);
           const openEnd = m.index + m[0].length;
           const extracted = extractInner(src, openEnd, tag);
           const colRe = /<table-column\s+([^>]*)\/?>/gi;
-          const cols = [];
+          const staticColumns = [];
           let cm;
           while (cm = colRe.exec(extracted.inner || "")) {
             const ca = parseAttrs(cm[1] || "");
-            cols.push({
+            staticColumns.push({
               field: ca.field || "",
               title: interpolate(ca.title || ca.field || "", data),
               width: ca.width || "",
-              align: ca.align || ""
+              align: ca.align || "",
+              editable: truthy(attrExpr(ca.editable || "", data)),
+              editorType: ca["editor-type"],
+              editorOptions: ca["editor-options"]?.split(",").map((option) => option.trim())
             });
           }
+          const columnsBinding = attrs["dynamic-columns"];
+          const dynamicColumns = pathGet(data, columnsBinding) ?? attrExpr(columnsBinding, data);
+          const cols = Array.isArray(dynamicColumns) && dynamicColumns.length ? dynamicColumns : staticColumns;
           const table = document.createElement("table");
           table.className = "web-hqml-vtable-table";
           if (!headerVisible) el3.classList.add("no-header");
@@ -38089,42 +38399,104 @@ void main() {
             table.appendChild(thead);
           }
           const tbody = document.createElement("tbody");
-          arr.forEach((row, index) => {
+          entries.forEach(({ row, index, key, id }) => {
             const tr = document.createElement("tr");
             tr.style.height = `${rowH}px`;
-            const key = row && row[rowKey] != null ? String(row[rowKey]) : "";
             if (key) tr.dataset.key = key;
-            if (onSel) {
-              tr.style.cursor = "pointer";
-              tr.addEventListener("click", () => {
-                tbody.querySelectorAll("tr.selected").forEach((x) => x.classList.remove("selected"));
-                tr.classList.add("selected");
-                callHandler(onSel, {
-                  currentTarget: el3,
-                  detail: {
-                    key,
-                    row,
-                    index,
-                    selected: true,
-                    keys: key ? [key] : [],
-                    rows: row ? [row] : []
+            const canSelect = selectionMode !== "none" && row?.__selectable !== false;
+            const updateHighlight = () => {
+              tr.classList.toggle("selected", state.keys.has(id));
+              if (canSelect) tr.setAttribute("aria-selected", String(state.keys.has(id)));
+            };
+            updateHighlight();
+            const cellDetails = /* @__PURE__ */ new Map();
+            if (canSelect || onCellClick) {
+              if (canSelect) tr.style.cursor = "pointer";
+              tr.addEventListener("click", (event) => {
+                const detail = cellDetails.get(event.target.closest("td"));
+                if (canSelect) {
+                  selectTableRow(state, visibleKeys, id, selectionMode === "multiple", event);
+                  for (const child of tbody.children) {
+                    const selected = state.keys.has(child.dataset.selectionId);
+                    child.classList.toggle("selected", selected);
+                    if (child.hasAttribute("aria-selected")) child.setAttribute("aria-selected", String(selected));
                   }
+                  if (onSel) {
+                    const selected = entries.filter((entry) => state.keys.has(entry.id));
+                    const keys = selected.map((entry) => entry.key).filter(Boolean);
+                    callHandler(onSel, {
+                      currentTarget: el3,
+                      detail: {
+                        key,
+                        row,
+                        index,
+                        selected: state.keys.has(id),
+                        keys,
+                        selectedKeys: keys,
+                        rows: selected.map((entry) => entry.row)
+                      }
+                    });
+                  }
+                }
+                if (onCellClick && detail) callHandler(onCellClick, {
+                  currentTarget: el3,
+                  target: event.target,
+                  detail: { ...pointerDetail(event), ...detail }
                 });
               });
             }
-            for (const c of cols) {
+            tr.dataset.selectionId = id;
+            for (const [columnIndex, c] of cols.entries()) {
               const td = document.createElement("td");
-              td.textContent = row && c.field != null ? String(row[c.field] ?? "") : "";
+              const value = row?.[c.field];
+              td.textContent = String(value ?? "");
               td.style.height = `${rowH}px`;
               td.style.lineHeight = `${rowH}px`;
               if (c.align) td.style.textAlign = c.align;
               if (c.width) td.style.width = `${c.width}px`;
+              const describeCell = () => ({ key, row, index, field: c.field, columnIndex, value });
+              if (onCellClick) cellDetails.set(td, describeCell());
+              bindContextMenu(td, onCellRightClick, callHandler, describeCell, el3);
+              const editableFields = row?.__editableFields;
+              let editor;
+              if (onCellEdit && truthy(c.editable) && !row?.readOnly && (!Array.isArray(editableFields) || editableFields.includes(c.field))) {
+                editor = bindCellEditor(td, value, c, (next) => {
+                  callHandler(onCellEdit, {
+                    currentTarget: el3,
+                    detail: { ...describeCell(), value: next }
+                  });
+                });
+                if (key) {
+                  const cellId = JSON.stringify([tableId, key, c.field]);
+                  td.dataset.hqmlCell = cellId;
+                  tableCells.set(cellId, td);
+                }
+              }
+              if (onCellClick && !editor) td.style.cursor = "pointer";
+              if (editor) {
+                td.addEventListener("click", (event) => {
+                  const last = state.lastClick;
+                  const cellId = td.dataset.hqmlCell;
+                  const sameCell = cellId && last?.id === cellId && event.timeStamp - last.time < 450 && Math.abs(event.clientX - last.x) <= 4 && Math.abs(event.clientY - last.y) <= 4;
+                  if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+                    state.lastClick = sameCell ? null : { id: cellId, time: event.timeStamp, x: event.clientX, y: event.clientY };
+                    if (event.detail > 1 || sameCell) {
+                      state.lastClick = null;
+                      event.stopPropagation();
+                      editor.start();
+                      return;
+                    }
+                  } else state.lastClick = null;
+                  td.focus({ preventScroll: true });
+                });
+              }
               tr.appendChild(td);
             }
             tbody.appendChild(tr);
           });
           table.appendChild(tbody);
           el3.appendChild(table);
+          bindContextMenu(el3, onBodyRightClick, callHandler, (event) => event.target.closest("td, th") ? null : {});
           stack[stack.length - 1].appendChild(el3);
           re.lastIndex = extracted.end;
           continue;
@@ -38173,27 +38545,32 @@ void main() {
           const editEnabled = String(attrExpr(attrs["prop-string-edit-enabled"] || "false", data) || "false");
           const rows = attrExpr(attrs["prop-list-rows"] || "", data);
           const selectedNodeIds = attrExpr(attrs["prop-list-selected-node-ids"] || "", data);
-          renderLayerStackGrid(
+          const readToken = () => String(attrExpr(attrs["prop-string-close-edit-token"] || "", data) || "");
+          const finish = renderLayerStackGrid(
             el3,
             {
               pageType,
               colorScheme,
               editEnabled,
               rows: Array.isArray(rows) ? rows : [],
-              selectedNodeIds: Array.isArray(selectedNodeIds) ? selectedNodeIds : []
+              selectedNodeIds: Array.isArray(selectedNodeIds) ? selectedNodeIds : [],
+              bindCellEditor
             },
             callHandler,
             {
               onRowSelected: attrs["on-row-selected"] || "",
-              onCellEdited: attrs["on-cell-edited"] || "",
-              onCloseEditFinished: attrs["on-close-edit-finished"] || ""
+              onCellEdited: attrs["on-cell-edited"] || ""
             }
           );
+          if (attrs["on-close-edit-finished"]) {
+            layerGrid = { readToken, token: readToken(), finish, onFinished: attrs["on-close-edit-finished"] };
+          }
           stack[stack.length - 1].appendChild(el3);
           continue;
         }
         const htmlTag = TAG_MAP[tag] || "div";
         const el2 = document.createElement(htmlTag);
+        if (tag === "fill-pattern-preview") paintFillPatternPreview(el2, attrs, data);
         if (tag === "form-item") el2.classList.add("hq-form-item");
         if (tag === "button-group") el2.classList.add("hq-button-group");
         if (tag === "switch") {
@@ -38235,6 +38612,8 @@ void main() {
         const hqIfHide = !!(hqIfKey && !truthy(pathGet(data, hqIfKey)));
         let hqModel = "";
         let onClick = "";
+        let onRightClick = "";
+        let onInput = "";
         let onChange = "";
         let bindChange = "";
         let styleVal = "";
@@ -38246,6 +38625,10 @@ void main() {
             hqModel = val;
           } else if (name === "on-click" || name === "bindtap") {
             onClick = val;
+          } else if (name === "on-rightclick") {
+            onRightClick = val;
+          } else if (name === "bindinput") {
+            onInput = val;
           } else if (name === "on-change") {
             onChange = val;
           } else if (name === "bindchange") {
@@ -38315,9 +38698,14 @@ void main() {
         if (hqModel) {
           if (htmlTag === "select") el2.dataset.hqModel = hqModel;
           bindModel(el2, hqModel, el2.type === "checkbox" ? "checkbox" : "text", {
-            skipChangeListen: !!(changeHandler && tag !== "tabs")
+            skipChangeListen: !!((changeHandler || onInput) && tag !== "tabs"),
+            skipInputListen: !!onInput
           });
         }
+        if (onInput) bindInput(el2, onInput, hqModel);
+        bindContextMenu(el2, onRightClick, callHandler, () => ({
+          value: el2.dataset.value ?? el2.value
+        }));
         if (onClick) {
           el2.addEventListener("click", (ev) => {
             ev.preventDefault();
@@ -38352,9 +38740,54 @@ void main() {
       return frag;
     }
     function render() {
+      layerGrid = null;
+      const active = root.ownerDocument.activeElement;
+      const entry = Array.from(inputControls).find(([, controls]) => controls.includes(active));
+      const activeIndex = entry ? entry[1].indexOf(active) : -1;
+      const selection = entry && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
+      inputControls.clear();
+      const activeCellId = active?.dataset?.hqmlCell;
+      tableCells.clear();
+      const previousDropdowns = dropdowns;
+      dropdowns = /* @__PURE__ */ new Map();
+      const currentDropdowns = dropdowns;
       root.innerHTML = "";
       root.appendChild(renderNode(hqml));
       layoutFillHeight(root);
+      const replacement = entry && inputControls.get(entry[0])?.[activeIndex];
+      if (replacement) {
+        replacement.focus({ preventScroll: true });
+        if (selection && replacement === root.ownerDocument.activeElement) {
+          replacement.setSelectionRange(...selection);
+        }
+      } else if (activeCellId) {
+        tableCells.get(activeCellId)?.focus({ preventScroll: true });
+      }
+      for (const [model, { menu, attrs, visibleHandler }] of currentDropdowns) {
+        if (typeof menu.showPopover !== "function" || !menu.isConnected) continue;
+        menu.showPopover();
+        const x = Number(interpolate(attrs["virtual-x"] || "0", data)) || 0;
+        const y = Number(interpolate(attrs["virtual-y"] || "0", data)) || 0;
+        menu.style.left = `${Math.max(0, Math.min(x, window.innerWidth - menu.offsetWidth))}px`;
+        menu.style.top = `${Math.max(0, Math.min(y, window.innerHeight - menu.offsetHeight))}px`;
+        if (!previousDropdowns.has(model)) {
+          queueMicrotask(() => {
+            if (dropdowns.has(model) && root.isConnected) {
+              callHandler(visibleHandler, { currentTarget: dropdowns.get(model).menu, detail: { visible: true } });
+            }
+          });
+        }
+      }
+      for (const [model, { menu, visibleHandler }] of previousDropdowns) {
+        if (!currentDropdowns.has(model)) {
+          queueMicrotask(() => {
+            const replacement2 = Array.from(dropdowns.values()).some((record) => record.visibleHandler === visibleHandler);
+            if (!dropdowns.has(model) && !replacement2 && root.isConnected) {
+              callHandler(visibleHandler, { currentTarget: menu, detail: { visible: false } });
+            }
+          });
+        }
+      }
     }
     if (hqc) {
       window.hqc = hqc;
@@ -39415,6 +39848,8 @@ ${scopeBlock(inner)}
     const lines = String(text || "").split(/\r?\n/);
     let inData = false;
     let dataIndent = -1;
+    let fieldIndent = -1;
+    let listKey = "";
     for (const raw of lines) {
       if (!raw.trim() || raw.trim().startsWith("#")) continue;
       const indent = raw.match(/^\s*/)[0].length;
@@ -39427,12 +39862,17 @@ ${scopeBlock(inner)}
         continue;
       }
       if (indent <= dataIndent) break;
-      if (trimmed.endsWith(":") && !trimmed.includes(": ")) continue;
-      if (trimmed.startsWith("-")) continue;
+      if (fieldIndent < 0) fieldIndent = indent;
+      if (indent > fieldIndent) {
+        const item = listKey && /^-\s+(.+)$/.exec(trimmed);
+        if (item) (out[listKey] ||= []).push(item[1].replace(/^(["'])(.*)\1$/, "$2"));
+        continue;
+      }
       const m = trimmed.match(/^([^:]+):\s*(.*)$/);
       if (!m) continue;
       const key = m[1].trim();
       let val = m[2].trim();
+      listKey = val === "" ? key : "";
       if (val.startsWith('"') && val.endsWith('"') || val.startsWith("'") && val.endsWith("'")) {
         val = val.slice(1, -1);
       }
@@ -39614,6 +40054,115 @@ ${scopeBlock(inner)}
     };
     walk(nodes, []);
   }
+  function pointerDetail2(event) {
+    return {
+      globalX: event.screenX,
+      globalY: event.screenY,
+      clientX: event.clientX,
+      clientY: event.clientY,
+      pageX: event.pageX,
+      pageY: event.pageY,
+      ctrlKey: event.ctrlKey,
+      shiftKey: event.shiftKey,
+      altKey: event.altKey,
+      metaKey: event.metaKey
+    };
+  }
+  function paintFillPatternPreview2(el2, attrs, data) {
+    const read = (key) => pathGet2(data, attrs[key]) ?? attrExpr2(attrs[key] || "", data);
+    const angle = Number(read("angle")) || 0;
+    const width = Math.max(1, Number(read("line-width")) || 1);
+    const period = Math.max(width + 1, Number(read("pitch")) || 5);
+    const color = read("color") || "currentColor";
+    const stripes = (degrees) => `repeating-linear-gradient(${degrees}deg, ${color} 0 ${width}px, transparent ${width}px ${period}px)`;
+    el2.style.backgroundImage = attrs.mode === "hatch" || attrs.mode === "grid" ? [stripes(angle), stripes(angle + 90)].join(", ") : stripes(angle);
+  }
+  function bindContextMenu2(el2, handler, callHandler, describe, currentTarget = el2) {
+    if (!handler) return;
+    el2.addEventListener("contextmenu", (event) => {
+      const detail = describe(event);
+      if (!detail) return;
+      event.preventDefault();
+      event.stopPropagation();
+      callHandler(handler, {
+        currentTarget,
+        target: event.target,
+        detail: { ...pointerDetail2(event), ...detail }
+      });
+    });
+  }
+  function bindCellEditor2(cell, value, column, commit) {
+    const original = String(value ?? "");
+    let finish = null;
+    cell.tabIndex = 0;
+    cell.style.cursor = "text";
+    const start = () => {
+      if (finish) return;
+      const type = column.editorType || "text";
+      const input = document.createElement(type === "select" ? "select" : "input");
+      input.setAttribute("aria-label", column.title || column.field || "");
+      input.style.cssText = "width:100%;box-sizing:border-box;color:inherit;background:var(--hq-input-bg);font:inherit";
+      if (type === "select") {
+        const options = [.../* @__PURE__ */ new Set([original, ...(column.editorOptions || []).map(String)])];
+        for (const optionValue of options) {
+          const option = document.createElement("option");
+          option.value = optionValue;
+          option.textContent = optionValue;
+          input.appendChild(option);
+        }
+      } else {
+        input.type = type;
+        if (type === "number") input.step = "any";
+      }
+      input.value = original;
+      if (type === "color" && !original) input.value = "#000000";
+      const initial = input.value;
+      finish = (save, refocus = false) => {
+        if (!finish) return;
+        finish = null;
+        const next = input.value;
+        const valid = input.validity.valid && (type !== "number" || next !== "" && Number.isFinite(Number(next)));
+        cell.textContent = original;
+        if (refocus && cell.isConnected) cell.focus({ preventScroll: true });
+        if (save && valid && next !== initial) commit(next);
+      };
+      input.addEventListener("click", (event) => event.stopPropagation());
+      input.addEventListener("blur", () => finish?.(true));
+      if (type === "select" || type === "color") input.addEventListener("change", () => finish?.(true));
+      input.addEventListener("keydown", (event) => {
+        if (event.isComposing || event.key !== "Enter" && event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        finish?.(event.key === "Enter", true);
+      });
+      cell.replaceChildren(input);
+      input.focus();
+      if (type === "text" || type === "number") input.select();
+    };
+    cell.addEventListener("dblclick", start);
+    cell.addEventListener("keydown", (event) => {
+      if (event.target !== cell || event.key !== "Enter" && event.key !== "F2") return;
+      event.preventDefault();
+      start();
+    });
+    return { start, finish: () => finish?.(true) };
+  }
+  function selectTableRow2(state, visible, key, multiple, event) {
+    const additive = multiple && (event.ctrlKey || event.metaKey);
+    const anchorIndex = visible.indexOf(state.anchor);
+    if (multiple && event.shiftKey && anchorIndex >= 0) {
+      const index = visible.indexOf(key);
+      if (!additive) state.keys.clear();
+      for (const item of visible.slice(Math.min(index, anchorIndex), Math.max(index, anchorIndex) + 1)) {
+        state.keys.add(item);
+      }
+      return;
+    }
+    if (!additive) state.keys.clear();
+    if (additive && state.keys.has(key)) state.keys.delete(key);
+    else state.keys.add(key);
+    state.anchor = key;
+  }
   function renderTreeView2(host, attrs, data, callHandler, assetBase, assetBlobMap, treeStates, ownerRoot) {
     host.innerHTML = "";
     host.classList.add("web-hqml-tree");
@@ -39623,6 +40172,7 @@ ${scopeBlock(inner)}
     const labelField = attrs["label-field"] || "title";
     const childrenField = attrs["children-field"] || "children";
     const colorField = attrs["color-field"] || "color";
+    const colorFillModeField = attrs["color-fill-mode"];
     const toggleField = attrs["toggle-field"] || "visible";
     const hasToggleIcon = !!(attrs["toggle-icon-on-src"] || attrs["toggle-icon-off-src"]);
     const showToggleAttr = attrs["show-toggle"];
@@ -39630,6 +40180,8 @@ ${scopeBlock(inner)}
     const showCheckbox = attrs["show-checkbox"] === "true";
     const rowHeightPx = Math.max(18, parseInt(String(attrs["row-height"] || "28"), 10) || 28);
     const onNodeClick = attrs["on-node-click"] || "";
+    const onNodeRightClick = attrs["on-node-rightclick"];
+    const onColorRightClick = attrs["on-color-rightclick"];
     const checkedKeys = pathGet2(data, attrs["checked-keys"] || "") || [];
     const checkedSet = new Set((Array.isArray(checkedKeys) ? checkedKeys : []).map(String));
     const currentKey = String(pathGet2(data, attrs["current-key-model"] || "") || data.currentLayerId || "");
@@ -39702,11 +40254,13 @@ ${scopeBlock(inner)}
       }
       return true;
     }
-    function walk(list, depth) {
+    function walk(list, depth, parentVisible = () => true) {
       const arr = Array.isArray(list) ? list : [];
       for (const node of arr) {
         if (!node || typeof node !== "object") continue;
         const key = String(node[nodeKey] ?? "");
+        const visible = () => parentVisible() && node[toggleField] !== false;
+        const nodeDetail = () => ({ key, label: node[labelField] ?? key, node, effectiveVisible: visible() });
         const kids = node[childrenField];
         const hasKids = Array.isArray(kids) && kids.length > 0;
         const isOpen = hasKids && expanded.has(key);
@@ -39727,6 +40281,7 @@ ${scopeBlock(inner)}
         row.style.cursor = "pointer";
         row.style.flexShrink = "0";
         row.style.setProperty("--web-tree-row-bg", hasKids ? attrs["group-background-color"] || "var(--hq-layer-group-bg, transparent)" : attrs["child-background-color"] || "transparent");
+        bindContextMenu2(row, onNodeRightClick, callHandler, nodeDetail);
         if (hasKids) {
           const exp = document.createElement("img");
           exp.className = "web-hqml-tree-exp";
@@ -39791,7 +40346,21 @@ ${scopeBlock(inner)}
           sw.style.width = `${swatchSize}px`;
           sw.style.height = `${swatchSize}px`;
           sw.style.display = "inline-block";
-          sw.style.background = String(node[colorField]);
+          const color = String(node[colorField]);
+          const fill = colorFillModeField ? node[colorFillModeField] : "solid";
+          if (fill === "outline") {
+            sw.style.boxShadow = `inset 0 0 0 1px ${color}`;
+          } else if (fill === "line" || fill === "hatch" || fill === "grid") {
+            paintFillPatternPreview2(sw, {
+              mode: fill,
+              color: colorField,
+              angle: attrs["color-fill-angle"],
+              pitch: attrs["color-fill-pitch"],
+              "line-width": attrs["color-fill-width"]
+            }, node);
+          } else {
+            sw.style.backgroundColor = color;
+          }
           sw.style.borderRadius = "2px";
           sw.style.flexShrink = "0";
           sw.style.marginRight = `${colorGap}px`;
@@ -39801,6 +40370,10 @@ ${scopeBlock(inner)}
               callHandler(onColorClick, { detail: { key, node, color: node[colorField] } });
             }
           });
+          bindContextMenu2(sw, onColorRightClick, callHandler, () => ({
+            ...nodeDetail(),
+            color: node[colorField]
+          }));
           row.appendChild(sw);
         }
         const content = document.createElement("div");
@@ -39958,7 +40531,7 @@ ${scopeBlock(inner)}
           }
         });
         host.appendChild(row);
-        if (hasKids && isOpen) walk(kids, depth + 1);
+        if (hasKids && isOpen) walk(kids, depth + 1, visible);
       }
     }
     walk(nodes, 0);
@@ -40108,6 +40681,11 @@ ${scopeBlock(inner)}
     const assetBlobMap = opts && opts.assetBlobMap || null;
     const hqa = opts && opts.hqa || page.hqa || null;
     const treeStates = /* @__PURE__ */ new Map();
+    const inputControls = /* @__PURE__ */ new Map();
+    const tableStates = /* @__PURE__ */ new Map();
+    const tableCells = /* @__PURE__ */ new Map();
+    let dropdowns = /* @__PURE__ */ new Map();
+    let layerGrid = null;
     const root = document.createElement("div");
     root.className = "web-hqml-root";
     root.dataset.hqmlScope = panelScope2(mount);
@@ -40141,8 +40719,20 @@ ${scopeBlock(inner)}
       return data;
     }
     function setData(patch) {
+      const previousGrid = layerGrid;
       Object.assign(data, patch || {});
+      const token = previousGrid?.readToken();
+      const closingGrid = token && token !== previousGrid.token ? previousGrid : null;
+      if (closingGrid) {
+        closingGrid.token = token;
+        closingGrid.finish();
+      }
       render();
+      if (closingGrid) {
+        queueMicrotask(() => {
+          if (root.isConnected) callHandler(closingGrid.onFinished, { detail: { nodeId: token } });
+        });
+      }
     }
     function bindModel(el2, key, type, opts2) {
       if (!key) return;
@@ -40169,9 +40759,11 @@ ${scopeBlock(inner)}
             setData({ [key]: el2.value });
           });
         }
-        el2.addEventListener("input", () => {
-          if (key.indexOf(".") < 0) data[key] = el2.value;
-        });
+        if (!opts2?.skipInputListen) {
+          el2.addEventListener("input", () => {
+            if (key.indexOf(".") < 0) data[key] = el2.value;
+          });
+        }
       }
     }
     function callHandler(name, arg) {
@@ -40182,6 +40774,32 @@ ${scopeBlock(inner)}
       } catch (err) {
         console.warn("[webHqml] handler error", name, err);
       }
+    }
+    function bindInput(el2, handler, model) {
+      const key = JSON.stringify([el2.tagName, el2.type, el2.id, handler, model, el2.dataset]);
+      const controls = inputControls.get(key) || [];
+      controls.push(el2);
+      inputControls.set(key, controls);
+      let composing = false;
+      let lastValue = el2.type === "checkbox" ? el2.checked : el2.value;
+      const dispatch = () => {
+        if (!root.contains(el2)) return;
+        const value = el2.type === "checkbox" ? el2.checked : el2.value;
+        if (value === lastValue) return;
+        lastValue = value;
+        if (model) pathSet2(data, model, value);
+        callHandler(handler, { detail: { value }, currentTarget: el2, target: el2 });
+      };
+      el2.addEventListener("compositionstart", () => {
+        composing = true;
+      });
+      el2.addEventListener("compositionend", () => {
+        composing = false;
+        queueMicrotask(dispatch);
+      });
+      el2.addEventListener("input", (event) => {
+        if (!composing && !event.isComposing) dispatch();
+      });
     }
     function parseAttrs(attrsRaw) {
       const attrs = {};
@@ -40229,7 +40847,28 @@ ${scopeBlock(inner)}
       }
       return { inner: "", end: startIdx };
     }
-    function renderNode(src) {
+    function renderDropdown(attrs, content) {
+      const menu = document.createElement("div");
+      menu.className = "web-hqml-dropdown";
+      menu.setAttribute("popover", "auto");
+      const model = attrs["open-model"];
+      const commandHandler = attrs["on-command"];
+      const visibleHandler = attrs["on-visible-change"];
+      const record = { menu, attrs, visibleHandler };
+      dropdowns.set(model, record);
+      menu.appendChild(renderNode(content, commandHandler));
+      menu.addEventListener("toggle", (event) => {
+        if (event.newState !== "closed" || dropdowns.get(model) !== record || !menu.isConnected) return;
+        dropdowns.delete(model);
+        pathSet2(data, model, false);
+        callHandler(visibleHandler, { currentTarget: menu, detail: { visible: false } });
+      });
+      menu.addEventListener("click", (event) => {
+        if (event.target.closest("[data-command]") && menu.matches(":popover-open")) menu.hidePopover();
+      });
+      return menu;
+    }
+    function renderNode(src, dropdownCommand) {
       src = src.replace(/<!--[\s\S]*?-->/g, "");
       const re = /<\/?([a-zA-Z0-9_-]+)([^>]*)\/?>|([^<]+)/g;
       const frag = document.createDocumentFragment();
@@ -40278,6 +40917,32 @@ ${scopeBlock(inner)}
           re.lastIndex = extracted.end;
           continue;
         }
+        if (tag === "dropdown" && attrs["virtual-triggering"] === "true" && attrs["open-model"]) {
+          const extracted = extractInner(src, re.lastIndex, tag);
+          const content = /<dropdown-menu\b[^>]*>([\s\S]*?)<\/dropdown-menu>/.exec(extracted.inner);
+          if (content && truthy2(pathGet2(data, attrs["open-model"]))) {
+            stack[stack.length - 1].appendChild(renderDropdown(attrs, content[1]));
+          }
+          re.lastIndex = extracted.end;
+          continue;
+        }
+        if (tag === "dropdown-item") {
+          const extracted = extractInner(src, re.lastIndex, tag);
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = interpolate2(attrs.label || extracted.inner.trim(), data);
+          button.dataset.command = interpolate2(attrs.command || "", data);
+          button.disabled = "disabled" in attrs && (attrs.disabled === "" || truthy2(attrExpr2(attrs.disabled, data)));
+          button.addEventListener("click", (event) => {
+            callHandler(dropdownCommand, {
+              currentTarget: event.currentTarget,
+              detail: { command: button.dataset.command }
+            });
+          });
+          stack[stack.length - 1].appendChild(button);
+          re.lastIndex = extracted.end;
+          continue;
+        }
         if (tag === "virtual-table") {
           const el3 = document.createElement("div");
           el3.className = `${attrs.class || ""} web-hqml-vtable`.trim();
@@ -40291,22 +40956,45 @@ ${scopeBlock(inner)}
           const rowH = Math.max(18, parseInt(String(attrs["row-height"] || "28"), 10) || 28);
           const headerVisible = String(attrs["header-visible"] ?? "true").toLowerCase() !== "false";
           const onSel = attrs["on-selection-change"] || "";
+          const onCellClick = attrs["on-cell-click"];
+          const onCellEdit = attrs["on-cell-edit"];
+          const onCellRightClick = attrs["on-cell-rightclick"];
+          const onBodyRightClick = attrs["on-body-rightclick"];
           const rowKey = attrs["row-key"] || "id";
+          const selectionMode = attrs["selection-mode"] || (onSel ? "single" : "none");
+          const tableId = JSON.stringify([attrs.id || "", itemsPath, attrs["data-kind"] || "", onCellClick || ""]);
+          const state = tableStates.get(tableId) || { keys: /* @__PURE__ */ new Set(), anchor: "", lastClick: null };
+          tableStates.set(tableId, state);
+          const entries = arr.map((row, index) => {
+            const key = row?.[rowKey] == null ? "" : String(row[rowKey]);
+            return { row, index, key, id: key || `#row:${index}` };
+          });
+          const visibleKeys = entries.filter(({ row }) => row?.__selectable !== false).map(({ id }) => id);
+          for (const { row, id } of entries) {
+            if (row?.__selected === true) state.keys.add(id);
+            else if (row?.__selected === false) state.keys.delete(id);
+          }
           if (attrs["data-kind"]) el3.dataset.kind = String(attrs["data-kind"]);
           const openEnd = m.index + m[0].length;
           const extracted = extractInner(src, openEnd, tag);
           const colRe = /<table-column\s+([^>]*)\/?>/gi;
-          const cols = [];
+          const staticColumns = [];
           let cm;
           while (cm = colRe.exec(extracted.inner || "")) {
             const ca = parseAttrs(cm[1] || "");
-            cols.push({
+            staticColumns.push({
               field: ca.field || "",
               title: interpolate2(ca.title || ca.field || "", data),
               width: ca.width || "",
-              align: ca.align || ""
+              align: ca.align || "",
+              editable: truthy2(attrExpr2(ca.editable || "", data)),
+              editorType: ca["editor-type"],
+              editorOptions: ca["editor-options"]?.split(",").map((option) => option.trim())
             });
           }
+          const columnsBinding = attrs["dynamic-columns"];
+          const dynamicColumns = pathGet2(data, columnsBinding) ?? attrExpr2(columnsBinding, data);
+          const cols = Array.isArray(dynamicColumns) && dynamicColumns.length ? dynamicColumns : staticColumns;
           const table = document.createElement("table");
           table.className = "web-hqml-vtable-table";
           if (!headerVisible) el3.classList.add("no-header");
@@ -40326,42 +41014,104 @@ ${scopeBlock(inner)}
             table.appendChild(thead);
           }
           const tbody = document.createElement("tbody");
-          arr.forEach((row, index) => {
+          entries.forEach(({ row, index, key, id }) => {
             const tr = document.createElement("tr");
             tr.style.height = `${rowH}px`;
-            const key = row && row[rowKey] != null ? String(row[rowKey]) : "";
             if (key) tr.dataset.key = key;
-            if (onSel) {
-              tr.style.cursor = "pointer";
-              tr.addEventListener("click", () => {
-                tbody.querySelectorAll("tr.selected").forEach((x) => x.classList.remove("selected"));
-                tr.classList.add("selected");
-                callHandler(onSel, {
-                  currentTarget: el3,
-                  detail: {
-                    key,
-                    row,
-                    index,
-                    selected: true,
-                    keys: key ? [key] : [],
-                    rows: row ? [row] : []
+            const canSelect = selectionMode !== "none" && row?.__selectable !== false;
+            const updateHighlight = () => {
+              tr.classList.toggle("selected", state.keys.has(id));
+              if (canSelect) tr.setAttribute("aria-selected", String(state.keys.has(id)));
+            };
+            updateHighlight();
+            const cellDetails = /* @__PURE__ */ new Map();
+            if (canSelect || onCellClick) {
+              if (canSelect) tr.style.cursor = "pointer";
+              tr.addEventListener("click", (event) => {
+                const detail = cellDetails.get(event.target.closest("td"));
+                if (canSelect) {
+                  selectTableRow2(state, visibleKeys, id, selectionMode === "multiple", event);
+                  for (const child of tbody.children) {
+                    const selected = state.keys.has(child.dataset.selectionId);
+                    child.classList.toggle("selected", selected);
+                    if (child.hasAttribute("aria-selected")) child.setAttribute("aria-selected", String(selected));
                   }
+                  if (onSel) {
+                    const selected = entries.filter((entry) => state.keys.has(entry.id));
+                    const keys = selected.map((entry) => entry.key).filter(Boolean);
+                    callHandler(onSel, {
+                      currentTarget: el3,
+                      detail: {
+                        key,
+                        row,
+                        index,
+                        selected: state.keys.has(id),
+                        keys,
+                        selectedKeys: keys,
+                        rows: selected.map((entry) => entry.row)
+                      }
+                    });
+                  }
+                }
+                if (onCellClick && detail) callHandler(onCellClick, {
+                  currentTarget: el3,
+                  target: event.target,
+                  detail: { ...pointerDetail2(event), ...detail }
                 });
               });
             }
-            for (const c of cols) {
+            tr.dataset.selectionId = id;
+            for (const [columnIndex, c] of cols.entries()) {
               const td = document.createElement("td");
-              td.textContent = row && c.field != null ? String(row[c.field] ?? "") : "";
+              const value = row?.[c.field];
+              td.textContent = String(value ?? "");
               td.style.height = `${rowH}px`;
               td.style.lineHeight = `${rowH}px`;
               if (c.align) td.style.textAlign = c.align;
               if (c.width) td.style.width = `${c.width}px`;
+              const describeCell = () => ({ key, row, index, field: c.field, columnIndex, value });
+              if (onCellClick) cellDetails.set(td, describeCell());
+              bindContextMenu2(td, onCellRightClick, callHandler, describeCell, el3);
+              const editableFields = row?.__editableFields;
+              let editor;
+              if (onCellEdit && truthy2(c.editable) && !row?.readOnly && (!Array.isArray(editableFields) || editableFields.includes(c.field))) {
+                editor = bindCellEditor2(td, value, c, (next) => {
+                  callHandler(onCellEdit, {
+                    currentTarget: el3,
+                    detail: { ...describeCell(), value: next }
+                  });
+                });
+                if (key) {
+                  const cellId = JSON.stringify([tableId, key, c.field]);
+                  td.dataset.hqmlCell = cellId;
+                  tableCells.set(cellId, td);
+                }
+              }
+              if (onCellClick && !editor) td.style.cursor = "pointer";
+              if (editor) {
+                td.addEventListener("click", (event) => {
+                  const last = state.lastClick;
+                  const cellId = td.dataset.hqmlCell;
+                  const sameCell = cellId && last?.id === cellId && event.timeStamp - last.time < 450 && Math.abs(event.clientX - last.x) <= 4 && Math.abs(event.clientY - last.y) <= 4;
+                  if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+                    state.lastClick = sameCell ? null : { id: cellId, time: event.timeStamp, x: event.clientX, y: event.clientY };
+                    if (event.detail > 1 || sameCell) {
+                      state.lastClick = null;
+                      event.stopPropagation();
+                      editor.start();
+                      return;
+                    }
+                  } else state.lastClick = null;
+                  td.focus({ preventScroll: true });
+                });
+              }
               tr.appendChild(td);
             }
             tbody.appendChild(tr);
           });
           table.appendChild(tbody);
           el3.appendChild(table);
+          bindContextMenu2(el3, onBodyRightClick, callHandler, (event) => event.target.closest("td, th") ? null : {});
           stack[stack.length - 1].appendChild(el3);
           re.lastIndex = extracted.end;
           continue;
@@ -40410,27 +41160,32 @@ ${scopeBlock(inner)}
           const editEnabled = String(attrExpr2(attrs["prop-string-edit-enabled"] || "false", data) || "false");
           const rows = attrExpr2(attrs["prop-list-rows"] || "", data);
           const selectedNodeIds = attrExpr2(attrs["prop-list-selected-node-ids"] || "", data);
-          renderLayerStackGrid(
+          const readToken = () => String(attrExpr2(attrs["prop-string-close-edit-token"] || "", data) || "");
+          const finish = renderLayerStackGrid(
             el3,
             {
               pageType,
               colorScheme,
               editEnabled,
               rows: Array.isArray(rows) ? rows : [],
-              selectedNodeIds: Array.isArray(selectedNodeIds) ? selectedNodeIds : []
+              selectedNodeIds: Array.isArray(selectedNodeIds) ? selectedNodeIds : [],
+              bindCellEditor: bindCellEditor2
             },
             callHandler,
             {
               onRowSelected: attrs["on-row-selected"] || "",
-              onCellEdited: attrs["on-cell-edited"] || "",
-              onCloseEditFinished: attrs["on-close-edit-finished"] || ""
+              onCellEdited: attrs["on-cell-edited"] || ""
             }
           );
+          if (attrs["on-close-edit-finished"]) {
+            layerGrid = { readToken, token: readToken(), finish, onFinished: attrs["on-close-edit-finished"] };
+          }
           stack[stack.length - 1].appendChild(el3);
           continue;
         }
         const htmlTag = TAG_MAP2[tag] || "div";
         const el2 = document.createElement(htmlTag);
+        if (tag === "fill-pattern-preview") paintFillPatternPreview2(el2, attrs, data);
         if (tag === "form-item") el2.classList.add("hq-form-item");
         if (tag === "button-group") el2.classList.add("hq-button-group");
         if (tag === "switch") {
@@ -40472,6 +41227,8 @@ ${scopeBlock(inner)}
         const hqIfHide = !!(hqIfKey && !truthy2(pathGet2(data, hqIfKey)));
         let hqModel = "";
         let onClick = "";
+        let onRightClick = "";
+        let onInput = "";
         let onChange = "";
         let bindChange = "";
         let styleVal = "";
@@ -40483,6 +41240,10 @@ ${scopeBlock(inner)}
             hqModel = val;
           } else if (name === "on-click" || name === "bindtap") {
             onClick = val;
+          } else if (name === "on-rightclick") {
+            onRightClick = val;
+          } else if (name === "bindinput") {
+            onInput = val;
           } else if (name === "on-change") {
             onChange = val;
           } else if (name === "bindchange") {
@@ -40552,9 +41313,14 @@ ${scopeBlock(inner)}
         if (hqModel) {
           if (htmlTag === "select") el2.dataset.hqModel = hqModel;
           bindModel(el2, hqModel, el2.type === "checkbox" ? "checkbox" : "text", {
-            skipChangeListen: !!(changeHandler && tag !== "tabs")
+            skipChangeListen: !!((changeHandler || onInput) && tag !== "tabs"),
+            skipInputListen: !!onInput
           });
         }
+        if (onInput) bindInput(el2, onInput, hqModel);
+        bindContextMenu2(el2, onRightClick, callHandler, () => ({
+          value: el2.dataset.value ?? el2.value
+        }));
         if (onClick) {
           el2.addEventListener("click", (ev) => {
             ev.preventDefault();
@@ -40589,9 +41355,54 @@ ${scopeBlock(inner)}
       return frag;
     }
     function render() {
+      layerGrid = null;
+      const active = root.ownerDocument.activeElement;
+      const entry = Array.from(inputControls).find(([, controls]) => controls.includes(active));
+      const activeIndex = entry ? entry[1].indexOf(active) : -1;
+      const selection = entry && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
+      inputControls.clear();
+      const activeCellId = active?.dataset?.hqmlCell;
+      tableCells.clear();
+      const previousDropdowns = dropdowns;
+      dropdowns = /* @__PURE__ */ new Map();
+      const currentDropdowns = dropdowns;
       root.innerHTML = "";
       root.appendChild(renderNode(hqml));
       layoutFillHeight2(root);
+      const replacement = entry && inputControls.get(entry[0])?.[activeIndex];
+      if (replacement) {
+        replacement.focus({ preventScroll: true });
+        if (selection && replacement === root.ownerDocument.activeElement) {
+          replacement.setSelectionRange(...selection);
+        }
+      } else if (activeCellId) {
+        tableCells.get(activeCellId)?.focus({ preventScroll: true });
+      }
+      for (const [model, { menu, attrs, visibleHandler }] of currentDropdowns) {
+        if (typeof menu.showPopover !== "function" || !menu.isConnected) continue;
+        menu.showPopover();
+        const x = Number(interpolate2(attrs["virtual-x"] || "0", data)) || 0;
+        const y = Number(interpolate2(attrs["virtual-y"] || "0", data)) || 0;
+        menu.style.left = `${Math.max(0, Math.min(x, window.innerWidth - menu.offsetWidth))}px`;
+        menu.style.top = `${Math.max(0, Math.min(y, window.innerHeight - menu.offsetHeight))}px`;
+        if (!previousDropdowns.has(model)) {
+          queueMicrotask(() => {
+            if (dropdowns.has(model) && root.isConnected) {
+              callHandler(visibleHandler, { currentTarget: dropdowns.get(model).menu, detail: { visible: true } });
+            }
+          });
+        }
+      }
+      for (const [model, { menu, visibleHandler }] of previousDropdowns) {
+        if (!currentDropdowns.has(model)) {
+          queueMicrotask(() => {
+            const replacement2 = Array.from(dropdowns.values()).some((record) => record.visibleHandler === visibleHandler);
+            if (!dropdowns.has(model) && !replacement2 && root.isConnected) {
+              callHandler(visibleHandler, { currentTarget: menu, detail: { visible: false } });
+            }
+          });
+        }
+      }
     }
     if (hqc) {
       window.hqc = hqc;
@@ -41109,7 +41920,7 @@ ${scopeBlock(inner)}
       }
     };
   }
-  function synthesizeLayerSchema(scene, layerOn, layerSel, currentId, layerColor2) {
+  function synthesizeLayerSchema(scene, layerOn, layerSel, currentId, layerColor2, layerFill, layerFillStyle) {
     const columns = [
       "top_layer_type",
       "top_layer_id",
@@ -41138,6 +41949,7 @@ ${scopeBlock(inner)}
       const selectable = layerSel[id] !== false && layerSel[String(id)] !== false;
       const isCur = currentId != null && (String(currentId) === String(id) || Number(currentId) === id);
       const col = layerColor2 && (layerColor2[id] || layerColor2[String(id)]) || l.color || "#888888";
+      const style = layerFillStyle?.[id];
       rows.push([
         String(top),
         `group_${top}`,
@@ -41150,10 +41962,10 @@ ${scopeBlock(inner)}
         selectable ? "1" : "0",
         String(col),
         String(l.alpha != null ? l.alpha : 255),
-        String(l.fill_method || l.fillMethod || "solid"),
-        String(l.fill_angle != null ? l.fill_angle : 45),
-        String(l.fill_pitch != null ? l.fill_pitch : 5),
-        String(l.fill_width != null ? l.fill_width : 1),
+        String(layerFill?.[id] || l.fill_method || l.fillMethod || "solid"),
+        String(style?.angle ?? l.fill_angle ?? 45),
+        String(style?.pitch ?? l.fill_pitch ?? 5),
+        String(style?.width ?? l.fill_width ?? 1),
         isCur ? "1" : "0"
       ]);
     }
@@ -41435,7 +42247,9 @@ ${scopeBlock(inner)}
                 opts.layerOn || {},
                 opts.layerSel || {},
                 currentLayerId,
-                opts.layerColor || {}
+                opts.layerColor || {},
+                opts.layerFill,
+                opts.layerFillStyle
               )
             );
           }
@@ -41523,8 +42337,21 @@ ${scopeBlock(inner)}
           };
         },
         showMPModal(bundleId, pageOpts, winOpts) {
+          if (bundleId === "fill_style") {
+            return openPluginModal(runtime, bundleId, pageOpts || {}, {
+              window_width: 520,
+              window_height: Number(winOpts?.dialogPageHeight)
+            }, {
+              modalDomId: "pcb-fill-style-modal",
+              title: runtime.hostLang() === "en" ? "Fill Style" : "\u586B\u5145\u6837\u5F0F",
+              initialData: winOpts
+            });
+          }
           const mp = runtime.startMiniProgram({ methods: pageOpts && pageOpts.hostMethods || {} });
           return mp.showMPModal(bundleId, pageOpts, winOpts);
+        },
+        showContextMenu(request) {
+          return opts.showContextMenu?.(request);
         },
         closeCommandPanel() {
           return 0;
@@ -41654,6 +42481,7 @@ ${scopeBlock(inner)}
           host_theme: runtime.hostTheme(),
           host_lang: runtime.hostLang(),
           hostLang: runtime.hostLang(),
+          ...modalOpts?.initialData,
           ...bootSnap ? {
             ...bootSnap,
             loading: false,
@@ -41760,6 +42588,17 @@ ${scopeBlock(inner)}
         const id = parts[1];
         const color = normHexColor(parts[2]);
         if (id && opts.layerColor) {
+          const mode = parts[4];
+          if (opts.layerFill && ["outline", "solid", "line", "hatch"].includes(mode)) {
+            opts.layerFill[id] = mode;
+            if (opts.layerFillStyle) {
+              opts.layerFillStyle[id] = {
+                angle: Number(parts[5]) || 0,
+                pitch: Math.max(1, Number(parts[6]) || 5),
+                width: Math.max(1, Number(parts[7]) || 1)
+              };
+            }
+          }
           opts.layerColor[id] = color;
           const num = Number(id);
           if (!Number.isNaN(num)) opts.layerColor[num] = color;
@@ -42875,6 +43714,7 @@ ${scopeBlock(inner)}
           mergeChunk(scene, chunk);
         }
         if (!scene.bounds) scene.bounds = { min_x: 0, min_y: 0, max_x: 1, max_y: 1 };
+        scene.syncRevision = res.headers.get("X-PCB-Revision");
         return scene;
       }
       function parseNdjsonText(text) {
@@ -42919,38 +43759,6 @@ ${scopeBlock(inner)}
           for (let j = i; j < end; j++) u8[j] = bin.charCodeAt(j);
         }
         return u8;
-      }
-      function connectPatchSSE(sceneUrl, onReload, onSessionClosed) {
-        try {
-          const es = new EventSource("/api/pcb/events");
-          let closed = false;
-          es.addEventListener("scene.reload", () => {
-            if (!closed) onReload?.();
-          });
-          es.addEventListener("scene.patch", () => {
-            if (!closed) onReload?.();
-          });
-          es.addEventListener("session.closed", () => {
-            closed = true;
-            try {
-              es.close();
-            } catch {
-            }
-            onSessionClosed?.();
-          });
-          es.onerror = () => {
-            if (closed) {
-              try {
-                es.close();
-              } catch {
-              }
-              return;
-            }
-          };
-          return es;
-        } catch {
-          return null;
-        }
       }
       async function main() {
         const root = $("#pcbview-root");
@@ -43015,6 +43823,7 @@ ${scopeBlock(inner)}
           return `${(Number(mm2) * (UNIT_FROM_MM[unit] || 1)).toFixed(d)} ${unit}`;
         }
         let scene = null;
+        let requestReload = reloadFromUrl;
         let mode = "2d";
         let selectedKeys = /* @__PURE__ */ new Set();
         let selectionHits = [];
@@ -43023,8 +43832,16 @@ ${scopeBlock(inner)}
         const layerOn = {};
         const layerSel = {};
         const layerColor2 = {};
+        const layerFill = {};
+        const layerFillStyle = {};
         function ensureDefaultLayerOn(sc) {
           for (const l of sc?.layers || []) {
+            layerFill[l.id] ??= l.fill_method || l.fillMethod || "solid";
+            layerFillStyle[l.id] ??= {
+              angle: Number(l.fill_angle ?? 45),
+              pitch: Number(l.fill_pitch) || 5,
+              width: Number(l.fill_width) || 1
+            };
             if (layerOn[l.id] !== void 0) continue;
             layerOn[l.id] = defaultLayerVisible(l);
             if (layerSel[l.id] === void 0) layerSel[l.id] = true;
@@ -43067,6 +43884,7 @@ ${scopeBlock(inner)}
         let scene3d = null;
         let panels = null;
         let ctxMenuEl = null;
+        let cancelCtxMenu = null;
         const viewColors = {
           background: theme === "light" ? "#ffffff" : "#050607",
           selected: "#3d8bfd",
@@ -43349,6 +44167,8 @@ ${scopeBlock(inner)}
             viewMirror,
             layerOn,
             layerColor: layerColor2,
+            layerFill,
+            layerFillStyle,
             viewColors,
             selectedKeys,
             hoverKey,
@@ -43470,7 +44290,23 @@ ${scopeBlock(inner)}
           }
           return stepBlobUrlOf(defId);
         }
-        async function rebuild3d() {
+        let rebuilding3d = null;
+        let refresh3d = false;
+        function rebuild3d() {
+          refresh3d = true;
+          if (!rebuilding3d) {
+            rebuilding3d = (async () => {
+              while (refresh3d && mode === "3d") {
+                refresh3d = false;
+                await buildCurrent3d();
+              }
+            })().catch((e) => setStatus("3D error: " + (e?.message || e))).finally(() => {
+              rebuilding3d = null;
+            });
+          }
+          return rebuilding3d;
+        }
+        async function buildCurrent3d() {
           if (!scene || !host3d) return;
           setStatus("Building 3D from 2D\u2026");
           const cfgAll = window.__PCBVIEW__ || cfg;
@@ -43551,13 +44387,15 @@ ${scopeBlock(inner)}
           }
         }
         function hideCtxMenu() {
-          if (ctxMenuEl) ctxMenuEl.style.display = "none";
+          if (ctxMenuEl) {
+            ctxMenuEl.style.display = "none";
+            ctxMenuEl.setAttribute("aria-hidden", "true");
+          }
+          const cancel = cancelCtxMenu;
+          cancelCtxMenu = null;
+          cancel?.();
         }
         function showCtxMenu(clientX, clientY) {
-          if (!ctxMenuEl) {
-            ctxMenuEl = document.getElementById("pcb-ctx-menu");
-          }
-          if (!ctxMenuEl) return;
           const zh = lang !== "en";
           const items = [
             { label: zh ? "\u9009\u62E9\u91CD\u53E0\u5BF9\u8C61" : "Select overlapped", action: "select-overlapped" },
@@ -43572,6 +44410,12 @@ ${scopeBlock(inner)}
             { sep: true },
             { label: zh ? "\u6E05\u9664\u9009\u62E9" : "Clear selection", action: "deselect-all" }
           ];
+          renderCtxMenu(items, clientX, clientY, (it) => runCtxAction(it.action));
+        }
+        function renderCtxMenu(items, clientX, clientY, select) {
+          hideCtxMenu();
+          ctxMenuEl ||= document.getElementById("pcb-ctx-menu");
+          if (!ctxMenuEl || !items.length) return false;
           ctxMenuEl.innerHTML = "";
           for (const it of items) {
             if (it.sep) {
@@ -43585,18 +44429,32 @@ ${scopeBlock(inner)}
             b.className = "pcb-ctx-item";
             b.textContent = it.label;
             b.addEventListener("click", () => {
+              cancelCtxMenu = null;
               hideCtxMenu();
-              runCtxAction(it.action);
+              select(it);
             });
             ctxMenuEl.appendChild(b);
           }
           ctxMenuEl.style.display = "block";
+          ctxMenuEl.setAttribute("aria-hidden", "false");
           const vw = window.innerWidth || 800;
           const vh = window.innerHeight || 600;
           const mw = ctxMenuEl.offsetWidth || 160;
           const mh = ctxMenuEl.offsetHeight || 200;
-          ctxMenuEl.style.left = `${Math.min(clientX, vw - mw - 8)}px`;
-          ctxMenuEl.style.top = `${Math.min(clientY, vh - mh - 8)}px`;
+          ctxMenuEl.style.left = `${Math.max(0, Math.min(clientX, vw - mw - 8))}px`;
+          ctxMenuEl.style.top = `${Math.max(0, Math.min(clientY, vh - mh - 8))}px`;
+          return true;
+        }
+        function showPluginContextMenu(request) {
+          const cancel = { ok: false, cancel: true, tapIndex: -1, label: "" };
+          const items = (request.items || []).map((label, tapIndex) => ({ label, tapIndex }));
+          return new Promise((resolve) => {
+            const shown = renderCtxMenu(items, request.x ?? 0, request.y ?? 0, (item) => {
+              resolve({ ok: true, cancel: false, ...item });
+            });
+            if (!shown) resolve(cancel);
+            else cancelCtxMenu = () => resolve(cancel);
+          });
         }
         function runCtxAction(action) {
           if (action === "fit") return fit();
@@ -43690,6 +44548,7 @@ ${scopeBlock(inner)}
           if (e.button === 1) e.preventDefault();
         });
         window.addEventListener("keydown", (e) => {
+          if (e.key === "Escape") hideCtxMenu();
           if (e.code === "Space") spacePan = true;
         });
         window.addEventListener("keyup", (e) => {
@@ -44098,7 +44957,7 @@ ${scopeBlock(inner)}
           }
         }
         function runMenuAction(action) {
-          if (action === "reload") return void reloadFromUrl();
+          if (action === "reload") return void requestReload();
           if (action === "exit") {
             try {
               window.close();
@@ -44208,10 +45067,13 @@ ${scopeBlock(inner)}
               panelMount: mount,
               propertyMount: propMount,
               browserMount,
+              showContextMenu: showPluginContextMenu,
               getScene: () => scene,
               layerOn,
               layerSel,
               layerColor: layerColor2,
+              layerFill,
+              layerFillStyle,
               viewOn,
               viewColors,
               getSelectionHits: () => selectionHits,
@@ -44319,16 +45181,19 @@ ${scopeBlock(inner)}
             return false;
           }
         }
-        async function applyLoadedScene(next) {
-          scene = next;
-          if (scene && !scene.browser) scene.browser = {};
-          ensureDefaultLayerOn(scene);
-          fit();
+        function displaySceneStatus() {
           const st = scene.stats || {};
           const stepN = (scene.components || []).filter((c) => c.has_step).length;
           setStatus(
             `OK \xB7 traces=${st.traces ?? scene.traces?.length ?? 0} vias=${st.vias ?? scene.vias?.length ?? 0} pads=${st.pads ?? scene.pads?.length ?? 0}` + (stepN ? ` \xB7 step=${stepN}` : "")
           );
+        }
+        async function applyLoadedScene(next) {
+          scene = next;
+          if (scene && !scene.browser) scene.browser = {};
+          ensureDefaultLayerOn(scene);
+          fit();
+          displaySceneStatus();
           schedulePaint();
           await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
           if (!jsPluginHost?.isStarted?.()) {
@@ -44377,6 +45242,7 @@ ${scopeBlock(inner)}
           } catch (e) {
             setStatus("Reload error: " + (e?.message || e));
             console.error(e);
+            throw e;
           }
         }
         try {
@@ -44391,15 +45257,25 @@ ${scopeBlock(inner)}
           }
           await applyLoadedScene(next);
           if (String(sceneUrl).startsWith("/api/pcb/scene")) {
-            connectPatchSSE(
-              sceneUrl,
-              () => {
-                void reloadFromUrl();
-              },
-              () => {
-                enterFrozenReadonly();
-              }
-            );
+            const { connectSceneEvents } = await import("/sceneSync.js");
+            let patchFrame = 0;
+            requestReload = connectSceneEvents(cfg.session || "", () => scene, (next2) => {
+              view.ox += (next2.bounds.min_x - scene.bounds.min_x) * view.scale;
+              view.oy += (scene.bounds.max_y - next2.bounds.max_y) * view.scale;
+              if (selectionHits.length && ["vias", "traces", "pads", "paths", "texts", "coppers", "outlines"].some((key) => next2[key]?.length !== scene[key]?.length)) applySelection([], []);
+              lastPickStack = [];
+              scene = next2;
+              if (!patchFrame) patchFrame = requestAnimationFrame(() => {
+                patchFrame = 0;
+                ensureDefaultLayerOn(scene);
+                rn.invalidate();
+                panels.refresh();
+                jsPluginHost?.notifySelectionChanged?.();
+                displaySceneStatus();
+                paint();
+                if (mode === "3d") void rebuild3d();
+              });
+            }, reloadFromUrl, enterFrozenReadonly);
           }
         } catch (e) {
           setStatus("Error: " + (e?.message || e));

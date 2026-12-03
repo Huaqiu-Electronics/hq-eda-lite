@@ -295,6 +295,7 @@ async function loadNdjson(url, onProgress) {
     mergeChunk(scene, chunk)
   }
   if (!scene.bounds) scene.bounds = { min_x: 0, min_y: 0, max_x: 1, max_y: 1 }
+  scene.syncRevision = res.headers.get('X-PCB-Revision')
   return scene
 }
 
@@ -346,44 +347,6 @@ function b64ToU8(b64) {
     for (let j = i; j < end; j++) u8[j] = bin.charCodeAt(j)
   }
   return u8
-}
-
-function connectPatchSSE(sceneUrl, onReload, onSessionClosed) {
-  // Local hqpcb-web SSE: scene.patch / scene.reload → re-fetch NDJSON.
-  try {
-    const es = new EventSource('/api/pcb/events')
-    let closed = false
-    es.addEventListener('scene.reload', () => {
-      if (!closed) onReload?.()
-    })
-    es.addEventListener('scene.patch', () => {
-      // Opaque native patches: reload scene for correctness.
-      if (!closed) onReload?.()
-    })
-    es.addEventListener('session.closed', () => {
-      closed = true
-      try {
-        es.close()
-      } catch {
-        /* ignore */
-      }
-      onSessionClosed?.()
-    })
-    es.onerror = () => {
-      if (closed) {
-        try {
-          es.close()
-        } catch {
-          /* ignore */
-        }
-        return
-      }
-      /* keep EventSource auto-reconnect while session live */
-    }
-    return es
-  } catch {
-    return null
-  }
 }
 
 async function main() {
@@ -459,6 +422,7 @@ async function main() {
   }
 
   let scene = null
+  let requestReload = reloadFromUrl
   let mode = '2d'
   let selectedKeys = new Set()
   let selectionHits = []
@@ -467,10 +431,18 @@ async function main() {
   const layerOn = {}
   const layerSel = {}
   const layerColor = {}
+  const layerFill = {}
+  const layerFillStyle = {}
 
   /** 首屏写入 layerOn，供 LeftPanel 合成与 2D 绘制共用（禁布/组件区默认关）。 */
   function ensureDefaultLayerOn(sc) {
     for (const l of sc?.layers || []) {
+      layerFill[l.id] ??= l.fill_method || l.fillMethod || 'solid'
+      layerFillStyle[l.id] ??= {
+        angle: Number(l.fill_angle ?? 45),
+        pitch: Number(l.fill_pitch) || 5,
+        width: Number(l.fill_width) || 1,
+      }
       if (layerOn[l.id] !== undefined) continue
       layerOn[l.id] = defaultLayerVisible(l)
       if (layerSel[l.id] === undefined) layerSel[l.id] = true
@@ -514,6 +486,7 @@ async function main() {
   let scene3d = null
   let panels = null
   let ctxMenuEl = null
+  let cancelCtxMenu = null
 
   const viewColors = {
     background: theme === 'light' ? '#ffffff' : '#050607',
@@ -830,6 +803,8 @@ async function main() {
       viewMirror,
       layerOn,
       layerColor,
+      layerFill,
+      layerFillStyle,
       viewColors,
       selectedKeys,
       hoverKey,
@@ -972,7 +947,23 @@ async function main() {
     return stepBlobUrlOf(defId)
   }
 
-  async function rebuild3d() {
+  let rebuilding3d = null
+  let refresh3d = false
+  function rebuild3d() {
+    refresh3d = true
+    if (!rebuilding3d) {
+      rebuilding3d = (async () => {
+        while (refresh3d && mode === '3d') {
+          refresh3d = false
+          await buildCurrent3d()
+        }
+      })().catch(e => setStatus('3D error: ' + (e?.message || e)))
+        .finally(() => { rebuilding3d = null })
+    }
+    return rebuilding3d
+  }
+
+  async function buildCurrent3d() {
     if (!scene || !host3d) return
     setStatus('Building 3D from 2D…')
     const cfgAll = window.__PCBVIEW__ || cfg
@@ -1066,14 +1057,16 @@ async function main() {
   }
 
   function hideCtxMenu() {
-    if (ctxMenuEl) ctxMenuEl.style.display = 'none'
+    if (ctxMenuEl) {
+      ctxMenuEl.style.display = 'none'
+      ctxMenuEl.setAttribute('aria-hidden', 'true')
+    }
+    const cancel = cancelCtxMenu
+    cancelCtxMenu = null
+    cancel?.()
   }
 
   function showCtxMenu(clientX, clientY) {
-    if (!ctxMenuEl) {
-      ctxMenuEl = document.getElementById('pcb-ctx-menu')
-    }
-    if (!ctxMenuEl) return
     const zh = lang !== 'en'
     const items = [
       { label: zh ? '选择重叠对象' : 'Select overlapped', action: 'select-overlapped' },
@@ -1088,6 +1081,14 @@ async function main() {
       { sep: true },
       { label: zh ? '清除选择' : 'Clear selection', action: 'deselect-all' },
     ]
+    renderCtxMenu(items, clientX, clientY, (it) => runCtxAction(it.action))
+  }
+
+  // 画布和插件共用菜单容器，打开新菜单时取消旧菜单的等待结果。
+  function renderCtxMenu(items, clientX, clientY, select) {
+    hideCtxMenu()
+    ctxMenuEl ||= document.getElementById('pcb-ctx-menu')
+    if (!ctxMenuEl || !items.length) return false
     ctxMenuEl.innerHTML = ''
     for (const it of items) {
       if (it.sep) {
@@ -1101,18 +1102,34 @@ async function main() {
       b.className = 'pcb-ctx-item'
       b.textContent = it.label
       b.addEventListener('click', () => {
+        cancelCtxMenu = null
         hideCtxMenu()
-        runCtxAction(it.action)
+        select(it)
       })
       ctxMenuEl.appendChild(b)
     }
     ctxMenuEl.style.display = 'block'
+    ctxMenuEl.setAttribute('aria-hidden', 'false')
     const vw = window.innerWidth || 800
     const vh = window.innerHeight || 600
     const mw = ctxMenuEl.offsetWidth || 160
     const mh = ctxMenuEl.offsetHeight || 200
-    ctxMenuEl.style.left = `${Math.min(clientX, vw - mw - 8)}px`
-    ctxMenuEl.style.top = `${Math.min(clientY, vh - mh - 8)}px`
+    ctxMenuEl.style.left = `${Math.max(0, Math.min(clientX, vw - mw - 8))}px`
+    ctxMenuEl.style.top = `${Math.max(0, Math.min(clientY, vh - mh - 8))}px`
+    return true
+  }
+
+  /** @param {{items?: string[], x?: number, y?: number}} request 插件菜单项及视口坐标。 */
+  function showPluginContextMenu(request) {
+    const cancel = { ok: false, cancel: true, tapIndex: -1, label: '' }
+    const items = (request.items || []).map((label, tapIndex) => ({ label, tapIndex }))
+    return new Promise((resolve) => {
+      const shown = renderCtxMenu(items, request.x ?? 0, request.y ?? 0, (item) => {
+        resolve({ ok: true, cancel: false, ...item })
+      })
+      if (!shown) resolve(cancel)
+      else cancelCtxMenu = () => resolve(cancel)
+    })
   }
 
   function runCtxAction(action) {
@@ -1214,6 +1231,7 @@ async function main() {
     if (e.button === 1) e.preventDefault()
   })
   window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') hideCtxMenu()
     if (e.code === 'Space') spacePan = true
   })
   window.addEventListener('keyup', (e) => {
@@ -1642,7 +1660,7 @@ async function main() {
   }
 
   function runMenuAction(action) {
-    if (action === 'reload') return void reloadFromUrl()
+    if (action === 'reload') return void requestReload()
     if (action === 'exit') {
       try {
         window.close()
@@ -1768,10 +1786,13 @@ async function main() {
         panelMount: mount,
         propertyMount: propMount,
         browserMount,
+        showContextMenu: showPluginContextMenu,
         getScene: () => scene,
         layerOn,
         layerSel,
         layerColor,
+        layerFill,
+        layerFillStyle,
         viewOn,
         viewColors,
         getSelectionHits: () => selectionHits,
@@ -1894,6 +1915,15 @@ async function main() {
     }
   }
 
+  function displaySceneStatus() {
+    const st = scene.stats || {}
+    const stepN = (scene.components || []).filter((c) => c.has_step).length
+    setStatus(
+      `OK · traces=${st.traces ?? scene.traces?.length ?? 0} vias=${st.vias ?? scene.vias?.length ?? 0} pads=${st.pads ?? scene.pads?.length ?? 0}` +
+        (stepN ? ` · step=${stepN}` : '')
+    )
+  }
+
   async function applyLoadedScene(next) {
     scene = next
     if (scene && !scene.browser) scene.browser = {}
@@ -1901,12 +1931,7 @@ async function main() {
     ensureDefaultLayerOn(scene)
     // 大板优先首帧：先 fit+paint，再挂插件，缩短“白屏/卡死”体感。
     fit()
-    const st = scene.stats || {}
-    const stepN = (scene.components || []).filter((c) => c.has_step).length
-    setStatus(
-      `OK · traces=${st.traces ?? scene.traces?.length ?? 0} vias=${st.vias ?? scene.vias?.length ?? 0} pads=${st.pads ?? scene.pads?.length ?? 0}` +
-        (stepN ? ` · step=${stepN}` : '')
-    )
+    displaySceneStatus()
     schedulePaint()
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
 
@@ -1971,6 +1996,7 @@ async function main() {
     } catch (e) {
       setStatus('Reload error: ' + (e?.message || e))
       console.error(e)
+      throw e
     }
   }
 
@@ -1986,15 +2012,28 @@ async function main() {
     }
     await applyLoadedScene(next)
     if (String(sceneUrl).startsWith('/api/pcb/scene')) {
-      connectPatchSSE(
-        sceneUrl,
-        () => {
-          void reloadFromUrl()
-        },
-        () => {
-          enterFrozenReadonly()
-        },
-      )
+      const { connectSceneEvents } = await import('/sceneSync.js')
+      let patchFrame = 0
+      requestReload = connectSceneEvents(cfg.session || '', () => scene, next => {
+        // The renderer uses the bounds corner as its origin. Preserve the user's camera.
+        view.ox += (next.bounds.min_x - scene.bounds.min_x) * view.scale
+        view.oy += (scene.bounds.max_y - next.bounds.max_y) * view.scale
+        // Index-based picks no longer identify the same objects after insertions/deletions.
+        if (selectionHits.length && ['vias', 'traces', 'pads', 'paths', 'texts', 'coppers', 'outlines']
+          .some(key => next[key]?.length !== scene[key]?.length)) applySelection([], [])
+        lastPickStack = []
+        scene = next
+        if (!patchFrame) patchFrame = requestAnimationFrame(() => {
+          patchFrame = 0
+          ensureDefaultLayerOn(scene)
+          rn.invalidate()
+          panels.refresh()
+          jsPluginHost?.notifySelectionChanged?.()
+          displaySceneStatus()
+          paint()
+          if (mode === '3d') void rebuild3d()
+        })
+      }, reloadFromUrl, enterFrozenReadonly)
     }
   } catch (e) {
     setStatus('Error: ' + (e?.message || e))
