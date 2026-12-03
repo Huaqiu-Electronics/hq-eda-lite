@@ -4,6 +4,7 @@
 
 | 文件 | 内容 |
 |------|------|
+| `HQPCBLite_Table_Initialization.sql` | 按 `-- Version` 建表。文件 → 打开时，`project_meta.dict_version` 必须与该版本一致 |
 | `tableNames.ts` | `VIEW_TABLES`（装载清单）+ `GERBER_TABLES`（导出优先表） |
 | `tableMeta.ts` | `TABLE_META` / `getTableMeta` / `assertColumn` 列元数据 |
 | `index.ts` | 聚合导出 |

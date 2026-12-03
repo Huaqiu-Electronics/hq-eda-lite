@@ -140,6 +140,9 @@ async function main() {
     standalone: true,
     host: "hqpcb-lite",
   };
+  const pcbviewUrl = String(res.url).replace(/\/$/, "") + "/pcbview";
+  const openPcbview = !opts.openBrowser && process.env.npm_lifecycle_event === "lite";
+  if (openPcbview) ready.viewUrl = pcbviewUrl;
   if (opts.readyJson) {
     process.stdout.write(JSON.stringify(ready) + "\n");
   }
@@ -154,6 +157,9 @@ async function main() {
   );
   if (opts.openBrowser) {
     openBrowser(res.viewUrl || res.swaggerUrl);
+  } else if (openPcbview) {
+    process.stderr.write("opening browser " + pcbviewUrl + "\n");
+    openBrowser(pcbviewUrl);
   }
 
   const onSignal = () => {

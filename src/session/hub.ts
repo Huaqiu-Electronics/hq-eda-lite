@@ -5,6 +5,7 @@
 import crypto from "crypto";
 import { BoardDocuments } from "./boardDocuments";
 import { safeRealpath } from "../board/boardEdit";
+import { closeOpenedProject } from "../../orm/openHqpcbxProject";
 import fs from "fs";
 import path from "path";
 import { docKindOf, validateBoardPath } from "../infra/paths";
@@ -116,8 +117,10 @@ class SessionHub {
 
   releaseBoard(file: string) {
     const key = safeRealpath(file);
-    if (![...this.map.values()].some(rec => safeRealpath(rec.board) === key))
+    if (![...this.map.values()].some(rec => safeRealpath(rec.board) === key)) {
       this.documents.discard(file);
+      closeOpenedProject(file);
+    }
   }
 
   /** @param {string} id @returns {SessionRec|null} */

@@ -354,12 +354,39 @@ async function main() {
   const canvas = $('#pcb-canvas')
   const host3d = $('#pcb-3d')
   const status = $('#pcb-status')
+  let pinnedStatus = ''
+  let pinnedUntil = 0
   const setStatus = (t) => {
+    if (pinnedStatus && Date.now() < pinnedUntil && t !== pinnedStatus) return
+    if (Date.now() >= pinnedUntil) pinnedStatus = ''
     if (status) status.textContent = t
+  }
+  /** 打开结果不能被随后的「LeftPanel HQML ready」冲掉。 */
+  function pinStatus(message) {
+    pinnedStatus = String(message || '')
+    pinnedUntil = Date.now() + 5000
+    if (status) status.textContent = pinnedStatus
+  }
+
+  /** 打开过程写进度条，并让出一帧，避免大文件把状态栏卡住不刷新。 */
+  function showOpenProgress(pct, text, kind) {
+    pinnedStatus = ''
+    pinnedUntil = 0
+    const box = $('#pcb-open-progress')
+    const fill = box && box.querySelector('.open-progress-fill')
+    const label = box && box.querySelector('.open-progress-text')
+    if (box) {
+      box.hidden = false
+      box.dataset.kind = kind || 'run'
+    }
+    if (fill) fill.style.width = Math.max(0, Math.min(100, Number(pct) || 0)) + '%'
+    if (label) label.textContent = text
+    setStatus(text)
+    return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
   }
 
   const cfg = window.__PCBVIEW__ || {}
-  const sceneUrl = cfg.sceneUrl || './stream.ndjson.gz'
+  let sceneUrl = cfg.sceneUrl || './stream.ndjson.gz'
   const title = cfg.title || 'PCBView'
   const readonly = cfg.readonly !== false
   document.title = title
@@ -1067,6 +1094,10 @@ async function main() {
   }
 
   function showCtxMenu(clientX, clientY) {
+    if (!ctxMenuEl) {
+      ctxMenuEl = document.getElementById('pcb-ctx-menu')
+    }
+    if (!ctxMenuEl) return
     const zh = lang !== 'en'
     const items = [
       { label: zh ? '选择重叠对象' : 'Select overlapped', action: 'select-overlapped' },
@@ -1659,7 +1690,139 @@ async function main() {
     }
   }
 
+  let projectFileInput = null
+  let choosingProject = false
+
+  /** 同一个文件框重复使用。每次新建 display:none 的 input，第二次选择经常不触发 change。 */
+  function chooseProjectFile() {
+    if (!projectFileInput) {
+      projectFileInput = document.createElement('input')
+      projectFileInput.type = 'file'
+      projectFileInput.accept = '.hqpcbx,.HQPCBX'
+      projectFileInput.tabIndex = -1
+      projectFileInput.setAttribute('aria-hidden', 'true')
+      projectFileInput.style.cssText = 'position:fixed;left:-1000px;top:0;width:32px;height:32px;opacity:0.01'
+      document.body.appendChild(projectFileInput)
+    }
+    const input = projectFileInput
+    return new Promise((resolve) => {
+      let settled = false
+      const finish = (file) => {
+        if (settled) return
+        settled = true
+        input.removeEventListener('change', onChange)
+        input.removeEventListener('cancel', onCancel)
+        resolve(file || null)
+      }
+      const onChange = () => {
+        const file = input.files && input.files[0]
+        input.value = ''
+        finish(file || null)
+      }
+      // cancel 有时会紧挨着 change 先到。延后一拍，避免把刚选中的文件丢掉。
+      const onCancel = () => setTimeout(() => finish(null), 0)
+      input.addEventListener('change', onChange)
+      input.addEventListener('cancel', onCancel)
+      input.value = ''
+      input.click()
+    })
+  }
+
+  async function bindSceneEvents() {
+    if (typeof requestReload?.close === 'function') {
+      try { requestReload.close() } catch { /* previous session */ }
+    }
+    if (!String(sceneUrl).startsWith('/api/pcb/scene')) return
+    const { connectSceneEvents } = await import('/sceneSync.js')
+    let patchFrame = 0
+    requestReload = connectSceneEvents(cfg.session || '', () => scene, (next) => {
+      view.ox += (next.bounds.min_x - scene.bounds.min_x) * view.scale
+      view.oy += (scene.bounds.max_y - next.bounds.max_y) * view.scale
+      if (selectionHits.length && ['vias', 'traces', 'pads', 'paths', 'texts', 'coppers', 'outlines']
+        .some((key) => next[key]?.length !== scene[key]?.length)) applySelection([], [])
+      lastPickStack = []
+      scene = next
+      if (!patchFrame) patchFrame = requestAnimationFrame(() => {
+        patchFrame = 0
+        ensureDefaultLayerOn(scene)
+        rn.invalidate()
+        panels.refresh()
+        jsPluginHost?.notifySelectionChanged?.()
+        displaySceneStatus()
+        paint()
+        if (mode === '3d') void rebuild3d()
+      })
+    }, reloadFromUrl, enterFrozenReadonly)
+  }
+
+  /** 文件 → 打开：选择 .hqpcbx，交给 /api/pcb/open 做完整性、建表、导入和 RTree。 */
+  function openHqpcbxFromMenu() {
+    if (choosingProject) return
+    choosingProject = true
+    const pending = chooseProjectFile()
+    void (async () => {
+      try {
+        const file = await pending
+        if (!file) return
+        const sizeLabel = !file.size
+          ? ''
+          : file.size < 1048576
+            ? Math.max(1, Math.round(file.size / 1024)) + ' KB'
+            : (file.size / 1048576).toFixed(1) + ' MB'
+        await showOpenProgress(12, `正在读取 ${file.name}${sizeLabel ? '（' + sizeLabel + '）' : ''}…`)
+        const text = await file.text()
+        await showOpenProgress(36, `正在检查并导入 ${file.name}…`)
+        const res = await fetch('/api/pcb/open', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify({ name: file.name, text }),
+        })
+        const body = await res.json().catch(() => null)
+        const message = body && body.message ? String(body.message) : '打开工程文件失败。'
+        const detail = body && body.detail ? String(body.detail) : ''
+        if (!(body && body.ok && body.session && body.session.viewUrl)) {
+          await showOpenProgress(100, detail ? message + ' ' + detail : message, 'fail')
+          pinStatus(detail ? message + ' ' + detail : message)
+          return
+        }
+        const viewUrl = new URL(body.session.viewUrl, location.origin)
+        const session = viewUrl.searchParams.get('session') || ''
+        cfg.sceneUrl = '/api/pcb/scene?session=' + encodeURIComponent(session)
+        cfg.session = session
+        cfg.title = file.name
+        sceneUrl = cfg.sceneUrl
+        window.__PCBVIEW__ = cfg
+        const titleEl = $('#pcb-title')
+        if (titleEl) titleEl.textContent = file.name
+        document.title = file.name
+        try { history.pushState(null, '', viewUrl.pathname + viewUrl.search) } catch { /* ignore */ }
+        if (typeof requestReload?.close === 'function') {
+          try { requestReload.close() } catch { /* previous session */ }
+        }
+        await showOpenProgress(68, `正在加载画面 ${file.name}…`)
+        const next = await loadNdjson(sceneUrl, (msg) => {
+          const s = String(msg || '')
+          if (s.startsWith('parse')) void showOpenProgress(90, `正在解析画面 ${file.name}…`)
+          else if (s.startsWith('recv')) void showOpenProgress(80, `正在接收画面 ${s.slice(5)}…`)
+        })
+        openNotice = message
+        await applyLoadedScene(next)
+        const rows = body.rowCount != null ? ` · ${body.rowCount} 行` : ''
+        const index = body.rtreeCount != null ? ` · 索引 ${body.rtreeCount}` : ''
+        await showOpenProgress(100, message + rows + index, 'ok')
+        pinStatus(message + rows + index)
+        await bindSceneEvents()
+      } catch {
+        await showOpenProgress(100, '打开工程文件失败。', 'fail')
+        pinStatus('打开工程文件失败。')
+      } finally {
+        choosingProject = false
+      }
+    })()
+  }
+
   function runMenuAction(action) {
+    if (action === 'open-hqpcbx') return void openHqpcbxFromMenu()
     if (action === 'reload') return void requestReload()
     if (action === 'exit') {
       try {
@@ -1915,6 +2078,8 @@ async function main() {
     }
   }
 
+  let openNotice = new URLSearchParams(location.search).get('openNotice') || ''
+
   function displaySceneStatus() {
     const st = scene.stats || {}
     const stepN = (scene.components || []).filter((c) => c.has_step).length
@@ -1985,6 +2150,11 @@ async function main() {
     panels.refresh()
     jsPluginHost?.notifySelectionChanged?.()
     schedulePaint()
+    if (openNotice) {
+      const notice = openNotice
+      openNotice = ''
+      setStatus(notice)
+    }
   }
 
   async function reloadFromUrl() {
