@@ -384,15 +384,98 @@
   #pcb-constraints-modal .web-hqml-tab-btn.active {
     background: var(--hq-tab-selected-bg, #2f8ed8); color: #fff;
   }
-  /* LayerStack 表：保证 qml-loader 转换的 HTML 表可见，不被空壳盖住。 */
-  .pcb-mp-modal-body .layer-stack-table:where(:not(.web-hqml-root, .web-hqml-root *)),
-  .pcb-mp-modal-body .web-hqml-qml-loader,
-  .pcb-mp-modal-body .web-layer-stack-grid {
-    display: block !important; min-height: 280px !important;
-    overflow: auto !important; visibility: visible !important;
+  /* Web 层叠弹窗固定标题栏和底栏，滚动集中在内容区。 */
+  #pcb-layer-stack-modal .pcb-mp-modal {
+    width: min(1000px, calc(100vw - 24px)) !important;
+    height: min(590px, calc(100dvh - 24px)) !important;
+    max-width: none !important;
+    max-height: none !important;
   }
-  .pcb-mp-modal-body .web-layer-stack-grid table {
-    display: table !important; width: 100%;
+  #pcb-layer-stack-modal .pcb-mp-modal-body {
+    overflow: hidden;
+    color-scheme: var(--hq-color-scheme, dark);
+    scrollbar-color: #666e78 var(--hq-scrollbar-bg, #121212);
+  }
+  #pcb-layer-stack-modal .web-hqml-root {
+    height: 100% !important;
+    min-height: 0;
+    overflow: hidden !important;
+  }
+  #pcb-layer-stack-modal .layer-stack-page {
+    display: flex; flex-direction: column;
+    width: 100%; height: 100%;
+    min-width: 0; max-width: none;
+    min-height: 0; max-height: none;
+    padding: 12px;
+    position: relative;
+  }
+  #pcb-layer-stack-modal .layer-stack-layout {
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr);
+    align-items: stretch;
+    flex: 1; min-height: 0; max-height: none;
+    overflow: auto;
+  }
+  #pcb-layer-stack-modal :is(.left-column, .right-column) {
+    display: flex; flex-direction: column;
+    min-height: 0;
+  }
+  #pcb-layer-stack-modal :is(.left-column, .right-column, .right-pane, .layer-stack-table, .layer-stack-grid) {
+    width: 100%; min-width: 0; max-width: none;
+  }
+  #pcb-layer-stack-modal :is(.left-pane, .right-pane) {
+    display: flex; flex-direction: column;
+    flex: 1; height: auto; min-height: 0; max-height: none;
+  }
+  #pcb-layer-stack-modal .left-pane { overflow: auto; }
+  #pcb-layer-stack-modal .summary-card { height: auto; min-height: 0; }
+  #pcb-layer-stack-modal .current-summary-spacer { display: none; }
+  #pcb-layer-stack-modal .current-summary-stats p { margin: 8px 0; }
+  #pcb-layer-stack-modal .current-template-name { max-width: 100%; }
+  #pcb-layer-stack-modal .scope-tabs,
+  #pcb-layer-stack-modal .right-tabs,
+  #pcb-layer-stack-modal .layer-action-row {
+    flex: 0 0 auto; height: auto; min-height: 26px;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  #pcb-layer-stack-modal :is(.scope-tabs, .right-tabs) button {
+    width: auto; min-width: 0;
+    white-space: nowrap;
+  }
+  #pcb-layer-stack-modal .materials-list-placeholder { margin-top: 0; }
+  #pcb-layer-stack-modal .layer-stack-table {
+    flex: 1 1 auto; height: auto;
+    min-height: 0; max-height: none;
+  }
+  #pcb-layer-stack-modal .layer-stack-grid {
+    box-sizing: border-box;
+    height: 100%; min-height: 0 !important; max-height: none;
+    overflow: auto !important;
+    background-color: var(--layer-stack-panel) !important;
+  }
+  #pcb-layer-stack-modal .layer-stack-grid tbody td:first-child {
+    position: sticky; left: 0; z-index: 1;
+    background-color: var(--layer-stack-panel);
+  }
+  #pcb-layer-stack-modal .layer-stack-grid tbody tr[style*="background"] td:first-child {
+    background-color: inherit;
+  }
+  #pcb-layer-stack-modal .layer-stack-grid thead th:first-child {
+    left: 0; z-index: 2 !important;
+  }
+  #pcb-layer-stack-modal .bottom-bar {
+    flex: 0 0 auto;
+    margin-top: 8px;
+  }
+  @media (max-width: 720px) {
+    #pcb-layer-stack-modal .layer-stack-layout {
+      grid-template-columns: minmax(0, 1fr);
+      align-content: start;
+    }
+    #pcb-layer-stack-modal .layer-stack-table {
+      flex: 0 0 320px;
+    }
   }
 </style>
 <script type="importmap">
