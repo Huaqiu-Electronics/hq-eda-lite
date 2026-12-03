@@ -1,8 +1,6 @@
 /**
  * .hqpcbx 文本编辑：基于 BoardEdit 事务原子追加走线（trace_path + trace_segment + object_node + 可选 via）并写回。
  */
-import fs from "fs";
-import path from "path";
 import {
   BoardEdit,
   Input,
@@ -274,30 +272,8 @@ function addTrackToHqpcbx(filePath: string, track: Record<string, unknown>) {
   return editBoard(filePath, (board) => appendTrackAndVias(board, track));
 }
 
-/**
- * 保存：目前编辑直接写盘；本函数用于显式 save / save-as。
- */
-function saveHqpcbx(srcPath: string, destPath?: string) {
-  const src = path.resolve(srcPath);
-  const dest = path.resolve(destPath || src);
-  if (path.extname(src).toLowerCase() !== ".hqpcbx") {
-    throw boardError(403, "save only supports .hqpcbx");
-  }
-  if (path.extname(dest).toLowerCase() !== ".hqpcbx") {
-    throw boardError(403, "save destination must be .hqpcbx");
-  }
-  if (dest !== src) {
-    fs.copyFileSync(src, dest);
-  } else {
-    const st = fs.statSync(src);
-    fs.utimesSync(src, st.atime, new Date());
-  }
-  return { path: dest, bytes: fs.statSync(dest).size };
-}
-
 export {
   addTrackToHqpcbx,
-  saveHqpcbx,
   typedId,
   toDbu,
   TABLE_TRACE_PATH,

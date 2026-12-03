@@ -1,5 +1,6 @@
 import { BoardEdit, Row, boardError } from "./boardEdit";
 import { conductorLayers, copperSpan } from "./layerSpan";
+import { isUnplacedOwned } from "./objectViews";
 import { pinGeometry } from "./pinGeometry";
 import {
   Point, distPointToPad, distPointToSegment, distPointToTraceSegment,
@@ -67,6 +68,7 @@ export function copperClearance(
     }
 
     for (const pin of board.rows("component_pin")) {
+      if (isUnplacedOwned(pins.owners, pin.id)) continue;
       const pinNet = String(pin.net_id || "").trim();
       if (isSameKnownNet(pinNet, viaNet)) continue;
       const { pads, hole } = pins.projectPin(pin);
@@ -176,6 +178,7 @@ export function copperClearance(
       }
 
       for (const pin of board.rows("component_pin")) {
+        if (isUnplacedOwned(pins.owners, pin.id)) continue;
         const pinNet = String(pin.net_id || "").trim();
         if (isSameKnownNet(pinNet, legNet)) continue;
         const { pads, hole } = pins.projectPin(pin);

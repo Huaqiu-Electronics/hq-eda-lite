@@ -40,6 +40,11 @@ export function pinOwners(project: { rows(name: string): Row[] }) {
   return owners;
 }
 
+export function isUnplacedOwned(owners: Map<string, Row>, objectId: string): boolean {
+  const owner = owners.get(objectId);
+  return Boolean(owner && Number(owner.placed_flag) === 0);
+}
+
 export function worldPinAngle(owner: Row | undefined, local: number) {
   return (
     Number(owner?.angle_deg || 0) +

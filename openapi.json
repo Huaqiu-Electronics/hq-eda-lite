@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "hqpcb-lite",
-    "description": "独立 Node HTTP 网关：会话（multi|single）+ Scene + 自有 web 前端 + 插件静态。仅 REST，无 Arrow/RPC / AiAgentBase。当前 sessionMode=multi。\n\n**示例工程**：`samples/04_all_basics.hqpcbx`\n\n绝对路径（本机）：`/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx`（文件存在）\n\n**HQSch 样例**（version-4 sexpr）：`samples/music.HQSch` → `/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch`（存在）\n\nPCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\nSch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。\n单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
+    "description": "独立 Node HTTP 网关：会话（multi|single）+ Scene + 自有 web 前端 + 插件静态。仅 REST，无 Arrow/RPC / AiAgentBase。当前 sessionMode=multi。\n\n**示例工程**：`samples/04_all_basics.hqpcbx`\n\n调用时请将示例路径替换为服务端板文件的绝对路径。\n\n**HQSch 样例**（version-4 sexpr）：`samples/music.HQSch` → `samples/music.HQSch`\n\nPCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\nSch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。\n单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
     "version": "0.1.0"
   },
   "servers": [
@@ -41,6 +41,227 @@
       "description": "本 OpenAPI / Swagger"
     }
   ],
+  "components": {
+    "schemas": {
+      "ComponentFootprint": {
+        "type": "object",
+        "required": [
+          "ok",
+          "component",
+          "revision",
+          "pins",
+          "padstacks"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "component": {
+            "type": "object",
+            "required": [
+              "id",
+              "refdes",
+              "symbolDefId",
+              "side",
+              "package",
+              "x",
+              "y",
+              "angle",
+              "mirrored",
+              "layer_id",
+              "placed",
+              "com_def_id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "十进制字符串 64 位对象 ID"
+              },
+              "refdes": {
+                "type": "string"
+              },
+              "symbolDefId": {
+                "type": "string"
+              },
+              "side": {
+                "type": "string",
+                "enum": [
+                  "top",
+                  "bottom"
+                ]
+              },
+              "package": {
+                "type": "string"
+              },
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "angle": {
+                "type": "number"
+              },
+              "mirrored": {
+                "type": "boolean"
+              },
+              "layer_id": {
+                "type": "integer"
+              },
+              "placed": {
+                "type": "boolean"
+              },
+              "com_def_id": {
+                "type": "string"
+              }
+            }
+          },
+          "revision": {
+            "type": "string"
+          },
+          "padstacks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "drill": {
+                  "type": "object",
+                  "nullable": true,
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "diameterMm": {
+                      "type": "number"
+                    },
+                    "plated": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "geometries": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "layerId": {
+                        "type": "string"
+                      },
+                      "use": {
+                        "type": "string"
+                      },
+                      "shape": {
+                        "type": "string"
+                      },
+                      "widthMm": {
+                        "type": "number"
+                      },
+                      "heightMm": {
+                        "type": "number"
+                      },
+                      "cornerRadiusMm": {
+                        "type": "number"
+                      },
+                      "outline": {
+                        "type": "array",
+                        "minItems": 3,
+                        "maxItems": 1024,
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "x",
+                            "y"
+                          ],
+                          "properties": {
+                            "x": {
+                              "type": "number"
+                            },
+                            "y": {
+                              "type": "number"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "pins": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "number",
+                "viaId",
+                "padstackId",
+                "netId",
+                "x",
+                "y",
+                "rotation"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "number": {
+                  "type": "string"
+                },
+                "viaId": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "padstackId": {
+                  "type": "string"
+                },
+                "netId": {
+                  "type": "string"
+                },
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                },
+                "rotation": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        }
+      },
+      "FootprintError": {
+        "type": "object",
+        "required": [
+          "ok",
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "enum": [
+              false
+            ]
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
   "paths": {
     "/api/health": {
       "get": {
@@ -82,7 +303,8 @@
               }
             }
           }
-        }
+        },
+        "operationId": "get_health"
       }
     },
     "/api/info": {
@@ -155,7 +377,8 @@
               }
             }
           }
-        }
+        },
+        "operationId": "get_info"
       }
     },
     "/api/session": {
@@ -225,7 +448,8 @@
               }
             }
           }
-        }
+        },
+        "operationId": "list_sessions"
       },
       "post": {
         "tags": [
@@ -246,7 +470,7 @@
                   "board": {
                     "type": "string",
                     "description": "绝对路径 .hqpcb / .hqpcbx / .hqsch（亦接受 path）",
-                    "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+                    "example": "samples/04_all_basics.hqpcbx"
                   },
                   "path": {
                     "type": "string"
@@ -268,14 +492,14 @@
                 "all_basics": {
                   "summary": "samples/04_all_basics.hqpcbx",
                   "value": {
-                    "board": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx",
+                    "board": "samples/04_all_basics.hqpcbx",
                     "readonly": false
                   }
                 },
                 "hqsch_music": {
                   "summary": "samples/music.HQSch",
                   "value": {
-                    "board": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch",
+                    "board": "samples/music.HQSch",
                     "readonly": true
                   }
                 }
@@ -332,6 +556,23 @@
                           ]
                         }
                       }
+                    },
+                    "history": {
+                      "type": "object",
+                      "properties": {
+                        "canUndo": {
+                          "type": "boolean"
+                        },
+                        "canRedo": {
+                          "type": "boolean"
+                        },
+                        "undoDepth": {
+                          "type": "integer"
+                        },
+                        "redoDepth": {
+                          "type": "integer"
+                        }
+                      }
                     }
                   }
                 }
@@ -341,7 +582,8 @@
           "400": {
             "description": "参数或板路径错误"
           }
-        }
+        },
+        "operationId": "create_session"
       }
     },
     "/api/session/{id}": {
@@ -410,6 +652,23 @@
                           ]
                         }
                       }
+                    },
+                    "history": {
+                      "type": "object",
+                      "properties": {
+                        "canUndo": {
+                          "type": "boolean"
+                        },
+                        "canRedo": {
+                          "type": "boolean"
+                        },
+                        "undoDepth": {
+                          "type": "integer"
+                        },
+                        "redoDepth": {
+                          "type": "integer"
+                        }
+                      }
                     }
                   }
                 }
@@ -419,7 +678,8 @@
           "404": {
             "description": "未知会话"
           }
-        }
+        },
+        "operationId": "get_session"
       },
       "delete": {
         "tags": [
@@ -442,6 +702,175 @@
           },
           "404": {
             "description": "未知会话"
+          }
+        },
+        "operationId": "delete_session"
+      }
+    },
+    "/api/session/{id}/discard": {
+      "post": {
+        "tags": [
+          "session"
+        ],
+        "operationId": "discard_board_edits",
+        "summary": "放弃同一工程全部未保存修改，所有共享会话恢复磁盘版本",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已放弃"
+          },
+          "403": {
+            "description": "需可写的 .hqpcbx 会话"
+          },
+          "404": {
+            "description": "未知会话"
+          }
+        }
+      }
+    },
+    "/api/session/{id}/undo": {
+      "post": {
+        "tags": [
+          "session"
+        ],
+        "operationId": "undo_board_edit",
+        "summary": "撤销同一工程最近一步未保存编辑并增量刷新视图",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "session": {
+                      "type": "string"
+                    },
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "undo"
+                      ]
+                    },
+                    "canUndo": {
+                      "type": "boolean"
+                    },
+                    "canRedo": {
+                      "type": "boolean"
+                    },
+                    "undoDepth": {
+                      "type": "integer"
+                    },
+                    "redoDepth": {
+                      "type": "integer"
+                    },
+                    "version": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "需可写的 .hqpcbx 会话"
+          },
+          "404": {
+            "description": "未知会话"
+          },
+          "409": {
+            "description": "无可撤销步骤"
+          }
+        }
+      }
+    },
+    "/api/session/{id}/redo": {
+      "post": {
+        "tags": [
+          "session"
+        ],
+        "operationId": "redo_board_edit",
+        "summary": "重做同一工程最近一次撤销的编辑并增量刷新视图",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已重做",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "session": {
+                      "type": "string"
+                    },
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "redo"
+                      ]
+                    },
+                    "canUndo": {
+                      "type": "boolean"
+                    },
+                    "canRedo": {
+                      "type": "boolean"
+                    },
+                    "undoDepth": {
+                      "type": "integer"
+                    },
+                    "redoDepth": {
+                      "type": "integer"
+                    },
+                    "version": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "需可写的 .hqpcbx 会话"
+          },
+          "404": {
+            "description": "未知会话"
+          },
+          "409": {
+            "description": "无可重做步骤"
           }
         }
       }
@@ -520,7 +949,8 @@
           "500": {
             "description": "导出失败"
           }
-        }
+        },
+        "operationId": "export_session_html"
       }
     },
     "/api/pcb/html": {
@@ -542,7 +972,7 @@
                   },
                   "path": {
                     "type": "string",
-                    "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+                    "example": "samples/04_all_basics.hqpcbx"
                   },
                   "out": {
                     "type": "string",
@@ -590,7 +1020,8 @@
           "500": {
             "description": "导出失败"
           }
-        }
+        },
+        "operationId": "export_pcb_html"
       }
     },
     "/api/sch/html": {
@@ -612,7 +1043,7 @@
                   },
                   "path": {
                     "type": "string",
-                    "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch"
+                    "example": "samples/music.HQSch"
                   },
                   "out": {
                     "type": "string",
@@ -660,7 +1091,8 @@
           "500": {
             "description": "导出失败"
           }
-        }
+        },
+        "operationId": "export_sch_html"
       }
     },
     "/api/pcb/scene": {
@@ -686,7 +1118,7 @@
               "type": "string"
             },
             "description": "板绝对路径（无会话时）",
-            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+            "example": "samples/04_all_basics.hqpcbx"
           }
         ],
         "responses": {
@@ -707,7 +1139,8 @@
           "404": {
             "description": "板不存在"
           }
-        }
+        },
+        "operationId": "get_scene"
       }
     },
     "/api/sch/scene": {
@@ -733,7 +1166,7 @@
               "type": "string"
             },
             "description": ".HQSch 绝对路径",
-            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch"
+            "example": "samples/music.HQSch"
           },
           {
             "name": "theme",
@@ -797,7 +1230,8 @@
           "500": {
             "description": "解析/投影失败"
           }
-        }
+        },
+        "operationId": "get_sch_scene"
       }
     },
     "/api/pcb/step": {
@@ -829,7 +1263,7 @@
             "schema": {
               "type": "string"
             },
-            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+            "example": "samples/04_all_basics.hqpcbx"
           }
         ],
         "responses": {
@@ -847,7 +1281,8 @@
           "404": {
             "description": "未找到"
           }
-        }
+        },
+        "operationId": "get_step"
       }
     },
     "/api/pcb/events": {
@@ -864,6 +1299,17 @@
               "type": "string"
             },
             "description": "绑定会话 SSE；缺省为全局 hub"
+          },
+          {
+            "name": "patch",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            },
+            "description": "与 session 同用以接收带 base、revision 的增量场景。版本不连续时重新获取场景。"
           }
         ],
         "responses": {
@@ -877,7 +1323,8 @@
               }
             }
           }
-        }
+        },
+        "operationId": "get_events"
       }
     },
     "/api/pcb/gerber": {
@@ -901,7 +1348,7 @@
             "schema": {
               "type": "string"
             },
-            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+            "example": "samples/04_all_basics.hqpcbx"
           },
           {
             "name": "out",
@@ -950,7 +1397,8 @@
           "500": {
             "description": "导出失败"
           }
-        }
+        },
+        "operationId": "export_gerber"
       },
       "post": {
         "tags": [
@@ -970,7 +1418,7 @@
                   },
                   "path": {
                     "type": "string",
-                    "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+                    "example": "samples/04_all_basics.hqpcbx"
                   },
                   "out": {
                     "type": "string",
@@ -983,7 +1431,7 @@
                 "by_path": {
                   "summary": "按样例板路径并写盘",
                   "value": {
-                    "path": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx",
+                    "path": "samples/04_all_basics.hqpcbx",
                     "out": "/tmp/board.gerbers.zip"
                   }
                 }
@@ -1014,7 +1462,8 @@
           "500": {
             "description": "导出失败"
           }
-        }
+        },
+        "operationId": "export_gerber_post"
       }
     },
     "/api/pcb/png": {
@@ -1038,7 +1487,7 @@
             "schema": {
               "type": "string"
             },
-            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+            "example": "samples/04_all_basics.hqpcbx"
           },
           {
             "name": "out",
@@ -1164,7 +1613,8 @@
           "500": {
             "description": "导出失败"
           }
-        }
+        },
+        "operationId": "export_png"
       },
       "post": {
         "tags": [
@@ -1184,7 +1634,7 @@
                   },
                   "path": {
                     "type": "string",
-                    "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+                    "example": "samples/04_all_basics.hqpcbx"
                   },
                   "out": {
                     "type": "string",
@@ -1300,7 +1750,7 @@
                 "multi": {
                   "summary": "多层写盘（按 layer 名，scale=10）",
                   "value": {
-                    "path": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx",
+                    "path": "samples/04_all_basics.hqpcbx",
                     "out": "/tmp/multi.png",
                     "scale": 10,
                     "background": "#0b132b",
@@ -1351,7 +1801,8 @@
           "500": {
             "description": "导出失败"
           }
-        }
+        },
+        "operationId": "export_png_post"
       }
     },
     "/api/pcb/metadata": {
@@ -1555,6 +2006,274 @@
                       "type": "string"
                     }
                   }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pcb/components/footprint": {
+      "get": {
+        "tags": [
+          "pcb"
+        ],
+        "operationId": "get_component_footprint",
+        "summary": "读取器件实例的引脚、焊盘栈和分层几何",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Target footprint with component-local pin coordinates (mm) and rotation (degrees)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComponentFootprint"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FootprintError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Board or session is read-only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FootprintError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown target or session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FootprintError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale revision, ambiguous pin or connectivity conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FootprintError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "pcb"
+        ],
+        "operationId": "edit_component_footprint",
+        "summary": "按版本原子写回指定实例的封装引脚、焊盘尺寸和轮廓",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "session",
+                  "id",
+                  "revision"
+                ],
+                "anyOf": [
+                  {
+                    "required": [
+                      "changes"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "padstackChanges"
+                    ]
+                  }
+                ],
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "revision": {
+                    "type": "string"
+                  },
+                  "pinId": {
+                    "type": "string",
+                    "description": "仅将 padstackChanges 应用到此引脚实例；省略时作用于本器件使用该焊盘栈的所有引脚。"
+                  },
+                  "padstackChanges": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "padstackId"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "padstackId": {
+                          "type": "string"
+                        },
+                        "geometryId": {
+                          "type": "string"
+                        },
+                        "widthMm": {
+                          "type": "number"
+                        },
+                        "heightMm": {
+                          "type": "number"
+                        },
+                        "cornerRadiusMm": {
+                          "type": "number"
+                        },
+                        "outline": {
+                          "type": "array",
+                          "minItems": 3,
+                          "maxItems": 1024,
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "x",
+                              "y"
+                            ],
+                            "properties": {
+                              "x": {
+                                "type": "number"
+                              },
+                              "y": {
+                                "type": "number"
+                              }
+                            }
+                          }
+                        },
+                        "drillDiameterMm": {
+                          "type": "number"
+                        },
+                        "plated": {
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  },
+                  "changes": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "id"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        },
+                        "rotation": {
+                          "type": "number"
+                        },
+                        "number": {
+                          "type": "string"
+                        },
+                        "remove": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Target footprint with component-local pin coordinates (mm) and rotation (degrees)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComponentFootprint"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FootprintError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Board or session is read-only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FootprintError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown target or session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FootprintError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale revision, ambiguous pin or connectivity conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FootprintError"
                 }
               }
             }
@@ -1783,7 +2502,7 @@
           "pcb"
         ],
         "operationId": "edit_component",
-        "summary": "放置、导入新封装、平移、旋转或翻面器件",
+        "summary": "放置、导入新封装、平移、旋转、翻面、取消放置或删除器件",
         "requestBody": {
           "required": true,
           "content": {
@@ -1802,7 +2521,9 @@
                     "type": "string",
                     "enum": [
                       "place",
-                      "move"
+                      "move",
+                      "unplace",
+                      "delete"
                     ]
                   },
                   "id": {
@@ -1833,11 +2554,18 @@
                       "bottom"
                     ]
                   },
+                  "detachConnected": {
+                    "type": "boolean"
+                  },
                   "fpt": {
                     "type": "string"
                   },
                   "fptXml": {
                     "type": "string"
+                  },
+                  "kicadMod": {
+                    "type": "string",
+                    "description": "单个 .kicad_mod 的完整文本。用于 place，与 fpt、fptXml、symbolDefId 互斥。"
                   },
                   "symbolDefId": {
                     "type": "string"
@@ -1870,62 +2598,111 @@
                       "type": "string"
                     },
                     "component": {
-                      "type": "object",
-                      "required": [
-                        "id",
-                        "refdes",
-                        "symbolDefId",
-                        "side",
-                        "package",
-                        "x",
-                        "y",
-                        "angle",
-                        "mirrored",
-                        "layer_id",
-                        "placed",
-                        "com_def_id"
-                      ],
-                      "properties": {
-                        "id": {
-                          "type": "string",
-                          "description": "十进制字符串 64 位对象 ID"
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "required": [
+                            "id",
+                            "refdes",
+                            "symbolDefId",
+                            "side",
+                            "package",
+                            "x",
+                            "y",
+                            "angle",
+                            "mirrored",
+                            "layer_id",
+                            "placed",
+                            "com_def_id"
+                          ],
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "description": "十进制字符串 64 位对象 ID"
+                            },
+                            "refdes": {
+                              "type": "string"
+                            },
+                            "symbolDefId": {
+                              "type": "string"
+                            },
+                            "side": {
+                              "type": "string",
+                              "enum": [
+                                "top",
+                                "bottom"
+                              ]
+                            },
+                            "package": {
+                              "type": "string"
+                            },
+                            "x": {
+                              "type": "number"
+                            },
+                            "y": {
+                              "type": "number"
+                            },
+                            "angle": {
+                              "type": "number"
+                            },
+                            "mirrored": {
+                              "type": "boolean"
+                            },
+                            "layer_id": {
+                              "type": "integer"
+                            },
+                            "placed": {
+                              "type": "boolean"
+                            },
+                            "com_def_id": {
+                              "type": "string"
+                            }
+                          }
                         },
-                        "refdes": {
-                          "type": "string"
-                        },
-                        "symbolDefId": {
-                          "type": "string"
-                        },
-                        "side": {
-                          "type": "string",
-                          "enum": [
-                            "top",
-                            "bottom"
-                          ]
-                        },
-                        "package": {
-                          "type": "string"
-                        },
-                        "x": {
-                          "type": "number"
-                        },
-                        "y": {
-                          "type": "number"
-                        },
-                        "angle": {
-                          "type": "number"
-                        },
-                        "mirrored": {
-                          "type": "boolean"
-                        },
-                        "layer_id": {
-                          "type": "integer"
-                        },
-                        "placed": {
-                          "type": "boolean"
-                        },
-                        "com_def_id": {
-                          "type": "string"
+                        {
+                          "type": "object",
+                          "required": [
+                            "id",
+                            "refdes",
+                            "deleted"
+                          ],
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "refdes": {
+                              "type": "string"
+                            },
+                            "deleted": {
+                              "type": "boolean",
+                              "enum": [
+                                true
+                              ]
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    "warnings": {
+                      "type": "array",
+                      "description": "KiCad 转换警告，行列对应提交的封装文本。",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "message",
+                          "line",
+                          "column"
+                        ],
+                        "properties": {
+                          "message": {
+                            "type": "string"
+                          },
+                          "line": {
+                            "type": "integer"
+                          },
+                          "column": {
+                            "type": "integer"
+                          }
                         }
                       }
                     }
@@ -3165,7 +3942,8 @@
           "500": {
             "description": "内部或文件 I/O 错误"
           }
-        }
+        },
+        "operationId": "post_api_pcb_track"
       }
     },
     "/api/pcb/import/kicad": {
@@ -3289,7 +4067,8 @@
           "503": {
             "description": "sessions disabled"
           }
-        }
+        },
+        "operationId": "post_api_pcb_import_kicad"
       }
     },
     "/api/pcb/save": {
@@ -3298,7 +4077,7 @@
           "pcb"
         ],
         "summary": "保存工程（.hqpcbx）",
-        "description": "显式保存；可选 path 另存。走线接口已即时写盘，save 用于确认/另存。也可用 POST /api/session/{id}/save。",
+        "description": "将当前工程工作副本写入 .hqpcbx；可选 path 另存。也可用 POST /api/session/{id}/save。",
         "requestBody": {
           "content": {
             "application/json": {
@@ -3326,8 +4105,12 @@
           },
           "400": {
             "description": "失败"
+          },
+          "409": {
+            "description": "磁盘原件已改动，或另存目标存在未保存编辑"
           }
-        }
+        },
+        "operationId": "post_api_pcb_save"
       }
     },
     "/api/pcb/notify": {
@@ -3366,7 +4149,8 @@
           "200": {
             "description": "已广播"
           }
-        }
+        },
+        "operationId": "post_notify"
       }
     },
     "/api/pcb/shutdown": {
@@ -3379,7 +4163,8 @@
           "200": {
             "description": "即将停止"
           }
-        }
+        },
+        "operationId": "post_shutdown"
       }
     },
     "/api/plugins": {
@@ -3410,7 +4195,8 @@
               }
             }
           }
-        }
+        },
+        "operationId": "list_plugins"
       }
     },
     "/api/plugins/{id}/{file}": {
@@ -3444,7 +4230,8 @@
           "404": {
             "description": "不存在"
           }
-        }
+        },
+        "operationId": "get_plugin_file"
       }
     },
     "/api/plugin/host": {
@@ -3487,7 +4274,7 @@
                   "value": {
                     "op": "project_path",
                     "args": {
-                      "path": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+                      "path": "samples/04_all_basics.hqpcbx"
                     }
                   }
                 }
@@ -3517,7 +4304,8 @@
               }
             }
           }
-        }
+        },
+        "operationId": "post_plugin_host"
       }
     },
     "/api/plugin/host/pull": {
@@ -3540,7 +4328,8 @@
           "200": {
             "description": "任务或 empty"
           }
-        }
+        },
+        "operationId": "pull_plugin_host"
       }
     },
     "/api/plugin/host/reply": {
@@ -3576,7 +4365,8 @@
           "200": {
             "description": "是否完成"
           }
-        }
+        },
+        "operationId": "reply_plugin_host"
       }
     },
     "/openapi.json": {
@@ -3596,7 +4386,8 @@
               }
             }
           }
-        }
+        },
+        "operationId": "get_openapi"
       }
     },
     "/swagger": {
@@ -3616,7 +4407,8 @@
               }
             }
           }
-        }
+        },
+        "operationId": "get_swagger"
       }
     },
     "/pcbview": {
@@ -3640,7 +4432,7 @@
             "schema": {
               "type": "string"
             },
-            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx"
+            "example": "samples/04_all_basics.hqpcbx"
           },
           {
             "name": "readonly",
@@ -3659,7 +4451,8 @@
           "200": {
             "description": "HTML"
           }
-        }
+        },
+        "operationId": "get_pcbview"
       }
     },
     "/schview": {
@@ -3683,7 +4476,7 @@
             "schema": {
               "type": "string"
             },
-            "example": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch"
+            "example": "samples/music.HQSch"
           },
           {
             "name": "readonly",
@@ -3702,10 +4495,11 @@
           "200": {
             "description": "HTML"
           }
-        }
+        },
+        "operationId": "get_schview"
       }
     }
   },
-  "x-sample-board": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/04_all_basics.hqpcbx",
-  "x-sample-sch": "/Users/xiejing/huaqiu/PCB_V5/lite/samples/music.HQSch"
+  "x-sample-board": "samples/04_all_basics.hqpcbx",
+  "x-sample-sch": "samples/music.HQSch"
 }

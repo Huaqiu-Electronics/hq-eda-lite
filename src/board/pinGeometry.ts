@@ -1,15 +1,35 @@
+import { storedOutline } from "./padOutline";
 import type { Row } from "./boardEdit";
 import { pinOwners, worldPinAngle } from "./objectViews";
+import { conductorLayers, copperSpan, mirroredLayers, normalizeCopperLayerId } from "./layerSpan";
 
 type Project = { rows(name: string): Row[] };
 
-function normalizePadShape(rawShape: unknown, fallbackGeomType?: number): string {
+const GEOM_TYPE_SHAPES: Record<number, string> = {
+  1: "rect",
+  2: "circle",
+  3: "oval",
+  4: "rounded_rectangle",
+};
+
+export function normalizePadShape(
+  rawShape: unknown,
+  fallbackGeomType?: number,
+  defaultShape = "rect",
+): string {
   const s = String(rawShape || "")
     .trim()
     .toLowerCase();
-  if (!s) return fallbackGeomType === 2 ? "circle" : "rect";
+  if (!s) {
+    return (
+      (fallbackGeomType !== undefined
+        ? GEOM_TYPE_SHAPES[fallbackGeomType]
+        : undefined) || defaultShape
+    );
+  }
   if (s === "circle" || s === "round") return "circle";
-  if (s === "rectangle" || s === "rect" || s === "square") return "rect";
+  if (s === "rectangle" || s === "rect") return "rect";
+  if (s === "square") return "square";
   if (s === "oval" || s === "obround" || s === "oblong") return "oval";
   if (
     s === "roundrect" ||
@@ -17,7 +37,7 @@ function normalizePadShape(rawShape: unknown, fallbackGeomType?: number): string
     s === "roundedrect" ||
     s === "rounded-rectangle"
   ) {
-    return "roundrect";
+    return "rounded_rectangle";
   }
   return s;
 }
@@ -25,12 +45,17 @@ function normalizePadShape(rawShape: unknown, fallbackGeomType?: number): string
 // All lengths and world positions are DBU. Only the file format's rotation is in degrees.
 export function pinGeometry(project: Project) {
   const owners = pinOwners(project);
+  const copperOrder = conductorLayers(project);
+  const copperSet = new Set(copperOrder);
+  const topCopper = copperOrder[0] || "0";
+  const mirror = mirroredLayers(project);
   const defs = new Map(project.rows("symbol_pin_def").map((r) => [r.id, r]));
   const nodes = project.rows("object_node");
   const objects = new Map(nodes.map((n) => [n.id, n.object_id]));
   const parent = new Map(
     nodes.map((n) => [n.object_id, objects.get(n.parent_node_id)]),
   );
+  const outlines = new Map<string, ReturnType<typeof storedOutline>>();
   const geometries = new Map<string, Row[]>();
   const validLayers = new Set(project.rows("layer").map((r) => r.layer_id));
   for (const g of project.rows("pad_geometry")) {
@@ -54,6 +79,7 @@ export function pinGeometry(project: Project) {
     holePlated.set(stackId, dt !== 2);
   }
   return {
+    owners,
     holes,
     holePlated,
     projectPin(pin: Row) {
@@ -71,13 +97,32 @@ export function pinGeometry(project: Project) {
       const x = Number(pin.abs_x_mm),
         y = Number(pin.abs_y_mm);
       const geometry = geometries.get(def?.padstack_def_id || "") || [];
-      // KiCad：pad (at)/pin.abs = 孔位；offset = 孔→铜皮中心（局部）；
-      // ShapePos = hole + RotCW(offset, orient)。勿用数学 CCW，否则 90° 偏孔会反号。
-      // pad_geometry.layer_id 已是板级绝对层（底面 SMD 为 B.Cu/Mask）；
-      // is_mirrored 只翻局部 offset/角度，不能再对层做 top↔bottom，否则底面焊盘会画到顶层。
+      const pinSpan = new Set(
+        copperSpan(copperOrder, pin.layer_from_id, pin.layer_to_id),
+      );
+      const geomCopper = geometry
+        .map((g) => normalizeCopperLayerId(g.layer_id))
+        .filter((l) => copperSet.has(l));
+      const alreadyBottomSmd =
+        sign < 0 &&
+        geomCopper.length > 0 &&
+        !geomCopper.includes(topCopper) &&
+        geomCopper.every((l) => pinSpan.has(l));
+      const shouldMirrorLayer = sign < 0 && !alreadyBottomSmd;
       const pads = geometry.map((g) => {
         const dx = sign * (Number(g.offset_x_mm) || 0);
         const dy = Number(g.offset_y_mm) || 0;
+        const layer =
+          (shouldMirrorLayer ? mirror.get(g.layer_id) : undefined) ?? g.layer_id;
+        const cx = x + dx * cosA - dy * sinA;
+        const cy = y + dx * sinA + dy * cosA;
+        const padAngle = angle + sign * (Number(g.rotation_deg) || 0);
+        const theta = (padAngle * Math.PI) / 180;
+        if (!outlines.has(g.id)) outlines.set(g.id, storedOutline(g));
+        const outline = outlines.get(g.id)?.map((pt) => ({
+          x: cx + sign * pt.x * Math.cos(theta) - pt.y * Math.sin(theta),
+          y: cy + sign * pt.x * Math.sin(theta) + pt.y * Math.cos(theta),
+        }));
         let customPts: { x: number; y: number }[] | undefined;
         let customAnchor: "rect" | "circle" | undefined;
         let customMerged = false;
@@ -107,12 +152,13 @@ export function pinGeometry(project: Project) {
           }
         }
         return {
-          layer: g.layer_id,
-          x: x + dx * cosA + dy * sinA,
-          y: y - dx * sinA + dy * cosA,
+          layer,
+          x: cx,
+          y: cy,
+          outline,
           w: Number(g.width_mm) || Number(g.diameter_mm) || 0,
           h: Number(g.height_mm) || Number(g.diameter_mm) || 0,
-          angle: angle + sign * (Number(g.rotation_deg) || 0),
+          angle: padAngle,
           shape: normalizePadShape(g.shape_class, Number(g.geometry_type)),
           radius: Number(g.corner_radius_mm) || 0,
           customPts,
@@ -134,6 +180,7 @@ export function pinGeometry(project: Project) {
           angle,
           shape: normalizePadShape(raw.shape),
           radius: 0,
+          outline: undefined,
           customMerged: false,
           customPts: undefined,
           customAnchor: undefined,

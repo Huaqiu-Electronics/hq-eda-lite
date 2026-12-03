@@ -16,6 +16,10 @@ const CHILD_SEGMENT_TABLES = [
   ["area_figure_segment", "contour_id"],
 ] as const;
 
+export function hasSymbolArtwork(board: BoardEdit, owned: Set<string>) {
+  return ARTWORK_TABLES.some(table => board.rows(table).some(row => owned.has(row.id)));
+}
+
 export function instantiateSymbol(
   board: BoardEdit,
   symbolId: string,
@@ -26,9 +30,7 @@ export function instantiateSymbol(
     throw boardError(404, "unknown symbol_def id: " + symbolId);
   }
   const definitions = board.children(symbol.id);
-  const hasArtwork = ARTWORK_TABLES.some((t) =>
-    board.rows(t).some((r) => definitions.has(r.id)),
-  );
+  const hasArtwork = hasSymbolArtwork(board, definitions);
   const prototype =
     !hasArtwork
       ? board
@@ -102,6 +104,14 @@ export function instantiateSymbol(
     }
   }
 
+  copySymbolArtwork(board, source, board, owner, ref, prototype?.refdes);
+  return part;
+}
+
+export function copySymbolArtwork(
+  sourceBoard: BoardEdit, source: Set<string>, board: BoardEdit, owner: string,
+  ref?: string, prototypeRef?: string,
+) {
   const ids = new Map<string, string>();
   const nodes = new Map<string, string>();
   function copy(table: string, r: Row, parent: string, fields: Row) {
@@ -112,28 +122,28 @@ export function instantiateSymbol(
   }
 
   for (const table of ARTWORK_TABLES) {
-    for (const r of board.rows(table).filter((row) => source.has(row.id))) {
+    for (const r of sourceBoard.rows(table).filter((row) => source.has(row.id))) {
       const fields: Row = {};
-      if ("is_locked" in r) fields.is_locked = "0";
-      if ("is_highlighted" in r) fields.is_highlighted = "0";
+      if (ref !== undefined && "is_locked" in r) fields.is_locked = "0";
+      if (ref !== undefined && "is_highlighted" in r) fields.is_highlighted = "0";
       if (
-        table === "graphic_label" &&
+        ref !== undefined && table === "graphic_label" &&
         (Number(r.is_designator) !== 0 ||
-          (prototype && r.text === prototype.refdes))
+          (prototypeRef && r.text === prototypeRef))
       ) {
         fields.text = ref;
+        if (prototypeRef && r.text === prototypeRef) fields.is_designator = "1";
       }
       copy(table, r, owner, fields);
     }
   }
 
   for (const [table, key] of CHILD_SEGMENT_TABLES) {
-    for (const r of board.rows(table).filter((row) => ids.has(row[key]))) {
+    for (const r of sourceBoard.rows(table).filter((row) => ids.has(row[key]))) {
       const parentNode = nodes.get(r[key]);
       if (!parentNode) continue;
       copy(table, r, parentNode, { [key]: ids.get(r[key])! });
     }
   }
-
-  return part;
+  return ids;
 }

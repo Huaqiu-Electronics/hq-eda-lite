@@ -1,3 +1,6 @@
+import { bezier2Points, bezier3Points, parseControl2, type Polyline } from "../geometry/bezier";
+export type { Polyline } from "../geometry/bezier";
+
 /**
  * 段采样：直线 / 圆弧 / 椭圆弧 / 二次&三次贝塞尔 → 折线点列（DBU 或任意线性单位）。
  * GeometrySegmentKind: 1 Line / 2 Arc / 3 EllipticArc / 4 Bezier2 / 5 Bezier3
@@ -20,11 +23,6 @@ export interface SegInput {
   cw?: boolean;
   startAngleDeg?: number;
   sweepAngleDeg?: number;
-}
-
-export interface Polyline {
-  xs: number[];
-  ys: number[];
 }
 
 function arcPoints(
@@ -61,52 +59,6 @@ function arcPoints(
   ys[0] = y1;
   xs[n] = x2;
   ys[n] = y2;
-  return { xs, ys };
-}
-
-function bezier2Points(
-  x1: number,
-  y1: number,
-  c1x: number,
-  c1y: number,
-  x2: number,
-  y2: number,
-  steps = 16
-): Polyline {
-  const xs: number[] = [];
-  const ys: number[] = [];
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const u = 1 - t;
-    xs.push(u * u * x1 + 2 * u * t * c1x + t * t * x2);
-    ys.push(u * u * y1 + 2 * u * t * c1y + t * t * y2);
-  }
-  return { xs, ys };
-}
-
-function bezier3Points(
-  x1: number,
-  y1: number,
-  c1x: number,
-  c1y: number,
-  c2x: number,
-  c2y: number,
-  x2: number,
-  y2: number,
-  steps = 20
-): Polyline {
-  const xs: number[] = [];
-  const ys: number[] = [];
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const u = 1 - t;
-    xs.push(
-      u * u * u * x1 + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * x2
-    );
-    ys.push(
-      u * u * u * y1 + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * y2
-    );
-  }
   return { xs, ys };
 }
 
@@ -254,22 +206,6 @@ function chainSegments(segs: SegInput[]): Polyline {
     }
   }
   return { xs, ys };
-}
-
-/**
- * 从 extra_json / geom JSON 解析 Bezier3 第二控制点。
- */
-function parseControl2(extra: string | null | undefined): { c2x: number; c2y: number } | null {
-  if (!extra) return null;
-  try {
-    const obj = JSON.parse(extra);
-    const c2 = obj?.control2 || obj?.c2;
-    if (c2 && (c2.x != null || c2.X != null)) {
-      return { c2x: Number(c2.x ?? c2.X), c2y: Number(c2.y ?? c2.Y) };
-    }
-    if (obj?.c2x != null) return { c2x: Number(obj.c2x), c2y: Number(obj.c2y) };
-  } catch (_) {}
-  return null;
 }
 
 /**

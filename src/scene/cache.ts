@@ -5,13 +5,16 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { spawnSync } from "child_process";
-import { loadProject } from "../../orm";
+import { loadProject, type ProjectTables } from "../../orm";
 import { safeRealpath } from "../board/boardEdit";
-import { projectToSceneGzip } from "./fromProject";
+import { projectToSceneGzip, boardToCloud, projectToBoardItems, cloudToNdjson } from "./fromProject";
 import { resolveExtractBin } from "../infra/paths";
 
+import { gzipSync } from "node:zlib";
+import type { CloudScene } from "./patch";
+
 class SceneCache {
-  map: Map<string, { mtimeMs: number; gzip: Buffer }>;
+  map: Map<string, { version: number | string; gzip?: Buffer; scene?: CloudScene }>;
 
   constructor() {
     this.map = new Map();
@@ -25,22 +28,38 @@ class SceneCache {
     this.map.delete(safeRealpath(boardPath));
   }
 
+  snapshot(file: string, version: string, project?: ProjectTables) {
+    const key = safeRealpath(file);
+    const hit = this.map.get(key);
+    if (hit?.version === version && hit.scene) return hit.scene;
+    const scene = boardToCloud(projectToBoardItems(project ?? loadProject(key)));
+    this.map.set(key, { version, scene });
+    return scene;
+  }
+
+  remember(file: string, version: string, scene: CloudScene) {
+    this.map.set(safeRealpath(file), { version, scene });
+  }
+
   /**
    * @param {string} absBoard
-   * @param {number} mtimeMs
+   * @param {number|string} version
    * @returns {Buffer}
    */
-  getOrExtract(absBoard, mtimeMs) {
+  getOrExtract(absBoard: string, version: number | string, workingProject?: ProjectTables) {
     const key = safeRealpath(absBoard);
     const hit = this.map.get(key);
-    if (hit && hit.mtimeMs === mtimeMs && hit.gzip && hit.gzip.length) {
+    if (hit && hit.version === version && hit.gzip && hit.gzip.length) {
       return hit.gzip;
     }
     const ext = path.extname(key).toLowerCase();
     let gzip;
     if (ext === ".hqpcbx") {
       // 纯 Node ORM → Scene
-      gzip = projectToSceneGzip(loadProject(key));
+      const scene = this.snapshot(key, String(version), workingProject);
+      gzip = gzipSync(cloudToNdjson(scene));
+      this.map.set(key, { version, scene, gzip });
+      return gzip;
     } else if (ext === ".hqpcb") {
       // 优先 ORM（node:sqlite）；失败再旁路 extract
       try {
@@ -56,7 +75,7 @@ class SceneCache {
     } else {
       throw new Error("unsupported board ext: " + ext);
     }
-    this.map.set(key, { mtimeMs, gzip });
+    this.map.set(key, { version, gzip });
     return gzip;
   }
 

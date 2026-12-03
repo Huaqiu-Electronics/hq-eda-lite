@@ -9,11 +9,161 @@ import {
 } from "./boardEdit";
 import { importFootprint } from "./footprint";
 import { componentView } from "./objectViews";
-import { conductorLayers, mirroredLayers } from "./layerSpan";
+import { conductorLayers, copperSpan, mirroredLayers } from "./layerSpan";
+import { buildTraceParentLookup, createDefinedNetHelper } from "./copperClearance";
+import { pinGeometry } from "./pinGeometry";
+import { distPointToPad, distPointToTraceSegment, distTraceSegmentToPad, parseNetIdFromJson } from "./trackGeometry";
+import { createViaLayerRadiusLookup } from "./vias";
 
 function normalizeDeg(deg: number): number {
   const r = deg % 360;
   return r < 0 ? r + 360 : r;
+}
+
+function findTargetComponent(board: BoardEdit, args: Input): Row {
+  if (args.id !== undefined && (typeof args.id !== "string" || !args.id.trim())) {
+    throw boardError(400, "id must be a non-empty string");
+  }
+  if (args.ref !== undefined && (typeof args.ref !== "string" || !args.ref.trim())) {
+    throw boardError(400, "ref must be a non-empty string");
+  }
+  if (args.id === undefined && args.ref === undefined) {
+    throw boardError(400, "component id or ref is required");
+  }
+  const idFilter = typeof args.id === "string" ? args.id.trim() : undefined;
+  const refFilter = typeof args.ref === "string" ? args.ref.trim().toLowerCase() : undefined;
+  const matches = board
+    .rows("component_instance")
+    .filter(
+      (r) =>
+        (idFilter === undefined || r.id === idFilter) &&
+        (refFilter === undefined || r.refdes.toLowerCase() === refFilter),
+    );
+  if (matches.length === 0) throw boardError(404, "unknown component id or ref");
+  if (matches.length > 1) throw boardError(409, "ambiguous component id or ref");
+  return matches[0];
+}
+
+function assertUnlockedOwnedGraphics(board: BoardEdit, owned: Set<string>) {
+  for (const name of ["line_figure", "area_figure", "graphic_object"]) {
+    for (const r of board.rows(name)) {
+      if (owned.has(r.id) && Number(r.is_locked) !== 0) {
+        throw boardError(409, "owned graphic is locked: " + r.id);
+      }
+    }
+  }
+}
+
+function assertNoConnectedComponentCopper(board: BoardEdit, owned: Set<string>, refdes: string) {
+  const pins = board.rows("component_pin").filter((r) => owned.has(r.id));
+  if (!pins.length) return;
+  const copper = conductorLayers(board);
+  const pg = pinGeometry(board);
+  const { isKnownNet } = createDefinedNetHelper(board);
+  const { parentObjOf, routesById } = buildTraceParentLookup(board);
+  const radiusLookup = createViaLayerRadiusLookup(board);
+
+  for (const pin of pins) {
+    const { pads, hole } = pg.projectPin(pin);
+    const pinNet = String(pin.net_id || "").trim();
+    const pinLayers = copperSpan(copper, pin.layer_from_id, pin.layer_to_id);
+    const pinLayerSet = new Set(pinLayers);
+    const px = Number(pin.abs_x_mm);
+    const py = Number(pin.abs_y_mm);
+
+    for (const via of board.rows("via")) {
+      const viaNet = String(via.net_id || "").trim();
+      if (isKnownNet(pinNet) && isKnownNet(viaNet) && viaNet !== pinNet) continue;
+      const viaSpan = copperSpan(copper, via.layer_from_id, via.layer_to_id);
+      const shared = viaSpan.filter((lid) => pinLayerSet.has(lid));
+      const vx = Number(via.x_mm);
+      const vy = Number(via.y_mm);
+      if (hole > 0 && shared.length) {
+        const maxR = Math.max(...shared.map((lid) => radiusLookup.layerRadius(via, lid)));
+        if (Math.hypot(px - vx, py - vy) <= hole / 2 + maxR) {
+          throw boardError(409, `component ${refdes} pin ${pin.id} is connected to via ${via.id}; pass detachConnected: true to proceed`);
+        }
+      }
+      for (const pad of pads) {
+        const lid = String(pad.layer);
+        if (!viaSpan.includes(lid)) continue;
+        if (distPointToPad(vx, vy, pad) <= radiusLookup.layerRadius(via, lid)) {
+          throw boardError(409, `component ${refdes} pin ${pin.id} is connected to via ${via.id}; pass detachConnected: true to proceed`);
+        }
+      }
+    }
+
+    for (const seg of board.rows("trace_segment")) {
+      const routeId = parentObjOf.get(seg.id);
+      const route = routeId ? routesById.get(routeId) : undefined;
+      const segNet = (route?.net_id && route.net_id !== "0" ? route.net_id : "") || parseNetIdFromJson(seg.raw_geom_json);
+      if (isKnownNet(pinNet) && isKnownNet(segNet) && segNet !== pinNet) continue;
+      const segLayer = seg.layer_id || route?.layer_id || "";
+      const segW = Number(seg.width_mm) || Number(route?.width_mm) || 0;
+      if (hole > 0 && pinLayerSet.has(segLayer)) {
+        const dHole = distPointToTraceSegment(px, py, seg);
+        if (dHole === null || dHole <= hole / 2 + segW / 2) {
+          throw boardError(409, `component ${refdes} pin ${pin.id} is connected to trace ${route?.id ?? seg.id}; pass detachConnected: true to proceed`);
+        }
+      }
+      for (const pad of pads) {
+        if (String(pad.layer) !== segLayer) continue;
+        const dPad = distTraceSegmentToPad(seg, pad);
+        if (dPad === null || dPad <= segW / 2) {
+          throw boardError(409, `component ${refdes} pin ${pin.id} is connected to trace ${route?.id ?? seg.id}; pass detachConnected: true to proceed`);
+        }
+      }
+    }
+  }
+}
+
+function removeTypedRows(board: BoardEdit, tableName: string, rowsToRemove: Row[]) {
+  if (!rowsToRemove.length) return;
+  const table = board.table(tableName);
+  for (const row of rowsToRemove) {
+    if (/^\d+$/.test(row.id)) {
+      const typeId = Number(BigInt(row.id) >> 48n);
+      if (typeId > 0) board.recordMaxId(tableName, typeId, row.id);
+    }
+    table.remove(row);
+  }
+}
+
+function deleteComponentSubtree(board: BoardEdit, part: Row, owned: Set<string>) {
+  const graphicPathIds = new Set(
+    board.rows("graphic_path").filter((r) => owned.has(r.id)).map((r) => r.id),
+  );
+  const lineFigureIds = new Set(
+    board.rows("line_figure").filter((r) => owned.has(r.id)).map((r) => r.id),
+  );
+  const areaFigureIds = new Set(
+    board.rows("area_figure").filter((r) => owned.has(r.id)).map((r) => r.id),
+  );
+  const contourIds = new Set(
+    board
+      .rows("area_figure_contour")
+      .filter((r) => owned.has(r.id) || areaFigureIds.has(r.area_figure_id))
+      .map((r) => r.id),
+  );
+
+  removeTypedRows(board, "component_pin", board.rows("component_pin").filter((r) => owned.has(r.id)));
+  removeTypedRows(board, "graphic_path_segment", board.rows("graphic_path_segment").filter((r) => owned.has(r.id) || graphicPathIds.has(r.graphic_path_id)));
+  removeTypedRows(board, "graphic_path", board.rows("graphic_path").filter((r) => owned.has(r.id)));
+  removeTypedRows(board, "line_figure_segment", board.rows("line_figure_segment").filter((r) => owned.has(r.id) || lineFigureIds.has(r.line_figure_id)));
+  removeTypedRows(board, "line_figure", board.rows("line_figure").filter((r) => owned.has(r.id)));
+  removeTypedRows(board, "area_figure_segment", board.rows("area_figure_segment").filter((r) => owned.has(r.id) || contourIds.has(r.contour_id)));
+  removeTypedRows(board, "area_figure_contour", board.rows("area_figure_contour").filter((r) => contourIds.has(r.id)));
+  removeTypedRows(board, "area_figure", board.rows("area_figure").filter((r) => owned.has(r.id)));
+  removeTypedRows(board, "graphic_object", board.rows("graphic_object").filter((r) => owned.has(r.id)));
+  removeTypedRows(board, "graphic_label", board.rows("graphic_label").filter((r) => owned.has(r.id)));
+  removeTypedRows(board, "component_attribute", board.rows("component_attribute").filter((r) => owned.has(r.id)));
+  removeTypedRows(board, "net_node", board.rows("net_node").filter((r) => r.refdes === part.refdes));
+  removeTypedRows(
+    board,
+    "object_node",
+    board.rows("object_node").filter((n) => n.object_id === part.id || owned.has(n.object_id)),
+  );
+  removeTypedRows(board, "component_instance", [part]);
 }
 
 export function editComponent(board: BoardEdit, args: Input) {
@@ -23,6 +173,20 @@ export function editComponent(board: BoardEdit, args: Input) {
       .some((r) => r.key === "DesignReadOnly" && r.value.trim() === "1")
   ) {
     throw boardError(403, "board is DesignReadOnly");
+  }
+
+  if (
+    args.detachConnected !== undefined &&
+    typeof args.detachConnected !== "boolean"
+  ) {
+    throw boardError(400, "detachConnected must be a boolean");
+  }
+  if (
+    args.detachConnected === true &&
+    args.action !== "unplace" &&
+    args.action !== "delete"
+  ) {
+    throw boardError(400, "detachConnected is only valid for unplace or delete");
   }
 
   const creating =
@@ -94,41 +258,28 @@ export function editComponent(board: BoardEdit, args: Input) {
       angle: args.angle === undefined ? 0 : args.angle,
       side: args.side === undefined ? "top" : args.side,
     };
+  } else if (args.action === "unplace" || args.action === "delete") {
+    part = findTargetComponent(board, args);
+    const owned = board.children(part.id);
+    assertUnlockedOwnedGraphics(board, owned);
+    if (args.action === "unplace" && !Number(part.placed_flag)) {
+      throw boardError(409, "component is already unplaced");
+    }
+    if (Number(part.placed_flag) !== 0 && args.detachConnected !== true) {
+      assertNoConnectedComponentCopper(board, owned, part.refdes);
+    }
+    if (args.action === "unplace") {
+      part.placed_flag = "0";
+      return componentView(part);
+    }
+    deleteComponentSubtree(board, part, owned);
+    return { id: part.id, refdes: part.refdes, deleted: true as const };
   } else {
     placing = args.action === "place";
     if (!placing && args.action !== "move") {
-      throw boardError(400, "use place or move");
+      throw boardError(400, "use place, move, unplace or delete");
     }
-    if (args.id !== undefined && (typeof args.id !== "string" || !args.id.trim())) {
-      throw boardError(400, "id must be a non-empty string");
-    }
-    if (
-      args.ref !== undefined &&
-      (typeof args.ref !== "string" || !args.ref.trim())
-    ) {
-      throw boardError(400, "ref must be a non-empty string");
-    }
-    if (args.id === undefined && args.ref === undefined) {
-      throw boardError(400, "component id or ref is required");
-    }
-
-    const idFilter = typeof args.id === "string" ? args.id.trim() : undefined;
-    const refFilter =
-      typeof args.ref === "string" ? args.ref.trim().toLowerCase() : undefined;
-    const matches = board
-      .rows("component_instance")
-      .filter(
-        (r) =>
-          (idFilter === undefined || r.id === idFilter) &&
-          (refFilter === undefined || r.refdes.toLowerCase() === refFilter),
-      );
-    if (matches.length === 0) {
-      throw boardError(404, "unknown component id or ref");
-    }
-    if (matches.length > 1) {
-      throw boardError(409, "ambiguous component id or ref");
-    }
-    part = matches[0];
+    part = findTargetComponent(board, args);
 
     if (placing) {
       if (args.dx !== undefined || args.dy !== undefined) {
@@ -170,13 +321,7 @@ export function editComponent(board: BoardEdit, args: Input) {
     throw boardError(400, "angle out of range");
   }
   const owned = board.children(part.id);
-  for (const name of ["line_figure", "area_figure", "graphic_object"]) {
-    for (const r of board.rows(name)) {
-      if (owned.has(r.id) && Number(r.is_locked) !== 0) {
-        throw boardError(409, "owned graphic is locked: " + r.id);
-      }
-    }
-  }
+  assertUnlockedOwnedGraphics(board, owned);
 
   const oldMirror = Number(part.is_mirrored) !== 0;
   const mirror =

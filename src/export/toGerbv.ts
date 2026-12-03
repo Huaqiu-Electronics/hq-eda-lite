@@ -14,7 +14,8 @@ import {
   copperSpan,
   normalizeCopperLayerId,
 } from "../board/layerSpan";
-import { viaPadDiametersByLayer } from "../board/objectViews";
+import { isUnplacedOwned, viaPadDiametersByLayer } from "../board/objectViews";
+import { footprintViaId } from "../board/footprintVias";
 import { pinGeometry } from "../board/pinGeometry";
 import {
   loadGerbvNative,
@@ -297,6 +298,20 @@ function fillPolyPoints(img: GerbvImage, xsDbu: number[], ysDbu: number[]) {
   poly.endArea();
 }
 
+/** 局部多边形按逆时针（CCW）焊盘角旋到板坐标后填充，与 distPointToPad / pinGeometry 一致 */
+function fillRotatedPolyCcw(
+  img: GerbvImage,
+  cx: number,
+  cy: number,
+  poly: Polyline,
+  cos: number,
+  sin: number,
+) {
+  const xs = poly.xs.map((v, i) => cx + v * cos - poly.ys[i] * sin);
+  const ys = poly.ys.map((v, i) => cy + poly.xs[i] * sin + v * cos);
+  fillPolyPoints(img, xs, ys);
+}
+
 /** 起点已在 create*；只追加各段终点 */
 function appendContourEdges(target: ContourTarget, segs: SegInput[]) {
   for (const s of segs) {
@@ -385,21 +400,25 @@ function fillRegionWithHoles(
   poly.endArea();
 }
 
-/** SegInput[] → appendRegionLpc 命令（mm；弧保留，其它落直线） */
+function dbuToInch(v: number): number {
+  return dbuMm(v) / 25.4;
+}
+
+/** SegInput[] → appendRegionLpc 命令（@huaqiu/js-gerbv@0.2.1 直接以 inch 写入 %MOIN*%；弧保留，其它落直线） */
 function segsToLpcCmds(segs: SegInput[]): object[] {
   if (!segs.length) return [];
   const cmds: object[] = [
-    { t: "L", x: dbuMm(segs[0].x1), y: dbuMm(segs[0].y1) },
+    { t: "L", x: dbuToInch(segs[0].x1), y: dbuToInch(segs[0].y1) },
   ];
   for (const s of segs) {
     const st = s.st | 0;
     if (st === 2) {
       cmds.push({
         t: "A",
-        cx: dbuMm(s.cx ?? 0),
-        cy: dbuMm(s.cy ?? 0),
-        x: dbuMm(s.x2),
-        y: dbuMm(s.y2),
+        cx: dbuToInch(s.cx ?? 0),
+        cy: dbuToInch(s.cy ?? 0),
+        x: dbuToInch(s.x2),
+        y: dbuToInch(s.y2),
         cw: !!s.cw,
       });
     } else if (st === 3 || st === 4 || st === 5) {
@@ -407,12 +426,12 @@ function segsToLpcCmds(segs: SegInput[]): object[] {
       for (let i = 1; i < sampled.xs.length; i++) {
         cmds.push({
           t: "L",
-          x: dbuMm(sampled.xs[i]),
-          y: dbuMm(sampled.ys[i]),
+          x: dbuToInch(sampled.xs[i]),
+          y: dbuToInch(sampled.ys[i]),
         });
       }
     } else {
-      cmds.push({ t: "L", x: dbuMm(s.x2), y: dbuMm(s.y2) });
+      cmds.push({ t: "L", x: dbuToInch(s.x2), y: dbuToInch(s.y2) });
     }
   }
   return cmds;
@@ -923,6 +942,19 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     }
     return entry.image;
   };
+  function drillForSpan(plated: boolean, span: string[] = copperOrder) {
+    const kind = plated ? "pth" : "npth";
+    const prefix = plated ? "Drill" : "Drill_NPTH";
+    if (span.length === copperOrder.length) {
+      return ensureDrill("through:" + kind, prefix + ".TXT", throughFrom, throughTo,
+        true, plated, plated ? -2 : -1, -1);
+    }
+    const from = span[0];
+    const to = span[span.length - 1];
+    return ensureDrill(`span:${from}-${to}:${kind}`, `${prefix}_L${from}-L${to}.TXT`,
+      Number(from), Number(to), false, plated, copperOrder.indexOf(from), copperOrder.indexOf(to));
+  }
+
   const pins = pinGeometry(proj);
   const orthogFlash = (angleDeg: number): { flash: boolean; swap: boolean } => {
     const a = ((angleDeg % 180) + 180) % 180;
@@ -931,7 +963,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     return { flash: false, swap: false };
   };
   for (const row of proj.rows("component_pin")) {
-    const { pads, hole, holeX, holeY, plated } = pins.projectPin(row);
+    const { pads, hole, holeX, holeY, plated, def, owner } = pins.projectPin(row);
+    if (owner && Number(owner.placed_flag) === 0) continue;
     for (const p of pads) {
       // 焊盘外径≤钻孔：无环形铜（KiCad 不画铜）；阻焊/锡膏开窗仍保留。
       const layerKey = normalizeCopperLayerId(p.layer);
@@ -943,6 +976,11 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         continue;
       }
       const img = ensure(Number(p.layer));
+      if (p.outline) {
+        const closed = [...p.outline, p.outline[0]];
+        fillPolyPoints(img, closed.map(pt => pt.x), closed.map(pt => pt.y));
+        continue;
+      }
       const normAngle = Number.isFinite(p.angle)
         ? ((p.angle % 360) + 360) % 360
         : 0;
@@ -1008,16 +1046,15 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
           img.addFlashCircle(dbuMm(p.x), dbuMm(p.y), dbuMm(p.w));
         } else {
           const poly = ellipsePoly(0, 0, p.w / 2, p.h / 2);
-          const xs = poly.xs.map((v, i) => p.x + v * cos + poly.ys[i] * sin);
-          const ys = poly.ys.map((v, i) => p.y - poly.xs[i] * sin + v * cos);
-          fillPolyPoints(img, xs, ys);
+          fillRotatedPolyCcw(img, p.x, p.y, poly, cos, sin);
         }
         continue;
       }
       const isOval = ["oval", "obround", "oblong"].includes(p.shape);
       const isRect =
         p.shape === "rect" || p.shape === "rectangle" || p.shape === "square";
-      const isRoundRect = p.shape === "roundrect";
+      const isRoundRect =
+        p.shape === "roundrect" || p.shape === "rounded_rectangle";
       const { flash, swap } = orthogFlash(normAngle);
       // 轴对齐矩形/椭圆/圆角矩形：Gerber R/O/AMRoundRect，对齐 KiCad plot。
       const flashRect = (img as unknown as { addFlashRect?: Function })
@@ -1054,29 +1091,20 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         } else {
           const radius = Math.min(p.w, p.h) / 2;
           const poly = roundRectPoly(-p.w / 2, -p.h / 2, p.w, p.h, radius);
-          const xs = poly.xs.map((v, i) => p.x + v * cos + poly.ys[i] * sin);
-          const ys = poly.ys.map((v, i) => p.y - poly.xs[i] * sin + v * cos);
-          fillPolyPoints(img, xs, ys);
+          fillRotatedPolyCcw(img, p.x, p.y, poly, cos, sin);
         }
         continue;
       }
       const radius = isOval ? Math.min(p.w, p.h) / 2 : p.radius;
       const poly = roundRectPoly(-p.w / 2, -p.h / 2, p.w, p.h, radius);
-      const xs = poly.xs.map((v, i) => p.x + v * cos + poly.ys[i] * sin);
-      const ys = poly.ys.map((v, i) => p.y - poly.xs[i] * sin + v * cos);
-      fillPolyPoints(img, xs, ys);
+      fillRotatedPolyCcw(img, p.x, p.y, poly, cos, sin);
     }
     if (hole > 0) {
-      ensureDrill(
-        plated ? "through:pth" : "through:npth",
-        plated ? "Drill.TXT" : "Drill_NPTH.TXT",
-        throughFrom,
-        throughTo,
-        true,
-        plated,
-        plated ? -2 : -1,
-        -1,
-      ).addFlashCircle(
+      const span =
+        def && footprintViaId(def)
+          ? copperSpan(copperOrder, row.layer_from_id, row.layer_to_id)
+          : copperOrder;
+      drillForSpan(plated, span).addFlashCircle(
         dbuMm(typeof holeX === "number" ? holeX : cellNum(row, "abs_x_mm")),
         dbuMm(typeof holeY === "number" ? holeY : cellNum(row, "abs_y_mm")),
         dbuMm(hole),
@@ -1186,32 +1214,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
           layerOuter,
         );
       }
-      const spanStart = span[0];
-      const spanEnd = span[span.length - 1];
-      const prefix = viaPlated ? "Drill" : "Drill_NPTH";
-      const drillTarget =
-        span.length === copperOrder.length
-          ? ensureDrill(
-              viaPlated ? "through:pth" : "through:npth",
-              viaPlated ? "Drill.TXT" : "Drill_NPTH.TXT",
-              throughFrom,
-              throughTo,
-              true,
-              viaPlated,
-              viaPlated ? -2 : -1,
-              -1,
-            )
-          : ensureDrill(
-              `span:${spanStart}-${spanEnd}:${viaPlated ? "pth" : "npth"}`,
-              `${prefix}_L${spanStart}-L${spanEnd}.TXT`,
-              Number(spanStart),
-              Number(spanEnd),
-              false,
-              viaPlated,
-              copperOrder.indexOf(spanStart),
-              copperOrder.indexOf(spanEnd),
-            );
-      drillTarget.addFlashCircle(x, y, hole);
+      drillForSpan(viaPlated, span).addFlashCircle(x, y, hole);
     } else {
       const stackPads = viaLayerPads.get(row.padstackdef_id);
       for (const layer of copperSpan(copperOrder, fromStr, toStr)) {
@@ -1227,16 +1230,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
           layerOuter,
         );
       }
-      ensureDrill(
-        viaPlated ? "through:pth" : "through:npth",
-        viaPlated ? "Drill.TXT" : "Drill_NPTH.TXT",
-        throughFrom,
-        throughTo,
-        true,
-        viaPlated,
-        viaPlated ? -2 : -1,
-        -1,
-      ).addFlashCircle(x, y, hole);
+      drillForSpan(viaPlated).addFlashCircle(x, y, hole);
     }
   }
 
@@ -1314,6 +1308,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     strokePoly(img, poly.xs, poly.ys, widthMm);
   };
   for (const [pid, m] of pathMeta) {
+    if (isUnplacedOwned(pins.owners, pid)) continue;
     // 闭合填充轮廓的极细描边由 area_figure 承担；再 stroke 会叠假边。
     if (m.closed && m.width < 0.02) continue;
     if (m.shape === PATH_SHAPE_CIRCLE && m.diam > 0) {
@@ -1355,6 +1350,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     lineSegs.get(fid)!.push({ ...seg, seq: cellInt(row, "seq_no") });
   }
   for (const [fid, segs] of lineSegs) {
+    if (isUnplacedOwned(pins.owners, fid)) continue;
     const m = lineMeta.get(fid) || { layer: 1004, width: 0.15 };
     if (!segs.length) continue;
     segs.sort((a, b) => a.seq - b.seq);
@@ -1382,7 +1378,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   const areaFigs = new Map<string, AreaFig>();
   for (const row of proj.rows("area_figure")) {
     const fid = String(row.id || "").trim();
-    if (!fid || fid === "0") continue;
+    if (!fid || fid === "0" || isUnplacedOwned(pins.owners, fid)) continue;
     const rawLid = String(row.layer_id ?? "").trim();
     const parsedLid = rawLid === "" ? null : Number(rawLid);
     areaFigs.set(fid, {
@@ -1508,6 +1504,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
 
   // —— graphic_object.geom_json（通用几何兜底）——
   for (const row of proj.rows("graphic_object")) {
+    const oid = String(row.id || "").trim();
+    if (oid && isUnplacedOwned(pins.owners, oid)) continue;
     const lid = cellInt(row, "layer_id");
     const raw = String(row.geom_json || "");
     if (!raw) continue;
@@ -1530,7 +1528,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   // —— graphic_label → js-gerbv addText（ASCII=Hershey；中文等=TTF）——
   for (const row of proj.rows("graphic_label")) {
     const text = String(row.text || "");
-    if (!text) continue;
+    if (!text || isUnplacedOwned(pins.owners, String(row.id || "").trim())) continue;
     const lid = cellInt(row, "layer_id", 1004);
     const img = ensure(lid);
     if (typeof img.addText !== "function") {
