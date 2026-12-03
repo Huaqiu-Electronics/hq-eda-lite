@@ -1135,6 +1135,54 @@ function buildOpenApi(opts) {
           },
         },
       },
+      "/api/sch/import/kicad": {
+        post: {
+          tags: ["sch"],
+          summary: "导入 KiCad 原理图 → hqsch",
+          description:
+            "解析 `.kicad_sch` 及 Sheetfile 子页，写出 version-4 `.hqsch`。导线按端点合并后，用层次端口、离页、电源/全局标签、网络标签的优先级写回每段 wire 的 nm。不调用 V5 CLI。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["kicad", "hqsch"],
+                  properties: {
+                    kicad: {
+                      type: "string",
+                      description: "绝对路径 .kicad_sch（亦接受 kicad_sch / source）",
+                    },
+                    hqsch: {
+                      type: "string",
+                      description: "输出绝对路径 .hqsch（亦接受 output / path）",
+                    },
+                    overwrite: { type: "boolean", default: true },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": {
+              description: "已写出 .hqsch",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean" },
+                      hqsch: { type: "string" },
+                      stats: { type: "object", additionalProperties: true },
+                    },
+                  },
+                },
+              },
+            },
+            "400": { description: "路径或解析失败" },
+          },
+        },
+      },
       "/api/pcb/save": {
         post: {
           tags: ["pcb"],
