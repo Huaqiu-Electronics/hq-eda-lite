@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { BoardEdit, boardError, safeRealpath, writeBoardFile } from "../board/boardEdit";
 import { SqliteBoard } from "../board/sqliteBoard";
+import type { DatabaseSync } from "node:sqlite";
 
 const MAX_HISTORY = 50;
 
@@ -56,11 +57,34 @@ export class BoardDocuments {
   }
 
   edit<T>(file: string, change: (board: BoardEdit) => T): T {
+    return this.updateDraft(file, (database) => database.edit(change));
+  }
+
+  /** 读活动草稿；没有草稿时从原工程临时构造数据库。 */
+  readDatabase<T>(file: string, read: (db: DatabaseSync) => T): T {
+    const key = safeRealpath(file);
+    const draft = this.drafts.get(key);
+    if (draft) return draft.database.readDatabase(read);
+    const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
+    const connection = new DatabaseSync(":memory:");
+    try {
+      return new SqliteBoard(connection, fs.readFileSync(key, "utf8")).readDatabase(read);
+    } finally {
+      connection.close();
+    }
+  }
+
+  /** 将规则服务的写入纳入工程草稿事务与撤销历史。 */
+  editDatabase<T>(file: string, edit: (db: DatabaseSync) => T): T {
+    return this.updateDraft(file, (database) => database.editDatabase(edit));
+  }
+
+  private updateDraft<T>(file: string, change: (database: SqliteBoard) => T): T {
     const key = safeRealpath(file);
     const draft = this.drafts.get(key);
     if (draft) {
       const beforeText = draft.database.exportText();
-      const result = draft.database.edit(change);
+      const result = change(draft.database);
       draft.undoStack.push(beforeText);
       if (draft.undoStack.length > MAX_HISTORY) draft.undoStack.shift();
       draft.redoStack.length = 0;
@@ -73,7 +97,7 @@ export class BoardDocuments {
     const connection = new DatabaseSync(":memory:");
     try {
       const database = new SqliteBoard(connection, sourceText);
-      const result = database.edit(change);
+      const result = change(database);
       this.drafts.set(key, {
         sourceHash: sourceHash(source),
         database,

@@ -61,6 +61,16 @@ export class SqliteBoard {
     return new BoardEdit(this.snapshot());
   }
 
+  /** 同步读取当前草稿连接；调用方不得保留或关闭连接。 */
+  readDatabase<T>(read: (db: DatabaseSync) => T): T {
+    return read(this.db);
+  }
+
+  /** 在现有交换格式表内事务写入；调用方不得改表结构。 */
+  editDatabase<T>(update: (db: DatabaseSync) => T): T {
+    return this.transaction(() => update(this.db));
+  }
+
   exportText() {
     return serializeSections(this.snapshot());
   }
