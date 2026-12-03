@@ -8,7 +8,6 @@ import { writeStack } from "./stack";
 import { writeTraces } from "./traces";
 import { writeVias } from "./vias";
 import { writeComponents } from "./components";
-import { writeModels } from "./models";
 import { writeGraphicsLines, writeGraphicsExtras } from "./graphics";
 import { writeAreas } from "./areas";
 import { writeCopper } from "./copper";
@@ -34,7 +33,6 @@ export function pushKicadToBoard(src: KicadBoard, edit: BoardEdit): ImportStats 
   writeTraces(ctx, src);
   writeVias(ctx, src);
   writeComponents(ctx, src);
-  writeModels(ctx, src);
   writeGraphicsLines(ctx);
   writeGraphicsExtras(ctx);
   writeAreas(ctx, src);

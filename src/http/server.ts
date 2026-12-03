@@ -46,7 +46,7 @@ import { exportProjectPng, type PngExportOpts } from "../export/png";
 import { packSingleHtml } from "../export/singleHtml";
 import { SchSceneCache } from "../sch/cache";
 import { isHqschPath } from "../sch/fromHqsch";
-import { convertKicadPcbToHqpcbx } from "../kicad";
+import { convertKicadPcbToHqpcbx, convertKicadSchToHqsch } from "../kicad";
 
 const VERSION = "0.1.0";
 /** 默认监听端口（未指定 --listen / :0 时）。 */
@@ -245,6 +245,9 @@ class LiteServer {
     if (p === "/api/pcb/import/kicad" || p === "/api/session/import/kicad") {
       return this.handleKicadImport(req, res);
     }
+    if (p === "/api/sch/import/kicad") {
+      return this.handleKicadSchImport(req, res);
+    }
     if (p === "/api/pcb/save") return this.handlePcbSave(req, res, u);
     if (p === "/api/pcb/gerber") return this.handlePcbGerber(req, res, u);
     if (p === "/api/pcb/png") return this.handlePcbPng(req, res, u);
@@ -411,6 +414,52 @@ class LiteServer {
         id: body.id || body.sessionId,
       });
       writeJSON(res, { ok: true, session: pub, stats }, 201);
+    } catch (e) {
+      writeJSON(
+        res,
+        { ok: false, error: String(e && e.message ? e.message : e) },
+        400,
+      );
+    }
+  }
+
+  /**
+   * POST /api/sch/import/kicad — 读取 .kicad_sch（含层次子页），写出 .hqsch。
+   * body: { kicad|kicad_sch|source, hqsch|output|path, overwrite? }
+   */
+  async handleKicadSchImport(req, res) {
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST only");
+      return;
+    }
+    let body;
+    try {
+      body = await readJSON(req);
+    } catch (_) {
+      res.writeHead(400, { "Content-Type": "text/plain" });
+      res.end("bad json");
+      return;
+    }
+    try {
+      const kicad = String(body.kicad || body.kicad_sch || body.source || "").trim();
+      const hqsch = String(body.hqsch || body.output || body.path || "").trim();
+      if (!kicad) throw new Error("missing kicad / kicad_sch path");
+      if (!hqsch) throw new Error("missing hqsch / output path");
+      const kicadAbs = path.resolve(kicad);
+      const hqschAbs = path.resolve(hqsch);
+      if (path.extname(kicadAbs).toLowerCase() !== ".kicad_sch") {
+        throw new Error("kicad path must end with .kicad_sch");
+      }
+      if (path.extname(hqschAbs).toLowerCase() !== ".hqsch") {
+        throw new Error("hqsch path must end with .hqsch");
+      }
+      const stats = convertKicadSchToHqsch({
+        kicadSch: kicadAbs,
+        hqsch: hqschAbs,
+        overwrite: body.overwrite !== false,
+      });
+      writeJSON(res, { ok: true, hqsch: hqschAbs, stats }, 201);
     } catch (e) {
       writeJSON(
         res,
