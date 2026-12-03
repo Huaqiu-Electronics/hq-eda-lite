@@ -1644,6 +1644,8 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
       }
 
       if (tag === 'qml-loader') {
+        // 仅对已实现的 QML 源创建 Web 控件。Qt 对话框拖动区不生成可见内容。
+        if (!/(?:^|\/)LayerStackGrid\.qml$/.test(String(attrExpr(attrs.src || attrs.source || '', data)))) continue
         const el = document.createElement('div')
         el.className = (attrs.class || '') + ' web-hqml-qml-loader'
         if (fillHeight) el.dataset.hqmlFillHeight = 'true'

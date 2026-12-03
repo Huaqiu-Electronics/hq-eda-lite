@@ -840,7 +840,7 @@ export function createWebJsPluginHost(opts) {
             }
             const query = req.resource === 'query' && req.operation === 'read' &&
               ['nets', 'netClass', 'netClassClass', 'diffPair', 'netGroup', 'pinPair', 'matchGroup'].includes(req.constraintSection)
-            const section = String(req.resource || '').match(/^constraints\.(nets|netClass|netClassClass|diffPair|netGroup|matchGroup)$/)?.[1]
+            const section = String(req.resource || '').match(/^constraints\.(nets|netClass|netClassClass|diffPair|netGroup|matchGroup|pinPair)$/)?.[1]
             const constraint = section && ['read', 'apply'].includes(req.operation)
             const width = req.resource === 'rules.width' && ['read', 'apply'].includes(req.operation)
             if (!query && !constraint && !width) {
