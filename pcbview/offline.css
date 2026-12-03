@@ -283,6 +283,14 @@ html, body { margin: 0; height: 100%; overflow: hidden; }
   display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; height: 24px; font-size: 12px;
 }
 .web-hqml-root:where([data-hqml-bundle="object_browser"]) .object-option-text { margin: 0; height: 24px; line-height: 24px; }
+/* 焊盘栈列表和外层面板均使用浏览器原生滚动条。 */
+[data-pcb-theme="dark"] #panel-browser:has(.padstacks-view),
+[data-pcb-theme="dark"] #panel-browser:has(.padstacks-view) .web-hqml-root,
+[data-pcb-theme="dark"] #panel-browser .padstacks-view .web-hqml-vtable {
+  color-scheme: dark;
+  scrollbar-color: #666e78 var(--hq-surface, #121212);
+}
+
 .web-hqml-root:where([data-hqml-bundle="object_browser"]) .object-type-select {
   flex: 1; min-width: 130px; height: 26px; font-size: 12px;
   background: var(--hq-surface, var(--panel-2)); color: var(--hq-text, var(--text));

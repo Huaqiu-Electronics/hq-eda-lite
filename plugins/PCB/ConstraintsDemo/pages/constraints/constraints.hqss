@@ -91,6 +91,7 @@
 }
 
 .toolbar {
+  position: relative;
   height: 30px;
   background: var(--menu);
   border-bottom: 1px solid var(--line);
@@ -124,40 +125,29 @@
  border-color: var(--menu-hover);
 }
 
-.toolbar-middle{
-  width: 650px;
-}
 .toolbar-right {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  vertical-align: middle;
-}
-.priority-link {
-  color: var(--toolbar-text);
-  vertical-align: middle;
+  position: absolute;
+  right: 12px;
+  top: 0;
+  width: 126px;
+  height: 30px;
 }
 
+.priority-link {
+  width: 106px;
+  height: 30px;
+  line-height: 30px;
+  white-space: nowrap;
+  color: var(--toolbar-text);
+}
 
 .toolbar-priority-icon {
-   position: absolute;
-  left: 2px;
-  top: 0;
-  min-width: 14px;
-  height: 14px;
-  padding-left: 90px;
-  padding-right: 4px;
-  padding-top: 0;
-  padding-bottom: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  font-size: 10px;
+  position: absolute;
+  right: 0;
+  top: 8px;
   width: 14px;
   height: 14px;
 }
-
 
 .menu-popup {
   position: absolute;
@@ -654,13 +644,13 @@
 .via-layout {
   position: relative;
   display: block;
-  height: 447px;
+  height: 383px;
 }
 
 .via-upper-row {
   position: relative;
   display: block;
-  height: 447px;
+  height: 383px;
 }
 
 .via-side {
@@ -671,12 +661,12 @@
   height: 280px;
 }
 
-.qualified-padstack-list {
+.via-side .qualified-padstack-list {
   position: absolute;
   left: 0;
   top: 34px;
   width: 219px;
-  height: 90px;
+  height: 76px;
   padding: 0;
   box-sizing: border-box;
 }
@@ -684,7 +674,7 @@
 .qualified-via-title {
   position: absolute;
   left: 0;
-  top: 130px;
+  top: 116px;
   width: 91px;
   height: 18px;
   line-height: 18px;
@@ -694,7 +684,7 @@
 .qualified-via-add {
   position: absolute;
   left: 94px;
-  top: 129px;
+  top: 115px;
   width: 22px;
   min-width: 0;
   height: 22px;
@@ -703,12 +693,12 @@
   line-height: 20px;
 }
 
-.qualified-via-list {
+.via-side .qualified-via-list {
   position: absolute;
   left: 0;
-  top: 155px;
+  top: 141px;
   width: 219px;
-  height: 90px;
+  height: 76px;
   padding: 0;
   box-sizing: border-box;
 }
@@ -716,7 +706,7 @@
 .via-default-row {
   position: absolute;
   left: 0;
-  top: 252px;
+  top: 224px;
   width: 142px;
   min-height: 20px;
   gap: 0;
@@ -741,7 +731,7 @@
   left: 251px;
   top: 3px;
   width: 611px;
-  height: 266px;
+  height: 238px;
 }
 
 .via-main .section-header {
@@ -784,7 +774,7 @@
 
 .via-bb-table-wrap {
   width: 611px;
-  height: 240px;
+  height: 212px;
 }
 
 .list-box {
@@ -854,7 +844,7 @@
 .padstack-detail-panel {
   position: absolute;
   left: 8px;
-  top: 280px;
+  top: 252px;
   width: 853px;
   height: 129px;
 }
