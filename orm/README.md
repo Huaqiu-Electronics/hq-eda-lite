@@ -6,6 +6,7 @@
 |------|------|------|
 | [`generated/`](./generated/) | **数据字典导出** | 表名、列元数据、行 PO 映射；**禁止长期手改** |
 | [`codec/`](./codec/) | 运行时稳定层 | `.hqpcbx` 管道转义 / begin-end 帧（格式契约，非表结构） |
+| [`openHqpcbxProject.ts`](./openHqpcbxProject.ts) | 菜单打开 | 校验完整性，按 `dict_version` 执行初始化脚本，导入并建 RTree |
 | [`load.ts`](./load.ts) | 薄装载器 | 调 codec + generated，产出 `ProjectTables` |
 | [`RTreeJS/`](./RTreeJS/) | 运行时空间索引 | JS RTree。同目录 C++ 为策略参照，TypeScript 为运行实现 |
 
@@ -15,6 +16,7 @@
 2. 业务 Scene / HTTP / Gerber **不得**硬编码列名散落各处；读行经 `orm.load*` / `generated` API。
 3. 手写过渡实现须落在 `generated/` 且文件头标注 `// GENERATED-STUB`；字典接通后删 stub。
 4. 列权威：`getTableMeta(table)` / `TABLE_META`；过渡 stub 可由样例 `.hqpcbx` 的 `begin:` 头再生（`scripts/gen-orm-stub.mjs`）。
+5. 字段分隔符是 `|`。值以 `/` 开头时写成 `|/name`（例如网络名 `/12Vext`）。字段内的 `|` 写成 `\|`，`|/ ` 不是转义。
 
 ## 对外 API
 

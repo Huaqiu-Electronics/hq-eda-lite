@@ -1073,6 +1073,38 @@ function buildOpenApi(opts) {
           },
         },
       },
+      "/api/pcb/open": {
+        post: {
+          tags: ["pcb"],
+          summary: "打开 .hqpcbx 工程文本",
+          description:
+            "校验工程完整性。不完整时 message 为「工程数据损坏，不能打开。」。" +
+            "完整时按 project_meta.dict_version 执行 orm/generated/HQPCBLite_Table_Initialization.sql，" +
+            "导入工程表并建立 RTree。成功 message 为「打开工程文件成功」，否则「打开工程文件失败。」。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    path: { type: "string", description: "绝对路径 .hqpcbx（亦接受 board）" },
+                    board: { type: "string" },
+                    name: { type: "string", description: "上传文件名，与 text 一起使用" },
+                    text: { type: "string", description: ".hqpcbx 全文" },
+                    readonly: { type: "boolean" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "message 为打开结果；成功时含 session.viewUrl" },
+            "400": { description: "请求体不是 JSON" },
+            "405": { description: "仅 POST" },
+          },
+        },
+      },
       "/api/pcb/import/kicad": {
         post: {
           tags: ["pcb"],

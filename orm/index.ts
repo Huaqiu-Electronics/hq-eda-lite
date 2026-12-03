@@ -7,6 +7,20 @@ export * from "./generated";
 export { loadHqpcbx, openHqpcb, loadProject } from "./load";
 export type { ProjectTables } from "./load";
 export {
+  OPEN_PROJECT_OK,
+  OPEN_PROJECT_FAIL,
+  OPEN_PROJECT_DAMAGED,
+  DICTIONARY_SCRIPT_NAME,
+  inspectHqpcbx,
+  readDictionaryScript,
+  openHqpcbxText,
+  openHqpcbxFile,
+  rememberOpenedProject,
+  closeOpenedProject,
+  openedProject,
+} from "./openHqpcbxProject";
+export type { OpenedTextProject } from "./openHqpcbxProject";
+export {
   RTreeDAO,
   RTreeError,
   RTreeBulkUpdateStrategy,

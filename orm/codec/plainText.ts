@@ -35,11 +35,6 @@ function splitPipe(line) {
         continue;
       }
     }
-    if (ch === "|" && i + 1 < line.length && line[i + 1] === "/") {
-      cur += "|";
-      i += 2;
-      continue;
-    }
     if (ch === "|") {
       out.push(cur);
       cur = "";

@@ -88,9 +88,13 @@ curl -s -X POST localhost:$PORT/api/pcb/import/kicad \
 cd lite && npm install && npm run sync
 npm run build
 npm start -- --session-mode multi
-# 开发（tsx，无需先 build）
+# 开发（tsx，无需先 build）。监听后直接打开 /pcbview
+npm run lite
+# 指定工程时用 --open-browser，打开该会话的 viewUrl
 npm run lite -- --board samples/04_all_basics.hqpcbx --open-browser
 ```
+
+`npm run lite` 在未加 `--open-browser` 时打开 `http://127.0.0.1:18760/pcbview`（空画布，再用菜单打开工程）。`npm run dev` 使用同一入口，但不会自动打开浏览器。`--open-browser` 的行为不变：有 `--board` 时打开该会话的 `viewUrl`，否则打开 `/swagger`。
 
 `npm run build` 后 **`dist/` 自包含且已瘦身**（精简 `node_modules`；含 occt WASM；不含 samples），可单独拷走运行：
 
@@ -113,6 +117,29 @@ hqpcb-lite.cmd --session-mode multi
 | `--port N` | 监听 `127.0.0.1:N`（默认 18760） |
 | `--session-mode` | `multi` \| `single` |
 | `--board` | 启动时创建首个会话 |
+| `--open-browser` | 打开首个会话 `viewUrl`；没有 `--board` 时打开 `/swagger` |
+
+### 文件 → 打开 `.hqpcbx`
+
+`npm run lite` 打开的 PCB 界面里，菜单 **文件 → 打开** 选择 `.hqpcbx`。状态栏显示进度条和当前步骤：正在读取（带文件大小）、正在检查并导入、正在加载画面、正在接收画面、正在解析画面。
+
+| 结果 | 状态栏 |
+|------|--------|
+| 帧头、`file:finish`、表闭合或 `project_meta.dict_version` 缺失 | 「工程数据损坏，不能打开。」当前画面保持不动 |
+| `dict_version` 与 `orm/generated/HQPCBLite_Table_Initialization.sql` 的 `Version` 一致，导入并建成 RTree | 「打开工程文件成功」，并附带导入行数和索引条数 |
+| 没有对应版本的初始化脚本，或导入、建索引失败 | 「打开工程文件失败。」，后面带原因。当前画面保持不动 |
+
+再次打开另一份工程会在当前页换成新画面，并留下上述结果。浏览器无法提供磁盘路径，因此把文本写到临时目录，每次打开单独一份。超过 JavaScript 安全整数范围的对象 id 仍写入数据表，但不进入 RTree。
+
+已有绝对路径时可以直接调用 REST（成功响应含 `session.viewUrl`）：
+
+```bash
+curl -s -X POST localhost:18760/api/pcb/open \
+  -H 'Content-Type: application/json' \
+  -d "{\"path\":\"$(pwd)/samples/04_all_basics.hqpcbx\"}"
+```
+
+没有磁盘路径时传 `{ "name", "text" }`，`text` 为 `.hqpcbx` 全文。
 
 首次编辑时，Node.js 按 `.hqpcbx` 的表头将数据导入内存 SQLite。同一工程的会话共享这份工作库。每次编辑在一个事务内提交，保存时从已提交的表导出 `.hqpcbx`。应用编辑后可按会话查询、预览或导出，调用 `POST /api/pcb/save` 后才更新工程文件。`POST /api/session/{id}/discard` 放弃该工程的全部未保存编辑；关闭最后一个会话也会释放工作副本。直接使用 `path=` 查询读取磁盘版本。
 
@@ -249,6 +276,7 @@ OpenAPI：`/openapi.json`（与仓库内 `openapi.json` 同源生成）。示例
 | `/openapi.json` | OpenAPI 3 文档 |
 | `POST/GET /api/session` | 申请 / 列举 |
 | `GET/DELETE /api/session/:id` | 查询 / 关闭 |
+| `POST /api/pcb/open` | 打开 `.hqpcbx`：完整性、按字典版本建表、导入、RTree |
 | `/pcbview?session=&path=` | PCB 2D 查看器 |
 | `/schview?session=&path=` | HQSch 2D 查看器（`schview/`） |
 | `/api/pcb/scene?session=` 或 `path=` | PCB Scene |

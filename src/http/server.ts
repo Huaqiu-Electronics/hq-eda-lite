@@ -1,8 +1,10 @@
 /**
  * HTTP 路由：对齐 Interop/PcbWeb（health/scene/SSE/notify/plugins/host/静态）。
  */
+import crypto from "crypto";
 import fs from "fs";
 import http from "http";
+import os from "os";
 import path from "path";
 import { URL } from "url";
 import { SseHub } from "./sse";
@@ -10,6 +12,13 @@ import { HostBridge } from "./hostBridge";
 import { diffScene, moveInteriorVia, type CloudScene } from "../scene/patch";
 import { SceneCache } from "../scene/cache";
 import { loadProject } from "../../orm";
+import {
+  OPEN_PROJECT_FAIL,
+  closeOpenedProject,
+  openHqpcbxFile,
+  openHqpcbxText,
+  rememberOpenedProject,
+} from "../../orm/openHqpcbxProject";
 import { readStepFromProject } from "../scene/stepUnwrap";
 import { knownPlugins, setPluginContentType } from "./plugins";
 import {
@@ -242,6 +251,7 @@ class LiteServer {
     if (p === "/api/pcb/track" || p === "/api/pcb/tracks") {
       return this.handlePcbTrack(req, res, u);
     }
+    if (p === "/api/pcb/open") return this.handlePcbOpen(req, res);
     if (p === "/api/pcb/import/kicad" || p === "/api/session/import/kicad") {
       return this.handleKicadImport(req, res);
     }
@@ -364,6 +374,100 @@ class LiteServer {
    * @param {import('http').IncomingMessage} req
    * @param {import('http').ServerResponse} res
    */
+
+  /**
+   * POST /api/pcb/open — 打开 .hqpcbx 文本工程：完整性、字典版本建表、导入、RTree。
+   * body: { path|board } 或 { name, text }。
+   */
+  async handlePcbOpen(req, res) {
+    if (req.method !== "POST") {
+      writeJSON(res, { ok: false, message: OPEN_PROJECT_FAIL }, 405);
+      return;
+    }
+    let body: Record<string, unknown>;
+    try {
+      body = (await readJSON(req)) as Record<string, unknown>;
+    } catch {
+      writeJSON(res, { ok: false, message: OPEN_PROJECT_FAIL }, 400);
+      return;
+    }
+    const rawPath = String(body.path || body.board || "").trim();
+    let filePath = "";
+    let createdTemp = false;
+    try {
+      let opened;
+      if (rawPath) {
+        filePath = path.resolve(rawPath);
+        if (path.extname(filePath).toLowerCase() !== ".hqpcbx" || !fs.existsSync(filePath)) {
+          writeJSON(res, { ok: false, message: OPEN_PROJECT_FAIL });
+          return;
+        }
+        opened = openHqpcbxFile(filePath);
+      } else if (typeof body.text === "string") {
+        opened = openHqpcbxText(body.text);
+        if (opened.ok && opened.database) {
+          let base = path.basename(String(body.name || "project.hqpcbx"));
+          base = base.replace(/[^\w.\-]+/g, "_");
+          if (!base.toLowerCase().endsWith(".hqpcbx")) base += ".hqpcbx";
+          const dir = path.join(os.tmpdir(), "hqpcb-lite", "open");
+          fs.mkdirSync(dir, { recursive: true });
+          // 每次打开单独落盘。中文文件名会被收成同一串下划线，不能互相覆盖。
+          filePath = path.join(dir, crypto.randomBytes(6).toString("hex") + "-" + base);
+          fs.writeFileSync(filePath, body.text, "utf8");
+          createdTemp = true;
+          rememberOpenedProject(filePath, opened.database);
+        }
+      } else {
+        writeJSON(res, { ok: false, message: OPEN_PROJECT_FAIL });
+        return;
+      }
+      if (!opened.ok || !opened.database || !filePath) {
+        writeJSON(res, { ok: false, message: opened.message, detail: opened.detail || "" });
+        return;
+      }
+      let session = null;
+      if (this.sessions) {
+        try {
+          const requestedId = body.id ?? body.sessionId;
+          const pub = this.sessions.create(filePath, {
+            readonly: body.readonly === true,
+            id: typeof requestedId === "string" ? requestedId : undefined,
+          });
+          session = {
+            ...pub,
+            viewUrl: pub.viewUrl + "&openNotice=" + encodeURIComponent(opened.message),
+          };
+        } catch (error) {
+          closeOpenedProject(filePath);
+          if (createdTemp) {
+            try { fs.unlinkSync(filePath); } catch { /* temp copy */ }
+          }
+          writeJSON(res, {
+            ok: false,
+            message: OPEN_PROJECT_FAIL,
+            detail: error instanceof Error ? error.message : String(error),
+          });
+          return;
+        }
+      }
+      writeJSON(res, {
+        ok: true,
+        message: opened.message,
+        session,
+        dictVersion: opened.dictVersion,
+        tableCount: opened.tableCount,
+        rowCount: opened.rowCount,
+        rtreeCount: opened.rtreeCount,
+      });
+    } catch (error) {
+      if (filePath) closeOpenedProject(filePath);
+      writeJSON(res, {
+        ok: false,
+        message: OPEN_PROJECT_FAIL,
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
 
   /**
    * POST /api/pcb/import/kicad — 独立读取 .kicad_pcb（+可选 .kicad_pro），写出 .hqpcbx，创建会话并保持打开。
@@ -2117,7 +2221,10 @@ class LiteServer {
    */
   serveFile(res, filePath) {
     const lower = filePath.toLowerCase();
-    if (lower.endsWith(".html")) res.setHeader("Content-Type", "text/html; charset=utf-8");
+    if (lower.endsWith(".html")) {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store");
+    }
     else if (lower.endsWith(".js") || lower.endsWith(".mjs"))
       res.setHeader("Content-Type", "text/javascript; charset=utf-8");
     else if (lower.endsWith(".css")) res.setHeader("Content-Type", "text/css; charset=utf-8");

@@ -108,7 +108,7 @@ export const MENU_BAR = [
     label: '文件',
     items: [
       { label: '新建', disabled: true },
-      { label: '打开', disabled: true },
+      { label: '打开', action: 'open-hqpcbx' },
       { label: '保存', disabled: true },
       { label: '另存为', disabled: true },
       {
