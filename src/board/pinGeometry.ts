@@ -112,13 +112,28 @@ export function pinGeometry(project: Project) {
         !geomCopper.includes(topCopper) &&
         geomCopper.every((l) => pinSpan.has(l));
       const shouldMirrorLayer = sign < 0 && !alreadyBottomSmd;
+      // KiCad pad.at → pin.abs（几何铜心）；hole=at+CW_Rotate(drill.offset)。
+      // Pcbnew 绘铜/阻焊时 flash 落在孔心（TO-92 等 offset 焊盘），不是 at。
+      // 为与 KiCad Gerber 对齐：铜/阻焊与孔同用 abs+CW_Rotate(offset)。
+      let holeOffX = 0;
+      let holeOffY = 0;
+      for (const g of geometry) {
+        const ox = Number(g.offset_x_mm) || 0;
+        const oy = Number(g.offset_y_mm) || 0;
+        if (ox || oy) {
+          holeOffX = sign * ox;
+          holeOffY = oy;
+          break;
+        }
+      }
+      // KiCad RotatePoint：正角顺时针。
+      const holeX = x + holeOffX * cosA + holeOffY * sinA;
+      const holeY = y - holeOffX * sinA + holeOffY * cosA;
       const pads = geometry.map((g) => {
-        const dx = sign * (Number(g.offset_x_mm) || 0);
-        const dy = Number(g.offset_y_mm) || 0;
         const layer =
           (shouldMirrorLayer ? mirror.get(g.layer_id) : undefined) ?? g.layer_id;
-        const cx = x + dx * cosA - dy * sinA;
-        const cy = y + dx * sinA + dy * cosA;
+        const cx = holeX;
+        const cy = holeY;
         const padAngle = angle + sign * (Number(g.rotation_deg) || 0);
         const theta = (padAngle * Math.PI) / 180;
         if (!outlines.has(g.id)) outlines.set(g.id, storedOutline(g));
@@ -194,8 +209,8 @@ export function pinGeometry(project: Project) {
         owner,
         def,
         hole: holes.get(def?.padstack_def_id) || 0,
-        holeX: x,
-        holeY: y,
+        holeX,
+        holeY,
         plated: holePlated.get(def?.padstack_def_id) ?? true,
       };
     },

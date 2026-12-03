@@ -82,7 +82,8 @@ export function writeCopper(ctx: WriteCtx): void {
     }
     const netId = name ? nets.netIdByName.get(name) ?? 0 : 0;
     if ((name || zone.netId > 0) && netId <= 0) {
-      throw new Error("KiCad zone net unmapped: " + name);
+      // 部分板 nets 表未齐时仍写出 pour（net=0），避免整板导入中断。
+      stats.notes.push("zone net unmapped → 0: " + (name || zone.netId));
     }
 
     for (const target of layers) {
