@@ -295,6 +295,25 @@ export function editBoard<T>(file: string, edit: (board: BoardEdit) => T): T {
   return result;
 }
 
+export function isBoardReadonly(file: string): boolean {
+  try {
+    fs.accessSync(file, fs.constants.W_OK);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/** 只读时建议的另存文件名，保留 .hqpcbx 后缀。 */
+export function saveAsFileName(filePath: string): string {
+  const base = path.basename(filePath).replace(/\.hqpcbx$/i, "") || "project";
+  return base + "_另存.hqpcbx";
+}
+
+export function readonlySaveMessage(filePath: string): string {
+  return "源文件为只读，不能保存。可以另存为 " + saveAsFileName(filePath) + "。";
+}
+
 export function writeBoardFile(target: string, data: string) {
   const tmp = target + "." + randomUUID() + ".tmp";
   try {

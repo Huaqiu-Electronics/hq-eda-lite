@@ -1220,7 +1220,7 @@ function buildOpenApi(opts) {
           tags: ["pcb"],
           summary: "保存工程（.hqpcbx）",
           description:
-            "将当前工程工作副本写入 .hqpcbx；可选 path 另存。也可用 POST /api/session/{id}/save。",
+            "将当前工程写入 .hqpcbx。同一路径覆盖源文件；源文件只读时不覆盖，并提示可以另存为 *_另存.hqpcbx。exportOnly 只返回全文、不写盘。path 把副本写到另一路径并切换会话。returnText 为 true 时响应带全文。",
           requestBody: {
             content: {
               "application/json": {
@@ -1229,15 +1229,18 @@ function buildOpenApi(opts) {
                   required: ["session"],
                   properties: {
                     session: { type: "string" },
-                    path: { type: "string", description: "另存绝对路径" },
+                    path: { type: "string", description: "另存绝对路径。源文件不改，会话改指向该文件" },
+                    returnText: { type: "boolean", description: "为 true 时成功响应带 .hqpcbx 全文" },
+                    exportOnly: { type: "boolean", description: "为 true 时只返回全文，不写盘、不丢弃未保存编辑" },
                   },
                 },
               },
             },
           },
           responses: {
-            "200": { description: "已保存" },
+            "200": { description: "已保存。returnText 或 exportOnly 时含 text" },
             "400": { description: "失败" },
+            "403": { description: "源文件只读。含 readonly、message、suggestedName、text，不覆盖源文件" },
             "409": { description: "磁盘原件已改动，或另存目标存在未保存编辑" },
           },
         },

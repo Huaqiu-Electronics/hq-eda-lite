@@ -41,6 +41,9 @@ import { appendTrackAndVias } from "../board/hqpcbxEdit";
 import {
   BoardEdit,
   BoardError,
+  isBoardReadonly,
+  readonlySaveMessage,
+  saveAsFileName,
   boardError,
   safeRealpath,
   withBoardFileLock,
@@ -860,7 +863,7 @@ class LiteServer {
       const documents = this.sessions.documents;
       const hubs = this.boardHubs(source);
       const baseline = this.capturePatchBaseline(source, hubs);
-      const result = mutate(documents);
+      const result = documents.edit(source, edit);
       this.publishBoardDelta(source, rec.id, reason, hubs, baseline, result, fastPatch);
       return result;
     });
@@ -1262,6 +1265,28 @@ class LiteServer {
       const rec = this.requireEditableSession(sid);
       const dest = String((body && (body.path || body.dest || body.to)) || "").trim();
       const source = rec.board;
+      if (body.exportOnly === true) {
+        const draft = this.sessions?.documents.get(source);
+        writeJSON(res, {
+          ok: true,
+          session: sid,
+          board: source,
+          text: draft?.database.exportText() ?? fs.readFileSync(source, "utf8"),
+        });
+        return;
+      }
+      const sameTarget = !dest || path.resolve(dest) === path.resolve(source);
+      if (sameTarget && isBoardReadonly(source)) {
+        const draft = this.sessions?.documents.get(source);
+        writeJSON(res, {
+          ok: false,
+          readonly: true,
+          message: readonlySaveMessage(source),
+          suggestedName: saveAsFileName(source),
+          text: draft?.database.exportText() ?? fs.readFileSync(source, "utf8"),
+        }, 403);
+        return;
+      }
       const saved = await withBoardFileLock(source, () => {
         if (this.sessions?.get(sid) !== rec || rec.board !== source)
           throw boardError(409, "saving session has changed");
@@ -1279,6 +1304,7 @@ class LiteServer {
         session: sid,
         board: rec.board,
         saved,
+        ...(body.returnText === true ? { text: fs.readFileSync(saved.path, "utf8") } : {}),
       });
     } catch (error) {
       this.writeBoardError(res, error);
