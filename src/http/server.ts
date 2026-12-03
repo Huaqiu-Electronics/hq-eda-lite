@@ -28,6 +28,8 @@ import {
   validateOutputPath,
 } from "../infra/paths";
 import { fulfillHostOp } from "./hostOps";
+import { applyTrackWidthRules, readTrackWidthRules } from "../service/trackWidthRules";
+import { applyConstraintChanges, readConstraintSnapshot } from "../service/constraintSnapshots";
 import { buildOpenApi, sampleBoardPath, sampleSchPath } from "./openapi";
 import {
   resolveSwaggerUiDir,
@@ -259,6 +261,8 @@ class LiteServer {
       return this.handleKicadSchImport(req, res);
     }
     if (p === "/api/pcb/save") return this.handlePcbSave(req, res, u);
+    if (p === "/api/pcb/rules/width") return this.handleTrackWidthRules(req, res, u);
+    if (p === "/api/pcb/constraints") return this.handleConstraintSnapshot(req, res, u);
     if (p === "/api/pcb/gerber") return this.handlePcbGerber(req, res, u);
     if (p === "/api/pcb/png") return this.handlePcbPng(req, res, u);
     if (p === "/api/pcb/html" || p === "/api/sch/html" || p === "/api/export/html") {
@@ -840,16 +844,82 @@ class LiteServer {
     source = rec.board,
     fastPatch?: (scene: CloudScene, result: T) => ReturnType<typeof moveInteriorVia>,
   ) {
+    return this.applyBoardMutation(rec, reason, (documents) => documents.edit(source, edit), source, fastPatch);
+  }
+
+  private applyBoardMutation<T>(
+    rec: import("../session/hub").SessionRec,
+    reason: string,
+    mutate: (documents: import("../session/boardDocuments").BoardDocuments) => T,
+    source = rec.board,
+    fastPatch?: (scene: CloudScene, result: T) => ReturnType<typeof moveInteriorVia>,
+  ) {
     return withBoardFileLock(source, () => {
       if (this.sessions?.get(rec.id) !== rec || rec.board !== source)
         throw boardError(409, "editing session has changed");
       const documents = this.sessions.documents;
       const hubs = this.boardHubs(source);
       const baseline = this.capturePatchBaseline(source, hubs);
-      const result = documents.edit(source, edit);
+      const result = mutate(documents);
       this.publishBoardDelta(source, rec.id, reason, hubs, baseline, result, fastPatch);
       return result;
     });
+  }
+
+  /** 按页面读取当前工程约束，或在工程草稿事务中应用已有记录的改动。 */
+  private async handleConstraintSnapshot(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+    if (req.method !== "GET" && req.method !== "POST") {
+      writeJSON(res, { ok: false, error: "method not allowed" }, 405);
+      return;
+    }
+    try {
+      const sid = url.searchParams.get("session") || "";
+      if (!sid) throw boardError(400, "session is required");
+      const { board, session } = this.resolveReadableBoard(sid, null);
+      if (!session || path.extname(board).toLowerCase() !== ".hqpcbx")
+        throw boardError(403, "约束查看仅支持 .hqpcbx 工程会话");
+      const section = url.searchParams.get("section") || "";
+      if (req.method === "POST") {
+        const rec = this.requireEditableSession(sid);
+        const payload = await readJSON(req);
+        const edit = await this.applyBoardMutation(rec, "board.constraints",
+          (documents) => documents.editDatabase(board, (db) => applyConstraintChanges(db, section, payload)), board);
+        writeJSON(res, { ok: true, edit });
+        return;
+      }
+      const snapshot = this.sessions!.documents.readDatabase(board,
+        (db) => readConstraintSnapshot(db, section, session.readonly));
+      writeJSON(res, { ok: true, ...snapshot });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /** 线宽试接仅接受有工程会话的 .hqpcbx 读取和已有规则修改。 */
+  private async handleTrackWidthRules(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+    if (req.method !== "GET" && req.method !== "POST") {
+      writeJSON(res, { ok: false, error: "method not allowed" }, 405);
+      return;
+    }
+    try {
+      const sid = url.searchParams.get("session") || "";
+      if (!sid) throw boardError(400, "session is required");
+      const { board, session } = this.resolveReadableBoard(sid, null);
+      if (!session || path.extname(board).toLowerCase() !== ".hqpcbx")
+        throw boardError(403, "线宽规则试接仅支持 .hqpcbx 工程会话");
+      if (req.method === "GET") {
+        const snapshot = this.sessions!.documents.readDatabase(board, (db) => readTrackWidthRules(db, session.readonly));
+        writeJSON(res, { ok: true, ...snapshot });
+        return;
+      }
+      const rec = this.requireEditableSession(sid);
+      const payload = await readJSON(req);
+      const snapshot = await this.applyBoardMutation(rec, "board.rules.width",
+        (documents) => documents.editDatabase(board, (db) => applyTrackWidthRules(db, payload)), board);
+      writeJSON(res, { ok: true, ...snapshot });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
   }
 
   parsePositiveLimit(url: URL): number {

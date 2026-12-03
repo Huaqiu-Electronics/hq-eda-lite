@@ -817,9 +817,7 @@ export function createWebJsPluginHost(opts) {
           const cfg = (typeof window !== 'undefined' && window.__PCBVIEW__) || {}
           const docKey = String(cfg.title || cfg.sceneUrl || 'pcbweb-doc')
           const workspaceId = 'pcbweb-workspace'
-          // 微任务回包，保证 subscribeDataEvent 已挂上。
-          queueMicrotask(() => {
-            publishDataEvent('pcb.data.workspace.response', {
+          const respond = (result) => publishDataEvent('pcb.data.workspace.response', {
               requestId,
               resource: String(req.resource || 'workspace'),
               operation: String(req.operation || 'scope'),
@@ -832,7 +830,44 @@ export function createWebJsPluginHost(opts) {
                 targetWindowId: 1,
                 targetDocumentKey: docKey,
               },
-            })
+              ...result,
+          })
+          // 约束查询和线宽读写走当前 Lite 会话。
+          queueMicrotask(async () => {
+            if (pluginId !== CONSTRAINTS_ID || req.resource === 'workspace') {
+              respond({})
+              return
+            }
+            const query = req.resource === 'query' && req.operation === 'read' &&
+              ['nets', 'netClass', 'netClassClass', 'diffPair', 'netGroup', 'pinPair', 'matchGroup'].includes(req.constraintSection)
+            const section = String(req.resource || '').match(/^constraints\.(nets|netClass|netClassClass|diffPair|netGroup|matchGroup)$/)?.[1]
+            const constraint = section && ['read', 'apply'].includes(req.operation)
+            const width = req.resource === 'rules.width' && ['read', 'apply'].includes(req.operation)
+            if (!query && !constraint && !width) {
+              respond({ ok: false, error: 'Lite 暂未接入该约束资源' })
+              return
+            }
+            if (!cfg.session || req.documentKey !== docKey || req.workspaceId !== workspaceId) {
+              respond({ ok: false, error: '原工程会话不可用，请重新打开约束窗口' })
+              return
+            }
+            try {
+              const apply = req.operation === 'apply'
+              const params = new URLSearchParams({ session: cfg.session })
+              if (query) params.set('section', req.constraintSection)
+              if (constraint) params.set('section', section)
+              const endpoint = width ? '/api/pcb/rules/width' : '/api/pcb/constraints'
+              const response = await fetch(endpoint + '?' + params, apply ? {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(req.payload),
+              } : undefined)
+              const snapshot = await response.json()
+              if (!response.ok || !snapshot.ok) throw new Error(snapshot.error || '工程约束请求失败')
+              respond(constraint ? snapshot.edit : snapshot)
+            } catch (error) {
+              respond({ ok: false, error: String(error?.message || error) })
+            }
           })
           return thenableResolve(0)
         }

@@ -2,7 +2,7 @@
   <dropdown hq-if="showWidthMenu" trigger="contextmenu" virtual-triggering="true" virtual-coordinate="global" open-model="showWidthMenu" virtual-x="{{ widthMenuX }}" virtual-y="{{ widthMenuY }}" placement="bottom-start" on-command="onWidthMenuCommand" on-visible-change="onWidthMenuVisible">
     <div class="nets-context-menu-trigger"></div>
     <dropdown-menu>
-      <dropdown-item command="add" label="Add" disabled="{{ widthEditDisabled }}">Add</dropdown-item>
+      <dropdown-item command="add" label="Add" disabled="{{ widthManageDisabled }}">Add</dropdown-item>
       <dropdown-item command="delete" label="Delete" disabled="{{ widthNoDelete }}">Delete</dropdown-item>
       <dropdown-item command="rename" label="Rename" disabled="{{ widthNoRename }}">Rename</dropdown-item>
     </dropdown-menu>
@@ -735,7 +735,7 @@
             </virtual-table>
           </div>
           <div class="track-width-default-label">Default track width</div>
-          <picker class="track-width-default-combo" mode="selector" option-height="24" hq-range="widthRuleNames" hq-model="widthDefaultIndex" on-change="onWidthDefault" disabled="{{ widthEditDisabled }}"></picker>
+          <picker class="track-width-default-combo" mode="selector" option-height="24" hq-range="widthRuleNames" hq-model="widthDefaultIndex" on-change="onWidthDefault" disabled="{{ widthManageDisabled }}"></picker>
           <div class="design-table-surface track-width-table-wrap">
             <virtual-table class="dark-virtual-table" items="designTrackWidthRows" row-height="24" style="width: 502px; height: 231px" row-key="id" resizable-columns="true" header-font-bold="false" on-cell-edit="onCellEdit">
               <table-column field="layer" title=" " width="100" frozen="true" />
