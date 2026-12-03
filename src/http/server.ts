@@ -863,7 +863,7 @@ class LiteServer {
       const documents = this.sessions.documents;
       const hubs = this.boardHubs(source);
       const baseline = this.capturePatchBaseline(source, hubs);
-      const result = documents.edit(source, edit);
+      const result = mutate(documents);
       this.publishBoardDelta(source, rec.id, reason, hubs, baseline, result, fastPatch);
       return result;
     });
