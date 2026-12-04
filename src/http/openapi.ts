@@ -2037,6 +2037,58 @@ function buildOpenApi(opts) {
           },
         },
       },
+      "/api/pcb/create": {
+        post: {
+          tags: ["pcb"],
+          summary: "新建 .hqpcbx 工程",
+          description:
+            "写出工程文本并按 orm/generated/HQPCBLite_Table_Initialization.sql 建表、导入、建立 RTree。" +
+            "默认文件名 hqpcb_demo.hqpcbx，默认目录为用户目录下的 hqpcbprojects。" +
+            "会话指向该文件，之后 POST /api/pcb/save 写回同一文件。成功 message 为「新建工程文件成功」。",
+          requestBody: {
+            required: false,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    name: { type: "string", default: "hqpcb_demo.hqpcbx", description: "工程文件名，须以 .hqpcbx 结尾" },
+                    directory: { type: "string", description: "存储目录。默认 <用户目录>/hqpcbprojects。亦接受 dir" },
+                    path: { type: "string", description: "完整 .hqpcbx 路径；若不是该后缀则当作存储目录" },
+                    layerCount: { type: "integer", minimum: 2, maximum: 999, default: 2, description: "铜层数" },
+                    unit: { type: "string", enum: ["mm", "mil", "inch", "micron", "cm"], default: "mm" },
+                    netlist: { type: "string", description: "要导入的 HQPCB .vnt 网表路径" },
+                    stackComponents: { type: "boolean", default: true, description: "导入后是否把器件堆在同一点" },
+                    footprintLibraries: {
+                      type: "array",
+                      description: "封装库。字符串，或 { path, enable }",
+                      items: {
+                        oneOf: [
+                          { type: "string" },
+                          {
+                            type: "object",
+                            properties: {
+                              path: { type: "string" },
+                              enable: { type: "boolean", default: true },
+                            },
+                            required: ["path"],
+                          },
+                        ],
+                      },
+                    },
+                    overwrite: { type: "boolean", default: false },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已创建。path 为工程文件，session.board 与 path 相同" },
+            "400": { description: "参数不合法、网表打不开，或同名文件已存在" },
+            "405": { description: "仅 POST" },
+          },
+        },
+      },
       "/api/pcb/open": {
         post: {
           tags: ["pcb"],

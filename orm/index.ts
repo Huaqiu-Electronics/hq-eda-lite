@@ -21,6 +21,20 @@ export {
 } from "./openHqpcbxProject";
 export type { OpenedTextProject } from "./openHqpcbxProject";
 export {
+  CREATE_PROJECT_OK,
+  CREATE_PROJECT_FAIL,
+  DEFAULT_PROJECT_NAME,
+  DEFAULT_PROJECT_DIR_NAME,
+  createHqpcbxProject,
+  defaultProjectDirectory,
+} from "./createHqpcbxProject";
+export type {
+  CreateProjectInput,
+  CreatedHqpcbxProject,
+  FootprintLibrary,
+  ProjectUnit,
+} from "./createHqpcbxProject";
+export {
   RTreeDAO,
   RTreeError,
   RTreeBulkUpdateStrategy,
