@@ -60,6 +60,8 @@ import { exportProjectPng, type PngExportOpts } from "../export/png";
 import { packSingleHtml } from "../export/singleHtml";
 import { SchSceneCache } from "../sch/cache";
 import { isHqschPath } from "../sch/fromHqsch";
+import { placeSchWire } from "../sch/hqschEdit";
+import { exportHqpcbNetlist } from "../sch/exportHqpcbNetlist";
 import { convertKicadPcbToHqpcbx, convertKicadSchToHqsch } from "../kicad";
 
 const VERSION = "0.1.0";
@@ -247,6 +249,16 @@ class LiteServer {
     }
     if (p === "/api/pcb/scene") return this.handleScene(req, res, u);
     if (p === "/api/sch/scene") return this.handleSchScene(req, res, u);
+    if (p === "/api/sch/wire" || p === "/api/sch/wires") {
+      return this.handleSchWire(req, res, u);
+    }
+    if (
+      p === "/api/sch/netlist" ||
+      p === "/api/sch/export/netlist" ||
+      p === "/api/sch/export/hqpcb"
+    ) {
+      return this.handleSchNetlist(req, res, u);
+    }
     if (p === "/api/pcb/step") return this.handleStep(req, res, u);
     if (p === "/api/pcb/components/footprint") return this.handleComponentFootprint(req, res, u);
     if (p === "/api/pcb/components") return this.handleComponents(req, res, u);
@@ -271,8 +283,12 @@ class LiteServer {
     if (p === "/api/pcb/html" || p === "/api/sch/html" || p === "/api/export/html") {
       return this.handleExportHtml(req, res, u, p);
     }
-    if (p === "/api/pcb/events") return this.handleEvents(req, res, u);
-    if (p === "/api/pcb/notify") return this.handleNotify(req, res, u);
+    if (p === "/api/pcb/events" || p === "/api/sch/events") {
+      return this.handleEvents(req, res, u);
+    }
+    if (p === "/api/pcb/notify" || p === "/api/sch/notify") {
+      return this.handleNotify(req, res, u);
+    }
     if (p === "/api/pcb/shutdown") return this.handleShutdown(req, res);
     if (p === "/api/plugins") return this.handlePluginsList(req, res);
     if (p.startsWith("/api/plugins/")) return this.handlePluginFile(req, res, p);
@@ -643,6 +659,15 @@ class LiteServer {
     if (action === "tracks" || action === "track") {
       return this.handlePcbTrack(req, res, null, id);
     }
+    if (action === "wires" || action === "wire") {
+      return this.handleSchWire(req, res, null, id);
+    }
+    if (
+      action === "netlist" ||
+      (action === "export" && (parts[2] || "").toLowerCase() === "netlist")
+    ) {
+      return this.handleSchNetlist(req, res, null, id);
+    }
     if (action === "discard") {
       if (req.method !== "POST") {
         writeJSON(res, { ok: false, error: "POST only" }, 405);
@@ -779,6 +804,16 @@ class LiteServer {
     this.scene.invalidate(rec.board);
     for (const hub of this.boardHubs(rec.board))
       hub.broadcast("scene.reload", { reason, session: sessionId });
+  }
+
+  /** HQSch 写盘后：清 scene 缓存并向会话 SSE 推送 scene.reload（schview 自动刷新）。 */
+  afterSchEdit(sessionId: string, reason: string) {
+    const rec = this.sessions?.get(sessionId);
+    if (!rec) return;
+    this.schScene.clear();
+    for (const hub of this.boardHubs(rec.board)) {
+      hub.broadcast("scene.reload", { reason, session: sessionId, kind: "sch" });
+    }
   }
 
   private capturePatchBaseline(source: string, hubs: Set<SseHub>) {
@@ -1157,6 +1192,238 @@ class LiteServer {
         session: rec.id,
         track,
       });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /**
+   * GET/POST 导出 HQPCB 网表（.vnt XML）。
+   * 对齐 yuanlitu VxNetlist::ExportMars（工具 → 生成网表 → HQPCB）。
+   * query/body: session= 或 path=；可选 out= 落盘；format=json 返回结构化对象。
+   */
+  async handleSchNetlist(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    if (req.method !== "GET" && req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("GET or POST");
+      return;
+    }
+    let body: Record<string, unknown> = {};
+    if (req.method === "POST") {
+      try {
+        const raw = await readJSON(req);
+        body =
+          raw && typeof raw === "object" && !Array.isArray(raw)
+            ? (raw as Record<string, unknown>)
+            : {};
+      } catch {
+        writeJSON(res, { ok: false, error: "bad json" }, 400);
+        return;
+      }
+    }
+    const sessionParam =
+      forcedSession ||
+      String(
+        (body && (body.session || body.sessionId)) ||
+          (u && u.searchParams.get("session")) ||
+          ""
+      ).trim();
+    const pathParam = String(
+      (body && (body.path || body.board)) ||
+        (u && (u.searchParams.get("path") || u.searchParams.get("board"))) ||
+        ""
+    ).trim();
+
+    let abs = "";
+    let sessionId = "";
+    try {
+      const resolved = this.resolveReadableBoard(
+        sessionParam || null,
+        pathParam || null
+      );
+      abs = resolved.board;
+      sessionId = resolved.session ? resolved.session.id : "";
+    } catch (e) {
+      const err = e as { status?: number; message?: string };
+      writeJSON(
+        res,
+        { ok: false, error: String(err.message || e) },
+        err.status || 400
+      );
+      return;
+    }
+    if (!isHqschPath(abs)) {
+      writeJSON(res, { ok: false, error: "only .HQSch supported for HQPCB netlist" }, 400);
+      return;
+    }
+
+    let outPath = "";
+    try {
+      outPath = pickOutputPath(body, u || undefined, [".vnt", ".xml"]);
+    } catch (e) {
+      writeJSON(
+        res,
+        {
+          ok: false,
+          error: String(e instanceof Error ? e.message : e),
+        },
+        400
+      );
+      return;
+    }
+
+    const formatRaw = String(
+      (body && body.format) || (u && u.searchParams.get("format")) || ""
+    )
+      .trim()
+      .toLowerCase();
+    const wantJson =
+      formatRaw === "json" ||
+      formatRaw === "object" ||
+      String((body && body.json) || "") === "1";
+
+    try {
+      const { xml, netlist } = exportHqpcbNetlist(abs);
+      if (outPath) {
+        writeFileAtomic(outPath, Buffer.from(xml, "utf8"));
+        writeJSON(res, {
+          ok: true,
+          format: "hqpcb",
+          path: outPath,
+          bytes: Buffer.byteLength(xml, "utf8"),
+          board: abs,
+          session: sessionId || undefined,
+          counts: {
+            packages: netlist.packages.length,
+            components: netlist.components.length,
+            nets: netlist.nets.length,
+          },
+        });
+        return;
+      }
+      if (wantJson) {
+        writeJSON(res, {
+          ok: true,
+          format: "hqpcb",
+          board: abs,
+          session: sessionId || undefined,
+          netlist,
+        });
+        return;
+      }
+      const base = path.basename(abs, path.extname(abs)) || "netlist";
+      const buf = Buffer.from(xml, "utf8");
+      const headers: Record<string, string | number> = {
+        "Content-Type": "application/xml; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="' + base + '.vnt"',
+        "Content-Length": buf.length,
+        "Cache-Control": "no-store",
+        "X-SCH-Path": abs,
+        "X-SCH-Netlist-Format": "hqpcb",
+      };
+      if (sessionId) headers["X-SCH-Session"] = sessionId;
+      res.writeHead(200, headers);
+      res.end(buf);
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /**
+   * POST 放置原理图导线。body: {session, page?, points|x1,y1,x2,y2, net?, snap_to_grid?, grid?}（mil，Y 向下）
+   * 对齐 yuanlitu ObjPlaceService.PlaceWire / SchConsole place_wire。
+   */
+  async handleSchWire(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST only");
+      return;
+    }
+    try {
+      let rawBody: unknown;
+      try {
+        rawBody = await readJSON(req);
+      } catch {
+        throw boardError(400, "bad json");
+      }
+      if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+        throw boardError(400, "request body must be a JSON object");
+      }
+      const body = rawBody as Record<string, unknown>;
+      const rawSid =
+        forcedSession ||
+        (body.session !== undefined
+          ? body.session
+          : body.sessionId !== undefined
+            ? body.sessionId
+            : (u && u.searchParams.get("session")) || "");
+      if (typeof rawSid !== "string") {
+        throw boardError(400, "session must be a string");
+      }
+      const sid = rawSid.trim();
+      const rec = this.requireEditableSession(sid);
+      if (!isHqschPath(rec.board)) {
+        throw boardError(403, "editing requires writable .HQSch");
+      }
+      const placed = await withBoardFileLock(rec.board, () => {
+        if (this.sessions?.get(sid) !== rec) {
+          throw boardError(409, "editing session has changed");
+        }
+        return placeSchWire(rec.board, {
+          schematic: (body.schematic ?? body.sch) as string | undefined,
+          page: body.page as string | undefined,
+          points: body.points,
+          x1: body.x1,
+          y1: body.y1,
+          x2: body.x2,
+          y2: body.y2,
+          net: body.net,
+          snap_to_grid: body.snap_to_grid ?? body.snapToGrid,
+          grid: body.grid,
+        });
+      });
+      this.afterSchEdit(sid, "sch.wire");
+      const wire =
+        placed.segments.length === 1
+          ? {
+              id: placed.segments[0].id,
+              net: placed.net,
+              schematic: placed.schematic,
+              page: placed.page,
+              start: placed.segments[0].start,
+              end: placed.segments[0].end,
+            }
+          : {
+              net: placed.net,
+              schematic: placed.schematic,
+              page: placed.page,
+              segments: placed.segments.map((s) => ({
+                id: s.id,
+                net: s.net,
+                start: s.start,
+                end: s.end,
+              })),
+            };
+      writeJSON(
+        res,
+        { ok: true, session: sid, board: rec.board, wire, segments: placed.segments.map((s) => ({
+          id: s.id,
+          net: s.net,
+          start: s.start,
+          end: s.end,
+        })) },
+        201
+      );
     } catch (error) {
       this.writeBoardError(res, error);
     }
@@ -2095,13 +2362,17 @@ class LiteServer {
     }
     for (const h of hubs) {
       if (body && body.reload) {
-        h.broadcast("scene.reload", { reason: String(body.reload), session: sid || null });
+        h.broadcast("scene.reload", {
+          reason: String(body.reload),
+          session: sid || null,
+        });
       } else {
         h.broadcast("scene.patch", body || {}, "legacy");
         h.broadcast("scene.reload", { reason: "render.patch", session: sid || null });
       }
     }
     this.scene.clear();
+    this.schScene.clear();
     writeJSON(res, { ok: true, session: sid || null });
   }
 

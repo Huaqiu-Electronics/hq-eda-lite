@@ -205,6 +205,13 @@ python3 samples/demo_restart_server.py   # 独立：post_shutdown → 再拉起
 # HQSch（version-4 明文 sexpr）预览：session → /schview → /api/sch/scene
 python3 samples/demo_hqsch_preview.py
 
+# HQSch 放置导线（放置 → 导线 / PlaceWire）
+python3 samples/demo_add_sch_wire.py
+
+# HQSch 导出 HQPCB 网表（.vnt）
+python3 samples/demo_export_sch_netlist.py
+# → samples/out_netlist/Sample.vnt
+
 # 单一 HTML：session → POST /api/session/{id}/export/html（PCB + Sch）
 python3 samples/demo_export_html.py
 # → samples/out_html/{04_all_basics.pcb.html,music.sch.html}
@@ -221,6 +228,33 @@ npm run lite -- --board samples/music.HQSch --open-browser
 # 或
 curl -s -X POST localhost:18760/api/session -H 'Content-Type: application/json' \
   -d "{\"board\":\"$(pwd)/samples/music.HQSch\",\"readonly\":true}"
+```
+
+### HQSch 放置导线
+
+对齐华秋 EDA「放置 → 导线」与 yuanlitu `PlaceWire`：可写会话下 `POST /api/sch/wire`（亦支持 `/api/session/{id}/wire`）。坐标 **mil、Y 向下**；段须水平或竖直；`snap_to_grid` 默认 true（网格 10 mil）。
+
+```bash
+# 单段
+curl -s -X POST localhost:18760/api/sch/wire -H 'Content-Type: application/json' \
+  -d '{"session":"SID","page":"PAGE1","x1":100,"y1":-200,"x2":300,"y2":-200,"net":"NET_DEMO"}'
+# 正交折线
+curl -s -X POST localhost:18760/api/sch/wire -H 'Content-Type: application/json' \
+  -d '{"session":"SID","points":[[100,-200],[300,-200],[300,-100]],"net":"NET_DEMO"}'
+```
+
+### HQSch 导出网表（HQPCB / .vnt）
+
+对齐华秋 EDA「工具 → 生成网表 → HQPCB」与 yuanlitu `VxNetlist::ExportMars`：`GET|POST /api/sch/netlist`（亦支持 `/api/session/{id}/netlist`）。输出 UTF-8 XML（`<package>` / `<component>` / `<net><node/>`），扩展名 **`.vnt`**。
+
+```bash
+# 下载 .vnt
+curl -s "localhost:18760/api/sch/netlist?session=SID" -o Sample.vnt
+# 落盘
+curl -s -X POST localhost:18760/api/sch/netlist -H 'Content-Type: application/json' \
+  -d "{\"session\":\"SID\",\"out\":\"$(pwd)/samples/out_netlist/Sample.vnt\"}"
+# 结构化 JSON
+curl -s "localhost:18760/api/sch/netlist?session=SID&format=json"
 ```
 
 ### 器件和过孔编辑
@@ -303,6 +337,8 @@ OpenAPI：`/openapi.json`（与仓库内 `openapi.json` 同源生成）。示例
 | `/schview?session=&path=` | HQSch 2D 查看器（`schview/`） |
 | `/api/pcb/scene?session=` 或 `path=` | PCB Scene |
 | `/api/sch/scene?session=` 或 `path=` | HQSch Scene（gzip JSON / sch-dto-1） |
+| `POST /api/sch/wire` | 放置导线（`.HQSch`，mil / Y 向下，正交） |
+| `GET\|POST /api/sch/netlist` | 导出 HQPCB 网表（`.vnt` XML） |
 | `POST /api/pcb/track` | 增加走线（`.hqpcbx`） |
 | `POST /api/pcb/save` | 保存同一 `.hqpcbx`；只读返回 403 与另存名；`path` 另存；`exportOnly` 只取全文 |
 | `GET/POST /api/pcb/gerber` | 导出 Gerber zip（`session` 或 `path`） |

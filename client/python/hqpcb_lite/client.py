@@ -182,6 +182,33 @@ class HqpcbLiteClient:
         payload = None
         return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
 
+    def export_sch_netlist(self, session: Optional[str] = None, path: Optional[str] = None, format: Optional[str] = None, out: Optional[str] = None, **kwargs: Any) -> Any:
+        """导出 HQPCB 网表（.vnt） (GET /api/sch/netlist)."""
+        endpoint = "/api/sch/netlist"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if path is not None:
+            q["path"] = str(path)
+        if format is not None:
+            q["format"] = str(format)
+        if out is not None:
+            q["out"] = str(out)
+        payload = None
+        return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
+
+    def export_sch_netlist_post(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """导出 HQPCB 网表（.vnt） (POST /api/sch/netlist)."""
+        path = "/api/sch/netlist"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def place_sch_wire(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """放置导线（.HQSch） (POST /api/sch/wire)."""
+        path = "/api/sch/wire"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
     def get_sch_scene(self, session: Optional[str] = None, path: Optional[str] = None, theme: Optional[str] = None, **kwargs: Any) -> Any:
         """HQSch Scene（gzip JSON，fmt=sch-dto-1） (GET /api/sch/scene)."""
         endpoint = "/api/sch/scene"
@@ -358,9 +385,21 @@ class HqpcbLiteClient:
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 
+    def post_api_pcb_open(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """打开 .hqpcbx 工程文本 (POST /api/pcb/open)."""
+        path = "/api/pcb/open"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
     def post_api_pcb_import_kicad(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
         """导入 KiCad PCB → hqpcbx 并打开会话 (POST /api/pcb/import/kicad)."""
         path = "/api/pcb/import/kicad"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def post_api_sch_import_kicad(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """导入 KiCad 原理图 → hqsch (POST /api/sch/import/kicad)."""
+        path = "/api/sch/import/kicad"
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 

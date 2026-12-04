@@ -81,6 +81,8 @@ function buildOpenApi(opts) {
         "\n\n" +
         "PCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\n" +
         "Sch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。\n" +
+        "Sch 放置导线：`POST /api/sch/wire`（mil，Y 向下，正交；对齐 yuanlitu PlaceWire）。\n" +
+        "Sch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\n" +
         "单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
       version,
     },
@@ -89,7 +91,7 @@ function buildOpenApi(opts) {
       { name: "meta", description: "健康与信息" },
       { name: "session", description: "会话申请 / 列举 / 关闭" },
       { name: "pcb", description: "Scene / STEP / SSE / 通知" },
-      { name: "sch", description: "HQSch Scene / schview" },
+      { name: "sch", description: "HQSch Scene / 放置 / schview" },
       { name: "plugins", description: "插件清单与静态资源" },
       { name: "host", description: "浏览器 Guest host op" },
       { name: "docs", description: "本 OpenAPI / Swagger" },
@@ -523,6 +525,199 @@ function buildOpenApi(opts) {
             },
             "400": { description: "缺少 session/path" },
             "404": { description: "板不存在" },
+          },
+        },
+      },
+      "/api/sch/netlist": {
+        get: {
+          tags: ["sch"],
+          summary: "导出 HQPCB 网表（.vnt）",
+          description:
+            "从 `.HQSch` 生成华秋 HQPCB 网表（对齐 yuanlitu `VxNetlist::ExportMars` / 工具→生成网表→HQPCB）。" +
+            "默认返回 `.vnt` XML 附件；`format=json` 返回结构化对象；`out=` 落盘并返回元数据。",
+          parameters: [
+            {
+              name: "session",
+              in: "query",
+              schema: { type: "string" },
+              description: "会话 id（优先）",
+            },
+            {
+              name: "path",
+              in: "query",
+              schema: { type: "string" },
+              description: ".HQSch 绝对路径",
+              example: sampleSch,
+            },
+            {
+              name: "format",
+              in: "query",
+              schema: { type: "string", enum: ["vnt", "json"] },
+              description: "vnt=XML 附件（默认）；json=结构化",
+            },
+            {
+              name: "out",
+              in: "query",
+              schema: { type: "string" },
+              description: "可选落盘路径（.vnt/.xml）",
+            },
+          ],
+          responses: {
+            "200": {
+              description: "XML 附件，或 JSON（format=json / out=）",
+              content: {
+                "application/xml": { schema: { type: "string" } },
+                "application/json": { schema: { type: "object" } },
+              },
+            },
+            "400": { description: "缺少 session/path 或非 .HQSch" },
+            "404": { description: "文件不存在" },
+            "500": { description: "解析/导出失败" },
+          },
+        },
+        post: {
+          tags: ["sch"],
+          summary: "导出 HQPCB 网表（.vnt）",
+          description:
+            "同 GET。body 可含 session/path/out/format。",
+          requestBody: {
+            required: false,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    session: { type: "string" },
+                    path: { type: "string" },
+                    board: { type: "string" },
+                    out: { type: "string", description: "落盘 .vnt 路径" },
+                    format: {
+                      type: "string",
+                      enum: ["vnt", "json"],
+                      description: "默认 vnt 附件；json 返回对象",
+                    },
+                  },
+                },
+                examples: {
+                  to_file: {
+                    summary: "落盘 .vnt",
+                    value: {
+                      session: "demo",
+                      out: "/tmp/Sample.vnt",
+                    },
+                  },
+                  as_json: {
+                    summary: "结构化 JSON",
+                    value: { session: "demo", format: "json" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "XML 附件或 JSON 元数据/网表" },
+            "400": { description: "参数无效" },
+            "404": { description: "未知会话或文件" },
+            "500": { description: "导出失败" },
+          },
+        },
+      },
+      "/api/sch/wire": {
+        post: {
+          tags: ["sch"],
+          summary: "放置导线（.HQSch）",
+          description:
+            "在可写会话的 `.HQSch` 中追加正交导线（对齐华秋 EDA「放置 → 导线」/ yuanlitu `PlaceWire`）。" +
+            "坐标单位 mil，**Y 向下**（与 `/api/sch/scene` 一致；落盘时翻转为文件 Y 向上）。" +
+            "单段用 `x1,y1,x2,y2`；多段折线用 `points:[[x,y],…]`（每段须水平或竖直）。" +
+            "`snap_to_grid` 默认 true，网格默认 10 mil。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session"],
+                  properties: {
+                    session: { type: "string" },
+                    schematic: {
+                      type: "string",
+                      description: "原理图名（(schematic NAME)）；省略则用第一个匹配页",
+                      example: "SCHEMATIC1",
+                    },
+                    page: {
+                      type: "string",
+                      description: "页名；省略则用该原理图第一页",
+                      example: "PAGE1",
+                    },
+                    points: {
+                      type: "array",
+                      description: "折线顶点 mil（Y 向下），长度≥2；优先于 x1..y2",
+                      items: {
+                        type: "array",
+                        items: { type: "number" },
+                        minItems: 2,
+                        maxItems: 2,
+                      },
+                    },
+                    x1: { type: "number", example: 100 },
+                    y1: { type: "number", example: -200 },
+                    x2: { type: "number", example: 300 },
+                    y2: { type: "number", example: -200 },
+                    net: {
+                      type: "string",
+                      description: "网络名；省略则自动生成 Nxxxxxxx",
+                      example: "NET_DEMO",
+                    },
+                    snap_to_grid: {
+                      type: "boolean",
+                      default: true,
+                      description: "是否吸附网格",
+                    },
+                    grid: {
+                      type: "number",
+                      default: 10,
+                      description: "网格 mil",
+                    },
+                  },
+                },
+                examples: {
+                  sample_h_wire: {
+                    summary: "单段水平导线",
+                    value: {
+                      session: "demo",
+                      page: "PAGE1",
+                      x1: 100,
+                      y1: -200,
+                      x2: 300,
+                      y2: -200,
+                      net: "NET_DEMO",
+                      snap_to_grid: true,
+                    },
+                  },
+                  sample_polyline: {
+                    summary: "正交折线（H+V）",
+                    value: {
+                      session: "demo",
+                      points: [
+                        [100, -200],
+                        [300, -200],
+                        [300, -100],
+                      ],
+                      net: "NET_DEMO",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": { description: "已追加并写盘" },
+            "400": { description: "参数无效、非正交或零长度" },
+            "403": { description: "会话只读或非 .HQSch" },
+            "404": { description: "未知会话、页或文件" },
+            "409": { description: "会话状态冲突" },
+            "500": { description: "内部或文件 I/O 错误" },
           },
         },
       },

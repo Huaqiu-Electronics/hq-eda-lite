@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "hqpcb-lite",
-    "description": "独立 Node HTTP 网关：会话（multi|single）+ Scene + 自有 web 前端 + 插件静态。仅 REST，无 Arrow/RPC / AiAgentBase。当前 sessionMode=multi。\n\n**示例工程**：`samples/04_all_basics.hqpcbx`\n\n调用时请将示例路径替换为服务端板文件的绝对路径。\n\n**HQSch 样例**（version-4 sexpr）：`samples/music.HQSch` → `samples/music.HQSch`\n\nPCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\nSch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。\n单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
+    "description": "独立 Node HTTP 网关：会话（multi|single）+ Scene + 自有 web 前端 + 插件静态。仅 REST，无 Arrow/RPC / AiAgentBase。当前 sessionMode=multi。\n\n**示例工程**：`samples/04_all_basics.hqpcbx`\n\n调用时请将示例路径替换为服务端板文件的绝对路径。\n\n**HQSch 样例**（version-4 sexpr）：`samples/music.HQSch` → `samples/music.HQSch`\n\nPCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\nSch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。\nSch 放置导线：`POST /api/sch/wire`（mil，Y 向下，正交；对齐 yuanlitu PlaceWire）。\nSch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\n单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
     "version": "0.1.0"
   },
   "servers": [
@@ -26,7 +26,7 @@
     },
     {
       "name": "sch",
-      "description": "HQSch Scene / schview"
+      "description": "HQSch Scene / 放置 / schview"
     },
     {
       "name": "plugins",
@@ -1141,6 +1141,289 @@
           }
         },
         "operationId": "get_scene"
+      }
+    },
+    "/api/sch/netlist": {
+      "get": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "导出 HQPCB 网表（.vnt）",
+        "description": "从 `.HQSch` 生成华秋 HQPCB 网表（对齐 yuanlitu `VxNetlist::ExportMars` / 工具→生成网表→HQPCB）。默认返回 `.vnt` XML 附件；`format=json` 返回结构化对象；`out=` 落盘并返回元数据。",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "会话 id（优先）"
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": ".HQSch 绝对路径",
+            "example": "samples/music.HQSch"
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "vnt",
+                "json"
+              ]
+            },
+            "description": "vnt=XML 附件（默认）；json=结构化"
+          },
+          {
+            "name": "out",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "可选落盘路径（.vnt/.xml）"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "XML 附件，或 JSON（format=json / out=）",
+            "content": {
+              "application/xml": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "缺少 session/path 或非 .HQSch"
+          },
+          "404": {
+            "description": "文件不存在"
+          },
+          "500": {
+            "description": "解析/导出失败"
+          }
+        },
+        "operationId": "export_sch_netlist"
+      },
+      "post": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "导出 HQPCB 网表（.vnt）",
+        "description": "同 GET。body 可含 session/path/out/format。",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "board": {
+                    "type": "string"
+                  },
+                  "out": {
+                    "type": "string",
+                    "description": "落盘 .vnt 路径"
+                  },
+                  "format": {
+                    "type": "string",
+                    "enum": [
+                      "vnt",
+                      "json"
+                    ],
+                    "description": "默认 vnt 附件；json 返回对象"
+                  }
+                }
+              },
+              "examples": {
+                "to_file": {
+                  "summary": "落盘 .vnt",
+                  "value": {
+                    "session": "demo",
+                    "out": "/tmp/Sample.vnt"
+                  }
+                },
+                "as_json": {
+                  "summary": "结构化 JSON",
+                  "value": {
+                    "session": "demo",
+                    "format": "json"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "XML 附件或 JSON 元数据/网表"
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "404": {
+            "description": "未知会话或文件"
+          },
+          "500": {
+            "description": "导出失败"
+          }
+        },
+        "operationId": "export_sch_netlist_post"
+      }
+    },
+    "/api/sch/wire": {
+      "post": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "放置导线（.HQSch）",
+        "description": "在可写会话的 `.HQSch` 中追加正交导线（对齐华秋 EDA「放置 → 导线」/ yuanlitu `PlaceWire`）。坐标单位 mil，**Y 向下**（与 `/api/sch/scene` 一致；落盘时翻转为文件 Y 向上）。单段用 `x1,y1,x2,y2`；多段折线用 `points:[[x,y],…]`（每段须水平或竖直）。`snap_to_grid` 默认 true，网格默认 10 mil。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "session"
+                ],
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "schematic": {
+                    "type": "string",
+                    "description": "原理图名（(schematic NAME)）；省略则用第一个匹配页",
+                    "example": "SCHEMATIC1"
+                  },
+                  "page": {
+                    "type": "string",
+                    "description": "页名；省略则用该原理图第一页",
+                    "example": "PAGE1"
+                  },
+                  "points": {
+                    "type": "array",
+                    "description": "折线顶点 mil（Y 向下），长度≥2；优先于 x1..y2",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    }
+                  },
+                  "x1": {
+                    "type": "number",
+                    "example": 100
+                  },
+                  "y1": {
+                    "type": "number",
+                    "example": -200
+                  },
+                  "x2": {
+                    "type": "number",
+                    "example": 300
+                  },
+                  "y2": {
+                    "type": "number",
+                    "example": -200
+                  },
+                  "net": {
+                    "type": "string",
+                    "description": "网络名；省略则自动生成 Nxxxxxxx",
+                    "example": "NET_DEMO"
+                  },
+                  "snap_to_grid": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "是否吸附网格"
+                  },
+                  "grid": {
+                    "type": "number",
+                    "default": 10,
+                    "description": "网格 mil"
+                  }
+                }
+              },
+              "examples": {
+                "sample_h_wire": {
+                  "summary": "单段水平导线",
+                  "value": {
+                    "session": "demo",
+                    "page": "PAGE1",
+                    "x1": 100,
+                    "y1": -200,
+                    "x2": 300,
+                    "y2": -200,
+                    "net": "NET_DEMO",
+                    "snap_to_grid": true
+                  }
+                },
+                "sample_polyline": {
+                  "summary": "正交折线（H+V）",
+                  "value": {
+                    "session": "demo",
+                    "points": [
+                      [
+                        100,
+                        -200
+                      ],
+                      [
+                        300,
+                        -200
+                      ],
+                      [
+                        300,
+                        -100
+                      ]
+                    ],
+                    "net": "NET_DEMO"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "已追加并写盘"
+          },
+          "400": {
+            "description": "参数无效、非正交或零长度"
+          },
+          "403": {
+            "description": "会话只读或非 .HQSch"
+          },
+          "404": {
+            "description": "未知会话、页或文件"
+          },
+          "409": {
+            "description": "会话状态冲突"
+          },
+          "500": {
+            "description": "内部或文件 I/O 错误"
+          }
+        },
+        "operationId": "place_sch_wire"
       }
     },
     "/api/sch/scene": {
@@ -3946,6 +4229,57 @@
         "operationId": "post_api_pcb_track"
       }
     },
+    "/api/pcb/open": {
+      "post": {
+        "tags": [
+          "pcb"
+        ],
+        "summary": "打开 .hqpcbx 工程文本",
+        "description": "校验工程完整性。不完整时 message 为「工程数据损坏，不能打开。」。完整时按 project_meta.dict_version 执行 orm/generated/HQPCBLite_Table_Initialization.sql，导入工程表并建立 RTree。成功 message 为「打开工程文件成功」，否则「打开工程文件失败。」。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "description": "绝对路径 .hqpcbx（亦接受 board）"
+                  },
+                  "board": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "上传文件名，与 text 一起使用"
+                  },
+                  "text": {
+                    "type": "string",
+                    "description": ".hqpcbx 全文"
+                  },
+                  "readonly": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "message 为打开结果；成功时含 session.viewUrl"
+          },
+          "400": {
+            "description": "请求体不是 JSON"
+          },
+          "405": {
+            "description": "仅 POST"
+          }
+        },
+        "operationId": "post_api_pcb_open"
+      }
+    },
     "/api/pcb/import/kicad": {
       "post": {
         "tags": [
@@ -4069,6 +4403,71 @@
           }
         },
         "operationId": "post_api_pcb_import_kicad"
+      }
+    },
+    "/api/sch/import/kicad": {
+      "post": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "导入 KiCad 原理图 → hqsch",
+        "description": "解析 `.kicad_sch` 及 Sheetfile 子页，写出 version-4 `.hqsch`。导线按端点合并后，用层次端口、离页、电源/全局标签、网络标签的优先级写回每段 wire 的 nm。不调用 V5 CLI。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "kicad",
+                  "hqsch"
+                ],
+                "properties": {
+                  "kicad": {
+                    "type": "string",
+                    "description": "绝对路径 .kicad_sch（亦接受 kicad_sch / source）"
+                  },
+                  "hqsch": {
+                    "type": "string",
+                    "description": "输出绝对路径 .hqsch（亦接受 output / path）"
+                  },
+                  "overwrite": {
+                    "type": "boolean",
+                    "default": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "已写出 .hqsch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "hqsch": {
+                      "type": "string"
+                    },
+                    "stats": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "路径或解析失败"
+          }
+        },
+        "operationId": "post_api_sch_import_kicad"
       }
     },
     "/api/pcb/save": {

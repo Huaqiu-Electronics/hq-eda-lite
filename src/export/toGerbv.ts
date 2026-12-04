@@ -38,9 +38,51 @@ import {
   type SegInput,
 } from "./geomSample";
 import { mergeCustomPadOutline } from "../kicad/customPadUnion";
+import fs from "node:fs";
 
 const MM_TO_DBU = 1e6;
 const BENCH = process.env.GERBER_BENCH === "1";
+const SILK_LAYER_TOP = 1004;
+const SILK_LAYER_BOTTOM = 1005;
+const MASK_LAYER_TOP = 1000;
+const MASK_LAYER_BOTTOM = 1001;
+
+/** KiCad pcbplotparams.subtractmaskfromsilk → 丝印按阻焊开窗 %LPC*% 挖空 */
+function subtractMaskFromSilk(proj: ProjectTables): boolean {
+  try {
+    for (const row of proj.rows("global")) {
+      const k = String(row.key || "").toLowerCase();
+      if (
+        k === "plot.subtractmaskfromsilk" ||
+        k === "subtractmaskfromsilk"
+      ) {
+        const v = String(row.value || "").trim().toLowerCase();
+        return v === "1" || v === "yes" || v === "true";
+      }
+    }
+  } catch {
+    /* no global table */
+  }
+  const src = String((proj as { path?: string }).path || "");
+  if (!src) return false;
+  const pcb = src.replace(/\.hqpcbx$/i, ".kicad_pcb");
+  if (pcb === src || !fs.existsSync(pcb)) return false;
+  try {
+    const text = fs.readFileSync(pcb, "utf8");
+    const m = text.match(/\(subtractmaskfromsilk\s+(yes|no)\)/i);
+    return !!m && m[1].toLowerCase() === "yes";
+  } catch {
+    return false;
+  }
+}
+
+/** KiCad fp_line / 丝印 graphic_path 缺省线宽 0.12mm；其它层仍 0.15 */
+function defaultGraphicStrokeMm(layerId: number, rawW: number): number {
+  if (rawW > 1e-9) return rawW;
+  return layerId === SILK_LAYER_TOP || layerId === SILK_LAYER_BOTTOM
+    ? 0.12
+    : 0.15;
+}
 
 function benchMark(label: string, t0: bigint): bigint {
   if (!BENCH) return t0;
@@ -964,6 +1006,187 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     if (Math.abs(a - 90) < 0.05) return { flash: true, swap: true };
     return { flash: false, swap: false };
   };
+  type PinPadGeom = ReturnType<typeof pins.projectPin>["pads"][number];
+  const flashPadOntoImage = (
+    img: GerbvImage,
+    p: PinPadGeom,
+    clear: boolean,
+    copperRoundRect: PinPadGeom | undefined,
+  ) => {
+    if (p.outline) {
+      if (!clear) {
+        const closed = [...p.outline, p.outline[0]];
+        fillPolyPoints(img, closed.map((pt) => pt.x), closed.map((pt) => pt.y));
+      }
+      return;
+    }
+    const normAngle = Number.isFinite(p.angle)
+      ? ((p.angle % 360) + 360) % 360
+      : 0;
+    const rad = (normAngle * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const customPts = (
+      p as { customPts?: { x: number; y: number }[] }
+    ).customPts;
+    const customAnchor = (
+      p as { customAnchor?: "rect" | "circle"; customMerged?: boolean }
+    ).customAnchor;
+    const customMerged = Boolean(
+      (p as { customMerged?: boolean }).customMerged,
+    );
+    if (customPts && customPts.length >= 3) {
+      let useMerged = customMerged;
+      let mergedPts = customPts;
+      if (!useMerged) {
+        const outline = mergeCustomPadOutline(
+          customAnchor || "rect",
+          p.w / MM_TO_DBU,
+          p.h / MM_TO_DBU,
+          [
+            customPts.map((q) => ({
+              x: q.x / MM_TO_DBU,
+              y: q.y / MM_TO_DBU,
+            })),
+          ],
+          0,
+        );
+        if (outline.length >= 3) {
+          useMerged = true;
+          mergedPts = outline.map((q) => ({
+            x: q.x * MM_TO_DBU,
+            y: q.y * MM_TO_DBU,
+          }));
+        }
+      }
+      if (useMerged) {
+        const flashFreePoly = (
+          img as unknown as { addFlashFreePoly?: Function }
+        ).addFlashFreePoly;
+        const ptsMm = mergedPts.map((q) => ({
+          x: q.x / MM_TO_DBU,
+          y: q.y / MM_TO_DBU,
+        }));
+        const rotDeg = -normAngle;
+        if (typeof flashFreePoly === "function" && ptsMm.length >= 3) {
+          flashFreePoly.call(img, dbuMm(p.x), dbuMm(p.y), ptsMm, rotDeg, clear);
+          return;
+        }
+        if (!clear) {
+          const xs = mergedPts.map((q) => p.x + q.x * cos + q.y * sin);
+          const ys = mergedPts.map((q) => p.y - q.x * sin + q.y * cos);
+          fillPolyPoints(img, xs, ys);
+        }
+        return;
+      }
+      const anchor = customAnchor || "rect";
+      if (anchor === "circle" && Math.abs(p.w - p.h) < 1e-6) {
+        img.addFlashCircle(dbuMm(p.x), dbuMm(p.y), dbuMm(p.w), clear);
+      } else if (anchor === "circle") {
+        if (!clear) {
+          const poly = ellipsePoly(0, 0, p.w / 2, p.h / 2);
+          const axs = poly.xs.map((v, i) => p.x + v * cos + poly.ys[i] * sin);
+          const ays = poly.ys.map((v, i) => p.y - poly.xs[i] * sin + v * cos);
+          fillPolyPoints(img, axs, ays);
+        }
+      } else {
+        const { flash, swap } = orthogFlash(normAngle);
+        const flashRect = (img as unknown as { addFlashRect?: Function })
+          .addFlashRect;
+        if (flash && typeof flashRect === "function") {
+          const fw = swap ? p.h : p.w;
+          const fh = swap ? p.w : p.h;
+          flashRect.call(img, dbuMm(p.x), dbuMm(p.y), dbuMm(fw), dbuMm(fh), clear);
+        } else if (!clear) {
+          const poly = roundRectPoly(-p.w / 2, -p.h / 2, p.w, p.h, 0);
+          const axs = poly.xs.map((v, i) => p.x + v * cos + poly.ys[i] * sin);
+          const ays = poly.ys.map((v, i) => p.y - poly.xs[i] * sin + v * cos);
+          fillPolyPoints(img, axs, ays);
+        }
+      }
+      if (!clear) {
+        const xs = customPts.map((q) => p.x + q.x * cos + q.y * sin);
+        const ys = customPts.map((q) => p.y - q.x * sin + q.y * cos);
+        fillPolyPoints(img, xs, ys);
+      }
+      return;
+    }
+    if (p.shape === "circle" || p.shape === "round") {
+      if (Math.abs(p.w - p.h) < 1e-6) {
+        img.addFlashCircle(dbuMm(p.x), dbuMm(p.y), dbuMm(p.w), clear);
+      } else if (!clear) {
+        const poly = ellipsePoly(0, 0, p.w / 2, p.h / 2);
+        fillRotatedPolyCcw(img, p.x, p.y, poly, cos, sin);
+      }
+      return;
+    }
+    const isOval = ["oval", "obround", "oblong"].includes(p.shape);
+    const isRect =
+      p.shape === "rect" || p.shape === "rectangle" || p.shape === "square";
+    const isRoundRect =
+      p.shape === "roundrect" || p.shape === "rounded_rectangle";
+    const { flash, swap } = orthogFlash(normAngle);
+    const flashRect = (img as unknown as { addFlashRect?: Function })
+      .addFlashRect;
+    const flashObround = (img as unknown as { addFlashObround?: Function })
+      .addFlashObround;
+    const flashRoundRect = (img as unknown as { addFlashRoundRect?: Function })
+      .addFlashRoundRect;
+    if (
+      flash &&
+      (isRect || isOval || isRoundRect) &&
+      typeof flashRect === "function"
+    ) {
+      const fw = swap ? p.h : p.w;
+      const fh = swap ? p.w : p.h;
+      if (isOval && typeof flashObround === "function") {
+        flashObround.call(img, dbuMm(p.x), dbuMm(p.y), dbuMm(fw), dbuMm(fh), clear);
+      } else if (
+        isRoundRect &&
+        typeof flashRoundRect === "function" &&
+        Number(p.radius) > 0
+      ) {
+        let rr = Number(p.radius);
+        const lid = Number(p.layer);
+        if (
+          !clear &&
+          (lid === 1000 || lid === 1001) &&
+          copperRoundRect &&
+          copperRoundRect !== p
+        ) {
+          const m =
+            0.5 *
+            (Math.min(p.w, p.h) -
+              Math.min(copperRoundRect.w, copperRoundRect.h));
+          if (m > 500) {
+            rr = Number(copperRoundRect.radius) + m;
+          }
+        }
+        flashRoundRect.call(
+          img,
+          dbuMm(p.x),
+          dbuMm(p.y),
+          dbuMm(fw),
+          dbuMm(fh),
+          dbuMm(rr),
+          undefined,
+          clear,
+        );
+      } else if (isRect || isRoundRect) {
+        flashRect.call(img, dbuMm(p.x), dbuMm(p.y), dbuMm(fw), dbuMm(fh), clear);
+      } else if (!clear) {
+        const radius = Math.min(p.w, p.h) / 2;
+        const poly = roundRectPoly(-p.w / 2, -p.h / 2, p.w, p.h, radius);
+        fillRotatedPolyCcw(img, p.x, p.y, poly, cos, sin);
+      }
+      return;
+    }
+    if (!clear) {
+      const radius = isOval ? Math.min(p.w, p.h) / 2 : p.radius;
+      const poly = roundRectPoly(-p.w / 2, -p.h / 2, p.w, p.h, radius);
+      fillRotatedPolyCcw(img, p.x, p.y, poly, cos, sin);
+    }
+  };
   for (const row of proj.rows("component_pin")) {
     const { pads, hole, holeX, holeY, plated, def, owner } = pins.projectPin(row);
     if (owner && Number(owner.placed_flag) === 0) continue;
@@ -984,182 +1207,12 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       ) {
         continue;
       }
-      const img = ensure(Number(p.layer));
-      if (p.outline) {
-        const closed = [...p.outline, p.outline[0]];
-        fillPolyPoints(img, closed.map(pt => pt.x), closed.map(pt => pt.y));
-        continue;
-      }
-      const normAngle = Number.isFinite(p.angle)
-        ? ((p.angle % 360) + 360) % 360
-        : 0;
-      const rad = (normAngle * Math.PI) / 180;
-      const cos = Math.cos(rad);
-      const sin = Math.sin(rad);
-      const customPts = (
-        p as { customPts?: { x: number; y: number }[] }
-      ).customPts;
-      const customAnchor = (
-        p as { customAnchor?: "rect" | "circle"; customMerged?: boolean }
-      ).customAnchor;
-      const customMerged = Boolean(
-        (p as { customMerged?: boolean }).customMerged,
+      flashPadOntoImage(
+        ensure(Number(p.layer)),
+        p,
+        false,
+        copperRoundRect,
       );
-      if (customPts && customPts.length >= 3) {
-        // KiCad custom → AMFreePoly；铜/阻焊均 Merge(anchor∪prims)。
-        let useMerged = customMerged;
-        let mergedPts = customPts;
-        if (!useMerged) {
-          const outline = mergeCustomPadOutline(
-            customAnchor || "rect",
-            p.w / MM_TO_DBU,
-            p.h / MM_TO_DBU,
-            [
-              customPts.map((q) => ({
-                x: q.x / MM_TO_DBU,
-                y: q.y / MM_TO_DBU,
-              })),
-            ],
-            0,
-          );
-          if (outline.length >= 3) {
-            useMerged = true;
-            mergedPts = outline.map((q) => ({
-              x: q.x * MM_TO_DBU,
-              y: q.y * MM_TO_DBU,
-            }));
-          }
-        }
-        if (useMerged) {
-          // KiCad：AMFreePoly 局部点 + ADD 旋角 = -normAngle。
-          const flashFreePoly = (
-            img as unknown as { addFlashFreePoly?: Function }
-          ).addFlashFreePoly;
-          const ptsMm = mergedPts.map((q) => ({
-            x: q.x / MM_TO_DBU,
-            y: q.y / MM_TO_DBU,
-          }));
-          const rotDeg = -normAngle;
-          if (typeof flashFreePoly === "function" && ptsMm.length >= 3) {
-            flashFreePoly.call(img, dbuMm(p.x), dbuMm(p.y), ptsMm, rotDeg);
-          } else {
-            const xs = mergedPts.map((q) => p.x + q.x * cos + q.y * sin);
-            const ys = mergedPts.map((q) => p.y - q.x * sin + q.y * cos);
-            fillPolyPoints(img, xs, ys);
-          }
-          continue;
-        }
-        // KiCad custom = union(anchor(size), primitives)；缺锚区会少一大块铜/阻焊。
-        const anchor = customAnchor || "rect";
-        if (anchor === "circle" && Math.abs(p.w - p.h) < 1e-6) {
-          img.addFlashCircle(dbuMm(p.x), dbuMm(p.y), dbuMm(p.w));
-        } else if (anchor === "circle") {
-          const poly = ellipsePoly(0, 0, p.w / 2, p.h / 2);
-          const axs = poly.xs.map((v, i) => p.x + v * cos + poly.ys[i] * sin);
-          const ays = poly.ys.map(
-            (v, i) => p.y - poly.xs[i] * sin + v * cos,
-          );
-          fillPolyPoints(img, axs, ays);
-        } else {
-          // rect anchor：非正交时走多边形；轴对齐用 flash。
-          const { flash, swap } = orthogFlash(normAngle);
-          const flashRect = (img as unknown as { addFlashRect?: Function })
-            .addFlashRect;
-          if (flash && typeof flashRect === "function") {
-            const fw = swap ? p.h : p.w;
-            const fh = swap ? p.w : p.h;
-            flashRect.call(img, dbuMm(p.x), dbuMm(p.y), dbuMm(fw), dbuMm(fh));
-          } else {
-            const poly = roundRectPoly(-p.w / 2, -p.h / 2, p.w, p.h, 0);
-            const axs = poly.xs.map(
-              (v, i) => p.x + v * cos + poly.ys[i] * sin,
-            );
-            const ays = poly.ys.map(
-              (v, i) => p.y - poly.xs[i] * sin + v * cos,
-            );
-            fillPolyPoints(img, axs, ays);
-          }
-        }
-        // primitives：局部点按 KiCad RotatePoint（顺时针）旋到板坐标后填充。
-        const xs = customPts.map((q) => p.x + q.x * cos + q.y * sin);
-        const ys = customPts.map((q) => p.y - q.x * sin + q.y * cos);
-        fillPolyPoints(img, xs, ys);
-        continue;
-      }
-      if (p.shape === "circle" || p.shape === "round") {
-        if (Math.abs(p.w - p.h) < 1e-6) {
-          img.addFlashCircle(dbuMm(p.x), dbuMm(p.y), dbuMm(p.w));
-        } else {
-          const poly = ellipsePoly(0, 0, p.w / 2, p.h / 2);
-          fillRotatedPolyCcw(img, p.x, p.y, poly, cos, sin);
-        }
-        continue;
-      }
-      const isOval = ["oval", "obround", "oblong"].includes(p.shape);
-      const isRect =
-        p.shape === "rect" || p.shape === "rectangle" || p.shape === "square";
-      const isRoundRect =
-        p.shape === "roundrect" || p.shape === "rounded_rectangle";
-      const { flash, swap } = orthogFlash(normAngle);
-      // 轴对齐矩形/椭圆/圆角矩形：Gerber R/O/AMRoundRect，对齐 KiCad plot。
-      // 90°：交换 fw/fh，角序保持 [-hx,-hy,hx,-hy,hx,hy,-hx,hy]（勿再 [hy,hx] 错配）。
-      const flashRect = (img as unknown as { addFlashRect?: Function })
-        .addFlashRect;
-      const flashObround = (img as unknown as { addFlashObround?: Function })
-        .addFlashObround;
-      const flashRoundRect = (
-        img as unknown as { addFlashRoundRect?: Function }
-      ).addFlashRoundRect;
-      if (
-        flash &&
-        (isRect || isOval || isRoundRect) &&
-        typeof flashRect === "function"
-      ) {
-        const fw = swap ? p.h : p.w;
-        const fh = swap ? p.w : p.h;
-        if (isOval && typeof flashObround === "function") {
-          flashObround.call(img, dbuMm(p.x), dbuMm(p.y), dbuMm(fw), dbuMm(fh));
-        } else if (
-          isRoundRect &&
-          typeof flashRoundRect === "function" &&
-          Number(p.radius) > 0
-        ) {
-          let rr = Number(p.radius);
-          const lid = Number(p.layer);
-          if (
-            (lid === 1000 || lid === 1001) &&
-            copperRoundRect &&
-            copperRoundRect !== p
-          ) {
-            // mask_r = copper_r + margin；margin≈½(短边差)。
-            const m =
-              0.5 *
-              (Math.min(p.w, p.h) -
-                Math.min(copperRoundRect.w, copperRoundRect.h));
-            if (m > 500) {
-              rr = Number(copperRoundRect.radius) + m;
-            }
-          }
-          flashRoundRect.call(
-            img,
-            dbuMm(p.x),
-            dbuMm(p.y),
-            dbuMm(fw),
-            dbuMm(fh),
-            dbuMm(rr),
-          );
-        } else if (isRect || isRoundRect) {
-          flashRect.call(img, dbuMm(p.x), dbuMm(p.y), dbuMm(fw), dbuMm(fh));
-        } else {
-          const radius = Math.min(p.w, p.h) / 2;
-          const poly = roundRectPoly(-p.w / 2, -p.h / 2, p.w, p.h, radius);
-          fillRotatedPolyCcw(img, p.x, p.y, poly, cos, sin);
-        }
-        continue;
-      }
-      const radius = isOval ? Math.min(p.w, p.h) / 2 : p.radius;
-      const poly = roundRectPoly(-p.w / 2, -p.h / 2, p.w, p.h, radius);
-      fillRotatedPolyCcw(img, p.x, p.y, poly, cos, sin);
     }
     if (hole > 0) {
       const span =
@@ -1324,10 +1377,11 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       wStore > 0 && hStore > 0
         ? Math.min(wStore, hStore)
         : Math.max(wStore, hStore);
+    const layer = cellInt(row, "layer_id");
     const rawW = mm(cellNum(row, "line_width_mm", 100000));
     pathMeta.set(id, {
-      layer: cellInt(row, "layer_id"),
-      width: rawW > 1e-9 ? rawW : 0.15,
+      layer,
+      width: defaultGraphicStrokeMm(layer, rawW),
       shape: cellInt(row, "source_shape_type"),
       ox: cellNum(row, "origin_x_mm"),
       oy: cellNum(row, "origin_y_mm"),
@@ -1395,10 +1449,11 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   for (const row of proj.rows("line_figure")) {
     const id = String(row.id || "").trim();
     if (!id || id === "0") continue;
+    const layer = cellInt(row, "layer_id");
     const rawW = mm(cellNum(row, "line_width_mm", 100000));
     lineMeta.set(id, {
-      layer: cellInt(row, "layer_id"),
-      width: rawW > 1e-9 ? rawW : 0.15,
+      layer,
+      width: defaultGraphicStrokeMm(layer, rawW),
     });
   }
   const lineSegs = new Map<string, (SegInput & { seq: number })[]>();
@@ -1420,7 +1475,10 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   }
   for (const [fid, segs] of lineSegs) {
     if (isUnplacedOwned(pins.owners, fid)) continue;
-    const m = lineMeta.get(fid) || { layer: 1004, width: 0.15 };
+    const m = lineMeta.get(fid) || {
+      layer: SILK_LAYER_TOP,
+      width: 0.12,
+    };
     if (!segs.length) continue;
     segs.sort((a, b) => a.seq - b.seq);
     strokeSegs(ensure(m.layer), segs, m.width);
@@ -1735,6 +1793,31 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       addMirroredText(img, xMm, yMm, text, textOpts);
     } else {
       img.addText(xMm, yMm, text, textOpts);
+    }
+  }
+
+  // KiCad subtractmaskfromsilk：用阻焊开窗在丝印上 %LPC*%（complex=yes；jetson/video=no）。
+  if (subtractMaskFromSilk(proj)) {
+    for (const row of proj.rows("component_pin")) {
+      const { pads, owner } = pins.projectPin(row);
+      if (owner && Number(owner.placed_flag) === 0) continue;
+      const copperRoundRect = pads.find(
+        (c) =>
+          (c.shape === "roundrect" || c.shape === "rounded_rectangle") &&
+          copperOrder.includes(normalizeCopperLayerId(c.layer)) &&
+          Number(c.radius) >= 0,
+      );
+      const cleared = new Set<number>();
+      for (const p of pads) {
+        const lid = Number(p.layer);
+        let silkLid = -1;
+        if (lid === MASK_LAYER_TOP) silkLid = SILK_LAYER_TOP;
+        else if (lid === MASK_LAYER_BOTTOM) silkLid = SILK_LAYER_BOTTOM;
+        else continue;
+        if (cleared.has(silkLid) || !images.has(silkLid)) continue;
+        cleared.add(silkLid);
+        flashPadOntoImage(ensure(silkLid), p, true, copperRoundRect);
+      }
     }
   }
 

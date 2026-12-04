@@ -92,7 +92,8 @@ export interface GerbvImage {
     y1: number,
     x2: number,
     y2: number,
-    width: number
+    width: number,
+    clear?: boolean
   ): GerbvImage;
   addArc?(
     cx: number,
@@ -124,7 +125,37 @@ export interface GerbvImage {
     y2: number,
     width: number
   ): GerbvImage;
-  addFlashCircle(x: number, y: number, diam: number): GerbvImage;
+  addFlashCircle(x: number, y: number, diam: number, clear?: boolean): GerbvImage;
+  addFlashRect?(
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    clear?: boolean
+  ): GerbvImage;
+  addFlashObround?(
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    clear?: boolean
+  ): GerbvImage;
+  addFlashRoundRect?(
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    radius: number,
+    opts?: { kicadMask?: boolean; axisSwap?: boolean },
+    clear?: boolean
+  ): GerbvImage;
+  addFlashFreePoly?(
+    x: number,
+    y: number,
+    pts: { x: number; y: number }[],
+    rotationDeg?: number,
+    clear?: boolean
+  ): GerbvImage;
   addRect(x: number, y: number, width: number, height: number): GerbvPolygon;
   addCircle?(cx: number, cy: number, diam: number): GerbvPolygon;
   addCircleRing?(
