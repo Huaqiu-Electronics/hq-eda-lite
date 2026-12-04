@@ -5,18 +5,43 @@ import { WriteCtx, resolveNet } from "./context";
 
 const viaStackCache = new WeakMap<object, Map<string, string>>();
 
-/** Copper layers that keep a via ring (V5 PoViaStack / remove_unused_layers). */
+function fullViaSpan(fromId: number, toId: number): number[] {
+  const full: number[] = [];
+  for (let L = fromId; L <= toId; L++) full.push(L);
+  return full;
+}
+
+/**
+ * Copper layers that keep a via ring (V5 PoViaStack / remove_unused_layers).
+ *
+ * KiCad FlashLayer：端层 + zone_layer_connections + 走线端点层；
+ * 另：同网络另一过孔铜盘**相交**（非仅相切）时整段跨度落铜环
+ *（IsConnectedOnLayer 在每层对 via-via 成立；free / 非 free 均适用）。
+ * 走线端点落在过孔铜盘半径内即算连接（非固定 0.02mm）。
+ */
 export function viaPadLayers(
   via: KicadVia,
   fromId: number,
   toId: number,
   copper: number,
   segments: KicadSeg[],
+  allVias: KicadVia[] = [],
 ): number[] {
   if (!via.removeUnusedLayers) {
-    const full: number[] = [];
-    for (let L = fromId; L <= toId; L++) full.push(L);
-    return full;
+    return fullViaSpan(fromId, toId);
+  }
+  if (allVias.length) {
+    const r = via.sizeMm * 0.5;
+    for (const other of allVias) {
+      if (other === via || other.netId !== via.netId) continue;
+      const dx = other.xMm - via.xMm;
+      const dy = other.yMm - via.yMm;
+      const lim = r + other.sizeMm * 0.5;
+      // 严格相交：相切（d == lim）不触发全跨度（vme net1 边缘相切对）。
+      if (dx * dx + dy * dy < lim * lim - 1e-12) {
+        return fullViaSpan(fromId, toId);
+      }
+    }
   }
   const pads: number[] = [];
   if (via.keepEndLayers) {
@@ -27,7 +52,8 @@ export function viaPadLayers(
     const lid = mapKicadLayer(name, copper);
     if (lid != null && lid >= fromId && lid <= toId) pads.push(lid);
   }
-  const eps2 = 0.02 * 0.02;
+  const padR = Math.max(via.sizeMm * 0.5, 0.01);
+  const padR2 = padR * padR;
   for (const seg of segments) {
     if (seg.netId !== via.netId) continue;
     const d1 =
@@ -36,7 +62,7 @@ export function viaPadLayers(
     const d2 =
       (seg.x2Mm - via.xMm) * (seg.x2Mm - via.xMm) +
       (seg.y2Mm - via.yMm) * (seg.y2Mm - via.yMm);
-    if (d1 > eps2 && d2 > eps2) continue;
+    if (d1 > padR2 && d2 > padR2) continue;
     const lid = mapKicadLayer(seg.layer, copper);
     if (lid != null && lid >= fromId && lid <= toId) pads.push(lid);
   }
@@ -143,6 +169,7 @@ function writeOneVia(ctx: WriteCtx, via: KicadVia, board: KicadBoard) {
     to,
     ctx.copper,
     board.segments,
+    board.vias,
   );
   const padKeySuffix = via.removeUnusedLayers
     ? "u" + padLayers.join(".")

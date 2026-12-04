@@ -1,0 +1,469 @@
+/** Pads / Arcs / Texts / Polys / layer map (mirrors AltiumPrimScan.cpp). */
+
+import type { AltiumArc, AltiumPad, AltiumPoly, AltiumPt, AltiumSheet, AltiumText } from "./types.js";
+import { AltiumFontType, AltiumStrokeFont, applyRoundShape } from "./types.js";
+import { applyAltiumTextAnchor, normalizeAltiumFontFamily } from "./textUtil.js";
+import {
+  altiumCopperIndex,
+  altiumLayerFromName,
+  mapAltiumLayerId,
+} from "./layers.js";
+import {
+  auToMm,
+  decodePackedName,
+  parseLenMm,
+  parseProps,
+  rd16,
+  rd32,
+  rdI32,
+  utf16leString,
+  type PropMap,
+} from "./util.js";
+
+export { altiumCopperIndex, altiumLayerFromName, mapAltiumLayerId };
+
+const kRecPad = 2;
+const kRecArc = 1;
+const kRecText = 5;
+const kLayerMulti = 74;
+const kNetNone = 0xffff;
+const kCompNone = 0xffff;
+
+function readPadName(payload: Buffer): string {
+  if (payload.length === 0) return "";
+  const n = payload[0]!;
+  if (n > 0 && 1 + n <= payload.length) return payload.subarray(1, 1 + n).toString("latin1");
+  return payload.toString("latin1");
+}
+
+export function appendAltiumArc(
+  cx: number,
+  cy: number,
+  radiusMm: number,
+  startDeg: number,
+  endDeg: number,
+  pts: AltiumPt[],
+): void {
+  if (radiusMm <= 0) return;
+  let span = endDeg - startDeg;
+  while (span <= 1e-12) span += 360;
+  while (span > 360) span -= 360;
+
+  const polar = (deg: number) => {
+    const rad = (deg * Math.PI) / 180;
+    return { x: cx + radiusMm * Math.cos(rad), y: cy + radiusMm * Math.sin(rad) };
+  };
+
+  const pushArc = (a0: number, a1: number) => {
+    const p0 = polar(a0);
+    const p1 = polar(a1);
+    const kEpsMm = 1e-4;
+    if (pts.length === 0) {
+      pts.push({ xMm: p0.x, yMm: p0.y, isArc: false, cxMm: 0, cyMm: 0, radiusMm: 0, clockwise: false });
+    } else {
+      const last = pts[pts.length - 1]!;
+      if (Math.hypot(last.xMm - p0.x, last.yMm - p0.y) > kEpsMm) {
+        pts.push({ xMm: p0.x, yMm: p0.y, isArc: false, cxMm: 0, cyMm: 0, radiusMm: 0, clockwise: false });
+      }
+    }
+    pts.push({
+      xMm: p1.x,
+      yMm: p1.y,
+      isArc: true,
+      cxMm: cx,
+      cyMm: cy,
+      radiusMm,
+      clockwise: false,
+    });
+  };
+
+  if (span >= 359) {
+    for (let i = 0; i < 3; i++) {
+      pushArc(startDeg + 120 * i, startDeg + 120 * (i + 1));
+    }
+    return;
+  }
+  pushArc(startDeg, startDeg + span);
+}
+
+export function fillPtsFromVxProps(props: PropMap, toMm: (t: string) => number, pts: AltiumPt[]): void {
+  for (let i = 0; i < 4096; i++) {
+    const vxKey = `VX${i}`;
+    if (!props.has(vxKey)) break;
+    const kind = Number.parseInt(props.get(`KIND${i}`) ?? "0", 10);
+    if (kind !== 0) {
+      const radiusMm = toMm(props.get(`R${i}`) ?? "");
+      const cxMm = toMm(props.get(`CX${i}`) ?? "");
+      const cyMm = toMm(props.get(`CY${i}`) ?? "");
+      const sa = Number.parseFloat(props.get(`SA${i}`)?.trim() ?? "0");
+      const ea = Number.parseFloat(props.get(`EA${i}`)?.trim() ?? "0");
+      if (radiusMm > 1e-9) appendAltiumArc(cxMm, cyMm, radiusMm, sa, ea, pts);
+      continue;
+    }
+    pts.push({
+      xMm: toMm(props.get(vxKey) ?? ""),
+      yMm: toMm(props.get(`VY${i}`) ?? ""),
+      isArc: false,
+      cxMm: 0,
+      cyMm: 0,
+      radiusMm: 0,
+      clockwise: false,
+    });
+  }
+}
+
+export function fillAltiumPolyFromProps(props: PropMap, netNames: string[], poly: AltiumPoly): boolean {
+  poly.name = "";
+  poly.netName = "";
+  poly.altiumLayer = 1;
+  poly.pts = [];
+  poly.holes = [];
+  poly.islands = [];
+  if ((props.get("KEEPOUT") ?? "").toUpperCase() === "TRUE") return false;
+  if ((props.get("SHELVED") ?? "").toUpperCase() === "TRUE") return false;
+  const layer = altiumLayerFromName(props.get("LAYER") ?? "");
+  if (layer <= 0) return false;
+  poly.altiumLayer = layer;
+  poly.name = decodePackedName(props.get("NAME") ?? "").trim();
+  const netRaw = (props.get("NET") ?? "").trim();
+  if (netRaw && netRaw.toLowerCase() !== "none") {
+    const idx = Number.parseInt(netRaw, 10);
+    if (!Number.isNaN(idx) && idx >= 0 && idx < netNames.length) poly.netName = netNames[idx]!;
+    else poly.netName = netRaw;
+  }
+  fillPtsFromVxProps(props, parseLenMm, poly.pts);
+  return poly.pts.length >= 3;
+}
+
+export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPad[], notes: string[] | null): void {
+  if (!data.length) return;
+  let pos = 0;
+  let bad = 0;
+  while (pos < data.length) {
+    if (pos + 1 > data.length) break;
+    const type = data[pos]!;
+    pos++;
+    if (type !== kRecPad) {
+      bad++;
+      break;
+    }
+    const subs: Buffer[] = [];
+    let ok = true;
+    for (let si = 0; si < 6; si++) {
+      if (pos + 4 > data.length) {
+        ok = false;
+        break;
+      }
+      const len = rd32(data, pos);
+      pos += 4;
+      if (pos + len > data.length) {
+        ok = false;
+        break;
+      }
+      subs.push(data.subarray(pos, pos + len));
+      pos += len;
+    }
+    if (!ok) {
+      bad++;
+      break;
+    }
+    const body = subs[4]!;
+    if (body.length < 49) {
+      bad++;
+      continue;
+    }
+    const pad: AltiumPad = {
+      name: readPadName(subs[0]!).trim(),
+      altiumLayer: body[0]!,
+      xMm: auToMm(rdI32(body, 13)),
+      yMm: auToMm(rdI32(body, 17)),
+      sizeXMm: auToMm(rdI32(body, 21)),
+      sizeYMm: auToMm(rdI32(body, 25)),
+      drillMm: auToMm(rdI32(body, 45)),
+      slotLenMm: 0,
+      angleDeg: 0,
+      solderExpMm: -1,
+      pasteExpMm: -1,
+      compIndex: -1,
+      netName: "",
+      thruHole: false,
+      isCircle: false,
+      cornerRMm: 0,
+    };
+    const net = rd16(body, 3);
+    const comp = rd16(body, 7);
+    if (body.length >= 60) pad.angleDeg = body.readDoubleLE(52);
+    pad.thruHole = pad.altiumLayer === kLayerMulti || pad.drillMm > 1e-6;
+    pad.compIndex = comp === kCompNone ? -1 : comp;
+    if (net !== kNetNone && net < netNames.length) pad.netName = netNames[net]!;
+    if (pad.sizeXMm <= 0 && pad.sizeYMm <= 0) {
+      pad.sizeXMm = 0.5;
+      pad.sizeYMm = 0.5;
+    }
+    if (pad.sizeYMm <= 0) pad.sizeYMm = pad.sizeXMm;
+    if (pad.sizeXMm <= 0) pad.sizeXMm = pad.sizeYMm;
+    if (body.length >= 50 && body[49] === 1) applyRoundShape(pad);
+    if (!pad.name) pad.name = `P${pads.length + 1}`;
+    pads.push(pad);
+  }
+  if (bad > 0 && notes) notes.push(`Pads6 有 ${bad} 处记录未完整解析。`);
+}
+
+export function parseAltiumArcs(data: Buffer, netNames: string[], arcs: AltiumArc[], notes: string[] | null): void {
+  if (!data.length) return;
+  let pos = 0;
+  let bad = 0;
+  while (pos + 5 <= data.length) {
+    const type = data[pos]!;
+    const subLen = rd32(data, pos + 1);
+    if (subLen === 0 || pos + 5 + subLen > data.length) break;
+    if (type !== kRecArc) {
+      pos += 5 + subLen;
+      continue;
+    }
+    const b = data.subarray(pos + 5, pos + 5 + subLen);
+    if (b.length < 45) {
+      bad++;
+      pos += 5 + subLen;
+      continue;
+    }
+    const arc: AltiumArc = {
+      altiumLayer: b[0]!,
+      cxMm: auToMm(rdI32(b, 13)),
+      cyMm: auToMm(rdI32(b, 17)),
+      radiusMm: auToMm(rdI32(b, 21)),
+      startDeg: 0,
+      endDeg: 0,
+      widthMm: auToMm(rdI32(b, 41)),
+      netName: "",
+      fullCircle: false,
+      keepout: false,
+    };
+    const net = rd16(b, 3);
+    arc.startDeg = b.readDoubleLE(25);
+    arc.endDeg = b.readDoubleLE(33);
+    if (arc.widthMm <= 0) arc.widthMm = 0.15;
+    const span = Math.abs(arc.endDeg - arc.startDeg);
+    arc.fullCircle = span >= 359 || (span < 1e-6 && arc.radiusMm > 0);
+    if (net !== kNetNone && net < netNames.length) arc.netName = netNames[net]!;
+    if (arc.radiusMm > 0) arcs.push(arc);
+    pos += 5 + subLen;
+  }
+  if (bad > 0 && notes) notes.push(`Arcs6 有 ${bad} 处记录跳过。`);
+}
+
+export function parseAltiumWideStrings(data: Buffer): Map<number, string> {
+  const table = new Map<number, string>();
+  let pos = 0;
+  while (pos + 8 <= data.length) {
+    const index = rd32(data, pos);
+    const length = rd32(data, pos + 4);
+    pos += 8;
+    if (length <= 2) {
+      table.set(index, "");
+      continue;
+    }
+    if (pos + length > data.length) break;
+    let text = utf16leString(data, pos, Math.floor(length / 2));
+    text = text.replace(/\0/g, "");
+    table.set(index, text);
+    pos += length;
+  }
+  return table;
+}
+
+function defaultText(): AltiumText {
+  return {
+    text: "",
+    xMm: 0,
+    yMm: 0,
+    heightMm: 1,
+    angleDeg: 0,
+    altiumLayer: 33,
+    fontFamily: "",
+    textAlign: "left",
+    textBaseline: "bottom",
+    originType: "bottom_left",
+    mirrored: false,
+    inverted: false,
+    invertedRect: false,
+    boxWidthMm: 0,
+    boxHeightMm: 0,
+    isComment: false,
+    isDesignator: false,
+    compIndex: -1,
+    fmt: { fontType: 0, strokeFont: 1, strokeWidthMm: 0, bold: false, italic: false },
+    barcode: {
+      present: false,
+      kind: 0,
+      fullWMm: 0,
+      fullHMm: 0,
+      marginXMm: 0,
+      marginYMm: 0,
+      minWMm: 0,
+      renderMode: 0,
+      inverted: false,
+      showText: true,
+      fontName: "",
+    },
+  };
+}
+
+export function parseAltiumTexts(
+  data: Buffer,
+  wideStrings: Map<number, string>,
+  texts: AltiumText[],
+  notes: string[] | null,
+): void {
+  if (!data.length) return;
+  let pos = 0;
+  let bad = 0;
+  while (pos < data.length) {
+    if (pos + 1 > data.length) break;
+    const type = data[pos]!;
+    pos++;
+    if (type !== kRecText) break;
+    if (pos + 4 > data.length) {
+      bad++;
+      break;
+    }
+    const bodyLen = rd32(data, pos);
+    pos += 4;
+    if (pos + bodyLen > data.length || bodyLen < 45) {
+      bad++;
+      break;
+    }
+    const body = data.subarray(pos, pos + bodyLen);
+    pos += bodyLen;
+    const text = defaultText();
+    text.altiumLayer = body[0]!;
+    if (body.length >= 9) {
+      const comp = rd16(body, 7);
+      text.compIndex = comp === kCompNone ? -1 : comp;
+    }
+    text.xMm = auToMm(rdI32(body, 13));
+    text.yMm = auToMm(rdI32(body, 17));
+    text.heightMm = auToMm(rdI32(body, 21));
+    if (body.length >= 27) {
+      text.fmt.strokeFont = rd16(body, 25);
+      if (text.fmt.strokeFont < 1 || text.fmt.strokeFont > 3) text.fmt.strokeFont = AltiumStrokeFont.Default;
+    }
+    if (body.length >= 35) text.angleDeg = body.readDoubleLE(27);
+    if (body.length >= 36) text.mirrored = body[35]! !== 0;
+    if (body.length >= 40) text.fmt.strokeWidthMm = auToMm(rdI32(body, 36));
+    text.fmt.fontType = AltiumFontType.Stroke;
+    text.fontFamily = "";
+    if (body.length >= 123) {
+      text.isComment = body[40]! !== 0;
+      text.isDesignator = body[41]! !== 0;
+      text.fmt.fontType = body[43]!;
+      text.fmt.bold = body[44]! !== 0;
+      text.fmt.italic = body[45]! !== 0;
+      if (body.length >= 110) {
+        const trimmed = utf16leString(body, 46, 32).trim();
+        if (trimmed) text.fontFamily = trimmed;
+      }
+      text.inverted = body[110]! !== 0;
+    }
+    normalizeAltiumFontFamily(text);
+    let wideIndex = 0xffffffff;
+    if (body.length >= 119) wideIndex = rd32(body, 115);
+    if (wideIndex !== 0xffffffff && wideStrings.has(wideIndex)) {
+      text.text = wideStrings.get(wideIndex)!;
+    }
+    let justCode = 3;
+    let justValid = false;
+    let boxWidthMm = 0;
+    if (body.length >= 137) {
+      const marginMm = auToMm(rdI32(body, 111));
+      text.invertedRect = body[123]! !== 0;
+      const boxW = auToMm(rdI32(body, 124));
+      const boxH = auToMm(rdI32(body, 128));
+      justCode = body[132]!;
+      boxWidthMm = boxW - 2 * marginMm;
+      text.boxWidthMm = boxW;
+      text.boxHeightMm = boxH;
+      const remaining = body.length - 137;
+      if (remaining >= 115 && body.length > 240) justValid = body[240]! !== 0;
+    }
+    if (text.invertedRect) text.inverted = true;
+    if (body.length >= 230) {
+      const kBc = 137;
+      text.barcode.present = true;
+      text.barcode.fullWMm = auToMm(rdI32(body, kBc));
+      text.barcode.fullHMm = auToMm(rdI32(body, kBc + 4));
+      text.barcode.marginXMm = auToMm(rdI32(body, kBc + 8));
+      text.barcode.marginYMm = auToMm(rdI32(body, kBc + 12));
+      text.barcode.minWMm = auToMm(rdI32(body, kBc + 16));
+      text.barcode.kind = body[kBc + 20]!;
+      text.barcode.renderMode = body[kBc + 21]!;
+      text.barcode.inverted = body[kBc + 22]! !== 0;
+      text.fmt.fontType = body[kBc + 23]!;
+      if (body.length >= kBc + 88) {
+        text.barcode.fontName = utf16leString(body, kBc + 24, 32).trim();
+      }
+      if (text.fmt.fontType === AltiumFontType.Barcode && text.barcode.fontName) {
+        text.fontFamily = text.barcode.fontName;
+      }
+      normalizeAltiumFontFamily(text);
+    }
+    if (pos + 4 <= data.length) {
+      const nameLen = rd32(data, pos);
+      if (nameLen > 0 && nameLen < 500 && pos + 4 + nameLen <= data.length) {
+        const payload = data.subarray(pos + 4, pos + 4 + nameLen);
+        pos += 4 + nameLen;
+        if (!text.text && payload.length > 0) {
+          const n = payload[0]!;
+          if (n > 0 && 1 + n <= payload.length) {
+            text.text = payload.subarray(1, 1 + n).toString("latin1");
+          } else {
+            text.text = utf16leString(payload, 0, Math.floor(payload.length / 2)).replace(/\0/g, "");
+          }
+        }
+      }
+    }
+    text.text = text.text.replace(/\r\n/g, "\n");
+    if (text.heightMm <= 0) text.heightMm = 1;
+    applyAltiumTextAnchor(text, justCode, justValid, boxWidthMm);
+    if (text.text.trim()) texts.push(text);
+  }
+  if (bad > 0 && notes) notes.push(`Texts6 有 ${bad} 处记录跳过。`);
+}
+
+export function parseAltiumPolys(data: Buffer, netNames: string[], polys: AltiumPoly[], notes: string[] | null): void {
+  if (!data.length) return;
+  let pos = 0;
+  let skipped = 0;
+  while (pos + 4 <= data.length) {
+    const len = rd32(data, pos);
+    if (len === 0 || pos + 4 + len > data.length) break;
+    let payload = data.subarray(pos + 4, pos + 4 + len);
+    pos += 4 + len;
+    const z = payload.indexOf(0);
+    if (z >= 0) payload = payload.subarray(0, z);
+    const props = parseProps(payload.toString("latin1"));
+    const poly: AltiumPoly = { name: "", netName: "", altiumLayer: 1, pts: [], holes: [], islands: [] };
+    if (fillAltiumPolyFromProps(props, netNames, poly)) polys.push(poly);
+    else skipped++;
+  }
+  if (skipped > 0 && notes) notes.push(`Polygons6 跳过 ${skipped} 条（非铜层/禁区/顶点不足）。`);
+}
+
+export function fillAltiumSheet(boardProps: PropMap, sheet: AltiumSheet): void {
+  sheet.xMm = 0;
+  sheet.yMm = 0;
+  sheet.widthMm = 0;
+  sheet.heightMm = 0;
+  sheet.valid = false;
+  const x = parseLenMm(boardProps.get("SHEETX") ?? "");
+  const y = parseLenMm(boardProps.get("SHEETY") ?? "");
+  const w = parseLenMm(boardProps.get("SHEETWIDTH") ?? "");
+  const h = parseLenMm(boardProps.get("SHEETHEIGHT") ?? "");
+  if (w > 1e-3 && h > 1e-3) {
+    sheet.xMm = x;
+    sheet.yMm = y;
+    sheet.widthMm = w;
+    sheet.heightMm = h;
+    sheet.valid = true;
+  }
+}

@@ -26,6 +26,8 @@ export type KicadVia = {
   layerTo: string;
   netId: number;
   isMicro: boolean;
+  /** KiCad `(free yes)`：可改网的自由过孔。 */
+  isFree: boolean;
   removeUnusedLayers: boolean;
   keepEndLayers: boolean;
   zoneLayerConnections: string[];

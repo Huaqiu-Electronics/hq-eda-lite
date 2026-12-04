@@ -836,6 +836,7 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
       layerTo: layersN ? atomAt(layersN, 2) : "B.Cu",
       netId: numProp(via, "net"),
       isMicro: false,
+      isFree: false,
       removeUnusedLayers: false,
       keepEndLayers: true,
       zoneLayerConnections: [],
@@ -843,14 +844,19 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
     const micro = prop1(via, "microvia").toLowerCase();
     const viaType = prop1(via, "via_type").toLowerCase();
     let bareMicro = false;
+    let bareFree = false;
     for (const k of via.kids) {
       if ((!k.isList && k.atom.toLowerCase() === "micro") || (k.isList && head(k) === "micro")) {
         bareMicro = true;
-        break;
+      }
+      if ((!k.isList && k.atom.toLowerCase() === "free") || (k.isList && head(k) === "free")) {
+        bareFree = true;
       }
     }
     item.isMicro =
       bareMicro || micro === "yes" || micro === "true" || viaType === "micro";
+    const free = prop1(via, "free").toLowerCase();
+    item.isFree = bareFree || free === "yes" || free === "true";
     const ru = prop1(via, "remove_unused_layers").toLowerCase();
     item.removeUnusedLayers = ru === "yes" || ru === "true";
     if (item.removeUnusedLayers) {

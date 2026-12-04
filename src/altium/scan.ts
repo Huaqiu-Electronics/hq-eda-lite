@@ -1,0 +1,378 @@
+/** loadAltiumBoard orchestration (mirrors AltiumPcbScan.cpp). */
+
+import fs from "node:fs";
+import path from "node:path";
+import {
+  attachAltiumPolyIslands,
+  parseAltiumBodies,
+  parseAltiumFills,
+  parseAltiumRegions,
+} from "./areaScan.js";
+import { AltiumCfb, isOleCompoundFile } from "./cfb.js";
+import { parseAltiumClasses, parseAltiumPairs } from "./classScan.js";
+import { parseAltiumDims } from "./dimScan.js";
+import { parseAltiumModels } from "./modelScan.js";
+import {
+  altiumCopperIndex,
+  fillAltiumSheet,
+  mapAltiumLayerId,
+  parseAltiumArcs,
+  parseAltiumPads,
+  parseAltiumPolys,
+  parseAltiumTexts,
+  parseAltiumWideStrings,
+} from "./primScan.js";
+import { parseAltiumRules } from "./ruleScan.js";
+import { parseAltiumStack } from "./stackScan.js";
+import { expandAltiumSpecialText } from "./textUtil.js";
+import type { AltiumBoard, AltiumComp, AltiumLine, AltiumSeg } from "./types.js";
+import { emptyAltiumBoard } from "./types.js";
+import { auToMm, parseLenMm, propGet, readPropRecords, rd16, rd32, rdI32, type PropMap } from "./util.js";
+
+const kRecTrack = 4;
+const kRecVia = 3;
+const kLayerTop = 1;
+const kLayerBot = 32;
+const kNetNone = 0xffff;
+
+export function isAltiumAsciiPcbDoc(filePath: string): boolean {
+  try {
+    const fd = fs.openSync(filePath, "r");
+    const head = Buffer.alloc(512);
+    const n = fs.readSync(fd, head, 0, 512, 0);
+    fs.closeSync(fd);
+    const s = head.subarray(0, n).toString("latin1");
+    return s.includes("|RECORD=Board") || s.startsWith("|RECORD=");
+  } catch {
+    return false;
+  }
+}
+
+export function isAltiumPcbDoc(filePath: string): boolean {
+  if (isAltiumAsciiPcbDoc(filePath)) return true;
+  if (!isOleCompoundFile(filePath)) return false;
+  const cfb = new AltiumCfb();
+  try {
+    cfb.open(filePath);
+  } catch {
+    return false;
+  }
+  if (cfb.stream("Board6/Data").length > 0) return true;
+  for (const n of cfb.streamNames()) {
+    const u = n.toUpperCase();
+    if (u.includes("BOARD6") || u.includes("NETS6")) return true;
+  }
+  return false;
+}
+
+function inferCopperCount(boardProps: PropMap): number {
+  let signal = 0;
+  for (const [key, val] of boardProps) {
+    if (!key.startsWith("V9_STACK_LAYER") || !key.endsWith("_NAME")) continue;
+    const name = val.toLowerCase();
+    if (
+      name.includes("dielectric") ||
+      name.includes("overlay") ||
+      name.includes("solder") ||
+      name.includes("paste") ||
+      name.includes("plane") ||
+      name.includes("drill") ||
+      name.includes("mech")
+    ) {
+      continue;
+    }
+    if (
+      name.includes("top layer") ||
+      name.includes("bottom layer") ||
+      name.includes("mid layer") ||
+      name.includes("mid-layer") ||
+      name.includes("signal")
+    ) {
+      signal++;
+    }
+  }
+  return Math.max(2, signal > 0 ? signal : 2);
+}
+
+function copperFromTracks(data: Buffer, fallback: number): number {
+  let maxIdx = -1;
+  let hasBot = false;
+  let pos = 0;
+  while (pos + 5 <= data.length) {
+    const type = data[pos]!;
+    const subLen = rd32(data, pos + 1);
+    if (subLen === 0 || pos + 5 + subLen > data.length) break;
+    if (type === kRecTrack && subLen >= 1) {
+      const layer = data[pos + 5]!;
+      if (layer === kLayerTop) maxIdx = Math.max(maxIdx, 0);
+      else if (layer === kLayerBot) hasBot = true;
+      else if (layer >= 2 && layer <= 31) maxIdx = Math.max(maxIdx, layer - 1);
+    }
+    pos += 5 + subLen;
+  }
+  let need = Math.max(2, fallback);
+  if (maxIdx >= 0) need = Math.max(need, maxIdx + 1 + (hasBot ? 1 : 0));
+  else if (hasBot) need = Math.max(need, 2);
+  return need;
+}
+
+function parseTracks(
+  data: Buffer,
+  netNames: string[],
+  copperCount: number,
+  segs: AltiumSeg[],
+  lines: AltiumLine[],
+  notes: string[] | null,
+): void {
+  if (!data.length) return;
+  let pos = 0;
+  let skipped = 0;
+  while (pos + 5 <= data.length) {
+    const type = data[pos]!;
+    const subLen = rd32(data, pos + 1);
+    if (subLen === 0 || pos + 5 + subLen > data.length) break;
+    if (type !== kRecTrack) {
+      pos += 5 + subLen;
+      continue;
+    }
+    const b = data.subarray(pos + 5, pos + 5 + subLen);
+    if (b.length < 33) {
+      pos += 5 + subLen;
+      continue;
+    }
+    const layer = b[0]!;
+    const net = rd16(b, 3);
+    const x1Mm = auToMm(rdI32(b, 13));
+    const y1Mm = auToMm(rdI32(b, 17));
+    const x2Mm = auToMm(rdI32(b, 21));
+    const y2Mm = auToMm(rdI32(b, 25));
+    let widthMm = auToMm(rdI32(b, 29));
+    if (widthMm <= 0) widthMm = 0.15;
+    const cu = altiumCopperIndex(layer, copperCount);
+    if (cu >= 0) {
+      const seg: AltiumSeg = {
+        x1Mm,
+        y1Mm,
+        x2Mm,
+        y2Mm,
+        widthMm,
+        layerIndex: cu,
+        netName: net !== kNetNone && net < netNames.length ? netNames[net]! : "",
+      };
+      segs.push(seg);
+    } else {
+      if (mapAltiumLayerId(layer, copperCount) === null) {
+        skipped++;
+      } else {
+        lines.push({
+          x1Mm,
+          y1Mm,
+          x2Mm,
+          y2Mm,
+          widthMm,
+          altiumLayer: layer,
+          keepout: false,
+        });
+      }
+    }
+    pos += 5 + subLen;
+  }
+  if (skipped > 0 && notes) notes.push(`跳过不可映射层走线 ${skipped} 条。`);
+}
+
+function parseVias(data: Buffer, netNames: string[], vias: AltiumBoard["vias"]): void {
+  if (!data.length) return;
+  let pos = 0;
+  while (pos + 5 <= data.length) {
+    const type = data[pos]!;
+    const subLen = rd32(data, pos + 1);
+    if (subLen === 0 || pos + 5 + subLen > data.length) break;
+    if (type !== kRecVia) {
+      pos += 5 + subLen;
+      continue;
+    }
+    const b = data.subarray(pos + 5, pos + 5 + subLen);
+    if (b.length < 31) {
+      pos += 5 + subLen;
+      continue;
+    }
+    const net = rd16(b, 3);
+    const via = {
+      xMm: auToMm(rdI32(b, 13)),
+      yMm: auToMm(rdI32(b, 17)),
+      sizeMm: auToMm(rdI32(b, 21)),
+      drillMm: auToMm(rdI32(b, 25)),
+      netName: "",
+      tentTop: false,
+      tentBot: false,
+    };
+    if (via.sizeMm <= 0) via.sizeMm = 0.45;
+    if (via.drillMm <= 0) via.drillMm = 0.2;
+    if (net !== kNetNone && net < netNames.length) via.netName = netNames[net]!;
+    vias.push(via);
+    pos += 5 + subLen;
+  }
+}
+
+/** Binary OLE path; ASCII `.PcbDoc` is detected but not fully ported here. */
+export function loadAltiumBoard(filePath: string): AltiumBoard {
+  const absolute = path.resolve(filePath.trim());
+  if (!fs.existsSync(absolute)) {
+    throw new Error(`文件不存在：${filePath}`);
+  }
+
+  if (isAltiumAsciiPcbDoc(absolute)) {
+    throw new Error(`ASCII .PcbDoc 暂未在 lite 中实现完整扫描：${absolute}`);
+  }
+
+  if (!isOleCompoundFile(absolute)) {
+    throw new Error(`不是 Altium 二进制 .PcbDoc（OLE 复合文档）：${absolute}`);
+  }
+
+  const cfb = new AltiumCfb();
+  cfb.open(absolute);
+
+  const board = emptyAltiumBoard();
+  board.sourcePath = absolute;
+
+  const boardData = cfb.stream("Board6/Data");
+  let boardProps: PropMap = new Map();
+  if (boardData.length > 0) {
+    const rows = readPropRecords(boardData);
+    if (rows.length > 0) boardProps = rows[0]!;
+  }
+  let version = propGet(boardProps, "VERSION");
+  if (!version) version = propGet(boardProps, "KIND");
+  if (version) board.notes.push(`Board6 版本：${version}`);
+
+  board.copperCount = inferCopperCount(boardProps);
+  parseAltiumStack(boardProps, board.stack, board.notes);
+  if (board.stack.copper.length >= 2) {
+    board.copperCount = board.stack.copper.length;
+  }
+  fillAltiumSheet(boardProps, board.sheet);
+
+  const netRows = readPropRecords(cfb.stream("Nets6/Data"));
+  const netNames: string[] = [];
+  let netIndex = 0;
+  for (const props of netRows) {
+    let name = (props.get("NAME") ?? "").trim();
+    if (!name) name = `Net${netIndex}`;
+    board.nets.push({ index: netIndex, name });
+    netNames.push(name);
+    netIndex++;
+  }
+
+  const compRows = readPropRecords(cfb.stream("Components6/Data"));
+  for (const props of compRows) {
+    let refdes = (props.get("SOURCEDESIGNATOR") ?? "").trim();
+    if (!refdes) refdes = (props.get("NAME") ?? "").trim();
+    if (!refdes) refdes = `U${board.comps.length + 1}`;
+    const layer = (props.get("LAYER") ?? "").toUpperCase();
+    const comp: AltiumComp = {
+      refdes,
+      pattern: (props.get("PATTERN") ?? "").trim(),
+      libRef: (props.get("SOURCELIBREFERENCE") ?? "").trim(),
+      sourceDesc: (props.get("SOURCEDESCRIPTION") ?? "").trim(),
+      fpDesc: (props.get("FOOTPRINTDESCRIPTION") ?? "").trim(),
+      xMm: parseLenMm(props.get("X") ?? ""),
+      yMm: parseLenMm(props.get("Y") ?? ""),
+      angleDeg: Number.parseFloat((props.get("ROTATION") ?? "").trim() || "0"),
+      onBottom: layer.includes("BOTTOM"),
+      nameOn: (props.get("NAMEON") ?? "TRUE").toUpperCase() !== "FALSE",
+      commentOn: (props.get("COMMENTON") ?? "FALSE").toUpperCase() === "TRUE",
+    };
+    board.comps.push(comp);
+  }
+
+  const tracksData = cfb.stream("Tracks6/Data");
+  board.copperCount = copperFromTracks(tracksData, board.copperCount);
+  parseTracks(tracksData, netNames, board.copperCount, board.segs, board.lines, board.notes);
+  parseVias(cfb.stream("Vias6/Data"), netNames, board.vias);
+  parseAltiumPads(cfb.stream("Pads6/Data"), netNames, board.pads, board.notes);
+  parseAltiumArcs(cfb.stream("Arcs6/Data"), netNames, board.arcs, board.notes);
+  const wideStrings = parseAltiumWideStrings(cfb.stream("WideStrings6/Data"));
+  parseAltiumTexts(cfb.stream("Texts6/Data"), wideStrings, board.texts, board.notes);
+  for (const text of board.texts) {
+    const comp = text.compIndex >= 0 && text.compIndex < board.comps.length ? board.comps[text.compIndex]! : null;
+    expandAltiumSpecialText(text, comp, "");
+  }
+  parseAltiumPolys(cfb.stream("Polygons6/Data"), netNames, board.polys, board.notes);
+  parseAltiumRegions(cfb.stream("BoardRegions/Data"), netNames, false, false, board.regions, board.notes);
+
+  const shapeRegions = cfb.stream("ShapeBasedRegions6/Data");
+  const regions6 = cfb.stream("Regions6/Data");
+  if (shapeRegions.length > 0) {
+    parseAltiumRegions(shapeRegions, netNames, true, true, board.regions, board.notes);
+  } else {
+    parseAltiumRegions(regions6, netNames, false, true, board.regions, board.notes);
+  }
+  if (regions6.length > 0) {
+    attachAltiumPolyIslands(regions6, false, board.polys, board.notes);
+  } else if (shapeRegions.length > 0) {
+    attachAltiumPolyIslands(shapeRegions, true, board.polys, board.notes);
+  }
+  parseAltiumFills(cfb.stream("Fills6/Data"), netNames, board.fills, board.notes);
+  parseAltiumDims(cfb.stream("Dimensions6/Data"), board.dims, board.notes);
+
+  const shapeBodies = cfb.stream("ShapeBasedComponentBodies6/Data");
+  const compBodies = cfb.stream("ComponentBodies6/Data");
+  if (shapeBodies.length > 0) {
+    parseAltiumBodies(shapeBodies, true, board.bodies, board.notes);
+  } else if (compBodies.length > 0) {
+    parseAltiumBodies(compBodies, false, board.bodies, board.notes);
+  }
+  parseAltiumModels(cfb, board.models, board.notes);
+  parseAltiumClasses(cfb.stream("Classes6/Data"), board.netClasses, board.notes);
+  parseAltiumPairs(cfb.stream("DifferentialPairs6/Data"), board.diffPairs, board.notes);
+  parseAltiumRules(cfb.stream("Rules6/Data"), board.rules, board.notes);
+
+  let haveCut = false;
+  let minX = 0;
+  let minY = 0;
+  let maxX = 0;
+  let maxY = 0;
+  for (const region of board.regions) {
+    if (!region.boardCutout || region.pts.length < 3) continue;
+    for (const pt of region.pts) {
+      if (!haveCut) {
+        minX = maxX = pt.xMm;
+        minY = maxY = pt.yMm;
+        haveCut = true;
+      } else {
+        minX = Math.min(minX, pt.xMm);
+        minY = Math.min(minY, pt.yMm);
+        maxX = Math.max(maxX, pt.xMm);
+        maxY = Math.max(maxY, pt.yMm);
+      }
+    }
+  }
+  if (haveCut && maxX - minX > 1e-6 && maxY - minY > 1e-6) {
+    board.sheet.xMm = minX;
+    board.sheet.yMm = minY;
+    board.sheet.widthMm = maxX - minX;
+    board.sheet.heightMm = maxY - minY;
+    board.sheet.valid = true;
+    board.notes.push("板框：已用 BoardRegions 切割轮廓校正 SHEET。");
+  }
+
+  if (
+    board.nets.length === 0 &&
+    board.comps.length === 0 &&
+    board.segs.length === 0 &&
+    board.lines.length === 0 &&
+    board.vias.length === 0 &&
+    board.pads.length === 0 &&
+    board.polys.length === 0 &&
+    board.regions.length === 0 &&
+    board.fills.length === 0 &&
+    board.dims.length === 0 &&
+    board.bodies.length === 0
+  ) {
+    board.notes.push("未解析到网络/器件/铜线/过孔/焊盘/铜皮/区域/填充（可能仅含未实现原语）。");
+  }
+
+  return board;
+}
+
+export { AltiumCfb, isOleCompoundFile } from "./cfb.js";

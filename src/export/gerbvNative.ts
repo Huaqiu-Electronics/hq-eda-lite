@@ -149,6 +149,14 @@ export interface GerbvImage {
     opts?: { kicadMask?: boolean; axisSwap?: boolean },
     clear?: boolean
   ): GerbvImage;
+  addFlashRotRect?(
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    rotationDeg: number,
+    clear?: boolean
+  ): GerbvImage;
   addFlashFreePoly?(
     x: number,
     y: number,

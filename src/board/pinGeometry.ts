@@ -40,6 +40,9 @@ export function normalizePadShape(
     s === "roundedrect" ||
     s === "rounded-rectangle"
   ) {
+    // Altium 导入常把 obround 写成 shape_class=roundrect + geometry_type=3；
+    // 若按 roundrect 导出 AMRoundRect（r=min/2）会退化/错轴，应走 Gerber O。
+    if (fallbackGeomType === 3) return "oval";
     return "rounded_rectangle";
   }
   return s;

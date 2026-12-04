@@ -67,6 +67,10 @@ function resolveSiblingKicadPcb(hqpcbxPath: string): string | null {
   candidates.push(
     path.join(dir, "..", "..", "temp-samples", "kicad", base, base + ".kicad_pcb"),
   );
+  // lite/samples/out_bench → PCB_V5/temp-samples/kicad/<board>/
+  candidates.push(
+    path.join(dir, "..", "..", "..", "temp-samples", "kicad", base, base + ".kicad_pcb"),
+  );
   for (const p of candidates) {
     if (p !== hqpcbxPath && fs.existsSync(p)) return p;
   }
@@ -1032,6 +1036,12 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       nameToLid.set("B.Cu", cuOrder[cuOrder.length - 1][0]);
       nameToLid.set("Bottom", cuOrder[cuOrder.length - 1][0]);
     }
+    // 内层：In1.Cu → 第 2 个导体层 … InN.Cu → cuOrder[N]
+    for (let i = 1; i < cuOrder.length - 1; i++) {
+      nameToLid.set(`In${i}.Cu`, cuOrder[i][0]);
+      nameToLid.set(`Inner${i}`, cuOrder[i][0]);
+      nameToLid.set(`Conductor${i + 1}`, cuOrder[i][0]);
+    }
 
     const replaceLids = new Set<number>();
     const injected: PreparedPour[] = [];
@@ -1331,11 +1341,20 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       }
       return;
     }
-    const isOval = ["oval", "obround", "oblong"].includes(p.shape);
+    let isOval = ["oval", "obround", "oblong"].includes(p.shape);
     const isRect =
       p.shape === "rect" || p.shape === "rectangle" || p.shape === "square";
     const isRoundRect =
       p.shape === "roundrect" || p.shape === "rounded_rectangle";
+    // r≈min/2 的 roundrect 即 obround；走 Gerber O，避免 AMRoundRect 在 hy=0 时退化。
+    if (
+      !isOval &&
+      isRoundRect &&
+      Number(p.radius) > 0 &&
+      Number(p.radius) >= Math.min(p.w, p.h) / 2 - 1
+    ) {
+      isOval = true;
+    }
     const { flash, swap } = orthogFlash(normAngle);
     const flashRect = (img as unknown as { addFlashRect?: Function })
       .addFlashRect;
@@ -1431,6 +1450,13 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       fillRotatedPolyCcw(img, p.x, p.y, poly, cos, sin);
     }
   };
+  // Altium 导入 padstack 名以 ad_ 开头；AD 仍会画出 pad≤drill 的铜，不能按 KiCad 规则丢弃。
+  const altiumPadstacks = new Set(
+    proj
+      .rows("padstack_def")
+      .filter((r) => String(r.padstack_name || "").toLowerCase().startsWith("ad_"))
+      .map((r) => String(r.id)),
+  );
   for (const row of proj.rows("component_pin")) {
     const { pads, hole, holeX, holeY, plated, def, owner } = pins.projectPin(row);
     if (owner && Number(owner.placed_flag) === 0) continue;
@@ -1441,10 +1467,12 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         copperOrder.includes(normalizeCopperLayerId(c.layer)) &&
         Number(c.radius) >= 0,
     );
+    const fromAltium = altiumPadstacks.has(String(def?.padstack_def_id || ""));
     for (const p of pads) {
       // 焊盘外径≤钻孔：无环形铜（KiCad 不画铜）；阻焊/锡膏开窗仍保留。
       const layerKey = normalizeCopperLayerId(p.layer);
       if (
+        !fromAltium &&
         hole > 0 &&
         copperOrder.includes(layerKey) &&
         Math.max(p.w, p.h) <= hole + 1000
@@ -1476,9 +1504,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   // —— vias ——
   const viaLayerPads = viaPadDiametersByLayer(proj);
   // KiCad remove_unused_layers：除端层/zone_layer_connections 外，走线端点落到过孔
-  // 的层仍保留铜环（jetson In2/In5/In7 缺失正因只信了静态 padstack）。
-  const TRACE_VIA_EPS_MM = 0.02;
-  const TRACE_VIA_EPS2 = TRACE_VIA_EPS_MM * TRACE_VIA_EPS_MM;
+  // 铜盘半径内的层仍保留铜环（固定 0.02mm 会漏掉端点略偏的连接）。
   const traceEndsByLayer = new Map<string, Array<{ x: number; y: number }>>();
   for (const row of proj.rows("trace_segment")) {
     const layer = normalizeCopperLayerId(row.layer_id);
@@ -1496,13 +1522,19 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       y: mm(cellNum(row, "y2_mm")),
     });
   }
-  const layerHasTraceAt = (layer: string, x: number, y: number): boolean => {
+  const layerHasTraceAt = (
+    layer: string,
+    x: number,
+    y: number,
+    padRadiusMm: number,
+  ): boolean => {
     const list = traceEndsByLayer.get(layer);
     if (!list) return false;
+    const lim2 = Math.max(padRadiusMm, 0.01) ** 2;
     for (const p of list) {
       const dx = p.x - x;
       const dy = p.y - y;
-      if (dx * dx + dy * dy <= TRACE_VIA_EPS2) return true;
+      if (dx * dx + dy * dy <= lim2) return true;
     }
     return false;
   };
@@ -1549,7 +1581,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
           ? span.filter((layer) => {
               const d = stackPads.get(layer);
               if (d != null && d > 0) return true;
-              return layerHasTraceAt(layer, x, y);
+              return layerHasTraceAt(layer, x, y, outer * 0.5);
             })
           : span;
       // 走线补层用既有铜环直径（任一 padstack 层），否则 outer。

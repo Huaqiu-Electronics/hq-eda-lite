@@ -1,0 +1,171 @@
+/** Rules6 (mirrors AltiumRuleScan.cpp). */
+
+import type { AltiumRule } from "./types.js";
+import { parseLenMm, parseProps, propGet, rd32, type PropMap } from "./util.js";
+
+const KEPT = new Set([
+  "CLEARANCE",
+  "WIDTH",
+  "ROUTINGVIAS",
+  "DIFFPAIRSROUTING",
+  "HOLETOHOLECLEARANCE",
+  "SOLDERMASKEXPANSION",
+  "PASTEMASKEXPANSION",
+  "PLANECLEARANCE",
+  "POLYGONCONNECT",
+  "HOLESIZE",
+  "MATCHEDLENGTHS",
+]);
+
+function firstLen(props: PropMap, keys: string[]): number {
+  for (const key of keys) {
+    const v = propGet(props, key);
+    if (v) return parseLenMm(v);
+  }
+  return 0;
+}
+
+function isScopeAll(scope: string): boolean {
+  return scope.trim().toLowerCase() === "all";
+}
+
+function asciiScope1(props: PropMap): string {
+  let scope = propGet(props, "SCOPE1EXPRESSION").trim();
+  if (scope) return scope;
+  const kind = propGet(props, "SCOPE1_0_KIND").trim();
+  const value = propGet(props, "SCOPE1_0_VALUE").trim();
+  if (kind.toLowerCase() === "board" || value.toLowerCase() === "board" || value.toLowerCase() === "all") {
+    return "All";
+  }
+  return value;
+}
+
+export function fillAltiumRuleFromProps(props: PropMap, rule: AltiumRule): boolean {
+  if (props.size === 0) return false;
+  const kindRaw = propGet(props, "RULEKIND").trim();
+  if (!KEPT.has(kindRaw.toUpperCase())) return false;
+
+  rule.name = propGet(props, "NAME").trim();
+  rule.kind = kindRaw;
+  rule.priority = Number.parseInt(propGet(props, "PRIORITY", "1"), 10);
+  rule.enabled = propGet(props, "ENABLED", "TRUE").toUpperCase() !== "FALSE";
+  if (!rule.enabled) return false;
+  rule.scope1 = asciiScope1(props);
+  rule.scope2 = propGet(props, "SCOPE2EXPRESSION").trim();
+  if (!rule.scope2) {
+    const kind2 = propGet(props, "SCOPE2_0_KIND").trim();
+    const value2 = propGet(props, "SCOPE2_0_VALUE").trim();
+    rule.scope2 = kind2.toLowerCase() === "board" || value2.toLowerCase() === "board" ? "All" : value2;
+  }
+  rule.scopeAll = isScopeAll(rule.scope1);
+  rule.style = "";
+  rule.gapMm = 0;
+  rule.widthMm = 0;
+  rule.minWidthMm = 0;
+  rule.maxWidthMm = -1;
+  rule.drillMm = 0;
+
+  const kindUp = kindRaw.toUpperCase();
+  if (kindUp === "CLEARANCE" || kindUp === "HOLETOHOLECLEARANCE") {
+    rule.gapMm = firstLen(props, ["GAP", "GENERICCLEARANCE"]);
+  } else if (kindUp === "WIDTH") {
+    rule.widthMm = firstLen(props, ["PREFEREDWIDTH", "PREFERREDWIDTH", "TOPLAYER_PREFWIDTH", "WIDTH"]);
+    rule.minWidthMm = firstLen(props, ["MINLIMIT", "MINWIDTH"]);
+    rule.maxWidthMm = firstLen(props, ["MAXLIMIT", "MAXWIDTH"]);
+    if (rule.maxWidthMm <= 0) rule.maxWidthMm = -1;
+    if (rule.minWidthMm <= 0) rule.minWidthMm = rule.widthMm;
+    if (rule.widthMm <= 0) rule.widthMm = rule.minWidthMm;
+  } else if (kindUp === "ROUTINGVIAS") {
+    rule.widthMm = firstLen(props, ["WIDTH", "MINWIDTH"]);
+    rule.minWidthMm = firstLen(props, ["MINWIDTH"]);
+    rule.maxWidthMm = firstLen(props, ["MAXWIDTH"]);
+    if (rule.maxWidthMm <= 0) rule.maxWidthMm = -1;
+    rule.drillMm = firstLen(props, ["HOLEWIDTH", "MINHOLEWIDTH"]);
+  } else if (kindUp === "DIFFPAIRSROUTING") {
+    rule.gapMm = firstLen(props, [
+      "MOSTFREQGAP",
+      "GAP",
+      "MINLIMIT",
+      "TOPLAYER_PREFGAP",
+      "MIDLAYER1_PREFGAP",
+      "BOTTOMLAYER_PREFGAP",
+    ]);
+    rule.widthMm = firstLen(props, [
+      "TOPLAYER_PREFWIDTH",
+      "MIDLAYER1_PREFWIDTH",
+      "BOTTOMLAYER_PREFWIDTH",
+      "WIDTH",
+      "MINWIDTH",
+      "PREFEREDWIDTH",
+      "PREFERREDWIDTH",
+    ]);
+    rule.minWidthMm = firstLen(props, [
+      "TOPLAYER_MINWIDTH",
+      "MIDLAYER1_MINWIDTH",
+      "BOTTOMLAYER_MINWIDTH",
+      "MINWIDTH",
+      "MINLIMIT",
+    ]);
+    if (rule.minWidthMm <= 0) rule.minWidthMm = rule.widthMm;
+    if (rule.widthMm <= 0) rule.widthMm = rule.minWidthMm;
+  } else if (kindUp === "SOLDERMASKEXPANSION" || kindUp === "PASTEMASKEXPANSION") {
+    rule.gapMm = firstLen(props, ["EXPANSION"]);
+  } else if (kindUp === "PLANECLEARANCE") {
+    rule.gapMm = firstLen(props, ["CLEARANCE", "GAP"]);
+  } else if (kindUp === "POLYGONCONNECT") {
+    rule.style = propGet(props, "CONNECTSTYLE").trim();
+    rule.gapMm = firstLen(props, ["AIRGAPWIDTH"]);
+    rule.widthMm = firstLen(props, ["RELIEFCONDUCTORWIDTH"]);
+    rule.minWidthMm = Number.parseFloat(propGet(props, "RELIEFENTRIES", "0"));
+  } else if (kindUp === "HOLESIZE") {
+    rule.minWidthMm = firstLen(props, ["MINLIMIT"]);
+    rule.maxWidthMm = firstLen(props, ["MAXLIMIT"]);
+    if (rule.maxWidthMm <= 0) rule.maxWidthMm = -1;
+    rule.widthMm = rule.minWidthMm;
+  } else if (kindUp === "MATCHEDLENGTHS") {
+    rule.gapMm = firstLen(props, ["TOLERANCE", "GAP"]);
+  }
+  return true;
+}
+
+export function parseAltiumRules(data: Buffer, rules: AltiumRule[], notes: string[] | null): void {
+  if (!data.length) return;
+  let pos = 0;
+  let skipped = 0;
+  while (pos + 6 <= data.length) {
+    pos += 2;
+    if (pos + 4 > data.length) break;
+    const len = rd32(data, pos);
+    pos += 4;
+    if (len === 0 || pos + len > data.length) break;
+    let payload = data.subarray(pos, pos + len);
+    pos += len;
+    const z = payload.indexOf(0);
+    if (z >= 0) payload = payload.subarray(0, z);
+    const props = parseProps(payload.toString("latin1"));
+    if (props.size === 0) {
+      skipped++;
+      continue;
+    }
+    const rule: AltiumRule = {
+      name: "",
+      kind: "",
+      style: "",
+      scope1: "",
+      scope2: "",
+      priority: 1,
+      enabled: true,
+      scopeAll: false,
+      gapMm: 0,
+      widthMm: 0,
+      minWidthMm: 0,
+      maxWidthMm: -1,
+      drillMm: 0,
+    };
+    if (fillAltiumRuleFromProps(props, rule)) rules.push(rule);
+  }
+  if (notes) {
+    if (rules.length > 0) notes.push(`Rules6 收录规则 ${rules.length} 条。`);
+    if (skipped > 0) notes.push(`Rules6 跳过空记录 ${skipped} 条。`);
+  }
+}
