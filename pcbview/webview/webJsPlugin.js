@@ -839,11 +839,15 @@ export function createWebJsPluginHost(opts) {
               return
             }
             const query = req.resource === 'query' && req.operation === 'read' &&
-              ['nets', 'netClass', 'netClassClass', 'diffPair', 'netGroup', 'pinPair', 'matchGroup'].includes(req.constraintSection)
+              ['nets', 'netClass', 'netClassClass', 'diffPair', 'netGroup', 'pinPair', 'matchGroup', 'part', 'ruleArea'].includes(req.constraintSection)
             const section = String(req.resource || '').match(/^constraints\.(nets|netClass|netClassClass|diffPair|netGroup|matchGroup|pinPair)$/)?.[1]
             const constraint = section && ['read', 'apply'].includes(req.operation)
-            const width = req.resource === 'rules.width' && ['read', 'apply'].includes(req.operation)
-            if (!query && !constraint && !width) {
+            const designRule = ['rules.width', 'rules.diff', 'rules.spacing', 'rules.via', 'rules.board',
+              'rules.component', 'rules.smd', 'rules.length'].includes(req.resource) &&
+              (req.operation === 'read' || (req.operation === 'apply' && req.resource !== 'rules.length'))
+            const psk = req.resource === 'rules.via' && req.operation === 'psk'
+            const objectRule = req.resource === 'rules.object' && req.operation === 'read'
+            if (!query && !constraint && !designRule && !psk && !objectRule) {
               respond({ ok: false, error: 'Lite 暂未接入该约束资源' })
               return
             }
@@ -852,11 +856,17 @@ export function createWebJsPluginHost(opts) {
               return
             }
             try {
-              const apply = req.operation === 'apply'
+              const apply = req.operation === 'apply' || psk
               const params = new URLSearchParams({ session: cfg.session })
               if (query) params.set('section', req.constraintSection)
               if (constraint) params.set('section', section)
-              const endpoint = width ? '/api/pcb/rules/width' : '/api/pcb/constraints'
+              if (objectRule) {
+                for (const key of ['operation', 'first', 'second', 'layer']) {
+                  if (typeof req.query?.[key] === 'string') params.set(key, req.query[key])
+                }
+              }
+              const endpoint = psk ? '/api/pcb/rules/via/psk' : (designRule || objectRule) ?
+                '/api/pcb/rules/' + req.resource.slice('rules.'.length) : '/api/pcb/constraints'
               const response = await fetch(endpoint + '?' + params, apply ? {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },

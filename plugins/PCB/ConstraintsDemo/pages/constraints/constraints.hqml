@@ -626,6 +626,12 @@
 
     <div class="workbench design-workbench">
       <div class="design-save-note">Design rule must be saved after changing</div>
+      <div hq-if="designHasRuleList" class="design-rule-tools">
+        <input class="design-rule-name-input" hq-model="designRuleName" placeholder="Rule name" disabled="{{ designEditDisabled }}" />
+        <button class="tool-button" on-click="onDesignAdd" disabled="{{ designEditDisabled }}">New</button>
+        <button hq-if="designCanRename" class="tool-button" on-click="onDesignRename" disabled="{{ designEditDisabled }}">Rename</button>
+        <button hq-if="designCanRename" class="tool-button" on-click="onDesignDelete" disabled="{{ designEditDisabled }}">Delete</button>
+      </div>
       <!-- 所有设计子页共用同一组激活/禁用外观及点击入口。 -->
       <div class="design-apply">
         <div hq-if="ruleApplyOn" class="design-apply-page">
@@ -669,8 +675,9 @@
               <div class="qualified-padstack-header">
                 <span class="section-title">Qualified padstack</span>
                 <div class="qualified-padstack-actions">
-                  <button class="tool-button via-small-button" on-click="onViaNew" disabled="{{ viaEditDisabled }}">New</button>
-                  <button class="tool-button via-small-button" on-click="onViaPadAdd" disabled="{{ viaEditDisabled }}">Add</button>
+                  <button class="tool-button via-small-button" on-click="onViaNew" disabled="{{ viaPadManageDisabled }}">New</button>
+                  <button class="tool-button via-small-button" on-click="onViaPadAdd" disabled="{{ viaPadManageDisabled }}">Add</button>
+                  <input hq-if="viaImportsCircularPsk" class="via-psk-input" type="file" accept=".psk" style="display:none" on-change="onViaPskSelected" />
                 </div>
               </div>
               <div class="list-box design-table-surface qualified-padstack-list">
@@ -680,6 +687,7 @@
               </div>
               <div class="section-title qualified-via-title">Qualified via</div>
               <div class="v4-icon-button qualified-via-add" on-click="onViaAdd"><img class="v4-action-icon" src="icons/rule_down.png" /></div>
+              <button class="v4-icon-button qualified-via-add qualified-via-remove" on-click="onViaDelete" disabled="{{ viaEditDisabled }}" title="Remove qualified via" aria-label="Remove qualified via"><img class="v4-action-icon" src="icons/rule_delete.png" /></button>
               <div class="list-box design-table-surface qualified-via-list">
                 <virtual-table class="dark-virtual-table" items="viaQualifiedRows" row-key="id" row-height="22" header-visible="false" selection-mode="single" selection-checkboxes="false" style="width:219px;height:76px" on-cell-click="onViaClick">
                   <table-column field="name" title=" " width="219" />
@@ -714,6 +722,7 @@
                     </div>
                   </div>
                   <div class="v4-icon-button padstack-add-button" on-click="onViaSpaceAdd"><img class="v4-action-icon" src="icons/add_right.png" /></div>
+                  <button class="v4-icon-button padstack-add-button padstack-space-remove" on-click="onViaSpaceDelete" disabled="{{ viaEditDisabled }}" title="Delete padstack spacing" aria-label="Delete padstack spacing"><img class="v4-action-icon" src="icons/rule_delete.png" /></button>
                 </div>
                 <div class="design-table-surface padstack-spacing-table-wrap">
                   <virtual-table class="dark-virtual-table" items="designPadstackSpacingRows" row-height="23" style="width:297px;height:112px" row-key="id" selection-mode="single" selection-checkboxes="false" header-font-bold="false" on-cell-edit="onViaSpaceEdit" on-cell-click="onViaSpaceClick">
@@ -826,6 +835,24 @@
             <div class="smd-check-row" on-click="onSmdToggle" data-id="24"><img class="smd-check-icon" src="{{ smdFullyIcon }}" /><span class="smd-check-label">Fully Required</span></div>
             <div class="smd-check-row" on-click="onSmdToggle" data-id="25"><img class="smd-check-icon" src="{{ smdCenteredIcon }}" /><span class="smd-check-label">Centered Required</span></div>
           </div>
+        </div>
+      </div></tab-pane>
+      <tab-pane name="design.trackLength"><div class="page-block">
+        <div class="track-length-page">
+          <div>Min. length <span>{{ trackLengthMin }}</span></div>
+          <div>Max. length <span>{{ trackLengthMax }}</span></div>
+          <button class="tool-button" on-click="onDesignReload" disabled="{{ designReloadDisabled }}">Reload</button>
+          <div class="object-rule-query">
+            <input hq-model="objectRuleFirst" placeholder="网络名 / 导体 ID" />
+            <input hq-model="objectRuleSecond" placeholder="第二个网络名 / 导体 ID" />
+            <input hq-model="objectRuleLayer" placeholder="层号" />
+          </div>
+          <div class="object-rule-query">
+            <button class="tool-button" data-operation="length" on-click="onObjectRuleQuery">网络线长</button>
+            <button class="tool-button" data-operation="nets" on-click="onObjectRuleQuery">网络间距规则</button>
+            <button class="tool-button" data-operation="objects" on-click="onObjectRuleQuery">导体间距</button>
+          </div>
+          <div>{{ objectRuleResult }}</div>
         </div>
       </div></tab-pane>
       </tabs>

@@ -11,6 +11,7 @@ const PAGE_KEYS = [
   "design.via",
   "design.trackWidth",
   "design.diffTrackWidth",
+  "design.trackLength",
   "design.spacing",
   "design.componentSpacing",
   "design.board",
@@ -30,6 +31,7 @@ const PAGE_FLAGS = {
   "design.via": "showDesignVia",
   "design.trackWidth": "showDesignTrackWidth",
   "design.diffTrackWidth": "showDesignDiffTrackWidth",
+  "design.trackLength": "showDesignTrackLength",
   "design.spacing": "showDesignSpacing",
   "design.componentSpacing": "showDesignComponentSpacing",
   "design.board": "showDesignBoard",
@@ -49,6 +51,7 @@ const PAGE_META = {
   "design.via": { title: "Via", source: "DesignRuleDialog.gb_DesignRuleVia" },
   "design.trackWidth": { title: "Track width", source: "DesignRuleDialog.gb_DesignRuleTrackWidth" },
   "design.diffTrackWidth": { title: "Diff. track width", source: "DesignRuleDialog.gb_DesignRuleDiffTrackWidth" },
+  "design.trackLength": { title: "Track length", source: "DesignRuleService.getTrackLengthRule" },
   "design.spacing": { title: "Spacing", source: "DesignRuleDialog.gb_DesignRuleConductorSpacing" },
   "design.componentSpacing": { title: "Component spacing", source: "DesignRuleDialog.gb_DesignRuleComponentSpacing" },
   "design.board": { title: "Board", source: "DesignRuleDialog.gb_DesignRuleBoardObjectSpacing" },
@@ -189,7 +192,7 @@ function pageState(constraintPageId, designPageId, activePageId) {
   next.currentTitle = meta.title;
   next.currentSource = meta.source;
   next.currentStatus = (currentActivePage.indexOf("design.") === 0 ? "Design rules / " : "Constraints / ") + meta.title;
-  next.showDesignExtra = ["design.diffTrackWidth", "design.spacing", "design.componentSpacing", "design.board", "design.viaOnSmdPad"].indexOf(currentDesignPage) >= 0;
+  next.showDesignExtra = ["design.diffTrackWidth", "design.trackLength", "design.spacing", "design.componentSpacing", "design.board", "design.viaOnSmdPad"].indexOf(currentDesignPage) >= 0;
   next.showPageHeader = false;
   return next;
 }
@@ -3614,7 +3617,7 @@ function requestWidthRules(page, save) {
     page._widthDraft = JSON.parse(JSON.stringify(value)); page._widthDirty = false;
     page._widthBase = JSON.stringify(page._widthDraft);
     renderWidthRules(page, page.data.widthSelected || value.defaultRule);
-    setPageView(page, { currentStatus: save ? (value.canManageRules === false ?
+    setPageView(page, { currentStatus: save ? (value.savesToDraft || value.canManageRules === false ?
       "线宽规则已应用到工程草稿，请保存工程写入文件" : "线宽规则已保存到当前工程；重新进入 Route 可读取") :
       "已读取工程线宽规则：" + value.rows.length + " 条层记录" });
   }).catch(function (error) {
@@ -3643,6 +3646,8 @@ function renderViaRules(page) {
     return draft.padstackNames.indexOf(name) >= 0;
   });
   setPageView(page, { viaEditDisabled: !editable, viaApplyDisabled: !editable || !page._viaDirty,
+    viaPadManageDisabled: !editable || draft.managesPadstacks === false,
+    viaImportsCircularPsk: !!draft.importsCircularPsk,
     viaPadSelectedNames: selectedPads,
     viaPadRows: draft.padstackNames.map(function (name) {
       return { id: name, name: name, __selected: selectedPads.indexOf(name) >= 0 };
@@ -3689,7 +3694,8 @@ function requestViaRules(page, save) {
     page._viaBase = JSON.stringify(page._viaDraft);
     page._viaDirty = false; page._viaBusy = false;
     renderViaRules(page);
-    setPageView(page, { currentStatus: save ? "Via 规则已保存；Reload 可核对，重新进入 Route 可读取" :
+    setPageView(page, { currentStatus: save ? (value.savesToDraft ?
+      "Via 规则已应用到工程草稿，请保存工程写入文件" : "Via 规则已保存；Reload 可核对，重新进入 Route 可读取") :
       "已读取 Via：" + value.viaNames.length + "，Padstack：" + value.padstackNames.length + "，盲埋孔：" + value.bbVias.length });
   }).catch(function (error) {
     if (page._constraintsClosed) return;
@@ -3737,7 +3743,7 @@ function eventDatasetForRule(event) { return event && (event.currentTarget && ev
 
 function designSection(page) {
   return { "design.diffTrackWidth": "diff", "design.spacing": "spacing", "design.componentSpacing": "component",
-    "design.board": "board", "design.viaOnSmdPad": "smd" }[page.data.selectedDesignPage] || "";
+    "design.board": "board", "design.viaOnSmdPad": "smd", "design.trackLength": "length" }[page.data.selectedDesignPage] || "";
 }
 
 /** @brief 构造可编辑列；只读或请求中时关闭编辑器。 */
@@ -3771,7 +3777,7 @@ function designMatrix(page, draft, board) {
         return ((r.a === a && r.b === b) || (r.a === b && r.b === a)) && (board ||
           r.rule === page.data.spacingSelected && (page.data.spacingLayer === "all" || r.layerId === page.data.spacingLayer));
       });
-      var values = found.map(function (r) { return r.space; });
+      var values = found.map(function (r) { return r.space; }).filter(function (space) { return !board || space >= 0; });
       if (board) row["object" + b] = values.length ? Math.max.apply(null, values) : "";
       else row["object" + b] = values.length && values.every(function (v) { return v === values[0]; }) ? values[0] : "";
       row["object" + b] = ruleNumber(row["object" + b]);
@@ -3796,7 +3802,7 @@ function renderDesignRules(page, nextState) {
   var disabled = !draft || !!draft.readOnly || busy;
   Object.assign(patch, { designEditDisabled: disabled, designApplyDisabled: disabled || !page._designDirty[section],
     designReloadDisabled: busy, designHasRuleList: section === "diff" || section === "spacing",
-    designCanRename: section === "diff" });
+    designCanRename: section === "diff" || (section === "spacing" && !!(draft && draft.canManageRules)) });
   Object.assign(view.data, patch);
   if (!draft) {
     Object.assign(patch, ruleApplyState(view.data));
@@ -3837,12 +3843,16 @@ function renderDesignRules(page, nextState) {
   } else if (section === "board") {
     var matrix=designMatrix(view,draft,true);patch.designBoardRows=matrix.rows;patch.boardColumns=matrix.columns;
   } else if (section === "component") {
-    patch.designComponentSpacingRows=draft.values.map(function(r){var labels=r.title.split(" / ");return {id:r.id,fromArea:labels[0],toArea:labels[1],clearance:ruleNumber(r.value)};});
+    patch.designComponentSpacingRows=draft.values.map(function(r){var labels=r.title.split(" / ");return {id:r.id,fromArea:labels[0],toArea:labels[1],clearance:r.value < 0 ? "" : ruleNumber(r.value)};});
     patch.componentColumns=[{field:"fromArea",title:" ",width:200},{field:"toArea",title:" ",width:200},designColumn("clearance"," ",198,!disabled)];
   } else if (section === "smd") {
     patch.smdAllowedIndex=draft.values[0].value?1:0;
     patch.smdChoices=["Not Allowed","Allowed"];
     ["smdBlindIcon","smdFullyIcon","smdCenteredIcon"].forEach(function(key,index){patch[key]=partNonPassiveIcon(draft.values[index+1].value,view.data.host_theme);});
+  } else if (section === "length") {
+    var length = draft.length || {};
+    patch.trackLengthMin = length.minMm == null ? "未设置" : length.minMm + " mm";
+    patch.trackLengthMax = length.maxMm == null ? "未设置" : length.maxMm + " mm";
   }
   Object.assign(patch, ruleApplyState(Object.assign({}, view.data, patch)));
   setPageView(page, patch);
@@ -3874,7 +3884,8 @@ function requestDesignPage(page, section, save) {
     page._designDrafts[section]=value;page._designDirty[section]=false;page._designBusy[section]=false;
     page._designBase[section]=JSON.stringify(value);
     if (designSection(page) === section) renderDesignRules(page);
-    setPageView(page,{currentStatus:section+(save?" 已保存到当前工程":" 已从当前工程读取")});
+    setPageView(page,{currentStatus:section+(save?(value.savesToDraft?
+      " 已应用到工程草稿，请保存工程写入文件":" 已保存到当前工程"):" 已从当前工程读取")});
   }).catch(function(error){
     if(page._constraintsClosed)return;
     page._designBusy[section]=false;
@@ -4159,6 +4170,7 @@ function acceptConstraintRead(page, section, snapshot) {
     if (snapshot.orphanPins) note += "；" + snapshot.orphanPins + " 个引脚归属缺失或冲突，未列入";
     setPageView(page, { partReadNote: note });
   }
+  if (section === "ruleArea") setPageView(page, { ruleAreaReadNote: snapshot.writeNote || "已读取工程规则区域" });
   if (section === "nets") {
     var colorPatch = {};
     ["Spacing", "Physical", "Property", "Electrical"].forEach(function (tab) {
@@ -4709,6 +4721,7 @@ Page({
           { id: "design.via", label: "Via" },
           { id: "design.trackWidth", label: "Track width" },
           { id: "design.diffTrackWidth", label: "Diff. track width" },
+          { id: "design.trackLength", label: "Track length" },
           { id: "design.spacing", label: "Spacing" },
           { id: "design.componentSpacing", label: "Component spacing" },
           { id: "design.placement", label: "Placement", disabled: true },
@@ -4764,6 +4777,7 @@ Page({
               { id: "design.via", label: "Via" },
               { id: "design.trackWidth", label: "Track width" },
               { id: "design.diffTrackWidth", label: "Diff. track width" },
+              { id: "design.trackLength", label: "Track length" },
               { id: "design.spacing", label: "Spacing" },
               { id: "design.componentSpacing", label: "Component spacing" },
               { id: "design.placement", label: "Placement", disabled: true },
@@ -5016,7 +5030,7 @@ Page({
     viaPadRows: [], viaQualifiedRows: [], viaSpace1Rows: [], viaSpace2Rows: [], viaBbColumns: [],
     viaPadSelectedNames: [], viaSelected: "", viaBbSelected: "", viaSpaceSelected: "", viaSpace1: "", viaSpace2: "",
     showViaPadAddMenu: false, showViaPadSelectionMenu: false, viaPadMenuX: 0, viaPadMenuY: 0,
-    viaDefaultNames: [], viaDefaultIndex: -1, viaEditDisabled: true, viaApplyDisabled: true,
+    viaDefaultNames: [], viaDefaultIndex: -1, viaEditDisabled: true, viaApplyDisabled: true, viaPadManageDisabled: true,
     showViaDialog: false, viaDialogTitle: "", viaDialogError: "", viaDialogName: "",
     viaNewMode: false, viaPickMode: false, viaBbMode: false,
     viaDiameter: "0.6", viaDrill: "0.3", viaPickNames: [], viaPickIndex: 0,
@@ -5029,7 +5043,7 @@ Page({
     widthDefaultIndex: 0, widthApplyDisabled: true, widthApplyEnabled: false, widthEditDisabled: true,
     widthManageDisabled: true,
     designDiffTrackWidthRows: [], designSpacingRows: [], designComponentSpacingRows: [], designBoardRows: [],
-    diffColumns: [], spacingColumns: [], boardColumns: [], componentColumns: [],
+    diffColumns: [], spacingColumns: [], boardColumns: [], componentColumns: [], trackLengthMin: "", trackLengthMax: "",
     diffRuleRows: [], diffRuleNames: [], diffSelected: "", diffDefaultIndex: -1,
     spacingRuleRows: [], spacingLayerRows: [], spacingSelected: "", spacingLayer: "all",
     designRuleName: "", designEditDisabled: true, designApplyDisabled: true, designReloadDisabled: false,
@@ -5047,7 +5061,7 @@ Page({
     this._constraintsClosed = false;
     this._constraintEdits = {}; this._constraintAfterLoad = null; this._constraintDialog = null;
     this._designDrafts = {}; this._designBusy = {}; this._designDirty = {}; this._designBase = {};
-    ["diff", "spacing", "board", "component", "smd"].forEach((section) => requestDesignPage(this, section, false));
+    ["diff", "spacing", "board", "component", "smd", "length"].forEach((section) => requestDesignPage(this, section, false));
     requestViaRules(this, false);
     requestWidthRules(this, false);
     const onLoadStartMs = constraintsNowMs();
@@ -5175,9 +5189,14 @@ Page({
         this.setData({ widthNameError: error, currentStatus: error }); return false;
       }
       var draft = this._widthDraft;
+      if (!draft.layers.length) {
+        this.setData({ widthNameError: "工程没有可用的导电层" }); return false;
+      }
       draft.layers.forEach(function (layer) {
         // 小于 0.15 mm 的新规则同时降低最小值，保持最小值不大于默认值。
-        draft.rows.push({ rule: name, layerId: String(layer.id), defaultWidth: width, minWidth: Math.min(0.15, width), maxWidth: -1, neck: -1 });
+        var row = { rule: name, layerId: String(layer.id), defaultWidth: width, minWidth: Math.min(0.15, width), maxWidth: -1, neck: -1 };
+        if (draft.savesToDraft) row.originalRule = "";
+        draft.rows.push(row);
       });
       if (!draft.defaultRule) draft.defaultRule = name;
       this._widthDirty = true; renderWidthRules(this, name);
@@ -5189,7 +5208,12 @@ Page({
       if (!previous || !name || this.data.widthRuleNames.indexOf(name) >= 0) {
         this.setData({ currentStatus: "请输入新的、不重复的规则名称" }); return;
       }
-      this._widthDraft.rows.forEach(function (row) { if (row.rule === previous) row.rule = name; });
+      var draft = this._widthDraft;
+      draft.rows.forEach(function (row) {
+        if (row.rule !== previous) return;
+        if (draft.savesToDraft && row.originalRule == null) row.originalRule = previous;
+        row.rule = name;
+      });
       if (this._widthDraft.defaultRule === previous) this._widthDraft.defaultRule = name;
       this._widthDirty = true; renderWidthRules(this, name);
     },
@@ -7198,7 +7222,7 @@ Page({
       renderViaRules(this);
     },
     onViaPadRightClick(event) {
-      if (!this.data.showDesignVia || this.data.viaEditDisabled || this.data.showViaDialog) return;
+      if (!this.data.showDesignVia || this.data.viaPadManageDisabled || this.data.showViaDialog || this._viaDraft.deletesPadstacks === false) return;
       var detail = viaDetail(event);
       var x = detail.clientX == null ? detail.globalX : detail.clientX;
       var y = detail.clientY == null ? detail.globalY : detail.clientY;
@@ -7257,7 +7281,7 @@ Page({
       viaChanged(this);
     },
     onViaPadDelete() {
-      if (this.data.viaEditDisabled) return;
+      if (this.data.viaPadManageDisabled || this._viaDraft.deletesPadstacks === false) return;
       var selected = new Set(this.data.viaPadSelectedNames), draft = this._viaDraft;
       if (!selected.size) return;
       var referenced = new Set(draft.viaNames);
@@ -7275,13 +7299,43 @@ Page({
       viaChanged(this);
     },
     onViaNew() {
-      if (this.data.viaEditDisabled) return;
+      if (this.data.viaPadManageDisabled) return;
       this._viaDialogMode = "new";
       this.setData({ showViaDialog: true, viaNewMode: true, viaPickMode: false, viaBbMode: false,
         viaDialogTitle: "New circular through via (mm)", viaDialogName: "", viaDialogError: "" });
     },
-    onViaPadAdd() {
-      if (this.data.viaEditDisabled || this._viaPskBusy) return;
+    onViaPskSelected(event) {
+      var input = event && event.currentTarget, file = input && input.files && input.files[0];
+      if (!file || this.data.viaPadManageDisabled || this._viaPskBusy) return;
+      var page = this, draft = this._viaDraft;
+      if (!/\.psk$/i.test(file.name) || file.size > 256000) {
+        page.setData({ currentStatus: "请选择不超过 256 KB 的 PSK 文件" }); return;
+      }
+      this._viaPskBusy = true;
+      file.text().then(function (text) {
+        return page.hqa.viaRules({ operation: "psk", text: text }).then(function (value) {
+          if (page._constraintsClosed || page._viaDraft !== draft) return;
+          var name = String(value && value.name || "");
+          if (!name || draft.padstackNames.indexOf(name) >= 0 ||
+              draft.definitions.some(function (row) { return row.name === name; }))
+            throw new Error("PSK 名称为空或已存在");
+          draft.newPsk.push({ name: name, text: text });
+          draft.padstackNames.push(name);
+          page.setData({ viaPadSelectedNames: [name], currentStatus: "PSK 已加入草稿，点击 Apply 导入" });
+          viaChanged(page);
+        });
+      }).catch(function (error) {
+        if (!page._constraintsClosed) page.setData({ currentStatus: String(error && error.message || error) });
+      }).finally(function () { page._viaPskBusy = false; });
+    },
+    onViaPadAdd(event) {
+      if (this.data.viaPadManageDisabled || this._viaPskBusy) return;
+      if (this._viaDraft.importsCircularPsk) {
+        var target = event && event.currentTarget;
+        var input = target && target.parentElement && target.parentElement.querySelector(".via-psk-input");
+        if (input) { input.value = ""; input.click(); }
+        return;
+      }
       if (!this.hq || typeof this.hq.chooseFile !== "function") {
         this.setData({ currentStatus: "无法打开 PSK 文件选择器" });
         return;
@@ -7389,6 +7443,31 @@ Page({
       this._viaDraft.spaces = this._viaDraft.spaces.filter(function (row) { return row.id !== id; }); viaChanged(this);
     },
     onDesignReload() { requestDesignPage(this, designSection(this), false); },
+    onObjectRuleQuery(event) {
+      var operation = eventDatasetForRule(event).operation;
+      if (!["length", "nets", "objects"].includes(operation)) return;
+      var page = this, token = (this._objectRuleQueryToken || 0) + 1;
+      this._objectRuleQueryToken = token;
+      var query = { operation: operation, first: String(this.data.objectRuleFirst || "").trim(),
+        second: String(this.data.objectRuleSecond || "").trim(), layer: String(this.data.objectRuleLayer || "").trim() };
+      setPageView(this, { objectRuleResult: "正在查询…" });
+      this.hqa.designRules({ section: "object", operation: "read", query: query }).then(function (result) {
+        if (page._constraintsClosed || page._objectRuleQueryToken !== token) return;
+        var message = "未返回适用规则";
+        if (result.length) {
+          var lengthText = function (value) { return value == null || value <= 0 ? "未设置" : value + " mm"; };
+          message = "最小线长 " + lengthText(result.length.minMm) + "，最大线长 " + lengthText(result.length.maxMm);
+        } else if (result.spacingRules && result.spacingRules.length) {
+          message = result.spacingRules.join("、");
+        } else if (result.spacing && result.spacing.space >= 0) {
+          message = (result.spacing.ruleName ? result.spacing.ruleName + "  " : "") + result.spacing.space + " mm";
+        }
+        setPageView(page, { objectRuleResult: message });
+      }).catch(function (error) {
+        if (!page._constraintsClosed && page._objectRuleQueryToken === token)
+          setPageView(page, { objectRuleResult: String(error && error.message || error) });
+      });
+    },
     onDesignCellEdit(event) { editDesignCell(this,event); },
     onDiffSelect(event) { var d=event&&event.detail||{};this.setData({diffSelected:String(d.row&&d.row.name||""),designRuleName:""});renderDesignRules(this); },
     onSpacingSelect(event) { var d=event&&event.detail||{};this.setData({spacingSelected:String(d.row&&d.row.name||""),designRuleName:""});renderDesignRules(this); },
@@ -7412,24 +7491,38 @@ Page({
       if(!name || name.length>128 || draft.rows.some(function(r){return r.rule===name;})) {this.setData({currentStatus:"请输入唯一的规则名称（1–128 字符）"});return;}
       if(!draft.layers.length){this.setData({currentStatus:"工程没有导体层"});return;}
       draft.layers.forEach(function(layer){
-        if(section==="diff")draft.rows.push({rule:name,layerId:layer.id,defaultWidth:0.2,minWidth:0.15,maxWidth:-1,neck:-1,defaultGap:0.15,minGap:0.1,charZ:-1,neckGap:-1});
-        else for(var a=1;a<=9;a++)for(var b=a;b<=9;b++)draft.rows.push({id:"new-rule-"+name+"-"+layer.id+"-"+a+"-"+b,rule:name,layerId:layer.id,a:a,b:b,space:-1});
+        if(section==="diff"){
+          var row={rule:name,layerId:layer.id,defaultWidth:0.2,minWidth:0.15,maxWidth:-1,neck:-1,defaultGap:0.15,minGap:0.1,charZ:-1,neckGap:-1};
+          if(draft.savesToDraft)row.originalRule="";
+          draft.rows.push(row);
+        } else for(var a=1;a<=9;a++)for(var b=a;b<=9;b++)draft.rows.push({id:"new-rule-"+name+"-"+layer.id+"-"+a+"-"+b,rule:name,layerId:layer.id,a:a,b:b,space:-1});
       });
       if(section==="diff"){if(!draft.defaultRule)draft.defaultRule=name;this.setData({diffSelected:name});}
       else this.setData({spacingSelected:name});
       this.setData({designRuleName:""});designChanged(this);
     },
     onDesignRename() {
-      if(this.data.designEditDisabled || designSection(this)!=="diff")return;
-      var draft=this._designDrafts.diff,old=this.data.diffSelected,name=String(this.data.designRuleName||"").trim();
+      if(this.data.designEditDisabled || !this.data.designCanRename)return;
+      var section=designSection(this),draft=this._designDrafts[section];
+      var old=section==="diff"?this.data.diffSelected:this.data.spacingSelected,name=String(this.data.designRuleName||"").trim();
       if(!old||!name||name.length>128||draft.rows.some(function(r){return r.rule===name;})){this.setData({currentStatus:"请选择规则并输入唯一的新名称"});return;}
-      draft.rows.forEach(function(r){if(r.rule===old)r.rule=name;});if(draft.defaultRule===old)draft.defaultRule=name;
-      this.setData({diffSelected:name,designRuleName:""});designChanged(this);
+      draft.rows.forEach(function(r){
+        if(r.rule!==old)return;
+        if(section==="diff" && draft.savesToDraft && r.originalRule==null)r.originalRule=old;
+        r.rule=name;
+      });
+      if(draft.defaultRule===old)draft.defaultRule=name;
+      if(section==="spacing")draft.values.forEach(function(value){if(value.value===old)value.value=name;});
+      var patch={designRuleName:""};
+      patch[section==="diff"?"diffSelected":"spacingSelected"]=name;
+      this.setData(patch);designChanged(this);
     },
     onDesignDelete() {
-      if(this.data.designEditDisabled || designSection(this)!=="diff")return;
-      var draft=this._designDrafts.diff,name=this.data.diffSelected;
-      if(!name||name===draft.defaultRule){this.setData({currentStatus:"请先选择其他默认规则，再删除此规则"});return;}
+      if(this.data.designEditDisabled || !this.data.designCanRename)return;
+      var section=designSection(this),draft=this._designDrafts[section],name=section==="diff"?this.data.diffSelected:this.data.spacingSelected;
+      if(!name||name===draft.defaultRule||(section==="spacing"&&draft.values.some(function(value){return value.value===name;}))){
+        this.setData({currentStatus:"请先切换或清除默认规则，再删除此规则"});return;
+      }
       draft.rows=draft.rows.filter(function(r){return r.rule!==name;});designChanged(this);
     },
     onApply() {
