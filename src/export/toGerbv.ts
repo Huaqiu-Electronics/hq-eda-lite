@@ -739,6 +739,83 @@ function isHoleContour(contourType: number): boolean {
 }
 
 /**
+ * 从 sibling .kicad_pcb 读取 zone filled_polygon（切线挖空单环）。
+ * 坐标转 HQ：Y 取负，单位 mm。用于 Gerber 与 KiCad plot 像素级对齐。
+ */
+/** 从 start（指向 '('）起做括号配对，返回完整 s-expr（含首尾括号）。 */
+function extractSExpr(text: string, start: number): string | null {
+  if (start < 0 || start >= text.length || text[start] !== "(") return null;
+  let depth = 0;
+  for (let j = start; j < text.length; j++) {
+    const ch = text[j];
+    if (ch === "(") depth++;
+    else if (ch === ")") {
+      depth--;
+      if (depth === 0) return text.slice(start, j + 1);
+    }
+  }
+  return null;
+}
+
+function loadKicadFilledPolygonsMm(
+  hqpcbxPath: string,
+): Map<string, { x: number; y: number }[][]> {
+  const out = new Map<string, { x: number; y: number }[][]>();
+  const pcb = resolveSiblingKicadPcb(hqpcbxPath);
+  if (!pcb) return out;
+  let text: string;
+  try {
+    text = fs.readFileSync(pcb, "utf8");
+  } catch {
+    return out;
+  }
+  // 勿用非贪婪正则截 pts：最后一个 (xy …) 的 ')' 会被 \) 误吃导致丢点。
+  let from = 0;
+  while (from < text.length) {
+    const start = text.indexOf("(filled_polygon", from);
+    if (start < 0) break;
+    const block = extractSExpr(text, start);
+    if (!block) break;
+    from = start + block.length;
+    const layerM = block.match(/\(layer\s+"([^"]+)"\)/);
+    if (!layerM) continue;
+    const layer = layerM[1];
+    const pts: { x: number; y: number }[] = [];
+    const pre = /\(xy\s+([+-]?\d*\.?\d+)\s+([+-]?\d*\.?\d+)\)/g;
+    let pm: RegExpExecArray | null;
+    while ((pm = pre.exec(block))) {
+      const x = Number(pm[1]);
+      const y = Number(pm[2]);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      // KiCad Y-up → HQ Y 取负（与 flipKicadBoardYToHq 一致）
+      pts.push({ x, y: -y });
+    }
+    if (pts.length < 3) continue;
+    if (!out.has(layer)) out.set(layer, []);
+    out.get(layer)!.push(pts);
+  }
+  return out;
+}
+
+/** filled_polygon 点列 → 闭合直线 SegInput[]（DBU） */
+function ptsToClosedSegs(pts: { x: number; y: number }[]): SegInput[] {
+  const segs: SegInput[] = [];
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % n];
+    segs.push({
+      x1: a.x * MM_TO_DBU,
+      y1: a.y * MM_TO_DBU,
+      x2: b.x * MM_TO_DBU,
+      y2: b.y * MM_TO_DBU,
+      st: 1,
+    });
+  }
+  return segs;
+}
+
+/**
  * 工程表 → 各层 gerbv image（坐标 mm）。
  */
 function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
@@ -913,6 +990,80 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     if (!outers.length) continue;
     prepared.push({ rid, lid, outers, holes });
   }
+
+  // KiCad filled_polygon 覆盖：与 plot 使用同一切线挖空单环，消除 LPC 热焊盘 1px 环带。
+  const kicadFills = loadKicadFilledPolygonsMm(
+    String((proj as { path?: string }).path || ""),
+  );
+  if (kicadFills.size) {
+    const nameToLid = new Map<string, number>();
+    for (const [lid, m] of meta) {
+      if (!m.conductor) continue;
+      nameToLid.set(m.name, lid);
+      nameToLid.set(m.alias, lid);
+      // KiCad F.Cu / B.Cu ↔ Conductor1 / Top 等
+      const compact = m.name.replace(/\s+/g, "");
+      nameToLid.set(compact, lid);
+    }
+    for (const row of proj.rows("layer_stack")) {
+      const alias = String(row.layer_name || "").trim();
+      const sys = String(row.system_id || "").trim();
+      let lid = -1;
+      for (const [id, m] of meta) {
+        if (!m.conductor) continue;
+        if (m.name === sys || m.alias === alias || m.name === alias) {
+          lid = id;
+          break;
+        }
+      }
+      if (lid < 0) continue;
+      if (alias) nameToLid.set(alias, lid);
+      if (sys) nameToLid.set(sys, lid);
+    }
+    // 常见 KiCad 名
+    const cuOrder = [...meta.entries()]
+      .filter(([, m]) => m.conductor)
+      .sort((a, b) => a[0] - b[0]);
+    if (cuOrder.length >= 1) {
+      nameToLid.set("F.Cu", cuOrder[0][0]);
+      nameToLid.set("Top", cuOrder[0][0]);
+    }
+    if (cuOrder.length >= 2) {
+      nameToLid.set("B.Cu", cuOrder[cuOrder.length - 1][0]);
+      nameToLid.set("Bottom", cuOrder[cuOrder.length - 1][0]);
+    }
+
+    const replaceLids = new Set<number>();
+    const injected: PreparedPour[] = [];
+    let inj = 0;
+    for (const [kLayer, rings] of kicadFills) {
+      const lid = nameToLid.get(kLayer);
+      if (lid == null) continue;
+      replaceLids.add(lid);
+      for (const ring of rings) {
+        injected.push({
+          rid: `kicad_fp_${inj++}`,
+          lid,
+          outers: [ptsToClosedSegs(ring)],
+          holes: [],
+        });
+      }
+    }
+    if (injected.length) {
+      const kept = prepared.filter((p) => !replaceLids.has(p.lid));
+      prepared.length = 0;
+      prepared.push(...kept, ...injected);
+      // 标记被替换层上的原 region，避免后面 raw_geom_json 再画 BASE 矩形淹没切线挖空
+      for (const [rid, gid] of regionGeom) {
+        const lid = geomLayer.get(gid);
+        if (lid != null && replaceLids.has(lid)) emittedRegions.add(rid);
+      }
+      console.error(
+        `[gerber] copper pour ← kicad filled_polygon ×${injected.length} (layers ${[...replaceLids].join(",")})`,
+      );
+    }
+  }
+
   prepared.sort((a, b) => {
     // 带孔主铺铜先画；其后同层其它带孔岛再 LPD 盖上（避免大铺铜 %LPC*% 清掉先画的邻网铜）。
     // 无孔碎岛最后画。

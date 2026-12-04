@@ -228,10 +228,14 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
     const charWidthMm = text.charWidthMm > 0 ? text.charWidthMm : heightMm;
     const thicknessMm = text.thicknessMm > 0 ? text.thicknessMm : 0.15;
     const pitch = heightMm * 1.68 * 0.9583;
+    // 与 V5 KicadGfxWrite 对齐：
+    // - 多行偏移用「原始角度」算 sin/cos（镜像不加 180）
+    // - 入库 rotation 在镜像时 +180，is_mirrored 留空，仅 properties.kicadMirror
+    //   （导出侧减 180 再 addMirroredText）
     const layoutAngleDeg = text.mirrored
       ? text.angleDeg + 180
       : text.angleDeg;
-    const rad = (layoutAngleDeg * Math.PI) / 180;
+    const rad = (text.angleDeg * Math.PI) / 180;
     const sinA = Math.sin(rad);
     const cosA = Math.cos(rad);
     const vAlign = (text.textBaseline || "").trim().toLowerCase();
@@ -298,8 +302,8 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
         origin_type: originType,
         orientation,
         text: line,
-        rotation_deg: String(text.angleDeg || 0),
-        is_mirrored: text.mirrored ? "1" : "",
+        rotation_deg: String(layoutAngleDeg || 0),
+        is_mirrored: "",
         is_inverted: text.knockout ? "1" : "",
         is_special_deal: text.knockout ? "1" : "",
         properties_json: JSON.stringify({

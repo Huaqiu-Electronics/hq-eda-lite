@@ -85,22 +85,26 @@ function parseArcNode(node: KicadNode): KicadArc | null {
   };
 }
 
+function readFilled(node: KicadNode): boolean {
+  const fill = child(node, "fill");
+  return (
+    !!fill &&
+    (atomAt(fill, 1) === "yes" ||
+      atomAt(fill, 1) === "solid" ||
+      atomAt(fill, 1) === "true")
+  );
+}
+
 function parseCircleNode(node: KicadNode): KicadCircle | null {
   const center = readXy(node, "center");
   const end = readXy(node, "end");
   if (!center || !end) return null;
-  const fill = child(node, "fill");
-  const filled =
-    !!fill &&
-    (atomAt(fill, 1) === "yes" ||
-      atomAt(fill, 1) === "solid" ||
-      atomAt(fill, 1) === "true");
   return {
     cxMm: center.x,
     cyMm: center.y,
     radiusMm: Math.hypot(end.x - center.x, end.y - center.y),
     widthMm: readStrokeWidth(node, 0.15),
-    filled,
+    filled: readFilled(node),
     layer: readLayer(node) || prop1(node, "layer"),
     ownerRef: "",
   };
@@ -408,15 +412,10 @@ function addFpGraphics(board: KicadBoard, fp: KicadNode, ownerRef: string) {
   for (const gr of children(fp, "fp_poly")) {
     const pts = readPts(gr);
     if (pts.length < 3) continue;
-    const fill = child(gr, "fill");
     board.polys.push({
       pts,
       widthMm: readStrokeWidth(gr, 0.12),
-      filled:
-        !!fill &&
-        (atomAt(fill, 1) === "yes" ||
-          atomAt(fill, 1) === "solid" ||
-          atomAt(fill, 1) === "true"),
+      filled: readFilled(gr),
       layer: readLayer(gr) || prop1(gr, "layer"),
       ownerRef,
     });
@@ -433,7 +432,7 @@ function addFpGraphics(board: KicadBoard, fp: KicadNode, ownerRef: string) {
         { xMm: s.x, yMm: e.y },
       ],
       widthMm: readStrokeWidth(gr, 0.12),
-      filled: false,
+      filled: readFilled(gr),
       layer: readLayer(gr) || prop1(gr, "layer"),
       ownerRef,
     });
@@ -873,15 +872,10 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
   for (const gr of children(root, "gr_poly")) {
     const pts = readPts(gr);
     if (pts.length < 3) continue;
-    const fill = child(gr, "fill");
     board.polys.push({
       pts,
       widthMm: readStrokeWidth(gr, 0.12),
-      filled:
-        !!fill &&
-        (atomAt(fill, 1) === "yes" ||
-          atomAt(fill, 1) === "solid" ||
-          atomAt(fill, 1) === "true"),
+      filled: readFilled(gr),
       layer: readLayer(gr) || prop1(gr, "layer"),
       ownerRef: "",
     });
@@ -898,7 +892,7 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
         { xMm: s.x, yMm: e.y },
       ],
       widthMm: readStrokeWidth(gr, 0.12),
-      filled: false,
+      filled: readFilled(gr),
       layer: readLayer(gr) || prop1(gr, "layer"),
       ownerRef: "",
     });
