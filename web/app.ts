@@ -17,6 +17,8 @@ type OutlineItem = {
 type CopperItem = {
   points?: Pt2[];
   layer_id?: number;
+  region_id?: string | number;
+  hole?: boolean;
 };
 
 type SegItem = {
@@ -224,19 +226,28 @@ function paint(): void {
     ctx.stroke();
   }
 
+  const copperRegions = new Map<string | number | CopperItem, CopperItem[]>();
   for (const c of scene.coppers || []) {
-    const pts = c.points || [];
-    if (pts.length < 3) continue;
+    const key = c.region_id == null ? c : `${c.layer_id}:${c.region_id}`;
+    if (!copperRegions.has(key)) copperRegions.set(key, []);
+    copperRegions.get(key)!.push(c);
+  }
+  for (const rings of copperRegions.values()) {
+    const outer = rings.find(ring => !ring.hole && (ring.points?.length || 0) >= 3);
+    if (!outer) continue;
     ctx.beginPath();
-    const p0 = worldToScreen(pts[0][0], pts[0][1]);
-    ctx.moveTo(p0.x, p0.y);
-    for (let i = 1; i < pts.length; i++) {
-      const p = worldToScreen(pts[i][0], pts[i][1]);
-      ctx.lineTo(p.x, p.y);
+    for (const ring of rings) {
+      const points = ring.points || [];
+      if (points.length < 3) continue;
+      for (const [index, [x, y]] of points.entries()) {
+        const p = worldToScreen(x, y);
+        if (index === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      }
+      ctx.closePath();
     }
-    ctx.closePath();
-    ctx.fillStyle = layerColor(c.layer_id) + "55";
-    ctx.fill();
+    ctx.fillStyle = layerColor(outer.layer_id) + "55";
+    ctx.fill("evenodd");
   }
 
   for (const t of scene.traces || []) {

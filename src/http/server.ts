@@ -35,6 +35,7 @@ import { parseCircularPsk } from "../service/viaPadstacks";
 import { applyAdditionalRules, readAdditionalRules, type AdditionalRuleSection } from "../service/additionalDesignRules";
 import { applyConstraintChanges, readConstraintSnapshot } from "../service/constraintSnapshots";
 import { readConstraintParts, readObjectRule, readRuleAreas } from "../service/constraintReadViews";
+import { repourSolidCopper } from "../service/copper/repour";
 import { buildOpenApi, sampleBoardPath, sampleSchPath } from "./openapi";
 import {
   resolveSwaggerUiDir,
@@ -269,6 +270,7 @@ class LiteServer {
       return this.handleKicadSchImport(req, res);
     }
     if (p === "/api/pcb/save") return this.handlePcbSave(req, res, u);
+    if (p === "/api/pcb/copper/repour") return this.handleCopperRepour(req, res, u);
     if (p === "/api/pcb/rules/width") return this.handleDesignRules(req, res, u, "width");
     if (p === "/api/pcb/rules/diff") return this.handleDesignRules(req, res, u, "diff");
     if (p === "/api/pcb/rules/spacing") return this.handleDesignRules(req, res, u, "spacing");
@@ -946,6 +948,40 @@ class LiteServer {
       const payload = await readJSON(req) as { text?: unknown } | null;
       const pad = parseCircularPsk(payload?.text);
       writeJSON(res, { ok: true, name: pad.name });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /** 重铺当前可编辑会话中的单个实心铜区，并将结果纳入工程草稿历史。 */
+  private async handleCopperRepour(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+    if (req.method !== "GET" && req.method !== "POST") {
+      writeJSON(res, { ok: false, error: "method not allowed" }, 405);
+      return;
+    }
+    try {
+      const sid = url.searchParams.get("session") || "";
+      if (!sid) throw boardError(400, "session is required");
+      const rec = this.requireEditableSession(sid);
+      const source = rec.board;
+      if (path.extname(source).toLowerCase() !== ".hqpcbx")
+        throw boardError(403, "铺铜仅支持 .hqpcbx 工程会话");
+      if (req.method === "GET") {
+        const zones = this.sessions!.documents.readDatabase(source, db => db.prepare(`
+          SELECT CAST(id AS TEXT) AS id, figure_name AS name, CAST(layer_id AS TEXT) AS layer
+          FROM copper_pour AS p WHERE shape_type=1 AND NOT EXISTS (
+            SELECT 1 FROM copper_pour other WHERE other.layer_id=p.layer_id AND other.id<>p.id
+          ) ORDER BY layer_id, id
+        `).all());
+        writeJSON(res, { ok: true, zones });
+        return;
+      }
+      const body = await readJSON(req) as { pourId?: unknown } | null;
+      const pourId = body?.pourId;
+      if (typeof pourId !== "string") throw boardError(400, "铜区 ID 必须为字符串");
+      const result = await this.applyBoardMutation(rec, "board.copper.repour",
+        documents => documents.editDatabase(source, db => repourSolidCopper(db, pourId)), source);
+      writeJSON(res, { ok: true, ...result });
     } catch (error) {
       this.writeBoardError(res, error);
     }

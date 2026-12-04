@@ -2097,6 +2097,15 @@ export function createWebJsPluginHost(opts) {
     return constraintsStarted
   }
 
+  async function startCopperRepour() {
+    if (frozen) throw new Error('webJsPlugin frozen')
+    const command = 'builtin.area_figure.repour'
+    if (!commandCbs.has(command)) await loadJsPlugin('builtin.area_figure')
+    const callback = commandCbs.get(command)
+    if (typeof callback?.fn !== 'function') throw new Error('Copper repour command is unavailable')
+    return callback.fn([])
+  }
+
   function getViewGray() {
     return !!viewGray
   }
@@ -2107,6 +2116,7 @@ export function createWebJsPluginHost(opts) {
     startObjectBrowser,
     startLayerStack,
     startConstraints,
+    startCopperRepour,
     freeze,
     isStarted,
     isPropertyStarted,

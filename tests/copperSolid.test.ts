@@ -1,0 +1,322 @@
+import assert from "node:assert/strict";
+import fs, { readFileSync } from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { dbu } from "../src/board/boardEdit";
+import { closeOpenedProject, openHqpcbxFile } from "../orm/openHqpcbxProject";
+import { loadProject } from "../orm";
+import { distPointToSegment } from "../src/board/trackGeometry";
+import { calculateSolidCopper, type CopperPoint } from "../src/board/copper/solid";
+import { previewSolidCopper, previewSolidCopperTracks } from "../src/service/copper/solidPreview";
+import { prepareCopperInput } from "../src/service/copper/input";
+import { LiteServer } from "../src/http/server";
+import { SessionHub } from "../src/session/hub";
+import { boardToCloud, projectToBoardItems } from "../src/scene/fromProject";
+import { resolvePluginsRoot } from "../src/infra/paths";
+
+function rectangle(x1: number, y1: number, x2: number, y2: number) {
+  return {
+    outer: [[x1, y1], [x2, y1], [x2, y2], [x1, y2]].map(([x, y]) => ({ X: dbu(x), Y: dbu(y) })),
+    holes: [],
+  };
+}
+
+function insertAreaRing(db: DatabaseSync, contourId: number, seed: number, ring: CopperPoint[]) {
+  const insert = db.prepare(`
+    INSERT INTO area_figure_segment(id,contour_id,seq_no,x1,y1,x2,y2) VALUES(?,?,?,?,?,?,?)
+  `);
+  for (const [i, start] of ring.entries()) {
+    const end = ring[(i + 1) % ring.length];
+    insert.run(seed + i, contourId, i, start.X, start.Y, end.X, end.Y);
+  }
+}
+
+test("repour command writes ACTUAL to the draft, supports undo and saves a reopenable board", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lite-copper-repour-"));
+  const file = path.join(dir, "board.hqpcbx");
+  const original = readFileSync("samples/copper_solid_compare.hqpcbx", "utf8");
+  fs.writeFileSync(file, original);
+  const sessions = new SessionHub({ mode: "multi", baseUrl: "http://127.0.0.1" });
+  const lite = new LiteServer({ assets: path.resolve("pcbview"), plugins: resolvePluginsRoot(), sessions });
+  const server = http.createServer((req, res) => {
+    lite.dispatch(req, res).catch(error => { res.statusCode = 500; res.end(String(error)); });
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const post = async (route: string, body: unknown = {}) => {
+    const response = await fetch(`http://127.0.0.1:${address.port}${route}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    return { status: response.status, result: await response.json() };
+  };
+  try {
+    const opened = await post("/api/pcb/open", { path: file });
+    assert.equal(opened.result.ok, true, JSON.stringify(opened.result));
+    const session = opened.result.session.id;
+    const readCopperScene = async () => {
+      const response = await fetch(`http://127.0.0.1:${address.port}/api/pcb/scene?session=${session}`);
+      assert.equal(response.status, 200);
+      return (await response.text()).trim().split("\n").flatMap(line => {
+        const chunk = JSON.parse(line);
+        return chunk.part === "coppers" ? chunk.coppers : [];
+      });
+    };
+    assert.deepEqual(await readCopperScene(), []);
+    const id = sessions.documents.readDatabase(file, db =>
+      String(db.prepare("SELECT CAST(id AS TEXT) AS id FROM copper_pour").get()?.id));
+    const route = `/api/pcb/copper/repour?session=${session}`;
+    const listing = await fetch(`http://127.0.0.1:${address.port}${route}`);
+    assert.equal(listing.status, 200);
+    assert.deepEqual((await listing.json()).zones.map(zone => zone.id), [id]);
+    const pluginEntry = await fetch(`http://127.0.0.1:${address.port}/api/plugins`);
+    assert.ok((await pluginEntry.json()).plugins.some(plugin => plugin.id === "builtin.area_figure"));
+    const pluginScript = await fetch(`http://127.0.0.1:${address.port}/api/plugins/builtin.area_figure/main.js`);
+    assert.match(await pluginScript.text(), /openCopperRepourPanel/);
+    const first = await post(route, { pourId: id });
+    assert.equal(first.status, 200, JSON.stringify(first.result));
+    assert.equal(first.result.islands, 1);
+    assert.equal(first.result.holes, 3);
+    const copperScene = await readCopperScene();
+    assert.equal(copperScene.filter(ring => !ring.hole).length, 1);
+    assert.equal(copperScene.filter(ring => ring.hole).length, 3);
+    assert.equal(new Set(copperScene.map(ring => ring.region_id)).size, 1);
+    assert.equal(readFileSync(file, "utf8"), original);
+    const countActual = () => sessions.documents.readDatabase(file, db =>
+      Number(db.prepare("SELECT count(*) AS n FROM copper_pour_geometry WHERE geom_role='ACTUAL'").get()?.n));
+    assert.equal(countActual(), 1);
+    assert.equal((await post(`/api/session/${session}/undo`)).status, 200);
+    assert.equal(countActual(), 0);
+    assert.deepEqual(await readCopperScene(), []);
+    assert.equal((await post(`/api/session/${session}/redo`)).status, 200);
+    assert.equal(countActual(), 1);
+    assert.deepEqual(await readCopperScene(), copperScene);
+    assert.equal((await post(route, { pourId: "999" })).status, 404);
+    assert.equal(countActual(), 1);
+    const second = await post(route, { pourId: id });
+    assert.equal(second.status, 200, JSON.stringify(second.result));
+    assert.equal(second.result.generation, first.result.generation + 1);
+    assert.equal(countActual(), 1);
+    assert.equal((await post("/api/pcb/save", { session })).status, 200);
+    closeOpenedProject(file);
+    const saved = openHqpcbxFile(file);
+    assert.ok(saved.ok && saved.database, saved.detail || "无法重新读取已保存的铜区");
+    const actual = saved.database.prepare(`
+      SELECT CAST(g.id AS TEXT) AS id, g.source_rev, g.generation, g.fill_state, count(c.id) AS contours
+      FROM copper_pour_geometry g JOIN copper_pour_region r ON r.geometry_id=g.id
+      JOIN copper_pour_contour c ON c.region_id=r.id WHERE g.geom_role='ACTUAL' GROUP BY g.id
+    `).get();
+    assert.equal(actual?.id, second.result.geometryId);
+    assert.equal(Number(actual?.fill_state), 2);
+    assert.equal(Number(actual?.contours), 4);
+    assert.equal(Number(actual?.generation), second.result.generation);
+    assert.equal(Number(actual?.source_rev), second.result.sourceRevision);
+    saved.database.close();
+    const savedProject = loadProject(file);
+    const savedCopper = boardToCloud(projectToBoardItems(savedProject)).coppers;
+    assert.deepEqual(savedCopper.map(({ points, hole }) => ({ points, hole })),
+      copperScene.map(({ points, hole }) => ({ points, hole })));
+    const staleProject = {
+      ...savedProject,
+      rows(name: string) {
+        const rows = savedProject.rows(name);
+        return name === "copper_pour_geometry"
+          ? rows.map(row => row.geom_role === "BASE" ? { ...row, source_rev: String(+row.source_rev + 1) } : row)
+          : rows;
+      },
+    };
+    assert.deepEqual(boardToCloud(projectToBoardItems(staleProject)).coppers, []);
+  } finally {
+    sessions.close(sessions.currentId);
+    closeOpenedProject(file);
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    fs.unlinkSync(file);
+    fs.rmdirSync(dir);
+  }
+});
+
+test("opens the comparison board and measures all three obstacle gaps", (t) => {
+  const opened = openHqpcbxFile("samples/copper_solid_compare.hqpcbx");
+  assert.ok(opened.ok && opened.database, opened.detail || "无法打开铺铜对照板");
+  const db = opened.database;
+  try {
+    const id = String(db.prepare("SELECT CAST(id AS TEXT) AS id FROM copper_pour").get()?.id);
+    const input = prepareCopperInput(db, id);
+    const result = previewSolidCopper(db, id);
+    assert.equal(result.islands.length, 1);
+    assert.equal(result.islands[0].holes.length, 3);
+    assert.equal(input.trackObstacles.length, 1);
+    assert.equal(input.padObstacles.length, 1);
+    assert.equal(input.viaObstacles.length, 1);
+    const [track] = input.trackObstacles;
+    const sx = Number(track.x1_mm);
+    const tx = Number(track.x2_mm);
+    const y = Number(track.y1_mm);
+    const { pad } = input.padObstacles[0];
+    const [via] = input.viaObstacles;
+    const distances = [Infinity, Infinity, Infinity];
+    for (const hole of result.islands[0].holes) {
+      for (const [i, p] of hole.entries()) {
+        const q = hole[(i + 1) % hole.length];
+        const trackDistance = Math.min(
+          distPointToSegment(p.X, p.Y, sx, y, tx, y),
+          distPointToSegment(sx, y, p.X, p.Y, q.X, q.Y),
+          distPointToSegment(tx, y, p.X, p.Y, q.X, q.Y),
+        );
+        distances[0] = Math.min(distances[0], trackDistance - Number(track.width_dbu) / 2);
+        distances[1] = Math.min(distances[1], Math.hypot(
+          Math.max(0, Math.abs(p.X - pad.x) - pad.w / 2), Math.max(0, Math.abs(p.Y - pad.y) - pad.h / 2),
+        ));
+        distances[2] = Math.min(distances[2],
+          distPointToSegment(via.x, via.y, p.X, p.Y, q.X, q.Y) - via.diameterDbu / 2);
+      }
+    }
+    assert.ok(distances.every(gap => gap >= dbu(0.2) && gap <= dbu(0.201)), String(distances));
+    t.diagnostic(`track, pad, via gaps (mm): ${distances.map(gap => (gap / dbu(1)).toFixed(6)).join(", ")}`);
+  } finally {
+    db.close();
+  }
+});
+
+test("changing the spacing rule moves the solid copper edge", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(readFileSync("orm/generated/HQPCBLite_Table_Initialization.sql", "utf8"));
+    db.exec(`
+      INSERT INTO constraint_net(id, netname, diffnetspace) VALUES (1,'GND','zone'),(2,'VCC','');
+      INSERT INTO designrule_space(id,object1,object2,space,layer,rulename) VALUES(1,1,2,0.50,0,'zone');
+      INSERT INTO copper_pour(id,layer_id,net_id) VALUES(21,0,1);
+      INSERT INTO copper_pour_geometry(id,pour_id,geom_role,source_rev) VALUES(31,21,'BASE',5);
+      INSERT INTO copper_pour_region(id,geometry_id) VALUES(41,31);
+      INSERT INTO copper_pour_contour(id,region_id,contour_type,is_closed) VALUES(51,41,1,1);
+    `);
+    const insertEdge = db.prepare(`
+      INSERT INTO copper_pour_segment(id,contour_id,seq_no,x1,y1,x2,y2) VALUES(?,51,?,?,?,?,?)
+    `);
+    const corners = [[0, 0], [10, 0], [10, 10], [0, 10]];
+    for (const [i, start] of corners.entries())
+      insertEdge.run(i + 1, i, ...[...start, ...corners[(i + 1) % corners.length]].map(dbu));
+    const insertTrack = db.prepare(`
+      INSERT INTO trace_segment(id,layer_id,x1_mm,y1_mm,x2_mm,y2_mm,width_mm,raw_geom_json)
+      VALUES(?,?,?,?,?,?,?,?)
+    `);
+    insertTrack.run(61, 0, dbu(3), dbu(5), dbu(7), dbu(5), dbu(0.2), '{"netId":"2"}');
+    insertTrack.run(62, 1, dbu(3), dbu(8), dbu(7), dbu(8), dbu(0.2), '{"netId":"2"}');
+    insertTrack.run(63, 0, dbu(3), dbu(2), dbu(7), dbu(2), dbu(0.2), '{"netId":"1"}');
+
+    const measure = () => {
+      const result = previewSolidCopperTracks(db, "21");
+      assert.equal(result.sourceRevision, 5);
+      assert.equal(result.islands.length, 1);
+      assert.equal(result.islands[0].holes.length, 1);
+      const hole = result.islands[0].holes[0];
+      return (Math.max(...hole.map(point => point.Y)) - dbu(5.1)) / dbu(1);
+    };
+    const first = measure();
+    db.exec("UPDATE designrule_space SET space=0.80 WHERE id=1");
+    const second = measure();
+    assert.ok(first >= 0.50 && first <= 0.5003, String(first));
+    assert.ok(second >= 0.80 && second <= 0.8003, String(second));
+    assert.ok(Math.abs(second - first - 0.3) < 0.00001);
+    db.exec(`
+      INSERT INTO layer(id,layer_id,is_conductor,conductor_index) VALUES (1,0,1,0),(2,1,1,1);
+      UPDATE copper_pour SET raw_geom_json='{"min_thickness":["0.2"]}' WHERE id=21;
+      INSERT INTO area_figure(id,layer_id,usage_raw,raw_geom_json) VALUES
+        (101,3000,'Edge.Cuts',''),(102,5000,'F.Cu','{"keepoutRules":"copperpour=not_allowed"}');
+      INSERT INTO area_figure_contour(id,area_figure_id) VALUES (201,101),(202,102);
+    `);
+    insertAreaRing(db, 201, 301, rectangle(0.5, 0.5, 9.5, 9.5).outer);
+    insertAreaRing(db, 202, 401, rectangle(2, 2, 3, 3).outer);
+    const full = previewSolidCopper(db, "21");
+    assert.equal(full.islands.length, 1);
+    assert.equal(full.islands[0].holes.length, 2);
+    assert.equal(Math.min(...full.islands[0].outer.map(point => point.X)), dbu(0.5));
+    assert.equal(Math.max(...full.islands[0].outer.map(point => point.X)), dbu(9.5));
+    assert.ok(full.islands[0].holes.some(hole =>
+      Math.min(...hole.map(point => point.X)) <= dbu(2) &&
+      Math.max(...hole.map(point => point.X)) >= dbu(3) &&
+      Math.max(...hole.map(point => point.Y)) < dbu(4)));
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM copper_pour_geometry WHERE geom_role='ACTUAL'").get()?.n, 0);
+  } finally {
+    db.close();
+  }
+});
+
+test("minimum copper width removes a narrow neck and retains pad clearance", () => {
+  const outline = [[0,0], [4,0], [4,1.9], [6,1.9], [6,0], [10,0],
+    [10,4], [6,4], [6,2.1], [4,2.1], [4,4], [0,4]];
+  const input = {
+    base: [{ outer: outline.map(([x, y]) => ({ X: dbu(x), Y: dbu(y) })), holes: [] }],
+    board: [rectangle(-1, -1, 11, 5)],
+    keepouts: [],
+    tracks: [],
+    pads: [{
+      center: { X: dbu(2), Y: dbu(2) }, widthDbu: dbu(1), heightDbu: dbu(1),
+      shape: "circle" as const, angleDeg: 0, clearanceDbu: dbu(0.3),
+    }],
+  };
+  assert.equal(calculateSolidCopper({ ...input, minWidthDbu: 0 }).length, 1);
+  const opened = calculateSolidCopper({ ...input, minWidthDbu: dbu(0.5) });
+  assert.equal(opened.length, 2);
+  const left = opened.find(island => island.holes.length === 1);
+  assert.ok(left);
+  assert.ok(Math.min(...left.holes[0].map(point => point.X)) <= dbu(1.2));
+  assert.ok(Math.max(...left.holes[0].map(point => point.X)) >= dbu(2.8));
+  assert.deepEqual(calculateSolidCopper({
+    ...input, keepouts: [rectangle(-1, -1, 11, 5)], minWidthDbu: dbu(0.5),
+  }), []);
+});
+
+test("prepares board and keepout contours and resolves layer-specific pad and via clearances", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(readFileSync("orm/generated/HQPCBLite_Table_Initialization.sql", "utf8"));
+    db.exec(`
+      INSERT INTO layer(id,layer_id,is_conductor,conductor_index) VALUES (1,0,1,0),(2,1,1,1);
+      INSERT INTO constraint_net(id,netname,diffnetspace) VALUES (1,'GND','zone'),(2,'VCC','');
+      INSERT INTO designrule_space(id,object1,object2,space,layer,rulename) VALUES
+        (1,2,6,0.31,0,'zone'),(2,2,3,0.42,0,'zone');
+      INSERT INTO copper_pour(id,layer_id,net_id) VALUES(21,0,1);
+      INSERT INTO copper_pour_geometry(id,pour_id,geom_role) VALUES(31,21,'BASE');
+      INSERT INTO copper_pour_region(id,geometry_id) VALUES(41,31);
+      INSERT INTO copper_pour_contour(id,region_id,ring_data) VALUES(51,41,x'0102');
+      INSERT INTO area_figure(id,layer_id,usage_raw,raw_geom_json) VALUES
+        (101,3000,'Edge.Cuts',''),
+        (102,5000,'F.Cu','{"keepoutRules":"copperpour=not_allowed"}'),
+        (103,5000,'B.Cu','{"keepoutRules":"copperpour=not_allowed"}'),
+        (104,5000,'*.Cu','{"keepoutRules":"tracks=not_allowed;copperpour=allowed"}');
+      INSERT INTO area_figure_contour(id,area_figure_id,contour_type) VALUES
+        (201,101,1),(202,101,2),(203,102,1);
+      INSERT INTO area_figure_segment(id,contour_id,segment_type,x1,y1,x2,y2,cx,cy,radius,clockwise) VALUES
+        (301,201,2,0,0,10,0,5,0,5,1),(302,202,1,1,1,2,1,0,0,0,0),(303,203,1,4,4,5,4,0,0,0,0);
+      INSERT INTO symbol_pin_def(id,padstack_def_id) VALUES (400,500),(401,501);
+      INSERT INTO component_pin(id,symbol_pin_def_id,net_id,abs_x_mm,abs_y_mm,layer_from_id,layer_to_id) VALUES
+        (410,400,2,1000000,2000000,0,0),(411,400,1,2000000,2000000,0,0),
+        (412,401,2,3000000,2000000,1,1);
+      INSERT INTO via(id,net_id,padstackdef_id,x_mm,y_mm,layer_from_id,layer_to_id) VALUES
+        (420,2,502,4000000,5000000,0,1),(421,1,502,4000000,5000000,0,1),
+        (422,2,502,4000000,5000000,1,1);
+      INSERT INTO object_node(id,object_id,parent_node_id) VALUES
+        (1,500,0),(2,501,0),(3,502,0),(4,510,1),(5,511,2),(6,512,3),(7,513,3);
+      INSERT INTO pad_geometry(id,layer_id,pad_use_type,shape_class,width_mm,height_mm) VALUES
+        (510,0,1,'rect',900000,500000),(511,1,1,'rect',900000,500000),
+        (512,0,1,'circle',600000,600000),(513,1,1,'circle',800000,800000);
+    `);
+    const input = prepareCopperInput(db, "21");
+    assert.deepEqual(input.boardOutlines.map(area => area.id), ["101"]);
+    assert.deepEqual(input.boardOutlines[0].rings.map(ring => ring.role), [1, 2]);
+    assert.equal(input.boardOutlines[0].rings[0].segments[0].radius, 5);
+    assert.deepEqual(input.keepouts.map(area => area.id), ["102"]);
+    assert.deepEqual(input.padObstacles.map(({ id, pad, clearanceDbu }) =>
+      [id, pad.x, pad.y, pad.w, pad.h, clearanceDbu]),
+    [["410", 1000000, 2000000, 900000, 500000, dbu(0.31)]]);
+    assert.deepEqual(input.viaObstacles.map(({ id, x, y, diameterDbu, clearanceDbu }) =>
+      [id, x, y, diameterDbu, clearanceDbu]),
+    [["420", 4000000, 5000000, 600000, dbu(0.42)]]);
+  } finally {
+    db.close();
+  }
+});

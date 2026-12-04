@@ -3,6 +3,7 @@
  */
 import fs from "fs";
 import path from "path";
+import { liteRoot } from "../infra/paths";
 
 /**
  * @param {string} dir
@@ -162,6 +163,20 @@ function knownPlugins(root) {
     };
     fillAotMeta(ent, constraints);
     out.push(ent);
+  }
+
+  // V5 的同名插件需要 Qt 宿主，WebView 固定加载随 Lite 发布的适配入口。
+  const areaFigure = firstJsPluginDir(path.join(liteRoot(), "plugins"), ["PCB/AreaFigure"]);
+  if (areaFigure) {
+    out.push({
+      id: "builtin.area_figure",
+      name: "Copper Repour",
+      dir: areaFigure,
+      entry: jsPluginEntry(areaFigure),
+      runtime: "javascript",
+      jco: false,
+      aot: false,
+    });
   }
 
   const schLeft = firstJsPluginDir(root, ["Sch/LeftPanel", "LeftPanel"]);
