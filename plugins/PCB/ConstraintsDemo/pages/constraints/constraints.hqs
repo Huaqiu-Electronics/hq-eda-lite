@@ -7244,10 +7244,11 @@ Page({
       if (!viaDetail(event).visible) this.setData({ showViaPadAddMenu: false, showViaPadSelectionMenu: false });
     },
     onViaPadMenuCommand(event) {
+      var command = eventDataset(event).command;
+      if (command === "add" && this.data.viaImportsCircularPsk) this.onViaPadAdd(event);
       this.setData({ showViaPadAddMenu: false, showViaPadSelectionMenu: false });
       if (this.data.viaEditDisabled) return;
-      var command = eventDataset(event).command;
-      if (command === "add") this.onViaPadAdd();
+      if (command === "add" && !this.data.viaImportsCircularPsk) this.onViaPadAdd();
       if (command === "delete") this.onViaPadDelete();
     },
     onViaClick(event) { this.setData({ viaSelected: String(viaDetail(event).row && viaDetail(event).row.name || "") }); renderViaRules(this); },
@@ -7332,7 +7333,8 @@ Page({
       if (this.data.viaPadManageDisabled || this._viaPskBusy) return;
       if (this._viaDraft.importsCircularPsk) {
         var target = event && event.currentTarget;
-        var input = target && target.parentElement && target.parentElement.querySelector(".via-psk-input");
+        var root = target && target.closest(".constraints-page");
+        var input = root && root.querySelector(".via-psk-input");
         if (input) { input.value = ""; input.click(); }
         return;
       }
