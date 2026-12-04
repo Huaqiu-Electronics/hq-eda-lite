@@ -85,7 +85,7 @@ function dictVersionOf(sections: BoardSections): string | null {
   }
   for (const line of section.rows) {
     if (!line.trim()) continue;
-    const row = bindPositional(header.columns, splitPipe(line)) as Record<string, string>;
+    const row = bindPositional(header.columns, splitPipe(line, header.columns.length)) as Record<string, string>;
     if (row.key === "dict_version" && String(row.value || "").trim()) return String(row.value).trim();
   }
   return null;
@@ -191,7 +191,7 @@ function importTables(db: DatabaseSync, sections: BoardSections): { tableCount: 
       );
       for (const line of section.rows) {
         if (!line.trim()) continue;
-        const row = bindPositional(header.columns, splitPipe(line));
+        const row = bindPositional(header.columns, splitPipe(line, header.columns.length));
         insert.run(...used.map((col) => toParam(byName.get(col.name)!.affinity, row[col.name] ?? "")));
         rowCount++;
       }

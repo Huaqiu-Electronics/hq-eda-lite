@@ -90,7 +90,7 @@ class EditableTable {
     if (this.columns.some((c) => !c))
       throw boardError(400, "invalid table header");
     this.rows = section.rows.map((line) => {
-      const row = bindPositional(this.columns, splitPipe(line)) as Row;
+      const row = bindPositional(this.columns, splitPipe(line, this.columns.length)) as Row;
       this.original.set(row, { line, values: { ...row } });
       return row;
     });

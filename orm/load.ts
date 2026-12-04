@@ -84,7 +84,7 @@ function loadHqpcbx(filePath: string): ProjectTables {
 
     // 标准 begin/列位格式
     if (table && columns.length) {
-      const row = bindPositional(columns, splitPipe(raw)) as Record<string, string>;
+      const row = bindPositional(columns, splitPipe(raw, columns.length)) as Record<string, string>;
       bag.get(table!)!.push(row);
       if (table === "component_def") {
         const id = row.id;

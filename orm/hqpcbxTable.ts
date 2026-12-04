@@ -103,7 +103,7 @@ export class HqpcbxTable {
         retained.add(before[i].key);
         return before[i];
       }
-      const row = bindPositional(this.columns, splitPipe(line));
+      const row = bindPositional(this.columns, splitPipe(line, this.columns.length));
       const values = this.columns.map(c => toSql(c, row[c.name]));
       const key = this.primary ? fromSql(values[this.columns.indexOf(this.primary)]) : String(i + 1);
       if (retained.has(key)) throw new Error("duplicate key in " + this.name + ": " + key);
