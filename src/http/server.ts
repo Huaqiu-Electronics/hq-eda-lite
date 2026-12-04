@@ -60,6 +60,12 @@ import { exportProjectPng, type PngExportOpts } from "../export/png";
 import { packSingleHtml } from "../export/singleHtml";
 import { SchSceneCache } from "../sch/cache";
 import { isHqschPath } from "../sch/fromHqsch";
+import {
+  createEmptyHqsch,
+  readonlySchSaveMessage,
+  saveAsSchFileName,
+  saveHqschFile,
+} from "../sch/createHqsch";
 import { placeSchWire } from "../sch/hqschEdit";
 import { exportHqpcbNetlist } from "../sch/exportHqpcbNetlist";
 import { convertKicadPcbToHqpcbx, convertKicadSchToHqsch } from "../kicad";
@@ -275,6 +281,10 @@ class LiteServer {
     if (p === "/api/sch/import/kicad") {
       return this.handleKicadSchImport(req, res);
     }
+    if (p === "/api/sch/new" || p === "/api/sch/create") {
+      return this.handleSchNew(req, res);
+    }
+    if (p === "/api/sch/save") return this.handleSchSave(req, res, u);
     if (p === "/api/pcb/save") return this.handlePcbSave(req, res, u);
     if (p === "/api/pcb/rules/width") return this.handleTrackWidthRules(req, res, u);
     if (p === "/api/pcb/constraints") return this.handleConstraintSnapshot(req, res, u);
@@ -551,6 +561,84 @@ class LiteServer {
   }
 
   /**
+   * POST /api/sch/new（别名 /api/sch/create）— 新建空白 .HQSch 并返回会话。
+   * 对齐 yuanlitu NewDesign：SCHEMATIC1 / PAGE1，空 cache。
+   * body: { path|hqsch|board|output, overwrite?, readonly?, id|sessionId?, schematic?, page?, paper? }
+   * path 可省略：落到临时目录（name 默认 untitled.HQSch）。
+   */
+  async handleSchNew(req, res) {
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST only");
+      return;
+    }
+    if (!this.sessions) {
+      writeJSON(res, { ok: false, error: "sessions disabled" }, 503);
+      return;
+    }
+    let body: Record<string, unknown>;
+    try {
+      body = (await readJSON(req)) as Record<string, unknown>;
+    } catch (_) {
+      res.writeHead(400, { "Content-Type": "text/plain" });
+      res.end("bad json");
+      return;
+    }
+    try {
+      let hqsch = String(
+        body.path || body.hqsch || body.board || body.output || ""
+      ).trim();
+      if (!hqsch) {
+        let base = path.basename(String(body.name || "untitled.HQSch"));
+        base = base.replace(/[^\w.\-]+/g, "_");
+        if (!base.toLowerCase().endsWith(".hqsch")) base += ".HQSch";
+        const dir = path.join(os.tmpdir(), "hqpcb-lite", "sch-new");
+        fs.mkdirSync(dir, { recursive: true });
+        hqsch = path.join(dir, crypto.randomBytes(6).toString("hex") + "-" + base);
+      }
+      const hqschAbs = path.resolve(hqsch);
+      if (path.extname(hqschAbs).toLowerCase() !== ".hqsch") {
+        throw new Error("hqsch path must end with .hqsch / .HQSch");
+      }
+      const created = createEmptyHqsch({
+        hqsch: hqschAbs,
+        overwrite: body.overwrite === true,
+        schematic: typeof body.schematic === "string" ? body.schematic : undefined,
+        page: typeof body.page === "string" ? body.page : undefined,
+        paper: typeof body.paper === "string" ? body.paper : undefined,
+      });
+      const pub = this.sessions.create(created.hqsch, {
+        readonly: body.readonly === true,
+        id:
+          typeof body.id === "string"
+            ? body.id
+            : typeof body.sessionId === "string"
+              ? body.sessionId
+              : undefined,
+      });
+      writeJSON(
+        res,
+        {
+          ok: true,
+          hqsch: created.hqsch,
+          schematic: created.schematic,
+          page: created.page,
+          paper: created.paper,
+          bytes: created.bytes,
+          session: pub,
+        },
+        201
+      );
+    } catch (e) {
+      writeJSON(
+        res,
+        { ok: false, error: String(e && (e as Error).message ? (e as Error).message : e) },
+        400
+      );
+    }
+  }
+
+  /**
    * POST /api/sch/import/kicad — 读取 .kicad_sch（含层次子页），写出 .hqsch。
    * body: { kicad|kicad_sch|source, hqsch|output|path, overwrite? }
    */
@@ -702,6 +790,10 @@ class LiteServer {
       return;
     }
     if (action === "save") {
+      const rec = this.sessions.get(id);
+      if (rec && path.extname(rec.board).toLowerCase() === ".hqsch") {
+        return this.handleSchSave(req, res, null, id);
+      }
       return this.handlePcbSave(req, res, null, id);
     }
     if (action === "export" && (parts[2] || "").toLowerCase() === "html") {
@@ -1489,6 +1581,97 @@ class LiteServer {
         rec, "track.add", board => appendTrackAndVias(board, payload),
       );
       writeJSON(res, { ok: true, session: sid, board: rec.board, track }, 201);
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /**
+   * POST /api/sch/save — 保存 / 另存 .HQSch。
+   * 放置导线等编辑已即时写源文件；本接口用于显式确认、另存并切换会话路径。
+   * body: {session, path?, exportOnly?, returnText?}
+   */
+  async handleSchSave(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST only");
+      return;
+    }
+    let body: Record<string, unknown> = {};
+    try {
+      const raw = await readJSON(req);
+      body =
+        raw && typeof raw === "object" && !Array.isArray(raw)
+          ? (raw as Record<string, unknown>)
+          : {};
+    } catch (_) {
+      body = {};
+    }
+    try {
+      const sid = String(
+        forcedSession ||
+          (body && (body.session || body.sessionId)) ||
+          (u && u.searchParams.get("session")) ||
+          ""
+      ).trim();
+      const rec = this.requireEditableSession(sid);
+      if (path.extname(rec.board).toLowerCase() !== ".hqsch") {
+        throw boardError(403, "sch save requires a writable .HQSch");
+      }
+      const dest = String((body && (body.path || body.dest || body.to)) || "").trim();
+      const source = rec.board;
+      if (body.exportOnly === true) {
+        writeJSON(res, {
+          ok: true,
+          session: sid,
+          board: source,
+          text: fs.readFileSync(source, "utf8"),
+        });
+        return;
+      }
+      const sameTarget = !dest || path.resolve(dest) === path.resolve(source);
+      if (sameTarget && isBoardReadonly(source)) {
+        writeJSON(
+          res,
+          {
+            ok: false,
+            readonly: true,
+            message: readonlySchSaveMessage(source),
+            suggestedName: saveAsSchFileName(source),
+            text: fs.readFileSync(source, "utf8"),
+          },
+          403
+        );
+        return;
+      }
+      if (!sameTarget) {
+        validateOutputPath(path.resolve(dest), [".hqsch"]);
+      }
+      const saved = await withBoardFileLock(source, () => {
+        if (this.sessions?.get(sid) !== rec || rec.board !== source) {
+          throw boardError(409, "saving session has changed");
+        }
+        const resSave = saveHqschFile(source, dest || source);
+        if (dest && path.resolve(dest) !== path.resolve(rec.board)) {
+          rec.board = path.resolve(dest);
+        }
+        this.afterSchEdit(sid, "sch.save");
+        return resSave;
+      });
+      writeJSON(res, {
+        ok: true,
+        session: sid,
+        board: rec.board,
+        saved,
+        ...(body.returnText === true
+          ? { text: fs.readFileSync(saved.path, "utf8") }
+          : {}),
+      });
     } catch (error) {
       this.writeBoardError(res, error);
     }
@@ -2588,17 +2771,30 @@ class LiteServer {
    */
   serveFile(res, filePath) {
     const lower = filePath.toLowerCase();
+    // schview / pcbview 静态资源禁止缓存，避免 SSE 改完前端仍吃旧 JS
+    const noStore =
+      lower.includes(`${path.sep}schview${path.sep}`) ||
+      lower.endsWith(`${path.sep}schview`) ||
+      lower.includes("/schview/") ||
+      lower.endsWith(".html");
     if (lower.endsWith(".html")) {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
+    } else if (lower.endsWith(".js") || lower.endsWith(".mjs")) {
+      res.setHeader("Content-Type", "text/javascript; charset=utf-8");
+    } else if (lower.endsWith(".css")) {
+      res.setHeader("Content-Type", "text/css; charset=utf-8");
+    } else if (lower.endsWith(".json")) {
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+    } else if (lower.endsWith(".wasm")) {
+      res.setHeader("Content-Type", "application/wasm");
+    } else if (lower.endsWith(".png")) {
+      res.setHeader("Content-Type", "image/png");
+    } else if (lower.endsWith(".svg")) {
+      res.setHeader("Content-Type", "image/svg+xml");
+    }
+    if (noStore || lower.includes(`${path.sep}schview${path.sep}`) || /[/\\]schview[/\\]/.test(filePath)) {
       res.setHeader("Cache-Control", "no-store");
     }
-    else if (lower.endsWith(".js") || lower.endsWith(".mjs"))
-      res.setHeader("Content-Type", "text/javascript; charset=utf-8");
-    else if (lower.endsWith(".css")) res.setHeader("Content-Type", "text/css; charset=utf-8");
-    else if (lower.endsWith(".json")) res.setHeader("Content-Type", "application/json; charset=utf-8");
-    else if (lower.endsWith(".wasm")) res.setHeader("Content-Type", "application/wasm");
-    else if (lower.endsWith(".png")) res.setHeader("Content-Type", "image/png");
-    else if (lower.endsWith(".svg")) res.setHeader("Content-Type", "image/svg+xml");
     const data = fs.readFileSync(filePath);
     res.writeHead(200, { "Content-Length": data.length });
     res.end(data);

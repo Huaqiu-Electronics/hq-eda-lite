@@ -1294,7 +1294,12 @@ async function loadEmbeddedScene() {
   return true;
 }
 
-async function loadScene() {
+/**
+ * @param {{ keepView?: boolean }} [opts]
+ * keepView=true：SSE 推送刷新时保留缩放/平移，只重绘。
+ */
+async function loadScene(opts = {}) {
+  const keepView = !!(opts && opts.keepView);
   setStatus(t().statusLoading);
   const embedded = await loadEmbeddedScene();
   if (!embedded) {
@@ -1304,7 +1309,11 @@ async function loadScene() {
     else throw new Error(t().missingQuery);
     params.set("theme", theme);
 
-    const res = await fetch("/api/sch/scene?" + params.toString());
+    // 禁止浏览器缓存旧 gzip scene，否则 SSE 刷新仍看到写盘前画面
+    const res = await fetch("/api/sch/scene?" + params.toString(), {
+      cache: "no-store",
+      headers: { "Cache-Control": "no-cache", Pragma: "no-cache" },
+    });
     if (!res.ok) {
       throw new Error("scene HTTP " + res.status + " " + (await res.text()));
     }
@@ -1326,8 +1335,90 @@ async function loadScene() {
   fillPageSelect();
   updateTitleHud();
   setStatus(t().statusOk(doc.pages.length));
-  fit();
+  if (keepView) paint();
+  else fit();
   schPanels?.refreshData?.();
+}
+
+/**
+ * 订阅会话 SSE：HQSch 写盘（如放置导线）后服务端广播 scene.reload，浏览器自动拉 scene。
+ * 离线嵌入页 / 无 session 时跳过。
+ */
+function connectSchEvents() {
+  if (isOfflineEmbedded() || !sessionId) return null;
+  const params = new URLSearchParams({ session: sessionId });
+  // 兼容旧进程：优先 /api/sch/events，404 时回退 /api/pcb/events（同源 session hub）
+  let es = new EventSource("/api/sch/events?" + params.toString());
+  let loading = false;
+  let again = false;
+  let closed = false;
+  let retry;
+  let fellBack = false;
+
+  async function reloadFromSse(reason) {
+    if (closed) return;
+    if (loading) {
+      again = true;
+      return;
+    }
+    clearTimeout(retry);
+    loading = true;
+    try {
+      do {
+        again = false;
+        setStatus(
+          (t().statusLoading || "loading…") +
+            (reason ? " (" + reason + ")" : "")
+        );
+        await loadScene({ keepView: true });
+        await schPanels?.start?.();
+      } while (again && !closed);
+    } catch (e) {
+      if (!closed) {
+        setStatus(String(e && e.message ? e.message : e));
+        retry = setTimeout(() => reloadFromSse(reason), 1000);
+      }
+    } finally {
+      loading = false;
+    }
+  }
+
+  function bind(stream) {
+    stream.addEventListener("hello", () => {
+      setStatus(t().statusOk((doc && doc.pages && doc.pages.length) || 0) + " · SSE");
+    });
+    stream.addEventListener("scene.reload", (ev) => {
+      let reason = "reload";
+      try {
+        const payload = JSON.parse(ev.data || "{}");
+        if (payload && payload.reason) reason = String(payload.reason);
+      } catch (_) {}
+      void reloadFromSse(reason);
+    });
+    stream.addEventListener("session.closed", () => {
+      closed = true;
+      clearTimeout(retry);
+      try {
+        stream.close();
+      } catch (_) {}
+      setStatus(t().loadFailed);
+    });
+    stream.onerror = () => {
+      // EventSource 自动重连；若 sch 路由不存在则改挂 pcb events 一次
+      if (fellBack || closed) return;
+      // readyState CONNECTING/CLOSED：给一次回退机会
+      if (stream.readyState === EventSource.CLOSED) {
+        fellBack = true;
+        try {
+          stream.close();
+        } catch (_) {}
+        es = new EventSource("/api/pcb/events?" + params.toString());
+        bind(es);
+      }
+    };
+  }
+  bind(es);
+  return es;
 }
 
 function isOfflineEmbedded() {
@@ -1557,6 +1648,9 @@ schPanels = createSchPanels({
 loadScene()
   .then(() => schPanels.start())
   .then(() => applyThemeChrome())
+  .then(() => {
+    connectSchEvents();
+  })
   .catch((e) => {
     setStatus(String(e && e.message ? e.message : e));
     setHud(t().loadFailed);

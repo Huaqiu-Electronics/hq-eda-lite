@@ -221,6 +221,20 @@ python3 samples/demo_export_html.py
 
 流程对齐 PCB：`POST /api/session`（`board=*.HQSch`）→ `viewUrl` 指向 `/schview` → `GET /api/sch/scene` 返回 gzip JSON（`fmt=sch-dto-1`，SchPageDto 风格，mil / Y 向下）。
 
+新建空白原理图（对齐 yuanlitu NewDesign）：`POST /api/sch/new`（别名 `/api/sch/create`）写出 version-4 `.HQSch`（默认 `SCHEMATIC1` / `PAGE1`，纸张 B）并返回 `session`（含 `viewUrl`）。省略 `path` 时落到临时目录。
+
+```bash
+curl -s -X POST localhost:18760/api/sch/new -H 'Content-Type: application/json' \
+  -d '{"path":"/abs/out/untitled.HQSch","paper":"B","overwrite":true}'
+
+# 保存 / 另存（导线等编辑已即时写源文件；path= 另存并切换会话）
+curl -s -X POST localhost:18760/api/sch/save -H 'Content-Type: application/json' \
+  -d '{"session":"SID"}'
+curl -s -X POST localhost:18760/api/sch/save -H 'Content-Type: application/json' \
+  -d '{"session":"SID","path":"/abs/out/copy.HQSch"}'
+```
+
+
 纯 TypeScript 解析，**不依赖 Qt/C++**；仅支持 **version-4 明文 S-expression**（Binary / zlib 旧盘格式拒绝）。首版投影子集：导线与别名、页标注（line/rect/poly/text）、`part`+cache `nview` 几何、global/port/offpage/titleblk 符号。
 
 ```bash
@@ -232,7 +246,7 @@ curl -s -X POST localhost:18760/api/session -H 'Content-Type: application/json' 
 
 ### HQSch 放置导线
 
-对齐华秋 EDA「放置 → 导线」与 yuanlitu `PlaceWire`：可写会话下 `POST /api/sch/wire`（亦支持 `/api/session/{id}/wire`）。坐标 **mil、Y 向下**；段须水平或竖直；`snap_to_grid` 默认 true（网格 10 mil）。
+对齐华秋 EDA「放置 → 导线」与 yuanlitu `PlaceWire`：可写会话下 `POST /api/sch/wire`（亦支持 `/api/session/{id}/wire`）。坐标 **mil、Y 向下**；段须水平或竖直；`snap_to_grid` 默认 true（网格 10 mil）。写盘后经 **`GET /api/sch/events?session=`** 广播 `scene.reload`，schview 自动重拉 `/api/sch/scene`（保留当前缩放）。
 
 ```bash
 # 单段
@@ -337,8 +351,12 @@ OpenAPI：`/openapi.json`（与仓库内 `openapi.json` 同源生成）。示例
 | `/schview?session=&path=` | HQSch 2D 查看器（`schview/`） |
 | `/api/pcb/scene?session=` 或 `path=` | PCB Scene |
 | `/api/sch/scene?session=` 或 `path=` | HQSch Scene（gzip JSON / sch-dto-1） |
+| `POST /api/sch/new` | 新建空白 `.HQSch` 并返回会话 |
+| `POST /api/sch/save` | 保存 / 另存 `.HQSch`（`path=` 另存并切换会话） |
 | `POST /api/sch/wire` | 放置导线（`.HQSch`，mil / Y 向下，正交） |
 | `GET\|POST /api/sch/netlist` | 导出 HQPCB 网表（`.vnt` XML） |
+| `GET /api/sch/events?session=` | SCH SSE（`scene.reload` 推送到 schview） |
+| `POST /api/sch/notify` | 手动推送 SCH `scene.reload` |
 | `POST /api/pcb/track` | 增加走线（`.hqpcbx`） |
 | `POST /api/pcb/save` | 保存同一 `.hqpcbx`；只读返回 403 与另存名；`path` 另存；`exportOnly` 只取全文 |
 | `GET/POST /api/pcb/gerber` | 导出 Gerber zip（`session` 或 `path`） |

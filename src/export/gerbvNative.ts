@@ -251,6 +251,9 @@ export type GerbvUnit = "inch" | "in" | "mm";
 export interface GerbvCreateImageOptions {
   unit?: GerbvUnit;
   precision?: number;
+  /** 绘图原点：导出坐标 = 输入 − origin（对齐 KiCad useauxorigin） */
+  originX?: number;
+  originY?: number;
 }
 
 export interface GerbvDocument {

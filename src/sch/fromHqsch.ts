@@ -1042,11 +1042,37 @@ function addWires(
   for (const bus of children(pageNode, "bus")) emitNet(bus, true);
 }
 
+/** 点是否落在线段内部（不含端点，正交导线）。 */
+function ptOnSegInterior(p: Pt, a: Pt, b: Pt, eps = 0.51): boolean {
+  const x = Math.round(p.x);
+  const y = Math.round(p.y);
+  const ax = Math.round(a.x);
+  const ay = Math.round(a.y);
+  const bx = Math.round(b.x);
+  const by = Math.round(b.y);
+  if ((x === ax && y === ay) || (x === bx && y === by)) return false;
+  if (ax === bx) {
+    if (Math.abs(x - ax) > eps) return false;
+    const lo = Math.min(ay, by);
+    const hi = Math.max(ay, by);
+    return y > lo && y < hi;
+  }
+  if (ay === by) {
+    if (Math.abs(y - ay) > eps) return false;
+    const lo = Math.min(ax, bx);
+    const hi = Math.max(ax, bx);
+    return x > lo && x < hi;
+  }
+  return false;
+}
+
 /**
- * 三线或四线端点重合处补 junction 圆点（半径 2 mil）。
+ * 交点圆点：
+ * - 三/四线端点重合（十字/丁字端点汇合）
+ * - 或导线端点落在另一导线中段（T 接，放置走线跨到已有线上时）
  */
 function addJunctions(page: SchPageDto, theme: ThemeColors) {
-  const counts = new Map<string, { x: number; y: number; n: number }>();
+  const counts = new Map<string, { x: number; y: number; n: number; t: boolean }>();
   const countEnd = (pt: Pt) => {
     const x = Math.round(pt.x);
     const y = Math.round(pt.y);
@@ -1055,18 +1081,34 @@ function addJunctions(page: SchPageDto, theme: ThemeColors) {
     if (hit) {
       hit.n += 1;
     } else {
-      counts.set(key, { x, y, n: 1 });
+      counts.set(key, { x, y, n: 1, t: false });
     }
   };
+  const segs: { a: Pt; b: Pt }[] = [];
   for (const prim of page.prims) {
     if (!prim || prim.kind !== "line" || prim.role !== "wire") continue;
     const pts = prim.pts;
     if (!pts || pts.length < 2) continue;
+    segs.push({ a: pts[0], b: pts[1] });
     countEnd(pts[0]);
     countEnd(pts[1]);
   }
+  for (const s of segs) {
+    for (const end of [s.a, s.b]) {
+      for (const other of segs) {
+        if (other === s) continue;
+        if (!ptOnSegInterior(end, other.a, other.b)) continue;
+        const x = Math.round(end.x);
+        const y = Math.round(end.y);
+        const key = x + "," + y;
+        const hit = counts.get(key);
+        if (hit) hit.t = true;
+        else counts.set(key, { x, y, n: 1, t: true });
+      }
+    }
+  }
   for (const hit of counts.values()) {
-    if (hit.n !== 3 && hit.n !== 4) continue;
+    if (!hit.t && hit.n !== 3 && hit.n !== 4) continue;
     page.prims.push({
       kind: "dot",
       pts: [{ x: hit.x, y: hit.y }],

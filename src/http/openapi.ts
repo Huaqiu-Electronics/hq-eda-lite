@@ -81,8 +81,11 @@ function buildOpenApi(opts) {
         "\n\n" +
         "PCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\n" +
         "Sch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。\n" +
+        "Sch 新建：`POST /api/sch/new` 写出空白 `.HQSch` 并返回 `session`（含 viewUrl）。\n" +
+        "Sch 保存：`POST /api/sch/save`（另存 `path=` 并切换会话；编辑已即时写源文件）。\n" +
         "Sch 放置导线：`POST /api/sch/wire`（mil，Y 向下，正交；对齐 yuanlitu PlaceWire）。\n" +
         "Sch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\n" +
+        "Sch SSE：`GET /api/sch/events?session=`；写盘后广播 `scene.reload`，schview 自动刷新。\n" +
         "单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
       version,
     },
@@ -838,6 +841,60 @@ function buildOpenApi(opts) {
           },
         },
       },
+      "/api/sch/events": {
+        get: {
+          tags: ["sch"],
+          summary: "SCH SSE 事件流",
+          description:
+            "与 `/api/pcb/events` 同源（按 session 绑定 hub）。" +
+            "HQSch 编辑（如 `POST /api/sch/wire`）后广播 `scene.reload`；schview 监听并重新拉取 `/api/sch/scene`。",
+          parameters: [
+            {
+              name: "session",
+              in: "query",
+              schema: { type: "string" },
+              description: "会话 id（schview 必填）",
+            },
+          ],
+          responses: {
+            "200": {
+              description: "text/event-stream（hello / heartbeat / scene.reload / session.closed）",
+              content: {
+                "text/event-stream": { schema: { type: "string" } },
+              },
+            },
+          },
+        },
+      },
+      "/api/sch/notify": {
+        post: {
+          tags: ["sch"],
+          summary: "推送 SCH scene.reload",
+          description:
+            "手动通知浏览器刷新原理图预览（与 `/api/pcb/notify` 同源 hub）。",
+          requestBody: {
+            required: false,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    session: { type: "string" },
+                    reload: {
+                      type: "string",
+                      description: "reason，缺省走 render.patch",
+                      example: "sch.external",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已广播" },
+          },
+        },
+      },
       "/api/pcb/gerber": {
         get: {
           tags: ["pcb"],
@@ -1358,6 +1415,146 @@ function buildOpenApi(opts) {
               },
             },
             "400": { description: "路径或解析失败" },
+            "503": { description: "sessions disabled" },
+          },
+        },
+      },
+      "/api/sch/save": {
+        post: {
+          tags: ["sch"],
+          summary: "保存 / 另存 HQSch",
+          description:
+            "显式保存当前会话的 `.HQSch`。放置导线等编辑已即时写源文件；无 `path` 时确认当前路径，" +
+            "有 `path` 时另存并切换会话板路径。亦支持 `/api/session/{id}/save`（kind=sch）。" +
+            "`exportOnly` 只返回全文；`returnText` 成功响应带全文。",
+          requestBody: {
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session"],
+                  properties: {
+                    session: { type: "string" },
+                    path: {
+                      type: "string",
+                      description: "另存绝对路径 .HQSch；省略则保存到会话当前路径",
+                    },
+                    returnText: {
+                      type: "boolean",
+                      description: "为 true 时成功响应带 .HQSch 全文",
+                    },
+                    exportOnly: {
+                      type: "boolean",
+                      description: "为 true 时只返回全文，不写盘",
+                    },
+                  },
+                },
+                examples: {
+                  save_current: {
+                    summary: "保存到当前路径",
+                    value: { session: "SID" },
+                  },
+                  save_as: {
+                    summary: "另存并切换会话",
+                    value: {
+                      session: "SID",
+                      path: "/abs/out/copy.HQSch",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已保存。returnText 或 exportOnly 时含 text" },
+            "400": { description: "失败" },
+            "403": {
+              description:
+                "源文件只读。含 readonly、message、suggestedName、text，不覆盖源文件",
+            },
+            "409": { description: "会话状态冲突" },
+          },
+        },
+      },
+      "/api/sch/new": {
+        post: {
+          tags: ["sch"],
+          summary: "新建空白 HQSch 并打开会话",
+          description:
+            "写出 version-4 空白 `.HQSch`（默认 SCHEMATIC1 / PAGE1，纸张 B），创建会话并返回 `session`（含 viewUrl）。" +
+            "亦接受别名 `POST /api/sch/create`。对齐 yuanlitu「新建原理图 / NewDesign」。",
+          requestBody: {
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    path: {
+                      type: "string",
+                      description: "输出绝对路径 .HQSch（亦接受 hqsch / board / output）；省略则写入临时目录",
+                    },
+                    hqsch: { type: "string" },
+                    board: { type: "string" },
+                    output: { type: "string" },
+                    name: {
+                      type: "string",
+                      description: "未给 path 时的文件名，默认 untitled.HQSch",
+                    },
+                    overwrite: {
+                      type: "boolean",
+                      default: false,
+                      description: "已存在时是否覆盖（默认 false）",
+                    },
+                    schematic: {
+                      type: "string",
+                      default: "SCHEMATIC1",
+                      description: "原理图名",
+                    },
+                    page: { type: "string", default: "PAGE1", description: "页名" },
+                    paper: {
+                      type: "string",
+                      default: "B",
+                      description: "页框：A–E（英制）或 A4–A0（公制）",
+                    },
+                    readonly: { type: "boolean", default: false },
+                    id: { type: "string", description: "可选固定会话 id" },
+                    sessionId: { type: "string" },
+                  },
+                },
+                examples: {
+                  new_b: {
+                    summary: "新建空白 B 页原理图",
+                    value: {
+                      path: "/abs/out/untitled.HQSch",
+                      paper: "B",
+                      overwrite: true,
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": {
+              description: "已写出 .HQSch 并打开会话",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean" },
+                      hqsch: { type: "string" },
+                      schematic: { type: "string" },
+                      page: { type: "string" },
+                      paper: { type: "string" },
+                      bytes: { type: "integer" },
+                      session: sessionSchema,
+                    },
+                  },
+                },
+              },
+            },
+            "400": { description: "路径或参数失败" },
             "503": { description: "sessions disabled" },
           },
         },

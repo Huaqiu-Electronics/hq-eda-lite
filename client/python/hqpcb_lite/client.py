@@ -245,6 +245,21 @@ class HqpcbLiteClient:
         payload = None
         return self._request("GET", path, query=q, json_body=payload, **kwargs)
 
+    def get_sch_events(self, session: Optional[str] = None, **kwargs: Any) -> Any:
+        """SCH SSE 事件流 (GET /api/sch/events)."""
+        path = "/api/sch/events"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        payload = None
+        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+
+    def post_sch_notify(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """推送 SCH scene.reload (POST /api/sch/notify)."""
+        path = "/api/sch/notify"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
     def export_gerber(self, session: Optional[str] = None, path: Optional[str] = None, out: Optional[str] = None, **kwargs: Any) -> Any:
         """导出 Gerber zip（GET） (GET /api/pcb/gerber)."""
         endpoint = "/api/pcb/gerber"
@@ -394,6 +409,18 @@ class HqpcbLiteClient:
     def post_api_pcb_import_kicad(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
         """导入 KiCad PCB → hqpcbx 并打开会话 (POST /api/pcb/import/kicad)."""
         path = "/api/pcb/import/kicad"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def save_sch(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """保存 / 另存 HQSch (POST /api/sch/save)."""
+        path = "/api/sch/save"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def create_sch(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """新建空白 HQSch 并打开会话 (POST /api/sch/new)."""
+        path = "/api/sch/new"
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 

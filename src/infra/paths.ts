@@ -221,15 +221,16 @@ function docKindOf(abs: string): "pcb" | "sch" {
  * @returns {string}
  */
 function resolveSchviewDir(): string {
+  // 优先源码树 lite/schview，避免 dist 运行时仍吃到过期的 dist/schview 拷贝。
   const candidates = [
-    path.join(liteRoot(), "schview"),
     path.join(packageRoot(), "schview"),
+    path.join(liteRoot(), "schview"),
   ];
   for (const c of candidates) {
     if (fs.existsSync(path.join(c, "index.html"))) return c;
   }
   throw new Error(
-    "schview not found under " + liteRoot() + " (need schview/index.html)"
+    "schview not found under " + packageRoot() + " (need schview/index.html)"
   );
 }
 

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""hqpcb-lite 演示：打开 HQSch → 放置导线（Place Wire）→ schview 预览。
+"""hqpcb-lite 演示：从 U2 的 5/6 号脚出线，接到已有导线并形成交点。
 
-对齐华秋 EDA「放置 → 导线」与 yuanlitu PlaceWire：
-  POST /api/sch/wire  {session, x1,y1,x2,y2|points, net?, snap_to_grid?}
-  坐标：mil，Y 向下（与 /api/sch/scene 一致）。
+Sample.HQSch / SCHEMATIC1 / PAGE1（文件 Y 向上 → API 用 scene Y 向下 = -y）：
+  U2 pin5 VOUT  (1225, 1100) → 竖直接到 -VAA 水平线 y=980，T 接交点
+  U2 pin6 LV    (1335, 1060) → 水平接到 -VAA 竖直线 x=1450，T 接交点
 
 用法（在 lite/ 目录）：
   python3 samples/demo_add_sch_wire.py
@@ -32,7 +32,17 @@ BASE = f"http://127.0.0.1:{DEFAULT_PORT}"
 SAMPLE = LITE_ROOT / "samples" / "Sample.HQSch"
 WORK = LITE_ROOT / "samples" / "work_Sample.HQSch"
 PAUSE_AFTER_BROWSER = float(os.environ.get("PCB_DEMO_PAUSE_BROWSER", "2.0"))
-PAUSE_AFTER_WIRE = float(os.environ.get("PCB_DEMO_PAUSE_WIRE", "1.0"))
+PAUSE_AFTER_WIRE = float(os.environ.get("PCB_DEMO_PAUSE_WIRE", "1.5"))
+
+# U2 @ (1280,1070) file coords；API 为 mil / Y 向下
+# pin5 VOUT abs file (1225,1100) → scene (1225,-1100)
+# pin6 LV   abs file (1335,1060) → scene (1335,-1060)
+# -VAA 水平 file y=980 (1210..1450)；竖直 file x=1450 (980..1100)
+U2_PIN5 = (1225, -1100)
+U2_PIN6 = (1335, -1060)
+# T 接到 -VAA
+PIN5_TO = (1225, -980)   # 落在 -VAA 水平段上
+PIN6_TO = (1450, -1060)  # 落在 -VAA 竖直段上
 
 
 def http_json(method: str, url: str, body: dict | None = None, timeout: float = 30.0):
@@ -55,8 +65,7 @@ def http_json(method: str, url: str, body: dict | None = None, timeout: float = 
 
 def health_ok() -> bool:
     try:
-        j = http_json("GET", f"{BASE}/api/health", timeout=2.0)
-        return bool(j.get("ok"))
+        return bool(http_json("GET", f"{BASE}/api/health", timeout=2.0).get("ok"))
     except Exception:
         return False
 
@@ -112,12 +121,48 @@ def pause(seconds: float, reason: str) -> None:
     time.sleep(seconds)
 
 
+def place_from_pin(
+    sid: str,
+    *,
+    pin_label: str,
+    start: tuple[float, float],
+    end: tuple[float, float],
+    net: str,
+) -> dict:
+    body = {
+        "session": sid,
+        "schematic": "SCHEMATIC1",
+        "page": "PAGE1",
+        "x1": start[0],
+        "y1": start[1],
+        "x2": end[0],
+        "y2": end[1],
+        "net": net,
+        # 管脚坐标可能不在 10mil 格点上，禁止吸附以免离开端口
+        "snap_to_grid": False,
+    }
+    print(f"[demo] U2 {pin_label} →", json.dumps(body, ensure_ascii=False))
+    out = http_json("POST", f"{BASE}/api/sch/wire", body)
+    print(f"[demo] placed =", json.dumps(out.get("wire"), ensure_ascii=False))
+    return out
+
+
+def count_junctions(scene: dict) -> int:
+    n = 0
+    for page in scene.get("pages") or []:
+        for p in page.get("prims") or []:
+            if p and p.get("role") == "junction":
+                n += 1
+    return n
+
+
 def main() -> int:
     if not SAMPLE.is_file():
         raise SystemExit(f"sample not found: {SAMPLE}")
 
     shutil.copy2(SAMPLE, WORK)
     print(f"[demo] work sch = {WORK}")
+    print("[demo] plan: U2.5 VOUT → down onto -VAA; U2.6 LV → right onto -VAA (T junctions)")
 
     proc = ensure_server()
     try:
@@ -133,40 +178,28 @@ def main() -> int:
         print(f"[demo] viewUrl={view}")
 
         webbrowser.open(view)
-        pause(PAUSE_AFTER_BROWSER, "wait schview")
+        pause(PAUSE_AFTER_BROWSER, "wait schview / SSE")
 
-        # 1) 单段水平导线（对齐 PlaceWire x1,y1,x2,y2）
-        body1 = {
-            "session": sid,
-            "schematic": "SCHEMATIC1",
-            "page": "PAGE1",
-            "x1": 100,
-            "y1": -200,
-            "x2": 400,
-            "y2": -200,
-            "net": "DEMO_WIRE",
-            "snap_to_grid": True,
-        }
-        print("[demo] place wire =", json.dumps(body1, ensure_ascii=False))
-        w1 = http_json("POST", f"{BASE}/api/sch/wire", body1)
-        print("[demo] wire =", json.dumps(w1.get("wire"), ensure_ascii=False))
-        pause(PAUSE_AFTER_WIRE, "view wire")
+        # 1) U2 5 号脚 VOUT：竖直向下穿过器件下方，落到 -VAA 水平走线上 → T 交点
+        place_from_pin(
+            sid,
+            pin_label="pin5 VOUT",
+            start=U2_PIN5,
+            end=PIN5_TO,
+            net="DEMO_U2_5",
+        )
+        pause(PAUSE_AFTER_WIRE, "view pin5 wire + junction")
 
-        # 2) 正交折线（H + V）
-        body2 = {
-            "session": sid,
-            "schematic": "SCHEMATIC1",
-            "page": "PAGE1",
-            "points": [[400, -200], [400, -80], [520, -80]],
-            "net": "DEMO_POLY",
-            "snap_to_grid": True,
-        }
-        print("[demo] place polyline =", json.dumps(body2, ensure_ascii=False))
-        w2 = http_json("POST", f"{BASE}/api/sch/wire", body2)
-        print("[demo] segments =", json.dumps(w2.get("segments"), ensure_ascii=False))
-        pause(PAUSE_AFTER_WIRE, "view polyline")
+        # 2) U2 6 号脚 LV：水平向右接到 -VAA 竖直走线 → T 交点
+        place_from_pin(
+            sid,
+            pin_label="pin6 LV",
+            start=U2_PIN6,
+            end=PIN6_TO,
+            net="DEMO_U2_6",
+        )
+        pause(PAUSE_AFTER_WIRE, "view pin6 wire + junction")
 
-        # scene 为 gzip；用 Accept-Encoding 时 urllib 会自动解压
         try:
             req = urllib.request.Request(
                 f"{BASE}/api/sch/scene?session={sid}",
@@ -174,39 +207,21 @@ def main() -> int:
                 method="GET",
             )
             with urllib.request.urlopen(req, timeout=30.0) as resp:
-                raw = resp.read()
-                scene = json.loads(raw.decode("utf-8"))
+                scene = json.loads(resp.read().decode("utf-8"))
             pages = scene.get("pages") or []
+            jn = count_junctions(scene)
             print(
                 f"[demo] scene pages={len(pages)} "
-                f"prims0={len((pages[0] or {}).get('prims') or []) if pages else 0}"
+                f"prims0={len((pages[0] or {}).get('prims') or []) if pages else 0} "
+                f"junctions={jn}"
             )
         except Exception as e:
             print("[demo] scene check skipped:", e)
 
-        # 优先用生成客户端（若已 sync）
-        try:
-            from hqpcb_lite import HqpcbLiteClient  # noqa: WPS433
-
-            client = HqpcbLiteClient(BASE, timeout=10.0)
-            if hasattr(client, "place_sch_wire"):
-                extra = client.place_sch_wire(
-                    {
-                        "session": sid,
-                        "schematic": "SCHEMATIC1",
-                        "page": "PAGE1",
-                        "x1": 520,
-                        "y1": -80,
-                        "x2": 600,
-                        "y2": -80,
-                        "net": "DEMO_CLIENT",
-                    }
-                )
-                print("[demo] client.place_sch_wire =", json.dumps(extra.get("wire"), ensure_ascii=False))
-        except Exception as e:
-            print("[demo] python client place_sch_wire skipped:", e)
-
-        print("[demo] done — 在 schview 点「刷新」可看到新导线" if "schview" in str(view) else "[demo] done")
+        print(
+            "[demo] done — 看 U2 左侧 5 脚向下、右侧 6 脚向右的新线及与 -VAA 的交点圆点；"
+            "schview 应经 SSE 自动刷新"
+        )
         keep = os.environ.get("PCB_DEMO_KEEP", "1").strip().lower() not in (
             "0",
             "false",

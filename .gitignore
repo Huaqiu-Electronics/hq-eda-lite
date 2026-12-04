@@ -16,6 +16,7 @@ samples/work_*.gerbers.zip
 samples/out_gerbv_png/
 samples/out_html/
 samples/out_bench/
+samples/out_netlist/
 # 同步脚本排除失败时的本地构建垃圾（正式插件树仍应提交）
 plugins/**/.cache/
 plugins/**/node_modules/

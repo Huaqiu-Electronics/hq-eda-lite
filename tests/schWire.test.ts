@@ -100,6 +100,56 @@ test("placeSchWire appends orthogonal wire into Sample.HQSch copy", () => {
   assert.ok(hit, "scene should contain placed wire with Y-down coords");
 });
 
+test("U2 pin5/pin6 stubs T-join existing -VAA and form junctions", () => {
+  const work = tmpCopy(SAMPLE);
+  const before = countSchWires(work, "PAGE1", "SCHEMATIC1");
+  // U2 pin5 VOUT (1225,-1100) → down onto -VAA y=-980
+  placeSchWire(work, {
+    schematic: "SCHEMATIC1",
+    page: "PAGE1",
+    x1: 1225,
+    y1: -1100,
+    x2: 1225,
+    y2: -980,
+    net: "DEMO_U2_5",
+    snap_to_grid: false,
+  });
+  // U2 pin6 LV (1335,-1060) → right onto -VAA x=1450
+  placeSchWire(work, {
+    schematic: "SCHEMATIC1",
+    page: "PAGE1",
+    x1: 1335,
+    y1: -1060,
+    x2: 1450,
+    y2: -1060,
+    net: "DEMO_U2_6",
+    snap_to_grid: false,
+  });
+  assert.equal(countSchWires(work, "PAGE1", "SCHEMATIC1"), before + 2);
+
+  const scene = loadHqschScene(work, { dark: false });
+  const page = scene.pages.find((p) => p.title === "PAGE1") || scene.pages[0];
+  assert.ok(page);
+  const hasSeg = (x1: number, y1: number, x2: number, y2: number) =>
+    page.prims.some((p) => {
+      if (p.kind !== "line" || p.role !== "wire" || !p.pts || p.pts.length < 2) return false;
+      const a = p.pts[0];
+      const b = p.pts[1];
+      return (
+        (a.x === x1 && a.y === y1 && b.x === x2 && b.y === y2) ||
+        (a.x === x2 && a.y === y2 && b.x === x1 && b.y === y1)
+      );
+    });
+  assert.ok(hasSeg(1225, -1100, 1225, -980), "pin5 vertical stub");
+  assert.ok(hasSeg(1335, -1060, 1450, -1060), "pin6 horizontal stub");
+
+  const jn = page.prims.filter((p) => p.role === "junction");
+  const at = (x: number, y: number) =>
+    jn.some((p) => p.pts && Math.round(p.pts[0].x) === x && Math.round(p.pts[0].y) === y);
+  assert.ok(at(1225, -980), "T-junction at pin5 onto -VAA");
+  assert.ok(at(1450, -1060), "T-junction at pin6 onto -VAA");
+});
+
 test("placeSchWire polyline creates multiple segments", () => {
   const work = tmpCopy(SAMPLE);
   const before = countSchWires(work, "PAGE1", "SCHEMATIC1");
@@ -169,6 +219,110 @@ test("POST /api/sch/wire places wire via HTTP session", async () => {
     assert.equal(body.wire.start.x, 400);
     assert.equal(body.wire.start.y, -100);
     assert.equal(countSchWires(work, "PAGE1", "SCHEMATIC1"), before + 1);
+  } finally {
+    if (sessions.currentId) sessions.close(sessions.currentId);
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve()))
+    );
+  }
+});
+
+test("POST /api/sch/wire broadcasts scene.reload on SCH SSE", async () => {
+  const work = tmpCopy(SAMPLE);
+  const sessions = new SessionHub({ mode: "multi", baseUrl: "http://127.0.0.1" });
+  const lite = new LiteServer({
+    assets: path.join(__dirname, "../pcbview"),
+    plugins: path.join(__dirname, "../plugins"),
+    sessions,
+  });
+  const server = http.createServer((req, res) => {
+    lite.dispatch(req, res).catch((error) => {
+      res.writeHead(500);
+      res.end(String(error));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+
+  const created = await (
+    await fetch("http://127.0.0.1:" + port + "/api/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ board: work, readonly: false }),
+    })
+  ).json();
+  const sid = created.session.id;
+
+  const reload = await new Promise<{ reason?: string; kind?: string }>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("SSE scene.reload timeout")), 5000);
+    const req = http.get(
+      "http://127.0.0.1:" + port + "/api/sch/events?session=" + encodeURIComponent(sid),
+      (res) => {
+        let buf = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          buf += chunk;
+          const parts = buf.split("\n\n");
+          buf = parts.pop() || "";
+          for (const frame of parts) {
+            const lines = frame.split("\n");
+            let event = "message";
+            let data = "";
+            for (const line of lines) {
+              if (line.startsWith("event:")) event = line.slice(6).trim();
+              if (line.startsWith("data:")) data += line.slice(5).trim();
+            }
+            if (event === "scene.reload" && data) {
+              clearTimeout(timer);
+              req.destroy();
+              try {
+                resolve(JSON.parse(data));
+              } catch (e) {
+                reject(e);
+              }
+            }
+          }
+        });
+        res.on("error", (e) => {
+          clearTimeout(timer);
+          reject(e);
+        });
+      }
+    );
+    req.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+
+    // 等 hello 后再写盘，避免竞态丢事件
+    setTimeout(() => {
+      void fetch("http://127.0.0.1:" + port + "/api/sch/wire", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session: sid,
+          schematic: "SCHEMATIC1",
+          page: "PAGE1",
+          x1: 10,
+          y1: -10,
+          x2: 80,
+          y2: -10,
+          net: "SSE_WIRE",
+          snap_to_grid: false,
+        }),
+      }).then(async (r) => {
+        if (!r.ok) {
+          clearTimeout(timer);
+          reject(new Error("wire HTTP " + r.status + " " + (await r.text())));
+        }
+      }, reject);
+    }, 50);
+  });
+
+  try {
+    assert.equal(reload.reason, "sch.wire");
+    assert.equal(reload.kind, "sch");
   } finally {
     if (sessions.currentId) sessions.close(sessions.currentId);
     await new Promise<void>((resolve, reject) =>

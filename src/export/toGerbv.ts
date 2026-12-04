@@ -47,6 +47,33 @@ const SILK_LAYER_BOTTOM = 1005;
 const MASK_LAYER_TOP = 1000;
 const MASK_LAYER_BOTTOM = 1001;
 
+/**
+ * KiCad useauxorigin + aux_axis_origin → Image 绘图原点。
+ * HQ 板坐标 X 与 KiCad 同向；Y 已相对 KiCad 取负，故 originY = −aux_y
+ * （导出：X'=X−aux_x，Y'=Y+aux_y，与 KiCad Gerber 一致）。
+ */
+function plotOriginFromKicad(proj: ProjectTables): { originX: number; originY: number } {
+  const src = String((proj as { path?: string }).path || "");
+  if (!src) return { originX: 0, originY: 0 };
+  const pcb = src.replace(/\.hqpcbx$/i, ".kicad_pcb");
+  if (pcb === src || !fs.existsSync(pcb)) return { originX: 0, originY: 0 };
+  try {
+    const text = fs.readFileSync(pcb, "utf8");
+    const use = text.match(/\(useauxorigin\s+(yes|no)\)/i);
+    if (!use || use[1].toLowerCase() !== "yes") return { originX: 0, originY: 0 };
+    const aux = text.match(
+      /\(aux_axis_origin\s+([+-]?\d*\.?\d+)\s+([+-]?\d*\.?\d+)\)/,
+    );
+    if (!aux) return { originX: 0, originY: 0 };
+    const ax = Number(aux[1]);
+    const ay = Number(aux[2]);
+    if (!Number.isFinite(ax) || !Number.isFinite(ay)) return { originX: 0, originY: 0 };
+    return { originX: ax, originY: -ay };
+  } catch {
+    return { originX: 0, originY: 0 };
+  }
+}
+
 /** KiCad pcbplotparams.subtractmaskfromsilk → 丝印按阻焊开窗 %LPC*% 挖空 */
 function subtractMaskFromSilk(proj: ProjectTables): boolean {
   try {
@@ -723,11 +750,24 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     }
   }
 
+  const plotOrigin = plotOriginFromKicad(proj);
+  const imageOpts = {
+    unit: "mm" as const,
+    precision: 6,
+    originX: plotOrigin.originX,
+    originY: plotOrigin.originY,
+  };
+  if (plotOrigin.originX || plotOrigin.originY) {
+    console.error(
+      `[gerber] plot origin useaux X=${plotOrigin.originX} Y=${plotOrigin.originY}`,
+    );
+  }
+
   const images = new Map<number, GerbvImage>();
   const ensure = (lid: number): GerbvImage => {
     let img = images.get(lid);
     if (!img) {
-      img = gerbv.createImage({ unit: "mm", precision: 6 });
+      img = gerbv.createImage(imageOpts);
       images.set(lid, img);
     }
     return img!;
@@ -978,7 +1018,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         toLayer,
         through,
         plated,
-        image: gerbv.createImage({ unit: "mm", precision: 6 }),
+        image: gerbv.createImage(imageOpts),
         sortA,
         sortB,
       };
