@@ -59,7 +59,7 @@ import { exportGerberZip } from "../export/gerber";
 import { exportProjectPng, type PngExportOpts } from "../export/png";
 import { packSingleHtml } from "../export/singleHtml";
 import { SchSceneCache } from "../sch/cache";
-import { isHqschPath } from "../sch/fromHqsch";
+import { isHqschPath, loadHqschScene } from "../sch/fromHqsch";
 import {
   createEmptyHqsch,
   readonlySchSaveMessage,
@@ -67,6 +67,10 @@ import {
   saveHqschFile,
 } from "../sch/createHqsch";
 import { placeSchWire } from "../sch/hqschEdit";
+import {
+  listSchPinsFromScene,
+  listSchWiresFromScene,
+} from "../sch/schQuery";
 import { exportHqpcbNetlist } from "../sch/exportHqpcbNetlist";
 import { convertKicadPcbToHqpcbx, convertKicadSchToHqsch } from "../kicad";
 
@@ -255,7 +259,11 @@ class LiteServer {
     }
     if (p === "/api/pcb/scene") return this.handleScene(req, res, u);
     if (p === "/api/sch/scene") return this.handleSchScene(req, res, u);
+    if (p === "/api/sch/pins" || p === "/api/sch/pin") {
+      return this.handleSchPins(req, res, u);
+    }
     if (p === "/api/sch/wire" || p === "/api/sch/wires") {
+      if (req.method === "GET") return this.handleSchWiresQuery(req, res, u);
       return this.handleSchWire(req, res, u);
     }
     if (
@@ -747,7 +755,11 @@ class LiteServer {
     if (action === "tracks" || action === "track") {
       return this.handlePcbTrack(req, res, null, id);
     }
+    if (action === "pins" || action === "pin") {
+      return this.handleSchPins(req, res, null, id);
+    }
     if (action === "wires" || action === "wire") {
+      if (req.method === "GET") return this.handleSchWiresQuery(req, res, null, id);
       return this.handleSchWire(req, res, null, id);
     }
     if (
@@ -1421,6 +1433,101 @@ class LiteServer {
       if (sessionId) headers["X-SCH-Session"] = sessionId;
       res.writeHead(200, headers);
       res.end(buf);
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /**
+   * GET /api/sch/pins — 纸面管脚热点（mil，Y 向下）。
+   * query: session|path、page?、ref?、number?、name?
+   */
+  async handleSchPins(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    if (req.method !== "GET") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("GET only");
+      return;
+    }
+    try {
+      const url = u || new URL(req.url || "/", "http://127.0.0.1");
+      const sid = String(
+        forcedSession || url.searchParams.get("session") || ""
+      ).trim();
+      const pathParam = String(url.searchParams.get("path") || "").trim();
+      const { board, session } = this.resolveReadableBoard(
+        sid || null,
+        pathParam || null
+      );
+      if (!isHqschPath(board)) {
+        throw boardError(400, "only .HQSch supported for /api/sch/pins");
+      }
+      const page = String(url.searchParams.get("page") || "").trim();
+      const ref = String(url.searchParams.get("ref") || "").trim();
+      const number = String(
+        url.searchParams.get("number") || url.searchParams.get("pin") || ""
+      ).trim();
+      const name = String(url.searchParams.get("name") || "").trim();
+      const doc = loadHqschScene(board, { dark: false });
+      const pins = listSchPinsFromScene(doc, { page, ref, number, name });
+      writeJSON(res, {
+        ok: true,
+        board,
+        session: session?.id || sid || undefined,
+        count: pins.length,
+        pins,
+      });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /**
+   * GET /api/sch/wires — 纸面导线段与端点（mil，Y 向下）。
+   * query: session|path、page?、net?
+   */
+  async handleSchWiresQuery(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    if (req.method !== "GET") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("GET only");
+      return;
+    }
+    try {
+      const url = u || new URL(req.url || "/", "http://127.0.0.1");
+      const sid = String(
+        forcedSession || url.searchParams.get("session") || ""
+      ).trim();
+      const pathParam = String(url.searchParams.get("path") || "").trim();
+      const { board, session } = this.resolveReadableBoard(
+        sid || null,
+        pathParam || null
+      );
+      if (!isHqschPath(board)) {
+        throw boardError(400, "only .HQSch supported for GET /api/sch/wires");
+      }
+      const page = String(url.searchParams.get("page") || "").trim();
+      const netParam = url.searchParams.get("net");
+      const doc = loadHqschScene(board, { dark: false });
+      const wires = listSchWiresFromScene(doc, {
+        page,
+        ...(netParam !== null ? { net: netParam } : {}),
+      });
+      writeJSON(res, {
+        ok: true,
+        board,
+        session: session?.id || sid || undefined,
+        count: wires.length,
+        wires,
+      });
     } catch (error) {
       this.writeBoardError(res, error);
     }

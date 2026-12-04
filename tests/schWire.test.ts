@@ -100,21 +100,40 @@ test("placeSchWire appends orthogonal wire into Sample.HQSch copy", () => {
   assert.ok(hit, "scene should contain placed wire with Y-down coords");
 });
 
+test("U2 pin hotspots align with file portinst (mapLocal Y)", () => {
+  const scene = loadHqschScene(SAMPLE, { dark: false });
+  const page = scene.pages.find((p) => p.title === "PAGE1") || scene.pages[0];
+  assert.ok(page);
+  const u2 = page.groups.find((g) => g.kind === "symbol" && g.title === "U2");
+  assert.ok(u2 && u2.pins && u2.pins.length >= 8, "U2 symbol group");
+  const byNum = new Map((u2.pins || []).map((p) => [String(p.number), p]));
+  // file abs (Y-up) → scene (Y-down): pin5 VOUT (1225,1100), pin6 LV (1335,1060)
+  const p5 = byNum.get("5");
+  const p6 = byNum.get("6");
+  assert.ok(p5 && p6);
+  assert.equal(Math.round(p5.x), 1225);
+  assert.equal(Math.round(p5.y), -1100);
+  assert.equal(Math.round(p6.x), 1335);
+  assert.equal(Math.round(p6.y), -1060);
+});
+
 test("U2 pin5/pin6 stubs T-join existing -VAA and form junctions", () => {
   const work = tmpCopy(SAMPLE);
   const before = countSchWires(work, "PAGE1", "SCHEMATIC1");
-  // U2 pin5 VOUT (1225,-1100) → down onto -VAA y=-980
+  // pin5：左出再折到 -VAA，避免沿管脚柱短路
   placeSchWire(work, {
     schematic: "SCHEMATIC1",
     page: "PAGE1",
-    x1: 1225,
-    y1: -1100,
-    x2: 1225,
-    y2: -980,
+    points: [
+      [1225, -1100],
+      [1140, -1100],
+      [1140, -980],
+      [1210, -980],
+    ],
     net: "DEMO_U2_5",
     snap_to_grid: false,
   });
-  // U2 pin6 LV (1335,-1060) → right onto -VAA x=1450
+  // pin6：右出 T 到 -VAA 竖线
   placeSchWire(work, {
     schematic: "SCHEMATIC1",
     page: "PAGE1",
@@ -125,7 +144,7 @@ test("U2 pin5/pin6 stubs T-join existing -VAA and form junctions", () => {
     net: "DEMO_U2_6",
     snap_to_grid: false,
   });
-  assert.equal(countSchWires(work, "PAGE1", "SCHEMATIC1"), before + 2);
+  assert.equal(countSchWires(work, "PAGE1", "SCHEMATIC1"), before + 4);
 
   const scene = loadHqschScene(work, { dark: false });
   const page = scene.pages.find((p) => p.title === "PAGE1") || scene.pages[0];
@@ -140,13 +159,20 @@ test("U2 pin5/pin6 stubs T-join existing -VAA and form junctions", () => {
         (a.x === x2 && a.y === y2 && b.x === x1 && b.y === y1)
       );
     });
-  assert.ok(hasSeg(1225, -1100, 1225, -980), "pin5 vertical stub");
+  assert.ok(hasSeg(1225, -1100, 1140, -1100), "pin5 out left");
+  assert.ok(hasSeg(1140, -980, 1210, -980), "pin5 onto -VAA");
   assert.ok(hasSeg(1335, -1060, 1450, -1060), "pin6 horizontal stub");
+
+  const u2 = page.groups.find((g) => g.kind === "symbol" && g.title === "U2");
+  const lv = u2?.pins?.find((p) => String(p.number) === "6");
+  assert.ok(lv);
+  assert.equal(Math.round(lv.x), 1335);
+  assert.equal(Math.round(lv.y), -1060);
 
   const jn = page.prims.filter((p) => p.role === "junction");
   const at = (x: number, y: number) =>
     jn.some((p) => p.pts && Math.round(p.pts[0].x) === x && Math.round(p.pts[0].y) === y);
-  assert.ok(at(1225, -980), "T-junction at pin5 onto -VAA");
+  assert.ok(at(1210, -980), "T-junction at pin5 onto -VAA");
   assert.ok(at(1450, -1060), "T-junction at pin6 onto -VAA");
 });
 

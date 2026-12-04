@@ -83,6 +83,7 @@ function buildOpenApi(opts) {
         "Sch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。\n" +
         "Sch 新建：`POST /api/sch/new` 写出空白 `.HQSch` 并返回 `session`（含 viewUrl）。\n" +
         "Sch 保存：`POST /api/sch/save`（另存 `path=` 并切换会话；编辑已即时写源文件）。\n" +
+        "Sch 管脚/导线查询：`GET /api/sch/pins`、`GET /api/sch/wires`（纸面 mil / Y 向下）。\n" +
         "Sch 放置导线：`POST /api/sch/wire`（mil，Y 向下，正交；对齐 yuanlitu PlaceWire）。\n" +
         "Sch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\n" +
         "Sch SSE：`GET /api/sch/events?session=`；写盘后广播 `scene.reload`，schview 自动刷新。\n" +
@@ -625,7 +626,133 @@ function buildOpenApi(opts) {
           },
         },
       },
+      "/api/sch/pins": {
+        get: {
+          tags: ["sch"],
+          summary: "查询纸面管脚热点",
+          description:
+            "返回器件管脚电气热点与朝向（mil，**Y 向下**，与 `/api/sch/scene` / `POST /api/sch/wire` 一致）。" +
+            "可按 `ref`（位号）、`number`/`pin`（脚号）、`name`、`page` 过滤。亦支持 `/api/session/{id}/pins`。",
+          parameters: [
+            {
+              name: "session",
+              in: "query",
+              schema: { type: "string" },
+              description: "会话 id（与 path 二选一）",
+            },
+            {
+              name: "path",
+              in: "query",
+              schema: { type: "string" },
+              description: "绝对路径 .HQSch",
+            },
+            { name: "page", in: "query", schema: { type: "string" }, example: "PAGE1" },
+            { name: "ref", in: "query", schema: { type: "string" }, example: "U2" },
+            {
+              name: "number",
+              in: "query",
+              schema: { type: "string" },
+              description: "脚号（亦接受 pin=）",
+              example: "5",
+            },
+            { name: "name", in: "query", schema: { type: "string" }, example: "VOUT" },
+          ],
+          responses: {
+            "200": {
+              description: "管脚列表",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean" },
+                      count: { type: "integer" },
+                      pins: {
+                        type: "array",
+                        items: {
+                          type: "object",
+                          properties: {
+                            ref: { type: "string" },
+                            number: { type: "string" },
+                            name: { type: "string" },
+                            x: { type: "number", description: "热点 mil" },
+                            y: { type: "number" },
+                            x0: { type: "number", description: "靠本体端" },
+                            y0: { type: "number" },
+                            side: {
+                              type: "string",
+                              enum: ["left", "right", "up", "down"],
+                            },
+                            page: { type: "string" },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            "400": { description: "参数无效" },
+            "404": { description: "未知会话或文件" },
+          },
+        },
+      },
       "/api/sch/wire": {
+        get: {
+          tags: ["sch"],
+          summary: "查询纸面导线段与端点",
+          description:
+            "返回导线段起终点（mil，**Y 向下**）。`net=` 按网络名过滤；每段含 `ends`。" +
+            "亦支持 `/api/session/{id}/wires`。放置导线仍用 POST。",
+          parameters: [
+            { name: "session", in: "query", schema: { type: "string" } },
+            { name: "path", in: "query", schema: { type: "string" } },
+            { name: "page", in: "query", schema: { type: "string" }, example: "PAGE1" },
+            { name: "net", in: "query", schema: { type: "string" }, example: "-VAA" },
+          ],
+          responses: {
+            "200": {
+              description: "导线段列表",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean" },
+                      count: { type: "integer" },
+                      wires: {
+                        type: "array",
+                        items: {
+                          type: "object",
+                          properties: {
+                            net: { type: "string" },
+                            x1: { type: "number" },
+                            y1: { type: "number" },
+                            x2: { type: "number" },
+                            y2: { type: "number" },
+                            ends: {
+                              type: "array",
+                              items: {
+                                type: "object",
+                                properties: {
+                                  x: { type: "number" },
+                                  y: { type: "number" },
+                                },
+                              },
+                            },
+                            page: { type: "string" },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            "400": { description: "参数无效" },
+            "404": { description: "未知会话或文件" },
+          },
+        },
         post: {
           tags: ["sch"],
           summary: "放置导线（.HQSch）",

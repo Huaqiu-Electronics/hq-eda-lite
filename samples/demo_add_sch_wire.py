@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""hqpcb-lite 演示：从 U2 的 5/6 号脚出线，接到已有导线并形成交点。
+"""hqpcb-lite 演示：查询管脚/导线端点 → 从 U2 的 5/6 脚出线 → 保存。
 
-Sample.HQSch / SCHEMATIC1 / PAGE1（文件 Y 向上 → API 用 scene Y 向下 = -y）：
-  U2 pin5 VOUT  (1225, 1100) → 竖直接到 -VAA 水平线 y=980，T 接交点
-  U2 pin6 LV    (1335, 1060) → 水平接到 -VAA 竖直线 x=1450，T 接交点
+流程：
+  1. GET /api/sch/pins?ref=U2&number=… 取纸面管脚热点
+  2. GET /api/sch/wires?net=-VAA 取已有导线端点，算 T 接点
+  3. POST /api/sch/wire 正交出线
+  4. POST /api/sch/save 显式保存（另存到 work_Sample.HQSch）
 
 用法（在 lite/ 目录）：
   python3 samples/demo_add_sch_wire.py
@@ -20,6 +22,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -33,16 +36,6 @@ SAMPLE = LITE_ROOT / "samples" / "Sample.HQSch"
 WORK = LITE_ROOT / "samples" / "work_Sample.HQSch"
 PAUSE_AFTER_BROWSER = float(os.environ.get("PCB_DEMO_PAUSE_BROWSER", "2.0"))
 PAUSE_AFTER_WIRE = float(os.environ.get("PCB_DEMO_PAUSE_WIRE", "1.5"))
-
-# U2 @ (1280,1070) file coords；API 为 mil / Y 向下
-# pin5 VOUT abs file (1225,1100) → scene (1225,-1100)
-# pin6 LV   abs file (1335,1060) → scene (1335,-1060)
-# -VAA 水平 file y=980 (1210..1450)；竖直 file x=1450 (980..1100)
-U2_PIN5 = (1225, -1100)
-U2_PIN6 = (1335, -1060)
-# T 接到 -VAA
-PIN5_TO = (1225, -980)   # 落在 -VAA 水平段上
-PIN6_TO = (1450, -1060)  # 落在 -VAA 竖直段上
 
 
 def http_json(method: str, url: str, body: dict | None = None, timeout: float = 30.0):
@@ -70,23 +63,24 @@ def health_ok() -> bool:
         return False
 
 
-def wire_route_ok() -> bool:
+def routes_ok() -> bool:
     try:
         req = urllib.request.Request(
             f"{BASE}/openapi.json", method="GET", headers={"Accept": "application/json"}
         )
         with urllib.request.urlopen(req, timeout=2.0) as resp:
             doc = json.loads(resp.read().decode("utf-8"))
-        return "/api/sch/wire" in (doc.get("paths") or {})
+        paths = doc.get("paths") or {}
+        return "/api/sch/wire" in paths and "/api/sch/pins" in paths and "/api/sch/save" in paths
     except Exception:
         return False
 
 
 def ensure_server() -> subprocess.Popen | None:
     if health_ok():
-        if not wire_route_ok():
+        if not routes_ok():
             raise SystemExit(
-                f"[demo] 端口 {DEFAULT_PORT} 上的 hqpcb-lite 过旧（无 /api/sch/wire）。\n"
+                f"[demo] 端口 {DEFAULT_PORT} 上的 hqpcb-lite 过旧（需 /api/sch/pins|/api/sch/save）。\n"
                 f"请停掉旧进程后重跑，或：\n"
                 f"  cd {LITE_ROOT} && npm run build && npm start -- --port {DEFAULT_PORT}"
             )
@@ -121,39 +115,98 @@ def pause(seconds: float, reason: str) -> None:
     time.sleep(seconds)
 
 
-def place_from_pin(
-    sid: str,
-    *,
-    pin_label: str,
-    start: tuple[float, float],
-    end: tuple[float, float],
-    net: str,
-) -> dict:
+def get_pin(sid: str, *, ref: str, number: str) -> dict:
+    q = urllib.parse.urlencode(
+        {"session": sid, "page": "PAGE1", "ref": ref, "number": number}
+    )
+    out = http_json("GET", f"{BASE}/api/sch/pins?{q}")
+    pins = out.get("pins") or []
+    if not pins:
+        raise RuntimeError(f"pin not found: {ref}.{number}")
+    pin = pins[0]
+    print(
+        f"[demo] pin {ref}.{number} {pin.get('name')} "
+        f"hot=({pin['x']},{pin['y']}) side={pin.get('side')}"
+    )
+    return pin
+
+
+def get_wires(sid: str, *, net: str) -> list[dict]:
+    q = urllib.parse.urlencode({"session": sid, "page": "PAGE1", "net": net})
+    out = http_json("GET", f"{BASE}/api/sch/wires?{q}")
+    wires = out.get("wires") or []
+    print(f"[demo] net {net!r} segments={len(wires)}")
+    return wires
+
+
+def nearest_on_wires(wires: list[dict], x: float, y: float) -> tuple[float, float, dict]:
+    """正交段上距 (x,y) 最近的点（用于 T 接）。"""
+    best: tuple[float, float, float, dict] | None = None
+    for seg in wires:
+        ax, ay, bx, by = float(seg["x1"]), float(seg["y1"]), float(seg["x2"]), float(seg["y2"])
+        dx, dy = bx - ax, by - ay
+        len2 = dx * dx + dy * dy
+        if len2 < 1e-9:
+            px, py = ax, ay
+        else:
+            t = ((x - ax) * dx + (y - ay) * dy) / len2
+            t = max(0.0, min(1.0, t))
+            px, py = ax + t * dx, ay + t * dy
+        if abs(dx) < 1e-6:
+            px = ax
+        if abs(dy) < 1e-6:
+            py = ay
+        dist = ((x - px) ** 2 + (y - py) ** 2) ** 0.5
+        if best is None or dist < best[2]:
+            best = (px, py, dist, seg)
+    if best is None:
+        raise RuntimeError("no wire segments to join")
+    return best[0], best[1], best[3]
+
+
+def _dedupe_pts(pts: list[list[float]]) -> list[list[float]]:
+    out: list[list[float]] = []
+    for p in pts:
+        if out and abs(out[-1][0] - p[0]) < 1e-6 and abs(out[-1][1] - p[1]) < 1e-6:
+            continue
+        out.append(p)
+    return out
+
+
+def ortho_route(start: tuple[float, float], end: tuple[float, float], side: str) -> list[list[float]]:
+    """从管脚热点正交走到 T 接点；优先沿 side 先出，避免穿器件本体。"""
+    x0, y0 = float(start[0]), float(start[1])
+    x1, y1 = float(end[0]), float(end[1])
+    if abs(x0 - x1) < 1e-6 or abs(y0 - y1) < 1e-6:
+        return [[x0, y0], [x1, y1]]
+    if side == "left":
+        wing_x = x0 - 40 if x1 >= x0 else x1
+        pts = [[x0, y0], [wing_x, y0], [wing_x, y1], [x1, y1]]
+    elif side == "right":
+        wing_x = x0 + 40 if x1 <= x0 else x1
+        pts = [[x0, y0], [wing_x, y0], [wing_x, y1], [x1, y1]]
+    elif side == "up":
+        wing_y = y0 - 40 if y1 >= y0 else y1
+        pts = [[x0, y0], [x0, wing_y], [x1, wing_y], [x1, y1]]
+    else:
+        wing_y = y0 + 40 if y1 <= y0 else y1
+        pts = [[x0, y0], [x0, wing_y], [x1, wing_y], [x1, y1]]
+    return _dedupe_pts(pts)
+
+
+def place_route(sid: str, *, pin_label: str, points: list[list[float]], net: str) -> dict:
     body = {
         "session": sid,
         "schematic": "SCHEMATIC1",
         "page": "PAGE1",
-        "x1": start[0],
-        "y1": start[1],
-        "x2": end[0],
-        "y2": end[1],
+        "points": points,
         "net": net,
-        # 管脚坐标可能不在 10mil 格点上，禁止吸附以免离开端口
         "snap_to_grid": False,
     }
-    print(f"[demo] U2 {pin_label} →", json.dumps(body, ensure_ascii=False))
+    print(f"[demo] place {pin_label} →", json.dumps(body, ensure_ascii=False))
     out = http_json("POST", f"{BASE}/api/sch/wire", body)
     print(f"[demo] placed =", json.dumps(out.get("wire"), ensure_ascii=False))
     return out
-
-
-def count_junctions(scene: dict) -> int:
-    n = 0
-    for page in scene.get("pages") or []:
-        for p in page.get("prims") or []:
-            if p and p.get("role") == "junction":
-                n += 1
-    return n
 
 
 def main() -> int:
@@ -162,7 +215,6 @@ def main() -> int:
 
     shutil.copy2(SAMPLE, WORK)
     print(f"[demo] work sch = {WORK}")
-    print("[demo] plan: U2.5 VOUT → down onto -VAA; U2.6 LV → right onto -VAA (T junctions)")
 
     proc = ensure_server()
     try:
@@ -180,46 +232,65 @@ def main() -> int:
         webbrowser.open(view)
         pause(PAUSE_AFTER_BROWSER, "wait schview / SSE")
 
-        # 1) U2 5 号脚 VOUT：竖直向下穿过器件下方，落到 -VAA 水平走线上 → T 交点
-        place_from_pin(
-            sid,
-            pin_label="pin5 VOUT",
-            start=U2_PIN5,
-            end=PIN5_TO,
-            net="DEMO_U2_5",
+        vaa = get_wires(sid, net="-VAA")
+        if not vaa:
+            raise SystemExit("[demo] -VAA wires not found")
+
+        # 1) U2.5 VOUT：查询管脚 → 投到 -VAA 水平段 → 左出再折
+        pin5 = get_pin(sid, ref="U2", number="5")
+        horiz = [w for w in vaa if abs(float(w["y1"]) - float(w["y2"])) < 0.6]
+        tx5, ty5, seg5 = nearest_on_wires(horiz or vaa, float(pin5["x"]) - 80, -980)
+        # 明确折线：hot → 左翼 → 下到 -VAA → T 点（避免零长段）
+        wing5 = min(float(pin5["x"]) - 40, float(tx5))
+        route5 = _dedupe_pts(
+            [
+                [float(pin5["x"]), float(pin5["y"])],
+                [wing5, float(pin5["y"])],
+                [wing5, float(ty5)],
+                [float(tx5), float(ty5)],
+            ]
         )
+        print(f"[demo] pin5 T-join → ({tx5},{ty5}) on net {seg5.get('net')} route={route5}")
+        place_route(sid, pin_label="pin5 VOUT", points=route5, net="DEMO_U2_5")
         pause(PAUSE_AFTER_WIRE, "view pin5 wire + junction")
 
-        # 2) U2 6 号脚 LV：水平向右接到 -VAA 竖直走线 → T 交点
-        place_from_pin(
-            sid,
-            pin_label="pin6 LV",
-            start=U2_PIN6,
-            end=PIN6_TO,
-            net="DEMO_U2_6",
+        # 2) U2.6 LV：右出接到 -VAA 竖线
+        pin6 = get_pin(sid, ref="U2", number="6")
+        vert = [w for w in vaa if abs(float(w["x1"]) - float(w["x2"])) < 0.6]
+        tx6, ty6, seg6 = nearest_on_wires(
+            vert or vaa, float(pin6["x"]) + 120, float(pin6["y"])
         )
+        route6 = _dedupe_pts(
+            [
+                [float(pin6["x"]), float(pin6["y"])],
+                [float(tx6), float(pin6["y"])],
+                [float(tx6), float(ty6)],
+            ]
+        )
+        print(f"[demo] pin6 T-join → ({tx6},{ty6}) on net {seg6.get('net')} route={route6}")
+        place_route(sid, pin_label="pin6 LV", points=route6, net="DEMO_U2_6")
         pause(PAUSE_AFTER_WIRE, "view pin6 wire + junction")
 
-        try:
-            req = urllib.request.Request(
-                f"{BASE}/api/sch/scene?session={sid}",
-                headers={"Accept": "application/json", "Accept-Encoding": "gzip"},
-                method="GET",
-            )
-            with urllib.request.urlopen(req, timeout=30.0) as resp:
-                scene = json.loads(resp.read().decode("utf-8"))
-            pages = scene.get("pages") or []
-            jn = count_junctions(scene)
-            print(
-                f"[demo] scene pages={len(pages)} "
-                f"prims0={len((pages[0] or {}).get('prims') or []) if pages else 0} "
-                f"junctions={jn}"
-            )
-        except Exception as e:
-            print("[demo] scene check skipped:", e)
+        # 3) 保存
+        saved = http_json(
+            "POST",
+            f"{BASE}/api/sch/save",
+            {"session": sid, "path": str(WORK)},
+        )
+        print(
+            "[demo] saved =",
+            json.dumps(
+                {
+                    "ok": saved.get("ok"),
+                    "board": saved.get("board"),
+                    "saved": saved.get("saved"),
+                },
+                ensure_ascii=False,
+            ),
+        )
 
         print(
-            "[demo] done — 看 U2 左侧 5 脚向下、右侧 6 脚向右的新线及与 -VAA 的交点圆点；"
+            "[demo] done — 已用 /api/sch/pins|/api/sch/wires 定位，出线后 /api/sch/save；"
             "schview 应经 SSE 自动刷新"
         )
         keep = os.environ.get("PCB_DEMO_KEEP", "1").strip().lower() not in (

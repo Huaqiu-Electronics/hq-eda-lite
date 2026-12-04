@@ -203,6 +203,40 @@ class HqpcbLiteClient:
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 
+    def list_sch_pins(self, session: Optional[str] = None, path: Optional[str] = None, page: Optional[str] = None, ref: Optional[str] = None, number: Optional[str] = None, name: Optional[str] = None, **kwargs: Any) -> Any:
+        """查询纸面管脚热点 (GET /api/sch/pins)."""
+        endpoint = "/api/sch/pins"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if path is not None:
+            q["path"] = str(path)
+        if page is not None:
+            q["page"] = str(page)
+        if ref is not None:
+            q["ref"] = str(ref)
+        if number is not None:
+            q["number"] = str(number)
+        if name is not None:
+            q["name"] = str(name)
+        payload = None
+        return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
+
+    def list_sch_wires(self, session: Optional[str] = None, path: Optional[str] = None, page: Optional[str] = None, net: Optional[str] = None, **kwargs: Any) -> Any:
+        """查询纸面导线段与端点 (GET /api/sch/wire)."""
+        endpoint = "/api/sch/wire"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if path is not None:
+            q["path"] = str(path)
+        if page is not None:
+            q["page"] = str(page)
+        if net is not None:
+            q["net"] = str(net)
+        payload = None
+        return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
+
     def place_sch_wire(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
         """放置导线（.HQSch） (POST /api/sch/wire)."""
         path = "/api/sch/wire"

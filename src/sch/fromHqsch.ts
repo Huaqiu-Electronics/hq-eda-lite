@@ -145,7 +145,11 @@ function rot90(x: number, y: number, cx: number, cy: number): Pt {
   return { x: -(y - cy) + cx, y: x - cx + cy };
 }
 
-/** 符号局部 → 预览 mil（Y 向下）。 */
+/**
+ * 符号局部 → 预览 mil（Y 向下）。
+ * 局部与 part(at) 均为文件 Y 向上；先在文件坐标下平移/镜像/旋转，再翻转到 scene。
+ * 注意：不可写 `-local.y + locY`，否则管脚相对原点上下颠倒，与导线（flipY(fileY)）错位。
+ */
 function mapLocal(
   local: Pt,
   locX: number,
@@ -154,7 +158,7 @@ function mapLocal(
   mir: number
 ): Pt {
   let x = local.x + locX;
-  let y = -local.y + locY;
+  let y = local.y + locY;
   if (mir) x = mirrorX(x, locX);
   const turns = ((rot % 4) + 4) % 4;
   for (let i = 0; i < turns; i++) {

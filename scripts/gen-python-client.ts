@@ -24,6 +24,8 @@ const OP_ID_TABLE = {
   "get /api/sch/scene": "get_sch_scene",
   "post /api/sch/new": "create_sch",
   "post /api/sch/save": "save_sch",
+  "get /api/sch/pins": "list_sch_pins",
+  "get /api/sch/wire": "list_sch_wires",
   "post /api/sch/wire": "place_sch_wire",
   "get /api/sch/netlist": "export_sch_netlist",
   "post /api/sch/netlist": "export_sch_netlist_post",

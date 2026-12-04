@@ -248,6 +248,15 @@ curl -s -X POST localhost:18760/api/session -H 'Content-Type: application/json' 
 
 对齐华秋 EDA「放置 → 导线」与 yuanlitu `PlaceWire`：可写会话下 `POST /api/sch/wire`（亦支持 `/api/session/{id}/wire`）。坐标 **mil、Y 向下**；段须水平或竖直；`snap_to_grid` 默认 true（网格 10 mil）。写盘后经 **`GET /api/sch/events?session=`** 广播 `scene.reload`，schview 自动重拉 `/api/sch/scene`（保留当前缩放）。
 
+出线前可用查询 API 取纸面坐标（与 scene / wire 同系）：
+
+```bash
+# 管脚热点（U2 第 5 脚）
+curl -s "localhost:18760/api/sch/pins?session=SID&ref=U2&number=5"
+# 导线端点（-VAA）
+curl -s "localhost:18760/api/sch/wires?session=SID&net=-VAA"
+```
+
 ```bash
 # 单段
 curl -s -X POST localhost:18760/api/sch/wire -H 'Content-Type: application/json' \
@@ -255,6 +264,9 @@ curl -s -X POST localhost:18760/api/sch/wire -H 'Content-Type: application/json'
 # 正交折线
 curl -s -X POST localhost:18760/api/sch/wire -H 'Content-Type: application/json' \
   -d '{"session":"SID","points":[[100,-200],[300,-200],[300,-100]],"net":"NET_DEMO"}'
+# 保存
+curl -s -X POST localhost:18760/api/sch/save -H 'Content-Type: application/json' \
+  -d '{"session":"SID"}'
 ```
 
 ### HQSch 导出网表（HQPCB / .vnt）
@@ -353,6 +365,8 @@ OpenAPI：`/openapi.json`（与仓库内 `openapi.json` 同源生成）。示例
 | `/api/sch/scene?session=` 或 `path=` | HQSch Scene（gzip JSON / sch-dto-1） |
 | `POST /api/sch/new` | 新建空白 `.HQSch` 并返回会话 |
 | `POST /api/sch/save` | 保存 / 另存 `.HQSch`（`path=` 另存并切换会话） |
+| `GET /api/sch/pins` | 查询纸面管脚热点（`ref` / `number` / `name`） |
+| `GET /api/sch/wires` | 查询纸面导线段与端点（`net=`） |
 | `POST /api/sch/wire` | 放置导线（`.HQSch`，mil / Y 向下，正交） |
 | `GET\|POST /api/sch/netlist` | 导出 HQPCB 网表（`.vnt` XML） |
 | `GET /api/sch/events?session=` | SCH SSE（`scene.reload` 推送到 schview） |
