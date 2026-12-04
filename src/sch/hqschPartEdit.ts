@@ -1,0 +1,969 @@
+/**
+ * HQSch 放置 / 删除元件（对齐 yuanlitu place_part / DeleteObjectById）。
+ * 支持：设计 cache 已有 package、`.HQSchLib`、`.kicad_sym`。
+ * API 坐标：mil，Y 向下；落盘 Y 向上。
+ */
+import fs from "fs";
+import path from "path";
+import {
+  atomChild,
+  children,
+  isList,
+  listName,
+  numChild,
+  parseSexpr,
+  pointChild,
+  type SExpr,
+  type SList,
+} from "./sexpr";
+import { boardError } from "../board/boardEdit";
+import { loadPartFromKicadSym } from "../kicad/sch/symLib";
+
+export type SchPt = { x: number; y: number };
+
+export type PlaceSchPartInput = {
+  schematic?: string;
+  sch?: string;
+  page?: string;
+  /** 纸面坐标 mil（Y 向下） */
+  x?: unknown;
+  y?: unknown;
+  /** 库文件路径：.HQSchLib 或 .kicad_sym */
+  libPath?: unknown;
+  library?: unknown;
+  lib?: unknown;
+  /** 元件/符号名（HQ package 名或 KiCad symbol 名） */
+  part?: unknown;
+  pkg?: unknown;
+  name?: unknown;
+  /** 可选位号；省略则按 refdes 前缀自动编号 */
+  ref?: unknown;
+  value?: unknown;
+  rot?: unknown;
+  mirror?: unknown;
+  /** 多单元 section，0-based，默认 0 */
+  section?: unknown;
+  snap_to_grid?: unknown;
+  snapToGrid?: unknown;
+  grid?: unknown;
+};
+
+export type PlaceSchPartResult = {
+  schematic: string;
+  page: string;
+  id: number;
+  guid: number;
+  ref: string;
+  value: string;
+  pkg: string;
+  lib: string;
+  source: "cache" | "hqschlib" | "kicad_sym";
+  x: number;
+  y: number;
+  rot: number;
+  mirror: number;
+  cacheInserted: boolean;
+};
+
+export type DeleteSchPartInput = {
+  schematic?: string;
+  sch?: string;
+  page?: string;
+  id?: unknown;
+  ref?: unknown;
+};
+
+export type DeleteSchPartResult = {
+  schematic: string;
+  page: string;
+  deleted: { id: number; ref: string; pkg: string; lib: string }[];
+};
+
+export type SchPartListItem = {
+  schematic: string;
+  page: string;
+  id: number;
+  ref: string;
+  pkg: string;
+  lib: string;
+  value: string;
+  x: number;
+  y: number;
+  rot: number;
+  mirror: number;
+};
+
+const DEFAULT_GRID_MIL = 10;
+
+function flipY(y: number): number {
+  return -y;
+}
+
+function sceneToFile(p: SchPt): SchPt {
+  return { x: p.x, y: flipY(p.y) };
+}
+
+function fileToScene(p: SchPt): SchPt {
+  return { x: p.x, y: flipY(p.y) };
+}
+
+function fmtNum(n: number): string {
+  if (!Number.isFinite(n)) return "0";
+  const r = Math.round(n);
+  if (Math.abs(n - r) < 1e-6) return String(r);
+  return String(Math.round(n * 1000) / 1000);
+}
+
+function qAtom(s: string): string {
+  if (s === "") return '""';
+  if (/^[A-Za-z0-9_+\-./]+$/.test(s)) return s;
+  return '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
+}
+
+function asFiniteNumber(v: unknown, label: string): number {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string" && v.trim() !== "") {
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+  }
+  throw boardError(400, label + " must be a finite number");
+}
+
+function asBool(v: unknown, def: boolean): boolean {
+  if (v === undefined || v === null) return def;
+  if (typeof v === "boolean") return v;
+  if (typeof v === "number") return v !== 0;
+  if (typeof v === "string") {
+    const s = v.trim().toLowerCase();
+    if (["1", "true", "yes", "on"].includes(s)) return true;
+    if (["0", "false", "no", "off"].includes(s)) return false;
+  }
+  return def;
+}
+
+function snapCoord(n: number, grid: number, enable: boolean): number {
+  if (!enable || !(grid > 0)) return n;
+  return Math.round(n / grid) * grid;
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function findMatchingClose(src: string, open: number): number {
+  let depth = 0;
+  let inStr = false;
+  for (let i = open; i < src.length; i++) {
+    const ch = src[i];
+    if (inStr) {
+      if (ch === "\\") {
+        i++;
+        continue;
+      }
+      if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      continue;
+    }
+    if (ch === "(") depth++;
+    else if (ch === ")") {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  throw boardError(500, "unclosed sexpr list at " + open);
+}
+
+function findTaggedSpan(
+  src: string,
+  tag: string,
+  name: string,
+  from = 0,
+  to = src.length
+): { open: number; close: number } | null {
+  const region = src.slice(from, to);
+  const patterns = [
+    new RegExp("\\(" + tag + "\\s+" + escapeRegExp(name) + "(?=\\s|\\))"),
+    new RegExp("\\(" + tag + '\\s+"' + escapeRegExp(name) + '"(?=\\s|\\))'),
+  ];
+  for (const re of patterns) {
+    const m = re.exec(region);
+    if (m) {
+      const open = from + m.index;
+      return { open, close: findMatchingClose(src, open) };
+    }
+  }
+  return null;
+}
+
+function findPageSpan(
+  src: string,
+  pageName: string,
+  schematicName: string
+): { open: number; close: number } {
+  const sch = findTaggedSpan(src, "schematic", schematicName);
+  if (!sch) throw boardError(404, "schematic text span not found: " + schematicName);
+  const page = findTaggedSpan(src, "page", pageName, sch.open, sch.close + 1);
+  if (!page) {
+    throw boardError(404, "page text span not found: " + pageName + " in " + schematicName);
+  }
+  return page;
+}
+
+function findCacheSpan(src: string): { open: number; close: number } {
+  const m = /\(cache(?=\s|\))/.exec(src);
+  if (!m || m.index == null) throw boardError(400, "HQSch missing (cache …)");
+  return { open: m.index, close: findMatchingClose(src, m.index) };
+}
+
+function expandRemoveSpan(src: string, open: number, close: number): { from: number; to: number } {
+  let from = open;
+  const to = close + 1;
+  let k = from;
+  while (k > 0 && (src[k - 1] === " " || src[k - 1] === "\t")) k--;
+  if (k > 0 && src[k - 1] === "\n") from = k - 1;
+  else if (k > 0 && src[k - 1] === "\r" && k > 1 && src[k - 2] === "\n") from = k - 2;
+  return { from, to };
+}
+
+function resolvePage(
+  root: SList,
+  pageName?: string,
+  schematicName?: string
+): { page: SList; name: string; schematic: string } {
+  if (root.tag !== "hqsch") throw boardError(400, "root must be (hqsch …)");
+  const schematics = children(root, "schematic");
+  if (!schematics.length) throw boardError(400, "no schematic in HQSch");
+  const wantSch = schematicName && String(schematicName).trim() ? String(schematicName).trim() : "";
+  const wantPage = pageName && String(pageName).trim() ? String(pageName).trim() : "";
+  const candidates = wantSch
+    ? schematics.filter((s) => listName(s) === wantSch)
+    : schematics;
+  if (wantSch && !candidates.length) throw boardError(404, "schematic not found: " + wantSch);
+  for (const sch of candidates) {
+    const pages = children(sch, "page");
+    if (!pages.length) continue;
+    if (!wantPage) {
+      return { page: pages[0], name: listName(pages[0]) || "PAGE1", schematic: listName(sch) || "" };
+    }
+    for (const p of pages) {
+      if (listName(p) === wantPage) {
+        return { page: p, name: wantPage, schematic: listName(sch) || "" };
+      }
+    }
+  }
+  throw boardError(
+    404,
+    wantPage ? "page not found: " + wantPage : "no page in HQSch"
+  );
+}
+
+function walkIds(node: SExpr, acc: { maxId: number }) {
+  if (!isList(node)) return;
+  if (node.tag === "id" && node.kids.length > 0 && typeof node.kids[0] === "string") {
+    const n = Number(node.kids[0]);
+    if (Number.isFinite(n) && n > acc.maxId) acc.maxId = n;
+  }
+  if (node.tag === "guid" && node.kids.length > 0 && typeof node.kids[0] === "string") {
+    const n = Number(node.kids[0]);
+    if (Number.isFinite(n) && n > acc.maxId) acc.maxId = n;
+  }
+  if (node.tag === "tlast" && node.kids.length > 0 && typeof node.kids[0] === "string") {
+    const n = Number(node.kids[0]);
+    if (Number.isFinite(n) && n > acc.maxId) acc.maxId = n;
+  }
+  for (const k of node.kids) walkIds(k, acc);
+}
+
+function collectRefs(root: SList): Set<string> {
+  const refs = new Set<string>();
+  for (const sch of children(root, "schematic")) {
+    for (const page of children(sch, "page")) {
+      for (const part of children(page, "part")) {
+        const ref = atomChild(part, "ref") || listName(part) || "";
+        if (ref) refs.add(ref);
+      }
+    }
+  }
+  return refs;
+}
+
+function nextRef(prefix: string, used: Set<string>): string {
+  const p = (prefix || "U").replace(/\d+$/, "") || "U";
+  let n = 1;
+  while (used.has(p + n)) n++;
+  return p + n;
+}
+
+type PartPin = {
+  pos: number;
+  name: string;
+  hot: SchPt;
+  start: SchPt;
+  type: number;
+  shape: number;
+};
+
+type LoadedPackage = {
+  name: string;
+  refdes: string;
+  lib: string;
+  source: "cache" | "hqschlib" | "kicad_sym";
+  packageBlock: string | null;
+  pins: PartPin[];
+  displayAttrs: { key: string; value: string; at: SchPt; dt: number }[];
+};
+
+function pinFromNview(pin: SList): PartPin | null {
+  const hot = pointChild(pin, "hot");
+  const start = pointChild(pin, "start");
+  if (!hot || !start) return null;
+  return {
+    pos: numChild(pin, "pos", 0) || 0,
+    name: atomChild(pin, "nm") || "~",
+    hot,
+    start,
+    type: numChild(pin, "type", 4),
+    shape: numChild(pin, "shape", 9),
+  };
+}
+
+function packageFromNode(pkg: SList, libFallback: string, source: LoadedPackage["source"]): LoadedPackage {
+  const name = listName(pkg) || "";
+  const cells = children(pkg, "cell");
+  const cell = cells[0];
+  const nview = cell
+    ? (cell.kids.find((k) => isList(k) && k.tag === "nview") as SList | undefined)
+    : undefined;
+  const pins: PartPin[] = [];
+  if (nview) {
+    for (const pin of children(nview, "pin")) {
+      const p = pinFromNview(pin);
+      if (p) {
+        if (!p.pos) p.pos = pins.length + 1;
+        pins.push(p);
+      }
+    }
+  }
+  const displayAttrs: LoadedPackage["displayAttrs"] = [];
+  const attrs = nview
+    ? (nview.kids.find((k) => isList(k) && k.tag === "attrs") as SList | undefined)
+    : undefined;
+  if (attrs) {
+    for (const a of attrs.kids) {
+      if (!isList(a) || a.tag !== "attr") continue;
+      const key = typeof a.kids[0] === "string" ? String(a.kids[0]) : "";
+      const value = typeof a.kids[1] === "string" ? String(a.kids[1]) : "";
+      const at = pointChild(a, "at") || { x: 0, y: 0 };
+      const dt = numChild(a, "dt", key === "Part Reference" || key === "Value" ? 1 : 0);
+      if (key) displayAttrs.push({ key, value, at, dt });
+    }
+  }
+  return {
+    name,
+    refdes: atomChild(pkg, "refdes") || "U",
+    lib: atomChild(pkg, "lib") || libFallback || name,
+    source,
+    packageBlock: null,
+    pins,
+    displayAttrs,
+  };
+}
+
+function findCachePackage(root: SList, pkgName: string): SList | null {
+  const cache = root.kids.find((k) => isList(k) && k.tag === "cache") as SList | undefined;
+  if (!cache) return null;
+  for (const pkg of children(cache, "package")) {
+    if (listName(pkg) === pkgName) return pkg;
+  }
+  return null;
+}
+
+function loadFromHqschLib(libPath: string, partName: string): LoadedPackage {
+  const abs = path.resolve(libPath);
+  if (!fs.existsSync(abs)) throw boardError(404, "library not found: " + abs);
+  const src = fs.readFileSync(abs, "utf8");
+  let root: SExpr;
+  try {
+    root = parseSexpr(src);
+  } catch (e) {
+    throw boardError(400, "invalid HQSchLib: " + (e instanceof Error ? e.message : String(e)));
+  }
+  if (!isList(root) || (root.tag !== "hqschlib" && root.tag !== "hqsch")) {
+    throw boardError(400, "root must be (hqschlib …): " + abs);
+  }
+  const want = String(partName || "").trim();
+  const packages = children(root, "package");
+  if (!packages.length) throw boardError(404, "no package in " + abs);
+  let pkgNode: SList | undefined;
+  if (!want) pkgNode = packages[0];
+  else {
+    pkgNode = packages.find((p) => listName(p) === want);
+    if (!pkgNode) {
+      const lower = want.toLowerCase();
+      pkgNode = packages.find((p) => listName(p).toLowerCase() === lower);
+    }
+  }
+  if (!pkgNode) throw boardError(404, "part not found: " + want + " in " + abs);
+  const span = findTaggedSpan(src, "package", listName(pkgNode));
+  if (!span) throw boardError(500, "package text span missing");
+  let block = src.slice(span.open, span.close + 1);
+  // 统一 lib 为绝对路径，便于 cache 追溯
+  const libAbs = abs.replace(/\\/g, "/");
+  block = block.replace(/\(lib\s+(?:"(?:\\.|[^"])*"|[^\s)]+)\)/, "(lib " + qAtom(libAbs) + ")");
+  // 缩进对齐 cache 内两级
+  const indented =
+    "    " +
+    block
+      .split(/\r?\n/)
+      .map((line, i) => (i === 0 ? line : line ? "    " + line : line))
+      .join("\n");
+  const loaded = packageFromNode(pkgNode, libAbs, "hqschlib");
+  loaded.packageBlock = indented;
+  loaded.lib = libAbs;
+  return loaded;
+}
+
+function loadFromKicad(libPath: string, partName: string): LoadedPackage {
+  try {
+    const loaded = loadPartFromKicadSym(libPath, partName || undefined);
+    const pins: PartPin[] = loaded.package.pins.map((p) => ({
+      pos: p.pos,
+      name: p.name,
+      hot: p.hot,
+      start: p.start,
+      type: p.type,
+      shape: 9,
+    }));
+    const displayAttrs: LoadedPackage["displayAttrs"] = [
+      {
+        key: "Part Reference",
+        value: loaded.package.refdes,
+        at: { x: 0, y: 20 },
+        dt: 1,
+      },
+      {
+        key: "Value",
+        value: loaded.package.name,
+        at: { x: 0, y: -20 },
+        dt: 1,
+      },
+    ];
+    if (loaded.package.fp) {
+      displayAttrs.push({
+        key: "pcbFootprint",
+        value: loaded.package.fp,
+        at: { x: 0, y: -30 },
+        dt: 0,
+      });
+    }
+    return {
+      name: loaded.package.name,
+      refdes: loaded.package.refdes,
+      lib: loaded.libPath.replace(/\\/g, "/"),
+      source: "kicad_sym",
+      packageBlock: loaded.packageBlock,
+      pins,
+      displayAttrs,
+    };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (/not found/i.test(msg)) throw boardError(404, msg);
+    throw boardError(400, msg);
+  }
+}
+
+function resolveLibrarySource(
+  root: SList,
+  input: PlaceSchPartInput
+): LoadedPackage {
+  const libPathRaw =
+    (input.libPath != null && String(input.libPath).trim()) ||
+    (input.library != null && String(input.library).trim()) ||
+    "";
+  // `lib` 既可能是路径也可能是库名；若像路径则当路径
+  const libField = input.lib != null ? String(input.lib).trim() : "";
+  const libPath =
+    libPathRaw ||
+    (libField && (/[/\\]/.test(libField) || /\.(hqschlib|kicad_sym)$/i.test(libField))
+      ? libField
+      : "");
+  const partName =
+    (input.part != null && String(input.part).trim()) ||
+    (input.pkg != null && String(input.pkg).trim()) ||
+    (input.name != null && String(input.name).trim()) ||
+    "";
+
+  if (libPath) {
+    const abs = path.resolve(libPath);
+    const ext = path.extname(abs).toLowerCase();
+    if (ext === ".hqschlib") {
+      if (!partName) throw boardError(400, "missing part / pkg for HQSchLib");
+      const loaded = loadFromHqschLib(abs, partName);
+      const existing = findCachePackage(root, loaded.name);
+      if (existing) {
+        const fromCache = packageFromNode(existing, loaded.lib, "cache");
+        fromCache.source = "hqschlib";
+        return fromCache;
+      }
+      return loaded;
+    }
+    if (ext === ".kicad_sym") {
+      const loaded = loadFromKicad(abs, partName);
+      const existing = findCachePackage(root, loaded.name);
+      if (existing) {
+        const fromCache = packageFromNode(existing, loaded.lib, "cache");
+        fromCache.source = "kicad_sym";
+        return fromCache;
+      }
+      return loaded;
+    }
+    throw boardError(400, "unsupported library type (need .HQSchLib or .kicad_sym): " + abs);
+  }
+
+  if (!partName) {
+    throw boardError(400, "provide libPath (.HQSchLib|.kicad_sym) + part, or pkg from design cache");
+  }
+  const existing = findCachePackage(root, partName);
+  if (!existing) throw boardError(404, "package not in design cache: " + partName);
+  return packageFromNode(existing, atomChild(existing, "lib") || partName, "cache");
+}
+
+function formatPartBlock(
+  indent: string,
+  opts: {
+    ref: string;
+    id: number;
+    guid: number;
+    tlast: number;
+    lib: string;
+    pkg: string;
+    at: SchPt;
+    rot: number;
+    mirror: number;
+    value: string;
+    pins: PartPin[];
+    displayAttrs: LoadedPackage["displayAttrs"];
+    section: number;
+  }
+): string {
+  const pad = indent;
+  const pad2 = indent + "  ";
+  const pad3 = indent + "    ";
+  const lines: string[] = [];
+  lines.push(pad + "(part " + qAtom(opts.ref));
+  lines.push(pad2 + "(c 0.8 0.2 0 1)");
+  lines.push(
+    pad2 +
+      "(id " +
+      opts.id +
+      ") (guid " +
+      opts.guid +
+      ") (tlast " +
+      opts.tlast +
+      ")"
+  );
+  lines.push(
+    pad2 +
+      "(dev " +
+      (opts.section + 1) +
+      ") (lib " +
+      qAtom(opts.lib) +
+      ") (pkg " +
+      qAtom(opts.pkg) +
+      ")"
+  );
+  lines.push(
+    pad2 +
+      "(at " +
+      fmtNum(opts.at.x) +
+      " " +
+      fmtNum(opts.at.y) +
+      " 1)"
+  );
+  lines.push(
+    pad2 +
+      "(mirror " +
+      opts.mirror +
+      ") (rot " +
+      opts.rot +
+      ") (nm " +
+      qAtom("INS" + opts.id) +
+      ") (nmchg 0)"
+  );
+  lines.push(
+    pad2 +
+      "(graphic " +
+      qAtom(opts.pkg + ".normal") +
+      ") (value " +
+      qAtom(opts.value) +
+      ") (ref " +
+      qAtom(opts.ref) +
+      ")"
+  );
+  lines.push(pad2 + "(attrs");
+  const attrMap = new Map(opts.displayAttrs.map((a) => [a.key, a]));
+  const ensure = (key: string, value: string, at: SchPt, dt: number) => {
+    const prev = attrMap.get(key);
+    attrMap.set(key, {
+      key,
+      value,
+      at: prev?.at || at,
+      dt: prev ? prev.dt : dt,
+    });
+  };
+  ensure("Part Reference", opts.ref, { x: 0, y: 20 }, 1);
+  ensure("Value", opts.value, { x: 0, y: -20 }, 1);
+  for (const a of attrMap.values()) {
+    const val = a.key === "Part Reference" ? opts.ref : a.key === "Value" ? opts.value : a.value;
+    lines.push(
+      pad3 +
+        "(attr " +
+        qAtom(a.key) +
+        (val !== "" ? " " + qAtom(val) : "") +
+        " (at " +
+        fmtNum(a.at.x) +
+        " " +
+        fmtNum(a.at.y) +
+        " 1) (tj 2) (dt " +
+        a.dt +
+        ") (fid 0) (c 0 0 0 0))"
+    );
+  }
+  lines.push(pad2 + ")");
+  lines.push(pad2 + '(clib "") (cview "") (cvtype 1) (prim 2) (al 0) (from "")');
+  for (const pin of opts.pins) {
+    lines.push(pad2 + "(portinst");
+    lines.push(
+      pad3 +
+        "(placed 1) (id " +
+        opts.id +
+        ") (guid 0) (pos " +
+        pin.pos +
+        ")"
+    );
+    lines.push(
+      pad3 +
+        "(hot " +
+        fmtNum(pin.hot.x) +
+        " " +
+        fmtNum(pin.hot.y) +
+        " 1)"
+    );
+    lines.push(pad3 + "(nm " + qAtom(pin.name) + ")");
+    lines.push(
+      pad3 +
+        "(start " +
+        fmtNum(pin.start.x) +
+        " " +
+        fmtNum(pin.start.y) +
+        " 1)"
+    );
+    lines.push(pad3 + "(type " + pin.type + ") (shape " + pin.shape + ")");
+    lines.push(pad2 + ")");
+  }
+  lines.push(pad + ")");
+  return "\n" + lines.join("\n");
+}
+
+function detectIndent(src: string, insertAt: number): string {
+  let i = insertAt;
+  while (i > 0 && src[i - 1] !== "\n") i--;
+  let j = i;
+  while (j < src.length && (src[j] === " " || src[j] === "\t")) j++;
+  const cur = src.slice(i, j);
+  if (cur.length > 0) return cur;
+  return "      ";
+}
+
+/** 放置元件：必要时写入 design cache，再在页面追加 part。 */
+export function placeSchPart(filePath: string, input: PlaceSchPartInput): PlaceSchPartResult {
+  const abs = String(filePath || "").trim();
+  if (!abs) throw boardError(400, "missing HQSch path");
+  if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
+
+  let src = fs.readFileSync(abs, "utf8");
+  let root: SExpr;
+  try {
+    root = parseSexpr(src);
+  } catch (e) {
+    throw boardError(400, "invalid HQSch sexpr: " + (e instanceof Error ? e.message : String(e)));
+  }
+  if (!isList(root)) throw boardError(400, "invalid HQSch root");
+
+  const schWant =
+    (input.schematic !== undefined ? String(input.schematic) : "") ||
+    (input.sch !== undefined ? String(input.sch) : "") ||
+    "";
+  const pageWant = input.page !== undefined ? String(input.page) : "";
+  const resolved = resolvePage(root, pageWant || undefined, schWant || undefined);
+  const schName = resolved.schematic;
+  const pageName = resolved.name;
+
+  const snap = asBool(
+    input.snap_to_grid !== undefined ? input.snap_to_grid : input.snapToGrid,
+    true
+  );
+  const grid =
+    input.grid !== undefined && input.grid !== null
+      ? asFiniteNumber(input.grid, "grid")
+      : DEFAULT_GRID_MIL;
+  if (grid <= 0) throw boardError(400, "grid must be > 0");
+  const x = snapCoord(asFiniteNumber(input.x, "x"), grid, snap);
+  const y = snapCoord(asFiniteNumber(input.y, "y"), grid, snap);
+  const rot = input.rot !== undefined && input.rot !== null ? Math.trunc(asFiniteNumber(input.rot, "rot")) : 0;
+  const mirror =
+    input.mirror !== undefined && input.mirror !== null
+      ? Math.trunc(asFiniteNumber(input.mirror, "mirror"))
+      : 0;
+  const section =
+    input.section !== undefined && input.section !== null
+      ? Math.max(0, Math.trunc(asFiniteNumber(input.section, "section")))
+      : 0;
+
+  const loaded = resolveLibrarySource(root, input);
+  if (!loaded.pins.length) {
+    throw boardError(400, "package has no pins: " + loaded.name);
+  }
+
+  let cacheInserted = false;
+  if (loaded.packageBlock && !findCachePackage(root, loaded.name)) {
+    const cache = findCacheSpan(src);
+    const before = src.slice(0, cache.close);
+    const after = src.slice(cache.close);
+    const needNl = !before.endsWith("\n");
+    src =
+      before +
+      (needNl ? "\n" : "") +
+      loaded.packageBlock +
+      (loaded.packageBlock.endsWith("\n") ? "" : "\n") +
+      after;
+    cacheInserted = true;
+    try {
+      root = parseSexpr(src);
+    } catch (e) {
+      throw boardError(
+        500,
+        "cache insert produced invalid HQSch: " + (e instanceof Error ? e.message : String(e))
+      );
+    }
+    if (!isList(root)) throw boardError(500, "invalid HQSch root after cache insert");
+  }
+
+  const used = collectRefs(root as SList);
+  let ref =
+    input.ref !== undefined && input.ref !== null && String(input.ref).trim()
+      ? String(input.ref).trim()
+      : nextRef(loaded.refdes, used);
+  if (used.has(ref)) throw boardError(409, "ref already exists: " + ref);
+  const value =
+    input.value !== undefined && input.value !== null && String(input.value).trim() !== ""
+      ? String(input.value).trim()
+      : loaded.name;
+
+  const idAcc = { maxId: 10_000_000 };
+  walkIds(root, idAcc);
+  const id = Math.floor(idAcc.maxId) + 1;
+  const guid = id + 1;
+  const tlast = id + 2;
+
+  const fileAt = sceneToFile({ x, y });
+  const span = findPageSpan(src, pageName, schName);
+  const insertAt = span.close;
+  const indent = detectIndent(src, insertAt);
+  const block = formatPartBlock(indent, {
+    ref,
+    id,
+    guid,
+    tlast,
+    lib: loaded.lib,
+    pkg: loaded.name,
+    at: fileAt,
+    rot,
+    mirror: mirror ? 1 : 0,
+    value,
+    pins: loaded.pins,
+    displayAttrs: loaded.displayAttrs,
+    section,
+  });
+  const before = src.slice(0, insertAt);
+  const after = src.slice(insertAt);
+  const needLeadingNl = !before.endsWith("\n");
+  const next = before + (needLeadingNl ? "\n" : "") + block + after;
+  fs.writeFileSync(abs, next, "utf8");
+
+  return {
+    schematic: schName,
+    page: pageName,
+    id,
+    guid,
+    ref,
+    value,
+    pkg: loaded.name,
+    lib: loaded.lib,
+    source: loaded.source,
+    x,
+    y,
+    rot,
+    mirror: mirror ? 1 : 0,
+    cacheInserted,
+  };
+}
+
+function scanPartSpans(
+  src: string,
+  pageOpen: number,
+  pageClose: number
+): { open: number; close: number; id: number; ref: string; pkg: string; lib: string }[] {
+  const hits: { open: number; close: number; id: number; ref: string; pkg: string; lib: string }[] =
+    [];
+  const body = src.slice(pageOpen, pageClose + 1);
+  let i = 0;
+  while (i < body.length) {
+    const ch = body[i];
+    if (ch === '"') {
+      i++;
+      while (i < body.length) {
+        if (body[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (body[i] === '"') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch === "(" && body.startsWith("(part", i)) {
+      const after = body[i + 5];
+      if (after === " " || after === "\t" || after === "\n" || after === "\r" || after === '"') {
+        const open = pageOpen + i;
+        const close = findMatchingClose(src, open);
+        const text = src.slice(open, close + 1);
+        const idM = /\(id\s+(-?\d+)\)/.exec(text);
+        const refM = /\(ref\s+("(?:\\.|[^"])*"|[^\s)]+)\)/.exec(text);
+        const pkgM = /\(pkg\s+("(?:\\.|[^"])*"|[^\s)]+)\)/.exec(text);
+        const libM = /\(lib\s+("(?:\\.|[^"])*"|[^\s)]+)\)/.exec(text);
+        const unquote = (s: string) => {
+          if (s.startsWith('"') && s.endsWith('"')) {
+            return s.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+          }
+          return s;
+        };
+        const headM = /^\(part\s+("(?:\\.|[^"])*"|[^\s)]+)/.exec(text);
+        hits.push({
+          open,
+          close,
+          id: idM ? Number(idM[1]) : 0,
+          ref: refM ? unquote(refM[1]) : headM ? unquote(headM[1]) : "",
+          pkg: pkgM ? unquote(pkgM[1]) : "",
+          lib: libM ? unquote(libM[1]) : "",
+        });
+        i = close - pageOpen + 1;
+        continue;
+      }
+    }
+    i++;
+  }
+  return hits;
+}
+
+/** 按 id 或 ref 删除页面上的元件实例（不删 cache package）。 */
+export function deleteSchPart(filePath: string, input: DeleteSchPartInput): DeleteSchPartResult {
+  const abs = String(filePath || "").trim();
+  if (!abs) throw boardError(400, "missing HQSch path");
+  if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
+
+  let src = fs.readFileSync(abs, "utf8");
+  let root: SExpr;
+  try {
+    root = parseSexpr(src);
+  } catch (e) {
+    throw boardError(400, "invalid HQSch sexpr: " + (e instanceof Error ? e.message : String(e)));
+  }
+  if (!isList(root)) throw boardError(400, "invalid HQSch root");
+
+  const schWant =
+    (input.schematic !== undefined ? String(input.schematic) : "") ||
+    (input.sch !== undefined ? String(input.sch) : "") ||
+    "";
+  const pageWant = input.page !== undefined ? String(input.page) : "";
+  const resolved = resolvePage(root, pageWant || undefined, schWant || undefined);
+  const span = findPageSpan(src, resolved.name, resolved.schematic);
+  const hits = scanPartSpans(src, span.open, span.close);
+
+  const id =
+    input.id !== undefined && input.id !== null && String(input.id).trim() !== ""
+      ? asFiniteNumber(input.id, "id")
+      : null;
+  const ref =
+    input.ref !== undefined && input.ref !== null && String(input.ref).trim()
+      ? String(input.ref).trim()
+      : "";
+
+  if (id == null && !ref) throw boardError(400, "provide id or ref");
+
+  const targets = hits.filter((h) => (id != null && h.id === id) || (ref && h.ref === ref));
+  if (!targets.length) {
+    throw boardError(404, id != null ? "part not found: id=" + id : "part not found: ref=" + ref);
+  }
+
+  const deleted: DeleteSchPartResult["deleted"] = [];
+  const ordered = [...targets].sort((a, b) => b.open - a.open);
+  for (const t of ordered) {
+    const rem = expandRemoveSpan(src, t.open, t.close);
+    src = src.slice(0, rem.from) + src.slice(rem.to);
+    deleted.push({ id: t.id, ref: t.ref, pkg: t.pkg, lib: t.lib });
+  }
+  deleted.reverse();
+  fs.writeFileSync(abs, src, "utf8");
+  return { schematic: resolved.schematic, page: resolved.name, deleted };
+}
+
+/** 列举纸面元件实例（坐标 mil，Y 向下）。 */
+export function listSchParts(
+  filePath: string,
+  opts?: { schematic?: string; page?: string; ref?: string }
+): SchPartListItem[] {
+  const abs = String(filePath || "").trim();
+  const src = fs.readFileSync(abs, "utf8");
+  const root = parseSexpr(src);
+  if (!isList(root) || root.tag !== "hqsch") return [];
+  const out: SchPartListItem[] = [];
+  const wantSch = opts?.schematic?.trim() || "";
+  const wantPage = opts?.page?.trim() || "";
+  const wantRef = opts?.ref?.trim() || "";
+  for (const sch of children(root, "schematic")) {
+    const schematic = listName(sch) || "";
+    if (wantSch && schematic !== wantSch) continue;
+    for (const page of children(sch, "page")) {
+      const pageName = listName(page) || "";
+      if (wantPage && pageName !== wantPage) continue;
+      for (const part of children(page, "part")) {
+        const ref = atomChild(part, "ref") || listName(part) || "";
+        if (wantRef && ref !== wantRef) continue;
+        const at = pointChild(part, "at");
+        if (!at) continue;
+        const scene = fileToScene(at);
+        out.push({
+          schematic,
+          page: pageName,
+          id: numChild(part, "id", 0),
+          ref,
+          pkg: atomChild(part, "pkg") || "",
+          lib: atomChild(part, "lib") || "",
+          value: atomChild(part, "value") || "",
+          x: scene.x,
+          y: scene.y,
+          rot: numChild(part, "rot", 0),
+          mirror: numChild(part, "mirror", 0),
+        });
+      }
+    }
+  }
+  return out;
+}
