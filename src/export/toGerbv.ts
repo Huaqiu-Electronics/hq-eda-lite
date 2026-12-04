@@ -1288,7 +1288,9 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
           x: q.x / MM_TO_DBU,
           y: q.y / MM_TO_DBU,
         }));
-        const rotDeg = -normAngle;
+        // Gerber Y 翻转后旋转取反；±180° 与 KiCad 统一为 +180。
+        let rotDeg = -normAngle;
+        if (Math.abs(Math.abs(rotDeg) - 180) < 1e-9) rotDeg = 180;
         if (typeof flashFreePoly === "function" && ptsMm.length >= 3) {
           flashFreePoly.call(img, dbuMm(p.x), dbuMm(p.y), ptsMm, rotDeg, clear);
           return;
@@ -1346,8 +1348,13 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       p.shape === "rect" || p.shape === "rectangle" || p.shape === "square";
     const isRoundRect =
       p.shape === "roundrect" || p.shape === "rounded_rectangle";
-    // r≈min/2 的 roundrect 即 obround；走 Gerber O，避免 AMRoundRect 在 hy=0 时退化。
+    const lid = Number(p.layer);
+    const isMaskLayer = lid === 1000 || lid === 1001;
+    // Mask：KiCad 对 obround / r≈min/2 roundrect 一律走 AMRoundRect（hy≈0），
+    // 不用 Gerber O，否则与官方阻焊 XOR 出大块差。
+    // Copper：仍可把满圆角 roundrect 收成 O，避免 hy=0 退化。
     if (
+      !isMaskLayer &&
       !isOval &&
       isRoundRect &&
       Number(p.radius) > 0 &&
@@ -1371,18 +1378,19 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     ) {
       const fw = swap ? p.h : p.w;
       const fh = swap ? p.w : p.h;
-      if (isOval && typeof flashObround === "function") {
-        flashObround.call(img, dbuMm(p.x), dbuMm(p.y), dbuMm(fw), dbuMm(fh), clear);
-      } else if (
-        isRoundRect &&
+      const maskObroundAsRoundRect =
+        isMaskLayer &&
         typeof flashRoundRect === "function" &&
-        Number(p.radius) > 0
-      ) {
-        let rr = Number(p.radius);
-        const lid = Number(p.layer);
+        (isOval ||
+          (isRoundRect &&
+            Number(p.radius) > 0 &&
+            Number(p.radius) >= Math.min(p.w, p.h) / 2 - 1));
+      if (maskObroundAsRoundRect) {
+        let rr = isOval
+          ? Math.min(fw, fh) / 2
+          : Number(p.radius);
         if (
           !clear &&
-          (lid === 1000 || lid === 1001) &&
           copperRoundRect &&
           copperRoundRect !== p
         ) {
@@ -1401,7 +1409,39 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
           dbuMm(fw),
           dbuMm(fh),
           dbuMm(rr),
-          undefined,
+          { kicadMask: true },
+          clear,
+        );
+      } else if (isOval && typeof flashObround === "function") {
+        flashObround.call(img, dbuMm(p.x), dbuMm(p.y), dbuMm(fw), dbuMm(fh), clear);
+      } else if (
+        isRoundRect &&
+        typeof flashRoundRect === "function" &&
+        Number(p.radius) > 0
+      ) {
+        let rr = Number(p.radius);
+        if (
+          !clear &&
+          isMaskLayer &&
+          copperRoundRect &&
+          copperRoundRect !== p
+        ) {
+          const m =
+            0.5 *
+            (Math.min(p.w, p.h) -
+              Math.min(copperRoundRect.w, copperRoundRect.h));
+          if (m > 500) {
+            rr = Number(copperRoundRect.radius) + m;
+          }
+        }
+        flashRoundRect.call(
+          img,
+          dbuMm(p.x),
+          dbuMm(p.y),
+          dbuMm(fw),
+          dbuMm(fh),
+          dbuMm(rr),
+          isMaskLayer ? { kicadMask: true } : undefined,
           clear,
         );
       } else if (isRect || isRoundRect) {

@@ -80,6 +80,18 @@ curl -s -X POST localhost:$PORT/api/pcb/import/kicad \
   -d "{\"kicad\":\"/abs/board.kicad_pcb\",\"hqpcbx\":\"/abs/out/board.hqpcbx\",\"overwrite\":true}"
 ```
 
+### 导入 Altium 二进制 PcbDoc
+
+独立解析 OLE/CFB `.PcbDoc`（对齐 V5 `BuiltinAltiumImport` 扫描写库），写出 `.hqpcbx`，创建会话。**不调用 V5 CLI**。ASCII `.PcbDoc` 暂不支持。
+
+```bash
+curl -s -X POST localhost:$PORT/api/pcb/import/altium \
+  -H 'Content-Type: application/json' \
+  -d "{\"pcbdoc\":\"/abs/Board.PcbDoc\",\"hqpcbx\":\"/abs/out/Board.hqpcbx\",\"overwrite\":true}"
+```
+
+程序入口：`convertAltiumPcbToHqpcbx`（`src/altium/`）。
+
 ## 启动
 
 默认端口 **18760**（可用 `--port` / `--listen` / `PCB_LITE_LISTEN` 覆盖；`:0` 仍可随机端口）。

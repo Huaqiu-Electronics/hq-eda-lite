@@ -379,6 +379,8 @@ export type ImportStats = {
   keepoutWritten: number;
   outlineWritten: number;
   filledWritten: number;
+  /** Altium area_figure / package bodies 等区域条数。 */
+  areaWritten?: number;
   classWritten: number;
   pairWritten?: number;
   netClassBound: number;
@@ -400,6 +402,7 @@ export function emptyStats(): ImportStats {
     keepoutWritten: 0,
     outlineWritten: 0,
     filledWritten: 0,
+    areaWritten: 0,
     classWritten: 0,
     pairWritten: 0,
     netClassBound: 0,

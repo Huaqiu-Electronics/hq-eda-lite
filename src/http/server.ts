@@ -106,6 +106,7 @@ import {
 } from "../sch/schQuery";
 import { exportHqpcbNetlist } from "../sch/exportHqpcbNetlist";
 import { convertKicadPcbToHqpcbx, convertKicadSchToHqsch } from "../kicad";
+import { convertAltiumPcbToHqpcbx } from "../altium";
 
 const VERSION = "0.1.0";
 /** 默认监听端口（未指定 --listen / :0 时）。 */
@@ -386,6 +387,9 @@ class LiteServer {
     if (p === "/api/pcb/create") return this.handlePcbCreate(req, res);
     if (p === "/api/pcb/import/kicad" || p === "/api/session/import/kicad") {
       return this.handleKicadImport(req, res);
+    }
+    if (p === "/api/pcb/import/altium" || p === "/api/session/import/altium") {
+      return this.handleAltiumImport(req, res);
     }
     if (p === "/api/sch/import/kicad") {
       return this.handleKicadSchImport(req, res);
@@ -681,6 +685,65 @@ class LiteServer {
         message: OPEN_PROJECT_FAIL,
         detail: error instanceof Error ? error.message : String(error),
       });
+    }
+  }
+
+  /**
+   * POST /api/pcb/import/altium — 独立读取二进制 `.PcbDoc`（OLE/CFB），写出 `.hqpcbx`，创建会话。
+   * body: { pcbdoc|pcb|altium|source, hqpcbx|board|path|output, overwrite?, readonly?, id|sessionId? }
+   * 不调用 V5 CLI。
+   */
+  async handleAltiumImport(req, res) {
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST only");
+      return;
+    }
+    if (!this.sessions) {
+      writeJSON(res, { ok: false, error: "sessions disabled" }, 503);
+      return;
+    }
+    let body;
+    try {
+      body = await readJSON(req);
+    } catch (_) {
+      res.writeHead(400, { "Content-Type": "text/plain" });
+      res.end("bad json");
+      return;
+    }
+    try {
+      const pcb = String(
+        body.pcbdoc || body.pcb || body.altium || body.source || "",
+      ).trim();
+      const hqpcbx = String(
+        body.hqpcbx || body.board || body.path || body.output || "",
+      ).trim();
+      if (!pcb) throw new Error("missing pcbdoc / pcb / altium path");
+      if (!hqpcbx) throw new Error("missing hqpcbx / board path");
+      const pcbAbs = path.resolve(pcb);
+      const hqpcbxAbs = path.resolve(hqpcbx);
+      if (path.extname(pcbAbs).toLowerCase() !== ".pcbdoc") {
+        throw new Error("pcb path must end with .PcbDoc");
+      }
+      if (path.extname(hqpcbxAbs).toLowerCase() !== ".hqpcbx") {
+        throw new Error("hqpcbx path must end with .hqpcbx");
+      }
+      const stats = convertAltiumPcbToHqpcbx({
+        pcbPath: pcbAbs,
+        hqpcbxPath: hqpcbxAbs,
+        overwrite: body.overwrite !== false,
+      });
+      const pub = this.sessions.create(hqpcbxAbs, {
+        readonly: body.readonly,
+        id: body.id || body.sessionId,
+      });
+      writeJSON(res, { ok: true, session: pub, stats }, 201);
+    } catch (e) {
+      writeJSON(
+        res,
+        { ok: false, error: String(e && e.message ? e.message : e) },
+        400,
+      );
     }
   }
 
