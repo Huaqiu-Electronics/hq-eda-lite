@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""hqpcb-lite 演示：查询管脚/导线端点 → 从 U2 的 5/6 脚出线 → 保存。
+"""hqpcb-lite 演示：查询管脚/导线端点 → 从 U2 的 5/6 脚出线 → 删一条 → 保存。
 
 流程：
   1. GET /api/sch/pins?ref=U2&number=… 取纸面管脚热点
   2. GET /api/sch/wires?net=-VAA 取已有导线端点，算 T 接点
   3. POST /api/sch/wire 正交出线
-  4. POST /api/sch/save 显式保存（另存到 work_Sample.HQSch）
+  4. POST /api/sch/wire/delete 删 pin6 导线（SSE 推 schview）
+  5. POST /api/sch/save 显式保存（另存到 work_Sample.HQSch）
 
 用法（在 lite/ 目录）：
   python3 samples/demo_add_sch_wire.py
@@ -71,7 +72,12 @@ def routes_ok() -> bool:
         with urllib.request.urlopen(req, timeout=2.0) as resp:
             doc = json.loads(resp.read().decode("utf-8"))
         paths = doc.get("paths") or {}
-        return "/api/sch/wire" in paths and "/api/sch/pins" in paths and "/api/sch/save" in paths
+        return (
+            "/api/sch/wire" in paths
+            and "/api/sch/wire/delete" in paths
+            and "/api/sch/pins" in paths
+            and "/api/sch/save" in paths
+        )
     except Exception:
         return False
 
@@ -268,10 +274,33 @@ def main() -> int:
             ]
         )
         print(f"[demo] pin6 T-join → ({tx6},{ty6}) on net {seg6.get('net')} route={route6}")
-        place_route(sid, pin_label="pin6 LV", points=route6, net="DEMO_U2_6")
+        placed6 = place_route(sid, pin_label="pin6 LV", points=route6, net="DEMO_U2_6")
         pause(PAUSE_AFTER_WIRE, "view pin6 wire + junction")
 
-        # 3) 保存
+        # 3) 删除 pin6 导线（浏览器经 SSE 刷新）
+        segs6 = placed6.get("segments") or []
+        ids = [s.get("id") for s in segs6 if s.get("id") is not None]
+        if not ids:
+            wid = (placed6.get("wire") or {}).get("id")
+            if wid is not None:
+                ids = [wid]
+        if not ids:
+            raise SystemExit("[demo] no wire id to delete for pin6")
+        deleted = http_json(
+            "POST",
+            f"{BASE}/api/sch/wire/delete",
+            {"session": sid, "ids": ids} if len(ids) > 1 else {"session": sid, "id": ids[0]},
+        )
+        print(
+            "[demo] deleted pin6 =",
+            json.dumps(
+                {"count": deleted.get("count"), "deleted": deleted.get("deleted")},
+                ensure_ascii=False,
+            ),
+        )
+        pause(PAUSE_AFTER_WIRE, "view after delete pin6")
+
+        # 4) 保存
         saved = http_json(
             "POST",
             f"{BASE}/api/sch/save",
@@ -290,7 +319,7 @@ def main() -> int:
         )
 
         print(
-            "[demo] done — 已用 /api/sch/pins|/api/sch/wires 定位，出线后 /api/sch/save；"
+            "[demo] done — pins/wires 定位出线 → wire/delete → save；"
             "schview 应经 SSE 自动刷新"
         )
         keep = os.environ.get("PCB_DEMO_KEEP", "1").strip().lower() not in (

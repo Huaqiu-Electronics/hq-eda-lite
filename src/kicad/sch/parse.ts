@@ -230,7 +230,7 @@ function parseSymbolBody(
   }
 }
 
-function parseLibSymbol(node: KicadNode): KiSymbol | null {
+export function parseLibSymbol(node: KicadNode): KiSymbol | null {
   const libId = atomAt(node, 1);
   if (!libId) return null;
   const props = propMap(node);
@@ -252,6 +252,22 @@ function parseLibSymbol(node: KicadNode): KiSymbol | null {
     pins,
     geoms,
   };
+}
+
+/** 读取独立 `.kicad_sym` 库文件中的符号定义。 */
+export function loadKicadSymbolLib(filePath: string): KiSymbol[] {
+  const abs = path.resolve(String(filePath || "").trim());
+  const text = fs.readFileSync(abs, "utf8");
+  const root = parseKicadSexpr(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+  if (head(root) !== "kicad_symbol_lib") {
+    throw new Error("root tag must be kicad_symbol_lib: " + abs);
+  }
+  const out: KiSymbol[] = [];
+  for (const sym of children(root, "symbol")) {
+    const parsed = parseLibSymbol(sym);
+    if (parsed) out.push(parsed);
+  }
+  return out;
 }
 
 function parseLabel(node: KicadNode): KiLabel | null {

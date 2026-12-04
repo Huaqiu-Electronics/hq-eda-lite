@@ -635,4 +635,310 @@ export function readWireById(
   return null;
 }
 
+export type DeleteSchWireInput = {
+  schematic?: string;
+  sch?: string;
+  page?: string;
+  /** 单条导线 id（与 place 返回的 segments[].id 一致） */
+  id?: unknown;
+  /** 批量删除 */
+  ids?: unknown;
+  /** 可选：按端点匹配（mil，Y 向下）；与 id 二选一 */
+  x1?: unknown;
+  y1?: unknown;
+  x2?: unknown;
+  y2?: unknown;
+};
+
+export type DeleteSchWireResult = {
+  schematic: string;
+  page: string;
+  deleted: SchWireSegmentView[];
+};
+
+type WireTextHit = {
+  wireOpen: number;
+  wireClose: number;
+  containerOpen: number;
+  containerClose: number;
+  wireCount: number;
+  id: number;
+  net: string;
+  fileStart: SchPt;
+  fileEnd: SchPt;
+};
+
+/** 在 page 文本范围内扫描 `(net|bus … (wire …))`。 */
+function scanWireTextHits(
+  src: string,
+  pageOpen: number,
+  pageClose: number
+): WireTextHit[] {
+  const hits: WireTextHit[] = [];
+  const body = src.slice(pageOpen, pageClose + 1);
+  let i = 0;
+  while (i < body.length) {
+    const ch = body[i];
+    if (ch === '"') {
+      i++;
+      while (i < body.length) {
+        if (body[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (body[i] === '"') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch === "(" && (body.startsWith("(net", i) || body.startsWith("(bus", i))) {
+      const tagLen = body.startsWith("(net", i) ? 4 : 4;
+      const after = body[i + tagLen];
+      if (after === " " || after === "\t" || after === "\n" || after === "\r" || after === '"') {
+        const containerOpen = pageOpen + i;
+        const containerClose = findMatchingClose(src, containerOpen);
+        const region = src.slice(containerOpen, containerClose + 1);
+        const wires: { open: number; close: number; id: number; net: string; start: SchPt; end: SchPt }[] =
+          [];
+        let j = 0;
+        while (j < region.length) {
+          const c = region[j];
+          if (c === '"') {
+            j++;
+            while (j < region.length) {
+              if (region[j] === "\\") {
+                j += 2;
+                continue;
+              }
+              if (region[j] === '"') {
+                j++;
+                break;
+              }
+              j++;
+            }
+            continue;
+          }
+          if (c === "(" && region.startsWith("(wire", j)) {
+            const afterW = region[j + 5];
+            if (
+              afterW === " " ||
+              afterW === "\t" ||
+              afterW === "\n" ||
+              afterW === "\r" ||
+              afterW === undefined
+            ) {
+              const wOpen = containerOpen + j;
+              const wClose = findMatchingClose(src, wOpen);
+              const wText = src.slice(wOpen, wClose + 1);
+              const idM = /\(id\s+(-?\d+)\)/.exec(wText);
+              const nmM = /\(nm\s+("(?:\\.|[^"])*"|[^\s)]+)\)/.exec(wText);
+              const startM = /\(start\s+([-\d.eE]+)\s+([-\d.eE]+)/.exec(wText);
+              const endM = /\(end\s+([-\d.eE]+)\s+([-\d.eE]+)/.exec(wText);
+              if (idM && startM && endM) {
+                let nm = nmM ? nmM[1] : "";
+                if (nm.startsWith('"') && nm.endsWith('"')) {
+                  nm = nm.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+                }
+                wires.push({
+                  open: wOpen,
+                  close: wClose,
+                  id: Number(idM[1]),
+                  net: nm,
+                  start: { x: Number(startM[1]), y: Number(startM[2]) },
+                  end: { x: Number(endM[1]), y: Number(endM[2]) },
+                });
+              }
+              j = wClose - containerOpen + 1;
+              continue;
+            }
+          }
+          j++;
+        }
+        for (const w of wires) {
+          hits.push({
+            wireOpen: w.open,
+            wireClose: w.close,
+            containerOpen,
+            containerClose,
+            wireCount: wires.length,
+            id: w.id,
+            net: w.net,
+            fileStart: w.start,
+            fileEnd: w.end,
+          });
+        }
+        i = containerClose - pageOpen + 1;
+        continue;
+      }
+    }
+    i++;
+  }
+  return hits;
+}
+
+function expandRemoveSpan(src: string, open: number, close: number): { from: number; to: number } {
+  let from = open;
+  let to = close + 1;
+  // 吃掉块前换行与缩进空白
+  let k = from;
+  while (k > 0 && (src[k - 1] === " " || src[k - 1] === "\t")) k--;
+  if (k > 0 && src[k - 1] === "\n") from = k - 1;
+  else if (k > 0 && src[k - 1] === "\r" && k > 1 && src[k - 2] === "\n") from = k - 2;
+  // 块后若还有同行空白则不额外吃；下一行留给剩余内容
+  return { from, to };
+}
+
+function ptsEqual(a: SchPt, b: SchPt, eps = 1e-6): boolean {
+  return Math.abs(a.x - b.x) <= eps && Math.abs(a.y - b.y) <= eps;
+}
+
+function segmentMatches(
+  hit: WireTextHit,
+  a: SchPt,
+  b: SchPt
+): boolean {
+  return (
+    (ptsEqual(hit.fileStart, a) && ptsEqual(hit.fileEnd, b)) ||
+    (ptsEqual(hit.fileStart, b) && ptsEqual(hit.fileEnd, a))
+  );
+}
+
+function parseDeleteIds(input: DeleteSchWireInput): number[] {
+  const out: number[] = [];
+  const push = (v: unknown) => {
+    const n = asFiniteNumber(v, "id");
+    if (!Number.isInteger(n)) throw boardError(400, "id must be an integer");
+    out.push(n);
+  };
+  if (input.id !== undefined && input.id !== null && input.id !== "") {
+    push(input.id);
+  }
+  if (Array.isArray(input.ids)) {
+    for (const v of input.ids) push(v);
+  }
+  return [...new Set(out)];
+}
+
+/**
+ * 删除原理图导线（按 id / ids，或按端点 x1,y1,x2,y2）。
+ * 若父 net/bus 仅含该 wire，则整块移除；否则只删 wire 子节点。
+ */
+export function deleteSchWire(filePath: string, input: DeleteSchWireInput): DeleteSchWireResult {
+  const abs = String(filePath || "").trim();
+  if (!abs) throw boardError(400, "missing HQSch path");
+  if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
+
+  let src = fs.readFileSync(abs, "utf8");
+  let root: SExpr;
+  try {
+    root = parseSexpr(src);
+  } catch (e) {
+    throw boardError(400, "invalid HQSch sexpr: " + (e instanceof Error ? e.message : String(e)));
+  }
+  if (!isList(root)) throw boardError(400, "invalid HQSch root");
+
+  const schWant =
+    (input.schematic !== undefined ? String(input.schematic) : "") ||
+    (input.sch !== undefined ? String(input.sch) : "") ||
+    "";
+  const pageWant = input.page !== undefined ? String(input.page) : "";
+  const resolved = resolvePage(root, pageWant || undefined, schWant || undefined);
+  const schName = resolved.schematic;
+  const pageName = resolved.name;
+  const span = findPageSpan(src, pageName, schName);
+  const hits = scanWireTextHits(src, span.open, span.close);
+
+  const ids = parseDeleteIds(input);
+  let targets: WireTextHit[] = [];
+
+  if (ids.length) {
+    for (const id of ids) {
+      const hit = hits.find((h) => h.id === id);
+      if (!hit) throw boardError(404, "wire not found: id=" + id);
+      targets.push(hit);
+    }
+  } else if (
+    input.x1 !== undefined ||
+    input.y1 !== undefined ||
+    input.x2 !== undefined ||
+    input.y2 !== undefined
+  ) {
+    const a = sceneToFile({
+      x: asFiniteNumber(input.x1, "x1"),
+      y: asFiniteNumber(input.y1, "y1"),
+    });
+    const b = sceneToFile({
+      x: asFiniteNumber(input.x2, "x2"),
+      y: asFiniteNumber(input.y2, "y2"),
+    });
+    const hit = hits.find((h) => segmentMatches(h, a, b));
+    if (!hit) {
+      throw boardError(
+        404,
+        "wire not found at (" + input.x1 + "," + input.y1 + ")-(" + input.x2 + "," + input.y2 + ")"
+      );
+    }
+    targets.push(hit);
+  } else {
+    throw boardError(400, "provide id / ids or x1,y1,x2,y2");
+  }
+
+  // 去重，按文件位置从后往前删，避免偏移
+  const uniq = new Map<number, WireTextHit>();
+  for (const t of targets) uniq.set(t.wireOpen, t);
+  const ordered = [...uniq.values()].sort((a, b) => b.wireOpen - a.wireOpen);
+
+  const deleted: SchWireSegmentView[] = [];
+  // 同一 container 连续删多条时，若最终会空则整块删；先按 container 聚合
+  const byContainer = new Map<number, WireTextHit[]>();
+  for (const t of ordered) {
+    const list = byContainer.get(t.containerOpen) || [];
+    list.push(t);
+    byContainer.set(t.containerOpen, list);
+  }
+
+  // 从后往前处理 container
+  const containers = [...byContainer.entries()].sort((a, b) => b[0] - a[0]);
+  for (const [, group] of containers) {
+    const first = group[0];
+    const deleteAll = group.length >= first.wireCount;
+    if (deleteAll) {
+      const rem = expandRemoveSpan(src, first.containerOpen, first.containerClose);
+      for (const t of group) {
+        deleted.push({
+          id: t.id,
+          net: t.net,
+          start: fileToScene(t.fileStart),
+          end: fileToScene(t.fileEnd),
+          fileStart: t.fileStart,
+          fileEnd: t.fileEnd,
+        });
+      }
+      src = src.slice(0, rem.from) + src.slice(rem.to);
+    } else {
+      const wires = [...group].sort((a, b) => b.wireOpen - a.wireOpen);
+      for (const t of wires) {
+        const rem = expandRemoveSpan(src, t.wireOpen, t.wireClose);
+        deleted.push({
+          id: t.id,
+          net: t.net,
+          start: fileToScene(t.fileStart),
+          end: fileToScene(t.fileEnd),
+          fileStart: t.fileStart,
+          fileEnd: t.fileEnd,
+        });
+        src = src.slice(0, rem.from) + src.slice(rem.to);
+      }
+    }
+  }
+
+  // 按删除顺序（用户传入顺序）再排一次返回
+  deleted.reverse();
+  fs.writeFileSync(abs, src, "utf8");
+  return { schematic: schName, page: pageName, deleted };
+}
+
 export { fileToScene, sceneToFile };

@@ -264,9 +264,34 @@ curl -s -X POST localhost:18760/api/sch/wire -H 'Content-Type: application/json'
 # 正交折线
 curl -s -X POST localhost:18760/api/sch/wire -H 'Content-Type: application/json' \
   -d '{"session":"SID","points":[[100,-200],[300,-200],[300,-100]],"net":"NET_DEMO"}'
+# 删除导线（按 place 返回的 id；亦可用端点 x1,y1,x2,y2）
+curl -s -X POST localhost:18760/api/sch/wire/delete -H 'Content-Type: application/json' \
+  -d '{"session":"SID","id":10000001}'
+# 或 DELETE /api/sch/wire
+curl -s -X DELETE localhost:18760/api/sch/wire -H 'Content-Type: application/json' \
+  -d '{"session":"SID","id":10000001}'
 # 保存
 curl -s -X POST localhost:18760/api/sch/save -H 'Content-Type: application/json' \
   -d '{"session":"SID"}'
+
+# 新建 / 改名 / 删除页面（SSE scene.reload → schview 页下拉刷新）
+curl -s -X POST localhost:18760/api/sch/pages -H 'Content-Type: application/json' \
+  -d '{"session":"SID","schematic":"SCHEMATIC1","page":"PAGE2","paper":"B"}'
+curl -s -X POST localhost:18760/api/sch/page/rename -H 'Content-Type: application/json' \
+  -d '{"session":"SID","page":"PAGE2","name":"DEMO_PAGE"}'
+curl -s -X POST localhost:18760/api/sch/page/delete -H 'Content-Type: application/json' \
+  -d '{"session":"SID","page":"DEMO_PAGE"}'
+# 或 DELETE /api/sch/pages
+# 演示：python3 samples/demo_sch_page.py
+
+# 放置 / 删除元件（HQSchLib / kicad_sym / design cache；SSE → schview）
+curl -s -X POST localhost:18760/api/sch/part -H 'Content-Type: application/json' \
+  -d '{"session":"SID","libPath":"samples/libs/RC0603FR-075K1L.HQSchLib","part":"RC0603FR-075K1L","x":200,"y":-300}'
+curl -s -X POST localhost:18760/api/sch/part -H 'Content-Type: application/json' \
+  -d '{"session":"SID","libPath":"samples/libs/Device_R.kicad_sym","part":"R","x":400,"y":-300}'
+curl -s -X POST localhost:18760/api/sch/part/delete -H 'Content-Type: application/json' \
+  -d '{"session":"SID","ref":"R99"}'
+# 演示：python3 samples/demo_sch_part.py
 ```
 
 ### HQSch 导出网表（HQPCB / .vnt）
@@ -367,7 +392,16 @@ OpenAPI：`/openapi.json`（与仓库内 `openapi.json` 同源生成）。示例
 | `POST /api/sch/save` | 保存 / 另存 `.HQSch`（`path=` 另存并切换会话） |
 | `GET /api/sch/pins` | 查询纸面管脚热点（`ref` / `number` / `name`） |
 | `GET /api/sch/wires` | 查询纸面导线段与端点（`net=`） |
+| `GET\|POST /api/sch/pages` | 列举 / 新建空白页（SSE `sch.page.add`） |
+| `POST /api/sch/page/rename` | 重命名页面（SSE `sch.page.rename`） |
+| `DELETE /api/sch/pages` / `POST /api/sch/page/delete` | 删除页面（不允许删最后一页；SSE `sch.page.delete`） |
 | `POST /api/sch/wire` | 放置导线（`.HQSch`，mil / Y 向下，正交） |
+| `DELETE /api/sch/wire` / `POST /api/sch/wire/delete` | 删除导线（`id`/`ids` 或端点；SSE `sch.wire.delete`） |
+| `GET\|POST /api/sch/part` | 列举 / 放置元件（`.HQSchLib` / `.kicad_sym` / cache；SSE `sch.part.place`） |
+| `DELETE /api/sch/part` / `POST /api/sch/part/delete` | 删除元件（`id`/`ref`；SSE `sch.part.delete`） |
+| `GET\|POST /api/sch/lib` | 列举库条目 / 新建空白 `.HQSchLib` |
+| `POST /api/sch/lib/part` | 新建空白元件（库或会话 cache；对齐 onNewPart） |
+| `POST /api/sch/lib/symbol` | 新建连接符号（global/offpage/port/…；对齐 onNewSymbol） |
 | `GET\|POST /api/sch/netlist` | 导出 HQPCB 网表（`.vnt` XML） |
 | `GET /api/sch/events?session=` | SCH SSE（`scene.reload` 推送到 schview） |
 | `POST /api/sch/notify` | 手动推送 SCH `scene.reload` |

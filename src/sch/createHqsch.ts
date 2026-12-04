@@ -16,7 +16,7 @@ export type PaperPreset = {
 };
 
 /** 与华秋页框模板常用尺寸一致；默认 B（英制）。 */
-const PAPER_PRESETS: Record<string, PaperPreset> = {
+export const PAPER_PRESETS: Record<string, PaperPreset> = {
   A: { paper: "A", metric: 0, p2p: 100, w: 11000, h: 8500 },
   B: { paper: "B", metric: 0, p2p: 100, w: 15200, h: 9700 },
   C: { paper: "C", metric: 0, p2p: 100, w: 22000, h: 17000 },
@@ -53,14 +53,14 @@ function q(s: string): string {
   return '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
 }
 
-function normalizeName(raw: string | undefined, fallback: string): string {
+export function normalizeSchName(raw: string | undefined, fallback: string): string {
   const s = String(raw || "")
     .trim()
     .replace(/[^\w.\-+]/g, "_");
   return s || fallback;
 }
 
-function resolvePaper(paperRaw?: string): PaperPreset {
+export function resolvePaper(paperRaw?: string): PaperPreset {
   const key = String(paperRaw || "B")
     .trim()
     .toUpperCase();
@@ -75,6 +75,50 @@ function resolvePaper(paperRaw?: string): PaperPreset {
   return preset;
 }
 
+/** 空白 `(page …)` 块文本（不含 schematic 包装）。 */
+export function buildEmptyPageBlock(
+  pageName: string,
+  opts?: { paper?: string; indent?: string }
+): string {
+  const page = normalizeSchName(pageName, "PAGE1");
+  const paper = resolvePaper(opts?.paper);
+  const pad = opts?.indent ?? "    ";
+  const now = new Date();
+  const date = now.toLocaleDateString("en-US", {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "2-digit",
+  });
+  const time = now.toTimeString().slice(0, 8);
+  const lines = [
+    pad + "(page " + q(page),
+    pad + "  (tbvis 0) (bdvis 1) (gridvis 1)",
+    pad +
+      "  (sizeinfo (metric " +
+      paper.metric +
+      ") (p2p " +
+      paper.p2p +
+      ") (h " +
+      paper.h +
+      ") (w " +
+      paper.w +
+      "))",
+    pad + "  (pagesize " + q(paper.paper) + ")",
+    pad + "  (outer_m 0 0 1)",
+    pad + "  (outer_ls 0) (outer_lw 0) (outer_vis 1)",
+    pad + "  (inner_m 0 0 1)",
+    pad + "  (inner_ls 0) (inner_lw 0) (inner_vis 0)",
+    pad + "  (fid 0)",
+    pad + "  (grid 0) (al 1) (doc_al 1)",
+    pad + "  (hcnt 5) (hw 2.54) (hchar 0) (hvis 1) (hasc 0) (hsty 0) (hsep 0)",
+    pad + "  (vcnt 4) (vw 2.54) (vchar 1) (vvis 1) (vasc 0) (vsty 0) (vsep 0)",
+    pad + '  (datetime "' + date + '" ' + time + ' "' + date + '" ' + time + ")",
+    pad + ")",
+  ];
+  return lines.join("\n") + "\n";
+}
+
 /** 生成空白 HQSch 全文（不写盘）。 */
 export function buildEmptyHqschText(opts: {
   dsnPath: string;
@@ -82,8 +126,8 @@ export function buildEmptyHqschText(opts: {
   page?: string;
   paper?: string;
 }): string {
-  const schematic = normalizeName(opts.schematic, "SCHEMATIC1");
-  const page = normalizeName(opts.page, "PAGE1");
+  const schematic = normalizeSchName(opts.schematic, "SCHEMATIC1");
+  const page = normalizeSchName(opts.page, "PAGE1");
   const paper = resolvePaper(opts.paper);
   const dsn = String(opts.dsnPath || "").replace(/\\/g, "/");
   const now = new Date();
@@ -152,8 +196,8 @@ export function createEmptyHqsch(opts: CreateHqschOpts): CreateHqschResult {
   if (!opts.overwrite && fs.existsSync(hqsch)) {
     throw new Error("output exists (pass overwrite: true): " + hqsch);
   }
-  const schematic = normalizeName(opts.schematic, "SCHEMATIC1");
-  const page = normalizeName(opts.page, "PAGE1");
+  const schematic = normalizeSchName(opts.schematic, "SCHEMATIC1");
+  const page = normalizeSchName(opts.page, "PAGE1");
   const paper = resolvePaper(opts.paper);
   const text = buildEmptyHqschText({
     dsnPath: hqsch,

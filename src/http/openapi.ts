@@ -84,7 +84,11 @@ function buildOpenApi(opts) {
         "Sch 新建：`POST /api/sch/new` 写出空白 `.HQSch` 并返回 `session`（含 viewUrl）。\n" +
         "Sch 保存：`POST /api/sch/save`（另存 `path=` 并切换会话；编辑已即时写源文件）。\n" +
         "Sch 管脚/导线查询：`GET /api/sch/pins`、`GET /api/sch/wires`（纸面 mil / Y 向下）。\n" +
+        "Sch 页面：`GET|POST /api/sch/pages` 列举/新建；`POST /api/sch/page/rename` 改名；`DELETE /api/sch/pages` 或 `POST /api/sch/page/delete` 删除（SSE `scene.reload`）。\n" +
         "Sch 放置导线：`POST /api/sch/wire`（mil，Y 向下，正交；对齐 yuanlitu PlaceWire）。\n" +
+        "Sch 删除导线：`DELETE /api/sch/wire` 或 `POST /api/sch/wire/delete`（按 id/ids 或端点；SSE `scene.reload`）。\n" +
+        "Sch 放置/删除元件：`POST /api/sch/part`（`.HQSchLib` / `.kicad_sym` / design cache）；`DELETE /api/sch/part`（SSE）。\n" +
+        "Sch 新建库/元件/符号：`POST /api/sch/lib`、`/api/sch/lib/part`、`/api/sch/lib/symbol`（对齐 yuanlitu onNewPart/onNewSymbol）。\n" +
         "Sch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\n" +
         "Sch SSE：`GET /api/sch/events?session=`；写盘后广播 `scene.reload`，schview 自动刷新。\n" +
         "单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
@@ -626,6 +630,177 @@ function buildOpenApi(opts) {
           },
         },
       },
+      "/api/sch/pages": {
+        get: {
+          tags: ["sch"],
+          summary: "列举原理图页面",
+          description: "返回 `{schematic,page}` 列表。亦支持 `/api/session/{id}/pages`。",
+          parameters: [
+            { name: "session", in: "query", schema: { type: "string" } },
+            { name: "path", in: "query", schema: { type: "string" } },
+          ],
+          responses: {
+            "200": { description: "页面列表" },
+            "400": { description: "非 HQSch" },
+            "404": { description: "未知会话或文件" },
+          },
+        },
+        post: {
+          tags: ["sch"],
+          summary: "新建空白页面",
+          description:
+            "在指定 schematic 下追加空白 page（对齐 yuanlitu onNewPage）。" +
+            "省略 `page`/`name` 时自动 PAGE2、PAGE3…。写盘后 SSE 广播 `scene.reload`（reason=`sch.page.add`）。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session"],
+                  properties: {
+                    session: { type: "string" },
+                    schematic: { type: "string", default: "SCHEMATIC1" },
+                    page: { type: "string", description: "新页名（亦接受 name）" },
+                    name: { type: "string" },
+                    paper: { type: "string", default: "B", description: "A–E / A4–A0" },
+                  },
+                },
+                examples: {
+                  auto: {
+                    summary: "自动命名新页",
+                    value: { session: "SID", schematic: "SCHEMATIC1", paper: "B" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": { description: "已新建；含 page、pages" },
+            "400": { description: "参数无效" },
+            "409": { description: "页名已存在" },
+          },
+        },
+        delete: {
+          tags: ["sch"],
+          summary: "删除原理图页面",
+          description:
+            "删除指定 schematic 下的 page（不允许删最后一页）。写盘后 SSE `scene.reload`（reason=`sch.page.delete`）。" +
+            "亦支持 `POST /api/sch/page/delete`、`/api/session/{id}/pages/delete`。",
+          parameters: [
+            { name: "session", in: "query", schema: { type: "string" } },
+            { name: "schematic", in: "query", schema: { type: "string" } },
+            { name: "page", in: "query", schema: { type: "string" } },
+          ],
+          requestBody: {
+            required: false,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    session: { type: "string" },
+                    schematic: { type: "string" },
+                    page: { type: "string", description: "页名（亦接受 name）" },
+                    name: { type: "string" },
+                  },
+                },
+                examples: {
+                  by_name: {
+                    summary: "删除 DEMO_PAGE",
+                    value: {
+                      session: "SID",
+                      schematic: "SCHEMATIC1",
+                      page: "DEMO_PAGE",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已删除；含 page、pages" },
+            "400": { description: "缺少页名" },
+            "404": { description: "页不存在" },
+            "409": { description: "不能删除最后一页" },
+          },
+        },
+      },
+      "/api/sch/page/delete": {
+        post: {
+          tags: ["sch"],
+          summary: "删除原理图页面（POST 别名）",
+          description:
+            "同 `DELETE /api/sch/pages`：删除 page；SSE `scene.reload`（reason=`sch.page.delete`）。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session", "page"],
+                  properties: {
+                    session: { type: "string" },
+                    schematic: { type: "string" },
+                    page: { type: "string" },
+                    name: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已删除" },
+            "400": { description: "参数无效" },
+            "404": { description: "页不存在" },
+            "409": { description: "不能删除最后一页" },
+          },
+        },
+      },
+      "/api/sch/page/rename": {
+        post: {
+          tags: ["sch"],
+          summary: "重命名原理图页面",
+          description:
+            "将 `page`/`from` 改为 `name`/`to`。写盘后 SSE 广播 `scene.reload`（reason=`sch.page.rename`）。" +
+            "亦支持 `/api/session/{id}/pages/rename`。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session"],
+                  properties: {
+                    session: { type: "string" },
+                    schematic: { type: "string" },
+                    page: { type: "string", description: "原名（亦接受 from/old）" },
+                    from: { type: "string" },
+                    name: { type: "string", description: "新名（亦接受 to/new）" },
+                    to: { type: "string" },
+                  },
+                },
+                examples: {
+                  rename: {
+                    summary: "PAGE2 → DEMO_PAGE",
+                    value: {
+                      session: "SID",
+                      schematic: "SCHEMATIC1",
+                      page: "PAGE2",
+                      name: "DEMO_PAGE",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已改名；含 from、to、pages" },
+            "404": { description: "原页不存在" },
+            "409": { description: "新名已存在" },
+          },
+        },
+      },
       "/api/sch/pins": {
         get: {
           tags: ["sch"],
@@ -848,6 +1023,416 @@ function buildOpenApi(opts) {
             "404": { description: "未知会话、页或文件" },
             "409": { description: "会话状态冲突" },
             "500": { description: "内部或文件 I/O 错误" },
+          },
+        },
+        delete: {
+          tags: ["sch"],
+          summary: "删除导线（.HQSch）",
+          description:
+            "按 `id`/`ids`（place 返回）或端点 `x1,y1,x2,y2`（mil，Y 向下）删除导线。" +
+            "父 net/bus 仅含该 wire 时整块移除。写盘后 SSE `scene.reload`（reason=`sch.wire.delete`）。" +
+            "亦支持 `POST /api/sch/wire/delete`。",
+          parameters: [
+            { name: "session", in: "query", schema: { type: "string" } },
+            { name: "id", in: "query", schema: { type: "integer" } },
+            { name: "ids", in: "query", schema: { type: "string" }, description: "逗号分隔 id" },
+            { name: "page", in: "query", schema: { type: "string" } },
+          ],
+          requestBody: {
+            required: false,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    session: { type: "string" },
+                    schematic: { type: "string" },
+                    page: { type: "string" },
+                    id: { type: "integer", example: 10000001 },
+                    ids: {
+                      type: "array",
+                      items: { type: "integer" },
+                    },
+                    x1: { type: "number" },
+                    y1: { type: "number" },
+                    x2: { type: "number" },
+                    y2: { type: "number" },
+                  },
+                },
+                examples: {
+                  by_id: {
+                    summary: "按 id 删除",
+                    value: { session: "demo", id: 10000001 },
+                  },
+                  by_ends: {
+                    summary: "按端点删除",
+                    value: {
+                      session: "demo",
+                      page: "PAGE1",
+                      x1: 100,
+                      y1: -200,
+                      x2: 300,
+                      y2: -200,
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已删除并写盘；返回 deleted[]" },
+            "400": { description: "缺少 id/端点" },
+            "403": { description: "会话只读或非 .HQSch" },
+            "404": { description: "未知会话或导线" },
+            "409": { description: "会话状态冲突" },
+          },
+        },
+      },
+      "/api/sch/wire/delete": {
+        post: {
+          tags: ["sch"],
+          summary: "删除导线（POST 别名）",
+          description:
+            "同 `DELETE /api/sch/wire`：按 id/ids 或端点删除；SSE `scene.reload`（reason=`sch.wire.delete`）。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session"],
+                  properties: {
+                    session: { type: "string" },
+                    schematic: { type: "string" },
+                    page: { type: "string" },
+                    id: { type: "integer" },
+                    ids: { type: "array", items: { type: "integer" } },
+                    x1: { type: "number" },
+                    y1: { type: "number" },
+                    x2: { type: "number" },
+                    y2: { type: "number" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已删除并写盘" },
+            "400": { description: "参数无效" },
+            "403": { description: "会话只读或非 .HQSch" },
+            "404": { description: "未知会话或导线" },
+          },
+        },
+      },
+      "/api/sch/part": {
+        get: {
+          tags: ["sch"],
+          summary: "列举纸面元件实例",
+          description:
+            "返回 part 位号/封装/坐标（mil，**Y 向下**）。可按 `page`/`ref` 过滤。亦支持 `/api/session/{id}/parts`。",
+          parameters: [
+            { name: "session", in: "query", schema: { type: "string" } },
+            { name: "path", in: "query", schema: { type: "string" } },
+            { name: "page", in: "query", schema: { type: "string" } },
+            { name: "ref", in: "query", schema: { type: "string" } },
+            { name: "schematic", in: "query", schema: { type: "string" } },
+          ],
+          responses: {
+            "200": { description: "元件列表" },
+            "400": { description: "非 HQSch" },
+            "404": { description: "未知会话或文件" },
+          },
+        },
+        post: {
+          tags: ["sch"],
+          summary: "放置元件（.HQSch）",
+          description:
+            "对齐 yuanlitu `place_part`：从 `.HQSchLib` / `.kicad_sym` 或设计 cache 放置元件。" +
+            "坐标 mil，**Y 向下**。必要时写入 `(cache (package …))`。" +
+            "写盘后 SSE `scene.reload`（reason=`sch.part.place`）。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session", "x", "y"],
+                  properties: {
+                    session: { type: "string" },
+                    schematic: { type: "string" },
+                    page: { type: "string" },
+                    x: { type: "number", example: 200 },
+                    y: { type: "number", example: -300 },
+                    libPath: {
+                      type: "string",
+                      description: ".HQSchLib 或 .kicad_sym 绝对/相对路径",
+                      example: "samples/libs/RC0603FR-075K1L.HQSchLib",
+                    },
+                    lib: { type: "string", description: "库路径或库名（亦接受 library）" },
+                    part: {
+                      type: "string",
+                      description: "元件名（HQ package / KiCad symbol；亦接受 pkg/name）",
+                      example: "RC0603FR-075K1L",
+                    },
+                    pkg: {
+                      type: "string",
+                      description: "仅 design cache 时可用：已有 package 名",
+                    },
+                    ref: { type: "string", description: "位号；省略则自动编号" },
+                    value: { type: "string" },
+                    rot: { type: "integer", default: 0 },
+                    mirror: { type: "integer", default: 0 },
+                    section: { type: "integer", default: 0 },
+                    snap_to_grid: { type: "boolean", default: true },
+                    grid: { type: "number", default: 10 },
+                  },
+                },
+                examples: {
+                  hqschlib: {
+                    summary: "从 HQSchLib 放置",
+                    value: {
+                      session: "SID",
+                      libPath: "samples/libs/RC0603FR-075K1L.HQSchLib",
+                      part: "RC0603FR-075K1L",
+                      x: 200,
+                      y: -300,
+                    },
+                  },
+                  kicad: {
+                    summary: "从 kicad_sym 放置",
+                    value: {
+                      session: "SID",
+                      libPath: "samples/libs/Device_R.kicad_sym",
+                      part: "R",
+                      x: 400,
+                      y: -300,
+                    },
+                  },
+                  cache: {
+                    summary: "从 design cache 放置",
+                    value: { session: "SID", pkg: "LM358N", x: 600, y: -400 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": { description: "已放置；返回 part{id,ref,pkg,…}" },
+            "400": { description: "参数无效" },
+            "403": { description: "会话只读或非 .HQSch" },
+            "404": { description: "库/元件不存在" },
+            "409": { description: "位号冲突" },
+          },
+        },
+        delete: {
+          tags: ["sch"],
+          summary: "删除元件",
+          description:
+            "按 `id` 或 `ref` 删除页面 part 实例（不删 cache）。SSE `sch.part.delete`。" +
+            "亦支持 `POST /api/sch/part/delete`。",
+          parameters: [
+            { name: "session", in: "query", schema: { type: "string" } },
+            { name: "id", in: "query", schema: { type: "integer" } },
+            { name: "ref", in: "query", schema: { type: "string" } },
+            { name: "page", in: "query", schema: { type: "string" } },
+          ],
+          requestBody: {
+            required: false,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    session: { type: "string" },
+                    id: { type: "integer" },
+                    ref: { type: "string" },
+                    page: { type: "string" },
+                    schematic: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已删除；返回 deleted[]" },
+            "400": { description: "缺少 id/ref" },
+            "404": { description: "元件不存在" },
+          },
+        },
+      },
+      "/api/sch/part/delete": {
+        post: {
+          tags: ["sch"],
+          summary: "删除元件（POST 别名）",
+          description: "同 `DELETE /api/sch/part`；SSE `sch.part.delete`。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session"],
+                  properties: {
+                    session: { type: "string" },
+                    id: { type: "integer" },
+                    ref: { type: "string" },
+                    page: { type: "string" },
+                    schematic: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已删除" },
+            "400": { description: "参数无效" },
+            "404": { description: "元件不存在" },
+          },
+        },
+      },
+      "/api/sch/lib": {
+        get: {
+          tags: ["sch"],
+          summary: "列举库 / design cache 条目",
+          description: "`path=` 指向 `.HQSchLib` 或 `.HQSch`；亦可用 `session=` 读会话板卡 cache。",
+          parameters: [
+            { name: "path", in: "query", schema: { type: "string" } },
+            { name: "session", in: "query", schema: { type: "string" } },
+          ],
+          responses: {
+            "200": { description: "entries[]：package / global / offpage / port / titleblock" },
+            "400": { description: "缺少 path/session" },
+            "404": { description: "文件不存在" },
+          },
+        },
+        post: {
+          tags: ["sch"],
+          summary: "新建空白 .HQSchLib",
+          description: "写出空库文件。已存在且未 `overwrite` 时返回现有路径。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["path"],
+                  properties: {
+                    path: { type: "string", example: "samples/libs/Demo.HQSchLib" },
+                    libPath: { type: "string" },
+                    overwrite: { type: "boolean", default: false },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": { description: "已创建" },
+            "200": { description: "已存在（未覆盖）" },
+            "400": { description: "路径无效" },
+          },
+        },
+      },
+      "/api/sch/lib/part": {
+        post: {
+          tags: ["sch"],
+          summary: "新建空白元件（package）",
+          description:
+            "对齐 yuanlitu `onNewPart`：在 `.HQSchLib` 或会话 design cache 写入空白 package（bbox + 属性；可选 pins）。" +
+            "写 cache 时 SSE `sch.lib.part`。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["name"],
+                  properties: {
+                    session: { type: "string", description: "写入会话 HQSch cache" },
+                    libPath: { type: "string", description: "写入 .HQSchLib" },
+                    name: { type: "string", example: "MyPart" },
+                    refdes: { type: "string", default: "U" },
+                    footprint: { type: "string" },
+                    sections: { type: "integer", default: 1 },
+                    homogeneous: { type: "boolean", default: true },
+                    pinNumbersVisible: { type: "boolean", default: true },
+                    pins: {
+                      type: "array",
+                      description: "可选起始引脚；坐标 mil、Y 向下",
+                      items: {
+                        type: "object",
+                        properties: {
+                          number: { type: "string" },
+                          name: { type: "string" },
+                          x: { type: "number" },
+                          y: { type: "number" },
+                          side: { type: "string", enum: ["left", "right", "up", "down"] },
+                          length: { type: "number" },
+                          type: { type: "integer" },
+                        },
+                      },
+                    },
+                  },
+                },
+                examples: {
+                  to_lib: {
+                    summary: "写入 HQSchLib",
+                    value: {
+                      libPath: "samples/libs/Demo.HQSchLib",
+                      name: "DEMO_R",
+                      refdes: "R",
+                      pins: [
+                        { number: "1", name: "~", x: -20, y: 0, side: "left" },
+                        { number: "2", name: "~", x: 20, y: 0, side: "right" },
+                      ],
+                    },
+                  },
+                  to_cache: {
+                    summary: "写入会话 cache",
+                    value: { session: "SID", name: "DEMO_U", refdes: "U" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": { description: "已创建" },
+            "400": { description: "参数无效" },
+            "409": { description: "同名已存在" },
+          },
+        },
+      },
+      "/api/sch/lib/symbol": {
+        post: {
+          tags: ["sch"],
+          summary: "新建连接符号",
+          description:
+            "对齐 yuanlitu `onNewSymbol`：`kind`=global|power|ground|offpage|port|titleblock。" +
+            "写 cache 时 SSE `sch.lib.symbol`。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["name"],
+                  properties: {
+                    session: { type: "string" },
+                    libPath: { type: "string" },
+                    name: { type: "string", example: "VCC_DEMO" },
+                    kind: {
+                      type: "string",
+                      enum: ["global", "power", "ground", "offpage", "port", "titleblock"],
+                      default: "global",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": { description: "已创建" },
+            "400": { description: "参数无效" },
+            "409": { description: "同名已存在" },
           },
         },
       },

@@ -152,6 +152,13 @@ function writePackage(lines: string[], pkg: HqPackage) {
   lines.push("    )");
 }
 
+/** 将 HqPackage 序列化为 `(cache …)` 内的 package 块文本。 */
+export function hqPackageToCacheBlock(pkg: HqPackage): string {
+  const lines: string[] = [];
+  writePackage(lines, pkg);
+  return lines.join("\n");
+}
+
 function writeSymbolDef(lines: string[], sym: HqSymbolDef) {
   writeSymbolBody(lines, sym.kind, sym.name, sym.lib, sym.pins, sym.geoms, "    ");
 }

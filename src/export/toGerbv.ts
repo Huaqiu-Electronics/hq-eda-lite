@@ -39,6 +39,7 @@ import {
 } from "./geomSample";
 import { mergeCustomPadOutline } from "../kicad/customPadUnion";
 import fs from "node:fs";
+import path from "node:path";
 
 const MM_TO_DBU = 1e6;
 const BENCH = process.env.GERBER_BENCH === "1";
@@ -52,11 +53,30 @@ const MASK_LAYER_BOTTOM = 1001;
  * HQ 板坐标 X 与 KiCad 同向；Y 已相对 KiCad 取负，故 originY = −aux_y
  * （导出：X'=X−aux_x，Y'=Y+aux_y，与 KiCad Gerber 一致）。
  */
+function resolveSiblingKicadPcb(hqpcbxPath: string): string | null {
+  if (!hqpcbxPath) return null;
+  const candidates = [
+    hqpcbxPath.replace(/\.hqpcbx$/i, ".kicad_pcb"),
+    // complex_hierarchy.lite.hqpcbx → complex_hierarchy.kicad_pcb
+    hqpcbxPath.replace(/(\.lite)?\.hqpcbx$/i, ".kicad_pcb"),
+  ];
+  // also search alongside original demo name in same dir / parent samples
+  const base = path.basename(hqpcbxPath).replace(/(\.lite)?\.hqpcbx$/i, "");
+  const dir = path.dirname(hqpcbxPath);
+  candidates.push(path.join(dir, base + ".kicad_pcb"));
+  candidates.push(
+    path.join(dir, "..", "..", "temp-samples", "kicad", base, base + ".kicad_pcb"),
+  );
+  for (const p of candidates) {
+    if (p !== hqpcbxPath && fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
 function plotOriginFromKicad(proj: ProjectTables): { originX: number; originY: number } {
   const src = String((proj as { path?: string }).path || "");
-  if (!src) return { originX: 0, originY: 0 };
-  const pcb = src.replace(/\.hqpcbx$/i, ".kicad_pcb");
-  if (pcb === src || !fs.existsSync(pcb)) return { originX: 0, originY: 0 };
+  const pcb = resolveSiblingKicadPcb(src);
+  if (!pcb) return { originX: 0, originY: 0 };
   try {
     const text = fs.readFileSync(pcb, "utf8");
     const use = text.match(/\(useauxorigin\s+(yes|no)\)/i);
