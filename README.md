@@ -88,13 +88,13 @@ curl -s -X POST localhost:$PORT/api/pcb/import/kicad \
 cd lite && npm install && npm run sync
 npm run build
 npm start -- --session-mode multi
-# 开发（tsx，无需先 build）。监听后直接打开 /pcbview
+# 开发（tsx，无需先 build）。只监听，不打开浏览器
 npm run lite
-# 指定工程时用 --open-browser，打开该会话的 viewUrl
+# 需要浏览器时加 --open-browser：有 --board 打开该会话 viewUrl，否则打开 /swagger
 npm run lite -- --board samples/04_all_basics.hqpcbx --open-browser
 ```
 
-`npm run lite` 在未加 `--open-browser` 时打开 `http://127.0.0.1:18760/pcbview`（空画布，再用菜单打开工程）。`npm run dev` 使用同一入口，但不会自动打开浏览器。`--open-browser` 的行为不变：有 `--board` 时打开该会话的 `viewUrl`，否则打开 `/swagger`。
+`npm run lite` 和 `npm run dev` 使用同一入口，都不会自动打开浏览器。`--open-browser` 有 `--board` 时打开该会话的 `viewUrl`，否则打开 `/swagger`。
 
 `npm run build` 后 **`dist/` 自包含且已瘦身**（精简 `node_modules`；含 occt WASM；不含 samples），可单独拷走运行：
 
@@ -121,7 +121,7 @@ hqpcb-lite.cmd --session-mode multi
 
 ### 文件 → 打开 `.hqpcbx`
 
-`npm run lite` 打开的 PCB 界面里，菜单 **文件 → 打开** 选择 `.hqpcbx`。状态栏显示进度条和当前步骤：正在读取（带文件大小）、正在检查并导入、正在加载画面、正在接收画面、正在解析画面。
+PCB 界面里，菜单 **文件 → 打开** 选择 `.hqpcbx`。状态栏显示进度条和当前步骤：正在读取（带文件大小）、正在检查并导入、正在加载画面、正在接收画面、正在解析画面。
 
 | 结果 | 状态栏 |
 |------|--------|
