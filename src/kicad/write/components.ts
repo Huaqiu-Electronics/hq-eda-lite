@@ -54,9 +54,11 @@ function padstackKey(pad: KicadPad): string {
 
 function wantsCopper(layers: string[], which: "top" | "bottom" | "inner"): boolean {
   const joined = layers.join(",").toLowerCase();
-  if (joined.includes("*.cu")) return true;
+  if (joined.includes("*.cu") || joined.includes("*.*")) return true;
   if (which === "top") return layers.some((l) => /^f\.cu$/i.test(l));
   if (which === "bottom") return layers.some((l) => /^b\.cu$/i.test(l));
+  // 显式 InN.Cu，或 *.Cu 已在上方命中
+  if (which === "inner") return layers.some((l) => /^in\d+\.cu$/i.test(l));
   return false;
 }
 
@@ -166,7 +168,8 @@ function ensurePadstack(
   if (wantsCopper(pad.layers, "top") || thru) {
     addGeom("Begin", topCu, w, h, gt, corner, customJson);
   }
-  if (thru && ctx.copper > 2) {
+  // *.Cu / 显式内层：SMD 也可铺满内层铜（fiducial 等），勿仅限 thru
+  if ((thru || wantsCopper(pad.layers, "inner")) && ctx.copper > 2) {
     for (let i = 1; i < ctx.copper - 1; i++) {
       addGeom(`Inner_${i}`, i, w, h, gt, corner, customJson);
     }
@@ -177,7 +180,14 @@ function ensurePadstack(
 
   // KiCad plot：mask = 铜尺寸+2×margin；rect+margin→roundrect(r=margin)；
   // roundrect：mask_r = copper_r + margin（与 V5 KicadPadWrite 一致）。
-  const margin = pad.hasSolderMaskMargin ? pad.solderMaskMarginMm : 0;
+  // 仅 Mask 层焊盘（无铜）不套 pad_to_mask_clearance，按原尺寸开窗。
+  const padHasCopper =
+    wantsCopper(pad.layers, "top") ||
+    wantsCopper(pad.layers, "bottom") ||
+    wantsCopper(pad.layers, "inner") ||
+    thru;
+  const margin =
+    padHasCopper && pad.hasSolderMaskMargin ? pad.solderMaskMarginMm : 0;
   const maskGeom = () => {
     let sizeX = pad.sizeXMm + 2 * margin;
     let sizeY = (pad.sizeYMm || pad.sizeXMm) + 2 * margin;

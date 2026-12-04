@@ -1343,6 +1343,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       .addFlashObround;
     const flashRoundRect = (img as unknown as { addFlashRoundRect?: Function })
       .addFlashRoundRect;
+    const flashRotRect = (img as unknown as { addFlashRotRect?: Function })
+      .addFlashRotRect;
     if (
       flash &&
       (isRect || isOval || isRoundRect) &&
@@ -1390,6 +1392,37 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         const poly = roundRectPoly(-p.w / 2, -p.h / 2, p.w, p.h, radius);
         fillRotatedPolyCcw(img, p.x, p.y, poly, cos, sin);
       }
+      return;
+    }
+    // 非正交：矩形→AMRotRect；圆角矩形→AMRoundRect（角点预旋转）
+    const rotGerber = -normAngle;
+    if (
+      isRoundRect &&
+      typeof flashRoundRect === "function" &&
+      Number(p.radius) > 0
+    ) {
+      flashRoundRect.call(
+        img,
+        dbuMm(p.x),
+        dbuMm(p.y),
+        dbuMm(p.w),
+        dbuMm(p.h),
+        dbuMm(Number(p.radius)),
+        { rotationDeg: rotGerber },
+        clear,
+      );
+      return;
+    }
+    if (isRect && typeof flashRotRect === "function") {
+      flashRotRect.call(
+        img,
+        dbuMm(p.x),
+        dbuMm(p.y),
+        dbuMm(p.w),
+        dbuMm(p.h),
+        rotGerber,
+        clear,
+      );
       return;
     }
     if (!clear) {

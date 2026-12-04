@@ -211,6 +211,9 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
   }
 
   for (const text of board.texts) {
+    // 尊重 pcbplotparams.plotreference / plotvalue
+    if (text.isDesignator && !board.setup.plotReference) continue;
+    if (text.isValue && !board.setup.plotValue) continue;
     const layerId = mapKicadLayer(text.layer, copper);
     if (layerId === undefined) continue;
     const display = text.ownerRef

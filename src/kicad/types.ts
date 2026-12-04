@@ -79,6 +79,8 @@ export type KicadText = {
   textBaseline: string;
   ownerRef: string;
   isDesignator: boolean;
+  /** fp_text value / property Value */
+  isValue?: boolean;
   knockout: boolean;
   /** KiCad `(unlocked yes)`：关闭 keep_upright，角度随封装任意旋转。 */
   unlocked?: boolean;
@@ -229,6 +231,10 @@ export type KicadSetupDef = {
   edgeClearanceMm: number;
   hasSolderMaskMargin: boolean;
   solderMaskMarginMm: number;
+  /** pcbplotparams.plotreference（缺省 true） */
+  plotReference: boolean;
+  /** pcbplotparams.plotvalue（缺省 true） */
+  plotValue: boolean;
   trackWidths: number[];
   viaSizes: KicadViaSize[];
   microViaSizes: KicadViaSize[];
@@ -308,6 +314,8 @@ export function emptySetup(): KicadSetupDef {
     edgeClearanceMm: 0,
     hasSolderMaskMargin: false,
     solderMaskMarginMm: 0,
+    plotReference: true,
+    plotValue: true,
     trackWidths: [],
     viaSizes: [],
     microViaSizes: [],

@@ -162,15 +162,19 @@ function parseTextNode(
   if (isTextHidden(node)) return null;
   let text = "";
   let kind = head(node);
+  let isValue = false;
   if (kind === "fp_text") {
     const role = atomAt(node, 1);
     text = atomAt(node, 2);
     isDesignator = role === "reference";
+    isValue = role === "value";
   } else if (kind === "gr_text") {
     text = atomAt(node, 1);
   } else if (kind === "property") {
     text = atomAt(node, 2);
-    isDesignator = atomAt(node, 1) === "Reference";
+    const key = atomAt(node, 1);
+    isDesignator = key === "Reference";
+    isValue = key === "Value";
   } else {
     return null;
   }
@@ -215,6 +219,7 @@ function parseTextNode(
     textBaseline,
     ownerRef,
     isDesignator,
+    isValue,
     knockout: layerHasKnockout(node) || (!!layerNode && atomAt(layerNode, 2) === "knockout"),
     unlocked: isTextUnlocked(node),
   };
@@ -606,10 +611,25 @@ function parseSetup(node: KicadNode, board: KicadBoard) {
     s.hasEdgeClearance = true;
     s.edgeClearanceMm = v;
   });
-  const smm = child(node, "solder_mask_margin");
+  // KiCad 5/6: solder_mask_margin；KiCad 6+ 常用 pad_to_mask_clearance
+  const smm =
+    child(node, "solder_mask_margin") || child(node, "pad_to_mask_clearance");
   if (smm) {
     s.hasSolderMaskMargin = true;
     s.solderMaskMarginMm = numReal(atomAt(smm, 1));
+  }
+  const plot = child(node, "pcbplotparams");
+  if (plot) {
+    const pr = child(plot, "plotreference");
+    if (pr) {
+      const v = atomAt(pr, 1).trim().toLowerCase();
+      s.plotReference = !(v === "false" || v === "no" || v === "0");
+    }
+    const pv = child(plot, "plotvalue");
+    if (pv) {
+      const v = atomAt(pv, 1).trim().toLowerCase();
+      s.plotValue = !(v === "false" || v === "no" || v === "0");
+    }
   }
   const stackup = child(node, "stackup");
   if (stackup) {
