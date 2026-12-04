@@ -3,11 +3,12 @@
  * 格式契约稳定；表结构见 ../generated。
  */
 /**
- * 按 hqpcbx 规则拆 `|` 字段（支持 `\\` `\n` `\|` `\b`）。
+ * 按 hqpcbx 规则拆 `|` 字段（支持 `\\` `\n` `\|` `\b`；可选 V5 DAO 的 `|/`）。
  * @param {string} line
+ * @param {boolean} [decodePipeSlash=false] true：`|/` → 字面 `|`
  * @returns {string[]}
  */
-function splitPipe(line) {
+function splitPipeMode(line, decodePipeSlash) {
   const out = [];
   let cur = "";
   for (let i = 0; i < line.length; ) {
@@ -35,6 +36,16 @@ function splitPipe(line) {
         continue;
       }
     }
+    if (
+      decodePipeSlash &&
+      ch === "|" &&
+      i + 1 < line.length &&
+      line[i + 1] === "/"
+    ) {
+      cur += "|";
+      i += 2;
+      continue;
+    }
     if (ch === "|") {
       out.push(cur);
       cur = "";
@@ -46,6 +57,37 @@ function splitPipe(line) {
   }
   out.push(cur);
   return out;
+}
+
+/**
+ * 按 hqpcbx 规则拆 `|` 字段（支持 `\\` `\n` `\|` `\b`，以及 V5 DAO 的 `|/`）。
+ * @param {string} line
+ * @param {number} [expectedFields] 列数（begin 头字段数）；有 `|/` 时用于双解析择优
+ * @returns {string[]}
+ * @details V5 写出嵌入 `|` 为 `|/`（丝印 `ON | OFF` → `ON |/ OFF`）；lite 写出 `\|`。
+ *          层次网络名常以 `/` 开头（`3|/12Vext|power`），与嵌入管道撞车——
+ *          传入 expectedFields 后择字段数匹配的一侧（同 V5 HqpcbxBulkTableWrite）。
+ */
+function splitPipe(line, expectedFields) {
+  if (!line.includes("|/")) {
+    return splitPipeMode(line, false);
+  }
+  const plain = splitPipeMode(line, false);
+  const decoded = splitPipeMode(line, true);
+  const want =
+    typeof expectedFields === "number" && expectedFields > 0
+      ? expectedFields
+      : 0;
+  if (want > 0) {
+    const plainOk = plain.length === want;
+    const decodedOk = decoded.length === want;
+    if (decodedOk && !plainOk) return decoded;
+    if (plainOk && !decodedOk) return plain;
+    if (plainOk && decodedOk) return plain; // 网络名 `/foo` 优先按分隔理解
+  }
+  // 无列数时：plain 字段更多通常是把 `|/` 拆成了「分隔+|/+值」→ 偏向 decoded
+  if (plain.length > decoded.length) return decoded;
+  return plain;
 }
 
 /**
