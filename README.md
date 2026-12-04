@@ -141,6 +141,29 @@ curl -s -X POST localhost:18760/api/pcb/open \
 
 没有磁盘路径时传 `{ "name", "text" }`，`text` 为 `.hqpcbx` 全文。
 
+### 新建 `.hqpcbx`
+
+`POST /api/pcb/create` 写出一份新工程，不经过文件菜单。默认文件是用户目录下的 `hqpcbprojects/hqpcb_demo.hqpcbx`（例如 `C:\Users\<用户>\hqpcbprojects\hqpcb_demo.hqpcbx`）。服务按 `orm/generated/HQPCBLite_Table_Initialization.sql` 建表、导入并建立 RTree。成功时 `message` 为「新建工程文件成功」，`session.board` 就是该文件。之后 `POST /api/pcb/save` 写回同一路径。
+
+| 字段 | 默认 | 说明 |
+|------|------|------|
+| `name` | `hqpcb_demo.hqpcbx` | 文件名，须以 `.hqpcbx` 结尾 |
+| `directory` | `<用户目录>/hqpcbprojects` | 存储目录，亦接受 `dir`。`path` 以 `.hqpcbx` 结尾时作为完整文件路径，否则当作目录 |
+| `layerCount` | `2` | 铜层数，整数 2～999。层名为 `Conductor1` … `ConductorN` |
+| `unit` | `mm` | `mm`、`mil`、`inch`、`micron`、`cm` |
+| `netlist` | 无 | HQPCB `.vnt` 路径。写入网表连接，并为每个器件建立 `component_instance` |
+| `stackComponents` | `true` | 为 `true` 时器件叠在同一点；为 `false` 时按 10 mm 网格铺开 |
+| `footprintLibraries` | 无 | 封装库。字符串默认启用，或 `{ "path", "enable" }`，每个库可单独开关 |
+| `overwrite` | `false` | 同名文件已存在时是否覆盖 |
+
+层数、单位或网表不合法，或未允许覆盖的同名文件已存在时，`message` 为「新建工程文件失败。」，并带 `detail`。不会留下半成品文件。
+
+```bash
+curl -s -X POST localhost:18760/api/pcb/create \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"hqpcb_demo.hqpcbx","layerCount":2,"unit":"mm"}'
+```
+
 ### 文件 → 保存 / 另存为
 
 打开并编辑之后，菜单 **文件 → 保存** 把当前工程写回打开时的同一个 `.hqpcbx`。状态栏显示「已保存 原名.hqpcbx」。
@@ -388,6 +411,7 @@ OpenAPI：`/openapi.json`（与仓库内 `openapi.json` 同源生成）。示例
 | `POST/GET /api/session` | 申请 / 列举 |
 | `GET/DELETE /api/session/:id` | 查询 / 关闭 |
 | `POST /api/pcb/open` | 打开 `.hqpcbx`：完整性、按字典版本建表、导入、RTree |
+| `POST /api/pcb/create` | 新建 `.hqpcbx`：默认 `~/hqpcbprojects/hqpcb_demo.hqpcbx`，建表并建 RTree；保存写回该文件 |
 | `/pcbview?session=&path=` | PCB 2D 查看器 |
 | `/schview?session=&path=` | HQSch 2D 查看器（`schview/`） |
 | `/api/pcb/scene?session=` 或 `path=` | PCB Scene |

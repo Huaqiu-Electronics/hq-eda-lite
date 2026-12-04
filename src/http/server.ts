@@ -19,6 +19,7 @@ import {
   openHqpcbxText,
   rememberOpenedProject,
 } from "../../orm/openHqpcbxProject";
+import { CREATE_PROJECT_FAIL, createHqpcbxProject } from "../../orm/createHqpcbxProject";
 import { readStepFromProject } from "../scene/stepUnwrap";
 import { knownPlugins, setPluginContentType } from "./plugins";
 import {
@@ -382,6 +383,7 @@ class LiteServer {
       return this.handlePcbTrack(req, res, u);
     }
     if (p === "/api/pcb/open") return this.handlePcbOpen(req, res);
+    if (p === "/api/pcb/create") return this.handlePcbCreate(req, res);
     if (p === "/api/pcb/import/kicad" || p === "/api/session/import/kicad") {
       return this.handleKicadImport(req, res);
     }
@@ -527,6 +529,66 @@ class LiteServer {
    * @param {import('http').IncomingMessage} req
    * @param {import('http').ServerResponse} res
    */
+
+  /**
+   * POST /api/pcb/create — 新建 .hqpcbx：写到指定目录，按字典脚本建表并建立 RTree。
+   * 会话的板路径就是该文件，保存时写回同一文件。
+   */
+  async handlePcbCreate(req, res) {
+    if (req.method !== "POST") {
+      writeJSON(res, { ok: false, message: CREATE_PROJECT_FAIL }, 405);
+      return;
+    }
+    let body: Record<string, unknown>;
+    try {
+      body = (await readJSON(req)) as Record<string, unknown>;
+    } catch {
+      writeJSON(res, { ok: false, message: CREATE_PROJECT_FAIL }, 400);
+      return;
+    }
+    const created = createHqpcbxProject(body);
+    if (!created.ok || !created.path || !created.opened?.database) {
+      writeJSON(res, { ok: false, message: created.message, detail: created.detail || "" }, 400);
+      return;
+    }
+    let session = null;
+    if (this.sessions) {
+      try {
+        const requestedId = body.id ?? body.sessionId;
+        session = this.sessions.create(created.path, {
+          readonly: false,
+          id: typeof requestedId === "string" ? requestedId : undefined,
+        });
+      } catch (error) {
+        closeOpenedProject(created.path);
+        try { fs.unlinkSync(created.path); } catch { /* created file */ }
+        writeJSON(res, {
+          ok: false,
+          message: CREATE_PROJECT_FAIL,
+          detail: error instanceof Error ? error.message : String(error),
+        }, 400);
+        return;
+      }
+    }
+    writeJSON(res, {
+      ok: true,
+      message: created.message,
+      path: created.path,
+      name: created.name,
+      directory: created.directory,
+      layerCount: created.layerCount,
+      unit: created.unit,
+      stackComponents: created.stackComponents,
+      componentCount: created.componentCount,
+      netCount: created.netCount,
+      libraryCount: created.libraryCount,
+      dictVersion: created.opened.dictVersion,
+      tableCount: created.opened.tableCount,
+      rowCount: created.opened.rowCount,
+      rtreeCount: created.opened.rtreeCount,
+      session,
+    });
+  }
 
   /**
    * POST /api/pcb/open — 打开 .hqpcbx 文本工程：完整性、字典版本建表、导入、RTree。
