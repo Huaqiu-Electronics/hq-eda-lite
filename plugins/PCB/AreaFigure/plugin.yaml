@@ -1,0 +1,5 @@
+id: builtin.area_figure
+name: Copper Repour
+version: 0.1.0
+runtime: javascript
+entry: main.js

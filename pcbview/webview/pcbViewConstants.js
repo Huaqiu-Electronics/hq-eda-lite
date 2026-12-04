@@ -151,6 +151,7 @@ export const MENU_BAR = [
       { sep: true },
       { label: '移动', disabled: true },
       { label: '删除', disabled: true },
+      { label: '重新铺铜', action: 'copper-repour' },
       { sep: true },
       // PCB_V5 Plugins/Buildins/Select → Edit/Select|DeSelect
       {

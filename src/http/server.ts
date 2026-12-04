@@ -29,7 +29,13 @@ import {
 } from "../infra/paths";
 import { fulfillHostOp } from "./hostOps";
 import { applyTrackWidthRules, readTrackWidthRules } from "../service/trackWidthRules";
+import { applySpacingRules, readSpacingRules } from "../service/spacingRules";
+import { applyViaRules, readViaRules } from "../service/viaRules";
+import { parseCircularPsk } from "../service/viaPadstacks";
+import { applyAdditionalRules, readAdditionalRules, type AdditionalRuleSection } from "../service/additionalDesignRules";
 import { applyConstraintChanges, readConstraintSnapshot } from "../service/constraintSnapshots";
+import { readConstraintParts, readObjectRule, readRuleAreas } from "../service/constraintReadViews";
+import { repourSolidCopper } from "../service/copper/repour";
 import { buildOpenApi, sampleBoardPath, sampleSchPath } from "./openapi";
 import {
   resolveSwaggerUiDir,
@@ -294,8 +300,18 @@ class LiteServer {
     }
     if (p === "/api/sch/save") return this.handleSchSave(req, res, u);
     if (p === "/api/pcb/save") return this.handlePcbSave(req, res, u);
-    if (p === "/api/pcb/rules/width") return this.handleTrackWidthRules(req, res, u);
+    if (p === "/api/pcb/copper/repour") return this.handleCopperRepour(req, res, u);
+    if (p === "/api/pcb/rules/width") return this.handleDesignRules(req, res, u, "width");
+    if (p === "/api/pcb/rules/diff") return this.handleDesignRules(req, res, u, "diff");
+    if (p === "/api/pcb/rules/spacing") return this.handleDesignRules(req, res, u, "spacing");
+    if (p === "/api/pcb/rules/via") return this.handleDesignRules(req, res, u, "via");
+    if (p === "/api/pcb/rules/via/psk") return this.handleViaPsk(req, res, u);
+    if (p === "/api/pcb/rules/board") return this.handleDesignRules(req, res, u, "board");
+    if (p === "/api/pcb/rules/component") return this.handleDesignRules(req, res, u, "component");
+    if (p === "/api/pcb/rules/smd") return this.handleDesignRules(req, res, u, "smd");
+    if (p === "/api/pcb/rules/length") return this.handleDesignRules(req, res, u, "length");
     if (p === "/api/pcb/constraints") return this.handleConstraintSnapshot(req, res, u);
+    if (p === "/api/pcb/rules/object") return this.handleObjectRule(req, res, u);
     if (p === "/api/pcb/gerber") return this.handlePcbGerber(req, res, u);
     if (p === "/api/pcb/png") return this.handlePcbPng(req, res, u);
     if (p === "/api/pcb/html" || p === "/api/sch/html" || p === "/api/export/html") {
@@ -1029,17 +1045,20 @@ class LiteServer {
         writeJSON(res, { ok: true, edit });
         return;
       }
-      const snapshot = this.sessions!.documents.readDatabase(board,
-        (db) => readConstraintSnapshot(db, section, session.readonly));
+      const snapshot = this.sessions!.documents.readDatabase(board, (db) => {
+        if (section === "part") return readConstraintParts(db, session.readonly);
+        if (section === "ruleArea") return readRuleAreas(db, session.readonly);
+        return readConstraintSnapshot(db, section, session.readonly);
+      });
       writeJSON(res, { ok: true, ...snapshot });
     } catch (error) {
       this.writeBoardError(res, error);
     }
   }
 
-  /** 线宽试接仅接受有工程会话的 .hqpcbx 读取和已有规则修改。 */
-  private async handleTrackWidthRules(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
-    if (req.method !== "GET" && req.method !== "POST") {
+  /** 从当前 .hqpcbx 会话查询对象规则，不修改工程。 */
+  private handleObjectRule(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+    if (req.method !== "GET") {
       writeJSON(res, { ok: false, error: "method not allowed" }, 405);
       return;
     }
@@ -1048,16 +1067,97 @@ class LiteServer {
       if (!sid) throw boardError(400, "session is required");
       const { board, session } = this.resolveReadableBoard(sid, null);
       if (!session || path.extname(board).toLowerCase() !== ".hqpcbx")
-        throw boardError(403, "线宽规则试接仅支持 .hqpcbx 工程会话");
+        throw boardError(403, "对象规则查询需要 .hqpcbx 工程会话");
+      const result = this.sessions!.documents.readDatabase(board, (db) => readObjectRule(db, url.searchParams));
+      writeJSON(res, { ok: true, ...result });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /** 校验浏览器选中的 PSK 文本，预览阶段不写工程。 */
+  private async handleViaPsk(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+    if (req.method !== "POST") {
+      writeJSON(res, { ok: false, error: "method not allowed" }, 405);
+      return;
+    }
+    try {
+      const session = this.requireEditableSession(url.searchParams.get("session") || "");
+      if (path.extname(session.board).toLowerCase() !== ".hqpcbx") throw boardError(403, "需要 .hqpcbx 工程");
+      const payload = await readJSON(req) as { text?: unknown } | null;
+      const pad = parseCircularPsk(payload?.text);
+      writeJSON(res, { ok: true, name: pad.name });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /** 重铺当前可编辑会话中的单个实心铜区，并将结果纳入工程草稿历史。 */
+  private async handleCopperRepour(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+    if (req.method !== "GET" && req.method !== "POST") {
+      writeJSON(res, { ok: false, error: "method not allowed" }, 405);
+      return;
+    }
+    try {
+      const sid = url.searchParams.get("session") || "";
+      if (!sid) throw boardError(400, "session is required");
+      const rec = this.requireEditableSession(sid);
+      const source = rec.board;
+      if (path.extname(source).toLowerCase() !== ".hqpcbx")
+        throw boardError(403, "铺铜仅支持 .hqpcbx 工程会话");
       if (req.method === "GET") {
-        const snapshot = this.sessions!.documents.readDatabase(board, (db) => readTrackWidthRules(db, session.readonly));
+        const zones = this.sessions!.documents.readDatabase(source, db => db.prepare(`
+          SELECT CAST(id AS TEXT) AS id, figure_name AS name, CAST(layer_id AS TEXT) AS layer
+          FROM copper_pour AS p WHERE shape_type=1 AND NOT EXISTS (
+            SELECT 1 FROM copper_pour other WHERE other.layer_id=p.layer_id AND other.id<>p.id
+          ) ORDER BY layer_id, id
+        `).all());
+        writeJSON(res, { ok: true, zones });
+        return;
+      }
+      const body = await readJSON(req) as { pourId?: unknown } | null;
+      const pourId = body?.pourId;
+      if (typeof pourId !== "string") throw boardError(400, "铜区 ID 必须为字符串");
+      const result = await this.applyBoardMutation(rec, "board.copper.repour",
+        documents => documents.editDatabase(source, db => repourSolidCopper(db, pourId)), source);
+      writeJSON(res, { ok: true, ...result });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /** 从 .hqpcbx 会话读取设计规则或将修改写入工程草稿。 */
+  private async handleDesignRules(req: http.IncomingMessage, res: http.ServerResponse, url: URL,
+    section: "width" | "diff" | "spacing" | "via" | AdditionalRuleSection) {
+    if (req.method !== "GET" && (req.method !== "POST" || section === "length")) {
+      writeJSON(res, { ok: false, error: "method not allowed" }, 405);
+      return;
+    }
+    try {
+      const sid = url.searchParams.get("session") || "";
+      if (!sid) throw boardError(400, "session is required");
+      const { board, session } = this.resolveReadableBoard(sid, null);
+      if (!session || path.extname(board).toLowerCase() !== ".hqpcbx")
+        throw boardError(403, "设计规则仅支持 .hqpcbx 工程会话");
+      if (req.method === "GET") {
+        const snapshot = this.sessions!.documents.readDatabase(board, (db) => {
+          if (section === "spacing") return readSpacingRules(db, session.readonly);
+          if (section === "via") return readViaRules(db, session.readonly);
+          if (section === "width" || section === "diff") return readTrackWidthRules(db, session.readonly, section === "diff");
+          return readAdditionalRules(db, section, session.readonly);
+        });
         writeJSON(res, { ok: true, ...snapshot });
         return;
       }
       const rec = this.requireEditableSession(sid);
       const payload = await readJSON(req);
-      const snapshot = await this.applyBoardMutation(rec, "board.rules.width",
-        (documents) => documents.editDatabase(board, (db) => applyTrackWidthRules(db, payload)), board);
+      const snapshot = await this.applyBoardMutation(rec, `board.rules.${section}`,
+        (documents) => documents.editDatabase(board, (db) => {
+          if (section === "spacing") return applySpacingRules(db, payload);
+          if (section === "via") return applyViaRules(db, payload);
+          if (section === "width" || section === "diff") return applyTrackWidthRules(db, payload, section === "diff");
+          return applyAdditionalRules(db, section, payload);
+        }), board);
       writeJSON(res, { ok: true, ...snapshot });
     } catch (error) {
       this.writeBoardError(res, error);

@@ -86,6 +86,7 @@ function requestSessionRules(session, channel, values) {
     request.sql = values.sql;
     if (values.constraintSection) request.constraintSection = values.constraintSection;
   }
+  if (resource === "rules.object") request.query = values.query;
   if (request.operation === "apply" || request.operation === "psk") request.payload = values;
   var command = "workspace.request " + id + " " + encodeURIComponent(JSON.stringify(request));
   return new Promise(function (resolve, reject) {
