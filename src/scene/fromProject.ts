@@ -2,7 +2,7 @@
  * ORM ProjectTables → Cloud Scene NDJSON.gz（lite/web 与兼容 fmt=17）。
  */
 import zlib from "zlib";
-import { cellInt, cellNum, decodeBlobCell } from "../../orm";
+import { cellInt, cellNum, decodeBlobCell, type ProjectTables } from "../../orm";
 import { conductorLayers } from "../board/layerSpan";
 import { pinGeometry } from "../board/pinGeometry";
 import { componentView, isUnplacedOwned, pinOwners } from "../board/objectViews";
@@ -117,6 +117,105 @@ function arcPoints(x1, y1, x2, y2, cx, cy, clockwise) {
   xs[n] = x2;
   ys[n] = y2;
   return { xs, ys };
+}
+
+function compactCopperRing(raw: string) {
+  if (!raw?.replace(/^\\b/, "").trim()) return;
+  const data = decodeBlobCell(raw);
+  if (!data || data.length < 72 || (data.length - 24) % 16 ||
+      data.toString("ascii", 0, 8) !== "PCBRING1") return;
+  const count = (data.length - 24) / 16;
+  if (data.readBigUInt64LE(8) !== BigInt(count)) return;
+  // V5 PCBRING1 校验覆盖固定头和坐标，跳过校验字段自身。
+  let hash = 14695981039346656037n;
+  for (let i = 0; i < data.length; i++) {
+    if (i < 16 || i >= 24) hash = BigInt.asUintN(64, (hash ^ BigInt(data[i])) * 1099511628211n);
+  }
+  if (hash !== data.readBigUInt64LE(16)) return;
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const x = Number(data.readBigInt64LE(24 + i * 16));
+    const y = Number(data.readBigInt64LE(32 + i * 16));
+    if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y)) return;
+    xs.push(x);
+    ys.push(y);
+  }
+  return { xs, ys };
+}
+
+function copperContourPoints(contour, segments) {
+  if (!segments?.length) return compactCopperRing(contour.ring_data);
+  if (contour.ring_data?.replace(/^\\b/, "").trim()) return;
+  const xs: number[] = [];
+  const ys: number[] = [];
+  let endX: number;
+  let endY: number;
+  for (const s of segments.sort((a, b) => cellInt(a, "seq_no") - cellInt(b, "seq_no"))) {
+    const [x1, y1, x2, y2] = ["x1", "y1", "x2", "y2"].map(key => Number(s[key]));
+    if (![x1, y1, x2, y2].every(Number.isSafeInteger) ||
+        (xs.length && (x1 !== endX || y1 !== endY))) return;
+    const kind = cellInt(s, "segment_type", 1);
+    if (kind === 1) {
+      xs.push(x1);
+      ys.push(y1);
+    } else if (kind === 2) {
+      const cx = Number(s.cx), cy = Number(s.cy);
+      if (![cx, cy].every(Number.isSafeInteger)) return;
+      const arc = arcPoints(x1, y1, x2, y2, cx, cy, cellInt(s, "clockwise") !== 0);
+      xs.push(...arc.xs.slice(0, -1));
+      ys.push(...arc.ys.slice(0, -1));
+    } else return;
+    endX = x2;
+    endY = y2;
+  }
+  if (xs.length >= 3 && xs[0] === endX && ys[0] === endY) return { xs, ys };
+}
+
+/** 将当前修订的正式铜岛和其孔投影为画布图元。 */
+function appendCopperItems(proj: ProjectTables, items, netNames) {
+  const geometries = proj.rows("copper_pour_geometry");
+  const baseByPour = new Map(geometries.filter(g => g.geom_role === "BASE").map(g => [g.pour_id, g] as const));
+  const actualByPour = new Map(geometries.filter(g => g.geom_role === "ACTUAL").map(g => [g.pour_id, g] as const));
+  const groupBy = (table, field) => {
+    const groups = new Map();
+    for (const row of proj.rows(table)) {
+      const key = row[field];
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(row);
+    }
+    return groups;
+  };
+  const regions = groupBy("copper_pour_region", "geometry_id");
+  const contours = groupBy("copper_pour_contour", "region_id");
+  const segments = groupBy("copper_pour_segment", "contour_id");
+  for (const row of proj.rows("copper_pour")) {
+    const layer_id = cellInt(row, "layer_id");
+    const net = resolveNet(netNames, cellInt(row, "net_id"), row.raw_geom_json || "");
+    const base = baseByPour.get(row.id);
+    const actual = actualByPour.get(row.id);
+    if (base || actual) {
+      if (!base || !actual || cellInt(actual, "fill_state") !== 2 ||
+          cellNum(actual, "source_rev") !== cellNum(base, "source_rev")) continue;
+      for (const region of regions.get(actual.id) || []) {
+        const rings = (contours.get(region.id) || []).map(contour => ({
+          ...copperContourPoints(contour, segments.get(contour.id)),
+          role: cellInt(contour, "contour_type"),
+        }));
+        if (rings.filter(ring => ring.role === 1).length !== 1 ||
+            rings.some(ring => !ring.xs || (ring.role !== 1 && ring.role !== 2))) continue;
+        for (const { xs, ys, role } of rings)
+          items.push({ kind: "copper", layer_id, net, xs, ys, filled: true, region_id: region.id, hole: role === 2 });
+      }
+      continue;
+    }
+    // 尚未迁到版本槽位的旧铜形保留历史显示。
+    const minX = cellNum(row, "min_x"), minY = cellNum(row, "min_y");
+    const maxX = cellNum(row, "max_x"), maxY = cellNum(row, "max_y");
+    if (maxX === minX && maxY === minY) continue;
+    items.push({ kind: "copper", layer_id, net, filled: true,
+      xs: [minX, maxX, maxX, minX, minX], ys: [minY, minY, maxY, maxY, minY] });
+  }
 }
 
 /**
@@ -620,21 +719,7 @@ function projectToBoardItems(proj) {
     });
   }
 
-  for (const row of proj.rows("copper_pour")) {
-    const minX = cellNum(row, "min_x");
-    const minY = cellNum(row, "min_y");
-    const maxX = cellNum(row, "max_x");
-    const maxY = cellNum(row, "max_y");
-    if (Math.abs(maxX - minX) <= 0 && Math.abs(maxY - minY) <= 0) continue;
-    items.push({
-      kind: "copper",
-      layer_id: cellInt(row, "layer_id"),
-      xs: [minX, maxX, maxX, minX, minX],
-      ys: [minY, minY, maxY, maxY, minY],
-      filled: true,
-      net: resolveNet(netNames, cellInt(row, "net_id"), row.raw_geom_json || ""),
-    });
-  }
+  appendCopperItems(proj, items, netNames);
 
   for (const [lid, meta] of layerMeta) {
     const alias = layerAliases.get(meta.name);
@@ -765,9 +850,9 @@ function boardToCloud(scene) {
         id: oid++,
         ...(it.pin_id && { root_id: it.owner?.id, refdes: it.owner?.refdes, pin_id: it.pin_id, pin_num: it.pin_num }),
         layer_id: lid,
-        region_id: oid,
+        region_id: it.region_id ?? oid,
         points: pts,
-        hole: false,
+        hole: !!it.hole,
         min_x: b[0],
         min_y: b[1],
         max_x: b[2],

@@ -1246,6 +1246,21 @@ async function main() {
     }
   }
 
+  /** 打开当前 Lite 工程的重铺铜面板。 */
+  async function openCopperRepour() {
+    try {
+      if (!cfg.session || cfg.readonly !== false) {
+        setStatus(lang === 'en' ? 'Open an editable PCB project first' : '请先打开可编辑的 PCB 工程')
+        return
+      }
+      if (!jsPluginHost) await tryStartPlugins()
+      if (!jsPluginHost?.startCopperRepour) throw new Error('重铺铜插件不可用')
+      await jsPluginHost.startCopperRepour()
+    } catch (error) {
+      setStatus(String(error?.message || error))
+    }
+  }
+
   // Pointer wiring：左键框选/点选；中键拖动画布；空格/Alt+左键平移；右键菜单
   canvas.addEventListener(
     'wheel',
@@ -1934,6 +1949,7 @@ async function main() {
         const session = viewUrl.searchParams.get('session') || ''
         cfg.sceneUrl = '/api/pcb/scene?session=' + encodeURIComponent(session)
         cfg.session = session
+        cfg.readonly = body.session.readonly === true || viewUrl.searchParams.get('readonly') === '1'
         cfg.title = file.name
         sceneUrl = cfg.sceneUrl
         window.__PCBVIEW__ = cfg
@@ -2100,6 +2116,7 @@ async function main() {
     if (action === 'export-gerber') return void exportGerberZip()
     if (action === 'setup-layer-stack') return void openLayerStack()
     if (action === 'setup-constraints') return void openConstraints()
+    if (action === 'copper-repour') return void openCopperRepour()
     if (action === 'view-3d') return setMode(mode === '3d' ? '2d' : '3d')
     if (action === 'flip-view') {
       viewMirror = !viewMirror
