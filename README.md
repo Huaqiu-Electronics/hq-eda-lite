@@ -212,6 +212,10 @@ python3 samples/demo_add_sch_wire.py
 python3 samples/demo_export_sch_netlist.py
 # → samples/out_netlist/Sample.vnt
 
+# HQSch 按页导出 PNG（page / pageIndex / pageName）
+python3 samples/demo_sch_png.py
+# → samples/out_sch_png/{00_PAGE1.png,…,00_dark.png}
+
 # 单一 HTML：session → POST /api/session/{id}/export/html（PCB + Sch）
 python3 samples/demo_export_html.py
 # → samples/out_html/{04_all_basics.pcb.html,music.sch.html}
@@ -403,6 +407,7 @@ OpenAPI：`/openapi.json`（与仓库内 `openapi.json` 同源生成）。示例
 | `POST /api/sch/lib/part` | 新建空白元件（库或会话 cache；对齐 onNewPart） |
 | `POST /api/sch/lib/symbol` | 新建连接符号（global/offpage/port/…；对齐 onNewSymbol） |
 | `GET\|POST /api/sch/netlist` | 导出 HQPCB 网表（`.vnt` XML） |
+| `GET\|POST /api/sch/png` | 按页导出 PNG（`page`/`pageIndex`/`pageName`；`out` 写盘） |
 | `GET /api/sch/events?session=` | SCH SSE（`scene.reload` 推送到 schview） |
 | `POST /api/sch/notify` | 手动推送 SCH `scene.reload` |
 | `POST /api/pcb/track` | 增加走线（`.hqpcbx`） |

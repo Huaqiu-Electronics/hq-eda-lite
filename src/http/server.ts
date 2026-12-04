@@ -63,6 +63,10 @@ import { listBoardMetadata } from "../board/boardMetadata";
 import { editViaDetailed } from "../board/vias";
 import { exportGerberZip } from "../export/gerber";
 import { exportProjectPng, type PngExportOpts } from "../export/png";
+import {
+  exportSchPagePng,
+  type SchPngExportOpts,
+} from "../export/schPng";
 import { packSingleHtml } from "../export/singleHtml";
 import { SchSceneCache } from "../sch/cache";
 import { isHqschPath, loadHqschScene } from "../sch/fromHqsch";
@@ -90,6 +94,11 @@ import {
   createLibSymbol,
   listLibEntries,
 } from "../sch/hqschLibEdit";
+import {
+  deleteSchSymbol,
+  listSchSymbols,
+  placeSchSymbol,
+} from "../sch/hqschSymbolEdit";
 import {
   listSchPinsFromScene,
   listSchWiresFromScene,
@@ -398,6 +407,9 @@ class LiteServer {
     if (p === "/api/pcb/rules/object") return this.handleObjectRule(req, res, u);
     if (p === "/api/pcb/gerber") return this.handlePcbGerber(req, res, u);
     if (p === "/api/pcb/png") return this.handlePcbPng(req, res, u);
+    if (p === "/api/sch/png" || p === "/api/sch/export/png") {
+      return this.handleSchPng(req, res, u);
+    }
     if (p === "/api/pcb/html" || p === "/api/sch/html" || p === "/api/export/html") {
       return this.handleExportHtml(req, res, u, p);
     }
@@ -3085,6 +3097,244 @@ class LiteServer {
         },
         500
       );
+    }
+  }
+
+  /**
+   * HQSch 按页导出 PNG。
+   * GET|POST /api/sch/png（别名 /api/sch/export/png）
+   * body/query：session|path、page|pageIndex|pageName、scale、width、height、padding、
+   * background、theme、grid、region、out
+   */
+  async handleSchPng(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null
+  ) {
+    if (req.method !== "POST" && req.method !== "GET") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("GET/POST only");
+      return;
+    }
+    let body: Record<string, unknown> = {};
+    if (req.method === "POST") {
+      try {
+        const raw = await readJSON(req);
+        body =
+          raw && typeof raw === "object" && !Array.isArray(raw)
+            ? (raw as Record<string, unknown>)
+            : {};
+      } catch (_) {
+        body = {};
+      }
+    }
+    let abs: string;
+    let sessionId = "";
+    try {
+      const session = String(
+        (body && (body.session || body.sessionId)) ||
+          (u && u.searchParams.get("session")) ||
+          ""
+      ).trim();
+      const boardPath = String(
+        (body && (body.path || body.board || body.sch)) ||
+          (u && (u.searchParams.get("path") || u.searchParams.get("board"))) ||
+          ""
+      ).trim();
+      if (this.sessions) {
+        const resolved = this.sessions.resolveBoard({
+          session,
+          path: boardPath,
+        });
+        abs = resolved.board;
+        sessionId = resolved.session ? resolved.session.id : "";
+      } else {
+        if (!boardPath) throw new Error("missing path= or session=");
+        abs = path.resolve(boardPath);
+        validateBoardPath(abs);
+      }
+    } catch (e) {
+      writeJSON(
+        res,
+        {
+          ok: false,
+          error: String(
+            e && (e as Error).message ? (e as Error).message : e
+          ),
+        },
+        400
+      );
+      return;
+    }
+    if (!isHqschPath(abs)) {
+      writeJSON(
+        res,
+        { ok: false, error: "only .hqsch supported on /api/sch/png" },
+        400
+      );
+      return;
+    }
+
+    const q = u ? u.searchParams : null;
+    const num = (key: string, fallback?: number): number | undefined => {
+      const fromBody = body[key];
+      if (typeof fromBody === "number" && Number.isFinite(fromBody)) return fromBody;
+      if (typeof fromBody === "string" && fromBody.trim() !== "") {
+        const n = Number(fromBody);
+        if (Number.isFinite(n)) return n;
+      }
+      if (q && q.has(key)) {
+        const n = Number(q.get(key));
+        if (Number.isFinite(n)) return n;
+      }
+      return fallback;
+    };
+    const str = (key: string, fallback?: string): string | undefined => {
+      const fromBody = body[key];
+      if (typeof fromBody === "string" && fromBody.trim() !== "") return fromBody;
+      if (typeof fromBody === "number" && Number.isFinite(fromBody)) {
+        return String(fromBody);
+      }
+      if (q && q.has(key)) {
+        const v = q.get(key);
+        if (v != null && v !== "") return v;
+      }
+      return fallback;
+    };
+    const bool = (key: string): boolean | undefined => {
+      const fromBody = body[key];
+      if (typeof fromBody === "boolean") return fromBody;
+      if (typeof fromBody === "number") return fromBody !== 0;
+      if (typeof fromBody === "string") {
+        const v = fromBody.trim().toLowerCase();
+        if (v === "1" || v === "true" || v === "yes") return true;
+        if (v === "0" || v === "false" || v === "no") return false;
+      }
+      if (q && q.has(key)) {
+        const v = String(q.get(key) || "")
+          .trim()
+          .toLowerCase();
+        if (v === "1" || v === "true" || v === "yes") return true;
+        if (v === "0" || v === "false" || v === "no") return false;
+      }
+      return undefined;
+    };
+
+    const opts: SchPngExportOpts = {};
+    const themeRaw = str("theme");
+    if (themeRaw) {
+      opts.theme =
+        themeRaw.toLowerCase() === "dark" || themeRaw === "1" ? "dark" : "light";
+    }
+    const scale = num("scale");
+    if (scale != null) opts.scale = scale;
+    const width = num("width");
+    if (width != null) opts.width = width;
+    const height = num("height");
+    if (height != null) opts.height = height;
+    const padding = num("padding");
+    if (padding != null) opts.padding = padding;
+    const background = str("background");
+    if (background) opts.background = background;
+    const grid = bool("grid");
+    if (grid != null) opts.grid = grid;
+
+    const pageIndex = num("pageIndex");
+    if (pageIndex != null) opts.pageIndex = pageIndex | 0;
+    const pageName = str("pageName") || str("name");
+    if (pageName) opts.pageName = pageName;
+    if (body.page != null && body.page !== "") {
+      opts.page =
+        typeof body.page === "number" ? body.page : String(body.page);
+    } else if (q && q.has("page")) {
+      const raw = String(q.get("page") || "");
+      opts.page = /^-?\d+$/.test(raw.trim()) ? Number(raw) : raw;
+    }
+
+    if (body.region && typeof body.region === "object" && !Array.isArray(body.region)) {
+      opts.region = body.region as SchPngExportOpts["region"];
+    } else if (q) {
+      if (q.has("regionMinX")) {
+        opts.region = {
+          minX: Number(q.get("regionMinX")),
+          minY: Number(q.get("regionMinY")),
+          maxX: Number(q.get("regionMaxX")),
+          maxY: Number(q.get("regionMaxY")),
+        };
+      } else if (q.has("regionX")) {
+        opts.region = {
+          x: Number(q.get("regionX")),
+          y: Number(q.get("regionY")),
+          width: Number(q.get("regionWidth")),
+          height: Number(q.get("regionHeight")),
+        };
+      }
+    }
+
+    let outPath = "";
+    try {
+      outPath = pickOutputPath(body, u, [".png"]);
+    } catch (e) {
+      writeJSON(
+        res,
+        {
+          ok: false,
+          error: String(
+            e && (e as Error).message ? (e as Error).message : e
+          ),
+        },
+        400
+      );
+      return;
+    }
+
+    try {
+      const result = exportSchPagePng(abs, opts);
+      if (outPath) {
+        writeFileAtomic(outPath, result.png);
+        writeJSON(res, {
+          ok: true,
+          path: outPath,
+          bytes: result.png.length,
+          pageIndex: result.pageIndex,
+          pageTitle: result.pageTitle,
+          width: result.width,
+          height: result.height,
+          theme: result.theme,
+          board: abs,
+          session: sessionId || undefined,
+        });
+        return;
+      }
+      const safeTitle = String(result.pageTitle || "page")
+        .replace(/[^\w.\-]+/g, "_")
+        .replace(/^_+|_+$/g, "")
+        .slice(0, 80);
+      const base =
+        (path.basename(abs, path.extname(abs)) || "sch") +
+        "_" +
+        (safeTitle || "p" + result.pageIndex);
+      const headers: Record<string, string> = {
+        "Content-Type": "image/png",
+        "Content-Disposition": 'attachment; filename="' + base + '.png"',
+        "Content-Length": String(result.png.length),
+        "Cache-Control": "no-store",
+        "X-SCH-Path": abs,
+        "X-SCH-Page-Index": String(result.pageIndex),
+        "X-SCH-Page-Title": result.pageTitle,
+        "X-SCH-Theme": result.theme,
+        "X-SCH-Png-Width": String(result.width),
+        "X-SCH-Png-Height": String(result.height),
+      };
+      if (sessionId) headers["X-SCH-Session"] = sessionId;
+      res.writeHead(200, headers);
+      res.end(result.png);
+    } catch (e) {
+      const msg = String(
+        e && (e as Error).message ? (e as Error).message : e
+      );
+      const code = /not found|out of range|empty pages/i.test(msg) ? 400 : 500;
+      writeJSON(res, { ok: false, error: msg }, code);
     }
   }
 

@@ -171,6 +171,45 @@ class HqpcbLiteClient:
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 
+    def export_sch_png(self, session: Optional[str] = None, path: Optional[str] = None, page: Optional[str] = None, pageIndex: Optional[str] = None, pageName: Optional[str] = None, out: Optional[str] = None, scale: Optional[str] = None, width: Optional[str] = None, height: Optional[str] = None, padding: Optional[str] = None, theme: Optional[str] = None, background: Optional[str] = None, grid: Optional[str] = None, **kwargs: Any) -> Any:
+        """按页导出 Sch PNG（GET） (GET /api/sch/png)."""
+        endpoint = "/api/sch/png"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if path is not None:
+            q["path"] = str(path)
+        if page is not None:
+            q["page"] = str(page)
+        if pageIndex is not None:
+            q["pageIndex"] = str(pageIndex)
+        if pageName is not None:
+            q["pageName"] = str(pageName)
+        if out is not None:
+            q["out"] = str(out)
+        if scale is not None:
+            q["scale"] = str(scale)
+        if width is not None:
+            q["width"] = str(width)
+        if height is not None:
+            q["height"] = str(height)
+        if padding is not None:
+            q["padding"] = str(padding)
+        if theme is not None:
+            q["theme"] = str(theme)
+        if background is not None:
+            q["background"] = str(background)
+        if grid is not None:
+            q["grid"] = str(grid)
+        payload = None
+        return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
+
+    def export_sch_png_post(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """按页导出 Sch PNG（POST） (POST /api/sch/png)."""
+        path = "/api/sch/png"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
     def get_scene(self, session: Optional[str] = None, path: Optional[str] = None, **kwargs: Any) -> Any:
         """Cloud Scene（gzip NDJSON） (GET /api/pcb/scene)."""
         endpoint = "/api/pcb/scene"

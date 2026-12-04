@@ -59,6 +59,8 @@ const OP_ID_TABLE = {
   "post /api/pcb/gerber": "export_gerber_post",
   "get /api/pcb/png": "export_png",
   "post /api/pcb/png": "export_png_post",
+  "get /api/sch/png": "export_sch_png",
+  "post /api/sch/png": "export_sch_png_post",
   "post /api/session/{id}/export/html": "export_session_html",
   "post /api/pcb/html": "export_pcb_html",
   "post /api/sch/html": "export_sch_html",

@@ -90,6 +90,7 @@ function buildOpenApi(opts) {
         "Sch 放置/删除元件：`POST /api/sch/part`（`.HQSchLib` / `.kicad_sym` / design cache）；`DELETE /api/sch/part`（SSE）。\n" +
         "Sch 新建库/元件/符号：`POST /api/sch/lib`、`/api/sch/lib/part`、`/api/sch/lib/symbol`（对齐 yuanlitu onNewPart/onNewSymbol）。\n" +
         "Sch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\n" +
+        "Sch 按页 PNG：`GET|POST /api/sch/png`（`page`/`pageIndex`/`pageName`；有 `out` 写盘，否则返回 image/png）。\n" +
         "Sch SSE：`GET /api/sch/events?session=`；写盘后广播 `scene.reload`，schview 自动刷新。\n" +
         "单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
       version,
@@ -497,6 +498,194 @@ function buildOpenApi(opts) {
               },
             },
             "400": { description: "缺参数 / 非 .hqsch" },
+            "500": { description: "导出失败" },
+          },
+        },
+      },
+      "/api/sch/png": {
+        get: {
+          tags: ["sch"],
+          summary: "按页导出 Sch PNG（GET）",
+          description:
+            "HQSch scene → 单页 PNG（对齐 schview 子集）。" +
+            "用 `page` / `pageIndex` / `pageName` 选页（缺省第 0 页）。" +
+            "传绝对路径 `out` 时服务端写盘并返回 JSON；否则返回 image/png。" +
+            "scale 默认 4（width≈800×scale）；坐标 mil、Y 向下。",
+          parameters: [
+            { name: "session", in: "query", schema: { type: "string" } },
+            {
+              name: "path",
+              in: "query",
+              schema: { type: "string" },
+              example: sampleSch,
+            },
+            {
+              name: "page",
+              in: "query",
+              schema: { oneOf: [{ type: "integer" }, { type: "string" }] },
+              description: "页下标（0-based）或页名 / title",
+              example: "PAGE1",
+            },
+            {
+              name: "pageIndex",
+              in: "query",
+              schema: { type: "integer" },
+              example: 0,
+            },
+            {
+              name: "pageName",
+              in: "query",
+              schema: { type: "string" },
+              example: "PAGE1",
+            },
+            {
+              name: "out",
+              in: "query",
+              schema: { type: "string" },
+              description: "落盘绝对路径（.png）",
+              example: "/tmp/sch-page1.png",
+            },
+            {
+              name: "scale",
+              in: "query",
+              schema: { type: "number", default: 4 },
+              description: "放大倍率，默认 4（未设 width 时 width≈800×scale）",
+              example: 4,
+            },
+            {
+              name: "width",
+              in: "query",
+              schema: { type: "integer" },
+              description: "输出宽度 px（优先于 scale）",
+            },
+            { name: "height", in: "query", schema: { type: "integer" } },
+            { name: "padding", in: "query", schema: { type: "number" } },
+            {
+              name: "theme",
+              in: "query",
+              schema: { type: "string", enum: ["light", "dark"] },
+              example: "light",
+            },
+            {
+              name: "background",
+              in: "query",
+              schema: { type: "string" },
+              example: "#fafbfc",
+            },
+            {
+              name: "grid",
+              in: "query",
+              schema: { type: "boolean" },
+              description: "是否画 100mil 网格；默认 false",
+            },
+          ],
+          responses: {
+            "200": {
+              description: "有 out → JSON；无 out → PNG 二进制",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean" },
+                      path: { type: "string" },
+                      bytes: { type: "integer" },
+                      pageIndex: { type: "integer" },
+                      pageTitle: { type: "string" },
+                      width: { type: "integer" },
+                      height: { type: "integer" },
+                    },
+                  },
+                },
+                "image/png": {
+                  schema: { type: "string", format: "binary" },
+                },
+              },
+            },
+            "400": { description: "缺参数 / 非 HQSch / 页不存在" },
+            "500": { description: "导出失败" },
+          },
+        },
+        post: {
+          tags: ["sch"],
+          summary: "按页导出 Sch PNG（POST）",
+          description:
+            "同 GET；body 可用 `page`/`pageIndex`/`pageName`、`region`、`out`。",
+          requestBody: {
+            required: false,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    session: { type: "string" },
+                    path: { type: "string", example: sampleSch },
+                    page: {
+                      oneOf: [{ type: "integer" }, { type: "string" }],
+                      example: "PAGE1",
+                    },
+                    pageIndex: { type: "integer", example: 0 },
+                    pageName: { type: "string", example: "PAGE1" },
+                    out: {
+                      type: "string",
+                      description: "落盘绝对路径（.png）",
+                      example: "/tmp/sch-page1.png",
+                    },
+                    scale: {
+                      type: "number",
+                      default: 4,
+                      description:
+                        "放大倍率，默认 4；未设 width 时 width≈800×scale",
+                    },
+                    width: { type: "integer" },
+                    height: { type: "integer" },
+                    padding: { type: "integer", example: 24 },
+                    theme: { type: "string", enum: ["light", "dark"] },
+                    background: { type: "string", example: "#fafbfc" },
+                    grid: { type: "boolean", default: false },
+                    region: {
+                      type: "object",
+                      description:
+                        "mil；minX..maxY 或 x,y,width,height（Y 向下）",
+                      properties: {
+                        minX: { type: "number" },
+                        minY: { type: "number" },
+                        maxX: { type: "number" },
+                        maxY: { type: "number" },
+                        x: { type: "number" },
+                        y: { type: "number" },
+                        width: { type: "number" },
+                        height: { type: "number" },
+                      },
+                    },
+                  },
+                },
+                examples: {
+                  byName: {
+                    summary: "按页名写盘",
+                    value: {
+                      path: sampleSch,
+                      page: "PAGE1",
+                      out: "/tmp/sch-page1.png",
+                      scale: 4,
+                      theme: "light",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description: "有 out → JSON；无 out → PNG",
+              content: {
+                "application/json": { schema: { type: "object" } },
+                "image/png": {
+                  schema: { type: "string", format: "binary" },
+                },
+              },
+            },
+            "400": { description: "缺参数 / 非 HQSch / 页不存在" },
             "500": { description: "导出失败" },
           },
         },

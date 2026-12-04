@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "hqpcb-lite",
-    "description": "独立 Node HTTP 网关：会话（multi|single）+ Scene + 自有 web 前端 + 插件静态。仅 REST，无 Arrow/RPC / AiAgentBase。当前 sessionMode=multi。\n\n**示例工程**：`samples/04_all_basics.hqpcbx`\n\n调用时请将示例路径替换为服务端板文件的绝对路径。\n\n**HQSch 样例**（version-4 sexpr）：`samples/music.HQSch` → `samples/music.HQSch`\n\nPCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\nSch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。\nSch 新建：`POST /api/sch/new` 写出空白 `.HQSch` 并返回 `session`（含 viewUrl）。\nSch 保存：`POST /api/sch/save`（另存 `path=` 并切换会话；编辑已即时写源文件）。\nSch 管脚/导线查询：`GET /api/sch/pins`、`GET /api/sch/wires`（纸面 mil / Y 向下）。\nSch 页面：`GET|POST /api/sch/pages` 列举/新建；`POST /api/sch/page/rename` 改名；`DELETE /api/sch/pages` 或 `POST /api/sch/page/delete` 删除（SSE `scene.reload`）。\nSch 放置导线：`POST /api/sch/wire`（mil，Y 向下，正交；对齐 yuanlitu PlaceWire）。\nSch 删除导线：`DELETE /api/sch/wire` 或 `POST /api/sch/wire/delete`（按 id/ids 或端点；SSE `scene.reload`）。\nSch 放置/删除元件：`POST /api/sch/part`（`.HQSchLib` / `.kicad_sym` / design cache）；`DELETE /api/sch/part`（SSE）。\nSch 新建库/元件/符号：`POST /api/sch/lib`、`/api/sch/lib/part`、`/api/sch/lib/symbol`（对齐 yuanlitu onNewPart/onNewSymbol）。\nSch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\nSch SSE：`GET /api/sch/events?session=`；写盘后广播 `scene.reload`，schview 自动刷新。\n单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
+    "description": "独立 Node HTTP 网关：会话（multi|single）+ Scene + 自有 web 前端 + 插件静态。仅 REST，无 Arrow/RPC / AiAgentBase。当前 sessionMode=multi。\n\n**示例工程**：`samples/04_all_basics.hqpcbx`\n\n调用时请将示例路径替换为服务端板文件的绝对路径。\n\n**HQSch 样例**（version-4 sexpr）：`samples/music.HQSch` → `samples/music.HQSch`\n\nPCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\nSch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。\nSch 新建：`POST /api/sch/new` 写出空白 `.HQSch` 并返回 `session`（含 viewUrl）。\nSch 保存：`POST /api/sch/save`（另存 `path=` 并切换会话；编辑已即时写源文件）。\nSch 管脚/导线查询：`GET /api/sch/pins`、`GET /api/sch/wires`（纸面 mil / Y 向下）。\nSch 页面：`GET|POST /api/sch/pages` 列举/新建；`POST /api/sch/page/rename` 改名；`DELETE /api/sch/pages` 或 `POST /api/sch/page/delete` 删除（SSE `scene.reload`）。\nSch 放置导线：`POST /api/sch/wire`（mil，Y 向下，正交；对齐 yuanlitu PlaceWire）。\nSch 删除导线：`DELETE /api/sch/wire` 或 `POST /api/sch/wire/delete`（按 id/ids 或端点；SSE `scene.reload`）。\nSch 放置/删除元件：`POST /api/sch/part`（`.HQSchLib` / `.kicad_sym` / design cache）；`DELETE /api/sch/part`（SSE）。\nSch 新建库/元件/符号：`POST /api/sch/lib`、`/api/sch/lib/part`、`/api/sch/lib/symbol`（对齐 yuanlitu onNewPart/onNewSymbol）。\nSch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\nSch 按页 PNG：`GET|POST /api/sch/png`（`page`/`pageIndex`/`pageName`；有 `out` 写盘，否则返回 image/png）。\nSch SSE：`GET /api/sch/events?session=`；写盘后广播 `scene.reload`，schview 自动刷新。\n单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
     "version": "0.1.0"
   },
   "servers": [
@@ -1093,6 +1093,328 @@
           }
         },
         "operationId": "export_sch_html"
+      }
+    },
+    "/api/sch/png": {
+      "get": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "按页导出 Sch PNG（GET）",
+        "description": "HQSch scene → 单页 PNG（对齐 schview 子集）。用 `page` / `pageIndex` / `pageName` 选页（缺省第 0 页）。传绝对路径 `out` 时服务端写盘并返回 JSON；否则返回 image/png。scale 默认 4（width≈800×scale）；坐标 mil、Y 向下。",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "example": "samples/music.HQSch"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "页下标（0-based）或页名 / title",
+            "example": "PAGE1"
+          },
+          {
+            "name": "pageIndex",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            },
+            "example": 0
+          },
+          {
+            "name": "pageName",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "example": "PAGE1"
+          },
+          {
+            "name": "out",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "落盘绝对路径（.png）",
+            "example": "/tmp/sch-page1.png"
+          },
+          {
+            "name": "scale",
+            "in": "query",
+            "schema": {
+              "type": "number",
+              "default": 4
+            },
+            "description": "放大倍率，默认 4（未设 width 时 width≈800×scale）",
+            "example": 4
+          },
+          {
+            "name": "width",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            },
+            "description": "输出宽度 px（优先于 scale）"
+          },
+          {
+            "name": "height",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "padding",
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "theme",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "light",
+                "dark"
+              ]
+            },
+            "example": "light"
+          },
+          {
+            "name": "background",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "example": "#fafbfc"
+          },
+          {
+            "name": "grid",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "是否画 100mil 网格；默认 false"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "有 out → JSON；无 out → PNG 二进制",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "bytes": {
+                      "type": "integer"
+                    },
+                    "pageIndex": {
+                      "type": "integer"
+                    },
+                    "pageTitle": {
+                      "type": "string"
+                    },
+                    "width": {
+                      "type": "integer"
+                    },
+                    "height": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "缺参数 / 非 HQSch / 页不存在"
+          },
+          "500": {
+            "description": "导出失败"
+          }
+        },
+        "operationId": "export_sch_png"
+      },
+      "post": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "按页导出 Sch PNG（POST）",
+        "description": "同 GET；body 可用 `page`/`pageIndex`/`pageName`、`region`、`out`。",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string",
+                    "example": "samples/music.HQSch"
+                  },
+                  "page": {
+                    "oneOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ],
+                    "example": "PAGE1"
+                  },
+                  "pageIndex": {
+                    "type": "integer",
+                    "example": 0
+                  },
+                  "pageName": {
+                    "type": "string",
+                    "example": "PAGE1"
+                  },
+                  "out": {
+                    "type": "string",
+                    "description": "落盘绝对路径（.png）",
+                    "example": "/tmp/sch-page1.png"
+                  },
+                  "scale": {
+                    "type": "number",
+                    "default": 4,
+                    "description": "放大倍率，默认 4；未设 width 时 width≈800×scale"
+                  },
+                  "width": {
+                    "type": "integer"
+                  },
+                  "height": {
+                    "type": "integer"
+                  },
+                  "padding": {
+                    "type": "integer",
+                    "example": 24
+                  },
+                  "theme": {
+                    "type": "string",
+                    "enum": [
+                      "light",
+                      "dark"
+                    ]
+                  },
+                  "background": {
+                    "type": "string",
+                    "example": "#fafbfc"
+                  },
+                  "grid": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "region": {
+                    "type": "object",
+                    "description": "mil；minX..maxY 或 x,y,width,height（Y 向下）",
+                    "properties": {
+                      "minX": {
+                        "type": "number"
+                      },
+                      "minY": {
+                        "type": "number"
+                      },
+                      "maxX": {
+                        "type": "number"
+                      },
+                      "maxY": {
+                        "type": "number"
+                      },
+                      "x": {
+                        "type": "number"
+                      },
+                      "y": {
+                        "type": "number"
+                      },
+                      "width": {
+                        "type": "number"
+                      },
+                      "height": {
+                        "type": "number"
+                      }
+                    }
+                  }
+                }
+              },
+              "examples": {
+                "byName": {
+                  "summary": "按页名写盘",
+                  "value": {
+                    "path": "samples/music.HQSch",
+                    "page": "PAGE1",
+                    "out": "/tmp/sch-page1.png",
+                    "scale": 4,
+                    "theme": "light"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "有 out → JSON；无 out → PNG",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "缺参数 / 非 HQSch / 页不存在"
+          },
+          "500": {
+            "description": "导出失败"
+          }
+        },
+        "operationId": "export_sch_png_post"
       }
     },
     "/api/pcb/scene": {
