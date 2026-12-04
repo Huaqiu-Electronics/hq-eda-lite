@@ -8,7 +8,7 @@
  * @param {boolean} [decodePipeSlash=false] true：`|/` → 字面 `|`
  * @returns {string[]}
  */
-function splitPipeMode(line, decodePipeSlash) {
+function splitPipeMode(line: string, decodePipeSlash: boolean): string[] {
   const out = [];
   let cur = "";
   for (let i = 0; i < line.length; ) {
@@ -68,7 +68,7 @@ function splitPipeMode(line, decodePipeSlash) {
  *          层次网络名常以 `/` 开头（`3|/12Vext|power`），与嵌入管道撞车——
  *          传入 expectedFields 后择字段数匹配的一侧（同 V5 HqpcbxBulkTableWrite）。
  */
-function splitPipe(line, expectedFields) {
+function splitPipe(line: string, expectedFields?: number): string[] {
   if (!line.includes("|/")) {
     return splitPipeMode(line, false);
   }
