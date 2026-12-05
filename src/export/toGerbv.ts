@@ -1003,6 +1003,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   const kicadFills = loadKicadFilledPolygonsMm(
     String((proj as { path?: string }).path || ""),
   );
+  /** 被 filled_polygon 替换过的导体层；raw_geom_json 兜底必须跳过。 */
+  const replaceLids = new Set<number>();
   if (kicadFills.size) {
     const nameToLid = new Map<string, number>();
     for (const [lid, m] of meta) {
@@ -1047,7 +1049,6 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       nameToLid.set(`Conductor${i + 1}`, cuOrder[i][0]);
     }
 
-    const replaceLids = new Set<number>();
     const injected: PreparedPour[] = [];
     let inj = 0;
     for (const [kLayer, rings] of kicadFills) {
@@ -1135,6 +1136,9 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     const pack = obj.actual?.outline ? obj.actual : obj.base;
     if (!pack?.outline) continue;
     const lid = pourLayer.get(pourId) ?? 0;
+    // filled_polygon 已替换该层时禁止再画 BASE 外框（否则热焊盘/清铜孔被实心盖回）。
+    // 仅查 useGeom∩emitted 不够：无 ACTUAL region 的 pour（仅 BASE）会漏标而仍走 raw。
+    if (replaceLids.has(lid)) continue;
     // 若该 pour 已有 ACTUAL/BASE region 导出则跳过
     let already = false;
     for (const [gid, pid] of geomPour) {
@@ -2139,9 +2143,13 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     else if (baseline.includes("bottom")) valign = "bottom";
     else if (baseline.includes("center") || baseline.includes("middle"))
       valign = "center";
-    // Altium Stroke bottom-left ≈ 字盒底/基线；走 layout=altium，勿套 KiCad 1.17 fudge。
-    // 仍把 bottom 映射成 baseline，避免 Hershey descent 把整串抬高。
-    if (isAltiumLabel && valign === "bottom") valign = "baseline";
+    const wantTtf = textNeedsTtf(text, {
+      isUseTtfonts: cellInt(row, "is_use_ttfonts", 0) !== 0,
+      fontType: String(row.font_type || ""),
+      fontFamily: String(row.font_family || ""),
+    });
+    // Altium Stroke：bottom→baseline，避免 Hershey descent 抬高；TTF 保留 bottom（opentype 字盒底）。
+    if (isAltiumLabel && !wantTtf && valign === "bottom") valign = "baseline";
 
     const gapMm = mm(cellNum(row, "line_gap"));
     const lineGap =
@@ -2186,11 +2194,6 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         cellInt(row, "is_inverted_rect") !== 0,
     };
 
-    const wantTtf = textNeedsTtf(text, {
-      isUseTtfonts: cellInt(row, "is_use_ttfonts", 0) !== 0,
-      fontType: String(row.font_type || ""),
-      fontFamily: String(row.font_family || ""),
-    });
     if (wantTtf) {
       const fontFile = resolveFontFile(String(row.font_family || ""));
       if (!fontFile) {
@@ -2201,14 +2204,14 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       }
       textOpts.fontFile = fontFile;
     } else if (isAltiumLabel) {
-      // Altium Stroke* → Hershey Futural 字形 + 等宽字距（≈0.82×H）；
+      // Altium Stroke* → Hershey Futural 字形 + 等宽字距；
       // KiCad 仍走默认 Newstroke + 字形 advance，互不影响。
       const sf = String(row.stroke_font || row.font_family || "").toLowerCase();
       textOpts.strokeFont =
         sf.includes("serif") && !sf.includes("sans") ? "newstroke" : "futural";
       textOpts.layout = "altium";
-      // AD001 StrokeSans 实测字盒宽 ≈ 0.82×height（串宽/字数对 Gerber 对齐）。
-      const cell = heightMm * 0.82;
+      // AD001 StrokeSans：字盒宽扫参最优 ≈ 0.84×height（F Silk XOR 最低）。
+      const cell = heightMm * 0.84;
       textOpts.fixedAdvance = cell;
       // Futural 平均 advance≈0.44×H；横轴拉满字盒，减轻「字距对、笔画偏瘦」的 XOR。
       textOpts.charWidth = cell / 0.44;
