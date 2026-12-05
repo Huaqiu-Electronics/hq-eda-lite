@@ -10,6 +10,10 @@ export function applyPadRules(board: KicadBoard, kicadPath?: string): void {
   const boardMargin = board.setup.hasSolderMaskMargin
     ? board.setup.solderMaskMarginMm
     : undefined;
+  const boardPasteMargin = board.setup.hasSolderPasteMargin
+    ? board.setup.solderPasteMarginMm : undefined;
+  const boardPasteRatio = board.setup.hasSolderPasteRatio
+    ? board.setup.solderPasteRatio : undefined;
 
   if (kicadPath) {
     const text = fs.readFileSync(kicadPath, "utf8");
@@ -37,6 +41,23 @@ export function applyPadRules(board: KicadBoard, kicadPath?: string): void {
         } else if (boardMargin !== undefined) {
           targetFp.hasSolderMaskMargin = true;
           targetFp.solderMaskMarginMm = boardMargin;
+        }
+        const fpPasteMargin = child(sourceFp, "solder_paste_margin");
+        const fpPasteRatio =
+          child(sourceFp, "solder_paste_margin_ratio") || child(sourceFp, "solder_paste_ratio");
+        if (fpPasteMargin) {
+          targetFp.hasSolderPasteMargin = true;
+          targetFp.solderPasteMarginMm = numReal(atomAt(fpPasteMargin, 1));
+        } else if (boardPasteMargin !== undefined) {
+          targetFp.hasSolderPasteMargin = true;
+          targetFp.solderPasteMarginMm = boardPasteMargin;
+        }
+        if (fpPasteRatio) {
+          targetFp.hasSolderPasteRatio = true;
+          targetFp.solderPasteRatio = numReal(atomAt(fpPasteRatio, 1));
+        } else if (boardPasteRatio !== undefined) {
+          targetFp.hasSolderPasteRatio = true;
+          targetFp.solderPasteRatio = boardPasteRatio;
         }
         const sourcePads = children(sourceFp, "pad");
         if (sourcePads.length !== targetFp.pads.length) continue;
@@ -72,6 +93,23 @@ export function applyPadRules(board: KicadBoard, kicadPath?: string): void {
             targetPad.hasSolderMaskMargin = true;
             targetPad.solderMaskMarginMm = targetFp.solderMaskMarginMm;
           }
+          const padPasteMargin = child(sourcePad, "solder_paste_margin");
+          const padPasteRatio =
+            child(sourcePad, "solder_paste_margin_ratio") || child(sourcePad, "solder_paste_ratio");
+          if (padPasteMargin) {
+            targetPad.hasSolderPasteMargin = true;
+            targetPad.solderPasteMarginMm = numReal(atomAt(padPasteMargin, 1));
+          } else if (targetFp.hasSolderPasteMargin) {
+            targetPad.hasSolderPasteMargin = true;
+            targetPad.solderPasteMarginMm = targetFp.solderPasteMarginMm;
+          }
+          if (padPasteRatio) {
+            targetPad.hasSolderPasteRatio = true;
+            targetPad.solderPasteRatio = numReal(atomAt(padPasteRatio, 1));
+          } else if (targetFp.hasSolderPasteRatio) {
+            targetPad.hasSolderPasteRatio = true;
+            targetPad.solderPasteRatio = targetFp.solderPasteRatio;
+          }
         }
       }
       return;
@@ -84,10 +122,26 @@ export function applyPadRules(board: KicadBoard, kicadPath?: string): void {
       fp.hasSolderMaskMargin = true;
       fp.solderMaskMarginMm = boardMargin;
     }
+    if (!fp.hasSolderPasteMargin && boardPasteMargin !== undefined) {
+      fp.hasSolderPasteMargin = true;
+      fp.solderPasteMarginMm = boardPasteMargin;
+    }
+    if (!fp.hasSolderPasteRatio && boardPasteRatio !== undefined) {
+      fp.hasSolderPasteRatio = true;
+      fp.solderPasteRatio = boardPasteRatio;
+    }
     for (const pad of fp.pads) {
       if (!pad.hasSolderMaskMargin && fp.hasSolderMaskMargin) {
         pad.hasSolderMaskMargin = true;
         pad.solderMaskMarginMm = fp.solderMaskMarginMm;
+      }
+      if (!pad.hasSolderPasteMargin && fp.hasSolderPasteMargin) {
+        pad.hasSolderPasteMargin = true;
+        pad.solderPasteMarginMm = fp.solderPasteMarginMm;
+      }
+      if (!pad.hasSolderPasteRatio && fp.hasSolderPasteRatio) {
+        pad.hasSolderPasteRatio = true;
+        pad.solderPasteRatio = fp.solderPasteRatio;
       }
       if (pad.zoneConnect < 0 && fp.zoneConnect >= 0) {
         pad.zoneConnect = fp.zoneConnect;

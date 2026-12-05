@@ -99,6 +99,33 @@ function writeContour(
   }
 }
 
+/** A cached, non-copper KiCad zone island is a manufacturing graphic. */
+export function writeNonCopperZone(
+  ctx: WriteCtx,
+  layerId: number,
+  sourceLayer: string,
+  rings: KicadPt[][],
+): void {
+  for (const ring of rings) {
+    const id = ctx.board.nextId("area_figure", TBL.AreaFigure);
+    ctx.board.table("area_figure").add({
+      id,
+      obj_type: "2",
+      figure_type: "0",
+      figure_name: /mask/i.test(sourceLayer) ? "kicad_mask_zone" : "kicad_silk_zone",
+      geometry_type: "4",
+      layer_id: String(layerId),
+      source_shape_type: "3",
+      usage_raw: sourceLayer,
+      is_filled: "1",
+    });
+    ctx.board.addNode(id);
+    // Keep KiCad's connected ring: retraced bridges preserve holes in a G36 region.
+    writeContour(ctx, id, ring, 1, 0);
+    ctx.stats.filledWritten++;
+  }
+}
+
 export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
   // Board outline from Edge.Cuts lines (+ arcs as lines approx via endpoints)
   const edgeLines = src.graphics.filter((l) => /edge\.cuts/i.test(l.layer));
@@ -208,12 +235,15 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
       owner_type: "0",
       obj_type: "2",
       figure_type: "0",
-      figure_name: "kicad_filled_poly",
+      figure_name: poly.isRenderCache ? "kicad_text_render_cache" : "kicad_filled_poly",
       geometry_type: "4",
       layer_id: String(layerId),
       source_shape_type: "3",
       usage_raw: poly.layer,
       is_filled: "1",
+      raw_geom_json: poly.isRenderCache
+        ? JSON.stringify({ sourceRole: "text_render_cache", fontFace: poly.renderCacheFont })
+        : "",
     });
     ctx.board.addNode(figId);
     writeContour(ctx, figId, poly.pts, 1, 0);

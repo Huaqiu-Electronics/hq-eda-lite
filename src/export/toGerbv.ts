@@ -24,7 +24,7 @@ import {
   type GerbvPolygon,
   type GerbvPolyline,
 } from "./gerbvNative";
-import { resolveFontFile, textNeedsTtf } from "./cjkFont";
+import { resolveExactFontFile, resolveFontFile, textNeedsTtf } from "./cjkFont";
 import {
   chainSegments,
   circlePoly,
@@ -540,7 +540,8 @@ function fillRegionWithHoleSegs(
   outerSegs: SegInput[],
   holeSegLists: SegInput[][],
   strokeOnly: boolean,
-  strokeMm = 0.1
+  strokeMm = 0.1,
+  localHoles = false,
 ) {
   if (!outerSegs.length) return;
   if (strokeOnly) {
@@ -549,7 +550,9 @@ function fillRegionWithHoleSegs(
     return;
   }
   // 铜皮快路径：直接 RS-274X，避免 nets / createHole
-  if (typeof img.appendRegionLpc === "function") {
+  const canKeepHolesLocal = localHoles && holeSegLists.length > 0 &&
+    typeof img.createPolygon === "function";
+  if (!canKeepHolesLocal && typeof img.appendRegionLpc === "function") {
     const outer = segsToLpcCmds(outerSegs);
     const holes = holeSegLists
       .filter((h) => h.length >= 1)
@@ -823,18 +826,16 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     const gid = String(row.id || "").trim();
     const pourId = String(row.pour_id || "").trim();
     if (!gid || gid === "0") continue;
-    const role = String(row.geom_role || "").toUpperCase();
+    const role = String(row.geom_role || "").trim().toUpperCase();
+    // KiCad BASE is an editable boundary, not plotted copper. A KiCad zone
+    // with no cached ACTUAL must not become a solid pour during export.
+    if (role === "BASE" && row.origin === "kicad") continue;
     geomLayer.set(gid, pourLayer.get(pourId) ?? 0);
     geomPour.set(gid, pourId);
     if (role === "ACTUAL") actualGeom.add(gid);
     else if (role === "BASE") baseGeom.add(gid);
   }
-  const useGeom =
-    actualGeom.size > 0
-      ? actualGeom
-      : baseGeom.size > 0
-        ? baseGeom
-        : new Set([...geomLayer.keys()]);
+  const useGeom = actualGeom.size ? actualGeom : baseGeom.size ? baseGeom : new Set(geomLayer.keys());
 
   const regionGeom = new Map<string, string>();
   for (const row of proj.rows("copper_pour_region")) {
@@ -1288,7 +1289,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       .map((r) => String(r.id)),
   );
   for (const row of proj.rows("component_pin")) {
-    const { pads, hole, holeX, holeY, plated, def, owner } = pins.projectPin(row);
+    const { pads, hole, holeX, holeY, plated, def, owner, slot, isKicad } = pins.projectPin(row);
     if (owner && Number(owner.placed_flag) === 0) continue;
     // 同源 padstack 铜圆角：mask roundrect 半径应为 copper_r+margin。
     const copperRoundRect = pads.find(
@@ -1304,8 +1305,12 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     for (const p of pads) {
       // 焊盘外径≤钻孔：无环形铜（KiCad 不画铜）；阻焊/锡膏开窗仍保留。
       const layerKey = normalizeCopperLayerId(p.layer);
+      // The slot length is not a circular hole diameter. In particular, a
+      // rectangular KiCad pad matching an oval slot still has copper corners.
+      const rectOverSlot = isKicad && slot && (p.shape === "rect" || p.shape === "square");
       if (
         !fromAltium &&
+        !rectOverSlot &&
         hole > 0 &&
         copperOrder.includes(layerKey) &&
         Math.max(p.w, p.h) <= hole + 1000
@@ -1502,6 +1507,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       oy: number;
       diam: number;
       closed: boolean;
+      kicadProfile: boolean;
     }
   >();
   for (const row of proj.rows("graphic_path")) {
@@ -1523,6 +1529,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       oy: cellNum(row, "origin_y_mm"),
       diam: mm(diamStore),
       closed: cellInt(row, "is_closed") !== 0,
+      kicadProfile: layer === 3000 && String(row.usage_raw || "").toLowerCase() === "edge.cuts",
     });
   }
   const pathSegs = new Map<string, (SegInput & { seq: number })[]>();
@@ -1597,6 +1604,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     const poly = circlePoly(ox, oy, rDbu, 64);
     strokePoly(img, poly.xs, poly.ys, widthMm);
   };
+  let hasProfileStrokes = false;
   for (const [pid, m] of pathMeta) {
     if (isUnplacedOwned(pins.owners, pid)) continue;
     // KiCad 填充 poly 仍描边（常见 width=0.01）；跳过会在 Mask logo 等处留下
@@ -1604,6 +1612,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     if (m.closed && !(m.width > 1e-9)) continue;
     if (m.shape === PATH_SHAPE_CIRCLE && m.diam > 0) {
       strokeCirclePath(ensure(m.layer), m.ox, m.oy, m.diam, m.width);
+      hasProfileStrokes ||= m.kicadProfile;
       continue;
     }
     const segs = pathSegs.get(pid);
@@ -1616,6 +1625,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       strokeW = 0.01;
     }
     strokeSegs(ensure(m.layer), segs, strokeW);
+    hasProfileStrokes ||= m.kicadProfile;
   }
 
   // —— line_figure（同 graphic_path：描边）——
@@ -1675,6 +1685,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     rotation: number;
     is_filled: boolean;
     name: string;
+    usage: string;
+    render_cache_font: string;
   };
   const areaFigs = new Map<string, AreaFig>();
   for (const row of proj.rows("area_figure")) {
@@ -1682,6 +1694,13 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     if (!fid || fid === "0" || isUnplacedOwned(pins.owners, fid)) continue;
     const rawLid = String(row.layer_id ?? "").trim();
     const parsedLid = rawLid === "" ? null : Number(rawLid);
+    let renderCacheFont = "";
+    try {
+      const meta = JSON.parse(String(row.raw_geom_json || "{}"));
+      if (meta?.sourceRole === "text_render_cache") {
+        renderCacheFont = String(meta.fontFace || "");
+      }
+    } catch {}
     areaFigs.set(fid, {
       figure_type: cellInt(row, "figure_type", -1),
       geometry_type: cellInt(row, "geometry_type"),
@@ -1699,6 +1718,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       rotation: Number(row.rotation_deg || 0) || 0,
       is_filled: cellInt(row, "is_filled") !== 0,
       name: String(row.figure_name || ""),
+      usage: String(row.usage_raw || "").toLowerCase(),
+      render_cache_font: renderCacheFont,
     });
   }
 
@@ -1757,18 +1778,27 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     return areaB - areaA;
   });
   for (const [figId, fig] of areaFigOrder) {
+    if (fig.name === "kicad_text_render_cache" &&
+        (!fig.render_cache_font || resolveExactFontFile(fig.render_cache_font))) {
+      continue;
+    }
     const lid =
       fig.layer_id === 3000 || fig.figure_type === 3
         ? 3000
         : fig.layer_id !== null
           ? fig.layer_id
           : 3000;
+    const kicadProfile = lid === 3000 && fig.usage === "edge.cuts";
+    if (kicadProfile && hasProfileStrokes) continue;
     const img = ensure(lid);
     let strokeOnly = !fig.is_filled || fig.figure_type === 3;
     let strokeMm = 0.1;
     // Altium Profile：外框细描边(0.0254) + 内部挖槽 G36 填充。V5/Lite 常把两者都标成
     // figure_type=3；按包围盒区分，避免整板填充 XOR 或挖槽只剩描边。
-    if (lid === 3000) {
+    if (kicadProfile) {
+      // Older KiCad HQPCBX has an assembled boundary but no source strokes.
+      strokeOnly = true;
+    } else if (lid === 3000) {
       const areaMm =
         (Math.abs(fig.width) / MM_TO_DBU) * (Math.abs(fig.height) / MM_TO_DBU);
       if (areaMm > 5000) {
@@ -1790,7 +1820,10 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         else outers.push(segs);
       }
       if (outers.length) {
-        fillRegionWithHoleSegs(img, outers[0], holes, strokeOnly, strokeMm);
+        // A zone hole is only transparent within its zone. It must not clear
+        // independent mask apertures or legends already plotted underneath.
+        const kicadArtworkZone = /^kicad_(mask|silk)_zone$/.test(fig.name);
+        fillRegionWithHoleSegs(img, outers[0], holes, strokeOnly, strokeMm, kicadArtworkZone);
         for (let i = 1; i < outers.length; i++) {
           fillRegionWithHoleSegs(img, outers[i], [], strokeOnly, strokeMm);
         }
@@ -1894,6 +1927,19 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   for (const row of proj.rows("graphic_label")) {
     const text = String(row.text || "");
     if (!text || isUnplacedOwned(pins.owners, String(row.id || "").trim())) continue;
+    let props: Record<string, unknown> | null = null;
+    try {
+      props = JSON.parse(String(row.properties_json || "{}"));
+    } catch {}
+    // KiCad render_cache polygons retain the exact resolved font outline.
+    // Keep the editable label in HQPCBX, but do not plot a second approximation.
+    if (props?.kicadRenderCache === true) {
+      const face = String(props.kicadFace || row.font_family || "").trim();
+      if (face && !resolveExactFontFile(face, {
+        bold: cellInt(row, "is_bold") !== 0,
+        italic: cellInt(row, "is_italic") !== 0,
+      })) continue;
+    }
     const lid = cellInt(row, "layer_id", 1004);
     const img = ensure(lid);
     if (typeof img.addText !== "function") {
@@ -1912,9 +1958,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     let charWidthMm = 0;
     /** KiCad justify mirror：导入常把镜像收成 +180° 且 is_mirrored=0，需还原真镜像 */
     let kicadMirror = false;
-    let props: Record<string, unknown> | null = null;
     try {
-      props = JSON.parse(String(row.properties_json || "{}"));
       if (props && Number(props.thicknessMm) > 0) {
         strokeMm = strokeMm > 0 ? strokeMm : Number(props.thicknessMm);
       }
@@ -1977,8 +2021,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       fontFamily: String(row.font_family || ""),
     });
     // Altium Stroke 单行 bottom→baseline（避 Hershey descent 抬高）。
-    // TrueType 保持 bottom（与 docs §6.2 一致；opentype altium layout 下 bottom≡末行 baseline）。
-    // 多行一律保留 bottom：末行 baseline 贴锚点。
+    // TrueType 保持 bottom（opentype altium：单行=baseline；多行=末行单元格底）。
     const multiline = /\r?\n/.test(text);
     if (
       isAltiumLabel &&
@@ -1990,9 +2033,9 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     }
 
     const gapMm = mm(cellNum(row, "line_gap"));
-    // Altium Stroke 无框多行：altium_monkey = 1.68×H（勿套到 TrueType，否则归因块行距撑开成双影）。
-    // TrueType：行距按字高 1.0×H（末行 baseline 贴锚点时与 Texts6 多行间距一致）。
-    // KiCad：1.2。
+    // Altium Stroke：toGerbv 传 1.68 作 Hershey 兜底；addTextAltiumStroke 改用 .Fnt 原生行栅格。
+    // TrueType：line_gap=0 → lineGap=1；js-gerbv 再按 valign 分流（bottom→H，middle→H×1.61/2.032）。
+    // KiCad：1.2。详见 Altium-PcbDoc-Format §6。
     const lineGap =
       heightMm > 0 && gapMm > 0
         ? Math.max(0.8, gapMm / heightMm)

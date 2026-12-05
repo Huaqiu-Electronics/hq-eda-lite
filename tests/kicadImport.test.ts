@@ -4,8 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { convertKicadPcbToHqpcbx } from "../src/kicad";
-import { loadProject } from "../orm";
+import { loadProject, type ProjectTables } from "../orm";
 import { projectToSceneGzip } from "../src/scene/fromProject";
+import { projectToGerberFiles } from "../src/export/toGerbv";
 
 const SAMPLE = path.resolve(
   __dirname,
@@ -28,4 +29,100 @@ test("import kicad_pcb to hqpcbx and build scene", () => {
   assert.ok(proj.rows("via").length >= 1);
   const gz = projectToSceneGzip(proj);
   assert.ok(gz.length > 100);
+});
+
+test("Gerber plots layer-specific zone caches and original Edge.Cuts strokes", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-zone-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "zones.kicad_pcb");
+  const hqpcbxPath = path.join(tmp, "zones.hqpcbx");
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20240108) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal)
+      (31 "B.Cu" signal) (39 "F.Mask" user) (44 "Edge.Cuts" user))
+    (setup (pad_to_paste_clearance_ratio -0.1))
+    (gr_rect (start 0 0) (end 30 30) (stroke (width 0.075) (type default))
+      (fill none) (layer "Edge.Cuts"))
+    (gr_text_box "BOX" (start 1 20) (end 10 25) (margins 1 1 1 1)
+      (layer "F.Cu") (effects (font (size 1 1) (thickness 0.15)) (justify left top))
+      (border yes) (stroke (width 0.2) (type solid)))
+    (footprint "Stencil" (layer "B.Cu") (at 4 4)
+      (property "Reference" "U1" (at 0 0) (layer "B.Fab"))
+      (pad "" smd rect (at 0 0) (size 1 1) (layers "B.Paste")))
+    (footprint "WireSlot" (layer "F.Cu") (at 16 16)
+      (property "Reference" "H1" (at 0 0) (layer "F.Fab"))
+      (pad "" np_thru_hole rect (at 0 0) (size 2 4) (drill oval 2 4) (layers "F&B.Cu")))
+    (footprint "LegendPad" (layer "F.Cu") (at 20 20)
+      (property "Reference" "H2" (at 0 0) (layer "F.Fab"))
+      (pad "" smd circle (at 0 0) (size 1 1) (layers "*.SilkS")))
+    (footprint "PairedBottom" (layer "B.Cu") (at 24 24)
+      (property "Reference" "J1" (at 0 0) (layer "B.Fab"))
+      (pad "1" smd rect (at 0 0) (size 1 2) (layers "B.Cu" "B.Mask"))
+      (pad "2" smd rect (at 0 0) (size 1 2) (layers "F.Cu" "F.Mask")))
+    (zone (net 0) (net_name "") (layers "F&B.Cu")
+      (polygon (pts (xy 1 1) (xy 10 1) (xy 10 10) (xy 1 10)))
+      (filled_polygon (layer "F.Cu") (pts (xy 2 2) (xy 8 2) (xy 8 8) (xy 2 8)))
+      (filled_polygon (layer "B.Cu") (pts (xy 3 3) (xy 7 3) (xy 7 7) (xy 3 7))))
+    (zone (net 0) (net_name "") (layers "*.Mask")
+      (polygon (pts (xy 1 1) (xy 10 1) (xy 10 10) (xy 1 10)))
+      (filled_polygon (layer "F.Mask") (pts (xy 2 2) (xy 8 2) (xy 8 8) (xy 2 8))))
+    (zone (net 0) (net_name "") (layer "In1.Cu")
+      (polygon (pts (xy 10 10) (xy 11 10) (xy 11 11) (xy 10 11)))))`);
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const project = loadProject(hqpcbxPath);
+  const files = new Map(projectToGerberFiles(project).files.map((f) => [f.name, f.data.toString()]));
+  assert.deepEqual(project.rows("copper_pour").map((r) => Number(r.layer_id)).sort(), [0, 1, 3]);
+  assert.equal(project.rows("graphic_label").filter((r) => r.text === "BOX").length, 1);
+  assert.equal(project.rows("graphic_path").filter((r) => r.layer_id === "0").length, 4);
+  assert.ok(project.rows("pad_geometry").some(
+    (r) => r.layer_id === "1003" && r.width_mm === "800000" && r.height_mm === "800000",
+  ));
+  assert.match(files.get("CopperTop.GTL") ?? "", /G36\*/);
+  assert.match(files.get("CopperBottom.GBL") ?? "", /G36\*/);
+  assert.equal((files.get("CopperTop.GTL") ?? "").match(/D03\*/g)?.length, 2);
+  assert.equal((files.get("CopperBottom.GBL") ?? "").match(/D03\*/g)?.length, 2);
+  assert.match(files.get("CopperTop.GTL") ?? "", /D03\*/);
+  assert.match(files.get("CopperBottom.GBL") ?? "", /D03\*/);
+  assert.doesNotMatch(files.get("CopperConductor2.G1") ?? "", /D03\*/);
+  assert.doesNotMatch(files.get("CopperConductor3.G2") ?? "", /D03\*/);
+  assert.doesNotMatch(files.get("CopperConductor2.G1") ?? "", /G36\*/);
+  assert.match(files.get("Soldermask_Top.GBR") ?? "", /G36\*/);
+  assert.doesNotMatch(files.get("Soldermask_Bottom.GBR") ?? "", /G36\*/);
+  assert.match(files.get("Pastemask_Bottom.GBR") ?? "", /D03\*/);
+  assert.doesNotMatch(files.get("Pastemask_Top.GBR") ?? "", /D03\*/);
+  assert.match(files.get("SilkTop.GTO") ?? "", /D03\*/);
+  assert.match(files.get("SilkBottom.GBO") ?? "", /D03\*/);
+  const outline = files.get("BoardOutline.GKO") ?? "";
+  assert.match(outline, /%ADD\d+C,0\.0750*\*%/);
+  assert.doesNotMatch(outline, /G36\*/);
+});
+
+test("a KiCad mask zone hole stays local to the zone", () => {
+  const ring = (id: string, lo: number, hi: number) => {
+    const points = [[lo, lo], [hi, lo], [hi, hi], [lo, hi], [lo, lo]];
+    return points.slice(0, -1).map(([x, y], i) => ({
+      contour_id: id, seq_no: String(i), segment_type: "1",
+      x1: String(x * 1e6), y1: String(y * 1e6),
+      x2: String(points[i + 1][0] * 1e6), y2: String(points[i + 1][1] * 1e6),
+    }));
+  };
+  const tables: Record<string, Record<string, string>[]> = {
+    layer: [{ layer_id: "1000", logical_layer_name: "Soldermask Top", layer_group: "mask" }],
+    area_figure: [{
+      id: "1", layer_id: "1000", figure_type: "0", geometry_type: "4",
+      is_filled: "1", figure_name: "kicad_mask_zone", usage_raw: "F.Mask",
+    }],
+    area_figure_contour: [
+      { id: "2", area_figure_id: "1", contour_type: "1", seq_no: "0" },
+      { id: "3", area_figure_id: "1", contour_type: "2", seq_no: "1" },
+    ],
+    area_figure_segment: [...ring("2", 0, 10), ...ring("3", 3, 7)],
+  };
+  const project: ProjectTables = {
+    path: "", kind: "hqpcbx", rows: (name) => tables[name] || [],
+    tableNames: () => Object.keys(tables), stepBlob: () => null,
+  };
+  const mask = projectToGerberFiles(project).files.find((f) => f.name === "Soldermask_Top.GBR");
+  assert.ok(mask);
+  assert.match(mask.data.toString(), /G36\*/);
+  assert.doesNotMatch(mask.data.toString(), /%LPC\*%/);
 });

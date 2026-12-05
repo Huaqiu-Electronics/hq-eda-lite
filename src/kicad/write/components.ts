@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import type { KicadBoard, KicadFp, KicadPad } from "../types";
-import { mapKicadLayer, mmToStore } from "../layers";
+import { LayerType, mapKicadLayer, mmToStore } from "../layers";
 import { mergeCustomPadOutline } from "../customPadUnion";
 import {
   padCustomMetaJson,
@@ -50,6 +50,8 @@ function padstackKey(pad: KicadPad): string {
     angle: pad.angleDeg,
     layers: [...pad.layers].sort(),
     mask: pad.hasSolderMaskMargin ? pad.solderMaskMarginMm : null,
+    pasteMargin: pad.hasSolderPasteMargin ? pad.solderPasteMarginMm : null,
+    pasteRatio: pad.hasSolderPasteRatio ? pad.solderPasteRatio : null,
     anchor: pad.customAnchor,
     pts: pad.customPts,
   });
@@ -59,6 +61,7 @@ function padstackKey(pad: KicadPad): string {
 function wantsCopper(layers: string[], which: "top" | "bottom" | "inner"): boolean {
   const joined = layers.join(",").toLowerCase();
   if (joined.includes("*.cu") || joined.includes("*.*")) return true;
+  if (which !== "inner" && layers.some((l) => /^f&b\.cu$/i.test(l))) return true;
   if (which === "top") return layers.some((l) => /^f\.cu$/i.test(l));
   if (which === "bottom") return layers.some((l) => /^b\.cu$/i.test(l));
   // 显式 InN.Cu，或 *.Cu 已在上方命中
@@ -79,6 +82,13 @@ function wantsPaste(layers: string[], which: "top" | "bottom"): boolean {
   if (joined.includes("*.paste")) return true;
   return layers.some((l) =>
     which === "top" ? /f\..*paste/i.test(l) : /b\..*paste/i.test(l),
+  );
+}
+
+function wantsSilk(layers: string[], which: "top" | "bottom"): boolean {
+  if (layers.some((l) => /^\*\.silks?$/i.test(l))) return true;
+  return layers.some((l) =>
+    which === "top" ? /^f\.silks?$/i.test(l) : /^b\.silks?$/i.test(l),
   );
 }
 
@@ -182,7 +192,8 @@ function ensurePadstack(
     addGeom("Begin", topCu, w, h, gt, corner, copperOutline, copperMeta);
   }
   // *.Cu / 显式内层：SMD 也可铺满内层铜（fiducial 等），勿仅限 thru
-  if ((thru || wantsCopper(pad.layers, "inner")) && ctx.copper > 2) {
+  const outerCuAlias = pad.layers.some((l) => /^f&b\.cu$/i.test(l));
+  if (((thru && !outerCuAlias) || wantsCopper(pad.layers, "inner")) && ctx.copper > 2) {
     for (let i = 1; i < ctx.copper - 1; i++) {
       addGeom(`Inner_${i}`, i, w, h, gt, corner, copperOutline, copperMeta);
     }
@@ -229,6 +240,8 @@ function ensurePadstack(
     pad.layers.some((l) => /[fb]\..*mask/i.test(l));
   if (wantMask) {
     const starMask = joinedLayers.includes("*.mask");
+    // 严格按 layers 落阻焊：`*.Cu`+`F.Mask` 不得因 solder_mask_margin 补 B.Mask
+    // （015 通孔方垫仅 F.Mask → 曾误开 B Mask ≈3.88 mm²）。
     const maskTop =
       pad.layers.length === 0
         ? wantsCopper(pad.layers, "top") || thru
@@ -237,11 +250,7 @@ function ensurePadstack(
       pad.layers.length === 0
         ? wantsCopper(pad.layers, "bottom") || thru
         : starMask || wantsMask(pad.layers, "bottom");
-    const maskTopEff =
-      maskTop || (thru && pad.hasSolderMaskMargin && padHasCopper);
-    const maskBotEff =
-      maskBot || (thru && pad.hasSolderMaskMargin && padHasCopper);
-    if (maskTopEff) {
+    if (maskTop) {
       const m = maskGeom();
       const outline = gt === 5 ? customOutlinePts(margin) : undefined;
       let mw = mmToStore(m.sizeX);
@@ -263,7 +272,7 @@ function ensurePadstack(
         outline?.length ? { merged: true } : undefined,
       );
     }
-    if (maskBotEff) {
+    if (maskBot) {
       const m = maskGeom();
       const outline = gt === 5 ? customOutlinePts(margin) : undefined;
       let mw = mmToStore(m.sizeX);
@@ -286,11 +295,41 @@ function ensurePadstack(
       );
     }
   }
-  if (wantsPaste(pad.layers, "top")) {
-    addGeom("Paste_Top", 1002, w, h, gt, corner);
+  // KiCad PAD::GetSolderPasteMargin：无铜层的纯锡膏焊盘 clearance=0，尺寸即开窗。
+  // custom：与铜/阻焊一样必须写入 FreePoly 轮廓；仅靠 size（常为 ~0 锚点）会丢锡膏。
+  const pasteAbs = padHasCopper && pad.hasSolderPasteMargin ? pad.solderPasteMarginMm : 0;
+  const pasteRatio = padHasCopper && pad.hasSolderPasteRatio ? pad.solderPasteRatio : 0;
+  let pasteW = mmToStore(Math.max(0, pad.sizeXMm + 2 * (pasteAbs + pasteRatio * pad.sizeXMm)));
+  let pasteH = mmToStore(Math.max(
+    0, (pad.sizeYMm || pad.sizeXMm) + 2 * (pasteAbs + pasteRatio * (pad.sizeYMm || pad.sizeXMm)),
+  ));
+  const pasteCorner = gt === 3
+    ? mmToStore(Math.min(pasteW, pasteH) / 1e6 * pad.roundRatio)
+    : corner;
+  // FreePoly 锡膏：绝对外扩走 merge；比例外扩对不规则外形无稳定映射，与 V5 一致用铜轮廓。
+  const pasteOutline = gt === 5 ? customOutlinePts(pasteAbs) : undefined;
+  if (pasteOutline && pasteOutline.length >= 3) {
+    const xs = pasteOutline.map((p) => p.x);
+    const ys = pasteOutline.map((p) => p.y);
+    pasteW = mmToStore(Math.max(...xs) - Math.min(...xs));
+    pasteH = mmToStore(Math.max(...ys) - Math.min(...ys));
   }
-  if (wantsPaste(pad.layers, "bottom")) {
-    addGeom("Paste_Bottom", 1003, w, h, gt, corner);
+  const pasteMeta = pasteOutline?.length ? { merged: true as const } : undefined;
+  const pasteOk =
+    (pasteOutline && pasteOutline.length >= 3) || (pasteW > 0 && pasteH > 0);
+  if (wantsPaste(pad.layers, "top") && pasteOk) {
+    addGeom("Paste_Top", 1002, pasteW, pasteH, gt, pasteCorner, pasteOutline, pasteMeta);
+  }
+  if (wantsPaste(pad.layers, "bottom") && pasteOk) {
+    addGeom("Paste_Bottom", 1003, pasteW, pasteH, gt, pasteCorner, pasteOutline, pasteMeta);
+  }
+  // KiCad permits pad flashes on manufacturing artwork layers. These are
+  // intentional (test matrices and legends), not ordinary copper-pad silk.
+  if (wantsSilk(pad.layers, "top")) {
+    addGeom("Silk_Top", LayerType.SilkTop, w, h, gt, corner);
+  }
+  if (wantsSilk(pad.layers, "bottom")) {
+    addGeom("Silk_Bottom", LayerType.SilkBottom, w, h, gt, corner);
   }
 
   if (thru && pad.drillMm > 0) {
@@ -407,8 +446,10 @@ export function writeComponents(ctx: WriteCtx, src: KicadBoard) {
         netId = resolveNet(ctx.nets, pad.netId).id;
       }
       const pinId = ctx.board.nextId("component_pin", TBL.ComponentPin);
-      const from = thru ? 0 : fp.onBottom ? bot : 0;
-      const to = thru ? bot : from;
+      const padTop = wantsCopper(pad.layers, "top");
+      const padBottom = wantsCopper(pad.layers, "bottom");
+      const from = thru || padTop ? 0 : padBottom ? bot : fp.onBottom ? bot : 0;
+      const to = thru || (padTop && padBottom) ? bot : from;
       ctx.board.table("component_pin").add({
         id: pinId,
         symbol_pin_def_id: pinDefId,

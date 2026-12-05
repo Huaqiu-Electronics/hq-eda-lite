@@ -116,6 +116,22 @@ const FAMILY_FILES: Record<string, string[]> = {
     "/System/Library/Fonts/Supplemental/Courier New.ttf",
     "C:/Windows/Fonts/cour.ttf",
   ],
+  inconsolata: [
+    path.join(__dirname, "../assets/fonts/Inconsolata-Regular.ttf"),
+    path.join(process.env.HOME || "", "Library/Fonts/Inconsolata-Regular.ttf"),
+  ],
+  "inconsolata bold": [
+    path.join(__dirname, "../assets/fonts/Inconsolata-Bold.ttf"),
+    path.join(process.env.HOME || "", "Library/Fonts/Inconsolata Condensed Bold.ttf"),
+  ],
+  "inconsolata condensed bold": [
+    path.join(__dirname, "../assets/fonts/Inconsolata-Bold.ttf"),
+    path.join(process.env.HOME || "", "Library/Fonts/Inconsolata Condensed Bold.ttf"),
+  ],
+  "inconsolata condensed extrabold": [
+    path.join(__dirname, "../assets/fonts/Inconsolata-ExtraBold.ttf"),
+    path.join(process.env.HOME || "", "Library/Fonts/Inconsolata Condensed ExtraBold.ttf"),
+  ],
 };
 
 function familySearchDirs(): string[] {
@@ -127,6 +143,7 @@ function familySearchDirs(): string[] {
   }
   return [
     ...fromEnv,
+    path.join(__dirname, "../assets/fonts"),
     path.join(home, "Library/Fonts"),
     "/Library/Fonts",
     "/System/Library/Fonts/Supplemental",
@@ -212,4 +229,23 @@ export function resolveFontFile(
     if (byName) return byName;
   }
   return resolveDefaultCjkFont();
+}
+
+/** Resolve only the requested family/path; never substitute the default font. */
+export function resolveExactFontFile(
+  preferred?: string,
+  style?: { bold?: boolean; italic?: boolean }
+): string | null {
+  const p = String(preferred || "").trim();
+  if (!p) return null;
+  if (p.includes("/") || p.includes("\\") || /\.(ttf|otf)$/i.test(p)) {
+    return isUsableFontFile(p) ? path.resolve(p) : null;
+  }
+  if (style?.bold || style?.italic) {
+    const styled = [p, style.bold ? "Bold" : "", style.italic ? "Italic" : ""]
+      .filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+    const hit = findFontByFamilyName(styled);
+    if (hit) return hit;
+  }
+  return findFontByFamilyName(p);
 }

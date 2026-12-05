@@ -15,7 +15,7 @@ export function writeGraphicsLines(ctx: WriteCtx): void {
   let lineWritten = 0;
   let skipped = 0;
   for (const line of board.graphics) {
-    if (line.layer.toLowerCase() === "edge.cuts") continue;
+    // Keep source plot strokes separately from the assembled board outline.
     const layerId = mapKicadLayer(line.layer, copper);
     if (layerId === undefined) {
       skipped++;
@@ -67,7 +67,6 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
   let labelWritten = 0;
 
   for (const arc of board.arcs) {
-    if (arc.layer.toLowerCase() === "edge.cuts") continue;
     const layerId = mapKicadLayer(arc.layer, copper);
     if (layerId === undefined || !(arc.radiusMm > 0)) continue;
     const minX = Math.min(arc.x1Mm, arc.x2Mm, arc.cxMm - arc.radiusMm);
@@ -110,10 +109,9 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
   }
 
   for (const circle of board.circles) {
-    if (circle.layer.toLowerCase() === "edge.cuts") continue;
     // 填充圆（纯 fill 或 fill+stroke）只走 area_figure，按 r+w/2 实心闪烁；
     // 描边环会在 Mask 上变成细环，与 KiCad 实心圆 XOR（vme F.Mask ≈1.97）。
-    if (circle.filled) continue;
+    if (circle.filled && circle.layer.toLowerCase() !== "edge.cuts") continue;
     const layerId = mapKicadLayer(circle.layer, copper);
     if (layerId === undefined || !(circle.radiusMm > 0)) continue;
     // 与 V5 KicadGfxWrite 一致：origin = 圆心；width/height = 直径。
@@ -157,9 +155,8 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
   }
 
   for (const poly of board.polys) {
-    if (poly.layer.toLowerCase() === "edge.cuts") continue;
     // 纯填充只走 area_figure；fill+width 时仍写轮廓描边。
-    if (poly.filled && !(poly.widthMm > 0)) continue;
+    if (poly.filled && !(poly.widthMm > 0) && poly.layer.toLowerCase() !== "edge.cuts") continue;
     const layerId = mapKicadLayer(poly.layer, copper);
     if (layerId === undefined || poly.pts.length < 2) continue;
     let minX = poly.pts[0].xMm;
@@ -287,14 +284,19 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
       const oy = text.yMm + along * cosA;
       const glyphCount = Math.max(1, line.length);
       const labelId = edit.nextId("graphic_label", TableId.GraphicLabel);
+      const face = String(text.fontFace || "").trim();
+      const useTtf = !!face;
       edit.table("graphic_label").add({
         id: labelId,
         layer_id: String(layerId),
         origin_x_mm: String(dbu(ox)),
         origin_y_mm: String(dbu(oy)),
-        font_family: "StrokeSans",
-        font_type: "stroke",
-        stroke_font: "sansserif",
+        font_family: useTtf ? face : "StrokeSans",
+        font_type: useTtf ? "truetype" : "stroke",
+        stroke_font: useTtf ? "" : "sansserif",
+        is_use_ttfonts: useTtf ? "1" : "0",
+        is_bold: text.bold ? "1" : "",
+        is_italic: text.italic ? "1" : "",
         stroke_width_mm: String(dbu(thicknessMm)),
         is_designator: text.isDesignator ? "1" : "",
         font_size_mm: String(dbu(heightMm)),
@@ -315,6 +317,8 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
           charWidthMm: Number(charWidthMm.toFixed(4)),
           kicadMultiline: lines.length > 1,
           kicadMirror: !!text.mirrored,
+          kicadRenderCache: !!text.hasRenderCache,
+          ...(useTtf ? { kicadFace: face } : {}),
         }),
       });
       edit.addNode(labelId, parent ?? "0");

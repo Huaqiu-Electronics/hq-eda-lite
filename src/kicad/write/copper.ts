@@ -1,5 +1,6 @@
-import { dbu, mapKicadLayer } from "../layers";
+import { dbu, expandZoneLayers, LayerType, mapKicadLayer } from "../layers";
 import type { KicadPt } from "../types";
+import { writeNonCopperZone } from "./areas";
 import { TableId, WriteCtx, addChildNode, addRootNode } from "./context";
 
 function closedPts(pts: KicadPt[]): KicadPt[] {
@@ -67,13 +68,7 @@ export function writeCopper(ctx: WriteCtx): void {
         continue;
       }
     }
-    let layers = [...zone.layers];
-    if (!layers.length && zone.layer) layers = [zone.layer];
-    if (layers.includes("*.Mask")) {
-      layers = layers.filter((l) => l !== "*.Mask");
-      layers.push("F.Mask", "B.Mask");
-    }
-    layers = [...new Set(layers)];
+    const layers = expandZoneLayers(zone.layers.length ? zone.layers : [zone.layer], copper);
     if (!layers.length) throw new Error("KiCad zone missing target layer");
 
     let name = zone.netName.trim();
@@ -87,10 +82,22 @@ export function writeCopper(ctx: WriteCtx): void {
     }
 
     for (const target of layers) {
-      if (target === "F.Mask" || target === "B.Mask") continue; // mask zones skipped in lite
       const layerId = mapKicadLayer(target, copper);
       if (layerId === undefined) {
         stats.notes.push("跳过未映射 zone 层: " + target);
+        continue;
+      }
+      const targetName = target.toLowerCase();
+      const rings = zone.fills.filter((fill) => {
+        return fill.layer
+          ? fill.layer.trim().toLowerCase() === targetName
+          : layers.length === 1;
+      }).map((fill) => closedPts(fill.pts)).filter((ring) => ring.length >= 3);
+      if (layerId >= copper) {
+        if (layerId === LayerType.SoldermaskTop || layerId === LayerType.SoldermaskBottom ||
+            layerId === LayerType.SilkTop || layerId === LayerType.SilkBottom) {
+          writeNonCopperZone(ctx, layerId, target, rings);
+        }
         continue;
       }
       let minX = outline[0].xMm;
@@ -133,7 +140,7 @@ export function writeCopper(ctx: WriteCtx): void {
         id: geomId,
         pour_id: pourId,
         geom_role: "BASE",
-        fill_state: zone.fills.length ? "2" : "0",
+        fill_state: rings.length ? "2" : "0",
         origin: "kicad",
       });
       addChildNode(edit, geomId, pourNode);
@@ -163,15 +170,7 @@ export function writeCopper(ctx: WriteCtx): void {
 
       // Cached fill islands as additional regions under ACTUAL role.
       let island = 0;
-      for (const fill of zone.fills) {
-        if (
-          fill.layer &&
-          fill.layer.toLowerCase() !== target.toLowerCase()
-        ) {
-          continue;
-        }
-        const ring = closedPts(fill.pts);
-        if (ring.length < 3) continue;
+      for (const ring of rings) {
         island++;
         const fGeomId = edit.nextId(
           "copper_pour_geometry",

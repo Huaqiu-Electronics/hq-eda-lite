@@ -110,20 +110,14 @@ function parseCircleNode(node: KicadNode): KicadCircle | null {
   };
 }
 
-/** KiCad `(hide)` / `(hide yes)` — missing means visible. */
+/** KiCad bare `hide` / `(hide)` / `(hide yes)` — missing means visible. */
 function isTextHidden(node: KicadNode): boolean {
-  const hide = child(node, "hide");
-  if (!hide) return false;
-  const v = atomAt(hide, 1).trim().toLowerCase();
-  return !v || v === "yes" || v === "true";
+  return readYes(node, "hide");
 }
 
-/** KiCad `(unlocked)` / `(unlocked yes)` — missing means keep_upright. */
+/** KiCad bare `unlocked` / `(unlocked yes)` — missing means keep_upright. */
 function isTextUnlocked(node: KicadNode): boolean {
-  const unlocked = child(node, "unlocked");
-  if (!unlocked) return false;
-  const v = atomAt(unlocked, 1).trim().toLowerCase();
-  return !v || v === "yes" || v === "true";
+  return readYes(node, "unlocked");
 }
 
 /** Keep-upright：收束到 (-90, 90]（与 V5 KicadPcbScan 一致）。 */
@@ -168,7 +162,7 @@ function parseTextNode(
     text = atomAt(node, 2);
     isDesignator = role === "reference";
     isValue = role === "value";
-  } else if (kind === "gr_text") {
+  } else if (kind === "gr_text" || kind === "gr_text_box") {
     text = atomAt(node, 1);
   } else if (kind === "property") {
     text = atomAt(node, 2);
@@ -179,7 +173,19 @@ function parseTextNode(
     return null;
   }
   if (!text.trim()) return null;
-  const at = readAt(node);
+  let at = readAt(node);
+  if (!at && kind === "gr_text_box") {
+    const start = readXy(node, "start");
+    const margins = child(node, "margins");
+    if (start) {
+      const borderInset = readStrokeWidth(node, 0) * 0.5;
+      at = {
+        x: start.x + (margins ? numReal(atomAt(margins, 1)) : 0) - borderInset,
+        y: start.y + (margins ? numReal(atomAt(margins, 2)) : 0) - borderInset,
+        angle: 0,
+      };
+    }
+  }
   if (!at) return null;
   const effects = child(node, "effects");
   const font = effects ? child(effects, "font") : null;
@@ -187,6 +193,14 @@ function parseTextNode(
   const height = size ? numReal(atomAt(size, 1), 1) : 1;
   const charWidth = size ? numReal(atomAt(size, 2), height) : height;
   const thickness = font ? numProp(font, "thickness", 0.15) : 0.15;
+  const faceNode = font ? child(font, "face") : null;
+  const fontFace = faceNode ? atomAt(faceNode, 1).trim() : "";
+  const bold =
+    !!font &&
+    font.kids.some((k) => !k.isList && k.atom.toLowerCase() === "bold");
+  const italic =
+    !!font &&
+    font.kids.some((k) => !k.isList && k.atom.toLowerCase() === "italic");
   let textAlign = "center";
   let textBaseline = "middle";
   const justify = effects ? child(effects, "justify") : null;
@@ -222,7 +236,34 @@ function parseTextNode(
     isValue,
     knockout: layerHasKnockout(node) || (!!layerNode && atomAt(layerNode, 2) === "knockout"),
     unlocked: isTextUnlocked(node),
+    fontFace: fontFace || undefined,
+    bold: bold || undefined,
+    italic: italic || undefined,
+    hasRenderCache: children(child(node, "render_cache") ?? node, "polygon").length > 0,
   };
+}
+
+function appendTextRenderCache(
+  board: KicadBoard,
+  node: KicadNode,
+  text: KicadText,
+): void {
+  const cache = child(node, "render_cache");
+  if (!cache) return;
+  for (const polygon of children(cache, "polygon")) {
+    const pts = readPts(polygon);
+    if (pts.length < 3) continue;
+    board.polys.push({
+      pts,
+      widthMm: 0,
+      filled: true,
+      layer: text.layer,
+      ownerRef: text.ownerRef,
+      absolute: true,
+      isRenderCache: true,
+      renderCacheFont: text.fontFace || "",
+    });
+  }
 }
 
 function parsePad(node: KicadNode): KicadPad | null {
@@ -284,6 +325,8 @@ function parsePad(node: KicadNode): KicadPad | null {
   const thermalGap = child(node, "thermal_gap");
   const thermalWidth = child(node, "thermal_width");
   const smm = child(node, "solder_mask_margin");
+  const spm = child(node, "solder_paste_margin");
+  const spr = child(node, "solder_paste_margin_ratio") || child(node, "solder_paste_ratio");
 
   return {
     number,
@@ -309,6 +352,10 @@ function parsePad(node: KicadNode): KicadPad | null {
     thermalWidthMm: thermalWidth ? numReal(atomAt(thermalWidth, 1)) : -1,
     hasSolderMaskMargin: !!smm,
     solderMaskMarginMm: smm ? numReal(atomAt(smm, 1)) : 0,
+    hasSolderPasteMargin: !!spm,
+    solderPasteMarginMm: spm ? numReal(atomAt(spm, 1)) : 0,
+    hasSolderPasteRatio: !!spr,
+    solderPasteRatio: spr ? numReal(atomAt(spr, 1)) : 0,
     customAnchor: anchor,
     customPts,
   };
@@ -361,6 +408,8 @@ function parseFootprint(node: KicadNode): KicadFp | null {
     })();
   const zoneConnectRaw = prop1(node, "zone_connect");
   const smm = child(node, "solder_mask_margin");
+  const spm = child(node, "solder_paste_margin");
+  const spr = child(node, "solder_paste_margin_ratio") || child(node, "solder_paste_ratio");
   const pads = children(node, "pad")
     .map(parsePad)
     .filter((p): p is KicadPad => !!p);
@@ -380,6 +429,10 @@ function parseFootprint(node: KicadNode): KicadFp | null {
     zoneConnect: zoneConnectRaw === "" ? -1 : Number(zoneConnectRaw),
     hasSolderMaskMargin: !!smm,
     solderMaskMarginMm: smm ? numInt(atomAt(smm, 1)) : 0,
+    hasSolderPasteMargin: !!spm,
+    solderPasteMarginMm: spm ? numReal(atomAt(spm, 1)) : 0,
+    hasSolderPasteRatio: !!spr,
+    solderPasteRatio: spr ? numReal(atomAt(spr, 1)) : 0,
     pads,
     models,
   };
@@ -447,6 +500,7 @@ function addFpGraphics(board: KicadBoard, fp: KicadNode, ownerRef: string) {
     if (!text) continue;
     if (!isFpGfxLayer(text.layer)) continue;
     board.texts.push(text);
+    appendTextRenderCache(board, t, text);
   }
   for (const t of children(fp, "property")) {
     // 与 V5 一致：仅 Reference/Value 承担可见封装文字；其它属性不落板。
@@ -457,6 +511,7 @@ function addFpGraphics(board: KicadBoard, fp: KicadNode, ownerRef: string) {
     if (!text) continue;
     if (text.layer && !isFpGfxLayer(text.layer)) continue;
     board.texts.push(text);
+    appendTextRenderCache(board, t, text);
   }
 }
 
@@ -487,7 +542,7 @@ function parseZone(node: KicadNode): KicadZone {
   const fills = [];
   for (const fp of children(node, "filled_polygon")) {
     fills.push({
-      layer: prop1(fp, "layer") || layer,
+      layer: prop1(fp, "layer"),
       pts: readPts(fp),
     });
   }
@@ -618,6 +673,16 @@ function parseSetup(node: KicadNode, board: KicadBoard) {
     s.hasSolderMaskMargin = true;
     s.solderMaskMarginMm = numReal(atomAt(smm, 1));
   }
+  const spm = child(node, "pad_to_paste_clearance");
+  if (spm) {
+    s.hasSolderPasteMargin = true;
+    s.solderPasteMarginMm = numReal(atomAt(spm, 1));
+  }
+  const spr = child(node, "pad_to_paste_clearance_ratio");
+  if (spr) {
+    s.hasSolderPasteRatio = true;
+    s.solderPasteRatio = numReal(atomAt(spr, 1));
+  }
   const plot = child(node, "pcbplotparams");
   if (plot) {
     const pr = child(plot, "plotreference");
@@ -746,6 +811,7 @@ function transformLocalPoly(
   oy: number,
   angleDeg: number,
 ): KicadPoly {
+  if (poly.absolute) return poly;
   const rad = (angleDeg * Math.PI) / 180;
   const c = Math.cos(rad);
   const s = Math.sin(rad);
@@ -925,7 +991,29 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
   }
   for (const gr of children(root, "gr_text")) {
     const t = parseTextNode(gr, "", false);
+    if (t) {
+      board.texts.push(t);
+      appendTextRenderCache(board, gr, t);
+    }
+  }
+  for (const gr of children(root, "gr_text_box")) {
+    const t = parseTextNode(gr, "", false);
     if (t) board.texts.push(t);
+    const border = child(gr, "border");
+    const start = readXy(gr, "start");
+    const end = readXy(gr, "end");
+    if (start && end && (!border || readYes(gr, "border"))) {
+      const layer = readLayer(gr) || prop1(gr, "layer");
+      const widthMm = readStrokeWidth(gr, 0.15);
+      const pts = [start, { x: end.x, y: start.y }, end, { x: start.x, y: end.y }, start];
+      for (let i = 0; i < 4; i++) {
+        board.graphics.push({
+          x1Mm: pts[i].x, y1Mm: pts[i].y,
+          x2Mm: pts[i + 1].x, y2Mm: pts[i + 1].y,
+          widthMm, layer, ownerRef: "",
+        });
+      }
+    }
   }
 
   // footprints (and legacy modules)

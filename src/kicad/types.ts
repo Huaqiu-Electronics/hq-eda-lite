@@ -86,6 +86,12 @@ export type KicadText = {
   knockout: boolean;
   /** KiCad `(unlocked yes)`：关闭 keep_upright，角度随封装任意旋转。 */
   unlocked?: boolean;
+  /** KiCad `(font (face "…"))` TrueType 族名；空=stroke。 */
+  fontFace?: string;
+  bold?: boolean;
+  italic?: boolean;
+  /** Exact KiCad-rendered glyph polygons are stored as board artwork. */
+  hasRenderCache?: boolean;
 };
 
 export type KicadPt = {
@@ -122,6 +128,10 @@ export type KicadPad = {
   thermalWidthMm: number;
   hasSolderMaskMargin: boolean;
   solderMaskMarginMm: number;
+  hasSolderPasteMargin: boolean;
+  solderPasteMarginMm: number;
+  hasSolderPasteRatio: boolean;
+  solderPasteRatio: number;
   customAnchor: string;
   customPts: KicadPt[];
 };
@@ -152,6 +162,10 @@ export type KicadFp = {
   zoneConnect: number;
   hasSolderMaskMargin: boolean;
   solderMaskMarginMm: number;
+  hasSolderPasteMargin: boolean;
+  solderPasteMarginMm: number;
+  hasSolderPasteRatio: boolean;
+  solderPasteRatio: number;
   pads: KicadPad[];
   models: KicadFpModel[];
 };
@@ -164,6 +178,10 @@ export type KicadPoly = {
   filled: boolean;
   layer: string;
   ownerRef: string;
+  /** KiCad render_cache polygons are already in absolute board coordinates. */
+  absolute?: boolean;
+  isRenderCache?: boolean;
+  renderCacheFont?: string;
 };
 
 export type KicadZone = {
@@ -233,6 +251,10 @@ export type KicadSetupDef = {
   edgeClearanceMm: number;
   hasSolderMaskMargin: boolean;
   solderMaskMarginMm: number;
+  hasSolderPasteMargin: boolean;
+  solderPasteMarginMm: number;
+  hasSolderPasteRatio: boolean;
+  solderPasteRatio: number;
   /** pcbplotparams.plotreference（缺省 true） */
   plotReference: boolean;
   /** pcbplotparams.plotvalue（缺省 true） */
@@ -316,6 +338,10 @@ export function emptySetup(): KicadSetupDef {
     edgeClearanceMm: 0,
     hasSolderMaskMargin: false,
     solderMaskMarginMm: 0,
+    hasSolderPasteMargin: false,
+    solderPasteMarginMm: 0,
+    hasSolderPasteRatio: false,
+    solderPasteRatio: 0,
     plotReference: true,
     plotValue: true,
     trackWidths: [],

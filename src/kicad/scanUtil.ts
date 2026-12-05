@@ -244,6 +244,10 @@ export function parsePad(padNode: KicadNode): KicadPad | undefined {
     thermalWidthMm: -1,
     hasSolderMaskMargin: false,
     solderMaskMarginMm: 0,
+    hasSolderPasteMargin: false,
+    solderPasteMarginMm: 0,
+    hasSolderPasteRatio: false,
+    solderPasteRatio: 0,
     customAnchor: "",
     customPts: [],
   };

@@ -79,6 +79,7 @@ export function pinGeometry(project: Project) {
   const padstacks = new Map(project.rows("padstack_def").map((r) => [r.id, r]));
   const holes = new Map<string | undefined, number>();
   const holePlated = new Map<string | undefined, boolean>();
+  const slotted = new Set<string>();
   for (const r of project.rows("drill_geometry")) {
     const stackId = parent.get(r.id);
     if (!stackId) continue;
@@ -86,6 +87,7 @@ export function pinGeometry(project: Project) {
     const stack = padstacks.get(stackId);
     const dt = Number(r.drill_type || stack?.drill_type || 1);
     holePlated.set(stackId, dt !== 2);
+    if (Number(r.slot_width_mm) > 0 && Number(r.slot_height_mm) > 0) slotted.add(stackId);
   }
   return {
     owners,
@@ -117,7 +119,15 @@ export function pinGeometry(project: Project) {
         geomCopper.length > 0 &&
         !geomCopper.includes(topCopper) &&
         geomCopper.every((l) => pinSpan.has(l));
-      const shouldMirrorLayer = sign < 0 && !alreadyBottomSmd;
+      const stack = padstacks.get(def?.padstack_def_id || "");
+      const isKicad = /^kicad_[\da-f]+$/i.test(stack?.definition_key || stack?.padstack_name || "");
+      // KiCad board pad layers are already absolute. Stencil-only and mask-only
+      // pads have no copper geometry from which to detect an already-flipped pad.
+      const absoluteNonCopper = !geomCopper.length && isKicad;
+      // KiCad serializes each pad geometry with absolute board layers even when
+      // its footprint is on B.Cu. Mirroring those layers again collapses paired
+      // front/back pads onto the bottom side.
+      const shouldMirrorLayer = sign < 0 && !isKicad && !alreadyBottomSmd && !absoluteNonCopper;
       // KiCad pad.at → pin.abs（几何铜心）；hole=at+CW_Rotate(drill.offset)。
       // Pcbnew 绘铜/阻焊时 flash 落在孔心（TO-92 等 offset 焊盘），不是 at。
       // 为与 KiCad Gerber 对齐：铜/阻焊与孔同用 abs+CW_Rotate(offset)。
@@ -198,6 +208,8 @@ export function pinGeometry(project: Project) {
         owner,
         def,
         hole: holes.get(def?.padstack_def_id) || 0,
+        slot: slotted.has(def?.padstack_def_id || ""),
+        isKicad,
         holeX,
         holeY,
         plated: holePlated.get(def?.padstack_def_id) ?? true,

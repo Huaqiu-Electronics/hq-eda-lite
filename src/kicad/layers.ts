@@ -20,6 +20,58 @@ export const LayerType = {
   Keepout1: 5000,
 } as const;
 
+/**
+ * Expand KiCad zone layer aliases into concrete layer names.
+ */
+export function expandZoneLayers(
+  layers: string[],
+  copperCount: number,
+): string[] {
+  const copper = Math.max(2, copperCount | 0);
+  const out: string[] = [];
+  const pushUnique = (name: string) => {
+    if (!out.some((e) => e.toLowerCase() === name.toLowerCase())) {
+      out.push(name);
+    }
+  };
+  const pushAllCu = () => {
+    pushUnique("F.Cu");
+    for (let i = 1; i <= copper - 2; i++) pushUnique(`In${i}.Cu`);
+    pushUnique("B.Cu");
+  };
+  for (const raw of layers) {
+    const name = raw.trim();
+    if (!name) continue;
+    const lower = name.toLowerCase();
+    if (lower === "*.cu") {
+      pushAllCu();
+      continue;
+    }
+    if (lower === "f&b.cu") {
+      pushUnique("F.Cu");
+      pushUnique("B.Cu");
+      continue;
+    }
+    if (lower === "*.mask") {
+      pushUnique("F.Mask");
+      pushUnique("B.Mask");
+      continue;
+    }
+    if (lower === "f&b.mask") {
+      pushUnique("F.Mask");
+      pushUnique("B.Mask");
+      continue;
+    }
+    if (lower === "*.silks") {
+      pushUnique("F.SilkS");
+      pushUnique("B.SilkS");
+      continue;
+    }
+    pushUnique(name);
+  }
+  return out;
+}
+
 export function mapKicadLayer(
   layer: string,
   copperCount: number,

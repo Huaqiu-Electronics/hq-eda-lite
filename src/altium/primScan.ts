@@ -385,6 +385,18 @@ export function parseAltiumTexts(
       text.boxHeightMm = boxH;
       const remaining = body.length - 137;
       if (remaining >= 115 && body.length > 240) justValid = body[240]! !== 0;
+      // Stroke 大量记录 justCode=5/6 但 b[240]=0，金标按左下；不能一律信任 justCode。
+      // TrueType 框文字（如 AD001 SW1 justCode=2）b[240] 常为 0，金标按 middle：
+      // 仅对 TrueType 非默认码信任 justCode。
+      if (
+        !justValid &&
+        text.fmt.fontType === AltiumFontType.TrueType &&
+        justCode >= 1 &&
+        justCode <= 9 &&
+        justCode !== 3
+      ) {
+        justValid = true;
+      }
     }
     if (text.invertedRect) text.inverted = true;
     if (body.length >= 230) {
