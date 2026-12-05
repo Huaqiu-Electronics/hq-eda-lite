@@ -374,6 +374,8 @@ export function parseAltiumTexts(
     let justCode = 3;
     let justValid = false;
     let boxWidthMm = 0;
+    /** 大框 justCode=6：applyAltiumTextAnchor 之后再旋入 (sw,sw) */
+    let strokeJc6InsetAfterAnchor = 0;
     if (body.length >= 137) {
       const marginMm = auToMm(rdI32(body, 111));
       text.invertedRect = body[123]! !== 0;
@@ -400,8 +402,8 @@ export function parseAltiumTexts(
       // Stroke justCode=6 + justValid=0：
       // - 小框（boxW≤2×H，AD001 多数脚位「1」box≈ink+2×sw）：
       //   金标路径相对存储点内缩 (sw,sw)，再按左下（单行 bottom→baseline）。
-      // - 大框（如 J21 旁「1」boxW≈29≫H）：不能套脚位内缩，否则整字偏到板外；
-      //   应按 justCode=6 = bottom_center（dx=boxW/2），金标干线 x≈9.24。
+      // - 大框（J21 旁「1」boxW≈29≫H）：先 justCode=6 → bottom_center（dx=boxW/2），
+      //   apply 后再内缩 (sw,sw)（金标干 x=9.24/y0=23.6）。
       if (
         !justValid &&
         justCode === 6 &&
@@ -418,7 +420,8 @@ export function parseAltiumTexts(
           text.yMm += sw * s + sw * c;
           justCode = 3;
         } else {
-          justValid = true; // honor justCode=6 → bottom_center
+          justValid = true;
+          strokeJc6InsetAfterAnchor = sw;
         }
       }
     }
@@ -461,6 +464,14 @@ export function parseAltiumTexts(
     text.text = text.text.replace(/\r\n/g, "\n");
     if (text.heightMm <= 0) text.heightMm = 1;
     applyAltiumTextAnchor(text, justCode, justValid, boxWidthMm);
+    if (strokeJc6InsetAfterAnchor > 0) {
+      const sw = strokeJc6InsetAfterAnchor;
+      const rad = (text.angleDeg * Math.PI) / 180;
+      const c = Math.cos(rad);
+      const s = Math.sin(rad);
+      text.xMm += sw * c - sw * s;
+      text.yMm += sw * s + sw * c;
+    }
     if (text.text.trim()) texts.push(text);
   }
   if (bad > 0 && notes) notes.push(`Texts6 有 ${bad} 处记录跳过。`);
