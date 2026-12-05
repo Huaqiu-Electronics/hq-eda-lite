@@ -397,6 +397,30 @@ export function parseAltiumTexts(
       ) {
         justValid = true;
       }
+      // Stroke justCode=6 + justValid=0：
+      // - 小框（boxW≤2×H，AD001 多数脚位「1」box≈ink+2×sw）：
+      //   金标路径相对存储点内缩 (sw,sw)，再按左下（单行 bottom→baseline）。
+      // - 大框（如 J21 旁「1」boxW≈29≫H）：不能套脚位内缩，否则整字偏到板外；
+      //   应按 justCode=6 = bottom_center（dx=boxW/2），金标干线 x≈9.24。
+      if (
+        !justValid &&
+        justCode === 6 &&
+        text.fmt.fontType === AltiumFontType.Stroke &&
+        text.fmt.strokeWidthMm > 0
+      ) {
+        const sw = text.fmt.strokeWidthMm;
+        const smallPinBox = (text.boxWidthMm || 0) <= 2 * text.heightMm + 1e-6;
+        if (smallPinBox) {
+          const rad = (text.angleDeg * Math.PI) / 180;
+          const c = Math.cos(rad);
+          const s = Math.sin(rad);
+          text.xMm += sw * c - sw * s;
+          text.yMm += sw * s + sw * c;
+          justCode = 3;
+        } else {
+          justValid = true; // honor justCode=6 → bottom_center
+        }
+      }
     }
     if (text.invertedRect) text.inverted = true;
     if (body.length >= 230) {

@@ -165,7 +165,7 @@ export function pinGeometry(project: Project) {
         let customMerged = false;
         const ring = freePolyByGeom.get(String(g.id));
         if (ring && ring.length >= 3) {
-          customPts = ring;
+          customPts = ring.map((p) => ({ x: p.x, y: p.y }));
           customMerged = true;
         }
         return {

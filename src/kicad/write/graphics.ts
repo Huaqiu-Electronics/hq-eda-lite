@@ -111,7 +111,8 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
   for (const circle of board.circles) {
     // 填充圆（纯 fill 或 fill+stroke）只走 area_figure，按 r+w/2 实心闪烁；
     // 描边环会在 Mask 上变成细环，与 KiCad 实心圆 XOR（vme F.Mask ≈1.97）。
-    if (circle.filled && circle.layer.toLowerCase() !== "edge.cuts") continue;
+    // 填充圆只走 area_figure（含 Edge.Cuts 开孔）；此处再画环会 XOR。
+    if (circle.filled) continue;
     const layerId = mapKicadLayer(circle.layer, copper);
     if (layerId === undefined || !(circle.radiusMm > 0)) continue;
     // 与 V5 KicadGfxWrite 一致：origin = 圆心；width/height = 直径。
@@ -155,8 +156,8 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
   }
 
   for (const poly of board.polys) {
-    // 纯填充只走 area_figure；fill+width 时仍写轮廓描边。
-    if (poly.filled && !(poly.widthMm > 0) && poly.layer.toLowerCase() !== "edge.cuts") continue;
+    // 纯填充只走 area_figure（含 Edge.Cuts）；fill+width 时仍写轮廓描边。
+    if (poly.filled && !(poly.widthMm > 0)) continue;
     const layerId = mapKicadLayer(poly.layer, copper);
     if (layerId === undefined || poly.pts.length < 2) continue;
     let minX = poly.pts[0].xMm;

@@ -10,7 +10,14 @@ import {
 } from "./sexp";
 import type { KicadArc, KicadCircle, KicadPad, KicadPt, KicadSheetMeta } from "./types";
 import { emptyPt } from "./types";
-import { unionRings } from "./customPadUnion";
+import {
+  chamferedRectPts,
+  mergeCustomPadOutline,
+  ringsFromPrimitiveKind,
+  sampleArcSME,
+  unionRings,
+  type Pt2,
+} from "./customPadUnion";
 
 export function numReal(text: string, fallback = 0): number {
   const v = Number.parseFloat(String(text).trim());
@@ -302,24 +309,150 @@ export function parsePad(padNode: KicadNode): KicadPad | undefined {
   }
   const primitives = child(padNode, "primitives");
   if (primitives) {
-    const rings: { x: number; y: number }[][] = [];
-    for (const kid of primitives.kids) {
-      if (!kid.isList || head(kid) !== "gr_poly") continue;
-      const pts = child(kid, "pts");
-      if (!pts) continue;
-      const ring: { x: number; y: number }[] = [];
-      for (const xy of pts.kids) {
-        if (!xy.isList || head(xy) !== "xy") continue;
-        ring.push({
-          x: numReal(atomAt(xy, 1)),
-          y: numReal(atomAt(xy, 2)),
-        });
+    const rings = collectCustomPrimitiveRings(primitives);
+    // anchor ∪ prims；勿只并 prim 再取最大岛（会丢与锚点共边的侧指）。
+    pad.customPts = mergeCustomPadOutline(
+      pad.customAnchor || "rect",
+      pad.sizeXMm,
+      pad.sizeYMm || pad.sizeXMm,
+      rings,
+      0,
+    ).map((p) => emptyPt(p.x, p.y));
+  }
+  // 切角矩形 → FreePoly（与 scan.parsePad / KiCad Outline5P 一致）。
+  if (pad.customPts.length < 3) {
+    const chamferRatioNode = child(padNode, "chamfer_ratio");
+    const chamferNode = child(padNode, "chamfer");
+    if (chamferRatioNode && chamferNode) {
+      const ratio = numReal(atomAt(chamferRatioNode, 1));
+      const corners: string[] = [];
+      for (let i = 1; i < chamferNode.kids.length; i++) {
+        const a = atomAt(chamferNode, i);
+        if (a) corners.push(a);
       }
-      if (ring.length >= 3) rings.push(ring);
+      if (ratio > 1e-12 && corners.length) {
+        const ring = chamferedRectPts(
+          pad.sizeXMm,
+          pad.sizeYMm || pad.sizeXMm,
+          ratio,
+          corners,
+        );
+        if (ring.length >= 3) {
+          pad.customPts = ring.map((p) => emptyPt(p.x, p.y));
+          pad.shape = "custom";
+          if (!pad.customAnchor) pad.customAnchor = "rect";
+        }
+      }
     }
-    pad.customPts = unionRings(rings).map((p) => emptyPt(p.x, p.y));
   }
   return pad;
+}
+
+/** custom `(primitives …)`：gr_poly 填充 + gr_line/arc/circle/rect 描边 → 点环。 */
+export function collectCustomPrimitiveRings(primitives: KicadNode): Pt2[][] {
+  const rings: Pt2[][] = [];
+  for (const kid of primitives.kids) {
+    if (!kid.isList) continue;
+    const kind = head(kid);
+    if (kind === "gr_poly" || kind === "fp_poly") {
+      const ptsNode = child(kid, "pts");
+      if (!ptsNode) continue;
+      // 支持 (xy) 与 (arc start/mid/end) 混排（053 B0QFN 等仅 arc 轮廓）。
+      const ring: Pt2[] = [];
+      const pushPt = (p: Pt2) => {
+        if (
+          ring.length > 0 &&
+          Math.hypot(ring[ring.length - 1].x - p.x, ring[ring.length - 1].y - p.y) < 1e-4
+        ) {
+          return;
+        }
+        ring.push(p);
+      };
+      for (const node of ptsNode.kids) {
+        if (!node.isList) continue;
+        if (head(node) === "xy") {
+          pushPt({ x: numReal(atomAt(node, 1)), y: numReal(atomAt(node, 2)) });
+          continue;
+        }
+        if (head(node) !== "arc") continue;
+        const s = readXy(node, "start");
+        const m = readXy(node, "mid");
+        const e = readXy(node, "end");
+        if (!s || !m || !e) continue;
+        for (const p of sampleArcSME(s.x, s.y, m.x, m.y, e.x, e.y)) pushPt(p);
+      }
+      const fill = prop1(kid, "fill").toLowerCase();
+      const filled = fill === "" || fill === "solid" || fill === "yes" || fill === "true";
+      rings.push(
+        ...ringsFromPrimitiveKind(kind, {
+          pts: ring,
+          widthMm: readWidth(kid, 0),
+          filled,
+        }),
+      );
+      continue;
+    }
+    if (kind === "gr_line" || kind === "fp_line") {
+      const s = readXy(kid, "start");
+      const e = readXy(kid, "end");
+      if (!s || !e) continue;
+      rings.push(
+        ...ringsFromPrimitiveKind(kind, {
+          start: s,
+          end: e,
+          widthMm: readWidth(kid, 0),
+        }),
+      );
+      continue;
+    }
+    if (kind === "gr_arc" || kind === "fp_arc") {
+      const s = readXy(kid, "start");
+      const m = readXy(kid, "mid");
+      const e = readXy(kid, "end");
+      if (!s || !m || !e) continue;
+      rings.push(
+        ...ringsFromPrimitiveKind(kind, {
+          start: s,
+          mid: m,
+          end: e,
+          widthMm: readWidth(kid, 0),
+        }),
+      );
+      continue;
+    }
+    if (kind === "gr_circle" || kind === "fp_circle") {
+      const c = readXy(kid, "center");
+      const e = readXy(kid, "end");
+      if (!c || !e) continue;
+      const fill = prop1(kid, "fill").toLowerCase();
+      const filled = fill === "solid" || fill === "yes" || fill === "true";
+      rings.push(
+        ...ringsFromPrimitiveKind(kind, {
+          center: c,
+          circleEnd: e,
+          widthMm: readWidth(kid, 0),
+          filled,
+        }),
+      );
+      continue;
+    }
+    if (kind === "gr_rect" || kind === "fp_rect") {
+      const s = readXy(kid, "start");
+      const e = readXy(kid, "end");
+      if (!s || !e) continue;
+      const fill = prop1(kid, "fill").toLowerCase();
+      const filled = fill === "" || fill === "solid" || fill === "yes" || fill === "true";
+      rings.push(
+        ...ringsFromPrimitiveKind(kind, {
+          start: s,
+          end: e,
+          widthMm: readWidth(kid, 0),
+          filled,
+        }),
+      );
+    }
+  }
+  return rings.filter((r) => r.length >= 3);
 }
 
 export function mapLocal(
@@ -404,6 +537,16 @@ export function readPts(ptsNode: KicadNode): KicadPt[] {
     if (head(kid) === "arc") {
       const arc = parseArc(kid);
       if (!arc) continue;
+      // 与 V5 readPts 一致：弧段先落起点（若与上一点不重合），终点带 isArc。
+      // 仅含 (arc…) 的 fp_poly（如 USB-C 锡膏胶囊）否则只有 2 点会被丢弃。
+      const kEpsMm = 1e-4;
+      if (
+        out.length === 0
+        || Math.hypot(out[out.length - 1].xMm - arc.x1Mm, out[out.length - 1].yMm - arc.y1Mm)
+          > kEpsMm
+      ) {
+        out.push(emptyPt(arc.x1Mm, arc.y1Mm));
+      }
       out.push({
         xMm: arc.x2Mm,
         yMm: arc.y2Mm,

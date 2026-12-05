@@ -1095,9 +1095,11 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         const flashFreePoly = (
           img as unknown as { addFlashFreePoly?: Function }
         ).addFlashFreePoly;
+        // QPainterPath/DBU 往返常带 ±1e-6；2540 DPI 长边会整条翻像素（089/093 V5）。
+        const snap1e5 = (v: number) => Math.round(v * 1e5) / 1e5;
         const ptsMm = mergedPts.map((q) => ({
-          x: q.x / MM_TO_DBU,
-          y: q.y / MM_TO_DBU,
+          x: snap1e5(q.x / MM_TO_DBU),
+          y: snap1e5(q.y / MM_TO_DBU),
         }));
         // Gerber Y 翻转后旋转取反；±180° 与 KiCad 统一为 +180。
         let rotDeg = -normAngle;
@@ -1493,7 +1495,9 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   tBench = benchMark("vias", tBench);
 
   // —— graphic_path：填充圆/多边形走 area_figure；此处一律描边（含闭合轮廓）——
-  // source_shape_type=4 圆常无 segment，按 origin + width/height 直径 parametric 输出。
+  // source_shape_type=4 圆：按 diameter=min(w,h) parametric 两段半圆弧输出。
+  // Altium（usage_raw 含 altium）：origin 是包围盒左下角，圆心 = origin + diam/2
+  // （AD001 丝印圆 arc.cx/cy 与此一致；误用 origin 当圆心会整圈偏 -r，如 +5V 旁圆环）。
   // 勿把线宽抬到 ≥0.05：KiCad 填充 fp_poly 常带 width≈0.002 的“描边”，
   // 抬高后会在 area_figure 外包一圈假墨（jetson logo/OSHW F.Mask XOR）。
   const PATH_SHAPE_CIRCLE = 4;
@@ -1521,15 +1525,24 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         : Math.max(wStore, hStore);
     const layer = cellInt(row, "layer_id");
     const rawW = mm(cellNum(row, "line_width_mm", 100000));
+    const shape = cellInt(row, "source_shape_type");
+    const usage = String(row.usage_raw || "").toLowerCase();
+    let ox = cellNum(row, "origin_x_mm");
+    let oy = cellNum(row, "origin_y_mm");
+    // Altium Arc/Circle：Texts/Tracks 同源，origin=bbox 左下，非圆心。
+    if (shape === PATH_SHAPE_CIRCLE && diamStore > 0 && usage.includes("altium")) {
+      ox += diamStore / 2;
+      oy += diamStore / 2;
+    }
     pathMeta.set(id, {
       layer,
       width: defaultGraphicStrokeMm(layer, rawW),
-      shape: cellInt(row, "source_shape_type"),
-      ox: cellNum(row, "origin_x_mm"),
-      oy: cellNum(row, "origin_y_mm"),
+      shape,
+      ox,
+      oy,
       diam: mm(diamStore),
       closed: cellInt(row, "is_closed") !== 0,
-      kicadProfile: layer === 3000 && String(row.usage_raw || "").toLowerCase() === "edge.cuts",
+      kicadProfile: layer === 3000 && usage === "edge.cuts",
     });
   }
   const pathSegs = new Map<string, (SegInput & { seq: number })[]>();
@@ -1571,33 +1584,21 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       wMm = outerMm;
     }
     const rDbu = rPathMm * MM_TO_DBU;
-    // KiCad：两段 G02 半圆弧 + 线宽光圈（勿 64 边形描边，丝印会积出细缝 XOR）。
+    // Altium 金标：单段 G03 整圆（同起终点 + I/J）；双 G02 半圆在 2540DPI XOR 下弦长
+    // 0.052 vs 0.051（AD001 P6 Ø0.5 丝印点）。勿 64 边形描边，丝印会积细缝 XOR。
     const addArc = (img as unknown as { addArc?: Function }).addArc;
     if (typeof addArc === "function" && rDbu > 1e-3) {
       const xR = ox + rDbu;
-      const xL = ox - rDbu;
-      // width 与 strokeSegs/addArc 其它调用一致：已是 mm，勿再 dbuMm。
       addArc.call(
         img,
         dbuMm(ox),
         dbuMm(oy),
         dbuMm(xR),
         dbuMm(oy),
-        dbuMm(xL),
-        dbuMm(oy),
-        wMm,
-        true,
-      );
-      addArc.call(
-        img,
-        dbuMm(ox),
-        dbuMm(oy),
-        dbuMm(xL),
-        dbuMm(oy),
         dbuMm(xR),
         dbuMm(oy),
         wMm,
-        true,
+        false,
       );
       return;
     }
@@ -1789,23 +1790,28 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
           ? fig.layer_id
           : 3000;
     const kicadProfile = lid === 3000 && fig.usage === "edge.cuts";
-    if (kicadProfile && hasProfileStrokes) continue;
+    // 有 Edge 源笔画时跳过拼装外框 BoardOutline；保留 fill yes 的 Edge 开槽（G36）。
+    if (kicadProfile && hasProfileStrokes && !fig.is_filled) continue;
     const img = ensure(lid);
     let strokeOnly = !fig.is_filled || fig.figure_type === 3;
     let strokeMm = 0.1;
     // Altium Profile：外框细描边(0.0254) + 内部挖槽 G36 填充。V5/Lite 常把两者都标成
     // figure_type=3；按包围盒区分，避免整板填充 XOR 或挖槽只剩描边。
     if (kicadProfile) {
-      // Older KiCad HQPCBX has an assembled boundary but no source strokes.
-      strokeOnly = true;
+      // 拼装外框：有源笔画时已跳过；无源笔画时描边。开槽 fill → G36。
+      strokeOnly = !fig.is_filled;
     } else if (lid === 3000) {
-      const areaMm =
-        (Math.abs(fig.width) / MM_TO_DBU) * (Math.abs(fig.height) / MM_TO_DBU);
-      if (areaMm > 5000) {
-        strokeOnly = true;
-        strokeMm = 0.0254;
-      } else {
+      if (fig.is_filled) {
         strokeOnly = false;
+      } else {
+        const areaMm =
+          (Math.abs(fig.width) / MM_TO_DBU) * (Math.abs(fig.height) / MM_TO_DBU);
+        if (areaMm > 5000) {
+          strokeOnly = true;
+          strokeMm = 0.0254;
+        } else {
+          strokeOnly = false;
+        }
       }
     }
     const list = (contoursByFig.get(figId) || []).slice().sort((a, b) => a.seq - b.seq);
@@ -1858,28 +1864,16 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         const addArc = (img as unknown as { addArc?: Function }).addArc;
         if (typeof addArc === "function" && rDbu > 1e-3) {
           const xR = fig.ox + rDbu;
-          const xL = fig.ox - rDbu;
           addArc.call(
             img,
             dbuMm(fig.ox),
             dbuMm(fig.oy),
             dbuMm(xR),
             dbuMm(fig.oy),
-            dbuMm(xL),
-            dbuMm(fig.oy),
-            plotW,
-            true,
-          );
-          addArc.call(
-            img,
-            dbuMm(fig.ox),
-            dbuMm(fig.oy),
-            dbuMm(xL),
-            dbuMm(fig.oy),
             dbuMm(xR),
             dbuMm(fig.oy),
             plotW,
-            true,
+            false,
           );
           emittedFigs.add(figId);
           continue;
@@ -2055,6 +2049,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       angle = ((angle - 180) % 360 + 360) % 360;
     }
 
+    const boxHeightMm = mm(cellNum(row, "box_height_mm"));
     const textOpts: {
       height: number;
       charWidth: number;
@@ -2071,6 +2066,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       fixedAdvance?: number;
       /** 关闭 KiCad stroke fudge；仅 Altium */
       layout?: "altium" | "kicad";
+      /** Texts6 文本框高（mm）；Stroke 2 行过大框时行距改 2×H */
+      boxHeight?: number;
     } = {
       height: heightMm,
       charWidth: charWidthMm,
@@ -2083,6 +2080,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         cellInt(row, "is_inverted") !== 0 ||
         cellInt(row, "is_inverted_rect") !== 0,
     };
+    if (boxHeightMm > 0) textOpts.boxHeight = boxHeightMm;
 
     if (wantTtf) {
       const fontFile = resolveFontFile(String(row.font_family || ""), {

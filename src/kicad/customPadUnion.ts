@@ -1,5 +1,6 @@
 /**
- * KiCad custom pad: MergePrimitivesAsPolygon(anchor ∪ gr_polys)，可选 ROUND 外扩阻焊。
+ * KiCad custom pad: MergePrimitivesAsPolygon(anchor ∪ primitives)，可选 ROUND 外扩阻焊。
+ * primitives 含 gr_poly（填充）以及带 width 的 gr_line / gr_arc / gr_circle / gr_rect（描边并集）。
  * 对齐 V5 KicadScanUtil / inflateCustomMaskUnion。
  */
 import polygonClipping from "polygon-clipping";
@@ -87,6 +88,271 @@ function rectRing(w: number, h: number): Pt2[] {
     { x: hx, y: hy },
     { x: -hx, y: hy },
   ];
+}
+
+/**
+ * KiCad `(chamfer_ratio …)(chamfer corner…)`：在矩形角切出斜角。
+ * 角名相对焊盘局部坐标（+X 右、+Y 上；与 Gerber FreePoly/Outline5P 一致）。
+ */
+export function chamferedRectPts(
+  wMm: number,
+  hMm: number,
+  chamferRatio: number,
+  corners: Iterable<string>,
+): Pt2[] {
+  const hx = wMm * 0.5;
+  const hy = hMm * 0.5;
+  if (!(hx > 0) || !(hy > 0)) return [];
+  const cut = Math.max(0, chamferRatio) * Math.min(wMm, hMm);
+  const set = new Set(
+    [...corners].map((c) => c.toLowerCase().replace(/-/g, "_")),
+  );
+  if (!(cut > 1e-12) || set.size === 0) return rectRing(wMm, hMm);
+
+  const bl = set.has("bottom_left") || set.has("left_bottom");
+  const br = set.has("bottom_right") || set.has("right_bottom");
+  const tr = set.has("top_right") || set.has("right_top");
+  const tl = set.has("top_left") || set.has("left_top");
+
+  // CCW from bottom-left；切角处拆成两顶点。
+  // 角名按 KiCad Y 向上。点环先按 Y 向下写出：随后 flipKicadBoardYToHq
+  // 会再取反 Y，使段表与 Outline5P 局部（Y 向上）一致；而 primitives 并集
+  // 仍走「Y 向上 → flip → Y 向下」以匹配 Gerber FreePoly 导出（010/084）。
+  const pts: Pt2[] = [];
+  // bottom edge in KiCad Y-up ≡ top edge after this pre-flip
+  if (bl) {
+    pts.push({ x: -hx, y: hy - cut });
+    pts.push({ x: -hx + cut, y: hy });
+  } else {
+    pts.push({ x: -hx, y: hy });
+  }
+  if (br) {
+    pts.push({ x: hx - cut, y: hy });
+    pts.push({ x: hx, y: hy - cut });
+  } else {
+    pts.push({ x: hx, y: hy });
+  }
+  if (tr) {
+    pts.push({ x: hx, y: -hy + cut });
+    pts.push({ x: hx - cut, y: -hy });
+  } else {
+    pts.push({ x: hx, y: -hy });
+  }
+  if (tl) {
+    pts.push({ x: -hx + cut, y: -hy });
+    pts.push({ x: -hx, y: -hy + cut });
+  } else {
+    pts.push({ x: -hx, y: -hy });
+  }
+  return pts;
+}
+
+function rectFromCorners(x1: number, y1: number, x2: number, y2: number): Pt2[] {
+  const xa = Math.min(x1, x2);
+  const xb = Math.max(x1, x2);
+  const ya = Math.min(y1, y2);
+  const yb = Math.max(y1, y2);
+  return [
+    { x: xa, y: ya },
+    { x: xb, y: ya },
+    { x: xb, y: yb },
+    { x: xa, y: yb },
+  ];
+}
+
+/** 折线按圆头线宽胀成面（KiCad thick segment / arc 描边）。 */
+export function strokePolyline(pts: Pt2[], widthMm: number, capSegs = 16): Pt2[] {
+  if (pts.length < 2 || !(widthMm > 1e-12)) return [];
+  const hw = widthMm * 0.5;
+  const grow: Pt2[][] = [];
+  for (const p of pts) {
+    grow.push(circleRing(p.x, p.y, hw, Math.max(8, capSegs)));
+  }
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-12) continue;
+    const nx = (-dy / len) * hw;
+    const ny = (dx / len) * hw;
+    grow.push([
+      { x: a.x + nx, y: a.y + ny },
+      { x: b.x + nx, y: b.y + ny },
+      { x: b.x - nx, y: b.y - ny },
+      { x: a.x - nx, y: a.y - ny },
+    ]);
+  }
+  return unionRings(grow);
+}
+
+function angleOf(cx: number, cy: number, x: number, y: number): number {
+  return Math.atan2(y - cy, x - cx);
+}
+
+/** start/mid/end 圆弧采样（含端点）。 */
+export function sampleArcSME(
+  sx: number,
+  sy: number,
+  mx: number,
+  my: number,
+  ex: number,
+  ey: number,
+  maxSegLenMm = 0.05,
+): Pt2[] {
+  const det = sx * (my - ey) + mx * (ey - sy) + ex * (sy - my);
+  if (Math.abs(det) < 1e-12) {
+    return [
+      { x: sx, y: sy },
+      { x: mx, y: my },
+      { x: ex, y: ey },
+    ];
+  }
+  const sn = sx * sx + sy * sy;
+  const mn = mx * mx + my * my;
+  const en = ex * ex + ey * ey;
+  const cx =
+    (sn * (my - ey) + mn * (ey - sy) + en * (sy - my)) / (2 * det);
+  const cy =
+    (sn * (ex - mx) + mn * (sx - ex) + en * (mx - sx)) / (2 * det);
+  const r = Math.hypot(sx - cx, sy - cy);
+  if (!(r > 0) || !Number.isFinite(r)) {
+    return [
+      { x: sx, y: sy },
+      { x: ex, y: ey },
+    ];
+  }
+  let a0 = angleOf(cx, cy, sx, sy);
+  let am = angleOf(cx, cy, mx, my);
+  let a1 = angleOf(cx, cy, ex, ey);
+  const cross = (mx - sx) * (ey - sy) - (my - sy) * (ex - sx);
+  const clockwise = cross < 0;
+  const norm = (a: number) => {
+    while (a > Math.PI) a -= Math.PI * 2;
+    while (a < -Math.PI) a += Math.PI * 2;
+    return a;
+  };
+  const sweep = (from: number, to: number, cw: boolean) => {
+    let d = norm(to - from);
+    if (cw && d > 0) d -= Math.PI * 2;
+    if (!cw && d < 0) d += Math.PI * 2;
+    return d;
+  };
+  // 走经 mid 的那段扫角
+  const s0 = sweep(a0, am, clockwise);
+  const s1 = sweep(am, a1, clockwise);
+  const total = s0 + s1;
+  const arcLen = Math.abs(total) * r;
+  const n = Math.max(4, Math.ceil(arcLen / Math.max(1e-3, maxSegLenMm)));
+  const out: Pt2[] = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    const a = a0 + total * t;
+    out.push({ x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) });
+  }
+  return out;
+}
+
+/**
+ * 将单个 primitive 节点转成一个或多个点环（已是局部 mm）。
+ * 供 scan 侧把 sexp kids 转成 merge 输入。
+ */
+export function ringsFromPrimitiveKind(
+  kind: string,
+  opts: {
+    pts?: Pt2[];
+    widthMm?: number;
+    filled?: boolean;
+    start?: Pt2;
+    mid?: Pt2;
+    end?: Pt2;
+    center?: Pt2;
+    /** gr_circle 的 end 点，用于半径 */
+    circleEnd?: Pt2;
+  },
+): Pt2[][] {
+  const w = opts.widthMm ?? 0;
+  if (kind === "gr_poly" || kind === "fp_poly") {
+    const ring = opts.pts || [];
+    if (ring.length < 3) return [];
+    if (opts.filled === false && w > 1e-12) {
+      const closed = [...ring, ring[0]];
+      const stroked = strokePolyline(closed, w);
+      return stroked.length >= 3 ? [stroked] : [];
+    }
+    // fill+stroke：实心 ∪ 描边（与 gr_circle/gr_rect、KiCad MergePrimitivesAsPolygon 一致）
+    if (opts.filled !== false && w > 1e-12) {
+      const closed = [...ring, ring[0]];
+      const stroked = strokePolyline(closed, w);
+      return stroked.length >= 3 ? [ring, stroked] : [ring];
+    }
+    return [ring];
+  }
+  if (kind === "gr_line" || kind === "fp_line") {
+    const a = opts.start;
+    const b = opts.end;
+    if (!a || !b || !(w > 1e-12)) return [];
+    const stroked = strokePolyline([a, b], w);
+    return stroked.length >= 3 ? [stroked] : [];
+  }
+  if (kind === "gr_arc" || kind === "fp_arc") {
+    const a = opts.start;
+    const m = opts.mid;
+    const b = opts.end;
+    if (!a || !m || !b || !(w > 1e-12)) return [];
+    const samples = sampleArcSME(a.x, a.y, m.x, m.y, b.x, b.y);
+    const stroked = strokePolyline(samples, w);
+    return stroked.length >= 3 ? [stroked] : [];
+  }
+  if (kind === "gr_circle" || kind === "fp_circle") {
+    const c = opts.center;
+    const e = opts.circleEnd;
+    if (!c || !e) return [];
+    const r = Math.hypot(e.x - c.x, e.y - c.y);
+    if (!(r > 0)) return [];
+    if (opts.filled !== false) {
+      // 实心圆：半径 + 半线宽（与 KiCad fill+stroke 一致）
+      return [circleRing(c.x, c.y, r + Math.max(0, w) * 0.5, 64)];
+    }
+    if (w > 1e-12) {
+      // 空心环：外径 r+w/2，内孔由并集自然形成较难；用描边圆周近似
+      const n = 64;
+      const pts: Pt2[] = [];
+      for (let i = 0; i <= n; i++) {
+        const t = (i / n) * Math.PI * 2;
+        pts.push({ x: c.x + r * Math.cos(t), y: c.y + r * Math.sin(t) });
+      }
+      const stroked = strokePolyline(pts, w);
+      return stroked.length >= 3 ? [stroked] : [];
+    }
+    return [circleRing(c.x, c.y, r, 64)];
+  }
+  if (kind === "gr_rect" || kind === "fp_rect") {
+    const a = opts.start;
+    const b = opts.end;
+    if (!a || !b) return [];
+    const ring = rectFromCorners(a.x, a.y, b.x, b.y);
+    if (opts.filled === false && w > 1e-12) {
+      const closed = [...ring, ring[0]];
+      const stroked = strokePolyline(closed, w);
+      return stroked.length >= 3 ? [stroked] : [];
+    }
+    if (w > 1e-12 && opts.filled !== false) {
+      // fill+stroke：外扩半宽
+      const hw = w * 0.5;
+      return [
+        rectFromCorners(
+          Math.min(a.x, b.x) - hw,
+          Math.min(a.y, b.y) - hw,
+          Math.max(a.x, b.x) + hw,
+          Math.max(a.y, b.y) + hw,
+        ),
+      ];
+    }
+    return [ring];
+  }
+  return [];
 }
 
 /**

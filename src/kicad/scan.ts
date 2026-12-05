@@ -20,13 +20,18 @@ import {
   readLayer,
   readNetId,
   readNetName,
+  collectCustomPrimitiveRings,
   readPts,
   readStrokeWidth,
   readWidth,
   readXy,
   readYes,
 } from "./scanUtil";
-import { unionRings } from "./customPadUnion";
+import {
+  chamferedRectPts,
+  mergeCustomPadOutline,
+  unionRings,
+} from "./customPadUnion";
 import {
   KicadArc,
   KicadBoard,
@@ -310,14 +315,38 @@ function parsePad(node: KicadNode): KicadPad | null {
   const options = child(node, "options");
   const anchor = options ? prop1(options, "anchor") : "";
   const primitives = child(node, "primitives");
-  // 全部 gr_poly 布尔并集（勿 flatMap 串成自交环；对齐 V5 KicadScanUtil）。
-  const customPts = primitives
-    ? unionRings(
-        children(primitives, "gr_poly")
-          .map((p) => readPts(p).map((pt) => ({ x: pt.xMm, y: pt.yMm })))
-          .filter((r) => r.length >= 3),
+  // anchor ∪ primitives（gr_poly 填充 + gr_line/arc 等描边；KiCad MergePrimitivesAsPolygon）。
+  // 仅并 prim 再取最大岛会丢掉与锚点共边的侧指（028 Infineon HSOF）。
+  let customPts = primitives
+    ? mergeCustomPadOutline(
+        anchor || "rect",
+        sizeX,
+        sizeY,
+        collectCustomPrimitiveRings(primitives),
+        0,
       ).map((p) => ({ xMm: p.x, yMm: p.y, isArc: false }))
     : [];
+  let outShape = shape;
+  let outAnchor = anchor;
+  // `(chamfer_ratio)(chamfer corner…)`：切角矩形 → FreePoly（070 SK6812MINI Outline5P）。
+  const chamferRatioNode = child(node, "chamfer_ratio");
+  const chamferNode = child(node, "chamfer");
+  if (chamferRatioNode && chamferNode && customPts.length < 3) {
+    const ratio = numReal(atomAt(chamferRatioNode, 1));
+    const corners: string[] = [];
+    for (let i = 1; i < chamferNode.kids.length; i++) {
+      const a = atomAt(chamferNode, i);
+      if (a) corners.push(a);
+    }
+    if (ratio > 1e-12 && corners.length) {
+      const ring = chamferedRectPts(sizeX, sizeY, ratio, corners);
+      if (ring.length >= 3) {
+        customPts = ring.map((p) => ({ xMm: p.x, yMm: p.y, isArc: false }));
+        outShape = "custom";
+        outAnchor = outAnchor || "rect";
+      }
+    }
+  }
 
   const zoneConnectRaw = prop1(node, "zone_connect");
   const zoneConnect =
@@ -331,7 +360,7 @@ function parsePad(node: KicadNode): KicadPad | null {
   return {
     number,
     attr: typ,
-    shape,
+    shape: outShape,
     xMm: at.x,
     yMm: at.y,
     angleDeg: at.angle,
@@ -356,7 +385,7 @@ function parsePad(node: KicadNode): KicadPad | null {
     solderPasteMarginMm: spm ? numReal(atomAt(spm, 1)) : 0,
     hasSolderPasteRatio: !!spr,
     solderPasteRatio: spr ? numReal(atomAt(spr, 1)) : 0,
-    customAnchor: anchor,
+    customAnchor: outAnchor,
     customPts,
   };
 }
@@ -410,6 +439,17 @@ function parseFootprint(node: KicadNode): KicadFp | null {
   const smm = child(node, "solder_mask_margin");
   const spm = child(node, "solder_paste_margin");
   const spr = child(node, "solder_paste_margin_ratio") || child(node, "solder_paste_ratio");
+  // `(attr smd exclude_from_bom dnp)`：记录 dnp；锡膏仍写出以对齐多数随包 Gerber。
+  const attrNode = child(node, "attr");
+  let dnp = false;
+  if (attrNode) {
+    for (let i = 1; i < attrNode.kids.length; i++) {
+      if (atomAt(attrNode, i).toLowerCase() === "dnp") {
+        dnp = true;
+        break;
+      }
+    }
+  }
   const pads = children(node, "pad")
     .map(parsePad)
     .filter((p): p is KicadPad => !!p);
@@ -426,6 +466,7 @@ function parseFootprint(node: KicadNode): KicadFp | null {
     angleDeg: at.angle,
     layer,
     onBottom,
+    dnp,
     zoneConnect: zoneConnectRaw === "" ? -1 : Number(zoneConnectRaw),
     hasSolderMaskMargin: !!smm,
     solderMaskMarginMm: smm ? numInt(atomAt(smm, 1)) : 0,

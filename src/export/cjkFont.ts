@@ -141,9 +141,14 @@ function familySearchDirs(): string[] {
     const v = process.env[key];
     if (v) fromEnv.push(v);
   }
+  // dist/export → ../assets/fonts；tsx 跑 src/export → ../../assets/fonts
+  const bundled = [
+    path.join(__dirname, "../assets/fonts"),
+    path.join(__dirname, "../../assets/fonts"),
+  ];
   return [
     ...fromEnv,
-    path.join(__dirname, "../assets/fonts"),
+    ...bundled,
     path.join(home, "Library/Fonts"),
     "/Library/Fonts",
     "/System/Library/Fonts/Supplemental",

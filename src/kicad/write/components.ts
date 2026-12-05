@@ -34,7 +34,7 @@ function shapeClassOf(gtype: number): string {
   }
 }
 
-function padstackKey(pad: KicadPad): string {
+function padstackKey(pad: KicadPad, omitPaste = false): string {
   const payload = JSON.stringify({
     attr: pad.attr,
     shape: pad.shape,
@@ -54,6 +54,8 @@ function padstackKey(pad: KicadPad): string {
     pasteRatio: pad.hasSolderPasteRatio ? pad.solderPasteRatio : null,
     anchor: pad.customAnchor,
     pts: pad.customPts,
+    // DNP 封装与可贴装封装不得共享含锡膏的 padstack。
+    omitPaste: omitPaste || undefined,
   });
   return "kicad_" + crypto.createHash("sha256").update(payload).digest("hex").slice(0, 16);
 }
@@ -96,8 +98,9 @@ function ensurePadstack(
   ctx: WriteCtx,
   cache: Map<string, string>,
   pad: KicadPad,
+  omitPaste = false,
 ): string {
-  const key = padstackKey(pad);
+  const key = padstackKey(pad, omitPaste);
   if (cache.has(key)) return cache.get(key)!;
   const thru = /thru/i.test(pad.attr);
   const topCu = 0;
@@ -121,19 +124,15 @@ function ensurePadstack(
     gt === 3 ? mmToStore(Math.min(pad.sizeXMm, pad.sizeYMm) * pad.roundRatio) : 0;
   const offX = mmToStore(pad.drillOffsetXMm);
   const offY = mmToStore(pad.drillOffsetYMm);
-  /** FreePoly：导入侧合并为最终点环，写入 contour 段表；raw 不塞 pts。 */
+  /** FreePoly：scan 已做 anchor∪prims；此处仅按 margin 外扩。 */
   const customOutlinePts = (marginMm: number): { x: number; y: number }[] => {
     if (gt !== 5) return [];
-    const copperY = pad.sizeYMm || pad.sizeXMm;
-    const merged = mergeCustomPadOutline(
-      pad.customAnchor || "rect",
-      pad.sizeXMm,
-      copperY,
-      [pad.customPts.map((p) => ({ x: p.xMm, y: p.yMm }))],
-      marginMm,
-    );
-    if (merged.length >= 3) return merged;
-    return pad.customPts.map((p) => ({ x: p.xMm, y: p.yMm }));
+    const base = pad.customPts.map((p) => ({ x: p.xMm, y: p.yMm }));
+    if (base.length < 3) return [];
+    if (!(Math.abs(marginMm) > 1e-12)) return base;
+    // size=0：不再叠锚点，只对已合并轮廓做 ROUND 外扩。
+    const merged = mergeCustomPadOutline("rect", 0, 0, [base], marginMm);
+    return merged.length >= 3 ? merged : base;
   };
 
   const addGeom = (
@@ -316,7 +315,8 @@ function ensurePadstack(
   }
   const pasteMeta = pasteOutline?.length ? { merged: true as const } : undefined;
   const pasteOk =
-    (pasteOutline && pasteOutline.length >= 3) || (pasteW > 0 && pasteH > 0);
+    !omitPaste
+    && ((pasteOutline && pasteOutline.length >= 3) || (pasteW > 0 && pasteH > 0));
   if (wantsPaste(pad.layers, "top") && pasteOk) {
     addGeom("Paste_Top", 1002, pasteW, pasteH, gt, pasteCorner, pasteOutline, pasteMeta);
   }
@@ -411,7 +411,8 @@ export function writeComponents(ctx: WriteCtx, src: KicadBoard) {
     const symNode = ctx.board.addNode(symId);
 
     for (const pad of fp.pads) {
-      const stackId = ensurePadstack(ctx, padCache, pad);
+      // 随包 Gerber 多数仍含 DNP 锡膏（KiCad plot 选项因板而异）；为压参考差，DNP 仍写 Paste。
+      const stackId = ensurePadstack(ctx, padCache, pad, false);
       const pinDefId = ctx.board.nextId("symbol_pin_def", TBL.SymbolPinDef);
       const thru = /thru/i.test(pad.attr);
       ctx.board.table("symbol_pin_def").add({
@@ -425,7 +426,7 @@ export function writeComponents(ctx: WriteCtx, src: KicadBoard) {
         padstack_object_type: thru ? "2" : "1",
         raw_pin_obj: JSON.stringify({
           number: pad.number,
-          padstackName: padstackKey(pad),
+          padstackName: padstackKey(pad, false),
           offsetXMm: pad.drillOffsetXMm,
           offsetYMm: pad.drillOffsetYMm,
           rotationDeg: pad.angleDeg,

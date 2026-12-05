@@ -223,19 +223,25 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
     ctx.stats.keepoutWritten++;
   }
 
-  // filled polys → area
+  // filled polys → area（含 Edge.Cuts 上 fill yes 的开槽/切口，须 G36 实心而非描边环）
   for (const poly of src.polys) {
     if (!poly.filled || poly.pts.length < 3) continue;
-    if (/edge\.cuts/i.test(poly.layer)) continue;
-    const layerId = mapKicadLayer(poly.layer, ctx.copper);
+    const onEdge = /edge\.cuts/i.test(poly.layer);
+    const layerId = onEdge
+      ? LAYER.BoardOutline
+      : mapKicadLayer(poly.layer, ctx.copper);
     if (layerId == null) continue;
     const figId = ctx.board.nextId("area_figure", TBL.AreaFigure);
     ctx.board.table("area_figure").add({
       id: figId,
       owner_type: "0",
       obj_type: "2",
-      figure_type: "0",
-      figure_name: poly.isRenderCache ? "kicad_text_render_cache" : "kicad_filled_poly",
+      figure_type: onEdge ? "3" : "0",
+      figure_name: onEdge
+        ? "EdgeCutout"
+        : poly.isRenderCache
+          ? "kicad_text_render_cache"
+          : "kicad_filled_poly",
       geometry_type: "4",
       layer_id: String(layerId),
       source_shape_type: "3",
@@ -255,8 +261,10 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
   // 勿再走 graphic_path 描边环，否则 Mask 成细环 XOR。
   for (const circle of src.circles) {
     if (!circle.filled || !(circle.radiusMm > 0)) continue;
-    if (/edge\.cuts/i.test(circle.layer)) continue;
-    const layerId = mapKicadLayer(circle.layer, ctx.copper);
+    const onEdge = /edge\.cuts/i.test(circle.layer);
+    const layerId = onEdge
+      ? LAYER.BoardOutline
+      : mapKicadLayer(circle.layer, ctx.copper);
     if (layerId == null) continue;
     const figId = ctx.board.nextId("area_figure", TBL.AreaFigure);
     const paintR =
@@ -266,8 +274,8 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
       id: figId,
       owner_type: "0",
       obj_type: "1",
-      figure_type: "0",
-      figure_name: "kicad_filled_circle",
+      figure_type: onEdge ? "3" : "0",
+      figure_name: onEdge ? "EdgeCutoutCircle" : "kicad_filled_circle",
       geometry_type: "2",
       layer_id: String(layerId),
       source_shape_type: "4",

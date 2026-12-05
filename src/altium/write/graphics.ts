@@ -184,6 +184,8 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
       is_italic: text.fmt.italic ? "1" : "",
       is_inverted: text.inverted || text.invertedRect ? "1" : "",
       is_inverted_rect: text.invertedRect ? "1" : "",
+      box_width_mm: String(mmToStore(Math.max(0, text.boxWidthMm || 0))),
+      box_height_mm: String(mmToStore(Math.max(0, text.boxHeightMm || 0))),
       // Mark Altium so Gerber export can avoid KiCad Newstroke/pen clamp.
       properties_json: JSON.stringify({ source: "altium" }),
     });

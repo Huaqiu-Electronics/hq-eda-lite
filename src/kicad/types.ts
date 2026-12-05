@@ -159,6 +159,8 @@ export type KicadFp = {
   angleDeg: number;
   layer: string;
   onBottom: boolean;
+  /** KiCad `(attr … dnp …)`：不贴装。锡膏仍写出以对齐多数随包 Gerber。 */
+  dnp: boolean;
   zoneConnect: number;
   hasSolderMaskMargin: boolean;
   solderMaskMarginMm: number;
