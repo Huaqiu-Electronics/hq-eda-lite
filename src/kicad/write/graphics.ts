@@ -111,8 +111,9 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
 
   for (const circle of board.circles) {
     if (circle.layer.toLowerCase() === "edge.cuts") continue;
-    // 纯填充圆只走 area_figure；带线宽时 fill+stroke，仍写描边环（与 V5 一致）。
-    if (circle.filled && !(circle.widthMm > 0)) continue;
+    // 填充圆（纯 fill 或 fill+stroke）只走 area_figure，按 r+w/2 实心闪烁；
+    // 描边环会在 Mask 上变成细环，与 KiCad 实心圆 XOR（vme F.Mask ≈1.97）。
+    if (circle.filled) continue;
     const layerId = mapKicadLayer(circle.layer, copper);
     if (layerId === undefined || !(circle.radiusMm > 0)) continue;
     // 与 V5 KicadGfxWrite 一致：origin = 圆心；width/height = 直径。

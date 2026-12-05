@@ -206,6 +206,12 @@ export interface GerbvImage {
       inverted?: boolean;
       /** 先本地 X 镜像再旋转（阴文 knockout AABB 须用此序） */
       mirrorX?: boolean;
+      /** Hershey 字体名：futural / newstroke */
+      strokeFont?: string;
+      /** 等宽字盒 advance（mm/字）；Altium Stroke 用，KiCad 勿设 */
+      fixedAdvance?: number;
+      /** altium=关 KiCad stroke fudge；默认 kicad */
+      layout?: "altium" | "kicad";
     }
   ): GerbvImage;
   /**

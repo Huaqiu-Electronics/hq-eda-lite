@@ -1,5 +1,11 @@
 import type { AltiumBoard, AltiumLine, AltiumPt } from "../types.js";
-import { LayerType, mapAltiumLayerId, mmToStore } from "../layers.js";
+import { AltiumFontType, AltiumStrokeFont } from "../types.js";
+import {
+  isAltiumCopperLayer,
+  LayerType,
+  mapAltiumLayerId,
+  mmToStore,
+} from "../layers.js";
 import { TableId, WriteCtx } from "./context.js";
 
 const SOURCE_LINE = 2;
@@ -111,10 +117,49 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
   }
 
   for (const text of src.texts) {
+    // Comment/Designator follow NAMEON/COMMENTON (Comment off by default), same as V5.
+    if (text.isComment || text.isDesignator) {
+      let nameOn = true;
+      let commentOn = false;
+      if (text.compIndex >= 0 && text.compIndex < src.comps.length) {
+        nameOn = src.comps[text.compIndex]!.nameOn;
+        commentOn = src.comps[text.compIndex]!.commentOn;
+      }
+      if (text.isComment && !commentOn) continue;
+      if (text.isDesignator && !nameOn) continue;
+    }
+    if (text.fmt.fontType === AltiumFontType.Barcode) continue;
     const layerId = mapAltiumLayerId(text.altiumLayer, copper);
     if (layerId == null) continue;
     const labelId = ctx.board.nextId("graphic_label", TableId.GraphicLabel);
     const fsz = mmToStore(text.heightMm > 0 ? text.heightMm : 1);
+    const isTtf = text.fmt.fontType === AltiumFontType.TrueType;
+    let strokeFont = "";
+    if (text.fmt.fontType === AltiumFontType.Stroke) {
+      switch (text.fmt.strokeFont as AltiumStrokeFont) {
+        case AltiumStrokeFont.SansSerif:
+          strokeFont = "sansserif";
+          break;
+        case AltiumStrokeFont.Serif:
+          strokeFont = "serif";
+          break;
+        default:
+          strokeFont = "default";
+          break;
+      }
+    }
+    const fontTypeName = isTtf
+      ? "truetype"
+      : text.fmt.fontType === AltiumFontType.Stroke
+        ? "stroke"
+        : "";
+    const align = text.textAlign || "left";
+    const baseline = text.textBaseline || "bottom";
+    const originType =
+      text.originType ||
+      `${baseline === "middle" ? "middle" : baseline}_${
+        align === "center" ? "center" : align === "right" ? "right" : "left"
+      }`;
     ctx.board.table("graphic_label").add({
       id: labelId,
       layer_id: String(layerId),
@@ -125,11 +170,22 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
       text_height_mm: String(fsz),
       rotation_deg: String(text.angleDeg),
       is_mirrored: text.mirrored ? "1" : "0",
-      font_family: text.fontFamily || "",
-      text_align: text.textAlign || "",
-      text_baseline: text.textBaseline || "",
+      font_family: text.fontFamily || (isTtf ? "Arial" : ""),
+      font_type: fontTypeName,
+      stroke_font: strokeFont,
+      stroke_width_mm: String(mmToStore(Math.max(0, text.fmt.strokeWidthMm))),
+      is_use_ttfonts: isTtf ? "1" : "",
+      text_align: align,
+      text_baseline: baseline,
+      origin_type: originType,
       is_designator: text.isDesignator ? "1" : "0",
       is_comment: text.isComment ? "1" : "0",
+      is_bold: text.fmt.bold ? "1" : "",
+      is_italic: text.fmt.italic ? "1" : "",
+      is_inverted: text.inverted || text.invertedRect ? "1" : "",
+      is_inverted_rect: text.invertedRect ? "1" : "",
+      // Mark Altium so Gerber export can avoid KiCad Newstroke/pen clamp.
+      properties_json: JSON.stringify({ source: "altium" }),
     });
     const parent =
       text.compIndex >= 0 && text.compIndex < src.comps.length
@@ -166,8 +222,31 @@ export function writeBoardOutline(ctx: WriteCtx, src: AltiumBoard): void {
   const outlineLayer = LayerType.Outline;
   const cutouts = src.regions.filter((r) => r.boardCutout && r.pts.length >= 3);
   if (cutouts.length) {
-    for (const region of cutouts) {
-      writeAreaRing(ctx, region.pts, outlineLayer, "board_cutout");
+    // Altium Profile：最大环=外框细描边；其余 boardCutout=挖槽填充（G36）。
+    let maxArea = -1;
+    let maxIdx = 0;
+    for (let i = 0; i < cutouts.length; i++) {
+      const pts = cutouts[i]!.pts;
+      let minX = pts[0]!.xMm, maxX = minX, minY = pts[0]!.yMm, maxY = minY;
+      for (const p of pts) {
+        minX = Math.min(minX, p.xMm);
+        maxX = Math.max(maxX, p.xMm);
+        minY = Math.min(minY, p.yMm);
+        maxY = Math.max(maxY, p.yMm);
+      }
+      const area = (maxX - minX) * (maxY - minY);
+      if (area > maxArea) {
+        maxArea = area;
+        maxIdx = i;
+      }
+    }
+    for (let i = 0; i < cutouts.length; i++) {
+      const region = cutouts[i]!;
+      const isOuter = i === maxIdx;
+      writeAreaRing(ctx, region.pts, outlineLayer, isOuter ? "board_outline" : "board_cutout", {
+        figureType: isOuter ? 3 : 0,
+        isFilled: !isOuter,
+      });
       ctx.stats.outlineWritten++;
     }
     return;
@@ -178,6 +257,47 @@ export function writeBoardOutline(ctx: WriteCtx, src: AltiumBoard): void {
       writeLine(ctx, line.x1Mm, line.y1Mm, line.x2Mm, line.y2Mm, line.widthMm, outlineLayer);
     }
     ctx.stats.outlineWritten = lines.length;
+  }
+}
+
+function closeRing(pts: AltiumPt[]): AltiumPt[] {
+  let ring = pts;
+  if (ring.length >= 2) {
+    const a = ring[0]!;
+    const b = ring[ring.length - 1]!;
+    if (Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm) < 1e-6) ring = ring.slice(0, -1);
+  }
+  return ring.length >= 3 ? ring : [];
+}
+
+function writeContourSegments(
+  ctx: WriteCtx,
+  figNode: string,
+  contourId: string,
+  ring: AltiumPt[],
+): void {
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i]!;
+    const b = ring[(i + 1) % ring.length]!;
+    const sid = ctx.board.nextId("area_figure_segment", TableId.AreaFigureSegment);
+    const row: Record<string, string> = {
+      id: sid,
+      contour_id: contourId,
+      seq_no: String(i),
+      segment_type: b.isArc ? "2" : "1",
+      x1: String(mmToStore(a.xMm)),
+      y1: String(mmToStore(a.yMm)),
+      x2: String(mmToStore(b.xMm)),
+      y2: String(mmToStore(b.yMm)),
+    };
+    if (b.isArc) {
+      row.cx = String(mmToStore(b.cxMm));
+      row.cy = String(mmToStore(b.cyMm));
+      row.radius = String(mmToStore(b.radiusMm));
+      row.clockwise = b.clockwise ? "1" : "0";
+    }
+    ctx.board.table("area_figure_segment").add(row);
+    ctx.board.addNode(sid, figNode);
   }
 }
 
@@ -192,14 +312,10 @@ function writeAreaRing(
     cornerUsage?: string;
     parent?: string;
     isFilled?: boolean;
+    holes?: AltiumPt[][];
   },
 ): string | undefined {
-  let ring = pts;
-  if (ring.length >= 2) {
-    const a = ring[0]!;
-    const b = ring[ring.length - 1]!;
-    if (Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm) < 1e-6) ring = ring.slice(0, -1);
-  }
+  const ring = closeRing(pts);
   if (ring.length < 3) return undefined;
   const figId = ctx.board.nextId("area_figure", TableId.AreaFigure);
   const xs = ring.map((p) => p.xMm);
@@ -232,28 +348,21 @@ function writeAreaRing(
     seq_no: "0",
   });
   ctx.board.addNode(cid, figNode);
-  for (let i = 0; i < ring.length; i++) {
-    const a = ring[i]!;
-    const b = ring[(i + 1) % ring.length]!;
-    const sid = ctx.board.nextId("area_figure_segment", TableId.AreaFigureSegment);
-    const row: Record<string, string> = {
-      id: sid,
-      contour_id: cid,
-      seq_no: String(i),
-      segment_type: b.isArc ? "2" : "1",
-      x1: String(mmToStore(a.xMm)),
-      y1: String(mmToStore(a.yMm)),
-      x2: String(mmToStore(b.xMm)),
-      y2: String(mmToStore(b.yMm)),
-    };
-    if (b.isArc) {
-      row.cx = String(mmToStore(b.cxMm));
-      row.cy = String(mmToStore(b.cyMm));
-      row.radius = String(mmToStore(b.radiusMm));
-      row.clockwise = b.clockwise ? "1" : "0";
-    }
-    ctx.board.table("area_figure_segment").add(row);
-    ctx.board.addNode(sid, figNode);
+  writeContourSegments(ctx, figNode, cid, ring);
+  let holeSeq = 0;
+  for (const holePts of opts?.holes || []) {
+    const hole = closeRing(holePts);
+    if (hole.length < 3) continue;
+    holeSeq++;
+    const hid = ctx.board.nextId("area_figure_contour", TableId.AreaFigureContour);
+    ctx.board.table("area_figure_contour").add({
+      id: hid,
+      area_figure_id: figId,
+      contour_type: "2",
+      seq_no: String(holeSeq),
+    });
+    ctx.board.addNode(hid, figNode);
+    writeContourSegments(ctx, figNode, hid, hole);
   }
   return figId;
 }
@@ -302,27 +411,77 @@ export function writeBodies(ctx: WriteCtx, src: AltiumBoard): void {
   }
 }
 
+/** Keepouts + non-copper free regions + fills → area_figure (mirrors AltiumGfxWrite). */
 export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
   const copper = ctx.copper;
-  for (const region of src.regions) {
-    if (!region.keepout || region.boardCutout) continue;
-    const layerId =
-      mapAltiumLayerId(region.altiumLayer, copper) ?? LayerType.Keepout1;
-    writeAreaRing(ctx, region.pts, layerId, region.name || "keepout");
-    ctx.stats.keepoutWritten++;
+  for (let i = 0; i < src.regions.length; i++) {
+    const region = src.regions[i]!;
+    if (region.pts.length < 3) continue;
+    // Copper islands/outlines go through writeCopper, not solid area_figure.
+    if (!region.keepout && !region.boardCutout && isAltiumCopperLayer(region.altiumLayer)) {
+      continue;
+    }
+    // Board cutouts already written as outline stroke in writeBoardOutline.
+    if (region.boardCutout) continue;
+
+    let layerId: number | null = null;
+    let figureType = 0;
+    let name = region.name || `altium_region_${i}`;
+    if (region.keepout) {
+      layerId = mapAltiumLayerId(region.altiumLayer, copper) ?? LayerType.Keepout1;
+      figureType = 2;
+      name = region.name || "keepout";
+      ctx.stats.keepoutWritten++;
+    } else {
+      layerId = mapAltiumLayerId(region.altiumLayer, copper);
+      if (layerId == null) continue;
+      ctx.stats.areaWritten = (ctx.stats.areaWritten || 0) + 1;
+    }
+    writeAreaRing(ctx, region.pts, layerId, name, {
+      figureType,
+      isFilled: true,
+      holes: region.holes,
+    });
   }
-  for (const fill of src.fills) {
-    if (!fill.keepout) continue;
-    const layerId =
-      mapAltiumLayerId(fill.altiumLayer, copper) ?? LayerType.Keepout1;
-    writeLine(
-      ctx,
-      fill.x1Mm,
-      fill.y1Mm,
-      fill.x2Mm,
-      fill.y2Mm,
-      0.15,
-      layerId,
-    );
+
+  for (let i = 0; i < src.fills.length; i++) {
+    const fill = src.fills[i]!;
+    let layerId: number | null;
+    let figureType = 0;
+    if (fill.keepout) {
+      layerId = mapAltiumLayerId(fill.altiumLayer, copper) ?? LayerType.Keepout1;
+      figureType = 2;
+      ctx.stats.keepoutWritten++;
+    } else {
+      layerId = mapAltiumLayerId(fill.altiumLayer, copper);
+      if (layerId == null) continue;
+      ctx.stats.filledWritten = (ctx.stats.filledWritten || 0) + 1;
+    }
+    // Rotated rectangle corners (AltiumFill angle).
+    const cx = 0.5 * (fill.x1Mm + fill.x2Mm);
+    const cy = 0.5 * (fill.y1Mm + fill.y2Mm);
+    const rad = (fill.angleDeg * Math.PI) / 180;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    const xs = [fill.x1Mm, fill.x2Mm, fill.x2Mm, fill.x1Mm];
+    const ys = [fill.y1Mm, fill.y1Mm, fill.y2Mm, fill.y2Mm];
+    const corners: AltiumPt[] = [];
+    for (let k = 0; k < 4; k++) {
+      const dx = xs[k]! - cx;
+      const dy = ys[k]! - cy;
+      corners.push({
+        xMm: cx + dx * c - dy * s,
+        yMm: cy + dx * s + dy * c,
+        isArc: false,
+        cxMm: 0,
+        cyMm: 0,
+        radiusMm: 0,
+        clockwise: false,
+      });
+    }
+    writeAreaRing(ctx, corners, layerId, `altium_fill_${i}`, {
+      figureType,
+      isFilled: true,
+    });
   }
 }

@@ -47,6 +47,8 @@ const SILK_LAYER_TOP = 1004;
 const SILK_LAYER_BOTTOM = 1005;
 const MASK_LAYER_TOP = 1000;
 const MASK_LAYER_BOTTOM = 1001;
+const PASTE_LAYER_TOP = 1002;
+const PASTE_LAYER_BOTTOM = 1003;
 
 /**
  * KiCad useauxorigin + aux_axis_origin → Image 绘图原点。
@@ -476,16 +478,17 @@ function fillRegionWithHoles(
   img: GerbvImage,
   outer: Polyline | null,
   holes: Polyline[],
-  strokeOnly: boolean
+  strokeOnly: boolean,
+  strokeMm = 0.1
 ) {
   if (!outer || outer.xs.length < 2) return;
   if (strokeOnly) {
-    strokePoly(img, outer.xs, outer.ys, 0.1);
-    for (const h of holes) strokePoly(img, h.xs, h.ys, 0.1);
+    strokePoly(img, outer.xs, outer.ys, strokeMm);
+    for (const h of holes) strokePoly(img, h.xs, h.ys, strokeMm);
     return;
   }
   if (typeof img.createPolygon !== "function") {
-    strokePoly(img, outer.xs, outer.ys, 0.1);
+    strokePoly(img, outer.xs, outer.ys, strokeMm);
     return;
   }
   const poly = img.createPolygon(dbuMm(outer.xs[0]), dbuMm(outer.ys[0]));
@@ -537,12 +540,13 @@ function fillRegionWithHoleSegs(
   img: GerbvImage,
   outerSegs: SegInput[],
   holeSegLists: SegInput[][],
-  strokeOnly: boolean
+  strokeOnly: boolean,
+  strokeMm = 0.1
 ) {
   if (!outerSegs.length) return;
   if (strokeOnly) {
-    strokeSegs(img, outerSegs, 0.1);
-    for (const hs of holeSegLists) strokeSegs(img, hs, 0.1);
+    strokeSegs(img, outerSegs, strokeMm);
+    for (const hs of holeSegLists) strokeSegs(img, hs, strokeMm);
     return;
   }
   // 铜皮快路径：直接 RS-274X，避免 nets / createHole
@@ -555,7 +559,7 @@ function fillRegionWithHoleSegs(
     return;
   }
   if (typeof img.createPolygon !== "function") {
-    strokeSegs(img, outerSegs, 0.1);
+    strokeSegs(img, outerSegs, strokeMm);
     return;
   }
   const first = outerSegs[0];
@@ -1508,6 +1512,9 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         Number(c.radius) >= 0,
     );
     const fromAltium = altiumPadstacks.has(String(def?.padstack_def_id || ""));
+    const copperPad = pads.find((c) =>
+      copperOrder.includes(normalizeCopperLayerId(c.layer)),
+    );
     for (const p of pads) {
       // 焊盘外径≤钻孔：无环形铜（KiCad 不画铜）；阻焊/锡膏开窗仍保留。
       const layerKey = normalizeCopperLayerId(p.layer);
@@ -1519,9 +1526,36 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       ) {
         continue;
       }
+      // Altium：通孔不进锡膏（AD Paste Gerber ≈ SMD 数）；KiCad 由 pad.layers 决定，勿改。
+      const lid = Number(p.layer);
+      if (
+        fromAltium &&
+        hole > 0 &&
+        (lid === PASTE_LAYER_TOP || lid === PASTE_LAYER_BOTTOM)
+      ) {
+        continue;
+      }
+      let flash = p;
+      // Altium 旧 hqpcbx 阻焊常与铜同尺寸；Gerber 需板级 SolderMaskExpansion（常见 0.065mm）。
+      // 已外扩的 pad_geometry（mask>copper）不再叠加。KiCad 路径不动。
+      if (
+        fromAltium &&
+        (lid === MASK_LAYER_TOP || lid === MASK_LAYER_BOTTOM) &&
+        copperPad &&
+        Math.abs(p.w - copperPad.w) < 500 &&
+        Math.abs(p.h - copperPad.h) < 500
+      ) {
+        const expDbu = 0.065 * MM_TO_DBU;
+        flash = {
+          ...p,
+          w: p.w + 2 * expDbu,
+          h: p.h + 2 * expDbu,
+          radius: p.radius > 0 ? p.radius + expDbu : p.radius,
+        };
+      }
       flashPadOntoImage(
-        ensure(Number(p.layer)),
-        p,
+        ensure(lid),
+        flash,
         false,
         copperRoundRect,
       );
@@ -1731,12 +1765,39 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   ) => {
     if (!(diamMm > 0)) return;
     const wMm = Math.max(0.01, widthMm);
-    // addCircleRing 的 d 为外径（中径 = d/2 - w/2）；几何圆直径 diam → 外径 diam+w
-    if (typeof img.addCircleRing === "function") {
-      img.addCircleRing(dbuMm(ox), dbuMm(oy), diamMm + wMm, wMm);
+    // ox/oy 为 store DBU；diam/width 为 mm（与 pathMeta 一致）。
+    const rDbu = diamMm * MM_TO_DBU * 0.5;
+    // KiCad：两段 G02 半圆弧 + 线宽光圈（勿 64 边形描边，丝印会积出细缝 XOR）。
+    const addArc = (img as unknown as { addArc?: Function }).addArc;
+    if (typeof addArc === "function" && rDbu > 1e-3) {
+      const xR = ox + rDbu;
+      const xL = ox - rDbu;
+      // width 与 strokeSegs/addArc 其它调用一致：已是 mm，勿再 dbuMm。
+      addArc.call(
+        img,
+        dbuMm(ox),
+        dbuMm(oy),
+        dbuMm(xR),
+        dbuMm(oy),
+        dbuMm(xL),
+        dbuMm(oy),
+        wMm,
+        true,
+      );
+      addArc.call(
+        img,
+        dbuMm(ox),
+        dbuMm(oy),
+        dbuMm(xL),
+        dbuMm(oy),
+        dbuMm(xR),
+        dbuMm(oy),
+        wMm,
+        true,
+      );
       return;
     }
-    const poly = circlePoly(ox, oy, (diamMm * MM_TO_DBU) * 0.5, 64);
+    const poly = circlePoly(ox, oy, rDbu, 64);
     strokePoly(img, poly.xs, poly.ys, widthMm);
   };
   for (const [pid, m] of pathMeta) {
@@ -1895,7 +1956,20 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
           ? fig.layer_id
           : 3000;
     const img = ensure(lid);
-    const strokeOnly = !fig.is_filled || fig.figure_type === 3;
+    let strokeOnly = !fig.is_filled || fig.figure_type === 3;
+    let strokeMm = 0.1;
+    // Altium Profile：外框细描边(0.0254) + 内部挖槽 G36 填充。V5/Lite 常把两者都标成
+    // figure_type=3；按包围盒区分，避免整板填充 XOR 或挖槽只剩描边。
+    if (lid === 3000) {
+      const areaMm =
+        (Math.abs(fig.width) / MM_TO_DBU) * (Math.abs(fig.height) / MM_TO_DBU);
+      if (areaMm > 5000) {
+        strokeOnly = true;
+        strokeMm = 0.0254;
+      } else {
+        strokeOnly = false;
+      }
+    }
     const list = (contoursByFig.get(figId) || []).slice().sort((a, b) => a.seq - b.seq);
 
     if (list.length) {
@@ -1908,9 +1982,9 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         else outers.push(segs);
       }
       if (outers.length) {
-        fillRegionWithHoleSegs(img, outers[0], holes, strokeOnly);
+        fillRegionWithHoleSegs(img, outers[0], holes, strokeOnly, strokeMm);
         for (let i = 1; i < outers.length; i++) {
-          fillRegionWithHoleSegs(img, outers[i], [], strokeOnly);
+          fillRegionWithHoleSegs(img, outers[i], [], strokeOnly, strokeMm);
         }
         emittedFigs.add(figId);
         continue;
@@ -2006,8 +2080,9 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     let charWidthMm = 0;
     /** KiCad justify mirror：导入常把镜像收成 +180° 且 is_mirrored=0，需还原真镜像 */
     let kicadMirror = false;
+    let props: Record<string, unknown> | null = null;
     try {
-      const props = JSON.parse(String(row.properties_json || "{}"));
+      props = JSON.parse(String(row.properties_json || "{}"));
       if (props && Number(props.thicknessMm) > 0) {
         strokeMm = strokeMm > 0 ? strokeMm : Number(props.thicknessMm);
       }
@@ -2016,12 +2091,31 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       }
       if (props && props.kicadMirror === true) kicadMirror = true;
     } catch (_) {}
-    if (!(strokeMm > 0)) strokeMm = heightMm * 0.12;
+    // KiCad labels always carry thicknessMm+charWidthMm (or kicad* flags).
+    // Altium: properties.source==="altium" or font_type set without KiCad props.
+    const isKicadLabel =
+      !!props &&
+      (props.kicadMirror === true ||
+        props.kicadMultiline === true ||
+        (Number(props.thicknessMm) > 0 && Number(props.charWidthMm) > 0));
+    const fontTypeRaw = String(row.font_type || "").toLowerCase();
+    const isAltiumLabel =
+      !isKicadLabel &&
+      (props?.source === "altium" ||
+        fontTypeRaw === "stroke" ||
+        fontTypeRaw.includes("true") ||
+        fontTypeRaw === "truetype");
+
+    if (!(strokeMm > 0)) {
+      // Altium stroke default ≈ 0.15–0.2 of height; KiCad keeps prior 0.12.
+      strokeMm = heightMm * (isAltiumLabel ? 0.15 : 0.12);
+    }
     if (!(charWidthMm > 0)) charWidthMm = heightMm;
     // KiCad EDA_TEXT::GetEffectiveTextPenWidth → ClampTextPenSize(..., strict=false)：
     // maxPen = 0.25 * min(|size.x|, |size.y|)。字粗 pen 超过字号 1/4 时 Gerber 会夹紧
     // （如 size 1.524×1.016、thickness 0.3048 → 0.254），导出需同口径。
-    {
+    // Altium 不夹：用 Texts6 笔宽原样，避免字重被压扁。
+    if (!isAltiumLabel) {
       const minGlyph = Math.min(Math.abs(heightMm), Math.abs(charWidthMm));
       if (minGlyph > 0) {
         const maxPen = 0.25 * minGlyph;
@@ -2045,6 +2139,9 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     else if (baseline.includes("bottom")) valign = "bottom";
     else if (baseline.includes("center") || baseline.includes("middle"))
       valign = "center";
+    // Altium Stroke bottom-left ≈ 字盒底/基线；走 layout=altium，勿套 KiCad 1.17 fudge。
+    // 仍把 bottom 映射成 baseline，避免 Hershey descent 把整串抬高。
+    if (isAltiumLabel && valign === "bottom") valign = "baseline";
 
     const gapMm = mm(cellNum(row, "line_gap"));
     const lineGap =
@@ -2071,6 +2168,11 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       fontFile?: string;
       inverted?: boolean;
       mirrorX?: boolean;
+      strokeFont?: string;
+      /** Altium Stroke 等宽字盒（mm/字）；KiCad 不设 */
+      fixedAdvance?: number;
+      /** 关闭 KiCad stroke fudge；仅 Altium */
+      layout?: "altium" | "kicad";
     } = {
       height: heightMm,
       charWidth: charWidthMm,
@@ -2098,6 +2200,18 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         );
       }
       textOpts.fontFile = fontFile;
+    } else if (isAltiumLabel) {
+      // Altium Stroke* → Hershey Futural 字形 + 等宽字距（≈0.82×H）；
+      // KiCad 仍走默认 Newstroke + 字形 advance，互不影响。
+      const sf = String(row.stroke_font || row.font_family || "").toLowerCase();
+      textOpts.strokeFont =
+        sf.includes("serif") && !sf.includes("sans") ? "newstroke" : "futural";
+      textOpts.layout = "altium";
+      // AD001 StrokeSans 实测字盒宽 ≈ 0.82×height（串宽/字数对 Gerber 对齐）。
+      const cell = heightMm * 0.82;
+      textOpts.fixedAdvance = cell;
+      // Futural 平均 advance≈0.44×H；横轴拉满字盒，减轻「字距对、笔画偏瘦」的 XOR。
+      textOpts.charWidth = cell / 0.44;
     }
 
     if (mirrored && textOpts.inverted) {

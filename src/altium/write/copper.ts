@@ -42,9 +42,77 @@ function writeRingSegments(
   }
 }
 
+/** Outer contour_type=1 (seq 0) + holes contour_type=2 (seq 1..); mirrors CopperDtoWrite::shape. */
+function writeRegionRings(
+  ctx: WriteCtx,
+  pourNode: string,
+  regionId: string,
+  outline: AltiumPt[],
+  holes: AltiumPt[][],
+): void {
+  const { edit } = ctx;
+  const contourId = edit.nextId("copper_pour_contour", TableId.CopperPourContour);
+  edit.table("copper_pour_contour").add({
+    id: contourId,
+    region_id: regionId,
+    contour_type: "1",
+    seq_no: "0",
+    is_closed: "1",
+  });
+  edit.addNode(contourId, pourNode);
+  writeRingSegments(ctx, outline, contourId);
+
+  let holeSeq = 0;
+  for (const holePts of holes) {
+    const hole = closedPts(holePts);
+    if (hole.length < 3) continue;
+    holeSeq++;
+    const holeContourId = edit.nextId("copper_pour_contour", TableId.CopperPourContour);
+    edit.table("copper_pour_contour").add({
+      id: holeContourId,
+      region_id: regionId,
+      contour_type: "2",
+      seq_no: String(holeSeq),
+      is_closed: "1",
+    });
+    edit.addNode(holeContourId, pourNode);
+    writeRingSegments(ctx, hole, holeContourId);
+  }
+}
+
+function writeActualIsland(
+  ctx: WriteCtx,
+  pourNode: string,
+  pourId: string,
+  seqNo: number,
+  outline: AltiumPt[],
+  holes: AltiumPt[][],
+  origin: string,
+): void {
+  const { edit } = ctx;
+  const fGeomId = edit.nextId("copper_pour_geometry", TableId.CopperPourGeometry);
+  edit.table("copper_pour_geometry").add({
+    id: fGeomId,
+    pour_id: pourId,
+    geom_role: "ACTUAL",
+    fill_state: "2",
+    origin,
+  });
+  edit.addNode(fGeomId, pourNode);
+  const fRegionId = edit.nextId("copper_pour_region", TableId.CopperPourRegion);
+  edit.table("copper_pour_region").add({
+    id: fRegionId,
+    seq_no: String(seqNo),
+    geometry_id: fGeomId,
+  });
+  edit.addNode(fRegionId, pourNode);
+  writeRegionRings(ctx, pourNode, fRegionId, outline, holes);
+}
+
 export function writeCopper(ctx: WriteCtx): void {
   const { src: board, edit, copper, nets, stats } = ctx;
   let pourWritten = 0;
+  let holeContours = 0;
 
   for (let polyIndex = 0; polyIndex < board.polys.length; polyIndex++) {
     const poly = board.polys[polyIndex]!;
@@ -107,48 +175,16 @@ export function writeCopper(ctx: WriteCtx): void {
       geometry_id: geomId,
     });
     edit.addNode(regionId, pourNode);
-    const contourId = edit.nextId("copper_pour_contour", TableId.CopperPourContour);
-    edit.table("copper_pour_contour").add({
-      id: contourId,
-      region_id: regionId,
-      contour_type: "1",
-      seq_no: "0",
-      is_closed: "1",
-    });
-    edit.addNode(contourId, pourNode);
-    writeRingSegments(ctx, outline, contourId);
+    writeRegionRings(ctx, pourNode, regionId, outline, poly.holes);
+    holeContours += poly.holes.filter((h) => closedPts(h).length >= 3).length;
 
     let islandSeq = 0;
     for (const island of poly.islands) {
       const ring = closedPts(island.pts);
       if (ring.length < 3) continue;
       islandSeq++;
-      const fGeomId = edit.nextId("copper_pour_geometry", TableId.CopperPourGeometry);
-      edit.table("copper_pour_geometry").add({
-        id: fGeomId,
-        pour_id: pourId,
-        geom_role: "ACTUAL",
-        fill_state: "2",
-        origin: "altium_island",
-      });
-      edit.addNode(fGeomId, pourNode);
-      const fRegionId = edit.nextId("copper_pour_region", TableId.CopperPourRegion);
-      edit.table("copper_pour_region").add({
-        id: fRegionId,
-        seq_no: String(islandSeq),
-        geometry_id: fGeomId,
-      });
-      edit.addNode(fRegionId, pourNode);
-      const fContourId = edit.nextId("copper_pour_contour", TableId.CopperPourContour);
-      edit.table("copper_pour_contour").add({
-        id: fContourId,
-        region_id: fRegionId,
-        contour_type: "1",
-        seq_no: "0",
-        is_closed: "1",
-      });
-      edit.addNode(fContourId, pourNode);
-      writeRingSegments(ctx, ring, fContourId);
+      writeActualIsland(ctx, pourNode, pourId, islandSeq, ring, island.holes, "altium_island");
+      holeContours += island.holes.filter((h) => closedPts(h).length >= 3).length;
     }
     pourWritten++;
   }
@@ -191,19 +227,15 @@ export function writeCopper(ctx: WriteCtx): void {
     const regionId = edit.nextId("copper_pour_region", TableId.CopperPourRegion);
     edit.table("copper_pour_region").add({ id: regionId, seq_no: "0", geometry_id: geomId });
     edit.addNode(regionId, pourNode);
-    const contourId = edit.nextId("copper_pour_contour", TableId.CopperPourContour);
-    edit.table("copper_pour_contour").add({
-      id: contourId,
-      region_id: regionId,
-      contour_type: "1",
-      seq_no: "0",
-      is_closed: "1",
-    });
-    edit.addNode(contourId, pourNode);
-    writeRingSegments(ctx, outline, contourId);
+    writeRegionRings(ctx, pourNode, regionId, outline, region.holes);
+    holeContours += region.holes.filter((h) => closedPts(h).length >= 3).length;
+    // C++ append(base,{base}): free copper must publish ACTUAL or Gerber skips BASE
+    // when any other pour already has ACTUAL geometry.
+    writeActualIsland(ctx, pourNode, pourId, 1, outline, region.holes, "altium_region");
+    holeContours += region.holes.filter((h) => closedPts(h).length >= 3).length;
     pourWritten++;
   }
 
   stats.pourWritten = pourWritten;
-  stats.notes.push(`铜区 pours: ${pourWritten}`);
+  stats.notes.push(`铜区 pours: ${pourWritten}，孔环: ${holeContours}`);
 }

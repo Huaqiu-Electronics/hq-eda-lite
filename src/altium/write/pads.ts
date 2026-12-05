@@ -1,6 +1,29 @@
-import type { AltiumBoard, AltiumComp, AltiumPad } from "../types.js";
+import type { AltiumBoard, AltiumComp, AltiumPad, AltiumRule } from "../types.js";
 import { LayerType, mmToStore } from "../layers.js";
 import { TableId, WriteCtx, resolveNetName } from "./context.js";
+
+function ruleExpandMm(rules: AltiumRule[], kind: string, preferName: string): number {
+  let byName: AltiumRule | undefined;
+  let byAll: AltiumRule | undefined;
+  let allPri = -1;
+  const want = kind.toUpperCase();
+  for (const rule of rules) {
+    if (rule.kind.toUpperCase() !== want || !rule.enabled) continue;
+    if (rule.name.toLowerCase() === preferName.toLowerCase()) byName = rule;
+    if (rule.scopeAll && rule.priority >= allPri) {
+      allPri = rule.priority;
+      byAll = rule;
+    }
+  }
+  const pick = byName ?? byAll;
+  return pick ? pick.gapMm : 0;
+}
+
+/** Pad-level expansion; <0 means follow board SolderMaskExpansion / PasteMaskExpansion. */
+function padExpandMm(padValue: number, rules: AltiumRule[], kind: string, preferName: string): number {
+  if (padValue >= 0) return padValue;
+  return ruleExpandMm(rules, kind, preferName);
+}
 
 function stackKey(pad: AltiumPad): string {
   const shapeTag = pad.isCircle
@@ -50,7 +73,8 @@ function appendPadGeom(
     id: gid,
     layer_scope: scope,
     layer_id: String(layerId),
-    pad_use_type: expandMm === 0 ? "1" : "2",
+    // pinGeometry 只消费 pad_use_type=1；阻焊/锡膏外扩后仍须为 1，否则 Gerber 无开窗。
+    pad_use_type: "1",
     geometry_type: String(gtype),
     shape_class: shapeClass,
     width_mm: String(w),
@@ -103,14 +127,32 @@ function ensureStack(
 
   const maskScopeTop = "Solder_Top";
   const maskScopeBot = "Solder_Bottom";
+  const maskExp = padExpandMm(
+    pad.solderExpMm,
+    ctx.src.rules,
+    "SOLDERMASKEXPANSION",
+    "SolderMaskExpansion",
+  );
+  const pasteExp = padExpandMm(
+    pad.pasteExpMm,
+    ctx.src.rules,
+    "PASTEMASKEXPANSION",
+    "PasteMaskExpansion",
+  );
+  // Altium paste Gerber is SMD-only (AD001 Top Paste flashes ≈ SMD count).
+  // Thru-hole pads get mask but not paste — matches KiCad wantsPaste(layers).
   if (onBottom) {
-    appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, 0);
-    appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskBottom, "Paste_Bottom", 0);
+    appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, maskExp);
+    if (!pad.thruHole) {
+      appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskBottom, "Paste_Bottom", pasteExp);
+    }
   } else {
-    appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskTop, maskScopeTop, 0);
-    appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskTop, "Paste_Top", 0);
+    appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskTop, maskScopeTop, maskExp);
+    if (!pad.thruHole) {
+      appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskTop, "Paste_Top", pasteExp);
+    }
     if (pad.thruHole) {
-      appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, 0);
+      appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, maskExp);
     }
   }
 

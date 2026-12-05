@@ -220,17 +220,18 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
     ctx.stats.filledWritten++;
   }
 
-  // 填充圆：参数化直径（geometry_type=2），与 V5 KicadAreaWrite 一致。
-  // 带线宽的 fill+stroke 只走 graphic_path（KiCad 弧线实心圆）；再写 area_figure
-  // 会叠一层几何直径 G36，与描边外径 XOR（jetson Silk 圆 diam=0.1 / C=0.125）。
+  // 填充圆：参数化直径（geometry_type=2）。
+  // KiCad fill+stroke：实心圆半径 = r + stroke/2（Gerber 厚笔半圆弧同效）；
+  // 勿再走 graphic_path 描边环，否则 Mask 成细环 XOR。
   for (const circle of src.circles) {
     if (!circle.filled || !(circle.radiusMm > 0)) continue;
-    if (circle.widthMm > 0) continue;
     if (/edge\.cuts/i.test(circle.layer)) continue;
     const layerId = mapKicadLayer(circle.layer, ctx.copper);
     if (layerId == null) continue;
     const figId = ctx.board.nextId("area_figure", TBL.AreaFigure);
-    const dia = mmToStore(circle.radiusMm * 2);
+    const paintR =
+      circle.radiusMm + (circle.widthMm > 0 ? circle.widthMm * 0.5 : 0);
+    const dia = mmToStore(paintR * 2);
     ctx.board.table("area_figure").add({
       id: figId,
       owner_type: "0",
