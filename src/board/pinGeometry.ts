@@ -1,16 +1,17 @@
 import { storedOutline } from "./padOutline";
+import { loadPadGeometryOuterRings } from "./padContour";
 import type { Row } from "./boardEdit";
 import { pinOwners, worldPinAngle } from "./objectViews";
 import { conductorLayers, copperSpan, mirroredLayers, normalizeCopperLayerId } from "./layerSpan";
 
 type Project = { rows(name: string): Row[] };
 
-/** geometry_type：1=rect 2=circle 3=oval 4=rounded_rectangle 5=custom */
+/** geometry_type：与 kicad/altium write 一致 — 1=rect 2=circle 3=roundrect 4=oval 5=custom */
 const GEOM_TYPE_SHAPES: Record<number, string> = {
   1: "rect",
   2: "circle",
-  3: "oval",
-  4: "rounded_rectangle",
+  3: "rounded_rectangle",
+  4: "oval",
   5: "custom",
 };
 
@@ -40,9 +41,9 @@ export function normalizePadShape(
     s === "roundedrect" ||
     s === "rounded-rectangle"
   ) {
-    // Altium 导入常把 obround 写成 shape_class=roundrect + geometry_type=3；
-    // 若按 roundrect 导出 AMRoundRect（r=min/2）会退化/错轴，应走 Gerber O。
-    if (fallbackGeomType === 3) return "oval";
+    // KiCad / lite write：geometry_type=3 + shape_class=roundrect 即真圆角焊盘。
+    // 满圆角（r≈min/2）在 toGerbv 铜层仍会收成 Gerber O；勿在此误判为 oval，
+    // 否则 jetson 等板 RoundRect→O 角落 XOR 达数十 mm²。
     return "rounded_rectangle";
   }
   return s;
@@ -62,6 +63,8 @@ export function pinGeometry(project: Project) {
     nodes.map((n) => [n.object_id, objects.get(n.parent_node_id)]),
   );
   const outlines = new Map<string, ReturnType<typeof storedOutline>>();
+  // FreePoly：只读 pad_geometry_contour(+segment)；禁止 raw_geom_json.pts。
+  const freePolyByGeom = loadPadGeometryOuterRings(project);
   const geometries = new Map<string, Row[]>();
   const validLayers = new Set(project.rows("layer").map((r) => r.layer_id));
   for (const g of project.rows("pad_geometry")) {
@@ -139,38 +142,21 @@ export function pinGeometry(project: Project) {
         const cy = holeY;
         const padAngle = angle + sign * (Number(g.rotation_deg) || 0);
         const theta = (padAngle * Math.PI) / 180;
-        if (!outlines.has(g.id)) outlines.set(g.id, storedOutline(g));
+        if (!outlines.has(g.id)) outlines.set(g.id, storedOutline(g, project));
         const outline = outlines.get(g.id)?.map((pt) => ({
           x: cx + sign * pt.x * Math.cos(theta) - pt.y * Math.sin(theta),
           y: cy + sign * pt.x * Math.sin(theta) + pt.y * Math.cos(theta),
         }));
+        // FreePoly：只消费 pad_geometry_contour_segment（局部 DBU）；导入已做
+        // anchor∪prims（阻焊含 ROUND 外扩），故 customMerged=true，勿再叠锚区。
+        // 禁止读 raw_geom_json.pts（等于用旁路 JSON 冒充段表）。
         let customPts: { x: number; y: number }[] | undefined;
         let customAnchor: "rect" | "circle" | undefined;
         let customMerged = false;
-        const raw = String(g.raw_geom_json || "");
-        if (raw.includes("pts") || raw.includes("anchor")) {
-          try {
-            const obj = JSON.parse(raw) as {
-              pts?: [number, number][];
-              anchor?: string;
-              merged?: boolean;
-            };
-            if (Array.isArray(obj.pts) && obj.pts.length >= 3) {
-              // raw 为 mm；导出与其它焊盘字段统一用 DBU。
-              // 勿对 pts 再乘 is_mirrored 符号：导入已按板坐标写入 pad 局部轮廓，
-              // 再翻 X 会把底面 custom（PowerPAK 等）镜到错误一侧（B Mask/B.Cu XOR）。
-              customPts = obj.pts.map(([px, py]) => ({
-                x: px * 1e6,
-                y: py * 1e6,
-              }));
-            }
-            const a = String(obj.anchor || "").toLowerCase();
-            if (a === "circle" || a === "rect") customAnchor = a;
-            // 阻焊已并集+ROUND 外扩的单一轮廓，导出勿再叠锚区。
-            customMerged = obj.merged === true;
-          } catch {
-            /* ignore */
-          }
+        const ring = freePolyByGeom.get(String(g.id));
+        if (ring && ring.length >= 3) {
+          customPts = ring;
+          customMerged = true;
         }
         return {
           layer,

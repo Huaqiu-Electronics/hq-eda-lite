@@ -14,6 +14,7 @@ import {
   storedOutline,
   writePadOutline,
 } from "./padOutline";
+import { writePadGeometryContour } from "./padContour";
 import { conductorLayers } from "./layerSpan";
 import { normalizePadShape } from "./pinGeometry";
 
@@ -62,7 +63,10 @@ export function componentPadstacks(board: BoardEdit, defs: Row[]) {
           widthMm: (Number(g.width_mm) || Number(g.diameter_mm)) / 1e6,
           heightMm: (Number(g.height_mm) || Number(g.diameter_mm)) / 1e6,
           ...(cr > 0 ? { cornerRadiusMm: cr } : {}),
-          outline: storedOutline(g)?.map((p) => ({ x: p.x / 1e6, y: p.y / 1e6 })),
+          outline: storedOutline(g, board)?.map((p) => ({
+            x: p.x / 1e6,
+            y: p.y / 1e6,
+          })),
         };
       }),
     };
@@ -148,6 +152,7 @@ const ALLOWED_CHANGE_KEYS = new Set([
 ]);
 
 function editGeometry(
+  board: BoardEdit,
   g: Row,
   change: GeomChange,
   pad: Element | undefined,
@@ -158,7 +163,7 @@ function editGeometry(
     throw boardError(400, "expected a regular, thermal, or anti pad on a physical layer");
   if (change.outline !== undefined) {
     if (
-      !["polygon", "shapesymbol", "shape_symbol"].includes(shape) ||
+      !["polygon", "shapesymbol", "shape_symbol", "custom"].includes(shape) ||
       change.widthMm !== undefined ||
       change.heightMm !== undefined ||
       change.cornerRadiusMm !== undefined
@@ -169,7 +174,7 @@ function editGeometry(
       );
     }
     const pts = checkedOutline(change.outline);
-    replaceStoredOutline(g, pts);
+    replaceStoredOutline(g, pts, board);
     if (pad) writePadOutline(pad, scale, pts);
   } else {
     if (
@@ -395,15 +400,24 @@ export function editComponentPadstacks(
         .table("pad_geometry")
         .add({ ...original, id: geometryId });
       board.addNode(geometryId, owner);
+      // Clone FreePoly rings onto the new pad_geometry id.
+      const clonedRing = storedOutline(original, board);
+      if (clonedRing && clonedRing.length >= 3) {
+        writePadGeometryContour(board, geometryId, clonedRing);
+      }
       const change = edits.get(original.id);
       if (expanded && g.layer_scope.toLowerCase() === "internal") {
         const mapped = expanded.get(g.layer_id);
         if (mapped) g.layer_scope = mapped;
       }
-      if (!change) continue;
+      if (!change) {
+        if (g.layer_id === stack.layer_from_id && g.pad_use_type === "1")
+          primary = g;
+        continue;
+      }
       if (g.raw_vx_item && !xml)
         throw boardError(409, "source padstack is missing for stored geometry");
-      editGeometry(g, change, xml && sourcePad(xml, g), scale);
+      editGeometry(board, g, change, xml && sourcePad(xml, g), scale);
       if (g.layer_id === stack.layer_from_id && g.pad_use_type === "1")
         primary = g;
     }

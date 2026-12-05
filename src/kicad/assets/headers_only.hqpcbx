@@ -97,6 +97,10 @@ begin:objects|id:TEXT:''|kind:TEXT:''|revision:INTEGER:0|layer_id:TEXT:''|net_id
 end:objects
 begin:pad_geometry|id:INTEGER:-1|layer_scope:TEXT:''|layer_id:INTEGER:0|pad_use_type:INTEGER:0|figure_name:TEXT:''|geometry_type:INTEGER:0|shape_class:TEXT:''|width_mm:INTEGER:0|height_mm:INTEGER:0|diameter_mm:INTEGER:0|corner_radius_mm:INTEGER:0|polygon_side_count:INTEGER:0|offset_x_mm:INTEGER:0|offset_y_mm:INTEGER:0|rotation_deg:REAL:0.0|raw_geom_json:TEXT:''|raw_vx_item:TEXT:''
 end:pad_geometry
+begin:pad_geometry_contour|id:INTEGER:-1|pad_geometry_id:INTEGER:-1|contour_type:INTEGER:1|seq_no:INTEGER:0
+end:pad_geometry_contour
+begin:pad_geometry_contour_segment|id:INTEGER:-1|contour_id:INTEGER:-1|seq_no:INTEGER:0|segment_type:INTEGER:1|x1:INTEGER:0|y1:INTEGER:0|x2:INTEGER:0|y2:INTEGER:0|cx:INTEGER:0|cy:INTEGER:0|radius:INTEGER:0|clockwise:INTEGER:0
+end:pad_geometry_contour_segment
 begin:padstack_def|id:INTEGER:-1|padstack_name:TEXT:''|definition_key:TEXT:''|fpt_id:TEXT:''|version_major:INTEGER:0|version_minor:INTEGER:0|signature_content:TEXT:''|unit_name:TEXT:''|object_type:INTEGER:0|usage_raw:TEXT:''|drill_type:INTEGER:0|drill_layer_name:TEXT:''|layer_from_id:INTEGER:0|layer_to_id:INTEGER:0|suppress_ui_pads:INTEGER:0|number:TEXT:''|rotation_deg:REAL:0.0|hole_rotation_deg:REAL:0.0|raw_definition:TEXT:''
 end:padstack_def
 begin:project_actived_scheme|id:INTEGER:-1|group_name:TEXT:''|scheme_name:TEXT:''

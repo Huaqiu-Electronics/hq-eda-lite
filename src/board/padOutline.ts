@@ -2,6 +2,10 @@ import { createHash } from "node:crypto";
 import type { Element } from "@xmldom/xmldom";
 import { boardError, dbu, numberArg, type Row } from "./boardEdit";
 import {
+  loadPadGeometryOuterRings,
+  writePadGeometryContour,
+} from "./padContour";
+import {
   directChildren,
   directChild,
   units,
@@ -119,7 +123,8 @@ export function outlineFields(points: Point[]) {
     geometry_type: "5",
     width_mm: String(Math.max(...xs) - Math.min(...xs)),
     height_mm: String(Math.max(...ys) - Math.min(...ys)),
-    raw_geom_json: JSON.stringify({ outline: points }),
+    // 点环写入 pad_geometry_contour；此处不再塞 raw outline。
+    points,
   };
 }
 
@@ -137,13 +142,23 @@ function embeddedDrawing(xml: string) {
   return { pad, symbol };
 }
 
-export function storedOutline(g: Row): Point[] | undefined {
+export function storedOutline(
+  g: Row,
+  project?: { rows(name: string): Row[] },
+): Point[] | undefined {
   const shape = g.shape_class?.toLowerCase();
-  if (
-    !["polygon", "shapesymbol", "shape_symbol"].includes(shape) ||
-    !g.raw_geom_json
-  )
+  if (!["polygon", "shapesymbol", "shape_symbol", "custom"].includes(shape)) {
     return;
+  }
+  // Prefer contour tables when the project is available.
+  if (project) {
+    const ring = loadPadGeometryOuterRings(project).get(String(g.id));
+    if (ring && ring.length >= 3) {
+      return ring.map((p) => ({ x: p.x, y: p.y }));
+    }
+  }
+  // Legacy ShapeSymbol drawings may still carry outline+xml in raw for editor round-trip.
+  if (!g.raw_geom_json) return;
   let raw;
   try {
     raw = JSON.parse(g.raw_geom_json);
@@ -152,7 +167,6 @@ export function storedOutline(g: Row): Point[] | undefined {
   }
   if (shape !== "polygon") {
     if (!raw?.shapeGraphicsXml || !Array.isArray(raw.outline)) return;
-    // The board coordinates are canonical. Only expose a drawing whose primitives and units agree.
     try {
       const pts = parsePadOutline(embeddedDrawing(raw.shapeGraphicsXml).pad, 1);
       if (
@@ -174,14 +188,54 @@ export function storedOutline(g: Row): Point[] | undefined {
       (p) => Number.isSafeInteger(p?.x) && Number.isSafeInteger(p?.y),
     )
   ) {
-    throw boardError(409, "invalid stored polygon outline");
+    // Contour-only pads: no legacy outline in raw is OK.
+    return;
   }
   return outline;
 }
 
-export function replaceStoredOutline(g: Row, points: Point[]) {
-  if (!storedOutline(g)) throw boardError(409, "unsupported stored polygon");
-  const raw = JSON.parse(g.raw_geom_json);
+export function replaceStoredOutline(
+  g: Row,
+  points: Point[],
+  board?: {
+    nextId(table: string, type: number): string;
+    table(name: string): { add(row: Record<string, string>): unknown; remove(row: Row): void };
+    rows(name: string): Row[];
+  },
+) {
+  if (!storedOutline(g, board)) throw boardError(409, "unsupported stored polygon");
+  const dimensions = outlineFields(points);
+  g.width_mm = dimensions.width_mm;
+  g.height_mm = dimensions.height_mm;
+  // Prefer contour tables when the board is available.
+  if (board) {
+    writePadGeometryContour(board, String(g.id), points, { replace: true });
+    // Drop legacy outline pts from raw; keep ShapeSymbol drawing xml if present.
+    if (g.raw_geom_json) {
+      try {
+        const raw = JSON.parse(g.raw_geom_json);
+        if (raw?.shapeGraphicsXml) {
+          const { pad, symbol } = embeddedDrawing(raw.shapeGraphicsXml);
+          writePadOutline(pad, 1, points);
+          g.raw_geom_json = JSON.stringify({
+            shapeGraphicsXml:
+              "<Graphics>" +
+              directChildren(symbol)
+                .map((n) => n.toString())
+                .join("") +
+              "</Graphics>",
+          });
+        } else {
+          g.raw_geom_json = "";
+        }
+      } catch {
+        g.raw_geom_json = "";
+      }
+    }
+    return;
+  }
+  // Legacy path without board handle: keep raw outline for older callers.
+  const raw = g.raw_geom_json ? JSON.parse(g.raw_geom_json) : {};
   if (
     Object.keys(raw).some((k) => !["outline", "shapeGraphicsXml"].includes(k))
   ) {
@@ -197,9 +251,6 @@ export function replaceStoredOutline(g: Row, points: Point[]) {
         .join("") +
       "</Graphics>";
   }
-  const dimensions = outlineFields(points);
-  g.width_mm = dimensions.width_mm;
-  g.height_mm = dimensions.height_mm;
   g.raw_geom_json = JSON.stringify({ ...raw, outline: points });
 }
 

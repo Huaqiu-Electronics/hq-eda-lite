@@ -2,6 +2,10 @@ import crypto from "crypto";
 import type { KicadBoard, KicadFp, KicadPad } from "../types";
 import { mapKicadLayer, mmToStore } from "../layers";
 import { mergeCustomPadOutline } from "../customPadUnion";
+import {
+  padCustomMetaJson,
+  writePadGeometryContour,
+} from "../../board/padContour";
 import { TBL } from "./ids";
 import { WriteCtx, resolveNet } from "./context";
 
@@ -107,33 +111,19 @@ function ensurePadstack(
     gt === 3 ? mmToStore(Math.min(pad.sizeXMm, pad.sizeYMm) * pad.roundRatio) : 0;
   const offX = mmToStore(pad.drillOffsetXMm);
   const offY = mmToStore(pad.drillOffsetYMm);
-  const customJson =
-    gt === 5
-      ? JSON.stringify({
-          kicadShape: "custom",
-          anchor: pad.customAnchor || "rect",
-          pts: pad.customPts.map((p) => [p.xMm, p.yMm]),
-        })
-      : "";
-  /** 阻焊：anchor∪prims（+margin ROUND）单一 FreePoly，导出勿再叠锚区。 */
-  const maskCustomJson = (): string | undefined => {
-    if (gt !== 5) return undefined;
-    const margin = pad.hasSolderMaskMargin ? pad.solderMaskMarginMm : 0;
+  /** FreePoly：导入侧合并为最终点环，写入 contour 段表；raw 不塞 pts。 */
+  const customOutlinePts = (marginMm: number): { x: number; y: number }[] => {
+    if (gt !== 5) return [];
     const copperY = pad.sizeYMm || pad.sizeXMm;
     const merged = mergeCustomPadOutline(
       pad.customAnchor || "rect",
       pad.sizeXMm,
       copperY,
       [pad.customPts.map((p) => ({ x: p.xMm, y: p.yMm }))],
-      margin,
+      marginMm,
     );
-    if (merged.length < 3) return customJson;
-    return JSON.stringify({
-      kicadShape: "custom",
-      anchor: pad.customAnchor || "rect",
-      merged: true,
-      pts: merged.map((p) => [p.x, p.y]),
-    });
+    if (merged.length >= 3) return merged;
+    return pad.customPts.map((p) => ({ x: p.xMm, y: p.yMm }));
   };
 
   const addGeom = (
@@ -143,9 +133,11 @@ function ensurePadstack(
     hh: number,
     gtype: number,
     cr: number,
-    raw?: string,
+    outlinePts?: { x: number; y: number }[],
+    meta?: { merged?: boolean },
   ) => {
     const gid = ctx.board.nextId("pad_geometry", TBL.PadGeometry);
+    const hasOutline = !!(outlinePts && outlinePts.length >= 3);
     ctx.board.table("pad_geometry").add({
       id: gid,
       layer_scope: scope,
@@ -160,22 +152,43 @@ function ensurePadstack(
       offset_x_mm: String(offX),
       offset_y_mm: String(offY),
       rotation_deg: "0",
-      raw_geom_json: raw || "",
+      // 仅存 FreePoly 元数据；点环在 pad_geometry_contour(_segment)。
+      raw_geom_json:
+        gtype === 5 || hasOutline
+          ? padCustomMetaJson({
+              anchor: pad.customAnchor || "rect",
+              merged: !!meta?.merged || hasOutline,
+            })
+          : "",
     });
     ctx.board.addNode(gid, node);
+    if (hasOutline && outlinePts) {
+      writePadGeometryContour(
+        ctx.board,
+        gid,
+        outlinePts.map((p) => ({
+          x: mmToStore(p.x),
+          y: mmToStore(p.y),
+        })),
+      );
+    }
   };
 
+  const copperOutline = gt === 5 ? customOutlinePts(0) : undefined;
+  const copperMeta = copperOutline?.length
+    ? { merged: true as const }
+    : undefined;
   if (wantsCopper(pad.layers, "top") || thru) {
-    addGeom("Begin", topCu, w, h, gt, corner, customJson);
+    addGeom("Begin", topCu, w, h, gt, corner, copperOutline, copperMeta);
   }
   // *.Cu / 显式内层：SMD 也可铺满内层铜（fiducial 等），勿仅限 thru
   if ((thru || wantsCopper(pad.layers, "inner")) && ctx.copper > 2) {
     for (let i = 1; i < ctx.copper - 1; i++) {
-      addGeom(`Inner_${i}`, i, w, h, gt, corner, customJson);
+      addGeom(`Inner_${i}`, i, w, h, gt, corner, copperOutline, copperMeta);
     }
   }
   if (wantsCopper(pad.layers, "bottom") || thru) {
-    addGeom("End", botCu, w, h, gt, corner, customJson);
+    addGeom("End", botCu, w, h, gt, corner, copperOutline, copperMeta);
   }
 
   // KiCad plot：mask = 铜尺寸+2×margin；rect+margin→roundrect(r=margin)；
@@ -209,43 +222,47 @@ function ensurePadstack(
   };
   if (wantsMask(pad.layers, "top") || (thru && pad.hasSolderMaskMargin)) {
     const m = maskGeom();
-    const rawMask = maskCustomJson();
+    const outline = gt === 5 ? customOutlinePts(margin) : undefined;
     let mw = mmToStore(m.sizeX);
     let mh = mmToStore(m.sizeY);
-    if (rawMask && gt === 5) {
-      try {
-        const obj = JSON.parse(rawMask) as { pts?: [number, number][] };
-        if (obj.pts?.length) {
-          const xs = obj.pts.map((p) => p[0]);
-          const ys = obj.pts.map((p) => p[1]);
-          mw = mmToStore(Math.max(...xs) - Math.min(...xs));
-          mh = mmToStore(Math.max(...ys) - Math.min(...ys));
-        }
-      } catch {
-        /* keep */
-      }
+    if (outline && outline.length >= 3) {
+      const xs = outline.map((p) => p.x);
+      const ys = outline.map((p) => p.y);
+      mw = mmToStore(Math.max(...xs) - Math.min(...xs));
+      mh = mmToStore(Math.max(...ys) - Math.min(...ys));
     }
-    addGeom("Solder_Top", 1000, mw, mh, m.gtype, m.cr, rawMask);
+    addGeom(
+      "Solder_Top",
+      1000,
+      mw,
+      mh,
+      m.gtype,
+      m.cr,
+      outline,
+      outline?.length ? { merged: true } : undefined,
+    );
   }
   if (wantsMask(pad.layers, "bottom") || (thru && pad.hasSolderMaskMargin)) {
     const m = maskGeom();
-    const rawMask = maskCustomJson();
+    const outline = gt === 5 ? customOutlinePts(margin) : undefined;
     let mw = mmToStore(m.sizeX);
     let mh = mmToStore(m.sizeY);
-    if (rawMask && gt === 5) {
-      try {
-        const obj = JSON.parse(rawMask) as { pts?: [number, number][] };
-        if (obj.pts?.length) {
-          const xs = obj.pts.map((p) => p[0]);
-          const ys = obj.pts.map((p) => p[1]);
-          mw = mmToStore(Math.max(...xs) - Math.min(...xs));
-          mh = mmToStore(Math.max(...ys) - Math.min(...ys));
-        }
-      } catch {
-        /* keep */
-      }
+    if (outline && outline.length >= 3) {
+      const xs = outline.map((p) => p.x);
+      const ys = outline.map((p) => p.y);
+      mw = mmToStore(Math.max(...xs) - Math.min(...xs));
+      mh = mmToStore(Math.max(...ys) - Math.min(...ys));
     }
-    addGeom("Solder_Bottom", 1001, mw, mh, m.gtype, m.cr, rawMask);
+    addGeom(
+      "Solder_Bottom",
+      1001,
+      mw,
+      mh,
+      m.gtype,
+      m.cr,
+      outline,
+      outline?.length ? { merged: true } : undefined,
+    );
   }
   if (wantsPaste(pad.layers, "top")) {
     addGeom("Paste_Top", 1002, w, h, gt, corner);

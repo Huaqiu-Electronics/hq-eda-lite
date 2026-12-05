@@ -1,7 +1,7 @@
 -- HQ PCB V5 Data Dictionary Tables Initialization SQL
 -- Namespace: hq_pcb_v5_data_dictionary_sqlite
 -- Dialect: sqlite
--- Generated: 2026-12-02T02:52:54.310Z
+-- Generated: 2026-12-05T02:51:57.711Z
 -- Branch: trunk
 -- Version: 1.0
 -- Baseline: empty dictionary
@@ -1186,4 +1186,32 @@ CREATE TABLE "graphic_image" (
 CREATE INDEX "UX_graphic_image_layer_id" ON "graphic_image" ("layer_id");
 CREATE INDEX "UX_graphic_image_image_id" ON "graphic_image" ("image_id");
 CREATE INDEX "UX_graphic_image_content_sha256" ON "graphic_image" ("content_sha256");
+
+-- [Tables] Added table: pad_geometry_contour
+-- pad 自由多边形轮廓(pad_geometry_contour)。用于 FreePoly 等非常规 pad 外形；外环/内孔按 contour_type + seq_no 组织。
+CREATE TABLE "pad_geometry_contour" (
+  "id" INTEGER NOT NULL DEFAULT -1,
+  "pad_geometry_id" INTEGER NOT NULL DEFAULT -1,
+  "contour_type" INTEGER NOT NULL DEFAULT 1,
+  "seq_no" INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY ("id")
+);
+
+-- [Tables] Added table: pad_geometry_contour_segment
+-- pad 自由多边形轮廓段(pad_geometry_contour_segment)。pad_geometry_contour 的子表，按线段/圆弧描述轮廓路径。
+CREATE TABLE "pad_geometry_contour_segment" (
+  "id" INTEGER NOT NULL DEFAULT -1,
+  "contour_id" INTEGER NOT NULL DEFAULT -1,
+  "seq_no" INTEGER NOT NULL DEFAULT 0,
+  "segment_type" INTEGER NOT NULL DEFAULT 1,
+  "x1" INTEGER NOT NULL DEFAULT 0,
+  "y1" INTEGER NOT NULL DEFAULT 0,
+  "x2" INTEGER NOT NULL DEFAULT 0,
+  "y2" INTEGER NOT NULL DEFAULT 0,
+  "cx" INTEGER NOT NULL DEFAULT 0,
+  "cy" INTEGER NOT NULL DEFAULT 0,
+  "radius" INTEGER NOT NULL DEFAULT 0,
+  "clockwise" INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY ("id")
+);
 

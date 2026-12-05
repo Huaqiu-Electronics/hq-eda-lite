@@ -142,13 +142,10 @@ function familySearchDirs(): string[] {
 function findFontByFamilyName(family: string): string | null {
   const key = family.trim().toLowerCase();
   if (!key) return null;
-  const mapped = FAMILY_FILES[key];
-  if (mapped) {
-    for (const f of mapped) {
-      if (isUsableFontFile(f)) return path.resolve(f);
-    }
-  }
   const compact = key.replace(/[\s_-]+/g, "");
+  // 优先 HQPCB_FONT_DIR / 用户字体目录中的同名文件（板内嵌解压副本）
+  // 先精确 stem，再前缀（避免 "Arial" 误命中 "Arial Bold"）
+  const dirHits: { exact: string[]; soft: string[] } = { exact: [], soft: [] };
   for (const dir of familySearchDirs()) {
     if (!dir || !fs.existsSync(dir)) continue;
     let entries: string[] = [];
@@ -161,10 +158,20 @@ function findFontByFamilyName(family: string): string | null {
       const lower = name.toLowerCase();
       if (!/\.(ttf|otf)$/.test(lower)) continue;
       const stem = lower.replace(/\.(ttf|otf)$/, "").replace(/[\s_-]+/g, "");
-      if (stem === compact || stem.startsWith(compact) || compact.startsWith(stem)) {
-        const full = path.join(dir, name);
-        if (isUsableFontFile(full)) return path.resolve(full);
+      const full = path.join(dir, name);
+      if (!isUsableFontFile(full)) continue;
+      if (stem === compact) dirHits.exact.push(path.resolve(full));
+      else if (stem.startsWith(compact) || compact.startsWith(stem)) {
+        dirHits.soft.push(path.resolve(full));
       }
+    }
+  }
+  if (dirHits.exact.length) return dirHits.exact[0];
+  if (dirHits.soft.length) return dirHits.soft[0];
+  const mapped = FAMILY_FILES[key];
+  if (mapped) {
+    for (const f of mapped) {
+      if (isUsableFontFile(f)) return path.resolve(f);
     }
   }
   return null;
@@ -172,13 +179,35 @@ function findFontByFamilyName(family: string): string | null {
 
 /**
  * @param preferred 行内 font_family：文件路径，或系统可解析的族名（Arial / MiSTer…）
+ * @param style bold/italic 时优先找「Arial Bold」等变体文件
  */
-export function resolveFontFile(preferred?: string): string | null {
+export function resolveFontFile(
+  preferred?: string,
+  style?: { bold?: boolean; italic?: boolean }
+): string | null {
   const p = String(preferred || "").trim();
   if (p && (p.includes("/") || p.includes("\\") || /\.(ttf|otf)$/i.test(p))) {
     if (isUsableFontFile(p)) return path.resolve(p);
   }
   if (p) {
+    const bold = !!style?.bold;
+    const italic = !!style?.italic;
+    if (bold || italic) {
+      const styled = [p, bold ? "Bold" : "", italic ? "Italic" : ""]
+        .filter(Boolean)
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+      const byStyled = findFontByFamilyName(styled);
+      if (byStyled) return byStyled;
+      // 常见文件名：arialbd / Arial_Bold
+      const compact =
+        p.replace(/[\s_-]+/g, "") +
+        (bold ? "bold" : "") +
+        (italic ? "italic" : "");
+      const byCompact = findFontByFamilyName(compact);
+      if (byCompact) return byCompact;
+    }
     const byName = findFontByFamilyName(p);
     if (byName) return byName;
   }

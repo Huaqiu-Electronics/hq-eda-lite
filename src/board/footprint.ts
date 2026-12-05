@@ -4,6 +4,7 @@ import type { Element } from "@xmldom/xmldom";
 import { validateFootprintPath } from "../infra/paths";
 import { BoardEdit, Row, boardError, dbu } from "./boardEdit";
 import { outlineFields, parsePadOutline } from "./padOutline";
+import { writePadGeometryContour } from "./padContour";
 import { addGraphics } from "./footprintGraphics";
 import {
   attr,
@@ -27,11 +28,12 @@ function normalizeShape(raw: string): { shapeClass: string; geomType: string } {
   if (raw === "square" || raw === "rectangle" || raw === "rect") {
     return { shapeClass: "rect", geomType: "1" };
   }
-  if (raw === "rounded_rectangle") {
-    return { shapeClass: "rounded_rectangle", geomType: "4" };
+  // 与 kicad write / pinGeometry：3=roundrect 4=oval
+  if (raw === "rounded_rectangle" || raw === "roundrect") {
+    return { shapeClass: "rounded_rectangle", geomType: "3" };
   }
   if (raw === "oval" || raw === "obround" || raw === "oblong") {
-    return { shapeClass: "oval", geomType: "3" };
+    return { shapeClass: "oval", geomType: "4" };
   }
   throw boardError(400, "unsupported FPT pad shape: " + raw);
 }
@@ -378,10 +380,12 @@ export function importFootprintXml(
             raw_vx_item: pad.toString(),
             geometry_type: geomType,
             shape_class: shapeClass,
-            ...(polygon && { raw_geom_json: polygon.raw_geom_json }),
             pad_use_type: padUseType,
           });
           board.addNode(gid, node);
+          if (polygon?.points?.length) {
+            writePadGeometryContour(board, gid, polygon.points);
+          }
         }
         if (!mask && padUseType === "1" && !stacks.has(stackName)) {
           stacks.set(stackName, {

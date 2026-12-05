@@ -33,7 +33,6 @@ import {
   rectPoly,
   regularPolygon,
   roundRectPoly,
-  segsFromGeomJsonRing,
   type Polyline,
   type SegInput,
 } from "./geomSample";
@@ -747,84 +746,11 @@ function isHoleContour(contourType: number): boolean {
 }
 
 /**
- * 从 sibling .kicad_pcb 读取 zone filled_polygon（切线挖空单环）。
- * 坐标转 HQ：Y 取负，单位 mm。用于 Gerber 与 KiCad plot 像素级对齐。
- */
-/** 从 start（指向 '('）起做括号配对，返回完整 s-expr（含首尾括号）。 */
-function extractSExpr(text: string, start: number): string | null {
-  if (start < 0 || start >= text.length || text[start] !== "(") return null;
-  let depth = 0;
-  for (let j = start; j < text.length; j++) {
-    const ch = text[j];
-    if (ch === "(") depth++;
-    else if (ch === ")") {
-      depth--;
-      if (depth === 0) return text.slice(start, j + 1);
-    }
-  }
-  return null;
-}
-
-function loadKicadFilledPolygonsMm(
-  hqpcbxPath: string,
-): Map<string, { x: number; y: number }[][]> {
-  const out = new Map<string, { x: number; y: number }[][]>();
-  const pcb = resolveSiblingKicadPcb(hqpcbxPath);
-  if (!pcb) return out;
-  let text: string;
-  try {
-    text = fs.readFileSync(pcb, "utf8");
-  } catch {
-    return out;
-  }
-  // 勿用非贪婪正则截 pts：最后一个 (xy …) 的 ')' 会被 \) 误吃导致丢点。
-  let from = 0;
-  while (from < text.length) {
-    const start = text.indexOf("(filled_polygon", from);
-    if (start < 0) break;
-    const block = extractSExpr(text, start);
-    if (!block) break;
-    from = start + block.length;
-    const layerM = block.match(/\(layer\s+"([^"]+)"\)/);
-    if (!layerM) continue;
-    const layer = layerM[1];
-    const pts: { x: number; y: number }[] = [];
-    const pre = /\(xy\s+([+-]?\d*\.?\d+)\s+([+-]?\d*\.?\d+)\)/g;
-    let pm: RegExpExecArray | null;
-    while ((pm = pre.exec(block))) {
-      const x = Number(pm[1]);
-      const y = Number(pm[2]);
-      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-      // KiCad Y-up → HQ Y 取负（与 flipKicadBoardYToHq 一致）
-      pts.push({ x, y: -y });
-    }
-    if (pts.length < 3) continue;
-    if (!out.has(layer)) out.set(layer, []);
-    out.get(layer)!.push(pts);
-  }
-  return out;
-}
-
-/** filled_polygon 点列 → 闭合直线 SegInput[]（DBU） */
-function ptsToClosedSegs(pts: { x: number; y: number }[]): SegInput[] {
-  const segs: SegInput[] = [];
-  const n = pts.length;
-  for (let i = 0; i < n; i++) {
-    const a = pts[i];
-    const b = pts[(i + 1) % n];
-    segs.push({
-      x1: a.x * MM_TO_DBU,
-      y1: a.y * MM_TO_DBU,
-      x2: b.x * MM_TO_DBU,
-      y2: b.y * MM_TO_DBU,
-      st: 1,
-    });
-  }
-  return segs;
-}
-
-/**
  * 工程表 → 各层 gerbv image（坐标 mm）。
+ *
+ * 铺铜 / 图形 / FreePoly pad 只走 copper_pour_*、area_figure_*、pad_geometry_contour*
+ * 等段表；禁止 raw_geom_json、
+ * sibling .kicad_pcb filled_polygon 等金标旁路（等于用 plot 结果冒充导入几何）。
  */
 function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   let tBench = process.hrtime.bigint();
@@ -884,14 +810,10 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   // %LPC*% 挖孔会清掉已画铜；KiCad zone 是后置正极性填充，不伤 trace。
   // —— copper_pour：外环 DARK + 孔 CLEAR；边含弧/贝塞尔 ——
   const pourLayer = new Map<string, number>();
-  const pourRaw = new Map<string, string>();
   for (const row of proj.rows("copper_pour")) {
     const id = String(row.id || "").trim();
     if (!id || id === "0") continue;
-    const lid = cellInt(row, "layer_id");
-    pourLayer.set(id, lid);
-    const rawStr = String(row.raw_geom_json || "");
-    pourRaw.set(id, rawStr);
+    pourLayer.set(id, cellInt(row, "layer_id"));
   }
   const geomLayer = new Map<string, number>();
   const geomPour = new Map<string, string>();
@@ -999,86 +921,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     prepared.push({ rid, lid, outers, holes });
   }
 
-  // KiCad filled_polygon 覆盖：与 plot 使用同一切线挖空单环，消除 LPC 热焊盘 1px 环带。
-  const kicadFills = loadKicadFilledPolygonsMm(
-    String((proj as { path?: string }).path || ""),
-  );
-  /** 被 filled_polygon 替换过的导体层；raw_geom_json 兜底必须跳过。 */
-  const replaceLids = new Set<number>();
-  if (kicadFills.size) {
-    const nameToLid = new Map<string, number>();
-    for (const [lid, m] of meta) {
-      if (!m.conductor) continue;
-      nameToLid.set(m.name, lid);
-      nameToLid.set(m.alias, lid);
-      // KiCad F.Cu / B.Cu ↔ Conductor1 / Top 等
-      const compact = m.name.replace(/\s+/g, "");
-      nameToLid.set(compact, lid);
-    }
-    for (const row of proj.rows("layer_stack")) {
-      const alias = String(row.layer_name || "").trim();
-      const sys = String(row.system_id || "").trim();
-      let lid = -1;
-      for (const [id, m] of meta) {
-        if (!m.conductor) continue;
-        if (m.name === sys || m.alias === alias || m.name === alias) {
-          lid = id;
-          break;
-        }
-      }
-      if (lid < 0) continue;
-      if (alias) nameToLid.set(alias, lid);
-      if (sys) nameToLid.set(sys, lid);
-    }
-    // 常见 KiCad 名
-    const cuOrder = [...meta.entries()]
-      .filter(([, m]) => m.conductor)
-      .sort((a, b) => a[0] - b[0]);
-    if (cuOrder.length >= 1) {
-      nameToLid.set("F.Cu", cuOrder[0][0]);
-      nameToLid.set("Top", cuOrder[0][0]);
-    }
-    if (cuOrder.length >= 2) {
-      nameToLid.set("B.Cu", cuOrder[cuOrder.length - 1][0]);
-      nameToLid.set("Bottom", cuOrder[cuOrder.length - 1][0]);
-    }
-    // 内层：In1.Cu → 第 2 个导体层 … InN.Cu → cuOrder[N]
-    for (let i = 1; i < cuOrder.length - 1; i++) {
-      nameToLid.set(`In${i}.Cu`, cuOrder[i][0]);
-      nameToLid.set(`Inner${i}`, cuOrder[i][0]);
-      nameToLid.set(`Conductor${i + 1}`, cuOrder[i][0]);
-    }
-
-    const injected: PreparedPour[] = [];
-    let inj = 0;
-    for (const [kLayer, rings] of kicadFills) {
-      const lid = nameToLid.get(kLayer);
-      if (lid == null) continue;
-      replaceLids.add(lid);
-      for (const ring of rings) {
-        injected.push({
-          rid: `kicad_fp_${inj++}`,
-          lid,
-          outers: [ptsToClosedSegs(ring)],
-          holes: [],
-        });
-      }
-    }
-    if (injected.length) {
-      const kept = prepared.filter((p) => !replaceLids.has(p.lid));
-      prepared.length = 0;
-      prepared.push(...kept, ...injected);
-      // 标记被替换层上的原 region，避免后面 raw_geom_json 再画 BASE 矩形淹没切线挖空
-      for (const [rid, gid] of regionGeom) {
-        const lid = geomLayer.get(gid);
-        if (lid != null && replaceLids.has(lid)) emittedRegions.add(rid);
-      }
-      console.error(
-        `[gerber] copper pour ← kicad filled_polygon ×${injected.length} (layers ${[...replaceLids].join(",")})`,
-      );
-    }
-  }
-
+  // 铺铜只消费 copper_pour_* 表段；禁止 sibling filled_polygon / raw_geom_json 旁路。
   prepared.sort((a, b) => {
     // 带孔主铺铜先画；其后同层其它带孔岛再 LPD 盖上（避免大铺铜 %LPC*% 清掉先画的邻网铜）。
     // 无孔碎岛最后画。
@@ -1121,47 +964,12 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
 
   tBench = benchMark("copper_pour fill regions", tBench);
 
-  // raw_geom_json 兜底（表段缺失时）
-  for (const [pourId, raw] of pourRaw) {
-    if (!raw) continue;
-    let obj: {
-      base?: { outline?: unknown; holes?: unknown[] };
-      actual?: { outline?: unknown; holes?: unknown[] };
-    };
-    try {
-      obj = JSON.parse(raw);
-    } catch {
-      continue;
-    }
-    const pack = obj.actual?.outline ? obj.actual : obj.base;
-    if (!pack?.outline) continue;
-    const lid = pourLayer.get(pourId) ?? 0;
-    // filled_polygon 已替换该层时禁止再画 BASE 外框（否则热焊盘/清铜孔被实心盖回）。
-    // 仅查 useGeom∩emitted 不够：无 ACTUAL region 的 pour（仅 BASE）会漏标而仍走 raw。
-    if (replaceLids.has(lid)) continue;
-    // 若该 pour 已有 ACTUAL/BASE region 导出则跳过
-    let already = false;
-    for (const [gid, pid] of geomPour) {
-      if (pid !== pourId || !useGeom.has(gid)) continue;
-      for (const [rid, g] of regionGeom) {
-        if (g === gid && emittedRegions.has(rid)) already = true;
-      }
-    }
-    if (already) continue;
-    const outerSegs = segsFromGeomJsonRing(pack.outline);
-    const holeLists: SegInput[][] = [];
-    for (const h of pack.holes || []) {
-      const hs = segsFromGeomJsonRing(h);
-      if (hs.length) holeLists.push(hs);
-    }
-    if (outerSegs.length) {
-      fillRegionWithHoleSegs(ensure(lid), outerSegs, holeLists, false);
-    }
-  }
-
-  tBench = benchMark("copper_pour raw_geom_json", tBench);
+  // 故意不走 copper_pour.raw_geom_json 兜底：轮廓以 copper_pour_* 表段为准。
+  // raw JSON 易与 ACTUAL 切铜不一致，且丝印/Logo 应走 area_figure 段表而非 raw。
+  tBench = benchMark("copper_pour skip raw_geom_json", tBench);
 
   // —— traces（直线 / 弧 / 贝塞尔）——
+  // 几何只用 x1/y1/… 列；raw_geom_json 在 AD 导入里常是 net 元数据，禁止当几何。
   for (const row of proj.rows("trace_segment")) {
     const lid = cellInt(row, "layer_id");
     const w = Math.max(0.05, mm(cellNum(row, "width_mm")) || 0.2);
@@ -1174,7 +982,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       "cx_mm",
       "cy_mm",
       "radius_mm",
-      "raw_geom_json"
+      "extra_json"
     );
     strokeSegs(ensure(lid), [seg], w);
   }
@@ -1386,41 +1194,9 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     ) {
       const fw = swap ? p.h : p.w;
       const fh = swap ? p.w : p.h;
-      const maskObroundAsRoundRect =
-        isMaskLayer &&
-        typeof flashRoundRect === "function" &&
-        (isOval ||
-          (isRoundRect &&
-            Number(p.radius) > 0 &&
-            Number(p.radius) >= Math.min(p.w, p.h) / 2 - 1));
-      if (maskObroundAsRoundRect) {
-        let rr = isOval
-          ? Math.min(fw, fh) / 2
-          : Number(p.radius);
-        if (
-          !clear &&
-          copperRoundRect &&
-          copperRoundRect !== p
-        ) {
-          const m =
-            0.5 *
-            (Math.min(p.w, p.h) -
-              Math.min(copperRoundRect.w, copperRoundRect.h));
-          if (m > 500) {
-            rr = Number(copperRoundRect.radius) + m;
-          }
-        }
-        flashRoundRect.call(
-          img,
-          dbuMm(p.x),
-          dbuMm(p.y),
-          dbuMm(fw),
-          dbuMm(fh),
-          dbuMm(rr),
-          { kicadMask: true },
-          clear,
-        );
-      } else if (isOval && typeof flashObround === "function") {
+      // 真 oval：KiCad 阻焊用 Gerber O；勿收成 hy≈0 RoundRect（hackrf F Mask ~0.34）。
+      // 满圆角 roundrect 仍走 AMRoundRect（与 Pcbnew 一致）。
+      if (isOval && typeof flashObround === "function") {
         flashObround.call(img, dbuMm(p.x), dbuMm(p.y), dbuMm(fw), dbuMm(fh), clear);
       } else if (
         isRoundRect &&
@@ -1768,9 +1544,20 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     widthMm: number
   ) => {
     if (!(diamMm > 0)) return;
-    const wMm = Math.max(0.01, widthMm);
+    const wIn = Math.max(0.01, widthMm);
     // ox/oy 为 store DBU；diam/width 为 mm（与 pathMeta 一致）。
-    const rDbu = diamMm * MM_TO_DBU * 0.5;
+    const rGeomMm = diamMm * 0.5;
+    // KiCad：当线宽 ≥ 直径（自交）时，按内径 0～外径 (R+W/2) 的中径圆环描边：
+    //   rPath = outer/2，pen = outer；与 plot 的 G02+I 一致（jetson 丝印 0.05/0.15 → 0.0625/0.125）。
+    // 否则中心线半径 = 几何 R，笔宽 = W。
+    let rPathMm = rGeomMm;
+    let wMm = wIn;
+    if (wIn + 1e-9 >= 2 * rGeomMm) {
+      const outerMm = rGeomMm + wIn * 0.5;
+      rPathMm = outerMm * 0.5;
+      wMm = outerMm;
+    }
+    const rDbu = rPathMm * MM_TO_DBU;
     // KiCad：两段 G02 半圆弧 + 线宽光圈（勿 64 边形描边，丝印会积出细缝 XOR）。
     const addArc = (img as unknown as { addArc?: Function }).addArc;
     if (typeof addArc === "function" && rDbu > 1e-3) {
@@ -1952,7 +1739,18 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   }
 
   const emittedFigs = new Set<string>();
-  for (const [figId, fig] of areaFigs) {
+  // 带孔外环先画、再画岛：否则后画的 %LPC*% 孔会清掉已填充的丝印 Logo（AD001 region_13 孔 ⊃ region_11）。
+  const areaFigOrder = [...areaFigs.entries()].sort(([idA, a], [idB, b]) => {
+    const listA = contoursByFig.get(idA) || [];
+    const listB = contoursByFig.get(idB) || [];
+    const holesA = listA.some((c) => isHoleContour(c.type)) ? 1 : 0;
+    const holesB = listB.some((c) => isHoleContour(c.type)) ? 1 : 0;
+    if (holesA !== holesB) return holesB - holesA;
+    const areaA = Math.abs(a.width / MM_TO_DBU) * Math.abs(a.height / MM_TO_DBU);
+    const areaB = Math.abs(b.width / MM_TO_DBU) * Math.abs(b.height / MM_TO_DBU);
+    return areaB - areaA;
+  });
+  for (const [figId, fig] of areaFigOrder) {
     const lid =
       fig.layer_id === 3000 || fig.figure_type === 3
         ? 3000
@@ -2039,28 +1837,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
 
   tBench = benchMark("area_figure", tBench);
 
-  // —— graphic_object.geom_json（通用几何兜底）——
-  for (const row of proj.rows("graphic_object")) {
-    const oid = String(row.id || "").trim();
-    if (oid && isUnplacedOwned(pins.owners, oid)) continue;
-    const lid = cellInt(row, "layer_id");
-    const raw = String(row.geom_json || "");
-    if (!raw) continue;
-    try {
-      const obj = JSON.parse(raw);
-      const outline = obj.outline || obj.contour || obj;
-      const outerSegs = segsFromGeomJsonRing(outline);
-      const holeLists: SegInput[][] = [];
-      for (const h of obj.holes || []) {
-        const hs = segsFromGeomJsonRing(h);
-        if (hs.length) holeLists.push(hs);
-      }
-      if (outerSegs.length) {
-        const filled = obj.filled !== false && obj.is_filled !== 0;
-        fillRegionWithHoleSegs(ensure(lid), outerSegs, holeLists, !filled);
-      }
-    } catch (_) {}
-  }
+  // 禁止 graphic_object.geom_json / raw_geom_json 几何兜底（等于用金标旁路数据）。
+  // 图形一律走 area_figure / graphic_path / line_figure 段表。
 
   // —— graphic_label → js-gerbv addText（ASCII=Hershey；中文等=TTF）——
   for (const row of proj.rows("graphic_label")) {
@@ -2148,12 +1926,21 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       fontType: String(row.font_type || ""),
       fontFamily: String(row.font_family || ""),
     });
-    // Altium Stroke：bottom→baseline，避免 Hershey descent 抬高；TTF 保留 bottom（opentype 字盒底）。
-    if (isAltiumLabel && !wantTtf && valign === "bottom") valign = "baseline";
+    // Altium 单行 bottom→baseline（Stroke 避 Hershey descent；TTF 避 opentype descent 抬高）。
+    // 多行保留 bottom：末行 baseline 贴锚点。
+    const multiline = /\r?\n/.test(text);
+    if (isAltiumLabel && valign === "bottom" && !multiline) {
+      valign = "baseline";
+    }
 
     const gapMm = mm(cellNum(row, "line_gap"));
+    // Altium Stroke 默认行距 ≈ 1.0×H；KiCad 保持 1.2。
     const lineGap =
-      heightMm > 0 && gapMm > 0 ? Math.max(0.8, gapMm / heightMm) : 1.2;
+      heightMm > 0 && gapMm > 0
+        ? Math.max(0.8, gapMm / heightMm)
+        : isAltiumLabel
+          ? 1.0
+          : 1.2;
     const rawAngle = Number(row.rotation_deg) || 0;
     let angle = Number.isFinite(rawAngle)
       ? ((rawAngle % 360) + 360) % 360
@@ -2195,7 +1982,10 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     };
 
     if (wantTtf) {
-      const fontFile = resolveFontFile(String(row.font_family || ""));
+      const fontFile = resolveFontFile(String(row.font_family || ""), {
+        bold: cellInt(row, "is_bold") !== 0,
+        italic: cellInt(row, "is_italic") !== 0,
+      });
       if (!fontFile) {
         throw new Error(
           "png/gerber: Chinese/TTF text needs a TTF/OTF font. " +
@@ -2203,6 +1993,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         );
       }
       textOpts.fontFile = fontFile;
+      if (isAltiumLabel) textOpts.layout = "altium";
     } else if (isAltiumLabel) {
       // Altium Stroke* → Hershey Futural 字形 + 等宽字距；
       // KiCad 仍走默认 Newstroke + 字形 advance，互不影响。
@@ -2210,11 +2001,10 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       textOpts.strokeFont =
         sf.includes("serif") && !sf.includes("sans") ? "newstroke" : "futural";
       textOpts.layout = "altium";
-      // AD001 StrokeSans：字盒宽扫参最优 ≈ 0.84×height（F Silk XOR 最低）。
+      // AD001 StrokeSans：等宽字距 ≈ 0.84×H；字形横纵同比例（勿再 /0.44 横拉）。
       const cell = heightMm * 0.84;
       textOpts.fixedAdvance = cell;
-      // Futural 平均 advance≈0.44×H；横轴拉满字盒，减轻「字距对、笔画偏瘦」的 XOR。
-      textOpts.charWidth = cell / 0.44;
+      textOpts.charWidth = heightMm;
     }
 
     if (mirrored && textOpts.inverted) {

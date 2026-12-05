@@ -14,6 +14,8 @@ const CHILD_SEGMENT_TABLES = [
   ["line_figure_segment", "line_figure_id"],
   ["area_figure_contour", "area_figure_id"],
   ["area_figure_segment", "contour_id"],
+  ["pad_geometry_contour", "pad_geometry_id"],
+  ["pad_geometry_contour_segment", "contour_id"],
 ] as const;
 
 export function hasSymbolArtwork(board: BoardEdit, owned: Set<string>) {

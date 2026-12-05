@@ -43,15 +43,20 @@ function padGeomTypes(pad: AltiumPad): {
   if (pad.isCircle) {
     return { gtype: 2, shapeClass: "circle", cornerR: 0 };
   }
-  if (
-    Math.abs(pad.sizeXMm - pad.sizeYMm) > 1e-4 ||
-    pad.cornerRMm > 1e-9
-  ) {
-    // Oval / obround: geometry_type 3 + roundrect class (pinGeometry fix).
+  // 非正圆：有显式圆角 → roundrect(3)；仅宽高不等 → oval/obround(4)。
+  // 勿再写成 roundrect+type3 冒充椭圆（会与 KiCad 真圆角焊盘冲突）。
+  if (pad.cornerRMm > 1e-9) {
     return {
       gtype: 3,
       shapeClass: "roundrect",
-      cornerR: pad.cornerRMm > 1e-9 ? pad.cornerRMm : 0.5 * Math.min(pad.sizeXMm, pad.sizeYMm),
+      cornerR: pad.cornerRMm,
+    };
+  }
+  if (Math.abs(pad.sizeXMm - pad.sizeYMm) > 1e-4) {
+    return {
+      gtype: 4,
+      shapeClass: "oval",
+      cornerR: 0,
     };
   }
   return { gtype: 1, shapeClass: "rect", cornerR: 0 };

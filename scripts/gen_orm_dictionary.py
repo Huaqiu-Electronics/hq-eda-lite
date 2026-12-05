@@ -52,6 +52,8 @@ GERBER_CORE = [
     "copper_pour_segment",
     "copper_pour_geometry",
     "pad_geometry",
+    "pad_geometry_contour",
+    "pad_geometry_contour_segment",
     "drill_geometry",
     "component_def",
     "component_instance",
@@ -346,7 +348,8 @@ def download_initialization_sql(base_url: str, token: str, dictionary: dict, edi
 
 def write_replace(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8", newline="\n")
+    # 旧版 Python 无 Path.write_text(newline=)；统一写成 LF。
+    path.write_bytes(text.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8"))
 
 
 def export_orm(base_url: str, username: str, password: str, dictionary_name: str, out_dir: Path) -> None:

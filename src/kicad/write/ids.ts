@@ -49,6 +49,8 @@ export const TableId = {
   HitCache: 53,
   LineFigure: 54,
   LineFigureSegment: 55,
+  PadGeometryContour: 56,
+  PadGeometryContourSegment: 57,
 } as const;
 
 export type TableIdValue = (typeof TableId)[keyof typeof TableId];
