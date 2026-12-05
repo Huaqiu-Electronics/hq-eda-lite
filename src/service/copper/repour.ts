@@ -2,13 +2,14 @@ import type { DatabaseSync } from "node:sqlite";
 import { boardError } from "../../board/boardEdit";
 import { typedId } from "../../board/sections";
 import { TableId } from "../../kicad/write/ids";
+import type { CopperIsland } from "../../board/copper/solid";
 import { previewSolidCopper } from "./solidPreview";
 
 const READY = 2;
 const INITIAL_REVISION = 1;
 const LOCAL_ID_MASK = (1n << 48n) - 1n;
 
-function idAllocator(db: DatabaseSync, table: string, type: number) {
+export function idAllocator(db: DatabaseSync, table: string, type: number) {
   const prefix = BigInt(type) << 48n;
   const row = db.prepare(`SELECT CAST(MAX(id) AS TEXT) AS id FROM ${table} WHERE id BETWEEN ? AND ?`)
     .get(prefix, prefix | LOCAL_ID_MASK);
@@ -62,29 +63,19 @@ function removeActual(db: DatabaseSync, pourId: string) {
   db.prepare("DELETE FROM copper_pour_geometry WHERE pour_id=? AND geom_role='ACTUAL'").run(pourId);
 }
 
-/** 在调用方的工程草稿事务内重铺并替换 ACTUAL。 */
-export function repourSolidCopper(db: DatabaseSync, pourId: string) {
-  if (!/^[1-9]\d*$/.test(pourId)) throw boardError(400, "请输入有效的铜区 ID");
-  const minWidth = validateScope(db, pourId);
-  const preview = previewSolidCopper(db, pourId, minWidth);
-  const base = db.prepare("SELECT source_rev FROM copper_pour_geometry WHERE pour_id=? AND geom_role='BASE'").get(pourId);
-  if (!base || Number(base.source_rev) !== preview.sourceRevision)
-    throw boardError(409, "铜区 BASE 已变更，请重新铺铜");
-  const sourceRevision = Math.max(INITIAL_REVISION, preview.sourceRevision);
-  const generation = Number(db.prepare("SELECT COALESCE(MAX(generation),0) AS value FROM copper_pour_geometry").get()?.value) + 1;
-  if (!Number.isSafeInteger(generation) || generation < 1) throw boardError(409, "铺铜代次无效");
-  const root = db.prepare("SELECT CAST(id AS TEXT) AS id FROM object_node WHERE object_id=?").get(pourId);
-  if (!root?.id) throw boardError(409, "铜区缺少工程对象节点");
+/** 在草稿事务内写入同一套线段轮廓合同，供 BASE 和 ACTUAL 共用。 */
+export function writeCopperGeometry(db: DatabaseSync, pourId: string, rootId: string, role: "BASE" | "ACTUAL",
+  sourceRevision: number, generation: number, state: number, islands: CopperIsland[]) {
   const allocateGeometry = idAllocator(db, "copper_pour_geometry", TableId.CopperPourGeometry);
   const allocateRegion = idAllocator(db, "copper_pour_region", TableId.CopperPourRegion);
   const allocateContour = idAllocator(db, "copper_pour_contour", TableId.CopperPourContour);
   const allocateSegment = idAllocator(db, "copper_pour_segment", TableId.CopperPourSegment);
   const allocateNode = idAllocator(db, "object_node", TableId.ObjectNode);
   const insertNode = db.prepare("INSERT INTO object_node(id,object_id,parent_node_id) VALUES(?,?,?)");
-  const addNode = (id: bigint) => insertNode.run(allocateNode(), id, BigInt(String(root.id)));
+  const addNode = (id: bigint) => insertNode.run(allocateNode(), id, BigInt(rootId));
   const insertGeometry = db.prepare(`
     INSERT INTO copper_pour_geometry(id,pour_id,geom_role,source_rev,generation,fill_state,origin)
-    VALUES(?,?,'ACTUAL',?,?,?,'lite_solid')
+    VALUES(?,?,?,?,?,?,'lite_solid')
   `);
   const insertRegion = db.prepare("INSERT INTO copper_pour_region(id,geometry_id,seq_no) VALUES(?,?,?)");
   const insertContour = db.prepare(`
@@ -94,13 +85,10 @@ export function repourSolidCopper(db: DatabaseSync, pourId: string) {
     INSERT INTO copper_pour_segment(id,contour_id,seq_no,segment_type,x1,y1,x2,y2) VALUES(?,?,?,1,?,?,?,?)
   `);
 
-  removeActual(db, pourId);
-  if (sourceRevision !== preview.sourceRevision)
-    db.prepare("UPDATE copper_pour_geometry SET source_rev=? WHERE pour_id=? AND geom_role='BASE'").run(sourceRevision, pourId);
   const geometryId = allocateGeometry();
-  insertGeometry.run(geometryId, pourId, sourceRevision, generation, READY);
+  insertGeometry.run(geometryId, pourId, role, sourceRevision, generation, state);
   addNode(geometryId);
-  for (const [regionIndex, island] of preview.islands.entries()) {
+  for (const [regionIndex, island] of islands.entries()) {
     const regionId = allocateRegion();
     insertRegion.run(regionId, geometryId, regionIndex);
     addNode(regionId);
@@ -116,6 +104,27 @@ export function repourSolidCopper(db: DatabaseSync, pourId: string) {
       }
     }
   }
+  return geometryId;
+}
+
+/** 在调用方的工程草稿事务内重铺并替换 ACTUAL。 */
+export function repourSolidCopper(db: DatabaseSync, pourId: string) {
+  if (!/^[1-9]\d*$/.test(pourId)) throw boardError(400, "请输入有效的铜区 ID");
+  const minWidth = validateScope(db, pourId);
+  const preview = previewSolidCopper(db, pourId, minWidth);
+  const base = db.prepare("SELECT source_rev FROM copper_pour_geometry WHERE pour_id=? AND geom_role='BASE'").get(pourId);
+  if (!base || Number(base.source_rev) !== preview.sourceRevision)
+    throw boardError(409, "铜区 BASE 已变更，请重新铺铜");
+  const sourceRevision = Math.max(INITIAL_REVISION, preview.sourceRevision);
+  const generation = Number(db.prepare("SELECT COALESCE(MAX(generation),0) AS value FROM copper_pour_geometry").get()?.value) + 1;
+  if (!Number.isSafeInteger(generation) || generation < 1) throw boardError(409, "铺铜代次无效");
+  const root = db.prepare("SELECT CAST(id AS TEXT) AS id FROM object_node WHERE object_id=?").get(pourId);
+  if (!root?.id) throw boardError(409, "铜区缺少工程对象节点");
+  removeActual(db, pourId);
+  if (sourceRevision !== preview.sourceRevision)
+    db.prepare("UPDATE copper_pour_geometry SET source_rev=? WHERE pour_id=? AND geom_role='BASE'").run(sourceRevision, pourId);
+  const geometryId = writeCopperGeometry(db, pourId, String(root.id), "ACTUAL",
+    sourceRevision, generation, READY, preview.islands);
   db.prepare("UPDATE copper_pour SET is_filled=? WHERE id=?").run(Number(preview.islands.length > 0), pourId);
   return { pourId, geometryId: String(geometryId), sourceRevision, generation,
     islands: preview.islands.length, holes: preview.islands.reduce((total, island) => total + island.holes.length, 0) };

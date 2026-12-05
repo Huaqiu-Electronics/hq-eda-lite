@@ -1,16 +1,31 @@
 import type { DatabaseSync } from "node:sqlite";
 import { boardError, dbu } from "../../board/boardEdit";
 import { calculateSolidCopper, subtractTrackKeepouts, type CopperPad, type CopperPoint } from "../../board/copper/solid";
+import { decodeCopperRing } from "../../board/copper/storedGeometry";
 import { prepareCopperInput, prepareCopperTrackInput } from "./input";
 
 type TrackInput = ReturnType<typeof prepareCopperTrackInput>;
-type Contour = { role: number; segments: Record<string, unknown>[] };
+type Contour = {
+  role: number;
+  ringData?: Uint8Array | string | null;
+  segments: Record<string, unknown>[];
+};
 
 function samePoint(a: CopperPoint, b: CopperPoint) {
   return a.X === b.X && a.Y === b.Y;
 }
 
 function decodeLineRing(contour: Contour): CopperPoint[] {
+  const { ringData } = contour;
+  const hasRingData = typeof ringData === "string"
+    ? !!ringData.replace(/^\\b/, "").trim()
+    : !!ringData?.length;
+  if (hasRingData) {
+    if (contour.segments.length) throw boardError(409, "铺铜轮廓同时包含紧凑点环和逐段几何");
+    const points = decodeCopperRing(ringData);
+    if (!points) throw boardError(409, "铺铜轮廓的紧凑点环损坏");
+    return points.xs.map((X, index) => ({ X, Y: points.ys[index] }));
+  }
   if (contour.segments.length < 3 || contour.segments.some(segment => Number(segment.segment_type) !== 1))
     throw boardError(409, "实心铺铜预览需要逐段存储的直线轮廓");
 

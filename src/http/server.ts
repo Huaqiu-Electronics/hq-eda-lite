@@ -37,6 +37,7 @@ import { applyAdditionalRules, readAdditionalRules, type AdditionalRuleSection }
 import { applyConstraintChanges, readConstraintSnapshot } from "../service/constraintSnapshots";
 import { readConstraintParts, readObjectRule, readRuleAreas } from "../service/constraintReadViews";
 import { repourSolidCopper } from "../service/copper/repour";
+import { copperCreateOptions, createSolidCopper } from "../service/copper/create";
 import { buildOpenApi, sampleBoardPath, sampleSchPath } from "./openapi";
 import {
   resolveSwaggerUiDir,
@@ -400,6 +401,7 @@ class LiteServer {
     if (p === "/api/sch/save") return this.handleSchSave(req, res, u);
     if (p === "/api/pcb/save") return this.handlePcbSave(req, res, u);
     if (p === "/api/pcb/copper/repour") return this.handleCopperRepour(req, res, u);
+    if (p === "/api/pcb/copper/create") return this.handleCopperCreate(req, res, u);
     if (p === "/api/pcb/rules/width") return this.handleDesignRules(req, res, u, "width");
     if (p === "/api/pcb/rules/diff") return this.handleDesignRules(req, res, u, "diff");
     if (p === "/api/pcb/rules/spacing") return this.handleDesignRules(req, res, u, "spacing");
@@ -1334,6 +1336,33 @@ class LiteServer {
   }
 
   /** 重铺当前可编辑会话中的单个实心铜区，并将结果纳入工程草稿历史。 */
+  private async handleCopperCreate(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+    if (req.method !== "GET" && req.method !== "POST") {
+      writeJSON(res, { ok: false, error: "method not allowed" }, 405);
+      return;
+    }
+    try {
+      const session = this.requireEditableSession(url.searchParams.get("session") || "");
+      const source = session.board;
+      if (path.extname(source).toLowerCase() !== ".hqpcbx")
+        throw boardError(403, "铺铜仅支持 .hqpcbx 工程会话");
+      const options = req.method === "GET";
+      const result = options
+        ? this.sessions!.documents.readDatabase(source, copperCreateOptions)
+        : await this.createCopperMutation(req, session, source);
+      writeJSON(res, { ok: true, ...result });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  private async createCopperMutation(req: http.IncomingMessage,
+    session: import("../session/hub").SessionRec, source: string) {
+    const payload = await readJSON(req);
+    return this.applyBoardMutation(session, "board.copper.create",
+      documents => documents.editDatabase(source, db => createSolidCopper(db, payload)), source);
+  }
+
   private async handleCopperRepour(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
     if (req.method !== "GET" && req.method !== "POST") {
       writeJSON(res, { ok: false, error: "method not allowed" }, 405);

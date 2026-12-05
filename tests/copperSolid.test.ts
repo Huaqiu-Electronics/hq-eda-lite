@@ -34,6 +34,39 @@ function insertAreaRing(db: DatabaseSync, contourId: number, seed: number, ring:
   }
 }
 
+test("V5 compact BASE rings produce the same solid copper as line segments", () => {
+  const opened = openHqpcbxFile("samples/copper_solid_compare.hqpcbx");
+  assert.ok(opened.ok && opened.database, opened.detail || "无法打开铺铜对照板");
+  const db = opened.database;
+  try {
+    const id = String(db.prepare("SELECT CAST(id AS TEXT) AS id FROM copper_pour").get()?.id);
+    const contourId = String(db.prepare("SELECT CAST(id AS TEXT) AS id FROM copper_pour_contour").get()?.id);
+    const original = previewSolidCopper(db, id);
+    const points = db.prepare("SELECT x1, y1 FROM copper_pour_segment WHERE contour_id=? ORDER BY seq_no").all(contourId);
+    const blob = Buffer.alloc(24 + points.length * 16);
+    blob.write("PCBRING1");
+    blob.writeBigUInt64LE(BigInt(points.length), 8);
+    for (const [index, point] of points.entries()) {
+      blob.writeBigInt64LE(BigInt(point.x1 as number | bigint), 24 + index * 16);
+      blob.writeBigInt64LE(BigInt(point.y1 as number | bigint), 32 + index * 16);
+    }
+    const checksum = [...blob.subarray(0, 16), ...blob.subarray(24)].reduce(
+      (hash, byte) => ((hash ^ BigInt(byte)) * 1099511628211n) & 0xffffffffffffffffn, 14695981039346656037n,
+    );
+    blob.writeBigUInt64LE(checksum, 16);
+    const update = db.prepare("UPDATE copper_pour_contour SET ring_data=? WHERE id=?");
+    update.run(blob, contourId);
+    assert.throws(() => previewSolidCopper(db, id), /同时包含紧凑点环和逐段几何/);
+    db.prepare("DELETE FROM copper_pour_segment WHERE contour_id=?").run(contourId);
+    assert.deepEqual(previewSolidCopper(db, id), original);
+    blob[24] ^= 1;
+    update.run(blob, contourId);
+    assert.throws(() => previewSolidCopper(db, id), /紧凑点环损坏/);
+  } finally {
+    db.close();
+  }
+});
+
 test("repour command writes ACTUAL to the draft, supports undo and saves a reopenable board", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lite-copper-repour-"));
   const file = path.join(dir, "board.hqpcbx");
@@ -129,6 +162,28 @@ test("repour command writes ACTUAL to the draft, supports undo and saves a reope
       },
     };
     assert.deepEqual(boardToCloud(projectToBoardItems(staleProject)).coppers, []);
+    const createRoute = `/api/pcb/copper/create?session=${session}`;
+    const options = await fetch(`http://127.0.0.1:${address.port}${createRoute}`).then(response => response.json());
+    assert.deepEqual(options.layers.map(layer => layer.id), [0, 1]);
+    assert.deepEqual(options.layers.map(layer => layer.occupied), [true, false]);
+    assert.ok(options.nets.some(net => net.name === "GND"));
+    const shape = [{ x: 1, y: -1 }, { x: 21, y: -1 }, { x: 21, y: -13 }, { x: 1, y: -13 }];
+    const failed = await post(createRoute, { layer: 1, netId: "1",
+      outline: shape.map(point => ({ x: point.x + 100, y: point.y })) });
+    assert.equal(failed.result.ok, false);
+    assert.equal(countActual(), 1);
+    const created = await post(createRoute, { layer: 1, netId: "1", outline: shape });
+    assert.equal(created.status, 200, JSON.stringify(created.result));
+    assert.equal(created.result.islands, 1);
+    assert.equal(created.result.holes, 1);
+    const roles = () => sessions.documents.readDatabase(file, db =>
+      db.prepare("SELECT geom_role FROM copper_pour_geometry WHERE pour_id=? ORDER BY geom_role")
+        .all(created.result.pourId).map(row => row.geom_role));
+    assert.deepEqual(roles(), ["ACTUAL", "BASE"]);
+    assert.equal((await post(`/api/session/${session}/undo`)).status, 200);
+    assert.deepEqual(roles(), []);
+    assert.equal((await post(`/api/session/${session}/redo`)).status, 200);
+    assert.deepEqual(roles(), ["ACTUAL", "BASE"]);
   } finally {
     sessions.close(sessions.currentId);
     closeOpenedProject(file);
@@ -139,6 +194,8 @@ test("repour command writes ACTUAL to the draft, supports undo and saves a reope
 });
 
 test("opens the comparison board and measures all three obstacle gaps", (t) => {
+  const scene = projectToBoardItems(loadProject("samples/copper_solid_compare.hqpcbx"));
+  assert.ok(scene.layers.some(layer => layer.id === 1 && layer.name === "Conductor2"));
   const opened = openHqpcbxFile("samples/copper_solid_compare.hqpcbx");
   assert.ok(opened.ok && opened.database, opened.detail || "无法打开铺铜对照板");
   const db = opened.database;
@@ -242,6 +299,24 @@ test("changing the spacing rule moves the solid copper edge", () => {
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM copper_pour_geometry WHERE geom_role='ACTUAL'").get()?.n, 0);
   } finally {
     db.close();
+  }
+});
+
+test("a slanted copper boundary with a via survives integer clipping", () => {
+  const outer = [[12.5, -7.25], [18.8, -7], [18.4, -11.9], [13.6, -11.85]]
+    .map(([x, y]) => ({ X: dbu(x), Y: dbu(y) }));
+  const center = { X: dbu(15), Y: dbu(-9) };
+  const islands = calculateSolidCopper({
+    base: [{ outer, holes: [] }], board: [rectangle(0, -14, 22, 0)], keepouts: [], tracks: [],
+    pads: [{ center, widthDbu: dbu(1), heightDbu: dbu(1), shape: "circle", angleDeg: 0, clearanceDbu: dbu(0.2) }],
+    minWidthDbu: dbu(0.25),
+  });
+  assert.equal(islands.length, 1);
+  assert.equal(islands[0].holes.length, 1);
+  const [hole] = islands[0].holes;
+  for (const [index, a] of hole.entries()) {
+    const b = hole[(index + 1) % hole.length];
+    assert.ok(distPointToSegment(center.X, center.Y, a.X, a.Y, b.X, b.Y) >= dbu(0.7));
   }
 });
 
