@@ -15,7 +15,7 @@ import {
 import { extrudeBoard3DFrom2D } from './webview/board3dFrom2d.js'
 import { createBoard3DView } from './webview/board3dView.js'
 import { stepBytesFromCfg, stepDefIdsFromCfg, ensureOcctScript } from './webview/board3dStep.js'
-import { VIEW_TREE, MENU_BAR, defaultLayerVisible } from './webview/pcbViewConstants.js'
+import { VIEW_TREE, MENU_BAR, defaultLayerVisible } from './webview/pcbViewConstants.js?v=copper-area-menu-1'
 import {
   buildPropertyRows,
   propertySelectionCountText,
@@ -739,6 +739,7 @@ async function main() {
     paintRaf = requestAnimationFrame(() => {
       paintRaf = 0
       paint()
+      paintCopperOutline()
     })
   }
 
@@ -1261,6 +1262,120 @@ async function main() {
     }
   }
 
+  const copperControls = $('#pcb-copper-draw-controls')
+  const copperFinish = $('#pcb-copper-draw-finish')
+  const copperUndo = $('#pcb-copper-draw-undo')
+  const copperStatus = $('#pcb-copper-draw-status')
+  let copperDraft = null
+
+  function paintCopperOutline() {
+    const shape = $('#pcb-copper-outline')
+    if (!shape) return
+    const points = copperDraft?.outline || []
+    const bounds = scene?.bounds
+    shape.setAttribute('points', bounds && mode === '2d' ? points.map(({ x, y }) => {
+      const px = view.ox + (x - bounds.min_x) * view.scale
+      return `${viewMirror ? canvas.clientWidth - px : px},${view.oy + (bounds.max_y - y) * view.scale}`
+    }).join(' ') : '')
+  }
+
+  function clearCopperDraft() {
+    copperDraft = null
+    if (copperControls) copperControls.hidden = true
+    canvas.style.cursor = ''
+    paintCopperOutline()
+  }
+
+  function syncCopperControls(message = '') {
+    if (!copperDraft) return
+    const { outline, busy } = copperDraft
+    copperFinish.disabled = !!busy || outline.length < 3
+    copperUndo.disabled = !!busy || !outline.length
+    copperStatus.textContent = message || `已添加 ${outline.length} 个顶点${outline.length < 3 ? '，至少需要 3 个' : ''}`
+  }
+
+  function undoCopperVertex() {
+    if (!copperDraft || copperDraft.busy) return
+    copperDraft.outline.pop()
+    syncCopperControls()
+    paintCopperOutline()
+  }
+
+  async function submitCopperDraft() {
+    const draft = copperDraft
+    if (!draft || draft.busy || draft.outline.length < 3) return
+    if (draft.session !== cfg.session) {
+      clearCopperDraft()
+      setStatus('工程已切换，请重新绘制铜区')
+      return
+    }
+    draft.busy = true
+    syncCopperControls('正在计算铜面…')
+    try {
+      const response = await fetch(draft.endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ layer: draft.layer, netId: draft.netId, outline: draft.outline }),
+      })
+      const result = await response.json()
+      if (!response.ok || !result.ok) throw new Error(result.error || '新建铜区失败')
+      clearCopperDraft()
+      pinStatus(`铺铜完成，${result.islands} 个铜岛，${result.holes} 个孔`)
+    } catch (error) {
+      draft.busy = false
+      syncCopperControls(`铺铜失败：${String(error?.message || error)}`)
+    }
+  }
+
+  async function startCopperCreate() {
+    if (!cfg.session || cfg.readonly !== false || !scene?.bounds) {
+      setStatus('请先打开可编辑的 PCB 工程')
+      return
+    }
+    if (copperDraft || $('#pcb-copper-create-options')) return
+    const session = cfg.session
+    const endpoint = '/api/pcb/copper/create?' + new URLSearchParams({ session })
+    try {
+      const response = await fetch(endpoint)
+      const result = await response.json()
+      if (!response.ok || !result.ok) throw new Error(result.error || '无法读取铜区选项')
+      if (session !== cfg.session || $('#pcb-copper-create-options')) return
+      const dialog = document.createElement('dialog')
+      dialog.id = 'pcb-copper-create-options'
+      dialog.innerHTML = '<form method="dialog"><h2>新建实心铜区</h2><p><label>铜层 <select name="layer"></select></label></p><p><label>网络 <select name="net"></select></label></p><p role="status"></p><button value="cancel">取消</button> <button value="draw">开始绘制</button></form>'
+      const layer = dialog.querySelector('[name=layer]')
+      const net = dialog.querySelector('[name=net]')
+      for (const row of result.layers) {
+        const name = row.name || `层 ${row.id}`
+        const option = new Option(row.occupied ? `${name}（已有铜区）` : name, row.id)
+        option.disabled = !!row.occupied
+        layer.add(option)
+      }
+      layer.selectedIndex = result.layers.findIndex(row => !row.occupied)
+      net.add(new Option('无网络', '0'))
+      for (const row of result.nets) net.add(new Option(row.name, row.id))
+      dialog.querySelector('[value=draw]').disabled = layer.selectedIndex < 0
+      if (layer.selectedIndex < 0) dialog.querySelector('[role=status]').textContent = '没有可用铜层。已有铜区可通过「面 → 重铺」更新。'
+      dialog.addEventListener('close', () => {
+        dialog.remove()
+        if (dialog.returnValue !== 'draw' || session !== cfg.session) return
+        setMode('2d')
+        copperDraft = { session, endpoint, outline: [], layer: Number(layer.value), netId: net.value }
+        copperControls.hidden = false
+        syncCopperControls()
+        canvas.style.cursor = 'crosshair'
+      }, { once: true })
+      document.body.append(dialog)
+      dialog.showModal()
+    } catch (error) {
+      setStatus(String(error?.message || error))
+    }
+  }
+
+  copperFinish?.addEventListener('click', () => void submitCopperDraft())
+  copperUndo?.addEventListener('click', undoCopperVertex)
+  $('#pcb-copper-draw-cancel')?.addEventListener('click', () => { if (!copperDraft?.busy) clearCopperDraft() })
+
   // Pointer wiring：左键框选/点选；中键拖动画布；空格/Alt+左键平移；右键菜单
   canvas.addEventListener(
     'wheel',
@@ -1278,6 +1393,12 @@ async function main() {
     if (e.button === 1) e.preventDefault()
   })
   window.addEventListener('keydown', (e) => {
+    if (copperDraft && e.key === 'Escape' && !copperDraft.busy) clearCopperDraft()
+    if (copperDraft && e.key === 'Enter' && e.target.tagName !== 'BUTTON') void submitCopperDraft()
+    if (copperDraft && e.key === 'Backspace') {
+      e.preventDefault()
+      undoCopperVertex()
+    }
     if (e.key === 'Escape') hideCtxMenu()
     if (e.code === 'Space') spacePan = true
   })
@@ -1289,6 +1410,17 @@ async function main() {
     const r = canvas.getBoundingClientRect()
     const sx = e.clientX - r.left
     const sy = e.clientY - r.top
+    if (copperDraft && e.button === 0 && !spacePan && !e.altKey) {
+      if (copperDraft.busy) return
+      if (copperDraft.outline.length === 256) {
+        syncCopperControls('铜区最多支持 256 个顶点')
+        return
+      }
+      copperDraft.outline.push(screenToWorld(sx, sy))
+      syncCopperControls()
+      paintCopperOutline()
+      return
+    }
     view.dragging = true
     view.moved = false
     view.lastX = e.clientX
@@ -2117,6 +2249,7 @@ async function main() {
     if (action === 'setup-layer-stack') return void openLayerStack()
     if (action === 'setup-constraints') return void openConstraints()
     if (action === 'copper-repour') return void openCopperRepour()
+    if (action === 'copper-create') return void startCopperCreate()
     if (action === 'view-3d') return setMode(mode === '3d' ? '2d' : '3d')
     if (action === 'flip-view') {
       viewMirror = !viewMirror

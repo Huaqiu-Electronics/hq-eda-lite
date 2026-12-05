@@ -469,6 +469,16 @@
       <button type="button" class="drawer-fab left" id="btn-drawer-left" title="折叠左侧">‹</button>
       <canvas id="pcb-canvas" class="canvas"></canvas>
       <canvas id="pcb-measure-overlay" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:2"></canvas>
+      <svg aria-hidden="true" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3">
+        <polyline id="pcb-copper-outline" fill="none" stroke="#f5a635" stroke-width="2"/>
+      </svg>
+      <div id="pcb-copper-draw-controls" hidden style="position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:4;background:var(--hq-panel-bg);padding:8px;border-radius:6px">
+        <span>点击画布添加铜区顶点</span>
+        <button type="button" id="pcb-copper-draw-finish" disabled>完成铺铜</button>
+        <button type="button" id="pcb-copper-draw-undo" disabled>撤回上一点</button>
+        <button type="button" id="pcb-copper-draw-cancel">取消</button>
+        <div id="pcb-copper-draw-status" role="status" aria-live="polite"></div>
+      </div>
       <svg id="pcb-select-band" aria-hidden="true">
         <rect id="pcb-select-band-rect" class="select-band" fill="none"/>
         <line id="pcb-select-band-x1" class="select-band-x"/>
@@ -536,6 +546,6 @@
     if (t) t.textContent = cfg.title;
   })();
 </script>
-<script type="module" src="./boot.js?v=copper-repour-session-1"></script>
+<script type="module" src="./boot.js?v=copper-draw-feedback-1"></script>
 </body>
 </html>

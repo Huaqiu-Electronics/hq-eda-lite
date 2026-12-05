@@ -27,7 +27,7 @@ type TrackRow = {
 };
 type CopperContour = {
   role: number;
-  ringData: unknown;
+  ringData: Uint8Array | string | null;
   segments: GeometryRow[];
 };
 
@@ -42,8 +42,10 @@ function readBase(db: DatabaseSync, pourId: string) {
     SELECT CAST(id AS TEXT) AS id FROM copper_pour_region
     WHERE geometry_id = ? ORDER BY seq_no, id
   `).all(String(geometry.id));
+  const hasRingData = db.prepare("PRAGMA table_info(copper_pour_contour)").all()
+    .some(column => column.name === "ring_data");
   const contours = db.prepare(`
-    SELECT CAST(id AS TEXT) AS id, contour_type, ring_data FROM copper_pour_contour
+    SELECT CAST(id AS TEXT) AS id, contour_type, ${hasRingData ? "ring_data" : "NULL AS ring_data"} FROM copper_pour_contour
     WHERE region_id = ? ORDER BY seq_no, id
   `);
   const segments = db.prepare(`
@@ -51,7 +53,7 @@ function readBase(db: DatabaseSync, pourId: string) {
   `);
   const base = regions.map((region) => contours.all(String(region.id)).map((contour): CopperContour => ({
     role: Number(contour.contour_type),
-    ringData: contour.ring_data,
+    ringData: contour.ring_data as CopperContour["ringData"],
     segments: segments.all(String(contour.id)),
   })));
   if (!base.length || base.some((region) =>

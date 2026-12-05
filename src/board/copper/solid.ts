@@ -153,14 +153,23 @@ export function calculateSolidCopper(input: {
   const radius = Math.ceil(minWidthDbu / 2);
   // 构造用额外整数余量，避免多轮布尔运算在共边处舍入越界。
   const constructionGuard = 4;
-  const safe = islandPaths(booleanPaths(domain, blocked(constructionGuard), difference));
-  const eroded = radius
-    ? islandPaths(booleanPaths(offsetClosed(domain, -radius), blocked(radius + constructionGuard), difference))
-    : safe;
-  const material = booleanPaths(offsetClosed(eroded, radius), safe, intersection);
-  const finalPaths = islandPaths(material);
-  if (booleanPaths(finalPaths, domain, difference).length ||
-      booleanPaths(finalPaths, blocked(0), intersection).length)
-    throw new Error("实心铺铜结果超出板域或违反避让间距");
+  const guardedObstacles = blocked(constructionGuard);
+  const openedObstacles = radius ? blocked(radius + constructionGuard) : guardedObstacles;
+  const build = (boundary: CopperPoint[][]) => {
+    const safe = booleanPaths(boundary, guardedObstacles, difference);
+    if (!radius) return safe;
+    const eroded = islandPaths(booleanPaths(offsetClosed(boundary, -radius), openedObstacles, difference));
+    return booleanPaths(offsetClosed(eroded, radius), islandPaths(safe), intersection);
+  };
+  let material = build(domain);
+  // 斜边裁剪交点会舍入到整数网格。失败时收紧构造边界，终检仍用原边界。
+  if (booleanPaths(islandPaths(material), domain, difference).length) {
+    const retry = build(offsetClosed(domain, -constructionGuard));
+    if (!retry.length || booleanPaths(islandPaths(retry), domain, difference).length)
+      throw new Error("实心铺铜结果超出板域");
+    material = retry;
+  }
+  if (booleanPaths(islandPaths(material), blocked(0), intersection).length)
+    throw new Error("实心铺铜结果违反避让间距");
   return material;
 }
