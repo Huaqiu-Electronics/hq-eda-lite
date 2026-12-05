@@ -220,49 +220,71 @@ function ensurePadstack(
     }
     return { sizeX, sizeY, gtype, cr };
   };
-  if (wantsMask(pad.layers, "top") || (thru && pad.hasSolderMaskMargin)) {
-    const m = maskGeom();
-    const outline = gt === 5 ? customOutlinePts(margin) : undefined;
-    let mw = mmToStore(m.sizeX);
-    let mh = mmToStore(m.sizeY);
-    if (outline && outline.length >= 3) {
-      const xs = outline.map((p) => p.x);
-      const ys = outline.map((p) => p.y);
-      mw = mmToStore(Math.max(...xs) - Math.min(...xs));
-      mh = mmToStore(Math.max(...ys) - Math.min(...ys));
+  // 与 V5 KicadPadWrite：仅当 layers 声明了 Mask（或空 layers）才写阻焊。
+  // 仅 `*.Cu` 的通孔不因 solder_mask_margin 补开窗（jetson 23×Ø0.45 B Mask XOR）。
+  const joinedLayers = pad.layers.join(",").toLowerCase();
+  const wantMask =
+    pad.layers.length === 0 ||
+    joinedLayers.includes("*.mask") ||
+    pad.layers.some((l) => /[fb]\..*mask/i.test(l));
+  if (wantMask) {
+    const starMask = joinedLayers.includes("*.mask");
+    const maskTop =
+      pad.layers.length === 0
+        ? wantsCopper(pad.layers, "top") || thru
+        : starMask || wantsMask(pad.layers, "top");
+    const maskBot =
+      pad.layers.length === 0
+        ? wantsCopper(pad.layers, "bottom") || thru
+        : starMask || wantsMask(pad.layers, "bottom");
+    const maskTopEff =
+      maskTop || (thru && pad.hasSolderMaskMargin && padHasCopper);
+    const maskBotEff =
+      maskBot || (thru && pad.hasSolderMaskMargin && padHasCopper);
+    if (maskTopEff) {
+      const m = maskGeom();
+      const outline = gt === 5 ? customOutlinePts(margin) : undefined;
+      let mw = mmToStore(m.sizeX);
+      let mh = mmToStore(m.sizeY);
+      if (outline && outline.length >= 3) {
+        const xs = outline.map((p) => p.x);
+        const ys = outline.map((p) => p.y);
+        mw = mmToStore(Math.max(...xs) - Math.min(...xs));
+        mh = mmToStore(Math.max(...ys) - Math.min(...ys));
+      }
+      addGeom(
+        "Solder_Top",
+        1000,
+        mw,
+        mh,
+        m.gtype,
+        m.cr,
+        outline,
+        outline?.length ? { merged: true } : undefined,
+      );
     }
-    addGeom(
-      "Solder_Top",
-      1000,
-      mw,
-      mh,
-      m.gtype,
-      m.cr,
-      outline,
-      outline?.length ? { merged: true } : undefined,
-    );
-  }
-  if (wantsMask(pad.layers, "bottom") || (thru && pad.hasSolderMaskMargin)) {
-    const m = maskGeom();
-    const outline = gt === 5 ? customOutlinePts(margin) : undefined;
-    let mw = mmToStore(m.sizeX);
-    let mh = mmToStore(m.sizeY);
-    if (outline && outline.length >= 3) {
-      const xs = outline.map((p) => p.x);
-      const ys = outline.map((p) => p.y);
-      mw = mmToStore(Math.max(...xs) - Math.min(...xs));
-      mh = mmToStore(Math.max(...ys) - Math.min(...ys));
+    if (maskBotEff) {
+      const m = maskGeom();
+      const outline = gt === 5 ? customOutlinePts(margin) : undefined;
+      let mw = mmToStore(m.sizeX);
+      let mh = mmToStore(m.sizeY);
+      if (outline && outline.length >= 3) {
+        const xs = outline.map((p) => p.x);
+        const ys = outline.map((p) => p.y);
+        mw = mmToStore(Math.max(...xs) - Math.min(...xs));
+        mh = mmToStore(Math.max(...ys) - Math.min(...ys));
+      }
+      addGeom(
+        "Solder_Bottom",
+        1001,
+        mw,
+        mh,
+        m.gtype,
+        m.cr,
+        outline,
+        outline?.length ? { merged: true } : undefined,
+      );
     }
-    addGeom(
-      "Solder_Bottom",
-      1001,
-      mw,
-      mh,
-      m.gtype,
-      m.cr,
-      outline,
-      outline?.length ? { merged: true } : undefined,
-    );
   }
   if (wantsPaste(pad.layers, "top")) {
     addGeom("Paste_Top", 1002, w, h, gt, corner);

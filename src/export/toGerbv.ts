@@ -1050,19 +1050,13 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     clear: boolean,
     copperRoundRect: PinPadGeom | undefined,
   ) => {
-    if (p.outline) {
-      if (!clear) {
-        const closed = [...p.outline, p.outline[0]];
-        fillPolyPoints(img, closed.map((pt) => pt.x), closed.map((pt) => pt.y));
-      }
-      return;
-    }
     const normAngle = Number.isFinite(p.angle)
       ? ((p.angle % 360) + 360) % 360
       : 0;
     const rad = (normAngle * Math.PI) / 180;
     const cos = Math.cos(rad);
     const sin = Math.sin(rad);
+    // FreePoly（pad_geometry_contour）必须走 AMFreePoly；勿被 outline→G36 抢先。
     const customPts = (
       p as { customPts?: { x: number; y: number }[] }
     ).customPts;
@@ -1147,6 +1141,18 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         const xs = customPts.map((q) => p.x + q.x * cos + q.y * sin);
         const ys = customPts.map((q) => p.y - q.x * sin + q.y * cos);
         fillPolyPoints(img, xs, ys);
+      }
+      return;
+    }
+    // ShapeSymbol / polygon：无 FreePoly 段表时仍用 outline→G36。
+    if (p.outline) {
+      if (!clear) {
+        const closed = [...p.outline, p.outline[0]];
+        fillPolyPoints(
+          img,
+          closed.map((pt) => pt.x),
+          closed.map((pt) => pt.y),
+        );
       }
       return;
     }
@@ -1802,6 +1808,50 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         emittedFigs.add(figId);
         continue;
       }
+      // 填充圆：KiCad 用中径圆弧（非 G36 多边形）；diameter 为外径。
+      // 与 js-gerbv addCircleRing(w≥d/2) 同构：pen=d/2、rPath=d/4。
+      const diamMm = fig.diameter / MM_TO_DBU;
+      if (diamMm > 0 && !strokeOnly) {
+        const ring = (img as unknown as { addCircleRing?: Function })
+          .addCircleRing;
+        if (typeof ring === "function") {
+          ring.call(img, dbuMm(fig.ox), dbuMm(fig.oy), diamMm, diamMm);
+          emittedFigs.add(figId);
+          continue;
+        }
+        const plotW = diamMm / 2;
+        const rPath = plotW / 2;
+        const rDbu = rPath * MM_TO_DBU;
+        const addArc = (img as unknown as { addArc?: Function }).addArc;
+        if (typeof addArc === "function" && rDbu > 1e-3) {
+          const xR = fig.ox + rDbu;
+          const xL = fig.ox - rDbu;
+          addArc.call(
+            img,
+            dbuMm(fig.ox),
+            dbuMm(fig.oy),
+            dbuMm(xR),
+            dbuMm(fig.oy),
+            dbuMm(xL),
+            dbuMm(fig.oy),
+            plotW,
+            true,
+          );
+          addArc.call(
+            img,
+            dbuMm(fig.ox),
+            dbuMm(fig.oy),
+            dbuMm(xL),
+            dbuMm(fig.oy),
+            dbuMm(xR),
+            dbuMm(fig.oy),
+            plotW,
+            true,
+          );
+          emittedFigs.add(figId);
+          continue;
+        }
+      }
       poly = circlePoly(fig.ox, fig.oy, fig.diameter * 0.5);
     } else if (gt === 3 && fig.width && fig.height) {
       poly = roundRectPoly(fig.ox, fig.oy, fig.width, fig.height, fig.corner_radius);
@@ -1926,20 +1976,30 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       fontType: String(row.font_type || ""),
       fontFamily: String(row.font_family || ""),
     });
-    // Altium 单行 bottom→baseline（Stroke 避 Hershey descent；TTF 避 opentype descent 抬高）。
-    // 多行保留 bottom：末行 baseline 贴锚点。
+    // Altium Stroke 单行 bottom→baseline（避 Hershey descent 抬高）。
+    // TrueType 保持 bottom（与 docs §6.2 一致；opentype altium layout 下 bottom≡末行 baseline）。
+    // 多行一律保留 bottom：末行 baseline 贴锚点。
     const multiline = /\r?\n/.test(text);
-    if (isAltiumLabel && valign === "bottom" && !multiline) {
+    if (
+      isAltiumLabel &&
+      !wantTtf &&
+      valign === "bottom" &&
+      !multiline
+    ) {
       valign = "baseline";
     }
 
     const gapMm = mm(cellNum(row, "line_gap"));
-    // Altium Stroke 默认行距 ≈ 1.0×H；KiCad 保持 1.2。
+    // Altium Stroke 无框多行：altium_monkey = 1.68×H（勿套到 TrueType，否则归因块行距撑开成双影）。
+    // TrueType：行距按字高 1.0×H（末行 baseline 贴锚点时与 Texts6 多行间距一致）。
+    // KiCad：1.2。
     const lineGap =
       heightMm > 0 && gapMm > 0
         ? Math.max(0.8, gapMm / heightMm)
         : isAltiumLabel
-          ? 1.0
+          ? wantTtf
+            ? 1.0
+            : 1.68
           : 1.2;
     const rawAngle = Number(row.rotation_deg) || 0;
     let angle = Number.isFinite(rawAngle)
@@ -1995,15 +2055,16 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       textOpts.fontFile = fontFile;
       if (isAltiumLabel) textOpts.layout = "altium";
     } else if (isAltiumLabel) {
-      // Altium Stroke* → Hershey Futural 字形 + 等宽字距；
-      // KiCad 仍走默认 Newstroke + 字形 advance，互不影响。
+      // Altium Stroke* → 内置 .Fnt 字形/比例字距（js-gerbv altium-stroke-fonts.json）；
+      // 禁止扫参 fixedAdvance。KiCad 仍走 Newstroke。
       const sf = String(row.stroke_font || row.font_family || "").toLowerCase();
       textOpts.strokeFont =
-        sf.includes("serif") && !sf.includes("sans") ? "newstroke" : "futural";
+        sf.includes("serif") && !sf.includes("sans")
+          ? "serif"
+          : sf.includes("sans")
+            ? "sans"
+            : "default";
       textOpts.layout = "altium";
-      // AD001 StrokeSans：等宽字距 ≈ 0.84×H；字形横纵同比例（勿再 /0.44 横拉）。
-      const cell = heightMm * 0.84;
-      textOpts.fixedAdvance = cell;
       textOpts.charWidth = heightMm;
     }
 
