@@ -229,8 +229,8 @@ export function writePads(ctx: WriteCtx): void {
         offset_x_mm: String(dbu(pad.drillOffsetXMm)),
         offset_y_mm: String(dbu(pad.drillOffsetYMm)),
         is_mirrored: fp.onBottom ? "1" : "",
-        is_mechanical:
-          pad.attr.toLowerCase() === "np_thru_hole" || !pad.number ? "1" : "",
+        // 仅 np_thru_hole；空编号 thru_hole 仍是 PTH（勿当机械孔跳铜）。
+        is_mechanical: pad.attr.toLowerCase() === "np_thru_hole" ? "1" : "",
         padstack_object_type: "1",
       });
       addChildNode(edit, pinDefId, symbolNode);
@@ -256,8 +256,7 @@ export function writePads(ctx: WriteCtx): void {
         abs_y_mm: String(dbu(world.y)),
         layer_from_id: String(layers[0] ?? LayerType.Conductor1),
         layer_to_id: String(layers[layers.length - 1] ?? layers[0] ?? 0),
-        is_mechanical:
-          pad.attr.toLowerCase() === "np_thru_hole" || !pad.number ? "1" : "",
+        is_mechanical: pad.attr.toLowerCase() === "np_thru_hole" ? "1" : "",
       });
       addChildNode(edit, pinId, parentNode);
       pinInstCount++;

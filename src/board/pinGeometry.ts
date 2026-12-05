@@ -89,9 +89,12 @@ export function pinGeometry(project: Project) {
     const slotH = Number(r.slot_height_mm) || 0;
     holes.set(stackId, Math.max(diam, slotW, slotH));
     const stack = padstacks.get(stackId);
+    const isSlot = slotW > 0 && slotH > 0;
+    if (isSlot) slotted.add(stackId);
+    // FPT NonPlated 圆孔曾用 drill_type=2；KiCad 槽孔也写 drill_type=2 表示外形。
+    // 有槽尺寸时勿把 PTH 槽当成非镀；NPTH 靠 pin/def is_mechanical。
     const dt = Number(r.drill_type || stack?.drill_type || 1);
-    holePlated.set(stackId, dt !== 2);
-    if (slotW > 0 && slotH > 0) slotted.add(stackId);
+    holePlated.set(stackId, isSlot ? true : dt !== 2);
   }
   return {
     owners,
@@ -132,16 +135,17 @@ export function pinGeometry(project: Project) {
       // its footprint is on B.Cu. Mirroring those layers again collapses paired
       // front/back pads onto the bottom side.
       const shouldMirrorLayer = sign < 0 && !isKicad && !alreadyBottomSmd && !absoluteNonCopper;
-      // KiCad pad.at → pin.abs（几何铜心）；hole=at+CW_Rotate(drill.offset)。
-      // Pcbnew 绘铜/阻焊时 flash 落在孔心（TO-92 等 offset 焊盘），不是 at。
-      // 为与 KiCad Gerber 对齐：铜/阻焊与孔同用 abs+CW_Rotate(offset)。
+      // KiCad pad.at → pin.abs（孔位）；铜/阻焊 flash = abs + CW_Rotate(drill.offset)
+      //（与 Pcbnew Gerber 一致，TO-92 等偏孔焊盘）。offset 在导入时已随板级 Y
+      // 翻转改写；底面封装的 is_mirrored 不得再对 offset_x 取反，否则会双倍反号
+      //（077 RF1：KiCad 242.804 vs 误镜像 243.554，Δ=2×0.375）。
       let holeOffX = 0;
       let holeOffY = 0;
       for (const g of geometry) {
         const ox = Number(g.offset_x_mm) || 0;
         const oy = Number(g.offset_y_mm) || 0;
         if (ox || oy) {
-          holeOffX = sign * ox;
+          holeOffX = isKicad ? ox : sign * ox;
           holeOffY = oy;
           break;
         }
@@ -207,6 +211,8 @@ export function pinGeometry(project: Project) {
           customAnchor: undefined,
         });
       }
+      const mech =
+        Number(def?.is_mechanical) === 1 || Number(pin.is_mechanical) === 1;
       return {
         pads,
         owner,
@@ -216,7 +222,8 @@ export function pinGeometry(project: Project) {
         isKicad,
         holeX,
         holeY,
-        plated: holePlated.get(def?.padstack_def_id) ?? true,
+        // NPTH/机械孔优先；否则 padstack 级（FPT NonPlated 圆孔）。
+        plated: mech ? false : (holePlated.get(def?.padstack_def_id) ?? true),
       };
     },
   };

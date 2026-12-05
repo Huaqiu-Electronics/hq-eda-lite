@@ -355,9 +355,51 @@ export function ringsFromPrimitiveKind(
   return [];
 }
 
+/** 简单多边形面积（|∑| / 2）；用于比较 anchor∪prims 与纯 prims 谁更大。 */
+function ptsArea(pts: Pt2[]): number {
+  if (pts.length < 3) return 0;
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i]!;
+    const q = pts[(i + 1) % pts.length]!;
+    a += p.x * q.y - q.x * p.y;
+  }
+  return Math.abs(a) * 0.5;
+}
+
+function anchorRing(
+  anchor: string,
+  sizeXMm: number,
+  sizeYMm: number,
+): Pt2[] | null {
+  const ax = sizeXMm > 0 ? sizeXMm : 0;
+  const ay = sizeYMm > 0 ? sizeYMm : ax;
+  if (!(ax > 1e-12 && ay > 1e-12)) return null;
+  const anchorLower = (anchor || "rect").toLowerCase();
+  if (anchorLower === "circle" && Math.abs(ax - ay) < 1e-9) {
+    return circleRing(0, 0, ax * 0.5, 64);
+  }
+  if (anchorLower === "circle") {
+    const n = 64;
+    const rx = ax * 0.5;
+    const ry = ay * 0.5;
+    const ell: Pt2[] = [];
+    for (let i = 0; i < n; i++) {
+      const t = (i / n) * Math.PI * 2;
+      ell.push({ x: rx * Math.cos(t), y: ry * Math.sin(t) });
+    }
+    return ell;
+  }
+  return rectRing(ax, ay);
+}
+
 /**
  * anchor(size) ∪ primitives。
  * marginMm>0 时用圆盘 Minkowski（离散）近似 KiCad ROUND_ALL_CORNERS 外扩。
+ *
+ * polygon-clipping 在锚区边与 prim 圆弧端点共线时易退化：外环面积变小、
+ * 左腰内凹或圆弧被切成直角（016 FreePoly）。KiCad 正确结果是锚区左直边
+ * 封住双圆腰部。若精确并集面积小于纯 prims，则对锚区微外扩 1e-5 mm 再并。
  */
 export function mergeCustomPadOutline(
   anchor: string,
@@ -366,31 +408,28 @@ export function mergeCustomPadOutline(
   primRings: Pt2[][],
   marginMm = 0,
 ): Pt2[] {
-  const ax = sizeXMm > 0 ? sizeXMm : 0;
-  const ay = sizeYMm > 0 ? sizeYMm : ax;
-  const anchorLower = (anchor || "rect").toLowerCase();
-  const parts: Pt2[][] = [];
-  if (ax > 1e-12 && ay > 1e-12) {
-    if (anchorLower === "circle" && Math.abs(ax - ay) < 1e-9) {
-      parts.push(circleRing(0, 0, ax * 0.5, 64));
-    } else if (anchorLower === "circle") {
-      const n = 64;
-      const rx = ax * 0.5;
-      const ry = ay * 0.5;
-      const ell: Pt2[] = [];
-      for (let i = 0; i < n; i++) {
-        const t = (i / n) * Math.PI * 2;
-        ell.push({ x: rx * Math.cos(t), y: ry * Math.sin(t) });
-      }
-      parts.push(ell);
-    } else {
-      parts.push(rectRing(ax, ay));
+  const prims = primRings.filter((r) => r.length >= 3);
+  const aRing = anchorRing(anchor, sizeXMm, sizeYMm);
+  const primOnly = prims.length ? unionRings(prims) : [];
+  let withAnchor = aRing ? unionRings([aRing, ...prims]) : primOnly;
+  // 共边退化：精确并集反而小于纯 prims → 微外扩锚区再并（对 2540DPI 不可见）。
+  if (aRing && primOnly.length >= 3 && ptsArea(withAnchor) < ptsArea(primOnly) * 0.999) {
+    const nudged = anchorRing(anchor, sizeXMm + 2e-5, sizeYMm + 2e-5);
+    if (nudged) {
+      const retry = unionRings([nudged, ...prims]);
+      if (ptsArea(retry) >= ptsArea(withAnchor)) withAnchor = retry;
     }
   }
-  for (const r of primRings) {
-    if (r.length >= 3) parts.push(r);
+  // 面积更大优先；接近相等时偏好 anchor∪prims（封住双圆腰，对齐 KiCad）。
+  let outline: Pt2[] = [];
+  if (primOnly.length >= 3 && withAnchor.length >= 3) {
+    const ap = ptsArea(primOnly);
+    const aw = ptsArea(withAnchor);
+    if (ap > aw * 1.001) outline = primOnly;
+    else outline = withAnchor;
+  } else {
+    outline = withAnchor.length >= 3 ? withAnchor : primOnly;
   }
-  let outline = unionRings(parts);
   if (!outline.length) return [];
   if (!(marginMm > 1e-12)) return outline;
   const m = marginMm;
@@ -399,8 +438,8 @@ export function mergeCustomPadOutline(
     grow.push(circleRing(p.x, p.y, m, 48));
   }
   for (let i = 0; i < outline.length; i++) {
-    const a = outline[i];
-    const b = outline[(i + 1) % outline.length];
+    const a = outline[i]!;
+    const b = outline[(i + 1) % outline.length]!;
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const len = Math.hypot(dx, dy);

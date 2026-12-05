@@ -417,6 +417,8 @@ export function writeComponents(ctx: WriteCtx, src: KicadBoard) {
       const stackId = ensurePadstack(ctx, padCache, pad, false);
       const pinDefId = ctx.board.nextId("symbol_pin_def", TBL.SymbolPinDef);
       const thru = /thru/i.test(pad.attr);
+      // 仅 np_thru_hole 为机械/非镀。空编号 thru_hole（084 RJ1 Ø3.25）仍是 PTH，KiCad 会 flash 铜。
+      const mechanical = /np_thru/i.test(pad.attr) ? "1" : "0";
       ctx.board.table("symbol_pin_def").add({
         id: pinDefId,
         padstack_def_id: stackId,
@@ -425,6 +427,7 @@ export function writeComponents(ctx: WriteCtx, src: KicadBoard) {
         loc_x_mm: String(mmToStore(pad.xMm)),
         loc_y_mm: String(mmToStore(pad.yMm)),
         rotation_deg: String(pad.angleDeg),
+        is_mechanical: mechanical,
         padstack_object_type: thru ? "2" : "1",
         raw_pin_obj: JSON.stringify({
           number: pad.number,
@@ -461,6 +464,7 @@ export function writeComponents(ctx: WriteCtx, src: KicadBoard) {
         abs_y_mm: String(mmToStore(abs.y)),
         layer_from_id: String(from),
         layer_to_id: String(to),
+        is_mechanical: mechanical,
       });
       ctx.board.addNode(pinId, compNode);
       ctx.stats.padWritten++;

@@ -1305,7 +1305,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       copperOrder.includes(normalizeCopperLayerId(c.layer)),
     );
     for (const p of pads) {
-      // 焊盘外径≤钻孔：无环形铜（KiCad 不画铜）；阻焊/锡膏开窗仍保留。
+      // 焊盘外径≤钻孔：仅 NPTH/非镀无环形铜可跳过；PTH（如 084 RJ1 size=drill）
+      // KiCad 仍 flash 铜盘。阻焊/锡膏开窗仍保留。
       const layerKey = normalizeCopperLayerId(p.layer);
       // The slot length is not a circular hole diameter. In particular, a
       // rectangular KiCad pad matching an oval slot still has copper corners.
@@ -1313,6 +1314,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       // hole 已是 max(diameter, slotW, slotH)；槽孔 pad≤drill 用长边即可丢掉 NPTH 长槽铜。
       if (
         !fromAltium &&
+        !plated &&
         !rectOverSlot &&
         hole > 0 &&
         copperOrder.includes(layerKey) &&
