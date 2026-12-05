@@ -1310,6 +1310,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       // The slot length is not a circular hole diameter. In particular, a
       // rectangular KiCad pad matching an oval slot still has copper corners.
       const rectOverSlot = isKicad && slot && (p.shape === "rect" || p.shape === "square");
+      // hole 已是 max(diameter, slotW, slotH)；槽孔 pad≤drill 用长边即可丢掉 NPTH 长槽铜。
       if (
         !fromAltium &&
         !rectOverSlot &&
@@ -1778,11 +1779,9 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     const areaB = Math.abs(b.width / MM_TO_DBU) * Math.abs(b.height / MM_TO_DBU);
     return areaB - areaA;
   });
+  // 有 render_cache 图元一律画出。旧逻辑在本机有同名 TTF 时跳过 cache、改 addText，
+  // 与 KiCad 按 cache 出的随包 Gerber 差出大块丝印（012 PCBWay / 017 PicoLab）。
   for (const [figId, fig] of areaFigOrder) {
-    if (fig.name === "kicad_text_render_cache" &&
-        (!fig.render_cache_font || resolveExactFontFile(fig.render_cache_font))) {
-      continue;
-    }
     const lid =
       fig.layer_id === 3000 || fig.figure_type === 3
         ? 3000
@@ -1925,15 +1924,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     try {
       props = JSON.parse(String(row.properties_json || "{}"));
     } catch {}
-    // KiCad render_cache polygons retain the exact resolved font outline.
-    // Keep the editable label in HQPCBX, but do not plot a second approximation.
-    if (props?.kicadRenderCache === true) {
-      const face = String(props.kicadFace || row.font_family || "").trim();
-      if (face && !resolveExactFontFile(face, {
-        bold: cellInt(row, "is_bold") !== 0,
-        italic: cellInt(row, "is_italic") !== 0,
-      })) continue;
-    }
+    // 已有 render_cache 图元时勿再 addText（避免叠画 / 本机 TTF≠KiCad cache）。
+    if (props?.kicadRenderCache === true) continue;
     const lid = cellInt(row, "layer_id", 1004);
     const img = ensure(lid);
     if (typeof img.addText !== "function") {

@@ -83,11 +83,15 @@ export function pinGeometry(project: Project) {
   for (const r of project.rows("drill_geometry")) {
     const stackId = parent.get(r.id);
     if (!stackId) continue;
-    holes.set(stackId, Number(r.diameter_mm));
+    // 槽孔：部分导入曾把 diameter 写成短边；pad≤drill 无铜判断需要覆盖长轴。
+    const diam = Number(r.diameter_mm) || 0;
+    const slotW = Number(r.slot_width_mm) || 0;
+    const slotH = Number(r.slot_height_mm) || 0;
+    holes.set(stackId, Math.max(diam, slotW, slotH));
     const stack = padstacks.get(stackId);
     const dt = Number(r.drill_type || stack?.drill_type || 1);
     holePlated.set(stackId, dt !== 2);
-    if (Number(r.slot_width_mm) > 0 && Number(r.slot_height_mm) > 0) slotted.add(stackId);
+    if (slotW > 0 && slotH > 0) slotted.add(stackId);
   }
   return {
     owners,

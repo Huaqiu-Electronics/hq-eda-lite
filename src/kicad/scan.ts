@@ -994,6 +994,52 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
       ownerRef: "",
     });
   }
+  // gr_curve：三次贝塞尔，离散为折线（与 V5 KicadPcbScan 12 段一致）。
+  // 034 丝印 logo 全是 gr_curve；漏解析会少 ~11 mm²（Lite 12→V5 0.9）。
+  for (const gr of children(root, "gr_curve")) {
+    const ctrl = readPts(gr);
+    if (ctrl.length < 4) continue;
+    const widthMm = readStrokeWidth(gr, 0.15);
+    const layer = readLayer(gr) || prop1(gr, "layer");
+    const p0 = ctrl[0];
+    const p1 = ctrl[1];
+    const p2 = ctrl[2];
+    const p3 = ctrl[3];
+    const cubicAt = (t: number) => {
+      const u = 1 - t;
+      const uu = u * u;
+      const tt = t * t;
+      const uuu = uu * u;
+      const ttt = tt * t;
+      return {
+        x:
+          uuu * p0.xMm +
+          3 * uu * t * p1.xMm +
+          3 * u * tt * p2.xMm +
+          ttt * p3.xMm,
+        y:
+          uuu * p0.yMm +
+          3 * uu * t * p1.yMm +
+          3 * u * tt * p2.yMm +
+          ttt * p3.yMm,
+      };
+    };
+    const kBezSteps = 12;
+    let prev = { x: p0.xMm, y: p0.yMm };
+    for (let step = 1; step <= kBezSteps; step++) {
+      const cur = cubicAt(step / kBezSteps);
+      board.graphics.push({
+        x1Mm: prev.x,
+        y1Mm: prev.y,
+        x2Mm: cur.x,
+        y2Mm: cur.y,
+        widthMm,
+        layer,
+        ownerRef: "",
+      });
+      prev = cur;
+    }
+  }
   for (const gr of children(root, "gr_arc")) {
     const a = parseArcNode(gr);
     if (a) board.arcs.push(a);

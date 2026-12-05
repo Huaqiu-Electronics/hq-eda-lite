@@ -84,6 +84,14 @@ function splitPipe(line: string, expectedFields?: number): string[] {
     if (decodedOk && !plainOk) return decoded;
     if (plainOk && !decodedOk) return plain;
     if (plainOk && decodedOk) return plain; // 网络名 `/foo` 优先按分隔理解
+    // 均不精确：选更接近列数的一侧。Value/sheet 为 `/` 时行内出现 `|/`，
+    // 若误走 decoded 会把 `SW56|/|pkg` 并成 refdes=`SW56|` 并整行错位（placed→0）。
+    const plainDist = Math.abs(plain.length - want);
+    const decodedDist = Math.abs(decoded.length - want);
+    if (plainDist !== decodedDist) {
+      return plainDist < decodedDist ? plain : decoded;
+    }
+    return plain;
   }
   // 无列数时：plain 字段更多通常是把 `|/` 拆成了「分隔+|/+值」→ 偏向 decoded
   if (plain.length > decoded.length) return decoded;

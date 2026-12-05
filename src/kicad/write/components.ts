@@ -61,6 +61,9 @@ function padstackKey(pad: KicadPad, omitPaste = false): string {
 }
 
 function wantsCopper(layers: string[], which: "top" | "bottom" | "inner"): boolean {
+  // 空 layers 仅兼容旧源；现代 KiCad 总有列表。不能因 thru/NPTH 推断铜层，
+  // 否则仅 `*.Mask` 的机械孔会在全铜层打 Ø 盘（021/059 F.Cu 等）。
+  if (layers.length === 0) return true;
   const joined = layers.join(",").toLowerCase();
   if (joined.includes("*.cu") || joined.includes("*.*")) return true;
   if (which !== "inner" && layers.some((l) => /^f&b\.cu$/i.test(l))) return true;
@@ -187,17 +190,17 @@ function ensurePadstack(
   const copperMeta = copperOutline?.length
     ? { merged: true as const }
     : undefined;
-  if (wantsCopper(pad.layers, "top") || thru) {
+  // 严格按 layers：thru/NPTH 不隐含铜。仅 `*.Mask` 机械孔只开阻焊不开铜。
+  if (wantsCopper(pad.layers, "top")) {
     addGeom("Begin", topCu, w, h, gt, corner, copperOutline, copperMeta);
   }
-  // *.Cu / 显式内层：SMD 也可铺满内层铜（fiducial 等），勿仅限 thru
-  const outerCuAlias = pad.layers.some((l) => /^f&b\.cu$/i.test(l));
-  if (((thru && !outerCuAlias) || wantsCopper(pad.layers, "inner")) && ctx.copper > 2) {
+  // *.Cu / 显式内层：SMD 也可铺满内层铜（fiducial 等）
+  if (wantsCopper(pad.layers, "inner") && ctx.copper > 2) {
     for (let i = 1; i < ctx.copper - 1; i++) {
       addGeom(`Inner_${i}`, i, w, h, gt, corner, copperOutline, copperMeta);
     }
   }
-  if (wantsCopper(pad.layers, "bottom") || thru) {
+  if (wantsCopper(pad.layers, "bottom")) {
     addGeom("End", botCu, w, h, gt, corner, copperOutline, copperMeta);
   }
 
@@ -207,8 +210,7 @@ function ensurePadstack(
   const padHasCopper =
     wantsCopper(pad.layers, "top") ||
     wantsCopper(pad.layers, "bottom") ||
-    wantsCopper(pad.layers, "inner") ||
-    thru;
+    wantsCopper(pad.layers, "inner");
   const margin =
     padHasCopper && pad.hasSolderMaskMargin ? pad.solderMaskMarginMm : 0;
   const maskGeom = () => {
