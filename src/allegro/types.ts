@@ -70,6 +70,8 @@ export interface AllegroPadLayer {
   sizeYMm: number;
   figType: number;
   outline: AllegroPt[];
+  /** Named multi-paste (e.g. S315P4S130); export as G36 so compare sees offsets. */
+  syntheticPaste?: boolean;
 }
 
 export interface AllegroPadGeom {

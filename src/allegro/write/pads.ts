@@ -153,7 +153,9 @@ function applyShape(source: AllegroPadLayer): {
       height,
       diameter: 0,
       corner: 0,
-      raw: '{"source":"allegro_fig_shape","note":"outline in pad_geometry_contour"}',
+      raw: source.syntheticPaste
+        ? '{"source":"allegro_fig_shape","note":"outline in pad_geometry_contour","syntheticPaste":true}'
+        : '{"source":"allegro_fig_shape","note":"outline in pad_geometry_contour"}',
       custom: true,
     };
   }

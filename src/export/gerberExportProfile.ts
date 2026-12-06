@@ -58,9 +58,14 @@ export interface GerberFontParams {
   ttfMaxChordMm: number;
   /**
    * Altium TTF：弦长按设备栅格计（× deviceUnit）。0=只用 `ttfMaxChordMm`。
-   * 大字（如 MiSTer logo H=7.5）若仍用固定 mm 弦会过密；金标按像素公差，AD001≈14。
+   * 大字（如 MiSTer logo H=7.5）若仍用固定 mm 弦会过密；AD001 扫参最优 32。
    */
   ttfMaxChordDeviceUnits: number;
+  /**
+   * GDI 风格贝塞尔弦高（× deviceUnit）。>0 时用自适应细分，忽略弦长步进。
+   * 0=仍用 `ttfMaxChordDeviceUnits` / `ttfMaxChordMm`。
+   */
+  ttfMaxFlatnessDeviceUnits: number;
   /**
    * Altium TTF：Bezier 弦化后把顶点吸附到 GDI 设备栅格（≈H/realizedCell，AD001≈0.00145mm）。
    * 金标 Overlay 顶点落在该栅格上；不吸附则弦化中间点漂在栅格外，边缘 XOR 涨。
@@ -181,6 +186,7 @@ const KICAD_FONT: GerberFontParams = {
   altiumDeviceEm: 1400,
   ttfMaxChordMm: 0.02,
   ttfMaxChordDeviceUnits: 0,
+  ttfMaxFlatnessDeviceUnits: 0,
   ttfSnapDeviceGrid: false,
   ttfUnhintedUseEmCell: false,
   ttfOutlineEngine: "opentype",
@@ -195,9 +201,10 @@ const ALTIUM_FONT: GerberFontParams = {
   defaultTtfPath: "",
   defaultTtfFamily: "",
   altiumDeviceEm: 1400,
-  // AD001 Overlay：小字边长众数≈0.02mm≈14×deviceUnit；大字改按栅格计。
+  // AD001 Overlay：设备弦长扫参最优 32（1.1934）；flatness 可 A/B。
   ttfMaxChordMm: 0.025,
-  ttfMaxChordDeviceUnits: 14,
+  ttfMaxChordDeviceUnits: 32,
+  ttfMaxFlatnessDeviceUnits: 0,
   ttfSnapDeviceGrid: true,
   // AD001 实测 true 反而涨到 ~2.3；保留参数默认关。
   ttfUnhintedUseEmCell: false,

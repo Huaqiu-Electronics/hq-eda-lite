@@ -608,8 +608,9 @@ function expandNamedPasteArray(layers: AllegroPadLayer[], stackName: string): Al
   const pasteMm = Number(m[3]) / 100;
   const padMm = Number(m[1]) / 100;
   if (!(pasteMm > 0.05 && padMm > 2 * pasteMm)) return layers;
-  const gap = (padMm - 2 * pasteMm) / 3;
-  const off = pasteMm / 2 + gap;
+  // 2×2：开窗间距约 0.3 mm（样板 03 金标中心距 1.6 = 1.3+0.3）。
+  const between = Math.min(0.3, Math.max(0.05, padMm - 2 * pasteMm));
+  const off = pasteMm / 2 + between / 2;
   const half = pasteMm / 2;
   const out = layers.slice();
   for (const [dx, dy] of [
@@ -637,6 +638,7 @@ function expandNamedPasteArray(layers: AllegroPadLayer[], stackName: string): Al
       sizeYMm: pasteMm,
       figType: 22,
       outline,
+      syntheticPaste: true,
     });
   }
   return out;

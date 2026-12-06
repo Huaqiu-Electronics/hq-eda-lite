@@ -192,11 +192,14 @@ function classify(
 ): { use: NonNullable<AllegroGfx["use"]>; onBottom: boolean; widthMaxMm: number; checkOwner: boolean } | null {
   let onBottom = false;
   if (layerClass === kClassPackage) {
-    // Native16 样板 03：PACKAGE 丝印以 LINE(0x14) 为主（金标 SST 矢量笔画）。
+    // PACKAGE 丝印 LINE 与金标 SST（Allegro 字模笔画）几何不同，接入会抬高 XOR；
+    // 待 REFDES/0x30 文本对齐后再开 LINE。
     if (subclass === kSubPkgSilkT) {
+      if (figType === kTypeLine) return null;
       return { use: "silk", onBottom: false, widthMaxMm: kSilkWidthMaxMm, checkOwner: true };
     }
     if (subclass === kSubPkgSilkB) {
+      if (figType === kTypeLine) return null;
       return { use: "silk", onBottom: true, widthMaxMm: kSilkWidthMaxMm, checkOwner: true };
     }
     // PACKAGE soldermask_top/bottom（样板 03 金标 SMT/SMB 自定义开窗；≠ 17.x OVERLAY F4 外框）。
@@ -226,9 +229,11 @@ function classify(
   }
   if (layerClass === kClassBoard) {
     if (subclass === kSubSilkTop || subclass === kSubAutoTop) {
+      if (figType === kTypeLine) return null;
       return { use: "silk", onBottom: false, widthMaxMm: kSilkWidthMaxMm, checkOwner: false };
     }
     if (subclass === kSubSilkBot || subclass === kSubAutoBot) {
+      if (figType === kTypeLine) return null;
       return { use: "silk", onBottom: true, widthMaxMm: kSilkWidthMaxMm, checkOwner: false };
     }
     if (subclass === kSubBoardAssy) {

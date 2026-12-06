@@ -185,10 +185,19 @@ export function pinGeometry(project: Project) {
         let customPts: { x: number; y: number }[] | undefined;
         let customAnchor: "rect" | "circle" | undefined;
         let customMerged = false;
+        let syntheticPaste = false;
         const ring = freePolyByGeom.get(String(g.id));
         if (ring && ring.length >= 3) {
           customPts = ring.map((p) => ({ x: p.x, y: p.y }));
           customMerged = true;
+        }
+        try {
+          const raw = JSON.parse(String(g.raw_geom_json || "{}")) as {
+            syntheticPaste?: boolean;
+          };
+          if (raw?.syntheticPaste) syntheticPaste = true;
+        } catch {
+          /* ignore */
         }
         return {
           layer,
@@ -203,6 +212,7 @@ export function pinGeometry(project: Project) {
           customPts,
           customAnchor,
           customMerged,
+          syntheticPaste,
         };
       });
       if (!pads.length) {
@@ -228,6 +238,7 @@ export function pinGeometry(project: Project) {
             customMerged: false,
             customPts: undefined,
             customAnchor: undefined,
+            syntheticPaste: false,
           });
         }
       }
