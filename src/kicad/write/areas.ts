@@ -230,6 +230,8 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
   }
 
   // filled polys → area（含 Edge.Cuts 上 fill yes 的开槽/切口，须 G36 实心而非描边环）
+  // 注：085 logo 自交 gr_poly 金标 Fracture 成两块 G36；盲目 Fracture 会弄坏
+  // 034 Edge / 045 cache，且拆环顶点与金标不完全重合 → 暂保持单环。
   for (const poly of src.polys) {
     if (!poly.filled || poly.pts.length < 3) continue;
     const onEdge = /edge\.cuts/i.test(poly.layer);
