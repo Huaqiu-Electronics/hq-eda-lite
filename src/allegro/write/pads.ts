@@ -54,10 +54,21 @@ function selectLayer(pad: AllegroPad, layerIndex: number): AllegroPadLayer {
 
 function stackKeyOf(pad: AllegroPad): string {
   const name = pad.stackName.trim() || "default";
-  const parts = pad.layerGeometries.map(
-    (layer) =>
-      `${layer.layerIndex}:${layer.figType}:${layer.sizeXMm.toFixed(4)}:${layer.sizeYMm.toFixed(4)}`,
-  );
+  const parts = pad.layerGeometries.map((layer) => {
+    const ox =
+      layer.outline.length >= 3
+        ? (
+            layer.outline.reduce((s, p) => s + p.xMm, 0) / layer.outline.length
+          ).toFixed(3)
+        : "0";
+    const oy =
+      layer.outline.length >= 3
+        ? (
+            layer.outline.reduce((s, p) => s + p.yMm, 0) / layer.outline.length
+          ).toFixed(3)
+        : "0";
+    return `${layer.layerIndex}:${layer.figType}:${layer.sizeXMm.toFixed(4)}:${layer.sizeYMm.toFixed(4)}@${ox},${oy}`;
+  });
   const side =
     pad.onBottom && pad.boardLevel && pad.drillMm <= 0.01 ? "_sideBot" : "";
   return `${name.toLowerCase()}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_c${pad.hasCopper ? 1 : 0}${side}_l${parts.join(",")}`;
@@ -226,8 +237,7 @@ function ensureStack(ctx: WriteCtx, cache: Map<string, string>, pad: AllegroPad)
     layer_to_id: String(toId),
   });
   const stackNode = ctx.edit.addNode(stackId);
-  const writeGeom = (layerId: number, scope: string, sourceIndex: number) => {
-    const source = selectLayer(pad, sourceIndex);
+  const writeGeom = (layerId: number, scope: string, source: AllegroPadLayer) => {
     const shape = applyShape(source);
     const gid = ctx.edit.nextId("pad_geometry", TableId.PadGeometry);
     ctx.edit.table("pad_geometry").add({
@@ -269,37 +279,38 @@ function ensureStack(ctx: WriteCtx, cache: Map<string, string>, pad: AllegroPad)
             : index === copper - 1
               ? "End"
               : `Inner_${index}`;
-        writeGeom(boardIndex, scope, index);
+        writeGeom(boardIndex, scope, source);
       } else if (index === -1) {
         // Padstack Soldermask_Top is the component side; bottom SMD → board bottom mask.
         writeGeom(
           onBot ? 1001 : 1000,
           onBot ? "Solder_Bottom" : "Solder_Top",
-          index,
+          source,
         );
       } else if (index === -2) {
         writeGeom(
           onBot ? 1000 : 1001,
           onBot ? "Solder_Top" : "Solder_Bottom",
-          index,
+          source,
         );
       } else if (index === -3) {
         writeGeom(
           onBot ? 1003 : 1002,
           onBot ? "Paste_Bottom" : "Paste_Top",
-          index,
+          source,
         );
       } else if (index === -4) {
         writeGeom(
           onBot ? 1002 : 1003,
           onBot ? "Paste_Top" : "Paste_Bottom",
-          index,
+          source,
         );
       }
     }
   } else if (pad.hasCopper) {
-    if (onBot) writeGeom(bot, "End", 0);
-    else writeGeom(top, "Begin", 0);
+    const fallback = selectLayer(pad, 0);
+    if (onBot) writeGeom(bot, "End", fallback);
+    else writeGeom(top, "Begin", fallback);
   }
   if (thru) {
     const did = ctx.edit.nextId("drill_geometry", TableId.DrillGeometry);

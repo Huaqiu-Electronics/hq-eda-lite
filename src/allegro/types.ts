@@ -141,6 +141,18 @@ export interface AllegroGfx {
   filled?: boolean;
 }
 
+export interface AllegroText {
+  text: string;
+  refdes?: string;
+  xMm: number;
+  yMm: number;
+  heightMm: number;
+  angleDeg: number;
+  onBottom?: boolean;
+  /** silk | assembly | dimension — maps to graphic_label layer. */
+  use?: "silk" | "assembly" | "dimension";
+}
+
 export interface AllegroBoard {
   sourcePath: string;
   versionText: string;
@@ -157,6 +169,7 @@ export interface AllegroBoard {
   pads: AllegroPad[];
   pours: AllegroPoly[];
   gfx: AllegroGfx[];
+  texts: AllegroText[];
   notes: string[];
 }
 

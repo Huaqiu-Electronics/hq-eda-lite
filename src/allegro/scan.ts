@@ -11,6 +11,7 @@ import { readPads17 } from "./padScan17.js";
 import { createPadReader, readPins } from "./padScan.js";
 import { readPours } from "./polyScan.js";
 import { readStringTable } from "./strings.js";
+import { readTexts } from "./textScan.js";
 import { readTracks } from "./trackScan.js";
 import { AllegroImportError, type AllegroBoard } from "./types.js";
 import { AllegroUnits } from "./units.js";
@@ -99,6 +100,7 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     pads: [],
     pours: [],
     gfx: [],
+    texts: [],
     notes,
   };
   const native16 = masked >= 0x00131000 && masked < 0x00140000;
@@ -132,8 +134,9 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     readPours(board, data);
   }
   board.gfx = readGfx(board, data);
+  readTexts(board, data);
   board.notes.push(
-    `strings=${names.size} nets=${board.nets.length} comps=${board.comps.length} segs=${board.segs.length} vias=${board.vias.length} pads=${board.pads.length} pours=${board.pours.length} gfx=${board.gfx.length} copper=${board.copperCount} units=${units.unitName()}/${units.unitsDiv}`,
+    `strings=${names.size} nets=${board.nets.length} comps=${board.comps.length} segs=${board.segs.length} vias=${board.vias.length} pads=${board.pads.length} pours=${board.pours.length} gfx=${board.gfx.length} texts=${board.texts.length} copper=${board.copperCount} units=${units.unitName()}/${units.unitsDiv}`,
   );
   return board;
 }

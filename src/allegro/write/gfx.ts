@@ -2,7 +2,7 @@
 
 import { LayerType } from "../../kicad/layers.js";
 import { mmToStore } from "../layers.js";
-import type { AllegroGfx } from "../types.js";
+import type { AllegroGfx, AllegroText } from "../types.js";
 import { TableId, type WriteCtx } from "./context.js";
 
 function layerIdFor(gfx: AllegroGfx): number {
@@ -162,6 +162,53 @@ function writeFilled(ctx: WriteCtx, gfx: AllegroGfx): void {
   ctx.stats.filledWritten++;
 }
 
+function textLayerId(text: AllegroText): number {
+  const use = text.use || "silk";
+  const bot = !!text.onBottom;
+  if (use === "dimension") return 6000;
+  if (use === "assembly") return bot ? LayerType.AssemblyBottom : LayerType.AssemblyTop;
+  return bot ? LayerType.SilkBottom : LayerType.SilkTop;
+}
+
+function writeTexts(ctx: WriteCtx): void {
+  for (const text of ctx.src.texts || []) {
+    const body = String(text.text || "").trim();
+    if (!body) continue;
+    const heightMm = text.heightMm > 0 ? text.heightMm : 0.55;
+    const labelId = ctx.edit.nextId("graphic_label", TableId.GraphicLabel);
+    ctx.edit.table("graphic_label").add({
+      id: labelId,
+      layer_id: String(textLayerId(text)),
+      origin_x_mm: String(mmToStore(text.xMm)),
+      origin_y_mm: String(mmToStore(text.yMm)),
+      font_family: "StrokeSans",
+      font_type: "stroke",
+      stroke_font: "sansserif",
+      is_use_ttfonts: "",
+      is_bold: "",
+      is_italic: "",
+      stroke_width_mm: String(mmToStore(Math.max(0.05, heightMm * 0.12))),
+      is_designator: text.refdes ? "1" : "",
+      font_size_mm: String(mmToStore(heightMm)),
+      text_width_mm: String(mmToStore(heightMm * 0.8 * Math.max(1, body.length))),
+      text_height_mm: String(mmToStore(heightMm)),
+      line_gap: String(mmToStore(heightMm * 1.2)),
+      text_align: "center",
+      text_baseline: "center",
+      origin_type: "0",
+      orientation: "0",
+      text: body,
+      rotation_deg: String(text.angleDeg || 0),
+      is_mirrored: text.onBottom ? "1" : "",
+      is_inverted: "",
+      is_special_deal: "",
+      properties_json: "",
+    });
+    ctx.edit.addNode(labelId);
+    ctx.stats.lineWritten++;
+  }
+}
+
 export function writeGfx(ctx: WriteCtx): void {
   for (const gfx of ctx.src.gfx) {
     const use = gfx.use || "silk";
@@ -169,4 +216,5 @@ export function writeGfx(ctx: WriteCtx): void {
     if (gfx.filled) writeFilled(ctx, gfx);
     else writeStroked(ctx, gfx);
   }
+  writeTexts(ctx);
 }

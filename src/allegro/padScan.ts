@@ -598,6 +598,50 @@ function readPin(
   return pad;
 }
 
+/** Cadence name `S315P4S130` → 3.15 mm pad with 2×2 paste squares of 1.30 mm (no paste tech slot). */
+function expandNamedPasteArray(layers: AllegroPadLayer[], stackName: string): AllegroPadLayer[] {
+  if (layers.some((l) => l.layerIndex === -3 || l.layerIndex === -4)) return layers;
+  const m = /^S(\d+)P(\d+)S(\d+)$/i.exec(stackName.trim());
+  if (!m) return layers;
+  const pasteCount = Number(m[2]);
+  if (pasteCount !== 4) return layers;
+  const pasteMm = Number(m[3]) / 100;
+  const padMm = Number(m[1]) / 100;
+  if (!(pasteMm > 0.05 && padMm > 2 * pasteMm)) return layers;
+  const gap = (padMm - 2 * pasteMm) / 3;
+  const off = pasteMm / 2 + gap;
+  const half = pasteMm / 2;
+  const out = layers.slice();
+  for (const [dx, dy] of [
+    [-off, -off],
+    [-off, off],
+    [off, off],
+    [off, -off],
+  ] as const) {
+    const outline: AllegroPt[] = [];
+    for (const [x, y] of [
+      [dx - half, dy - half],
+      [dx + half, dy - half],
+      [dx + half, dy + half],
+      [dx - half, dy + half],
+      [dx - half, dy - half],
+    ] as const) {
+      const pt = emptyPt();
+      pt.xMm = x;
+      pt.yMm = y;
+      outline.push(pt);
+    }
+    out.push({
+      layerIndex: -3,
+      sizeXMm: pasteMm,
+      sizeYMm: pasteMm,
+      figType: 22,
+      outline,
+    });
+  }
+  return out;
+}
+
 export function readPins(index: NativeIndex, board: AllegroBoard, reader: PadReader): AllegroPad[] {
   const result: AllegroPad[] = [];
   const keys = [...index.owners.keys()].sort((a, b) => a - b);
@@ -618,7 +662,7 @@ export function readPins(index: NativeIndex, board: AllegroBoard, reader: PadRea
       pad.drillMm = geom.drillMm;
       pad.figType = geom.figType;
       pad.hasCopper = geom.hasCopper;
-      pad.layerGeometries = geom.layers;
+      pad.layerGeometries = expandNamedPasteArray(geom.layers, pad.stackName);
       result.push(pad);
       current = index.word(at + 20);
     }
