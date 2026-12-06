@@ -3077,7 +3077,18 @@ class LiteServer {
     }
 
     try {
-      const result = await exportGerberZip(abs, this.sessionDraft(sessionId)?.database.project(abs));
+      // vendor=kicad|altium|allegro|auto；缺省 auto（按工程推断；无工程时回落 kicad）。
+      const vendorRaw = String(
+        (body && (body.vendor || body.exportVendor || body.gerberVendor)) ||
+          (u && (u.searchParams.get("vendor") || u.searchParams.get("exportVendor"))) ||
+          "auto",
+      ).trim();
+      const gerberOpts = { vendor: vendorRaw || "auto" };
+      const result = await exportGerberZip(
+        abs,
+        this.sessionDraft(sessionId)?.database.project(abs),
+        gerberOpts,
+      );
       if (outPath) {
         writeFileAtomic(outPath, result.zip);
         writeJSON(res, {
@@ -3086,6 +3097,7 @@ class LiteServer {
           bytes: result.zip.length,
           fileCount: result.fileCount,
           fileNames: result.fileNames,
+          vendor: result.vendor,
           board: abs,
           session: sessionId || undefined,
         });
@@ -3100,6 +3112,7 @@ class LiteServer {
         "Cache-Control": "no-store",
         "X-PCB-Path": abs,
         "X-PCB-Gerber-Files": String(result.fileCount),
+        "X-PCB-Gerber-Vendor": String(result.vendor || "kicad"),
       };
       if (sessionId) headers["X-PCB-Session"] = sessionId;
       res.writeHead(200, headers);

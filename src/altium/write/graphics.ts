@@ -7,6 +7,7 @@ import {
   mmToStore,
 } from "../layers.js";
 import { TableId, WriteCtx } from "./context.js";
+import { resolveFontId } from "./fonts.js";
 
 const SOURCE_LINE = 2;
 const SOURCE_PATH = 3;
@@ -160,6 +161,10 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
       `${baseline === "middle" ? "middle" : baseline}_${
         align === "center" ? "center" : align === "right" ? "right" : "left"
       }`;
+    const family = text.fontFamily || (isTtf ? "Arial" : "");
+    const fontId = isTtf
+      ? resolveFontId(ctx, family, !!text.fmt.bold, !!text.fmt.italic)
+      : 0;
     ctx.board.table("graphic_label").add({
       id: labelId,
       layer_id: String(layerId),
@@ -170,9 +175,10 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
       text_height_mm: String(fsz),
       rotation_deg: String(text.angleDeg),
       is_mirrored: text.mirrored ? "1" : "0",
-      font_family: text.fontFamily || (isTtf ? "Arial" : ""),
+      font_family: family,
       font_type: fontTypeName,
       stroke_font: strokeFont,
+      font_id: fontId > 0 ? String(fontId) : "-1",
       stroke_width_mm: String(mmToStore(Math.max(0, text.fmt.strokeWidthMm))),
       is_use_ttfonts: isTtf ? "1" : "",
       text_align: align,

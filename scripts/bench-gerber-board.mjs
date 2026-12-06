@@ -3,6 +3,7 @@
  * 对指定 .hqpcbx 计时：load → projectToGerberFiles → zip
  *
  *   node scripts/bench-gerber-board.mjs [board.hqpcbx] [--no-zip]
+ *     [--vendor=kicad|altium|allegro|auto] [--out=DIR]
  */
 import path from "path";
 import fs from "fs";
@@ -12,10 +13,20 @@ import { pathToFileURL } from "url";
 const require = createRequire(import.meta.url);
 const liteRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 
+const argv = process.argv.slice(2);
 const board =
-  process.argv.find((a) => a.endsWith(".hqpcbx") || a.endsWith(".hqpcb")) ||
+  argv.find((a) => a.endsWith(".hqpcbx") || a.endsWith(".hqpcb")) ||
   "/Users/xiejing/huaqiu/PCB_V5/temp-samples/allegro/UCM4-20200722_1630.hqpcbx";
-const noZip = process.argv.includes("--no-zip");
+const noZip = argv.includes("--no-zip");
+function argVal(name) {
+  const eq = argv.find((a) => a.startsWith(`--${name}=`));
+  if (eq) return eq.slice(name.length + 3);
+  const i = argv.indexOf(`--${name}`);
+  if (i >= 0) return String(argv[i + 1] || "").trim();
+  return "";
+}
+const vendor = argVal("vendor") || process.env.GERBER_VENDOR || "";
+const outOverride = argVal("out");
 
 function ms(t0) {
   return Number(process.hrtime.bigint() - t0) / 1e6;
@@ -29,15 +40,19 @@ async function main() {
   }
   console.log("board", abs);
   console.log("size", (fs.statSync(abs).size / 1048576).toFixed(1) + "MB");
+  if (vendor) console.log("vendor", vendor);
 
   // Prefer compiled dist; else tsx-load via dynamic import of compiled paths
   let loadProject;
   let projectToGerberFiles;
+  let resolveGerberExportProfile;
   const distOrm = path.join(liteRoot, "dist/orm/index.js");
   const distGerber = path.join(liteRoot, "dist/src/export/toGerbv.js");
+  const distProfile = path.join(liteRoot, "dist/src/export/gerberExportProfile.js");
   if (fs.existsSync(distOrm) && fs.existsSync(distGerber)) {
     loadProject = require(distOrm).loadProject;
     projectToGerberFiles = require(distGerber).projectToGerberFiles;
+    resolveGerberExportProfile = require(distProfile).resolveGerberExportProfile;
   } else {
     // tsx register
     await import("tsx/esm");
@@ -45,8 +60,12 @@ async function main() {
     const tg = await import(
       pathToFileURL(path.join(liteRoot, "src/export/toGerbv.ts")).href
     );
+    const gp = await import(
+      pathToFileURL(path.join(liteRoot, "src/export/gerberExportProfile.ts")).href
+    );
     loadProject = orm.loadProject;
     projectToGerberFiles = tg.projectToGerberFiles;
+    resolveGerberExportProfile = gp.resolveGerberExportProfile;
   }
 
   const gerbvPath = require.resolve("@huaqiu/js-gerbv");
@@ -60,8 +79,12 @@ async function main() {
   const tableNames = Object.keys(proj.tables || proj || {}).length;
   console.log(`loadProject   ${loadMs.toFixed(0)}ms`);
 
+  const gerberOpts = vendor ? { vendor } : undefined;
+  const profile = resolveGerberExportProfile(gerberOpts, proj);
+  console.log(`profile       vendor=${profile.vendor} inchArc=${profile.sample.inchArcChords} sigClear=${profile.signalClearAntipad}`);
+
   const t1 = process.hrtime.bigint();
-  const { files } = projectToGerberFiles(proj);
+  const { files } = projectToGerberFiles(proj, gerberOpts);
   const buildMs = ms(t1);
   console.log(`toGerberFiles ${buildMs.toFixed(0)}ms  files=${files.length}`);
   for (const f of files) {
@@ -69,7 +92,9 @@ async function main() {
   }
 
   const base = path.basename(abs, path.extname(abs));
-  const outDir = path.join(liteRoot, "samples", "out_bench", base);
+  const outDir = outOverride
+    ? path.resolve(outOverride)
+    : path.join(liteRoot, "samples", "out_bench", base);
   fs.mkdirSync(outDir, { recursive: true });
   for (const f of files) {
     fs.writeFileSync(path.join(outDir, f.name), f.data);
@@ -102,12 +127,14 @@ async function main() {
     JSON.stringify(
       {
         board: abs,
+        vendor: profile.vendor,
         loadMs: +loadMs.toFixed(1),
         toGerberMs: +buildMs.toFixed(1),
         zipMs: +zipMs.toFixed(1),
         exportMs: +exportMs.toFixed(1),
         totalMs: +total.toFixed(1),
         files: files.length,
+        outDir,
         okUnder4s: exportMs <= 4000,
         okUnder5s: exportMs <= 5000,
       },

@@ -20,6 +20,8 @@ export type WriteCtx = {
   compNodeByIndex: Map<number, string>;
   compIdByIndex: Map<number, string>;
   parentByRef: Map<string, string>;
+  /** family+bold+italic → project_font.id（EmbeddedFonts 写入后填充） */
+  fontIdByKey: Map<string, number>;
 };
 
 export function buildNetMaps(board: AltiumBoard): NetMaps {

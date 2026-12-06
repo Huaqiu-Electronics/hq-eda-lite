@@ -1802,6 +1802,8 @@ async function main() {
       const q = new URLSearchParams()
       if (session) q.set('session', session)
       else if (boardPath) q.set('path', boardPath)
+      // 按工程启发式选 KiCad/Altium/Allegro 导出参数集
+      q.set('vendor', 'auto')
       const res = await fetch('/api/pcb/gerber?' + q.toString(), { method: 'GET' })
       if (!res.ok) {
         let msg = 'HTTP ' + res.status

@@ -3,7 +3,11 @@
  * 仅 TTF/OTF；TTC 集合体 opentype.js 不支持。
  */
 import fs from "fs";
+import os from "os";
 import path from "path";
+import { createHash } from "crypto";
+import { decodeBlobCell } from "../../orm/codec/plainText";
+import type { ProjectTables } from "../../orm";
 
 const ENV_KEYS = ["HQPCB_FONT", "HQPCB_CJK_FONT", "PCB_CJK_FONT"];
 
@@ -262,4 +266,100 @@ export function resolveExactFontFile(
     if (hit) return hit;
   }
   return findFontByFamilyName(p);
+}
+
+const projectFontPathCache = new Map<string, string>();
+
+/** Materialize `project_font.data_blob` to a temp .ttf/.otf (cached by sha). */
+export function materializeProjectFontBlob(
+  blob: Buffer,
+  opts?: { sha?: string; format?: string },
+): string | null {
+  if (!blob || blob.length < 4) return null;
+  const sha =
+    opts?.sha ||
+    createHash("sha256").update(blob).digest("hex");
+  const hit = projectFontPathCache.get(sha);
+  if (hit && isUsableFontFile(hit)) return hit;
+  let fmt = String(opts?.format || "").toLowerCase().replace(/^\./, "");
+  if (!fmt) {
+    if (blob[0] === 0x4f && blob[1] === 0x54 && blob[2] === 0x54 && blob[3] === 0x4f) {
+      fmt = "otf";
+    } else {
+      fmt = "ttf";
+    }
+  }
+  if (fmt !== "ttf" && fmt !== "otf") fmt = "ttf";
+  const dir = path.join(os.tmpdir(), "hqpcb-project-fonts");
+  fs.mkdirSync(dir, { recursive: true });
+  const out = path.join(dir, `${sha.slice(0, 24)}.${fmt}`);
+  if (!fs.existsSync(out) || fs.statSync(out).size !== blob.length) {
+    fs.writeFileSync(out, blob);
+  }
+  projectFontPathCache.set(sha, out);
+  return out;
+}
+
+/**
+ * Prefer `graphic_label.font_id` → `project_font.data_blob`.
+ * Falls back to family/weight match inside project_font.
+ */
+export function resolveProjectFontFile(
+  proj: ProjectTables,
+  opts: {
+    fontId?: number;
+    family?: string;
+    bold?: boolean;
+    italic?: boolean;
+  },
+): string | null {
+  const rows = proj.rows("project_font");
+  if (!rows.length) return null;
+
+  const materializeRow = (row: Record<string, string>): string | null => {
+    const cell = row.data_blob;
+    if (!cell || String(cell).trim() === "" || String(cell).trim() === "\\b") {
+      return null;
+    }
+    try {
+      const blob = decodeBlobCell(cell);
+      return materializeProjectFontBlob(blob, {
+        sha: String(row.content_sha256 || ""),
+        format: String(row.format || ""),
+      });
+    } catch {
+      return null;
+    }
+  };
+
+  const fontId = Math.trunc(Number(opts.fontId) || 0);
+  if (fontId > 0) {
+    const row = rows.find((r) => Math.trunc(Number(r.id) || 0) === fontId);
+    if (row) {
+      const pathHit = materializeRow(row);
+      if (pathHit) return pathHit;
+    }
+  }
+
+  const fam = String(opts.family || "").trim().toLowerCase();
+  if (!fam) return null;
+  const wantBold = !!opts.bold;
+  const wantItalic = !!opts.italic;
+  let soft: Record<string, string> | null = null;
+  for (const row of rows) {
+    const rowFam = String(row.family_name || row.display_name || "")
+      .trim()
+      .toLowerCase();
+    if (!rowFam || rowFam !== fam) continue;
+    const w = Number(row.weight) || 400;
+    const it = Math.trunc(Number(row.italic) || 0) !== 0;
+    const bold = w >= 600;
+    if (bold === wantBold && it === wantItalic) {
+      const hit = materializeRow(row);
+      if (hit) return hit;
+    }
+    if (!soft && bold === wantBold) soft = row;
+    if (!soft && !bold && !it) soft = row;
+  }
+  return soft ? materializeRow(soft) : null;
 }

@@ -304,9 +304,18 @@ function ensurePadstack(
   let pasteH = mmToStore(Math.max(
     0, (pad.sizeYMm || pad.sizeXMm) + 2 * (pasteAbs + pasteRatio * (pad.sizeYMm || pad.sizeXMm)),
   ));
-  const pasteCorner = gt === 3
-    ? mmToStore(Math.min(pasteW, pasteH) / 1e6 * pad.roundRatio)
-    : corner;
+  // 与阻焊一致：KiCad 对 rect+正 paste margin 的锡膏开窗画成 roundrect(r=abs margin)；
+  // roundrect 铜盘则 r' = copper_r + abs（037 USB 等 rect+margin 曾被收成直角 R → ~44 mm²）。
+  let pasteGt = gt;
+  let pasteCorner = corner;
+  if (pasteAbs > 0 && gt === 1) {
+    pasteGt = 3;
+    pasteCorner = mmToStore(pasteAbs);
+  } else if (gt === 3) {
+    const copperR =
+      Math.min(pad.sizeXMm, pad.sizeYMm || pad.sizeXMm) * pad.roundRatio;
+    pasteCorner = mmToStore(Math.max(0, copperR + pasteAbs));
+  }
   // FreePoly 锡膏：绝对外扩走 merge；比例外扩对不规则外形无稳定映射，与 V5 一致用铜轮廓。
   const pasteOutline = gt === 5 ? customOutlinePts(pasteAbs) : undefined;
   if (pasteOutline && pasteOutline.length >= 3) {
@@ -320,10 +329,10 @@ function ensurePadstack(
     !omitPaste
     && ((pasteOutline && pasteOutline.length >= 3) || (pasteW > 0 && pasteH > 0));
   if (wantsPaste(pad.layers, "top") && pasteOk) {
-    addGeom("Paste_Top", 1002, pasteW, pasteH, gt, pasteCorner, pasteOutline, pasteMeta);
+    addGeom("Paste_Top", 1002, pasteW, pasteH, pasteGt, pasteCorner, pasteOutline, pasteMeta);
   }
   if (wantsPaste(pad.layers, "bottom") && pasteOk) {
-    addGeom("Paste_Bottom", 1003, pasteW, pasteH, gt, pasteCorner, pasteOutline, pasteMeta);
+    addGeom("Paste_Bottom", 1003, pasteW, pasteH, pasteGt, pasteCorner, pasteOutline, pasteMeta);
   }
   // KiCad permits pad flashes on manufacturing artwork layers. These are
   // intentional (test matrices and legends), not ordinary copper-pad silk.

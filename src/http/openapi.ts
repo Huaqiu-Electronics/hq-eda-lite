@@ -1802,7 +1802,8 @@ function buildOpenApi(opts) {
           summary: "导出 Gerber zip（GET）",
           description:
             "工程表几何 → libgerbv → RS-274X/Drill zip。传绝对路径 `out` 时服务端直接写盘并返回 JSON；" +
-            "不传 `out` 则返回 application/zip 附件。",
+            "不传 `out` 则返回 application/zip 附件。" +
+            "可选 `vendor=kicad|altium|allegro|auto`（缺省 kicad；`auto` 按工程启发式选套）。",
           parameters: [
             {
               name: "session",
@@ -1822,6 +1823,17 @@ function buildOpenApi(opts) {
               description: "落盘绝对路径（.zip）；有则写文件并返回 JSON",
               example: "/tmp/board.gerbers.zip",
             },
+            {
+              name: "vendor",
+              in: "query",
+              schema: {
+                type: "string",
+                enum: ["kicad", "altium", "allegro", "auto"],
+              },
+              description:
+                "Gerber 导出参数集；别名 exportVendor。缺省 kicad；auto 按 padstack/pour origin 推断。",
+              example: "auto",
+            },
           ],
           responses: {
             "200": {
@@ -1835,6 +1847,7 @@ function buildOpenApi(opts) {
                       path: { type: "string" },
                       bytes: { type: "integer" },
                       fileCount: { type: "integer" },
+                      vendor: { type: "string" },
                     },
                   },
                 },
@@ -1851,7 +1864,8 @@ function buildOpenApi(opts) {
           tags: ["pcb"],
           summary: "导出 Gerber zip（POST）",
           description:
-            "同 GET；body 可带 `session` / `path` / `out`。有 `out` 时服务端写盘返回 JSON。",
+            "同 GET；body 可带 `session` / `path` / `out` / `vendor`。" +
+            "有 `out` 时服务端写盘返回 JSON。响应头 `X-PCB-Gerber-Vendor` 为实际套件。",
           requestBody: {
             required: false,
             content: {
@@ -1866,6 +1880,12 @@ function buildOpenApi(opts) {
                       description: "落盘绝对路径（.zip）",
                       example: "/tmp/board.gerbers.zip",
                     },
+                    vendor: {
+                      type: "string",
+                      enum: ["kicad", "altium", "allegro", "auto"],
+                      description: "导出参数集；亦接受 exportVendor / gerberVendor",
+                      example: "auto",
+                    },
                   },
                 },
                 examples: {
@@ -1873,6 +1893,14 @@ function buildOpenApi(opts) {
                     summary: "按样例板路径并写盘",
                     value: {
                       path: sample,
+                      out: "/tmp/board.gerbers.zip",
+                    },
+                  },
+                  allegro_auto: {
+                    summary: "Allegro 工程自动选套",
+                    value: {
+                      path: sample,
+                      vendor: "auto",
                       out: "/tmp/board.gerbers.zip",
                     },
                   },

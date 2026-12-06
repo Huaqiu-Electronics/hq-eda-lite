@@ -8,6 +8,7 @@ export * from "./dimScan.js";
 export * from "./classScan.js";
 export * from "./ruleScan.js";
 export * from "./modelScan.js";
+export * from "./fontScan.js";
 export * from "./textUtil.js";
 export { isAltiumAsciiPcbDoc, isAltiumPcbDoc, loadAltiumBoard } from "./scan.js";
 export {

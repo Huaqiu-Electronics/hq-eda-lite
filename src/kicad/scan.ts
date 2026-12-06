@@ -15,8 +15,9 @@
  * - gr_curve 离散 12 段折线；整圆 gr_arc（start≈end）保留 fullCircle 标志。
  * - knockout / render_cache / zone filled_polygon 另有专用分支，勿与描边虚线混用。
  * - setup.plotReference / plotValue 控制位号与 Value 是否落丝印（与 V5 一致）。
+ * - setup.plotParams：完整 pcbplotparams（精度/aux/subtractmask/min_width…）入库。
  * - copperCount 由 stackup / layers 推断，供层 ID 映射；缺省至少双层。
- * - 本文件体量较大：新增描边语义优先落 scanUtil / write/strokeDash，避免再堆逻辑。
+ * - 本文件体量较大：新增描边语义优先落 scanUtil / write/strokeDash / pcbPlotParams。
  * - 修改本文件后请保持注释行占比 ≥5%（仓库硬性约定）。
  * - 双路径回归入口：temp-samples/Kicad_400/_dual_work/run_timed_batch.py。
  * - 文本粗细：缺 thickness 勿填 0.15；`(bold yes)` 须识别（见 parseTextNode）。
@@ -31,6 +32,7 @@ import {
   head,
   parseKicadSexpr,
 } from "./sexp";
+import { parseKicadPcbPlotParams } from "./pcbPlotParams";
 import {
   arcFromSME,
   layerHasKnockout,
@@ -778,25 +780,17 @@ function parseSetup(node: KicadNode, board: KicadBoard) {
     s.hasSolderPasteRatio = true;
     s.solderPasteRatio = numReal(atomAt(spr, 1));
   }
-  const plot = child(node, "pcbplotparams");
-  if (plot) {
-    const pr = child(plot, "plotreference");
-    if (pr) {
-      const v = atomAt(pr, 1).trim().toLowerCase();
-      s.plotReference = !(v === "false" || v === "no" || v === "0");
-    }
-    const pv = child(plot, "plotvalue");
-    if (pv) {
-      const v = atomAt(pv, 1).trim().toLowerCase();
-      s.plotValue = !(v === "false" || v === "no" || v === "0");
-    }
-    // 虚线 ISO 比例（缺省 12/3）；GetDash/Gap 另含 correction=1。
-    // 板文件显式写出时覆盖；与 Pcbnew pcbplotparams 及 RENDER_SETTINGS 同源。
-    // 勿在此预乘 correction——展开公式集中在 write/strokeDash.ts。
-    const dr = child(plot, "dashed_line_dash_ratio");
-    if (dr) s.dashLengthRatio = numReal(atomAt(dr, 1), s.dashLengthRatio);
-    const gr = child(plot, "dashed_line_gap_ratio");
-    if (gr) s.gapLengthRatio = numReal(atomAt(gr, 1), s.gapLengthRatio);
+  // 完整 pcbplotparams + solder_mask_min_width / aux_axis_origin → setup.plotParams。
+  // 位号/虚线等旧字段仍同步，供 write/graphics 直接读。
+  const plotParams = parseKicadPcbPlotParams(node);
+  s.plotParams = plotParams;
+  s.plotReference = plotParams.plotReference;
+  s.plotValue = plotParams.plotValue;
+  s.dashLengthRatio = plotParams.dashLengthRatio;
+  s.gapLengthRatio = plotParams.gapLengthRatio;
+  if (plotParams.hasPadToMaskClearance && !s.hasSolderMaskMargin) {
+    s.hasSolderMaskMargin = true;
+    s.solderMaskMarginMm = plotParams.padToMaskClearanceMm;
   }
   const stackup = child(node, "stackup");
   if (stackup) {

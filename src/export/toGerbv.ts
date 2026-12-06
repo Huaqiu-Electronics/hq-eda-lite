@@ -24,7 +24,12 @@ import {
   type GerbvPolygon,
   type GerbvPolyline,
 } from "./gerbvNative";
-import { resolveExactFontFile, resolveFontFile, textNeedsTtf } from "./cjkFont";
+import {
+  resolveExactFontFile,
+  resolveFontFile,
+  resolveProjectFontFile,
+  textNeedsTtf,
+} from "./cjkFont";
 import {
   chainSegments,
   circlePoly,
@@ -36,10 +41,19 @@ import {
   type Polyline,
   type SegInput,
 } from "./geomSample";
+import {
+  figureLpcOptsFromProfile,
+  pourLpcOptsFromProfile,
+  type GerberExportOptions,
+  type GerberExportProfile,
+} from "./gerberExportProfile";
+import {
+  plotOriginFromKicadParams,
+  resolveExportWithKicadPlot,
+} from "./kicadGerberParams";
+import type { KicadPcbPlotParams } from "../kicad/pcbPlotParams";
 import { mergeCustomPadOutline } from "../kicad/customPadUnion";
 import Clipper from "../kicadToVenus/vendor/clipper.cjs";
-import fs from "node:fs";
-import path from "node:path";
 
 const MM_TO_DBU = 1e6;
 const BENCH = process.env.GERBER_BENCH === "1";
@@ -51,126 +65,16 @@ const PASTE_LAYER_TOP = 1002;
 const PASTE_LAYER_BOTTOM = 1003;
 
 /**
- * KiCad useauxorigin + aux_axis_origin → Image 绘图原点。
- * HQ 板坐标 X 与 KiCad 同向；Y 已相对 KiCad 取负，故 originY = −aux_y
- * （导出：X'=X−aux_x，Y'=Y+aux_y，与 KiCad Gerber 一致）。
+ * KiCad 光绘参数：优先 HQPCBX global（导入写入的 pcbplotparams），
+ * 否则 sibling .kicad_pcb。见 kicadGerberParams.ts。
  */
-function resolveSiblingKicadPcb(hqpcbxPath: string): string | null {
-  if (!hqpcbxPath) return null;
-  const candidates = [
-    hqpcbxPath.replace(/\.hqpcbx$/i, ".kicad_pcb"),
-    // complex_hierarchy.lite.hqpcbx → complex_hierarchy.kicad_pcb
-    hqpcbxPath.replace(/(\.lite)?\.hqpcbx$/i, ".kicad_pcb"),
-  ];
-  // also search alongside original demo name in same dir / parent samples
-  const base = path.basename(hqpcbxPath).replace(/(\.lite)?\.hqpcbx$/i, "");
-  const dir = path.dirname(hqpcbxPath);
-  candidates.push(path.join(dir, base + ".kicad_pcb"));
-  candidates.push(
-    path.join(dir, "..", "..", "temp-samples", "kicad", base, base + ".kicad_pcb"),
-  );
-  // lite/samples/out_bench → PCB_V5/temp-samples/kicad/<board>/
-  candidates.push(
-    path.join(dir, "..", "..", "..", "temp-samples", "kicad", base, base + ".kicad_pcb"),
-  );
-  for (const p of candidates) {
-    if (p !== hqpcbxPath && fs.existsSync(p)) return p;
-  }
-  return null;
-}
-
-function plotOriginFromKicad(proj: ProjectTables): { originX: number; originY: number } {
-  const src = String((proj as { path?: string }).path || "");
-  const pcb = resolveSiblingKicadPcb(src);
-  if (!pcb) return { originX: 0, originY: 0 };
-  try {
-    const text = fs.readFileSync(pcb, "utf8");
-    const use = text.match(/\(useauxorigin\s+(yes|no)\)/i);
-    if (!use || use[1].toLowerCase() !== "yes") return { originX: 0, originY: 0 };
-    const aux = text.match(
-      /\(aux_axis_origin\s+([+-]?\d*\.?\d+)\s+([+-]?\d*\.?\d+)\)/,
-    );
-    if (!aux) return { originX: 0, originY: 0 };
-    const ax = Number(aux[1]);
-    const ay = Number(aux[2]);
-    if (!Number.isFinite(ax) || !Number.isFinite(ay)) return { originX: 0, originY: 0 };
-    return { originX: ax, originY: -ay };
-  } catch {
-    return { originX: 0, originY: 0 };
-  }
-}
-
-/**
- * KiCad `solder_mask_min_width` > 0 时阻焊按多边形绘出（PlotSolderMaskLayer），
- * 不再用 AMRoundRect。0 或读不到则仍走光圈，避免 008/023 这类板回退。
- */
-function solderMaskMinWidthMm(proj: ProjectTables): number {
-  try {
-    for (const row of proj.rows("global")) {
-      if (String(row.key || "") === "kicad.solder_mask_min_width") {
-        const v = Number(row.value);
-        return Number.isFinite(v) && v > 0 ? v : 0;
-      }
-    }
-  } catch {
-    /* 无 global 表 */
-  }
-  const src = String((proj as { path?: string }).path || "");
-  const files: string[] = [];
-  const sib = resolveSiblingKicadPcb(src);
-  if (sib) files.push(sib);
-  // _dual_work/<板>/<板>.lite.hqpcbx → Kicad_400/<板>/*.kicad_pcb
-  if (src) {
-    const dir = path.dirname(src);
-    const board = path.basename(dir);
-    const alt = path.join(dir, "..", "..", board);
-    if (fs.existsSync(alt)) {
-      for (const name of fs.readdirSync(alt)) {
-        if (name.endsWith(".kicad_pcb")) files.push(path.join(alt, name));
-      }
-    }
-  }
-  for (const file of files) {
-    try {
-      const text = fs.readFileSync(file, "utf8");
-      const m = text.match(/\(solder_mask_min_width\s+([+-]?\d*\.?\d+)\)/);
-      if (!m) continue;
-      const v = Number(m[1]);
-      return Number.isFinite(v) && v > 0 ? v : 0;
-    } catch {
-      /* 下一候选 */
-    }
-  }
-  return 0;
+function solderMaskMinWidthMm(plot: KicadPcbPlotParams): number {
+  return plot.solderMaskMinWidthMm > 0 ? plot.solderMaskMinWidthMm : 0;
 }
 
 /** KiCad pcbplotparams.subtractmaskfromsilk → 丝印按阻焊开窗 %LPC*% 挖空 */
-function subtractMaskFromSilk(proj: ProjectTables): boolean {
-  try {
-    for (const row of proj.rows("global")) {
-      const k = String(row.key || "").toLowerCase();
-      if (
-        k === "plot.subtractmaskfromsilk" ||
-        k === "subtractmaskfromsilk"
-      ) {
-        const v = String(row.value || "").trim().toLowerCase();
-        return v === "1" || v === "yes" || v === "true";
-      }
-    }
-  } catch {
-    /* no global table */
-  }
-  const src = String((proj as { path?: string }).path || "");
-  if (!src) return false;
-  const pcb = src.replace(/\.hqpcbx$/i, ".kicad_pcb");
-  if (pcb === src || !fs.existsSync(pcb)) return false;
-  try {
-    const text = fs.readFileSync(pcb, "utf8");
-    const m = text.match(/\(subtractmaskfromsilk\s+(yes|no)\)/i);
-    return !!m && m[1].toLowerCase() === "yes";
-  } catch {
-    return false;
-  }
+function subtractMaskFromSilk(plot: KicadPcbPlotParams): boolean {
+  return !!plot.subtractMaskFromSilk;
 }
 
 /** KiCad fp_line / 丝印 graphic_path 缺省线宽 0.12mm；其它层仍 0.15 */
@@ -555,16 +459,17 @@ function fillRegionWithHoles(
 }
 
 /** SegInput[] → appendRegionLpc 命令（与 createImage({unit:'mm'}) 一致，坐标用 mm） */
-function segsToLpcCmds(segs: SegInput[], arcsAsChords = false): object[] {
+function segsToLpcCmds(
+  segs: SegInput[],
+  opts?: { altiumProfile?: boolean; inchArcChords?: boolean },
+): object[] {
   if (!segs.length) return [];
   const cmds: object[] = [
     { t: "L", x: dbuMm(segs[0].x1), y: dbuMm(segs[0].y1) },
   ];
   for (const s of segs) {
     const st = s.st | 0;
-    // Altium Profile 金标开槽：从弧起点每 11.25° 一条 G01（整圆 32 段）。
-    // 真圆弧或更密弦都会在圆角留下约 0.06mm² 毛刺。
-    if (st === 2 && arcsAsChords) {
+    if (st === 2 && (opts?.altiumProfile || opts?.inchArcChords)) {
       const cx = dbuMm(s.cx ?? 0);
       const cy = dbuMm(s.cy ?? 0);
       const x1 = dbuMm(s.x1);
@@ -582,21 +487,48 @@ function segsToLpcCmds(segs: SegInput[], arcsAsChords = false): object[] {
         while (delta < 0) delta += Math.PI * 2;
         if (delta === 0) delta = Math.PI * 2;
       }
-      const step = (11.25 * Math.PI) / 180;
-      const n = Math.max(1, Math.ceil(Math.abs(delta) / step - 1e-9));
-      for (let i = 1; i <= n; i++) {
-        if (i === n || !(r > 1e-9)) {
-          cmds.push({ t: "L", x: x2, y: y2 });
-        } else {
-          const a = a0 + (delta * i) / n;
+      // Allegro 金标是英寸 Gerber。比较器按弧长(英寸)/0.05 取弦，且至少 8 段。
+      // 毫米文件里写真弧会被收成更密的弦，相对金标多挖/多铺约 0.02 mm 的弦高。
+      if (opts?.inchArcChords && r > 1e-9) {
+        const arcIn = (r / 25.4) * Math.abs(delta);
+        const n = Math.max(8, Math.min(360, Math.floor(arcIn / 0.05)));
+        for (let i = 1; i <= n; i++) {
+          if (i === n) {
+            cmds.push({ t: "L", x: x2, y: y2 });
+          } else {
+            const a = a0 + (delta * i) / n;
+            cmds.push({
+              t: "L",
+              x: cx + r * Math.cos(a),
+              y: cy + r * Math.sin(a),
+            });
+          }
+        }
+        continue;
+      }
+      // Profile cutouts use intersections of successive tangents, not
+      // chords inscribed in the source circle. AD001 has 8 tangent intervals
+      // per quarter arc and 12 per half arc.
+      const sweep = Math.abs(delta);
+      const n =
+        Math.abs(sweep - Math.PI / 2) < 1e-4 ? 8 :
+        Math.abs(sweep - Math.PI) < 1e-4 ? 12 : 0;
+      if (n && r > 1e-9) {
+        const step = delta / n;
+        const vertexRadius = r / Math.cos(step / 2);
+        for (let i = 0; i < n; i++) {
+          const a = a0 + (i + 0.5) * step;
           cmds.push({
             t: "L",
-            x: cx + r * Math.cos(a),
-            y: cy + r * Math.sin(a),
+            x: cx + vertexRadius * Math.cos(a),
+            y: cy + vertexRadius * Math.sin(a),
           });
         }
+        cmds.push({ t: "L", x: x2, y: y2 });
+        continue;
       }
-    } else if (st === 2) {
+    }
+    if (st === 2) {
       cmds.push({
         t: "A",
         cx: dbuMm(s.cx ?? 0),
@@ -629,7 +561,11 @@ function fillRegionWithHoleSegs(
   strokeOnly: boolean,
   strokeMm = 0.1,
   localHoles = false,
-  lpcOpts?: { collapseNearCircle?: boolean; arcsAsChords?: boolean },
+  lpcOpts?: {
+    collapseNearCircle?: boolean;
+    altiumProfile?: boolean;
+    inchArcChords?: boolean;
+  },
 ) {
   if (!outerSegs.length) return;
   if (strokeOnly) {
@@ -637,15 +573,14 @@ function fillRegionWithHoleSegs(
     for (const hs of holeSegLists) strokeSegs(img, hs, strokeMm);
     return;
   }
-  const arcsAsChords = !!lpcOpts?.arcsAsChords;
   // 铜皮快路径：直接 RS-274X，避免 nets / createHole
   const canKeepHolesLocal = localHoles && holeSegLists.length > 0 &&
     typeof img.createPolygon === "function";
   if (!canKeepHolesLocal && typeof img.appendRegionLpc === "function") {
-    const outer = segsToLpcCmds(outerSegs, arcsAsChords);
+    const outer = segsToLpcCmds(outerSegs, lpcOpts);
     const holes = holeSegLists
       .filter((h) => h.length >= 1)
-      .map((h) => segsToLpcCmds(h, arcsAsChords));
+      .map((h) => segsToLpcCmds(h, lpcOpts));
     if (outer.length >= 2) img.appendRegionLpc(outer, holes, lpcOpts);
     return;
   }
@@ -742,10 +677,25 @@ function projectLooksLikeKicad(proj: ProjectTables): boolean {
  * 铺铜 / 图形 / FreePoly pad 只走 copper_pour_*、area_figure_*、pad_geometry_contour*
  * 等段表；禁止 raw_geom_json、
  * sibling .kicad_pcb filled_polygon 等金标旁路（等于用 plot 结果冒充导入几何）。
+ *
+ * @param opts.vendor 导出参数集（kicad|altium|allegro|auto）；有工程时缺省 auto。
  */
-function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
+function projectToGerbvLayers(
+  proj: ProjectTables,
+  opts?: GerberExportOptions,
+): GerbvFromProject {
   let tBench = process.hrtime.bigint();
   const gerbv = loadGerbvNative();
+  // 厂商套（默认 kicad）+ 工程内 pcbplotparams（精度/aux/min_width/subtractmask…）。
+  const { profile: exportProfile, plot: kicadPlot } = resolveExportWithKicadPlot(
+    proj,
+    opts,
+  );
+  const sampleOpts = {
+    arcSteps: exportProfile.sample.arcSteps,
+    circleSegments: exportProfile.sample.circleSegments,
+    roundRectArcSteps: exportProfile.sample.roundRectArcSteps,
+  };
   const meta = new Map<
     number,
     { conductor: boolean; group: string; name: string; alias: string }
@@ -775,7 +725,9 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   // island. Pour runs first; pad/via dark flashes must still paint on planes.
   // KiCad power 层虽可标 Plane，Gerber 仍是正片铜+全量焊盘 flash（非 Cadence 按网过滤）。
   // 011 V5：In4/In6 function=Plane → 仅 pour 同网留 D03，其余焊盘全丢 → sig≈90。
-  const fromKicad = projectLooksLikeKicad(proj);
+  // plane 过滤改由 exportProfile.planePadNetFilter 控制（默认 KiCad=关）。
+  const fromKicad =
+    exportProfile.vendor === "kicad" || projectLooksLikeKicad(proj);
   const planeAlias = (name: string) => {
     const lower = name.toLowerCase();
     return (
@@ -810,19 +762,20 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       const m = meta.get(lid);
       if (m) m.alias = alias;
     }
-    // KiCad：勿把 power/Plane 纳入 Allegro plane 焊盘网过滤。
+    // plane 焊盘网过滤：仅 allegro 套开启（KiCad/Altium 为正片全 flash）。
     if (
-      !fromKicad &&
+      exportProfile.planePadNetFilter &&
       (typ === "plane" || func === "plane" || planeAlias(alias))
     ) {
       planeLayerIds.add(lid);
     }
   }
 
-  const plotOrigin = plotOriginFromKicad(proj);
+  const plotOrigin = plotOriginFromKicadParams(kicadPlot);
   const imageOpts = {
-    unit: "mm" as const,
-    precision: 6,
+    unit: exportProfile.image.unit,
+    // gerberprecision / svgprecision 已叠进 exportProfile.image.precision
+    precision: exportProfile.image.precision,
     originX: plotOrigin.originX,
     originY: plotOrigin.originY,
   };
@@ -873,6 +826,13 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     if (!planeLayerIds.has(lid)) return true;
     const nets = pourNetsByLayer.get(lid);
     if (!nets || nets.size === 0) return true;
+    if (!netIdPresent(netId)) return false;
+    return nets.has(String(netId).trim());
+  };
+  /** 铺铜同网岛：信号层 Clear antipad 内仍 Dark 闪同网 via（金标 SIG 岛）。 */
+  const pourAllowsSameNetIsland = (lid: number, netId: string): boolean => {
+    const nets = pourNetsByLayer.get(lid);
+    if (!nets || nets.size === 0) return false;
     if (!netIdPresent(netId)) return false;
     return nets.has(String(netId).trim());
   };
@@ -980,12 +940,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     prepared.push({ rid, lid, outers, holes });
   }
 
-  // Inner-layer via antipads (KiCad + Allegro signal pours): VOID/LPC already
-  // clears the hole — re-flashing the via ring recreates copper (03 SIG1/SIG2).
-  // Altium 金标内层仍有 ViaPad flash（AD001 In1/In2），不得跳过。
-  const isAltiumBoard = proj
-    .rows("padstack_def")
-    .some((r) => String(r.padstack_name || "").toLowerCase().startsWith("ad_"));
+  // Inner-layer via antipads：VOID/LPC 已清孔后再 flash 会复铜。
+  // 是否跳过由 exportProfile.skipViaInPourHole 决定（Altium=false，KiCad/Allegro=true）。
   const outerCopper = new Set<number>();
   if (copperLids.length >= 1) outerCopper.add(copperLids[0]!);
   if (copperLids.length >= 2) outerCopper.add(copperLids[copperLids.length - 1]!);
@@ -1036,8 +992,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     for (const hs of p.holes) addHoleCenter(p.lid, hs);
   }
   const viaInsidePourHole = (lid: number, xMm: number, yMm: number): boolean => {
-    // Altium mid-layer ViaPad flash must remain (AD001) — never treat as void-only.
-    if (isAltiumBoard) return false;
+    // Altium：内层 ViaPad 必须保留；由 profile.skipViaInPourHole 统一控制。
+    if (!exportProfile.skipViaInPourHole) return false;
     const list = pourHolesByLayer.get(lid);
     if (!list) return false;
     for (const h of list) {
@@ -1078,15 +1034,16 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   });
   /**
    * Plane antipads: Cadence flashes CLEAR circles/obrounds; LPC chord rings XOR.
-   * Tessellate the hole sweep (not endpoint-only / full-circle union) for AABB.
+   * Prefer native arc radius for diameter — AABB of chord samples under-reads
+   * (~0.0004 mm) and leaves file2 copper rings on every via (PWR ~0.5 mm²).
    */
   const planeFlashFromHole = (
     segs: SegInput[],
   ): { x: number; y: number; w: number; h: number } | null => {
     if (segs.length < 3) return null;
-    const arcN = segs.filter((s) => (s.st | 0) === 2 && Number(s.rad) > 0).length;
+    const arcs = segs.filter((s) => (s.st | 0) === 2 && Number(s.rad) > 0);
     // Native16 via antipads are typically 3–4 arc rings; keep complex cutouts as LPC.
-    if (arcN < 3 || segs.length > 12) return null;
+    if (arcs.length < 3 || segs.length > 12) return null;
     const poly = chainSegments(segs);
     if (poly.xs.length < 8) return null;
     let minX = Infinity,
@@ -1099,8 +1056,29 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       minY = Math.min(minY, poly.ys[i]!);
       maxY = Math.max(maxY, poly.ys[i]!);
     }
-    const w = maxX - minX;
-    const h = maxY - minY;
+    const r0 = Number(arcs[0]!.rad);
+    const cx0 = Number(arcs[0]!.cx ?? 0);
+    const cy0 = Number(arcs[0]!.cy ?? 0);
+    const sameR = arcs.every((s) => Math.abs(Number(s.rad) - r0) <= 1);
+    const sameC = arcs.every(
+      (s) =>
+        Math.abs(Number(s.cx ?? 0) - cx0) <= 1 &&
+        Math.abs(Number(s.cy ?? 0) - cy0) <= 1,
+    );
+    let w: number;
+    let h: number;
+    let cx: number;
+    let cy: number;
+    if (sameR && sameC && r0 > 50) {
+      w = h = 2 * r0;
+      cx = cx0;
+      cy = cy0;
+    } else {
+      w = maxX - minX;
+      h = maxY - minY;
+      cx = 0.5 * (minX + maxX);
+      cy = 0.5 * (minY + maxY);
+    }
     // DBU threshold ≈ 0.05 mm
     if (!(w > 50) || !(h > 50)) return null;
     const wMm = mm(w);
@@ -1123,8 +1101,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     // clearances): area ≈ AABB square = 4/π·disk ≈ 1.27·disk — must stay LPC.
     if (!(disk > 0) || polyArea / disk < 0.9 || polyArea / disk > 1.05) return null;
     return {
-      x: mm(0.5 * (minX + maxX)),
-      y: mm(0.5 * (minY + maxY)),
+      x: mm(cx),
+      y: mm(cy),
       w: wMm,
       h: hMm,
     };
@@ -1139,8 +1117,12 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     const polyHoles: SegInput[][] = [];
     const clearFlashes: Array<{ x: number; y: number; w: number; h: number }> = [];
     // Plane + outer: circular antipads → CLEAR flash (gold TOP has ~92 Clear).
-    // Inner signal: LPC only — CLEAR+via islands still diverge on SIG1/SIG2.
-    if (planeLayerIds.has(lid) || outerCopper.has(lid)) {
+    // Allegro signal: same Clear D03 (gold SIG1 ≈192)；KiCad/Altium 信号层仍 LPC。
+    const useClearAntipad =
+      planeLayerIds.has(lid) ||
+      outerCopper.has(lid) ||
+      exportProfile.signalClearAntipad;
+    if (useClearAntipad) {
       for (const hs of holes) {
         const flash = planeFlashFromHole(hs);
         if (flash) clearFlashes.push(flash);
@@ -1150,13 +1132,11 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       polyHoles.push(...holes);
     }
     // Dark pour first; CLEAR flashes after so they punch the plane.
-    // Altium 金标 antipad 为 G01 弦；勿 collapseNearCircle→G03（多挖一圈毛刺）。
-    const altiumLpc = isAltiumBoard
-      ? { collapseNearCircle: false as const }
-      : undefined;
-    fillRegionWithHoleSegs(img, outers[0], polyHoles, false, 0.1, false, altiumLpc);
+    // 铺铜 LPC：KiCad 真弧；Allegro 英寸弦；Altium 仅禁 collapse（切线弦见外形）。
+    const cadenceLpc = pourLpcOptsFromProfile(exportProfile);
+    fillRegionWithHoleSegs(img, outers[0], polyHoles, false, 0.1, false, cadenceLpc);
     for (let i = 1; i < outers.length; i++) {
-      fillRegionWithHoleSegs(img, outers[i], [], false, 0.1, false, altiumLpc);
+      fillRegionWithHoleSegs(img, outers[i], [], false, 0.1, false, cadenceLpc);
     }
     // Later pours repaint earlier clears (TOP square pads sat in a 1.5 mm clear
     // that the next island covered). Punch every circular antipad after all pours.
@@ -1278,8 +1258,9 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   }
 
   const pins = pinGeometry(proj);
-  // 仅 min_width>0 的板把阻焊圆角改 G36；其余保持 AM，避免 PASS 板回退。
-  const maskAsPoly = solderMaskMinWidthMm(proj) > 0;
+  // 仅 min_width>0 且 profile 允许时把阻焊圆角改 G36；其余保持 AM。
+  const maskMinW = solderMaskMinWidthMm(kicadPlot);
+  const maskAsPoly = exportProfile.mergeMaskMinWidth && maskMinW > 0;
   /**
    * KiCad `solder_mask_min_width>0` 的合并开窗（PlotSolderMaskLayer）：
    * 先膨胀 min_width/2-1nm → union → 收缩同值 → 并回精确多边形。
@@ -1429,11 +1410,13 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         const flashFreePoly = (
           img as unknown as { addFlashFreePoly?: Function }
         ).addFlashFreePoly;
-        // QPainterPath/DBU 往返常带 ±1e-6；2540 DPI 长边会整条翻像素（089/093 V5）。
-        const snap1e5 = (v: number) => Math.round(v * 1e5) / 1e5;
+        // FreePoly snap 口径来自 exportProfile（KiCad=1e-5 mm，抑 2540 翻像素）。
+        const snapMm = exportProfile.sample.freePolySnapMm;
+        const snapCoord = (v: number) =>
+          snapMm > 0 ? Math.round(v / snapMm) * snapMm : v;
         const ptsMm = mergedPts.map((q) => ({
-          x: snap1e5(q.x / MM_TO_DBU),
-          y: snap1e5(q.y / MM_TO_DBU),
+          x: snapCoord(q.x / MM_TO_DBU),
+          y: snapCoord(q.y / MM_TO_DBU),
         }));
         // Gerber Y 翻转后旋转取反；±180° 与 KiCad 统一为 +180。
         let rotDeg = -normAngle;
@@ -1862,7 +1845,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
 
   // KiCad PlotSolderMaskLayer：min_width>0 时把收集到的开窗膨胀-合并-收缩后一次写出。
   if (maskAsPoly && maskOpenings.size) {
-    const minNm = Math.round(solderMaskMinWidthMm(proj) * MM_TO_DBU);
+    const minNm = Math.round(maskMinW * MM_TO_DBU);
     for (const [maskLid, paths] of maskOpenings) {
       const merged = mergeMaskOpenings(paths, minNm);
       const img = ensure(maskLid);
@@ -1945,10 +1928,14 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
           if (!planeAllowsDarkNet(lid, viaNet)) continue;
         } else if (
           skipViaInPourHole(lid, viaNet, x, y) &&
-          !layerHasTraceAt(layer, x, y, 0.4, viaNet)
+          !layerHasTraceAt(layer, x, y, 0.4, viaNet) &&
+          !(
+            exportProfile.signalClearAntipad &&
+            pourAllowsSameNetIsland(lid, viaNet)
+          )
         ) {
-          // Antipad stays clear. A same-net trace into the void still gets the via pad
-          // (Allegro flashes the island; skipping it is SIG file1_only ≈0.56 mm disks).
+          // Antipad stays clear unless same-net pour island (Allegro SIG Dark flash)
+          // or a same-net trace enters the void.
           continue;
         }
         const layerPadDbu = stackPads?.get(layer);
@@ -1973,7 +1960,11 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
           if (!planeAllowsDarkNet(lid, viaNet)) continue;
         } else if (
           skipViaInPourHole(lid, viaNet, x, y) &&
-          !layerHasTraceAt(layer, x, y, 0.4, viaNet)
+          !layerHasTraceAt(layer, x, y, 0.4, viaNet) &&
+          !(
+            exportProfile.signalClearAntipad &&
+            pourAllowsSameNetIsland(lid, viaNet)
+          )
         ) {
           continue;
         }
@@ -2105,7 +2096,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       );
       return;
     }
-    const poly = circlePoly(ox, oy, rDbu, 64);
+    const poly = circlePoly(ox, oy, rDbu, sampleOpts.circleSegments);
     strokePoly(img, poly.xs, poly.ys, widthMm);
   };
   let hasProfileStrokes = false;
@@ -2332,12 +2323,11 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         // A zone hole is only transparent within its zone. It must not clear
         // independent mask apertures or legends already plotted underneath.
         const kicadArtworkZone = /^kicad_(mask|silk)_zone$/.test(fig.name);
-        // Altium：铺铜孔勿 collapse→G03。
-        // Profile 开槽保持 G02：按 11.25° 等分弦后 Edge 从 0.061 升到 0.187
-        // （hqpcbx 弧心与金标弦多边形不是同一圆）。
-        const altiumLpc = isAltiumBoard
-          ? { collapseNearCircle: false as const }
-          : undefined;
+        // 外形挖槽 LPC：Altium Profile 切线弦；其余走 exportProfile 采样口径。
+        const figLpc = figureLpcOptsFromProfile(
+          exportProfile,
+          lid === 3000 && !kicadProfile && exportProfile.sample.lpcTangentChords,
+        );
         fillRegionWithHoleSegs(
           img,
           outers[0],
@@ -2345,7 +2335,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
           strokeOnly,
           strokeMm,
           kicadArtworkZone,
-          altiumLpc,
+          figLpc,
         );
         for (let i = 1; i < outers.length; i++) {
           fillRegionWithHoleSegs(
@@ -2355,7 +2345,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
             strokeOnly,
             strokeMm,
             false,
-            altiumLpc,
+            figLpc,
           );
         }
         emittedFigs.add(figId);
@@ -2623,14 +2613,28 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     if (boxHeightMm > 0) textOpts.boxHeight = boxHeightMm;
 
     if (wantTtf) {
-      const fontFile = resolveFontFile(String(row.font_family || ""), {
-        bold: cellInt(row, "is_bold") !== 0,
-        italic: cellInt(row, "is_italic") !== 0,
-      });
+      const family = String(row.font_family || "");
+      const bold = cellInt(row, "is_bold") !== 0;
+      const italic = cellInt(row, "is_italic") !== 0;
+      // 1) project_font.data_blob（Altium EmbeddedFonts / 工程导入）
+      // 2) 精确族名/路径（禁止 MiSTer 等回退到 Arial Unicode）
+      // 3) 默认 CJK（仅非 Altium 或缺省）
+      let fontFile =
+        resolveProjectFontFile(proj, {
+          fontId: cellInt(row, "font_id"),
+          family,
+          bold,
+          italic,
+        }) ||
+        resolveExactFontFile(family, { bold, italic });
+      if (!fontFile && !isAltiumLabel) {
+        fontFile = resolveFontFile(family, { bold, italic });
+      }
       if (!fontFile) {
         throw new Error(
           "png/gerber: Chinese/TTF text needs a TTF/OTF font. " +
-            "Set HQPCB_FONT to a .ttf path (TTC not supported), e.g. Arial Unicode.ttf"
+            "Embed via project_font / EmbeddedFonts, or set HQPCB_FONT " +
+            `(family=${family || "?"}).`
         );
       }
       textOpts.fontFile = fontFile;
@@ -2662,7 +2666,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   }
 
   // KiCad subtractmaskfromsilk：用阻焊开窗在丝印上 %LPC*%（complex=yes；jetson/video=no）。
-  if (subtractMaskFromSilk(proj)) {
+  if (subtractMaskFromSilk(kicadPlot)) {
     for (const row of proj.rows("component_pin")) {
       const { pads, owner } = pins.projectPin(row);
       if (owner && Number(owner.placed_flag) === 0) continue;
@@ -2801,12 +2805,15 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
 }
 
 /**
- * @param {ProjectTables} proj
- * @returns {GerberFromProject}
+ * @param proj HQPCBX 工程表
+ * @param opts 导出参数（有工程时 vendor 缺省 auto；可显式 kicad/altium/allegro）
  */
-function projectToGerberFiles(proj: ProjectTables): GerberFromProject {
+function projectToGerberFiles(
+  proj: ProjectTables,
+  opts?: GerberExportOptions,
+): GerberFromProject {
   let tBench = process.hrtime.bigint();
-  const built = projectToGerbvLayers(proj);
+  const built = projectToGerbvLayers(proj, opts);
   tBench = benchMark("projectToGerbvLayers", tBench);
   const copperOrder = conductorLayers(proj);
   const files: GerberLayerFile[] = [];
@@ -2840,4 +2847,11 @@ function projectToGerberFiles(proj: ProjectTables): GerberFromProject {
   return { files };
 }
 
-export { projectToGerberFiles, projectToGerbvLayers, classifyLayer, mm, dbuMm };
+export {
+  projectToGerberFiles,
+  projectToGerbvLayers,
+  classifyLayer,
+  mm,
+  dbuMm,
+};
+export type { GerberExportOptions, GerberExportProfile };

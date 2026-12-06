@@ -5,7 +5,12 @@ export type { Polyline } from "../geometry/bezier";
  * 段采样：直线 / 圆弧 / 椭圆弧 / 二次&三次贝塞尔 → 折线点列（DBU 或任意线性单位）。
  * GeometrySegmentKind: 1 Line / 2 Arc / 3 EllipticArc / 4 Bezier2 / 5 Bezier3
  * （0 也按直线处理）
+ *
+ * 采样密度由 GerberSampleParams 注入（默认对齐 KiCad）；勿在调用处写死 24/48/64。
  */
+
+import type { GerberSampleParams } from "./gerberExportProfile";
+import { GERBER_EXPORT_PROFILES } from "./gerberExportProfile";
 
 export interface SegInput {
   st: number;
@@ -25,6 +30,22 @@ export interface SegInput {
   sweepAngleDeg?: number;
 }
 
+/**
+ * 采样密度子集；由 GerberExportProfile.sample 注入。
+ * 缺省取内置 KiCad 套，避免 AD/Allegro 调用方漏传时串用对方弦化口径。
+ */
+export type GeomSampleOpts = Pick<
+  GerberSampleParams,
+  "arcSteps" | "circleSegments" | "roundRectArcSteps"
+>;
+
+/** 与 GERBER_EXPORT_PROFILES.kicad.sample 同步的默认密度。 */
+const DEFAULT_SAMPLE: GeomSampleOpts = {
+  arcSteps: GERBER_EXPORT_PROFILES.kicad.sample.arcSteps,
+  circleSegments: GERBER_EXPORT_PROFILES.kicad.sample.circleSegments,
+  roundRectArcSteps: GERBER_EXPORT_PROFILES.kicad.sample.roundRectArcSteps,
+};
+
 function arcPoints(
   x1: number,
   y1: number,
@@ -33,7 +54,7 @@ function arcPoints(
   cx: number,
   cy: number,
   clockwise: boolean,
-  steps = 24
+  steps = DEFAULT_SAMPLE.arcSteps
 ): Polyline {
   const r = Math.max(Math.hypot(x1 - cx, y1 - cy), Math.hypot(x2 - cx, y2 - cy));
   if (r <= 1e-9) return { xs: [x1, x2], ys: [y1, y2] };
@@ -69,7 +90,7 @@ function ellipticArcPoints(
   ry: number,
   startDeg: number,
   sweepDeg: number,
-  steps = 24
+  steps = DEFAULT_SAMPLE.arcSteps
 ): Polyline {
   const rX = Math.abs(rx) || 1;
   const rY = Math.abs(ry) || rX;
@@ -85,8 +106,13 @@ function ellipticArcPoints(
   return { xs, ys };
 }
 
-/** 正圆折线（闭合，末点=首点） */
-function circlePoly(cx: number, cy: number, radius: number, n = 48): Polyline {
+/** 正圆折线（闭合，末点=首点）；n 缺省用 KiCad circleSegments。 */
+function circlePoly(
+  cx: number,
+  cy: number,
+  radius: number,
+  n = DEFAULT_SAMPLE.circleSegments
+): Polyline {
   return ellipticArcPoints(cx, cy, radius, radius, 0, 360, n);
 }
 
@@ -105,7 +131,7 @@ function roundRectPoly(
   w: number,
   h: number,
   radius: number,
-  arcSteps = 8
+  arcSteps = DEFAULT_SAMPLE.roundRectArcSteps
 ): Polyline {
   const r = Math.max(0, Math.min(radius, Math.abs(w) / 2, Math.abs(h) / 2));
   if (r <= 1e-9) return rectPoly(ox, oy, w, h);
@@ -154,28 +180,44 @@ function regularPolygon(
   return { xs, ys };
 }
 
-/** 椭圆（闭合） */
-function ellipsePoly(cx: number, cy: number, rx: number, ry: number, n = 48): Polyline {
+/** 椭圆（闭合）；n 缺省用 KiCad circleSegments。 */
+function ellipsePoly(
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  n = DEFAULT_SAMPLE.circleSegments
+): Polyline {
   return ellipticArcPoints(cx, cy, rx, ry, 0, 360, n);
 }
 
 /**
  * 将一段几何采样为折线（含起点与终点）。
+ * @param sample 厂商采样密度；缺省 KiCad。
  */
-function sampleSegment(s: SegInput): Polyline {
+function sampleSegment(s: SegInput, sample: GeomSampleOpts = DEFAULT_SAMPLE): Polyline {
   const st = s.st | 0;
   const cx = s.cx ?? 0;
   const cy = s.cy ?? 0;
+  const steps = sample.arcSteps ?? DEFAULT_SAMPLE.arcSteps;
   if (st === 2) {
-    return arcPoints(s.x1, s.y1, s.x2, s.y2, cx, cy, !!s.cw);
+    return arcPoints(s.x1, s.y1, s.x2, s.y2, cx, cy, !!s.cw, steps);
   }
   if (st === 3) {
     const rx = Math.abs(s.rad || 0) || Math.hypot(s.x1 - cx, s.y1 - cy);
     const ry = Math.abs(s.radY || 0) || rx;
     if (s.sweepAngleDeg) {
-      return ellipticArcPoints(cx, cy, rx, ry, s.startAngleDeg || 0, s.sweepAngleDeg);
+      return ellipticArcPoints(
+        cx,
+        cy,
+        rx,
+        ry,
+        s.startAngleDeg || 0,
+        s.sweepAngleDeg,
+        steps,
+      );
     }
-    return arcPoints(s.x1, s.y1, s.x2, s.y2, cx, cy, !!s.cw);
+    return arcPoints(s.x1, s.y1, s.x2, s.y2, cx, cy, !!s.cw, steps);
   }
   if (st === 4) {
     return bezier2Points(s.x1, s.y1, cx, cy, s.x2, s.y2);
@@ -191,11 +233,14 @@ function sampleSegment(s: SegInput): Polyline {
 /**
  * 串联多段为一条折线（跳过各段重复起点）。
  */
-function chainSegments(segs: SegInput[]): Polyline {
+function chainSegments(
+  segs: SegInput[],
+  sample: GeomSampleOpts = DEFAULT_SAMPLE,
+): Polyline {
   const xs: number[] = [];
   const ys: number[] = [];
   for (const s of segs) {
-    const poly = sampleSegment(s);
+    const poly = sampleSegment(s, sample);
     if (!poly.xs.length) continue;
     if (!xs.length) {
       xs.push(...poly.xs);
@@ -289,4 +334,5 @@ export {
   chainSegments,
   parseControl2,
   segsFromGeomJsonRing,
+  DEFAULT_SAMPLE,
 };

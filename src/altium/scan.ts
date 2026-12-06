@@ -12,6 +12,7 @@ import { AltiumCfb, isOleCompoundFile } from "./cfb.js";
 import { parseAltiumClasses, parseAltiumPairs } from "./classScan.js";
 import { parseAltiumDims } from "./dimScan.js";
 import { parseAltiumModels } from "./modelScan.js";
+import { parseAltiumEmbeddedFonts } from "./fontScan.js";
 import {
   altiumCopperIndex,
   fillAltiumSheet,
@@ -323,6 +324,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
     parseAltiumBodies(compBodies, false, board.bodies, board.notes);
   }
   parseAltiumModels(cfb, board.models, board.notes);
+  parseAltiumEmbeddedFonts(cfb, board.embeddedFonts, board.notes);
   parseAltiumClasses(cfb.stream("Classes6/Data"), board.netClasses, board.notes);
   parseAltiumPairs(cfb.stream("DifferentialPairs6/Data"), board.diffPairs, board.notes);
   parseAltiumRules(cfb.stream("Rules6/Data"), board.rules, board.notes);

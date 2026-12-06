@@ -18,6 +18,7 @@ import { noteView, writeStack } from "./stack.js";
 import { writeTraces } from "./traces.js";
 import { writeVias } from "./vias.js";
 import { writeComponents } from "./components.js";
+import { writeFonts } from "./fonts.js";
 
 export function pushAltiumToBoard(
   src: AltiumBoard,
@@ -35,10 +36,12 @@ export function pushAltiumToBoard(
     compNodeByIndex: new Map(),
     compIdByIndex: new Map(),
     parentByRef: new Map(),
+    fontIdByKey: new Map(),
   };
 
   writeStack(ctx);
   stats.notes.push(noteView(src));
+  writeFonts(ctx, src);
   writeNets(ctx);
   writeTraces(ctx, src);
   writeVias(ctx, src);

@@ -1,4 +1,5 @@
 import type { KicadBoard } from "../types";
+import { kicadPlotParamsToGlobalEntries } from "../pcbPlotParams";
 import type { WriteCtx } from "./context";
 
 function wid(mm: number) {
@@ -155,5 +156,28 @@ export function writeConstraints(ctx: WriteCtx, src: KicadBoard) {
     classId++;
     ctx.stats.classWritten++;
     ctx.stats.netClassBound += memberIds.length;
+  }
+
+  // 将 KiCad pcbplotparams 写入 global，导出侧无需再扫 sibling .kicad_pcb。
+  writeKicadPlotGlobals(ctx, src);
+}
+
+/** global 负 id 追加 kicad.plot.*；同键则覆盖 value。 */
+function writeKicadPlotGlobals(ctx: WriteCtx, src: KicadBoard) {
+  const entries = kicadPlotParamsToGlobalEntries(src.setup.plotParams);
+  const table = ctx.board.table("global");
+  let minId = 0;
+  for (const r of table.rows) {
+    const n = Number(r.id);
+    if (Number.isFinite(n) && n < minId) minId = Math.trunc(n);
+  }
+  for (const { key, value } of entries) {
+    const existing = table.rows.find((r) => String(r.key) === key);
+    if (existing) {
+      existing.value = value;
+      continue;
+    }
+    minId -= 1;
+    table.add({ id: String(minId), key, value });
   }
 }

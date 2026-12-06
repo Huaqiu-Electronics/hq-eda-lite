@@ -2,6 +2,10 @@
  * KiCad board DTOs (port of KicadPcbScan.h).
  * Coordinates are mm in the PCB file frame; writers convert via `dbu()`.
  */
+import {
+  DEFAULT_KICAD_PCB_PLOT_PARAMS,
+  type KicadPcbPlotParams,
+} from "./pcbPlotParams";
 
 /** Net table entry: numeric id + canonical name. */
 export type KicadNet = { id: number; name: string };
@@ -303,6 +307,11 @@ export type KicadSetupDef = {
   dashLengthRatio: number;
   /** pcbplotparams.dashed_line_gap_ratio（ISO 128-2 默认 3） */
   gapLengthRatio: number;
+  /**
+   * 完整 Gerber/光绘参数（pcbplotparams + solder_mask_min_width 等）。
+   * 导入写入 global；导出优先读此快照。
+   */
+  plotParams: KicadPcbPlotParams;
   trackWidths: number[];
   viaSizes: KicadViaSize[];
   microViaSizes: KicadViaSize[];
@@ -390,6 +399,7 @@ export function emptySetup(): KicadSetupDef {
     plotValue: true,
     dashLengthRatio: 12,
     gapLengthRatio: 3,
+    plotParams: { ...DEFAULT_KICAD_PCB_PLOT_PARAMS },
     trackWidths: [],
     viaSizes: [],
     microViaSizes: [],

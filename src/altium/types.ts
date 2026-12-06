@@ -255,6 +255,19 @@ export interface AltiumModel {
   zlibStep: Buffer;
 }
 
+/** EmbeddedFonts6 解压后的板内嵌 TrueType/OpenType。 */
+export interface AltiumEmbeddedFont {
+  displayName: string;
+  familyName: string;
+  styleName: string;
+  format: string;
+  faceIndex: number;
+  weight: number;
+  italic: number;
+  contentSha256: string;
+  data: Buffer;
+}
+
 export interface AltiumBody {
   name: string;
   altiumLayer: number;
@@ -338,6 +351,7 @@ export interface AltiumBoard {
   dims: AltiumDim[];
   bodies: AltiumBody[];
   models: AltiumModel[];
+  embeddedFonts: AltiumEmbeddedFont[];
   netClasses: AltiumNetClass[];
   diffPairs: AltiumDiffPair[];
   rules: AltiumRule[];
@@ -364,6 +378,7 @@ export function emptyAltiumBoard(): AltiumBoard {
     dims: [],
     bodies: [],
     models: [],
+    embeddedFonts: [],
     netClasses: [],
     diffPairs: [],
     rules: [],
