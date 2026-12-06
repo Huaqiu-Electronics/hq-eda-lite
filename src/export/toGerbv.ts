@@ -37,6 +37,7 @@ import {
   type SegInput,
 } from "./geomSample";
 import { mergeCustomPadOutline } from "../kicad/customPadUnion";
+import Clipper from "../kicadToVenus/vendor/clipper.cjs";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -1118,7 +1119,9 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     }
     const polyArea = Math.abs(shoelace) * 0.5;
     const disk = Math.PI * (w / 2) * (h / 2);
-    if (!(disk > 0) || polyArea / disk < 0.9) return null;
+    // Thermal/spoked voids: area << disk. Rounded-square antipads (TOP pad
+    // clearances): area ≈ AABB square = 4/π·disk ≈ 1.27·disk — must stay LPC.
+    if (!(disk > 0) || polyArea / disk < 0.9 || polyArea / disk > 1.05) return null;
     return {
       x: mm(0.5 * (minX + maxX)),
       y: mm(0.5 * (minY + maxY)),
@@ -1127,6 +1130,10 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     };
   };
 
+  const deferredClears: Array<{
+    lid: number;
+    flash: { x: number; y: number; w: number; h: number };
+  }> = [];
   for (const { rid, lid, outers, holes } of prepared) {
     const img = ensure(lid);
     const polyHoles: SegInput[][] = [];
@@ -1151,35 +1158,38 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     for (let i = 1; i < outers.length; i++) {
       fillRegionWithHoleSegs(img, outers[i], [], false, 0.1, false, altiumLpc);
     }
-    for (const flash of clearFlashes) {
-      if (Math.abs(flash.w - flash.h) <= 0.03) {
-        img.addFlashCircle(flash.x, flash.y, 0.5 * (flash.w + flash.h), true);
-      } else if (typeof (img as { addFlashObround?: Function }).addFlashObround === "function") {
-        (img as { addFlashObround: Function }).addFlashObround(
-          flash.x,
-          flash.y,
-          flash.w,
-          flash.h,
-          true,
-        );
-      } else if (typeof (img as { addFlashRect?: Function }).addFlashRect === "function") {
-        (img as { addFlashRect: Function }).addFlashRect(
-          flash.x,
-          flash.y,
-          flash.w,
-          flash.h,
-          true,
-        );
-      } else {
-        // No oval/rect clear API — leave as missing (should not happen with js-gerbv).
-      }
-    }
+    // Later pours repaint earlier clears (TOP square pads sat in a 1.5 mm clear
+    // that the next island covered). Punch every circular antipad after all pours.
+    for (const flash of clearFlashes) deferredClears.push({ lid, flash });
+    // 每条铺铜的进度记账属于本循环（rid/holes 只在此作用域有效）。
     emittedRegions.add(rid);
     pourFillN++;
     if (BENCH && (pourFillN % 50 === 0 || holes.length > 500)) {
       const ms = Number(process.hrtime.bigint() - pourFillT0) / 1e6;
       console.error(
         `[gerber-bench] copper_pour fill ${pourFillN} regions (+${holes.length} holes) ${ms.toFixed(0)}ms`
+      );
+    }
+  }
+  for (const { lid, flash } of deferredClears) {
+    const img = ensure(lid);
+    if (Math.abs(flash.w - flash.h) <= 0.03) {
+      img.addFlashCircle(flash.x, flash.y, 0.5 * (flash.w + flash.h), true);
+    } else if (typeof (img as { addFlashObround?: Function }).addFlashObround === "function") {
+      (img as { addFlashObround: Function }).addFlashObround(
+        flash.x,
+        flash.y,
+        flash.w,
+        flash.h,
+        true,
+      );
+    } else if (typeof (img as { addFlashRect?: Function }).addFlashRect === "function") {
+      (img as { addFlashRect: Function }).addFlashRect(
+        flash.x,
+        flash.y,
+        flash.w,
+        flash.h,
+        true,
       );
     }
   }
@@ -1270,6 +1280,51 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   const pins = pinGeometry(proj);
   // 仅 min_width>0 的板把阻焊圆角改 G36；其余保持 AM，避免 PASS 板回退。
   const maskAsPoly = solderMaskMinWidthMm(proj) > 0;
+  /**
+   * KiCad `solder_mask_min_width>0` 的合并开窗（PlotSolderMaskLayer）：
+   * 先膨胀 min_width/2-1nm → union → 收缩同值 → 并回精确多边形。
+   * 间隙 < min_width 的开窗被桥接成一整块（001 J15 卡带座 317 mm² 的来源）。
+   */
+  type NmPt = { X: number; Y: number };
+  const maskOpenings = new Map<number, NmPt[][]>();
+  const clipperUnion = (src: NmPt[][]): NmPt[][] => {
+    if (src.length <= 1) return src;
+    const engine = new Clipper.Clipper();
+    engine.AddPaths(src, Clipper.PolyType.ptSubject, true);
+    const tree = new Clipper.PolyTree();
+    engine.Execute(
+      Clipper.ClipType.ctUnion,
+      tree,
+      Clipper.PolyFillType.pftNonZero,
+      Clipper.PolyFillType.pftNonZero,
+    );
+    // 只取顶层外环：孔（被包围的空区）由外环轮廓自身表达不到时按独立块处理。
+    const out: NmPt[][] = [];
+    for (const node of tree.Childs()) out.push(node.Contour());
+    return out;
+  };
+  const clipperOffset = (src: NmPt[][], deltaNm: number): NmPt[][] => {
+    if (!src.length || deltaNm === 0) return src;
+    const offset = new Clipper.ClipperOffset(2, 250);
+    offset.AddPaths(
+      src,
+      Clipper.JoinType.jtRound,
+      Clipper.EndType.etClosedPolygon,
+    );
+    const out: NmPt[][] = [];
+    offset.Execute(out, deltaNm);
+    return out.filter((p) => p.length >= 3);
+  };
+  const mergeMaskOpenings = (paths: NmPt[][], minNm: number): NmPt[][] => {
+    const exact = paths;
+    let merged = clipperUnion(exact);
+    const half = Math.max(1, Math.round(minNm / 2 - 1));
+    if (half > 0) {
+      merged = clipperUnion(clipperOffset(merged, half));
+      merged = clipperUnion([...clipperOffset(merged, -half), ...exact]);
+    }
+    return merged;
+  };
   const orthogFlash = (angleDeg: number): { flash: boolean; swap: boolean } => {
     const a = ((angleDeg % 180) + 180) % 180;
     if (a < 0.05 || a > 179.95) return { flash: true, swap: false };
@@ -1300,6 +1355,52 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     const customMerged = Boolean(
       (p as { customMerged?: boolean }).customMerged,
     );
+    // KiCad min_width>0：阻焊开窗先收集，稍后统一 inflate/union/deflate 合并。
+    const lidEarly = Number(p.layer);
+    if (
+      maskAsPolyFlag &&
+      !clear &&
+      !customPts &&
+      !(p as { outline?: unknown }).outline &&
+      (lidEarly === MASK_LAYER_TOP || lidEarly === MASK_LAYER_BOTTOM)
+    ) {
+      const isCircle = p.shape === "circle" || p.shape === "round";
+      const isOv = ["oval", "obround", "oblong"].includes(p.shape);
+      const isRR =
+        p.shape === "roundrect" || p.shape === "rounded_rectangle";
+      const isR =
+        p.shape === "rect" || p.shape === "rectangle" || p.shape === "square";
+      const hw = p.w / 2;
+      const hh = (p.h || p.w) / 2;
+      let poly: Polyline | null = null;
+      if (isCircle) {
+        poly = ellipsePoly(0, 0, hw, hh);
+      } else if (isOv) {
+        poly = roundRectPoly(-hw, -hh, p.w, p.h || p.w, Math.min(p.w, p.h || p.w) / 2);
+      } else if (isRR) {
+        poly = roundRectPoly(
+          -hw,
+          -hh,
+          p.w,
+          p.h || p.w,
+          Math.min(Number(p.radius) || 0, Math.min(p.w, p.h || p.w) / 2),
+        );
+      } else if (isR) {
+        poly = roundRectPoly(-hw, -hh, p.w, p.h || p.w, 0);
+      }
+      if (poly && poly.xs.length >= 3) {
+        const list = maskOpenings.get(lidEarly) ?? [];
+        // 与 fillRotatedPolyCcw 同一旋转变换（90° swap 场景由 cos/sin 直接涵盖）。
+        list.push(
+          poly.xs.map((v, i) => ({
+            X: Math.round(p.x + v * cos - poly.ys[i] * sin),
+            Y: Math.round(p.y + poly.xs[i] * sin + poly.ys[i] * cos),
+          })),
+        );
+        maskOpenings.set(lidEarly, list);
+        return;
+      }
+    }
     if (customPts && customPts.length >= 3) {
       let useMerged = customMerged;
       let mergedPts = customPts;
@@ -1394,9 +1495,6 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     }
     if (p.shape === "circle" || p.shape === "round") {
       if (Math.abs(p.w - p.h) < 1e-6) {
-        if (Math.abs(dbuMm(p.w) - 1.5081) < 0.001) {
-          console.error("circle1.508", dbuMm(p.x), dbuMm(p.y), "layer", p.layer);
-        }
         img.addFlashCircle(dbuMm(p.x), dbuMm(p.y), dbuMm(p.w), clear);
       } else if (!clear) {
         const poly = ellipsePoly(0, 0, p.w / 2, p.h / 2);
@@ -1762,6 +1860,23 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     }
   }
 
+  // KiCad PlotSolderMaskLayer：min_width>0 时把收集到的开窗膨胀-合并-收缩后一次写出。
+  if (maskAsPoly && maskOpenings.size) {
+    const minNm = Math.round(solderMaskMinWidthMm(proj) * MM_TO_DBU);
+    for (const [maskLid, paths] of maskOpenings) {
+      const merged = mergeMaskOpenings(paths, minNm);
+      const img = ensure(maskLid);
+      for (const ring of merged) {
+        if (ring.length < 3) continue;
+        fillPolyPoints(
+          img,
+          ring.map((pt) => pt.X),
+          ring.map((pt) => pt.Y),
+        );
+      }
+    }
+  }
+
   tBench = benchMark("traces+pads", tBench);
 
   // —— vias ——
@@ -1843,9 +1958,6 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
             : stackPadFallback > 0
               ? mm(stackPadFallback)
               : outer;
-        if (Math.abs(layerOuter - 1.5081) < 0.001 && Math.abs(x - 35.964) < 0.01) {
-          console.error("via1.508", x, y, "layer", layer, "net", viaNet);
-        }
         ensure(lid).addFlashCircle(
           x,
           y,
