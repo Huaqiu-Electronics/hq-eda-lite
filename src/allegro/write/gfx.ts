@@ -87,8 +87,15 @@ function writeFilled(ctx: WriteCtx, gfx: AllegroGfx): void {
   const w = maxX - minX;
   const h = maxY - minY;
   const lid = layerIdFor(gfx);
-  // Cadence F7 polarity marks plot as filled circles (G36+G03), not squares.
-  if (w > 0 && h > 0 && Math.abs(w - h) < 0.02) {
+  const use = gfx.use || "silk";
+  // Cadence F7 polarity marks (and sample-03 square PACKAGE mask flashes) plot
+  // as filled circles. Pastemask must stay polygonal — gold PMT uses squares.
+  if (
+    use !== "pastemask" &&
+    w > 0 &&
+    h > 0 &&
+    Math.abs(w - h) < 0.02
+  ) {
     const diam = (w + h) / 2;
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
