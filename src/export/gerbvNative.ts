@@ -206,6 +206,8 @@ export interface GerbvImage {
       inverted?: boolean;
       /** 先本地 X 镜像再旋转（阴文 knockout AABB 须用此序） */
       mirrorX?: boolean;
+      /** 镜像 Newstroke：字形 X 用 KiROUND（默认 trunc；B Silk +1nm） */
+      roundGlyphXKi?: boolean;
       /** Hershey 字体名：futural / newstroke */
       strokeFont?: string;
       /** 等宽字盒 advance（mm/字）；Altium Stroke 用，KiCad 勿设 */

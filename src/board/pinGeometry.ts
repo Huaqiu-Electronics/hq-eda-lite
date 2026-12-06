@@ -121,6 +121,7 @@ export function pinGeometry(project: Project) {
       const geomCopper = geometry
         .map((g) => normalizeCopperLayerId(g.layer_id))
         .filter((l) => copperSet.has(l));
+      const botCopper = copperOrder[copperOrder.length - 1] || topCopper;
       const alreadyBottomSmd =
         sign < 0 &&
         geomCopper.length > 0 &&
@@ -131,10 +132,19 @@ export function pinGeometry(project: Project) {
       // KiCad board pad layers are already absolute. Stencil-only and mask-only
       // pads have no copper geometry from which to detect an already-flipped pad.
       const absoluteNonCopper = !geomCopper.length && isKicad;
+      // Allegro/AD 通孔 padstack 的 Begin/End 是板级绝对 TOP/BOTTOM，底面器件
+      // 不得再镜像，否则会把 End 翻到 TOP、Begin 翻到 BOTTOM。
+      const thruAbsolute =
+        geomCopper.includes(topCopper) && geomCopper.includes(botCopper);
       // KiCad serializes each pad geometry with absolute board layers even when
       // its footprint is on B.Cu. Mirroring those layers again collapses paired
       // front/back pads onto the bottom side.
-      const shouldMirrorLayer = sign < 0 && !isKicad && !alreadyBottomSmd && !absoluteNonCopper;
+      const shouldMirrorLayer =
+        sign < 0 &&
+        !isKicad &&
+        !alreadyBottomSmd &&
+        !absoluteNonCopper &&
+        !thruAbsolute;
       // KiCad pad.at → pin.abs（孔位）；铜/阻焊 flash = abs + CW_Rotate(drill.offset)
       //（与 Pcbnew Gerber 一致，TO-92 等偏孔焊盘）。offset 在导入时已随板级 Y
       // 翻转改写；底面封装的 is_mirrored 不得再对 offset_x 取反，否则会双倍反号
@@ -154,8 +164,10 @@ export function pinGeometry(project: Project) {
       const holeX = x + holeOffX * cosA + holeOffY * sinA;
       const holeY = y - holeOffX * sinA + holeOffY * cosA;
       const pads = geometry.map((g) => {
+        // mirror 表键是 normalize 后的铜层 id（空串→"0"）；Allegro Begin 常写空 layer_id。
+        const layerKey = normalizeCopperLayerId(g.layer_id);
         const layer =
-          (shouldMirrorLayer ? mirror.get(g.layer_id) : undefined) ?? g.layer_id;
+          (shouldMirrorLayer ? mirror.get(layerKey) : undefined) ?? g.layer_id;
         const cx = holeX;
         const cy = holeY;
         const padAngle = angle + sign * (Number(g.rotation_deg) || 0);

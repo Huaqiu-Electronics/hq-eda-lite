@@ -67,34 +67,40 @@ function writeContour(
     contour_type: String(contourType),
     seq_no: String(seq),
   });
-  // Drop explicit duplicate closing vertex so % wrap yields one edge per side.
+  // 显式重复首点：普通环丢掉尾点；若尾点带 isArc（双弧整圆 fp_poly），
+  // 闭合半圆参数在尾点上，必须保留到最后一条边（034 U1 丝印整圆曾变半圆）。
   let ring = pts;
+  let closeArc: (typeof pts)[number] | null = null;
   if (ring.length >= 2) {
     const a = ring[0];
     const b = ring[ring.length - 1];
-    if (
-      Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm) < 1e-6
-    ) {
+    if (Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm) < 1e-6) {
+      if (b.isArc) closeArc = b;
       ring = ring.slice(0, -1);
     }
   }
+  // 双弧整圆去重后仅 2 顶点，仍可写两段弧；无 closeArc 时仍需 ≥3。
+  if (ring.length < 2 || (ring.length < 3 && !closeArc)) return;
   for (let i = 0; i < ring.length; i++) {
     const a = ring[i];
     const b = ring[(i + 1) % ring.length];
+    // 最后一条闭合边：优先用保留的尾点弧参数。
+    const edge =
+      i + 1 >= ring.length && closeArc ? closeArc : b;
     const sid = ctx.board.nextId("area_figure_segment", TBL.AreaFigureSegment);
     ctx.board.table("area_figure_segment").add({
       id: sid,
       contour_id: cid,
       seq_no: String(i),
-      segment_type: b.isArc ? "2" : "1",
+      segment_type: edge.isArc ? "2" : "1",
       x1: String(mmToStore(a.xMm)),
       y1: String(mmToStore(a.yMm)),
       x2: String(mmToStore(b.xMm)),
       y2: String(mmToStore(b.yMm)),
-      cx: b.isArc ? String(mmToStore(b.cxMm ?? 0)) : "0",
-      cy: b.isArc ? String(mmToStore(b.cyMm ?? 0)) : "0",
-      radius: b.isArc ? String(mmToStore(b.radiusMm ?? 0)) : "0",
-      clockwise: b.isArc && b.clockwise ? "1" : "0",
+      cx: edge.isArc ? String(mmToStore(edge.cxMm ?? 0)) : "0",
+      cy: edge.isArc ? String(mmToStore(edge.cyMm ?? 0)) : "0",
+      radius: edge.isArc ? String(mmToStore(edge.radiusMm ?? 0)) : "0",
+      clockwise: edge.isArc && edge.clockwise ? "1" : "0",
     });
   }
 }

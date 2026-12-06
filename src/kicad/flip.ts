@@ -2,14 +2,16 @@
 
 import type { KicadBoard, KicadPt } from "./types";
 
+/** 单点 Y 取反；弧心同步，方向翻转。 */
 function flipPt(pt: KicadPt): void {
   pt.yMm = -pt.yMm;
   if (pt.isArc) {
-    pt.cyMm = -pt.cyMm;
+    pt.cyMm = -(pt.cyMm ?? 0);
     pt.clockwise = !pt.clockwise;
   }
 }
 
+/** 板级坐标：KiCad Y 向下 → HQ Y 向上（与 V5 flipKicadBoardYToHq 对齐）。 */
 export function flipKicadBoardYToHq(board: KicadBoard): void {
   for (const seg of board.segments) {
     seg.y1Mm = -seg.y1Mm;
@@ -33,6 +35,7 @@ export function flipKicadBoardYToHq(board: KicadBoard): void {
     // Texts: flip Y only (keep angle — matches V5).
     text.yMm = -text.yMm;
   }
+  // 多边形只翻坐标，不 reverse 顶点（丝印角序由 writeGraphics 规范）。
   for (const poly of board.polys) {
     for (const pt of poly.pts) flipPt(pt);
   }
@@ -42,6 +45,7 @@ export function flipKicadBoardYToHq(board: KicadBoard): void {
     for (const pad of fp.pads) {
       pad.yMm = -pad.yMm;
       pad.angleDeg = -pad.angleDeg;
+      // 板文件 pad 角为绝对朝向；入库相对 fp，须减掉 fp 角。
       pad.angleDeg -= fp.angleDeg;
       pad.drillOffsetYMm = -pad.drillOffsetYMm;
       for (const pt of pad.customPts) flipPt(pt);

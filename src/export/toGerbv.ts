@@ -732,7 +732,13 @@ function addMirroredText(
     };
   }
   try {
-    target.addText!(0, 0, text, { ...textOpts, angle: 0 });
+    // 镜像在 addLine 钩子里做；字形 X 须 KiROUND（与 mirrorX 一致），
+    // 否则 B Silk Newstroke 相对金标 +1nm（094/085）。
+    target.addText!(0, 0, text, {
+      ...textOpts,
+      angle: 0,
+      roundGlyphXKi: true,
+    });
   } finally {
     target.addLine = origAddLine;
     if (origAddBezier2) target.addBezier2 = origAddBezier2;
@@ -990,6 +996,15 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
 
   // —— pads ——
   const copperOrder = conductorLayers(proj);
+  // 导体层 id 集合：禁布/keepout 不得作为正铜墨水进入 ETCH Gerber。
+  const copperIdSet = new Set(
+    copperOrder.map((id) => Number(normalizeCopperLayerId(id))).filter((n) => Number.isFinite(n)),
+  );
+  const isCopperKeepoutPlot = (layerId: number, usage: string, figureType?: number) => {
+    if (!copperIdSet.has(layerId)) return false;
+    if (figureType === 2) return true;
+    return usage.includes("keepout");
+  };
   const throughFrom = copperOrder.length ? Number(copperOrder[0]) : 0;
   const throughTo = copperOrder.length
     ? Number(copperOrder[copperOrder.length - 1])
@@ -1175,18 +1190,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       p.shape === "roundrect" || p.shape === "rounded_rectangle";
     const lid = Number(p.layer);
     const isMaskLayer = lid === 1000 || lid === 1001;
-    // Mask：KiCad 对 obround / r≈min/2 roundrect 一律走 AMRoundRect（hy≈0），
-    // 不用 Gerber O，否则与官方阻焊 XOR 出大块差。
-    // Copper：仍可把满圆角 roundrect 收成 O，避免 hy=0 退化。
-    if (
-      !isMaskLayer &&
-      !isOval &&
-      isRoundRect &&
-      Number(p.radius) > 0 &&
-      Number(p.radius) >= Math.min(p.w, p.h) / 2 - 1
-    ) {
-      isOval = true;
-    }
+    // KiCad 对满圆角 roundrect（含 Paste/Cu）写 AMRoundRect（hy≈0），不用 Gerber O。
+    // 曾把非 Mask 满圆角收成 O，023 TC2030 六个 0.783² pad 各多出 ~0.49 mm²。
     const { flash, swap } = orthogFlash(normAngle);
     const flashRect = (img as unknown as { addFlashRect?: Function })
       .addFlashRect;
@@ -1530,6 +1535,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     const rawW = mm(cellNum(row, "line_width_mm", 100000));
     const shape = cellInt(row, "source_shape_type");
     const usage = String(row.usage_raw || "").toLowerCase();
+    // Allegro ROUTE_KEEPOUT 常挂在导体 layer_id 上；ETCH 验收不能画成正铜。
+    if (isCopperKeepoutPlot(layer, usage)) continue;
     let ox = cellNum(row, "origin_x_mm");
     let oy = cellNum(row, "origin_y_mm");
     // Altium Arc/Circle：Texts/Tracks 同源，origin=bbox 左下，非圆心。
@@ -1790,6 +1797,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         : fig.layer_id !== null
           ? fig.layer_id
           : 3000;
+    // figure_type=2 / usage keepout：禁铜障碍，不进入导体 Gerber 正片。
+    if (isCopperKeepoutPlot(lid, fig.usage, fig.figure_type)) continue;
     const kicadProfile = lid === 3000 && fig.usage === "edge.cuts";
     // 有 Edge 源笔画时跳过拼装外框 BoardOutline；保留 fill yes 的 Edge 开槽（G36）。
     if (kicadProfile && hasProfileStrokes && !fig.is_filled) continue;
@@ -2055,6 +2064,8 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       fontFile?: string;
       inverted?: boolean;
       mirrorX?: boolean;
+      /** 镜像 Newstroke：字形 X 用 KiROUND（见 js-gerbv add-text） */
+      roundGlyphXKi?: boolean;
       strokeFont?: string;
       /** Altium Stroke 等宽字盒（mm/字）；KiCad 不设 */
       fixedAdvance?: number;

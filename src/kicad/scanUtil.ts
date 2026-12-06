@@ -19,16 +19,19 @@ import {
   type Pt2,
 } from "./customPadUnion";
 
+/** Parse a decimal atom; non-finite → fallback. */
 export function numReal(text: string, fallback = 0): number {
   const v = Number.parseFloat(String(text).trim());
   return Number.isFinite(v) ? v : fallback;
 }
 
+/** Parse an integer atom; non-finite → fallback. */
 export function numInt(text: string, fallback = 0): number {
   const v = Number.parseInt(String(text).trim(), 10);
   return Number.isFinite(v) ? v : fallback;
 }
 
+/** `(net id name)` or bare net name → numeric id + name. */
 export function readNet(
   net: KicadNode,
 ): { netId: number; netName: string } {
@@ -40,6 +43,7 @@ export function readNet(
   return { netId: 0, netName: first };
 }
 
+/** `(at x y [angle])` placement; angle defaults to 0. */
 export function readAt(
   node: KicadNode,
 ): { x: number; y: number; angle: number } | undefined {
@@ -52,6 +56,7 @@ export function readAt(
   };
 }
 
+/** Named `(start|mid|end|center …)` xy pair under parent. */
 export function readXy(
   parent: KicadNode,
   name: string,
@@ -61,6 +66,7 @@ export function readXy(
   return { x: numReal(atomAt(n, 1)), y: numReal(atomAt(n, 2)) };
 }
 
+/** Stroke width from `(stroke (width …))` or bare `(width …)`. */
 export function readWidth(parent: KicadNode, fallback: number): number {
   const stroke = child(parent, "stroke");
   if (stroke) {
@@ -72,6 +78,10 @@ export function readWidth(parent: KicadNode, fallback: number): number {
   return fallback;
 }
 
+/**
+ * Circle through three points. Returns undefined when points are collinear
+ * (including the start≈end full-circle case — use diameter fallback there).
+ */
 export function circleFrom3(
   sx: number,
   sy: number,
@@ -99,6 +109,26 @@ export function circleFrom3(
   return { cx, cy, radius, clockwise: cross < 0 };
 }
 
+/**
+ * KiCad 360° mid-arc: start==end and mid is the opposite point on the ring.
+ * Three-point circleFrom3 degenerates (det=0); recover center as the diameter midpoint.
+ */
+export function circleFromFullArcSME(
+  sx: number,
+  sy: number,
+  mx: number,
+  my: number,
+): { cx: number; cy: number; radius: number; clockwise: boolean } | undefined {
+  const cx = (sx + mx) * 0.5;
+  const cy = (sy + my) * 0.5;
+  const radius = Math.hypot(sx - cx, sy - cy);
+  if (!(radius > 0) || !Number.isFinite(radius) || !Number.isFinite(cx) || !Number.isFinite(cy)) {
+    return undefined;
+  }
+  return { cx, cy, radius, clockwise: false };
+}
+
+/** KiCad `(effects (font (size H …)))` → height mm. */
 export function fontHeight(parent: KicadNode, fallback: number): number {
   const effects = child(parent, "effects");
   const font = effects && child(effects, "font");
@@ -107,6 +137,7 @@ export function fontHeight(parent: KicadNode, fallback: number): number {
   return numReal(atomAt(size, 1), fallback);
 }
 
+/** KiCad font size second dimension → width mm. */
 export function fontWidth(parent: KicadNode, fallback: number): number {
   const effects = child(parent, "effects");
   const font = effects && child(effects, "font");
@@ -116,6 +147,7 @@ export function fontWidth(parent: KicadNode, fallback: number): number {
   return w ? numReal(w, fallback) : fallback;
 }
 
+/** KiCad `(thickness …)` stroke; independent of size. */
 export function fontStroke(parent: KicadNode, fallback: number): number {
   const effects = child(parent, "effects");
   const font = effects && child(effects, "font");
@@ -129,7 +161,10 @@ export function parseArc(node: KicadNode): KicadArc | undefined {
   const m = readXy(node, "mid");
   const e = readXy(node, "end");
   if (!s || !m || !e) return undefined;
-  const c = circleFrom3(s.x, s.y, m.x, m.y, e.x, e.y);
+  // 011 F.Silk：两条 start==end 的 gr_arc（logo 小环）曾被 circleFrom3 整段丢掉。
+  const fullCircle = Math.hypot(s.x - e.x, s.y - e.y) <= 1e-9;
+  let c = circleFrom3(s.x, s.y, m.x, m.y, e.x, e.y);
+  if (!c && fullCircle) c = circleFromFullArcSME(s.x, s.y, m.x, m.y);
   if (!c) return undefined;
   return {
     x1Mm: s.x,
@@ -143,9 +178,11 @@ export function parseArc(node: KicadNode): KicadArc | undefined {
     widthMm: 0.15,
     layer: "",
     ownerRef: "",
+    fullCircle: fullCircle || undefined,
   };
 }
 
+/** Parse `gr_circle`/`fp_circle` center+end into a parametric circle. */
 export function parseCircle(node: KicadNode): KicadCircle | undefined {
   const center = readXy(node, "center");
   const end = readXy(node, "end");
@@ -164,6 +201,7 @@ export function parseCircle(node: KicadNode): KicadCircle | undefined {
   };
 }
 
+/** Expand `${REFERENCE}` / `${VALUE}` placeholders in footprint text. */
 export function resolveText(raw: string, refdes: string, value: string): string {
   return raw.replaceAll("${REFERENCE}", refdes).replaceAll("${VALUE}", value);
 }

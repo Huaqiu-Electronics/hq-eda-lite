@@ -10,6 +10,35 @@ const SOURCE_LINE = 2;
 const SOURCE_PATH = 3;
 const SOURCE_CIRCLE = 4;
 
+/**
+ * 轴对齐四边形描边角序：Y-up 下 TL→TR→BR→BL（与 KiCad PlotRect / 随包 Gerber 一致）。
+ * 粗线栅格对走向敏感；作者点序若相反会在 2540DPI 出 1px 外缘竖条（094 B Silk）。
+ * 含弧或非轴对齐则原样返回。
+ */
+function strokeRingPts<T extends { xMm: number; yMm: number; isArc?: boolean }>(
+  pts: T[],
+): T[] {
+  if (pts.length !== 4 || pts.some((p) => p.isArc)) return pts;
+  const xs = pts.map((p) => p.xMm);
+  const ys = pts.map((p) => p.yMm);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  // 四角必须落在包围盒角点上（允许 1nm 量化误差）。
+  const at = (x: number, y: number) =>
+    pts.find(
+      (p) => Math.abs(p.xMm - x) < 1e-6 && Math.abs(p.yMm - y) < 1e-6,
+    );
+  const tl = at(minX, maxY);
+  const tr = at(maxX, maxY);
+  const br = at(maxX, minY);
+  const bl = at(minX, minY);
+  if (!tl || !tr || !br || !bl) return pts;
+  return [tl, tr, br, bl];
+}
+
+/** Write board/fp stroked lines as graphic_path + segment_type=1. */
 export function writeGraphicsLines(ctx: WriteCtx): void {
   const { src: board, edit, copper, parentByRef, stats } = ctx;
   let lineWritten = 0;
@@ -60,6 +89,10 @@ export function writeGraphicsLines(ctx: WriteCtx): void {
   if (skipped) stats.notes.push(`图形线跳过未知层 ${skipped} 条。`);
 }
 
+/**
+ * Write arcs/circles/polys/texts. Full-circle arcs (start≈end) become
+ * source_shape_type=4 so Gerber export uses strokeCirclePath, not zero-length segs.
+ */
 export function writeGraphicsExtras(ctx: WriteCtx): void {
   const { src: board, edit, copper, parentByRef, stats } = ctx;
   let arcWritten = 0;
@@ -69,6 +102,47 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
   for (const arc of board.arcs) {
     const layerId = mapKicadLayer(arc.layer, copper);
     if (layerId === undefined || !(arc.radiusMm > 0)) continue;
+    // 整圆 arc：toGerbv.strokeSegs 会滤掉 start==end 段，必须走 source_shape_type=4。
+    const fullCircle =
+      !!arc.fullCircle ||
+      Math.hypot(arc.x1Mm - arc.x2Mm, arc.y1Mm - arc.y2Mm) <= 1e-9;
+    if (fullCircle) {
+      const pathId = edit.nextId("graphic_path", TableId.GraphicPath);
+      const diam = dbu(arc.radiusMm * 2);
+      edit.table("graphic_path").add({
+        id: pathId,
+        layer_id: String(layerId),
+        source_shape_type: String(SOURCE_CIRCLE),
+        usage_raw: arc.layer,
+        origin_x_mm: String(dbu(arc.cxMm)),
+        origin_y_mm: String(dbu(arc.cyMm)),
+        width_mm: String(diam),
+        height_mm: String(diam),
+        line_width_mm: String(dbu(arc.widthMm > 0 ? arc.widthMm : 0.15)),
+        is_closed: "1",
+      });
+      const segId = edit.nextId(
+        "graphic_path_segment",
+        TableId.GraphicPathSegment,
+      );
+      edit.table("graphic_path_segment").add({
+        id: segId,
+        graphic_path_id: pathId,
+        seq_no: "0",
+        segment_type: "3",
+        x1_mm: String(dbu(arc.cxMm)),
+        y1_mm: String(dbu(arc.cyMm)),
+        x2_mm: String(dbu(arc.cxMm + arc.radiusMm)),
+        y2_mm: String(dbu(arc.cyMm)),
+        cx_mm: String(dbu(arc.cxMm)),
+        cy_mm: String(dbu(arc.cyMm)),
+        radius_mm: String(dbu(arc.radiusMm)),
+      });
+      const parent = arc.ownerRef ? parentByRef.get(arc.ownerRef) : undefined;
+      edit.addNode(pathId, parent ?? "0");
+      arcWritten++;
+      continue;
+    }
     const minX = Math.min(arc.x1Mm, arc.x2Mm, arc.cxMm - arc.radiusMm);
     const minY = Math.min(arc.y1Mm, arc.y2Mm, arc.cyMm - arc.radiusMm);
     const maxX = Math.max(arc.x1Mm, arc.x2Mm, arc.cxMm + arc.radiusMm);
@@ -183,9 +257,13 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
       line_width_mm: String(dbu(poly.widthMm > 0 ? poly.widthMm : 0.12)),
       is_closed: "1",
     });
-    for (let i = 0; i < poly.pts.length; i++) {
-      const a = poly.pts[i];
-      const b = poly.pts[(i + 1) % poly.pts.length];
+    // 仅丝印闭合描边用规范角序（094）；锡膏/阻焊/铜保持作者点序（011 B Paste）。
+    const ring = /silk/i.test(poly.layer)
+      ? strokeRingPts(poly.pts)
+      : poly.pts;
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i];
+      const b = ring[(i + 1) % ring.length];
       const segId = edit.nextId(
         "graphic_path_segment",
         TableId.GraphicPathSegment,

@@ -1,7 +1,12 @@
-/** KiCad board DTOs (port of KicadPcbScan.h). */
+/**
+ * KiCad board DTOs (port of KicadPcbScan.h).
+ * Coordinates are mm in the PCB file frame; writers convert via `dbu()`.
+ */
 
+/** Net table entry: numeric id + canonical name. */
 export type KicadNet = { id: number; name: string };
 
+/** Copper track segment (straight or arc-backed). */
 export type KicadSeg = {
   x1Mm: number;
   y1Mm: number;
@@ -17,6 +22,7 @@ export type KicadSeg = {
   clockwise: boolean;
 };
 
+/** Through/micro via with optional free/keep-end layer flags. */
 export type KicadVia = {
   xMm: number;
   yMm: number;
@@ -33,6 +39,7 @@ export type KicadVia = {
   zoneLayerConnections: string[];
 };
 
+/** Board/footprint stroked line (`gr_line` / `fp_line`). */
 export type KicadLine = {
   x1Mm: number;
   y1Mm: number;
@@ -43,6 +50,7 @@ export type KicadLine = {
   ownerRef: string;
 };
 
+/** Mid-arc geometry (`gr_arc` / `fp_arc`); may be a full 360° ring. */
 export type KicadArc = {
   x1Mm: number;
   y1Mm: number;
@@ -55,8 +63,11 @@ export type KicadArc = {
   widthMm: number;
   layer: string;
   ownerRef: string;
+  /** KiCad `gr_arc`/`fp_arc` with start≈end (360°); mid is the opposite point. */
+  fullCircle?: boolean;
 };
 
+/** Parametric circle from `gr_circle` / `fp_circle` (center + end radius). */
 export type KicadCircle = {
   cxMm: number;
   cyMm: number;
@@ -67,6 +78,7 @@ export type KicadCircle = {
   ownerRef: string;
 };
 
+/** Board/fp text item, including designator/value and optional TTF face. */
 export type KicadText = {
   text: string;
   xMm: number;
@@ -94,6 +106,7 @@ export type KicadText = {
   hasRenderCache?: boolean;
 };
 
+/** Polygon / path vertex; optional native arc payload when `isArc`. */
 export type KicadPt = {
   xMm: number;
   yMm: number;
