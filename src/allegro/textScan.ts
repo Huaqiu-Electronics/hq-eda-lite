@@ -206,10 +206,13 @@ function collectRefTexts(board: AllegroBoard): AllegroText[] {
   return out;
 }
 
-/** Fill board.texts with board/FAB strings + REFDES silk labels. */
+/** Fill board.texts — silk LINE paths cover SST geometry; Hershey REFDES/dim 会与金标矢量字 XOR 恶化，暂不写入. */
 export function readTexts(board: AllegroBoard, data: Buffer): void {
   const dim = collectDimTexts(data, board.units, board.magic);
   const refs = collectRefTexts(board);
-  board.texts = [...refs, ...dim];
-  board.notes.push(`texts: refdes=${refs.length} dim=${dim.length}`);
+  // 保留扫描计数供诊断；写库阶段暂不消费（FAB 曾因 dim 文字从 PASS→301）。
+  board.texts = [];
+  board.notes.push(
+    `texts: scanned refdes=${refs.length} dim=${dim.length} (write deferred)`,
+  );
 }
