@@ -1,0 +1,448 @@
+/**
+ * Padstacks, symbols, and pins (AllegroStackJob + AllegroPadShape + AllegroPinWrite).
+ * FIG_SHAPE rings are tessellated at ~5° into pad_geometry_contour.
+ */
+
+import { writePadGeometryContour } from "../../board/padContour.js";
+import { mmToStore } from "../layers.js";
+import { emptyPt, type AllegroComp, type AllegroPad, type AllegroPadLayer, type AllegroPt } from "../types.js";
+import { TableId, resolveNetName, type WriteCtx } from "./context.js";
+
+const DEG = 0.017453292519943295;
+const TWO_PI = Math.PI * 2;
+const ARC_STEP = (5 * Math.PI) / 180;
+
+function mapLocal(
+  lx: number,
+  ly: number,
+  ox: number,
+  oy: number,
+  angleDeg: number,
+  mirrorX: boolean,
+): { x: number; y: number } {
+  if (mirrorX) lx = -lx;
+  const rad = angleDeg * DEG;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  return { x: ox + lx * c - ly * s, y: oy + lx * s + ly * c };
+}
+
+function bottomOnly(pad: AllegroPad): boolean {
+  let copperSlots = 0;
+  for (const layer of pad.layerGeometries) {
+    if (layer.layerIndex >= 0) copperSlots++;
+  }
+  if (copperSlots > 1) return false;
+  const name = pad.stackName.trim().toUpperCase();
+  return name.endsWith("_B") || name.endsWith("_BOT") || name.includes("_BOT_");
+}
+
+function selectLayer(pad: AllegroPad, layerIndex: number): AllegroPadLayer {
+  for (const layer of pad.layerGeometries) {
+    if (layer.layerIndex === layerIndex) return layer;
+  }
+  return {
+    layerIndex,
+    sizeXMm: pad.sizeXMm,
+    sizeYMm: pad.sizeYMm,
+    figType: pad.figType,
+    outline: [],
+  };
+}
+
+function stackKeyOf(pad: AllegroPad): string {
+  const name = pad.stackName.trim() || "default";
+  const parts = pad.layerGeometries.map(
+    (layer) =>
+      `${layer.layerIndex}:${layer.figType}:${layer.sizeXMm.toFixed(4)}:${layer.sizeYMm.toFixed(4)}`,
+  );
+  return `${name.toLowerCase()}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_c${pad.hasCopper ? 1 : 0}_l${parts.join(",")}`;
+}
+
+function sweepOf(a: AllegroPt, edge: AllegroPt): { a0: number; sweep: number; steps: number } {
+  const a0 = Math.atan2(a.yMm - edge.cyMm, a.xMm - edge.cxMm);
+  const a1 = Math.atan2(edge.yMm - edge.cyMm, edge.xMm - edge.cxMm);
+  let sweep = a1 - a0;
+  if (edge.clockwise) {
+    while (sweep > 0) sweep -= TWO_PI;
+    if (sweep >= -1e-12) sweep = -TWO_PI;
+  } else {
+    while (sweep < 0) sweep += TWO_PI;
+    if (sweep <= 1e-12) sweep = TWO_PI;
+  }
+  const steps = Math.max(1, Math.ceil(Math.abs(sweep) / ARC_STEP));
+  return { a0, sweep, steps };
+}
+
+function sampleArc(ring: AllegroPt[], a: AllegroPt, edge: AllegroPt, includeEnd: boolean): void {
+  const { a0, sweep, steps } = sweepOf(a, edge);
+  for (let s = 1; s < steps; s++) {
+    const ang = a0 + sweep * (s / steps);
+    const mid = emptyPt();
+    mid.xMm = edge.cxMm + edge.radiusMm * Math.cos(ang);
+    mid.yMm = edge.cyMm + edge.radiusMm * Math.sin(ang);
+    ring.push(mid);
+  }
+  if (includeEnd) ring.push(edge);
+}
+
+/** FIG_SHAPE → polyline vertices (arc edges sampled). Closing point is not repeated. */
+export function tessellatePadOutline(outline: AllegroPt[]): AllegroPt[] {
+  if (outline.length < 3) return [];
+  let last = outline.length - 1;
+  let closeEdge = emptyPt();
+  let haveClose = false;
+  const kDup = 1e-4;
+  if (
+    Math.abs(outline[0]!.xMm - outline[last]!.xMm) < kDup &&
+    Math.abs(outline[0]!.yMm - outline[last]!.yMm) < kDup
+  ) {
+    closeEdge = outline[last]!;
+    haveClose = true;
+    last--;
+  }
+  const count = last + 1;
+  if (count < 3) return [];
+  const ring: AllegroPt[] = [outline[0]!];
+  for (let i = 0; i < count; i++) {
+    const a = outline[i]!;
+    let edge: AllegroPt;
+    if (i + 1 < count) edge = outline[i + 1]!;
+    else if (haveClose) {
+      edge = { ...closeEdge, xMm: outline[0]!.xMm, yMm: outline[0]!.yMm };
+    } else edge = outline[0]!;
+    const closing = i + 1 >= count;
+    if (edge.isArc && edge.radiusMm > 0) sampleArc(ring, a, edge, !closing);
+    else if (!closing) ring.push(edge);
+  }
+  return ring.length >= 3 ? ring : [];
+}
+
+function applyShape(source: AllegroPadLayer): {
+  geometryType: number;
+  shapeClass: string;
+  width: number;
+  height: number;
+  diameter: number;
+  corner: number;
+  raw: string;
+  custom: boolean;
+} {
+  const width = mmToStore(source.sizeXMm);
+  const height = mmToStore(source.sizeYMm);
+  if (source.figType === 22 && source.outline.length >= 3) {
+    return {
+      geometryType: 5,
+      shapeClass: "custom",
+      width,
+      height,
+      diameter: 0,
+      corner: 0,
+      raw: '{"source":"allegro_fig_shape","note":"outline in pad_geometry_contour"}',
+      custom: true,
+    };
+  }
+  const circle = Math.abs(source.sizeXMm - source.sizeYMm) < 1e-4;
+  if (source.figType === 2 || (source.figType === 3 && circle) || (source.figType === 0 && circle)) {
+    return {
+      geometryType: 2,
+      shapeClass: "circle",
+      width,
+      height,
+      diameter: mmToStore(source.sizeXMm),
+      corner: 0,
+      raw: "",
+      custom: false,
+    };
+  }
+  if (source.figType === 11) {
+    return {
+      geometryType: 4,
+      shapeClass: "oblong",
+      width,
+      height,
+      diameter: 0,
+      corner: mmToStore(Math.min(source.sizeXMm, source.sizeYMm) * 0.5),
+      raw: "",
+      custom: false,
+    };
+  }
+  if (source.figType === 22) {
+    return {
+      geometryType: 3,
+      shapeClass: "roundrect",
+      width,
+      height,
+      diameter: 0,
+      corner: 0,
+      raw: "",
+      custom: false,
+    };
+  }
+  return {
+    geometryType: 1,
+    shapeClass: "rect",
+    width,
+    height,
+    diameter: 0,
+    corner: 0,
+    raw: "",
+    custom: false,
+  };
+}
+
+function ensureStack(ctx: WriteCtx, cache: Map<string, string>, pad: AllegroPad): string {
+  const key = stackKeyOf(pad);
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const copper = ctx.copper;
+  const top = 0;
+  const bot = copper - 1;
+  const thru = pad.drillMm > 0.01;
+  const onBot = bottomOnly(pad);
+  let stackLayer = 0;
+  for (const layer of pad.layerGeometries) {
+    if (layer.layerIndex >= 0) {
+      stackLayer = layer.layerIndex;
+      break;
+    }
+  }
+  const fromId = onBot ? bot : top + stackLayer;
+  const toId = onBot ? bot : thru ? bot : top + stackLayer;
+  const sourceName = pad.stackName.trim();
+  const stackId = ctx.edit.nextId("padstack_def", TableId.PadstackDef);
+  ctx.edit.table("padstack_def").add({
+    id: stackId,
+    padstack_name: sourceName || key,
+    definition_key: key,
+    unit_name: "mm",
+    object_type: thru ? "2" : "1",
+    drill_type: thru ? "1" : "0",
+    layer_from_id: String(fromId),
+    layer_to_id: String(toId),
+  });
+  const stackNode = ctx.edit.addNode(stackId);
+  const writeGeom = (layerId: number, scope: string, sourceIndex: number) => {
+    const source = selectLayer(pad, sourceIndex);
+    const shape = applyShape(source);
+    const gid = ctx.edit.nextId("pad_geometry", TableId.PadGeometry);
+    ctx.edit.table("pad_geometry").add({
+      id: gid,
+      layer_scope: scope,
+      layer_id: String(layerId),
+      pad_use_type: "1",
+      geometry_type: String(shape.geometryType),
+      shape_class: shape.shapeClass,
+      width_mm: String(shape.width),
+      height_mm: String(shape.height),
+      diameter_mm: String(shape.diameter),
+      corner_radius_mm: String(shape.corner),
+      rotation_deg: "0",
+      raw_geom_json: shape.raw,
+    });
+    ctx.edit.addNode(gid, stackNode);
+    if (shape.custom) {
+      const ring = tessellatePadOutline(source.outline);
+      if (ring.length >= 3) {
+        writePadGeometryContour(
+          ctx.edit,
+          gid,
+          ring.map((point) => ({ x: mmToStore(point.xMm), y: mmToStore(point.yMm) })),
+        );
+      }
+    }
+  };
+  if (pad.layerGeometries.length) {
+    for (const source of pad.layerGeometries) {
+      const index = source.layerIndex;
+      if (index >= 0 && index < copper && pad.hasCopper) {
+        const boardIndex = onBot ? bot : top + index;
+        const scope = onBot
+          ? "End"
+          : index === 0
+            ? "Begin"
+            : index === copper - 1
+              ? "End"
+              : `Inner_${index}`;
+        writeGeom(boardIndex, scope, index);
+      }
+    }
+  } else if (pad.hasCopper) {
+    if (onBot) writeGeom(bot, "End", 0);
+    else writeGeom(top, "Begin", 0);
+  }
+  if (thru) {
+    const did = ctx.edit.nextId("drill_geometry", TableId.DrillGeometry);
+    ctx.edit.table("drill_geometry").add({
+      id: did,
+      drill_name: key,
+      drill_type: "1",
+      diameter_mm: String(mmToStore(pad.drillMm)),
+    });
+    ctx.edit.addNode(did, stackNode);
+  }
+  cache.set(key, stackId);
+  return stackId;
+}
+
+function pinRaw(pad: AllegroPad, key: string, boardLevel: boolean): string {
+  const raw: Record<string, unknown> = {
+    sourcePinKey: String(pad.sourcePinKey),
+    sourceDefKey: String(pad.sourceDefKey),
+    sourceInstKey: String(pad.sourceInstKey),
+    number: pad.number,
+    padstackName: key,
+  };
+  if (boardLevel) {
+    raw.boardLevel = true;
+    raw.ownerName = pad.ownerName;
+    raw.absoluteXMm = pad.xMm;
+    raw.absoluteYMm = pad.yMm;
+  } else {
+    raw.offsetXMm = pad.xMm;
+    raw.offsetYMm = pad.yMm;
+    raw.widthMm = pad.sizeXMm;
+    raw.heightMm = pad.sizeYMm;
+    if (pad.drillMm > 0) raw.drillMm = pad.drillMm;
+  }
+  return JSON.stringify(raw);
+}
+
+export function writePads(ctx: WriteCtx): void {
+  const copper = ctx.copper;
+  const top = 0;
+  const bot = copper - 1;
+  const cache = new Map<string, string>();
+  const byRef = new Map<string, AllegroPad[]>();
+  for (const pad of ctx.src.pads) {
+    const ref = pad.refdes.trim();
+    if (!ref) continue;
+    const list = byRef.get(ref);
+    if (list) list.push(pad);
+    else byRef.set(ref, [pad]);
+  }
+  const compByRef = new Map<string, AllegroComp>();
+  for (const comp of ctx.src.comps) {
+    const ref = comp.refdes.trim();
+    if (ref) compByRef.set(ref, comp);
+  }
+
+  for (const comp of ctx.src.comps) {
+    const ref = comp.refdes.trim();
+    if (!ref) continue;
+    const pads = byRef.get(ref) ?? [];
+    const pkg = comp.packageName.trim() || `allegro_${ref}`;
+    const symId = ctx.edit.nextId("symbol_def", TableId.SymbolDef);
+    ctx.edit.table("symbol_def").add({
+      id: symId,
+      footprint_name: pkg,
+      package_name: pkg,
+      definition_key: `allegro_${ref}`,
+    });
+    const symNode = ctx.edit.addNode(symId);
+    const pinDefIds: string[] = [];
+    for (const pad of pads) {
+      const key = stackKeyOf(pad);
+      const stackId = ensureStack(ctx, cache, pad);
+      const pinDefId = ctx.edit.nextId("symbol_pin_def", TableId.SymbolPinDef);
+      ctx.edit.table("symbol_pin_def").add({
+        id: pinDefId,
+        padstack_def_id: stackId,
+        pin_number: pad.number,
+        pin_name: pad.number,
+        loc_x_mm: String(mmToStore(pad.xMm)),
+        loc_y_mm: String(mmToStore(pad.yMm)),
+        rotation_deg: String(pad.angleDeg),
+        is_mirrored: pad.onBottom ? "1" : "0",
+        is_mechanical: pad.isMechanical ? "1" : "0",
+        padstack_object_type: pad.drillMm > 0 ? "2" : "1",
+        raw_pin_obj: pinRaw(pad, key, false),
+      });
+      ctx.edit.addNode(pinDefId, symNode);
+      pinDefIds.push(pinDefId);
+    }
+    const compId = ctx.edit.nextId("component_instance", TableId.ComponentInstance);
+    const place = compByRef.get(ref) ?? comp;
+    ctx.edit.table("component_instance").add({
+      id: compId,
+      refdes: ref,
+      instance_name: ref,
+      package_name: comp.packageName.trim(),
+      symbol_def_id: symId,
+      x_mm: String(mmToStore(comp.xMm)),
+      y_mm: String(mmToStore(comp.yMm)),
+      angle_deg: String(comp.angleDeg),
+      is_mirrored: comp.onBottom ? "1" : "0",
+      layer_id: String(comp.onBottom ? bot : top),
+      placed_flag: "1",
+    });
+    const compNode = ctx.edit.addNode(compId);
+    ctx.stats.placeWritten++;
+    const mirror = place.onBottom;
+    for (let i = 0; i < pads.length; i++) {
+      const pad = pads[i]!;
+      const world = mapLocal(pad.xMm, pad.yMm, place.xMm, place.yMm, place.angleDeg, mirror);
+      const thru = pad.drillMm > 0;
+      const net = resolveNetName(ctx.nets, pad.netName);
+      const pinId = ctx.edit.nextId("component_pin", TableId.ComponentPin);
+      ctx.edit.table("component_pin").add({
+        id: pinId,
+        symbol_pin_def_id: pinDefIds[i]!,
+        net_id: String(net.id || 0),
+        abs_x_mm: String(mmToStore(world.x)),
+        abs_y_mm: String(mmToStore(world.y)),
+        layer_from_id: String(thru ? top : mirror ? bot : top),
+        layer_to_id: String(thru ? bot : mirror ? bot : top),
+        is_mechanical: pad.isMechanical ? "1" : "0",
+      });
+      ctx.edit.addNode(pinId, compNode);
+      ctx.stats.padWritten++;
+    }
+  }
+
+  const freeSym = new Map<number, { sym: string; node: string }>();
+  for (const pad of ctx.src.pads) {
+    if (!pad.boardLevel) continue;
+    let bucket = freeSym.get(pad.sourceDefKey);
+    if (!bucket) {
+      const sourceName = pad.ownerName.trim() || `allegro_free_${pad.sourceDefKey}`;
+      const symId = ctx.edit.nextId("symbol_def", TableId.SymbolDef);
+      ctx.edit.table("symbol_def").add({
+        id: symId,
+        footprint_name: sourceName,
+        package_name: sourceName,
+        definition_key: `allegro_free_${pad.sourceDefKey}`,
+      });
+      bucket = { sym: symId, node: ctx.edit.addNode(symId) };
+      freeSym.set(pad.sourceDefKey, bucket);
+    }
+    const key = stackKeyOf(pad);
+    const stackId = ensureStack(ctx, cache, pad);
+    const pinDefId = ctx.edit.nextId("symbol_pin_def", TableId.SymbolPinDef);
+    ctx.edit.table("symbol_pin_def").add({
+      id: pinDefId,
+      padstack_def_id: stackId,
+      pin_number: pad.number,
+      pin_name: pad.number,
+      rotation_deg: String(pad.angleDeg),
+      is_mirrored: pad.onBottom ? "1" : "0",
+      is_mechanical: "1",
+      padstack_object_type: pad.drillMm > 0 ? "2" : "1",
+      raw_pin_obj: pinRaw(pad, key, true),
+    });
+    ctx.edit.addNode(pinDefId, bucket.node);
+    const thru = pad.drillMm > 0;
+    const pinId = ctx.edit.nextId("component_pin", TableId.ComponentPin);
+    ctx.edit.table("component_pin").add({
+      id: pinId,
+      symbol_pin_def_id: pinDefId,
+      abs_x_mm: String(mmToStore(pad.xMm)),
+      abs_y_mm: String(mmToStore(pad.yMm)),
+      layer_from_id: String(thru ? top : pad.onBottom ? bot : top),
+      layer_to_id: String(thru ? bot : pad.onBottom ? bot : top),
+      is_mechanical: "1",
+    });
+    ctx.edit.addNode(pinId);
+    ctx.stats.padWritten++;
+  }
+}

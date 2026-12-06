@@ -1,0 +1,53 @@
+/** convertAllegroBrdToHqpcbx: load → skeleton → push → atomic write. No HQPCB_CLI. */
+
+import fs from "node:fs";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { BoardEdit } from "../board/boardEdit.js";
+import { buildEmptyHqpcbx } from "../kicad/skeleton.js";
+import type { ImportStats } from "../kicad/types.js";
+import { buildNetMaps } from "./write/context.js";
+import { isAllegroBrdFile, loadAllegroBoard } from "./scan.js";
+import { pushAllegroToBoard } from "./write/push.js";
+
+export type ConvertAllegroOpts = {
+  brdPath: string;
+  hqpcbxPath: string;
+  overwrite?: boolean;
+};
+
+export function convertAllegroBrdToHqpcbx(options: ConvertAllegroOpts): ImportStats {
+  const brdPath = path.resolve(options.brdPath);
+  const hqpcbxPath = path.resolve(options.hqpcbxPath);
+  if (path.extname(hqpcbxPath).toLowerCase() !== ".hqpcbx") {
+    throw new Error("output must be .hqpcbx: " + hqpcbxPath);
+  }
+  if (!options.overwrite && fs.existsSync(hqpcbxPath)) {
+    throw new Error("output exists (pass overwrite: true): " + hqpcbxPath);
+  }
+  if (!isAllegroBrdFile(brdPath)) {
+    throw new Error("not an Allegro .brd: " + brdPath);
+  }
+  const board = loadAllegroBoard(brdPath);
+  const skeleton = buildEmptyHqpcbx(board.copperCount);
+  const edit = new BoardEdit(skeleton);
+  const stats = pushAllegroToBoard(board, edit);
+  const data = edit.serialize();
+  fs.mkdirSync(path.dirname(hqpcbxPath), { recursive: true });
+  const tmp = hqpcbxPath + "." + randomUUID() + ".tmp";
+  try {
+    fs.writeFileSync(tmp, data, { encoding: "utf8", flag: "wx" });
+    fs.renameSync(tmp, hqpcbxPath);
+  } finally {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      /* ignore */
+    }
+  }
+  stats.layerCount = board.copperCount;
+  stats.netCount = buildNetMaps(board).netIdByName.size;
+  stats.outputPath = hqpcbxPath;
+  stats.notes.push("wrote " + hqpcbxPath);
+  return stats;
+}

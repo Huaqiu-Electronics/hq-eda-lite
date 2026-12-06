@@ -61,11 +61,18 @@ export function resolveDefaultCjkFont(): string | null {
 }
 
 /**
- * 是否需要 TTF（非 ASCII / 显式 ttfont / 字体类型暗示）。
+ * 是否需要 TTF（显式 ttfont / 字体类型暗示 / Altium 非 ASCII）。
+ * KiCad Stroke（preferStroke）：超表字符由 Newstroke 绘 '?'，勿切 TTF
+ * （045「SIM ↓」曾填轮廓 G36，与金标 XOR ~1.13 mm²）。
  */
 export function textNeedsTtf(
   text: string,
-  opts?: { isUseTtfonts?: boolean; fontType?: string; fontFamily?: string }
+  opts?: {
+    isUseTtfonts?: boolean;
+    fontType?: string;
+    fontFamily?: string;
+    preferStroke?: boolean;
+  }
 ): boolean {
   if (opts?.isUseTtfonts) return true;
   const ft = String(opts?.fontType || "").toLowerCase();
@@ -76,7 +83,9 @@ export function textNeedsTtf(
   if (fam.includes("arial") || fam.includes("noto") || fam.includes("hei") || fam.includes("song")) {
     return true;
   }
-  // 任意非 Latin-1 基本可打印区 → 走 TTF（中日韩等）
+  // KiCad Newstroke：与 stroke_font.cpp 一致，缺字→'?'。
+  if (opts?.preferStroke) return false;
+  // Altium 等：非 ASCII → 系统/指定 TTF。
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i);
     if (code > 0x7f) return true;

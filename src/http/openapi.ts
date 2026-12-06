@@ -2373,6 +2373,44 @@ function buildOpenApi(opts) {
           },
         },
       },
+      "/api/pcb/import/allegro": {
+        post: {
+          tags: ["pcb"],
+          summary: "导入 Allegro .brd → hqpcbx 并打开会话",
+          description:
+            "独立解析 Allegro `.brd`（Native16：层、网络、焊盘含 FreePoly、走线含 ETCH LINE、过孔），写出 `.hqpcbx` 并创建会话。不调用 HQPCB_CLI。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["brd", "hqpcbx"],
+                  properties: {
+                    brd: {
+                      type: "string",
+                      description: "绝对路径 .brd（亦接受 allegro / source / pcb）",
+                    },
+                    hqpcbx: {
+                      type: "string",
+                      description: "输出绝对路径 .hqpcbx（亦接受 board / path / output）",
+                    },
+                    overwrite: { type: "boolean", default: true },
+                    readonly: { type: "boolean", default: false },
+                    id: { type: "string" },
+                    sessionId: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": { description: "已转换并创建会话" },
+            "400": { description: "路径或解析失败" },
+            "503": { description: "sessions disabled" },
+          },
+        },
+      },
       "/api/pcb/import/kicad": {
         post: {
           tags: ["pcb"],

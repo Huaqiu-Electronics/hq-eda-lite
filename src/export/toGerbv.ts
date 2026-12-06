@@ -617,136 +617,11 @@ function addMirroredText(
   textOpts: Parameters<NonNullable<GerbvImage["addText"]>>[3]
 ) {
   if (typeof img.addText !== "function") return;
-  const rawAngle = Number(textOpts?.angle) || 0;
-  const normAngle = Number.isFinite(rawAngle)
-    ? ((rawAngle % 360) + 360) % 360
-    : 0;
-  const rad = (normAngle * Math.PI) / 180;
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-  const mapPoint = (lx: number, ly: number): [number, number] => {
-    const mx = -lx;
-    return [ox + mx * cos - ly * sin, oy + mx * sin + ly * cos];
-  };
-  type ContourCmd = Record<string, unknown>;
-  const mapCmds = (cmds: ContourCmd[]) =>
-    (cmds || []).map((c) => {
-      const next: ContourCmd = { ...c };
-      if (typeof c.x === "number" && typeof c.y === "number") {
-        const [x, y] = mapPoint(c.x, c.y);
-        next.x = x;
-        next.y = y;
-      }
-      if (typeof c.c1x === "number" && typeof c.c1y === "number") {
-        const [c1x, c1y] = mapPoint(c.c1x, c.c1y);
-        next.c1x = c1x;
-        next.c1y = c1y;
-      }
-      if (typeof c.c2x === "number" && typeof c.c2y === "number") {
-        const [c2x, c2y] = mapPoint(c.c2x, c.c2y);
-        next.c2x = c2x;
-        next.c2y = c2y;
-      }
-      return next;
-    });
-
-  const target = img as GerbvImage & {
-    __drawContour?: (cmds: ContourCmd[], clear?: boolean) => unknown;
-    __fillWithHoles?: (outerCmds: ContourCmd[], holeCmdsList: ContourCmd[][]) => unknown;
-    addRect?: (x: number, y: number, width: number, height: number) => {
-      addPolygonLine?(x: number, y: number): unknown;
-      endArea?(): void;
-    };
-    createPolygon?: (
-      x: number,
-      y: number
-    ) => {
-      addPolygonLine?(x: number, y: number): unknown;
-      endArea?(): void;
-    };
-  };
-  const origAddLine = target.addLine;
-  const origAddBezier2 = target.addBezier2;
-  const origAddBezier3 = target.addBezier3;
-  const origDrawContour = target.__drawContour;
-  const origFillWithHoles = target.__fillWithHoles;
-  const origAddRect = target.addRect;
-
-  target.addLine = ((x1: number, y1: number, x2: number, y2: number, w: number, clear?: boolean) => {
-    const [wx1, wy1] = mapPoint(x1, y1);
-    const [wx2, wy2] = mapPoint(x2, y2);
-    return (origAddLine as Function).call(target, wx1, wy1, wx2, wy2, w, clear);
-  }) as typeof target.addLine;
-  if (origAddBezier2) {
-    target.addBezier2 = (x1, y1, c1x, c1y, x2, y2, w) => {
-      const [wx1, wy1] = mapPoint(x1, y1);
-      const [wc1x, wc1y] = mapPoint(c1x, c1y);
-      const [wx2, wy2] = mapPoint(x2, y2);
-      return origAddBezier2.call(target, wx1, wy1, wc1x, wc1y, wx2, wy2, w);
-    };
-  }
-  if (origAddBezier3) {
-    target.addBezier3 = (x1, y1, c1x, c1y, c2x, c2y, x2, y2, w) => {
-      const [wx1, wy1] = mapPoint(x1, y1);
-      const [wc1x, wc1y] = mapPoint(c1x, c1y);
-      const [wc2x, wc2y] = mapPoint(c2x, c2y);
-      const [wx2, wy2] = mapPoint(x2, y2);
-      return origAddBezier3.call(
-        target,
-        wx1,
-        wy1,
-        wc1x,
-        wc1y,
-        wc2x,
-        wc2y,
-        wx2,
-        wy2,
-        w
-      );
-    };
-  }
-  if (origDrawContour) {
-    target.__drawContour = (cmds, clear) =>
-      origDrawContour.call(target, mapCmds(cmds), clear);
-  }
-  if (origFillWithHoles) {
-    target.__fillWithHoles = (outerCmds, holeCmdsList) =>
-      origFillWithHoles.call(
-        target,
-        mapCmds(outerCmds),
-        (holeCmdsList || []).map(mapCmds)
-      );
-  }
-  // 阴文包围盒：把轴对齐矩形四角映射后再铺多边形（旋转/镜像后仍正确）。
-  if (origAddRect && target.createPolygon) {
-    target.addRect = (x, y, width, height) => {
-      const [x0, y0] = mapPoint(x, y);
-      const [x1, y1] = mapPoint(x + width, y);
-      const [x2, y2] = mapPoint(x + width, y + height);
-      const [x3, y3] = mapPoint(x, y + height);
-      const poly = target.createPolygon!(x0, y0);
-      poly.addPolygonLine?.(x1, y1);
-      poly.addPolygonLine?.(x2, y2);
-      poly.addPolygonLine?.(x3, y3);
-      return poly;
-    };
-  }
-  try {
-    // 镜像在 addLine 钩子里做；字形 X 须 KiROUND（与 mirrorX 一致），
-    // 否则 B Silk Newstroke 相对金标 +1nm（094/085）。
-    target.addText!(0, 0, text, {
-      ...textOpts,
-      angle: 0,
-      roundGlyphXKi: true,
-    });
-  } finally {
-    target.addLine = origAddLine;
-    if (origAddBezier2) target.addBezier2 = origAddBezier2;
-    if (origAddBezier3) target.addBezier3 = origAddBezier3;
-    if (origDrawContour) target.__drawContour = origDrawContour;
-    if (origFillWithHoles) target.__fillWithHoles = origFillWithHoles;
-    if (origAddRect) target.addRect = origAddRect;
-  }
+  // 走 addText mirrorX：Newstroke 用 trunc(origin−frac)，避免钩子先 KiROUND 再取反 +1nm。
+  img.addText(ox, oy, text, {
+    ...textOpts,
+    mirrorX: true,
+  });
 }
 
 function isHoleContour(contourType: number): boolean {
@@ -2012,10 +1887,12 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     else if (baseline.includes("bottom")) valign = "bottom";
     else if (baseline.includes("center") || baseline.includes("middle"))
       valign = "center";
+    // KiCad 标签走 Newstroke+'?'；仅 Altium 因非 ASCII 自动 TTF。
     const wantTtf = textNeedsTtf(text, {
       isUseTtfonts: cellInt(row, "is_use_ttfonts", 0) !== 0,
       fontType: String(row.font_type || ""),
       fontFamily: String(row.font_family || ""),
+      preferStroke: !isAltiumLabel,
     });
     // Altium Stroke 单行 bottom→baseline（避 Hershey descent 抬高）。
     // TrueType 保持 bottom（opentype altium：单行=baseline；多行=末行单元格底）。

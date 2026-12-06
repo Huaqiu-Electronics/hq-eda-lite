@@ -108,6 +108,7 @@ import {
 import { exportHqpcbNetlist } from "../sch/exportHqpcbNetlist";
 import { convertKicadPcbToHqpcbx, convertKicadSchToHqsch } from "../kicad";
 import { convertAltiumPcbToHqpcbx } from "../altium";
+import { convertAllegroBrdToHqpcbx } from "../allegro";
 
 const VERSION = "0.1.0";
 /** 默认监听端口（未指定 --listen / :0 时）。 */
@@ -391,6 +392,9 @@ class LiteServer {
     }
     if (p === "/api/pcb/import/altium" || p === "/api/session/import/altium") {
       return this.handleAltiumImport(req, res);
+    }
+    if (p === "/api/pcb/import/allegro" || p === "/api/session/import/allegro") {
+      return this.handleAllegroImport(req, res);
     }
     if (p === "/api/sch/import/kicad") {
       return this.handleKicadSchImport(req, res);
@@ -732,6 +736,61 @@ class LiteServer {
       }
       const stats = convertAltiumPcbToHqpcbx({
         pcbPath: pcbAbs,
+        hqpcbxPath: hqpcbxAbs,
+        overwrite: body.overwrite !== false,
+      });
+      const pub = this.sessions.create(hqpcbxAbs, {
+        readonly: body.readonly,
+        id: body.id || body.sessionId,
+      });
+      writeJSON(res, { ok: true, session: pub, stats }, 201);
+    } catch (e) {
+      writeJSON(
+        res,
+        { ok: false, error: String(e && e.message ? e.message : e) },
+        400,
+      );
+    }
+  }
+
+  /**
+   * POST /api/pcb/import/allegro — 独立读取 Allegro `.brd`（Native16），写出 `.hqpcbx`，创建会话。
+   * body: { brd|allegro|source|pcb, hqpcbx|board|path|output, overwrite?, readonly?, id|sessionId? }
+   * 不调用 HQPCB_CLI。
+   */
+  async handleAllegroImport(req, res) {
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST only");
+      return;
+    }
+    if (!this.sessions) {
+      writeJSON(res, { ok: false, error: "sessions disabled" }, 503);
+      return;
+    }
+    let body;
+    try {
+      body = await readJSON(req);
+    } catch (_) {
+      res.writeHead(400, { "Content-Type": "text/plain" });
+      res.end("bad json");
+      return;
+    }
+    try {
+      const brd = String(body.brd || body.allegro || body.source || body.pcb || "").trim();
+      const hqpcbx = String(body.hqpcbx || body.board || body.path || body.output || "").trim();
+      if (!brd) throw new Error("missing brd / allegro path");
+      if (!hqpcbx) throw new Error("missing hqpcbx / board path");
+      const brdAbs = path.resolve(brd);
+      const hqpcbxAbs = path.resolve(hqpcbx);
+      if (path.extname(brdAbs).toLowerCase() !== ".brd") {
+        throw new Error("brd path must end with .brd");
+      }
+      if (path.extname(hqpcbxAbs).toLowerCase() !== ".hqpcbx") {
+        throw new Error("hqpcbx path must end with .hqpcbx");
+      }
+      const stats = convertAllegroBrdToHqpcbx({
+        brdPath: brdAbs,
         hqpcbxPath: hqpcbxAbs,
         overwrite: body.overwrite !== false,
       });
