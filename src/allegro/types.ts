@@ -132,12 +132,12 @@ export interface AllegroPoly {
 export interface AllegroGfx {
   layerIndex: number;
   pts: AllegroPt[];
-  /** silk | assembly | keepout | dimension — overlay / fab films. */
-  use?: "silk" | "assembly" | "keepout" | "dimension";
+  /** silk | assembly | keepout | dimension | soldermask | pastemask. */
+  use?: "silk" | "assembly" | "keepout" | "dimension" | "soldermask" | "pastemask";
   onBottom?: boolean;
   widthMm?: number;
   closed?: boolean;
-  /** Filled silk mark (area_figure); false → stroked graphic_path. */
+  /** Filled silk mark / mask opening (area_figure); false → stroked graphic_path. */
   filled?: boolean;
 }
 

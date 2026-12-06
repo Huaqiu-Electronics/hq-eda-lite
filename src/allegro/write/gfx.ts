@@ -11,6 +11,8 @@ function layerIdFor(gfx: AllegroGfx): number {
   if (use === "assembly") return bot ? LayerType.AssemblyBottom : LayerType.AssemblyTop;
   if (use === "dimension") return 6000; // LayerType::eDimensionTop
   if (use === "keepout") return LayerType.Keepout1;
+  if (use === "soldermask") return bot ? LayerType.SoldermaskBottom : LayerType.SoldermaskTop;
+  if (use === "pastemask") return bot ? LayerType.PastemaskBottom : LayerType.PastemaskTop;
   return bot ? LayerType.SilkBottom : LayerType.SilkTop;
 }
 
@@ -19,6 +21,8 @@ function usageRaw(gfx: AllegroGfx): string {
   if (use === "assembly") return "ALLEGRO_ASSEMBLY";
   if (use === "dimension") return "ALLEGRO_DIMENSION";
   if (use === "keepout") return "ALLEGRO_KEEPOUT";
+  if (use === "soldermask") return "ALLEGRO_SOLDERMASK";
+  if (use === "pastemask") return "ALLEGRO_PASTEMASK";
   return "ALLEGRO_SILK";
 }
 

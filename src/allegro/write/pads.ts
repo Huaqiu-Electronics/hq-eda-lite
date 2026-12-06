@@ -270,10 +270,32 @@ function ensureStack(ctx: WriteCtx, cache: Map<string, string>, pad: AllegroPad)
               ? "End"
               : `Inner_${index}`;
         writeGeom(boardIndex, scope, index);
-      } else if (index === -1) writeGeom(1000, "Solder_Top", index);
-      else if (index === -2) writeGeom(1001, "Solder_Bottom", index);
-      else if (index === -3) writeGeom(1002, "Paste_Top", index);
-      else if (index === -4) writeGeom(1003, "Paste_Bottom", index);
+      } else if (index === -1) {
+        // Padstack Soldermask_Top is the component side; bottom SMD → board bottom mask.
+        writeGeom(
+          onBot ? 1001 : 1000,
+          onBot ? "Solder_Bottom" : "Solder_Top",
+          index,
+        );
+      } else if (index === -2) {
+        writeGeom(
+          onBot ? 1000 : 1001,
+          onBot ? "Solder_Top" : "Solder_Bottom",
+          index,
+        );
+      } else if (index === -3) {
+        writeGeom(
+          onBot ? 1003 : 1002,
+          onBot ? "Paste_Bottom" : "Paste_Top",
+          index,
+        );
+      } else if (index === -4) {
+        writeGeom(
+          onBot ? 1002 : 1003,
+          onBot ? "Paste_Top" : "Paste_Bottom",
+          index,
+        );
+      }
     }
   } else if (pad.hasCopper) {
     if (onBot) writeGeom(bot, "End", 0);

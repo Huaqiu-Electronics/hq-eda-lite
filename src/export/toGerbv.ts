@@ -2722,7 +2722,10 @@ function projectToGerbvLayers(
       /** 来自 GerberExportProfile.font → js-gerbv Altium TTF */
       altiumDeviceEm?: number;
       ttfMaxChordMm?: number;
+      ttfMaxChordDeviceUnits?: number;
       ttfSnapDeviceGrid?: boolean;
+      ttfUnhintedUseEmCell?: boolean;
+      ttfOutlineEngine?: "auto" | "freetype" | "coretext" | "opentype";
       useFreeTypeHinting?: boolean;
       ttfHoleFill?: "lpc" | "nolpc";
     } = {
@@ -2741,7 +2744,11 @@ function projectToGerbvLayers(
     if (isAltiumLabel) {
       textOpts.altiumDeviceEm = exportProfile.font.altiumDeviceEm;
       textOpts.ttfMaxChordMm = exportProfile.font.ttfMaxChordMm;
+      textOpts.ttfMaxChordDeviceUnits =
+        exportProfile.font.ttfMaxChordDeviceUnits;
       textOpts.ttfSnapDeviceGrid = exportProfile.font.ttfSnapDeviceGrid;
+      textOpts.ttfUnhintedUseEmCell = exportProfile.font.ttfUnhintedUseEmCell;
+      textOpts.ttfOutlineEngine = exportProfile.font.ttfOutlineEngine;
       textOpts.useFreeTypeHinting = exportProfile.font.useFreeTypeHinting;
       textOpts.ttfHoleFill = exportProfile.font.ttfHoleFill;
     }

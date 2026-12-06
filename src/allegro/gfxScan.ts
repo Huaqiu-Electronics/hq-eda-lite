@@ -33,6 +33,9 @@ const kSubPkgBody = 0xed;
 const kSubPkgAssyAlt = 0xee;
 const kSubPkgExtra = 0xef;
 const kSubPkgCourtyard = 0xf2;
+/** Native16 PACKAGE soldermask openings (sample 03 SMT/SMB G36 regions). */
+const kSubPkgMaskTop = 0xf4;
+const kSubPkgMaskBot = 0xf3;
 const kSubDimension = 0xf9;
 const kSubBoardAssy = 0xee;
 const kShapeFirst16 = 32;
@@ -197,6 +200,15 @@ function classify(
       if (figType === kTypeLine) return null;
       return { use: "silk", onBottom: true, widthMaxMm: kSilkWidthMaxMm, checkOwner: true };
     }
+    // PACKAGE soldermask_top/bottom（样板 03 金标 SMT/SMB 自定义开窗；≠ 17.x OVERLAY F4 外框）。
+    if (subclass === kSubPkgMaskTop) {
+      if (figType === kTypeLine) return null;
+      return { use: "soldermask", onBottom: false, widthMaxMm: kKeepWidthMaxMm, checkOwner: true };
+    }
+    if (subclass === kSubPkgMaskBot) {
+      if (figType === kTypeLine) return null;
+      return { use: "soldermask", onBottom: true, widthMaxMm: kKeepWidthMaxMm, checkOwner: true };
+    }
     if (
       subclass === kSubPkgAssyT ||
       subclass === kSubPkgBoundT ||
@@ -264,7 +276,9 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
       if (!key) continue;
       if (kind.checkOwner) {
         const parent = u32(data, i + kFigParentOff);
-        if (kind.use === "keepout") {
+        if (kind.use === "keepout" || kind.use === "soldermask") {
+          // Mask openings may hang off board-level parents (sample 03 SMB F3);
+          // only drop FDEF template geometry.
           if (defKeys.has(parent)) {
             ownerReject++;
             continue;
@@ -289,9 +303,15 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
         ? board.units.rawToMm(path.width)
         : fallbackW;
       if (kind.use === "dimension" && widthMm < kDimLineW) widthMm = kDimLineW;
-      if (widthMm < 0.05 || widthMm > kind.widthMaxMm) {
-        widthReject++;
-        continue;
+      const closed = isClosed(path.xs, path.ys);
+      // Filled mask openings often carry width=0; skip stroke-width gate for them.
+      if (kind.use !== "soldermask" || !closed) {
+        if (widthMm < 0.05 || widthMm > kind.widthMaxMm) {
+          widthReject++;
+          continue;
+        }
+      } else if (!(widthMm > 0)) {
+        widthMm = fallbackW;
       }
       const pts: AllegroPt[] = [];
       for (let k = 0; k < path.xs.length; k++) {
@@ -300,15 +320,85 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
         pt.yMm = board.units.rawToMm(path.ys[k]!);
         pts.push(pt);
       }
+      const filledMask = kind.use === "soldermask" && closed;
       out.push({
         layerIndex: 0,
         pts,
         use: kind.use,
         onBottom: kind.onBottom,
         widthMm,
-        closed: isClosed(path.xs, path.ys),
-        filled: false,
+        closed,
+        filled: filledMask,
       });
+      let bw = 0,
+        bh = 0;
+      if (closed && pts.length >= 3) {
+        let minX = pts[0]!.xMm,
+          maxX = minX,
+          minY = pts[0]!.yMm,
+          maxY = minY;
+        for (const pt of pts) {
+          minX = Math.min(minX, pt.xMm);
+          maxX = Math.max(maxX, pt.xMm);
+          minY = Math.min(minY, pt.yMm);
+          maxY = Math.max(maxY, pt.yMm);
+        }
+        bw = maxX - minX;
+        bh = maxY - minY;
+      }
+      // 样板 03：顶面小/中 F4 开窗兼写钢网；底面 F3 大开窗仅阻焊（金标 PMB 无对应）。
+      if (
+        filledMask &&
+        !kind.onBottom &&
+        bw > 0 &&
+        bw < 8 &&
+        bh < 8 &&
+        bw * bh < 40
+      ) {
+        out.push({
+          layerIndex: 0,
+          pts: pts.map((p) => ({ ...p })),
+          use: "pastemask",
+          onBottom: false,
+          widthMm,
+          closed: true,
+          filled: true,
+        });
+      }
+      // 少数开窗仅在 PACKAGE body(0xED)，无 F4 副本（含 ~0.4 方垫）。
+      if (
+        kind.use === "assembly" &&
+        layerClass === kClassPackage &&
+        subclass === kSubPkgBody &&
+        closed &&
+        bw >= 0.35 &&
+        bh >= 0.35 &&
+        bw <= 3.5 &&
+        bh <= 3.5 &&
+        bw * bh >= 0.12 &&
+        bw * bh <= 8
+      ) {
+        out.push({
+          layerIndex: 0,
+          pts: pts.map((p) => ({ ...p })),
+          use: "soldermask",
+          onBottom: kind.onBottom,
+          widthMm,
+          closed: true,
+          filled: true,
+        });
+        if (!kind.onBottom) {
+          out.push({
+            layerIndex: 0,
+            pts: pts.map((p) => ({ ...p })),
+            use: "pastemask",
+            onBottom: false,
+            widthMm,
+            closed: true,
+            filled: true,
+          });
+        }
+      }
     }
   }
   board.notes.push(

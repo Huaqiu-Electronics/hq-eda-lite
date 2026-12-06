@@ -57,10 +57,25 @@ export interface GerberFontParams {
   /** TTF 轮廓折线最大弦长 mm（金标 Overlay 众数约 0.02）。 */
   ttfMaxChordMm: number;
   /**
+   * Altium TTF：弦长按设备栅格计（× deviceUnit）。0=只用 `ttfMaxChordMm`。
+   * 大字（如 MiSTer logo H=7.5）若仍用固定 mm 弦会过密；金标按像素公差，AD001≈14。
+   */
+  ttfMaxChordDeviceUnits: number;
+  /**
    * Altium TTF：Bezier 弦化后把顶点吸附到 GDI 设备栅格（≈H/realizedCell，AD001≈0.00145mm）。
    * 金标 Overlay 顶点落在该栅格上；不吸附则弦化中间点漂在栅格外，边缘 XOR 涨。
    */
   ttfSnapDeviceGrid: boolean;
+  /**
+   * 无 fpgm/prep 且 OS/2 单元格≈upm（定制字如 MiSTer）时，设备栅格改用 em square，
+   * 避免 winCell=upm+1 导致字宽略缩（logo 右缘漂移）。
+   */
+  ttfUnhintedUseEmCell: boolean;
+  /**
+   * TTF 轮廓引擎：`auto`=有 fpgm→FreeType、无 fpgm→opentype；
+   * 可强制 `freetype` / `coretext` / `opentype`（AD001 CoreText 未降 XOR）。
+   */
+  ttfOutlineEngine: "auto" | "freetype" | "coretext" | "opentype";
   /**
    * 有 TrueType fpgm/prep 时用 FreeType interpreter-40 提示轮廓。
    * 无探测程序或无 fpgm（如 MiSTer logo）时回落 opentype。
@@ -165,7 +180,10 @@ const KICAD_FONT: GerberFontParams = {
   defaultTtfFamily: "",
   altiumDeviceEm: 1400,
   ttfMaxChordMm: 0.02,
+  ttfMaxChordDeviceUnits: 0,
   ttfSnapDeviceGrid: false,
+  ttfUnhintedUseEmCell: false,
+  ttfOutlineEngine: "opentype",
   useFreeTypeHinting: false,
   ttfHoleFill: "nolpc",
   strokeWidthOverHeight: 0.12,
@@ -177,9 +195,13 @@ const ALTIUM_FONT: GerberFontParams = {
   defaultTtfPath: "",
   defaultTtfFamily: "",
   altiumDeviceEm: 1400,
-  // AD001 Overlay 扫参：0.025 优于历史 0.02（F Silk 1.237→1.200）。
+  // AD001 Overlay：小字边长众数≈0.02mm≈14×deviceUnit；大字改按栅格计。
   ttfMaxChordMm: 0.025,
+  ttfMaxChordDeviceUnits: 14,
   ttfSnapDeviceGrid: true,
+  // AD001 实测 true 反而涨到 ~2.3；保留参数默认关。
+  ttfUnhintedUseEmCell: false,
+  ttfOutlineEngine: "auto",
   useFreeTypeHinting: true,
   ttfHoleFill: "lpc",
   strokeWidthOverHeight: 0.15,

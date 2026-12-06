@@ -304,16 +304,23 @@ function ensurePadstack(
   let pasteH = mmToStore(Math.max(
     0, (pad.sizeYMm || pad.sizeXMm) + 2 * (pasteAbs + pasteRatio * (pad.sizeYMm || pad.sizeXMm)),
   ));
-  // 与阻焊一致：KiCad 对 rect+正 paste margin 的锡膏开窗画成 roundrect(r=abs margin)；
-  // roundrect 铜盘则 r' = copper_r + abs（037 USB 等 rect+margin 曾被收成直角 R → ~44 mm²）。
+  // 锡膏：尺寸 = 铜 + 2×(abs+ratio×边)。外形：
+  // - roundrect 铜：r' = max(0, copper_r+abs)（负 abs 收到 0 仍保持 roundrect）。
+  // - rect 铜：仅当开窗相对铜外扩（常见纯正 abs）时收成 roundrect(r=abs)；
+  //   若 ratio 收缩使开窗≤铜（021 CAP_AL：ratio=-0.1+abs0.01），Pcbnew 仍写 R。
   let pasteGt = gt;
   let pasteCorner = corner;
-  if (pasteAbs > 0 && gt === 1) {
-    pasteGt = 3;
-    pasteCorner = mmToStore(pasteAbs);
+  const copperWmm = pad.sizeXMm;
+  const copperHmm = pad.sizeYMm || pad.sizeXMm;
+  if (gt === 1 && pasteAbs > 1e-12) {
+    const pasteWmm = Math.max(0, copperWmm + 2 * (pasteAbs + pasteRatio * copperWmm));
+    const pasteHmm = Math.max(0, copperHmm + 2 * (pasteAbs + pasteRatio * copperHmm));
+    if (pasteWmm > copperWmm + 1e-9 && pasteHmm > copperHmm + 1e-9) {
+      pasteGt = 3;
+      pasteCorner = mmToStore(pasteAbs);
+    }
   } else if (gt === 3) {
-    const copperR =
-      Math.min(pad.sizeXMm, pad.sizeYMm || pad.sizeXMm) * pad.roundRatio;
+    const copperR = Math.min(copperWmm, copperHmm) * pad.roundRatio;
     pasteCorner = mmToStore(Math.max(0, copperR + pasteAbs));
   }
   // FreePoly 锡膏：绝对外扩走 merge；比例外扩对不规则外形无稳定映射，与 V5 一致用铜轮廓。
