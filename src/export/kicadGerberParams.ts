@@ -103,11 +103,13 @@ export function applyKicadPlotToProfile(
     image: {
       ...profile.image,
       // 仅板文件显式 gerberprecision 时覆盖；否则保持套内默认 6。
+      // splitFullCircles 等 image 行为开关保留厂商套默认，不由 pcbplotparams 改写。
       precision: plot.hasGerberPrecision
         ? plot.gerberPrecision
         : profile.image.precision,
     },
     sample: { ...profile.sample },
+    font: { ...profile.font },
   };
 }
 

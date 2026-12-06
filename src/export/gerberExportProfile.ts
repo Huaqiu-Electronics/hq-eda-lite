@@ -1,8 +1,9 @@
 /**
  * Gerber 导出厂商参数集（KiCad / Altium / Allegro）。
  *
- * 三家在弧采样、LPC 弦化、plane 焊盘网过滤、FreePoly snap 等上口径不同；
- * 混用会在 2540 DPI 比对下产生系统性面积差。API 可显式指定厂商，缺省为 KiCad。
+ * 三家在弧采样、LPC 弦化、plane 焊盘网过滤、FreePoly snap、整圆半弧拆分
+ *（image.splitFullCircles）等上口径不同；混用会在 2540 DPI 比对下产生系统性面积差。
+ * API 可显式指定厂商，缺省为 KiCad。
  */
 import type { ProjectTables } from "../../orm";
 
@@ -39,10 +40,47 @@ export interface GerberSampleParams {
   collapseNearCircle: boolean;
 }
 
-/** 单套完整导出参数（采样 + 行为开关 + 图像精度）。 */
+/**
+ * 文字 / 字体导出参数（默认字体、TTF 栅格与字腔、Stroke 缺省比例）。
+ * 经 toGerbv → js-gerbv `addText`；可用 `overrides.font` 单板微调。
+ */
+export interface GerberFontParams {
+  /**
+   * 缺 `project_font` / 精确族名命中时的默认 TTF 路径。
+   * 空串 = 不强制（仍可走 `HQPCB_FONT` / 系统候选；Altium 禁止误回退）。
+   */
+  defaultTtfPath: string;
+  /** 同上，按族名解析（`resolveFontFile`）；路径优先。 */
+  defaultTtfFamily: string;
+  /** Altium TTF GDI 名义设备高度（AD001 验证 1400）。 */
+  altiumDeviceEm: number;
+  /** TTF 轮廓折线最大弦长 mm（金标 Overlay 众数约 0.02）。 */
+  ttfMaxChordMm: number;
+  /**
+   * Altium TTF：Bezier 弦化后把顶点吸附到 GDI 设备栅格（≈H/realizedCell，AD001≈0.00145mm）。
+   * 金标 Overlay 顶点落在该栅格上；不吸附则弦化中间点漂在栅格外，边缘 XOR 涨。
+   */
+  ttfSnapDeviceGrid: boolean;
+  /**
+   * 有 TrueType fpgm/prep 时用 FreeType interpreter-40 提示轮廓。
+   * 无探测程序或无 fpgm（如 MiSTer logo）时回落 opentype。
+   */
+  useFreeTypeHinting: boolean;
+  /** TTF 字腔：`lpc`=外环 dark+%LPC*%（对齐 Altium 金标）；`nolpc`=earcut。 */
+  ttfHoleFill: "lpc" | "nolpc";
+  /** Altium 标签缺笔宽时 stroke ≈ 此比例 × 字高（历史 0.15）。 */
+  strokeWidthOverHeight: number;
+  /** Altium Stroke 且 `line_gap=0` 时的行距倍数（历史 1.68）。 */
+  strokeLineGap: number;
+  /** Altium TTF 且 `line_gap=0` 时的行距倍数（历史 1.0，再按 valign 分流 pitch）。 */
+  ttfLineGap: number;
+}
+
+/** 单套完整导出参数（采样 + 字体 + 行为开关 + 图像精度）。 */
 export interface GerberExportProfile {
   vendor: GerberExportVendor;
   sample: GerberSampleParams;
+  font: GerberFontParams;
   /**
    * Allegro plane：仅 flash 与铺铜同网的焊盘；KiCad power 层为正片全 flash。
    */
@@ -62,7 +100,16 @@ export interface GerberExportProfile {
    * KiCad/Altium 信号层仍走 LPC。
    */
   signalClearAntipad: boolean;
-  image: { unit: "mm"; precision: number };
+  /**
+   * 图像/坐标写出：单位、小数位、整圆弧是否拆半。
+   * `splitFullCircles` 对齐 KiCad（两段 180°）；Altium 金标要单段 360° G03。
+   */
+  image: {
+    unit: "mm";
+    precision: number;
+    /** |Δθ|=360 时拆两段 180°（比较器对单段整圆常丢墨）。 */
+    splitFullCircles: boolean;
+  };
 }
 
 /** API / CLI 传入项。 */
@@ -72,9 +119,11 @@ export interface GerberExportOptions {
    * 别名：`ad`→altium，`cadence`→allegro。
    */
   vendor?: GerberExportVendorInput;
-  /** 浅覆盖 profile / sample 个别字段（在选定厂商底稿上改）。 */
-  overrides?: Partial<Omit<GerberExportProfile, "sample" | "vendor">> & {
+  /** 浅覆盖 profile / sample / font 个别字段（在选定厂商底稿上改）。 */
+  overrides?: Partial<Omit<GerberExportProfile, "sample" | "font" | "image" | "vendor">> & {
     sample?: Partial<GerberSampleParams>;
+    font?: Partial<GerberFontParams>;
+    image?: Partial<GerberExportProfile["image"]>;
   };
 }
 
@@ -111,31 +160,68 @@ const ALLEGRO_SAMPLE: GerberSampleParams = {
   collapseNearCircle: false,
 };
 
+const KICAD_FONT: GerberFontParams = {
+  defaultTtfPath: "",
+  defaultTtfFamily: "",
+  altiumDeviceEm: 1400,
+  ttfMaxChordMm: 0.02,
+  ttfSnapDeviceGrid: false,
+  useFreeTypeHinting: false,
+  ttfHoleFill: "nolpc",
+  strokeWidthOverHeight: 0.12,
+  strokeLineGap: 1.2,
+  ttfLineGap: 1.2,
+};
+
+const ALTIUM_FONT: GerberFontParams = {
+  defaultTtfPath: "",
+  defaultTtfFamily: "",
+  altiumDeviceEm: 1400,
+  // AD001 Overlay 扫参：0.025 优于历史 0.02（F Silk 1.237→1.200）。
+  ttfMaxChordMm: 0.025,
+  ttfSnapDeviceGrid: true,
+  useFreeTypeHinting: true,
+  ttfHoleFill: "lpc",
+  strokeWidthOverHeight: 0.15,
+  strokeLineGap: 1.68,
+  ttfLineGap: 1.0,
+};
+
+const ALLEGRO_FONT: GerberFontParams = {
+  ...KICAD_FONT,
+  strokeWidthOverHeight: 0.15,
+};
+
 /** 内置三套；勿在调用处散落魔法数。 */
 export const GERBER_EXPORT_PROFILES: Record<GerberExportVendor, GerberExportProfile> = {
   kicad: {
     vendor: "kicad",
     sample: { ...KICAD_SAMPLE },
+    font: { ...KICAD_FONT },
     planePadNetFilter: false,
     skipViaInPourHole: true,
     mergeMaskMinWidth: true,
     collapseFullRoundRectToOval: false,
     signalClearAntipad: false,
-    image: { unit: "mm", precision: 6 },
+    // KiCad 整圆拆半弧，避免单段 360° 在比较器丢墨。
+    image: { unit: "mm", precision: 6, splitFullCircles: true },
   },
   altium: {
     vendor: "altium",
     sample: { ...ALTIUM_SAMPLE },
+    font: { ...ALTIUM_FONT },
     planePadNetFilter: false,
     skipViaInPourHole: false,
     mergeMaskMinWidth: false,
     collapseFullRoundRectToOval: false,
     signalClearAntipad: false,
-    image: { unit: "mm", precision: 6 },
+    // Altium Overlay 金标：单段 G03 整圆，勿拆。
+    image: { unit: "mm", precision: 6, splitFullCircles: false },
   },
   allegro: {
     vendor: "allegro",
     sample: { ...ALLEGRO_SAMPLE },
+    font: { ...ALLEGRO_FONT },
     planePadNetFilter: true,
     skipViaInPourHole: true,
     mergeMaskMinWidth: false,
@@ -143,7 +229,7 @@ export const GERBER_EXPORT_PROFILES: Record<GerberExportVendor, GerberExportProf
     collapseFullRoundRectToOval: true,
     // 金标 SIG Clear D03 antipad；LPC 弦孔在 2540 DPI 多挖弦高。
     signalClearAntipad: true,
-    image: { unit: "mm", precision: 6 },
+    image: { unit: "mm", precision: 6, splitFullCircles: false },
   },
 };
 
@@ -192,11 +278,16 @@ function applyOverrides(
 ): GerberExportProfile {
   if (!overrides) return base;
   const sample = { ...base.sample, ...(overrides.sample || {}) };
+  const font = { ...base.font, ...(overrides.font || {}) };
+  // image 浅合并，避免只改 precision / splitFullCircles 时冲掉另一字段。
+  const image = { ...base.image, ...(overrides.image || {}) };
   return {
     ...base,
     ...overrides,
     vendor: base.vendor,
     sample,
+    font,
+    image,
   };
 }
 

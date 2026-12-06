@@ -772,12 +772,15 @@ function projectToGerbvLayers(
   }
 
   const plotOrigin = plotOriginFromKicadParams(kicadPlot);
+  // 整圆半弧拆分来自 Gerber 参数集 image.splitFullCircles（kicad=true / altium=false）。
+  const splitFullCircles = !!exportProfile.image.splitFullCircles;
   const imageOpts = {
     unit: exportProfile.image.unit,
     // gerberprecision / svgprecision 已叠进 exportProfile.image.precision
     precision: exportProfile.image.precision,
     originX: plotOrigin.originX,
     originY: plotOrigin.originY,
+    splitFullCircles,
   };
   if (plotOrigin.originX || plotOrigin.originY) {
     console.error(
@@ -826,13 +829,6 @@ function projectToGerbvLayers(
     if (!planeLayerIds.has(lid)) return true;
     const nets = pourNetsByLayer.get(lid);
     if (!nets || nets.size === 0) return true;
-    if (!netIdPresent(netId)) return false;
-    return nets.has(String(netId).trim());
-  };
-  /** 铺铜同网岛：信号层 Clear antipad 内仍 Dark 闪同网 via（金标 SIG 岛）。 */
-  const pourAllowsSameNetIsland = (lid: number, netId: string): boolean => {
-    const nets = pourNetsByLayer.get(lid);
-    if (!nets || nets.size === 0) return false;
     if (!netIdPresent(netId)) return false;
     return nets.has(String(netId).trim());
   };
@@ -945,12 +941,17 @@ function projectToGerbvLayers(
   const outerCopper = new Set<number>();
   if (copperLids.length >= 1) outerCopper.add(copperLids[0]!);
   if (copperLids.length >= 2) outerCopper.add(copperLids[copperLids.length - 1]!);
-  // Hole rings in mm. Bounding-circle tests swallow vias that sit in the
-  // AABB but outside the void (SIG gold via islands ≈0.56 mm).
-  const pourHolesByLayer = new Map<
-    number,
-    Array<{ minX: number; minY: number; maxX: number; maxY: number; xs: number[]; ys: number[] }>
-  >();
+  // Hole rings in mm. Circular antipads use disk test (chord rings under-contain).
+  type PourHole = {
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+    xs: number[];
+    ys: number[];
+    circle?: { cx: number; cy: number; r: number };
+  };
+  const pourHolesByLayer = new Map<number, PourHole[]>();
   const pointInRing = (x: number, y: number, xs: number[], ys: number[]): boolean => {
     let inside = false;
     for (let i = 0, j = xs.length - 1; i < xs.length; j = i++) {
@@ -963,6 +964,34 @@ function projectToGerbvLayers(
       if (x < xHit) inside = !inside;
     }
     return inside;
+  };
+  const holeContains = (h: PourHole, xMm: number, yMm: number): boolean => {
+    if (h.circle) {
+      const dx = xMm - h.circle.cx;
+      const dy = yMm - h.circle.cy;
+      return dx * dx + dy * dy <= (h.circle.r + 1e-4) ** 2;
+    }
+    if (xMm < h.minX || xMm > h.maxX || yMm < h.minY || yMm > h.maxY) return false;
+    return pointInRing(xMm, yMm, h.xs, h.ys);
+  };
+  const circleFromSegs = (segs: SegInput[]): PourHole["circle"] | undefined => {
+    const arcs = segs.filter((s) => (s.st | 0) === 2 && Number(s.rad) > 0);
+    if (arcs.length < 3) return undefined;
+    const r0 = Number(arcs[0]!.rad);
+    const cx0 = Number(arcs[0]!.cx ?? 0);
+    const cy0 = Number(arcs[0]!.cy ?? 0);
+    if (!(r0 > 50)) return undefined;
+    if (!arcs.every((s) => Math.abs(Number(s.rad) - r0) <= 1)) return undefined;
+    if (
+      !arcs.every(
+        (s) =>
+          Math.abs(Number(s.cx ?? 0) - cx0) <= 1 &&
+          Math.abs(Number(s.cy ?? 0) - cy0) <= 1,
+      )
+    ) {
+      return undefined;
+    }
+    return { cx: mm(cx0), cy: mm(cy0), r: mm(r0) };
   };
   const addHoleCenter = (lid: number, segs: SegInput[]) => {
     if (outerCopper.has(lid) || segs.length < 1) return;
@@ -986,25 +1015,81 @@ function projectToGerbvLayers(
       list = [];
       pourHolesByLayer.set(lid, list);
     }
-    list.push({ minX, minY, maxX, maxY, xs, ys });
+    list.push({ minX, minY, maxX, maxY, xs, ys, circle: circleFromSegs(segs) });
   };
   for (const p of prepared) {
     for (const hs of p.holes) addHoleCenter(p.lid, hs);
   }
-  const viaInsidePourHole = (lid: number, xMm: number, yMm: number): boolean => {
-    // Altium：内层 ViaPad 必须保留；由 profile.skipViaInPourHole 统一控制。
-    if (!exportProfile.skipViaInPourHole) return false;
-    const list = pourHolesByLayer.get(lid);
+  // Island pour copper (outers minus that pour's holes) inside large cutouts.
+  const pourIslandsByLayer = new Map<number, Array<{ outers: PourHole[]; holes: PourHole[] }>>();
+  const ringHole = (segs: SegInput[]): PourHole | null => {
+    const poly = chainSegments(segs);
+    if (poly.xs.length < 3) return null;
+    const xs = poly.xs.map((v) => mm(v));
+    const ys = poly.ys.map((v) => mm(v));
+    let minX = Infinity,
+      minY = Infinity,
+      maxX = -Infinity,
+      maxY = -Infinity;
+    for (let i = 0; i < xs.length; i++) {
+      minX = Math.min(minX, xs[i]!);
+      maxX = Math.max(maxX, xs[i]!);
+      minY = Math.min(minY, ys[i]!);
+      maxY = Math.max(maxY, ys[i]!);
+    }
+    return { minX, minY, maxX, maxY, xs, ys, circle: circleFromSegs(segs) };
+  };
+  for (const p of prepared) {
+    if (outerCopper.has(p.lid)) continue;
+    const outers = p.outers.map(ringHole).filter((r): r is PourHole => !!r);
+    if (!outers.length) continue;
+    const holes = p.holes.map(ringHole).filter((r): r is PourHole => !!r);
+    let list = pourIslandsByLayer.get(p.lid);
+    if (!list) {
+      list = [];
+      pourIslandsByLayer.set(p.lid, list);
+    }
+    list.push({ outers, holes });
+  }
+  const viaOnIslandCopper = (lid: number, xMm: number, yMm: number): boolean => {
+    const list = pourIslandsByLayer.get(lid);
     if (!list) return false;
-    for (const h of list) {
-      if (xMm < h.minX || xMm > h.maxX || yMm < h.minY || yMm > h.maxY) continue;
-      if (pointInRing(xMm, yMm, h.xs, h.ys)) return true;
+    for (const pour of list) {
+      let inOuter = false;
+      for (const o of pour.outers) {
+        if (xMm < o.minX || xMm > o.maxX || yMm < o.minY || yMm > o.maxY) continue;
+        if (pointInRing(xMm, yMm, o.xs, o.ys)) {
+          inOuter = true;
+          break;
+        }
+      }
+      if (!inOuter) continue;
+      if (pour.holes.some((h) => holeContains(h, xMm, yMm))) continue;
+      return true;
     }
     return false;
   };
-  /** KiCad/Allegro signal: VOID/LPC cleared — skip via re-flash in antipads. */
+  /**
+   * Compact antipad → skip Dark flash. Large cutout + via on island copper → flash.
+   * Circular holes use disk containment so Clear antipads are not missed.
+   * Same-net island Dark is decided here via viaOnIslandCopper (do not bypass
+   * skip with a layer-wide same-net check — that re-flashes every antipad).
+   */
   const skipViaInPourHole = (lid: number, _netId: string, xMm: number, yMm: number): boolean => {
-    return viaInsidePourHole(lid, xMm, yMm);
+    if (!exportProfile.skipViaInPourHole) return false;
+    const list = pourHolesByLayer.get(lid);
+    if (!list) return false;
+    let inCompact = false;
+    let inLarge = false;
+    for (const h of list) {
+      if (!holeContains(h, xMm, yMm)) continue;
+      const span = Math.max(h.maxX - h.minX, h.maxY - h.minY);
+      if (span > 3) inLarge = true;
+      else inCompact = true;
+    }
+    if (inCompact) return true;
+    if (inLarge) return !viaOnIslandCopper(lid, xMm, yMm);
+    return false;
   };
 
   // 铺铜只消费 copper_pour_* 表段；禁止 sibling filled_polygon / raw_geom_json 旁路。
@@ -1534,12 +1619,10 @@ function projectToGerbvLayers(
         const radCap = Math.min(rr, Math.min(fw, fh) / 2);
         const poly = roundRectPoly(-fw / 2, -fh / 2, fw, fh, radCap);
         fillRotatedPolyCcw(img, p.x, p.y, poly, cos, sin);
-      } else if (
-        isRoundRect &&
-        typeof flashRoundRect === "function" &&
-        Number(p.radius) > 0
-      ) {
-        let rr = Number(p.radius);
+      } else if (isRoundRect && typeof flashRoundRect === "function") {
+        // KiCad 负 paste margin 可将圆角收到 0，仍写 AMRoundRect（r=0），
+        // 勿降级成 R（053 VQFN 热垫 4×1.48² ≈8.88 mm²）。
+        let rr = Math.max(0, Number(p.radius) || 0);
         if (
           !clear &&
           isMaskLayer &&
@@ -1564,7 +1647,7 @@ function projectToGerbvLayers(
           isMaskLayer ? { kicadMask: true } : undefined,
           clear,
         );
-      } else if (isRect || isRoundRect) {
+      } else if (isRect) {
         flashRect.call(img, dbuMm(p.x), dbuMm(p.y), dbuMm(fw), dbuMm(fh), clear);
       } else if (!clear) {
         const radius = Math.min(p.w, p.h) / 2;
@@ -1582,18 +1665,14 @@ function projectToGerbvLayers(
       fillRotatedPolyCcw(img, p.x, p.y, poly, cos, sin);
       return;
     }
-    if (
-      isRoundRect &&
-      typeof flashRoundRect === "function" &&
-      Number(p.radius) > 0
-    ) {
+    if (isRoundRect && typeof flashRoundRect === "function") {
       flashRoundRect.call(
         img,
         dbuMm(p.x),
         dbuMm(p.y),
         dbuMm(p.w),
         dbuMm(p.h),
-        dbuMm(Number(p.radius)),
+        dbuMm(Math.max(0, Number(p.radius) || 0)),
         { rotationDeg: rotGerber },
         clear,
       );
@@ -1864,6 +1943,24 @@ function projectToGerbvLayers(
 
   // —— vias ——
   const viaLayerPads = viaPadDiametersByLayer(proj);
+  /** Allegro via padstack tech openings → Soldermask/Pastemask films. */
+  const flashViaTechOpenings = (
+    stackPads: Map<string, number> | undefined,
+    xMm: number,
+    yMm: number,
+  ): void => {
+    if (!stackPads) return;
+    for (const techLid of [
+      MASK_LAYER_TOP,
+      MASK_LAYER_BOTTOM,
+      PASTE_LAYER_TOP,
+      PASTE_LAYER_BOTTOM,
+    ]) {
+      const dbu = stackPads.get(String(techLid));
+      if (!(dbu != null && dbu > 0)) continue;
+      ensure(techLid).addFlashCircle(xMm, yMm, mm(dbu));
+    }
+  };
   // KiCad remove_unused_layers：除端层/zone_layer_connections 外，走线端点落到过孔
   // 铜盘半径内的层仍保留铜环（固定 0.02mm 会漏掉端点略偏的连接）。
   for (const row of proj.rows("via")) {
@@ -1928,14 +2025,10 @@ function projectToGerbvLayers(
           if (!planeAllowsDarkNet(lid, viaNet)) continue;
         } else if (
           skipViaInPourHole(lid, viaNet, x, y) &&
-          !layerHasTraceAt(layer, x, y, 0.4, viaNet) &&
-          !(
-            exportProfile.signalClearAntipad &&
-            pourAllowsSameNetIsland(lid, viaNet)
-          )
+          !layerHasTraceAt(layer, x, y, 0.4, viaNet)
         ) {
-          // Antipad stays clear unless same-net pour island (Allegro SIG Dark flash)
-          // or a same-net trace enters the void.
+          // Antipad stays clear; island vias flash because skipViaInPourHole
+          // is false when viaOnIslandCopper (large cutout only).
           continue;
         }
         const layerPadDbu = stackPads?.get(layer);
@@ -1951,6 +2044,8 @@ function projectToGerbvLayers(
           layerOuter,
         );
       }
+      // Allegro via soldermask/paste tech slots (padstack −1…−4 → 1000…1003).
+      flashViaTechOpenings(stackPads, x, y);
       drillForSpan(viaPlated, span).addFlashCircle(x, y, hole);
     } else {
       const stackPads = viaLayerPads.get(row.padstackdef_id);
@@ -1960,11 +2055,7 @@ function projectToGerbvLayers(
           if (!planeAllowsDarkNet(lid, viaNet)) continue;
         } else if (
           skipViaInPourHole(lid, viaNet, x, y) &&
-          !layerHasTraceAt(layer, x, y, 0.4, viaNet) &&
-          !(
-            exportProfile.signalClearAntipad &&
-            pourAllowsSameNetIsland(lid, viaNet)
-          )
+          !layerHasTraceAt(layer, x, y, 0.4, viaNet)
         ) {
           continue;
         }
@@ -1980,6 +2071,7 @@ function projectToGerbvLayers(
           layerOuter,
         );
       }
+      flashViaTechOpenings(stackPads, x, y);
       drillForSpan(viaPlated).addFlashCircle(x, y, hole);
     }
   }
@@ -2078,22 +2170,47 @@ function projectToGerbvLayers(
       wMm = outerMm;
     }
     const rDbu = rPathMm * MM_TO_DBU;
-    // Altium 金标：单段 G03 整圆（同起终点 + I/J）；双 G02 半圆在 2540DPI XOR 下弦长
-    // 0.052 vs 0.051（AD001 P6 Ø0.5 丝印点）。勿 64 边形描边，丝印会积细缝 XOR。
+    // splitFullCircles（Gerber 参数）：两段 180°；否则单段 360°（Altium G03）。
     const addArc = (img as unknown as { addArc?: Function }).addArc;
     if (typeof addArc === "function" && rDbu > 1e-3) {
       const xR = ox + rDbu;
-      addArc.call(
-        img,
-        dbuMm(ox),
-        dbuMm(oy),
-        dbuMm(xR),
-        dbuMm(oy),
-        dbuMm(xR),
-        dbuMm(oy),
-        wMm,
-        false,
-      );
+      const xL = ox - rDbu;
+      if (splitFullCircles) {
+        addArc.call(
+          img,
+          dbuMm(ox),
+          dbuMm(oy),
+          dbuMm(xR),
+          dbuMm(oy),
+          dbuMm(xL),
+          dbuMm(oy),
+          wMm,
+          true,
+        );
+        addArc.call(
+          img,
+          dbuMm(ox),
+          dbuMm(oy),
+          dbuMm(xL),
+          dbuMm(oy),
+          dbuMm(xR),
+          dbuMm(oy),
+          wMm,
+          true,
+        );
+      } else {
+        addArc.call(
+          img,
+          dbuMm(ox),
+          dbuMm(oy),
+          dbuMm(xR),
+          dbuMm(oy),
+          dbuMm(xR),
+          dbuMm(oy),
+          wMm,
+          false,
+        );
+      }
       return;
     }
     const poly = circlePoly(ox, oy, rDbu, sampleOpts.circleSegments);
@@ -2503,8 +2620,13 @@ function projectToGerbvLayers(
         fontTypeRaw === "truetype");
 
     if (!(strokeMm > 0)) {
-      // Altium stroke default ≈ 0.15–0.2 of height; KiCad keeps prior 0.12.
-      strokeMm = heightMm * (isAltiumLabel ? 0.15 : 0.12);
+      strokeMm =
+        heightMm *
+        (exportProfile.font.strokeWidthOverHeight > 0
+          ? exportProfile.font.strokeWidthOverHeight
+          : isAltiumLabel
+            ? 0.15
+            : 0.12);
     }
     if (!(charWidthMm > 0)) charWidthMm = heightMm;
     // KiCad EDA_TEXT::GetEffectiveTextPenWidth → ClampTextPenSize(..., strict=false)：
@@ -2555,17 +2677,16 @@ function projectToGerbvLayers(
     }
 
     const gapMm = mm(cellNum(row, "line_gap"));
-    // Altium Stroke：toGerbv 传 1.68 作 Hershey 兜底；addTextAltiumStroke 改用 .Fnt 原生行栅格。
-    // TrueType：line_gap=0 → lineGap=1；js-gerbv 再按 valign 分流（bottom→H，middle→H×1.61/2.032）。
-    // KiCad：1.2。详见 Altium-PcbDoc-Format §6。
+    // 行距缺省来自 exportProfile.font（Altium Stroke 1.68 / TTF 1.0 / KiCad 1.2）。
+    // TTF 在 lineGap≈1 时 js-gerbv 再按 valign 分流 pitch。详见 Altium-PcbDoc §6。
     const lineGap =
       heightMm > 0 && gapMm > 0
         ? Math.max(0.8, gapMm / heightMm)
         : isAltiumLabel
           ? wantTtf
-            ? 1.0
-            : 1.68
-          : 1.2;
+            ? exportProfile.font.ttfLineGap
+            : exportProfile.font.strokeLineGap
+          : exportProfile.font.ttfLineGap;
     const rawAngle = Number(row.rotation_deg) || 0;
     let angle = Number.isFinite(rawAngle)
       ? ((rawAngle % 360) + 360) % 360
@@ -2598,6 +2719,12 @@ function projectToGerbvLayers(
       layout?: "altium" | "kicad";
       /** Texts6 文本框高（mm）；Stroke 2 行过大框时行距改 2×H */
       boxHeight?: number;
+      /** 来自 GerberExportProfile.font → js-gerbv Altium TTF */
+      altiumDeviceEm?: number;
+      ttfMaxChordMm?: number;
+      ttfSnapDeviceGrid?: boolean;
+      useFreeTypeHinting?: boolean;
+      ttfHoleFill?: "lpc" | "nolpc";
     } = {
       height: heightMm,
       charWidth: charWidthMm,
@@ -2611,6 +2738,13 @@ function projectToGerbvLayers(
         cellInt(row, "is_inverted_rect") !== 0,
     };
     if (boxHeightMm > 0) textOpts.boxHeight = boxHeightMm;
+    if (isAltiumLabel) {
+      textOpts.altiumDeviceEm = exportProfile.font.altiumDeviceEm;
+      textOpts.ttfMaxChordMm = exportProfile.font.ttfMaxChordMm;
+      textOpts.ttfSnapDeviceGrid = exportProfile.font.ttfSnapDeviceGrid;
+      textOpts.useFreeTypeHinting = exportProfile.font.useFreeTypeHinting;
+      textOpts.ttfHoleFill = exportProfile.font.ttfHoleFill;
+    }
 
     if (wantTtf) {
       const family = String(row.font_family || "");
@@ -2618,7 +2752,8 @@ function projectToGerbvLayers(
       const italic = cellInt(row, "is_italic") !== 0;
       // 1) project_font.data_blob（Altium EmbeddedFonts / 工程导入）
       // 2) 精确族名/路径（禁止 MiSTer 等回退到 Arial Unicode）
-      // 3) 默认 CJK（仅非 Altium 或缺省）
+      // 3) 导出参数 defaultTtfPath / defaultTtfFamily
+      // 4) 默认 CJK（仅非 Altium）
       let fontFile =
         resolveProjectFontFile(proj, {
           fontId: cellInt(row, "font_id"),
@@ -2627,14 +2762,23 @@ function projectToGerbvLayers(
           italic,
         }) ||
         resolveExactFontFile(family, { bold, italic });
+      if (!fontFile && exportProfile.font.defaultTtfPath) {
+        fontFile = exportProfile.font.defaultTtfPath;
+      }
+      if (!fontFile && exportProfile.font.defaultTtfFamily) {
+        fontFile = resolveFontFile(exportProfile.font.defaultTtfFamily, {
+          bold,
+          italic,
+        });
+      }
       if (!fontFile && !isAltiumLabel) {
         fontFile = resolveFontFile(family, { bold, italic });
       }
       if (!fontFile) {
         throw new Error(
           "png/gerber: Chinese/TTF text needs a TTF/OTF font. " +
-            "Embed via project_font / EmbeddedFonts, or set HQPCB_FONT " +
-            `(family=${family || "?"}).`
+            "Embed via project_font / EmbeddedFonts, set overrides.font.defaultTtfPath, " +
+            `or HQPCB_FONT (family=${family || "?"}).`
         );
       }
       textOpts.fontFile = fontFile;

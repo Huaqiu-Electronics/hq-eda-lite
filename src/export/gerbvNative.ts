@@ -271,6 +271,11 @@ export interface GerbvCreateImageOptions {
   /** 绘图原点：导出坐标 = 输入 − origin（对齐 KiCad useauxorigin） */
   originX?: number;
   originY?: number;
+  /**
+   * 来自 GerberExportProfile.image.splitFullCircles：
+   * |Δθ|=360 拆两段 180°（KiCad）；false 时保持单段整圆（Altium）。
+   */
+  splitFullCircles?: boolean;
 }
 
 export interface GerbvDocument {
