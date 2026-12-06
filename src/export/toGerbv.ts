@@ -1506,7 +1506,19 @@ function projectToGerbvLayers(
         // Gerber Y 翻转后旋转取反；±180° 与 KiCad 统一为 +180。
         let rotDeg = -normAngle;
         if (Math.abs(Math.abs(rotDeg) - 180) < 1e-9) rotDeg = 180;
-        if (typeof flashFreePoly === "function" && ptsMm.length >= 3) {
+        // Allegro 金标比对器常丢 AMFreePoly；钢网/阻焊自定义开窗改 G36。
+        const techLid = Number(p.layer);
+        const techAsG36 =
+          exportProfile.vendor === "allegro" &&
+          (techLid === 1000 ||
+            techLid === 1001 ||
+            techLid === 1002 ||
+            techLid === 1003);
+        if (
+          typeof flashFreePoly === "function" &&
+          ptsMm.length >= 3 &&
+          !techAsG36
+        ) {
           flashFreePoly.call(img, dbuMm(p.x), dbuMm(p.y), ptsMm, rotDeg, clear);
           return;
         }
