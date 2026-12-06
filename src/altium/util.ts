@@ -4,12 +4,19 @@ export type PropMap = Map<string, string>;
 
 const LEN_RE = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*([a-zA-Z]*)\s*$/;
 
+/** mil/AU→mm 浮点噪声（如 68.699987 vs 68.7）在 −sheet + format5 后
+ *  会让整条描边偏 1px（AD001 F Silk ~+25 mm²）。1e-5 仍留 68.69999；
+ *  对齐到 1e-4 mm（仍远小于 2540DPI 像素 0.01mm）。 */
+function snapGerberMm(mm: number): number {
+  return Math.round(mm * 1e4) / 1e4;
+}
+
 export function auToMm(au: number): number {
-  return (au / 10000.0) * 0.0254;
+  return snapGerberMm((au / 10000.0) * 0.0254);
 }
 
 export function auToMmFromDouble(au: number): number {
-  return (au / 10000.0) * 0.0254;
+  return snapGerberMm((au / 10000.0) * 0.0254);
 }
 
 export function rd16(buf: Buffer, off: number): number {
@@ -87,11 +94,11 @@ export function parseLenMm(text: string): number {
   if (!m) return 0;
   const v = Number.parseFloat(m[1]);
   const u = (m[2] ?? "").toLowerCase();
-  if (!u || u === "mm") return v;
-  if (u === "mil" || u === "mils") return v * 0.0254;
-  if (u === "in" || u === "inch" || u === "inches") return v * 25.4;
-  if (u === "cm") return v * 10;
-  return v;
+  if (!u || u === "mm") return snapGerberMm(v);
+  if (u === "mil" || u === "mils") return snapGerberMm(v * 0.0254);
+  if (u === "in" || u === "inch" || u === "inches") return snapGerberMm(v * 25.4);
+  if (u === "cm") return snapGerberMm(v * 10);
+  return snapGerberMm(v);
 }
 
 export function isTrue(text: string): boolean {

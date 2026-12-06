@@ -784,13 +784,16 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     }
     nets.add(net);
   }
+  const netIdPresent = (netId: string): boolean => {
+    const n = String(netId ?? "").trim();
+    return n !== "" && n !== "0";
+  };
   const planeAllowsDarkNet = (lid: number, netId: string): boolean => {
     if (!planeLayerIds.has(lid)) return true;
     const nets = pourNetsByLayer.get(lid);
     if (!nets || nets.size === 0) return true;
-    const n = String(netId ?? "").trim();
-    if (!n) return false;
-    return nets.has(n);
+    if (!netIdPresent(netId)) return false;
+    return nets.has(String(netId).trim());
   };
   const geomLayer = new Map<string, number>();
   const geomPour = new Map<string, string>();
@@ -896,7 +899,12 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     prepared.push({ rid, lid, outers, holes });
   }
 
-  // Inner-layer via antipads: KiCad zone VOIDs already clear (see viaInsidePourHole).
+  // Inner-layer via antipads (KiCad + Allegro signal pours): VOID/LPC already
+  // clears the hole — re-flashing the via ring recreates copper (03 SIG1/SIG2).
+  // Altium 金标内层仍有 ViaPad flash（AD001 In1/In2），不得跳过。
+  const isAltiumBoard = proj
+    .rows("padstack_def")
+    .some((r) => String(r.padstack_name || "").toLowerCase().startsWith("ad_"));
   const outerCopper = new Set<number>();
   if (copperLids.length >= 1) outerCopper.add(copperLids[0]!);
   if (copperLids.length >= 2) outerCopper.add(copperLids[copperLids.length - 1]!);
@@ -930,10 +938,10 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     for (const hs of p.holes) addHoleCenter(p.lid, hs);
   }
   const viaInsidePourHole = (lid: number, xMm: number, yMm: number): boolean => {
-    // KiCad only: zone VOIDs already clear the antipad; re-flashing the via ring
-    // recreates copper (sample 03 SIG). Allegro/Altium gold still D03 via pads on
-    // signal pour layers after LPC — do not skip.
-    if (!fromKicad) return false;
+    // Altium mid-layer ViaPad flash must remain (AD001). KiCad/Allegro signal
+    // pours: VOID/LPC already cleared the antipad — re-flashing the via ring
+    // recreates copper (sample 03 SIG1/SIG2 XOR balloon).
+    if (isAltiumBoard) return false;
     const list = pourHolesByLayer.get(lid);
     if (!list) return false;
     for (const h of list) {
@@ -998,10 +1006,11 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     if (!(w > 50) || !(h > 50)) return null;
     const wMm = mm(w);
     const hMm = mm(h);
-    // Cadence plane antipads ≈ 0.5–2.0 mm circles. Large SHAPE voids / oblong
-    // cutouts must stay LPC or clear-flash XOR balloons (sample 03 GND/PWR).
-    if (wMm > 2.2 || hMm > 2.2) return null;
+    // Must be near-circular. Oblong / irregular SHAPE voids stay LPC (sample 03
+    // had 10mm+ AABB flashes from non-via cutouts). Large circular clears (gold
+    // PWR ≈8.9mm) are OK; reject only extreme tessellation blow-ups.
     if (Math.abs(wMm - hMm) > 0.05) return null;
+    if (wMm > 12 || hMm > 12) return null;
     return {
       x: mm(0.5 * (minX + maxX)),
       y: mm(0.5 * (minY + maxY)),
@@ -1014,12 +1023,16 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     const img = ensure(lid);
     const polyHoles: SegInput[][] = [];
     const clearFlashes: Array<{ x: number; y: number; w: number; h: number }> = [];
-    // Cadence: circular via/pad antipads → CLEAR flash; complex voids stay LPC.
-    // Applies on plane and signal pour layers (gold SIG1/TOP also D03 clear).
-    for (const hs of holes) {
-      const flash = planeFlashFromHole(hs);
-      if (flash) clearFlashes.push(flash);
-      else polyHoles.push(hs);
+    // Plane films: circular antipads → CLEAR flash (Cadence); complex voids LPC.
+    // Signal pours keep LPC-only — flashing antipads + via rings balloons XOR.
+    if (planeLayerIds.has(lid)) {
+      for (const hs of holes) {
+        const flash = planeFlashFromHole(hs);
+        if (flash) clearFlashes.push(flash);
+        else polyHoles.push(hs);
+      }
+    } else {
+      polyHoles.push(...holes);
     }
     // Dark pour first; CLEAR flashes after so they punch the plane.
     fillRegionWithHoleSegs(img, outers[0], polyHoles, false);
@@ -1470,6 +1483,18 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       const layerKey = normalizeCopperLayerId(p.layer);
       const padLid = Number(p.layer);
       if (planeLayerIds.has(padLid) && !planeAllowsDarkNet(padLid, pinNet)) {
+        continue;
+      }
+      // Allegro：无网络通孔（安装孔等；hqpcbx 常写 net_id=0）仅外层留焊盘；
+      // 内层/平面只保留铺铜开窗（金标 SIG/GND 仅 Clear，TOP=Clear+Dark）。
+      if (
+        !fromKicad &&
+        !fromAltium &&
+        hole > 0 &&
+        !netIdPresent(pinNet) &&
+        copperOrder.includes(layerKey) &&
+        !outerCopperKeys.has(layerKey)
+      ) {
         continue;
       }
       // Altium：内层铜面积 < 顶层（缩小 annular）且该层无同网走线端点 → 跳过 mid flash
