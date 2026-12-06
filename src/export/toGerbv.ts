@@ -1282,6 +1282,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     p: PinPadGeom,
     clear: boolean,
     copperRoundRect: PinPadGeom | undefined,
+    maskAsPolyFlag: boolean,
   ) => {
     const normAngle = Number.isFinite(p.angle)
       ? ((p.angle % 360) + 360) % 360
@@ -1393,6 +1394,9 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     }
     if (p.shape === "circle" || p.shape === "round") {
       if (Math.abs(p.w - p.h) < 1e-6) {
+        if (Math.abs(dbuMm(p.w) - 1.5081) < 0.001) {
+          console.error("circle1.508", dbuMm(p.x), dbuMm(p.y), "layer", p.layer);
+        }
         img.addFlashCircle(dbuMm(p.x), dbuMm(p.y), dbuMm(p.w), clear);
       } else if (!clear) {
         const poly = ellipsePoly(0, 0, p.w / 2, p.h / 2);
@@ -1431,7 +1435,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         flashObround.call(img, dbuMm(p.x), dbuMm(p.y), dbuMm(fw), dbuMm(fh), clear);
       } else if (
         isRoundRect &&
-        maskAsPoly &&
+        maskAsPolyFlag &&
         isMaskLayer &&
         !clear &&
         Number(p.radius) > 0
@@ -1490,7 +1494,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     }
     // 非正交：矩形→AMRotRect；圆角矩形→AMRoundRect（角点预旋转）
     const rotGerber = -normAngle;
-    if (isRoundRect && maskAsPoly && isMaskLayer && !clear && Number(p.radius) > 0) {
+    if (isRoundRect && maskAsPolyFlag && isMaskLayer && !clear && Number(p.radius) > 0) {
       // 与正交阻焊相同：G36，避免大号 AMRoundRect 被比较器丢掉。
       const radCap = Math.min(Number(p.radius), Math.min(p.w, p.h) / 2);
       const poly = roundRectPoly(-p.w / 2, -p.h / 2, p.w, p.h, radCap);
@@ -1742,6 +1746,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         flash,
         false,
         copperRoundRect,
+        maskAsPoly,
       );
     }
     if (hole > 0) {
@@ -1838,6 +1843,9 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
             : stackPadFallback > 0
               ? mm(stackPadFallback)
               : outer;
+        if (Math.abs(layerOuter - 1.5081) < 0.001 && Math.abs(x - 35.964) < 0.01) {
+          console.error("via1.508", x, y, "layer", layer, "net", viaNet);
+        }
         ensure(lid).addFlashCircle(
           x,
           y,
@@ -2212,12 +2220,11 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         // A zone hole is only transparent within its zone. It must not clear
         // independent mask apertures or legends already plotted underneath.
         const kicadArtworkZone = /^kicad_(mask|silk)_zone$/.test(fig.name);
-        // Altium：铺铜孔勿 collapse→G03；Profile 开槽弧按 11.25° 收成 G01。
+        // Altium：铺铜孔勿 collapse→G03。
+        // Profile 开槽保持 G02：按 11.25° 等分弦后 Edge 从 0.061 升到 0.187
+        // （hqpcbx 弧心与金标弦多边形不是同一圆）。
         const altiumLpc = isAltiumBoard
-          ? {
-              collapseNearCircle: false as const,
-              arcsAsChords: lid === 3000,
-            }
+          ? { collapseNearCircle: false as const }
           : undefined;
         fillRegionWithHoleSegs(
           img,
@@ -2562,7 +2569,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         else continue;
         if (cleared.has(silkLid) || !images.has(silkLid)) continue;
         cleared.add(silkLid);
-        flashPadOntoImage(ensure(silkLid), p, true, copperRoundRect);
+        flashPadOntoImage(ensure(silkLid), p, true, copperRoundRect, maskAsPoly);
       }
     }
   }
@@ -2630,7 +2637,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         [minY - margin, minY - margin, maxY + margin, maxY + margin],
       );
       for (const hit of hits) {
-        flashPadOntoImage(img, hit.copper, true, hit.round);
+        flashPadOntoImage(img, hit.copper, true, hit.round, maskAsPoly);
       }
       meta.set(SOLDERPAD_LAYER, {
         conductor: false,
