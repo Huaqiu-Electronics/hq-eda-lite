@@ -1,0 +1,103 @@
+/** 17.x object scan (AllegroObjects.cpp). */
+
+import { u32 } from "./buf.js";
+import type { AllegroComp, AllegroNet } from "./types.js";
+import type { AllegroUnits } from "./units.js";
+
+const REF_PATTERN = /^[A-Za-z]+[0-9]+[A-Za-z]?$/;
+
+export function readObjects17(
+  data: Buffer,
+  objectStart: number,
+  names: Map<number, string>,
+  units: AllegroUnits,
+  copperCount = 2,
+): {
+  nets: AllegroNet[];
+  comps: AllegroComp[];
+  fpDefKeys: Set<number>;
+  note: string;
+} {
+  const refs = new Map<number, number>();
+  const packages = new Map<number, string>();
+  const netsMap = new Map<number, number>();
+  const placed: number[] = [];
+
+  for (let at = objectStart; at + 76 <= data.length; at += 4) {
+    const type = u32(data, at);
+    const key = u32(data, at + 4);
+    if (key === 0) continue;
+    if ((type & 0xffff) === 0x1b && (type >>> 16) <= 0x20 && names.has(u32(data, at + 12))) {
+      netsMap.set(key, at);
+    }
+    if ((type & 0xffff) === 0x07 && REF_PATTERN.test(names.get(u32(data, at + 28)) ?? "")) {
+      refs.set(key, at);
+    }
+    if ((type & 0xff) === 0x2d && ((type >>> 8) & 0xff) <= 2) placed.push(at);
+    if ((type & 0xffff) === 0x2b && u32(data, at + 12) === 0 && names.has(u32(data, at + 8))) {
+      packages.set(key, names.get(u32(data, at + 8)) ?? "");
+    }
+  }
+
+  const nets: AllegroNet[] = [];
+  for (const [key, netAt] of netsMap) {
+    const next = u32(data, netAt + 8);
+    if (next !== 0 && !netsMap.has(next)) continue;
+    let name = (names.get(u32(data, netAt + 12)) ?? "").trim();
+    if (name.startsWith("\\") && name.endsWith("\\")) name = name.slice(1, -1);
+    if (name) nets.push({ key, name });
+  }
+
+  const comps: AllegroComp[] = [];
+  const fpDefKeys = new Set<number>();
+  const accepted = new Set<number>();
+
+  for (const at of placed) {
+    const type = u32(data, at);
+    const key = u32(data, at + 4);
+    const refAt = refs.get(u32(data, at + 40));
+    if (refAt === undefined || accepted.has(key)) continue;
+    if (u32(data, refAt + 24) !== key) continue;
+    const definition = u32(data, at + 12);
+    if (!packages.has(definition)) continue;
+
+    const onBottomHigh = (type >>> 16) === 1;
+    const subtype = (type >>> 8) & 0xff;
+    let sourceAngle = i32Signed(data, at + 28) / 1000;
+    const preFlipX = onBottomHigh && subtype === 0;
+    if (preFlipX) sourceAngle = (sourceAngle + 180) % 360;
+    const flipLocalX =
+      (type >>> 16) === 3 || (onBottomHigh && subtype === 2);
+    const onBottom = preFlipX || flipLocalX || subtype === 1;
+    const embedded = type >>> 24;
+    let layerIndex = -1;
+    if (embedded > 0 && embedded < copperCount - 1) layerIndex = embedded;
+
+    comps.push({
+      key,
+      definitionKey: definition,
+      refdes: names.get(u32(data, refAt + 28)) ?? "",
+      packageName: packages.get(definition) ?? "",
+      xMm: units.rawToMm(i32Signed(data, at + 32)),
+      yMm: units.rawToMm(i32Signed(data, at + 36)),
+      angleDeg: ((sourceAngle % 360) + 360) % 360,
+      onBottom,
+      flipLocalX,
+      preFlipX,
+      layerIndex,
+    });
+    fpDefKeys.add(definition);
+    accepted.add(key);
+  }
+
+  return {
+    nets,
+    comps,
+    fpDefKeys,
+    note: `objects17: explicit nets=${nets.length} placed=${comps.length} refs=${refs.size}`,
+  };
+}
+
+function i32Signed(data: Buffer, at: number): number {
+  return u32(data, at) | 0;
+}

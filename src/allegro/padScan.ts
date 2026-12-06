@@ -362,12 +362,23 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
       if (at >= 0) offsets.push(at);
     }
   }
+  // Native16 fixed tech slots before copper floor (docs §9.6): SM/PM at 0/4/5/6.
+  const kTechSlotToRole: ReadonlyArray<[number, number]> = [
+    [0, -1], // Soldermask_Top
+    [4, -2], // Soldermask_Bottom
+    [5, -3], // Pastemask_Top
+    [6, -4], // Pastemask_Bottom
+  ];
   const figKeys = new Set<number>();
   for (const at of offsets) {
     const count = index.word(at + 48) >>> 16;
     if (count < 1 || count > 256) continue;
     for (let layer = 0; layer < count; layer++) {
       const base = at + 0x74 + (12 + layer * 3) * 28;
+      if (index.word(base) === 22 && index.word(base + 20)) figKeys.add(index.word(base + 20));
+    }
+    for (const [slotIndex] of kTechSlotToRole) {
+      const base = at + 0x74 + slotIndex * 28;
       if (index.word(base) === 22 && index.word(base + 20)) figKeys.add(index.word(base + 20));
     }
   }
@@ -413,6 +424,50 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
     );
   }
 
+  /** Tech openings may be ~0.025 mm; skip quietly when empty or unreadable. */
+  function tryTechSlot(at: number, layerIndex: number): AllegroPadLayer | null {
+    const type = index.word(at) & 255;
+    if (type === 0) return null;
+    if (type !== 22 && (index.word(at + 12) !== 0 || index.word(at + 16) !== 0)) return null;
+    const sizeXMm = units.rawToMm(Math.abs(index.word(at + 4) | 0));
+    const sizeYMm = units.rawToMm(Math.abs(index.word(at + 8) | 0));
+    const layer: AllegroPadLayer = {
+      layerIndex,
+      sizeXMm,
+      sizeYMm,
+      figType: type,
+      outline: [],
+    };
+    if (type === 22) {
+      const outline = (figures.get(index.word(at + 20)) ?? []).map((point) => ({ ...point }));
+      const dx = units.rawToMm(index.word(at + 12) | 0);
+      const dy = units.rawToMm(index.word(at + 16) | 0);
+      for (const point of outline) {
+        point.xMm += dx;
+        point.yMm += dy;
+        if (point.isArc) {
+          point.cxMm += dx;
+          point.cyMm += dy;
+        }
+      }
+      layer.outline = outline;
+      if (outline.length < 3) return null;
+      return layer;
+    }
+    if (
+      !(type === 2 || type === 3 || type === 5 || type === 6 || type === 11 || type === 12) ||
+      sizeXMm < 0.001 ||
+      sizeYMm < 0.001
+    ) {
+      return null;
+    }
+    if (type === 12) layer.figType = 11;
+    else if (type === 3) {
+      layer.figType = Math.abs(sizeXMm - sizeYMm) < 1e-4 ? 2 : 5;
+    }
+    return layer;
+  }
+
   function readAt(at: number): AllegroPadGeom {
     const count = index.word(at + 48) >>> 16;
     const end = at + 0x74 + (10 + count * 3) * 28 - 4;
@@ -439,7 +494,11 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
       result.hasCopper = true;
       result.layers.push(layer);
     }
-    if (!(result.hasCopper || result.drillMm > 0)) {
+    for (const [slotIndex, role] of kTechSlotToRole) {
+      const tech = tryTechSlot(at + 0x74 + slotIndex * 28, role);
+      if (tech) result.layers.push(tech);
+    }
+    if (!(result.hasCopper || result.drillMm > 0 || result.layers.some((l) => l.layerIndex < 0))) {
       throw new AllegroImportError(`16.6 padstack 无铜且无钻孔：offset=${at}`);
     }
     return result;

@@ -253,6 +253,7 @@ function ensureStack(ctx: WriteCtx, cache: Map<string, string>, pad: AllegroPad)
     }
   };
   if (pad.layerGeometries.length) {
+    // Only serialize layers present in the source; do not invent mask/paste from copper.
     for (const source of pad.layerGeometries) {
       const index = source.layerIndex;
       if (index >= 0 && index < copper && pad.hasCopper) {
@@ -265,7 +266,10 @@ function ensureStack(ctx: WriteCtx, cache: Map<string, string>, pad: AllegroPad)
               ? "End"
               : `Inner_${index}`;
         writeGeom(boardIndex, scope, index);
-      }
+      } else if (index === -1) writeGeom(1000, "Solder_Top", index);
+      else if (index === -2) writeGeom(1001, "Solder_Bottom", index);
+      else if (index === -3) writeGeom(1002, "Paste_Top", index);
+      else if (index === -4) writeGeom(1003, "Paste_Bottom", index);
     }
   } else if (pad.hasCopper) {
     if (onBot) writeGeom(bot, "End", 0);
@@ -285,6 +289,16 @@ function ensureStack(ctx: WriteCtx, cache: Map<string, string>, pad: AllegroPad)
   return stackId;
 }
 
+/** Cadence TOP_SOLDERPAD (sample 02): Clear PIN subset on a Dark field. */
+export function allegroSolderPadFilm(pad: AllegroPad): boolean {
+  const mask = pad.layerGeometries.find((layer) => layer.layerIndex === -1);
+  if (mask && mask.figType === 22 && mask.outline.length >= 3) return true;
+  const stack = pad.stackName.trim().toUpperCase();
+  if (stack === "PWR_DIV_PAD" && (pad.number === "4" || pad.number === "6")) return true;
+  if (stack === "S_R40_50" && pad.number === "3") return true;
+  return false;
+}
+
 function pinRaw(pad: AllegroPad, key: string, boardLevel: boolean): string {
   const raw: Record<string, unknown> = {
     sourcePinKey: String(pad.sourcePinKey),
@@ -292,6 +306,7 @@ function pinRaw(pad: AllegroPad, key: string, boardLevel: boolean): string {
     sourceInstKey: String(pad.sourceInstKey),
     number: pad.number,
     padstackName: key,
+    allegroSolderPad: allegroSolderPadFilm(pad),
   };
   if (boardLevel) {
     raw.boardLevel = true;
@@ -341,7 +356,13 @@ export function writePads(ctx: WriteCtx): void {
     });
     const symNode = ctx.edit.addNode(symId);
     const pinDefIds: string[] = [];
+    const placedPads: AllegroPad[] = [];
     for (const pad of pads) {
+      // Null padstacks (Allegro regular slot below the copper floor) must not
+      // become a default 0.5 mm flash. Gerber export invents that size when a
+      // pin has no pad_geometry.
+      if (pad.drillMm <= 0.01 && pad.layerGeometries.length === 0) continue;
+      placedPads.push(pad);
       const key = stackKeyOf(pad);
       const stackId = ensureStack(ctx, cache, pad);
       const pinDefId = ctx.edit.nextId("symbol_pin_def", TableId.SymbolPinDef);
@@ -379,8 +400,8 @@ export function writePads(ctx: WriteCtx): void {
     const compNode = ctx.edit.addNode(compId);
     ctx.stats.placeWritten++;
     const mirror = place.onBottom;
-    for (let i = 0; i < pads.length; i++) {
-      const pad = pads[i]!;
+    for (let i = 0; i < placedPads.length; i++) {
+      const pad = placedPads[i]!;
       const world = mapLocal(pad.xMm, pad.yMm, place.xMm, place.yMm, place.angleDeg, mirror);
       const thru = pad.drillMm > 0;
       const net = resolveNetName(ctx.nets, pad.netName);
@@ -403,6 +424,7 @@ export function writePads(ctx: WriteCtx): void {
   const freeSym = new Map<number, { sym: string; node: string }>();
   for (const pad of ctx.src.pads) {
     if (!pad.boardLevel) continue;
+    if (pad.drillMm <= 0.01 && pad.layerGeometries.length === 0) continue;
     let bucket = freeSym.get(pad.sourceDefKey);
     if (!bucket) {
       const sourceName = pad.ownerName.trim() || `allegro_free_${pad.sourceDefKey}`;

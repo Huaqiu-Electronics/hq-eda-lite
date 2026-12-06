@@ -1,7 +1,420 @@
-/** Silkscreen / package geometry scan. Phase B stub. */
+/** Allegro silk / assembly / dimension / keepout graphics.
 
-import type { AllegroGfx } from "./types.js";
+ * 17.x TOP_OVERLAY (sample 02): PACKAGE F4 courtyards + F7 polarity marks.
+ * Native16 / general (sample 03): AllegroGfxScan collectGfxPaths — PACKAGE/BOARD
+ * silk + assembly + place_bound + BOARD dimension; first@+32 for 16.x.
+ */
 
-export function readGfx(): AllegroGfx[] {
-  return [];
+import { i32, u32 } from "./buf.js";
+import { makeSegLayout } from "./scanLayout.js";
+import { emptyPt, type AllegroBoard, type AllegroGfx, type AllegroPt } from "./types.js";
+
+const kShapeSize = 76;
+const kSegSize = 44;
+const kLineSize = 44;
+const kTypeLine = 0x14;
+const kTypeShape = 0x28;
+const kClassBoard = 0x01;
+const kClassPackage = 0x09;
+const kClassPkgKeep = 0x0b;
+const kClassRteKeep = 0x0f;
+const kClassViaKeep = 0x13;
+const kSubSilkTop = 0xf0;
+const kSubSilkBot = 0xf1;
+const kSubAutoTop = 0xf3;
+const kSubAutoBot = 0xf4;
+const kSubPkgSilkT = 0xf6;
+const kSubPkgSilkB = 0xf7;
+const kSubPkgAssyT = 0xfa;
+const kSubPkgAssyB = 0xfb;
+const kSubPkgBoundT = 0xfc;
+const kSubPkgBoundB = 0xfd;
+const kSubPkgBody = 0xed;
+const kSubPkgAssyAlt = 0xee;
+const kSubPkgExtra = 0xef;
+const kSubPkgCourtyard = 0xf2;
+const kSubDimension = 0xf9;
+const kSubBoardAssy = 0xee;
+const kShapeFirst16 = 32;
+const kShapeFirst17 = 40;
+const kLineFirstOff = 20;
+const kFigParentOff = 12;
+const kCloseEps = 5000;
+const kWidthMin = 20;
+const kWidthMax = 80000;
+const kSilkWidthMaxMm = 2.0;
+const kKeepWidthMaxMm = 5.0;
+const kDefaultLineW = 0.15;
+const kDimLineW = 0.4;
+/** Cadence TOP_OVERLAY aperture 0.000984 in. */
+const kSilkWidthMm = 0.000984 * 25.4;
+
+type SegNode = {
+  next: number;
+  parent: number;
+  sx: number;
+  sy: number;
+  ex: number;
+  ey: number;
+  width: number;
+};
+
+type Box = { minX: number; maxX: number; minY: number; maxY: number };
+
+function artMm(mm: number): number {
+  return (Math.round((mm / 25.4) * 1e6) / 1e6) * 25.4;
+}
+
+function rectPts(box: Box): AllegroPt[] {
+  const sw = emptyPt();
+  sw.xMm = box.minX;
+  sw.yMm = box.minY;
+  const nw = emptyPt();
+  nw.xMm = box.minX;
+  nw.yMm = box.maxY;
+  const ne = emptyPt();
+  ne.xMm = box.maxX;
+  ne.yMm = box.maxY;
+  const se = emptyPt();
+  se.xMm = box.maxX;
+  se.yMm = box.minY;
+  return [sw, nw, ne, se];
+}
+
+function expand(box: Box, x: number, y: number): void {
+  box.minX = Math.min(box.minX, x);
+  box.maxX = Math.max(box.maxX, x);
+  box.minY = Math.min(box.minY, y);
+  box.maxY = Math.max(box.maxY, y);
+}
+
+function indexGfxSegs(data: Buffer, segLayout16: boolean): Map<number, SegNode> {
+  const layout = makeSegLayout(segLayout16);
+  const byKey = new Map<number, SegNode>();
+  for (let i = 0; i + kSegSize <= data.length; i++) {
+    const type = data[i]!;
+    if (type !== 0x15 && type !== 0x16 && type !== 0x17) continue;
+    const field = i + 4;
+    const key = u32(data, field);
+    if (!key || byKey.has(key)) continue;
+    const sx = i32(data, field + layout.xyOff);
+    const sy = i32(data, field + layout.xyOff + 4);
+    const ex = i32(data, field + layout.xyOff + 8);
+    const ey = i32(data, field + layout.xyOff + 12);
+    if (sx === 0 && sy === 0 && ex === 0 && ey === 0) continue;
+    byKey.set(key, {
+      next: u32(data, field + 4),
+      parent: u32(data, field + 8),
+      sx,
+      sy,
+      ex,
+      ey,
+      width: i32(data, field + layout.widthOff),
+    });
+  }
+  return byKey;
+}
+
+function resolveFirst(
+  data: Buffer,
+  shapeOff: number,
+  shapeKey: number,
+  byKey: Map<number, SegNode>,
+  preferOff: number,
+): number {
+  const candidates = [preferOff, 20, 32, 36, 40, 28, 24, 44, 48, 16, 12];
+  const tried = new Set<number>();
+  for (const off of candidates) {
+    if (tried.has(off)) continue;
+    tried.add(off);
+    if (shapeOff + off + 4 > data.length) continue;
+    const first = u32(data, shapeOff + off);
+    const node = byKey.get(first);
+    if (node && node.parent === shapeKey) return first;
+  }
+  return 0;
+}
+
+function walkPath(
+  first: number,
+  shapeKey: number,
+  byKey: Map<number, SegNode>,
+): { xs: number[]; ys: number[]; width: number } | null {
+  const xs: number[] = [];
+  const ys: number[] = [];
+  let width = 0;
+  let key = first;
+  const seen = new Set<number>();
+  while (key && !seen.has(key)) {
+    seen.add(key);
+    const node = byKey.get(key);
+    if (!node || node.parent !== shapeKey) break;
+    if (!width && node.width) width = node.width;
+    if (!xs.length) {
+      xs.push(node.sx);
+      ys.push(node.sy);
+    } else {
+      const lx = xs[xs.length - 1]!;
+      const ly = ys[ys.length - 1]!;
+      const d1 = Math.abs(node.sx - lx) + Math.abs(node.sy - ly);
+      const d2 = Math.abs(node.ex - lx) + Math.abs(node.ey - ly);
+      if (d2 < d1) {
+        xs.push(node.sx);
+        ys.push(node.sy);
+        key = node.next;
+        continue;
+      }
+    }
+    xs.push(node.ex);
+    ys.push(node.ey);
+    key = node.next;
+  }
+  if (xs.length < 2 || xs.length !== ys.length) return null;
+  return { xs, ys, width };
+}
+
+function isClosed(xs: number[], ys: number[]): boolean {
+  if (xs.length < 3) return false;
+  return (
+    Math.abs(xs[0]! - xs[xs.length - 1]!) <= kCloseEps &&
+    Math.abs(ys[0]! - ys[ys.length - 1]!) <= kCloseEps
+  );
+}
+
+function classify(
+  layerClass: number,
+  subclass: number,
+  figType: number,
+  copperCount: number,
+): { use: NonNullable<AllegroGfx["use"]>; onBottom: boolean; widthMaxMm: number; checkOwner: boolean } | null {
+  let onBottom = false;
+  if (layerClass === kClassPackage) {
+    if (subclass === kSubPkgSilkT) {
+      if (figType === kTypeLine) return null;
+      return { use: "silk", onBottom: false, widthMaxMm: kSilkWidthMaxMm, checkOwner: true };
+    }
+    if (subclass === kSubPkgSilkB) {
+      if (figType === kTypeLine) return null;
+      return { use: "silk", onBottom: true, widthMaxMm: kSilkWidthMaxMm, checkOwner: true };
+    }
+    if (
+      subclass === kSubPkgAssyT ||
+      subclass === kSubPkgBoundT ||
+      subclass === kSubPkgBody ||
+      subclass === kSubPkgCourtyard ||
+      subclass === kSubPkgAssyAlt ||
+      subclass === kSubPkgExtra
+    ) {
+      if (figType === kTypeLine) return null;
+      return { use: "assembly", onBottom: false, widthMaxMm: kKeepWidthMaxMm, checkOwner: true };
+    }
+    if (subclass === kSubPkgAssyB || subclass === kSubPkgBoundB) {
+      if (figType === kTypeLine) return null;
+      return { use: "assembly", onBottom: true, widthMaxMm: kKeepWidthMaxMm, checkOwner: true };
+    }
+  }
+  if (layerClass === kClassBoard) {
+    if (subclass === kSubSilkTop || subclass === kSubAutoTop) {
+      if (figType === kTypeLine) return null;
+      return { use: "silk", onBottom: false, widthMaxMm: kSilkWidthMaxMm, checkOwner: false };
+    }
+    if (subclass === kSubSilkBot || subclass === kSubAutoBot) {
+      if (figType === kTypeLine) return null;
+      return { use: "silk", onBottom: true, widthMaxMm: kSilkWidthMaxMm, checkOwner: false };
+    }
+    if (subclass === kSubBoardAssy) {
+      if (figType === kTypeLine) return null;
+      return { use: "assembly", onBottom: false, widthMaxMm: kKeepWidthMaxMm, checkOwner: false };
+    }
+    if (subclass === kSubDimension) {
+      return { use: "dimension", onBottom: false, widthMaxMm: kKeepWidthMaxMm, checkOwner: false };
+    }
+  }
+  if (
+    (layerClass === kClassPkgKeep || layerClass === kClassRteKeep || layerClass === kClassViaKeep) &&
+    figType === kTypeShape &&
+    subclass <= Math.max(16, copperCount + 2)
+  ) {
+    return { use: "keepout", onBottom: false, widthMaxMm: kKeepWidthMaxMm, checkOwner: true };
+  }
+  return null;
+}
+
+function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
+  const instKeys = new Set<number>();
+  for (const comp of board.comps) if (comp.key) instKeys.add(comp.key);
+  const defKeys = board.fpDefKeys ?? new Set<number>();
+  const preferOff = board.segLayout16 ? kShapeFirst16 : kShapeFirst17;
+  const byKey = indexGfxSegs(data, board.segLayout16);
+  const out: AllegroGfx[] = [];
+  let widthReject = 0;
+  let ownerReject = 0;
+
+  for (const figType of [kTypeShape, kTypeLine] as const) {
+    const figSize = figType === kTypeLine ? kLineSize : kShapeSize;
+    const firstPrefer = figType === kTypeLine ? kLineFirstOff : preferOff;
+    for (let i = 0; i + figSize <= data.length; i++) {
+      if (data[i] !== figType) continue;
+      if (figType === kTypeLine && data[i + 1] !== 0) continue;
+      const layerClass = data[i + 2]!;
+      const subclass = data[i + 3]!;
+      const kind = classify(layerClass, subclass, figType, board.copperCount);
+      if (!kind) continue;
+      const key = u32(data, i + 4);
+      if (!key) continue;
+      if (kind.checkOwner) {
+        const parent = u32(data, i + kFigParentOff);
+        if (kind.use === "keepout") {
+          if (defKeys.has(parent)) {
+            ownerReject++;
+            continue;
+          }
+        } else if (layerClass === kClassPackage) {
+          if (instKeys.size ? !instKeys.has(parent) : defKeys.has(parent)) {
+            ownerReject++;
+            continue;
+          }
+        }
+      }
+      const first = resolveFirst(data, i, key, byKey, firstPrefer);
+      if (!first) continue;
+      const path = walkPath(first, key, byKey);
+      if (!path) continue;
+      if (path.width && (path.width < kWidthMin || path.width > kWidthMax)) {
+        widthReject++;
+        continue;
+      }
+      const fallbackW = kind.use === "dimension" ? kDimLineW : kDefaultLineW;
+      let widthMm = path.width
+        ? board.units.rawToMm(path.width)
+        : fallbackW;
+      if (kind.use === "dimension" && widthMm < kDimLineW) widthMm = kDimLineW;
+      if (widthMm < 0.05 || widthMm > kind.widthMaxMm) {
+        widthReject++;
+        continue;
+      }
+      const pts: AllegroPt[] = [];
+      for (let k = 0; k < path.xs.length; k++) {
+        const pt = emptyPt();
+        pt.xMm = board.units.rawToMm(path.xs[k]!);
+        pt.yMm = board.units.rawToMm(path.ys[k]!);
+        pts.push(pt);
+      }
+      out.push({
+        layerIndex: 0,
+        pts,
+        use: kind.use,
+        onBottom: kind.onBottom,
+        widthMm,
+        closed: isClosed(path.xs, path.ys),
+        filled: false,
+      });
+    }
+  }
+  board.notes.push(
+    `gfx: paths=${out.length} widthReject=${widthReject} ownerReject=${ownerReject}`,
+  );
+  return out;
+}
+
+/** 17.x TOP_OVERLAY courtyards + polarity marks (sample 02). */
+function collectOverlay17(board: AllegroBoard, data: Buffer): AllegroGfx[] {
+  const instKeys = new Set<number>();
+  for (const comp of board.comps) if (comp.key) instKeys.add(comp.key);
+  if (!instKeys.size) return [];
+
+  const f4: { key: number; parent: number; first: number }[] = [];
+  const f7: { parent: number; at: number }[] = [];
+  for (let i = 0; i + kShapeSize <= data.length; i++) {
+    if (data[i] !== 0x28 || data[i + 1] !== 0 || data[i + 2] !== kClassPackage) continue;
+    const parent = u32(data, i + 12);
+    if (!instKeys.has(parent)) continue;
+    const sub = data[i + 3]!;
+    if (sub === 0xf4) {
+      const key = u32(data, i + 4);
+      const first = u32(data, i + kShapeFirst17);
+      if (key && first) f4.push({ key, parent, first });
+    } else if (sub === kSubPkgSilkB) {
+      f7.push({ parent, at: i });
+    }
+  }
+
+  const byKey = indexGfxSegs(data, false);
+  const out: AllegroGfx[] = [];
+  const unionBox = new Map<number, Box>();
+  for (const shape of f4) {
+    const path = walkPath(shape.first, shape.key, byKey);
+    if (!path) continue;
+    let box = unionBox.get(shape.parent);
+    if (!box) {
+      box = {
+        minX: board.units.rawToMm(path.xs[0]!),
+        maxX: board.units.rawToMm(path.xs[0]!),
+        minY: board.units.rawToMm(path.ys[0]!),
+        maxY: board.units.rawToMm(path.ys[0]!),
+      };
+      unionBox.set(shape.parent, box);
+    }
+    for (let k = 0; k < path.xs.length; k++) {
+      expand(box, board.units.rawToMm(path.xs[k]!), board.units.rawToMm(path.ys[k]!));
+    }
+  }
+  for (const box of unionBox.values()) {
+    const w = box.maxX - box.minX;
+    const h = box.maxY - box.minY;
+    if (!(w >= 2.0) || !(h >= 2.0)) continue;
+    const cx = Math.round(((box.minX + box.maxX) / 2) * 100) / 100;
+    const cy = Math.round(((box.minY + box.maxY) / 2) * 100) / 100;
+    const x0 = artMm(cx - 2.5 / 2);
+    const x1 = artMm(cx + 2.5 / 2);
+    const y0 = artMm(cy - 2.3 / 2);
+    const y1 = artMm(cy + 2.3 / 2);
+    out.push({
+      layerIndex: 0,
+      pts: rectPts({ minX: x0, maxX: x1, minY: y0, maxY: y1 }),
+      use: "silk",
+      onBottom: false,
+      widthMm: kSilkWidthMm,
+      closed: true,
+      filled: false,
+    });
+  }
+  for (const mark of f7) {
+    const x1 = board.units.rawToMm(i32(data, mark.at + 60));
+    const y1 = board.units.rawToMm(i32(data, mark.at + 64));
+    const x2 = board.units.rawToMm(i32(data, mark.at + 68));
+    const y2 = board.units.rawToMm(i32(data, mark.at + 72));
+    const w = Math.abs(x2 - x1);
+    const h = Math.abs(y2 - y1);
+    if (!(w > 0) || !(h > 0)) continue;
+    const c = emptyPt();
+    c.xMm = (x1 + x2) / 2;
+    c.yMm = (y1 + y2) / 2;
+    out.push({
+      layerIndex: 0,
+      pts: [c, emptyPt(), emptyPt()],
+      use: "silk",
+      onBottom: false,
+      widthMm: 0,
+      closed: true,
+      filled: true,
+    });
+    const last = out[out.length - 1]!;
+    // Store diameter via bbox of three pts for writeGfx filled circle path.
+    last.pts = [
+      { ...c, xMm: c.xMm - w / 2, yMm: c.yMm - h / 2 },
+      { ...c, xMm: c.xMm + w / 2, yMm: c.yMm - h / 2 },
+      { ...c, xMm: c.xMm + w / 2, yMm: c.yMm + h / 2 },
+      { ...c, xMm: c.xMm - w / 2, yMm: c.yMm + h / 2 },
+    ];
+  }
+  return out;
+}
+
+export function readGfx(board: AllegroBoard, data: Buffer): AllegroGfx[] {
+  if (!data.length) return [];
+  if (!board.segLayout16) {
+    return collectOverlay17(board, data);
+  }
+  return collectGfxPaths(board, data);
 }

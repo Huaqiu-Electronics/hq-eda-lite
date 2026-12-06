@@ -3,6 +3,21 @@ import type { WriteCtx } from "./context.js";
 const kDielThickMm = 0.2;
 const kCuThickMm = 0.035;
 
+/** Match V5 AllegroStackWrite::copperFunction — Plane vs Signal by alias. */
+function copperLayerType(alias: string): "plane" | "signal" {
+  const lower = alias.toLowerCase();
+  if (
+    lower.includes("gnd") ||
+    lower.includes("pwr") ||
+    lower.includes("power") ||
+    lower.includes("plane") ||
+    lower.includes("dummy")
+  ) {
+    return "plane";
+  }
+  return "signal";
+}
+
 /** Record ETCH names in layer_stack. Copper Gerber ids still come from the skeleton. */
 export function writeStack(ctx: WriteCtx): void {
   const copper = ctx.copper;
@@ -29,7 +44,8 @@ export function writeStack(ctx: WriteCtx): void {
   };
   for (let i = 0; i < copper; i++) {
     if (i > 0) addRow(`Dielectric ${i}`, "dielectric", kDielThickMm);
-    addRow(names[i] || `Signal ${i + 1}`, "signal", kCuThickMm);
+    const name = names[i] || `Signal ${i + 1}`;
+    addRow(name, copperLayerType(name), kCuThickMm);
   }
   ctx.stats.notes.push(`叠构：写入 ${ordinal} 层 stackup。`);
 }

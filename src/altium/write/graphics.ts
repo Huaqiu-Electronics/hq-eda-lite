@@ -263,13 +263,26 @@ export function writeBoardOutline(ctx: WriteCtx, src: AltiumBoard): void {
 }
 
 function closeRing(pts: AltiumPt[]): AltiumPt[] {
+  if (pts.length < 3) return [];
   let ring = pts;
-  if (ring.length >= 2) {
-    const a = ring[0]!;
-    const b = ring[ring.length - 1]!;
-    if (Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm) < 1e-6) ring = ring.slice(0, -1);
+  const a = ring[0]!;
+  const b = ring[ring.length - 1]!;
+  // Duplicate close point: keep end-arc on the kept first vertex (segment last→first).
+  if (Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm) < 1e-6) {
+    ring = ring.slice(0, -1);
+    if (ring.length < 3) return [];
+    if (b.isArc && b.radiusMm > 0) {
+      ring[0] = {
+        ...a,
+        isArc: true,
+        cxMm: b.cxMm,
+        cyMm: b.cyMm,
+        radiusMm: b.radiusMm,
+        clockwise: b.clockwise,
+      };
+    }
   }
-  return ring.length >= 3 ? ring : [];
+  return ring;
 }
 
 function writeContourSegments(

@@ -1,4 +1,4 @@
-/** Load an Allegro `.brd` into memory DTOs. Native16 path for magic 0x00131000–0x00140000. */
+/** Load an Allegro `.brd` into memory DTOs. Native16 for 0x131000–0x140000; 17.2 for 0x140400–0x140700. */
 
 import fs from "node:fs";
 import path from "node:path";
@@ -6,6 +6,8 @@ import { u32 } from "./buf.js";
 import { readGfx } from "./gfxScan.js";
 import { readEtchLayers } from "./layers.js";
 import { NativeIndex, readObjects } from "./objects.js";
+import { readObjects17 } from "./objects17.js";
+import { readPads17 } from "./padScan17.js";
 import { createPadReader, readPins } from "./padScan.js";
 import { readPours } from "./polyScan.js";
 import { readStringTable } from "./strings.js";
@@ -99,25 +101,39 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     gfx: [],
     notes,
   };
-  if (!(masked >= 0x00131000 && masked < 0x00140000)) {
+  const native16 = masked >= 0x00131000 && masked < 0x00140000;
+  const allegro17 = masked >= 0x00140400 && masked <= 0x00140700;
+  if (!native16 && !allegro17) {
     throw new AllegroImportError(
-      `本轮仅实现 Native16（magic 0x131000–0x140000），当前 0x${masked.toString(16)}`,
+      `未支持的 Allegro magic 0x${masked.toString(16)}（需 Native16 或 17.2 0x140400–0x140700）`,
     );
   }
-  const index = new NativeIndex(data, names, objectStart);
-  const objects = readObjects(index, units);
-  board.nets = objects.nets;
-  board.comps = objects.comps;
-  board.fpDefKeys = objects.fpDefKeys;
-  board.notes.push(objects.note);
-  readTracks(board, data, objectStart);
-  const reader = createPadReader(index, units);
-  board.pads = readPins(index, board, reader);
-  board.vias = readVias(index, board, reader);
-  board.pours = readPours();
-  board.gfx = readGfx();
+  if (native16) {
+    const index = new NativeIndex(data, names, objectStart);
+    const objects = readObjects(index, units);
+    board.nets = objects.nets;
+    board.comps = objects.comps;
+    board.fpDefKeys = objects.fpDefKeys;
+    board.notes.push(objects.note);
+    readTracks(board, data, objectStart);
+    const reader = createPadReader(index, units);
+    board.pads = readPins(index, board, reader);
+    board.vias = readVias(index, board, reader, data);
+    board.pours = readPours(board, data);
+  } else {
+    const objects = readObjects17(data, objectStart, names, units);
+    board.nets = objects.nets;
+    board.comps = objects.comps;
+    board.fpDefKeys = objects.fpDefKeys;
+    board.notes.push(objects.note);
+    readTracks(board, data, objectStart);
+    readPads17(board, data, names);
+    board.vias = readVias(null, board, null, data);
+    readPours(board, data);
+  }
+  board.gfx = readGfx(board, data);
   board.notes.push(
-    `strings=${names.size} nets=${board.nets.length} comps=${board.comps.length} segs=${board.segs.length} vias=${board.vias.length} pads=${board.pads.length} pours=${board.pours.length} copper=${board.copperCount} units=${units.unitName()}/${units.unitsDiv}`,
+    `strings=${names.size} nets=${board.nets.length} comps=${board.comps.length} segs=${board.segs.length} vias=${board.vias.length} pads=${board.pads.length} pours=${board.pours.length} gfx=${board.gfx.length} copper=${board.copperCount} units=${units.unitName()}/${units.unitsDiv}`,
   );
   return board;
 }

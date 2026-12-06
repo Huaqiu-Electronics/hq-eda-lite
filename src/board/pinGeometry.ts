@@ -204,24 +204,30 @@ export function pinGeometry(project: Project) {
         };
       });
       if (!pads.length) {
+        // Allegro null padstacks omit pad_geometry. Do NOT invent a 0.5 mm flash
+        // (`Number(0)||0.5` used to XOR ~7 mm² on sample 02 TOP vs Cadence gold).
         let raw: { widthMm?: number; heightMm?: number; shape?: string } = {};
         try {
           raw = JSON.parse(def?.raw_pin_obj || "{}") || {};
         } catch {}
-        pads.push({
-          layer: pin.layer_from_id,
-          x,
-          y,
-          w: (Number(raw.widthMm) || 0.5) * 1e6,
-          h: (Number(raw.heightMm) || Number(raw.widthMm) || 0.5) * 1e6,
-          angle,
-          shape: normalizePadShape(raw.shape),
-          radius: 0,
-          outline: undefined,
-          customMerged: false,
-          customPts: undefined,
-          customAnchor: undefined,
-        });
+        const wMm = Number(raw.widthMm);
+        const hMm = Number(raw.heightMm) || wMm;
+        if (Number.isFinite(wMm) && wMm > 0 && Number.isFinite(hMm) && hMm > 0) {
+          pads.push({
+            layer: pin.layer_from_id,
+            x,
+            y,
+            w: wMm * 1e6,
+            h: hMm * 1e6,
+            angle,
+            shape: normalizePadShape(raw.shape),
+            radius: 0,
+            outline: undefined,
+            customMerged: false,
+            customPts: undefined,
+            customAnchor: undefined,
+          });
+        }
       }
       const mech =
         Number(def?.is_mechanical) === 1 || Number(pin.is_mechanical) === 1;

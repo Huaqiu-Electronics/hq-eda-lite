@@ -36,6 +36,20 @@ function readPadName(payload: Buffer): string {
   return payload.toString("latin1");
 }
 
+/**
+ * Pads6 subs[5] may carry HOLETYPE=2 + HOLEWIDTH (slot length, AU).
+ * Pattern seen on AD001 P6: `… 00 02 <i32 AU slotLen>`.
+ */
+function readPadSlotLenMm(sub5: Buffer, drillMm: number): number {
+  if (sub5.length < 5 || drillMm <= 1e-9) return 0;
+  for (let i = 1; i + 4 < sub5.length; i++) {
+    if (sub5[i] !== 2 || sub5[i - 1] !== 0) continue;
+    const slot = auToMm(rdI32(sub5, i + 1));
+    if (slot > drillMm + 0.05 && slot < 50) return slot;
+  }
+  return 0;
+}
+
 export function appendAltiumArc(
   cx: number,
   cy: number,
@@ -172,13 +186,25 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
       bad++;
       continue;
     }
+    const topX = auToMm(rdI32(body, 21));
+    const topY = auToMm(rdI32(body, 25));
+    const midX = body.length >= 37 ? auToMm(rdI32(body, 29)) : 0;
+    const midY = body.length >= 41 ? auToMm(rdI32(body, 33)) : 0;
+    const botX = body.length >= 45 ? auToMm(rdI32(body, 37)) : 0;
+    const botY = body.length >= 45 ? auToMm(rdI32(body, 41)) : 0;
     const pad: AltiumPad = {
       name: readPadName(subs[0]!).trim(),
       altiumLayer: body[0]!,
       xMm: auToMm(rdI32(body, 13)),
       yMm: auToMm(rdI32(body, 17)),
-      sizeXMm: auToMm(rdI32(body, 21)),
-      sizeYMm: auToMm(rdI32(body, 25)),
+      sizeXMm: topX,
+      sizeYMm: topY,
+      sizeTopXMm: topX,
+      sizeTopYMm: topY,
+      sizeMidXMm: midX,
+      sizeMidYMm: midY,
+      sizeBotXMm: botX,
+      sizeBotYMm: botY,
       drillMm: auToMm(rdI32(body, 45)),
       slotLenMm: 0,
       angleDeg: 0,
@@ -188,21 +214,57 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
       netName: "",
       thruHole: false,
       isCircle: false,
+      isOval: false,
       cornerRMm: 0,
+      shapeTop: body.length >= 50 ? body[49]! : 2,
+      shapeMid: body.length >= 51 ? body[50]! : body.length >= 50 ? body[49]! : 2,
+      shapeBot: body.length >= 52 ? body[51]! : body.length >= 50 ? body[49]! : 2,
+      holeOnlyPad: false,
     };
     const net = rd16(body, 3);
     const comp = rd16(body, 7);
     if (body.length >= 60) pad.angleDeg = body.readDoubleLE(52);
+    // body@86 i32 AU：锡膏手动外扩（AD001 PP* 测试点为 −padSize → 无锡膏）；0 表示跟规则。
+    if (body.length >= 90) {
+      const pasteMan = auToMm(rdI32(body, 86));
+      if (Math.abs(pasteMan) > 1e-9) pad.pasteExpMm = pasteMan;
+    }
     pad.thruHole = pad.altiumLayer === kLayerMulti || pad.drillMm > 1e-6;
     pad.compIndex = comp === kCompNone ? -1 : comp;
     if (net !== kNetNone && net < netNames.length) pad.netName = netNames[net]!;
-    if (pad.sizeXMm <= 0 && pad.sizeYMm <= 0) {
+    pad.slotLenMm = readPadSlotLenMm(subs[5]!, pad.drillMm);
+
+    const hasTop = topX > 1e-9 || topY > 1e-9;
+    const hasMid = midX > 1e-9 || midY > 1e-9;
+    const hasBot = botX > 1e-9 || botY > 1e-9;
+    // 主尺寸：top > mid > bot；全 0 则按孔/槽补齐（仅阻焊）。
+    if (hasTop) {
+      pad.sizeXMm = topX > 1e-9 ? topX : topY;
+      pad.sizeYMm = topY > 1e-9 ? topY : topX;
+    } else if (hasMid) {
+      pad.sizeXMm = midX > 1e-9 ? midX : midY;
+      pad.sizeYMm = midY > 1e-9 ? midY : midX;
+    } else if (hasBot) {
+      pad.sizeXMm = botX > 1e-9 ? botX : botY;
+      pad.sizeYMm = botY > 1e-9 ? botY : botX;
+    } else if (pad.drillMm > 1e-6) {
+      pad.holeOnlyPad = true;
+      if (pad.slotLenMm > 1e-9) {
+        // 槽孔：长轴=HOLEWIDTH，短轴=HOLESIZE；配合 Pads6 angle 对齐金标 O（AD001 P6）。
+        pad.sizeXMm = pad.slotLenMm;
+        pad.sizeYMm = pad.drillMm;
+      } else {
+        pad.sizeXMm = pad.drillMm;
+        pad.sizeYMm = pad.drillMm;
+      }
+    } else {
       pad.sizeXMm = 0.5;
       pad.sizeYMm = 0.5;
     }
     if (pad.sizeYMm <= 0) pad.sizeYMm = pad.sizeXMm;
     if (pad.sizeXMm <= 0) pad.sizeXMm = pad.sizeYMm;
-    if (body.length >= 50 && body[49] === 1) applyRoundShape(pad);
+    // 主外形跟 Top shape；Mid/Bot 在 write 时按层单独套用（金标 In* 常 ROUND、Top/Bot 矩形）。
+    if (pad.shapeTop === 1) applyRoundShape(pad);
     if (!pad.name) pad.name = `P${pads.length + 1}`;
     pads.push(pad);
   }
@@ -428,7 +490,8 @@ export function parseAltiumTexts(
     if (text.invertedRect) text.inverted = true;
     if (body.length >= 230) {
       const kBc = 137;
-      text.barcode.present = true;
+      // body@137 起是扩展块（含 fontType）；仅 fontType=Barcode 才标 present。
+      text.fmt.fontType = body[kBc + 23]!;
       text.barcode.fullWMm = auToMm(rdI32(body, kBc));
       text.barcode.fullHMm = auToMm(rdI32(body, kBc + 4));
       text.barcode.marginXMm = auToMm(rdI32(body, kBc + 8));
@@ -437,11 +500,11 @@ export function parseAltiumTexts(
       text.barcode.kind = body[kBc + 20]!;
       text.barcode.renderMode = body[kBc + 21]!;
       text.barcode.inverted = body[kBc + 22]! !== 0;
-      text.fmt.fontType = body[kBc + 23]!;
       if (body.length >= kBc + 88) {
         text.barcode.fontName = utf16leString(body, kBc + 24, 32).trim();
       }
-      if (text.fmt.fontType === AltiumFontType.Barcode && text.barcode.fontName) {
+      text.barcode.present = text.fmt.fontType === AltiumFontType.Barcode;
+      if (text.barcode.present && text.barcode.fontName) {
         text.fontFamily = text.barcode.fontName;
       }
       normalizeAltiumFontFamily(text);

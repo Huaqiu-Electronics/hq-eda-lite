@@ -53,8 +53,16 @@ export interface AltiumPad {
   name: string;
   xMm: number;
   yMm: number;
+  /** 主尺寸（mask/兼容）：优先 top，否则 mid/bot */
   sizeXMm: number;
   sizeYMm: number;
+  /** Pads6 body@21/25 / @29/33 / @37/41 — Top / Mid / Bottom */
+  sizeTopXMm: number;
+  sizeTopYMm: number;
+  sizeMidXMm: number;
+  sizeMidYMm: number;
+  sizeBotXMm: number;
+  sizeBotYMm: number;
   drillMm: number;
   slotLenMm: number;
   angleDeg: number;
@@ -65,17 +73,38 @@ export interface AltiumPad {
   netName: string;
   thruHole: boolean;
   isCircle: boolean;
+  /** Pads6 ROUND 且宽高不等 → 胶囊/obround（金标常 %ADD…O,%） */
+  isOval: boolean;
   cornerRMm: number;
+  /** Pads6 body[49]/[50]/[51]：1=ROUND 2=矩形 3=八边形 */
+  shapeTop: number;
+  shapeMid: number;
+  shapeBot: number;
+  /**
+   * 各层铜尺寸均为 0，外形由钻孔/槽孔补齐：只出阻焊+钻孔
+   * （AD001 安装孔 / P6 槽孔金标 Cu 无 flash）。
+   */
+  holeOnlyPad: boolean;
+}
+
+/** Map Pads6 shape byte + size → circle/oval flags for one layer. */
+export function shapeFlagsFor(
+  shape: number,
+  sizeXMm: number,
+  sizeYMm: number,
+): { isCircle: boolean; isOval: boolean } {
+  if (shape === 1) {
+    if (Math.abs(sizeXMm - sizeYMm) < 1e-4) return { isCircle: true, isOval: false };
+    return { isCircle: false, isOval: true };
+  }
+  return { isCircle: false, isOval: false };
 }
 
 export function applyRoundShape(pad: AltiumPad): void {
-  if (Math.abs(pad.sizeXMm - pad.sizeYMm) < 1e-4) {
-    pad.isCircle = true;
-    pad.cornerRMm = 0;
-    return;
-  }
-  pad.isCircle = false;
-  pad.cornerRMm = 0.5 * Math.min(pad.sizeXMm, pad.sizeYMm);
+  const flags = shapeFlagsFor(1, pad.sizeXMm, pad.sizeYMm);
+  pad.isCircle = flags.isCircle;
+  pad.isOval = flags.isOval;
+  pad.cornerRMm = 0;
 }
 
 export interface AltiumArc {

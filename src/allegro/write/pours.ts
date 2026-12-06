@@ -1,0 +1,154 @@
+import { copperLayerId, mmToStore } from "../layers.js";
+import type { AllegroPt } from "../types.js";
+import { TableId, resolveNetName, type WriteCtx } from "./context.js";
+
+const kDupMm = 1e-4;
+
+/** Peel a duplicate close point and keep the arc that arrives back at the start. */
+function writeRingSegments(ctx: WriteCtx, ring: AllegroPt[], contourId: string): void {
+  if (ring.length < 3) return;
+  let last = ring.length - 1;
+  let closeEdge: AllegroPt | null = null;
+  const head = ring[0]!;
+  const tail = ring[last]!;
+  if (Math.abs(head.xMm - tail.xMm) < kDupMm && Math.abs(head.yMm - tail.yMm) < kDupMm) {
+    closeEdge = tail;
+    last--;
+  }
+  const count = last + 1;
+  if (count < 3) return;
+  for (let i = 0; i < count; i++) {
+    const a = ring[i]!;
+    const end = i + 1 < count ? ring[i + 1]! : head;
+    const edge = i + 1 < count ? ring[i + 1]! : (closeEdge ?? head);
+    const id = ctx.edit.nextId("copper_pour_segment", TableId.CopperPourSegment);
+    const row: Record<string, string> = {
+      id,
+      contour_id: contourId,
+      seq_no: String(i),
+      segment_type: "1",
+      x1: String(mmToStore(a.xMm)),
+      y1: String(mmToStore(a.yMm)),
+      x2: String(mmToStore(end.xMm)),
+      y2: String(mmToStore(end.yMm)),
+    };
+    if (edge.isArc && edge.radiusMm > 0) {
+      row.segment_type = "2";
+      row.cx = String(mmToStore(edge.cxMm));
+      row.cy = String(mmToStore(edge.cyMm));
+      row.radius = String(mmToStore(edge.radiusMm));
+      row.clockwise = edge.clockwise ? "1" : "0";
+    }
+    ctx.edit.table("copper_pour_segment").add(row);
+  }
+}
+
+function writeRegion(
+  ctx: WriteCtx,
+  pourNode: string,
+  regionId: string,
+  outline: AllegroPt[],
+  holes: AllegroPt[][],
+): void {
+  const contourId = ctx.edit.nextId("copper_pour_contour", TableId.CopperPourContour);
+  ctx.edit.table("copper_pour_contour").add({
+    id: contourId,
+    region_id: regionId,
+    contour_type: "1",
+    seq_no: "0",
+    is_closed: "1",
+  });
+  ctx.edit.addNode(contourId, pourNode);
+  writeRingSegments(ctx, outline, contourId);
+  let holeSeq = 0;
+  for (const hole of holes) {
+    if (hole.length < 3) continue;
+    holeSeq++;
+    const holeId = ctx.edit.nextId("copper_pour_contour", TableId.CopperPourContour);
+    ctx.edit.table("copper_pour_contour").add({
+      id: holeId,
+      region_id: regionId,
+      contour_type: "2",
+      seq_no: String(holeSeq),
+      is_closed: "1",
+    });
+    ctx.edit.addNode(holeId, pourNode);
+    writeRingSegments(ctx, hole, holeId);
+  }
+}
+
+function addGeom(
+  ctx: WriteCtx,
+  pourNode: string,
+  pourId: string,
+  role: "BASE" | "ACTUAL",
+  outline: AllegroPt[],
+  holes: AllegroPt[][],
+): void {
+  const geomId = ctx.edit.nextId("copper_pour_geometry", TableId.CopperPourGeometry);
+  ctx.edit.table("copper_pour_geometry").add({
+    id: geomId,
+    pour_id: pourId,
+    geom_role: role,
+    fill_state: "2",
+    origin: "allegro",
+  });
+  ctx.edit.addNode(geomId, pourNode);
+  const regionId = ctx.edit.nextId("copper_pour_region", TableId.CopperPourRegion);
+  ctx.edit.table("copper_pour_region").add({
+    id: regionId,
+    seq_no: "0",
+    geometry_id: geomId,
+  });
+  ctx.edit.addNode(regionId, pourNode);
+  writeRegion(ctx, pourNode, regionId, outline, holes);
+}
+
+export function writePours(ctx: WriteCtx): void {
+  const { src: board, edit, copper, nets, stats } = ctx;
+  let pourWritten = 0;
+
+  for (let i = 0; i < board.pours.length; i++) {
+    const pour = board.pours[i]!;
+    if (pour.pts.length < 3 || pour.layerIndex < 0 || pour.layerIndex >= copper) continue;
+    const layerId = copperLayerId(pour.layerIndex, copper);
+    if (layerId < 0) continue;
+    const net = resolveNetName(nets, pour.netName);
+    let minX = pour.pts[0]!.xMm;
+    let minY = pour.pts[0]!.yMm;
+    let maxX = minX;
+    let maxY = minY;
+    for (const p of pour.pts) {
+      minX = Math.min(minX, p.xMm);
+      minY = Math.min(minY, p.yMm);
+      maxX = Math.max(maxX, p.xMm);
+      maxY = Math.max(maxY, p.yMm);
+    }
+    const pourId = edit.nextId("copper_pour", TableId.CopperPour);
+    edit.table("copper_pour").add({
+      id: pourId,
+      obj_type: "2",
+      shape_type: "3",
+      figure_name: `al_pour_${pourWritten}`,
+      geometry_type: "4",
+      layer_id: String(layerId),
+      is_filled: "1",
+      width_mm: String(mmToStore(maxX - minX)),
+      height_mm: String(mmToStore(maxY - minY)),
+      raw_geom_json: "",
+      net_id: net.id > 0 ? String(net.id) : "",
+      min_x: String(mmToStore(minX)),
+      min_y: String(mmToStore(minY)),
+      max_x: String(mmToStore(maxX)),
+      max_y: String(mmToStore(maxY)),
+    });
+    const pourNode = edit.addNode(pourId);
+    const holes = pour.holes ?? [];
+    addGeom(ctx, pourNode, pourId, "BASE", pour.pts, holes);
+    addGeom(ctx, pourNode, pourId, "ACTUAL", pour.pts, holes);
+    pourWritten++;
+  }
+
+  stats.pourWritten = pourWritten;
+  stats.notes.push(`铜区 pours: ${pourWritten}`);
+}

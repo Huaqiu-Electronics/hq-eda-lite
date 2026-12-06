@@ -2,9 +2,19 @@
 
 import type { NativeIndex } from "./objects.js";
 import type { PadReader } from "./padScan.js";
+import { readVias17 } from "./viaScan17.js";
 import { AllegroImportError, type AllegroBoard, type AllegroVia } from "./types.js";
 
-export function readVias(index: NativeIndex, board: AllegroBoard, reader: PadReader): AllegroVia[] {
+export function readVias(
+  index: NativeIndex | null,
+  board: AllegroBoard,
+  reader: PadReader | null,
+  data?: Buffer,
+): AllegroVia[] {
+  if (!board.segLayout16 && data) {
+    return readVias17(board, data);
+  }
+  if (!index || !reader) return [];
   const viaRecs = index.records.get(0x33);
   const keys = viaRecs ? [...viaRecs.keys()].sort((a, b) => a - b) : [];
   const vias: AllegroVia[] = [];
@@ -31,6 +41,7 @@ export function readVias(index: NativeIndex, board: AllegroBoard, reader: PadRea
       netName: index.netName(branch),
       layerFromIndex: -1,
       layerToIndex: -1,
+      layerGeometries: [],
     };
     let geom;
     try {
@@ -44,7 +55,10 @@ export function readVias(index: NativeIndex, board: AllegroBoard, reader: PadRea
     const stackAt = index.find(0x1c, via.padKey);
     via.stackName = stackAt < 0 ? "" : (index.names.get(index.word(stackAt + 12)) ?? "");
     for (const layer of geom.layers) {
-      if (layer.layerIndex < 0) continue;
+      if (layer.layerIndex < 0) {
+        via.layerGeometries.push(layer);
+        continue;
+      }
       if (via.layerFromIndex < 0) via.layerFromIndex = layer.layerIndex;
       via.layerToIndex = layer.layerIndex;
     }

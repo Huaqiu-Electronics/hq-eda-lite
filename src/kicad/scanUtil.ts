@@ -78,6 +78,13 @@ export function readWidth(parent: KicadNode, fallback: number): number {
   return fallback;
 }
 
+/** `(stroke (type dash|dot|…))`；无 type 时返回空串（按实线）。 */
+export function readStrokeType(parent: KicadNode): string {
+  const stroke = child(parent, "stroke");
+  if (!stroke) return "";
+  return prop1(stroke, "type").trim().toLowerCase();
+}
+
 /**
  * Circle through three points. Returns undefined when points are collinear
  * (including the start≈end full-circle case — use diameter fallback there).

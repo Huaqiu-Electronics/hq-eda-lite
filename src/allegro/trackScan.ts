@@ -7,6 +7,7 @@ import { readArcTriple, u32 } from "./buf.js";
 import type { AllegroBoard, AllegroSeg } from "./types.js";
 import { AllegroImportError } from "./types.js";
 import type { AllegroUnits } from "./units.js";
+import { readTracks17 } from "./trackScan17.js";
 
 class TrackIndex {
   readonly records = new Map<number, number[]>();
@@ -108,6 +109,10 @@ function blankSeg(): AllegroSeg {
 
 /** Replace board.segs with chain-proven tracks and ETCH lines. Throws on a broken chain. */
 export function readTracks(board: AllegroBoard, data: Buffer, objectStart: number): void {
+  if (!board.segLayout16) {
+    readTracks17(board, data);
+    return;
+  }
   const index = new TrackIndex(data, objectStart);
   const paths = new Map<number, string>();
   for (const net of board.nets) {

@@ -46,6 +46,8 @@ export type KicadLine = {
   x2Mm: number;
   y2Mm: number;
   widthMm: number;
+  /** `(stroke (type …))`：solid/dash/dot/dash_dot/dash_dot_dot；空=实线。 */
+  strokeType?: string;
   layer: string;
   ownerRef: string;
 };
@@ -190,6 +192,8 @@ export type KicadZoneFill = { layer: string; pts: KicadPt[] };
 export type KicadPoly = {
   pts: KicadPt[];
   widthMm: number;
+  /** `(stroke (type …))`；虚线描边在 write 侧展开为短实线段。 */
+  strokeType?: string;
   filled: boolean;
   layer: string;
   ownerRef: string;
@@ -274,6 +278,10 @@ export type KicadSetupDef = {
   plotReference: boolean;
   /** pcbplotparams.plotvalue（缺省 true） */
   plotValue: boolean;
+  /** pcbplotparams.dashed_line_dash_ratio（ISO 128-2 默认 12） */
+  dashLengthRatio: number;
+  /** pcbplotparams.dashed_line_gap_ratio（ISO 128-2 默认 3） */
+  gapLengthRatio: number;
   trackWidths: number[];
   viaSizes: KicadViaSize[];
   microViaSizes: KicadViaSize[];
@@ -359,6 +367,8 @@ export function emptySetup(): KicadSetupDef {
     solderPasteRatio: 0,
     plotReference: true,
     plotValue: true,
+    dashLengthRatio: 12,
+    gapLengthRatio: 3,
     trackWidths: [],
     viaSizes: [],
     microViaSizes: [],

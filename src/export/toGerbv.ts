@@ -214,6 +214,14 @@ function layerFileName(
   const safe = String(name || "L" + lid).replace(/[^\w.-]+/g, "_");
   if (kind === "outline") return "BoardOutline.GKO";
   if (kind === "silk") return lid === 1005 ? "SilkBottom.GBO" : "SilkTop.GTO";
+  if (lid === 1000) return "Soldermask_Top.GBR";
+  if (lid === 1001) return "Soldermask_Bottom.GBR";
+  if (lid === 1002) return "Pastemask_Top.GBR";
+  if (lid === 1003) return "Pastemask_Bottom.GBR";
+  if (lid === 2002) return "Assembly_Top.GBR";
+  if (lid === 2003) return "Assembly_Bottom.GBR";
+  if (lid === 6000) return "Dimension_Top.GBR";
+  if (lid === 9100 || /^solderpad/i.test(safe)) return "SolderPad_Top.GBR";
   if (kind === "copper") {
     const key = normalizeCopperLayerId(lid);
     const idx = copperOrder.indexOf(key);
@@ -630,6 +638,24 @@ function isHoleContour(contourType: number): boolean {
 }
 
 /**
+ * 是否 KiCad 导入工程：图元名 / 叠构模板带 `kicad_`（Lite zone、V5 outline 等）。
+ * 用于关闭 Allegro plane 片膜焊盘网过滤（KiCad power 层仍为正片全 flash）。
+ */
+function projectLooksLikeKicad(proj: ProjectTables): boolean {
+  for (const row of proj.rows("layer_stack_template")) {
+    if (String(row.template_key || "").toLowerCase().includes("kicad")) return true;
+  }
+  for (const table of ["area_figure", "copper_pour", "graphic_label"] as const) {
+    for (const row of proj.rows(table)) {
+      const name = String(row.figure_name || row.label_name || row.text || "");
+      if (name.toLowerCase().includes("kicad_")) return true;
+      if (String(row.origin || "").toLowerCase() === "kicad") return true;
+    }
+  }
+  return false;
+}
+
+/**
  * 工程表 → 各层 gerbv image（坐标 mm）。
  *
  * 铺铜 / 图形 / FreePoly pad 只走 copper_pour_*、area_figure_*、pad_geometry_contour*
@@ -664,6 +690,53 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       }
     }
   }
+  // Allegro plane films: dark pour → clear antipad (VOID/flash) → dark PIN/VIA
+  // island. Pour runs first; pad/via dark flashes must still paint on planes.
+  // KiCad power 层虽可标 Plane，Gerber 仍是正片铜+全量焊盘 flash（非 Cadence 按网过滤）。
+  // 011 V5：In4/In6 function=Plane → 仅 pour 同网留 D03，其余焊盘全丢 → sig≈90。
+  const fromKicad = projectLooksLikeKicad(proj);
+  const planeAlias = (name: string) => {
+    const lower = name.toLowerCase();
+    return (
+      lower.includes("gnd") ||
+      lower.includes("pwr") ||
+      lower.includes("power") ||
+      lower.includes("plane") ||
+      lower.includes("dummy")
+    );
+  };
+  const planeLayerIds = new Set<number>();
+  const copperLids = [...meta.entries()]
+    .filter(([, m]) => m.conductor)
+    .sort((a, b) => a[0] - b[0])
+    .map(([lid]) => lid);
+  let cuStack = 0;
+  for (const row of proj.rows("layer_stack")) {
+    const typ = String(row.layer_type || "").toLowerCase();
+    const func = String(row.function_name || "").toLowerCase();
+    // Copper stack rows: signal/plane (lite) or Conductor + Signal/Plane (V5).
+    const isCopperRow =
+      typ === "signal" ||
+      typ === "plane" ||
+      typ === "conductor" ||
+      func === "signal" ||
+      func === "plane";
+    if (!isCopperRow) continue;
+    const alias = String(row.layer_name || "").trim();
+    const lid = copperLids[cuStack++];
+    if (lid == null) break;
+    if (alias) {
+      const m = meta.get(lid);
+      if (m) m.alias = alias;
+    }
+    // KiCad：勿把 power/Plane 纳入 Allegro plane 焊盘网过滤。
+    if (
+      !fromKicad &&
+      (typ === "plane" || func === "plane" || planeAlias(alias))
+    ) {
+      planeLayerIds.add(lid);
+    }
+  }
 
   const plotOrigin = plotOriginFromKicad(proj);
   const imageOpts = {
@@ -694,11 +767,31 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   // %LPC*% 挖孔会清掉已画铜；KiCad zone 是后置正极性填充，不伤 trace。
   // —— copper_pour：外环 DARK + 孔 CLEAR；边含弧/贝塞尔 ——
   const pourLayer = new Map<string, number>();
+  // Plane dark islands: only pads/vias whose net is in that layer's pour net set
+  // (Cadence: GND refills same-net flashes; PWR stays mostly clear antipads).
+  const pourNetsByLayer = new Map<number, Set<string>>();
   for (const row of proj.rows("copper_pour")) {
     const id = String(row.id || "").trim();
     if (!id || id === "0") continue;
-    pourLayer.set(id, cellInt(row, "layer_id"));
+    const lid = cellInt(row, "layer_id");
+    pourLayer.set(id, lid);
+    const net = String(row.net_id ?? "").trim();
+    if (!net) continue;
+    let nets = pourNetsByLayer.get(lid);
+    if (!nets) {
+      nets = new Set();
+      pourNetsByLayer.set(lid, nets);
+    }
+    nets.add(net);
   }
+  const planeAllowsDarkNet = (lid: number, netId: string): boolean => {
+    if (!planeLayerIds.has(lid)) return true;
+    const nets = pourNetsByLayer.get(lid);
+    if (!nets || nets.size === 0) return true;
+    const n = String(netId ?? "").trim();
+    if (!n) return false;
+    return nets.has(n);
+  };
   const geomLayer = new Map<string, number>();
   const geomPour = new Map<string, string>();
   const actualGeom = new Set<string>();
@@ -803,6 +896,54 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     prepared.push({ rid, lid, outers, holes });
   }
 
+  // Inner-layer via antipads: KiCad zone VOIDs already clear (see viaInsidePourHole).
+  const outerCopper = new Set<number>();
+  if (copperLids.length >= 1) outerCopper.add(copperLids[0]!);
+  if (copperLids.length >= 2) outerCopper.add(copperLids[copperLids.length - 1]!);
+  const pourHolesByLayer = new Map<number, Array<{ x: number; y: number; r2: number }>>();
+  const addHoleCenter = (lid: number, segs: SegInput[]) => {
+    if (outerCopper.has(lid) || segs.length < 1) return;
+    let minX = Infinity,
+      minY = Infinity,
+      maxX = -Infinity,
+      maxY = -Infinity;
+    for (const s of segs) {
+      minX = Math.min(minX, s.x1, s.x2);
+      minY = Math.min(minY, s.y1, s.y2);
+      maxX = Math.max(maxX, s.x1, s.x2);
+      maxY = Math.max(maxY, s.y1, s.y2);
+    }
+    if (!Number.isFinite(minX)) return;
+    // SegInput stores DBU; via flash centers are mm.
+    const cx = mm(0.5 * (minX + maxX));
+    const cy = mm(0.5 * (minY + maxY));
+    const rad = mm(0.5 * Math.max(maxX - minX, maxY - minY));
+    if (!(rad > 0)) return;
+    let list = pourHolesByLayer.get(lid);
+    if (!list) {
+      list = [];
+      pourHolesByLayer.set(lid, list);
+    }
+    list.push({ x: cx, y: cy, r2: (rad * 0.9) ** 2 });
+  };
+  for (const p of prepared) {
+    for (const hs of p.holes) addHoleCenter(p.lid, hs);
+  }
+  const viaInsidePourHole = (lid: number, xMm: number, yMm: number): boolean => {
+    // KiCad only: zone VOIDs already clear the antipad; re-flashing the via ring
+    // recreates copper (sample 03 SIG). Allegro/Altium gold still D03 via pads on
+    // signal pour layers after LPC — do not skip.
+    if (!fromKicad) return false;
+    const list = pourHolesByLayer.get(lid);
+    if (!list) return false;
+    for (const h of list) {
+      const dx = xMm - h.x;
+      const dy = yMm - h.y;
+      if (dx * dx + dy * dy <= h.r2) return true;
+    }
+    return false;
+  };
+
   // 铺铜只消费 copper_pour_* 表段；禁止 sibling filled_polygon / raw_geom_json 旁路。
   prepared.sort((a, b) => {
     // 带孔主铺铜先画；其后同层其它带孔岛再 LPD 盖上（避免大铺铜 %LPC*% 清掉先画的邻网铜）。
@@ -828,11 +969,85 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     };
     return areaApprox(b) - areaApprox(a);
   });
+  /**
+   * Plane antipads: Cadence flashes CLEAR circles/obrounds; LPC chord rings XOR.
+   * Tessellate the hole sweep (not endpoint-only / full-circle union) for AABB.
+   */
+  const planeFlashFromHole = (
+    segs: SegInput[],
+  ): { x: number; y: number; w: number; h: number } | null => {
+    if (segs.length < 3) return null;
+    const arcN = segs.filter((s) => (s.st | 0) === 2 && Number(s.rad) > 0).length;
+    // Native16 via antipads are typically 3–4 arc rings; keep complex cutouts as LPC.
+    if (arcN < 3 || segs.length > 12) return null;
+    const poly = chainSegments(segs);
+    if (poly.xs.length < 8) return null;
+    let minX = Infinity,
+      minY = Infinity,
+      maxX = -Infinity,
+      maxY = -Infinity;
+    for (let i = 0; i < poly.xs.length; i++) {
+      minX = Math.min(minX, poly.xs[i]!);
+      maxX = Math.max(maxX, poly.xs[i]!);
+      minY = Math.min(minY, poly.ys[i]!);
+      maxY = Math.max(maxY, poly.ys[i]!);
+    }
+    const w = maxX - minX;
+    const h = maxY - minY;
+    // DBU threshold ≈ 0.05 mm
+    if (!(w > 50) || !(h > 50)) return null;
+    const wMm = mm(w);
+    const hMm = mm(h);
+    // Cadence plane antipads ≈ 0.5–2.0 mm circles. Large SHAPE voids / oblong
+    // cutouts must stay LPC or clear-flash XOR balloons (sample 03 GND/PWR).
+    if (wMm > 2.2 || hMm > 2.2) return null;
+    if (Math.abs(wMm - hMm) > 0.05) return null;
+    return {
+      x: mm(0.5 * (minX + maxX)),
+      y: mm(0.5 * (minY + maxY)),
+      w: wMm,
+      h: hMm,
+    };
+  };
+
   for (const { rid, lid, outers, holes } of prepared) {
     const img = ensure(lid);
-    fillRegionWithHoleSegs(img, outers[0], holes, false);
+    const polyHoles: SegInput[][] = [];
+    const clearFlashes: Array<{ x: number; y: number; w: number; h: number }> = [];
+    // Cadence: circular via/pad antipads → CLEAR flash; complex voids stay LPC.
+    // Applies on plane and signal pour layers (gold SIG1/TOP also D03 clear).
+    for (const hs of holes) {
+      const flash = planeFlashFromHole(hs);
+      if (flash) clearFlashes.push(flash);
+      else polyHoles.push(hs);
+    }
+    // Dark pour first; CLEAR flashes after so they punch the plane.
+    fillRegionWithHoleSegs(img, outers[0], polyHoles, false);
     for (let i = 1; i < outers.length; i++) {
       fillRegionWithHoleSegs(img, outers[i], [], false);
+    }
+    for (const flash of clearFlashes) {
+      if (Math.abs(flash.w - flash.h) <= 0.03) {
+        img.addFlashCircle(flash.x, flash.y, 0.5 * (flash.w + flash.h), true);
+      } else if (typeof (img as { addFlashObround?: Function }).addFlashObround === "function") {
+        (img as { addFlashObround: Function }).addFlashObround(
+          flash.x,
+          flash.y,
+          flash.w,
+          flash.h,
+          true,
+        );
+      } else if (typeof (img as { addFlashRect?: Function }).addFlashRect === "function") {
+        (img as { addFlashRect: Function }).addFlashRect(
+          flash.x,
+          flash.y,
+          flash.w,
+          flash.h,
+          true,
+        );
+      } else {
+        // No oval/rect clear API — leave as missing (should not happen with js-gerbv).
+      }
     }
     emittedRegions.add(rid);
     pourFillN++;
@@ -1170,6 +1385,54 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
       .filter((r) => String(r.padstack_name || "").toLowerCase().startsWith("ad_"))
       .map((r) => String(r.id)),
   );
+  // 走线端点（供 via remove_unused 与 Altium mid-smaller unused-pad 共用）。
+  const traceEndsByLayer = new Map<
+    string,
+    Array<{ x: number; y: number; net: string }>
+  >();
+  for (const row of proj.rows("trace_segment")) {
+    const layer = normalizeCopperLayerId(row.layer_id);
+    let list = traceEndsByLayer.get(layer);
+    if (!list) {
+      list = [];
+      traceEndsByLayer.set(layer, list);
+    }
+    const net = String(row.net_id ?? "");
+    list.push({
+      x: mm(cellNum(row, "x1_mm")),
+      y: mm(cellNum(row, "y1_mm")),
+      net,
+    });
+    list.push({
+      x: mm(cellNum(row, "x2_mm")),
+      y: mm(cellNum(row, "y2_mm")),
+      net,
+    });
+  }
+  const layerHasTraceAt = (
+    layer: string,
+    x: number,
+    y: number,
+    padRadiusMm: number,
+    netId?: string,
+  ): boolean => {
+    const list = traceEndsByLayer.get(layer);
+    if (!list) return false;
+    const lim2 = Math.max(padRadiusMm, 0.01) ** 2;
+    const wantNet = netId != null && netId !== "" ? String(netId) : null;
+    for (const p of list) {
+      if (wantNet && p.net && p.net !== wantNet) continue;
+      const dx = p.x - x;
+      const dy = p.y - y;
+      if (dx * dx + dy * dy <= lim2) return true;
+    }
+    return false;
+  };
+  const outerCopperKeys = new Set<string>();
+  if (copperOrder.length >= 1) outerCopperKeys.add(copperOrder[0]!);
+  if (copperOrder.length >= 2) {
+    outerCopperKeys.add(copperOrder[copperOrder.length - 1]!);
+  }
   for (const row of proj.rows("component_pin")) {
     const { pads, hole, holeX, holeY, plated, def, owner, slot, isKicad } = pins.projectPin(row);
     if (owner && Number(owner.placed_flag) === 0) continue;
@@ -1184,10 +1447,46 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     const copperPad = pads.find((c) =>
       copperOrder.includes(normalizeCopperLayerId(c.layer)),
     );
+    const topCopperPad = pads.find(
+      (c) => normalizeCopperLayerId(c.layer) === copperOrder[0],
+    );
+    const topCopperArea = topCopperPad
+      ? Number(topCopperPad.w) * Number(topCopperPad.h)
+      : 0;
+    const pinXmm = mm(
+      typeof holeX === "number" ? holeX : cellNum(row, "abs_x_mm"),
+    );
+    const pinYmm = mm(
+      typeof holeY === "number" ? holeY : cellNum(row, "abs_y_mm"),
+    );
+    const pinNet = String(row.net_id ?? "");
     for (const p of pads) {
-      // 焊盘外径≤钻孔：仅 NPTH/非镀无环形铜可跳过；PTH（如 084 RJ1 size=drill）
+      // Zero-size / null Allegro pads (no conductor slot) must not plot.
+      if (!(Number(p.w) > 0) || !(Number(p.h) > 0)) continue;
+      // Plane layers: pour (+ clear antipad) runs first; dark pad flash after
+      // restores the copper island only when pad net ∈ layer pour nets.
+      // 焊盘外径≤钻孔：仅 NPTH/非镀通环形铜可跳过；PTH（如 084 RJ1 size=drill）
       // KiCad 仍 flash 铜盘。阻焊/锡膏开窗仍保留。
       const layerKey = normalizeCopperLayerId(p.layer);
+      const padLid = Number(p.layer);
+      if (planeLayerIds.has(padLid) && !planeAllowsDarkNet(padLid, pinNet)) {
+        continue;
+      }
+      // Altium：内层铜面积 < 顶层（缩小 annular）且该层无同网走线端点 → 跳过 mid flash
+      // （金标 Remove Unused Pad Shapes；AD001 连接器 0.85×1.4→0.85×1.1）。
+      if (
+        fromAltium &&
+        hole > 0 &&
+        copperOrder.includes(layerKey) &&
+        !outerCopperKeys.has(layerKey) &&
+        topCopperArea > 0 &&
+        Number(p.w) * Number(p.h) + 1 < topCopperArea
+      ) {
+        const padR = mm(Math.max(Number(p.w), Number(p.h)) / 2);
+        if (!layerHasTraceAt(layerKey, pinXmm, pinYmm, padR + 0.02, pinNet)) {
+          continue;
+        }
+      }
       // The slot length is not a circular hole diameter. In particular, a
       // rectangular KiCad pad matching an oval slot still has copper corners.
       const rectOverSlot = isKicad && slot && (p.shape === "rect" || p.shape === "square");
@@ -1255,42 +1554,10 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
   const viaLayerPads = viaPadDiametersByLayer(proj);
   // KiCad remove_unused_layers：除端层/zone_layer_connections 外，走线端点落到过孔
   // 铜盘半径内的层仍保留铜环（固定 0.02mm 会漏掉端点略偏的连接）。
-  const traceEndsByLayer = new Map<string, Array<{ x: number; y: number }>>();
-  for (const row of proj.rows("trace_segment")) {
-    const layer = normalizeCopperLayerId(row.layer_id);
-    let list = traceEndsByLayer.get(layer);
-    if (!list) {
-      list = [];
-      traceEndsByLayer.set(layer, list);
-    }
-    list.push({
-      x: mm(cellNum(row, "x1_mm")),
-      y: mm(cellNum(row, "y1_mm")),
-    });
-    list.push({
-      x: mm(cellNum(row, "x2_mm")),
-      y: mm(cellNum(row, "y2_mm")),
-    });
-  }
-  const layerHasTraceAt = (
-    layer: string,
-    x: number,
-    y: number,
-    padRadiusMm: number,
-  ): boolean => {
-    const list = traceEndsByLayer.get(layer);
-    if (!list) return false;
-    const lim2 = Math.max(padRadiusMm, 0.01) ** 2;
-    for (const p of list) {
-      const dx = p.x - x;
-      const dy = p.y - y;
-      if (dx * dx + dy * dy <= lim2) return true;
-    }
-    return false;
-  };
   for (const row of proj.rows("via")) {
     const x = mm(cellNum(row, "x_mm"));
     const y = mm(cellNum(row, "y_mm"));
+    const viaNet = String(row.net_id ?? "");
     const minX = cellNum(row, "bbox_min_x");
     const minY = cellNum(row, "bbox_min_y");
     const maxX = cellNum(row, "bbox_max_x");
@@ -1342,6 +1609,14 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         }
       }
       for (const layer of flashLayers) {
+        const lid = Number(layer);
+        // Plane: dark flash only when via net ∈ pour nets (else antipad stays clear).
+        // Inner signal: skip dark flash inside pour holes (antipad-only).
+        if (planeLayerIds.has(lid)) {
+          if (!planeAllowsDarkNet(lid, viaNet)) continue;
+        } else if (viaInsidePourHole(lid, x, y)) {
+          continue;
+        }
         const layerPadDbu = stackPads?.get(layer);
         const layerOuter =
           layerPadDbu && layerPadDbu > 0
@@ -1349,7 +1624,7 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
             : stackPadFallback > 0
               ? mm(stackPadFallback)
               : outer;
-        ensure(Number(layer)).addFlashCircle(
+        ensure(lid).addFlashCircle(
           x,
           y,
           layerOuter,
@@ -1359,13 +1634,19 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
     } else {
       const stackPads = viaLayerPads.get(row.padstackdef_id);
       for (const layer of copperSpan(copperOrder, fromStr, toStr)) {
+        const lid = Number(layer);
+        if (planeLayerIds.has(lid)) {
+          if (!planeAllowsDarkNet(lid, viaNet)) continue;
+        } else if (viaInsidePourHole(lid, x, y)) {
+          continue;
+        }
         const layerPadDbu = stackPads?.get(layer);
         if (stackPads && stackPads.size > 0 && !(layerPadDbu && layerPadDbu > 0)) {
           continue;
         }
         const layerOuter =
           layerPadDbu && layerPadDbu > 0 ? mm(layerPadDbu) : outer;
-        ensure(Number(layer)).addFlashCircle(
+        ensure(lid).addFlashCircle(
           x,
           y,
           layerOuter,
@@ -1733,9 +2014,27 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         continue;
       }
       // 填充圆：KiCad 用中径圆弧（非 G36 多边形）；diameter 为外径。
-      // 与 js-gerbv addCircleRing(w≥d/2) 同构：pen=d/2、rPath=d/4。
+      // Allegro F7 极性点与金标一致走 G36 实心圆（addCircle+endArea）。
       const diamMm = fig.diameter / MM_TO_DBU;
       if (diamMm > 0 && !strokeOnly) {
+        if (fig.usage.includes("allegro")) {
+          // Cadence F7：G36 + 整圆 G03（两段半圆弧）；勿用折线圆（2540DPI 边界 XOR）。
+          const cx = dbuMm(fig.ox);
+          const cy = dbuMm(fig.oy);
+          const r = diamMm / 2;
+          const createPolygon = (img as unknown as { createPolygon?: Function })
+            .createPolygon;
+          if (typeof createPolygon === "function" && r > 0) {
+            const area = createPolygon.call(img, cx + r, cy);
+            if (area && typeof area.addPolygonArc === "function") {
+              area.addPolygonArc(cx, cy, cx - r, cy, false);
+              area.addPolygonArc(cx, cy, cx + r, cy, false);
+              if (typeof area.endArea === "function") area.endArea();
+              emittedFigs.add(figId);
+              continue;
+            }
+          }
+        }
         const ring = (img as unknown as { addCircleRing?: Function })
           .addCircleRing;
         if (typeof ring === "function") {
@@ -2025,6 +2324,80 @@ function projectToGerbvLayers(proj: ProjectTables): GerbvFromProject {
         cleared.add(silkLid);
         flashPadOntoImage(ensure(silkLid), p, true, copperRoundRect);
       }
+    }
+  }
+
+  // Allegro TOP_SOLDERPAD：Dark 场 + Clear PIN（Cadence 负片胶片；≠ Pastemask）。
+  // 金标样板 02 场为板框 ±2.54 mm（-2.54…162.56）。
+  const SOLDERPAD_LAYER = 9100;
+  {
+    type SpHit = {
+      copper: PinPadGeom;
+      round: PinPadGeom | undefined;
+    };
+    const hits: SpHit[] = [];
+    for (const row of proj.rows("component_pin")) {
+      const { pads, owner, def } = pins.projectPin(row);
+      if (owner && Number(owner.placed_flag) === 0) continue;
+      let flag = false;
+      try {
+        const raw = JSON.parse(String(def?.raw_pin_obj || "{}"));
+        flag = !!raw.allegroSolderPad;
+      } catch {
+        flag = false;
+      }
+      if (!flag) continue;
+      const copper = pads.find((c) =>
+        copperOrder.includes(normalizeCopperLayerId(c.layer)),
+      );
+      if (!copper || !(Number(copper.w) > 0) || !(Number(copper.h) > 0)) continue;
+      const round = pads.find(
+        (c) =>
+          (c.shape === "roundrect" || c.shape === "rounded_rectangle") &&
+          copperOrder.includes(normalizeCopperLayerId(c.layer)) &&
+          Number(c.radius) >= 0,
+      );
+      hits.push({ copper, round });
+    }
+    if (hits.length) {
+      const margin = 2.54 * MM_TO_DBU;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      const expandXY = (x: number, y: number) => {
+        minX = Math.min(minX, x);
+        minY = Math.min(minY, y);
+        maxX = Math.max(maxX, x);
+        maxY = Math.max(maxY, y);
+      };
+      // Cadence 场 ≈ 板框 ±2.54 mm；用铺铜段估板框（Lite Allegro 常无 outline 表）。
+      for (const row of proj.rows("copper_pour_segment")) {
+        expandXY(cellNum(row, "x1"), cellNum(row, "y1"));
+        expandXY(cellNum(row, "x2"), cellNum(row, "y2"));
+      }
+      if (!(maxX > minX) || !(maxY > minY)) {
+        for (const hit of hits) {
+          const hx = Math.max(Number(hit.copper.w), Number(hit.copper.h)) / 2;
+          expandXY(Number(hit.copper.x) - hx, Number(hit.copper.y) - hx);
+          expandXY(Number(hit.copper.x) + hx, Number(hit.copper.y) + hx);
+        }
+      }
+      const img = ensure(SOLDERPAD_LAYER);
+      fillPolyPoints(
+        img,
+        [minX - margin, maxX + margin, maxX + margin, minX - margin],
+        [minY - margin, minY - margin, maxY + margin, maxY + margin],
+      );
+      for (const hit of hits) {
+        flashPadOntoImage(img, hit.copper, true, hit.round);
+      }
+      meta.set(SOLDERPAD_LAYER, {
+        conductor: false,
+        group: "solderpad",
+        name: "SolderPad_Top",
+        alias: "SolderPad_Top",
+      });
     }
   }
 

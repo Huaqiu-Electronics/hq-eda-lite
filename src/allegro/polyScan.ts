@@ -1,7 +1,527 @@
-/** Copper pour scan. Phase B stub: dynamic pours stay empty. */
+/** ETCH SHAPE pours (ScanShapes + ScanVoids). Native16 uses first@+32 / segLayout16; 17.x uses +40. */
 
-import type { AllegroPoly } from "./types.js";
+import { i32, u32 } from "./buf.js";
+import { bindPourNets17, scanBranches17 } from "./trackScan17.js";
+import {
+  kClassBoard,
+  kClassBoundary,
+  kClassEtch,
+  kKeyMax,
+  kShapeFirstOff16,
+  kShapeFirstOff17,
+  kShapeParentOff,
+  kShapeSize,
+  kSpanMin,
+  kSubDesignOut,
+  kSubOutline,
+  kTypeShape,
+  kTypeVoid,
+  kVoidFirstAlt,
+  kVoidFirstOff,
+  kVoidParentOff,
+  kVoidSize,
+} from "./scanLimits.js";
+import { expandBoxPct, inBoard, makeArcLayout, makeBoardBox, makeSegLayout, type BoardBox } from "./scanLayout.js";
+import {
+  cloneSegMap,
+  closeRingMm,
+  findSeg,
+  indexArcNodes,
+  indexSegNodes,
+  isClosedRing,
+  makePolyPts,
+  ringIsBadPour,
+  walkSegRing,
+  type SegMap,
+  type SegNode,
+} from "./scanRing.js";
+import { emptyPt, type AllegroBoard, type AllegroPoly, type AllegroPt, type AllegroSeg } from "./types.js";
+import type { AllegroUnits } from "./units.js";
 
-export function readPours(): AllegroPoly[] {
-  return [];
+interface PourCand {
+  poly: AllegroPoly;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  shapeKey: number;
+}
+
+interface OutlinePick {
+  score: number;
+  poly: AllegroPoly | null;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+function blankOutline(): OutlinePick {
+  return { score: 0, poly: null, minX: 0, maxX: 0, minY: 0, maxY: 0 };
+}
+
+function netMaps(board: AllegroBoard, data: Buffer): {
+  netByKey: Map<number, string>;
+  netByBranch: Map<number, string>;
+} {
+  const netByKey = new Map<number, string>();
+  for (const net of board.nets) {
+    if (net.key && net.name.trim()) netByKey.set(net.key, net.name.trim());
+  }
+  return { netByKey, netByBranch: scanBranches17(data, netByKey) };
+}
+
+function collectExempt(data: Buffer): Set<number> {
+  const keys = new Set<number>();
+  for (let i = 0; i + kShapeSize <= data.length; i++) {
+    if (data[i] !== kTypeShape || data[i + 1] !== 0 || data[i + 2] !== kClassBoard) continue;
+    const sub = data[i + 3]!;
+    if (sub !== kSubOutline && sub !== kSubDesignOut) continue;
+    const key = u32(data, i + 4);
+    if (key) keys.add(key);
+  }
+  for (let i = 0; i + kVoidSize <= data.length; i++) {
+    if (data[i] !== kTypeVoid || data[i + 1] !== 0) continue;
+    const layerClass = data[i + 2]!;
+    if (layerClass !== kClassEtch && layerClass !== kClassBoundary) continue;
+    const key = u32(data, i + 4);
+    if (key) keys.add(key);
+  }
+  return keys;
+}
+
+function voidHasSegChain(voidKey: number, byKeyArc: SegMap): boolean {
+  if (!voidKey) return false;
+  for (const nodes of byKeyArc.values()) {
+    for (const node of nodes) {
+      if (node.parent === voidKey) return true;
+    }
+  }
+  return false;
+}
+
+function resolveVoidFirst(
+  data: Buffer,
+  voidOff: number,
+  voidKey: number,
+  byKeyArc: SegMap,
+): number {
+  for (const off of [kVoidFirstOff, kVoidFirstAlt]) {
+    const first = u32(data, voidOff + off);
+    if (first && findSeg(byKeyArc, first, voidKey)) return first;
+  }
+  return 0;
+}
+
+function shapeNet(
+  data: Buffer,
+  at: number,
+  netByKey: Map<number, string>,
+  netByBranch: Map<number, string>,
+): string {
+  for (const off of [68, 64, 12, 8]) {
+    const link = u32(data, at + off);
+    const name = netByKey.get(link) || netByBranch.get(link) || "";
+    if (name) return name;
+  }
+  return "";
+}
+
+function tryVoidCircle(
+  data: Buffer,
+  node: SegNode,
+  voidKey: number,
+  units: AllegroUnits,
+  segLayout16: boolean,
+): AllegroPt[] | null {
+  if (!node.isArc || node.fileOff < 0) return null;
+  const endGap = Math.abs(node.sx - node.ex) + Math.abs(node.sy - node.ey);
+  const closed = node.exactRadius ? endGap === 0 : endGap <= 20;
+  if (!closed || (node.next !== voidKey && node.next !== 0)) return null;
+  const base = node.fileOff;
+  const ext0 = segLayout16 ? 64 : 68;
+  if (base + ext0 + 16 > data.length) return null;
+  const x0 = i32(data, base + ext0);
+  const y0 = i32(data, base + ext0 + 4);
+  const x1 = i32(data, base + ext0 + 8);
+  const y1 = i32(data, base + ext0 + 12);
+  const cx = node.exactRadius ? node.centerX : 0.5 * (x0 + x1);
+  const cy = node.exactRadius ? node.centerY : 0.5 * (y0 + y1);
+  const rad = Math.hypot(node.sx - cx, node.sy - cy);
+  const radBox = 0.5 * Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0));
+  const useRad = Math.max(rad, radBox);
+  if (useRad < 1) return null;
+  const scale = units.rawToMm(1);
+  const cxMm = cx * scale;
+  const cyMm = cy * scale;
+  const radMm = node.exactRadius ? node.radiusMm : useRad * scale;
+  if (!(radMm > 0)) return null;
+  const pts: AllegroPt[] = [];
+  for (let i = 0; i < 3; i++) {
+    const a = (2 * Math.PI * i) / 3;
+    const pt = emptyPt();
+    pt.xMm = cxMm + radMm * Math.cos(a);
+    pt.yMm = cyMm + radMm * Math.sin(a);
+    pt.isArc = true;
+    pt.cxMm = cxMm;
+    pt.cyMm = cyMm;
+    pt.radiusMm = radMm;
+    pt.clockwise = false;
+    pt.widthMm = units.rawToMm(node.width);
+    pts.push(pt);
+  }
+  closeRingMm(pts);
+  return pts.length >= 3 ? pts : null;
+}
+
+function attachVoids(
+  data: Buffer,
+  byKeyArc: SegMap,
+  units: AllegroUnits,
+  pours: PourCand[],
+  segLayout16: boolean,
+): number {
+  const idx = new Map<number, number>();
+  for (let i = 0; i < pours.length; i++) {
+    const key = pours[i]!.shapeKey;
+    if (!key) continue;
+    const span = Math.max(pours[i]!.maxX - pours[i]!.minX, pours[i]!.maxY - pours[i]!.minY);
+    const prev = idx.get(key);
+    if (prev === undefined) {
+      idx.set(key, i);
+      continue;
+    }
+    const prevSpan = Math.max(
+      pours[prev]!.maxX - pours[prev]!.minX,
+      pours[prev]!.maxY - pours[prev]!.minY,
+    );
+    if (span > prevSpan) idx.set(key, i);
+  }
+  if (!idx.size) return 0;
+  let total = 0;
+  for (let i = 0; i + kVoidSize <= data.length; i++) {
+    if (data[i] !== kTypeVoid || data[i + 1] !== 0 || data[i + 2] !== kClassEtch) continue;
+    const voidKey = u32(data, i + 4);
+    if (!voidKey || voidKey > kKeyMax) continue;
+    if (!voidHasSegChain(voidKey, byKeyArc)) continue;
+    const parent = u32(data, i + kVoidParentOff);
+    const hostAt = idx.get(parent);
+    if (hostAt === undefined) continue;
+    const host = pours[hostAt]!;
+    const first = resolveVoidFirst(data, i, voidKey, byKeyArc);
+    let hole: AllegroPt[] = [];
+    if (first) {
+      const ring = walkSegRing(first, voidKey, byKeyArc, units);
+      if (ring && isClosedRing(ring.xs, ring.ys, units)) {
+        hole = makePolyPts(ring.xs, ring.ys, ring.arcs, units, true);
+      } else {
+        const arc = findSeg(byKeyArc, first, voidKey);
+        if (arc) hole = tryVoidCircle(data, arc, voidKey, units, segLayout16) ?? [];
+      }
+    }
+    closeRingMm(hole);
+    if (hole.length < 3) continue;
+    host.poly.holes.push(hole);
+    total++;
+  }
+  return total;
+}
+
+/** Drop huge ETCH shells with almost no VOIDs when the layer still has many siblings (ScanVoids::dropBarePlanes). */
+function dropBarePlanes(
+  etch: PourCand[],
+  placeSpanX: number,
+  placeSpanY: number,
+): number {
+  const placeSpan = Math.max(1, Math.max(placeSpanX, placeSpanY));
+  const layerCount = new Map<number, number>();
+  for (const cand of etch) {
+    layerCount.set(cand.poly.layerIndex, (layerCount.get(cand.poly.layerIndex) ?? 0) + 1);
+  }
+  let dropped = 0;
+  const kept: PourCand[] = [];
+  for (const cand of etch) {
+    if (cand.poly.sourceKey) {
+      kept.push(cand);
+      continue;
+    }
+    const span = Math.max(cand.maxX - cand.minX, cand.maxY - cand.minY);
+    const huge = span * 5 >= placeSpan * 4;
+    const bare = cand.poly.holes.length < 8;
+    const hasSiblings = (layerCount.get(cand.poly.layerIndex) ?? 0) >= 3;
+    if (huge && bare && hasSiblings) {
+      dropped++;
+      continue;
+    }
+    kept.push(cand);
+  }
+  etch.length = 0;
+  etch.push(...kept);
+  return dropped;
+}
+
+function insideOutline(pourBox: BoardBox, cand: PourCand): boolean {
+  const marginX = Math.max(1000, Math.trunc((pourBox.xMax - pourBox.xMin) / 50));
+  const marginY = Math.max(1000, Math.trunc((pourBox.yMax - pourBox.yMin) / 50));
+  const cx = Math.trunc((cand.minX + cand.maxX) / 2);
+  const cy = Math.trunc((cand.minY + cand.maxY) / 2);
+  if (
+    cx < pourBox.xMin - marginX ||
+    cx > pourBox.xMax + marginX ||
+    cy < pourBox.yMin - marginY ||
+    cy > pourBox.yMax + marginY
+  ) {
+    return false;
+  }
+  const spillX = Math.max(0, pourBox.xMin - cand.minX) + Math.max(0, cand.maxX - pourBox.xMax);
+  const spillY = Math.max(0, pourBox.yMin - cand.minY) + Math.max(0, cand.maxY - pourBox.yMax);
+  const spanX = Math.max(1, cand.maxX - cand.minX);
+  const spanY = Math.max(1, cand.maxY - cand.minY);
+  const ovX0 = Math.max(cand.minX, pourBox.xMin);
+  const ovX1 = Math.min(cand.maxX, pourBox.xMax);
+  const ovY0 = Math.max(cand.minY, pourBox.yMin);
+  const ovY1 = Math.min(cand.maxY, pourBox.yMax);
+  if (ovX1 > ovX0 && ovY1 > ovY0) {
+    const ov = (ovX1 - ovX0) * (ovY1 - ovY0);
+    const boxA =
+      Math.max(1, pourBox.xMax - pourBox.xMin) * Math.max(1, pourBox.yMax - pourBox.yMin);
+    if (boxA > 0 && ov * 5 >= boxA * 4) return true;
+  }
+  return spillX * 2 <= spanX && spillY * 2 <= spanY;
+}
+
+function clipSegs(segs: AllegroSeg[], outline: AllegroPt[]): AllegroSeg[] {
+  if (outline.length < 3 || !segs.length) return segs;
+  let minX = outline[0]!.xMm;
+  let maxX = minX;
+  let minY = outline[0]!.yMm;
+  let maxY = minY;
+  for (const pt of outline) {
+    minX = Math.min(minX, pt.xMm);
+    maxX = Math.max(maxX, pt.xMm);
+    minY = Math.min(minY, pt.yMm);
+    maxY = Math.max(maxY, pt.yMm);
+  }
+  const x0 = minX - 2;
+  const x1 = maxX + 2;
+  const y0 = minY - 2;
+  const y1 = maxY + 2;
+  return segs.filter(
+    (seg) =>
+      seg.x1Mm >= x0 &&
+      seg.x1Mm <= x1 &&
+      seg.y1Mm >= y0 &&
+      seg.y1Mm <= y1 &&
+      seg.x2Mm >= x0 &&
+      seg.x2Mm <= x1 &&
+      seg.y2Mm >= y0 &&
+      seg.y2Mm <= y1,
+  );
+}
+
+function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
+  const units = board.units;
+  const layout16 = board.segLayout16;
+  const shapeFirstOff = layout16 ? kShapeFirstOff16 : kShapeFirstOff17;
+  const { netByKey, netByBranch } = netMaps(board, data);
+  const box = makeBoardBox(board);
+  const soft = expandBoxPct(box, 35);
+  const exempt = collectExempt(data);
+  const layout = makeSegLayout(layout16);
+  const lines = indexSegNodes(data, soft, layout, exempt);
+  const arcs = cloneSegMap(lines);
+  indexArcNodes(data, soft, makeArcLayout(layout16), units, exempt, arcs);
+
+  const spanMaxX = Math.max(1500000, (box.xMax - box.xMin) * 2);
+  const spanMaxY = Math.max(1500000, (box.yMax - box.yMin) * 2);
+  const placeSpanX = Math.max(1, box.coreXMax - box.coreXMin);
+  const placeSpanY = Math.max(1, box.coreYMax - box.coreYMin);
+  const spanMinX = Math.min(kSpanMin, Math.max(2000, Math.trunc(placeSpanX / 2)));
+  const spanMinY = Math.min(kSpanMin, Math.max(2000, Math.trunc(placeSpanY / 2)));
+  const placeArea = placeSpanX * placeSpanY;
+  const etch: PourCand[] = [];
+  let official = blankOutline();
+  let boardPick = blankOutline();
+  let rejectedOpen = 0;
+  let rejectedBox = 0;
+  let rejectedCore = 0;
+
+  const overlap = (minX: number, maxX: number, minY: number, maxY: number) => {
+    const ix0 = Math.max(minX, box.coreXMin);
+    const ix1 = Math.min(maxX, box.coreXMax);
+    const iy0 = Math.max(minY, box.coreYMin);
+    const iy1 = Math.min(maxY, box.coreYMax);
+    if (ix1 <= ix0 || iy1 <= iy0) return 0;
+    return (ix1 - ix0) * (iy1 - iy0);
+  };
+
+  for (let i = 0; i + kShapeSize <= data.length; i++) {
+    // Match V5 ScanShapes: type byte only. byte1 may be 0 or flags (e.g. 2);
+    // closed-ring / findSeg rejects ASCII false positives.
+    if (data[i] !== kTypeShape) continue;
+    const layerClass = data[i + 2]!;
+    if (layerClass !== kClassEtch && layerClass !== kClassBoard) continue;
+    const key = u32(data, i + 4);
+    if (!key || key > kKeyMax) continue;
+    const subclass = data[i + 3]!;
+    const first = u32(data, i + shapeFirstOff);
+    if (!findSeg(arcs, first, key)) {
+      rejectedOpen++;
+      continue;
+    }
+    const ring = walkSegRing(first, key, arcs, units);
+    if (!ring || !isClosedRing(ring.xs, ring.ys, units)) {
+      rejectedOpen++;
+      continue;
+    }
+    let minX = ring.xs[0]!;
+    let maxX = minX;
+    let minY = ring.ys[0]!;
+    let maxY = minY;
+    let allIn = true;
+    for (let k = 0; k < ring.xs.length; k++) {
+      const x = ring.xs[k]!;
+      const y = ring.ys[k]!;
+      minX = Math.min(minX, x);
+      maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+      if (!inBoard(x, y, soft)) allIn = false;
+    }
+    const spanX = maxX - minX;
+    const spanY = maxY - minY;
+    const area = spanX * spanY;
+    const officialOutline =
+      layerClass === kClassBoard && (subclass === kSubOutline || subclass === kSubDesignOut);
+    if (officialOutline && ring.xs.length >= 3 && area > official.score) {
+      official = {
+        score: area,
+        poly: {
+          layerIndex: subclass,
+          netName: "",
+          holes: [],
+          pts: makePolyPts(ring.xs, ring.ys, ring.arcs, units, false),
+        },
+        minX,
+        maxX,
+        minY,
+        maxY,
+      };
+    }
+    if (!allIn) {
+      if (layerClass === kClassEtch) rejectedBox++;
+      continue;
+    }
+    const spanOk =
+      spanX >= spanMinX && spanY >= spanMinY && spanX <= spanMaxX && spanY <= spanMaxY;
+    const score = overlap(minX, maxX, minY, maxY);
+    if (spanOk && score > 0 && score * 4 >= placeArea && layerClass === kClassBoard && score > boardPick.score) {
+      boardPick = {
+        score,
+        poly: {
+          layerIndex: subclass,
+          netName: "",
+          holes: [],
+          pts: makePolyPts(ring.xs, ring.ys, ring.arcs, units, false),
+        },
+        minX,
+        maxX,
+        minY,
+        maxY,
+      };
+    }
+    if (layerClass !== kClassEtch) continue;
+    if (board.fpDefKeys.has(u32(data, i + kShapeParentOff))) continue;
+    if (spanX < 100 || spanY < 100 || spanX > spanMaxX || spanY > spanMaxY) continue;
+    // Byte1-only SHAPE hits can close near (0,0) outside the placement core.
+    if (overlap(minX, maxX, minY, maxY) <= 0) {
+      rejectedCore++;
+      continue;
+    }
+    const nativeCurves = ring.arcs.some((edge) => edge.isArc);
+    if (!nativeCurves && ringIsBadPour(ring.xs, ring.ys, units)) continue;
+    const pts = makePolyPts(ring.xs, ring.ys, ring.arcs, units, true);
+    if (pts.length < 3) continue;
+    etch.push({
+      shapeKey: key,
+      minX,
+      maxX,
+      minY,
+      maxY,
+      poly: {
+        layerIndex: subclass,
+        netName: shapeNet(data, i, netByKey, netByBranch),
+        sourceKey: key,
+        pts,
+        holes: [],
+      },
+    });
+  }
+
+  const holes = attachVoids(data, arcs, units, etch, layout16);
+  const bareDropped = dropBarePlanes(etch, placeSpanX, placeSpanY);
+  const outline = official.poly && official.poly.pts.length >= 3 ? official : boardPick;
+  let pourBox = soft;
+  if (outline.poly && outline.poly.pts.length >= 3) {
+    const outArea = Math.max(1, outline.maxX - outline.minX) * Math.max(1, outline.maxY - outline.minY);
+    if (outArea * 2 >= placeArea) {
+      pourBox = {
+        ...soft,
+        xMin: outline.minX,
+        xMax: outline.maxX,
+        yMin: outline.minY,
+        yMax: outline.maxY,
+        fromPlace: box.fromPlace,
+      };
+    }
+  }
+  // Keep near-board planes (TOP/BOTTOM GND). Gold artwork fills Dynamic Shape as
+  // LPD plane + LPC clearances; dropping the plane makes TOP XOR ~board area.
+  // Incomplete VOIDs still leave residual XOR; prefer plane over empty.
+  const keptPolys: AllegroPoly[] = [];
+  let rejectedPlane = 0;
+  for (const cand of etch) {
+    if (!insideOutline(pourBox, cand)) continue;
+    keptPolys.push(cand.poly);
+  }
+  if (outline.poly && outline.poly.pts.length >= 3) {
+    const before = board.segs.length;
+    board.segs = clipSegs(board.segs, outline.poly.pts);
+    board.notes.push(
+      `tracks${layout16 ? "16" : "17"}: outline clip ${before}->${board.segs.length}`,
+    );
+  }
+  board.pours = keptPolys;
+  bindPourNets17(board);
+  // Native16: unnamed ETCH SHAPE hits are common false positives (sample 01).
+  // Sample 03 planes/pours all resolve nets; drop empty names to match V5.
+  let unnamedDrop = 0;
+  if (layout16) {
+    const namedOnly = keptPolys.filter((p) => !!p.netName.trim());
+    unnamedDrop = keptPolys.length - namedOnly.length;
+    keptPolys.length = 0;
+    keptPolys.push(...namedOnly);
+    board.pours = keptPolys;
+  }
+  const byLayer = new Map<number, number>();
+  let named = 0;
+  for (const pour of keptPolys) {
+    byLayer.set(pour.layerIndex, (byLayer.get(pour.layerIndex) ?? 0) + 1);
+    if (pour.netName) named++;
+  }
+  const layers = [...byLayer.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([layer, n]) => `${layer}:${n}`)
+    .join(",");
+  const tag = layout16 ? "pours16" : "pours17";
+  board.notes.push(
+    `${tag}: etch=${keptPolys.length} holes=${holes} named=${named} unnamedDrop=${unnamedDrop} openReject=${rejectedOpen} boxReject=${rejectedBox} coreReject=${rejectedCore} planeReject=${rejectedPlane} bareDrop=${bareDropped} layers=${layers} outline=${outline.poly ? outline.poly.pts.length : 0}`,
+  );
+  return keptPolys;
+}
+
+/** Fill ETCH pours for Native16 and 17.x; may clip segs to the board outline. */
+export function readPours(board?: AllegroBoard, data?: Buffer): AllegroPoly[] {
+  if (!board || !data) return [];
+  return scanEtch(board, data);
 }

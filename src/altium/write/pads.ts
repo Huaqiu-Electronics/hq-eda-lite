@@ -1,4 +1,5 @@
 import type { AltiumBoard, AltiumComp, AltiumPad, AltiumRule } from "../types.js";
+import { shapeFlagsFor } from "../types.js";
 import { LayerType, mmToStore } from "../layers.js";
 import { TableId, WriteCtx, resolveNetName } from "./context.js";
 
@@ -19,20 +20,26 @@ function ruleExpandMm(rules: AltiumRule[], kind: string, preferName: string): nu
   return pick ? pick.gapMm : 0;
 }
 
-/** Pad-level expansion; <0 means follow board SolderMaskExpansion / PasteMaskExpansion. */
+/**
+ * Pad-level expansion.
+ * Sentinel **-1** = follow board Rules6；其它值（含很大的负值）为手动外扩
+ * （AD001 测试点 pasteExp≈−padSize → 无锡膏）。
+ */
 function padExpandMm(padValue: number, rules: AltiumRule[], kind: string, preferName: string): number {
-  if (padValue >= 0) return padValue;
+  if (Math.abs(padValue + 1) > 1e-9) return padValue;
   return ruleExpandMm(rules, kind, preferName);
 }
 
 function stackKey(pad: AltiumPad): string {
   const shapeTag = pad.isCircle
     ? "circ"
-    : pad.cornerRMm > 1e-9
-      ? "rrect"
-      : "rect";
+    : pad.isOval
+      ? "oval"
+      : pad.cornerRMm > 1e-9
+        ? "rrect"
+        : "rect";
   const side = pad.altiumLayer === 32 ? "b" : "t";
-  return `ad_${shapeTag}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_r${pad.cornerRMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_s${pad.slotLenMm.toFixed(4)}_m${pad.solderExpMm.toFixed(4)}_p${pad.pasteExpMm.toFixed(4)}_${side}${pad.thruHole ? 1 : 0}`;
+  return `ad_${shapeTag}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_t${pad.sizeTopXMm.toFixed(3)}x${pad.sizeTopYMm.toFixed(3)}_i${pad.sizeMidXMm.toFixed(3)}x${pad.sizeMidYMm.toFixed(3)}_b${pad.sizeBotXMm.toFixed(3)}x${pad.sizeBotYMm.toFixed(3)}_st${pad.shapeTop}sm${pad.shapeMid}sb${pad.shapeBot}_r${pad.cornerRMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_s${pad.slotLenMm.toFixed(4)}_m${pad.solderExpMm.toFixed(4)}_p${pad.pasteExpMm.toFixed(4)}_${side}${pad.thruHole ? 1 : 0}_h${pad.holeOnlyPad ? 1 : 0}`;
 }
 
 function padGeomTypes(pad: AltiumPad): {
@@ -43,8 +50,12 @@ function padGeomTypes(pad: AltiumPad): {
   if (pad.isCircle) {
     return { gtype: 2, shapeClass: "circle", cornerR: 0 };
   }
-  // 非正圆：有显式圆角 → roundrect(3)；仅宽高不等 → oval/obround(4)。
-  // 勿再写成 roundrect+type3 冒充椭圆（会与 KiCad 真圆角焊盘冲突）。
+  // Pads6 top_shape：1=ROUND（等边→圆；不等边→oval/胶囊，对齐金标 O）
+  // 2=矩形（含宽高不等也必须 rect，禁止按尺寸差猜 oval）
+  // 3=八边形（暂当 rect）
+  if (pad.isOval) {
+    return { gtype: 4, shapeClass: "oval", cornerR: 0 };
+  }
   if (pad.cornerRMm > 1e-9) {
     return {
       gtype: 3,
@@ -52,14 +63,25 @@ function padGeomTypes(pad: AltiumPad): {
       cornerR: pad.cornerRMm,
     };
   }
-  if (Math.abs(pad.sizeXMm - pad.sizeYMm) > 1e-4) {
-    return {
-      gtype: 4,
-      shapeClass: "oval",
-      cornerR: 0,
-    };
-  }
   return { gtype: 1, shapeClass: "rect", cornerR: 0 };
+}
+
+function axisPair(x: number, y: number): { x: number; y: number } | null {
+  if (x <= 1e-9 && y <= 1e-9) return null;
+  return { x: x > 1e-9 ? x : y, y: y > 1e-9 ? y : x };
+}
+
+/** Top 未设时 mid/bot 自用；mid/bot 未设时继承 top（Altium 多层焊盘常见）。 */
+function copperSizeForScope(
+  pad: AltiumPad,
+  scope: "top" | "mid" | "bot",
+): { x: number; y: number } | null {
+  const top = axisPair(pad.sizeTopXMm, pad.sizeTopYMm);
+  const mid = axisPair(pad.sizeMidXMm, pad.sizeMidYMm);
+  const bot = axisPair(pad.sizeBotXMm, pad.sizeBotYMm);
+  if (scope === "top") return top;
+  if (scope === "mid") return mid ?? top;
+  return bot ?? top;
 }
 
 function appendPadGeom(
@@ -69,10 +91,25 @@ function appendPadGeom(
   layerId: number,
   scope: string,
   expandMm: number,
+  sizeOverride?: { x: number; y: number },
+  shapeOverride?: number,
 ): void {
-  const { gtype, shapeClass, cornerR } = padGeomTypes(pad);
-  const w = mmToStore(Math.max(0, pad.sizeXMm + 2 * expandMm));
-  const h = mmToStore(Math.max(0, pad.sizeYMm + 2 * expandMm));
+  const sx = sizeOverride?.x ?? pad.sizeXMm;
+  const sy = sizeOverride?.y ?? pad.sizeYMm;
+  const shape = shapeOverride ?? pad.shapeTop;
+  const flags = shapeFlagsFor(shape, sx, sy);
+  // 按层 shape：Top/Bot 常为矩形方焊盘(R)，Mid 常为 ROUND→圆(C)（AD001 金标）。
+  const sized: AltiumPad = {
+    ...pad,
+    sizeXMm: sx,
+    sizeYMm: sy,
+    isCircle: flags.isCircle,
+    isOval: flags.isOval,
+    cornerRMm: flags.isCircle || flags.isOval ? 0 : pad.cornerRMm,
+  };
+  const { gtype, shapeClass, cornerR } = padGeomTypes(sized);
+  const w = mmToStore(Math.max(0, sx + 2 * expandMm));
+  const h = mmToStore(Math.max(0, sy + 2 * expandMm));
   const gid = ctx.edit.nextId("pad_geometry", TableId.PadGeometry);
   ctx.edit.table("pad_geometry").add({
     id: gid,
@@ -118,46 +155,83 @@ function ensureStack(
   });
   const stackNode = ctx.edit.addNode(stackId);
 
-  if (pad.thruHole) {
-    appendPadGeom(ctx, stackNode, pad, topCu, "Begin", 0);
-    for (let i = 1; i < copper - 1; i++) {
-      appendPadGeom(ctx, stackNode, pad, topCu + i, `Inner_${i}`, 0);
+  // holeOnlyPad：各层铜尺寸均为 0 → 只出阻焊+钻孔。
+  // 否则按 Top/Mid/Bot 分层尺寸+shape；内层按 unused-pad 掩码跳过无连线层。
+  if (!pad.holeOnlyPad) {
+    if (pad.thruHole) {
+      const topSz = copperSizeForScope(pad, "top");
+      const midSz = copperSizeForScope(pad, "mid");
+      const botSz = copperSizeForScope(pad, "bot");
+      if (topSz) appendPadGeom(ctx, stackNode, pad, topCu, "Begin", 0, topSz, pad.shapeTop);
+      if (midSz) {
+        for (let i = 1; i < copper - 1; i++) {
+          appendPadGeom(ctx, stackNode, pad, topCu + i, `Inner_${i}`, 0, midSz, pad.shapeMid);
+        }
+      }
+      if (botCu !== topCu && botSz) {
+        appendPadGeom(ctx, stackNode, pad, botCu, "End", 0, botSz, pad.shapeBot);
+      }
+    } else if (onBottom) {
+      const botSz = copperSizeForScope(pad, "bot") ?? copperSizeForScope(pad, "top");
+      if (botSz) {
+        appendPadGeom(
+          ctx,
+          stackNode,
+          pad,
+          botCu,
+          "End",
+          0,
+          botSz,
+          pad.shapeBot || pad.shapeTop,
+        );
+      }
+    } else {
+      const topSz = copperSizeForScope(pad, "top");
+      if (topSz) appendPadGeom(ctx, stackNode, pad, topCu, "Begin", 0, topSz, pad.shapeTop);
     }
-    if (botCu !== topCu) appendPadGeom(ctx, stackNode, pad, botCu, "End", 0);
-  } else if (onBottom) {
-    appendPadGeom(ctx, stackNode, pad, botCu, "End", 0);
-  } else {
-    appendPadGeom(ctx, stackNode, pad, topCu, "Begin", 0);
   }
 
   const maskScopeTop = "Solder_Top";
   const maskScopeBot = "Solder_Bottom";
-  const maskExp = padExpandMm(
+  let maskExp = padExpandMm(
     pad.solderExpMm,
     ctx.src.rules,
     "SOLDERMASKEXPANSION",
     "SolderMaskExpansion",
   );
+  // 无铜皮孔焊盘且属于器件：金标开窗常 ≥4mil（AD001 P6/J5/J28）；
+  // 自由安装孔（无器件）跟板规则即可（角孔 3.35 ≈ 3.2+2×0.065）。
+  if (pad.holeOnlyPad && pad.compIndex >= 0) {
+    maskExp = Math.max(maskExp, 0.1016);
+  }
   const pasteExp = padExpandMm(
     pad.pasteExpMm,
     ctx.src.rules,
     "PASTEMASKEXPANSION",
     "PasteMaskExpansion",
   );
+  // 阻焊/锡膏跟 **Top** 铜尺寸；top=0 且非 holeOnly（如 X2）→ 开窗直径=2×exp（金标 0.13）。
+  const topMask = pad.holeOnlyPad
+    ? { x: pad.sizeXMm, y: pad.sizeYMm }
+    : axisPair(pad.sizeTopXMm, pad.sizeTopYMm) ?? { x: 0, y: 0 };
+  const pasteSize = topMask;
+  const pasteAlive =
+    Math.min(pasteSize.x, pasteSize.y) + 2 * pasteExp > 1e-6;
   // Altium paste Gerber is SMD-only (AD001 Top Paste flashes ≈ SMD count).
   // Thru-hole pads get mask but not paste — matches KiCad wantsPaste(layers).
+  // pasteExp 很负（如 −padSize）→ 无锡膏开窗（测试点 PP*）。
   if (onBottom) {
-    appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, maskExp);
-    if (!pad.thruHole) {
-      appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskBottom, "Paste_Bottom", pasteExp);
+    appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, maskExp, topMask);
+    if (!pad.thruHole && !pad.holeOnlyPad && pasteAlive) {
+      appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskBottom, "Paste_Bottom", pasteExp, pasteSize);
     }
   } else {
-    appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskTop, maskScopeTop, maskExp);
-    if (!pad.thruHole) {
-      appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskTop, "Paste_Top", pasteExp);
+    appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskTop, maskScopeTop, maskExp, topMask);
+    if (!pad.thruHole && !pad.holeOnlyPad && pasteAlive) {
+      appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskTop, "Paste_Top", pasteExp, pasteSize);
     }
     if (pad.thruHole) {
-      appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, maskExp);
+      appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, maskExp, topMask);
     }
   }
 

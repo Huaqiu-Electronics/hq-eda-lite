@@ -5,6 +5,11 @@ import {
   WriteCtx,
   addRootNode,
 } from "./context";
+import {
+  expandDashedSegment,
+  strokePatternMm,
+  type DashSeg,
+} from "./strokeDash";
 
 const SOURCE_LINE = 2;
 const SOURCE_PATH = 3;
@@ -38,11 +43,57 @@ function strokeRingPts<T extends { xMm: number; yMm: number; isArc?: boolean }>(
   return [tl, tr, br, bl];
 }
 
+/** 单条实线短段 → 独立 graphic_path（虚线间隙不可并入同一 polyline）。 */
+function writeOpenStrokeSeg(
+  ctx: WriteCtx,
+  layerId: number,
+  usage: string,
+  widthMm: number,
+  seg: DashSeg,
+  parentId: string,
+): void {
+  const { edit } = ctx;
+  const minX = Math.min(seg.x1Mm, seg.x2Mm);
+  const minY = Math.min(seg.y1Mm, seg.y2Mm);
+  const maxX = Math.max(seg.x1Mm, seg.x2Mm);
+  const maxY = Math.max(seg.y1Mm, seg.y2Mm);
+  const pathId = edit.nextId("graphic_path", TableId.GraphicPath);
+  edit.table("graphic_path").add({
+    id: pathId,
+    layer_id: String(layerId),
+    source_shape_type: String(SOURCE_LINE),
+    usage_raw: usage,
+    origin_x_mm: String(dbu(minX)),
+    origin_y_mm: String(dbu(minY)),
+    width_mm: String(dbu(maxX - minX)),
+    height_mm: String(dbu(maxY - minY)),
+    line_width_mm: String(dbu(widthMm)),
+    is_closed: "",
+  });
+  const segId = edit.nextId(
+    "graphic_path_segment",
+    TableId.GraphicPathSegment,
+  );
+  edit.table("graphic_path_segment").add({
+    id: segId,
+    graphic_path_id: pathId,
+    seq_no: "0",
+    segment_type: "1",
+    x1_mm: String(dbu(seg.x1Mm)),
+    y1_mm: String(dbu(seg.y1Mm)),
+    x2_mm: String(dbu(seg.x2Mm)),
+    y2_mm: String(dbu(seg.y2Mm)),
+  });
+  edit.addNode(pathId, parentId);
+}
+
 /** Write board/fp stroked lines as graphic_path + segment_type=1. */
 export function writeGraphicsLines(ctx: WriteCtx): void {
-  const { src: board, edit, copper, parentByRef, stats } = ctx;
+  const { src: board, copper, parentByRef, stats } = ctx;
   let lineWritten = 0;
   let skipped = 0;
+  const dashRatio = board.setup.dashLengthRatio;
+  const gapRatio = board.setup.gapLengthRatio;
   for (const line of board.graphics) {
     // Keep source plot strokes separately from the assembled board outline.
     const layerId = mapKicadLayer(line.layer, copper);
@@ -50,40 +101,37 @@ export function writeGraphicsLines(ctx: WriteCtx): void {
       skipped++;
       continue;
     }
-    const minX = Math.min(line.x1Mm, line.x2Mm);
-    const minY = Math.min(line.y1Mm, line.y2Mm);
-    const maxX = Math.max(line.x1Mm, line.x2Mm);
-    const maxY = Math.max(line.y1Mm, line.y2Mm);
-    const pathId = edit.nextId("graphic_path", TableId.GraphicPath);
-    edit.table("graphic_path").add({
-      id: pathId,
-      layer_id: String(layerId),
-      source_shape_type: String(SOURCE_LINE),
-      usage_raw: line.layer,
-      origin_x_mm: String(dbu(minX)),
-      origin_y_mm: String(dbu(minY)),
-      width_mm: String(dbu(maxX - minX)),
-      height_mm: String(dbu(maxY - minY)),
-      line_width_mm: String(dbu(line.widthMm > 0 ? line.widthMm : 0.15)),
-      is_closed: "",
-    });
-    const segId = edit.nextId(
-      "graphic_path_segment",
-      TableId.GraphicPathSegment,
+    const widthMm = line.widthMm > 0 ? line.widthMm : 0.15;
+    const parent = line.ownerRef
+      ? (parentByRef.get(line.ownerRef) ?? "0")
+      : "0";
+    const pattern = strokePatternMm(
+      line.strokeType,
+      widthMm,
+      dashRatio,
+      gapRatio,
     );
-    edit.table("graphic_path_segment").add({
-      id: segId,
-      graphic_path_id: pathId,
-      seq_no: "0",
-      segment_type: "1",
-      x1_mm: String(dbu(line.x1Mm)),
-      y1_mm: String(dbu(line.y1Mm)),
-      x2_mm: String(dbu(line.x2Mm)),
-      y2_mm: String(dbu(line.y2Mm)),
-    });
-    const parent = line.ownerRef ? parentByRef.get(line.ownerRef) : undefined;
-    edit.addNode(pathId, parent ?? "0");
-    lineWritten++;
+    // 虚线：每墨段单独 path，避免 createPolyline 把间隙连成实线。
+    const segs: DashSeg[] = pattern
+      ? expandDashedSegment(
+          line.x1Mm,
+          line.y1Mm,
+          line.x2Mm,
+          line.y2Mm,
+          pattern,
+        )
+      : [
+          {
+            x1Mm: line.x1Mm,
+            y1Mm: line.y1Mm,
+            x2Mm: line.x2Mm,
+            y2Mm: line.y2Mm,
+          },
+        ];
+    for (const seg of segs) {
+      writeOpenStrokeSeg(ctx, layerId, line.layer, widthMm, seg, parent);
+      lineWritten++;
+    }
   }
   stats.lineWritten = lineWritten;
   if (skipped) stats.notes.push(`图形线跳过未知层 ${skipped} 条。`);
@@ -229,11 +277,56 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
     circleWritten++;
   }
 
+  const dashRatio = board.setup.dashLengthRatio;
+  const gapRatio = board.setup.gapLengthRatio;
   for (const poly of board.polys) {
     // 纯填充只走 area_figure（含 Edge.Cuts）；fill+width 时仍写轮廓描边。
     if (poly.filled && !(poly.widthMm > 0)) continue;
     const layerId = mapKicadLayer(poly.layer, copper);
     if (layerId === undefined || poly.pts.length < 2) continue;
+    const widthMm = poly.widthMm > 0 ? poly.widthMm : 0.12;
+    const parent = poly.ownerRef
+      ? (parentByRef.get(poly.ownerRef) ?? "0")
+      : "0";
+    // 仅丝印闭合描边用规范角序（094）；锡膏/阻焊/铜保持作者点序（011 B Paste）。
+    const ring = /silk/i.test(poly.layer)
+      ? strokeRingPts(poly.pts)
+      : poly.pts;
+    const pattern = strokePatternMm(
+      poly.strokeType,
+      widthMm,
+      dashRatio,
+      gapRatio,
+    );
+    // KiCad SH_RECT：每边独立 Stroke(SH_SEGMENT)，图案在边首重启。
+    if (pattern) {
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i];
+        const b = ring[(i + 1) % ring.length];
+        // 弧边暂保持整段（023 虚线框无弧）；后续可按弧长展开。
+        if (b.isArc) {
+          writeOpenStrokeSeg(
+            ctx,
+            layerId,
+            poly.layer,
+            widthMm,
+            { x1Mm: a.xMm, y1Mm: a.yMm, x2Mm: b.xMm, y2Mm: b.yMm },
+            parent,
+          );
+          continue;
+        }
+        for (const dash of expandDashedSegment(
+          a.xMm,
+          a.yMm,
+          b.xMm,
+          b.yMm,
+          pattern,
+        )) {
+          writeOpenStrokeSeg(ctx, layerId, poly.layer, widthMm, dash, parent);
+        }
+      }
+      continue;
+    }
     let minX = poly.pts[0].xMm;
     let minY = poly.pts[0].yMm;
     let maxX = minX;
@@ -254,13 +347,9 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
       origin_y_mm: String(dbu(minY)),
       width_mm: String(dbu(maxX - minX)),
       height_mm: String(dbu(maxY - minY)),
-      line_width_mm: String(dbu(poly.widthMm > 0 ? poly.widthMm : 0.12)),
+      line_width_mm: String(dbu(widthMm)),
       is_closed: "1",
     });
-    // 仅丝印闭合描边用规范角序（094）；锡膏/阻焊/铜保持作者点序（011 B Paste）。
-    const ring = /silk/i.test(poly.layer)
-      ? strokeRingPts(poly.pts)
-      : poly.pts;
     for (let i = 0; i < ring.length; i++) {
       const a = ring[i];
       const b = ring[(i + 1) % ring.length];
@@ -283,8 +372,7 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
         clockwise: b.isArc && b.clockwise ? "1" : "",
       });
     }
-    const parent = poly.ownerRef ? parentByRef.get(poly.ownerRef) : undefined;
-    edit.addNode(pathId, parent ?? "0");
+    edit.addNode(pathId, parent);
   }
 
   for (const text of board.texts) {

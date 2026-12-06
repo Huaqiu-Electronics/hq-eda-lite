@@ -1,0 +1,506 @@
+/**
+ * 17.x placed pins (AllegroPadScan.cpp essentials).
+ */
+
+import { i32, u32 } from "./buf.js";
+import { copperBaseForMagic, indexPadstackOffsets, readPadGeom17 } from "./padGeom17.js";
+import { readPinLinks17 } from "./pinLinks17.js";
+import { readFiguresForPad } from "./padFig17.js";
+import {
+  AllegroImportError,
+  type AllegroBoard,
+  type AllegroPad,
+  type AllegroPt,
+} from "./types.js";
+
+const kLocalMax = 500000;
+const kTypePin = 0x0d;
+const kTypePad = 0x1c;
+const kTypeSymInst = 0x32;
+const kPinSize = 56;
+const kSymSize = 80;
+
+interface PinNode {
+  number: string;
+  x: number;
+  y: number;
+  pad: number;
+  definition: number;
+  next: number;
+  keyOff: number;
+}
+
+interface PinLayout {
+  xOff: number;
+  yOff: number;
+  padOff: number;
+}
+
+function looksLikePinNum(text: string): boolean {
+  const t = text.trim();
+  if (t.length > 12) return false;
+  return /^[\w+.\-/]+$/.test(t) || t.length === 0;
+}
+
+function indexPins(
+  data: Buffer,
+  names: Map<number, string>,
+  pads: Set<number>,
+  layout: PinLayout,
+): Map<number, PinNode> {
+  const pinByKey = new Map<number, PinNode>();
+  for (let i = 0; i + kPinSize <= data.length; i++) {
+    if (data[i] !== kTypePin || data[i + 1] !== 0 || data[i + 2]! > 0x20) continue;
+    const key = u32(data, i + 4);
+    if (key === 0 || pinByKey.has(key)) continue;
+    const numId = u32(data, i + 8);
+    if (!names.has(numId)) continue;
+    const num = names.get(numId) ?? "";
+    if (!looksLikePinNum(num)) continue;
+    const pad = u32(data, i + layout.padOff);
+    if (!pads.has(pad)) continue;
+    const x = i32(data, i + layout.xOff);
+    const y = i32(data, i + layout.yOff);
+    if (Math.abs(x) > kLocalMax || Math.abs(y) > kLocalMax) continue;
+    pinByKey.set(key, {
+      number: num.trim(),
+      x,
+      y,
+      pad,
+      definition: u32(data, i + 16),
+      next: u32(data, i + 12),
+      keyOff: i + 4,
+    });
+  }
+  return pinByKey;
+}
+
+function pickPinLayout17(
+  data: Buffer,
+  names: Map<number, string>,
+  pads: Set<number>,
+): { layout: PinLayout; pinByKey: Map<number, PinNode> } {
+  const layout16: PinLayout = { xOff: 16, yOff: 20, padOff: 24 };
+  const layout17: PinLayout = { xOff: 20, yOff: 24, padOff: 28 };
+  const pin16 = indexPins(data, names, pads, layout16);
+  const pin17 = indexPins(data, names, pads, layout17);
+  const use16 = pin16.size > pin17.size;
+  return { layout: use16 ? layout16 : layout17, pinByKey: use16 ? pin16 : pin17 };
+}
+
+function walkPins(start: number, pinByKey: Map<number, PinNode>): number[] {
+  const out: number[] = [];
+  const seen = new Set<number>();
+  let key = start;
+  while (key !== 0 && !seen.has(key) && pinByKey.has(key) && out.length < 512) {
+    seen.add(key);
+    out.push(key);
+    key = pinByKey.get(key)!.next;
+  }
+  return out;
+}
+
+interface PadSize {
+  xMm: number;
+  yMm: number;
+  drillMm: number;
+  figType: number;
+  layers: AllegroPad["layerGeometries"];
+  hasCopper: boolean;
+  name: string;
+  fromGeom: boolean;
+}
+
+function indexPadSizes17(
+  data: Buffer,
+  names: Map<number, string>,
+  board: AllegroBoard,
+  layout16: boolean,
+): Map<number, PadSize> {
+  const byKey = new Map<number, PadSize>();
+  const nameByKey = new Map<number, string>();
+  const byName = new Map<string, PadSize>();
+  const copperBase = copperBaseForMagic(board.magic);
+  const magicMasked = board.magic & 0xffffff00;
+  const techBase = magicMasked >= 0x00150000 ? 0xe0 : 0xc0;
+  const layerTotal = Math.max(1, board.copperCount);
+  const figures = new Set<number>();
+  for (let i = 0; i + 40 <= data.length; i++) {
+    if (data[i] !== kTypePad || data[i + 1] !== 0 || data[i + 2]! > 0x20) continue;
+    const layerMode = u32(data, i + 32);
+    if (layerMode !== 1 && layerMode !== 257) continue;
+    const name = (names.get(u32(data, i + 12)) ?? "").trim();
+    if (!name) continue;
+    const geomOffsets: number[] = [];
+    for (let layer = 0; layer < layerTotal; layer++) {
+      geomOffsets.push(copperBase + layer * 0x90);
+    }
+    for (let role = 14; role <= 17; role++) {
+      geomOffsets.push(techBase + role * 36);
+    }
+    for (const relative of geomOffsets) {
+      const slot = i + relative;
+      if (slot + 36 > data.length || i32(data, slot) !== 22) continue;
+      const fk = u32(data, slot + 32);
+      if (fk) figures.add(fk);
+    }
+  }
+  const figMap = readFiguresForPad(data, figures, board.units, layout16);
+  for (let i = 0; i + 40 <= data.length; i++) {
+    if (data[i] !== kTypePad || data[i + 1] !== 0 || data[i + 2]! > 0x20) continue;
+    const key = u32(data, i + 4);
+    const name = (names.get(u32(data, i + 12)) ?? "").trim();
+    const layerMode = u32(data, i + 32);
+    if (key === 0 || byKey.has(key) || !name || (layerMode !== 1 && layerMode !== 257)) {
+      continue;
+    }
+    // Slot below the copper floor is a null pad (gold zero circle), not a 0.5 mm stub.
+    const size: PadSize = {
+      xMm: 0,
+      yMm: 0,
+      drillMm: 0,
+      figType: 0,
+      layers: [],
+      hasCopper: false,
+      name,
+      fromGeom: false,
+    };
+    nameByKey.set(key, name);
+    const geom = readPadGeom17(data, i, board.units, board.copperCount, figMap);
+    if (geom) {
+      size.xMm = geom.xMm;
+      size.yMm = geom.yMm;
+      size.drillMm = geom.drillMm;
+      size.figType = geom.figType;
+      size.layers = geom.layers;
+      size.hasCopper = geom.hasCopper;
+      size.fromGeom = true;
+      byKey.set(key, size);
+      if (!byName.has(name)) byName.set(name, size);
+    } else {
+      byKey.set(key, size);
+    }
+  }
+  if (byName.size) {
+    for (const [key, stub] of byKey) {
+      if (stub.fromGeom) continue;
+      const name = nameByKey.get(key);
+      if (!name || !byName.has(name)) continue;
+      const inherited = { ...byName.get(name)!, name };
+      byKey.set(key, inherited);
+    }
+  }
+  return byKey;
+}
+
+export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number, string>): void {
+  const padSizes = indexPadSizes17(data, names, board, false);
+  const pads = new Set(padSizes.keys());
+  const { pinByKey } = pickPinLayout17(data, names, pads);
+  if (!pinByKey.size) {
+    board.notes.push("pads17: pinmap=0");
+    board.pads = [];
+    return;
+  }
+
+  const fpRef = new Map<number, string>();
+  const fpDef = new Map<number, number>();
+  const fpPreFlip = new Map<number, boolean>();
+  const fpLayers = new Map<number, number>();
+  for (const comp of board.comps) {
+    if (comp.key && comp.refdes.trim()) {
+      fpRef.set(comp.key, comp.refdes.trim());
+      fpDef.set(comp.key, comp.definitionKey);
+      fpPreFlip.set(comp.key, !!comp.preFlipX);
+      fpLayers.set(comp.key, comp.layerIndex);
+    }
+  }
+
+  const pinsByFp = new Map<number, Map<number, PinNode>>();
+  const pinsByDef = new Map<number, Map<number, PinNode>>();
+  for (const [key, node] of pinByKey) {
+    if (node.definition) {
+      let m = pinsByDef.get(node.definition);
+      if (!m) {
+        m = new Map();
+        pinsByDef.set(node.definition, m);
+      }
+      m.set(key, node);
+    }
+  }
+
+  const symNums = new Map<number, Map<string, number>>();
+
+  for (let i = 0; i + kSymSize <= data.length; i++) {
+    if (data[i] !== kTypeSymInst || data[i + 1]! > 2 || data[i + 2]! > 0x20) continue;
+    const symKey = u32(data, i + 4);
+    if (symKey === 0) continue;
+    let parent = 0;
+    const at28 = u32(data, i + 28);
+    if (fpRef.has(at28)) parent = at28;
+    else if (at28 === 0) {
+      for (const slot of [5, 4]) {
+        const cand = u32(data, i + 4 + slot * 4);
+        if (fpRef.has(cand)) {
+          parent = cand;
+          break;
+        }
+      }
+    }
+    if (!parent) continue;
+    let start = 0;
+    for (const slot of [7, 8]) {
+      const cand = u32(data, i + 4 + slot * 4);
+      if (pinByKey.has(cand)) {
+        start = cand;
+        break;
+      }
+    }
+    if (!start) continue;
+    const chain = walkPins(start, pinByKey);
+    let bucket = pinsByFp.get(parent);
+    if (!bucket) {
+      bucket = new Map();
+      pinsByFp.set(parent, bucket);
+    }
+    let nums = symNums.get(parent);
+    if (!nums) {
+      nums = new Map();
+      symNums.set(parent, nums);
+    }
+    for (const pinKey of chain) {
+      const node = pinByKey.get(pinKey)!;
+      if (node.number) {
+        const prior = nums.get(node.number);
+        if (prior !== undefined && prior !== pinKey) {
+          const a = pinByKey.get(prior)!;
+          const dx = Math.abs(a.x - node.x);
+          const dy = Math.abs(a.y - node.y);
+          if (dx > 1 || dy > 1) {
+            throw new AllegroImportError(
+              `17.x 实例 ${parent} 脚 ${node.number} PIN 冲突 ${prior}/${pinKey}`,
+            );
+          }
+        }
+        nums.set(node.number, pinKey);
+      }
+      bucket.set(pinKey, node);
+    }
+  }
+
+  const ownerPins = new Map<number, Map<string, number>>();
+  for (const [owner, bucket] of pinsByFp) {
+    const numbers = new Map<string, number>();
+    for (const [pk, node] of bucket) {
+      if (node.number) numbers.set(node.number, pk);
+    }
+    ownerPins.set(owner, numbers);
+  }
+
+  const pinKeyOff = new Map<number, number>();
+  for (const [k, node] of pinByKey) pinKeyOff.set(k, node.keyOff);
+
+  const instanceNets = readPinLinks17(
+    data,
+    board.nets,
+    board.comps,
+    pinKeyOff,
+    names,
+    ownerPins,
+  );
+
+  const outPads: AllegroPad[] = [];
+  for (const comp of board.comps) {
+    if (!comp.key) continue;
+    const ref = fpRef.get(comp.key);
+    if (!ref) continue;
+    const seenNum = new Set<string>();
+    const ordered: { key: number; node: PinNode }[] = [];
+    const symBucket = pinsByFp.get(comp.key);
+    if (symBucket) {
+      for (const [k, node] of symBucket) ordered.push({ key: k, node });
+    }
+    const defBucket = pinsByDef.get(comp.definitionKey);
+    if (defBucket) {
+      const nums = symNums.get(comp.key);
+      for (const [k, node] of defBucket) {
+        if (node.number && nums?.has(node.number)) continue;
+        ordered.push({ key: k, node });
+      }
+    }
+    ordered.sort((a, b) => a.key - b.key);
+
+    for (const { key: pinKey, node } of ordered) {
+      if (node.number && seenNum.has(node.number)) continue;
+      if (node.number) seenNum.add(node.number);
+      const sz = padSizes.get(node.pad);
+      if (!sz) continue;
+      const sourceX = board.units.rawToMm(node.x);
+      const localX = fpPreFlip.get(comp.key) ? -sourceX : sourceX;
+      const pad: AllegroPad = {
+        refdes: ref,
+        number: node.number,
+        xMm: localX,
+        yMm: board.units.rawToMm(node.y),
+        sizeXMm: sz.xMm,
+        sizeYMm: sz.yMm,
+        drillMm: sz.drillMm,
+        figType: sz.figType,
+        layerGeometries: sz.layers,
+        hasCopper: sz.hasCopper,
+        stackName: sz.name,
+        netName: instanceNets.get(comp.key)?.get(pinKey) ?? "",
+        sourcePinKey: pinKey,
+        sourceDefKey: node.definition || comp.definitionKey,
+        sourceInstKey: comp.key,
+        boardLevel: false,
+        isMechanical: !node.number && sz.drillMm > 0,
+        angleDeg: 0,
+        onBottom: comp.onBottom,
+        ownerName: "",
+      };
+      const embedded = fpLayers.get(comp.key) ?? -1;
+      if (embedded >= 0 && sz.hasCopper) {
+        let inner = sz.layers.find((l) => l.layerIndex >= 0);
+        if (inner) {
+          inner = { ...inner, layerIndex: embedded };
+          pad.layerGeometries = [inner];
+        }
+      }
+      outPads.push(pad);
+    }
+  }
+
+  const componentKeys = new Set<number>();
+  for (const comp of board.comps) if (comp.key) componentKeys.add(comp.key);
+  let freeCount = 0;
+  for (const position of readFreePositions(data, names, board.units, componentKeys)) {
+    const definitionPins = pinsByDef.get(position.definitionKey);
+    if (!definitionPins) continue;
+    const ordered = [...definitionPins.entries()].sort((a, b) => a[0] - b[0]);
+    for (const [pinKey, node] of ordered) {
+      const size = padSizes.get(node.pad);
+      if (!size) continue;
+      const sourceX = board.units.rawToMm(node.x);
+      const localX = position.flipLocalX ? -sourceX : sourceX;
+      const localY = board.units.rawToMm(node.y);
+      const mirroredX = position.onBottom ? -localX : localX;
+      const radians = position.angleDeg * 0.017453292519943295;
+      const cos = Math.cos(radians);
+      const sin = Math.sin(radians);
+      outPads.push({
+        refdes: "",
+        number: node.number,
+        xMm: position.xMm + mirroredX * cos - localY * sin,
+        yMm: position.yMm + mirroredX * sin + localY * cos,
+        sizeXMm: size.xMm,
+        sizeYMm: size.yMm,
+        drillMm: size.drillMm,
+        figType: size.figType,
+        layerGeometries: size.layers,
+        hasCopper: size.hasCopper,
+        stackName: size.name,
+        netName: "",
+        sourcePinKey: pinKey,
+        sourceDefKey: position.definitionKey,
+        sourceInstKey: position.key,
+        boardLevel: true,
+        isMechanical: true,
+        angleDeg: position.angleDeg,
+        onBottom: position.onBottom,
+        ownerName: position.definitionName,
+      });
+      freeCount++;
+    }
+  }
+
+  board.pads = outPads;
+  board.notes.push(
+    `pads17: explicit pins=${outPads.length - freeCount} free=${freeCount} padstacks=${padSizes.size}`,
+  );
+}
+
+interface FreePos {
+  key: number;
+  definitionKey: number;
+  definitionName: string;
+  xMm: number;
+  yMm: number;
+  angleDeg: number;
+  onBottom: boolean;
+  flipLocalX: boolean;
+}
+
+function readFreePositions(
+  data: Buffer,
+  names: Map<number, string>,
+  units: AllegroBoard["units"],
+  componentKeys: Set<number>,
+): FreePos[] {
+  const defs = new Map<number, { name: string; first: number }>();
+  const dupDefs = new Set<number>();
+  for (let at = 0; at + 76 <= data.length; at += 4) {
+    if (u32(data, at) !== 0x0002002b || u32(data, at + 12) !== 0) continue;
+    const key = u32(data, at + 4);
+    const name = (names.get(u32(data, at + 8)) ?? "").trim();
+    if (!key || !name) continue;
+    if (defs.has(key)) {
+      dupDefs.add(key);
+      continue;
+    }
+    defs.set(key, { name, first: u32(data, at + 36) });
+  }
+  if (!defs.size) return [];
+  const records = new Map<number, { next: number; definition: number; type: number; at: number }>();
+  const dupRec = new Set<number>();
+  for (let at = 0; at + 44 <= data.length; at += 4) {
+    const type = u32(data, at);
+    if ((type & 0xff) !== 0x2d || ((type >>> 8) & 0xff) > 2) continue;
+    const definition = u32(data, at + 12);
+    if (!defs.has(definition)) continue;
+    const key = u32(data, at + 4);
+    if (!key) continue;
+    if (records.has(key)) {
+      dupRec.add(key);
+      continue;
+    }
+    records.set(key, { next: u32(data, at + 8), definition, type, at });
+  }
+  const positions: FreePos[] = [];
+  const claimed = new Set<number>();
+  for (const [defKey, def] of defs) {
+    if (dupDefs.has(defKey)) {
+      throw new AllegroImportError(`Allegro 机械 FDEF ${defKey} 在文件中重复`);
+    }
+    let current = def.first;
+    const chain = new Set<number>();
+    while (current !== 0 && current !== defKey) {
+      const record = records.get(current);
+      if (
+        chain.has(current) ||
+        claimed.has(current) ||
+        dupRec.has(current) ||
+        !record ||
+        record.definition !== defKey
+      ) {
+        throw new AllegroImportError(`Allegro 机械 FDEF ${defKey} 的放置链在键 ${current} 处重复或断裂`);
+      }
+      chain.add(current);
+      claimed.add(current);
+      if (!componentKeys.has(current)) {
+        positions.push({
+          key: current,
+          definitionKey: defKey,
+          definitionName: def.name,
+          onBottom: u32(data, record.at + 24) === 1,
+          angleDeg: (u32(data, record.at + 28) | 0) / 1000,
+          xMm: units.rawToMm((u32(data, record.at + 32) | 0) as number),
+          yMm: units.rawToMm((u32(data, record.at + 36) | 0) as number),
+          flipLocalX: record.type >>> 16 === 3,
+        });
+      }
+      current = record.next;
+    }
+  }
+  return positions;
+}

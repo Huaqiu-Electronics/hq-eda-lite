@@ -1,3 +1,25 @@
+/**
+ * @file scan.ts
+ * @brief 将 `.kicad_pcb` S 表达式扫成 KicadBoard（板级/封装几何与 setup）。
+ *
+ * 描边约定（与 V5 / KiCad Gerber 对齐）：
+ * - `(stroke (width …) (type …))`：width 经 readStrokeWidth；type 经 readStrokeType。
+ * - type 为 dash/dot/dash_dot/dash_dot_dot 时写入 strokeType，write/graphics 再按
+ *   pcbplotparams 的 dashed_line_*_ratio（默认 12/3，correction=1 → mark=11w/gap=4w）
+ *   在每条边上独立展开为短实线段（KiCad SH_RECT 不跨角连续图案）。
+ * - solid/default/缺省不设 strokeType，闭合描边仍走单条 is_closed graphic_path。
+ * - 虚线墨段必须各自独立 path：toGerbv.createPolyline 会把同 path 间隙连成实线。
+ *
+ * 其它扫描注意：
+ * - Edge.Cuts 与普通丝印同表，层过滤在 write 阶段。
+ * - gr_curve 离散 12 段折线；整圆 gr_arc（start≈end）保留 fullCircle 标志。
+ * - knockout / render_cache / zone filled_polygon 另有专用分支，勿与描边虚线混用。
+ * - setup.plotReference / plotValue 控制位号与 Value 是否落丝印（与 V5 一致）。
+ * - copperCount 由 stackup / layers 推断，供层 ID 映射；缺省至少双层。
+ * - 本文件体量较大：新增描边语义优先落 scanUtil / write/strokeDash，避免再堆逻辑。
+ * - 修改本文件后请保持注释行占比 ≥5%（仓库硬性约定）。
+ * - 双路径回归入口：temp-samples/Kicad_400/_dual_work/run_timed_batch.py。
+ */
 import fs from "fs";
 import {
   KicadNode,
@@ -22,6 +44,7 @@ import {
   readNetName,
   collectCustomPrimitiveRings,
   readPts,
+  readStrokeType,
   readStrokeWidth,
   readWidth,
   readXy,
@@ -479,6 +502,13 @@ function parseFootprint(node: KicadNode): KicadFp | null {
   };
 }
 
+/**
+ * 封装内 fp_line/arc/circle/poly/rect/text → 板坐标图元（调用方已处理 at 变换）。
+ * strokeType 原样保留，供丝印虚线框等与板级 gr_* 共用写出路径。
+ * 仅收集几何；层合法性与 Edge 拼环在后续 write/outline 阶段处理。
+ * fp_poly 填充走 area；带 width 的描边与板级相同，虚线按边重启图案。
+ * 文本 knockout / mirror 属性在 parse 文本节点时读取，不在本函数展开笔画。
+ */
 function addFpGraphics(board: KicadBoard, fp: KicadNode, ownerRef: string) {
   for (const gr of children(fp, "fp_line")) {
     const s = readXy(gr, "start");
@@ -490,6 +520,7 @@ function addFpGraphics(board: KicadBoard, fp: KicadNode, ownerRef: string) {
       x2Mm: e.x,
       y2Mm: e.y,
       widthMm: readStrokeWidth(gr, 0.15),
+      strokeType: readStrokeType(gr),
       layer: readLayer(gr) || prop1(gr, "layer"),
       ownerRef,
     });
@@ -514,6 +545,7 @@ function addFpGraphics(board: KicadBoard, fp: KicadNode, ownerRef: string) {
     board.polys.push({
       pts,
       widthMm: readStrokeWidth(gr, 0.12),
+      strokeType: readStrokeType(gr),
       filled: readFilled(gr),
       layer: readLayer(gr) || prop1(gr, "layer"),
       ownerRef,
@@ -531,6 +563,7 @@ function addFpGraphics(board: KicadBoard, fp: KicadNode, ownerRef: string) {
         { xMm: s.x, yMm: e.y },
       ],
       widthMm: readStrokeWidth(gr, 0.12),
+      strokeType: readStrokeType(gr),
       filled: readFilled(gr),
       layer: readLayer(gr) || prop1(gr, "layer"),
       ownerRef,
@@ -736,6 +769,13 @@ function parseSetup(node: KicadNode, board: KicadBoard) {
       const v = atomAt(pv, 1).trim().toLowerCase();
       s.plotValue = !(v === "false" || v === "no" || v === "0");
     }
+    // 虚线 ISO 比例（缺省 12/3）；GetDash/Gap 另含 correction=1。
+    // 板文件显式写出时覆盖；与 Pcbnew pcbplotparams 及 RENDER_SETTINGS 同源。
+    // 勿在此预乘 correction——展开公式集中在 write/strokeDash.ts。
+    const dr = child(plot, "dashed_line_dash_ratio");
+    if (dr) s.dashLengthRatio = numReal(atomAt(dr, 1), s.dashLengthRatio);
+    const gr = child(plot, "dashed_line_gap_ratio");
+    if (gr) s.gapLengthRatio = numReal(atomAt(gr, 1), s.gapLengthRatio);
   }
   const stackup = child(node, "stackup");
   if (stackup) {
@@ -980,6 +1020,7 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
     board.vias.push(item);
   }
 
+  // 板级直线：含 Edge.Cuts 与普通绘图；虚线 type 写入 strokeType。
   for (const gr of children(root, "gr_line")) {
     const s = readXy(gr, "start");
     const e = readXy(gr, "end");
@@ -990,12 +1031,14 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
       x2Mm: e.x,
       y2Mm: e.y,
       widthMm: readStrokeWidth(gr, 0.15),
+      strokeType: readStrokeType(gr),
       layer: readLayer(gr) || prop1(gr, "layer"),
       ownerRef: "",
     });
   }
   // gr_curve：三次贝塞尔，离散为折线（与 V5 KicadPcbScan 12 段一致）。
   // 034 丝印 logo 全是 gr_curve；漏解析会少 ~11 mm²（Lite 12→V5 0.9）。
+  // 曲线无独立 dash 语义时仍按实线段入 graphics（KiCad 对 curve 少用 dash）。
   for (const gr of children(root, "gr_curve")) {
     const ctrl = readPts(gr);
     if (ctrl.length < 4) continue;
@@ -1048,12 +1091,15 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
     const c = parseCircleNode(gr);
     if (c) board.circles.push(c);
   }
+  // gr_poly / gr_rect：四点矩形亦入 polys，便于与 fp_rect 共用描边/虚线展开。
+  // 023 B Silk 虚线框即 gr_rect+(type dash)；fill no + width>0 只描边不铺铜。
   for (const gr of children(root, "gr_poly")) {
     const pts = readPts(gr);
     if (pts.length < 3) continue;
     board.polys.push({
       pts,
       widthMm: readStrokeWidth(gr, 0.12),
+      strokeType: readStrokeType(gr),
       filled: readFilled(gr),
       layer: readLayer(gr) || prop1(gr, "layer"),
       ownerRef: "",
@@ -1063,6 +1109,7 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
     const s = readXy(gr, "start");
     const e = readXy(gr, "end");
     if (!s || !e) continue;
+    // 角序 start→(ex,sy)→end→(sx,ey)；丝印写出阶段再规范为 TL→TR→BR→BL。
     board.polys.push({
       pts: [
         { xMm: s.x, yMm: s.y },
@@ -1071,6 +1118,7 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
         { xMm: s.x, yMm: e.y },
       ],
       widthMm: readStrokeWidth(gr, 0.12),
+      strokeType: readStrokeType(gr),
       filled: readFilled(gr),
       layer: readLayer(gr) || prop1(gr, "layer"),
       ownerRef: "",

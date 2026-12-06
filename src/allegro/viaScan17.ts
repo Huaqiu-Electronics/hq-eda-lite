@@ -1,0 +1,90 @@
+/** 17.x byte-scan vias (ScanTracks::scanVias). */
+
+import { i32, u32 } from "./buf.js";
+import { indexPadstackOffsets, readPadGeom17 } from "./padGeom17.js";
+import { readFiguresForPad } from "./padFig17.js";
+import {
+  kClassVia,
+  kKeyMax,
+  kTrackBranchOff,
+  kTypeVia,
+  kViaSize,
+  kViaSubMax,
+} from "./scanLimits.js";
+import { inBoard, makeBoardBox, makeViaLayout } from "./scanLayout.js";
+import type { AllegroBoard, AllegroVia } from "./types.js";
+
+export function readVias17(board: AllegroBoard, data: Buffer): AllegroVia[] {
+  const box = makeBoardBox(board);
+  const viaLay = makeViaLayout(false);
+  const netByKey = new Map<number, string>();
+  for (const net of board.nets) {
+    if (net.key && net.name.trim()) netByKey.set(net.key, net.name.trim());
+  }
+  const netByBranch = new Map<number, string>();
+  for (let i = 0; i + 64 <= data.length; i++) {
+    if (data[i] !== 0x04) continue;
+    const key = u32(data, i + 4);
+    if (!key || netByBranch.has(key)) continue;
+    const name = netByKey.get(u32(data, i + 12)) ?? netByKey.get(u32(data, i + 8)) ?? "";
+    if (name) netByBranch.set(key, name);
+  }
+
+  const padOffByKey = indexPadstackOffsets(data);
+  const figures = readFiguresForPad(data, new Set(), board.units, false);
+
+  const vias: AllegroVia[] = [];
+  for (let i = 0; i + kViaSize <= data.length; i++) {
+    // Native16 accepts via flags <= 2. 17.2 artwork includes flag==2 vias
+    // (ScanTracks' flags==0 filter drops them; they are real copper flashes).
+    if (data[i] !== kTypeVia || data[i + 1]! > 2) continue;
+    if (data[i + 2] !== kClassVia) continue;
+    const subclass = data[i + 3]!;
+    if (subclass > kViaSubMax) continue;
+    const key = u32(data, i + 4);
+    const pad = u32(data, i + viaLay.padOff);
+    const x = i32(data, i + viaLay.xOff);
+    const y = i32(data, i + viaLay.yOff);
+    if (key === 0 || key > kKeyMax || pad === 0 || pad > kKeyMax) continue;
+    if (!inBoard(x, y, box)) continue;
+
+    const via: AllegroVia = {
+      sourceKey: key,
+      xMm: board.units.rawToMm(x),
+      yMm: board.units.rawToMm(y),
+      sizeMm: 0.45,
+      drillMm: 0.2,
+      padKey: pad,
+      stackName: "",
+      netName: "",
+      layerFromIndex: -1,
+      layerToIndex: -1,
+      layerGeometries: [],
+    };
+    const padOff = padOffByKey.get(pad);
+    if (padOff !== undefined) {
+      const geom = readPadGeom17(data, padOff, board.units, board.copperCount, figures);
+      if (geom) {
+        via.sizeMm = Math.max(geom.xMm, geom.yMm);
+        if (geom.drillMm > 0.01) via.drillMm = geom.drillMm;
+        for (const layer of geom.layers) {
+          if (layer.layerIndex < 0) {
+            via.layerGeometries.push(layer);
+            continue;
+          }
+          if (via.layerFromIndex < 0) via.layerFromIndex = layer.layerIndex;
+          via.layerToIndex = layer.layerIndex;
+        }
+      }
+    }
+    const linkOffs = [kTrackBranchOff, 24, 28, 32, 20, 16];
+    for (const off of linkOffs) {
+      const link = u32(data, i + off);
+      via.netName = netByBranch.get(link) ?? netByKey.get(link) ?? "";
+      if (via.netName) break;
+    }
+    vias.push(via);
+  }
+  board.notes.push(`vias17: explicit placed=${vias.length}`);
+  return vias;
+}

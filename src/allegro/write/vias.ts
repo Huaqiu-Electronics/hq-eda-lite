@@ -1,10 +1,21 @@
 import { copperLayerId, mmToStore } from "../layers.js";
+import type { AllegroPadLayer } from "../types.js";
 import { TableId, resolveNetName, type WriteCtx } from "./context.js";
 
 function scopeFor(lid: number, from: number, to: number): string {
   if (lid === from) return "Begin";
   if (lid === to && to !== from) return "End";
   return `Inner_${lid - from}`;
+}
+
+function techKey(layers: AllegroPadLayer[]): string {
+  return layers
+    .filter((l) => l.layerIndex < 0)
+    .map(
+      (l) =>
+        `${l.layerIndex}:${l.figType}:${l.sizeXMm.toFixed(4)}:${l.sizeYMm.toFixed(4)}`,
+    )
+    .join("|");
 }
 
 function ensureViaStack(
@@ -14,8 +25,9 @@ function ensureViaStack(
   drillMm: number,
   from: number,
   to: number,
+  tech: AllegroPadLayer[],
 ): string {
-  const key = `allegro_via_${sizeMm.toFixed(4)}_${drillMm.toFixed(4)}_${from}_${to}`;
+  const key = `allegro_via_${sizeMm.toFixed(4)}_${drillMm.toFixed(4)}_${from}_${to}_${techKey(tech)}`;
   const hit = cache.get(key);
   if (hit) return hit;
   const stackId = ctx.edit.nextId("padstack_def", TableId.PadstackDef);
@@ -44,6 +56,32 @@ function ensureViaStack(
       diameter_mm: String(dia),
     });
     ctx.edit.addNode(gid, stackNode);
+  }
+  const writeTech = (layerId: number, scope: string, source: AllegroPadLayer) => {
+    const circle = Math.abs(source.sizeXMm - source.sizeYMm) < 1e-4;
+    const w = mmToStore(source.sizeXMm);
+    const h = mmToStore(source.sizeYMm);
+    const gid = ctx.edit.nextId("pad_geometry", TableId.PadGeometry);
+    ctx.edit.table("pad_geometry").add({
+      id: gid,
+      layer_scope: scope,
+      layer_id: String(layerId),
+      pad_use_type: "1",
+      geometry_type: circle ? "2" : source.figType === 5 || source.figType === 6 ? "1" : "2",
+      shape_class: circle ? "circle" : "rect",
+      width_mm: String(w),
+      height_mm: String(h),
+      diameter_mm: String(circle ? w : 0),
+      corner_radius_mm: "0",
+      rotation_deg: "0",
+    });
+    ctx.edit.addNode(gid, stackNode);
+  };
+  for (const source of tech) {
+    if (source.layerIndex === -1) writeTech(1000, "Solder_Top", source);
+    else if (source.layerIndex === -2) writeTech(1001, "Solder_Bottom", source);
+    else if (source.layerIndex === -3) writeTech(1002, "Paste_Top", source);
+    else if (source.layerIndex === -4) writeTech(1003, "Paste_Bottom", source);
   }
   if (drillMm > 0) {
     const did = ctx.edit.nextId("drill_geometry", TableId.DrillGeometry);
@@ -78,7 +116,8 @@ export function writeVias(ctx: WriteCtx): void {
         to = swap;
       }
     }
-    const stackId = ensureViaStack(ctx, cache, sizeMm, drillMm, from, to);
+    const tech = via.layerGeometries ?? [];
+    const stackId = ensureViaStack(ctx, cache, sizeMm, drillMm, from, to, tech);
     const net = resolveNetName(ctx.nets, via.netName);
     const viaId = ctx.edit.nextId("via", TableId.Via);
     const x = mmToStore(via.xMm);

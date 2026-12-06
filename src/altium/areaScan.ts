@@ -1,7 +1,7 @@
 /** Regions / Fills / Bodies (mirrors AltiumAreaScan.cpp). */
 
 import type { AltiumBody, AltiumFill, AltiumPoly, AltiumPt, AltiumRegion } from "./types.js";
-import { altiumLayerFromName, appendAltiumArc } from "./primScan.js";
+import { altiumLayerFromName } from "./primScan.js";
 import { parseLenMm, parseProps, rd16, rd32, rdI32, type PropMap } from "./util.js";
 
 const kRecRegion = 11;
@@ -12,6 +12,67 @@ const kPolyNone = 0xffff;
 
 function auToMmAu(au: number): number {
   return (au / 10000.0) * 0.0254;
+}
+
+/**
+ * ShapeBased 37-byte vertices: (px,py) is contour order.
+ * isRound marks the edge FROM this vertex TO the next as a CW arc
+ * (a2 → a1 about cx,cy) — matches Altium Profile G36, not CCW appendAltiumArc.
+ */
+function readExtendedShapePoints(
+  body: Buffer,
+  offRef: { off: number },
+  count: number,
+  pts: AltiumPt[],
+): void {
+  let pending: { cx: number; cy: number; radius: number } | null = null;
+  for (let i = 0; i < count; i++) {
+    if (offRef.off + 37 > body.length) break;
+    const isRound = body[offRef.off]! !== 0;
+    offRef.off++;
+    const px = auToMmAu(rdI32(body, offRef.off));
+    const py = auToMmAu(rdI32(body, offRef.off + 4));
+    offRef.off += 8;
+    const cx = auToMmAu(rdI32(body, offRef.off));
+    const cy = auToMmAu(rdI32(body, offRef.off + 4));
+    offRef.off += 8;
+    const radius = auToMmAu(rdI32(body, offRef.off));
+    offRef.off += 4;
+    // a1/a2 still consumed for stream alignment; geometry uses center + CW to next.
+    offRef.off += 16;
+
+    const pt: AltiumPt = {
+      xMm: px,
+      yMm: py,
+      isArc: false,
+      cxMm: 0,
+      cyMm: 0,
+      radiusMm: 0,
+      clockwise: false,
+    };
+    if (pending) {
+      pt.isArc = true;
+      pt.cxMm = pending.cx;
+      pt.cyMm = pending.cy;
+      pt.radiusMm = pending.radius;
+      pt.clockwise = true;
+      pending = null;
+    }
+    pts.push(pt);
+    if (isRound && radius > 1e-6) {
+      pending = { cx, cy, radius };
+    }
+  }
+  if (pending && pts.length > 0) {
+    const first = pts[0]!;
+    if (!first.isArc) {
+      first.isArc = true;
+      first.cxMm = pending.cx;
+      first.cyMm = pending.cy;
+      first.radiusMm = pending.radius;
+      first.clockwise = true;
+    }
+  }
 }
 
 function readPropsAt(body: Buffer, offRef: { off: number }): PropMap {
@@ -87,28 +148,7 @@ function parseOneRegion(
   const num = rd32(body, offRef.off);
   offRef.off += 4;
   if (extended) {
-    const count = num + 1;
-    for (let i = 0; i < count; i++) {
-      if (offRef.off + 37 > body.length) break;
-      const isRound = body[offRef.off]! !== 0;
-      offRef.off++;
-      const px = auToMmAu(rdI32(body, offRef.off));
-      const py = auToMmAu(rdI32(body, offRef.off + 4));
-      offRef.off += 8;
-      const cx = auToMmAu(rdI32(body, offRef.off));
-      const cy = auToMmAu(rdI32(body, offRef.off + 4));
-      offRef.off += 8;
-      const radius = auToMmAu(rdI32(body, offRef.off));
-      offRef.off += 4;
-      const a1 = body.readDoubleLE(offRef.off);
-      const a2 = body.readDoubleLE(offRef.off + 8);
-      offRef.off += 16;
-      if (isRound && radius > 1e-6) {
-        appendAltiumArc(cx, cy, radius, a1, a2, region.pts);
-      } else {
-        region.pts.push({ xMm: px, yMm: py, isArc: false, cxMm: 0, cyMm: 0, radiusMm: 0, clockwise: false });
-      }
-    }
+    readExtendedShapePoints(body, offRef, num + 1, region.pts);
   } else {
     for (let i = 0; i < num; i++) {
       if (offRef.off + 16 > body.length) break;
@@ -298,25 +338,7 @@ function parseOneBody(body: Buffer, extended: boolean, out: AltiumBody): boolean
   const num = rd32(body, offRef.off);
   offRef.off += 4;
   if (extended) {
-    const count = num + 1;
-    for (let i = 0; i < count; i++) {
-      if (offRef.off + 37 > body.length) break;
-      const isRound = body[offRef.off]! !== 0;
-      offRef.off++;
-      const px = auToMmAu(rdI32(body, offRef.off));
-      const py = auToMmAu(rdI32(body, offRef.off + 4));
-      offRef.off += 8;
-      const cx = auToMmAu(rdI32(body, offRef.off));
-      const cy = auToMmAu(rdI32(body, offRef.off + 4));
-      offRef.off += 8;
-      const radius = auToMmAu(rdI32(body, offRef.off));
-      offRef.off += 4;
-      const a1 = body.readDoubleLE(offRef.off);
-      const a2 = body.readDoubleLE(offRef.off + 8);
-      offRef.off += 16;
-      if (isRound && radius > 1e-6) appendAltiumArc(cx, cy, radius, a1, a2, out.pts);
-      else out.pts.push({ xMm: px, yMm: py, isArc: false, cxMm: 0, cyMm: 0, radiusMm: 0, clockwise: false });
-    }
+    readExtendedShapePoints(body, offRef, num + 1, out.pts);
   } else {
     for (let i = 0; i < num; i++) {
       if (offRef.off + 16 > body.length) break;

@@ -7,8 +7,22 @@ function closedPts(pts: AltiumPt[]): AltiumPt[] {
   const out = [...pts];
   const a = out[0]!;
   const b = out[out.length - 1]!;
-  if (Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm) < 1e-6) out.pop();
-  return out.length >= 3 ? out : [];
+  // Duplicate close point: keep end-arc on the kept first vertex (segment last→first).
+  if (Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm) < 1e-6) {
+    out.pop();
+    if (out.length < 3) return [];
+    if (b.isArc && b.radiusMm > 0) {
+      out[0] = {
+        ...a,
+        isArc: true,
+        cxMm: b.cxMm,
+        cyMm: b.cyMm,
+        radiusMm: b.radiusMm,
+        clockwise: b.clockwise,
+      };
+    }
+  }
+  return out;
 }
 
 function writeRingSegments(

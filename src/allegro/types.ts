@@ -17,6 +17,8 @@ export interface AllegroComp {
   angleDeg: number;
   onBottom: boolean;
   flipLocalX: boolean;
+  /** 17.x 0x0001002d：写入前先对局部 X 取反，角度另加 180°。 */
+  preFlipX?: boolean;
   layerIndex: number;
 }
 
@@ -113,17 +115,30 @@ export interface AllegroVia {
   netName: string;
   layerFromIndex: number;
   layerToIndex: number;
+  /** Tech mask/paste slots from padstack (layerIndex −1…−4). */
+  layerGeometries: AllegroPadLayer[];
 }
 
 export interface AllegroPoly {
   layerIndex: number;
   netName: string;
   pts: AllegroPt[];
+  /** Source SHAPE object key (@+4); used with ScanVoids dropBarePlanes. */
+  sourceKey?: number;
+  /** ETCH VOID rings. Empty for board outlines. */
+  holes: AllegroPt[][];
 }
 
 export interface AllegroGfx {
   layerIndex: number;
   pts: AllegroPt[];
+  /** silk | assembly | keepout | dimension — overlay / fab films. */
+  use?: "silk" | "assembly" | "keepout" | "dimension";
+  onBottom?: boolean;
+  widthMm?: number;
+  closed?: boolean;
+  /** Filled silk mark (area_figure); false → stroked graphic_path. */
+  filled?: boolean;
 }
 
 export interface AllegroBoard {

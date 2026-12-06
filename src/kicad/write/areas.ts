@@ -1,4 +1,5 @@
 import type { KicadBoard, KicadLine, KicadPt } from "../types";
+import { fractureFilledPoly } from "../fractureFilledPoly";
 import { LAYER, mapKicadLayer, mmToStore } from "../layers";
 import { TBL } from "./ids";
 import type { WriteCtx } from "./context";
@@ -229,9 +230,9 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
     ctx.stats.keepoutWritten++;
   }
 
-  // filled polys → area（含 Edge.Cuts 上 fill yes 的开槽/切口，须 G36 实心而非描边环）
-  // 注：085 logo 自交 gr_poly 金标 Fracture 成两块 G36；盲目 Fracture 会弄坏
-  // 034 Edge / 045 cache，且拆环顶点与金标不完全重合 → 暂保持单环。
+  // filled polys → area（含 Edge.Cuts 上 fill yes 的开槽/切口，须 G36 实心而非描边环）。
+  // 丝印自交 gr_poly：金标 Fracture 为多外环或外环+孔；仅 Silk 启用（避开 Edge/cache）。
+  // 孔走 contour_type=2，导出侧 fillRegionWithHoleSegs → %LPC*%（勿把孔当 dark）。
   for (const poly of src.polys) {
     if (!poly.filled || poly.pts.length < 3) continue;
     const onEdge = /edge\.cuts/i.test(poly.layer);
@@ -239,29 +240,46 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
       ? LAYER.BoardOutline
       : mapKicadLayer(poly.layer, ctx.copper);
     if (layerId == null) continue;
-    const figId = ctx.board.nextId("area_figure", TBL.AreaFigure);
-    ctx.board.table("area_figure").add({
-      id: figId,
-      owner_type: "0",
-      obj_type: "2",
-      figure_type: onEdge ? "3" : "0",
-      figure_name: onEdge
-        ? "EdgeCutout"
-        : poly.isRenderCache
-          ? "kicad_text_render_cache"
-          : "kicad_filled_poly",
-      geometry_type: "4",
-      layer_id: String(layerId),
-      source_shape_type: "3",
-      usage_raw: poly.layer,
-      is_filled: "1",
-      raw_geom_json: poly.isRenderCache
-        ? JSON.stringify({ sourceRole: "text_render_cache", fontFace: poly.renderCacheFont })
-        : "",
-    });
-    ctx.board.addNode(figId);
-    writeContour(ctx, figId, poly.pts, 1, 0);
-    ctx.stats.filledWritten++;
+    const onSilk = /silk/i.test(poly.layer);
+    // 仅非 cache 丝印：bowtie→多 island；outer+hole→同 figure 的孔轮廓。
+    const islands =
+      onSilk && !poly.isRenderCache && !onEdge
+        ? fractureFilledPoly(poly.pts)
+        : null;
+    const chunks: { outer: KicadPt[]; holes: KicadPt[][] }[] = islands?.length
+      ? islands
+      : [{ outer: poly.pts, holes: [] }];
+    for (const chunk of chunks) {
+      const figId = ctx.board.nextId("area_figure", TBL.AreaFigure);
+      // EdgeCutout / render_cache / 普通填充共用 area_figure 段表。
+      ctx.board.table("area_figure").add({
+        id: figId,
+        owner_type: "0",
+        obj_type: "2",
+        figure_type: onEdge ? "3" : "0",
+        figure_name: onEdge
+          ? "EdgeCutout"
+          : poly.isRenderCache
+            ? "kicad_text_render_cache"
+            : "kicad_filled_poly",
+        geometry_type: "4",
+        layer_id: String(layerId),
+        source_shape_type: "3",
+        usage_raw: poly.layer,
+        is_filled: "1",
+        raw_geom_json: poly.isRenderCache
+          ? JSON.stringify({
+              sourceRole: "text_render_cache",
+              fontFace: poly.renderCacheFont,
+            })
+          : "",
+      });
+      ctx.board.addNode(figId);
+      writeContour(ctx, figId, chunk.outer, 1, 0);
+      // 孔序号从 1 起，与板框 appendOutline 约定一致。
+      chunk.holes.forEach((h, i) => writeContour(ctx, figId, h, 2, i + 1));
+      ctx.stats.filledWritten++;
+    }
   }
 
   // 填充圆：参数化直径（geometry_type=2）。
