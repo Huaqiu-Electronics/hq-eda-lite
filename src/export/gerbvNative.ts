@@ -222,7 +222,8 @@ export interface GerbvImage {
    */
   appendRegionLpc?(
     outerCmds: object[],
-    holeCmdsList?: object[][]
+    holeCmdsList?: object[][],
+    opts?: { collapseNearCircle?: boolean }
   ): GerbvImage;
   exportRs274x(): Buffer;
   exportDrill(): Buffer;

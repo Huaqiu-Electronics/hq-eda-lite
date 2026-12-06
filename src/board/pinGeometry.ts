@@ -107,8 +107,10 @@ export function pinGeometry(project: Project) {
       const normAngle = Number.isFinite(angle)
         ? ((angle % 360) + 360) % 360
         : 0;
-      const rad = (normAngle * Math.PI) / 180,
-        sign = Number(owner?.is_mirrored) ? -1 : 1;
+      const rad = (normAngle * Math.PI) / 180;
+      // 板级自由焊盘常无 component owner；Allegro 底面 MARK 的 is_mirrored 在 pin_def 上。
+      const sign =
+        Number(owner?.is_mirrored || def?.is_mirrored) ? -1 : 1;
       // KiCad RotatePoint 在 Y-up 下为正角顺时针：90° → (x,y)->(y,-x)
       const cosA = Math.cos(rad);
       const sinA = Math.sin(rad);

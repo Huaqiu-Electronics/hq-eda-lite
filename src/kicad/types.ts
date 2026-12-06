@@ -165,25 +165,46 @@ export type KicadFpModel = {
   hidden: boolean;
 };
 
+/**
+ * 板级封装实例摘要（scan 产出，write 消费）。
+ * `props` 与 KiCad FOOTPRINT 字段表对齐，供丝印 `${var}` 展开；
+ * 焊盘/模型仍挂在实例上，坐标变换在 graphics/pad 写出阶段完成。
+ */
 export type KicadFp = {
+  /** 库路径标识，如 `Connector:PinHeader_…`。 */
   libId: string;
+  /** 位号 Reference。 */
   refdes: string;
+  /** Value 属性原文。 */
   value: string;
+  /** 全部 `(property "Name" "Value")`；写侧 `${Name}` → Value（066 Purpose PinN）。 */
+  props: Record<string, string>;
+  /** 放置 X，毫米。 */
   xMm: number;
+  /** 放置 Y，毫米。 */
   yMm: number;
+  /** 放置角，度（板文件角）。 */
   angleDeg: number;
+  /** 放置层，通常 F.Cu / B.Cu。 */
   layer: string;
+  /** 背面放置时为 true。 */
   onBottom: boolean;
   /** KiCad `(attr … dnp …)`：不贴装。锡膏仍写出以对齐多数随包 Gerber。 */
   dnp: boolean;
+  /** 封装级 zone_connect；-1 表示未声明。 */
   zoneConnect: number;
+  /** 是否声明封装级阻焊外扩。 */
   hasSolderMaskMargin: boolean;
   solderMaskMarginMm: number;
+  /** 是否声明封装级锡膏绝对外扩。 */
   hasSolderPasteMargin: boolean;
   solderPasteMarginMm: number;
+  /** 是否声明锡膏比例外扩。 */
   hasSolderPasteRatio: boolean;
   solderPasteRatio: number;
+  /** 局部坐标系焊盘。 */
   pads: KicadPad[];
+  /** 3D 模型引用（多为 STEP）。 */
   models: KicadFpModel[];
 };
 

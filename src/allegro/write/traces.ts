@@ -2,37 +2,6 @@ import type { AllegroSeg } from "../types.js";
 import { copperLayerId, mmToStore } from "../layers.js";
 import { TableId, netJson, resolveNetName, type WriteCtx } from "./context.js";
 
-const kTwoPi = Math.PI * 2;
-
-/** TraceSegment contract: cx/cy is the arc midpoint, radius is start→mid distance. */
-export function centerToMid(
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-  cx: number,
-  cy: number,
-  radiusMm: number,
-  clockwise: boolean,
-): { midX: number; midY: number; startToMid: number } | null {
-  if (!(radiusMm > 0)) return null;
-  const startAng = Math.atan2(y1 - cy, x1 - cx);
-  const endAng = Math.atan2(y2 - cy, x2 - cx);
-  let sweep = endAng - startAng;
-  if (clockwise) {
-    while (sweep >= 0) sweep -= kTwoPi;
-  } else {
-    while (sweep <= 0) sweep += kTwoPi;
-  }
-  if (Math.abs(sweep) < 1e-12) sweep = clockwise ? -kTwoPi : kTwoPi;
-  const midAng = startAng + sweep * 0.5;
-  const midX = cx + radiusMm * Math.cos(midAng);
-  const midY = cy + radiusMm * Math.sin(midAng);
-  const startToMid = Math.hypot(midX - x1, midY - y1);
-  if (!(startToMid > 0)) return null;
-  return { midX, midY, startToMid };
-}
-
 function traceJson(seg: AllegroSeg, netName: string, netId: number, pathGroup: string): string {
   const body: Record<string, unknown> = {};
   if (netName && netId) {
@@ -47,6 +16,10 @@ function traceJson(seg: AllegroSeg, netName: string, netId: number, pathGroup: s
   return Object.keys(body).length ? JSON.stringify(body) : netJson(netName, netId);
 }
 
+/**
+ * 写入 trace_segment：弧与 KiCad/Gerber 一致，cx/cy=圆心、radius=圆半径、clockwise 保留。
+ * （旧版曾写弧中点合同，导致 toGerbv/scene 按圆心扫掠时劣弧变短 stub / 优弧反号。）
+ */
 export function writeTraces(ctx: WriteCtx): void {
   const copper = ctx.copper;
   const pathIds = new Map<number, string>();
@@ -63,27 +36,10 @@ export function writeTraces(ctx: WriteCtx): void {
     let radius = 0;
     let clockwise = 0;
     if (seg.isArc && seg.radiusMm > 0) {
-      const mid = centerToMid(
-        seg.x1Mm,
-        seg.y1Mm,
-        seg.x2Mm,
-        seg.y2Mm,
-        seg.cxMm,
-        seg.cyMm,
-        seg.radiusMm,
-        seg.clockwise,
-      );
-      if (mid) {
-        cx = mmToStore(mid.midX);
-        cy = mmToStore(mid.midY);
-        radius = mmToStore(mid.startToMid);
-        clockwise = 0;
-      } else {
-        cx = mmToStore(seg.cxMm);
-        cy = mmToStore(seg.cyMm);
-        radius = mmToStore(seg.radiusMm);
-        clockwise = seg.clockwise ? 1 : 0;
-      }
+      cx = mmToStore(seg.cxMm);
+      cy = mmToStore(seg.cyMm);
+      radius = mmToStore(seg.radiusMm);
+      clockwise = seg.clockwise ? 1 : 0;
     }
     ctx.board.table("trace_segment").add({
       id,

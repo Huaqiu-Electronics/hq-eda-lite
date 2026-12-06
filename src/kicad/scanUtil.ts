@@ -208,9 +208,32 @@ export function parseCircle(node: KicadNode): KicadCircle | undefined {
   };
 }
 
-/** Expand `${REFERENCE}` / `${VALUE}` placeholders in footprint text. */
-export function resolveText(raw: string, refdes: string, value: string): string {
-  return raw.replaceAll("${REFERENCE}", refdes).replaceAll("${VALUE}", value);
+/**
+ * 展开封装文本变量（对齐 FOOTPRINT::ResolveTextVar）。
+ * 顺序：先 `${REFERENCE}` / `${VALUE}`，再遍历 `props` 做 `${Name}` → Value。
+ * Reference/Value 键跳过二次替换，避免与专用占位符冲突。
+ * 未知 `${…}` 保留原文（与 KiCad ExpandTextVars 未解析时一致）。
+ * 066 丝印大量 `${Purpose PinN}` 依赖本函数 + scan 收集的 props。
+ */
+export function resolveText(
+  raw: string,
+  refdes: string,
+  value: string,
+  props?: Record<string, string>,
+): string {
+  // 无 `$` 时短路，避免无意义的多轮 replace。
+  if (!raw.includes("$")) return raw;
+  let out = raw
+    .replaceAll("${REFERENCE}", refdes)
+    .replaceAll("${VALUE}", value);
+  if (props) {
+    for (const [k, v] of Object.entries(props)) {
+      // 专用占位符已处理；勿用 property 原文再盖一次。
+      if (k === "Reference" || k === "Value") continue;
+      out = out.replaceAll(`\${${k}}`, v);
+    }
+  }
+  return out;
 }
 
 export function resolveBoardText(

@@ -65,6 +65,12 @@ export interface AltiumPad {
   sizeBotYMm: number;
   drillMm: number;
   slotLenMm: number;
+  /**
+   * Pads6 subs[5] hole_offset[0]（焊盘局部坐标）。
+   * SMD 无孔时 Altium Gerber 仍用该偏移闪铜（AD001 U5 ±0.1 / SW3 ±0.15）。
+   */
+  holeOffsetXMm: number;
+  holeOffsetYMm: number;
   angleDeg: number;
   solderExpMm: number;
   pasteExpMm: number;
@@ -85,6 +91,12 @@ export interface AltiumPad {
    * （AD001 安装孔 / P6 槽孔金标 Cu 无 flash）。
    */
   holeOnlyPad: boolean;
+  /**
+   * Pads6 subs[5] ≥596B（APAD6_SIZE_AND_SHAPE）→ 启用 Remove Unused Pad Shapes：
+   * 内层 mid 面积 < top 且该层无同网走线触及则不 flash。
+   * sub5 为空/短（AD001 P10.18）→ false，各内层仍 flash mid（金标 In1 保留 19.5,96.1）。
+   */
+  removeUnusedPadShapes: boolean;
 }
 
 /** Map Pads6 shape byte + size → circle/oval flags for one layer. */

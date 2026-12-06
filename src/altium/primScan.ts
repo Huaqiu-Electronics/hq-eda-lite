@@ -50,6 +50,20 @@ function readPadSlotLenMm(sub5: Buffer, drillMm: number): number {
   return 0;
 }
 
+/**
+ * Pads6 subs[5]（≥596B）布局对齐 KiCad APAD6_SIZE_AND_SHAPE：
+ * inner_size_x/y[29] + shape[29] + pad + holeshape + slot + slotrot
+ * + hole_offset_x/y[32] …
+ * 取 [0] 作为顶层偏移（AD001 U5/SW3 32 槽同值）。
+ */
+function readPadHoleOffsetMm(sub5: Buffer): { x: number; y: number } {
+  if (sub5.length < 596) return { x: 0, y: 0 };
+  const offX0 = 29 * 4 + 29 * 4 + 29 + 1 + 1 + 4 + 8;
+  const offY0 = offX0 + 32 * 4;
+  if (offY0 + 4 > sub5.length) return { x: 0, y: 0 };
+  return { x: auToMm(rdI32(sub5, offX0)), y: auToMm(rdI32(sub5, offY0)) };
+}
+
 export function appendAltiumArc(
   cx: number,
   cy: number,
@@ -207,6 +221,8 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
       sizeBotYMm: botY,
       drillMm: auToMm(rdI32(body, 45)),
       slotLenMm: 0,
+      holeOffsetXMm: 0,
+      holeOffsetYMm: 0,
       angleDeg: 0,
       solderExpMm: -1,
       pasteExpMm: -1,
@@ -220,19 +236,34 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
       shapeMid: body.length >= 51 ? body[50]! : body.length >= 50 ? body[49]! : 2,
       shapeBot: body.length >= 52 ? body[51]! : body.length >= 50 ? body[49]! : 2,
       holeOnlyPad: false,
+      // subs[5] 短/空 → 无 APAD6 扩展块，不启用 Remove Unused（见类型注释）。
+      removeUnusedPadShapes: (subs[5]?.length ?? 0) >= 596,
     };
     const net = rd16(body, 3);
     const comp = rd16(body, 7);
     if (body.length >= 60) pad.angleDeg = body.readDoubleLE(52);
-    // body@86 i32 AU：锡膏手动外扩（AD001 PP* 测试点为 −padSize → 无锡膏）；0 表示跟规则。
+    // body@86/@90：Paste/Solder 手动外扩（AU）；@101/@102：mode（1=跟规则，2=手动）。
+    // AD001：76 盘 maskMode=2×0.05（金标开窗比板规 0.065 小 0.03/边）。
     if (body.length >= 90) {
       const pasteMan = auToMm(rdI32(body, 86));
-      if (Math.abs(pasteMan) > 1e-9) pad.pasteExpMm = pasteMan;
+      const maskMan = auToMm(rdI32(body, 90));
+      const pasteMode = body.length > 101 ? body[101]! : 0;
+      const maskMode = body.length > 102 ? body[102]! : 0;
+      // mode=2 手动（含 0 / 负值）；其余跟规则（sentinel -1）。
+      if (pasteMode === 2) pad.pasteExpMm = pasteMan;
+      else if (Math.abs(pasteMan) > 1e-9 && pasteMode !== 1) pad.pasteExpMm = pasteMan;
+      if (maskMode === 2) pad.solderExpMm = maskMan;
+      else if (Math.abs(maskMan) > 1e-9 && maskMode !== 1 && maskMode !== 0) {
+        pad.solderExpMm = maskMan;
+      }
     }
     pad.thruHole = pad.altiumLayer === kLayerMulti || pad.drillMm > 1e-6;
     pad.compIndex = comp === kCompNone ? -1 : comp;
     if (net !== kNetNone && net < netNames.length) pad.netName = netNames[net]!;
     pad.slotLenMm = readPadSlotLenMm(subs[5]!, pad.drillMm);
+    const holeOff = readPadHoleOffsetMm(subs[5]!);
+    pad.holeOffsetXMm = holeOff.x;
+    pad.holeOffsetYMm = holeOff.y;
 
     const hasTop = topX > 1e-9 || topY > 1e-9;
     const hasMid = midX > 1e-9 || midY > 1e-9;

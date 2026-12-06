@@ -1,5 +1,5 @@
 import { dbu, mapKicadLayer } from "../layers";
-import { resolveBoardText } from "../scanUtil";
+import { resolveBoardText, resolveText } from "../scanUtil";
 import {
   TableId,
   WriteCtx,
@@ -375,15 +375,28 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
     edit.addNode(pathId, parent);
   }
 
+  // refdes → fp，供 `${Purpose PinN}` 等 property 变量展开。
+  const fpByRef = new Map(board.footprints.map((fp) => [fp.refdes, fp]));
   for (const text of board.texts) {
     // 尊重 pcbplotparams.plotreference / plotvalue
     if (text.isDesignator && !board.setup.plotReference) continue;
     if (text.isValue && !board.setup.plotValue) continue;
     const layerId = mapKicadLayer(text.layer, copper);
     if (layerId === undefined) continue;
-    const display = text.ownerRef
-      ? text.text
-      : resolveBoardText(text.text, board.sheet, board.sourcePath);
+    // 封装文字：展开 REFERENCE/VALUE/自定义 property（066 `${Purpose…}`）。
+    // 板级文字：title_block / 文件名变量。
+    let display: string;
+    if (text.ownerRef) {
+      const fp = fpByRef.get(text.ownerRef);
+      display = resolveText(
+        text.text,
+        fp?.refdes || text.ownerRef,
+        fp?.value || "",
+        fp?.props,
+      );
+    } else {
+      display = resolveBoardText(text.text, board.sheet, board.sourcePath);
+    }
     if (!display.trim()) continue;
     // 与 V5 KicadGfxWrite 对齐：丢掉首尾空行；多行拆成多条 label；
     // 行距 = height * 1.68 * 0.9583；Y 翻转后 ox = x - along*sinA。
@@ -394,7 +407,14 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
 
     const heightMm = text.heightMm > 0 ? text.heightMm : 1;
     const charWidthMm = text.charWidthMm > 0 ? text.charWidthMm : heightMm;
-    const thicknessMm = text.thicknessMm > 0 ? text.thicknessMm : 0.15;
+    // KiCad GetEffectiveTextPenWidth：未写 thickness 时 bold→GetPenSizeForBold(H/5)。
+    // 非 bold 缺省仍用 0.15（全改 H/8 会让 002 等板丝印暴涨，需单独回归）。
+    const thicknessMm =
+      text.thicknessMm > 0
+        ? text.thicknessMm
+        : text.bold
+          ? heightMm / 5
+          : 0.15;
     const pitch = heightMm * 1.68 * 0.9583;
     // 与 V5 KicadGfxWrite 对齐：
     // - 多行偏移用「原始角度」算 sin/cos（镜像不加 180）
@@ -443,13 +463,21 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
     const orientation = aAbs >= 45 ? "vertical" : "horizontal";
     const parent = text.ownerRef ? parentByRef.get(text.ownerRef) : undefined;
 
-    for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
-      const line = lines[lineIdx];
-      if (line === "" && lines.length > 1) continue;
-      const along = v0 - lineIdx * pitch;
+    // knockout 多行必须整块一次阴文：KiCad 是「整段 hull − 全部笔画」，拆成
+    // 每行一个 inverted label 会变成多个小框（026「DRIBBLER\\nRAW」右侧缺条）。
+    // 非 knockout 仍按行拆 label（与既有 toGerbv/V5 约定一致）。
+    const keepKnockoutBlock = !!(text.knockout && lines.length > 1);
+    const emitLines = keepKnockoutBlock ? [lines.join("\n")] : lines;
+
+    for (let lineIdx = 0; lineIdx < emitLines.length; lineIdx++) {
+      const line = emitLines[lineIdx];
+      if (line === "" && emitLines.length > 1) continue;
+      const along = keepKnockoutBlock ? 0 : v0 - lineIdx * pitch;
       const ox = text.xMm - along * sinA;
       const oy = text.yMm + along * cosA;
-      const glyphCount = Math.max(1, line.length);
+      const glyphCount = keepKnockoutBlock
+        ? Math.max(1, ...lines.map((l) => l.length))
+        : Math.max(1, line.length);
       const labelId = edit.nextId("graphic_label", TableId.GraphicLabel);
       const face = String(text.fontFace || "").trim();
       const useTtf = !!face;

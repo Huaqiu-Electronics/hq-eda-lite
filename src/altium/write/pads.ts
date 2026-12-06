@@ -39,7 +39,8 @@ function stackKey(pad: AltiumPad): string {
         ? "rrect"
         : "rect";
   const side = pad.altiumLayer === 32 ? "b" : "t";
-  return `ad_${shapeTag}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_t${pad.sizeTopXMm.toFixed(3)}x${pad.sizeTopYMm.toFixed(3)}_i${pad.sizeMidXMm.toFixed(3)}x${pad.sizeMidYMm.toFixed(3)}_b${pad.sizeBotXMm.toFixed(3)}x${pad.sizeBotYMm.toFixed(3)}_st${pad.shapeTop}sm${pad.shapeMid}sb${pad.shapeBot}_r${pad.cornerRMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_s${pad.slotLenMm.toFixed(4)}_m${pad.solderExpMm.toFixed(4)}_p${pad.pasteExpMm.toFixed(4)}_${side}${pad.thruHole ? 1 : 0}_h${pad.holeOnlyPad ? 1 : 0}`;
+  // _ru0 = Pads6 无 APAD6 块，导出勿按「未用内层」丢 mid flash；_ru1 = 启用 Remove Unused。
+  return `ad_${shapeTag}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_t${pad.sizeTopXMm.toFixed(3)}x${pad.sizeTopYMm.toFixed(3)}_i${pad.sizeMidXMm.toFixed(3)}x${pad.sizeMidYMm.toFixed(3)}_b${pad.sizeBotXMm.toFixed(3)}x${pad.sizeBotYMm.toFixed(3)}_st${pad.shapeTop}sm${pad.shapeMid}sb${pad.shapeBot}_r${pad.cornerRMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_s${pad.slotLenMm.toFixed(4)}_m${pad.solderExpMm.toFixed(4)}_p${pad.pasteExpMm.toFixed(4)}_${side}${pad.thruHole ? 1 : 0}_h${pad.holeOnlyPad ? 1 : 0}_ru${pad.removeUnusedPadShapes ? 1 : 0}`;
 }
 
 function padGeomTypes(pad: AltiumPad): {
@@ -210,10 +211,16 @@ function ensureStack(
     "PASTEMASKEXPANSION",
     "PasteMaskExpansion",
   );
-  // 阻焊/锡膏跟 **Top** 铜尺寸；top=0 且非 holeOnly（如 X2）→ 开窗直径=2×exp（金标 0.13）。
+  // 顶阻焊跟 Top 铜；top=0（如 X2）→ 开窗直径=2×exp（金标 Top 0.13）。
+  // 底阻焊跟 Bot 铜（无则 Mid）；X2 bot=1.524 → 底开窗 1.654=1.524+2×0.065。
   const topMask = pad.holeOnlyPad
     ? { x: pad.sizeXMm, y: pad.sizeYMm }
     : axisPair(pad.sizeTopXMm, pad.sizeTopYMm) ?? { x: 0, y: 0 };
+  const botMask = pad.holeOnlyPad
+    ? { x: pad.sizeXMm, y: pad.sizeYMm }
+    : axisPair(pad.sizeBotXMm, pad.sizeBotYMm) ??
+      axisPair(pad.sizeMidXMm, pad.sizeMidYMm) ??
+      topMask;
   const pasteSize = topMask;
   const pasteAlive =
     Math.min(pasteSize.x, pasteSize.y) + 2 * pasteExp > 1e-6;
@@ -221,7 +228,7 @@ function ensureStack(
   // Thru-hole pads get mask but not paste — matches KiCad wantsPaste(layers).
   // pasteExp 很负（如 −padSize）→ 无锡膏开窗（测试点 PP*）。
   if (onBottom) {
-    appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, maskExp, topMask);
+    appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, maskExp, botMask);
     if (!pad.thruHole && !pad.holeOnlyPad && pasteAlive) {
       appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskBottom, "Paste_Bottom", pasteExp, pasteSize);
     }
@@ -231,7 +238,7 @@ function ensureStack(
       appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskTop, "Paste_Top", pasteExp, pasteSize);
     }
     if (pad.thruHole) {
-      appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, maskExp, topMask);
+      appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, maskExp, botMask);
     }
   }
 
@@ -260,15 +267,34 @@ function ensureStack(
   return stackId;
 }
 
+/**
+ * Pads6 hole_offset 在焊盘局部坐标；旋转到板坐标后加到 LOCATION。
+ * 仅 SMD（无钻）：金标 Gerber 铜/阻焊/锡膏闪点含此偏移（AD001 U5/SW3）。
+ * PTH 的 hole offset 只动孔心，铜仍在 LOCATION，此处不并入 abs。
+ */
+function padFlashXy(pad: AltiumPad): { x: number; y: number } {
+  let x = pad.xMm;
+  let y = pad.yMm;
+  if (pad.thruHole && pad.drillMm > 1e-9) return { x, y };
+  const ox = pad.holeOffsetXMm || 0;
+  const oy = pad.holeOffsetYMm || 0;
+  if (Math.abs(ox) < 1e-12 && Math.abs(oy) < 1e-12) return { x, y };
+  const rad = (pad.angleDeg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  return { x: x + ox * c - oy * s, y: y + ox * s + oy * c };
+}
+
 function padToLocal(
   pad: AltiumPad,
   host: AltiumComp | null,
 ): { x: number; y: number; rot: number } {
+  const flash = padFlashXy(pad);
   if (!host) {
-    return { x: pad.xMm, y: pad.yMm, rot: pad.angleDeg };
+    return { x: flash.x, y: flash.y, rot: pad.angleDeg };
   }
-  const dx = pad.xMm - host.xMm;
-  const dy = pad.yMm - host.yMm;
+  const dx = flash.x - host.xMm;
+  const dy = flash.y - host.yMm;
   const rad = (-host.angleDeg * Math.PI) / 180;
   const c = Math.cos(rad);
   const s = Math.sin(rad);
@@ -379,13 +405,14 @@ export function writePads(ctx: WriteCtx, src: AltiumBoard): void {
         from = botCu;
         to = botCu;
       }
+      const flash = padFlashXy(pad);
       const pinId = ctx.board.nextId("component_pin", TableId.ComponentPin);
       ctx.board.table("component_pin").add({
         id: pinId,
         symbol_pin_def_id: pinDefId,
         net_id: String(net.id || 0),
-        abs_x_mm: String(mmToStore(pad.xMm)),
-        abs_y_mm: String(mmToStore(pad.yMm)),
+        abs_x_mm: String(mmToStore(flash.x)),
+        abs_y_mm: String(mmToStore(flash.y)),
         layer_from_id: String(from),
         layer_to_id: String(to),
       });

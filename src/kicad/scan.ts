@@ -19,6 +19,8 @@
  * - 本文件体量较大：新增描边语义优先落 scanUtil / write/strokeDash，避免再堆逻辑。
  * - 修改本文件后请保持注释行占比 ≥5%（仓库硬性约定）。
  * - 双路径回归入口：temp-samples/Kicad_400/_dual_work/run_timed_batch.py。
+ * - 文本粗细：缺 thickness 勿填 0.15；`(bold yes)` 须识别（见 parseTextNode）。
+ * - knockout 多行整块写入在 write/graphics，本文件只置 knockout 标志。
  */
 import fs from "fs";
 import {
@@ -220,15 +222,24 @@ function parseTextNode(
   const size = font ? child(font, "size") : null;
   const height = size ? numReal(atomAt(size, 1), 1) : 1;
   const charWidth = size ? numReal(atomAt(size, 2), height) : height;
-  const thickness = font ? numProp(font, "thickness", 0.15) : 0.15;
+  // 无 (thickness) 时留 0：写入侧按 KiCad GetEffectiveTextPenWidth。
+  // bold 缺省笔宽 = H/5（非 bold 写侧仍用 0.15，避免 002 等板回归）。
+  // 若此处默认 0.15，026 size2+(bold yes) 会永远到不了金标 0.4 mm。
+  const thickness = font && child(font, "thickness") ? numProp(font, "thickness") : 0;
   const faceNode = font ? child(font, "face") : null;
   const fontFace = faceNode ? atomAt(faceNode, 1).trim() : "";
-  const bold =
-    !!font &&
-    font.kids.some((k) => !k.isList && k.atom.toLowerCase() === "bold");
-  const italic =
-    !!font &&
-    font.kids.some((k) => !k.isList && k.atom.toLowerCase() === "italic");
+  // KiCad 新旧两种：裸原子 `bold` / `(bold yes)`（026 大字丝印依赖）。
+  // prop1 读列表形；kids 扫裸原子；二者任一命中即真。
+  const flagOn = (name: string) => {
+    if (!font) return false;
+    if (font.kids.some((k) => !k.isList && k.atom.toLowerCase() === name)) {
+      return true;
+    }
+    const v = prop1(font, name).toLowerCase();
+    return v === "yes" || v === "true";
+  };
+  const bold = flagOn("bold");
+  const italic = flagOn("italic");
   let textAlign = "center";
   let textBaseline = "middle";
   const justify = effects ? child(effects, "justify") : null;
@@ -480,10 +491,20 @@ function parseFootprint(node: KicadNode): KicadFp | null {
     .map(parseModel)
     .filter((m) => !m.hidden);
 
+  // 全部 property 入表（含隐藏字段），供 fp_text `${Purpose PinN}` 展开。
+  // 可见文字仍只落 Reference/Value；props 仅给 resolveText 做变量表（066）。
+  const props: Record<string, string> = {};
+  for (const p of children(node, "property")) {
+    const k = atomAt(p, 1);
+    if (!k) continue;
+    // 同名后写覆盖前写，与 KiCad 属性表最后一次声明一致。
+    props[k] = atomAt(p, 2);
+  }
   return {
     libId,
     refdes,
     value,
+    props,
     xMm: at.x,
     yMm: at.y,
     angleDeg: at.angle,

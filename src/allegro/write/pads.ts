@@ -33,6 +33,8 @@ function bottomOnly(pad: AllegroPad): boolean {
     if (layer.layerIndex >= 0) copperSlots++;
   }
   if (copperSlots > 1) return false;
+  // 板级底面 MARK/SMD（如 FPC-MARK*）：源只有 TOP 槽，须写成 End 层，不能与顶面共栈。
+  if (pad.onBottom && pad.boardLevel && pad.drillMm <= 0.01) return true;
   const name = pad.stackName.trim().toUpperCase();
   return name.endsWith("_B") || name.endsWith("_BOT") || name.includes("_BOT_");
 }
@@ -56,7 +58,9 @@ function stackKeyOf(pad: AllegroPad): string {
     (layer) =>
       `${layer.layerIndex}:${layer.figType}:${layer.sizeXMm.toFixed(4)}:${layer.sizeYMm.toFixed(4)}`,
   );
-  return `${name.toLowerCase()}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_c${pad.hasCopper ? 1 : 0}_l${parts.join(",")}`;
+  const side =
+    pad.onBottom && pad.boardLevel && pad.drillMm <= 0.01 ? "_sideBot" : "";
+  return `${name.toLowerCase()}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_c${pad.hasCopper ? 1 : 0}${side}_l${parts.join(",")}`;
 }
 
 function sweepOf(a: AllegroPt, edge: AllegroPt): { a0: number; sweep: number; steps: number } {
