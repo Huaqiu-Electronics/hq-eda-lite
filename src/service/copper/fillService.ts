@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { boardError } from "../../board/boardEdit";
 import { CopperCurveCodec } from "../../board/copper/curveCodec";
 import { CopperNativeRun, type CopperPlan } from "../../board/copper/nativeRun";
+import { TurfRegionBool } from "../../geometry/turfRegionBool";
 import { CurveMath } from "../../geometry/curveMath";
 import { CopperPadShape } from "../../board/copper/padShape";
 import type { CurveSet } from "../../geometry/curveTypes";
@@ -19,6 +20,7 @@ export type CopperPrepared = {
 export class CopperFillSvc {
   private codec = new CopperCurveCodec();
   private math = new CurveMath();
+  private readonly boolean = new TurfRegionBool();
   prepare(db: DatabaseSync, id: string): CopperPrepared {
     if (!/^[1-9]\d*$/.test(id) || BigInt(id) > 0x7fffffffffffffffn) throw boardError(400, "请输入有效的铜区 ID");
     const row = db.prepare("SELECT layer_id,CAST(net_id AS TEXT) AS net_id,raw_geom_json FROM copper_pour WHERE id=?").get(id);
@@ -76,7 +78,7 @@ export class CopperFillSvc {
       // 对齐当前 V5 原生链：高区 BASE 保留占位，ACTUAL 完成资格独立验证。
       obstacles.push({ curves: high.base, clearance: high.clearance });
     }
-    const result = new CopperNativeRun().run({ ...prepared.plan, obstacles });
+    const result = new CopperNativeRun(this.boolean).run({ ...prepared.plan, obstacles });
     return { ...result, state: 2 };
   }
   preview(db: DatabaseSync, id: string, minWidth?: number) {

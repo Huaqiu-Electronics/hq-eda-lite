@@ -3,6 +3,7 @@ import { CurveMath } from "../../geometry/curveMath";
 import { CurveOffset } from "../../geometry/curveOffset";
 import { RegionBool } from "../../geometry/regionBool";
 import { RegionCheck } from "../../geometry/regionCheck";
+import { TURF_CHORD_DBU, TURF_CLEARANCE_DBU, type TurfRegionBool } from "../../geometry/turfRegionBool";
 import { type CurveEdge, type CurveRing, type CurveSet } from "../../geometry/curveTypes";
 import { CopperCurveCodec } from "./curveCodec";
 
@@ -15,11 +16,13 @@ export type CopperPlan = {
   minWidth: number;
 };
 
-/** TS 对应 CopperNativeRun::run：整个计算只使用原生 Line/Arc，不回落 Clipper。 */
+/** Lite 铺铜流程。正式重铺注入 Turf 执行区域布尔，轮廓偏移使用 PCB 平面坐标。 */
 export class CopperNativeRun {
   private math = new CurveMath();
   private bool = new RegionBool();
   private offset = new CurveOffset();
+  constructor(private readonly turf?: TurfRegionBool) {}
+
   stroke(edge: CurveEdge, radius: number): CurveSet {
     const m = this.math;
     if (!(radius > 0) || !Number.isFinite(radius)) throw new Error("copper.native_track_width");
@@ -48,32 +51,42 @@ export class CopperNativeRun {
     let phase = start;
     const stamp = (name: string) => { const now = performance.now(); stages[name] = now - phase; phase = now; };
     const check = new RegionCheck();
-    let current = this.bool.run("union", check.normalize(plan.base));
+    const boolean = this.turf ?? this.bool;
+    let current = boolean.run("union", check.normalize(plan.base));
     if (!current.length) throw new Error("copper.native_base");
-    if (plan.board.length) current = this.bool.run("intersection", current, this.bool.run("union", check.normalize(plan.board)));
+    if (plan.board.length) current = boolean.run("intersection", current, boolean.run("union", check.normalize(plan.board)));
     if (!current.length) throw new Error("geom.board_clip_empty");
     const allowed = current;
     stamp("base_ms");
     const blockers: CurveSet = [];
     for (const item of plan.obstacles) {
       if (!Number.isSafeInteger(item.clearance) || item.clearance < 0) throw new Error("copper.native_clearance");
-      blockers.push(...this.offset.run(check.normalize(item.curves), item.clearance));
+      const source = check.normalize(item.curves);
+      const expanded = this.offset.run(source, item.clearance);
+      // 外扩后的圆角也会产生弦高误差，即使障碍原本全是直线。
+      const hasArcs = expanded.some(({ outer, holes }) => [outer, ...holes].some(ring => ring.some(edge => edge.center)));
+      blockers.push(...(this.turf && hasArcs ? this.offset.run(source, item.clearance + TURF_CLEARANCE_DBU) : expanded));
     }
-    for (const track of plan.tracks) blockers.push(...this.stroke(track.edge, track.radius));
+    for (const track of plan.tracks) {
+      blockers.push(...this.stroke(track.edge, track.radius + (this.turf ? TURF_CLEARANCE_DBU : 0)));
+    }
     stamp("expand_ms");
-    current = this.bool.run("difference", current, blockers);
+    current = boolean.run("difference", current, blockers);
     stamp("difference_ms");
     current = this.offset.opening(current, plan.minWidth);
+    if (this.turf) current = this.turf.run("union", current);
     stamp("opening_ms");
     // 精确结果必须在许可域内且不穿障；不用整板周长乘容差掩盖局部越界。
     check.normalize(current);
-    if (this.bool.run("difference", current, allowed).length || this.bool.run("intersection", current, blockers).length)
+    if (boolean.run("difference", current, allowed).length || boolean.run("intersection", current, blockers).length)
       throw new Error("copper.native_output_domain");
     // 量化器逐边证明舍入位移上限，并重新验证最终 DTO 拓扑。
     const curves = new CopperCurveCodec().quantize(current);
     stamp("check_ms");
-    return { curves, report: { ok: true, offset_mode: "typescript_native", material_representation: "line_arc",
-      native_only: true, native_arcs: curves.flatMap(r => [r.outer, ...r.holes]).flat().filter(e => e.center).length,
+    return { curves, report: { ok: true, offset_mode: this.turf ? "typescript_turf" : "typescript_native",
+      material_representation: this.turf ? "line" : "line_arc",
+      ...(this.turf ? { chord_error_dbu: TURF_CHORD_DBU, clearance_margin_dbu: TURF_CLEARANCE_DBU } : {}),
+      native_only: !this.turf, native_arcs: curves.flatMap(r => [r.outer, ...r.holes]).flat().filter(e => e.center).length,
       min_width_dbu: plan.minWidth, quantization_dbu: 2.5, thermal: [], ...stages, elapsed_ms: performance.now() - start } };
   }
 }

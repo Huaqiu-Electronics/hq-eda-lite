@@ -28,6 +28,10 @@
   },
   "dependencies": {
     "@huaqiu/js-gerbv": "^0.2.8",
+    "@turf/difference": "^7.5.1",
+    "@turf/helpers": "^7.5.1",
+    "@turf/intersect": "^7.5.1",
+    "@turf/union": "^7.5.1",
     "@xmldom/xmldom": "^0.9.12",
     "jszip": "^3.10.1",
     "pngjs": "^7.0.0",

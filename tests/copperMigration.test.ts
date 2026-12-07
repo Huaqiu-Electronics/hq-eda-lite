@@ -43,24 +43,26 @@ function snapshot(db: DatabaseSync) {
     });
 }
 
-test("TS repour retains native circles, compact line rings and no per-segment nodes", () => {
+test("Turf repour stores circular outlines and curved track clearance as compact line rings", () => {
   const db = database();
   try {
     zone(db, 21, math.circle({ x: 5000000, y: 5000000 }, 4000000));
     zone(db, 22, box(), { priority: 1, fixed_copper: true }, 1);
-    // 弧形走线必须保留同心内外弧及两个原生半圆端帽。
+    // 弧形走线必须保留完整避让孔。
     db.exec(`INSERT INTO trace_segment(id,layer_id,segment_type,x1_mm,y1_mm,x2_mm,y2_mm,cx_mm,cy_mm,radius_mm,width_mm,raw_geom_json)
       VALUES(71,0,2,7000000,5000000,5000000,7000000,5000000,5000000,2000000,200000,'{"netId":"2"}')`);
     const result = new CopperBatch().run(db, ["21"])[0];
     const curves = actual(db, 21).curves;
     assert.equal(result.holes, 1);
-    assert.equal(curves[0].outer.length, 2);
-    assert.equal(curves[0].holes[0].length, 4);
-    assert.ok(curves[0].holes[0].every(e => e.center));
+    assert.ok(curves[0].outer.length > 4);
+    assert.ok(curves[0].holes[0].length > 4);
+    assert.ok([curves[0].outer, ...curves[0].holes].every(ring => ring.every(e => !e.center)));
+    assert.equal(math.contains(curves, { x: 7000000, y: 5000000 }), false);
+    assert.equal(math.contains(curves, { x: 5000000, y: 5000000 }), true);
     assert.equal(db.prepare(`SELECT count(*) AS n FROM copper_pour_segment s JOIN copper_pour_contour c ON c.id=s.contour_id
-      JOIN copper_pour_region r ON r.id=c.region_id JOIN copper_pour_geometry g ON g.id=r.geometry_id WHERE g.geom_role='ACTUAL'`).get()?.n, 6);
+      JOIN copper_pour_region r ON r.id=c.region_id JOIN copper_pour_geometry g ON g.id=r.geometry_id WHERE g.geom_role='ACTUAL'`).get()?.n, 0);
     assert.equal(db.prepare("SELECT count(*) AS n FROM object_node WHERE object_id IN (SELECT id FROM copper_pour_segment)").get()?.n, 0);
-    assert.equal(result.report.offset_mode, "typescript_native");
+    assert.equal(result.report.offset_mode, "typescript_turf");
     db.exec("DELETE FROM trace_segment");
     // 第二层纯线 BASE 不受第一层影响，ACTUAL 应直接写 PCBRING1。
     zone(db, 23, box(), {}, 1, 1);

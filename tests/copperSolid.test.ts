@@ -246,7 +246,7 @@ test("opens the comparison board and measures all three obstacle gaps", (t) => {
     const [via] = input.viaObstacles;
     const distances = [Infinity, Infinity, Infinity];
     const math = new CurveMath();
-    // 间距验收使用正式线弧；显示用弦会向圆孔内切约一个显示容差。
+    // 使用正式铺铜轮廓测量间距，覆盖 Turf 离散后的实际线段。
     for (const hole of result.curves[0].holes) {
       for (const edge of hole) {
         const p = { X: edge.a.x, Y: edge.a.y };
@@ -263,7 +263,10 @@ test("opens the comparison board and measures all three obstacle gaps", (t) => {
           math.edgeDistance(edge, { x: via.x, y: via.y }) - via.diameterDbu / 2);
       }
     }
-    assert.ok(distances.every(gap => gap >= dbu(0.2) - 1 && gap <= dbu(0.2) + 2), String(distances));
+    const margin = "clearance_margin_dbu" in result.report ? Number(result.report.clearance_margin_dbu) : 0;
+    assert.ok(distances.every(gap => gap >= dbu(0.2) - 1 && gap <= dbu(0.2) + margin + 2), String(distances));
+    assert.ok(margin > 0);
+    assert.ok(result.curves[0].holes.every(hole => hole.every(edge => !edge.center)));
     t.diagnostic(`track, pad, via gaps (mm): ${distances.map(gap => (gap / dbu(1)).toFixed(6)).join(", ")}`);
   } finally {
     db.close();
