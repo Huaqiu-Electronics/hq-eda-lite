@@ -1915,24 +1915,9 @@ function projectToGerbvLayers(
       ) {
         continue;
       }
-      let flash = p;
-      // Altium 旧 hqpcbx 阻焊常与铜同尺寸；Gerber 需板级 SolderMaskExpansion（常见 0.065mm）。
-      // 已外扩的 pad_geometry（mask>copper）不再叠加。KiCad 路径不动。
-      if (
-        fromAltium &&
-        (lid === MASK_LAYER_TOP || lid === MASK_LAYER_BOTTOM) &&
-        copperPad &&
-        Math.abs(p.w - copperPad.w) < 500 &&
-        Math.abs(p.h - copperPad.h) < 500
-      ) {
-        const expDbu = 0.065 * MM_TO_DBU;
-        flash = {
-          ...p,
-          w: p.w + 2 * expDbu,
-          h: p.h + 2 * expDbu,
-          radius: p.radius > 0 ? p.radius + expDbu : p.radius,
-        };
-      }
+      // 阻焊外扩已写在 pad_geometry（规则或手动，含手动 0）。
+      // 导出不再加 0.065：AD002 手动 0 的开窗与铜同尺寸，金标也不外扩。
+      const flash = p;
       flashPadOntoImage(
         ensure(lid),
         flash,
