@@ -37,6 +37,7 @@ import { applyAdditionalRules, readAdditionalRules, type AdditionalRuleSection }
 import { applyConstraintChanges, readConstraintSnapshot } from "../service/constraintSnapshots";
 import { readConstraintParts, readObjectRule, readRuleAreas } from "../service/constraintReadViews";
 import { repourSolidCopper } from "../service/copper/repour";
+import { CopperBatch } from "../service/copper/batch";
 import { buildOpenApi, sampleBoardPath, sampleSchPath } from "./openapi";
 import {
   resolveSwaggerUiDir,
@@ -45,6 +46,7 @@ import {
   safeJoin,
 } from "./swagger";
 import { appendTrackAndVias } from "../board/hqpcbxEdit";
+import { appendLineFigure } from "../board/lineFigures";
 import {
   BoardEdit,
   BoardError,
@@ -379,6 +381,7 @@ class LiteServer {
     if (p === "/api/pcb/components") return this.handleComponents(req, res, u);
     if (p === "/api/pcb/metadata") return this.handleMetadata(req, res, u);
     if (p === "/api/pcb/vias") return this.handleVias(req, res, u);
+    if (p === "/api/pcb/line") return this.handlePcbLine(req, res, u);
     if (p === "/api/pcb/track/slide") return this.handleTrackSlide(req, res, u);
     if (p === "/api/pcb/track" || p === "/api/pcb/tracks") {
       return this.handlePcbTrack(req, res, u);
@@ -1333,7 +1336,7 @@ class LiteServer {
     }
   }
 
-  /** 重铺当前可编辑会话中的单个实心铜区，并将结果纳入工程草稿历史。 */
+  /** 重铺会话中的指定铜区或全部动态铜区，整批结果共享一个事务和撤销步骤。 */
   private async handleCopperRepour(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
     if (req.method !== "GET" && req.method !== "POST") {
       writeJSON(res, { ok: false, error: "method not allowed" }, 405);
@@ -1347,21 +1350,50 @@ class LiteServer {
       if (path.extname(source).toLowerCase() !== ".hqpcbx")
         throw boardError(403, "铺铜仅支持 .hqpcbx 工程会话");
       if (req.method === "GET") {
-        const zones = this.sessions!.documents.readDatabase(source, db => db.prepare(`
-          SELECT CAST(id AS TEXT) AS id, figure_name AS name, CAST(layer_id AS TEXT) AS layer
-          FROM copper_pour AS p WHERE shape_type=1 AND NOT EXISTS (
-            SELECT 1 FROM copper_pour other WHERE other.layer_id=p.layer_id AND other.id<>p.id
-          ) ORDER BY layer_id, id
-        `).all());
+        const zones = this.sessions!.documents.readDatabase(source, db => new CopperBatch().list(db));
         writeJSON(res, { ok: true, zones });
         return;
       }
-      const body = await readJSON(req) as { pourId?: unknown } | null;
+      const body = await readJSON(req) as { pourId?: unknown; pourIds?: unknown; scope?: unknown } | null;
+      if (body?.scope != null && body.scope !== "all") throw boardError(400, "scope 仅支持 all");
+      if (body?.scope === "all" || body?.pourIds != null) {
+        if (body.pourId != null || (body.scope === "all" && body.pourIds != null)) throw boardError(400, "请仅指定一种重铺目标");
+        const result = await this.applyBoardMutation(rec, "board.copper.repour", documents => documents.editDatabase(source, db => {
+          const batch = new CopperBatch();
+          const ids = body.scope === "all" ? batch.list(db).map(row => String(row.id)) : body.pourIds;
+          const results = batch.run(db, ids as string[]);
+          return { results, completed: results.length };
+        }), source);
+        writeJSON(res, { ok: true, ...result });
+        return;
+      }
       const pourId = body?.pourId;
       if (typeof pourId !== "string") throw boardError(400, "铜区 ID 必须为字符串");
       const result = await this.applyBoardMutation(rec, "board.copper.repour",
         documents => documents.editDatabase(source, db => repourSolidCopper(db, pourId)), source);
       writeJSON(res, { ok: true, ...result });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /** 将图形线写入可编辑工程草稿，并推送场景更新。 */
+  private async handlePcbLine(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+    if (req.method !== "POST") {
+      writeJSON(res, { ok: false, error: "method not allowed" }, 405);
+      return;
+    }
+    try {
+      const session = this.requireEditableSession(url.searchParams.get("session") || "");
+      if (path.extname(session.board).toLowerCase() !== ".hqpcbx")
+        throw boardError(403, "editing requires writable .hqpcbx");
+      const body = await readJSON(req).catch(() => { throw boardError(400, "bad json"); });
+      if (!body || typeof body !== "object" || Array.isArray(body))
+        throw boardError(400, "request body must be a JSON object");
+      const input = body as Record<string, unknown>;
+      const line = await this.applyBoardEdit(session, "board.line.create",
+        board => appendLineFigure(board, input.layerId, input.points));
+      writeJSON(res, { ok: true, line }, 201);
     } catch (error) {
       this.writeBoardError(res, error);
     }

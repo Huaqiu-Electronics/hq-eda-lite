@@ -9,6 +9,7 @@ import { dbu } from "../src/board/boardEdit";
 import { closeOpenedProject, openHqpcbxFile } from "../orm/openHqpcbxProject";
 import { loadProject } from "../orm";
 import { distPointToSegment } from "../src/board/trackGeometry";
+import { CurveMath } from "../src/geometry/curveMath";
 import { calculateSolidCopper, type CopperPoint } from "../src/board/copper/solid";
 import { previewSolidCopper, previewSolidCopperTracks } from "../src/service/copper/solidPreview";
 import { prepareCopperInput } from "../src/service/copper/input";
@@ -158,23 +159,25 @@ test("opens the comparison board and measures all three obstacle gaps", (t) => {
     const { pad } = input.padObstacles[0];
     const [via] = input.viaObstacles;
     const distances = [Infinity, Infinity, Infinity];
-    for (const hole of result.islands[0].holes) {
-      for (const [i, p] of hole.entries()) {
-        const q = hole[(i + 1) % hole.length];
+    const math = new CurveMath();
+    // 间距验收使用正式线弧；显示用弦会向圆孔内切约一个显示容差。
+    for (const hole of result.curves[0].holes) {
+      for (const edge of hole) {
+        const p = { X: edge.a.x, Y: edge.a.y };
         const trackDistance = Math.min(
           distPointToSegment(p.X, p.Y, sx, y, tx, y),
-          distPointToSegment(sx, y, p.X, p.Y, q.X, q.Y),
-          distPointToSegment(tx, y, p.X, p.Y, q.X, q.Y),
+          math.edgeDistance(edge, { x: sx, y }),
+          math.edgeDistance(edge, { x: tx, y }),
         );
         distances[0] = Math.min(distances[0], trackDistance - Number(track.width_dbu) / 2);
         distances[1] = Math.min(distances[1], Math.hypot(
           Math.max(0, Math.abs(p.X - pad.x) - pad.w / 2), Math.max(0, Math.abs(p.Y - pad.y) - pad.h / 2),
         ));
         distances[2] = Math.min(distances[2],
-          distPointToSegment(via.x, via.y, p.X, p.Y, q.X, q.Y) - via.diameterDbu / 2);
+          math.edgeDistance(edge, { x: via.x, y: via.y }) - via.diameterDbu / 2);
       }
     }
-    assert.ok(distances.every(gap => gap >= dbu(0.2) && gap <= dbu(0.201)), String(distances));
+    assert.ok(distances.every(gap => gap >= dbu(0.2) - 1 && gap <= dbu(0.2) + 2), String(distances));
     t.diagnostic(`track, pad, via gaps (mm): ${distances.map(gap => (gap / dbu(1)).toFixed(6)).join(", ")}`);
   } finally {
     db.close();
@@ -233,8 +236,9 @@ test("changing the spacing rule moves the solid copper edge", () => {
     const full = previewSolidCopper(db, "21");
     assert.equal(full.islands.length, 1);
     assert.equal(full.islands[0].holes.length, 2);
-    assert.equal(Math.min(...full.islands[0].outer.map(point => point.X)), dbu(0.5));
-    assert.equal(Math.max(...full.islands[0].outer.map(point => point.X)), dbu(9.5));
+    // V5 nativeOpening 恢复 radius-1，正式板域边界保留 1 DBU 内缩。
+    assert.equal(Math.min(...full.islands[0].outer.map(point => point.X)), dbu(0.5) + 1);
+    assert.equal(Math.max(...full.islands[0].outer.map(point => point.X)), dbu(9.5) - 1);
     assert.ok(full.islands[0].holes.some(hole =>
       Math.min(...hole.map(point => point.X)) <= dbu(2) &&
       Math.max(...hole.map(point => point.X)) >= dbu(3) &&

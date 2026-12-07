@@ -1,3 +1,4 @@
+import { CopperRingCodec } from "../board/copper/ringCodec";
 /**
  * ORM ProjectTables → Cloud Scene NDJSON.gz（lite/web 与兼容 fmt=17）。
  */
@@ -121,27 +122,10 @@ function arcPoints(x1, y1, x2, y2, cx, cy, clockwise) {
 
 function compactCopperRing(raw: string) {
   if (!raw?.replace(/^\\b/, "").trim()) return;
-  const data = decodeBlobCell(raw);
-  if (!data || data.length < 72 || (data.length - 24) % 16 ||
-      data.toString("ascii", 0, 8) !== "PCBRING1") return;
-  const count = (data.length - 24) / 16;
-  if (data.readBigUInt64LE(8) !== BigInt(count)) return;
-  // V5 PCBRING1 校验覆盖固定头和坐标，跳过校验字段自身。
-  let hash = 14695981039346656037n;
-  for (let i = 0; i < data.length; i++) {
-    if (i < 16 || i >= 24) hash = BigInt.asUintN(64, (hash ^ BigInt(data[i])) * 1099511628211n);
-  }
-  if (hash !== data.readBigUInt64LE(16)) return;
-  const xs: number[] = [];
-  const ys: number[] = [];
-  for (let i = 0; i < count; i++) {
-    const x = Number(data.readBigInt64LE(24 + i * 16));
-    const y = Number(data.readBigInt64LE(32 + i * 16));
-    if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y)) return;
-    xs.push(x);
-    ys.push(y);
-  }
-  return { xs, ys };
+  try {
+    const points = new CopperRingCodec().decode(raw);
+    return { xs: points.map(p => p.x), ys: points.map(p => p.y) };
+  } catch { return; }
 }
 
 function copperContourPoints(contour, segments) {
