@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "hqpcb-lite",
-    "description": "独立 Node HTTP 网关：会话（multi|single）+ Scene + 自有 web 前端 + 插件静态。仅 REST，无 Arrow/RPC / AiAgentBase。当前 sessionMode=multi。\n\n**示例工程**：`samples/04_all_basics.hqpcbx`\n\n调用时请将示例路径替换为服务端板文件的绝对路径。\n\n**HQSch 样例**（version-4 sexpr）：`samples/music.HQSch` → `samples/music.HQSch`\n\nPCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\nSch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。\nSch 新建：`POST /api/sch/new` 写出空白 `.HQSch` 并返回 `session`（含 viewUrl）。\nSch 保存：`POST /api/sch/save`（另存 `path=` 并切换会话；编辑已即时写源文件）。\nSch 管脚/导线查询：`GET /api/sch/pins`、`GET /api/sch/wires`（纸面 mil / Y 向下）。\nSch 页面：`GET|POST /api/sch/pages` 列举/新建；`POST /api/sch/page/rename` 改名；`DELETE /api/sch/pages` 或 `POST /api/sch/page/delete` 删除（SSE `scene.reload`）。\nSch 放置导线：`POST /api/sch/wire`（mil，Y 向下，正交；对齐 yuanlitu PlaceWire）。\nSch 删除导线：`DELETE /api/sch/wire` 或 `POST /api/sch/wire/delete`（按 id/ids 或端点；SSE `scene.reload`）。\nSch 放置/删除元件：`POST /api/sch/part`（`.HQSchLib` / `.kicad_sym` / design cache）；`DELETE /api/sch/part`（SSE）。\nSch 新建库/元件/符号：`POST /api/sch/lib`、`/api/sch/lib/part`、`/api/sch/lib/symbol`（对齐 yuanlitu onNewPart/onNewSymbol）。\nSch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\nSch 按页 PNG：`GET|POST /api/sch/png`（`page`/`pageIndex`/`pageName`；有 `out` 写盘，否则返回 image/png）。\nSch SSE：`GET /api/sch/events?session=`；写盘后广播 `scene.reload`，schview 自动刷新。\n单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
+    "description": "独立 Node HTTP 网关：会话（multi|single）+ Scene + 自有 web 前端 + 插件静态。仅 REST，无 Arrow/RPC / AiAgentBase。当前 sessionMode=multi。\n\n**示例工程**：`samples/04_all_basics.hqpcbx`\n\n调用时请将示例路径替换为服务端板文件的绝对路径。\n\n**HQSch 样例**（version-4 sexpr）：`samples/music.HQSch` → `samples/music.HQSch`\n\nPCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\nSch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。\nSch 新建：`POST /api/sch/new` 写出空白 `.HQSch` 并返回 `session`（含 viewUrl）。\nSch 保存：`POST /api/sch/save`（另存 `path=` 并切换会话；编辑已即时写源文件）。\nSch 管脚/导线查询：`GET /api/sch/pins`、`GET /api/sch/wires`（纸面 mil / Y 向下）。\nSch 页面：`GET|POST /api/sch/pages` 列举/新建；`POST /api/sch/page/rename` 改名；`DELETE /api/sch/pages` 或 `POST /api/sch/page/delete` 删除（SSE `scene.reload`）。\nSch 放置导线：`POST /api/sch/wire`（mil，Y 向下，正交；对齐 yuanlitu PlaceWire）。\nSch 删除导线：`DELETE /api/sch/wire` 或 `POST /api/sch/wire/delete`（按 id/ids 或端点；SSE `scene.reload`）。\nSch 放置/删除元件：`POST /api/sch/part`（`.HQSchLib` / `.kicad_sym` / design cache）；`DELETE /api/sch/part`（SSE）。\nSch 放置/删除连接符号：`GET|POST /api/sch/symbol`（电源/地/离页符/端口；cache 或 `.HQSchLib`）；`DELETE /api/sch/symbol`（SSE）。\nSch 新建/删除层次块：`GET|POST /api/sch/block`（drawn；`ref` + `cview`）；`DELETE /api/sch/block`（SSE）。\nSch 新建库/元件/符号：`POST /api/sch/lib`、`/api/sch/lib/part`、`/api/sch/lib/symbol`（对齐 yuanlitu onNewPart/onNewSymbol）。\nSch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\nSch 按页 PNG：`GET|POST /api/sch/png`（`page`/`pageIndex`/`pageName`；有 `out` 写盘，否则返回 image/png）。\nSch SSE：`GET /api/sch/events?session=`；写盘后广播 `scene.reload`，schview 自动刷新。\n单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
     "version": "0.1.0"
   },
   "servers": [
@@ -2791,6 +2791,655 @@
         "operationId": "delete_sch_part_post"
       }
     },
+    "/api/sch/symbol": {
+      "get": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "列举纸面连接符号",
+        "description": "返回电源/地/离页符/端口实例（mil，**Y 向下**）。可按 `page`/`kind`/`symbol` 过滤。亦支持 `/api/session/{id}/symbols`。",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "schematic",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "global",
+                "power",
+                "ground",
+                "offpage",
+                "port"
+              ]
+            }
+          },
+          {
+            "name": "symbol",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "symbols[]"
+          },
+          "400": {
+            "description": "非 HQSch"
+          },
+          "404": {
+            "description": "未知会话或文件"
+          }
+        },
+        "operationId": "list_sch_symbols"
+      },
+      "post": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "放置连接符号（.HQSch）",
+        "description": "对齐 yuanlitu `place_symbol`：从 design cache 或 `.HQSchLib` 放置 global/offpage/port。`kind` 为 power/ground 时写成 global，网络名默认 VCC/GND。坐标 mil，**Y 向下**。写盘后 SSE `scene.reload`（reason=`sch.symbol.place`）。不删除库定义。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "session",
+                  "symbol",
+                  "x",
+                  "y"
+                ],
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "schematic": {
+                    "type": "string"
+                  },
+                  "page": {
+                    "type": "string"
+                  },
+                  "symbol": {
+                    "type": "string",
+                    "description": "符号定义名；亦接受 sym/name",
+                    "example": "GND_FIELD_SIGNAL"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "global",
+                      "power",
+                      "ground",
+                      "offpage",
+                      "port"
+                    ],
+                    "default": "global"
+                  },
+                  "net": {
+                    "type": "string",
+                    "description": "显示名/网络名；省略则按符号名推断"
+                  },
+                  "libPath": {
+                    "type": "string",
+                    "description": ".HQSchLib；cache 已有定义时可省略"
+                  },
+                  "x": {
+                    "type": "number",
+                    "example": 200
+                  },
+                  "y": {
+                    "type": "number",
+                    "example": -300
+                  },
+                  "rot": {
+                    "type": "integer",
+                    "default": 0
+                  },
+                  "mirror": {
+                    "type": "integer",
+                    "default": 0
+                  },
+                  "snap_to_grid": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "grid": {
+                    "type": "number",
+                    "default": 10
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "已放置；返回 symbol{id,kind,symbol,net,…}"
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "会话只读或非 .HQSch"
+          },
+          "404": {
+            "description": "符号不在 cache 且未给库路径"
+          }
+        },
+        "operationId": "place_sch_symbol"
+      },
+      "delete": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "删除连接符号",
+        "description": "按 `id` 或 `symbol`（可加 `net`/`kind`）删除页面实例，不删 cache。SSE `sch.symbol.delete`。亦支持 `POST /api/sch/symbol/delete`。",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "symbol",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "net",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "integer"
+                  },
+                  "symbol": {
+                    "type": "string"
+                  },
+                  "net": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "page": {
+                    "type": "string"
+                  },
+                  "schematic": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已删除；返回 deleted[]"
+          },
+          "400": {
+            "description": "缺少 id/symbol"
+          },
+          "404": {
+            "description": "符号不存在"
+          }
+        },
+        "operationId": "delete_sch_symbol"
+      }
+    },
+    "/api/sch/symbol/delete": {
+      "post": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "删除连接符号（POST 别名）",
+        "description": "同 `DELETE /api/sch/symbol`；SSE `sch.symbol.delete`。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "session"
+                ],
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "integer"
+                  },
+                  "symbol": {
+                    "type": "string"
+                  },
+                  "net": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "page": {
+                    "type": "string"
+                  },
+                  "schematic": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已删除"
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "404": {
+            "description": "符号不存在"
+          }
+        },
+        "operationId": "delete_sch_symbol_post"
+      }
+    },
+    "/api/sch/block": {
+      "get": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "列举纸面层次块",
+        "description": "返回 drawn 层次块（mil，**Y 向下**，`x`/`y` 为方框左上角）。可按 `page`/`ref`/`cview` 过滤。亦支持 `/api/session/{id}/blocks`。",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "schematic",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ref",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cview",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "blocks[]"
+          },
+          "400": {
+            "description": "非 HQSch"
+          },
+          "404": {
+            "description": "未知会话或文件"
+          }
+        },
+        "operationId": "list_sch_blocks"
+      },
+      "post": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "新建层次块（.HQSch）",
+        "description": "在页面上写入 `(drawn …)`。`ref` 是块引用，`cview` 是它指向的原理图名称。`x`/`y` 为左上角，mil，**Y 向下**；省略 `w`/`h` 时为 200×200。`pins[].side` 为 left|right|top|bottom，或直接给 `x`/`y`。`cview` 还不是文件里的原理图时，会补一张空白 PAGE1；已有原理图则只多一条出现记录。写盘后 SSE `scene.reload`，schview 的项目树和页下拉跟着刷新。同页引用重复返回 409。写盘后 SSE `scene.reload`（reason=`sch.block.place`）。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "session",
+                  "ref",
+                  "cview",
+                  "x",
+                  "y"
+                ],
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "schematic": {
+                    "type": "string",
+                    "description": "所在原理图，默认第一张"
+                  },
+                  "page": {
+                    "type": "string"
+                  },
+                  "ref": {
+                    "type": "string",
+                    "example": "BLK1"
+                  },
+                  "cview": {
+                    "type": "string",
+                    "description": "原理图名称",
+                    "example": "CHILD"
+                  },
+                  "value": {
+                    "type": "string",
+                    "description": "省略时等于 cview"
+                  },
+                  "x": {
+                    "type": "number",
+                    "example": 200
+                  },
+                  "y": {
+                    "type": "number",
+                    "example": -400
+                  },
+                  "w": {
+                    "type": "number",
+                    "default": 200
+                  },
+                  "h": {
+                    "type": "number",
+                    "default": 200
+                  },
+                  "pins": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "name"
+                      ],
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "integer",
+                          "default": 1,
+                          "description": "0 输入 1 双向 2 输出"
+                        },
+                        "side": {
+                          "type": "string",
+                          "enum": [
+                            "left",
+                            "right",
+                            "top",
+                            "bottom"
+                          ]
+                        },
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        }
+                      }
+                    }
+                  },
+                  "snap_to_grid": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "grid": {
+                    "type": "number",
+                    "default": 10
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "已新建；返回 block{id,ref,cview,pins,…}"
+          },
+          "400": {
+            "description": "参数无效，或 cview 与当前原理图同名"
+          },
+          "403": {
+            "description": "会话只读或非 .HQSch"
+          },
+          "409": {
+            "description": "同页引用已存在"
+          }
+        },
+        "operationId": "place_sch_block"
+      },
+      "delete": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "删除层次块",
+        "description": "按 `id` 或 `ref` 删除页面上的 drawn。只给 `id` 时在全部页面中查找。SSE `sch.block.delete`。亦支持 `POST /api/sch/block/delete`。",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "ref",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cview",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "integer"
+                  },
+                  "ref": {
+                    "type": "string"
+                  },
+                  "cview": {
+                    "type": "string"
+                  },
+                  "page": {
+                    "type": "string"
+                  },
+                  "schematic": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已删除；返回 deleted[]"
+          },
+          "400": {
+            "description": "缺少 id/ref"
+          },
+          "404": {
+            "description": "层次块不存在"
+          }
+        },
+        "operationId": "delete_sch_block"
+      }
+    },
+    "/api/sch/block/delete": {
+      "post": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "删除层次块（POST 别名）",
+        "description": "同 `DELETE /api/sch/block`；SSE `sch.block.delete`。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "session"
+                ],
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "integer"
+                  },
+                  "ref": {
+                    "type": "string"
+                  },
+                  "cview": {
+                    "type": "string"
+                  },
+                  "page": {
+                    "type": "string"
+                  },
+                  "schematic": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已删除"
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "404": {
+            "description": "层次块不存在"
+          }
+        },
+        "operationId": "delete_sch_block_post"
+      }
+    },
     "/api/sch/lib": {
       "get": {
         "tags": [
@@ -3325,7 +3974,7 @@
           "pcb"
         ],
         "summary": "导出 Gerber zip（GET）",
-        "description": "工程表几何 → libgerbv → RS-274X/Drill zip。传绝对路径 `out` 时服务端直接写盘并返回 JSON；不传 `out` 则返回 application/zip 附件。",
+        "description": "工程表几何 → libgerbv → RS-274X/Drill zip。传绝对路径 `out` 时服务端直接写盘并返回 JSON；不传 `out` 则返回 application/zip 附件。可选 `vendor=kicad|altium|allegro|auto`（缺省 kicad；`auto` 按工程启发式选套）。",
         "parameters": [
           {
             "name": "session",
@@ -3350,6 +3999,21 @@
             },
             "description": "落盘绝对路径（.zip）；有则写文件并返回 JSON",
             "example": "/tmp/board.gerbers.zip"
+          },
+          {
+            "name": "vendor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "kicad",
+                "altium",
+                "allegro",
+                "auto"
+              ]
+            },
+            "description": "Gerber 导出参数集；别名 exportVendor。缺省 kicad；auto 按 padstack/pour origin 推断。",
+            "example": "auto"
           }
         ],
         "responses": {
@@ -3371,6 +4035,9 @@
                     },
                     "fileCount": {
                       "type": "integer"
+                    },
+                    "vendor": {
+                      "type": "string"
                     }
                   }
                 }
@@ -3397,7 +4064,7 @@
           "pcb"
         ],
         "summary": "导出 Gerber zip（POST）",
-        "description": "同 GET；body 可带 `session` / `path` / `out`。有 `out` 时服务端写盘返回 JSON。",
+        "description": "同 GET；body 可带 `session` / `path` / `out` / `vendor`。有 `out` 时服务端写盘返回 JSON。响应头 `X-PCB-Gerber-Vendor` 为实际套件。",
         "requestBody": {
           "required": false,
           "content": {
@@ -3416,6 +4083,17 @@
                     "type": "string",
                     "description": "落盘绝对路径（.zip）",
                     "example": "/tmp/board.gerbers.zip"
+                  },
+                  "vendor": {
+                    "type": "string",
+                    "enum": [
+                      "kicad",
+                      "altium",
+                      "allegro",
+                      "auto"
+                    ],
+                    "description": "导出参数集；亦接受 exportVendor / gerberVendor",
+                    "example": "auto"
                   }
                 }
               },
@@ -3424,6 +4102,14 @@
                   "summary": "按样例板路径并写盘",
                   "value": {
                     "path": "samples/04_all_basics.hqpcbx",
+                    "out": "/tmp/board.gerbers.zip"
+                  }
+                },
+                "allegro_auto": {
+                  "summary": "Allegro 工程自动选套",
+                  "value": {
+                    "path": "samples/04_all_basics.hqpcbx",
+                    "vendor": "auto",
                     "out": "/tmp/board.gerbers.zip"
                   }
                 }
@@ -6173,6 +6859,190 @@
           }
         },
         "operationId": "post_api_pcb_open"
+      }
+    },
+    "/api/pcb/import/altium": {
+      "post": {
+        "tags": [
+          "pcb"
+        ],
+        "summary": "导入 Altium 二进制 PcbDoc → hqpcbx 并打开会话",
+        "description": "独立解析 OLE/CFB `.PcbDoc`（对齐 V5 BuiltinAltiumImport 扫描写库语义），写出 `.hqpcbx`，创建会话并返回 session（含 viewUrl）。不调用 V5 CLI。ASCII PcbDoc 暂不支持。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "pcbdoc",
+                  "hqpcbx"
+                ],
+                "properties": {
+                  "pcbdoc": {
+                    "type": "string",
+                    "description": "绝对路径 .PcbDoc（亦接受 pcb / altium / source）"
+                  },
+                  "hqpcbx": {
+                    "type": "string",
+                    "description": "输出绝对路径 .hqpcbx（亦接受 board / path / output）"
+                  },
+                  "overwrite": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "readonly": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "id": {
+                    "type": "string",
+                    "description": "可选固定会话 id"
+                  },
+                  "sessionId": {
+                    "type": "string"
+                  }
+                }
+              },
+              "examples": {
+                "import_ad001": {
+                  "summary": "导入 AD001",
+                  "value": {
+                    "pcbdoc": "/abs/temp-samples/Altium_400plus/AD001/Board.PcbDoc",
+                    "hqpcbx": "/abs/out/AD001.hqpcbx",
+                    "overwrite": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "已转换并创建会话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "session": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "description": "会话 id"
+                        },
+                        "board": {
+                          "type": "string",
+                          "description": "文档绝对路径（.hqpcb / .hqpcbx / .hqsch）"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "pcb",
+                            "sch"
+                          ],
+                          "description": "文档类型"
+                        },
+                        "readonly": {
+                          "type": "boolean"
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "viewUrl": {
+                          "type": "string",
+                          "description": "浏览器打开 URL（PCB→/pcbview，Sch→/schview）"
+                        },
+                        "mode": {
+                          "type": "string",
+                          "enum": [
+                            "multi",
+                            "single"
+                          ]
+                        }
+                      }
+                    },
+                    "stats": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "路径或解析失败"
+          },
+          "503": {
+            "description": "sessions disabled"
+          }
+        },
+        "operationId": "post_api_pcb_import_altium"
+      }
+    },
+    "/api/pcb/import/allegro": {
+      "post": {
+        "tags": [
+          "pcb"
+        ],
+        "summary": "导入 Allegro .brd → hqpcbx 并打开会话",
+        "description": "独立解析 Allegro `.brd`（Native16：层、网络、焊盘含 FreePoly、走线含 ETCH LINE、过孔），写出 `.hqpcbx` 并创建会话。不调用 HQPCB_CLI。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "brd",
+                  "hqpcbx"
+                ],
+                "properties": {
+                  "brd": {
+                    "type": "string",
+                    "description": "绝对路径 .brd（亦接受 allegro / source / pcb）"
+                  },
+                  "hqpcbx": {
+                    "type": "string",
+                    "description": "输出绝对路径 .hqpcbx（亦接受 board / path / output）"
+                  },
+                  "overwrite": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "readonly": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "sessionId": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "已转换并创建会话"
+          },
+          "400": {
+            "description": "路径或解析失败"
+          },
+          "503": {
+            "description": "sessions disabled"
+          }
+        },
+        "operationId": "post_api_pcb_import_allegro"
       }
     },
     "/api/pcb/import/kicad": {

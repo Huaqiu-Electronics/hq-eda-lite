@@ -88,6 +88,8 @@ function buildOpenApi(opts) {
         "Sch 放置导线：`POST /api/sch/wire`（mil，Y 向下，正交；对齐 yuanlitu PlaceWire）。\n" +
         "Sch 删除导线：`DELETE /api/sch/wire` 或 `POST /api/sch/wire/delete`（按 id/ids 或端点；SSE `scene.reload`）。\n" +
         "Sch 放置/删除元件：`POST /api/sch/part`（`.HQSchLib` / `.kicad_sym` / design cache）；`DELETE /api/sch/part`（SSE）。\n" +
+        "Sch 放置/删除连接符号：`GET|POST /api/sch/symbol`（电源/地/离页符/端口；cache 或 `.HQSchLib`）；`DELETE /api/sch/symbol`（SSE）。\n" +
+        "Sch 新建/删除层次块：`GET|POST /api/sch/block`（drawn；`ref` + `cview`）；`DELETE /api/sch/block`（SSE）。\n" +
         "Sch 新建库/元件/符号：`POST /api/sch/lib`、`/api/sch/lib/part`、`/api/sch/lib/symbol`（对齐 yuanlitu onNewPart/onNewSymbol）。\n" +
         "Sch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\n" +
         "Sch 按页 PNG：`GET|POST /api/sch/png`（`page`/`pageIndex`/`pageName`；有 `out` 写盘，否则返回 image/png）。\n" +
@@ -1476,6 +1478,293 @@ function buildOpenApi(opts) {
             "200": { description: "已删除" },
             "400": { description: "参数无效" },
             "404": { description: "元件不存在" },
+          },
+        },
+      },
+      "/api/sch/symbol": {
+        get: {
+          tags: ["sch"],
+          summary: "列举纸面连接符号",
+          description:
+            "返回电源/地/离页符/端口实例（mil，**Y 向下**）。可按 `page`/`kind`/`symbol` 过滤。" +
+            "亦支持 `/api/session/{id}/symbols`。",
+          parameters: [
+            { name: "session", in: "query", schema: { type: "string" } },
+            { name: "path", in: "query", schema: { type: "string" } },
+            { name: "page", in: "query", schema: { type: "string" } },
+            { name: "schematic", in: "query", schema: { type: "string" } },
+            {
+              name: "kind",
+              in: "query",
+              schema: { type: "string", enum: ["global", "power", "ground", "offpage", "port"] },
+            },
+            { name: "symbol", in: "query", schema: { type: "string" } },
+          ],
+          responses: {
+            "200": { description: "symbols[]" },
+            "400": { description: "非 HQSch" },
+            "404": { description: "未知会话或文件" },
+          },
+        },
+        post: {
+          tags: ["sch"],
+          summary: "放置连接符号（.HQSch）",
+          description:
+            "对齐 yuanlitu `place_symbol`：从 design cache 或 `.HQSchLib` 放置 global/offpage/port。" +
+            "`kind` 为 power/ground 时写成 global，网络名默认 VCC/GND。坐标 mil，**Y 向下**。" +
+            "写盘后 SSE `scene.reload`（reason=`sch.symbol.place`）。不删除库定义。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session", "symbol", "x", "y"],
+                  properties: {
+                    session: { type: "string" },
+                    schematic: { type: "string" },
+                    page: { type: "string" },
+                    symbol: { type: "string", description: "符号定义名；亦接受 sym/name", example: "GND_FIELD_SIGNAL" },
+                    kind: {
+                      type: "string",
+                      enum: ["global", "power", "ground", "offpage", "port"],
+                      default: "global",
+                    },
+                    net: { type: "string", description: "显示名/网络名；省略则按符号名推断" },
+                    libPath: { type: "string", description: ".HQSchLib；cache 已有定义时可省略" },
+                    x: { type: "number", example: 200 },
+                    y: { type: "number", example: -300 },
+                    rot: { type: "integer", default: 0 },
+                    mirror: { type: "integer", default: 0 },
+                    snap_to_grid: { type: "boolean", default: true },
+                    grid: { type: "number", default: 10 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": { description: "已放置；返回 symbol{id,kind,symbol,net,…}" },
+            "400": { description: "参数无效" },
+            "403": { description: "会话只读或非 .HQSch" },
+            "404": { description: "符号不在 cache 且未给库路径" },
+          },
+        },
+        delete: {
+          tags: ["sch"],
+          summary: "删除连接符号",
+          description:
+            "按 `id` 或 `symbol`（可加 `net`/`kind`）删除页面实例，不删 cache。" +
+            "SSE `sch.symbol.delete`。亦支持 `POST /api/sch/symbol/delete`。",
+          parameters: [
+            { name: "session", in: "query", schema: { type: "string" } },
+            { name: "id", in: "query", schema: { type: "integer" } },
+            { name: "symbol", in: "query", schema: { type: "string" } },
+            { name: "net", in: "query", schema: { type: "string" } },
+            { name: "kind", in: "query", schema: { type: "string" } },
+            { name: "page", in: "query", schema: { type: "string" } },
+          ],
+          requestBody: {
+            required: false,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    session: { type: "string" },
+                    id: { type: "integer" },
+                    symbol: { type: "string" },
+                    net: { type: "string" },
+                    kind: { type: "string" },
+                    page: { type: "string" },
+                    schematic: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已删除；返回 deleted[]" },
+            "400": { description: "缺少 id/symbol" },
+            "404": { description: "符号不存在" },
+          },
+        },
+      },
+      "/api/sch/symbol/delete": {
+        post: {
+          tags: ["sch"],
+          summary: "删除连接符号（POST 别名）",
+          description: "同 `DELETE /api/sch/symbol`；SSE `sch.symbol.delete`。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session"],
+                  properties: {
+                    session: { type: "string" },
+                    id: { type: "integer" },
+                    symbol: { type: "string" },
+                    net: { type: "string" },
+                    kind: { type: "string" },
+                    page: { type: "string" },
+                    schematic: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已删除" },
+            "400": { description: "参数无效" },
+            "404": { description: "符号不存在" },
+          },
+        },
+      },
+      "/api/sch/block": {
+        get: {
+          tags: ["sch"],
+          summary: "列举纸面层次块",
+          description:
+            "返回 drawn 层次块（mil，**Y 向下**，`x`/`y` 为方框左上角）。可按 `page`/`ref`/`cview` 过滤。" +
+            "亦支持 `/api/session/{id}/blocks`。",
+          parameters: [
+            { name: "session", in: "query", schema: { type: "string" } },
+            { name: "path", in: "query", schema: { type: "string" } },
+            { name: "page", in: "query", schema: { type: "string" } },
+            { name: "schematic", in: "query", schema: { type: "string" } },
+            { name: "ref", in: "query", schema: { type: "string" } },
+            { name: "cview", in: "query", schema: { type: "string" } },
+          ],
+          responses: {
+            "200": { description: "blocks[]" },
+            "400": { description: "非 HQSch" },
+            "404": { description: "未知会话或文件" },
+          },
+        },
+        post: {
+          tags: ["sch"],
+          summary: "新建层次块（.HQSch）",
+          description:
+            "在页面上写入 `(drawn …)`。`ref` 是块引用，`cview` 是它指向的原理图名称。" +
+            "`x`/`y` 为左上角，mil，**Y 向下**；省略 `w`/`h` 时为 200×200。" +
+            "`pins[].side` 为 left|right|top|bottom，或直接给 `x`/`y`。" +
+            "`cview` 还不是文件里的原理图时，会补一张空白 PAGE1；已有原理图则只多一条出现记录。" +
+            "写盘后 SSE `scene.reload`，schview 的项目树和页下拉跟着刷新。" +
+            "同页引用重复返回 409。写盘后 SSE `scene.reload`（reason=`sch.block.place`）。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session", "ref", "cview", "x", "y"],
+                  properties: {
+                    session: { type: "string" },
+                    schematic: { type: "string", description: "所在原理图，默认第一张" },
+                    page: { type: "string" },
+                    ref: { type: "string", example: "BLK1" },
+                    cview: { type: "string", description: "原理图名称", example: "CHILD" },
+                    value: { type: "string", description: "省略时等于 cview" },
+                    x: { type: "number", example: 200 },
+                    y: { type: "number", example: -400 },
+                    w: { type: "number", default: 200 },
+                    h: { type: "number", default: 200 },
+                    pins: {
+                      type: "array",
+                      items: {
+                        type: "object",
+                        required: ["name"],
+                        properties: {
+                          name: { type: "string" },
+                          type: { type: "integer", default: 1, description: "0 输入 1 双向 2 输出" },
+                          side: { type: "string", enum: ["left", "right", "top", "bottom"] },
+                          x: { type: "number" },
+                          y: { type: "number" },
+                        },
+                      },
+                    },
+                    snap_to_grid: { type: "boolean", default: true },
+                    grid: { type: "number", default: 10 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": { description: "已新建；返回 block{id,ref,cview,pins,…}" },
+            "400": { description: "参数无效，或 cview 与当前原理图同名" },
+            "403": { description: "会话只读或非 .HQSch" },
+            "409": { description: "同页引用已存在" },
+          },
+        },
+        delete: {
+          tags: ["sch"],
+          summary: "删除层次块",
+          description:
+            "按 `id` 或 `ref` 删除页面上的 drawn。只给 `id` 时在全部页面中查找。" +
+            "SSE `sch.block.delete`。亦支持 `POST /api/sch/block/delete`。",
+          parameters: [
+            { name: "session", in: "query", schema: { type: "string" } },
+            { name: "id", in: "query", schema: { type: "integer" } },
+            { name: "ref", in: "query", schema: { type: "string" } },
+            { name: "cview", in: "query", schema: { type: "string" } },
+            { name: "page", in: "query", schema: { type: "string" } },
+          ],
+          requestBody: {
+            required: false,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    session: { type: "string" },
+                    id: { type: "integer" },
+                    ref: { type: "string" },
+                    cview: { type: "string" },
+                    page: { type: "string" },
+                    schematic: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已删除；返回 deleted[]" },
+            "400": { description: "缺少 id/ref" },
+            "404": { description: "层次块不存在" },
+          },
+        },
+      },
+      "/api/sch/block/delete": {
+        post: {
+          tags: ["sch"],
+          summary: "删除层次块（POST 别名）",
+          description: "同 `DELETE /api/sch/block`；SSE `sch.block.delete`。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session"],
+                  properties: {
+                    session: { type: "string" },
+                    id: { type: "integer" },
+                    ref: { type: "string" },
+                    cview: { type: "string" },
+                    page: { type: "string" },
+                    schematic: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已删除" },
+            "400": { description: "参数无效" },
+            "404": { description: "层次块不存在" },
           },
         },
       },
