@@ -53,6 +53,8 @@ import {
   readWidth,
   readXy,
   readYes,
+  roundedRectStrokePts,
+  textBoxAnchorMm,
 } from "./scanUtil";
 import {
   chamferedRectPts,
@@ -206,16 +208,35 @@ function parseTextNode(
   }
   if (!text.trim()) return null;
   let at = readAt(node);
+  // 文本框先记下对角与边距，对齐读完后再落到对应内角。
+  let boxCorners: {
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    marginL: number;
+    marginT: number;
+    marginR: number;
+    marginB: number;
+    borderInset: number;
+  } | null = null;
   if (!at && kind === "gr_text_box") {
     const start = readXy(node, "start");
+    const end = readXy(node, "end");
     const margins = child(node, "margins");
-    if (start) {
-      const borderInset = readStrokeWidth(node, 0) * 0.5;
-      at = {
-        x: start.x + (margins ? numReal(atomAt(margins, 1)) : 0) - borderInset,
-        y: start.y + (margins ? numReal(atomAt(margins, 2)) : 0) - borderInset,
-        angle: 0,
+    if (start && end) {
+      boxCorners = {
+        x1: start.x,
+        y1: start.y,
+        x2: end.x,
+        y2: end.y,
+        marginL: margins ? numReal(atomAt(margins, 1)) : 0,
+        marginT: margins ? numReal(atomAt(margins, 2)) : 0,
+        marginR: margins ? numReal(atomAt(margins, 3)) : 0,
+        marginB: margins ? numReal(atomAt(margins, 4)) : 0,
+        borderInset: readStrokeWidth(node, 0) * 0.5,
       };
+      at = { x: start.x, y: start.y, angle: 0 };
     }
   }
   if (!at) return null;
@@ -257,6 +278,27 @@ function parseTextNode(
   }
   const layerNode = child(node, "layer");
   const layer = readLayer(node) || prop1(node, "layer");
+  // PCB_TEXTBOX 缺省 left/top，与普通 gr_text 的居中不同。
+  if (kind === "gr_text_box" && !justify) {
+    textAlign = "left";
+    textBaseline = "top";
+  }
+  if (boxCorners) {
+    const anchor = textBoxAnchorMm(
+      boxCorners.x1,
+      boxCorners.y1,
+      boxCorners.x2,
+      boxCorners.y2,
+      boxCorners.marginL,
+      boxCorners.marginT,
+      boxCorners.marginR,
+      boxCorners.marginB,
+      textAlign,
+      textBaseline,
+      boxCorners.borderInset,
+    );
+    at = { x: anchor.x, y: anchor.y, angle: at.angle };
+  }
   const mirrored =
     !!justify &&
     justify.kids.some((k) => !k.isList && k.atom.toLowerCase() === "mirror");
@@ -578,13 +620,10 @@ function addFpGraphics(board: KicadBoard, fp: KicadNode, ownerRef: string) {
     const s = readXy(gr, "start");
     const e = readXy(gr, "end");
     if (!s || !e) continue;
+    // (radius R)：圆角/胶囊描边；无 radius 仍为直角四边（075 Edge 开槽）。
+    const rr = numReal(prop1(gr, "radius"), 0);
     board.polys.push({
-      pts: [
-        { xMm: s.x, yMm: s.y },
-        { xMm: e.x, yMm: s.y },
-        { xMm: e.x, yMm: e.y },
-        { xMm: s.x, yMm: e.y },
-      ],
+      pts: roundedRectStrokePts(s.x, s.y, e.x, e.y, rr),
       widthMm: readStrokeWidth(gr, 0.12),
       strokeType: readStrokeType(gr),
       filled: readFilled(gr),
@@ -1124,14 +1163,10 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
     const s = readXy(gr, "start");
     const e = readXy(gr, "end");
     if (!s || !e) continue;
-    // 角序 start→(ex,sy)→end→(sx,ey)；丝印写出阶段再规范为 TL→TR→BR→BL。
+    // 角序与圆角弧见 roundedRectStrokePts；丝印写出阶段再规范 AA 直角框。
+    const rr = numReal(prop1(gr, "radius"), 0);
     board.polys.push({
-      pts: [
-        { xMm: s.x, yMm: s.y },
-        { xMm: e.x, yMm: s.y },
-        { xMm: e.x, yMm: e.y },
-        { xMm: s.x, yMm: e.y },
-      ],
+      pts: roundedRectStrokePts(s.x, s.y, e.x, e.y, rr),
       widthMm: readStrokeWidth(gr, 0.12),
       strokeType: readStrokeType(gr),
       filled: readFilled(gr),

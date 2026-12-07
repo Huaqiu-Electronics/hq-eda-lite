@@ -66,11 +66,13 @@ export function pinGeometry(project: Project) {
   // FreePoly：只读 pad_geometry_contour(+segment)；禁止 raw_geom_json.pts。
   const freePolyByGeom = loadPadGeometryOuterRings(project);
   const geometries = new Map<string, Row[]>();
-  const validLayers = new Set(project.rows("layer").map((r) => r.layer_id));
+  const validLayers = new Set(project.rows("layer").map((r) => String(r.layer_id)));
+  // Allegro Placement films (outer copper pad flashes) — allow even if skeleton predates 2100–2102.
+  for (const lid of ["2100", "2101", "2102"]) validLayers.add(lid);
   for (const g of project.rows("pad_geometry")) {
     if (+g.pad_use_type !== 1) continue;
     if (g.layer_id === "-1") continue;
-    if (validLayers.size && !validLayers.has(g.layer_id)) continue;
+    if (validLayers.size && !validLayers.has(String(g.layer_id))) continue;
     const stack = parent.get(g.id);
     if (!stack) continue;
     if (!geometries.has(stack)) geometries.set(stack, []);

@@ -6,8 +6,12 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { createHash } from "crypto";
+import { execFileSync } from "child_process";
 import { decodeBlobCell } from "../../orm/codec/plainText";
 import type { ProjectTables } from "../../orm";
+
+/** fontconfig 族名探测缓存（KiCad 用同一套；文件名模糊命中≠fc 可解析）。 */
+const fcFamilyCache = new Map<string, boolean>();
 
 const ENV_KEYS = ["HQPCB_FONT", "HQPCB_CJK_FONT", "PCB_CJK_FONT"];
 
@@ -266,6 +270,60 @@ export function resolveExactFontFile(
     if (hit) return hit;
   }
   return findFontByFamilyName(p);
+}
+
+/**
+ * fontconfig 是否真正提供该族名（与 KiCad/Qt 一致）。
+ * `fc-match` 对未知族会静默落到 Verdana/DejaVu，故必须核对返回的 family。
+ */
+export function fontconfigHasFamily(family: string): boolean {
+  const key = String(family || "").trim().toLowerCase();
+  if (!key) return false;
+  const hit = fcFamilyCache.get(key);
+  if (hit !== undefined) return hit;
+  let ok = false;
+  try {
+    const out = execFileSync(
+      "fc-match",
+      ["-f", "%{family}\n", String(family).trim()],
+      { encoding: "utf8", timeout: 2000 }
+    );
+    const families = String(out || "")
+      .split(/[,\n]/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    ok = families.some((f) => f === key || f.startsWith(key) || key.startsWith(f));
+  } catch {
+    ok = false;
+  }
+  fcFamilyCache.set(key, ok);
+  return ok;
+}
+
+/**
+ * KiCad 绘图缺字回退：与 pcbnew「找不到字体 → Verdana」对齐。
+ * 本机仅有文件名模糊命中、fontconfig 无该族时，勿用 render_cache（否则 L≠N）。
+ */
+
+export function resolveKicadPlotFont(
+  family: string | undefined,
+  style?: { bold?: boolean; italic?: boolean }
+): { file: string | null; substituted: boolean; face: string } {
+  const fam = String(family || "").trim();
+  const bold = !!style?.bold;
+  const italic = !!style?.italic;
+  if (fam && fontconfigHasFamily(fam)) {
+    const file =
+      resolveExactFontFile(fam, { bold, italic }) ||
+      resolveFontFile(fam, { bold, italic });
+    return { file, substituted: false, face: fam };
+  }
+  // KiCad：未知 face → Verdana（bold/italic 随样式）
+  const face = "Verdana";
+  const file =
+    resolveExactFontFile(face, { bold, italic }) ||
+    resolveFontFile(face, { bold, italic });
+  return { file, substituted: !!fam, face };
 }
 
 const projectFontPathCache = new Map<string, string>();

@@ -192,8 +192,7 @@ function classify(
 ): { use: NonNullable<AllegroGfx["use"]>; onBottom: boolean; widthMaxMm: number; checkOwner: boolean } | null {
   let onBottom = false;
   if (layerClass === kClassPackage) {
-    // PACKAGE 丝印 LINE 与金标 SST（Allegro 字模笔画）几何不同，接入会抬高 XOR；
-    // 待 REFDES/0x30 文本对齐后再开 LINE。
+    // PACKAGE 丝印 LINE 与金标 SST 字模笔画不对齐（接入后 SST 442→610）；仍拒 LINE。
     if (subclass === kSubPkgSilkT) {
       if (figType === kTypeLine) return null;
       return { use: "silk", onBottom: false, widthMaxMm: kSilkWidthMaxMm, checkOwner: true };
@@ -211,6 +210,7 @@ function classify(
       if (figType === kTypeLine) return null;
       return { use: "soldermask", onBottom: true, widthMaxMm: kKeepWidthMaxMm, checkOwner: true };
     }
+    // Cadence Placement films include PLACE_BOUND + PACKAGE ASSEMBLY outlines（≠ AST 字模层）。
     if (
       subclass === kSubPkgAssyT ||
       subclass === kSubPkgBoundT ||
@@ -220,11 +220,11 @@ function classify(
       subclass === kSubPkgExtra
     ) {
       if (figType === kTypeLine) return null;
-      return { use: "assembly", onBottom: false, widthMaxMm: kKeepWidthMaxMm, checkOwner: true };
+      return { use: "placement", onBottom: false, widthMaxMm: kKeepWidthMaxMm, checkOwner: true };
     }
     if (subclass === kSubPkgAssyB || subclass === kSubPkgBoundB) {
       if (figType === kTypeLine) return null;
-      return { use: "assembly", onBottom: true, widthMaxMm: kKeepWidthMaxMm, checkOwner: true };
+      return { use: "placement", onBottom: true, widthMaxMm: kKeepWidthMaxMm, checkOwner: true };
     }
   }
   if (layerClass === kClassBoard) {
@@ -368,8 +368,9 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
         });
       }
       // 少数开窗仅在 PACKAGE body(0xED)，无 F4 副本（含 ~0.4 方垫）。
+      // 若同中心已有 F4 阻焊则跳过，避免重复 G36（样板 03 约 96 组双份）。
       if (
-        kind.use === "assembly" &&
+        kind.use === "placement" &&
         layerClass === kClassPackage &&
         subclass === kSubPkgBody &&
         closed &&
@@ -380,25 +381,40 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
         bw * bh >= 0.12 &&
         bw * bh <= 8
       ) {
-        out.push({
-          layerIndex: 0,
-          pts: pts.map((p) => ({ ...p })),
-          use: "soldermask",
-          onBottom: kind.onBottom,
-          widthMm,
-          closed: true,
-          filled: true,
-        });
-        if (!kind.onBottom) {
+        const ecx = (pts.reduce((s, p) => s + p.xMm, 0) / pts.length) || 0;
+        const ecy = (pts.reduce((s, p) => s + p.yMm, 0) / pts.length) || 0;
+        let covered = false;
+        for (const prev of out) {
+          if (prev.use !== "soldermask" || !!prev.onBottom !== !!kind.onBottom) continue;
+          if (!prev.filled || prev.pts.length < 3) continue;
+          const pcx = prev.pts.reduce((s, p) => s + p.xMm, 0) / prev.pts.length;
+          const pcy = prev.pts.reduce((s, p) => s + p.yMm, 0) / prev.pts.length;
+          if (Math.hypot(pcx - ecx, pcy - ecy) < 0.15) {
+            covered = true;
+            break;
+          }
+        }
+        if (!covered) {
           out.push({
             layerIndex: 0,
             pts: pts.map((p) => ({ ...p })),
-            use: "pastemask",
-            onBottom: false,
+            use: "soldermask",
+            onBottom: kind.onBottom,
             widthMm,
             closed: true,
             filled: true,
           });
+          if (!kind.onBottom) {
+            out.push({
+              layerIndex: 0,
+              pts: pts.map((p) => ({ ...p })),
+              use: "pastemask",
+              onBottom: false,
+              widthMm,
+              closed: true,
+              filled: true,
+            });
+          }
         }
       }
     }

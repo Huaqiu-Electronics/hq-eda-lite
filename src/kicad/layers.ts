@@ -14,6 +14,10 @@ export const LayerType = {
   ComponentAreaBottom: 2001,
   AssemblyTop: 2002,
   AssemblyBottom: 2003,
+  /** Allegro Artwork Placement films (outer copper pad flashes). */
+  PlacementTop: 2100,
+  PlacementBottom: 2101,
+  PlacementAll: 2102,
   Outline: 3000,
   ThroughViaHole: 3001,
   BlindBuriedViaHole: 3002,

@@ -8,6 +8,7 @@ import { TableId, type WriteCtx } from "./context.js";
 function layerIdFor(gfx: AllegroGfx): number {
   const use = gfx.use || "silk";
   const bot = !!gfx.onBottom;
+  if (use === "placement") return bot ? LayerType.PlacementBottom : LayerType.PlacementTop;
   if (use === "assembly") return bot ? LayerType.AssemblyBottom : LayerType.AssemblyTop;
   if (use === "dimension") return 6000; // LayerType::eDimensionTop
   if (use === "keepout") return LayerType.Keepout1;
@@ -18,6 +19,7 @@ function layerIdFor(gfx: AllegroGfx): number {
 
 function usageRaw(gfx: AllegroGfx): string {
   const use = gfx.use || "silk";
+  if (use === "placement") return "ALLEGRO_PLACEMENT";
   if (use === "assembly") return "ALLEGRO_ASSEMBLY";
   if (use === "dimension") return "ALLEGRO_DIMENSION";
   if (use === "keepout") return "ALLEGRO_KEEPOUT";
@@ -38,38 +40,42 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
     minY = Math.min(minY, pt.yMm);
     maxY = Math.max(maxY, pt.yMm);
   }
-  const lid = layerIdFor(gfx);
-  const pathId = ctx.edit.nextId("graphic_path", TableId.GraphicPath);
-  ctx.edit.table("graphic_path").add({
-    id: pathId,
-    layer_id: String(lid),
-    source_shape_type: "3",
-    usage_raw: usageRaw(gfx),
-    origin_x_mm: String(mmToStore(minX)),
-    origin_y_mm: String(mmToStore(minY)),
-    width_mm: String(mmToStore(maxX - minX)),
-    height_mm: String(mmToStore(maxY - minY)),
-    line_width_mm: String(mmToStore(gfx.widthMm && gfx.widthMm > 0 ? gfx.widthMm : 0.025)),
-    is_closed: gfx.closed ? "1" : "",
-  });
-  ctx.edit.addNode(pathId);
-  const last = gfx.closed ? gfx.pts.length : gfx.pts.length - 1;
-  for (let s = 0; s < last; s++) {
-    const a = gfx.pts[s]!;
-    const b = gfx.pts[(s + 1) % gfx.pts.length]!;
-    const segId = ctx.edit.nextId("graphic_path_segment", TableId.GraphicPathSegment);
-    ctx.edit.table("graphic_path_segment").add({
-      id: segId,
-      graphic_path_id: pathId,
-      seq_no: String(s),
-      segment_type: "1",
-      x1_mm: String(mmToStore(a.xMm)),
-      y1_mm: String(mmToStore(a.yMm)),
-      x2_mm: String(mmToStore(b.xMm)),
-      y2_mm: String(mmToStore(b.yMm)),
+  const lids = [layerIdFor(gfx)];
+  // Placement side film + combined All（丝印 SHAPE 与金标 stick 字模不对齐，不叠加到 Placement）。
+  if ((gfx.use || "silk") === "placement") lids.push(LayerType.PlacementAll);
+  for (const lid of [...new Set(lids)]) {
+    const pathId = ctx.edit.nextId("graphic_path", TableId.GraphicPath);
+    ctx.edit.table("graphic_path").add({
+      id: pathId,
+      layer_id: String(lid),
+      source_shape_type: "3",
+      usage_raw: usageRaw(gfx),
+      origin_x_mm: String(mmToStore(minX)),
+      origin_y_mm: String(mmToStore(minY)),
+      width_mm: String(mmToStore(maxX - minX)),
+      height_mm: String(mmToStore(maxY - minY)),
+      line_width_mm: String(mmToStore(gfx.widthMm && gfx.widthMm > 0 ? gfx.widthMm : 0.025)),
+      is_closed: gfx.closed ? "1" : "",
     });
+    ctx.edit.addNode(pathId);
+    const last = gfx.closed ? gfx.pts.length : gfx.pts.length - 1;
+    for (let s = 0; s < last; s++) {
+      const a = gfx.pts[s]!;
+      const b = gfx.pts[(s + 1) % gfx.pts.length]!;
+      const segId = ctx.edit.nextId("graphic_path_segment", TableId.GraphicPathSegment);
+      ctx.edit.table("graphic_path_segment").add({
+        id: segId,
+        graphic_path_id: pathId,
+        seq_no: String(s),
+        segment_type: "1",
+        x1_mm: String(mmToStore(a.xMm)),
+        y1_mm: String(mmToStore(a.yMm)),
+        x2_mm: String(mmToStore(b.xMm)),
+        y2_mm: String(mmToStore(b.yMm)),
+      });
+    }
+    ctx.stats.lineWritten++;
   }
-  ctx.stats.lineWritten++;
 }
 
 function writeFilled(ctx: WriteCtx, gfx: AllegroGfx): void {
@@ -175,37 +181,42 @@ function writeTexts(ctx: WriteCtx): void {
     const body = String(text.text || "").trim();
     if (!body) continue;
     const heightMm = text.heightMm > 0 ? text.heightMm : 0.55;
-    const labelId = ctx.edit.nextId("graphic_label", TableId.GraphicLabel);
-    ctx.edit.table("graphic_label").add({
-      id: labelId,
-      layer_id: String(textLayerId(text)),
-      origin_x_mm: String(mmToStore(text.xMm)),
-      origin_y_mm: String(mmToStore(text.yMm)),
-      font_family: "StrokeSans",
-      font_type: "stroke",
-      stroke_font: "sansserif",
-      is_use_ttfonts: "",
-      is_bold: "",
-      is_italic: "",
-      stroke_width_mm: String(mmToStore(Math.max(0.05, heightMm * 0.12))),
-      is_designator: text.refdes ? "1" : "",
-      font_size_mm: String(mmToStore(heightMm)),
-      text_width_mm: String(mmToStore(heightMm * 0.8 * Math.max(1, body.length))),
-      text_height_mm: String(mmToStore(heightMm)),
-      line_gap: String(mmToStore(heightMm * 1.2)),
-      text_align: "center",
-      text_baseline: "center",
-      origin_type: "0",
-      orientation: "0",
-      text: body,
-      rotation_deg: String(text.angleDeg || 0),
-      is_mirrored: text.onBottom ? "1" : "",
-      is_inverted: "",
-      is_special_deal: "",
-      properties_json: "",
-    });
-    ctx.edit.addNode(labelId);
-    ctx.stats.lineWritten++;
+    const lids = [textLayerId(text)];
+    for (const lid of lids) {
+      const labelId = ctx.edit.nextId("graphic_label", TableId.GraphicLabel);
+      ctx.edit.table("graphic_label").add({
+        id: labelId,
+        layer_id: String(lid),
+        origin_x_mm: String(mmToStore(text.xMm)),
+        origin_y_mm: String(mmToStore(text.yMm)),
+        font_family: "StrokeSans",
+        font_type: "stroke",
+        stroke_font: "allegro",
+        is_use_ttfonts: "",
+        is_bold: "",
+        is_italic: "",
+        // Cadence Photo Width ≈ 5 mil。
+        stroke_width_mm: String(mmToStore(0.127)),
+        is_designator: text.refdes ? "1" : "",
+        font_size_mm: String(mmToStore(heightMm)),
+        text_width_mm: String(mmToStore(heightMm * 0.8 * Math.max(1, body.length))),
+        text_height_mm: String(mmToStore(heightMm)),
+        line_gap: String(mmToStore(heightMm * 1.2)),
+        // Cadence 位号原点≈字基线左端；kicad bottom 的 1.17H fudge 会抬高。
+        text_align: "left",
+        text_baseline: "baseline",
+        origin_type: "0",
+        orientation: "0",
+        text: body,
+        rotation_deg: String(text.angleDeg || 0),
+        is_mirrored: text.onBottom ? "1" : "",
+        is_inverted: "",
+        is_special_deal: "",
+        properties_json: "",
+      });
+      ctx.edit.addNode(labelId);
+      ctx.stats.lineWritten++;
+    }
   }
 }
 
@@ -213,6 +224,8 @@ export function writeGfx(ctx: WriteCtx): void {
   for (const gfx of ctx.src.gfx) {
     const use = gfx.use || "silk";
     if (use === "keepout") continue; // keepout consumption is separate
+    // AST/ASB 金标以 stick 字模为主；封装外形改走 Placement（见 gfxScan placement）。
+    if (use === "assembly") continue;
     if (gfx.filled) writeFilled(ctx, gfx);
     else writeStroked(ctx, gfx);
   }

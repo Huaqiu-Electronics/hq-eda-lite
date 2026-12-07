@@ -598,50 +598,85 @@ function readPin(
   return pad;
 }
 
-/** Cadence name `S315P4S130` → 3.15 mm pad with 2×2 paste squares of 1.30 mm (no paste tech slot). */
+function pasteSquare(dx: number, dy: number, half: number): AllegroPadLayer {
+  const outline: AllegroPt[] = [];
+  for (const [x, y] of [
+    [dx - half, dy - half],
+    [dx + half, dy - half],
+    [dx + half, dy + half],
+    [dx - half, dy + half],
+    [dx - half, dy - half],
+  ] as const) {
+    const pt = emptyPt();
+    pt.xMm = x;
+    pt.yMm = y;
+    outline.push(pt);
+  }
+  return {
+    layerIndex: -3,
+    sizeXMm: half * 2,
+    sizeYMm: half * 2,
+    figType: 22,
+    outline,
+    syntheticPaste: true,
+  };
+}
+
+/**
+ * Cadence named multi-flash paste when tech slot is empty:
+ * - `S315P4S130` → 3.15 pad, 2×2 of 1.30
+ * - `R40_120P2S40` → 0.40×1.20 pad, 2 of 0.40 along long axis
+ */
 function expandNamedPasteArray(layers: AllegroPadLayer[], stackName: string): AllegroPadLayer[] {
   if (layers.some((l) => l.layerIndex === -3 || l.layerIndex === -4)) return layers;
-  const m = /^S(\d+)P(\d+)S(\d+)$/i.exec(stackName.trim());
-  if (!m) return layers;
-  const pasteCount = Number(m[2]);
-  if (pasteCount !== 4) return layers;
-  const pasteMm = Number(m[3]) / 100;
-  const padMm = Number(m[1]) / 100;
-  if (!(pasteMm > 0.05 && padMm > 2 * pasteMm)) return layers;
-  // 2×2：开窗间距约 0.3 mm（样板 03 金标中心距 1.6 = 1.3+0.3）。
-  const between = Math.min(0.3, Math.max(0.05, padMm - 2 * pasteMm));
-  const off = pasteMm / 2 + between / 2;
-  const half = pasteMm / 2;
+  const name = stackName.trim();
+  const sq = /^S(\d+)P(\d+)S(\d+)$/i.exec(name);
+  const rect = /^R(\d+)_(\d+)P(\d+)S(\d+)$/i.exec(name);
   const out = layers.slice();
-  for (const [dx, dy] of [
-    [-off, -off],
-    [-off, off],
-    [off, off],
-    [off, -off],
-  ] as const) {
-    const outline: AllegroPt[] = [];
-    for (const [x, y] of [
-      [dx - half, dy - half],
-      [dx + half, dy - half],
-      [dx + half, dy + half],
-      [dx - half, dy + half],
-      [dx - half, dy - half],
+  if (sq) {
+    const pasteCount = Number(sq[2]);
+    const pasteMm = Number(sq[3]) / 100;
+    const padMm = Number(sq[1]) / 100;
+    if (pasteCount !== 4 || !(pasteMm > 0.05 && padMm > 2 * pasteMm)) return layers;
+    // 2×2：开窗间距约 0.3 mm（样板 03 金标中心距 1.6 = 1.3+0.3）。
+    const between = Math.min(0.3, Math.max(0.05, padMm - 2 * pasteMm));
+    const off = pasteMm / 2 + between / 2;
+    const half = pasteMm / 2;
+    for (const [dx, dy] of [
+      [-off, -off],
+      [-off, off],
+      [off, off],
+      [off, -off],
     ] as const) {
-      const pt = emptyPt();
-      pt.xMm = x;
-      pt.yMm = y;
-      outline.push(pt);
+      out.push(pasteSquare(dx, dy, half));
     }
-    out.push({
-      layerIndex: -3,
-      sizeXMm: pasteMm,
-      sizeYMm: pasteMm,
-      figType: 22,
-      outline,
-      syntheticPaste: true,
-    });
+    return out;
   }
-  return out;
+  if (rect) {
+    const pasteCount = Number(rect[3]);
+    const pasteMm = Number(rect[4]) / 100;
+    const padW = Number(rect[1]) / 100;
+    const padH = Number(rect[2]) / 100;
+    if (pasteCount !== 2 || !(pasteMm > 0.05)) return layers;
+    const alongY = padH >= padW;
+    const span = alongY ? padH : padW;
+    if (!(span > 2 * pasteMm)) return layers;
+    const between = Math.max(0.05, span - 2 * pasteMm);
+    const off = pasteMm / 2 + between / 2;
+    const half = pasteMm / 2;
+    const offsets = alongY
+      ? ([
+          [0, -off],
+          [0, off],
+        ] as const)
+      : ([
+          [-off, 0],
+          [off, 0],
+        ] as const);
+    for (const [dx, dy] of offsets) out.push(pasteSquare(dx, dy, half));
+    return out;
+  }
+  return layers;
 }
 
 export function readPins(index: NativeIndex, board: AllegroBoard, reader: PadReader): AllegroPad[] {

@@ -134,8 +134,8 @@ export interface AllegroPoly {
 export interface AllegroGfx {
   layerIndex: number;
   pts: AllegroPt[];
-  /** silk | assembly | keepout | dimension | soldermask | pastemask. */
-  use?: "silk" | "assembly" | "keepout" | "dimension" | "soldermask" | "pastemask";
+  /** silk | assembly | placement | keepout | dimension | soldermask | pastemask. */
+  use?: "silk" | "assembly" | "placement" | "keepout" | "dimension" | "soldermask" | "pastemask";
   onBottom?: boolean;
   widthMm?: number;
   closed?: boolean;

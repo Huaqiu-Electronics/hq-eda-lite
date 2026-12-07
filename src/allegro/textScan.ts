@@ -16,10 +16,16 @@ const kTypeSGraphic = 0x31;
 const kClassBoard = 0x01;
 const kClassDrawing = 0x04;
 const kClassDrillLeg = 0x07;
+/** REFDES class（样板 03：fa/fb=装配，fc/fd=丝印）。 */
+const kClassRefdes = 0x0d;
 const kSubSilkTop = 0xf0;
 const kSubSilkBot = 0xf1;
 const kSubAutoTop = 0xf3;
 const kSubAutoBot = 0xf4;
+const kSubRefAssyT = 0xfa;
+const kSubRefAssyB = 0xfb;
+const kSubRefSilkT = 0xfc;
+const kSubRefSilkB = 0xfd;
 const kMagic17 = 0x00140000;
 const kMagicLate17 = 0x00140900;
 const kSgLenOff = 22;
@@ -27,6 +33,8 @@ const kSGraphicSize = 48;
 const kDimTextH = 1.5;
 const kCoordAbsMaxMm = 5000;
 const kDefaultRefH = 0.55;
+/** Cadence Text Blk 常见 Height≈48 mil。 */
+const kRefdesHeightMm = 48 * 0.0254;
 
 type TextLayout = {
   ptrOff: number;
@@ -154,65 +162,84 @@ function collectDimTexts(data: Buffer, units: AllegroUnits, magic: number): Alle
   return out;
 }
 
-function collectRefTexts(board: AllegroBoard): AllegroText[] {
-  let minX = 0,
-    maxX = 0,
-    minY = 0,
-    maxY = 0;
-  let any = false;
-  const expand = (x: number, y: number) => {
-    if (!any) {
-      minX = maxX = x;
-      minY = maxY = y;
-      any = true;
-    } else {
-      minX = Math.min(minX, x);
-      maxX = Math.max(maxX, x);
-      minY = Math.min(minY, y);
-      maxY = Math.max(maxY, y);
-    }
-  };
-  for (const g of board.gfx) {
-    for (const p of g.pts) expand(p.xMm, p.yMm);
+function isPlaceholderRef(body: string): boolean {
+  const t = body.trim();
+  if (!t) return true;
+  // Cadence 未实例化/通配位号（U*、*、FIL*…）不进胶片比对。
+  if (t === "*" || t.includes("*")) return true;
+  return false;
+}
+
+function refdesUse(
+  subclass: number,
+): { use: NonNullable<AllegroText["use"]>; onBottom: boolean } | null {
+  if (subclass === kSubRefAssyT) return { use: "assembly", onBottom: false };
+  if (subclass === kSubRefAssyB) return { use: "assembly", onBottom: true };
+  if (subclass === kSubRefSilkT) return { use: "silk", onBottom: false };
+  if (subclass === kSubRefSilkB) return { use: "silk", onBottom: true };
+  return null;
+}
+
+/** 从 0x30 REFDES class 读真实坐标（勿用元件原点代替）。 */
+function collectRefdesTexts(
+  data: Buffer,
+  units: AllegroUnits,
+  magic: number,
+): AllegroText[] {
+  const layout = layoutOf(magic);
+  const by31 = new Map<number, number>();
+  for (let i = 0; i + kSGraphicSize <= data.length; i++) {
+    if (data[i] !== kTypeSGraphic || data[i + 1] !== 0) continue;
+    if (data[i + 2] !== kClassRefdes) continue;
+    const key = u32(data, i + 4);
+    if (!key || by31.has(key)) continue;
+    by31.set(key, i);
   }
-  if (!any) {
-    for (const c of board.comps) {
-      if (c.refdes.trim()) expand(c.xMm, c.yMm);
-    }
-  }
-  let height = kDefaultRefH;
-  if (any) {
-    const diag = Math.hypot(maxX - minX, maxY - minY);
-    height = Math.min(0.75, Math.max(0.35, diag * 0.007));
-  }
+  if (!by31.size) return [];
   const seen = new Set<string>();
   const out: AllegroText[] = [];
-  for (const comp of board.comps) {
-    const ref = comp.refdes.trim();
-    if (!ref || seen.has(ref)) continue;
-    seen.add(ref);
-    // 样板 03 金标 SST 含位号笔画；REFDES 进丝印（非样板 02 的装配-only 策略）。
+  for (let i = 0; i + layout.wrapSize <= data.length; i++) {
+    if (data[i] !== kTypeStrWrap || data[i + 1] !== 0) continue;
+    if (data[i + 2] !== kClassRefdes) continue;
+    const kind = refdesUse(data[i + 3]!);
+    if (!kind) continue;
+    const sgKey = u32(data, i + layout.ptrOff);
+    const sgAt = by31.get(sgKey);
+    if (sgAt === undefined) continue;
+    const body = readSgText(data, sgAt, layout.textOff);
+    if (!body || isPlaceholderRef(body)) continue;
+    const xMm = units.rawToMm(i32(data, i + layout.xyOff));
+    const yMm = units.rawToMm(i32(data, i + layout.xyOff + 4));
+    if (!Number.isFinite(xMm) || !Number.isFinite(yMm)) continue;
+    if (Math.abs(xMm) > kCoordAbsMaxMm || Math.abs(yMm) > kCoordAbsMaxMm) continue;
+    const dedupe = `${kind.use}:${kind.onBottom ? "B" : "T"}:${body}@${xMm.toFixed(3)},${yMm.toFixed(3)}`;
+    if (seen.has(dedupe)) continue;
+    seen.add(dedupe);
     out.push({
-      text: ref,
-      refdes: ref,
-      xMm: comp.xMm,
-      yMm: comp.yMm,
-      heightMm: height,
-      angleDeg: comp.angleDeg,
-      onBottom: comp.onBottom,
-      use: "silk",
+      text: body,
+      refdes: body,
+      xMm,
+      yMm,
+      heightMm: kRefdesHeightMm,
+      angleDeg: readAngleDeg(data, i, layout),
+      onBottom: kind.onBottom,
+      use: kind.use,
     });
   }
   return out;
 }
 
-/** Fill board.texts — silk LINE paths cover SST geometry; Hershey REFDES/dim 会与金标矢量字 XOR 恶化，暂不写入. */
+/**
+ * 扫描位号与板级字。0x0d 真实坐标 + Cadence `ansifont.dat`→`allegro-stick`。
+ * dim 仍暂缓（曾弄坏 FAB）。
+ */
 export function readTexts(board: AllegroBoard, data: Buffer): void {
   const dim = collectDimTexts(data, board.units, board.magic);
-  const refs = collectRefTexts(board);
-  // 保留扫描计数供诊断；写库阶段暂不消费（FAB 曾因 dim 文字从 PASS→301）。
-  board.texts = [];
+  const refs = collectRefdesTexts(data, board.units, board.magic);
+  board.texts = refs;
+  const silk = refs.filter((t) => t.use === "silk").length;
+  const assy = refs.filter((t) => t.use === "assembly").length;
   board.notes.push(
-    `texts: scanned refdes=${refs.length} dim=${dim.length} (write deferred)`,
+    `texts: refdes0x0d silk=${silk} assy=${assy} dim=${dim.length} (ansifont stick; dim deferred)`,
   );
 }

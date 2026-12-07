@@ -523,6 +523,142 @@ export function collectCustomPrimitiveRings(primitives: KicadNode): Pt2[][] {
   return rings.filter((r) => r.length >= 3);
 }
 
+
+/**
+ * `(fp_rect|gr_rect (radius R))` 描边轮廓：直线边 + 圆角弧（KiCad Y 向上局部）。
+ * R≥半宽/半高时收成胶囊（两端半圆），对齐 Pcbnew Edge.Cuts 开槽（075）。
+ */
+export function roundedRectStrokePts(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  radiusMm: number,
+): KicadPt[] {
+  const left = Math.min(x1, x2);
+  const right = Math.max(x1, x2);
+  const bottom = Math.min(y1, y2);
+  const top = Math.max(y1, y2);
+  const w = right - left;
+  const h = top - bottom;
+  if (!(w > 1e-12) || !(h > 1e-12)) return [];
+  let r = Math.max(0, Number(radiusMm) || 0);
+  if (!(r > 1e-12)) {
+    return [
+      emptyPt(left, top),
+      emptyPt(right, top),
+      emptyPt(right, bottom),
+      emptyPt(left, bottom),
+    ];
+  }
+  r = Math.min(r, w * 0.5, h * 0.5);
+  const eps = 1e-9;
+  // 竖直胶囊：半宽圆角 → 顶/底半圆 + 左右竖边。
+  if (r >= w * 0.5 - eps) {
+    const midX = (left + right) * 0.5;
+    const yTop = top - r;
+    const yBot = bottom + r;
+    return [
+      emptyPt(left, yTop),
+      {
+        xMm: right,
+        yMm: yTop,
+        isArc: true,
+        cxMm: midX,
+        cyMm: yTop,
+        radiusMm: r,
+        clockwise: true,
+      },
+      emptyPt(right, yBot),
+      {
+        xMm: left,
+        yMm: yBot,
+        isArc: true,
+        cxMm: midX,
+        cyMm: yBot,
+        radiusMm: r,
+        clockwise: true,
+      },
+    ];
+  }
+  // 水平胶囊：半高圆角。
+  if (r >= h * 0.5 - eps) {
+    const midY = (top + bottom) * 0.5;
+    const xLeft = left + r;
+    const xRight = right - r;
+    return [
+      emptyPt(xLeft, top),
+      emptyPt(xRight, top),
+      {
+        xMm: xRight,
+        yMm: bottom,
+        isArc: true,
+        cxMm: xRight,
+        cyMm: midY,
+        radiusMm: r,
+        clockwise: true,
+      },
+      emptyPt(xLeft, bottom),
+      {
+        xMm: xLeft,
+        yMm: top,
+        isArc: true,
+        cxMm: xLeft,
+        cyMm: midY,
+        radiusMm: r,
+        clockwise: true,
+      },
+    ];
+  }
+  // 普通圆角矩形：顶边起、四角弧在终点点上（graphics 写段读 b.isArc）。
+  const tl = { cx: left + r, cy: top - r };
+  const tr = { cx: right - r, cy: top - r };
+  const br = { cx: right - r, cy: bottom + r };
+  const bl = { cx: left + r, cy: bottom + r };
+  return [
+    {
+      xMm: left + r,
+      yMm: top,
+      isArc: true,
+      cxMm: tl.cx,
+      cyMm: tl.cy,
+      radiusMm: r,
+      clockwise: true,
+    },
+    emptyPt(right - r, top),
+    {
+      xMm: right,
+      yMm: top - r,
+      isArc: true,
+      cxMm: tr.cx,
+      cyMm: tr.cy,
+      radiusMm: r,
+      clockwise: true,
+    },
+    emptyPt(right, bottom + r),
+    {
+      xMm: right - r,
+      yMm: bottom,
+      isArc: true,
+      cxMm: br.cx,
+      cyMm: br.cy,
+      radiusMm: r,
+      clockwise: true,
+    },
+    emptyPt(left + r, bottom),
+    {
+      xMm: left,
+      yMm: bottom + r,
+      isArc: true,
+      cxMm: bl.cx,
+      cyMm: bl.cy,
+      radiusMm: r,
+      clockwise: true,
+    },
+    emptyPt(left, top - r),
+  ];
+}
+
 export function mapLocal(
   lx: number,
   ly: number,
@@ -587,6 +723,37 @@ export function layerHasKnockout(parent: KicadNode): boolean {
   }
   return false;
 }
+/**
+ * 文本框锚点（KiCad Y 向下，毫米）。
+ * start/end 是对角；margins 为 left/top/right/bottom。
+ * 半线宽内缩与原先左上角公式一致，right/bottom 改落到对边，
+ * 否则 justify right/bottom 会从 start 往框外画。
+ */
+export function textBoxAnchorMm(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  marginL: number,
+  marginT: number,
+  marginR: number,
+  marginB: number,
+  align: string,
+  baseline: string,
+  borderInset: number,
+): { x: number; y: number } {
+  const left = Math.min(x1, x2) + marginL - borderInset;
+  const right = Math.max(x1, x2) - marginR + borderInset;
+  const top = Math.min(y1, y2) + marginT - borderInset;
+  const bottom = Math.max(y1, y2) - marginB + borderInset;
+  const h = align.toLowerCase();
+  const v = baseline.toLowerCase();
+  const x = h === "right" ? right : h === "center" ? (left + right) / 2 : left;
+  const y =
+    v === "bottom" ? bottom : v === "middle" || v === "center" ? (top + bottom) / 2 : top;
+  return { x, y };
+}
+
 export function arcFromSME(node: KicadNode): KicadArc | undefined {
   return parseArc(node);
 }

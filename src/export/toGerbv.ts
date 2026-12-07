@@ -27,6 +27,7 @@ import {
 import {
   resolveExactFontFile,
   resolveFontFile,
+  resolveKicadPlotFont,
   resolveProjectFontFile,
   textNeedsTtf,
 } from "./cjkFont";
@@ -169,6 +170,9 @@ function layerFileName(
   if (lid === 1003) return "Pastemask_Bottom.GBR";
   if (lid === 2002) return "Assembly_Top.GBR";
   if (lid === 2003) return "Assembly_Bottom.GBR";
+  if (lid === 2100) return "Placement_Top.GBR";
+  if (lid === 2101) return "Placement_Bottom.GBR";
+  if (lid === 2102) return "Placement_All.GBR";
   if (lid === 6000) return "Dimension_Top.GBR";
   if (lid === 9100 || /^solderpad/i.test(safe)) return "SolderPad_Top.GBR";
   if (kind === "copper") {
@@ -781,6 +785,8 @@ function projectToGerbvLayers(
     originX: plotOrigin.originX,
     originY: plotOrigin.originY,
     splitFullCircles,
+    // Allegro 套 image.inchApertureQuantize；KiCad/Altium 为 false。
+    inchApertureQuantize: !!exportProfile.image.inchApertureQuantize,
   };
   if (plotOrigin.originX || plotOrigin.originY) {
     console.error(
@@ -2399,6 +2405,8 @@ function projectToGerbvLayers(
   });
   // 有 render_cache 图元一律画出。旧逻辑在本机有同名 TTF 时跳过 cache、改 addText，
   // 与 KiCad 按 cache 出的随包 Gerber 差出大块丝印（012 PCBWay / 017 PicoLab）。
+  // 注：fc 缺字时 pcbnew 改 Verdana，与 cache 仍可能 XOR（052 Inconsolata）；
+  // 实测跳过 cache 改 Verdana 经由 js-gerbv 更差，故仍优先 cache。
   for (const [figId, fig] of areaFigOrder) {
     const lid =
       fig.layer_id === 3000 || fig.figure_type === 3
@@ -2620,8 +2628,19 @@ function projectToGerbvLayers(
         props.kicadMultiline === true ||
         (Number(props.thicknessMm) > 0 && Number(props.charWidthMm) > 0));
     const fontTypeRaw = String(row.font_type || "").toLowerCase();
+    const strokeFontRaw = String(row.stroke_font || "").toLowerCase();
+    const profileStroke = String(exportProfile.font.defaultStrokeFont || "")
+      .toLowerCase()
+      .replace(/[\s_-]+/g, "");
+    const labelStroke = strokeFontRaw.replace(/[\s_-]+/g, "");
+    const stickName = (n: string) =>
+      n === "allegro" || n === "allegrostick" || n === "stick" || n === "ansifont";
+    // 标签 stroke_font 优先；空则用导出参数 defaultStrokeFont（Allegro 套=ansifont）。
+    const isAllegroStick =
+      stickName(labelStroke) || (!labelStroke && stickName(profileStroke));
     const isAltiumLabel =
       !isKicadLabel &&
+      !isAllegroStick &&
       (props?.source === "altium" ||
         fontTypeRaw === "stroke" ||
         fontTypeRaw.includes("true") ||
@@ -2723,8 +2742,8 @@ function projectToGerbvLayers(
       strokeFont?: string;
       /** Altium Stroke 等宽字盒（mm/字）；KiCad 不设 */
       fixedAdvance?: number;
-      /** 关闭 KiCad stroke fudge；仅 Altium */
-      layout?: "altium" | "kicad";
+      /** kicad=Newstroke fudge；altium=.Fnt；allegro=ansifont stick、无 fudge */
+      layout?: "altium" | "kicad" | "allegro";
       /** Texts6 文本框高（mm）；Stroke 2 行过大框时行距改 2×H */
       boxHeight?: number;
       /** 来自 GerberExportProfile.font → js-gerbv Altium TTF */
@@ -2734,7 +2753,14 @@ function projectToGerbvLayers(
       ttfMaxFlatnessDeviceUnits?: number;
       ttfSnapDeviceGrid?: boolean;
       ttfUnhintedUseEmCell?: boolean;
-      ttfOutlineEngine?: "auto" | "freetype" | "coretext" | "opentype";
+      ttfUnhintedOutlineScale?: number;
+      ttfUnhintedOutlineScaleX?: number;
+      ttfUnhintedOutlineScaleY?: number;
+      ttfHintedOutlineScale?: number;
+      ttfHintedOutlineScaleX?: number;
+      ttfHintedOutlineScaleY?: number;
+      ttfUnhintedMaxChordDeviceUnits?: number;
+      ttfOutlineEngine?: "auto" | "freetype" | "coretext" | "bitmap" | "opentype";
       useFreeTypeHinting?: boolean;
       ttfHoleFill?: "lpc" | "nolpc";
     } = {
@@ -2759,6 +2785,20 @@ function projectToGerbvLayers(
         exportProfile.font.ttfMaxFlatnessDeviceUnits;
       textOpts.ttfSnapDeviceGrid = exportProfile.font.ttfSnapDeviceGrid;
       textOpts.ttfUnhintedUseEmCell = exportProfile.font.ttfUnhintedUseEmCell;
+      textOpts.ttfUnhintedOutlineScale =
+        exportProfile.font.ttfUnhintedOutlineScale;
+      textOpts.ttfUnhintedOutlineScaleX =
+        exportProfile.font.ttfUnhintedOutlineScaleX;
+      textOpts.ttfUnhintedOutlineScaleY =
+        exportProfile.font.ttfUnhintedOutlineScaleY;
+      textOpts.ttfHintedOutlineScale =
+        exportProfile.font.ttfHintedOutlineScale;
+      textOpts.ttfHintedOutlineScaleX =
+        exportProfile.font.ttfHintedOutlineScaleX;
+      textOpts.ttfHintedOutlineScaleY =
+        exportProfile.font.ttfHintedOutlineScaleY;
+      textOpts.ttfUnhintedMaxChordDeviceUnits =
+        exportProfile.font.ttfUnhintedMaxChordDeviceUnits;
       textOpts.ttfOutlineEngine = exportProfile.font.ttfOutlineEngine;
       textOpts.useFreeTypeHinting = exportProfile.font.useFreeTypeHinting;
       textOpts.ttfHoleFill = exportProfile.font.ttfHoleFill;
@@ -2778,8 +2818,15 @@ function projectToGerbvLayers(
           family,
           bold,
           italic,
-        }) ||
-        resolveExactFontFile(family, { bold, italic });
+        }) || null;
+      // KiCad：以 fontconfig 为准；缺族则 Verdana（与 pcbnew 缺字警告一致）。
+      if (!fontFile && !isAltiumLabel) {
+        const plot = resolveKicadPlotFont(family, { bold, italic });
+        fontFile = plot.file;
+      }
+      if (!fontFile) {
+        fontFile = resolveExactFontFile(family, { bold, italic });
+      }
       if (!fontFile && exportProfile.font.defaultTtfPath) {
         fontFile = exportProfile.font.defaultTtfPath;
       }
@@ -2801,10 +2848,25 @@ function projectToGerbvLayers(
       }
       textOpts.fontFile = fontFile;
       if (isAltiumLabel) textOpts.layout = "altium";
+    } else if (isAllegroStick) {
+      // ansifont 等宽字盒；layout=allegro → Hershey + 无 KiCad fudge。
+      textOpts.strokeFont = "allegro";
+      textOpts.layout = "allegro";
+      textOpts.charWidth = heightMm;
+      if (valign === "bottom") valign = "baseline";
+      textOpts.valign = valign;
     } else if (isAltiumLabel) {
       // Altium Stroke* → 内置 .Fnt 字形/比例字距（js-gerbv altium-stroke-fonts.json）；
       // 禁止扫参 fixedAdvance。KiCad 仍走 Newstroke。
-      const sf = String(row.stroke_font || row.font_family || "").toLowerCase();
+      const altiumDefault =
+        profileStroke === "default" ||
+        profileStroke === "sans" ||
+        profileStroke === "serif"
+          ? exportProfile.font.defaultStrokeFont
+          : "";
+      const sf = String(
+        row.stroke_font || altiumDefault || row.font_family || "",
+      ).toLowerCase();
       textOpts.strokeFont =
         sf.includes("serif") && !sf.includes("sans")
           ? "serif"

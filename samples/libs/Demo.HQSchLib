@@ -1,0 +1,71 @@
+(hqschlib (version 4) (encoding utf-8) (path /Users/xiejing/huaqiu/PCB_V5/lite/samples/libs/Demo.HQSchLib)
+  (ftable
+    (f 0 (cs 0) (esc 0) (h 8) (it 0) (nm Arial) (ori 0) (wt 400) (w 4))
+    (f 1 (cs 0) (esc 900) (h 5) (it 0) (nm Arial) (ori 0) (wt 400) (w 4))
+  )
+  (package DEMO_R
+    (lib /Users/xiejing/huaqiu/PCB_V5/lite/samples/libs/Demo.HQSchLib)
+    (alpha 0) (homo 1)
+    (fp "") (pcblib "")
+    (refdes R)
+    (cell DEMO_R
+      (nview ""
+        (lib /Users/xiejing/huaqiu/PCB_V5/lite/samples/libs/Demo.HQSchLib)
+        (bbox
+          (p1 -60 -80 1)
+          (p2 60 80 1)
+        )
+        (pin
+          (hot -20 0 1)
+          (nm "~") (pos 1)
+          (start -10 0 1)
+          (type 4) (shape 9)
+          (attrs
+            (attr PinName (at -15 0 1) (tj 2) (fid 0) (c 0 0 0 0))
+            (attr PinNumber 1 (at -20 0 1) (tj 2) (dt 1) (fid 0) (c 0 0 0 0))
+          )
+        )
+        (pin
+          (hot 20 0 1)
+          (nm "~") (pos 2)
+          (start 10 0 1)
+          (type 4) (shape 9)
+          (attrs
+            (attr PinName (at 15 0 1) (tj 2) (fid 0) (c 0 0 0 0))
+            (attr PinNumber 2 (at 20 0 1) (tj 2) (dt 1) (fid 0) (c 0 0 0 0))
+          )
+        )
+        (rect (ls 0) (lw 1) (al 1) (fs 1) (hs 0) (al2 1) (min -40 -50 1) (max 40 50 1) (c 0 0 0 1))
+        (attrs
+          (attr "Part Reference" "R?" (id 0) (at -60 -90 1) (tj 2) (dt 1) (fid 0) (c 0 0 0 0))
+          (attr Value DEMO_R (id 0) (at -60 80 1) (tj 2) (dt 1) (fid 0) (c 0 0 0 0))
+          (attr pcbFootprint "" (id 0) (at -60 90 1) (tj 2) (fid 0) (c 0 0 0 0))
+        )
+        (sfx .Normal) (pinnumvis 1) (pinnamerot 1) (pinnamevis 1)
+        (clib "") (cview "") (cvtype 0)
+        (pval DEMO_R) (pref R)
+      )
+      (phy
+        (pinnum 1 1)
+        (pinnum 2 2)
+      )
+    )
+  )
+  (global VCC_DEMO
+    (lib /Users/xiejing/huaqiu/PCB_V5/lite/samples/libs/Demo.HQSchLib)
+    (bbox
+      (p1 -50 -50 1)
+      (p2 50 50 1)
+    )
+    (pin
+      (hot -50 -50 1)
+      (nm $PIN0) (pos 0)
+      (start -50 -50 1)
+      (type 7) (shape 8)
+    )
+    (attrs
+      (attr Name VCC_DEMO (at -50 50 1) (dt 1) (fid 0) (c 0 0 0 0))
+    )
+    (rect (ls 0) (lw 1) (al 1) (fs 1) (min -30 -30 1) (max 30 30 1) (c 0 0 0 1))
+  )
+)

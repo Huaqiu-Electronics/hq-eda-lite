@@ -208,12 +208,12 @@ export interface GerbvImage {
       mirrorX?: boolean;
       /** 镜像 Newstroke：字形 X 用 KiROUND（默认 trunc；B Silk +1nm） */
       roundGlyphXKi?: boolean;
-      /** Hershey 字体名：futural / newstroke */
+      /** 描边字库：newstroke / futural / allegro（ansifont）/ default|sans|serif */
       strokeFont?: string;
       /** 等宽字盒 advance（mm/字）；Altium Stroke 用，KiCad 勿设 */
       fixedAdvance?: number;
-      /** altium=关 KiCad stroke fudge；默认 kicad */
-      layout?: "altium" | "kicad";
+      /** altium=.Fnt；allegro=ansifont 且关 KiCad fudge；默认 kicad */
+      layout?: "altium" | "kicad" | "allegro";
     }
   ): GerbvImage;
   /**
@@ -276,6 +276,11 @@ export interface GerbvCreateImageOptions {
    * |Δθ|=360 拆两段 180°（KiCad）；false 时保持单段整圆（Altium）。
    */
   splitFullCircles?: boolean;
+  /**
+   * 来自 GerberExportProfile.image.inchApertureQuantize（仅 Allegro 套）：
+   * ADD 光圈线性尺寸经 inch 6 位量化再写 mm；KiCad/Altium 保持 false。
+   */
+  inchApertureQuantize?: boolean;
 }
 
 export interface GerbvDocument {

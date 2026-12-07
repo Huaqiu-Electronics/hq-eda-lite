@@ -4,6 +4,7 @@
  */
 
 import { writePadGeometryContour } from "../../board/padContour.js";
+import { LayerType } from "../../kicad/layers.js";
 import { mmToStore } from "../layers.js";
 import { emptyPt, type AllegroComp, type AllegroPad, type AllegroPadLayer, type AllegroPt } from "../types.js";
 import { TableId, resolveNetName, type WriteCtx } from "./context.js";
@@ -282,6 +283,14 @@ function ensureStack(ctx: WriteCtx, cache: Map<string, string>, pad: AllegroPad)
               ? "End"
               : `Inner_${index}`;
         writeGeom(boardIndex, scope, source);
+        // Cadence Placement films ≈ outer copper pad flashes (not Assembly text).
+        if (boardIndex === top) {
+          writeGeom(LayerType.PlacementTop, "Placement_Top", source);
+          writeGeom(LayerType.PlacementAll, "Placement_All", source);
+        } else if (boardIndex === bot) {
+          writeGeom(LayerType.PlacementBottom, "Placement_Bottom", source);
+          writeGeom(LayerType.PlacementAll, "Placement_All", source);
+        }
       } else if (index === -1) {
         // Padstack Soldermask_Top is the component side; bottom SMD → board bottom mask.
         writeGeom(
@@ -311,8 +320,15 @@ function ensureStack(ctx: WriteCtx, cache: Map<string, string>, pad: AllegroPad)
     }
   } else if (pad.hasCopper) {
     const fallback = selectLayer(pad, 0);
-    if (onBot) writeGeom(bot, "End", fallback);
-    else writeGeom(top, "Begin", fallback);
+    if (onBot) {
+      writeGeom(bot, "End", fallback);
+      writeGeom(LayerType.PlacementBottom, "Placement_Bottom", fallback);
+      writeGeom(LayerType.PlacementAll, "Placement_All", fallback);
+    } else {
+      writeGeom(top, "Begin", fallback);
+      writeGeom(LayerType.PlacementTop, "Placement_Top", fallback);
+      writeGeom(LayerType.PlacementAll, "Placement_All", fallback);
+    }
   }
   if (thru) {
     const did = ctx.edit.nextId("drill_geometry", TableId.DrillGeometry);

@@ -77,17 +77,46 @@ export interface GerberFontParams {
    */
   ttfUnhintedUseEmCell: boolean;
   /**
-   * TTF 轮廓引擎：`auto`=有 fpgm→FreeType、无 fpgm→opentype；
-   * 可强制 `freetype` / `coretext` / `opentype`（AD001 CoreText 未降 XOR）。
+   * 无 fpgm 字轮廓各向同性缩放（× FT 像素后再 × deviceUnit）。1=不调。
+   * 若 `ttfUnhintedOutlineScaleX/Y`>0 则对应轴覆盖本值。
    */
-  ttfOutlineEngine: "auto" | "freetype" | "coretext" | "opentype";
+  ttfUnhintedOutlineScale: number;
+  /** 无 fpgm X 轴缩放；0=用 `ttfUnhintedOutlineScale`。AD001 MiSTer：**1.0005**。 */
+  ttfUnhintedOutlineScaleX: number;
+  /** 无 fpgm Y 轴缩放；0=用 `ttfUnhintedOutlineScale`。AD001 MiSTer：**1.0001**。 */
+  ttfUnhintedOutlineScaleY: number;
   /**
-   * 有 TrueType fpgm/prep 时用 FreeType interpreter-40 提示轮廓。
-   * 无探测程序或无 fpgm（如 MiSTer logo）时回落 opentype。
+   * 有 fpgm 字轮廓各向同性缩放。1=不调。
+   * 若 `ttfHintedOutlineScaleX/Y`>0 则对应轴覆盖本值。
+   */
+  ttfHintedOutlineScale: number;
+  /** 有 fpgm X 轴缩放；0=用 `ttfHintedOutlineScale`。AD001 Arial：**0.9997**。 */
+  ttfHintedOutlineScaleX: number;
+  /** 有 fpgm Y 轴缩放；0=用 `ttfHintedOutlineScale`。AD001 Arial：**0.99965**。 */
+  ttfHintedOutlineScaleY: number;
+  /**
+   * 无 fpgm 字专用弦长 DU；0=仍用 `ttfMaxChordDeviceUnits`。
+   * AD001 MiSTer 扫参 **48**（与 scale 叠加）。
+   */
+  ttfUnhintedMaxChordDeviceUnits: number;
+  /**
+   * TTF 轮廓引擎：`auto`=useFreeTypeHinting 时走 FreeType（含无 fpgm）；
+   * 可强制 `freetype` / `coretext` / `bitmap`（mono 描边）/ `opentype`。
+   */
+  ttfOutlineEngine: "auto" | "freetype" | "coretext" | "bitmap" | "opentype";
+  /**
+   * `auto`/`freetype` 时用 FreeType interpreter-40（`scripts/ft-glyph-outline`）。
+   * 无探测程序时回落 opentype。轮廓坐标保留亚像素，弦化后再 `ttfSnapDeviceGrid`。
    */
   useFreeTypeHinting: boolean;
   /** TTF 字腔：`lpc`=外环 dark+%LPC*%（对齐 Altium 金标）；`nolpc`=earcut。 */
   ttfHoleFill: "lpc" | "nolpc";
+  /**
+   * 描边默认字库（`graphic_label.stroke_font` 为空时）。
+   * `newstroke` = KiCad Newstroke；`default` / `sans` / `serif` = Altium .Fnt；
+   * `allegro` = Cadence `ansifont.dat` stick。
+   */
+  defaultStrokeFont: string;
   /** Altium 标签缺笔宽时 stroke ≈ 此比例 × 字高（历史 0.15）。 */
   strokeWidthOverHeight: number;
   /** Altium Stroke 且 `line_gap=0` 时的行距倍数（历史 1.68）。 */
@@ -129,6 +158,12 @@ export interface GerberExportProfile {
     precision: number;
     /** |Δθ|=360 时拆两段 180°（比较器对单段整圆常丢墨）。 */
     splitFullCircles: boolean;
+    /**
+     * Allegro：光圈尺寸与坐标经 inch 6 位量化再写回 mm（金标 MOIN）。
+     * 否则精确 mm 在 format5/2540 DPI 下与金标错开 1px 边条。
+     * KiCad/Altium 必须为 false。
+     */
+    inchApertureQuantize?: boolean;
   };
 }
 
@@ -189,9 +224,17 @@ const KICAD_FONT: GerberFontParams = {
   ttfMaxFlatnessDeviceUnits: 0,
   ttfSnapDeviceGrid: false,
   ttfUnhintedUseEmCell: false,
+  ttfUnhintedOutlineScale: 1,
+  ttfUnhintedOutlineScaleX: 0,
+  ttfUnhintedOutlineScaleY: 0,
+  ttfHintedOutlineScale: 1,
+  ttfHintedOutlineScaleX: 0,
+  ttfHintedOutlineScaleY: 0,
+  ttfUnhintedMaxChordDeviceUnits: 0,
   ttfOutlineEngine: "opentype",
   useFreeTypeHinting: false,
   ttfHoleFill: "nolpc",
+  defaultStrokeFont: "newstroke",
   strokeWidthOverHeight: 0.12,
   strokeLineGap: 1.2,
   ttfLineGap: 1.2,
@@ -201,16 +244,26 @@ const ALTIUM_FONT: GerberFontParams = {
   defaultTtfPath: "",
   defaultTtfFamily: "",
   altiumDeviceEm: 1400,
-  // AD001 Overlay：设备弦长扫参最优 32（1.1934）；flatness 可 A/B。
+  // AD001 Overlay：FT 亚像素+弦后吸附；不去共线点。有 fpgm 弦长 DU=41，无 fpgm DU=48。
+  // 轴缩放：无 fpgm 1.0005/1.0，有 fpgm 0.99968/0.99962（F Silk 0.8091）。
   ttfMaxChordMm: 0.025,
-  ttfMaxChordDeviceUnits: 32,
+  ttfMaxChordDeviceUnits: 41,
   ttfMaxFlatnessDeviceUnits: 0,
   ttfSnapDeviceGrid: true,
   // AD001 实测 true 反而涨到 ~2.3；保留参数默认关。
   ttfUnhintedUseEmCell: false,
+  ttfUnhintedOutlineScale: 1.0003,
+  ttfUnhintedOutlineScaleX: 1.0005,
+  ttfUnhintedOutlineScaleY: 1.0,
+  ttfHintedOutlineScale: 0.9997,
+  ttfHintedOutlineScaleX: 0.99968,
+  ttfHintedOutlineScaleY: 0.99962,
+  ttfUnhintedMaxChordDeviceUnits: 48,
+  // auto：有 FT probe 即用（含无 fpgm 字）；bitmap/coretext 已 A/B 更差。
   ttfOutlineEngine: "auto",
   useFreeTypeHinting: true,
   ttfHoleFill: "lpc",
+  defaultStrokeFont: "default",
   strokeWidthOverHeight: 0.15,
   strokeLineGap: 1.68,
   ttfLineGap: 1.0,
@@ -218,6 +271,7 @@ const ALTIUM_FONT: GerberFontParams = {
 
 const ALLEGRO_FONT: GerberFontParams = {
   ...KICAD_FONT,
+  defaultStrokeFont: "allegro",
   strokeWidthOverHeight: 0.15,
 };
 
@@ -232,8 +286,13 @@ export const GERBER_EXPORT_PROFILES: Record<GerberExportVendor, GerberExportProf
     mergeMaskMinWidth: true,
     collapseFullRoundRectToOval: false,
     signalClearAntipad: false,
-    // KiCad 整圆拆半弧，避免单段 360° 在比较器丢墨。
-    image: { unit: "mm", precision: 6, splitFullCircles: true },
+    // KiCad 整圆拆半弧，避免单段 360° 在比较器丢墨。勿开 inch 光圈量化。
+    image: {
+      unit: "mm",
+      precision: 6,
+      splitFullCircles: true,
+      inchApertureQuantize: false,
+    },
   },
   altium: {
     vendor: "altium",
@@ -244,8 +303,13 @@ export const GERBER_EXPORT_PROFILES: Record<GerberExportVendor, GerberExportProf
     mergeMaskMinWidth: false,
     collapseFullRoundRectToOval: false,
     signalClearAntipad: false,
-    // Altium Overlay 金标：单段 G03 整圆，勿拆。
-    image: { unit: "mm", precision: 6, splitFullCircles: false },
+    // Altium Overlay 金标：单段 G03 整圆，勿拆。勿开 inch 光圈量化。
+    image: {
+      unit: "mm",
+      precision: 6,
+      splitFullCircles: false,
+      inchApertureQuantize: false,
+    },
   },
   allegro: {
     vendor: "allegro",
@@ -258,7 +322,13 @@ export const GERBER_EXPORT_PROFILES: Record<GerberExportVendor, GerberExportProf
     collapseFullRoundRectToOval: true,
     // 金标 SIG Clear D03 antipad；LPC 弦孔在 2540 DPI 多挖弦高。
     signalClearAntipad: true,
-    image: { unit: "mm", precision: 6, splitFullCircles: false },
+    // 金标 MOIN 6 位光圈；mm 精确保留会在 2540DPI 多 1px 边。
+    image: {
+      unit: "mm",
+      precision: 6,
+      splitFullCircles: false,
+      inchApertureQuantize: true,
+    },
   },
 };
 

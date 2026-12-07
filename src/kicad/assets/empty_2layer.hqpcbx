@@ -102,6 +102,9 @@ begin:layer_configuration|id:INTEGER:-1|name:TEXT:''|mode:INTEGER:0|last_mode:IN
 2001|Component Area Bottom|2|||5|1|2|207|157|242|51|1
 2002|Assembly Top|2|||5|1|2|186|176|138|128|1
 2003|Assembly Bottom|2|||5|1|2|128||128|128|1
+2100|Placement Top|2|||5|1|2|120|160|200|128|1
+2101|Placement Bottom|2|||5|1|2|100|140|180|128|1
+2102|Placement All|2|||5|1|2|110|150|190|128|1
 3000|Board Outline|1|||5|1|2|208|210|205|255|1
 3001|Through Via Hole|2|||5|1|2|236|236|236|255|1
 3002|Blind & Buried Via Hole|2|||5|1|2|187|151|38|255|1
@@ -167,6 +170,9 @@ begin:layer|id:INTEGER:-1|layer_id:INTEGER:0|cad_layer_name:TEXT:''|logical_laye
 3659174697238542|2001|Component Area Bottom|Component Area Bottom|component|||1
 3659174697238543|2002|Assembly Top|Assembly Top|component|||1
 3659174697238544|2003|Assembly Bottom|Assembly Bottom|component|||1
+3659174697238579|2100|Placement Top|Placement Top|component|||1
+3659174697238580|2101|Placement Bottom|Placement Bottom|component|||1
+3659174697238581|2102|Placement All|Placement All|component|||1
 3659174697238545|3000|Board Outline|Board Outline|board|||1
 3659174697238546|3001|Through Via Hole|Through Via Hole|board|||1
 3659174697238547|3002|Blind & Buried Via Hole|Blind & Buried Via Hole|board|||1
