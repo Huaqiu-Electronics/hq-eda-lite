@@ -1,13 +1,12 @@
 import { performance } from "node:perf_hooks";
 import { CurveMath } from "../../geometry/curveMath";
-import { CurveOffset } from "../../geometry/curveOffset";
-import { RegionBool } from "../../geometry/regionBool";
 import { RegionCheck } from "../../geometry/regionCheck";
-import { TURF_CHORD_DBU, TURF_CLEARANCE_DBU, type TurfRegionBool } from "../../geometry/turfRegionBool";
-import { type CurveEdge, type CurveRing, type CurveSet } from "../../geometry/curveTypes";
+import { TURF_CHORD_DBU, TURF_CLEARANCE_DBU, TurfRegionBool } from "../../geometry/turfRegionBool";
+import { COPPER_TOL, type CurveEdge, type CurveSet } from "../../geometry/curveTypes";
 import { CopperCurveCodec } from "./curveCodec";
+import { CircularCutouts } from "./circularCutouts";
 
-export type CopperObstacle = { curves: CurveSet; clearance: number };
+export type CopperObstacle = { curves: CurveSet; clearance: number; sampledPad?: boolean };
 export type CopperPlan = {
   base: CurveSet;
   board: CurveSet;
@@ -19,11 +18,9 @@ export type CopperPlan = {
 /** Lite 铺铜流程。正式重铺注入 Turf 执行区域布尔，轮廓偏移使用 PCB 平面坐标。 */
 export class CopperNativeRun {
   private math = new CurveMath();
-  private bool = new RegionBool();
-  private offset = new CurveOffset();
-  constructor(private readonly turf?: TurfRegionBool) {}
+  constructor(private readonly turf = new TurfRegionBool()) {}
 
-  stroke(edge: CurveEdge, radius: number): CurveSet {
+  private stroke(edge: CurveEdge, radius: number): CurveSet {
     const m = this.math;
     if (!(radius > 0) || !Number.isFinite(radius)) throw new Error("copper.native_track_width");
     const points = [edge.a, edge.b, ...(edge.center ? [edge.center] : [])];
@@ -33,25 +30,14 @@ export class CopperNativeRun {
     if (edge.center && (!(edge.radius > 0) || !Number.isFinite(edge.radius) ||
         [edge.a, edge.b].some(p => Math.abs(m.distance(p, edge.center) - edge.radius) > 2)))
       throw new Error("copper.native_track_support");
-    if (edge.center && m.near(edge.a, edge.b, 1e-6)) {
-      const outer = m.circle(edge.center, edge.radius + radius);
-      const holes = edge.radius > radius ? [m.reverseRing(m.circle(edge.center, edge.radius - radius))] : [];
-      return [{ outer, holes }];
-    }
-    // 开路径左侧逆行、右侧顺行，两个端帽均为半圆；弧线保留原支撑圆。
-    const right = this.offset.edge(edge, -radius), left = this.offset.edge(edge, radius);
-    if (!left || !right) throw new Error("copper.native_track_radius_collapse");
-    const ring: CurveRing = [right,
-      { a: right.b, b: left.b, center: edge.b, radius, clockwise: false },
-      m.reverse(left), { a: left.a, b: right.a, center: edge.a, radius, clockwise: false }];
-    return this.bool.run("positive", [{ outer: ring, holes: [] }]);
+    return this.turf.stroke(edge, radius + TURF_CLEARANCE_DBU);
   }
   run(plan: CopperPlan) {
     const start = performance.now(), stages: Record<string, number> = {};
     let phase = start;
     const stamp = (name: string) => { const now = performance.now(); stages[name] = now - phase; phase = now; };
     const check = new RegionCheck();
-    const boolean = this.turf ?? this.bool;
+    const boolean = this.turf;
     let current = boolean.run("union", check.normalize(plan.base));
     if (!current.length) throw new Error("copper.native_base");
     if (plan.board.length) current = boolean.run("intersection", current, boolean.run("union", check.normalize(plan.board)));
@@ -59,34 +45,54 @@ export class CopperNativeRun {
     const allowed = current;
     stamp("base_ms");
     const blockers: CurveSet = [];
+    const cutouts = new CircularCutouts();
     for (const item of plan.obstacles) {
       if (!Number.isSafeInteger(item.clearance) || item.clearance < 0) throw new Error("copper.native_clearance");
       const source = check.normalize(item.curves);
-      const expanded = this.offset.run(source, item.clearance);
-      // 外扩后的圆角也会产生弦高误差，即使障碍原本全是直线。
-      const hasArcs = expanded.some(({ outer, holes }) => [outer, ...holes].some(ring => ring.some(edge => edge.center)));
-      blockers.push(...(this.turf && hasArcs ? this.offset.run(source, item.clearance + TURF_CLEARANCE_DBU) : expanded));
+      const curved = source.some(({ outer, holes }) => [outer, ...holes].some(ring => ring.some(edge => edge.center)));
+      const needsMargin = item.clearance > 0 || curved || item.sampledPad;
+      const clearance = item.clearance + (needsMargin ? TURF_CLEARANCE_DBU : 0);
+      cutouts.addSource(source, item.clearance);
+      blockers.push(...boolean.offset(source, clearance));
     }
     for (const track of plan.tracks) {
-      blockers.push(...this.stroke(track.edge, track.radius + (this.turf ? TURF_CLEARANCE_DBU : 0)));
+      blockers.push(...this.stroke(track.edge, track.radius));
     }
     stamp("expand_ms");
     current = boolean.run("difference", current, blockers);
     stamp("difference_ms");
-    current = this.offset.opening(current, plan.minWidth);
-    if (this.turf) current = this.turf.run("union", current);
+    if (!Number.isSafeInteger(plan.minWidth) || plan.minWidth < 0) throw new Error("copper.native_min_width");
+    if (plan.minWidth && current.length) {
+      const radius = Math.max(1, Math.floor(plan.minWidth / 2));
+      const eroded = boolean.offset(current, -radius);
+      const restored = boolean.offset(eroded, radius > 1 ? radius - 1 : radius);
+      // 折线近似的恢复边界可能越过原铜面，开运算结果必须是原材料的子集。
+      current = boolean.run("intersection", restored, current);
+    }
     stamp("opening_ms");
     // 精确结果必须在许可域内且不穿障；不用整板周长乘容差掩盖局部越界。
     check.normalize(current);
-    if (boolean.run("difference", current, allowed).length || boolean.run("intersection", current, blockers).length)
+    const outside = boolean.run("difference", current, allowed);
+    const overlap = boolean.run("intersection", current, blockers);
+    // 同一边界重复裁剪会产生浮点薄片。使用局部原点计算累计面积，
+    // 只容许 RegionCheck 已采用的 1 DBU² 退化面积。
+    const violation = [...outside, ...overlap].reduce((area, { outer }) => {
+      const origin = outer[0].a;
+      return area + Math.abs(outer.reduce((sum, edge) => sum +
+        this.math.cross(this.math.sub(edge.a, origin), this.math.sub(edge.b, origin)), 0)) / 2;
+    }, 0);
+    if (violation > COPPER_TOL.area) {
       throw new Error("copper.native_output_domain");
+    }
     // 量化器逐边证明舍入位移上限，并重新验证最终 DTO 拓扑。
-    const curves = new CopperCurveCodec().quantize(current);
+    const quantized = new CopperCurveCodec().quantize(current);
+    const curves = check.normalize(cutouts.restore(quantized, plan.minWidth));
+    const nativeArcs = curves.reduce((n, { holes }) =>
+      n + holes.reduce((count, ring) => count + ring.filter(edge => edge.center).length, 0), 0);
     stamp("check_ms");
-    return { curves, report: { ok: true, offset_mode: this.turf ? "typescript_turf" : "typescript_native",
-      material_representation: this.turf ? "line" : "line_arc",
-      ...(this.turf ? { chord_error_dbu: TURF_CHORD_DBU, clearance_margin_dbu: TURF_CLEARANCE_DBU } : {}),
-      native_only: !this.turf, native_arcs: curves.flatMap(r => [r.outer, ...r.holes]).flat().filter(e => e.center).length,
+    return { curves, report: { ok: true, offset_mode: "typescript_turf", material_representation: nativeArcs ? "line_arc" : "line",
+      chord_error_dbu: TURF_CHORD_DBU, clearance_margin_dbu: TURF_CLEARANCE_DBU,
+      native_only: false, native_arcs: nativeArcs,
       min_width_dbu: plan.minWidth, quantization_dbu: 2.5, thermal: [], ...stages, elapsed_ms: performance.now() - start } };
   }
 }

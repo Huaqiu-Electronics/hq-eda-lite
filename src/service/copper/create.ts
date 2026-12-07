@@ -1,18 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import { boardError, dbu } from "../../board/boardEdit";
-import type { CopperPoint } from "../../board/copper/solid";
+import type { CopperPoint } from "../../board/copper/storedGeometry";
+import { outlineBounds, outlineIssue } from "../../geometry/integerOutline";
 import { TableId } from "../../kicad/write/ids";
 import { idAllocator, repourSolidCopper, writeCopperGeometry } from "./repour";
-
-function turn(a: CopperPoint, b: CopperPoint, c: CopperPoint) {
-  return BigInt(b.X - a.X) * BigInt(c.Y - a.Y) - BigInt(b.Y - a.Y) * BigInt(c.X - a.X);
-}
-
-function edgesMeet(a: CopperPoint, b: CopperPoint, c: CopperPoint, d: CopperPoint) {
-  if (Math.max(a.X, b.X) < Math.min(c.X, d.X) || Math.max(c.X, d.X) < Math.min(a.X, b.X) ||
-      Math.max(a.Y, b.Y) < Math.min(c.Y, d.Y) || Math.max(c.Y, d.Y) < Math.min(a.Y, b.Y)) return false;
-  return turn(a, b, c) * turn(a, b, d) <= 0n && turn(c, d, a) * turn(c, d, b) <= 0n;
-}
 
 function readOutline(value: unknown): CopperPoint[] {
   if (!Array.isArray(value) || value.length < 3 || value.length > 256)
@@ -23,19 +14,12 @@ function readOutline(value: unknown): CopperPoint[] {
       throw boardError(400, "铜区顶点坐标无效");
     return { X: dbu(point.x), Y: dbu(point.y) };
   });
-  if (new Set(points.map(p => `${p.X},${p.Y}`)).size !== points.length)
-    throw boardError(400, "铜区轮廓包含重复顶点");
-  let area = 0n;
-  for (const [i, a] of points.entries()) {
-    const b = points[(i + 1) % points.length];
-    area += BigInt(a.X) * BigInt(b.Y) - BigInt(a.Y) * BigInt(b.X);
-    for (let j = i + 2; j < points.length; j++) {
-      if (i === 0 && j === points.length - 1) continue;
-      if (edgesMeet(a, b, points[j], points[(j + 1) % points.length]))
-        throw boardError(400, "铜区轮廓自交");
-    }
-  }
-  if (!area) throw boardError(400, "铜区轮廓面积为零");
+  const issue = outlineIssue(points);
+  if (issue) throw boardError(400, {
+    duplicate: "铜区轮廓包含重复顶点",
+    self_intersection: "铜区轮廓自交",
+    zero_area: "铜区轮廓面积为零",
+  }[issue]);
   return points;
 }
 
@@ -69,9 +53,7 @@ export function createSolidCopper(db: DatabaseSync, body: unknown) {
 
   const id = idAllocator(db, "copper_pour", TableId.CopperPour)();
   const root = idAllocator(db, "object_node", TableId.ObjectNode)();
-  const xs = outline.map(point => point.X);
-  const ys = outline.map(point => point.Y);
-  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  const { minX, minY, maxX, maxY } = outlineBounds(outline);
   const rules = JSON.stringify({ fill_mode: 1, fill_options: { min_width: dbu(minWidthMm), island_policy: "keep_all" } });
   db.prepare(`
     INSERT INTO copper_pour(id,obj_type,shape_type,figure_name,geometry_type,layer_id,net_id,

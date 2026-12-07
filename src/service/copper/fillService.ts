@@ -1,10 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import { boardError } from "../../board/boardEdit";
 import { CopperCurveCodec } from "../../board/copper/curveCodec";
-import { CopperNativeRun, type CopperPlan } from "../../board/copper/nativeRun";
-import { TurfRegionBool } from "../../geometry/turfRegionBool";
-import { CurveMath } from "../../geometry/curveMath";
-import { CopperPadShape } from "../../board/copper/padShape";
+import { CopperGeometry } from "../../board/copper/copperGeometry";
+import type { CopperPlan } from "../../board/copper/nativeRun";
 import type { CurveSet } from "../../geometry/curveTypes";
 import { prepareCopperInput, spacingResolver } from "./input";
 import { CopperOptions, type CopperRules } from "./options";
@@ -19,8 +17,7 @@ export type CopperPrepared = {
 /** 业务入口：读取完整 BASE、有效规则、板域和障碍，再交付纯值计算计划。 */
 export class CopperFillSvc {
   private codec = new CopperCurveCodec();
-  private math = new CurveMath();
-  private readonly boolean = new TurfRegionBool();
+  private readonly geometry = new CopperGeometry();
   prepare(db: DatabaseSync, id: string): CopperPrepared {
     if (!/^[1-9]\d*$/.test(id) || BigInt(id) > 0x7fffffffffffffffn) throw boardError(400, "请输入有效的铜区 ID");
     const row = db.prepare("SELECT layer_id,CAST(net_id AS TEXT) AS net_id,raw_geom_json FROM copper_pour WHERE id=?").get(id);
@@ -36,15 +33,14 @@ export class CopperFillSvc {
     plan.board = input.boardOutlines.flatMap(area => this.codec.regions([area.rings]));
     if (!rules.avoid) return result;
     plan.obstacles.push(...input.keepouts.map(area => ({ curves: this.codec.regions([area.rings]), clearance: 0 })));
-    plan.tracks = input.trackObstacles.map(track => ({ edge: this.codec.edge(track, true),
-      radius: Number(track.width_dbu) / 2 + track.clearanceDbu }));
+    plan.tracks = input.trackObstacles.map(track => this.geometry.track(track));
     for (const { id: pinId, pad, clearanceDbu, holeDbu, holeX, holeY } of input.padObstacles) {
-      plan.obstacles.push({ curves: new CopperPadShape().build(pad, pinId), clearance: clearanceDbu });
-      if (holeDbu > 0) plan.obstacles.push({ curves: [{ outer: this.math.circle({ x: holeX, y: holeY }, holeDbu / 2), holes: [] }], clearance: clearanceDbu });
+      plan.obstacles.push(this.geometry.pad(pad, pinId, clearanceDbu));
+      if (holeDbu > 0) plan.obstacles.push(this.geometry.circularObstacle(holeX, holeY, holeDbu, clearanceDbu));
     }
-    for (const via of input.viaObstacles) plan.obstacles.push({ curves: [{
-      outer: this.math.circle({ x: via.x, y: via.y }, Math.max(via.diameterDbu, via.holeDbu) / 2), holes: [],
-    }], clearance: via.clearanceDbu });
+    for (const via of input.viaObstacles) {
+      plan.obstacles.push(this.geometry.circularObstacle(via.x, via.y, Math.max(via.diameterDbu, via.holeDbu), via.clearanceDbu));
+    }
     this.higher(db, result);
     return result;
   }
@@ -78,7 +74,7 @@ export class CopperFillSvc {
       // 对齐当前 V5 原生链：高区 BASE 保留占位，ACTUAL 完成资格独立验证。
       obstacles.push({ curves: high.base, clearance: high.clearance });
     }
-    const result = new CopperNativeRun(this.boolean).run({ ...prepared.plan, obstacles });
+    const result = this.geometry.run({ ...prepared.plan, obstacles });
     return { ...result, state: 2 };
   }
   preview(db: DatabaseSync, id: string, minWidth?: number) {
