@@ -1302,6 +1302,19 @@ function addParts(
   }
 }
 
+/** 实例 attrs 里某个属性的显示文本。空值或非 atom 返回空串。 */
+function instAttrValue(inst: SList, key: string): string {
+  const attrs = child(inst, "attrs");
+  if (!attrs) return "";
+  for (const aNode of attrs.kids) {
+    if (!isList(aNode) || aNode.tag !== "attr") continue;
+    const k = typeof aNode.kids[0] === "string" ? String(aNode.kids[0]).trim() : "";
+    if (k !== key) continue;
+    return typeof aNode.kids[1] === "string" ? aNode.kids[1].trim() : "";
+  }
+  return "";
+}
+
 /**
  * titleblk / global / port 的 attr(at) 为页面绝对坐标（§1.4）；
  * 仅投影 dt≠0 且有非空值的显示项。
@@ -1403,6 +1416,9 @@ function addSymbolInsts(
     if (gid >= 0 && gid < page.groups.length) {
       page.groups[gid].symbolKind = kind;
       if (isPower) page.groups[gid].power = true;
+      // 常规「名称」是实例 attr Name（显示名，如 gnd、+3V3），不是 (sym) 定义名。
+      const shown = instAttrValue(inst, "Name");
+      if (shown) page.groups[gid].props = [{ key: "名称", value: shown }];
     }
     const instGuid = numChild(inst, "guid", -1);
     if (instGuid >= 0 && gid >= 0 && gid < page.groups.length) {

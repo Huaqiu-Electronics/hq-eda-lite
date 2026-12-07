@@ -341,6 +341,20 @@ curl -s -X POST localhost:18760/api/sch/part -H 'Content-Type: application/json'
 curl -s -X POST localhost:18760/api/sch/part/delete -H 'Content-Type: application/json' \
   -d '{"session":"SID","ref":"R99"}'
 # 演示：python3 samples/demo_sch_part.py
+
+# 放置 / 删除连接符号（cache 或 .HQSchLib；电源/地/离页符/端口）
+curl -s -X POST localhost:18760/api/sch/symbol -H 'Content-Type: application/json' \
+  -d '{"session":"SID","symbol":"GND_FIELD_SIGNAL","kind":"ground","x":200,"y":-400}'
+curl -s "localhost:18760/api/sch/symbol?session=SID&page=PAGE1"
+curl -s -X POST localhost:18760/api/sch/symbol/delete -H 'Content-Type: application/json' \
+  -d '{"session":"SID","id":10000001}'
+
+# 新建 / 删除层次块（ref 为引用，cview 为指向的原理图；左上角 mil，Y 向下）
+curl -s -X POST localhost:18760/api/sch/block -H 'Content-Type: application/json' \
+  -d '{"session":"SID","ref":"BLK1","cview":"CHILD","x":200,"y":-400,"pins":[{"name":"+3V3","side":"left"}]}'
+curl -s "localhost:18760/api/sch/block?session=SID&page=PAGE1"
+curl -s -X POST localhost:18760/api/sch/block/delete -H 'Content-Type: application/json' \
+  -d '{"session":"SID","id":10000001}'
 ```
 
 ### HQSch 导出网表（HQPCB / .vnt）
@@ -450,6 +464,10 @@ OpenAPI：`/openapi.json`（与仓库内 `openapi.json` 同源生成）。示例
 | `DELETE /api/sch/wire` / `POST /api/sch/wire/delete` | 删除导线（`id`/`ids` 或端点；SSE `sch.wire.delete`） |
 | `GET\|POST /api/sch/part` | 列举 / 放置元件（`.HQSchLib` / `.kicad_sym` / cache；SSE `sch.part.place`） |
 | `DELETE /api/sch/part` / `POST /api/sch/part/delete` | 删除元件（`id`/`ref`；SSE `sch.part.delete`） |
+| `GET\|POST /api/sch/symbol` | 列举 / 放置连接符号（cache / `.HQSchLib`；SSE `sch.symbol.place`） |
+| `DELETE /api/sch/symbol` / `POST /api/sch/symbol/delete` | 删除连接符号（`id` 或 `symbol`；SSE `sch.symbol.delete`） |
+| `GET\|POST /api/sch/block` | 列举 / 新建层次块（`ref` + `cview`；SSE `sch.block.place`） |
+| `DELETE /api/sch/block` / `POST /api/sch/block/delete` | 删除层次块（`id` 或 `ref`；SSE `sch.block.delete`） |
 | `GET\|POST /api/sch/lib` | 列举库条目 / 新建空白 `.HQSchLib` |
 | `POST /api/sch/lib/part` | 新建空白元件（库或会话 cache；对齐 onNewPart） |
 | `POST /api/sch/lib/symbol` | 新建连接符号（global/offpage/port/…；对齐 onNewSymbol） |

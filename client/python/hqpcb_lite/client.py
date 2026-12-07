@@ -389,6 +389,104 @@ class HqpcbLiteClient:
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 
+    def list_sch_symbols(self, session: Optional[str] = None, path: Optional[str] = None, page: Optional[str] = None, schematic: Optional[str] = None, kind: Optional[str] = None, symbol: Optional[str] = None, **kwargs: Any) -> Any:
+        """列举纸面连接符号 (GET /api/sch/symbol)."""
+        endpoint = "/api/sch/symbol"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if path is not None:
+            q["path"] = str(path)
+        if page is not None:
+            q["page"] = str(page)
+        if schematic is not None:
+            q["schematic"] = str(schematic)
+        if kind is not None:
+            q["kind"] = str(kind)
+        if symbol is not None:
+            q["symbol"] = str(symbol)
+        payload = None
+        return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
+
+    def place_sch_symbol(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """放置连接符号（.HQSch） (POST /api/sch/symbol)."""
+        path = "/api/sch/symbol"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def delete_sch_symbol(self, session: Optional[str] = None, id: Optional[str] = None, symbol: Optional[str] = None, net: Optional[str] = None, kind: Optional[str] = None, page: Optional[str] = None, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """删除连接符号 (DELETE /api/sch/symbol)."""
+        path = "/api/sch/symbol"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if id is not None:
+            q["id"] = str(id)
+        if symbol is not None:
+            q["symbol"] = str(symbol)
+        if net is not None:
+            q["net"] = str(net)
+        if kind is not None:
+            q["kind"] = str(kind)
+        if page is not None:
+            q["page"] = str(page)
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("DELETE", path, query=q, json_body=payload, **kwargs)
+
+    def delete_sch_symbol_post(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """删除连接符号（POST 别名） (POST /api/sch/symbol/delete)."""
+        path = "/api/sch/symbol/delete"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def list_sch_blocks(self, session: Optional[str] = None, path: Optional[str] = None, page: Optional[str] = None, schematic: Optional[str] = None, ref: Optional[str] = None, cview: Optional[str] = None, **kwargs: Any) -> Any:
+        """列举纸面层次块 (GET /api/sch/block)."""
+        endpoint = "/api/sch/block"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if path is not None:
+            q["path"] = str(path)
+        if page is not None:
+            q["page"] = str(page)
+        if schematic is not None:
+            q["schematic"] = str(schematic)
+        if ref is not None:
+            q["ref"] = str(ref)
+        if cview is not None:
+            q["cview"] = str(cview)
+        payload = None
+        return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
+
+    def place_sch_block(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """新建层次块（.HQSch） (POST /api/sch/block)."""
+        path = "/api/sch/block"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def delete_sch_block(self, session: Optional[str] = None, id: Optional[str] = None, ref: Optional[str] = None, cview: Optional[str] = None, page: Optional[str] = None, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """删除层次块 (DELETE /api/sch/block)."""
+        path = "/api/sch/block"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if id is not None:
+            q["id"] = str(id)
+        if ref is not None:
+            q["ref"] = str(ref)
+        if cview is not None:
+            q["cview"] = str(cview)
+        if page is not None:
+            q["page"] = str(page)
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("DELETE", path, query=q, json_body=payload, **kwargs)
+
+    def delete_sch_block_post(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """删除层次块（POST 别名） (POST /api/sch/block/delete)."""
+        path = "/api/sch/block/delete"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
     def list_sch_lib(self, path: Optional[str] = None, session: Optional[str] = None, **kwargs: Any) -> Any:
         """列举库 / design cache 条目 (GET /api/sch/lib)."""
         endpoint = "/api/sch/lib"
@@ -469,7 +567,7 @@ class HqpcbLiteClient:
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 
-    def export_gerber(self, session: Optional[str] = None, path: Optional[str] = None, out: Optional[str] = None, **kwargs: Any) -> Any:
+    def export_gerber(self, session: Optional[str] = None, path: Optional[str] = None, out: Optional[str] = None, vendor: Optional[str] = None, **kwargs: Any) -> Any:
         """导出 Gerber zip（GET） (GET /api/pcb/gerber)."""
         endpoint = "/api/pcb/gerber"
         q: Dict[str, str] = {}
@@ -479,6 +577,8 @@ class HqpcbLiteClient:
             q["path"] = str(path)
         if out is not None:
             q["out"] = str(out)
+        if vendor is not None:
+            q["vendor"] = str(vendor)
         payload = None
         return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
 
@@ -609,9 +709,33 @@ class HqpcbLiteClient:
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 
+    def post_api_pcb_create(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """新建 .hqpcbx 工程 (POST /api/pcb/create)."""
+        path = "/api/pcb/create"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def post_api_pcb_load(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """加载网表和封装 (POST /api/pcb/load)."""
+        path = "/api/pcb/load"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
     def post_api_pcb_open(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
         """打开 .hqpcbx 工程文本 (POST /api/pcb/open)."""
         path = "/api/pcb/open"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def post_api_pcb_import_altium(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """导入 Altium 二进制 PcbDoc → hqpcbx 并打开会话 (POST /api/pcb/import/altium)."""
+        path = "/api/pcb/import/altium"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def post_api_pcb_import_allegro(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """导入 Allegro .brd → hqpcbx 并打开会话 (POST /api/pcb/import/allegro)."""
+        path = "/api/pcb/import/allegro"
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 

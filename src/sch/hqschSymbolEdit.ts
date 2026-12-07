@@ -105,24 +105,24 @@ const DEFAULT_GRID_MIL = 10;
 function flipY(y: number): number {
   return -y;
 }
-function sceneToFile(p: SchPt): SchPt {
+export function sceneToFile(p: SchPt): SchPt {
   return { x: p.x, y: flipY(p.y) };
 }
-function fileToScene(p: SchPt): SchPt {
+export function fileToScene(p: SchPt): SchPt {
   return { x: p.x, y: flipY(p.y) };
 }
-function fmtNum(n: number): string {
+export function fmtNum(n: number): string {
   if (!Number.isFinite(n)) return "0";
   const r = Math.round(n);
   if (Math.abs(n - r) < 1e-6) return String(r);
   return String(Math.round(n * 1000) / 1000);
 }
-function qAtom(s: string): string {
+export function qAtom(s: string): string {
   if (s === "") return '""';
   if (/^[A-Za-z0-9_+\-./]+$/.test(s)) return s;
   return '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
 }
-function asFiniteNumber(v: unknown, label: string): number {
+export function asFiniteNumber(v: unknown, label: string): number {
   if (typeof v === "number" && Number.isFinite(v)) return v;
   if (typeof v === "string" && v.trim() !== "") {
     const n = Number(v);
@@ -130,7 +130,7 @@ function asFiniteNumber(v: unknown, label: string): number {
   }
   throw boardError(400, label + " must be a finite number");
 }
-function asBool(v: unknown, def: boolean): boolean {
+export function asBool(v: unknown, def: boolean): boolean {
   if (v === undefined || v === null) return def;
   if (typeof v === "boolean") return v;
   if (typeof v === "number") return v !== 0;
@@ -141,14 +141,14 @@ function asBool(v: unknown, def: boolean): boolean {
   }
   return def;
 }
-function snapCoord(n: number, grid: number, enable: boolean): number {
+export function snapCoord(n: number, grid: number, enable: boolean): number {
   if (!enable || !(grid > 0)) return n;
   return Math.round(n / grid) * grid;
 }
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
-function findMatchingClose(src: string, open: number): number {
+export function findMatchingClose(src: string, open: number): number {
   let depth = 0;
   let inStr = false;
   for (let i = open; i < src.length; i++) {
@@ -194,7 +194,7 @@ function findTaggedSpan(
   }
   return null;
 }
-function findPageSpan(
+export function findPageSpan(
   src: string,
   pageName: string,
   schematicName: string
@@ -212,7 +212,7 @@ function findCacheSpan(src: string): { open: number; close: number } {
   if (!m || m.index == null) throw boardError(400, "HQSch missing (cache …)");
   return { open: m.index, close: findMatchingClose(src, m.index) };
 }
-function expandRemoveSpan(src: string, open: number, close: number): { from: number; to: number } {
+export function expandRemoveSpan(src: string, open: number, close: number): { from: number; to: number } {
   let from = open;
   const to = close + 1;
   let k = from;
@@ -222,7 +222,7 @@ function expandRemoveSpan(src: string, open: number, close: number): { from: num
   return { from, to };
 }
 
-function resolvePage(
+export function resolvePage(
   root: SList,
   pageName?: string,
   schematicName?: string
@@ -251,7 +251,7 @@ function resolvePage(
   throw boardError(404, wantPage ? "page not found: " + wantPage : "no page in HQSch");
 }
 
-function walkIds(node: SExpr, acc: { maxId: number }) {
+export function walkIds(node: SExpr, acc: { maxId: number }) {
   if (!isList(node)) return;
   if (
     (node.tag === "id" || node.tag === "guid" || node.tag === "tlast") &&
@@ -310,6 +310,21 @@ function pinTypeFromDef(sym: SList, fallback: number): number {
   const pin = children(sym, "pin")[0];
   if (!pin) return fallback;
   return numChild(pin, "type", fallback);
+}
+
+/** 符号局部坐标 → 文件坐标（Y 向上）。局部 Y 先取反，与图形的 mapLocal 一致，不做预览翻转。 */
+function localToFile(local: SchPt, locX: number, locY: number, rot: number, mir: number): SchPt {
+  let x = local.x + locX;
+  let y = -local.y + locY;
+  if (mir) x = 2 * locX - x;
+  const turns = (((rot % 4) + 4) % 4);
+  for (let i = 0; i < turns; i++) {
+    const nx = -(y - locY) + locX;
+    const ny = x - locX + locY;
+    x = nx;
+    y = ny;
+  }
+  return { x, y };
 }
 
 function nameAttrLocal(sym: SList | null): SchPt {
@@ -561,7 +576,8 @@ export function placeSchSymbol(
   const id = Math.floor(idAcc.maxId) + 1;
   const guid = id + 1;
   const fileAt = sceneToFile({ x, y });
-  const nameAt = { x: fileAt.x + nameOff.x, y: fileAt.y + nameOff.y };
+  // 库内 Name 的 at 是符号局部坐标。对齐 schem_symbol 放置：locY = -locY + initY，再做镜像和旋转。
+  const nameAt = localToFile(nameOff, fileAt.x, fileAt.y, rot, mirror);
 
   const span = findPageSpan(src, resolved.name, resolved.schematic);
   const insertAt = span.close;

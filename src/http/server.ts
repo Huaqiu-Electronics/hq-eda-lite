@@ -106,6 +106,11 @@ import {
   placeSchSymbol,
 } from "../sch/hqschSymbolEdit";
 import {
+  deleteSchBlock,
+  listSchBlocks,
+  placeSchBlock,
+} from "../sch/hqschBlockEdit";
+import {
   listSchPinsFromScene,
   listSchWiresFromScene,
 } from "../sch/schQuery";
@@ -343,6 +348,30 @@ class LiteServer {
       if (req.method === "GET") return this.handleSchPartsQuery(req, res, u);
       if (req.method === "DELETE") return this.handleSchPartDelete(req, res, u);
       return this.handleSchPartPlace(req, res, u);
+    }
+    if (
+      p === "/api/sch/symbol/delete" ||
+      p === "/api/sch/symbols/delete" ||
+      p === "/api/sch/delete-symbol"
+    ) {
+      return this.handleSchSymbolDelete(req, res, u);
+    }
+    if (p === "/api/sch/symbol" || p === "/api/sch/symbols") {
+      if (req.method === "GET") return this.handleSchSymbolsQuery(req, res, u);
+      if (req.method === "DELETE") return this.handleSchSymbolDelete(req, res, u);
+      return this.handleSchSymbolPlace(req, res, u);
+    }
+    if (
+      p === "/api/sch/block/delete" ||
+      p === "/api/sch/blocks/delete" ||
+      p === "/api/sch/delete-block"
+    ) {
+      return this.handleSchBlockDelete(req, res, u);
+    }
+    if (p === "/api/sch/block" || p === "/api/sch/blocks") {
+      if (req.method === "GET") return this.handleSchBlocksQuery(req, res, u);
+      if (req.method === "DELETE") return this.handleSchBlockDelete(req, res, u);
+      return this.handleSchBlockPlace(req, res, u);
     }
     if (
       p === "/api/sch/lib/new" ||
@@ -1151,6 +1180,22 @@ class LiteServer {
       }
       if (req.method === "GET") return this.handleSchPartsQuery(req, res, null, id);
       return this.handleSchPartPlace(req, res, null, id);
+    }
+    if (action === "symbols" || action === "symbol") {
+      const sub = (parts[2] || "").toLowerCase();
+      if (sub === "delete" || req.method === "DELETE") {
+        return this.handleSchSymbolDelete(req, res, null, id);
+      }
+      if (req.method === "GET") return this.handleSchSymbolsQuery(req, res, null, id);
+      return this.handleSchSymbolPlace(req, res, null, id);
+    }
+    if (action === "blocks" || action === "block") {
+      const sub = (parts[2] || "").toLowerCase();
+      if (sub === "delete" || req.method === "DELETE") {
+        return this.handleSchBlockDelete(req, res, null, id);
+      }
+      if (req.method === "GET") return this.handleSchBlocksQuery(req, res, null, id);
+      return this.handleSchBlockPlace(req, res, null, id);
     }
     if (
       action === "netlist" ||
@@ -2855,6 +2900,362 @@ class LiteServer {
         });
       });
       this.afterSchEdit(sid, "sch.part.delete");
+      writeJSON(res, {
+        ok: true,
+        session: sid,
+        board: rec.board,
+        ...removed,
+        count: removed.deleted.length,
+      });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /**
+   * GET /api/sch/symbol — 列举纸面连接符号（mil，Y 向下）。
+   */
+  async handleSchSymbolsQuery(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    if (req.method !== "GET") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("GET only");
+      return;
+    }
+    try {
+      const url = u || new URL(req.url || "/", "http://127.0.0.1");
+      const sid = String(
+        forcedSession || url.searchParams.get("session") || ""
+      ).trim();
+      const pathParam = String(url.searchParams.get("path") || "").trim();
+      const { board, session } = this.resolveReadableBoard(
+        sid || null,
+        pathParam || null
+      );
+      if (!isHqschPath(board)) {
+        throw boardError(400, "only .HQSch supported for GET /api/sch/symbol");
+      }
+      const symbols = listSchSymbols(board, {
+        schematic: url.searchParams.get("schematic") || undefined,
+        page: url.searchParams.get("page") || undefined,
+        kind: url.searchParams.get("kind") || undefined,
+        symbol: url.searchParams.get("symbol") || url.searchParams.get("sym") || undefined,
+      });
+      writeJSON(res, {
+        ok: true,
+        board,
+        session: session?.id || sid || undefined,
+        count: symbols.length,
+        symbols,
+      });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /**
+   * POST /api/sch/symbol — 放置电源/地/离页符/端口。
+   * 定义来自 design cache 或 `.HQSchLib`；写盘后 SSE `sch.symbol.place`。
+   */
+  async handleSchSymbolPlace(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST only");
+      return;
+    }
+    try {
+      let rawBody: unknown;
+      try {
+        rawBody = await readJSON(req);
+      } catch {
+        throw boardError(400, "bad json");
+      }
+      if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+        throw boardError(400, "request body must be a JSON object");
+      }
+      const body = rawBody as Record<string, unknown>;
+      const rawSid =
+        forcedSession ||
+        (body.session !== undefined
+          ? body.session
+          : body.sessionId !== undefined
+            ? body.sessionId
+            : (u && u.searchParams.get("session")) || "");
+      if (typeof rawSid !== "string") {
+        throw boardError(400, "session must be a string");
+      }
+      const sid = rawSid.trim();
+      const rec = this.requireEditableSession(sid);
+      if (!isHqschPath(rec.board)) {
+        throw boardError(403, "editing requires writable .HQSch");
+      }
+      const placed = await withBoardFileLock(rec.board, () => {
+        if (this.sessions?.get(sid) !== rec) {
+          throw boardError(409, "editing session has changed");
+        }
+        return placeSchSymbol(rec.board, {
+          schematic: (body.schematic ?? body.sch) as string | undefined,
+          page: body.page as string | undefined,
+          kind: body.kind ?? body.type,
+          symbol: body.symbol ?? body.sym ?? body.name,
+          net: body.net as string | undefined,
+          libPath: body.libPath ?? body.library,
+          lib: body.lib,
+          x: body.x,
+          y: body.y,
+          rot: body.rot,
+          mirror: body.mirror,
+          snap_to_grid: body.snap_to_grid ?? body.snapToGrid,
+          grid: body.grid,
+        });
+      });
+      this.afterSchEdit(sid, "sch.symbol.place");
+      writeJSON(
+        res,
+        {
+          ok: true,
+          session: sid,
+          board: rec.board,
+          symbol: placed,
+        },
+        201
+      );
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /**
+   * DELETE /api/sch/symbol 或 POST /api/sch/symbol/delete — 按 id 或 symbol(+net) 删除。
+   * SSE `sch.symbol.delete`。不删除 cache 里的符号定义。
+   */
+  async handleSchSymbolDelete(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    if (req.method !== "DELETE" && req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("DELETE or POST only");
+      return;
+    }
+    try {
+      let rawBody: unknown = {};
+      try {
+        rawBody = await readJSON(req);
+      } catch {
+        rawBody = {};
+      }
+      const body =
+        rawBody && typeof rawBody === "object" && !Array.isArray(rawBody)
+          ? (rawBody as Record<string, unknown>)
+          : {};
+      const rawSid =
+        forcedSession ||
+        (body.session !== undefined
+          ? body.session
+          : body.sessionId !== undefined
+            ? body.sessionId
+            : (u && u.searchParams.get("session")) || "");
+      if (typeof rawSid !== "string") {
+        throw boardError(400, "session must be a string");
+      }
+      const sid = rawSid.trim();
+      const rec = this.requireEditableSession(sid);
+      if (!isHqschPath(rec.board)) {
+        throw boardError(403, "editing requires writable .HQSch");
+      }
+      const removed = await withBoardFileLock(rec.board, () => {
+        if (this.sessions?.get(sid) !== rec) {
+          throw boardError(409, "editing session has changed");
+        }
+        return deleteSchSymbol(rec.board, {
+          schematic: (body.schematic ?? body.sch) as string | undefined,
+          page:
+            (body.page as string | undefined) ||
+            u?.searchParams.get("page") ||
+            undefined,
+          id: body.id ?? (u ? u.searchParams.get("id") : undefined),
+          symbol:
+            body.symbol ??
+            body.sym ??
+            body.name ??
+            (u ? u.searchParams.get("symbol") || u.searchParams.get("sym") : undefined),
+          net: body.net ?? (u ? u.searchParams.get("net") : undefined),
+          kind: body.kind ?? body.type ?? (u ? u.searchParams.get("kind") : undefined),
+        });
+      });
+      this.afterSchEdit(sid, "sch.symbol.delete");
+      writeJSON(res, {
+        ok: true,
+        session: sid,
+        board: rec.board,
+        ...removed,
+        count: removed.deleted.length,
+      });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /**
+   * GET /api/sch/block — 列举纸面层次块（mil，Y 向下，x/y 为左上角）。
+   */
+  async handleSchBlocksQuery(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    if (req.method !== "GET") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("GET only");
+      return;
+    }
+    try {
+      const url = u || new URL(req.url || "/", "http://127.0.0.1");
+      const sid = String(forcedSession || url.searchParams.get("session") || "").trim();
+      const pathParam = String(url.searchParams.get("path") || "").trim();
+      const { board, session } = this.resolveReadableBoard(sid || null, pathParam || null);
+      if (!isHqschPath(board)) {
+        throw boardError(400, "only .HQSch supported for GET /api/sch/block");
+      }
+      const blocks = listSchBlocks(board, {
+        schematic: url.searchParams.get("schematic") || undefined,
+        page: url.searchParams.get("page") || undefined,
+        ref: url.searchParams.get("ref") || url.searchParams.get("name") || undefined,
+        cview: url.searchParams.get("cview") || undefined,
+      });
+      writeJSON(res, {
+        ok: true,
+        board,
+        session: session?.id || sid || undefined,
+        count: blocks.length,
+        blocks,
+      });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /**
+   * POST /api/sch/block — 新建层次块。写盘后 SSE `sch.block.place`。
+   */
+  async handleSchBlockPlace(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST only");
+      return;
+    }
+    try {
+      let rawBody: unknown;
+      try {
+        rawBody = await readJSON(req);
+      } catch {
+        throw boardError(400, "bad json");
+      }
+      if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+        throw boardError(400, "request body must be a JSON object");
+      }
+      const body = rawBody as Record<string, unknown>;
+      const rawSid =
+        forcedSession ||
+        (body.session !== undefined
+          ? body.session
+          : body.sessionId !== undefined
+            ? body.sessionId
+            : (u && u.searchParams.get("session")) || "");
+      if (typeof rawSid !== "string") throw boardError(400, "session must be a string");
+      const sid = rawSid.trim();
+      const rec = this.requireEditableSession(sid);
+      if (!isHqschPath(rec.board)) throw boardError(403, "editing requires writable .HQSch");
+      const placed = await withBoardFileLock(rec.board, () => {
+        if (this.sessions?.get(sid) !== rec) throw boardError(409, "editing session has changed");
+        return placeSchBlock(rec.board, {
+          schematic: (body.schematic ?? body.sch) as string | undefined,
+          page: body.page as string | undefined,
+          ref: body.ref ?? body.name,
+          cview: body.cview ?? body.schematicName,
+          value: body.value,
+          x: body.x,
+          y: body.y,
+          w: body.w ?? body.width,
+          h: body.h ?? body.height,
+          pins: body.pins,
+          snap_to_grid: body.snap_to_grid ?? body.snapToGrid,
+          grid: body.grid,
+        });
+      });
+      this.afterSchEdit(sid, "sch.block.place");
+      writeJSON(res, { ok: true, session: sid, board: rec.board, block: placed }, 201);
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /**
+   * DELETE /api/sch/block 或 POST /api/sch/block/delete。SSE `sch.block.delete`。
+   * 只给 id 时在全部页面中查找。
+   */
+  async handleSchBlockDelete(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    if (req.method !== "DELETE" && req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("DELETE or POST only");
+      return;
+    }
+    try {
+      let rawBody: unknown = {};
+      try {
+        rawBody = await readJSON(req);
+      } catch {
+        rawBody = {};
+      }
+      const body =
+        rawBody && typeof rawBody === "object" && !Array.isArray(rawBody)
+          ? (rawBody as Record<string, unknown>)
+          : {};
+      const rawSid =
+        forcedSession ||
+        (body.session !== undefined
+          ? body.session
+          : body.sessionId !== undefined
+            ? body.sessionId
+            : (u && u.searchParams.get("session")) || "");
+      if (typeof rawSid !== "string") throw boardError(400, "session must be a string");
+      const sid = rawSid.trim();
+      const rec = this.requireEditableSession(sid);
+      if (!isHqschPath(rec.board)) throw boardError(403, "editing requires writable .HQSch");
+      const removed = await withBoardFileLock(rec.board, () => {
+        if (this.sessions?.get(sid) !== rec) throw boardError(409, "editing session has changed");
+        return deleteSchBlock(rec.board, {
+          schematic: (body.schematic ?? body.sch) as string | undefined,
+          page: (body.page as string | undefined) || u?.searchParams.get("page") || undefined,
+          id: body.id ?? (u ? u.searchParams.get("id") : undefined),
+          ref: body.ref ?? body.name ?? (u ? u.searchParams.get("ref") : undefined),
+          cview: body.cview ?? (u ? u.searchParams.get("cview") : undefined),
+        });
+      });
+      this.afterSchEdit(sid, "sch.block.delete");
       writeJSON(res, {
         ok: true,
         session: sid,
