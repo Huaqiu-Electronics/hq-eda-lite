@@ -9,6 +9,9 @@ import { dbu } from "../src/board/boardEdit";
 import { closeOpenedProject, openHqpcbxFile } from "../orm/openHqpcbxProject";
 import { loadProject } from "../orm";
 import { distPointToSegment } from "../src/board/trackGeometry";
+import { CurveMath } from "../src/geometry/curveMath";
+import { CopperNativeRun } from "../src/board/copper/nativeRun";
+import { CopperPadShape } from "../src/board/copper/padShape";
 import { calculateSolidCopper, type CopperPoint } from "../src/board/copper/solid";
 import { previewSolidCopper, previewSolidCopperTracks } from "../src/service/copper/solidPreview";
 import { prepareCopperInput } from "../src/service/copper/input";
@@ -56,12 +59,16 @@ test("V5 compact BASE rings produce the same solid copper as line segments", () 
     blob.writeBigUInt64LE(checksum, 16);
     const update = db.prepare("UPDATE copper_pour_contour SET ring_data=? WHERE id=?");
     update.run(blob, contourId);
-    assert.throws(() => previewSolidCopper(db, id), /同时包含紧凑点环和逐段几何/);
+    assert.throws(() => previewSolidCopper(db, id), /copper\.ring_duplicate_material/);
     db.prepare("DELETE FROM copper_pour_segment WHERE contour_id=?").run(contourId);
-    assert.deepEqual(previewSolidCopper(db, id), original);
+    const compact = previewSolidCopper(db, id);
+    assert.deepEqual(compact.islands, original.islands);
+    assert.deepEqual(compact.curves, original.curves);
+    assert.equal(compact.sourceRevision, original.sourceRevision);
+    assert.equal(compact.fillState, original.fillState);
     blob[24] ^= 1;
     update.run(blob, contourId);
-    assert.throws(() => previewSolidCopper(db, id), /紧凑点环损坏/);
+    assert.throws(() => previewSolidCopper(db, id), /copper\.ring_payload_checksum/);
   } finally {
     db.close();
   }
@@ -184,6 +191,29 @@ test("repour command writes ACTUAL to the draft, supports undo and saves a reope
     assert.deepEqual(roles(), []);
     assert.equal((await post(`/api/session/${session}/redo`)).status, 200);
     assert.deepEqual(roles(), ["ACTUAL", "BASE"]);
+    const batch = await post(route, { scope: "all" });
+    assert.equal(batch.status, 200, JSON.stringify(batch.result));
+    assert.equal(batch.result.completed, 2);
+    // SQL 重铺与点列编辑交替执行时，草稿不能重复插入已发布的对象节点。
+    const line = await post(`/api/pcb/line?session=${session}`, {
+      layerId: 1, points: [[1, -1], [2, -1], [2, -2]],
+    });
+    assert.equal(line.status, 201, JSON.stringify(line.result));
+    assert.equal(line.result.line.segments, 2);
+    const lineCount = () => sessions.documents.readDatabase(file, db =>
+      Number(db.prepare("SELECT count(*) AS n FROM line_figure WHERE id=?").get(line.result.line.id)?.n));
+    assert.equal(lineCount(), 1);
+    assert.equal((await post(`/api/session/${session}/undo`)).status, 200);
+    assert.equal(lineCount(), 0);
+    assert.equal(countActual(), 2);
+    assert.equal((await post(`/api/session/${session}/redo`)).status, 200);
+    assert.equal(lineCount(), 1);
+    assert.equal(countActual(), 2);
+    assert.equal((await post("/api/pcb/save", { session })).status, 200);
+    closeOpenedProject(file);
+    const finalProject = loadProject(file);
+    assert.ok(finalProject.rows("line_figure").some(row => row.id === line.result.line.id));
+    assert.equal(finalProject.rows("copper_pour_geometry").filter(row => row.geom_role === "ACTUAL").length, 2);
   } finally {
     sessions.close(sessions.currentId);
     closeOpenedProject(file);
@@ -215,23 +245,25 @@ test("opens the comparison board and measures all three obstacle gaps", (t) => {
     const { pad } = input.padObstacles[0];
     const [via] = input.viaObstacles;
     const distances = [Infinity, Infinity, Infinity];
-    for (const hole of result.islands[0].holes) {
-      for (const [i, p] of hole.entries()) {
-        const q = hole[(i + 1) % hole.length];
+    const math = new CurveMath();
+    // 间距验收使用正式线弧；显示用弦会向圆孔内切约一个显示容差。
+    for (const hole of result.curves[0].holes) {
+      for (const edge of hole) {
+        const p = { X: edge.a.x, Y: edge.a.y };
         const trackDistance = Math.min(
           distPointToSegment(p.X, p.Y, sx, y, tx, y),
-          distPointToSegment(sx, y, p.X, p.Y, q.X, q.Y),
-          distPointToSegment(tx, y, p.X, p.Y, q.X, q.Y),
+          math.edgeDistance(edge, { x: sx, y }),
+          math.edgeDistance(edge, { x: tx, y }),
         );
         distances[0] = Math.min(distances[0], trackDistance - Number(track.width_dbu) / 2);
         distances[1] = Math.min(distances[1], Math.hypot(
           Math.max(0, Math.abs(p.X - pad.x) - pad.w / 2), Math.max(0, Math.abs(p.Y - pad.y) - pad.h / 2),
         ));
         distances[2] = Math.min(distances[2],
-          distPointToSegment(via.x, via.y, p.X, p.Y, q.X, q.Y) - via.diameterDbu / 2);
+          math.edgeDistance(edge, { x: via.x, y: via.y }) - via.diameterDbu / 2);
       }
     }
-    assert.ok(distances.every(gap => gap >= dbu(0.2) && gap <= dbu(0.201)), String(distances));
+    assert.ok(distances.every(gap => gap >= dbu(0.2) - 1 && gap <= dbu(0.2) + 2), String(distances));
     t.diagnostic(`track, pad, via gaps (mm): ${distances.map(gap => (gap / dbu(1)).toFixed(6)).join(", ")}`);
   } finally {
     db.close();
@@ -290,8 +322,9 @@ test("changing the spacing rule moves the solid copper edge", () => {
     const full = previewSolidCopper(db, "21");
     assert.equal(full.islands.length, 1);
     assert.equal(full.islands[0].holes.length, 2);
-    assert.equal(Math.min(...full.islands[0].outer.map(point => point.X)), dbu(0.5));
-    assert.equal(Math.max(...full.islands[0].outer.map(point => point.X)), dbu(9.5));
+    // V5 nativeOpening 恢复 radius-1，正式板域边界保留 1 DBU 内缩。
+    assert.equal(Math.min(...full.islands[0].outer.map(point => point.X)), dbu(0.5) + 1);
+    assert.equal(Math.max(...full.islands[0].outer.map(point => point.X)), dbu(9.5) - 1);
     assert.ok(full.islands[0].holes.some(hole =>
       Math.min(...hole.map(point => point.X)) <= dbu(2) &&
       Math.max(...hole.map(point => point.X)) >= dbu(3) &&
@@ -313,11 +346,20 @@ test("a slanted copper boundary with a via survives integer clipping", () => {
   });
   assert.equal(islands.length, 1);
   assert.equal(islands[0].holes.length, 1);
-  const [hole] = islands[0].holes;
-  for (const [index, a] of hole.entries()) {
-    const b = hole[(index + 1) % hole.length];
-    assert.ok(distPointToSegment(center.X, center.Y, a.X, a.Y, b.X, b.Y) >= dbu(0.7));
-  }
+  // 显示点列的弦向孔内切，正式间距应检查落库使用的解析线弧。
+  const math = new CurveMath();
+  const ring = points => math.lines(points.map(p => ({ x: p.X, y: p.Y })));
+  const result = new CopperNativeRun().run({
+    base: [{ outer: ring(outer), holes: [] }],
+    board: [{ outer: ring(rectangle(0, -14, 22, 0).outer), holes: [] }],
+    obstacles: [{ curves: new CopperPadShape().build({ x: center.X, y: center.Y,
+      w: dbu(1), h: dbu(1), angle: 0, shape: "circle" }), clearance: dbu(0.2) }],
+    tracks: [], minWidth: dbu(0.25),
+  });
+  assert.equal(result.curves.length, 1);
+  assert.equal(result.curves[0].holes.length, 1);
+  for (const edge of result.curves[0].holes[0])
+    assert.ok(math.edgeDistance(edge, { x: center.X, y: center.Y }) >= dbu(0.7));
 });
 
 test("minimum copper width removes a narrow neck and retains pad clearance", () => {

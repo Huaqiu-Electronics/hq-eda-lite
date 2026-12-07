@@ -252,6 +252,7 @@ export const MENU_BAR = [
       { label: '移动器件', disabled: true },
     ],
   },
+  { id: 'add', label: '添加', items: [{ label: '添加线', action: 'add-line' }] },
   { id: 'route', label: '布线', items: [{ label: '(无)', disabled: true }] },
   {
     id: 'check',

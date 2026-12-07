@@ -69,11 +69,12 @@ function ruleNet(value: unknown): number {
   return Math.max(0, id);
 }
 
-function spacingResolver(db: DatabaseSync, net: number, layer: number) {
+export function spacingResolver(db: DatabaseSync, net: number, layer: number, override?: number) {
   const rules = new ObjectRuleService({
     db, constraintsService: new ConstraintsService(db), designRuleService: new DesignRuleService(db),
   });
   return (objectType: number, obstacleNet: number, label: string) => {
+    if (override != null) return { ruleName: "explicit", clearanceDbu: override };
     // 无网对象之间使用异网规则，避免触发相同网络 ID 的分支。
     const spacing = rules.getRuleSpaceOfConductors(
       DesignRuleObjectType.eCopper, net, layer,
@@ -136,7 +137,7 @@ function readBoardAreas(db: DatabaseSync, layer: number, copperLayers: string[])
  * 从当前 SQLite 连接读取单铜区与走线间距。保留 BASE 的原始整数线段和紧凑环，
  * 供后续 TypeScript 几何算法解码；本阶段只装配异网走线。
  */
-export function prepareCopperTrackInput(db: DatabaseSync, pourId: string) {
+export function prepareCopperTrackInput(db: DatabaseSync, pourId: string, options: CopperInputOpts = {}) {
   if (!/^[1-9]\d*$/.test(pourId)) throw boardError(400, "请输入有效的铜区 ID");
   const pour = db.prepare(`
     SELECT layer_id, CAST(net_id AS TEXT) AS net_id, raw_geom_json FROM copper_pour WHERE id = ?
@@ -146,9 +147,9 @@ export function prepareCopperTrackInput(db: DatabaseSync, pourId: string) {
   if (!Number.isSafeInteger(layer) || layer < 0) throw boardError(409, "铜区所在层无效");
   const net = ruleNet(pour.net_id);
   const { geometry, base } = readBase(db, pourId);
-  const spacing = spacingResolver(db, net, layer);
+  const spacing = spacingResolver(db, net, layer, options.clearance);
 
-  const tracks = db.prepare(`
+  const tracks = options.avoid === false ? [] : db.prepare(`
     SELECT CAST(s.id AS TEXT) AS id, s.segment_type, s.x1_mm, s.y1_mm, s.x2_mm, s.y2_mm,
       s.cx_mm, s.cy_mm, s.radius_mm, s.clockwise,
       COALESCE(NULLIF(s.width_mm, 0), p.width_mm) AS width_dbu,
@@ -173,14 +174,23 @@ export function prepareCopperTrackInput(db: DatabaseSync, pourId: string) {
 }
 
 /** 装配单区实心铺铜的板域和异网导体输入，保留原始线弧及投影后的焊盘参数（DBU）。 */
-export function prepareCopperInput(db: DatabaseSync, pourId: string) {
-  const input = prepareCopperTrackInput(db, pourId);
+export type CopperInputOpts = { clearance?: number; connection?: "solid" | "none"; avoid?: boolean };
+
+export function prepareCopperInput(db: DatabaseSync, pourId: string, options: CopperInputOpts = {}) {
+  const input = prepareCopperTrackInput(db, pourId, options);
   const layer = String(input.layer);
   const tables = new Map<string, Row[]>();
+  // 草稿只装载交换文件中存在的表；缺失的空表与 ProjectTables.rows 一样返回空数组。
+  const present = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all()
+    .map(row => String(row.name)));
   const project = {
     rows(name: string): Row[] {
       let rows = tables.get(name);
       if (!rows) {
+        if (!present.has(name)) {
+          tables.set(name, []);
+          return [];
+        }
         const stmt = db.prepare(`SELECT * FROM "${name}"`);
         stmt.setReadBigInts(true);
         rows = stmt.all().map(row => Object.fromEntries(
@@ -193,8 +203,9 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string) {
   };
   const copperLayers = conductorLayers(project);
   const areas = readBoardAreas(db, input.layer, copperLayers);
-  const spacing = spacingResolver(db, input.netId, input.layer);
-  const foreign = (net: number) => input.netId <= 0 || input.netId !== net;
+  if (options.avoid === false) return { ...input, ...areas, keepouts: [], padObstacles: [], viaObstacles: [] };
+  const spacing = spacingResolver(db, input.netId, input.layer, options.clearance);
+  const foreign = (net: number) => options.connection === "none" || input.netId <= 0 || input.netId !== net;
   const pins = pinGeometry(project);
   const padObstacles = project.rows("component_pin").flatMap(pin => {
     if (+pin.is_mechanical || isUnplacedOwned(pins.owners, pin.id)) return [];

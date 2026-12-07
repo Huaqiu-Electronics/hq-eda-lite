@@ -22,6 +22,7 @@ import {
   propertyTypeLabel,
 } from './webview/property.js'
 import { createPanels } from './panels.js'
+import { createAddLineAction } from './webview/addLine.js'
 import { createWebGoWasmHost } from './webview/webGoWasm.js'
 import { createWebJsPluginHost } from './webview/webJsPlugin.js?v=prop-filter-1'
 
@@ -407,8 +408,12 @@ async function main() {
   let pluginHost = null
   let jsPluginHost = null
   let rulerActive = false
+  let pluginCurrentLayerId = null
+  let sessionClosed = false
 
   function enterFrozenReadonly() {
+    sessionClosed = true
+    addLine.clear()
     if (roEl) {
       roEl.style.display = ''
       roEl.textContent = isEn ? 'Read-only · closed' : '只读 · 已关闭'
@@ -781,6 +786,28 @@ async function main() {
     }
   }
 
+  const addLine = createAddLineAction({
+    canvas,
+    getSession: () => !sessionClosed && cfg.readonly === false ? cfg.session : null,
+    getLayer: () => {
+      const layers = (scene?.layers || []).filter(layer => Number.isInteger(layer.id) && layer.id > 0)
+      const current = panelsHost.pluginLayers ? pluginCurrentLayerId : panels.state.currentLayerId
+      return layers.find(layer => layer.id === Number(current)) ||
+        layers.find(layer => layer.id === 1004 && layerOn[layer.id] !== false) ||
+        layers.find(layer => layerOn[layer.id] !== false)
+    },
+    getLang: () => lang,
+    getScale: () => view.scale,
+    project: ([x, y]) => {
+      const sx = view.ox + (x - scene.bounds.min_x) * view.scale
+      return {
+        x: viewMirror ? canvas.clientWidth - sx : sx,
+        y: view.oy + (scene.bounds.max_y - y) * view.scale,
+      }
+    },
+    setStatus: pinStatus,
+  })
+
   /** 层显示「灰度显示」：boot 侧缓存，避免仅依赖插件闭包 / __PCBVIEW__ 时漏刷。 */
   let viewGrayPaint = false
 
@@ -801,6 +828,7 @@ async function main() {
 
   function paint() {
     if (mode !== '2d' || !canvas || !scene) return
+    addLine.paint()
     const gray = readViewGray()
     // CSS 滤镜兜底：WebGL uniform 漏传时画布仍立刻变灰，效果与桌面灰度一致可感知。
     try {
@@ -1032,6 +1060,7 @@ async function main() {
 
   function setMode(m) {
     mode = m === '3d' ? '3d' : '2d'
+    if (mode === '3d') addLine.clear()
     canvas.style.display = mode === '2d' ? 'block' : 'none'
     // 用 board3d-host.view-off，避免 display:block 破坏 absolute 铺满导致滚动条。
     if (host3d) {
@@ -1360,6 +1389,7 @@ async function main() {
         dialog.remove()
         if (dialog.returnValue !== 'draw' || session !== cfg.session) return
         setMode('2d')
+        addLine.clear()
         copperDraft = { session, endpoint, outline: [], layer: Number(layer.value), netId: net.value }
         copperControls.hidden = false
         syncCopperControls()
@@ -1393,11 +1423,21 @@ async function main() {
     if (e.button === 1) e.preventDefault()
   })
   window.addEventListener('keydown', (e) => {
-    if (copperDraft && e.key === 'Escape' && !copperDraft.busy) clearCopperDraft()
-    if (copperDraft && e.key === 'Enter' && e.target.tagName !== 'BUTTON') void submitCopperDraft()
-    if (copperDraft && e.key === 'Backspace') {
+    const typing = e.target?.closest?.('input, textarea, select, dialog, [contenteditable]')
+    if (!e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.altKey && !typing && copperDraft &&
+        ['Escape', 'Enter', 'Backspace'].includes(e.key) && !(e.key === 'Enter' && e.target.tagName === 'BUTTON')) {
       e.preventDefault()
-      undoCopperVertex()
+      if (!copperDraft.busy) {
+        if (e.key === 'Escape') clearCopperDraft()
+        else if (e.key === 'Enter') void submitCopperDraft()
+        else undoCopperVertex()
+      }
+      return
+    }
+    if (!e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.altKey &&
+        !typing && addLine.key(e.key)) {
+      e.preventDefault()
+      return
     }
     if (e.key === 'Escape') hideCtxMenu()
     if (e.code === 'Space') spacePan = true
@@ -1449,6 +1489,11 @@ async function main() {
       view.dragging = false
       return
     }
+    if (addLine.active) {
+      view.mode = 'add-line'
+      canvas.setPointerCapture?.(e.pointerId)
+      return
+    }
     view.mode = 'box'
     band.kind = 'rect'
     band.x = sx
@@ -1462,6 +1507,9 @@ async function main() {
     const r = canvas.getBoundingClientRect()
     const sx = e.clientX - r.left
     const sy = e.clientY - r.top
+    if (addLine.active && (!view.dragging || view.mode === 'add-line')) {
+      addLine.move(screenToWorld(sx, sy))
+    }
     if (rulerActive && pluginHost && !view.dragging) {
       pluginHost.onCanvasMove(screenToWorld(sx, sy))
     }
@@ -1497,7 +1545,7 @@ async function main() {
     view.dragging = false
     view.mode = ''
     band.kind = ''
-    canvas.style.cursor = ''
+    canvas.style.cursor = addLine.active ? 'crosshair' : ''
     syncBandSvg()
     try {
       canvas.releasePointerCapture?.(e.pointerId)
@@ -1507,7 +1555,11 @@ async function main() {
     const r = canvas.getBoundingClientRect()
     const sx = e.clientX != null ? e.clientX - r.left : pressX
     const sy = e.clientY != null ? e.clientY - r.top : pressY
-    if (mode0 === 'pan') return
+    if (e.type === 'pointercancel' || mode0 === 'pan') return
+    if (mode0 === 'add-line') {
+      if (!moved) addLine.click(screenToWorld(sx, sy))
+      return
+    }
     if (mode0 === 'rmb') {
       if (!moved) showCtxMenu(e.clientX, e.clientY)
       return
@@ -1535,6 +1587,7 @@ async function main() {
     }
     if (!moved) onPick(sx, sy)
   }
+  canvas.addEventListener('pointerleave', () => addLine.move(null))
   canvas.addEventListener('pointerup', endDrag)
   canvas.addEventListener('pointercancel', endDrag)
   // 屏蔽浏览器默认右键；自定义菜单走 showCtxMenu
@@ -1593,6 +1646,7 @@ async function main() {
             setStatus(lang === 'en' ? 'Ruler exited' : '已退出尺子')
             return
           }
+          addLine.clear()
           await pluginHost.startRuler()
           rulerActive = true
           rulerBtn.classList.add('active')
@@ -2082,6 +2136,10 @@ async function main() {
         const viewUrl = new URL(body.session.viewUrl, location.origin)
         const session = viewUrl.searchParams.get('session') || ''
         cfg.sceneUrl = '/api/pcb/scene?session=' + encodeURIComponent(session)
+        addLine.clear()
+        pluginCurrentLayerId = null
+        panels.state.currentLayerId = null
+        sessionClosed = false
         cfg.session = session
         readonly = body.session.readonly === true || viewUrl.searchParams.get('readonly') === '1'
         cfg.readonly = readonly
@@ -2258,6 +2316,16 @@ async function main() {
     if (action === 'setup-constraints') return void openConstraints()
     if (action === 'copper-repour') return void openCopperRepour()
     if (action === 'copper-create') return void startCopperCreate()
+    if (action === 'add-line') {
+      if (copperDraft) return setStatus(lang === 'en' ? 'Finish or cancel the copper outline first' : '请先完成或取消铜区绘制')
+      if (mode !== '2d') setMode('2d')
+      if (rulerActive || pluginHost?.isRulerActive?.()) {
+        pluginHost?.stopRuler?.()
+        rulerActive = false
+        rulerBtn?.classList.remove('active')
+      }
+      return addLine.start()
+    }
     if (action === 'view-3d') return setMode(mode === '3d' ? '2d' : '3d')
     if (action === 'flip-view') {
       viewMirror = !viewMirror
@@ -2407,6 +2475,7 @@ async function main() {
           schedulePaint()
         },
         onCurrentLayer: (id) => {
+          pluginCurrentLayerId = id
           setStatus((lang === 'en' ? 'Current layer: ' : '当前层: ') + id)
         },
         onStatus: setStatus,
