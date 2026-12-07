@@ -11,6 +11,7 @@ data:
   selectedPinIndex: -1
   compPropRows: []
   compPinRows: []
+  showCompPins: false
   # sections
   filterExpanded: true
   generalExpanded: true

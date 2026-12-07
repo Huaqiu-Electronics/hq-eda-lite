@@ -147,8 +147,8 @@ function rot90(x: number, y: number, cx: number, cy: number): Pt {
 
 /**
  * 符号局部 → 预览 mil（Y 向下）。
- * 局部与 part(at) 均为文件 Y 向上；先在文件坐标下平移/镜像/旋转，再翻转到 scene。
- * 注意：不可写 `-local.y + locY`，否则管脚相对原点上下颠倒，与导线（flipY(fileY)）错位。
+ * 局部与 part(at) 均为文件 Y 向上。对齐 Jupiter 放符号时的 y = -y + initY：
+ * 先把局部 Y 取反再加到原点，镜像和旋转在这一步之后，最后再翻到预览坐标。
  */
 function mapLocal(
   local: Pt,
@@ -158,7 +158,7 @@ function mapLocal(
   mir: number
 ): Pt {
   let x = local.x + locX;
-  let y = local.y + locY;
+  let y = -local.y + locY;
   if (mir) x = mirrorX(x, locX);
   const turns = ((rot % 4) + 4) % 4;
   for (let i = 0; i < turns; i++) {
@@ -1366,9 +1366,10 @@ function addSymbolInsts(
   const draw = (
     inst: SList,
     map: Map<string, SymGeom>,
-    isPower: boolean,
+    kind: "power" | "offpage" | "port" | "title",
     absAttrs: boolean
   ) => {
+    const isPower = kind === "power";
     const symName =
       atomChild(inst, "sym") || atomChild(inst, "nm") || listName(inst);
     const at = pointChild(inst, "at");
@@ -1399,8 +1400,9 @@ function addSymbolInsts(
       theme,
       dark
     );
-    if (isPower && gid >= 0 && gid < page.groups.length) {
-      page.groups[gid].power = true;
+    if (gid >= 0 && gid < page.groups.length) {
+      page.groups[gid].symbolKind = kind;
+      if (isPower) page.groups[gid].power = true;
     }
     const instGuid = numChild(inst, "guid", -1);
     if (instGuid >= 0 && gid >= 0 && gid < page.groups.length) {
@@ -1411,18 +1413,18 @@ function addSymbolInsts(
     }
   };
   for (const g of children(pageNode, "global")) {
-    draw(g, cache.globals, true, true);
+    draw(g, cache.globals, "power", true);
   }
   for (const p of children(pageNode, "port")) {
-    draw(p, cache.ports, false, true);
+    draw(p, cache.ports, "port", true);
   }
   for (const o of children(pageNode, "offpage")) {
-    draw(o, cache.offpages, false, true);
+    draw(o, cache.offpages, "offpage", true);
   }
   // titleblk 内嵌 syminst（§8.5）；attr 为页绝对坐标
   for (const t of children(pageNode, "titleblk")) {
     const inst = child(t, "syminst");
-    if (inst) draw(inst, cache.titles, false, true);
+    if (inst) draw(inst, cache.titles, "title", true);
   }
 }
 
@@ -1563,9 +1565,17 @@ function addDrawn(
     const value = atomChild(drawn, "value") || "";
     const detail = atomChild(drawn, "cview") || "";
     const gid = beginGroup(page, "symbol", ref || value, value, detail);
-    const drawnGuid = numChild(drawn, "guid", -1);
-    if (drawnGuid >= 0 && gid >= 0 && gid < page.groups.length) {
-      page.groups[gid].refId = drawnGuid;
+    if (gid >= 0 && gid < page.groups.length) {
+      const g = page.groups[gid];
+      const drawnGuid = numChild(drawn, "guid", -1);
+      if (drawnGuid >= 0) g.refId = drawnGuid;
+      g.symbolKind = "block";
+      const propRows: { key: string; value: string }[] = [];
+      const cite = atomChild(drawn, "ref") || atomChild(drawn, "nm") || "";
+      if (cite) propRows.push({ key: "引用", value: cite });
+      if (value) propRows.push({ key: "值", value });
+      if (detail) propRows.push({ key: "原理图名称", value: detail });
+      g.props = propRows;
     }
 
     const a = { x: min.x, y: flipY(min.y) };
