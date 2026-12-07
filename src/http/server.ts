@@ -19,7 +19,7 @@ import {
   openHqpcbxText,
   rememberOpenedProject,
 } from "../../orm/openHqpcbxProject";
-import { CREATE_PROJECT_FAIL, createHqpcbxProject } from "../../orm/createHqpcbxProject";
+import { CREATE_PROJECT_FAIL, LOAD_PROJECT_FAIL, createHqpcbxProject, loadHqpcbxSources } from "../../orm/createHqpcbxProject";
 import { readStepFromProject } from "../scene/stepUnwrap";
 import { knownPlugins, setPluginContentType } from "./plugins";
 import {
@@ -49,6 +49,7 @@ import { appendTrackAndVias } from "../board/hqpcbxEdit";
 import {
   BoardEdit,
   BoardError,
+  editBoard,
   isBoardReadonly,
   readonlySaveMessage,
   saveAsFileName,
@@ -387,6 +388,7 @@ class LiteServer {
     }
     if (p === "/api/pcb/open") return this.handlePcbOpen(req, res);
     if (p === "/api/pcb/create") return this.handlePcbCreate(req, res);
+    if (p === "/api/pcb/load") return this.handlePcbLoad(req, res);
     if (p === "/api/pcb/import/kicad" || p === "/api/session/import/kicad") {
       return this.handleKicadImport(req, res);
     }
@@ -592,11 +594,75 @@ class LiteServer {
       componentCount: created.componentCount,
       netCount: created.netCount,
       libraryCount: created.libraryCount,
+      footprintCount: created.footprintCount,
+      netlistPath: created.netlistPath,
+      netlistLoaded: created.netlistLoaded,
+      libraries: created.libraries,
       dictVersion: created.opened.dictVersion,
       tableCount: created.opened.tableCount,
       rowCount: created.opened.rowCount,
       rtreeCount: created.opened.rtreeCount,
       session,
+    });
+  }
+
+  /**
+   * POST /api/pcb/load — 按已记录或本次提交的路径加载网表和封装。
+   * 路径不存在时只更新记录。结果写回同一工程文件并重建 RTree。
+   */
+  async handlePcbLoad(req, res) {
+    if (req.method !== "POST") {
+      writeJSON(res, { ok: false, message: LOAD_PROJECT_FAIL }, 405);
+      return;
+    }
+    let body: Record<string, unknown>;
+    try {
+      body = (await readJSON(req)) as Record<string, unknown>;
+    } catch {
+      writeJSON(res, { ok: false, message: LOAD_PROJECT_FAIL }, 400);
+      return;
+    }
+    let file = String(body.path || body.board || "").trim();
+    try {
+      const sid = String(body.session || body.sessionId || "").trim();
+      if (sid) file = this.requireEditableSession(sid).board;
+    } catch (error) {
+      writeJSON(res, {
+        ok: false,
+        message: LOAD_PROJECT_FAIL,
+        detail: error instanceof Error ? error.message : String(error),
+      }, 400);
+      return;
+    }
+    if (!file) {
+      writeJSON(res, { ok: false, message: LOAD_PROJECT_FAIL, detail: "session or path is required" }, 400);
+      return;
+    }
+    const loaded = loadHqpcbxSources(file, body, (edit) => {
+      const documents = this.sessions?.documents;
+      if (documents?.get(file)) {
+        documents.edit(file, edit);
+        documents.save(file, file);
+      } else {
+        editBoard(file, edit);
+      }
+    });
+    if (!loaded.ok) {
+      writeJSON(res, { ok: false, message: loaded.message, detail: loaded.detail || "" }, 400);
+      return;
+    }
+    writeJSON(res, {
+      ok: true,
+      message: loaded.message,
+      path: loaded.path,
+      netlistPath: loaded.netlistPath,
+      netlistLoaded: loaded.netlistLoaded,
+      componentCount: loaded.componentCount,
+      netCount: loaded.netCount,
+      footprintCount: loaded.footprintCount,
+      libraryCount: loaded.libraryCount,
+      libraries: loaded.libraries,
+      rtreeCount: loaded.opened?.rtreeCount,
     });
   }
 

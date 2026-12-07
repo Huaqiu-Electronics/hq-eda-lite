@@ -163,17 +163,21 @@ curl -s -X POST localhost:18760/api/pcb/open \
 | `directory` | `<用户目录>/hqpcbprojects` | 存储目录，亦接受 `dir`。`path` 以 `.hqpcbx` 结尾时作为完整文件路径，否则当作目录 |
 | `layerCount` | `2` | 铜层数，整数 2～999。层名为 `Conductor1` … `ConductorN` |
 | `unit` | `mm` | `mm`、`mil`、`inch`、`micron`、`cm` |
-| `netlist` | 无 | HQPCB `.vnt` 路径。写入网表连接，并为每个器件建立 `component_instance` |
+| `netlist` | 无 | HQPCB `.vnt` 路径。内容已是 `.vnt` 时写入网表和器件；路径不存在或还不是 `.vnt` 时只记下路径 |
 | `stackComponents` | `true` | 为 `true` 时器件叠在同一点；为 `false` 时按 10 mm 网格铺开 |
-| `footprintLibraries` | 无 | 封装库。字符串默认启用，或 `{ "path", "enable" }`，每个库可单独开关 |
-| `overwrite` | `false` | 同名文件已存在时是否覆盖 |
+| `footprintLibraries` | 无 | 封装库。字符串默认启用，或 `{ "path", "enable" }`。目录里已有 `.kicad_mod` / `.fpt` 时写入封装；目录还不存在时只记下路径 |
+| `overwrite` | `false` | 同名文件已存在时，默认沿用该工程并按本次路径加载网表和封装。为 `true` 时整文件重写 |
 
-层数、单位或网表不合法，或未允许覆盖的同名文件已存在时，`message` 为「新建工程文件失败。」，并带 `detail`。不会留下半成品文件。
+层数、单位或文件名不合法时，`message` 为「新建工程文件失败。」，并带 `detail`。网表路径可以先不存在，文件在但还不是 `.vnt` 时也只记下路径。同名工程已存在时不报错，沿用该文件并按本次路径加载。路径有效后也可调用 `POST /api/pcb/load`（`session` 或 `path`，也可改 `netlist` / `footprintLibraries`）。加载到数据时 `message` 为「已加载工程数据」；路径仍不可用时为「路径尚未就绪，未加载网表或封装。」，并写回同一工程文件、重建 RTree。
 
 ```bash
 curl -s -X POST localhost:18760/api/pcb/create \
   -H 'Content-Type: application/json' \
-  -d '{"name":"hqpcb_demo.hqpcbx","layerCount":2,"unit":"mm"}'
+  -d '{"name":"hqpcb_demo.hqpcbx","layerCount":2,"unit":"mm","netlist":"C:/boards/demo.vnt","footprintLibraries":[{"path":"C:/libs/footprints","enable":true}]}'
+
+curl -s -X POST localhost:18760/api/pcb/load \
+  -H 'Content-Type: application/json' \
+  -d '{"path":"C:/Users/<用户>/hqpcbprojects/hqpcb_demo.hqpcbx"}'
 ```
 
 ### 文件 → 保存 / 另存为
@@ -423,7 +427,8 @@ OpenAPI：`/openapi.json`（与仓库内 `openapi.json` 同源生成）。示例
 | `POST/GET /api/session` | 申请 / 列举 |
 | `GET/DELETE /api/session/:id` | 查询 / 关闭 |
 | `POST /api/pcb/open` | 打开 `.hqpcbx`：完整性、按字典版本建表、导入、RTree |
-| `POST /api/pcb/create` | 新建 `.hqpcbx`：默认 `~/hqpcbprojects/hqpcb_demo.hqpcbx`，建表并建 RTree；保存写回该文件 |
+| `POST /api/pcb/create` | 新建 `.hqpcbx`：默认 `~/hqpcbprojects/hqpcb_demo.hqpcbx`。网表和封装可暂缺；同名文件默认沿用并按本次路径加载 |
+| `POST /api/pcb/load` | 路径成为有效 `.vnt` 或封装库后加载，写回同一工程文件并重建 RTree。路径未就绪时只更新记录 |
 | `/pcbview?session=&path=` | PCB 2D 查看器 |
 | `/schview?session=&path=` | HQSch 2D 查看器（`schview/`） |
 | `/api/pcb/scene?session=` 或 `path=` | PCB Scene |

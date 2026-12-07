@@ -2261,7 +2261,10 @@ function buildOpenApi(opts) {
           description:
             "写出工程文本并按 orm/generated/HQPCBLite_Table_Initialization.sql 建表、导入、建立 RTree。" +
             "默认文件名 hqpcb_demo.hqpcbx，默认目录为用户目录下的 hqpcbprojects。" +
-            "会话指向该文件，之后 POST /api/pcb/save 写回同一文件。成功 message 为「新建工程文件成功」。",
+            "会话指向该文件，之后 POST /api/pcb/save 写回同一文件。" +
+            "网表和封装路径可以暂不存在，文件在但还不是 .vnt 时也只记录路径。" +
+            "同名工程已存在且 overwrite 不为 true 时沿用该文件，并按本次路径加载。" +
+            "成功 message 为「新建工程文件成功」。",
           requestBody: {
             required: false,
             content: {
@@ -2274,11 +2277,11 @@ function buildOpenApi(opts) {
                     path: { type: "string", description: "完整 .hqpcbx 路径；若不是该后缀则当作存储目录" },
                     layerCount: { type: "integer", minimum: 2, maximum: 999, default: 2, description: "铜层数" },
                     unit: { type: "string", enum: ["mm", "mil", "inch", "micron", "cm"], default: "mm" },
-                    netlist: { type: "string", description: "要导入的 HQPCB .vnt 网表路径" },
+                    netlist: { type: "string", description: "HQPCB .vnt 路径。文件不存在或还不是 .vnt 时只记录，已是 .vnt 时导入" },
                     stackComponents: { type: "boolean", default: true, description: "导入后是否把器件堆在同一点" },
                     footprintLibraries: {
                       type: "array",
-                      description: "封装库。字符串，或 { path, enable }",
+                      description: "封装库。字符串，或 { path, enable }。目录不存在时只记录",
                       items: {
                         oneOf: [
                           { type: "string" },
@@ -2293,15 +2296,63 @@ function buildOpenApi(opts) {
                         ],
                       },
                     },
-                    overwrite: { type: "boolean", default: false },
+                    overwrite: { type: "boolean", default: false, description: "默认 false：同名工程已存在时沿用并加载本次路径。true 时整文件重写" },
                   },
                 },
               },
             },
           },
           responses: {
-            "200": { description: "已创建。path 为工程文件，session.board 与 path 相同" },
-            "400": { description: "参数不合法、网表打不开，或同名文件已存在" },
+            "200": { description: "已创建或沿用已有工程。path 为工程文件，session.board 与 path 相同。netlistLoaded 表示网表是否已导入" },
+            "400": { description: "层数、单位或文件名不合法" },
+            "405": { description: "仅 POST" },
+          },
+        },
+      },
+      "/api/pcb/load": {
+        post: {
+          tags: ["pcb"],
+          summary: "加载网表和封装",
+          description:
+            "按工程中已记录的路径，或本次提交的 netlist / footprintLibraries，加载已经存在的网表和封装。" +
+            "路径还不存在，或文件还不是 .vnt 时，只更新记录，不清除已导入的数据。结果写回同一 .hqpcbx 并重建 RTree。" +
+            "加载到数据时 message 为「已加载工程数据」；路径仍不可用时为「路径尚未就绪，未加载网表或封装。」。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    session: { type: "string", description: "新建或打开后的会话。与 path 二选一" },
+                    path: { type: "string", description: "工程 .hqpcbx 绝对路径（亦接受 board）" },
+                    netlist: { type: "string", description: "新的 HQPCB .vnt 路径。省略则沿用工程里记录的路径。还不是 .vnt 时只记录" },
+                    stackComponents: { type: "boolean", description: "本次导入是否把器件堆在同一点" },
+                    footprintLibraries: {
+                      type: "array",
+                      description: "新的封装库列表。省略则沿用工程里记录的库",
+                      items: {
+                        oneOf: [
+                          { type: "string" },
+                          {
+                            type: "object",
+                            properties: {
+                              path: { type: "string" },
+                              enable: { type: "boolean", default: true },
+                            },
+                            required: ["path"],
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已写回同一工程文件。libraries 标出每个库是否存在、是否已扫描" },
+            "400": { description: "没有会话或路径，或工程文件打不开" },
             "405": { description: "仅 POST" },
           },
         },
