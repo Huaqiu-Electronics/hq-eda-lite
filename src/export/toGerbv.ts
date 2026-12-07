@@ -2771,6 +2771,8 @@ function projectToGerbvLayers(
       angle: number;
       lineGap: number;
       fontFile?: string;
+      /** TTF is_bold：无 Bold 字重时 js-gerbv FreeType 合成粗体 */
+      bold?: boolean;
       inverted?: boolean;
       mirrorX?: boolean;
       /** 镜像 Newstroke：字形 X 用 KiROUND（见 js-gerbv add-text） */
@@ -2886,6 +2888,7 @@ function projectToGerbvLayers(
         );
       }
       textOpts.fontFile = fontFile;
+      if (bold) textOpts.bold = true;
       if (isAltiumLabel) textOpts.layout = "altium";
     } else if (isAllegroStick) {
       // ansifont 等宽字盒；layout=allegro → Hershey + 无 KiCad fudge。
