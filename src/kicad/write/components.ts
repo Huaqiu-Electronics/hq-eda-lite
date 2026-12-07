@@ -127,13 +127,13 @@ function ensurePadstack(
     gt === 3 ? mmToStore(Math.min(pad.sizeXMm, pad.sizeYMm) * pad.roundRatio) : 0;
   const offX = mmToStore(pad.drillOffsetXMm);
   const offY = mmToStore(pad.drillOffsetYMm);
-  /** FreePoly：scan 已做 anchor∪prims；此处仅按 margin 外扩。 */
+  /** FreePoly：scan 已做 anchor∪prims；margin>0 外扩、margin<0 内缩（锡膏）。 */
   const customOutlinePts = (marginMm: number): { x: number; y: number }[] => {
     if (gt !== 5) return [];
     const base = pad.customPts.map((p) => ({ x: p.xMm, y: p.yMm }));
     if (base.length < 3) return [];
     if (!(Math.abs(marginMm) > 1e-12)) return base;
-    // size=0：不再叠锚点，只对已合并轮廓做 ROUND 外扩。
+    // size=0：不再叠锚点，只对已合并轮廓做 ROUND 胀/缩。
     const merged = mergeCustomPadOutline("rect", 0, 0, [base], marginMm);
     return merged.length >= 3 ? merged : base;
   };

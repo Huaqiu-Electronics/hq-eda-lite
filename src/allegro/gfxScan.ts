@@ -21,6 +21,7 @@ const kLineSize = 44;
 const kTypeLine = 0x14;
 const kTypeShape = 0x28;
 const kClassBoard = 0x01;
+// DRAWING(0x04)/NCDRILL(0x07) 整类灌进 FAB 会净增 XOR（笔宽/子集不对）；暂不接入。
 const kClassPackage = 0x09;
 const kClassPkgKeep = 0x0b;
 const kClassRteKeep = 0x0f;
@@ -44,6 +45,8 @@ const kSubPkgMaskTop = 0xf4;
 const kSubPkgMaskBot = 0xf3;
 const kSubDimension = 0xf9;
 const kSubBoardAssy = 0xee;
+const kSubBoardOutline = 0xea;
+const kSubDesignOutline = 0xfd;
 const kShapeFirst16 = 32;
 const kShapeFirst17 = 40;
 const kLineFirstOff = 20;
@@ -54,7 +57,10 @@ const kWidthMax = 80000;
 const kSilkWidthMaxMm = 2.0;
 const kKeepWidthMaxMm = 5.0;
 const kDefaultLineW = 0.15;
-const kDimLineW = 0.4;
+/** 装配 width=0 发丝线：金标常见 ~6 mil。 */
+const kDefaultAssyW = 0.1524;
+/** 金标 FAB 常见 C,.005 in（5 mil）；0.4 mm 过粗会把钻孔图例糊成实心块。 */
+const kDimLineW = 0.127;
 /** Cadence TOP_OVERLAY aperture 0.000984 in. */
 const kSilkWidthMm = 0.000984 * 25.4;
 
@@ -326,6 +332,7 @@ function classify(
         onBottom: false,
         widthMaxMm: kKeepWidthMaxMm,
         checkOwner: true,
+        // 金标 PLACE 含 PACKAGE GEOMETRY/ASSEMBLY_TOP，FD 须 side→AST+PLACE。
         placeWith: "side",
         boardGate: figType === kTypeLine,
       };
@@ -369,7 +376,17 @@ function classify(
   }
   if (layerClass === kClassBoard) {
     if (subclass === kSubSilkTop || subclass === kSubAutoTop) {
-      if (figType === kTypeLine) return null;
+      // Native16 样板 03：BOARD F0 的 17×8 大框在 SSB（底），与 17.x F0=顶 相反。
+      if (figType === kTypeLine) {
+        if (subclass !== kSubSilkTop) return null;
+        return {
+          use: "silk",
+          onBottom: true,
+          widthMaxMm: kSilkWidthMaxMm,
+          checkOwner: false,
+          boardGate: true,
+        };
+      }
       return { use: "silk", onBottom: false, widthMaxMm: kSilkWidthMaxMm, checkOwner: false };
     }
     if (subclass === kSubSilkBot || subclass === kSubAutoBot) {
@@ -383,13 +400,31 @@ function classify(
     if (subclass === kSubDimension) {
       return { use: "dimension", onBottom: false, widthMaxMm: kKeepWidthMaxMm, checkOwner: false };
     }
+    // 金标 PLACE/AST/FAB 均含 BOARD GEOMETRY/OUTLINE。
+    if (subclass === kSubBoardOutline || subclass === kSubDesignOutline) {
+      if (figType === kTypeLine) return null;
+      return {
+        use: "placement",
+        onBottom: false,
+        widthMaxMm: kKeepWidthMaxMm,
+        checkOwner: false,
+        placeWith: "all3",
+      };
+    }
   }
   if (
     (layerClass === kClassPkgKeep || layerClass === kClassRteKeep || layerClass === kClassViaKeep) &&
     figType === kTypeShape &&
-    subclass <= Math.max(16, copperCount + 2)
+    subclass <= Math.max(26, copperCount + 2)
   ) {
-    return { use: "keepout", onBottom: false, widthMaxMm: kKeepWidthMaxMm, checkOwner: true };
+    // 金标 PLACE 含 PACKAGE KEEPIN；closed 填充进 Placement，描边仍 keepout 表。
+    return {
+      use: "keepout",
+      onBottom: false,
+      widthMaxMm: kKeepWidthMaxMm,
+      checkOwner: true,
+      placeWith: "side+all",
+    };
   }
   return null;
 }
@@ -499,7 +534,11 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
           }
           continue;
         }
-        if (onArt && !(stroke > 0.02) && (figType === kTypeShape || kind.use === "placement")) {
+        if (
+          onArt &&
+          !(stroke > 0.02) &&
+          (figType === kTypeShape || kind.use === "placement" || kind.use === "keepout")
+        ) {
           const c = emptyPt();
           c.xMm = cx;
           c.yMm = cy;
@@ -536,11 +575,22 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
         widthReject++;
         continue;
       }
-      if (kind.boardGate && !path.width) {
+      // PACKAGE FD/FC 与 BOARD 尺寸线常 width=0（发丝线）；BOARD F0 等无宽 LINE 仍拒。
+      if (
+        kind.boardGate &&
+        !path.width &&
+        kind.use !== "assembly" &&
+        kind.use !== "dimension"
+      ) {
         widthReject++;
         continue;
       }
-      const fallbackW = kind.use === "dimension" ? kDimLineW : kDefaultLineW;
+      const fallbackW =
+        kind.use === "dimension"
+          ? kDimLineW
+          : kind.use === "assembly"
+            ? kDefaultAssyW
+            : kDefaultLineW;
       let widthMm = path.width
         ? board.units.rawToMm(path.width)
         : fallbackW;
@@ -551,8 +601,10 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
         figType === kTypeShape &&
         closed &&
         (subclass === kSubPkgAssyT || subclass === kSubPkgAssyB);
-      // Filled mask openings often carry width=0; skip stroke-width gate for them.
-      if ((!placeFill && kind.use !== "soldermask") || !closed) {
+      const keepFill =
+        kind.use === "keepout" && figType === kTypeShape && closed && !path.width;
+      // Filled mask/keepin openings often carry width=0; skip stroke-width gate.
+      if ((!placeFill && !keepFill && kind.use !== "soldermask") || !closed) {
         if (widthMm < 0.05 || widthMm > kind.widthMaxMm) {
           widthReject++;
           continue;
@@ -590,7 +642,7 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
           onBottom: kind.onBottom,
           widthMm,
           closed,
-          filled: filledMask || placeFill,
+          filled: filledMask || placeFill || keepFill,
           placeWith: kind.placeWith,
         },
         board,

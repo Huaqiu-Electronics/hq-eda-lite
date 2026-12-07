@@ -646,6 +646,7 @@ function addFpGraphics(board: KicadBoard, fp: KicadNode, ownerRef: string) {
       filled: readFilled(gr),
       layer: readLayer(gr) || prop1(gr, "layer"),
       ownerRef,
+      fromRect: true,
     });
   }
   for (const t of children(fp, "fp_text")) {
@@ -1192,6 +1193,7 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
       filled: readFilled(gr),
       layer: readLayer(gr) || prop1(gr, "layer"),
       ownerRef: "",
+      fromRect: true,
     });
   }
   for (const gr of children(root, "gr_text")) {

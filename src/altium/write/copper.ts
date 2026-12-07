@@ -1,6 +1,10 @@
 import type { AltiumPt } from "../types.js";
 import { isAltiumCopperLayer, mapAltiumLayerId, mmToStore } from "../layers.js";
+import { altiumAuBankersMil001 } from "../util.js";
 import { TableId, WriteCtx, resolveNetName } from "./context.js";
+
+/** 长轴对齐半 mil 边才 bankers（AD003 In* 竖边）；短弦保持裸 AU。 */
+const POUR_HALF_MIL_MIN_RUN_MM = 1.0;
 
 function closedPts(pts: AltiumPt[]): AltiumPt[] {
   if (pts.length < 3) return [];
@@ -25,15 +29,68 @@ function closedPts(pts: AltiumPt[]): AltiumPt[] {
   return out;
 }
 
+function mmToAu(mm: number): number {
+  return (mm / 0.0254) * 10000;
+}
+
+function auToMmRaw(au: number): number {
+  return (au / 10000.0) * 0.0254;
+}
+
+/** Snap half-mil AU on long axis-aligned runs to Altium Gerber bankers 0.001 mil. */
+function snapPourRingLongHalfMil(ring: AltiumPt[]): AltiumPt[] {
+  const n = ring.length;
+  if (n < 2) return ring;
+  const minLenAu = (POUR_HALF_MIL_MIN_RUN_MM / 0.0254) * 10000;
+  const au = ring.map((p) => ({ x: mmToAu(p.xMm), y: mmToAu(p.yMm) }));
+  return ring.map((p, i) => {
+    let xAu = au[i]!.x;
+    let yAu = au[i]!.y;
+    const rx = Math.round(xAu);
+    const ry = Math.round(yAu);
+    if (Math.abs(rx % 10) === 5) {
+      let a = i;
+      let b = i;
+      while (Math.round(au[(a - 1 + n) % n]!.x) === rx) {
+        a = (a - 1 + n) % n;
+        if (a === i) break;
+      }
+      while (Math.round(au[(b + 1) % n]!.x) === rx) {
+        b = (b + 1) % n;
+        if (b === i) break;
+      }
+      const ySpan = Math.max(au[a]!.y, au[b]!.y, yAu) - Math.min(au[a]!.y, au[b]!.y, yAu);
+      if (ySpan >= minLenAu) xAu = altiumAuBankersMil001(rx);
+    }
+    if (Math.abs(ry % 10) === 5) {
+      let a = i;
+      let b = i;
+      while (Math.round(au[(a - 1 + n) % n]!.y) === ry) {
+        a = (a - 1 + n) % n;
+        if (a === i) break;
+      }
+      while (Math.round(au[(b + 1) % n]!.y) === ry) {
+        b = (b + 1) % n;
+        if (b === i) break;
+      }
+      const xSpan = Math.max(au[a]!.x, au[b]!.x, xAu) - Math.min(au[a]!.x, au[b]!.x, xAu);
+      if (xSpan >= minLenAu) yAu = altiumAuBankersMil001(ry);
+    }
+    if (xAu === au[i]!.x && yAu === au[i]!.y) return p;
+    return { ...p, xMm: auToMmRaw(xAu), yMm: auToMmRaw(yAu) };
+  });
+}
+
 function writeRingSegments(
   ctx: WriteCtx,
   ring: AltiumPt[],
   contourId: string,
 ): void {
-  const n = ring.length;
+  const snapped = snapPourRingLongHalfMil(ring);
+  const n = snapped.length;
   for (let i = 0; i < n; i++) {
-    const a = ring[i]!;
-    const b = ring[(i + 1) % n]!;
+    const a = snapped[i]!;
+    const b = snapped[(i + 1) % n]!;
     const id = ctx.edit.nextId("copper_pour_segment", TableId.CopperPourSegment);
     const row: Record<string, string> = {
       id,

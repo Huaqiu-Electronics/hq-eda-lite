@@ -676,6 +676,37 @@ function expandNamedPasteArray(layers: AllegroPadLayer[], stackName: string): Al
     for (const [dx, dy] of offsets) out.push(pasteSquare(dx, dy, half));
     return out;
   }
+  // 样板 03：U554_* 等热焊盘铜 FIG22 有、钢网槽空 → 克隆到 Paste_Top。
+  // 金标膏略小于铜（XOR 曾 file2 多 ~3.4/盘）→ 轮廓相对质心缩到 ~85%。
+  const cu = layers.find(
+    (l) => l.layerIndex >= 0 && l.figType === 22 && (l.outline?.length ?? 0) >= 3,
+  );
+  if (cu) {
+    let cx = 0;
+    let cy = 0;
+    for (const p of cu.outline) {
+      cx += p.xMm;
+      cy += p.yMm;
+    }
+    cx /= cu.outline.length;
+    cy /= cu.outline.length;
+    const scale = 0.85;
+    const outline = cu.outline.map((p) => {
+      const q = emptyPt();
+      q.xMm = cx + (p.xMm - cx) * scale;
+      q.yMm = cy + (p.yMm - cy) * scale;
+      return q;
+    });
+    out.push({
+      layerIndex: -3,
+      sizeXMm: cu.sizeXMm * scale,
+      sizeYMm: cu.sizeYMm * scale,
+      figType: 22,
+      outline,
+      syntheticPaste: true,
+    });
+    return out;
+  }
   return layers;
 }
 

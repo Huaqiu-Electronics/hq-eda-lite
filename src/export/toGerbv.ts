@@ -1473,24 +1473,6 @@ function projectToGerbvLayers(
         return;
       }
     }
-    // Allegro：世界坐标 outline 已含放置角，走 G36 避免 FreePoly 旋向与金标 MACRO 打架。
-    const worldOutline = (p as { outline?: { x: number; y: number }[] }).outline;
-    if (
-      exportProfile.vendor === "allegro" &&
-      worldOutline &&
-      worldOutline.length >= 3 &&
-      customPts &&
-      customPts.length >= 3
-    ) {
-      if (!clear) {
-        fillPolyPoints(
-          img,
-          worldOutline.map((pt) => pt.x),
-          worldOutline.map((pt) => pt.y),
-        );
-      }
-      return;
-    }
     if (customPts && customPts.length >= 3) {
       let useMerged = customMerged;
       let mergedPts = customPts;
@@ -1548,22 +1530,45 @@ function projectToGerbvLayers(
         // Gerber Y 翻转后旋转取反；±180° 与 KiCad 统一为 +180。
         let rotDeg = -normAngle;
         if (Math.abs(Math.abs(rotDeg) - 180) < 1e-9) rotDeg = 180;
-        // Allegro 比对器常丢 AMFreePoly：仅命名多闪钢网（syntheticPaste）改 G36。
+        // Allegro 顶面钢网/阻焊 MACRO 朝向与铜层 AM rot=-angle 不一致：仅顶面 tech
+        // CCW 烘焙后闪 0°（SOT89 PMT/SMT）；铜层与底面 tech 仍 -angle。
+        const lidNow = Number(p.layer);
+        const allegroBake =
+          exportProfile.vendor === "allegro" &&
+          Math.abs(normAngle % 360) > 0.05 &&
+          (lidNow === PASTE_LAYER_TOP || lidNow === MASK_LAYER_TOP);
+        let flashPts = ptsMm;
+        if (allegroBake) {
+          flashPts = ptsMm.map((q) => ({
+            x: q.x * cos - q.y * sin,
+            y: q.x * sin + q.y * cos,
+          }));
+          rotDeg = 0;
+        }
+        // Allegro 比对器常丢/偏 AMFreePoly：顶面钢网 FreePoly 一律 G36（含 SOT89 / 热焊盘）。
         const techAsG36 =
           exportProfile.vendor === "allegro" &&
-          Boolean((p as { syntheticPaste?: boolean }).syntheticPaste);
+          (lidNow === PASTE_LAYER_TOP ||
+            lidNow === PASTE_LAYER_BOTTOM ||
+            Boolean((p as { syntheticPaste?: boolean }).syntheticPaste));
         if (
           typeof flashFreePoly === "function" &&
-          ptsMm.length >= 3 &&
+          flashPts.length >= 3 &&
           !techAsG36
         ) {
-          flashFreePoly.call(img, dbuMm(p.x), dbuMm(p.y), ptsMm, rotDeg, clear);
+          flashFreePoly.call(img, dbuMm(p.x), dbuMm(p.y), flashPts, rotDeg, clear);
           return;
         }
         if (!clear) {
-          const xs = mergedPts.map((q) => p.x + q.x * cos + q.y * sin);
-          const ys = mergedPts.map((q) => p.y - q.x * sin + q.y * cos);
-          fillPolyPoints(img, xs, ys);
+          if (allegroBake) {
+            const xs = flashPts.map((q) => p.x + q.x * MM_TO_DBU);
+            const ys = flashPts.map((q) => p.y + q.y * MM_TO_DBU);
+            fillPolyPoints(img, xs, ys);
+          } else {
+            const xs = mergedPts.map((q) => p.x + q.x * cos + q.y * sin);
+            const ys = mergedPts.map((q) => p.y - q.x * sin + q.y * cos);
+            fillPolyPoints(img, xs, ys);
+          }
         }
         return;
       }
@@ -1694,7 +1699,12 @@ function projectToGerbvLayers(
           dbuMm(fw),
           dbuMm(fh),
           dbuMm(rr),
-          isMaskLayer ? { kicadMask: true } : undefined,
+          {
+            ...(isMaskLayer ? { kicadMask: true } : {}),
+            ...(exportProfile.vendor === "altium"
+              ? { altiumRoundRect: true }
+              : {}),
+          },
           clear,
         );
       } else if (isRect) {
@@ -1723,7 +1733,12 @@ function projectToGerbvLayers(
         dbuMm(p.w),
         dbuMm(p.h),
         dbuMm(Math.max(0, Number(p.radius) || 0)),
-        { rotationDeg: rotGerber },
+        {
+          rotationDeg: rotGerber,
+          ...(exportProfile.vendor === "altium"
+            ? { altiumRoundRect: true }
+            : {}),
+        },
         clear,
       );
       return;

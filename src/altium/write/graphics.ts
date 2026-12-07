@@ -66,13 +66,13 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
   for (const arc of src.arcs) {
     const layerId = mapAltiumLayerId(arc.altiumLayer, copper);
     if (layerId == null || !(arc.radiusMm > 0)) continue;
-    // AD002：顶铜上 0.0254 mm 整圆在金标铜 Gerber 里没有（安装孔装饰弧，
-    // 金标只留焊盘闪点 + 铺铜岛）。画上去会在孔径外圈多出 ~0.16 mm² 环。
+    // AD002/AD003：铜层装饰整圆（安装孔/MIRE 环）金标铜 Gerber 不画，只留焊盘闪点
+    // + 铺铜孔。AD002 宽 0.0254；AD003 MIRE r=0.5 宽 0.1 → 每角 ~0.32 mm²。
     if (
       arc.fullCircle &&
       isAltiumCopperLayer(arc.altiumLayer) &&
       arc.widthMm > 0 &&
-      arc.widthMm <= 0.0254 + 1e-6
+      arc.widthMm <= 0.1 + 1e-6
     ) {
       continue;
     }

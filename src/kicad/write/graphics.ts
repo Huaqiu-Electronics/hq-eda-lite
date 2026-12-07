@@ -20,7 +20,8 @@ const SOURCE_CIRCLE = 4;
  * 粗线栅格对走向敏感；作者点序若相反会在 2540DPI 出 1px 外缘竖条（094 B Silk）。
  * 含弧或非轴对齐则原样返回。
  */
-function strokeRingPts<T extends { xMm: number; yMm: number; isArc?: boolean }>(
+/** 轴对齐四边形 → TL→TR→BR→BL（Y-up），对齐 KiCad PlotRect。 */
+export function strokeRingPts<T extends { xMm: number; yMm: number; isArc?: boolean }>(
   pts: T[],
 ): T[] {
   if (pts.length !== 4 || pts.some((p) => p.isArc)) return pts;
@@ -288,10 +289,12 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
     const parent = poly.ownerRef
       ? (parentByRef.get(poly.ownerRef) ?? "0")
       : "0";
-    // 仅丝印闭合描边用规范角序（094）；锡膏/阻焊/铜保持作者点序（011 B Paste）。
-    const ring = /silk/i.test(poly.layer)
-      ? strokeRingPts(poly.pts)
-      : poly.pts;
+    // 丝印 AA 框（094）与锡膏 `fp_rect`/`gr_rect`（040）用 PlotRect 角序；
+    // 锡膏 `fp_poly` 保持作者点序（011 为 BR→TR→TL→BL，勿强制）。
+    const ring =
+      /silk/i.test(poly.layer) || (/paste/i.test(poly.layer) && poly.fromRect)
+        ? strokeRingPts(poly.pts)
+        : poly.pts;
     const pattern = strokePatternMm(
       poly.strokeType,
       widthMm,
@@ -401,12 +404,13 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
     // 与 V5 KicadGfxWrite 对齐：丢掉首尾空行；多行拆成多条 label；
     // 行距 = height * 1.68 * 0.9583；Y 翻转后 ox = x - along*sinA。
     const lines = display.split("\n");
-    // gr_text 丢掉首尾空行（072/jetson 的首尾 `\n` 不能多占一行距）。
+    // gr_text：去掉首空行；尾部只剥一个空行（存储用 `\n`）。
+    // `Channel 7\n\n` 须保留一行空行，否则 middle 锚点少半个 pitch（032）。
     // 文本框保留首空行：002 `${TITLE}\n${REVISION}` 在标题为空时修订号仍在第二行。
     if (!text.isTextBox) {
       while (lines.length && lines[0] === "") lines.shift();
     }
-    while (lines.length && lines[lines.length - 1] === "") lines.pop();
+    if (lines.length && lines[lines.length - 1] === "") lines.pop();
     if (!lines.length) continue;
 
     const heightMm = text.heightMm > 0 ? text.heightMm : 1;

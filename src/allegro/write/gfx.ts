@@ -30,7 +30,16 @@ function usageRaw(gfx: AllegroGfx): string {
 
 function layersOf(gfx: AllegroGfx): number[] {
   const use = gfx.use || "silk";
-  if (use === "keepout") return [];
+  // 金标 PLACE 含 PACKAGE KEEPIN 填充；描边 keepout 仍不进胶片。
+  if (use === "keepout") {
+    if (gfx.filled && gfx.closed && gfx.placeWith) {
+      const place = gfx.onBottom ? LayerType.PlacementBottom : LayerType.PlacementTop;
+      const lids = [place];
+      if (gfx.placeWith === "side+all") lids.push(LayerType.PlacementAll);
+      return lids;
+    }
+    return [];
+  }
   // 旧装配外形仍不进 AST；新几何带 placeWith 才写。
   if (use === "assembly" && !gfx.placeWith) return [];
   if (gfx.placeWith === "all3") {
@@ -87,9 +96,9 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
   const placeTop = LayerType.PlacementTop;
   const placeBot = LayerType.PlacementBottom;
   const placeAll = LayerType.PlacementAll;
-  // 金标 PLACE 对闭合丝印外形用 G36 填充，SST/SSB 仍描边。
+  // 金标 PLACE 对闭合丝印/装配外形用 G36 填充；SST/SSB/AST 仍描边。
   const fillPlace =
-    use === "silk" &&
+    (use === "silk" || use === "assembly") &&
     !!gfx.closed &&
     !!gfx.placeWith &&
     gfx.pts.length >= 3 &&
@@ -283,11 +292,50 @@ function writeTexts(ctx: WriteCtx): void {
   }
 }
 
+/** 金标 FAB MACRO11/10：描边圆（线宽 6 mil），非实心闪。 */
+const kFabViaDiamMm = 0.01985 * 2 * 25.4;
+const kFabMhDiamMm = 0.04 * 2 * 25.4;
+const kFabDrillStrokeMm = 0.006 * 25.4;
+
+function writeFabDrillFlash(ctx: WriteCtx, xMm: number, yMm: number, diamMm: number): void {
+  const pathId = ctx.edit.nextId("graphic_path", TableId.GraphicPath);
+  ctx.edit.table("graphic_path").add({
+    id: pathId,
+    layer_id: "6000",
+    source_shape_type: "4",
+    usage_raw: "ALLEGRO_FAB_NCDRILL",
+    origin_x_mm: String(mmToStore(xMm)),
+    origin_y_mm: String(mmToStore(yMm)),
+    width_mm: String(mmToStore(diamMm)),
+    height_mm: String(mmToStore(diamMm)),
+    line_width_mm: String(mmToStore(kFabDrillStrokeMm)),
+    is_closed: "1",
+  });
+  ctx.edit.addNode(pathId);
+  ctx.stats.lineWritten++;
+}
+
+function writeFabNcLegend(ctx: WriteCtx): void {
+  const seen = new Set<string>();
+  const add = (xMm: number, yMm: number, diamMm: number) => {
+    const key = `${xMm.toFixed(3)},${yMm.toFixed(3)}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    writeFabDrillFlash(ctx, xMm, yMm, diamMm);
+  };
+  for (const via of ctx.src.vias) add(via.xMm, via.yMm, kFabViaDiamMm);
+  for (const comp of ctx.src.comps) {
+    if (!/^MH\d*$/i.test(String(comp.refdes || ""))) continue;
+    add(comp.xMm, comp.yMm, kFabMhDiamMm);
+  }
+}
+
 export function writeGfx(ctx: WriteCtx): void {
   for (const gfx of ctx.src.gfx) {
     if ((gfx.use || "silk") === "keepout") continue;
     if (gfx.filled) writeFilled(ctx, gfx);
     else writeStroked(ctx, gfx);
   }
+  writeFabNcLegend(ctx);
   writeTexts(ctx);
 }

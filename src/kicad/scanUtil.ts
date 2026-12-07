@@ -513,9 +513,10 @@ export function roundedRectStrokePts(
   const top = Math.max(y1, y2);
   const w = right - left;
   const h = top - bottom;
-  if (!(w > 1e-12) || !(h > 1e-12)) return [];
   let r = Math.max(0, Number(radiusMm) || 0);
-  if (!(r > 1e-12)) {
+  // 退化矩形（零宽/零高）仍出四点：025 等板用 start.y==end.y 的 gr_rect 当丝印线段；
+  // 早退空数组会整段丢失（V5 parseRectLocal 同样保留四点）。
+  if (!(r > 1e-12) || !(w > 1e-12) || !(h > 1e-12)) {
     // 直角框保持 start→end 绕向（041：收成 left/top 起笔会与 KiCad 相反，
     // 2540 DPI 下填充矩形整圈差 1px → F/B Mask≈0.61、Edge≈0.47）。
     return [

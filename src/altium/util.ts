@@ -19,6 +19,28 @@ export function auToMmFromDouble(au: number): number {
   return snapGerberMm((au / 10000.0) * 0.0254);
 }
 
+/**
+ * Altium Gerber half-to-even 0.001 mil（仅 AU≡5 mod 10）。
+ * 全量套到铺铜会毁掉短弦/圆角上的半 mil 顶点（AD003 F.Cu）；只对长轴对齐边用。
+ */
+export function altiumAuBankersMil001(au: number): number {
+  if (!Number.isFinite(au)) return au;
+  const nearest = Math.round(au);
+  if (Math.abs(au - nearest) >= 1e-6 || Math.abs(nearest % 10) !== 5) return au;
+  const milThou = nearest / 10;
+  const flo = Math.floor(milThou);
+  const frac = milThou - flo;
+  let rounded: number;
+  if (frac < 0.5) rounded = flo;
+  else if (frac > 0.5) rounded = flo + 1;
+  else rounded = flo % 2 === 0 ? flo : flo + 1;
+  return rounded * 10;
+}
+
+export function altiumAuToMmPour(au: number): number {
+  return (altiumAuBankersMil001(au) / 10000.0) * 0.0254;
+}
+
 export function rd16(buf: Buffer, off: number): number {
   return buf.readUInt16LE(off);
 }

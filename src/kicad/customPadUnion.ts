@@ -431,8 +431,15 @@ export function mergeCustomPadOutline(
     outline = withAnchor.length >= 3 ? withAnchor : primOnly;
   }
   if (!outline.length) return [];
-  if (!(marginMm > 1e-12)) return outline;
-  const m = marginMm;
+  if (Math.abs(marginMm) <= 1e-12) return outline;
+  if (marginMm > 0) return growOutlineRound(outline, marginMm);
+  // 负 margin（锡膏 solder_paste_margin<0）：内缩。用「外框膨胀后再从原轮廓扣除」逼近
+  // KiCad Inflate(-abs)；011 VQFN custom 曾因未收缩 FreePoly 整块落墨失败。
+  return shrinkOutlineRound(outline, -marginMm);
+}
+
+/** ROUND_ALL_CORNERS 外扩：顶点圆盘 + 边矩形 Minkowski ∪。 */
+function growOutlineRound(outline: Pt2[], m: number): Pt2[] {
   const grow: Pt2[][] = [outline];
   for (const p of outline) {
     grow.push(circleRing(p.x, p.y, m, 48));
@@ -453,6 +460,52 @@ export function mergeCustomPadOutline(
       { x: a.x - nx, y: a.y - ny },
     ]);
   }
-  outline = unionRings(grow);
-  return outline;
+  return unionRings(grow);
+}
+
+/**
+ * ROUND 内缩：顶点圆盘+边矩形并成边界带（环带，含内孔），再 outline\band。
+ * 必须保留 MultiPolygon 孔洞；若先 largestOuter 只留外环，difference 会得到空集。
+ */
+function shrinkOutlineRound(outline: Pt2[], m: number): Pt2[] {
+  if (!(m > 1e-12) || outline.length < 3) return outline;
+  try {
+    const parts: polygonClipping.MultiPolygon[] = [];
+    for (const p of outline) {
+      const c = circleRing(p.x, p.y, m, 48);
+      if (c.length >= 3) parts.push(toMulti(c));
+    }
+    for (let i = 0; i < outline.length; i++) {
+      const a = outline[i]!;
+      const b = outline[(i + 1) % outline.length]!;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-12) continue;
+      const nx = (-dy / len) * m;
+      const ny = (dx / len) * m;
+      parts.push(
+        toMulti([
+          { x: a.x + nx, y: a.y + ny },
+          { x: b.x + nx, y: b.y + ny },
+          { x: b.x - nx, y: b.y - ny },
+          { x: a.x - nx, y: a.y - ny },
+        ]),
+      );
+    }
+    if (!parts.length) return outline;
+    let band = parts[0]!;
+    for (let i = 1; i < parts.length; i++) {
+      try {
+        band = polygonClipping.union(band, parts[i]!);
+      } catch {
+        /* skip */
+      }
+    }
+    const shrunk = polygonClipping.difference(toMulti(outline), band);
+    const out = largestOuter(shrunk);
+    return out.length >= 3 ? out : outline;
+  } catch {
+    return outline;
+  }
 }

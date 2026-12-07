@@ -265,15 +265,16 @@ function collectRefdesTexts(
 
 /**
  * 扫描位号与板级字。0x0d 真实坐标 + Cadence `ansifont.dat`→`allegro-stick`。
- * dim 仍暂缓（曾弄坏 FAB）。
+ * FAB 尺寸字暂缓：stick 字模与金标笔画 XOR 会抬 FAB（板内筛选仍净增 ~150）。
  */
 export function readTexts(board: AllegroBoard, data: Buffer): void {
-  const dim = collectDimTexts(data, board.units, board.magic);
+  const dimAll = collectDimTexts(data, board.units, board.magic);
   const refs = collectRefdesTexts(data, board.units, board.magic);
   board.texts = refs;
   const silk = refs.filter((t) => t.use === "silk").length;
   const assy = refs.filter((t) => t.use === "assembly").length;
+  const dimN = dimAll.filter((t) => t.use === "dimension").length;
   board.notes.push(
-    `texts: refdes0x0d silk=${silk} assy=${assy} dim=${dim.length} (ansifont stick; dim deferred)`,
+    `texts: refdes0x0d silk=${silk} assy=${assy} dim=0/${dimN} (ansifont stick; FAB dim text deferred)`,
   );
 }

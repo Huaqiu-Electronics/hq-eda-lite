@@ -10,6 +10,7 @@ import { isKicadPcbFile, mergeKicadPro, resolveKicadPair } from "./pro";
 import { loadKicadBoardFile } from "./scan";
 import { buildEmptyHqpcbx } from "./skeleton";
 import type { ImportStats } from "./types";
+import { strokeRingPts } from "./write/graphics";
 import { pushKicadToBoard } from "./write/push";
 
 export type ConvertOpts = {
@@ -38,6 +39,13 @@ export function convertKicadPcbToHqpcbx(options: ConvertOpts): ImportStats {
   if (pair.proPath) mergeKicadPro(pair.proPath, board);
   applyPadRules(board, pair.pcbPath);
   flipKicadBoardYToHq(board);
+  // 锡膏 fp_rect/gr_rect：Y 翻转后绕向与 KiCad PlotRect 相反（040）；
+  // 在此统一成 TL→TR→BR→BL，描边与 G36 共用。勿动 fp_poly（011）。
+  for (const poly of board.polys) {
+    if (poly.fromRect && /paste/i.test(poly.layer)) {
+      poly.pts = strokeRingPts(poly.pts);
+    }
+  }
 
   const skeleton = buildEmptyHqpcbx(board.copperCount);
   const edit = new BoardEdit(skeleton);
