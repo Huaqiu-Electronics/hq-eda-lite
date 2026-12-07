@@ -22,11 +22,18 @@ function ruleExpandMm(rules: AltiumRule[], kind: string, preferName: string): nu
 
 /**
  * Pad-level expansion.
- * Sentinel **-1** = follow board Rules6；其它值（含很大的负值）为手动外扩
- * （AD001 测试点 pasteExp≈−padSize → 无锡膏）。
+ * `fromRule` 跟 Rules6。手动值原样返回，含 0 与正好 −1 mm
+ * （AD002 基准点/测试点 paste −1 → 开窗尺寸≤0，无锡膏；
+ * AD001 测试点 pasteExp≈−padSize 同样无锡膏）。
  */
-function padExpandMm(padValue: number, rules: AltiumRule[], kind: string, preferName: string): number {
-  if (Math.abs(padValue + 1) > 1e-9) return padValue;
+function padExpandMm(
+  fromRule: boolean,
+  padValue: number,
+  rules: AltiumRule[],
+  kind: string,
+  preferName: string,
+): number {
+  if (!fromRule) return padValue;
   return ruleExpandMm(rules, kind, preferName);
 }
 
@@ -40,7 +47,7 @@ function stackKey(pad: AltiumPad): string {
         : "rect";
   const side = pad.altiumLayer === 32 ? "b" : "t";
   // _ru0 = Pads6 无 APAD6 块，导出勿按「未用内层」丢 mid flash；_ru1 = 启用 Remove Unused。
-  return `ad_${shapeTag}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_t${pad.sizeTopXMm.toFixed(3)}x${pad.sizeTopYMm.toFixed(3)}_i${pad.sizeMidXMm.toFixed(3)}x${pad.sizeMidYMm.toFixed(3)}_b${pad.sizeBotXMm.toFixed(3)}x${pad.sizeBotYMm.toFixed(3)}_st${pad.shapeTop}sm${pad.shapeMid}sb${pad.shapeBot}_r${pad.cornerRMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_s${pad.slotLenMm.toFixed(4)}_m${pad.solderExpMm.toFixed(4)}_p${pad.pasteExpMm.toFixed(4)}_${side}${pad.thruHole ? 1 : 0}_h${pad.holeOnlyPad ? 1 : 0}_ru${pad.removeUnusedPadShapes ? 1 : 0}`;
+  return `ad_${shapeTag}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_t${pad.sizeTopXMm.toFixed(3)}x${pad.sizeTopYMm.toFixed(3)}_i${pad.sizeMidXMm.toFixed(3)}x${pad.sizeMidYMm.toFixed(3)}_b${pad.sizeBotXMm.toFixed(3)}x${pad.sizeBotYMm.toFixed(3)}_st${pad.shapeTop}sm${pad.shapeMid}sb${pad.shapeBot}_r${pad.cornerRMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_s${pad.slotLenMm.toFixed(4)}_m${pad.solderExpMm.toFixed(4)}${pad.solderFromRule ? "r" : "m"}_p${pad.pasteExpMm.toFixed(4)}${pad.pasteFromRule ? "r" : "m"}_${side}${pad.thruHole ? 1 : 0}_h${pad.holeOnlyPad ? 1 : 0}_tn${pad.tentSolder ? 1 : 0}_ru${pad.removeUnusedPadShapes ? 1 : 0}`;
 }
 
 function padGeomTypes(pad: AltiumPad): {
@@ -98,15 +105,18 @@ function appendPadGeom(
   const sx = sizeOverride?.x ?? pad.sizeXMm;
   const sy = sizeOverride?.y ?? pad.sizeYMm;
   const shape = shapeOverride ?? pad.shapeTop;
-  const flags = shapeFlagsFor(shape, sx, sy);
+  const flags = shapeFlagsFor(shape, sx, sy, {
+    smdRoundRect: pad.removeUnusedPadShapes && !pad.thruHole && pad.drillMm <= 1e-6,
+  });
   // 按层 shape：Top/Bot 常为矩形方焊盘(R)，Mid 常为 ROUND→圆(C)（AD001 金标）。
+  // SMD+APAD6 ROUND 不等边 → roundrect；通孔/无 APAD6 → oval。
   const sized: AltiumPad = {
     ...pad,
     sizeXMm: sx,
     sizeYMm: sy,
     isCircle: flags.isCircle,
     isOval: flags.isOval,
-    cornerRMm: flags.isCircle || flags.isOval ? 0 : pad.cornerRMm,
+    cornerRMm: flags.cornerRMm > 1e-9 ? flags.cornerRMm : pad.cornerRMm,
   };
   const { gtype, shapeClass, cornerR } = padGeomTypes(sized);
   const w = mmToStore(Math.max(0, sx + 2 * expandMm));
@@ -195,6 +205,7 @@ function ensureStack(
   const maskScopeTop = "Solder_Top";
   const maskScopeBot = "Solder_Bottom";
   let maskExp = padExpandMm(
+    pad.solderFromRule,
     pad.solderExpMm,
     ctx.src.rules,
     "SOLDERMASKEXPANSION",
@@ -206,6 +217,7 @@ function ensureStack(
     maskExp = Math.max(maskExp, 0.1016);
   }
   const pasteExp = padExpandMm(
+    pad.pasteFromRule,
     pad.pasteExpMm,
     ctx.src.rules,
     "PASTEMASKEXPANSION",
@@ -228,16 +240,20 @@ function ensureStack(
   // Thru-hole pads get mask but not paste — matches KiCad wantsPaste(layers).
   // pasteExp 很负（如 −padSize）→ 无锡膏开窗（测试点 PP*）。
   if (onBottom) {
-    appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, maskExp, botMask);
+    if (!pad.tentSolder) {
+      appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, maskExp, botMask);
+    }
     if (!pad.thruHole && !pad.holeOnlyPad && pasteAlive) {
       appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskBottom, "Paste_Bottom", pasteExp, pasteSize);
     }
   } else {
-    appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskTop, maskScopeTop, maskExp, topMask);
+    if (!pad.tentSolder) {
+      appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskTop, maskScopeTop, maskExp, topMask);
+    }
     if (!pad.thruHole && !pad.holeOnlyPad && pasteAlive) {
       appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskTop, "Paste_Top", pasteExp, pasteSize);
     }
-    if (pad.thruHole) {
+    if (pad.thruHole && !pad.tentSolder) {
       appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, maskExp, botMask);
     }
   }

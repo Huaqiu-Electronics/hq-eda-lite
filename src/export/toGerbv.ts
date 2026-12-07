@@ -2736,14 +2736,19 @@ function projectToGerbvLayers(
       fontFamily: String(row.font_family || ""),
       preferStroke: !isAltiumLabel,
     });
-    // Altium Stroke 单行 bottom→baseline（避 Hershey descent 抬高）。
+    // Altium Stroke 单行无框 bottom→baseline（避 Hershey descent 抬高）。
+    // 有文本框时保持 bottom：金标路径相对锚点内缩 sw（AD003 CURRENT）。
     // TrueType 保持 bottom（opentype altium：单行=baseline；多行=末行单元格底）。
     const multiline = /\r?\n/.test(text);
+    const boxWMmEarly = mm(cellNum(row, "box_width_mm"));
+    const boxHMmEarly = mm(cellNum(row, "box_height_mm"));
+    const hasTextBox = boxWMmEarly > 0 || boxHMmEarly > 0;
     if (
       isAltiumLabel &&
       !wantTtf &&
       valign === "bottom" &&
-      !multiline
+      !multiline &&
+      !hasTextBox
     ) {
       valign = "baseline";
     }
@@ -2938,30 +2943,10 @@ function projectToGerbvLayers(
     }
   }
 
-  // KiCad subtractmaskfromsilk：用阻焊开窗在丝印上 %LPC*%（complex=yes；jetson/video=no）。
-  if (subtractMaskFromSilk(kicadPlot)) {
-    for (const row of proj.rows("component_pin")) {
-      const { pads, owner } = pins.projectPin(row);
-      if (owner && Number(owner.placed_flag) === 0) continue;
-      const copperRoundRect = pads.find(
-        (c) =>
-          (c.shape === "roundrect" || c.shape === "rounded_rectangle") &&
-          copperOrder.includes(normalizeCopperLayerId(c.layer)) &&
-          Number(c.radius) >= 0,
-      );
-      const cleared = new Set<number>();
-      for (const p of pads) {
-        const lid = Number(p.layer);
-        let silkLid = -1;
-        if (lid === MASK_LAYER_TOP) silkLid = SILK_LAYER_TOP;
-        else if (lid === MASK_LAYER_BOTTOM) silkLid = SILK_LAYER_BOTTOM;
-        else continue;
-        if (cleared.has(silkLid) || !images.has(silkLid)) continue;
-        cleared.add(silkLid);
-        flashPadOntoImage(ensure(silkLid), p, true, copperRoundRect, maskAsPoly);
-      }
-    }
-  }
+  // KiCad `subtractmaskfromsilk` 在光绘时裁剪丝印几何；金标 Gerber 通常没有
+  // 阻焊焊盘 %LPC*%（024 REF D03=0）。旧实现把阻焊焊盘 CLEAR 到丝印，024
+  // B/F Silk 反而多出约 0.4 / 4.9 mm²，故不再 flash。完整裁剪待对齐 KiCad。
+  void subtractMaskFromSilk(kicadPlot);
 
   // Allegro TOP_SOLDERPAD：Dark 场 + Clear PIN（Cadence 负片胶片；≠ Pastemask）。
   // 金标样板 02 场为板框 ±2.54 mm（-2.54…162.56）。

@@ -516,11 +516,13 @@ export function roundedRectStrokePts(
   if (!(w > 1e-12) || !(h > 1e-12)) return [];
   let r = Math.max(0, Number(radiusMm) || 0);
   if (!(r > 1e-12)) {
+    // 直角框保持 start→end 绕向（041：收成 left/top 起笔会与 KiCad 相反，
+    // 2540 DPI 下填充矩形整圈差 1px → F/B Mask≈0.61、Edge≈0.47）。
     return [
-      emptyPt(left, top),
-      emptyPt(right, top),
-      emptyPt(right, bottom),
-      emptyPt(left, bottom),
+      emptyPt(x1, y1),
+      emptyPt(x2, y1),
+      emptyPt(x2, y2),
+      emptyPt(x1, y2),
     ];
   }
   r = Math.min(r, w * 0.5, h * 0.5);

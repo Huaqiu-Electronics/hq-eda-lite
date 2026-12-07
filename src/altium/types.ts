@@ -72,12 +72,24 @@ export interface AltiumPad {
   holeOffsetXMm: number;
   holeOffsetYMm: number;
   angleDeg: number;
+  /**
+   * 阻焊外扩（mm）。`solderFromRule` 为真时忽略本值，跟 Rules6。
+   * 手动模式可以正好是 −1（AD002 测试点/基准点），不能再拿 −1 当规则哨兵。
+   */
   solderExpMm: number;
+  solderFromRule: boolean;
+  /** 锡膏外扩（mm）。语义同 `solderExpMm` / `pasteFromRule`。 */
   pasteExpMm: number;
+  pasteFromRule: boolean;
   altiumLayer: number;
   compIndex: number;
   netName: string;
   thruHole: boolean;
+  /**
+   * Pads6 body[1] bit 0x20：阻焊盖油，焊盘本身不开窗（AD002 SJ0805）。
+   * 同层 Fill 仍画开窗；锡膏不受影响。
+   */
+  tentSolder: boolean;
   isCircle: boolean;
   /** Pads6 ROUND 且宽高不等 → 胶囊/obround（金标常 %ADD…O,%） */
   isOval: boolean;
@@ -99,24 +111,42 @@ export interface AltiumPad {
   removeUnusedPadShapes: boolean;
 }
 
-/** Map Pads6 shape byte + size → circle/oval flags for one layer. */
+/**
+ * Map Pads6 shape byte + size → circle/oval/roundrect flags for one layer.
+ * `smdRoundRect`: APAD6 且无钻孔的 ROUND 不等边 → 金标 RoundedRectangle（r=短边/4）。
+ * 通孔 ROUND 不等边即使有 APAD6 仍是胶囊 O（AD003 J200 Z*）。
+ */
 export function shapeFlagsFor(
   shape: number,
   sizeXMm: number,
   sizeYMm: number,
-): { isCircle: boolean; isOval: boolean } {
+  opts?: { smdRoundRect?: boolean },
+): { isCircle: boolean; isOval: boolean; cornerRMm: number } {
   if (shape === 1) {
-    if (Math.abs(sizeXMm - sizeYMm) < 1e-4) return { isCircle: true, isOval: false };
-    return { isCircle: false, isOval: true };
+    if (Math.abs(sizeXMm - sizeYMm) < 1e-4) {
+      return { isCircle: true, isOval: false, cornerRMm: 0 };
+    }
+    // SMD+APAD6：RoundedRectangle，CornerRadius=短边/4（AD003 SOT 1.2×0.6→0.15）。
+    // 其余 ROUND 不等边：%ADD…O,% 胶囊（EQFP / 通孔安装孔）。
+    if (opts?.smdRoundRect) {
+      return {
+        isCircle: false,
+        isOval: false,
+        cornerRMm: 0.25 * Math.min(sizeXMm, sizeYMm),
+      };
+    }
+    return { isCircle: false, isOval: true, cornerRMm: 0 };
   }
-  return { isCircle: false, isOval: false };
+  return { isCircle: false, isOval: false, cornerRMm: 0 };
 }
 
 export function applyRoundShape(pad: AltiumPad): void {
-  const flags = shapeFlagsFor(1, pad.sizeXMm, pad.sizeYMm);
+  const flags = shapeFlagsFor(1, pad.sizeXMm, pad.sizeYMm, {
+    smdRoundRect: pad.removeUnusedPadShapes && !pad.thruHole && pad.drillMm <= 1e-6,
+  });
   pad.isCircle = flags.isCircle;
   pad.isOval = flags.isOval;
-  pad.cornerRMm = 0;
+  pad.cornerRMm = flags.cornerRMm;
 }
 
 export interface AltiumArc {

@@ -226,10 +226,13 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
       holeOffsetYMm: 0,
       angleDeg: 0,
       solderExpMm: -1,
+      solderFromRule: true,
       pasteExpMm: -1,
+      pasteFromRule: true,
       compIndex: -1,
       netName: "",
       thruHole: false,
+      tentSolder: (body[1]! & 0x20) !== 0,
       isCircle: false,
       isOval: false,
       cornerRMm: 0,
@@ -250,12 +253,21 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
       const maskMan = auToMm(rdI32(body, 90));
       const pasteMode = body.length > 101 ? body[101]! : 0;
       const maskMode = body.length > 102 ? body[102]! : 0;
-      // mode=2 手动（含 0 / 负值）；其余跟规则（sentinel -1）。
-      if (pasteMode === 2) pad.pasteExpMm = pasteMan;
-      else if (Math.abs(pasteMan) > 1e-9 && pasteMode !== 1) pad.pasteExpMm = pasteMan;
-      if (maskMode === 2) pad.solderExpMm = maskMan;
-      else if (Math.abs(maskMan) > 1e-9 && maskMode !== 1 && maskMode !== 0) {
+      // mode=2 手动（含 0 与正好 −1 mm）。跟规则只看 mode，不再用 −1 当哨兵：
+      // AD002 基准点/测试点 paste 手动 −1 mm，垫尺寸 1 mm → 无锡膏。
+      if (pasteMode === 2) {
+        pad.pasteExpMm = pasteMan;
+        pad.pasteFromRule = false;
+      } else if (Math.abs(pasteMan) > 1e-9 && pasteMode !== 1) {
+        pad.pasteExpMm = pasteMan;
+        pad.pasteFromRule = false;
+      }
+      if (maskMode === 2) {
         pad.solderExpMm = maskMan;
+        pad.solderFromRule = false;
+      } else if (Math.abs(maskMan) > 1e-9 && maskMode !== 1 && maskMode !== 0) {
+        pad.solderExpMm = maskMan;
+        pad.solderFromRule = false;
       }
     }
     pad.thruHole = pad.altiumLayer === kLayerMulti || pad.drillMm > 1e-6;

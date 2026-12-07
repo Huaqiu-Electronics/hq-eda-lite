@@ -181,12 +181,27 @@ function isFpGfxLayer(layer: string): boolean {
   );
 }
 
+/**
+ * 板级 `gr_text` / `gr_text_box` 正文：跳过可选裸原子 `locked`
+ * （024：`(gr_text locked "JLCJLCJLCJLC" …)`，否则会把 "locked" 当字画出来）。
+ */
+function grTextPayload(node: KicadNode): string {
+  for (let i = 1; i < node.kids.length; i++) {
+    const kid = node.kids[i]!;
+    if (kid.isList) break;
+    const a = kid.atom;
+    if (a.toLowerCase() === "locked") continue;
+    return a;
+  }
+  return "";
+}
+
 function parseTextNode(
   node: KicadNode,
   ownerRef: string,
   isDesignator: boolean,
 ): KicadText | null {
-  // (gr_text "…" (at …) (layer …) (effects (font (size h w) (thickness t)) (justify …)))
+  // (gr_text [locked] "…" (at …) (layer …) (effects (font (size h w) (thickness t)) (justify …)))
   // (fp_text reference|value|user "…" …)
   if (isTextHidden(node)) return null;
   let text = "";
@@ -198,7 +213,7 @@ function parseTextNode(
     isDesignator = role === "reference";
     isValue = role === "value";
   } else if (kind === "gr_text" || kind === "gr_text_box") {
-    text = atomAt(node, 1);
+    text = grTextPayload(node);
   } else if (kind === "property") {
     text = atomAt(node, 2);
     const key = atomAt(node, 1);

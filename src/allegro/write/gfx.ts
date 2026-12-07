@@ -83,7 +83,24 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
     minY = Math.min(minY, pt.yMm);
     maxY = Math.max(maxY, pt.yMm);
   }
+  const use = gfx.use || "silk";
+  const placeTop = LayerType.PlacementTop;
+  const placeBot = LayerType.PlacementBottom;
+  const placeAll = LayerType.PlacementAll;
+  // 金标 PLACE 对闭合丝印外形用 G36 填充，SST/SSB 仍描边。
+  const fillPlace =
+    use === "silk" &&
+    !!gfx.closed &&
+    !!gfx.placeWith &&
+    gfx.pts.length >= 3 &&
+    maxX - minX > 0.4 &&
+    maxY - minY > 0.4;
   for (const lid of lids) {
+    const onPlace = lid === placeTop || lid === placeBot || lid === placeAll;
+    if (fillPlace && onPlace) {
+      writeFilledOn(ctx, { ...gfx, use: "placement", filled: true }, lid);
+      continue;
+    }
     const pathId = ctx.edit.nextId("graphic_path", TableId.GraphicPath);
     ctx.edit.table("graphic_path").add({
       id: pathId,
