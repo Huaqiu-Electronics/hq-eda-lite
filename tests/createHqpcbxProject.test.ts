@@ -86,12 +86,15 @@ test("create writes a dictionary project and keeps later saves on the same file"
       rtreeCount?: number;
       componentCount?: number;
       netCount?: number;
-      session?: { id?: string; board?: string };
+      readonly?: boolean;
+      session?: { id?: string; board?: string; readonly?: boolean };
     };
     assert.equal(res.status, 200, JSON.stringify(body));
     assert.equal(body.message, CREATE_PROJECT_OK);
     assert.equal(body.path, file);
     assert.equal(body.session?.board, file);
+    assert.equal(body.readonly, false);
+    assert.equal(body.session?.readonly, false);
     assert.equal(body.layerCount, 4);
     assert.equal(body.unit, "mil");
     assert.equal(body.componentCount, 2);

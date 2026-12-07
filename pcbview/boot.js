@@ -389,7 +389,7 @@ async function main() {
   const cfg = window.__PCBVIEW__ || {}
   let sceneUrl = cfg.sceneUrl || './stream.ndjson.gz'
   const title = cfg.title || 'PCBView'
-  const readonly = cfg.readonly !== false
+  let readonly = cfg.readonly === true
   document.title = title
   const titleEl = $('#pcb-title')
   if (titleEl) titleEl.textContent = title
@@ -2083,7 +2083,13 @@ async function main() {
         const session = viewUrl.searchParams.get('session') || ''
         cfg.sceneUrl = '/api/pcb/scene?session=' + encodeURIComponent(session)
         cfg.session = session
-        cfg.readonly = body.session.readonly === true || viewUrl.searchParams.get('readonly') === '1'
+        readonly = body.session.readonly === true || viewUrl.searchParams.get('readonly') === '1'
+        cfg.readonly = readonly
+        if (roEl) {
+          roEl.style.display = readonly ? '' : 'none'
+          if (readonly) roEl.textContent = isEn ? 'Read-only' : '只读'
+        }
+        if (rulerBtn) rulerBtn.style.display = readonly ? 'none' : ''
         cfg.title = file.name
         sceneUrl = cfg.sceneUrl
         window.__PCBVIEW__ = cfg

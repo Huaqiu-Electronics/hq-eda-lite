@@ -52,6 +52,7 @@ import {
   editBoard,
   isBoardReadonly,
   readonlySaveMessage,
+  resolveProjectSavePath,
   saveAsFileName,
   boardError,
   safeRealpath,
@@ -568,7 +569,7 @@ class LiteServer {
       try {
         const requestedId = body.id ?? body.sessionId;
         session = this.sessions.create(created.path, {
-          readonly: false,
+          readonly: this.wantsReadonly(body.readonly),
           id: typeof requestedId === "string" ? requestedId : undefined,
         });
       } catch (error) {
@@ -588,6 +589,7 @@ class LiteServer {
       path: created.path,
       name: created.name,
       directory: created.directory,
+      readonly: session ? session.readonly === true : false,
       layerCount: created.layerCount,
       unit: created.unit,
       stackComponents: created.stackComponents,
@@ -721,7 +723,7 @@ class LiteServer {
         try {
           const requestedId = body.id ?? body.sessionId;
           const pub = this.sessions.create(filePath, {
-            readonly: body.readonly === true,
+            readonly: this.wantsReadonly(body.readonly),
             id: typeof requestedId === "string" ? requestedId : undefined,
           });
           session = {
@@ -744,6 +746,7 @@ class LiteServer {
       writeJSON(res, {
         ok: true,
         message: opened.message,
+        readonly: session ? session.readonly === true : false,
         session,
         dictVersion: opened.dictVersion,
         tableCount: opened.tableCount,
@@ -1215,6 +1218,16 @@ class LiteServer {
     }
     res.writeHead(405, { "Content-Type": "text/plain" });
     res.end("GET/DELETE only");
+  }
+
+  /**
+   * 新建、打开工程时，只有明确的 true / "true" / 1 才只读。
+   * 省略、false 和试调用占位值都是可写。
+   */
+  private wantsReadonly(value: unknown): boolean {
+    if (value === true || value === 1) return true;
+    const text = String(value ?? "").trim().toLowerCase();
+    return text === "true" || text === "1";
   }
 
   /**
@@ -3006,15 +3019,28 @@ class LiteServer {
       body = {};
     }
     try {
-      const sid = String(
+      const saveBody = { ...body };
+      for (const key of ["session", "sessionId", "directory", "dir", "name", "fileName", "filename", "path", "dest", "to"]) {
+        if (String(saveBody[key] ?? "").trim() === "string") delete saveBody[key];
+      }
+      let sid = String(
         forcedSession ||
-          (body && (body.session || body.sessionId)) ||
+          saveBody.session ||
+          saveBody.sessionId ||
           (u && u.searchParams.get("session")) ||
           ""
       ).trim();
+      if (sid === "string") sid = "";
+      if (sid && this.sessions && !this.sessions.get(sid)) {
+        const hasDestination = ["directory", "dir", "name", "fileName", "filename", "path", "dest", "to"]
+          .some((key) => String(saveBody[key] ?? "").trim());
+        if (hasDestination) sid = "";
+      }
+      if (!sid) sid = this.sessions?.currentId || "";
+      if (!sid) throw boardError(400, "没有打开的工程，不能保存。");
       const rec = this.requireEditableSession(sid);
-      const dest = String((body && (body.path || body.dest || body.to)) || "").trim();
       const source = rec.board;
+      const dest = resolveProjectSavePath(source, saveBody);
       if (body.exportOnly === true) {
         const draft = this.sessions?.documents.get(source);
         writeJSON(res, {
@@ -3040,19 +3066,26 @@ class LiteServer {
       const saved = await withBoardFileLock(source, () => {
         if (this.sessions?.get(sid) !== rec || rec.board !== source)
           throw boardError(409, "saving session has changed");
-        const resSave = this.sessions.documents.save(source, dest || source);
-        if (dest && path.resolve(dest) !== path.resolve(rec.board)) {
+        const target = dest || source;
+        fs.mkdirSync(path.dirname(path.resolve(target)), { recursive: true });
+        const resSave = this.sessions.documents.save(source, target);
+        if (path.resolve(target) !== path.resolve(rec.board)) {
           // 另存后切会话板路径
-          rec.board = path.resolve(dest);
+          rec.board = path.resolve(target);
           this.sessions.releaseBoard(source);
         }
         this.afterBoardEdit(sid, "board.save");
         return resSave;
       });
+      const savedName = path.basename(saved.path);
       writeJSON(res, {
         ok: true,
+        message: (path.resolve(saved.path) === path.resolve(source) ? "已保存 " : "已另存为 ") + savedName,
         session: sid,
         board: rec.board,
+        path: saved.path,
+        directory: path.dirname(saved.path),
+        name: savedName,
         saved,
         ...(body.returnText === true ? { text: fs.readFileSync(saved.path, "utf8") } : {}),
       });

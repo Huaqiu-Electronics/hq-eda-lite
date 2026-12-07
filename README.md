@@ -143,7 +143,7 @@ PCB 界面里，菜单 **文件 → 打开** 选择 `.hqpcbx`。状态栏显示�
 
 再次打开另一份工程会在当前页换成新画面，并留下上述结果。浏览器无法提供磁盘路径，因此把文本写到临时目录，每次打开单独一份。超过 JavaScript 安全整数范围的对象 id 仍写入数据表，但不进入 RTree。
 
-已有绝对路径时可以直接调用 REST（成功响应含 `session.viewUrl`）：
+已有绝对路径时可以直接调用 REST（成功响应含 `session.viewUrl`）。新建和打开的 `readonly` 默认都是 `false`：响应体、`session.readonly` 都是 `false`，`viewUrl` 带 `readonly=0`。只有请求里明确传 `true` 才只读；不传、`false` 或试调用占位值 `string` 都是可写。
 
 ```bash
 curl -s -X POST localhost:18760/api/pcb/open \
@@ -167,6 +167,7 @@ curl -s -X POST localhost:18760/api/pcb/open \
 | `stackComponents` | `true` | 为 `true` 时器件叠在同一点；为 `false` 时按 10 mm 网格铺开 |
 | `footprintLibraries` | 无 | 封装库。字符串默认启用，或 `{ "path", "enable" }`。目录里已有 `.kicad_mod` / `.fpt` 时写入封装；目录还不存在时只记下路径 |
 | `overwrite` | `false` | 同名文件已存在时，默认沿用该工程并按本次路径加载网表和封装。为 `true` 时整文件重写 |
+| `readonly` | `false` | 新建后的会话是否只读。默认可写，只有明确传 `true` 才只读 |
 
 层数、单位或文件名不合法时，`message` 为「新建工程文件失败。」，并带 `detail`。网表路径可以先不存在，文件在但还不是 `.vnt` 时也只记下路径。同名工程已存在时不报错，沿用该文件并按本次路径加载。路径有效后也可调用 `POST /api/pcb/load`（`session` 或 `path`，也可改 `netlist` / `footprintLibraries`）。加载到数据时 `message` 为「已加载工程数据」；路径仍不可用时为「路径尚未就绪，未加载网表或封装。」，并写回同一工程文件、重建 RTree。
 
@@ -188,14 +189,16 @@ curl -s -X POST localhost:18760/api/pcb/load \
 
 **文件 → 另存为** 弹出保存位置，默认名是 `原名_另存.hqpcbx`，可以改成别的 `.hqpcbx`。当前工程（含未保存编辑）写入新文件，源文件保持不动。标题换成新文件名，之后的保存写这个新文件。状态栏显示「已另存为 新文件名.hqpcbx」。没有保存对话框时，按默认名下载。
 
-`POST /api/pcb/save` 的请求体：
+`POST /api/pcb/save` 把当前工程写到文件。只提供保存目录和工程文件名即可，例如 `directory` 为 `C:\Users\<用户>\hqpcbprojects`、`name` 为 `hqpcb_demo.hqpcbx`。成功时 `message` 为「已保存 文件名」或「已另存为 文件名」。请求体：
 
 | 字段 | 作用 |
 |------|------|
-| `session` | 当前会话 |
+| `directory` | 保存目录，亦接受 `dir`。目录不存在时创建 |
+| `name` | 工程文件名。不以 `.hqpcbx` 结尾时自动补上 |
+| `session` | 要保存的工程。省略，或试调用占位值 `string`，都用当前工程。没有打开的工程时返回「没有打开的工程，不能保存。」 |
 | `returnText` | 为 `true` 时，成功响应带 `.hqpcbx` 全文 |
 | `exportOnly` | 为 `true` 时只返回全文，不写盘、不丢弃未保存编辑。菜单另存为用这个 |
-| `path` | 另存到另一绝对路径，并将会话切到该文件。源文件不改 |
+| `path` | 完整 `.hqpcbx` 路径。若同时给了 `name`，这里也可以只给目录 |
 
 同一路径且源文件只读时返回 403，`readonly` 为 `true`，并带 `message`、`suggestedName`（`原名_另存.hqpcbx`）和全文 `text`。磁盘原件与工作副本不一致，或另存目标已有未保存编辑时返回 409。
 
@@ -213,7 +216,10 @@ curl -s -X POST localhost:18760/api/pcb/track -H 'Content-Type: application/json
 # 保存到当前工程
 curl -s -X POST localhost:18760/api/pcb/save -H 'Content-Type: application/json' \
   -d '{"session":"<id>"}'
-# 另存为另一路径（源文件不变，会话改指向新文件）
+# 只给目录和文件名（源文件不变，会话改指向新文件）
+curl -s -X POST localhost:18760/api/pcb/save -H 'Content-Type: application/json' \
+  -d '{"directory":"C:/Users/<用户>/hqpcbprojects","name":"hqpcb_demo.hqpcbx"}'
+# 另存为完整路径（源文件不变，会话改指向新文件）
 curl -s -X POST localhost:18760/api/pcb/save -H 'Content-Type: application/json' \
   -d "{\"session\":\"<id>\",\"path\":\"$(pwd)/out/board_另存.hqpcbx\"}"
 
@@ -426,8 +432,8 @@ OpenAPI：`/openapi.json`（与仓库内 `openapi.json` 同源生成）。示例
 | `/openapi.json` | OpenAPI 3 文档 |
 | `POST/GET /api/session` | 申请 / 列举 |
 | `GET/DELETE /api/session/:id` | 查询 / 关闭 |
-| `POST /api/pcb/open` | 打开 `.hqpcbx`：完整性、按字典版本建表、导入、RTree |
-| `POST /api/pcb/create` | 新建 `.hqpcbx`：默认 `~/hqpcbprojects/hqpcb_demo.hqpcbx`。网表和封装可暂缺；同名文件默认沿用并按本次路径加载 |
+| `POST /api/pcb/open` | 打开 `.hqpcbx`：完整性、按字典版本建表、导入、RTree。`readonly` 默认 `false` |
+| `POST /api/pcb/create` | 新建 `.hqpcbx`：默认 `~/hqpcbprojects/hqpcb_demo.hqpcbx`。网表和封装可暂缺；同名文件默认沿用；`readonly` 默认 `false` |
 | `POST /api/pcb/load` | 路径成为有效 `.vnt` 或封装库后加载，写回同一工程文件并重建 RTree。路径未就绪时只更新记录 |
 | `/pcbview?session=&path=` | PCB 2D 查看器 |
 | `/schview?session=&path=` | HQSch 2D 查看器（`schview/`） |
@@ -452,7 +458,7 @@ OpenAPI：`/openapi.json`（与仓库内 `openapi.json` 同源生成）。示例
 | `GET /api/sch/events?session=` | SCH SSE（`scene.reload` 推送到 schview） |
 | `POST /api/sch/notify` | 手动推送 SCH `scene.reload` |
 | `POST /api/pcb/track` | 增加走线（`.hqpcbx`） |
-| `POST /api/pcb/save` | 保存同一 `.hqpcbx`；只读返回 403 与另存名；`path` 另存；`exportOnly` 只取全文 |
+| `POST /api/pcb/save` | 保存工程。`directory` + `name` 即可，`session` 可省略；无工程时「没有打开的工程，不能保存。」；源文件只读返回 403 |
 | `GET/POST /api/pcb/gerber` | 导出 Gerber zip（`session` 或 `path`） |
 | `/api/pcb/events?session=` | 会话 SSE |
 

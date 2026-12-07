@@ -2264,6 +2264,7 @@ function buildOpenApi(opts) {
             "会话指向该文件，之后 POST /api/pcb/save 写回同一文件。" +
             "网表和封装路径可以暂不存在，文件在但还不是 .vnt 时也只记录路径。" +
             "同名工程已存在且 overwrite 不为 true 时沿用该文件，并按本次路径加载。" +
+            "readonly 默认 false，响应和 session.readonly 都是 false，viewUrl 带 readonly=0。只有明确传 true 才只读。" +
             "成功 message 为「新建工程文件成功」。",
           requestBody: {
             required: false,
@@ -2297,13 +2298,14 @@ function buildOpenApi(opts) {
                       },
                     },
                     overwrite: { type: "boolean", default: false, description: "默认 false：同名工程已存在时沿用并加载本次路径。true 时整文件重写" },
+                    readonly: { type: "boolean", default: false, description: "会话是否只读。默认 false，可写" },
                   },
                 },
               },
             },
           },
           responses: {
-            "200": { description: "已创建或沿用已有工程。path 为工程文件，session.board 与 path 相同。netlistLoaded 表示网表是否已导入" },
+            "200": { description: "已创建或沿用已有工程。path 为工程文件，session.board 与 path 相同。readonly 默认 false。netlistLoaded 表示网表是否已导入" },
             "400": { description: "层数、单位或文件名不合法" },
             "405": { description: "仅 POST" },
           },
@@ -2364,7 +2366,8 @@ function buildOpenApi(opts) {
           description:
             "校验工程完整性。不完整时 message 为「工程数据损坏，不能打开。」。" +
             "完整时按 project_meta.dict_version 执行 orm/generated/HQPCBLite_Table_Initialization.sql，" +
-            "导入工程表并建立 RTree。成功 message 为「打开工程文件成功」，否则「打开工程文件失败。」。",
+            "导入工程表并建立 RTree。成功 message 为「打开工程文件成功」，否则「打开工程文件失败。」。" +
+            "readonly 默认 false，响应和 session.readonly 都是 false，viewUrl 带 readonly=0。只有明确传 true 才只读。",
           requestBody: {
             required: true,
             content: {
@@ -2376,14 +2379,14 @@ function buildOpenApi(opts) {
                     board: { type: "string" },
                     name: { type: "string", description: "上传文件名，与 text 一起使用" },
                     text: { type: "string", description: ".hqpcbx 全文" },
-                    readonly: { type: "boolean" },
+                    readonly: { type: "boolean", default: false, description: "会话是否只读。默认 false，可写" },
                   },
                 },
               },
             },
           },
           responses: {
-            "200": { description: "message 为打开结果；成功时含 session.viewUrl" },
+            "200": { description: "message 为打开结果；成功时含 session.viewUrl，readonly 默认 false" },
             "400": { description: "请求体不是 JSON" },
             "405": { description: "仅 POST" },
           },
@@ -2745,26 +2748,34 @@ function buildOpenApi(opts) {
           tags: ["pcb"],
           summary: "保存工程（.hqpcbx）",
           description:
-            "将当前工程写入 .hqpcbx。同一路径覆盖源文件；源文件只读时不覆盖，并提示可以另存为 *_另存.hqpcbx。exportOnly 只返回全文、不写盘。path 把副本写到另一路径并切换会话。returnText 为 true 时响应带全文。",
+            "将当前工程写入 .hqpcbx。给出 directory 和 name 即可保存；目录不存在时会创建。name 可不带 .hqpcbx 后缀。" +
+            "session 省略或为试调用占位值 string 时使用当前工程。没有打开的工程时返回「没有打开的工程，不能保存。」。" +
+            "写回原文件时 message 为「已保存 文件名」，写到新文件时为「已另存为 文件名」。" +
+            "同一路径覆盖源文件；源文件只读时不覆盖，并提示可以另存为 *_另存.hqpcbx。exportOnly 只返回全文、不写盘。path 仍可传完整文件路径。returnText 为 true 时响应带全文。",
           requestBody: {
             content: {
               "application/json": {
                 schema: {
                   type: "object",
-                  required: ["session"],
                   properties: {
-                    session: { type: "string" },
-                    path: { type: "string", description: "另存绝对路径。源文件不改，会话改指向该文件" },
+                    session: { type: "string", description: "要保存的工程。省略，或试调用占位值 string，都使用当前工程。没有打开的工程时失败" },
+                    directory: { type: "string", description: "保存目录。亦接受 dir。与 name 一起使用", example: "C:/Users/msi/hqpcbprojects" },
+                    name: { type: "string", description: "工程文件名。不以 .hqpcbx 结尾时自动补上", example: "hqpcb_demo.hqpcbx" },
+                    path: { type: "string", description: "完整 .hqpcbx 路径，或与 name 配合时的保存目录" },
                     returnText: { type: "boolean", description: "为 true 时成功响应带 .hqpcbx 全文" },
                     exportOnly: { type: "boolean", description: "为 true 时只返回全文，不写盘、不丢弃未保存编辑" },
+                  },
+                  example: {
+                    directory: "C:/Users/msi/hqpcbprojects",
+                    name: "hqpcb_demo.hqpcbx",
                   },
                 },
               },
             },
           },
           responses: {
-            "200": { description: "已保存。returnText 或 exportOnly 时含 text" },
-            "400": { description: "失败" },
+            "200": { description: "已保存。message 为「已保存 文件名」或「已另存为 文件名」。returnText 或 exportOnly 时含 text" },
+            "400": { description: "没有打开的工程，或文件名不合法" },
             "403": { description: "源文件只读。含 readonly、message、suggestedName、text，不覆盖源文件" },
             "409": { description: "磁盘原件已改动，或另存目标存在未保存编辑" },
           },
