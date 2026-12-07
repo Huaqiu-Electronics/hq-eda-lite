@@ -110,6 +110,8 @@ export type KicadText = {
   italic?: boolean;
   /** Exact KiCad-rendered glyph polygons are stored as board artwork. */
   hasRenderCache?: boolean;
+  /** gr_text_box：空的 ${TITLE} 仍占一行，不要丢掉首空行。 */
+  isTextBox?: boolean;
 };
 
 /** Polygon / path vertex; optional native arc payload when `isArc`. */
@@ -248,6 +250,8 @@ export type KicadSheetMeta = {
   revision: string;
   company: string;
   comments: string[];
+  /** 板级 `(property "NAME" "VALUE")`，标题栏字段里的 `${NAME}` 再展开一层。 */
+  textVars: Record<string, string>;
 };
 
 export type KicadViaSize = {
@@ -370,6 +374,7 @@ export function emptySheet(): KicadSheetMeta {
     revision: "",
     company: "",
     comments: [],
+    textVars: {},
   };
 }
 

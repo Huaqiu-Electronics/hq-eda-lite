@@ -75,6 +75,15 @@ export function applyAltiumTextAnchor(
       text.originType = "bottom_left";
       break;
   }
+  // 无文本框：Texts6 坐标已是落点。再按字高做 justCode=5 的 dy=H/2
+  // 会把 AD002「14」偏到错误锚点；金标按存储点左下绘制。
+  const hasBox = w > 1e-6 || text.boxHeightMm > 1e-6;
+  if (!hasBox) {
+    text.textAlign = "left";
+    text.textBaseline = "bottom";
+    text.originType = "bottom_left";
+    return;
+  }
   if (text.mirrored) dx = -dx;
   if (Math.abs(dx) > 1e-15 || Math.abs(dy) > 1e-15) {
     const rad = (text.angleDeg * Math.PI) / 180;
@@ -109,8 +118,12 @@ export function normalizeAltiumFontFamily(text: AltiumText): void {
 }
 
 export function expandAltiumSpecialText(text: AltiumText, comp: AltiumComp | null, layerName: string): void {
-  if (!text.text || text.text[0] !== ".") return;
-  const key = text.text.trim().toLowerCase();
+  if (!text.text) return;
+  // Texts6 把特殊字符串存成 '.Layer_Name'（带单引号），不是以 '.' 开头。
+  let raw = text.text.trim();
+  if (raw.length >= 2 && raw.startsWith("'") && raw.endsWith("'")) raw = raw.slice(1, -1).trim();
+  if (!raw.startsWith(".")) return;
+  const key = raw.toLowerCase();
   if (key === ".designator" || key === ".name") {
     if (comp?.refdes) text.text = comp.refdes;
     return;

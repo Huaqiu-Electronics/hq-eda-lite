@@ -1498,6 +1498,24 @@ function projectToGerbvLayers(
         }
       }
       if (useMerged) {
+        // min_width>0 时阻焊开窗必须进 G36 合并。AMFreePoly 比较器整块不落墨
+        // （002 U15 热焊盘约 7.8 mm²）。旋转与 FreePoly 的 rot=-angle 一致。
+        const maskLid = Number(p.layer);
+        if (
+          maskAsPolyFlag &&
+          !clear &&
+          (maskLid === MASK_LAYER_TOP || maskLid === MASK_LAYER_BOTTOM)
+        ) {
+          const list = maskOpenings.get(maskLid) ?? [];
+          list.push(
+            mergedPts.map((q) => ({
+              X: Math.round(p.x + q.x * cos + q.y * sin),
+              Y: Math.round(p.y - q.x * sin + q.y * cos),
+            })),
+          );
+          maskOpenings.set(maskLid, list);
+          return;
+        }
         const flashFreePoly = (
           img as unknown as { addFlashFreePoly?: Function }
         ).addFlashFreePoly;
@@ -2099,7 +2117,7 @@ function projectToGerbvLayers(
   // 勿把线宽抬到 ≥0.05：KiCad 填充 fp_poly 常带 width≈0.002 的“描边”，
   // 抬高后会在 area_figure 外包一圈假墨（jetson logo/OSHW F.Mask XOR）。
   const PATH_SHAPE_CIRCLE = 4;
-  const pathMeta = new Map<
+    const pathMeta = new Map<
     string,
     {
       layer: number;
@@ -2110,6 +2128,7 @@ function projectToGerbvLayers(
       diam: number;
       closed: boolean;
       kicadProfile: boolean;
+      usage: string;
     }
   >();
   for (const row of proj.rows("graphic_path")) {
@@ -2127,6 +2146,17 @@ function projectToGerbvLayers(
     const usage = String(row.usage_raw || "").toLowerCase();
     // Allegro ROUTE_KEEPOUT 常挂在导体 layer_id 上；ETCH 验收不能画成正铜。
     if (isCopperKeepoutPlot(layer, usage)) continue;
+    // AD002：铜层 0.0254 整圆装饰弧金标不画（安装孔）。layer_id 空/0 都会落到顶铜。
+    if (
+      usage.includes("altium_arc") &&
+      shape === PATH_SHAPE_CIRCLE &&
+      diamStore > 0 &&
+      rawW > 0 &&
+      rawW <= 0.0254 + 1e-6 &&
+      copperOrder.includes(String(layer))
+    ) {
+      continue;
+    }
     let ox = cellNum(row, "origin_x_mm");
     let oy = cellNum(row, "origin_y_mm");
     // Altium Arc/Circle：Texts/Tracks 同源，origin=bbox 左下，非圆心。
@@ -2143,6 +2173,7 @@ function projectToGerbvLayers(
       diam: mm(diamStore),
       closed: cellInt(row, "is_closed") !== 0,
       kicadProfile: layer === 3000 && usage === "edge.cuts",
+      usage,
     });
   }
   const pathSegs = new Map<string, (SegInput & { seq: number })[]>();
@@ -2416,6 +2447,8 @@ function projectToGerbvLayers(
           : 3000;
     // figure_type=2 / usage keepout：禁铜障碍，不进入导体 Gerber 正片。
     if (isCopperKeepoutPlot(lid, fig.usage, fig.figure_type)) continue;
+    // 层 74 上的 altium_region_* 不是 Profile（AD002 矩形）。外框/挖槽另有名字。
+    if (lid === 3000 && fig.name.startsWith("altium_region")) continue;
     const kicadProfile = lid === 3000 && fig.usage === "edge.cuts";
     // 有 Edge 源笔画时跳过拼装外框 BoardOutline；保留 fill yes 的 Edge 开槽（G36）。
     if (kicadProfile && hasProfileStrokes && !fig.is_filled) continue;
@@ -2433,7 +2466,9 @@ function projectToGerbvLayers(
       } else {
         const areaMm =
           (Math.abs(fig.width) / MM_TO_DBU) * (Math.abs(fig.height) / MM_TO_DBU);
-        if (areaMm > 5000) {
+        // board_outline / figure_type=3 一律 0.0254 中心线。面积阈 5000 漏掉
+        // AD002（68.6×53.3 mm²≈3658），整板被填成 G36。
+        if (areaMm > 5000 || fig.figure_type === 3 || fig.name === "board_outline") {
           strokeOnly = true;
           strokeMm = 0.0254;
         } else {
@@ -2660,7 +2695,7 @@ function projectToGerbvLayers(
     // maxPen = 0.25 * min(|size.x|, |size.y|)。字粗 pen 超过字号 1/4 时 Gerber 会夹紧
     // （如 size 1.524×1.016、thickness 0.3048 → 0.254），导出需同口径。
     // Altium 不夹：用 Texts6 笔宽原样，避免字重被压扁。
-    if (!isAltiumLabel) {
+    if (!isAltiumLabel && !isAllegroStick) {
       const minGlyph = Math.min(Math.abs(heightMm), Math.abs(charWidthMm));
       if (minGlyph > 0) {
         const maxPen = 0.25 * minGlyph;
@@ -2669,12 +2704,22 @@ function projectToGerbvLayers(
     }
 
     const alignRaw = String(row.text_align || "left").toLowerCase();
-    const align =
+    let align: "center" | "left" | "right" =
       alignRaw === "center" || alignRaw === "middle"
         ? "center"
         : alignRaw === "right"
           ? "right"
           : "left";
+    // Altium justCode 中心：applyAltiumTextAnchor 已按框/字高平移锚点。
+    // boxW=0 时再按字形居中会沿字向（旋转 90° 时的板 Y）偏半宽（AD002「14」）。
+    const boxWForAlign = mm(cellNum(row, "box_width_mm"));
+    if (
+      isAltiumLabel &&
+      align === "center" &&
+      !(boxWForAlign > 1e-6)
+    ) {
+      align = "left";
+    }
 
     const baseline = String(row.text_baseline || row.origin_type || "")
       .toLowerCase()
@@ -2726,6 +2771,7 @@ function projectToGerbvLayers(
     }
 
     const boxHeightMm = mm(cellNum(row, "box_height_mm"));
+    const boxWidthMm = mm(cellNum(row, "box_width_mm"));
     const textOpts: {
       height: number;
       charWidth: number;
@@ -2746,6 +2792,8 @@ function projectToGerbvLayers(
       layout?: "altium" | "kicad" | "allegro";
       /** Texts6 文本框高（mm）；Stroke 2 行过大框时行距改 2×H */
       boxHeight?: number;
+      /** Texts6 文本框宽（mm）；TTF 阴文矩形用 */
+      boxWidth?: number;
       /** 来自 GerberExportProfile.font → js-gerbv Altium TTF */
       altiumDeviceEm?: number;
       ttfMaxChordMm?: number;
@@ -2776,6 +2824,7 @@ function projectToGerbvLayers(
         cellInt(row, "is_inverted_rect") !== 0,
     };
     if (boxHeightMm > 0) textOpts.boxHeight = boxHeightMm;
+    if (boxWidthMm > 0) textOpts.boxWidth = boxWidthMm;
     if (isAltiumLabel) {
       textOpts.altiumDeviceEm = exportProfile.font.altiumDeviceEm;
       textOpts.ttfMaxChordMm = exportProfile.font.ttfMaxChordMm;
@@ -2852,7 +2901,7 @@ function projectToGerbvLayers(
       // ansifont 等宽字盒；layout=allegro → Hershey + 无 KiCad fudge。
       textOpts.strokeFont = "allegro";
       textOpts.layout = "allegro";
-      textOpts.charWidth = heightMm;
+      textOpts.charWidth = charWidthMm > 0 ? charWidthMm : heightMm;
       if (valign === "bottom") valign = "baseline";
       textOpts.valign = valign;
     } else if (isAltiumLabel) {

@@ -141,6 +141,17 @@ export interface AllegroGfx {
   closed?: boolean;
   /** Filled silk mark / mask opening (area_figure); false → stroked graphic_path. */
   filled?: boolean;
+  /**
+   * 整圆半径（mm）。设置后 pts[0] 为圆心，按 source_shape_type=4 描边，
+   * 不把圆折成线段。
+   */
+  radiusMm?: number;
+  /**
+   * 除主层以外再铺到哪些菲林。
+   * film=只主层；side=主层+对应 Placement；side+all=再加 Placement All；
+   * all3=Top+Bottom+All。
+   */
+  placeWith?: "film" | "side" | "side+all" | "all3";
 }
 
 export interface AllegroText {
@@ -149,6 +160,12 @@ export interface AllegroText {
   xMm: number;
   yMm: number;
   heightMm: number;
+  /** 字块宽度（mm/字）。缺省等于 heightMm。 */
+  charWidthMm?: number;
+  /** Photoplot 线宽（mm）。 */
+  strokeMm?: number;
+  align?: "left" | "center" | "right";
+  mirror?: boolean;
   angleDeg: number;
   onBottom?: boolean;
   /** silk | assembly | dimension — maps to graphic_label layer. */

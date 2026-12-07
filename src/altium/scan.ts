@@ -15,6 +15,7 @@ import { parseAltiumModels } from "./modelScan.js";
 import { parseAltiumEmbeddedFonts } from "./fontScan.js";
 import {
   altiumCopperIndex,
+  altiumPlotLayerName,
   fillAltiumSheet,
   mapAltiumLayerId,
   parseAltiumArcs,
@@ -296,7 +297,11 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   parseAltiumTexts(cfb.stream("Texts6/Data"), wideStrings, board.texts, board.notes);
   for (const text of board.texts) {
     const comp = text.compIndex >= 0 && text.compIndex < board.comps.length ? board.comps[text.compIndex]! : null;
-    expandAltiumSpecialText(text, comp, "");
+    expandAltiumSpecialText(
+      text,
+      comp,
+      altiumPlotLayerName(text.altiumLayer, board.copperCount),
+    );
   }
   parseAltiumPolys(cfb.stream("Polygons6/Data"), netNames, board.polys, board.notes);
   parseAltiumRegions(cfb.stream("BoardRegions/Data"), netNames, false, false, board.regions, board.notes);

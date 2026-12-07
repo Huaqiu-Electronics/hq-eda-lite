@@ -137,3 +137,24 @@ export function altiumLayerFromName(layerName: string): number {
   }
   return 0;
 }
+
+/** `.Layer_Name` 在 Gerber 里展开成的 Altium 层名（不是 V5 的 Conductor1）。 */
+export function altiumPlotLayerName(altiumLayer: number, copperCount: number): string {
+  const copper = Math.max(2, copperCount);
+  if (altiumLayer === 1) return "Top Layer";
+  if (altiumLayer === 32) return "Bottom Layer";
+  if (altiumLayer >= 2 && altiumLayer <= 31) {
+    const idx = altiumLayer - 1;
+    if (idx > 0 && idx < copper - 1) return `Mid Layer ${idx}`;
+  }
+  if (altiumLayer === 33) return "Top Overlay";
+  if (altiumLayer === 34) return "Bottom Overlay";
+  if (altiumLayer === 35) return "Top Paste";
+  if (altiumLayer === 36) return "Bottom Paste";
+  if (altiumLayer === 37) return "Top Solder";
+  if (altiumLayer === 38) return "Bottom Solder";
+  if (altiumLayer === 55 || altiumLayer === 73) return "Drill Drawing";
+  if (altiumLayer === 56) return "Keep-Out Layer";
+  if (altiumLayer >= 57 && altiumLayer <= 72) return `Mechanical ${altiumLayer - 56}`;
+  return "";
+}

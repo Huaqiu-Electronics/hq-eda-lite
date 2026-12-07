@@ -16,7 +16,7 @@ const kTypeSGraphic = 0x31;
 const kClassBoard = 0x01;
 const kClassDrawing = 0x04;
 const kClassDrillLeg = 0x07;
-/** REFDES class（样板 03：fa/fb=装配，fc/fd=丝印）。 */
+/** REFDES class。subclass 以样板 03 金标胶片对坐标：fb/fa=丝印顶/底，fd/fc=装配顶/底。 */
 const kClassRefdes = 0x0d;
 const kSubSilkTop = 0xf0;
 const kSubSilkBot = 0xf1;
@@ -32,9 +32,14 @@ const kSgLenOff = 22;
 const kSGraphicSize = 48;
 const kDimTextH = 1.5;
 const kCoordAbsMaxMm = 5000;
-const kDefaultRefH = 0.55;
-/** Cadence Text Blk 常见 Height≈48 mil。 */
-const kRefdesHeightMm = 48 * 0.0254;
+const kMil = 0.0254;
+/**
+ * Text block 1（样板 03 位号主体）：金标中心线 TP85/MH5 → 宽 28 mil、高 30 mil、笔宽 5 mil。
+ * 其它块暂用同一缺省，避免再套 48 mil 方格。
+ */
+const kTextBlocks: Record<number, { w: number; h: number; pw: number }> = {
+  1: { w: 28, h: 30, pw: 5 },
+};
 
 type TextLayout = {
   ptrOff: number;
@@ -173,11 +178,35 @@ function isPlaceholderRef(body: string): boolean {
 function refdesUse(
   subclass: number,
 ): { use: NonNullable<AllegroText["use"]>; onBottom: boolean } | null {
-  if (subclass === kSubRefAssyT) return { use: "assembly", onBottom: false };
-  if (subclass === kSubRefAssyB) return { use: "assembly", onBottom: true };
-  if (subclass === kSubRefSilkT) return { use: "silk", onBottom: false };
-  if (subclass === kSubRefSilkB) return { use: "silk", onBottom: true };
+  // 0x30 subclass 与胶片：fb→SST，fa→SSB，fd→AST，fc→ASB。
+  if (subclass === kSubRefAssyT) return { use: "silk", onBottom: true };
+  if (subclass === kSubRefAssyB) return { use: "silk", onBottom: false };
+  if (subclass === kSubRefSilkT) return { use: "assembly", onBottom: true };
+  if (subclass === kSubRefSilkB) return { use: "assembly", onBottom: false };
   return null;
+}
+
+function refdesMetrics(data: Buffer, wrapAt: number): {
+  heightMm: number;
+  charWidthMm: number;
+  strokeMm: number;
+  align: "left" | "center" | "right";
+  mirror: boolean;
+  angleDeg: number;
+} {
+  const blockId = data[wrapAt + 20] || 1;
+  const blk = kTextBlocks[blockId] || kTextBlocks[1]!;
+  const just = data[wrapAt + 22];
+  const align = just === 3 ? "center" : just === 2 ? "right" : "left";
+  return {
+    heightMm: blk.h * kMil,
+    charWidthMm: blk.w * kMil,
+    strokeMm: blk.pw * kMil,
+    align,
+    mirror: data[wrapAt + 23] !== 0,
+    // Native16 旋转是 +36 的毫度（90000→90°），不是 +20 低 16 位。
+    angleDeg: u32(data, wrapAt + 36) / 1000,
+  };
 }
 
 /** 从 0x30 REFDES class 读真实坐标（勿用元件原点代替）。 */
@@ -215,13 +244,18 @@ function collectRefdesTexts(
     const dedupe = `${kind.use}:${kind.onBottom ? "B" : "T"}:${body}@${xMm.toFixed(3)},${yMm.toFixed(3)}`;
     if (seen.has(dedupe)) continue;
     seen.add(dedupe);
+    const metrics = refdesMetrics(data, i);
     out.push({
       text: body,
       refdes: body,
       xMm,
       yMm,
-      heightMm: kRefdesHeightMm,
-      angleDeg: readAngleDeg(data, i, layout),
+      heightMm: metrics.heightMm,
+      charWidthMm: metrics.charWidthMm,
+      strokeMm: metrics.strokeMm,
+      align: metrics.align,
+      mirror: metrics.mirror,
+      angleDeg: metrics.angleDeg,
       onBottom: kind.onBottom,
       use: kind.use,
     });

@@ -5,7 +5,7 @@
  * silk + assembly + place_bound + BOARD dimension; first@+32 for 16.x.
  */
 
-import { i32, u32 } from "./buf.js";
+import { i32, readArcTriple, u32 } from "./buf.js";
 import { makeSegLayout } from "./scanLayout.js";
 import { emptyPt, type AllegroBoard, type AllegroGfx, type AllegroPt } from "./types.js";
 
@@ -184,22 +184,79 @@ function isClosed(xs: number[], ys: number[]): boolean {
   );
 }
 
+type PlaceWith = NonNullable<AllegroGfx["placeWith"]>;
+
+type GfxKind = {
+  use: NonNullable<AllegroGfx["use"]>;
+  onBottom: boolean;
+  widthMaxMm: number;
+  checkOwner: boolean;
+  placeWith?: PlaceWith;
+  /** LINE 顶点必须与器件范围重叠，丢掉符号局部坐标。 */
+  boardGate?: boolean;
+};
+
+/** LINE 后内嵌 ARC，或 SHAPE 头之后的整圆。端点重合才算整圆。 */
+function readFullCircle(
+  data: Buffer,
+  at: number,
+): { cx: number; cy: number; r: number; w: number } | null {
+  if (at < 0 || at + 64 > data.length) return null;
+  if (data[at] !== 0x01 || data[at + 1] !== 0) return null;
+  const triple = readArcTriple(data, at + 40);
+  if (!triple || !(triple.r > 0)) return null;
+  const sx = i32(data, at + 24);
+  const sy = i32(data, at + 28);
+  const ex = i32(data, at + 32);
+  const ey = i32(data, at + 36);
+  if (Math.abs(sx - ex) + Math.abs(sy - ey) > 200) return null;
+  return { cx: triple.x, cy: triple.y, r: triple.r, w: i32(data, at + 20) };
+}
+
+function overlapsComps(board: AllegroBoard, minX: number, minY: number, maxX: number, maxY: number): boolean {
+  let cx0 = Infinity;
+  let cy0 = Infinity;
+  let cx1 = -Infinity;
+  let cy1 = -Infinity;
+  for (const comp of board.comps) {
+    cx0 = Math.min(cx0, comp.xMm);
+    cy0 = Math.min(cy0, comp.yMm);
+    cx1 = Math.max(cx1, comp.xMm);
+    cy1 = Math.max(cy1, comp.yMm);
+  }
+  if (!Number.isFinite(cx0)) return true;
+  const m = 3;
+  return maxX >= cx0 - m && minX <= cx1 + m && maxY >= cy0 - m && minY <= cy1 + m;
+}
+
 function classify(
   layerClass: number,
   subclass: number,
   figType: number,
   copperCount: number,
-): { use: NonNullable<AllegroGfx["use"]>; onBottom: boolean; widthMaxMm: number; checkOwner: boolean } | null {
-  let onBottom = false;
+): GfxKind | null {
   if (layerClass === kClassPackage) {
-    // PACKAGE 丝印 LINE 与金标 SST 字模笔画不对齐（接入后 SST 442→610）；仍拒 LINE。
-    if (subclass === kSubPkgSilkT) {
-      if (figType === kTypeLine) return null;
-      return { use: "silk", onBottom: false, widthMaxMm: kSilkWidthMaxMm, checkOwner: true };
-    }
+    // Native16 样板 03：F7=丝印顶、F6=丝印底（与 17.x OVERLAY 的 F6/F7 相反）。
+    // 整圆挂在 LINE 内嵌 ARC 上，拒 LINE 会整圈丢失（安装孔 Ø9.45 等）。
     if (subclass === kSubPkgSilkB) {
-      if (figType === kTypeLine) return null;
-      return { use: "silk", onBottom: true, widthMaxMm: kSilkWidthMaxMm, checkOwner: true };
+      return {
+        use: "silk",
+        onBottom: false,
+        widthMaxMm: kSilkWidthMaxMm,
+        checkOwner: true,
+        placeWith: "side+all",
+        boardGate: figType === kTypeLine,
+      };
+    }
+    if (subclass === kSubPkgSilkT) {
+      return {
+        use: "silk",
+        onBottom: true,
+        widthMaxMm: kSilkWidthMaxMm,
+        checkOwner: true,
+        placeWith: "side+all",
+        boardGate: figType === kTypeLine,
+      };
     }
     // PACKAGE soldermask_top/bottom（样板 03 金标 SMT/SMB 自定义开窗；≠ 17.x OVERLAY F4 外框）。
     if (subclass === kSubPkgMaskTop) {
@@ -210,21 +267,53 @@ function classify(
       if (figType === kTypeLine) return null;
       return { use: "soldermask", onBottom: true, widthMaxMm: kKeepWidthMaxMm, checkOwner: true };
     }
-    // Cadence Placement films include PLACE_BOUND + PACKAGE ASSEMBLY outlines（≠ AST 字模层）。
+    // 样板 03：FD=装配顶（AST + PLACE_TOP），FC=装配底（只 ASB）。
+    // FB=放置顶填充圆，FA=放置底填充圆。EE/EF 等同半径圆叠在 PLACE_TOP 上。
+    if (subclass === kSubPkgBoundB) {
+      return {
+        use: "assembly",
+        onBottom: false,
+        widthMaxMm: kKeepWidthMaxMm,
+        checkOwner: true,
+        placeWith: "side",
+        boardGate: figType === kTypeLine,
+      };
+    }
+    if (subclass === kSubPkgBoundT) {
+      return {
+        use: "assembly",
+        onBottom: true,
+        widthMaxMm: kKeepWidthMaxMm,
+        checkOwner: true,
+        placeWith: "film",
+        boardGate: figType === kTypeLine,
+      };
+    }
     if (
-      subclass === kSubPkgAssyT ||
-      subclass === kSubPkgBoundT ||
+      subclass === kSubPkgAssyB ||
       subclass === kSubPkgBody ||
       subclass === kSubPkgCourtyard ||
       subclass === kSubPkgAssyAlt ||
       subclass === kSubPkgExtra
     ) {
       if (figType === kTypeLine) return null;
-      return { use: "placement", onBottom: false, widthMaxMm: kKeepWidthMaxMm, checkOwner: true };
+      return {
+        use: "placement",
+        onBottom: false,
+        widthMaxMm: kKeepWidthMaxMm,
+        checkOwner: true,
+        placeWith: "side+all",
+      };
     }
-    if (subclass === kSubPkgAssyB || subclass === kSubPkgBoundB) {
+    if (subclass === kSubPkgAssyT) {
       if (figType === kTypeLine) return null;
-      return { use: "placement", onBottom: true, widthMaxMm: kKeepWidthMaxMm, checkOwner: true };
+      return {
+        use: "placement",
+        onBottom: true,
+        widthMaxMm: kKeepWidthMaxMm,
+        checkOwner: true,
+        placeWith: "side+all",
+      };
     }
   }
   if (layerClass === kClassBoard) {
@@ -292,11 +381,68 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
           }
         }
       }
+      const arcAt = figType === kTypeLine ? i + 32 : i + 68;
+      const circ = readFullCircle(data, arcAt);
+      if (circ) {
+        const cx = board.units.rawToMm(circ.cx);
+        const cy = board.units.rawToMm(circ.cy);
+        const radiusMm = board.units.rawToMm(circ.r);
+        const stroke = circ.w ? board.units.rawToMm(circ.w) : 0;
+        const template = Math.hypot(cx, cy) < 0.4;
+        const onArt =
+          radiusMm >= 0.3 &&
+          radiusMm <= 40 &&
+          !template &&
+          overlapsComps(board, cx - radiusMm, cy - radiusMm, cx + radiusMm, cy + radiusMm);
+        if (onArt && stroke > 0.02 && stroke <= kind.widthMaxMm) {
+          const c = emptyPt();
+          c.xMm = cx;
+          c.yMm = cy;
+          out.push({
+            layerIndex: 0,
+            pts: [c],
+            use: kind.use,
+            onBottom: kind.onBottom,
+            widthMm: stroke,
+            closed: true,
+            filled: false,
+            radiusMm,
+            placeWith: kind.placeWith,
+          });
+          continue;
+        }
+        if (onArt && !(stroke > 0.02) && (figType === kTypeShape || kind.use === "placement")) {
+          const c = emptyPt();
+          c.xMm = cx;
+          c.yMm = cy;
+          out.push({
+            layerIndex: 0,
+            pts: [
+              { ...c, xMm: cx - radiusMm, yMm: cy - radiusMm },
+              { ...c, xMm: cx + radiusMm, yMm: cy - radiusMm },
+              { ...c, xMm: cx + radiusMm, yMm: cy + radiusMm },
+              { ...c, xMm: cx - radiusMm, yMm: cy + radiusMm },
+            ],
+            use: kind.use,
+            onBottom: kind.onBottom,
+            widthMm: 0,
+            closed: true,
+            filled: true,
+            placeWith: kind.placeWith,
+          });
+          continue;
+        }
+        if (onArt) continue;
+      }
       const first = resolveFirst(data, i, key, byKey, firstPrefer);
       if (!first) continue;
       const path = walkPath(first, key, byKey);
       if (!path) continue;
       if (path.width && (path.width < kWidthMin || path.width > kWidthMax)) {
+        widthReject++;
+        continue;
+      }
+      if (kind.boardGate && !path.width) {
         widthReject++;
         continue;
       }
@@ -322,6 +468,19 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
         pt.yMm = board.units.rawToMm(path.ys[k]!);
         pts.push(pt);
       }
+      if (kind.boardGate && pts.length) {
+        let minX = pts[0]!.xMm;
+        let maxX = minX;
+        let minY = pts[0]!.yMm;
+        let maxY = minY;
+        for (const pt of pts) {
+          minX = Math.min(minX, pt.xMm);
+          maxX = Math.max(maxX, pt.xMm);
+          minY = Math.min(minY, pt.yMm);
+          maxY = Math.max(maxY, pt.yMm);
+        }
+        if (!overlapsComps(board, minX, minY, maxX, maxY)) continue;
+      }
       const filledMask = kind.use === "soldermask" && closed;
       out.push({
         layerIndex: 0,
@@ -331,6 +490,7 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
         widthMm,
         closed,
         filled: filledMask,
+        placeWith: kind.placeWith,
       });
       let bw = 0,
         bh = 0;

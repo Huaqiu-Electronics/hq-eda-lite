@@ -28,7 +28,50 @@ function usageRaw(gfx: AllegroGfx): string {
   return "ALLEGRO_SILK";
 }
 
+function layersOf(gfx: AllegroGfx): number[] {
+  const use = gfx.use || "silk";
+  if (use === "keepout") return [];
+  // 旧装配外形仍不进 AST；新几何带 placeWith 才写。
+  if (use === "assembly" && !gfx.placeWith) return [];
+  if (gfx.placeWith === "all3") {
+    return [LayerType.PlacementTop, LayerType.PlacementBottom, LayerType.PlacementAll];
+  }
+  const lids = [layerIdFor(gfx)];
+  const place = gfx.onBottom ? LayerType.PlacementBottom : LayerType.PlacementTop;
+  if (gfx.placeWith === "side" || gfx.placeWith === "side+all") {
+    if (!lids.includes(place)) lids.push(place);
+  }
+  if (gfx.placeWith === "side+all" || (!gfx.placeWith && use === "placement")) {
+    if (!lids.includes(LayerType.PlacementAll)) lids.push(LayerType.PlacementAll);
+  }
+  return lids;
+}
+
 function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
+  const lids = layersOf(gfx);
+  if (!lids.length) return;
+  if (gfx.radiusMm && gfx.radiusMm > 0 && gfx.pts[0]) {
+    const c = gfx.pts[0];
+    const diam = gfx.radiusMm * 2;
+    for (const lid of lids) {
+      const pathId = ctx.edit.nextId("graphic_path", TableId.GraphicPath);
+      ctx.edit.table("graphic_path").add({
+        id: pathId,
+        layer_id: String(lid),
+        source_shape_type: "4",
+        usage_raw: usageRaw(gfx),
+        origin_x_mm: String(mmToStore(c.xMm)),
+        origin_y_mm: String(mmToStore(c.yMm)),
+        width_mm: String(mmToStore(diam)),
+        height_mm: String(mmToStore(diam)),
+        line_width_mm: String(mmToStore(gfx.widthMm && gfx.widthMm > 0 ? gfx.widthMm : 0.15)),
+        is_closed: "1",
+      });
+      ctx.edit.addNode(pathId);
+      ctx.stats.lineWritten++;
+    }
+    return;
+  }
   if (gfx.pts.length < 2) return;
   let minX = gfx.pts[0]!.xMm;
   let maxX = minX;
@@ -40,10 +83,7 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
     minY = Math.min(minY, pt.yMm);
     maxY = Math.max(maxY, pt.yMm);
   }
-  const lids = [layerIdFor(gfx)];
-  // Placement side film + combined All（丝印 SHAPE 与金标 stick 字模不对齐，不叠加到 Placement）。
-  if ((gfx.use || "silk") === "placement") lids.push(LayerType.PlacementAll);
-  for (const lid of [...new Set(lids)]) {
+  for (const lid of lids) {
     const pathId = ctx.edit.nextId("graphic_path", TableId.GraphicPath);
     ctx.edit.table("graphic_path").add({
       id: pathId,
@@ -80,6 +120,11 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
 
 function writeFilled(ctx: WriteCtx, gfx: AllegroGfx): void {
   if (gfx.pts.length < 3) return;
+  const lids = layersOf(gfx);
+  for (const lid of lids) writeFilledOn(ctx, gfx, lid);
+}
+
+function writeFilledOn(ctx: WriteCtx, gfx: AllegroGfx, lid: number): void {
   let minX = gfx.pts[0]!.xMm;
   let maxX = minX;
   let minY = gfx.pts[0]!.yMm;
@@ -92,7 +137,6 @@ function writeFilled(ctx: WriteCtx, gfx: AllegroGfx): void {
   }
   const w = maxX - minX;
   const h = maxY - minY;
-  const lid = layerIdFor(gfx);
   const use = gfx.use || "silk";
   // Cadence F7 polarity marks (and sample-03 square PACKAGE mask flashes) plot
   // as filled circles. Pastemask must stay polygonal — gold PMT uses squares.
@@ -195,24 +239,26 @@ function writeTexts(ctx: WriteCtx): void {
         is_use_ttfonts: "",
         is_bold: "",
         is_italic: "",
-        // Cadence Photo Width ≈ 5 mil。
-        stroke_width_mm: String(mmToStore(0.127)),
+        stroke_width_mm: String(mmToStore(text.strokeMm && text.strokeMm > 0 ? text.strokeMm : 0.127)),
         is_designator: text.refdes ? "1" : "",
         font_size_mm: String(mmToStore(heightMm)),
-        text_width_mm: String(mmToStore(heightMm * 0.8 * Math.max(1, body.length))),
+        text_width_mm: String(
+          mmToStore((text.charWidthMm && text.charWidthMm > 0 ? text.charWidthMm : heightMm) * Math.max(1, body.length)),
+        ),
         text_height_mm: String(mmToStore(heightMm)),
         line_gap: String(mmToStore(heightMm * 1.2)),
-        // Cadence 位号原点≈字基线左端；kicad bottom 的 1.17H fudge 会抬高。
-        text_align: "left",
+        text_align: text.align || "left",
         text_baseline: "baseline",
         origin_type: "0",
         orientation: "0",
         text: body,
         rotation_deg: String(text.angleDeg || 0),
-        is_mirrored: text.onBottom ? "1" : "",
+        is_mirrored: text.mirror ? "1" : "",
         is_inverted: "",
         is_special_deal: "",
-        properties_json: "",
+        properties_json: JSON.stringify({
+          charWidthMm: text.charWidthMm && text.charWidthMm > 0 ? text.charWidthMm : heightMm,
+        }),
       });
       ctx.edit.addNode(labelId);
       ctx.stats.lineWritten++;
@@ -222,10 +268,7 @@ function writeTexts(ctx: WriteCtx): void {
 
 export function writeGfx(ctx: WriteCtx): void {
   for (const gfx of ctx.src.gfx) {
-    const use = gfx.use || "silk";
-    if (use === "keepout") continue; // keepout consumption is separate
-    // AST/ASB 金标以 stick 字模为主；封装外形改走 Placement（见 gfxScan placement）。
-    if (use === "assembly") continue;
+    if ((gfx.use || "silk") === "keepout") continue;
     if (gfx.filled) writeFilled(ctx, gfx);
     else writeStroked(ctx, gfx);
   }

@@ -1,5 +1,5 @@
 import { dbu, mapKicadLayer } from "../layers";
-import { resolveBoardText, resolveText } from "../scanUtil";
+import { resolveText } from "../scanUtil";
 import {
   TableId,
   WriteCtx,
@@ -383,8 +383,8 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
     if (text.isValue && !board.setup.plotValue) continue;
     const layerId = mapKicadLayer(text.layer, copper);
     if (layerId === undefined) continue;
-    // 封装文字：展开 REFERENCE/VALUE/自定义 property（066 `${Purpose…}`）。
-    // 板级文字：title_block / 文件名变量。
+    // 封装文字在写出时展开 REFERENCE/VALUE/自定义 property（066 `${Purpose…}`）。
+    // 板级 ${COMPANY}/${TITLE} 已在导入扫描时写入 text.text。
     let display: string;
     if (text.ownerRef) {
       const fp = fpByRef.get(text.ownerRef);
@@ -395,13 +395,17 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
         fp?.props,
       );
     } else {
-      display = resolveBoardText(text.text, board.sheet, board.sourcePath);
+      display = text.text;
     }
     if (!display.trim()) continue;
     // 与 V5 KicadGfxWrite 对齐：丢掉首尾空行；多行拆成多条 label；
     // 行距 = height * 1.68 * 0.9583；Y 翻转后 ox = x - along*sinA。
     const lines = display.split("\n");
-    while (lines.length && lines[0] === "") lines.shift();
+    // gr_text 丢掉首尾空行（072/jetson 的首尾 `\n` 不能多占一行距）。
+    // 文本框保留首空行：002 `${TITLE}\n${REVISION}` 在标题为空时修订号仍在第二行。
+    if (!text.isTextBox) {
+      while (lines.length && lines[0] === "") lines.shift();
+    }
     while (lines.length && lines[lines.length - 1] === "") lines.pop();
     if (!lines.length) continue;
 

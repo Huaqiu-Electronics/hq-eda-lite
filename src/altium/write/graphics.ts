@@ -66,6 +66,16 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
   for (const arc of src.arcs) {
     const layerId = mapAltiumLayerId(arc.altiumLayer, copper);
     if (layerId == null || !(arc.radiusMm > 0)) continue;
+    // AD002：顶铜上 0.0254 mm 整圆在金标铜 Gerber 里没有（安装孔装饰弧，
+    // 金标只留焊盘闪点 + 铺铜岛）。画上去会在孔径外圈多出 ~0.16 mm² 环。
+    if (
+      arc.fullCircle &&
+      isAltiumCopperLayer(arc.altiumLayer) &&
+      arc.widthMm > 0 &&
+      arc.widthMm <= 0.0254 + 1e-6
+    ) {
+      continue;
+    }
     let x1 = arc.cxMm;
     let y1 = arc.cyMm;
     let x2 = arc.cxMm;
@@ -456,6 +466,12 @@ export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
     } else {
       layerId = mapAltiumLayerId(region.altiumLayer, copper);
       if (layerId == null) continue;
+      // Profile 只收 writeBoardOutline 的外框/挖槽。层 74 上的普通区域
+      // （AD002 altium_region_2）不是板框，画进 Edge 会多出整块填充。
+      if (layerId === LayerType.Outline) continue;
+      // kind≠0：与 writeCopper 一致，不当实心自由区。AD002 底丝印 kind=1
+      // 圆在金标 Overlay 里不出现（约 2.28 mm²）。
+      if (region.kind !== 0) continue;
       ctx.stats.areaWritten = (ctx.stats.areaWritten || 0) + 1;
     }
     writeAreaRing(ctx, region.pts, layerId, name, {

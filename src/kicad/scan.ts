@@ -33,6 +33,7 @@ import {
   parseKicadSexpr,
 } from "./sexp";
 import { parseKicadPcbPlotParams } from "./pcbPlotParams";
+import { expandImportedBoardText } from "./boardText";
 import {
   arcFromSME,
   layerHasKnockout,
@@ -323,6 +324,7 @@ function parseTextNode(
     bold: bold || undefined,
     italic: italic || undefined,
     hasRenderCache: children(child(node, "render_cache") ?? node, "polygon").length > 0,
+    isTextBox: kind === "gr_text_box",
   };
 }
 
@@ -639,13 +641,16 @@ function addFpGraphics(board: KicadBoard, fp: KicadNode, ownerRef: string) {
     appendTextRenderCache(board, t, text);
   }
   for (const t of children(fp, "property")) {
-    // 与 V5 一致：仅 Reference/Value 承担可见封装文字；其它属性不落板。
+    // Reference/Value 以及未 hide 的用户属性（002 的 Label「UART」）都是可见丝印。
+    // 无 at / hide / 非图形层的字段仍只作变量表，不落板。
     const key = atomAt(t, 1);
-    if (key !== "Reference" && key !== "Value") continue;
     if (!child(t, "at")) continue;
     const text = parseTextNode(t, ownerRef, key === "Reference");
     if (!text) continue;
-    if (text.layer && !isFpGfxLayer(text.layer)) continue;
+    const userField = key !== "Reference" && key !== "Value";
+    if (userField) {
+      if (!text.layer || !isFpGfxLayer(text.layer)) continue;
+    } else if (text.layer && !isFpGfxLayer(text.layer)) continue;
     board.texts.push(text);
     appendTextRenderCache(board, t, text);
   }
@@ -1195,7 +1200,10 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
         board.graphics.push({
           x1Mm: pts[i].x, y1Mm: pts[i].y,
           x2Mm: pts[i + 1].x, y2Mm: pts[i + 1].y,
-          widthMm, layer, ownerRef: "",
+          widthMm,
+          // 文本框 (stroke (type dash)) 与 gr_rect 共用虚线展开，避免整圈实线。
+          strokeType: readStrokeType(gr),
+          layer, ownerRef: "",
         });
       }
     }
@@ -1286,6 +1294,15 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
       board.sheet.comments.push(atomAt(c, 2) || atomAt(c, 1));
     }
   }
+  // 板级文本变量：041 的 F.Mask 标题用 ${COMPANY}/${CREATION_DATE}，值在 property 上。
+  board.sheet.textVars = {};
+  for (const prop of children(root, "property")) {
+    const name = atomAt(prop, 1);
+    if (!name || child(prop, "at")) continue;
+    board.sheet.textVars[name] = atomAt(prop, 2);
+  }
+  // ${COMPANY} 等在导入时替换，写出只使用展开后的正文。
+  expandImportedBoardText(board);
 
   return board;
 }

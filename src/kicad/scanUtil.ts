@@ -8,7 +8,7 @@ import {
   head,
   prop1,
 } from "./sexp";
-import type { KicadArc, KicadCircle, KicadPad, KicadPt, KicadSheetMeta } from "./types";
+import type { KicadArc, KicadCircle, KicadPad, KicadPt } from "./types";
 import { emptyPt } from "./types";
 import {
   chamferedRectPts,
@@ -18,6 +18,8 @@ import {
   unionRings,
   type Pt2,
 } from "./customPadUnion";
+
+export { resolveBoardText } from "./boardText";
 
 /** Parse a decimal atom; non-finite → fallback. */
 export function numReal(text: string, fallback = 0): number {
@@ -234,36 +236,6 @@ export function resolveText(
     }
   }
   return out;
-}
-
-export function resolveBoardText(
-  raw: string,
-  sheet: KicadSheetMeta,
-  sourcePath: string,
-): string {
-  if (!raw.includes("$")) return raw;
-  let output = raw
-    .replaceAll("${TITLE}", sheet.title)
-    .replaceAll("${REVISION}", sheet.revision)
-    .replaceAll("${REV}", sheet.revision)
-    .replaceAll("${DATE}", sheet.date)
-    .replaceAll("${ISSUE_DATE}", sheet.date)
-    .replaceAll("${COMPANY}", sheet.company);
-  sheet.comments.forEach((c, i) => {
-    output = output.replaceAll(`\${COMMENT${i + 1}}`, c);
-  });
-  if (sourcePath) {
-    const fileName = sourcePath.split(/[/\\]/).pop() ?? "";
-    const project = fileName.includes(".")
-      ? fileName.replace(/\.[^.]+$/, "")
-      : fileName;
-    output = output
-      .replaceAll("${FILENAME}", fileName)
-      .replaceAll("${FILE}", fileName)
-      .replaceAll("${PROJECTNAME}", project)
-      .replaceAll("${PROJECT}", project);
-  }
-  return output;
 }
 
 export function readTextEffects(node: KicadNode): {

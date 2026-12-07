@@ -5,6 +5,7 @@ import { AltiumFontType, AltiumStrokeFont, applyRoundShape } from "./types.js";
 import { applyAltiumTextAnchor, normalizeAltiumFontFamily } from "./textUtil.js";
 import {
   altiumCopperIndex,
+  altiumPlotLayerName,
   altiumLayerFromName,
   mapAltiumLayerId,
 } from "./layers.js";
@@ -20,7 +21,7 @@ import {
   type PropMap,
 } from "./util.js";
 
-export { altiumCopperIndex, altiumLayerFromName, mapAltiumLayerId };
+export { altiumCopperIndex, altiumLayerFromName, altiumPlotLayerName, mapAltiumLayerId };
 
 const kRecPad = 2;
 const kRecArc = 1;
