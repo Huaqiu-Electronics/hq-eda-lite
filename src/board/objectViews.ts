@@ -62,7 +62,9 @@ export function viaPadDiametersByLayer(project: {
   );
   const byStack = new Map<string, Map<string, number>>();
   for (const g of project.rows("pad_geometry")) {
-    if (Number(g.pad_use_type) !== 1) continue;
+    // 1=copper, 2=soldermask/paste tech openings (Altium via Solder_Top/Bottom).
+    const use = Number(g.pad_use_type);
+    if (use !== 1 && use !== 2) continue;
     const stackId = parent.get(g.id);
     if (!stackId) continue;
     const d = Math.max(

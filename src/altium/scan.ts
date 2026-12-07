@@ -199,14 +199,16 @@ function parseVias(data: Buffer, netNames: string[], vias: AltiumBoard["vias"]):
       continue;
     }
     const net = rd16(b, 3);
+    // flags1 @1: bit5 tent top, bit6 tent bottom (KiCad AVIA6 / Altium Vias6).
+    const flags1 = b[1] ?? 0;
     const via = {
       xMm: auToMm(rdI32(b, 13)),
       yMm: auToMm(rdI32(b, 17)),
       sizeMm: auToMm(rdI32(b, 21)),
       drillMm: auToMm(rdI32(b, 25)),
       netName: "",
-      tentTop: false,
-      tentBot: false,
+      tentTop: (flags1 & 0x20) !== 0,
+      tentBot: (flags1 & 0x40) !== 0,
     };
     if (via.sizeMm <= 0) via.sizeMm = 0.45;
     if (via.drillMm <= 0) via.drillMm = 0.2;

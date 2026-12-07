@@ -161,6 +161,8 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
       layer_to_id: String(to),
       is_blind_buried: "0",
       ismicro: "0",
+      is_tented_top: via.tentTop ? "1" : "0",
+      is_tented_bottom: via.tentBot ? "1" : "0",
     });
     ctx.edit.addNode(viaId);
     ctx.stats.viaWritten++;

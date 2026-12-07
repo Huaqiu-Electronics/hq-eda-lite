@@ -1473,6 +1473,24 @@ function projectToGerbvLayers(
         return;
       }
     }
+    // Allegro：世界坐标 outline 已含放置角，走 G36 避免 FreePoly 旋向与金标 MACRO 打架。
+    const worldOutline = (p as { outline?: { x: number; y: number }[] }).outline;
+    if (
+      exportProfile.vendor === "allegro" &&
+      worldOutline &&
+      worldOutline.length >= 3 &&
+      customPts &&
+      customPts.length >= 3
+    ) {
+      if (!clear) {
+        fillPolyPoints(
+          img,
+          worldOutline.map((pt) => pt.x),
+          worldOutline.map((pt) => pt.y),
+        );
+      }
+      return;
+    }
     if (customPts && customPts.length >= 3) {
       let useMerged = customMerged;
       let mergedPts = customPts;
@@ -2398,13 +2416,15 @@ function projectToGerbvLayers(
 
   // graphic_path 圆（source_shape_type=4）已按 KiCad 弧线实心圆描边；同位置的
   // area_figure 填充圆勿再 G36，否则几何直径与外径 XOR。
+  // Allegro 丝印/装配/放置：细环 + Ø 填充圆要并存（仅这些层按笔宽≥直径才抑制）。
+  const SILKISH_LAYERS = new Set([1004, 1005, 2002, 2003, 2100, 2101, 2102]);
   const circlePathKeys = new Set<string>();
   for (const [, m] of pathMeta) {
-    if (m.shape === PATH_SHAPE_CIRCLE && m.diam > 0) {
-      circlePathKeys.add(
-        `${m.layer}:${Math.round(m.ox)}:${Math.round(m.oy)}`
-      );
-    }
+    if (!(m.shape === PATH_SHAPE_CIRCLE && m.diam > 0)) continue;
+    if (SILKISH_LAYERS.has(m.layer) && m.width + 1e-9 < m.diam) continue;
+    circlePathKeys.add(
+      `${m.layer}:${Math.round(m.ox)}:${Math.round(m.oy)}`
+    );
   }
 
   const emittedFigs = new Set<string>();
