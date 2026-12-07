@@ -33,17 +33,23 @@ export interface SegInput {
 /**
  * 采样密度子集；由 GerberExportProfile.sample 注入。
  * 缺省取内置 KiCad 套，避免 AD/Allegro 调用方漏传时串用对方弦化口径。
+ *
+ * `arcMaxSegLenMm` 此处表示**与折线坐标同单位**的最大弦长（历史字段名保留）：
+ * - toGerbv（DBU）须传入 `profile.sample.arcMaxSegLenMm * 1e6`；
+ * - 毫米坐标（customPad / scan）直接用 profile 的 mm 值。
+ * 缺省 0 = 仅用 `arcSteps`，避免未换算的 mm 阈值误入 DBU 路径。
  */
 export type GeomSampleOpts = Pick<
   GerberSampleParams,
-  "arcSteps" | "circleSegments" | "roundRectArcSteps"
+  "arcSteps" | "circleSegments" | "roundRectArcSteps" | "arcMaxSegLenMm"
 >;
 
-/** 与 GERBER_EXPORT_PROFILES.kicad.sample 同步的默认密度。 */
+/** 与 GERBER_EXPORT_PROFILES.kicad.sample 同步的默认密度（弦长默认关）。 */
 const DEFAULT_SAMPLE: GeomSampleOpts = {
   arcSteps: GERBER_EXPORT_PROFILES.kicad.sample.arcSteps,
   circleSegments: GERBER_EXPORT_PROFILES.kicad.sample.circleSegments,
   roundRectArcSteps: GERBER_EXPORT_PROFILES.kicad.sample.roundRectArcSteps,
+  arcMaxSegLenMm: 0,
 };
 
 function arcPoints(
@@ -54,7 +60,8 @@ function arcPoints(
   cx: number,
   cy: number,
   clockwise: boolean,
-  steps = DEFAULT_SAMPLE.arcSteps
+  steps = DEFAULT_SAMPLE.arcSteps,
+  maxSegLenMm = DEFAULT_SAMPLE.arcMaxSegLenMm,
 ): Polyline {
   const r = Math.max(Math.hypot(x1 - cx, y1 - cy), Math.hypot(x2 - cx, y2 - cy));
   if (r <= 1e-9) return { xs: [x1, x2], ys: [y1, y2] };
@@ -68,7 +75,14 @@ function arcPoints(
     while (delta < 0) delta += Math.PI * 2;
     if (delta === 0) delta = Math.PI * 2;
   }
-  const n = Math.max(8, Math.min(64, Math.ceil((Math.abs(delta) / Math.PI) * steps)));
+  // arcMaxSegLenMm>0：按弧长/弦长定段（与 FreePoly/custom 弧同口径）；否则 arcSteps。
+  let n: number;
+  if (maxSegLenMm > 0) {
+    const arcLen = Math.abs(delta) * r;
+    n = Math.max(8, Math.min(256, Math.ceil(arcLen / Math.max(1e-3, maxSegLenMm))));
+  } else {
+    n = Math.max(8, Math.min(64, Math.ceil((Math.abs(delta) / Math.PI) * steps)));
+  }
   const xs = new Array(n + 1);
   const ys = new Array(n + 1);
   for (let i = 0; i <= n; i++) {
@@ -90,12 +104,22 @@ function ellipticArcPoints(
   ry: number,
   startDeg: number,
   sweepDeg: number,
-  steps = DEFAULT_SAMPLE.arcSteps
+  steps = DEFAULT_SAMPLE.arcSteps,
+  maxSegLen = DEFAULT_SAMPLE.arcMaxSegLenMm,
 ): Polyline {
   const rX = Math.abs(rx) || 1;
   const rY = Math.abs(ry) || rX;
   const sweep = sweepDeg || 360;
-  const n = Math.max(8, Math.min(64, Math.ceil((Math.abs(sweep) / 360) * steps * 2)));
+  const sweepRad = (Math.abs(sweep) * Math.PI) / 180;
+  // 椭圆按平均半径估弧长；maxSegLen>0 时与圆弧同口径定段。
+  let n: number;
+  if (maxSegLen > 0) {
+    const rMean = (rX + rY) * 0.5;
+    const arcLen = sweepRad * rMean;
+    n = Math.max(8, Math.min(256, Math.ceil(arcLen / Math.max(1e-3, maxSegLen))));
+  } else {
+    n = Math.max(8, Math.min(64, Math.ceil((Math.abs(sweep) / 360) * steps * 2)));
+  }
   const xs: number[] = [];
   const ys: number[] = [];
   for (let i = 0; i <= n; i++) {
@@ -200,8 +224,10 @@ function sampleSegment(s: SegInput, sample: GeomSampleOpts = DEFAULT_SAMPLE): Po
   const cx = s.cx ?? 0;
   const cy = s.cy ?? 0;
   const steps = sample.arcSteps ?? DEFAULT_SAMPLE.arcSteps;
+  const maxSeg =
+    sample.arcMaxSegLenMm ?? DEFAULT_SAMPLE.arcMaxSegLenMm;
   if (st === 2) {
-    return arcPoints(s.x1, s.y1, s.x2, s.y2, cx, cy, !!s.cw, steps);
+    return arcPoints(s.x1, s.y1, s.x2, s.y2, cx, cy, !!s.cw, steps, maxSeg);
   }
   if (st === 3) {
     const rx = Math.abs(s.rad || 0) || Math.hypot(s.x1 - cx, s.y1 - cy);
@@ -215,9 +241,10 @@ function sampleSegment(s: SegInput, sample: GeomSampleOpts = DEFAULT_SAMPLE): Po
         s.startAngleDeg || 0,
         s.sweepAngleDeg,
         steps,
+        maxSeg,
       );
     }
-    return arcPoints(s.x1, s.y1, s.x2, s.y2, cx, cy, !!s.cw, steps);
+    return arcPoints(s.x1, s.y1, s.x2, s.y2, cx, cy, !!s.cw, steps, maxSeg);
   }
   if (st === 4) {
     return bezier2Points(s.x1, s.y1, cx, cy, s.x2, s.y2);

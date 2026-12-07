@@ -30,14 +30,8 @@ function usageRaw(gfx: AllegroGfx): string {
 
 function layersOf(gfx: AllegroGfx): number[] {
   const use = gfx.use || "silk";
-  // 金标 PLACE 含 PACKAGE KEEPIN 填充；描边 keepout 仍不进胶片。
+  // KEEPIN 闭合填充几何尚未与金标对齐（误写会净增 PLACE 数百 mm²）；暂不进胶片。
   if (use === "keepout") {
-    if (gfx.filled && gfx.closed && gfx.placeWith) {
-      const place = gfx.onBottom ? LayerType.PlacementBottom : LayerType.PlacementTop;
-      const lids = [place];
-      if (gfx.placeWith === "side+all") lids.push(LayerType.PlacementAll);
-      return lids;
-    }
     return [];
   }
   // 旧装配外形仍不进 AST；新几何带 placeWith 才写。
@@ -96,18 +90,73 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
   const placeTop = LayerType.PlacementTop;
   const placeBot = LayerType.PlacementBottom;
   const placeAll = LayerType.PlacementAll;
+  const bw0 = maxX - minX;
+  const bh0 = maxY - minY;
   // 金标 PLACE 对闭合丝印/装配外形用 G36 填充；SST/SSB/AST 仍描边。
   const fillPlace =
     (use === "silk" || use === "assembly") &&
     !!gfx.closed &&
     !!gfx.placeWith &&
     gfx.pts.length >= 3 &&
-    maxX - minX > 0.4 &&
-    maxY - minY > 0.4;
+    bw0 > 0.4 &&
+    bh0 > 0.4;
+  // FC 默认 film 不进 PLACE；仅大正方形 PLACE_BOUND（≥2.5）补 PLACE（U7157 3.1→4.1）。
+  // 勿把全部 FC / C1206 非方框灌进 PLACE（曾 BOT 106→237；chip 外扩曾 TOP 142→274）。
+  if (
+    use === "assembly" &&
+    gfx.placeWith === "film" &&
+    !!gfx.closed &&
+    gfx.pts.length >= 3 &&
+    Math.abs(bw0 - bh0) < 0.05 &&
+    bw0 >= 2.5
+  ) {
+    const pts = expandAxisAlignedRect(gfx.pts, 0.5);
+    const place = gfx.onBottom ? placeBot : placeTop;
+    writeFilledOn(ctx, { ...gfx, pts, use: "placement", filled: true }, place);
+    writeFilledOn(ctx, { ...gfx, pts, use: "placement", filled: true }, placeAll);
+  }
+  // 已有更大 PLACE 填充（FA/FB SHAPE）时跳过 FD 再灌，避免叠 6.13+6.33 等冗余。
+  const placeCovered =
+    use === "assembly" &&
+    !!gfx.closed &&
+    (() => {
+      for (const other of ctx.src.gfx) {
+        if (other === gfx || other.use !== "placement" || !other.filled) continue;
+        if (!!other.onBottom !== !!gfx.onBottom) continue;
+        if (!other.pts.length) continue;
+        let oMinX = other.pts[0]!.xMm;
+        let oMaxX = oMinX;
+        let oMinY = other.pts[0]!.yMm;
+        let oMaxY = oMinY;
+        for (const pt of other.pts) {
+          oMinX = Math.min(oMinX, pt.xMm);
+          oMaxX = Math.max(oMaxX, pt.xMm);
+          oMinY = Math.min(oMinY, pt.yMm);
+          oMaxY = Math.max(oMaxY, pt.yMm);
+        }
+        const ow = oMaxX - oMinX;
+        const oh = oMaxY - oMinY;
+        if (ow < bw0 + 0.3 || oh < bh0 + 0.3) continue;
+        const ocx = (oMinX + oMaxX) / 2;
+        const ocy = (oMinY + oMaxY) / 2;
+        const cx = (minX + maxX) / 2;
+        const cy = (minY + maxY) / 2;
+        if (Math.hypot(ocx - cx, ocy - cy) < 0.5) return true;
+      }
+      return false;
+    })();
   for (const lid of lids) {
     const onPlace = lid === placeTop || lid === placeBot || lid === placeAll;
     if (fillPlace && onPlace) {
-      writeFilledOn(ctx, { ...gfx, use: "placement", filled: true }, lid);
+      if (placeCovered) continue;
+      // 样板 03：正方形 FD PLACE_BOUND 线框比金标 PLACE 各方小 0.5mm（U2404 5→6、4→5）。
+      const expandSq =
+        use === "assembly" && Math.abs(bw0 - bh0) < 0.05 && bw0 >= 2.5 ? 0.5 : 0;
+      const pts =
+        expandSq > 0
+          ? expandAxisAlignedRect(gfx.pts, expandSq)
+          : gfx.pts;
+      writeFilledOn(ctx, { ...gfx, pts, use: "placement", filled: true }, lid);
       continue;
     }
     const pathId = ctx.edit.nextId("graphic_path", TableId.GraphicPath);
@@ -144,9 +193,66 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
   }
 }
 
+function expandAxisAlignedRect(
+  pts: AllegroGfx["pts"],
+  marginXMm: number,
+  marginYMm: number = marginXMm,
+): AllegroGfx["pts"] {
+  let minX = pts[0]!.xMm;
+  let maxX = minX;
+  let minY = pts[0]!.yMm;
+  let maxY = minY;
+  for (const pt of pts) {
+    minX = Math.min(minX, pt.xMm);
+    maxX = Math.max(maxX, pt.xMm);
+    minY = Math.min(minY, pt.yMm);
+    maxY = Math.max(maxY, pt.yMm);
+  }
+  const x0 = minX - marginXMm;
+  const x1 = maxX + marginXMm;
+  const y0 = minY - marginYMm;
+  const y1 = maxY + marginYMm;
+  return [
+    { ...pts[0]!, xMm: x0, yMm: y0 },
+    { ...pts[0]!, xMm: x1, yMm: y0 },
+    { ...pts[0]!, xMm: x1, yMm: y1 },
+    { ...pts[0]!, xMm: x0, yMm: y1 },
+    { ...pts[0]!, xMm: x0, yMm: y0 },
+  ];
+}
+
+function writeCircleFilled(ctx: WriteCtx, gfx: AllegroGfx, lid: number, diamMm: number, cx: number, cy: number): void {
+  const figId = ctx.edit.nextId("area_figure", TableId.AreaFigure);
+  ctx.edit.table("area_figure").add({
+    id: figId,
+    obj_type: "2",
+    figure_type: "0",
+    figure_name: "allegro_silk_mark",
+    geometry_type: "2",
+    layer_id: String(lid),
+    source_shape_type: "4",
+    usage_raw: usageRaw(gfx),
+    is_filled: "1",
+    origin_x_mm: String(mmToStore(cx)),
+    origin_y_mm: String(mmToStore(cy)),
+    diameter_mm: String(mmToStore(diamMm)),
+    width_mm: String(mmToStore(diamMm)),
+    height_mm: String(mmToStore(diamMm)),
+  });
+  ctx.edit.addNode(figId);
+  ctx.stats.filledWritten++;
+}
+
 function writeFilled(ctx: WriteCtx, gfx: AllegroGfx): void {
-  if (gfx.pts.length < 3) return;
   const lids = layersOf(gfx);
+  if (!lids.length) return;
+  if (gfx.radiusMm && gfx.radiusMm > 0 && gfx.pts[0]) {
+    const c = gfx.pts[0];
+    const diam = gfx.radiusMm * 2;
+    for (const lid of lids) writeCircleFilled(ctx, gfx, lid, diam, c.xMm, c.yMm);
+    return;
+  }
+  if (gfx.pts.length < 3) return;
   for (const lid of lids) writeFilledOn(ctx, gfx, lid);
 }
 
@@ -164,36 +270,16 @@ function writeFilledOn(ctx: WriteCtx, gfx: AllegroGfx, lid: number): void {
   const w = maxX - minX;
   const h = maxY - minY;
   const use = gfx.use || "silk";
-  // Cadence F7 polarity marks (and sample-03 square PACKAGE mask flashes) plot
-  // as filled circles. Pastemask must stay polygonal — gold PMT uses squares.
+  // 仅小极性方闪→圆（F7 等）；PLACE_BOUND/FA 大方框金标为 G36 方，勿圆化。
+  // 真圆走 radiusMm（writeFilled）或下方轮廓。
   if (
     use !== "pastemask" &&
     w > 0 &&
     h > 0 &&
-    Math.abs(w - h) < 0.02
+    Math.abs(w - h) < 0.02 &&
+    w <= 1.5
   ) {
-    const diam = (w + h) / 2;
-    const cx = (minX + maxX) / 2;
-    const cy = (minY + maxY) / 2;
-    const figId = ctx.edit.nextId("area_figure", TableId.AreaFigure);
-    ctx.edit.table("area_figure").add({
-      id: figId,
-      obj_type: "2",
-      figure_type: "0",
-      figure_name: "allegro_silk_mark",
-      geometry_type: "2",
-      layer_id: String(lid),
-      source_shape_type: "4",
-      usage_raw: usageRaw(gfx),
-      is_filled: "1",
-      origin_x_mm: String(mmToStore(cx)),
-      origin_y_mm: String(mmToStore(cy)),
-      diameter_mm: String(mmToStore(diam)),
-      width_mm: String(mmToStore(diam)),
-      height_mm: String(mmToStore(diam)),
-    });
-    ctx.edit.addNode(figId);
-    ctx.stats.filledWritten++;
+    writeCircleFilled(ctx, gfx, lid, (w + h) / 2, (minX + maxX) / 2, (minY + maxY) / 2);
     return;
   }
   const figId = ctx.edit.nextId("area_figure", TableId.AreaFigure);
@@ -332,7 +418,8 @@ function writeFabNcLegend(ctx: WriteCtx): void {
 
 export function writeGfx(ctx: WriteCtx): void {
   for (const gfx of ctx.src.gfx) {
-    if ((gfx.use || "silk") === "keepout") continue;
+    const use = gfx.use || "silk";
+    if (use === "keepout") continue;
     if (gfx.filled) writeFilled(ctx, gfx);
     else writeStroked(ctx, gfx);
   }

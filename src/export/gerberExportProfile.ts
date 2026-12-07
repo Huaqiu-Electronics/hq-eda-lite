@@ -26,7 +26,18 @@ export interface GerberSampleParams {
   circleSegments: number;
   /** 圆角矩形每角弧段数。 */
   roundRectArcSteps: number;
-  /** FreePoly 顶点 snap（mm）；0 = 不 snap。KiCad/V5 用 1e-5 抑 2540 翻像素。 */
+  /**
+   * 弧折线最大弦长（mm）。>0 时按弧长/弦长算段数（与 custom 焊盘 `sampleArcSME`、
+   * V5 扫描 `ceil(sweep*r/0.05)` 同口径）；0 = 仍只用 `arcSteps`。
+   * toGerbv 注入 geomSample 时换算为 DBU（×1e6）；可用
+   * `overrides.sample.arcMaxSegLenMm` 单板覆盖。
+   */
+  arcMaxSegLenMm: number;
+  /**
+   * FreePoly 顶点 snap（mm）；0 = 不 snap。
+   * 经 `createImage({ freePolySnapMm })` 注入 js-gerbv；KiCad 用 1e-6 对齐金标
+   * 6 位小数（1e-5 会把 2.400229→2.400230，028 HSOF 比较器偏 ~0.18 mm²）。
+   */
   freePolySnapMm: number;
   /**
    * Allegro：按英寸弧长/0.05 内接弦（金标英寸 Gerber）；真弧会多挖弦高。
@@ -189,7 +200,8 @@ const KICAD_SAMPLE: GerberSampleParams = {
   arcSteps: 24,
   circleSegments: 64,
   roundRectArcSteps: 8,
-  freePolySnapMm: 1e-5,
+  arcMaxSegLenMm: 0.05,
+  freePolySnapMm: 1e-6,
   inchArcChords: false,
   lpcTangentChords: false,
   collapseNearCircle: true,
@@ -199,6 +211,7 @@ const ALTIUM_SAMPLE: GerberSampleParams = {
   arcSteps: 24,
   circleSegments: 64,
   roundRectArcSteps: 8,
+  arcMaxSegLenMm: 0,
   freePolySnapMm: 0,
   inchArcChords: false,
   lpcTangentChords: true,
@@ -209,6 +222,7 @@ const ALLEGRO_SAMPLE: GerberSampleParams = {
   arcSteps: 24,
   circleSegments: 48,
   roundRectArcSteps: 8,
+  arcMaxSegLenMm: 0.05,
   freePolySnapMm: 0,
   inchArcChords: true,
   lpcTangentChords: false,
@@ -245,7 +259,7 @@ const ALTIUM_FONT: GerberFontParams = {
   defaultTtfFamily: "",
   altiumDeviceEm: 1400,
   // AD001 Overlay：FT 亚像素+弦后吸附；不去共线点。有 fpgm 弦长 DU=41，无 fpgm DU=48。
-  // 轴缩放：无 fpgm 1.0005/1.0，有 fpgm 0.99968/0.99962（F Silk 0.8091）。
+  // 轴缩放：无 fpgm 1.0005/1.0，有 fpgm 0.99968/0.99962（AD001）；Open Sans 合成粗体见 js-gerbv ÷60+scale0.992。
   ttfMaxChordMm: 0.025,
   ttfMaxChordDeviceUnits: 41,
   ttfMaxFlatnessDeviceUnits: 0,

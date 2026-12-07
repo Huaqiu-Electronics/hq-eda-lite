@@ -231,8 +231,8 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
   }
 
   // filled polys → area（含 Edge.Cuts 上 fill yes 的开槽/切口，须 G36 实心而非描边环）。
-  // 丝印自交 gr_poly：金标 Fracture 为多外环或外环+孔；仅 Silk 启用（避开 Edge/cache）。
-  // 孔走 contour_type=2，导出侧 fillRegionWithHoleSegs → %LPC*%（勿把孔当 dark）。
+  // 丝印/铜自交 poly：金标 Fracture 为多外环或外环+孔（048 logo:trnx_logo F.Cu）；
+  // Edge/cache 不拆。孔走 contour_type=2 → %LPC*%。
   for (const poly of src.polys) {
     if (!poly.filled || poly.pts.length < 3) continue;
     const onEdge = /edge\.cuts/i.test(poly.layer);
@@ -241,9 +241,10 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
       : mapKicadLayer(poly.layer, ctx.copper);
     if (layerId == null) continue;
     const onSilk = /silk/i.test(poly.layer);
-    // 仅非 cache 丝印：bowtie→多 island；outer+hole→同 figure 的孔轮廓。
+    const onCu = /(^|[.])Cu$/i.test(poly.layer);
+    // 非 cache 丝印/铜：bowtie→多 island；outer+hole→同 figure 的孔轮廓。
     const islands =
-      onSilk && !poly.isRenderCache && !onEdge
+      (onSilk || onCu) && !poly.isRenderCache && !onEdge
         ? fractureFilledPoly(poly.pts)
         : null;
     const chunks: { outer: KicadPt[]; holes: KicadPt[][] }[] = islands?.length

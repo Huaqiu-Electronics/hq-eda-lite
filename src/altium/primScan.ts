@@ -11,6 +11,7 @@ import {
 } from "./layers.js";
 import {
   auToMm,
+  auToMmFlash,
   decodePackedName,
   parseLenMm,
   parseProps,
@@ -62,7 +63,7 @@ function readPadHoleOffsetMm(sub5: Buffer): { x: number; y: number } {
   const offX0 = 29 * 4 + 29 * 4 + 29 + 1 + 1 + 4 + 8;
   const offY0 = offX0 + 32 * 4;
   if (offY0 + 4 > sub5.length) return { x: 0, y: 0 };
-  return { x: auToMm(rdI32(sub5, offX0)), y: auToMm(rdI32(sub5, offY0)) };
+  return { x: auToMmFlash(rdI32(sub5, offX0)), y: auToMmFlash(rdI32(sub5, offY0)) };
 }
 
 export function appendAltiumArc(
@@ -210,8 +211,8 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
     const pad: AltiumPad = {
       name: readPadName(subs[0]!).trim(),
       altiumLayer: body[0]!,
-      xMm: auToMm(rdI32(body, 13)),
-      yMm: auToMm(rdI32(body, 17)),
+      xMm: auToMmFlash(rdI32(body, 13)),
+      yMm: auToMmFlash(rdI32(body, 17)),
       sizeXMm: topX,
       sizeYMm: topY,
       sizeTopXMm: topX,

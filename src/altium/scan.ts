@@ -29,7 +29,18 @@ import { parseAltiumStack } from "./stackScan.js";
 import { expandAltiumSpecialText } from "./textUtil.js";
 import type { AltiumBoard, AltiumComp, AltiumLine, AltiumSeg } from "./types.js";
 import { emptyAltiumBoard } from "./types.js";
-import { auToMm, parseLenMm, propGet, readPropRecords, rd16, rd32, rdI32, type PropMap } from "./util.js";
+import {
+  auToMm,
+  auToMmFlash,
+  parseLenMm,
+  propGet,
+  quantizeFlashXyAltiumF32,
+  readPropRecords,
+  rd16,
+  rd32,
+  rdI32,
+  type PropMap,
+} from "./util.js";
 
 const kRecTrack = 4;
 const kRecVia = 3;
@@ -202,8 +213,8 @@ function parseVias(data: Buffer, netNames: string[], vias: AltiumBoard["vias"]):
     // flags1 @1: bit5 tent top, bit6 tent bottom (KiCad AVIA6 / Altium Vias6).
     const flags1 = b[1] ?? 0;
     const via = {
-      xMm: auToMm(rdI32(b, 13)),
-      yMm: auToMm(rdI32(b, 17)),
+      xMm: auToMmFlash(rdI32(b, 13)),
+      yMm: auToMmFlash(rdI32(b, 17)),
       sizeMm: auToMm(rdI32(b, 21)),
       drillMm: auToMm(rdI32(b, 25)),
       netName: "",
@@ -363,6 +374,19 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
     board.sheet.heightMm = maxY - minY;
     board.sheet.valid = true;
     board.notes.push("板框：已用 BoardRegions 切割轮廓校正 SHEET。");
+  }
+
+  // flash：方焊盘 squareDiv → B Mask；矩形 rectMul（f32(rel*0.0254)）→ F Paste
+  // （两步 milTrunc 会把同组 171.425 打成 .42499；rectMul 可同时对齐 174.52499）。
+  if (board.sheet.valid) {
+    const sx = board.sheet.xMm;
+    const sy = board.sheet.yMm;
+    for (const pad of board.pads) {
+      const square = Math.abs(pad.sizeXMm - pad.sizeYMm) <= 1e-3;
+      const q = quantizeFlashXyAltiumF32(pad.xMm, pad.yMm, sx, sy, square ? "squareDiv" : "rectMul");
+      pad.xMm = q.xMm;
+      pad.yMm = q.yMm;
+    }
   }
 
   if (

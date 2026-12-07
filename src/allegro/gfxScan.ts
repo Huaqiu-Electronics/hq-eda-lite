@@ -47,9 +47,17 @@ const kSubDimension = 0xf9;
 const kSubBoardAssy = 0xee;
 const kSubBoardOutline = 0xea;
 const kSubDesignOutline = 0xfd;
+/** Native16 BOARD GEOMETRY/PLACEMENT_*（样板 03：内联 LINE@+56，J20=28.54×13.04）。 */
+const kSubBoardPlacement = 0x25;
 const kShapeFirst16 = 32;
 const kShapeFirst17 = 40;
 const kLineFirstOff = 20;
+/** BOARD PLACEMENT LINE 在 16.x 为 72 字节，端点在 +56…+68。 */
+const kLineInlineSize = 72;
+const kLineInlineXyOff = 56;
+/** 仅采纳中心贴近器件的闭合框（拒 CON 旁 14×13 等非金标块）。 */
+const kBoardPlaceNearMm = 1.0;
+const kBoardPlaceSnapMm = 0.5;
 const kFigParentOff = 12;
 const kCloseEps = 5000;
 const kWidthMin = 20;
@@ -332,8 +340,8 @@ function classify(
         onBottom: false,
         widthMaxMm: kKeepWidthMaxMm,
         checkOwner: true,
-        // 金标 PLACE 含 PACKAGE GEOMETRY/ASSEMBLY_TOP，FD 须 side→AST+PLACE。
-        placeWith: "side",
+        // 金标 PLACE_TOP/_ALL 均含 PLACE_BOUND；FD→AST+PLACE_TOP+PLACE_ALL。
+        placeWith: "side+all",
         boardGate: figType === kTypeLine,
       };
     }
@@ -343,6 +351,7 @@ function classify(
         onBottom: true,
         widthMaxMm: kKeepWidthMaxMm,
         checkOwner: true,
+        // FC 整进 PLACE 会灌入大量与金标不符的方闪（PLACE_BOT 106→237）；暂只 ASB。
         placeWith: "film",
         boardGate: figType === kTypeLine,
       };
@@ -417,7 +426,7 @@ function classify(
     figType === kTypeShape &&
     subclass <= Math.max(26, copperCount + 2)
   ) {
-    // 金标 PLACE 含 PACKAGE KEEPIN；closed 填充进 Placement，描边仍 keepout 表。
+    // KEEPIN 扫描保留；写入侧暂不进 PLACE（几何未对齐会净增 XOR）。
     return {
       use: "keepout",
       onBottom: false,
@@ -427,6 +436,113 @@ function classify(
     };
   }
   return null;
+}
+
+/** BOARD subclass 0x25：内联端点 LINE 拼成轴对齐闭合矩形 → PLACE 填充。 */
+function collectBoardPlacement(board: AllegroBoard, data: Buffer): AllegroGfx[] {
+  const segs: { sx: number; sy: number; ex: number; ey: number }[] = [];
+  for (let i = 0; i + kLineInlineSize <= data.length; i++) {
+    if (data[i] !== kTypeLine || data[i + 1] !== 0) continue;
+    if (data[i + 2] !== kClassBoard || data[i + 3] !== kSubBoardPlacement) continue;
+    const sx = board.units.rawToMm(i32(data, i + kLineInlineXyOff));
+    const sy = board.units.rawToMm(i32(data, i + kLineInlineXyOff + 4));
+    const ex = board.units.rawToMm(i32(data, i + kLineInlineXyOff + 8));
+    const ey = board.units.rawToMm(i32(data, i + kLineInlineXyOff + 12));
+    if (!(sx || sy || ex || ey)) continue;
+    segs.push({ sx, sy, ex, ey });
+  }
+  const near = (a: number, b: number, e = 0.08) => Math.abs(a - b) <= e;
+  const horiz = segs.filter((s) => near(s.sy, s.ey) && Math.abs(s.sx - s.ex) > 1);
+  const vert = segs.filter((s) => near(s.sx, s.ex) && Math.abs(s.sy - s.ey) > 1);
+  type Rect = { minX: number; maxX: number; minY: number; maxY: number };
+  const rects: Rect[] = [];
+  for (let a = 0; a < horiz.length; a++) {
+    for (let b = a + 1; b < horiz.length; b++) {
+      const A = horiz[a]!;
+      const B = horiz[b]!;
+      const a0 = Math.min(A.sx, A.ex);
+      const a1 = Math.max(A.sx, A.ex);
+      const b0 = Math.min(B.sx, B.ex);
+      const b1 = Math.max(B.sx, B.ex);
+      if (!near(a0, b0) || !near(a1, b1)) continue;
+      const minY = Math.min(A.sy, B.sy);
+      const maxY = Math.max(A.sy, B.sy);
+      const w = a1 - a0;
+      const h = maxY - minY;
+      if (w < 1 || h < 1 || w > 80 || h > 80) continue;
+      const left = vert.some(
+        (v) =>
+          near(v.sx, a0) &&
+          near(Math.min(v.sy, v.ey), minY, 0.15) &&
+          near(Math.max(v.sy, v.ey), maxY, 0.15),
+      );
+      const right = vert.some(
+        (v) =>
+          near(v.sx, a1) &&
+          near(Math.min(v.sy, v.ey), minY, 0.15) &&
+          near(Math.max(v.sy, v.ey), maxY, 0.15),
+      );
+      if (!left || !right) continue;
+      rects.push({ minX: a0, maxX: a1, minY, maxY });
+    }
+  }
+  const uniq: Rect[] = [];
+  for (const r of rects) {
+    if (
+      uniq.some(
+        (u) =>
+          near(u.minX, r.minX) &&
+          near(u.maxX, r.maxX) &&
+          near(u.minY, r.minY) &&
+          near(u.maxY, r.maxY),
+      )
+    ) {
+      continue;
+    }
+    uniq.push(r);
+  }
+  const out: AllegroGfx[] = [];
+  for (const r of uniq) {
+    let cx = (r.minX + r.maxX) / 2;
+    let cy = (r.minY + r.maxY) / 2;
+    let best: AllegroComp | null = null;
+    let bestD = Infinity;
+    for (const c of board.comps) {
+      const d = Math.hypot(c.xMm - cx, c.yMm - cy);
+      if (d < bestD) {
+        bestD = d;
+        best = c;
+      }
+    }
+    if (!best || bestD > kBoardPlaceNearMm) continue;
+    let minX = r.minX;
+    let maxX = r.maxX;
+    let minY = r.minY;
+    let maxY = r.maxY;
+    // 金标 J20 框相对器件中心；brd 内联框常偏 ~0.14 mm，贴齐中心。
+    if (bestD <= kBoardPlaceSnapMm) {
+      const dx = best.xMm - cx;
+      const dy = best.yMm - cy;
+      minX += dx;
+      maxX += dx;
+      minY += dy;
+      maxY += dy;
+      cx = best.xMm;
+      cy = best.yMm;
+    }
+    if (!overlapsComps(board, minX, minY, maxX, maxY)) continue;
+    out.push({
+      layerIndex: 0,
+      pts: rectPts({ minX, maxX, minY, maxY }),
+      use: "placement",
+      onBottom: !!best.onBottom,
+      widthMm: 0,
+      closed: true,
+      filled: true,
+      placeWith: "side+all",
+    });
+  }
+  return out;
 }
 
 function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
@@ -539,6 +655,7 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
           !(stroke > 0.02) &&
           (figType === kTypeShape || kind.use === "placement" || kind.use === "keepout")
         ) {
+          // 实心圆保留 radiusMm，勿先落成方框再在 write 里方→圆（会把真 PLACE_BOUND 方框一并圆化）。
           const c = emptyPt();
           c.xMm = cx;
           c.yMm = cy;
@@ -546,17 +663,13 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
             hosts,
             {
               layerIndex: 0,
-              pts: [
-                { ...c, xMm: cx - radiusMm, yMm: cy - radiusMm },
-                { ...c, xMm: cx + radiusMm, yMm: cy - radiusMm },
-                { ...c, xMm: cx + radiusMm, yMm: cy + radiusMm },
-                { ...c, xMm: cx - radiusMm, yMm: cy + radiusMm },
-              ],
+              pts: [c],
               use: kind.use,
               onBottom: kind.onBottom,
               widthMm: 0,
               closed: true,
               filled: true,
+              radiusMm,
               placeWith: kind.placeWith,
             },
             board,
@@ -838,10 +951,88 @@ function collectOverlay17(board: AllegroBoard, data: Buffer): AllegroGfx[] {
   return out;
 }
 
+/**
+ * Native16：无 LINE/SHAPE 父头的整圆 ARC。
+ * 样板 03 金标 PLACE 板角仅 Ø4（r=2）实心圆；更宽半径（3.5/6.5…）会净增 file2 数百 mm²。
+ * 仅采纳 r≈2 且中心贴近板级 Ø1 焊盘（角标），拒 (0,0) 模板。
+ */
+function collectStandaloneCircles(board: AllegroBoard, data: Buffer, existing: AllegroGfx[]): AllegroGfx[] {
+  const fidPads: { x: number; y: number }[] = [];
+  for (const p of board.pads || []) {
+    if (p.refdes) continue;
+    if (!(Math.abs(p.sizeXMm - 1) < 0.05 && Math.abs(p.sizeYMm - 1) < 0.05)) continue;
+    fidPads.push({ x: p.xMm, y: p.yMm });
+  }
+  if (!fidPads.length) return [];
+
+  const covered: { x: number; y: number; r: number }[] = [];
+  for (const g of existing) {
+    if (!(g.radiusMm && g.radiusMm > 0 && g.pts[0])) continue;
+    covered.push({ x: g.pts[0].xMm, y: g.pts[0].yMm, r: g.radiusMm });
+  }
+  const out: AllegroGfx[] = [];
+  const seen = new Set<string>();
+  for (let at = 0; at + 64 <= data.length; at++) {
+    if (data[at] !== 0x01 || data[at + 1] !== 0) continue;
+    const circ = readFullCircle(data, at);
+    if (!circ) continue;
+    const radiusMm = board.units.rawToMm(circ.r);
+    // 金标角标实心圆直径 4.0mm。
+    if (Math.abs(radiusMm - 2) > 0.05) continue;
+    const stroke = circ.w ? board.units.rawToMm(circ.w) : 0;
+    if (stroke > 0.02) continue;
+    const cx = board.units.rawToMm(circ.cx);
+    const cy = board.units.rawToMm(circ.cy);
+    if (Math.hypot(cx, cy) < 0.5) continue;
+    let nearFid = false;
+    for (const f of fidPads) {
+      if (Math.hypot(f.x - cx, f.y - cy) < 0.2) {
+        nearFid = true;
+        break;
+      }
+    }
+    if (!nearFid) continue;
+    let dup = false;
+    for (const c of covered) {
+      if (Math.hypot(c.x - cx, c.y - cy) < 0.3 && Math.abs(c.r - radiusMm) < 0.3) {
+        dup = true;
+        break;
+      }
+    }
+    if (dup) continue;
+    const key = `${cx.toFixed(3)},${cy.toFixed(3)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const pt = emptyPt();
+    pt.xMm = cx;
+    pt.yMm = cy;
+    out.push({
+      layerIndex: 0,
+      pts: [pt],
+      use: "placement",
+      onBottom: false,
+      widthMm: 0,
+      closed: true,
+      filled: true,
+      radiusMm,
+      // 金标 PLACE_TOP/_BOT/_ALL 角标均有 Ø4。
+      placeWith: "all3",
+    });
+    covered.push({ x: cx, y: cy, r: radiusMm });
+  }
+  return out;
+}
+
 export function readGfx(board: AllegroBoard, data: Buffer): AllegroGfx[] {
   if (!data.length) return [];
   if (!board.segLayout16) {
     return collectOverlay17(board, data);
   }
-  return collectGfxPaths(board, data);
+  const paths = collectGfxPaths(board, data);
+  const boardPlace = collectBoardPlacement(board, data);
+  const alone = collectStandaloneCircles(board, data, paths);
+  if (alone.length) {
+    board.notes.push(`gfx: standaloneCircles=${alone.length}`);
+  }
+  return [...paths, ...boardPlace, ...alone];
 }

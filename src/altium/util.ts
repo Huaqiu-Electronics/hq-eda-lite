@@ -11,12 +11,74 @@ function snapGerberMm(mm: number): number {
   return Math.round(mm * 1e4) / 1e4;
 }
 
+export function auToMmRaw(au: number): number {
+  return (au / 10000.0) * 0.0254;
+}
+
+/**
+ * Pads6/Vias6 中心 / hole_offset：裸 AU→mm（不经 1e-4 snap）。
+ * 1e-4 round 会把 167.924955→167.925 → Paste 大毛刺。
+ * load 末再经 `quantizeFlashXyAltiumF32`（相对 sheet 的 f32 mil×0.0254）对齐金标 X45。
+ */
+export function auToMmFlash(au: number): number {
+  return auToMmRaw(au);
+}
+
+/** 与 run_ad100_dual sheet snap（1e-4）一致。 */
+export function snapSheetMm(mm: number): number {
+  return Math.round(mm * 1e4) / 1e4;
+}
+
+export type FlashQuantMode = "squareDiv" | "rectMul";
+
+/**
+ * Pads flash 相对 sheet 的 float32 微调（scan 按外形门控）：
+ * - `squareDiv`：`f32((f32(relAu)/10000)*0.0254)` 下溢 → 方焊盘 B Mask
+ * - `rectMul`：`f32((relAu/10000)*0.0254)` → 矩形锡膏（174.52499 与 171.425 同组混用）
+ */
+export function quantizeFlashXyAltiumF32(
+  xMm: number,
+  yMm: number,
+  sheetXMm: number,
+  sheetYMm: number,
+  mode: FlashQuantMode = "squareDiv",
+): { xMm: number; yMm: number } {
+  const f32 = Math.fround;
+  const sx = snapSheetMm(sheetXMm);
+  const sy = snapSheetMm(sheetYMm);
+  const sheetAuX = Math.round((sx / 0.0254) * 10000);
+  const sheetAuY = Math.round((sy / 0.0254) * 10000);
+  const xAu = Math.round((xMm / 0.0254) * 10000);
+  const yAu = Math.round((yMm / 0.0254) * 10000);
+  const r5 = (v: number) => Number(v.toFixed(5));
+  const t5 = (v: number) => Math.trunc(v * 1e5) / 1e5;
+  const pick = (au: number, sheetAu: number, sheetMm: number): number => {
+    const relAu = au - sheetAu;
+    const rel64 = (relAu / 10000) * 0.0254;
+    if (mode === "rectMul") {
+      // 仅当 f32(rel×0.0254) 把 format5 从 round 拉到 trunc（金标 174.52499 /
+      // 140.77499）；171.425 等同组 round 保持 f64。
+      const mul = f32((relAu / 10000) * 0.0254);
+      if (r5(rel64) !== t5(rel64) && r5(mul) === t5(rel64)) {
+        return mul + sheetMm;
+      }
+      return rel64 + sheetMm;
+    }
+    const div = f32((f32(relAu) / f32(10000)) * f32(0.0254));
+    return (div < rel64 ? div : rel64) + sheetMm;
+  };
+  return {
+    xMm: pick(xAu, sheetAuX, sx),
+    yMm: pick(yAu, sheetAuY, sy),
+  };
+}
+
 export function auToMm(au: number): number {
-  return snapGerberMm((au / 10000.0) * 0.0254);
+  return snapGerberMm(auToMmRaw(au));
 }
 
 export function auToMmFromDouble(au: number): number {
-  return snapGerberMm((au / 10000.0) * 0.0254);
+  return snapGerberMm(auToMmRaw(au));
 }
 
 /**

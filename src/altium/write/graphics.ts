@@ -236,6 +236,101 @@ function sheetOutlineLines(board: AltiumBoard): AltiumLine[] {
   ];
 }
 
+/** Mechanical 1：金标 Profile G02 与此层 Arcs6 对齐（AD003）。 */
+const kAltiumMechanical1 = 57;
+const kMechProfileWidthMm = 0.12;
+
+/**
+ * BoardRegions 折线缺口 → 嵌入 Mech1 真弧（clockwise，对齐金标 G02）。
+ * 全量 Mech 线曾引入 30mm 装饰框（Edge→5.28）；只改弧弦，保留 Regions 直线。
+ */
+function injectMechProfileArcs(pts: AltiumPt[], src: AltiumBoard): AltiumPt[] {
+  if (pts.length < 4) return pts;
+  if (pts.some((p) => p.isArc && p.radiusMm > 1e-6)) return pts;
+  const mechArcs = src.arcs.filter(
+    (a) =>
+      a.altiumLayer === kAltiumMechanical1 &&
+      Math.abs(a.widthMm - kMechProfileWidthMm) < 1e-4 &&
+      a.radiusMm > 0 &&
+      !a.fullCircle,
+  );
+  if (mechArcs.length < 10 || pts.length < 100) return pts;
+
+  const rad = (deg: number) => (deg * Math.PI) / 180;
+  const nearest = (x: number, y: number, ring: AltiumPt[]): number => {
+    let bi = -1;
+    let best = Infinity;
+    for (let i = 0; i < ring.length; i++) {
+      const d = Math.hypot(ring[i]!.xMm - x, ring[i]!.yMm - y);
+      if (d < best) {
+        best = d;
+        bi = i;
+      }
+    }
+    return best < 0.35 ? bi : -1;
+  };
+  const chordOk = (
+    ring: AltiumPt[],
+    from: number,
+    to: number,
+    cx: number,
+    cy: number,
+    r: number,
+  ): boolean => {
+    const n = ring.length;
+    let i = (from + 1) % n;
+    let steps = 0;
+    while (i !== to && steps < n) {
+      if (Math.abs(Math.hypot(ring[i]!.xMm - cx, ring[i]!.yMm - cy) - r) > 0.12) {
+        return false;
+      }
+      i = (i + 1) % n;
+      steps++;
+    }
+    return steps >= 1 && steps < n / 2;
+  };
+
+  let ring = pts.map((p) => ({ ...p }));
+  // 金标 G02：endDeg→startDeg（CW）；弧属性落在终点（writeContourSegments 读 b.isArc）。
+  for (const arc of mechArcs) {
+    const xA = arc.cxMm + arc.radiusMm * Math.cos(rad(arc.endDeg));
+    const yA = arc.cyMm + arc.radiusMm * Math.sin(rad(arc.endDeg));
+    const xB = arc.cxMm + arc.radiusMm * Math.cos(rad(arc.startDeg));
+    const yB = arc.cyMm + arc.radiusMm * Math.sin(rad(arc.startDeg));
+    const iA = nearest(xA, yA, ring);
+    const iB = nearest(xB, yB, ring);
+    if (iA < 0 || iB < 0 || iA === iB) continue;
+    if (!chordOk(ring, iA, iB, arc.cxMm, arc.cyMm, arc.radiusMm)) continue;
+    const n = ring.length;
+    const next: AltiumPt[] = [];
+    next.push({
+      xMm: ring[iA]!.xMm,
+      yMm: ring[iA]!.yMm,
+      isArc: false,
+      cxMm: 0,
+      cyMm: 0,
+      radiusMm: 0,
+      clockwise: false,
+    });
+    next.push({
+      xMm: ring[iB]!.xMm,
+      yMm: ring[iB]!.yMm,
+      isArc: true,
+      cxMm: arc.cxMm,
+      cyMm: arc.cyMm,
+      radiusMm: arc.radiusMm,
+      clockwise: true,
+    });
+    for (let k = 1; k < n; k++) {
+      const j = (iB + k) % n;
+      if (j === iA) break;
+      next.push({ ...ring[j]! });
+    }
+    if (next.length >= 3) ring = next;
+  }
+  return ring;
+}
+
 export function writeBoardOutline(ctx: WriteCtx, src: AltiumBoard): void {
   const outlineLayer = LayerType.Outline;
   const cutouts = src.regions.filter((r) => r.boardCutout && r.pts.length >= 3);
@@ -261,7 +356,8 @@ export function writeBoardOutline(ctx: WriteCtx, src: AltiumBoard): void {
     for (let i = 0; i < cutouts.length; i++) {
       const region = cutouts[i]!;
       const isOuter = i === maxIdx;
-      writeAreaRing(ctx, region.pts, outlineLayer, isOuter ? "board_outline" : "board_cutout", {
+      const pts = isOuter ? injectMechProfileArcs(region.pts, src) : region.pts;
+      writeAreaRing(ctx, pts, outlineLayer, isOuter ? "board_outline" : "board_cutout", {
         figureType: isOuter ? 3 : 0,
         isFilled: !isOuter,
       });

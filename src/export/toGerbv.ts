@@ -39,6 +39,7 @@ import {
   rectPoly,
   regularPolygon,
   roundRectPoly,
+  type GeomSampleOpts,
   type Polyline,
   type SegInput,
 } from "./geomSample";
@@ -209,7 +210,11 @@ function strokePoly(img: GerbvImage, xsDbu: number[], ysDbu: number[], widthMm: 
   }
 }
 
-function appendPolylineEdges(pl: GerbvPolyline, segs: SegInput[]) {
+function appendPolylineEdges(
+  pl: GerbvPolyline,
+  segs: SegInput[],
+  sample?: GeomSampleOpts,
+) {
   for (const s of segs) {
     const st = s.st | 0;
     const cx = s.cx ?? 0;
@@ -241,7 +246,7 @@ function appendPolylineEdges(pl: GerbvPolyline, segs: SegInput[]) {
         dbuMm(s.y2)
       );
     } else if (st === 3) {
-      const sampled = chainSegments([s]);
+      const sampled = chainSegments([s], sample);
       for (let i = 1; i < sampled.xs.length; i++) {
         pl.addPolylineLine(dbuMm(sampled.xs[i]), dbuMm(sampled.ys[i]));
       }
@@ -254,7 +259,12 @@ function appendPolylineEdges(pl: GerbvPolyline, segs: SegInput[]) {
 /**
  * 描边多段线：createPolyline(起点) + add* 终点。
  */
-function strokeSegs(img: GerbvImage, segs: SegInput[], widthMm: number) {
+function strokeSegs(
+  img: GerbvImage,
+  segs: SegInput[],
+  widthMm: number,
+  sample?: GeomSampleOpts,
+) {
   if (!segs.length) return;
   const wMm = Math.max(0.01, widthMm);
   // KiCad 无零长 D03；hqpcbx 偶发 start==end 占位段 → addLine 变 flash，丝印 XOR 噪点。
@@ -269,7 +279,7 @@ function strokeSegs(img: GerbvImage, segs: SegInput[], widthMm: number) {
       dbuMm(first.y1),
       wMm
     );
-    appendPolylineEdges(pl, segs);
+    appendPolylineEdges(pl, segs, sample);
     pl.endPolyline();
     return;
   }
@@ -319,7 +329,7 @@ function strokeSegs(img: GerbvImage, segs: SegInput[], widthMm: number) {
       continue;
     }
     if (st === 2 || st === 3 || st === 4 || st === 5) {
-      const densified = chainSegments([s]);
+      const densified = chainSegments([s], sample);
       strokePoly(img, densified.xs, densified.ys, widthMm);
       continue;
     }
@@ -374,7 +384,11 @@ function fillRotatedPolyCcw(
 }
 
 /** 起点已在 create*；只追加各段终点 */
-function appendContourEdges(target: ContourTarget, segs: SegInput[]) {
+function appendContourEdges(
+  target: ContourTarget,
+  segs: SegInput[],
+  sample?: GeomSampleOpts,
+) {
   for (const s of segs) {
     const st = s.st | 0;
     const cx = s.cx ?? 0;
@@ -406,7 +420,7 @@ function appendContourEdges(target: ContourTarget, segs: SegInput[]) {
         dbuMm(s.y2)
       );
     } else if (st === 3) {
-      const sampled = chainSegments([s]);
+      const sampled = chainSegments([s], sample);
       for (let i = 1; i < sampled.xs.length; i++) {
         target.addPolygonLine(
           dbuMm(sampled.xs[i]),
@@ -420,16 +434,20 @@ function appendContourEdges(target: ContourTarget, segs: SegInput[]) {
 }
 
 /** 轮廓段 → 单 region（无孔） */
-function fillContourSegs(img: GerbvImage, segs: SegInput[]) {
+function fillContourSegs(
+  img: GerbvImage,
+  segs: SegInput[],
+  sample?: GeomSampleOpts,
+) {
   if (!segs.length) return;
   if (typeof img.createPolygon !== "function") {
-    const densified = chainSegments(segs);
+    const densified = chainSegments(segs, sample);
     strokePoly(img, densified.xs, densified.ys, 0.1);
     return;
   }
   const first = segs[0];
   const poly = img.createPolygon(dbuMm(first.x1), dbuMm(first.y1));
-  appendContourEdges(poly, segs);
+  appendContourEdges(poly, segs, sample);
   poly.endArea();
 }
 
@@ -465,7 +483,11 @@ function fillRegionWithHoles(
 /** SegInput[] → appendRegionLpc 命令（与 createImage({unit:'mm'}) 一致，坐标用 mm） */
 function segsToLpcCmds(
   segs: SegInput[],
-  opts?: { altiumProfile?: boolean; inchArcChords?: boolean },
+  opts?: {
+    altiumProfile?: boolean;
+    inchArcChords?: boolean;
+    sample?: GeomSampleOpts;
+  },
 ): object[] {
   if (!segs.length) return [];
   const cmds: object[] = [
@@ -542,7 +564,7 @@ function segsToLpcCmds(
         cw: !!s.cw,
       });
     } else if (st === 3 || st === 4 || st === 5) {
-      const sampled = chainSegments([s]);
+      const sampled = chainSegments([s], opts?.sample);
       for (let i = 1; i < sampled.xs.length; i++) {
         cmds.push({
           t: "L",
@@ -569,12 +591,14 @@ function fillRegionWithHoleSegs(
     collapseNearCircle?: boolean;
     altiumProfile?: boolean;
     inchArcChords?: boolean;
+    sample?: GeomSampleOpts;
   },
 ) {
   if (!outerSegs.length) return;
+  const sample = lpcOpts?.sample;
   if (strokeOnly) {
-    strokeSegs(img, outerSegs, strokeMm);
-    for (const hs of holeSegLists) strokeSegs(img, hs, strokeMm);
+    strokeSegs(img, outerSegs, strokeMm, sample);
+    for (const hs of holeSegLists) strokeSegs(img, hs, strokeMm, sample);
     return;
   }
   // 铜皮快路径：直接 RS-274X，避免 nets / createHole
@@ -589,17 +613,17 @@ function fillRegionWithHoleSegs(
     return;
   }
   if (typeof img.createPolygon !== "function") {
-    strokeSegs(img, outerSegs, strokeMm);
+    strokeSegs(img, outerSegs, strokeMm, sample);
     return;
   }
   const first = outerSegs[0];
   const poly = img.createPolygon(dbuMm(first.x1), dbuMm(first.y1));
-  appendContourEdges(poly, outerSegs);
+  appendContourEdges(poly, outerSegs, sample);
   for (const hs of holeSegLists) {
     if (!hs.length) continue;
     const hf = hs[0];
     const hole = poly.createHole(dbuMm(hf.x1), dbuMm(hf.y1));
-    appendContourEdges(hole, hs);
+    appendContourEdges(hole, hs, sample);
     hole.endHole();
   }
   poly.endArea();
@@ -695,10 +719,15 @@ function projectToGerbvLayers(
     proj,
     opts,
   );
-  const sampleOpts = {
+  // arcMaxSegLen：profile 为 mm；geomSample 与 DBU 坐标同单位 → ×1e6。
+  const sampleOpts: GeomSampleOpts = {
     arcSteps: exportProfile.sample.arcSteps,
     circleSegments: exportProfile.sample.circleSegments,
     roundRectArcSteps: exportProfile.sample.roundRectArcSteps,
+    arcMaxSegLenMm:
+      exportProfile.sample.arcMaxSegLenMm > 0
+        ? exportProfile.sample.arcMaxSegLenMm * MM_TO_DBU
+        : 0,
   };
   const meta = new Map<
     number,
@@ -787,6 +816,8 @@ function projectToGerbvLayers(
     splitFullCircles,
     // Allegro 套 image.inchApertureQuantize；KiCad/Altium 为 false。
     inchApertureQuantize: !!exportProfile.image.inchApertureQuantize,
+    // FreePoly 顶点 snap：GerberExportProfile.sample.freePolySnapMm
+    freePolySnapMm: exportProfile.sample.freePolySnapMm,
   };
   if (plotOrigin.originX || plotOrigin.originY) {
     console.error(
@@ -1001,7 +1032,7 @@ function projectToGerbvLayers(
   };
   const addHoleCenter = (lid: number, segs: SegInput[]) => {
     if (outerCopper.has(lid) || segs.length < 1) return;
-    const poly = chainSegments(segs);
+    const poly = chainSegments(segs, sampleOpts);
     if (poly.xs.length < 3) return;
     const xs = poly.xs.map((v) => mm(v));
     const ys = poly.ys.map((v) => mm(v));
@@ -1029,7 +1060,7 @@ function projectToGerbvLayers(
   // Island pour copper (outers minus that pour's holes) inside large cutouts.
   const pourIslandsByLayer = new Map<number, Array<{ outers: PourHole[]; holes: PourHole[] }>>();
   const ringHole = (segs: SegInput[]): PourHole | null => {
-    const poly = chainSegments(segs);
+    const poly = chainSegments(segs, sampleOpts);
     if (poly.xs.length < 3) return null;
     const xs = poly.xs.map((v) => mm(v));
     const ys = poly.ys.map((v) => mm(v));
@@ -1135,7 +1166,7 @@ function projectToGerbvLayers(
     const arcs = segs.filter((s) => (s.st | 0) === 2 && Number(s.rad) > 0);
     // Native16 via antipads are typically 3–4 arc rings; keep complex cutouts as LPC.
     if (arcs.length < 3 || segs.length > 12) return null;
-    const poly = chainSegments(segs);
+    const poly = chainSegments(segs, sampleOpts);
     if (poly.xs.length < 8) return null;
     let minX = Infinity,
       minY = Infinity,
@@ -1224,7 +1255,10 @@ function projectToGerbvLayers(
     }
     // Dark pour first; CLEAR flashes after so they punch the plane.
     // 铺铜 LPC：KiCad 真弧；Allegro 英寸弦；Altium 仅禁 collapse（切线弦见外形）。
-    const cadenceLpc = pourLpcOptsFromProfile(exportProfile);
+    const cadenceLpc = {
+      ...pourLpcOptsFromProfile(exportProfile),
+      sample: sampleOpts,
+    };
     fillRegionWithHoleSegs(img, outers[0], polyHoles, false, 0.1, false, cadenceLpc);
     for (let i = 1; i < outers.length; i++) {
       fillRegionWithHoleSegs(img, outers[i], [], false, 0.1, false, cadenceLpc);
@@ -1287,7 +1321,7 @@ function projectToGerbvLayers(
       "radius_mm",
       "extra_json"
     );
-    strokeSegs(ensure(lid), [seg], w);
+    strokeSegs(ensure(lid), [seg], w, sampleOpts);
   }
 
   // —— pads ——
@@ -1519,7 +1553,8 @@ function projectToGerbvLayers(
         const flashFreePoly = (
           img as unknown as { addFlashFreePoly?: Function }
         ).addFlashFreePoly;
-        // FreePoly snap 口径来自 exportProfile（KiCad=1e-5 mm，抑 2540 翻像素）。
+        // FreePoly snap 以 createImage({ freePolySnapMm }) 为准（见 sample.freePolySnapMm）；
+        // 此处再 snap 一次与 Image 网格同幂，便于 G36 fallback 路径也对齐。
         const snapMm = exportProfile.sample.freePolySnapMm;
         const snapCoord = (v: number) =>
           snapMm > 0 ? Math.round(v / snapMm) * snapMm : v;
@@ -1527,9 +1562,10 @@ function projectToGerbvLayers(
           x: snapCoord(q.x / MM_TO_DBU),
           y: snapCoord(q.y / MM_TO_DBU),
         }));
-        // Gerber Y 翻转后旋转取反；±180° 与 KiCad 统一为 +180。
-        let rotDeg = -normAngle;
-        if (Math.abs(Math.abs(rotDeg) - 180) < 1e-9) rotDeg = 180;
+        // Gerber Y 翻转后旋转取反；归一到 KiCad 风格 [0,360)
+        // （-270→90、-90→270）。负角在比较器 AM 光栅化会偏 1px（048 MMCX）。
+        let rotDeg = ((-normAngle % 360) + 360) % 360;
+        if (Math.abs(rotDeg - 360) < 1e-9) rotDeg = 0;
         // Allegro 顶面钢网/阻焊 MACRO 朝向与铜层 AM rot=-angle 不一致：仅顶面 tech
         // CCW 烘焙后闪 0°（SOT89 PMT/SMT）；铜层与底面 tech 仍 -angle。
         const lidNow = Number(p.layer);
@@ -1717,7 +1753,9 @@ function projectToGerbvLayers(
       return;
     }
     // 非正交：矩形→AMRotRect；圆角矩形→AMRoundRect（角点预旋转）
-    const rotGerber = -normAngle;
+    // 与 FreePoly 相同：AM 旋转写入 [0,360)，避免比较器对负角偏 1px。
+    let rotGerber = ((-normAngle % 360) + 360) % 360;
+    if (Math.abs(rotGerber - 360) < 1e-9) rotGerber = 0;
     if (isRoundRect && maskAsPolyFlag && isMaskLayer && !clear && Number(p.radius) > 0) {
       // 与正交阻焊相同：G36，避免大号 AMRoundRect 被比较器丢掉。
       const radCap = Math.min(Number(p.radius), Math.min(p.w, p.h) / 2);
@@ -2299,7 +2337,7 @@ function projectToGerbvLayers(
     if (m.closed && (m.layer === 1000 || m.layer === 1001) && strokeW > 0 && strokeW < 0.01) {
       strokeW = 0.01;
     }
-    strokeSegs(ensure(m.layer), segs, strokeW);
+    strokeSegs(ensure(m.layer), segs, strokeW, sampleOpts);
     hasProfileStrokes ||= m.kicadProfile;
   }
 
@@ -2340,7 +2378,7 @@ function projectToGerbvLayers(
     };
     if (!segs.length) continue;
     segs.sort((a, b) => a.seq - b.seq);
-    strokeSegs(ensure(m.layer), segs, m.width);
+    strokeSegs(ensure(m.layer), segs, m.width, sampleOpts);
   }
 
   tBench = benchMark("graphic_path+line", tBench);
@@ -2512,10 +2550,13 @@ function projectToGerbvLayers(
         // independent mask apertures or legends already plotted underneath.
         const kicadArtworkZone = /^kicad_(mask|silk)_zone$/.test(fig.name);
         // 外形挖槽 LPC：Altium Profile 切线弦；其余走 exportProfile 采样口径。
-        const figLpc = figureLpcOptsFromProfile(
-          exportProfile,
-          lid === 3000 && !kicadProfile && exportProfile.sample.lpcTangentChords,
-        );
+        const figLpc = {
+          ...figureLpcOptsFromProfile(
+            exportProfile,
+            lid === 3000 && !kicadProfile && exportProfile.sample.lpcTangentChords,
+          ),
+          sample: sampleOpts,
+        };
         fillRegionWithHoleSegs(
           img,
           outers[0],
@@ -2600,9 +2641,21 @@ function projectToGerbvLayers(
           continue;
         }
       }
-      poly = circlePoly(fig.ox, fig.oy, fig.diameter * 0.5);
+      poly = circlePoly(
+        fig.ox,
+        fig.oy,
+        fig.diameter * 0.5,
+        sampleOpts.circleSegments,
+      );
     } else if (gt === 3 && fig.width && fig.height) {
-      poly = roundRectPoly(fig.ox, fig.oy, fig.width, fig.height, fig.corner_radius);
+      poly = roundRectPoly(
+        fig.ox,
+        fig.oy,
+        fig.width,
+        fig.height,
+        fig.corner_radius,
+        sampleOpts.roundRectArcSteps,
+      );
     } else if ((gt === 4 || gt === 0) && fig.width && fig.height && !fig.sides) {
       // 椭圆（geometry_type=4 在部分字典）或矩形兜底
       if (fig.name.toLowerCase().includes("ellipse") || fig.diameter > 0) {
@@ -2610,7 +2663,8 @@ function projectToGerbvLayers(
           fig.ox + fig.width / 2,
           fig.oy + fig.height / 2,
           fig.width / 2,
-          fig.height / 2
+          fig.height / 2,
+          sampleOpts.circleSegments,
         );
       } else {
         poly = rectPoly(fig.ox, fig.oy, fig.width, fig.height);
@@ -2806,6 +2860,8 @@ function projectToGerbvLayers(
       angle: number;
       lineGap: number;
       fontFile?: string;
+      /** 字体族名（embedded 落盘路径无族名时供 Open Sans 门控） */
+      fontFamily?: string;
       /** TTF is_bold：无 Bold 字重时 js-gerbv FreeType 合成粗体 */
       bold?: boolean;
       inverted?: boolean;
@@ -2923,6 +2979,7 @@ function projectToGerbvLayers(
         );
       }
       textOpts.fontFile = fontFile;
+      if (family) textOpts.fontFamily = family;
       if (bold) textOpts.bold = true;
       if (isAltiumLabel) textOpts.layout = "altium";
     } else if (isAllegroStick) {

@@ -2,8 +2,14 @@
  * KiCad custom pad: MergePrimitivesAsPolygon(anchor ∪ primitives)，可选 ROUND 外扩阻焊。
  * primitives 含 gr_poly（填充）以及带 width 的 gr_line / gr_arc / gr_circle / gr_rect（描边并集）。
  * 对齐 V5 KicadScanUtil / inflateCustomMaskUnion。
+ *
+ * 弧弦长默认取 GerberExportProfile.kicad.sample.arcMaxSegLenMm（与导出参数同源）。
  */
 import polygonClipping from "polygon-clipping";
+import { GERBER_EXPORT_PROFILES } from "../export/gerberExportProfile";
+
+const DEFAULT_ARC_MAX_SEG_MM =
+  GERBER_EXPORT_PROFILES.kicad.sample.arcMaxSegLenMm || 0.05;
 
 export type Pt2 = { x: number; y: number };
 
@@ -23,9 +29,91 @@ function ringArea(ring: [number, number][]): number {
   return Math.abs(a) * 0.5;
 }
 
-/** 取并集结果中面积最大的外环（去掉闭合重复点）。 */
-function largestOuter(multi: polygonClipping.MultiPolygon): Pt2[] {
-  let best: [number, number][] | null = null;
+function stripClose(ring: [number, number][]): [number, number][] {
+  if (ring.length < 2) return ring;
+  const a = ring[0]!;
+  const b = ring[ring.length - 1]!;
+  if (a[0] === b[0] && a[1] === b[1]) return ring.slice(0, -1);
+  return ring;
+}
+
+function signedAreaPts(ring: Pt2[]): number {
+  let a = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const p = ring[i]!;
+    const q = ring[(i + 1) % ring.length]!;
+    a += p.x * q.y - q.x * p.y;
+  }
+  return a * 0.5;
+}
+
+function ensureWinding(ring: Pt2[], ccw: boolean): Pt2[] {
+  const a = signedAreaPts(ring);
+  if (a === 0) return ring;
+  const isCcw = a > 0;
+  return isCcw === ccw ? ring : ring.slice().reverse();
+}
+
+/** 外环 + 孔 → FreePoly keyhole（最近桥，对齐 js-gerbv fill-holes）。 */
+function ringsToKeyhole(outer: Pt2[], holes: Pt2[][]): Pt2[] {
+  if (outer.length < 3) return [];
+  let result = ensureWinding(outer.slice(), true);
+  const pending = holes
+    .filter((h) => h.length >= 3)
+    .map((h) => ensureWinding(h.slice(), false));
+  while (pending.length) {
+    let bestH = 0;
+    let bestI = 0;
+    let bestJ = 0;
+    let bestD = Infinity;
+    for (let h = 0; h < pending.length; h++) {
+      const hole = pending[h]!;
+      for (let i = 0; i < result.length; i++) {
+        for (let j = 0; j < hole.length; j++) {
+          const dx = result[i]!.x - hole[j]!.x;
+          const dy = result[i]!.y - hole[j]!.y;
+          const d = dx * dx + dy * dy;
+          if (d < bestD) {
+            bestD = d;
+            bestH = h;
+            bestI = i;
+            bestJ = j;
+          }
+        }
+      }
+    }
+    const hole = pending.splice(bestH, 1)[0]!;
+    const outerRot = result.slice(bestI).concat(result.slice(0, bestI));
+    const holeRot = hole.slice(bestJ).concat(hole.slice(0, bestJ));
+    const joined: Pt2[] = [
+      ...outerRot,
+      outerRot[0]!,
+      ...holeRot,
+      holeRot[0]!,
+      outerRot[0]!,
+    ];
+    result = [];
+    for (const p of joined) {
+      if (
+        result.length &&
+        Math.hypot(result[result.length - 1]!.x - p.x, result[result.length - 1]!.y - p.y) <
+          1e-12
+      ) {
+        continue;
+      }
+      result.push(p);
+    }
+    if (result.length < 3) return outer;
+  }
+  return result;
+}
+
+/**
+ * 取并集结果中面积最大的多边形；有孔时打成 keyhole（FreePoly 单轮廓）。
+ * 勿只取外环：空心 gr_circle 描边是环带，丢孔会变成实心盘（050 F Mask）。
+ */
+function multiToFreePolyRing(multi: polygonClipping.MultiPolygon): Pt2[] {
+  let best: polygonClipping.Polygon | null = null;
   let bestA = 0;
   for (const poly of multi) {
     if (!poly?.length) continue;
@@ -34,19 +122,29 @@ function largestOuter(multi: polygonClipping.MultiPolygon): Pt2[] {
     const a = ringArea(outer as [number, number][]);
     if (a > bestA) {
       bestA = a;
-      best = outer as [number, number][];
+      best = poly;
     }
   }
   if (!best) return [];
-  const out = best.map(([x, y]) => ({ x, y }));
-  if (
-    out.length >= 2 &&
-    out[0].x === out[out.length - 1].x &&
-    out[0].y === out[out.length - 1].y
-  ) {
-    out.pop();
+  const outerPts = stripClose(best[0] as [number, number][]).map(([x, y]) => ({
+    x,
+    y,
+  }));
+  if (outerPts.length < 3) return [];
+  const holes: Pt2[][] = [];
+  for (let h = 1; h < best.length; h++) {
+    const hole = best[h];
+    if (!hole || hole.length < 3) continue;
+    const pts = stripClose(hole as [number, number][]).map(([x, y]) => ({ x, y }));
+    if (pts.length >= 3) holes.push(pts);
   }
-  return out;
+  if (!holes.length) return outerPts;
+  return ringsToKeyhole(outerPts, holes);
+}
+
+/** @deprecated 同 multiToFreePolyRing（无孔时行为一致）。 */
+function largestOuter(multi: polygonClipping.MultiPolygon): Pt2[] {
+  return multiToFreePolyRing(multi);
 }
 
 function toMulti(ringPts: Pt2[]): polygonClipping.MultiPolygon {
@@ -55,19 +153,75 @@ function toMulti(ringPts: Pt2[]): polygonClipping.MultiPolygon {
   return [[ring]];
 }
 
-/** 多个点环布尔并集 → 最大外环。 */
+function unionMultis(
+  parts: polygonClipping.MultiPolygon[],
+): polygonClipping.MultiPolygon {
+  const valid = parts.filter((m) => m.length > 0);
+  if (!valid.length) return [];
+  let acc = valid[0]!;
+  for (let i = 1; i < valid.length; i++) {
+    try {
+      acc = polygonClipping.union(acc, valid[i]!);
+    } catch {
+      /* skip */
+    }
+  }
+  return acc;
+}
+
+/** 多个点环布尔并集 → FreePoly 环（保留孔→keyhole）。 */
 export function unionRings(rings: Pt2[][]): Pt2[] {
   const valid = rings.filter((r) => r.length >= 3);
   if (!valid.length) return [];
-  let acc = toMulti(valid[0]);
-  for (let i = 1; i < valid.length; i++) {
-    try {
-      acc = polygonClipping.union(acc, toMulti(valid[i]));
-    } catch {
-      /* skip bad ring */
-    }
+  return multiToFreePolyRing(unionMultis(valid.map(toMulti)));
+}
+
+/** 空心圆：外径−内径 → 带孔 MultiPolygon（勿 stroke→largestOuter 成实心盘）。 */
+function annulusMulti(
+  cx: number,
+  cy: number,
+  ro: number,
+  ri: number,
+  n = 64,
+): polygonClipping.MultiPolygon {
+  if (!(ro > ri) || !(ri > 1e-12)) return toMulti(circleRing(cx, cy, ro, n));
+  try {
+    return polygonClipping.difference(
+      toMulti(circleRing(cx, cy, ro, n)),
+      toMulti(circleRing(cx, cy, ri, n)),
+    );
+  } catch {
+    return toMulti(circleRing(cx, cy, ro, n));
   }
-  return largestOuter(acc);
+}
+
+/** 空心矩形描边：外框 − 内框。 */
+function hollowRectMulti(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  widthMm: number,
+): polygonClipping.MultiPolygon {
+  const hw = widthMm * 0.5;
+  const xa = Math.min(x1, x2);
+  const xb = Math.max(x1, x2);
+  const ya = Math.min(y1, y2);
+  const yb = Math.max(y1, y2);
+  const outer = rectFromCorners(xa - hw, ya - hw, xb + hw, yb + hw);
+  const ix1 = xa + hw;
+  const iy1 = ya + hw;
+  const ix2 = xb - hw;
+  const iy2 = yb - hw;
+  if (!(ix2 - ix1 > 1e-12 && iy2 - iy1 > 1e-12)) return toMulti(outer);
+  try {
+    return polygonClipping.difference(
+      toMulti(outer),
+      toMulti(rectFromCorners(ix1, iy1, ix2, iy2)),
+    );
+  } catch {
+    return toMulti(outer);
+  }
 }
 
 function circleRing(cx: number, cy: number, r: number, n = 64): Pt2[] {
@@ -191,7 +345,7 @@ function angleOf(cx: number, cy: number, x: number, y: number): number {
   return Math.atan2(y - cy, x - cx);
 }
 
-/** start/mid/end 圆弧采样（含端点）。 */
+/** start/mid/end 圆弧采样（含端点）；弦长默认对齐 Gerber kicad.sample.arcMaxSegLenMm。 */
 export function sampleArcSME(
   sx: number,
   sy: number,
@@ -199,7 +353,7 @@ export function sampleArcSME(
   my: number,
   ex: number,
   ey: number,
-  maxSegLenMm = 0.05,
+  maxSegLenMm = DEFAULT_ARC_MAX_SEG_MM,
 ): Pt2[] {
   const det = sx * (my - ey) + mx * (ey - sy) + ex * (sy - my);
   if (Math.abs(det) < 1e-12) {
@@ -254,36 +408,117 @@ export function sampleArcSME(
   return out;
 }
 
+type PrimKindOpts = {
+  pts?: Pt2[];
+  widthMm?: number;
+  filled?: boolean;
+  start?: Pt2;
+  mid?: Pt2;
+  end?: Pt2;
+  center?: Pt2;
+  /** gr_circle 的 end 点，用于半径 */
+  circleEnd?: Pt2;
+};
+
+/**
+ * 将单个 primitive 转成 MultiPolygon（空心圆/矩形保留内孔）。
+ * scan 侧据此 merge，末尾再 keyhole 成 FreePoly。
+ */
+export function multisFromPrimitiveKind(
+  kind: string,
+  opts: PrimKindOpts,
+): polygonClipping.MultiPolygon[] {
+  const w = opts.widthMm ?? 0;
+  if (kind === "gr_circle" || kind === "fp_circle") {
+    const c = opts.center;
+    const e = opts.circleEnd;
+    if (!c || !e) return [];
+    const r = Math.hypot(e.x - c.x, e.y - c.y);
+    if (!(r > 0)) return [];
+    if (opts.filled !== false) {
+      return [toMulti(circleRing(c.x, c.y, r + Math.max(0, w) * 0.5, 64))];
+    }
+    if (w > 1e-12) {
+      const multi = annulusMulti(c.x, c.y, r + w * 0.5, r - w * 0.5, 64);
+      return multi.length ? [multi] : [];
+    }
+    return [toMulti(circleRing(c.x, c.y, r, 64))];
+  }
+  if (kind === "gr_rect" || kind === "fp_rect") {
+    const a = opts.start;
+    const b = opts.end;
+    if (!a || !b) return [];
+    if (opts.filled === false && w > 1e-12) {
+      const multi = hollowRectMulti(a.x, a.y, b.x, b.y, w);
+      return multi.length ? [multi] : [];
+    }
+    if (w > 1e-12 && opts.filled !== false) {
+      const hw = w * 0.5;
+      return [
+        toMulti(
+          rectFromCorners(
+            Math.min(a.x, b.x) - hw,
+            Math.min(a.y, b.y) - hw,
+            Math.max(a.x, b.x) + hw,
+            Math.max(a.y, b.y) + hw,
+          ),
+        ),
+      ];
+    }
+    return [toMulti(rectFromCorners(a.x, a.y, b.x, b.y))];
+  }
+  // 其余仍走点环 → 实心 Multi
+  return ringsFromPrimitiveKind(kind, opts)
+    .filter((r) => r.length >= 3)
+    .map(toMulti);
+}
+
 /**
  * 将单个 primitive 节点转成一个或多个点环（已是局部 mm）。
- * 供 scan 侧把 sexp kids 转成 merge 输入。
+ * 空心圆/矩形经 keyhole 展平（有孔时）；优先用 multisFromPrimitiveKind + merge。
  */
 export function ringsFromPrimitiveKind(
   kind: string,
-  opts: {
-    pts?: Pt2[];
-    widthMm?: number;
-    filled?: boolean;
-    start?: Pt2;
-    mid?: Pt2;
-    end?: Pt2;
-    center?: Pt2;
-    /** gr_circle 的 end 点，用于半径 */
-    circleEnd?: Pt2;
-  },
+  opts: PrimKindOpts,
 ): Pt2[][] {
   const w = opts.widthMm ?? 0;
+  if (kind === "gr_circle" || kind === "fp_circle") {
+    const multis = multisFromPrimitiveKind(kind, opts);
+    const ring = multis.length ? multiToFreePolyRing(unionMultis(multis)) : [];
+    return ring.length >= 3 ? [ring] : [];
+  }
+  if (kind === "gr_rect" || kind === "fp_rect") {
+    const a = opts.start;
+    const b = opts.end;
+    if (!a || !b) return [];
+    if (opts.filled === false && w > 1e-12) {
+      const ring = multiToFreePolyRing(hollowRectMulti(a.x, a.y, b.x, b.y, w));
+      return ring.length >= 3 ? [ring] : [];
+    }
+    if (w > 1e-12 && opts.filled !== false) {
+      const hw = w * 0.5;
+      return [
+        rectFromCorners(
+          Math.min(a.x, b.x) - hw,
+          Math.min(a.y, b.y) - hw,
+          Math.max(a.x, b.x) + hw,
+          Math.max(a.y, b.y) + hw,
+        ),
+      ];
+    }
+    return [rectFromCorners(a.x, a.y, b.x, b.y)];
+  }
   if (kind === "gr_poly" || kind === "fp_poly") {
     const ring = opts.pts || [];
     if (ring.length < 3) return [];
     if (opts.filled === false && w > 1e-12) {
-      const closed = [...ring, ring[0]];
+      const closed = [...ring, ring[0]!];
       const stroked = strokePolyline(closed, w);
       return stroked.length >= 3 ? [stroked] : [];
     }
     // fill+stroke：实心 ∪ 描边（与 gr_circle/gr_rect、KiCad MergePrimitivesAsPolygon 一致）
     if (opts.filled !== false && w > 1e-12) {
-      const closed = [...ring, ring[0]];
+      const closed = [...ring, ring[0]!];
       const stroked = strokePolyline(closed, w);
       return stroked.length >= 3 ? [ring, stroked] : [ring];
     }
@@ -304,53 +539,6 @@ export function ringsFromPrimitiveKind(
     const samples = sampleArcSME(a.x, a.y, m.x, m.y, b.x, b.y);
     const stroked = strokePolyline(samples, w);
     return stroked.length >= 3 ? [stroked] : [];
-  }
-  if (kind === "gr_circle" || kind === "fp_circle") {
-    const c = opts.center;
-    const e = opts.circleEnd;
-    if (!c || !e) return [];
-    const r = Math.hypot(e.x - c.x, e.y - c.y);
-    if (!(r > 0)) return [];
-    if (opts.filled !== false) {
-      // 实心圆：半径 + 半线宽（与 KiCad fill+stroke 一致）
-      return [circleRing(c.x, c.y, r + Math.max(0, w) * 0.5, 64)];
-    }
-    if (w > 1e-12) {
-      // 空心环：外径 r+w/2，内孔由并集自然形成较难；用描边圆周近似
-      const n = 64;
-      const pts: Pt2[] = [];
-      for (let i = 0; i <= n; i++) {
-        const t = (i / n) * Math.PI * 2;
-        pts.push({ x: c.x + r * Math.cos(t), y: c.y + r * Math.sin(t) });
-      }
-      const stroked = strokePolyline(pts, w);
-      return stroked.length >= 3 ? [stroked] : [];
-    }
-    return [circleRing(c.x, c.y, r, 64)];
-  }
-  if (kind === "gr_rect" || kind === "fp_rect") {
-    const a = opts.start;
-    const b = opts.end;
-    if (!a || !b) return [];
-    const ring = rectFromCorners(a.x, a.y, b.x, b.y);
-    if (opts.filled === false && w > 1e-12) {
-      const closed = [...ring, ring[0]];
-      const stroked = strokePolyline(closed, w);
-      return stroked.length >= 3 ? [stroked] : [];
-    }
-    if (w > 1e-12 && opts.filled !== false) {
-      // fill+stroke：外扩半宽
-      const hw = w * 0.5;
-      return [
-        rectFromCorners(
-          Math.min(a.x, b.x) - hw,
-          Math.min(a.y, b.y) - hw,
-          Math.max(a.x, b.x) + hw,
-          Math.max(a.y, b.y) + hw,
-        ),
-      ];
-    }
-    return [ring];
   }
   return [];
 }
@@ -400,24 +588,38 @@ function anchorRing(
  * polygon-clipping 在锚区边与 prim 圆弧端点共线时易退化：外环面积变小、
  * 左腰内凹或圆弧被切成直角（016 FreePoly）。KiCad 正确结果是锚区左直边
  * 封住双圆腰部。若精确并集面积小于纯 prims，则对锚区微外扩 1e-5 mm 再并。
+ *
+ * `primRings` 也可传入已带孔的 MultiPolygon[]（空心 gr_circle）；末尾 keyhole。
  */
 export function mergeCustomPadOutline(
   anchor: string,
   sizeXMm: number,
   sizeYMm: number,
-  primRings: Pt2[][],
+  primRings: Pt2[][] | polygonClipping.MultiPolygon[],
   marginMm = 0,
 ): Pt2[] {
-  const prims = primRings.filter((r) => r.length >= 3);
+  const parts = normalizePrimParts(primRings);
   const aRing = anchorRing(anchor, sizeXMm, sizeYMm);
-  const primOnly = prims.length ? unionRings(prims) : [];
-  let withAnchor = aRing ? unionRings([aRing, ...prims]) : primOnly;
+  const primOnlyMulti = parts.length ? unionMultis(parts) : [];
+  const primOnly = multiToFreePolyRing(primOnlyMulti);
+  let withAnchorMulti = aRing
+    ? unionMultis([toMulti(aRing), ...parts])
+    : primOnlyMulti;
+  let withAnchor = multiToFreePolyRing(withAnchorMulti);
   // 共边退化：精确并集反而小于纯 prims → 微外扩锚区再并（对 2540DPI 不可见）。
-  if (aRing && primOnly.length >= 3 && ptsArea(withAnchor) < ptsArea(primOnly) * 0.999) {
+  if (
+    aRing &&
+    primOnly.length >= 3 &&
+    ptsArea(withAnchor) < ptsArea(primOnly) * 0.999
+  ) {
     const nudged = anchorRing(anchor, sizeXMm + 2e-5, sizeYMm + 2e-5);
     if (nudged) {
-      const retry = unionRings([nudged, ...prims]);
-      if (ptsArea(retry) >= ptsArea(withAnchor)) withAnchor = retry;
+      const retryMulti = unionMultis([toMulti(nudged), ...parts]);
+      const retry = multiToFreePolyRing(retryMulti);
+      if (ptsArea(retry) >= ptsArea(withAnchor)) {
+        withAnchor = retry;
+        withAnchorMulti = retryMulti;
+      }
     }
   }
   // 面积更大优先；接近相等时偏好 anchor∪prims（封住双圆腰，对齐 KiCad）。
@@ -436,6 +638,27 @@ export function mergeCustomPadOutline(
   // 负 margin（锡膏 solder_paste_margin<0）：内缩。用「外框膨胀后再从原轮廓扣除」逼近
   // KiCad Inflate(-abs)；011 VQFN custom 曾因未收缩 FreePoly 整块落墨失败。
   return shrinkOutlineRound(outline, -marginMm);
+}
+
+/** Pt2[][] 或 MultiPolygon[] → MultiPolygon[]。 */
+function normalizePrimParts(
+  primRings: Pt2[][] | polygonClipping.MultiPolygon[],
+): polygonClipping.MultiPolygon[] {
+  if (!primRings.length) return [];
+  const first = primRings[0] as unknown;
+  // Pt2[]：元素有 .x
+  if (
+    Array.isArray(first) &&
+    first.length > 0 &&
+    typeof (first as Pt2[])[0] === "object" &&
+    (first as Pt2[])[0] != null &&
+    typeof (first as Pt2[])[0]!.x === "number"
+  ) {
+    return (primRings as Pt2[][])
+      .filter((r) => r.length >= 3)
+      .map(toMulti);
+  }
+  return (primRings as polygonClipping.MultiPolygon[]).filter((m) => m.length > 0);
 }
 
 /** ROUND_ALL_CORNERS 外扩：顶点圆盘 + 边矩形 Minkowski ∪。 */
