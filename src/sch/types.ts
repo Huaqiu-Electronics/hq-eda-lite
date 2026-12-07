@@ -72,6 +72,11 @@ export type SchSelGroup = {
   detail?: string;
   /** 电源/地符号（global 实例）。 */
   power?: boolean;
+  /**
+   * power/offpage/port/title：属性面板不展示位号、PCB 封装和元件管脚。
+   * block：层次块，常规改为名称、值、原理图名称（cview），仍显示管脚。
+   */
+  symbolKind?: "power" | "offpage" | "port" | "title" | "block";
   connPts?: Pt[];
   /** 元件扩展属性（Datasheet / MPN 等）。 */
   props?: SchPropRow[];

@@ -19,7 +19,7 @@ import {
   openHqpcbxText,
   rememberOpenedProject,
 } from "../../orm/openHqpcbxProject";
-import { CREATE_PROJECT_FAIL, createHqpcbxProject } from "../../orm/createHqpcbxProject";
+import { CREATE_PROJECT_FAIL, LOAD_PROJECT_FAIL, createHqpcbxProject, loadHqpcbxSources } from "../../orm/createHqpcbxProject";
 import { readStepFromProject } from "../scene/stepUnwrap";
 import { knownPlugins, setPluginContentType } from "./plugins";
 import {
@@ -38,6 +38,7 @@ import { applyConstraintChanges, readConstraintSnapshot } from "../service/const
 import { readConstraintParts, readObjectRule, readRuleAreas } from "../service/constraintReadViews";
 import { repourSolidCopper } from "../service/copper/repour";
 import { copperCreateOptions, createSolidCopper } from "../service/copper/create";
+import { CopperBatch } from "../service/copper/batch";
 import { buildOpenApi, sampleBoardPath, sampleSchPath } from "./openapi";
 import {
   resolveSwaggerUiDir,
@@ -46,11 +47,14 @@ import {
   safeJoin,
 } from "./swagger";
 import { appendTrackAndVias } from "../board/hqpcbxEdit";
+import { appendLineFigure } from "../board/lineFigures";
 import {
   BoardEdit,
   BoardError,
+  editBoard,
   isBoardReadonly,
   readonlySaveMessage,
+  resolveProjectSavePath,
   saveAsFileName,
   boardError,
   safeRealpath,
@@ -381,12 +385,14 @@ class LiteServer {
     if (p === "/api/pcb/components") return this.handleComponents(req, res, u);
     if (p === "/api/pcb/metadata") return this.handleMetadata(req, res, u);
     if (p === "/api/pcb/vias") return this.handleVias(req, res, u);
+    if (p === "/api/pcb/line") return this.handlePcbLine(req, res, u);
     if (p === "/api/pcb/track/slide") return this.handleTrackSlide(req, res, u);
     if (p === "/api/pcb/track" || p === "/api/pcb/tracks") {
       return this.handlePcbTrack(req, res, u);
     }
     if (p === "/api/pcb/open") return this.handlePcbOpen(req, res);
     if (p === "/api/pcb/create") return this.handlePcbCreate(req, res);
+    if (p === "/api/pcb/load") return this.handlePcbLoad(req, res);
     if (p === "/api/pcb/import/kicad" || p === "/api/session/import/kicad") {
       return this.handleKicadImport(req, res);
     }
@@ -566,7 +572,7 @@ class LiteServer {
       try {
         const requestedId = body.id ?? body.sessionId;
         session = this.sessions.create(created.path, {
-          readonly: false,
+          readonly: this.wantsReadonly(body.readonly),
           id: typeof requestedId === "string" ? requestedId : undefined,
         });
       } catch (error) {
@@ -586,17 +592,82 @@ class LiteServer {
       path: created.path,
       name: created.name,
       directory: created.directory,
+      readonly: session ? session.readonly === true : false,
       layerCount: created.layerCount,
       unit: created.unit,
       stackComponents: created.stackComponents,
       componentCount: created.componentCount,
       netCount: created.netCount,
       libraryCount: created.libraryCount,
+      footprintCount: created.footprintCount,
+      netlistPath: created.netlistPath,
+      netlistLoaded: created.netlistLoaded,
+      libraries: created.libraries,
       dictVersion: created.opened.dictVersion,
       tableCount: created.opened.tableCount,
       rowCount: created.opened.rowCount,
       rtreeCount: created.opened.rtreeCount,
       session,
+    });
+  }
+
+  /**
+   * POST /api/pcb/load — 按已记录或本次提交的路径加载网表和封装。
+   * 路径不存在时只更新记录。结果写回同一工程文件并重建 RTree。
+   */
+  async handlePcbLoad(req, res) {
+    if (req.method !== "POST") {
+      writeJSON(res, { ok: false, message: LOAD_PROJECT_FAIL }, 405);
+      return;
+    }
+    let body: Record<string, unknown>;
+    try {
+      body = (await readJSON(req)) as Record<string, unknown>;
+    } catch {
+      writeJSON(res, { ok: false, message: LOAD_PROJECT_FAIL }, 400);
+      return;
+    }
+    let file = String(body.path || body.board || "").trim();
+    try {
+      const sid = String(body.session || body.sessionId || "").trim();
+      if (sid) file = this.requireEditableSession(sid).board;
+    } catch (error) {
+      writeJSON(res, {
+        ok: false,
+        message: LOAD_PROJECT_FAIL,
+        detail: error instanceof Error ? error.message : String(error),
+      }, 400);
+      return;
+    }
+    if (!file) {
+      writeJSON(res, { ok: false, message: LOAD_PROJECT_FAIL, detail: "session or path is required" }, 400);
+      return;
+    }
+    const loaded = loadHqpcbxSources(file, body, (edit) => {
+      const documents = this.sessions?.documents;
+      if (documents?.get(file)) {
+        documents.edit(file, edit);
+        documents.save(file, file);
+      } else {
+        editBoard(file, edit);
+      }
+    });
+    if (!loaded.ok) {
+      writeJSON(res, { ok: false, message: loaded.message, detail: loaded.detail || "" }, 400);
+      return;
+    }
+    writeJSON(res, {
+      ok: true,
+      message: loaded.message,
+      path: loaded.path,
+      netlistPath: loaded.netlistPath,
+      netlistLoaded: loaded.netlistLoaded,
+      componentCount: loaded.componentCount,
+      netCount: loaded.netCount,
+      footprintCount: loaded.footprintCount,
+      libraryCount: loaded.libraryCount,
+      libraries: loaded.libraries,
+      rtreeCount: loaded.opened?.rtreeCount,
     });
   }
 
@@ -655,7 +726,7 @@ class LiteServer {
         try {
           const requestedId = body.id ?? body.sessionId;
           const pub = this.sessions.create(filePath, {
-            readonly: body.readonly === true,
+            readonly: this.wantsReadonly(body.readonly),
             id: typeof requestedId === "string" ? requestedId : undefined,
           });
           session = {
@@ -678,6 +749,7 @@ class LiteServer {
       writeJSON(res, {
         ok: true,
         message: opened.message,
+        readonly: session ? session.readonly === true : false,
         session,
         dictVersion: opened.dictVersion,
         tableCount: opened.tableCount,
@@ -1152,6 +1224,16 @@ class LiteServer {
   }
 
   /**
+   * 新建、打开工程时，只有明确的 true / "true" / 1 才只读。
+   * 省略、false 和试调用占位值都是可写。
+   */
+  private wantsReadonly(value: unknown): boolean {
+    if (value === true || value === 1) return true;
+    const text = String(value ?? "").trim().toLowerCase();
+    return text === "true" || text === "1";
+  }
+
+  /**
    * 解析会话板路径；拒绝 readonly。
    * @param {string} sessionId
    * @returns {import('../session/hub').SessionRec}
@@ -1394,7 +1476,7 @@ class LiteServer {
     }
   }
 
-  /** 重铺当前可编辑会话中的单个实心铜区，并将结果纳入工程草稿历史。 */
+  /** 新建铜区并首次铺铜，BASE 与 ACTUAL 共享同一草稿事务。 */
   private async handleCopperCreate(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
     if (req.method !== "GET" && req.method !== "POST") {
       writeJSON(res, { ok: false, error: "method not allowed" }, 405);
@@ -1422,6 +1504,7 @@ class LiteServer {
       documents => documents.editDatabase(source, db => createSolidCopper(db, payload)), source);
   }
 
+  /** 重铺会话中的指定铜区或全部动态铜区，整批结果共享一个事务和撤销步骤。 */
   private async handleCopperRepour(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
     if (req.method !== "GET" && req.method !== "POST") {
       writeJSON(res, { ok: false, error: "method not allowed" }, 405);
@@ -1435,21 +1518,50 @@ class LiteServer {
       if (path.extname(source).toLowerCase() !== ".hqpcbx")
         throw boardError(403, "铺铜仅支持 .hqpcbx 工程会话");
       if (req.method === "GET") {
-        const zones = this.sessions!.documents.readDatabase(source, db => db.prepare(`
-          SELECT CAST(id AS TEXT) AS id, figure_name AS name, CAST(layer_id AS TEXT) AS layer
-          FROM copper_pour AS p WHERE shape_type=1 AND NOT EXISTS (
-            SELECT 1 FROM copper_pour other WHERE other.layer_id=p.layer_id AND other.id<>p.id
-          ) ORDER BY layer_id, id
-        `).all());
+        const zones = this.sessions!.documents.readDatabase(source, db => new CopperBatch().list(db));
         writeJSON(res, { ok: true, zones });
         return;
       }
-      const body = await readJSON(req) as { pourId?: unknown } | null;
+      const body = await readJSON(req) as { pourId?: unknown; pourIds?: unknown; scope?: unknown } | null;
+      if (body?.scope != null && body.scope !== "all") throw boardError(400, "scope 仅支持 all");
+      if (body?.scope === "all" || body?.pourIds != null) {
+        if (body.pourId != null || (body.scope === "all" && body.pourIds != null)) throw boardError(400, "请仅指定一种重铺目标");
+        const result = await this.applyBoardMutation(rec, "board.copper.repour", documents => documents.editDatabase(source, db => {
+          const batch = new CopperBatch();
+          const ids = body.scope === "all" ? batch.list(db).map(row => String(row.id)) : body.pourIds;
+          const results = batch.run(db, ids as string[]);
+          return { results, completed: results.length };
+        }), source);
+        writeJSON(res, { ok: true, ...result });
+        return;
+      }
       const pourId = body?.pourId;
       if (typeof pourId !== "string") throw boardError(400, "铜区 ID 必须为字符串");
       const result = await this.applyBoardMutation(rec, "board.copper.repour",
         documents => documents.editDatabase(source, db => repourSolidCopper(db, pourId)), source);
       writeJSON(res, { ok: true, ...result });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /** 将图形线写入可编辑工程草稿，并推送场景更新。 */
+  private async handlePcbLine(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+    if (req.method !== "POST") {
+      writeJSON(res, { ok: false, error: "method not allowed" }, 405);
+      return;
+    }
+    try {
+      const session = this.requireEditableSession(url.searchParams.get("session") || "");
+      if (path.extname(session.board).toLowerCase() !== ".hqpcbx")
+        throw boardError(403, "editing requires writable .hqpcbx");
+      const body = await readJSON(req).catch(() => { throw boardError(400, "bad json"); });
+      if (!body || typeof body !== "object" || Array.isArray(body))
+        throw boardError(400, "request body must be a JSON object");
+      const input = body as Record<string, unknown>;
+      const line = await this.applyBoardEdit(session, "board.line.create",
+        board => appendLineFigure(board, input.layerId, input.points));
+      writeJSON(res, { ok: true, line }, 201);
     } catch (error) {
       this.writeBoardError(res, error);
     }
@@ -2940,15 +3052,28 @@ class LiteServer {
       body = {};
     }
     try {
-      const sid = String(
+      const saveBody = { ...body };
+      for (const key of ["session", "sessionId", "directory", "dir", "name", "fileName", "filename", "path", "dest", "to"]) {
+        if (String(saveBody[key] ?? "").trim() === "string") delete saveBody[key];
+      }
+      let sid = String(
         forcedSession ||
-          (body && (body.session || body.sessionId)) ||
+          saveBody.session ||
+          saveBody.sessionId ||
           (u && u.searchParams.get("session")) ||
           ""
       ).trim();
+      if (sid === "string") sid = "";
+      if (sid && this.sessions && !this.sessions.get(sid)) {
+        const hasDestination = ["directory", "dir", "name", "fileName", "filename", "path", "dest", "to"]
+          .some((key) => String(saveBody[key] ?? "").trim());
+        if (hasDestination) sid = "";
+      }
+      if (!sid) sid = this.sessions?.currentId || "";
+      if (!sid) throw boardError(400, "没有打开的工程，不能保存。");
       const rec = this.requireEditableSession(sid);
-      const dest = String((body && (body.path || body.dest || body.to)) || "").trim();
       const source = rec.board;
+      const dest = resolveProjectSavePath(source, saveBody);
       if (body.exportOnly === true) {
         const draft = this.sessions?.documents.get(source);
         writeJSON(res, {
@@ -2974,19 +3099,26 @@ class LiteServer {
       const saved = await withBoardFileLock(source, () => {
         if (this.sessions?.get(sid) !== rec || rec.board !== source)
           throw boardError(409, "saving session has changed");
-        const resSave = this.sessions.documents.save(source, dest || source);
-        if (dest && path.resolve(dest) !== path.resolve(rec.board)) {
+        const target = dest || source;
+        fs.mkdirSync(path.dirname(path.resolve(target)), { recursive: true });
+        const resSave = this.sessions.documents.save(source, target);
+        if (path.resolve(target) !== path.resolve(rec.board)) {
           // 另存后切会话板路径
-          rec.board = path.resolve(dest);
+          rec.board = path.resolve(target);
           this.sessions.releaseBoard(source);
         }
         this.afterBoardEdit(sid, "board.save");
         return resSave;
       });
+      const savedName = path.basename(saved.path);
       writeJSON(res, {
         ok: true,
+        message: (path.resolve(saved.path) === path.resolve(source) ? "已保存 " : "已另存为 ") + savedName,
         session: sid,
         board: rec.board,
+        path: saved.path,
+        directory: path.dirname(saved.path),
+        name: savedName,
         saved,
         ...(body.returnText === true ? { text: fs.readFileSync(saved.path, "utf8") } : {}),
       });

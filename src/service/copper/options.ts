@@ -1,0 +1,73 @@
+import { boardError, dbu } from "../../board/boardEdit";
+
+export type CopperRules = {
+  raw: Record<string, any>;
+  values: Record<string, any>;
+  mode: number;
+  minWidth: number;
+  clearance?: number;
+  avoid: boolean;
+  connection: "solid" | "none";
+  fixed: boolean;
+  priority: number;
+  order: number;
+};
+
+/** 对齐 CopperPattern / CopperSourceTag 的当前原生后端支持边界。 */
+export class CopperOptions {
+  private object(value: unknown, name: string): Record<string, any> {
+    if (typeof value === "string") {
+      try { value = JSON.parse(value || "{}"); } catch { throw boardError(409, `${name} JSON 无效`); }
+    }
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw boardError(409, `${name} 必须为对象`);
+    return value as Record<string, any>;
+  }
+  private length(value: unknown, mm = false): number {
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw boardError(409, "铺铜长度规则必须为非负数");
+    const result = mm ? dbu(value) : value;
+    if (!Number.isSafeInteger(result) || result > 0x7fffffff) throw boardError(409, "铺铜长度规则超出 DBU 范围");
+    return result;
+  }
+  read(json: unknown, validate = true): CopperRules {
+    const raw = this.object(json || "{}", "铜区元数据");
+    const parsed = this.object(raw.fill_options_json ?? raw.fill_options ?? raw, "铜区填充规则");
+    // 结果状态不是输入配方；否则每次重铺的诊断计时都会改变 options_hash。
+    const { fill_state, last_fill_revision, fill_diagnostic, ...values } = parsed;
+    const mode = raw.fill_mode ?? (Array.isArray(raw.fill) && raw.fill.includes("hatch") ? 2 : 1);
+    if (![0, 1, 2].includes(mode)) throw boardError(409, "铺铜填充模式无效");
+    const kind = values.source_copper?.kind;
+    const fixed = values.fixed_copper === true || kind === "fixed" || kind === "teardrop";
+    const priority = raw.priority ?? 0, order = raw.pour_order ?? 0;
+    if (![priority, order].every(Number.isSafeInteger)) throw boardError(409, "铺铜优先级或次序无效");
+    let minWidth = 200000;
+    if (values.min_width_mm != null) minWidth = this.length(values.min_width_mm, true);
+    else if (values.min_width != null) minWidth = this.length(values.min_width);
+    else if (values.min_thickness != null) {
+      if (!Array.isArray(values.min_thickness) || values.min_thickness.length !== 1 || String(values.min_thickness[0]).trim() === "")
+        throw boardError(409, "KiCad 最小铜宽无效");
+      minWidth = this.length(Number(values.min_thickness[0]), true);
+    }
+    const clearance = values.clearance != null ? this.length(values.clearance)
+      : values.avoid_mm != null ? this.length(values.avoid_mm, true)
+      : values.clearance_mm != null ? this.length(values.clearance_mm, true) : undefined;
+    if (values.avoid_enabled != null && typeof values.avoid_enabled !== "boolean") throw boardError(409, "avoid_enabled 必须为布尔值");
+    if (values.thermal_relief != null && typeof values.thermal_relief !== "boolean") throw boardError(409, "thermal_relief 必须为布尔值");
+    const connection = values.pad_connection ?? (values.thermal_relief ? "thermal" : "solid");
+    if (!["solid", "none", "thermal"].includes(connection)) throw boardError(409, "焊盘连接模式无效");
+    if (validate && !fixed && mode !== 0) {
+      if (mode === 2 || values.hatch != null || values.hatch_square != null) throw boardError(409, "copper.native_pattern_unsupported");
+      if (values.avoid_enabled !== false && (connection === "thermal" ||
+          (values.thermal != null && values.pad_connection == null && values.thermal_relief == null)))
+        throw boardError(409, "copper.native_thermal_unsupported");
+      if (this.length(values.sharp_radius ?? 0) > 0 || this.length(values.sharp_radius_mm ?? 0, true) > 0)
+        throw boardError(409, "copper.native_sharp_unsupported");
+      if ((values.island_policy != null && values.island_policy !== "keep_all") || values.remove_island || values.remove_islands ||
+          Number(values.min_island_area ?? values.island_removal ?? values.remove_small_mm ?? 0) > 0)
+        throw boardError(409, "copper.native_island_unsupported");
+      if (values.smooth_mode && values.smooth_mode !== "none") throw boardError(409, "copper.native_smooth_not_migrated");
+      if (values.unsupported_source_rules != null && (!Array.isArray(values.unsupported_source_rules) || values.unsupported_source_rules.length))
+        throw boardError(409, "copper.source_rules_unsupported");
+    }
+    return { raw, values, mode, minWidth, clearance, avoid: values.avoid_enabled !== false, connection, fixed, priority, order };
+  }
+}

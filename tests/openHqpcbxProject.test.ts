@@ -166,7 +166,7 @@ test("POST /api/pcb/open reports the menu messages and opens a session", async (
       headers: { "Content-Type": "application/json" },
       body,
     });
-    return { status: res.status, json: await res.json() as { ok: boolean; message: string; session?: { viewUrl?: string }; rtreeCount?: number } };
+    return { status: res.status, json: await res.json() as { ok: boolean; message: string; readonly?: boolean; session?: { viewUrl?: string; readonly?: boolean }; rtreeCount?: number } };
   }
   try {
     const damaged = await post({ name: "broken.hqpcbx", text: "not a project" });
@@ -176,6 +176,9 @@ test("POST /api/pcb/open reports the menu messages and opens a session", async (
     const opened = await post({ path: SAMPLE });
     assert.equal(opened.json.message, OPEN_PROJECT_OK, JSON.stringify(opened.json));
     assert.equal(opened.json.ok, true);
+    assert.equal(opened.json.readonly, false);
+    assert.equal(opened.json.session?.readonly, false);
+    assert.match(opened.json.session?.viewUrl || "", /readonly=0/);
     assert.match(opened.json.session?.viewUrl || "", /openNotice=/);
     assert.match(decodeURIComponent(opened.json.session?.viewUrl || ""), /打开工程文件成功/);
     assert.ok((opened.json.rtreeCount ?? 0) > 0);
@@ -377,6 +380,59 @@ test("save as writes another hqpcbx and leaves the source file unchanged", async
     for (const rec of sessions.list()) sessions.close(rec.id);
     closeOpenedProject(file);
     closeOpenedProject(dest);
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+test("save accepts a directory and a project name", async () => {
+  const sessions = new SessionHub({ mode: "multi", baseUrl: "http://127.0.0.1" });
+  const lite = new LiteServer({
+    assets: path.join(__dirname, "../pcbview"),
+    plugins: path.join(__dirname, "../plugins"),
+    sessions,
+  });
+  const server = http.createServer((req, res) => {
+    lite.dispatch(req, res).catch((error) => {
+      res.writeHead(500);
+      res.end(String(error));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hqpcb-save-name-"));
+  const file = path.join(dir, "board.hqpcbx");
+  const outDir = path.join(dir, "nested", "out");
+  fs.writeFileSync(file, minimal("dict_version|1.0"), "utf8");
+  try {
+    const opened = await (await fetch("http://127.0.0.1:" + port + "/api/pcb/open", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: file }),
+    })).json() as { session?: { id?: string } };
+    sessions.documents.edit(file, (board) => {
+      const row = board.rows("project_meta").find((item) => item.key === "dict_version");
+      if (!row) throw new Error("missing dict_version");
+      row.value = "named-save";
+    });
+    const saved = await (await fetch("http://127.0.0.1:" + port + "/api/pcb/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session: "string", directory: outDir, name: "demo" }),
+    })).json() as { ok: boolean; message?: string; path?: string; name?: string; board?: string; detail?: string; error?: string };
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+    assert.equal(saved.name, "demo.hqpcbx");
+    assert.equal(saved.message, "已另存为 demo.hqpcbx");
+    assert.equal(path.resolve(saved.path || ""), path.join(outDir, "demo.hqpcbx"));
+    assert.equal(path.resolve(saved.board || ""), path.join(outDir, "demo.hqpcbx"));
+    assert.match(fs.readFileSync(path.join(outDir, "demo.hqpcbx"), "utf8"), /named-save/);
+    assert.doesNotMatch(fs.readFileSync(file, "utf8"), /named-save/);
+    assert.equal(sessions.get(opened.session?.id || "")?.board, path.resolve(path.join(outDir, "demo.hqpcbx")));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    for (const rec of sessions.list()) sessions.close(rec.id);
+    closeOpenedProject(file);
+    closeOpenedProject(path.join(outDir, "demo.hqpcbx"));
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
 });

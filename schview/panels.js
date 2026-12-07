@@ -473,6 +473,12 @@ export function createSchPanels(host) {
     };
   }
 
+  /** 电源/地、离页符、端口、标题栏：不是可放置元件。 */
+  function isPlainSymbol(group) {
+    const k = group && group.symbolKind;
+    return k === "power" || k === "offpage" || k === "port" || k === "title";
+  }
+
   /**
    * @param {object|null} group symbol group or null to clear
    * @param {number|null|undefined} pinIndex selected pin row index
@@ -485,11 +491,13 @@ export function createSchPanels(host) {
         noSelection: true,
         selectedGroupId: -1,
         selectedPinIndex: -1,
+        showCompPins: false,
         compPropRows: [],
         compPinRows: [],
       });
       return;
     }
+    const plain = isPlainSymbol(group);
     let props = Array.isArray(group.props) ? group.props.slice() : [];
     if (!props.length) {
       props = [
@@ -499,11 +507,18 @@ export function createSchPanels(host) {
         { key: "PCB封装", value: String(group.detail || "") },
       ].filter((r) => r.value);
     }
+    if (plain || (group && group.symbolKind === "block")) {
+      props = props.filter((r) => r.key !== "位号" && r.key !== "PCB封装");
+    }
+    if (group && group.symbolKind === "block" && !props.some((r) => r.key === "原理图名称")) {
+      const schName = String(group.detail || "");
+      if (schName) props.push({ key: "原理图名称", value: schName });
+    }
     const pinSel =
       pinIndex != null && isFinite(Number(pinIndex)) && Number(pinIndex) >= 0
         ? Number(pinIndex)
         : -1;
-    let pins = Array.isArray(group.pins)
+    let pins = !plain && Array.isArray(group.pins)
       ? group.pins.map((p, i) =>
           Object.assign({}, p, {
             index: i,
@@ -516,9 +531,10 @@ export function createSchPanels(host) {
       hasSelection: true,
       noSelection: false,
       selectedGroupId: Number(group.id),
-      selectedPinIndex: pinSel,
+      selectedPinIndex: plain ? -1 : pinSel,
+      showCompPins: !plain,
       generalExpanded: true,
-      pinsExpanded: true,
+      pinsExpanded: !plain,
       compPropRows: props,
       compPinRows: pins,
     });

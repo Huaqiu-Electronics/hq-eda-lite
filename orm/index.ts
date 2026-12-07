@@ -23,9 +23,13 @@ export type { OpenedTextProject } from "./openHqpcbxProject";
 export {
   CREATE_PROJECT_OK,
   CREATE_PROJECT_FAIL,
+  LOAD_PROJECT_OK,
+  LOAD_PROJECT_PENDING,
+  LOAD_PROJECT_FAIL,
   DEFAULT_PROJECT_NAME,
   DEFAULT_PROJECT_DIR_NAME,
   createHqpcbxProject,
+  loadHqpcbxSources,
   defaultProjectDirectory,
 } from "./createHqpcbxProject";
 export type {

@@ -12,6 +12,8 @@
 
 "use strict";
 
+const { CopperRingCodec } = require("../board/copper/ringCodec");
+
 /** @brief 与 V5 ObjectNodeTableIds.h 一致的高 8 位表前缀（节选）。 */
 const ObjectNodeTableId = Object.freeze({
   PadstackDef: 2,
@@ -916,8 +918,13 @@ class ObjectService {
             `SELECT * FROM ${TABLES.copperPourSegment} WHERE contour_id = ? ORDER BY seq_no, id`,
             [contourId]
           ) || [];
-        if (segments.length === 0 && contour.ring_data != null) {
-          continue;
+        const codec = new CopperRingCodec();
+        if (codec.bytes(contour.ring_data).length) {
+          if (segments.length) throw new Error("copper.ring_duplicate_material");
+          const points = codec.decode(contour.ring_data);
+          // 仅向旧的值查询接口投影 Line；无效主键表明它们不是持久化叶对象。
+          segments = points.map((point, index) => ({ id: -1, contour_id: contour.id, seq_no: index, segment_type: 1,
+            x1: point.x, y1: point.y, x2: points[(index + 1) % points.length].x, y2: points[(index + 1) % points.length].y }));
         }
         segments = mapRows(segments);
         segments.sort((a, b) => bySequence(a, b));

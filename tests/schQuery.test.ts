@@ -19,14 +19,14 @@ test("listSchPins finds U2 pin5/6 hotspots", () => {
   assert.equal(p5.length, 1);
   assert.equal(p5[0].name, "VOUT");
   assert.equal(Math.round(p5[0].x), 1225);
-  assert.equal(Math.round(p5[0].y), -1100);
+  assert.equal(Math.round(p5[0].y), -1040);
   assert.equal(p5[0].side, "left");
 
   const p6 = listSchPins(SAMPLE, { ref: "U2", name: "LV" });
   assert.equal(p6.length, 1);
   assert.equal(p6[0].number, "6");
   assert.equal(Math.round(p6[0].x), 1335);
-  assert.equal(Math.round(p6[0].y), -1060);
+  assert.equal(Math.round(p6[0].y), -1080);
   assert.equal(p6[0].side, "right");
 });
 

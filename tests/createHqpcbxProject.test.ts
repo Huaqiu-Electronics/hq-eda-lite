@@ -8,9 +8,12 @@ import {
   CREATE_PROJECT_FAIL,
   CREATE_PROJECT_OK,
   DEFAULT_PROJECT_NAME,
+  LOAD_PROJECT_OK,
+  LOAD_PROJECT_PENDING,
   closeOpenedProject,
   createHqpcbxProject,
   defaultProjectDirectory,
+  loadHqpcbxSources,
 } from "../orm";
 import { LiteServer } from "../src/http/server";
 import { SessionHub } from "../src/session/hub";
@@ -83,12 +86,15 @@ test("create writes a dictionary project and keeps later saves on the same file"
       rtreeCount?: number;
       componentCount?: number;
       netCount?: number;
-      session?: { id?: string; board?: string };
+      readonly?: boolean;
+      session?: { id?: string; board?: string; readonly?: boolean };
     };
     assert.equal(res.status, 200, JSON.stringify(body));
     assert.equal(body.message, CREATE_PROJECT_OK);
     assert.equal(body.path, file);
     assert.equal(body.session?.board, file);
+    assert.equal(body.readonly, false);
+    assert.equal(body.session?.readonly, false);
     assert.equal(body.layerCount, 4);
     assert.equal(body.unit, "mil");
     assert.equal(body.componentCount, 2);
@@ -151,10 +157,70 @@ test("create rejects a bad layer count and spreads components when stacking is o
     assert.equal(created.opened?.rtreeCount, 2);
 
     const again = createHqpcbxProject({ directory: dir, name: "spread.hqpcbx" });
-    assert.equal(again.ok, false);
-    assert.match(again.detail || "", /already exists/);
+    assert.equal(again.ok, true, again.detail);
+    assert.equal(again.message, CREATE_PROJECT_OK);
+    assert.match(fs.readFileSync(created.path || "", "utf8"), /R2\|R2\|R0603\|10000000\|/);
+
+    const placeholder = path.join(dir, "empty.vnt");
+    fs.writeFileSync(placeholder, "not a netlist yet\n", "utf8");
+    const noted = createHqpcbxProject({
+      directory: dir,
+      name: "empty-net.hqpcbx",
+      netlist: placeholder,
+      footprintLibraries: [{ path: path.join(dir, "missing-lib"), enable: true }],
+    });
+    assert.equal(noted.ok, true, noted.detail);
+    assert.equal(noted.netlistLoaded, false);
+    assert.match(fs.readFileSync(noted.path || "", "utf8"), /empty\.vnt/);
   } finally {
     closeOpenedProject(path.join(dir, "spread.hqpcbx"));
+    closeOpenedProject(path.join(dir, "empty-net.hqpcbx"));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("missing netlist and footprint paths are stored and loaded after they exist", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hqpcb-later-"));
+  const netlist = path.join(dir, "later.vnt");
+  const library = path.join(dir, "footprints");
+  try {
+    const created = createHqpcbxProject({
+      directory: dir,
+      name: "later.hqpcbx",
+      netlist,
+      footprintLibraries: [{ path: library, enable: true }],
+    });
+    assert.equal(created.ok, true, created.detail);
+    assert.equal(created.netlistLoaded, false);
+    assert.equal(created.footprintCount, 0);
+    assert.equal(created.libraries?.[0]?.exists, false);
+    const pending = fs.readFileSync(created.path || "", "utf8");
+    assert.match(pending, /netlist_path\|/);
+    assert.match(pending, /later\.vnt/);
+    assert.match(pending, /footprints\|1/);
+    assert.doesNotMatch(pending, /\|R1\|/);
+
+    const waiting = loadHqpcbxSources(created.path || "", {});
+    assert.equal(waiting.ok, true, waiting.detail);
+    assert.equal(waiting.message, LOAD_PROJECT_PENDING);
+    assert.equal(waiting.netlistLoaded, false);
+
+    fs.mkdirSync(library, { recursive: true });
+    fs.writeFileSync(path.join(library, "SOT23.kicad_mod"), "(footprint SOT23)\n", "utf8");
+    fs.writeFileSync(netlist, NETLIST, "utf8");
+    const loaded = loadHqpcbxSources(created.path || "", {});
+    assert.equal(loaded.ok, true, loaded.detail);
+    assert.equal(loaded.message, LOAD_PROJECT_OK);
+    assert.equal(loaded.netlistLoaded, true);
+    assert.equal(loaded.componentCount, 2);
+    assert.equal(loaded.footprintCount, 1);
+    assert.equal(loaded.opened?.rtreeCount, 2);
+    const text = fs.readFileSync(created.path || "", "utf8");
+    assert.match(text, /GND\|R1\|R0603\|1\|A\|R0603/);
+    assert.match(text, /R1\|R1\|R0603\|/);
+    assert.match(text, /SOT23\|SOT23\|/);
+  } finally {
+    closeOpenedProject(path.join(dir, "later.hqpcbx"));
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

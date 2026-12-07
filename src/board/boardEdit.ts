@@ -314,6 +314,37 @@ export function readonlySaveMessage(filePath: string): string {
   return "源文件为只读，不能保存。可以另存为 " + saveAsFileName(filePath) + "。";
 }
 
+/** 由保存目录和工程文件名得到目标 .hqpcbx。都省略时写回源文件。 */
+export function resolveProjectSavePath(source: string, input: Record<string, unknown> = {}): string {
+  const rawName = String(input.name ?? input.fileName ?? input.filename ?? "").trim();
+  const rawDir = String(input.directory ?? input.dir ?? "").trim();
+  const explicit = String(input.path ?? input.dest ?? input.to ?? "").trim();
+  if (!rawName && !rawDir && !explicit) return source;
+
+  let fileName = "";
+  if (rawName) {
+    if (rawName !== path.basename(rawName) || rawName.includes(".."))
+      throw boardError(400, "invalid project name");
+    if (rawName.toLowerCase().endsWith(".hqpcbx")) fileName = rawName;
+    else if (path.extname(rawName)) throw boardError(400, "project name must end with .hqpcbx");
+    else fileName = rawName + ".hqpcbx";
+  }
+
+  if (fileName) {
+    let directory = rawDir;
+    if (!directory && explicit) {
+      const resolved = path.resolve(explicit);
+      directory = resolved.toLowerCase().endsWith(".hqpcbx") ? path.dirname(resolved) : resolved;
+    }
+    if (!directory) directory = path.dirname(source);
+    return path.join(path.resolve(directory), fileName);
+  }
+
+  const resolved = path.resolve(explicit || rawDir);
+  if (resolved.toLowerCase().endsWith(".hqpcbx")) return resolved;
+  return path.join(resolved, path.basename(source));
+}
+
 export function writeBoardFile(target: string, data: string) {
   const tmp = target + "." + randomUUID() + ".tmp";
   try {

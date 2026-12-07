@@ -95,13 +95,17 @@ export class HqpcbxTable {
 
   // Order and lexical hints belong to the interchange format. Cell values live in SQLite.
   write(before: readonly Format[], oldLines: readonly string[], lines: readonly string[]): Format[] {
-    const old = new Map(before.map((entry, i) => [entry.key, { entry, line: oldLines[i] }]));
+    // SQL 业务写入可新增或删除记录；格式索引须与当前快照对齐后再判定 INSERT/UPDATE。
+    const keyColumn = this.primary?.name ?? "rowid";
+    const current = Array.from(this.orderedRows(before), ({ row, entry }) =>
+      entry ?? { key: String(row[keyColumn]) });
+    const old = new Map(current.map((entry, i) => [entry.key, { entry, line: oldLines[i] }]));
     const retained = new Set<string>();
     const format = lines.map((line, i) => {
-      if (oldLines[i] === line && before[i]) {
-        if (retained.has(before[i].key)) throw new Error("duplicate key in " + this.name);
-        retained.add(before[i].key);
-        return before[i];
+      if (oldLines[i] === line && current[i]) {
+        if (retained.has(current[i].key)) throw new Error("duplicate key in " + this.name);
+        retained.add(current[i].key);
+        return current[i];
       }
       const row = bindPositional(this.columns, splitPipe(line, this.columns.length));
       const values = this.columns.map(c => toSql(c, row[c.name]));

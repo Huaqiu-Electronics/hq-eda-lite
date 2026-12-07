@@ -5,11 +5,15 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { BoardEdit, editBoard } from "../src/board/boardEdit";
 import { encodeCell } from "./codec/plainText";
 import { openHqpcbxFile, readDictionaryScript, type OpenedTextProject } from "./openHqpcbxProject";
 
 export const CREATE_PROJECT_OK = "新建工程文件成功";
 export const CREATE_PROJECT_FAIL = "新建工程文件失败。";
+export const LOAD_PROJECT_OK = "已加载工程数据";
+export const LOAD_PROJECT_PENDING = "路径尚未就绪，未加载网表或封装。";
+export const LOAD_PROJECT_FAIL = "加载工程数据失败。";
 export const DEFAULT_PROJECT_NAME = "hqpcb_demo.hqpcbx";
 export const DEFAULT_PROJECT_DIR_NAME = "hqpcbprojects";
 
@@ -21,6 +25,12 @@ export type ProjectUnit = (typeof UNITS)[number];
 export interface FootprintLibrary {
   path: string;
   enable: boolean;
+}
+
+export interface LibraryStatus extends FootprintLibrary {
+  exists: boolean;
+  loaded: boolean;
+  footprintCount: number;
 }
 
 export interface CreateProjectInput {
@@ -49,7 +59,17 @@ export interface CreatedHqpcbxProject {
   componentCount?: number;
   netCount?: number;
   libraryCount?: number;
+  footprintCount?: number;
+  netlistPath?: string;
+  netlistLoaded?: boolean;
+  libraries?: LibraryStatus[];
   opened?: OpenedTextProject;
+}
+
+export interface LoadProjectInput {
+  netlist?: unknown;
+  stackComponents?: unknown;
+  footprintLibraries?: unknown;
 }
 
 interface NetlistDoc {
@@ -127,11 +147,11 @@ function xmlAttr(tag: string, name: string): string {
     .replace(/&amp;/g, "&");
 }
 
-function readNetlist(filePath: string): NetlistDoc | CreatedHqpcbxProject {
+function readNetlist(filePath: string): NetlistDoc | { missing: true } | CreatedHqpcbxProject {
   const abs = path.resolve(filePath);
-  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return fail("netlist file not found: " + abs);
+  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return { missing: true };
   const xml = fs.readFileSync(abs, "utf8").replace(/^\uFEFF/, "");
-  if (!/<netlist[\s>]/i.test(xml)) return fail("netlist is not an HQPCB .vnt file");
+  if (!/<netlist[\s>]/i.test(xml)) return { missing: true };
   const packages = new Map<string, { footprint: string; pins: Map<string, string> }>();
   for (const block of xml.matchAll(/<package\b([^>]*)>([\s\S]*?)<\/package>/gi)) {
     const name = xmlAttr(block[1], "name");
@@ -200,6 +220,56 @@ const FIXED_LAYERS: { id: number; name: string; group: string }[] = [
   { id: 3000, name: "Board Outline", group: "board" },
 ];
 
+function footprintFiles(libPath: string): { name: string; file: string }[] | null {
+  const abs = path.resolve(libPath);
+  if (!fs.existsSync(abs)) return null;
+  const stat = fs.statSync(abs);
+  if (stat.isFile()) {
+    if (!/\.(kicad_mod|fpt)$/i.test(abs)) return [];
+    return [{ name: path.basename(abs, path.extname(abs)), file: abs }];
+  }
+  const found: { name: string; file: string }[] = [];
+  const seen = new Set<string>();
+  const walk = (dir: string) => {
+    let real = dir;
+    try { real = fs.realpathSync(dir); } catch { return; }
+    if (seen.has(real)) return;
+    seen.add(real);
+    for (const entry of fs.readdirSync(real, { withFileTypes: true })) {
+      const full = path.join(real, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(kicad_mod|fpt)$/i.test(entry.name)) {
+        found.push({ name: path.basename(entry.name, path.extname(entry.name)), file: full });
+      }
+    }
+  };
+  walk(abs);
+  return found;
+}
+
+function libraryStatus(libraries: FootprintLibrary[]): { status: LibraryStatus[]; symbols: { id: number; name: string; library: string; file: string }[] } {
+  const status: LibraryStatus[] = [];
+  const symbols: { id: number; name: string; library: string; file: string }[] = [];
+  for (const lib of libraries) {
+    const files = lib.enable ? footprintFiles(lib.path) : null;
+    const exists = lib.enable ? files !== null : fs.existsSync(path.resolve(lib.path));
+    const loaded = Boolean(lib.enable && files);
+    if (loaded && files) {
+      for (const file of files) {
+        symbols.push({ id: symbols.length + 1, name: file.name, library: path.resolve(lib.path), file: file.file });
+      }
+    }
+    status.push({
+      path: lib.path,
+      enable: lib.enable,
+      exists,
+      loaded,
+      footprintCount: loaded && files ? files.length : 0,
+    });
+  }
+  return { status, symbols };
+}
+
 function buildText(opts: {
   filePath: string;
   name: string;
@@ -208,6 +278,9 @@ function buildText(opts: {
   unit: ProjectUnit;
   stackComponents: boolean;
   libraries: FootprintLibrary[];
+  libraryInfo: ReturnType<typeof libraryStatus>;
+  netlistPath: string;
+  netlistLoaded: boolean;
   netlist: NetlistDoc | null;
 }): string {
   const designName = opts.name.replace(/\.hqpcbx$/i, "");
@@ -217,10 +290,13 @@ function buildText(opts: {
     pipeRow(["unit", opts.unit]),
     pipeRow(["layer_count", String(opts.layerCount)]),
     pipeRow(["stack_components", opts.stackComponents ? "true" : "false"]),
+    pipeRow(["netlist_path", opts.netlistPath]),
+    pipeRow(["netlist_loaded", opts.netlistLoaded ? "true" : "false"]),
     pipeRow(["file_summary", JSON.stringify({
       conductor_layers: opts.layerCount,
       components: opts.netlist?.components.length ?? 0,
       nets: new Set(opts.netlist?.rows.map((row) => row.net) || []).size,
+      footprints: opts.libraryInfo.symbols.length,
     })]),
   ];
   const layers: string[] = [];
@@ -256,7 +332,6 @@ function buildText(opts: {
       pipeRow(["3", "layerCount", String(opts.layerCount)]),
     ]),
   ];
-  if (opts.libraries.length) {
     parts.push(section(
       "project_library_pathes",
       "id:INTEGER:-1|kind:TEXT:''|ordinal:INTEGER:0|path:TEXT:''|enable:INTEGER:0",
@@ -268,17 +343,23 @@ function buildText(opts: {
         lib.enable ? "1" : "0",
       ])),
     ));
-  }
-  if (opts.netlist) {
-    const nets = [...new Set(opts.netlist.rows.map((row) => row.net))];
-    if (nets.length) {
+  parts.push(section(
+    "symbol_def",
+    "id:INTEGER:-1|footprint_name:TEXT:''|package_name:TEXT:''|definition_key:TEXT:''|raw_definition:TEXT:''",
+    opts.libraryInfo.symbols.map((symbol) => pipeRow([
+      String(symbol.id),
+      symbol.name,
+      symbol.name,
+      symbol.library,
+      symbol.file,
+    ])),
+  ));
+  const nets = [...new Set(opts.netlist?.rows.map((row) => row.net) || [])];
       parts.push(section("constraint_net", "id:INTEGER:-1|netname:TEXT:''", nets.map((net, index) => pipeRow([String(index + 1), net]))));
-    }
-    if (opts.netlist.rows.length) {
       parts.push(section(
         "netlist",
         "id:INTEGER:-1|net_name:TEXT:''|comp_name:TEXT:''|package_name:TEXT:''|pin_num:TEXT:''|pin_name:TEXT:''|footprint:TEXT:''",
-        opts.netlist.rows.map((row, index) => pipeRow([
+    (opts.netlist?.rows || []).map((row, index) => pipeRow([
           String(index + 1),
           row.net,
           row.comp,
@@ -288,13 +369,12 @@ function buildText(opts: {
           row.footprint,
         ])),
       ));
-    }
-    if (opts.netlist.components.length) {
-      const columns = Math.max(1, Math.ceil(Math.sqrt(opts.netlist.components.length)));
+  const components = opts.netlist?.components || [];
+  const columns = Math.max(1, Math.ceil(Math.sqrt(components.length || 1)));
       parts.push(section(
         "component_instance",
         "id:INTEGER:-1|refdes:TEXT:''|instance_name:TEXT:''|package_name:TEXT:''|x_mm:INTEGER:0|y_mm:INTEGER:0|layer_id:INTEGER:0|placed_flag:INTEGER:0",
-        opts.netlist.components.map((comp, index) => {
+    components.map((comp, index) => {
           const x = opts.stackComponents ? 0 : (index % columns) * 10 * STORE_PER_MM;
           const y = opts.stackComponents ? 0 : Math.floor(index / columns) * 10 * STORE_PER_MM;
           return pipeRow([
@@ -309,8 +389,6 @@ function buildText(opts: {
           ]);
         }),
       ));
-    }
-  }
   parts.push("file:finish", "");
   return parts.join("\n");
 }
@@ -345,15 +423,20 @@ export function createHqpcbxProject(input: CreateProjectInput = {}): CreatedHqpc
   directory = path.dirname(filePath);
 
   let netlist: NetlistDoc | null = null;
+  let netlistLoaded = false;
   const netlistPath = String(input.netlist || "").trim();
   if (netlistPath) {
     const parsed = readNetlist(netlistPath);
     if ("ok" in parsed) return parsed;
+    if (!("missing" in parsed)) {
     netlist = parsed;
+      netlistLoaded = true;
   }
+  }
+  const libraryInfo = libraryStatus(libraries);
 
   if (fs.existsSync(filePath) && !overwrite) {
-    return fail("project file already exists: " + filePath);
+    return reuseHqpcbxProject(filePath, input);
   }
 
   let script: { version: string };
@@ -372,6 +455,9 @@ export function createHqpcbxProject(input: CreateProjectInput = {}): CreatedHqpc
     unit,
     stackComponents,
     libraries,
+    libraryInfo,
+    netlistPath,
+    netlistLoaded,
     netlist,
   });
   try {
@@ -398,6 +484,213 @@ export function createHqpcbxProject(input: CreateProjectInput = {}): CreatedHqpc
     componentCount: netlist?.components.length ?? 0,
     netCount,
     libraryCount: libraries.length,
+    footprintCount: libraryInfo.symbols.length,
+    netlistPath,
+    netlistLoaded,
+    libraries: libraryInfo.status,
+    opened,
+  };
+}
+
+function setMeta(board: BoardEdit, key: string, value: string) {
+  const table = board.table("project_meta");
+  const row = table.rows.find((item) => item.key === key);
+  if (row) row.value = value;
+  else table.add({ key, value });
+}
+
+function clearRows(board: BoardEdit, name: string) {
+  const table = board.table(name);
+  for (const row of [...table.rows]) table.remove(row);
+}
+
+function placeComponents(board: BoardEdit, doc: NetlistDoc, stackComponents: boolean) {
+  clearRows(board, "constraint_net");
+  clearRows(board, "netlist");
+  clearRows(board, "component_instance");
+  const nets = [...new Set(doc.rows.map((row) => row.net))];
+  nets.forEach((net, index) => board.table("constraint_net").add({ id: String(index + 1), netname: net }));
+  doc.rows.forEach((row, index) => board.table("netlist").add({
+    id: String(index + 1),
+    net_name: row.net,
+    comp_name: row.comp,
+    package_name: row.packageName,
+    pin_num: row.pinNum,
+    pin_name: row.pinName,
+    footprint: row.footprint,
+  }));
+  const columns = Math.max(1, Math.ceil(Math.sqrt(doc.components.length || 1)));
+  doc.components.forEach((comp, index) => {
+    const x = stackComponents ? 0 : (index % columns) * 10 * STORE_PER_MM;
+    const y = stackComponents ? 0 : Math.floor(index / columns) * 10 * STORE_PER_MM;
+    board.table("component_instance").add({
+      id: String(index + 1),
+      refdes: comp.name,
+      instance_name: comp.name,
+      package_name: comp.packageName,
+      x_mm: String(x),
+      y_mm: String(y),
+      layer_id: "0",
+      placed_flag: "1",
+    });
+  });
+}
+
+/** 同名工程已存在时不覆盖板子，只按本次路径重新加载网表和封装。 */
+function reuseHqpcbxProject(filePath: string, input: CreateProjectInput): CreatedHqpcbxProject {
+  const loaded = loadHqpcbxSources(filePath, {
+    netlist: input.netlist,
+    stackComponents: input.stackComponents,
+    footprintLibraries: input.footprintLibraries,
+  });
+  if (!loaded.ok) {
+    return { ok: false, message: CREATE_PROJECT_FAIL, detail: loaded.detail, path: filePath };
+  }
+  let layerCount = 2;
+  let unit: ProjectUnit = "mm";
+  let stackComponents = true;
+  try {
+    const board = new BoardEdit(fs.readFileSync(filePath, "utf8"));
+    const meta = new Map(board.rows("project_meta").map((row) => [row.key, row.value]));
+    const count = Number(meta.get("layer_count"));
+    if (Number.isInteger(count) && count >= 2) layerCount = count;
+    const storedUnit = meta.get("unit") || "";
+    if ((UNITS as readonly string[]).includes(storedUnit)) unit = storedUnit as ProjectUnit;
+    stackComponents = meta.get("stack_components") !== "false";
+  } catch { /* 加载已经确认文件可读 */ }
+  return {
+    ok: true,
+    message: CREATE_PROJECT_OK,
+    path: filePath,
+    name: path.basename(filePath),
+    directory: path.dirname(filePath),
+    layerCount,
+    unit,
+    stackComponents,
+    componentCount: loaded.componentCount,
+    netCount: loaded.netCount,
+    libraryCount: loaded.libraryCount,
+    footprintCount: loaded.footprintCount,
+    netlistPath: loaded.netlistPath,
+    netlistLoaded: loaded.netlistLoaded,
+    libraries: loaded.libraries,
+    opened: loaded.opened,
+  };
+}
+
+/**
+ * 按工程里记下的路径，或本次提交的新路径，加载已经存在的网表和封装。
+ * 路径还不存在，或文件还不是 .vnt 时，只更新记录，不改已有的网表和封装数据。
+ */
+export function loadHqpcbxSources(
+  filePath: string,
+  input: LoadProjectInput = {},
+  persist?: (edit: (board: BoardEdit) => void) => void,
+): CreatedHqpcbxProject {
+  const abs = path.resolve(filePath);
+  if (!fs.existsSync(abs)) return { ok: false, message: LOAD_PROJECT_FAIL, detail: "project file not found: " + abs };
+  let current: BoardEdit;
+  try {
+    current = new BoardEdit(fs.readFileSync(abs, "utf8"));
+  } catch (error) {
+    return { ok: false, message: LOAD_PROJECT_FAIL, detail: error instanceof Error ? error.message : String(error) };
+  }
+  const storedNetlist = current.rows("project_meta").find((row) => row.key === "netlist_path")?.value || "";
+  const netlistPath = input.netlist === undefined || input.netlist === null
+    ? storedNetlist
+    : String(input.netlist).trim();
+  let netlist: NetlistDoc | null = null;
+  let netlistLoaded = false;
+  if (netlistPath) {
+    const parsed = readNetlist(netlistPath);
+    if ("ok" in parsed) return { ok: false, message: LOAD_PROJECT_FAIL, detail: parsed.detail };
+    if (!("missing" in parsed)) {
+      netlist = parsed;
+      netlistLoaded = true;
+    }
+  }
+  const libraries = input.footprintLibraries === undefined
+    ? current.rows("project_library_pathes").map((row) => ({ path: row.path, enable: row.enable !== "0" && row.enable !== "false" }))
+    : librariesOf(input.footprintLibraries);
+  if (!Array.isArray(libraries)) return { ok: false, message: LOAD_PROJECT_FAIL, detail: libraries.detail };
+  const libraryInfo = libraryStatus(libraries);
+  const stackRow = current.rows("project_options").find((row) => row.name === "stackComponents");
+  const stackComponents = input.stackComponents === undefined || input.stackComponents === null || input.stackComponents === ""
+    ? stackRow ? stackRow.value !== "false" : true
+    : boolOption(input.stackComponents, true);
+
+  const write = (board: BoardEdit) => {
+    setMeta(board, "netlist_path", netlistPath);
+    setMeta(board, "netlist_loaded", netlistLoaded ? "true" : "false");
+    if (input.stackComponents !== undefined && input.stackComponents !== null && input.stackComponents !== "") {
+      const option = board.table("project_options").rows.find((row) => row.name === "stackComponents");
+      if (option) option.value = stackComponents ? "true" : "false";
+      setMeta(board, "stack_components", stackComponents ? "true" : "false");
+    }
+    const previous = new Set(board.rows("project_library_pathes").map((row) => path.resolve(row.path)));
+    const nextPaths = new Set(libraries.map((lib) => path.resolve(lib.path)));
+    const refreshed = new Set(libraryInfo.status.filter((lib) => lib.loaded).map((lib) => path.resolve(lib.path)));
+    const symbols = board.table("symbol_def");
+    for (const row of [...symbols.rows]) {
+      const key = row.definition_key ? path.resolve(row.definition_key) : "";
+      if (refreshed.has(key) || (previous.has(key) && !nextPaths.has(key))) symbols.remove(row);
+    }
+    clearRows(board, "project_library_pathes");
+    libraries.forEach((lib, index) => board.table("project_library_pathes").add({
+      id: String(index + 1),
+      kind: "footprint",
+      ordinal: String(index),
+      path: lib.path,
+      enable: lib.enable ? "1" : "0",
+    }));
+    let nextSymbol = 1;
+    for (const row of board.rows("symbol_def")) {
+      const id = Number(row.id);
+      if (Number.isInteger(id) && id >= nextSymbol) nextSymbol = id + 1;
+    }
+    for (const symbol of libraryInfo.symbols) {
+      board.table("symbol_def").add({
+        id: String(nextSymbol++),
+        footprint_name: symbol.name,
+        package_name: symbol.name,
+        definition_key: symbol.library,
+        raw_definition: symbol.file,
+      });
+    }
+    if (netlist) placeComponents(board, netlist, stackComponents);
+    const componentCount = netlist ? netlist.components.length : board.rows("component_instance").length;
+    const netCount = netlist
+      ? new Set(netlist.rows.map((row) => row.net)).size
+      : new Set(board.rows("constraint_net").map((row) => row.netname).filter(Boolean)).size;
+    setMeta(board, "file_summary", JSON.stringify({
+      components: componentCount,
+      nets: netCount,
+      footprints: board.rows("symbol_def").length,
+    }));
+  };
+  try {
+    if (persist) persist(write);
+    else editBoard(abs, write);
+  } catch (error) {
+    return { ok: false, message: LOAD_PROJECT_FAIL, detail: error instanceof Error ? error.message : String(error), path: abs };
+  }
+  const opened = openHqpcbxFile(abs);
+  if (!opened.ok) {
+    return { ok: false, message: LOAD_PROJECT_FAIL, detail: opened.detail || opened.message, path: abs };
+  }
+  const waiting = (Boolean(netlistPath) && !netlistLoaded) || libraryInfo.status.some((lib) => lib.enable && !lib.exists);
+  const loaded = netlistLoaded || libraryInfo.status.some((lib) => lib.loaded);
+  return {
+    ok: true,
+    message: loaded ? LOAD_PROJECT_OK : waiting ? LOAD_PROJECT_PENDING : LOAD_PROJECT_OK,
+    path: abs,
+    netlistPath,
+    netlistLoaded,
+    componentCount: netlist?.components.length ?? 0,
+    netCount: netlist ? new Set(netlist.rows.map((row) => row.net)).size : 0,
+    footprintCount: libraryInfo.symbols.length,
+    libraryCount: libraries.length,
+    libraries: libraryInfo.status,
     opened,
   };
 }

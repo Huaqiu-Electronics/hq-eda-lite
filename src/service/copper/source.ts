@@ -1,0 +1,21 @@
+import type { DatabaseSync } from "node:sqlite";
+import { boardError } from "../../board/boardEdit";
+import { CopperCurveCodec, type CopperContour } from "../../board/copper/curveCodec";
+
+/** 仅从正式版本槽位读取几何，不用包围盒、显示缓存或旧 ACTUAL 冒充 BASE。 */
+export class CopperSource {
+  read(db: DatabaseSync, id: string, role = "BASE") {
+    const slots = db.prepare(`SELECT CAST(id AS TEXT) AS id, source_rev, generation, fill_state FROM copper_pour_geometry
+      WHERE pour_id=? AND geom_role=?`).all(id, role);
+    if (slots.length !== 1) throw boardError(409, `铜区 ${id} 缺少唯一 ${role} 槽位`);
+    const slot = slots[0];
+    const regions = db.prepare("SELECT CAST(id AS TEXT) AS id FROM copper_pour_region WHERE geometry_id=? ORDER BY seq_no,id").all(String(slot.id));
+    const contour = db.prepare("SELECT CAST(id AS TEXT) AS id,contour_type,ring_data,is_closed FROM copper_pour_contour WHERE region_id=? ORDER BY seq_no,id");
+    const segment = db.prepare("SELECT * FROM copper_pour_segment WHERE contour_id=? ORDER BY seq_no,id");
+    const data = regions.map(region => contour.all(String(region.id)).map(row => ({
+      role: Number(row.contour_type), ringData: row.ring_data, segments: segment.all(String(row.id)),
+    } as CopperContour)));
+    if (role === "BASE" && !data.length) throw boardError(409, `铜区 ${id} 缺少 BASE 岛`);
+    return { slot, curves: new CopperCurveCodec().regions(data) };
+  }
+}
