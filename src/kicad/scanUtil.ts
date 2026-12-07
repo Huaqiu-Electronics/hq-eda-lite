@@ -10,10 +10,11 @@ import {
 } from "./sexp";
 import type { KicadArc, KicadCircle, KicadPad, KicadPt } from "./types";
 import { emptyPt } from "./types";
+import type polygonClipping from "polygon-clipping";
 import {
   chamferedRectPts,
   mergeCustomPadOutline,
-  ringsFromPrimitiveKind,
+  multisFromPrimitiveKind,
   sampleArcSME,
   unionRings,
   type Pt2,
@@ -388,9 +389,14 @@ export function parsePad(padNode: KicadNode): KicadPad | undefined {
   return pad;
 }
 
-/** custom `(primitives …)`：gr_poly 填充 + gr_line/arc/circle/rect 描边 → 点环。 */
-export function collectCustomPrimitiveRings(primitives: KicadNode): Pt2[][] {
-  const rings: Pt2[][] = [];
+/**
+ * custom `(primitives …)`：gr_poly 填充 + gr_line/arc/circle/rect 描边 → MultiPolygon。
+ * 空心 gr_circle/gr_rect 保留内孔（供 merge 末尾 keyhole）。
+ */
+export function collectCustomPrimitiveRings(
+  primitives: KicadNode,
+): polygonClipping.MultiPolygon[] {
+  const multis: polygonClipping.MultiPolygon[] = [];
   for (const kid of primitives.kids) {
     if (!kid.isList) continue;
     const kind = head(kid);
@@ -402,7 +408,7 @@ export function collectCustomPrimitiveRings(primitives: KicadNode): Pt2[][] {
       const pushPt = (p: Pt2) => {
         if (
           ring.length > 0 &&
-          Math.hypot(ring[ring.length - 1].x - p.x, ring[ring.length - 1].y - p.y) < 1e-4
+          Math.hypot(ring[ring.length - 1]!.x - p.x, ring[ring.length - 1]!.y - p.y) < 1e-4
         ) {
           return;
         }
@@ -423,8 +429,8 @@ export function collectCustomPrimitiveRings(primitives: KicadNode): Pt2[][] {
       }
       const fill = prop1(kid, "fill").toLowerCase();
       const filled = fill === "" || fill === "solid" || fill === "yes" || fill === "true";
-      rings.push(
-        ...ringsFromPrimitiveKind(kind, {
+      multis.push(
+        ...multisFromPrimitiveKind(kind, {
           pts: ring,
           widthMm: readWidth(kid, 0),
           filled,
@@ -436,8 +442,8 @@ export function collectCustomPrimitiveRings(primitives: KicadNode): Pt2[][] {
       const s = readXy(kid, "start");
       const e = readXy(kid, "end");
       if (!s || !e) continue;
-      rings.push(
-        ...ringsFromPrimitiveKind(kind, {
+      multis.push(
+        ...multisFromPrimitiveKind(kind, {
           start: s,
           end: e,
           widthMm: readWidth(kid, 0),
@@ -450,8 +456,8 @@ export function collectCustomPrimitiveRings(primitives: KicadNode): Pt2[][] {
       const m = readXy(kid, "mid");
       const e = readXy(kid, "end");
       if (!s || !m || !e) continue;
-      rings.push(
-        ...ringsFromPrimitiveKind(kind, {
+      multis.push(
+        ...multisFromPrimitiveKind(kind, {
           start: s,
           mid: m,
           end: e,
@@ -466,8 +472,8 @@ export function collectCustomPrimitiveRings(primitives: KicadNode): Pt2[][] {
       if (!c || !e) continue;
       const fill = prop1(kid, "fill").toLowerCase();
       const filled = fill === "solid" || fill === "yes" || fill === "true";
-      rings.push(
-        ...ringsFromPrimitiveKind(kind, {
+      multis.push(
+        ...multisFromPrimitiveKind(kind, {
           center: c,
           circleEnd: e,
           widthMm: readWidth(kid, 0),
@@ -482,8 +488,8 @@ export function collectCustomPrimitiveRings(primitives: KicadNode): Pt2[][] {
       if (!s || !e) continue;
       const fill = prop1(kid, "fill").toLowerCase();
       const filled = fill === "" || fill === "solid" || fill === "yes" || fill === "true";
-      rings.push(
-        ...ringsFromPrimitiveKind(kind, {
+      multis.push(
+        ...multisFromPrimitiveKind(kind, {
           start: s,
           end: e,
           widthMm: readWidth(kid, 0),
@@ -492,7 +498,7 @@ export function collectCustomPrimitiveRings(primitives: KicadNode): Pt2[][] {
       );
     }
   }
-  return rings.filter((r) => r.length >= 3);
+  return multis.filter((m) => m.length > 0);
 }
 
 
