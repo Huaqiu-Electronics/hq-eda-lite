@@ -36,7 +36,11 @@ function formatXml(xml) {
   }).join('\n') + '\n';
 }
 
-export function convertFootprint(text) {
+/**
+ * @param {string} text
+ * @param {{ lenient?: boolean; lenientCourtyard?: boolean }} [options]
+ */
+export function convertFootprint(text, options = {}) {
   if (typeof text !== 'string') fail(null, 'Expected KiCad footprint text', 'INVALID_INPUT');
   const root = parseSexpr(text);
   if (!value(root)) fail(root, 'Missing footprint name', 'INVALID_INPUT');
@@ -59,10 +63,11 @@ export function convertFootprint(text) {
   for (const item of root.children) {
     if (handled.has(item.key)) continue;
     if (metadata.has(item.key)) ctx.warn(item, 'Source metadata omitted: ' + item.key);
+    else if (options?.lenient) ctx.warn(item, 'Unsupported footprint field omitted: ' + item.key);
     else fail(item, 'Unsupported footprint field: ' + item.key);
   }
-  convertGraphics(root, ctx);
-  const { padstacks, pins, type } = convertPads(root, ctx);
+  convertGraphics(root, ctx, options);
+  const { padstacks, pins, type } = convertPads(root, ctx, options);
   const elements = [
     tag('FileInfo', { Version: '1.0' }, [
       tag('Signature', { Type: 'Header', Content: '' }),

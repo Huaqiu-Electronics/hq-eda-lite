@@ -243,8 +243,9 @@ function validateFootprintPath(abs: string): string {
   if (!base || base === "." || base === "..") {
     throw new Error("invalid fpt path");
   }
-  if (path.extname(cleaned).toLowerCase() !== ".fpt") {
-    throw new Error("expected an .fpt file (got " + path.extname(cleaned) + ")");
+  const ext = path.extname(cleaned).toLowerCase();
+  if (ext !== ".fpt" && ext !== ".kicad_mod") {
+    throw new Error("expected an .fpt or .kicad_mod file (got " + path.extname(cleaned) + ")");
   }
   return cleaned;
 }

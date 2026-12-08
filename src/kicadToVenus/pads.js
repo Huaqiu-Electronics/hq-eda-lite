@@ -151,7 +151,7 @@ function drillTag(node, plated) {
 }
 
 // All classification and interning state belongs to this footprint.
-export function convertPads(root, ctx) {
+export function convertPads(root, ctx, options = {}) {
   const padNodes = children(root, 'pad');
   const smdNumbers = new Set(padNodes.filter(p => value(p, 1) === 'smd' && value(p)).map(p => value(p)));
   const members = new Set(children(root, 'group').flatMap(g => child(g, 'members')?.values ?? []));
@@ -162,7 +162,10 @@ export function convertPads(root, ctx) {
       if (flag !== 'locked') fail(node, 'Unsupported pad flag ' + flag);
     }
     for (const field of node.children) {
-      if (!supportedPadFields.has(field.key)) fail(field, 'Unsupported pad field ' + field.key);
+      if (!supportedPadFields.has(field.key)) {
+        if (options?.lenient) { ctx.warn(field, 'Unsupported pad field omitted: ' + field.key); continue; }
+        fail(field, 'Unsupported pad field ' + field.key);
+      }
       if (['remove_unused_layers','keep_end_layers'].includes(field.key) && value(field) === 'yes') fail(field, 'Pad layer suppression requires board context');
       if (['thermal_gap','thermal_bridge_width','clearance','zone_connect','thermal_bridge_angle','property','net','pinfunction','pintype'].includes(field.key)) {
         ctx.warn(field, 'Pad ' + field.key + ' is not represented in FPT');

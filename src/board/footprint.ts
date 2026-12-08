@@ -18,6 +18,7 @@ import {
 import { footprintViaIds, hasStoredFootprintVias } from "./footprintVias";
 import { instantiateSymbol } from "./instantiateSymbol";
 import { conductorLayers } from "./layerSpan";
+import { convertFootprint } from "../kicadToVenus/index";
 
 export const MAX_FPT_BYTES = 10 * 1024 * 1024;
 
@@ -541,10 +542,14 @@ export function importFootprint(
   if (stat.size > MAX_FPT_BYTES) {
     throw boardError(400, "fpt file exceeds 10 MB limit");
   }
-  const xml = fs.readFileSync(cleanedPath!, "utf8");
+  const rawText = fs.readFileSync(cleanedPath!, "utf8");
   const fallbackName = path.basename(
     cleanedPath!,
     path.extname(cleanedPath!),
   );
+  const xml =
+    path.extname(cleanedPath!).toLowerCase() === ".kicad_mod"
+      ? convertFootprint(rawText, { lenient: true, lenientCourtyard: true }).xml
+      : rawText;
   return importFootprintXml(board, xml, cleanRef, fallbackName);
 }
