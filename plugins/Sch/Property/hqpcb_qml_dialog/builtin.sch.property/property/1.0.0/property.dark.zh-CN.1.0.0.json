@@ -1,0 +1,24 @@
+{
+    "bundleId": "property",
+    "componentInstances": [
+    ],
+    "hqssVars": {
+        "hqml_button_class_field_input_color": "",
+        "hqml_button_class_filter_btn_color": "#202020",
+        "hqml_button_class_prop_val_color": "",
+        "hqml_button_class_property_page_background": "",
+        "hqml_button_class_property_page_color": "",
+        "hqml_button_class_section_header_color": "",
+        "hqml_button_class_seg_btn_color": "#202020",
+        "hqml_button_class_selected_color": "#ffffff",
+        "hqml_button_class_sync_btn_color": "#3cb371",
+        "hqml_spacing": "0px"
+    },
+    "layoutSubtreeRebuildDeps": [
+    ],
+    "locale": "zh-CN",
+    "pluginId": "builtin.sch.property",
+    "qmlChars": 464063,
+    "theme": "dark",
+    "version": "1.0.0"
+}

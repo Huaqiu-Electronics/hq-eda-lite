@@ -11,7 +11,6 @@ const PAGE_KEYS = [
   "design.via",
   "design.trackWidth",
   "design.diffTrackWidth",
-  "design.trackLength",
   "design.spacing",
   "design.componentSpacing",
   "design.board",
@@ -31,7 +30,6 @@ const PAGE_FLAGS = {
   "design.via": "showDesignVia",
   "design.trackWidth": "showDesignTrackWidth",
   "design.diffTrackWidth": "showDesignDiffTrackWidth",
-  "design.trackLength": "showDesignTrackLength",
   "design.spacing": "showDesignSpacing",
   "design.componentSpacing": "showDesignComponentSpacing",
   "design.board": "showDesignBoard",
@@ -51,7 +49,6 @@ const PAGE_META = {
   "design.via": { title: "Via", source: "DesignRuleDialog.gb_DesignRuleVia" },
   "design.trackWidth": { title: "Track width", source: "DesignRuleDialog.gb_DesignRuleTrackWidth" },
   "design.diffTrackWidth": { title: "Diff. track width", source: "DesignRuleDialog.gb_DesignRuleDiffTrackWidth" },
-  "design.trackLength": { title: "Track length", source: "DesignRuleService.getTrackLengthRule" },
   "design.spacing": { title: "Spacing", source: "DesignRuleDialog.gb_DesignRuleConductorSpacing" },
   "design.componentSpacing": { title: "Component spacing", source: "DesignRuleDialog.gb_DesignRuleComponentSpacing" },
   "design.board": { title: "Board", source: "DesignRuleDialog.gb_DesignRuleBoardObjectSpacing" },
@@ -192,7 +189,7 @@ function pageState(constraintPageId, designPageId, activePageId) {
   next.currentTitle = meta.title;
   next.currentSource = meta.source;
   next.currentStatus = (currentActivePage.indexOf("design.") === 0 ? "Design rules / " : "Constraints / ") + meta.title;
-  next.showDesignExtra = ["design.diffTrackWidth", "design.trackLength", "design.spacing", "design.componentSpacing", "design.board", "design.viaOnSmdPad"].indexOf(currentDesignPage) >= 0;
+  next.showDesignExtra = ["design.diffTrackWidth", "design.spacing", "design.componentSpacing", "design.board", "design.viaOnSmdPad"].indexOf(currentDesignPage) >= 0;
   next.showPageHeader = false;
   return next;
 }
@@ -3225,12 +3222,6 @@ function reloadConstraintTable(page, label, sql, applyRows) {
 
 /** @brief 为尚无写能力的页面保留读取错误，切换页面后仍可看到原因并重试。 */
 function constraintReadFailure(page, section, error) {
-  var waiting = page._constraintAfterLoad;
-  if (waiting && waiting.section === section && !page._constraintDialog) {
-    page._constraintAfterLoad = null;
-    var message = "读取失败：" + String(error && error.message || error) + "。请点击 Reload 后重试。";
-    setPageView(page, { currentStatus: message, constraintWriteNote: message });
-  }
   if (section !== "part" && section !== "ruleArea") return;
   var note = "读取失败：" + String(error && error.message || error);
   var patch = {}; patch[section === "part" ? "partReadNote" : "ruleAreaReadNote"] = note;
@@ -3557,7 +3548,6 @@ function renderWidthRules(page, selected) {
   // 保存读取或写入成功时的快照，输入原值及改回原值均不产生待提交修改。
   if (page._widthBase != null) page._widthDirty = JSON.stringify(draft) !== page._widthBase;
   var names = [];
-  var managesRules = draft.canManageRules !== false;
   draft.rows.forEach(function (row) { if (names.indexOf(row.rule) < 0) names.push(row.rule); });
   var chosen = names.indexOf(selected) >= 0 ? selected : (names[0] || "");
   var rows = widthRowsInStackOrder(draft, chosen, "width-layer-");
@@ -3575,7 +3565,6 @@ function renderWidthRules(page, selected) {
     ["defaultWidth", "minWidth", "maxWidth", "neck"].forEach(function (field) {
       row[field] = ruleNumber(row[field], field === "maxWidth" || field === "neck");
     });
-    if (draft.readOnly || page._widthBusy) row.__editableFields = [];
   });
   var applyDisabled = !!page._widthBusy || !!draft.readOnly || !page._widthDirty;
   // 开窗后台返回线宽快照时，仅更新线宽字段，避免重置其他表格模型。
@@ -3584,9 +3573,8 @@ function renderWidthRules(page, selected) {
     widthSelected: chosen, widthRuleName: chosen,
     widthDefaultIndex: Math.max(0, names.indexOf(draft.defaultRule)),
     widthApplyDisabled: applyDisabled, widthApplyEnabled: !applyDisabled,
-    widthNoRename: !managesRules || !!page._widthBusy || !!draft.readOnly || !chosen,
-    widthNoDelete: !managesRules || !!page._widthBusy || !!draft.readOnly || !chosen || chosen === draft.defaultRule,
-    widthManageDisabled: !managesRules || !!page._widthBusy || !!draft.readOnly || !page._widthDraft,
+    widthNoRename: !!page._widthBusy || !!draft.readOnly || !chosen,
+    widthNoDelete: !!page._widthBusy || !!draft.readOnly || !chosen || chosen === draft.defaultRule,
     widthEditDisabled: !!page._widthBusy || !!draft.readOnly || !page._widthDraft });
   syncRuleApply(page);
 }
@@ -3617,8 +3605,7 @@ function requestWidthRules(page, save) {
     page._widthDraft = JSON.parse(JSON.stringify(value)); page._widthDirty = false;
     page._widthBase = JSON.stringify(page._widthDraft);
     renderWidthRules(page, page.data.widthSelected || value.defaultRule);
-    setPageView(page, { currentStatus: save ? (value.savesToDraft || value.canManageRules === false ?
-      "线宽规则已应用到工程草稿，请保存工程写入文件" : "线宽规则已保存到当前工程；重新进入 Route 可读取") :
+    setPageView(page, { currentStatus: save ? "线宽规则已保存到当前工程；重新进入 Route 可读取" :
       "已读取工程线宽规则：" + value.rows.length + " 条层记录" });
   }).catch(function (error) {
     if (page._constraintsClosed) return;
@@ -3646,8 +3633,6 @@ function renderViaRules(page) {
     return draft.padstackNames.indexOf(name) >= 0;
   });
   setPageView(page, { viaEditDisabled: !editable, viaApplyDisabled: !editable || !page._viaDirty,
-    viaPadManageDisabled: !editable || draft.managesPadstacks === false,
-    viaImportsCircularPsk: !!draft.importsCircularPsk,
     viaPadSelectedNames: selectedPads,
     viaPadRows: draft.padstackNames.map(function (name) {
       return { id: name, name: name, __selected: selectedPads.indexOf(name) >= 0 };
@@ -3694,8 +3679,7 @@ function requestViaRules(page, save) {
     page._viaBase = JSON.stringify(page._viaDraft);
     page._viaDirty = false; page._viaBusy = false;
     renderViaRules(page);
-    setPageView(page, { currentStatus: save ? (value.savesToDraft ?
-      "Via 规则已应用到工程草稿，请保存工程写入文件" : "Via 规则已保存；Reload 可核对，重新进入 Route 可读取") :
+    setPageView(page, { currentStatus: save ? "Via 规则已保存；Reload 可核对，重新进入 Route 可读取" :
       "已读取 Via：" + value.viaNames.length + "，Padstack：" + value.padstackNames.length + "，盲埋孔：" + value.bbVias.length });
   }).catch(function (error) {
     if (page._constraintsClosed) return;
@@ -3743,7 +3727,7 @@ function eventDatasetForRule(event) { return event && (event.currentTarget && ev
 
 function designSection(page) {
   return { "design.diffTrackWidth": "diff", "design.spacing": "spacing", "design.componentSpacing": "component",
-    "design.board": "board", "design.viaOnSmdPad": "smd", "design.trackLength": "length" }[page.data.selectedDesignPage] || "";
+    "design.board": "board", "design.viaOnSmdPad": "smd" }[page.data.selectedDesignPage] || "";
 }
 
 /** @brief 构造可编辑列；只读或请求中时关闭编辑器。 */
@@ -3777,7 +3761,7 @@ function designMatrix(page, draft, board) {
         return ((r.a === a && r.b === b) || (r.a === b && r.b === a)) && (board ||
           r.rule === page.data.spacingSelected && (page.data.spacingLayer === "all" || r.layerId === page.data.spacingLayer));
       });
-      var values = found.map(function (r) { return r.space; }).filter(function (space) { return !board || space >= 0; });
+      var values = found.map(function (r) { return r.space; });
       if (board) row["object" + b] = values.length ? Math.max.apply(null, values) : "";
       else row["object" + b] = values.length && values.every(function (v) { return v === values[0]; }) ? values[0] : "";
       row["object" + b] = ruleNumber(row["object" + b]);
@@ -3802,7 +3786,7 @@ function renderDesignRules(page, nextState) {
   var disabled = !draft || !!draft.readOnly || busy;
   Object.assign(patch, { designEditDisabled: disabled, designApplyDisabled: disabled || !page._designDirty[section],
     designReloadDisabled: busy, designHasRuleList: section === "diff" || section === "spacing",
-    designCanRename: section === "diff" || (section === "spacing" && !!(draft && draft.canManageRules)) });
+    designCanRename: section === "diff" });
   Object.assign(view.data, patch);
   if (!draft) {
     Object.assign(patch, ruleApplyState(view.data));
@@ -3843,16 +3827,12 @@ function renderDesignRules(page, nextState) {
   } else if (section === "board") {
     var matrix=designMatrix(view,draft,true);patch.designBoardRows=matrix.rows;patch.boardColumns=matrix.columns;
   } else if (section === "component") {
-    patch.designComponentSpacingRows=draft.values.map(function(r){var labels=r.title.split(" / ");return {id:r.id,fromArea:labels[0],toArea:labels[1],clearance:r.value < 0 ? "" : ruleNumber(r.value)};});
+    patch.designComponentSpacingRows=draft.values.map(function(r){var labels=r.title.split(" / ");return {id:r.id,fromArea:labels[0],toArea:labels[1],clearance:ruleNumber(r.value)};});
     patch.componentColumns=[{field:"fromArea",title:" ",width:200},{field:"toArea",title:" ",width:200},designColumn("clearance"," ",198,!disabled)];
   } else if (section === "smd") {
     patch.smdAllowedIndex=draft.values[0].value?1:0;
     patch.smdChoices=["Not Allowed","Allowed"];
     ["smdBlindIcon","smdFullyIcon","smdCenteredIcon"].forEach(function(key,index){patch[key]=partNonPassiveIcon(draft.values[index+1].value,view.data.host_theme);});
-  } else if (section === "length") {
-    var length = draft.length || {};
-    patch.trackLengthMin = length.minMm == null ? "未设置" : length.minMm + " mm";
-    patch.trackLengthMax = length.maxMm == null ? "未设置" : length.maxMm + " mm";
   }
   Object.assign(patch, ruleApplyState(Object.assign({}, view.data, patch)));
   setPageView(page, patch);
@@ -3884,8 +3864,7 @@ function requestDesignPage(page, section, save) {
     page._designDrafts[section]=value;page._designDirty[section]=false;page._designBusy[section]=false;
     page._designBase[section]=JSON.stringify(value);
     if (designSection(page) === section) renderDesignRules(page);
-    setPageView(page,{currentStatus:section+(save?(value.savesToDraft?
-      " 已应用到工程草稿，请保存工程写入文件":" 已保存到当前工程"):" 已从当前工程读取")});
+    setPageView(page,{currentStatus:section+(save?" 已保存到当前工程":" 已从当前工程读取")});
   }).catch(function(error){
     if(page._constraintsClosed)return;
     page._designBusy[section]=false;
@@ -3929,7 +3908,7 @@ function editDesignCell(page,event) {
 }
 
 /** @brief 根据工程真实规则名创建列模型；元数据为函数局部值，草稿不共享。 */
-function constraintWriteColumns(section, rules, locked, writeFields) {
+function constraintWriteColumns(section, rules, locked) {
   var specs = {
     "constraintNetsSpacingRows": [
       {"field": "markColor", "title": " ", "width": 42, "frozen": true, "editable": true, "editorType": "color", "resizable": true},
@@ -4075,9 +4054,7 @@ function constraintWriteColumns(section, rules, locked, writeFields) {
       var ref = field === 'differentNetSpacing' || field === 'sameNetSpacing' ? 'space' : field === 'widthRule' ? (section === 'diffPair' ? 'difftrackwidthrule' : 'widthrule') : field === 'defaultVia' ? 'defaultvia' : '';
       if (ref) column.editorOptions = ['', 'Default'].concat(rules[ref] || []).filter(function (value, index, list) { return list.indexOf(value) === index; });
       if (section === 'netGroup' && field === 'topology') { column.editorType = 'number'; delete column.editorOptions; }
-      if (locked || (writeFields && !Object.keys(constraintFields(section)).some(function (key) {
-        return writeFields.indexOf(key) >= 0 && constraintFields(section)[key].split(".").pop() === field;
-      }))) column.editable = false;
+      if (locked) column.editable = false;
       return column;
     });
   });
@@ -4158,8 +4135,7 @@ function acceptConstraintRead(page, section, snapshot) {
     if (waiting && waiting.section === section) {
       page._constraintAfterLoad = null;
       setPageView(page, { constraintDialogError: "宿主未返回约束编辑数据，请更新宿主后重新加载", constraintNameError: true,
-        constraintWriteNote: "未取得约束编辑数据，请重启 Lite 后重试",
-        currentStatus: "未取得约束编辑快照，不能创建或修改约束记录" });
+        currentStatus: "未取得约束编辑快照，不能创建或修改网络类" });
     }
     return;
   }
@@ -4170,7 +4146,6 @@ function acceptConstraintRead(page, section, snapshot) {
     if (snapshot.orphanPins) note += "；" + snapshot.orphanPins + " 个引脚归属缺失或冲突，未列入";
     setPageView(page, { partReadNote: note });
   }
-  if (section === "ruleArea") setPageView(page, { ruleAreaReadNote: snapshot.writeNote || "已读取工程规则区域" });
   if (section === "nets") {
     var colorPatch = {};
     ["Spacing", "Physical", "Property", "Electrical"].forEach(function (tab) {
@@ -4274,10 +4249,7 @@ function projectConstraintRows(page, section) {
     views.forEach(function (view) {
       var old = base.find(function (item) { return item.id === view._recordId; });
       var row = Object.assign({}, old || { id: "" });
-      if (section === "pinPair") {
-        row.netid = constraintNetId(entry, group.netName);
-        if (!old && entry.snapshot.canAddRecords) row.matchGroup = view.matchGroup;
-      }
+      if (section === "pinPair") row.netid = constraintNetId(entry, group.netName);
       else {
         row.name = String(section === "matchGroup" ? group.matchGroupName : group.name);
         row.member = (group.members || []).map(function (member) { return member._netId || constraintNetId(entry, member.member); }).join(" ");
@@ -4327,17 +4299,14 @@ function syncConstraintApply(page, section) {
     var state = entries[key], locked = !!state.busy || !!state.snapshot.readOnly || state.snapshot.canWrite === false;
     if (state.columnLock !== locked) {
       state.columnLock = locked;
-      Object.assign(columns, constraintWriteColumns(key, state.snapshot.rules || {}, locked, state.snapshot.writeFields));
+      Object.assign(columns, constraintWriteColumns(key, state.snapshot.rules || {}, locked));
       if (key === "netClassClass") columns.constraintNetClassClassColumns = (page.data.constraintNetClassClassColumns || []).map(function (column) {
-        return Object.assign({}, column, { editable: column.field !== "name" && !locked, editorOptions: ["", "Default"].concat((state.snapshot.rules || {}).space || []) });
+        return Object.assign({}, column, { editable: column.field !== "name" && !locked, editorOptions: ["", "Default"].concat(state.snapshot.rules.space || []) });
       });
     }
   });
   var on = !!entry && !!entry.dirty && !entry.busy && !entry.snapshot.readOnly && entry.snapshot.canWrite !== false;
-  var readNote = selected === "part" ? page.data.partReadNote : selected === "ruleArea" ? page.data.ruleAreaReadNote :
-    entry && entry.snapshot.canWrite === false ? entry.snapshot.writeNote : "";
-  if (page._constraintAfterLoad && page._constraintAfterLoad.section === selected && !entry)
-    readNote = "正在读取约束数据，完成后打开编辑窗口…";
+  var readNote = selected === "part" ? page.data.partReadNote : selected === "ruleArea" ? page.data.ruleAreaReadNote : "";
   if (readNote && entry && entry.snapshot.readOnly) readNote = "工程为只读；" + readNote;
   setPageView(page, Object.assign(columns, { constraintApplyOn: on, constraintApplyOff: !on,
     constraintReloadOff: !!entry && entry.busy,
@@ -4352,11 +4321,7 @@ function editConstraintCell(page, detail) {
   var section = String(page.data.selectedConstraintPage || "").replace("constraint.", "");
   if (["nets", "netClass", "netClassClass", "diffPair", "netGroup", "pinPair", "matchGroup"].indexOf(section) < 0) return false;
   var entry = constraintEntry(page, section);
-  if (!entry || entry.busy || entry.snapshot.readOnly || entry.snapshot.canWrite === false) return true;
-  if (entry.snapshot.writeFields && id.indexOf("draft-") === 0) {
-    setPageView(page, { currentStatus: "请先 Apply 创建记录，再编辑约束字段" });
-    return true;
-  }
+  if (!entry || entry.busy || entry.snapshot.readOnly) return true;
   var value = normalizeEditedValue(detail.value), patch = {};
   if (section === "nets") {
     var fields = constraintFields(section), path = Object.keys(fields).map(function (key) { return fields[key]; }).find(function (item) { return item.split(".")[1] === field; });
@@ -4368,11 +4333,6 @@ function editConstraintCell(page, detail) {
     Object.assign(patch, selectedNetRowsPatch(state, state.selectedNetIds, state.netSelectionAnchorId));
   } else if (section === "netClassClass") {
     if (!/^c\d+$/.test(field) || (row.__editableFields || []).indexOf(field) < 0) return true;
-    if (entry.snapshot.manageRecords === false) {
-      var column = (page.data.constraintNetClassClassColumns || []).find(function (item) { return item.field === field; });
-      var pair = [row.name, column && column.title].sort();
-      if (!entry.snapshot.rows.some(function (record) { return record.netclass1 === pair[0] && record.netclass2 === pair[1]; })) return true;
-    }
     patch.constraintNetClassClassRows = (page.data.constraintNetClassClassRows || []).map(function (item) { return item.id === id ? Object.assign({}, item, { [field]: String(value) }) : item; });
   } else {
     var groupKey = constraintGroupKey(section), changed = false, mapping = constraintFields(section);
@@ -4416,39 +4376,8 @@ function applyConstraintDraft(page) {
   page.hqa.constraintRules({ section: section, operation: "read" }).then(function (current) {
     if (page._constraintsClosed) return null;
     if (JSON.stringify(current.rows) !== JSON.stringify(entry.snapshot.rows)) throw new Error("此页数据已由其他操作修改；草稿已保留，请重新加载后编辑");
-    var payload = { section: section, operation: "apply", documentKey: entry.snapshot.documentKey,
-      revision: current.revision, rows: submitted };
-    if (current.writeFields) {
-      var original = new Map(current.rows.map(function (row) { return [row.id, row]; }));
-      payload.changes = submitted.map(function (row) {
-        var previous = original.get(row.id), fields = {};
-        current.writeFields.forEach(function (key) {
-          if (previous && row[key] != null && String(previous[key]) !== String(row[key])) fields[key] = row[key];
-        });
-        return { id: row.id, fields: fields };
-      }).filter(function (change) { return Object.keys(change.fields).length > 0; });
-      if (current.canAddRecords) {
-        payload.added = submitted.filter(function (row) { return !row.id; }).map(function (row) {
-          if (section === "pinPair") return { name: row.pinpair, netId: row.netid, matchGroup: row.matchGroup };
-          return { name: row.name, members: String(row.member || "").split(/\s+/).filter(Boolean) };
-        });
-      }
-      if (current.manageRecords) {
-        var ids = new Set(submitted.map(function (row) { return row.id; }));
-        payload.removed = current.rows.filter(function (row) { return !ids.has(row.id); })
-          .map(function (row) { return row.id; });
-      }
-      if (current.manageMembers) {
-        payload.members = submitted.filter(function (row) {
-          var previous = original.get(row.id);
-          return previous && String(previous.member || "").trim() !== String(row.member || "").trim();
-        }).map(function (row) {
-          return { id: row.id, members: String(row.member || "").split(/\s+/).filter(Boolean) };
-        });
-      }
-      delete payload.rows;
-    }
-    return page.hqa.constraintRules(payload);
+    return page.hqa.constraintRules({ section: section, operation: "apply", documentKey: entry.snapshot.documentKey,
+      revision: current.revision, rows: submitted });
   }).then(function (saved) {
     if (page._constraintsClosed || !saved) return;
     entry.busy = false; entry.dirty = false; entry.snapshot = saved;
@@ -4475,14 +4404,6 @@ function applyConstraintDraft(page) {
 /** @brief 打开真实网络成员编辑弹窗；未加载目标页时先异步读取。 */
 function openConstraintDialog(page, section, id, nets) {
   var entry = constraintEntry(page, section);
-  var networkEntry = constraintEntry(page, "nets");
-  var liteRecords = networkEntry && networkEntry.snapshot.manageMembers === false;
-  if ((entry && ((entry.snapshot.manageRecords === false && !entry.snapshot.canAddRecords) ||
-      (id && entry.snapshot.manageMembers === false))) ||
-      (!entry && liteRecords && ["netClass", "diffPair", "netGroup", "matchGroup", "pinPair"].indexOf(section) < 0)) {
-    setPageView(page, Object.assign(menuVisibility(""), { currentStatus: "当前页面不支持此约束操作" }));
-    return;
-  }
   var selected = (nets || []).filter(function (value, index, values) { return values.indexOf(value) === index; });
   var fromNets = section === "netClass" && !id && selected.length > 0;
   console.log("[constraints] member dialog request", section, "loaded=" + !!entry, "nets=" + selected.length);
@@ -4500,10 +4421,6 @@ function openConstraintDialog(page, section, id, nets) {
   }
   if (!entry) {
     page._constraintAfterLoad = { section: section, id: id, nets: nets };
-    if (!fromNets) setPageView(page, Object.assign(menuVisibility(""), {
-      currentStatus: "正在读取约束数据，完成后打开编辑窗口…",
-      constraintWriteNote: "正在读取约束数据，完成后打开编辑窗口…",
-    }));
     if (section === "nets") reloadConstraintNetsAllRows(page);
     else reloadConstraintServiceRows(page, "constraint." + section);
     return;
@@ -4516,15 +4433,11 @@ function openConstraintDialog(page, section, id, nets) {
   page._constraintDialog = { section: section, id: id || "", nets: names.slice(), fromNets: false };
   setPageView(page, Object.assign(menuVisibility(""), { showConstraintDialog: true, constraintDialogError: "",
     constraintNameOnly: false, constraintNameError: false,
-    constraintDialogNeedsMatchGroup: section === "pinPair" && !!entry.snapshot.canAddRecords,
-    constraintDialogShowNetworkHint: section !== "pinPair" || !entry.snapshot.canAddRecords,
-    constraintDialogMatchGroup: "",
     constraintDialogTitle: section === "pinPair" ? "Pin pair：填写所属网络及引脚对名称" : "编辑名称与网络成员（使用网络 ID，以逗号分隔）",
     constraintDialogLabel: "名称 / Pin pair", constraintMemberEdit: true,
     constraintDialogName: group ? String(group.matchGroupName || group.name || "") : "",
     constraintDialogMembers: section === "pinPair" ? String(group ? constraintNetId(entry, group.netName) : names[0] || "") : names.join(", "),
-    constraintDialogHint: (section === "matchGroup" && entry.snapshot.canAddRecords ? "第一个成员作为基准网络。 " : "") +
-      (entry.snapshot.nets || []).map(function (net) { return net.id + " = " + net.name; }).join("； ") }));
+    constraintDialogHint: (entry.snapshot.nets || []).map(function (net) { return net.id + " = " + net.name; }).join("； ") }));
 }
 
 /** @brief 确认成员弹窗，只写入当前页草稿，真实持久化仍需 Apply。 */
@@ -4544,23 +4457,12 @@ function confirmConstraintDialog(page) {
     return (entry.snapshot.nets || []).some(function (net) { return net.id === id; }) ? id : "invalid:" + id;
   }) : tokens.map(function (text) { return constraintNetId(entry, text); });
   var unique = ids.filter(function (id, index) { return ids.indexOf(id) === index; });
-  var matchGroup = String(page.data.constraintDialogMatchGroup || "").trim();
   var error = !name || name.length > 128 ? "请输入 1–128 个字符的名称" : ids.some(function (id) { return id.indexOf("invalid:") === 0; }) ? "成员必须是下方列出的工程网络 ID 或完整名称" :
     unique.length !== ids.length ? "成员不能重复" : section === "diffPair" && ids.length !== 2 ? "差分对需要两个不同网络" : section === "pinPair" && ids.length !== 1 ? "引脚对需要指定一个所属网络" : "";
   // 错误面板使用固定像素尺寸，避免动态 CSS 高度在转换后丢失约束。
   if (error) { setPageView(page, { constraintDialogError: error, constraintNameError: true }); return; }
-  if (entry.snapshot.canAddRecords && ((section === "matchGroup" && !ids.length) ||
-      (section === "pinPair" && !matchGroup))) {
-    setPageView(page, { constraintDialogError: section === "matchGroup" ? "匹配组至少需要一个网络" : "请填写已有匹配组名称",
-      constraintNameError: true });
-    return;
-  }
   var key = constraintGroupKey(section), groups = (page.data[key] || []).slice();
   var existing = groups.find(function (group) { return group.id === dialog.id; });
-  if (existing && entry.snapshot.writeFields && name !== (section === "matchGroup" ? existing.matchGroupName : existing.name)) {
-    setPageView(page, { constraintDialogError: "修改成员时请保留原名称", constraintNameError: true });
-    return;
-  }
   if (dialog.fromNets) {
     // 与 V4 一致：先完整校验再创建；任何冲突都不能部分创建或迁移旧类成员。
     if (groups.some(function (item) { return item.name === name; })) {
@@ -4579,12 +4481,10 @@ function confirmConstraintDialog(page) {
     var net = entry.snapshot.nets.find(function (item) { return item.id === ids[0]; });
     group = groups.find(function (item) { return item.netName === net.name; });
     if (!group) { group = { id: "ppg-net-" + ids[0], netName: net.name, members: [] }; groups.push(group); }
-    group.members = (group.members || []).concat([{ id: group.id + "-new-" + Date.now(), _recordId: "", pinPair: name,
-      matchGroup: matchGroup, minPropDelay: "", maxPropDelay: "" }]);
+    group.members = (group.members || []).concat([{ id: group.id + "-new-" + Date.now(), _recordId: "", pinPair: name, minPropDelay: "", maxPropDelay: "" }]);
   } else {
     var factory = section === "netClass" ? createNetClassGroup : section === "diffPair" ? createDiffPairGroup : section === "netGroup" ? createNetGroup : createMatchGroup;
-    group = existing ? Object.assign({}, existing) : section === "matchGroup" ?
-      createMatchGroup(name, "net", groups.length + 1) : factory(name, groups.length + 1);
+    group = existing ? Object.assign({}, existing) : factory(name, groups.length + 1);
     if (!existing) { group._recordId = ""; group.id = "draft-" + section + "-" + Date.now(); }
     group[section === "matchGroup" ? "matchGroupName" : "name"] = name;
     // 新组继承默认规则，移除样例构造器内硬编码的过孔名称。
@@ -4597,8 +4497,7 @@ function confirmConstraintDialog(page) {
     if (existing) groups = groups.map(function (item) { return item.id === dialog.id ? group : item; });
     else groups.push(group);
   }
-  if ((!entry.snapshot.writeFields || (entry.snapshot.manageMembers && existing)) &&
-      !dialog.fromNets && ["netClass", "netGroup", "matchGroup"].indexOf(section) >= 0) {
+  if (!dialog.fromNets && ["netClass", "netGroup", "matchGroup"].indexOf(section) >= 0) {
     groups = groups.map(function (item) {
       if (item.id === group.id) return item;
       var next = Object.assign({}, item, { members: (item.members || []).filter(function (member) {
@@ -4622,7 +4521,6 @@ function confirmConstraintDialog(page) {
 /** @brief 把创建及成员菜单绑定到真实工程数据，保留原有展开和删除逻辑。 */
 function constraintMenu(page, section, command, menu) {
   var entry = constraintEntry(page, section);
-  var createCommands = ["new-net-class", "new-diff-pair", "new-net-group", "new-match-group-net", "new-pin-pair"];
   var creation = { "create-net-class": "netClass", "create-net-group": "netGroup", "create-match-group": "matchGroup",
     "create-diff-pair": "diffPair", "create-pin-pair": "pinPair" };
   if (section === "nets" && creation[command]) {
@@ -4631,37 +4529,18 @@ function constraintMenu(page, section, command, menu) {
     if (!ids.length) { setPageView(page, { currentStatus: "请先选择工程网络" }); return true; }
     openConstraintDialog(page, creation[command], "", ids); return true;
   }
-  if (!entry && createCommands.indexOf(command) >= 0) {
-    openConstraintDialog(page, section, "", []);
-    return true;
-  }
   if (!entry || entry.busy || entry.snapshot.readOnly) return true;
-  var createRecord = entry.snapshot.canAddRecords && /^(new-match-group-net|new-pin-pair)$/.test(command);
-  var editMembers = entry.snapshot.manageMembers && /^(edit-member|add-net|add-member|delete-member)$/.test(command);
-  if (!createRecord && !editMembers && entry.snapshot.manageRecords === false && /^(new-|create-|add-|delete-|remove-|edit-member)/.test(command)) {
-    setPageView(page, Object.assign(menuVisibility(""), { currentStatus: "当前支持修改已有记录的约束字段" }));
-    return true;
-  }
-  if (entry.snapshot.manageMembers === false && /^(edit-member|add-net|add-member|delete-member)$/.test(command)) {
-    setPageView(page, Object.assign(menuVisibility(""), { currentStatus: "当前支持新增和删除，暂不支持修改已有记录的成员" }));
-    return true;
-  }
   var matrixDraft = constraintEntry(page, "netClassClass");
-  if (section === "diffPair" && entry.snapshot.manageMembers && command === "delete-member") {
-    setPageView(page, Object.assign(menuVisibility(""), { currentStatus: "差分对需要两个网络，请在 Modify 中替换成员" }));
-    return true;
-  }
   if (section === "netClass" && command === "delete-net-class" && matrixDraft && matrixDraft.dirty) {
     setPageView(page, { currentStatus: "类间矩阵有未提交草稿，请先 Apply 或 Reload 后再删除网络类" }); return true;
   }
   if (command === "new-match-group-pinpair" || command === "add-pinpair" || command === "create-match-group") {
     setPageView(page, Object.assign(menuVisibility(""), { currentStatus: "当前数据字典的 Match group 成员为网络 ID；引脚对匹配组尚无对应存储字段" })); return true;
   }
-  if (createCommands.indexOf(command) >= 0) {
+  if (["new-net-class", "new-diff-pair", "new-net-group", "new-match-group-net", "new-pin-pair"].indexOf(command) >= 0) {
     openConstraintDialog(page, section, "", []); return true;
   }
-  if ((["edit-member", "add-net", "add-member"].indexOf(command) >= 0 ||
-      (section === "diffPair" && entry.snapshot.manageMembers && command === "modify")) && menu.hasSelection) {
+  if (["edit-member", "add-net", "add-member"].indexOf(command) >= 0 && menu.hasSelection) {
     openConstraintDialog(page, section, menu.rowId, []); return true;
   }
   return false;
@@ -4721,7 +4600,6 @@ Page({
           { id: "design.via", label: "Via" },
           { id: "design.trackWidth", label: "Track width" },
           { id: "design.diffTrackWidth", label: "Diff. track width" },
-          { id: "design.trackLength", label: "Track length" },
           { id: "design.spacing", label: "Spacing" },
           { id: "design.componentSpacing", label: "Component spacing" },
           { id: "design.placement", label: "Placement", disabled: true },
@@ -4777,7 +4655,6 @@ Page({
               { id: "design.via", label: "Via" },
               { id: "design.trackWidth", label: "Track width" },
               { id: "design.diffTrackWidth", label: "Diff. track width" },
-              { id: "design.trackLength", label: "Track length" },
               { id: "design.spacing", label: "Spacing" },
               { id: "design.componentSpacing", label: "Component spacing" },
               { id: "design.placement", label: "Placement", disabled: true },
@@ -5030,7 +4907,7 @@ Page({
     viaPadRows: [], viaQualifiedRows: [], viaSpace1Rows: [], viaSpace2Rows: [], viaBbColumns: [],
     viaPadSelectedNames: [], viaSelected: "", viaBbSelected: "", viaSpaceSelected: "", viaSpace1: "", viaSpace2: "",
     showViaPadAddMenu: false, showViaPadSelectionMenu: false, viaPadMenuX: 0, viaPadMenuY: 0,
-    viaDefaultNames: [], viaDefaultIndex: -1, viaEditDisabled: true, viaApplyDisabled: true, viaPadManageDisabled: true,
+    viaDefaultNames: [], viaDefaultIndex: -1, viaEditDisabled: true, viaApplyDisabled: true,
     showViaDialog: false, viaDialogTitle: "", viaDialogError: "", viaDialogName: "",
     viaNewMode: false, viaPickMode: false, viaBbMode: false,
     viaDiameter: "0.6", viaDrill: "0.3", viaPickNames: [], viaPickIndex: 0,
@@ -5041,9 +4918,8 @@ Page({
     widthNoRename: true, widthNoDelete: true,
     showWidthNameEdit: false, widthNameTitle: "", widthNameError: "", widthNameText: "",
     widthDefaultIndex: 0, widthApplyDisabled: true, widthApplyEnabled: false, widthEditDisabled: true,
-    widthManageDisabled: true,
     designDiffTrackWidthRows: [], designSpacingRows: [], designComponentSpacingRows: [], designBoardRows: [],
-    diffColumns: [], spacingColumns: [], boardColumns: [], componentColumns: [], trackLengthMin: "", trackLengthMax: "",
+    diffColumns: [], spacingColumns: [], boardColumns: [], componentColumns: [],
     diffRuleRows: [], diffRuleNames: [], diffSelected: "", diffDefaultIndex: -1,
     spacingRuleRows: [], spacingLayerRows: [], spacingSelected: "", spacingLayer: "all",
     designRuleName: "", designEditDisabled: true, designApplyDisabled: true, designReloadDisabled: false,
@@ -5061,7 +4937,7 @@ Page({
     this._constraintsClosed = false;
     this._constraintEdits = {}; this._constraintAfterLoad = null; this._constraintDialog = null;
     this._designDrafts = {}; this._designBusy = {}; this._designDirty = {}; this._designBase = {};
-    ["diff", "spacing", "board", "component", "smd", "length"].forEach((section) => requestDesignPage(this, section, false));
+    ["diff", "spacing", "board", "component", "smd"].forEach((section) => requestDesignPage(this, section, false));
     requestViaRules(this, false);
     requestWidthRules(this, false);
     const onLoadStartMs = constraintsNowMs();
@@ -5109,13 +4985,11 @@ Page({
       if (!this.data.showDesignTrackWidth || this.data.showWidthNameEdit) return;
       var detail = event && event.detail ? event.detail : {};
       if (detail.row && detail.row.name) this.onWidthSelect(event);
-      // Web 菜单使用视口坐标；桌面宿主继续提供屏幕坐标。
-      var x = detail.clientX == null ? detail.globalX : detail.clientX;
-      var y = detail.clientY == null ? detail.globalY : detail.clientY;
-      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      // 菜单自行将屏幕坐标映射到容器，保留 2 px 的鼠标右下间距。
+      if (!Number.isFinite(detail.globalX) || !Number.isFinite(detail.globalY)) return;
       this.setData(Object.assign(menuVisibility(""), { showWidthMenu: true,
-        widthMenuX: x + 2,
-        widthMenuY: y + 2 }));
+        widthMenuX: detail.globalX + 2,
+        widthMenuY: detail.globalY + 2 }));
     },
     onWidthMenuVisible(event) {
       if (!(event && event.detail && event.detail.visible)) this.setData({ showWidthMenu: false });
@@ -5128,7 +5002,7 @@ Page({
       if (command === "rename") this.onWidthRenameOpen();
     },
     onWidthAddOpen() {
-      if (this.data.widthManageDisabled) return;
+      if (this.data.widthEditDisabled) return;
       this._widthNameMode = "add";
       this.setData({ showWidthMenu: false, showWidthNameEdit: true,
         widthNameTitle: "Add width rule", widthNameText: "Wid0.", widthNameError: "" });
@@ -5176,7 +5050,7 @@ Page({
       this.setData({ widthRuleName: String(value == null ? "" : value) });
     },
     onWidthAdd() {
-      if (this.data.widthManageDisabled || !this._widthDraft) return false;
+      if (this.data.widthEditDisabled || !this._widthDraft) return false;
       var name = String(this.data.widthRuleName || "").trim();
       if (!name || this.data.widthRuleNames.indexOf(name) >= 0) {
         this.setData({ currentStatus: "请输入新的、不重复的规则名称" }); return false;
@@ -5189,36 +5063,26 @@ Page({
         this.setData({ widthNameError: error, currentStatus: error }); return false;
       }
       var draft = this._widthDraft;
-      if (!draft.layers.length) {
-        this.setData({ widthNameError: "工程没有可用的导电层" }); return false;
-      }
       draft.layers.forEach(function (layer) {
         // 小于 0.15 mm 的新规则同时降低最小值，保持最小值不大于默认值。
-        var row = { rule: name, layerId: String(layer.id), defaultWidth: width, minWidth: Math.min(0.15, width), maxWidth: -1, neck: -1 };
-        if (draft.savesToDraft) row.originalRule = "";
-        draft.rows.push(row);
+        draft.rows.push({ rule: name, layerId: String(layer.id), defaultWidth: width, minWidth: Math.min(0.15, width), maxWidth: -1, neck: -1 });
       });
       if (!draft.defaultRule) draft.defaultRule = name;
       this._widthDirty = true; renderWidthRules(this, name);
       return true;
     },
     onWidthRename() {
-      if (this.data.widthNoRename || !this._widthDraft) return;
+      if (this.data.widthEditDisabled || !this._widthDraft) return;
       var name = String(this.data.widthRuleName || "").trim(), previous = this.data.widthSelected;
       if (!previous || !name || this.data.widthRuleNames.indexOf(name) >= 0) {
         this.setData({ currentStatus: "请输入新的、不重复的规则名称" }); return;
       }
-      var draft = this._widthDraft;
-      draft.rows.forEach(function (row) {
-        if (row.rule !== previous) return;
-        if (draft.savesToDraft && row.originalRule == null) row.originalRule = previous;
-        row.rule = name;
-      });
+      this._widthDraft.rows.forEach(function (row) { if (row.rule === previous) row.rule = name; });
       if (this._widthDraft.defaultRule === previous) this._widthDraft.defaultRule = name;
       this._widthDirty = true; renderWidthRules(this, name);
     },
     onWidthDelete() {
-      if (this.data.widthManageDisabled || !this._widthDraft) return;
+      if (this.data.widthEditDisabled || !this._widthDraft) return;
       var name = this.data.widthSelected;
       if (name === this._widthDraft.defaultRule) {
         this.setData({ currentStatus: "请先选择其他默认规则，再删除此规则" }); return;
@@ -5227,7 +5091,7 @@ Page({
       this._widthDirty = true; renderWidthRules(this, "");
     },
     onWidthDefault(event) {
-      if (this.data.widthManageDisabled || !this._widthDraft) return;
+      if (this.data.widthEditDisabled || !this._widthDraft) return;
       var detail = event && event.detail ? event.detail : {};
       var index = Number(detail.value == null ? event : detail.value);
       var name = this.data.widthRuleNames[index];
@@ -5631,8 +5495,6 @@ Page({
         this.setData(Object.assign(nextState, rebuildNetClassRows(this.data, nextState), {
           currentStatus: "Deleted Net class: " + targetName,
         }));
-        if (constraintEntry(this, "netClass").snapshot.writeFields)
-          syncConstraintApply(this, "netClass");
         return;
       }
       if (command === "edit-member" && menu.hasSelection) {
@@ -5660,7 +5522,6 @@ Page({
         this.setData(Object.assign(nextState, rebuildNetClassRows(this.data, nextState), {
           currentStatus: "Deleted member: " + String(menu.selectedMemberNames && menu.selectedMemberNames.join(", ") || menu.selectedMemberIds.join(", ")),
         }));
-        if (constraintEntry(this, "netClass").snapshot.manageMembers) syncConstraintApply(this, "netClass");
         return;
       }
       this.setData({
@@ -5839,8 +5700,6 @@ Page({
         this.setData(Object.assign(nextState, rebuildDiffPairRows(this.data, nextState), {
           currentStatus: "Deleted differential pair: " + targetName,
         }));
-        if (constraintEntry(this, "diffPair").snapshot.writeFields)
-          syncConstraintApply(this, "diffPair");
         return;
       }
       if (command === "modify" && menu.hasSelection) {
@@ -6047,8 +5906,6 @@ Page({
         this.setData(Object.assign(nextState, rebuildNetGroupRows(this.data, nextState), {
           currentStatus: "Deleted net group: " + targetName,
         }));
-        if (constraintEntry(this, "netGroup").snapshot.writeFields)
-          syncConstraintApply(this, "netGroup");
         return;
       }
       if (command === "add-member" && menu.hasSelection) {
@@ -6085,7 +5942,6 @@ Page({
           currentStatus: "Deleted net group member: "
             + String(menu.selectedMemberNames && menu.selectedMemberNames.join(", ") || menu.selectedMemberIds.join(", ")),
         }));
-        if (constraintEntry(this, "netGroup").snapshot.manageMembers) syncConstraintApply(this, "netGroup");
         return;
       }
       this.setData({
@@ -6292,7 +6148,6 @@ Page({
           currentStatus: "Deleted match group member: "
             + String(menu.selectedMemberNames && menu.selectedMemberNames.join(", ") || menu.selectedMemberIds.join(", ")),
         }));
-        if (constraintEntry(this, "matchGroup").snapshot.manageMembers) syncConstraintApply(this, "matchGroup");
         return;
       }
       this.setData({
@@ -7222,11 +7077,9 @@ Page({
       renderViaRules(this);
     },
     onViaPadRightClick(event) {
-      if (!this.data.showDesignVia || this.data.viaPadManageDisabled || this.data.showViaDialog || this._viaDraft.deletesPadstacks === false) return;
+      if (!this.data.showDesignVia || this.data.viaEditDisabled || this.data.showViaDialog) return;
       var detail = viaDetail(event);
-      var x = detail.clientX == null ? detail.globalX : detail.clientX;
-      var y = detail.clientY == null ? detail.globalY : detail.clientY;
-      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      if (!Number.isFinite(detail.globalX) || !Number.isFinite(detail.globalY)) return;
       var selected = this.data.viaPadSelectedNames;
       var target = detail.row && detail.row.name;
       // 右键命中选中行时保留整组，右键命中其他行时只选该行。
@@ -7235,8 +7088,8 @@ Page({
         viaPadSelectedNames: selected,
         showViaPadAddMenu: selected.length === 0,
         showViaPadSelectionMenu: selected.length > 0,
-        viaPadMenuX: x + 2,
-        viaPadMenuY: y + 2,
+        viaPadMenuX: detail.globalX + 2,
+        viaPadMenuY: detail.globalY + 2,
       }));
       renderViaRules(this);
     },
@@ -7244,11 +7097,10 @@ Page({
       if (!viaDetail(event).visible) this.setData({ showViaPadAddMenu: false, showViaPadSelectionMenu: false });
     },
     onViaPadMenuCommand(event) {
-      var command = eventDataset(event).command;
-      if (command === "add" && this.data.viaImportsCircularPsk) this.onViaPadAdd(event);
       this.setData({ showViaPadAddMenu: false, showViaPadSelectionMenu: false });
       if (this.data.viaEditDisabled) return;
-      if (command === "add" && !this.data.viaImportsCircularPsk) this.onViaPadAdd();
+      var command = eventDataset(event).command;
+      if (command === "add") this.onViaPadAdd();
       if (command === "delete") this.onViaPadDelete();
     },
     onViaClick(event) { this.setData({ viaSelected: String(viaDetail(event).row && viaDetail(event).row.name || "") }); renderViaRules(this); },
@@ -7282,7 +7134,7 @@ Page({
       viaChanged(this);
     },
     onViaPadDelete() {
-      if (this.data.viaPadManageDisabled || this._viaDraft.deletesPadstacks === false) return;
+      if (this.data.viaEditDisabled) return;
       var selected = new Set(this.data.viaPadSelectedNames), draft = this._viaDraft;
       if (!selected.size) return;
       var referenced = new Set(draft.viaNames);
@@ -7300,44 +7152,13 @@ Page({
       viaChanged(this);
     },
     onViaNew() {
-      if (this.data.viaPadManageDisabled) return;
+      if (this.data.viaEditDisabled) return;
       this._viaDialogMode = "new";
       this.setData({ showViaDialog: true, viaNewMode: true, viaPickMode: false, viaBbMode: false,
         viaDialogTitle: "New circular through via (mm)", viaDialogName: "", viaDialogError: "" });
     },
-    onViaPskSelected(event) {
-      var input = event && event.currentTarget, file = input && input.files && input.files[0];
-      if (!file || this.data.viaPadManageDisabled || this._viaPskBusy) return;
-      var page = this, draft = this._viaDraft;
-      if (!/\.psk$/i.test(file.name) || file.size > 256000) {
-        page.setData({ currentStatus: "请选择不超过 256 KB 的 PSK 文件" }); return;
-      }
-      this._viaPskBusy = true;
-      file.text().then(function (text) {
-        return page.hqa.viaRules({ operation: "psk", text: text }).then(function (value) {
-          if (page._constraintsClosed || page._viaDraft !== draft) return;
-          var name = String(value && value.name || "");
-          if (!name || draft.padstackNames.indexOf(name) >= 0 ||
-              draft.definitions.some(function (row) { return row.name === name; }))
-            throw new Error("PSK 名称为空或已存在");
-          draft.newPsk.push({ name: name, text: text });
-          draft.padstackNames.push(name);
-          page.setData({ viaPadSelectedNames: [name], currentStatus: "PSK 已加入草稿，点击 Apply 导入" });
-          viaChanged(page);
-        });
-      }).catch(function (error) {
-        if (!page._constraintsClosed) page.setData({ currentStatus: String(error && error.message || error) });
-      }).finally(function () { page._viaPskBusy = false; });
-    },
-    onViaPadAdd(event) {
-      if (this.data.viaPadManageDisabled || this._viaPskBusy) return;
-      if (this._viaDraft.importsCircularPsk) {
-        var target = event && event.currentTarget;
-        var root = target && target.closest(".constraints-page");
-        var input = root && root.querySelector(".via-psk-input");
-        if (input) { input.value = ""; input.click(); }
-        return;
-      }
+    onViaPadAdd() {
+      if (this.data.viaEditDisabled || this._viaPskBusy) return;
       if (!this.hq || typeof this.hq.chooseFile !== "function") {
         this.setData({ currentStatus: "无法打开 PSK 文件选择器" });
         return;
@@ -7445,31 +7266,6 @@ Page({
       this._viaDraft.spaces = this._viaDraft.spaces.filter(function (row) { return row.id !== id; }); viaChanged(this);
     },
     onDesignReload() { requestDesignPage(this, designSection(this), false); },
-    onObjectRuleQuery(event) {
-      var operation = eventDatasetForRule(event).operation;
-      if (!["length", "nets", "objects"].includes(operation)) return;
-      var page = this, token = (this._objectRuleQueryToken || 0) + 1;
-      this._objectRuleQueryToken = token;
-      var query = { operation: operation, first: String(this.data.objectRuleFirst || "").trim(),
-        second: String(this.data.objectRuleSecond || "").trim(), layer: String(this.data.objectRuleLayer || "").trim() };
-      setPageView(this, { objectRuleResult: "正在查询…" });
-      this.hqa.designRules({ section: "object", operation: "read", query: query }).then(function (result) {
-        if (page._constraintsClosed || page._objectRuleQueryToken !== token) return;
-        var message = "未返回适用规则";
-        if (result.length) {
-          var lengthText = function (value) { return value == null || value <= 0 ? "未设置" : value + " mm"; };
-          message = "最小线长 " + lengthText(result.length.minMm) + "，最大线长 " + lengthText(result.length.maxMm);
-        } else if (result.spacingRules && result.spacingRules.length) {
-          message = result.spacingRules.join("、");
-        } else if (result.spacing && result.spacing.space >= 0) {
-          message = (result.spacing.ruleName ? result.spacing.ruleName + "  " : "") + result.spacing.space + " mm";
-        }
-        setPageView(page, { objectRuleResult: message });
-      }).catch(function (error) {
-        if (!page._constraintsClosed && page._objectRuleQueryToken === token)
-          setPageView(page, { objectRuleResult: String(error && error.message || error) });
-      });
-    },
     onDesignCellEdit(event) { editDesignCell(this,event); },
     onDiffSelect(event) { var d=event&&event.detail||{};this.setData({diffSelected:String(d.row&&d.row.name||""),designRuleName:""});renderDesignRules(this); },
     onSpacingSelect(event) { var d=event&&event.detail||{};this.setData({spacingSelected:String(d.row&&d.row.name||""),designRuleName:""});renderDesignRules(this); },
@@ -7493,38 +7289,24 @@ Page({
       if(!name || name.length>128 || draft.rows.some(function(r){return r.rule===name;})) {this.setData({currentStatus:"请输入唯一的规则名称（1–128 字符）"});return;}
       if(!draft.layers.length){this.setData({currentStatus:"工程没有导体层"});return;}
       draft.layers.forEach(function(layer){
-        if(section==="diff"){
-          var row={rule:name,layerId:layer.id,defaultWidth:0.2,minWidth:0.15,maxWidth:-1,neck:-1,defaultGap:0.15,minGap:0.1,charZ:-1,neckGap:-1};
-          if(draft.savesToDraft)row.originalRule="";
-          draft.rows.push(row);
-        } else for(var a=1;a<=9;a++)for(var b=a;b<=9;b++)draft.rows.push({id:"new-rule-"+name+"-"+layer.id+"-"+a+"-"+b,rule:name,layerId:layer.id,a:a,b:b,space:-1});
+        if(section==="diff")draft.rows.push({rule:name,layerId:layer.id,defaultWidth:0.2,minWidth:0.15,maxWidth:-1,neck:-1,defaultGap:0.15,minGap:0.1,charZ:-1,neckGap:-1});
+        else for(var a=1;a<=9;a++)for(var b=a;b<=9;b++)draft.rows.push({id:"new-rule-"+name+"-"+layer.id+"-"+a+"-"+b,rule:name,layerId:layer.id,a:a,b:b,space:-1});
       });
       if(section==="diff"){if(!draft.defaultRule)draft.defaultRule=name;this.setData({diffSelected:name});}
       else this.setData({spacingSelected:name});
       this.setData({designRuleName:""});designChanged(this);
     },
     onDesignRename() {
-      if(this.data.designEditDisabled || !this.data.designCanRename)return;
-      var section=designSection(this),draft=this._designDrafts[section];
-      var old=section==="diff"?this.data.diffSelected:this.data.spacingSelected,name=String(this.data.designRuleName||"").trim();
+      if(this.data.designEditDisabled || designSection(this)!=="diff")return;
+      var draft=this._designDrafts.diff,old=this.data.diffSelected,name=String(this.data.designRuleName||"").trim();
       if(!old||!name||name.length>128||draft.rows.some(function(r){return r.rule===name;})){this.setData({currentStatus:"请选择规则并输入唯一的新名称"});return;}
-      draft.rows.forEach(function(r){
-        if(r.rule!==old)return;
-        if(section==="diff" && draft.savesToDraft && r.originalRule==null)r.originalRule=old;
-        r.rule=name;
-      });
-      if(draft.defaultRule===old)draft.defaultRule=name;
-      if(section==="spacing")draft.values.forEach(function(value){if(value.value===old)value.value=name;});
-      var patch={designRuleName:""};
-      patch[section==="diff"?"diffSelected":"spacingSelected"]=name;
-      this.setData(patch);designChanged(this);
+      draft.rows.forEach(function(r){if(r.rule===old)r.rule=name;});if(draft.defaultRule===old)draft.defaultRule=name;
+      this.setData({diffSelected:name,designRuleName:""});designChanged(this);
     },
     onDesignDelete() {
-      if(this.data.designEditDisabled || !this.data.designCanRename)return;
-      var section=designSection(this),draft=this._designDrafts[section],name=section==="diff"?this.data.diffSelected:this.data.spacingSelected;
-      if(!name||name===draft.defaultRule||(section==="spacing"&&draft.values.some(function(value){return value.value===name;}))){
-        this.setData({currentStatus:"请先切换或清除默认规则，再删除此规则"});return;
-      }
+      if(this.data.designEditDisabled || designSection(this)!=="diff")return;
+      var draft=this._designDrafts.diff,name=this.data.diffSelected;
+      if(!name||name===draft.defaultRule){this.setData({currentStatus:"请先选择其他默认规则，再删除此规则"});return;}
       draft.rows=draft.rows.filter(function(r){return r.rule!==name;});designChanged(this);
     },
     onApply() {

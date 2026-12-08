@@ -15,16 +15,15 @@ import {
 import { extrudeBoard3DFrom2D } from './webview/board3dFrom2d.js'
 import { createBoard3DView } from './webview/board3dView.js'
 import { stepBytesFromCfg, stepDefIdsFromCfg, ensureOcctScript } from './webview/board3dStep.js'
-import { VIEW_TREE, MENU_BAR, defaultLayerVisible } from './webview/pcbViewConstants.js?v=copper-area-menu-1'
+import { VIEW_TREE, MENU_BAR, defaultLayerVisible } from './webview/pcbViewConstants.js'
 import {
   buildPropertyRows,
   propertySelectionCountText,
   propertyTypeLabel,
 } from './webview/property.js'
 import { createPanels } from './panels.js'
-import { createAddLineAction } from './webview/addLine.js'
 import { createWebGoWasmHost } from './webview/webGoWasm.js'
-import { createWebJsPluginHost } from './webview/webJsPlugin.js?v=prop-filter-1'
+import { createWebJsPluginHost } from './webview/webJsPlugin.js'
 
 const I18N = {
   zh: {
@@ -355,42 +354,14 @@ async function main() {
   const canvas = $('#pcb-canvas')
   const host3d = $('#pcb-3d')
   const status = $('#pcb-status')
-  let pinnedStatus = ''
-  let pinnedUntil = 0
   const setStatus = (t) => {
-    if (pinnedStatus && Date.now() < pinnedUntil && t !== pinnedStatus) return
-    if (Date.now() >= pinnedUntil) pinnedStatus = ''
     if (status) status.textContent = t
-  }
-  /** 打开结果不能被随后的「LeftPanel HQML ready」冲掉。 */
-  function pinStatus(message) {
-    pinnedStatus = String(message || '')
-    pinnedUntil = Date.now() + 5000
-    if (status) status.textContent = pinnedStatus
-  }
-
-  /** 打开过程写进度条，并让出一帧，避免大文件把状态栏卡住不刷新。 */
-  function showOpenProgress(pct, text, kind) {
-    pinnedStatus = ''
-    pinnedUntil = 0
-    const box = $('#pcb-open-progress')
-    const fill = box && box.querySelector('.open-progress-fill')
-    const label = box && box.querySelector('.open-progress-text')
-    if (box) {
-      box.hidden = false
-      box.dataset.kind = kind || 'run'
-      box.querySelectorAll('.open-saveas').forEach((node) => node.remove())
-    }
-    if (fill) fill.style.width = Math.max(0, Math.min(100, Number(pct) || 0)) + '%'
-    if (label) label.textContent = text
-    setStatus(text)
-    return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
   }
 
   const cfg = window.__PCBVIEW__ || {}
-  let sceneUrl = cfg.sceneUrl || './stream.ndjson.gz'
+  const sceneUrl = cfg.sceneUrl || './stream.ndjson.gz'
   const title = cfg.title || 'PCBView'
-  let readonly = cfg.readonly === true
+  const readonly = cfg.readonly !== false
   document.title = title
   const titleEl = $('#pcb-title')
   if (titleEl) titleEl.textContent = title
@@ -408,12 +379,8 @@ async function main() {
   let pluginHost = null
   let jsPluginHost = null
   let rulerActive = false
-  let pluginCurrentLayerId = null
-  let sessionClosed = false
 
   function enterFrozenReadonly() {
-    sessionClosed = true
-    addLine.clear()
     if (roEl) {
       roEl.style.display = ''
       roEl.textContent = isEn ? 'Read-only · closed' : '只读 · 已关闭'
@@ -744,7 +711,6 @@ async function main() {
     paintRaf = requestAnimationFrame(() => {
       paintRaf = 0
       paint()
-      paintCopperOutline()
     })
   }
 
@@ -786,28 +752,6 @@ async function main() {
     }
   }
 
-  const addLine = createAddLineAction({
-    canvas,
-    getSession: () => !sessionClosed && cfg.readonly === false ? cfg.session : null,
-    getLayer: () => {
-      const layers = (scene?.layers || []).filter(layer => Number.isInteger(layer.id) && layer.id > 0)
-      const current = panelsHost.pluginLayers ? pluginCurrentLayerId : panels.state.currentLayerId
-      return layers.find(layer => layer.id === Number(current)) ||
-        layers.find(layer => layer.id === 1004 && layerOn[layer.id] !== false) ||
-        layers.find(layer => layerOn[layer.id] !== false)
-    },
-    getLang: () => lang,
-    getScale: () => view.scale,
-    project: ([x, y]) => {
-      const sx = view.ox + (x - scene.bounds.min_x) * view.scale
-      return {
-        x: viewMirror ? canvas.clientWidth - sx : sx,
-        y: view.oy + (scene.bounds.max_y - y) * view.scale,
-      }
-    },
-    setStatus: pinStatus,
-  })
-
   /** 层显示「灰度显示」：boot 侧缓存，避免仅依赖插件闭包 / __PCBVIEW__ 时漏刷。 */
   let viewGrayPaint = false
 
@@ -828,7 +772,6 @@ async function main() {
 
   function paint() {
     if (mode !== '2d' || !canvas || !scene) return
-    addLine.paint()
     const gray = readViewGray()
     // CSS 滤镜兜底：WebGL uniform 漏传时画布仍立刻变灰，效果与桌面灰度一致可感知。
     try {
@@ -1060,7 +1003,6 @@ async function main() {
 
   function setMode(m) {
     mode = m === '3d' ? '3d' : '2d'
-    if (mode === '3d') addLine.clear()
     canvas.style.display = mode === '2d' ? 'block' : 'none'
     // 用 board3d-host.view-off，避免 display:block 破坏 absolute 铺满导致滚动条。
     if (host3d) {
@@ -1125,10 +1067,6 @@ async function main() {
   }
 
   function showCtxMenu(clientX, clientY) {
-    if (!ctxMenuEl) {
-      ctxMenuEl = document.getElementById('pcb-ctx-menu')
-    }
-    if (!ctxMenuEl) return
     const zh = lang !== 'en'
     const items = [
       { label: zh ? '选择重叠对象' : 'Select overlapped', action: 'select-overlapped' },
@@ -1276,136 +1214,6 @@ async function main() {
     }
   }
 
-  /** 打开当前 Lite 工程的重铺铜面板。 */
-  async function openCopperRepour() {
-    try {
-      if (!cfg.session || cfg.readonly !== false) {
-        setStatus(lang === 'en' ? 'Open an editable PCB project first' : '请先打开可编辑的 PCB 工程')
-        return
-      }
-      if (!jsPluginHost) await tryStartPlugins()
-      if (!jsPluginHost?.startCopperRepour) throw new Error('重铺铜插件不可用')
-      await jsPluginHost.startCopperRepour()
-    } catch (error) {
-      setStatus(String(error?.message || error))
-    }
-  }
-
-  const copperControls = $('#pcb-copper-draw-controls')
-  const copperFinish = $('#pcb-copper-draw-finish')
-  const copperUndo = $('#pcb-copper-draw-undo')
-  const copperStatus = $('#pcb-copper-draw-status')
-  let copperDraft = null
-
-  function paintCopperOutline() {
-    const shape = $('#pcb-copper-outline')
-    if (!shape) return
-    const points = copperDraft?.outline || []
-    const bounds = scene?.bounds
-    shape.setAttribute('points', bounds && mode === '2d' ? points.map(({ x, y }) => {
-      const px = view.ox + (x - bounds.min_x) * view.scale
-      return `${viewMirror ? canvas.clientWidth - px : px},${view.oy + (bounds.max_y - y) * view.scale}`
-    }).join(' ') : '')
-  }
-
-  function clearCopperDraft() {
-    copperDraft = null
-    if (copperControls) copperControls.hidden = true
-    canvas.style.cursor = ''
-    paintCopperOutline()
-  }
-
-  function syncCopperControls(message = '') {
-    if (!copperDraft) return
-    const { outline, busy } = copperDraft
-    copperFinish.disabled = !!busy || outline.length < 3
-    copperUndo.disabled = !!busy || !outline.length
-    copperStatus.textContent = message || `已添加 ${outline.length} 个顶点${outline.length < 3 ? '，至少需要 3 个' : ''}`
-  }
-
-  function undoCopperVertex() {
-    if (!copperDraft || copperDraft.busy) return
-    copperDraft.outline.pop()
-    syncCopperControls()
-    paintCopperOutline()
-  }
-
-  async function submitCopperDraft() {
-    const draft = copperDraft
-    if (!draft || draft.busy || draft.outline.length < 3) return
-    if (draft.session !== cfg.session) {
-      clearCopperDraft()
-      setStatus('工程已切换，请重新绘制铜区')
-      return
-    }
-    draft.busy = true
-    syncCopperControls('正在计算铜面…')
-    try {
-      const response = await fetch(draft.endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ layer: draft.layer, netId: draft.netId, outline: draft.outline }),
-      })
-      const result = await response.json()
-      if (!response.ok || !result.ok) throw new Error(result.error || '新建铜区失败')
-      clearCopperDraft()
-      pinStatus(`铺铜完成，${result.islands} 个铜岛，${result.holes} 个孔`)
-    } catch (error) {
-      draft.busy = false
-      syncCopperControls(`铺铜失败：${String(error?.message || error)}`)
-    }
-  }
-
-  async function startCopperCreate() {
-    if (!cfg.session || cfg.readonly !== false || !scene?.bounds) {
-      setStatus('请先打开可编辑的 PCB 工程')
-      return
-    }
-    if (copperDraft || $('#pcb-copper-create-options')) return
-    const session = cfg.session
-    const endpoint = '/api/pcb/copper/create?' + new URLSearchParams({ session })
-    try {
-      const response = await fetch(endpoint)
-      const result = await response.json()
-      if (!response.ok || !result.ok) throw new Error(result.error || '无法读取铜区选项')
-      if (session !== cfg.session || $('#pcb-copper-create-options')) return
-      const dialog = document.createElement('dialog')
-      dialog.id = 'pcb-copper-create-options'
-      dialog.innerHTML = '<form method="dialog"><h2>新建实心铜区</h2><p><label>铜层 <select name="layer"></select></label></p><p><label>网络 <select name="net"></select></label></p><p role="status"></p><button value="cancel">取消</button> <button value="draw">开始绘制</button></form>'
-      const layer = dialog.querySelector('[name=layer]')
-      const net = dialog.querySelector('[name=net]')
-      for (const row of result.layers) {
-        const name = row.name || `层 ${row.id}`
-        const option = new Option(row.occupied ? `${name}（已有铜区）` : name, row.id)
-        option.disabled = !!row.occupied
-        layer.add(option)
-      }
-      layer.selectedIndex = result.layers.findIndex(row => !row.occupied)
-      net.add(new Option('无网络', '0'))
-      for (const row of result.nets) net.add(new Option(row.name, row.id))
-      dialog.querySelector('[value=draw]').disabled = layer.selectedIndex < 0
-      if (layer.selectedIndex < 0) dialog.querySelector('[role=status]').textContent = '没有可用铜层。已有铜区可通过「面 → 重铺」更新。'
-      dialog.addEventListener('close', () => {
-        dialog.remove()
-        if (dialog.returnValue !== 'draw' || session !== cfg.session) return
-        setMode('2d')
-        addLine.clear()
-        copperDraft = { session, endpoint, outline: [], layer: Number(layer.value), netId: net.value }
-        copperControls.hidden = false
-        syncCopperControls()
-        canvas.style.cursor = 'crosshair'
-      }, { once: true })
-      document.body.append(dialog)
-      dialog.showModal()
-    } catch (error) {
-      setStatus(String(error?.message || error))
-    }
-  }
-
-  copperFinish?.addEventListener('click', () => void submitCopperDraft())
-  copperUndo?.addEventListener('click', undoCopperVertex)
-  $('#pcb-copper-draw-cancel')?.addEventListener('click', () => { if (!copperDraft?.busy) clearCopperDraft() })
-
   // Pointer wiring：左键框选/点选；中键拖动画布；空格/Alt+左键平移；右键菜单
   canvas.addEventListener(
     'wheel',
@@ -1423,22 +1231,6 @@ async function main() {
     if (e.button === 1) e.preventDefault()
   })
   window.addEventListener('keydown', (e) => {
-    const typing = e.target?.closest?.('input, textarea, select, dialog, [contenteditable]')
-    if (!e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.altKey && !typing && copperDraft &&
-        ['Escape', 'Enter', 'Backspace'].includes(e.key) && !(e.key === 'Enter' && e.target.tagName === 'BUTTON')) {
-      e.preventDefault()
-      if (!copperDraft.busy) {
-        if (e.key === 'Escape') clearCopperDraft()
-        else if (e.key === 'Enter') void submitCopperDraft()
-        else undoCopperVertex()
-      }
-      return
-    }
-    if (!e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.altKey &&
-        !typing && addLine.key(e.key)) {
-      e.preventDefault()
-      return
-    }
     if (e.key === 'Escape') hideCtxMenu()
     if (e.code === 'Space') spacePan = true
   })
@@ -1450,17 +1242,6 @@ async function main() {
     const r = canvas.getBoundingClientRect()
     const sx = e.clientX - r.left
     const sy = e.clientY - r.top
-    if (copperDraft && e.button === 0 && !spacePan && !e.altKey) {
-      if (copperDraft.busy) return
-      if (copperDraft.outline.length === 256) {
-        syncCopperControls('铜区最多支持 256 个顶点')
-        return
-      }
-      copperDraft.outline.push(screenToWorld(sx, sy))
-      syncCopperControls()
-      paintCopperOutline()
-      return
-    }
     view.dragging = true
     view.moved = false
     view.lastX = e.clientX
@@ -1489,11 +1270,6 @@ async function main() {
       view.dragging = false
       return
     }
-    if (addLine.active) {
-      view.mode = 'add-line'
-      canvas.setPointerCapture?.(e.pointerId)
-      return
-    }
     view.mode = 'box'
     band.kind = 'rect'
     band.x = sx
@@ -1507,9 +1283,6 @@ async function main() {
     const r = canvas.getBoundingClientRect()
     const sx = e.clientX - r.left
     const sy = e.clientY - r.top
-    if (addLine.active && (!view.dragging || view.mode === 'add-line')) {
-      addLine.move(screenToWorld(sx, sy))
-    }
     if (rulerActive && pluginHost && !view.dragging) {
       pluginHost.onCanvasMove(screenToWorld(sx, sy))
     }
@@ -1545,7 +1318,7 @@ async function main() {
     view.dragging = false
     view.mode = ''
     band.kind = ''
-    canvas.style.cursor = addLine.active ? 'crosshair' : ''
+    canvas.style.cursor = ''
     syncBandSvg()
     try {
       canvas.releasePointerCapture?.(e.pointerId)
@@ -1555,11 +1328,7 @@ async function main() {
     const r = canvas.getBoundingClientRect()
     const sx = e.clientX != null ? e.clientX - r.left : pressX
     const sy = e.clientY != null ? e.clientY - r.top : pressY
-    if (e.type === 'pointercancel' || mode0 === 'pan') return
-    if (mode0 === 'add-line') {
-      if (!moved) addLine.click(screenToWorld(sx, sy))
-      return
-    }
+    if (mode0 === 'pan') return
     if (mode0 === 'rmb') {
       if (!moved) showCtxMenu(e.clientX, e.clientY)
       return
@@ -1587,7 +1356,6 @@ async function main() {
     }
     if (!moved) onPick(sx, sy)
   }
-  canvas.addEventListener('pointerleave', () => addLine.move(null))
   canvas.addEventListener('pointerup', endDrag)
   canvas.addEventListener('pointercancel', endDrag)
   // 屏蔽浏览器默认右键；自定义菜单走 showCtxMenu
@@ -1646,7 +1414,6 @@ async function main() {
             setStatus(lang === 'en' ? 'Ruler exited' : '已退出尺子')
             return
           }
-          addLine.clear()
           await pluginHost.startRuler()
           rulerActive = true
           rulerBtn.classList.add('active')
@@ -1856,8 +1623,6 @@ async function main() {
       const q = new URLSearchParams()
       if (session) q.set('session', session)
       else if (boardPath) q.set('path', boardPath)
-      // 按工程启发式选 KiCad/Altium/Allegro 导出参数集
-      q.set('vendor', 'auto')
       const res = await fetch('/api/pcb/gerber?' + q.toString(), { method: 'GET' })
       if (!res.ok) {
         let msg = 'HTTP ' + res.status
@@ -1894,414 +1659,7 @@ async function main() {
     }
   }
 
-  let projectFileInput = null
-  let choosingProject = false
-  /** 菜单打开的源文件。handle 可写回同一文件；input 回退时没有句柄。 */
-  let openedSource = null
-
-  function suggestedSaveName(name) {
-    const base = String(name || 'project').replace(/\.hqpcbx$/i, '') || 'project'
-    return base + '_另存.hqpcbx'
-  }
-
-  function readonlySaveMessage(name) {
-    return `源文件为只读，不能保存。可以另存为 ${suggestedSaveName(name)}。`
-  }
-
-  function pickProjectSource() {
-    if (typeof window.showOpenFilePicker === 'function') {
-      return window.showOpenFilePicker({
-        multiple: false,
-        types: [{ description: 'HQPCB', accept: { 'application/octet-stream': ['.hqpcbx'] } }],
-      }).then(async (handles) => {
-        const handle = handles && handles[0]
-        if (!handle) return null
-        const file = await handle.getFile()
-        return { file, handle }
-      }).catch((error) => {
-        if (error && error.name === 'AbortError') return null
-        throw error
-      })
-    }
-    return chooseProjectFile().then((file) => (file ? { file, handle: null } : null))
-  }
-
-  async function writeProjectFile(handle, text) {
-    const writable = await handle.createWritable()
-    await writable.write(text)
-    await writable.close()
-  }
-
-  function downloadHqpcbx(name, text) {
-    const blob = new Blob([text], { type: 'application/octet-stream' })
-    const a = document.createElement('a')
-    const href = URL.createObjectURL(blob)
-    a.href = href
-    a.download = name
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    setTimeout(() => URL.revokeObjectURL(href), 2000)
-  }
-
-  function rememberSavedSource(name, handle, detached) {
-    openedSource = { name, handle: handle || null, detached: !!detached }
-    cfg.title = name
-    document.title = name
-    const titleEl = $('#pcb-title')
-    if (titleEl) titleEl.textContent = name
-  }
-
-  function currentSession() {
-    return cfg.session || new URLSearchParams(location.search).get('session') || ''
-  }
-
-  function currentProjectName() {
-    return (openedSource && openedSource.name) || cfg.title || 'project.hqpcbx'
-  }
-
-  function hqpcbxFileTypes() {
-    return [{ description: 'HQPCB', accept: { 'application/octet-stream': ['.hqpcbx'] } }]
-  }
-
-  /** 必须在点击当次同步调用，否则浏览器会丢掉用户手势。 */
-  function pickSaveTarget(suggested) {
-    if (typeof window.showSaveFilePicker !== 'function') return Promise.resolve({ missing: true })
-    try {
-      return window.showSaveFilePicker({
-        suggestedName: suggested,
-        types: hqpcbxFileTypes(),
-      }).then((handle) => ({ handle })).catch((error) => {
-        if (error && error.name === 'AbortError') return { cancelled: true }
-        return { missing: true }
-      })
-    } catch {
-      return Promise.resolve({ missing: true })
-    }
-  }
-
-  async function requestProjectText(session, exportOnly) {
-    const res = await fetch('/api/pcb/save', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json; charset=utf-8' },
-      body: JSON.stringify({ session, returnText: true, exportOnly: !!exportOnly }),
-    })
-    const body = await res.json().catch(() => null)
-    const text = body && typeof body.text === 'string' ? body.text : ''
-    return { res, body, text }
-  }
-
-  /** 只读或无法写回时，提示另存为给定的 .hqpcbx 名称。按钮点击才写文件。 */
-  function askSaveAs(message, suggested, text) {
-    pinStatus(message)
-    const box = $('#pcb-open-progress')
-    const label = box && box.querySelector('.open-progress-text')
-    const fill = box && box.querySelector('.open-progress-fill')
-    if (box) {
-      box.hidden = false
-      box.dataset.kind = 'fail'
-    }
-    if (fill) fill.style.width = '100%'
-    if (label) label.textContent = message
-    if (!box || !text) return
-    box.querySelectorAll('.open-saveas').forEach((node) => node.remove())
-    const button = document.createElement('button')
-    button.type = 'button'
-    button.className = 'open-saveas'
-    button.textContent = '另存为 ' + suggested
-    button.style.cssText = 'flex:0 0 auto;height:18px;padding:0 8px;font-size:11px;cursor:pointer'
-    button.addEventListener('click', async () => {
-      button.disabled = true
-      try {
-        if (typeof window.showSaveFilePicker === 'function') {
-          const handle = await window.showSaveFilePicker({
-            suggestedName: suggested,
-            types: [{ description: 'HQPCB', accept: { 'application/octet-stream': ['.hqpcbx'] } }],
-          })
-          await writeProjectFile(handle, text)
-          rememberSavedSource(handle.name || suggested, handle, true)
-          pinStatus('已另存为 ' + (handle.name || suggested))
-          if (label) label.textContent = '已另存为 ' + (handle.name || suggested)
-          button.remove()
-          return
-        }
-      } catch (error) {
-        if (error && error.name === 'AbortError') {
-          button.disabled = false
-          return
-        }
-      }
-      downloadHqpcbx(suggested, text)
-      pinStatus('已另存为 ' + suggested)
-      if (label) label.textContent = '已另存为 ' + suggested
-      button.remove()
-    })
-    box.appendChild(button)
-  }
-
-  /** 同一个文件框重复使用。每次新建 display:none 的 input，第二次选择经常不触发 change。 */
-  function chooseProjectFile() {
-    if (!projectFileInput) {
-      projectFileInput = document.createElement('input')
-      projectFileInput.type = 'file'
-      projectFileInput.accept = '.hqpcbx,.HQPCBX'
-      projectFileInput.tabIndex = -1
-      projectFileInput.setAttribute('aria-hidden', 'true')
-      projectFileInput.style.cssText = 'position:fixed;left:-1000px;top:0;width:32px;height:32px;opacity:0.01'
-      document.body.appendChild(projectFileInput)
-    }
-    const input = projectFileInput
-    return new Promise((resolve) => {
-      let settled = false
-      const finish = (file) => {
-        if (settled) return
-        settled = true
-        input.removeEventListener('change', onChange)
-        input.removeEventListener('cancel', onCancel)
-        resolve(file || null)
-      }
-      const onChange = () => {
-        const file = input.files && input.files[0]
-        input.value = ''
-        finish(file || null)
-      }
-      // cancel 有时会紧挨着 change 先到。延后一拍，避免把刚选中的文件丢掉。
-      const onCancel = () => setTimeout(() => finish(null), 0)
-      input.addEventListener('change', onChange)
-      input.addEventListener('cancel', onCancel)
-      input.value = ''
-      input.click()
-    })
-  }
-
-  async function bindSceneEvents() {
-    if (typeof requestReload?.close === 'function') {
-      try { requestReload.close() } catch { /* previous session */ }
-    }
-    if (!String(sceneUrl).startsWith('/api/pcb/scene')) return
-    const { connectSceneEvents } = await import('/sceneSync.js')
-    let patchFrame = 0
-    requestReload = connectSceneEvents(cfg.session || '', () => scene, (next) => {
-      view.ox += (next.bounds.min_x - scene.bounds.min_x) * view.scale
-      view.oy += (scene.bounds.max_y - next.bounds.max_y) * view.scale
-      if (selectionHits.length && ['vias', 'traces', 'pads', 'paths', 'texts', 'coppers', 'outlines']
-        .some((key) => next[key]?.length !== scene[key]?.length)) applySelection([], [])
-      lastPickStack = []
-      scene = next
-      if (!patchFrame) patchFrame = requestAnimationFrame(() => {
-        patchFrame = 0
-        ensureDefaultLayerOn(scene)
-        rn.invalidate()
-        panels.refresh()
-        jsPluginHost?.notifySelectionChanged?.()
-        displaySceneStatus()
-        paint()
-        if (mode === '3d') void rebuild3d()
-      })
-    }, reloadFromUrl, enterFrozenReadonly)
-  }
-
-  /** 文件 → 打开：选择 .hqpcbx，交给 /api/pcb/open 做完整性、建表、导入和 RTree。 */
-  function openHqpcbxFromMenu() {
-    if (choosingProject) return
-    choosingProject = true
-    const pending = pickProjectSource()
-    void (async () => {
-      try {
-        const picked = await pending
-        const file = picked && picked.file
-        if (!file) return
-        openedSource = { name: file.name, handle: picked.handle || null }
-        const sizeLabel = !file.size
-          ? ''
-          : file.size < 1048576
-            ? Math.max(1, Math.round(file.size / 1024)) + ' KB'
-            : (file.size / 1048576).toFixed(1) + ' MB'
-        await showOpenProgress(12, `正在读取 ${file.name}${sizeLabel ? '（' + sizeLabel + '）' : ''}…`)
-        const text = await file.text()
-        await showOpenProgress(36, `正在检查并导入 ${file.name}…`)
-        const res = await fetch('/api/pcb/open', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json; charset=utf-8' },
-          body: JSON.stringify({ name: file.name, text }),
-        })
-        const body = await res.json().catch(() => null)
-        const message = body && body.message ? String(body.message) : '打开工程文件失败。'
-        const detail = body && body.detail ? String(body.detail) : ''
-        if (!(body && body.ok && body.session && body.session.viewUrl)) {
-          await showOpenProgress(100, detail ? message + ' ' + detail : message, 'fail')
-          pinStatus(detail ? message + ' ' + detail : message)
-          return
-        }
-        const viewUrl = new URL(body.session.viewUrl, location.origin)
-        const session = viewUrl.searchParams.get('session') || ''
-        cfg.sceneUrl = '/api/pcb/scene?session=' + encodeURIComponent(session)
-        addLine.clear()
-        pluginCurrentLayerId = null
-        panels.state.currentLayerId = null
-        sessionClosed = false
-        cfg.session = session
-        readonly = body.session.readonly === true || viewUrl.searchParams.get('readonly') === '1'
-        cfg.readonly = readonly
-        if (roEl) {
-          roEl.style.display = readonly ? '' : 'none'
-          if (readonly) roEl.textContent = isEn ? 'Read-only' : '只读'
-        }
-        if (rulerBtn) rulerBtn.style.display = readonly ? 'none' : ''
-        cfg.title = file.name
-        sceneUrl = cfg.sceneUrl
-        window.__PCBVIEW__ = cfg
-        const titleEl = $('#pcb-title')
-        if (titleEl) titleEl.textContent = file.name
-        document.title = file.name
-        try { history.pushState(null, '', viewUrl.pathname + viewUrl.search) } catch { /* ignore */ }
-        if (typeof requestReload?.close === 'function') {
-          try { requestReload.close() } catch { /* previous session */ }
-        }
-        await showOpenProgress(68, `正在加载画面 ${file.name}…`)
-        const next = await loadNdjson(sceneUrl, (msg) => {
-          const s = String(msg || '')
-          if (s.startsWith('parse')) void showOpenProgress(90, `正在解析画面 ${file.name}…`)
-          else if (s.startsWith('recv')) void showOpenProgress(80, `正在接收画面 ${s.slice(5)}…`)
-        })
-        openNotice = message
-        await applyLoadedScene(next)
-        const rows = body.rowCount != null ? ` · ${body.rowCount} 行` : ''
-        const index = body.rtreeCount != null ? ` · 索引 ${body.rtreeCount}` : ''
-        await showOpenProgress(100, message + rows + index, 'ok')
-        pinStatus(message + rows + index)
-        await bindSceneEvents()
-      } catch {
-        await showOpenProgress(100, '打开工程文件失败。', 'fail')
-        pinStatus('打开工程文件失败。')
-      } finally {
-        choosingProject = false
-      }
-    })()
-  }
-
-  /** 文件 → 另存为：把当前工程写到用户选定的另一个 .hqpcbx，不改源文件。 */
-  function saveAsHqpcbxFromMenu() {
-    const session = currentSession()
-    if (!session) {
-      pinStatus('没有打开的工程，不能另存为。')
-      return
-    }
-    const suggested = suggestedSaveName(currentProjectName())
-    const pending = pickSaveTarget(suggested)
-    void (async () => {
-      try {
-        const picked = await pending
-        if (picked && picked.cancelled) return
-        await showOpenProgress(40, '正在另存为…')
-        const { text } = await requestProjectText(session, true)
-        if (!text.includes('file:finish')) {
-          await showOpenProgress(100, '另存为失败。', 'fail')
-          pinStatus('另存为失败。')
-          return
-        }
-        const handle = picked && picked.handle
-        const name = (handle && handle.name) || suggested
-        if (handle) {
-          await writeProjectFile(handle, text)
-          rememberSavedSource(name, handle, true)
-        } else {
-          downloadHqpcbx(name, text)
-        }
-        await showOpenProgress(100, '已另存为 ' + name, 'ok')
-        pinStatus('已另存为 ' + name)
-      } catch (error) {
-        if (error && error.name === 'AbortError') return
-        await showOpenProgress(100, '另存为失败。', 'fail')
-        pinStatus('另存为失败。')
-      }
-    })()
-  }
-
-  /** 文件 → 保存：写回打开时的同一 .hqpcbx。只读则提示另存为给定名称。 */
-  function saveHqpcbxFromMenu() {
-    const session = currentSession()
-    if (!session) {
-      pinStatus('没有打开的工程，不能保存。')
-      return
-    }
-    void (async () => {
-      try {
-        const detached = !!(openedSource && openedSource.detached && openedSource.handle)
-        await showOpenProgress(40, '正在保存…')
-        if (detached) {
-          const { text } = await requestProjectText(session, true)
-          if (!text.includes('file:finish')) {
-            await showOpenProgress(100, '保存失败。', 'fail')
-            pinStatus('保存失败。')
-            return
-          }
-          try {
-            await writeProjectFile(openedSource.handle, text)
-            await showOpenProgress(100, '已保存 ' + openedSource.name, 'ok')
-            pinStatus('已保存 ' + openedSource.name)
-          } catch (error) {
-            if (error && error.name === 'AbortError') return
-            askSaveAs(readonlySaveMessage(openedSource.name), suggestedSaveName(openedSource.name), text)
-          }
-          return
-        }
-        const { res, body, text } = await requestProjectText(session, false)
-        const sourceName = currentProjectName()
-        if (body && body.readonly) {
-          askSaveAs(
-            body.message || readonlySaveMessage(sourceName),
-            body.suggestedName || suggestedSaveName(sourceName),
-            body.text || '',
-          )
-          return
-        }
-        if (!res.ok || !body || body.ok === false) {
-          const message = (body && (body.message || body.error)) || '保存失败。'
-          await showOpenProgress(100, message, 'fail')
-          pinStatus(message)
-          return
-        }
-        if (!text.includes('file:finish')) {
-          await showOpenProgress(100, '保存失败。', 'fail')
-          pinStatus('保存失败。')
-          return
-        }
-        if (openedSource && openedSource.handle) {
-          try {
-            await writeProjectFile(openedSource.handle, text)
-            await showOpenProgress(100, '已保存 ' + sourceName, 'ok')
-            pinStatus('已保存 ' + sourceName)
-            return
-          } catch (error) {
-            if (error && error.name === 'AbortError') return
-            askSaveAs(readonlySaveMessage(sourceName), suggestedSaveName(sourceName), text)
-            return
-          }
-        }
-        if (openedSource && !openedSource.handle) {
-          askSaveAs(
-            `不能写回源文件。可以另存为 ${suggestedSaveName(sourceName)}。`,
-            suggestedSaveName(sourceName),
-            text,
-          )
-          return
-        }
-        const savedPath = body.saved && body.saved.path ? String(body.saved.path) : sourceName
-        const savedName = savedPath.split(/[/\\]/).pop() || sourceName
-        await showOpenProgress(100, '已保存 ' + savedName, 'ok')
-        pinStatus('已保存 ' + savedName)
-      } catch {
-        await showOpenProgress(100, '保存失败。', 'fail')
-        pinStatus('保存失败。')
-      }
-    })()
-  }
-
   function runMenuAction(action) {
-    if (action === 'open-hqpcbx') return void openHqpcbxFromMenu()
-    if (action === 'save-hqpcbx') return void saveHqpcbxFromMenu()
-    if (action === 'save-as-hqpcbx') return void saveAsHqpcbxFromMenu()
     if (action === 'reload') return void requestReload()
     if (action === 'exit') {
       try {
@@ -2314,18 +1672,6 @@ async function main() {
     if (action === 'export-gerber') return void exportGerberZip()
     if (action === 'setup-layer-stack') return void openLayerStack()
     if (action === 'setup-constraints') return void openConstraints()
-    if (action === 'copper-repour') return void openCopperRepour()
-    if (action === 'copper-create') return void startCopperCreate()
-    if (action === 'add-line') {
-      if (copperDraft) return setStatus(lang === 'en' ? 'Finish or cancel the copper outline first' : '请先完成或取消铜区绘制')
-      if (mode !== '2d') setMode('2d')
-      if (rulerActive || pluginHost?.isRulerActive?.()) {
-        pluginHost?.stopRuler?.()
-        rulerActive = false
-        rulerBtn?.classList.remove('active')
-      }
-      return addLine.start()
-    }
     if (action === 'view-3d') return setMode(mode === '3d' ? '2d' : '3d')
     if (action === 'flip-view') {
       viewMirror = !viewMirror
@@ -2438,17 +1784,6 @@ async function main() {
       mount.innerHTML = ''
       jsPluginHost = createWebJsPluginHost({
         panelMount: mount,
-        commandMount: pluginPanel,
-        onOpenCommandPanel: () => {
-          if (rulerActive || pluginHost?.isRulerActive?.()) {
-            pluginHost?.stopRuler?.()
-            rulerActive = false
-            rulerBtn?.classList.remove('active')
-          }
-          if (bodyEl?.classList.contains('right-collapsed')) $('#btn-drawer-right')?.click()
-          setRightDockTab('command')
-        },
-        onCloseCommandPanel: () => setRightDockTab('property'),
         propertyMount: propMount,
         browserMount,
         showContextMenu: showPluginContextMenu,
@@ -2486,7 +1821,6 @@ async function main() {
           schedulePaint()
         },
         onCurrentLayer: (id) => {
-          pluginCurrentLayerId = id
           setStatus((lang === 'en' ? 'Current layer: ' : '当前层: ') + id)
         },
         onStatus: setStatus,
@@ -2581,8 +1915,6 @@ async function main() {
     }
   }
 
-  let openNotice = new URLSearchParams(location.search).get('openNotice') || ''
-
   function displaySceneStatus() {
     const st = scene.stats || {}
     const stepN = (scene.components || []).filter((c) => c.has_step).length
@@ -2653,11 +1985,6 @@ async function main() {
     panels.refresh()
     jsPluginHost?.notifySelectionChanged?.()
     schedulePaint()
-    if (openNotice) {
-      const notice = openNotice
-      openNotice = ''
-      setStatus(notice)
-    }
   }
 
   async function reloadFromUrl() {

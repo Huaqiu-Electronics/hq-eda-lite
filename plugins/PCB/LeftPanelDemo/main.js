@@ -891,14 +891,7 @@ function setViewGray(gray) {
     console.log("[LeftPanelDemo] executeCmdlet unavailable for setViewGray");
     return Promise.resolve(1);
   }
-  var on = !!gray;
-  // 同步写壳配置，避免仅依赖插件闭包时 paint 读不到灰度。
-  try {
-    if (typeof window !== "undefined") {
-      window.__PCBVIEW__ = Object.assign({}, window.__PCBVIEW__ || {}, { viewGray: on });
-    }
-  } catch (_e) {}
-  return rt.executeCmdlet("layer_schema.view_gray " + (on ? "1" : "0"));
+  return rt.executeCmdlet("layer_schema.view_gray " + (gray ? "1" : "0"));
 }
 
 function reloadViewOptionsFromQuery(runtime) {

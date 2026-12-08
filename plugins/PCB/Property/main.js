@@ -9,6 +9,7 @@ const DBU_PER_MM = 1000000;
 const NODE_TABLE_SHIFT = 281474976710656;
 
 const TOPIC_LANGUAGE_APPLY = "pcb.ctrl.config.language.apply";
+const TOPIC_LENGTH_DISPLAY_APPLY = "pcb.ctrl.config.length_display.apply";
 const TOPIC_THEME_APPLY = "pcb.ctrl.config.theme.apply";
 const TOPIC_WS_REBIND = "ctrl.mainWindowWorkspaceRebind";
 const TOPIC_WS_REBIND_ALT = "mainWindowWorkspaceRebind";
@@ -33,6 +34,7 @@ let gPropertyOpenPending = false;
 /** 显式 property select/snap 请求的页签；延迟创建期间也保留，普通打开不强制改页签。 */
 let gPropertyOpenTab = "";
 let gPropertyEditTarget = null;
+let gPropertyLengthDisplay = null;
 
 
 
@@ -41,6 +43,11 @@ function subscribePropertySelectionState(runtime) {
     return;
   }
   gPropertySelectionSubscribed = true;
+  if (typeof runtime.subscribeControlEvent === "function") {
+    runtime.subscribeControlEvent(TOPIC_LENGTH_DISPLAY_APPLY, function () {
+      schedulePropertySelectionSync(runtime);
+    });
+  }
   runtime.subscribeDataEvent("pcb.data.selection.changed", function () {
     schedulePropertySelectionSync(runtime);
   });
@@ -122,6 +129,13 @@ function releasePropertyUi() {
 }
 
 function loadPropertySelection(runtime, payloadJson) {
+  // 每次重建属性行时从宿主取得同一份单位、精度和换算倍率。
+  if (runtime && typeof runtime.getUnitPreferencesSnapshot === "function") {
+    const snapshot = runtime.getUnitPreferencesSnapshot();
+    if (snapshot && Number(snapshot.lengthUnitsPerMm) > 0 && Number.isInteger(snapshot.lengthDecimal)) {
+      gPropertyLengthDisplay = snapshot;
+    }
+  }
   const serial = ++gPropertySelectionLoadSerial;
   let payload = {};
   try {
@@ -150,7 +164,11 @@ function loadPropertySelection(runtime, payloadJson) {
     return;
   }
 
-  const selection = toArray(payload.selection).filter(function (ref) {
+  const actionName = gPropertyContainer && gPropertyContainer.data
+    ? String(gPropertyContainer.data.actionName || "") : "";
+  const showDetails = !actionName || actionName === "idle" ||
+    actionName === "BoardIdleAction" || actionName === "IdleAction";
+  const selection = (showDetails ? toArray(payload.selection) : []).filter(function (ref) {
     return ref && typeof ref === "object";
   });
   if (!selection.length) {
@@ -493,9 +511,9 @@ function showFootprintLeaf(leaf) {
     rows.push(propertyRow(propertyT(label), value == null ? "" : String(value), key, label));
   }
   function dimension(label, key) {
-    add(label, leaf[key] == null ? "" : componentFixedText(leaf[key], 3), key);
+    add(label, leaf[key] == null ? "" : propertyLengthMm(leaf[key], 3), key);
   }
-  add("Coordinate", componentFixedText(leaf.x, 3) + "," + componentFixedText(leaf.y, 3), "coordinate");
+  add("Coordinate", propertyLengthMm(leaf.x, 3) + "," + propertyLengthMm(leaf.y, 3), "coordinate");
   add("Layer", leaf.layer, "layer");
   if (leaf.label === "Pad") add("Net", leaf.net_name, "net");
   if (leaf.label === "SlotDrill") {
@@ -616,7 +634,10 @@ function loadDirectPropertyTable(runtime, serial, kindInfo, rowId, sourceRows, r
 }
 
 function queryDirectPropertyTable(runtime, kindInfo, keyColumn, rowId) {
-  return runtime.query(directPropertySql(kindInfo, keyColumn, rowId)).then(
+  if (kindInfo.table === "copper_pour") {
+    return queryCopperPropertyTable(runtime, [rowId]);
+  }
+  const query = runtime.query(directPropertySql(kindInfo, keyColumn, rowId)).then(
     function (dataset) {
       if (firstDatasetObject(dataset) || !kindInfo.fallbackKeyColumn) {
         return dataset;
@@ -630,6 +651,9 @@ function queryDirectPropertyTable(runtime, kindInfo, keyColumn, rowId) {
       return runtime.query(directPropertySql(kindInfo, kindInfo.fallbackKeyColumn, rowId));
     }
   );
+  return kindInfo.table === "via" ? query.then(function (dataset) {
+    return withViaPropertyDetails(runtime, dataset);
+  }) : query;
 }
 
 function queryDirectPropertyTableIn(runtime, kindInfo, keyColumn, rowIds) {
@@ -637,10 +661,13 @@ function queryDirectPropertyTableIn(runtime, kindInfo, keyColumn, rowIds) {
   if (!ids.length) {
     return Promise.resolve({ ok: true, columns: [], rows: [] });
   }
+  if (kindInfo.table === "copper_pour") {
+    return queryCopperPropertyTable(runtime, ids);
+  }
   if (ids.length === 1) {
     return queryDirectPropertyTable(runtime, kindInfo, keyColumn, ids[0]);
   }
-  return runtime.query(directPropertySqlIn(kindInfo, keyColumn, ids)).then(
+  const query = runtime.query(directPropertySqlIn(kindInfo, keyColumn, ids)).then(
     function (dataset) {
       if (datasetObjects(dataset).length || !kindInfo.fallbackKeyColumn) {
         return dataset;
@@ -654,6 +681,102 @@ function queryDirectPropertyTableIn(runtime, kindInfo, keyColumn, rowIds) {
       return runtime.query(directPropertySqlIn(kindInfo, kindInfo.fallbackKeyColumn, ids));
     }
   );
+  return kindInfo.table === "via" ? query.then(function (dataset) {
+    return withViaPropertyDetails(runtime, dataset);
+  }) : query;
+}
+
+function withViaPropertyDetails(runtime, dataset) {
+  const columns = toArray(dataset && dataset.columns);
+  const endLayer = columns.indexOf("end_layer_row_id");
+  const idColumn = columns.indexOf("id");
+  const vias = datasetObjects(dataset);
+  if (endLayer < 0 || idColumn < 0 || !vias.length) {
+    return dataset;
+  }
+  const ids = [...new Set(vias.map(function (via) { return normalizedRowId(via.id); }).filter(Boolean))];
+  if (!ids.length) return dataset;
+  // 过孔表已有起止层 ID，层面板的运行时表提供当前工程的实际层名。
+  const layerQuery = runtime.query("select layer_type, title from runtime.layer_schema_layers").catch(function () { return null; });
+  // 属性虚拟表的 flags 是占位值，锁定状态按选中的过孔实体读取。
+  const lockQuery = runtime.query("select id, is_locked from pcb.via where id in (" + ids.join(",") + ")")
+    .catch(function () { return null; });
+  return Promise.all([layerQuery, lockQuery]).then(function (details) {
+    const names = new Map();
+    datasetObjects(details[0]).forEach(function (layer) {
+      names.set(String(layer.layer_type), layer.title);
+    });
+    const locks = datasetObjectsByKey(details[1], "id");
+    return Object.assign({}, dataset, {
+      columns: columns.concat("end_layer_name", "is_locked"),
+      rows: toArray(dataset.rows).map(function (row) {
+        const values = toArray(row);
+        const via = locks[normalizedRowId(values[idColumn])];
+        return values.concat(names.get(String(values[endLayer])) || "", via ? via.is_locked : null);
+      }),
+    });
+  });
+}
+
+function queryCopperPropertyTable(runtime, rowIds) {
+  const ids = [...new Set(rowIds.map(normalizedRowId).filter(Boolean))];
+  if (!ids.length) {
+    return Promise.resolve({ ok: true, columns: [], rows: [] });
+  }
+  const regionIds = ids.filter(function (id) { return encodedNodeTableId(id) === 24; });
+  const queryOwners = regionIds.length ? runtime.query(
+    "select r.id as row_id, g.pour_id from pcb.copper_pour_region r " +
+    "inner join pcb.copper_pour_geometry g on g.id = r.geometry_id " +
+    "where r.id in (" + regionIds.join(",") + ")"
+  ) : Promise.resolve({ ok: true, columns: [], rows: [] });
+  return queryOwners.then(function (regions) {
+    if (!regions || !regions.ok) return regions;
+    const owners = datasetObjectsByKey(regions, "row_id");
+    const pourIds = ids.map(function (id) {
+      if (encodedNodeTableId(id) !== 24) return id;
+      // 旧版铜区没有几何外键时，区域与主铜皮使用相同的局部 ID。
+      return normalizedRowId(owners[id] && owners[id].pour_id) || String(Number(id) - 3 * NODE_TABLE_SHIFT);
+    });
+    // 旧工程的派生岛可能仍使用铜皮表主键，按 zone_row_id 取回主铜皮。
+    return runtime.query(
+      "select p.id as picked_id, base.* from pcb.copper_pour p inner join pcb.copper_pour base " +
+      "on base.id = case when p.island_index > 0 then p.zone_row_id else p.id end " +
+      "where p.id in (" + [...new Set(pourIds)].join(",") + ")"
+    ).then(function (pours) {
+      return copperPropertyDataset(runtime, pours, pourIds, ids);
+    });
+  });
+}
+
+function copperPropertyDataset(runtime, pours, pourIds, selectionIds) {
+  if (!pours || !pours.ok) return pours;
+  const poursByPickedId = datasetObjectsByKey(pours, "picked_id");
+  const foundIds = [...new Set(datasetObjects(pours).map(function (pour) {
+    return normalizedRowId(pour.id);
+  }).filter(Boolean))];
+  if (!foundIds.length) {
+    return { ok: true, columns: [], rows: [] };
+  }
+  // 使用属性虚拟表的层别名和网络名称，几何与热焊盘参数仍取主铜皮记录。
+  return runtime.query(
+    "select row_id, layer_name, net_name from runtime.property_region where row_id in (" + foundIds.join(",") + ")"
+  ).then(function (names) {
+    if (!names || !names.ok) return names;
+    const namesById = datasetObjectsByKey(names, "row_id");
+    const pourColumns = toArray(pours.columns);
+    const columns = ["row_id", "layer_name", "net_name"].concat(pourColumns);
+    const rows = [];
+    pourIds.forEach(function (pourId, index) {
+      const pour = poursByPickedId[pourId];
+      if (pour) {
+        const labels = namesById[normalizedRowId(pour.id)] || {};
+        rows.push([selectionIds[index], labels.layer_name || "", labels.net_name || ""].concat(
+          pourColumns.map(function (column) { return pour[column]; })
+        ));
+      }
+    });
+    return { ok: true, columns: columns, rows: rows };
+  });
 }
 
 function directPropertySql(kindInfo, keyColumn, rowId) {
@@ -715,11 +838,13 @@ function encodedNodeTableInfo(rowId) {
     2: { label: "Padstack Definition", table: "padstack_def", keyColumn: "id", directTable: true },
     3: { label: "Symbol Pin Definition", table: "symbol_pin_def", keyColumn: "id", directTable: true },
     4: { label: "Drill hole", table: "drill_hole", keyColumn: "id", directTable: true, skipIdentity: true },
-    6: { label: "Copper", table: "area_figure", keyColumn: "id", directTable: true },
+    6: { label: "Area Figure", table: "area_figure", keyColumn: "id", directTable: true },
     7: { label: "Text", table: "text_object", keyColumn: "row_id", directTable: true, skipIdentity: true },
     8: { label: "GraphicPath", table: "graphic_path", keyColumn: "id", directTable: true },
     10: { label: "Component", table: "component", keyColumn: "row_id", directTable: true, skipIdentity: true },
     11: { label: "Pin", table: "component_pin", directTable: true },
+    21: { label: "Copper", table: "copper_pour", keyColumn: "row_id", directTable: true, skipIdentity: true },
+    24: { label: "Copper", table: "copper_pour", keyColumn: "row_id", directTable: true, skipIdentity: true },
     27: { label: "Rats", table: "rat", keyColumn: "id", directTable: true, skipIdentity: true },
     28: { label: "Track", table: "trace_path", keyColumn: "row_id", directTable: true, skipIdentity: true },
     31: { label: "Track Segment", v4Label: "Track", table: "trace_segment", keyColumn: "id", directTable: true },
@@ -760,7 +885,8 @@ function propertySummaryTypeLabel(info) {
 function propertyDisplayInfo(kindInfo, typed) {
   const info = Object.assign({}, kindInfo || {});
   if (info.table === "area_figure") {
-    info.label = isTeardropAreaFigure(typed) ? "Teardrop" : "Copper";
+    info.label = isSilkscreenAreaFigure(typed) ? "Silkscreen" :
+      (isTeardropAreaFigure(typed) ? "Teardrop" : "Copper");
   } else if (info.table === "region" && isCopperRegion(typed)) {
     info.label = "Copper";
   } else if (info.table === "text_object" && isComponentSymbolText(typed)) {
@@ -771,6 +897,13 @@ function propertyDisplayInfo(kindInfo, typed) {
     info.skipIdentity = true;
   } else if (info.table === "drill_hole") {
     info.label = isSlotDrillHole(typed) ? "Slot hole" : "Drill hole";
+  } else if (info.table === "via") {
+    info.skipIdentity = true;
+    if (!["is_blind_buried", "is_mechanical", "is_test_point"].some(function (field) {
+      return truthyValue(fieldValue(typed, field));
+    })) {
+      info.label = "ThroughVia";
+    }
   }
   return info;
 }
@@ -888,6 +1021,11 @@ function markLineFigureEditableRows(rows) {
     const key = String(row && row.attrKey || "");
     row.__editableFields = editable[key] ? ["value"] : [];
     if (editable[key]) {
+      if (key === "line_width_mm" && gPropertyLengthDisplay) {
+        // 编辑保留该行生成时的倍率，提交时先还原毫米再进原有命令。
+        row.lengthUnitsPerMm = gPropertyLengthDisplay.lengthUnitsPerMm;
+        row.lengthUnit = gPropertyLengthDisplay.lengthUnit;
+      }
       row.originalValue = row.value;
     }
   });
@@ -898,7 +1036,10 @@ function appendV4Identity(rows, used, kindInfo, catalog, typed) {
     return;
   }
   appendV4Row(rows, used, "General", "Type", kindInfo.v4Label || kindInfo.label, "kind");
-  appendV4Row(rows, used, "General", "Layer", firstExistingValue(typed, ["layer_name", "layer_row_id", "layer_id"], firstExistingValue(catalog, ["layer_row_id"])), "layer");
+  // Pin / Via 的 Layer 由各自的起止端点生成，避免再显示单一的目录层。
+  if (kindInfo.table !== "component_pin" && kindInfo.table !== "via") {
+    appendV4Row(rows, used, "General", "Layer", firstExistingValue(typed, ["layer_name", "layer_row_id", "layer_id"], firstExistingValue(catalog, ["layer_row_id"])), "layer");
+  }
   if (kindInfo.table === "component_pin" || kindInfo.table === "component_pin_detail") {
     // Pin 虚拟表把当前网络名称放在 source_net_name，未连网时保留空值。
     const netName = firstExistingValue(typed, ["source_net_name", "net_name"], "");
@@ -965,8 +1106,8 @@ function appendV4ObjectRows(rows, used, kindInfo, typed) {
     appendV4Row(rows, used, "", "Type", componentPinTypeText(typed), "padstack_object_type");
     appendV4Row(rows, used, "", "definitionKey", fieldValue(typed, "padstack_definition_key"), "padstack_definition_key");
     appendV4Row(rows, used, "", "definitionName", componentPinDefinitionNameText(typed), "definitionName");
-    appendV4RawRow(rows, "m_x", componentFixedText(componentPinCoordinateNumber(typed, "x"), 4));
-    appendV4RawRow(rows, "m_y", componentFixedText(componentPinCoordinateNumber(typed, "y"), 4));
+    appendV4RawRow(rows, "m_x", propertyLengthMm(componentPinCoordinateNumber(typed, "x"), 4));
+    appendV4RawRow(rows, "m_y", propertyLengthMm(componentPinCoordinateNumber(typed, "y"), 4));
     appendV4Row(rows, used, "", "Layer", componentPinLayerText(typed), "layer");
     appendV4RawRow(rows, "Angle", componentFixedText(componentPinAngleNumber(typed), 4));
     return true;
@@ -997,7 +1138,9 @@ function appendV4ObjectRows(rows, used, kindInfo, typed) {
     appendV4DimensionRows(rows, used, typed);
     return true;
   case "area_figure":
-    if (isTeardropAreaFigure(typed)) {
+    if (isSilkscreenAreaFigure(typed)) {
+      appendV4SilkscreenAreaRows(rows, used, typed);
+    } else if (isTeardropAreaFigure(typed)) {
       appendV4TeardropRows(rows, used, typed);
     } else {
       appendV4AreaRows(rows, used, typed);
@@ -1018,6 +1161,9 @@ function appendV4ObjectRows(rows, used, kindInfo, typed) {
     appendV4Row(rows, used, "Style", "Stroke Color", fieldValue(typed, "stroke_color"), "stroke_color");
     appendV4Row(rows, used, "Style", "Fill Color", fieldValue(typed, "fill_color"), "fill_color");
     appendV4Row(rows, used, "Graphic", "Filled", fieldValue(typed, "filled"), "filled");
+    return true;
+  case "copper_pour":
+    appendV4CopperRows(rows, typed);
     return true;
   case "region":
     if (isCopperRegion(typed)) {
@@ -1081,15 +1227,15 @@ function appendV4ObjectRows(rows, used, kindInfo, typed) {
     return true;
   case "drill_hole":
     appendV4RawRow(rows, "Coordinate", drillCoordinateText(typed));
-    appendV4RawRow(rows, "Coordinate X", componentFixedText(fieldValue(typed, "center_x_mm"), 4));
-    appendV4RawRow(rows, "Coordinate Y", componentFixedText(fieldValue(typed, "center_y_mm"), 4));
+    appendV4RawRow(rows, "Coordinate X", propertyLengthMm(fieldValue(typed, "center_x_mm"), 4));
+    appendV4RawRow(rows, "Coordinate Y", propertyLengthMm(fieldValue(typed, "center_y_mm"), 4));
     appendV4Row(rows, used, "", "Layer", firstExistingValue(typed, ["layer_name", "padstack_drill_layer_name"], "FP Hole"), "layer_name");
     if (isSlotDrillHole(typed)) {
-      appendV4RawRow(rows, "Width", componentFixedText(drillSlotDimension(typed, "width"), 4));
-      appendV4RawRow(rows, "Height", componentFixedText(drillSlotDimension(typed, "height"), 4));
+      appendV4RawRow(rows, "Width", propertyLengthMm(drillSlotDimension(typed, "width"), 4));
+      appendV4RawRow(rows, "Height", propertyLengthMm(drillSlotDimension(typed, "height"), 4));
       appendV4RawRow(rows, "Angle", componentFixedText(fieldValue(typed, "param_rotation_deg"), 4));
     } else {
-      appendV4RawRow(rows, "Radius", componentFixedText(fieldValue(typed, "radius_mm"), 4));
+      appendV4RawRow(rows, "Radius", propertyLengthMm(fieldValue(typed, "radius_mm"), 4));
     }
     return true;
   case "padstack_def":
@@ -1140,8 +1286,8 @@ function appendV4TrackSegmentRows(rows, used, typed) {
 }
 
 function appendV4LineRows(rows, used, typed) {
-  const x = componentFixedText(fieldValue(typed, "origin_x_mm"), 4);
-  const y = componentFixedText(fieldValue(typed, "origin_y_mm"), 4);
+  const x = propertyLengthMm(fieldValue(typed, "origin_x_mm"), 4);
+  const y = propertyLengthMm(fieldValue(typed, "origin_y_mm"), 4);
   appendV4RawRow(rows, "Coordinate", x + "," + y);
   appendV4RawRow(rows, "Coordinate X", x);
   appendV4RawRow(rows, "Coordinate Y", y);
@@ -1152,25 +1298,21 @@ function appendV4LineRows(rows, used, typed) {
 
 function appendV4ViaRows(rows, used, typed) {
   appendV4RawRow(rows, "Coordinate", viaCoordinateText(typed));
-  // V5 via SQLite has no per-direction enable fields; keep the V4 rows as compatibility placeholders.
-  appendV4RawRow(rows, "Direction selection", "North|Northeast|East|SouthEast|South|SouthEast|West|NorthWest");
-  ["North", "Northeast", "East", "SouthEast", "South", "SouthEast", "West", "NorthWest"].forEach(function (label) {
-    appendV4RawRow(rows, label, "True");
-  });
+  const locked = fieldValue(typed, "is_locked");
+  appendV4RawRow(rows, "Locked", locked == null || locked === "" ? "" : truthyValue(locked) ? "True" : "False");
   appendV4RawRow(rows, "Mechanical", truthyValue(fieldValue(typed, "is_mechanical")) ? "True" : "False");
-  appendV4Row(rows, used, "", "Net", firstExistingValue(typed, ["net_name", "net_row_id", "net_id"]), "net");
-  appendV4Row(rows, used, "", "Padstack Name", firstExistingValue(typed, ["padstack_name", "via_name", "definition_row_id"]), "padstack_name");
-  // Standalone V5 via rows are not component pins, so pin/refdes/thermal-connection are not stored on via.
-  appendV4RawRow(rows, "Pin Number", "");
-  appendV4RawRow(rows, "Ref-Des", "");
+  appendV4RawRow(rows, "Net", firstExistingValue(typed, ["net_name"], ""));
+  appendV4RawRow(rows, "Padstack Name", firstExistingValue(typed, ["padstack_name", "via_name"], ""));
   appendV4RawRow(rows, "TestPoint", truthyValue(fieldValue(typed, "is_test_point")) ? "True" : "False");
   appendV4RawRow(rows, "Thermal connection", "");
-  appendV4Row(rows, used, "", "definitionKey", fieldValue(typed, "definition_key"), "definition_key");
-  appendV4Row(rows, used, "", "definitionName", fieldValue(typed, "definition_name"), "definition_name");
-  appendV4RawRow(rows, "m_x", componentFixedText(viaCoordinateNumber(typed, "center_x"), 4));
-  appendV4RawRow(rows, "m_y", componentFixedText(viaCoordinateNumber(typed, "center_y"), 4));
-  appendV4Row(rows, used, "", "Layer", firstExistingValue(typed, ["layer_name", "layer_row_id"]), "layer");
+  appendV4RawRow(rows, "m_x", propertyLengthMm(viaCoordinateNumber(typed, "center_x"), 4));
+  appendV4RawRow(rows, "m_y", propertyLengthMm(viaCoordinateNumber(typed, "center_y"), 4));
   appendV4RawRow(rows, "Angle", componentFixedText(firstExistingValue(typed, ["rotation_degrees", "rotation_deg"], 0), 4));
+  const fromId = firstExistingValue(typed, ["start_layer_row_id", "layer_row_id"]);
+  const toId = fieldValue(typed, "end_layer_row_id");
+  appendV4Row(rows, used, "", "Layer", propertyLayerSpanText(
+    fromId, toId, fieldValue(typed, "layer_name"), fieldValue(typed, "end_layer_name")
+  ), "layer");
 }
 
 function appendV4RatRows(rows, used, typed) {
@@ -1179,10 +1321,10 @@ function appendV4RatRows(rows, used, typed) {
 
 function appendV4TextRows(rows, used, typed) {
   appendV4RawRow(rows, "Coordinate", textCoordinateText(typed));
-  appendV4RawRow(rows, "Coordinate X", componentFixedText(componentCoordinateNumber(fieldValue(typed, "anchor_x"), "anchor_x"), 3));
-  appendV4RawRow(rows, "Coordinate Y", componentFixedText(componentCoordinateNumber(fieldValue(typed, "anchor_y"), "anchor_y"), 3));
-  appendV4RawRow(rows, "Font Size", componentFixedText(textHeightMm(typed), 3));
-  appendV4RawRow(rows, "Font Space", componentFixedText(textFontSpaceMm(typed), 3));
+  appendV4RawRow(rows, "Coordinate X", propertyLengthMm(componentCoordinateNumber(fieldValue(typed, "anchor_x"), "anchor_x"), 3));
+  appendV4RawRow(rows, "Coordinate Y", propertyLengthMm(componentCoordinateNumber(fieldValue(typed, "anchor_y"), "anchor_y"), 3));
+  appendV4RawRow(rows, "Font Size", propertyLengthMm(textHeightMm(typed), 3));
+  appendV4RawRow(rows, "Font Space", propertyLengthMm(textFontSpaceMm(typed), 3));
   appendV4Row(rows, used, "", "Layer", textLayerText(typed), "layer");
   appendV4RawRow(rows, "Locked", objectLockedText(typed));
   appendV4Row(rows, used, "", "Text", fieldValue(typed, "text"), "text");
@@ -1192,8 +1334,8 @@ function appendV4DimensionRows(rows, used, typed) {
   appendV4Row(rows, used, "", "Layer", firstExistingValue(typed, ["layer_name", "layer_row_id"]), "layer");
   appendV4RawRow(rows, "Locked", objectLockedText(typed));
   appendV4Row(rows, used, "", "Text", fieldValue(typed, "label"), "label");
-  appendV4RawRow(rows, "Font Size", componentFixedText(textHeightMm(typed), 3));
-  appendV4RawRow(rows, "Font Space", componentFixedText(textFontSpaceMm(typed), 3));
+  appendV4RawRow(rows, "Font Size", propertyLengthMm(textHeightMm(typed), 3));
+  appendV4RawRow(rows, "Font Space", propertyLengthMm(textFontSpaceMm(typed), 3));
 }
 
 function appendV4SilkscreenRows(rows, used, typed) {
@@ -1202,7 +1344,7 @@ function appendV4SilkscreenRows(rows, used, typed) {
   appendV4RawRow(rows, "Negative", "Positive");
   appendV4RawRow(rows, "Ref-Des", firstExistingValue(typed, ["owner_reference", "text"], ""));
   appendV4RawRow(rows, "angle", componentFixedText(fieldValue(typed, "rotation_degrees"), 4));
-  appendV4RawRow(rows, "font", componentFixedText(textHeightMm(typed), 4));
+  appendV4RawRow(rows, "font", propertyLengthMm(textHeightMm(typed), 4));
   appendV4RawRow(rows, "mirror", textMirrorText(typed));
   appendV4RawRow(rows, "type", "RefDes silk");
 }
@@ -1214,8 +1356,50 @@ function appendV4TeardropRows(rows, used, typed) {
   appendV4RawRow(rows, "Teardrop angle", componentFixedText(fieldValue(typed, "rotation_deg"), 4));
 }
 
+/** @brief 显示独立丝印面和器件丝印面共用的 AreaFigure 字段。 */
+function appendV4SilkscreenAreaRows(rows, used, typed) {
+  appendV4RawRow(rows, "Coordinate", areaCoordinateText(typed));
+  appendV4Row(rows, used, "", "Layer", firstExistingValue(typed, ["layer_name", "layer_id"]), "layer");
+  appendV4RawRow(rows, "Filled", truthyValue(fieldValue(typed, "is_filled")) ? "True" : "False");
+  appendV4RawRow(rows, "Locked", truthyValue(fieldValue(typed, "is_locked")) ? "True" : "False");
+}
+
+function appendV4CopperRows(rows, typed) {
+  const root = parseJsonObject(fieldValue(typed, "raw_geom_json")) || {};
+  const intent = parseJsonObject(root.geometry_intent) || {};
+  const center = parseJsonObject(intent.center);
+  const options = parseJsonObject(root.fill_options_json) || {};
+  const bounds = ["min_x", "min_y", "max_x", "max_y"].map(function (field) {
+    const value = fieldValue(typed, field);
+    return value == null || value === "" ? NaN : Number(value);
+  });
+  // 多边形没有参数化锚点，用主铜皮包围框的中心显示坐标。
+  const point = center ? [Number(center.x), Number(center.y)] :
+    [(bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2];
+  const coordinate = point.every(Number.isFinite)
+    ? point.map(function (value) { return propertyLengthMm(value / DBU_PER_MM, 3); }).join(",")
+    : "";
+
+  appendV4RawRow(rows, "Area", "");
+  appendV4RawRow(rows, "Coordinate", coordinate);
+  appendV4RawRow(rows, "Dynamic", Number(root.update_mode) === 1 || truthyValue(options.repourable) ? "True" : "False");
+  appendV4RawRow(rows, "Layer", firstExistingValue(typed, ["layer_name", "layer_id"], ""));
+  appendV4RawRow(rows, "Locked", truthyValue(fieldValue(typed, "is_locked")) ? "True" : "False");
+  appendV4RawRow(rows, "Net", firstExistingValue(typed, ["net_name"], ""));
+  if (Number(intent.kind) === 2) {
+    // 当前矩形意图只表示轴对齐矩形，任意角度旋转后以多边形存储。
+    appendV4RawRow(rows, "Rect angle", "0.0000");
+    appendV4RawRow(rows, "Rect height", propertyLengthMm(Number(intent.height) / DBU_PER_MM, 3));
+    appendV4RawRow(rows, "Rect width", propertyLengthMm(Number(intent.width) / DBU_PER_MM, 3));
+  } else if (Number(intent.kind) === 1) {
+    appendV4RawRow(rows, "Radius", propertyLengthMm(Number(intent.radius) / DBU_PER_MM, 3));
+  }
+  const hasDeleteIsolated = firstExistingValue(options, ["delete_isolated", "removeIslands"], false);
+  appendV4RawRow(rows, "Delete isolated copper", truthyValue(hasDeleteIsolated) ? "True" : "False");
+  appendCopperThermalRows(rows, areaThermalOptions({ fill_options_json: options }), "copper");
+}
+
 function appendV4AreaRows(rows, used, typed) {
-  const thermal = areaThermalOptions(typed);
   appendV4RawRow(rows, "Area", areaFigureAreaText(typed));
   appendV4RawRow(rows, "Coordinate", areaCoordinateText(typed));
   appendV4RawRow(rows, "Coordinate X", areaCoordinateNumberText(typed, "origin_x_mm"));
@@ -1225,6 +1409,10 @@ function appendV4AreaRows(rows, used, typed) {
   appendV4RawRow(rows, "Locked", truthyValue(fieldValue(typed, "is_locked")) ? "True" : "False");
   appendV4RawRow(rows, "Net", firstExistingValue(typed, ["net_name", "figure_name", "usage_raw"], ""));
   appendV4RawRow(rows, "Tops", firstExistingValue(typed, ["tops"], ""));
+  appendCopperThermalRows(rows, areaThermalOptions(typed), areaFigureTypeText(typed));
+}
+
+function appendCopperThermalRows(rows, thermal, typeText) {
   appendV4RawRow(rows, "Fixed Thermal Width", thermal.fixedWidth ? "True" : "False");
   appendV4RawRow(rows, "Smd Pin Thermal", thermalPatternDisplay(thermal.smd.pattern));
   appendV4RawRow(rows, "Smd Pin Thermal Max Connections", String(thermal.smd.max));
@@ -1233,7 +1421,7 @@ function appendV4AreaRows(rows, used, typed) {
   appendV4RawRow(rows, "Through Pin Thermal", thermalPatternDisplay(thermal.through.pattern));
   appendV4RawRow(rows, "Through Pin Thermal Max Connections", String(thermal.through.max));
   appendV4RawRow(rows, "Through Pin Thermal Min Connections", String(thermal.through.min));
-  appendV4RawRow(rows, "type", areaFigureTypeText(typed));
+  appendV4RawRow(rows, "type", typeText);
   appendV4RawRow(rows, "Via Thermal", thermalPatternDisplay(thermal.via.pattern));
   appendV4RawRow(rows, "Via Thermal Max Connections", String(thermal.via.max));
   appendV4RawRow(rows, "Via Thermal Min Connections", String(thermal.via.min));
@@ -1276,7 +1464,7 @@ function trackLengthText(object) {
   if (!Number.isFinite(x1) || !Number.isFinite(y1) || !Number.isFinite(x2) || !Number.isFinite(y2)) {
     return "";
   }
-  return componentFixedText(Math.hypot(x2 - x1, y2 - y1), 4);
+  return propertyLengthMm(Math.hypot(x2 - x1, y2 - y1), 4);
 }
 
 function trackWidthText(object) {
@@ -1286,7 +1474,7 @@ function trackWidthText(object) {
 function trackDimensionText(object, field, digits) {
   const raw = fieldValue(object, field);
   const value = Number(raw);
-  return raw != null && raw !== "" && Number.isFinite(value) ? componentFixedText(value, digits) : "";
+  return raw != null && raw !== "" && Number.isFinite(value) ? propertyLengthMm(value, digits) : "";
 }
 
 function trackPointText(object, xField, yField) {
@@ -1295,12 +1483,12 @@ function trackPointText(object, xField, yField) {
   if (!Number.isFinite(x) || !Number.isFinite(y)) {
     return "";
   }
-  return componentFixedText(x, 4) + "," + componentFixedText(y, 4);
+  return propertyLengthMm(x, 4) + "," + propertyLengthMm(y, 4);
 }
 
 function viaCoordinateText(object) {
-  return componentFixedText(viaCoordinateNumber(object, "center_x"), 4)
-    + "," + componentFixedText(viaCoordinateNumber(object, "center_y"), 4);
+  return propertyLengthMm(viaCoordinateNumber(object, "center_x"), 3)
+    + "," + propertyLengthMm(viaCoordinateNumber(object, "center_y"), 3);
 }
 
 function viaCoordinateNumber(object, field) {
@@ -1316,7 +1504,7 @@ function areaCoordinateText(object) {
 }
 
 function areaCoordinateNumberText(object, field) {
-  return componentFixedText(fieldValue(object, field), 3);
+  return propertyLengthMm(fieldValue(object, field), 3);
 }
 
 function areaFigureAreaText(object) {
@@ -1426,6 +1614,12 @@ function finiteNumber(value, fallback) {
   return Number.isFinite(number) ? number : fallback;
 }
 
+/** @brief LayerType 的 1004/1005 分别为顶层和底层丝印，层改名时身份不变。 */
+function isSilkscreenAreaFigure(object) {
+  const layerId = Number(fieldValue(object, "layer_id"));
+  return layerId === 1004 || layerId === 1005;
+}
+
 function isTeardropAreaFigure(object) {
   const fields = ["figure_type", "figure_name", "source_shape_type", "usage_raw", "geometry_type", "obj_type", "raw_geom_json"];
   for (let index = 0; index < fields.length; index += 1) {
@@ -1446,8 +1640,8 @@ function isComponentSymbolText(object) {
 }
 
 function textCoordinateText(object) {
-  return componentFixedText(componentCoordinateNumber(fieldValue(object, "anchor_x"), "anchor_x"), 6)
-    + "," + componentFixedText(componentCoordinateNumber(fieldValue(object, "anchor_y"), "anchor_y"), 6);
+  return propertyLengthMm(componentCoordinateNumber(fieldValue(object, "anchor_x"), "anchor_x"), 6)
+    + "," + propertyLengthMm(componentCoordinateNumber(fieldValue(object, "anchor_y"), "anchor_y"), 6);
 }
 
 function textLayerText(object) {
@@ -1642,9 +1836,12 @@ function lineFigurePatchFromRows(rows) {
     if (key === "figure_name") {
       patch.figure_name = String(row.value == null ? "" : row.value);
     } else if (key === "line_width_mm") {
-      const width = Number(row.value);
+      const input = String(row.value).trim();
+      const unit = row.lengthUnit || "mm";
+      const value = input.endsWith(" " + unit) ? input.slice(0, -(unit.length + 1)) : input;
+      const width = Number(value) / (Number(row.lengthUnitsPerMm) || 1);
       if (!Number.isFinite(width) || width <= 0) {
-        throw new Error("Line Width must be a positive millimeter value");
+        throw new Error("Line Width must be positive (" + unit + ")");
       }
       patch.line_width_mm = width;
     } else if (key === "is_locked") {
@@ -1748,10 +1945,18 @@ function formatLengthValue(value, field) {
   if (!Number.isFinite(number)) {
     return String(value);
   }
-  if (isMillimeterField(field)) {
-    return formatNumber(number) + " mm";
-  }
-  return formatNumber(number / DBU_PER_MM) + " mm";
+  const mm = isMillimeterField(field) ? number : number / DBU_PER_MM;
+  return gPropertyLengthDisplay ? propertyLengthMm(mm) : formatNumber(mm) + " mm";
+}
+
+/** 按当前单位格式化毫米值；仅用于显示，源属性仍保留原值。 */
+function propertyLengthMm(value, fallbackDigits) {
+  if (value == null || value === "") return "";
+  const number = Number(value);
+  if (!Number.isFinite(number)) return String(value);
+  const format = gPropertyLengthDisplay;
+  if (!format) return componentFixedText(number, fallbackDigits == null ? 4 : fallbackDigits);
+  return (number * Number(format.lengthUnitsPerMm)).toFixed(format.lengthDecimal) + " " + format.lengthUnit;
 }
 
 function formatNumber(value) {
@@ -1804,8 +2009,8 @@ function dimensionKindText(value) {
 }
 
 function drillCoordinateText(object) {
-  return componentFixedText(fieldValue(object, "center_x_mm"), 4)
-    + "," + componentFixedText(fieldValue(object, "center_y_mm"), 4);
+  return propertyLengthMm(fieldValue(object, "center_x_mm"), 4)
+    + "," + propertyLengthMm(fieldValue(object, "center_y_mm"), 4);
 }
 
 function isSlotDrillHole(object) {
@@ -1843,10 +2048,12 @@ function drillSlotDimension(object, axis) {
 }
 
 function componentCoordinateText(object) {
-  const x = firstExistingValue(object, ["x_mm", "position_x"]);
-  const y = firstExistingValue(object, ["y_mm", "position_y"]);
-  return componentFixedText(componentCoordinateNumber(x, "x_mm"), 4)
-    + "," + componentFixedText(componentCoordinateNumber(y, "y_mm"), 4);
+  const x = fieldValue(object, "x_mm");
+  const y = fieldValue(object, "y_mm");
+  // 老投影缺少毫米列时，position_* 是 DBU，先换回毫米再显示。
+  const xMm = x == null || x === "" ? componentCoordinateNumber(fieldValue(object, "position_x"), "position_x") : x;
+  const yMm = y == null || y === "" ? componentCoordinateNumber(fieldValue(object, "position_y"), "position_y") : y;
+  return propertyLengthMm(xMm, 4) + "," + propertyLengthMm(yMm, 4);
 }
 
 function componentCoordinateNumber(value, field) {
@@ -1880,8 +2087,8 @@ function componentPlacementDirectionText(object) {
 }
 
 function componentPinCoordinateText(object) {
-  return componentFixedText(componentPinCoordinateNumber(object, "x"), 4)
-    + "," + componentFixedText(componentPinCoordinateNumber(object, "y"), 4);
+  return propertyLengthMm(componentPinCoordinateNumber(object, "x"), 4)
+    + "," + propertyLengthMm(componentPinCoordinateNumber(object, "y"), 4);
 }
 
 function componentPinCoordinateNumber(object, axis) {
@@ -1938,15 +2145,23 @@ function componentPinDefinitionNameText(object) {
 }
 
 function componentPinLayerText(object) {
-  const from = firstExistingValue(object, ["layer_from_name", "padstack_layer_from_id"]);
-  const to = firstExistingValue(object, ["layer_to_name", "padstack_layer_to_id"]);
-  if (from && to && String(from) !== String(to)) {
-    return String(from) + "-" + String(to);
+  return propertyLayerSpanText(
+    fieldValue(object, "padstack_layer_from_id"), fieldValue(object, "padstack_layer_to_id"),
+    fieldValue(object, "layer_from_name"), fieldValue(object, "layer_to_name")
+  ) || componentDirectionText({ is_mirrored: fieldValue(object, "component_mirrored") });
+}
+
+function propertyLayerSpanText(fromId, toId, fromName, toName) {
+  // 导体顶层 ID 允许为 0；负值和缺值才表示端点无效。
+  const layerText = function (id, name) {
+    return id != null && id !== "" && Number(id) >= 0 ? String(name || id) : "";
+  };
+  const from = layerText(fromId, fromName);
+  const to = layerText(toId, toName);
+  if (from && to && String(fromId) !== String(toId)) {
+    return from + "-" + to;
   }
-  if (from) {
-    return String(from);
-  }
-  return componentDirectionText({ is_mirrored: fieldValue(object, "component_mirrored") });
+  return from || to || String(fromName || toName || "");
 }
 
 function componentPinAngleNumber(object) {
@@ -2040,9 +2255,15 @@ function subscribePropertyFilterState(runtime) {
     }
     try {
       const state = typeof payloadJson === "string" ? JSON.parse(payloadJson || "{}") : (payloadJson || {});
+      const oldAction = gPropertyContainer.data.actionName;
       Object.keys(state).forEach(function (key) {
         gPropertyContainer.data[key] = state[key];
       });
+      if (state.actionName && state.actionName !== oldAction) {
+        // 作废前一动作仍在加载的属性；普通选择会重新请求当前对象明细。
+        loadPropertySelection(runtime, { selection: [] });
+        schedulePropertySelectionSync(runtime);
+      }
       schedulePropertyFilterStatePush();
     } catch (error) {
       console.log("[Property] filter state update failed", String(error && error.message ? error.message : error));

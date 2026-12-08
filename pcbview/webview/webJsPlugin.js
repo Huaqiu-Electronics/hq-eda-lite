@@ -710,42 +710,6 @@ export function createWebJsPluginHost(opts) {
       hostLang() {
         return opts.getLang?.() === 'en' ? 'en-US' : 'zh-CN'
       },
-      async openCommandPage(bundleId, hostMethods, initialData) {
-        if (!opts.commandMount) throw new Error('Command panel unavailable')
-        opts.onOpenCommandPanel?.()
-        const mount = document.createElement('section')
-        mount.className = 'pcb-command-hqml'
-        mount.style.cssText = 'width:100%;min-width:0;min-height:0;overflow:auto'
-        opts.commandMount.replaceChildren(mount)
-        const hqa = {
-          ...hostMethods,
-          closeCommandPage: () => {
-            if (!mount.isConnected) return
-            mount.remove()
-            opts.onCloseCommandPanel?.()
-          },
-        }
-        try {
-          return await openPluginPanel(base, bundleId, mount, {}, undefined,
-            makeJsPluginStaticLoader(pluginId) || opts.loadText, {
-              hqa,
-              initialData: { ...initialData, host_theme: runtime.hostTheme(), host_lang: runtime.hostLang() },
-            })
-        } catch (error) {
-          mount.remove()
-          throw error
-        }
-      },
-      selectedCopperIds() {
-        const coppers = opts.getScene?.()?.coppers || []
-        const ids = new Set()
-        for (const hit of opts.getSelectionHits?.() || []) {
-          const key = /^copper:(\d+)$/.exec(hit.key || '')
-          const id = key && coppers[Number(key[1])]?.pour_id
-          if (id) ids.add(String(id))
-        }
-        return [...ids]
-      },
       hostTheme() {
         return opts.getTheme?.() === 'light' ? 'light' : 'dark'
       },
@@ -853,7 +817,9 @@ export function createWebJsPluginHost(opts) {
           const cfg = (typeof window !== 'undefined' && window.__PCBVIEW__) || {}
           const docKey = String(cfg.title || cfg.sceneUrl || 'pcbweb-doc')
           const workspaceId = 'pcbweb-workspace'
-          const respond = (result) => publishDataEvent('pcb.data.workspace.response', {
+          // 微任务回包，保证 subscribeDataEvent 已挂上。
+          queueMicrotask(() => {
+            publishDataEvent('pcb.data.workspace.response', {
               requestId,
               resource: String(req.resource || 'workspace'),
               operation: String(req.operation || 'scope'),
@@ -866,54 +832,7 @@ export function createWebJsPluginHost(opts) {
                 targetWindowId: 1,
                 targetDocumentKey: docKey,
               },
-              ...result,
-          })
-          // 约束查询和线宽读写走当前 Lite 会话。
-          queueMicrotask(async () => {
-            if (pluginId !== CONSTRAINTS_ID || req.resource === 'workspace') {
-              respond({})
-              return
-            }
-            const query = req.resource === 'query' && req.operation === 'read' &&
-              ['nets', 'netClass', 'netClassClass', 'diffPair', 'netGroup', 'pinPair', 'matchGroup', 'part', 'ruleArea'].includes(req.constraintSection)
-            const section = String(req.resource || '').match(/^constraints\.(nets|netClass|netClassClass|diffPair|netGroup|matchGroup|pinPair)$/)?.[1]
-            const constraint = section && ['read', 'apply'].includes(req.operation)
-            const designRule = ['rules.width', 'rules.diff', 'rules.spacing', 'rules.via', 'rules.board',
-              'rules.component', 'rules.smd', 'rules.length'].includes(req.resource) &&
-              (req.operation === 'read' || (req.operation === 'apply' && req.resource !== 'rules.length'))
-            const psk = req.resource === 'rules.via' && req.operation === 'psk'
-            const objectRule = req.resource === 'rules.object' && req.operation === 'read'
-            if (!query && !constraint && !designRule && !psk && !objectRule) {
-              respond({ ok: false, error: 'Lite 暂未接入该约束资源' })
-              return
-            }
-            if (!cfg.session || req.documentKey !== docKey || req.workspaceId !== workspaceId) {
-              respond({ ok: false, error: '原工程会话不可用，请重新打开约束窗口' })
-              return
-            }
-            try {
-              const apply = req.operation === 'apply' || psk
-              const params = new URLSearchParams({ session: cfg.session })
-              if (query) params.set('section', req.constraintSection)
-              if (constraint) params.set('section', section)
-              if (objectRule) {
-                for (const key of ['operation', 'first', 'second', 'layer']) {
-                  if (typeof req.query?.[key] === 'string') params.set(key, req.query[key])
-                }
-              }
-              const endpoint = psk ? '/api/pcb/rules/via/psk' : (designRule || objectRule) ?
-                '/api/pcb/rules/' + req.resource.slice('rules.'.length) : '/api/pcb/constraints'
-              const response = await fetch(endpoint + '?' + params, apply ? {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(req.payload),
-              } : undefined)
-              const snapshot = await response.json()
-              if (!response.ok || !snapshot.ok) throw new Error(snapshot.error || '工程约束请求失败')
-              respond(constraint ? snapshot.edit : snapshot)
-            } catch (error) {
-              respond({ ok: false, error: String(error?.message || error) })
-            }
+            })
           })
           return thenableResolve(0)
         }
@@ -953,8 +872,8 @@ export function createWebJsPluginHost(opts) {
         }
       },
       showMPModal(bundleId, pageOpts, winOpts) {
-        if (bundleId === 'fill_style') {
-          return openPluginModal(runtime, bundleId, pageOpts || {}, {
+        if (bundleId === 'fill_style' || bundleId === 'fill_style_compact') {
+          return openPluginModal(runtime, 'fill_style', pageOpts || {}, {
             window_width: 520,
             window_height: Number(winOpts?.dialogPageHeight),
           }, {
@@ -1118,8 +1037,11 @@ export function createWebJsPluginHost(opts) {
       modalDomId === 'pcb-layer-stack-modal' && runtime.__pcbWebLayerStackSnap
         ? runtime.__pcbWebLayerStackSnap.snapshot || null
         : null
-    void openPluginPanel(base, bundleId || LAYER_STACK_BUNDLE, body, methods, undefined, opts.loadText, {
+    const pluginId = runtime._pluginId || LAYER_STACK_ID
+    const loadText = makeJsPluginStaticLoader(pluginId) || opts.loadText
+    void openPluginPanel(base, bundleId || LAYER_STACK_BUNDLE, body, methods, undefined, loadText, {
       hqa: methods,
+      assetBlobMap: assetBlobByPlugin[pluginId] || null,
       initialData: {
         loading: !bootSnap,
         host_theme: runtime.hostTheme(),
@@ -2133,15 +2055,6 @@ export function createWebJsPluginHost(opts) {
     return constraintsStarted
   }
 
-  async function startCopperRepour() {
-    if (frozen) throw new Error('webJsPlugin frozen')
-    const command = 'builtin.area_figure.repour'
-    if (!commandCbs.has(command)) await loadJsPlugin('builtin.area_figure')
-    const callback = commandCbs.get(command)
-    if (typeof callback?.fn !== 'function') throw new Error('Copper repour command is unavailable')
-    return callback.fn([])
-  }
-
   function getViewGray() {
     return !!viewGray
   }
@@ -2152,7 +2065,6 @@ export function createWebJsPluginHost(opts) {
     startObjectBrowser,
     startLayerStack,
     startConstraints,
-    startCopperRepour,
     freeze,
     isStarted,
     isPropertyStarted,

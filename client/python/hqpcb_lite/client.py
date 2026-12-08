@@ -389,6 +389,88 @@ class HqpcbLiteClient:
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 
+    def post_api_sch_part_rotate(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """旋转元件 (POST /api/sch/part/rotate)."""
+        path = "/api/sch/part/rotate"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def get_api_sch_part_attrs(self, session: Optional[str] = None, path: Optional[str] = None, schematic: Optional[str] = None, page: Optional[str] = None, id: Optional[str] = None, ref: Optional[str] = None, key: Optional[str] = None, **kwargs: Any) -> Any:
+        """列举元件实例属性 (GET /api/sch/part/attrs)."""
+        endpoint = "/api/sch/part/attrs"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if path is not None:
+            q["path"] = str(path)
+        if schematic is not None:
+            q["schematic"] = str(schematic)
+        if page is not None:
+            q["page"] = str(page)
+        if id is not None:
+            q["id"] = str(id)
+        if ref is not None:
+            q["ref"] = str(ref)
+        if key is not None:
+            q["key"] = str(key)
+        payload = None
+        return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
+
+    def post_api_sch_part_attr(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """添加元件属性 (POST /api/sch/part/attr)."""
+        path = "/api/sch/part/attr"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def post_api_sch_part_attr_update(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """修改元件属性 (POST /api/sch/part/attr/update)."""
+        path = "/api/sch/part/attr/update"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def post_api_sch_part_attr_delete(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """删除元件属性 (POST /api/sch/part/attr/delete)."""
+        path = "/api/sch/part/attr/delete"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def get_api_sch_symbol_attrs(self, session: Optional[str] = None, schematic: Optional[str] = None, page: Optional[str] = None, kind: Optional[str] = None, id: Optional[str] = None, key: Optional[str] = None, **kwargs: Any) -> Any:
+        """列举连接符号实例属性 (GET /api/sch/symbol/attrs)."""
+        path = "/api/sch/symbol/attrs"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if schematic is not None:
+            q["schematic"] = str(schematic)
+        if page is not None:
+            q["page"] = str(page)
+        if kind is not None:
+            q["kind"] = str(kind)
+        if id is not None:
+            q["id"] = str(id)
+        if key is not None:
+            q["key"] = str(key)
+        payload = None
+        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+
+    def post_api_sch_symbol_attr(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """添加连接符号属性 (POST /api/sch/symbol/attr)."""
+        path = "/api/sch/symbol/attr"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def post_api_sch_symbol_attr_update(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """修改连接符号属性 (POST /api/sch/symbol/attr/update)."""
+        path = "/api/sch/symbol/attr/update"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def post_api_sch_symbol_attr_delete(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """删除连接符号属性 (POST /api/sch/symbol/attr/delete)."""
+        path = "/api/sch/symbol/attr/delete"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
     def list_sch_symbols(self, session: Optional[str] = None, path: Optional[str] = None, page: Optional[str] = None, schematic: Optional[str] = None, kind: Optional[str] = None, symbol: Optional[str] = None, **kwargs: Any) -> Any:
         """列举纸面连接符号 (GET /api/sch/symbol)."""
         endpoint = "/api/sch/symbol"
@@ -436,6 +518,64 @@ class HqpcbLiteClient:
     def delete_sch_symbol_post(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
         """删除连接符号（POST 别名） (POST /api/sch/symbol/delete)."""
         path = "/api/sch/symbol/delete"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def get_api_sch_graphic(self, session: Optional[str] = None, path: Optional[str] = None, page: Optional[str] = None, schematic: Optional[str] = None, kind: Optional[str] = None, id: Optional[str] = None, **kwargs: Any) -> Any:
+        """列举纸面基础图元 (GET /api/sch/graphic)."""
+        endpoint = "/api/sch/graphic"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if path is not None:
+            q["path"] = str(path)
+        if page is not None:
+            q["page"] = str(page)
+        if schematic is not None:
+            q["schematic"] = str(schematic)
+        if kind is not None:
+            q["kind"] = str(kind)
+        if id is not None:
+            q["id"] = str(id)
+        payload = None
+        return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
+
+    def post_api_sch_graphic(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """放置纸面图元 (POST /api/sch/graphic)."""
+        path = "/api/sch/graphic"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def delete_api_sch_graphic(self, session: Optional[str] = None, id: Optional[str] = None, page: Optional[str] = None, schematic: Optional[str] = None, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """删除纸面图元 (DELETE /api/sch/graphic)."""
+        path = "/api/sch/graphic"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if id is not None:
+            q["id"] = str(id)
+        if page is not None:
+            q["page"] = str(page)
+        if schematic is not None:
+            q["schematic"] = str(schematic)
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("DELETE", path, query=q, json_body=payload, **kwargs)
+
+    def post_api_sch_graphic_update(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """修改纸面图元 (POST /api/sch/graphic/update)."""
+        path = "/api/sch/graphic/update"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def post_api_sch_graphic_delete(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """删除纸面图元（POST 别名） (POST /api/sch/graphic/delete)."""
+        path = "/api/sch/graphic/delete"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def post_api_sch_symbol_rotate(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """旋转连接符号 (POST /api/sch/symbol/rotate)."""
+        path = "/api/sch/symbol/rotate"
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 

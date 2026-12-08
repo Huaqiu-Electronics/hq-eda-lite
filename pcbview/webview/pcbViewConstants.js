@@ -108,9 +108,9 @@ export const MENU_BAR = [
     label: '文件',
     items: [
       { label: '新建', disabled: true },
-      { label: '打开', action: 'open-hqpcbx' },
-      { label: '保存', action: 'save-hqpcbx' },
-      { label: '另存为', action: 'save-as-hqpcbx' },
+      { label: '打开', disabled: true },
+      { label: '保存', disabled: true },
+      { label: '另存为', disabled: true },
       {
         id: 'import',
         label: '导入',
@@ -236,14 +236,7 @@ export const MENU_BAR = [
       },
     ],
   },
-  {
-    id: 'area',
-    label: '面',
-    items: [
-      { label: '多边形', action: 'copper-create' },
-      { label: '重铺', action: 'copper-repour' },
-    ],
-  },
+  { id: 'area', label: '面', items: [{ label: '(无)', disabled: true }] },
   {
     id: 'place',
     label: '布局',
@@ -252,7 +245,6 @@ export const MENU_BAR = [
       { label: '移动器件', disabled: true },
     ],
   },
-  { id: 'add', label: '添加', items: [{ label: '添加线', action: 'add-line' }] },
   { id: 'route', label: '布线', items: [{ label: '(无)', disabled: true }] },
   {
     id: 'check',

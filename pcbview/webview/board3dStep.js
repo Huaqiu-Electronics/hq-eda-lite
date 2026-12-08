@@ -25,28 +25,7 @@ async function wasmBlobUrlFromCfg() {
     const bin = await gunzipB64(b64)
     return URL.createObjectURL(new Blob([bin], { type: 'application/wasm' }))
   }
-  // dist 瘦身：优先 vendor .wasm.gz；否则回退裸 .wasm。
-  const gzUrl = new URL('./vendor/occt/occt-import-js.wasm.gz', import.meta.url).href
-  try {
-    const res = await fetch(gzUrl)
-    if (res.ok) {
-      const bin = new Uint8Array(await res.arrayBuffer())
-      if (
-        bin.length >= 2 &&
-        bin[0] === 0x1f &&
-        bin[1] === 0x8b &&
-        typeof DecompressionStream !== 'undefined'
-      ) {
-        const stream = new Blob([bin])
-          .stream()
-          .pipeThrough(new DecompressionStream('gzip'))
-        const raw = new Uint8Array(await new Response(stream).arrayBuffer())
-        return URL.createObjectURL(new Blob([raw], { type: 'application/wasm' }))
-      }
-    }
-  } catch {
-    /* fall through */
-  }
+  // 在线 WebView：直接拉 vendor wasm（hqpcb-web 静态资源）。
   return new URL('./vendor/occt/occt-import-js.wasm', import.meta.url).href
 }
 

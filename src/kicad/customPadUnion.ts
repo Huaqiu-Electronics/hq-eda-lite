@@ -888,9 +888,10 @@ export function mergeCustomPadOutline(
     outline = withAnchor.length >= 3 ? withAnchor : primOnly;
   }
   if (!outline.length) return [];
-  // 并集后按 maxError 降点（059 jumper 双圆+poly ~50 点→金标 ~14–20）。
+  // 并集后按 maxError 降点（059 jumper ~50→金标 ~14–20；038 EP gr_poly+width
+  // 圆角并集约 22 点，旧门槛 >40 未 DP → 相对金标 14 点 1px 边带 ≈0.052）。
   // 锡膏密描边（shrinkDenseMm，010 H1≈90 点）勿 DP，会拉偏内缘。
-  if (outline.length > 40 && !(shrinkDenseMm > 1e-12)) {
+  if (outline.length > 16 && !(shrinkDenseMm > 1e-12)) {
     outline = simplifyRingPts(outline, FREE_POLY_ARC_MAX_ERR_MM);
   }
   // 厚弧/线描边并集相对 KiCad 离散略胖：仅锡膏调用方传 shrinkDenseMm（010）；
@@ -910,8 +911,8 @@ export function mergeCustomPadOutline(
     marginMm > 0
       ? growOutlineRound(outline, marginMm)
       : shrinkOutlineRound(outline, -marginMm);
-  // margin Minkowski 会再加密；非锡膏密描边路径再 DP（059 Mask jumper）。
-  if (outline.length > 40 && !(shrinkDenseMm > 1e-12)) {
+  // margin Minkowski 会再加密；非锡膏密描边路径再 DP（059 Mask jumper；038 EP）。
+  if (outline.length > 16 && !(shrinkDenseMm > 1e-12)) {
     outline = simplifyRingPts(outline, FREE_POLY_ARC_MAX_ERR_MM);
   }
   return outline;

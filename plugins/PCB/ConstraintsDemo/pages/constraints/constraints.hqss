@@ -42,11 +42,11 @@
   --rule-select-bg: #b6d7f2;
   --rule-grid-color: #c5c5c5;
   --rule-text-color: #111827;
-  --rules-dialog-bg: var(--hq-surface-elevated);
-  --rules-dialog-frame: var(--hq-border);
-  --rules-dialog-title-bg: var(--hq-surface);
-  --rules-dialog-title-text: var(--hq-text);
-  --rules-dialog-title-hover: var(--hq-control-hover-bg);
+  --rules-dialog-bg: #ffffff;
+  --rules-dialog-frame: #a5adba;
+  --rules-dialog-title-bg: #e9edf3;
+  --rules-dialog-title-text: #18202b;
+  --rules-dialog-title-hover: #d6dce6;
 }
 
 .constraints-page {
@@ -82,6 +82,11 @@
     --rule-select-bg: #45505e;
     --rule-grid-color: #303030;
     --rule-text-color: #ffffff;
+    --rules-dialog-bg: #24272b;
+    --rules-dialog-frame: #626872;
+    --rules-dialog-title-bg: #191c20;
+    --rules-dialog-title-text: #ffffff;
+    --rules-dialog-title-hover: #383e46;
   }
 }
 
@@ -404,33 +409,6 @@
   z-index: 2;
 }
 
-.design-rule-tools {
-  position: absolute;
-  left: 580px;
-  top: 3px;
-  width: 455px;
-  height: 24px;
-  display: flex;
-  gap: 6px;
-  z-index: 5;
-}
-.design-rule-name-input {
-  width: 150px;
-  min-width: 0;
-  background: var(--field-bg);
-  color: var(--text);
-}
-.track-length-page {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 14px 8px;
-}
-.track-length-page span { margin-left: 16px; }
-.object-rule-query { display: flex; gap: 6px; }
-.object-rule-query input { width: 158px; min-width: 0; color: var(--text); background: var(--field-bg); }
-
 /* 公共按钮固定在设计规则区右上角，不依赖各选项页的内容宽度或条件加载层。 */
 .design-apply {
   position: absolute;
@@ -714,7 +692,6 @@
   box-sizing: border-box;
   line-height: 20px;
 }
-.qualified-via-remove { left: 120px; }
 
 .via-side .qualified-via-list {
   position: absolute;
@@ -947,7 +924,6 @@
   box-sizing: border-box;
   line-height: 20px;
 }
-.padstack-space-remove { top: 77px; }
 
 .padstack-spacing-table-wrap {
   position: absolute;
@@ -1669,8 +1645,6 @@
 .constraint-dialog-members-label { position:absolute; left:16px; top:104px; width:508px; height:22px; }
 .constraint-dialog-members { position:absolute; left:16px; top:128px; width:508px; height:26px; background:var(--field-bg); color:var(--text); }
 .constraint-dialog-hint { position:absolute; left:16px; top:168px; width:508px; height:54px; overflow:hidden; }
-.constraint-dialog-match-group-label { position:absolute; left:16px; top:168px; width:508px; height:22px; }
-.constraint-dialog-match-group { position:absolute; left:16px; top:192px; width:508px; height:26px; background:var(--field-bg); color:var(--text); }
 .constraint-dialog-error { position:absolute; left:16px; top:228px; width:508px; height:28px; }
 .constraint-dialog-ok { position:absolute; left:354px; top:270px; width:80px; height:26px; }
 .constraint-dialog-cancel { position:absolute; left:444px; top:270px; width:80px; height:26px; }

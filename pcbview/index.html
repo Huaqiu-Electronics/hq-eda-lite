@@ -13,23 +13,6 @@
   }
   /* 壳层选择器排除 HQML 根及其后代，避免通用布局和按钮样式进入插件。 */
   /* WebView 壳：对齐 PCB_V5 菜单/工具栏/底栏 dock/状态栏 */
-  .open-progress:where(:not(.web-hqml-root, .web-hqml-root *)) {
-    display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0;
-    color: #d7e6f5;
-  }
-  .open-progress[hidden]:where(:not(.web-hqml-root, .web-hqml-root *)) { display: none !important; }
-  .open-progress-track:where(:not(.web-hqml-root, .web-hqml-root *)) {
-    flex: 0 0 120px; height: 6px; border-radius: 3px; background: #2a3038; overflow: hidden;
-  }
-  .open-progress-fill:where(:not(.web-hqml-root, .web-hqml-root *)) {
-    display: block; height: 100%; width: 0; background: #3d8bfd;
-  }
-  .open-progress[data-kind="ok"] .open-progress-fill:where(:not(.web-hqml-root, .web-hqml-root *)) { background: #3fb950; }
-  .open-progress[data-kind="fail"] .open-progress-fill:where(:not(.web-hqml-root, .web-hqml-root *)) { background: #e85d5d; }
-  .open-progress[data-kind="fail"]:where(:not(.web-hqml-root, .web-hqml-root *)) { color: #ffb4b4; }
-  .open-progress-text:where(:not(.web-hqml-root, .web-hqml-root *)) {
-    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  }
   .shell:where(:not(.web-hqml-root, .web-hqml-root *)) {
     --hq-tab-bg: #2a2f36;
     --hq-tab-text: #c9d3de;
@@ -50,8 +33,6 @@
     --hq-control-hover-bg: #B6D7F2;
   }
   /* 壳条：浅色时 titlebar/menubar/toolbar/statusbar/dockTab 跟主题翻。 */
-  .shell[data-theme="light"] .open-progress:where(:not(.web-hqml-root, .web-hqml-root *)) { color: #1a2332; }
-  .shell[data-theme="light"] .open-progress-track:where(:not(.web-hqml-root, .web-hqml-root *)) { background: #d5dde8; }
   .shell[data-theme="light"] .titlebar:where(:not(.web-hqml-root, .web-hqml-root *)) {
     background: #e8ecf2; color: var(--text);
   }
@@ -280,103 +261,6 @@
     background: #373737;
   }
   .pcb-mp-modal-body .web-hqml-root { height: 100%; background: #373737; }
-  /* 填充样式的外层和 HQML 内层都可能滚动，主题从弹窗内容区向下继承。 */
-  #pcb-fill-style-modal .pcb-mp-modal-body {
-    color-scheme: var(--hq-color-scheme, dark);
-    scrollbar-color: #666e78 var(--hq-scrollbar-bg, #121212);
-  }
-  /* 窗口高度由内容和 Web 标题栏共同决定，窄视口再启用滚动。 */
-  #pcb-fill-style-modal .pcb-mp-modal,
-  #pcb-fill-style-modal .web-hqml-root {
-    height: auto !important;
-  }
-  #pcb-fill-style-modal .web-hqml-root {
-    overflow: visible !important;
-  }
-  #pcb-fill-style-modal .dialog-page {
-    display: grid;
-    gap: 12px;
-    box-sizing: border-box;
-    width: 100% !important;
-    padding: 16px;
-    height: auto !important;
-    min-height: 0 !important;
-  }
-  #pcb-fill-style-modal :is(.top-row, .bottom-row) {
-    display: grid !important;
-    gap: 12px;
-    width: 100%;
-    height: auto !important;
-  }
-  #pcb-fill-style-modal .top-row {
-    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-  }
-  #pcb-fill-style-modal .bottom-row {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  #pcb-fill-style-modal .group-panel {
-    box-sizing: border-box;
-    width: auto !important;
-    height: auto !important;
-    min-width: 0;
-    padding: 12px;
-    border-radius: 4px;
-  }
-  #pcb-fill-style-modal .color-swatch {
-    box-sizing: border-box;
-  }
-  #pcb-fill-style-modal :is(.basic-colors-grid, .custom-colors-grid) {
-    display: grid !important;
-    grid-template-columns: repeat(auto-fill, 28px);
-    gap: 10px;
-    width: auto !important;
-    height: auto !important;
-    min-width: 0;
-    min-height: 0;
-    margin-right: 0;
-  }
-  #pcb-fill-style-modal .basic-colors-grid {
-    max-width: 256px;
-  }
-  #pcb-fill-style-modal .custom-colors-grid {
-    max-width: 104px;
-  }
-  #pcb-fill-style-modal .mode-row {
-    flex-wrap: wrap;
-    gap: 10px;
-    height: auto !important;
-    margin-top: 14px;
-  }
-  #pcb-fill-style-modal .option-row {
-    align-items: center;
-  }
-  #pcb-fill-style-modal .button-row {
-    justify-content: flex-end;
-    align-items: end;
-    gap: 10px;
-    height: auto !important;
-    margin-top: 0;
-    padding-top: 12px;
-    border-top: 1px solid var(--hq-border);
-  }
-  #pcb-fill-style-modal .dlg-btn {
-    height: 28px !important;
-    line-height: 28px;
-  }
-  @media (max-width: 550px) {
-    #pcb-fill-style-modal :is(.top-row, .bottom-row) {
-      grid-template-columns: minmax(0, 1fr);
-    }
-  }
-  .web-hqml-root .all-fill-actions .fill-icon {
-    cursor: pointer;
-  }
-  .web-hqml-root .all-fill-actions[data-active-fill="outline"] [data-fill-mode="outline"],
-  .web-hqml-root .all-fill-actions[data-active-fill="solid"] [data-fill-mode="solid"],
-  .web-hqml-root .all-fill-actions[data-active-fill="hatch"] [data-fill-mode="hatch"] {
-    outline: 1px solid var(--hq-accent);
-    outline-offset: 2px;
-  }
   /* Constraints：HQSS 绝对定位依赖固定画布；禁止 body 滚动打散上下 workbench。 */
   #pcb-constraints-modal .pcb-mp-modal-body:where(:not(.web-hqml-root, .web-hqml-root *)) {
     overflow: hidden;
@@ -409,7 +293,7 @@
   .pcb-mp-modal-body .web-layer-stack-grid {
     display: block !important; min-height: 280px !important;
     overflow: auto !important; visibility: visible !important;
-    }
+  }
   .pcb-mp-modal-body .web-layer-stack-grid table {
     display: table !important; width: 100%;
   }
@@ -469,16 +353,6 @@
       <button type="button" class="drawer-fab left" id="btn-drawer-left" title="折叠左侧">‹</button>
       <canvas id="pcb-canvas" class="canvas"></canvas>
       <canvas id="pcb-measure-overlay" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:2"></canvas>
-      <svg aria-hidden="true" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3">
-        <polyline id="pcb-copper-outline" fill="none" stroke="#f5a635" stroke-width="2"/>
-      </svg>
-      <div id="pcb-copper-draw-controls" hidden style="position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:4;background:var(--hq-panel-bg);padding:8px;border-radius:6px">
-        <span>点击画布添加铜区顶点</span>
-        <button type="button" id="pcb-copper-draw-finish" disabled>完成铺铜</button>
-        <button type="button" id="pcb-copper-draw-undo" disabled>撤回上一点</button>
-        <button type="button" id="pcb-copper-draw-cancel">取消</button>
-        <div id="pcb-copper-draw-status" role="status" aria-live="polite"></div>
-      </div>
       <svg id="pcb-select-band" aria-hidden="true">
         <rect id="pcb-select-band-rect" class="select-band" fill="none"/>
         <line id="pcb-select-band-x1" class="select-band-x"/>
@@ -505,10 +379,6 @@
     <span class="mono" id="sb-xy">X: —  Y: —</span>
     <span id="sb-sel">Sel: 0</span>
     <span id="sb-unit">Unit: mm</span>
-    <span id="pcb-open-progress" class="open-progress" hidden>
-      <span class="open-progress-track" aria-hidden="true"><span class="open-progress-fill"></span></span>
-      <span class="open-progress-text"></span>
-    </span>
     <span class="path" id="pcb-status">…</span>
   </div>
 </div>
@@ -546,6 +416,6 @@
     if (t) t.textContent = cfg.title;
   })();
 </script>
-<script type="module" src="./boot.js?v=copper-draw-feedback-1"></script>
+<script type="module" src="./boot.js?v=aot-tabs-1"></script>
 </body>
 </html>

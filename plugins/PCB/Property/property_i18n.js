@@ -18,7 +18,7 @@ const PROPERTY_ZH = {
   'Apply': '应用',
   'Arc': '弧线',
   'Area': '面积',
-  'Area Figure': '铜皮',
+  'Area Figure': '区域图形',
   'Backdrill exclude': '背钻不包括',
   'Backdrill max.pth stub': '背钻最大残桩长度',
   'Backdrill override': '背钻覆盖',
@@ -57,6 +57,7 @@ const PROPERTY_ZH = {
   'Drill Type': '钻孔类型',
   'Drill hole': '钻孔',
   'Dynamic': '动态铜',
+  'Delete isolated copper': '删除孤铜',
   'East': '东',
   'Edge': '边缘',
   'Edge(non-0 width)': '边缘（非0线宽）',
@@ -188,6 +189,7 @@ const PROPERTY_ZH = {
   'Shape Kind': '形状类型',
   'Side': '朝向',
   'Sides': '边',
+  'Silkscreen': '丝印',
   'SilkscreenXml': '丝印',
   'Slot hole': '槽孔',
   'Smd Pin Thermal': '表贴引脚热焊盘',
@@ -241,6 +243,7 @@ const PROPERTY_ZH = {
   'Version': '版本',
   'Vertex': '端点',
   'Via': '过孔',
+  'ThroughVia': '通孔过孔',
   'Via Thermal': '过孔热焊盘',
   'Via Thermal Max Connections': '过孔热焊盘最大分支',
   'Via Thermal Min Connections': '过孔热焊盘最小分支',
@@ -262,10 +265,10 @@ const PROPERTY_ZH = {
 };
 
 
-/** 与 main.js 共享：须在本文件声明（entry 中先于 main.js 打包）。 */
-let gPropertyLang = "en-US";
-let gRuntime = null; ///< 插件 runtime；由 main.js start 赋值。
-let gPropertyContainer = null; ///< 属性面板容器；由 openPropertyPanel 赋值。
+/** Debug 逐个入口执行脚本，使用插件引擎的全局变量与 main.js 共享状态。 */
+var gPropertyLang = "en-US";
+var gRuntime = null; ///< 插件 runtime；由 main.js 的 onAppInit 赋值。
+var gPropertyContainer = null; ///< 属性面板容器；由 presentPropertyPanel 赋值。
 
 /**
  * @brief 规范化宿主语言标签。

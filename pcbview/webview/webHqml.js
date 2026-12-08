@@ -1176,7 +1176,7 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
    * @param {HTMLElement} el 绑定控件。
    * @param {string} key data 路径（顶层键或 a.b）。
    * @param {string} type checkbox|text。
-   * @param {{ skipChangeListen?: boolean, skipInputListen?: boolean }} [opts] 显式事件处理器负责对应的模型同步。
+   * @param {{ skipChangeListen?: boolean }} [opts] skipChangeListen：已有 on-change 时只灌初值，避免先 setData 再丢 show* 标志。
    */
   function bindModel(el, key, type, opts) {
     if (!key) return
@@ -1203,12 +1203,10 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
           setData({ [key]: el.value })
         })
       }
-      if (!opts?.skipInputListen) {
-        el.addEventListener('input', () => {
-          // 顶层键直接写；嵌套路径等 change 时 setData。
-          if (key.indexOf('.') < 0) data[key] = el.value
-        })
-      }
+      el.addEventListener('input', () => {
+        // 顶层键直接写；嵌套路径等 change 时 setData。
+        if (key.indexOf('.') < 0) data[key] = el.value
+      })
     }
   }
 
@@ -1220,41 +1218,6 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
     } catch (err) {
       console.warn('[webHqml] handler error', name, err)
     }
-  }
-
-  /**
-   * 绑定实时输入；输入法组字结束后再同步模型和触发页面处理器。
-   * @param {HTMLElement} el 当前渲染轮次的控件。
-   * @param {string} handler 页面方法名。
-   * @param {string} model 可选的模型路径。
-   */
-  function bindInput(el, handler, model) {
-    // 同一方法可服务多个输入框；模型和 data 属性用于在重绘后找回原控件。
-    const key = JSON.stringify([el.tagName, el.type, el.id, handler, model, el.dataset])
-    const controls = inputControls.get(key) || []
-    controls.push(el)
-    inputControls.set(key, controls)
-
-    let composing = false
-    let lastValue = el.type === 'checkbox' ? el.checked : el.value
-    const dispatch = () => {
-      if (!root.contains(el)) return
-      const value = el.type === 'checkbox' ? el.checked : el.value
-      if (value === lastValue) return
-      lastValue = value
-      if (model) pathSet(data, model, value)
-      callHandler(handler, { detail: { value }, currentTarget: el, target: el })
-    }
-
-    el.addEventListener('compositionstart', () => { composing = true })
-    el.addEventListener('compositionend', () => {
-      composing = false
-      // 某些宿主在 compositionend 后还会派发最终 input；dispatch 会合并相同值。
-      queueMicrotask(dispatch)
-    })
-    el.addEventListener('input', (event) => {
-      if (!composing && !event.isComposing) dispatch()
-    })
   }
 
   function parseAttrs(attrsRaw) {
@@ -1644,8 +1607,6 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
       }
 
       if (tag === 'qml-loader') {
-        // 仅对已实现的 QML 源创建 Web 控件。Qt 对话框拖动区不生成可见内容。
-        if (!/(?:^|\/)LayerStackGrid\.qml$/.test(String(attrExpr(attrs.src || attrs.source || '', data)))) continue
         const el = document.createElement('div')
         el.className = (attrs.class || '') + ' web-hqml-qml-loader'
         if (fillHeight) el.dataset.hqmlFillHeight = 'true'
@@ -1835,8 +1796,7 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
         // 供 </select> 闭合时回写；option 尚未入 DOM 时提前赋 value 会失效。
         if (htmlTag === 'select') el.dataset.hqModel = hqModel
         bindModel(el, hqModel, el.type === 'checkbox' ? 'checkbox' : 'text', {
-          skipChangeListen: !!((changeHandler || onInput) && tag !== 'tabs'),
-          skipInputListen: !!onInput,
+          skipChangeListen: !!(changeHandler && tag !== 'tabs'),
         })
       }
       if (onInput) bindInput(el, onInput, hqModel)
