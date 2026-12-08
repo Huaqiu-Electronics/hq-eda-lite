@@ -86,6 +86,34 @@ export type DeleteSchSymbolResult = {
   }[];
 };
 
+export type RotateSchSymbolInput = {
+  schematic?: string;
+  sch?: string;
+  page?: string;
+  id?: unknown;
+  symbol?: unknown;
+  sym?: unknown;
+  net?: unknown;
+  kind?: unknown;
+  /** 绝对档位 0–3。给出时忽略 delta。 */
+  rot?: unknown;
+  /** 相对档位，缺省 1。 */
+  delta?: unknown;
+};
+
+export type RotateSchSymbolResult = {
+  schematic: string;
+  page: string;
+  symbols: {
+    id: number;
+    kind: SchSymbolKind;
+    symbol: string;
+    net: string;
+    rot: number;
+    previousRot: number;
+  }[];
+};
+
 export type SchSymbolListItem = {
   schematic: string;
   page: string;
@@ -694,6 +722,170 @@ function scanSymbolSpans(
     i++;
   }
   return hits;
+}
+
+function normQuarter(n: number): number {
+  return ((Math.trunc(n) % 4) + 4) % 4;
+}
+
+function readHeadRot(text: string): number {
+  const cut = text.search(/\((attrs|portinst|clib)\b/);
+  const head = cut >= 0 ? text.slice(0, cut) : text;
+  const m = /\(rot\s+(-?\d+)\)/.exec(head);
+  return m ? normQuarter(Number(m[1])) : 0;
+}
+
+function writeHeadRot(text: string, rot: number): string {
+  const cut = text.search(/\((attrs|portinst|clib)\b/);
+  const headEnd = cut >= 0 ? cut : text.length;
+  const head = text.slice(0, headEnd);
+  const tail = text.slice(headEnd);
+  if (/\(rot\s+-?\d+\)/.test(head)) {
+    return head.replace(/\(rot\s+-?\d+\)/, "(rot " + rot + ")") + tail;
+  }
+  if (/\(mirror\s+-?\d+\)/.test(head)) {
+    return (
+      head.replace(/\(mirror\s+-?\d+\)/, (hit) => hit + " (rot " + rot + ")") + tail
+    );
+  }
+  return head + "(rot " + rot + ")" + tail;
+}
+
+/** 页面坐标绕原点转一档：(dx,dy) → (−dy, dx)。 */
+function orbitFile(origin: SchPt, p: SchPt, turns: number): SchPt {
+  let dx = p.x - origin.x;
+  let dy = p.y - origin.y;
+  const n = normQuarter(turns);
+  for (let i = 0; i < n; i++) {
+    const ndx = -dy;
+    const ndy = dx;
+    dx = ndx;
+    dy = ndy;
+  }
+  return { x: origin.x + dx, y: origin.y + dy };
+}
+
+function readInstanceAt(text: string): SchPt {
+  const cut = text.search(/\((attrs|portinst|clib)\b/);
+  const head = cut >= 0 ? text.slice(0, cut) : text;
+  const m = /\(at\s+(-?[\d.]+)\s+(-?[\d.]+)/.exec(head);
+  if (!m) return { x: 0, y: 0 };
+  return { x: Number(m[1]), y: Number(m[2]) };
+}
+
+function orbitNameAt(text: string, origin: SchPt, turns: number): string {
+  if (normQuarter(turns) === 0) return text;
+  const marker = text.indexOf("(attr Name");
+  if (marker < 0) return text;
+  const sub = text.slice(marker);
+  const m = /\(at\s+(-?[\d.]+)\s+(-?[\d.]+)(\s+[^)]*)?\)/.exec(sub);
+  if (!m || m.index == null) return text;
+  const p = orbitFile(origin, { x: Number(m[1]), y: Number(m[2]) }, turns);
+  const tail = m[3] && m[3].trim() ? " " + m[3].trim() : " 1";
+  const replaced = "(at " + fmtNum(p.x) + " " + fmtNum(p.y) + tail + ")";
+  const abs = marker + m.index;
+  return text.slice(0, abs) + replaced + text.slice(abs + m[0].length);
+}
+
+function nextRot(current: number, rot: unknown, delta: unknown): number {
+  if (rot !== undefined && rot !== null && String(rot).trim() !== "") {
+    return normQuarter(asFiniteNumber(rot, "rot"));
+  }
+  const step =
+    delta !== undefined && delta !== null && String(delta).trim() !== ""
+      ? Math.trunc(asFiniteNumber(delta, "delta"))
+      : 1;
+  return normQuarter(current + step);
+}
+
+type SymbolSpan = {
+  open: number;
+  close: number;
+  id: number;
+  kind: SchSymbolKind;
+  symbol: string;
+  net: string;
+  schematic: string;
+  page: string;
+};
+
+/** 同名 page 可能有多页，按出现顺序全部取出。 */
+function pageSpansIn(
+  src: string,
+  schematic: string
+): { name: string; open: number; close: number }[] {
+  const sch = findTaggedSpan(src, "schematic", schematic);
+  if (!sch) return [];
+  const out: { name: string; open: number; close: number }[] = [];
+  let cursor = sch.open;
+  while (cursor < sch.close) {
+    const region = src.slice(cursor, sch.close + 1);
+    const m = /\(page\s+("(?:\\.|[^"])*"|[^\s)]+)/.exec(region);
+    if (!m || m.index == null) break;
+    const open = cursor + m.index;
+    const close = findMatchingClose(src, open);
+    out.push({ name: unquote(m[1]), open, close });
+    cursor = close + 1;
+  }
+  return out;
+}
+
+/** 按实例 id 在全部原理图页里定位一个连接符号。 */
+function findSymbolById(src: string, root: SList, id: number): SymbolSpan | null {
+  for (const sch of children(root, "schematic")) {
+    const schematic = listName(sch) || "";
+    for (const page of pageSpansIn(src, schematic)) {
+      const hit = scanSymbolSpans(src, page.open, page.close).find((h) => h.id === id);
+      if (hit) return { ...hit, schematic, page: page.name };
+    }
+  }
+  return null;
+}
+
+/** 旋转一个连接符号。必须传放置返回的实例 id；同页可有多个相同 symbol/net。 */
+export function rotateSchSymbol(
+  filePath: string,
+  input: RotateSchSymbolInput
+): RotateSchSymbolResult {
+  const abs = String(filePath || "").trim();
+  if (!abs) throw boardError(400, "missing HQSch path");
+  if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
+
+  let src = fs.readFileSync(abs, "utf8");
+  const root = parseSexpr(src);
+  if (!isList(root)) throw boardError(400, "invalid HQSch root");
+
+  const id =
+    input.id !== undefined && input.id !== null && String(input.id).trim() !== ""
+      ? asFiniteNumber(input.id, "id")
+      : null;
+  if (id == null) throw boardError(400, "provide id");
+
+  const target = findSymbolById(src, root, id);
+  if (!target) throw boardError(404, "symbol not found: id=" + id);
+
+  const text = src.slice(target.open, target.close + 1);
+  const previousRot = readHeadRot(text);
+  const rot = nextRot(previousRot, input.rot, input.delta);
+  const turns = normQuarter(rot - previousRot);
+  let next = writeHeadRot(text, rot);
+  next = orbitNameAt(next, readInstanceAt(text), turns);
+  src = src.slice(0, target.open) + next + src.slice(target.close + 1);
+  fs.writeFileSync(abs, src, "utf8");
+  return {
+    schematic: target.schematic,
+    page: target.page,
+    symbols: [
+      {
+        id: target.id,
+        kind: target.kind,
+        symbol: target.symbol,
+        net: target.net,
+        rot,
+        previousRot,
+      },
+    ],
+  };
 }
 
 /** 按 id 或 symbol(+net) 删除页面上的符号实例。 */

@@ -79,6 +79,24 @@ export type DeleteSchPartResult = {
   deleted: { id: number; ref: string; pkg: string; lib: string }[];
 };
 
+export type RotateSchPartInput = {
+  schematic?: string;
+  sch?: string;
+  page?: string;
+  id?: unknown;
+  ref?: unknown;
+  /** 绝对档位 0–3。给出时忽略 delta。 */
+  rot?: unknown;
+  /** 相对档位，缺省 1（顺时针 90° 的文件约定：每档 (x,y)→(y,−x)）。 */
+  delta?: unknown;
+};
+
+export type RotateSchPartResult = {
+  schematic: string;
+  page: string;
+  parts: { id: number; ref: string; rot: number; previousRot: number }[];
+};
+
 export type SchPartListItem = {
   schematic: string;
   page: string;
@@ -604,7 +622,7 @@ function formatPartBlock(
       ")"
   );
   lines.push(pad2 + "(attrs");
-  const attrMap = new Map(opts.displayAttrs.map((a) => [a.key, a]));
+  const attrMap = preferDisplayAttrs(opts.displayAttrs);
   const ensure = (key: string, value: string, at: SchPt, dt: number) => {
     const prev = attrMap.get(key);
     attrMap.set(key, {
@@ -666,6 +684,24 @@ function formatPartBlock(
   }
   lines.push(pad + ")");
   return "\n" + lines.join("\n");
+}
+
+/**
+ * 同名属性只留一条。nview 里常有两条 Part Reference：
+ * 带值且 dt=1 的是符号旁位号，后面无值的是属性表占位。
+ * 优先保留 dt≠0，其次保留有值的，其余保持先出现的那条。
+ */
+function preferDisplayAttrs(
+  attrs: LoadedPackage["displayAttrs"]
+): Map<string, LoadedPackage["displayAttrs"][number]> {
+  const map = new Map<string, LoadedPackage["displayAttrs"][number]>();
+  const score = (a: LoadedPackage["displayAttrs"][number]) =>
+    (a.dt !== 0 ? 2 : 0) + (a.value.trim() !== "" ? 1 : 0);
+  for (const a of attrs) {
+    const prev = map.get(a.key);
+    if (!prev || score(a) > score(prev)) map.set(a.key, a);
+  }
+  return map;
 }
 
 function detectIndent(src: string, insertAt: number): string {
@@ -870,6 +906,127 @@ function scanPartSpans(
     i++;
   }
   return hits;
+}
+
+function normQuarter(n: number): number {
+  return ((Math.trunc(n) % 4) + 4) % 4;
+}
+
+/** 本地 Y 向下的烘焙坐标，转一档：(x,y) → (y, −x)。 */
+function bakeLocalQuarter(x: number, y: number, turns: number): SchPt {
+  let px = x;
+  let py = y;
+  const n = normQuarter(turns);
+  for (let i = 0; i < n; i++) {
+    const nx = py;
+    const ny = -px;
+    px = nx;
+    py = ny;
+  }
+  return { x: px, y: py };
+}
+
+function readHeadRot(text: string): number {
+  const cut = text.search(/\((attrs|portinst|clib)\b/);
+  const head = cut >= 0 ? text.slice(0, cut) : text;
+  const m = /\(rot\s+(-?\d+)\)/.exec(head);
+  return m ? normQuarter(Number(m[1])) : 0;
+}
+
+function writeHeadRot(text: string, rot: number): string {
+  const cut = text.search(/\((attrs|portinst|clib)\b/);
+  const headEnd = cut >= 0 ? cut : text.length;
+  const head = text.slice(0, headEnd);
+  const tail = text.slice(headEnd);
+  if (/\(rot\s+-?\d+\)/.test(head)) {
+    return head.replace(/\(rot\s+-?\d+\)/, "(rot " + rot + ")") + tail;
+  }
+  if (/\(mirror\s+-?\d+\)/.test(head)) {
+    return (
+      head.replace(/\(mirror\s+-?\d+\)/, (hit) => hit + " (rot " + rot + ")") + tail
+    );
+  }
+  return head + "(rot " + rot + ")" + tail;
+}
+
+function replaceBakedPoint(text: string, tag: "hot" | "start", turns: number): string {
+  if (normQuarter(turns) === 0) return text;
+  const re = new RegExp(
+    "\\(" + tag + "\\s+(-?[\\d.]+)\\s+(-?[\\d.]+)(\\s+[^)]*)?\\)",
+    "g"
+  );
+  return text.replace(re, (_m, xs: string, ys: string, rest: string | undefined) => {
+    const p = bakeLocalQuarter(Number(xs), Number(ys), turns);
+    const tail = rest && rest.trim() ? " " + rest.trim() : " 1";
+    return "(" + tag + " " + fmtNum(p.x) + " " + fmtNum(p.y) + tail + ")";
+  });
+}
+
+function nextRot(current: number, rot: unknown, delta: unknown): number {
+  if (rot !== undefined && rot !== null && String(rot).trim() !== "") {
+    return normQuarter(asFiniteNumber(rot, "rot"));
+  }
+  const step =
+    delta !== undefined && delta !== null && String(delta).trim() !== ""
+      ? Math.trunc(asFiniteNumber(delta, "delta"))
+      : 1;
+  return normQuarter(current + step);
+}
+
+/** 旋转页面上的元件。rot 为绝对 0–3；省略则按 delta（默认 +1）转动。portinst hot/start 同步烘焙。 */
+export function rotateSchPart(filePath: string, input: RotateSchPartInput): RotateSchPartResult {
+  const abs = String(filePath || "").trim();
+  if (!abs) throw boardError(400, "missing HQSch path");
+  if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
+
+  let src = fs.readFileSync(abs, "utf8");
+  let root: SExpr;
+  try {
+    root = parseSexpr(src);
+  } catch (e) {
+    throw boardError(400, "invalid HQSch sexpr: " + (e instanceof Error ? e.message : String(e)));
+  }
+  if (!isList(root)) throw boardError(400, "invalid HQSch root");
+
+  const schWant =
+    (input.schematic !== undefined ? String(input.schematic) : "") ||
+    (input.sch !== undefined ? String(input.sch) : "") ||
+    "";
+  const pageWant = input.page !== undefined ? String(input.page) : "";
+  const resolved = resolvePage(root, pageWant || undefined, schWant || undefined);
+  const span = findPageSpan(src, resolved.name, resolved.schematic);
+  const hits = scanPartSpans(src, span.open, span.close);
+
+  const id =
+    input.id !== undefined && input.id !== null && String(input.id).trim() !== ""
+      ? asFiniteNumber(input.id, "id")
+      : null;
+  const ref =
+    input.ref !== undefined && input.ref !== null && String(input.ref).trim()
+      ? String(input.ref).trim()
+      : "";
+  if (id == null && !ref) throw boardError(400, "provide id or ref");
+
+  const targets = hits.filter((h) => (id != null && h.id === id) || (ref && h.ref === ref));
+  if (!targets.length) {
+    throw boardError(404, id != null ? "part not found: id=" + id : "part not found: ref=" + ref);
+  }
+
+  const parts: RotateSchPartResult["parts"] = [];
+  for (const t of [...targets].sort((a, b) => b.open - a.open)) {
+    const text = src.slice(t.open, t.close + 1);
+    const previousRot = readHeadRot(text);
+    const rot = nextRot(previousRot, input.rot, input.delta);
+    const turns = normQuarter(rot - previousRot);
+    let next = writeHeadRot(text, rot);
+    next = replaceBakedPoint(next, "hot", turns);
+    next = replaceBakedPoint(next, "start", turns);
+    src = src.slice(0, t.open) + next + src.slice(t.close + 1);
+    parts.push({ id: t.id, ref: t.ref, rot, previousRot });
+  }
+  parts.reverse();
+  fs.writeFileSync(abs, src, "utf8");
+  return { schematic: resolved.schematic, page: resolved.name, parts };
 }
 
 /** 按 id 或 ref 删除页面上的元件实例（不删 cache package）。 */

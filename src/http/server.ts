@@ -93,6 +93,7 @@ import {
   deleteSchPart,
   listSchParts,
   placeSchPart,
+  rotateSchPart,
 } from "../sch/hqschPartEdit";
 import {
   createHqschLib,
@@ -104,12 +105,29 @@ import {
   deleteSchSymbol,
   listSchSymbols,
   placeSchSymbol,
+  rotateSchSymbol,
 } from "../sch/hqschSymbolEdit";
 import {
   deleteSchBlock,
   listSchBlocks,
   placeSchBlock,
 } from "../sch/hqschBlockEdit";
+import {
+  deleteSchGraphics,
+  listSchGraphics,
+  placeSchGraphic,
+  updateSchGraphic,
+} from "../sch/hqschGfxEdit";
+import {
+  addSchPartAttr,
+  addSchSymbolAttr,
+  deleteSchPartAttr,
+  deleteSchSymbolAttr,
+  listSchPartAttrs,
+  listSchSymbolAttrs,
+  updateSchPartAttr,
+  updateSchSymbolAttr,
+} from "../sch/hqschInstAttrEdit";
 import {
   listSchPinsFromScene,
   listSchWiresFromScene,
@@ -338,6 +356,54 @@ class LiteServer {
       return this.handleSchWire(req, res, u);
     }
     if (
+      p === "/api/sch/part/attr/update" ||
+      p === "/api/sch/parts/attr/update"
+    ) {
+      return this.handleSchPartAttrUpdate(req, res, u);
+    }
+    if (
+      p === "/api/sch/part/attr/delete" ||
+      p === "/api/sch/parts/attr/delete"
+    ) {
+      return this.handleSchPartAttrDelete(req, res, u);
+    }
+    if (p === "/api/sch/part/attr" || p === "/api/sch/parts/attr") {
+      if (req.method === "POST") return this.handleSchPartAttrAdd(req, res, u);
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST only");
+      return;
+    }
+    if (p === "/api/sch/part/attrs" || p === "/api/sch/parts/attrs") {
+      return this.handleSchPartAttrsQuery(req, res, u);
+    }
+    if (
+      p === "/api/sch/symbol/attr/update" ||
+      p === "/api/sch/symbols/attr/update"
+    ) {
+      return this.handleSchSymbolAttrUpdate(req, res, u);
+    }
+    if (
+      p === "/api/sch/symbol/attr/delete" ||
+      p === "/api/sch/symbols/attr/delete"
+    ) {
+      return this.handleSchSymbolAttrDelete(req, res, u);
+    }
+    if (p === "/api/sch/symbol/attr" || p === "/api/sch/symbols/attr") {
+      if (req.method === "POST") return this.handleSchSymbolAttrAdd(req, res, u);
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST only");
+      return;
+    }
+    if (p === "/api/sch/symbol/attrs" || p === "/api/sch/symbols/attrs") {
+      return this.handleSchSymbolAttrsQuery(req, res, u);
+    }
+    if (
+      p === "/api/sch/part/rotate" ||
+      p === "/api/sch/parts/rotate"
+    ) {
+      return this.handleSchPartRotate(req, res, u);
+    }
+    if (
       p === "/api/sch/part/delete" ||
       p === "/api/sch/parts/delete" ||
       p === "/api/sch/delete-part"
@@ -350,6 +416,12 @@ class LiteServer {
       return this.handleSchPartPlace(req, res, u);
     }
     if (
+      p === "/api/sch/symbol/rotate" ||
+      p === "/api/sch/symbols/rotate"
+    ) {
+      return this.handleSchSymbolRotate(req, res, u);
+    }
+    if (
       p === "/api/sch/symbol/delete" ||
       p === "/api/sch/symbols/delete" ||
       p === "/api/sch/delete-symbol"
@@ -360,6 +432,27 @@ class LiteServer {
       if (req.method === "GET") return this.handleSchSymbolsQuery(req, res, u);
       if (req.method === "DELETE") return this.handleSchSymbolDelete(req, res, u);
       return this.handleSchSymbolPlace(req, res, u);
+    }
+    if (
+      p === "/api/sch/graphic/update" ||
+      p === "/api/sch/graphics/update"
+    ) {
+      return this.handleSchGraphicUpdate(req, res, u);
+    }
+    if (
+      p === "/api/sch/graphic/delete" ||
+      p === "/api/sch/graphics/delete" ||
+      p === "/api/sch/delete-graphic"
+    ) {
+      return this.handleSchGraphicDelete(req, res, u);
+    }
+    if (p === "/api/sch/graphic" || p === "/api/sch/graphics") {
+      if (req.method === "GET") return this.handleSchGraphicsQuery(req, res, u);
+      if (req.method === "DELETE") return this.handleSchGraphicDelete(req, res, u);
+      if (req.method === "PATCH" || req.method === "PUT") {
+        return this.handleSchGraphicUpdate(req, res, u);
+      }
+      return this.handleSchGraphicPlace(req, res, u);
     }
     if (
       p === "/api/sch/block/delete" ||
@@ -1175,6 +1268,16 @@ class LiteServer {
     }
     if (action === "parts" || action === "part") {
       const sub = (parts[2] || "").toLowerCase();
+      if (sub === "attrs" && req.method === "GET") {
+        return this.handleSchPartAttrsQuery(req, res, null, id);
+      }
+      if (sub === "attr") {
+        const sub2 = (parts[3] || "").toLowerCase();
+        if (sub2 === "update") return this.handleSchPartAttrUpdate(req, res, null, id);
+        if (sub2 === "delete") return this.handleSchPartAttrDelete(req, res, null, id);
+        if (req.method === "POST") return this.handleSchPartAttrAdd(req, res, null, id);
+      }
+      if (sub === "rotate") return this.handleSchPartRotate(req, res, null, id);
       if (sub === "delete" || req.method === "DELETE") {
         return this.handleSchPartDelete(req, res, null, id);
       }
@@ -1183,11 +1286,33 @@ class LiteServer {
     }
     if (action === "symbols" || action === "symbol") {
       const sub = (parts[2] || "").toLowerCase();
+      if (sub === "attrs" && req.method === "GET") {
+        return this.handleSchSymbolAttrsQuery(req, res, null, id);
+      }
+      if (sub === "attr") {
+        const sub2 = (parts[3] || "").toLowerCase();
+        if (sub2 === "update") return this.handleSchSymbolAttrUpdate(req, res, null, id);
+        if (sub2 === "delete") return this.handleSchSymbolAttrDelete(req, res, null, id);
+        if (req.method === "POST") return this.handleSchSymbolAttrAdd(req, res, null, id);
+      }
+      if (sub === "rotate") return this.handleSchSymbolRotate(req, res, null, id);
       if (sub === "delete" || req.method === "DELETE") {
         return this.handleSchSymbolDelete(req, res, null, id);
       }
       if (req.method === "GET") return this.handleSchSymbolsQuery(req, res, null, id);
       return this.handleSchSymbolPlace(req, res, null, id);
+    }
+    if (action === "graphics" || action === "graphic") {
+      const sub = (parts[2] || "").toLowerCase();
+      if (sub === "update") return this.handleSchGraphicUpdate(req, res, null, id);
+      if (sub === "delete" || req.method === "DELETE") {
+        return this.handleSchGraphicDelete(req, res, null, id);
+      }
+      if (req.method === "GET") return this.handleSchGraphicsQuery(req, res, null, id);
+      if (req.method === "PATCH" || req.method === "PUT") {
+        return this.handleSchGraphicUpdate(req, res, null, id);
+      }
+      return this.handleSchGraphicPlace(req, res, null, id);
     }
     if (action === "blocks" || action === "block") {
       const sub = (parts[2] || "").toLowerCase();
@@ -2918,6 +3043,75 @@ class LiteServer {
   }
 
   /**
+   * POST /api/sch/part/rotate — 旋转元件（rot 0–3，或 delta 档）。
+   * portinst hot/start 按档位烘焙。SSE `sch.part.rotate`。
+   */
+  async handleSchPartRotate(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST only");
+      return;
+    }
+    try {
+      let rawBody: unknown;
+      try {
+        rawBody = await readJSON(req);
+      } catch {
+        throw boardError(400, "bad json");
+      }
+      if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+        throw boardError(400, "request body must be a JSON object");
+      }
+      const body = rawBody as Record<string, unknown>;
+      const rawSid =
+        forcedSession ||
+        (body.session !== undefined
+          ? body.session
+          : body.sessionId !== undefined
+            ? body.sessionId
+            : (u && u.searchParams.get("session")) || "");
+      if (typeof rawSid !== "string") {
+        throw boardError(400, "session must be a string");
+      }
+      const sid = rawSid.trim();
+      const rec = this.requireEditableSession(sid);
+      if (!isHqschPath(rec.board)) {
+        throw boardError(403, "editing requires writable .HQSch");
+      }
+      const rotated = await withBoardFileLock(rec.board, () => {
+        if (this.sessions?.get(sid) !== rec) {
+          throw boardError(409, "editing session has changed");
+        }
+        return rotateSchPart(rec.board, {
+          schematic: (body.schematic ?? body.sch) as string | undefined,
+          page:
+            (body.page as string | undefined) ||
+            u?.searchParams.get("page") ||
+            undefined,
+          id: body.id ?? (u ? u.searchParams.get("id") : undefined),
+          ref: body.ref ?? (u ? u.searchParams.get("ref") : undefined),
+          rot: body.rot,
+          delta: body.delta,
+        });
+      });
+      this.afterSchEdit(sid, "sch.part.rotate");
+      writeJSON(res, {
+        ok: true,
+        session: sid,
+        board: rec.board,
+        ...rotated,
+      });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /**
    * GET /api/sch/symbol — 列举纸面连接符号（mil，Y 向下）。
    */
   async handleSchSymbolsQuery(
@@ -3107,6 +3301,652 @@ class LiteServer {
         board: rec.board,
         ...removed,
         count: removed.deleted.length,
+      });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /**
+   * POST /api/sch/symbol/rotate — 按实例 id 旋转连接符号（rot 0–3，或 delta 档）。
+   * Name 的页坐标绕放置点转动。SSE `sch.symbol.rotate`。
+   */
+  async handleSchSymbolRotate(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST only");
+      return;
+    }
+    try {
+      let rawBody: unknown;
+      try {
+        rawBody = await readJSON(req);
+      } catch {
+        throw boardError(400, "bad json");
+      }
+      if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+        throw boardError(400, "request body must be a JSON object");
+      }
+      const body = rawBody as Record<string, unknown>;
+      const rawSid =
+        forcedSession ||
+        (body.session !== undefined
+          ? body.session
+          : body.sessionId !== undefined
+            ? body.sessionId
+            : (u && u.searchParams.get("session")) || "");
+      if (typeof rawSid !== "string") {
+        throw boardError(400, "session must be a string");
+      }
+      const sid = rawSid.trim();
+      const rec = this.requireEditableSession(sid);
+      if (!isHqschPath(rec.board)) {
+        throw boardError(403, "editing requires writable .HQSch");
+      }
+      const rotated = await withBoardFileLock(rec.board, () => {
+        if (this.sessions?.get(sid) !== rec) {
+          throw boardError(409, "editing session has changed");
+        }
+        return rotateSchSymbol(rec.board, {
+          schematic: (body.schematic ?? body.sch) as string | undefined,
+          page:
+            (body.page as string | undefined) ||
+            u?.searchParams.get("page") ||
+            undefined,
+          id: body.id ?? (u ? u.searchParams.get("id") : undefined),
+          symbol:
+            body.symbol ??
+            body.sym ??
+            body.name ??
+            (u ? u.searchParams.get("symbol") || u.searchParams.get("sym") : undefined),
+          net: body.net ?? (u ? u.searchParams.get("net") : undefined),
+          kind: body.kind ?? body.type ?? (u ? u.searchParams.get("kind") : undefined),
+          rot: body.rot,
+          delta: body.delta,
+        });
+      });
+      this.afterSchEdit(sid, "sch.symbol.rotate");
+      writeJSON(res, {
+        ok: true,
+        session: sid,
+        board: rec.board,
+        ...rotated,
+      });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /**
+   * GET /api/sch/graphic — 列举纸面基础图元（线段/矩形/多段线/圆/圆弧/文字；mil，Y 向下）。
+   */
+  async handleSchGraphicsQuery(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    if (req.method !== "GET") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("GET only");
+      return;
+    }
+    try {
+      const url = u || new URL(req.url || "/", "http://127.0.0.1");
+      const sid = String(
+        forcedSession || url.searchParams.get("session") || ""
+      ).trim();
+      const pathParam = String(url.searchParams.get("path") || "").trim();
+      const { board, session } = this.resolveReadableBoard(
+        sid || null,
+        pathParam || null
+      );
+      if (!isHqschPath(board)) {
+        throw boardError(400, "only .HQSch supported for GET /api/sch/graphic");
+      }
+      const idRaw = url.searchParams.get("id");
+      const graphics = listSchGraphics(board, {
+        schematic: url.searchParams.get("schematic") || undefined,
+        page: url.searchParams.get("page") || undefined,
+        kind: url.searchParams.get("kind") || url.searchParams.get("type") || undefined,
+        id: idRaw != null && idRaw !== "" ? Number(idRaw) : undefined,
+      });
+      writeJSON(res, {
+        ok: true,
+        board,
+        session: session?.id || sid || undefined,
+        count: graphics.length,
+        graphics,
+      });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /**
+   * POST /api/sch/graphic — 放置矩形/线段/多段线/圆/圆弧/文字。写盘后 SSE `sch.graphic.place`。
+   */
+  async handleSchGraphicPlace(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST only");
+      return;
+    }
+    try {
+      let rawBody: unknown;
+      try {
+        rawBody = await readJSON(req);
+      } catch {
+        throw boardError(400, "bad json");
+      }
+      if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+        throw boardError(400, "request body must be a JSON object");
+      }
+      const body = rawBody as Record<string, unknown>;
+      const rawSid =
+        forcedSession ||
+        (body.session !== undefined
+          ? body.session
+          : body.sessionId !== undefined
+            ? body.sessionId
+            : (u && u.searchParams.get("session")) || "");
+      if (typeof rawSid !== "string") {
+        throw boardError(400, "session must be a string");
+      }
+      const sid = rawSid.trim();
+      const rec = this.requireEditableSession(sid);
+      if (!isHqschPath(rec.board)) {
+        throw boardError(403, "editing requires writable .HQSch");
+      }
+      const placed = await withBoardFileLock(rec.board, () => {
+        if (this.sessions?.get(sid) !== rec) {
+          throw boardError(409, "editing session has changed");
+        }
+        return placeSchGraphic(rec.board, {
+          schematic: (body.schematic ?? body.sch) as string | undefined,
+          page: body.page as string | undefined,
+          kind: body.kind ?? body.type,
+          x1: body.x1,
+          y1: body.y1,
+          x2: body.x2,
+          y2: body.y2,
+          start: body.start,
+          end: body.end,
+          min: body.min,
+          max: body.max,
+          x: body.x,
+          y: body.y,
+          w: body.w ?? body.width,
+          width: body.width,
+          h: body.h ?? body.height,
+          height: body.height,
+          points: body.points,
+          text: body.text,
+          s: body.s,
+          lw: body.lw ?? body.lineWidth,
+          lineWidth: body.lineWidth,
+          color: body.color,
+          filled: body.filled,
+          rot: body.rot,
+          fontId: body.fontId ?? body.fid,
+          fid: body.fid,
+          tj: body.tj,
+          snap_to_grid: body.snap_to_grid ?? body.snapToGrid,
+          snapToGrid: body.snapToGrid,
+          grid: body.grid,
+        });
+      });
+      this.afterSchEdit(sid, "sch.graphic.place");
+      writeJSON(
+        res,
+        {
+          ok: true,
+          session: sid,
+          board: rec.board,
+          ...placed,
+        },
+        201
+      );
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /**
+   * POST|PATCH /api/sch/graphic/update — 按 id 修改图元。SSE `sch.graphic.update`。
+   */
+  async handleSchGraphicUpdate(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    if (
+      req.method !== "POST" &&
+      req.method !== "PATCH" &&
+      req.method !== "PUT"
+    ) {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST/PATCH/PUT only");
+      return;
+    }
+    try {
+      let rawBody: unknown;
+      try {
+        rawBody = await readJSON(req);
+      } catch {
+        throw boardError(400, "bad json");
+      }
+      if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+        throw boardError(400, "request body must be a JSON object");
+      }
+      const body = rawBody as Record<string, unknown>;
+      const rawSid =
+        forcedSession ||
+        (body.session !== undefined
+          ? body.session
+          : body.sessionId !== undefined
+            ? body.sessionId
+            : (u && u.searchParams.get("session")) || "");
+      if (typeof rawSid !== "string") {
+        throw boardError(400, "session must be a string");
+      }
+      const sid = rawSid.trim();
+      const rec = this.requireEditableSession(sid);
+      if (!isHqschPath(rec.board)) {
+        throw boardError(403, "editing requires writable .HQSch");
+      }
+      const updated = await withBoardFileLock(rec.board, () => {
+        if (this.sessions?.get(sid) !== rec) {
+          throw boardError(409, "editing session has changed");
+        }
+        return updateSchGraphic(rec.board, {
+          schematic: (body.schematic ?? body.sch) as string | undefined,
+          page:
+            (body.page as string | undefined) ||
+            u?.searchParams.get("page") ||
+            undefined,
+          id: body.id ?? (u ? u.searchParams.get("id") : undefined),
+          kind: body.kind ?? body.type,
+          x1: body.x1,
+          y1: body.y1,
+          x2: body.x2,
+          y2: body.y2,
+          start: body.start,
+          end: body.end,
+          min: body.min,
+          max: body.max,
+          x: body.x,
+          y: body.y,
+          w: body.w ?? body.width,
+          width: body.width,
+          h: body.h ?? body.height,
+          height: body.height,
+          points: body.points,
+          text: body.text,
+          s: body.s,
+          lw: body.lw ?? body.lineWidth,
+          lineWidth: body.lineWidth,
+          color: body.color,
+          filled: body.filled,
+          rot: body.rot,
+          fontId: body.fontId ?? body.fid,
+          fid: body.fid,
+          tj: body.tj,
+          snap_to_grid: body.snap_to_grid ?? body.snapToGrid,
+          snapToGrid: body.snapToGrid,
+          grid: body.grid,
+        });
+      });
+      this.afterSchEdit(sid, "sch.graphic.update");
+      writeJSON(res, {
+        ok: true,
+        session: sid,
+        board: rec.board,
+        ...updated,
+      });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /**
+   * DELETE /api/sch/graphic 或 POST /api/sch/graphic/delete — 按 id/ids 删除。SSE `sch.graphic.delete`。
+   */
+  async handleSchGraphicDelete(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    if (req.method !== "DELETE" && req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("DELETE or POST only");
+      return;
+    }
+    try {
+      let rawBody: unknown = {};
+      try {
+        rawBody = await readJSON(req);
+      } catch {
+        rawBody = {};
+      }
+      const body =
+        rawBody && typeof rawBody === "object" && !Array.isArray(rawBody)
+          ? (rawBody as Record<string, unknown>)
+          : {};
+      const rawSid =
+        forcedSession ||
+        (body.session !== undefined
+          ? body.session
+          : body.sessionId !== undefined
+            ? body.sessionId
+            : (u && u.searchParams.get("session")) || "");
+      if (typeof rawSid !== "string") {
+        throw boardError(400, "session must be a string");
+      }
+      const sid = rawSid.trim();
+      const rec = this.requireEditableSession(sid);
+      if (!isHqschPath(rec.board)) {
+        throw boardError(403, "editing requires writable .HQSch");
+      }
+      const removed = await withBoardFileLock(rec.board, () => {
+        if (this.sessions?.get(sid) !== rec) {
+          throw boardError(409, "editing session has changed");
+        }
+        return deleteSchGraphics(rec.board, {
+          schematic: (body.schematic ?? body.sch) as string | undefined,
+          page:
+            (body.page as string | undefined) ||
+            u?.searchParams.get("page") ||
+            undefined,
+          id:
+            body.id != null
+              ? body.id
+              : u?.searchParams.get("id") ?? undefined,
+          ids: body.ids,
+        });
+      });
+      this.afterSchEdit(sid, "sch.graphic.delete");
+      writeJSON(res, {
+        ok: true,
+        session: sid,
+        board: rec.board,
+        ...removed,
+      });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  async handleSchPartAttrsQuery(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    if (req.method !== "GET") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("GET only");
+      return;
+    }
+    try {
+      const url = u || new URL(req.url || "/", "http://127.0.0.1");
+      const sid = String(forcedSession || url.searchParams.get("session") || "").trim();
+      const pathParam = String(url.searchParams.get("path") || "").trim();
+      const { board, session } = this.resolveReadableBoard(sid || null, pathParam || null);
+      if (!isHqschPath(board)) {
+        throw boardError(400, "only .HQSch supported");
+      }
+      const rows = listSchPartAttrs(board, {
+        schematic: url.searchParams.get("schematic") || undefined,
+        page: url.searchParams.get("page") || undefined,
+        id: url.searchParams.get("id") ?? undefined,
+        ref: url.searchParams.get("ref") ?? undefined,
+        key: url.searchParams.get("key") ?? undefined,
+      });
+      writeJSON(res, {
+        ok: true,
+        board,
+        session: session?.id || sid || undefined,
+        count: rows.length,
+        parts: rows,
+      });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  async handleSchPartAttrAdd(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    return this.runSchPartAttrMutation(req, res, u, forcedSession, "add", "sch.part.attr.add");
+  }
+
+  async handleSchPartAttrUpdate(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    return this.runSchPartAttrMutation(req, res, u, forcedSession, "update", "sch.part.attr.update");
+  }
+
+  async handleSchPartAttrDelete(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    return this.runSchPartAttrMutation(req, res, u, forcedSession, "delete", "sch.part.attr.delete");
+  }
+
+  private async runSchPartAttrMutation(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u: URL | null | undefined,
+    forcedSession: string | undefined,
+    mode: "add" | "update" | "delete",
+    sse: string
+  ) {
+    if (req.method !== "POST" && req.method !== "DELETE") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST or DELETE only");
+      return;
+    }
+    try {
+      let rawBody: unknown = {};
+      try {
+        rawBody = await readJSON(req);
+      } catch {
+        rawBody = {};
+      }
+      const body =
+        rawBody && typeof rawBody === "object" && !Array.isArray(rawBody)
+          ? (rawBody as Record<string, unknown>)
+          : {};
+      const rawSid =
+        forcedSession ||
+        (body.session !== undefined
+          ? body.session
+          : body.sessionId !== undefined
+            ? body.sessionId
+            : (u && u.searchParams.get("session")) || "");
+      if (typeof rawSid !== "string") throw boardError(400, "session must be a string");
+      const sid = rawSid.trim();
+      const rec = this.requireEditableSession(sid);
+      if (!isHqschPath(rec.board)) throw boardError(403, "editing requires writable .HQSch");
+      const input = {
+        schematic: (body.schematic ?? body.sch) as string | undefined,
+        page: (body.page as string | undefined) || u?.searchParams.get("page") || undefined,
+        id: body.id ?? (u ? u.searchParams.get("id") : undefined),
+        ref: body.ref ?? (u ? u.searchParams.get("ref") : undefined),
+        key: body.key,
+        keys: body.keys,
+        value: body.value,
+        x: body.x,
+        y: body.y,
+        at: body.at,
+        dt: body.dt,
+        tj: body.tj,
+        fid: body.fid,
+      };
+      const result = await withBoardFileLock(rec.board, () => {
+        if (this.sessions?.get(sid) !== rec) throw boardError(409, "editing session has changed");
+        if (mode === "add") return addSchPartAttr(rec.board, input);
+        if (mode === "update") return updateSchPartAttr(rec.board, input);
+        return deleteSchPartAttr(rec.board, input);
+      });
+      this.afterSchEdit(sid, sse);
+      writeJSON(res, {
+        ok: true,
+        session: sid,
+        board: rec.board,
+        ...(mode === "delete" ? result : { part: result }),
+      });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  async handleSchSymbolAttrsQuery(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    if (req.method !== "GET") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("GET only");
+      return;
+    }
+    try {
+      const url = u || new URL(req.url || "/", "http://127.0.0.1");
+      const sid = String(forcedSession || url.searchParams.get("session") || "").trim();
+      const pathParam = String(url.searchParams.get("path") || "").trim();
+      const { board, session } = this.resolveReadableBoard(sid || null, pathParam || null);
+      if (!isHqschPath(board)) throw boardError(400, "only .HQSch supported");
+      const rows = listSchSymbolAttrs(board, {
+        schematic: url.searchParams.get("schematic") || undefined,
+        page: url.searchParams.get("page") || undefined,
+        kind: url.searchParams.get("kind") ?? undefined,
+        id: url.searchParams.get("id") ?? undefined,
+        key: url.searchParams.get("key") ?? undefined,
+      });
+      writeJSON(res, {
+        ok: true,
+        board,
+        session: session?.id || sid || undefined,
+        count: rows.length,
+        symbols: rows,
+      });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  async handleSchSymbolAttrAdd(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    return this.runSchSymbolAttrMutation(req, res, u, forcedSession, "add", "sch.symbol.attr.add");
+  }
+
+  async handleSchSymbolAttrUpdate(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    return this.runSchSymbolAttrMutation(req, res, u, forcedSession, "update", "sch.symbol.attr.update");
+  }
+
+  async handleSchSymbolAttrDelete(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    return this.runSchSymbolAttrMutation(req, res, u, forcedSession, "delete", "sch.symbol.attr.delete");
+  }
+
+  private async runSchSymbolAttrMutation(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u: URL | null | undefined,
+    forcedSession: string | undefined,
+    mode: "add" | "update" | "delete",
+    sse: string
+  ) {
+    if (req.method !== "POST" && req.method !== "DELETE") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST or DELETE only");
+      return;
+    }
+    try {
+      let rawBody: unknown = {};
+      try {
+        rawBody = await readJSON(req);
+      } catch {
+        rawBody = {};
+      }
+      const body =
+        rawBody && typeof rawBody === "object" && !Array.isArray(rawBody)
+          ? (rawBody as Record<string, unknown>)
+          : {};
+      const rawSid =
+        forcedSession ||
+        (body.session !== undefined
+          ? body.session
+          : body.sessionId !== undefined
+            ? body.sessionId
+            : (u && u.searchParams.get("session")) || "");
+      if (typeof rawSid !== "string") throw boardError(400, "session must be a string");
+      const sid = rawSid.trim();
+      const rec = this.requireEditableSession(sid);
+      if (!isHqschPath(rec.board)) throw boardError(403, "editing requires writable .HQSch");
+      const input = {
+        schematic: (body.schematic ?? body.sch) as string | undefined,
+        page: (body.page as string | undefined) || u?.searchParams.get("page") || undefined,
+        kind: body.kind ?? body.type,
+        id: body.id ?? (u ? u.searchParams.get("id") : undefined),
+        key: body.key,
+        keys: body.keys,
+        value: body.value,
+        x: body.x,
+        y: body.y,
+        at: body.at,
+        dt: body.dt,
+        tj: body.tj,
+        fid: body.fid,
+      };
+      const result = await withBoardFileLock(rec.board, () => {
+        if (this.sessions?.get(sid) !== rec) throw boardError(409, "editing session has changed");
+        if (mode === "add") return addSchSymbolAttr(rec.board, input);
+        if (mode === "update") return updateSchSymbolAttr(rec.board, input);
+        return deleteSchSymbolAttr(rec.board, input);
+      });
+      this.afterSchEdit(sid, sse);
+      writeJSON(res, {
+        ok: true,
+        session: sid,
+        board: rec.board,
+        ...(mode === "delete" ? result : { symbol: result }),
       });
     } catch (error) {
       this.writeBoardError(res, error);

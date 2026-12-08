@@ -134,6 +134,7 @@ export function createSchPanels(host) {
 
   /**
    * Occurrence Mode：Design Resources → 文档 → 根原理图 → 页 → 子原理图 NAME(/occ) → …
+   * 未被 block 引用的原理图与根原理图并列，挂在文档节点下。
    * @param {string} fileName
    * @param {object} doc scene（含 navTree）
    */
@@ -194,6 +195,10 @@ export function createSchPanels(host) {
     }
 
     const schRoot = navToUi(nav);
+    const siblings = (doc.navSiblings || [])
+      .map((node) => navToUi(node))
+      .filter(Boolean);
+    const docChildren = (schRoot ? [schRoot] : []).concat(siblings);
     const fileTree = [
       {
         id: "design_resources",
@@ -204,7 +209,7 @@ export function createSchPanels(host) {
             id: "sch_doc",
             title: fileName || "Schematic",
             icon: ICONS.folder,
-            children: schRoot ? [schRoot] : [],
+            children: docChildren,
           },
         ],
       },

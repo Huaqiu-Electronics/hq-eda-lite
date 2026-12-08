@@ -39,6 +39,12 @@ export type SchPrim = {
   textAlign?: SchTextAlign;
   /** 垂直锚点；有 min/max 文本框时用 top，否则 alphabetic。 */
   textBaseline?: SchTextBaseline;
+  /**
+   * 字形顺时针角度（度，预览 Y 向下，与 canvas.rotate 一致）。
+   * 符号本体文字随实例 rot 转动。管脚名/号在水平朝向为 0，垂直朝向为 -90
+   * （对应 canvas font_escapement 900，字形沿管脚向上）。0 或省略表示水平。
+   */
+  textAngle?: number;
   /** image：data URL（如 data:image/png;base64,...）。 */
   imageSrc?: string;
   filled?: boolean;
@@ -140,4 +146,6 @@ export type SchSceneDoc = {
   rootSchematic?: string;
   /** Occurrence 导航根（根原理图位于 "/")。 */
   navTree?: SchNavTreeNode;
+  /** 没有任何层次块 cview 指向的原理图，与根原理图并列。 */
+  navSiblings?: SchNavTreeNode[];
 };

@@ -10,6 +10,7 @@ import {
   deleteSchPart,
   listSchParts,
   placeSchPart,
+  rotateSchPart,
 } from "../src/sch/hqschPartEdit";
 import { loadHqschScene } from "../src/sch/fromHqsch";
 
@@ -57,6 +58,13 @@ test("placeSchPart from design cache / HQSchLib / kicad_sym and delete", () => {
   assert.equal(fromHq.pkg, "RC0603FR-075K1L");
   assert.equal(fromHq.cacheInserted, true);
   assert.match(fromHq.ref, /^R\d+$/);
+  const placedText = fs.readFileSync(work, "utf8");
+  const placedAt = placedText.indexOf("(part " + fromHq.ref + "\n");
+  const placedSlice = placedText.slice(placedAt, placedAt + 2500);
+  assert.match(
+    placedSlice,
+    new RegExp("\\(attr \"Part Reference\" " + fromHq.ref + " \\(at -3 -35 ")
+  );
 
   const fromKi = placeSchPart(work, {
     schematic: "SCHEMATIC1",
@@ -218,4 +226,113 @@ test("POST /api/sch/part and delete broadcast scene.reload", async () => {
       server.close((error) => (error ? reject(error) : resolve()))
     );
   }
+});
+
+test("rotateSchPart advances rot and rebakes portinst", () => {
+  const work = tmpCopy(SAMPLE);
+  const placed = placeSchPart(work, {
+    schematic: "SCHEMATIC1",
+    page: "PAGE1",
+    pkg: "LM358N",
+    x: 100,
+    y: -100,
+    snap_to_grid: false,
+  });
+  const before = fs.readFileSync(work, "utf8");
+  const idMark = "(id " + placed.id + ")";
+  const slice = before.slice(before.indexOf(idMark), before.indexOf(idMark) + 80000);
+  const hot = /\(hot\s+(-?[\d.]+)\s+(-?[\d.]+)/.exec(slice);
+  assert.ok(hot);
+  const rotated = rotateSchPart(work, { id: placed.id, page: "PAGE1" });
+  assert.equal(rotated.parts.length, 1);
+  assert.equal(rotated.parts[0].previousRot, 0);
+  assert.equal(rotated.parts[0].rot, 1);
+  const listed = listSchParts(work, { page: "PAGE1", ref: placed.ref });
+  assert.equal(listed[0].rot, 1);
+  const after = fs.readFileSync(work, "utf8");
+  const afterAt = after.indexOf(idMark);
+  const afterSlice = after.slice(afterAt, afterAt + 80000);
+  const hot2 = /\(hot\s+(-?[\d.]+)\s+(-?[\d.]+)/.exec(afterSlice);
+  assert.ok(hot2);
+  assert.equal(Number(hot2[1]), Number(hot[2]));
+  assert.equal(Number(hot2[2]), -Number(hot[1]));
+  const abs = rotateSchPart(work, { ref: placed.ref, page: "PAGE1", rot: 0 });
+  assert.equal(abs.parts[0].rot, 0);
+});
+
+test("pin name and number follow canvas side after rotate", () => {
+  const work = tmpCopy(SAMPLE);
+  const placed = placeSchPart(work, {
+    schematic: "SCHEMATIC1",
+    page: "PAGE1",
+    pkg: "LM358N",
+    x: 100,
+    y: -100,
+    snap_to_grid: false,
+  });
+
+  function labels(rotFile: string) {
+    const scene = loadHqschScene(rotFile, { dark: false });
+    const page = scene.pages.find((p) =>
+      p.groups.some((g) => g.title === placed.ref)
+    );
+    assert.ok(page);
+    const group = page.groups.find((g) => g.title === placed.ref);
+    assert.ok(group);
+    const pin = (name: string) => {
+      const row = group.pins?.find((p) => p.name === name);
+      assert.ok(row, name);
+      return row;
+    };
+    const text = (value: string) => {
+      const prim = page.prims.find(
+        (p) => p.groupId === group.id && p.kind === "text" && p.text === value
+      );
+      assert.ok(prim, value);
+      return prim;
+    };
+    return { pin, text };
+  }
+
+  const flat = labels(work);
+  const out = flat.pin("OUTA");
+  const outName = flat.text("OUTA");
+  assert.ok(!outName.textAngle);
+  assert.equal(outName.textAlign, "right");
+  assert.equal(outName.textBaseline, "middle");
+  assert.ok(outName.pts[0].x < out.x0);
+  assert.ok(Math.abs(outName.pts[0].y - out.y0) < 0.5);
+  const outNum = flat.text("1");
+  assert.ok(!outNum.textAngle);
+  assert.equal(outNum.textAlign, "center");
+  const outMidY = (out.y0 + out.y) / 2;
+  assert.ok(outNum.pts[0].y < outMidY);
+
+  const vcc = flat.pin("VCC");
+  const vccName = flat.text("VCC");
+  assert.equal(vccName.textAngle, -90);
+  assert.ok(Math.abs(vccName.pts[0].x - vcc.x0) < 0.5);
+  assert.ok(vccName.pts[0].y > vcc.y0);
+  const vccNum = flat.text(vcc.number);
+  assert.equal(vccNum.textAngle, -90);
+  const vccMidX = (vcc.x0 + vcc.x) / 2;
+  assert.ok(vccNum.pts[0].x < vccMidX);
+
+  const vee = flat.pin("VEE/GND");
+  const veeName = flat.text("VEE/GND");
+  assert.equal(veeName.textAngle, -90);
+  assert.ok(Math.abs(veeName.pts[0].x - vee.x0) < 0.5);
+  assert.ok(veeName.pts[0].y < vee.y0);
+
+  rotateSchPart(work, { id: placed.id, page: "PAGE1", schematic: "SCHEMATIC1" });
+  const turned = labels(work);
+  const outTurned = turned.pin("OUTA");
+  const outNameTurned = turned.text("OUTA");
+  assert.equal(outNameTurned.textAngle, -90);
+  assert.ok(Math.abs(outNameTurned.pts[0].x - outTurned.x0) < 0.5);
+  assert.ok(outNameTurned.pts[0].y > outTurned.y0);
+  const outNumTurned = turned.text("1");
+  assert.equal(outNumTurned.textAngle, -90);
+  const midX = (outTurned.x0 + outTurned.x) / 2;
+  assert.ok(outNumTurned.pts[0].x < midX);
 });
