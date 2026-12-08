@@ -43,6 +43,20 @@ function snapshot(db: DatabaseSync) {
     });
 }
 
+test("repour reads island policies and publishes empty ACTUAL only for eligible copper", () => {
+  const db = database();
+  try {
+    const small = box(0, 0, 1000000, 1000000);
+    zone(db, 21, small, { island_policy: "remove_small", remove_small_mm: 1.01 });
+    zone(db, 22, small, { island_policy: "remove_small", remove_small_mm: 1 }, 1, 1);
+    zone(db, 23, small, { remove_island: true }, 0, 2);
+    zone(db, 24, small, { island_policy: "keep_all", remove_island: true }, 1, 3);
+    const result = new CopperBatch().run(db, ["21", "22", "23", "24"]);
+    assert.ok(result.every(row => row.fillState === 2));
+    assert.deepEqual([21, 22, 23, 24].map(id => actual(db, id).curves.length), [0, 1, 1, 1]);
+  } finally { db.close(); }
+});
+
 test("Turf repour stores circular outlines and curved track clearance as compact line rings", () => {
   const db = database();
   try {
@@ -108,9 +122,9 @@ test("batch publication rolls back all targets on SQL failure and invalid source
     assert.throws(() => new CopperBatch().run(db, ["21", "22"], 0.25), /injected store failure/);
     assert.deepEqual(snapshot(db), stable);
     db.exec("DROP TRIGGER fail_second");
-    db.prepare("UPDATE copper_pour SET raw_geom_json=? WHERE id=22").run('{"pad_connection":"thermal"}');
+    db.prepare("UPDATE copper_pour SET raw_geom_json=? WHERE id=22").run('{"pad_connection":"thermal","thermal_spoke_count":3}');
     const unsupported = snapshot(db);
-    assert.throws(() => new CopperBatch().run(db, ["21", "22"]), /thermal_unsupported/);
+    assert.throws(() => new CopperBatch().run(db, ["21", "22"]), /热焊盘辐条数/);
     assert.deepEqual(snapshot(db), unsupported);
     db.prepare("UPDATE copper_pour SET raw_geom_json=? WHERE id=22").run('{"fill_mode":0}');
     const [suppressed] = new CopperBatch().run(db, ["22"]);

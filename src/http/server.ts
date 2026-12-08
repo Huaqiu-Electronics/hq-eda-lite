@@ -36,9 +36,9 @@ import { parseCircularPsk } from "../service/viaPadstacks";
 import { applyAdditionalRules, readAdditionalRules, type AdditionalRuleSection } from "../service/additionalDesignRules";
 import { applyConstraintChanges, readConstraintSnapshot } from "../service/constraintSnapshots";
 import { readConstraintParts, readObjectRule, readRuleAreas } from "../service/constraintReadViews";
-import { repourSolidCopper } from "../service/copper/repour";
 import { copperCreateOptions, createSolidCopper } from "../service/copper/create";
 import { CopperBatch } from "../service/copper/batch";
+import { computeCopperLayers } from "../service/copper/layerParallel";
 import { buildOpenApi, sampleBoardPath, sampleSchPath } from "./openapi";
 import {
   resolveSwaggerUiDir,
@@ -1453,6 +1453,21 @@ class LiteServer {
     });
   }
 
+  /** 长时间纯值计算期间持有工程锁，成功后才发布草稿和画面。 */
+  private applyBoardAsyncMutation<T>(
+    rec: import("../session/hub").SessionRec, reason: string,
+    mutate: (documents: import("../session/boardDocuments").BoardDocuments) => Promise<T>, source = rec.board,
+  ) {
+    return withBoardFileLock(source, async () => {
+      if (this.sessions?.get(rec.id) !== rec || rec.board !== source)
+        throw boardError(409, "editing session has changed");
+      const hubs = this.boardHubs(source), baseline = this.capturePatchBaseline(source, hubs);
+      const result = await mutate(this.sessions.documents);
+      this.publishBoardDelta(source, rec.id, reason, hubs, baseline, result);
+      return result;
+    });
+  }
+
   /** 按页面读取当前工程约束，或在工程草稿事务中应用已有记录的改动。 */
   private async handleConstraintSnapshot(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
     if (req.method !== "GET" && req.method !== "POST") {
@@ -1573,22 +1588,32 @@ class LiteServer {
         throw boardError(400, "最小宽度必须为有效的非负毫米值");
       }
       if (body?.scope != null && body.scope !== "all") throw boardError(400, "scope 仅支持 all");
-      if (body?.scope === "all" || body?.pourIds != null) {
-        if (body.pourId != null || (body.scope === "all" && body.pourIds != null)) throw boardError(400, "请仅指定一种重铺目标");
-        const result = await this.applyBoardMutation(rec, "board.copper.repour", documents => documents.editDatabase(source, db => {
-          const batch = new CopperBatch();
-          const ids = body.scope === "all" ? batch.list(db).map(row => String(row.id)) : body.pourIds;
-          const results = batch.run(db, ids as string[], body.minWidthMm);
-          return { results, completed: results.length };
-        }), source);
-        writeJSON(res, { ok: true, ...result });
-        return;
-      }
-      const pourId = body?.pourId;
-      if (typeof pourId !== "string") throw boardError(400, "铜区 ID 必须为字符串");
-      const result = await this.applyBoardMutation(rec, "board.copper.repour",
-        documents => documents.editDatabase(source, db => body?.minWidthMm === undefined
-          ? repourSolidCopper(db, pourId) : new CopperBatch().run(db, [pourId], body.minWidthMm)[0]), source);
+      const multi = body?.scope === "all" || body?.pourIds != null;
+      if (multi && (body?.pourId != null || (body?.scope === "all" && body?.pourIds != null)))
+        throw boardError(400, "请仅指定一种重铺目标");
+      if (!multi && typeof body?.pourId !== "string") throw boardError(400, "铜区 ID 必须为字符串");
+      const result = await this.applyBoardAsyncMutation(rec, "board.copper.repour", async documents => {
+        const batch = new CopperBatch();
+        // 工程锁贯穿冻结、计算与发布；外部文件变化必须拒绝旧快照。
+        const hash = () => crypto.createHash("sha256").update(fs.readFileSync(source)).digest("hex");
+        const before = hash();
+        let prepared;
+        try {
+          prepared = documents.readDatabase(source, db => {
+            const ids = body?.scope === "all" ? batch.list(db).map(row => String(row.id)) :
+              multi ? body?.pourIds : [body?.pourId];
+            return batch.prepare(db, ids as string[], body?.minWidthMm);
+          });
+          const computed = await computeCopperLayers(prepared.sources, prepared.completed);
+          if (this.sessions?.get(rec.id) !== rec || rec.board !== source || hash() !== before)
+            throw boardError(409, "铺铜期间工程已变更，请重新执行");
+          const results = documents.editDatabase(source, db => batch.publish(db, prepared.sources, computed));
+          return multi ? { results, completed: results.length } : results[0];
+        } catch (error) {
+          if (error instanceof Error && !("status" in error)) throw boardError(409, error.message);
+          throw error;
+        }
+      }, source);
       writeJSON(res, { ok: true, ...result });
     } catch (error) {
       this.writeBoardError(res, error);

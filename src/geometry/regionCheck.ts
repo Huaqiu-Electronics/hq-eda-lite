@@ -21,8 +21,11 @@ export class RegionCheck {
           throw new Error("geom.arc_support");
       } else if (m.distance(edge.a, edge.b) < 1e-6) throw new Error("geom.zero_line");
     }
-    for (let i = 0; i < ring.length; i++) for (let j = i + 1; j < ring.length; j++) {
-      if (!m.overlap(m.box(ring[i]), m.box(ring[j]))) continue;
+    const ordered = ring.map((edge, index) => ({ index, box: m.box(edge) })).sort((a, b) => a.box.minX - b.box.minX);
+    for (let a = 0; a < ordered.length; a++) for (let b = a + 1; b < ordered.length; b++) {
+      if (ordered[b].box.minX > ordered[a].box.maxX) break;
+      const i = Math.min(ordered[a].index, ordered[b].index), j = Math.max(ordered[a].index, ordered[b].index);
+      if (!m.overlap(ordered[a].box, ordered[b].box)) continue;
       for (const point of this.hits.run(ring[i], ring[j])) {
         const adjacent = j === i + 1 || (i === 0 && j === ring.length - 1);
         const joint = [ring[i].a, ring[i].b].some(a => [ring[j].a, ring[j].b].some(b => m.near(a, b, 1e-4) && m.near(a, point, 1e-4)));
@@ -33,9 +36,14 @@ export class RegionCheck {
   }
   private boundaries(a: CurveRing, b: CurveRing) {
     const m = this.math;
-    for (const left of a) for (const right of b) {
-      if (m.overlap(m.box(left), m.box(right)) && this.hits.run(left, right).length)
+    const rightEdges = b.map(edge => ({ edge, box: m.box(edge) })).sort((x, y) => x.box.minX - y.box.minX);
+    for (const left of a) {
+      const box = m.box(left);
+      for (const right of rightEdges) {
+        if (right.box.minX > box.maxX) break;
+        if (m.overlap(box, right.box) && this.hits.run(left, right.edge).length)
         throw new Error("geom.rings_intersect");
+      }
     }
   }
   normalize(set: CurveSet): CurveSet {

@@ -1,13 +1,267 @@
-/* V5 重铺页的分组布局，由 Lite 的 HQML 宿主提供主题色。 */
-.page {
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  padding: 8px 10px 12px;
-  color: var(--hq-text);
-  background-color: var(--hq-panel-bg);
+/* Repour 使用宿主主题变量，根滚动行为由页面 YAML 声明。 */
+:root {
+  --rp-bg: var(--hq-bg, var(--hq-page-background, #000000));
+  --rp-text: var(--hq-text, #ffffff);
+  --rp-muted: var(--hq-text-secondary, #b0b0b0);
+  --rp-border: var(--hq-border, #3a3a3a);
+  --rp-accent: var(--hq-accent, #3d7eff);
+  --rp-input: var(--hq-bg, #000000);
 }
 
+@media (prefers-color-scheme: light) {
+  :root {
+    --rp-bg: var(--hq-page-background, #ffffff);
+    --rp-text: var(--hq-text, #111111);
+    --rp-muted: var(--hq-text-secondary, #666666);
+    --rp-border: var(--hq-border, #cccccc);
+    --rp-input: var(--hq-bg, #ffffff);
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --rp-bg: var(--hq-page-background, #000000);
+    --rp-text: var(--hq-text, #ffffff);
+    --rp-muted: var(--hq-text-secondary, #b0b0b0);
+    --rp-border: var(--hq-border, #3a3a3a);
+    --rp-input: var(--hq-bg, #000000);
+  }
+}
+
+.page {
+  width: 100%;
+  min-width: 0;
+  max-height: 100%;
+  box-sizing: border-box;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 8px 10px 12px 10px;
+  background-color: var(--rp-bg);
+  color: var(--rp-text);
+}
+
+.section-title {
+  margin: 8px 0 6px 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--rp-text);
+}
+
+.scope-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  margin-bottom: 8px;
+}
+
+.target-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 28px;
+}
+
+.target-row radio {
+  flex: 1 1 auto;
+}
+
+.apply-btn {
+  flex: 0 0 auto;
+  min-width: 56px;
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.fill-style-row {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  min-width: 120px;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.fill-mode-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 24px;
+  cursor: pointer;
+}
+
+.hatch-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.dual-inputs {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.num-input {
+  width: 68px;
+  min-width: 48px;
+  max-width: 100%;
+  height: 26px;
+  box-sizing: border-box;
+  border: 1px solid var(--rp-border);
+  background-color: var(--rp-input);
+  color: var(--rp-text);
+  font-size: 12px;
+}
+
+.num-input:disabled {
+  /* 不参与当前填充模式的参数仍保持与其他数值相同的可读性。 */
+  color: var(--rp-text);
+  opacity: 1;
+}
+
+.hint {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--rp-text);
+}
+
+/* style_isolation：默认深色白字；浅色由 media 覆盖。 */
+:root {
+  --af-text: var(--hq-text, #ffffff);
+  --af-muted: var(--hq-text-secondary, #b0b0b0);
+  --af-border: var(--hq-border, rgba(255, 255, 255, 0.18));
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --af-text: var(--hq-text, #111111);
+    --af-muted: var(--hq-text-secondary, #666666);
+    --af-border: var(--hq-border, rgba(0, 0, 0, 0.18));
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --af-text: var(--hq-text, #ffffff);
+    --af-muted: var(--hq-text-secondary, #b0b0b0);
+    --af-border: var(--hq-border, rgba(255, 255, 255, 0.18));
+  }
+}
+
+.thermal-root {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  color: var(--af-text);
+}
+
+.section-title {
+  margin: 10px 0 6px 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--af-text);
+}
+
+.thermal-table {
+  border: 1px solid var(--af-border);
+  border-radius: 2px;
+  padding: 4px 6px;
+  color: var(--af-text);
+}
+
+.thermal-head,
+.thermal-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+}
+
+.thermal-head {
+  opacity: 0.85;
+  font-size: 11px;
+  margin-bottom: 2px;
+  color: var(--af-muted);
+}
+
+.col-obj {
+  width: 72px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--af-text);
+}
+
+.col-pat {
+  width: 100px;
+  flex-shrink: 0;
+}
+
+.col-conn {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.col-conn-title {
+  font-size: 11px;
+  color: var(--af-text);
+}
+
+.col-conn-sub {
+  display: flex;
+  flex-direction: row;
+  gap: 8px;
+  font-size: 10px;
+  opacity: 0.8;
+  color: var(--af-muted);
+}
+
+.col-conn-inputs {
+  flex: 1;
+  display: flex;
+  flex-direction: row;
+  gap: 8px;
+}
+
+.thermal-num,
+.thermal-width-input {
+  width: 56px;
+  min-width: 56px;
+  height: 22px;
+  font-size: 12px;
+}
+
+.thermal-pat-picker {
+  min-width: 96px;
+}
+
+.thermal-width-group {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--af-text);
+}
+
+.thermal-width-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Lite Web HQML 宿主适配。 */
 .repour-header,
 .target-row,
 .zone-row {
@@ -19,10 +273,73 @@
 
 .repour-header { justify-content: space-between; }
 .section-title { margin: 8px 0 6px; font-size: 13px; font-weight: 600; }
-.scope-group, .zone-selection { margin-bottom: 8px; }
-.scope-group button.selected { outline: 1px solid var(--hq-accent); }
+.zone-selection { margin-bottom: 8px; }
 .zone-list { max-height: 160px; overflow: auto; }
 .zone-row { border-bottom: 1px solid var(--hq-border); }
-.apply-btn { min-width: 88px; height: 26px; padding: 0 10px; }
-.num-input { width: 116px; }
-.repour-status { margin-top: 8px; overflow-wrap: anywhere; color: var(--hq-text-secondary, var(--hq-text)); }
+.zone-row input { flex: 0 0 auto; }
+.zone-row span { min-width: 0; overflow-wrap: anywhere; }
+.panel-button, .num-input, .thermal-root select {
+  box-sizing: border-box;
+  min-height: 25px;
+  border: 1px solid var(--hq-border, #656565);
+  border-radius: 2px;
+  color: var(--hq-text);
+  background: var(--hq-panel-bg);
+  font: inherit;
+}
+.panel-button { padding: 2px 9px; }
+.panel-button:enabled:hover { border-color: var(--hq-accent, #278acc); }
+.scope-option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 29px;
+  color: var(--hq-text);
+}
+.scope-option { border: 0; background: transparent; font: inherit; padding: 0 6px; }
+.scope-dot {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+  border: 1px solid var(--hq-accent, #278acc);
+  border-radius: 50%;
+}
+.scope-option[aria-pressed="true"] .scope-dot { background: var(--hq-accent, #278acc); }
+
+.page { background: var(--hq-panel-bg, var(--rp-bg)); }
+.page input, .page select { background: var(--hq-panel-bg, var(--rp-input)); color: var(--rp-text); }
+.page :disabled { opacity: .62; cursor: default; }
+.fill-mode-button { padding: 0; border: 0; background: transparent; }
+.fill-mode-button:first-child { opacity: 1; }
+.page .dual-inputs { flex-direction: column; align-items: start; }
+.thermal-width-group label { display: block; }
+
+/* Web 不使用原生 form-item 的标签列和热焊盘尺寸。 */
+.page .option-row {
+  display: grid;
+  grid-template-columns: minmax(0, 112px) minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  margin: 4px 0;
+}
+.page .option-label {
+  padding-top: 4px;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.page .thermal-width-row { grid-template-columns: minmax(0, 180px) minmax(0, 1fr); }
+.page .thermal-head,
+.page .thermal-row {
+  display: grid;
+  grid-template-columns: minmax(42px, 1fr) minmax(58px, 1.3fr) minmax(40px, .65fr) minmax(40px, .65fr);
+}
+.page .thermal-table .col-obj,
+.page .thermal-table .col-pat,
+.page .thermal-table select {
+  width: 100%;
+  min-width: 0;
+}
+.page .thermal-head .col-conn { grid-column: span 2; }
+.page .thermal-head .col-conn-sub { display: grid; grid-template-columns: 1fr 1fr; }

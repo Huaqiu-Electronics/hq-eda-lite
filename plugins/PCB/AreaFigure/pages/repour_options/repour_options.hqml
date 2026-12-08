@@ -1,29 +1,86 @@
-<!-- 从 V5 AreaFigure 的重铺页复用目标区与铜皮选项布局。 -->
+<!-- V5 AreaFigure 重铺模板，控件事件按 Lite 宿主适配。 -->
 <div class="page">
   <div class="repour-header">
     <div class="section-title">{{ title }}</div>
-    <button size="mini" disabled="{{ busy }}" on-click="onCloseTap">{{ closeLabel }}</button>
+    <button class="panel-button" size="mini" disabled="{{ busy }}" on-click="onCloseTap">{{ closeLabel }}</button>
   </div>
   <div class="section-title">{{ targetLabel }}</div>
-  <div class="scope-group target-row">
-    <button size="mini" selected="{{ showSelection }}" data-scope="selected" disabled="{{ busy }}" on-click="onScopeChange">{{ scopeSelected }}</button>
-    <button size="mini" selected="{{ showAll }}" data-scope="all" disabled="{{ busy }}" on-click="onScopeChange">{{ scopeAll }}</button>
+  <div class="scope-group">
+    <button class="scope-option" aria-pressed="{{ showSelection }}" data-scope="selected" disabled="{{ busy }}" on-click="onScopeChange"><span class="scope-dot"></span>{{ scopeSelected }}</button>
+    <button class="scope-option" aria-pressed="{{ showAll }}" data-scope="all" disabled="{{ busy }}" on-click="onScopeChange"><span class="scope-dot"></span>{{ scopeAll }}</button>
   </div>
   <div hq-if="showSelection" class="zone-selection">
-    <button size="mini" disabled="{{ busy }}" on-click="onCanvasSelection">{{ selectCanvasLabel }}</button>
+    <button class="panel-button" size="mini" disabled="{{ busy }}" on-click="onCanvasSelection">{{ selectCanvasLabel }}</button>
     <div class="zone-list">
-      <div class="zone-row" hq-for="zones" hq-for-item="zone">
-        <switch checked="{{ zone.checked }}" data-id="{{ zone.id }}" disabled="{{ busy }}" bindchange="onZoneChange"/>
-        <span>{{ zone.label }}</span>
+      <div hq-for="zones" hq-for-item="zone">
+        <label class="zone-row">
+          <switch checked="{{ zone.checked }}" data-id="{{ zone.id }}" disabled="{{ busy }}" bindchange="onZoneChange"/>
+          <span>{{ zone.label }}</span>
+        </label>
       </div>
     </div>
   </div>
   <div class="target-row">
-    <button class="apply-btn" size="mini" disabled="{{ applyDisabled }}" on-click="onApplyTap">{{ applyLabel }}</button>
+    <button class="panel-button" size="mini" disabled="{{ applyDisabled }}" on-click="onApplyTap">{{ applyLabel }}</button>
   </div>
   <div class="section-title">{{ copperTitle }}</div>
-  <form-item label="{{ minWidthLabel }}" label-width="135px">
-    <input class="num-input" type="number" hq-model="minWidthText" placeholder="{{ minWidthPlaceholder }}" disabled="{{ busy }}" on-change="onMinWidthChange"/>
-  </form-item>
-  <div class="repour-status" role="status" aria-live="polite">{{ statusHint }}</div>
+  <label class="option-row"><span class="option-label">{{ removeSmallLabel }}</span>
+    <input class="num-input" type="text" value="0.600" aria-label="{{ removeSmallLabel }}" disabled/>
+  </label>
+  <label class="option-row"><span class="option-label">{{ minWidthLabel }}</span>
+    <input class="num-input" type="number" hq-model="minWidthText" placeholder="{{ minWidthPlaceholder }}" disabled="{{ busy }}" aria-label="{{ minWidthLabel }}" on-change="onMinWidthChange"/>
+  </label>
+  <label class="option-row"><span class="option-label">{{ removeIslandLabel }}</span>
+    <switch aria-label="{{ removeIslandLabel }}" disabled/>
+  </label>
+
+  <div class="section-title">{{ fillTitle }}</div>
+  <div class="fill-style-row">
+    <button class="fill-mode-button" disabled title="{{ fillSolid }}"><img src="icons/SolidFill_on.png" alt="{{ fillSolid }}" style="width:36px;height:24px"/></button>
+    <button class="fill-mode-button" disabled title="{{ fillCross }}"><img src="icons/HatchFill_off.png" alt="{{ fillCross }}" style="width:36px;height:24px"/></button>
+    <button class="fill-mode-button" disabled title="{{ fillLine }}"><img src="icons/LineFill_off.png" alt="{{ fillLine }}" style="width:36px;height:24px"/></button>
+  </div>
+
+  <div class="hatch-grid">
+    <label class="option-row"><span class="option-label">{{ line1WidthLabel }}</span>
+      <input class="num-input" type="text" value="0.200" disabled/>
+    </label>
+    <label class="option-row"><span class="option-label">{{ line2WidthLabel }}</span>
+      <input class="num-input" type="text" value="0.200" disabled/>
+    </label>
+    <div class="option-row"><span class="option-label">{{ spacingLabel }}</span>
+      <div class="dual-inputs">
+        <input class="num-input" type="text" value="0.500" disabled/>
+        <input class="num-input" type="text" value="0.500" disabled/>
+      </div>
+    </div>
+    <div class="option-row"><span class="option-label">{{ angleLabel }}</span>
+      <div class="dual-inputs">
+        <input class="num-input" type="text" value="45" disabled/>
+        <input class="num-input" type="text" value="135" disabled/>
+      </div>
+    </div>
+    <label class="option-row"><span class="option-label">{{ borderWidthLabel }}</span>
+      <input class="num-input" type="text" value="0.200" disabled/>
+    </label>
+  </div>
+
+  <div class="thermal-root">
+    <div class="section-title">{{ thermalTitle }}</div>
+    <div class="thermal-table">
+      <div class="thermal-head"><div class="col-obj">{{ thermalObject }}</div><div class="col-pat">{{ thermalPattern }}</div><div class="col-conn"><div>{{ thermalConnects }}</div><div class="col-conn-sub"><span>{{ thermalMin }}</span><span>{{ thermalMax }}</span></div></div></div>
+      <div class="thermal-row"><div class="col-obj">{{ thermalThrough }}</div><select class="thermal-pat-picker" disabled><option>{{ diagonalLabel }}</option></select><select class="thermal-num" disabled><option>2</option></select><select class="thermal-num" disabled><option>4</option></select></div>
+      <div class="thermal-row"><div class="col-obj">{{ thermalSmd }}</div><select class="thermal-pat-picker" disabled><option>{{ orthogonalLabel }}</option></select><select class="thermal-num" disabled><option>2</option></select><select class="thermal-num" disabled><option>4</option></select></div>
+      <div class="thermal-row"><div class="col-obj">{{ thermalVia }}</div><select class="thermal-pat-picker" disabled><option>{{ diagonalLabel }}</option></select><select class="thermal-num" disabled><option>2</option></select><select class="thermal-num" disabled><option>4</option></select></div>
+    </div>
+    <div class="thermal-width-controls">
+      <div class="thermal-width-group">
+        <label><input type="radio" checked disabled/>{{ thermalFixedWidth }}</label>
+        <label><input type="radio" disabled/>{{ thermalOversizeWidth }}</label>
+      </div>
+      <label class="option-row thermal-width-row"><span class="option-label">{{ thermalFixedWidth }}</span><input class="thermal-width-input" type="text" value="0.100" disabled/></label>
+      <label class="option-row thermal-width-row"><span class="option-label">{{ thermalOversizeWidth }}</span><input class="thermal-width-input" type="text" value="0.000" disabled/></label>
+    </div>
+  </div>
+  <p hq-if="statusHint" class="hint" role="status" aria-live="polite">{{ statusHint }}</p>
 </div>

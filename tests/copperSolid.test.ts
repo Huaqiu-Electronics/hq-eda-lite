@@ -13,7 +13,8 @@ import { CurveMath } from "../src/geometry/curveMath";
 import { CopperGeometry } from "../src/board/copper/copperGeometry";
 import type { CopperPoint } from "../src/board/copper/storedGeometry";
 import { previewSolidCopper, previewSolidCopperTracks } from "../src/service/copper/solidPreview";
-import { prepareCopperInput } from "../src/service/copper/input";
+import { createCopperInputCache, prepareCopperInput } from "../src/service/copper/input";
+import { CopperBatch } from "../src/service/copper/batch";
 import { LiteServer } from "../src/http/server";
 import { SessionHub } from "../src/session/hub";
 import { boardToCloud, projectToBoardItems } from "../src/scene/fromProject";
@@ -25,6 +26,21 @@ function rectangle(x1: number, y1: number, x2: number, y2: number) {
     holes: [],
   };
 }
+
+test("batch input snapshot preserves per-zone rule resolution", () => {
+  const opened = openHqpcbxFile("samples/copper_solid_compare.hqpcbx");
+  assert.ok(opened.database);
+  const db = opened.database;
+  try {
+    const id = String(db.prepare("SELECT CAST(id AS TEXT) AS id FROM copper_pour").get()?.id);
+    const cache = createCopperInputCache(db);
+    for (const clearance of [100000, 300000]) {
+      const options = { clearance };
+      assert.deepEqual(prepareCopperInput(db, id, options, cache), prepareCopperInput(db, id, options));
+    }
+    assert.deepEqual(prepareCopperInput(db, id, {}, createCopperInputCache(db)), prepareCopperInput(db, id));
+  } finally { db.close(); }
+});
 
 function insertAreaRing(db: DatabaseSync, contourId: number, seed: number, ring: CopperPoint[]) {
   const insert = db.prepare(`
@@ -70,6 +86,40 @@ test("V5 compact BASE rings produce the same solid copper as line segments", () 
     assert.throws(() => previewSolidCopper(db, id), /copper\.ring_payload_checksum/);
   } finally {
     db.close();
+  }
+});
+
+test("worker failure leaves the draft and undo history unchanged", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lite-copper-worker-failure-"));
+  const file = path.join(dir, "board.hqpcbx");
+  fs.copyFileSync("samples/copper_solid_compare.hqpcbx", file);
+  const sessions = new SessionHub({ mode: "multi", baseUrl: "http://127.0.0.1" });
+  const lite = new LiteServer({ assets: path.resolve("pcbview"), plugins: resolvePluginsRoot(), sessions });
+  const server = http.createServer((req, res) => {
+    lite.dispatch(req, res).catch(error => { res.statusCode = 500; res.end(String(error)); });
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address(); assert.ok(address && typeof address === "object");
+  const post = (route: string, body: unknown) => fetch(`http://127.0.0.1:${address.port}${route}`,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  try {
+    const opened = await (await post("/api/pcb/open", { path: file })).json();
+    assert.equal(opened.ok, true);
+    sessions.documents.editDatabase(file, db => db.prepare(
+      "UPDATE trace_segment SET x2_mm=x1_mm,y2_mm=y1_mm WHERE id=(SELECT id FROM trace_segment LIMIT 1)").run());
+    const id = sessions.documents.readDatabase(file, db => String(db.prepare("SELECT CAST(id AS TEXT) id FROM copper_pour").get()?.id));
+    const snapshot = () => sessions.documents.readDatabase(file, db => db.prepare(
+      "SELECT CAST(id AS TEXT) id,source_rev,generation,fill_state FROM copper_pour_geometry ORDER BY id").all());
+    const before = snapshot(), history = sessions.documents.historyState(file);
+    const response = await post(`/api/pcb/copper/repour?session=${opened.session.id}`, { pourId: id });
+    assert.equal(response.status, 409);
+    assert.match((await response.json()).error, /copper.native_track_zero/);
+    assert.deepEqual(snapshot(), before);
+    assert.deepEqual(sessions.documents.historyState(file), history);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    sessions.documents.discard(file);
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -287,6 +337,27 @@ test("opens the comparison board and measures all three obstacle gaps", (t) => {
   }
 });
 
+test("repour reads V5 thermal settings and stores the resulting via spokes as line rings", () => {
+  const opened = openHqpcbxFile("samples/copper_solid_compare.hqpcbx");
+  assert.ok(opened.ok && opened.database);
+  const db = opened.database;
+  try {
+    const id = String(db.prepare("SELECT CAST(id AS TEXT) AS id FROM copper_pour").get()?.id);
+    const [via] = prepareCopperInput(db, id).viaObstacles;
+    db.prepare("UPDATE via SET net_id=(SELECT net_id FROM copper_pour WHERE id=?) WHERE id=?").run(id, via.id);
+    db.prepare("UPDATE copper_pour SET raw_geom_json=? WHERE id=?").run(JSON.stringify({
+      thermal: { through: { pattern: "full" }, smd: { pattern: "full" },
+        via: { pattern: "orthogonal", min: 4, max: 4 }, width_mm: 0.1, gap_mm: 0.2 },
+    }), id);
+    const [result] = new CopperBatch().run(db, [id]);
+    assert.ok("thermal" in result.report);
+    assert.deepEqual(result.report.thermal, [{ source: via.id, count: 4, min: 4, max: 4, ok: true }]);
+    assert.equal(Number(db.prepare(`SELECT count(*) AS n FROM copper_pour_contour c
+      JOIN copper_pour_region r ON r.id=c.region_id WHERE r.geometry_id=? AND c.ring_data IS NULL`)
+      .get(result.geometryId)?.n), 0);
+  } finally { db.close(); }
+});
+
 test("changing the spacing rule moves the solid copper edge", () => {
   const db = new DatabaseSync(":memory:");
   try {
@@ -430,6 +501,8 @@ test("prepares board and keepout contours and resolves layer-specific pad and vi
         (512,0,1,'circle',600000,600000),(513,1,1,'circle',800000,800000);
     `);
     const input = prepareCopperInput(db, "21");
+    assert.deepEqual(input.padAnchors.map(({ id }) => id), ["411"]);
+    assert.deepEqual(input.viaAnchors.map(({ x, y }) => [x, y]), [[4000000, 5000000]]);
     assert.deepEqual(input.boardOutlines.map(area => area.id), ["101"]);
     assert.deepEqual(input.boardOutlines[0].rings.map(ring => ring.role), [1, 2]);
     assert.equal(input.boardOutlines[0].rings[0].segments[0].radius, 5);
@@ -440,6 +513,37 @@ test("prepares board and keepout contours and resolves layer-specific pad and vi
     assert.deepEqual(input.viaObstacles.map(({ id, x, y, diameterDbu, clearanceDbu }) =>
       [id, x, y, diameterDbu, clearanceDbu]),
     [["420", 4000000, 5000000, 600000, dbu(0.42)]]);
+    db.exec(`
+      UPDATE constraint_net SET netclass='POWER' WHERE id=1;
+      INSERT INTO constraint_net_class(id,name,samenetspace) VALUES(601,'POWER','same-power');
+      INSERT INTO designrule_space(id,object1,object2,space,layer,rulename)
+        VALUES(602,2,6,0.12,0,'same-power'),(603,2,3,0.17,0,'same-power');
+      UPDATE symbol_pin_def SET raw_pin_obj='{"zoneConnection":"thermal","thermalWidthMm":0.15}' WHERE id=400;
+      INSERT INTO "global"(id,value) VALUES(30,
+        '{"version":1,"via_connections":{"421":{"zoneConnection":"thermal","thermalGapMm":0.23}}}');
+    `);
+    const withOverrides = prepareCopperInput(db, "21");
+    const pin = withOverrides.padObstacles.find(row => row.id === "411");
+    const via = withOverrides.viaObstacles.find(row => row.id === "421");
+    assert.deepEqual([pin?.thermal?.pattern, pin?.thermal?.width, pin?.clearanceDbu], ["ortho", dbu(0.15), dbu(0.12)]);
+    assert.deepEqual([via?.thermal?.pattern, via?.thermal?.width, via?.clearanceDbu], ["diag", dbu(0.1), dbu(0.23)]);
+    assert.equal(withOverrides.padObstacles.find(row => row.id === "410")?.thermal, undefined);
+    const withExtras = prepareCopperInput(db, "21", {
+      values: { source_allegro_rules: { smd_oversize_mm: 0.05, via_oversize_mm: 0.08 } },
+    });
+    assert.equal(withExtras.padObstacles.find(row => row.id === "410")?.clearanceDbu, dbu(0.36));
+    assert.equal(withExtras.padObstacles.find(row => row.id === "411")?.clearanceDbu, dbu(0.17));
+    assert.equal(withExtras.viaObstacles.find(row => row.id === "420")?.clearanceDbu, dbu(0.50));
+    assert.equal(withExtras.viaObstacles.find(row => row.id === "421")?.clearanceDbu, dbu(0.23));
+    db.prepare('UPDATE "global" SET value=? WHERE id=30').run(JSON.stringify({
+      version: 1, via_connections: {},
+      source_allegro: { layers: ["Top", "Bottom"], areas: [{
+        layer: "CONSTRAINT REGION/ALL",
+        groups: [{ type: "REGION", properties: { SPACING_CONSTRAINT_SET: "zone" } }],
+      }] },
+    }));
+    assert.throws(() => prepareCopperInput(db, "21"), /geom.rule_area_path_scope/);
+    assert.equal(prepareCopperInput(db, "21", { clearance: dbu(0.21) }).padObstacles[0]?.clearanceDbu, dbu(0.21));
   } finally {
     db.close();
   }
