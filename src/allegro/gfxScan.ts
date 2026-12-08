@@ -1023,60 +1023,46 @@ function collectStandaloneCircles(board: AllegroBoard, data: Buffer, existing: A
   return out;
 }
 
-/** 同中心/同尺寸 PLACE 填充去重（样板 03：角 Ø10 FA 圆在库里重复约 5 份 → 30 vs 金标 6）。 */
-function dedupeFilledPlacement(gfx: AllegroGfx[]): AllegroGfx[] {
+/** 同中心/同尺寸去重：PLACE 填充（角 Ø10×5）+ 装配/丝印闭合框（AST 1×0.5 约 2×金标）。 */
+function dedupeOverlayGfx(gfx: AllegroGfx[]): AllegroGfx[] {
   const seen = new Set<string>();
   const out: AllegroGfx[] = [];
-  let dropped = 0;
   for (const g of gfx) {
-    if (g.use !== "placement" || !g.filled || !g.pts.length) {
+    const isPlaceFill = g.use === "placement" && !!g.filled && g.pts.length > 0;
+    const isAssyOrSilkClosed =
+      (g.use === "assembly" || g.use === "silk") &&
+      !!g.closed &&
+      g.pts.length >= 3;
+    if (!isPlaceFill && !isAssyOrSilkClosed) {
       out.push(g);
       continue;
     }
-    let cx = 0;
-    let cy = 0;
-    if (g.radiusMm && g.radiusMm > 0 && g.pts[0]) {
-      cx = g.pts[0].xMm;
-      cy = g.pts[0].yMm;
-    } else {
-      let minX = g.pts[0]!.xMm;
-      let maxX = minX;
-      let minY = g.pts[0]!.yMm;
-      let maxY = minY;
-      for (const p of g.pts) {
-        minX = Math.min(minX, p.xMm);
-        maxX = Math.max(maxX, p.xMm);
-        minY = Math.min(minY, p.yMm);
-        maxY = Math.max(maxY, p.yMm);
-      }
-      cx = (minX + maxX) / 2;
-      cy = (minY + maxY) / 2;
+    let minX = g.pts[0]!.xMm;
+    let maxX = minX;
+    let minY = g.pts[0]!.yMm;
+    let maxY = minY;
+    for (const p of g.pts) {
+      minX = Math.min(minX, p.xMm);
+      maxX = Math.max(maxX, p.xMm);
+      minY = Math.min(minY, p.yMm);
+      maxY = Math.max(maxY, p.yMm);
     }
-    const size = g.radiusMm && g.radiusMm > 0
-      ? `R${g.radiusMm.toFixed(2)}`
-      : (() => {
-          let minX = g.pts[0]!.xMm;
-          let maxX = minX;
-          let minY = g.pts[0]!.yMm;
-          let maxY = minY;
-          for (const p of g.pts) {
-            minX = Math.min(minX, p.xMm);
-            maxX = Math.max(maxX, p.xMm);
-            minY = Math.min(minY, p.yMm);
-            maxY = Math.max(maxY, p.yMm);
-          }
-          return `${(maxX - minX).toFixed(2)}x${(maxY - minY).toFixed(2)}`;
-        })();
-    const key = `${g.onBottom ? "B" : "T"}:${size}@${cx.toFixed(2)},${cy.toFixed(2)}`;
-    if (seen.has(key)) {
-      dropped++;
-      continue;
-    }
+    const cx =
+      g.radiusMm && g.radiusMm > 0 && g.pts[0]
+        ? g.pts[0].xMm
+        : (minX + maxX) / 2;
+    const cy =
+      g.radiusMm && g.radiusMm > 0 && g.pts[0]
+        ? g.pts[0].yMm
+        : (minY + maxY) / 2;
+    const size =
+      g.radiusMm && g.radiusMm > 0
+        ? `R${g.radiusMm.toFixed(2)}`
+        : `${(maxX - minX).toFixed(2)}x${(maxY - minY).toFixed(2)}`;
+    const key = `${g.use}:${g.onBottom ? "B" : "T"}:${size}@${cx.toFixed(2)},${cy.toFixed(2)}`;
+    if (seen.has(key)) continue;
     seen.add(key);
     out.push(g);
-  }
-  if (dropped) {
-    // caller may not have board; note via return length only
   }
   return out;
 }
@@ -1092,10 +1078,10 @@ export function readGfx(board: AllegroBoard, data: Buffer): AllegroGfx[] {
   if (alone.length) {
     board.notes.push(`gfx: standaloneCircles=${alone.length}`);
   }
-  const merged = dedupeFilledPlacement([...paths, ...boardPlace, ...alone]);
   const before = paths.length + boardPlace.length + alone.length;
+  const merged = dedupeOverlayGfx([...paths, ...boardPlace, ...alone]);
   if (merged.length < before) {
-    board.notes.push(`gfx: placeFillDedupe=${before - merged.length}`);
+    board.notes.push(`gfx: overlayDedupe=${before - merged.length}`);
   }
   return merged;
 }

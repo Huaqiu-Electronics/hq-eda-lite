@@ -6,7 +6,6 @@
  * 弧弦长默认取 GerberExportProfile.kicad.sample.arcMaxSegLenMm（与导出参数同源）。
  */
 import polygonClipping from "polygon-clipping";
-import { simplify, polygon as turfPolygon } from "@turf/turf";
 import { GERBER_EXPORT_PROFILES } from "../export/gerberExportProfile";
 
 const DEFAULT_ARC_MAX_SEG_MM =
@@ -495,31 +494,58 @@ export function strokeArcSME(
   return pts;
 }
 
-/** Douglas-Peucker 降点（平面 mm）；点数少时原样返回。 */
+/** 点到线段距离²。 */
+function dist2PointSeg(
+  p: Pt2,
+  a: Pt2,
+  b: Pt2,
+): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  if (len2 < 1e-24) {
+    const ex = p.x - a.x;
+    const ey = p.y - a.y;
+    return ex * ex + ey * ey;
+  }
+  let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  const qx = a.x + t * dx - p.x;
+  const qy = a.y + t * dy - p.y;
+  return qx * qx + qy * qy;
+}
+
+/** Douglas-Peucker 降点（平面 mm）；依赖 @turf/turf 时 dist 独立打包易丢模块。 */
 function simplifyRingPts(ring: Pt2[], toleranceMm: number): Pt2[] {
   if (ring.length < 8 || !(toleranceMm > 0)) return ring;
-  try {
-    const closed = ring.map((p) => [p.x, p.y] as [number, number]);
-    const a0 = closed[0]!;
-    const aN = closed[closed.length - 1]!;
-    if (a0[0] !== aN[0] || a0[1] !== aN[1]) closed.push([a0[0], a0[1]]);
-    const feat = turfPolygon([closed]);
-    const out = simplify(feat, {
-      tolerance: toleranceMm,
-      highQuality: true,
-      mutate: false,
-    });
-    const coords = out.geometry.coordinates[0];
-    if (!coords || coords.length < 4) return ring;
-    const pts: Pt2[] = [];
-    for (let i = 0; i + 1 < coords.length; i++) {
-      const c = coords[i]!;
-      pts.push({ x: c[0], y: c[1] });
+  const tol2 = toleranceMm * toleranceMm;
+  const keep = new Array<boolean>(ring.length).fill(false);
+  keep[0] = true;
+  keep[ring.length - 1] = true;
+  const stack: [number, number][] = [[0, ring.length - 1]];
+  while (stack.length) {
+    const [i0, i1] = stack.pop()!;
+    let maxD = 0;
+    let maxI = -1;
+    const a = ring[i0]!;
+    const b = ring[i1]!;
+    for (let i = i0 + 1; i < i1; i++) {
+      const d = dist2PointSeg(ring[i]!, a, b);
+      if (d > maxD) {
+        maxD = d;
+        maxI = i;
+      }
     }
-    return pts.length >= 3 ? pts : ring;
-  } catch {
-    return ring;
+    if (maxI >= 0 && maxD > tol2) {
+      keep[maxI] = true;
+      stack.push([i0, maxI], [maxI, i1]);
+    }
   }
+  const out: Pt2[] = [];
+  for (let i = 0; i < ring.length; i++) {
+    if (keep[i]) out.push(ring[i]!);
+  }
+  return out.length >= 3 ? out : ring;
 }
 
 function angleOf(cx: number, cy: number, x: number, y: number): number {
