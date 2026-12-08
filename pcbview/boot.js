@@ -2438,6 +2438,17 @@ async function main() {
       mount.innerHTML = ''
       jsPluginHost = createWebJsPluginHost({
         panelMount: mount,
+        commandMount: pluginPanel,
+        onOpenCommandPanel: () => {
+          if (rulerActive || pluginHost?.isRulerActive?.()) {
+            pluginHost?.stopRuler?.()
+            rulerActive = false
+            rulerBtn?.classList.remove('active')
+          }
+          if (bodyEl?.classList.contains('right-collapsed')) $('#btn-drawer-right')?.click()
+          setRightDockTab('command')
+        },
+        onCloseCommandPanel: () => setRightDockTab('property'),
         propertyMount: propMount,
         browserMount,
         showContextMenu: showPluginContextMenu,

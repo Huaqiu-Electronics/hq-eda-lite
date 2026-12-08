@@ -1,7 +1,6 @@
 import { CurveMath } from "../../geometry/curveMath";
-import { CurveOffset } from "../../geometry/curveOffset";
 import type { CurvePoint, CurveRing, CurveSet } from "../../geometry/curveTypes";
-import { CopperNativeRun } from "./nativeRun";
+import { TurfRegionBool } from "../../geometry/turfRegionBool";
 
 export type PadShapeInput = {
   x: number; y: number; w: number; h: number; angle: number; shape: string; radius?: number;
@@ -10,6 +9,8 @@ export type PadShapeInput = {
 
 /** 目标层焊盘的解析铜形。长度 DBU、角度顺时针度数，输入输出均为独立值。 */
 export class CopperPadShape {
+  constructor(private readonly planar = new TurfRegionBool()) {}
+
   build(pad: PadShapeInput, id = ""): CurveSet {
     const m = new CurveMath(), shape = pad.shape;
     if (![pad.x, pad.y, pad.w, pad.h, pad.angle].every(Number.isFinite) || pad.w <= 0 || pad.h <= 0)
@@ -33,10 +34,13 @@ export class CopperPadShape {
     let ring: CurveRing;
     const x = pad.w / 2 - radius, y = pad.h / 2 - radius;
     if (!x && !y) ring = m.circle({ x: 0, y: 0 }, radius);
-    else if (!x || !y) ring = new CopperNativeRun().stroke({ a: { x: -x, y: -y }, b: { x, y } }, radius)[0].outer;
+    else if (!x || !y) {
+      ring = this.planar.stroke({ a: { x: -x, y: -y }, b: { x, y } }, radius)[0].outer;
+    }
     else {
       const rectangle = m.lines([{ x: -x, y: -y }, { x, y: -y }, { x, y }, { x: -x, y }]);
-      ring = radius ? new CurveOffset().run([{ outer: rectangle, holes: [] }], radius)[0].outer : rectangle;
+      const source = [{ outer: rectangle, holes: [] }];
+      ring = radius ? this.planar.offset(source, radius)[0].outer : rectangle;
     }
     return [{ outer: ring.map(edge => ({ ...edge, a: world(edge.a), b: world(edge.b),
       ...(edge.center ? { center: world(edge.center) } : {}) })), holes: [] }];
