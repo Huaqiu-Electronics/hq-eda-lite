@@ -431,13 +431,20 @@ function pcbviewFilter(p) {
 }
 
 /**
- * Demo 插件体积大且非运行必需。
+ * ConstraintsDemo 体积大且非运行必需；LeftPanelDemo 是层显示 dock，boot 会加载 sample.leftpanel.demo。
+ * Qt 原生 .qml / hqpcb_qml_dialog / qml/ 不进 dist（Web 只用 .hqml，与 singleHtml PLUGIN_SKIP_DIRS 对齐）。
  * @param {string} p
  * @returns {boolean}
  */
 function pluginsFilter(p) {
   const parts = p.split(path.sep);
-  if (parts.includes("ConstraintsDemo") || parts.includes("LeftPanelDemo")) {
+  if (parts.includes("ConstraintsDemo")) {
+    return false;
+  }
+  if (parts.includes("hqpcb_qml_dialog") || parts.includes("qml")) {
+    return false;
+  }
+  if (path.basename(p).toLowerCase().endsWith(".qml")) {
     return false;
   }
   return true;

@@ -397,13 +397,19 @@ function rectFromCorners(x1: number, y1: number, x2: number, y2: number): Pt2[] 
   ];
 }
 
-/** 折线按圆头线宽胀成面（KiCad thick segment / arc 描边）。 */
-export function strokePolyline(pts: Pt2[], widthMm: number, capSegs = 16): Pt2[] {
+/**
+ * 折线按圆头线宽胀成面（KiCad thick segment / arc 描边）。
+ * 端帽/折角圆盘段数默认按 FREE_POLY_ARC_MAX_ERR（w=0.1→r=0.05→8 段），
+ * 与 V5 QPainterPathStroker curveThreshold≈0.0041 / 金标 90° 角 1 中点一致；
+ * 旧固定 16 段使 038 EP FreePoly 22 点（金标 14）→ 1px 边带。
+ */
+export function strokePolyline(pts: Pt2[], widthMm: number, capSegs?: number): Pt2[] {
   if (pts.length < 2 || !(widthMm > 1e-12)) return [];
   const hw = widthMm * 0.5;
+  const segs = Math.max(8, capSegs ?? circleSegmentsForRadius(hw));
   const grow: Pt2[][] = [];
   for (const p of pts) {
-    grow.push(circleRing(p.x, p.y, hw, Math.max(8, capSegs)));
+    grow.push(circleRing(p.x, p.y, hw, segs));
   }
   for (let i = 0; i + 1 < pts.length; i++) {
     const a = pts[i];
@@ -553,6 +559,23 @@ function dist2PointSeg(
   const qx = a.x + t * dx - p.x;
   const qy = a.y + t * dy - p.y;
   return qx * qx + qy * qy;
+}
+
+/** 开环均边长（mm）；用于判断是否密采样（圆盘 Minkowski）而非正交折线。 */
+function meanEdgeLenMm(ring: Pt2[]): number {
+  if (ring.length < 2) return 0;
+  let sum = 0;
+  let n = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i]!;
+    const b = ring[(i + 1) % ring.length]!;
+    const d = Math.hypot(b.x - a.x, b.y - a.y);
+    if (d > 1e-12) {
+      sum += d;
+      n++;
+    }
+  }
+  return n ? sum / n : 0;
 }
 
 /** Douglas-Peucker 降点（平面 mm）；依赖 @turf/turf 时 dist 独立打包易丢模块。 */
@@ -770,11 +793,12 @@ export function ringsFromPrimitiveKind(
       const stroked = strokePolyline(closed, w);
       return stroked.length >= 3 ? [stroked] : [];
     }
-    // fill+stroke：实心 ∪ 描边（与 gr_circle/gr_rect、KiCad MergePrimitivesAsPolygon 一致）
+    // fill+width：按 w/2 圆角外扩（等价 KiCad 实心∪描边外轮廓）。
+    // 勿 ring∪strokePolyline：polygon-clipping 在窄齿缝（005 width=0.01）
+    // 易丢掉凹角端点（金标 45 点 / 面积 4.520；旧并集约 28 点 / 4.516 → F.Cu 0.051）。
     if (opts.filled !== false && w > 1e-12) {
-      const closed = [...ring, ring[0]!];
-      const stroked = strokePolyline(closed, w);
-      return stroked.length >= 3 ? [ring, stroked] : [ring];
+      const grown = growOutlineRound(ring, w * 0.5);
+      return grown.length >= 3 ? [grown] : [ring];
     }
     return [ring];
   }
@@ -888,10 +912,16 @@ export function mergeCustomPadOutline(
     outline = withAnchor.length >= 3 ? withAnchor : primOnly;
   }
   if (!outline.length) return [];
-  // 并集后按 maxError 降点（059 jumper ~50→金标 ~14–20；038 EP gr_poly+width
-  // 圆角并集约 22 点，旧门槛 >40 未 DP → 相对金标 14 点 1px 边带 ≈0.052）。
-  // 锡膏密描边（shrinkDenseMm，010 H1≈90 点）勿 DP，会拉偏内缘。
-  if (outline.length > 16 && !(shrinkDenseMm > 1e-12)) {
+  // 并集后降点：仅极密采样（均边长 <0.03）。自适应 circleSegments 后 059 jumper
+  // 已≈22 点无需 DP；旧 length>40 一律 DP(0.0041) 会：
+  // - 005 梳状凹角（弦距≈0.0015）→ 45→27、F.Cu 0.051
+  // - 031 USB-C 源折线均边≈0.039、105 点被抽到 ~40（金标 105）
+  // 锡膏密描边（shrinkDenseMm，010 H1）勿 DP。
+  if (
+    outline.length > 40 &&
+    !(shrinkDenseMm > 1e-12) &&
+    meanEdgeLenMm(outline) < 0.03
+  ) {
     outline = simplifyRingPts(outline, FREE_POLY_ARC_MAX_ERR_MM);
   }
   // 厚弧/线描边并集相对 KiCad 离散略胖：仅锡膏调用方传 shrinkDenseMm（010）；
@@ -911,8 +941,12 @@ export function mergeCustomPadOutline(
     marginMm > 0
       ? growOutlineRound(outline, marginMm)
       : shrinkOutlineRound(outline, -marginMm);
-  // margin Minkowski 会再加密；非锡膏密描边路径再 DP（059 Mask jumper；038 EP）。
-  if (outline.length > 16 && !(shrinkDenseMm > 1e-12)) {
+  // margin Minkowski 会再加密；仅极密采样再 DP。
+  if (
+    outline.length > 40 &&
+    !(shrinkDenseMm > 1e-12) &&
+    meanEdgeLenMm(outline) < 0.03
+  ) {
     outline = simplifyRingPts(outline, FREE_POLY_ARC_MAX_ERR_MM);
   }
   return outline;

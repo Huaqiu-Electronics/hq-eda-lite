@@ -3211,17 +3211,24 @@ function projectToGerbvLayers(
     });
     // Altium Stroke 单行无框 bottom→baseline（避 Hershey descent 抬高）。
     // 有文本框时保持 bottom：金标路径相对锚点内缩 sw（AD003 CURRENT）。
+    // 小框脚位（boxW≤2×H，AD004「1」/「4」）：金标贴存储点，勿当 CURRENT 大框内缩。
     // TrueType 保持 bottom（opentype altium：单行=baseline；多行=末行单元格底）。
     const multiline = /\r?\n/.test(text);
     const boxWMmEarly = mm(cellNum(row, "box_width_mm"));
     const boxHMmEarly = mm(cellNum(row, "box_height_mm"));
     const hasTextBox = boxWMmEarly > 0 || boxHMmEarly > 0;
+    const smallStrokePinBox =
+      isAltiumLabel &&
+      !wantTtf &&
+      hasTextBox &&
+      heightMm > 0 &&
+      boxWMmEarly <= 2 * heightMm + 1e-6;
     if (
       isAltiumLabel &&
       !wantTtf &&
       valign === "bottom" &&
       !multiline &&
-      !hasTextBox
+      (!hasTextBox || smallStrokePinBox)
     ) {
       valign = "baseline";
     }

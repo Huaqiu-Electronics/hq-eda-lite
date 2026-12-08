@@ -386,11 +386,10 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
             if (ow < bw0 || oh < bh0) continue;
           } else if (ow < bw0 - 0.5 || oh < bh0 - 0.5) continue;
         }
-        // 丝印闭合常大于 FA/FB；仅当放置/装配框已盖住丝印才跳过。
+        // 丝印闭合常大于 FA/FB；仅当放置/装配框已盖住丝印中心线框才跳过。
         // （曾试「同中心有 FA 即让位」+「FA 不让位」：PLACE_TOP 33.7→38.7，拒。）
-        // 按丝印外沿（+线宽）比：同尺寸 FA 5.00 盖不住丝印外沿 5.16（U 13.1,119.9）。
-        const silkEdge = use === "silk" ? Math.max(0, gfx.widthMm || 0) - 0.01 : 0;
-        if (use === "silk" && (ow < bw0 + silkEdge || oh < bh0 + silkEdge)) continue;
+        // 金标无 FA 丝印灌中心线（非外沿）；同尺寸 FA 5.00 应盖住丝印 5.00。
+        if (use === "silk" && (ow < bw0 - 0.01 || oh < bh0 - 0.01)) continue;
         const ocx = (oMinX + oMaxX) / 2;
         const ocy = (oMinY + oMaxY) / 2;
         if (Math.hypot(ocx - cx, ocy - cy) < 0.5) return true;
@@ -419,16 +418,9 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
           pts = expandAxisAlignedRect(gfx.pts, mx, my);
         }
       } else if (use === "silk") {
-        // 矩形丝印：金标 PLACE G36 取描边**外沿**（中心线框 + 线宽/2）。
-        // LED 2.92×1.42 已改走描边+焊盘包络填充（勿再 +0.11 灌 3.14）。
-        // 9.65×6.35 lw0.13→9.79×6.49；5.00×5.00 lw0.15→5.16；3.35×5.08→3.51×5.24。
-        if (
-          gfx.widthMm &&
-          gfx.widthMm > 0 &&
-          isAxisAlignedRect(gfx.pts)
-        ) {
-          pts = expandAxisAlignedRect(gfx.pts, gfx.widthMm / 2);
-        }
+        // 无 FA 的丝印院子：金标 PLACE G36 = 中心线框（9.65×6.35、5.00、FL3310 1.46×1.66），
+        // 勿 +lw/2（曾外扩成 file2 环）。有 FA 时 silk 多被 placeCovered，灌的是 FA。
+        // LED 2.92×1.42 已改走描边+焊盘包络。拒：再开外沿（与样板 03 无 FA 金标不符）。
       }
       // FD/FC 装配闭合框：再扩到 max(轮廓, 焊盘+0.25)（D5 7.11→10.0；R4200 2×1.25→3.80）。
       if (use === "assembly") {

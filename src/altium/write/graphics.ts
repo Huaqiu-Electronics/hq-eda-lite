@@ -710,9 +710,11 @@ function fillCorners(
   return out;
 }
 
-/** 轴对齐矩形环 → 四角外扩 exp；非 AA 或顶点不足返回 null。 */
+/** 轴对齐矩形环 → 四角外扩 exp；含弧/斜边或顶点不足返回 null。 */
 function axisAlignedExpandRing(pts: AltiumPt[], exp: number): AltiumPt[] | null {
   if (!(exp > 0) || pts.length < 4) return null;
+  // 弧端点常共线（AD005 MP 半圆键孔），不可压成 AABB，否则丢半圆 → Mask ~50 mm²。
+  if (pts.some((p) => p.isArc && p.radiusMm > 1e-6)) return null;
   for (let k = 0; k < pts.length; k++) {
     const a = pts[k]!;
     const b = pts[(k + 1) % pts.length]!;
@@ -824,8 +826,10 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
     if (side.mask) {
       // 轴对齐矩形：AABB ±exp 写入开窗（金标 G36 外接约 0.9+2×0.0508；
       // 仅边线描边外扩会在 2540DPI 留 1px 金标独有边框，AD004 F Mask ~0.08）。
-      // 非 AA：原形 ∪ 边线笔宽 2×exp（圆角外扩近似）。
-      const aaExp = axisAlignedExpandRing(region.pts, maskExp);
+      // 非 AA 折线：原形 ∪ 边线笔宽 2×exp（圆角外扩近似）。
+      // 含弧（AD005 MP 键孔）：金标阻焊 G36 = 铜区原形（不外扩；开窗外扩由焊盘 flash 承担）。
+      const hasArc = region.pts.some((p) => p.isArc && p.radiusMm > 1e-6);
+      const aaExp = hasArc ? null : axisAlignedExpandRing(region.pts, maskExp);
       if (aaExp) {
         writeAreaRing(ctx, aaExp, side.mask, `altium_region_mask_${i}`, {
           isFilled: true,
@@ -836,7 +840,7 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
           isFilled: true,
           holes: region.holes,
         });
-        if (maskExp > 1e-9) {
+        if (maskExp > 1e-9 && !hasArc) {
           const ring = region.pts;
           for (let k = 0; k < ring.length; k++) {
             const a = ring[k]!;
@@ -847,11 +851,18 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
         }
       }
     }
+    // 锡膏：仅 SMD 器件铜区（AD004 L2）；通孔安装孔 Region（AD005 MP）金标无 Paste。
     if (side.paste && pasteExp >= -1e-9) {
-      writeAreaRing(ctx, region.pts, side.paste, `altium_region_paste_${i}`, {
-        isFilled: true,
-        holes: region.holes,
-      });
+      const ci = region.compIndex ?? -1;
+      const hasSmd = src.pads.some(
+        (p) => p.compIndex === ci && !p.thruHole && !p.holeOnlyPad,
+      );
+      if (hasSmd) {
+        writeAreaRing(ctx, region.pts, side.paste, `altium_region_paste_${i}`, {
+          isFilled: true,
+          holes: region.holes,
+        });
+      }
     }
   }
 }
