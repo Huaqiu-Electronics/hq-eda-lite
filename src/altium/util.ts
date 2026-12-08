@@ -4,12 +4,13 @@ export type PropMap = Map<string, string>;
 
 const LEN_RE = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*([a-zA-Z]*)\s*$/;
 
-/** mil/AU→mm 浮点噪声（如 68.699987 vs 68.7）在 −sheet + format5 后
- *  会让整条描边偏 1px（AD001 F Silk ~+25 mm²）。1e-5 仍留 68.69999；
- *  对齐到 1e-4 mm（仍远小于 2540DPI 像素 0.01mm）。
- *  AD003 竖线 60.44495→60.4449→format5 35.0449 的残差改在导出侧补，不放宽本 snap。 */
+/** mil/AU→mm 浮点噪声处理：
+ *  - 距 1e-4 格点 ≤1.5e-5：收成 1e-4（68.699987→68.7，抑 AD001 描边 1px）
+ *  - 否则保留 1e-5（60.44495 不丢半 ulp；−sheet+format5 后 AD003 竖线 35.045） */
 function snapGerberMm(mm: number): number {
-  return Math.round(mm * 1e4) / 1e4;
+  const r4 = Math.round(mm * 1e4) / 1e4;
+  if (Math.abs(mm - r4) <= 1.5e-5) return r4;
+  return Math.round(mm * 1e5) / 1e5;
 }
 
 export function auToMmRaw(au: number): number {

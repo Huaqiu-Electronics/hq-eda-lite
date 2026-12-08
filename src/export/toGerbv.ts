@@ -3098,8 +3098,14 @@ function projectToGerbvLayers(
                 .find((r) => Math.trunc(Number(r.id) || 0) === fid)
             : undefined;
         const weight = pf ? Number(pf.weight) || 0 : 0;
+        const disp = pf ? String(pf.display_name || '').toLowerCase() : '';
         if (weight > 0) textOpts.fontWeight = weight;
-        if (weight >= 600) textOpts.faceAlreadyBold = true;
+        if (
+          weight >= 600 ||
+          /bold|black|heavy|extrabold|demibold|semibold/.test(disp)
+        ) {
+          textOpts.faceAlreadyBold = true;
+        }
       }
       if (isAltiumLabel) textOpts.layout = "altium";
     } else if (isAllegroStick) {
