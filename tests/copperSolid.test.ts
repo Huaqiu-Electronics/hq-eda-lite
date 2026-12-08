@@ -104,7 +104,9 @@ test("repour command writes ACTUAL to the draft, supports undo and saves a reope
         return chunk.part === "coppers" ? chunk.coppers : [];
       });
     };
-    assert.deepEqual(await readCopperScene(), []);
+    const initialCopperScene = await readCopperScene();
+    const initialActual = sessions.documents.readDatabase(file, db =>
+      Number(db.prepare("SELECT count(*) AS n FROM copper_pour_geometry WHERE geom_role='ACTUAL'").get()?.n));
     const id = sessions.documents.readDatabase(file, db =>
       String(db.prepare("SELECT CAST(id AS TEXT) AS id FROM copper_pour").get()?.id));
     const route = `/api/pcb/copper/repour?session=${session}`;
@@ -128,17 +130,21 @@ test("repour command writes ACTUAL to the draft, supports undo and saves a reope
       Number(db.prepare("SELECT count(*) AS n FROM copper_pour_geometry WHERE geom_role='ACTUAL'").get()?.n));
     assert.equal(countActual(), 1);
     assert.equal((await post(`/api/session/${session}/undo`)).status, 200);
-    assert.equal(countActual(), 0);
-    assert.deepEqual(await readCopperScene(), []);
+    assert.equal(countActual(), initialActual);
+    assert.deepEqual(await readCopperScene(), initialCopperScene);
     assert.equal((await post(`/api/session/${session}/redo`)).status, 200);
     assert.equal(countActual(), 1);
     assert.deepEqual(await readCopperScene(), copperScene);
     assert.equal((await post(route, { pourId: "999" })).status, 404);
     assert.equal(countActual(), 1);
-    const second = await post(route, { pourId: id });
-    assert.equal(second.status, 200, JSON.stringify(second.result));
+    const all = await post(route, { scope: "all", minWidthMm: 0.25 });
+    assert.equal(all.status, 200, JSON.stringify(all.result));
+    assert.equal(all.result.completed, 1);
+    const second = { result: all.result.results[0] };
+    assert.equal(second.result.report.min_width_dbu, 250000);
     assert.equal(second.result.generation, first.result.generation + 1);
     assert.equal(countActual(), 1);
+    const finalCopperScene = await readCopperScene();
     assert.equal((await post("/api/pcb/save", { session })).status, 200);
     closeOpenedProject(file);
     const saved = openHqpcbxFile(file);
@@ -153,18 +159,18 @@ test("repour command writes ACTUAL to the draft, supports undo and saves a reope
     assert.equal(Number(actual?.contours), 4);
     assert.equal(Number(actual?.generation), second.result.generation);
     assert.equal(Number(actual?.source_rev), second.result.sourceRevision);
-    const viaArcs = saved.database.prepare(`
+    const actualSegments = saved.database.prepare(`
       SELECT count(*) AS n FROM copper_pour_segment s
       JOIN copper_pour_contour c ON c.id=s.contour_id
       JOIN copper_pour_region r ON r.id=c.region_id
-      WHERE r.geometry_id=? AND s.segment_type=2 AND s.cx=15000000 AND s.cy=-9000000
+      WHERE r.geometry_id=?
     `).get(BigInt(String(actual.id)));
-    assert.equal(Number(viaArcs?.n), 2);
+    assert.equal(Number(actualSegments?.n), 0);
     saved.database.close();
     const savedProject = loadProject(file);
     const savedCopper = boardToCloud(projectToBoardItems(savedProject)).coppers;
     assert.deepEqual(savedCopper.map(({ points, hole }) => ({ points, hole })),
-      copperScene.map(({ points, hole }) => ({ points, hole })));
+      finalCopperScene.map(({ points, hole }) => ({ points, hole })));
     const staleProject = {
       ...savedProject,
       rows(name: string) {
@@ -273,8 +279,8 @@ test("opens the comparison board and measures all three obstacle gaps", (t) => {
     assert.ok(distances.every(gap => gap >= dbu(0.2) - 1 && gap <= dbu(0.2) + margin + 2), String(distances));
     assert.ok(margin > 0);
     const viaHole = result.curves[0].holes.find(hole => math.winding(hole, { x: via.x, y: via.y }));
-    assert.equal(viaHole?.length, 2);
-    assert.ok(viaHole.every(edge => edge.center));
+    assert.ok(viaHole && viaHole.length > 8);
+    assert.ok(viaHole.every(edge => !edge.center));
     t.diagnostic(`track, pad, via gaps (mm): ${distances.map(gap => (gap / dbu(1)).toFixed(6)).join(", ")}`);
   } finally {
     db.close();
@@ -380,8 +386,8 @@ test("minimum copper width removes a narrow neck and retains pad clearance", () 
   const planar = geometry.run({ ...plan, minWidth: dbu(.5) }).curves;
   assert.equal(planar.length, 2);
   const hole = planar.find(region => region.holes.length === 1)?.holes[0];
-  assert.equal(hole?.length, 2);
-  assert.ok(hole.every(edge => edge.center));
+  assert.ok(hole && hole.length > 8);
+  assert.ok(hole.every(edge => !edge.center));
   assert.ok(hole.every(edge => math.edgeDistance(edge, { x: dbu(2), y: dbu(2) }) >= dbu(.8) - 1));
   assert.deepEqual(geometry.run({
     ...plan, obstacles: [{ curves: board, clearance: 0 }], minWidth: dbu(.5),

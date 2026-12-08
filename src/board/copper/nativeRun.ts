@@ -4,7 +4,6 @@ import { RegionCheck } from "../../geometry/regionCheck";
 import { TURF_CHORD_DBU, TURF_CLEARANCE_DBU, TurfRegionBool } from "../../geometry/turfRegionBool";
 import { COPPER_TOL, type CurveEdge, type CurveSet } from "../../geometry/curveTypes";
 import { CopperCurveCodec } from "./curveCodec";
-import { CircularCutouts } from "./circularCutouts";
 
 export type CopperObstacle = { curves: CurveSet; clearance: number; sampledPad?: boolean };
 export type CopperPlan = {
@@ -45,14 +44,12 @@ export class CopperNativeRun {
     const allowed = current;
     stamp("base_ms");
     const blockers: CurveSet = [];
-    const cutouts = new CircularCutouts();
     for (const item of plan.obstacles) {
       if (!Number.isSafeInteger(item.clearance) || item.clearance < 0) throw new Error("copper.native_clearance");
       const source = check.normalize(item.curves);
       const curved = source.some(({ outer, holes }) => [outer, ...holes].some(ring => ring.some(edge => edge.center)));
       const needsMargin = item.clearance > 0 || curved || item.sampledPad;
       const clearance = item.clearance + (needsMargin ? TURF_CLEARANCE_DBU : 0);
-      cutouts.addSource(source, item.clearance);
       blockers.push(...boolean.offset(source, clearance));
     }
     for (const track of plan.tracks) {
@@ -85,14 +82,11 @@ export class CopperNativeRun {
       throw new Error("copper.native_output_domain");
     }
     // 量化器逐边证明舍入位移上限，并重新验证最终 DTO 拓扑。
-    const quantized = new CopperCurveCodec().quantize(current);
-    const curves = check.normalize(cutouts.restore(quantized, plan.minWidth));
-    const nativeArcs = curves.reduce((n, { holes }) =>
-      n + holes.reduce((count, ring) => count + ring.filter(edge => edge.center).length, 0), 0);
+    const curves = check.normalize(new CopperCurveCodec().quantize(current));
     stamp("check_ms");
-    return { curves, report: { ok: true, offset_mode: "typescript_turf", material_representation: nativeArcs ? "line_arc" : "line",
+    return { curves, report: { ok: true, offset_mode: "typescript_turf", material_representation: "line",
       chord_error_dbu: TURF_CHORD_DBU, clearance_margin_dbu: TURF_CLEARANCE_DBU,
-      native_only: false, native_arcs: nativeArcs,
+      native_only: false, native_arcs: 0,
       min_width_dbu: plan.minWidth, quantization_dbu: 2.5, thermal: [], ...stages, elapsed_ms: performance.now() - start } };
   }
 }

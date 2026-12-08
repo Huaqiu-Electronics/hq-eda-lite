@@ -1,0 +1,77 @@
+Page({
+  async onLoad() {
+    this.setData({ statusHint: this.data.loadingLabel });
+    try {
+      const zones = await this.hqa.listZones();
+      const selected = new Set(this.hqa.selectedCopperIds());
+      this.updateSelection(zones.map(zone => ({
+        id: zone.id,
+        label: `${zone.name || zone.id} · ${this.data.layerLabel} ${zone.layer}`,
+        checked: selected.has(zone.id),
+      })), "selected", { busy: false, statusHint: zones.length ? "" : this.data.emptyLabel });
+    } catch (error) {
+      this.setData({ busy: false, statusHint: String(error?.message || error) });
+    }
+  },
+
+  methods: {
+    updateSelection(zones, scope, extra = {}) {
+      const busy = extra.busy ?? this.data.busy;
+      this.setData({
+        zones, scope, showSelection: scope === "selected", showAll: scope === "all",
+        applyDisabled: busy || !zones.length || (scope === "selected" && !zones.some(zone => zone.checked)),
+        ...extra,
+      });
+    },
+
+    onScopeChange(event) {
+      if (this.data.busy) return;
+      const scope = event?.currentTarget?.dataset?.scope === "all" ? "all" : "selected";
+      this.updateSelection(this.data.zones, scope);
+    },
+
+    onMinWidthChange(event) {
+      // 提交前同步输入值，失焦时保留同一次点击的执行按钮。
+      this.data.minWidthText = event.detail.value;
+    },
+
+    onCanvasSelection() {
+      const selected = new Set(this.hqa.selectedCopperIds());
+      this.updateSelection(this.data.zones.map(zone => ({ ...zone, checked: selected.has(zone.id) })), this.data.scope);
+    },
+
+    onZoneChange(event) {
+      const id = event?.currentTarget?.dataset?.id;
+      this.updateSelection(this.data.zones.map(zone =>
+        zone.id === id ? { ...zone, checked: !zone.checked } : zone), this.data.scope);
+    },
+
+    onCloseTap() {
+      this.hqa.closeCommandPage();
+    },
+
+    async onApplyTap() {
+      const { zones, scope, minWidthText, applyDisabled } = this.data;
+      if (applyDisabled) return;
+      const body = scope === "all" ? { scope } : { pourIds: zones.filter(zone => zone.checked).map(zone => zone.id) };
+      const text = String(minWidthText ?? "").trim();
+      if (text !== "") {
+        const width = Number(text);
+        if (!Number.isFinite(width) || width < 0 || width > 2147.483647) {
+          this.setData({ statusHint: this.data.invalidWidthLabel });
+          return;
+        }
+        body.minWidthMm = width;
+      }
+      this.updateSelection(zones, scope, { busy: true, statusHint: this.data.runningLabel });
+      try {
+        const result = await this.hqa.repour(body);
+        this.setData({ statusHint: this.data.doneLabel.replace("{count}", String(result.completed)) });
+      } catch (error) {
+        this.setData({ statusHint: String(error?.message || error) });
+      } finally {
+        this.updateSelection(zones, scope, { busy: false });
+      }
+    },
+  },
+});

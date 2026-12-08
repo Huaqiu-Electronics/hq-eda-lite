@@ -3,3 +3,5 @@ name: Copper Repour
 version: 0.1.0
 runtime: javascript
 entry: main.js
+pages:
+  repour_options: pages/repour_options/repour_options

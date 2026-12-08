@@ -18,11 +18,11 @@ export type CopperPrepared = {
 export class CopperFillSvc {
   private codec = new CopperCurveCodec();
   private readonly geometry = new CopperGeometry();
-  prepare(db: DatabaseSync, id: string): CopperPrepared {
+  prepare(db: DatabaseSync, id: string, minWidthMm?: unknown): CopperPrepared {
     if (!/^[1-9]\d*$/.test(id) || BigInt(id) > 0x7fffffffffffffffn) throw boardError(400, "请输入有效的铜区 ID");
     const row = db.prepare("SELECT layer_id,CAST(net_id AS TEXT) AS net_id,raw_geom_json FROM copper_pour WHERE id=?").get(id);
     if (!row) throw boardError(404, "铜区不存在");
-    const rules = new CopperOptions().read(row.raw_geom_json), source = new CopperSource().read(db, id);
+    const rules = new CopperOptions().read(row.raw_geom_json, true, minWidthMm), source = new CopperSource().read(db, id);
     if (rules.fixed) throw boardError(409, "固定铜形不支持重新铺铜");
     const layer = Number(row.layer_id), net = Math.max(0, Number(row.net_id));
     const plan: CopperPlan = { base: source.curves, board: [], obstacles: [], tracks: [], minWidth: rules.minWidth };

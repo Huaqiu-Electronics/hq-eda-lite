@@ -1522,14 +1522,18 @@ class LiteServer {
         writeJSON(res, { ok: true, zones });
         return;
       }
-      const body = await readJSON(req) as { pourId?: unknown; pourIds?: unknown; scope?: unknown } | null;
+      const body = await readJSON(req) as { pourId?: unknown; pourIds?: unknown; scope?: unknown; minWidthMm?: unknown } | null;
+      if (body?.minWidthMm !== undefined && (typeof body.minWidthMm !== "number" ||
+          !Number.isFinite(body.minWidthMm) || body.minWidthMm < 0 || body.minWidthMm > 0x7fffffff / 1000000)) {
+        throw boardError(400, "最小宽度必须为有效的非负毫米值");
+      }
       if (body?.scope != null && body.scope !== "all") throw boardError(400, "scope 仅支持 all");
       if (body?.scope === "all" || body?.pourIds != null) {
         if (body.pourId != null || (body.scope === "all" && body.pourIds != null)) throw boardError(400, "请仅指定一种重铺目标");
         const result = await this.applyBoardMutation(rec, "board.copper.repour", documents => documents.editDatabase(source, db => {
           const batch = new CopperBatch();
           const ids = body.scope === "all" ? batch.list(db).map(row => String(row.id)) : body.pourIds;
-          const results = batch.run(db, ids as string[]);
+          const results = batch.run(db, ids as string[], body.minWidthMm);
           return { results, completed: results.length };
         }), source);
         writeJSON(res, { ok: true, ...result });
@@ -1538,7 +1542,8 @@ class LiteServer {
       const pourId = body?.pourId;
       if (typeof pourId !== "string") throw boardError(400, "铜区 ID 必须为字符串");
       const result = await this.applyBoardMutation(rec, "board.copper.repour",
-        documents => documents.editDatabase(source, db => repourSolidCopper(db, pourId)), source);
+        documents => documents.editDatabase(source, db => body?.minWidthMm === undefined
+          ? repourSolidCopper(db, pourId) : new CopperBatch().run(db, [pourId], body.minWidthMm)[0]), source);
       writeJSON(res, { ok: true, ...result });
     } catch (error) {
       this.writeBoardError(res, error);

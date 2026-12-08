@@ -710,6 +710,42 @@ export function createWebJsPluginHost(opts) {
       hostLang() {
         return opts.getLang?.() === 'en' ? 'en-US' : 'zh-CN'
       },
+      async openCommandPage(bundleId, hostMethods, initialData) {
+        if (!opts.commandMount) throw new Error('Command panel unavailable')
+        opts.onOpenCommandPanel?.()
+        const mount = document.createElement('section')
+        mount.className = 'pcb-command-hqml'
+        mount.style.cssText = 'width:100%;min-width:0;min-height:0;overflow:auto'
+        opts.commandMount.replaceChildren(mount)
+        const hqa = {
+          ...hostMethods,
+          closeCommandPage: () => {
+            if (!mount.isConnected) return
+            mount.remove()
+            opts.onCloseCommandPanel?.()
+          },
+        }
+        try {
+          return await openPluginPanel(base, bundleId, mount, {}, undefined,
+            makeJsPluginStaticLoader(pluginId) || opts.loadText, {
+              hqa,
+              initialData: { ...initialData, host_theme: runtime.hostTheme(), host_lang: runtime.hostLang() },
+            })
+        } catch (error) {
+          mount.remove()
+          throw error
+        }
+      },
+      selectedCopperIds() {
+        const coppers = opts.getScene?.()?.coppers || []
+        const ids = new Set()
+        for (const hit of opts.getSelectionHits?.() || []) {
+          const key = /^copper:(\d+)$/.exec(hit.key || '')
+          const id = key && coppers[Number(key[1])]?.pour_id
+          if (id) ids.add(String(id))
+        }
+        return [...ids]
+      },
       hostTheme() {
         return opts.getTheme?.() === 'light' ? 'light' : 'dark'
       },

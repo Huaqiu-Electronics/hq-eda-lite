@@ -81,8 +81,11 @@ test("batch repour orders same-layer zones and requires current external higher 
     zone(db, 22, box(), { priority: 1 }, 2);
     zone(db, 23, box(), { priority: 999 }, 0);
     assert.throws(() => new CopperBatch().run(db, ["22"]), /ACTUAL/);
-    const result = new CopperBatch().run(db, ["23", "22", "21"]);
+    const batch = new CopperBatch();
+    const result = batch.run(db, ["23", "22", "21"], 0.25);
     assert.deepEqual(result.map(r => r.pourId), ["21", "22", "23"]);
+    assert.ok(result.every(r => r.report.min_width_dbu === 250000));
+    assert.deepEqual(batch.list(db).map(row => row.minWidthMm), [0.25, 0.25, 0.25]);
     assert.equal(actual(db, 22).curves[0].holes.length, 1);
     assert.deepEqual(actual(db, 23).curves, []);
     assert.equal(db.prepare("SELECT is_filled FROM copper_pour WHERE id=23").get()?.is_filled, 1);
@@ -102,7 +105,7 @@ test("batch publication rolls back all targets on SQL failure and invalid source
     const stable = snapshot(db);
     db.exec(`CREATE TRIGGER fail_second BEFORE INSERT ON copper_pour_geometry
       WHEN NEW.pour_id=22 AND NEW.geom_role='ACTUAL' BEGIN SELECT RAISE(ABORT,'injected store failure'); END`);
-    assert.throws(() => new CopperBatch().run(db, ["21", "22"]), /injected store failure/);
+    assert.throws(() => new CopperBatch().run(db, ["21", "22"], 0.25), /injected store failure/);
     assert.deepEqual(snapshot(db), stable);
     db.exec("DROP TRIGGER fail_second");
     db.prepare("UPDATE copper_pour SET raw_geom_json=? WHERE id=22").run('{"pad_connection":"thermal"}');
