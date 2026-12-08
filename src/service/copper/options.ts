@@ -28,9 +28,16 @@ export class CopperOptions {
     if (!Number.isSafeInteger(result) || result > 0x7fffffff) throw boardError(409, "铺铜长度规则超出 DBU 范围");
     return result;
   }
-  read(json: unknown, validate = true): CopperRules {
-    const raw = this.object(json || "{}", "铜区元数据");
-    const parsed = this.object(raw.fill_options_json ?? raw.fill_options ?? raw, "铜区填充规则");
+  read(json: unknown, validate = true, minWidthMm?: unknown): CopperRules {
+    let raw = this.object(json || "{}", "铜区元数据");
+    let parsed = this.object(raw.fill_options_json ?? raw.fill_options ?? raw, "铜区填充规则");
+    if (minWidthMm !== undefined) {
+      const minWidth = this.length(minWidthMm, true);
+      parsed = { ...parsed, min_width: minWidth, min_width_mm: minWidth / 1000000 };
+      if (raw.fill_options_json != null) raw = { ...raw, fill_options_json: JSON.stringify(parsed) };
+      else if (raw.fill_options != null) raw = { ...raw, fill_options: parsed };
+      else raw = parsed;
+    }
     // 结果状态不是输入配方；否则每次重铺的诊断计时都会改变 options_hash。
     const { fill_state, last_fill_revision, fill_diagnostic, ...values } = parsed;
     const mode = raw.fill_mode ?? (Array.isArray(raw.fill) && raw.fill.includes("hatch") ? 2 : 1);

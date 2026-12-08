@@ -43,24 +43,26 @@ function snapshot(db: DatabaseSync) {
     });
 }
 
-test("TS repour retains native circles, compact line rings and no per-segment nodes", () => {
+test("Turf repour stores circular outlines and curved track clearance as compact line rings", () => {
   const db = database();
   try {
     zone(db, 21, math.circle({ x: 5000000, y: 5000000 }, 4000000));
     zone(db, 22, box(), { priority: 1, fixed_copper: true }, 1);
-    // 弧形走线必须保留同心内外弧及两个原生半圆端帽。
+    // 弧形走线必须保留完整避让孔。
     db.exec(`INSERT INTO trace_segment(id,layer_id,segment_type,x1_mm,y1_mm,x2_mm,y2_mm,cx_mm,cy_mm,radius_mm,width_mm,raw_geom_json)
       VALUES(71,0,2,7000000,5000000,5000000,7000000,5000000,5000000,2000000,200000,'{"netId":"2"}')`);
     const result = new CopperBatch().run(db, ["21"])[0];
     const curves = actual(db, 21).curves;
     assert.equal(result.holes, 1);
-    assert.equal(curves[0].outer.length, 2);
-    assert.equal(curves[0].holes[0].length, 4);
-    assert.ok(curves[0].holes[0].every(e => e.center));
+    assert.ok(curves[0].outer.length > 4);
+    assert.ok(curves[0].holes[0].length > 4);
+    assert.ok([curves[0].outer, ...curves[0].holes].every(ring => ring.every(e => !e.center)));
+    assert.equal(math.contains(curves, { x: 7000000, y: 5000000 }), false);
+    assert.equal(math.contains(curves, { x: 5000000, y: 5000000 }), true);
     assert.equal(db.prepare(`SELECT count(*) AS n FROM copper_pour_segment s JOIN copper_pour_contour c ON c.id=s.contour_id
-      JOIN copper_pour_region r ON r.id=c.region_id JOIN copper_pour_geometry g ON g.id=r.geometry_id WHERE g.geom_role='ACTUAL'`).get()?.n, 6);
+      JOIN copper_pour_region r ON r.id=c.region_id JOIN copper_pour_geometry g ON g.id=r.geometry_id WHERE g.geom_role='ACTUAL'`).get()?.n, 0);
     assert.equal(db.prepare("SELECT count(*) AS n FROM object_node WHERE object_id IN (SELECT id FROM copper_pour_segment)").get()?.n, 0);
-    assert.equal(result.report.offset_mode, "typescript_native");
+    assert.equal(result.report.offset_mode, "typescript_turf");
     db.exec("DELETE FROM trace_segment");
     // 第二层纯线 BASE 不受第一层影响，ACTUAL 应直接写 PCBRING1。
     zone(db, 23, box(), {}, 1, 1);
@@ -79,8 +81,11 @@ test("batch repour orders same-layer zones and requires current external higher 
     zone(db, 22, box(), { priority: 1 }, 2);
     zone(db, 23, box(), { priority: 999 }, 0);
     assert.throws(() => new CopperBatch().run(db, ["22"]), /ACTUAL/);
-    const result = new CopperBatch().run(db, ["23", "22", "21"]);
+    const batch = new CopperBatch();
+    const result = batch.run(db, ["23", "22", "21"], 0.25);
     assert.deepEqual(result.map(r => r.pourId), ["21", "22", "23"]);
+    assert.ok(result.every(r => r.report.min_width_dbu === 250000));
+    assert.deepEqual(batch.list(db).map(row => row.minWidthMm), [0.25, 0.25, 0.25]);
     assert.equal(actual(db, 22).curves[0].holes.length, 1);
     assert.deepEqual(actual(db, 23).curves, []);
     assert.equal(db.prepare("SELECT is_filled FROM copper_pour WHERE id=23").get()?.is_filled, 1);
@@ -100,7 +105,7 @@ test("batch publication rolls back all targets on SQL failure and invalid source
     const stable = snapshot(db);
     db.exec(`CREATE TRIGGER fail_second BEFORE INSERT ON copper_pour_geometry
       WHEN NEW.pour_id=22 AND NEW.geom_role='ACTUAL' BEGIN SELECT RAISE(ABORT,'injected store failure'); END`);
-    assert.throws(() => new CopperBatch().run(db, ["21", "22"]), /injected store failure/);
+    assert.throws(() => new CopperBatch().run(db, ["21", "22"], 0.25), /injected store failure/);
     assert.deepEqual(snapshot(db), stable);
     db.exec("DROP TRIGGER fail_second");
     db.prepare("UPDATE copper_pour SET raw_geom_json=? WHERE id=22").run('{"pad_connection":"thermal"}');

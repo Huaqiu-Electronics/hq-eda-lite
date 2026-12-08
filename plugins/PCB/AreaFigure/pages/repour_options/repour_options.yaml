@@ -1,0 +1,14 @@
+title: Repour
+scroll:
+  enabled: true
+  vertical: auto
+  horizontal: off
+data:
+  scope: selected
+  showSelection: true
+  showAll: false
+  minWidthText: ""
+  zones: []
+  busy: true
+  applyDisabled: true
+  statusHint: ""

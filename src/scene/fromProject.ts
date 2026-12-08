@@ -177,7 +177,7 @@ function appendCopperItems(proj: ProjectTables, items, netNames) {
         if (rings.filter(ring => ring.role === 1).length !== 1 ||
             rings.some(ring => !ring.xs || (ring.role !== 1 && ring.role !== 2))) continue;
         for (const { xs, ys, role } of rings)
-          items.push({ kind: "copper", layer_id, net, xs, ys, filled: true, region_id: region.id, hole: role === 2 });
+          items.push({ kind: "copper", layer_id, net, xs, ys, filled: true, region_id: region.id, pour_id: row.id, hole: role === 2 });
       }
       continue;
     }
@@ -824,6 +824,7 @@ function boardToCloud(scene) {
         ...(it.pin_id && { root_id: it.owner?.id, refdes: it.owner?.refdes, pin_id: it.pin_id, pin_num: it.pin_num }),
         layer_id: lid,
         region_id: it.region_id ?? oid,
+        ...(it.pour_id && { pour_id: it.pour_id }),
         points: pts,
         hole: !!it.hole,
         min_x: b[0],

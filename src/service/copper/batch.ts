@@ -9,18 +9,21 @@ import { CopperOptions } from "./options";
 /** 目标解析及批次提交。先完整计算再写入，任何失败保留整批原 ACTUAL。 */
 export class CopperBatch {
   list(db: DatabaseSync) {
+    const options = new CopperOptions();
     return db.prepare(`SELECT CAST(p.id AS TEXT) AS id,p.figure_name AS name,CAST(p.layer_id AS TEXT) AS layer,p.raw_geom_json
       FROM copper_pour p WHERE EXISTS(SELECT 1 FROM copper_pour_geometry g WHERE g.pour_id=p.id AND g.geom_role='BASE')
-      ORDER BY p.layer_id,p.id`).all().filter(row => !new CopperOptions().read(row.raw_geom_json, false).fixed)
-      .map(({ raw_geom_json, ...row }) => row);
+      ORDER BY p.layer_id,p.id`).all().flatMap(({ raw_geom_json, id, name, layer }) => {
+      const rules = options.read(raw_geom_json, false);
+      return rules.fixed ? [] : [{ id: String(id), name, layer, minWidthMm: rules.minWidth / 1000000 }];
+    });
   }
-  run(db: DatabaseSync, ids: string[]) {
+  run(db: DatabaseSync, ids: string[], minWidthMm?: unknown) {
     if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== "string" || !/^[1-9]\d*$/.test(id)) || new Set(ids).size !== ids.length)
       throw boardError(400, "重铺目标必须为不重复的铜区 ID 字符串列表");
     db.exec("SAVEPOINT lite_copper_repour");
     try {
       const service = new CopperFillSvc();
-      const sources = ids.map(id => service.prepare(db, id)).sort((a, b) => service.before(a, b) ? -1 : 1);
+      const sources = ids.map(id => service.prepare(db, id, minWidthMm)).sort((a, b) => service.before(a, b) ? -1 : 1);
       const targets = new Set(ids), completed = new Map<string, CurveSet>();
       for (const source of sources) for (const high of source.higher) {
         if (targets.has(high.id) || completed.has(high.id)) continue;

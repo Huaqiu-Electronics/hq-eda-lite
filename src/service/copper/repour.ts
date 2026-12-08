@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { boardError } from "../../board/boardEdit";
 import { typedId } from "../../board/sections";
 import { TableId } from "../../kicad/write/ids";
-import type { CopperIsland } from "../../board/copper/solid";
+import type { CopperIsland } from "../../board/copper/storedGeometry";
 import { CopperBatch } from "./batch";
 
 const LOCAL_ID_MASK = (1n << 48n) - 1n;

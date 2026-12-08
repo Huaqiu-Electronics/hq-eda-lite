@@ -1,0 +1,28 @@
+/* V5 重铺页的分组布局，由 Lite 的 HQML 宿主提供主题色。 */
+.page {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px 12px;
+  color: var(--hq-text);
+  background-color: var(--hq-panel-bg);
+}
+
+.repour-header,
+.target-row,
+.zone-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+
+.repour-header { justify-content: space-between; }
+.section-title { margin: 8px 0 6px; font-size: 13px; font-weight: 600; }
+.scope-group, .zone-selection { margin-bottom: 8px; }
+.scope-group button.selected { outline: 1px solid var(--hq-accent); }
+.zone-list { max-height: 160px; overflow: auto; }
+.zone-row { border-bottom: 1px solid var(--hq-border); }
+.apply-btn { min-width: 88px; height: 26px; padding: 0 10px; }
+.num-input { width: 116px; }
+.repour-status { margin-top: 8px; overflow-wrap: anywhere; color: var(--hq-text-secondary, var(--hq-text)); }

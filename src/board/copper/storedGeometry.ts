@@ -1,6 +1,10 @@
 import type { Row } from "../boardEdit";
 import { CopperRingCodec } from "./ringCodec";
 
+/** 持久化轮廓使用的整数 DBU 点和区域。 */
+export type CopperPoint = { X: number; Y: number };
+export type CopperIsland = { outer: CopperPoint[]; holes: CopperPoint[][] };
+
 /** 读取 V5 的 PCBRING1 整数 DBU 环，校验完整载荷后才交给调用方。 */
 export function decodeCopperRing(data: Uint8Array | string | null | undefined) {
   try {

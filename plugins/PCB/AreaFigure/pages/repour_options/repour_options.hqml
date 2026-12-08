@@ -1,0 +1,29 @@
+<!-- 从 V5 AreaFigure 的重铺页复用目标区与铜皮选项布局。 -->
+<div class="page">
+  <div class="repour-header">
+    <div class="section-title">{{ title }}</div>
+    <button size="mini" disabled="{{ busy }}" on-click="onCloseTap">{{ closeLabel }}</button>
+  </div>
+  <div class="section-title">{{ targetLabel }}</div>
+  <div class="scope-group target-row">
+    <button size="mini" selected="{{ showSelection }}" data-scope="selected" disabled="{{ busy }}" on-click="onScopeChange">{{ scopeSelected }}</button>
+    <button size="mini" selected="{{ showAll }}" data-scope="all" disabled="{{ busy }}" on-click="onScopeChange">{{ scopeAll }}</button>
+  </div>
+  <div hq-if="showSelection" class="zone-selection">
+    <button size="mini" disabled="{{ busy }}" on-click="onCanvasSelection">{{ selectCanvasLabel }}</button>
+    <div class="zone-list">
+      <div class="zone-row" hq-for="zones" hq-for-item="zone">
+        <switch checked="{{ zone.checked }}" data-id="{{ zone.id }}" disabled="{{ busy }}" bindchange="onZoneChange"/>
+        <span>{{ zone.label }}</span>
+      </div>
+    </div>
+  </div>
+  <div class="target-row">
+    <button class="apply-btn" size="mini" disabled="{{ applyDisabled }}" on-click="onApplyTap">{{ applyLabel }}</button>
+  </div>
+  <div class="section-title">{{ copperTitle }}</div>
+  <form-item label="{{ minWidthLabel }}" label-width="135px">
+    <input class="num-input" type="number" hq-model="minWidthText" placeholder="{{ minWidthPlaceholder }}" disabled="{{ busy }}" on-change="onMinWidthChange"/>
+  </form-item>
+  <div class="repour-status" role="status" aria-live="polite">{{ statusHint }}</div>
+</div>
