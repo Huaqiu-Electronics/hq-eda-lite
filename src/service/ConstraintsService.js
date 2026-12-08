@@ -41,6 +41,7 @@ const GlobalKeyType = Object.freeze({
   eDesignruleViaOnSmdPinFullyRequired: 24,
   eDesignruleViaOnSmdPinCenteredRequired: 25,
   eDesignruleDefaultVia: 26,
+  eCopperRuleData: 30,
 });
 
 const TABLES = Object.freeze({

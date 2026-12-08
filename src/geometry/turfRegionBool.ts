@@ -13,6 +13,16 @@ export const TURF_CLEARANCE_DBU = TURF_CHORD_DBU + 3;
 /** 在 PCB 平面 DBU 坐标中执行折线布尔，沿用 Lite 铜面预览的 250 DBU 弦高。 */
 export class TurfRegionBool {
   private readonly math = new CurveMath();
+  private readonly prepared = new WeakMap<CurveSet, ReturnType<TurfRegionBool['merge']>>();
+
+  /** 缓存调用方保证在本次计算期间不变的材料，避免热焊盘反复合并整板。 */
+  prepare(set: CurveSet) {
+    if (!this.prepared.has(set)) this.prepared.set(set, this.merge(this.features(set)));
+  }
+
+  private merge(features: ReturnType<TurfRegionBool['features']>) {
+    return features.length > 1 ? union(featureCollection(features)) : features[0];
+  }
 
   /** 平面描边，中心线和半径均使用 DBU。 */
   stroke(edge: CurveEdge, radius: number): CurveSet {
@@ -39,17 +49,12 @@ export class TurfRegionBool {
   }
 
   run(op: Exclude<CurveOp, "positive">, left: CurveSet, right: CurveSet = []): CurveSet {
-    const a = this.features(left);
-    const b = this.features(right);
-    const merge = (features: typeof a) => features.length > 1
-      ? union(featureCollection(features))
-      : features[0];
     let result;
     if (op === "union") {
-      result = merge([...a, ...b]);
+      result = this.merge([...this.features(left), ...this.features(right)]);
     } else {
-      const subject = merge(a);
-      const clip = merge(b);
+      const subject = this.prepared.get(left) ?? this.merge(this.features(left));
+      const clip = this.prepared.get(right) ?? this.merge(this.features(right));
       if (!subject) return [];
       if (!clip) result = op === "difference" ? subject : null;
       else {
