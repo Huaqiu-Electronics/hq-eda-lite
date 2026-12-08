@@ -52,7 +52,7 @@ V5 文件位于外层仓库 `Services/PCB/Service/src/service/`；UI 入口位�
 
 ## 验证
 
-`npm run build` 包含服务端和 web TypeScript 编译以及独立运行目录打包。
+`npm run build` 包含服务端和 web TypeScript 编译，以及 `scripts/copy-runtime-assets.mjs` 对独立运行目录的打包。字典脚本会拷入 `dist/orm/generated/`。
 
 铺铜专项：
 

@@ -7,7 +7,7 @@ Node.js 22.13 及以上版本（23.x 需 23.4 或更高）的**独立** HTTP + �
 ```text
 lite/
   bin/hqpcb-lite.ts              # CLI 入口（源）
-  dist/                          # tsc + 静态资源（web/pcbview/plugins；不含 samples）
+  dist/                          # tsc + 静态资源；含 orm/generated 字典脚本；不含 samples
   pcbview/                       # 同步上游查看器并应用 Lite 增量同步适配；build 拷入 dist/
   web/app.ts                     # 精简 Canvas 回退（--assets web）；build 拷入 dist/
   samples/04_all_basics.hqpcbx   # 样例板（仅源码树；不进 dist）
@@ -17,6 +17,7 @@ lite/
   openapi.json                   # OpenAPI 快照（sync 生成）
   client/python/hqpcb_lite/      # Python REST client（sync 由 OpenAPI 生成）
   scripts/sync.sh|.cmd           # 同步插件 + pcbview + Python client
+  scripts/copy-runtime-assets.mjs  # build 末步：装入 dist，并拷贝字典脚本
   orm/                           # TypeScript ORM
   src/                           # HTTP / session / scene / sch
 ```
@@ -108,7 +109,7 @@ npm run lite -- --board samples/04_all_basics.hqpcbx --open-browser
 
 `npm run lite` 和 `npm run dev` 使用同一入口，都不会自动打开浏览器。`--open-browser` 有 `--board` 时打开该会话的 `viewUrl`，否则打开 `/swagger`。
 
-`npm run build` 后 **`dist/` 自包含且已瘦身**（精简 `node_modules`；含 occt WASM；不含 samples），可单独拷走运行：
+`npm run build` 编译 TypeScript 后执行 `scripts/copy-runtime-assets.mjs`。该脚本把运行资源装进 **`dist/`**（精简 `node_modules`；含 occt WASM；不含 samples），并把 `orm/generated/HQPCBLite_Table_Initialization.sql` 拷到 `dist/orm/generated/`。源脚本缺失时构建失败。完成后 `dist/` 可单独拷走运行：
 
 ```bash
 cd dist

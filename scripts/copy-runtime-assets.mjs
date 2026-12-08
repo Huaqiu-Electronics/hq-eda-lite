@@ -5,7 +5,7 @@
  *   cd dist && npm start
  * Windows: dist\hqpcb-lite.cmd
  *
- * 不拷贝 samples/。
+ * 不拷贝 samples/。字典脚本 HQPCBLite_Table_Initialization.sql 拷入 dist/orm/generated/。
  * 瘦身：不跑完整 npm install；按需从 lite/node_modules 拷贝并裁剪。
  *   PCB_DIST_PREBUILDS=all|current|win32-x64,darwin-arm64  （默认 current）
  *   PCB_DIST_OCCT=0  去掉 pcbview/webview/vendor/occt（默认保留）
@@ -488,6 +488,17 @@ function main() {
     fs.copyFileSync(openapi, path.join(DIST, "openapi.json"));
     console.log("  ok openapi.json");
   }
+
+  const dictName = "HQPCBLite_Table_Initialization.sql";
+  const dictSrc = path.join(LITE_ROOT, "orm", "generated", dictName);
+  const dictDstDir = path.join(DIST, "orm", "generated");
+  if (!fs.existsSync(dictSrc)) {
+    console.error("missing dictionary script " + dictSrc);
+    process.exit(2);
+  }
+  fs.mkdirSync(dictDstDir, { recursive: true });
+  fs.copyFileSync(dictSrc, path.join(dictDstDir, dictName));
+  console.log("  ok orm/generated/" + dictName);
 
   writeDistPackageJson();
   writeLaunchers();
