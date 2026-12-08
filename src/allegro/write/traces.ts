@@ -1,5 +1,6 @@
 import type { AllegroSeg } from "../types.js";
 import { copperLayerId, mmToStore } from "../layers.js";
+import { arcMidFromCenterCw } from "../../geom/arcMid.js";
 import { TableId, netJson, resolveNetName, type WriteCtx } from "./context.js";
 
 function traceJson(seg: AllegroSeg, netName: string, netId: number, pathGroup: string): string {
@@ -17,8 +18,8 @@ function traceJson(seg: AllegroSeg, netName: string, netId: number, pathGroup: s
 }
 
 /**
- * 写入 trace_segment：弧与 KiCad/Gerber 一致，cx/cy=圆心、radius=圆半径、clockwise 保留。
- * （旧版曾写弧中点合同，导致 toGerbv/scene 按圆心扫掠时劣弧变短 stub / 优弧反号。）
+ * 写入 trace_segment：与 KiCad/V5 显示一致——弧 `cx/cy=弧上中点`，`radius=圆半径`，`clockwise` 保留。
+ * Gerber 经 `resolveTraceArcCenter` 辨圆心/中点（端距≈radius→圆心，否则三点还原）。
  */
 export function writeTraces(ctx: WriteCtx): void {
   const copper = ctx.copper;
@@ -36,8 +37,18 @@ export function writeTraces(ctx: WriteCtx): void {
     let radius = 0;
     let clockwise = 0;
     if (seg.isArc && seg.radiusMm > 0) {
-      cx = mmToStore(seg.cxMm);
-      cy = mmToStore(seg.cyMm);
+      const mid = arcMidFromCenterCw(
+        seg.x1Mm,
+        seg.y1Mm,
+        seg.x2Mm,
+        seg.y2Mm,
+        seg.cxMm,
+        seg.cyMm,
+        seg.radiusMm,
+        seg.clockwise,
+      );
+      cx = mmToStore(mid.x);
+      cy = mmToStore(mid.y);
       radius = mmToStore(seg.radiusMm);
       clockwise = seg.clockwise ? 1 : 0;
     }

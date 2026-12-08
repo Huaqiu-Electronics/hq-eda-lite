@@ -44,6 +44,7 @@ import {
   type Polyline,
   type SegInput,
 } from "./geomSample";
+import { circleFrom3 } from "../kicad/scanUtil";
 import {
   ALLEGRO_MACRO10_MM,
   ALLEGRO_MACRO11_MM,
@@ -794,6 +795,30 @@ function segFromRow(
   };
 }
 
+/**
+ * TraceSegment 弧：兼容圆心合同（Allegro 等）与 V5 显示用的弧中点合同（KiCad 导入）。
+ * 若 cx/cy 到两端距离 ≈ radius → 圆心；否则按 start/mid/end 三点还原圆心。
+ */
+function resolveTraceArcCenter(seg: SegInput): SegInput {
+  if ((seg.st | 0) !== 2) return seg;
+  const cx = seg.cx ?? 0;
+  const cy = seg.cy ?? 0;
+  const rStored = seg.rad ?? 0;
+  const d0 = Math.hypot(seg.x1 - cx, seg.y1 - cy);
+  const d1 = Math.hypot(seg.x2 - cx, seg.y2 - cy);
+  const eps = Math.max(10, (rStored > 0 ? rStored : Math.max(d0, d1)) * 1e-6);
+  if (
+    rStored > 0 &&
+    Math.abs(d0 - rStored) <= eps &&
+    Math.abs(d1 - rStored) <= eps
+  ) {
+    return seg;
+  }
+  const c = circleFrom3(seg.x1, seg.y1, cx, cy, seg.x2, seg.y2);
+  if (!c) return seg;
+  return { ...seg, cx: c.cx, cy: c.cy, rad: c.radius, cw: c.clockwise };
+}
+
 function addMirroredText(
   img: GerbvImage,
   ox: number,
@@ -1443,16 +1468,18 @@ function projectToGerbvLayers(
   for (const row of proj.rows("trace_segment")) {
     const lid = cellInt(row, "layer_id");
     const w = Math.max(0.05, mm(cellNum(row, "width_mm")) || 0.2);
-    const seg = segFromRow(
-      row,
-      "x1_mm",
-      "y1_mm",
-      "x2_mm",
-      "y2_mm",
-      "cx_mm",
-      "cy_mm",
-      "radius_mm",
-      "extra_json"
+    const seg = resolveTraceArcCenter(
+      segFromRow(
+        row,
+        "x1_mm",
+        "y1_mm",
+        "x2_mm",
+        "y2_mm",
+        "cx_mm",
+        "cy_mm",
+        "radius_mm",
+        "extra_json"
+      ),
     );
     strokeSegs(ensure(lid), [seg], w, sampleOpts);
   }
@@ -3066,9 +3093,8 @@ function projectToGerbvLayers(
   for (const row of proj.rows("graphic_label")) {
     const text = String(row.text || "");
     if (!text || isUnplacedOwned(pins.owners, String(row.id || "").trim())) continue;
-    // Altium 特殊串（`.project_title` / `.revision`…）未解析时金标不落墨；
-    // 按字面绘制会在 AD004 F/B Silk 各抬 ~1–2 mm²。
-    if (/^(?:\.\w[\w.]*(?:\s+\.\w[\w.]*)*)$/.test(text.trim())) continue;
+    // Altium 工程参数特殊串：金标常按字面绘制（AD004 `.project_title`/`\n`.revision`）；
+    // 转换期已把多枚空白分隔特殊串折成多行，此处不再跳过。
     let props: Record<string, unknown> | null = null;
     try {
       props = JSON.parse(String(row.properties_json || "{}"));
@@ -3328,6 +3354,29 @@ function projectToGerbvLayers(
           bold,
           italic,
         }) || null;
+      // EmbeddedFonts 常只嵌 Regular（weight=400），Texts6 另标 is_bold。
+      // 若系统/字体目录有真 Bold 面则优先（AD004 Arial Bold 标题）；否则仍走
+      // Regular+FreeType Embolden（AD003 Open Sans）。
+      if (fontFile && bold && family) {
+        const fid = cellInt(row, "font_id");
+        const pf =
+          fid > 0
+            ? proj
+                .rows("project_font")
+                .find((r) => Math.trunc(Number(r.id) || 0) === fid)
+            : undefined;
+        const weight = pf ? Number(pf.weight) || 400 : 400;
+        const disp = pf
+          ? String(pf.display_name || pf.family_name || "").toLowerCase()
+          : "";
+        const embeddedBold =
+          weight >= 600 ||
+          /bold|black|heavy|extrabold|demibold|semibold/.test(disp);
+        if (!embeddedBold) {
+          const exactBold = resolveExactFontFile(family, { bold: true, italic });
+          if (exactBold) fontFile = exactBold;
+        }
+      }
       // KiCad：以 fontconfig 为准；缺族则 Verdana（与 pcbnew 缺字警告一致）。
       if (!fontFile && !isAltiumLabel) {
         const plot = resolveKicadPlotFont(family, { bold, italic });

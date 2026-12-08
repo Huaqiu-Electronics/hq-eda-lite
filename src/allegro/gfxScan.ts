@@ -650,7 +650,8 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
         const radiusMm = board.units.rawToMm(circ.r);
         const stroke = circ.w ? board.units.rawToMm(circ.w) : 0;
         const template = !hosts && Math.hypot(cx, cy) < 0.4;
-        const sized = radiusMm >= 0.3 && radiusMm <= 40;
+        // 金标 PLACE 极性点 Ø0.4（r=0.2）在 FA 角旁；原 ≥0.3 会整层丢掉。
+        const sized = radiusMm >= 0.18 && radiusMm <= 40;
         const onArt =
           sized &&
           (hosts !== null ||

@@ -181,15 +181,20 @@ export function normalizeAltiumFontFamily(text: AltiumText): void {
 }
 
 /**
- * Expand Altium special strings (`.Designator`, `.project_title`, …).
- * Supports multi-token templates like `.project_title  .revision` (whitespace kept).
- * Project params come from sibling `.PrjPcb` `[ParameterN]` via `projectParams`.
+ * Expand Altium special strings (`.Designator`, `.layer_name`, …).
+ *
+ * Project-parameter tokens (`.project_title`, `.revision`, …) are **left literal**:
+ * AD004 gold Legend plots `.project_title` / `.revision` as text (OutJob did not
+ * expand). Multi-token templates like `.project_title  .revision` wrap to one
+ * token per line so they fit Texts6 box width (gold = 2 lines).
+ *
+ * `projectParams` (sibling `.PrjPcb`) is reserved for callers that opt in later.
  */
 export function expandAltiumSpecialText(
   text: AltiumText,
   comp: AltiumComp | null,
   layerName: string,
-  projectParams: Record<string, string> = {},
+  _projectParams: Record<string, string> = {},
 ): void {
   if (!text.text) return;
   // Texts6 把特殊字符串存成 '.Layer_Name'（带单引号），不是以 '.' 开头。
@@ -197,33 +202,19 @@ export function expandAltiumSpecialText(
   if (raw.length >= 2 && raw.startsWith("'") && raw.endsWith("'")) raw = raw.slice(1, -1).trim();
   if (!raw.startsWith(".")) return;
 
-  const resolveOne = (token: string): string | null => {
-    const key = token.toLowerCase();
-    if (key === ".designator" || key === ".name") {
-      return comp?.refdes ? comp.refdes : null;
-    }
-    if (key === ".comment" || key === ".value") return null;
-    if (key === ".layer_name" || key === ".layer") {
-      return layerName.trim() ? layerName.trim() : null;
-    }
-    const param = projectParams[key.slice(1)];
-    return param != null && param !== "" ? param : null;
-  };
-
-  // 整串皆为特殊串（可多枚，空白分隔）时逐枚展开；否则按单枚处理。
-  if (/^(?:\.\w[\w.]*(?:\s+\.\w[\w.]*)*)$/i.test(raw)) {
-    let changed = false;
-    const out = raw.split(/(\s+)/).map((part) => {
-      if (!part.startsWith(".") || /^\s+$/.test(part)) return part;
-      const resolved = resolveOne(part);
-      if (resolved == null) return part;
-      changed = true;
-      return resolved;
-    });
-    if (changed) text.text = out.join("");
+  // 多枚特殊串（空白分隔）：金标按框宽折行，每枚一行（AD004 `.project_title` / `.revision`）。
+  if (/^(?:\.\w[\w.]*)(?:\s+\.\w[\w.]*)+$/i.test(raw)) {
+    text.text = raw.split(/\s+/).filter(Boolean).join("\n");
     return;
   }
 
-  const resolved = resolveOne(raw);
-  if (resolved != null) text.text = resolved;
+  const key = raw.toLowerCase();
+  if (key === ".designator" || key === ".name") {
+    if (comp?.refdes) text.text = comp.refdes;
+    return;
+  }
+  if (key === ".comment" || key === ".value") return;
+  if (key === ".layer_name" || key === ".layer") {
+    if (layerName.trim()) text.text = layerName.trim();
+  }
 }

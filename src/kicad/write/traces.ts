@@ -1,5 +1,6 @@
 import type { KicadBoard, KicadSeg } from "../types";
 import { mapKicadLayer, mmToStore } from "../layers";
+import { arcMidFromCenterCw } from "../../geom/arcMid";
 import { TBL } from "./ids";
 import { WriteCtx, netJson, resolveNet } from "./context";
 
@@ -121,6 +122,23 @@ export function writeTraces(ctx: WriteCtx, src: KicadBoard) {
       const parent = ctx.board.addNode(pathId);
       chain.forEach((row, seq) => {
         const s = row.seg;
+        // V5 显示：TraceSegment.cx/cy = 弧上中点（非圆心）；radius/clockwise 仍保留。
+        let cxStore = 0;
+        let cyStore = 0;
+        if (s.isArc && s.radiusMm > 0) {
+          const mid = arcMidFromCenterCw(
+            s.x1Mm,
+            s.y1Mm,
+            s.x2Mm,
+            s.y2Mm,
+            s.cxMm,
+            s.cyMm,
+            s.radiusMm,
+            s.clockwise,
+          );
+          cxStore = mmToStore(mid.x);
+          cyStore = mmToStore(mid.y);
+        }
         ctx.board.table("trace_segment").add({
           id: row.id,
           layer_id: String(row.layerId),
@@ -131,8 +149,8 @@ export function writeTraces(ctx: WriteCtx, src: KicadBoard) {
           x2_mm: String(mmToStore(s.x2Mm)),
           y2_mm: String(mmToStore(s.y2Mm)),
           width_mm: String(row.width),
-          cx_mm: s.isArc ? String(mmToStore(s.cxMm)) : "0",
-          cy_mm: s.isArc ? String(mmToStore(s.cyMm)) : "0",
+          cx_mm: String(cxStore),
+          cy_mm: String(cyStore),
           radius_mm: s.isArc ? String(mmToStore(s.radiusMm)) : "0",
           clockwise: s.isArc && s.clockwise ? "1" : "0",
           raw_geom_json: netJson(row.netName, row.netId),

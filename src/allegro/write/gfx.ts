@@ -582,14 +582,6 @@ function writeFilled(ctx: WriteCtx, gfx: AllegroGfx): void {
     const diam = gfx.radiusMm * 2;
     for (const lid of lids) {
       if (skipAssyPlaceAllBot(lid)) continue;
-      // 金标 PLACE 孔位/TP 用 PIN 闪（Ø1 / Ø1.016），不用 placement 实心圆
-      //（standalone Ø4 all3、TP FA Ø3.12 曾叠在 PIN 上净增 file2）。
-      if (
-        use === "placement" &&
-        (lid === placeTop || lid === placeBot || lid === placeAll)
-      ) {
-        continue;
-      }
       writeCircleFilled(ctx, gfx, lid, diam, c.xMm, c.yMm);
     }
     return;

@@ -3,7 +3,11 @@ import { copperLayerId, mmToStore } from "../layers.js";
 import { TableId } from "./context.js";
 import { WriteCtx, netJson, resolveNetName } from "./context.js";
 
-/** Altium segments as flat trace_segment roots (V5 AltiumWireDto). */
+/**
+ * Altium Tracks6 → flat `trace_segment` roots（V5 AltiumWireDto）。
+ * Tracks 仅直线（`segment_type=1`）；弧在 Arcs6 → `graphic_path`（圆心合同，PathStroke 显示）。
+ * 若日后铜弧进 TraceSegment：须写 V5 显示中点合同（`cx/cy=弧中点`，`radius` 仍为圆半径），与 KiCad/Allegro 一致。
+ */
 export function writeTraces(ctx: WriteCtx, src: AltiumBoard): void {
   const copper = ctx.copper;
   for (const seg of src.segs) {

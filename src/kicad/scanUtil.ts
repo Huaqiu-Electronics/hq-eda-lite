@@ -88,6 +88,8 @@ export function readStrokeType(parent: KicadNode): string {
   return prop1(stroke, "type").trim().toLowerCase();
 }
 
+export { arcMidFromCenterCw } from "../geom/arcMid";
+
 /**
  * Circle through three points. Returns undefined when points are collinear
  * (including the start≈end full-circle case — use diameter fallback there).
