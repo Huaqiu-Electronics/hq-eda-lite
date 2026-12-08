@@ -1,7 +1,70 @@
 /** Altium text utilities (mirrors AltiumTextUtil.cpp). */
 
+import fs from "node:fs";
+import path from "node:path";
 import type { AltiumComp, AltiumText } from "./types.js";
 import { AltiumFontType, AltiumStrokeFont } from "./types.js";
+
+/** Parse `[ParameterN] Name=/Value=` from a `.PrjPcb` (UTF-8 / BOM). */
+export function parseAltiumPrjPcbParameters(filePath: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  let text = "";
+  try {
+    text = fs.readFileSync(filePath, "utf8");
+  } catch {
+    return out;
+  }
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  let inParam = false;
+  let name = "";
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\[Parameter\d*\]/i.test(line)) {
+      inParam = true;
+      name = "";
+      continue;
+    }
+    if (/^\[/.test(line)) {
+      inParam = false;
+      name = "";
+      continue;
+    }
+    if (!inParam) continue;
+    const mName = /^Name=(.*)$/i.exec(line);
+    if (mName) {
+      name = mName[1]!.trim();
+      continue;
+    }
+    const mVal = /^Value=(.*)$/i.exec(line);
+    if (mVal && name) {
+      out[name.toLowerCase()] = mVal[1]!.trim();
+      name = "";
+    }
+  }
+  return out;
+}
+
+/**
+ * Load project parameters from a sibling `.PrjPcb` next to the `.PcbDoc`.
+ * Prefers `<basename>.PrjPcb`, else merges every `*.PrjPcb` in the same folder.
+ */
+export function loadAltiumProjectParams(pcbPath: string): Record<string, string> {
+  const dir = path.dirname(path.resolve(pcbPath));
+  const base = path.basename(pcbPath, path.extname(pcbPath));
+  const exact = path.join(dir, `${base}.PrjPcb`);
+  if (fs.existsSync(exact)) return parseAltiumPrjPcbParameters(exact);
+  const out: Record<string, string> = {};
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return out;
+  }
+  for (const n of names) {
+    if (!n.toLowerCase().endsWith(".prjpcb")) continue;
+    Object.assign(out, parseAltiumPrjPcbParameters(path.join(dir, n)));
+  }
+  return out;
+}
 
 export function applyAltiumTextAnchor(
   text: AltiumText,
@@ -117,19 +180,50 @@ export function normalizeAltiumFontFamily(text: AltiumText): void {
   }
 }
 
-export function expandAltiumSpecialText(text: AltiumText, comp: AltiumComp | null, layerName: string): void {
+/**
+ * Expand Altium special strings (`.Designator`, `.project_title`, …).
+ * Supports multi-token templates like `.project_title  .revision` (whitespace kept).
+ * Project params come from sibling `.PrjPcb` `[ParameterN]` via `projectParams`.
+ */
+export function expandAltiumSpecialText(
+  text: AltiumText,
+  comp: AltiumComp | null,
+  layerName: string,
+  projectParams: Record<string, string> = {},
+): void {
   if (!text.text) return;
   // Texts6 把特殊字符串存成 '.Layer_Name'（带单引号），不是以 '.' 开头。
   let raw = text.text.trim();
   if (raw.length >= 2 && raw.startsWith("'") && raw.endsWith("'")) raw = raw.slice(1, -1).trim();
   if (!raw.startsWith(".")) return;
-  const key = raw.toLowerCase();
-  if (key === ".designator" || key === ".name") {
-    if (comp?.refdes) text.text = comp.refdes;
+
+  const resolveOne = (token: string): string | null => {
+    const key = token.toLowerCase();
+    if (key === ".designator" || key === ".name") {
+      return comp?.refdes ? comp.refdes : null;
+    }
+    if (key === ".comment" || key === ".value") return null;
+    if (key === ".layer_name" || key === ".layer") {
+      return layerName.trim() ? layerName.trim() : null;
+    }
+    const param = projectParams[key.slice(1)];
+    return param != null && param !== "" ? param : null;
+  };
+
+  // 整串皆为特殊串（可多枚，空白分隔）时逐枚展开；否则按单枚处理。
+  if (/^(?:\.\w[\w.]*(?:\s+\.\w[\w.]*)*)$/i.test(raw)) {
+    let changed = false;
+    const out = raw.split(/(\s+)/).map((part) => {
+      if (!part.startsWith(".") || /^\s+$/.test(part)) return part;
+      const resolved = resolveOne(part);
+      if (resolved == null) return part;
+      changed = true;
+      return resolved;
+    });
+    if (changed) text.text = out.join("");
     return;
   }
-  if (key === ".comment" || key === ".value") return;
-  if (key === ".layer_name" || key === ".layer") {
-    if (layerName.trim()) text.text = layerName.trim();
-  }
+
+  const resolved = resolveOne(raw);
+  if (resolved != null) text.text = resolved;
 }

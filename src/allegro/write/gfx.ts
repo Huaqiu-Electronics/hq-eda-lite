@@ -254,12 +254,22 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
   if (gfx.radiusMm && gfx.radiusMm > 0 && gfx.pts[0]) {
     const c = gfx.pts[0];
     const diam = gfx.radiusMm * 2;
+    const placeTop = LayerType.PlacementTop;
+    const placeBot = LayerType.PlacementBottom;
+    const placeAll = LayerType.PlacementAll;
+    const use0 = gfx.use || "silk";
     for (const lid of lids) {
+      const onPlace = lid === placeTop || lid === placeBot || lid === placeAll;
+      // 安装孔旁丝印/装配大环（r≈4.7→Ø9.5）进 PLACE 会与 MH Ø8 PIN 叠绘；金标 PLACE 只有 PIN。
+      // 大环留在 SST/AST。TP 小环 r≈0.8 仍可进 PLACE（金标 AST/PLACE 均有）。
+      if (onPlace && (use0 === "silk" || use0 === "assembly") && diam > 4.5) {
+        continue;
+      }
       // 丝印环兼描 AST 时笔宽用金标众数 6 mil（0.1524），勿用丝印 8.3 mil。
       let lineW = gfx.widthMm && gfx.widthMm > 0 ? gfx.widthMm : 0.15;
       if (
         (lid === LayerType.AssemblyTop || lid === LayerType.AssemblyBottom) &&
-        (gfx.use || "silk") === "silk"
+        use0 === "silk"
       ) {
         lineW = 0.1524;
       }
@@ -580,6 +590,14 @@ function writeFilled(ctx: WriteCtx, gfx: AllegroGfx): void {
     const diam = gfx.radiusMm * 2;
     for (const lid of lids) {
       if (skipAssyPlaceAllBot(lid)) continue;
+      // 金标 PLACE 孔位/TP 用 PIN 闪（Ø1 / Ø1.016），不用 placement 实心圆
+      //（standalone Ø4 all3、TP FA Ø3.12 曾叠在 PIN 上净增 file2）。
+      if (
+        use === "placement" &&
+        (lid === placeTop || lid === placeBot || lid === placeAll)
+      ) {
+        continue;
+      }
       writeCircleFilled(ctx, gfx, lid, diam, c.xMm, c.yMm);
     }
     return;
