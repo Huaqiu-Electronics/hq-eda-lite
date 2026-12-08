@@ -11,7 +11,7 @@ import { parseSections, serializeSections, typedId } from "./sections";
 
 export type Row = Record<string, string>;
 export type Input = Record<string, unknown>;
-export type HttpErrorStatus = 400 | 403 | 404 | 409 | 500;
+export type HttpErrorStatus = 400 | 403 | 404 | 409 | 500 | 503;
 type Section = { header: string; rows: string[] };
 
 export class BoardError extends Error {

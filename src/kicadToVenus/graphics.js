@@ -33,25 +33,34 @@ function heightParams(height) {
   return [tag('Params', {}, [tag('Param', { Name: 'PACKAGE_HEIGHT_MAX', Value: height })])];
 }
 
-function readWidth(node) {
+function readWidth(node, ctx, options) {
   const stroke = child(node, 'stroke');
   const style = value(child(stroke, 'type'), 0, 'default');
-  if (!['default', 'solid'].includes(style)) fail(node, 'Unsupported line style: ' + style);
+  if (!['default', 'solid'].includes(style)) {
+    if (options?.lenient) ctx.warn(node, 'Non-solid line style treated as solid: ' + style);
+    else fail(node, 'Unsupported line style: ' + style);
+  }
   const width = number(child(stroke, 'width') ?? child(node, 'width'), 0, 0);
   if (width < 0) fail(node, 'Stroke width must be nonnegative', 'INVALID_GEOMETRY');
   return width;
 }
 
-function fillShape(node) {
+function fillShape(node, ctx, options) {
   const fill = value(child(node, 'fill'), 0, 'no');
-  if (!['no', 'none', 'yes', 'solid'].includes(fill)) fail(node, 'Unsupported fill: ' + fill);
+  if (!['no', 'none', 'yes', 'solid'].includes(fill)) {
+    if (options?.lenient) {
+      ctx.warn(node, 'Unknown fill treated as none: ' + fill);
+      return false;
+    }
+    fail(node, 'Unsupported fill: ' + fill);
+  }
   return fill === 'yes' || fill === 'solid';
 }
 
-function graphic(node, ctx, layer, height) {
-  const width = readWidth(node);
+function graphic(node, ctx, layer, height, options) {
+  const width = readWidth(node, ctx, options);
   const courtyard = isCourtyard(layer);
-  const filled = courtyard || fillShape(node);
+  const filled = courtyard || fillShape(node, ctx, options);
   const margin = courtyard ? 0 : width / 2;
   const areaParams = courtyard ? heightParams(height) : [];
   const add = (name, attrs, content = []) => ctx.addShape(layer, tag(name, attrs, content));
@@ -113,7 +122,10 @@ function labelRotation(node, at) {
 function label(node, ctx, substitutions) {
   const effects = child(node, 'effects'), font = child(effects, 'font');
   if (enabled(node, 'hide') || enabled(effects, 'hide')) return;
-  let text = value(node, 1);
+  const propKey = value(node).toUpperCase();
+  const rawText = value(node, 1);
+  const isDesignator = propKey === 'REFERENCE' || /^\s*(?:\$\{REFERENCE\}|%R)\s*$/.test(rawText);
+  let text = rawText;
   if (!text || (node.key === 'property' && !child(node, 'layer'))) return;
   text = text.replace(/\$\{(REFERENCE|VALUE)\}|%([RV])/g, (original, variable, shorthand) => {
     const key = variable ?? (shorthand === 'R' ? 'REFERENCE' : 'VALUE');
@@ -130,6 +142,7 @@ function label(node, ctx, substitutions) {
   const baseline = justify.includes('top') ? 'Top' : justify.includes('bottom') ? 'Bottom' : 'Middle';
   const attrs = { OriginX: x, OriginY: y, Text: text, FontSize: height,
     StrokeWidth: number(child(font, 'thickness'), 0, 0.15 * height), TextAlign: align, TextBaseline: baseline };
+  if (isDesignator) attrs.IsDesignator = 'true';
   if (rotation) attrs.Rotation = rotation;
   if (justify.includes('mirror')) attrs.Mirrored = 'Horizontal';
   if (enabled(font, 'bold')) attrs.FontWeight = 'bold';
@@ -149,7 +162,23 @@ function label(node, ctx, substitutions) {
     ctx.include(x + dx * Math.cos(a) - dy * Math.sin(a), y + dx * Math.sin(a) + dy * Math.cos(a));
 }
 
-export function convertGraphics(root, ctx) {
+function courtyardFallbackRect(segments) {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const seg of segments) {
+    for (const p of [seg.start, seg.end]) {
+      if (p[0] < minX) minX = p[0];
+      if (p[0] > maxX) maxX = p[0];
+      if (p[1] < minY) minY = p[1];
+      if (p[1] > maxY) maxY = p[1];
+    }
+  }
+  const w = maxX - minX;
+  const h = maxY - minY;
+  if (!(w > 0 && h > 0)) return null;
+  return { OriginX: (minX + maxX) / 2, OriginY: (minY + maxY) / 2, Width: w, Height: h };
+}
+
+export function convertGraphics(root, ctx, options = {}) {
   const substitutions = new Map(), heights = new Map(), edges = new Map();
   for (const node of root.children) {
     if (node.key !== 'property' && node.key !== 'fp_text') continue;
@@ -165,17 +194,29 @@ export function convertGraphics(root, ctx) {
     if (node.key === 'zone') { convertKeepout(node, ctx); continue; }
     if (node.key === 'property' || node.key === 'fp_text') { label(node, ctx, substitutions); continue; }
     if (!node.key.startsWith('fp_')) continue;
-    if (!['fp_line', 'fp_arc', 'fp_rect', 'fp_circle', 'fp_poly'].includes(node.key)) fail(node, 'Unsupported graphic: ' + node.key);
+    if (!['fp_line', 'fp_arc', 'fp_rect', 'fp_circle', 'fp_poly'].includes(node.key)) {
+      if (options?.lenient) { ctx.warn(node, 'Unsupported graphic omitted: ' + node.key); continue; }
+      fail(node, 'Unsupported graphic: ' + node.key);
+    }
     const layer = targetLayer(node);
     if (isCourtyard(layer) && (node.key === 'fp_line' || node.key === 'fp_arc')) {
       if (!edges.has(layer)) edges.set(layer, []);
       edges.get(layer).push(courtyardEdge(node, ctx));
     } else {
-      graphic(node, ctx, layer, heights.get(layer));
+      graphic(node, ctx, layer, heights.get(layer), options);
     }
   }
   for (const [layer, segments] of edges) {
-    ctx.addShape(layer, tag('Path', { Usage: 'Area', OriginX: 0, OriginY: 0, D: courtyardLoops(segments) },
-      heightParams(heights.get(layer))));
+    try {
+      ctx.addShape(layer, tag('Path', { Usage: 'Area', OriginX: 0, OriginY: 0, D: courtyardLoops(segments) },
+        heightParams(heights.get(layer))));
+    } catch (error) {
+      if (!(options?.lenientCourtyard || options?.lenient)) throw error;
+      ctx.warn(segments[0].node, 'Non-closed courtyard approximated as bounding box');
+      const box = courtyardFallbackRect(segments);
+      if (box) {
+        ctx.addShape(layer, tag('Rect', { Usage: 'Area', ...box }, heightParams(heights.get(layer))));
+      }
+    }
   }
 }

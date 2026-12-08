@@ -64,6 +64,12 @@ import { componentView, viaDrillDiameters, viaView } from "../board/objectViews"
 import { editComponentFootprint, readComponentFootprint } from "../board/componentFootprint";
 import { editComponent } from "../board/components";
 import { prepareComponentPlacement } from "./kicadPlacement";
+import { attachStepToComponent, mergeComponentAttrs } from "../board/footprintLibrary";
+import {
+  getXinlingCategories,
+  getXinlingPartDetail,
+  searchXinlingParts,
+} from "../service/xinlingLibrary";
 import { slideTrack } from "../board/slideTrack";
 import { listBoardMetadata } from "../board/boardMetadata";
 import { editViaDetailed } from "../board/vias";
@@ -514,6 +520,9 @@ class LiteServer {
     }
     if (p === "/api/pcb/open") return this.handlePcbOpen(req, res);
     if (p === "/api/pcb/create") return this.handlePcbCreate(req, res);
+    if (p === "/api/pcb/library/categories") return this.handleLibraryCategories(req, res);
+    if (p === "/api/pcb/library/search") return this.handleLibrarySearch(req, res, u);
+    if (p === "/api/pcb/library/detail") return this.handleLibraryDetail(req, res, u);
     if (p === "/api/pcb/load") return this.handlePcbLoad(req, res);
     if (p === "/api/pcb/import/kicad" || p === "/api/session/import/kicad") {
       return this.handleKicadImport(req, res);
@@ -1918,15 +1927,42 @@ class LiteServer {
 
       const { body, rec } = await this.readEditableBodyAndSession(req, url);
       const source = rec.board;
-      const { args, warnings } = await prepareComponentPlacement(body);
+      const prepared = await prepareComponentPlacement(body);
       const component = await this.applyBoardEdit(
-        rec, "component." + String(body.action || ""), board => editComponent(board, args), source,
+        rec,
+        "component." + String(body.action || ""),
+        (board) => {
+          const comp = editComponent(board, prepared.args);
+          if ("id" in comp) {
+            const compRow = board
+              .rows("component_instance")
+              .find((r) => r.id === comp.id);
+            if (compRow && prepared.componentAttrs) {
+              mergeComponentAttrs(compRow, prepared.componentAttrs);
+            }
+            if (compRow && prepared.stepBytes) {
+              attachStepToComponent(
+                board,
+                compRow,
+                prepared.stepBytes,
+                prepared.stepName || compRow.package_name || compRow.refdes,
+              );
+            }
+            if (compRow) return componentView(compRow);
+          }
+          return comp;
+        },
+        source,
       );
       writeJSON(res, {
         ok: true,
         session: rec.id,
         component,
-        ...(warnings && { warnings }),
+        ...(prepared.warnings && { warnings: prepared.warnings }),
+        ...(prepared.libraryPart && {
+          libraryPart: prepared.libraryPart,
+          hasStep: Boolean(prepared.stepBytes),
+        }),
       });
     } catch (error) {
       this.writeBoardError(res, error);
@@ -4368,6 +4404,97 @@ class LiteServer {
         saved,
         ...(body.returnText === true ? { text: fs.readFileSync(saved.path, "utf8") } : {}),
       });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  private async handleLibraryCategories(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+  ) {
+    if (req.method !== "GET") {
+      writeJSON(res, { ok: false, error: "method not allowed" }, 405);
+      return;
+    }
+    try {
+      const categories = await getXinlingCategories();
+      writeJSON(res, { ok: true, count: categories.length, categories });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  private async handleLibrarySearch(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+  ) {
+    if (req.method !== "GET" && req.method !== "POST") {
+      writeJSON(res, { ok: false, error: "method not allowed" }, 405);
+      return;
+    }
+    try {
+      let body: Record<string, unknown> = {};
+      if (req.method === "POST") {
+        const raw = await readJSON(req);
+        if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+          body = raw as Record<string, unknown>;
+        }
+      }
+      const url = u ?? new URL(req.url || "/", "http://127.0.0.1");
+      const desc =
+        typeof body.desc === "string" ? body.desc : url.searchParams.get("desc") || "";
+      const cateIdRaw = body.cateId ?? url.searchParams.get("cateId");
+      const pageNumRaw = body.pageNum ?? url.searchParams.get("pageNum");
+      const pageSizeRaw = body.pageSize ?? url.searchParams.get("pageSize");
+      const cateId = cateIdRaw != null && cateIdRaw !== "" ? Number(cateIdRaw) : undefined;
+      const pageNum = pageNumRaw != null && pageNumRaw !== "" ? Number(pageNumRaw) : undefined;
+      const pageSize =
+        pageSizeRaw != null && pageSizeRaw !== "" ? Number(pageSizeRaw) : undefined;
+      const mfgList = Array.isArray(body.mfgList)
+        ? body.mfgList.filter((m): m is string => typeof m === "string")
+        : undefined;
+      const result = await searchXinlingParts({
+        desc,
+        ...(Number.isInteger(cateId) ? { cateId } : {}),
+        ...(Number.isInteger(pageNum) ? { pageNum } : {}),
+        ...(Number.isInteger(pageSize) ? { pageSize } : {}),
+        ...(mfgList ? { mfgList } : {}),
+      });
+      writeJSON(res, { ok: true, ...result });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  private async handleLibraryDetail(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+  ) {
+    if (req.method !== "GET" && req.method !== "POST") {
+      writeJSON(res, { ok: false, error: "method not allowed" }, 405);
+      return;
+    }
+    try {
+      let body: Record<string, unknown> = {};
+      if (req.method === "POST") {
+        const raw = await readJSON(req);
+        if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+          body = raw as Record<string, unknown>;
+        }
+      }
+      const url = u ?? new URL(req.url || "/", "http://127.0.0.1");
+      const pick = (k: string) =>
+        typeof body[k] === "string" ? (body[k] as string) : url.searchParams.get(k) || undefined;
+      const part = await getXinlingPartDetail({
+        strHtml: pick("strHtml"),
+        manufacturer_id: pick("manufacturer_id") ?? pick("manufacturerId"),
+        mpn: pick("mpn"),
+        mfgMpnCode: pick("mfgMpnCode"),
+      });
+      writeJSON(res, { ok: true, part });
     } catch (error) {
       this.writeBoardError(res, error);
     }
