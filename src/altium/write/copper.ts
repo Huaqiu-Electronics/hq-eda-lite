@@ -3,7 +3,7 @@ import { isAltiumCopperLayer, mapAltiumLayerId, mmToStore } from "../layers.js";
 import { altiumAuBankersMil001 } from "../util.js";
 import { TableId, WriteCtx, resolveNetName } from "./context.js";
 
-/** 长轴对齐半 mil 边才 bankers（AD003 In* 竖边）；短弦保持裸 AU。 */
+/** 长竖边（≥1mm、X 半 mil）才 bankers；横边保持裸 AU（见 snap 注释）。 */
 const POUR_HALF_MIL_MIN_RUN_MM = 1.0;
 
 function closedPts(pts: AltiumPt[]): AltiumPt[] {
@@ -37,7 +37,11 @@ function auToMmRaw(au: number): number {
   return (au / 10000.0) * 0.0254;
 }
 
-/** Snap half-mil AU on long axis-aligned runs to Altium Gerber bankers 0.001 mil. */
+/**
+ * 长竖边（常数 X、AU≡5 mod 10）bankers 0.001 mil — AD003 In* 竖边需要。
+ * 不 snap 横边（常数 Y）：AD004 VDD_5V 底边绝对 AU 半 mil，bankers→even
+ * 会从 43.3249959 推到 43.324983，−ORIGIN 后成 17.92498，金标 17.925 → 1px 条。
+ */
 function snapPourRingLongHalfMil(ring: AltiumPt[]): AltiumPt[] {
   const n = ring.length;
   if (n < 2) return ring;
@@ -45,9 +49,8 @@ function snapPourRingLongHalfMil(ring: AltiumPt[]): AltiumPt[] {
   const au = ring.map((p) => ({ x: mmToAu(p.xMm), y: mmToAu(p.yMm) }));
   return ring.map((p, i) => {
     let xAu = au[i]!.x;
-    let yAu = au[i]!.y;
+    const yAu = au[i]!.y;
     const rx = Math.round(xAu);
-    const ry = Math.round(yAu);
     if (Math.abs(rx % 10) === 5) {
       let a = i;
       let b = i;
@@ -62,22 +65,8 @@ function snapPourRingLongHalfMil(ring: AltiumPt[]): AltiumPt[] {
       const ySpan = Math.max(au[a]!.y, au[b]!.y, yAu) - Math.min(au[a]!.y, au[b]!.y, yAu);
       if (ySpan >= minLenAu) xAu = altiumAuBankersMil001(rx);
     }
-    if (Math.abs(ry % 10) === 5) {
-      let a = i;
-      let b = i;
-      while (Math.round(au[(a - 1 + n) % n]!.y) === ry) {
-        a = (a - 1 + n) % n;
-        if (a === i) break;
-      }
-      while (Math.round(au[(b + 1) % n]!.y) === ry) {
-        b = (b + 1) % n;
-        if (b === i) break;
-      }
-      const xSpan = Math.max(au[a]!.x, au[b]!.x, xAu) - Math.min(au[a]!.x, au[b]!.x, xAu);
-      if (xSpan >= minLenAu) yAu = altiumAuBankersMil001(ry);
-    }
-    if (xAu === au[i]!.x && yAu === au[i]!.y) return p;
-    return { ...p, xMm: auToMmRaw(xAu), yMm: auToMmRaw(yAu) };
+    if (xAu === au[i]!.x) return p;
+    return { ...p, xMm: auToMmRaw(xAu) };
   });
 }
 

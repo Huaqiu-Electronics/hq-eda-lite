@@ -14,14 +14,20 @@ export const LayerType = {
   ComponentAreaBottom: 2001,
   AssemblyTop: 2002,
   AssemblyBottom: 2003,
-  /** Allegro Artwork Placement films (outer copper pad flashes). */
-  PlacementTop: 2100,
-  PlacementBottom: 2101,
-  PlacementAll: 2102,
+  /**
+   * Allegro Artwork Placement films.
+   * IDs must match Domain LayerType::ePlacement* (contiguous after eAssemblyBottom).
+   */
+  PlacementTop: 2004,
+  PlacementBottom: 2005,
+  PlacementAll: 2006,
   Outline: 3000,
   ThroughViaHole: 3001,
   BlindBuriedViaHole: 3002,
   Keepout1: 5000,
+  /** Manufacturing — mirrors Domain LayerType::eDimensionTop. */
+  DimensionTop: 6000,
+  DimensionBottom: 6001,
 } as const;
 
 /**
@@ -143,6 +149,16 @@ export function dbu(mm: number): number {
 
 /** Alias used by some writers. */
 export const mmToStore = dbu;
+
+/**
+ * RoundRect 圆角 → DBU：先按 KiCad Gerber 6 位小数定影，再入库。
+ * `rratio×min(size)` 常落在 `*.xxxxx5` nm 边界；直接 `Math.round` 会进成 0.250000，
+ * 而 Pcbnew 写出 0.249999（047 C_1808 Paste/Mask 各边 1px ≈0.085 mm²）。
+ */
+export function mmToStoreGerber6(mm: number): number {
+  if (!Number.isFinite(mm) || mm === 0) return 0;
+  return Math.round(Number(mm.toFixed(6)) * 1e6);
+}
 export const LAYER = {
   ...LayerType,
   BoardOutline: LayerType.Outline,

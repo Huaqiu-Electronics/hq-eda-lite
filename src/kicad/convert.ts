@@ -39,10 +39,14 @@ export function convertKicadPcbToHqpcbx(options: ConvertOpts): ImportStats {
   if (pair.proPath) mergeKicadPro(pair.proPath, board);
   applyPadRules(board, pair.pcbPath);
   flipKicadBoardYToHq(board);
-  // 锡膏 fp_rect/gr_rect：Y 翻转后绕向与 KiCad PlotRect 相反（040）；
-  // 在此统一成 TL→TR→BR→BL，描边与 G36 共用。勿动 fp_poly（011）。
+  // 锡膏 fp_rect/gr_rect：Y 翻转后绕向与 KiCad PlotRect 相反（040）。
+  // 底阻焊同（054 B Mask 6×3）；顶阻焊金标为反 PlotRect，勿强制（否则 F Mask 1px）。
+  // 勿动 fp_poly（011）。
   for (const poly of board.polys) {
-    if (poly.fromRect && /paste/i.test(poly.layer)) {
+    if (
+      poly.fromRect &&
+      (/paste/i.test(poly.layer) || /b\.mask/i.test(poly.layer))
+    ) {
       poly.pts = strokeRingPts(poly.pts);
     }
   }

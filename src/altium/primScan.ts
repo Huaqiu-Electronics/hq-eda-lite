@@ -278,6 +278,12 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
     const holeOff = readPadHoleOffsetMm(subs[5]!);
     pad.holeOffsetXMm = holeOff.x;
     pad.holeOffsetYMm = holeOff.y;
+    // APAD6：alt_shape[32]@532、cornerradius[32]@564（KiCad APAD6_SIZE_AND_SHAPE）。
+    const s5 = subs[5]!;
+    if (s5.length >= 596 && s5[532] === 9) pad.cornerPct = s5[564];
+    if (pad.removeUnusedPadShapes && s5.length >= 628) {
+      pad.unusedMidRemoved = Array.from(s5.subarray(596, 628), (v) => v !== 0);
+    }
 
     const hasTop = topX > 1e-9 || topY > 1e-9;
     const hasMid = midX > 1e-9 || midY > 1e-9;
@@ -336,6 +342,7 @@ export function parseAltiumArcs(data: Buffer, netNames: string[], arcs: AltiumAr
     }
     const arc: AltiumArc = {
       altiumLayer: b[0]!,
+      keepout: b[2] === 2,
       cxMm: auToMm(rdI32(b, 13)),
       cyMm: auToMm(rdI32(b, 17)),
       radiusMm: auToMm(rdI32(b, 21)),
@@ -344,7 +351,6 @@ export function parseAltiumArcs(data: Buffer, netNames: string[], arcs: AltiumAr
       widthMm: auToMm(rdI32(b, 41)),
       netName: "",
       fullCircle: false,
-      keepout: false,
     };
     const net = rd16(b, 3);
     arc.startDeg = b.readDoubleLE(25);
@@ -620,5 +626,12 @@ export function fillAltiumSheet(boardProps: PropMap, sheet: AltiumSheet): void {
     sheet.widthMm = w;
     sheet.heightMm = h;
     sheet.valid = true;
+  }
+  // Board6 ORIGINX/Y = 设计绝对原点；Altium GerberX2 多为「板坐标 − ORIGIN」。
+  // SHEET* 常是空白图纸框（如 1000mil），与金标原点无关（AD001 ORIGIN≡板框；AD004 否）。
+  if (boardProps.has("ORIGINX") && boardProps.has("ORIGINY")) {
+    sheet.xMm = parseLenMm(boardProps.get("ORIGINX") ?? "");
+    sheet.yMm = parseLenMm(boardProps.get("ORIGINY") ?? "");
+    if (!(w > 1e-3 && h > 1e-3)) sheet.valid = true;
   }
 }

@@ -121,7 +121,8 @@ function parseOneRegion(
   offRef.off += 2;
   const polygon = rd16(body, offRef.off);
   offRef.off += 2;
-  offRef.off += 2; // component
+  const comp = rd16(body, offRef.off);
+  offRef.off += 2;
   offRef.off += 5;
   const holeCount = rd16(body, offRef.off);
   offRef.off += 2;
@@ -139,6 +140,7 @@ function parseOneRegion(
   region.pts = [];
   region.holes = [];
   region.polyIndex = -1;
+  region.compIndex = comp === 0xffff ? -1 : comp;
   region.netName = "";
   const v7 = props.get("V7_LAYER") ?? "";
   region.altiumLayer = altiumLayerFromName(v7);
@@ -243,6 +245,7 @@ export function parseAltiumFills(data: Buffer, netNames: string[], fills: Altium
       y2Mm: auToMmAu(rdI32(b, 25)),
       angleDeg: b.readDoubleLE(29),
       netName: "",
+      compIndex: rd16(b, 7) === 0xffff ? -1 : rd16(b, 7),
     };
     const net = rd16(b, 3);
     if (net !== kNetNone && net < netNames.length) fill.netName = netNames[net]!;

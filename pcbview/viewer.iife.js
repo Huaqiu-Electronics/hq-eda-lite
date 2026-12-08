@@ -34107,6 +34107,19 @@ void main() {
       const bin = await gunzipB64(b64);
       return URL.createObjectURL(new Blob([bin], { type: "application/wasm" }));
     }
+    const gzUrl = new URL("./vendor/occt/occt-import-js.wasm.gz", import_meta2.url).href;
+    try {
+      const res = await fetch(gzUrl);
+      if (res.ok) {
+        const bin = new Uint8Array(await res.arrayBuffer());
+        if (bin.length >= 2 && bin[0] === 31 && bin[1] === 139 && typeof DecompressionStream !== "undefined") {
+          const stream = new Blob([bin]).stream().pipeThrough(new DecompressionStream("gzip"));
+          const raw = new Uint8Array(await new Response(stream).arrayBuffer());
+          return URL.createObjectURL(new Blob([raw], { type: "application/wasm" }));
+        }
+      }
+    } catch {
+    }
     return new URL("./vendor/occt/occt-import-js.wasm", import_meta2.url).href;
   }
   async function ensureOcctScript() {

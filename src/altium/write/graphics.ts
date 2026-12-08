@@ -8,6 +8,7 @@ import {
 } from "../layers.js";
 import { TableId, WriteCtx } from "./context.js";
 import { resolveFontId } from "./fonts.js";
+import { ruleExpandMm } from "./pads.js";
 
 const SOURCE_LINE = 2;
 const SOURCE_PATH = 3;
@@ -74,6 +75,40 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
       arc.widthMm > 0 &&
       arc.widthMm <= 0.1 + 1e-6
     ) {
+      continue;
+    }
+    // 铜层禁布线弧（body[2]==2；AD002–AD004 均有），金标铜 Gerber 不含。
+    if (isAltiumCopperLayer(arc.altiumLayer) && arc.keepout) {
+      continue;
+    }
+    // AD004：丝印 r≈1 整圆 = 金标 %LPC*% 挖空 + 暗描边环（宽≈0.1）。
+    // 仅暗描会填回 Region；仅 CLEAR 会丢环（~0.63 mm²）。corner_radius 存笔宽。
+    // r=3.15/4 整圆金标仅暗描边，走下方 graphic_path。
+    if (
+      arc.fullCircle &&
+      (arc.altiumLayer === 33 || arc.altiumLayer === 34) &&
+      Math.abs(arc.radiusMm - 1) < 0.05
+    ) {
+      const dia = mmToStore(arc.radiusMm * 2);
+      const stroke = mmToStore(arc.widthMm > 0 ? arc.widthMm : 0.1);
+      const figId = ctx.board.nextId("area_figure", TableId.AreaFigure);
+      ctx.board.table("area_figure").add({
+        id: figId,
+        layer_id: String(layerId),
+        figure_name: "altium_silk_clear",
+        figure_type: "0",
+        geometry_type: "2",
+        usage_raw: "altium_silk_clear",
+        origin_x_mm: String(mmToStore(arc.cxMm)),
+        origin_y_mm: String(mmToStore(arc.cyMm)),
+        width_mm: String(dia),
+        height_mm: String(dia),
+        diameter_mm: String(dia),
+        corner_radius_mm: String(stroke),
+        is_filled: "1",
+      });
+      ctx.board.addNode(figId);
+      ctx.stats.arcWritten++;
       continue;
     }
     let x1 = arc.cxMm;
@@ -236,13 +271,14 @@ function sheetOutlineLines(board: AltiumBoard): AltiumLine[] {
   ];
 }
 
-/** Mechanical 1：金标 Profile G02 与此层 Arcs6 对齐（AD003）。 */
+/** Mechanical 1：金标 Profile G02 与此层 Arcs6 对齐（AD003/AD004）。 */
 const kAltiumMechanical1 = 57;
-const kMechProfileWidthMm = 0.12;
 
 /**
  * BoardRegions 折线缺口 → 嵌入 Mech1 真弧（clockwise，对齐金标 G02）。
  * 全量 Mech 线曾引入 30mm 装饰框（Edge→5.28）；只改弧弦，保留 Regions 直线。
+ * 线宽：AD003≈0.12，AD004 圆角≈0.10；勿写死单一值。
+ * 顶点数：AD004 外框仅 40 点（旧门控 ≥100 会跳过 → 弦化圆角 Edge 0.34）。
  */
 function injectMechProfileArcs(pts: AltiumPt[], src: AltiumBoard): AltiumPt[] {
   if (pts.length < 4) return pts;
@@ -250,11 +286,12 @@ function injectMechProfileArcs(pts: AltiumPt[], src: AltiumBoard): AltiumPt[] {
   const mechArcs = src.arcs.filter(
     (a) =>
       a.altiumLayer === kAltiumMechanical1 &&
-      Math.abs(a.widthMm - kMechProfileWidthMm) < 1e-4 &&
+      a.widthMm > 0.05 &&
+      a.widthMm < 0.16 &&
       a.radiusMm > 0 &&
       !a.fullCircle,
   );
-  if (mechArcs.length < 10 || pts.length < 100) return pts;
+  if (mechArcs.length < 4 || pts.length < 8) return pts;
 
   const rad = (deg: number) => (deg * Math.PI) / 180;
   const nearest = (x: number, y: number, ring: AltiumPt[]): number => {
@@ -290,8 +327,12 @@ function injectMechProfileArcs(pts: AltiumPt[], src: AltiumBoard): AltiumPt[] {
     return steps >= 1 && steps < n / 2;
   };
 
-  let ring = pts.map((p) => ({ ...p }));
+  const ring = pts.map((p) => ({ ...p }));
+  // 先在原环上收集全部可替换弧，再一次重建——逐个替换会改索引，AD004 右上角常漏嵌。
   // 金标 G02：endDeg→startDeg（CW）；弧属性落在终点（writeContourSegments 读 b.isArc）。
+  type Rep = { iA: number; iB: number; arc: (typeof mechArcs)[number] };
+  const reps: Rep[] = [];
+  const used = new Set<number>();
   for (const arc of mechArcs) {
     const xA = arc.cxMm + arc.radiusMm * Math.cos(rad(arc.endDeg));
     const yA = arc.cyMm + arc.radiusMm * Math.sin(rad(arc.endDeg));
@@ -301,34 +342,53 @@ function injectMechProfileArcs(pts: AltiumPt[], src: AltiumBoard): AltiumPt[] {
     const iB = nearest(xB, yB, ring);
     if (iA < 0 || iB < 0 || iA === iB) continue;
     if (!chordOk(ring, iA, iB, arc.cxMm, arc.cyMm, arc.radiusMm)) continue;
-    const n = ring.length;
-    const next: AltiumPt[] = [];
-    next.push({
-      xMm: ring[iA]!.xMm,
-      yMm: ring[iA]!.yMm,
-      isArc: false,
-      cxMm: 0,
-      cyMm: 0,
-      radiusMm: 0,
-      clockwise: false,
-    });
-    next.push({
-      xMm: ring[iB]!.xMm,
-      yMm: ring[iB]!.yMm,
-      isArc: true,
-      cxMm: arc.cxMm,
-      cyMm: arc.cyMm,
-      radiusMm: arc.radiusMm,
-      clockwise: true,
-    });
-    for (let k = 1; k < n; k++) {
-      const j = (iB + k) % n;
-      if (j === iA) break;
-      next.push({ ...ring[j]! });
-    }
-    if (next.length >= 3) ring = next;
+    if (used.has(iA) || used.has(iB)) continue;
+    used.add(iA);
+    used.add(iB);
+    reps.push({ iA, iB, arc });
   }
-  return ring;
+  if (!reps.length) return pts;
+  const byStart = new Map(reps.map((r) => [r.iA, r]));
+  const n = ring.length;
+  const out: AltiumPt[] = [];
+  const seen = new Set<number>();
+  let i = 0;
+  while (seen.size < n) {
+    if (seen.has(i)) break;
+    const rep = byStart.get(i);
+    if (rep) {
+      let j = i;
+      while (j !== rep.iB) {
+        seen.add(j);
+        j = (j + 1) % n;
+      }
+      seen.add(rep.iB);
+      out.push({
+        xMm: ring[rep.iA]!.xMm,
+        yMm: ring[rep.iA]!.yMm,
+        isArc: false,
+        cxMm: 0,
+        cyMm: 0,
+        radiusMm: 0,
+        clockwise: false,
+      });
+      out.push({
+        xMm: ring[rep.iB]!.xMm,
+        yMm: ring[rep.iB]!.yMm,
+        isArc: true,
+        cxMm: rep.arc.cxMm,
+        cyMm: rep.arc.cyMm,
+        radiusMm: rep.arc.radiusMm,
+        clockwise: true,
+      });
+      i = (rep.iB + 1) % n;
+    } else {
+      seen.add(i);
+      out.push({ ...ring[i]! });
+      i = (i + 1) % n;
+    }
+  }
+  return out.length >= 3 ? out : pts;
 }
 
 export function writeBoardOutline(ctx: WriteCtx, src: AltiumBoard): void {
@@ -616,5 +676,182 @@ export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
       figureType,
       isFilled: true,
     });
+  }
+}
+
+function fillCorners(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  angleDeg: number,
+): AltiumPt[] {
+  const cx = 0.5 * (x1 + x2);
+  const cy = 0.5 * (y1 + y2);
+  const rad = (angleDeg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  const xs = [x1, x2, x2, x1];
+  const ys = [y1, y1, y2, y2];
+  const out: AltiumPt[] = [];
+  for (let k = 0; k < 4; k++) {
+    const dx = xs[k]! - cx;
+    const dy = ys[k]! - cy;
+    out.push({
+      xMm: cx + dx * c - dy * s,
+      yMm: cy + dx * s + dy * c,
+      isArc: false,
+      cxMm: 0,
+      cyMm: 0,
+      radiusMm: 0,
+      clockwise: false,
+    });
+  }
+  return out;
+}
+
+/** 轴对齐矩形环 → 四角外扩 exp；非 AA 或顶点不足返回 null。 */
+function axisAlignedExpandRing(pts: AltiumPt[], exp: number): AltiumPt[] | null {
+  if (!(exp > 0) || pts.length < 4) return null;
+  for (let k = 0; k < pts.length; k++) {
+    const a = pts[k]!;
+    const b = pts[(k + 1) % pts.length]!;
+    const ax = Math.abs(a.xMm - b.xMm);
+    const ay = Math.abs(a.yMm - b.yMm);
+    if (ax > 1e-6 && ay > 1e-6) return null;
+  }
+  const xs = pts.map((p) => p.xMm);
+  const ys = pts.map((p) => p.yMm);
+  const minX = Math.min(...xs) - exp;
+  const maxX = Math.max(...xs) + exp;
+  const minY = Math.min(...ys) - exp;
+  const maxY = Math.max(...ys) + exp;
+  const corner = (xMm: number, yMm: number): AltiumPt => ({
+    xMm,
+    yMm,
+    isArc: false,
+    cxMm: 0,
+    cyMm: 0,
+    radiusMm: 0,
+    clockwise: false,
+  });
+  return [
+    corner(minX, minY),
+    corner(maxX, minY),
+    corner(maxX, maxY),
+    corner(minX, maxY),
+  ];
+}
+
+/**
+ * 器件内外层铜 Fill / Region → 阻焊（+规则 exp）开窗；Region 另出锡膏（exp=规则）。
+ * AD004：J4 底层铜 Fill → 底阻焊 R（1.25+2×0.0508）；锡膏另有 Paste 层 Fill，不重复。
+ * L2 / 自定义焊盘 Region → 顶阻焊圆角外扩 + 顶锡膏原形。自由铜区不开窗。
+ */
+export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): void {
+  const copper = ctx.copper;
+  const maskExp = ruleExpandMm(src.rules, "SOLDERMASKEXPANSION", "SolderMaskExpansion");
+  const pasteExp = ruleExpandMm(src.rules, "PASTEMASKEXPANSION", "PasteMaskExpansion");
+  // 作者已画同位阻焊/锡膏 Region/Fill → 不再自动开窗：
+  // Region 遇任一手画（AD003 U400 仅画阻焊，金标亦无锡膏）全跳；
+  // Fill 只看手画阻焊（AD004 J4 有手画锡膏 Fill，阻焊仍自动）。
+  type Box = [number, number, number, number];
+  const manualMask: Box[] = [];
+  const manualAny: Box[] = [];
+  const addManual = (l: number, b: Box) => {
+    if (l < 35 || l > 38) return;
+    manualAny.push(b);
+    if (l === 37 || l === 38) manualMask.push(b);
+  };
+  for (const r of src.regions) {
+    if (r.pts.length < 3) continue;
+    const xs = r.pts.map((p) => p.xMm);
+    const ys = r.pts.map((p) => p.yMm);
+    addManual(r.altiumLayer, [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
+  }
+  for (const f of src.fills) {
+    addManual(f.altiumLayer, [
+      Math.min(f.x1Mm, f.x2Mm),
+      Math.min(f.y1Mm, f.y2Mm),
+      Math.max(f.x1Mm, f.x2Mm),
+      Math.max(f.y1Mm, f.y2Mm),
+    ]);
+  }
+  const overlaps = (list: Box[], b: Box) =>
+    list.some((m) => m[0] < b[2] && m[2] > b[0] && m[1] < b[3] && m[3] > b[1]);
+  const sideLayers = (altiumLayer: number) =>
+    altiumLayer === 1
+      ? { mask: mapAltiumLayerId(37, copper), paste: mapAltiumLayerId(35, copper) }
+      : altiumLayer === 32
+        ? { mask: mapAltiumLayerId(38, copper), paste: mapAltiumLayerId(36, copper) }
+        : null;
+
+  for (let i = 0; i < src.fills.length; i++) {
+    const fill = src.fills[i]!;
+    if (fill.keepout || (fill.compIndex ?? -1) < 0) continue;
+    const side = sideLayers(fill.altiumLayer);
+    if (!side?.mask) continue;
+    if (
+      overlaps(manualMask, [
+        Math.min(fill.x1Mm, fill.x2Mm),
+        Math.min(fill.y1Mm, fill.y2Mm),
+        Math.max(fill.x1Mm, fill.x2Mm),
+        Math.max(fill.y1Mm, fill.y2Mm),
+      ])
+    ) {
+      continue;
+    }
+    const x1 = Math.min(fill.x1Mm, fill.x2Mm) - maskExp;
+    const x2 = Math.max(fill.x1Mm, fill.x2Mm) + maskExp;
+    const y1 = Math.min(fill.y1Mm, fill.y2Mm) - maskExp;
+    const y2 = Math.max(fill.y1Mm, fill.y2Mm) + maskExp;
+    writeAreaRing(ctx, fillCorners(x1, y1, x2, y2, fill.angleDeg), side.mask, `altium_fill_mask_${i}`, {
+      isFilled: true,
+    });
+  }
+
+  for (let i = 0; i < src.regions.length; i++) {
+    const region = src.regions[i]!;
+    if (region.keepout || region.boardCutout || region.kind !== 0) continue;
+    if ((region.compIndex ?? -1) < 0 || region.polyIndex >= 0) continue;
+    const side = sideLayers(region.altiumLayer);
+    if (!side || region.pts.length < 3) continue;
+    const rxs = region.pts.map((p) => p.xMm);
+    const rys = region.pts.map((p) => p.yMm);
+    if (overlaps(manualAny, [Math.min(...rxs), Math.min(...rys), Math.max(...rxs), Math.max(...rys)])) {
+      continue;
+    }
+    if (side.mask) {
+      // 轴对齐矩形：AABB ±exp 写入开窗（金标 G36 外接约 0.9+2×0.0508；
+      // 仅边线描边外扩会在 2540DPI 留 1px 金标独有边框，AD004 F Mask ~0.08）。
+      // 非 AA：原形 ∪ 边线笔宽 2×exp（圆角外扩近似）。
+      const aaExp = axisAlignedExpandRing(region.pts, maskExp);
+      if (aaExp) {
+        writeAreaRing(ctx, aaExp, side.mask, `altium_region_mask_${i}`, {
+          isFilled: true,
+          holes: region.holes,
+        });
+      } else {
+        writeAreaRing(ctx, region.pts, side.mask, `altium_region_mask_${i}`, {
+          isFilled: true,
+          holes: region.holes,
+        });
+        if (maskExp > 1e-9) {
+          const ring = region.pts;
+          for (let k = 0; k < ring.length; k++) {
+            const a = ring[k]!;
+            const b = ring[(k + 1) % ring.length]!;
+            if (Math.hypot(b.xMm - a.xMm, b.yMm - a.yMm) < 1e-9) continue;
+            writeLine(ctx, a.xMm, a.yMm, b.xMm, b.yMm, 2 * maskExp, side.mask);
+          }
+        }
+      }
+    }
+    if (side.paste && pasteExp >= -1e-9) {
+      writeAreaRing(ctx, region.pts, side.paste, `altium_region_paste_${i}`, {
+        isFilled: true,
+        holes: region.holes,
+      });
+    }
   }
 }

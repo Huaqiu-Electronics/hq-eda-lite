@@ -27,6 +27,8 @@ export interface AltiumSeg {
   widthMm: number;
   layerIndex: number;
   netName: string;
+  /** Tracks6 body[2]==2：禁布线（AD004 铺铜轮廓笔），金标铜层不含。 */
+  keepout?: boolean;
 }
 
 export interface AltiumLine {
@@ -53,6 +55,13 @@ export interface AltiumPad {
   name: string;
   xMm: number;
   yMm: number;
+  /**
+   * 阻焊/锡膏闪点用（`quantizeFlashXyAltiumF32` 后）。
+   * 铜层仍用 `xMm/yMm` 裸坐标：全盘 f32 trunc 会把 AD004 C26 Y 拉成
+   * format5 37.59999（金标 37.60000）→ B.Cu 焊盘上下边 1px。
+   */
+  xMmMask?: number;
+  yMmMask?: number;
   /** 主尺寸（mask/兼容）：优先 top，否则 mid/bot */
   sizeXMm: number;
   sizeYMm: number;
@@ -94,6 +103,8 @@ export interface AltiumPad {
   /** Pads6 ROUND 且宽高不等 → 胶囊/obround（金标常 %ADD…O,%） */
   isOval: boolean;
   cornerRMm: number;
+  /** APAD6 cornerradius[0]（%，仅 alt_shape[0]=9 RoundedRectangle）；r=pct×短边/2 */
+  cornerPct?: number;
   /** Pads6 body[49]/[50]/[51]：1=ROUND 2=矩形 3=八边形 */
   shapeTop: number;
   shapeMid: number;
@@ -109,6 +120,11 @@ export interface AltiumPad {
    * sub5 为空/短（AD001 P10.18）→ false，各内层仍 flash mid（金标 In1 保留 19.5,96.1）。
    */
   removeUnusedPadShapes: boolean;
+  /**
+   * APAD6 subs[5][596+i]（i=Altium 铜层序 0=Top…）：1=该内层焊盘已被 Remove Unused 剔除。
+   * AD004 J8.B9 VBUSIN `0,1,1,1,0` → 仅 In4 留 mid；AD001 J6 全 0 → 全留。
+   */
+  unusedMidRemoved?: boolean[];
 }
 
 /**
@@ -120,19 +136,21 @@ export function shapeFlagsFor(
   shape: number,
   sizeXMm: number,
   sizeYMm: number,
-  opts?: { smdRoundRect?: boolean },
+  opts?: { smdRoundRect?: boolean; cornerPct?: number },
 ): { isCircle: boolean; isOval: boolean; cornerRMm: number } {
   if (shape === 1) {
     if (Math.abs(sizeXMm - sizeYMm) < 1e-4) {
       return { isCircle: true, isOval: false, cornerRMm: 0 };
     }
-    // SMD+APAD6：RoundedRectangle，CornerRadius=短边/4（AD003 SOT 1.2×0.6→0.15）。
+    // SMD+APAD6：RoundedRectangle，r = cornerPct% × 短边/2（APAD6 cornerradius[]）。
+    // 缺省 50%（AD003 SOT 1.2×0.6→0.15）；AD004 有 10/18/20/25%。
     // 其余 ROUND 不等边：%ADD…O,% 胶囊（EQFP / 通孔安装孔）。
     if (opts?.smdRoundRect) {
+      const pct = opts.cornerPct != null && opts.cornerPct > 0 ? opts.cornerPct : 50;
       return {
         isCircle: false,
         isOval: false,
-        cornerRMm: 0.25 * Math.min(sizeXMm, sizeYMm),
+        cornerRMm: (pct / 100) * 0.5 * Math.min(sizeXMm, sizeYMm),
       };
     }
     return { isCircle: false, isOval: true, cornerRMm: 0 };
@@ -143,6 +161,7 @@ export function shapeFlagsFor(
 export function applyRoundShape(pad: AltiumPad): void {
   const flags = shapeFlagsFor(1, pad.sizeXMm, pad.sizeYMm, {
     smdRoundRect: pad.removeUnusedPadShapes && !pad.thruHole && pad.drillMm <= 1e-6,
+    cornerPct: pad.cornerPct,
   });
   pad.isCircle = flags.isCircle;
   pad.isOval = flags.isOval;
@@ -159,6 +178,7 @@ export interface AltiumArc {
   altiumLayer: number;
   netName: string;
   fullCircle: boolean;
+  /** Arcs6 body[2]==2：禁布线弧。 */
   keepout: boolean;
 }
 
@@ -235,6 +255,8 @@ export interface AltiumRegion {
   keepout: boolean;
   pts: AltiumPt[];
   holes: AltiumPt[][];
+  /** Owner component index (Regions6 body[7..8]); −1 = free. */
+  compIndex?: number;
 }
 
 export interface AltiumPoly {
@@ -255,6 +277,8 @@ export interface AltiumFill {
   altiumLayer: number;
   netName: string;
   keepout: boolean;
+  /** Owner component index (Fills6 body[7..8]); −1 = free. */
+  compIndex?: number;
 }
 
 export interface AltiumDim {
@@ -387,6 +411,8 @@ export interface AltiumBoard {
   rules: AltiumRule[];
   stack: AltiumStack;
   sheet: AltiumSheet;
+  /** Lowercase name → value from sibling `.PrjPcb` `[ParameterN]` (e.g. project_title). */
+  projectParams: Record<string, string>;
   notes: string[];
 }
 
@@ -414,6 +440,7 @@ export function emptyAltiumBoard(): AltiumBoard {
     rules: [],
     stack: { copper: [], userAlias: [], hasMaskTop: false, hasMaskBot: false, maskTopMm: 0, maskBotMm: 0 },
     sheet: { xMm: 0, yMm: 0, widthMm: 0, heightMm: 0, valid: false },
+    projectParams: {},
     notes: [],
   };
 }

@@ -9,6 +9,8 @@ export function writeTraces(ctx: WriteCtx, src: AltiumBoard): void {
   for (const seg of src.segs) {
     const width = mmToStore(seg.widthMm);
     if (width <= 0) continue;
+    // 铜层禁布线迹（body[2]==2；AD004 107 条 ×0.15 空网），金标 Gerber 不含。
+    if (seg.keepout) continue;
     const layerId = copperLayerId(seg.layerIndex, copper);
     const net = resolveNetName(ctx.nets, seg.netName);
     const id = ctx.board.nextId("trace_segment", TableId.TraceSegment);

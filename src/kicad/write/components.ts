@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import type { KicadBoard, KicadFp, KicadPad } from "../types";
-import { LayerType, mapKicadLayer, mmToStore } from "../layers";
+import { LayerType, mapKicadLayer, mmToStore, mmToStoreGerber6 } from "../layers";
 import { mergeCustomPadOutline } from "../customPadUnion";
 import {
   padCustomMetaJson,
@@ -124,7 +124,9 @@ function ensurePadstack(
   const w = mmToStore(pad.sizeXMm);
   const h = mmToStore(pad.sizeYMm);
   const corner =
-    gt === 3 ? mmToStore(Math.min(pad.sizeXMm, pad.sizeYMm) * pad.roundRatio) : 0;
+    gt === 3
+      ? mmToStoreGerber6(Math.min(pad.sizeXMm, pad.sizeYMm) * pad.roundRatio)
+      : 0;
   const offX = mmToStore(pad.drillOffsetXMm);
   const offY = mmToStore(pad.drillOffsetYMm);
   /** FreePoly：scan 已做 anchor∪prims；margin>0 外扩、margin<0 内缩（锡膏）。 */
@@ -228,7 +230,7 @@ function ensurePadstack(
       // KiCad plot：mask 圆角 = 铜圆角 + margin（非外扩后短边×ratio）。
       const copperR =
         Math.min(pad.sizeXMm, pad.sizeYMm || pad.sizeXMm) * pad.roundRatio;
-      cr = mmToStore(copperR + margin);
+      cr = mmToStoreGerber6(copperR + margin);
     }
     return { sizeX, sizeY, gtype, cr };
   };
@@ -321,7 +323,7 @@ function ensurePadstack(
     }
   } else if (gt === 3) {
     const copperR = Math.min(copperWmm, copperHmm) * pad.roundRatio;
-    pasteCorner = mmToStore(Math.max(0, copperR + pasteAbs));
+    pasteCorner = mmToStoreGerber6(Math.max(0, copperR + pasteAbs));
   }
   // FreePoly 锡膏：绝对外扩走 merge；比例外扩对不规则外形无稳定映射，与 V5 一致用铜轮廓。
   const pasteOutline = gt === 5 ? customOutlinePts(pasteAbs) : undefined;

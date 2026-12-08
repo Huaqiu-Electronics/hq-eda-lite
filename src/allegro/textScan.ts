@@ -35,7 +35,7 @@ const kCoordAbsMaxMm = 5000;
 const kMil = 0.0254;
 /**
  * Text block 1（样板 03 位号主体）：金标中心线 TP85/MH5 → 宽 28 mil、高 30 mil、笔宽 5 mil。
- * 其它块暂用同一缺省，避免再套 48 mil 方格。
+ * 其它块暂用同一缺省，避免再套 48 mil 方格。高 29 曾使 SST/AST 回退。
  */
 const kTextBlocks: Record<number, { w: number; h: number; pw: number }> = {
   1: { w: 28, h: 30, pw: 5 },

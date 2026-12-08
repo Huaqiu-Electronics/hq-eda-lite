@@ -352,15 +352,20 @@ export function parsePad(padNode: KicadNode): KicadPad | undefined {
   if (primitives) {
     const rings = collectCustomPrimitiveRings(primitives);
     // anchor ∪ prims；勿只并 prim 再取最大岛（会丢与锚点共边的侧指）。
+    // 仅锡膏密轮廓 shrinkDense 0.001（010）；铜层勿缩（002 NFC）。
+    const pasteOnly =
+      pad.layers.length > 0 &&
+      pad.layers.every((l) => /paste/i.test(l));
     pad.customPts = mergeCustomPadOutline(
       pad.customAnchor || "rect",
       pad.sizeXMm,
       pad.sizeYMm || pad.sizeXMm,
       rings,
       0,
+      pasteOnly ? 0.001 : 0,
     ).map((p) => emptyPt(p.x, p.y));
   }
-  // 切角矩形 → FreePoly（与 scan.parsePad / KiCad Outline5P 一致）。
+  // 切角矩形 → FreePoly（与 scan.parsePad / KiCad Outline5P 一致；009 空 chamfer 亦密化）。
   if (pad.customPts.length < 3) {
     const chamferRatioNode = child(padNode, "chamfer_ratio");
     const chamferNode = child(padNode, "chamfer");
@@ -371,13 +376,15 @@ export function parsePad(padNode: KicadNode): KicadPad | undefined {
         const a = atomAt(chamferNode, i);
         if (a) corners.push(a);
       }
-      if (ratio > 1e-12 && corners.length) {
+      const roundRatio = pad.roundRatio || 0;
+      // 空角名也要 FreePoly（009）；chamfer_ratio=0 切角直角 + 其余圆角（066）。
+      if (ratio > 1e-12 || roundRatio > 1e-12) {
         const ring = chamferedRectPts(
           pad.sizeXMm,
           pad.sizeYMm || pad.sizeXMm,
           ratio,
           corners,
-          pad.roundRatio || 0,
+          roundRatio,
         );
         if (ring.length >= 3) {
           pad.customPts = ring.map((p) => emptyPt(p.x, p.y));

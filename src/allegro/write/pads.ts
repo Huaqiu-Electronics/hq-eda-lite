@@ -34,8 +34,10 @@ function bottomOnly(pad: AllegroPad): boolean {
     if (layer.layerIndex >= 0) copperSlots++;
   }
   if (copperSlots > 1) return false;
-  // 板级底面 MARK/SMD（如 FPC-MARK*）：源只有 TOP 槽，须写成 End 层，不能与顶面共栈。
-  if (pad.onBottom && pad.boardLevel && pad.drillMm <= 0.01) return true;
+  // 底面单面铜 SMD：源 padstack 常只有 TOP 槽。必须单独成栈并映到 End，
+  // 否则 PlacementTop 会吃进底面焊盘（样板 03：PLACE_TOP 多 ~400 flash，PLACE_BOT≈14 vs 金标~470）。
+  // boardLevel MARK 与普通底面器件同一规则；通孔仍走多槽分支。
+  if (pad.onBottom && pad.drillMm <= 0.01) return true;
   const name = pad.stackName.trim().toUpperCase();
   return name.endsWith("_B") || name.endsWith("_BOT") || name.includes("_BOT_");
 }
@@ -70,8 +72,7 @@ function stackKeyOf(pad: AllegroPad): string {
         : "0";
     return `${layer.layerIndex}:${layer.figType}:${layer.sizeXMm.toFixed(4)}:${layer.sizeYMm.toFixed(4)}@${ox},${oy}`;
   });
-  const side =
-    pad.onBottom && pad.boardLevel && pad.drillMm <= 0.01 ? "_sideBot" : "";
+  const side = pad.onBottom && pad.drillMm <= 0.01 ? "_sideBot" : "";
   return `${name.toLowerCase()}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_c${pad.hasCopper ? 1 : 0}${side}_l${parts.join(",")}`;
 }
 
@@ -412,33 +413,40 @@ export function writePads(ctx: WriteCtx): void {
     const symNode = ctx.edit.addNode(symId);
     const pinDefIds: string[] = [];
     const placedPads: AllegroPad[] = [];
+    const place = compByRef.get(ref) ?? comp;
     for (const pad of pads) {
       // Null padstacks (Allegro regular slot below the copper floor) must not
       // become a default 0.5 mm flash. Gerber export invents that size when a
       // pin has no pad_geometry.
       if (pad.drillMm <= 0.01 && pad.layerGeometries.length === 0) continue;
-      placedPads.push(pad);
-      const key = stackKeyOf(pad);
-      const stackId = ensureStack(ctx, cache, pad);
+      // Native16 器件引脚 pad.onBottom 常未置位；侧面以 component_instance 为准。
+      // 否则底面 SMD 与顶面共 PlacementTop 栈（样板 03 PLACE_TOP 多 ~400、PLACE_BOT≈空）。
+      // 仅 SMD：通孔引脚置 onBottom 会镜像叠层，样板 01 内层丢 248 个盘（L02…L11 ≈293 mm²）。
+      const sided: AllegroPad =
+        !pad.boardLevel && place.onBottom && !pad.onBottom && pad.drillMm <= 0.01
+          ? { ...pad, onBottom: true }
+          : pad;
+      placedPads.push(sided);
+      const key = stackKeyOf(sided);
+      const stackId = ensureStack(ctx, cache, sided);
       const pinDefId = ctx.edit.nextId("symbol_pin_def", TableId.SymbolPinDef);
       ctx.edit.table("symbol_pin_def").add({
         id: pinDefId,
         padstack_def_id: stackId,
-        pin_number: pad.number,
-        pin_name: pad.number,
-        loc_x_mm: String(mmToStore(pad.xMm)),
-        loc_y_mm: String(mmToStore(pad.yMm)),
-        rotation_deg: String(pad.angleDeg),
-        is_mirrored: pad.onBottom ? "1" : "0",
-        is_mechanical: pad.isMechanical ? "1" : "0",
-        padstack_object_type: pad.drillMm > 0 ? "2" : "1",
-        raw_pin_obj: pinRaw(pad, key, false),
+        pin_number: sided.number,
+        pin_name: sided.number,
+        loc_x_mm: String(mmToStore(sided.xMm)),
+        loc_y_mm: String(mmToStore(sided.yMm)),
+        rotation_deg: String(sided.angleDeg),
+        is_mirrored: sided.onBottom ? "1" : "0",
+        is_mechanical: sided.isMechanical ? "1" : "0",
+        padstack_object_type: sided.drillMm > 0 ? "2" : "1",
+        raw_pin_obj: pinRaw(sided, key, false),
       });
       ctx.edit.addNode(pinDefId, symNode);
       pinDefIds.push(pinDefId);
     }
     const compId = ctx.edit.nextId("component_instance", TableId.ComponentInstance);
-    const place = compByRef.get(ref) ?? comp;
     ctx.edit.table("component_instance").add({
       id: compId,
       refdes: ref,

@@ -26,7 +26,7 @@ import {
 } from "./primScan.js";
 import { parseAltiumRules } from "./ruleScan.js";
 import { parseAltiumStack } from "./stackScan.js";
-import { expandAltiumSpecialText } from "./textUtil.js";
+import { expandAltiumSpecialText, loadAltiumProjectParams } from "./textUtil.js";
 import type { AltiumBoard, AltiumComp, AltiumLine, AltiumSeg } from "./types.js";
 import { emptyAltiumBoard } from "./types.js";
 import {
@@ -171,6 +171,7 @@ function parseTracks(
         widthMm,
         layerIndex: cu,
         netName: net !== kNetNone && net < netNames.length ? netNames[net]! : "",
+        keepout: b[2] === 2,
       };
       segs.push(seg);
     } else {
@@ -249,6 +250,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
 
   const board = emptyAltiumBoard();
   board.sourcePath = absolute;
+  board.projectParams = loadAltiumProjectParams(absolute);
 
   const boardData = cfb.stream("Board6/Data");
   let boardProps: PropMap = new Map();
@@ -314,6 +316,12 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
       text,
       comp,
       altiumPlotLayerName(text.altiumLayer, board.copperCount),
+      board.projectParams,
+    );
+  }
+  if (Object.keys(board.projectParams).length > 0) {
+    board.notes.push(
+      `prjpcb params: ${Object.keys(board.projectParams).sort().join(",")}`,
     );
   }
   parseAltiumPolys(cfb.stream("Polygons6/Data"), netNames, board.polys, board.notes);
@@ -368,24 +376,35 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
     }
   }
   if (haveCut && maxX - minX > 1e-6 && maxY - minY > 1e-6) {
-    board.sheet.xMm = minX;
-    board.sheet.yMm = minY;
+    // 尺寸跟切割轮廓；原点优先保留 Board6 ORIGIN（Gerber −ORIGIN），勿用 cutout 包围盒左下角
+    //（AD004 cutout≈(83.2,37.3) 而 ORIGIN≈(97.8,25.4)，错用 cutout 会整板 XOR ~5000mm²）。
+    const keepOrigin =
+      boardProps.has("ORIGINX") && boardProps.has("ORIGINY");
+    if (!keepOrigin) {
+      board.sheet.xMm = minX;
+      board.sheet.yMm = minY;
+    }
     board.sheet.widthMm = maxX - minX;
     board.sheet.heightMm = maxY - minY;
     board.sheet.valid = true;
-    board.notes.push("板框：已用 BoardRegions 切割轮廓校正 SHEET。");
+    board.notes.push(
+      keepOrigin
+        ? "板框：尺寸用 BoardRegions；原点用 Board6 ORIGIN（Gerber）。"
+        : "板框：已用 BoardRegions 切割轮廓校正 SHEET。",
+    );
   }
 
   // flash：方焊盘 squareDiv → B Mask；矩形 rectMul（f32(rel*0.0254)）→ F Paste
   // （两步 milTrunc 会把同组 171.425 打成 .42499；rectMul 可同时对齐 174.52499）。
+  // 只写入 xMmMask/yMmMask：铜层保持裸 xMm/yMm（AD004 C26 B.Cu 1px）。
   if (board.sheet.valid) {
     const sx = board.sheet.xMm;
     const sy = board.sheet.yMm;
     for (const pad of board.pads) {
       const square = Math.abs(pad.sizeXMm - pad.sizeYMm) <= 1e-3;
       const q = quantizeFlashXyAltiumF32(pad.xMm, pad.yMm, sx, sy, square ? "squareDiv" : "rectMul");
-      pad.xMm = q.xMm;
-      pad.yMm = q.yMm;
+      pad.xMmMask = q.xMm;
+      pad.yMmMask = q.yMm;
     }
   }
 

@@ -52,6 +52,28 @@ const DEFAULT_SAMPLE: GeomSampleOpts = {
   arcMaxSegLenMm: 0,
 };
 
+/**
+ * 劣弧（≤180°）对应的数学 CW 方向。
+ * AD004 丝印 Region 圆角：PcbDoc 常标 clockwise=1，但几何短弧实为 CCW；
+ * 按旗标走优弧会多出 ~270° 扇形（F Silk +20 mm² 级）。
+ * 整圆（端点重合）仍返回 cw=true 占位，调用方应拆半圆。
+ */
+export function clockwiseForMinorArc(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  cx: number,
+  cy: number,
+): boolean {
+  const a0 = Math.atan2(y1 - cy, x1 - cx);
+  const a1 = Math.atan2(y2 - cy, x2 - cx);
+  let deltaCc = a1 - a0;
+  while (deltaCc <= 0) deltaCc += Math.PI * 2;
+  // deltaCc ∈ (0, 2π]；劣弧为 CCW 当且仅当 deltaCc ≤ π
+  return deltaCc > Math.PI + 1e-12;
+}
+
 function arcPoints(
   x1: number,
   y1: number,
@@ -75,6 +97,9 @@ function arcPoints(
     while (delta < 0) delta += Math.PI * 2;
     if (delta === 0) delta = Math.PI * 2;
   }
+  // 注意：勿在此强制优弧→劣弧。Allegro 铺铜 VOID 孔命中（skipViaInPourHole）
+  // 依赖段表 cw 的采样环；强扭劣弧会使紧凑 antipad 漏检 → SIG 过孔暗闪 575→669。
+  // Altium 丝印 Region 劣弧纠正走 clockwiseForMinorArc（appendContourEdges / segsToLpcCmds）。
   // arcMaxSegLenMm>0：按弧长/弦长定段（与 FreePoly/custom 弧同口径）；否则 arcSteps。
   let n: number;
   if (maxSegLenMm > 0) {

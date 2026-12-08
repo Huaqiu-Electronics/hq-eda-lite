@@ -108,7 +108,7 @@ npm run lite -- --board samples/04_all_basics.hqpcbx --open-browser
 
 `npm run lite` 和 `npm run dev` 使用同一入口，都不会自动打开浏览器。`--open-browser` 有 `--board` 时打开该会话的 `viewUrl`，否则打开 `/swagger`。
 
-`npm run build` 后 **`dist/` 自包含且已瘦身**（精简 `node_modules`；含 occt WASM；不含 samples），可单独拷走运行：
+`npm run build` 后 **`dist/` 自包含且已瘦身**（精简 `node_modules`；`@turf/turf` 单文件；occt WASM gzip；不含 samples / Demo 插件），可单独拷走运行：
 
 ```bash
 cd dist
@@ -122,7 +122,7 @@ hqpcb-lite.cmd --session-mode multi
 
 注意：不要写成 `node bin`（会把 `bin` 当成模块名）；正确是 `node bin/hqpcb-lite.js` 或 `node .\bin\hqpcb-lite.js`。
 
-可选环境变量（build 时）：`PCB_DIST_OCCT=0` 去掉 occt WASM 以再瘦身。
+可选环境变量（build 时）：`PCB_DIST_OCCT=0` 去掉 occt WASM 以再瘦身；`PCB_DIST_PREBUILDS=all` 打包全部平台 gerbv prebuild。
 
 | 参数 | 说明 |
 |------|------|

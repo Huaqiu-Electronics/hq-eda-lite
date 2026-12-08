@@ -7,11 +7,14 @@
  *
  * 不拷贝 samples/。
  * 瘦身：不跑完整 npm install；按需从 lite/node_modules 拷贝并裁剪。
+ *   @turf/turf → 仅 turf.min.js（不展开其百余子包）；跳过冗余 jsts 源码包
+ *   去掉 *.map / *.d.ts；occt wasm 默认 gzip
  *   PCB_DIST_PREBUILDS=all|current|win32-x64,darwin-arm64  （默认 current）
- *   PCB_DIST_OCCT=0  去掉 pcbview/webview/vendor/occt（默认保留）
+ *   PCB_DIST_OCCT=0  去掉 pcbview/webview/vendor/occt（默认保留 gzip）
  */
 import fs from "fs";
 import path from "path";
+import zlib from "zlib";
 import { createRequire } from "module";
 import { fileURLToPath } from "url";
 
@@ -178,7 +181,10 @@ function listPkgDeps(dir) {
 function collectProdClosure(roots) {
   /** @type {Map<string, string>} */
   const out = new Map();
-  const skip = new Set(["node-addon-api", "node-api-headers"]);
+  // jsts：@turf/jsts 自带 dist/jsts.min.js，无需再 vendor 完整源码包
+  const skip = new Set(["node-addon-api", "node-api-headers", "jsts"]);
+  // @turf/turf：用 turf.min.js 单文件，不展开其 dependency 闭包
+  const noExpand = new Set(["@turf/turf"]);
   /** @type {{ name: string, from?: string }[]} */
   const queue = roots.map((name) => ({ name }));
   while (queue.length) {
@@ -192,6 +198,7 @@ function collectProdClosure(roots) {
       continue;
     }
     out.set(item.name, root);
+    if (noExpand.has(item.name)) continue;
     for (const dep of listPkgDeps(root)) {
       if (!out.has(dep) && !skip.has(dep)) {
         queue.push({ name: dep, from: root });
@@ -245,6 +252,37 @@ function copyOnePkg(name, srcRoot, dstRoot, prebuilds) {
       "favicon-32x32.png",
     ]);
     copyPkgFiltered(srcRoot, dstRoot, (_abs, rel) => keep.has(rel));
+    return;
+  }
+
+  // js-gerbv / 业务侧 require('@turf/turf')：单文件 UMD，避免拉齐百余 @turf/* 子包
+  if (name === "@turf/turf") {
+    const minSrc = path.join(srcRoot, "turf.min.js");
+    if (!fs.existsSync(minSrc)) {
+      throw new Error("@turf/turf missing turf.min.js — cannot slim-vendor");
+    }
+    fs.mkdirSync(dstRoot, { recursive: true });
+    fs.copyFileSync(minSrc, path.join(dstRoot, "turf.min.js"));
+    const license = path.join(srcRoot, "LICENSE");
+    if (fs.existsSync(license)) {
+      fs.copyFileSync(license, path.join(dstRoot, "LICENSE"));
+    }
+    const srcPkg = JSON.parse(
+      fs.readFileSync(path.join(srcRoot, "package.json"), "utf8")
+    );
+    // 不可带 "type":"module"，否则 turf.min.js 的 UMD 在 require 下导出为空
+    const slimPkg = {
+      name: srcPkg.name,
+      version: srcPkg.version,
+      description: srcPkg.description,
+      license: srcPkg.license,
+      main: "./turf.min.js",
+      browser: "./turf.min.js",
+    };
+    fs.writeFileSync(
+      path.join(dstRoot, "package.json"),
+      JSON.stringify(slimPkg, null, 2) + "\n"
+    );
     return;
   }
 
@@ -324,19 +362,30 @@ function copyOnePkg(name, srcRoot, dstRoot, prebuilds) {
     return;
   }
 
+  const hasCjs = fs.existsSync(path.join(srcRoot, "dist", "cjs"));
   copyPkgFiltered(srcRoot, dstRoot, (abs, rel) => {
     if (!rel) return true;
     const base = path.basename(abs);
+    const norm = rel.split(path.sep).join("/");
     if (base.endsWith(".map")) return false;
+    if (base.endsWith(".d.ts") || base.endsWith(".d.cts")) return false;
     if (base === "test" || base === "tests" || base === "__tests__") return false;
     if (
       base === "docs" ||
       base === "doc" ||
       base === "example" ||
-      base === "examples"
+      base === "examples" ||
+      base === ".github"
     ) {
       return false;
     }
+    if (/^(readme|changelog|changes)(\.|$)/i.test(base)) return false;
+    // Node 用 lib/；浏览器打包不需要
+    if (name === "pngjs" && norm === "browser.js") return false;
+    if (name === "jszip" && (norm === "dist" || norm.startsWith("dist/"))) return false;
+    if (name === "pako" && (norm === "dist" || norm.startsWith("dist/"))) return false;
+    if (/\.umd(\.min)?\.js$/.test(base)) return false;
+    if (hasCjs && (norm === "dist/esm" || norm.startsWith("dist/esm/"))) return false;
     return true;
   });
 }
@@ -379,6 +428,66 @@ function pcbviewFilter(p) {
     if (norm.includes("/webview/vendor/occt")) return false;
   }
   return true;
+}
+
+/**
+ * Demo 插件体积大且非运行必需。
+ * @param {string} p
+ * @returns {boolean}
+ */
+function pluginsFilter(p) {
+  const parts = p.split(path.sep);
+  if (parts.includes("ConstraintsDemo") || parts.includes("LeftPanelDemo")) {
+    return false;
+  }
+  return true;
+}
+
+/** occt-import-js.wasm → .wasm.gz（约 7.7M→3.0M）；加载侧优先 fetch gzip。 */
+function gzipOcctWasm() {
+  if (String(process.env.PCB_DIST_OCCT || "1").trim() === "0") return;
+  const dir = path.join(DIST, "pcbview", "webview", "vendor", "occt");
+  const wasm = path.join(dir, "occt-import-js.wasm");
+  if (!fs.existsSync(wasm)) return;
+  const raw = fs.readFileSync(wasm);
+  const gz = zlib.gzipSync(raw, { level: 9 });
+  fs.writeFileSync(wasm + ".gz", gz);
+  fs.rmSync(wasm);
+  console.log(
+    "  ok occt wasm gzip " + fmtMb(raw.length) + " → " + fmtMb(gz.length)
+  );
+}
+
+/** 去掉 tsc 产物与 vendor 旁路的 *.map / *.d.ts（运行不需要）。 */
+function stripDistDevArtifacts() {
+  let n = 0;
+  let bytes = 0;
+  const walk = (d) => {
+    for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, ent.name);
+      if (ent.isDirectory()) {
+        walk(p);
+        continue;
+      }
+      if (
+        ent.name.endsWith(".map") ||
+        ent.name.endsWith(".d.ts") ||
+        ent.name.endsWith(".d.cts")
+      ) {
+        try {
+          bytes += fs.statSync(p).size;
+        } catch {
+          /* ignore */
+        }
+        fs.rmSync(p, { force: true });
+        n++;
+      }
+    }
+  };
+  walk(DIST);
+  if (n) {
+    console.log("  ok stripped " + n + " map/dts (" + fmtMb(bytes) + ")");
+  }
 }
 
 /**
@@ -429,7 +538,7 @@ function main() {
     { name: "web", required: true },
     { name: "pcbview", required: false, filter: pcbviewFilter },
     { name: "schview", required: false },
-    { name: "plugins", required: false },
+    { name: "plugins", required: false, filter: pluginsFilter },
   ];
 
   for (const job of jobs) {
@@ -479,7 +588,11 @@ function main() {
   const kicadVendorDst = path.join(DIST, "src", "kicadToVenus", "vendor");
   if (fs.existsSync(kicadVendorSrc)) {
     fs.rmSync(kicadVendorDst, { recursive: true, force: true });
-    copyDir(kicadVendorSrc, kicadVendorDst, (p) => !p.endsWith(".d.ts"));
+    copyDir(
+      kicadVendorSrc,
+      kicadVendorDst,
+      (p) => !p.endsWith(".d.ts") && !p.endsWith(".d.cts") && !p.endsWith(".map")
+    );
     console.log("  ok src/kicadToVenus/vendor -> dist/src/kicadToVenus/vendor");
   }
 
@@ -492,6 +605,8 @@ function main() {
   writeDistPackageJson();
   writeLaunchers();
   vendorProdDeps();
+  gzipOcctWasm();
+  stripDistDevArtifacts();
 
   try {
     const requireFromDist = createRequire(path.join(DIST, "package.json"));
@@ -519,13 +634,16 @@ function main() {
     console.warn("  warn: @huaqiu/js-gerbv not vendored");
   }
 
+  const occtOn = String(process.env.PCB_DIST_OCCT || "1").trim() !== "0";
   const stamp = {
     generatedBy: "scripts/copy-runtime-assets.mjs",
     at: new Date().toISOString(),
     standalone: true,
     slim: true,
     prebuilds: String(process.env.PCB_DIST_PREBUILDS || "current"),
-    occt: String(process.env.PCB_DIST_OCCT || "1").trim() !== "0",
+    occt: occtOn,
+    occtWasm: occtOn ? "occt-import-js.wasm.gz" : null,
+    turf: "turf.min.js",
     run: {
       unix: "cd dist && node bin/hqpcb-lite.js",
       windows: "cd dist && node .\\bin\\hqpcb-lite.js   (or hqpcb-lite.cmd)",

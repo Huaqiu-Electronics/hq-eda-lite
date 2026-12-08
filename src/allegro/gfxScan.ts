@@ -561,6 +561,28 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
   const out: AllegroGfx[] = [];
   let widthReject = 0;
   let ownerReject = 0;
+  let defSkipInline = 0;
+
+  // 实例已带内联 PACKAGE 几何的 subclass：定义侧同 subclass 不再投射到该实例。
+  // 样板 03 D10126 等 4 个二极管：实例丝印框被挪到 x+1.86（金标只用实例副本），
+  // 定义框再投射会在 SST/PLACE 多出 4×~1.1 mm² 且全板双份（dedupe 只吃完全重合）。
+  const instInline = new Map<number, Set<number>>();
+  for (const figType of [kTypeShape, kTypeLine] as const) {
+    const figSize = figType === kTypeLine ? kLineSize : kShapeSize;
+    for (let i = 0; i + figSize <= data.length; i++) {
+      if (data[i] !== figType) continue;
+      if (figType === kTypeLine && data[i + 1] !== 0) continue;
+      if (data[i + 2] !== kClassPackage) continue;
+      const parent = u32(data, i + kFigParentOff);
+      if (!instKeys.has(parent)) continue;
+      let set = instInline.get(parent);
+      if (!set) {
+        set = new Set();
+        instInline.set(parent, set);
+      }
+      set.add(data[i + 3]!);
+    }
+  }
 
   for (const figType of [kTypeShape, kTypeLine] as const) {
     const figSize = figType === kTypeLine ? kLineSize : kShapeSize;
@@ -591,7 +613,14 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
           } else {
             const inst = byDef.get(parent);
             if (inst?.length) {
-              hosts = inst;
+              const need = inst.filter(
+                (c) => !(c.key && instInline.get(c.key)?.has(subclass)),
+              );
+              if (!need.length) {
+                defSkipInline++;
+                continue;
+              }
+              hosts = need;
             } else if (defKeys.has(parent)) {
               ownerReject++;
               continue;
@@ -852,7 +881,7 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
     }
   }
   board.notes.push(
-    `gfx: paths=${out.length} widthReject=${widthReject} ownerReject=${ownerReject}`,
+    `gfx: paths=${out.length} widthReject=${widthReject} ownerReject=${ownerReject} defSkipInline=${defSkipInline}`,
   );
   return out;
 }

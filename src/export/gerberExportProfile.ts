@@ -260,7 +260,7 @@ const ALTIUM_FONT: GerberFontParams = {
   altiumDeviceEm: 1400,
   // AD001 Overlay：FT 亚像素+弦后吸附；不去共线点。有 fpgm 弦长 DU=41，无 fpgm DU=48。
   // 轴缩放：无 fpgm 1.0005/1.0，有 fpgm 0.99968/0.99962（AD001）；
-  // Open Sans 合成粗体见 js-gerbv ÷52 + scale0.981 + nudgeX6.5（仅 embolden>0）。
+  // Open Sans 合成粗体见 js-gerbv ÷54 + scale0.980 + nudgeX3.0 + nudgeY-1 + FT target=1(MONO) + ADV 1.002（AD003 PASS）。
   ttfMaxChordMm: 0.025,
   ttfMaxChordDeviceUnits: 41,
   ttfMaxFlatnessDeviceUnits: 0,
@@ -437,7 +437,10 @@ export function resolveGerberExportProfile(
 /** LPC / appendRegionLpc 选项（由 profile.sample 投影）。 */
 export interface GerberLpcOpts {
   collapseNearCircle: boolean;
+  /** Altium 厂商：非 Profile 弧按弧长取弦（锡膏/丝印 Region）。 */
   altiumProfile?: boolean;
+  /** Altium Profile 挖槽：90°/180° 切线弦。 */
+  lpcTangentChords?: boolean;
   inchArcChords?: boolean;
 }
 
@@ -453,7 +456,7 @@ export function pourLpcOptsFromProfile(profile: GerberExportProfile): GerberLpcO
 }
 
 /**
- * 图元/挖槽 LPC：Altium Profile 切线弦（`enableTangent` 由调用方按层决定）。
+ * 图元/挖槽 LPC：Altium 弧弦化；Profile 切线弦由 `enableTangent` 打开。
  */
 export function figureLpcOptsFromProfile(
   profile: GerberExportProfile,
@@ -461,7 +464,9 @@ export function figureLpcOptsFromProfile(
 ): GerberLpcOpts {
   return {
     collapseNearCircle: profile.sample.collapseNearCircle,
-    altiumProfile: enableTangent && profile.sample.lpcTangentChords,
+    altiumProfile: profile.vendor === "altium",
+    lpcTangentChords:
+      enableTangent && profile.sample.lpcTangentChords || undefined,
     inchArcChords: profile.sample.inchArcChords || undefined,
   };
 }

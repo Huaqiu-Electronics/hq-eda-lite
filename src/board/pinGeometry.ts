@@ -67,8 +67,8 @@ export function pinGeometry(project: Project) {
   const freePolyByGeom = loadPadGeometryOuterRings(project);
   const geometries = new Map<string, Row[]>();
   const validLayers = new Set(project.rows("layer").map((r) => String(r.layer_id)));
-  // Allegro Placement films (outer copper pad flashes) — allow even if skeleton predates 2100–2102.
-  for (const lid of ["2100", "2101", "2102"]) validLayers.add(lid);
+  // Allegro Placement films (Domain ePlacement* 2004–2006); also accept legacy 2100–2102.
+  for (const lid of ["2004", "2005", "2006", "2100", "2101", "2102"]) validLayers.add(lid);
   for (const g of project.rows("pad_geometry")) {
     if (+g.pad_use_type !== 1) continue;
     if (g.layer_id === "-1") continue;
@@ -209,6 +209,10 @@ export function pinGeometry(project: Project) {
           w: Number(g.width_mm) || Number(g.diameter_mm) || 0,
           h: Number(g.height_mm) || Number(g.diameter_mm) || 0,
           angle: padAngle,
+          /** 底面封装 is_mirrored；FreePoly AM 旋转补偿用（100 XTAL）。 */
+          mirrored: sign < 0,
+          /** symbol_pin_def 相对角；与 mirrored 一起决定 FreePoly +180。 */
+          localRotDeg: Number(def?.rotation_deg || 0),
           shape: normalizePadShape(g.shape_class, Number(g.geometry_type)),
           radius: Number(g.corner_radius_mm) || 0,
           customPts,
@@ -234,6 +238,8 @@ export function pinGeometry(project: Project) {
             w: wMm * 1e6,
             h: hMm * 1e6,
             angle,
+            mirrored: sign < 0,
+            localRotDeg: Number(def?.rotation_deg || 0),
             shape: normalizePadShape(raw.shape),
             radius: 0,
             outline: undefined,

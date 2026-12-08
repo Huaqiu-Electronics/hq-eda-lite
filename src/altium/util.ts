@@ -54,24 +54,31 @@ export function quantizeFlashXyAltiumF32(
   const yAu = Math.round((yMm / 0.0254) * 10000);
   const r5 = (v: number) => Number(v.toFixed(5));
   const t5 = (v: number) => Math.trunc(v * 1e5) / 1e5;
-  const pick = (au: number, sheetAu: number, sheetMm: number): number => {
+  // 门控未命中时必须退回**输入** mm：AU 往返 `rel64+sheet` 会把
+  // 62.999996→62.999994…，−sheet 后 format5 从 37.6 掉成 37.59999（AD004 B Mask 1px）。
+  const pick = (
+    au: number,
+    sheetAu: number,
+    sheetMm: number,
+    origMm: number,
+  ): number => {
     const relAu = au - sheetAu;
     const rel64 = (relAu / 10000) * 0.0254;
     if (mode === "rectMul") {
       // 仅当 f32(rel×0.0254) 把 format5 从 round 拉到 trunc（金标 174.52499 /
-      // 140.77499）；171.425 等同组 round 保持 f64。
+      // 140.77499）；171.425 等同组 round 保持原坐标。
       const mul = f32((relAu / 10000) * 0.0254);
       if (r5(rel64) !== t5(rel64) && r5(mul) === t5(rel64)) {
         return mul + sheetMm;
       }
-      return rel64 + sheetMm;
+      return origMm;
     }
     const div = f32((f32(relAu) / f32(10000)) * f32(0.0254));
-    return (div < rel64 ? div : rel64) + sheetMm;
+    return div < rel64 ? div + sheetMm : origMm;
   };
   return {
-    xMm: pick(xAu, sheetAuX, sx),
-    yMm: pick(yAu, sheetAuY, sy),
+    xMm: pick(xAu, sheetAuX, sx, xMm),
+    yMm: pick(yAu, sheetAuY, sy, yMm),
   };
 }
 

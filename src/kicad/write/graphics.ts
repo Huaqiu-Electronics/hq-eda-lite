@@ -289,10 +289,12 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
     const parent = poly.ownerRef
       ? (parentByRef.get(poly.ownerRef) ?? "0")
       : "0";
-    // 丝印 AA 框（094）与锡膏 `fp_rect`/`gr_rect`（040）用 PlotRect 角序；
-    // 锡膏 `fp_poly` 保持作者点序（011 为 BR→TR→TL→BL，勿强制）。
+    // 丝印 AA 框（094）与锡膏/底阻焊 `fp_rect`/`gr_rect`（040/054）用 PlotRect 角序；
+    // 顶阻焊金标反序；`fp_poly` 保持作者点序（011）。
     const ring =
-      /silk/i.test(poly.layer) || (/paste/i.test(poly.layer) && poly.fromRect)
+      /silk/i.test(poly.layer) ||
+      ((/paste/i.test(poly.layer) || /b\.mask/i.test(poly.layer)) &&
+        poly.fromRect)
         ? strokeRingPts(poly.pts)
         : poly.pts;
     const pattern = strokePatternMm(

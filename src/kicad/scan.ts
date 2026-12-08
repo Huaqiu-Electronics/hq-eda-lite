@@ -412,6 +412,10 @@ function parsePad(node: KicadNode): KicadPad | null {
   const primitives = child(node, "primitives");
   // anchor ∪ primitives（gr_poly 填充 + gr_line/arc 等描边；KiCad MergePrimitivesAsPolygon）。
   // 仅并 prim 再取最大岛会丢掉与锚点共边的侧指（028 Infineon HSOF）。
+  // 仅锡膏 custom 密轮廓内缩 0.001（010）；铜/Mask 勿缩（002 NFC）。
+  const pasteOnly =
+    layers.length > 0 &&
+    layers.every((l) => /paste/i.test(l));
   let customPts = primitives
     ? mergeCustomPadOutline(
         anchor || "rect",
@@ -419,11 +423,12 @@ function parsePad(node: KicadNode): KicadPad | null {
         sizeY,
         collectCustomPrimitiveRings(primitives),
         0,
+        pasteOnly ? 0.001 : 0,
       ).map((p) => ({ xMm: p.x, yMm: p.y, isArc: false }))
     : [];
   let outShape = shape;
   let outAnchor = anchor;
-  // `(chamfer_ratio)(chamfer corner…)`：切角矩形 → FreePoly（070 SK6812MINI Outline5P）。
+  // `(chamfer_ratio)(chamfer …)`：CHAMFERED_RECT → FreePoly（070 有角名；009 空 chamfer 仍密化圆角）。
   const chamferRatioNode = child(node, "chamfer_ratio");
   const chamferNode = child(node, "chamfer");
   if (chamferRatioNode && chamferNode && customPts.length < 3) {
@@ -433,8 +438,9 @@ function parsePad(node: KicadNode): KicadPad | null {
       const a = atomAt(chamferNode, i);
       if (a) corners.push(a);
     }
-    if (ratio > 1e-12 && corners.length) {
-      const roundRatio = roundrect ? numReal(atomAt(roundrect, 1)) : 0;
+    const roundRatio = roundrect ? numReal(atomAt(roundrect, 1)) : 0;
+    // 空角名也要 FreePoly（009）；chamfer_ratio=0 切角直角 + 其余圆角（066）。
+    if (ratio > 1e-12 || roundRatio > 1e-12) {
       const ring = chamferedRectPts(sizeX, sizeY, ratio, corners, roundRatio);
       if (ring.length >= 3) {
         customPts = ring.map((p) => ({ xMm: p.x, yMm: p.y, isArc: false }));
@@ -958,7 +964,9 @@ function transformLocalText(
     xMm: ox + text.xMm * c + text.yMm * s,
     yMm: oy - text.xMm * s + text.yMm * c,
     angleDeg: fpTextDrawAngleDeg(text.angleDeg, !!text.unlocked),
-    mirrored: onBottom || text.mirrored,
+    // 镜像只看文本自身 `(justify mirror)`：底面封装里放在 F.SilkS 且未镜像的
+    // 位号（051 R504）Pcbnew 照正向画。
+    mirrored: text.mirrored,
   };
 }
 
@@ -1166,6 +1174,40 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
   for (const gr of children(root, "gr_circle")) {
     const c = parseCircleNode(gr);
     if (c) board.circles.push(c);
+  }
+  // PCB_TARGET：Pcbnew PlotPcbTarget = 圆 + 十字。plus：r=size/3、臂 ±size/2；
+  // x：r=size/2、斜臂 ±size/2（013 Edge 漏画 ≈1.48 mm²）。
+  for (const gr of children(root, "target")) {
+    const at = readXy(gr, "at");
+    const size = numReal(prop1(gr, "size"));
+    if (!at || !(size > 0)) continue;
+    const layer = readLayer(gr) || prop1(gr, "layer");
+    const widthMm = numReal(prop1(gr, "width")) || readStrokeWidth(gr, 0.15);
+    const isX = atomAt(gr, 1) === "x";
+    const half = size / 2;
+    board.circles.push({
+      cxMm: at.x,
+      cyMm: at.y,
+      radiusMm: isX ? half : size / 3,
+      widthMm,
+      filled: false,
+      layer,
+      ownerRef: "",
+    });
+    const arms = isX
+      ? [[half, half, -half, -half], [half, -half, -half, half]]
+      : [[-half, 0, half, 0], [0, -half, 0, half]];
+    for (const [ax, ay, bx, by] of arms) {
+      board.graphics.push({
+        x1Mm: at.x + ax,
+        y1Mm: at.y + ay,
+        x2Mm: at.x + bx,
+        y2Mm: at.y + by,
+        widthMm,
+        layer,
+        ownerRef: "",
+      });
+    }
   }
   // gr_poly / gr_rect：四点矩形亦入 polys，便于与 fp_rect 共用描边/虚线展开。
   // 023 B Silk 虚线框即 gr_rect+(type dash)；fill no + width>0 只描边不铺铜。

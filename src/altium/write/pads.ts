@@ -3,7 +3,7 @@ import { shapeFlagsFor } from "../types.js";
 import { LayerType, mmToStore } from "../layers.js";
 import { TableId, WriteCtx, resolveNetName } from "./context.js";
 
-function ruleExpandMm(rules: AltiumRule[], kind: string, preferName: string): number {
+export function ruleExpandMm(rules: AltiumRule[], kind: string, preferName: string): number {
   let byName: AltiumRule | undefined;
   let byAll: AltiumRule | undefined;
   let allPri = -1;
@@ -46,8 +46,13 @@ function stackKey(pad: AltiumPad): string {
         ? "rrect"
         : "rect";
   const side = pad.altiumLayer === 32 ? "b" : "t";
-  // _ru0 = Pads6 无 APAD6 块，导出勿按「未用内层」丢 mid flash；_ru1 = 启用 Remove Unused。
-  return `ad_${shapeTag}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_t${pad.sizeTopXMm.toFixed(3)}x${pad.sizeTopYMm.toFixed(3)}_i${pad.sizeMidXMm.toFixed(3)}x${pad.sizeMidYMm.toFixed(3)}_b${pad.sizeBotXMm.toFixed(3)}x${pad.sizeBotYMm.toFixed(3)}_st${pad.shapeTop}sm${pad.shapeMid}sb${pad.shapeBot}_r${pad.cornerRMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_s${pad.slotLenMm.toFixed(4)}_m${pad.solderExpMm.toFixed(4)}${pad.solderFromRule ? "r" : "m"}_p${pad.pasteExpMm.toFixed(4)}${pad.pasteFromRule ? "r" : "m"}_${side}${pad.thruHole ? 1 : 0}_h${pad.holeOnlyPad ? 1 : 0}_tn${pad.tentSolder ? 1 : 0}_ru${pad.removeUnusedPadShapes ? 1 : 0}`;
+  // _ru0 = 导出勿按「未用内层」丢 mid flash（无 APAD6，或已按 APAD6 逐层标志在写入时剔除，后缀 _um）；
+  // _ru1 = 启用 Remove Unused 但无逐层标志，导出按走线启发。
+  const um = pad.unusedMidRemoved
+    ? `_um${pad.unusedMidRemoved.map((v) => (v ? 1 : 0)).join("")}`
+    : "";
+  const ru = pad.removeUnusedPadShapes && !pad.unusedMidRemoved ? 1 : 0;
+  return `ad_${shapeTag}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_t${pad.sizeTopXMm.toFixed(3)}x${pad.sizeTopYMm.toFixed(3)}_i${pad.sizeMidXMm.toFixed(3)}x${pad.sizeMidYMm.toFixed(3)}_b${pad.sizeBotXMm.toFixed(3)}x${pad.sizeBotYMm.toFixed(3)}_st${pad.shapeTop}sm${pad.shapeMid}sb${pad.shapeBot}_r${pad.cornerRMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_s${pad.slotLenMm.toFixed(4)}_m${pad.solderExpMm.toFixed(4)}${pad.solderFromRule ? "r" : "m"}_p${pad.pasteExpMm.toFixed(4)}${pad.pasteFromRule ? "r" : "m"}_${side}${pad.thruHole ? 1 : 0}_h${pad.holeOnlyPad ? 1 : 0}_tn${pad.tentSolder ? 1 : 0}_ru${ru}${um}`;
 }
 
 function padGeomTypes(pad: AltiumPad): {
@@ -107,6 +112,7 @@ function appendPadGeom(
   const shape = shapeOverride ?? pad.shapeTop;
   const flags = shapeFlagsFor(shape, sx, sy, {
     smdRoundRect: pad.removeUnusedPadShapes && !pad.thruHole && pad.drillMm <= 1e-6,
+    cornerPct: pad.cornerPct,
   });
   // 按层 shape：Top/Bot 常为矩形方焊盘(R)，Mid 常为 ROUND→圆(C)（AD001 金标）。
   // SMD+APAD6 ROUND 不等边 → roundrect；通孔/无 APAD6 → oval。
@@ -176,6 +182,7 @@ function ensureStack(
       if (topSz) appendPadGeom(ctx, stackNode, pad, topCu, "Begin", 0, topSz, pad.shapeTop);
       if (midSz) {
         for (let i = 1; i < copper - 1; i++) {
+          if (pad.unusedMidRemoved?.[i]) continue;
           appendPadGeom(ctx, stackNode, pad, topCu + i, `Inner_${i}`, 0, midSz, pad.shapeMid);
         }
       }
@@ -225,11 +232,19 @@ function ensureStack(
   );
   // 顶阻焊跟 Top 铜；top=0（如 X2）→ 开窗直径=2×exp（金标 Top 0.13）。
   // 底阻焊跟 Bot 铜（无则 Mid）；X2 bot=1.524 → 底开窗 1.654=1.524+2×0.065。
+  // holeOnly：铜尺寸为 0。器件孔、或手动外扩的自由孔（AD001 角孔 3.2+2×0.075）跟孔径；
+  // 跟规则的自由 NPTH（AD004 Ø1.6）金标仅 2×exp≈0.1016（否则 ~2.28 mm²）。
+  const holeOnlyZeroBase =
+    pad.holeOnlyPad && pad.compIndex < 0 && pad.solderFromRule;
   const topMask = pad.holeOnlyPad
-    ? { x: pad.sizeXMm, y: pad.sizeYMm }
+    ? !holeOnlyZeroBase
+      ? { x: pad.sizeXMm, y: pad.sizeYMm }
+      : { x: 0, y: 0 }
     : axisPair(pad.sizeTopXMm, pad.sizeTopYMm) ?? { x: 0, y: 0 };
   const botMask = pad.holeOnlyPad
-    ? { x: pad.sizeXMm, y: pad.sizeYMm }
+    ? !holeOnlyZeroBase
+      ? { x: pad.sizeXMm, y: pad.sizeYMm }
+      : { x: 0, y: 0 }
     : axisPair(pad.sizeBotXMm, pad.sizeBotYMm) ??
       axisPair(pad.sizeMidXMm, pad.sizeMidYMm) ??
       topMask;

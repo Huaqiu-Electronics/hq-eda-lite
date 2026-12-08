@@ -230,10 +230,28 @@ function hollowRectMulti(
   }
 }
 
-function circleRing(cx: number, cy: number, r: number, n = 64): Pt2[] {
+/**
+ * 圆折线边数：矢高 ≤ maxErr（对齐 KiCad maxError≈0.005 / FREE_POLY_ARC_MAX_ERR）。
+ * 固定 64 段在 jumper 双圆并集后仍 ~43 点（059 Mask L≠V）；金标约 20 点。
+ */
+function circleSegmentsForRadius(
+  r: number,
+  maxErr = FREE_POLY_ARC_MAX_ERR_MM,
+): number {
+  if (!(r > 1e-12)) return 8;
+  if (!(maxErr > 0) || maxErr >= r) return 8;
+  const c = 1 - maxErr / r;
+  if (c >= 1) return 8;
+  if (c <= -1) return 64;
+  const n = Math.ceil(Math.PI / Math.acos(c));
+  return Math.max(8, Math.min(64, n));
+}
+
+function circleRing(cx: number, cy: number, r: number, n?: number): Pt2[] {
+  const segs = n ?? circleSegmentsForRadius(r);
   const out: Pt2[] = [];
-  for (let i = 0; i < n; i++) {
-    const t = (i / n) * Math.PI * 2;
+  for (let i = 0; i < segs; i++) {
+    const t = (i / segs) * Math.PI * 2;
     out.push({ x: cx + r * Math.cos(t), y: cy + r * Math.sin(t) });
   }
   return out;
@@ -271,7 +289,9 @@ export function chamferedRectPts(
   const set = new Set(
     [...corners].map((c) => c.toLowerCase().replace(/-/g, "_")),
   );
-  if (!(cut > 1e-12) || set.size === 0) return rectRing(wMm, hMm);
+  // 空 (chamfer) 仍走下方四角圆角弧（009 CHAMFERED_RECT FreePoly）；勿早退成尖角矩形。
+  // chamfer_ratio=0 仍可与 roundrect 组合：切角变直角、其余角保留圆角（066 TSSOP bridges）。
+  if (!(cut > 1e-12) && !(roundRatio > 1e-12)) return rectRing(wMm, hMm);
 
   const bl = set.has("bottom_left") || set.has("left_bottom");
   const br = set.has("bottom_right") || set.has("right_bottom");
@@ -281,8 +301,11 @@ export function chamferedRectPts(
   // 圆角半径：与 KiCad roundrect 一致 = rratio×min(w,h)；勿超过半边。
   let r = Math.max(0, roundRatio) * Math.min(wMm, hMm);
   r = Math.min(r, hx - 1e-9, hy - 1e-9);
-  // KiCad FreePoly 切角圆角约 4 段/角（18 点：2 切角 + 3×5）；8 段会略胖。
-  const arcSteps = 4;
+  // 90° 弧段数：round(full/4)，小圆角仍 ≥4（009/010）；大 r 加密（033 r≈1.07 → 8）。
+  const arcSteps = Math.max(
+    4,
+    Math.round(circleSegmentsForRadius(r, 0.005) / 4),
+  );
 
   /**
    * 点环先按 Y 向下写出（随后 flipKicadBoardYToHq 取反 Y → Outline5P Y 向上）。
@@ -309,33 +332,50 @@ export function chamferedRectPts(
 
   // 预翻 Y 系：+Y 向下。KiCad bottom_left → 本系「上」侧（+y）。
   // bl 角中心在 (-hx+r, +hy-r)；来边从左（π）到上（π/2）→ 扫 −π/2。
+  // cut≈0：切角退化为单点直角（066 chamfer_ratio 0 + rratio）。
   if (bl) {
-    pts.push({ x: -hx, y: hy - cut });
-    pts.push({ x: -hx + cut, y: hy });
+    if (cut > 1e-12) {
+      pts.push({ x: -hx, y: hy - cut });
+      pts.push({ x: -hx + cut, y: hy });
+    } else {
+      pts.push({ x: -hx, y: hy });
+    }
   } else if (r > 1e-12) {
     pushArc(-hx + r, hy - r, Math.PI, Math.PI / 2);
   } else {
     pts.push({ x: -hx, y: hy });
   }
   if (br) {
-    pts.push({ x: hx - cut, y: hy });
-    pts.push({ x: hx, y: hy - cut });
+    if (cut > 1e-12) {
+      pts.push({ x: hx - cut, y: hy });
+      pts.push({ x: hx, y: hy - cut });
+    } else {
+      pts.push({ x: hx, y: hy });
+    }
   } else if (r > 1e-12) {
     pushArc(hx - r, hy - r, Math.PI / 2, 0);
   } else {
     pts.push({ x: hx, y: hy });
   }
   if (tr) {
-    pts.push({ x: hx, y: -hy + cut });
-    pts.push({ x: hx - cut, y: -hy });
+    if (cut > 1e-12) {
+      pts.push({ x: hx, y: -hy + cut });
+      pts.push({ x: hx - cut, y: -hy });
+    } else {
+      pts.push({ x: hx, y: -hy });
+    }
   } else if (r > 1e-12) {
     pushArc(hx - r, -hy + r, 0, -Math.PI / 2);
   } else {
     pts.push({ x: hx, y: -hy });
   }
   if (tl) {
-    pts.push({ x: -hx + cut, y: -hy });
-    pts.push({ x: -hx, y: -hy + cut });
+    if (cut > 1e-12) {
+      pts.push({ x: -hx + cut, y: -hy });
+      pts.push({ x: -hx, y: -hy + cut });
+    } else {
+      pts.push({ x: -hx, y: -hy });
+    }
   } else if (r > 1e-12) {
     pushArc(-hx + r, -hy + r, -Math.PI / 2, -Math.PI);
   } else {
@@ -643,13 +683,20 @@ export function multisFromPrimitiveKind(
     const r = Math.hypot(e.x - c.x, e.y - c.y);
     if (!(r > 0)) return [];
     if (opts.filled !== false) {
-      return [toMulti(circleRing(c.x, c.y, r + Math.max(0, w) * 0.5, 64))];
+      const rr = r + Math.max(0, w) * 0.5;
+      return [toMulti(circleRing(c.x, c.y, rr))];
     }
     if (w > 1e-12) {
-      const multi = annulusMulti(c.x, c.y, r + w * 0.5, r - w * 0.5, 64);
+      const multi = annulusMulti(
+        c.x,
+        c.y,
+        r + w * 0.5,
+        r - w * 0.5,
+        circleSegmentsForRadius(r + w * 0.5),
+      );
       return multi.length ? [multi] : [];
     }
-    return [toMulti(circleRing(c.x, c.y, r, 64))];
+    return [toMulti(circleRing(c.x, c.y, r))];
   }
   if (kind === "gr_rect" || kind === "fp_rect") {
     const a = opts.start;
@@ -803,6 +850,8 @@ export function mergeCustomPadOutline(
   sizeYMm: number,
   primRings: Pt2[][] | polygonClipping.MultiPolygon[],
   marginMm = 0,
+  /** 仅锡膏密轮廓内缩（010 H1/H2）；铜/阻焊勿用（002 NFC 天线曾被误缩 → B.Cu 3.96）。 */
+  shrinkDenseMm = 0,
 ): Pt2[] {
   const parts = normalizePrimParts(primRings);
   const aRing = anchorRing(anchor, sizeXMm, sizeYMm);
@@ -839,21 +888,33 @@ export function mergeCustomPadOutline(
     outline = withAnchor.length >= 3 ? withAnchor : primOnly;
   }
   if (!outline.length) return [];
-  // 仅在顶点异常密时降点；010 H1 并集约 90 点，再 DP 会拉偏内缘。
-  if (outline.length > 160) {
+  // 并集后按 maxError 降点（059 jumper 双圆+poly ~50 点→金标 ~14–20）。
+  // 锡膏密描边（shrinkDenseMm，010 H1≈90 点）勿 DP，会拉偏内缘。
+  if (outline.length > 40 && !(shrinkDenseMm > 1e-12)) {
     outline = simplifyRingPts(outline, FREE_POLY_ARC_MAX_ERR_MM);
   }
-  // 厚弧/线描边并集相对 KiCad 离散轮廓略胖；≥60 点时内缩 0.001mm
-  //（010 H1/H2 F Paste 0.083→0.034，金标 FreePoly 注入可到 0）。
-  if (outline.length >= 60 && Math.abs(marginMm) <= 1e-12) {
-    const shrunk = shrinkOutlineRound(outline, 0.001);
+  // 厚弧/线描边并集相对 KiCad 离散略胖：仅锡膏调用方传 shrinkDenseMm（010）；
+  // 铜层 NFC 等长描边 FreePoly 误缩会在 2540DPI 炸出数 mm²（002）。
+  if (
+    shrinkDenseMm > 1e-12 &&
+    outline.length >= 60 &&
+    Math.abs(marginMm) <= 1e-12
+  ) {
+    const shrunk = shrinkOutlineRound(outline, shrinkDenseMm);
     if (shrunk.length >= 3) outline = shrunk;
   }
   if (Math.abs(marginMm) <= 1e-12) return outline;
-  if (marginMm > 0) return growOutlineRound(outline, marginMm);
   // 负 margin（锡膏 solder_paste_margin<0）：内缩。用「外框膨胀后再从原轮廓扣除」逼近
   // KiCad Inflate(-abs)；011 VQFN custom 曾因未收缩 FreePoly 整块落墨失败。
-  return shrinkOutlineRound(outline, -marginMm);
+  outline =
+    marginMm > 0
+      ? growOutlineRound(outline, marginMm)
+      : shrinkOutlineRound(outline, -marginMm);
+  // margin Minkowski 会再加密；非锡膏密描边路径再 DP（059 Mask jumper）。
+  if (outline.length > 40 && !(shrinkDenseMm > 1e-12)) {
+    outline = simplifyRingPts(outline, FREE_POLY_ARC_MAX_ERR_MM);
+  }
+  return outline;
 }
 
 /** Pt2[][] 或 MultiPolygon[] → MultiPolygon[]。 */
@@ -880,8 +941,9 @@ function normalizePrimParts(
 /** ROUND_ALL_CORNERS 外扩：顶点圆盘 + 边矩形 Minkowski ∪。 */
 function growOutlineRound(outline: Pt2[], m: number): Pt2[] {
   const grow: Pt2[][] = [outline];
+  const diskN = circleSegmentsForRadius(m);
   for (const p of outline) {
-    grow.push(circleRing(p.x, p.y, m, 48));
+    grow.push(circleRing(p.x, p.y, m, diskN));
   }
   for (let i = 0; i < outline.length; i++) {
     const a = outline[i]!;
@@ -910,8 +972,9 @@ function shrinkOutlineRound(outline: Pt2[], m: number): Pt2[] {
   if (!(m > 1e-12) || outline.length < 3) return outline;
   try {
     const parts: polygonClipping.MultiPolygon[] = [];
+    const diskN = circleSegmentsForRadius(m);
     for (const p of outline) {
-      const c = circleRing(p.x, p.y, m, 48);
+      const c = circleRing(p.x, p.y, m, diskN);
       if (c.length >= 3) parts.push(toMulti(c));
     }
     for (let i = 0; i < outline.length; i++) {
