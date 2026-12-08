@@ -254,18 +254,10 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
   if (gfx.radiusMm && gfx.radiusMm > 0 && gfx.pts[0]) {
     const c = gfx.pts[0];
     const diam = gfx.radiusMm * 2;
-    const placeTop = LayerType.PlacementTop;
-    const placeBot = LayerType.PlacementBottom;
-    const placeAll = LayerType.PlacementAll;
     const use0 = gfx.use || "silk";
     for (const lid of lids) {
-      const onPlace = lid === placeTop || lid === placeBot || lid === placeAll;
-      // 安装孔旁丝印/装配大环（r≈4.7→Ø9.5）进 PLACE 会与 MH Ø8 PIN 叠绘；金标 PLACE 只有 PIN。
-      // 大环留在 SST/AST。TP 小环 r≈0.8 仍可进 PLACE（金标 AST/PLACE 均有）。
-      if (onPlace && (use0 === "silk" || use0 === "assembly") && diam > 4.5) {
-        continue;
-      }
       // 丝印环兼描 AST 时笔宽用金标众数 6 mil（0.1524），勿用丝印 8.3 mil。
+      // 安装孔旁大环（r≈4.7）金标 PLACE 亦有（G36/闪 ≈Ø10）；勿从 PLACE 拿掉。
       let lineW = gfx.widthMm && gfx.widthMm > 0 ? gfx.widthMm : 0.15;
       if (
         (lid === LayerType.AssemblyTop || lid === LayerType.AssemblyBottom) &&
