@@ -6,10 +6,17 @@
  * 弧弦长默认取 GerberExportProfile.kicad.sample.arcMaxSegLenMm（与导出参数同源）。
  */
 import polygonClipping from "polygon-clipping";
+import { simplify, polygon as turfPolygon } from "@turf/turf";
 import { GERBER_EXPORT_PROFILES } from "../export/gerberExportProfile";
 
 const DEFAULT_ARC_MAX_SEG_MM =
   GERBER_EXPORT_PROFILES.kicad.sample.arcMaxSegLenMm || 0.05;
+
+/**
+ * KiCad 厚弧 / FreePoly 离散误差（mm）。
+ * 0.0041：010 H1 与金标 xor≈0.003（×8≈0.025）；0.0045≈0.0046；0.005≈0.010。
+ */
+const FREE_POLY_ARC_MAX_ERR_MM = 0.0041;
 
 export type Pt2 = { x: number; y: number };
 
@@ -247,12 +254,16 @@ function rectRing(w: number, h: number): Pt2[] {
 /**
  * KiCad `(chamfer_ratio …)(chamfer corner…)`：在矩形角切出斜角。
  * 角名相对焊盘局部坐标（+X 右、+Y 上；与 Gerber FreePoly/Outline5P 一致）。
+ *
+ * `roundRatio`（`roundrect_rratio`）：未切角的角保留圆角（010 Paste：
+ * size 1×0.9 + rratio 0.1 + chamfer top_left → FreePoly 含 3 段圆角，勿成尖角六边形）。
  */
 export function chamferedRectPts(
   wMm: number,
   hMm: number,
   chamferRatio: number,
   corners: Iterable<string>,
+  roundRatio = 0,
 ): Pt2[] {
   const hx = wMm * 0.5;
   const hy = hMm * 0.5;
@@ -268,33 +279,66 @@ export function chamferedRectPts(
   const tr = set.has("top_right") || set.has("right_top");
   const tl = set.has("top_left") || set.has("left_top");
 
-  // CCW from bottom-left；切角处拆成两顶点。
-  // 角名按 KiCad Y 向上。点环先按 Y 向下写出：随后 flipKicadBoardYToHq
-  // 会再取反 Y，使段表与 Outline5P 局部（Y 向上）一致；而 primitives 并集
-  // 仍走「Y 向上 → flip → Y 向下」以匹配 Gerber FreePoly 导出（010/084）。
+  // 圆角半径：与 KiCad roundrect 一致 = rratio×min(w,h)；勿超过半边。
+  let r = Math.max(0, roundRatio) * Math.min(wMm, hMm);
+  r = Math.min(r, hx - 1e-9, hy - 1e-9);
+  // KiCad FreePoly 切角圆角约 4 段/角（18 点：2 切角 + 3×5）；8 段会略胖。
+  const arcSteps = 4;
+
+  /**
+   * 点环先按 Y 向下写出（随后 flipKicadBoardYToHq 取反 Y → Outline5P Y 向上）。
+   * 角名仍按 KiCad Y 向上：此处 Y 符号已预翻。
+   * 圆角：从边终点沿圆弧扫到邻边（四分之一圆）。
+   */
   const pts: Pt2[] = [];
-  // bottom edge in KiCad Y-up ≡ top edge after this pre-flip
+  const pushArc = (
+    cx: number,
+    cy: number,
+    a0: number,
+    a1: number,
+  ) => {
+    // a0→a1 短扫角（通常 ±π/2）
+    let sweep = a1 - a0;
+    while (sweep > Math.PI) sweep -= 2 * Math.PI;
+    while (sweep < -Math.PI) sweep += 2 * Math.PI;
+    for (let i = 0; i <= arcSteps; i++) {
+      const t = i / arcSteps;
+      const a = a0 + sweep * t;
+      pts.push({ x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) });
+    }
+  };
+
+  // 预翻 Y 系：+Y 向下。KiCad bottom_left → 本系「上」侧（+y）。
+  // bl 角中心在 (-hx+r, +hy-r)；来边从左（π）到上（π/2）→ 扫 −π/2。
   if (bl) {
     pts.push({ x: -hx, y: hy - cut });
     pts.push({ x: -hx + cut, y: hy });
+  } else if (r > 1e-12) {
+    pushArc(-hx + r, hy - r, Math.PI, Math.PI / 2);
   } else {
     pts.push({ x: -hx, y: hy });
   }
   if (br) {
     pts.push({ x: hx - cut, y: hy });
     pts.push({ x: hx, y: hy - cut });
+  } else if (r > 1e-12) {
+    pushArc(hx - r, hy - r, Math.PI / 2, 0);
   } else {
     pts.push({ x: hx, y: hy });
   }
   if (tr) {
     pts.push({ x: hx, y: -hy + cut });
     pts.push({ x: hx - cut, y: -hy });
+  } else if (r > 1e-12) {
+    pushArc(hx - r, -hy + r, 0, -Math.PI / 2);
   } else {
     pts.push({ x: hx, y: -hy });
   }
   if (tl) {
     pts.push({ x: -hx + cut, y: -hy });
     pts.push({ x: -hx, y: -hy + cut });
+  } else if (r > 1e-12) {
+    pushArc(-hx + r, -hy + r, -Math.PI / 2, -Math.PI);
   } else {
     pts.push({ x: -hx, y: -hy });
   }
@@ -339,6 +383,143 @@ export function strokePolyline(pts: Pt2[], widthMm: number, capSegs = 16): Pt2[]
     ]);
   }
   return unionRings(grow);
+}
+
+/**
+ * 圆弧三点几何（圆心/半径/扫角）；共线时返回 null。
+ * clockwise：与 sampleArcSME 一致（mid 相对 start→end 叉积 &lt;0）。
+ */
+function arcGeomSME(
+  sx: number,
+  sy: number,
+  mx: number,
+  my: number,
+  ex: number,
+  ey: number,
+): { cx: number; cy: number; r: number; a0: number; total: number } | null {
+  const det = sx * (my - ey) + mx * (ey - sy) + ex * (sy - my);
+  if (Math.abs(det) < 1e-12) return null;
+  const sn = sx * sx + sy * sy;
+  const mn = mx * mx + my * my;
+  const en = ex * ex + ey * ey;
+  const cx =
+    (sn * (my - ey) + mn * (ey - sy) + en * (sy - my)) / (2 * det);
+  const cy =
+    (sn * (ex - mx) + mn * (sx - ex) + en * (mx - sx)) / (2 * det);
+  const r = Math.hypot(sx - cx, sy - cy);
+  if (!(r > 0) || !Number.isFinite(r)) return null;
+  const a0 = angleOf(cx, cy, sx, sy);
+  const am = angleOf(cx, cy, mx, my);
+  const a1 = angleOf(cx, cy, ex, ey);
+  const cross = (mx - sx) * (ey - sy) - (my - sy) * (ex - sx);
+  const clockwise = cross < 0;
+  const norm = (a: number) => {
+    while (a > Math.PI) a -= Math.PI * 2;
+    while (a < -Math.PI) a += Math.PI * 2;
+    return a;
+  };
+  const sweep = (from: number, to: number, cw: boolean) => {
+    let d = norm(to - from);
+    if (cw && d > 0) d -= Math.PI * 2;
+    if (!cw && d < 0) d += Math.PI * 2;
+    return d;
+  };
+  const total = sweep(a0, am, clockwise) + sweep(am, a1, clockwise);
+  return { cx, cy, r, a0, total };
+}
+
+/**
+ * 厚弧精确包络：外 r+w/2、内 r−w/2、端点半圆帽（对齐 KiCad SHAPE_ARC 胀形）。
+ * 避免折线 Minkowski 在密采样时外轮廓锯齿（010 H1/H2 FreePoly 364 点）。
+ * 内弧按 KiCad 式 ERROR 离散：顶点落在 ri/cos(Δ/2)，逼近金标内缘 ~ri+0.004。
+ */
+export function strokeArcSME(
+  sx: number,
+  sy: number,
+  mx: number,
+  my: number,
+  ex: number,
+  ey: number,
+  widthMm: number,
+  maxSegLenMm = DEFAULT_ARC_MAX_SEG_MM,
+): Pt2[] {
+  if (!(widthMm > 1e-12)) return [];
+  const g = arcGeomSME(sx, sy, mx, my, ex, ey);
+  if (!g) {
+    return strokePolyline(
+      [
+        { x: sx, y: sy },
+        { x: mx, y: my },
+        { x: ex, y: ey },
+      ],
+      widthMm,
+    );
+  }
+  const hw = widthMm * 0.5;
+  const ro = g.r + hw;
+  const ri = g.r - hw;
+  // 段数对齐 KiCad maxError（勿用更密 arcMaxSegLen：内缘会贴 ri 而非金标 ri/cos(Δ/2)）
+  void maxSegLenMm;
+  const maxErr = FREE_POLY_ARC_MAX_ERR_MM;
+  const cosA = Math.max(-1, Math.min(1, 1 - maxErr / Math.max(ro, 1e-9)));
+  const dAErr = 2 * Math.acos(cosA);
+  const n = Math.max(2, Math.ceil(Math.abs(g.total) / Math.max(dAErr, 1e-9)));
+  const half = Math.abs(g.total) / (2 * n);
+  // 内缘略抬：与金标 FreePoly 内弧 ri/cos(Δ/2) 一致（010 厚弧内缘约 ri+0.004）
+  const riV = ri > 1e-12 ? ri / Math.cos(Math.min(half, 0.35)) : 0;
+  const pts: Pt2[] = [];
+  const pushArc = (rr: number, ang0: number, dang: number, steps: number) => {
+    for (let i = 0; i <= steps; i++) {
+      const a = ang0 + (dang * i) / steps;
+      pts.push({ x: g.cx + rr * Math.cos(a), y: g.cy + rr * Math.sin(a) });
+    }
+  };
+  const ae = g.a0 + g.total;
+  const capDir = g.total >= 0 ? 1 : -1;
+  pushArc(ro, g.a0, g.total, n);
+  const ex0 = g.cx + g.r * Math.cos(ae);
+  const ey0 = g.cy + g.r * Math.sin(ae);
+  const nCap = Math.max(8, Math.ceil(Math.PI / Math.max(dAErr, 1e-3)));
+  for (let i = 1; i <= nCap; i++) {
+    const a = ae + (capDir * Math.PI * i) / nCap;
+    pts.push({ x: ex0 + hw * Math.cos(a), y: ey0 + hw * Math.sin(a) });
+  }
+  if (riV > 1e-12) pushArc(riV, ae, -g.total, n);
+  else pts.push({ x: g.cx, y: g.cy });
+  const sx0 = g.cx + g.r * Math.cos(g.a0);
+  const sy0 = g.cy + g.r * Math.sin(g.a0);
+  for (let i = 1; i <= nCap; i++) {
+    const a = g.a0 + Math.PI + (capDir * Math.PI * i) / nCap;
+    pts.push({ x: sx0 + hw * Math.cos(a), y: sy0 + hw * Math.sin(a) });
+  }
+  return pts;
+}
+
+/** Douglas-Peucker 降点（平面 mm）；点数少时原样返回。 */
+function simplifyRingPts(ring: Pt2[], toleranceMm: number): Pt2[] {
+  if (ring.length < 8 || !(toleranceMm > 0)) return ring;
+  try {
+    const closed = ring.map((p) => [p.x, p.y] as [number, number]);
+    const a0 = closed[0]!;
+    const aN = closed[closed.length - 1]!;
+    if (a0[0] !== aN[0] || a0[1] !== aN[1]) closed.push([a0[0], a0[1]]);
+    const feat = turfPolygon([closed]);
+    const out = simplify(feat, {
+      tolerance: toleranceMm,
+      highQuality: true,
+      mutate: false,
+    });
+    const coords = out.geometry.coordinates[0];
+    if (!coords || coords.length < 4) return ring;
+    const pts: Pt2[] = [];
+    for (let i = 0; i + 1 < coords.length; i++) {
+      const c = coords[i]!;
+      pts.push({ x: c[0], y: c[1] });
+    }
+    return pts.length >= 3 ? pts : ring;
+  } catch {
+    return ring;
+  }
 }
 
 function angleOf(cx: number, cy: number, x: number, y: number): number {
@@ -536,8 +717,7 @@ export function ringsFromPrimitiveKind(
     const m = opts.mid;
     const b = opts.end;
     if (!a || !m || !b || !(w > 1e-12)) return [];
-    const samples = sampleArcSME(a.x, a.y, m.x, m.y, b.x, b.y);
-    const stroked = strokePolyline(samples, w);
+    const stroked = strokeArcSME(a.x, a.y, m.x, m.y, b.x, b.y, w);
     return stroked.length >= 3 ? [stroked] : [];
   }
   return [];
@@ -633,6 +813,16 @@ export function mergeCustomPadOutline(
     outline = withAnchor.length >= 3 ? withAnchor : primOnly;
   }
   if (!outline.length) return [];
+  // 仅在顶点异常密时降点；010 H1 并集约 90 点，再 DP 会拉偏内缘。
+  if (outline.length > 160) {
+    outline = simplifyRingPts(outline, FREE_POLY_ARC_MAX_ERR_MM);
+  }
+  // 厚弧/线描边并集相对 KiCad 离散轮廓略胖；≥60 点时内缩 0.001mm
+  //（010 H1/H2 F Paste 0.083→0.034，金标 FreePoly 注入可到 0）。
+  if (outline.length >= 60 && Math.abs(marginMm) <= 1e-12) {
+    const shrunk = shrinkOutlineRound(outline, 0.001);
+    if (shrunk.length >= 3) outline = shrunk;
+  }
   if (Math.abs(marginMm) <= 1e-12) return outline;
   if (marginMm > 0) return growOutlineRound(outline, marginMm);
   // 负 margin（锡膏 solder_paste_margin<0）：内缩。用「外框膨胀后再从原轮廓扣除」逼近

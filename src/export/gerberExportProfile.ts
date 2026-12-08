@@ -259,7 +259,8 @@ const ALTIUM_FONT: GerberFontParams = {
   defaultTtfFamily: "",
   altiumDeviceEm: 1400,
   // AD001 Overlay：FT 亚像素+弦后吸附；不去共线点。有 fpgm 弦长 DU=41，无 fpgm DU=48。
-  // 轴缩放：无 fpgm 1.0005/1.0，有 fpgm 0.99968/0.99962（AD001）；Open Sans 合成粗体见 js-gerbv ÷60+scale0.992。
+  // 轴缩放：无 fpgm 1.0005/1.0，有 fpgm 0.99968/0.99962（AD001）；
+  // Open Sans 合成粗体见 js-gerbv ÷52 + scale0.981 + nudgeX6.5（仅 embolden>0）。
   ttfMaxChordMm: 0.025,
   ttfMaxChordDeviceUnits: 41,
   ttfMaxFlatnessDeviceUnits: 0,
@@ -337,6 +338,8 @@ export const GERBER_EXPORT_PROFILES: Record<GerberExportVendor, GerberExportProf
     // 金标 SIG Clear D03 antipad；LPC 弦孔在 2540 DPI 多挖弦高。
     signalClearAntipad: true,
     // 金标 MOIN 6 位光圈；mm 精确保留会在 2540DPI 多 1px 边。
+    // FAB NCDRILL 已改 MACRO11 图元展开（非 G03），无需 splitFullCircles；
+    // 开启会使丝印/装配整圆多墨（SST/AST 略升）。
     image: {
       unit: "mm",
       precision: 6,

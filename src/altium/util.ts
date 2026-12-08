@@ -6,7 +6,8 @@ const LEN_RE = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*([a-zA-Z]*)\s*
 
 /** mil/AU→mm 浮点噪声（如 68.699987 vs 68.7）在 −sheet + format5 后
  *  会让整条描边偏 1px（AD001 F Silk ~+25 mm²）。1e-5 仍留 68.69999；
- *  对齐到 1e-4 mm（仍远小于 2540DPI 像素 0.01mm）。 */
+ *  对齐到 1e-4 mm（仍远小于 2540DPI 像素 0.01mm）。
+ *  AD003 竖线 60.44495→60.4449→format5 35.0449 的残差改在导出侧补，不放宽本 snap。 */
 function snapGerberMm(mm: number): number {
   return Math.round(mm * 1e4) / 1e4;
 }

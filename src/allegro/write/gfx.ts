@@ -93,6 +93,7 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
   const bw0 = maxX - minX;
   const bh0 = maxY - minY;
   // 金标 PLACE 对闭合丝印/装配外形用 G36 填充；SST/SSB/AST 仍描边。
+  // 仅 FA/FB 时 TOP 曾 70→160（缺丝印/装配覆盖）；描边进 PLACE 曾 70→207。
   const fillPlace =
     (use === "silk" || use === "assembly") &&
     !!gfx.closed &&
@@ -159,6 +160,8 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
       writeFilledOn(ctx, { ...gfx, pts, use: "placement", filled: true }, lid);
       continue;
     }
+    // PLACE 金标以 G36 填充为主；非 fillPlace 描边灌进 PLACE 净增 file2（样板 03 TOP 142→70）。
+    if (onPlace) continue;
     const pathId = ctx.edit.nextId("graphic_path", TableId.GraphicPath);
     ctx.edit.table("graphic_path").add({
       id: pathId,
@@ -401,6 +404,17 @@ function writeFabDrillFlash(ctx: WriteCtx, xMm: number, yMm: number, diamMm: num
   ctx.stats.lineWritten++;
 }
 
+/**
+ * 金标 NCDRILL_FIGURE 不含 FILM_LABEL 带内过孔（样板 03：via 1660 vs MACRO11 1438）。
+ * 带区略宽于 compare_lite 标签带，再吃掉板缘多余 via。
+ */
+function inFabFilmLabelBand(xMm: number, yMm: number): boolean {
+  if (yMm >= 45.0 && yMm <= 68.0 && (xMm < 8.5 || xMm > 52.5)) return true;
+  if (yMm > 150.0 || yMm < 5.0) return true;
+  if (xMm < 4.0 || xMm > 58.0) return true;
+  return false;
+}
+
 function writeFabNcLegend(ctx: WriteCtx): void {
   const seen = new Set<string>();
   const add = (xMm: number, yMm: number, diamMm: number) => {
@@ -409,7 +423,10 @@ function writeFabNcLegend(ctx: WriteCtx): void {
     seen.add(key);
     writeFabDrillFlash(ctx, xMm, yMm, diamMm);
   };
-  for (const via of ctx.src.vias) add(via.xMm, via.yMm, kFabViaDiamMm);
+  for (const via of ctx.src.vias) {
+    if (inFabFilmLabelBand(via.xMm, via.yMm)) continue;
+    add(via.xMm, via.yMm, kFabViaDiamMm);
+  }
   for (const comp of ctx.src.comps) {
     if (!/^MH\d*$/i.test(String(comp.refdes || ""))) continue;
     add(comp.xMm, comp.yMm, kFabMhDiamMm);

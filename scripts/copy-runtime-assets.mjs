@@ -252,6 +252,13 @@ function copyOnePkg(name, srcRoot, dstRoot, prebuilds) {
     copyPkgFiltered(srcRoot, dstRoot, (_abs, rel) => {
       if (!rel) return true;
       const top = rel.split(path.sep)[0];
+      // Altium TTF 合成粗体依赖 scripts/ft-glyph-outline（AD003 Open Sans）。
+      const keepScript =
+        top === "scripts" &&
+        /^(ft-glyph-outline|ct-glyph-outline|ft-bitmap-outline)$/.test(
+          rel.split(path.sep)[1] || "",
+        );
+      if (keepScript) return true;
       if (
         top === "src" ||
         top === "scripts" ||
@@ -271,6 +278,37 @@ function copyOnePkg(name, srcRoot, dstRoot, prebuilds) {
       }
       return true;
     });
+    // npm 包常无已编译探针；从源码树 / lite node_modules 强制补齐，避免 AD003→~11.92。
+    const probeNames = [
+      "ft-glyph-outline",
+      "ct-glyph-outline",
+      "ft-bitmap-outline",
+    ];
+    const probeSrcDirs = [
+      path.join(srcRoot, "scripts"),
+      path.join(LITE_ROOT, "node_modules", "@huaqiu", "js-gerbv", "scripts"),
+      path.resolve(LITE_ROOT, "..", "..", "js-gerbv", "scripts"),
+      path.resolve(LITE_ROOT, "..", "js-gerbv", "scripts"),
+    ];
+    const dstScripts = path.join(dstRoot, "scripts");
+    fs.mkdirSync(dstScripts, { recursive: true });
+    for (const probe of probeNames) {
+      const dst = path.join(dstScripts, probe);
+      if (fs.existsSync(dst)) continue;
+      for (const dir of probeSrcDirs) {
+        const src = path.join(dir, probe);
+        if (fs.existsSync(src) && fs.statSync(src).isFile()) {
+          fs.copyFileSync(src, dst);
+          try {
+            fs.chmodSync(dst, 0o755);
+          } catch {
+            /* ignore */
+          }
+          console.log("  ok js-gerbv probe " + probe);
+          break;
+        }
+      }
+    }
     return;
   }
 

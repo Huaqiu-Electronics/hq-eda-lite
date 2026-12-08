@@ -1023,6 +1023,64 @@ function collectStandaloneCircles(board: AllegroBoard, data: Buffer, existing: A
   return out;
 }
 
+/** 同中心/同尺寸 PLACE 填充去重（样板 03：角 Ø10 FA 圆在库里重复约 5 份 → 30 vs 金标 6）。 */
+function dedupeFilledPlacement(gfx: AllegroGfx[]): AllegroGfx[] {
+  const seen = new Set<string>();
+  const out: AllegroGfx[] = [];
+  let dropped = 0;
+  for (const g of gfx) {
+    if (g.use !== "placement" || !g.filled || !g.pts.length) {
+      out.push(g);
+      continue;
+    }
+    let cx = 0;
+    let cy = 0;
+    if (g.radiusMm && g.radiusMm > 0 && g.pts[0]) {
+      cx = g.pts[0].xMm;
+      cy = g.pts[0].yMm;
+    } else {
+      let minX = g.pts[0]!.xMm;
+      let maxX = minX;
+      let minY = g.pts[0]!.yMm;
+      let maxY = minY;
+      for (const p of g.pts) {
+        minX = Math.min(minX, p.xMm);
+        maxX = Math.max(maxX, p.xMm);
+        minY = Math.min(minY, p.yMm);
+        maxY = Math.max(maxY, p.yMm);
+      }
+      cx = (minX + maxX) / 2;
+      cy = (minY + maxY) / 2;
+    }
+    const size = g.radiusMm && g.radiusMm > 0
+      ? `R${g.radiusMm.toFixed(2)}`
+      : (() => {
+          let minX = g.pts[0]!.xMm;
+          let maxX = minX;
+          let minY = g.pts[0]!.yMm;
+          let maxY = minY;
+          for (const p of g.pts) {
+            minX = Math.min(minX, p.xMm);
+            maxX = Math.max(maxX, p.xMm);
+            minY = Math.min(minY, p.yMm);
+            maxY = Math.max(maxY, p.yMm);
+          }
+          return `${(maxX - minX).toFixed(2)}x${(maxY - minY).toFixed(2)}`;
+        })();
+    const key = `${g.onBottom ? "B" : "T"}:${size}@${cx.toFixed(2)},${cy.toFixed(2)}`;
+    if (seen.has(key)) {
+      dropped++;
+      continue;
+    }
+    seen.add(key);
+    out.push(g);
+  }
+  if (dropped) {
+    // caller may not have board; note via return length only
+  }
+  return out;
+}
+
 export function readGfx(board: AllegroBoard, data: Buffer): AllegroGfx[] {
   if (!data.length) return [];
   if (!board.segLayout16) {
@@ -1034,5 +1092,10 @@ export function readGfx(board: AllegroBoard, data: Buffer): AllegroGfx[] {
   if (alone.length) {
     board.notes.push(`gfx: standaloneCircles=${alone.length}`);
   }
-  return [...paths, ...boardPlace, ...alone];
+  const merged = dedupeFilledPlacement([...paths, ...boardPlace, ...alone]);
+  const before = paths.length + boardPlace.length + alone.length;
+  if (merged.length < before) {
+    board.notes.push(`gfx: placeFillDedupe=${before - merged.length}`);
+  }
+  return merged;
 }

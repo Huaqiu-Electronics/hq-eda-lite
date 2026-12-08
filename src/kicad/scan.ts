@@ -434,7 +434,8 @@ function parsePad(node: KicadNode): KicadPad | null {
       if (a) corners.push(a);
     }
     if (ratio > 1e-12 && corners.length) {
-      const ring = chamferedRectPts(sizeX, sizeY, ratio, corners);
+      const roundRatio = roundrect ? numReal(atomAt(roundrect, 1)) : 0;
+      const ring = chamferedRectPts(sizeX, sizeY, ratio, corners, roundRatio);
       if (ring.length >= 3) {
         customPts = ring.map((p) => ({ xMm: p.x, yMm: p.y, isArc: false }));
         outShape = "custom";

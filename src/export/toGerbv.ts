@@ -44,6 +44,11 @@ import {
   type SegInput,
 } from "./geomSample";
 import {
+  ALLEGRO_MACRO10_MM,
+  ALLEGRO_MACRO11_MM,
+  type AllegroFabNcPrim,
+} from "./allegroFabNcMacros";
+import {
   figureLpcOptsFromProfile,
   pourLpcOptsFromProfile,
   type GerberExportOptions,
@@ -577,6 +582,43 @@ function segsToLpcCmds(
     }
   }
   return cmds;
+}
+
+/**
+ * 轴对齐矩形（恰 4 条直线段）：AD003 丝印 Fill 金标用 `%ADD*R*` flash，
+ * G36 折线在 2540DPI 有 ~0.066 mm²/块外缘 XOR。
+ */
+function axisAlignedRectMmFromSegs(
+  segs: SegInput[],
+): { cx: number; cy: number; w: number; h: number } | null {
+  if (segs.length !== 4) return null;
+  for (const s of segs) {
+    // segment_type 1 = 直线；允许 0 默认。
+    if (s.st !== 1 && s.st !== 0) return null;
+    const ax = Math.abs(s.x1 - s.x2);
+    const ay = Math.abs(s.y1 - s.y2);
+    // 非轴对齐（斜边）
+    if (ax > 1 && ay > 1) return null;
+  }
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const s of segs) {
+    minX = Math.min(minX, s.x1, s.x2);
+    maxX = Math.max(maxX, s.x1, s.x2);
+    minY = Math.min(minY, s.y1, s.y2);
+    maxY = Math.max(maxY, s.y1, s.y2);
+  }
+  const w = dbuMm(maxX - minX);
+  const h = dbuMm(maxY - minY);
+  if (!(w > 1e-9) || !(h > 1e-9)) return null;
+  return {
+    cx: dbuMm((minX + maxX) / 2),
+    cy: dbuMm((minY + maxY) / 2),
+    w,
+    h,
+  };
 }
 
 /** 外环 + 孔（段列表） */
@@ -2317,6 +2359,26 @@ function projectToGerbvLayers(
     const poly = circlePoly(ox, oy, rDbu, sampleOpts.circleSegments);
     strokePoly(img, poly.xs, poly.ys, widthMm);
   };
+  /** 金标 NCDRILL_FIGURE：MACRO11/10 = 环 + 工具号笔画，非空心 G03。 */
+  const flashAllegroFabNc = (
+    img: GerbvImage,
+    ox: number,
+    oy: number,
+    diamMm: number,
+  ) => {
+    const cx = dbuMm(ox);
+    const cy = dbuMm(oy);
+    // MH 用 MACRO10（Ø≈0.04"）；过孔用 MACRO11（Ø≈0.01985"）。
+    const prims: AllegroFabNcPrim[] =
+      diamMm >= 1.8 ? ALLEGRO_MACRO10_MM : ALLEGRO_MACRO11_MM;
+    for (const p of prims) {
+      if (p.t === "C") {
+        img.addFlashCircle(cx + p.x, cy + p.y, p.d);
+      } else {
+        img.addLine(cx + p.x1, cy + p.y1, cx + p.x2, cy + p.y2, p.w);
+      }
+    }
+  };
   let hasProfileStrokes = false;
   for (const [pid, m] of pathMeta) {
     if (isUnplacedOwned(pins.owners, pid)) continue;
@@ -2324,7 +2386,11 @@ function projectToGerbvLayers(
     // 1px file1_only 细缝。仅跳过真正零宽占位。勿把缺省线宽抬到 ≥0.05。
     if (m.closed && !(m.width > 1e-9)) continue;
     if (m.shape === PATH_SHAPE_CIRCLE && m.diam > 0) {
-      strokeCirclePath(ensure(m.layer), m.ox, m.oy, m.diam, m.width);
+      if (m.usage.includes("allegro_fab_ncdrill")) {
+        flashAllegroFabNc(ensure(m.layer), m.ox, m.oy, m.diam);
+      } else {
+        strokeCirclePath(ensure(m.layer), m.ox, m.oy, m.diam, m.width);
+      }
       hasProfileStrokes ||= m.kicadProfile;
       continue;
     }
@@ -2557,6 +2623,28 @@ function projectToGerbvLayers(
           ),
           sample: sampleOpts,
         };
+        // 无孔单环轴对齐矩形 → R 光圈 flash（AD003 丝印 Fill）。
+        // 仅丝印：铜/Mask 上同等矩形金标仍走 G36，全层 flash 会抬 AD001/AD002 XOR。
+        if (
+          !strokeOnly &&
+          holes.length === 0 &&
+          outers.length === 1 &&
+          (lid === SILK_LAYER_TOP || lid === SILK_LAYER_BOTTOM) &&
+          typeof (img as { addFlashRect?: Function }).addFlashRect === "function"
+        ) {
+          const rect = axisAlignedRectMmFromSegs(outers[0]);
+          if (rect) {
+            (img as { addFlashRect: Function }).addFlashRect(
+              rect.cx,
+              rect.cy,
+              rect.w,
+              rect.h,
+              false,
+            );
+            emittedFigs.add(figId);
+            continue;
+          }
+        }
         fillRegionWithHoleSegs(
           img,
           outers[0],
@@ -2666,6 +2754,21 @@ function projectToGerbvLayers(
           fig.height / 2,
           sampleOpts.circleSegments,
         );
+      } else if (
+        !strokeOnly &&
+        (lid === SILK_LAYER_TOP || lid === SILK_LAYER_BOTTOM) &&
+        typeof (img as { addFlashRect?: Function }).addFlashRect === "function"
+      ) {
+        // 与带段矩形同一口径：R flash，避免 G36 外缘（仅丝印 Fill）。
+        (img as { addFlashRect: Function }).addFlashRect(
+          dbuMm(fig.ox + fig.width / 2),
+          dbuMm(fig.oy + fig.height / 2),
+          dbuMm(fig.width),
+          dbuMm(fig.height),
+          false,
+        );
+        emittedFigs.add(figId);
+        continue;
       } else {
         poly = rectPoly(fig.ox, fig.oy, fig.width, fig.height);
       }
@@ -2864,6 +2967,10 @@ function projectToGerbvLayers(
       fontFamily?: string;
       /** TTF is_bold：无 Bold 字重时 js-gerbv FreeType 合成粗体 */
       bold?: boolean;
+      /** project_font.weight；≥600 时勿再 Embolden（sha.ttf 无 Bold 文件名） */
+      fontWeight?: number;
+      /** 真粗体面（Arial Bold 等） */
+      faceAlreadyBold?: boolean;
       inverted?: boolean;
       mirrorX?: boolean;
       /** 镜像 Newstroke：字形 X 用 KiROUND（见 js-gerbv add-text） */
@@ -2981,6 +3088,19 @@ function projectToGerbvLayers(
       textOpts.fontFile = fontFile;
       if (family) textOpts.fontFamily = family;
       if (bold) textOpts.bold = true;
+      // embedded 落盘 sha.ttf：把 project_font.weight 传给 js-gerbv，避免真 Bold 再 Embolden。
+      {
+        const fid = cellInt(row, "font_id");
+        const pf =
+          fid > 0
+            ? proj
+                .rows("project_font")
+                .find((r) => Math.trunc(Number(r.id) || 0) === fid)
+            : undefined;
+        const weight = pf ? Number(pf.weight) || 0 : 0;
+        if (weight > 0) textOpts.fontWeight = weight;
+        if (weight >= 600) textOpts.faceAlreadyBold = true;
+      }
       if (isAltiumLabel) textOpts.layout = "altium";
     } else if (isAllegroStick) {
       // ansifont 等宽字盒；layout=allegro → Hershey + 无 KiCad fudge。
