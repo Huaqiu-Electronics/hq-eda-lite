@@ -34,7 +34,7 @@ import {
 import {
   chainSegments,
   circlePoly,
-  clockwiseForMinorArc,
+  resolveContourArcCw,
   ellipsePoly,
   parseControl2,
   rectPoly,
@@ -404,10 +404,17 @@ function appendContourEdges(
     const cx = s.cx ?? 0;
     const cy = s.cy ?? 0;
     if (st === 2) {
-      // 劣弧方向：AD004 丝印 Region 圆角 flag 常与几何短弧相反。
-      const cw = minorArcFix
-        ? clockwiseForMinorArc(s.x1, s.y1, s.x2, s.y2, cx, cy)
-        : !!s.cw;
+      // 劣弧方向：AD004 丝印 Region 圆角 flag 常与几何短弧相反；半圆信存盘。
+      const cw = resolveContourArcCw(
+        s.x1,
+        s.y1,
+        s.x2,
+        s.y2,
+        cx,
+        cy,
+        !!s.cw,
+        minorArcFix,
+      );
       target.addPolygonArc(
         dbuMm(cx),
         dbuMm(cy),
@@ -525,9 +532,16 @@ function segsToLpcCmds(
       const a0 = Math.atan2(y1 - cy, x1 - cx);
       const a1 = Math.atan2(y2 - cy, x2 - cx);
       let delta = a1 - a0;
-      const cw = opts?.minorArcFix
-        ? clockwiseForMinorArc(s.x1, s.y1, s.x2, s.y2, s.cx ?? 0, s.cy ?? 0)
-        : !!s.cw;
+      const cw = resolveContourArcCw(
+        s.x1,
+        s.y1,
+        s.x2,
+        s.y2,
+        s.cx ?? 0,
+        s.cy ?? 0,
+        !!s.cw,
+        !!opts?.minorArcFix,
+      );
       if (cw) {
         while (delta > 0) delta -= Math.PI * 2;
         if (delta === 0) delta = -Math.PI * 2;
@@ -602,9 +616,16 @@ function segsToLpcCmds(
     if (st === 2) {
       const cxStore = s.cx ?? 0;
       const cyStore = s.cy ?? 0;
-      const cw = opts?.minorArcFix
-        ? clockwiseForMinorArc(s.x1, s.y1, s.x2, s.y2, cxStore, cyStore)
-        : !!s.cw;
+      const cw = resolveContourArcCw(
+        s.x1,
+        s.y1,
+        s.x2,
+        s.y2,
+        cxStore,
+        cyStore,
+        !!s.cw,
+        !!opts?.minorArcFix,
+      );
       cmds.push({
         t: "A",
         cx: dbuMm(cxStore),

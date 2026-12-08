@@ -57,6 +57,7 @@ const DEFAULT_SAMPLE: GeomSampleOpts = {
  * AD004 丝印 Region 圆角：PcbDoc 常标 clockwise=1，但几何短弧实为 CCW；
  * 按旗标走优弧会多出 ~270° 扇形（F Silk +20 mm² 级）。
  * 整圆（端点重合）仍返回 cw=true 占位，调用方应拆半圆。
+ * 恰半圆（|δ|=π）：劣/优等长，见 `resolveContourArcCw`（须信存盘 cw）。
  */
 export function clockwiseForMinorArc(
   x1: number,
@@ -71,6 +72,29 @@ export function clockwiseForMinorArc(
   let deltaCc = a1 - a0;
   while (deltaCc <= 0) deltaCc += Math.PI * 2;
   // deltaCc ∈ (0, 2π]；劣弧为 CCW 当且仅当 deltaCc ≤ π
+  return deltaCc > Math.PI + 1e-12;
+}
+
+/**
+ * area_figure / LPC 弧向：默认劣弧纠正；恰半圆时信存盘 cw
+ * （AD005 MP 键孔：纠正会翻到错半圆，铜层 pour 用存盘则正确）。
+ */
+export function resolveContourArcCw(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  cx: number,
+  cy: number,
+  storedCw: boolean,
+  minorArcFix: boolean,
+): boolean {
+  if (!minorArcFix) return storedCw;
+  const a0 = Math.atan2(y1 - cy, x1 - cx);
+  const a1 = Math.atan2(y2 - cy, x2 - cx);
+  let deltaCc = a1 - a0;
+  while (deltaCc <= 0) deltaCc += Math.PI * 2;
+  if (Math.abs(deltaCc - Math.PI) <= 1e-9) return storedCw;
   return deltaCc > Math.PI + 1e-12;
 }
 
