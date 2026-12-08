@@ -1196,6 +1196,12 @@ function addJunctions(page: SchPageDto, theme: ThemeColors) {
   }
 }
 
+/** 页级 lineinst/rectinst 等常在子表 `(line …)` 内携带几何。 */
+function pageGfxBody(inst: SList, geomTag: string): SList {
+  const nested = child(inst, geomTag);
+  return nested || inst;
+}
+
 function addPageGfx(
   pageNode: SList,
   page: SchPageDto,
@@ -1204,35 +1210,77 @@ function addPageGfx(
   fonts: FontTable
 ) {
   for (const ln of children(pageNode, "lineinst")) {
-    const a0 = pointChild(ln, "start");
-    const b0 = pointChild(ln, "end");
+    const body = pageGfxBody(ln, "line");
+    const a0 = pointChild(body, "start");
+    const b0 = pointChild(body, "end");
     if (!a0 || !b0) continue;
+    const lw = numChild(body, "lw", 1.2);
     pushLine(
       page,
       { x: a0.x, y: flipY(a0.y) },
       { x: b0.x, y: flipY(b0.y) },
-      adaptColor(colorChild(ln, "c"), dark, theme.pageInk),
-      1.2
+      adaptColor(colorChild(body, "c"), dark, theme.pageInk),
+      lw
     );
   }
   for (const r of children(pageNode, "rectinst")) {
-    const a0 = pointChild(r, "min");
-    const b0 = pointChild(r, "max");
+    const body = pageGfxBody(r, "rect");
+    const a0 = pointChild(body, "min");
+    const b0 = pointChild(body, "max");
     if (!a0 || !b0) continue;
     const a = { x: a0.x, y: flipY(a0.y) };
     const b = { x: b0.x, y: flipY(b0.y) };
     page.prims.push({
       kind: "rect",
       pts: [a, b],
-      color: adaptColor(colorChild(r, "c"), dark, theme.pageInk),
-      width: 1.2,
-      filled: numChild(r, "fs", 1) === 0,
+      color: adaptColor(colorChild(body, "c"), dark, theme.pageInk),
+      width: numChild(body, "lw", 1.2),
+      filled: numChild(body, "fs", 1) === 0,
     });
     uniteBox(page, a);
     uniteBox(page, b);
   }
+  for (const el of children(pageNode, "ellipseinst")) {
+    const body = pageGfxBody(el, "ellipse");
+    const a0 = pointChild(body, "min");
+    const b0 = pointChild(body, "max");
+    if (!a0 || !b0) continue;
+    const a = { x: a0.x, y: flipY(a0.y) };
+    const b = { x: b0.x, y: flipY(b0.y) };
+    page.prims.push({
+      kind: "ellipse",
+      pts: [a, b],
+      color: adaptColor(colorChild(body, "c"), dark, theme.pageInk),
+      width: numChild(body, "lw", 1.2),
+      filled: numChild(body, "fs", 1) === 0,
+    });
+    uniteBox(page, a);
+    uniteBox(page, b);
+  }
+  for (const ar of children(pageNode, "arcinst")) {
+    const body = pageGfxBody(ar, "arc");
+    const a0 = pointChild(body, "min");
+    const b0 = pointChild(body, "max");
+    if (!a0 || !b0) continue;
+    const raw = ellipseArcPoints(
+      a0,
+      b0,
+      pointChild(body, "start"),
+      pointChild(body, "end")
+    );
+    const pts = raw.map((p) => ({ x: p.x, y: flipY(p.y) }));
+    if (pts.length < 2) continue;
+    page.prims.push({
+      kind: "poly",
+      pts,
+      color: adaptColor(colorChild(body, "c"), dark, theme.pageInk),
+      width: numChild(body, "lw", 1.2),
+    });
+    for (const p of pts) uniteBox(page, p);
+  }
   for (const pl of children(pageNode, "polylineinst")) {
-    const ptsNode = child(pl, "pts");
+    const body = pageGfxBody(pl, "polyline");
+    const ptsNode = child(body, "pts");
     const pts: Pt[] = [];
     if (ptsNode) {
       for (const k of ptsNode.kids) {
@@ -1245,17 +1293,18 @@ function addPageGfx(
     page.prims.push({
       kind: "poly",
       pts,
-      color: theme.pageInk,
-      width: 1.2,
+      color: adaptColor(colorChild(body, "c"), dark, theme.pageInk),
+      width: numChild(body, "lw", 1.2),
     });
     for (const p of pts) uniteBox(page, p);
   }
   for (const t of children(pageNode, "textinst")) {
-    const s = atomChild(t, "s") || "";
+    const body = pageGfxBody(t, "text");
+    const s = atomChild(body, "s") || "";
     if (!s || s.startsWith("$")) continue;
-    const min = pointChild(t, "min");
-    const max = pointChild(t, "max");
-    let loc = pointChild(t, "at");
+    const min = pointChild(body, "min");
+    const max = pointChild(body, "max");
+    let loc = pointChild(body, "at");
     // 有文本框时锚在 min（顶边），与符号内 text 一致
     if (min) loc = min;
     else if (
@@ -1265,14 +1314,14 @@ function addPageGfx(
       loc = max;
     }
     if (!loc) continue;
-    const fontHt = resolveFontHt(t, fonts, min, max, 8);
-    const tj = numChild(t, "tj", 0);
+    const fontHt = resolveFontHt(body, fonts, min, max, 8);
+    const tj = numChild(body, "tj", 0);
     const baseline: SchTextBaseline = min && max ? "top" : "alphabetic";
     pushText(
       page,
       { x: loc.x, y: flipY(loc.y) + (baseline === "top" ? 1.5 : 0) },
       s,
-      adaptColor(colorChild(t, "c"), dark, theme.text),
+      adaptColor(colorChild(body, "c"), dark, theme.text),
       fontHt,
       {
         align: tjToAlign(tj),
@@ -1342,6 +1391,41 @@ function addParts(
         tagLast(page, gid, "symbolText");
       }
     }
+  const extraAttrs = child(part, "attrs");
+  if (extraAttrs) {
+    for (const aNode of extraAttrs.kids) {
+      if (!isList(aNode) || aNode.tag !== "attr") continue;
+      const name = typeof aNode.kids[0] === "string" ? String(aNode.kids[0]) : "";
+      if (
+        !name ||
+        name === "Part Reference" ||
+        name === "Reference" ||
+        name === "Value"
+      ) {
+        continue;
+      }
+      const dt = numChild(aNode, "dt", 0);
+      if (dt === 0) continue;
+      const off = pointChild(aNode, "at");
+      if (!off) continue;
+      const s =
+        typeof aNode.kids[1] === "string" ? String(aNode.kids[1]).trim() : "";
+      if (!s || s.startsWith("$")) continue;
+      let label = s;
+      if (label.length > 42) label = label.slice(0, 39) + "...";
+      const pos = partAttrPreview(at, off);
+      const align = tjToAlign(numChild(aNode, "tj", 0));
+      const fontHt = resolveFontHt(aNode, fonts, null, null, 8);
+      if (
+        pushText(page, pos, label, theme.text, fontHt, {
+          align,
+          baseline: "top",
+        })
+      ) {
+        tagLast(page, gid, "symbolText");
+      }
+    }
+  }
     const partGuid = numChild(part, "guid", -1);
     if (gid >= 0 && gid < page.groups.length) {
       if (partGuid >= 0) page.groups[gid].refId = partGuid;

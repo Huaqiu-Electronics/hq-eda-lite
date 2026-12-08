@@ -88,7 +88,9 @@ function buildOpenApi(opts) {
         "Sch 放置导线：`POST /api/sch/wire`（mil，Y 向下，正交；对齐 yuanlitu PlaceWire）。\n" +
         "Sch 删除导线：`DELETE /api/sch/wire` 或 `POST /api/sch/wire/delete`（按 id/ids 或端点；SSE `scene.reload`）。\n" +
         "Sch 放置/删除元件：`POST /api/sch/part`（`.HQSchLib` / `.kicad_sym` / design cache）；`DELETE /api/sch/part`（SSE）。`POST /api/sch/part/rotate` 旋转（`rot` 0–3 或 `delta`）。\n" +
+        "Sch 元件/符号属性：`GET /api/sch/part/attrs`、`GET /api/sch/symbol/attrs` 列举；`POST …/attr` 添加、`POST …/attr/update` 修改、`POST …/attr/delete` 删除（part 按 id/ref；symbol 按 id；SSE）。\n" +
         "Sch 放置/删除连接符号：`GET|POST /api/sch/symbol`（电源/地/离页符/端口；cache 或 `.HQSchLib`）；`DELETE /api/sch/symbol`（SSE）。`POST /api/sch/symbol/rotate` 按实例 id 旋转。\n" +
+        "Sch 纸面图元：`GET|POST /api/sch/graphic`（line/rect/polyline/circle/arc/text）；`POST /api/sch/graphic/update` 修改；`DELETE /api/sch/graphic` 或 `POST …/delete`（按 id/ids；SSE）。\n" +
         "Sch 新建/删除层次块：`GET|POST /api/sch/block`（drawn；`ref` + `cview`）；`DELETE /api/sch/block`（SSE）。\n" +
         "Sch 新建库/元件/符号：`POST /api/sch/lib`、`/api/sch/lib/part`、`/api/sch/lib/symbol`（对齐 yuanlitu onNewPart/onNewSymbol）。\n" +
         "Sch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\n" +
@@ -1536,6 +1538,207 @@ function buildOpenApi(opts) {
           },
         },
       },
+      "/api/sch/part/attrs": {
+        get: {
+          tags: ["sch"],
+          summary: "列举元件实例属性",
+          description:
+            "返回 `(attrs (attr KEY VALUE …))`（坐标 **Y 向下**）。按 `schematic`/`page`/`id`/`ref` 过滤；`key` 只保留同名属性。",
+          parameters: [
+            { name: "session", in: "query", schema: { type: "string" } },
+            { name: "path", in: "query", schema: { type: "string" } },
+            { name: "schematic", in: "query", schema: { type: "string" } },
+            { name: "page", in: "query", schema: { type: "string" } },
+            { name: "id", in: "query", schema: { type: "integer" } },
+            { name: "ref", in: "query", schema: { type: "string" } },
+            { name: "key", in: "query", schema: { type: "string" } },
+          ],
+          responses: { "200": { description: "parts[]{ attributes[] }" } },
+        },
+      },
+      "/api/sch/part/attr": {
+        post: {
+          tags: ["sch"],
+          summary: "添加元件属性",
+          description:
+            "需 `session`、实例 `id` 或 `ref`、`key`、`value`。改 `Part Reference`/`Value` 会同步 `(ref)`/`(value)`。" +
+            "省略 `dt` 时默认为 **1**（纸面显示）。SSE `sch.part.attr.add`。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session", "key", "value"],
+                  properties: {
+                    session: { type: "string" },
+                    schematic: { type: "string" },
+                    page: { type: "string" },
+                    id: { type: "integer" },
+                    ref: { type: "string" },
+                    key: { type: "string", example: "Description" },
+                    value: { type: "string" },
+                    x: { type: "number", description: "part 局部 x（mil）；y 为 -局部 y，与 GET attrs 中 Value y=-30 一致" },
+                    y: { type: "number" },
+                    dt: { type: "integer" },
+                    tj: { type: "integer" },
+                    fid: { type: "integer" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "返回 part{ attributes[] }" },
+            "409": { description: "属性已存在" },
+          },
+        },
+      },
+      "/api/sch/part/attr/update": {
+        post: {
+          tags: ["sch"],
+          summary: "修改元件属性",
+          description: "按 `key` 更新；未传字段保留原值。SSE `sch.part.attr.update`。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session", "key"],
+                  properties: {
+                    session: { type: "string" },
+                    id: { type: "integer" },
+                    ref: { type: "string" },
+                    key: { type: "string" },
+                    value: { type: "string" },
+                    x: { type: "number" },
+                    y: { type: "number" },
+                  },
+                },
+              },
+            },
+          },
+          responses: { "200": { description: "已更新" }, "404": { description: "属性不存在" } },
+        },
+      },
+      "/api/sch/part/attr/delete": {
+        post: {
+          tags: ["sch"],
+          summary: "删除元件属性",
+          description: "按 `key` 或 `keys[]`。SSE `sch.part.attr.delete`。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session"],
+                  properties: {
+                    session: { type: "string" },
+                    id: { type: "integer" },
+                    ref: { type: "string" },
+                    key: { type: "string" },
+                    keys: { type: "array", items: { type: "string" } },
+                  },
+                },
+              },
+            },
+          },
+          responses: { "200": { description: "deleted[] + part" } },
+        },
+      },
+      "/api/sch/symbol/attrs": {
+        get: {
+          tags: ["sch"],
+          summary: "列举连接符号实例属性",
+          description: "电源/地等主要为 `Name`（网络名）。按 `id` 过滤实例。坐标 **Y 向下**。",
+          parameters: [
+            { name: "session", in: "query", schema: { type: "string" } },
+            { name: "schematic", in: "query", schema: { type: "string" } },
+            { name: "page", in: "query", schema: { type: "string" } },
+            { name: "kind", in: "query", schema: { type: "string" } },
+            { name: "id", in: "query", schema: { type: "integer" } },
+            { name: "key", in: "query", schema: { type: "string" } },
+          ],
+          responses: { "200": { description: "symbols[]{ attributes[] }" } },
+        },
+      },
+      "/api/sch/symbol/attr": {
+        post: {
+          tags: ["sch"],
+          summary: "添加连接符号属性",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session", "id", "key", "value"],
+                  properties: {
+                    session: { type: "string" },
+                    id: { type: "integer" },
+                    key: { type: "string" },
+                    value: { type: "string" },
+                    x: { type: "number" },
+                    y: { type: "number" },
+                  },
+                },
+              },
+            },
+          },
+          responses: { "200": { description: "symbol" } },
+        },
+      },
+      "/api/sch/symbol/attr/update": {
+        post: {
+          tags: ["sch"],
+          summary: "修改连接符号属性",
+          description: "改 `Name` 即改显示网络名。SSE `sch.symbol.attr.update`。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session", "id", "key"],
+                  properties: {
+                    session: { type: "string" },
+                    id: { type: "integer" },
+                    key: { type: "string", example: "Name" },
+                    value: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: { "200": { description: "已更新" } },
+        },
+      },
+      "/api/sch/symbol/attr/delete": {
+        post: {
+          tags: ["sch"],
+          summary: "删除连接符号属性",
+          description: "不能删光全部属性。SSE `sch.symbol.attr.delete`。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session", "id", "key"],
+                  properties: {
+                    session: { type: "string" },
+                    id: { type: "integer" },
+                    key: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: { "200": { description: "deleted + symbol" } },
+        },
+      },
       "/api/sch/symbol": {
         get: {
           tags: ["sch"],
@@ -1674,6 +1877,225 @@ function buildOpenApi(opts) {
             "200": { description: "已删除" },
             "400": { description: "参数无效" },
             "404": { description: "符号不存在" },
+          },
+        },
+      },
+      "/api/sch/graphic": {
+        get: {
+          tags: ["sch"],
+          summary: "列举纸面基础图元",
+          description:
+            "返回线段、矩形、多段线、圆（ellipseinst）、圆弧、文字实例（mil，**Y 向下**）。" +
+            "可按 `page`/`schematic`/`kind`/`id` 过滤。亦支持 `/api/session/{id}/graphics`。",
+          parameters: [
+            { name: "session", in: "query", schema: { type: "string" } },
+            { name: "path", in: "query", schema: { type: "string" } },
+            { name: "page", in: "query", schema: { type: "string" } },
+            { name: "schematic", in: "query", schema: { type: "string" } },
+            {
+              name: "kind",
+              in: "query",
+              schema: {
+                type: "string",
+                enum: ["line", "rect", "polyline", "circle", "arc", "text"],
+              },
+            },
+            { name: "id", in: "query", schema: { type: "integer" } },
+          ],
+          responses: {
+            "200": { description: "graphics[]" },
+            "400": { description: "非 HQSch" },
+            "404": { description: "未知会话或文件" },
+          },
+        },
+        post: {
+          tags: ["sch"],
+          summary: "放置纸面图元",
+          description:
+            "支持 `kind`：line、rect、polyline、circle、arc、text。坐标 mil，**Y 向下**；落盘嵌套 `(line …)` 等。" +
+            "线：`x1,y1,x2,y2` 或 `start`/`end`；矩形/圆/弧：`min`/`max` 或 `x,y,w,h`；圆也可 `x,y,w` 作直径；" +
+            "多段线：`points`；文字：`text`/`s` 与 `x`,`y`。写盘后 SSE `sch.graphic.place`。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session", "kind"],
+                  properties: {
+                    session: { type: "string" },
+                    schematic: { type: "string" },
+                    page: { type: "string" },
+                    kind: {
+                      type: "string",
+                      enum: ["line", "rect", "polyline", "circle", "arc", "text"],
+                    },
+                    x1: { type: "number" },
+                    y1: { type: "number" },
+                    x2: { type: "number" },
+                    y2: { type: "number" },
+                    start: { type: "array", items: { type: "number" }, minItems: 2 },
+                    end: { type: "array", items: { type: "number" }, minItems: 2 },
+                    min: { type: "array", items: { type: "number" }, minItems: 2 },
+                    max: { type: "array", items: { type: "number" }, minItems: 2 },
+                    x: { type: "number" },
+                    y: { type: "number" },
+                    w: { type: "number" },
+                    h: { type: "number" },
+                    points: {
+                      type: "array",
+                      items: { type: "array", items: { type: "number" }, minItems: 2 },
+                    },
+                    text: { type: "string" },
+                    s: { type: "string" },
+                    lw: { type: "number", default: 2 },
+                    color: {
+                      oneOf: [
+                        { type: "string" },
+                        { type: "array", items: { type: "number" } },
+                      ],
+                    },
+                    filled: { type: "boolean" },
+                    rot: { type: "integer", default: 0 },
+                    tj: { type: "integer", description: "文字对齐 0–8" },
+                    fontId: { type: "integer" },
+                    snap_to_grid: { type: "boolean", default: true },
+                    grid: { type: "number", default: 10 },
+                  },
+                },
+                examples: {
+                  line: {
+                    summary: "线段",
+                    value: {
+                      session: "SID",
+                      schematic: "SCHEMATIC1",
+                      page: "PAGE1",
+                      kind: "line",
+                      x1: 100,
+                      y1: -200,
+                      x2: 300,
+                      y2: -200,
+                    },
+                  },
+                  text: {
+                    summary: "文字",
+                    value: {
+                      session: "SID",
+                      kind: "text",
+                      x: 150,
+                      y: -180,
+                      text: "NOTE",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": { description: "已放置；返回 graphic{id,kind,…}" },
+            "400": { description: "参数无效" },
+            "403": { description: "会话只读或非 .HQSch" },
+          },
+        },
+        delete: {
+          tags: ["sch"],
+          summary: "删除纸面图元",
+          description:
+            "按 `id` 或 body 内 `ids` 删除。SSE `sch.graphic.delete`。亦支持 `POST /api/sch/graphic/delete`。",
+          parameters: [
+            { name: "session", in: "query", schema: { type: "string" } },
+            { name: "id", in: "query", schema: { type: "integer" } },
+            { name: "page", in: "query", schema: { type: "string" } },
+            { name: "schematic", in: "query", schema: { type: "string" } },
+          ],
+          requestBody: {
+            required: false,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    session: { type: "string" },
+                    id: { type: "integer" },
+                    ids: { type: "array", items: { type: "integer" } },
+                    page: { type: "string" },
+                    schematic: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已删除；返回 deleted[]" },
+            "404": { description: "图元不存在" },
+          },
+        },
+      },
+      "/api/sch/graphic/update": {
+        post: {
+          tags: ["sch"],
+          summary: "修改纸面图元",
+          description:
+            "按放置返回的 `id` 局部更新几何或样式；未提供的字段保留原值。SSE `sch.graphic.update`。" +
+            "亦支持 `PATCH /api/sch/graphic` 或 `/api/session/{id}/graphic/update`。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session", "id"],
+                  properties: {
+                    session: { type: "string" },
+                    id: { type: "integer" },
+                    schematic: { type: "string" },
+                    page: { type: "string" },
+                    lw: { type: "number" },
+                    color: { type: "string" },
+                    filled: { type: "boolean" },
+                    x1: { type: "number" },
+                    y1: { type: "number" },
+                    x2: { type: "number" },
+                    y2: { type: "number" },
+                    points: { type: "array", items: { type: "array", items: { type: "number" } } },
+                    text: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已更新；返回 graphic" },
+            "404": { description: "图元不存在" },
+          },
+        },
+      },
+      "/api/sch/graphic/delete": {
+        post: {
+          tags: ["sch"],
+          summary: "删除纸面图元（POST 别名）",
+          description: "同 `DELETE /api/sch/graphic`；SSE `sch.graphic.delete`。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session"],
+                  properties: {
+                    session: { type: "string" },
+                    id: { type: "integer" },
+                    ids: { type: "array", items: { type: "integer" } },
+                    page: { type: "string" },
+                    schematic: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已删除" },
+            "404": { description: "图元不存在" },
           },
         },
       },
