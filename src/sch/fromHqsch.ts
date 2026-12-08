@@ -239,11 +239,12 @@ function pushText(
   text: string,
   color: string,
   fontHt: number,
-  opts?: { align?: SchTextAlign; baseline?: SchTextBaseline }
+  opts?: { align?: SchTextAlign; baseline?: SchTextBaseline; angle?: number }
 ): boolean {
   const s = String(text || "").trim();
   if (!s) return false;
-  page.prims.push({
+  const angle = opts && opts.angle ? opts.angle : 0;
+  const prim: SchPrim = {
     kind: "text",
     pts: [pos],
     text: s,
@@ -251,9 +252,20 @@ function pushText(
     fontHt: fontHt > 0 ? fontHt : 0,
     textAlign: opts && opts.align ? opts.align : "left",
     textBaseline: opts && opts.baseline ? opts.baseline : "alphabetic",
-  });
+  };
+  if (Math.abs(angle) > 0.05) prim.textAngle = angle;
+  page.prims.push(prim);
   uniteBox(page, pos);
   return true;
+}
+
+/** 符号局部 +x 在预览里的方向，供本体文字旋转。度，顺时针为正。 */
+function symbolTextAngle(rot: number, mir: number): number {
+  const o = mapLocal({ x: 0, y: 0 }, 0, 0, rot, mir);
+  const ax = mapLocal({ x: 1, y: 0 }, 0, 0, rot, mir);
+  const deg = (Math.atan2(ax.y - o.y, ax.x - o.x) * 180) / Math.PI;
+  if (!Number.isFinite(deg) || Math.abs(deg) < 0.05) return 0;
+  return deg;
 }
 
 function tjToAlign(tj: number): SchTextAlign {
@@ -606,6 +618,100 @@ function pinOutwardSide(
   return dy < 0 ? "up" : "down";
 }
 
+/** 管脚名离开内侧端点的间隙，对应 canvas m_PinName2Parent_x/y。 */
+const PIN_NAME_GAP = 5;
+/** 管脚号离开管脚中线的间隙，对应 calcNameAndNumberDefaultLoc 的 +2。 */
+const PIN_NUM_GAP = 2;
+
+/**
+ * 估算 canvas name_len / num_len。那边用字体 advance，这里按字高比例。
+ * @param text 管脚名或管脚号
+ * @param fontHt 字高 mil
+ */
+function pinGlyphLen(text: string, fontHt: number): number {
+  const em = fontHt * 0.55;
+  return Math.max(em, text.length * em);
+}
+
+type PinLabelPose = {
+  pos: Pt;
+  align: SchTextAlign;
+  baseline: SchTextBaseline;
+  angle: number;
+};
+
+/**
+ * 管脚名位置与角度。对齐 schem_symbol_pin::calcNameAndNumberDefaultLoc：
+ * 左/右 escapement 0，名在内侧并垂直居中；上/下 escapement 900，字形向上、贴在管脚左侧。
+ * 预览 Y 向下，escapement 900 对应 textAngle -90。
+ */
+function pinNamePose(
+  side: "left" | "right" | "up" | "down",
+  start: Pt,
+  name: string,
+  fontHt: number
+): PinLabelPose {
+  if (side === "left") {
+    return {
+      pos: { x: start.x + PIN_NAME_GAP, y: start.y },
+      align: "left",
+      baseline: "middle",
+      angle: 0,
+    };
+  }
+  if (side === "right") {
+    return {
+      pos: { x: start.x - PIN_NAME_GAP, y: start.y },
+      align: "right",
+      baseline: "middle",
+      angle: 0,
+    };
+  }
+  const len = pinGlyphLen(name, fontHt);
+  if (side === "up") {
+    return {
+      pos: { x: start.x, y: start.y + PIN_NAME_GAP + len },
+      align: "left",
+      baseline: "alphabetic",
+      angle: -90,
+    };
+  }
+  return {
+    pos: { x: start.x, y: start.y - PIN_NAME_GAP },
+    align: "left",
+    baseline: "alphabetic",
+    angle: -90,
+  };
+}
+
+/**
+ * 管脚号位置与角度。水平管脚号在中点上方；垂直管脚号 escapement 900，在中点左侧并沿管脚居中。
+ */
+function pinNumberPose(
+  side: "left" | "right" | "up" | "down",
+  start: Pt,
+  hot: Pt,
+  num: string,
+  fontHt: number
+): PinLabelPose {
+  const mid = { x: (start.x + hot.x) * 0.5, y: (start.y + hot.y) * 0.5 };
+  if (side === "left" || side === "right") {
+    return {
+      pos: { x: mid.x, y: mid.y - PIN_NUM_GAP },
+      align: "center",
+      baseline: "alphabetic",
+      angle: 0,
+    };
+  }
+  const len = pinGlyphLen(num, fontHt);
+  return {
+    pos: { x: mid.x - PIN_NUM_GAP, y: mid.y + len * 0.5 },
+    align: "left",
+    baseline: "alphabetic",
+    angle: -90,
+  };
+}
+
 function parsePhyPinNums(phy: SList | null): Map<number, string> {
   const map = new Map<number, string>();
   if (!phy) return map;
@@ -845,9 +951,6 @@ function addSymbol(
   }[] = [];
   const drawPinNums =
     showPinNumbers != null ? !!showPinNumbers : !!sym.pinNumbersVisible;
-  const nameInset = 6;
-  const numGap = 2;
-  const numLift = 1.5;
   const pinFont = 7;
   for (const pin of sym.pins) {
     const a = mapLocal(pin.start, locX, locY, rot, mir);
@@ -874,55 +977,24 @@ function addSymbol(
       pin.name !== "~" &&
       !pin.name.startsWith("$")
     ) {
-      // 管脚名画在符号框内侧，与管脚水平对齐。
-      let namePos: Pt = { x: a.x, y: a.y };
-      let nameAlign: SchTextAlign = "left";
-      let nameBaseline: SchTextBaseline = "middle";
-      if (side === "left") {
-        namePos = { x: a.x + nameInset, y: a.y };
-        nameAlign = "left";
-      } else if (side === "right") {
-        namePos = { x: a.x - nameInset, y: a.y };
-        nameAlign = "right";
-      } else if (side === "up") {
-        namePos = { x: a.x, y: a.y + nameInset };
-        nameAlign = "center";
-        nameBaseline = "top";
-      } else {
-        namePos = { x: a.x, y: a.y - nameInset };
-        nameAlign = "center";
-        nameBaseline = "alphabetic";
-      }
+      const namePose = pinNamePose(side, a, pin.name, pinFont);
       if (
-        pushText(page, namePos, pin.name, textInk, pinFont, {
-          align: nameAlign,
-          baseline: nameBaseline,
+        pushText(page, namePose.pos, pin.name, textInk, pinFont, {
+          align: namePose.align,
+          baseline: namePose.baseline,
+          angle: namePose.angle,
         })
       ) {
         tagLast(page, gid, "symbolText");
       }
     }
     if (drawPinNums && pinNumber) {
-      // 管脚号画在框外管脚短线旁（略偏上）。
-      let numPos: Pt = { x: a.x, y: a.y - numLift };
-      let numAlign: SchTextAlign = "left";
-      if (side === "left") {
-        numPos = { x: a.x - numGap, y: a.y - numLift };
-        numAlign = "right";
-      } else if (side === "right") {
-        numPos = { x: a.x + numGap, y: a.y - numLift };
-        numAlign = "left";
-      } else if (side === "up") {
-        numPos = { x: a.x + numLift, y: a.y - numGap };
-        numAlign = "left";
-      } else {
-        numPos = { x: a.x + numLift, y: a.y + numGap };
-        numAlign = "left";
-      }
+      const numPose = pinNumberPose(side, a, b, pinNumber, pinFont);
       if (
-        pushText(page, numPos, pinNumber, textInk, pinFont, {
-          align: numAlign,
-          baseline: "alphabetic",
+        pushText(page, numPose.pos, pinNumber, textInk, pinFont, {
+          align: numPose.align,
+          baseline: numPose.baseline,
+          angle: numPose.angle,
         })
       ) {
         tagLast(page, gid, "symbolText");
@@ -940,21 +1012,21 @@ function addSymbol(
     ) {
       continue;
     }
-    const pos = mapLocal(t.at, locX, locY, rot, mir);
-    // 略离线框中心线，避免贴边/压线（对齐华秋编辑器观感）。
+    // 略离线框的偏移在局部坐标里，才能随 rot 一起转。
+    let anchor = t.at;
     if (t.baseline === "top") {
-      pos.y += 2.5;
-      if (!t.align || t.align === "left") pos.x += 3;
+      anchor = {
+        x: t.at.x + (!t.align || t.align === "left" ? 3 : 0),
+        y: t.at.y + 2.5,
+      };
     }
+    const pos = mapLocal(anchor, locX, locY, rot, mir);
     if (
-      pushText(
-        page,
-        pos,
-        t.text,
-        textInk,
-        t.fontHt || 8,
-        { align: t.align, baseline: t.baseline }
-      )
+      pushText(page, pos, t.text, textInk, t.fontHt || 8, {
+        align: t.align,
+        baseline: t.baseline,
+        angle: symbolTextAngle(rot, mir),
+      })
     ) {
       tagLast(page, gid, "symbolText");
     }
@@ -1989,6 +2061,48 @@ function collectOccViews(
   }
 }
 
+/** 全部层次块 cview。被指向的原理图留在引用页下，不提到文档根。 */
+function referencedSchematicNames(schMap: Map<string, SList>): Set<string> {
+  const names = new Set<string>();
+  for (const schNode of schMap.values()) {
+    for (const pg of children(schNode, "page")) {
+      for (const drawn of children(pg, "drawn")) {
+        if (!isHierarchyDrawn(drawn)) continue;
+        const cview = atomChild(drawn, "cview") || "";
+        if (cview) names.add(cview);
+      }
+    }
+  }
+  return names;
+}
+
+function appendOccPages(
+  views: OccView[],
+  baseByKey: Map<string, SchPageDto>,
+  pageNodeByKey: Map<string, SList>,
+  pages: SchPageDto[],
+  pageIndexByKey: Map<string, number>
+) {
+  for (const v of views) {
+    const indexKey = pageIndexKey(v.sch, v.page, v.occPath);
+    if (pageIndexByKey.has(indexKey)) continue;
+    const baseKey = `${v.sch}/${v.page}`;
+    const base = baseByKey.get(baseKey);
+    const pgNode = pageNodeByKey.get(baseKey);
+    if (!base || !pgNode) continue;
+    const dto = clonePageDto(base);
+    const occNode = findOccNode(pgNode, v.occPath);
+    if (occNode) applyOccurrence(dto, occNode);
+    dto.baseKey = baseKey;
+    dto.occPath = v.occPath;
+    dto.navTitle = formatNavTitle(v.sch, v.page, v.occPath);
+    dto.title = baseKey;
+    const idx = pages.length;
+    pages.push(dto);
+    pageIndexByKey.set(indexKey, idx);
+  }
+}
+
 /** 层次块 drawn：cview 引用子原理图，occ 路径用 ref 拼接（对齐 insertSchemWhenSubModule）。 */
 function isHierarchyDrawn(drawn: SList): boolean {
   const clib = atomChild(drawn, "clib") || "";
@@ -2186,24 +2300,19 @@ export function loadHqschScene(
   const rootSchName = atomChild(root, "root") || "";
   const pages: SchPageDto[] = [];
   const pageIndexByKey = new Map<string, number>();
+  const navSiblings: SchNavTreeNode[] = [];
   if (rootSchName && schMap.has(rootSchName)) {
     const views: OccView[] = [];
     collectOccViews(schMap, rootSchName, "/", views);
-    for (const v of views) {
-      const baseKey = `${v.sch}/${v.page}`;
-      const base = baseByKey.get(baseKey);
-      const pgNode = pageNodeByKey.get(baseKey);
-      if (!base || !pgNode) continue;
-      const dto = clonePageDto(base);
-      const occNode = findOccNode(pgNode, v.occPath);
-      if (occNode) applyOccurrence(dto, occNode);
-      dto.baseKey = baseKey;
-      dto.occPath = v.occPath;
-      dto.navTitle = formatNavTitle(v.sch, v.page, v.occPath);
-      dto.title = baseKey;
-      const idx = pages.length;
-      pages.push(dto);
-      pageIndexByKey.set(pageIndexKey(v.sch, v.page, v.occPath), idx);
+    appendOccPages(views, baseByKey, pageNodeByKey, pages, pageIndexByKey);
+    const referenced = referencedSchematicNames(schMap);
+    for (const name of schMap.keys()) {
+      if (name === rootSchName || referenced.has(name)) continue;
+      const extra: OccView[] = [];
+      collectOccViews(schMap, name, "/", extra);
+      appendOccPages(extra, baseByKey, pageNodeByKey, pages, pageIndexByKey);
+      const node = buildOccSchNode(schMap, pageIndexByKey, name, "/");
+      if (node) navSiblings.push(node);
     }
   } else {
     for (const dto of baseByKey.values()) {
@@ -2225,6 +2334,7 @@ export function loadHqschScene(
     pages,
     rootSchematic: occNav?.rootSchematic,
     navTree: occNav?.navTree,
+    navSiblings: navSiblings.length ? navSiblings : undefined,
   };
 }
 

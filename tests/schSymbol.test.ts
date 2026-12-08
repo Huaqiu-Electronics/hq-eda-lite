@@ -11,6 +11,7 @@ import {
   deleteSchSymbol,
   listSchSymbols,
   placeSchSymbol,
+  rotateSchSymbol,
 } from "../src/sch/hqschSymbolEdit";
 
 const SAMPLE = path.join(__dirname, "../samples/Sample.HQSch");
@@ -199,4 +200,43 @@ test("POST /api/sch/symbol lists, places, and deletes with SSE", async () => {
       server.close((error) => (error ? reject(error) : resolve()))
     );
   }
+});
+
+test("rotateSchSymbol turns the instance and the Name anchor", () => {
+  const work = tmpCopy(SAMPLE);
+  const placed = placeSchSymbol(work, {
+    schematic: "SCHEMATIC1",
+    page: "PAGE1",
+    symbol: "GND_FIELD_SIGNAL",
+    kind: "ground",
+    x: 180,
+    y: -420,
+    snap_to_grid: false,
+  });
+  assert.throws(
+    () => rotateSchSymbol(work, { symbol: "GND", net: "GND", page: "PAGE1" }),
+    /provide id/
+  );
+  const rotated = rotateSchSymbol(work, { id: placed.id, delta: 1 });
+  assert.equal(rotated.symbols.length, 1);
+  assert.equal(rotated.symbols[0].rot, 1);
+  assert.equal(rotated.symbols[0].previousRot, 0);
+  const written = fs.readFileSync(work, "utf8");
+  assert.match(written, /\(attr Name GND \(at 190 410 1\)/);
+  const listed = listSchSymbols(work, { page: "PAGE1", symbol: "GND_FIELD_SIGNAL" });
+  assert.equal(listed.find((s) => s.id === placed.id)?.rot, 1);
+  const scene = loadHqschScene(work, { dark: false });
+  const sym = listed.find((s) => s.id === placed.id);
+  assert.ok(sym);
+  const marks = scene.pages.flatMap((p) => p.prims).filter((pr) => pr.text === "F");
+  const mark = marks.sort(
+    (a, b) =>
+      Math.hypot(a.pts[0].x - sym.x, a.pts[0].y - sym.y) -
+      Math.hypot(b.pts[0].x - sym.x, b.pts[0].y - sym.y)
+  )[0];
+  assert.ok(mark);
+  assert.ok(mark.textAngle != null && Math.abs(mark.textAngle - -90) < 0.5);
+  // 局部 (15,-3) 在符号右侧；转 90° 后应到原点上方，而不是仍停在右侧。
+  assert.ok(mark.pts[0].y < sym.y);
+  assert.ok(Math.abs(mark.pts[0].x - sym.x) < Math.abs(mark.pts[0].y - sym.y));
 });

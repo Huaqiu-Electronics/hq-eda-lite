@@ -93,6 +93,7 @@ import {
   deleteSchPart,
   listSchParts,
   placeSchPart,
+  rotateSchPart,
 } from "../sch/hqschPartEdit";
 import {
   createHqschLib,
@@ -104,6 +105,7 @@ import {
   deleteSchSymbol,
   listSchSymbols,
   placeSchSymbol,
+  rotateSchSymbol,
 } from "../sch/hqschSymbolEdit";
 import {
   deleteSchBlock,
@@ -338,6 +340,12 @@ class LiteServer {
       return this.handleSchWire(req, res, u);
     }
     if (
+      p === "/api/sch/part/rotate" ||
+      p === "/api/sch/parts/rotate"
+    ) {
+      return this.handleSchPartRotate(req, res, u);
+    }
+    if (
       p === "/api/sch/part/delete" ||
       p === "/api/sch/parts/delete" ||
       p === "/api/sch/delete-part"
@@ -348,6 +356,12 @@ class LiteServer {
       if (req.method === "GET") return this.handleSchPartsQuery(req, res, u);
       if (req.method === "DELETE") return this.handleSchPartDelete(req, res, u);
       return this.handleSchPartPlace(req, res, u);
+    }
+    if (
+      p === "/api/sch/symbol/rotate" ||
+      p === "/api/sch/symbols/rotate"
+    ) {
+      return this.handleSchSymbolRotate(req, res, u);
     }
     if (
       p === "/api/sch/symbol/delete" ||
@@ -1175,6 +1189,7 @@ class LiteServer {
     }
     if (action === "parts" || action === "part") {
       const sub = (parts[2] || "").toLowerCase();
+      if (sub === "rotate") return this.handleSchPartRotate(req, res, null, id);
       if (sub === "delete" || req.method === "DELETE") {
         return this.handleSchPartDelete(req, res, null, id);
       }
@@ -1183,6 +1198,7 @@ class LiteServer {
     }
     if (action === "symbols" || action === "symbol") {
       const sub = (parts[2] || "").toLowerCase();
+      if (sub === "rotate") return this.handleSchSymbolRotate(req, res, null, id);
       if (sub === "delete" || req.method === "DELETE") {
         return this.handleSchSymbolDelete(req, res, null, id);
       }
@@ -2918,6 +2934,75 @@ class LiteServer {
   }
 
   /**
+   * POST /api/sch/part/rotate — 旋转元件（rot 0–3，或 delta 档）。
+   * portinst hot/start 按档位烘焙。SSE `sch.part.rotate`。
+   */
+  async handleSchPartRotate(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST only");
+      return;
+    }
+    try {
+      let rawBody: unknown;
+      try {
+        rawBody = await readJSON(req);
+      } catch {
+        throw boardError(400, "bad json");
+      }
+      if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+        throw boardError(400, "request body must be a JSON object");
+      }
+      const body = rawBody as Record<string, unknown>;
+      const rawSid =
+        forcedSession ||
+        (body.session !== undefined
+          ? body.session
+          : body.sessionId !== undefined
+            ? body.sessionId
+            : (u && u.searchParams.get("session")) || "");
+      if (typeof rawSid !== "string") {
+        throw boardError(400, "session must be a string");
+      }
+      const sid = rawSid.trim();
+      const rec = this.requireEditableSession(sid);
+      if (!isHqschPath(rec.board)) {
+        throw boardError(403, "editing requires writable .HQSch");
+      }
+      const rotated = await withBoardFileLock(rec.board, () => {
+        if (this.sessions?.get(sid) !== rec) {
+          throw boardError(409, "editing session has changed");
+        }
+        return rotateSchPart(rec.board, {
+          schematic: (body.schematic ?? body.sch) as string | undefined,
+          page:
+            (body.page as string | undefined) ||
+            u?.searchParams.get("page") ||
+            undefined,
+          id: body.id ?? (u ? u.searchParams.get("id") : undefined),
+          ref: body.ref ?? (u ? u.searchParams.get("ref") : undefined),
+          rot: body.rot,
+          delta: body.delta,
+        });
+      });
+      this.afterSchEdit(sid, "sch.part.rotate");
+      writeJSON(res, {
+        ok: true,
+        session: sid,
+        board: rec.board,
+        ...rotated,
+      });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /**
    * GET /api/sch/symbol — 列举纸面连接符号（mil，Y 向下）。
    */
   async handleSchSymbolsQuery(
@@ -3107,6 +3192,81 @@ class LiteServer {
         board: rec.board,
         ...removed,
         count: removed.deleted.length,
+      });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /**
+   * POST /api/sch/symbol/rotate — 按实例 id 旋转连接符号（rot 0–3，或 delta 档）。
+   * Name 的页坐标绕放置点转动。SSE `sch.symbol.rotate`。
+   */
+  async handleSchSymbolRotate(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    u?: URL | null,
+    forcedSession?: string
+  ) {
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST only");
+      return;
+    }
+    try {
+      let rawBody: unknown;
+      try {
+        rawBody = await readJSON(req);
+      } catch {
+        throw boardError(400, "bad json");
+      }
+      if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+        throw boardError(400, "request body must be a JSON object");
+      }
+      const body = rawBody as Record<string, unknown>;
+      const rawSid =
+        forcedSession ||
+        (body.session !== undefined
+          ? body.session
+          : body.sessionId !== undefined
+            ? body.sessionId
+            : (u && u.searchParams.get("session")) || "");
+      if (typeof rawSid !== "string") {
+        throw boardError(400, "session must be a string");
+      }
+      const sid = rawSid.trim();
+      const rec = this.requireEditableSession(sid);
+      if (!isHqschPath(rec.board)) {
+        throw boardError(403, "editing requires writable .HQSch");
+      }
+      const rotated = await withBoardFileLock(rec.board, () => {
+        if (this.sessions?.get(sid) !== rec) {
+          throw boardError(409, "editing session has changed");
+        }
+        return rotateSchSymbol(rec.board, {
+          schematic: (body.schematic ?? body.sch) as string | undefined,
+          page:
+            (body.page as string | undefined) ||
+            u?.searchParams.get("page") ||
+            undefined,
+          id: body.id ?? (u ? u.searchParams.get("id") : undefined),
+          symbol:
+            body.symbol ??
+            body.sym ??
+            body.name ??
+            (u ? u.searchParams.get("symbol") || u.searchParams.get("sym") : undefined),
+          net: body.net ?? (u ? u.searchParams.get("net") : undefined),
+          kind: body.kind ?? body.type ?? (u ? u.searchParams.get("kind") : undefined),
+          rot: body.rot,
+          delta: body.delta,
+        });
+      });
+      this.afterSchEdit(sid, "sch.symbol.rotate");
+      writeJSON(res, {
+        ok: true,
+        session: sid,
+        board: rec.board,
+        ...rotated,
       });
     } catch (error) {
       this.writeBoardError(res, error);

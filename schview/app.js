@@ -216,6 +216,12 @@ function isPowerPinType(type) {
   return s === "power" || s === "7";
 }
 
+/** 纸面上的电源/离页/端口符号。其管脚按 canvas STATE_SYMBOL_INST 画未连接框，不因 Power 类型跳过。 */
+function isPlacedSymbol(g) {
+  const k = g && g.symbolKind;
+  return k === "power" || k === "offpage" || k === "port";
+}
+
 /**
  * 收集已接到导线端点/线段或其他管脚热点的 pin 键：`${groupId}:${pinIndex}`。
  * @param {any} page
@@ -236,7 +242,7 @@ function buildConnectedPinKeys(page) {
       pins.push({ gid: g.id, i, x: Number(pin.x), y: Number(pin.y) });
     }
   }
-  /** @type {{ x:number, y:number }[]} */
+  /** @type {{ x:number, y:number, gid:number }[]} */
   const hotPts = [];
   /** @type {{ a:{x:number,y:number}, b:{x:number,y:number} }[]} */
   const wireSegs = [];
@@ -245,20 +251,22 @@ function buildConnectedPinKeys(page) {
     if (g.kind === "wire") {
       const cps = g.connPts || [];
       for (const c of cps) {
-        if (c && c.x != null && c.y != null) hotPts.push({ x: c.x, y: c.y });
+        if (c && c.x != null && c.y != null) hotPts.push({ x: c.x, y: c.y, gid: g.id });
       }
       if (cps.length >= 2 && cps[0] && cps[1]) {
         wireSegs.push({ a: cps[0], b: cps[1] });
       }
     } else if (g.power && Array.isArray(g.connPts)) {
       for (const c of g.connPts) {
-        if (c && c.x != null && c.y != null) hotPts.push({ x: c.x, y: c.y });
+        if (c && c.x != null && c.y != null) hotPts.push({ x: c.x, y: c.y, gid: g.id });
       }
     }
   }
   for (const pin of pins) {
     const key = pin.gid + ":" + pin.i;
     for (const h of hotPts) {
+      // 符号自己的热点不能把自己判成已连接，否则电源符号永远不画框。
+      if (h.gid === pin.gid) continue;
       if (Math.hypot(pin.x - h.x, pin.y - h.y) <= tol) {
         connected.add(key);
         break;
@@ -945,7 +953,16 @@ function paintPrim(p) {
         : "alphabetic";
     ctx.textAlign = align;
     ctx.textBaseline = baseline;
-    ctx.fillText(String(p.text), c.x, c.y);
+    const ang = Number(p.textAngle) || 0;
+    if (ang) {
+      ctx.save();
+      ctx.translate(c.x, c.y);
+      ctx.rotate((ang * Math.PI) / 180);
+      ctx.fillText(String(p.text), 0, 0);
+      ctx.restore();
+    } else {
+      ctx.fillText(String(p.text), c.x, c.y);
+    }
   }
 }
 
@@ -1193,7 +1210,8 @@ function paintSelectBand() {
 }
 
 /**
- * 非 Power 管脚若未接到导线/其他管脚，在热点画 5×5 未连接框。
+ * 未接导线的管脚在热点画 5×5 框。
+ * 元件的 Power 管脚不画；电源/离页/端口符号的管脚即使是 Power 也画。
  * @param {any} page
  */
 function paintNoConnectMarkers(page) {
@@ -1212,7 +1230,7 @@ function paintNoConnectMarkers(page) {
     for (let i = 0; i < pins.length; i++) {
       const pin = pins[i];
       if (!pin || pin.x == null || pin.y == null) continue;
-      if (isPowerPinType(pin.type)) continue;
+      if (!isPlacedSymbol(g) && isPowerPinType(pin.type)) continue;
       if (connected.has(g.id + ":" + i)) continue;
       const s = worldToScreen(pin.x, pin.y);
       ctx.strokeRect(s.x - half, s.y - half, half * 2, half * 2);

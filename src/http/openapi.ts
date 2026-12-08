@@ -87,8 +87,8 @@ function buildOpenApi(opts) {
         "Sch 页面：`GET|POST /api/sch/pages` 列举/新建；`POST /api/sch/page/rename` 改名；`DELETE /api/sch/pages` 或 `POST /api/sch/page/delete` 删除（SSE `scene.reload`）。\n" +
         "Sch 放置导线：`POST /api/sch/wire`（mil，Y 向下，正交；对齐 yuanlitu PlaceWire）。\n" +
         "Sch 删除导线：`DELETE /api/sch/wire` 或 `POST /api/sch/wire/delete`（按 id/ids 或端点；SSE `scene.reload`）。\n" +
-        "Sch 放置/删除元件：`POST /api/sch/part`（`.HQSchLib` / `.kicad_sym` / design cache）；`DELETE /api/sch/part`（SSE）。\n" +
-        "Sch 放置/删除连接符号：`GET|POST /api/sch/symbol`（电源/地/离页符/端口；cache 或 `.HQSchLib`）；`DELETE /api/sch/symbol`（SSE）。\n" +
+        "Sch 放置/删除元件：`POST /api/sch/part`（`.HQSchLib` / `.kicad_sym` / design cache）；`DELETE /api/sch/part`（SSE）。`POST /api/sch/part/rotate` 旋转（`rot` 0–3 或 `delta`）。\n" +
+        "Sch 放置/删除连接符号：`GET|POST /api/sch/symbol`（电源/地/离页符/端口；cache 或 `.HQSchLib`）；`DELETE /api/sch/symbol`（SSE）。`POST /api/sch/symbol/rotate` 按实例 id 旋转。\n" +
         "Sch 新建/删除层次块：`GET|POST /api/sch/block`（drawn；`ref` + `cview`）；`DELETE /api/sch/block`（SSE）。\n" +
         "Sch 新建库/元件/符号：`POST /api/sch/lib`、`/api/sch/lib/part`、`/api/sch/lib/symbol`（对齐 yuanlitu onNewPart/onNewSymbol）。\n" +
         "Sch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\n" +
@@ -1481,6 +1481,61 @@ function buildOpenApi(opts) {
           },
         },
       },
+      "/api/sch/part/rotate": {
+        post: {
+          tags: ["sch"],
+          summary: "旋转元件",
+          description:
+            "`rot` 为绝对档位 0–3（0°/90°/180°/270°）。省略 `rot` 时按 `delta` 转动，默认 +1。" +
+            "用 `schematic`、`page` 和实例 `id` 定位（多张原理图同名页时必须带 `schematic`）。" +
+            "同步烘焙 `portinst` 的 hot/start。SSE `sch.part.rotate`。亦支持 `/api/session/{id}/part/rotate`。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session", "schematic", "id"],
+                  properties: {
+                    session: { type: "string" },
+                    schematic: { type: "string" },
+                    page: { type: "string" },
+                    id: { type: "integer", description: "元件实例 id" },
+                    rot: { type: "integer", description: "绝对档位 0–3" },
+                    delta: { type: "integer", description: "相对档位，默认 1", default: 1 },
+                  },
+                },
+                examples: {
+                  quarter: {
+                    summary: "按原理图和 id 转 90°",
+                    value: {
+                      session: "SID",
+                      schematic: "SCHEMATIC1",
+                      page: "PAGE1",
+                      id: 12,
+                    },
+                  },
+                  absolute: {
+                    summary: "转到 180°",
+                    value: {
+                      session: "SID",
+                      schematic: "SCHEMATIC1",
+                      page: "PAGE1",
+                      id: 12,
+                      rot: 2,
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已旋转；返回 parts[]" },
+            "400": { description: "缺少 id" },
+            "404": { description: "元件不存在" },
+          },
+        },
+      },
       "/api/sch/symbol": {
         get: {
           tags: ["sch"],
@@ -1618,6 +1673,44 @@ function buildOpenApi(opts) {
           responses: {
             "200": { description: "已删除" },
             "400": { description: "参数无效" },
+            "404": { description: "符号不存在" },
+          },
+        },
+      },
+      "/api/sch/symbol/rotate": {
+        post: {
+          tags: ["sch"],
+          summary: "旋转连接符号",
+          description:
+            "按放置返回的实例 `id` 旋转。同页可以有多个相同 `symbol`/`net`，不能靠这两者定位。" +
+            "`rot` 为绝对档位 0–3。省略 `rot` 时按 `delta` 转动，默认 +1。" +
+            "Name 属性的页坐标绕放置点转动。SSE `sch.symbol.rotate`。亦支持 `/api/session/{id}/symbol/rotate`。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session", "id"],
+                  properties: {
+                    session: { type: "string" },
+                    id: { type: "integer", description: "放置返回的实例 id" },
+                    rot: { type: "integer", description: "绝对档位 0–3" },
+                    delta: { type: "integer", description: "相对档位，默认 1", default: 1 },
+                  },
+                },
+                examples: {
+                  quarter: {
+                    summary: "按实例 id 转 90°",
+                    value: { session: "SID", id: 1776321754 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已旋转；返回 symbols[]" },
+            "400": { description: "缺少实例 id" },
             "404": { description: "符号不存在" },
           },
         },
