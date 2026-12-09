@@ -11,6 +11,7 @@ data:
   selectedPinIndex: -1
   compPropRows: []
   compPinRows: []
+  showCompPins: false
   # sections
   filterExpanded: true
   generalExpanded: true
@@ -44,20 +45,21 @@ data:
   filterTextLabel: "文本"
   filterBusLabel: "总线"
   filterSheetLabel: "图纸"
+  # 打开时「全选」为真，二级项需同步勾选显示（与 toggleFilter(filterAll) 一致）。
   filterAll: true
-  filterWire: false
-  filterNetLabel: false
-  filterBusEntry: false
-  filterPin: false
-  filterNoConnect: false
-  filterComponent: false
-  filterPower: false
-  filterOffsheet: false
-  filterTitleBlock: false
-  filterGraphic: false
-  filterText: false
-  filterBus: false
-  filterSheet: false
+  filterWire: true
+  filterNetLabel: true
+  filterBusEntry: true
+  filterPin: true
+  filterNoConnect: true
+  filterComponent: true
+  filterPower: true
+  filterOffsheet: true
+  filterTitleBlock: true
+  filterGraphic: true
+  filterText: true
+  filterBus: true
+  filterSheet: true
   # general
   nameLabel: "名称"
   pageNoLabel: "页码"
@@ -70,16 +72,11 @@ data:
   styleDot: "点"
   styleLine: "线"
   styleNone: "无"
-  electricalSnapLabel: "电气网格捕捉"
   graphicSnapLabel: "图形/文本网格捕捉"
   gridStyle: "line"
   gridStyleDot: false
   gridStyleLine: true
   gridStyleNone: false
-  electricalSnap: "1/1"
-  electricalSnap11: true
-  electricalSnap12: false
-  electricalSnap110: false
   graphicSnap: "1/1"
   graphicSnap11: true
   graphicSnap12: false
@@ -145,7 +142,6 @@ data:
       styleDot: "点"
       styleLine: "线"
       styleNone: "无"
-      electricalSnapLabel: "电气网格捕捉"
       graphicSnapLabel: "图形/文本网格捕捉"
       horizontalLabel: "水平"
       verticalLabel: "垂直"
@@ -186,7 +182,6 @@ data:
       styleDot: "Dot"
       styleLine: "Line"
       styleNone: "None"
-      electricalSnapLabel: "Electrical Snap"
       graphicSnapLabel: "Graphic/Text Snap"
       horizontalLabel: "Horizontal"
       verticalLabel: "Vertical"
