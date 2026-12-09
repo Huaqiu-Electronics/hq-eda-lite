@@ -1,8 +1,8 @@
 /** Allegro silk / assembly / dimension / keepout graphics.
 
  * 17.x TOP_OVERLAY (sample 02): PACKAGE F4 courtyards + F7 polarity marks.
- * Native16 / general (sample 03): AllegroGfxScan collectGfxPaths — PACKAGE/BOARD
- * silk + assembly + place_bound + BOARD dimension; first@+32 for 16.x.
+ * Native16 / general (sample 03): AllegroGfxScan collectGfxPaths — PACKAGE/BOARD/REFDES
+ * silk + assembly + place_bound + BOARD dimension; LINE 整圆先 +32 内嵌，再 first→ARC。
  */
 
 import { i32, readArcTriple, u32 } from "./buf.js";
@@ -23,6 +23,8 @@ const kTypeShape = 0x28;
 const kClassBoard = 0x01;
 // DRAWING(0x04)/NCDRILL(0x07) 整类灌进 FAB 会净增 XOR（笔宽/子集不对）；暂不接入。
 const kClassPackage = 0x09;
+/** REF DES 类：位号字在 textScan；几何院子（如 D5 10×6）挂 LINE，须单独收。 */
+const kClassRefdes = 0x0d;
 const kClassPkgKeep = 0x0b;
 const kClassRteKeep = 0x0f;
 const kClassViaKeep = 0x13;
@@ -36,6 +38,9 @@ const kSubPkgAssyT = 0xfa;
 const kSubPkgAssyB = 0xfb;
 const kSubPkgBoundT = 0xfc;
 const kSubPkgBoundB = 0xfd;
+/** REF DES 丝印子类（与 textScan 一致：fb→SST，fa→SSB）。≠ PACKAGE 同号子类语义。 */
+const kSubRefdesSilkT = 0xfb;
+const kSubRefdesSilkB = 0xfa;
 const kSubPkgBody = 0xed;
 const kSubPkgAssyAlt = 0xee;
 const kSubPkgExtra = 0xef;
@@ -383,6 +388,30 @@ function classify(
       };
     }
   }
+  // REF DES 丝印 LINE 院子（样板 03：D5 底面 10.01×6.22，金标 SSB ~4.5 mm²）。
+  // 只收 LINE；定义侧本地框由实例父副本覆盖，collect 侧仅放行 instKeys。
+  if (layerClass === kClassRefdes) {
+    if (figType !== kTypeLine) return null;
+    if (subclass === kSubRefdesSilkT) {
+      return {
+        use: "silk",
+        onBottom: false,
+        widthMaxMm: kSilkWidthMaxMm,
+        checkOwner: true,
+        boardGate: true,
+      };
+    }
+    if (subclass === kSubRefdesSilkB) {
+      return {
+        use: "silk",
+        onBottom: true,
+        widthMaxMm: kSilkWidthMaxMm,
+        checkOwner: true,
+        boardGate: true,
+      };
+    }
+    return null;
+  }
   if (layerClass === kClassBoard) {
     if (subclass === kSubSilkTop || subclass === kSubAutoTop) {
       // Native16 样板 03：BOARD F0 的 17×8 大框在 SSB（底），与 17.x F0=顶 相反。
@@ -558,6 +587,14 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
   const defKeys = board.fpDefKeys ?? new Set<number>();
   const preferOff = board.segLayout16 ? kShapeFirst16 : kShapeFirst17;
   const byKey = indexGfxSegs(data, board.segLayout16);
+  // LINE 整圆有时不在 +32 内嵌，而挂在 first 指向的 ARC（样板 03 TP3041 Ø1.6）。
+  const arcOffByKey = new Map<number, number>();
+  for (let i = 0; i + 64 <= data.length; i++) {
+    if (data[i] !== 0x01 || data[i + 1] !== 0) continue;
+    const key = u32(data, i + 4);
+    if (!key || arcOffByKey.has(key)) continue;
+    if (readFullCircle(data, i)) arcOffByKey.set(key, i);
+  }
   const out: AllegroGfx[] = [];
   let widthReject = 0;
   let ownerReject = 0;
@@ -632,18 +669,36 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
               continue;
             }
           }
+        } else if (layerClass === kClassRefdes) {
+          // 实例父已是板坐标（D5 0xfa）；定义父 0xfb 再投射会与实例副本叠画。
+          if (!instKeys.has(parent)) {
+            ownerReject++;
+            continue;
+          }
+          hosts = null;
         }
       }
       const arcAt = figType === kTypeLine ? i + 32 : i + 68;
       const firstNow = resolveFirst(data, i, key, byKey, firstPrefer);
       const pathNow = firstNow ? walkPath(firstNow, key, byKey) : null;
       // 阻焊/钢网仍走段链；整圆读取只给丝印/装配/放置（避免 F4 假圆抬 SMT）。
-      const circ =
+      let circ =
         !pathNow &&
         kind.use !== "soldermask" &&
         kind.use !== "pastemask"
           ? readFullCircle(data, arcAt)
           : null;
+      if (
+        !circ &&
+        !pathNow &&
+        figType === kTypeLine &&
+        kind.use !== "soldermask" &&
+        kind.use !== "pastemask"
+      ) {
+        const firstKey = u32(data, i + kLineFirstOff);
+        const arcOff = firstKey ? arcOffByKey.get(firstKey) : undefined;
+        if (arcOff !== undefined) circ = readFullCircle(data, arcOff);
+      }
       if (circ) {
         const cx = board.units.rawToMm(circ.cx);
         const cy = board.units.rawToMm(circ.cy);

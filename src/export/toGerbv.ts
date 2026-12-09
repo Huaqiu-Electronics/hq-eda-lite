@@ -1620,6 +1620,50 @@ function projectToGerbvLayers(
     offset.Execute(out, deltaNm);
     return out.filter((p) => p.length >= 3);
   };
+  const clipper2SquareDeflate = (src: NmPt[][], deltaNm: number): NmPt[][] => {
+    if (!src.length || deltaNm === 0) return src;
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const C2 = require("clipper2-ts") as {
+      inflatePaths: (
+        paths: { x: number; y: number }[][],
+        delta: number,
+        joinType: number,
+        endType: number,
+        miterLimit?: number,
+        arcTolerance?: number,
+      ) => { x: number; y: number }[][];
+      simplifyPaths: (
+        paths: { x: number; y: number }[][],
+        epsilon: number,
+        isClosed?: boolean,
+      ) => { x: number; y: number }[][];
+      JoinType: { Square: number };
+      EndType: { Polygon: number };
+    };
+    const ad = Math.abs(deltaNm);
+    const rel = Math.min(1, 5000 / Math.max(1, ad));
+    let arcInc = ((180 / Math.PI) * Math.acos(1 - rel)) * 2;
+    arcInc = Math.min(360 / 8, arcInc);
+    let seg = Math.floor(360 / Math.max(1e-9, arcInc) + 0.5);
+    seg = Math.max(8, Math.ceil(Math.max(seg, 2) / 8) * 8);
+    const arcTol = Math.max(1, ad * (1 - Math.cos(Math.PI / seg)));
+    const paths = src.map((ring) => ring.map((pt) => ({ x: pt.X, y: pt.Y })));
+    let out = C2.inflatePaths(
+      paths,
+      deltaNm,
+      C2.JoinType.Square,
+      C2.EndType.Polygon,
+      2,
+      arcTol,
+    );
+    // 对齐 SHAPE_POLY_SET::inflate2(aSimplify=false) 默认不 Simplify；
+    // 试 epsilon=arcTol 贴近金标 Dense 顶点（001 R mean n≈54）。
+    out = C2.simplifyPaths(out, arcTol, true);
+    return out
+      .map((ring) => ring.map((pt) => ({ X: Math.round(pt.x), Y: Math.round(pt.y) })))
+      .filter((p) => p.length >= 3);
+  };
+
   const mergeMaskOpenings = (paths: NmPt[][], minNm: number): NmPt[][] => {
     const exact = paths;
     let merged = clipperUnion(exact);

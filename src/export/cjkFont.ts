@@ -134,18 +134,23 @@ const FAMILY_FILES: Record<string, string[]> = {
     "C:/Windows/Fonts/cour.ttf",
   ],
   inconsolata: [
+    // dist: src/export → ../../assets/fonts；亦兼容误放的 ../assets/fonts
+    path.join(__dirname, "../../assets/fonts/Inconsolata-Regular.ttf"),
     path.join(__dirname, "../assets/fonts/Inconsolata-Regular.ttf"),
     path.join(process.env.HOME || "", "Library/Fonts/Inconsolata-Regular.ttf"),
   ],
   "inconsolata bold": [
+    path.join(__dirname, "../../assets/fonts/Inconsolata-Bold.ttf"),
     path.join(__dirname, "../assets/fonts/Inconsolata-Bold.ttf"),
     path.join(process.env.HOME || "", "Library/Fonts/Inconsolata Condensed Bold.ttf"),
   ],
   "inconsolata condensed bold": [
+    path.join(__dirname, "../../assets/fonts/Inconsolata-Bold.ttf"),
     path.join(__dirname, "../assets/fonts/Inconsolata-Bold.ttf"),
     path.join(process.env.HOME || "", "Library/Fonts/Inconsolata Condensed Bold.ttf"),
   ],
   "inconsolata condensed extrabold": [
+    path.join(__dirname, "../../assets/fonts/Inconsolata-ExtraBold.ttf"),
     path.join(__dirname, "../assets/fonts/Inconsolata-ExtraBold.ttf"),
     path.join(process.env.HOME || "", "Library/Fonts/Inconsolata Condensed ExtraBold.ttf"),
   ],
@@ -158,10 +163,13 @@ function familySearchDirs(): string[] {
     const v = process.env[key];
     if (v) fromEnv.push(v);
   }
-  // dist/export → ../assets/fonts；tsx 跑 src/export → ../../assets/fonts
+  // dist/src/export → ../../assets/fonts；tsx src/export → ../../assets/fonts；
+  // 另扫 ../assets/fonts 与仓库根 fonts/（OpenSans 等）。
   const bundled = [
-    path.join(__dirname, "../assets/fonts"),
     path.join(__dirname, "../../assets/fonts"),
+    path.join(__dirname, "../assets/fonts"),
+    path.join(__dirname, "../../fonts"),
+    path.join(__dirname, "../../../fonts"),
   ];
   return [
     ...fromEnv,

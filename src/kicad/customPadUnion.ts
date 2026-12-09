@@ -233,8 +233,9 @@ function hollowRectMulti(
 /**
  * 圆折线边数：矢高 ≤ maxErr（对齐 KiCad maxError≈0.005 / FREE_POLY_ARC_MAX_ERR）。
  * 固定 64 段在 jumper 双圆并集后仍 ~43 点（059 Mask L≠V）；金标约 20 点。
+ * 亦用于 `toGerbv` min_width 阻焊开窗采样（PlotSolderMaskLayer / maxError）。
  */
-function circleSegmentsForRadius(
+export function circleSegmentsForRadius(
   r: number,
   maxErr = FREE_POLY_ARC_MAX_ERR_MM,
 ): number {
@@ -579,7 +580,7 @@ function meanEdgeLenMm(ring: Pt2[]): number {
 }
 
 /** Douglas-Peucker 降点（平面 mm）；依赖 @turf/turf 时 dist 独立打包易丢模块。 */
-function simplifyRingPts(ring: Pt2[], toleranceMm: number): Pt2[] {
+export function simplifyRingPts(ring: Pt2[], toleranceMm: number): Pt2[] {
   if (ring.length < 8 || !(toleranceMm > 0)) return ring;
   const tol2 = toleranceMm * toleranceMm;
   const keep = new Array<boolean>(ring.length).fill(false);

@@ -1,0 +1,4 @@
+# Same as ../requirements.txt — install from either path.
+# HqpcbLiteClient + hqpcbx_validate: stdlib only.
+
+# requests>=2.31.0

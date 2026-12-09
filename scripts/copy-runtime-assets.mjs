@@ -6,6 +6,7 @@
  * Windows: dist\hqpcb-lite.cmd
  *
  * 不拷贝 samples/。字典脚本 HQPCBLite_Table_Initialization.sql 拷入 dist/orm/generated/。
+ * 另拷：skills/、client/（含 requirements.txt）、assets/、fonts/。
  * 瘦身：不跑完整 npm install；按需从 lite/node_modules 拷贝并裁剪。
  *   @turf/turf → 仅 turf.min.js（不展开其百余子包）；跳过冗余 jsts 源码包
  *   去掉 *.map / *.d.ts；occt wasm 默认 gzip
@@ -431,6 +432,20 @@ function pcbviewFilter(p) {
 }
 
 /**
+ * Python client：去掉缓存。
+ * @param {string} p
+ * @returns {boolean}
+ */
+function clientPythonFilter(p) {
+  const parts = p.split(path.sep);
+  if (parts.includes("__pycache__")) return false;
+  if (path.basename(p).endsWith(".pyc") || path.basename(p).endsWith(".pyo")) {
+    return false;
+  }
+  return true;
+}
+
+/**
  * ConstraintsDemo 体积大且非运行必需；LeftPanelDemo 是层显示 dock，boot 会加载 sample.leftpanel.demo。
  * Qt 原生 .qml / hqpcb_qml_dialog / qml/ 不进 dist（Web 只用 .hqml，与 singleHtml PLUGIN_SKIP_DIRS 对齐）。
  * @param {string} p
@@ -546,6 +561,8 @@ function main() {
     { name: "pcbview", required: false, filter: pcbviewFilter },
     { name: "schview", required: false },
     { name: "plugins", required: false, filter: pluginsFilter },
+    // AI Agent skills（源码 lite/skills → dist/skills）
+    { name: "skills", required: false },
   ];
 
   for (const job of jobs) {
@@ -601,6 +618,30 @@ function main() {
       (p) => !p.endsWith(".d.ts") && !p.endsWith(".d.cts") && !p.endsWith(".map")
     );
     console.log("  ok src/kicadToVenus/vendor -> dist/src/kicadToVenus/vendor");
+  }
+
+  // Python REST client + hqpcbx 验证器 + Pip requirements（skills / Agent 从 dist 单独运行）
+  const clientSrc = path.join(LITE_ROOT, "client");
+  const clientDst = path.join(DIST, "client");
+  if (fs.existsSync(clientSrc)) {
+    fs.rmSync(clientDst, { recursive: true, force: true });
+    copyDir(clientSrc, clientDst, clientPythonFilter);
+    console.log("  ok client/ -> dist/client/ (python + requirements.txt)");
+  } else {
+    console.log("  skip (missing): client/");
+  }
+
+  // 捆绑字体：Gerber/PNG 文本（Inconsolata 等）+ OpenSans
+  for (const name of ["assets", "fonts"]) {
+    const src = path.join(LITE_ROOT, name);
+    const dst = path.join(DIST, name);
+    if (!fs.existsSync(src)) {
+      console.log("  skip (missing): " + name);
+      continue;
+    }
+    fs.rmSync(dst, { recursive: true, force: true });
+    copyDir(src, dst);
+    console.log("  ok " + name + " -> dist/" + name);
   }
 
   const openapi = path.join(LITE_ROOT, "openapi.json");
@@ -662,9 +703,14 @@ function main() {
     occt: occtOn,
     occtWasm: occtOn ? "occt-import-js.wasm.gz" : null,
     turf: "turf.min.js",
+    client: fs.existsSync(path.join(DIST, "client", "python")),
+    skills: fs.existsSync(path.join(DIST, "skills")),
+    assets: fs.existsSync(path.join(DIST, "assets")),
+    fonts: fs.existsSync(path.join(DIST, "fonts")),
     run: {
       unix: "cd dist && node bin/hqpcb-lite.js",
       windows: "cd dist && node .\\bin\\hqpcb-lite.js   (or hqpcb-lite.cmd)",
+      python: "PYTHONPATH=client/python python3 -c 'from hqpcb_lite import HqpcbLiteClient'",
     },
   };
   fs.writeFileSync(

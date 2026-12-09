@@ -189,6 +189,42 @@ function circlePoly(
   return ellipticArcPoints(cx, cy, radius, radius, 0, 360, n);
 }
 
+/**
+ * PlotSolderMaskLayer 圆开窗：对齐 `TransformCircleToPolygon` +
+ * `DISABLE_ARC_RADIUS_CORRECTION`（不外扩半径）。
+ * maxError 取 maxError=0.005mm（ARC_HIGH_DEF）。
+ * 段数上取 8 的倍数；起笔角 = δ/2（板级 Y 翻转到 Gerber 后即数学 CCW）。
+ * @param rDbu 半径（DBU=nm）
+ * @param maxErrDbu 默认 ARC_HIGH_DEF = 0.005mm
+ */
+function kicadMaskCirclePoly(
+  cx: number,
+  cy: number,
+  rDbu: number,
+  maxErrDbu = 5000,
+): Polyline {
+  const r = Math.max(1, Math.abs(rDbu));
+  const err = Math.max(1, Math.abs(maxErrDbu));
+  const rel = Math.min(1, err / r);
+  let arcInc = ((180 / Math.PI) * Math.acos(1 - rel)) * 2;
+  arcInc = Math.min(360 / 8, arcInc);
+  // KiROUND：half away from zero（勿用银行家舍入）
+  let n = Math.floor(360 / Math.max(1e-9, arcInc) + 0.5);
+  n = Math.max(8, Math.ceil(Math.max(n, 2) / 8) * 8);
+  const delta = 360 / n;
+  const start = delta / 2;
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const a = ((start + delta * i) * Math.PI) / 180;
+    xs.push(cx + r * Math.cos(a));
+    ys.push(cy + r * Math.sin(a));
+  }
+  xs.push(xs[0]!);
+  ys.push(ys[0]!);
+  return { xs, ys };
+}
+
 /** 轴对齐矩形（闭合） */
 function rectPoly(ox: number, oy: number, w: number, h: number): Polyline {
   return {
@@ -402,6 +438,7 @@ export {
   bezier2Points,
   bezier3Points,
   circlePoly,
+  kicadMaskCirclePoly,
   rectPoly,
   roundRectPoly,
   regularPolygon,

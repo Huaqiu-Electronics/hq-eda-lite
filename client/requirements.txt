@@ -1,0 +1,11 @@
+# hqpcb-lite Python client (client/python/hqpcb_lite)
+# Runtime uses stdlib only (urllib). No third-party packages required.
+#
+# Install (optional / future extras):
+#   pip install -r client/requirements.txt
+#   PYTHONPATH=client/python  # or dist/client/python after build
+#
+# Keep this file even when empty so packaging and Agents have a stable Pip entry.
+
+# --- optional (not used by HqpcbLiteClient today) ---
+# requests>=2.31.0

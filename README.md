@@ -14,8 +14,11 @@ lite/
   samples/music.HQSch            # 原理图样例 Music（version-4 明文 sexpr）
   schview/                       # HQSch Canvas 预览；build 拷入 dist/
   plugins/                       # sync 副本；build 拷入 dist/；monorepo 优先读 Plugins/Buildins
+  skills/                        # AI Agent skills（分册：服务/hqpcbx/会话查看器/PCB·Sch API/导出/Python）；build → dist/skills/
   openapi.json                   # OpenAPI 快照（sync 生成）
-  client/python/hqpcb_lite/      # Python REST client（sync 由 OpenAPI 生成）
+  client/                        # Python：requirements.txt + python/hqpcb_lite；build → dist/client/
+  assets/fonts/                  # 捆绑 TTF（Inconsolata 等）；build → dist/assets/
+  fonts/                         # OpenSans 等；build → dist/fonts/
   scripts/sync.sh|.cmd           # 同步插件 + pcbview + Python client
   scripts/copy-runtime-assets.mjs  # build 末步：装入 dist，并拷贝字典脚本
   orm/                           # TypeScript ORM
@@ -109,7 +112,7 @@ npm run lite -- --board samples/04_all_basics.hqpcbx --open-browser
 
 `npm run lite` 和 `npm run dev` 使用同一入口，都不会自动打开浏览器。`--open-browser` 有 `--board` 时打开该会话的 `viewUrl`，否则打开 `/swagger`。
 
-`npm run build` 编译 TypeScript 后执行 `scripts/copy-runtime-assets.mjs`。该脚本把运行资源装进 **`dist/`**（精简 `node_modules`；含 occt WASM；不含 samples），并把 `orm/generated/HQPCBLite_Table_Initialization.sql` 拷到 `dist/orm/generated/`。源脚本缺失时构建失败。完成后 `dist/` 可单独拷走运行：
+`npm run build` 编译 TypeScript 后执行 `scripts/copy-runtime-assets.mjs`。该脚本把运行资源装进 **`dist/`**（精简 `node_modules`；含 occt WASM、`skills/`、`client/`（含 Pip `requirements.txt`）、`assets/`、`fonts/`；不含 samples），并把 `orm/generated/HQPCBLite_Table_Initialization.sql` 拷到 `dist/orm/generated/`。源脚本缺失时构建失败。完成后 `dist/` 可单独拷走运行：
 
 ```bash
 cd dist

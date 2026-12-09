@@ -311,7 +311,12 @@ function shapeOffsets(data: Buffer, keys: Set<number>): Map<number, number> {
   const found = new Map<number, number>();
   const repeated = new Set<number>();
   for (let offset = 0; offset + kShapeSize <= data.length; offset++) {
-    if (data[offset] !== 0x28 || data[offset + 1] !== 0) continue;
+    // byte1=0：常规铜 FIG_SHAPE；byte1=2：钢网/阻焊等工艺层（与 padFig17 一致）。
+    // 仅收 padstack 显式 figKey，故放宽不会误收段载荷里的 0x28。
+    // 样板 03 U554 PM_T（5.54×3.43）为 byte1=2；拒之则走铜×0.85 合成膏，PMT ≈6.9。
+    if (data[offset] !== 0x28 || (data[offset + 1] !== 0 && data[offset + 1] !== 2)) {
+      continue;
+    }
     const key = u32(data, offset + 4);
     if (!keys.has(key)) continue;
     if (found.has(key)) {
