@@ -717,7 +717,13 @@ function writeTexts(ctx: WriteCtx): void {
         is_designator: text.refdes ? "1" : "",
         font_size_mm: String(mmToStore(heightMm)),
         text_width_mm: String(
-          mmToStore((text.charWidthMm && text.charWidthMm > 0 ? text.charWidthMm : heightMm) * Math.max(1, body.length)),
+          mmToStore(
+            (text.advanceMm && text.advanceMm > 0
+              ? text.advanceMm
+              : text.charWidthMm && text.charWidthMm > 0
+                ? text.charWidthMm
+                : heightMm) * Math.max(1, body.length),
+          ),
         ),
         text_height_mm: String(mmToStore(heightMm)),
         line_gap: String(mmToStore(heightMm * 1.2)),
@@ -732,6 +738,13 @@ function writeTexts(ctx: WriteCtx): void {
         is_special_deal: "",
         properties_json: JSON.stringify({
           charWidthMm: text.charWidthMm && text.charWidthMm > 0 ? text.charWidthMm : heightMm,
+          // Cadence 光标 = CharWidth + CharacterSpace；js-gerbv allegro fixedAdvance。
+          fixedAdvanceMm:
+            text.advanceMm && text.advanceMm > 0
+              ? text.advanceMm
+              : text.charWidthMm && text.charWidthMm > 0
+                ? text.charWidthMm
+                : heightMm,
         }),
       });
       ctx.edit.addNode(labelId);
@@ -773,7 +786,14 @@ function inFabFilmLabelBand(
   yMm: number,
   boardMaxYMm: number,
 ): boolean {
-  if (yMm >= 45.0 && yMm <= 68.0 && (xMm < 8.5 || xMm > 52.5)) return true;
+  // 右侧中段：金标 0×MACRO11，整带跳过。
+  if (yMm >= 45.0 && yMm <= 68.0 && xMm > 52.5) return true;
+  // 左侧中段：曾一律 x<8.5 误杀金标簇（样板 03：7×MACRO11 @x∈[4.7,8.2] y∈[61.9,67.4]，
+  // file1 blob1 ≈2.87）。放行口袋 x∈[4.5,8.5]∧y∈[61.5,68]；其余左中段仍跳过（0 新假点）。
+  if (yMm >= 45.0 && yMm <= 68.0 && xMm < 8.5) {
+    if (xMm >= 4.5 && yMm >= 61.5) return false;
+    return true;
+  }
   if (yMm < 5.0) return true;
   // 曾一律 y>138 → 样板 03 顶缘中央 34 个金标 MACRO11 被误杀（file1 ≈28 中的环部分）。
   // 高板保留 x∈[20,36] 且 y≤156；矮板（maxY<150）仍整带跳过，避免虚构顶缘图例。

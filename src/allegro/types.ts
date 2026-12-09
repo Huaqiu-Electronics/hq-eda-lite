@@ -160,8 +160,13 @@ export interface AllegroText {
   xMm: number;
   yMm: number;
   heightMm: number;
-  /** 字块宽度（mm/字）。缺省等于 heightMm。 */
+  /** FontDef CharWidth → ansifont 字形 X 缩放（mm）。缺省等于 heightMm。 */
   charWidthMm?: number;
+  /**
+   * 光标进给（mm/字）= CharWidth + CharacterSpace（KiCad FontDef_X08）。
+   * 缺省等于 charWidthMm（无字距时）。
+   */
+  advanceMm?: number;
   /** Photoplot 线宽（mm）。 */
   strokeMm?: number;
   align?: "left" | "center" | "right";

@@ -611,7 +611,7 @@ export {
   bezier3Points,
   circlePoly,
   kicadMaskCirclePoly,
-  kicadMaskOvalPoly,
+  // kicadMaskOvalPoly：已在上方 export function，勿重复
   kicadMaskRoundRectPoly,
   KICAD_MASK_MAX_ERROR_DBU,
   rectPoly,

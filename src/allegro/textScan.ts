@@ -18,6 +18,8 @@ const kClassDrawing = 0x04;
 const kClassDrillLeg = 0x07;
 /** REFDES class。subclass 以样板 03 金标胶片对坐标：fb/fa=丝印顶/底，fd/fc=装配顶/底。 */
 const kClassRefdes = 0x0d;
+/** PACKAGE_GEOMETRY：同 subclass 上可有板级水印（样板 03「PRELIMINARY」@0xfd）。 */
+const kClassPackage = 0x09;
 const kSubSilkTop = 0xf0;
 const kSubSilkBot = 0xf1;
 const kSubAutoTop = 0xf3;
@@ -37,14 +39,9 @@ const kTypeDefTable = 0x36;
 const kDefFont = 0x08;
 /**
  * 缺省字块（无 0x36/0x08 表或索引越界时）。
- * 字块 1 FontDef=25×30×5；ansifont stick 导出字宽须 ×kStickWidthFudge→28 才贴金标。
+ * 字块 1 FontDef=25×30、CharacterSpace=4、Stroke=5（进给 29 mil）。
  */
-const kFallbackBlock = { w: 28, h: 30, pw: 5 };
-/**
- * ansifont stick 字宽相对 FontDef CharWidth 的倍率。
- * 样板 03：块1 表 25 mil、金标中心线进给 ≈26、先前硬编码 28；28/25 使块58 等比例贴金标。
- */
-const kStickWidthFudge = 28 / 25;
+const kFallbackBlock = { w: 25, h: 30, space: 4, pw: 5 };
 /** Native16 FontDef 项长 32；17.2+ 为 64（含 m_Ys）。 */
 const kFontItemSize16 = 32;
 const kFontItemSize17 = 64;
@@ -198,12 +195,14 @@ function refdesUse(
   return null;
 }
 
-/** 字块尺寸（mm）。 */
-type FontBlock = { wMm: number; hMm: number; pwMm: number };
+/** 字块尺寸（mm）。spaceMm = FontDef CharacterSpace（字距）。 */
+type FontBlock = { wMm: number; hMm: number; pwMm: number; spaceMm: number };
 
 /**
- * 读 0x36/0x08 FontDef 表（1-based text block → 字宽/字高/笔宽，与坐标同 raw 单位）。
- * Native16：defItems=28、项长 32；字段 A/B、CharHeight@+8、CharWidth@+12、StrokeWidth@+28。
+ * 读 0x36/0x08 FontDef 表（1-based text block → 字宽/字高/字距/笔宽，与坐标同 raw 单位）。
+ * Native16：defItems=28、项长 32；KiCad FontDef_X08：CharHeight@+8、CharWidth@+12、
+ * CharacterSpace@+16、LineSpace@+20、StrokeWidth@+28。
+ * 光标进给 = CharWidth + CharacterSpace（样板 03 块1=25+4=29 mil；块45=38.75+12.92≈字高）。
  */
 function readFontBlocks(data: Buffer, units: AllegroUnits, magic: number): Map<number, FontBlock> {
   const family = magic & kMagicMask;
@@ -221,13 +220,15 @@ function readFontBlocks(data: Buffer, units: AllegroUnits, magic: number): Map<n
       const at = i + itemsOff + itemSize * (idx - 1);
       const hRaw = i32(data, at + 8);
       const wRaw = i32(data, at + 12);
+      const spaceRaw = i32(data, at + 16);
       let pwRaw = i32(data, at + 28);
       if (!(hRaw > 0) || !(wRaw > 0)) continue;
       // 部分字块 StrokeWidth=0（样板 03 块 45）；金标 TP3041 笔宽 6 mil≈0.116×字高。
       if (!(pwRaw > 0)) pwRaw = Math.max(1, Math.round(hRaw * 0.116));
       out.set(idx, {
         hMm: units.rawToMm(hRaw),
-        wMm: units.rawToMm(wRaw) * kStickWidthFudge,
+        wMm: units.rawToMm(wRaw),
+        spaceMm: spaceRaw > 0 ? units.rawToMm(spaceRaw) : 0,
         pwMm: units.rawToMm(pwRaw),
       });
     }
@@ -243,6 +244,7 @@ function refdesMetrics(
 ): {
   heightMm: number;
   charWidthMm: number;
+  advanceMm: number;
   strokeMm: number;
   align: "left" | "center" | "right";
   mirror: boolean;
@@ -252,6 +254,7 @@ function refdesMetrics(
   const fallback: FontBlock = {
     wMm: kFallbackBlock.w * 0.0254,
     hMm: kFallbackBlock.h * 0.0254,
+    spaceMm: kFallbackBlock.space * 0.0254,
     pwMm: kFallbackBlock.pw * 0.0254,
   };
   const blk = fonts.get(blockId) || fonts.get(1) || fallback;
@@ -260,6 +263,7 @@ function refdesMetrics(
   return {
     heightMm: blk.hMm,
     charWidthMm: blk.wMm,
+    advanceMm: blk.wMm + (blk.spaceMm > 0 ? blk.spaceMm : 0),
     strokeMm: blk.pwMm,
     align,
     mirror: data[wrapAt + 23] !== 0,
@@ -268,7 +272,11 @@ function refdesMetrics(
   };
 }
 
-/** 从 0x30 REFDES class 读真实坐标（勿用元件原点代替）。 */
+/**
+ * 从 0x30 REFDES（+PACKAGE 长字水印）读真实坐标（勿用元件原点代替）。
+ * PACKAGE `0x09` 同 fa/fb/fc/fd 子类：样板 03 仅收长度≥4 的板级字（PRELIMINARY×4），
+ * 跳过针号「1」「2」等短字以免灌装配。
+ */
 function collectRefdesTexts(
   data: Buffer,
   units: AllegroUnits,
@@ -279,7 +287,8 @@ function collectRefdesTexts(
   const by31 = new Map<number, number>();
   for (let i = 0; i + kSGraphicSize <= data.length; i++) {
     if (data[i] !== kTypeSGraphic || data[i + 1] !== 0) continue;
-    if (data[i + 2] !== kClassRefdes) continue;
+    const cls = data[i + 2]!;
+    if (cls !== kClassRefdes && cls !== kClassPackage) continue;
     const key = u32(data, i + 4);
     if (!key || by31.has(key)) continue;
     by31.set(key, i);
@@ -289,7 +298,8 @@ function collectRefdesTexts(
   const out: AllegroText[] = [];
   for (let i = 0; i + layout.wrapSize <= data.length; i++) {
     if (data[i] !== kTypeStrWrap || data[i + 1] !== 0) continue;
-    if (data[i + 2] !== kClassRefdes) continue;
+    const cls = data[i + 2]!;
+    if (cls !== kClassRefdes && cls !== kClassPackage) continue;
     const kind = refdesUse(data[i + 3]!);
     if (!kind) continue;
     const sgKey = u32(data, i + layout.ptrOff);
@@ -297,6 +307,8 @@ function collectRefdesTexts(
     if (sgAt === undefined) continue;
     const body = readSgText(data, sgAt, layout.textOff);
     if (!body || isPlaceholderRef(body)) continue;
+    // PACKAGE 针号/短标不进胶片；只收 PRELIMINARY 等长水印。
+    if (cls === kClassPackage && body.length < 4) continue;
     const xMm = units.rawToMm(i32(data, i + layout.xyOff));
     const yMm = units.rawToMm(i32(data, i + layout.xyOff + 4));
     if (!Number.isFinite(xMm) || !Number.isFinite(yMm)) continue;
@@ -307,11 +319,12 @@ function collectRefdesTexts(
     const metrics = refdesMetrics(data, i, fonts);
     out.push({
       text: body,
-      refdes: body,
+      refdes: cls === kClassRefdes ? body : undefined,
       xMm,
       yMm,
       heightMm: metrics.heightMm,
       charWidthMm: metrics.charWidthMm,
+      advanceMm: metrics.advanceMm,
       strokeMm: metrics.strokeMm,
       align: metrics.align,
       mirror: metrics.mirror,
@@ -336,6 +349,6 @@ export function readTexts(board: AllegroBoard, data: Buffer): void {
   const assy = refs.filter((t) => t.use === "assembly").length;
   const dimN = dimAll.filter((t) => t.use === "dimension").length;
   board.notes.push(
-    `texts: refdes0x0d silk=${silk} assy=${assy} fontBlocks=${fonts.size} dim=0/${dimN} (ansifont stick; FAB dim text deferred)`,
+    `texts: refdes0x0d+pkgWatermark silk=${silk} assy=${assy} fontBlocks=${fonts.size} dim=0/${dimN} (ansifont stick; FAB dim text deferred)`,
   );
 }

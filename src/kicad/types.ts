@@ -102,7 +102,7 @@ export type KicadText = {
   /** fp_text value / property Value */
   isValue?: boolean;
   knockout: boolean;
-  /** KiCad `(unlocked yes)`：关闭 keep_upright，角度随封装任意旋转。 */
+  /** KiCad `unlocked`（节点级或 `(at … unlocked)`）：关闭 keep_upright。 */
   unlocked?: boolean;
   /** KiCad `(font (face "…"))` TrueType 族名；空=stroke。 */
   fontFace?: string;

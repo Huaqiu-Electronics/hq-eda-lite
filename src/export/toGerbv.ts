@@ -757,6 +757,151 @@ function plotRectOrderSegs(segs: SegInput[]): SegInput[] {
   ];
 }
 
+/**
+ * AD005 Profile：大圆角在 hqpcbx 常被折成 ~13 段短弦（金标单段 G03 r≈3.235）。
+ * 把拟合误差小的短线串收成一段 Arc，供 strokeSegs→addArc 写出 G02/G03。
+ * 坐标为 DBU；仅收 r≳1.5mm 的串，避免误伤已是 Arc 的 1mm 小圆角旁直线。
+ */
+function collapseBoardOutlineFilletChords(segs: SegInput[]): SegInput[] {
+  if (segs.length < 8) return segs;
+  const minChord = 0.05 * MM_TO_DBU;
+  const maxChord = 1.2 * MM_TO_DBU;
+  const minR = 1.5 * MM_TO_DBU;
+  const maxErr = 0.02 * MM_TO_DBU;
+  const out: SegInput[] = [];
+  let i = 0;
+  while (i < segs.length) {
+    const s0 = segs[i]!;
+    const st0 = s0.st | 0;
+    const L0 = Math.hypot(s0.x2 - s0.x1, s0.y2 - s0.y1);
+    if (st0 > 1 || L0 < minChord || L0 > maxChord) {
+      out.push(s0);
+      i++;
+      continue;
+    }
+    let j = i;
+    const pts: { x: number; y: number }[] = [{ x: s0.x1, y: s0.y1 }];
+    while (j < segs.length) {
+      const s = segs[j]!;
+      const st = s.st | 0;
+      const L = Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
+      if (st > 1 || L < minChord || L > maxChord) break;
+      if (j > i) {
+        const prev = segs[j - 1]!;
+        if (
+          Math.hypot(s.x1 - prev.x2, s.y1 - prev.y2) > 1e-3 * MM_TO_DBU
+        ) {
+          break;
+        }
+      }
+      pts.push({ x: s.x2, y: s.y2 });
+      j++;
+    }
+    const nSeg = j - i;
+    if (nSeg >= 8) {
+      const n = pts.length;
+      let sx = 0;
+      let sy = 0;
+      let sx2 = 0;
+      let sy2 = 0;
+      let sxy = 0;
+      let sx3 = 0;
+      let sy3 = 0;
+      let sx2y = 0;
+      let sxy2 = 0;
+      for (const p of pts) {
+        const x = p.x;
+        const y = p.y;
+        sx += x;
+        sy += y;
+        sx2 += x * x;
+        sy2 += y * y;
+        sxy += x * y;
+        sx3 += x * x * x;
+        sy3 += y * y * y;
+        sx2y += x * x * y;
+        sxy2 += x * y * y;
+      }
+      const A = n * sx2 - sx * sx;
+      const B = n * sxy - sx * sy;
+      const C = n * sy2 - sy * sy;
+      const D = 0.5 * (n * sx3 + n * sxy2 - sx * sx2 - sx * sy2);
+      const E = 0.5 * (n * sx2y + n * sy3 - sy * sx2 - sy * sy2);
+      const den = A * C - B * B;
+      if (Math.abs(den) > 1e-6) {
+        const cx = (D * C - B * E) / den;
+        const cy = (A * E - B * D) / den;
+        let rSum = 0;
+        for (const p of pts) rSum += Math.hypot(p.x - cx, p.y - cy);
+        const r = rSum / n;
+        let err = 0;
+        for (const p of pts) {
+          err = Math.max(err, Math.abs(Math.hypot(p.x - cx, p.y - cy) - r));
+        }
+        if (r >= minR && err <= maxErr) {
+          const a0 = segs[i]!;
+          const a1 = segs[j - 1]!;
+          let arcCx = cx;
+          let arcCy = cy;
+          let arcR = r;
+          // 近 90°（|Δx|≈|Δy|）：金标轴对齐圆心 + r=|Δx|（AD005 r=3.235）。
+          // 拟合折线得 r≈3.224 → 弧上 1px 条 residual≈0.056。
+          const dx = a1.x2 - a0.x1;
+          const dy = a1.y2 - a0.y1;
+          const adx = Math.abs(dx);
+          const ady = Math.abs(dy);
+          if (
+            adx >= minR &&
+            ady >= minR &&
+            Math.abs(adx - ady) <= 0.02 * MM_TO_DBU
+          ) {
+            // 两个轴对齐候选均距端点 =|Δx|；取离折线拟合圆心近者
+            // （另一候选会走错 90°/错向 → G02 优弧，XOR~0.56）。
+            const cands: [number, number][] = [
+              [a1.x2, a0.y1],
+              [a0.x1, a1.y2],
+            ];
+            let best: { cx: number; cy: number; d: number } | null = null;
+            for (const [qx, qy] of cands) {
+              const onCirc =
+                Math.abs(Math.hypot(a0.x1 - qx, a0.y1 - qy) - adx) +
+                Math.abs(Math.hypot(a1.x2 - qx, a1.y2 - qy) - adx);
+              if (onCirc > 0.02 * MM_TO_DBU) continue;
+              const d = Math.hypot(qx - cx, qy - cy);
+              if (!best || d < best.d) best = { cx: qx, cy: qy, d };
+            }
+            if (best) {
+              arcCx = best.cx;
+              arcCy = best.cy;
+              arcR = adx;
+            }
+          }
+          // 2D cross (start−c)×(end−c)：>0 为数学 CCW → Gerber G03 → cw=false
+          const cross =
+            (a0.x1 - arcCx) * (a1.y2 - arcCy) -
+            (a0.y1 - arcCy) * (a1.x2 - arcCx);
+          out.push({
+            st: 2,
+            x1: a0.x1,
+            y1: a0.y1,
+            x2: a1.x2,
+            y2: a1.y2,
+            cx: arcCx,
+            cy: arcCy,
+            rad: arcR,
+            cw: cross < 0,
+          });
+          i = j;
+          continue;
+        }
+      }
+    }
+    out.push(s0);
+    i++;
+  }
+  return out;
+}
+
 /** 外环 + 孔（段列表） */
 function fillRegionWithHoleSegs(
   img: GerbvImage,
@@ -2495,6 +2640,17 @@ function projectToGerbvLayers(
       ) {
         continue;
       }
+      // KiCad subtractmaskfromsilk：阻焊开窗 ⊇ 同尺丝印焊盘 → 净墨为 0。
+      // 跳过「同侧也有 Mask」的丝印盘，避免实心 D03（081 USB 5×3.5）；
+      // 勿对全部阻焊盘做丝印 %LPC*%（曾抬 024 丝印数 mm²）。
+      if (
+        subtractMaskFromSilk(kicadPlot) &&
+        (lid === SILK_LAYER_TOP || lid === SILK_LAYER_BOTTOM)
+      ) {
+        const maskLid =
+          lid === SILK_LAYER_TOP ? MASK_LAYER_TOP : MASK_LAYER_BOTTOM;
+        if (pads.some((c) => Number(c.layer) === maskLid)) continue;
+      }
       // AD005 安装孔伴生 1mil 盘（width=height=0.0254）：金标铜层无 D03；
       // 误 flash 成 C0.0254 抬 In*.Cu 约 0.5mm²（8 孔×边条）。
       if (
@@ -2520,7 +2676,7 @@ function projectToGerbvLayers(
         const sx = altiumSheet.x;
         const sy = altiumSheet.y;
         // 相对 sheet 量化：AU/~f32 噪声在 −sheet+format5 后成 ±1e-5 → 方盘 1px。
-        // Mask 用 .5f（.4f 会抬 AD004 F Mask ~0.59）；铜用 .4f（AD005 F.Cu 0.44→0.24）。
+        // Mask 用 .5f（.4f / 近邻 .4f 都会抬 AD004 F Mask）；铜用 .4f。
         const snapSheetRel = (xMm: number, yMm: number, dec: 4 | 5) => ({
           xMm: sx + Number((xMm - sx).toFixed(dec)),
           yMm: sy + Number((yMm - sy).toFixed(dec)),
@@ -3218,10 +3374,19 @@ function projectToGerbvLayers(
           continue;
         }
         // 底阻焊填充 AA 矩形：PlotRect 角序（V5；054）。顶阻焊勿改。
-        const outer0 =
+        // AD005 board_outline：大圆角折线 → 单段 Arc（金标 G03）。
+        const collapseOutline =
+          strokeOnly &&
+          lid === 3000 &&
+          exportProfile.vendor === "altium" &&
+          (fig.figure_type === 3 || fig.name === "board_outline");
+        const outer0raw =
           !strokeOnly && lid === 1001
             ? plotRectOrderSegs(outers[0])
-            : outers[0];
+            : outers[0]!;
+        const outer0 = collapseOutline
+          ? collapseBoardOutlineFilletChords(outer0raw)
+          : outer0raw;
         fillRegionWithHoleSegs(
           img,
           outer0,
@@ -3232,10 +3397,13 @@ function projectToGerbvLayers(
           figLpc,
         );
         for (let i = 1; i < outers.length; i++) {
-          const oi =
+          const oiRaw =
             !strokeOnly && lid === 1001
               ? plotRectOrderSegs(outers[i])
-              : outers[i];
+              : outers[i]!;
+          const oi = collapseOutline
+            ? collapseBoardOutlineFilletChords(oiRaw)
+            : oiRaw;
           fillRegionWithHoleSegs(
             img,
             oi,
@@ -3716,8 +3884,16 @@ function projectToGerbvLayers(
           weight >= 600 ||
           /bold|black|heavy|extrabold|demibold|semibold/.test(disp);
         if (!embeddedBold) {
-          const exactBold = resolveExactFontFile(family, { bold: true, italic });
-          if (exactBold) fontFile = exactBold;
+          // AD004 Arial：系统真 Bold 面优于 Regular+Embolden。
+          // Open Sans 即使有 Bold.ttf 也必须走 Regular+FT Embolden（AD003
+          // ÷54×0.980 nudge 锁定）；误用 Bold 面 → F Silk ~31。
+          if (!/^open\s*sans$/i.test(family.trim())) {
+            const exactBold = resolveExactFontFile(family, {
+              bold: true,
+              italic,
+            });
+            if (exactBold) fontFile = exactBold;
+          }
         }
       }
       // KiCad：以 fontconfig 为准；缺族则 Verdana（与 pcbnew 缺字警告一致）。
@@ -3771,10 +3947,18 @@ function projectToGerbvLayers(
       }
       if (isAltiumLabel) textOpts.layout = "altium";
     } else if (isAllegroStick) {
-      // ansifont 等宽字盒；layout=allegro → Hershey + 无 KiCad fudge。
+      // Cadence ansifont：字形 X = FontDef CharWidth；光标 = CharWidth + CharacterSpace
+      //（KiCad FontDef_X08；样板 03 块1=25+4、块45≈字高；旧 28/25 是对字距的近似）。
       textOpts.strokeFont = "allegro";
       textOpts.layout = "allegro";
       textOpts.charWidth = charWidthMm > 0 ? charWidthMm : heightMm;
+      const fixedAdv =
+        props && Number(props.fixedAdvanceMm) > 0
+          ? Number(props.fixedAdvanceMm)
+          : charWidthMm > 0
+            ? charWidthMm
+            : heightMm;
+      textOpts.fixedAdvance = fixedAdv;
       if (valign === "bottom") valign = "baseline";
       textOpts.valign = valign;
     } else if (isAltiumLabel) {
@@ -3811,9 +3995,8 @@ function projectToGerbvLayers(
     }
   }
 
-  // KiCad `subtractmaskfromsilk` 在光绘时裁剪丝印几何；金标 Gerber 通常没有
-  // 阻焊焊盘 %LPC*%（024 REF D03=0）。旧实现把阻焊焊盘 CLEAR 到丝印，024
-  // B/F Silk 反而多出约 0.4 / 4.9 mm²，故不再 flash。完整裁剪待对齐 KiCad。
+  // subtractmaskfromsilk：丝印∩阻焊的完整几何裁剪仍待对齐 KiCad。
+  // 同侧 Mask 的丝印焊盘已在 flash 循环跳过（081）；勿再对全部阻焊盘 %LPC*%（024）。
   void subtractMaskFromSilk(kicadPlot);
 
   // Allegro TOP_SOLDERPAD：Dark 场 + Clear PIN（Cadence 负片胶片；≠ Pastemask）。
