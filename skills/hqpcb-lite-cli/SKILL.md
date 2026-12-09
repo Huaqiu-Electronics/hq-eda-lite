@@ -24,9 +24,19 @@ npm run cli -- help
 | 方式 | 命令 |
 |------|------|
 | 源码 | `npm run cli -- <cmd> …` / `tsx bin/hqpcb-lite-cli.ts <cmd> …` |
-| dist 根启动器 | `cd dist && ./hqpcb-lite-cli <cmd> …` / `hqpcb-lite-cli.cmd` / `node hqpcb-lite-cli.js` |
-| dist bin | `node dist/bin/hqpcb-lite-cli.js <cmd> …` |
+| dist | `cd dist && npm run cli -- …` 或 `./hqpcb-lite-cli …` / `node hqpcb-lite-cli.js …` |
 | bin | `hqpcb-lite-cli <cmd> …`（安装/链接后） |
+
+**npm 注意**：`--in`/`--out` 必须写在 `npm run cli --` 之后，否则会被 npm 吃掉。两种输入写法都支持：
+
+```bash
+# flag 模式（npm 必须加 --，否则 --in/--out/--overwrite 会被 npm 吃掉）
+npm run cli -- altium-html --in Board.PcbDoc --out 1.html --overwrite
+# 位置参数（npm 未加 -- 时）
+npm run cli altium-html Board.PcbDoc 1.html overwrite
+./hqpcb-lite-cli altium-html Board.PcbDoc 1.html -f
+./hqpcb-lite-cli altium-html --in Board.PcbDoc --out 1.html --overwrite
+```
 
 ## 子命令
 
