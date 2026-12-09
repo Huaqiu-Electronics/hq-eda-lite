@@ -2,6 +2,8 @@
 
 Node.js 22.13 及以上版本（23.x 需 23.4 或更高）的**独立** HTTP + 会话网关：纯本机打开 `.hqpcb` / `.hqpcbx` / `.HQSch`（version-4 明文 sexpr），自带 PCB / Sch 2D 查看器。**仅 REST**，不依赖 `PCB_V5_Service` / Arrow / RPC / `AiAgentBase`。
 
+- **发布包文档（以 dist 为根，打进 zip）**：[packaging/dist-root/README.md](./packaging/dist-root/README.md) · [packaging/dist-root/RELEASE_NOTES.md](./packaging/dist-root/RELEASE_NOTES.md)
+
 ## 目录层次
 
 ```text

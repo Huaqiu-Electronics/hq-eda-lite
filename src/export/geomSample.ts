@@ -245,9 +245,77 @@ function kicadMaskCirclePoly(
 }
 
 /**
+ * Mask 椭圆/腰圆开窗（stadium）：两端半圆弦化与 `kicadMaskCirclePoly` 同口径
+ * （段数×8、起笔 δ/2，避免卡在 0°/90° 顶点）。
+ * CornerList 满圆角会在长轴端点落顶点 → bbox 顶到 r（002 JST oval Lite 2.102 vs 金标 2.093）。
+ */
+export function kicadMaskOvalPoly(
+  ox: number,
+  oy: number,
+  w: number,
+  h: number,
+  maxErrDbu = KICAD_MASK_MAX_ERROR_DBU,
+): Polyline {
+  const sx = Math.abs(w) / 2;
+  const sy = Math.abs(h) / 2;
+  const r = Math.min(sx, sy);
+  if (r <= 1e-9) return rectPoly(ox, oy, w, h);
+  const err = Math.max(1, Math.abs(maxErrDbu));
+  let n = getArcToSegmentCount(r, err, 360);
+  n = Math.max(8, Math.ceil(Math.max(n, 2) / 8) * 8);
+  const delta = 360 / n;
+  const start = delta / 2;
+  const cx0 = ox + sx;
+  const cy0 = oy + sy;
+  const xs: number[] = [];
+  const ys: number[] = [];
+  const push = (x: number, y: number) => {
+    xs.push(cx0 + x);
+    ys.push(cy0 + y);
+  };
+  // 半圆内点：相对圆心极角从 a0 到 a1（CCW，不含端点）
+  const pushArc = (
+    acx: number,
+    acy: number,
+    a0Deg: number,
+    a1Deg: number,
+  ) => {
+    for (let a = a0Deg + start; a < a1Deg - 1e-9; a += delta) {
+      const rad = (a * Math.PI) / 180;
+      push(acx + r * Math.cos(rad), acy + r * Math.sin(rad));
+    }
+  };
+  if (w >= h) {
+    // 横放腰圆：左右半圆，上下直边
+    const cL = -sx + r;
+    const cR = sx - r;
+    push(cL, -r);
+    push(cR, -r);
+    pushArc(cR, 0, -90, 90);
+    push(cR, r);
+    push(cL, r);
+    pushArc(cL, 0, 90, 270);
+  } else {
+    // 竖放腰圆：上下半圆，左右直边
+    const cB = -sy + r;
+    const cT = sy - r;
+    push(r, cB);
+    push(r, cT);
+    pushArc(0, cT, 0, 180);
+    push(-r, cT);
+    push(-r, cB);
+    pushArc(0, cB, 180, 360);
+  }
+  xs.push(xs[0]!);
+  ys.push(ys[0]!);
+  return { xs, ys };
+}
+
+/**
  * Mask 圆角矩形/椭圆开窗：对齐 KiCad `CornerListToPolygon`（ERROR_INSIDE 路径，
  * DISABLE_ARC 下与 OUTSIDE 同顶点）+ 几何放大 clearance 后 Square 收。
  * 角点顺序与 `roundRectPoly` 同为 CCW（y-up）。
+ * 满圆角腰圆请用 `kicadMaskOvalPoly`（勿走 CornerList）。
  */
 function kicadMaskRoundRectPoly(
   ox: number,
@@ -543,6 +611,7 @@ export {
   bezier3Points,
   circlePoly,
   kicadMaskCirclePoly,
+  kicadMaskOvalPoly,
   kicadMaskRoundRectPoly,
   KICAD_MASK_MAX_ERROR_DBU,
   rectPoly,

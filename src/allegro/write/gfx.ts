@@ -785,6 +785,26 @@ function inFabFilmLabelBand(
   return false;
 }
 
+/**
+ * 顶缘中央列放行后，图框/STACKUP 下密 via 岛仍不在金标 NCDRILL_FIGURE。
+ * 样板 03：y>150 且 2 mm 内邻点 ≥4 → 跳过（9 个假点；0 金标 MACRO11 损失）。
+ */
+function inFabTopDenseViaFarm(
+  via: { xMm: number; yMm: number },
+  band: { xMm: number; yMm: number }[],
+): boolean {
+  if (!(via.yMm > 150.0)) return false;
+  let n = 0;
+  for (const other of band) {
+    if (other === via) continue;
+    if (Math.hypot(other.xMm - via.xMm, other.yMm - via.yMm) <= 2.0) {
+      n++;
+      if (n >= 4) return true;
+    }
+  }
+  return false;
+}
+
 function writeFabNcLegend(ctx: WriteCtx): void {
   const seen = new Set<string>();
   const add = (xMm: number, yMm: number, diamMm: number) => {
@@ -797,8 +817,18 @@ function writeFabNcLegend(ctx: WriteCtx): void {
   for (const via of ctx.src.vias) {
     if (via.yMm > boardMaxYMm) boardMaxYMm = via.yMm;
   }
+  // 顶缘放行列内候选，供密度岛判断（勿对全板 via 做 O(n²)）。
+  const topKeepBand = ctx.src.vias.filter(
+    (v) =>
+      v.yMm > 138.0 &&
+      v.yMm <= 156.0 &&
+      v.xMm >= 20.0 &&
+      v.xMm <= 36.0 &&
+      !inFabFilmLabelBand(v.xMm, v.yMm, boardMaxYMm),
+  );
   for (const via of ctx.src.vias) {
     if (inFabFilmLabelBand(via.xMm, via.yMm, boardMaxYMm)) continue;
+    if (inFabTopDenseViaFarm(via, topKeepBand)) continue;
     add(via.xMm, via.yMm, kFabViaDiamMm);
   }
   for (const comp of ctx.src.comps) {

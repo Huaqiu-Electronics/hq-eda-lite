@@ -37,6 +37,7 @@ import {
   resolveContourArcCw,
   ellipsePoly,
   kicadMaskCirclePoly,
+  kicadMaskOvalPoly,
   kicadMaskRoundRectPoly,
   KICAD_MASK_MAX_ERROR_DBU,
   parseControl2,
@@ -1809,7 +1810,6 @@ function projectToGerbvLayers(
         // 非正圆：仍按椭圆采样，放大走 jtRound。
         poly = ellipsePoly(0, 0, hw, hh);
       } else if (isOv) {
-        const rr = Math.min(p.w, p.h || p.w) / 2;
         if (Math.abs(p.w - (p.h || p.w)) < 0.5) {
           const exact = polyToNmRing(
             kicadMaskCirclePoly(0, 0, hw, maskMaxErrDbu),
@@ -1831,21 +1831,14 @@ function projectToGerbvLayers(
           pushMaskOpening(lidEarly, exact, inflated);
           return;
         }
-        poly = kicadMaskRoundRectPoly(
-          -hw,
-          -hh,
-          p.w,
-          p.h || p.w,
-          rr,
-          maskMaxErrDbu,
-        );
+        // 腰圆：δ/2 起笔半圆（同 circle），勿 CornerList 满圆角（002 JST tip）。
+        poly = kicadMaskOvalPoly(-hw, -hh, p.w, p.h || p.w, maskMaxErrDbu);
         if (half > 0) {
-          inflatedPoly = kicadMaskRoundRectPoly(
+          inflatedPoly = kicadMaskOvalPoly(
             -hw - half,
             -hh - half,
             p.w + 2 * half,
             (p.h || p.w) + 2 * half,
-            rr + half,
             maskMaxErrDbu,
           );
         }

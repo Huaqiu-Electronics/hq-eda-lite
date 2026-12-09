@@ -665,6 +665,18 @@ function main() {
     console.log("  ok openapi.json");
   }
 
+  // 发布包文档：以 dist 根为读者视角（packaging/dist-root → dist/）
+  const distDocs = path.join(LITE_ROOT, "packaging", "dist-root");
+  for (const doc of ["README.md", "RELEASE_NOTES.md"]) {
+    const src = path.join(distDocs, doc);
+    if (!fs.existsSync(src)) {
+      console.warn("  warn: missing packaging/dist-root/" + doc);
+      continue;
+    }
+    fs.copyFileSync(src, path.join(DIST, doc));
+    console.log("  ok " + doc + " (from packaging/dist-root)");
+  }
+
   const dictName = "HQPCBLite_Table_Initialization.sql";
   const dictSrc = path.join(LITE_ROOT, "orm", "generated", dictName);
   const dictDstDir = path.join(DIST, "orm", "generated");
