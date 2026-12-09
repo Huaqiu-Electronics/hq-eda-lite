@@ -96,6 +96,7 @@ function buildOpenApi(opts) {
         "Sch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\n" +
         "Sch 按页 PNG：`GET|POST /api/sch/png`（`page`/`pageIndex`/`pageName`；有 `out` 写盘，否则返回 image/png）。\n" +
         "Sch SSE：`GET /api/sch/events?session=`；写盘后广播 `scene.reload`，schview 自动刷新。\n" +
+        "PCB 芯灵在线封装库：`GET /api/pcb/library/categories` 分类树；`GET|POST /api/pcb/library/search` 分页检索器件；`GET|POST /api/pcb/library/detail` 查器件详情与 CAD/3D STEP 链接；`POST /api/pcb/components` 支持 `xinling` / `kicadFootprint` / `footprintUrl` 放置并自动烘焙 3D STEP。\n" +
         "单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
       version,
     },
@@ -3266,6 +3267,231 @@ function buildOpenApi(opts) {
             "200": { description: "已创建或沿用已有工程。path 为工程文件，session.board 与 path 相同。readonly 默认 false。netlistLoaded 表示网表是否已导入" },
             "400": { description: "层数、单位或文件名不合法" },
             "405": { description: "仅 POST" },
+          },
+        },
+      },
+      "/api/pcb/library/categories": {
+        get: {
+          tags: ["pcb"],
+          operationId: "list_library_categories",
+          summary: "查询芯灵在线器件库分类树",
+          description:
+            "代理芯灵 Open API 获取器件类目树（cateId/cateName/cateDisplayName/parentId/level），可用于 /api/pcb/library/search 的 cateId 过滤。",
+          responses: {
+            "200": {
+              description: "分类树列表",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean", enum: [true] },
+                      count: { type: "integer" },
+                      categories: {
+                        type: "array",
+                        items: {
+                          type: "object",
+                          properties: {
+                            cateId: { type: "integer" },
+                            cateName: { type: "string" },
+                            cateDisplayName: { type: "string" },
+                            parentId: { type: "integer" },
+                            level: { type: "integer" },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            "405": { description: "仅 GET" },
+            "503": { description: "芯灵 Open API 不可用或请求超时" },
+          },
+        },
+      },
+      "/api/pcb/library/search": {
+        get: {
+          tags: ["pcb"],
+          operationId: "search_library_parts",
+          summary: "分页检索芯灵在线器件与封装（GET）",
+          description:
+            "按关键词（desc）与可选分类/分页参数检索芯灵在线元器件库。返回的 strHtml、mpn、manufacturerId 可继续传给 /api/pcb/library/detail 或 POST /api/pcb/components。",
+          parameters: [
+            { name: "desc", in: "query", required: true, schema: { type: "string" }, example: "STM32F103C8T6", description: "检索关键词/型号（必填）" },
+            { name: "cateId", in: "query", schema: { type: "integer" }, description: "分类 ID（来自 /api/pcb/library/categories）" },
+            { name: "pageNum", in: "query", schema: { type: "integer", minimum: 1, default: 1 }, description: "页码（>=1）" },
+            { name: "pageSize", in: "query", schema: { type: "integer", minimum: 1, maximum: 50, default: 10 }, description: "每页条数（1–50，默认 10）" },
+          ],
+          responses: {
+            "200": {
+              description: "分页器件检索结果",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean", enum: [true] },
+                      total: { type: "integer" },
+                      pages: { type: "integer" },
+                      pageNum: { type: "integer" },
+                      pageSize: { type: "integer" },
+                      records: {
+                        type: "array",
+                        items: {
+                          type: "object",
+                          properties: {
+                            mpn: { type: "string" },
+                            value: { type: "string" },
+                            manufacturer: { type: "string" },
+                            manufacturerId: { type: "string" },
+                            category: { type: "string" },
+                            categoryId: { type: "string" },
+                            package: { type: "string" },
+                            description: { type: "string" },
+                            image: { type: "string" },
+                            sku: { type: "string" },
+                            datasheet: { type: "string" },
+                            footprintFileUrl: { type: "string" },
+                            footprintName: { type: "string" },
+                            strHtml: { type: "string" },
+                            attrs: { type: "array", items: { type: "object" } },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            "400": { description: "缺少必填 desc 参数" },
+            "405": { description: "仅 GET/POST" },
+            "503": { description: "芯灵 Open API 不可用或请求超时" },
+          },
+        },
+        post: {
+          tags: ["pcb"],
+          operationId: "search_library_parts_post",
+          summary: "分页检索芯灵在线器件与封装（POST）",
+          description:
+            "同 GET /api/pcb/library/search，支持额外传入品牌筛选数组 mfgList。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["desc"],
+                  properties: {
+                    desc: { type: "string", description: "检索关键词/型号（必填）" },
+                    cateId: { type: "integer", description: "分类 ID" },
+                    pageNum: { type: "integer", minimum: 1, default: 1, description: "页码（>=1）" },
+                    pageSize: { type: "integer", minimum: 1, maximum: 50, default: 10, description: "每页条数（1–50，默认 10）" },
+                    mfgList: { type: "array", items: { type: "string" }, description: "可选品牌/制造商名称过滤列表" },
+                  },
+                },
+                example: { desc: "STM32F103C8T6", pageNum: 1, pageSize: 10 },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "分页器件检索结果（含 total/pages/pageNum/pageSize/records）" },
+            "400": { description: "缺少必填 desc 参数" },
+            "405": { description: "仅 GET/POST" },
+            "503": { description: "芯灵 Open API 不可用或请求超时" },
+          },
+        },
+      },
+      "/api/pcb/library/detail": {
+        get: {
+          tags: ["pcb"],
+          operationId: "get_library_part_detail",
+          summary: "查询芯灵器件详情与 CAD/3D STEP 资产链接（GET）",
+          description:
+            "支持三种查询方式（三选一）：① strHtml（推荐，由 search 返回）；② manufacturer_id（或 manufacturerId）+ mpn；③ mfgMpnCode。返回标准化的 part.cad（含 footprintUrl / symbolUrl / stepUrl）。",
+          parameters: [
+            { name: "strHtml", in: "query", schema: { type: "string" }, example: "810198295", description: "器件详情标识（推荐，三选一）" },
+            { name: "manufacturer_id", in: "query", schema: { type: "string" }, description: "制造商 ID（须与 mpn 配对）" },
+            { name: "manufacturerId", in: "query", schema: { type: "string" }, description: "manufacturer_id 的驼峰别名" },
+            { name: "mpn", in: "query", schema: { type: "string" }, description: "制造商料号（须与 manufacturer_id 配对）" },
+            { name: "mfgMpnCode", in: "query", schema: { type: "string" }, description: "厂商料号组合编码（三选一）" },
+          ],
+          responses: {
+            "200": {
+              description: "器件详情及标准化 CAD 资源链接",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean", enum: [true] },
+                      part: {
+                        type: "object",
+                        properties: {
+                          leaderPartId: { type: "string" },
+                          mfgId: { type: "string" },
+                          mfg: { type: "string" },
+                          mpn: { type: "string" },
+                          description: { type: "string" },
+                          datasheet: { type: "string" },
+                          image: { type: "string" },
+                          lifecycle: { type: "string" },
+                          strHtml: { type: "string" },
+                          cad: {
+                            type: "object",
+                            properties: {
+                              footprintUrl: { type: "string" },
+                              footprintName: { type: "string" },
+                              symbolUrl: { type: "string" },
+                              symbolName: { type: "string" },
+                              stepUrl: { type: "string" },
+                              stepName: { type: "string" },
+                            },
+                          },
+                          cadUrlList: { type: "array", items: { type: "object" } },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            "400": { description: "未提供 strHtml、mfgMpnCode 或 (manufacturer_id + mpn)" },
+            "404": { description: "未找到对应器件详情" },
+            "405": { description: "仅 GET/POST" },
+            "503": { description: "芯灵 Open API 不可用或请求超时" },
+          },
+        },
+        post: {
+          tags: ["pcb"],
+          operationId: "get_library_part_detail_post",
+          summary: "查询芯灵器件详情与 CAD/3D STEP 资产链接（POST）",
+          description:
+            "同 GET /api/pcb/library/detail，使用 JSON 请求体提交查询参数。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    strHtml: { type: "string", description: "器件详情标识（推荐，三选一）" },
+                    manufacturer_id: { type: "string", description: "制造商 ID（须与 mpn 配对）" },
+                    manufacturerId: { type: "string", description: "manufacturer_id 的驼峰别名" },
+                    mpn: { type: "string", description: "制造商料号（须与 manufacturer_id 配对）" },
+                    mfgMpnCode: { type: "string", description: "厂商料号组合编码（三选一）" },
+                  },
+                },
+                example: { strHtml: "810198295" },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "器件详情及标准化 CAD 资源链接（part.cad）" },
+            "400": { description: "未提供 strHtml、mfgMpnCode 或 (manufacturer_id + mpn)" },
+            "404": { description: "未找到对应器件详情" },
+            "405": { description: "仅 GET/POST" },
+            "503": { description: "芯灵 Open API 不可用或请求超时" },
           },
         },
       },
