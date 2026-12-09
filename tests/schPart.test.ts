@@ -9,6 +9,7 @@ import { SessionHub } from "../src/session/hub";
 import {
   deleteSchPart,
   listSchParts,
+  moveSchPart,
   placeSchPart,
   rotateSchPart,
 } from "../src/sch/hqschPartEdit";
@@ -258,6 +259,48 @@ test("rotateSchPart advances rot and rebakes portinst", () => {
   assert.equal(Number(hot2[2]), -Number(hot[1]));
   const abs = rotateSchPart(work, { ref: placed.ref, page: "PAGE1", rot: 0 });
   assert.equal(abs.parts[0].rot, 0);
+});
+
+test("moveSchPart translates the instance origin and leaves local pins", () => {
+  const work = tmpCopy(SAMPLE);
+  const placed = placeSchPart(work, {
+    schematic: "SCHEMATIC1",
+    page: "PAGE1",
+    pkg: "LM358N",
+    x: 100,
+    y: -100,
+    snap_to_grid: false,
+  });
+  const before = fs.readFileSync(work, "utf8");
+  const idMark = "(id " + placed.id + ")";
+  const slice = before.slice(before.indexOf(idMark), before.indexOf(idMark) + 80000);
+  const ats = [...slice.matchAll(/\(at\s+(-?[\d.]+)\s+(-?[\d.]+)/g)];
+  const hot = /\(hot\s+(-?[\d.]+)\s+(-?[\d.]+)/.exec(slice);
+  assert.ok(ats.length >= 2);
+  assert.ok(hot);
+  const moved = moveSchPart(work, { id: placed.id, page: "PAGE1", x: 250, y: -40 });
+  assert.equal(moved.parts[0].previousX, 100);
+  assert.equal(moved.parts[0].previousY, -100);
+  assert.equal(moved.parts[0].x, 250);
+  assert.equal(moved.parts[0].y, -40);
+  const listed = listSchParts(work, { page: "PAGE1", ref: placed.ref });
+  assert.equal(listed[0].x, 250);
+  assert.equal(listed[0].y, -40);
+  const after = fs.readFileSync(work, "utf8");
+  const afterSlice = after.slice(after.indexOf(idMark), after.indexOf(idMark) + 80000);
+  const ats2 = [...afterSlice.matchAll(/\(at\s+(-?[\d.]+)\s+(-?[\d.]+)/g)];
+  const hot2 = /\(hot\s+(-?[\d.]+)\s+(-?[\d.]+)/.exec(afterSlice);
+  assert.equal(Number(ats2[0][1]), 250);
+  assert.equal(Number(ats2[0][2]), 40);
+  assert.equal(Number(ats2[1][1]), Number(ats[1][1]));
+  assert.equal(Number(ats2[1][2]), Number(ats[1][2]));
+  assert.ok(hot2);
+  assert.equal(hot2[1], hot[1]);
+  assert.equal(hot2[2], hot[2]);
+  const rel = moveSchPart(work, { ref: placed.ref, page: "PAGE1", dx: 10, dy: 20 });
+  assert.equal(rel.parts[0].x, 260);
+  assert.equal(rel.parts[0].y, -20);
+  assert.throws(() => moveSchPart(work, { id: placed.id, page: "PAGE1" }), /provide x and y/);
 });
 
 test("pin name and number follow canvas side after rotate", () => {

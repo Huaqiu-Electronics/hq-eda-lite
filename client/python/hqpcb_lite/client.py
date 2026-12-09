@@ -395,6 +395,12 @@ class HqpcbLiteClient:
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 
+    def move_sch_part(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """移动元件 (POST /api/sch/part/move)."""
+        path = "/api/sch/part/move"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
     def get_api_sch_part_attrs(self, session: Optional[str] = None, path: Optional[str] = None, schematic: Optional[str] = None, page: Optional[str] = None, id: Optional[str] = None, ref: Optional[str] = None, key: Optional[str] = None, **kwargs: Any) -> Any:
         """列举元件实例属性 (GET /api/sch/part/attrs)."""
         endpoint = "/api/sch/part/attrs"
@@ -579,6 +585,12 @@ class HqpcbLiteClient:
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 
+    def move_sch_symbol(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """移动连接符号 (POST /api/sch/symbol/move)."""
+        path = "/api/sch/symbol/move"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
     def list_sch_blocks(self, session: Optional[str] = None, path: Optional[str] = None, page: Optional[str] = None, schematic: Optional[str] = None, ref: Optional[str] = None, cview: Optional[str] = None, **kwargs: Any) -> Any:
         """列举纸面层次块 (GET /api/sch/block)."""
         endpoint = "/api/sch/block"
@@ -620,6 +632,12 @@ class HqpcbLiteClient:
             q["page"] = str(page)
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("DELETE", path, query=q, json_body=payload, **kwargs)
+
+    def move_sch_block(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """移动层次块 (POST /api/sch/block/move)."""
+        path = "/api/sch/block/move"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
 
     def delete_sch_block_post(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
         """删除层次块（POST 别名） (POST /api/sch/block/delete)."""

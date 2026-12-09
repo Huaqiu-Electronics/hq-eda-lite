@@ -88,10 +88,10 @@ function buildOpenApi(opts) {
         "Sch 页面：`GET|POST /api/sch/pages` 列举/新建；`POST /api/sch/page/rename` 改名；`DELETE /api/sch/pages` 或 `POST /api/sch/page/delete` 删除（SSE `scene.reload`）。\n" +
         "Sch 放置导线：`POST /api/sch/wire`（mil，Y 向下，正交；对齐 yuanlitu PlaceWire）。\n" +
         "Sch 删除导线：`DELETE /api/sch/wire` 或 `POST /api/sch/wire/delete`（按 id/ids 或端点；SSE `scene.reload`）。\n" +
-        "Sch 放置/删除元件：`POST /api/sch/part`（`.HQSchLib` / `.kicad_sym` / design cache）；`DELETE /api/sch/part`（SSE）。`POST /api/sch/part/rotate` 旋转（`rot` 0–3 或 `delta`）。\n" +
+        "Sch 放置/删除元件：`POST /api/sch/part`（`.HQSchLib` / `.kicad_sym` / design cache）；`DELETE /api/sch/part`（SSE）。`POST /api/sch/part/rotate` 旋转（`rot` 0–3 或 `delta`）。`POST /api/sch/part/move` 移动（`x`/`y` 或 `dx`/`dy`）。\n" +
         "Sch 元件/符号属性：`GET /api/sch/part/attrs`、`GET /api/sch/symbol/attrs` 列举；`POST …/attr` 添加、`POST …/attr/update` 修改、`POST …/attr/delete` 删除（part 按 id/ref；symbol 按 id；SSE）。\n" +
-        "Sch 放置/删除连接符号：`GET|POST /api/sch/symbol`（电源/地/离页符/端口；cache 或 `.HQSchLib`）；`DELETE /api/sch/symbol`（SSE）。`POST /api/sch/symbol/rotate` 按实例 id 旋转。\n" +
-        "Sch 新建/删除层次块：`GET|POST /api/sch/block`（drawn；`ref` + `cview`）；`DELETE /api/sch/block`（SSE）。\n" +
+        "Sch 放置/删除连接符号：`GET|POST /api/sch/symbol`（电源/地/离页符/端口；cache 或 `.HQSchLib`）；`DELETE /api/sch/symbol`（SSE）。`POST /api/sch/symbol/rotate` 按实例 id 旋转。`POST /api/sch/symbol/move` 按实例 id 移动。\n" +
+        "Sch 新建/删除层次块：`GET|POST /api/sch/block`（drawn；`ref` + `cview`）；`DELETE /api/sch/block`（SSE）。`POST /api/sch/block/move` 移动左上角。\n" +
         "Sch 新建库/元件/符号：`POST /api/sch/lib`、`/api/sch/lib/part`、`/api/sch/lib/symbol`（对齐 yuanlitu onNewPart/onNewSymbol）。\n" +
         "Sch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\n" +
         "Sch 按页 PNG：`GET|POST /api/sch/png`（`page`/`pageIndex`/`pageName`；有 `out` 写盘，否则返回 image/png）。\n" +
@@ -827,7 +827,7 @@ function buildOpenApi(opts) {
         get: {
           tags: ["sch"],
           summary: "列举原理图页面",
-          description: "返回 `{schematic,page}` 列表。亦支持 `/api/session/{id}/pages`。",
+          description: "返回 `{schematic,page}` 列表。亦支持 `/api/session/{id}/sch/pages`。",
           parameters: [
             { name: "session", in: "query", schema: { type: "string" } },
             { name: "path", in: "query", schema: { type: "string" } },
@@ -879,7 +879,7 @@ function buildOpenApi(opts) {
           summary: "删除原理图页面",
           description:
             "删除指定 schematic 下的 page（不允许删最后一页）。写盘后 SSE `scene.reload`（reason=`sch.page.delete`）。" +
-            "亦支持 `POST /api/sch/page/delete`、`/api/session/{id}/pages/delete`。",
+            "亦支持 `POST /api/sch/page/delete`、`/api/session/{id}/sch/pages/delete`。",
           parameters: [
             { name: "session", in: "query", schema: { type: "string" } },
             { name: "schematic", in: "query", schema: { type: "string" } },
@@ -956,7 +956,7 @@ function buildOpenApi(opts) {
           summary: "重命名原理图页面",
           description:
             "将 `page`/`from` 改为 `name`/`to`。写盘后 SSE 广播 `scene.reload`（reason=`sch.page.rename`）。" +
-            "亦支持 `/api/session/{id}/pages/rename`。",
+            "亦支持 `/api/session/{id}/sch/pages/rename`。",
           requestBody: {
             required: true,
             content: {
@@ -1000,7 +1000,7 @@ function buildOpenApi(opts) {
           summary: "列举纸面基础图元",
           description:
             "返回线段、矩形、多段线、圆（ellipseinst）、圆弧、文字实例（mil，**Y 向下**）。" +
-            "可按 `page`/`schematic`/`kind`/`id` 过滤。亦支持 `/api/session/{id}/graphics`。",
+            "可按 `page`/`schematic`/`kind`/`id` 过滤。亦支持 `/api/session/{id}/sch/graphics`。",
           parameters: [
             { name: "session", in: "query", schema: { type: "string" } },
             { name: "path", in: "query", schema: { type: "string" } },
@@ -1151,7 +1151,7 @@ function buildOpenApi(opts) {
           summary: "修改纸面图元",
           description:
             "按放置返回的 `id` 局部更新几何或样式；未提供的字段保留原值。SSE `sch.graphic.update`。" +
-            "亦支持 `PATCH /api/sch/graphic` 或 `/api/session/{id}/graphic/update`。",
+            "亦支持 `PATCH /api/sch/graphic` 或 `/api/session/{id}/sch/graphic/update`。",
           requestBody: {
             required: true,
             content: {
@@ -1219,7 +1219,7 @@ function buildOpenApi(opts) {
           summary: "查询纸面管脚热点",
           description:
             "返回器件管脚电气热点与朝向（mil，**Y 向下**，与 `/api/sch/scene` / `POST /api/sch/wire` 一致）。" +
-            "可按 `ref`（位号）、`number`/`pin`（脚号）、`name`、`page` 过滤。亦支持 `/api/session/{id}/pins`。",
+            "可按 `ref`（位号）、`number`/`pin`（脚号）、`name`、`page` 过滤。亦支持 `/api/session/{id}/sch/pins`。",
           parameters: [
             {
               name: "session",
@@ -1290,7 +1290,7 @@ function buildOpenApi(opts) {
           summary: "查询纸面导线段与端点",
           description:
             "返回导线段起终点（mil，**Y 向下**）。`net=` 按网络名过滤；每段含 `ends`。" +
-            "亦支持 `/api/session/{id}/wires`。放置导线仍用 POST。",
+            "亦支持 `/api/session/{id}/sch/wires`。放置导线仍用 POST。",
           parameters: [
             { name: "session", in: "query", schema: { type: "string" } },
             { name: "path", in: "query", schema: { type: "string" } },
@@ -1541,7 +1541,7 @@ function buildOpenApi(opts) {
           tags: ["sch"],
           summary: "列举纸面元件实例",
           description:
-            "返回 part 位号/封装/坐标（mil，**Y 向下**）。可按 `page`/`ref` 过滤。亦支持 `/api/session/{id}/parts`。",
+            "返回 part 位号/封装/坐标（mil，**Y 向下**）。可按 `page`/`ref` 过滤。亦支持 `/api/session/{id}/sch/parts`。",
           parameters: [
             { name: "session", in: "query", schema: { type: "string" } },
             { name: "path", in: "query", schema: { type: "string" } },
@@ -1709,7 +1709,7 @@ function buildOpenApi(opts) {
           description:
             "`rot` 为绝对档位 0–3（0°/90°/180°/270°）。省略 `rot` 时按 `delta` 转动，默认 +1。" +
             "用 `schematic`、`page` 和实例 `id` 定位（多张原理图同名页时必须带 `schematic`）。" +
-            "同步烘焙 `portinst` 的 hot/start。SSE `sch.part.rotate`。亦支持 `/api/session/{id}/part/rotate`。",
+            "同步烘焙 `portinst` 的 hot/start。SSE `sch.part.rotate`。亦支持 `/api/session/{id}/sch/part/rotate`。",
           requestBody: {
             required: true,
             content: {
@@ -1753,6 +1753,63 @@ function buildOpenApi(opts) {
           responses: {
             "200": { description: "已旋转；返回 parts[]" },
             "400": { description: "缺少 id" },
+            "404": { description: "元件不存在" },
+          },
+        },
+      },
+      "/api/sch/part/move": {
+        post: {
+          tags: ["sch"],
+          operationId: "move_sch_part",
+          summary: "移动元件",
+          description:
+            "`x`/`y` 为绝对纸面坐标（mil，**Y 向下**）。省略时按 `dx`/`dy` 相对移动。" +
+            "用 `schematic`、`page` 和实例 `id` 或 `ref` 定位。只改实例 `(at)`，局部属性与管脚不平移。" +
+            "SSE `sch.part.move`。亦支持 `/api/session/{id}/sch/part/move`。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session"],
+                  properties: {
+                    session: { type: "string" },
+                    schematic: { type: "string" },
+                    page: { type: "string" },
+                    id: { type: "integer", description: "元件实例 id" },
+                    ref: { type: "string" },
+                    x: { type: "number", description: "绝对 x（mil）" },
+                    y: { type: "number", description: "绝对 y（mil，Y 向下）" },
+                    dx: { type: "number", description: "相对 x（mil）" },
+                    dy: { type: "number", description: "相对 y（mil，Y 向下）" },
+                    snap_to_grid: { type: "boolean", default: false },
+                    grid: { type: "number", default: 10 },
+                  },
+                },
+                examples: {
+                  absolute: {
+                    summary: "移到绝对坐标",
+                    value: {
+                      session: "SID",
+                      schematic: "SCHEMATIC1",
+                      page: "PAGE1",
+                      id: 12,
+                      x: 400,
+                      y: -200,
+                    },
+                  },
+                  delta: {
+                    summary: "相对平移",
+                    value: { session: "SID", id: 12, page: "PAGE1", dx: 100, dy: 0 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已移动；返回 parts[]" },
+            "400": { description: "缺少坐标或 id/ref" },
             "404": { description: "元件不存在" },
           },
         },
@@ -1964,7 +2021,7 @@ function buildOpenApi(opts) {
           summary: "列举纸面连接符号",
           description:
             "返回电源/地/离页符/端口实例（mil，**Y 向下**）。可按 `page`/`kind`/`symbol` 过滤。" +
-            "亦支持 `/api/session/{id}/symbols`。",
+            "亦支持 `/api/session/{id}/sch/symbols`。",
           parameters: [
             { name: "session", in: "query", schema: { type: "string" } },
             { name: "path", in: "query", schema: { type: "string" } },
@@ -2106,7 +2163,7 @@ function buildOpenApi(opts) {
           description:
             "按放置返回的实例 `id` 旋转。同页可以有多个相同 `symbol`/`net`，不能靠这两者定位。" +
             "`rot` 为绝对档位 0–3。省略 `rot` 时按 `delta` 转动，默认 +1。" +
-            "Name 属性的页坐标绕放置点转动。SSE `sch.symbol.rotate`。亦支持 `/api/session/{id}/symbol/rotate`。",
+            "Name 属性的页坐标绕放置点转动。SSE `sch.symbol.rotate`。亦支持 `/api/session/{id}/sch/symbol/rotate`。",
           requestBody: {
             required: true,
             content: {
@@ -2137,13 +2194,56 @@ function buildOpenApi(opts) {
           },
         },
       },
+      "/api/sch/symbol/move": {
+        post: {
+          tags: ["sch"],
+          operationId: "move_sch_symbol",
+          summary: "移动连接符号",
+          description:
+            "按放置返回的实例 `id` 移动。同页可以有多个相同 `symbol`/`net`，不能靠这两者定位。" +
+            "`x`/`y` 为绝对纸面坐标（mil，**Y 向下**）。省略时按 `dx`/`dy`。" +
+            "Name 等页坐标一起平移。SSE `sch.symbol.move`。亦支持 `/api/session/{id}/sch/symbol/move`。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session", "id"],
+                  properties: {
+                    session: { type: "string" },
+                    id: { type: "integer", description: "放置返回的实例 id" },
+                    x: { type: "number" },
+                    y: { type: "number" },
+                    dx: { type: "number" },
+                    dy: { type: "number" },
+                    snap_to_grid: { type: "boolean", default: false },
+                    grid: { type: "number", default: 10 },
+                  },
+                },
+                examples: {
+                  delta: {
+                    summary: "按实例 id 右移 100 mil",
+                    value: { session: "SID", id: 1776321754, dx: 100, dy: 0 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已移动；返回 symbols[]" },
+            "400": { description: "缺少实例 id 或坐标" },
+            "404": { description: "符号不存在" },
+          },
+        },
+      },
       "/api/sch/block": {
         get: {
           tags: ["sch"],
           summary: "列举纸面层次块",
           description:
             "返回 drawn 层次块（mil，**Y 向下**，`x`/`y` 为方框左上角）。可按 `page`/`ref`/`cview` 过滤。" +
-            "亦支持 `/api/session/{id}/blocks`。",
+            "亦支持 `/api/session/{id}/sch/blocks`。",
           parameters: [
             { name: "session", in: "query", schema: { type: "string" } },
             { name: "path", in: "query", schema: { type: "string" } },
@@ -2279,6 +2379,60 @@ function buildOpenApi(opts) {
           responses: {
             "200": { description: "已删除" },
             "400": { description: "参数无效" },
+            "404": { description: "层次块不存在" },
+          },
+        },
+      },
+      "/api/sch/block/move": {
+        post: {
+          tags: ["sch"],
+          operationId: "move_sch_block",
+          summary: "移动层次块",
+          description:
+            "`x`/`y` 为方框左上角（mil，**Y 向下**）。省略时按 `dx`/`dy`。" +
+            "方框、属性锚点和管脚一起平移，宽高不变。按 `id` 或 `ref` 定位。" +
+            "SSE `sch.block.move`。亦支持 `/api/session/{id}/sch/block/move`。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["session"],
+                  properties: {
+                    session: { type: "string" },
+                    schematic: { type: "string" },
+                    page: { type: "string" },
+                    id: { type: "integer" },
+                    ref: { type: "string" },
+                    cview: { type: "string" },
+                    x: { type: "number", description: "左上角 x（mil）" },
+                    y: { type: "number", description: "左上角 y（mil，Y 向下）" },
+                    dx: { type: "number" },
+                    dy: { type: "number" },
+                    snap_to_grid: { type: "boolean", default: false },
+                    grid: { type: "number", default: 10 },
+                  },
+                },
+                examples: {
+                  absolute: {
+                    summary: "左上角移到 (300,-400)",
+                    value: {
+                      session: "SID",
+                      schematic: "SCHEMATIC1",
+                      page: "PAGE1",
+                      ref: "BLK1",
+                      x: 300,
+                      y: -400,
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "200": { description: "已移动；返回 blocks[]" },
+            "400": { description: "缺少坐标或 id/ref" },
             "404": { description: "层次块不存在" },
           },
         },

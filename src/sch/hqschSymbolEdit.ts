@@ -114,6 +114,37 @@ export type RotateSchSymbolResult = {
   }[];
 };
 
+export type MoveSchSymbolInput = {
+  schematic?: string;
+  sch?: string;
+  page?: string;
+  id?: unknown;
+  /** 绝对纸面坐标 mil，Y 向下。给出时忽略 dx/dy。 */
+  x?: unknown;
+  y?: unknown;
+  /** 相对位移 mil，Y 向下。 */
+  dx?: unknown;
+  dy?: unknown;
+  snap_to_grid?: unknown;
+  snapToGrid?: unknown;
+  grid?: unknown;
+};
+
+export type MoveSchSymbolResult = {
+  schematic: string;
+  page: string;
+  symbols: {
+    id: number;
+    kind: SchSymbolKind;
+    symbol: string;
+    net: string;
+    x: number;
+    y: number;
+    previousX: number;
+    previousY: number;
+  }[];
+};
+
 export type SchSymbolListItem = {
   schematic: string;
   page: string;
@@ -765,6 +796,62 @@ function orbitFile(origin: SchPt, p: SchPt, turns: number): SchPt {
   return { x: origin.x + dx, y: origin.y + dy };
 }
 
+function provided(v: unknown): boolean {
+  return v !== undefined && v !== null && String(v).trim() !== "";
+}
+
+function moveTarget(
+  currentFile: SchPt,
+  input: {
+    x?: unknown;
+    y?: unknown;
+    dx?: unknown;
+    dy?: unknown;
+    snap_to_grid?: unknown;
+    snapToGrid?: unknown;
+    grid?: unknown;
+  }
+): { file: SchPt; scene: SchPt } {
+  const hasX = provided(input.x);
+  const hasY = provided(input.y);
+  let scene: SchPt;
+  if (hasX || hasY) {
+    if (!hasX || !hasY) throw boardError(400, "provide both x and y");
+    scene = { x: asFiniteNumber(input.x, "x"), y: asFiniteNumber(input.y, "y") };
+  } else if (provided(input.dx) || provided(input.dy)) {
+    const cur = fileToScene(currentFile);
+    scene = {
+      x: cur.x + (provided(input.dx) ? asFiniteNumber(input.dx, "dx") : 0),
+      y: cur.y + (provided(input.dy) ? asFiniteNumber(input.dy, "dy") : 0),
+    };
+  } else {
+    throw boardError(400, "provide x and y, or dx and dy");
+  }
+  const snap = asBool(
+    input.snap_to_grid !== undefined ? input.snap_to_grid : input.snapToGrid,
+    false
+  );
+  const grid = provided(input.grid) ? asFiniteNumber(input.grid, "grid") : DEFAULT_GRID_MIL;
+  if (snap && grid <= 0) throw boardError(400, "grid must be > 0");
+  scene = {
+    x: snapCoord(scene.x, grid, snap),
+    y: snapCoord(scene.y, grid, snap),
+  };
+  return { file: sceneToFile(scene), scene };
+}
+
+/** 连接符号的 (at) 都是页坐标（含 Name）。整体平移，保持相对位置。 */
+function shiftPageAts(text: string, dx: number, dy: number): string {
+  if (dx === 0 && dy === 0) return text;
+  return text.replace(
+    /\(at\s+(-?[\d.]+)\s+(-?[\d.]+)(\s+[^)]*)?\)/g,
+    (_m, xs: string, ys: string, rest: string | undefined) => {
+      const extra = rest && rest.trim() ? " " + rest.trim() : " 1";
+      return "(at " + fmtNum(Number(xs) + dx) + " " + fmtNum(Number(ys) + dy) + extra + ")";
+    }
+  );
+}
+
 function readInstanceAt(text: string): SchPt {
   const cut = text.search(/\((attrs|portinst|clib)\b/);
   const head = cut >= 0 ? text.slice(0, cut) : text;
@@ -883,6 +970,54 @@ export function rotateSchSymbol(
         net: target.net,
         rot,
         previousRot,
+      },
+    ],
+  };
+}
+
+/** 移动一个连接符号。必须传实例 id。Name 等页坐标 (at) 同步平移。 */
+export function moveSchSymbol(
+  filePath: string,
+  input: MoveSchSymbolInput
+): MoveSchSymbolResult {
+  const abs = String(filePath || "").trim();
+  if (!abs) throw boardError(400, "missing HQSch path");
+  if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
+
+  let src = fs.readFileSync(abs, "utf8");
+  const root = parseSexpr(src);
+  if (!isList(root)) throw boardError(400, "invalid HQSch root");
+
+  const id = provided(input.id) ? asFiniteNumber(input.id, "id") : null;
+  if (id == null) throw boardError(400, "provide id");
+
+  const target = findSymbolById(src, root, id);
+  if (!target) throw boardError(404, "symbol not found: id=" + id);
+
+  const text = src.slice(target.open, target.close + 1);
+  const previousFile = readInstanceAt(text);
+  const previous = fileToScene(previousFile);
+  const dest = moveTarget(previousFile, input);
+  const next = shiftPageAts(
+    text,
+    dest.file.x - previousFile.x,
+    dest.file.y - previousFile.y
+  );
+  src = src.slice(0, target.open) + next + src.slice(target.close + 1);
+  fs.writeFileSync(abs, src, "utf8");
+  return {
+    schematic: target.schematic,
+    page: target.page,
+    symbols: [
+      {
+        id: target.id,
+        kind: target.kind,
+        symbol: target.symbol,
+        net: target.net,
+        x: dest.scene.x,
+        y: dest.scene.y,
+        previousX: previous.x,
+        previousY: previous.y,
       },
     ],
   };

@@ -7,7 +7,7 @@ import test from "node:test";
 import { LiteServer } from "../src/http/server";
 import { loadHqschScene } from "../src/sch/fromHqsch";
 import { SessionHub } from "../src/session/hub";
-import { deleteSchBlock, listSchBlocks, placeSchBlock } from "../src/sch/hqschBlockEdit";
+import { deleteSchBlock, listSchBlocks, moveSchBlock, placeSchBlock } from "../src/sch/hqschBlockEdit";
 
 const MUSIC = path.join(__dirname, "../samples/music.HQSch");
 
@@ -64,6 +64,25 @@ test("placeSchBlock, list, scene props, and delete by id", () => {
   assert.equal(placed.pins[0].y, -180);
   assert.equal(placed.pins[1].x, 300);
   assert.equal(placed.pins[1].type, 2);
+  const moved = moveSchBlock(work, {
+    schematic: "SCHEMATIC1",
+    page: "PAGE1",
+    id: placed.id,
+    dx: 50,
+    dy: 20,
+  });
+  assert.equal(moved.blocks[0].previousX, 100);
+  assert.equal(moved.blocks[0].previousY, -200);
+  assert.equal(moved.blocks[0].x, 150);
+  assert.equal(moved.blocks[0].y, -180);
+  assert.equal(moved.blocks[0].w, 200);
+  assert.equal(moved.blocks[0].h, 160);
+  const movedList = listSchBlocks(work, { schematic: "SCHEMATIC1", page: "PAGE1", ref: "BLK1" });
+  assert.equal(movedList[0].x, 150);
+  assert.equal(movedList[0].y, -180);
+  assert.equal(movedList[0].pins[0].x, 150);
+  assert.equal(movedList[0].pins[0].y, -160);
+  assert.equal(movedList[0].pins[1].x, 350);
   assert.equal(placed.schematicCreated, true);
   assert.equal(placed.childPage, "PAGE1");
 

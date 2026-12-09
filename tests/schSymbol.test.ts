@@ -10,6 +10,7 @@ import { SessionHub } from "../src/session/hub";
 import {
   deleteSchSymbol,
   listSchSymbols,
+  moveSchSymbol,
   placeSchSymbol,
   rotateSchSymbol,
 } from "../src/sch/hqschSymbolEdit";
@@ -200,6 +201,39 @@ test("POST /api/sch/symbol lists, places, and deletes with SSE", async () => {
       server.close((error) => (error ? reject(error) : resolve()))
     );
   }
+});
+
+test("moveSchSymbol shifts the instance and the Name anchor", () => {
+  const work = tmpCopy(SAMPLE);
+  const placed = placeSchSymbol(work, {
+    schematic: "SCHEMATIC1",
+    page: "PAGE1",
+    symbol: "GND_FIELD_SIGNAL",
+    kind: "ground",
+    x: 180,
+    y: -420,
+    snap_to_grid: false,
+  });
+  const before = fs.readFileSync(work, "utf8");
+  const idMark = "(id " + placed.id + ")";
+  const beforeSlice = before.slice(before.indexOf(idMark), before.indexOf(idMark) + 4000);
+  const name = /\(attr Name [^\n]*\(at\s+(-?[\d.]+)\s+(-?[\d.]+)/.exec(beforeSlice);
+  assert.ok(name);
+  assert.throws(() => moveSchSymbol(work, { x: 0, y: 0 }), /provide id/);
+  const moved = moveSchSymbol(work, { id: placed.id, dx: 30, dy: -10 });
+  assert.equal(moved.symbols[0].previousX, 180);
+  assert.equal(moved.symbols[0].previousY, -420);
+  assert.equal(moved.symbols[0].x, 210);
+  assert.equal(moved.symbols[0].y, -430);
+  const after = fs.readFileSync(work, "utf8");
+  const afterSlice = after.slice(after.indexOf(idMark), after.indexOf(idMark) + 4000);
+  const name2 = /\(attr Name [^\n]*\(at\s+(-?[\d.]+)\s+(-?[\d.]+)/.exec(afterSlice);
+  assert.ok(name2);
+  assert.equal(Number(name2[1]), Number(name[1]) + 30);
+  assert.equal(Number(name2[2]), Number(name[2]) + 10);
+  const listed = listSchSymbols(work, { page: "PAGE1", symbol: "GND_FIELD_SIGNAL" });
+  assert.equal(listed.find((s) => s.id === placed.id)?.x, 210);
+  assert.equal(listed.find((s) => s.id === placed.id)?.y, -430);
 });
 
 test("rotateSchSymbol turns the instance and the Name anchor", () => {
