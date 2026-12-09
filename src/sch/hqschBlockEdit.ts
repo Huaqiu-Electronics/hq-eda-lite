@@ -107,6 +107,41 @@ export type DeleteSchBlockResult = {
   removedSchematics: string[];
 };
 
+export type MoveSchBlockInput = {
+  schematic?: string;
+  sch?: string;
+  page?: string;
+  id?: unknown;
+  ref?: unknown;
+  name?: unknown;
+  cview?: unknown;
+  /** 绝对左上角 mil，Y 向下。给出时忽略 dx/dy。 */
+  x?: unknown;
+  y?: unknown;
+  /** 相对位移 mil，Y 向下。 */
+  dx?: unknown;
+  dy?: unknown;
+  snap_to_grid?: unknown;
+  snapToGrid?: unknown;
+  grid?: unknown;
+};
+
+export type MoveSchBlockResult = {
+  schematic: string;
+  page: string;
+  blocks: {
+    id: number;
+    ref: string;
+    cview: string;
+    x: number;
+    y: number;
+    previousX: number;
+    previousY: number;
+    w: number;
+    h: number;
+  }[];
+};
+
 type PinSpec = {
   name: string;
   type: number;
@@ -686,4 +721,143 @@ export function deleteSchBlock(filePath: string, input: DeleteSchBlockInput): De
   fs.writeFileSync(abs, src, "utf8");
   const first = targets[0];
   return { schematic: first.schematic, page: first.page, deleted, removedSchematics };
+}
+
+function provided(v: unknown): boolean {
+  return v !== undefined && v !== null && String(v).trim() !== "";
+}
+
+function readBoxFile(text: string): { left: number; right: number; top: number; bottom: number } {
+  const min = /\(min\s+(-?[\d.]+)\s+(-?[\d.]+)/.exec(text);
+  const max = /\(max\s+(-?[\d.]+)\s+(-?[\d.]+)/.exec(text);
+  if (!min || !max) throw boardError(400, "block has no min/max");
+  const x1 = Number(min[1]);
+  const y1 = Number(min[2]);
+  const x2 = Number(max[1]);
+  const y2 = Number(max[2]);
+  return {
+    left: Math.min(x1, x2),
+    right: Math.max(x1, x2),
+    top: Math.max(y1, y2),
+    bottom: Math.min(y1, y2),
+  };
+}
+
+function moveTarget(
+  currentFile: { x: number; y: number },
+  input: MoveSchBlockInput
+): { file: { x: number; y: number }; scene: { x: number; y: number } } {
+  const hasX = provided(input.x);
+  const hasY = provided(input.y);
+  let scene: { x: number; y: number };
+  if (hasX || hasY) {
+    if (!hasX || !hasY) throw boardError(400, "provide both x and y");
+    scene = { x: asFiniteNumber(input.x, "x"), y: asFiniteNumber(input.y, "y") };
+  } else if (provided(input.dx) || provided(input.dy)) {
+    const cur = fileToScene(currentFile);
+    scene = {
+      x: cur.x + (provided(input.dx) ? asFiniteNumber(input.dx, "dx") : 0),
+      y: cur.y + (provided(input.dy) ? asFiniteNumber(input.dy, "dy") : 0),
+    };
+  } else {
+    throw boardError(400, "provide x and y, or dx and dy");
+  }
+  const snap = asBool(
+    input.snap_to_grid !== undefined ? input.snap_to_grid : input.snapToGrid,
+    false
+  );
+  const grid = provided(input.grid) ? asFiniteNumber(input.grid, "grid") : DEFAULT_GRID_MIL;
+  if (snap && grid <= 0) throw boardError(400, "grid must be > 0");
+  scene = { x: snapCoord(scene.x, grid, snap), y: snapCoord(scene.y, grid, snap) };
+  return { file: sceneToFile(scene), scene };
+}
+
+function shiftBlockPoints(text: string, dx: number, dy: number): string {
+  if (dx === 0 && dy === 0) return text;
+  return text.replace(
+    /\((at|min|max|hot|start)\s+(-?[\d.]+)\s+(-?[\d.]+)(\s+[^)]*)?\)/g,
+    (_m, tag: string, xs: string, ys: string, rest: string | undefined) => {
+      const extra = rest && rest.trim() ? " " + rest.trim() : " 1";
+      return (
+        "(" + tag + " " + fmtNum(Number(xs) + dx) + " " + fmtNum(Number(ys) + dy) + extra + ")"
+      );
+    }
+  );
+}
+
+/** 移动层次块。x/y 为左上角；方框、属性锚点和管脚一起平移。 */
+export function moveSchBlock(filePath: string, input: MoveSchBlockInput): MoveSchBlockResult {
+  const abs = String(filePath || "").trim();
+  if (!abs) throw boardError(400, "missing HQSch path");
+  if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
+
+  let src = fs.readFileSync(abs, "utf8");
+  const root = parseSexpr(src);
+  if (!isList(root)) throw boardError(400, "invalid HQSch root");
+
+  const id = provided(input.id) ? asFiniteNumber(input.id, "id") : null;
+  const ref = textOf(input.ref) || textOf(input.name);
+  const cview = textOf(input.cview);
+  if (id == null && !ref) throw boardError(400, "provide id or ref");
+
+  const schWant = textOf(input.schematic) || textOf(input.sch);
+  const pageWant = textOf(input.page);
+  const pages: { schematic: string; page: string }[] = [];
+  for (const sch of children(root, "schematic")) {
+    const schematic = listName(sch) || "";
+    if (schWant && schematic !== schWant) continue;
+    for (const page of children(sch, "page")) {
+      const pageName = listName(page) || "";
+      if (pageWant && pageName !== pageWant) continue;
+      pages.push({ schematic, page: pageName });
+    }
+  }
+  if (!pages.length) {
+    throw boardError(404, pageWant ? "page not found: " + pageWant : "schematic not found: " + schWant);
+  }
+
+  const targets: (DrawnSpan & { schematic: string; page: string })[] = [];
+  for (const p of pages) {
+    const span = findPageSpan(src, p.page, p.schematic);
+    for (const hit of scanDrawnSpans(src, span.open, span.close)) {
+      if (id != null) {
+        if (hit.id === id) targets.push({ ...hit, ...p });
+        continue;
+      }
+      if (ref && hit.ref !== ref) continue;
+      if (cview && hit.cview !== cview) continue;
+      if (ref) targets.push({ ...hit, ...p });
+    }
+  }
+  if (!targets.length) {
+    throw boardError(404, id != null ? "block not found: id=" + id : "block not found: " + ref);
+  }
+
+  const blocks: MoveSchBlockResult["blocks"] = [];
+  for (const t of [...targets].sort((a, b) => b.open - a.open)) {
+    const text = src.slice(t.open, t.close + 1);
+    const box = readBoxFile(text);
+    const origin = { x: box.left, y: box.top };
+    const previous = fileToScene(origin);
+    const dest = moveTarget(origin, input);
+    src =
+      src.slice(0, t.open) +
+      shiftBlockPoints(text, dest.file.x - origin.x, dest.file.y - origin.y) +
+      src.slice(t.close + 1);
+    blocks.push({
+      id: t.id,
+      ref: t.ref,
+      cview: t.cview,
+      x: dest.scene.x,
+      y: dest.scene.y,
+      previousX: previous.x,
+      previousY: previous.y,
+      w: box.right - box.left,
+      h: box.top - box.bottom,
+    });
+  }
+  blocks.reverse();
+  fs.writeFileSync(abs, src, "utf8");
+  const first = targets[0];
+  return { schematic: first.schematic, page: first.page, blocks };
 }

@@ -179,12 +179,20 @@ const editComponentResponseSchema = {
     component: { oneOf: [componentSchema, componentDeleteSchema] },
     warnings: {
       type: "array",
-      description: "KiCad 转换警告，行列对应提交的封装文本。",
+      description: "KiCad 转换或封装解析警告；line/column 在文本解析告警时返回。",
       items: {
         type: "object",
-        required: ["message", "line", "column"],
+        required: ["message"],
         properties: { message: text, line: integer, column: integer },
       },
+    },
+    libraryPart: {
+      type: "object",
+      description: "通过 xinling 解析出的器件摘要与 CAD 资源 URL（mpn/value/manufacturer/package/datasheet/strHtml/footprintUrl/stepUrl）。",
+    },
+    hasStep: {
+      type: "boolean",
+      description: "使用 xinling 放置时是否已成功烘焙并绑定 3D STEP 模型。",
     },
   },
 };
@@ -432,9 +440,57 @@ export const boardObjectPaths = {
                 fptXml: text,
                 kicadMod: {
                   type: "string",
-                  description: "单个 .kicad_mod 的完整文本。用于 place，与 fpt、fptXml、symbolDefId 互斥。",
+                  description:
+                    "单个 .kicad_mod 的完整文本。用于 place，与 fpt、fptXml、kicadFootprint、footprintUrl、xinling、symbolDefId 互斥。",
+                },
+                kicadFootprint: {
+                  type: "string",
+                  description:
+                    "本地封装规格：绝对 .fpt/.kicad_mod 路径、KiCad Lib:Name（如 Package_SO:SOIC-8_3.9x4.9mm_P1.27mm）或裸封装名；用于 place，与其它封装源互斥。",
+                },
+                footprintDirs: {
+                  type: "array",
+                  items: text,
+                  description: "配合 kicadFootprint 使用的额外本地搜索目录列表（可含 .pretty 或 .fpt 目录）。",
+                },
+                footprintUrl: {
+                  type: "string",
+                  description:
+                    "远程 .kicad_mod 文件 URL（自动缓存到磁盘并宽松转换）；用于 place，与其它封装源互斥。",
+                },
+                xinling: {
+                  oneOf: [
+                    { type: "string", description: "直接传 MPN 或关键词字符串" },
+                    {
+                      type: "object",
+                      properties: {
+                        strHtml: text,
+                        mpn: text,
+                        manufacturerId: text,
+                        manufacturer_id: text,
+                        mfgMpnCode: text,
+                        desc: text,
+                        package: text,
+                        includeStep: {
+                          type: "boolean",
+                          default: true,
+                          description: "是否自动拉取并烘焙 3D STEP 模型（默认 true）",
+                        },
+                      },
+                    },
+                  ],
+                  description:
+                    "通过芯灵 Open API 解析在线封装并可选烘焙 3D STEP；用于 place，与其它封装源互斥。",
                 },
                 symbolDefId: text,
+                value: {
+                  type: "string",
+                  description: "附加写入 custom_attr_raw 的器件值（如 10uF、STM32F103C8T6）。",
+                },
+                mpn: {
+                  type: "string",
+                  description: "附加写入 custom_attr_raw 的制造商料号（MPN）。",
+                },
               },
             },
           },
@@ -450,6 +506,7 @@ export const boardObjectPaths = {
           errorResponseSchema,
         ),
         "500": jsonResponse("Internal or file I/O error", errorResponseSchema),
+        "503": jsonResponse("Xinling Open API or remote footprint asset unavailable", errorResponseSchema),
       },
     },
   },

@@ -97,6 +97,36 @@ export type RotateSchPartResult = {
   parts: { id: number; ref: string; rot: number; previousRot: number }[];
 };
 
+export type MoveSchPartInput = {
+  schematic?: string;
+  sch?: string;
+  page?: string;
+  id?: unknown;
+  ref?: unknown;
+  /** 绝对纸面坐标 mil，Y 向下。给出时忽略 dx/dy。 */
+  x?: unknown;
+  y?: unknown;
+  /** 相对位移 mil，Y 向下。 */
+  dx?: unknown;
+  dy?: unknown;
+  snap_to_grid?: unknown;
+  snapToGrid?: unknown;
+  grid?: unknown;
+};
+
+export type MoveSchPartResult = {
+  schematic: string;
+  page: string;
+  parts: {
+    id: number;
+    ref: string;
+    x: number;
+    y: number;
+    previousX: number;
+    previousY: number;
+  }[];
+};
+
 export type SchPartListItem = {
   schematic: string;
   page: string;
@@ -962,6 +992,78 @@ function replaceBakedPoint(text: string, tag: "hot" | "start", turns: number): s
   });
 }
 
+function provided(v: unknown): boolean {
+  return v !== undefined && v !== null && String(v).trim() !== "";
+}
+
+function readHeadAt(text: string): SchPt {
+  const cut = text.search(/\((attrs|portinst|clib)\b/);
+  const head = cut >= 0 ? text.slice(0, cut) : text;
+  const m = /\(at\s+(-?[\d.]+)\s+(-?[\d.]+)/.exec(head);
+  if (!m) throw boardError(400, "part has no (at)");
+  return { x: Number(m[1]), y: Number(m[2]) };
+}
+
+function writeHeadAt(text: string, at: SchPt): string {
+  const cut = text.search(/\((attrs|portinst|clib)\b/);
+  const headEnd = cut >= 0 ? cut : text.length;
+  const head = text.slice(0, headEnd);
+  const tail = text.slice(headEnd);
+  if (!/\(at\s+-?[\d.]+\s+-?[\d.]+/.test(head)) {
+    throw boardError(400, "part has no (at)");
+  }
+  return (
+    head.replace(
+      /\(at\s+(-?[\d.]+)\s+(-?[\d.]+)(\s+[^)]*)?\)/,
+      (_m, _xs: string, _ys: string, rest: string | undefined) => {
+        const extra = rest && rest.trim() ? " " + rest.trim() : " 1";
+        return "(at " + fmtNum(at.x) + " " + fmtNum(at.y) + extra + ")";
+      }
+    ) + tail
+  );
+}
+
+/** 目标为纸面坐标（mil，Y 向下）。x/y 为绝对位置；否则用 dx/dy。属性与管脚是局部坐标，不跟着平移。 */
+function moveTarget(
+  currentFile: SchPt,
+  input: {
+    x?: unknown;
+    y?: unknown;
+    dx?: unknown;
+    dy?: unknown;
+    snap_to_grid?: unknown;
+    snapToGrid?: unknown;
+    grid?: unknown;
+  }
+): { file: SchPt; scene: SchPt } {
+  const hasX = provided(input.x);
+  const hasY = provided(input.y);
+  let scene: SchPt;
+  if (hasX || hasY) {
+    if (!hasX || !hasY) throw boardError(400, "provide both x and y");
+    scene = { x: asFiniteNumber(input.x, "x"), y: asFiniteNumber(input.y, "y") };
+  } else if (provided(input.dx) || provided(input.dy)) {
+    const cur = fileToScene(currentFile);
+    scene = {
+      x: cur.x + (provided(input.dx) ? asFiniteNumber(input.dx, "dx") : 0),
+      y: cur.y + (provided(input.dy) ? asFiniteNumber(input.dy, "dy") : 0),
+    };
+  } else {
+    throw boardError(400, "provide x and y, or dx and dy");
+  }
+  const snap = asBool(
+    input.snap_to_grid !== undefined ? input.snap_to_grid : input.snapToGrid,
+    false
+  );
+  const grid = provided(input.grid) ? asFiniteNumber(input.grid, "grid") : DEFAULT_GRID_MIL;
+  if (snap && grid <= 0) throw boardError(400, "grid must be > 0");
+  scene = {
+    x: snapCoord(scene.x, grid, snap),
+    y: snapCoord(scene.y, grid, snap),
+  };
+  return { file: sceneToFile(scene), scene };
+}
+
 function nextRot(current: number, rot: unknown, delta: unknown): number {
   if (rot !== undefined && rot !== null && String(rot).trim() !== "") {
     return normQuarter(asFiniteNumber(rot, "rot"));
@@ -1023,6 +1125,60 @@ export function rotateSchPart(filePath: string, input: RotateSchPartInput): Rota
     next = replaceBakedPoint(next, "start", turns);
     src = src.slice(0, t.open) + next + src.slice(t.close + 1);
     parts.push({ id: t.id, ref: t.ref, rot, previousRot });
+  }
+  parts.reverse();
+  fs.writeFileSync(abs, src, "utf8");
+  return { schematic: resolved.schematic, page: resolved.name, parts };
+}
+
+/** 移动页面上的元件。x/y 为绝对纸面坐标；省略则按 dx/dy。只改实例 (at)，局部属性与管脚保持不动。 */
+export function moveSchPart(filePath: string, input: MoveSchPartInput): MoveSchPartResult {
+  const abs = String(filePath || "").trim();
+  if (!abs) throw boardError(400, "missing HQSch path");
+  if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
+
+  let src = fs.readFileSync(abs, "utf8");
+  let root: SExpr;
+  try {
+    root = parseSexpr(src);
+  } catch (e) {
+    throw boardError(400, "invalid HQSch sexpr: " + (e instanceof Error ? e.message : String(e)));
+  }
+  if (!isList(root)) throw boardError(400, "invalid HQSch root");
+
+  const schWant =
+    (input.schematic !== undefined ? String(input.schematic) : "") ||
+    (input.sch !== undefined ? String(input.sch) : "") ||
+    "";
+  const pageWant = input.page !== undefined ? String(input.page) : "";
+  const resolved = resolvePage(root, pageWant || undefined, schWant || undefined);
+  const span = findPageSpan(src, resolved.name, resolved.schematic);
+  const hits = scanPartSpans(src, span.open, span.close);
+
+  const id = provided(input.id) ? asFiniteNumber(input.id, "id") : null;
+  const ref = provided(input.ref) ? String(input.ref).trim() : "";
+  if (id == null && !ref) throw boardError(400, "provide id or ref");
+
+  const targets = hits.filter((h) => (id != null && h.id === id) || (ref && h.ref === ref));
+  if (!targets.length) {
+    throw boardError(404, id != null ? "part not found: id=" + id : "part not found: ref=" + ref);
+  }
+
+  const parts: MoveSchPartResult["parts"] = [];
+  for (const t of [...targets].sort((a, b) => b.open - a.open)) {
+    const text = src.slice(t.open, t.close + 1);
+    const previousFile = readHeadAt(text);
+    const previous = fileToScene(previousFile);
+    const target = moveTarget(previousFile, input);
+    src = src.slice(0, t.open) + writeHeadAt(text, target.file) + src.slice(t.close + 1);
+    parts.push({
+      id: t.id,
+      ref: t.ref,
+      x: target.scene.x,
+      y: target.scene.y,
+      previousX: previous.x,
+      previousY: previous.y,
+    });
   }
   parts.reverse();
   fs.writeFileSync(abs, src, "utf8");

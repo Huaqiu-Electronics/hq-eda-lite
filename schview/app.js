@@ -1,7 +1,7 @@
 /**
  * HQSch 预览：/api/sch/scene + 左右 HQML 面板 + 深浅色 / 中英文切换。
  */
-import { createSchPanels } from "./panels.js?v=20261201p";
+import { createSchPanels } from "./panels.js?v=bindinput-1";
 
 const qs = new URLSearchParams(location.search);
 const sessionId = (qs.get("session") || "").trim();

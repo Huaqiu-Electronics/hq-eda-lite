@@ -314,7 +314,7 @@ curl -s -X POST localhost:18760/api/session -H 'Content-Type: application/json' 
 
 ### HQSch 放置导线
 
-对齐华秋 EDA「放置 → 导线」与 yuanlitu `PlaceWire`：可写会话下 `POST /api/sch/wire`（亦支持 `/api/session/{id}/wire`）。坐标 **mil、Y 向下**；段须水平或竖直；`snap_to_grid` 默认 true（网格 10 mil）。写盘后经 **`GET /api/sch/events?session=`** 广播 `scene.reload`，schview 自动重拉 `/api/sch/scene`（保留当前缩放）。
+对齐华秋 EDA「放置 → 导线」与 yuanlitu `PlaceWire`：可写会话下 `POST /api/sch/wire`（亦支持 `/api/session/{id}/sch/wire`）。坐标 **mil、Y 向下**；段须水平或竖直；`snap_to_grid` 默认 true（网格 10 mil）。写盘后经 **`GET /api/sch/events?session=`** 广播 `scene.reload`，schview 自动重拉 `/api/sch/scene`（保留当前缩放）。
 
 出线前可用查询 API 取纸面坐标（与 scene / wire 同系）：
 

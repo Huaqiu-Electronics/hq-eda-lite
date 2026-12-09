@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "hqpcb-lite",
-    "description": "独立 Node HTTP 网关：会话（multi|single）+ Scene + 自有 web 前端 + 插件静态。仅 REST，无 Arrow/RPC / AiAgentBase。当前 sessionMode=multi。\n\n**示例工程**：`samples/04_all_basics.hqpcbx`\n\n调用时请将示例路径替换为服务端板文件的绝对路径。\n\n**HQSch 样例**（version-4 sexpr）：`samples/music.HQSch` → `samples/music.HQSch`\n\nPCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\nSch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。\nSch 新建：`POST /api/sch/new` 写出空白 `.HQSch` 并返回 `session`（含 viewUrl）。\nSch 保存：`POST /api/sch/save`（另存 `path=` 并切换会话；编辑已即时写源文件）。\nSch 管脚/导线查询：`GET /api/sch/pins`、`GET /api/sch/wires`（纸面 mil / Y 向下）。\nSch 页面：`GET|POST /api/sch/pages` 列举/新建；`POST /api/sch/page/rename` 改名；`DELETE /api/sch/pages` 或 `POST /api/sch/page/delete` 删除（SSE `scene.reload`）。\nSch 放置导线：`POST /api/sch/wire`（mil，Y 向下，正交；对齐 yuanlitu PlaceWire）。\nSch 删除导线：`DELETE /api/sch/wire` 或 `POST /api/sch/wire/delete`（按 id/ids 或端点；SSE `scene.reload`）。\nSch 放置/删除元件：`POST /api/sch/part`（`.HQSchLib` / `.kicad_sym` / design cache）；`DELETE /api/sch/part`（SSE）。`POST /api/sch/part/rotate` 旋转（`rot` 0–3 或 `delta`）。\nSch 元件/符号属性：`GET /api/sch/part/attrs`、`GET /api/sch/symbol/attrs` 列举；`POST …/attr` 添加、`POST …/attr/update` 修改、`POST …/attr/delete` 删除（part 按 id/ref；symbol 按 id；SSE）。\nSch 放置/删除连接符号：`GET|POST /api/sch/symbol`（电源/地/离页符/端口；cache 或 `.HQSchLib`）；`DELETE /api/sch/symbol`（SSE）。`POST /api/sch/symbol/rotate` 按实例 id 旋转。\nSch 纸面图元：`GET|POST /api/sch/graphic`（line/rect/polyline/circle/arc/text）；`POST /api/sch/graphic/update` 修改；`DELETE /api/sch/graphic` 或 `POST …/delete`（按 id/ids；SSE）。\nSch 新建/删除层次块：`GET|POST /api/sch/block`（drawn；`ref` + `cview`）；`DELETE /api/sch/block`（SSE）。\nSch 新建库/元件/符号：`POST /api/sch/lib`、`/api/sch/lib/part`、`/api/sch/lib/symbol`（对齐 yuanlitu onNewPart/onNewSymbol）。\nSch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\nSch 按页 PNG：`GET|POST /api/sch/png`（`page`/`pageIndex`/`pageName`；有 `out` 写盘，否则返回 image/png）。\nSch SSE：`GET /api/sch/events?session=`；写盘后广播 `scene.reload`，schview 自动刷新。\n单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
+    "description": "独立 Node HTTP 网关：会话（multi|single）+ Scene + 自有 web 前端 + 插件静态。仅 REST，无 Arrow/RPC / AiAgentBase。当前 sessionMode=multi。\n\n**示例工程**：`samples/04_all_basics.hqpcbx`\n\n调用时请将示例路径替换为服务端板文件的绝对路径。\n\n**HQSch 样例**（version-4 sexpr）：`samples/music.HQSch` → `samples/music.HQSch`\n\nPCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\nSch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。\nSch 新建：`POST /api/sch/new` 写出空白 `.HQSch` 并返回 `session`（含 viewUrl）。\nSch 保存：`POST /api/sch/save`（另存 `path=` 并切换会话；编辑已即时写源文件）。\nSch 纸面图元：`GET|POST /api/sch/graphic`（line/rect/polyline/circle/arc/text）；`POST /api/sch/graphic/update` 修改；`DELETE /api/sch/graphic` 或 `POST …/delete`（按 id/ids；SSE）。\nSch 管脚/导线查询：`GET /api/sch/pins`、`GET /api/sch/wires`（纸面 mil / Y 向下）。\nSch 页面：`GET|POST /api/sch/pages` 列举/新建；`POST /api/sch/page/rename` 改名；`DELETE /api/sch/pages` 或 `POST /api/sch/page/delete` 删除（SSE `scene.reload`）。\nSch 放置导线：`POST /api/sch/wire`（mil，Y 向下，正交；对齐 yuanlitu PlaceWire）。\nSch 删除导线：`DELETE /api/sch/wire` 或 `POST /api/sch/wire/delete`（按 id/ids 或端点；SSE `scene.reload`）。\nSch 放置/删除元件：`POST /api/sch/part`（`.HQSchLib` / `.kicad_sym` / design cache）；`DELETE /api/sch/part`（SSE）。`POST /api/sch/part/rotate` 旋转（`rot` 0–3 或 `delta`）。`POST /api/sch/part/move` 移动（`x`/`y` 或 `dx`/`dy`）。\nSch 元件/符号属性：`GET /api/sch/part/attrs`、`GET /api/sch/symbol/attrs` 列举；`POST …/attr` 添加、`POST …/attr/update` 修改、`POST …/attr/delete` 删除（part 按 id/ref；symbol 按 id；SSE）。\nSch 放置/删除连接符号：`GET|POST /api/sch/symbol`（电源/地/离页符/端口；cache 或 `.HQSchLib`）；`DELETE /api/sch/symbol`（SSE）。`POST /api/sch/symbol/rotate` 按实例 id 旋转。`POST /api/sch/symbol/move` 按实例 id 移动。\nSch 新建/删除层次块：`GET|POST /api/sch/block`（drawn；`ref` + `cview`）；`DELETE /api/sch/block`（SSE）。`POST /api/sch/block/move` 移动左上角。\nSch 新建库/元件/符号：`POST /api/sch/lib`、`/api/sch/lib/part`、`/api/sch/lib/symbol`（对齐 yuanlitu onNewPart/onNewSymbol）。\nSch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\nSch 按页 PNG：`GET|POST /api/sch/png`（`page`/`pageIndex`/`pageName`；有 `out` 写盘，否则返回 image/png）。\nSch SSE：`GET /api/sch/events?session=`；写盘后广播 `scene.reload`，schview 自动刷新。\nPCB 芯灵在线封装库：`GET /api/pcb/library/categories` 分类树；`GET|POST /api/pcb/library/search` 分页检索器件；`GET|POST /api/pcb/library/detail` 查器件详情与 CAD/3D STEP 链接；`POST /api/pcb/components` 支持 `xinling` / `kicadFootprint` / `footprintUrl` 放置并自动烘焙 3D STEP。\n单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
     "version": "0.1.0"
   },
   "servers": [
@@ -1617,7 +1617,7 @@
           "sch"
         ],
         "summary": "列举原理图页面",
-        "description": "返回 `{schematic,page}` 列表。亦支持 `/api/session/{id}/pages`。",
+        "description": "返回 `{schematic,page}` 列表。亦支持 `/api/session/{id}/sch/pages`。",
         "parameters": [
           {
             "name": "session",
@@ -1715,7 +1715,7 @@
           "sch"
         ],
         "summary": "删除原理图页面",
-        "description": "删除指定 schematic 下的 page（不允许删最后一页）。写盘后 SSE `scene.reload`（reason=`sch.page.delete`）。亦支持 `POST /api/sch/page/delete`、`/api/session/{id}/pages/delete`。",
+        "description": "删除指定 schematic 下的 page（不允许删最后一页）。写盘后 SSE `scene.reload`（reason=`sch.page.delete`）。亦支持 `POST /api/sch/page/delete`、`/api/session/{id}/sch/pages/delete`。",
         "parameters": [
           {
             "name": "session",
@@ -1849,7 +1849,7 @@
           "sch"
         ],
         "summary": "重命名原理图页面",
-        "description": "将 `page`/`from` 改为 `name`/`to`。写盘后 SSE 广播 `scene.reload`（reason=`sch.page.rename`）。亦支持 `/api/session/{id}/pages/rename`。",
+        "description": "将 `page`/`from` 改为 `name`/`to`。写盘后 SSE 广播 `scene.reload`（reason=`sch.page.rename`）。亦支持 `/api/session/{id}/sch/pages/rename`。",
         "requestBody": {
           "required": true,
           "content": {
@@ -1910,13 +1910,479 @@
         "operationId": "rename_sch_page"
       }
     },
+    "/api/sch/graphic": {
+      "get": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "列举纸面基础图元",
+        "description": "返回线段、矩形、多段线、圆（ellipseinst）、圆弧、文字实例（mil，**Y 向下**）。可按 `page`/`schematic`/`kind`/`id` 过滤。亦支持 `/api/session/{id}/sch/graphics`。",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "schematic",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "line",
+                "rect",
+                "polyline",
+                "circle",
+                "arc",
+                "text"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "graphics[]"
+          },
+          "400": {
+            "description": "非 HQSch"
+          },
+          "404": {
+            "description": "未知会话或文件"
+          }
+        },
+        "operationId": "get_api_sch_graphic"
+      },
+      "post": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "放置纸面图元",
+        "description": "支持 `kind`：line、rect、polyline、circle、arc、text。坐标 mil，**Y 向下**；落盘嵌套 `(line …)` 等。线：`x1,y1,x2,y2` 或 `start`/`end`；矩形/圆/弧：`min`/`max` 或 `x,y,w,h`；圆也可 `x,y,w` 作直径；多段线：`points`；文字：`text`/`s` 与 `x`,`y`。写盘后 SSE `sch.graphic.place`。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "session",
+                  "kind"
+                ],
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "schematic": {
+                    "type": "string"
+                  },
+                  "page": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "line",
+                      "rect",
+                      "polyline",
+                      "circle",
+                      "arc",
+                      "text"
+                    ]
+                  },
+                  "x1": {
+                    "type": "number"
+                  },
+                  "y1": {
+                    "type": "number"
+                  },
+                  "x2": {
+                    "type": "number"
+                  },
+                  "y2": {
+                    "type": "number"
+                  },
+                  "start": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 2
+                  },
+                  "end": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 2
+                  },
+                  "min": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 2
+                  },
+                  "max": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 2
+                  },
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  },
+                  "w": {
+                    "type": "number"
+                  },
+                  "h": {
+                    "type": "number"
+                  },
+                  "points": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2
+                    }
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "s": {
+                    "type": "string"
+                  },
+                  "lw": {
+                    "type": "number",
+                    "default": 2
+                  },
+                  "color": {
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "number"
+                        }
+                      }
+                    ]
+                  },
+                  "filled": {
+                    "type": "boolean"
+                  },
+                  "rot": {
+                    "type": "integer",
+                    "default": 0
+                  },
+                  "tj": {
+                    "type": "integer",
+                    "description": "文字对齐 0–8"
+                  },
+                  "fontId": {
+                    "type": "integer"
+                  },
+                  "snap_to_grid": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "grid": {
+                    "type": "number",
+                    "default": 10
+                  }
+                }
+              },
+              "examples": {
+                "line": {
+                  "summary": "线段",
+                  "value": {
+                    "session": "SID",
+                    "schematic": "SCHEMATIC1",
+                    "page": "PAGE1",
+                    "kind": "line",
+                    "x1": 100,
+                    "y1": -200,
+                    "x2": 300,
+                    "y2": -200
+                  }
+                },
+                "text": {
+                  "summary": "文字",
+                  "value": {
+                    "session": "SID",
+                    "kind": "text",
+                    "x": 150,
+                    "y": -180,
+                    "text": "NOTE"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "已放置；返回 graphic{id,kind,…}"
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "会话只读或非 .HQSch"
+          }
+        },
+        "operationId": "post_api_sch_graphic"
+      },
+      "delete": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "删除纸面图元",
+        "description": "按 `id` 或 body 内 `ids` 删除。SSE `sch.graphic.delete`。亦支持 `POST /api/sch/graphic/delete`。",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "schematic",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "integer"
+                  },
+                  "ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    }
+                  },
+                  "page": {
+                    "type": "string"
+                  },
+                  "schematic": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已删除；返回 deleted[]"
+          },
+          "404": {
+            "description": "图元不存在"
+          }
+        },
+        "operationId": "delete_api_sch_graphic"
+      }
+    },
+    "/api/sch/graphic/update": {
+      "post": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "修改纸面图元",
+        "description": "按放置返回的 `id` 局部更新几何或样式；未提供的字段保留原值。SSE `sch.graphic.update`。亦支持 `PATCH /api/sch/graphic` 或 `/api/session/{id}/sch/graphic/update`。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "session",
+                  "id"
+                ],
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "integer"
+                  },
+                  "schematic": {
+                    "type": "string"
+                  },
+                  "page": {
+                    "type": "string"
+                  },
+                  "lw": {
+                    "type": "number"
+                  },
+                  "color": {
+                    "type": "string"
+                  },
+                  "filled": {
+                    "type": "boolean"
+                  },
+                  "x1": {
+                    "type": "number"
+                  },
+                  "y1": {
+                    "type": "number"
+                  },
+                  "x2": {
+                    "type": "number"
+                  },
+                  "y2": {
+                    "type": "number"
+                  },
+                  "points": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      }
+                    }
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已更新；返回 graphic"
+          },
+          "404": {
+            "description": "图元不存在"
+          }
+        },
+        "operationId": "post_api_sch_graphic_update"
+      }
+    },
+    "/api/sch/graphic/delete": {
+      "post": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "删除纸面图元（POST 别名）",
+        "description": "同 `DELETE /api/sch/graphic`；SSE `sch.graphic.delete`。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "session"
+                ],
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "integer"
+                  },
+                  "ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    }
+                  },
+                  "page": {
+                    "type": "string"
+                  },
+                  "schematic": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已删除"
+          },
+          "404": {
+            "description": "图元不存在"
+          }
+        },
+        "operationId": "post_api_sch_graphic_delete"
+      }
+    },
     "/api/sch/pins": {
       "get": {
         "tags": [
           "sch"
         ],
         "summary": "查询纸面管脚热点",
-        "description": "返回器件管脚电气热点与朝向（mil，**Y 向下**，与 `/api/sch/scene` / `POST /api/sch/wire` 一致）。可按 `ref`（位号）、`number`/`pin`（脚号）、`name`、`page` 过滤。亦支持 `/api/session/{id}/pins`。",
+        "description": "返回器件管脚电气热点与朝向（mil，**Y 向下**，与 `/api/sch/scene` / `POST /api/sch/wire` 一致）。可按 `ref`（位号）、`number`/`pin`（脚号）、`name`、`page` 过滤。亦支持 `/api/session/{id}/sch/pins`。",
         "parameters": [
           {
             "name": "session",
@@ -2046,7 +2512,7 @@
           "sch"
         ],
         "summary": "查询纸面导线段与端点",
-        "description": "返回导线段起终点（mil，**Y 向下**）。`net=` 按网络名过滤；每段含 `ends`。亦支持 `/api/session/{id}/wires`。放置导线仍用 POST。",
+        "description": "返回导线段起终点（mil，**Y 向下**）。`net=` 按网络名过滤；每段含 `ends`。亦支持 `/api/session/{id}/sch/wires`。放置导线仍用 POST。",
         "parameters": [
           {
             "name": "session",
@@ -2477,7 +2943,7 @@
           "sch"
         ],
         "summary": "列举纸面元件实例",
-        "description": "返回 part 位号/封装/坐标（mil，**Y 向下**）。可按 `page`/`ref` 过滤。亦支持 `/api/session/{id}/parts`。",
+        "description": "返回 part 位号/封装/坐标（mil，**Y 向下**）。可按 `page`/`ref` 过滤。亦支持 `/api/session/{id}/sch/parts`。",
         "parameters": [
           {
             "name": "session",
@@ -2797,7 +3263,7 @@
           "sch"
         ],
         "summary": "旋转元件",
-        "description": "`rot` 为绝对档位 0–3（0°/90°/180°/270°）。省略 `rot` 时按 `delta` 转动，默认 +1。用 `schematic`、`page` 和实例 `id` 定位（多张原理图同名页时必须带 `schematic`）。同步烘焙 `portinst` 的 hot/start。SSE `sch.part.rotate`。亦支持 `/api/session/{id}/part/rotate`。",
+        "description": "`rot` 为绝对档位 0–3（0°/90°/180°/270°）。省略 `rot` 时按 `delta` 转动，默认 +1。用 `schematic`、`page` 和实例 `id` 定位（多张原理图同名页时必须带 `schematic`）。同步烘焙 `portinst` 的 hot/start。SSE `sch.part.rotate`。亦支持 `/api/session/{id}/sch/part/rotate`。",
         "requestBody": {
           "required": true,
           "content": {
@@ -2870,6 +3336,105 @@
           }
         },
         "operationId": "post_api_sch_part_rotate"
+      }
+    },
+    "/api/sch/part/move": {
+      "post": {
+        "tags": [
+          "sch"
+        ],
+        "operationId": "move_sch_part",
+        "summary": "移动元件",
+        "description": "`x`/`y` 为绝对纸面坐标（mil，**Y 向下**）。省略时按 `dx`/`dy` 相对移动。用 `schematic`、`page` 和实例 `id` 或 `ref` 定位。只改实例 `(at)`，局部属性与管脚不平移。SSE `sch.part.move`。亦支持 `/api/session/{id}/sch/part/move`。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "session"
+                ],
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "schematic": {
+                    "type": "string"
+                  },
+                  "page": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "integer",
+                    "description": "元件实例 id"
+                  },
+                  "ref": {
+                    "type": "string"
+                  },
+                  "x": {
+                    "type": "number",
+                    "description": "绝对 x（mil）"
+                  },
+                  "y": {
+                    "type": "number",
+                    "description": "绝对 y（mil，Y 向下）"
+                  },
+                  "dx": {
+                    "type": "number",
+                    "description": "相对 x（mil）"
+                  },
+                  "dy": {
+                    "type": "number",
+                    "description": "相对 y（mil，Y 向下）"
+                  },
+                  "snap_to_grid": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "grid": {
+                    "type": "number",
+                    "default": 10
+                  }
+                }
+              },
+              "examples": {
+                "absolute": {
+                  "summary": "移到绝对坐标",
+                  "value": {
+                    "session": "SID",
+                    "schematic": "SCHEMATIC1",
+                    "page": "PAGE1",
+                    "id": 12,
+                    "x": 400,
+                    "y": -200
+                  }
+                },
+                "delta": {
+                  "summary": "相对平移",
+                  "value": {
+                    "session": "SID",
+                    "id": 12,
+                    "page": "PAGE1",
+                    "dx": 100,
+                    "dy": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已移动；返回 parts[]"
+          },
+          "400": {
+            "description": "缺少坐标或 id/ref"
+          },
+          "404": {
+            "description": "元件不存在"
+          }
+        }
       }
     },
     "/api/sch/part/attrs": {
@@ -3315,7 +3880,7 @@
           "sch"
         ],
         "summary": "列举纸面连接符号",
-        "description": "返回电源/地/离页符/端口实例（mil，**Y 向下**）。可按 `page`/`kind`/`symbol` 过滤。亦支持 `/api/session/{id}/symbols`。",
+        "description": "返回电源/地/离页符/端口实例（mil，**Y 向下**）。可按 `page`/`kind`/`symbol` 过滤。亦支持 `/api/session/{id}/sch/symbols`。",
         "parameters": [
           {
             "name": "session",
@@ -3631,479 +4196,13 @@
         "operationId": "delete_sch_symbol_post"
       }
     },
-    "/api/sch/graphic": {
-      "get": {
-        "tags": [
-          "sch"
-        ],
-        "summary": "列举纸面基础图元",
-        "description": "返回线段、矩形、多段线、圆（ellipseinst）、圆弧、文字实例（mil，**Y 向下**）。可按 `page`/`schematic`/`kind`/`id` 过滤。亦支持 `/api/session/{id}/graphics`。",
-        "parameters": [
-          {
-            "name": "session",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "path",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "page",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "schematic",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "kind",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "line",
-                "rect",
-                "polyline",
-                "circle",
-                "arc",
-                "text"
-              ]
-            }
-          },
-          {
-            "name": "id",
-            "in": "query",
-            "schema": {
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "graphics[]"
-          },
-          "400": {
-            "description": "非 HQSch"
-          },
-          "404": {
-            "description": "未知会话或文件"
-          }
-        },
-        "operationId": "get_api_sch_graphic"
-      },
-      "post": {
-        "tags": [
-          "sch"
-        ],
-        "summary": "放置纸面图元",
-        "description": "支持 `kind`：line、rect、polyline、circle、arc、text。坐标 mil，**Y 向下**；落盘嵌套 `(line …)` 等。线：`x1,y1,x2,y2` 或 `start`/`end`；矩形/圆/弧：`min`/`max` 或 `x,y,w,h`；圆也可 `x,y,w` 作直径；多段线：`points`；文字：`text`/`s` 与 `x`,`y`。写盘后 SSE `sch.graphic.place`。",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "session",
-                  "kind"
-                ],
-                "properties": {
-                  "session": {
-                    "type": "string"
-                  },
-                  "schematic": {
-                    "type": "string"
-                  },
-                  "page": {
-                    "type": "string"
-                  },
-                  "kind": {
-                    "type": "string",
-                    "enum": [
-                      "line",
-                      "rect",
-                      "polyline",
-                      "circle",
-                      "arc",
-                      "text"
-                    ]
-                  },
-                  "x1": {
-                    "type": "number"
-                  },
-                  "y1": {
-                    "type": "number"
-                  },
-                  "x2": {
-                    "type": "number"
-                  },
-                  "y2": {
-                    "type": "number"
-                  },
-                  "start": {
-                    "type": "array",
-                    "items": {
-                      "type": "number"
-                    },
-                    "minItems": 2
-                  },
-                  "end": {
-                    "type": "array",
-                    "items": {
-                      "type": "number"
-                    },
-                    "minItems": 2
-                  },
-                  "min": {
-                    "type": "array",
-                    "items": {
-                      "type": "number"
-                    },
-                    "minItems": 2
-                  },
-                  "max": {
-                    "type": "array",
-                    "items": {
-                      "type": "number"
-                    },
-                    "minItems": 2
-                  },
-                  "x": {
-                    "type": "number"
-                  },
-                  "y": {
-                    "type": "number"
-                  },
-                  "w": {
-                    "type": "number"
-                  },
-                  "h": {
-                    "type": "number"
-                  },
-                  "points": {
-                    "type": "array",
-                    "items": {
-                      "type": "array",
-                      "items": {
-                        "type": "number"
-                      },
-                      "minItems": 2
-                    }
-                  },
-                  "text": {
-                    "type": "string"
-                  },
-                  "s": {
-                    "type": "string"
-                  },
-                  "lw": {
-                    "type": "number",
-                    "default": 2
-                  },
-                  "color": {
-                    "oneOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "array",
-                        "items": {
-                          "type": "number"
-                        }
-                      }
-                    ]
-                  },
-                  "filled": {
-                    "type": "boolean"
-                  },
-                  "rot": {
-                    "type": "integer",
-                    "default": 0
-                  },
-                  "tj": {
-                    "type": "integer",
-                    "description": "文字对齐 0–8"
-                  },
-                  "fontId": {
-                    "type": "integer"
-                  },
-                  "snap_to_grid": {
-                    "type": "boolean",
-                    "default": true
-                  },
-                  "grid": {
-                    "type": "number",
-                    "default": 10
-                  }
-                }
-              },
-              "examples": {
-                "line": {
-                  "summary": "线段",
-                  "value": {
-                    "session": "SID",
-                    "schematic": "SCHEMATIC1",
-                    "page": "PAGE1",
-                    "kind": "line",
-                    "x1": 100,
-                    "y1": -200,
-                    "x2": 300,
-                    "y2": -200
-                  }
-                },
-                "text": {
-                  "summary": "文字",
-                  "value": {
-                    "session": "SID",
-                    "kind": "text",
-                    "x": 150,
-                    "y": -180,
-                    "text": "NOTE"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "已放置；返回 graphic{id,kind,…}"
-          },
-          "400": {
-            "description": "参数无效"
-          },
-          "403": {
-            "description": "会话只读或非 .HQSch"
-          }
-        },
-        "operationId": "post_api_sch_graphic"
-      },
-      "delete": {
-        "tags": [
-          "sch"
-        ],
-        "summary": "删除纸面图元",
-        "description": "按 `id` 或 body 内 `ids` 删除。SSE `sch.graphic.delete`。亦支持 `POST /api/sch/graphic/delete`。",
-        "parameters": [
-          {
-            "name": "session",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "id",
-            "in": "query",
-            "schema": {
-              "type": "integer"
-            }
-          },
-          {
-            "name": "page",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "schematic",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "session": {
-                    "type": "string"
-                  },
-                  "id": {
-                    "type": "integer"
-                  },
-                  "ids": {
-                    "type": "array",
-                    "items": {
-                      "type": "integer"
-                    }
-                  },
-                  "page": {
-                    "type": "string"
-                  },
-                  "schematic": {
-                    "type": "string"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "已删除；返回 deleted[]"
-          },
-          "404": {
-            "description": "图元不存在"
-          }
-        },
-        "operationId": "delete_api_sch_graphic"
-      }
-    },
-    "/api/sch/graphic/update": {
-      "post": {
-        "tags": [
-          "sch"
-        ],
-        "summary": "修改纸面图元",
-        "description": "按放置返回的 `id` 局部更新几何或样式；未提供的字段保留原值。SSE `sch.graphic.update`。亦支持 `PATCH /api/sch/graphic` 或 `/api/session/{id}/graphic/update`。",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "session",
-                  "id"
-                ],
-                "properties": {
-                  "session": {
-                    "type": "string"
-                  },
-                  "id": {
-                    "type": "integer"
-                  },
-                  "schematic": {
-                    "type": "string"
-                  },
-                  "page": {
-                    "type": "string"
-                  },
-                  "lw": {
-                    "type": "number"
-                  },
-                  "color": {
-                    "type": "string"
-                  },
-                  "filled": {
-                    "type": "boolean"
-                  },
-                  "x1": {
-                    "type": "number"
-                  },
-                  "y1": {
-                    "type": "number"
-                  },
-                  "x2": {
-                    "type": "number"
-                  },
-                  "y2": {
-                    "type": "number"
-                  },
-                  "points": {
-                    "type": "array",
-                    "items": {
-                      "type": "array",
-                      "items": {
-                        "type": "number"
-                      }
-                    }
-                  },
-                  "text": {
-                    "type": "string"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "已更新；返回 graphic"
-          },
-          "404": {
-            "description": "图元不存在"
-          }
-        },
-        "operationId": "post_api_sch_graphic_update"
-      }
-    },
-    "/api/sch/graphic/delete": {
-      "post": {
-        "tags": [
-          "sch"
-        ],
-        "summary": "删除纸面图元（POST 别名）",
-        "description": "同 `DELETE /api/sch/graphic`；SSE `sch.graphic.delete`。",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "session"
-                ],
-                "properties": {
-                  "session": {
-                    "type": "string"
-                  },
-                  "id": {
-                    "type": "integer"
-                  },
-                  "ids": {
-                    "type": "array",
-                    "items": {
-                      "type": "integer"
-                    }
-                  },
-                  "page": {
-                    "type": "string"
-                  },
-                  "schematic": {
-                    "type": "string"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "已删除"
-          },
-          "404": {
-            "description": "图元不存在"
-          }
-        },
-        "operationId": "post_api_sch_graphic_delete"
-      }
-    },
     "/api/sch/symbol/rotate": {
       "post": {
         "tags": [
           "sch"
         ],
         "summary": "旋转连接符号",
-        "description": "按放置返回的实例 `id` 旋转。同页可以有多个相同 `symbol`/`net`，不能靠这两者定位。`rot` 为绝对档位 0–3。省略 `rot` 时按 `delta` 转动，默认 +1。Name 属性的页坐标绕放置点转动。SSE `sch.symbol.rotate`。亦支持 `/api/session/{id}/symbol/rotate`。",
+        "description": "按放置返回的实例 `id` 旋转。同页可以有多个相同 `symbol`/`net`，不能靠这两者定位。`rot` 为绝对档位 0–3。省略 `rot` 时按 `delta` 转动，默认 +1。Name 属性的页坐标绕放置点转动。SSE `sch.symbol.rotate`。亦支持 `/api/session/{id}/sch/symbol/rotate`。",
         "requestBody": {
           "required": true,
           "content": {
@@ -4159,13 +4258,88 @@
         "operationId": "post_api_sch_symbol_rotate"
       }
     },
+    "/api/sch/symbol/move": {
+      "post": {
+        "tags": [
+          "sch"
+        ],
+        "operationId": "move_sch_symbol",
+        "summary": "移动连接符号",
+        "description": "按放置返回的实例 `id` 移动。同页可以有多个相同 `symbol`/`net`，不能靠这两者定位。`x`/`y` 为绝对纸面坐标（mil，**Y 向下**）。省略时按 `dx`/`dy`。Name 等页坐标一起平移。SSE `sch.symbol.move`。亦支持 `/api/session/{id}/sch/symbol/move`。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "session",
+                  "id"
+                ],
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "integer",
+                    "description": "放置返回的实例 id"
+                  },
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  },
+                  "dx": {
+                    "type": "number"
+                  },
+                  "dy": {
+                    "type": "number"
+                  },
+                  "snap_to_grid": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "grid": {
+                    "type": "number",
+                    "default": 10
+                  }
+                }
+              },
+              "examples": {
+                "delta": {
+                  "summary": "按实例 id 右移 100 mil",
+                  "value": {
+                    "session": "SID",
+                    "id": 1776321754,
+                    "dx": 100,
+                    "dy": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已移动；返回 symbols[]"
+          },
+          "400": {
+            "description": "缺少实例 id 或坐标"
+          },
+          "404": {
+            "description": "符号不存在"
+          }
+        }
+      }
+    },
     "/api/sch/block": {
       "get": {
         "tags": [
           "sch"
         ],
         "summary": "列举纸面层次块",
-        "description": "返回 drawn 层次块（mil，**Y 向下**，`x`/`y` 为方框左上角）。可按 `page`/`ref`/`cview` 过滤。亦支持 `/api/session/{id}/blocks`。",
+        "description": "返回 drawn 层次块（mil，**Y 向下**，`x`/`y` 为方框左上角）。可按 `page`/`ref`/`cview` 过滤。亦支持 `/api/session/{id}/sch/blocks`。",
         "parameters": [
           {
             "name": "session",
@@ -4484,6 +4658,95 @@
           }
         },
         "operationId": "delete_sch_block_post"
+      }
+    },
+    "/api/sch/block/move": {
+      "post": {
+        "tags": [
+          "sch"
+        ],
+        "operationId": "move_sch_block",
+        "summary": "移动层次块",
+        "description": "`x`/`y` 为方框左上角（mil，**Y 向下**）。省略时按 `dx`/`dy`。方框、属性锚点和管脚一起平移，宽高不变。按 `id` 或 `ref` 定位。SSE `sch.block.move`。亦支持 `/api/session/{id}/sch/block/move`。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "session"
+                ],
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "schematic": {
+                    "type": "string"
+                  },
+                  "page": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "integer"
+                  },
+                  "ref": {
+                    "type": "string"
+                  },
+                  "cview": {
+                    "type": "string"
+                  },
+                  "x": {
+                    "type": "number",
+                    "description": "左上角 x（mil）"
+                  },
+                  "y": {
+                    "type": "number",
+                    "description": "左上角 y（mil，Y 向下）"
+                  },
+                  "dx": {
+                    "type": "number"
+                  },
+                  "dy": {
+                    "type": "number"
+                  },
+                  "snap_to_grid": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "grid": {
+                    "type": "number",
+                    "default": 10
+                  }
+                }
+              },
+              "examples": {
+                "absolute": {
+                  "summary": "左上角移到 (300,-400)",
+                  "value": {
+                    "session": "SID",
+                    "schematic": "SCHEMATIC1",
+                    "page": "PAGE1",
+                    "ref": "BLK1",
+                    "x": 300,
+                    "y": -400
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已移动；返回 blocks[]"
+          },
+          "400": {
+            "description": "缺少坐标或 id/ref"
+          },
+          "404": {
+            "description": "层次块不存在"
+          }
+        }
       }
     },
     "/api/sch/lib": {
@@ -6289,10 +6552,73 @@
                   },
                   "kicadMod": {
                     "type": "string",
-                    "description": "单个 .kicad_mod 的完整文本。用于 place，与 fpt、fptXml、symbolDefId 互斥。"
+                    "description": "单个 .kicad_mod 的完整文本。用于 place，与 fpt、fptXml、kicadFootprint、footprintUrl、xinling、symbolDefId 互斥。"
+                  },
+                  "kicadFootprint": {
+                    "type": "string",
+                    "description": "本地封装规格：绝对 .fpt/.kicad_mod 路径、KiCad Lib:Name（如 Package_SO:SOIC-8_3.9x4.9mm_P1.27mm）或裸封装名；用于 place，与其它封装源互斥。"
+                  },
+                  "footprintDirs": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "配合 kicadFootprint 使用的额外本地搜索目录列表（可含 .pretty 或 .fpt 目录）。"
+                  },
+                  "footprintUrl": {
+                    "type": "string",
+                    "description": "远程 .kicad_mod 文件 URL（自动缓存到磁盘并宽松转换）；用于 place，与其它封装源互斥。"
+                  },
+                  "xinling": {
+                    "oneOf": [
+                      {
+                        "type": "string",
+                        "description": "直接传 MPN 或关键词字符串"
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "strHtml": {
+                            "type": "string"
+                          },
+                          "mpn": {
+                            "type": "string"
+                          },
+                          "manufacturerId": {
+                            "type": "string"
+                          },
+                          "manufacturer_id": {
+                            "type": "string"
+                          },
+                          "mfgMpnCode": {
+                            "type": "string"
+                          },
+                          "desc": {
+                            "type": "string"
+                          },
+                          "package": {
+                            "type": "string"
+                          },
+                          "includeStep": {
+                            "type": "boolean",
+                            "default": true,
+                            "description": "是否自动拉取并烘焙 3D STEP 模型（默认 true）"
+                          }
+                        }
+                      }
+                    ],
+                    "description": "通过芯灵 Open API 解析在线封装并可选烘焙 3D STEP；用于 place，与其它封装源互斥。"
                   },
                   "symbolDefId": {
                     "type": "string"
+                  },
+                  "value": {
+                    "type": "string",
+                    "description": "附加写入 custom_attr_raw 的器件值（如 10uF、STM32F103C8T6）。"
+                  },
+                  "mpn": {
+                    "type": "string",
+                    "description": "附加写入 custom_attr_raw 的制造商料号（MPN）。"
                   }
                 }
               }
@@ -6409,13 +6735,11 @@
                     },
                     "warnings": {
                       "type": "array",
-                      "description": "KiCad 转换警告，行列对应提交的封装文本。",
+                      "description": "KiCad 转换或封装解析警告；line/column 在文本解析告警时返回。",
                       "items": {
                         "type": "object",
                         "required": [
-                          "message",
-                          "line",
-                          "column"
+                          "message"
                         ],
                         "properties": {
                           "message": {
@@ -6429,6 +6753,14 @@
                           }
                         }
                       }
+                    },
+                    "libraryPart": {
+                      "type": "object",
+                      "description": "通过 xinling 解析出的器件摘要与 CAD 资源 URL（mpn/value/manufacturer/package/datasheet/strHtml/footprintUrl/stepUrl）。"
+                    },
+                    "hasStep": {
+                      "type": "boolean",
+                      "description": "使用 xinling 放置时是否已成功烘焙并绑定 3D STEP 模型。"
                     }
                   }
                 }
@@ -6537,6 +6869,31 @@
           },
           "500": {
             "description": "Internal or file I/O error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Xinling Open API or remote footprint asset unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -7777,6 +8134,492 @@
           }
         },
         "operationId": "post_api_pcb_create"
+      }
+    },
+    "/api/pcb/library/categories": {
+      "get": {
+        "tags": [
+          "pcb"
+        ],
+        "operationId": "list_library_categories",
+        "summary": "查询芯灵在线器件库分类树",
+        "description": "代理芯灵 Open API 获取器件类目树（cateId/cateName/cateDisplayName/parentId/level），可用于 /api/pcb/library/search 的 cateId 过滤。",
+        "responses": {
+          "200": {
+            "description": "分类树列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "count": {
+                      "type": "integer"
+                    },
+                    "categories": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "cateId": {
+                            "type": "integer"
+                          },
+                          "cateName": {
+                            "type": "string"
+                          },
+                          "cateDisplayName": {
+                            "type": "string"
+                          },
+                          "parentId": {
+                            "type": "integer"
+                          },
+                          "level": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "仅 GET"
+          },
+          "503": {
+            "description": "芯灵 Open API 不可用或请求超时"
+          }
+        }
+      }
+    },
+    "/api/pcb/library/search": {
+      "get": {
+        "tags": [
+          "pcb"
+        ],
+        "operationId": "search_library_parts",
+        "summary": "分页检索芯灵在线器件与封装（GET）",
+        "description": "按关键词（desc）与可选分类/分页参数检索芯灵在线元器件库。返回的 strHtml、mpn、manufacturerId 可继续传给 /api/pcb/library/detail 或 POST /api/pcb/components。",
+        "parameters": [
+          {
+            "name": "desc",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "STM32F103C8T6",
+            "description": "检索关键词/型号（必填）"
+          },
+          {
+            "name": "cateId",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            },
+            "description": "分类 ID（来自 /api/pcb/library/categories）"
+          },
+          {
+            "name": "pageNum",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            },
+            "description": "页码（>=1）"
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 10
+            },
+            "description": "每页条数（1–50，默认 10）"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "分页器件检索结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "total": {
+                      "type": "integer"
+                    },
+                    "pages": {
+                      "type": "integer"
+                    },
+                    "pageNum": {
+                      "type": "integer"
+                    },
+                    "pageSize": {
+                      "type": "integer"
+                    },
+                    "records": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "mpn": {
+                            "type": "string"
+                          },
+                          "value": {
+                            "type": "string"
+                          },
+                          "manufacturer": {
+                            "type": "string"
+                          },
+                          "manufacturerId": {
+                            "type": "string"
+                          },
+                          "category": {
+                            "type": "string"
+                          },
+                          "categoryId": {
+                            "type": "string"
+                          },
+                          "package": {
+                            "type": "string"
+                          },
+                          "description": {
+                            "type": "string"
+                          },
+                          "image": {
+                            "type": "string"
+                          },
+                          "sku": {
+                            "type": "string"
+                          },
+                          "datasheet": {
+                            "type": "string"
+                          },
+                          "footprintFileUrl": {
+                            "type": "string"
+                          },
+                          "footprintName": {
+                            "type": "string"
+                          },
+                          "strHtml": {
+                            "type": "string"
+                          },
+                          "attrs": {
+                            "type": "array",
+                            "items": {
+                              "type": "object"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "缺少必填 desc 参数"
+          },
+          "405": {
+            "description": "仅 GET/POST"
+          },
+          "503": {
+            "description": "芯灵 Open API 不可用或请求超时"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "pcb"
+        ],
+        "operationId": "search_library_parts_post",
+        "summary": "分页检索芯灵在线器件与封装（POST）",
+        "description": "同 GET /api/pcb/library/search，支持额外传入品牌筛选数组 mfgList。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "desc"
+                ],
+                "properties": {
+                  "desc": {
+                    "type": "string",
+                    "description": "检索关键词/型号（必填）"
+                  },
+                  "cateId": {
+                    "type": "integer",
+                    "description": "分类 ID"
+                  },
+                  "pageNum": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "default": 1,
+                    "description": "页码（>=1）"
+                  },
+                  "pageSize": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 50,
+                    "default": 10,
+                    "description": "每页条数（1–50，默认 10）"
+                  },
+                  "mfgList": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "可选品牌/制造商名称过滤列表"
+                  }
+                }
+              },
+              "example": {
+                "desc": "STM32F103C8T6",
+                "pageNum": 1,
+                "pageSize": 10
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "分页器件检索结果（含 total/pages/pageNum/pageSize/records）"
+          },
+          "400": {
+            "description": "缺少必填 desc 参数"
+          },
+          "405": {
+            "description": "仅 GET/POST"
+          },
+          "503": {
+            "description": "芯灵 Open API 不可用或请求超时"
+          }
+        }
+      }
+    },
+    "/api/pcb/library/detail": {
+      "get": {
+        "tags": [
+          "pcb"
+        ],
+        "operationId": "get_library_part_detail",
+        "summary": "查询芯灵器件详情与 CAD/3D STEP 资产链接（GET）",
+        "description": "支持三种查询方式（三选一）：① strHtml（推荐，由 search 返回）；② manufacturer_id（或 manufacturerId）+ mpn；③ mfgMpnCode。返回标准化的 part.cad（含 footprintUrl / symbolUrl / stepUrl）。",
+        "parameters": [
+          {
+            "name": "strHtml",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "example": "810198295",
+            "description": "器件详情标识（推荐，三选一）"
+          },
+          {
+            "name": "manufacturer_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "制造商 ID（须与 mpn 配对）"
+          },
+          {
+            "name": "manufacturerId",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "manufacturer_id 的驼峰别名"
+          },
+          {
+            "name": "mpn",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "制造商料号（须与 manufacturer_id 配对）"
+          },
+          {
+            "name": "mfgMpnCode",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "厂商料号组合编码（三选一）"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "器件详情及标准化 CAD 资源链接",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "part": {
+                      "type": "object",
+                      "properties": {
+                        "leaderPartId": {
+                          "type": "string"
+                        },
+                        "mfgId": {
+                          "type": "string"
+                        },
+                        "mfg": {
+                          "type": "string"
+                        },
+                        "mpn": {
+                          "type": "string"
+                        },
+                        "description": {
+                          "type": "string"
+                        },
+                        "datasheet": {
+                          "type": "string"
+                        },
+                        "image": {
+                          "type": "string"
+                        },
+                        "lifecycle": {
+                          "type": "string"
+                        },
+                        "strHtml": {
+                          "type": "string"
+                        },
+                        "cad": {
+                          "type": "object",
+                          "properties": {
+                            "footprintUrl": {
+                              "type": "string"
+                            },
+                            "footprintName": {
+                              "type": "string"
+                            },
+                            "symbolUrl": {
+                              "type": "string"
+                            },
+                            "symbolName": {
+                              "type": "string"
+                            },
+                            "stepUrl": {
+                              "type": "string"
+                            },
+                            "stepName": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "cadUrlList": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "未提供 strHtml、mfgMpnCode 或 (manufacturer_id + mpn)"
+          },
+          "404": {
+            "description": "未找到对应器件详情"
+          },
+          "405": {
+            "description": "仅 GET/POST"
+          },
+          "503": {
+            "description": "芯灵 Open API 不可用或请求超时"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "pcb"
+        ],
+        "operationId": "get_library_part_detail_post",
+        "summary": "查询芯灵器件详情与 CAD/3D STEP 资产链接（POST）",
+        "description": "同 GET /api/pcb/library/detail，使用 JSON 请求体提交查询参数。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "strHtml": {
+                    "type": "string",
+                    "description": "器件详情标识（推荐，三选一）"
+                  },
+                  "manufacturer_id": {
+                    "type": "string",
+                    "description": "制造商 ID（须与 mpn 配对）"
+                  },
+                  "manufacturerId": {
+                    "type": "string",
+                    "description": "manufacturer_id 的驼峰别名"
+                  },
+                  "mpn": {
+                    "type": "string",
+                    "description": "制造商料号（须与 manufacturer_id 配对）"
+                  },
+                  "mfgMpnCode": {
+                    "type": "string",
+                    "description": "厂商料号组合编码（三选一）"
+                  }
+                }
+              },
+              "example": {
+                "strHtml": "810198295"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "器件详情及标准化 CAD 资源链接（part.cad）"
+          },
+          "400": {
+            "description": "未提供 strHtml、mfgMpnCode 或 (manufacturer_id + mpn)"
+          },
+          "404": {
+            "description": "未找到对应器件详情"
+          },
+          "405": {
+            "description": "仅 GET/POST"
+          },
+          "503": {
+            "description": "芯灵 Open API 不可用或请求超时"
+          }
+        }
       }
     },
     "/api/pcb/load": {
