@@ -41,8 +41,10 @@ export type ConvertCommonOpts = {
   /** 中间或已有 .hqpcbx 路径 */
   hqpcbx?: string;
   /**
-   * 跳过 CAD→hqpcbx（html/png/gerber **默认 true**）。
-   * 传 false（CLI `--no-skip-hqpcbx`）才从 CAD 重新生成。
+   * 跳过 CAD→hqpcbx。
+   * - true：强制用已有 .hqpcbx
+   * - false：强制从 CAD 生成
+   * - undefined（默认）：有已有 .hqpcbx 则 skip，否则从 CAD 生成
    */
   skipHqpcbx?: boolean;
 };
@@ -134,14 +136,14 @@ type PreparedHqpcbx = {
 
 /**
  * 解析并可选生成中间 hqpcbx。
- * html/png/gerber：默认 skip（用已有 .hqpcbx）；`--no-skip-hqpcbx` 才从 CAD 生成。
+ * 默认：已有 .hqpcbx 则 skip；CAD --in 且无现成工程则生成。
  */
 function prepareHqpcbx(opts: {
   pcb?: string;
   cad: CadKind;
   hqpcbx?: string;
   keepHqpcbx?: boolean;
-  /** 默认 true；显式 false 才生成 */
+  /** true=强制 skip；false=强制生成；undefined=自动 */
   skipHqpcbx?: boolean;
   overwrite?: boolean;
   prefix: string;
@@ -149,18 +151,31 @@ function prepareHqpcbx(opts: {
   const pcbRaw = String(opts.pcb || "").trim();
   const hqpcbxFlag = String(opts.hqpcbx || "").trim();
   const inputIsHqpcbx = pcbRaw ? isHqpcbxPath(pcbRaw) : false;
-  // 默认跳过生成；仅当 skipHqpcbx === false 时从 CAD 重建
-  const skip =
-    opts.cad === "hqpcbx" ||
-    inputIsHqpcbx ||
-    opts.skipHqpcbx !== false;
+
+  const existingCandidate = hqpcbxFlag || (inputIsHqpcbx ? pcbRaw : "");
+  const existingUsable =
+    !!existingCandidate &&
+    isHqpcbxPath(existingCandidate) &&
+    fs.existsSync(absPath(existingCandidate));
+
+  let skip: boolean;
+  if (opts.cad === "hqpcbx" || inputIsHqpcbx) {
+    skip = true;
+  } else if (opts.skipHqpcbx === true) {
+    skip = true;
+  } else if (opts.skipHqpcbx === false) {
+    skip = false;
+  } else {
+    // 默认：有现成 hqpcbx 就跳过，否则从 CAD 生成
+    skip = existingUsable;
+  }
 
   if (skip) {
-    const existing = hqpcbxFlag || (inputIsHqpcbx ? pcbRaw : "");
+    const existing = existingCandidate;
     if (!existing) {
       throw new Error(
-        "default skips hqpcbx generation: pass --in/.hqpcbx or --hqpcbx PATH, " +
-          "or --no-skip-hqpcbx with a CAD --in"
+        "skip hqpcbx requires --in file.hqpcbx or --hqpcbx PATH " +
+          "(or omit --skip-hqpcbx and pass a CAD --in to generate)"
       );
     }
     const hqpcbx = requireSource(existing, [".hqpcbx"], "hqpcbx");
@@ -450,24 +465,18 @@ async function runGerberPipeline(
   }
 }
 
-/** Altium → HTML（默认 skip hqpcbx；CAD 需 --no-skip-hqpcbx） */
+/** Altium → HTML（有 hqpcbx 则默认 skip，CAD 则生成） */
 export function convertAltiumToHtml(
   opts: { pcb: string; out: string } & HtmlConvertOpts
 ): ConvertResult {
-  return runHtmlPipeline("altium", {
-    ...opts,
-    skipHqpcbx: opts.skipHqpcbx !== false,
-  });
+  return runHtmlPipeline("altium", opts);
 }
 
-/** KiCad → HTML（默认 skip） */
+/** KiCad → HTML */
 export function convertKicadToHtml(
   opts: { pcb: string; out: string } & HtmlConvertOpts
 ): ConvertResult {
-  return runHtmlPipeline("kicad", {
-    ...opts,
-    skipHqpcbx: opts.skipHqpcbx !== false,
-  });
+  return runHtmlPipeline("kicad", opts);
 }
 
 /** 已有 .hqpcbx → HTML */
@@ -480,14 +489,11 @@ export function convertHqpcbxToHtml(
   });
 }
 
-/** KiCad → PNG（默认 skip） */
+/** KiCad → PNG */
 export function convertKicadToPng(
   opts: { pcb: string; out: string } & PngConvertOpts
 ): ConvertResult {
-  return runPngPipeline("kicad", {
-    ...opts,
-    skipHqpcbx: opts.skipHqpcbx !== false,
-  });
+  return runPngPipeline("kicad", opts);
 }
 
 /** 已有 .hqpcbx → PNG */
@@ -497,14 +503,11 @@ export function convertHqpcbxToPng(
   return runPngPipeline("hqpcbx", { ...opts, skipHqpcbx: true });
 }
 
-/** KiCad → Gerber ZIP（默认 skip） */
+/** KiCad → Gerber ZIP */
 export async function convertKicadToGerber(
   opts: { pcb: string; out: string } & GerberConvertOpts
 ): Promise<ConvertResult> {
-  return runGerberPipeline("kicad", {
-    ...opts,
-    skipHqpcbx: opts.skipHqpcbx !== false,
-  });
+  return runGerberPipeline("kicad", opts);
 }
 
 /** 已有 .hqpcbx → Gerber ZIP */

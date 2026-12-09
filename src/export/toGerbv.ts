@@ -2526,11 +2526,11 @@ function projectToGerbvLayers(
           lid === PASTE_LAYER_TOP || lid === PASTE_LAYER_BOTTOM;
         const sx = altiumSheet.x;
         const sy = altiumSheet.y;
-        // 相对 sheet 收到 format5(.5f)：AU/~f32 噪声在 −sheet 后变成
-        // 21.05401 vs 金标 21.054 → 方盘顶边 1px 条（AD005 Mask/Cu ~1.7）。
-        const snapSheetRel5 = (xMm: number, yMm: number) => ({
-          xMm: sx + Number((xMm - sx).toFixed(5)),
-          yMm: sy + Number((yMm - sy).toFixed(5)),
+        // 相对 sheet 量化：AU/~f32 噪声在 −sheet+format5 后成 ±1e-5 → 方盘 1px。
+        // Mask 用 .5f（.4f 会抬 AD004 F Mask ~0.59）；铜用 .4f（AD005 F.Cu 0.44→0.24）。
+        const snapSheetRel = (xMm: number, yMm: number, dec: 4 | 5) => ({
+          xMm: sx + Number((xMm - sx).toFixed(dec)),
+          yMm: sy + Number((yMm - sy).toFixed(dec)),
         });
         if (isPaste || (isMask && square)) {
           const q = quantizeFlashXyAltiumF32(
@@ -2540,10 +2540,13 @@ function projectToGerbvLayers(
             sy,
             square ? "squareDiv" : "rectMul",
           );
-          const s = isPaste ? q : snapSheetRel5(q.xMm, q.yMm);
+          const s = isPaste ? q : snapSheetRel(q.xMm, q.yMm, 5);
           flash = { ...p, x: s.xMm * MM_TO_DBU, y: s.yMm * MM_TO_DBU };
-        } else if (isMask || copperOrder.includes(layerKey)) {
-          const s = snapSheetRel5(pinXmm, pinYmm);
+        } else if (isMask) {
+          const s = snapSheetRel(pinXmm, pinYmm, 5);
+          flash = { ...p, x: s.xMm * MM_TO_DBU, y: s.yMm * MM_TO_DBU };
+        } else if (copperOrder.includes(layerKey)) {
+          const s = snapSheetRel(pinXmm, pinYmm, 4);
           flash = { ...p, x: s.xMm * MM_TO_DBU, y: s.yMm * MM_TO_DBU };
         }
       }

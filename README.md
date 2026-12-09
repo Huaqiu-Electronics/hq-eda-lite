@@ -113,7 +113,16 @@ npm run lite -- --board samples/04_all_basics.hqpcbx --open-browser
 
 `npm run lite` 和 `npm run dev` 使用同一入口，都不会自动打开浏览器。`--open-browser` 有 `--board` 时打开该会话的 `viewUrl`，否则打开 `/swagger`。
 
-`npm run build` 编译 TypeScript 后执行 `scripts/copy-runtime-assets.mjs`。该脚本把运行资源装进 **`dist/`**（精简 `node_modules`；含 occt WASM、`skills/`、`client/`（含 Pip `requirements.txt`）、`assets/`、`fonts/`；不含 samples），并把 `orm/generated/HQPCBLite_Table_Initialization.sql` 拷到 `dist/orm/generated/`。源脚本缺失时构建失败。完成后 `dist/` 可单独拷走运行：
+`npm run build` 编译 TypeScript 后执行 `scripts/copy-runtime-assets.mjs`。该脚本把运行资源装进 **`dist/`**（精简 `node_modules`；含 occt WASM、`skills/`、`client/`（含 Pip `requirements.txt`）、`assets/`、`fonts/`；不含 samples），并把 `orm/generated/HQPCBLite_Table_Initialization.sql` 拷到 `dist/orm/generated/`。源脚本缺失时构建失败。完成后 `dist/` 可单独拷走运行。
+
+发布包（清 dist → build → zip，**不含** `node_modules`）：
+
+```bash
+npm run package
+# → hqpcb-lite-YYYYMMDD.zip（解压得 hqpcb-lite-YYYYMMDD/）
+```
+
+`dist/` 可单独拷走运行：
 
 ```bash
 cd dist

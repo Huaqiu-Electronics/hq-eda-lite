@@ -34,31 +34,28 @@ npm run cli -- help
 |------|------|------|------|
 | `altium-hqpcbx` | `.PcbDoc` | `.hqpcbx` | **生成**（`--skip-hqpcbx` 可复制已有） |
 | `kicad-hqpcbx` | `.kicad_pcb` | `.hqpcbx` | **生成** |
-| `altium-html` / `kicad-html` / `kicad-png` / `kicad-gerber` | `.hqpcbx` 或 CAD | 对应导出 | **默认 skip**（用已有 hqpcbx） |
+| `altium-html` / `kicad-html` / `kicad-png` / `kicad-gerber` | CAD 或 `.hqpcbx` | 对应导出 | **自动**：有现成 hqpcbx 则 skip，否则生成 |
 | `hqpcbx-html` / `hqpcbx-png` / `hqpcbx-gerber` | `.hqpcbx` | 对应导出 | 始终 skip |
 
-## 默认 skip-hqpcbx
+## skip / 生成规则
 
-`*-html` / `*-png` / `*-gerber` **默认不生成** hqpcbx，直接用已有工程：
+| 情况 | 行为 |
+|------|------|
+| `--in Board.PcbDoc` / `.kicad_pcb`（无现成 hqpcbx） | **生成**再导出 |
+| `--in Board.hqpcbx` 或 `--hqpcbx` 指向已有文件 | **跳过**生成 |
+| `--skip-hqpcbx` | 强制跳过（需已有工程） |
+| `--no-skip-hqpcbx` | 强制从 CAD 重建（即使 hqpcbx 已存在） |
 
 ```bash
+# CAD → HTML（自动生成中间 hqpcbx）
+hqpcb-lite-cli altium-html --in Board.PcbDoc --out Board.html --overwrite
+
+# 已有工程 → 导出（不生成）
 hqpcb-lite-cli hqpcbx-html --in Board.hqpcbx --out Board.html --overwrite
 hqpcb-lite-cli kicad-png --hqpcbx Board.hqpcbx --out Board.png --overwrite
-hqpcb-lite-cli altium-html --in Board.hqpcbx --out Board.html --overwrite
-```
 
-从 CAD **重新生成**时加 `--no-skip-hqpcbx`：
-
-```bash
-hqpcb-lite-cli altium-html --in Board.PcbDoc --out Board.html --no-skip-hqpcbx --overwrite
-hqpcb-lite-cli kicad-gerber --in Board.kicad_pcb --out Board.gerbers.zip --no-skip-hqpcbx --overwrite
-```
-
-仅写 hqpcbx：
-
-```bash
-hqpcb-lite-cli altium-hqpcbx --in Board.PcbDoc --out Board.hqpcbx --overwrite
-hqpcb-lite-cli kicad-hqpcbx --in Board.kicad_pcb --out Board.hqpcbx --overwrite
+# 强制重建
+hqpcb-lite-cli altium-html --in Board.PcbDoc --hqpcbx Board.hqpcbx --out Board.html --no-skip-hqpcbx --overwrite
 ```
 
 ### 共用参数
@@ -67,9 +64,9 @@ hqpcb-lite-cli kicad-hqpcbx --in Board.kicad_pcb --out Board.hqpcbx --overwrite
 |------|------|
 | `--in` / `--pcb` / `--pcbdoc` | 输入（`.hqpcbx` 或 CAD） |
 | `--out` | 输出路径 |
-| `--hqpcbx` | 已有/中间 `.hqpcbx`（默认 skip 时作为输入） |
-| `--skip-hqpcbx` | 跳过生成（html/png/gerber **默认已开**） |
-| `--no-skip-hqpcbx` | 从 CAD 重新生成 hqpcbx 再导出 |
+| `--hqpcbx` | 已有/中间 `.hqpcbx`；文件存在则默认 skip |
+| `--skip-hqpcbx` | 强制跳过生成 |
+| `--no-skip-hqpcbx` | 强制从 CAD 重新生成 |
 | `--keep-hqpcbx` / `--no-keep-hqpcbx` | 保留 / 删除生成的中间文件 |
 | `--overwrite` | 覆盖已存在输出 |
 | `--json` | stdout 打结果 JSON（含 `skippedHqpcbx`） |
@@ -92,5 +89,5 @@ hqpcb-lite-cli kicad-hqpcbx --in Board.kicad_pcb --out Board.hqpcbx --overwrite
 ## Agent 检查清单
 
 - [ ] 不启 `hqpcb-lite` 服务也能跑 CLI
-- [ ] 导出默认 skip：给 `.hqpcbx`；CAD 转换加 `--no-skip-hqpcbx`
+- [ ] CAD `--in` 可直接导出；已有 `.hqpcbx` 时默认不重复生成
 - [ ] 输入扩展名正确；失败看 stderr

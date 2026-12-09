@@ -10,9 +10,11 @@
   },
   "main": "./dist/src/app/index.js",
   "scripts": {
+    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true}); console.log('removed dist/')\"",
     "build": "tsc -p tsconfig.json && tsc -p web/tsconfig.json && node scripts/copy-runtime-assets.mjs",
     "build:native": "node scripts/build-gerbv-native.mjs",
     "smoke:gerbv": "node scripts/build-gerbv-native.mjs",
+    "package": "node scripts/package-dist.mjs",
     "start": "npm run build && node dist/bin/hqpcb-lite.js",
     "lite": "tsx bin/hqpcb-lite.ts",
     "cli": "tsx bin/hqpcb-lite-cli.ts",

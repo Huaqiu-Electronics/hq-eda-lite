@@ -1,5 +1,7 @@
 node_modules/
 dist/
+hqpcb-lite-*.zip
+.package-*/
 web/*.js.map
 *.tsbuildinfo
 # Gerber 原生插件已迁至 https://github.com/Huaqiu-Electronics/js-gerbv

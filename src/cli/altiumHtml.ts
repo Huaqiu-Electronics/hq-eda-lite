@@ -32,8 +32,7 @@ export function convertAltiumPcbToHtml(opts: AltiumHtmlOpts): AltiumHtmlResult {
     out: opts.out,
     hqpcbx: opts.hqpcbx,
     keepHqpcbx: opts.keepHqpcbx,
-    // 旧 API 语义：从 PcbDoc 转换，除非调用方显式 skip
-    skipHqpcbx: opts.skipHqpcbx === true ? true : false,
+    skipHqpcbx: opts.skipHqpcbx,
     overwrite: opts.overwrite,
     theme: opts.theme,
     lang: opts.lang,

@@ -2,8 +2,13 @@
 /**
  * hqpcb-lite CLI — 纯离线，不启 HTTP、不依赖已启动的 server。
  *
- *   hqpcb-lite-cli hqpcbx-html --in Board.hqpcbx --out preview.html
- *   hqpcb-lite-cli altium-html --in Board.PcbDoc --out preview.html --no-skip-hqpcbx
+ * 两种写法均支持：
+ *   hqpcb-lite-cli altium-html --in Board.PcbDoc --out preview.html --overwrite
+ *   hqpcb-lite-cli altium-html Board.PcbDoc preview.html -f
+ *
+ * npm 传参请加 `--`，否则 `--in` 会被 npm 吃掉；此时可用位置参数：
+ *   npm run cli -- altium-html --in Board.PcbDoc --out 1.html --overwrite
+ *   npm run cli altium-html Board.PcbDoc 1.html -f
  */
 import {
   convertAltiumToHtml,
@@ -20,7 +25,7 @@ import {
 
 function usage(exit = 1): never {
   process.stderr.write(
-    "usage: hqpcb-lite-cli <command> [flags]\n" +
+    "usage: hqpcb-lite-cli <command> [flags|positional]\n" +
       "\n" +
       "offline only — does NOT start or require hqpcb-lite HTTP server\n" +
       "\n" +
@@ -36,15 +41,27 @@ function usage(exit = 1): never {
       "  hqpcbx-gerber  已有 .hqpcbx → Gerber ZIP（不生成）\n" +
       "  help           显示本帮助\n" +
       "\n" +
+      "input/output（两种模式兼容）:\n" +
+      "  flags:      --in PATH --out PATH\n" +
+      "  positional: <in> <out>\n" +
+      "  short:      -i PATH -o PATH\n" +
+      "\n" +
+      "  # flag 模式\n" +
+      "  hqpcb-lite-cli altium-html --in Board.PcbDoc --out 1.html --overwrite\n" +
+      "  # 位置参数（npm 未加 -- 时 --in 会被吞掉，用这个）\n" +
+      "  hqpcb-lite-cli altium-html Board.PcbDoc 1.html -f\n" +
+      "  npm run cli -- altium-html --in Board.PcbDoc --out 1.html --overwrite\n" +
+      "  npm run cli altium-html Board.PcbDoc 1.html -f\n" +
+      "\n" +
       "common flags:\n" +
-      "  --in PATH           输入（CAD 或 .hqpcbx；亦接受 --pcb / --pcbdoc）\n" +
-      "  --out PATH          输出路径\n" +
-      "  --hqpcbx PATH       已有/中间 .hqpcbx（html/png/gerber 默认用此文件，不重新生成）\n" +
-      "  --skip-hqpcbx       跳过 CAD→hqpcbx（html/png/gerber **默认已开启**）\n" +
-      "  --no-skip-hqpcbx    从 CAD --in 重新生成 hqpcbx（再导出）\n" +
-      "  --keep-hqpcbx       保留生成的中间 hqpcbx（仅 --no-skip-hqpcbx 时有意义）\n" +
+      "  --in/-i PATH        输入（CAD 或 .hqpcbx；亦接受 --pcb / --pcbdoc）\n" +
+      "  --out/-o PATH       输出路径\n" +
+      "  --hqpcbx PATH       已有/中间 .hqpcbx；若文件已存在则默认跳过生成\n" +
+      "  --skip-hqpcbx       强制跳过 CAD→hqpcbx（需已有工程）\n" +
+      "  --no-skip-hqpcbx    强制从 CAD 重新生成（即使 --hqpcbx 已存在）\n" +
+      "  --keep-hqpcbx       保留生成的中间 hqpcbx\n" +
       "  --no-keep-hqpcbx    生成结束后删除中间 hqpcbx\n" +
-      "  --overwrite         覆盖已存在输出 / 中间 hqpcbx\n" +
+      "  --overwrite/-f/-y   覆盖已存在输出 / 中间 hqpcbx\n" +
       "  --json              成功时 stdout 打 JSON\n" +
       "\n" +
       "html flags (*-html):\n" +
@@ -71,37 +88,126 @@ function usage(exit = 1): never {
 
 type FlagMap = Record<string, string | boolean>;
 
+const BOOL_LONG = new Set([
+  "overwrite",
+  "keep-hqpcbx",
+  "no-keep-hqpcbx",
+  "skip-hqpcbx",
+  "no-skip-hqpcbx",
+  "json",
+]);
+
+const BOOL_SHORT: Record<string, string> = {
+  f: "overwrite",
+  y: "overwrite",
+};
+
+const VALUE_SHORT: Record<string, string> = {
+  i: "in",
+  o: "out",
+};
+
 function parseFlags(argv: string[]): { cmd: string; flags: FlagMap } {
   if (!argv.length) usage();
   const cmd = String(argv[0] || "").trim().toLowerCase();
   const flags: FlagMap = {};
+  const positional: string[] = [];
+
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
     if (a === "-h" || a === "--help") usage(0);
-    if (!a.startsWith("--")) {
-      process.stderr.write("unknown arg: " + a + "\n");
-      usage();
-    }
-    const key = a.slice(2);
-    const boolKeys = new Set([
-      "overwrite",
-      "keep-hqpcbx",
-      "no-keep-hqpcbx",
-      "skip-hqpcbx",
-      "no-skip-hqpcbx",
-      "json",
-    ]);
-    if (boolKeys.has(key)) {
-      flags[key] = true;
+
+    // long: --key / --key=value
+    if (a.startsWith("--")) {
+      const eq = a.indexOf("=");
+      const key = (eq >= 0 ? a.slice(2, eq) : a.slice(2)).toLowerCase();
+      if (BOOL_LONG.has(key)) {
+        flags[key] = true;
+        continue;
+      }
+      let val: string | undefined;
+      if (eq >= 0) val = a.slice(eq + 1);
+      else {
+        val = argv[++i];
+        if (val == null || val.startsWith("-")) {
+          process.stderr.write("missing value for --" + key + "\n");
+          usage();
+        }
+      }
+      flags[key] = val;
       continue;
     }
-    const val = argv[++i];
-    if (val == null || val.startsWith("--")) {
-      process.stderr.write("missing value for --" + key + "\n");
-      usage();
+
+    // short: -f / -i PATH / -o=PATH / -ifo...
+    if (a.startsWith("-") && a.length > 1) {
+      const body = a.slice(1);
+      // -iPATH or -o=PATH
+      if (body.length > 1 && (body[0] === "i" || body[0] === "o")) {
+        const sk = body[0];
+        const rest = body[1] === "=" ? body.slice(2) : body.slice(1);
+        const long = VALUE_SHORT[sk];
+        if (rest) {
+          flags[long] = rest;
+          continue;
+        }
+      }
+      // clustered shorts: -fy
+      let consumedValue = false;
+      for (let c = 0; c < body.length; c++) {
+        const ch = body[c];
+        if (BOOL_SHORT[ch]) {
+          flags[BOOL_SHORT[ch]] = true;
+          continue;
+        }
+        if (VALUE_SHORT[ch]) {
+          const long = VALUE_SHORT[ch];
+          const inline = body.slice(c + 1);
+          if (inline.startsWith("=")) {
+            flags[long] = inline.slice(1);
+            consumedValue = true;
+            break;
+          }
+          if (inline.length) {
+            flags[long] = inline;
+            consumedValue = true;
+            break;
+          }
+          const val = argv[++i];
+          if (val == null || val.startsWith("-")) {
+            process.stderr.write("missing value for -" + ch + "\n");
+            usage();
+          }
+          flags[long] = val;
+          consumedValue = true;
+          break;
+        }
+        process.stderr.write("unknown flag: -" + ch + "\n");
+        usage();
+      }
+      if (consumedValue) continue;
+      continue;
     }
-    flags[key] = val;
+
+    // positional: in, out, optional "overwrite"
+    const low = a.toLowerCase();
+    if (low === "overwrite" || low === "--overwrite") {
+      flags.overwrite = true;
+      continue;
+    }
+    positional.push(a);
   }
+
+  if (!flags.in && !flags.pcb && !flags.pcbdoc && positional[0]) {
+    flags.in = positional[0];
+  }
+  if (!flags.out && positional[1]) {
+    flags.out = positional[1];
+  }
+  if (positional[2]) {
+    const t = String(positional[2]).toLowerCase();
+    if (t === "overwrite" || t === "force" || t === "-f") flags.overwrite = true;
+  }
+
   return { cmd, flags };
 }
 
@@ -115,19 +221,37 @@ function keepHqpcbxFlag(flags: FlagMap): boolean | undefined {
   return undefined;
 }
 
-/** html/png/gerber：默认 skip；仅 --no-skip-hqpcbx 为 false。 */
-function skipHqpcbxFlag(flags: FlagMap): boolean {
+/**
+ * html/png/gerber：
+ * - --no-skip-hqpcbx → false（强制生成）
+ * - --skip-hqpcbx → true（强制跳过）
+ * - 默认 undefined（有现成 hqpcbx 则 skip，CAD 则生成）
+ */
+function skipHqpcbxFlag(flags: FlagMap): boolean | undefined {
   if (flags["no-skip-hqpcbx"]) return false;
-  return true;
+  if (flags["skip-hqpcbx"]) return true;
+  return undefined;
 }
 
 function requireInOut(cmd: string, flags: FlagMap): { inn: string; out: string } {
   const inn = inputPath(flags);
   const out = String(flags.out || "").trim();
-  // skip 时允许 --hqpcbx 代替 --in
   const hq = String(flags.hqpcbx || "").trim();
   if ((!inn && !hq) || !out) {
-    process.stderr.write(cmd + " requires --in (or --hqpcbx) and --out\n");
+    process.stderr.write(
+      cmd +
+        " requires input and --out\n" +
+        "  flags:      --in PATH --out PATH\n" +
+        "  positional: " +
+        cmd +
+        " <in> <out> [-f]\n" +
+        "  npm:        npm run cli -- " +
+        cmd +
+        " --in PATH --out PATH\n" +
+        "         or:  npm run cli " +
+        cmd +
+        " PATH OUT -f\n"
+    );
     usage();
   }
   return { inn: inn || hq, out };
@@ -186,7 +310,7 @@ function htmlOpts(flags: FlagMap) {
     hqpcbx: String(flags.hqpcbx || "").trim() || undefined,
     keepHqpcbx: keepHqpcbxFlag(flags),
     skipHqpcbx: skipHqpcbxFlag(flags),
-    overwrite: !!flags.overwrite,
+    overwrite: !!(flags.overwrite || flags.f || flags.y),
     theme: (String(flags.theme || "light").toLowerCase() === "dark"
       ? "dark"
       : "light") as "light" | "dark",
@@ -205,7 +329,7 @@ function midOpts(flags: FlagMap) {
     hqpcbx: String(flags.hqpcbx || "").trim() || undefined,
     keepHqpcbx: keepHqpcbxFlag(flags),
     skipHqpcbx: skipHqpcbxFlag(flags),
-    overwrite: !!flags.overwrite,
+    overwrite: !!(flags.overwrite || flags.f || flags.y),
   };
 }
 
@@ -238,17 +362,20 @@ function gerberVendor(flags: FlagMap) {
     : undefined;
 }
 
+function wantOverwrite(flags: FlagMap): boolean {
+  return !!(flags.overwrite || flags.f || flags.y);
+}
+
 async function main() {
   const { cmd, flags } = parseFlags(process.argv.slice(2));
   if (cmd === "help" || cmd === "-h" || cmd === "--help") usage(0);
 
   if (cmd === "altium-hqpcbx") {
     const { inn, out } = requireInOut(cmd, flags);
-    // 生成命令：默认不 skip；仅显式 --skip-hqpcbx 时复制已有
     const result = convertAltiumToHqpcbx({
       pcb: inn,
       out,
-      overwrite: !!flags.overwrite,
+      overwrite: wantOverwrite(flags),
       skipHqpcbx: !!flags["skip-hqpcbx"] && !flags["no-skip-hqpcbx"],
     });
     printOk(flags, result, "hqpcbx");
@@ -271,7 +398,7 @@ async function main() {
     const result = convertKicadToHqpcbx({
       pcb: inn,
       out,
-      overwrite: !!flags.overwrite,
+      overwrite: wantOverwrite(flags),
       skipHqpcbx: !!flags["skip-hqpcbx"] && !flags["no-skip-hqpcbx"],
     });
     printOk(flags, result, "hqpcbx");
