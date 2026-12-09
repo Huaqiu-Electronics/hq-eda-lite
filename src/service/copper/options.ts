@@ -1,4 +1,5 @@
 import { boardError, dbu } from "../../board/boardEdit";
+import { readThermalRules } from "./thermalRules";
 
 export type CopperRules = {
   raw: Record<string, any>;
@@ -7,7 +8,9 @@ export type CopperRules = {
   minWidth: number;
   clearance?: number;
   avoid: boolean;
-  connection: "solid" | "none";
+  connection: "solid" | "none" | "thermal";
+  thermal?: ReturnType<typeof readThermalRules>;
+  islandMinArea?: number;
   fixed: boolean;
   priority: number;
   order: number;
@@ -15,6 +18,23 @@ export type CopperRules = {
 
 /** 对齐 CopperPattern / CopperSourceTag 的当前原生后端支持边界。 */
 export class CopperOptions {
+  /** 返回 DBU² 阈值，0 表示全删未连接岛，undefined 表示保留全部。 */
+  private islandRule(values: Record<string, any>) {
+    const policy = String(values.island_policy ?? "").trim().toLowerCase();
+    if (!["", "keep_all", "remove_small", "remove_unconnected", "remove_detached"].includes(policy))
+      throw boardError(409, "island_policy 必须是 keep_all、remove_small 或 remove_unconnected");
+    const side = values.remove_small_mm;
+    const area = side === undefined ? Number(values.island_removal ?? values.min_island_area ?? 0)
+      : Math.round((Number(side) * 1000000) ** 2);
+    if (!Number.isInteger(area) || area < 0 || area >= 2 ** 63 || (side !== undefined && Number(side) < 0))
+      throw boardError(409, "孤岛面积阈值无效");
+    if (policy === "remove_unconnected" || policy === "remove_detached" || (!policy && values.remove_island === true))
+      return 0;
+    if (policy === "remove_small" || (!policy && values.remove_islands === true && Number(values.min_island_area) > 0))
+      return area;
+    return undefined;
+  }
+
   private object(value: unknown, name: string): Record<string, any> {
     if (typeof value === "string") {
       try { value = JSON.parse(value || "{}"); } catch { throw boardError(409, `${name} JSON 无效`); }
@@ -63,18 +83,15 @@ export class CopperOptions {
     if (!["solid", "none", "thermal"].includes(connection)) throw boardError(409, "焊盘连接模式无效");
     if (validate && !fixed && mode !== 0) {
       if (mode === 2 || values.hatch != null || values.hatch_square != null) throw boardError(409, "copper.native_pattern_unsupported");
-      if (values.avoid_enabled !== false && (connection === "thermal" ||
-          (values.thermal != null && values.pad_connection == null && values.thermal_relief == null)))
-        throw boardError(409, "copper.native_thermal_unsupported");
       if (this.length(values.sharp_radius ?? 0) > 0 || this.length(values.sharp_radius_mm ?? 0, true) > 0)
         throw boardError(409, "copper.native_sharp_unsupported");
-      if ((values.island_policy != null && values.island_policy !== "keep_all") || values.remove_island || values.remove_islands ||
-          Number(values.min_island_area ?? values.island_removal ?? values.remove_small_mm ?? 0) > 0)
-        throw boardError(409, "copper.native_island_unsupported");
       if (values.smooth_mode && values.smooth_mode !== "none") throw boardError(409, "copper.native_smooth_not_migrated");
       if (values.unsupported_source_rules != null && (!Array.isArray(values.unsupported_source_rules) || values.unsupported_source_rules.length))
         throw boardError(409, "copper.source_rules_unsupported");
     }
-    return { raw, values, mode, minWidth, clearance, avoid: values.avoid_enabled !== false, connection, fixed, priority, order };
+    const avoid = values.avoid_enabled !== false;
+    const thermal = validate && avoid && !fixed && mode !== 0 ? readThermalRules(values, connection) : undefined;
+    const islandMinArea = validate && !fixed && mode !== 0 ? this.islandRule(values) : undefined;
+    return { raw, values, mode, minWidth, clearance, avoid, connection, thermal, islandMinArea, fixed, priority, order };
   }
 }

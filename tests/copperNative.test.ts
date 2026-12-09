@@ -4,6 +4,7 @@ import { CurveMath } from "../src/geometry/curveMath";
 import { CurveOffset } from "../src/geometry/curveOffset";
 import { RegionBool } from "../src/geometry/regionBool";
 import { RegionCheck } from "../src/geometry/regionCheck";
+import { BoxIndex } from "../src/geometry/boxIndex";
 import { TURF_CHORD_DBU, TurfRegionBool } from "../src/geometry/turfRegionBool";
 import { CopperRingCodec } from "../src/board/copper/ringCodec";
 import { CopperNativeRun } from "../src/board/copper/nativeRun";
@@ -137,6 +138,58 @@ test("a circular clearance merged with a rectangular keepout retains its mixed b
   assert.equal(math.contains(result.curves, { x: 2900000, y: 2000000 }), false);
 });
 
+test("box index returns all touching candidates in original order", () => {
+  const boxes = Array.from({ length: 80 }, (_, i) => ({ minX: i * 10, maxX: i * 10 + 10,
+    minY: i % 4 * 10, maxY: i % 4 * 10 + 10 }));
+  const index = new BoxIndex(boxes);
+  for (let x = 0; x < 800; x += 17) for (let y = 0; y < 40; y += 10) {
+    const query = { minX: x, maxX: x + 10, minY: y, maxY: y + 10 };
+    const expected = boxes.flatMap((box, i) => box.minX <= query.maxX && box.maxX >= query.minX &&
+      box.minY <= query.maxY && box.maxY >= query.minY ? [i] : []);
+    assert.deepEqual(index.query(query), expected);
+  }
+});
+
+test("expanded obstacles are reused only for matching geometry and clearance", () => {
+  class CountingBool extends TurfRegionBool {
+    count = 0;
+    offset(set: CurveSet, delta: number) { this.count++; return super.offset(set, delta); }
+  }
+  const bool = new CountingBool(), engine = new CopperNativeRun(bool);
+  const obstacle = { curves: rect(300000, 300000, 500000, 500000), clearance: 50000 };
+  const plan = { base: rect(0, 0, 1000000, 1000000), board: [], tracks: [], minWidth: 0 };
+  const first = engine.run({ ...plan, obstacles: [obstacle] });
+  const again = engine.run({ ...plan, obstacles: [obstacle] });
+  assert.equal(bool.count, 1);
+  assert.deepEqual(again.curves, first.curves);
+  const changed = engine.run({ ...plan, obstacles: [{ ...obstacle, clearance: 90000 }] });
+  assert.equal(bool.count, 2);
+  assert.equal(math.contains(first.curves, { x: 220000, y: 400000 }), true);
+  assert.equal(math.contains(changed.curves, { x: 220000, y: 400000 }), false);
+});
+
+test("island connectivity uses local anchors while keeping edge-touch isolated", () => {
+  const engine = new CopperNativeRun();
+  const anchors = Array.from({ length: 50 }, (_, i) => rect(5000000 + i * 500000, 0, 100000, 100000)).flat();
+  anchors.push(...rect(100000, 100000, 200000, 200000), ...rect(3000000, 0, 100000, 100000));
+  const result = engine.run({ base: [...rect(0, 0, 1000000, 1000000), ...rect(2000000, 0, 1000000, 1000000)],
+    board: [], obstacles: [], tracks: [], minWidth: 0, anchors });
+  assert.equal(result.report.islands?.connected, 1);
+  assert.equal(result.report.islands?.isolated, 1);
+});
+
+test("distant obstacles are skipped while clearance reaching the copper is retained", () => {
+  const base = rect(0, 0, 1000000, 1000000);
+  const near = { curves: rect(1100000, 300000, 1200000, 700000), clearance: 200000 };
+  const far = { curves: rect(3000000, 300000, 3100000, 700000), clearance: 200000 };
+  const engine = new CopperNativeRun();
+  const plan = { base, board: [], tracks: [], minWidth: 0 };
+  const expected = engine.run({ ...plan, obstacles: [near] });
+  const actual = engine.run({ ...plan, obstacles: [near, far] });
+  assert.deepEqual(actual.curves, expected.curves);
+  assert.equal(math.contains(actual.curves, { x: 950000, y: 500000 }), false);
+});
+
 test("600 isolated clearance holes remain line rings after Turf clipping", t => {
   const obstacles = Array.from({ length: 600 }, (_, i) => ({
     curves: [{ outer: math.circle({ x: 1000000 + i % 30 * 1000000, y: 1000000 + Math.floor(i / 30) * 1000000 }, 125000), holes: [] }],
@@ -149,4 +202,61 @@ test("600 isolated clearance holes remain line rings after Turf clipping", t => 
   assert.equal(result.report.native_arcs, 0);
   assert.equal(result.report.offset_mode, "typescript_turf");
   t.diagnostic(`600-hole Turf compute: ${result.report.elapsed_ms.toFixed(1)} ms`);
+});
+
+test("Turf repour keeps thermal spokes, checks connections and leaves isolation between spokes", () => {
+  const center = { x: 2000000, y: 2000000 };
+  const pad = {
+    id: "71", center, body: [{ outer: math.circle(center, 500000), holes: [] }],
+    w: 1000000, h: 1000000, gap: 200000, width: 100000, angle: 0,
+    pattern: "ortho" as const, min: 4, max: 4,
+  };
+  const plan = { base: rect(0, 0, 4000000, 4000000), board: [], tracks: [], minWidth: 200000, thermals: [pad] };
+  const engine = new CopperNativeRun();
+  const result = engine.run({ ...plan, obstacles: [] });
+  assert.deepEqual(result.report.thermal, [{ source: "71", count: 4, min: 4, max: 4, ok: true }]);
+  assert.ok(math.contains(result.curves, { x: 2600000, y: 2000000 }));
+  assert.equal(math.contains(result.curves, { x: 2420000, y: 2420000 }), false);
+  assert.ok(result.curves.every(region => [region.outer, ...region.holes].every(ring => ring.every(edge => !edge.center))));
+  const blocked = engine.run({
+    ...plan, obstacles: [{ curves: rect(2510000, 1900000, 400000, 200000), clearance: 0 }],
+  });
+  assert.deepEqual(blocked.report.thermal, [{ source: "71", count: 3, min: 4, max: 4, ok: false }]);
+  const narrowed = engine.run({
+    ...plan, minWidth: 0, obstacles: [{ curves: rect(2550000, 2030000, 50000, 70000), clearance: 0 }],
+  });
+  assert.deepEqual(narrowed.report.thermal, [{ source: "71", count: 3, min: 4, max: 4, ok: false }]);
+  assert.equal(math.contains(narrowed.curves, { x: 2600000, y: 2000000 }), false);
+
+  // 隔离环外只剩不足 508 DBU 的既有铜，完整桥带仍不能计为接通。
+  const shallowLanding = engine.run({
+    ...plan, minWidth: 0, obstacles: [{ curves: rect(2700350, 1900000, 150000, 200000), clearance: 0 }],
+  });
+  assert.deepEqual(shallowLanding.report.thermal, [{ source: "71", count: 3, min: 4, max: 4, ok: false }]);
+
+  const filtered = engine.run({
+    ...plan, base: [...plan.base, ...rect(5000000, 0, 1000000, 1000000)],
+    obstacles: [], islandMinArea: 0,
+  });
+  assert.equal(filtered.curves.length, 1);
+  assert.equal(filtered.report.islands?.removed, 1);
+  assert.deepEqual(filtered.report.thermal, result.report.thermal);
+});
+
+test("Turf island diagnostics distinguish copper contact from an edge touch and preserve both islands", () => {
+  const connected = rect(0, 0, 1000000, 1000000);
+  const isolated = rect(2000000, 0, 1000000, 1000000);
+  const plan = {
+    base: [...connected, ...isolated], board: [], tracks: [], obstacles: [], minWidth: 0,
+    anchors: [...rect(100000, 100000, 200000, 200000), ...rect(3000000, 0, 100000, 100000)],
+  };
+  const engine = new CopperNativeRun();
+  const result = engine.run(plan);
+  assert.equal(result.curves.length, 2);
+  assert.deepEqual(result.report.islands, {
+    connected: 1, isolated: 1, regions: [{ index: 0, connected: true }, { index: 1, connected: false }],
+  });
+  assert.equal(engine.run({ ...plan, islandMinArea: 0 }).curves.length, 1);
+  assert.equal(engine.run({ ...plan, islandMinArea: 1000000000000 }).curves.length, 2);
+  assert.equal(engine.run({ ...plan, islandMinArea: 1000000000001 }).curves.length, 1);
 });

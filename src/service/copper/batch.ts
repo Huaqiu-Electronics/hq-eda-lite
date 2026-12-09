@@ -1,10 +1,11 @@
 import type { DatabaseSync } from "node:sqlite";
 import { boardError } from "../../board/boardEdit";
 import type { CurveSet } from "../../geometry/curveTypes";
-import { CopperFillSvc } from "./fillService";
+import { CopperFillSvc, type CopperPrepared } from "./fillService";
 import { CopperSource } from "./source";
 import { CopperStore } from "./store";
 import { CopperOptions } from "./options";
+import { createCopperInputCache } from "./input";
 
 /** 目标解析及批次提交。先完整计算再写入，任何失败保留整批原 ACTUAL。 */
 export class CopperBatch {
@@ -17,21 +18,34 @@ export class CopperBatch {
       return rules.fixed ? [] : [{ id: String(id), name, layer, minWidthMm: rules.minWidth / 1000000 }];
     });
   }
-  run(db: DatabaseSync, ids: string[], minWidthMm?: unknown) {
+  prepare(db: DatabaseSync, ids: string[], minWidthMm?: unknown) {
     if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== "string" || !/^[1-9]\d*$/.test(id)) || new Set(ids).size !== ids.length)
       throw boardError(400, "重铺目标必须为不重复的铜区 ID 字符串列表");
+    const service = new CopperFillSvc();
+    const inputCache = createCopperInputCache(db);
+    const sources = ids.map(id => service.prepare(db, id, minWidthMm, inputCache)).sort((a, b) => service.before(a, b) ? -1 : 1);
+    const targets = new Set(ids), completed = new Map<string, CurveSet>();
+    for (const source of sources) for (const high of source.higher) {
+      if (targets.has(high.id) || completed.has(high.id)) continue;
+      const base = new CopperSource().read(db, high.id), actual = new CopperSource().read(db, high.id, "ACTUAL");
+      if (![2, 4].includes(Number(actual.slot.fill_state)) || Number(actual.slot.source_rev) !== Number(base.slot.source_rev))
+        throw boardError(409, `copper.higher_actual_stale: ${high.id}`);
+      completed.set(high.id, actual.curves);
+    }
+    return { sources, completed };
+  }
+  /** 只在全部线程成功后写入完整结果；调用方提供事务和工程锁。 */
+  publish(db: DatabaseSync, sources: CopperPrepared[], results: Map<string, ReturnType<CopperFillSvc["fill"]>>) {
+    if (results.size !== sources.length || sources.some(source => !results.has(source.id)))
+      throw boardError(409, "copper.batch_result_count");
+    const store = new CopperStore(db);
+    return sources.map(source => store.write(source, results.get(source.id)!));
+  }
+  run(db: DatabaseSync, ids: string[], minWidthMm?: unknown) {
     db.exec("SAVEPOINT lite_copper_repour");
     try {
       const service = new CopperFillSvc();
-      const sources = ids.map(id => service.prepare(db, id, minWidthMm)).sort((a, b) => service.before(a, b) ? -1 : 1);
-      const targets = new Set(ids), completed = new Map<string, CurveSet>();
-      for (const source of sources) for (const high of source.higher) {
-        if (targets.has(high.id) || completed.has(high.id)) continue;
-        const base = new CopperSource().read(db, high.id), actual = new CopperSource().read(db, high.id, "ACTUAL");
-        if (![2, 4].includes(Number(actual.slot.fill_state)) || Number(actual.slot.source_rev) !== Number(base.slot.source_rev))
-          throw boardError(409, `copper.higher_actual_stale: ${high.id}`);
-        completed.set(high.id, actual.curves);
-      }
+      const { sources, completed } = this.prepare(db, ids, minWidthMm);
       const results = sources.map(source => {
         const output = service.fill(source, completed);
         completed.set(source.id, output.curves);

@@ -11,13 +11,20 @@ export class CopperGeometry {
   private readonly planar = new TurfRegionBool();
   private readonly codec = new CopperCurveCodec();
   private readonly padShape = new CopperPadShape(this.planar);
+  private readonly runner = new CopperNativeRun(this.planar);
 
   run(plan: CopperPlan) {
-    return new CopperNativeRun(this.planar).run(plan);
+    return this.runner.run(plan);
   }
 
   track(row: Record<string, unknown> & { clearanceDbu: number }) {
     return { edge: this.codec.edge(row, true), radius: Number(row.width_dbu) / 2 + row.clearanceDbu };
+  }
+
+  /** 连接诊断使用走线的实际铜宽，不加铺铜避让余量。 */
+  trackAnchor(row: Parameters<CopperGeometry["track"]>[0]): CurveSet {
+    const { edge, radius } = this.track(row);
+    return this.planar.stroke(edge, radius);
   }
 
   pad(pad: PadShapeInput, id: string, clearance: number): CopperObstacle {
