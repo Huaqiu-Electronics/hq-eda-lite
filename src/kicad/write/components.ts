@@ -136,8 +136,18 @@ function ensurePadstack(
     if (base.length < 3) return [];
     if (!(Math.abs(marginMm) > 1e-12)) return base;
     // size=0：不再叠锚点，只对已合并轮廓做 ROUND 胀/缩。
-    const merged = mergeCustomPadOutline("rect", 0, 0, [base], marginMm);
-    return merged.length >= 3 ? merged : base;
+    let outline = mergeCustomPadOutline("rect", 0, 0, [base], marginMm);
+    if (outline.length < 3) outline = base;
+    // solder_mask_min_width>0：GenerateLayerPoly 的 exactPolys 用 ERROR_OUTSIDE
+    // （m_MaxError≈0.005），custom ROUND(clearance) 后再外扩一圈才齐金标
+    // （002 SOT-89：5.302→5.312）。min_width=0（059）勿加。
+    // 勿对全部开窗做此外扩——会桥接邻近焊盘（001/097 曾炸到数十 mm²）。
+    const minW = ctx.src.setup?.plotParams?.solderMaskMinWidthMm ?? 0;
+    if (marginMm > 1e-12 && minW > 1e-12) {
+      const outer = mergeCustomPadOutline("rect", 0, 0, [outline], 0.005);
+      if (outer.length >= 3) outline = outer;
+    }
+    return outline;
   };
 
   const addGeom = (

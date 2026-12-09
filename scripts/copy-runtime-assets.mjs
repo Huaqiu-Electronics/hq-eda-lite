@@ -3,7 +3,8 @@
  * 将运行期静态资源 + 精简生产依赖装入 dist/，使 dist 可单独拷走运行：
  *   cd dist && node bin/hqpcb-lite.js
  *   cd dist && npm start
- * Windows: dist\hqpcb-lite.cmd
+ *   cd dist && ./hqpcb-lite-cli help
+ * Windows: dist\hqpcb-lite.cmd / dist\hqpcb-lite-cli.cmd
  *
  * 不拷贝 samples/。字典脚本 HQPCBLite_Table_Initialization.sql 拷入 dist/orm/generated/。
  * 另拷：skills/、client/（含 requirements.txt）、assets/、fonts/。
@@ -65,10 +66,12 @@ function writeDistPackageJson() {
     type: "commonjs",
     bin: {
       "hqpcb-lite": "./bin/hqpcb-lite.js",
+      "hqpcb-lite-cli": "./bin/hqpcb-lite-cli.js",
     },
     main: "./src/app/index.js",
     scripts: {
       start: "node bin/hqpcb-lite.js",
+      cli: "node bin/hqpcb-lite-cli.js",
     },
     engines: src.engines,
     dependencies: src.dependencies || {},
@@ -80,15 +83,19 @@ function writeDistPackageJson() {
   console.log("  ok package.json");
 }
 
-/** Windows / Unix 根目录启动器（避免 `node bin` 误用）。 */
-function writeLaunchers() {
-  const cmd = `@echo off\r\nnode "%~dp0bin\\hqpcb-lite.js" %*\r\n`;
-  fs.writeFileSync(path.join(DIST, "hqpcb-lite.cmd"), cmd);
+/**
+ * Windows / Unix 根目录启动器（避免 `node bin` 误用）。
+ * @param {string} name 入口名（hqpcb-lite / hqpcb-lite-cli）
+ */
+function writeOneLauncher(name) {
+  const jsRel = `bin/${name}.js`;
+  const cmd = `@echo off\r\nnode "%~dp0bin\\${name}.js" %*\r\n`;
+  fs.writeFileSync(path.join(DIST, `${name}.cmd`), cmd);
   const sh = `#!/usr/bin/env bash
 set -euo pipefail
-exec node "$(cd "$(dirname "$0")" && pwd)/bin/hqpcb-lite.js" "$@"
+exec node "$(cd "$(dirname "$0")" && pwd)/bin/${name}.js" "$@"
 `;
-  const shPath = path.join(DIST, "hqpcb-lite");
+  const shPath = path.join(DIST, name);
   fs.writeFileSync(shPath, sh);
   try {
     fs.chmodSync(shPath, 0o755);
@@ -96,10 +103,18 @@ exec node "$(cd "$(dirname "$0")" && pwd)/bin/hqpcb-lite.js" "$@"
     /* Windows 可能无 chmod */
   }
   fs.writeFileSync(
-    path.join(DIST, "hqpcb-lite.js"),
-    "#!/usr/bin/env node\nrequire(\"./bin/hqpcb-lite.js\");\n"
+    path.join(DIST, `${name}.js`),
+    `#!/usr/bin/env node\nrequire("./${jsRel}");\n`
   );
-  console.log("  ok hqpcb-lite.cmd / hqpcb-lite / hqpcb-lite.js");
+}
+
+/** Windows / Unix 根目录启动器（服务 + 离线 CLI）。 */
+function writeLaunchers() {
+  writeOneLauncher("hqpcb-lite");
+  writeOneLauncher("hqpcb-lite-cli");
+  console.log(
+    "  ok hqpcb-lite[.cmd|.js] / hqpcb-lite-cli[.cmd|.js]"
+  );
 }
 
 /** @returns {Set<string>|null} null = keep all */
@@ -710,6 +725,8 @@ function main() {
     run: {
       unix: "cd dist && node bin/hqpcb-lite.js",
       windows: "cd dist && node .\\bin\\hqpcb-lite.js   (or hqpcb-lite.cmd)",
+      cliUnix: "cd dist && ./hqpcb-lite-cli help",
+      cliWindows: "cd dist && hqpcb-lite-cli.cmd help   (or node hqpcb-lite-cli.js)",
       python: "PYTHONPATH=client/python python3 -c 'from hqpcb_lite import HqpcbLiteClient'",
     },
   };

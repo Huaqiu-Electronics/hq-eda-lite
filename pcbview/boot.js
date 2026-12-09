@@ -1705,9 +1705,19 @@ async function main() {
   applyChrome()
   applyHqThemeVars(theme)
 
+  // 窗口/侧栏导致画布尺寸变化时自动 fit（online + 单一 HTML offline）
+  let resizeFitRaf = 0
   new ResizeObserver(() => {
-    rn.invalidate()
-    schedulePaint()
+    if (resizeFitRaf) cancelAnimationFrame(resizeFitRaf)
+    resizeFitRaf = requestAnimationFrame(() => {
+      resizeFitRaf = 0
+      if (mode === '3d') {
+        view3d?.resize?.()
+        view3d?.fit?.()
+      } else {
+        fit()
+      }
+    })
   }).observe(canvas)
 
   async function loadEmbeddedGzBase64(b64) {

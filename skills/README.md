@@ -11,6 +11,8 @@
 | [hqpcb-lite-sch-api](hqpcb-lite-sch-api/SKILL.md) | Sch 基础 REST（curl） |
 | [hqpcb-lite-export](hqpcb-lite-export/SKILL.md) | 文档转换、Gerber、PNG |
 | [hqpcb-lite-python](hqpcb-lite-python/SKILL.md) | Python `HqpcbLiteClient` 调用 REST |
+| [hqpcb-lite-cli](hqpcb-lite-cli/SKILL.md) | CLI：AD/KiCad → hqpcbx / HTML / PNG / Gerber（离线） |
+| [hqpcb-lite-cli-altium-html](hqpcb-lite-cli-altium-html/SKILL.md) | （已弃用）重定向到 `hqpcb-lite-cli` |
 
 路径约定：命令默认在仓库 `lite/` 下执行；仅带 `dist/` 运行时，把 `samples/` 换成绝对路径（samples **不进** dist）。  
 Python 客户端在 `client/`（`requirements.txt` + `python/hqpcb_lite`），build → **`dist/client/`**。  

@@ -721,7 +721,9 @@ function resize() {
   canvas.width = Math.max(1, Math.floor(w * dpr));
   canvas.height = Math.max(1, Math.floor(h * dpr));
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  paint();
+  // 窗口变化时自动 fit（online + 单一 HTML offline）
+  if (doc?.pages?.length) fit();
+  else paint();
 }
 
 function fit() {

@@ -6,7 +6,8 @@ Node.js 22.13 及以上版本（23.x 需 23.4 或更高）的**独立** HTTP + �
 
 ```text
 lite/
-  bin/hqpcb-lite.ts              # CLI 入口（源）
+  bin/hqpcb-lite.ts              # HTTP 服务入口（源）
+  bin/hqpcb-lite-cli.ts          # 离线 CLI（altium-html 等；源）
   dist/                          # tsc + 静态资源；含 orm/generated 字典脚本；不含 samples
   pcbview/                       # 同步上游查看器并应用 Lite 增量同步适配；build 拷入 dist/
   web/app.ts                     # 精简 Canvas 回退（--assets web）；build 拷入 dist/
@@ -122,6 +123,11 @@ npm start -- --session-mode multi
 # Windows
 hqpcb-lite.cmd --session-mode multi
 # 亦可：node hqpcb-lite.js …
+
+# 离线 CLI（不启 HTTP）
+./hqpcb-lite-cli help
+# Windows: hqpcb-lite-cli.cmd help  /  node hqpcb-lite-cli.js help
+# 或：npm run cli -- help
 ```
 
 注意：不要写成 `node bin`（会把 `bin` 当成模块名）；正确是 `node bin/hqpcb-lite.js` 或 `node .\bin\hqpcb-lite.js`。

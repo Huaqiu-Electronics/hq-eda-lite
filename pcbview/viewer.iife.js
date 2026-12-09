@@ -35086,7 +35086,9 @@ void main() {
       }
     }
     const ro = new ResizeObserver(() => {
-      if (active) resize();
+      if (!active) return;
+      resize();
+      applyFaceCamera(botFaceUp, !botFaceUp);
     });
     ro.observe(el2);
     resize();
@@ -44732,9 +44734,18 @@ ${scopeBlock(inner)}
     });
     applyChrome();
     applyHqThemeVars(theme);
+    let resizeFitRaf = 0;
     new ResizeObserver(() => {
-      rn.invalidate();
-      schedulePaint();
+      if (resizeFitRaf) cancelAnimationFrame(resizeFitRaf);
+      resizeFitRaf = requestAnimationFrame(() => {
+        resizeFitRaf = 0;
+        if (mode === "3d") {
+          view3d?.resize?.();
+          view3d?.fit?.();
+        } else {
+          fit();
+        }
+      });
     }).observe(canvas);
     async function loadEmbeddedGzBase64(b64) {
       setStatus("decode scene\u2026");

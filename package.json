@@ -5,7 +5,8 @@
   "description": "Standalone Node HTTP + REST sessions + built-in PCB web viewer",
   "type": "commonjs",
   "bin": {
-    "hqpcb-lite": "./dist/bin/hqpcb-lite.js"
+    "hqpcb-lite": "./dist/bin/hqpcb-lite.js",
+    "hqpcb-lite-cli": "./dist/bin/hqpcb-lite-cli.js"
   },
   "main": "./dist/src/app/index.js",
   "scripts": {
@@ -14,6 +15,7 @@
     "smoke:gerbv": "node scripts/build-gerbv-native.mjs",
     "start": "npm run build && node dist/bin/hqpcb-lite.js",
     "lite": "tsx bin/hqpcb-lite.ts",
+    "cli": "tsx bin/hqpcb-lite-cli.ts",
     "dev": "tsx bin/hqpcb-lite.ts",
     "pretest": "npm run build",
     "test": "node --import tsx --test tests/*.test.ts",

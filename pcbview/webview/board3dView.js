@@ -528,7 +528,10 @@ export function createBoard3DView(host) {
   }
 
   const ro = new ResizeObserver(() => {
-    if (active) resize()
+    if (!active) return
+    resize()
+    // 窗口变化后按上次 fit 框重对相机
+    applyFaceCamera(botFaceUp, !botFaceUp)
   })
   ro.observe(el)
   resize()

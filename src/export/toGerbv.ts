@@ -1629,8 +1629,9 @@ function projectToGerbvLayers(
       ? Math.max(1, Math.round((maskMinW * MM_TO_DBU) / 2 - 1))
       : 0;
   /**
-   * Clipper1 Square 与金标 Clipper2  tip 对齐：half≈0.04（smmw0.08）需更密弦化（0.003）
+   * Clipper1 Square 与金标 Clipper2 tip 对齐：half≈0.04（smmw0.08）需更密弦化（0.003）
    * 才能露出 tip；half≥0.045（002/097）用 0.005 才与金标粗 CornerList n≈21 一致。
+   * 002 走 0.003 会回退 F Mask（曾 0.04→0.33），勿抬高阈值。
    */
   const maskMaxErrDbu =
     maskHalfNm > 0 && maskHalfNm < 42000 ? 3000 : KICAD_MASK_MAX_ERROR_DBU;
@@ -2501,6 +2502,15 @@ function projectToGerbvLayers(
       ) {
         continue;
       }
+      // AD005 安装孔伴生 1mil 盘（width=height=0.0254）：金标铜层无 D03；
+      // 误 flash 成 C0.0254 抬 In*.Cu 约 0.5mm²（8 孔×边条）。
+      if (
+        fromAltium &&
+        copperOrder.includes(layerKey) &&
+        mm(Math.max(Number(p.w), Number(p.h))) <= 0.0254 + 1e-6
+      ) {
+        continue;
+      }
       // 阻焊外扩已写在 pad_geometry（规则或手动，含手动 0）。
       // 导出不再加 0.065：AD002 手动 0 的开窗与铜同尺寸，金标也不外扩。
       let flash = p;
@@ -2514,15 +2524,27 @@ function projectToGerbvLayers(
           lid === MASK_LAYER_TOP || lid === MASK_LAYER_BOTTOM;
         const isPaste =
           lid === PASTE_LAYER_TOP || lid === PASTE_LAYER_BOTTOM;
+        const sx = altiumSheet.x;
+        const sy = altiumSheet.y;
+        // 相对 sheet 收到 format5(.5f)：AU/~f32 噪声在 −sheet 后变成
+        // 21.05401 vs 金标 21.054 → 方盘顶边 1px 条（AD005 Mask/Cu ~1.7）。
+        const snapSheetRel5 = (xMm: number, yMm: number) => ({
+          xMm: sx + Number((xMm - sx).toFixed(5)),
+          yMm: sy + Number((yMm - sy).toFixed(5)),
+        });
         if (isPaste || (isMask && square)) {
           const q = quantizeFlashXyAltiumF32(
             pinXmm,
             pinYmm,
-            altiumSheet.x,
-            altiumSheet.y,
+            sx,
+            sy,
             square ? "squareDiv" : "rectMul",
           );
-          flash = { ...p, x: q.xMm * MM_TO_DBU, y: q.yMm * MM_TO_DBU };
+          const s = isPaste ? q : snapSheetRel5(q.xMm, q.yMm);
+          flash = { ...p, x: s.xMm * MM_TO_DBU, y: s.yMm * MM_TO_DBU };
+        } else if (isMask || copperOrder.includes(layerKey)) {
+          const s = snapSheetRel5(pinXmm, pinYmm);
+          flash = { ...p, x: s.xMm * MM_TO_DBU, y: s.yMm * MM_TO_DBU };
         }
       }
       flashPadOntoImage(
