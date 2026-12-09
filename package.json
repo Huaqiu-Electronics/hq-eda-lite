@@ -1,6 +1,6 @@
 {
   "name": "hqpcb-lite",
-  "version": "0.1.0",
+  "version": "0.1.0.20261209",
   "private": true,
   "description": "Standalone Node HTTP + REST sessions + built-in PCB web viewer",
   "type": "commonjs",
