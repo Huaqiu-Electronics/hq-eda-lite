@@ -22,6 +22,7 @@ import {
   pointKey,
   type Pt,
 } from "./geom";
+import { kicadOverbarName } from "./symLib";
 import type {
   HqDesign,
   HqDrawnPin,
@@ -529,7 +530,7 @@ export function buildHqDesign(files: KiSheetFile[], rootFile: string): HqDesign 
       pins: pins.map((p, i) => {
         const placed = placePin(p);
         return {
-          name: p.name || " ",
+          name: kicadOverbarName(p.name || "") || " ",
           number: p.number || String(i + 1),
           pos: i + 1,
           type: pinType(p.type),

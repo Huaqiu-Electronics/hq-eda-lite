@@ -1,6 +1,8 @@
 export { convertKicadPcbToHqpcbx } from "./convert";
 export { convertKicadSchToHqsch } from "./sch/convertSch";
+export { convertKicadSymToHqschLib } from "./schlib/convertLib";
 export type { ConvertSchOpts } from "./sch/convertSch";
+export type { ConvertSymLibOpts, ConvertSymLibStats } from "./schlib/convertLib";
 export type { SchImportStats } from "./sch/types";
 export type { ConvertOpts, ConvertOptions } from "./convert";
 export { isKicadPcbFile, resolveKicadPair, mergeKicadPro } from "./pro";
