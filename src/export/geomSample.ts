@@ -190,26 +190,45 @@ function circlePoly(
 }
 
 /**
+ * Mask 开窗弦化误差：金标 0.79×0.69 RR 在 maxError=0.005mm 下
+ * CornerList→Square 收→∪exact 的弦长/顶点数与 REF 一致；0.005 会塌成粗多边形。
+ */
+const KICAD_MASK_MAX_ERROR_DBU = 5000;
+
+function kiRoundHalfAway(v: number): number {
+  return v >= 0 ? Math.floor(v + 0.5) : Math.ceil(v - 0.5);
+}
+
+/** KiCad `GetArcToSegmentCount`（整圆/弧，度）。 */
+function getArcToSegmentCount(
+  radius: number,
+  errorMax: number,
+  arcAngleDeg: number,
+): number {
+  const r = Math.max(1, Math.abs(radius));
+  const err = Math.max(1, Math.abs(errorMax));
+  const rel = Math.min(1, err / r);
+  let arcInc = ((180 / Math.PI) * Math.acos(1 - rel)) * 2;
+  arcInc = Math.min(360 / 8, arcInc);
+  return Math.max(kiRoundHalfAway(Math.abs(arcAngleDeg) / arcInc), 2);
+}
+
+/**
  * PlotSolderMaskLayer 圆开窗：对齐 `TransformCircleToPolygon` +
  * `DISABLE_ARC_RADIUS_CORRECTION`（不外扩半径）。
- * maxError 取 maxError=0.005mm（ARC_HIGH_DEF）。
- * 段数上取 8 的倍数；起笔角 = δ/2（板级 Y 翻转到 Gerber 后即数学 CCW）。
+ * 段数上取 8 的倍数；起笔角 = δ/2。
  * @param rDbu 半径（DBU=nm）
- * @param maxErrDbu 默认 ARC_HIGH_DEF = 0.005mm
+ * @param maxErrDbu 默认 0.005mm（见 KICAD_MASK_MAX_ERROR_DBU）
  */
 function kicadMaskCirclePoly(
   cx: number,
   cy: number,
   rDbu: number,
-  maxErrDbu = 5000,
+  maxErrDbu = KICAD_MASK_MAX_ERROR_DBU,
 ): Polyline {
   const r = Math.max(1, Math.abs(rDbu));
   const err = Math.max(1, Math.abs(maxErrDbu));
-  const rel = Math.min(1, err / r);
-  let arcInc = ((180 / Math.PI) * Math.acos(1 - rel)) * 2;
-  arcInc = Math.min(360 / 8, arcInc);
-  // KiROUND：half away from zero（勿用银行家舍入）
-  let n = Math.floor(360 / Math.max(1e-9, arcInc) + 0.5);
+  let n = getArcToSegmentCount(r, err, 360);
   n = Math.max(8, Math.ceil(Math.max(n, 2) / 8) * 8);
   const delta = 360 / n;
   const start = delta / 2;
@@ -219,6 +238,91 @@ function kicadMaskCirclePoly(
     const a = ((start + delta * i) * Math.PI) / 180;
     xs.push(cx + r * Math.cos(a));
     ys.push(cy + r * Math.sin(a));
+  }
+  xs.push(xs[0]!);
+  ys.push(ys[0]!);
+  return { xs, ys };
+}
+
+/**
+ * Mask 圆角矩形/椭圆开窗：对齐 KiCad `CornerListToPolygon`（ERROR_INSIDE 路径，
+ * DISABLE_ARC 下与 OUTSIDE 同顶点）+ 几何放大 clearance 后 Square 收。
+ * 角点顺序与 `roundRectPoly` 同为 CCW（y-up）。
+ */
+function kicadMaskRoundRectPoly(
+  ox: number,
+  oy: number,
+  w: number,
+  h: number,
+  radius: number,
+  maxErrDbu = KICAD_MASK_MAX_ERROR_DBU,
+): Polyline {
+  const r = Math.max(0, Math.min(radius, Math.abs(w) / 2, Math.abs(h) / 2));
+  if (r <= 1e-9) return rectPoly(ox, oy, w, h);
+  const sx = w / 2;
+  const sy = h / 2;
+  const cx0 = ox + sx;
+  const cy0 = oy + sy;
+  // 尖角（相对中心）：BL → BR → TR → TL
+  const corners: Array<{ x: number; y: number; r: number }> = [
+    { x: -sx, y: -sy, r },
+    { x: sx, y: -sy, r },
+    { x: sx, y: sy, r },
+    { x: -sx, y: sy, r },
+  ];
+  const xs: number[] = [];
+  const ys: number[] = [];
+  const err = Math.max(1, Math.abs(maxErrDbu));
+  let inx = corners[0]!.x - corners[3]!.x;
+  let iny = corners[0]!.y - corners[3]!.y;
+  const resize = (x: number, y: number, len: number): [number, number] => {
+    const L = Math.hypot(x, y);
+    if (L < 1e-12) return [0, 0];
+    return [(x * len) / L, (y * len) / L];
+  };
+  for (let n = 0; n < 4; n++) {
+    const cur = corners[n]!;
+    const next = corners[(n + 1) % 4]!;
+    const outx = next.x - cur.x;
+    const outy = next.y - cur.y;
+    const endAngle = 90;
+    const numSegs = Math.max(16, getArcToSegmentCount(cur.r, err, 360));
+    const angDelta = 360 / numSegs;
+    let lastSeg = endAngle;
+    while (lastSeg > angDelta) lastSeg -= angDelta;
+    let angPos = lastSeg === 0 ? angDelta : (angDelta + lastSeg) / 2;
+    const [rix, riy] = resize(inx, iny, cur.r);
+    const arcStartX = cur.x - rix;
+    const arcStartY = cur.y - riy;
+    // Perpendicular = (-y, x) → 弯向矩形内侧
+    const [px, py] = resize(-iny, inx, cur.r);
+    const arcCx = arcStartX + px;
+    const arcCy = arcStartY + py;
+    // Reflect arcStart over corner→center
+    const dx = arcCx - cur.x;
+    const dy = arcCy - cur.y;
+    const den = dx * dx + dy * dy || 1;
+    const t =
+      ((arcStartX - cur.x) * dx + (arcStartY - cur.y) * dy) / den;
+    const qx = cur.x + t * dx;
+    const qy = cur.y + t * dy;
+    const arcEndX = 2 * qx - arcStartX;
+    const arcEndY = 2 * qy - arcStartY;
+    const ox0 = arcStartX - arcCx;
+    const oy0 = arcStartY - arcCy;
+    xs.push(cx0 + arcStartX);
+    ys.push(cy0 + arcStartY);
+    for (; angPos < endAngle; angPos += angDelta) {
+      const a = (angPos * Math.PI) / 180;
+      const c = Math.cos(a);
+      const s = Math.sin(a);
+      xs.push(cx0 + ox0 * c - oy0 * s + arcCx);
+      ys.push(cy0 + ox0 * s + oy0 * c + arcCy);
+    }
+    xs.push(cx0 + arcEndX);
+    ys.push(cy0 + arcEndY);
+    inx = outx;
+    iny = outy;
   }
   xs.push(xs[0]!);
   ys.push(ys[0]!);
@@ -439,6 +543,8 @@ export {
   bezier3Points,
   circlePoly,
   kicadMaskCirclePoly,
+  kicadMaskRoundRectPoly,
+  KICAD_MASK_MAX_ERROR_DBU,
   rectPoly,
   roundRectPoly,
   regularPolygon,

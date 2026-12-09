@@ -37,7 +37,43 @@ function padExpandMm(
   return ruleExpandMm(rules, kind, preferName);
 }
 
-function stackKey(pad: AltiumPad): string {
+/**
+ * 手画阻焊 Region（Altium 37/38）盖住焊盘 → 不开 pad 阻焊 flash（AD005 B Mask 防双重）。
+ * - 焊盘中心须在手画框内（AD003 大盘勿被邻接小窗 AABB 误伤）。
+ * - 大手画窗（AD004 安装区 ~5×5.7）仍要焊盘闪点；仅小窗（AD005 标记盘）替代 flash。
+ */
+function padCoveredByManualMask(src: AltiumBoard, pad: AltiumPad, bottom: boolean): boolean {
+  const maskLayer = bottom ? 38 : 37;
+  for (const r of src.regions) {
+    if (r.altiumLayer !== maskLayer || r.pts.length < 3) continue;
+    const xs = r.pts.map((p) => p.xMm);
+    const ys = r.pts.map((p) => p.yMm);
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+    const regArea = (maxX - minX) * (maxY - minY);
+    if (regArea > 8) continue;
+    if (pad.xMm >= minX && pad.xMm <= maxX && pad.yMm >= minY && pad.yMm <= maxY) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 1mil 装饰伴生盘：金标无 C0.0254 阻焊闪点（AD005 MP companion）。 */
+function isTinyCompanionPad(pad: AltiumPad): boolean {
+  return (
+    Math.max(pad.sizeXMm, pad.sizeYMm) <= 0.0254 + 1e-6 &&
+    pad.drillMm <= 1e-9
+  );
+}
+
+function stackKey(
+  pad: AltiumPad,
+  skipTopMask: boolean,
+  skipBotMask: boolean,
+): string {
   const shapeTag = pad.isCircle
     ? "circ"
     : pad.isOval
@@ -52,7 +88,7 @@ function stackKey(pad: AltiumPad): string {
     ? `_um${pad.unusedMidRemoved.map((v) => (v ? 1 : 0)).join("")}`
     : "";
   const ru = pad.removeUnusedPadShapes && !pad.unusedMidRemoved ? 1 : 0;
-  return `ad_${shapeTag}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_t${pad.sizeTopXMm.toFixed(3)}x${pad.sizeTopYMm.toFixed(3)}_i${pad.sizeMidXMm.toFixed(3)}x${pad.sizeMidYMm.toFixed(3)}_b${pad.sizeBotXMm.toFixed(3)}x${pad.sizeBotYMm.toFixed(3)}_st${pad.shapeTop}sm${pad.shapeMid}sb${pad.shapeBot}_r${pad.cornerRMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_s${pad.slotLenMm.toFixed(4)}_m${pad.solderExpMm.toFixed(4)}${pad.solderFromRule ? "r" : "m"}_p${pad.pasteExpMm.toFixed(4)}${pad.pasteFromRule ? "r" : "m"}_${side}${pad.thruHole ? 1 : 0}_h${pad.holeOnlyPad ? 1 : 0}_tn${pad.tentSolder ? 1 : 0}_ru${ru}${um}`;
+  return `ad_${shapeTag}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_t${pad.sizeTopXMm.toFixed(3)}x${pad.sizeTopYMm.toFixed(3)}_i${pad.sizeMidXMm.toFixed(3)}x${pad.sizeMidYMm.toFixed(3)}_b${pad.sizeBotXMm.toFixed(3)}x${pad.sizeBotYMm.toFixed(3)}_st${pad.shapeTop}sm${pad.shapeMid}sb${pad.shapeBot}_r${pad.cornerRMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_s${pad.slotLenMm.toFixed(4)}_m${pad.solderExpMm.toFixed(4)}${pad.solderFromRule ? "r" : "m"}_p${pad.pasteExpMm.toFixed(4)}${pad.pasteFromRule ? "r" : "m"}_${side}${pad.thruHole ? 1 : 0}_h${pad.holeOnlyPad ? 1 : 0}_tn${pad.tentSolder ? 1 : 0}_ru${ru}${um}_mt${skipTopMask ? 0 : 1}_mb${skipBotMask ? 0 : 1}`;
 }
 
 function padGeomTypes(pad: AltiumPad): {
@@ -151,7 +187,10 @@ function ensureStack(
   cache: Map<string, string>,
   pad: AltiumPad,
 ): string {
-  const key = stackKey(pad);
+  const tiny = isTinyCompanionPad(pad);
+  const skipTopMask = tiny || padCoveredByManualMask(ctx.src, pad, false);
+  const skipBotMask = tiny || padCoveredByManualMask(ctx.src, pad, true);
+  const key = stackKey(pad, skipTopMask, skipBotMask);
   const hit = cache.get(key);
   if (hit) return hit;
   const copper = ctx.copper;
@@ -254,21 +293,22 @@ function ensureStack(
   // Altium paste Gerber is SMD-only (AD001 Top Paste flashes ≈ SMD count).
   // Thru-hole pads get mask but not paste — matches KiCad wantsPaste(layers).
   // pasteExp 很负（如 −padSize）→ 无锡膏开窗（测试点 PP*）。
+  // 手画阻焊 Region / 1mil companion：勿再出 pad flash（AD005 B Mask）。
   if (onBottom) {
-    if (!pad.tentSolder) {
+    if (!pad.tentSolder && !skipBotMask) {
       appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, maskExp, botMask);
     }
     if (!pad.thruHole && !pad.holeOnlyPad && pasteAlive) {
       appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskBottom, "Paste_Bottom", pasteExp, pasteSize);
     }
   } else {
-    if (!pad.tentSolder) {
+    if (!pad.tentSolder && !skipTopMask) {
       appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskTop, maskScopeTop, maskExp, topMask);
     }
     if (!pad.thruHole && !pad.holeOnlyPad && pasteAlive) {
       appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskTop, "Paste_Top", pasteExp, pasteSize);
     }
-    if (pad.thruHole && !pad.tentSolder) {
+    if (pad.thruHole && !pad.tentSolder && !skipBotMask) {
       appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, maskExp, botMask);
     }
   }
@@ -418,7 +458,7 @@ export function writePads(ctx: WriteCtx, src: AltiumBoard): void {
         rotation_deg: String(local.rot),
         padstack_object_type: pad.thruHole ? "2" : "1",
         raw_pin_obj: JSON.stringify({
-          padstackName: stackKey(pad),
+          padstackName: stackId,
           widthMm: pad.sizeXMm,
           heightMm: pad.sizeYMm,
         }),

@@ -82,6 +82,7 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
       continue;
     }
     // AD004：丝印 r≈1 整圆 = 金标 %LPC*% 挖空 + 暗描边环（宽≈0.1）。
+    // AD005 r≪w 丝印点：仍走 graphic_path；toGerbv strokeCirclePath 对 Altium 不自交收笔宽。
     // 仅暗描会填回 Region；仅 CLEAR 会丢环（~0.63 mm²）。corner_radius 存笔宽。
     // r=3.15/4 整圆金标仅暗描边，走下方 graphic_path。
     if (
@@ -823,7 +824,13 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
     if (overlaps(manualAny, [Math.min(...rxs), Math.min(...rys), Math.max(...rxs), Math.max(...rys)])) {
       continue;
     }
-    if (side.mask) {
+    const ci = region.compIndex ?? -1;
+    const hasSmd = src.pads.some(
+      (p) => p.compIndex === ci && !p.thruHole && !p.holeOnlyPad,
+    );
+    // 通孔安装孔键孔 Region（AD005 MP）：金标仅顶阻焊 G36；底仅焊盘 flash。
+    const skipBotMaskThruOnly = !hasSmd && region.altiumLayer === 32;
+    if (side.mask && !skipBotMaskThruOnly) {
       // 轴对齐矩形：AABB ±exp 写入开窗（金标 G36 外接约 0.9+2×0.0508；
       // 仅边线描边外扩会在 2540DPI 留 1px 金标独有边框，AD004 F Mask ~0.08）。
       // 非 AA 折线：原形 ∪ 边线笔宽 2×exp（圆角外扩近似）。
@@ -852,17 +859,11 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
       }
     }
     // 锡膏：仅 SMD 器件铜区（AD004 L2）；通孔安装孔 Region（AD005 MP）金标无 Paste。
-    if (side.paste && pasteExp >= -1e-9) {
-      const ci = region.compIndex ?? -1;
-      const hasSmd = src.pads.some(
-        (p) => p.compIndex === ci && !p.thruHole && !p.holeOnlyPad,
-      );
-      if (hasSmd) {
-        writeAreaRing(ctx, region.pts, side.paste, `altium_region_paste_${i}`, {
-          isFilled: true,
-          holes: region.holes,
-        });
-      }
+    if (side.paste && pasteExp >= -1e-9 && hasSmd) {
+      writeAreaRing(ctx, region.pts, side.paste, `altium_region_paste_${i}`, {
+        isFilled: true,
+        holes: region.holes,
+      });
     }
   }
 }

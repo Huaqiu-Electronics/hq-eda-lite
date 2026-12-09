@@ -439,6 +439,11 @@ export interface GerberLpcOpts {
   collapseNearCircle: boolean;
   /** Altium 厂商：非 Profile 弧按弧长取弦（锡膏/丝印 Region）。 */
   altiumProfile?: boolean;
+  /**
+   * Altium 非 Profile 弧弦长（mm）；默认 0.05（锡膏/丝印）。
+   * 阻焊键孔金标约 5°/弦（r=2.2 → ~0.19）；过密会在 2540DPI 留边（AD005 F Mask ~1.7）。
+   */
+  altiumArcChordMm?: number;
   /** Altium Profile 挖槽：90°/180° 切线弦。 */
   lpcTangentChords?: boolean;
   inchArcChords?: boolean;

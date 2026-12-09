@@ -36,6 +36,9 @@ import {
   circlePoly,
   resolveContourArcCw,
   ellipsePoly,
+  kicadMaskCirclePoly,
+  kicadMaskRoundRectPoly,
+  KICAD_MASK_MAX_ERROR_DBU,
   parseControl2,
   rectPoly,
   regularPolygon,
@@ -506,6 +509,7 @@ function segsToLpcCmds(
   segs: SegInput[],
   opts?: {
     altiumProfile?: boolean;
+    altiumArcChordMm?: number;
     lpcTangentChords?: boolean;
     inchArcChords?: boolean;
     minorArcFix?: boolean;
@@ -591,12 +595,33 @@ function segsToLpcCmds(
           continue;
         }
       }
-      // Altium 非 Profile 弧（锡膏/丝印 Region）：金标写密弦；G36 内写真弧时
-      // 比较器弦化与金标不一致 → AD004 B Paste ~0.25。按弧长/0.05mm 取弦。
+      // Altium 非 Profile 弧：锡膏/丝印默认弧长/0.05mm。
+      // 阻焊键孔（altiumArcChordMm<0）：金标半步采样 2.5°+5°·k（AD005），非端点等分。
       if (opts?.altiumProfile && r > 1e-9) {
+        if (opts.altiumArcChordMm != null && opts.altiumArcChordMm < 0) {
+          const nSec = Math.max(
+            8,
+            Math.min(64, Math.round(Math.abs(delta) / (Math.PI / 36))),
+          );
+          const step = delta / nSec;
+          for (let i = 0; i < nSec; i++) {
+            const a = a0 + (i + 0.5) * step;
+            cmds.push({
+              t: "L",
+              x: cx + r * Math.cos(a),
+              y: cy + r * Math.sin(a),
+            });
+          }
+          cmds.push({ t: "L", x: x2, y: y2 });
+          continue;
+        }
+        const chordMm =
+          opts.altiumArcChordMm != null && opts.altiumArcChordMm > 0
+            ? opts.altiumArcChordMm
+            : 0.05;
         const nCh = Math.max(
           8,
-          Math.min(64, Math.ceil((r * Math.abs(delta)) / 0.05)),
+          Math.min(64, Math.ceil((r * Math.abs(delta)) / chordMm)),
         );
         for (let i = 1; i <= nCh; i++) {
           if (i === nCh) {
@@ -742,6 +767,7 @@ function fillRegionWithHoleSegs(
   lpcOpts?: {
     collapseNearCircle?: boolean;
     altiumProfile?: boolean;
+    altiumArcChordMm?: number;
     lpcTangentChords?: boolean;
     inchArcChords?: boolean;
     minorArcFix?: boolean;
@@ -1586,12 +1612,28 @@ function projectToGerbvLayers(
   const maskMinW = solderMaskMinWidthMm(kicadPlot);
   const maskAsPoly = exportProfile.mergeMaskMinWidth && maskMinW > 0;
   /**
-   * KiCad `solder_mask_min_width>0` 的合并开窗（PlotSolderMaskLayer）：
-   * 先膨胀 min_width/2-1nm → union → 收缩同值 → 并回精确多边形。
-   * 间隙 < min_width 的开窗被桥接成一整块（001 J15 卡带座 317 mm² 的来源）。
+   * KiCad `solder_mask_min_width>0`（PlotSolderMaskLayer）：
+   * 焊盘开窗几何放大 → Deflate(jtSquare) → ∪exact；
+   * F.Mask 上 fp_rect/fp_poly（SolderJumper 桥等）并入 exact（artwork），
+   * 不参与胀缩（大开窗被 Square 收会半面积，097）；靠与焊盘重叠合并。
+   * 圆：`kicadMaskCirclePoly`；RR/oval：`kicadMaskRoundRectPoly`（CornerList）。
+   * maxError 见 `maskMaxErrDbu`（half 自适应）。
+   * 合并推迟到 area_figure 之后，避免图元绕过 min_width。
    */
   type NmPt = { X: number; Y: number };
-  const maskOpenings = new Map<number, NmPt[][]>();
+  /** artwork：F.Mask 上 fp_rect/poly 等，只进 exact 并集（跳线桥靠重叠合并）；勿胀缩以免大开窗被 Square 收坏（097）。 */
+  type MaskOpening = { exact: NmPt[]; inflated: NmPt[]; artwork?: boolean };
+  const maskOpenings = new Map<number, MaskOpening[]>();
+  const maskHalfNm =
+    maskAsPoly && maskMinW > 0
+      ? Math.max(1, Math.round((maskMinW * MM_TO_DBU) / 2 - 1))
+      : 0;
+  /**
+   * Clipper1 Square 与金标 Clipper2  tip 对齐：half≈0.04（smmw0.08）需更密弦化（0.003）
+   * 才能露出 tip；half≥0.045（002/097）用 0.005 才与金标粗 CornerList n≈21 一致。
+   */
+  const maskMaxErrDbu =
+    maskHalfNm > 0 && maskHalfNm < 42000 ? 3000 : KICAD_MASK_MAX_ERROR_DBU;
   const clipperUnion = (src: NmPt[][]): NmPt[][] => {
     if (src.length <= 1) return src;
     const engine = new Clipper.Clipper();
@@ -1608,71 +1650,78 @@ function projectToGerbvLayers(
     for (const node of tree.Childs()) out.push(node.Contour());
     return out;
   };
-  const clipperOffset = (src: NmPt[][], deltaNm: number): NmPt[][] => {
+  /** Clipper1 offset；ArcTolerance 对齐 KiCad inflate2(absδ·(1-cos(π/seg)))。 */
+  const clipperOffset = (
+    src: NmPt[][],
+    deltaNm: number,
+    joinType: number,
+  ): NmPt[][] => {
     if (!src.length || deltaNm === 0) return src;
-    const offset = new Clipper.ClipperOffset(2, 250);
-    offset.AddPaths(
-      src,
-      Clipper.JoinType.jtRound,
-      Clipper.EndType.etClosedPolygon,
-    );
-    const out: NmPt[][] = [];
-    offset.Execute(out, deltaNm);
-    return out.filter((p) => p.length >= 3);
-  };
-  const clipper2SquareDeflate = (src: NmPt[][], deltaNm: number): NmPt[][] => {
-    if (!src.length || deltaNm === 0) return src;
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const C2 = require("clipper2-ts") as {
-      inflatePaths: (
-        paths: { x: number; y: number }[][],
-        delta: number,
-        joinType: number,
-        endType: number,
-        miterLimit?: number,
-        arcTolerance?: number,
-      ) => { x: number; y: number }[][];
-      simplifyPaths: (
-        paths: { x: number; y: number }[][],
-        epsilon: number,
-        isClosed?: boolean,
-      ) => { x: number; y: number }[][];
-      JoinType: { Square: number };
-      EndType: { Polygon: number };
-    };
     const ad = Math.abs(deltaNm);
-    const rel = Math.min(1, 5000 / Math.max(1, ad));
+    // GetArcToSegmentCount(ad, maskMaxErr) → ArcTolerance（与 mask 弦化同口径）
+    const rel = Math.min(1, maskMaxErrDbu / Math.max(1, ad));
     let arcInc = ((180 / Math.PI) * Math.acos(1 - rel)) * 2;
     arcInc = Math.min(360 / 8, arcInc);
     let seg = Math.floor(360 / Math.max(1e-9, arcInc) + 0.5);
     seg = Math.max(8, Math.ceil(Math.max(seg, 2) / 8) * 8);
-    const arcTol = Math.max(1, ad * (1 - Math.cos(Math.PI / seg)));
-    const paths = src.map((ring) => ring.map((pt) => ({ x: pt.X, y: pt.Y })));
-    let out = C2.inflatePaths(
-      paths,
-      deltaNm,
-      C2.JoinType.Square,
-      C2.EndType.Polygon,
-      2,
-      arcTol,
-    );
-    // 对齐 SHAPE_POLY_SET::inflate2(aSimplify=false) 默认不 Simplify；
-    // 试 epsilon=arcTol 贴近金标 Dense 顶点（001 R mean n≈54）。
-    out = C2.simplifyPaths(out, arcTol, true);
-    return out
-      .map((ring) => ring.map((pt) => ({ X: Math.round(pt.x), Y: Math.round(pt.y) })))
-      .filter((p) => p.length >= 3);
+    const arcTol = Math.max(1, Math.round(ad * (1 - Math.cos(Math.PI / seg))));
+    const offset = new Clipper.ClipperOffset(2, arcTol);
+    offset.AddPaths(src, joinType, Clipper.EndType.etClosedPolygon);
+    const out: NmPt[][] = [];
+    offset.Execute(out, deltaNm);
+    return out.filter((p) => p.length >= 3);
   };
 
-  const mergeMaskOpenings = (paths: NmPt[][], minNm: number): NmPt[][] => {
-    const exact = paths;
-    let merged = clipperUnion(exact);
-    const half = Math.max(1, Math.round(minNm / 2 - 1));
-    if (half > 0) {
-      merged = clipperUnion(clipperOffset(merged, half));
-      merged = clipperUnion([...clipperOffset(merged, -half), ...exact]);
+  const mergeMaskOpenings = (openings: MaskOpening[]): NmPt[][] => {
+    const exact = openings.map((o) => o.exact).filter((p) => p.length >= 3);
+    if (!exact.length) return [];
+    if (maskHalfNm <= 0) return clipperUnion(exact);
+    // 焊盘几何放大 → jtSquare 收；Mask artwork（fp_rect/poly）仅 ∪exact。
+    const inflated = openings
+      .filter((o) => !o.artwork)
+      .map((o) => o.inflated)
+      .filter((p) => p.length >= 3);
+    let merged = clipperUnion(inflated.length ? inflated : []);
+    if (merged.length) {
+      merged = clipperOffset(merged, -maskHalfNm, Clipper.JoinType.jtSquare);
     }
-    return merged;
+    return clipperUnion([...merged, ...exact]);
+  };
+  const polyToNmRing = (
+    poly: Polyline,
+    ox: number,
+    oy: number,
+    cosA: number,
+    sinA: number,
+  ): NmPt[] =>
+    poly.xs.map((v, i) => ({
+      X: Math.round(ox + v * cosA - poly.ys[i]! * sinA),
+      Y: Math.round(oy + poly.xs[i]! * sinA + poly.ys[i]! * cosA),
+    }));
+  /** 非圆开窗：单岛 jtRound 外扩作 inflated（对齐 Transform* + inflate）。 */
+  const inflateRingRound = (ring: NmPt[]): NmPt[] => {
+    if (maskHalfNm <= 0 || ring.length < 3) return ring;
+    const out = clipperOffset([ring], maskHalfNm, Clipper.JoinType.jtRound);
+    return out[0] && out[0].length >= 3 ? out[0] : ring;
+  };
+  const pushMaskOpening = (
+    lid: number,
+    exact: NmPt[],
+    inflated?: NmPt[],
+    artwork = false,
+  ) => {
+    if (exact.length < 3) return;
+    const list = maskOpenings.get(lid) ?? [];
+    list.push({
+      exact,
+      inflated: artwork
+        ? exact
+        : inflated && inflated.length >= 3
+          ? inflated
+          : inflateRingRound(exact),
+      artwork,
+    });
+    maskOpenings.set(lid, list);
   };
   const orthogFlash = (angleDeg: number): { flash: boolean; swap: boolean } => {
     const a = ((angleDeg % 180) + 180) % 180;
@@ -1730,32 +1779,136 @@ function projectToGerbvLayers(
         p.shape === "rect" || p.shape === "rectangle" || p.shape === "square";
       const hw = p.w / 2;
       const hh = (p.h || p.w) / 2;
+      const half = maskHalfNm;
+      // 与 fillRotatedPolyCcw 同一旋转变换（90° swap 场景由 cos/sin 直接涵盖）。
+      if (isCircle && Math.abs(hw - hh) < 0.5) {
+        const exact = polyToNmRing(
+          kicadMaskCirclePoly(0, 0, hw, maskMaxErrDbu),
+          p.x,
+          p.y,
+          cos,
+          sin,
+        );
+        const inflated =
+          half > 0
+            ? polyToNmRing(
+                kicadMaskCirclePoly(0, 0, hw + half, maskMaxErrDbu),
+                p.x,
+                p.y,
+                cos,
+                sin,
+              )
+            : exact;
+        pushMaskOpening(lidEarly, exact, inflated);
+        return;
+      }
       let poly: Polyline | null = null;
+      let inflatedPoly: Polyline | null = null;
       if (isCircle) {
+        // 非正圆：仍按椭圆采样，放大走 jtRound。
         poly = ellipsePoly(0, 0, hw, hh);
       } else if (isOv) {
-        poly = roundRectPoly(-hw, -hh, p.w, p.h || p.w, Math.min(p.w, p.h || p.w) / 2);
-      } else if (isRR) {
-        poly = roundRectPoly(
+        const rr = Math.min(p.w, p.h || p.w) / 2;
+        if (Math.abs(p.w - (p.h || p.w)) < 0.5) {
+          const exact = polyToNmRing(
+            kicadMaskCirclePoly(0, 0, hw, maskMaxErrDbu),
+            p.x,
+            p.y,
+            cos,
+            sin,
+          );
+          const inflated =
+            half > 0
+              ? polyToNmRing(
+                  kicadMaskCirclePoly(0, 0, hw + half, maskMaxErrDbu),
+                  p.x,
+                  p.y,
+                  cos,
+                  sin,
+                )
+              : exact;
+          pushMaskOpening(lidEarly, exact, inflated);
+          return;
+        }
+        poly = kicadMaskRoundRectPoly(
           -hw,
           -hh,
           p.w,
           p.h || p.w,
-          Math.min(Number(p.radius) || 0, Math.min(p.w, p.h || p.w) / 2),
+          rr,
+          maskMaxErrDbu,
         );
+        if (half > 0) {
+          inflatedPoly = kicadMaskRoundRectPoly(
+            -hw - half,
+            -hh - half,
+            p.w + 2 * half,
+            (p.h || p.w) + 2 * half,
+            rr + half,
+            maskMaxErrDbu,
+          );
+        }
+      } else if (isRR) {
+        const rr = Math.min(
+          Number(p.radius) || 0,
+          Math.min(p.w, p.h || p.w) / 2,
+        );
+        // 满圆角 RR（≈正圆）：走 circle 弦化，避免 CornerList+Square 把圆撑成 n~136。
+        if (
+          Math.abs(p.w - (p.h || p.w)) < 0.5 &&
+          rr >= Math.min(p.w, p.h || p.w) / 2 - 0.5
+        ) {
+          const exact = polyToNmRing(
+            kicadMaskCirclePoly(0, 0, hw, maskMaxErrDbu),
+            p.x,
+            p.y,
+            cos,
+            sin,
+          );
+          const inflated =
+            half > 0
+              ? polyToNmRing(
+                  kicadMaskCirclePoly(0, 0, hw + half, maskMaxErrDbu),
+                  p.x,
+                  p.y,
+                  cos,
+                  sin,
+                )
+              : exact;
+          pushMaskOpening(lidEarly, exact, inflated);
+          return;
+        }
+        poly = kicadMaskRoundRectPoly(
+          -hw,
+          -hh,
+          p.w,
+          p.h || p.w,
+          rr,
+          maskMaxErrDbu,
+        );
+        if (half > 0) {
+          inflatedPoly = kicadMaskRoundRectPoly(
+            -hw - half,
+            -hh - half,
+            p.w + 2 * half,
+            (p.h || p.w) + 2 * half,
+            rr + half,
+            maskMaxErrDbu,
+          );
+        }
       } else if (isR) {
         poly = roundRectPoly(-hw, -hh, p.w, p.h || p.w, 0);
+        // 直角矩形：Transform 后走 jtRound 单岛外扩。
       }
       if (poly && poly.xs.length >= 3) {
-        const list = maskOpenings.get(lidEarly) ?? [];
-        // 与 fillRotatedPolyCcw 同一旋转变换（90° swap 场景由 cos/sin 直接涵盖）。
-        list.push(
-          poly.xs.map((v, i) => ({
-            X: Math.round(p.x + v * cos - poly.ys[i] * sin),
-            Y: Math.round(p.y + poly.xs[i] * sin + poly.ys[i] * cos),
-          })),
-        );
-        maskOpenings.set(lidEarly, list);
+        const exact = polyToNmRing(poly, p.x, p.y, cos, sin);
+        const inflated =
+          inflatedPoly && inflatedPoly.xs.length >= 3
+            ? polyToNmRing(inflatedPoly, p.x, p.y, cos, sin)
+            : half > 0 && isR
+              ? inflateRingRound(exact)
+              : undefined;
+        pushMaskOpening(lidEarly, exact, inflated);
         return;
       }
     }
@@ -1784,22 +1937,74 @@ function projectToGerbvLayers(
         }
       }
       if (useMerged) {
+        // Allegro 顶面 tech FreePoly：正局部 Y 质心须 CCW 烘焙后锚 0°（SOT89 U2203）；
+        // 负 Y 质心勿 bake（SOTFL U1500）。bake 后再按烘焙 AABB 中心做 X 镜像，
+        // 否则 270° 厚端落右侧，金标 MACRO 厚端在左（PMT/SMT/TOP 同带双 blob）。
+        const lidNow = Number(p.layer);
+        const orthogRot =
+          Math.abs(((normAngle % 180) + 180) % 180 - 90) < 0.05;
+        const localCyMean =
+          mergedPts.length > 0
+            ? mergedPts.reduce((s, q) => s + q.y, 0) / mergedPts.length
+            : 0;
+        // Placement 顶/全同 paste；顶铜 Begin(0) 亦需 bake，否则 TOP 仍偏在 pin。
+        const allegroBake =
+          exportProfile.vendor === "allegro" &&
+          orthogRot &&
+          customMerged &&
+          localCyMean > 0 &&
+          (lidNow === PASTE_LAYER_TOP ||
+            lidNow === MASK_LAYER_TOP ||
+            lidNow === 0 ||
+            lidNow === 2004 ||
+            lidNow === 2006);
+        const bakeReflectMm = (pts: { x: number; y: number }[]) => {
+          const baked = pts.map((q) => ({
+            x: q.x * cos - q.y * sin,
+            y: q.x * sin + q.y * cos,
+          }));
+          let minX = Infinity;
+          let maxX = -Infinity;
+          for (const q of baked) {
+            minX = Math.min(minX, q.x);
+            maxX = Math.max(maxX, q.x);
+          }
+          if (!(maxX > minX) || !Number.isFinite(minX)) return baked;
+          const cx = 0.5 * (minX + maxX);
+          return baked.map((q) => ({ x: 2 * cx - q.x, y: q.y }));
+        };
         // min_width>0 时阻焊开窗必须进 G36 合并。AMFreePoly 比较器整块不落墨
-        // （002 U15 热焊盘约 7.8 mm²）。旋转与 FreePoly 的 rot=-angle 一致。
+        // （002 U15 热焊盘约 7.8 mm²）。须与 paste bake 同路径，勿在 bake 前用 -angle 早退。
         const maskLid = Number(p.layer);
         if (
           maskAsPolyFlag &&
           !clear &&
           (maskLid === MASK_LAYER_TOP || maskLid === MASK_LAYER_BOTTOM)
         ) {
-          const list = maskOpenings.get(maskLid) ?? [];
-          list.push(
-            mergedPts.map((q) => ({
-              X: Math.round(p.x + q.x * cos + q.y * sin),
-              Y: Math.round(p.y - q.x * sin + q.y * cos),
-            })),
-          );
-          maskOpenings.set(maskLid, list);
+          if (allegroBake) {
+            const baked = bakeReflectMm(
+              mergedPts.map((q) => ({
+                x: q.x / MM_TO_DBU,
+                y: q.y / MM_TO_DBU,
+              })),
+            );
+            pushMaskOpening(
+              maskLid,
+              baked.map((q) => ({
+                X: Math.round(p.x + q.x * MM_TO_DBU),
+                Y: Math.round(p.y + q.y * MM_TO_DBU),
+              })),
+            );
+          } else {
+            // custom 旋转与 FreePoly 的 rot=-angle 一致（异于普通 pad 的 +angle）。
+            pushMaskOpening(
+              maskLid,
+              mergedPts.map((q) => ({
+                X: Math.round(p.x + q.x * cos + q.y * sin),
+                Y: Math.round(p.y - q.x * sin + q.y * cos),
+              })),
+            );
+          }
           return;
         }
         const flashFreePoly = (
@@ -1832,31 +2037,9 @@ function projectToGerbvLayers(
             rotDeg = (rotDeg + 180) % 360;
           }
         }
-        // Allegro 顶面 tech FreePoly：正局部 Y 质心须 CCW 烘焙后锚 0° G36（SOT89 U2203）；
-        // 负 Y 质心与铜相同 Gerber 取向（SOTFL U1500 小焊盘）。无差别 bake 会镜像其一。
-        const lidNow = Number(p.layer);
-        const orthogRot =
-          Math.abs(((normAngle % 180) + 180) % 180 - 90) < 0.05;
-        const localCyMean =
-          mergedPts.length > 0
-            ? mergedPts.reduce((s, q) => s + q.y, 0) / mergedPts.length
-            : 0;
-        // Placement 顶/全同 paste：U2203 等 SOT89 FreePoly 不 bake 会在 PLACE_TOP 偏出 ~5 mm² file2。
-        const allegroBake =
-          exportProfile.vendor === "allegro" &&
-          orthogRot &&
-          customMerged &&
-          localCyMean > 0 &&
-          (lidNow === PASTE_LAYER_TOP ||
-            lidNow === MASK_LAYER_TOP ||
-            lidNow === 2004 ||
-            lidNow === 2006);
         let flashPts = ptsMm;
         if (allegroBake) {
-          flashPts = ptsMm.map((q) => ({
-            x: q.x * cos - q.y * sin,
-            y: q.x * sin + q.y * cos,
-          }));
+          flashPts = bakeReflectMm(ptsMm);
           rotDeg = 0;
         }
         // Allegro 比对器常丢/偏 AMFreePoly：顶面钢网 FreePoly 一律 G36（含 SOT89 / 热焊盘）。
@@ -2363,22 +2546,8 @@ function projectToGerbvLayers(
     }
   }
 
-  // KiCad PlotSolderMaskLayer：min_width>0 时把收集到的开窗膨胀-合并-收缩后一次写出。
-  if (maskAsPoly && maskOpenings.size) {
-    const minNm = Math.round(maskMinW * MM_TO_DBU);
-    for (const [maskLid, paths] of maskOpenings) {
-      const merged = mergeMaskOpenings(paths, minNm);
-      const img = ensure(maskLid);
-      for (const ring of merged) {
-        if (ring.length < 3) continue;
-        fillPolyPoints(
-          img,
-          ring.map((pt) => pt.X),
-          ring.map((pt) => pt.Y),
-        );
-      }
-    }
-  }
+  // min_width 合并推迟到 area_figure 之后：F.Mask 上的 fp_rect/fp_poly
+  //（如 SolderJumper 桥）须与焊盘开窗同一批 inflate/union/deflate（002）。
 
   tBench = benchMark("traces+pads", tBench);
 
@@ -2607,7 +2776,9 @@ function projectToGerbvLayers(
     ox: number,
     oy: number,
     diamMm: number,
-    widthMm: number
+    widthMm: number,
+    /** Altium 丝印点 r≪w：金标 C0.15 沿几何 R 描边；勿走 KiCad 自交收成 C0.085（AD005）。 */
+    altiumStroke = false,
   ) => {
     if (!(diamMm > 0)) return;
     const wIn = Math.max(0.01, widthMm);
@@ -2618,7 +2789,7 @@ function projectToGerbvLayers(
     // 否则中心线半径 = 几何 R，笔宽 = W。
     let rPathMm = rGeomMm;
     let wMm = wIn;
-    if (wIn + 1e-9 >= 2 * rGeomMm) {
+    if (wIn + 1e-9 >= 2 * rGeomMm && !altiumStroke) {
       const outerMm = rGeomMm + wIn * 0.5;
       rPathMm = outerMm * 0.5;
       wMm = outerMm;
@@ -2700,7 +2871,15 @@ function projectToGerbvLayers(
       if (m.usage.includes("allegro_fab_ncdrill")) {
         flashAllegroFabNc(ensure(m.layer), m.ox, m.oy, m.diam);
       } else {
-        strokeCirclePath(ensure(m.layer), m.ox, m.oy, m.diam, m.width);
+        strokeCirclePath(
+          ensure(m.layer),
+          m.ox,
+          m.oy,
+          m.diam,
+          m.width,
+          // 仅 r≪w 丝印点跳过 KiCad 自交收笔；其它 Altium 整圆保持原口径（护 AD003）。
+          m.usage.includes("altium") && m.width + 1e-9 >= 2 * m.diam,
+        );
       }
       hasProfileStrokes ||= m.kicadProfile;
       continue;
@@ -2953,6 +3132,8 @@ function projectToGerbvLayers(
             lid === MASK_LAYER_TOP ||
             lid === MASK_LAYER_BOTTOM);
         // 外形挖槽 LPC：Altium Profile 切线弦；其余走 exportProfile 采样口径。
+        const isMaskLayer =
+          lid === MASK_LAYER_TOP || lid === MASK_LAYER_BOTTOM;
         const figLpc = {
           ...figureLpcOptsFromProfile(
             exportProfile,
@@ -2962,6 +3143,8 @@ function projectToGerbvLayers(
           // 锡膏环形扇区存盘 cw 优弧，但金标按劣弧；关掉纠正 B Paste 0.25→16）。
           // KiCad 段表 cw 可信；034 USB-C 锡膏勿翻。
           minorArcFix: lid !== 3000 && exportProfile.vendor === "altium",
+          // 阻焊键孔：金标 2.5°+5°k 半步弦；用负 chordMm 走 5° 角步（见 segsToLpcCmds）。
+          ...(isMaskLayer ? { altiumArcChordMm: -1 } : {}),
           sample: sampleOpts,
         };
         // 无孔单环轴对齐矩形 → R 光圈 flash（AD003 丝印 Fill；AD004 铜/阻焊 Fill）。
@@ -2994,6 +3177,27 @@ function projectToGerbvLayers(
             emittedFigs.add(figId);
             continue;
           }
+        }
+        // min_width>0：无孔填充阻焊图元并入 maskOpenings（与焊盘同批合并）。
+        // 有孔（zone keyhole）仍即时写出，避免丢孔。
+        if (maskAsPoly && isMaskLayer && !strokeOnly && holes.length === 0) {
+          for (let i = 0; i < outers.length; i++) {
+            const oi =
+              lid === 1001 ? plotRectOrderSegs(outers[i]!) : outers[i]!;
+            const poly = chainSegments(oi, sampleOpts);
+            if (poly.xs.length < 3) continue;
+            pushMaskOpening(
+              lid,
+              poly.xs.map((x, j) => ({
+                X: Math.round(x),
+                Y: Math.round(poly.ys[j]!),
+              })),
+              undefined,
+              true, // artwork：只 ∪exact
+            );
+          }
+          emittedFigs.add(figId);
+          continue;
         }
         // 底阻焊填充 AA 矩形：PlotRect 角序（V5；054）。顶阻焊勿改。
         const outer0 =
@@ -3042,6 +3246,12 @@ function projectToGerbvLayers(
       // Allegro F7 极性点与金标一致走 G36 实心圆（addCircle+endArea）。
       const diamMm = fig.diameter / MM_TO_DBU;
       if (diamMm > 0 && !strokeOnly) {
+        // AD005 丝印实心点（altium_silk_dot）：金标 %ADD*C0.15*%D03；勿走 ring/弦化。
+        if (fig.usage.includes("altium_silk_dot") && typeof img.addFlashCircle === "function") {
+          img.addFlashCircle(dbuMm(fig.ox), dbuMm(fig.oy), diamMm, false);
+          emittedFigs.add(figId);
+          continue;
+        }
         if (fig.usage.includes("allegro")) {
           // Cadence F7：G36 + 整圆 G03（两段半圆弧）；勿用折线圆（2540DPI 边界 XOR）。
           const cx = dbuMm(fig.ox);
@@ -3144,8 +3354,38 @@ function projectToGerbvLayers(
       poly = rectPoly(fig.ox, fig.oy, fig.width, fig.height);
     }
     if (poly) {
-      fillRegionWithHoles(img, poly, [], strokeOnly);
+      const isMaskLid =
+        lid === MASK_LAYER_TOP || lid === MASK_LAYER_BOTTOM;
+      if (maskAsPoly && isMaskLid && !strokeOnly && poly.xs.length >= 3) {
+        pushMaskOpening(
+          lid,
+          poly.xs.map((x, j) => ({
+            X: Math.round(x),
+            Y: Math.round(poly.ys[j]!),
+          })),
+          undefined,
+          true,
+        );
+      } else {
+        fillRegionWithHoles(img, poly, [], strokeOnly);
+      }
       emittedFigs.add(figId);
+    }
+  }
+
+  // KiCad PlotSolderMaskLayer：焊盘 + Mask 图元开窗统一膨胀-合并-收缩后写出。
+  if (maskAsPoly && maskOpenings.size) {
+    for (const [maskLid, openings] of maskOpenings) {
+      const merged = mergeMaskOpenings(openings);
+      const img = ensure(maskLid);
+      for (const ring of merged) {
+        if (ring.length < 3) continue;
+        fillPolyPoints(
+          img,
+          ring.map((pt) => pt.X),
+          ring.map((pt) => pt.Y),
+        );
+      }
     }
   }
 
@@ -3175,11 +3415,13 @@ function projectToGerbvLayers(
     }
     const xMm = mm(cellNum(row, "origin_x_mm"));
     const yMm = mm(cellNum(row, "origin_y_mm"));
-    const heightMm = Math.max(
+    // 缺省 0.4 仅兜底「字高未写入」；不可 Math.max(..., 0.4) 抬高真实小字
+    // （004 B.Cu `UA-MK-II Δ` size 0.3 被抬到 0.4 → 竖向 XOR ~0.11）。
+    const rawHeightMm = Math.max(
       mm(cellNum(row, "font_size_mm")),
       mm(cellNum(row, "text_height_mm")),
-      0.4
     );
+    const heightMm = rawHeightMm > 0 ? rawHeightMm : 0.4;
     let strokeMm = mm(cellNum(row, "stroke_width_mm"));
     let charWidthMm = 0;
     /** KiCad justify mirror：导入常把镜像收成 +180° 且 is_mirrored=0，需还原真镜像 */
@@ -3277,6 +3519,8 @@ function projectToGerbvLayers(
     // Altium Stroke 单行无框 bottom→baseline（避 Hershey descent 抬高）。
     // 有文本框时保持 bottom：金标路径相对锚点内缩 sw（AD003 CURRENT）。
     // 小框脚位（boxW≤2×H，AD004「1」/「4」）：金标贴存储点，勿当 CURRENT 大框内缩。
+    // 串宽框（AD005 KC_*/MO：H≤1.2、boxH≲1.8H 且 boxW>2H）：金标 baseline；
+    // 误用 bottom → Y+~0.15、F Silk ~209。勿抬到大字号（AD003 CURRENT H=3 须 bottom+sw 内缩）。
     // TrueType 保持 bottom（opentype altium：单行=baseline；多行=末行单元格底）。
     const multiline = /\r?\n/.test(text);
     const boxWMmEarly = mm(cellNum(row, "box_width_mm"));
@@ -3288,12 +3532,21 @@ function projectToGerbvLayers(
       hasTextBox &&
       heightMm > 0 &&
       boxWMmEarly <= 2 * heightMm + 1e-6;
+    const strokeStringExtentBox =
+      isAltiumLabel &&
+      !wantTtf &&
+      hasTextBox &&
+      heightMm > 0 &&
+      heightMm <= 1.2 + 1e-6 &&
+      boxHMmEarly > 0 &&
+      boxHMmEarly <= 1.8 * heightMm + 1e-6 &&
+      boxWMmEarly > 2 * heightMm + 1e-6;
     if (
       isAltiumLabel &&
       !wantTtf &&
       valign === "bottom" &&
       !multiline &&
-      (!hasTextBox || smallStrokePinBox)
+      (!hasTextBox || smallStrokePinBox || strokeStringExtentBox)
     ) {
       valign = "baseline";
     }

@@ -766,11 +766,21 @@ function writeFabDrillFlash(ctx: WriteCtx, xMm: number, yMm: number, diamMm: num
 /**
  * 金标 NCDRILL_FIGURE 不含 FILM_LABEL 带内过孔（样板 03：via 1660 vs MACRO11 1438）。
  * 带区略宽于 compare_lite 标签带，再吃掉板缘多余 via。
+ * @param boardMaxYMm 过孔 y 最大值；高板保留顶缘中央列 MACRO11（样板 03 x∈[20,36]）。
  */
-function inFabFilmLabelBand(xMm: number, yMm: number): boolean {
+function inFabFilmLabelBand(
+  xMm: number,
+  yMm: number,
+  boardMaxYMm: number,
+): boolean {
   if (yMm >= 45.0 && yMm <= 68.0 && (xMm < 8.5 || xMm > 52.5)) return true;
-  // 样板 03：板顶/底缘金标 NCDRILL 更稀；y>138 仍有多余 MACRO11 file2。
-  if (yMm > 138.0 || yMm < 5.0) return true;
+  if (yMm < 5.0) return true;
+  // 曾一律 y>138 → 样板 03 顶缘中央 34 个金标 MACRO11 被误杀（file1 ≈28 中的环部分）。
+  // 高板保留 x∈[20,36] 且 y≤156；矮板（maxY<150）仍整带跳过，避免虚构顶缘图例。
+  if (yMm > 138.0) {
+    const tall = boardMaxYMm >= 150;
+    if (!tall || xMm < 20.0 || xMm > 36.0 || yMm > 156.0) return true;
+  }
   if (xMm < 4.0 || xMm > 58.0) return true;
   return false;
 }
@@ -783,8 +793,12 @@ function writeFabNcLegend(ctx: WriteCtx): void {
     seen.add(key);
     writeFabDrillFlash(ctx, xMm, yMm, diamMm);
   };
+  let boardMaxYMm = 0;
   for (const via of ctx.src.vias) {
-    if (inFabFilmLabelBand(via.xMm, via.yMm)) continue;
+    if (via.yMm > boardMaxYMm) boardMaxYMm = via.yMm;
+  }
+  for (const via of ctx.src.vias) {
+    if (inFabFilmLabelBand(via.xMm, via.yMm, boardMaxYMm)) continue;
     add(via.xMm, via.yMm, kFabViaDiamMm);
   }
   for (const comp of ctx.src.comps) {
