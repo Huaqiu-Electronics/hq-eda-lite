@@ -251,6 +251,7 @@ export function parseLibSymbol(node: KicadNode): KiSymbol | null {
     hidePinNumbers: flag(pinNumbers),
     pins,
     geoms,
+    props: [...props.entries()].map(([name, rec]) => ({ name, value: rec.value })),
   };
 }
 

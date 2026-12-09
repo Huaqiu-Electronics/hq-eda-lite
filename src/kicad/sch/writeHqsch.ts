@@ -1,5 +1,5 @@
 import type { Pt } from "./geom";
-import type { HqDesign, HqGeom, HqPackage, HqPage, HqSymbolDef, HqWire } from "./types";
+import type { HqDesign, HqGeom, HqPackage, HqPage, HqSymbolDef, HqViewAttr, HqWire } from "./types";
 
 function fmt(n: number): string {
   if (!Number.isFinite(n)) return "0";
@@ -10,7 +10,7 @@ function fmt(n: number): string {
 
 function q(s: string): string {
   if (s === "") return '""';
-  if (/^[A-Za-z0-9_+\-./]+$/.test(s)) return s;
+  if (/^[A-Za-z0-9_+\-./^]+$/.test(s)) return s;
   return '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
 }
 
@@ -20,6 +20,36 @@ function pt(tag: string, p: Pt): string {
 
 function color(): string {
   return "(c 0 0 0 1)";
+}
+
+/** 符号注释文字。`&` 这类原子按 HQ 原样写出，不加重引号。 */
+function qText(s: string): string {
+  if (s === "&" || /^[A-Za-z0-9_+\-./]+$/.test(s)) return s;
+  return q(s);
+}
+
+/**
+ * 注释文字外框，对齐 jupiter `processDrawingItem`：字宽按 4、居中时高度 > 7 整宽左移，否则半宽。
+ * max 停在插入点，min 只改 x。
+ */
+function commentTextMin(at: Pt, text: string, fontH: number): Pt {
+  const lines = text.split(/\r?\n/);
+  let bytes = 0;
+  for (const line of lines) bytes = Math.max(bytes, Buffer.byteLength(line, "utf8"));
+  const distX = Math.max(bytes, 1) * 4;
+  return { x: at.x - (fontH <= 7 ? distX * 0.5 : distX), y: at.y };
+}
+
+/** 库和原理图 ftable 里 id 相同的字高。其余写内联 font，避免 fid 对错表。 */
+function commentTextFont(fontH: number): string {
+  if (fontH === 10) return "(fid 0)";
+  if (fontH === 5) return "(fid 2)";
+  if (fontH === 6) return "(fid 3)";
+  return (
+    "(font (cs 0) (esc 0) (h " +
+    fontH +
+    ") (it 0) (nm SourceHanSansSC-Normal.otf) (ori 0) (wt 400) (w 4))"
+  );
 }
 
 function bboxOf(pins: { hot: Pt; start: Pt }[], geoms: HqGeom[]): { a: Pt; b: Pt } {
@@ -65,18 +95,54 @@ function writeGeoms(lines: string[], geoms: HqGeom[], pad: string) {
       const pts = g.pts.map((p) => "(xy " + fmt(p.x) + " " + fmt(p.y) + " 1)").join(" ");
       lines.push(pad + "(polyline (pts " + pts + ") (closed " + (g.filled ? "1" : "0") + ") " + color() + ")");
     } else {
-      lines.push(
-        pad +
-          "(text " +
-          pt("at", g.at) +
-          " (s " +
-          q(g.text) +
-          ") (tj 0) " +
-          color() +
-          ")"
-      );
+      const fontH = Math.max(1, Math.trunc(g.size) || 5);
+      lines.push(pad + "(text");
+      lines.push(pad + "  " + pt("at", g.at));
+      lines.push(pad + "  (s " + qText(g.text) + ") (tj " + (g.tj ?? 0) + ") (al 4)");
+      lines.push(pad + "  " + pt("min", commentTextMin(g.at, g.text, fontH)));
+      lines.push(pad + "  " + pt("max", g.at));
+      lines.push(pad + "  " + commentTextFont(fontH));
+      lines.push(pad + ")");
     }
   }
+}
+
+function writePinAttrs(
+  lines: string[],
+  pin: {
+    number?: string;
+    hot: Pt;
+    start: Pt;
+    numAt?: Pt;
+    numFid?: number;
+    nameAt?: Pt;
+  },
+  pad: string,
+  hideNumbers: boolean
+) {
+  const at = pin.numAt || { x: (pin.hot.x + pin.start.x) / 2, y: (pin.hot.y + pin.start.y) / 2 };
+  const dt = hideNumbers ? 0 : 1;
+  const fid = pin.numFid ?? 2;
+  if (!pin.number && !pin.nameAt) return;
+  lines.push(pad + "(attrs");
+  if (pin.nameAt) {
+    lines.push(pad + "  (attr PinName " + pt("at", pin.nameAt) + " (tj 2) (fid 2))");
+  }
+  if (pin.number) {
+    lines.push(
+      pad +
+        "  (attr PinNumber " +
+        q(pin.number) +
+        " (dt " +
+        dt +
+        ") " +
+        pt("at", at) +
+        " (tj 2) (fid " +
+        fid +
+        "))"
+    );
+  }
+  lines.push(pad + ")");
 }
 
 function writeSymbolBody(
@@ -84,13 +150,25 @@ function writeSymbolBody(
   tag: string,
   name: string,
   lib: string,
-  pins: { name: string; hot: Pt; start: Pt; type: number; number?: string; pos?: number; numAt?: Pt; shape?: number }[],
+  pins: {
+    name: string;
+    hot: Pt;
+    start: Pt;
+    type: number;
+    number?: string;
+    pos?: number;
+    numAt?: Pt;
+    shape?: number;
+    numFid?: number;
+    nameAt?: Pt;
+  }[],
   geoms: HqGeom[],
   pad: string,
   extra?: (lines: string[], pad: string) => void,
-  vis?: { hideNames?: boolean; hideNumbers?: boolean }
+  vis?: { hideNames?: boolean; hideNumbers?: boolean },
+  bbox?: { a: Pt; b: Pt }
 ) {
-  const box = bboxOf(pins, geoms);
+  const box = bbox || bboxOf(pins, geoms);
   lines.push(pad + "(" + tag + " " + q(name));
   lines.push(pad + "  (lib " + q(lib) + ")");
   lines.push(pad + "  (bbox " + pt("p1", box.a) + " " + pt("p2", box.b) + ")");
@@ -101,20 +179,7 @@ function writeSymbolBody(
     lines.push(pad + "    " + pt("start", pin.start));
     lines.push(pad + "    (nm " + q(pin.name || " ") + ") (pos " + pos + ")");
     lines.push(pad + "    (type " + pin.type + ") (shape " + (pin.shape ?? 9) + ") (vis 1)");
-    if (pin.number) {
-      const at = pin.numAt || { x: (pin.hot.x + pin.start.x) / 2, y: (pin.hot.y + pin.start.y) / 2 };
-      const dt = vis?.hideNumbers ? 0 : 1;
-      lines.push(
-        pad +
-          "    (attrs (attr PinNumber " +
-          q(pin.number) +
-          " (dt " +
-          dt +
-          ") " +
-          pt("at", at) +
-          " (tj 2) (fid 2)))"
-      );
-    }
+    writePinAttrs(lines, pin, pad + "    ", !!vis?.hideNumbers);
     lines.push(pad + "  )");
   });
   writeGeoms(lines, geoms, pad + "  ");
@@ -132,23 +197,77 @@ function writeSymbolBody(
   lines.push(pad + ")");
 }
 
+function writeViewAttrs(lines: string[], pad: string, attrs: HqViewAttr[]) {
+  lines.push(pad + "(attrs");
+  attrs.forEach((a, i) => {
+    const dt = a.dt ?? (a.key === "Part Reference" || a.key === "Value" ? 1 : 0);
+    const at = a.at || { x: -4, y: 30 + i * 8 };
+    const fid = a.fid ?? 0;
+    const color = a.color ? " (c " + a.color + " 1)" : "";
+    lines.push(
+      pad +
+        "  (attr " +
+        q(a.key) +
+        " " +
+        q(a.value) +
+        " (id 0) " +
+        pt("at", at) +
+        " (tj 2) (dt " +
+        dt +
+        ") (fid " +
+        fid +
+        ")" +
+        color +
+        ")"
+    );
+  });
+  lines.push(pad + ")");
+}
+
 function writePackage(lines: string[], pkg: HqPackage) {
+  const cells =
+    pkg.cells && pkg.cells.length
+      ? pkg.cells
+      : [
+          {
+            name: pkg.name,
+            pins: pkg.pins,
+            geoms: pkg.geoms,
+            attrs: pkg.attrs,
+            bbox: pkg.bbox,
+          },
+        ];
   lines.push("    (package " + q(pkg.name));
   lines.push("      (lib " + q(pkg.lib || pkg.name) + ")");
-  lines.push("      (alpha 0) (homo 1)");
+  lines.push("      (alpha 0) (homo " + (pkg.homo ?? 1) + ")");
   lines.push("      (fp " + q(pkg.fp) + ") (pcblib \"\")");
   lines.push("      (refdes " + q(pkg.refdes || "U") + ")");
-  lines.push("      (cell " + q(pkg.name));
-  writeSymbolBody(lines, "nview", "", pkg.lib || pkg.name, pkg.pins, pkg.geoms, "        ", undefined, {
-    hideNames: pkg.hidePinNames,
-    hideNumbers: pkg.hidePinNumbers,
-  });
-  lines.push("        (phy");
-  for (const pin of pkg.pins) {
-    lines.push("          (pinnum " + q(pin.number || String(pin.pos)) + " " + pin.pos + ")");
+  for (const cell of cells) {
+    lines.push("      (cell " + q(cell.name));
+    writeSymbolBody(
+      lines,
+      "nview",
+      "",
+      pkg.lib || pkg.name,
+      cell.pins,
+      cell.geoms,
+      "        ",
+      (ls, pad) => {
+        if (cell.attrs && cell.attrs.length) writeViewAttrs(ls, pad, cell.attrs);
+      },
+      {
+        hideNames: pkg.hidePinNames,
+        hideNumbers: pkg.hidePinNumbers,
+      },
+      cell.bbox
+    );
+    lines.push("        (phy");
+    for (const pin of cell.pins) {
+      lines.push("          (pinnum " + q(pin.number || String(pin.pos)) + " " + pin.pos + ")");
+    }
+    lines.push("        )");
+    lines.push("      )");
   }
-  lines.push("        )");
-  lines.push("      )");
   lines.push("    )");
 }
 
@@ -161,6 +280,13 @@ export function hqPackageToCacheBlock(pkg: HqPackage): string {
 
 function writeSymbolDef(lines: string[], sym: HqSymbolDef) {
   writeSymbolBody(lines, sym.kind, sym.name, sym.lib, sym.pins, sym.geoms, "    ");
+}
+
+/** 将连接符号定义序列化为可嵌入 hqschlib / cache 的块。 */
+export function hqSymbolDefToBlock(sym: HqSymbolDef): string {
+  const lines: string[] = [];
+  writeSymbolDef(lines, sym);
+  return lines.join("\n");
 }
 
 function groupWires(wires: HqWire[]): HqWire[][] {

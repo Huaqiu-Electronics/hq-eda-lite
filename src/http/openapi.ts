@@ -93,6 +93,7 @@ function buildOpenApi(opts) {
         "Sch 放置/删除连接符号：`GET|POST /api/sch/symbol`（电源/地/离页符/端口；cache 或 `.HQSchLib`）；`DELETE /api/sch/symbol`（SSE）。`POST /api/sch/symbol/rotate` 按实例 id 旋转。`POST /api/sch/symbol/move` 按实例 id 移动。\n" +
         "Sch 新建/删除层次块：`GET|POST /api/sch/block`（drawn；`ref` + `cview`）；`DELETE /api/sch/block`（SSE）。`POST /api/sch/block/move` 移动左上角。\n" +
         "Sch 新建库/元件/符号：`POST /api/sch/lib`、`/api/sch/lib/part`、`/api/sch/lib/symbol`（对齐 yuanlitu onNewPart/onNewSymbol）。\n" +
+        "Sch KiCad 符号库：`POST /api/sch/lib/import/kicad`（`.kicad_sym` → `.HQSchLib`）。\n" +
         "Sch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\n" +
         "Sch 按页 PNG：`GET|POST /api/sch/png`（`page`/`pageIndex`/`pageName`；有 `out` 写盘，否则返回 image/png）。\n" +
         "Sch SSE：`GET /api/sch/events?session=`；写盘后广播 `scene.reload`，schview 自动刷新。\n" +
@@ -3917,6 +3918,54 @@ function buildOpenApi(opts) {
                     properties: {
                       ok: { type: "boolean" },
                       hqsch: { type: "string" },
+                      stats: { type: "object", additionalProperties: true },
+                    },
+                  },
+                },
+              },
+            },
+            "400": { description: "路径或解析失败" },
+          },
+        },
+      },
+      "/api/sch/lib/import/kicad": {
+        post: {
+          tags: ["sch"],
+          summary: "导入 KiCad 符号库 → HQSchLib",
+          description:
+            "解析 `.kicad_sym` 整库。普通符号写成一个 package，多 unit 放在同一 package 的 cell（`名称-1`、`名称-2`），unit 0 的图形和电源脚复制到每个 cell。power 符号写成 global。管脚号和 Value / Part Reference 按符号外框偏移，对齐 HQ 自己的库转换。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["kicad", "hqschlib"],
+                  properties: {
+                    kicad: {
+                      type: "string",
+                      description: "绝对路径 .kicad_sym（亦接受 kicad_sym / source）",
+                    },
+                    hqschlib: {
+                      type: "string",
+                      description: "输出绝对路径 .HQSchLib（亦接受 output / path）",
+                    },
+                    overwrite: { type: "boolean", default: true },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": {
+              description: "已写出 .HQSchLib",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean" },
+                      hqschlib: { type: "string" },
                       stats: { type: "object", additionalProperties: true },
                     },
                   },

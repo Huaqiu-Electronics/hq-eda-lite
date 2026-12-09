@@ -142,7 +142,7 @@ import {
   listSchWiresFromScene,
 } from "../sch/schQuery";
 import { exportHqpcbNetlist } from "../sch/exportHqpcbNetlist";
-import { convertKicadPcbToHqpcbx, convertKicadSchToHqsch } from "../kicad";
+import { convertKicadPcbToHqpcbx, convertKicadSchToHqsch, convertKicadSymToHqschLib } from "../kicad";
 import { convertAltiumPcbToHqpcbx } from "../altium";
 import { convertAllegroBrdToHqpcbx } from "../allegro";
 
@@ -547,6 +547,9 @@ class LiteServer {
     }
     if (p === "/api/sch/import/kicad") {
       return this.handleKicadSchImport(req, res);
+    }
+    if (p === "/api/sch/lib/import/kicad") {
+      return this.handleKicadSymImport(req, res);
     }
     if (p === "/api/sch/new" || p === "/api/sch/create") {
       return this.handleSchNew(req, res);
@@ -1196,6 +1199,52 @@ class LiteServer {
         overwrite: body.overwrite !== false,
       });
       writeJSON(res, { ok: true, hqsch: hqschAbs, stats }, 201);
+    } catch (e) {
+      writeJSON(
+        res,
+        { ok: false, error: String(e && e.message ? e.message : e) },
+        400,
+      );
+    }
+  }
+
+  /**
+   * POST /api/sch/lib/import/kicad — 读取 .kicad_sym，写出 .HQSchLib。
+   * body: { kicad|kicad_sym|source, hqschlib|output|path, overwrite? }
+   */
+  async handleKicadSymImport(req, res) {
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST only");
+      return;
+    }
+    let body;
+    try {
+      body = await readJSON(req);
+    } catch (_) {
+      res.writeHead(400, { "Content-Type": "text/plain" });
+      res.end("bad json");
+      return;
+    }
+    try {
+      const kicad = String(body.kicad || body.kicad_sym || body.source || "").trim();
+      const hqschlib = String(body.hqschlib || body.output || body.path || "").trim();
+      if (!kicad) throw new Error("missing kicad / kicad_sym path");
+      if (!hqschlib) throw new Error("missing hqschlib / output path");
+      const kicadAbs = path.resolve(kicad);
+      const libAbs = path.resolve(hqschlib);
+      if (path.extname(kicadAbs).toLowerCase() !== ".kicad_sym") {
+        throw new Error("kicad path must end with .kicad_sym");
+      }
+      if (path.extname(libAbs).toLowerCase() !== ".hqschlib") {
+        throw new Error("hqschlib path must end with .HQSchLib");
+      }
+      const stats = convertKicadSymToHqschLib({
+        kicadSym: kicadAbs,
+        hqschlib: libAbs,
+        overwrite: body.overwrite !== false,
+      });
+      writeJSON(res, { ok: true, hqschlib: libAbs, stats }, 201);
     } catch (e) {
       writeJSON(
         res,

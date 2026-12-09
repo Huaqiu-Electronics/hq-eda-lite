@@ -20,6 +20,8 @@ export type KiGeom =
   | { kind: "ellipse"; c: Pt; r: number; unit: number; style: number }
   | { kind: "text"; at: Pt; text: string; size: number; unit: number; style: number };
 
+export type KiProp = { name: string; value: string };
+
 export type KiSymbol = {
   libId: string;
   power: boolean;
@@ -30,6 +32,8 @@ export type KiSymbol = {
   hidePinNumbers: boolean;
   pins: KiPin[];
   geoms: KiGeom[];
+  /** 符号 property 全量（Reference / Value / Footprint / Datasheet …）。 */
+  props: KiProp[];
 };
 
 export type KiFieldAt = { x: number; y: number; ang: number; size: number };
@@ -198,25 +202,56 @@ export type HqGeom =
   | { kind: "rect"; a: Pt; b: Pt; filled: boolean }
   | { kind: "poly"; pts: Pt[]; filled: boolean }
   | { kind: "ellipse"; a: Pt; b: Pt }
-  | { kind: "text"; at: Pt; text: string; size: number };
+  | { kind: "text"; at: Pt; text: string; size: number; tj?: number };
+
+export type HqViewAttr = {
+  key: string;
+  value: string;
+  at?: Pt;
+  dt?: number;
+  fid?: number;
+  /** 已格式化的 r g b，不含 alpha。 */
+  color?: string;
+};
+
+export type HqLibPin = {
+  name: string;
+  number: string;
+  pos: number;
+  type: number;
+  hot: Pt;
+  start: Pt;
+  numAt: Pt;
+  numFid?: number;
+  shape?: number;
+  /** 隐藏的 PinName 锚点；有名字且要显示的管脚不写这条。 */
+  nameAt?: Pt;
+};
+
+export type HqLibCell = {
+  name: string;
+  pins: HqLibPin[];
+  geoms: HqGeom[];
+  attrs?: HqViewAttr[];
+  bbox?: { a: Pt; b: Pt };
+};
 
 export type HqPackage = {
   name: string;
   lib: string;
   refdes: string;
   fp: string;
-  pins: {
-    name: string;
-    number: string;
-    pos: number;
-    type: number;
-    hot: Pt;
-    start: Pt;
-    numAt: Pt;
-  }[];
+  pins: HqLibPin[];
   geoms: HqGeom[];
   hidePinNames: boolean;
   hidePinNumbers: boolean;
+  /** 写入 nview attrs；缺省或空数组时不输出，原理图导入保持原样。 */
+  attrs?: HqViewAttr[];
+  /** 多单元时为 0，与 HQ 的 homo 一致。 */
+  homo?: number;
+  /** 同一 package 内的多个 cell。缺省时用 pins/geoms 写一个 cell。 */
+  cells?: HqLibCell[];
+  bbox?: { a: Pt; b: Pt };
 };
 
 export type HqSymbolDef = {
