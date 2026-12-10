@@ -13,7 +13,7 @@ const ruleName = (name: unknown) => {
 /** 解析铜区所在层的 Copper 矩阵；显式铜区值优先，缺项继承基准值。 */
 export function spacingResolver(db: DatabaseSync, net: number, layer: number, override?: number,
   values?: Record<string, unknown>) {
-  if (override != null) return () => ({ ruleName: "explicit", clearanceDbu: override });
+  if (override != null) return () => ({ ruleName: "explicit", clearanceDbu: override, baseClearanceDbu: override });
   checkAllegroAreas(readCopperRuleRoot(db)?.source_allegro, layer);
   const extras = readAllegroGapExtras(values?.source_allegro_rules as Record<string, unknown> | undefined);
   const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row => row.name));
@@ -59,9 +59,10 @@ export function spacingResolver(db: DatabaseSync, net: number, layer: number, ov
     const name = zone[domain];
     const own = matrix.get(name)?.get(objectType) ?? baseline;
     const other = obstacleNet > 0 ? matrix.get(binding(obstacleNet)[domain])?.get(objectType) : undefined;
-    const clearanceDbu = Math.max(own, other ?? own) + (extras.get(objectType) ?? 0);
+    const baseClearanceDbu = Math.max(own, other ?? own);
+    const clearanceDbu = baseClearanceDbu + (extras.get(objectType) ?? 0);
     if (!Number.isSafeInteger(clearanceDbu) || clearanceDbu > 0x7fffffff)
       throw boardError(409, `${label} 的铜区间距无效`);
-    return { ruleName: name || "builtin_default", clearanceDbu };
+    return { ruleName: name || "builtin_default", clearanceDbu, baseClearanceDbu };
   };
 }

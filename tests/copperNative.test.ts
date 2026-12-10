@@ -224,18 +224,18 @@ test("Clipper2 WASM repour keeps thermal spokes, checks connections and leaves i
   const blocked = engine.run({
     ...plan, obstacles: [{ curves: rect(2510000, 1900000, 400000, 200000), clearance: 0 }],
   });
-  assert.deepEqual(blocked.report.thermal, [{ source: "71", count: 3, min: 4, max: 4, ok: false }]);
+  assert.deepEqual(blocked.report.thermal, [{ source: "71", count: 0, min: 4, max: 4, ok: false }]);
   const narrowed = engine.run({
     ...plan, minWidth: 0, obstacles: [{ curves: rect(2550000, 2030000, 50000, 70000), clearance: 0 }],
   });
-  assert.deepEqual(narrowed.report.thermal, [{ source: "71", count: 3, min: 4, max: 4, ok: false }]);
+  assert.deepEqual(narrowed.report.thermal, [{ source: "71", count: 0, min: 4, max: 4, ok: false }]);
   assert.equal(math.contains(narrowed.curves, { x: 2600000, y: 2000000 }), false);
 
-  // 隔离环外只剩不足 508 DBU 的既有铜，完整桥带仍不能计为接通。
+  // 连接不足撤回整组；过浅的既有铜不能作为接入窗。
   const shallowLanding = engine.run({
     ...plan, minWidth: 0, obstacles: [{ curves: rect(2700350, 1900000, 150000, 200000), clearance: 0 }],
   });
-  assert.deepEqual(shallowLanding.report.thermal, [{ source: "71", count: 3, min: 4, max: 4, ok: false }]);
+  assert.deepEqual(shallowLanding.report.thermal, [{ source: "71", count: 0, min: 4, max: 4, ok: false }]);
 
   const filtered = engine.run({
     ...plan, base: [...plan.base, ...rect(5000000, 0, 1000000, 1000000)],

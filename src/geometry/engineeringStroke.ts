@@ -1,12 +1,12 @@
 import { CurveMath } from "./curveMath";
 import type { CurveEdge, CurvePoint, CurveSet } from "./curveTypes";
-import { engineeringArcCount, engineeringRound } from "./engineeringPrecision";
+import { ENGINEERING_ERROR_DBU, engineeringArcCount, engineeringRound } from "./engineeringPrecision";
 
 /** V5 EngStroke 单段 Round 走线：先解析扩宽，再离散外/内边界与圆帽。 */
-export function engineeringStroke(edge: CurveEdge, width: number): CurveSet {
+export function engineeringStroke(edge: CurveEdge, width: number, error = ENGINEERING_ERROR_DBU): CurveSet {
   const math = new CurveMath(), parts: CurveSet = [];
   const trace = (center: CurvePoint, radius: number, angle: number, sweep: number, outside: boolean) => {
-    const count = engineeringArcCount(radius, sweep);
+    const count = engineeringArcCount(radius, sweep, error);
     const vertexRadius = outside ? radius / Math.cos(Math.abs(sweep) / (2 * count)) : radius;
     return Array.from({ length: count + 1 }, (_, i) => {
       const t = angle + sweep * i / count;

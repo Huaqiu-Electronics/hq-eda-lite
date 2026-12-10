@@ -12,6 +12,10 @@ export const CLIP_CLEAR_DBU = ENGINEERING_GUARD_DBU;
 
 /** 原版 Clipper2 WASM 的 PCB 平面适配器；内存仅限一次同步调用。 */
 export class ClipRegionBool {
+  constructor(readonly curveError = ENGINEERING_ERROR_DBU) {
+    if (!Number.isSafeInteger(curveError) || curveError < 1) throw new Error("geom.clip_error_budget");
+  }
+  get constructionGuard() { return 6 * this.curveError + 32; }
   // 所有 Clipper 输入输出均为原整数 DBU，发布时不再缩放或二次量化。
   private readonly scale = CLIP_SCALE;
   private readonly math = new CurveMath();
@@ -23,7 +27,7 @@ export class ClipRegionBool {
   /** 中心线圆头描边；输入和半径均使用 DBU。 */
   stroke(edge: CurveEdge, radius: number): CurveSet {
     if (!Number.isFinite(radius) || radius <= 0) throw new Error("geom.clip_radius");
-    return this.run("union", engineeringStroke(edge, radius));
+    return this.run("union", engineeringStroke(edge, radius, this.curveError));
   }
 
   /** 合并材料后偏移，正值外扩、负值内缩。 */
@@ -47,7 +51,7 @@ export class ClipRegionBool {
     let output: Paths64 | undefined;
     try {
       output = m.InflatePaths64(input, delta * this.scale, m.JoinType.Round,
-        closed ? m.EndType.Polygon : m.EndType.Round, 2, CLIP_CHORD_DBU * this.scale / 2);
+        closed ? m.EndType.Polygon : m.EndType.Round, 2, this.curveError * this.scale / 2);
       return this.boolean("union", output);
     } finally { output?.delete(); input.delete(); }
   }
@@ -89,7 +93,7 @@ export class ClipRegionBool {
 
   private sample(edge: CurveEdge) {
     if (!edge.center) return [edge.a];
-    const sweep = this.math.sweep(edge), count = engineeringArcCount(edge.radius, sweep);
+    const sweep = this.math.sweep(edge), count = engineeringArcCount(edge.radius, sweep, this.curveError);
     const start = Math.atan2(edge.a.y - edge.center.y, edge.a.x - edge.center.x);
     // EngSample 保留原起点及终点，圆上采样点按中心相对分量取整。
     return [edge.a, ...Array.from({ length: count + 1 }, (_, i) => {

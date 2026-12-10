@@ -4,7 +4,7 @@ import { conductorLayers, copperSpan, normalizeCopperLayerId } from "../../board
 import { isUnplacedOwned, viaDrillDiameters, viaPadDiametersByLayer } from "../../board/objectViews";
 import { pinGeometry } from "../../board/pinGeometry";
 import { parseNetIdFromJson } from "../../board/trackGeometry";
-import { LayerType, mapKicadLayer } from "../../kicad/layers";
+import { readBoardAreas } from "./areaInput";
 import { DesignRuleObjectType } from "../DesignRuleService";
 import { spacingResolver } from "./gapRules";
 import { readViaThermalOverrides, resolveThermalOverride, type ThermalKind, type ThermalRule } from "./thermalRules";
@@ -69,52 +69,6 @@ function ruleNet(value: unknown): number {
   return Math.max(0, id);
 }
 
-function readBoardAreas(db: DatabaseSync, layer: number, copperLayers: string[]) {
-  const areas = db.prepare(`
-    SELECT CAST(id AS TEXT) AS id, layer_id, usage_raw, raw_geom_json FROM area_figure
-    WHERE layer_id = ? OR layer_id BETWEEN ? AND ? ORDER BY id
-  `).all(LayerType.Outline, LayerType.Keepout1, LayerType.Keepout1 + 999);
-  const contours = db.prepare(`
-    SELECT CAST(id AS TEXT) AS id, contour_type FROM area_figure_contour
-    WHERE area_figure_id = ? ORDER BY seq_no, id
-  `);
-  const segments = db.prepare(`
-    SELECT segment_type, x1, y1, x2, y2, cx, cy, radius, clockwise
-    FROM area_figure_segment WHERE contour_id = ? ORDER BY seq_no, id
-  `);
-  const read = (id: string) => {
-    const rings = contours.all(id).map(contour => ({
-      role: Number(contour.contour_type), segments: segments.all(String(contour.id)),
-    }));
-    if (!rings.some(ring => ring.role === 1) ||
-        rings.some(ring => !ring.segments.length || (ring.role !== 1 && ring.role !== 2)))
-      throw boardError(409, `铺铜区域 ${id} 缺少完整轮廓`);
-    return { id, rings };
-  };
-  const boardOutlines = [];
-  const keepouts = [];
-  for (const area of areas) {
-    const id = String(area.id);
-    if (Number(area.layer_id) === LayerType.Outline) {
-      boardOutlines.push(read(id));
-      continue;
-    }
-    const layers = String(area.usage_raw ?? "").split(",").map(value => value.trim()).filter(Boolean);
-    if (layers.length && !layers.some(name => name.toLowerCase() === "*.cu" ||
-        mapKicadLayer(name, copperLayers.length) === layer)) continue;
-    let rules: unknown;
-    try {
-      rules = JSON.parse(String(area.raw_geom_json || "{}"))?.keepoutRules;
-    } catch {
-      throw boardError(409, `禁铺区 ${id} 的用途规则无效`);
-    }
-    // KiCad 区域可以只禁止走线、过孔等对象，按 copperpour 子规则判断。
-    if (typeof rules === "string" && rules !== "" &&
-        !/(?:^|;)copperpour=not_allowed(?:;|$)/i.test(rules)) continue;
-    keepouts.push(read(id));
-  }
-  return { boardOutlines, keepouts };
-}
 
 /**
  * 从当前 SQLite 连接读取单铜区与走线间距。保留 BASE 的原始整数线段和紧凑环，
@@ -144,11 +98,11 @@ export function prepareCopperTrackInput(db: DatabaseSync, pourId: string, option
     WHERE COALESCE(NULLIF(s.layer_id, -1), NULLIF(p.layer_id, -1)) = ?
     ORDER BY s.id
   `).all(layer) as TrackRow[];
-  const trackAnchors: (Omit<TrackRow, "net_id" | "raw_geom_json"> & { clearanceDbu: number })[] = [];
+  const trackAnchors: (Omit<TrackRow, "net_id" | "raw_geom_json"> & { clearanceDbu: number; baseClearanceDbu: number })[] = [];
   const trackObstacles = tracks.flatMap(({ net_id, raw_geom_json, ...track }) => {
     const obstacleNet = ruleNet(ruleNet(net_id ?? 0) || parseNetIdFromJson(String(raw_geom_json ?? "")));
     if (net > 0 && net === obstacleNet) {
-      if (Number(track.width_dbu) > 0) trackAnchors.push({ ...track, clearanceDbu: 0 });
+      if (Number(track.width_dbu) > 0) trackAnchors.push({ ...track, ...spacing!(DesignRuleObjectType.eTrack, obstacleNet, `走线 ${track.id}`) });
       return [];
     }
     if (Number(track.width_dbu) <= 0) throw boardError(409, `走线 ${track.id} 缺少有效线宽`);
@@ -214,10 +168,10 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
   const copperLayers = cache.layers();
   const areas = readBoardAreas(db, input.layer, copperLayers);
   const pins = cache.pins();
-  const padAnchors: { id: string; pad: ReturnType<typeof pins.projectPin>["pads"][number] }[] = [];
-  const viaAnchors: { x: number; y: number; diameterDbu: number }[] = [];
+  const padAnchors: { id: string; netId: number; kind: ThermalKind; thermal: ThermalRule; clearanceDbu: number; baseClearanceDbu: number; pad: ReturnType<typeof pins.projectPin>["pads"][number] }[] = [];
+  const viaAnchors: { id: string; netId: number; thermal: ThermalRule; clearanceDbu: number; baseClearanceDbu: number; x: number; y: number; diameterDbu: number }[] = [];
   if (options.avoid === false)
-    return { ...input, ...areas, keepouts: [], padObstacles: [], viaObstacles: [], padAnchors, viaAnchors };
+    return { ...input, ...areas, padObstacles: [], viaObstacles: [], padAnchors, viaAnchors };
   const spacing = spacingResolver(db, input.netId, input.layer, options.clearance, options.values);
   const foreign = (net: number) => input.netId <= 0 || input.netId !== net;
   const fallback: ThermalRule = {
@@ -231,19 +185,20 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
     const projected = pins.projectPin(pin);
     const pads = projected.pads.filter(pad => normalizeCopperLayerId(pad.layer) === layer);
     if (!pads.length) return [];
-    const kind = pin.layer_from_id === pin.layer_to_id ? "smd" : "through";
+    const kind: ThermalKind = pin.layer_from_id === pin.layer_to_id ? "smd" : "through";
     const thermal = foreign(netId) ? undefined : resolveThermalOverride(
       pinDefs.get(pin.symbol_pin_def_id)?.raw_pin_obj, options.thermal?.[kind] ?? fallback, kind, true);
-    if (thermal?.pattern === "full") {
-      padAnchors.push(...pads.map(pad => ({ id: pin.id, pad })));
-      return [];
-    }
     const type = +pin.is_test_point ? DesignRuleObjectType.eTestPin :
       pin.layer_from_id === pin.layer_to_id ? DesignRuleObjectType.eSmdPin : DesignRuleObjectType.eThroughPin;
-    const rule = thermal?.pattern !== "none" && thermal?.gap != null ? { clearanceDbu: thermal.gap, ruleName: "thermal" }
+    if (thermal?.pattern === "full") {
+      const { clearanceDbu, baseClearanceDbu } = spacing(type, netId, `焊盘 ${pin.id}`);
+      padAnchors.push(...pads.map(pad => ({ id: pin.id, netId, kind, thermal, clearanceDbu, baseClearanceDbu, pad })));
+      return [];
+    }
+    const rule = thermal?.pattern !== "none" && thermal?.gap != null ? { clearanceDbu: thermal.gap, baseClearanceDbu: thermal.gap, ruleName: "thermal" }
       : spacing(type, netId, `焊盘 ${pin.id}`);
     return pads.map(pad => ({
-      id: pin.id, netId, pad, holeDbu: projected.hole,
+      id: pin.id, netId, kind, pad, holeDbu: projected.hole,
       holeX: projected.holeX, holeY: projected.holeY, thermal, ...rule,
     }));
   });
@@ -255,15 +210,17 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
     const thermal = foreign(netId) ? undefined : resolveThermalOverride(
       viaRules.get(via.id), options.thermal?.via ?? fallback, "via");
     const diameterDbu = viaDiameters.get(via.padstackdef_id)?.get(layer);
-    if (thermal?.pattern === "full") {
-      if (diameterDbu) viaAnchors.push({ x: Number(via.x_mm), y: Number(via.y_mm), diameterDbu });
-      return [];
-    }
     if (!diameterDbu) throw boardError(409, `过孔 ${via.id} 缺少目标层焊盘尺寸`);
     const type = +via.is_blind_buried ? DesignRuleObjectType.eBBVia :
       +via.is_test_point ? DesignRuleObjectType.eTestVia :
         +via.ismicro ? DesignRuleObjectType.eMicroVia : DesignRuleObjectType.eThroughVia;
-    const rule = thermal?.pattern !== "none" && thermal?.gap != null ? { clearanceDbu: thermal.gap, ruleName: "thermal" }
+    if (thermal?.pattern === "full") {
+      viaAnchors.push({ id: via.id, netId, thermal,
+        ...spacing(type, netId, `过孔 ${via.id}`),
+        x: Number(via.x_mm), y: Number(via.y_mm), diameterDbu });
+      return [];
+    }
+    const rule = thermal?.pattern !== "none" && thermal?.gap != null ? { clearanceDbu: thermal.gap, baseClearanceDbu: thermal.gap, ruleName: "thermal" }
       : spacing(type, netId, `过孔 ${via.id}`);
     return [{
       id: via.id, netId, x: Number(via.x_mm), y: Number(via.y_mm), diameterDbu,

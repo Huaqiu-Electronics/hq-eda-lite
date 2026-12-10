@@ -38,7 +38,7 @@ POST /api/pcb/copper/repour?session=<sessionId>
 
 ```powershell
 npm run build
-node --import tsx --test tests/clipperWasm.test.ts tests/copperTraceArc.test.ts tests/copperNative.test.ts tests/copperMigration.test.ts tests/copperSolid.test.ts tests/copperParallel.test.ts
+node --import tsx --test tests/clipperWasm.test.ts tests/copperTraceArc.test.ts tests/copperNative.test.ts tests/copperMigration.test.ts tests/copperSolid.test.ts tests/copperParallel.test.ts tests/copperFullContact.test.ts tests/copperThermalFlow.test.ts
 ```
 
 基础探针包括旧 JS 移植版失败的矩形外扩、孔内岛与大坐标重复释放；既有用例覆盖热焊盘、最小铜宽、间距、事务回滚、撤销、保存重开和串并行一致性。新增整数原值发布、共端点、重叠/交叉拒绝及圆弧中点读取回归。
@@ -46,7 +46,7 @@ node --import tsx --test tests/clipperWasm.test.ts tests/copperTraceArc.test.ts 
 ## 对齐范围
 
 当前迁移覆盖整数计算/发布、ArcApprox预算、单段Round走线构造、岛孔正偏移、普通铜构造余量及最小铜宽来源重建。它不等于完整移植V5的PilotCore。
-Lite的热焊盘方向选择/连接证明仍是现有实现，尚未迁入V5的PilotContact Full级联、PilotHeat自适应细化、区分普通占位BASE与热桥真实高区ACTUAL的完整流程。
+Lite已接入Full级联、热隔离先于开运算、热桥ACTUAL阻挡、整数整带证明和最终孤岛连接根；尚无完整V5逐顶点差分证明。精度不足时整区从原计划切到100DBU重算，尚未移植V5的确定阻塞证书和局部精度来源表达式优化。
 Lite仍明确拒绝网格填充、BASE预平滑和sharp_radius，不能将这些配方静默改为实心或忽略。
 多段路径按来源拼接、Butt端帽和过孔覆盖的细节也未声明与V5逐顶点相同；当前只支持现有Lite的单段Round走线合同。
 因此现阶段的验收是整数工程合同及Lite已支持规则的回归，尚无V5同源输入输出的完整差分证明。
@@ -56,3 +56,68 @@ Lite仍明确拒绝网格填充、BASE预平滑和sharp_radius，不能将这些
 本轮工程迁移专项42项通过。IIsiA7_Mini原始文件按Lite正式SqliteBoard草稿入口进行内存重铺，20个动态铜区全部计算、发布、导出及重开成功，ACTUAL逐顶点一致；未清理原输入、未修改磁盘原文件。原始文件缓存中存在重复ACTUAL，直接按数据字典导入仍可能失败；这次验证的是Lite草稿重铺后导出的新结果可以按正式数据字典重开，并未实现通用旧文件修复。
 
 真实文件 `E:/complex_hierarchy.hqpcbx` 的内存计算完成 166 个动态铜区，用时约 37 秒。另以独立 dist 运行 HTTP 重铺，返回 200、completed=166，用时约 54 秒，并确认原文件 SHA-256 未变化。最终铺铜专项 40/40 通过。上述检查未保存原文件；不代表人工 DRC 或视觉验收完成。
+
+
+### 规则输入快照
+
+正式 CopperPlan 保留 `ruleSnapshot` 和 `contacts`，对象携带 ID、网络、层、类型、
+本体、中心、有效间距以及 Full/None/热连接参数。`source` 保留原始投影字段及其原单位，
+统一计算使用 body/center/clearance（DBU）。对象快照随整个计划进入 worker，不能包含数据库句柄。
+`higherCopper` 将高优先级 BASE 和已完成 ACTUAL 分开传递；空 ACTUAL 是合法结果，不能回退为 BASE。
+普通铜使用 BASE 避让；Full 接触资格接入下述迭代；热桥安全域独立使用 ACTUAL 及基础电气间距。
+
+
+### Full 接触资格
+
+`FullContact` 对齐当前 V5 `PilotContact` 的基本分类：焊盘/过孔原点落在普通铜内部或闭界即合格；
+原点位于 BASE 内且电气包络完全分离时不增加障碍；局部搭接转为避让。
+圆盘包络使用 BigInt 点段距离，普通铜原点使用整数绕数；同网走线使用完整物理铜形的正面积交集。
+基础电气间距与造型附加值分开传递，失连走线按 V5 双次消费造型附加值。
+拒绝来源只增加，每轮从原域和累计原始障碍重新计算最小铜宽，不腐蚀上轮结果；资格视图排除完整热隔离区，
+不允许后生成热桥反向证明 Full。报告包含 full_contact_rounds/rejected/scanned。
+
+本阶段未移植 V5 PilotField 的局部来源表达式优化；Lite 当前整区重新计算。
+热隔离、热桥及高区 ACTUAL 的当前对齐范围见下节；整板 V5 差分仍待验收。
+
+
+### 热焊盘分阶段计算
+
+- 正面积本体/原BASE交集固定相关来源；完整本体及间隙一起成为热隔离孔，不把本体写进ACTUAL。
+- `ThermalShape` 从原形状参数分别构造名义隔离和 `guard + minWidth/2` 制造孔；制造孔在普通铜开运算前扣除。
+- 普通铜和Full资格稳定后才生成最终热桥。高区BASE继续保留普通铜占位，高区ACTUAL独立约束热桥物理安全域，空ACTUAL不会回退到BASE。
+- 相关热外形可以提供BASE外的有限热许可域，但仍裁到实际板域；热桥不能以新增自身证明既有铜接入。
+- Round脚印固定；整数最近点判定名义端点悬垂。原圆帽内的轴向/横向事件只提出接入窗，最终整带、窗口、连续连接矩形分别由BigInt `EngineeringCover` 证明。
+- 与V5的EngCover一致：材料边界不得进入凸直带开放内部，且分数质心处于铜侧。不再以面积小于1DBU²或布尔空差集放行缺口。
+- 规定宽度及4DBU候选共用原脚印；固定宽圆盘45度路径按原最小铜宽增加对角线轴长。
+- 数量不足撤回整组；合并后只重证/撤回真实桥贡献，保留原普通铜及其他合格桥。最终热桥环外部分作为孤岛连接根，只过滤一次孤岛，不在过滤后重新关闭热桥。
+- 粗预算1000DBU无法满足连接下限时，从不可变原计划整区按100DBU重算；guard、离散、描边和桥构造预算一起变化。它是保守细化调度，未实现V5的确定阻塞证书/局部来源编译优化。
+
+主要实现：`thermalGeometry.ts` 调度及贡献账本、`thermalShape.ts` 参数化几何、`thermalProof.ts` 端点与接入证明、
+`engineeringCover.ts` 整带精确覆盖、`engineeringMaterial.ts` 共用整数材料查询；原始整数发布合同保持不变。
+
+本轮热流程专项12项通过，覆盖窄铜帽、高区BASE/ACTUAL分工、整组撤桥、零间隙、斜向圆盘、物理板域、精度重算、
+孤岛连接根，以及正式草稿导出/重开和工作线程结果一致。IIsiA7_Mini真实板20区内存重铺、发布、导出和重开通过；
+该板当前热目标为空，不能代替热焊盘真实整板或V5同源对照验收。未保存磁盘原板。
+
+剩余边界：原生曲线/焊盘采样相位、
+V5阻塞证书与局部细化优化尚未逐项证明一致。不能据本节宣称完整迁移或所有整板结果等同V5。
+
+
+## 路由用途与电气间距补齐
+
+- 按现有 KiCad 转换合同读取 `area_figure.raw_geom_json.keepoutRules`，保留层作用域和孔。
+  `copperpour=not_allowed` 只裁普通铜，`tracks=not_allowed` 只限制热桥；两项同时禁止时分别生效。
+  无用途记录的旧禁布区保守禁止两者；`avoid=false` 只跳过导体避让，不能取消硬禁布。
+- 路由许可域独立于 BASE/普通铜。完整 Round 足迹逐个非退化三角扇经精确覆盖证明；仅检查桥矩形或裁掉违规圆帽不能放行。
+  计算计划支持 routeIn 的并集及孔，按 guard 内缩后减去外扩 routeOut；未声明 routeIn 使用 Lite 的完整有效整数 DBU 坐标域。
+  正式读取 `.hqpcbx` 的 `area_figure.layer_id=4000` Route Keepin，保留轮廓及孔，传到 `plan.limits.routeIn`。
+  专用区域跨导体层生效，板坐标不叠加 origin/rotation；4001 Footprint Keepin 不进入路由规则。
+  文件没有该记录表示没有声明路由允许区；KiCad 转换不会凭空新增 KEEPIN。
+- 导体完整避让量与基础电气间距独立传到计算计划。普通铜继续使用完整避让量；热桥安全域和最终物理验收使用基础间距。
+  走线、焊盘、过孔、固定铜和高优先级 ACTUAL 分别保留基础值；孔等硬障碍不扣除导体附加量。
+  显式 clearance/热间隙不再减去未曾加入的 oversize；旧纯值计划缺少基础值时回退完整间距，非法范围拒绝计算。
+
+本次验证覆盖用途分离、路由圆帽、KEEPIN 并集与孔、内缩为空、基础电气间距与造型附加量分工。
+仍需 V5 同源整板差分验收，不等同于完整 DRC 通过。
+
+KEEPIN 文件链已验证：正式草稿读取→计划→串行/工作线程→导出重开；移动允许区后热桥归零且普通铜保留，缺轮廓报错。

@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { CopperFillSvc } from "../src/service/copper/fillService";
+import type { CopperPlan } from "../src/board/copper/nativeRun";
 import { CopperBatch } from "../src/service/copper/batch";
 import { CopperSource } from "../src/service/copper/source";
 import { CopperRingCodec } from "../src/board/copper/ringCodec";
@@ -188,5 +190,29 @@ test("corrupt and duplicate compact material cannot overwrite existing ACTUAL", 
     const corrupt = snapshot(db);
     assert.throws(() => new CopperBatch().run(db, ["21"]), /ring_payload/);
     assert.deepEqual(snapshot(db), corrupt);
+  } finally { db.close(); }
+});
+
+
+test("plan passes distinct higher BASE and empty ACTUAL to the calculation boundary", () => {
+  const db = database();
+  try {
+    zone(db, 21, box(), { priority: 10 }, 2);
+    zone(db, 22, box(), { priority: 0 }, 1);
+    const service = new CopperFillSvc();
+    const prepared = service.prepare(db, "22");
+    let captured: CopperPlan | undefined;
+    // 截获正式计算边界，确认空 ACTUAL 不会被 BASE 替代。
+    (service as any).geometry.run = (plan: CopperPlan) => {
+      captured = structuredClone(plan);
+      return { curves: [], report: { ok: true } };
+    };
+    assert.throws(() => service.fill(prepared), /missing_higher_actual/);
+    service.fill(prepared, new Map([["21", []]]));
+    assert.equal(captured!.higherCopper![0].id, "21");
+    assert.deepEqual(captured!.higherCopper![0].actual, []);
+    assert.ok(captured!.higherCopper![0].base.length);
+    assert.deepEqual(captured!.ruleSnapshot!.priority, 0);
+    assert.deepEqual(captured!.obstacles.at(-1)!.curves, captured!.higherCopper![0].base);
   } finally { db.close(); }
 });
