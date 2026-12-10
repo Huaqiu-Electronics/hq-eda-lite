@@ -1,6 +1,6 @@
 import { CurveMath } from "../../geometry/curveMath";
 import type { CurvePoint, CurveRing, CurveSet } from "../../geometry/curveTypes";
-import { TurfRegionBool } from "../../geometry/turfRegionBool";
+import { ClipRegionBool } from "../../geometry/clipRegionBool";
 
 export type PadShapeInput = {
   x: number; y: number; w: number; h: number; angle: number; shape: string; radius?: number;
@@ -9,7 +9,7 @@ export type PadShapeInput = {
 
 /** 目标层焊盘的解析铜形。长度 DBU、角度顺时针度数，输入输出均为独立值。 */
 export class CopperPadShape {
-  constructor(private readonly planar = new TurfRegionBool()) {}
+  constructor(private readonly planar = new ClipRegionBool()) {}
 
   build(pad: PadShapeInput, id = ""): CurveSet {
     const m = new CurveMath(), shape = pad.shape;

@@ -1,7 +1,7 @@
 import { CurveMath } from "../../geometry/curveMath";
 import { BoxIndex } from "../../geometry/boxIndex";
 import { COPPER_TOL, type CurvePoint, type CurveSet } from "../../geometry/curveTypes";
-import { TURF_CHORD_DBU, TURF_CLEARANCE_DBU, TurfRegionBool } from "../../geometry/turfRegionBool";
+import { CLIP_CHORD_DBU, CLIP_CLEAR_DBU, ClipRegionBool } from "../../geometry/clipRegionBool";
 
 export type CopperThermal = {
   id: string; body: CurveSet; center: CurvePoint; gap: number; width: number;
@@ -14,21 +14,21 @@ type ThermalCut = { pad: CopperThermal; grown: CurveSet; outside: CurveSet; spok
 type ThermalEnvelope = { pad: CopperThermal; grown: CurveSet };
 
 // 和 V5 的构造预算一致，接入窗必须覆盖一段正长度的既有普通铜。
-const landingDepth = 2 * TURF_CHORD_DBU + 8;
+const landingDepth = 2 * CLIP_CHORD_DBU + 8;
 
 /** 用平面 DBU 轮廓计算热隔离区，并检查实际铜面中的辐条连接。 */
 export class ThermalGeometry {
   private readonly math = new CurveMath();
   private readonly indexes = new WeakMap<CurveSet, { regions: BoxIndex; holes: BoxIndex[] }>();
 
-  constructor(private readonly turf: TurfRegionBool) {}
+  constructor(private readonly turf: ClipRegionBool) {}
 
   cuts(pads: CopperThermal[], free: CurveSet, minWidth: number) {
     if (!pads.length) return [];
     this.turf.prepare(free);
     const envelopes = pads.flatMap(pad => {
       if (!pad.gap) return [];
-      const grown = this.turf.offset(pad.body, pad.gap + TURF_CLEARANCE_DBU);
+      const grown = this.turf.offset(pad.body, pad.gap + CLIP_CLEAR_DBU);
       return this.turf.run("intersection", grown, this.local(free, grown)).length ? [{ pad, grown }] : [];
     });
     if (!envelopes.length) return [];

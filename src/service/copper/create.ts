@@ -3,7 +3,8 @@ import { boardError, dbu } from "../../board/boardEdit";
 import type { CopperPoint } from "../../board/copper/storedGeometry";
 import { outlineBounds, outlineIssue } from "../../geometry/integerOutline";
 import { TableId } from "../../kicad/write/ids";
-import { idAllocator, repourSolidCopper, writeCopperGeometry } from "./repour";
+import { idAllocator, writeCopperGeometry } from "./repour";
+import { CopperBatch } from "./batch";
 
 function readOutline(value: unknown): CopperPoint[] {
   if (!Array.isArray(value) || value.length < 3 || value.length > 256)
@@ -48,8 +49,6 @@ export function createSolidCopper(db: DatabaseSync, body: unknown) {
     throw boardError(400, "请选择工程中的网络");
   if (!Number.isFinite(minWidthMm) || minWidthMm < 0 || minWidthMm > 2147)
     throw boardError(400, "最小铜宽无效");
-  if (db.prepare("SELECT 1 FROM copper_pour WHERE layer_id=? LIMIT 1").get(layer))
-    throw boardError(409, "当前仅支持同层单铜区");
 
   const id = idAllocator(db, "copper_pour", TableId.CopperPour)();
   const root = idAllocator(db, "object_node", TableId.ObjectNode)();
@@ -62,5 +61,9 @@ export function createSolidCopper(db: DatabaseSync, body: unknown) {
   `).run(id, layer, netId, maxX - minX, maxY - minY, rules, minX, minY, maxX, maxY);
   db.prepare("INSERT INTO object_node(id,object_id,parent_node_id) VALUES(?,?,0)").run(root, id);
   writeCopperGeometry(db, String(id), String(root), "BASE", 1, 0, 0, [{ outer: outline, holes: [] }]);
-  return repourSolidCopper(db, String(id));
+  // 新区可能先于既有无网络铜区铺铜；整层按依赖重算，保留各区自己的规则和铜宽。
+  // 调用方草稿事务同时覆盖 BASE 创建和整层发布，失败不会留下半成品。
+  const batch = new CopperBatch();
+  const targets = batch.list(db).filter(zone => Number(zone.layer) === layer).map(zone => zone.id);
+  return batch.run(db, targets).find(result => result.pourId === String(id))!;
 }
