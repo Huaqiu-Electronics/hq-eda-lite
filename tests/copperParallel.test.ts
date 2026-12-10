@@ -1,3 +1,6 @@
+import { before } from "node:test";
+import { ClipperRuntime } from "../src/geometry/clipperRuntime";
+before(() => ClipperRuntime.load());
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { openHqpcbxFile } from "../orm/openHqpcbxProject";

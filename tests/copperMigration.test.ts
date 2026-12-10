@@ -1,3 +1,6 @@
+import { before } from "node:test";
+import { ClipperRuntime } from "../src/geometry/clipperRuntime";
+before(() => ClipperRuntime.load());
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -57,7 +60,7 @@ test("repour reads island policies and publishes empty ACTUAL only for eligible 
   } finally { db.close(); }
 });
 
-test("Turf repour stores circular outlines and curved track clearance as compact line rings", () => {
+test("Clipper2 WASM repour stores circular outlines and curved track clearance as compact line rings", () => {
   const db = database();
   try {
     zone(db, 21, math.circle({ x: 5000000, y: 5000000 }, 4000000));
@@ -76,7 +79,7 @@ test("Turf repour stores circular outlines and curved track clearance as compact
     assert.equal(db.prepare(`SELECT count(*) AS n FROM copper_pour_segment s JOIN copper_pour_contour c ON c.id=s.contour_id
       JOIN copper_pour_region r ON r.id=c.region_id JOIN copper_pour_geometry g ON g.id=r.geometry_id WHERE g.geom_role='ACTUAL'`).get()?.n, 0);
     assert.equal(db.prepare("SELECT count(*) AS n FROM object_node WHERE object_id IN (SELECT id FROM copper_pour_segment)").get()?.n, 0);
-    assert.equal(result.report.offset_mode, "typescript_turf");
+    assert.equal(result.report.offset_mode, "typescript_clipper2_wasm");
     db.exec("DELETE FROM trace_segment");
     // 第二层纯线 BASE 不受第一层影响，ACTUAL 应直接写 PCBRING1。
     zone(db, 23, box(), {}, 1, 1);

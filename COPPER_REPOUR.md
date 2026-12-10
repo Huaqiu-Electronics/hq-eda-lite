@@ -1,5 +1,7 @@
 # V5 repour 的 TypeScript 迁移
 
+> 当前生产几何后端已切换 Clipper2 WASM，初始化、误差预算及最新验证见 [COPPER_WASM.md](COPPER_WASM.md)。本文后续保留早期迁移设计记录。
+
 本次实现把 lite 的重铺、预览及旧点列兼容 API 接到同一条 TypeScript 线弧计算链。
 它是 V5 原生实心铺铜流程的一阶段迁移，尚未完成全部来源、规则和退化拓扑的等价验收。
 

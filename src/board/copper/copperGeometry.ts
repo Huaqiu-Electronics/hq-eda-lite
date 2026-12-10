@@ -1,14 +1,14 @@
 import { CurveMath } from "../../geometry/curveMath";
 import type { CurveSet } from "../../geometry/curveTypes";
-import { TURF_CHORD_DBU, TurfRegionBool } from "../../geometry/turfRegionBool";
+import { CLIP_CHORD_DBU, ClipRegionBool } from "../../geometry/clipRegionBool";
 import { CopperCurveCodec } from "./curveCodec";
 import { CopperNativeRun, type CopperObstacle, type CopperPlan } from "./nativeRun";
 import { CopperPadShape, type PadShapeInput } from "./padShape";
 
-/** 使用 PCB 平面 DBU 装配铜区计算输入，并执行 Turf/JSTS 铺铜。 */
+/** 使用 PCB 平面 DBU 装配铜区计算输入，并执行 Clipper2 WASM 铺铜。 */
 export class CopperGeometry {
   private readonly math = new CurveMath();
-  private readonly planar = new TurfRegionBool();
+  private readonly planar = new ClipRegionBool();
   private readonly codec = new CopperCurveCodec();
   private readonly padShape = new CopperPadShape(this.planar);
   private readonly runner = new CopperNativeRun(this.planar);
@@ -38,7 +38,7 @@ export class CopperGeometry {
   }
 
   displayIslands(curves: CurveSet) {
-    const points = (ring: CurveSet[number]["outer"]) => this.math.sample(ring, TURF_CHORD_DBU)
+    const points = (ring: CurveSet[number]["outer"]) => this.math.sample(ring, CLIP_CHORD_DBU)
       .map(p => ({ X: Math.round(p.x), Y: Math.round(p.y) }));
     return curves.map(({ outer, holes }) => ({ outer: points(outer), holes: holes.map(points) }));
   }

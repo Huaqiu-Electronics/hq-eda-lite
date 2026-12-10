@@ -17,11 +17,12 @@ export async function computeCopperLayers(sources: CopperPrepared[], existing: M
   let next = 0;
   const code = `const {parentPort,workerData}=require('node:worker_threads');
     if (workerData.module.endsWith('.ts')) require('tsx/cjs');
-    try { const {computeCopperLayer}=require(workerData.module);
+    (async () => { try { const {computeCopperLayer}=require(workerData.module);
+      await require(workerData.runtime).ClipperRuntime.load();
       parentPort.postMessage({ok:true,result:computeCopperLayer(workerData.sources,workerData.existing)});
-    } catch(error) { parentPort.postMessage({ok:false,message:String(error && error.message || error),status:error && error.status}); }`;
+    } catch(error) { parentPort.postMessage({ok:false,message:String(error && error.message || error),status:error && error.status}); } })();`;
   const run = (layer: CopperPrepared[]) => new Promise<LayerOutput>((resolve, reject) => {
-    const worker = new Worker(code, { eval: true, workerData: { module: require.resolve("./layerCompute"), sources: layer, existing } });
+    const worker = new Worker(code, { eval: true, workerData: { module: require.resolve("./layerCompute"), runtime: require.resolve("../../geometry/clipperRuntime"), sources: layer, existing } });
     workers.add(worker);
     let message: { ok: boolean; result?: LayerOutput; message?: string; status?: number } | undefined;
     worker.once("message", value => { message = value; });
