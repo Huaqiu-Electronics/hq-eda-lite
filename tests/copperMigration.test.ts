@@ -11,6 +11,7 @@ import { CopperRingCodec } from "../src/board/copper/ringCodec";
 import { CurveMath } from "../src/geometry/curveMath";
 import type { CurveRing } from "../src/geometry/curveTypes";
 import { ObjectService } from "../src/service/ObjectService";
+import { createSolidCopper, copperCreateOptions } from "../src/service/copper/create";
 
 const math = new CurveMath();
 const box = (x = 0, y = 0, w = 10000000, h = 10000000) =>
@@ -45,6 +46,39 @@ function snapshot(db: DatabaseSync) {
       return stmt.all();
     });
 }
+
+test("create supports occupied layers and refreshes lower zones without changing peer widths", () => {
+  const db = database();
+  try {
+    db.exec("INSERT INTO layer(id,layer_id,is_conductor) VALUES(1,0,1); INSERT INTO constraint_net(id,netname) VALUES(1,'GND'),(2,'VCC')");
+    zone(db, 21, box(), { min_width: 100000 }, 0);
+    zone(db, 22, box(), { min_width: 150000 }, 1, 1);
+    new CopperBatch().run(db, ["21", "22"]);
+    const otherLayer = actual(db, 22).slot;
+    const generation = Number(actual(db, 21).slot.generation);
+    assert.equal(copperCreateOptions(db).layers[0].occupied, true);
+    const outline = [{ x: 2, y: 2 }, { x: 4, y: 2 }, { x: 4, y: 4 }, { x: 2, y: 4 }];
+    const created = createSolidCopper(db, { layer: 0, netId: "1", outline, minWidthMm: 0.2 });
+    assert.equal(created.fillState, 2);
+    assert.equal(math.contains(new CopperSource().read(db, created.pourId, "ACTUAL").curves, { x: 3000000, y: 3000000 }), true);
+    assert.equal(math.contains(actual(db, 21).curves, { x: 3000000, y: 3000000 }), false);
+    assert.ok(Number(actual(db, 21).slot.generation) > generation);
+    assert.deepEqual(actual(db, 22).slot, otherLayer);
+    assert.deepEqual(new CopperBatch().list(db).filter(z => z.layer === "0").map(z => z.minWidthMm), [0.1, 0.2]);
+    // 同网络允许重叠；异网络新区必须避让已存在的较高顺序铜区。
+    const same = createSolidCopper(db, { layer: 0, netId: "1", outline });
+    assert.equal(math.contains(new CopperSource().read(db, same.pourId, "ACTUAL").curves, { x: 3000000, y: 3000000 }), true);
+    const different = createSolidCopper(db, { layer: 0, netId: "2", outline });
+    assert.deepEqual(new CopperSource().read(db, different.pourId, "ACTUAL").curves, []);
+    // 模拟草稿调用方事务：同层旧区非法时，新增 BASE 和旧 ACTUAL 必须一起回滚。
+    db.prepare("UPDATE copper_pour_contour SET ring_data=NULL WHERE region_id=21").run();
+    const stable = snapshot(db);
+    db.exec("BEGIN");
+    assert.throws(() => createSolidCopper(db, { layer: 0, netId: "1", outline }));
+    db.exec("ROLLBACK");
+    assert.deepEqual(snapshot(db), stable);
+  } finally { db.close(); }
+});
 
 test("repour reads island policies and publishes empty ACTUAL only for eligible copper", () => {
   const db = database();
