@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import { before, test } from "node:test";
+import { CopperCurveCodec } from "../src/board/copper/curveCodec";
+import { CopperGeometry } from "../src/board/copper/copperGeometry";
+import { CurveMath } from "../src/geometry/curveMath";
+import { ClipperRuntime } from "../src/geometry/clipperRuntime";
+import { checkEngineeringOutput } from "../src/geometry/engineeringOutput";
+import { engineeringRound, engineeringArcCount, ENGINEERING_GUARD_DBU } from "../src/geometry/engineeringPrecision";
+import { RegionCheck } from "../src/geometry/regionCheck";
+
+before(() => ClipperRuntime.load());
+const codec = new CopperCurveCodec(), math = new CurveMath();
+const arc = { segment_type: 2, x1_mm: 7000000, y1_mm: 5000000, x2_mm: 5000000, y2_mm: 7000000,
+  cx_mm: 6414214, cy_mm: 6414214, radius_mm: 2000000, clockwise: 0 };
+
+test("copper decodes trace midpoint arcs and retains center-based contour arcs", () => {
+  const edge = codec.edge(arc, true);
+  assert.ok(math.distance(edge.center, { x: 5000000, y: 5000000 }) < 3);
+  assert.ok(Math.abs(edge.radius - 2000000) < 3);
+  assert.ok(math.distance(math.at(edge, 0.5), { x: arc.cx_mm, y: arc.cy_mm }) < 1);
+  const reversed = codec.edge({ ...arc, x1_mm: arc.x2_mm, y1_mm: arc.y2_mm, x2_mm: arc.x1_mm, y2_mm: arc.y1_mm }, true);
+  assert.equal(reversed.clockwise, true);
+  const centered = { ...arc, cx_mm: 5000000, cy_mm: 5000000 };
+  assert.deepEqual(codec.edge(centered, true).center, { x: 5000000, y: 5000000 });
+  assert.deepEqual(codec.edge({ segment_type: 2, x1: 7, y1: 5, x2: 5, y2: 7, cx: 5, cy: 5, radius: 2 }).center, { x: 5, y: 5 });
+});
+
+test("trace midpoint decoding handles major arcs, full circles and rejects collinear points", () => {
+  const major = codec.edge({ ...arc, cx_mm: 3000000, cy_mm: 5000000 }, true);
+  assert.ok(Math.abs(math.sweep(major)) > Math.PI);
+  const full = codec.edge({ ...arc, x2_mm: 7000000, y2_mm: 5000000, cx_mm: 3000000, cy_mm: 5000000 }, true);
+  assert.deepEqual(full.center, { x: 5000000, y: 5000000 });
+  assert.equal(full.radius, 2000000);
+  assert.throws(() => codec.edge({ ...arc, cx_mm: 6000000, cy_mm: 6000000 }, true), /native_track_support/);
+});
+
+test("midpoint trace arcs produce the same copper clearance as their center representation", () => {
+  const geometry = new CopperGeometry();
+  const base = [{ outer: math.lines([{ x: 0, y: 0 }, { x: 10000000, y: 0 },
+    { x: 10000000, y: 10000000 }, { x: 0, y: 10000000 }]), holes: [] }];
+  const fill = (row: typeof arc) => geometry.run({ base, board: [], obstacles: [], minWidth: 0,
+    tracks: [geometry.track({ ...row, width_dbu: 200000, clearanceDbu: 200000 })] }).curves;
+  const midpoint = fill(arc), center = fill({ ...arc, cx_mm: 5000000, cy_mm: 5000000 });
+  for (const point of [{ x: 6414214, y: 6414214 }, { x: 5000000, y: 5000000 }, { x: 7000000, y: 5000000 }])
+    assert.equal(math.contains(midpoint, point), math.contains(center, point));
+  assert.equal(math.contains(midpoint, { x: 6414214, y: 6414214 }), false);
+  assert.equal(math.contains(midpoint, { x: 5000000, y: 5000000 }), true);
+});
+
+test("engineering publication accepts shared endpoints without changing values; BASE remains strict", () => {
+  const material = [{ outer: math.lines([{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 },
+    { x: 5, y: 5 }, { x: 0, y: 10 }, { x: -5, y: 5 }, { x: 5, y: 5 }]), holes: [] }];
+  const original = structuredClone(material);
+  assert.equal(checkEngineeringOutput(material), material);
+  assert.deepEqual(material, original);
+  assert.throws(() => new RegionCheck().normalize(material), /ring_self_intersection/);
+  const ring = new (require("../src/board/copper/ringCodec").CopperRingCodec)().encode(material[0].outer.map(edge => edge.a));
+  assert.deepEqual(codec.regions([[{ role: 1, ringData: ring, segments: [] }]], true), material);
+});
+
+test("engineering publication rejects overlap, crossing, fractional coordinates and invalid holes", () => {
+  const material = (points: { x: number; y: number }[]) => [{ outer: math.lines(points), holes: [] }];
+  assert.throws(() => checkEngineeringOutput(material([{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 5, y: 0 }, { x: 5, y: 10 }])), /overlapping/);
+  assert.throws(() => checkEngineeringOutput(material([{ x: 0, y: 0 }, { x: 10, y: 10 }, { x: 0, y: 10 }, { x: 8, y: 0 }])), /self_intersection/);
+  assert.throws(() => checkEngineeringOutput(material([{ x: 0.2, y: 0 }, { x: 10, y: 0 }, { x: 0, y: 10 }])), /dto_value_changed/);
+  const outer = math.lines([{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }, { x: 0, y: 10 }]);
+  const hole = math.reverseRing(math.lines([{ x: 20, y: 0 }, { x: 25, y: 0 }, { x: 25, y: 5 }, { x: 20, y: 5 }]));
+  assert.throws(() => checkEngineeringOutput([{ outer, holes: [hole] }]), /hole_outside/);
+});
+
+test("engineering rounding and arc budget match V5 llround and ArcApprox", () => {
+  assert.equal(engineeringRound(-0.5), -1);
+  assert.equal(engineeringRound(0.5), 1);
+  assert.equal(engineeringArcCount(100000, 2 * Math.PI), 32);
+  assert.equal(engineeringArcCount(100000, Math.PI / 2), 8);
+  assert.equal(ENGINEERING_GUARD_DBU, 6032);
+});

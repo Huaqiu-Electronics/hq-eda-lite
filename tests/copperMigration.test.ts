@@ -85,7 +85,8 @@ test("repour reads island policies and publishes empty ACTUAL only for eligible 
   try {
     const small = box(0, 0, 1000000, 1000000);
     zone(db, 21, small, { island_policy: "remove_small", remove_small_mm: 1.01 });
-    zone(db, 22, small, { island_policy: "remove_small", remove_small_mm: 1 }, 1, 1);
+    // 构造guard会内收原边界；阈值按实际铜面积判定，不按BASE面积判定。
+    zone(db, 22, small, { island_policy: "remove_small", remove_small_mm: 0.98 }, 1, 1);
     zone(db, 23, small, { remove_island: true }, 0, 2);
     zone(db, 24, small, { island_policy: "keep_all", remove_island: true }, 1, 3);
     const result = new CopperBatch().run(db, ["21", "22", "23", "24"]);
@@ -120,7 +121,9 @@ test("Clipper2 WASM repour stores circular outlines and curved track clearance a
     new CopperBatch().run(db, ["23"]);
     const row = db.prepare(`SELECT ring_data FROM copper_pour_contour c JOIN copper_pour_region r ON r.id=c.region_id
       JOIN copper_pour_geometry g ON g.id=r.geometry_id WHERE g.pour_id=23 AND g.geom_role='ACTUAL'`).get();
-    assert.deepEqual(new CopperRingCodec().decode(row?.ring_data), box().map(e => e.a));
+    const points = new CopperRingCodec().decode(row?.ring_data);
+    assert.equal(points.length, 4);
+    assert.deepEqual(points.map(p => `${p.x},${p.y}`).sort(), box(6032, 6032, 9987936, 9987936).map(e => `${e.a.x},${e.a.y}`).sort());
     assert.equal(new ObjectService(db).getPtOfCopperId(23)[0].vecOutlines.length, 4);
   } finally { db.close(); }
 });

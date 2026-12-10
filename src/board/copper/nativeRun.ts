@@ -2,9 +2,9 @@ import { performance } from "node:perf_hooks";
 import { CurveMath } from "../../geometry/curveMath";
 import { BoxIndex } from "../../geometry/boxIndex";
 import { RegionCheck } from "../../geometry/regionCheck";
-import { CLIP_CHORD_DBU, CLIP_CLEAR_DBU, CLIP_SCALE, ClipRegionBool } from "../../geometry/clipRegionBool";
+import { CLIP_CHORD_DBU, CLIP_CLEAR_DBU, ClipRegionBool } from "../../geometry/clipRegionBool";
 import { COPPER_TOL, type CurveEdge, type CurveSet } from "../../geometry/curveTypes";
-import { CopperCurveCodec } from "./curveCodec";
+import { checkEngineeringOutput } from "../../geometry/engineeringOutput";
 import { ThermalGeometry, type CopperThermal } from "./thermalGeometry";
 
 export type CopperObstacle = { curves: CurveSet; clearance: number; sampledPad?: boolean };
@@ -85,33 +85,39 @@ export class CopperNativeRun {
     if (plan.board.length) current = boolean.run("intersection", current, boolean.run("union", check.normalize(plan.board)));
     if (!current.length) throw new Error("geom.board_clip_empty");
     const allowed = current;
+    if (!Number.isSafeInteger(plan.minWidth) || plan.minWidth < 0) throw new Error("copper.native_min_width");
+    const openingRadius = plan.minWidth ? Math.max(1, Math.floor(plan.minWidth / 2)) : 0;
+    const erodedBase = boolean.offset(allowed, -CLIP_CLEAR_DBU - openingRadius);
+    current = boolean.offset(allowed, -CLIP_CLEAR_DBU);
     const bounds = this.bounds(current.flatMap(region => region.outer));
     stamp("base_ms");
-    const blockers: CurveSet = [];
+    const blockers: CurveSet = [], openedBlockers: CurveSet = [], physicalBlockers: CurveSet = [];
     for (const item of plan.obstacles) {
       if (!Number.isSafeInteger(item.clearance) || item.clearance < 0) throw new Error("copper.native_clearance");
       const source = check.normalize(item.curves);
       if (!this.intersects(bounds, this.bounds(source.flatMap(region => region.outer)), item.clearance + CLIP_CLEAR_DBU)) continue;
-      const curved = source.some(({ outer, holes }) => [outer, ...holes].some(ring => ring.some(edge => edge.center)));
-      const needsMargin = item.clearance > 0 || curved || item.sampledPad;
-      const clearance = item.clearance + (needsMargin ? CLIP_CLEAR_DBU : 0);
+      const clearance = item.clearance + CLIP_CLEAR_DBU;
+      physicalBlockers.push(...this.material(JSON.stringify(["offset", item.clearance, source]), () => boolean.offset(source, item.clearance)));
       blockers.push(...this.material(JSON.stringify(["offset", clearance, source]), () => boolean.offset(source, clearance)));
+      if (openingRadius) openedBlockers.push(...this.material(JSON.stringify(["offset", clearance + openingRadius, source]),
+        () => boolean.offset(source, clearance + openingRadius)));
     }
     for (const track of plan.tracks) {
       this.validateTrack(track.edge, track.radius);
       if (!this.intersects(bounds, this.bounds([track.edge]), track.radius + CLIP_CLEAR_DBU)) continue;
       const radius = track.radius + CLIP_CLEAR_DBU;
+      physicalBlockers.push(...this.material(JSON.stringify(["track", track.radius, track.edge]), () => this.turf.stroke(track.edge, track.radius)));
       blockers.push(...this.material(JSON.stringify(["track", radius, track.edge]), () => this.turf.stroke(track.edge, radius)));
+      if (openingRadius) openedBlockers.push(...this.material(JSON.stringify(["track", radius + openingRadius, track.edge]),
+        () => this.turf.stroke(track.edge, radius + openingRadius)));
     }
     stamp("expand_ms");
     current = boolean.run("difference", current, blockers);
     stamp("difference_ms");
-    if (!Number.isSafeInteger(plan.minWidth) || plan.minWidth < 0) throw new Error("copper.native_min_width");
-    if (plan.minWidth && current.length) {
-      const radius = Math.max(1, Math.floor(plan.minWidth / 2));
-      const eroded = boolean.offset(current, -radius);
-      const restored = boolean.offset(eroded, radius > 1 ? radius - 1 : radius);
-      // 折线近似的恢复边界可能越过原铜面，开运算结果必须是原材料的子集。
+    if (openingRadius && current.length) {
+      // PilotCore：从原来源构造腐蚀态，而非先将差集折线再次腐蚀；恢复原半宽后裁回安全域。
+      const eroded = boolean.run("difference", erodedBase, openedBlockers);
+      const restored = boolean.offset(eroded, openingRadius);
       current = boolean.run("intersection", restored, current);
     }
     stamp("opening_ms");
@@ -125,43 +131,35 @@ export class CopperNativeRun {
       stamp("thermal_ms");
     }
     // 精确结果必须在许可域内且不穿障；不用整板周长乘容差掩盖局部越界。
-    check.normalize(current);
+    checkEngineeringOutput(current);
     const outside = boolean.run("difference", current, allowed);
-    const overlap = boolean.run("intersection", current, blockers);
-    // WASM 内部使用 1/1024 DBU 网格，两次裁切的局部舍入预算为 2/1024 DBU。
-    // 用许可域膨胀和障碍腐蚀检查，避免按全板周长累积放宽面积门禁。
-    if (outside.length || overlap.length) {
-      const error = 2 / CLIP_SCALE;
-      const escaped = boolean.run("difference", current, boolean.offset(allowed, error));
-      const invaded = boolean.run("intersection", current, boolean.offset(blockers, -error));
-      const violation = [...escaped, ...invaded].reduce((area, { outer }) => {
-        const origin = outer[0].a;
-        return area + Math.abs(outer.reduce((sum, edge) => sum +
-          this.math.cross(this.math.sub(edge.a, origin), this.math.sub(edge.b, origin)), 0)) / 2;
-      }, 0);
-      if (violation > COPPER_TOL.area) throw new Error("copper.native_output_domain");
-    }
-    // 量化器逐边证明舍入位移上限，并重新验证最终 DTO 拓扑。
-    const quantized = check.normalize(new CopperCurveCodec().quantize(current));
-    const assessed = cuts.map(cut => thermal.assess(cut, quantized));
+    const overlap = boolean.run("intersection", current, physicalBlockers);
+    // 从原来源按原间距重建验收材料；构造guard不作为间距放宽或面积容差。
+    if (outside.length || overlap.length) throw new Error("copper.native_output_domain");
+    // 与 CopperIntRows 一致，发布完整原整数点，禁止末尾取整或二次Union修面。
+    const published = current;
+    const assessed = cuts.map(cut => thermal.assess(cut, published));
     const diagnose = plan.anchors !== undefined || plan.islandMinArea !== undefined;
     const regions = diagnose ? this.islandConnectivity(
-      quantized, [...(plan.anchors ?? []), ...assessed.flatMap(item => item.roots)]) : undefined;
+      published, [...(plan.anchors ?? []), ...assessed.flatMap(item => item.roots)]) : undefined;
     const threshold = plan.islandMinArea;
-    const curves = threshold === undefined ? quantized : quantized.filter((region, index) =>
+    const curves = threshold === undefined ? published : published.filter((region, index) =>
       regions![index].connected || (threshold > 0 && this.islandArea(region) >= threshold));
-    const finalThermal = curves.length === quantized.length ? assessed : cuts.map(cut => thermal.assess(cut, curves));
+    const finalThermal = curves.length === published.length ? assessed : cuts.map(cut => thermal.assess(cut, curves));
     const islands = regions && {
       connected: regions.filter(region => region.connected).length,
       isolated: regions.filter(region => !region.connected).length,
       regions,
-      ...(threshold === undefined ? {} : { removed: quantized.length - curves.length }),
+      ...(threshold === undefined ? {} : { removed: published.length - curves.length }),
     };
     stamp("check_ms");
     return { curves, report: { ok: true, offset_mode: "typescript_clipper2_wasm", material_representation: "line",
       chord_error_dbu: CLIP_CHORD_DBU, clearance_margin_dbu: CLIP_CLEAR_DBU,
       native_only: false, native_arcs: 0,
-      min_width_dbu: plan.minWidth, quantization_dbu: 2.5, thermal: finalThermal.map(item => item.report), islands,
+      engineering_alignment: "integer_dbu", coordinate_grid_dbu: 1, construction_guard_dbu: CLIP_CLEAR_DBU,
+      source_domain_verified: true,
+      publication_source_reused: true, publication_rounding: false,
+      min_width_dbu: plan.minWidth, quantization_dbu: 0, thermal: finalThermal.map(item => item.report), islands,
       ...stages, elapsed_ms: performance.now() - start } };
   }
 

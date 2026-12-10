@@ -16,6 +16,6 @@ export class CopperSource {
       role: Number(row.contour_type), ringData: row.ring_data, segments: segment.all(String(row.id)),
     } as CopperContour)));
     if (role === "BASE" && !data.length) throw boardError(409, `铜区 ${id} 缺少 BASE 岛`);
-    return { slot, curves: new CopperCurveCodec().regions(data) };
+    return { slot, curves: new CopperCurveCodec().regions(data, role === "ACTUAL") };
   }
 }

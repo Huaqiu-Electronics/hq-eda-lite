@@ -13,6 +13,7 @@ import { closeOpenedProject, openHqpcbxFile } from "../orm/openHqpcbxProject";
 import { loadProject } from "../orm";
 import { distPointToSegment } from "../src/board/trackGeometry";
 import { CurveMath } from "../src/geometry/curveMath";
+import { CLIP_CLEAR_DBU } from "../src/geometry/clipRegionBool";
 import { CopperGeometry } from "../src/board/copper/copperGeometry";
 import type { CopperPoint } from "../src/board/copper/storedGeometry";
 import { previewSolidCopper, previewSolidCopperTracks } from "../src/service/copper/solidPreview";
@@ -398,9 +399,10 @@ test("changing the spacing rule moves the solid copper edge", () => {
     const first = measure();
     db.exec("UPDATE designrule_space SET space=0.80 WHERE id=1");
     const second = measure();
-    assert.ok(first >= 0.50 && first <= 0.5003, String(first));
-    assert.ok(second >= 0.80 && second <= 0.8003, String(second));
-    assert.ok(Math.abs(second - first - 0.3) < 0.00001);
+    assert.ok(first >= 0.50 && first <= 0.5071, String(first));
+    assert.ok(second >= 0.80 && second <= 0.8071, String(second));
+    // 不同半径按ArcApprox重新离散，规则增量误差受1000 DBU曲线预算约束。
+    assert.ok(Math.abs(second - first - 0.3) < 0.001, `${first}, ${second}`);
     db.exec(`
       INSERT INTO layer(id,layer_id,is_conductor,conductor_index) VALUES (1,0,1,0),(2,1,1,1);
       UPDATE copper_pour SET raw_geom_json='{"min_thickness":["0.2"]}' WHERE id=21;
@@ -413,9 +415,9 @@ test("changing the spacing rule moves the solid copper edge", () => {
     const full = previewSolidCopper(db, "21");
     assert.equal(full.islands.length, 1);
     assert.equal(full.islands[0].holes.length, 2);
-    // V5 nativeOpening 恢复 radius-1，正式板域边界保留 1 DBU 内缩。
-    assert.equal(Math.min(...full.islands[0].outer.map(point => point.X)), dbu(0.5) + 1);
-    assert.equal(Math.max(...full.islands[0].outer.map(point => point.X)), dbu(9.5) - 1);
+    // V5 engineering 的构造guard为6*1000+32，不再使用原生分支radius-1配方。
+    assert.equal(Math.min(...full.islands[0].outer.map(point => point.X)), dbu(0.5) + CLIP_CLEAR_DBU);
+    assert.equal(Math.max(...full.islands[0].outer.map(point => point.X)), dbu(9.5) - CLIP_CLEAR_DBU);
     assert.ok(full.islands[0].holes.some(hole =>
       Math.min(...hole.map(point => point.X)) <= dbu(2) &&
       Math.max(...hole.map(point => point.X)) >= dbu(3) &&

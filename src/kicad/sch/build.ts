@@ -659,6 +659,7 @@ export function buildHqDesign(files: KiSheetFile[], rootFile: string): HqDesign 
         footprint: inst.footprint,
         hidePinNames: false,
         hidePinNumbers: false,
+        props: [],
         pins: [],
         geoms: [],
       };
