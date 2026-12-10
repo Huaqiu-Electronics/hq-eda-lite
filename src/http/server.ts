@@ -1,3 +1,4 @@
+import { ClipperRuntime } from "../geometry/clipperRuntime";
 /**
  * HTTP 路由：对齐 Interop/PcbWeb（health/scene/SSE/notify/plugins/host/静态）。
  */
@@ -319,6 +320,10 @@ class LiteServer {
   async dispatch(req, res) {
     const u = new URL(req.url || "/", "http://127.0.0.1");
     const p = u.pathname;
+    if (p.startsWith("/api/pcb/copper/")) {
+      try { await ClipperRuntime.load(); }
+      catch (error) { writeJSON(res, { ok: false, error: String(error) }, 503); return; }
+    }
 
     if (p === "/sceneSync.js") return this.serveFile(res, path.join(__dirname, "../../web/sceneSync.js"));
     if (p === "/api/health") return this.handleHealth(res);

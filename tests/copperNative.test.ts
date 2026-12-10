@@ -1,3 +1,6 @@
+import { before } from "node:test";
+import { ClipperRuntime } from "../src/geometry/clipperRuntime";
+before(() => ClipperRuntime.load());
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CurveMath } from "../src/geometry/curveMath";
@@ -5,7 +8,7 @@ import { CurveOffset } from "../src/geometry/curveOffset";
 import { RegionBool } from "../src/geometry/regionBool";
 import { RegionCheck } from "../src/geometry/regionCheck";
 import { BoxIndex } from "../src/geometry/boxIndex";
-import { TURF_CHORD_DBU, TurfRegionBool } from "../src/geometry/turfRegionBool";
+import { CLIP_CHORD_DBU, ClipRegionBool } from "../src/geometry/clipRegionBool";
 import { CopperRingCodec } from "../src/board/copper/ringCodec";
 import { CopperNativeRun } from "../src/board/copper/nativeRun";
 import { CopperPadShape } from "../src/board/copper/padShape";
@@ -105,13 +108,13 @@ test("rotated oval and rounded rectangle pads retain dimensions within the chord
     const result = shape.build({ x: 0, y: 0, w: 2000000, h: 1000000, angle: 37, shape: kind, radius: 200000 });
     new RegionCheck().normalize(result);
     const expected = kind === "oval" ? 1e12 + Math.PI * 500000 ** 2 : 2e12 - (4 - Math.PI) * 200000 ** 2;
-    assert.ok(Math.abs(area(result) - expected) <= 6000000 * TURF_CHORD_DBU / 2);
+    assert.ok(Math.abs(area(result) - expected) <= 6000000 * CLIP_CHORD_DBU / 2);
     assert.ok(result[0].outer.every(edge => !edge.center));
   }
 });
 
 test("planar pad construction translates rotated ovals and rounded rectangles", () => {
-  const planar = new CopperPadShape(new TurfRegionBool());
+  const planar = new CopperPadShape(new ClipRegionBool());
   for (const shape of ["oval", "rounded_rectangle"]) {
     const pad = { x: 3000000, y: -2000000, w: 2000000, h: 1000000, angle: 37, shape, radius: 200000 };
     const curves = new RegionCheck().normalize(planar.build(pad));
@@ -151,7 +154,7 @@ test("box index returns all touching candidates in original order", () => {
 });
 
 test("expanded obstacles are reused only for matching geometry and clearance", () => {
-  class CountingBool extends TurfRegionBool {
+  class CountingBool extends ClipRegionBool {
     count = 0;
     offset(set: CurveSet, delta: number) { this.count++; return super.offset(set, delta); }
   }
@@ -190,7 +193,7 @@ test("distant obstacles are skipped while clearance reaching the copper is retai
   assert.equal(math.contains(actual.curves, { x: 950000, y: 500000 }), false);
 });
 
-test("600 isolated clearance holes remain line rings after Turf clipping", t => {
+test("600 isolated clearance holes remain line rings after Clipper2 WASM clipping", t => {
   const obstacles = Array.from({ length: 600 }, (_, i) => ({
     curves: [{ outer: math.circle({ x: 1000000 + i % 30 * 1000000, y: 1000000 + Math.floor(i / 30) * 1000000 }, 125000), holes: [] }],
     clearance: 200000,
@@ -200,11 +203,11 @@ test("600 isolated clearance holes remain line rings after Turf clipping", t => 
   assert.equal(result.curves[0].holes.length, 600);
   assert.ok(result.curves[0].holes.every(hole => hole.length > 8 && hole.every(edge => !edge.center)));
   assert.equal(result.report.native_arcs, 0);
-  assert.equal(result.report.offset_mode, "typescript_turf");
-  t.diagnostic(`600-hole Turf compute: ${result.report.elapsed_ms.toFixed(1)} ms`);
+  assert.equal(result.report.offset_mode, "typescript_clipper2_wasm");
+  t.diagnostic(`600-hole Clipper2 WASM compute: ${result.report.elapsed_ms.toFixed(1)} ms`);
 });
 
-test("Turf repour keeps thermal spokes, checks connections and leaves isolation between spokes", () => {
+test("Clipper2 WASM repour keeps thermal spokes, checks connections and leaves isolation between spokes", () => {
   const center = { x: 2000000, y: 2000000 };
   const pad = {
     id: "71", center, body: [{ outer: math.circle(center, 500000), holes: [] }],
@@ -243,7 +246,7 @@ test("Turf repour keeps thermal spokes, checks connections and leaves isolation 
   assert.deepEqual(filtered.report.thermal, result.report.thermal);
 });
 
-test("Turf island diagnostics distinguish copper contact from an edge touch and preserve both islands", () => {
+test("Clipper2 WASM island diagnostics distinguish copper contact from an edge touch and preserve both islands", () => {
   const connected = rect(0, 0, 1000000, 1000000);
   const isolated = rect(2000000, 0, 1000000, 1000000);
   const plan = {
