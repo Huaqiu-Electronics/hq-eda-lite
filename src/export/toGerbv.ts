@@ -25,6 +25,7 @@ import {
   type GerbvPolyline,
 } from "./gerbvNative";
 import {
+  fontconfigHasFamily,
   resolveExactFontFile,
   resolveFontFile,
   resolveKicadPlotFont,
@@ -52,6 +53,7 @@ import { circleFrom3 } from "../kicad/scanUtil";
 import {
   ALLEGRO_MACRO10_MM,
   ALLEGRO_MACRO11_MM,
+  ALLEGRO_MACRO12_MM,
   type AllegroFabNcPrim,
 } from "./allegroFabNcMacros";
 import {
@@ -3015,18 +3017,22 @@ function projectToGerbvLayers(
     const poly = circlePoly(ox, oy, rDbu, sampleOpts.circleSegments);
     strokePoly(img, poly.xs, poly.ys, widthMm);
   };
-  /** 金标 NCDRILL_FIGURE：MACRO11/10 = 环 + 工具号笔画，非空心 G03。 */
+  /** 金标 NCDRILL_FIGURE：MACRO11/10/12 = 环 + 工具号笔画，非空心 G03。 */
   const flashAllegroFabNc = (
     img: GerbvImage,
     ox: number,
     oy: number,
     diamMm: number,
+    usage: string,
   ) => {
     const cx = dbuMm(ox);
     const cy = dbuMm(oy);
-    // MH 用 MACRO10（Ø≈0.04"）；过孔用 MACRO11（Ø≈0.01985"）。
-    const prims: AllegroFabNcPrim[] =
-      diamMm >= 1.8 ? ALLEGRO_MACRO10_MM : ALLEGRO_MACRO11_MM;
+    // MH→MACRO10；工具 V→MACRO12；其余过孔→MACRO11。
+    const prims: AllegroFabNcPrim[] = usage.includes("allegro_fab_ncdrill12")
+      ? ALLEGRO_MACRO12_MM
+      : diamMm >= 1.8
+        ? ALLEGRO_MACRO10_MM
+        : ALLEGRO_MACRO11_MM;
     for (const p of prims) {
       if (p.t === "C") {
         img.addFlashCircle(cx + p.x, cy + p.y, p.d);
@@ -3043,7 +3049,7 @@ function projectToGerbvLayers(
     if (m.closed && !(m.width > 1e-9)) continue;
     if (m.shape === PATH_SHAPE_CIRCLE && m.diam > 0) {
       if (m.usage.includes("allegro_fab_ncdrill")) {
-        flashAllegroFabNc(ensure(m.layer), m.ox, m.oy, m.diam);
+        flashAllegroFabNc(ensure(m.layer), m.ox, m.oy, m.diam, m.usage);
       } else {
         strokeCirclePath(
           ensure(m.layer),
@@ -3225,11 +3231,16 @@ function projectToGerbvLayers(
     const areaB = Math.abs(b.width / MM_TO_DBU) * Math.abs(b.height / MM_TO_DBU);
     return areaB - areaA;
   });
-  // 有 render_cache 图元一律画出。旧逻辑在本机有同名 TTF 时跳过 cache、改 addText，
-  // 与 KiCad 按 cache 出的随包 Gerber 差出大块丝印（012 PCBWay / 017 PicoLab）。
-  // 注：fc 缺字时 pcbnew 改 Verdana，与 cache 仍可能 XOR（052 Inconsolata）；
-  // 实测跳过 cache 改 Verdana 经由 js-gerbv 更差，故仍优先 cache。
+  // render_cache：本机 fontconfig 能精确命中 face 时跳过 cache、改走下方 addText
+  //（对齐 kicad-cli 现场 TTF；082 Arial N≡R≠cache）。缺字仍画 cache（勿 Verdana 顶替）。
+  // 随包 REF 若按旧 cache 出图（012/017），本机有字后 L 会跟 cli 走，需按 L≡N 替 REF。
   for (const [figId, fig] of areaFigOrder) {
+    if (
+      fig.render_cache_font &&
+      fontconfigHasFamily(fig.render_cache_font)
+    ) {
+      continue;
+    }
     const lid =
       fig.layer_id === 3000 || fig.figure_type === 3
         ? 3000
@@ -3324,14 +3335,20 @@ function projectToGerbvLayers(
         // 无孔单环轴对齐矩形 → R 光圈 flash（AD003 丝印 Fill；AD004 铜/阻焊 Fill）。
         // 铜/Mask 仅限 altium_fill*：全层 flash 曾抬 AD001/AD002 XOR；J4 底层 Fill
         // 金标是 %ADD*R*（1.25×2.30 等），G36 外缘 1px → B.Cu/B Mask ~0.14/0.10。
+        // Paste 层 Fill 亦 %ADD*R*（AD006 0.55×1.1 / 0.8×0.2）；旧「Paste 仍 G36」
+        // 与金标 flash 差 1px 边条。
+        // KiCad 丝印金标对 AA 矩形走 G36（非 R flash）；R 与 G36 1px 边带累加
+        // 可超丝印阈值（085 B Silk 411 个 5 点 G36→R → sig≈1.21）。
         const silkAaRect =
-          lid === SILK_LAYER_TOP || lid === SILK_LAYER_BOTTOM;
-        // Conductor1=0…；Mask 1000/1001（Paste 仍 G36：AD004 B Paste 全 flash 略升）
+          !fromKicad &&
+          (lid === SILK_LAYER_TOP || lid === SILK_LAYER_BOTTOM);
         const altiumFillAaRect =
           fig.name.startsWith("altium_fill") &&
           ((lid >= 0 && lid < 1000) ||
             lid === MASK_LAYER_TOP ||
-            lid === MASK_LAYER_BOTTOM);
+            lid === MASK_LAYER_BOTTOM ||
+            lid === PASTE_LAYER_TOP ||
+            lid === PASTE_LAYER_BOTTOM);
         if (
           !strokeOnly &&
           holes.length === 0 &&
@@ -3590,8 +3607,12 @@ function projectToGerbvLayers(
     try {
       props = JSON.parse(String(row.properties_json || "{}"));
     } catch {}
-    // 已有 render_cache 图元时勿再 addText（避免叠画 / 本机 TTF≠KiCad cache）。
-    if (props?.kicadRenderCache === true) continue;
+    // 有 render_cache 且本机缺该 face：只画 cache，勿叠 addText / 勿 Verdana。
+    // 本机能命中 face：上面已跳过 cache，此处必须 addText（对齐 kicad-cli）。
+    if (props?.kicadRenderCache === true) {
+      const family = String(row.font_family || "").trim();
+      if (!family || !fontconfigHasFamily(family)) continue;
+    }
     const lid = cellInt(row, "layer_id", 1004);
     const img = ensure(lid);
     if (typeof img.addText !== "function") {
@@ -3706,7 +3727,8 @@ function projectToGerbvLayers(
     // 有文本框时保持 bottom：金标路径相对锚点内缩 sw（AD003 CURRENT）。
     // 小框脚位（boxW≤2×H，AD004「1」/「4」）：金标贴存储点，勿当 CURRENT 大框内缩。
     // 串宽框（AD005 KC_*/MO：H≤1.2、boxH≲1.8H 且 boxW>2H）：金标 baseline；
-    // 误用 bottom → Y+~0.15、F Silk ~209。勿抬到大字号（AD003 CURRENT H=3 须 bottom+sw 内缩）。
+    // AD006 Acty boxH/H≈1.88 → 放宽到 2.0H；误用 bottom 会短一截 sw。
+    // 勿抬到大字号（AD003 CURRENT H=3 须 bottom+sw 内缩）。
     // TrueType 保持 bottom（opentype altium：单行=baseline；多行=末行单元格底）。
     const multiline = /\r?\n/.test(text);
     const boxWMmEarly = mm(cellNum(row, "box_width_mm"));
@@ -3725,7 +3747,7 @@ function projectToGerbvLayers(
       heightMm > 0 &&
       heightMm <= 1.2 + 1e-6 &&
       boxHMmEarly > 0 &&
-      boxHMmEarly <= 1.8 * heightMm + 1e-6 &&
+      boxHMmEarly <= 2.0 * heightMm + 1e-6 &&
       boxWMmEarly > 2 * heightMm + 1e-6;
     if (
       isAltiumLabel &&
@@ -3774,6 +3796,8 @@ function projectToGerbvLayers(
       fontFamily?: string;
       /** TTF is_bold：无 Bold 字重时 js-gerbv FreeType 合成粗体 */
       bold?: boolean;
+      /** KiCad Newstroke 斜体（ITALIC_TILT）；Altium/TTF 不用 */
+      italic?: boolean;
       /** project_font.weight；≥600 时勿再 Embolden（sha.ttf 无 Bold 文件名） */
       fontWeight?: number;
       /** 真粗体面（Arial Bold 等） */
@@ -3822,9 +3846,14 @@ function projectToGerbvLayers(
     };
     if (boxHeightMm > 0) textOpts.boxHeight = boxHeightMm;
     if (boxWidthMm > 0) textOpts.boxWidth = boxWidthMm;
+    // Altium：全套 GDI/FT 参数。KiCad TTF：至少 holeFill=nolpc（金标无 LPC）+ 弦长。
+    if (isAltiumLabel || wantTtf) {
+      textOpts.ttfMaxChordMm = exportProfile.font.ttfMaxChordMm;
+      textOpts.ttfOutlineEngine = exportProfile.font.ttfOutlineEngine;
+      textOpts.ttfHoleFill = exportProfile.font.ttfHoleFill;
+    }
     if (isAltiumLabel) {
       textOpts.altiumDeviceEm = exportProfile.font.altiumDeviceEm;
-      textOpts.ttfMaxChordMm = exportProfile.font.ttfMaxChordMm;
       textOpts.ttfMaxChordDeviceUnits =
         exportProfile.font.ttfMaxChordDeviceUnits;
       textOpts.ttfMaxFlatnessDeviceUnits =
@@ -3845,9 +3874,7 @@ function projectToGerbvLayers(
         exportProfile.font.ttfHintedOutlineScaleY;
       textOpts.ttfUnhintedMaxChordDeviceUnits =
         exportProfile.font.ttfUnhintedMaxChordDeviceUnits;
-      textOpts.ttfOutlineEngine = exportProfile.font.ttfOutlineEngine;
       textOpts.useFreeTypeHinting = exportProfile.font.useFreeTypeHinting;
-      textOpts.ttfHoleFill = exportProfile.font.ttfHoleFill;
     }
 
     if (wantTtf) {
@@ -3883,11 +3910,12 @@ function projectToGerbvLayers(
         const embeddedBold =
           weight >= 600 ||
           /bold|black|heavy|extrabold|demibold|semibold/.test(disp);
-        if (!embeddedBold) {
-          // AD004 Arial：系统真 Bold 面优于 Regular+Embolden。
-          // Open Sans 即使有 Bold.ttf 也必须走 Regular+FT Embolden（AD003
-          // ÷54×0.980 nudge 锁定）；误用 Bold 面 → F Silk ~31。
-          if (!/^open\s*sans$/i.test(family.trim())) {
+        // Open Sans 即使有 Bold.ttf 也必须走 Regular+FT Embolden（AD003
+        // ÷54×0.980 nudge 锁定）；误用 Bold 面 → F Silk ~31。
+        // Arial：HQPCB_FONT_DIR / 系统真 Bold 优于 embedded sha（AD004 标题；
+        // AD006 B Silk「ONLY SET ONE!」sha 轮廓 1px 边）。
+        if (!/^open\s*sans$/i.test(family.trim())) {
+          if (!embeddedBold || /^arial$/i.test(family.trim())) {
             const exactBold = resolveExactFontFile(family, {
               bold: true,
               italic,
@@ -3981,6 +4009,10 @@ function projectToGerbvLayers(
             : "default";
       textOpts.layout = "altium";
       textOpts.charWidth = heightMm;
+    }
+
+    if (isKicadLabel && cellInt(row, "is_italic") !== 0 && !wantTtf) {
+      textOpts.italic = true;
     }
 
     if (mirrored && textOpts.inverted) {

@@ -175,6 +175,8 @@ export interface AllegroText {
   onBottom?: boolean;
   /** silk | assembly | dimension — maps to graphic_label layer. */
   use?: "silk" | "assembly" | "dimension";
+  /** PACKAGE 纯数字针号（可兼写 PLACE；BOARD 丝印数字勿兼写）。 */
+  packagePin?: boolean;
 }
 
 export interface AllegroBoard {

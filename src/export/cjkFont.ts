@@ -191,8 +191,15 @@ function findFontByFamilyName(family: string): string | null {
   if (!key) return null;
   const compact = key.replace(/[\s_-]+/g, "");
   // 优先 HQPCB_FONT_DIR / 用户字体目录中的同名文件（板内嵌解压副本）
-  // 先精确 stem，再前缀（避免 "Arial" 误命中 "Arial Bold"）
-  const dirHits: { exact: string[]; soft: string[] } = { exact: [], soft: [] };
+  // 先精确 stem，再 Regular 前缀，最后其它变体（避免 "Kode Mono"→Bold）
+  const dirHits: {
+    exact: string[];
+    regular: string[];
+    softPlain: string[];
+    softWeight: string[];
+  } = { exact: [], regular: [], softPlain: [], softWeight: [] };
+  const weightToken =
+    /(bold|black|heavy|extrabold|demibold|semibold|medium|light|thin|italic|oblique)/;
   for (const dir of familySearchDirs()) {
     if (!dir || !fs.existsSync(dir)) continue;
     let entries: string[] = [];
@@ -204,17 +211,28 @@ function findFontByFamilyName(family: string): string | null {
     for (const name of entries) {
       const lower = name.toLowerCase();
       if (!/\.(ttf|otf)$/.test(lower)) continue;
+      // 跳过可变字体文件名（含 []），避免 fc/目录扫描误用
+      if (lower.includes("[") || lower.includes("]")) continue;
       const stem = lower.replace(/\.(ttf|otf)$/, "").replace(/[\s_-]+/g, "");
       const full = path.join(dir, name);
       if (!isUsableFontFile(full)) continue;
       if (stem === compact) dirHits.exact.push(path.resolve(full));
-      else if (stem.startsWith(compact) || compact.startsWith(stem)) {
-        dirHits.soft.push(path.resolve(full));
+      else if (stem === compact + "regular" || stem === compact + "regular400") {
+        dirHits.regular.push(path.resolve(full));
+      } else if (stem.startsWith(compact) || compact.startsWith(stem)) {
+        const suffix = stem.startsWith(compact) ? stem.slice(compact.length) : "";
+        if (suffix && weightToken.test(suffix)) {
+          dirHits.softWeight.push(path.resolve(full));
+        } else {
+          dirHits.softPlain.push(path.resolve(full));
+        }
       }
     }
   }
   if (dirHits.exact.length) return dirHits.exact[0];
-  if (dirHits.soft.length) return dirHits.soft[0];
+  if (dirHits.regular.length) return dirHits.regular[0];
+  if (dirHits.softPlain.length) return dirHits.softPlain[0];
+  if (dirHits.softWeight.length) return dirHits.softWeight[0];
   const mapped = FAMILY_FILES[key];
   if (mapped) {
     for (const f of mapped) {

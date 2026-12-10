@@ -417,14 +417,17 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
 
     const heightMm = text.heightMm > 0 ? text.heightMm : 1;
     const charWidthMm = text.charWidthMm > 0 ? text.charWidthMm : heightMm;
-    // KiCad GetEffectiveTextPenWidth：未写 thickness 时 bold→GetPenSizeForBold(H/5)。
-    // 非 bold 缺省仍用 0.15（全改 H/8 会让 002 等板丝印暴涨，需单独回归）。
+    // KiCad GetEffectiveTextPenWidth：未写 thickness 时 bold→H/5，否则
+    // GetPenSizeForNormal(H/8)。非 knockout 仍用 0.15（全改 H/8 会让 002 等暴涨）；
+    // knockout 必须 H/8，否则圆头半径多 0.0125、外框每边多同量（026 dW=+0.025）。
     const thicknessMm =
       text.thicknessMm > 0
         ? text.thicknessMm
         : text.bold
           ? heightMm / 5
-          : 0.15;
+          : text.knockout
+            ? heightMm / 8
+            : 0.15;
     const pitch = heightMm * 1.68 * 0.9583;
     // 与 V5 KicadGfxWrite 对齐：
     // - 多行偏移用「原始角度」算 sin/cos（镜像不加 180）
