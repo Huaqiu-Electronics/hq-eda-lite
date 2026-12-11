@@ -13,6 +13,25 @@ const SAMPLE = path.resolve(
   "../../Samples/Boards/src/01_tracks_vias.kicad_pcb",
 );
 
+test("six-layer import writes clearance matrices for every conductor layer", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-six-layer-rules-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "six.kicad_pcb");
+  const hqpcbxPath = path.join(tmp, "six.hqpcbx");
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20240108) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal)
+      (3 "In3.Cu" signal) (4 "In4.Cu" signal) (31 "B.Cu" signal))
+    (setup) (net 0 "") (net 1 "GND"))`);
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const rows = loadProject(hqpcbxPath).rows("designrule_space")
+    .filter(r => r.rulename === "RF-0.2");
+  for (let layer = 0; layer < 6; layer++) {
+    const matrix = rows.filter(r => Number(r.layer) === layer);
+    assert.equal(matrix.length, 45, `layer ${layer} must have its complete conductor matrix`);
+    assert.ok(matrix.some(r => r.object1 === "1" && r.object2 === "2" && Number(r.space) === 0.2));
+  }
+});
+
 test("import kicad_pcb to hqpcbx and build scene", () => {
   assert.ok(fs.existsSync(SAMPLE), "sample kicad_pcb missing: " + SAMPLE);
   const out = path.join(os.tmpdir(), "lite_kicad_import_01.hqpcbx");
