@@ -13,5 +13,7 @@ export type CopperReport = {
   full_timing_ms?: Record<string, number>;
   full_predicate_ms?: Record<string, number>;
   full_predicate_calls?: Record<string, number>;
+  /** 结果校验不重叠分段；总和包含在 check_ms 内。 */
+  check_timing_ms?: Record<string, number>;
 };
 

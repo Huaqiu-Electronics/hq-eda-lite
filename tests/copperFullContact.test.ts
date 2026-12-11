@@ -6,6 +6,7 @@ import { CurveMath } from "../src/geometry/curveMath";
 import { FullContact } from "../src/board/copper/fullContact";
 import { CopperNativeRun } from "../src/board/copper/nativeRun";
 import { LocalMaterial } from "../src/geometry/localMaterial";
+import { MaterialChanges } from "../src/geometry/materialChanges";
 import type { CopperContact } from "../src/board/copper/planObjects";
 
 before(() => ClipperRuntime.load());
@@ -20,6 +21,32 @@ function via(id: string, x: number, radius = 200000, clearance = 100000): Copper
     body: [{ outer: math.circle(center, radius), holes: [] }], clearance, baseClearance: clearance,
     connection: { pattern: "full", min: 0, max: 0, width: 0, oversize: 0 }, source: {} };
 }
+
+test("incremental Full skips distant unchanged islands and matches full scans including a removed hole", () => {
+  const clip = new ClipRegionBool();
+  const objects = [via("near", 1000000), via("far", 8000000)];
+  const incremental = new FullContact(objects, base, clip), reference = new FullContact(objects, base, clip);
+  const first = [...rect(0, 4000000, 2000000, 2000000), ...rect(7000000, 4000000, 2000000, 2000000)];
+  const hole = rect(900000, 4900000, 200000, 200000)[0].outer;
+  const second = [{ ...first[0], holes: [hole] }, first[1]];
+  for (const material of [first, second, first]) {
+    assert.deepEqual(incremental.scan(material).map(x => x.id), reference.scan(material, true).map(x => x.id));
+  }
+  assert.ok(incremental.scanned < reference.scanned);
+  assert.deepEqual(incremental.scan(first, true), []);
+  assert.deepEqual(incremental.denied.map(x => x.id), reference.denied.map(x => x.id));
+});
+
+test("material changes include deleted hole interiors and recover conservatively after unknown curves", () => {
+  const changes = new MaterialChanges(), hole = rect(100, 100, 200, 200)[0].outer;
+  const solid = rect(0, 0, 1000, 1000), holed = [{ ...solid[0], holes: [hole] }];
+  assert.equal(changes.update(holed), undefined);
+  assert.deepEqual(changes.update(solid), [{ minX: 100, minY: 100, maxX: 300, maxY: 300 }]);
+  assert.deepEqual(changes.update(solid), []);
+  assert.equal(changes.update([{ outer: math.circle({ x: 0, y: 0 }, 100), holes: [] }]), undefined);
+  assert.equal(changes.update([]), undefined);
+  assert.deepEqual(changes.update([]), []);
+});
 
 test("Full origin accepts interior and closed boundary, but rejects a partial overlap", () => {
   const clip = new ClipRegionBool(), current = rect(500000, 0, 9500000, 10000000);

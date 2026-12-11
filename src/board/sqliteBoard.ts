@@ -71,6 +71,22 @@ export class SqliteBoard {
     return this.transaction(() => update(this.db));
   }
 
+  /** 命令级保存点贯穿读取、异步计算和同步发布；调用方须持有工程锁且禁止并发写此连接。
+   * 不允许改表结构或外泄连接；任一步失败整批回滚，成功释放后调用方才登记历史。
+   */
+  async computeDatabase<T>(run: (db: DatabaseSync) => Promise<T>): Promise<T> {
+    this.db.exec("SAVEPOINT board_compute");
+    try {
+      const result = await run(this.db);
+      this.db.exec("RELEASE SAVEPOINT board_compute");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK TO SAVEPOINT board_compute");
+      this.db.exec("RELEASE SAVEPOINT board_compute");
+      throw error;
+    }
+  }
+
   exportText() {
     return serializeSections(this.snapshot());
   }

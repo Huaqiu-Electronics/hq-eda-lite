@@ -1,6 +1,8 @@
+import { performance } from "node:perf_hooks";
 import { EngineeringMaterial } from "../../geometry/engineeringMaterial";
 import { LocalMaterial } from "../../geometry/localMaterial";
-import { performance } from "node:perf_hooks";
+import { MaterialChanges } from "../../geometry/materialChanges";
+import { ContactScopes } from "./contactScopes";
 import { ClipRegionBool } from "../../geometry/clipRegionBool";
 import type { CurvePoint, CurveSet } from "../../geometry/curveTypes";
 import type { CopperContact } from "./planObjects";
@@ -24,6 +26,8 @@ export class FullContact {
   private readonly base: CurveSet;
   private readonly material = new EngineeringMaterial();
   private readonly local = new LocalMaterial();
+  private readonly changes = new MaterialChanges();
+  private readonly scopes: ContactScopes;
   /** 同网走线仅在两个真实铜形都严格包含原始中心线端点时提前证明正面积接触。 */
   private trackProof(object: CopperContact, material: CurveSet): boolean {
     for (const suffix of ["1", "2"]) {
@@ -36,6 +40,7 @@ export class FullContact {
   }
   constructor(private readonly objects: CopperContact[], base: CurveSet, private readonly clip: ClipRegionBool) {
     this.base = clip.run("union", base);
+    this.scopes = new ContactScopes(objects);
   }
 
   /** Full与热桥共享整数点状态，保留原查询接口。 */
@@ -68,10 +73,16 @@ export class FullContact {
     return this.measure("envelope_intersection_ms", () => this.clip.run("intersection", envelope, material).length > 0);
   }
 
-  /** 返回本轮新增拒绝对象；所有对象消费同一版本普通铜，下一版本重新扫描未拒绝来源。 */
-  scan(material: CurveSet): CopperContact[] {
+  /** 比较完整材料变化后复查依赖对象；audit 强制全量，用于最终发布门禁和对照验证。 */
+  scan(material: CurveSet, audit = false): CopperContact[] {
+    // 强制全量复核不依赖变化快照，也不替换增量扫描的材料版本。
+    const pending = audit ? undefined : this.measure("change_query_ms", () => {
+      const changed = this.changes.update(material);
+      return changed === undefined ? undefined : this.scopes.query(changed);
+    });
     const added: CopperContact[] = [];
-    for (const object of this.objects) {
+    for (const [index, object] of this.objects.entries()) {
+      if (pending && !pending.has(index)) continue;
       if (object.connection.pattern !== "full" || this.active.has(object) || object.baseClearance === undefined) continue;
       const gap = object.baseClearance;
       if (!Number.isSafeInteger(gap) || gap < 0 || gap > object.clearance) throw new Error("copper.full_gap_range");

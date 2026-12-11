@@ -7,6 +7,7 @@ import type { CurveEdge, CurveSet } from "../../geometry/curveTypes";
 import { checkEngineeringOutput } from "../../geometry/engineeringOutput";
 import { ThermalGeometry, type CopperThermal } from "./thermalGeometry";
 import { FullContact } from "./fullContact";
+import { OrdinaryCopper } from "./ordinaryCopper";
 import type { CopperReport } from "./copperReport";
 import type { CopperContact, CopperHigher } from "./planObjects";
 
@@ -107,7 +108,7 @@ export class CopperNativeRun {
     const bounds = this.bounds(heatSafeBase.flatMap(region => region.outer));
     stamp("base_ms");
     const blockers: CurveSet = [], openedBlockers: CurveSet = [], physicalBlockers: CurveSet = [];
-    const heatBlockers: CurveSet = [], fullPhysical: CurveSet = [];
+    const heatBlockers: CurveSet = [];
     const copperOut = plan.limits?.copperOut ?? [];
     if (copperOut.length) {
       blockers.push(...boolean.offset(copperOut, guard));
@@ -152,20 +153,13 @@ export class CopperNativeRun {
     const thermalOpenings = thermal.isolation(pads, guard + openingRadius);
     openedBlockers.push(...thermalOpenings);
     stamp("expand_ms");
-    const safeBase = current;
-    // 每轮从原始许可域及来源障碍重新求值，禁止腐蚀上一轮已恢复铜。
-    const ordinary = () => {
-      const safe = boolean.run("difference", safeBase, blockers);
-      if (!safe.length) return safe;
-      if (!openingRadius) return boolean.run("difference", safe, thermalOpenings);
-      const eroded = boolean.run("difference", erodedBase, openedBlockers);
-      return boolean.run("intersection", boolean.offset(eroded, openingRadius), safe);
-    };
-    current = ordinary();
+    const ordinary = new OrdinaryCopper(boolean, { safe: current, eroded: erodedBase,
+      blockers, openedBlockers, thermalOpenings, radius: openingRadius, guard });
+    current = ordinary.material();
     stamp("opening_ms");
     const fullStart = performance.now();
     const full = new FullContact(plan.contacts ?? [], plan.base, boolean);
-    const fullStages = { initialize_ms: performance.now() - fullStart, contact_plane_ms: 0,
+    const fullStages: Record<string, number> = { initialize_ms: performance.now() - fullStart, contact_plane_ms: 0,
       scan_ms: 0, rejected_expand_ms: 0, ordinary_rebuild_ms: 0 };
     // 资格只读取普通铜减去完整热隔离区；后续生成的新热桥不能反向证明 Full。
 
@@ -178,20 +172,30 @@ export class CopperNativeRun {
       fullStages.scan_ms += performance.now() - tick;
       if (!added.length) break;
       tick = performance.now();
-      for (const object of added) {
-        const source = object.body, clearance = object.clearance + guard;
-        fullPhysical.push(...boolean.offset(source, object.clearance));
-        blockers.push(...boolean.offset(source, clearance));
-        if (openingRadius) openedBlockers.push(...boolean.offset(source, clearance + openingRadius));
-      }
+      ordinary.append(added);
       fullStages.rejected_expand_ms += performance.now() - tick;
       tick = performance.now();
-      current = ordinary();
+      current = ordinary.material();
       fullStages.ordinary_rebuild_ms += performance.now() - tick;
     }
+    // 局部失效证明不能替代最终完整材料验收；发现遗漏必须停止发布。
+    const auditStart = performance.now();
+    current = ordinary.publish();
+    fullStages.publication_ms = performance.now() - auditStart;
+    const finalScanStart = performance.now();
+    const auditPlane = nominalIsolation.length ? boolean.run("difference", current, nominalIsolation) : current;
+    if (full.scan(auditPlane, true).length) throw new Error("copper.full_incremental_mismatch");
+    fullStages.final_scan_ms = performance.now() - finalScanStart;
+    full.timing.final_audit_ms = performance.now() - auditStart;
+    const components = ordinary.report();
+    full.calls.ordinary_components_updated = components.updated;
+    full.calls.ordinary_components_reused = components.reused;
+    full.calls.ordinary_rings_restored = components.restored;
+    full.calls.ordinary_rings_restore_reused = components.restoreReused;
     stamp("full_contact_ms");
-    if (nominalIsolation.length) current = boolean.run("difference", current, nominalIsolation);
-    if (boolean.run("intersection", current, fullPhysical).length) throw new Error("copper.full_output_domain");
+    // 复核已经物化了同一份扣除热隔离的普通铜，后续直接复用。
+    current = auditPlane;
+    if (boolean.run("intersection", current, ordinary.physical()).length) throw new Error("copper.full_output_domain");
     const heatSafe = boolean.run("difference", heatSafeBase, heatBlockers);
     // Full收敛后生成一次；高区ACTUAL只约束物理热桥，BASE继续约束普通铜。
     const generated = thermal.generate(pads, current, heatSafe, plan.minWidth, plan.limits);
@@ -206,10 +210,16 @@ export class CopperNativeRun {
     }
     current = generated.curves;
     stamp("thermal_ms");
+    const checks: Record<string, number> = {};
+    let checkPhase = performance.now();
+    const checkStamp = (name: string) => { const now = performance.now(); checks[name] = now - checkPhase; checkPhase = now; };
     // 精确结果必须在许可域内且不穿障；不用整板周长乘容差掩盖局部越界。
     checkEngineeringOutput(current);
+    checkStamp("topology_ms");
     const outside = boolean.run("difference", current, heatDomain);
+    checkStamp("outside_ms");
     const overlap = boolean.run("intersection", current, physicalBlockers);
+    checkStamp("obstacle_overlap_ms");
     // 从原来源按原间距重建验收材料；构造guard不作为间距放宽或面积容差。
     if (outside.length || overlap.length) throw new Error("copper.native_output_domain");
     // 与 CopperIntRows 一致，发布完整原整数点，禁止末尾取整或二次Union修面。
@@ -226,6 +236,7 @@ export class CopperNativeRun {
       regions,
       ...(threshold === undefined ? {} : { removed: published.length - curves.length }),
     };
+    checkStamp("island_connectivity_ms");
     stamp("check_ms");
     return { curves, report: { ok: true, offset_mode: "typescript_clipper2_wasm", material_representation: "line",
       chord_error_dbu: boolean.curveError, clearance_margin_dbu: guard,
@@ -234,11 +245,12 @@ export class CopperNativeRun {
       source_domain_verified: true,
       full_contact_rounds: full.rounds, full_contact_rejected: full.denied.length,
       full_contact_scanned: full.scanned,
-      full_timing_ms: fullStages, full_predicate_ms: full.timing, full_predicate_calls: full.calls,
+      full_timing_ms: fullStages, full_predicate_ms: full.timing,
+      check_timing_ms: checks,
       publication_source_reused: true, publication_rounding: false,
       min_width_dbu: plan.minWidth, quantization_dbu: 0, thermal: generated.report, islands,
       thermal_refined: false, coarse_trial_ms: 0, thermal_isolation_before_opening: true, thermal_generation_passes: pads.length ? 1 : 0, island_filter_passes: threshold === undefined ? 0 : 1,
-      ...stages, elapsed_ms: performance.now() - start } };
+      full_predicate_calls: full.calls, ...stages, elapsed_ms: performance.now() - start } };
   }
 
   /** 每个外环及其孔是一个铜岛。只有正面积交集才算接网。 */

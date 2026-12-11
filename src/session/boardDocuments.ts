@@ -79,6 +79,53 @@ export class BoardDocuments {
     return this.updateDraft(file, (database) => database.editDatabase(edit));
   }
 
+  /** 同次长计算复用一个工程连接；调用方持有工程锁，prepare 只读且不得外泄连接。
+   * compute 仅接收冻结值；命令保存点覆盖三阶段，失败不增加历史，不保留首次临时草稿。
+   */
+  async computeEdit<Input, Output, Result>(file: string, prepare: (db: DatabaseSync) => Input,
+    compute: (input: Input) => Promise<Output>, publish: (db: DatabaseSync, input: Input, output: Output) => Result): Promise<Result> {
+    const key = safeRealpath(file), draft = this.drafts.get(key), version = draft?.version;
+    let connection: DatabaseSync | undefined;
+    let retained = false;
+    try {
+      const source = draft ? undefined : fs.readFileSync(key);
+      const text = source?.toString("utf8");
+      let database = draft?.database;
+      if (!database) {
+        const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
+        connection = new DatabaseSync(":memory:");
+        database = new SqliteBoard(connection, text!);
+      }
+      const beforeText = draft ? database.exportText() : text!;
+      const result = await database.computeDatabase(async db => {
+        const input = prepare(db);
+        const output = await compute(input);
+        // 异步计算期间不暴露首次连接；已有草稿换代后不得发布旧快照。
+        if (this.drafts.get(key) !== draft || draft?.version !== version) {
+          throw boardError(409, "计算期间工程草稿已变更，请重新执行");
+        }
+        if (source && sourceHash(fs.readFileSync(key)) !== sourceHash(source)) {
+          throw boardError(409, "计算期间工程文件已变更，请重新执行");
+        }
+        return publish(db, input, output);
+      });
+      // 保存点成功释放后，才登记撤销历史、版本和首次连接所有权。
+      if (draft) {
+        draft.undoStack.push(beforeText);
+        if (draft.undoStack.length > MAX_HISTORY) draft.undoStack.shift();
+        draft.redoStack.length = 0;
+        draft.version = ++this.version;
+        return result;
+      }
+      this.drafts.set(key, { sourceHash: sourceHash(source!), database, version: ++this.version,
+        undoStack: [text!], redoStack: [] });
+      retained = true;
+      return result;
+    } finally {
+      if (!retained) connection?.close();
+    }
+  }
+
   private updateDraft<T>(file: string, change: (database: SqliteBoard) => T): T {
     const key = safeRealpath(file);
     const draft = this.drafts.get(key);
