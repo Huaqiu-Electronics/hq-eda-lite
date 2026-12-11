@@ -18,6 +18,8 @@ const kClassDrawing = 0x04;
 const kClassDrillLeg = 0x07;
 /** REFDES class。subclass 以样板 03 金标胶片对坐标：fb/fa=丝印顶/底，fd/fc=装配顶/底。 */
 const kClassRefdes = 0x0d;
+/** PACKAGE_GEOMETRY：同 subclass 上可有板级水印（样板 03「PRELIMINARY」@0xfd）。 */
+const kClassPackage = 0x09;
 const kSubSilkTop = 0xf0;
 const kSubSilkBot = 0xf1;
 const kSubAutoTop = 0xf3;
@@ -26,6 +28,14 @@ const kSubRefAssyT = 0xfa;
 const kSubRefAssyB = 0xfb;
 const kSubRefSilkT = 0xfc;
 const kSubRefSilkB = 0xfd;
+/** PACKAGE SILKSCREEN（Native16：F7=顶、F6=底；与 gfxScan / 金标 SST·SSB 一致）。 */
+const kSubPkgSilkT = 0xf7;
+const kSubPkgSilkB = 0xf6;
+/**
+ * 样板 03 板级 F7/F6 针号约数十；样板 01 同子类洪水 >1k（灌 SST 会炸）。
+ * 超过此数则整板不收 PACKAGE SILKSCREEN 数字字。
+ */
+const kPkgSilkDigitFloodMax = 200;
 const kMagic17 = 0x00140000;
 const kMagicLate17 = 0x00140900;
 const kSgLenOff = 22;
@@ -37,14 +47,9 @@ const kTypeDefTable = 0x36;
 const kDefFont = 0x08;
 /**
  * 缺省字块（无 0x36/0x08 表或索引越界时）。
- * 字块 1 FontDef=25×30×5；ansifont stick 导出字宽须 ×kStickWidthFudge→28 才贴金标。
+ * 字块 1 FontDef=25×30、CharacterSpace=4、Stroke=5（进给 29 mil）。
  */
-const kFallbackBlock = { w: 28, h: 30, pw: 5 };
-/**
- * ansifont stick 字宽相对 FontDef CharWidth 的倍率。
- * 样板 03：块1 表 25 mil、金标中心线进给 ≈26、先前硬编码 28；28/25 使块58 等比例贴金标。
- */
-const kStickWidthFudge = 28 / 25;
+const kFallbackBlock = { w: 25, h: 30, space: 4, pw: 5 };
 /** Native16 FontDef 项长 32；17.2+ 为 64（含 m_Ys）。 */
 const kFontItemSize16 = 32;
 const kFontItemSize17 = 64;
@@ -105,13 +110,16 @@ function isBoardTextClass(layerClass: number): boolean {
 function boardTextUse(
   layerClass: number,
   subclass: number,
+  magic: number,
 ): { use: NonNullable<AllegroText["use"]>; onBottom: boolean } {
   if (layerClass === kClassBoard) {
+    // Native16：BOARD F0 丝印在 SSB、F1 在 SST（与 gfxScan LINE 一致；样板 03「RX_CH1」@F1）。
+    const native16 = (magic & kMagicMask) < kMagic17;
     if (subclass === kSubSilkTop || subclass === kSubAutoTop) {
-      return { use: "silk", onBottom: false };
+      return { use: "silk", onBottom: native16 };
     }
     if (subclass === kSubSilkBot || subclass === kSubAutoBot) {
-      return { use: "silk", onBottom: true };
+      return { use: "silk", onBottom: !native16 };
     }
   }
   return { use: "dimension", onBottom: false };
@@ -165,7 +173,7 @@ function collectDimTexts(data: Buffer, units: AllegroUnits, magic: number): Alle
     const dedupe = `${body}@${xMm.toFixed(3)},${yMm.toFixed(3)}`;
     if (seen.has(dedupe)) continue;
     seen.add(dedupe);
-    const { use, onBottom } = boardTextUse(layerClass, subclass);
+    const { use, onBottom } = boardTextUse(layerClass, subclass, magic);
     out.push({
       text: body,
       xMm,
@@ -195,15 +203,21 @@ function refdesUse(
   if (subclass === kSubRefAssyB) return { use: "silk", onBottom: false };
   if (subclass === kSubRefSilkT) return { use: "assembly", onBottom: true };
   if (subclass === kSubRefSilkB) return { use: "assembly", onBottom: false };
+  // PACKAGE Native16：F7/F6=SILKSCREEN_TOP/BOTTOM（与 gfxScan 一致；针号「8」等同点兼有 fd+f7）。
+  // 未收时金标 SST/PLACE 呈 figure-8 stick 残差 ~11 mm²。
+  if (subclass === kSubPkgSilkT) return { use: "silk", onBottom: false };
+  if (subclass === kSubPkgSilkB) return { use: "silk", onBottom: true };
   return null;
 }
 
-/** 字块尺寸（mm）。 */
-type FontBlock = { wMm: number; hMm: number; pwMm: number };
+/** 字块尺寸（mm）。spaceMm = FontDef CharacterSpace（字距）。 */
+type FontBlock = { wMm: number; hMm: number; pwMm: number; spaceMm: number };
 
 /**
- * 读 0x36/0x08 FontDef 表（1-based text block → 字宽/字高/笔宽，与坐标同 raw 单位）。
- * Native16：defItems=28、项长 32；字段 A/B、CharHeight@+8、CharWidth@+12、StrokeWidth@+28。
+ * 读 0x36/0x08 FontDef 表（1-based text block → 字宽/字高/字距/笔宽，与坐标同 raw 单位）。
+ * Native16：defItems=28、项长 32；KiCad FontDef_X08：CharHeight@+8、CharWidth@+12、
+ * CharacterSpace@+16、LineSpace@+20、StrokeWidth@+28。
+ * 光标进给 = CharWidth + CharacterSpace（样板 03 块1=25+4=29 mil；块45=38.75+12.92≈字高）。
  */
 function readFontBlocks(data: Buffer, units: AllegroUnits, magic: number): Map<number, FontBlock> {
   const family = magic & kMagicMask;
@@ -221,13 +235,15 @@ function readFontBlocks(data: Buffer, units: AllegroUnits, magic: number): Map<n
       const at = i + itemsOff + itemSize * (idx - 1);
       const hRaw = i32(data, at + 8);
       const wRaw = i32(data, at + 12);
+      const spaceRaw = i32(data, at + 16);
       let pwRaw = i32(data, at + 28);
       if (!(hRaw > 0) || !(wRaw > 0)) continue;
       // 部分字块 StrokeWidth=0（样板 03 块 45）；金标 TP3041 笔宽 6 mil≈0.116×字高。
       if (!(pwRaw > 0)) pwRaw = Math.max(1, Math.round(hRaw * 0.116));
       out.set(idx, {
         hMm: units.rawToMm(hRaw),
-        wMm: units.rawToMm(wRaw) * kStickWidthFudge,
+        wMm: units.rawToMm(wRaw),
+        spaceMm: spaceRaw > 0 ? units.rawToMm(spaceRaw) : 0,
         pwMm: units.rawToMm(pwRaw),
       });
     }
@@ -243,6 +259,7 @@ function refdesMetrics(
 ): {
   heightMm: number;
   charWidthMm: number;
+  advanceMm: number;
   strokeMm: number;
   align: "left" | "center" | "right";
   mirror: boolean;
@@ -252,6 +269,7 @@ function refdesMetrics(
   const fallback: FontBlock = {
     wMm: kFallbackBlock.w * 0.0254,
     hMm: kFallbackBlock.h * 0.0254,
+    spaceMm: kFallbackBlock.space * 0.0254,
     pwMm: kFallbackBlock.pw * 0.0254,
   };
   const blk = fonts.get(blockId) || fonts.get(1) || fallback;
@@ -260,6 +278,7 @@ function refdesMetrics(
   return {
     heightMm: blk.hMm,
     charWidthMm: blk.wMm,
+    advanceMm: blk.wMm + (blk.spaceMm > 0 ? blk.spaceMm : 0),
     strokeMm: blk.pwMm,
     align,
     mirror: data[wrapAt + 23] !== 0,
@@ -268,7 +287,11 @@ function refdesMetrics(
   };
 }
 
-/** 从 0x30 REFDES class 读真实坐标（勿用元件原点代替）。 */
+/**
+ * 从 0x30 REFDES（+PACKAGE 长字水印）读真实坐标（勿用元件原点代替）。
+ * PACKAGE `0x09`：fa/fb/fc/fd + F7/F6 丝印子类。板级长水印（PRELIMINARY）+ 纯数字针号
+ * （金标 SST/AST/PLACE 有「8」「15」等；针号常 fd 与 F7 各一份）；拒其它短标。
+ */
 function collectRefdesTexts(
   data: Buffer,
   units: AllegroUnits,
@@ -279,45 +302,89 @@ function collectRefdesTexts(
   const by31 = new Map<number, number>();
   for (let i = 0; i + kSGraphicSize <= data.length; i++) {
     if (data[i] !== kTypeSGraphic || data[i + 1] !== 0) continue;
-    if (data[i + 2] !== kClassRefdes) continue;
+    const cls = data[i + 2]!;
+    if (cls !== kClassRefdes && cls !== kClassPackage && cls !== kClassBoard) continue;
     const key = u32(data, i + 4);
     if (!key || by31.has(key)) continue;
     by31.set(key, i);
   }
   if (!by31.size) return [];
+  // 预扫 PACKAGE F7/F6 板级数字字数量，防样板 01 类洪水。
+  let pkgSilkDigitN = 0;
+  for (let i = 0; i + layout.wrapSize <= data.length; i++) {
+    if (data[i] !== kTypeStrWrap || data[i + 1] !== 0) continue;
+    if (data[i + 2] !== kClassPackage) continue;
+    const sub = data[i + 3]!;
+    if (sub !== kSubPkgSilkT && sub !== kSubPkgSilkB) continue;
+    const sgAt = by31.get(u32(data, i + layout.ptrOff));
+    if (sgAt === undefined) continue;
+    const body = readSgText(data, sgAt, layout.textOff);
+    if (!/^\d+$/.test(body)) continue;
+    const xMm = units.rawToMm(i32(data, i + layout.xyOff));
+    const yMm = units.rawToMm(i32(data, i + layout.xyOff + 4));
+    if (!Number.isFinite(xMm) || !Number.isFinite(yMm)) continue;
+    if (Math.hypot(xMm, yMm) < 6) continue;
+    pkgSilkDigitN++;
+  }
+  const allowPkgSilkDigits = pkgSilkDigitN > 0 && pkgSilkDigitN <= kPkgSilkDigitFloodMax;
+
   const seen = new Set<string>();
   const out: AllegroText[] = [];
   for (let i = 0; i + layout.wrapSize <= data.length; i++) {
     if (data[i] !== kTypeStrWrap || data[i + 1] !== 0) continue;
-    if (data[i + 2] !== kClassRefdes) continue;
-    const kind = refdesUse(data[i + 3]!);
+    const cls = data[i + 2]!;
+    const sub = data[i + 3]!;
+    let kind: { use: NonNullable<AllegroText["use"]>; onBottom: boolean } | null = null;
+    if (cls === kClassRefdes || cls === kClassPackage) {
+      kind = refdesUse(sub);
+      if (
+        kind &&
+        cls === kClassPackage &&
+        (sub === kSubPkgSilkT || sub === kSubPkgSilkB) &&
+        !allowPkgSilkDigits
+      ) {
+        kind = null;
+      }
+    } else if (cls === kClassBoard) {
+      // BOARD GEOMETRY/SILKSCREEN_*（样板 03「RX_CH1」）；FAB_NOTES 等仍走 dim 暂缓。
+      const bu = boardTextUse(cls, sub, magic);
+      if (bu.use === "silk") kind = bu;
+    }
     if (!kind) continue;
     const sgKey = u32(data, i + layout.ptrOff);
     const sgAt = by31.get(sgKey);
     if (sgAt === undefined) continue;
     const body = readSgText(data, sgAt, layout.textOff);
     if (!body || isPlaceholderRef(body)) continue;
+    // PACKAGE：长水印一律收；短字仅纯数字针号（金标 SST/AST 有）；拒其它短标。
+    if (cls === kClassPackage && body.length < 4 && !/^\d+$/.test(body)) continue;
     const xMm = units.rawToMm(i32(data, i + layout.xyOff));
     const yMm = units.rawToMm(i32(data, i + layout.xyOff + 4));
     if (!Number.isFinite(xMm) || !Number.isFinite(yMm)) continue;
     if (Math.abs(xMm) > kCoordAbsMaxMm || Math.abs(yMm) > kCoordAbsMaxMm) continue;
+    // 定义侧本地针号（|xy|≲数 mm）勿当板坐标；实例副本已在板坐标（hypot 常 ≫6）。
+    if (cls === kClassPackage && /^\d+$/.test(body) && Math.hypot(xMm, yMm) < 6) continue;
+    // 板外 STACKUP 注记（x≪0）不进 ROI 丝印。
+    if (cls === kClassBoard && (xMm < -1 || xMm > 200 || yMm < -1 || yMm > 500)) continue;
     const dedupe = `${kind.use}:${kind.onBottom ? "B" : "T"}:${body}@${xMm.toFixed(3)},${yMm.toFixed(3)}`;
     if (seen.has(dedupe)) continue;
     seen.add(dedupe);
     const metrics = refdesMetrics(data, i, fonts);
     out.push({
       text: body,
-      refdes: body,
+      refdes: cls === kClassRefdes ? body : undefined,
       xMm,
       yMm,
       heightMm: metrics.heightMm,
       charWidthMm: metrics.charWidthMm,
+      advanceMm: metrics.advanceMm,
       strokeMm: metrics.strokeMm,
       align: metrics.align,
       mirror: metrics.mirror,
       angleDeg: metrics.angleDeg,
       onBottom: kind.onBottom,
       use: kind.use,
+      packagePin: cls === kClassPackage && /^\d+$/.test(body),
     });
   }
   return out;
@@ -336,6 +403,6 @@ export function readTexts(board: AllegroBoard, data: Buffer): void {
   const assy = refs.filter((t) => t.use === "assembly").length;
   const dimN = dimAll.filter((t) => t.use === "dimension").length;
   board.notes.push(
-    `texts: refdes0x0d silk=${silk} assy=${assy} fontBlocks=${fonts.size} dim=0/${dimN} (ansifont stick; FAB dim text deferred)`,
+    `texts: refdes0x0d+pkg+boardSilk silk=${silk} assy=${assy} fontBlocks=${fonts.size} dim=0/${dimN} (ansifont stick; FAB dim text deferred)`,
   );
 }

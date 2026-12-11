@@ -651,7 +651,7 @@ export function buildHqDesign(files: KiSheetFile[], rootFile: string): HqDesign 
         });
         continue;
       }
-      const src = sym || {
+      const src: KiSymbol = sym || {
         libId: inst.libId,
         power: false,
         refPrefix: "U",
@@ -662,6 +662,7 @@ export function buildHqDesign(files: KiSheetFile[], rootFile: string): HqDesign 
         props: [],
         pins: [],
         geoms: [],
+        props: [],
       };
       const pkg = ensurePackage(src, inst.unit, inst.convert);
       const pack = packages.get(pkg)!;

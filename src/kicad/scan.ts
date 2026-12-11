@@ -150,9 +150,18 @@ function isTextHidden(node: KicadNode): boolean {
   return readYes(node, "hide");
 }
 
-/** KiCad bare `unlocked` / `(unlocked yes)` — missing means keep_upright. */
+/**
+ * KiCad bare `unlocked` / `(unlocked yes)` — missing means keep_upright.
+ * 新格式常把裸原子写在 `(at x y [angle] unlocked)` 内（037 R37 等），
+ * 只扫 fp_text/property 子节点会漏掉，keep_upright 把 ±90 收成对侧半圈。
+ */
 function isTextUnlocked(node: KicadNode): boolean {
-  return readYes(node, "unlocked");
+  if (readYes(node, "unlocked")) return true;
+  const at = child(node, "at");
+  if (!at) return false;
+  return at.kids.some(
+    (k) => !k.isList && k.atom.toLowerCase() === "unlocked",
+  );
 }
 
 /** Keep-upright：收束到 (-90, 90]（与 V5 KicadPcbScan 一致）。 */

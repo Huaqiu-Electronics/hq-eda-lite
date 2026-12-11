@@ -2757,6 +2757,18 @@ function buildOpenApi(opts) {
           },
         },
       },
+      "/api/pcb/drc/run": {
+        post: {
+          tags: ["pcb"],
+          summary: "执行 DRC（当前仅：异网络导体间距 Different net clearance）",
+          description:
+            "对 .hqpcbx 会话执行 V5 同款异网导体间距检查（走线/过孔/引脚焊盘/铺铜，按对象规则取间距，默认回退 0.2 mm）。" +
+            "不修改工程。返回 rows（type/object/netA/netB/layer/actualValue/ruleValue/level/coordinate/…，" +
+            "含画布标记用毫米坐标 ax/ay/bx/by）。也接受 GET。",
+          parameters: [{ name: "session", in: "query", required: true, schema: { type: "string" } }],
+          responses: { "200": { description: "ok=true，rows 为违例列表" } },
+        },
+      },
       "/api/pcb/gerber": {
         get: {
           tags: ["pcb"],

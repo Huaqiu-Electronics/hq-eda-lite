@@ -257,11 +257,8 @@ function ensureStack(
     "SOLDERMASKEXPANSION",
     "SolderMaskExpansion",
   );
-  // 无铜皮孔焊盘且属于器件：金标开窗常 ≥4mil（AD001 P6/J5/J28）；
-  // 自由安装孔（无器件）跟板规则即可（角孔 3.35 ≈ 3.2+2×0.065）。
-  if (pad.holeOnlyPad && pad.compIndex >= 0) {
-    maskExp = Math.max(maskExp, 0.1016);
-  }
+  // AD001 器件孔（P6/J5）已是手动 exp=0.1016，无需再抬地板。
+  // 跟规则的 holeOnly（含器件，AD006）金标开窗=2×规则 exp（≈0.1），勿强行 ≥4mil。
   const pasteExp = padExpandMm(
     pad.pasteFromRule,
     pad.pasteExpMm,
@@ -271,10 +268,9 @@ function ensureStack(
   );
   // 顶阻焊跟 Top 铜；top=0（如 X2）→ 开窗直径=2×exp（金标 Top 0.13）。
   // 底阻焊跟 Bot 铜（无则 Mid）；X2 bot=1.524 → 底开窗 1.654=1.524+2×0.065。
-  // holeOnly：铜尺寸为 0。器件孔、或手动外扩的自由孔（AD001 角孔 3.2+2×0.075）跟孔径；
-  // 跟规则的自由 NPTH（AD004 Ø1.6）金标仅 2×exp≈0.1016（否则 ~2.28 mm²）。
-  const holeOnlyZeroBase =
-    pad.holeOnlyPad && pad.compIndex < 0 && pad.solderFromRule;
+  // holeOnly：铜尺寸为 0。手动外扩（AD001 角孔 3.2+2×0.075、器件孔 +4mil）跟 sizeX/Y；
+  // 跟规则（自由 NPTH AD004、器件孔 AD006）基径 0 → 开窗=2×规则 exp≈0.1016。
+  const holeOnlyZeroBase = pad.holeOnlyPad && pad.solderFromRule;
   const topMask = pad.holeOnlyPad
     ? !holeOnlyZeroBase
       ? { x: pad.sizeXMm, y: pad.sizeYMm }
