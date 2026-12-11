@@ -31,7 +31,7 @@ const { DesignRuleService, DesignRuleObjectType } = require("../DesignRuleServic
 const { ObjectService } = require("../ObjectService");
 const { ObjectRuleService } = require("../ObjectRuleService");
 const { pinGeometry } = require("../../board/pinGeometry");
-const { shapeDistance, arcPoints, shapeBox } = require("./drcGeometry");
+const { shapeDistance, arcPoints, arcThroughPoints, shapeBox } = require("./drcGeometry");
 
 const DBU_PER_MM = 1000000;
 const TYPE_NAME = "Different net clearance";
@@ -116,7 +116,8 @@ function trackShape(seg) {
   if (x1 === x2 && y1 === y2) return null;
   const half = width / 2;
   if (num(seg.segment_type) === 2 && num(seg.radius_mm) > 0) {
-    const pts = arcPoints(x1, y1, x2, y2, num(seg.cx_mm), num(seg.cy_mm), !!num(seg.clockwise));
+    // 走线圆弧：cx_mm/cy_mm 是圆弧中间点（不是圆心），三点定弧。
+    const pts = arcThroughPoints(x1, y1, num(seg.cx_mm), num(seg.cy_mm), x2, y2);
     const parts = [];
     for (let i = 0; i + 1 < pts.length; i++) {
       parts.push({ t: "cap", ax: pts[i].x, ay: pts[i].y, bx: pts[i + 1].x, by: pts[i + 1].y, r: half });

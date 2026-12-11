@@ -412,6 +412,27 @@ function arcPoints(sx, sy, ex, ey, cx, cy, clockwise, tol = 150) {
   return out;
 }
 
+/**
+ * 起点 / 弧上中间点 / 终点 三点确定圆弧并采样为折线点（含两端）。
+ * 走线段表 trace_segment 的 cx_mm/cy_mm 是圆弧中间点而不是圆心；方向由三点顺序决定。
+ * 三点共线时退化为两段直线。
+ * @param {number} tol 弦高容差 DBU
+ * @returns {{x:number,y:number}[]}
+ */
+function arcThroughPoints(sx, sy, mx, my, ex, ey, tol = 150) {
+  const d = 2 * (sx * (my - ey) + mx * (ey - sy) + ex * (sy - my));
+  if (Math.abs(d) < 1e-9) return [{ x: sx, y: sy }, { x: mx, y: my }, { x: ex, y: ey }];
+  const s2 = sx * sx + sy * sy;
+  const m2 = mx * mx + my * my;
+  const e2 = ex * ex + ey * ey;
+  const cx = (s2 * (my - ey) + m2 * (ey - sy) + e2 * (sy - my)) / d;
+  const cy = (s2 * (ex - mx) + m2 * (sx - ex) + e2 * (mx - sx)) / d;
+  // (M-S)×(E-M) < 0 → 顺时针（Y 向上坐标系）。
+  const cross = (mx - sx) * (ey - my) - (my - sy) * (ex - mx);
+  const pts = arcPoints(sx, sy, ex, ey, cx, cy, cross < 0, tol);
+  return pts;
+}
+
 /** 形状 AABB。 */
 function shapeBox(shape) {
   let x0 = Infinity;
@@ -428,4 +449,4 @@ function shapeBox(shape) {
   return { minX: x0, minY: y0, maxX: x1, maxY: y1 };
 }
 
-module.exports = { shapeDistance, arcPoints, shapeBox, partBox, pointSeg, segSeg, inPoly };
+module.exports = { shapeDistance, arcPoints, arcThroughPoints, shapeBox, partBox, pointSeg, segSeg, inPoly };

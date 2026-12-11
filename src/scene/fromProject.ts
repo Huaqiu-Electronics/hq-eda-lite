@@ -120,6 +120,32 @@ function arcPoints(x1, y1, x2, y2, cx, cy, clockwise) {
   return { xs, ys };
 }
 
+/**
+ * 起点 / 弧上中点 / 终点 三点定弧并采样（V5 trace_segment 的 cx/cy 为弧上中点）。
+ * 三点共线时退化为折线 起点→中点→终点。
+ * @param {number} x1
+ * @param {number} y1
+ * @param {number} mx
+ * @param {number} my
+ * @param {number} x2
+ * @param {number} y2
+ */
+function arcThroughMidPoint(x1, y1, mx, my, x2, y2) {
+  const ux = mx - x1;
+  const uy = my - y1;
+  const vx = x2 - x1;
+  const vy = y2 - y1;
+  const cross = ux * vy - uy * vx;
+  if (!Number.isFinite(cross) || cross === 0) return { xs: [x1, mx, x2], ys: [y1, my, y2] };
+  // 以起点为原点求外接圆心，避免大坐标相减的精度损失。
+  const uu = ux * ux + uy * uy;
+  const vv = vx * vx + vy * vy;
+  const cx = x1 + (uu * vy - vv * uy) / (2 * cross);
+  const cy = y1 + (ux * vv - vx * uu) / (2 * cross);
+  // 起点→中点→终点为顺时针（Y 向上）时 cross<0。
+  return arcPoints(x1, y1, x2, y2, cx, cy, cross < 0);
+}
+
 function copperContourPoints(contour, segments) {
   if (!segments?.length) return decodeCopperRing(contour.ring_data);
   if (contour.ring_data?.replace(/^\\b/, "").trim()) return;
@@ -422,7 +448,8 @@ function projectToBoardItems(proj) {
     let xs;
     let ys;
     if (type === 2) {
-      const arc = arcPoints(x1, y1, x2, y2, cx, cy, cw);
+      // V5 TraceSegment：cx/cy 是弧上中点（不是圆心），起点/中点/终点三点定弧。
+      const arc = arcThroughMidPoint(x1, y1, cx, cy, x2, y2);
       xs = arc.xs;
       ys = arc.ys;
     } else if (type === 4) {
