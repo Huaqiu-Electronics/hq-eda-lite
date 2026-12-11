@@ -5,6 +5,7 @@ import { ClipRegionBool } from "../src/geometry/clipRegionBool";
 import { CurveMath } from "../src/geometry/curveMath";
 import { FullContact } from "../src/board/copper/fullContact";
 import { CopperNativeRun } from "../src/board/copper/nativeRun";
+import { LocalMaterial } from "../src/geometry/localMaterial";
 import type { CopperContact } from "../src/board/copper/planObjects";
 
 before(() => ClipperRuntime.load());
@@ -56,6 +57,39 @@ test("same-net tracks use their entire physical copper and double only the shapi
   const added = full.scan(rect(3000000, 0, 7000000, 10000000));
   assert.equal(added[0].clearance, 500000);
   assert.equal(track.clearance, 300000);
+});
+
+test("track interior proof avoids intersection but boundary and missed endpoints retain full contact", () => {
+  const clip = new ClipRegionBool(), track = via("track", 0);
+  track.kind = "track";
+  track.body = rect(1000000, 4000000, 8000000, 200000);
+  track.source = { x1_mm: 1100000, y1_mm: 4100000, x2_mm: 8900000, y2_mm: 4100000 };
+  const inside = new FullContact([track], base, clip);
+  assert.deepEqual(inside.scan(base), []);
+  assert.equal(inside.calls.track_proof_hits, 1);
+  assert.equal(inside.calls.track_intersection_ms ?? 0, 0);
+  // 两端都在普通铜外，走线中段仍横穿普通铜，必须执行完整求交并保留。
+  const crossing = new FullContact([track], base, clip);
+  assert.deepEqual(crossing.scan(rect(4000000, 0, 1000000, 10000000)), []);
+  assert.equal(crossing.calls.track_proof_hits ?? 0, 0);
+  assert.equal(crossing.calls.track_intersection_ms, 1);
+  const tangent = new FullContact([track], base, clip);
+  assert.deepEqual(tangent.scan(rect(1000000, 4200000, 8000000, 100000)), [track]);
+});
+
+test("local material keeps enclosing islands and holes and matches whole material intersection", () => {
+  const clip = new ClipRegionBool(), local = new LocalMaterial();
+  const holed = clip.run("difference", base, rect(2000000, 2000000, 6000000, 6000000));
+  const distant = rect(20000000, 0, 1000000, 1000000), material = [...holed, ...distant];
+  for (const body of [rect(3000000, 3000000, 1000000, 1000000),
+    rect(1000000, 3000000, 2000000, 1000000), rect(10000000, 0, 1000000, 1000000)]) {
+    const nearby = local.near(material, body);
+    assert.equal(nearby.includes(distant[0]), false);
+    assert.deepEqual(clip.run("intersection", body, nearby), clip.run("intersection", body, material));
+  }
+  // 同一计算中铜皮版本变化时，按新材料身份重建索引，不能沿用旧的空查询。
+  assert.equal(local.near(distant, base).length, 0);
+  assert.equal(local.near([...distant, ...base], base).length, 1);
 });
 
 test("Full repair cascades from original sources and stops without mutating the plan", () => {

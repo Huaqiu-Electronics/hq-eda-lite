@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { performance } from "node:perf_hooks";
 import { boardError } from "../../board/boardEdit";
 import { CopperCurveCodec } from "../../board/copper/curveCodec";
 import { CopperGeometry } from "../../board/copper/copperGeometry";
@@ -11,22 +12,32 @@ import { CopperOptions, type CopperRules } from "./options";
 import { CopperSource } from "./source";
 import type { ThermalRule } from "./thermalRules";
 import { DesignRuleObjectType } from "../DesignRuleService";
+import { CopperBatchReads } from "./batchReads";
 
 export type CopperPrepared = {
   id: string; revision: number; layer: number; net: number; rules: CopperRules; plan: CopperPlan;
   higher: { id: string; base: CurveSet; clearance: number; baseClearance?: number }[];
+  /** 准备阶段不重叠分段计时，单位毫秒；只传纯值到工作线程。 */
+  prepareTiming?: Record<string, number>;
 };
 
 /** 业务入口：读取完整 BASE、有效规则、板域和障碍，再交付纯值计算计划。 */
 export class CopperFillSvc {
   private codec = new CopperCurveCodec();
   private readonly geometry = new CopperGeometry();
+  constructor(private readonly reads?: CopperBatchReads) {}
   prepare(db: DatabaseSync, id: string, minWidthMm?: unknown,
     inputCache?: ReturnType<typeof createCopperInputCache>): CopperPrepared {
+    const started = performance.now(), timing: Record<string, number> = {};
+    let phase = started;
+    const stamp = (name: string) => { const now = performance.now(); timing[name] = now - phase; phase = now; };
     if (!/^[1-9]\d*$/.test(id) || BigInt(id) > 0x7fffffffffffffffn) throw boardError(400, "请输入有效的铜区 ID");
     const row = db.prepare("SELECT layer_id,CAST(net_id AS TEXT) AS net_id,raw_geom_json FROM copper_pour WHERE id=?").get(id);
     if (!row) throw boardError(404, "铜区不存在");
-    const rules = new CopperOptions().read(row.raw_geom_json, true, minWidthMm), source = new CopperSource().read(db, id);
+    const rules = new CopperOptions().read(row.raw_geom_json, true, minWidthMm);
+    stamp("zone_rules_ms");
+    const source = this.reads ? this.reads.base(id) : new CopperSource().read(db, id);
+    stamp("base_read_ms");
     if (rules.fixed) throw boardError(409, "固定铜形不支持重新铺铜");
     const layer = Number(row.layer_id), net = Math.max(0, Number(row.net_id));
     const plan: CopperPlan = { base: source.curves, board: [], obstacles: [], tracks: [], minWidth: rules.minWidth };
@@ -35,15 +46,18 @@ export class CopperFillSvc {
       connection: rules.connection, thermal: structuredClone(rules.thermal),
       islandMinArea: rules.islandMinArea, fixed: rules.fixed, priority: rules.priority, order: rules.order };
     if (net > 0) plan.islandMinArea = rules.islandMinArea;
-    const result: CopperPrepared = { id, revision: Number(source.slot.source_rev), layer, net, rules, plan, higher: [] };
+    const result: CopperPrepared = { id, revision: Number(source.slot.source_rev), layer, net, rules, plan, higher: [], prepareTiming: timing };
     if (!Number.isSafeInteger(result.revision) || result.revision < 0) throw boardError(409, "BASE 修订无效");
-    if (rules.mode === 0) return result;
+    stamp("snapshot_ms");
+    if (rules.mode === 0) { timing.total_ms = performance.now() - started; return result; }
     const input = prepareCopperInput(db, id, rules, inputCache);
+    stamp("object_input_ms");
     plan.board = input.boardOutlines.flatMap(area => this.codec.regions([area.rings]));
     plan.limits = { copperOut: input.keepouts.flatMap(area => this.codec.regions([area.rings])),
       routeOut: input.routeOut.flatMap(area => this.codec.regions([area.rings])),
       routeIn: input.routeIn.flatMap(area => this.codec.regions([area.rings])) };
-    if (!rules.avoid) return result;
+    stamp("area_geometry_ms");
+    if (!rules.avoid) { timing.total_ms = performance.now() - started; return result; }
     plan.contacts = [
       ...input.padAnchors.map(item => ({
         id: item.id, net, layer, kind: item.kind, center: { x: item.pad.x, y: item.pad.y },
@@ -64,12 +78,14 @@ export class CopperFillSvc {
     // 兼容现有孤岛计算；正式对象快照保留身份，不再独立重建第二套几何。
     if (net > 0) plan.anchors = plan.contacts.filter(item => item.connection.pattern === "full")
       .flatMap(item => item.body);
+    stamp("anchor_geometry_ms");
     plan.contacts.push(...input.trackObstacles.map(item => ({
       id: item.id, net: item.netId, layer, kind: "track" as const,
       body: this.geometry.trackAnchor({ ...item, clearanceDbu: 0 }), clearance: item.clearanceDbu, baseClearance: item.baseClearanceDbu,
       connection: { pattern: "none" as const, min: 0, max: 0, width: 0, oversize: 0 }, source: { ...item },
     })));
     plan.tracks = input.trackObstacles.map(track => this.geometry.track(track));
+    stamp("track_geometry_ms");
     for (const { id: pinId, netId, kind, pad, clearanceDbu, baseClearanceDbu, holeDbu, holeX, holeY, thermal } of input.padObstacles) {
       const obstacle = { ...this.geometry.pad(pad, pinId, clearanceDbu), baseClearance: baseClearanceDbu };
       plan.contacts.push({ id: pinId, net: netId, layer,
@@ -85,6 +101,7 @@ export class CopperFillSvc {
       if (holeDbu > 0 && (!thermal || thermal.pattern === "none"))
         plan.obstacles.push(this.geometry.circularObstacle(holeX, holeY, holeDbu, clearanceDbu));
     }
+    stamp("pad_geometry_ms");
     for (const via of input.viaObstacles) {
       const diameter = Math.max(via.diameterDbu, via.holeDbu);
       const obstacle = { ...this.geometry.circularObstacle(via.x, via.y, diameter, via.clearanceDbu),
@@ -99,7 +116,10 @@ export class CopperFillSvc {
         shape: { x: via.x, y: via.y, w: diameter, h: diameter, angle: 0, shape: "circle" },
       });
     }
+    stamp("via_geometry_ms");
     this.higher(db, result);
+    stamp("higher_copper_ms");
+    timing.total_ms = performance.now() - started;
     return result;
   }
   private addConductor(plan: CopperPlan, obstacle: CopperPlan["obstacles"][number], rule: ThermalRule | undefined,
@@ -121,15 +141,16 @@ export class CopperFillSvc {
   }
   private higher(db: DatabaseSync, target: CopperPrepared) {
     const spacing = spacingResolver(db, target.net, target.layer, target.rules.clearance, target.rules.values);
-    const rows = db.prepare("SELECT CAST(id AS TEXT) AS id,CAST(net_id AS TEXT) AS net_id,raw_geom_json FROM copper_pour WHERE layer_id=? ORDER BY id").all(target.layer);
+    const rows = this.reads?.layer(target.layer) ?? db.prepare("SELECT CAST(id AS TEXT) AS id,CAST(net_id AS TEXT) AS net_id,raw_geom_json FROM copper_pour WHERE layer_id=? ORDER BY id").all(target.layer);
     for (const row of rows) {
       const id = String(row.id), net = Math.max(0, Number(row.net_id));
       if (id === target.id || (net > 0 && net === target.net)) continue;
-      const rules = new CopperOptions().read(row.raw_geom_json, false);
+      const rules = this.reads ? this.reads.options({ id, net_id: String(row.net_id), raw_geom_json: row.raw_geom_json })
+        : new CopperOptions().read(row.raw_geom_json, false);
       if (rules.mode === 0) continue;
       const candidate = { id, net, rules } as CopperPrepared;
       if (!rules.fixed && !this.before(candidate, target)) continue;
-      const base = new CopperSource().read(db, id).curves;
+      const base = (this.reads ? this.reads.base(id) : new CopperSource().read(db, id)).curves;
       const { clearanceDbu: clearance, baseClearanceDbu: baseClearance } = spacing(DesignRuleObjectType.eCopper, net, `铜区 ${id}`);
       if (rules.fixed) target.plan.obstacles.push({ curves: base, clearance, baseClearance });
       else target.higher.push({ id, base, clearance, baseClearance });
@@ -145,7 +166,7 @@ export class CopperFillSvc {
       obstacles.push({ curves: high.base, clearance: high.clearance, priorityId: high.id });
     }
     const result = this.geometry.run({ ...prepared.plan, obstacles, higherCopper });
-    return { ...result, state: 2 };
+    return { ...result, report: { ...result.report, prepare_timing_ms: prepared.prepareTiming }, state: 2 };
   }
   preview(db: DatabaseSync, id: string, minWidth?: number) {
     const prepared = this.prepare(db, id), completed = new Map<string, CurveSet>();

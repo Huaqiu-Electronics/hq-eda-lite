@@ -9,5 +9,9 @@ export type CopperReport = {
   islands?: { connected: number; isolated: number; regions: { index: number; connected: boolean }[]; removed?: number };
   thermal_refined: boolean; coarse_trial_ms: number; thermal_isolation_before_opening: boolean;
   thermal_generation_passes: number; island_filter_passes: number; elapsed_ms: number;
+  /** Full阶段墙钟分解及其内部谓词成本；scan_ms包含predicate时间，不可重复相加。 */
+  full_timing_ms?: Record<string, number>;
+  full_predicate_ms?: Record<string, number>;
+  full_predicate_calls?: Record<string, number>;
 };
 

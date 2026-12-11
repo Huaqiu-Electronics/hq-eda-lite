@@ -163,20 +163,31 @@ export class CopperNativeRun {
     };
     current = ordinary();
     stamp("opening_ms");
+    const fullStart = performance.now();
     const full = new FullContact(plan.contacts ?? [], plan.base, boolean);
+    const fullStages = { initialize_ms: performance.now() - fullStart, contact_plane_ms: 0,
+      scan_ms: 0, rejected_expand_ms: 0, ordinary_rebuild_ms: 0 };
     // 资格只读取普通铜减去完整热隔离区；后续生成的新热桥不能反向证明 Full。
 
     while (true) {
+      let tick = performance.now();
       const contactPlane = nominalIsolation.length ? boolean.run("difference", current, nominalIsolation) : current;
+      fullStages.contact_plane_ms += performance.now() - tick;
+      tick = performance.now();
       const added = full.scan(contactPlane);
+      fullStages.scan_ms += performance.now() - tick;
       if (!added.length) break;
+      tick = performance.now();
       for (const object of added) {
         const source = object.body, clearance = object.clearance + guard;
         fullPhysical.push(...boolean.offset(source, object.clearance));
         blockers.push(...boolean.offset(source, clearance));
         if (openingRadius) openedBlockers.push(...boolean.offset(source, clearance + openingRadius));
       }
+      fullStages.rejected_expand_ms += performance.now() - tick;
+      tick = performance.now();
       current = ordinary();
+      fullStages.ordinary_rebuild_ms += performance.now() - tick;
     }
     stamp("full_contact_ms");
     if (nominalIsolation.length) current = boolean.run("difference", current, nominalIsolation);
@@ -223,6 +234,7 @@ export class CopperNativeRun {
       source_domain_verified: true,
       full_contact_rounds: full.rounds, full_contact_rejected: full.denied.length,
       full_contact_scanned: full.scanned,
+      full_timing_ms: fullStages, full_predicate_ms: full.timing, full_predicate_calls: full.calls,
       publication_source_reused: true, publication_rounding: false,
       min_width_dbu: plan.minWidth, quantization_dbu: 0, thermal: generated.report, islands,
       thermal_refined: false, coarse_trial_ms: 0, thermal_isolation_before_opening: true, thermal_generation_passes: pads.length ? 1 : 0, island_filter_passes: threshold === undefined ? 0 : 1,

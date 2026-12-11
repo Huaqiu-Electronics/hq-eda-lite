@@ -14,6 +14,7 @@ import { CurveMath } from "../src/geometry/curveMath";
 import type { CurveRing } from "../src/geometry/curveTypes";
 import { ObjectService } from "../src/service/ObjectService";
 import { createSolidCopper, copperCreateOptions } from "../src/service/copper/create";
+import { CopperBatchReads } from "../src/service/copper/batchReads";
 
 const math = new CurveMath();
 const box = (x = 0, y = 0, w = 10000000, h = 10000000) =>
@@ -24,6 +25,26 @@ function database() {
   db.exec(readFileSync("orm/generated/HQPCBLite_Table_Initialization.sql", "utf8"));
   return db;
 }
+
+test("batch source reuse preserves dependency plans and refreshes on the next batch", () => {
+  const db = database();
+  try {
+    zone(db, 1, box(), { priority: 10 }, 1);
+    zone(db, 2, box(2000000), { priority: 5 }, 2);
+    zone(db, 3, box(4000000), {}, 3);
+    const plain = new CopperFillSvc();
+    const reads = new CopperBatchReads(db), cached = new CopperFillSvc(reads);
+    for (const id of ["1", "2", "3"]) {
+      const original = plain.prepare(db, id), reused = cached.prepare(db, id);
+      const { prepareTiming: ignoredA, ...a } = original;
+      const { prepareTiming: ignoredB, ...b } = reused;
+      assert.deepEqual(b, a);
+    }
+    assert.strictEqual(reads.base("1"), reads.base("1"));
+    db.prepare("UPDATE copper_pour_geometry SET source_rev=4 WHERE pour_id=1").run();
+    assert.equal(Number(new CopperBatchReads(db).base("1").slot.source_rev), 4);
+  } finally { db.close(); }
+});
 function zone(db: DatabaseSync, id: number, ring: CurveRing = box(), options = {}, net = 1, layer = 0) {
   db.prepare("INSERT INTO copper_pour(id,layer_id,net_id,raw_geom_json) VALUES(?,?,?,?)")
     .run(id, layer, net, JSON.stringify({ min_width: 0, clearance: 200000, ...options }));

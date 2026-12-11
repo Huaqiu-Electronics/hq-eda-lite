@@ -1,4 +1,6 @@
 import { EngineeringMaterial } from "../../geometry/engineeringMaterial";
+import { LocalMaterial } from "../../geometry/localMaterial";
+import { performance } from "node:perf_hooks";
 import { ClipRegionBool } from "../../geometry/clipRegionBool";
 import type { CurvePoint, CurveSet } from "../../geometry/curveTypes";
 import type { CopperContact } from "./planObjects";
@@ -8,15 +10,38 @@ export class FullContact {
   readonly denied: CopperContact[] = [];
   rounds = 0;
   scanned = 0;
+  /** 不重叠的资格谓词计时，单位毫秒；次数用于区分单次成本与重复扫描。 */
+  readonly timing: Record<string, number> = {};
+  readonly calls: Record<string, number> = {};
+  private measure<T>(name: string, run: () => T): T {
+    const start = performance.now();
+    try { return run(); } finally {
+      this.timing[name] = (this.timing[name] ?? 0) + performance.now() - start;
+      this.calls[name] = (this.calls[name] ?? 0) + 1;
+    }
+  }
   private readonly active = new Set<CopperContact>();
   private readonly base: CurveSet;
   private readonly material = new EngineeringMaterial();
+  private readonly local = new LocalMaterial();
+  /** 同网走线仅在两个真实铜形都严格包含原始中心线端点时提前证明正面积接触。 */
+  private trackProof(object: CopperContact, material: CurveSet): boolean {
+    for (const suffix of ["1", "2"]) {
+      const point = { x: Number(object.source[`x${suffix}_mm`]), y: Number(object.source[`y${suffix}_mm`]) };
+      if (![point.x, point.y].every(Number.isSafeInteger)) continue;
+      // 边界点、孔内点及未命中只能进入完整求交，不能直接判为失连。
+      if (this.material.state(material, point) === 1 && this.material.state(object.body, point) === 1) return true;
+    }
+    return false;
+  }
   constructor(private readonly objects: CopperContact[], base: CurveSet, private readonly clip: ClipRegionBool) {
     this.base = clip.run("union", base);
   }
 
   /** Full与热桥共享整数点状态，保留原查询接口。 */
-  state(material: CurveSet, point: CurvePoint): number { return this.material.state(material, point); }
+  state(material: CurveSet, point: CurvePoint): number {
+    return this.measure("point_state_ms", () => this.material.state(material, point));
+  }
 
   /** 圆心到整段的精确距离，二倍坐标允许半 DBU 半径，不以内接折线猜圆盘接触。 */
   private circleTouches(material: CurveSet, center: CurvePoint, radius: number): boolean {
@@ -38,8 +63,9 @@ export class FullContact {
     const first = ring[0];
     const circle = first?.center && ring.every(edge => edge.center?.x === first.center!.x &&
       edge.center?.y === first.center!.y && edge.radius === first.radius);
-    if (circle) return this.circleTouches(material, first.center!, first.radius + gap);
-    return this.clip.run("intersection", this.clip.offset(object.body, gap), material).length > 0;
+    if (circle) return this.measure("circle_touch_ms", () => this.circleTouches(material, first.center!, first.radius + gap));
+    const envelope = this.measure("envelope_offset_ms", () => this.clip.offset(object.body, gap));
+    return this.measure("envelope_intersection_ms", () => this.clip.run("intersection", envelope, material).length > 0);
   }
 
   /** 返回本轮新增拒绝对象；所有对象消费同一版本普通铜，下一版本重新扫描未拒绝来源。 */
@@ -51,7 +77,13 @@ export class FullContact {
       if (!Number.isSafeInteger(gap) || gap < 0 || gap > object.clearance) throw new Error("copper.full_gap_range");
       this.scanned++;
       if (object.kind === "track") {
-        if (!object.clearance || this.clip.run("intersection", object.body, material).length) continue;
+        if (!object.clearance) continue;
+        if (this.measure("track_proof_ms", () => this.trackProof(object, material))) {
+          this.calls.track_proof_hits = (this.calls.track_proof_hits ?? 0) + 1;
+          continue;
+        }
+        const nearby = this.measure("track_local_query_ms", () => this.local.near(material, object.body));
+        if (this.measure("track_intersection_ms", () => this.clip.run("intersection", object.body, nearby).length)) continue;
       } else {
         if (!object.center) throw new Error("copper.full_origin_missing");
         if (this.state(material, object.center) >= 0) continue;
