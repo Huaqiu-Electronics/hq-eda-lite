@@ -662,7 +662,6 @@ export function buildHqDesign(files: KiSheetFile[], rootFile: string): HqDesign 
         props: [],
         pins: [],
         geoms: [],
-        props: [],
       };
       const pkg = ensurePackage(src, inst.unit, inst.convert);
       const pack = packages.get(pkg)!;
