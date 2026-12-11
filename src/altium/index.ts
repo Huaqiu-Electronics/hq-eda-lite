@@ -21,3 +21,4 @@ export {
 export { convertAltiumPcbToHqpcbx } from "./convert.js";
 export type { ConvertAltiumOpts } from "./convert.js";
 export { pushAltiumToBoard } from "./write/push.js";
+export * from "./sch/index.js";
