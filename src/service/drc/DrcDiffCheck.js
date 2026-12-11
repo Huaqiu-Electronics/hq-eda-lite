@@ -35,8 +35,8 @@ const { shapeDistance, arcPoints, shapeBox } = require("./drcGeometry");
 
 const DBU_PER_MM = 1000000;
 const TYPE_NAME = "Different net clearance";
-const MAX_PAIRS = 500000;
-const MAX_ISSUES = 5000;
+const MAX_PAIRS = 50000000;
+const MAX_ISSUES = 200000;
 
 /** 与 V5 DrcSettings 默认等级阈值一致。 */
 const DEFAULT_SETTINGS = Object.freeze({ highLevel: 10, mediumLevel: 5, lowLevel: 0 });
@@ -401,17 +401,19 @@ function loadCopper(db, names, items) {
     } catch {
       continue;
     }
-    const rings = [];
-    const holes = [];
+    // 每个独立区域（外环 + 其孔）一个部件，孤岛落在别的区域孔内时仍按铜面处理。
+    const parts = [];
     for (const region of regions || []) {
       const outer = segmentsToRing(region.vecOutlines || []);
-      if (outer) rings.push(outer);
+      if (!outer) continue;
+      const holes = [];
       for (const h of region.vecHoles || []) {
         const ring = segmentsToRing(h);
         if (ring) holes.push(ring);
       }
+      parts.push({ t: "poly", rings: [outer], holes });
     }
-    if (!rings.length) continue;
+    if (!parts.length) continue;
     const netId = num(pour.net_id);
     const layer = num(pour.layer_id);
     items.push(
@@ -425,7 +427,7 @@ function loadCopper(db, names, items) {
         ruleType: DesignRuleObjectType.eCopper,
         objectType: "Copper",
         refDes: "",
-        shape: polyShape(rings, holes),
+        shape: { parts },
       }),
     );
   }

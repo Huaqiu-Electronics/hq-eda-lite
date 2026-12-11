@@ -1218,7 +1218,7 @@ async function main() {
 
   // ───────────── DRC（检查 → DRC / 查看）─────────────
   // 对应 PCB_V5 check.drc / check.view：服务端执行「异网络导体间距」，结果弹表格 + 画布 DRC 标记。
-  const drc = { rows: [], meta: null, sel: -1, running: false, dlg: null, svg: null }
+  const drc = { rows: [], meta: null, sel: -1, running: false, dlg: null, svg: null, busy: null, error: '' }
   const SVG_NS = 'http://www.w3.org/2000/svg'
   const escHtml = (s) =>
     String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
@@ -1317,6 +1317,7 @@ async function main() {
   function clearDrcMarks() {
     drc.rows = []
     drc.meta = null
+    drc.error = ''
     drc.sel = -1
     closeDrcDialog()
     schedulePaint()
@@ -1342,7 +1343,7 @@ async function main() {
     const type = drc.meta?.type || 'Different net clearance'
     const head = document.createElement('div')
     head.className = 'drc-head'
-    head.innerHTML = `<span class="drc-title">${escHtml((en ? 'DRC Report' : 'DRC 检查结果') + ' — ' + type + ' (' + total + ')')}</span>`
+    head.innerHTML = `<span class="drc-title">${escHtml((en ? 'DRC Report' : 'DRC 检查结果') + ' — ' + type + (drc.error ? '' : ' (' + total + ')'))}</span>`
     const x = document.createElement('button')
     x.type = 'button'
     x.className = 'drc-x'
@@ -1370,10 +1371,18 @@ async function main() {
     })
     html += '</tbody></table>'
     wrap.innerHTML = html
-    if (!total) {
+    if (drc.error) {
+      wrap.innerHTML = ''
+      const err = document.createElement('p')
+      err.className = 'drc-empty'
+      err.style.cssText = 'position:static;padding:16px;color:#e74c3c;white-space:pre-wrap;word-break:break-all'
+      err.textContent = (en ? 'DRC failed: ' : 'DRC 检查失败：') + drc.error
+      wrap.appendChild(err)
+    } else if (!total) {
       const empty = document.createElement('p')
       empty.className = 'drc-empty'
-      empty.textContent = en ? 'No violations found.' : '未发现异网络导体间距违例。'
+      empty.style.cssText = 'position:static;padding:16px'
+      empty.textContent = en ? 'Check finished: no violations found.' : '检查完成：未发现异网络导体间距违例。'
       wrap.appendChild(empty)
     }
     wrap.addEventListener('click', (e) => {
@@ -1408,30 +1417,78 @@ async function main() {
     drc.dlg = mask
   }
 
-  /** 检查 → DRC：请求服务端检查并展示结果。 */
+  /** 检查进行中的遮罩：检查完成前一直显示，结束后关闭并弹出结果。 */
+  function showDrcBusy() {
+    hideDrcBusy()
+    const en = lang === 'en'
+    const mask = document.createElement('div')
+    mask.className = 'drc-mask'
+    mask.style.cssText = 'background:rgba(0,0,0,.35);pointer-events:auto;align-items:center;justify-content:center;z-index:9999'
+    const box = document.createElement('div')
+    box.style.cssText =
+      'padding:18px 28px;border-radius:8px;background:#1f2430;color:#fff;font-size:14px;box-shadow:0 6px 24px rgba(0,0,0,.45);display:flex;align-items:center;gap:12px'
+    const spin = document.createElement('span')
+    spin.style.cssText =
+      'width:16px;height:16px;border:2px solid rgba(255,255,255,.3);border-top-color:#fff;border-radius:50%;display:inline-block;animation:drcspin .8s linear infinite'
+    const msg = document.createElement('span')
+    msg.textContent = en ? 'DRC running, please wait…' : 'DRC 检查中，请稍候…'
+    if (!document.getElementById('drc-spin-style')) {
+      const st = document.createElement('style')
+      st.id = 'drc-spin-style'
+      st.textContent = '@keyframes drcspin{to{transform:rotate(360deg)}}'
+      document.head.appendChild(st)
+    }
+    box.append(spin, msg)
+    mask.appendChild(box)
+    ;(root || document.body).appendChild(mask)
+    drc.busy = mask
+  }
+
+  function hideDrcBusy() {
+    if (drc.busy) {
+      drc.busy.remove()
+      drc.busy = null
+    }
+  }
+
+  /** 检查 → DRC：请求服务端检查，检查完毕后无论有无违例、成功与否都弹出结果窗口。 */
   async function runDrc() {
     if (drc.running) return
     const en = lang === 'en'
     const session = drcSessionId()
     if (!session) {
+      drc.rows = []
+      drc.meta = null
+      drc.sel = -1
+      drc.error = en ? 'No project session; open a .hqpcbx board first.' : '无工程会话，请先打开 .hqpcbx 工程。'
+      openDrcDialog()
       setStatus(en ? 'DRC needs a session-backed .hqpcbx board' : '无工程会话，无法执行 DRC')
       return
     }
     drc.running = true
     setStatus(en ? 'DRC running…' : 'DRC 检查中…')
+    showDrcBusy()
+    // 先让等待遮罩绘制出来，再发起请求。
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)))
     try {
       const res = await fetch('/api/pcb/drc/run?session=' + encodeURIComponent(session), { method: 'POST' })
       let j = null
+      let raw = ''
       try {
-        j = await res.json()
+        raw = await res.text()
+        j = JSON.parse(raw)
       } catch {
         /* ignore */
       }
-      if (!res.ok || !j || j.ok === false) throw new Error((j && j.error) || 'HTTP ' + res.status)
+      if (!res.ok || !j || j.ok === false) {
+        throw new Error((j && (j.error || j.message)) || 'HTTP ' + res.status + (raw && !j ? ' ' + raw.slice(0, 200) : ''))
+      }
+      drc.error = ''
       drc.rows = Array.isArray(j.rows) ? j.rows : []
       drc.meta = j
       drc.sel = -1
       viewOn.drc = true
+      hideDrcBusy()
       openDrcDialog()
       schedulePaint()
       setStatus(
@@ -1441,15 +1498,23 @@ async function main() {
       )
     } catch (e) {
       console.warn('[boot] DRC', e)
-      setStatus('DRC: ' + (e?.message || e))
+      hideDrcBusy()
+      drc.rows = []
+      drc.meta = null
+      drc.sel = -1
+      drc.error = String(e?.message || e)
+      openDrcDialog()
+      schedulePaint()
+      setStatus('DRC: ' + drc.error)
     } finally {
+      hideDrcBusy()
       drc.running = false
     }
   }
 
   /** 检查 → 查看：重新打开上一次 DRC 结果。 */
   function viewDrc() {
-    if (!drc.meta) {
+    if (!drc.meta && !drc.error) {
       setStatus(lang === 'en' ? 'No DRC result yet — run Check → DRC first' : '尚无 DRC 结果，请先执行 检查 → DRC')
       return
     }

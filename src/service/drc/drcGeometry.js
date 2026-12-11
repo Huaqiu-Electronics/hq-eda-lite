@@ -76,50 +76,137 @@ function segSeg(a1x, a1y, a2x, a2y, b1x, b1y, b2x, b2y) {
   return best;
 }
 
-/** 点在单个环内（射线法）。 */
-function inRing(px, py, ring) {
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const xi = ring[i].x;
-    const yi = ring[i].y;
-    const xj = ring[j].x;
-    const yj = ring[j].y;
-    if (yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) inside = !inside;
-  }
-  return inside;
-}
-
-/** 点在多边形铜面内：落入任一外环且不在任一孔内。 */
-function inPoly(px, py, poly) {
-  let inOuter = false;
-  for (const ring of poly.rings) {
-    if (inRing(px, py, ring)) {
-      inOuter = true;
-      break;
-    }
-  }
-  if (!inOuter) return false;
-  for (const hole of poly.holes) if (inRing(px, py, hole)) return false;
-  return true;
-}
-
-/** 多边形所有边（外环 + 孔）。 */
-function polyEdges(poly) {
-  if (poly._edges) return poly._edges;
-  const out = [];
-  const push = (ring) => {
+/**
+ * 多边形边索引：把外环 + 孔的所有边放进均匀网格，间距查询与点在面内判断只访问附近的边，
+ * 大铜皮（十万级顶点）也能毫秒级完成。结果缓存在 poly._idx。
+ */
+function polyIndex(poly) {
+  if (poly._idx) return poly._idx;
+  const edges = [];
+  const edgeRing = [];
+  const ringHole = [];
+  let ringId = 0;
+  const pushRing = (ring, hole) => {
+    if (!ring || ring.length < 2) return;
     for (let i = 0; i < ring.length; i++) {
       const a = ring[i];
       const b = ring[(i + 1) % ring.length];
-      out.push(a.x, a.y, b.x, b.y);
+      edges.push(a.x, a.y, b.x, b.y);
+      edgeRing.push(ringId);
     }
+    ringHole.push(hole ? 1 : 0);
+    ringId++;
   };
-  for (const r of poly.rings) push(r);
-  for (const r of poly.holes) push(r);
-  poly._edges = out;
-  return out;
+  for (const r of poly.rings) pushRing(r, false);
+  for (const r of poly.holes) pushRing(r, true);
+
+  const n = edgeRing.length;
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (let i = 0; i < edges.length; i += 2) {
+    const x = edges[i];
+    const y = edges[i + 1];
+    if (x < x0) x0 = x;
+    if (x > x1) x1 = x;
+    if (y < y0) y0 = y;
+    if (y > y1) y1 = y;
+  }
+  if (!n) {
+    x0 = y0 = 0;
+    x1 = y1 = 1;
+  }
+  const w = Math.max(x1 - x0, 1);
+  const h = Math.max(y1 - y0, 1);
+  // 约每格 4 条边；每轴格数限制在 [1, 1024]。
+  const cell = Math.max(Math.sqrt((w * h * 4) / Math.max(n, 1)), Math.max(w, h) / 1024, 1);
+  const nx = Math.max(1, Math.min(1024, Math.ceil(w / cell)));
+  const ny = Math.max(1, Math.min(1024, Math.ceil(h / cell)));
+  const cw = w / nx;
+  const ch = h / ny;
+  const cells = new Array(nx * ny);
+  for (let e = 0; e < n; e++) {
+    const k = e * 4;
+    const ex0 = Math.min(edges[k], edges[k + 2]);
+    const ex1 = Math.max(edges[k], edges[k + 2]);
+    const ey0 = Math.min(edges[k + 1], edges[k + 3]);
+    const ey1 = Math.max(edges[k + 1], edges[k + 3]);
+    const cx0 = Math.max(0, Math.min(nx - 1, Math.floor((ex0 - x0) / cw)));
+    const cx1 = Math.max(0, Math.min(nx - 1, Math.floor((ex1 - x0) / cw)));
+    const cy0 = Math.max(0, Math.min(ny - 1, Math.floor((ey0 - y0) / ch)));
+    const cy1 = Math.max(0, Math.min(ny - 1, Math.floor((ey1 - y0) / ch)));
+    for (let cy = cy0; cy <= cy1; cy++) {
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const c = cy * nx + cx;
+        (cells[c] || (cells[c] = [])).push(e);
+      }
+    }
+  }
+  const idx = { edges, edgeRing, ringHole, n, x0, y0, x1, y1, nx, ny, cw, ch, cells, stamp: new Int32Array(n), mark: 0 };
+  poly._idx = idx;
+  return idx;
 }
 
+/** 遍历与窗口相交的边（每条边只回调一次）；回调返回 true 则提前结束。 */
+function queryEdges(idx, wx0, wy0, wx1, wy1, fn) {
+  if (!idx.n || wx1 < idx.x0 || wx0 > idx.x1 || wy1 < idx.y0 || wy0 > idx.y1) return;
+  const { nx, ny, cw, ch, cells, edges, stamp } = idx;
+  const cx0 = Math.max(0, Math.min(nx - 1, Math.floor((wx0 - idx.x0) / cw)));
+  const cx1 = Math.max(0, Math.min(nx - 1, Math.floor((wx1 - idx.x0) / cw)));
+  const cy0 = Math.max(0, Math.min(ny - 1, Math.floor((wy0 - idx.y0) / ch)));
+  const cy1 = Math.max(0, Math.min(ny - 1, Math.floor((wy1 - idx.y0) / ch)));
+  const mark = ++idx.mark;
+  for (let cy = cy0; cy <= cy1; cy++) {
+    for (let cx = cx0; cx <= cx1; cx++) {
+      const list = cells[cy * nx + cx];
+      if (!list) continue;
+      for (let q = 0; q < list.length; q++) {
+        const e = list[q];
+        if (stamp[e] === mark) continue;
+        stamp[e] = mark;
+        const k = e * 4;
+        if (fn(edges[k], edges[k + 1], edges[k + 2], edges[k + 3]) === true) return;
+      }
+    }
+  }
+}
+
+/** 点在多边形铜面内：落入任一外环且不在任一孔内（水平射线只扫描所在网格行）。 */
+function inPoly(px, py, poly) {
+  const idx = polyIndex(poly);
+  if (!idx.n || px < idx.x0 || px > idx.x1 || py < idx.y0 || py > idx.y1) return false;
+  const { nx, ny, cw, ch, cells, edges, edgeRing, ringHole, stamp } = idx;
+  const cy = Math.max(0, Math.min(ny - 1, Math.floor((py - idx.y0) / ch)));
+  const cx0 = Math.max(0, Math.min(nx - 1, Math.floor((px - idx.x0) / cw)));
+  const mark = ++idx.mark;
+  const parity = new Map();
+  for (let cx = cx0; cx < nx; cx++) {
+    const list = cells[cy * nx + cx];
+    if (!list) continue;
+    for (let q = 0; q < list.length; q++) {
+      const e = list[q];
+      if (stamp[e] === mark) continue;
+      stamp[e] = mark;
+      const k = e * 4;
+      const xi = edges[k];
+      const yi = edges[k + 1];
+      const xj = edges[k + 2];
+      const yj = edges[k + 3];
+      if (yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
+        const r = edgeRing[e];
+        parity.set(r, !parity.get(r));
+      }
+    }
+  }
+  let inOuter = false;
+  for (const [r, odd] of parity) {
+    if (!odd) continue;
+    if (ringHole[r]) return false;
+    inOuter = true;
+  }
+  return inOuter;
+}
 /** 部件 AABB。 */
 function partBox(p) {
   if (p._box) return p._box;
@@ -173,35 +260,41 @@ function capCap(a, b) {
   };
 }
 
-/** 胶囊 - 多边形。 */
-function capPoly(c, poly) {
-  // 中心线端点落入铜面：重叠。
+/** 胶囊 - 多边形（limit：只关心该距离以内的结果，更远返回 null）。 */
+function capPoly(c, poly, limit) {
+  const idx = polyIndex(poly);
+  if (!idx.n) return null;
+  const pad = c.r + (Number.isFinite(limit) ? limit : Math.hypot(idx.x1 - idx.x0, idx.y1 - idx.y0));
+  let best = null;
+  queryEdges(
+    idx,
+    Math.min(c.ax, c.bx) - pad,
+    Math.min(c.ay, c.by) - pad,
+    Math.max(c.ax, c.bx) + pad,
+    Math.max(c.ay, c.by) + pad,
+    (x1, y1, x2, y2) => {
+      const s = segSeg(c.ax, c.ay, c.bx, c.by, x1, y1, x2, y2);
+      if (best === null || s.d < best.d) best = s;
+      return s.d === 0;
+    },
+  );
+  // 边界与胶囊相交/相触：重叠。
+  if (best && best.d <= c.r) return { d: 0, ax: best.bx, ay: best.by, bx: best.bx, by: best.by };
+  // 胶囊整体落在铜面内部（边界离得远）：重叠。
   if (inPoly(c.ax, c.ay, poly)) return { d: 0, ax: c.ax, ay: c.ay, bx: c.ax, by: c.ay };
   if (inPoly(c.bx, c.by, poly)) return { d: 0, ax: c.bx, ay: c.by, bx: c.bx, by: c.by };
-  const edges = polyEdges(poly);
-  let best = null;
-  for (let i = 0; i < edges.length; i += 4) {
-    const s = segSeg(c.ax, c.ay, c.bx, c.by, edges[i], edges[i + 1], edges[i + 2], edges[i + 3]);
-    if (best === null || s.d < best.d) {
-      best = s;
-      if (s.d === 0) break;
-    }
-  }
   if (!best) return null;
-  if (best.d <= c.r) {
-    return { d: 0, ax: best.bx, ay: best.by, bx: best.bx, by: best.by };
-  }
   const ux = (best.bx - best.ax) / best.d;
   const uy = (best.by - best.ay) / best.d;
   return { d: best.d - c.r, ax: best.ax + ux * c.r, ay: best.ay + uy * c.r, bx: best.bx, by: best.by };
 }
 
-/** 多边形 - 多边形。 */
-function polyPoly(a, b) {
-  const ea = polyEdges(a);
-  const eb = polyEdges(b);
-  if (!ea.length || !eb.length) return null;
-  // 顶点互相包含 → 重叠。
+/** 多边形 - 多边形（只关心 limit 以内的结果，更远返回 null）。 */
+function polyPoly(a, b, limit) {
+  const ia = polyIndex(a);
+  const ib = polyIndex(b);
+  if (!ia.n || !ib.n) return null;
+  // 外环互相包含 → 重叠（每个外环取首顶点探测对方）。
   const probe = (from, to) => {
     for (const ring of from.rings) {
       const pt = ring[0];
@@ -211,30 +304,55 @@ function polyPoly(a, b) {
   };
   const inside = probe(a, b) || probe(b, a);
   if (inside) return { d: 0, ax: inside.x, ay: inside.y, bx: inside.x, by: inside.y };
+
+  // 遍历边较少的一方，在另一方索引中只查附近的边。
+  const swap = ia.n > ib.n;
+  const from = swap ? ib : ia;
+  const to = swap ? ia : ib;
+  const bound0 = Number.isFinite(limit) ? limit : Math.hypot(Math.max(ia.x1, ib.x1) - Math.min(ia.x0, ib.x0), Math.max(ia.y1, ib.y1) - Math.min(ia.y0, ib.y0));
   let best = null;
-  for (let i = 0; i < ea.length; i += 4) {
-    for (let j = 0; j < eb.length; j += 4) {
-      const s = segSeg(ea[i], ea[i + 1], ea[i + 2], ea[i + 3], eb[j], eb[j + 1], eb[j + 2], eb[j + 3]);
+  let bound = bound0;
+  const { edges, n } = from;
+  for (let e = 0; e < n; e++) {
+    const k = e * 4;
+    const ax1 = edges[k];
+    const ay1 = edges[k + 1];
+    const ax2 = edges[k + 2];
+    const ay2 = edges[k + 3];
+    const wx0 = Math.min(ax1, ax2) - bound;
+    const wx1 = Math.max(ax1, ax2) + bound;
+    const wy0 = Math.min(ay1, ay2) - bound;
+    const wy1 = Math.max(ay1, ay2) + bound;
+    if (wx1 < to.x0 || wx0 > to.x1 || wy1 < to.y0 || wy0 > to.y1) continue;
+    let stop = false;
+    queryEdges(to, wx0, wy0, wx1, wy1, (bx1, by1, bx2, by2) => {
+      const s = segSeg(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2);
       if (best === null || s.d < best.d) {
         best = s;
-        if (s.d === 0) return best;
+        if (s.d < bound) bound = s.d;
+        if (s.d === 0) {
+          stop = true;
+          return true;
+        }
       }
-    }
+      return false;
+    });
+    if (stop) break;
   }
-  return best;
+  if (!best) return null;
+  return swap ? { d: best.d, ax: best.bx, ay: best.by, bx: best.ax, by: best.ay } : best;
 }
 
 /** 两个部件的距离。 */
-function partDistance(a, b) {
+function partDistance(a, b, limit) {
   if (a.t === "cap" && b.t === "cap") return capCap(a, b);
-  if (a.t === "cap") return capPoly(a, b);
+  if (a.t === "cap") return capPoly(a, b, limit);
   if (b.t === "cap") {
-    const r = capPoly(b, a);
+    const r = capPoly(b, a, limit);
     return r ? { d: r.d, ax: r.bx, ay: r.by, bx: r.ax, by: r.ay } : null;
   }
-  return polyPoly(a, b);
+  return polyPoly(a, b, limit);
 }
-
 /**
  * 两个导体形状的最小距离。
  * @param {{parts: object[]}} first
@@ -249,7 +367,7 @@ function shapeDistance(first, second, limit = Infinity) {
     for (const b of second.parts) {
       // 部件 AABB 已超出 limit：不可能比当前更近，且调用方只关心 limit 内违例。
       if (boxGap(boxA, partBox(b)) > limit) continue;
-      const r = partDistance(a, b);
+      const r = partDistance(a, b, limit);
       if (!r) continue;
       if (best === null || r.d < best.d) {
         best = r;
@@ -272,7 +390,7 @@ function shapeDistance(first, second, limit = Infinity) {
  * @param {number} [tol] 弦高容差 DBU
  * @returns {{x:number,y:number}[]}
  */
-function arcPoints(sx, sy, ex, ey, cx, cy, clockwise, tol = 2000) {
+function arcPoints(sx, sy, ex, ey, cx, cy, clockwise, tol = 150) {
   const r = Math.hypot(sx - cx, sy - cy);
   if (!(r > 0)) return [{ x: sx, y: sy }, { x: ex, y: ey }];
   const TWO_PI = Math.PI * 2;
