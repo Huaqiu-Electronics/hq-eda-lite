@@ -37,6 +37,7 @@ import { parseCircularPsk } from "../service/viaPadstacks";
 import { applyAdditionalRules, readAdditionalRules, type AdditionalRuleSection } from "../service/additionalDesignRules";
 import { applyConstraintChanges, readConstraintSnapshot } from "../service/constraintSnapshots";
 import { readConstraintParts, readObjectRule, readRuleAreas } from "../service/constraintReadViews";
+import { runDrcDiffNet } from "../service/drc/DrcDiffCheck";
 import { copperCreateOptions, createSolidCopper } from "../service/copper/create";
 import { CopperBatch } from "../service/copper/batch";
 import { computeCopperLayers } from "../service/copper/layerParallel";
@@ -574,6 +575,7 @@ class LiteServer {
     if (p === "/api/pcb/rules/length") return this.handleDesignRules(req, res, u, "length");
     if (p === "/api/pcb/constraints") return this.handleConstraintSnapshot(req, res, u);
     if (p === "/api/pcb/rules/object") return this.handleObjectRule(req, res, u);
+    if (p === "/api/pcb/drc/run") return this.handleDrcRun(req, res, u);
     if (p === "/api/pcb/gerber") return this.handlePcbGerber(req, res, u);
     if (p === "/api/pcb/png") return this.handlePcbPng(req, res, u);
     if (p === "/api/sch/png" || p === "/api/sch/export/png") {
@@ -1722,6 +1724,25 @@ class LiteServer {
         throw boardError(403, "对象规则查询需要 .hqpcbx 工程会话");
       const result = this.sessions!.documents.readDatabase(board, (db) => readObjectRule(db, url.searchParams));
       writeJSON(res, { ok: true, ...result });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /** 对当前 .hqpcbx 会话执行 DRC（目前仅「异网络导体间距」），不修改工程。 */
+  private handleDrcRun(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+    if (req.method !== "GET" && req.method !== "POST") {
+      writeJSON(res, { ok: false, error: "method not allowed" }, 405);
+      return;
+    }
+    try {
+      const sid = url.searchParams.get("session") || "";
+      if (!sid) throw boardError(400, "session is required");
+      const { board, session } = this.resolveReadableBoard(sid, null);
+      if (!session || path.extname(board).toLowerCase() !== ".hqpcbx")
+        throw boardError(403, "DRC 仅支持 .hqpcbx 工程会话");
+      const result = this.sessions!.documents.readDatabase(board, (db) => runDrcDiffNet(db));
+      writeJSON(res, { ...result, session: sid });
     } catch (error) {
       this.writeBoardError(res, error);
     }
