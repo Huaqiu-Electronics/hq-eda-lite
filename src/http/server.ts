@@ -145,7 +145,7 @@ import {
 } from "../sch/schQuery";
 import { exportHqpcbNetlist } from "../sch/exportHqpcbNetlist";
 import { convertKicadPcbToHqpcbx, convertKicadSchToHqsch, convertKicadSymToHqschLib } from "../kicad";
-import { convertAltiumPcbToHqpcbx } from "../altium";
+import { convertAltiumPcbToHqpcbx, convertAltiumSchToHqsch } from "../altium";
 import { convertAllegroBrdToHqpcbx } from "../allegro";
 
 const VERSION = "0.1.0";
@@ -556,6 +556,9 @@ class LiteServer {
     }
     if (p === "/api/sch/lib/import/kicad") {
       return this.handleKicadSymImport(req, res);
+    }
+    if (p === "/api/sch/import/altium") {
+      return this.handleAltiumSchImport(req, res);
     }
     if (p === "/api/sch/new" || p === "/api/sch/create") {
       return this.handleSchNew(req, res);
@@ -1206,6 +1209,63 @@ class LiteServer {
         overwrite: body.overwrite !== false,
       });
       writeJSON(res, { ok: true, hqsch: hqschAbs, stats }, 201);
+    } catch (e) {
+      writeJSON(
+        res,
+        { ok: false, error: String(e && e.message ? e.message : e) },
+        400,
+      );
+    }
+  }
+
+  /**
+   * POST /api/sch/import/altium — 读取 Altium `.SchDoc`（二进制 OLE / ASCII，含层次子页与
+   * `Managed/Sheets/<GUID>/`）或 `.PrjPcb` 工程，写出 `.hqsch`，默认创建 schview 会话。
+   * body: { schdoc|prjpcb|altium|source, hqsch|output|path, overwrite?, session?, readonly?, id|sessionId? }
+   * session=false 时只转换不建会话。
+   */
+  async handleAltiumSchImport(req, res) {
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST only");
+      return;
+    }
+    let body;
+    try {
+      body = await readJSON(req);
+    } catch (_) {
+      res.writeHead(400, { "Content-Type": "text/plain" });
+      res.end("bad json");
+      return;
+    }
+    try {
+      const src = String(
+        body.schdoc || body.prjpcb || body.altium || body.source || "",
+      ).trim();
+      const hqsch = String(body.hqsch || body.output || body.path || "").trim();
+      if (!src) throw new Error("missing schdoc / prjpcb / altium path");
+      if (!hqsch) throw new Error("missing hqsch / output path");
+      const hqschAbs = path.resolve(hqsch);
+      const id = String(body.id || body.sessionId || "").trim();
+      const sessions = body.session === false ? null : this.sessions;
+      if (id && sessions?.mode === "multi" && sessions.get(id)) {
+        throw new Error("session id already exists: " + id);
+      }
+      const stats = convertAltiumSchToHqsch({
+        schDoc: src,
+        hqsch: hqschAbs,
+        overwrite: body.overwrite !== false,
+      });
+      const pub = sessions?.create(hqschAbs, { readonly: body.readonly, id });
+      const existing = this.sessions?.list().find((s) =>
+        s.id !== pub?.id && safeRealpath(s.board) === safeRealpath(hqschAbs)
+      );
+      if (existing) this.afterSchEdit(existing.id, "sch.import.altium");
+      writeJSON(
+        res,
+        { ok: true, hqsch: hqschAbs, stats, ...(pub ? { session: pub } : {}) },
+        201,
+      );
     } catch (e) {
       writeJSON(
         res,

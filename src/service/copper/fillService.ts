@@ -14,7 +14,7 @@ import { DesignRuleObjectType } from "../DesignRuleService";
 
 export type CopperPrepared = {
   id: string; revision: number; layer: number; net: number; rules: CopperRules; plan: CopperPlan;
-  higher: { id: string; base: CurveSet; clearance: number }[];
+  higher: { id: string; base: CurveSet; clearance: number; baseClearance?: number }[];
 };
 
 /** 业务入口：读取完整 BASE、有效规则、板域和障碍，再交付纯值计算计划。 */
@@ -30,47 +30,86 @@ export class CopperFillSvc {
     if (rules.fixed) throw boardError(409, "固定铜形不支持重新铺铜");
     const layer = Number(row.layer_id), net = Math.max(0, Number(row.net_id));
     const plan: CopperPlan = { base: source.curves, board: [], obstacles: [], tracks: [], minWidth: rules.minWidth };
+    plan.ruleSnapshot = { values: structuredClone(rules.values), mode: rules.mode,
+      minWidth: rules.minWidth, clearance: rules.clearance, avoid: rules.avoid,
+      connection: rules.connection, thermal: structuredClone(rules.thermal),
+      islandMinArea: rules.islandMinArea, fixed: rules.fixed, priority: rules.priority, order: rules.order };
     if (net > 0) plan.islandMinArea = rules.islandMinArea;
     const result: CopperPrepared = { id, revision: Number(source.slot.source_rev), layer, net, rules, plan, higher: [] };
     if (!Number.isSafeInteger(result.revision) || result.revision < 0) throw boardError(409, "BASE 修订无效");
     if (rules.mode === 0) return result;
     const input = prepareCopperInput(db, id, rules, inputCache);
     plan.board = input.boardOutlines.flatMap(area => this.codec.regions([area.rings]));
+    plan.limits = { copperOut: input.keepouts.flatMap(area => this.codec.regions([area.rings])),
+      routeOut: input.routeOut.flatMap(area => this.codec.regions([area.rings])),
+      routeIn: input.routeIn.flatMap(area => this.codec.regions([area.rings])) };
     if (!rules.avoid) return result;
-    if (net > 0) plan.anchors = [
-      ...input.padAnchors.flatMap(({ id, pad }) => this.geometry.pad(pad, id, 0).curves),
-      ...input.viaAnchors.flatMap(via => this.geometry.circularObstacle(via.x, via.y, via.diameterDbu, 0).curves),
-      ...input.trackAnchors.flatMap(track => this.geometry.trackAnchor(track)),
+    plan.contacts = [
+      ...input.padAnchors.map(item => ({
+        id: item.id, net, layer, kind: item.kind, center: { x: item.pad.x, y: item.pad.y },
+        body: this.geometry.pad(item.pad, item.id, 0).curves, clearance: item.clearanceDbu, baseClearance: item.baseClearanceDbu,
+        connection: { ...item.thermal }, source: { ...item.pad },
+      })),
+      ...input.viaAnchors.map(item => ({
+        id: item.id, net, layer, kind: "via" as const, center: { x: item.x, y: item.y },
+        body: this.geometry.circularObstacle(item.x, item.y, item.diameterDbu, 0).curves,
+        clearance: item.clearanceDbu, baseClearance: item.baseClearanceDbu, connection: { ...item.thermal }, source: { ...item },
+      })),
+      ...input.trackAnchors.map(item => ({
+        id: item.id, net, layer, kind: "track" as const,
+        body: this.geometry.trackAnchor({ ...item, clearanceDbu: 0 }), clearance: item.clearanceDbu, baseClearance: item.baseClearanceDbu,
+        connection: { pattern: "full" as const, min: 0, max: 0, width: 0, oversize: 0 }, source: { ...item },
+      })),
     ];
-    plan.obstacles.push(...input.keepouts.map(area => ({ curves: this.codec.regions([area.rings]), clearance: 0 })));
+    // 兼容现有孤岛计算；正式对象快照保留身份，不再独立重建第二套几何。
+    if (net > 0) plan.anchors = plan.contacts.filter(item => item.connection.pattern === "full")
+      .flatMap(item => item.body);
+    plan.contacts.push(...input.trackObstacles.map(item => ({
+      id: item.id, net: item.netId, layer, kind: "track" as const,
+      body: this.geometry.trackAnchor({ ...item, clearanceDbu: 0 }), clearance: item.clearanceDbu, baseClearance: item.baseClearanceDbu,
+      connection: { pattern: "none" as const, min: 0, max: 0, width: 0, oversize: 0 }, source: { ...item },
+    })));
     plan.tracks = input.trackObstacles.map(track => this.geometry.track(track));
-    for (const { id: pinId, pad, clearanceDbu, holeDbu, holeX, holeY, thermal } of input.padObstacles) {
-      const obstacle = this.geometry.pad(pad, pinId, clearanceDbu);
+    for (const { id: pinId, netId, kind, pad, clearanceDbu, baseClearanceDbu, holeDbu, holeX, holeY, thermal } of input.padObstacles) {
+      const obstacle = { ...this.geometry.pad(pad, pinId, clearanceDbu), baseClearance: baseClearanceDbu };
+      plan.contacts.push({ id: pinId, net: netId, layer,
+        kind,
+        center: { x: pad.x, y: pad.y }, body: obstacle.curves, clearance: clearanceDbu, baseClearance: baseClearanceDbu,
+        connection: thermal ? { ...thermal } : { pattern: "none", min: 0, max: 0, width: 0, oversize: 0 },
+        source: { ...pad, holeDbu, holeX, holeY },
+      });
       this.addConductor(plan, obstacle, thermal, {
         id: pinId, center: { x: pad.x, y: pad.y }, w: pad.w, h: pad.h,
-        angle: -pad.angle * Math.PI / 180, rectangular: ["rect", "square", "oval", "rounded_rectangle"].includes(pad.shape),
+        angle: -pad.angle * Math.PI / 180, shape: { ...pad }, rectangular: ["rect", "square", "oval", "rounded_rectangle"].includes(pad.shape),
       });
       if (holeDbu > 0 && (!thermal || thermal.pattern === "none"))
         plan.obstacles.push(this.geometry.circularObstacle(holeX, holeY, holeDbu, clearanceDbu));
     }
     for (const via of input.viaObstacles) {
       const diameter = Math.max(via.diameterDbu, via.holeDbu);
-      const obstacle = this.geometry.circularObstacle(via.x, via.y, diameter, via.clearanceDbu);
+      const obstacle = { ...this.geometry.circularObstacle(via.x, via.y, diameter, via.clearanceDbu),
+        baseClearance: via.baseClearanceDbu };
+      plan.contacts.push({ id: via.id, net: via.netId, layer, kind: "via",
+        center: { x: via.x, y: via.y }, body: obstacle.curves, clearance: via.clearanceDbu, baseClearance: via.baseClearanceDbu,
+        connection: via.thermal ? { ...via.thermal } : { pattern: "none", min: 0, max: 0, width: 0, oversize: 0 },
+        source: { ...via },
+      });
       this.addConductor(plan, obstacle, via.thermal, {
         id: via.id, center: { x: via.x, y: via.y }, w: diameter, h: diameter, angle: 0,
+        shape: { x: via.x, y: via.y, w: diameter, h: diameter, angle: 0, shape: "circle" },
       });
     }
     this.higher(db, result);
     return result;
   }
   private addConductor(plan: CopperPlan, obstacle: CopperPlan["obstacles"][number], rule: ThermalRule | undefined,
-    source: Pick<CopperThermal, "id" | "center" | "w" | "h" | "angle" | "rectangular">) {
+    source: Pick<CopperThermal, "id" | "center" | "w" | "h" | "angle" | "rectangular" | "shape">) {
     if (!rule || rule.pattern === "none") {
       plan.obstacles.push(obstacle);
     } else if (rule.pattern !== "full") {
       (plan.thermals ??= []).push({
         ...source, body: obstacle.curves, gap: obstacle.clearance, width: rule.oversize || rule.width,
-        pattern: rule.pattern, min: rule.min, max: rule.max,
+        pattern: rule.pattern, min: rule.min, max: rule.max, fixedWidth: rule.fixedWidth !== false,
       });
     }
   }
@@ -91,20 +130,21 @@ export class CopperFillSvc {
       const candidate = { id, net, rules } as CopperPrepared;
       if (!rules.fixed && !this.before(candidate, target)) continue;
       const base = new CopperSource().read(db, id).curves;
-      const clearance = spacing(DesignRuleObjectType.eCopper, net, `铜区 ${id}`).clearanceDbu;
-      if (rules.fixed) target.plan.obstacles.push({ curves: base, clearance });
-      else target.higher.push({ id, base, clearance });
+      const { clearanceDbu: clearance, baseClearanceDbu: baseClearance } = spacing(DesignRuleObjectType.eCopper, net, `铜区 ${id}`);
+      if (rules.fixed) target.plan.obstacles.push({ curves: base, clearance, baseClearance });
+      else target.higher.push({ id, base, clearance, baseClearance });
     }
   }
   fill(prepared: CopperPrepared, completed: Map<string, CurveSet> = new Map()) {
     if (prepared.rules.mode === 0) return { curves: [] as CurveSet, state: 4, report: { ok: true, suppressed: true } };
     const obstacles = [...prepared.plan.obstacles];
+    const higherCopper = prepared.higher.map(high => ({ ...high, actual: completed.get(high.id)! }));
     for (const high of prepared.higher) {
       if (!completed.has(high.id)) throw boardError(409, `copper.layer_missing_higher_actual: ${high.id}`);
-      // 对齐当前 V5 原生链：高区 BASE 保留占位，ACTUAL 完成资格独立验证。
-      obstacles.push({ curves: high.base, clearance: high.clearance });
+      // 普通铜保持 BASE 占位，同时将 ACTUAL 独立传递，供热连接规则消费。
+      obstacles.push({ curves: high.base, clearance: high.clearance, priorityId: high.id });
     }
-    const result = this.geometry.run({ ...prepared.plan, obstacles });
+    const result = this.geometry.run({ ...prepared.plan, obstacles, higherCopper });
     return { ...result, state: 2 };
   }
   preview(db: DatabaseSync, id: string, minWidth?: number) {

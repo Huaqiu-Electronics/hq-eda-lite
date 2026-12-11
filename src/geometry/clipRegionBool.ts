@@ -2,15 +2,21 @@ import type { Path64, Paths64, PolyPath64 } from "clipper2-wasm/dist/clipper2z";
 import { ClipperRuntime } from "./clipperRuntime";
 import { CurveMath } from "./curveMath";
 import type { CurveEdge, CurveOp, CurveRing, CurveSet } from "./curveTypes";
+import { ENGINEERING_ERROR_DBU, ENGINEERING_GUARD_DBU, engineeringRound, engineeringArcCount } from "./engineeringPrecision";
+import { engineeringStroke } from "./engineeringStroke";
 
-export const CLIP_SCALE = 1024;
-export const CLIP_CHORD_DBU = 250;
+export const CLIP_SCALE = 1;
+export const CLIP_CHORD_DBU = ENGINEERING_ERROR_DBU;
 // 弦高之外保留端点与整数舍入预算，由调用方补偿障碍外侧。
-export const CLIP_CLEAR_DBU = CLIP_CHORD_DBU + 3;
+export const CLIP_CLEAR_DBU = ENGINEERING_GUARD_DBU;
 
 /** 原版 Clipper2 WASM 的 PCB 平面适配器；内存仅限一次同步调用。 */
 export class ClipRegionBool {
-  // 1 DBU 内细分 1024 格；最大输入缩放后低于 2^41，转 BigInt 前仍精确。
+  constructor(readonly curveError = ENGINEERING_ERROR_DBU) {
+    if (!Number.isSafeInteger(curveError) || curveError < 1) throw new Error("geom.clip_error_budget");
+  }
+  get constructionGuard() { return 6 * this.curveError + 32; }
+  // 所有 Clipper 输入输出均为原整数 DBU，发布时不再缩放或二次量化。
   private readonly scale = CLIP_SCALE;
   private readonly math = new CurveMath();
   private readonly prepared = new WeakMap<CurveSet, number[][]>();
@@ -21,14 +27,22 @@ export class ClipRegionBool {
   /** 中心线圆头描边；输入和半径均使用 DBU。 */
   stroke(edge: CurveEdge, radius: number): CurveSet {
     if (!Number.isFinite(radius) || radius <= 0) throw new Error("geom.clip_radius");
-    return this.grow([this.clean([...this.sample(edge), edge.b], false)], radius, false);
+    return this.run("union", engineeringStroke(edge, radius, this.curveError));
   }
 
   /** 合并材料后偏移，正值外扩、负值内缩。 */
   offset(set: CurveSet, delta: number): CurveSet {
     if (!Number.isFinite(delta)) throw new Error("geom.clip_delta");
     if (!delta) return this.run("union", set);
-    return this.grow(this.rings(this.run("union", set)), delta, true);
+    const source = this.run("union", set);
+    if (delta < 0) return this.grow(this.rings(source), delta, true);
+    // 对齐 EngClip::splitGrow：外岛外扩、各自孔内缩，再局部扣孔，最后全局并集。
+    const grown = source.flatMap(region => {
+      const outer = this.grow([this.ring(region.outer, true)], delta, true);
+      const holes = region.holes.flatMap(hole => this.grow([this.ring(hole, true)], -delta, true));
+      return holes.length ? this.run("difference", outer, holes) : outer;
+    });
+    return this.run("union", grown);
   }
 
   private grow(rings: number[][], delta: number, closed: boolean): CurveSet {
@@ -37,7 +51,7 @@ export class ClipRegionBool {
     let output: Paths64 | undefined;
     try {
       output = m.InflatePaths64(input, delta * this.scale, m.JoinType.Round,
-        closed ? m.EndType.Polygon : m.EndType.Round, 2, CLIP_CHORD_DBU * this.scale / 2);
+        closed ? m.EndType.Polygon : m.EndType.Round, 2, this.curveError * this.scale / 2);
       return this.boolean("union", output);
     } finally { output?.delete(); input.delete(); }
   }
@@ -78,14 +92,22 @@ export class ClipRegionBool {
   }
 
   private sample(edge: CurveEdge) {
-    return this.math.sample([edge], edge.center ? Math.min(CLIP_CHORD_DBU / 2, edge.radius / 4) : CLIP_CHORD_DBU / 2);
+    if (!edge.center) return [edge.a];
+    const sweep = this.math.sweep(edge), count = engineeringArcCount(edge.radius, sweep, this.curveError);
+    const start = Math.atan2(edge.a.y - edge.center.y, edge.a.x - edge.center.x);
+    // EngSample 保留原起点及终点，圆上采样点按中心相对分量取整。
+    return [edge.a, ...Array.from({ length: count + 1 }, (_, i) => {
+      const angle = start + sweep * i / count;
+      return { x: edge.center.x + engineeringRound(edge.radius * Math.cos(angle)),
+        y: edge.center.y + engineeringRound(edge.radius * Math.sin(angle)) };
+    }), edge.b];
   }
 
   /** 量化后移除重复点，避免生成零长度边；坐标沿用 Lite 的 32 位 DBU 合同。 */
   private clean(points: { x: number; y: number }[], closed: boolean): number[] {
     const result: number[] = [];
     for (const p of points) {
-      const x = Math.round(p.x * this.scale), y = Math.round(p.y * this.scale);
+      const x = engineeringRound(p.x), y = engineeringRound(p.y);
       if (![x, y].every(n => Number.isSafeInteger(n) && Math.abs(n) <= 0x7fffffff * this.scale)) throw new Error("geom.clip_coordinate");
       if (result.length && result[result.length - 2] === x && result[result.length - 1] === y) continue;
       result.push(x, y);
@@ -97,12 +119,11 @@ export class ClipRegionBool {
 
   private ring(ring: CurveRing, outer: boolean): number[] {
     const points = this.clean(ring.flatMap(edge => this.sample(edge)), true);
-    // 平移到局部原点再求面积，避免大坐标下小环的乘积抵消。
-    const [x, y] = points;
+    // 整数面积符号不经浮点乘积，保留极小环的方向。
     const area = points.reduce((sum, _, i) => i % 2 ? sum : sum +
-      (points[i] - x) * (points[(i + 3) % points.length] - y) -
-      (points[(i + 2) % points.length] - x) * (points[i + 1] - y), 0);
-    if ((area > 0) === outer) return points;
+      BigInt(points[i]) * BigInt(points[(i + 3) % points.length]) -
+      BigInt(points[(i + 2) % points.length]) * BigInt(points[i + 1]), 0n);
+    if ((area > 0n) === outer) return points;
     const reverse: number[] = [];
     for (let i = points.length - 2; i >= 0; i -= 2) reverse.push(points[i], points[i + 1]);
     return reverse;
@@ -126,10 +147,7 @@ export class ClipRegionBool {
   private lines(node: PolyPath64): CurveRing {
     const path: Path64 = node.polygon(), points = [], view = path.view();
     for (let i = 0; i < view.length; i += 3) points.push({ x: Number(view[i]) / this.scale, y: Number(view[i + 1]) / this.scale });
-    // 固定起点使保存与串并行结果稳定，不改变方向和孔洞语义。
-    let first = 0;
-    for (let i = 1; i < points.length; i++) if (points[i].x < points[first].x ||
-      (points[i].x === points[first].x && points[i].y < points[first].y)) first = i;
-    return this.math.lines([...points.slice(first), ...points.slice(0, first)]);
+    // 保留库输出的全部顶点、起点与次序；发布器不另行选起点或清理路径。
+    return this.math.lines(points);
   }
 }

@@ -6,6 +6,8 @@ import { CopperRingCodec } from "../../board/copper/ringCodec";
 import { CurveMath } from "../../geometry/curveMath";
 import type { CurveSet } from "../../geometry/curveTypes";
 import type { CopperPrepared } from "./fillService";
+import { checkEngineeringOutput } from "../../geometry/engineeringOutput";
+import { CopperSource } from "./source";
 
 /** ACTUAL 原子发布；纯线环存 BLOB，含弧环存原生参数，不创建逐边对象树节点。 */
 export class CopperStore {
@@ -38,6 +40,7 @@ export class CopperStore {
     this.db.prepare("DELETE FROM copper_pour_geometry WHERE pour_id=? AND geom_role='ACTUAL'").run(pour);
   }
   write(source: CopperPrepared, result: { curves: CurveSet; state: number; report: object }) {
+    checkEngineeringOutput(result.curves);
     const db = this.db, math = new CurveMath();
     const current = db.prepare("SELECT source_rev FROM copper_pour_geometry WHERE pour_id=? AND geom_role='BASE'").get(source.id);
     if (!current || Number(current.source_rev) !== source.revision) throw boardError(409, "铜区 BASE 已变更");
@@ -76,6 +79,10 @@ export class CopperStore {
     const raw = JSON.stringify({ ...source.rules.raw, fill_state: result.state, last_fill_revision: result.state === 2 ? revision : 0, fill_diagnostic: diagnostic });
     db.prepare("UPDATE copper_pour SET is_filled=?,raw_geom_json=?,min_x=?,min_y=?,max_x=?,max_y=?,width_mm=?,height_mm=? WHERE id=?")
       .run(Number(result.state === 2), raw, minX, minY, maxX, maxY, maxX - minX, maxY - minY, source.id);
+    // 工程发布须逐顶点、逐环往返相等；只在同版正式ACTUAL读回通过后返回成功。
+    const persisted = new CopperSource().read(db, source.id, "ACTUAL").curves;
+    const points = (material: CurveSet) => material.map(region => [region.outer, ...region.holes].map(ring => ring.map(edge => edge.a)));
+    if (JSON.stringify(points(persisted)) !== JSON.stringify(points(result.curves))) throw boardError(409, "copper.dto_value_changed");
     return { pourId: source.id, geometryId: String(geometry), sourceRevision: revision, generation: this.generation,
       fillState: result.state, islands: result.curves.length, holes: result.curves.reduce((n, r) => n + r.holes.length, 0), report: result.report };
   }

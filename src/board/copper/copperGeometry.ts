@@ -18,7 +18,8 @@ export class CopperGeometry {
   }
 
   track(row: Record<string, unknown> & { clearanceDbu: number }) {
-    return { edge: this.codec.edge(row, true), radius: Number(row.width_dbu) / 2 + row.clearanceDbu };
+    return { edge: this.codec.edge(row, true), radius: Number(row.width_dbu) / 2 + row.clearanceDbu,
+      electricalRadius: Number(row.width_dbu) / 2 + Number(row.baseClearanceDbu ?? row.clearanceDbu) };
   }
 
   /** 连接诊断使用走线的实际铜宽，不加铺铜避让余量。 */

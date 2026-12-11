@@ -24,6 +24,9 @@ export const LayerType = {
   Outline: 3000,
   ThroughViaHole: 3001,
   BlindBuriedViaHole: 3002,
+  /** V5 正式约束层：路由允许区，区别于器件允许区。 */
+  RouteKeepin: 4000,
+  FootprintKeepin: 4001,
   Keepout1: 5000,
   /** Manufacturing — mirrors Domain LayerType::eDimensionTop. */
   DimensionTop: 6000,
