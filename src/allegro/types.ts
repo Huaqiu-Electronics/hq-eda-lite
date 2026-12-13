@@ -70,6 +70,12 @@ export interface AllegroPadLayer {
   sizeYMm: number;
   figType: number;
   outline: AllegroPt[];
+  /**
+   * Plane clearance flash (padstack slot+1). Cadence Negative films use this
+   * diameter for opposite-net antipads; Regular (sizeX/Y) stays for dark copper.
+   */
+  clearSizeXMm?: number;
+  clearSizeYMm?: number;
   /** Named multi-paste (e.g. S315P4S130); export as G36 so compare sees offsets. */
   syntheticPaste?: boolean;
 }
@@ -169,6 +175,8 @@ export interface AllegroText {
   advanceMm?: number;
   /** Photoplot 线宽（mm）。 */
   strokeMm?: number;
+  /** FontDef StrokeWidth=0 时扫描侧用 0.116×h；装配胶片金标小字仍要 6 mil。 */
+  strokeFromZero?: boolean;
   align?: "left" | "center" | "right";
   mirror?: boolean;
   angleDeg: number;
@@ -177,6 +185,8 @@ export interface AllegroText {
   use?: "silk" | "assembly" | "dimension";
   /** PACKAGE 纯数字针号（可兼写 PLACE；BOARD 丝印数字勿兼写）。 */
   packagePin?: boolean;
+  /** PACKAGE 短字母极性标（E/B/C）；丝印金标亦 6 mil，勿仅抬装配。 */
+  packagePolarity?: boolean;
 }
 
 export interface AllegroBoard {

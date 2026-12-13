@@ -122,7 +122,10 @@ export function buildEmptyHqpcbx(
   copperCount: number,
   _sourcePath?: string,
 ): string {
-  const copper = Math.max(2, copperCount + (copperCount % 2));
+  // 必须等于请求导体数。旧逻辑 `+ (n%2)` 把奇数垫成偶数（3→4），
+  // Altium 跳过 Internal Plane 后常为奇数信号层：垫出的末层抢走 Bottom 文件名，
+  // 真 Bottom 几何留在 Cond{N-1} → B.Cu XOR 数千 mm²（AD077/AD076/AD073）。
+  const copper = Math.max(2, copperCount);
   const template = loadTemplate();
   // Keep view/project_meta; rebuild layer_configuration + layer + clear geometry/global/design.
   let text = stripTableRows(

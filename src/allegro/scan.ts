@@ -4,7 +4,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { u32 } from "./buf.js";
 import { readGfx } from "./gfxScan.js";
-import { readEtchLayers } from "./layers.js";
+import {
+  fallbackEtchLayersFromNames,
+  peekCopperCountFromPadstacks,
+  readEtchLayers,
+  syntheticEtchLayerNames,
+} from "./layers.js";
 import { NativeIndex, readObjects } from "./objects.js";
 import { readObjects17 } from "./objects17.js";
 import { readPads17 } from "./padScan17.js";
@@ -52,9 +57,14 @@ export function isAllegroBrdFile(filePath: string): boolean {
   if (u32(data, kDbKindOff) !== kDbKindBoard) return false;
   const sniff = sniffOffset(magic);
   if (data.length < sniff + 3) return false;
-  const tag = data.subarray(sniff, sniff + 3).toString("latin1");
+  const region = data
+    .subarray(sniff, Math.min(data.length, sniff + kVerStrLen))
+    .toString("latin1");
+  const tag = region.slice(0, 3);
   const buildChain = masked >= 0x00150000 && tag === "dbd";
-  return tag === "all" || tag === "bat" || buildChain;
+  // Some 16.0 DRA/BRD sniff as `netv16-…/.allv16` (SLUGS) — accept embedded allv/batv.
+  if (tag === "all" || tag === "bat" || buildChain) return true;
+  return /(?:^|[./])(allv|batv)\d/i.test(region);
 }
 
 export function loadAllegroBoard(filePath: string): AllegroBoard {
@@ -79,9 +89,40 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
   units.loadHdr(data, notes);
   const { names, objectStart } = readStringTable(data);
   if (!names.size) throw new AllegroImportError("字符串表为空，无法继续。");
-  const layerNames = readEtchLayers(data, names, objectStart);
+  let layerNames: string[] = [];
+  let layerSource = "explicit";
+  try {
+    layerNames = readEtchLayers(data, names, objectStart);
+  } catch (e) {
+    notes.push(`显式 ETCH 表不可用：${e instanceof Error ? e.message : String(e)}`);
+    layerNames = [];
+  }
+  if (layerNames.length < 2) {
+    layerNames = fallbackEtchLayersFromNames(names);
+    layerSource = "string-table";
+  }
+  {
+    const peek = peekCopperCountFromPadstacks(data, objectStart);
+    const hasTop = layerNames.some((n) => /^top$/i.test(n));
+    const hasBot = layerNames.some((n) => /^bottom$/i.test(n));
+    const incomplete =
+      layerNames.length < 2 ||
+      (layerSource !== "explicit" &&
+        peek >= 2 &&
+        (peek > layerNames.length || !hasTop || !hasBot));
+    if (incomplete && peek >= 2) {
+      layerNames = syntheticEtchLayerNames(peek);
+      layerSource = "padstack-peek";
+    }
+  }
   if (layerNames.length < 2) throw new AllegroImportError("ETCH 导体层不足。");
-  notes.push(`层叠：采用头部显式 ETCH 顺序 ${layerNames.join("/")}`);
+  notes.push(
+    layerSource === "explicit"
+      ? `层叠：采用头部显式 ETCH 顺序 ${layerNames.join("/")}`
+      : layerSource === "padstack-peek"
+        ? `层叠：padstack 层数回退 ${layerNames.join("/")}`
+        : `层叠：字符串表回退 ETCH 顺序 ${layerNames.join("/")}`,
+  );
   const segLayout16 =
     masked < 0x00140000 || versionText.startsWith("allv16") || versionText.startsWith("batv16");
   const board: AllegroBoard = {
@@ -103,7 +144,8 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     texts: [],
     notes,
   };
-  const native16 = masked >= 0x00131000 && masked < 0x00140000;
+  // Native16: 16.0–16.6 (`0x130200`…`0x1315xx`); 17.2 artwork `0x140400`–`0x140700`.
+  const native16 = masked >= 0x00130000 && masked < 0x00140000;
   const allegro17 = masked >= 0x00140400 && masked <= 0x00140700;
   if (!native16 && !allegro17) {
     throw new AllegroImportError(

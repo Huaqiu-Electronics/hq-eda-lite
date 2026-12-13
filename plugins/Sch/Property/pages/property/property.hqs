@@ -101,6 +101,35 @@ Page({
       }
     },
 
+    onPageNameChange(e) {
+      var d = detailOf(e);
+      var value = d.value != null ? String(d.value) : String(this.data.pageName || "");
+      this.setData({ pageName: value });
+      this.emitPageMeta();
+    },
+
+    onPageNoChange(e) {
+      var d = detailOf(e);
+      var value = d.value != null ? String(d.value) : String(this.data.pageNo || "");
+      this.setData({ pageNo: value });
+      this.emitPageMeta();
+    },
+
+    onSyncPage() {
+      if (typeof hqc !== "undefined" && hqc && typeof hqc.syncPageMeta === "function") {
+        hqc.syncPageMeta({});
+      }
+    },
+
+    emitPageMeta() {
+      if (typeof hqc !== "undefined" && hqc && typeof hqc.setPageMeta === "function") {
+        hqc.setPageMeta({
+          name: String(this.data.pageName || ""),
+          pageNo: Number(this.data.pageNo || 1)
+        });
+      }
+    },
+
     setGridStyle(e) {
       var style = String(ds(e).style || "line");
       this.setData({
@@ -108,6 +137,17 @@ Page({
         gridStyleDot: style === "dot",
         gridStyleLine: style === "line",
         gridStyleNone: style === "none"
+      });
+      this.emitGrid();
+    },
+
+    setElectricalSnap(e) {
+      var snap = String(ds(e).snap || "1/1");
+      this.setData({
+        electricalSnap: snap,
+        electricalSnap11: snap === "1/1",
+        electricalSnap12: snap === "1/2",
+        electricalSnap110: snap === "1/10"
       });
       this.emitGrid();
     },
@@ -127,6 +167,7 @@ Page({
       if (typeof hqc !== "undefined" && hqc && typeof hqc.setGridOptions === "function") {
         hqc.setGridOptions({
           style: String(this.data.gridStyle || "line"),
+          electricalSnap: String(this.data.electricalSnap || "1/1"),
           graphicSnap: String(this.data.graphicSnap || "1/1")
         });
       }

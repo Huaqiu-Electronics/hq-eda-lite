@@ -55,10 +55,9 @@ export function readVias(
     const stackAt = index.find(0x1c, via.padKey);
     via.stackName = stackAt < 0 ? "" : (index.names.get(index.word(stackAt + 12)) ?? "");
     for (const layer of geom.layers) {
-      if (layer.layerIndex < 0) {
-        via.layerGeometries.push(layer);
-        continue;
-      }
+      // Keep copper layers (with clearSize) plus tech mask/paste (−1…−4).
+      via.layerGeometries.push(layer);
+      if (layer.layerIndex < 0) continue;
       if (via.layerFromIndex < 0) via.layerFromIndex = layer.layerIndex;
       via.layerToIndex = layer.layerIndex;
     }

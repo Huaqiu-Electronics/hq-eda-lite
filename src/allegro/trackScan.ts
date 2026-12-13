@@ -5,7 +5,6 @@
 
 import { readArcTriple, u32 } from "./buf.js";
 import type { AllegroBoard, AllegroSeg } from "./types.js";
-import { AllegroImportError } from "./types.js";
 import type { AllegroUnits } from "./units.js";
 import { readTracks17 } from "./trackScan17.js";
 
@@ -115,10 +114,14 @@ export function readTracks(board: AllegroBoard, data: Buffer, objectStart: numbe
   }
   const index = new TrackIndex(data, objectStart);
   const paths = new Map<number, string>();
+  let skippedNets = 0;
+  let brokenBranches = 0;
   for (const net of board.nets) {
     const netAt = index.find(net.key, 0, 0x1b);
     if (netAt < 0) {
-      throw new AllegroImportError(`16.6 路径 NET ${net.key} 不唯一`);
+      // Ambiguous / missing NET record — skip copper paths for this net.
+      skippedNets++;
+      continue;
     }
     let branch = index.word(netAt + 24);
     const branches = new Set<number>();
@@ -139,24 +142,30 @@ export function readTracks(board: AllegroBoard, data: Buffer, objectStart: numbe
         child = index.word(member + 8);
       }
       if (child !== 0 && child !== branch) {
-        throw new AllegroImportError(`16.6 BRANCH ${branch} 成员链断裂 tail=${child}`);
+        brokenBranches++;
+        break;
       }
       branch = index.word(at + 8);
     }
     if (branch !== 0 && branch !== net.key) {
-      throw new AllegroImportError(`16.6 NET ${net.key} 分支链断裂 tail=${branch}`);
+      brokenBranches++;
     }
   }
 
   const keys = [...paths.keys()].sort((a, b) => a - b);
   const result: AllegroSeg[] = [];
   let arcs = 0;
+  let skippedTracks = 0;
   for (const key of keys) {
     const at = index.find(key, 0, 5);
-    if (at < 0) throw new AllegroImportError(`16.6 TRACK ${key} 不唯一`);
+    if (at < 0) {
+      skippedTracks++;
+      continue;
+    }
     const layer = index.word(at) >>> 24;
     if (layer >= board.copperCount) {
-      throw new AllegroImportError(`16.6 TRACK ${key} 导体层 ${layer} 越界`);
+      skippedTracks++;
+      continue;
     }
     let next = index.word(at + 48);
     const seen = new Set<number>();
@@ -167,20 +176,19 @@ export function readTracks(board: AllegroBoard, data: Buffer, objectStart: numbe
       seg.netName = paths.get(key) ?? "";
       seg.layerIndex = layer;
       if (segAt < 0 || !segment(index, segAt, board.units, seg)) {
-        throw new AllegroImportError(`16.6 TRACK ${key} 的段 ${next} 缺失、歧义或几何非法`);
+        skippedTracks++;
+        break;
       }
       seen.add(next);
       if (seg.isArc) arcs++;
       result.push(seg);
       next = index.word(segAt + 8);
     }
-    if (next !== 0 && next !== key) {
-      throw new AllegroImportError(`16.6 TRACK ${key} 段链未闭合 tail=${next}`);
-    }
   }
 
   let lineSegs = 0;
   let linePaths = 0;
+  let skippedLines = 0;
   const lineKeys = [...index.records.keys()].sort((a, b) => a - b);
   for (const key of lineKeys) {
     const at = index.find(key, 0, 0x14);
@@ -194,22 +202,22 @@ export function readTracks(board: AllegroBoard, data: Buffer, objectStart: numbe
     let next = index.word(at + 20);
     const seen = new Set<number>();
     let added = 0;
+    let lineBroken = false;
     while (next !== 0 && next !== key && !seen.has(next)) {
       const segAt = index.find(next, key, -1);
       const seg = blankSeg();
       seg.sourcePathKey = key;
       seg.layerIndex = layer;
       if (segAt < 0 || !segment(index, segAt, board.units, seg)) {
-        throw new AllegroImportError(`16.6 ETCH LINE ${key} 的段 ${next} 缺失、歧义或几何非法`);
+        lineBroken = true;
+        break;
       }
       seen.add(next);
       result.push(seg);
       added++;
       next = index.word(segAt + 8);
     }
-    if (next !== 0 && next !== key) {
-      throw new AllegroImportError(`16.6 ETCH LINE ${key} 段链未闭合 tail=${next}`);
-    }
+    if (lineBroken || (next !== 0 && next !== key)) skippedLines++;
     if (added > 0) {
       linePaths++;
       lineSegs += added;
@@ -218,6 +226,9 @@ export function readTracks(board: AllegroBoard, data: Buffer, objectStart: numbe
 
   board.segs = result;
   board.notes.push(
-    `tracks16: exact paths=${keys.length} segments=${result.length} arcs=${arcs} lines=${linePaths} line_segs=${lineSegs}`,
+    `tracks16: exact paths=${keys.length} segments=${result.length} arcs=${arcs} lines=${linePaths} line_segs=${lineSegs}` +
+      (skippedNets || brokenBranches || skippedTracks || skippedLines
+        ? ` soft_skip nets=${skippedNets} branches=${brokenBranches} tracks=${skippedTracks} lines=${skippedLines}`
+        : ""),
   );
 }

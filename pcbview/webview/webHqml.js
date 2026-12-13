@@ -1210,27 +1210,6 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
     }
   }
 
-  /**
-   * HQML bindinput：输入时派发 HQS 方法（如 onSearchInput），事件形态对齐 { detail.value, currentTarget }。
-   * @param {HTMLElement} el
-   * @param {string} handler
-   * @param {string} [modelKey]
-   */
-  function bindInput(el, handler, modelKey) {
-    if (!el || !handler) return
-    el.addEventListener('input', () => {
-      const v = el.type === 'checkbox' ? el.checked : el.value
-      if (modelKey) {
-        if (String(modelKey).indexOf('.') < 0) data[modelKey] = v
-        else pathSet(data, modelKey, v)
-      }
-      callHandler(handler, {
-        currentTarget: el,
-        detail: { value: v },
-      })
-    })
-  }
-
   function callHandler(name, arg) {
     const fn = api[name] || methods[name]
     if (typeof fn !== 'function') return

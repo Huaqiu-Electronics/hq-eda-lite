@@ -9,6 +9,7 @@ import {
   writeComponentCopperOpenings,
   writeGraphics,
   writeKeepoutAreas,
+  writeSoldermaskEdgeOpenings,
 } from "./graphics.js";
 import { writeModels } from "./models.js";
 import { writePads } from "./pads.js";
@@ -57,6 +58,7 @@ export function pushAltiumToBoard(
   writeGraphics(ctx, src);
   writeBoardOutline(ctx, src);
   writeKeepoutAreas(ctx, src);
+  writeSoldermaskEdgeOpenings(ctx, src);
   writeComponentCopperOpenings(ctx, src);
   writeBodies(ctx, src);
   writeCopper(ctx);

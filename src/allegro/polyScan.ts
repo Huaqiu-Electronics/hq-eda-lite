@@ -460,17 +460,27 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
 
   const holes = attachVoids(data, arcs, units, etch, layout16);
   const bareDropped = dropBarePlanes(etch, placeSpanX, placeSpanY);
+  // Prefer true BOARD/OUTLINE. boardPick is a large board-class shell heuristic and
+  // can be a truncated island (board 46: pick yMax≪core → BOTTOM edge pours fail
+  // insideOutline). Always union with placement core so edge Dynamic Shapes stay.
   const outline = official.poly && official.poly.pts.length >= 3 ? official : boardPick;
-  let pourBox = soft;
+  let pourBox: BoardBox = {
+    ...soft,
+    xMin: box.coreXMin,
+    xMax: box.coreXMax,
+    yMin: box.coreYMin,
+    yMax: box.coreYMax,
+    fromPlace: box.fromPlace,
+  };
   if (outline.poly && outline.poly.pts.length >= 3) {
     const outArea = Math.max(1, outline.maxX - outline.minX) * Math.max(1, outline.maxY - outline.minY);
     if (outArea * 2 >= placeArea) {
       pourBox = {
         ...soft,
-        xMin: outline.minX,
-        xMax: outline.maxX,
-        yMin: outline.minY,
-        yMax: outline.maxY,
+        xMin: Math.min(outline.minX, box.coreXMin),
+        xMax: Math.max(outline.maxX, box.coreXMax),
+        yMin: Math.min(outline.minY, box.coreYMin),
+        yMax: Math.max(outline.maxY, box.coreYMax),
         fromPlace: box.fromPlace,
       };
     }

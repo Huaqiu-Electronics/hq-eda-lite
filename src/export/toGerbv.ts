@@ -14,7 +14,11 @@ import {
   copperSpan,
   normalizeCopperLayerId,
 } from "../board/layerSpan";
-import { isUnplacedOwned, viaPadDiametersByLayer } from "../board/objectViews";
+import {
+  isUnplacedOwned,
+  viaAntipadDiametersByLayer,
+  viaPadDiametersByLayer,
+} from "../board/objectViews";
 import { footprintViaId } from "../board/footprintVias";
 import { pinGeometry } from "../board/pinGeometry";
 import {
@@ -1481,6 +1485,16 @@ function projectToGerbvLayers(
     if (inLarge) return !viaOnIslandCopper(lid, xMm, yMm);
     return false;
   };
+  /** Compact VOID already punched — skip CLEAR flash (Positive planes; avoids double-cut). */
+  const viaInCompactPourHole = (lid: number, xMm: number, yMm: number): boolean => {
+    const list = pourHolesByLayer.get(lid);
+    if (!list) return false;
+    for (const h of list) {
+      if (!holeContains(h, xMm, yMm)) continue;
+      if (Math.max(h.maxX - h.minX, h.maxY - h.minY) <= 3) return true;
+    }
+    return false;
+  };
 
   // 铺铜只消费 copper_pour_* 表段；禁止 sibling filled_polygon / raw_geom_json 旁路。
   prepared.sort((a, b) => {
@@ -1738,6 +1752,8 @@ function projectToGerbvLayers(
   }
 
   const pins = pinGeometry(proj);
+  // AntiPad (pad_use_type=3) for plane CLEAR — pins and vias share padstack_def.
+  const viaLayerAntipads = viaAntipadDiametersByLayer(proj);
   // Altium sheet ORIGIN：阻焊/锡膏闪点 f32 trunc；铜层用 component_pin 裸坐标。
   let altiumSheet: { x: number; y: number } | null = null;
   {
@@ -2182,14 +2198,34 @@ function projectToGerbvLayers(
         if (allegroBake) {
           flashPts = bakeReflectMm(ptsMm);
           rotDeg = 0;
+        } else if (
+          exportProfile.vendor === "allegro" &&
+          Math.abs(rotDeg) > 0.05
+        ) {
+          // 金标 QFN 等为预旋转 MACRO（闪 0°）；AM $1 旋转在比较器上易偏 1px。
+          // 左右对称单端指状盘（localCy≈0，如 U4100）：烘焙符号取反
+          // （+normAngle，镜像再 +180），否则 90°/270° 尖端与 MACRO 对吹。
+          // 非对称仍用 rotDeg（已含 -angle 与 mirrored +180）；SOT89→allegroBake。
+          const cyMm = localCyMean / MM_TO_DBU;
+          const bakeDeg =
+            Math.abs(cyMm) < 1e-3
+              ? (((normAngle + (padMirrored ? 180 : 0)) % 360) + 360) % 360
+              : rotDeg;
+          const rad = (bakeDeg * Math.PI) / 180;
+          const c = Math.cos(rad);
+          const s = Math.sin(rad);
+          flashPts = ptsMm.map((q) => ({
+            x: q.x * c - q.y * s,
+            y: q.x * s + q.y * c,
+          }));
+          rotDeg = 0;
         }
-        // Allegro 比对器常丢/偏 AMFreePoly：顶面钢网 FreePoly 一律 G36（含 SOT89 / 热焊盘）。
+        // Allegro 钢网：具名多闪 syntheticPaste 仍 G36（比对器丢偏置 AM）；
+        // 普通 FIG22 膏改烘焙 0° FreePoly（对齐金标 MACRO；整层 G36 曾 PMT 针脚边环）。
         // 阻焊勿跟进 G36（曾使 SMT 3.63→4.06 / SMB 0.27→0.35）。
         const techAsG36 =
           exportProfile.vendor === "allegro" &&
-          (lidNow === PASTE_LAYER_TOP ||
-            lidNow === PASTE_LAYER_BOTTOM ||
-            Boolean((p as { syntheticPaste?: boolean }).syntheticPaste));
+          Boolean((p as { syntheticPaste?: boolean }).syntheticPaste);
         if (
           typeof flashFreePoly === "function" &&
           flashPts.length >= 3 &&
@@ -2568,6 +2604,24 @@ function projectToGerbvLayers(
       const layerKey = normalizeCopperLayerId(p.layer);
       const padLid = Number(p.layer);
       if (planeLayerIds.has(padLid) && !planeAllowsDarkNet(padLid, pinNet)) {
+        // Opposite-net plane pad: CLEAR only when compact VOID missing (see vias).
+        if (!viaInCompactPourHole(padLid, pinXmm, pinYmm)) {
+          const stackId = String(def?.padstack_def_id || "");
+          const antiDbu = viaLayerAntipads.get(stackId)?.get(String(padLid));
+          const antiMm = antiDbu && antiDbu > 0 ? mm(antiDbu) : 0;
+          const pw = antiMm > 0 ? antiMm : mm(Number(p.w));
+          const ph = antiMm > 0 ? antiMm : mm(Number(p.h));
+          if (pw > 0 && ph > 0) {
+            const img = ensure(padLid);
+            if (Math.abs(pw - ph) <= 0.03) {
+              img.addFlashCircle(pinXmm, pinYmm, 0.5 * (pw + ph), true);
+            } else if (typeof (img as { addFlashObround?: Function }).addFlashObround === "function") {
+              (img as { addFlashObround: Function }).addFlashObround(
+                pinXmm, pinYmm, pw, ph, true,
+              );
+            }
+          }
+        }
         continue;
       }
       // Allegro：无网络通孔（安装孔等；hqpcbx 常写 net_id=0）在**有铺铜的内层**
@@ -2805,10 +2859,37 @@ function projectToGerbvLayers(
       }
       for (const layer of flashLayers) {
         const lid = Number(layer);
+        const layerPadDbu = stackPads?.get(layer);
+        const layerOuter =
+          layerPadDbu && layerPadDbu > 0
+            ? mm(layerPadDbu)
+            : stackPadFallback > 0
+              ? mm(stackPadFallback)
+              : outer;
         // Plane: dark flash only when via net ∈ pour nets (else antipad stays clear).
         // Inner signal: skip dark flash inside pour holes (antipad-only).
         if (planeLayerIds.has(lid)) {
-          if (!planeAllowsDarkNet(lid, viaNet)) continue;
+          if (!planeAllowsDarkNet(lid, viaNet)) {
+            // Cadence Negative: opposite-net antipads as CLEAR flashes when VOIDs
+            // are sparse (board 09). Positive planes already LPC-punch compact
+            // VOIDs — skip CLEAR there so AntiPad size does not widen holes.
+            if (!viaInCompactPourHole(lid, x, y)) {
+              const antiDbu = viaLayerAntipads.get(String(row.padstackdef_id))?.get(layer);
+              const clearDia =
+                antiDbu && antiDbu > 0 ? mm(antiDbu) : layerOuter;
+              if (clearDia > 0) ensure(lid).addFlashCircle(x, y, clearDia, true);
+            }
+            continue;
+          }
+        } else if (
+          exportProfile.vendor === "allegro" &&
+          !outerCopper.has(lid) &&
+          viaOnIslandCopper(lid, x, y) &&
+          !layerHasTraceAt(layer, x, y, 0.4, viaNet)
+        ) {
+          // Allegro gold inner films omit redundant via flashes on pour copper
+          // (board 24 INT onlyE ~700 from oversized flashes into antipads).
+          continue;
         } else if (
           skipViaInPourHole(lid, viaNet, x, y) &&
           !layerHasTraceAt(layer, x, y, 0.4, viaNet)
@@ -2817,13 +2898,6 @@ function projectToGerbvLayers(
           // is false when viaOnIslandCopper (large cutout only).
           continue;
         }
-        const layerPadDbu = stackPads?.get(layer);
-        const layerOuter =
-          layerPadDbu && layerPadDbu > 0
-            ? mm(layerPadDbu)
-            : stackPadFallback > 0
-              ? mm(stackPadFallback)
-              : outer;
         ensure(lid).addFlashCircle(
           x,
           y,
@@ -2837,20 +2911,35 @@ function projectToGerbvLayers(
       const stackPads = viaLayerPads.get(row.padstackdef_id);
       for (const layer of copperSpan(copperOrder, fromStr, toStr)) {
         const lid = Number(layer);
-        if (planeLayerIds.has(lid)) {
-          if (!planeAllowsDarkNet(lid, viaNet)) continue;
-        } else if (
-          skipViaInPourHole(lid, viaNet, x, y) &&
-          !layerHasTraceAt(layer, x, y, 0.4, viaNet)
-        ) {
-          continue;
-        }
         const layerPadDbu = stackPads?.get(layer);
         if (stackPads && stackPads.size > 0 && !(layerPadDbu && layerPadDbu > 0)) {
           continue;
         }
         const layerOuter =
           layerPadDbu && layerPadDbu > 0 ? mm(layerPadDbu) : outer;
+        if (planeLayerIds.has(lid)) {
+          if (!planeAllowsDarkNet(lid, viaNet)) {
+            if (!viaInCompactPourHole(lid, x, y)) {
+              const antiDbu = viaLayerAntipads.get(String(row.padstackdef_id))?.get(layer);
+              const clearDia =
+                antiDbu && antiDbu > 0 ? mm(antiDbu) : layerOuter;
+              if (clearDia > 0) ensure(lid).addFlashCircle(x, y, clearDia, true);
+            }
+            continue;
+          }
+        } else if (
+          exportProfile.vendor === "allegro" &&
+          !outerCopper.has(lid) &&
+          viaOnIslandCopper(lid, x, y) &&
+          !layerHasTraceAt(layer, x, y, 0.4, viaNet)
+        ) {
+          continue;
+        } else if (
+          skipViaInPourHole(lid, viaNet, x, y) &&
+          !layerHasTraceAt(layer, x, y, 0.4, viaNet)
+        ) {
+          continue;
+        }
         ensure(lid).addFlashCircle(
           x,
           y,
@@ -3456,7 +3545,9 @@ function projectToGerbvLayers(
           continue;
         }
         if (fig.usage.includes("allegro")) {
-          // Cadence F7：G36 + 整圆 G03（两段半圆弧）；勿用折线圆（2540DPI 边界 XOR）。
+          // 金标 AST 角标 Ø3.3：G36 + 单段整圆 G03（`G03I…J…`，起终点同）；
+          // 两段半圆弧在 2540DPI 边界多 file2（样板 03 NE ~0.63）。小 F7 点同路径。
+          // 拒：折线圆；整跳角标圆（曾 AST→7.8 file1）。须搭配含 Cadence 行宽的 js-gerbv。
           const cx = dbuMm(fig.ox);
           const cy = dbuMm(fig.oy);
           const r = diamMm / 2;
@@ -3465,7 +3556,6 @@ function projectToGerbvLayers(
           if (typeof createPolygon === "function" && r > 0) {
             const area = createPolygon.call(img, cx + r, cy);
             if (area && typeof area.addPolygonArc === "function") {
-              area.addPolygonArc(cx, cy, cx - r, cy, false);
               area.addPolygonArc(cx, cy, cx + r, cy, false);
               if (typeof area.endArea === "function") area.endArea();
               emittedFigs.add(figId);
@@ -3832,6 +3922,11 @@ function projectToGerbvLayers(
       ttfOutlineEngine?: "auto" | "freetype" | "coretext" | "bitmap" | "opentype";
       useFreeTypeHinting?: boolean;
       ttfHoleFill?: "lpc" | "nolpc";
+      /**
+       * Altium Stroke 大框注释内缩/填行距（AD003 CURRENT/Spy）。
+       * 位号框勿开（AD001 误开→丝印/铜字整板 XOR）。
+       */
+      strokeBoxPad?: boolean;
     } = {
       height: heightMm,
       charWidth: charWidthMm,
@@ -4013,6 +4108,35 @@ function projectToGerbvLayers(
 
     if (isKicadLabel && cellInt(row, "is_italic") !== 0 && !wantTtf) {
       textOpts.italic = true;
+    }
+
+    // Altium Stroke 大框注释：CURRENT 单行内缩；Spy/FPGA 多行填距。
+    // 宽单行须粗笔（sw≥0.45），否则 AD001 「TOP SIDE COPPER」等标题框
+    // boxW/H≥5 会误内缩→铜/阻焊/锡膏 XOR。
+    // 多行排除 oversized（AD001 Digital Audio boxH≥2·n·H）。
+    if (
+      isAltiumLabel &&
+      !wantTtf &&
+      hasTextBox &&
+      cellInt(row, "is_designator") === 0
+    ) {
+      const lineParts = text.split(/\r?\n/);
+      while (lineParts.length > 1 && lineParts[lineParts.length - 1] === "") {
+        lineParts.pop();
+      }
+      const nLines = Math.max(1, lineParts.length);
+      const oversized =
+        multiline && boxHeightMm >= 2 * nLines * heightMm - 1e-6;
+      const wideSingle =
+        !multiline &&
+        strokeMm >= 0.45 - 1e-6 &&
+        boxWidthMm >= 5 * heightMm - 1e-6;
+      const thickMulti =
+        multiline &&
+        !oversized &&
+        strokeMm >= 0.25 - 1e-6 &&
+        boxHeightMm >= 2.5 * heightMm - 1e-6;
+      if (wideSingle || thickMulti) textOpts.strokeBoxPad = true;
     }
 
     if (mirrored && textOpts.inverted) {

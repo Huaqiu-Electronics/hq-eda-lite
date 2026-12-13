@@ -17,6 +17,9 @@ export function copperLayerId(layerIndex: number, copperCount: number): number {
 /**
  * Explicit ETCH subclass names for supported magics.
  * Unsupported versions return [] without error. Structural errors throw.
+ *
+ * Native16 before 16.6 B01 (e.g. `0x130c00` / `0x131000`) has no +0x45c ETCH
+ * table — callers must fall back to string-table layer names (V5 AllegroHead).
  */
 export function readEtchLayers(
   data: Buffer,
@@ -25,7 +28,9 @@ export function readEtchLayers(
 ): string[] {
   if (data.length < 4) throw new Error("Allegro 头部截断");
   const magic = u32(data, 0) & 0xffffff00;
-  const v166 = magic === 0x00131500;
+  // 16.6 B01 explicit table; also accept nearby Native16 that share the same
+  // +0x45c / 4-byte entry layout when present (empirically 0x131000 on AM437x).
+  const v166 = magic === 0x00131500 || magic === 0x00131000;
   const v172 = magic >= 0x00140400 && magic <= 0x00140700;
   const v174 = magic === 0x00140900 || magic === 0x00140e00 || magic === 0x00141500;
   const v18 = magic >= 0x00150000 && magic <= 0x00160100;
@@ -62,4 +67,122 @@ export function readEtchLayers(
     parsed.push(name);
   }
   return parsed;
+}
+
+/**
+ * Conservative ETCH subclass heuristic (avoid net names GND1/SIG10…).
+ * Prefer ETCH/-prefixed titles; else TOP/BOTTOM/INNER/Lnn/role-only names.
+ */
+function looksEtchLayerName(raw: string, fromEtchPrefix: boolean): boolean {
+  const s = raw.trim();
+  if (!s || s.length > 48) return false;
+  if (/[#.]/.test(s)) return false;
+  const lower = s.toLowerCase();
+  if (lower === "top" || lower === "bottom") return true;
+  if (lower.startsWith("inner")) {
+    return lower.length === 5 || (lower.length > 5 && lower[5]! >= "0" && lower[5]! <= "9");
+  }
+  // L02_GND / L1-TOP / LYR01_TOP — layer index in the name
+  if (/^l(yr)?\d+[-_]/i.test(lower)) return true;
+  // Bare role names only (no digit suffix — those are usually nets).
+  if (
+    lower === "power" ||
+    lower === "pwr" ||
+    lower === "plane" ||
+    lower === "signal" ||
+    lower === "dummy" ||
+    lower === "gnd" ||
+    lower === "ground"
+  ) {
+    return true;
+  }
+  // With ETCH/ prefix, allow ROLE+digit (ETCH/SIG1) but still reject long net-like tokens.
+  if (fromEtchPrefix && /^(power|pwr|plane|sig|signal|dummy|gnd|ground)\d{1,2}$/i.test(lower)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * String-table ETCH name fallback when the explicit +0x45c table is absent
+ * (Native16 before 16.6 B01, e.g. magic `0x130c00`).
+ */
+export function fallbackEtchLayersFromNames(names: Map<number, string>): string[] {
+  const collect = (etchOnly: boolean): string[] => {
+    let top = "";
+    let bottom = "";
+    const inners: Array<{ num: number; name: string }> = [];
+    const mid: string[] = [];
+    const seen = new Set<string>();
+    for (const raw0 of names.values()) {
+      const orig = (raw0 ?? "").trim();
+      const fromEtch = orig.toUpperCase().startsWith("ETCH/");
+      if (etchOnly && !fromEtch) continue;
+      let raw = fromEtch ? orig.slice(5).trim() : orig;
+      if (!looksEtchLayerName(raw, fromEtch)) continue;
+      const key = raw.toUpperCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const lower = raw.toLowerCase();
+      if (lower === "top") top = raw;
+      else if (lower === "bottom") bottom = raw;
+      else if (lower.startsWith("inner")) {
+        let num = 0;
+        for (let i = 5; i < lower.length && lower[i]! >= "0" && lower[i]! <= "9"; i++) {
+          num = num * 10 + (lower.charCodeAt(i) - 48);
+        }
+        inners.push({ num, name: raw });
+      } else mid.push(raw);
+    }
+    inners.sort((a, b) => a.num - b.num || a.name.localeCompare(b.name));
+    mid.sort((a, b) => a.localeCompare(b));
+    const out: string[] = [];
+    if (top) out.push(top);
+    for (const x of inners) out.push(x.name);
+    for (const x of mid) out.push(x);
+    if (bottom) out.push(bottom);
+    return out;
+  };
+  // Prefer explicit ETCH/ titles; fall back to TOP/BOTTOM/INNER/Lnn only.
+  const etched = collect(true);
+  if (etched.length >= 2) return etched;
+  const loose = collect(false);
+  return loose.length >= 2 ? loose : [];
+}
+
+/**
+ * Modal padstack copper-slot count (word@+48 hi) — used when ETCH names are absent
+ * (Native16 pre-16.6). Prefers the most common count (board layer count); max alone
+ * is polluted by odd multi-slot stacks. Returns 0 if none found.
+ */
+export function peekCopperCountFromPadstacks(data: Buffer, objectStart: number): number {
+  const hist = new Map<number, number>();
+  for (let at = objectStart; at + 80 <= data.length; at += 4) {
+    const head = u32(data, at);
+    if ((head & 255) !== 0x1c) continue;
+    if (((head >>> 8) & 255) > 2) continue;
+    const key = u32(data, at + 4);
+    if (!key) continue;
+    const count = u32(data, at + 48) >>> 16;
+    if (count >= 2 && count <= 32) hist.set(count, (hist.get(count) ?? 0) + 1);
+  }
+  let best = 0;
+  let bestN = 0;
+  for (const [count, n] of hist) {
+    if (n > bestN || (n === bestN && count > best)) {
+      best = count;
+      bestN = n;
+    }
+  }
+  return best;
+}
+
+/** Synthetic TOP / L2… / BOTTOM names when only a copper count is known. */
+export function syntheticEtchLayerNames(count: number): string[] {
+  const n = Math.max(2, Math.min(32, count | 0));
+  if (n === 2) return ["TOP", "BOTTOM"];
+  const out = ["TOP"];
+  for (let i = 2; i < n; i++) out.push(`L${i}`);
+  out.push("BOTTOM");
+  return out;
 }

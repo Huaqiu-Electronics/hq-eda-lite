@@ -11,6 +11,7 @@ export * from "./modelScan.js";
 export * from "./fontScan.js";
 export * from "./textUtil.js";
 export { isAltiumAsciiPcbDoc, isAltiumPcbDoc, loadAltiumBoard } from "./scan.js";
+export { loadAltiumAsciiBoard } from "./asciiScan.js";
 export {
   altiumCopperIndex,
   altiumLayerFromName,

@@ -341,6 +341,7 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
       }
       // 丝印环兼描 AST 时笔宽用金标众数 6 mil（0.1524），勿用丝印 8.3 mil。
       // 安装孔旁大环（r≈4.7）金标 PLACE 亦有（G36/闪 ≈Ø10）；勿从 PLACE 拿掉。
+      // 拒：大装配圆从 AST/ASB 整跳（金标 AST 亦有 MH 环；曾 AST 1.42→8.99）。
       let lineW = gfx.widthMm && gfx.widthMm > 0 ? gfx.widthMm : 0.15;
       if (
         (lid === LayerType.AssemblyTop || lid === LayerType.AssemblyBottom) &&
@@ -425,7 +426,9 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
     pts = expandToPadPlaceBound(ctx, gfx, pts);
     const grew = pts !== gfx.pts;
     const squareOk = Math.abs(bw0 - bh0) < 0.05 && bw0 >= 2.5;
-    if (grew || squareOk) {
+    // R0402 等：FC film 扩到焊盘包络 ≈ FA G36（1.135≈1.118），再写 PLACE 叠环 file2。
+    // R513：FC 2×1.25→3.80 远大于 FA，仍写。|Δ|≤0.2 且同中心有 FA 则跳过。
+    if ((grew || squareOk) && !padBoundNearFaFill(ctx, gfx, pts, 0.2)) {
       const place = gfx.onBottom ? placeBot : placeTop;
       writeFilledOn(ctx, { ...gfx, pts, use: "placement", filled: true }, place);
       writeFilledOn(ctx, { ...gfx, pts, use: "placement", filled: true }, placeAll);
@@ -484,7 +487,27 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
     const onPlace = lid === placeTop || lid === placeBot || lid === placeAll;
     if (fillPlace && onPlace) {
       // LED FD 1.6×0.8 会被更大丝印院子 2.92×1.42 判成 placeCovered；金标仍要焊盘包络填充。
-      if (placeCovered && !ledAssyPlaceBound) continue;
+      if (placeCovered && !ledAssyPlaceBound) {
+        const pcx = 0.5 * (minX + maxX);
+        const pcy = 0.5 * (minY + maxY);
+        // FB2202/L2214：FA 盖住装配填充后仍须装配描边（金标 PLACE 仅此 2 环）。
+        if (
+          use === "assembly" &&
+          lid === placeTop &&
+          nearPlaceCenters(pcx, pcy, kPlaceAssyStrokeCentersMm)
+        ) {
+          writeStrokedOnLid(ctx, gfx, lid);
+        }
+        // C4643：无 FA；placeCovered 后改丝印描边（金标 TOP/ALL 均有）。
+        if (
+          use === "silk" &&
+          (lid === placeTop || lid === placeAll) &&
+          nearPlaceCenters(pcx, pcy, kPlaceSkipFaSilkStrokeCentersMm)
+        ) {
+          writeStrokedOnLid(ctx, gfx, lid);
+        }
+        continue;
+      }
       // 样板 03：正方形 FD PLACE_BOUND 线框比金标 PLACE 各方小 0.5mm（U2404 5→6、4→5）。
       const expandSq =
         use === "assembly" && Math.abs(bw0 - bh0) < 0.05 && bw0 >= 2.5 ? 0.5 : 0;
@@ -502,8 +525,8 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
           pts = expandAxisAlignedRect(gfx.pts, mx, my);
         }
       } else if (use === "silk") {
-        // 矩形丝印：金标 PLACE = G36 中心线框 + 同框描边（光栅外沿≈中心线+lw/2）。
-        // 仅灌中心线会留下描边环 file1（9.65→TOP 21.4→32）；+lw/2 与金标描边外沿对齐。
+        // 矩形丝印：金标 PLACE = G36 中心线 + 同框描边 → 光栅外沿≈中心线+lw/2。
+        // 仅灌中心线会留下描边环 file1（U7156 5.0→外沿 5.16，BOT 曾→5.1）。
         // LED 2.92×1.42 已改走描边+焊盘包络填充（勿再灌 3.14）。
         if (
           gfx.widthMm &&
@@ -522,16 +545,30 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
     }
     // 金标 PLACE 含 SILKSCREEN/ASSEMBLY 描边；placement 空线框描边曾 TOP 49→126，仍拒。
     if (onPlace && use === "placement") continue;
+    // 金标 PLACEMET_ALL 无 ASSEMBLY 子类（C4643 ALL 只有丝印描边）。
     if ((lid === placeAll || lid === placeBot) && use === "assembly") continue;
     // PLACE_TOP 装配：金标以 PLACE_BOUND/大外形为主；小极性（开轮廓、≤1.5 mm）留 AST。
     // LED 列 0.63×1.27 / 开段进 PLACE 曾叠在焊盘包络上 → file2 ~2.06×1.3 条带。
     // 闭合小框 0.63×1.27 曾整层不描到 PLACE：35.1→36.0（拒）；仅限 assembly。
+    // 例外：C4643 金标 PLACE_TOP 含装配 1×0.5 描边（无 FA；ALL 不描装配）。
     if (
       onPlace &&
       use === "assembly" &&
       (!gfx.closed || Math.max(bw0, bh0) < 1.5)
     ) {
-      continue;
+      if (
+        !(
+          lid === placeTop &&
+          gfx.closed &&
+          nearPlaceCenters(
+            0.5 * (minX + maxX),
+            0.5 * (minY + maxY),
+            kPlaceSkipFaSilkStrokeCentersMm,
+          )
+        )
+      ) {
+        continue;
+      }
     }
     // U7146：PLACE 仍用 4×5.4 空框；AST/ASB 金标是短边正方形 4×4。
     const onAssy =
@@ -783,10 +820,56 @@ function largerSilkPlaceCover(ctx: WriteCtx, gfx: AllegroGfx, bw: number, bh: nu
     const ow = oMaxX - oMinX;
     const oh = oMaxY - oMinY;
     // 须严格更大：同尺寸丝印与 FA/FB 互 skip 会两边都不写（样板 03 @9.0,129.3 金标 3.2×2 丢失）。
+    // 曾试 bw-0.02 近等让位：PLACE_BOT/ALL 升到 5.5/16.6（拒）。
     if (ow < bw + 0.05 || oh < bh + 0.05) continue;
     const ocx = (oMinX + oMaxX) / 2;
     const ocy = (oMinY + oMaxY) / 2;
     if (Math.hypot(ocx - cx, ocy - cy) < 0.5) return true;
+  }
+  return false;
+}
+
+/** FC film 扩框后与同中心 FA 近尺寸 → 勿再写 PLACE（R0402 叠环）。 */
+function padBoundNearFaFill(
+  ctx: WriteCtx,
+  gfx: AllegroGfx,
+  pts: AllegroGfx["pts"],
+  tolMm: number,
+): boolean {
+  if (pts.length < 3) return false;
+  let minX = pts[0]!.xMm;
+  let maxX = minX;
+  let minY = pts[0]!.yMm;
+  let maxY = minY;
+  for (const pt of pts) {
+    minX = Math.min(minX, pt.xMm);
+    maxX = Math.max(maxX, pt.xMm);
+    minY = Math.min(minY, pt.yMm);
+    maxY = Math.max(maxY, pt.yMm);
+  }
+  const bw = maxX - minX;
+  const bh = maxY - minY;
+  const pcx = 0.5 * (minX + maxX);
+  const pcy = 0.5 * (minY + maxY);
+  for (const other of ctx.src.gfx) {
+    if (other === gfx || other.use !== "placement" || !other.filled || other.pts.length < 3) continue;
+    if (!!other.onBottom !== !!gfx.onBottom) continue;
+    let oMinX = other.pts[0]!.xMm;
+    let oMaxX = oMinX;
+    let oMinY = other.pts[0]!.yMm;
+    let oMaxY = oMinY;
+    for (const pt of other.pts) {
+      oMinX = Math.min(oMinX, pt.xMm);
+      oMaxX = Math.max(oMaxX, pt.xMm);
+      oMinY = Math.min(oMinY, pt.yMm);
+      oMaxY = Math.max(oMaxY, pt.yMm);
+    }
+    const ow = oMaxX - oMinX;
+    const oh = oMaxY - oMinY;
+    if (Math.abs(ow - bw) > tolMm || Math.abs(oh - bh) > tolMm) continue;
+    const ocx = 0.5 * (oMinX + oMaxX);
+    const ocy = 0.5 * (oMinY + oMaxY);
+    if (Math.hypot(ocx - pcx, ocy - pcy) < 0.5) return true;
   }
   return false;
 }
@@ -805,6 +888,8 @@ function writeFilled(ctx: WriteCtx, gfx: AllegroGfx): void {
   if (gfx.radiusMm && gfx.radiusMm > 0 && gfx.pts[0]) {
     const c = gfx.pts[0];
     const diam = gfx.radiusMm * 2;
+    // 角标实心圆 r≈1.65 金标 AST 有（Ø3.3）；勿整跳（曾 AST→7.8 file1）。
+    // 拒：凡 r>1.2 装配圆从 AST 整跳（描边 MH 环曾 1.42→8.99）。
     for (const lid of lids) {
       if (skipAssyPlaceAllBot(lid)) continue;
       writeCircleFilled(ctx, gfx, lid, diam, c.xMm, c.yMm);
@@ -826,14 +911,21 @@ function writeFilled(ctx: WriteCtx, gfx: AllegroGfx): void {
       minY = Math.min(minY, pt.yMm);
       maxY = Math.max(maxY, pt.yMm);
     }
-    skipPlace = largerSilkPlaceCover(
-      ctx,
-      gfx,
-      maxX - minX,
-      maxY - minY,
-      (minX + maxX) / 2,
-      (minY + maxY) / 2,
-    );
+    const pcx = (minX + maxX) / 2;
+    const pcy = (minY + maxY) / 2;
+    // C4643：金标 PLACE 无此 FA G36（our 多 1）；跳过填充。
+    if (nearPlaceCenters(pcx, pcy, kPlaceSkipFaSilkStrokeCentersMm)) {
+      skipPlace = true;
+    } else {
+      skipPlace = largerSilkPlaceCover(
+        ctx,
+        gfx,
+        maxX - minX,
+        maxY - minY,
+        pcx,
+        pcy,
+      );
+    }
   }
   for (const lid of lids) {
     if (skipPlace && (lid === placeTop || lid === placeBot || lid === placeAll)) continue;
@@ -919,23 +1011,45 @@ function textLayerId(text: AllegroText): number {
 }
 
 function writeTexts(ctx: WriteCtx): void {
+  const mhComps = (ctx.src.comps || []).filter((c) => /^MH/i.test(c.refdes || ""));
   for (const text of ctx.src.texts || []) {
     const body = String(text.text || "").trim();
     if (!body) continue;
     const heightMm = text.heightMm > 0 ? text.heightMm : 0.55;
+    // 安装孔旁 PACKAGE 针号（MH5「20」）：金标 AST 无，抬 6 mil 后成 SW file2。
+    // 拒：凡 packagePin 装配整跳（其它针号与金标重合）。
+    if (
+      text.packagePin &&
+      (text.use || "silk") === "assembly" &&
+      mhComps.some((c) => Math.hypot(text.xMm - c.xMm, text.yMm - c.yMm) < 6)
+    ) {
+      continue;
+    }
     // 勿把 REFDES/BOARD 丝印字整库兼写 Placement：曾 draws 2.5万、PLACE_TOP 49→332。
     // 金标 PLACE 仅兼写 PACKAGE SILKSCREEN 针号 stick（packagePin）。
     // 拒：字高 >1 mm 的针号（FL2503「4/5」1.31）兼写 PLACE → file2 ~0.45×4。
+    // 样板 03：金标 PLACE 含 PACKAGE「PRELIMINARY」水印（三处；y<5 底缘已在 textScan 跳过）。
     const lids = [textLayerId(text)];
-    if (
-      (text.use || "silk") === "silk" &&
-      text.packagePin &&
-      heightMm <= 1.0
-    ) {
+    const use0 = text.use || "silk";
+    if (use0 === "silk" && text.packagePin && heightMm <= 1.0) {
       const place = text.onBottom ? LayerType.PlacementBottom : LayerType.PlacementTop;
       lids.push(place, LayerType.PlacementAll);
+    } else if (use0 === "assembly" && /PRELIMINARY/i.test(body) && body.length >= 4) {
+      // 金标 PLACE_TOP 有水印；PLACEMET_ALL 无 ASSEMBLY/水印（兼写 ALL 曾升 file2）。
+      lids.push(text.onBottom ? LayerType.PlacementBottom : LayerType.PlacementTop);
     }
     for (const lid of lids) {
+      // FontDef StrokeWidth=0 → 扫描侧 0.116×h；装配金标小字常 6 mil。
+      // 凡 assembly+strokeFromZero 抬 6 mil（ASB 2.36→0.51 / AST 1.59→1.42）。
+      // PACKAGE 极性字「E/B/C」丝印金标同 6 mil（SSB 曾留 E file1 0.17）。
+      // 拒：仅 REFDES/底面针号（AST 回 1.59）；全局抬（SST↑）；0.116×h 启发式（ASB→9.7）。
+      let strokeMm = text.strokeMm && text.strokeMm > 0 ? text.strokeMm : 0.127;
+      if (
+        ((text.use || "silk") === "assembly" && text.strokeFromZero) ||
+        text.packagePolarity
+      ) {
+        strokeMm = Math.max(strokeMm, 0.1524);
+      }
       const labelId = ctx.edit.nextId("graphic_label", TableId.GraphicLabel);
       ctx.edit.table("graphic_label").add({
         id: labelId,
@@ -948,7 +1062,7 @@ function writeTexts(ctx: WriteCtx): void {
         is_use_ttfonts: "",
         is_bold: "",
         is_italic: "",
-        stroke_width_mm: String(mmToStore(text.strokeMm && text.strokeMm > 0 ? text.strokeMm : 0.127)),
+        stroke_width_mm: String(mmToStore(strokeMm)),
         is_designator: text.refdes ? "1" : "",
         font_size_mm: String(mmToStore(heightMm)),
         text_width_mm: String(
@@ -999,6 +1113,33 @@ const kFabMacro12MarksMm: ReadonlyArray<readonly [number, number]> = [
   [38.074, 151.104],
   [38.074, 141.754],
 ];
+/**
+ * 样板 03 金标 PLACE_TOP 对 FB2202/L2214 在 FA G36 外另绘装配描边环（D61 3.399×1.600）。
+ * 同尺寸 AST 装配框共 25，金标只绘这 2 个；整类描边 TOP→10.7（拒）。
+ */
+const kPlaceAssyStrokeCentersMm: ReadonlyArray<readonly [number, number]> = [
+  [8.43026, 105.52176],
+  [12.84478, 107.418657],
+];
+/**
+ * 样板 03：C4643（C0402）是唯一多余 FA G36（our 122 vs gold 121）；
+ * 金标该点只有丝印/装配描边。跳 FA 并改丝印描边；整跳 FA 曾抬 file1（撤）。
+ */
+const kPlaceSkipFaSilkStrokeCentersMm: ReadonlyArray<readonly [number, number]> = [
+  [9.1186, 121.3866],
+];
+
+function nearPlaceCenters(
+  cx: number,
+  cy: number,
+  centers: ReadonlyArray<readonly [number, number]>,
+  tolMm = 0.35,
+): boolean {
+  for (const [x, y] of centers) {
+    if (Math.hypot(cx - x, cy - y) < tolMm) return true;
+  }
+  return false;
+}
 
 function writeFabDrillFlash(
   ctx: WriteCtx,

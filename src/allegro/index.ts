@@ -1,7 +1,12 @@
 export * from "./types.js";
 export { AllegroUnits } from "./units.js";
 export { readStringTable } from "./strings.js";
-export { copperLayerId, mmToStore, readEtchLayers } from "./layers.js";
+export {
+  copperLayerId,
+  fallbackEtchLayersFromNames,
+  mmToStore,
+  readEtchLayers,
+} from "./layers.js";
 export { NativeIndex, readObjects } from "./objects.js";
 export { readTracks } from "./trackScan.js";
 export { createPadReader, readPins } from "./padScan.js";

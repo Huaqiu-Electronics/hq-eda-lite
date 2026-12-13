@@ -447,16 +447,22 @@ export interface GerberLpcOpts {
   /** Altium Profile 挖槽：90°/180° 切线弦。 */
   lpcTangentChords?: boolean;
   inchArcChords?: boolean;
+  /**
+   * 劣弧纠正：ShapeBased 自由铜区曾一律 CW，优弧填大孔（AD008 F.Cu ~18）。
+   * 恰半圆仍信存盘 cw（AD005 键孔）。
+   */
+  minorArcFix?: boolean;
 }
 
 /**
- * 铺铜 LPC：Allegro 英寸弦、Altium 仅禁 collapse；切线弦留给外形挖槽。
+ * 铺铜 LPC：Allegro 英寸弦、Altium 劣弧纠正；切线弦留给外形挖槽。
  * KiCad 返回等价于「真弧」的选项（collapse 开、无弦化）。
  */
 export function pourLpcOptsFromProfile(profile: GerberExportProfile): GerberLpcOpts {
   return {
     collapseNearCircle: profile.sample.collapseNearCircle,
     inchArcChords: profile.sample.inchArcChords || undefined,
+    minorArcFix: profile.vendor === "altium",
   };
 }
 

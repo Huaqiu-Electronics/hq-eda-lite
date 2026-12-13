@@ -9,6 +9,7 @@ const KEPT = new Set([
   "ROUTINGVIAS",
   "DIFFPAIRSROUTING",
   "HOLETOHOLECLEARANCE",
+  "BOARDOUTLINECLEARANCE",
   "SOLDERMASKEXPANSION",
   "PASTEMASKEXPANSION",
   "PLANECLEARANCE",
@@ -66,7 +67,11 @@ export function fillAltiumRuleFromProps(props: PropMap, rule: AltiumRule): boole
   rule.drillMm = 0;
 
   const kindUp = kindRaw.toUpperCase();
-  if (kindUp === "CLEARANCE" || kindUp === "HOLETOHOLECLEARANCE") {
+  if (
+    kindUp === "CLEARANCE" ||
+    kindUp === "HOLETOHOLECLEARANCE" ||
+    kindUp === "BOARDOUTLINECLEARANCE"
+  ) {
     rule.gapMm = firstLen(props, ["GAP", "GENERICCLEARANCE"]);
   } else if (kindUp === "WIDTH") {
     rule.widthMm = firstLen(props, ["PREFEREDWIDTH", "PREFERREDWIDTH", "TOPLAYER_PREFWIDTH", "WIDTH"]);
@@ -110,6 +115,10 @@ export function fillAltiumRuleFromProps(props: PropMap, rule: AltiumRule): boole
     if (rule.widthMm <= 0) rule.widthMm = rule.minWidthMm;
   } else if (kindUp === "SOLDERMASKEXPANSION" || kindUp === "PASTEMASKEXPANSION") {
     rule.gapMm = firstLen(props, ["EXPANSION"]);
+    if (kindUp === "SOLDERMASKEXPANSION") {
+      const fromHole = propGet(props, "SOLDERMASKFROMHOLE").trim().toUpperCase();
+      rule.solderFromHole = fromHole === "TRUE" || fromHole === "1";
+    }
   } else if (kindUp === "PLANECLEARANCE") {
     rule.gapMm = firstLen(props, ["CLEARANCE", "GAP"]);
   } else if (kindUp === "POLYGONCONNECT") {

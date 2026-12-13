@@ -706,7 +706,9 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
         const stroke = circ.w ? board.units.rawToMm(circ.w) : 0;
         const template = !hosts && Math.hypot(cx, cy) < 0.4;
         // 金标 PLACE 极性点 Ø0.4（r=0.2）在 FA 角旁；原 ≥0.3 会整层丢掉。
-        const sized = radiusMm >= 0.18 && radiusMm <= 40;
+        // 描边小环（样板 03 FL3310 AST r≈0.084 / stroke 0.12）须低于 0.18；实心仍 ≥0.18 防尘。
+        const rMin = stroke > 0.02 ? 0.07 : 0.18;
+        const sized = radiusMm >= rMin && radiusMm <= 40;
         const onArt =
           sized &&
           (hosts !== null ||
@@ -789,11 +791,15 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
           : kind.use === "assembly"
             ? kDefaultAssyW
             : kDefaultLineW;
+      const closed = isClosed(path.xs, path.ys);
+      // 丝印闭合 width=0：金标 SSB 为 G36 实心（样板 03 D6 旁 1×0.2）；回退 0.15 描边会 file2。
+      const silkFill = kind.use === "silk" && closed && !path.width;
       let widthMm = path.width
         ? board.units.rawToMm(path.width)
-        : fallbackW;
+        : silkFill
+          ? 0
+          : fallbackW;
       if (kind.use === "dimension" && widthMm < kDimLineW) widthMm = kDimLineW;
-      const closed = isClosed(path.xs, path.ys);
       const placeFill =
         kind.use === "placement" &&
         figType === kTypeShape &&
@@ -801,13 +807,16 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
         (subclass === kSubPkgAssyT || subclass === kSubPkgAssyB);
       const keepFill =
         kind.use === "keepout" && figType === kTypeShape && closed && !path.width;
-      // Filled mask/keepin openings often carry width=0; skip stroke-width gate.
-      if ((!placeFill && !keepFill && kind.use !== "soldermask") || !closed) {
+      // Filled mask/keepin/silk openings often carry width=0; skip stroke-width gate.
+      if (
+        (!placeFill && !keepFill && !silkFill && kind.use !== "soldermask") ||
+        !closed
+      ) {
         if (widthMm < 0.05 || widthMm > kind.widthMaxMm) {
           widthReject++;
           continue;
         }
-      } else if (!(widthMm > 0)) {
+      } else if (!(widthMm > 0) && !silkFill) {
         widthMm = fallbackW;
       }
       const pts: AllegroPt[] = [];
@@ -831,6 +840,28 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
         if (!overlapsComps(board, minX, minY, maxX, maxY)) continue;
       }
       const filledMask = kind.use === "soldermask" && closed;
+      // 丝印 width=0 实心一般只上丝印胶片。例外：细长极性条（样板 03 D6 旁 1×0.2）
+      // 金标 PLACE_BOT/_ALL 亦有同 G36；整类 silkFill→PLACE 曾灌入多余实心。
+      let silkFillPlaceWith: PlaceWith | undefined;
+      if (silkFill && pts.length >= 3 && kind.placeWith) {
+        let sMinX = pts[0]!.xMm;
+        let sMaxX = sMinX;
+        let sMinY = pts[0]!.yMm;
+        let sMaxY = sMinY;
+        for (const pt of pts) {
+          sMinX = Math.min(sMinX, pt.xMm);
+          sMaxX = Math.max(sMaxX, pt.xMm);
+          sMinY = Math.min(sMinY, pt.yMm);
+          sMaxY = Math.max(sMaxY, pt.yMm);
+        }
+        const sw = sMaxX - sMinX;
+        const sh = sMaxY - sMinY;
+        const sShort = Math.min(sw, sh);
+        const sLong = Math.max(sw, sh);
+        if (sShort > 0.05 && sShort <= 0.35 && sLong >= 0.8 && sLong / sShort >= 4) {
+          silkFillPlaceWith = kind.placeWith;
+        }
+      }
       for (const g of placeGfx(
         hosts,
         {
@@ -840,8 +871,8 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
           onBottom: kind.onBottom,
           widthMm,
           closed,
-          filled: filledMask || placeFill || keepFill,
-          placeWith: kind.placeWith,
+          filled: filledMask || placeFill || keepFill || silkFill,
+          placeWith: silkFill ? silkFillPlaceWith : kind.placeWith,
         },
         board,
       )) {

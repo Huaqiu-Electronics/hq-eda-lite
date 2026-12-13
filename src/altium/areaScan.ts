@@ -15,15 +15,37 @@ function auToMmAu(au: number): number {
 }
 
 /**
+ * 劣弧对应的数学 CW（与 export/geomSample.clockwiseForMinorArc 同式）。
+ * ShapeBased 顶点 a1/a2（度）对 AD008 铜区缺口与端点轴承一致且为短弧；
+ * 若一律写 clockwise=true，优弧会把邻近大孔 clearance 盘填成实心铜（AD008 F.Cu ~18）。
+ */
+function clockwiseForMinorArc(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  cx: number,
+  cy: number,
+): boolean {
+  const a0 = Math.atan2(y1 - cy, x1 - cx);
+  const a1 = Math.atan2(y2 - cy, x2 - cx);
+  let deltaCc = a1 - a0;
+  while (deltaCc <= 0) deltaCc += Math.PI * 2;
+  return deltaCc > Math.PI + 1e-12;
+}
+
+/**
  * ShapeBased 37-byte vertices: (px,py) is contour order.
- * isRound marks the edge FROM this vertex TO the next as a CW arc
- * (a2 → a1 about cx,cy) — matches Altium Profile G36, not CCW appendAltiumArc.
+ * isRound marks the edge FROM this vertex TO the next as an arc about (cx,cy).
+ * Board cutout / Profile：保持旧行为一律 CW（AD001 Edge 挖槽）。
+ * 其它自由铜区：按端点取劣弧（AD008 安装孔旁 Region 缺口）。
  */
 function readExtendedShapePoints(
   body: Buffer,
   offRef: { off: number },
   count: number,
   pts: AltiumPt[],
+  preferMinorArc = false,
 ): void {
   let pending: { cx: number; cy: number; radius: number } | null = null;
   for (let i = 0; i < count; i++) {
@@ -38,7 +60,7 @@ function readExtendedShapePoints(
     offRef.off += 8;
     const radius = auToMmAu(rdI32(body, offRef.off));
     offRef.off += 4;
-    // a1/a2 still consumed for stream alignment; geometry uses center + CW to next.
+    // a1/a2（度）仍消费对齐；自由区弧向由端点劣弧决定，挖槽仍强制 CW。
     offRef.off += 16;
 
     const pt: AltiumPt = {
@@ -51,11 +73,14 @@ function readExtendedShapePoints(
       clockwise: false,
     };
     if (pending) {
+      const prev = pts[pts.length - 1]!;
       pt.isArc = true;
       pt.cxMm = pending.cx;
       pt.cyMm = pending.cy;
       pt.radiusMm = pending.radius;
-      pt.clockwise = true;
+      pt.clockwise = preferMinorArc
+        ? clockwiseForMinorArc(prev.xMm, prev.yMm, px, py, pending.cx, pending.cy)
+        : true;
       pending = null;
     }
     pts.push(pt);
@@ -65,12 +90,22 @@ function readExtendedShapePoints(
   }
   if (pending && pts.length > 0) {
     const first = pts[0]!;
+    const last = pts[pts.length - 1]!;
     if (!first.isArc) {
       first.isArc = true;
       first.cxMm = pending.cx;
       first.cyMm = pending.cy;
       first.radiusMm = pending.radius;
-      first.clockwise = true;
+      first.clockwise = preferMinorArc
+        ? clockwiseForMinorArc(
+            last.xMm,
+            last.yMm,
+            first.xMm,
+            first.yMm,
+            pending.cx,
+            pending.cy,
+          )
+        : true;
     }
   }
 }
@@ -150,7 +185,9 @@ function parseOneRegion(
   const num = rd32(body, offRef.off);
   offRef.off += 4;
   if (extended) {
-    readExtendedShapePoints(body, offRef, num + 1, region.pts);
+    // 挖槽/Profile 保留强制 CW；自由铜区劣弧（AD008 F.Cu 大孔旁缺口）。
+    const preferMinorArc = !region.boardCutout;
+    readExtendedShapePoints(body, offRef, num + 1, region.pts, preferMinorArc);
   } else {
     for (let i = 0; i < num; i++) {
       if (offRef.off + 16 > body.length) break;
@@ -292,8 +329,12 @@ export function attachAltiumPolyIslands(
       !region.boardCutout &&
       region.pts.length >= 3
     ) {
-      polys[region.polyIndex]!.islands.push(region);
-      attached++;
+      const parent = polys[region.polyIndex]!;
+      // 父 Polygon 槽可能是占位（pts<3）；异层岛不挂，避免铜画错层。
+      if (parent.pts.length >= 3 && region.altiumLayer === parent.altiumLayer) {
+        parent.islands.push(region);
+        attached++;
+      }
     }
     pos += 5 + subLen;
   }

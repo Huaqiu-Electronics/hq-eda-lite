@@ -861,6 +861,38 @@ class HqpcbLiteClient:
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 
+    def get_copper_create_options(self, session: str, **kwargs: Any) -> Any:
+        """查询多边形铺铜可选层和网络 (GET /api/pcb/copper/create)."""
+        path = "/api/pcb/copper/create"
+        q: Dict[str, str] = {}
+        q["session"] = str(session)
+        payload = None
+        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+
+    def create_polygon_copper(self, session: str, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """创建多边形铜区并首次铺铜 (POST /api/pcb/copper/create)."""
+        path = "/api/pcb/copper/create"
+        q: Dict[str, str] = {}
+        q["session"] = str(session)
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, query=q, json_body=payload, **kwargs)
+
+    def list_copper_repour_targets(self, session: str, **kwargs: Any) -> Any:
+        """查询可重铺动态铜区 (GET /api/pcb/copper/repour)."""
+        path = "/api/pcb/copper/repour"
+        q: Dict[str, str] = {}
+        q["session"] = str(session)
+        payload = None
+        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+
+    def repour_copper(self, session: str, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """重新铺铜：单区、指定批次或全部 (POST /api/pcb/copper/repour)."""
+        path = "/api/pcb/copper/repour"
+        q: Dict[str, str] = {}
+        q["session"] = str(session)
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, query=q, json_body=payload, **kwargs)
+
     def post_api_pcb_track(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
         """增加走线（.hqpcbx） (POST /api/pcb/track)."""
         path = "/api/pcb/track"
@@ -967,6 +999,12 @@ class HqpcbLiteClient:
     def post_api_sch_import_kicad(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
         """导入 KiCad 原理图 → hqsch (POST /api/sch/import/kicad)."""
         path = "/api/sch/import/kicad"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def post_api_sch_lib_import_kicad(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """导入 KiCad 符号库 → HQSchLib (POST /api/sch/lib/import/kicad)."""
+        path = "/api/sch/lib/import/kicad"
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 

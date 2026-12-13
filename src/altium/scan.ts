@@ -8,6 +8,7 @@ import {
   parseAltiumFills,
   parseAltiumRegions,
 } from "./areaScan.js";
+import { loadAltiumAsciiBoard } from "./asciiScan.js";
 import { AltiumCfb, isOleCompoundFile } from "./cfb.js";
 import { parseAltiumClasses, parseAltiumPairs } from "./classScan.js";
 import { parseAltiumDims } from "./dimScan.js";
@@ -136,6 +137,7 @@ function parseTracks(
   segs: AltiumSeg[],
   lines: AltiumLine[],
   notes: string[] | null,
+  stackCopper?: readonly { altiumIndex: number }[] | null,
 ): void {
   if (!data.length) return;
   let pos = 0;
@@ -161,7 +163,7 @@ function parseTracks(
     const y2Mm = auToMm(rdI32(b, 25));
     let widthMm = auToMm(rdI32(b, 29));
     if (widthMm <= 0) widthMm = 0.15;
-    const cu = altiumCopperIndex(layer, copperCount);
+    const cu = altiumCopperIndex(layer, copperCount, stackCopper);
     if (cu >= 0) {
       const seg: AltiumSeg = {
         x1Mm,
@@ -175,7 +177,7 @@ function parseTracks(
       };
       segs.push(seg);
     } else {
-      if (mapAltiumLayerId(layer, copperCount) === null) {
+      if (mapAltiumLayerId(layer, copperCount, stackCopper) === null) {
         skipped++;
       } else {
         lines.push({
@@ -238,7 +240,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   }
 
   if (isAltiumAsciiPcbDoc(absolute)) {
-    throw new Error(`ASCII .PcbDoc 暂未在 lite 中实现完整扫描：${absolute}`);
+    return loadAltiumAsciiBoard(absolute);
   }
 
   if (!isOleCompoundFile(absolute)) {
@@ -303,8 +305,21 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   }
 
   const tracksData = cfb.stream("Tracks6/Data");
-  board.copperCount = copperFromTracks(tracksData, board.copperCount);
-  parseTracks(tracksData, netNames, board.copperCount, board.segs, board.lines, board.notes);
+  // 有 LAYER*NEXT 叠构时层数以 stack 为准。copperFromTracks 按逻辑 Mid 下标抬升
+  // 会在跳过 Internal Plane 后多垫幽灵导体（AD077：3 信号被抬成 4 → Bottom 几何进 Cond3，
+  // CopperBottom 近空，B.Cu XOR 数千 mm²）。
+  if (board.stack.copper.length < 2) {
+    board.copperCount = copperFromTracks(tracksData, board.copperCount);
+  }
+  parseTracks(
+    tracksData,
+    netNames,
+    board.copperCount,
+    board.segs,
+    board.lines,
+    board.notes,
+    board.stack.copper,
+  );
   parseVias(cfb.stream("Vias6/Data"), netNames, board.vias);
   parseAltiumPads(cfb.stream("Pads6/Data"), netNames, board.pads, board.notes);
   parseAltiumArcs(cfb.stream("Arcs6/Data"), netNames, board.arcs, board.notes);

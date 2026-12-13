@@ -205,13 +205,14 @@ function refdesUse(
   if (subclass === kSubRefSilkB) return { use: "assembly", onBottom: false };
   // PACKAGE Native16：F7/F6=SILKSCREEN_TOP/BOTTOM（与 gfxScan 一致；针号「8」等同点兼有 fd+f7）。
   // 未收时金标 SST/PLACE 呈 figure-8 stick 残差 ~11 mm²。
+  // FC/FD（上表 kSubRefSilk*）亦承载板级极性字「E/B/C」→ ASB+SSB。
   if (subclass === kSubPkgSilkT) return { use: "silk", onBottom: false };
   if (subclass === kSubPkgSilkB) return { use: "silk", onBottom: true };
   return null;
 }
 
 /** 字块尺寸（mm）。spaceMm = FontDef CharacterSpace（字距）。 */
-type FontBlock = { wMm: number; hMm: number; pwMm: number; spaceMm: number };
+type FontBlock = { wMm: number; hMm: number; pwMm: number; spaceMm: number; strokeFromZero?: boolean };
 
 /**
  * 读 0x36/0x08 FontDef 表（1-based text block → 字宽/字高/字距/笔宽，与坐标同 raw 单位）。
@@ -239,12 +240,18 @@ function readFontBlocks(data: Buffer, units: AllegroUnits, magic: number): Map<n
       let pwRaw = i32(data, at + 28);
       if (!(hRaw > 0) || !(wRaw > 0)) continue;
       // 部分字块 StrokeWidth=0（样板 03 块 45）；金标 TP3041 笔宽 6 mil≈0.116×字高。
-      if (!(pwRaw > 0)) pwRaw = Math.max(1, Math.round(hRaw * 0.116));
+      // 小字 h=0.5→2.3 mil 时装配金标仍 6 mil：记 strokeFromZero，write 仅抬 assembly。
+      let strokeFromZero = false;
+      if (!(pwRaw > 0)) {
+        pwRaw = Math.max(1, Math.round(hRaw * 0.116));
+        strokeFromZero = true;
+      }
       out.set(idx, {
         hMm: units.rawToMm(hRaw),
         wMm: units.rawToMm(wRaw),
         spaceMm: spaceRaw > 0 ? units.rawToMm(spaceRaw) : 0,
         pwMm: units.rawToMm(pwRaw),
+        strokeFromZero,
       });
     }
     if (out.size) break;
@@ -261,6 +268,7 @@ function refdesMetrics(
   charWidthMm: number;
   advanceMm: number;
   strokeMm: number;
+  strokeFromZero?: boolean;
   align: "left" | "center" | "right";
   mirror: boolean;
   angleDeg: number;
@@ -280,6 +288,7 @@ function refdesMetrics(
     charWidthMm: blk.wMm,
     advanceMm: blk.wMm + (blk.spaceMm > 0 ? blk.spaceMm : 0),
     strokeMm: blk.pwMm,
+    strokeFromZero: !!blk.strokeFromZero,
     align,
     mirror: data[wrapAt + 23] !== 0,
     // Native16 旋转是 +36 的毫度（90000→90°），不是 +20 低 16 位。
@@ -290,7 +299,8 @@ function refdesMetrics(
 /**
  * 从 0x30 REFDES（+PACKAGE 长字水印）读真实坐标（勿用元件原点代替）。
  * PACKAGE `0x09`：fa/fb/fc/fd + F7/F6 丝印子类。板级长水印（PRELIMINARY）+ 纯数字针号
- * （金标 SST/AST/PLACE 有「8」「15」等；针号常 fd 与 F7 各一份）；拒其它短标。
+ * （金标 SST/AST/PLACE 有「8」「15」等；针号常 fd 与 F7 各一份）+ 短字母极性标
+ * （样板 03「E/B/C」@F6/FC，ASB/SSB 双胶片）；拒「3.4」等尺寸短标。
  */
 function collectRefdesTexts(
   data: Buffer,
@@ -356,14 +366,38 @@ function collectRefdesTexts(
     if (sgAt === undefined) continue;
     const body = readSgText(data, sgAt, layout.textOff);
     if (!body || isPlaceholderRef(body)) continue;
-    // PACKAGE：长水印一律收；短字仅纯数字针号（金标 SST/AST 有）；拒其它短标。
-    if (cls === kClassPackage && body.length < 4 && !/^\d+$/.test(body)) continue;
+    // PACKAGE：长水印一律收；短字收纯数字针号 + 字母极性标（E/B/C）；拒「3.4」等。
+    const pkgShortDigit = /^\d+$/.test(body);
+    const pkgShortAlpha = /^[A-Za-z]{1,3}$/.test(body);
+    if (
+      cls === kClassPackage &&
+      body.length < 4 &&
+      !pkgShortDigit &&
+      !pkgShortAlpha
+    ) {
+      continue;
+    }
     const xMm = units.rawToMm(i32(data, i + layout.xyOff));
     const yMm = units.rawToMm(i32(data, i + layout.xyOff + 4));
     if (!Number.isFinite(xMm) || !Number.isFinite(yMm)) continue;
     if (Math.abs(xMm) > kCoordAbsMaxMm || Math.abs(yMm) > kCoordAbsMaxMm) continue;
-    // 定义侧本地针号（|xy|≲数 mm）勿当板坐标；实例副本已在板坐标（hypot 常 ≫6）。
-    if (cls === kClassPackage && /^\d+$/.test(body) && Math.hypot(xMm, yMm) < 6) continue;
+    // 定义侧本地针号/极性字（|xy|≲数 mm 或负象限）勿当板坐标；实例副本已在板坐标。
+    if (
+      cls === kClassPackage &&
+      (pkgShortDigit || pkgShortAlpha) &&
+      (Math.hypot(xMm, yMm) < 6 || xMm < 0 || yMm < 0)
+    ) {
+      continue;
+    }
+    // PACKAGE「PRELIMINARY」：样板 03 金标 AST 无底缘一条（y≈2.6@45°）；其余三条对齐。
+    if (
+      cls === kClassPackage &&
+      body.length >= 4 &&
+      /PRELIMINARY/i.test(body) &&
+      yMm < 5
+    ) {
+      continue;
+    }
     // 板外 STACKUP 注记（x≪0）不进 ROI 丝印。
     if (cls === kClassBoard && (xMm < -1 || xMm > 200 || yMm < -1 || yMm > 500)) continue;
     const dedupe = `${kind.use}:${kind.onBottom ? "B" : "T"}:${body}@${xMm.toFixed(3)},${yMm.toFixed(3)}`;
@@ -379,12 +413,14 @@ function collectRefdesTexts(
       charWidthMm: metrics.charWidthMm,
       advanceMm: metrics.advanceMm,
       strokeMm: metrics.strokeMm,
+      strokeFromZero: metrics.strokeFromZero,
       align: metrics.align,
       mirror: metrics.mirror,
       angleDeg: metrics.angleDeg,
       onBottom: kind.onBottom,
       use: kind.use,
       packagePin: cls === kClassPackage && /^\d+$/.test(body),
+      packagePolarity: cls === kClassPackage && pkgShortAlpha,
     });
   }
   return out;

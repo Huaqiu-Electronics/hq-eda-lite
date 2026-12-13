@@ -18,6 +18,16 @@ function techKey(layers: AllegroPadLayer[]): string {
     .join("|");
 }
 
+function copperKey(layers: AllegroPadLayer[]): string {
+  return layers
+    .filter((l) => l.layerIndex >= 0)
+    .map((l) => {
+      const c = Math.max(l.clearSizeXMm ?? 0, l.clearSizeYMm ?? 0);
+      return `${l.layerIndex}:${l.sizeXMm.toFixed(4)}:${c.toFixed(4)}`;
+    })
+    .join("|");
+}
+
 function ensureViaStack(
   ctx: WriteCtx,
   cache: Map<string, string>,
@@ -25,9 +35,9 @@ function ensureViaStack(
   drillMm: number,
   from: number,
   to: number,
-  tech: AllegroPadLayer[],
+  layers: AllegroPadLayer[],
 ): string {
-  const key = `allegro_via_${sizeMm.toFixed(4)}_${drillMm.toFixed(4)}_${from}_${to}_${techKey(tech)}`;
+  const key = `allegro_via_${sizeMm.toFixed(4)}_${drillMm.toFixed(4)}_${from}_${to}_${copperKey(layers)}_${techKey(layers)}`;
   const hit = cache.get(key);
   if (hit) return hit;
   const stackId = ctx.edit.nextId("padstack_def", TableId.PadstackDef);
@@ -42,20 +52,45 @@ function ensureViaStack(
     layer_to_id: String(to),
   });
   const stackNode = ctx.edit.addNode(stackId);
-  const dia = mmToStore(sizeMm);
-  for (let lid = from; lid <= to; lid++) {
+  const byIndex = new Map<number, AllegroPadLayer>();
+  for (const layer of layers) {
+    if (layer.layerIndex >= 0) byIndex.set(layer.layerIndex, layer);
+  }
+  const writeCircle = (
+    layerId: number,
+    scope: string,
+    diaMm: number,
+    padUseType: string,
+  ) => {
+    const dia = mmToStore(diaMm);
     const gid = ctx.edit.nextId("pad_geometry", TableId.PadGeometry);
     ctx.edit.table("pad_geometry").add({
       id: gid,
-      layer_scope: scopeFor(lid, from, to),
-      layer_id: String(lid),
-      pad_use_type: "1",
+      layer_scope: scope,
+      layer_id: String(layerId),
+      pad_use_type: padUseType,
       geometry_type: "2",
+      shape_class: "circle",
       width_mm: String(dia),
       height_mm: String(dia),
       diameter_mm: String(dia),
     });
     ctx.edit.addNode(gid, stackNode);
+  };
+  for (let lid = from; lid <= to; lid++) {
+    const scope = scopeFor(lid, from, to);
+    // copperLayerId(i) === i for Allegro stacks; padstack layerIndex matches.
+    const src = byIndex.get(lid);
+    const regular = src ? Math.max(src.sizeXMm, src.sizeYMm) : sizeMm;
+    const clear = src
+      ? Math.max(src.clearSizeXMm ?? 0, src.clearSizeYMm ?? 0)
+      : 0;
+    const padDia = regular > 0.01 ? regular : sizeMm;
+    writeCircle(lid, scope, padDia, "1");
+    // pad_use_type 3 = AntiPad — plane CLEAR flash (gold Negative D03).
+    if (clear > padDia + 1e-4) {
+      writeCircle(lid, scope, clear, "3");
+    }
   }
   const writeTech = (layerId: number, scope: string, source: AllegroPadLayer) => {
     const circle = Math.abs(source.sizeXMm - source.sizeYMm) < 1e-4;
@@ -77,7 +112,7 @@ function ensureViaStack(
     });
     ctx.edit.addNode(gid, stackNode);
   };
-  for (const source of tech) {
+  for (const source of layers) {
     if (source.layerIndex === -1) writeTech(1000, "Solder_Top", source);
     else if (source.layerIndex === -2) writeTech(1001, "Solder_Bottom", source);
     else if (source.layerIndex === -3) writeTech(1002, "Paste_Top", source);
@@ -116,8 +151,8 @@ export function writeVias(ctx: WriteCtx): void {
         to = swap;
       }
     }
-    const tech = via.layerGeometries ?? [];
-    const stackId = ensureViaStack(ctx, cache, sizeMm, drillMm, from, to, tech);
+    const layers = via.layerGeometries ?? [];
+    const stackId = ensureViaStack(ctx, cache, sizeMm, drillMm, from, to, layers);
     const net = resolveNetName(ctx.nets, via.netName);
     const viaId = ctx.edit.nextId("via", TableId.Via);
     const x = mmToStore(via.xMm);

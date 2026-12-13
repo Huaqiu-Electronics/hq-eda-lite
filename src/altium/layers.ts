@@ -22,10 +22,26 @@ const eUser10 = eUser1 + 9;
 const eNCDrillFigure =
   TopLayerType.Manufacturing * MAXIMUM_SUB_LAYERS + 4;
 
+/** LAYER* NEXT 链上的导体槽（含 altiumIndex=逻辑层号）。 */
+export type AltiumCuSlot = { altiumIndex: number };
+
+/**
+ * Altium 逻辑层号 → 物理叠层导体下标。
+ * 有 stackCopper 时按 LAYER* NEXT / V9 解析顺序查找（AD048 等 Mid 重排：
+ * 逻辑 MID6=layer7 在物理第 6 层，而非公式 idx=layer-1）。
+ * 无层叠时回退经典公式 Top=0 / MidN=N / Bottom=last。
+ */
 export function altiumCopperIndex(
   altiumLayer: number,
   copperCount: number,
+  stackCopper?: readonly AltiumCuSlot[] | null,
 ): number {
+  if (stackCopper && stackCopper.length >= 2) {
+    for (let i = 0; i < stackCopper.length; i++) {
+      if (stackCopper[i]!.altiumIndex === altiumLayer) return i;
+    }
+    return -1;
+  }
   const copper = Math.max(2, copperCount);
   if (altiumLayer === 1) return 0;
   if (altiumLayer === 32) return copper - 1;
@@ -40,20 +56,29 @@ export function isAltiumCopperLayer(altiumLayer: number): boolean {
   return altiumCopperIndex(altiumLayer, 32) >= 0;
 }
 
+/**
+ * 焊盘是否参与 Gerber 铜/阻焊/锡膏：仅 Top / Mid / Bottom / MultiLayer。
+ * Mechanical / Overlay / Paste / Mask 等层上的 Pad（如 AD008 Mech14 装配点）
+ * 若当 SMD 写出，会在底铜/底阻焊/底锡膏多出整片 Ø1 开窗（B Paste ~75、B Mask 部分）。
+ */
+export function isAltiumSignalPadLayer(
+  altiumLayer: number,
+  copperCount: number,
+  stackCopper?: readonly AltiumCuSlot[] | null,
+): boolean {
+  if (altiumLayer === 74) return true; // MultiLayer
+  return altiumCopperIndex(altiumLayer, copperCount, stackCopper) >= 0;
+}
+
 /** Map Altium internal layer id to hqpcbx layer_id. */
 export function mapAltiumLayerId(
   altiumLayer: number,
   copperCount: number,
+  stackCopper?: readonly AltiumCuSlot[] | null,
 ): number | null {
-  const copper = Math.max(2, copperCount);
   const topCu = LayerType.Conductor1;
-  const botCu = topCu + copper - 1;
-  if (altiumLayer === 1) return topCu;
-  if (altiumLayer === 32) return botCu;
-  if (altiumLayer >= 2 && altiumLayer <= 31) {
-    const idx = altiumLayer - 1;
-    if (idx >= 0 && idx < copper) return topCu + idx;
-  }
+  const cu = altiumCopperIndex(altiumLayer, copperCount, stackCopper);
+  if (cu >= 0) return topCu + cu;
   if (altiumLayer === 33) return eSilkscreenTop;
   if (altiumLayer === 34) return eSilkscreenBottom;
   if (altiumLayer === 35) return ePasteTop;
@@ -119,6 +144,13 @@ export function altiumLayerFromName(layerName: string): number {
   if (n === "BOTTOMPASTE" || n === "BOTTOM PASTE" || n.includes("BOTTOM PASTE"))
     return 36;
   if (n === "KEEPOUT" || n === "KEEP-OUT" || n === "KEEP OUT LAYER") return 56;
+  if (
+    n === "DRILLDRAWING" ||
+    n === "DRILL DRAWING" ||
+    n === "DRILLGUIDE" ||
+    n === "DRILL GUIDE"
+  )
+    return 73;
   if (n === "MULTILAYER" || n === "MULTI LAYER" || n === "MULTI-LAYER") return 74;
   const mech = /^MECHANICAL\s*(\d+)$/.exec(n);
   if (mech) {

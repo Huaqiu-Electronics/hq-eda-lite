@@ -21,8 +21,24 @@ function solderExpandMm(rules: AltiumRule[]): number {
   return pick ? pick.gapMm : 0;
 }
 
-function viaStackKey(via: AltiumVia): string {
-  return `ad_via_${via.sizeMm.toFixed(4)}_d${via.drillMm.toFixed(4)}_tt${via.tentTop ? 1 : 0}_tb${via.tentBot ? 1 : 0}`;
+/** Via 阻焊规则：优先 SCOPE=IsVia（Altium PRIORITY 越小越高）。 */
+function pickViaSolderMaskRule(rules: AltiumRule[]): AltiumRule | undefined {
+  let bestVia: AltiumRule | undefined;
+  let bestPri = Number.POSITIVE_INFINITY;
+  for (const rule of rules) {
+    if (rule.kind.toUpperCase() !== "SOLDERMASKEXPANSION" || !rule.enabled) continue;
+    const s1 = rule.scope1.trim().toLowerCase();
+    if (s1 !== "isvia" && s1 !== "via" && !s1.includes("isvia")) continue;
+    if (rule.priority < bestPri) {
+      bestPri = rule.priority;
+      bestVia = rule;
+    }
+  }
+  return bestVia;
+}
+
+function viaStackKey(via: AltiumVia, maskExp: number, fromHole: boolean): string {
+  return `ad_via_${via.sizeMm.toFixed(4)}_d${via.drillMm.toFixed(4)}_m${maskExp.toFixed(4)}_fh${fromHole ? 1 : 0}_tt${via.tentTop ? 1 : 0}_tb${via.tentBot ? 1 : 0}`;
 }
 
 function ensureViaPadstack(
@@ -124,12 +140,16 @@ function ensureViaPadstack(
 export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
   const from = LayerType.Conductor1;
   const to = from + ctx.copper - 1;
-  const maskExp = solderExpandMm(src.rules);
+  const viaRule = pickViaSolderMaskRule(src.rules);
+  const maskExp = viaRule ? viaRule.gapMm : solderExpandMm(src.rules);
+  const fromHole = !!viaRule?.solderFromHole;
   for (const via of src.vias) {
     const sizeMm = Math.max(via.sizeMm, via.drillMm);
     const drillMm = Math.max(via.drillMm, 0.05);
-    const maskDia = Math.max(0, sizeMm + 2 * maskExp);
-    const key = viaStackKey(via);
+    // SOLDERMASKFROMHOLE（AD052）：基径=孔径；否则=外径。负外扩→开窗≤0 不写（AD011）。
+    const maskBase = fromHole ? drillMm : sizeMm;
+    const maskDia = Math.max(0, maskBase + 2 * maskExp);
+    const key = viaStackKey(via, maskExp, fromHole);
     const stackId = ensureViaPadstack(
       ctx,
       key,

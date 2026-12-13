@@ -171,6 +171,7 @@ function writeActualIsland(
 
 export function writeCopper(ctx: WriteCtx): void {
   const { src: board, edit, copper, nets, stats } = ctx;
+  const stackCu = board.stack.copper;
   let pourWritten = 0;
   let holeContours = 0;
 
@@ -182,7 +183,7 @@ export function writeCopper(ctx: WriteCtx): void {
       stats.notes.push(`跳过退化 Polygon BASE poly[${polyIndex}]`);
       continue;
     }
-    const layerId = mapAltiumLayerId(poly.altiumLayer, copper);
+    const layerId = mapAltiumLayerId(poly.altiumLayer, copper, stackCu);
     if (layerId == null) continue;
     const net = resolveNetName(nets, poly.netName);
 
@@ -260,7 +261,7 @@ export function writeCopper(ctx: WriteCtx): void {
     if (!isAltiumCopperLayer(region.altiumLayer)) continue;
     const outline = closedPts(region.pts);
     if (outline.length < 3) continue;
-    const layerId = mapAltiumLayerId(region.altiumLayer, copper);
+    const layerId = mapAltiumLayerId(region.altiumLayer, copper, stackCu);
     if (layerId == null) continue;
     const net = resolveNetName(nets, region.netName);
     const pourId = edit.nextId("copper_pour", TableId.CopperPour);

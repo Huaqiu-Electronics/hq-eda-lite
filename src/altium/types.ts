@@ -82,11 +82,23 @@ export interface AltiumPad {
   holeOffsetYMm: number;
   angleDeg: number;
   /**
-   * 阻焊外扩（mm）。`solderFromRule` 为真时忽略本值，跟 Rules6。
+   * 阻焊外扩（mm，顶面 / CSE）。`solderFromRule` 为真时忽略本值，跟 Rules6。
    * 手动模式可以正好是 −1（AD002 测试点/基准点），不能再拿 −1 当规则哨兵。
    */
   solderExpMm: number;
   solderFromRule: boolean;
+  /**
+   * 底阻焊单边外扩（mm）。`solderBotFromCuse` 为真时用本值（ASCII `CSB` / Pads6 body@121），
+   * 可为负（AD008 通孔底开窗远小于铜+顶 CSE）；否则底面跟顶面 `solderExpMm` / 规则。
+   */
+  solderExpBotMm: number;
+  /** ASCII `CUSE` / Pads6 body[120]：底阻焊用独立 CSB。 */
+  solderBotFromCuse: boolean;
+  /**
+   * ASCII `SOLDERMASKEXPANSIONFROMHOLEEDGE` / Pads6 body[125]：
+   * 阻焊基径跟孔径（+外扩），非铜盘（AD014/016 MULTILAYER 安装孔）。
+   */
+  solderFromHoleEdge: boolean;
   /** 锡膏外扩（mm）。语义同 `solderExpMm` / `pasteFromRule`。 */
   pasteExpMm: number;
   pasteFromRule: boolean;
@@ -95,10 +107,15 @@ export interface AltiumPad {
   netName: string;
   thruHole: boolean;
   /**
-   * Pads6 body[1] bit 0x20：阻焊盖油，焊盘本身不开窗（AD002 SJ0805）。
+   * Pads6 body[1] bit 0x20：阻焊盖油（顶+底都不开窗，AD002 SJ0805）。
    * 同层 Fill 仍画开窗；锡膏不受影响。
    */
   tentSolder: boolean;
+  /**
+   * Pads6 body[1] bit 0x40 / ASCII `TENTINGBOTTOM`：仅底阻焊盖油（AD008 5 盘）。
+   * 顶阻焊仍开窗。
+   */
+  tentSolderBot: boolean;
   isCircle: boolean;
   /** Pads6 ROUND 且宽高不等 → 胶囊/obround（金标常 %ADD…O,%） */
   isOval: boolean;
@@ -365,6 +382,11 @@ export interface AltiumRule {
   minWidthMm: number;
   maxWidthMm: number;
   drillMm: number;
+  /**
+   * ASCII/Rules6 `SOLDERMASKFROMHOLE`：阻焊外扩相对孔径（AD052 Via IsVia +1mil
+   * → 开窗 = drill+2×exp = 0.3048，非 size+2×exp）。
+   */
+  solderFromHole?: boolean;
 }
 
 export interface AltiumStackCu {

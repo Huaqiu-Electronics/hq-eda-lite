@@ -117,28 +117,79 @@ export function appendAltiumArc(
 }
 
 export function fillPtsFromVxProps(props: PropMap, toMm: (t: string) => number, pts: AltiumPt[]): void {
-  for (let i = 0; i < 4096; i++) {
-    const vxKey = `VX${i}`;
-    if (!props.has(vxKey)) break;
-    const kind = Number.parseInt(props.get(`KIND${i}`) ?? "0", 10);
-    if (kind !== 0) {
-      const radiusMm = toMm(props.get(`R${i}`) ?? "");
-      const cxMm = toMm(props.get(`CX${i}`) ?? "");
-      const cyMm = toMm(props.get(`CY${i}`) ?? "");
-      const sa = Number.parseFloat(props.get(`SA${i}`)?.trim() ?? "0");
-      const ea = Number.parseFloat(props.get(`EA${i}`)?.trim() ?? "0");
-      if (radiusMm > 1e-9) appendAltiumArc(cxMm, cyMm, radiusMm, sa, ea, pts);
-      continue;
+  const pushLine = (xMm: number, yMm: number) => {
+    if (pts.length) {
+      const last = pts[pts.length - 1]!;
+      if (Math.hypot(last.xMm - xMm, last.yMm - yMm) < 1e-4) return;
     }
     pts.push({
-      xMm: toMm(props.get(vxKey) ?? ""),
-      yMm: toMm(props.get(`VY${i}`) ?? ""),
+      xMm,
+      yMm,
       isArc: false,
       cxMm: 0,
       cyMm: 0,
       radiusMm: 0,
       clockwise: false,
     });
+  };
+  // KIND≠0：弧在「本顶点 → 下一顶点」；isArc/圆心落在终点（对齐二进制 ShapeBased）。
+  let pending: { cxMm: number; cyMm: number; radiusMm: number } | null = null;
+  for (let i = 0; i < 4096; i++) {
+    const vxKey = `VX${i}`;
+    if (!props.has(vxKey)) break;
+    const kind = Number.parseInt(props.get(`KIND${i}`) ?? "0", 10);
+    const xMm = toMm(props.get(vxKey) ?? "");
+    const yMm = toMm(props.get(`VY${i}`) ?? "");
+    if (pending) {
+      const prev = pts[pts.length - 1]!;
+      const ax = prev.xMm - pending.cxMm;
+      const ay = prev.yMm - pending.cyMm;
+      const bx = xMm - pending.cxMm;
+      const by = yMm - pending.cyMm;
+      const cross = ax * by - ay * bx;
+      // 叉积<0 → 数学 CW；半圆(cross≈0) 与二进制 ShapeBased 一律 cw。
+      const clockwise =
+        cross < 0 ||
+        Math.abs(cross) < 1e-12 * pending.radiusMm * pending.radiusMm;
+      pts.push({
+        xMm,
+        yMm,
+        isArc: true,
+        cxMm: pending.cxMm,
+        cyMm: pending.cyMm,
+        radiusMm: pending.radiusMm,
+        clockwise,
+      });
+      pending = null;
+    } else {
+      pushLine(xMm, yMm);
+    }
+    if (kind === 0) continue;
+    const radiusMm = toMm(props.get(`R${i}`) ?? "");
+    const cxMm = toMm(props.get(`CX${i}`) ?? "");
+    const cyMm = toMm(props.get(`CY${i}`) ?? "");
+    if (radiusMm <= 1e-9) continue;
+    pending = { cxMm, cyMm, radiusMm };
+  }
+  // 末顶点 KIND≠0：弧闭合到首点（AD001 挖槽半圆；对齐二进制 ShapeBased wrap）。
+  if (pending && pts.length && !pts[0]!.isArc) {
+    const prev = pts[pts.length - 1]!;
+    const first = pts[0]!;
+    const ax = prev.xMm - pending.cxMm;
+    const ay = prev.yMm - pending.cyMm;
+    const bx = first.xMm - pending.cxMm;
+    const by = first.yMm - pending.cyMm;
+    const cross = ax * by - ay * bx;
+    pts[0] = {
+      ...first,
+      isArc: true,
+      cxMm: pending.cxMm,
+      cyMm: pending.cyMm,
+      radiusMm: pending.radiusMm,
+      clockwise:
+        cross < 0 ||
+        Math.abs(cross) < 1e-12 * pending.radiusMm * pending.radiusMm,
+    };
   }
 }
 
@@ -228,12 +279,16 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
       angleDeg: 0,
       solderExpMm: -1,
       solderFromRule: true,
+      solderExpBotMm: -1,
+      solderBotFromCuse: false,
+      solderFromHoleEdge: false,
       pasteExpMm: -1,
       pasteFromRule: true,
       compIndex: -1,
       netName: "",
       thruHole: false,
       tentSolder: (body[1]! & 0x20) !== 0,
+      tentSolderBot: (body[1]! & 0x40) !== 0,
       isCircle: false,
       isOval: false,
       cornerRMm: 0,
@@ -270,6 +325,15 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
         pad.solderExpMm = maskMan;
         pad.solderFromRule = false;
       }
+    }
+    // CUSE@120 + CSB@121：底阻焊独立外扩（可负；AD008 圆盘 −0.5 / 椭圆 −0.8）。
+    if (body.length >= 125 && body[120]! !== 0) {
+      pad.solderBotFromCuse = true;
+      pad.solderExpBotMm = auToMm(rdI32(body, 121));
+    }
+    // body[125]：SOLDERMASKEXPANSIONFROMHOLEEDGE（AD014/016，阻焊基径=孔径）。
+    if (body.length > 125 && body[125]! !== 0) {
+      pad.solderFromHoleEdge = true;
     }
     pad.thruHole = pad.altiumLayer === kLayerMulti || pad.drillMm > 1e-6;
     pad.compIndex = comp === kCompNone ? -1 : comp;
@@ -604,10 +668,17 @@ export function parseAltiumPolys(data: Buffer, netNames: string[], polys: Altium
     if (z >= 0) payload = payload.subarray(0, z);
     const props = parseProps(payload.toString("latin1"));
     const poly: AltiumPoly = { name: "", netName: "", altiumLayer: 1, pts: [], holes: [], islands: [] };
-    if (fillAltiumPolyFromProps(props, netNames, poly)) polys.push(poly);
-    else skipped++;
+    // 必须按 Polygons6 槽位占位：Regions 的 polyIndex 是流下标，跳过压缩会导致岛挂错父
+    // （AD007：Mid1 岛挂到 Mid2，In1/In2 大面积 file1_only）。
+    if (!fillAltiumPolyFromProps(props, netNames, poly)) {
+      skipped++;
+      poly.pts = [];
+      poly.holes = [];
+      poly.islands = [];
+    }
+    polys.push(poly);
   }
-  if (skipped > 0 && notes) notes.push(`Polygons6 跳过 ${skipped} 条（非铜层/禁区/顶点不足）。`);
+  if (skipped > 0 && notes) notes.push(`Polygons6 占位跳过 ${skipped} 条（非铜层/禁区/顶点不足；保留下标）。`);
 }
 
 export function fillAltiumSheet(boardProps: PropMap, sheet: AltiumSheet): void {

@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "hqpcb-lite",
-    "description": "独立 Node HTTP 网关：会话（multi|single）+ Scene + 自有 web 前端 + 插件静态。仅 REST，无 Arrow/RPC / AiAgentBase。当前 sessionMode=multi。\n\n**示例工程**：`samples/04_all_basics.hqpcbx`\n\n调用时请将示例路径替换为服务端板文件的绝对路径。\n\n**HQSch 样例**（version-4 sexpr）：`samples/music.HQSch` → `samples/music.HQSch`\n\nPCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\nSch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。\nSch 新建：`POST /api/sch/new` 写出空白 `.HQSch` 并返回 `session`（含 viewUrl）。\nSch 保存：`POST /api/sch/save`（另存 `path=` 并切换会话；编辑已即时写源文件）。\nSch 纸面图元：`GET|POST /api/sch/graphic`（line/rect/polyline/circle/arc/text）；`POST /api/sch/graphic/update` 修改；`DELETE /api/sch/graphic` 或 `POST …/delete`（按 id/ids；SSE）。\nSch 管脚/导线查询：`GET /api/sch/pins`、`GET /api/sch/wires`（纸面 mil / Y 向下）。\nSch 页面：`GET|POST /api/sch/pages` 列举/新建；`POST /api/sch/page/rename` 改名；`DELETE /api/sch/pages` 或 `POST /api/sch/page/delete` 删除（SSE `scene.reload`）。\nSch 放置导线：`POST /api/sch/wire`（mil，Y 向下，正交；对齐 yuanlitu PlaceWire）。\nSch 删除导线：`DELETE /api/sch/wire` 或 `POST /api/sch/wire/delete`（按 id/ids 或端点；SSE `scene.reload`）。\nSch 放置/删除元件：`POST /api/sch/part`（`.HQSchLib` / `.kicad_sym` / design cache）；`DELETE /api/sch/part`（SSE）。`POST /api/sch/part/rotate` 旋转（`rot` 0–3 或 `delta`）。`POST /api/sch/part/move` 移动（`x`/`y` 或 `dx`/`dy`）。\nSch 元件/符号属性：`GET /api/sch/part/attrs`、`GET /api/sch/symbol/attrs` 列举；`POST …/attr` 添加、`POST …/attr/update` 修改、`POST …/attr/delete` 删除（part 按 id/ref；symbol 按 id；SSE）。\nSch 放置/删除连接符号：`GET|POST /api/sch/symbol`（电源/地/离页符/端口；cache 或 `.HQSchLib`）；`DELETE /api/sch/symbol`（SSE）。`POST /api/sch/symbol/rotate` 按实例 id 旋转。`POST /api/sch/symbol/move` 按实例 id 移动。\nSch 新建/删除层次块：`GET|POST /api/sch/block`（drawn；`ref` + `cview`）；`DELETE /api/sch/block`（SSE）。`POST /api/sch/block/move` 移动左上角。\nSch 新建库/元件/符号：`POST /api/sch/lib`、`/api/sch/lib/part`、`/api/sch/lib/symbol`（对齐 yuanlitu onNewPart/onNewSymbol）。\nSch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\nSch 按页 PNG：`GET|POST /api/sch/png`（`page`/`pageIndex`/`pageName`；有 `out` 写盘，否则返回 image/png）。\nSch SSE：`GET /api/sch/events?session=`；写盘后广播 `scene.reload`，schview 自动刷新。\nPCB 芯灵在线封装库：`GET /api/pcb/library/categories` 分类树；`GET|POST /api/pcb/library/search` 分页检索器件；`GET|POST /api/pcb/library/detail` 查器件详情与 CAD/3D STEP 链接；`POST /api/pcb/components` 支持 `xinling` / `kicadFootprint` / `footprintUrl` 放置并自动烘焙 3D STEP。\n单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
+    "description": "独立 Node HTTP 网关：会话（multi|single）+ Scene + 自有 web 前端 + 插件静态。仅 REST，无 Arrow/RPC / AiAgentBase。当前 sessionMode=multi。\n\n**示例工程**：`samples/04_all_basics.hqpcbx`\n\n调用时请将示例路径替换为服务端板文件的绝对路径。\n\n**HQSch 样例**（version-4 sexpr）：`samples/music.HQSch` → `samples/music.HQSch`\n\nPCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\nSch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。\nSch 新建：`POST /api/sch/new` 写出空白 `.HQSch` 并返回 `session`（含 viewUrl）。\nSch 保存：`POST /api/sch/save`（另存 `path=` 并切换会话；编辑已即时写源文件）。\nSch 纸面图元：`GET|POST /api/sch/graphic`（line/rect/polyline/circle/arc/text）；`POST /api/sch/graphic/update` 修改；`DELETE /api/sch/graphic` 或 `POST …/delete`（按 id/ids；SSE）。\nSch 管脚/导线查询：`GET /api/sch/pins`、`GET /api/sch/wires`（纸面 mil / Y 向下）。\nSch 页面：`GET|POST /api/sch/pages` 列举/新建；`POST /api/sch/page/rename` 改名；`DELETE /api/sch/pages` 或 `POST /api/sch/page/delete` 删除（SSE `scene.reload`）。\nSch 放置导线：`POST /api/sch/wire`（mil，Y 向下，正交；对齐 yuanlitu PlaceWire）。\nSch 删除导线：`DELETE /api/sch/wire` 或 `POST /api/sch/wire/delete`（按 id/ids 或端点；SSE `scene.reload`）。\nSch 放置/删除元件：`POST /api/sch/part`（`.HQSchLib` / `.kicad_sym` / design cache）；`DELETE /api/sch/part`（SSE）。`POST /api/sch/part/rotate` 旋转（`rot` 0–3 或 `delta`）。`POST /api/sch/part/move` 移动（`x`/`y` 或 `dx`/`dy`）。\nSch 元件/符号属性：`GET /api/sch/part/attrs`、`GET /api/sch/symbol/attrs` 列举；`POST …/attr` 添加、`POST …/attr/update` 修改、`POST …/attr/delete` 删除（part 按 id/ref；symbol 按 id；SSE）。\nSch 放置/删除连接符号：`GET|POST /api/sch/symbol`（电源/地/离页符/端口；cache 或 `.HQSchLib`）；`DELETE /api/sch/symbol`（SSE）。`POST /api/sch/symbol/rotate` 按实例 id 旋转。`POST /api/sch/symbol/move` 按实例 id 移动。\nSch 新建/删除层次块：`GET|POST /api/sch/block`（drawn；`ref` + `cview`）；`DELETE /api/sch/block`（SSE）。`POST /api/sch/block/move` 移动左上角。\nSch 新建库/元件/符号：`POST /api/sch/lib`、`/api/sch/lib/part`、`/api/sch/lib/symbol`（对齐 yuanlitu onNewPart/onNewSymbol）。\nSch KiCad 符号库：`POST /api/sch/lib/import/kicad`（`.kicad_sym` → `.HQSchLib`）。\nSch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\nSch 按页 PNG：`GET|POST /api/sch/png`（`page`/`pageIndex`/`pageName`；有 `out` 写盘，否则返回 image/png）。\nSch SSE：`GET /api/sch/events?session=`；写盘后广播 `scene.reload`，schview 自动刷新。\nPCB 芯灵在线封装库：`GET /api/pcb/library/categories` 分类树；`GET|POST /api/pcb/library/search` 分页检索器件；`GET|POST /api/pcb/library/detail` 查器件详情与 CAD/3D STEP 链接；`POST /api/pcb/components` 支持 `xinling` / `kicadFootprint` / `footprintUrl` 放置并自动烘焙 3D STEP。\n单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
     "version": "0.1.0"
   },
   "servers": [
@@ -8056,6 +8056,595 @@
         }
       }
     },
+    "/api/pcb/copper/create": {
+      "get": {
+        "tags": [
+          "pcb"
+        ],
+        "operationId": "get_copper_create_options",
+        "summary": "查询多边形铺铜可选层和网络",
+        "description": "创建前调用本接口，取得实际 layer/netId；occupied=true 仅表示该层已有铜区，仍可继续创建。仅支持可编辑 .hqpcbx 会话。结果写入共享工程草稿，POST /api/pcb/save 才写入文件，可通过会话 undo 撤销。",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "required": true,
+            "description": "POST /api/session 或导入接口返回的可编辑 .hqpcbx 会话 ID",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "可用导电层及网络",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "layers",
+                    "nets"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "layers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "integer"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "occupied": {
+                            "type": "boolean",
+                            "description": "该层是否已有铜区，仅供参考，不限制创建"
+                          }
+                        }
+                      }
+                    },
+                    "nets": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[1-9][0-9]*$",
+                            "description": "十进制字符串 ID，禁止转成 JS number"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数无效：缺少会话、轮廓非法、重铺目标为空或多种目标混用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "只读会话、只读工程或非 .hqpcbx 工程",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "会话、工程或铜区不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "BASE/高优先级 ACTUAL 失效、规则或几何计算失败；批次失败不发布结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部或文件读取错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "WASM 初始化失败",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "pcb"
+        ],
+        "operationId": "create_polygon_copper",
+        "summary": "创建多边形铜区并首次铺铜",
+        "description": "输入 3–256 个 mm 顶点，可用四个顶点创建矩形。先 GET 本接口查询层和网络。同层允许多个铜区；创建时按既有优先级重铺同层全部动态铜区，各区保留自己的铜宽设置，固定铜区保持不变。创建和整层重铺在同一事务内，失败全部回滚，撤销也同时恢复受影响铜区。仅支持可编辑 .hqpcbx 会话。结果写入共享工程草稿，POST /api/pcb/save 才写入文件，可通过会话 undo 撤销。",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "required": true,
+            "description": "POST /api/session 或导入接口返回的可编辑 .hqpcbx 会话 ID",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CopperCreate"
+              },
+              "example": {
+                "layer": 0,
+                "netId": "0",
+                "outline": [
+                  {
+                    "x": 0,
+                    "y": 0
+                  },
+                  {
+                    "x": 30,
+                    "y": 0
+                  },
+                  {
+                    "x": 30,
+                    "y": 20
+                  },
+                  {
+                    "x": 0,
+                    "y": 20
+                  }
+                ],
+                "minWidthMm": 0.25
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "铜区创建并完成首次铺铜（尚未保存文件）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CopperResult"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "ok"
+                      ],
+                      "properties": {
+                        "ok": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数无效：缺少会话、轮廓非法、重铺目标为空或多种目标混用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "只读会话、只读工程或非 .hqpcbx 工程",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "会话、工程或铜区不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "BASE/高优先级 ACTUAL 失效、规则或几何计算失败；批次失败不发布结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部或文件读取错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "WASM 初始化失败",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pcb/copper/repour": {
+      "get": {
+        "tags": [
+          "pcb"
+        ],
+        "operationId": "list_copper_repour_targets",
+        "summary": "查询可重铺动态铜区",
+        "description": "列出带 BASE 的动态铜区 ID、名称、层和最小铜宽，固定铜区不返回。仅支持可编辑 .hqpcbx 会话。结果写入共享工程草稿，POST /api/pcb/save 才写入文件，可通过会话 undo 撤销。",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "required": true,
+            "description": "POST /api/session 或导入接口返回的可编辑 .hqpcbx 会话 ID",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "可重铺铜区列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "zones"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "zones": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[1-9][0-9]*$",
+                            "description": "十进制字符串 ID，禁止转成 JS number"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "layer": {
+                            "type": "string"
+                          },
+                          "minWidthMm": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 2147.483647,
+                            "description": "最小铜宽，单位 mm；重铺省略时使用各铜区既有设置"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数无效：缺少会话、轮廓非法、重铺目标为空或多种目标混用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "只读会话、只读工程或非 .hqpcbx 工程",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "会话、工程或铜区不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "BASE/高优先级 ACTUAL 失效、规则或几何计算失败；批次失败不发布结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部或文件读取错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "WASM 初始化失败",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "pcb"
+        ],
+        "operationId": "repour_copper",
+        "summary": "重新铺铜：单区、指定批次或全部",
+        "description": "目标三选一：pourId、pourIds 或 scope=all。ID 必须保留为字符串，先 GET 本接口查询。按依赖顺序计算，整批成功才发布，失败保留原 ACTUAL。单区/指定批次要求外部较高优先级铜区的 ACTUAL 与当前 BASE 匹配，否则返回 409；可用全部重铺重建依赖。无目标时返回 400。仅支持可编辑 .hqpcbx 会话。结果写入共享工程草稿，POST /api/pcb/save 才写入文件，可通过会话 undo 撤销。",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "required": true,
+            "description": "POST /api/session 或导入接口返回的可编辑 .hqpcbx 会话 ID",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CopperRepour"
+              },
+              "examples": {
+                "all": {
+                  "summary": "重铺全部动态铜区",
+                  "value": {
+                    "scope": "all"
+                  }
+                },
+                "single": {
+                  "summary": "重铺单个铜区（替换为查询所得 ID）",
+                  "value": {
+                    "pourId": "5910974510923777"
+                  }
+                },
+                "batch": {
+                  "summary": "指定批次并覆盖最小铜宽（mm）",
+                  "value": {
+                    "pourIds": [
+                      "5910974510923777",
+                      "5910974510923778"
+                    ],
+                    "minWidthMm": 0.25
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "单区返回铜区结果；批次/全部返回 results 和 completed（尚未保存文件）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/CopperResult"
+                        },
+                        {
+                          "type": "object",
+                          "required": [
+                            "ok"
+                          ],
+                          "properties": {
+                            "ok": {
+                              "type": "boolean",
+                              "enum": [
+                                true
+                              ]
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "ok",
+                        "completed",
+                        "results"
+                      ],
+                      "properties": {
+                        "ok": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        },
+                        "completed": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "results": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/CopperResult"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数无效：缺少会话、轮廓非法、重铺目标为空或多种目标混用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "只读会话、只读工程或非 .hqpcbx 工程",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "会话、工程或铜区不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "BASE/高优先级 ACTUAL 失效、规则或几何计算失败；批次失败不发布结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部或文件读取错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "WASM 初始化失败",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopperError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/pcb/track": {
       "post": {
         "tags": [
@@ -9554,6 +10143,71 @@
         "operationId": "post_api_sch_import_kicad"
       }
     },
+    "/api/sch/lib/import/kicad": {
+      "post": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "导入 KiCad 符号库 → HQSchLib",
+        "description": "解析 `.kicad_sym` 整库。普通符号写成一个 package，多 unit 放在同一 package 的 cell（`名称-1`、`名称-2`），unit 0 的图形和电源脚复制到每个 cell。power 符号写成 global。管脚号和 Value / Part Reference 按符号外框偏移，对齐 HQ 自己的库转换。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "kicad",
+                  "hqschlib"
+                ],
+                "properties": {
+                  "kicad": {
+                    "type": "string",
+                    "description": "绝对路径 .kicad_sym（亦接受 kicad_sym / source）"
+                  },
+                  "hqschlib": {
+                    "type": "string",
+                    "description": "输出绝对路径 .HQSchLib（亦接受 output / path）"
+                  },
+                  "overwrite": {
+                    "type": "boolean",
+                    "default": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "已写出 .HQSchLib",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "hqschlib": {
+                      "type": "string"
+                    },
+                    "stats": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "路径或解析失败"
+          }
+        },
+        "operationId": "post_api_sch_lib_import_kicad"
+      }
+    },
     "/api/pcb/save": {
       "post": {
         "tags": [
@@ -10003,595 +10657,6 @@
           }
         },
         "operationId": "get_schview"
-      }
-    },
-    "/api/pcb/copper/create": {
-      "get": {
-        "tags": [
-          "pcb"
-        ],
-        "operationId": "get_copper_create_options",
-        "summary": "查询多边形铺铜可选层和网络",
-        "description": "创建前调用本接口，取得实际 layer/netId；occupied=true 仅表示该层已有铜区，仍可继续创建。仅支持可编辑 .hqpcbx 会话。结果写入共享工程草稿，POST /api/pcb/save 才写入文件，可通过会话 undo 撤销。",
-        "parameters": [
-          {
-            "name": "session",
-            "in": "query",
-            "required": true,
-            "description": "POST /api/session 或导入接口返回的可编辑 .hqpcbx 会话 ID",
-            "schema": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "可用导电层及网络",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "ok",
-                    "layers",
-                    "nets"
-                  ],
-                  "properties": {
-                    "ok": {
-                      "type": "boolean",
-                      "enum": [
-                        true
-                      ]
-                    },
-                    "layers": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "id": {
-                            "type": "integer"
-                          },
-                          "name": {
-                            "type": "string"
-                          },
-                          "occupied": {
-                            "type": "boolean",
-                            "description": "该层是否已有铜区，仅供参考，不限制创建"
-                          }
-                        }
-                      }
-                    },
-                    "nets": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "id": {
-                            "type": "string",
-                            "pattern": "^[1-9][0-9]*$",
-                            "description": "十进制字符串 ID，禁止转成 JS number"
-                          },
-                          "name": {
-                            "type": "string"
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "参数无效：缺少会话、轮廓非法、重铺目标为空或多种目标混用",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "只读会话、只读工程或非 .hqpcbx 工程",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "会话、工程或铜区不存在",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "BASE/高优先级 ACTUAL 失效、规则或几何计算失败；批次失败不发布结果",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "内部或文件读取错误",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "WASM 初始化失败",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          }
-        }
-      },
-      "post": {
-        "tags": [
-          "pcb"
-        ],
-        "operationId": "create_polygon_copper",
-        "summary": "创建多边形铜区并首次铺铜",
-        "description": "输入 3–256 个 mm 顶点，可用四个顶点创建矩形。先 GET 本接口查询层和网络。同层允许多个铜区；创建时按既有优先级重铺同层全部动态铜区，各区保留自己的铜宽设置，固定铜区保持不变。创建和整层重铺在同一事务内，失败全部回滚，撤销也同时恢复受影响铜区。仅支持可编辑 .hqpcbx 会话。结果写入共享工程草稿，POST /api/pcb/save 才写入文件，可通过会话 undo 撤销。",
-        "parameters": [
-          {
-            "name": "session",
-            "in": "query",
-            "required": true,
-            "description": "POST /api/session 或导入接口返回的可编辑 .hqpcbx 会话 ID",
-            "schema": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CopperCreate"
-              },
-              "example": {
-                "layer": 0,
-                "netId": "0",
-                "outline": [
-                  {
-                    "x": 0,
-                    "y": 0
-                  },
-                  {
-                    "x": 30,
-                    "y": 0
-                  },
-                  {
-                    "x": 30,
-                    "y": 20
-                  },
-                  {
-                    "x": 0,
-                    "y": 20
-                  }
-                ],
-                "minWidthMm": 0.25
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "铜区创建并完成首次铺铜（尚未保存文件）",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/CopperResult"
-                    },
-                    {
-                      "type": "object",
-                      "required": [
-                        "ok"
-                      ],
-                      "properties": {
-                        "ok": {
-                          "type": "boolean",
-                          "enum": [
-                            true
-                          ]
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "参数无效：缺少会话、轮廓非法、重铺目标为空或多种目标混用",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "只读会话、只读工程或非 .hqpcbx 工程",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "会话、工程或铜区不存在",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "BASE/高优先级 ACTUAL 失效、规则或几何计算失败；批次失败不发布结果",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "内部或文件读取错误",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "WASM 初始化失败",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/pcb/copper/repour": {
-      "get": {
-        "tags": [
-          "pcb"
-        ],
-        "operationId": "list_copper_repour_targets",
-        "summary": "查询可重铺动态铜区",
-        "description": "列出带 BASE 的动态铜区 ID、名称、层和最小铜宽，固定铜区不返回。仅支持可编辑 .hqpcbx 会话。结果写入共享工程草稿，POST /api/pcb/save 才写入文件，可通过会话 undo 撤销。",
-        "parameters": [
-          {
-            "name": "session",
-            "in": "query",
-            "required": true,
-            "description": "POST /api/session 或导入接口返回的可编辑 .hqpcbx 会话 ID",
-            "schema": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "可重铺铜区列表",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "ok",
-                    "zones"
-                  ],
-                  "properties": {
-                    "ok": {
-                      "type": "boolean",
-                      "enum": [
-                        true
-                      ]
-                    },
-                    "zones": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "id": {
-                            "type": "string",
-                            "pattern": "^[1-9][0-9]*$",
-                            "description": "十进制字符串 ID，禁止转成 JS number"
-                          },
-                          "name": {
-                            "type": "string"
-                          },
-                          "layer": {
-                            "type": "string"
-                          },
-                          "minWidthMm": {
-                            "type": "number",
-                            "minimum": 0,
-                            "maximum": 2147.483647,
-                            "description": "最小铜宽，单位 mm；重铺省略时使用各铜区既有设置"
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "参数无效：缺少会话、轮廓非法、重铺目标为空或多种目标混用",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "只读会话、只读工程或非 .hqpcbx 工程",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "会话、工程或铜区不存在",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "BASE/高优先级 ACTUAL 失效、规则或几何计算失败；批次失败不发布结果",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "内部或文件读取错误",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "WASM 初始化失败",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          }
-        }
-      },
-      "post": {
-        "tags": [
-          "pcb"
-        ],
-        "operationId": "repour_copper",
-        "summary": "重新铺铜：单区、指定批次或全部",
-        "description": "目标三选一：pourId、pourIds 或 scope=all。ID 必须保留为字符串，先 GET 本接口查询。按依赖顺序计算，整批成功才发布，失败保留原 ACTUAL。单区/指定批次要求外部较高优先级铜区的 ACTUAL 与当前 BASE 匹配，否则返回 409；可用全部重铺重建依赖。无目标时返回 400。仅支持可编辑 .hqpcbx 会话。结果写入共享工程草稿，POST /api/pcb/save 才写入文件，可通过会话 undo 撤销。",
-        "parameters": [
-          {
-            "name": "session",
-            "in": "query",
-            "required": true,
-            "description": "POST /api/session 或导入接口返回的可编辑 .hqpcbx 会话 ID",
-            "schema": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CopperRepour"
-              },
-              "examples": {
-                "all": {
-                  "summary": "重铺全部动态铜区",
-                  "value": {
-                    "scope": "all"
-                  }
-                },
-                "single": {
-                  "summary": "重铺单个铜区（替换为查询所得 ID）",
-                  "value": {
-                    "pourId": "5910974510923777"
-                  }
-                },
-                "batch": {
-                  "summary": "指定批次并覆盖最小铜宽（mm）",
-                  "value": {
-                    "pourIds": [
-                      "5910974510923777",
-                      "5910974510923778"
-                    ],
-                    "minWidthMm": 0.25
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "单区返回铜区结果；批次/全部返回 results 和 completed（尚未保存文件）",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "oneOf": [
-                    {
-                      "allOf": [
-                        {
-                          "$ref": "#/components/schemas/CopperResult"
-                        },
-                        {
-                          "type": "object",
-                          "required": [
-                            "ok"
-                          ],
-                          "properties": {
-                            "ok": {
-                              "type": "boolean",
-                              "enum": [
-                                true
-                              ]
-                            }
-                          }
-                        }
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "required": [
-                        "ok",
-                        "completed",
-                        "results"
-                      ],
-                      "properties": {
-                        "ok": {
-                          "type": "boolean",
-                          "enum": [
-                            true
-                          ]
-                        },
-                        "completed": {
-                          "type": "integer",
-                          "minimum": 1
-                        },
-                        "results": {
-                          "type": "array",
-                          "items": {
-                            "$ref": "#/components/schemas/CopperResult"
-                          }
-                        }
-                      }
-                    }
-                  ]
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "参数无效：缺少会话、轮廓非法、重铺目标为空或多种目标混用",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "只读会话、只读工程或非 .hqpcbx 工程",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "会话、工程或铜区不存在",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "BASE/高优先级 ACTUAL 失效、规则或几何计算失败；批次失败不发布结果",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "内部或文件读取错误",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "WASM 初始化失败",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopperError"
-                }
-              }
-            }
-          }
-        }
       }
     }
   },

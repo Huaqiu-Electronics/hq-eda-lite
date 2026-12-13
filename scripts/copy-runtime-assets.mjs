@@ -363,6 +363,31 @@ function copyOnePkg(name, srcRoot, dstRoot, prebuilds) {
         }
       }
     }
+    // Allegro stick 须 Cadence 行宽（fixedAdvanceCadence）。dist/node_modules
+    // 优先于 lite/node_modules 被 toGerbv resolve；WIP 删行宽 → 丝印/装配 XOR~26。
+    // 优先仓库旁 huaqiu/js-gerbv（HEAD 含 Cadence）；PCB_V5/js-gerbv 或 WIP 删行宽时跳过。
+    const cadenceCandidates = [
+      path.resolve(LITE_ROOT, "..", "..", "js-gerbv", "lib", "add-text.js"),
+      path.resolve(LITE_ROOT, "..", "js-gerbv", "lib", "add-text.js"),
+      path.join(LITE_ROOT, "node_modules", "@huaqiu", "js-gerbv", "lib", "add-text.js"),
+    ];
+    const cadenceDst = path.join(dstRoot, "lib", "add-text.js");
+    let cadenceOk = false;
+    for (const src of cadenceCandidates) {
+      if (!fs.existsSync(src)) continue;
+      const body = fs.readFileSync(src, "utf8");
+      if (!body.includes("fixedAdvanceCadence")) continue;
+      fs.mkdirSync(path.dirname(cadenceDst), { recursive: true });
+      fs.copyFileSync(src, cadenceDst);
+      console.log("  ok js-gerbv Cadence add-text ← " + src);
+      cadenceOk = true;
+      break;
+    }
+    if (!cadenceOk) {
+      console.warn(
+        "  warn: Cadence fixedAdvanceCadence missing — Allegro stick XOR~26 until restore",
+      );
+    }
     return;
   }
 

@@ -1,6 +1,7 @@
 /**
  * Padstacks, symbols, and pins (AllegroStackJob + AllegroPadShape + AllegroPinWrite).
- * FIG_SHAPE rings are tessellated at ~5° into pad_geometry_contour.
+ * FIG_SHAPE rings are tessellated at ~2° into pad_geometry_contour
+ * （金标 QFN 单端圆角 MACRO≈21 点；5° 弦化在 2540DPI 留 ~0.007 mm²/盘边环）。
  */
 
 import { writePadGeometryContour } from "../../board/padContour.js";
@@ -11,7 +12,7 @@ import { TableId, resolveNetName, type WriteCtx } from "./context.js";
 
 const DEG = 0.017453292519943295;
 const TWO_PI = Math.PI * 2;
-const ARC_STEP = (5 * Math.PI) / 180;
+const ARC_STEP = (2 * Math.PI) / 180;
 
 function mapLocal(
   lx: number,
@@ -70,7 +71,9 @@ function stackKeyOf(pad: AllegroPad): string {
             layer.outline.reduce((s, p) => s + p.yMm, 0) / layer.outline.length
           ).toFixed(3)
         : "0";
-    return `${layer.layerIndex}:${layer.figType}:${layer.sizeXMm.toFixed(4)}:${layer.sizeYMm.toFixed(4)}@${ox},${oy}`;
+    const cx = (layer.clearSizeXMm ?? 0).toFixed(4);
+    const cy = (layer.clearSizeYMm ?? 0).toFixed(4);
+    return `${layer.layerIndex}:${layer.figType}:${layer.sizeXMm.toFixed(4)}:${layer.sizeYMm.toFixed(4)}:c${cx}x${cy}@${ox},${oy}`;
   });
   const side = pad.onBottom && pad.drillMm <= 0.01 ? "_sideBot" : "";
   return `${name.toLowerCase()}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_c${pad.hasCopper ? 1 : 0}${side}_l${parts.join(",")}`;
@@ -241,14 +244,19 @@ function ensureStack(ctx: WriteCtx, cache: Map<string, string>, pad: AllegroPad)
     layer_to_id: String(toId),
   });
   const stackNode = ctx.edit.addNode(stackId);
-  const writeGeom = (layerId: number, scope: string, source: AllegroPadLayer) => {
+  const writeGeom = (
+    layerId: number,
+    scope: string,
+    source: AllegroPadLayer,
+    padUseType = "1",
+  ) => {
     const shape = applyShape(source);
     const gid = ctx.edit.nextId("pad_geometry", TableId.PadGeometry);
     ctx.edit.table("pad_geometry").add({
       id: gid,
       layer_scope: scope,
       layer_id: String(layerId),
-      pad_use_type: "1",
+      pad_use_type: padUseType,
       geometry_type: String(shape.geometryType),
       shape_class: shape.shapeClass,
       width_mm: String(shape.width),
@@ -259,7 +267,7 @@ function ensureStack(ctx: WriteCtx, cache: Map<string, string>, pad: AllegroPad)
       raw_geom_json: shape.raw,
     });
     ctx.edit.addNode(gid, stackNode);
-    if (shape.custom) {
+    if (shape.custom && padUseType === "1") {
       const ring = tessellatePadOutline(source.outline);
       if (ring.length >= 3) {
         writePadGeometryContour(
@@ -269,6 +277,24 @@ function ensureStack(ctx: WriteCtx, cache: Map<string, string>, pad: AllegroPad)
         );
       }
     }
+  };
+  const writeClearGeom = (
+    layerId: number,
+    scope: string,
+    source: AllegroPadLayer,
+  ) => {
+    const cx = source.clearSizeXMm ?? 0;
+    const cy = source.clearSizeYMm ?? 0;
+    if (!(cx > 0.05) || !(cy > 0.05)) return;
+    if (Math.max(cx, cy) <= Math.max(source.sizeXMm, source.sizeYMm) + 1e-4) return;
+    const clearLayer: AllegroPadLayer = {
+      ...source,
+      sizeXMm: cx,
+      sizeYMm: cy,
+      figType: Math.abs(cx - cy) < 1e-4 ? 2 : source.figType,
+      outline: [],
+    };
+    writeGeom(layerId, scope, clearLayer, "3");
   };
   if (pad.layerGeometries.length) {
     // Only serialize layers present in the source; do not invent mask/paste from copper.
@@ -284,6 +310,7 @@ function ensureStack(ctx: WriteCtx, cache: Map<string, string>, pad: AllegroPad)
               ? "End"
               : `Inner_${index}`;
         writeGeom(boardIndex, scope, source);
+        writeClearGeom(boardIndex, scope, source);
         // Cadence Placement films ≈ outer copper pad flashes (not Assembly text).
         if (boardIndex === top) {
           writeGeom(LayerType.PlacementTop, "Placement_Top", source);
