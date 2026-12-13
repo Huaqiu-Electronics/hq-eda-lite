@@ -2,24 +2,9 @@ import type { AltiumBoard, AltiumRule, AltiumVia } from "../types.js";
 import { LayerType, mmToStore } from "../layers.js";
 import { TableId } from "./context.js";
 import { WriteCtx, resolveNetName } from "./context.js";
+import { boardSolderExpandMm } from "./pads.js";
 
 const viaStackCache = new WeakMap<object, Map<string, string>>();
-
-function solderExpandMm(rules: AltiumRule[]): number {
-  let byName: AltiumRule | undefined;
-  let byAll: AltiumRule | undefined;
-  let allPri = -1;
-  for (const rule of rules) {
-    if (rule.kind.toUpperCase() !== "SOLDERMASKEXPANSION" || !rule.enabled) continue;
-    if (rule.name.toLowerCase() === "soldermaskexpansion") byName = rule;
-    if (rule.scopeAll && rule.priority >= allPri) {
-      allPri = rule.priority;
-      byAll = rule;
-    }
-  }
-  const pick = byName ?? byAll;
-  return pick ? pick.gapMm : 0;
-}
 
 /** Via 阻焊规则：优先 SCOPE=IsVia（Altium PRIORITY 越小越高）。 */
 function pickViaSolderMaskRule(rules: AltiumRule[]): AltiumRule | undefined {
@@ -141,7 +126,7 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
   const from = LayerType.Conductor1;
   const to = from + ctx.copper - 1;
   const viaRule = pickViaSolderMaskRule(src.rules);
-  const maskExp = viaRule ? viaRule.gapMm : solderExpandMm(src.rules);
+  const maskExp = viaRule ? viaRule.gapMm : boardSolderExpandMm(src);
   const fromHole = !!viaRule?.solderFromHole;
   // Pads6+Vias6 偶发同坐标同孔径双写（AD024 安装孔）：via 全层 top 径会盖掉
   // 铺铜开窗+mid 盘，In* XOR≈5.1mm；金标仅 ComponentPad mid。

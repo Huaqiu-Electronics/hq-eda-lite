@@ -8,7 +8,7 @@ import {
 } from "../layers.js";
 import { TableId, WriteCtx } from "./context.js";
 import { resolveFontId } from "./fonts.js";
-import { ruleExpandMm } from "./pads.js";
+import { boardSolderExpandMm, ruleExpandMm } from "./pads.js";
 import Clipper from "../../kicadToVenus/vendor/clipper.cjs";
 
 const SOURCE_LINE = 2;
@@ -792,6 +792,41 @@ export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
       isFilled: true,
     });
   }
+
+  // Non-copper Polygons6 (Mask/Paste/Silk/…) → solid area_figure.
+  // writeCopper only accepts conductive layers; gold Mask G36 often comes from L37/38 polys.
+  for (let i = 0; i < src.polys.length; i++) {
+    const poly = src.polys[i]!;
+    if (isAltiumCopperLayer(poly.altiumLayer)) continue;
+    if (poly.pts.length < 3) continue;
+    const layerId = mapAltiumLayerId(poly.altiumLayer, copper, stackCu);
+    if (layerId == null) continue;
+    if (layerId === LayerType.Outline) continue;
+    // Prefer ACTUAL islands when present (same split as copper pours); else BASE outline.
+    const shapes =
+      poly.islands.length > 0
+        ? poly.islands.filter((isl) => isl.pts.length >= 3)
+        : null;
+    if (shapes && shapes.length > 0) {
+      for (let j = 0; j < shapes.length; j++) {
+        const isl = shapes[j]!;
+        writeAreaRing(
+          ctx,
+          isl.pts,
+          layerId,
+          isl.name || poly.name || `altium_poly_${i}_isl_${j}`,
+          { isFilled: true, holes: isl.holes },
+        );
+        ctx.stats.areaWritten = (ctx.stats.areaWritten || 0) + 1;
+      }
+    } else {
+      writeAreaRing(ctx, poly.pts, layerId, poly.name || `altium_poly_${i}`, {
+        isFilled: true,
+        holes: poly.holes,
+      });
+      ctx.stats.areaWritten = (ctx.stats.areaWritten || 0) + 1;
+    }
+  }
 }
 
 function fillCorners(
@@ -867,7 +902,7 @@ function axisAlignedExpandRing(pts: AltiumPt[], exp: number): AltiumPt[] | null 
  */
 export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): void {
   const copper = ctx.copper;
-  const maskExp = ruleExpandMm(src.rules, "SOLDERMASKEXPANSION", "SolderMaskExpansion");
+  const maskExp = boardSolderExpandMm(src);
   const pasteExp = ruleExpandMm(src.rules, "PASTEMASKEXPANSION", "PasteMaskExpansion");
   // 作者已画同位阻焊/锡膏 Region/Fill → 不再自动开窗：
   // Region 遇任一手画（AD003 U400 仅画阻焊，金标亦无锡膏）全跳；
@@ -894,6 +929,13 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
       Math.max(f.y1Mm, f.y2Mm),
     ]);
   }
+  // 手画阻焊 Polygon（AD056 L37/38）同样视为已开窗，避免外层铜 Fill 再扩一圈。
+  for (const p of src.polys) {
+    if (p.pts.length < 3) continue;
+    const xs = p.pts.map((q) => q.xMm);
+    const ys = p.pts.map((q) => q.yMm);
+    addManual(p.altiumLayer, [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
+  }
   const overlaps = (list: Box[], b: Box) =>
     list.some((m) => m[0] < b[2] && m[2] > b[0] && m[1] < b[3] && m[3] > b[1]);
   const sideLayers = (altiumLayer: number) =>
@@ -905,7 +947,8 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
 
   for (let i = 0; i < src.fills.length; i++) {
     const fill = src.fills[i]!;
-    if (fill.keepout || (fill.compIndex ?? -1) < 0) continue;
+    // 外层铜 Fill（含自由 Fill）→ 阻焊开窗；已手画 L37/38 同位则跳过（AD056 poly 盖住假开窗；AD071 自由长条需开）。
+    if (fill.keepout) continue;
     const side = sideLayers(fill.altiumLayer);
     if (!side?.mask) continue;
     if (
@@ -930,6 +973,8 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
   for (let i = 0; i < src.regions.length; i++) {
     const region = src.regions[i]!;
     if (region.keepout || region.boardCutout || region.kind !== 0) continue;
+    // 仅器件铜区开阻焊：全开自由 Region 会淹没 AD005/AD046（金标仅少数大块）。
+    // AD046 两大 G36≈自由 L32 并集 — 待有硬证据规则后再开，禁止一律自由开窗。
     if ((region.compIndex ?? -1) < 0 || region.polyIndex >= 0) continue;
     const side = sideLayers(region.altiumLayer);
     if (!side || region.pts.length < 3) continue;
@@ -945,12 +990,8 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
     // 通孔安装孔键孔 Region（AD005 MP）：金标仅顶阻焊 G36；底仅焊盘 flash。
     const skipBotMaskThruOnly = !hasSmd && region.altiumLayer === 32;
     if (side.mask && !skipBotMaskThruOnly) {
-      // 轴对齐矩形：AABB ±exp 写入开窗（金标 G36 外接约 0.9+2×0.0508；
-      // 仅边线描边外扩会在 2540DPI 留 1px 金标独有边框，AD004 F Mask ~0.08）。
-      // 非 AA 折线：原形 ∪ 边线笔宽 2×exp（圆角外扩近似）。
-      // 含弧通孔键孔（AD005 MP）：金标阻焊 G36 = 铜区原形（不外扩；开窗由焊盘 flash）。
-      // 含弧 SMD 异形铜区（AD008 SK6812）：金标 G36 外接 = AABB±规则 exp（1.343+2×0.1016）；
-      // 旧逻辑 hasArc 直接跳过外扩 → F Mask 四处 ~0.47 file1_only。
+      // 轴对齐矩形：AABB ±exp；含弧 SMD：AABB±exp（AD008 SK6812）；
+      // 含弧通孔：原形不外扩（AD005）；非 AA 折线：原形 ∪ 描边 2×exp。
       const hasArc = region.pts.some((p) => p.isArc && p.radiusMm > 1e-6);
       const aaExp = hasArc ? null : axisAlignedExpandRing(region.pts, maskExp);
       if (aaExp) {

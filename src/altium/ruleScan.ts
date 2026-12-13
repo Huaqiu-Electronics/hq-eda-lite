@@ -50,7 +50,15 @@ export function fillAltiumRuleFromProps(props: PropMap, rule: AltiumRule): boole
   rule.kind = kindRaw;
   rule.priority = Number.parseInt(propGet(props, "PRIORITY", "1"), 10);
   rule.enabled = propGet(props, "ENABLED", "TRUE").toUpperCase() !== "FALSE";
-  if (!rule.enabled) return false;
+  // 禁用规则默认丢弃；阻焊/锡膏扩边保留（AD075「from CAM settings」ENABLED=FALSE 仍有 EXPANSION=2mil，金标跟此值）。
+  const kindUpEarly = kindRaw.toUpperCase();
+  if (
+    !rule.enabled &&
+    kindUpEarly !== "SOLDERMASKEXPANSION" &&
+    kindUpEarly !== "PASTEMASKEXPANSION"
+  ) {
+    return false;
+  }
   rule.scope1 = asciiScope1(props);
   rule.scope2 = propGet(props, "SCOPE2EXPRESSION").trim();
   if (!rule.scope2) {

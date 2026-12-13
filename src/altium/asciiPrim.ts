@@ -297,19 +297,56 @@ export function commitAsciiPad(
   if (!pad.name) pad.name = `P${pads.length + 1}`;
 
   // SHAPE 为各层默认；TOPSHAPE/MIDSHAPE/BOTSHAPE 覆盖（AD001 插针 Top/Bot=RECT Mid=ROUND）。
+  // V6.6：TOPLAYERSHAPE/BOTTOMLAYERSHAPE + TOPLAYERCRPCT（AD046 ROUNDEDRECTANGLE）。
   const asciiShapeCode = (raw: string): number | null => {
     const s = raw.trim().toUpperCase();
     if (!s) return null;
     if (s === "ROUND" || s === "CIRCLE") return 1;
+    // 圆角矩形按 ROUND + cornerPct 走 smdRoundRect（等边也 RR，非 C）。
+    if (s === "ROUNDEDRECTANGLE" || s === "ROUNDEDRECT") return 1;
     if (s === "RECTANGLE" || s === "RECT") return 2;
     if (s === "OCTAGONAL" || s === "OCTAGON") return 3;
     return null;
   };
+  const isRoundedRectName = (raw: string): boolean =>
+    /ROUNDEDRECT/i.test(raw.trim());
+  const parseCrPct = (raw: string): number => {
+    const v = Number.parseFloat(raw.trim());
+    return Number.isFinite(v) && v > 0 ? v : 0;
+  };
   const baseShape = asciiShapeCode(props.get("SHAPE") ?? "") ?? 2;
-  pad.shapeTop = asciiShapeCode(props.get("TOPSHAPE") ?? "") ?? baseShape;
+  pad.shapeTop =
+    asciiShapeCode(props.get("TOPSHAPE") ?? "") ??
+    asciiShapeCode(props.get("TOPLAYERSHAPE") ?? "") ??
+    baseShape;
   pad.shapeMid = asciiShapeCode(props.get("MIDSHAPE") ?? "") ?? baseShape;
-  pad.shapeBot = asciiShapeCode(props.get("BOTSHAPE") ?? "") ?? baseShape;
-  if (pad.shapeTop === 1) applyRoundShape(pad);
+  pad.shapeBot =
+    asciiShapeCode(props.get("BOTSHAPE") ?? "") ??
+    asciiShapeCode(props.get("BOTTOMLAYERSHAPE") ?? "") ??
+    asciiShapeCode(props.get("BOTLAYERSHAPE") ?? "") ??
+    baseShape;
+  const topCr =
+    parseCrPct(props.get("TOPLAYERCRPCT") ?? "") ||
+    parseCrPct(props.get("CRPCT") ?? "");
+  const botCr =
+    parseCrPct(props.get("BOTTOMLAYERCRPCT") ?? "") ||
+    parseCrPct(props.get("BOTLAYERCRPCT") ?? "") ||
+    topCr;
+  if (topCr > 0) pad.cornerPct = topCr;
+  else if (botCr > 0) pad.cornerPct = botCr;
+  const roundedName =
+    isRoundedRectName(props.get("SHAPE") ?? "") ||
+    isRoundedRectName(props.get("TOPLAYERSHAPE") ?? "") ||
+    isRoundedRectName(props.get("BOTTOMLAYERSHAPE") ?? "") ||
+    isRoundedRectName(props.get("BOTLAYERSHAPE") ?? "") ||
+    isRoundedRectName(props.get("TOPSHAPE") ?? "") ||
+    isRoundedRectName(props.get("BOTSHAPE") ?? "");
+  if (roundedName) {
+    // 无 APAD6 时仍须走 smdRoundRect（等边 ROUNDEDRECTANGLE≠圆）。
+    pad.removeUnusedPadShapes = true;
+    if (pad.cornerPct <= 0) pad.cornerPct = 50;
+  }
+  if (pad.shapeTop === 1 || pad.shapeBot === 1 || roundedName) applyRoundShape(pad);
 
   // 无分层键时：仅填 Top（Mid/Bot=0 → 写盘继承 Top），对齐二进制 Pads6。
   // 有 TOPXSIZE=0 + MIDXSIZE>0：Top 保持 0（该层无铜）。
@@ -379,6 +416,10 @@ export function commitAsciiPad(
       const cse = asciiLenMm(props.get("CSE") ?? "");
       pad.solderExpMm = Math.abs(man) > 1e-9 ? man : cse;
       pad.solderFromRule = false;
+    } else if (csev === 1 || props.has("CSE")) {
+      // 跟规则缓存 CSE（与 Pads6 mode=1 man@90 同口径）。
+      pad.solderExpMm = asciiLenMm(props.get("CSE") ?? "");
+      pad.solderFromRule = true;
     }
     const cuse = (props.get("CUSE") ?? "").trim().toLowerCase();
     if (cuse === "true" || cuse === "1") {

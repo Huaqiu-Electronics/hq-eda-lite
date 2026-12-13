@@ -3,6 +3,7 @@ import { shapeFlagsFor } from "../types.js";
 import { isAltiumSignalPadLayer, LayerType, mmToStore } from "../layers.js";
 import { TableId, WriteCtx, resolveNetName } from "./context.js";
 
+/** 仅启用规则；无启用则 0（禁用 CAM 2mil 不等于金标，见 AD075 Pads6 缓存 4mil）。 */
 export function ruleExpandMm(rules: AltiumRule[], kind: string, preferName: string): number {
   let byName: AltiumRule | undefined;
   let byAll: AltiumRule | undefined;
@@ -20,9 +21,44 @@ export function ruleExpandMm(rules: AltiumRule[], kind: string, preferName: stri
   return pick ? pick.gapMm : 0;
 }
 
+export function hasEnabledRule(rules: AltiumRule[], kind: string): boolean {
+  const want = kind.toUpperCase();
+  return rules.some((r) => r.kind.toUpperCase() === want && r.enabled);
+}
+
+/** 焊盘缓存众数外扩（Pads6 mode=1 / ASCII CSE）；供 via/Fill 在无启用板规时对齐。 */
+export function padCachedExpandMm(board: AltiumBoard, solder: boolean): number {
+  const hist = new Map<number, number>();
+  for (const p of board.pads) {
+    const fromRule = solder ? p.solderFromRule : p.pasteFromRule;
+    const v = solder ? p.solderExpMm : p.pasteExpMm;
+    if (!fromRule || !(v > -1 + 1e-9)) continue;
+    const k = Math.round(v * 1e6) / 1e6;
+    hist.set(k, (hist.get(k) ?? 0) + 1);
+  }
+  let best = 0;
+  let bestN = 0;
+  for (const [v, n] of hist) {
+    if (n > bestN) {
+      bestN = n;
+      best = v;
+    }
+  }
+  return best;
+}
+
+/** 板级阻焊外扩：启用规则优先，否则 Pads6/CSE 缓存众数。 */
+export function boardSolderExpandMm(board: AltiumBoard): number {
+  if (hasEnabledRule(board.rules, "SOLDERMASKEXPANSION")) {
+    return ruleExpandMm(board.rules, "SOLDERMASKEXPANSION", "SolderMaskExpansion");
+  }
+  return padCachedExpandMm(board, true);
+}
+
 /**
  * Pad-level expansion.
- * `fromRule` 跟 Rules6。手动值原样返回，含 0 与正好 −1 mm
+ * `fromRule` 跟 Rules6；无启用板规时用 Pads6/CSE 缓存（AD075 mode=1 man=4mil）。
+ * 手动值原样返回，含 0 与正好 −1 mm
  * （AD002 基准点/测试点 paste −1 → 开窗尺寸≤0，无锡膏；
  * AD001 测试点 pasteExp≈−padSize 同样无锡膏）。
  */
@@ -34,7 +70,9 @@ function padExpandMm(
   preferName: string,
 ): number {
   if (!fromRule) return padValue;
-  return ruleExpandMm(rules, kind, preferName);
+  if (hasEnabledRule(rules, kind)) return ruleExpandMm(rules, kind, preferName);
+  // −1 = 未写入缓存；≥0（含 0）为 Pads6@90 / ASCII CSE。
+  return padValue > -1 + 1e-9 ? padValue : 0;
 }
 
 /**

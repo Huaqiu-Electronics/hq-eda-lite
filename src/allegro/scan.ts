@@ -7,7 +7,7 @@ import { readGfx } from "./gfxScan.js";
 import {
   fallbackEtchLayersFromNames,
   peekCopperCountFromPadstacks,
-  readEtchLayers,
+  readEtchLayerEntries,
   syntheticEtchLayerNames,
 } from "./layers.js";
 import { NativeIndex, readObjects } from "./objects.js";
@@ -18,6 +18,8 @@ import { readPours } from "./polyScan.js";
 import { readStringTable } from "./strings.js";
 import { readTexts } from "./textScan.js";
 import { readTracks } from "./trackScan.js";
+import { loadAuditStackup } from "./auditStackup.js";
+import { loadArtworkViaSuppress } from "./artworkSuppress.js";
 import { AllegroImportError, type AllegroBoard } from "./types.js";
 import { AllegroUnits } from "./units.js";
 import { readVias } from "./viaScan.js";
@@ -90,16 +92,31 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
   const { names, objectStart } = readStringTable(data);
   if (!names.size) throw new AllegroImportError("字符串表为空，无法继续。");
   let layerNames: string[] = [];
+  let layerTypes: Array<"signal" | "plane"> = [];
   let layerSource = "explicit";
   try {
-    layerNames = readEtchLayers(data, names, objectStart);
+    const etch = readEtchLayerEntries(data, names, objectStart);
+    layerNames = etch.map((e) => e.name);
+    layerTypes = etch.map((e) => e.layerType);
   } catch (e) {
     notes.push(`显式 ETCH 表不可用：${e instanceof Error ? e.message : String(e)}`);
     layerNames = [];
+    layerTypes = [];
   }
   if (layerNames.length < 2) {
-    layerNames = fallbackEtchLayersFromNames(names);
-    layerSource = "string-table";
+    // Cadence audit/stackup.txt 带真名+CONDUCTOR/PLANE（0x130c 无显式 ETCH 表）。
+    // 优先于字符串表/合成 L2…，否则 photoplot Suppress 对不上 GND_IN2 等。
+    const audit = loadAuditStackup(absolute);
+    if (audit.layers.length >= 2) {
+      layerNames = audit.layers.map((l) => l.name);
+      layerTypes = audit.layers.map((l) => l.layerType);
+      layerSource = "audit-stackup";
+      notes.push(audit.note);
+    } else {
+      layerNames = fallbackEtchLayersFromNames(names);
+      layerTypes = [];
+      layerSource = "string-table";
+    }
   }
   {
     const peek = peekCopperCountFromPadstacks(data, objectStart);
@@ -108,23 +125,37 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     const incomplete =
       layerNames.length < 2 ||
       (layerSource !== "explicit" &&
+        layerSource !== "audit-stackup" &&
         peek >= 2 &&
         (peek > layerNames.length || !hasTop || !hasBot));
     if (incomplete && peek >= 2) {
       layerNames = syntheticEtchLayerNames(peek);
+      layerTypes = [];
       layerSource = "padstack-peek";
     }
   }
   if (layerNames.length < 2) throw new AllegroImportError("ETCH 导体层不足。");
   notes.push(
     layerSource === "explicit"
-      ? `层叠：采用头部显式 ETCH 顺序 ${layerNames.join("/")}`
-      : layerSource === "padstack-peek"
-        ? `层叠：padstack 层数回退 ${layerNames.join("/")}`
-        : `层叠：字符串表回退 ETCH 顺序 ${layerNames.join("/")}`,
+      ? `层叠：采用头部显式 ETCH 顺序 ${layerNames.join("/")}${
+          layerTypes.length === layerNames.length
+            ? ` types=${layerTypes.join("/")}`
+            : ""
+        }`
+      : layerSource === "audit-stackup"
+        ? `层叠：audit/stackup.txt ${layerNames.join("/")}${
+            layerTypes.length === layerNames.length
+              ? ` types=${layerTypes.join("/")}`
+              : ""
+          }`
+        : layerSource === "padstack-peek"
+          ? `层叠：padstack 层数回退 ${layerNames.join("/")}`
+          : `层叠：字符串表回退 ETCH 顺序 ${layerNames.join("/")}`,
   );
   const segLayout16 =
     masked < 0x00140000 || versionText.startsWith("allv16") || versionText.startsWith("batv16");
+  const artwork = loadArtworkViaSuppress(absolute, layerNames);
+  notes.push(artwork.note);
   const board: AllegroBoard = {
     sourcePath: absolute,
     versionText,
@@ -132,6 +163,8 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     units,
     copperCount: layerNames.length,
     layerNames,
+    layerTypes,
+    viaSuppressByLayer: artwork.flags,
     segLayout16,
     nets: [],
     comps: [],

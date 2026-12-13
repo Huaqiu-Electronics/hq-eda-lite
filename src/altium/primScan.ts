@@ -328,7 +328,11 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
       if (maskMode === 2) {
         pad.solderExpMm = maskMan;
         pad.solderFromRule = false;
-      } else if (Math.abs(maskMan) > 1e-9 && maskMode !== 1 && maskMode !== 0) {
+      } else if (maskMode === 1) {
+        // 跟规则仍缓存 man@90（AD075 二进制 Rules6 无启用 4mil，Pads6 2292 盘为 0.1016）。
+        pad.solderExpMm = maskMan;
+        pad.solderFromRule = true;
+      } else if (Math.abs(maskMan) > 1e-9 && maskMode !== 0) {
         pad.solderExpMm = maskMan;
         pad.solderFromRule = false;
       }

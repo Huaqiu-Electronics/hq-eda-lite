@@ -6,7 +6,17 @@ export {
   fallbackEtchLayersFromNames,
   mmToStore,
   readEtchLayers,
+  readEtchLayerEntries,
+  etchLayerTypeFromFlags,
 } from "./layers.js";
+export {
+  loadArtworkViaSuppress,
+  normalizeLayerToken,
+  compactLayerToken,
+  parsePhotoplotSuppressYes,
+  viaSuppressFlagsForLayers,
+} from "./artworkSuppress.js";
+export { loadAuditStackup } from "./auditStackup.js";
 export { NativeIndex, readObjects } from "./objects.js";
 export { readTracks } from "./trackScan.js";
 export { createPadReader, readPins } from "./padScan.js";

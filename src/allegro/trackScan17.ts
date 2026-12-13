@@ -303,8 +303,8 @@ function appendTrackArcs17(
 }
 
 export function bindPourNets17(board: AllegroBoard): void {
-  // Via net census: orphan pour nets (0 vias on board) are usually wrong shapeNet
-  // hits (40 L5 net 714 vs real GND 284) — force majority rebind.
+  // 空网名补全；孤儿显式网（全板 0 via，常见错读 shapeNet）允许重绑一次。
+  // 不读 fill_options；有 via 的具名网一律保留。
   const viaNetCount = new Map<string, number>();
   for (const via of board.vias) {
     const n = via.netName.trim();

@@ -146,7 +146,8 @@ export interface AltiumPad {
 
 /**
  * Map Pads6 shape byte + size → circle/oval/roundrect flags for one layer.
- * `smdRoundRect`: APAD6 且无钻孔的 ROUND 不等边 → 金标 RoundedRectangle（r=短边/4）。
+ * `smdRoundRect`: APAD6 无孔 SMD 的 ROUND → 金标 RoundedRectangle
+ * （r=cornerPct%×短边/2；**等边也走 RR**，AD046 Mask C0.7 vs ROUNDEDRECT）。
  * 通孔 ROUND 不等边即使有 APAD6 仍是胶囊 O（AD003 J200 Z*）。
  */
 export function shapeFlagsFor(
@@ -156,20 +157,21 @@ export function shapeFlagsFor(
   opts?: { smdRoundRect?: boolean; cornerPct?: number },
 ): { isCircle: boolean; isOval: boolean; cornerRMm: number } {
   if (shape === 1) {
+    // SMD+APAD6：RoundedRectangle（等边/不等边同一公式）。pct≥100 → 满圆角≡圆。
+    // 缺省 50%（AD003 SOT 1.2×0.6→0.15）；AD004/AD046 有 10/18/20/25%。
+    if (opts?.smdRoundRect) {
+      const pct = opts.cornerPct != null && opts.cornerPct > 0 ? opts.cornerPct : 50;
+      const halfMin = 0.5 * Math.min(sizeXMm, sizeYMm);
+      const cornerRMm = (pct / 100) * halfMin;
+      if (cornerRMm >= halfMin - 1e-9) {
+        return { isCircle: true, isOval: false, cornerRMm: 0 };
+      }
+      return { isCircle: false, isOval: false, cornerRMm };
+    }
     if (Math.abs(sizeXMm - sizeYMm) < 1e-4) {
       return { isCircle: true, isOval: false, cornerRMm: 0 };
     }
-    // SMD+APAD6：RoundedRectangle，r = cornerPct% × 短边/2（APAD6 cornerradius[]）。
-    // 缺省 50%（AD003 SOT 1.2×0.6→0.15）；AD004 有 10/18/20/25%。
     // 其余 ROUND 不等边：%ADD…O,% 胶囊（EQFP / 通孔安装孔）。
-    if (opts?.smdRoundRect) {
-      const pct = opts.cornerPct != null && opts.cornerPct > 0 ? opts.cornerPct : 50;
-      return {
-        isCircle: false,
-        isOval: false,
-        cornerRMm: (pct / 100) * 0.5 * Math.min(sizeXMm, sizeYMm),
-      };
-    }
     return { isCircle: false, isOval: true, cornerRMm: 0 };
   }
   return { isCircle: false, isOval: false, cornerRMm: 0 };

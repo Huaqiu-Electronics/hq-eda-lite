@@ -196,6 +196,16 @@ export interface AllegroBoard {
   units: AllegroUnits;
   copperCount: number;
   layerNames: string[];
+  /**
+   * Per-copper layer type from ETCH flags (bit 0x8000 → signal, else plane).
+   * Empty when ETCH table absent — writers fall back to name-based roles.
+   */
+  layerTypes: Array<"signal" | "plane">;
+  /**
+   * Cadence artwork「Suppress unconnected internal pads」per copper layer
+   * (from audit/photoplot.log). Writers map true → layer_stack.via_suppressed=1.
+   */
+  viaSuppressByLayer: boolean[];
   segLayout16: boolean;
   nets: AllegroNet[];
   comps: AllegroComp[];

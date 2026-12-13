@@ -1118,17 +1118,9 @@ function projectToGerbvLayers(
   // plane 过滤改由 exportProfile.planePadNetFilter 控制（默认 KiCad=关）。
   const fromKicad =
     exportProfile.vendor === "kicad" || projectLooksLikeKicad(proj);
-  const planeAlias = (name: string) => {
-    const lower = name.toLowerCase();
-    return (
-      lower.includes("gnd") ||
-      lower.includes("pwr") ||
-      lower.includes("power") ||
-      lower.includes("plane") ||
-      lower.includes("dummy")
-    );
-  };
   const planeLayerIds = new Set<number>();
+  /** Cadence Suppress unconnected internal pads → layer_stack.via_suppressed. */
+  const viaSuppressLayerIds = new Set<number>();
   const copperLids = [...meta.entries()]
     .filter(([, m]) => m.conductor)
     .sort((a, b) => a[0] - b[0])
@@ -1152,12 +1144,16 @@ function projectToGerbvLayers(
       const m = meta.get(lid);
       if (m) m.alias = alias;
     }
-    // plane 焊盘网过滤：仅 allegro 套开启（KiCad/Altium 为正片全 flash）。
+    // plane 焊盘网过滤：只认 stack 的 plane 类型/功能，禁止层名 gnd|pwr 启发式
+    //（ETCH 已把 L3_SIG1 等写成 signal；名启发会把正片 signal+pour 误当 plane）。
     if (
       exportProfile.planePadNetFilter &&
-      (typ === "plane" || func === "plane" || planeAlias(alias))
+      (typ === "plane" || func === "plane")
     ) {
       planeLayerIds.add(lid);
+    }
+    if (Number(row.via_suppressed) === 1) {
+      viaSuppressLayerIds.add(lid);
     }
   }
 
@@ -1215,22 +1211,16 @@ function projectToGerbvLayers(
     }
     nets.add(net);
   }
-  // Allegro Dynamic Shape on inner layers is often named L3/signal in stack but
-  // plotted as Negative plane (board 40 ly3/ly4). Treat inner pour hosts as planes
-  // so opposite-net pads/vias CLEAR instead of dark-flashing over copper.
-  // Altium/KiCad 内层多为正片信号+铺铜：空网安装孔仍需 DARK mid（AD024）；
-  // 勿并入 planeLayerIds，否则 pad 走 CLEAR 把开窗内铜抹掉 → In* file1_only 数百。
-  if (exportProfile.vendor === "allegro") {
-    for (const lid of pourNetsByLayer.keys()) {
-      const idx = copperLids.indexOf(lid);
-      if (idx > 0 && idx < copperLids.length - 1) planeLayerIds.add(lid);
-    }
-  }
+  // Allegro 内层 planeLayerIds 只认 stack 的 plane 类型 / gnd|pwr|power|plane 别名
+  //（见上方 planePadNetFilter 分支）。禁止「凡有 pour 的内层都当 plane」：
+  // 46 L3_SIG1/L4_SIG2 为正片 signal+铺铜（ETCH flags bit 0x8000），误入 plane
+  // 后 via 大量 CLEAR/dark。导入侧已按 ETCH 标志写 layer_type，不再用 pour 推断。
   const netIdPresent = (netId: string): boolean => {
     const n = String(netId ?? "").trim();
     return n !== "" && n !== "0";
   };
-  // Via net census for plane dark filter (filled after via rows exist below).
+  // Via census / compact VOID：在不读 fill_options 的前提下，用几何密度近似
+  // Cadence 正片平面「多数 via dark」；多网 POWER 仍一律 CLEAR（屏蔽热焊盘差别）。
   const viaNetCounts = new Map<string, number>();
   let viaTotalForPlane = 0;
   for (const row of proj.rows("via")) {
@@ -1239,7 +1229,6 @@ function projectToGerbvLayers(
     viaTotalForPlane++;
     viaNetCounts.set(n, (viaNetCounts.get(n) ?? 0) + 1);
   }
-  /** Same-net via fraction for a plane's pour net set. */
   const planeSameNetViaRatio = (lid: number): number => {
     const nets = pourNetsByLayer.get(lid);
     if (!nets || nets.size === 0 || viaTotalForPlane < 1) return 1;
@@ -1247,23 +1236,25 @@ function projectToGerbvLayers(
     for (const n of nets) hit += viaNetCounts.get(n) ?? 0;
     return hit / viaTotalForPlane;
   };
-  // Compact VOID density — filled after pourHolesByLayer is built (see below).
   const planeDenseCompactVoids = new Map<number, boolean>();
   const planeAllowsDarkNet = (lid: number, netId: string): boolean => {
     if (!planeLayerIds.has(lid)) return true;
     const nets = pourNetsByLayer.get(lid);
     if (!nets || nets.size === 0) return true;
-    // Multi-island Dynamic Shape (07 SIG/PWR: 20+ pour nets): Cadence gold
-    // dark-flashes nearly all vias; net-filter would CLEAR/skip → ~1k mm².
+    // 不读 fill_options / FullContact。多岛正片平面：pour 网很多时金标几乎全 via dark。
     if (nets.size >= 20) return true;
-    // Positive planes with dense compact VOIDs + low same-net via coverage
-    // (07 GND ~0.30–0.37): gold dark-flashes most vias; net-filter CLEAR inverts.
-    // Keep threshold <0.38 so 40 single-net GND (~0.40) still CLEARs antipads.
-    if (
-      planeDenseCompactVoids.get(lid) &&
-      planeSameNetViaRatio(lid) < 0.38
-    ) {
+    // 密 compact VOID + 低同网 via 比：正片 GND 金标多数 dark（07）；阈值 <0.38 以免 40 回潮。
+    if (planeDenseCompactVoids.get(lid) && planeSameNetViaRatio(lid) < 0.38) {
       return true;
+    }
+    // 多网 POWER 名层：负片同网仍 antipad → 禁用同网 dark（屏蔽热焊盘连通差别）。
+    const alias = String(meta.get(lid)?.alias || "").toLowerCase();
+    const powerLike =
+      (alias.includes("pwr") || alias.includes("power")) &&
+      !alias.includes("gnd") &&
+      !alias.includes("ground");
+    if (powerLike && nets.size > 1) {
+      return false;
     }
     if (!netIdPresent(netId)) return false;
     return nets.has(String(netId).trim());
@@ -1351,14 +1342,23 @@ function projectToGerbvLayers(
   type PreparedPour = {
     rid: string;
     lid: number;
+    netId: string;
     outers: SegInput[][];
     holes: SegInput[][];
   };
+  const pourNetById = new Map<string, string>();
+  for (const row of proj.rows("copper_pour")) {
+    const id = String(row.id || "").trim();
+    if (!id || id === "0") continue;
+    pourNetById.set(id, String(row.net_id ?? "").trim());
+  }
   const prepared: PreparedPour[] = [];
   for (const [rid, list] of byRegion) {
     const gid = regionGeom.get(rid);
     if (gid == null || !useGeom.has(gid)) continue;
     const lid = geomLayer.get(gid) ?? 0;
+    const pourId = geomPour.get(gid) ?? "";
+    const netId = pourNetById.get(pourId) ?? "";
     list.sort((a, b) => a.seq - b.seq);
     const outers: SegInput[][] = [];
     const holes: SegInput[][] = [];
@@ -1369,11 +1369,11 @@ function projectToGerbvLayers(
       else outers.push(c.segs);
     }
     if (!outers.length) continue;
-    prepared.push({ rid, lid, outers, holes });
+    prepared.push({ rid, lid, netId, outers, holes });
   }
 
   // Inner-layer via antipads：VOID/LPC 已清孔后再 flash 会复铜。
-  // 是否跳过由 exportProfile.skipViaInPourHole 决定（三厂商均 true；岛上同网仍 flash）。
+  // 是否跳过由 exportProfile.skipViaInPourHole 决定（KiCad/Allegro=true；Altium=false）。
   const outerCopper = new Set<number>();
   if (copperLids.length >= 1) outerCopper.add(copperLids[0]!);
   if (copperLids.length >= 2) outerCopper.add(copperLids[copperLids.length - 1]!);
@@ -1456,7 +1456,6 @@ function projectToGerbvLayers(
   for (const p of prepared) {
     for (const hs of p.holes) addHoleCenter(p.lid, hs);
   }
-  // Dense compact VOID → positive-plane dark-all when same-net via ratio low.
   for (const [lid, list] of pourHolesByLayer) {
     let compact = 0;
     for (const h of list) {
@@ -1468,7 +1467,10 @@ function projectToGerbvLayers(
     );
   }
   // Island pour copper (outers minus that pour's holes) inside large cutouts.
-  const pourIslandsByLayer = new Map<number, Array<{ outers: PourHole[]; holes: PourHole[] }>>();
+  const pourIslandsByLayer = new Map<
+    number,
+    Array<{ outers: PourHole[]; holes: PourHole[]; netId: string }>
+  >();
   const ringHole = (segs: SegInput[]): PourHole | null => {
     const poly = chainSegments(segs, sampleOpts);
     if (poly.xs.length < 3) return null;
@@ -1496,12 +1498,20 @@ function projectToGerbvLayers(
       list = [];
       pourIslandsByLayer.set(p.lid, list);
     }
-    list.push({ outers, holes });
+    list.push({ outers, holes, netId: p.netId });
   }
-  const viaOnIslandCopper = (lid: number, xMm: number, yMm: number): boolean => {
+  const viaOnIslandCopper = (
+    lid: number,
+    xMm: number,
+    yMm: number,
+    netId?: string,
+  ): boolean => {
     const list = pourIslandsByLayer.get(lid);
     if (!list) return false;
+    const want =
+      netId != null && netIdPresent(netId) ? String(netId).trim() : null;
     for (const pour of list) {
+      if (want && pour.netId && pour.netId !== want) continue;
       let inOuter = false;
       for (const o of pour.outers) {
         if (xMm < o.minX || xMm > o.maxX || yMm < o.minY || yMm > o.maxY) continue;
@@ -1534,7 +1544,7 @@ function projectToGerbvLayers(
    * Same-net island Dark is decided here via viaOnIslandCopper (do not bypass
    * skip with a layer-wide same-net check — that re-flashes every antipad).
    */
-  const skipViaInPourHole = (lid: number, _netId: string, xMm: number, yMm: number): boolean => {
+  const skipViaInPourHole = (lid: number, netId: string, xMm: number, yMm: number): boolean => {
     if (!exportProfile.skipViaInPourHole) return false;
     const list = pourHolesByLayer.get(lid);
     if (!list) return false;
@@ -1547,7 +1557,7 @@ function projectToGerbvLayers(
       else inCompact = true;
     }
     if (inCompact) return true;
-    if (inLarge) return !viaOnIslandCopper(lid, xMm, yMm);
+    if (inLarge) return !viaOnIslandCopper(lid, xMm, yMm, netId);
     return false;
   };
   /** Compact VOID already punched — skip CLEAR flash (Positive planes; avoids double-cut). */
@@ -2986,22 +2996,21 @@ function projectToGerbvLayers(
             continue;
           }
           if (viaInCompactPourHole(lid, x, y)) continue;
-        } else if (
-          exportProfile.vendor === "allegro" &&
-          !outerCopper.has(lid) &&
-          viaOnIslandCopper(lid, x, y) &&
-          !layerHasTraceAt(layer, x, y, 0.4, viaNet)
-        ) {
-          // Allegro gold inner films omit redundant via flashes on pour copper
-          // (board 24 INT onlyE ~700 from oversized flashes into antipads).
+        } else if (skipViaInPourHole(lid, viaNet, x, y)) {
+          // Antipad VOID 已挖空则不 dark 回填。
           continue;
-        } else if (
-          skipViaInPourHole(lid, viaNet, x, y) &&
-          !layerHasTraceAt(layer, x, y, 0.4, viaNet)
+        }
+        // Cadence Suppress YES：仅信号层跳未连通 Regular。
+        // 平面层仍走 planeAllowsDarkNet / AntiPad CLEAR（不读 fill_options）；
+        // 对 plane 再套 Suppress 会误杀同网 dark（04 L5-PWR 回潮）。
+        if (
+          viaSuppressLayerIds.has(lid) &&
+          !planeLayerIds.has(lid)
         ) {
-          // Antipad stays clear; island vias flash because skipViaInPourHole
-          // is false when viaOnIslandCopper (large cutout only).
-          continue;
+          const connected =
+            layerHasTraceAt(layer, x, y, layerOuter * 0.5, viaNet) ||
+            viaOnIslandCopper(lid, x, y, viaNet);
+          if (!connected) continue;
         }
         ensure(lid).addFlashCircle(
           x,
@@ -3038,18 +3047,17 @@ function projectToGerbvLayers(
             continue;
           }
           if (viaInCompactPourHole(lid, x, y)) continue;
-        } else if (
-          exportProfile.vendor === "allegro" &&
-          !outerCopper.has(lid) &&
-          viaOnIslandCopper(lid, x, y) &&
-          !layerHasTraceAt(layer, x, y, 0.4, viaNet)
-        ) {
+        } else if (skipViaInPourHole(lid, viaNet, x, y)) {
           continue;
-        } else if (
-          skipViaInPourHole(lid, viaNet, x, y) &&
-          !layerHasTraceAt(layer, x, y, 0.4, viaNet)
+        }
+        if (
+          viaSuppressLayerIds.has(lid) &&
+          !planeLayerIds.has(lid)
         ) {
-          continue;
+          const connected =
+            layerHasTraceAt(layer, x, y, layerOuter * 0.5, viaNet) ||
+            viaOnIslandCopper(lid, x, y, viaNet);
+          if (!connected) continue;
         }
         ensure(lid).addFlashCircle(
           x,

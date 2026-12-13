@@ -90,16 +90,19 @@ function ensureViaStack(
   for (let lid = from; lid <= to; lid++) {
     const scope = scopeFor(lid, from, to);
     // copperLayerId(i) === i for Allegro stacks; padstack layerIndex matches.
+    // Honor Allegro padstack slots only — never invent Regular from sizeMm when
+    // Regular is null/0 or the layer is absent from layerGeometries (Null REGULAR-PAD).
     const src = byIndex.get(lid);
-    const regular = src ? Math.max(src.sizeXMm, src.sizeYMm) : sizeMm;
-    const clearRaw = src
-      ? Math.max(src.clearSizeXMm ?? 0, src.clearSizeYMm ?? 0)
-      : 0;
+    if (!src) continue;
+    const regular = Math.max(src.sizeXMm, src.sizeYMm);
+    const clearRaw = Math.max(src.clearSizeXMm ?? 0, src.clearSizeYMm ?? 0);
     const clear = clearRaw > 0.05 ? clearRaw : stackAnti;
-    const padDia = regular > 0.01 ? regular : sizeMm;
-    writeCircle(lid, scope, padDia, "1");
+    if (regular > 0.01) {
+      writeCircle(lid, scope, regular, "1");
+    }
     // pad_use_type 3 = AntiPad — plane CLEAR flash (gold Negative D03).
-    if (clear >= padDia - 1e-4 && clear > 0.05) {
+    // Keep AntiPad even when Regular is null (positive-plane clearance only).
+    if (clear > 0.05 && clear >= regular - 1e-4) {
       writeCircle(lid, scope, clear, "3");
     }
   }

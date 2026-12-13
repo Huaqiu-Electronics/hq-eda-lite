@@ -22,6 +22,7 @@ function copperLayerType(alias: string): "plane" | "signal" {
 export function writeStack(ctx: WriteCtx): void {
   const copper = ctx.copper;
   const names = ctx.src.layerNames;
+  const types = ctx.src.layerTypes ?? [];
   const templateId = "1";
   ctx.board.table("layer_stack_template").add({
     id: templateId,
@@ -42,15 +43,24 @@ export function writeStack(ctx: WriteCtx): void {
       thickness: String(thick),
     });
   };
-  const pourLayers = new Set(
-    (ctx.src.pours || []).map((p) => p.layerIndex).filter((i) => i >= 0),
-  );
+  const suppress = ctx.src.viaSuppressByLayer ?? [];
   for (let i = 0; i < copper; i++) {
     if (i > 0) addRow(`Dielectric ${i}`, "dielectric", kDielThickMm);
     const name = names[i] || `Signal ${i + 1}`;
-    // Inner Dynamic Shape hosts are often aliased L3/signal but plotted Negative.
-    const innerPour = i > 0 && i < copper - 1 && pourLayers.has(i);
-    addRow(name, innerPour ? "plane" : copperLayerType(name), kCuThickMm);
+    // Prefer ETCH flags (CONDUCTOR bit 0x8000); never invent plane from pour presence.
+    const typ =
+      types.length === copper ? types[i]! : copperLayerType(name);
+    const viaSup = suppress.length === copper && suppress[i] ? 1 : 0;
+    ctx.board.table("layer_stack").add({
+      id: String(++ordinal),
+      template_id: templateId,
+      ordinal: String(ordinal - 1),
+      layer_name: name,
+      layer_type: typ,
+      thickness: String(kCuThickMm),
+      pin_suppressed: String(viaSup),
+      via_suppressed: String(viaSup),
+    });
   }
   ctx.stats.notes.push(`叠构：写入 ${ordinal} 层 stackup。`);
 }

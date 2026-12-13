@@ -21,11 +21,32 @@ export function copperLayerId(layerIndex: number, copperCount: number): number {
  * Native16 before 16.6 B01 (e.g. `0x130c00` / `0x131000`) has no +0x45c ETCH
  * table — callers must fall back to string-table layer names (V5 AllegroHead).
  */
-export function readEtchLayers(
+/** Explicit ETCH subclass entry (12-byte: name key + flags + reserved). */
+export type EtchLayerEntry = {
+  name: string;
+  /** Allegro ETCH attribute word (entry +4). */
+  flags: number;
+  /**
+   * Cadence CONDUCTOR vs PLANE: ETCH flags bit 0x8000 set → conductor/signal;
+   * clear → plane (matches audit stackup TYPE on 04/06/08/10/46).
+   */
+  layerType: "signal" | "plane";
+};
+
+/**
+ * Decode ETCH layer-type flag. Bit 0x8000 marks CONDUCTOR; absent → PLANE.
+ * Outer TOP/BOTTOM also carry 0x8000 (and extra role bits).
+ */
+export function etchLayerTypeFromFlags(flags: number): "signal" | "plane" {
+  return flags & 0x8000 ? "signal" : "plane";
+}
+
+/** Full ETCH table with per-layer flags; empty when magic unsupported. */
+export function readEtchLayerEntries(
   data: Buffer,
   names: Map<number, string>,
   objectStart: number,
-): string[] {
+): EtchLayerEntry[] {
   if (data.length < 4) throw new Error("Allegro 头部截断");
   const magic = u32(data, 0) & 0xffffff00;
   // 16.6 B01 explicit table; also accept nearby Native16 that share the same
@@ -55,18 +76,32 @@ export function readEtchLayers(
     count = size;
   }
   if (!key || found < 0) throw new Error("ETCH 显式层列表缺失");
-  const parsed: string[] = [];
+  const parsed: EtchLayerEntry[] = [];
   const seen = new Set<string>();
   for (let i = 0; i < count; i++) {
-    const nameId = u32(data, found + entries + i * 12);
+    const off = found + entries + i * 12;
+    const nameId = u32(data, off);
+    const flags = u32(data, off + 4);
     const name = (names.get(nameId) ?? "").trim();
     if (!name || seen.has(name)) {
       throw new Error(`ETCH 层名缺失或重复：${nameId}`);
     }
     seen.add(name);
-    parsed.push(name);
+    parsed.push({
+      name,
+      flags,
+      layerType: etchLayerTypeFromFlags(flags),
+    });
   }
   return parsed;
+}
+
+export function readEtchLayers(
+  data: Buffer,
+  names: Map<number, string>,
+  objectStart: number,
+): string[] {
+  return readEtchLayerEntries(data, names, objectStart).map((e) => e.name);
 }
 
 /**

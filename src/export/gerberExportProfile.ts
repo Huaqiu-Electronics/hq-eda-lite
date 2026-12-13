@@ -314,10 +314,9 @@ export const GERBER_EXPORT_PROFILES: Record<GerberExportVendor, GerberExportProf
     sample: { ...ALTIUM_SAMPLE },
     font: { ...ALTIUM_FONT },
     planePadNetFilter: false,
-    // 与 KiCad/Allegro 一致：铺铜 VOID 已 LPC 开窗后勿再 Dark flash 复铜。
-    // AD046/AD028 In* 曾 ~290/~167 file2_only（~0.4mm 过孔斑）；岛上同网过孔仍由
-    // skipViaInPourHole→viaOnIslandCopper 放行。
-    skipViaInPourHole: true,
+    // Altium 金标对紧凑开窗内过孔仍 Dark（AD024 In* PASS 依赖 pad 径 flash）。
+    // 一律 skip / 异网改 drill 均误伤 AD024/AD071；AD028 异网 ViaPad=drill 另案。
+    skipViaInPourHole: false,
     mergeMaskMinWidth: false,
     collapseFullRoundRectToOval: false,
     signalClearAntipad: false,

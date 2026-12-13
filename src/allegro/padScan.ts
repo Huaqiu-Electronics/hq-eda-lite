@@ -605,9 +605,10 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
       };
       const baseOff = copperStart + layerIndex * 3;
       slot(at + base + baseOff * 28, layer);
-      if (layer.figType === 0) continue;
       // Slot+1 = plane clearance flash (matches gold Negative D03; UI may label
       // Thermal). Prefer valid circle/obround ≥ Regular; ignore null type-23 gaps.
+      // Keep AntiPad-only layers (Null REGULAR-PAD) so writers can emit pad_use_type=3
+      // without inventing a Regular diameter from the stack summary sizeMm.
       const clearProbe: AllegroPadLayer = {
         layerIndex,
         sizeXMm: 0,
@@ -628,12 +629,16 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
         layer.clearSizeXMm = clearProbe.sizeXMm;
         layer.clearSizeYMm = clearProbe.sizeYMm;
       }
-      if (!result.hasCopper) {
+      const hasRegular = layer.figType !== 0;
+      const hasClear =
+        (layer.clearSizeXMm ?? 0) > 0.05 && (layer.clearSizeYMm ?? 0) > 0.05;
+      if (!hasRegular && !hasClear) continue;
+      if (!result.hasCopper && hasRegular) {
         result.xMm = layer.sizeXMm;
         result.yMm = layer.sizeYMm;
         result.figType = layer.figType;
       }
-      result.hasCopper = true;
+      if (hasRegular || hasClear) result.hasCopper = true;
       result.layers.push(layer);
     }
     for (const [slotIndex, role] of kTechSlotToRole) {
