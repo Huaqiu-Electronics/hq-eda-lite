@@ -631,6 +631,17 @@ function main() {
       fs.copyFileSync(path.join(serviceSrc, name), path.join(serviceDst, name));
       console.log("  ok src/service/" + name);
     }
+    // DRC 子目录（src/service/drc/*.js）。
+    const drcSrc = path.join(serviceSrc, "drc");
+    if (fs.existsSync(drcSrc)) {
+      const drcDst = path.join(serviceDst, "drc");
+      fs.mkdirSync(drcDst, { recursive: true });
+      for (const name of fs.readdirSync(drcSrc)) {
+        if (!name.endsWith(".js")) continue;
+        fs.copyFileSync(path.join(drcSrc, name), path.join(drcDst, name));
+        console.log("  ok src/service/drc/" + name);
+      }
+    }
   }
 
   // KiCad import skeleton asset (read at runtime from dist/src/kicad/assets)

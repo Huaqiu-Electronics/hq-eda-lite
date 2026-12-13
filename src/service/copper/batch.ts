@@ -6,6 +6,7 @@ import { CopperSource } from "./source";
 import { CopperStore } from "./store";
 import { CopperOptions } from "./options";
 import { createCopperInputCache } from "./input";
+import { CopperBatchReads } from "./batchReads";
 
 /** 目标解析及批次提交。先完整计算再写入，任何失败保留整批原 ACTUAL。 */
 export class CopperBatch {
@@ -21,13 +22,13 @@ export class CopperBatch {
   prepare(db: DatabaseSync, ids: string[], minWidthMm?: unknown) {
     if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== "string" || !/^[1-9]\d*$/.test(id)) || new Set(ids).size !== ids.length)
       throw boardError(400, "重铺目标必须为不重复的铜区 ID 字符串列表");
-    const service = new CopperFillSvc();
+    const reads = new CopperBatchReads(db), service = new CopperFillSvc(reads);
     const inputCache = createCopperInputCache(db);
     const sources = ids.map(id => service.prepare(db, id, minWidthMm, inputCache)).sort((a, b) => service.before(a, b) ? -1 : 1);
     const targets = new Set(ids), completed = new Map<string, CurveSet>();
     for (const source of sources) for (const high of source.higher) {
       if (targets.has(high.id) || completed.has(high.id)) continue;
-      const base = new CopperSource().read(db, high.id), actual = new CopperSource().read(db, high.id, "ACTUAL");
+      const base = reads.base(high.id), actual = new CopperSource().read(db, high.id, "ACTUAL");
       if (![2, 4].includes(Number(actual.slot.fill_state)) || Number(actual.slot.source_rev) !== Number(base.slot.source_rev))
         throw boardError(409, `copper.higher_actual_stale: ${high.id}`);
       completed.set(high.id, actual.curves);

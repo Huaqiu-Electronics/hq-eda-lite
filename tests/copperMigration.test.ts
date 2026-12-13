@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { CopperFillSvc } from "../src/service/copper/fillService";
+import type { CopperPlan } from "../src/board/copper/nativeRun";
 import { CopperBatch } from "../src/service/copper/batch";
 import { CopperSource } from "../src/service/copper/source";
 import { CopperRingCodec } from "../src/board/copper/ringCodec";
@@ -12,6 +14,7 @@ import { CurveMath } from "../src/geometry/curveMath";
 import type { CurveRing } from "../src/geometry/curveTypes";
 import { ObjectService } from "../src/service/ObjectService";
 import { createSolidCopper, copperCreateOptions } from "../src/service/copper/create";
+import { CopperBatchReads } from "../src/service/copper/batchReads";
 
 const math = new CurveMath();
 const box = (x = 0, y = 0, w = 10000000, h = 10000000) =>
@@ -22,6 +25,26 @@ function database() {
   db.exec(readFileSync("orm/generated/HQPCBLite_Table_Initialization.sql", "utf8"));
   return db;
 }
+
+test("batch source reuse preserves dependency plans and refreshes on the next batch", () => {
+  const db = database();
+  try {
+    zone(db, 1, box(), { priority: 10 }, 1);
+    zone(db, 2, box(2000000), { priority: 5 }, 2);
+    zone(db, 3, box(4000000), {}, 3);
+    const plain = new CopperFillSvc();
+    const reads = new CopperBatchReads(db), cached = new CopperFillSvc(reads);
+    for (const id of ["1", "2", "3"]) {
+      const original = plain.prepare(db, id), reused = cached.prepare(db, id);
+      const { prepareTiming: ignoredA, ...a } = original;
+      const { prepareTiming: ignoredB, ...b } = reused;
+      assert.deepEqual(b, a);
+    }
+    assert.strictEqual(reads.base("1"), reads.base("1"));
+    db.prepare("UPDATE copper_pour_geometry SET source_rev=4 WHERE pour_id=1").run();
+    assert.equal(Number(new CopperBatchReads(db).base("1").slot.source_rev), 4);
+  } finally { db.close(); }
+});
 function zone(db: DatabaseSync, id: number, ring: CurveRing = box(), options = {}, net = 1, layer = 0) {
   db.prepare("INSERT INTO copper_pour(id,layer_id,net_id,raw_geom_json) VALUES(?,?,?,?)")
     .run(id, layer, net, JSON.stringify({ min_width: 0, clearance: 200000, ...options }));
@@ -85,7 +108,8 @@ test("repour reads island policies and publishes empty ACTUAL only for eligible 
   try {
     const small = box(0, 0, 1000000, 1000000);
     zone(db, 21, small, { island_policy: "remove_small", remove_small_mm: 1.01 });
-    zone(db, 22, small, { island_policy: "remove_small", remove_small_mm: 1 }, 1, 1);
+    // 构造guard会内收原边界；阈值按实际铜面积判定，不按BASE面积判定。
+    zone(db, 22, small, { island_policy: "remove_small", remove_small_mm: 0.98 }, 1, 1);
     zone(db, 23, small, { remove_island: true }, 0, 2);
     zone(db, 24, small, { island_policy: "keep_all", remove_island: true }, 1, 3);
     const result = new CopperBatch().run(db, ["21", "22", "23", "24"]);
@@ -120,7 +144,9 @@ test("Clipper2 WASM repour stores circular outlines and curved track clearance a
     new CopperBatch().run(db, ["23"]);
     const row = db.prepare(`SELECT ring_data FROM copper_pour_contour c JOIN copper_pour_region r ON r.id=c.region_id
       JOIN copper_pour_geometry g ON g.id=r.geometry_id WHERE g.pour_id=23 AND g.geom_role='ACTUAL'`).get();
-    assert.deepEqual(new CopperRingCodec().decode(row?.ring_data), box().map(e => e.a));
+    const points = new CopperRingCodec().decode(row?.ring_data);
+    assert.equal(points.length, 4);
+    assert.deepEqual(points.map(p => `${p.x},${p.y}`).sort(), box(6032, 6032, 9987936, 9987936).map(e => `${e.a.x},${e.a.y}`).sort());
     assert.equal(new ObjectService(db).getPtOfCopperId(23)[0].vecOutlines.length, 4);
   } finally { db.close(); }
 });
@@ -185,5 +211,29 @@ test("corrupt and duplicate compact material cannot overwrite existing ACTUAL", 
     const corrupt = snapshot(db);
     assert.throws(() => new CopperBatch().run(db, ["21"]), /ring_payload/);
     assert.deepEqual(snapshot(db), corrupt);
+  } finally { db.close(); }
+});
+
+
+test("plan passes distinct higher BASE and empty ACTUAL to the calculation boundary", () => {
+  const db = database();
+  try {
+    zone(db, 21, box(), { priority: 10 }, 2);
+    zone(db, 22, box(), { priority: 0 }, 1);
+    const service = new CopperFillSvc();
+    const prepared = service.prepare(db, "22");
+    let captured: CopperPlan | undefined;
+    // 截获正式计算边界，确认空 ACTUAL 不会被 BASE 替代。
+    (service as any).geometry.run = (plan: CopperPlan) => {
+      captured = structuredClone(plan);
+      return { curves: [], report: { ok: true } };
+    };
+    assert.throws(() => service.fill(prepared), /missing_higher_actual/);
+    service.fill(prepared, new Map([["21", []]]));
+    assert.equal(captured!.higherCopper![0].id, "21");
+    assert.deepEqual(captured!.higherCopper![0].actual, []);
+    assert.ok(captured!.higherCopper![0].base.length);
+    assert.deepEqual(captured!.ruleSnapshot!.priority, 0);
+    assert.deepEqual(captured!.obstacles.at(-1)!.curves, captured!.higherCopper![0].base);
   } finally { db.close(); }
 });

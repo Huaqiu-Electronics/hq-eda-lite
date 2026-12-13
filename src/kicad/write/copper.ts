@@ -168,14 +168,12 @@ export function writeCopper(ctx: WriteCtx): void {
       addChildNode(edit, contourId, pourNode);
       writeRingSegments(ctx, outline, contourId);
 
-      // Cached fill islands as additional regions under ACTUAL role.
-      let island = 0;
-      for (const ring of rings) {
-        island++;
-        const fGeomId = edit.nextId(
+      // 每个铜区仅有一条 ACTUAL，所有缓存铜岛共用该几何槽位；无缓存不创建空槽位。
+      const fGeomId = rings.length ? edit.nextId(
           "copper_pour_geometry",
           TableId.CopperPourGeometry,
-        );
+        ) : undefined;
+      if (fGeomId) {
         edit.table("copper_pour_geometry").add({
           id: fGeomId,
           pour_id: pourId,
@@ -184,6 +182,8 @@ export function writeCopper(ctx: WriteCtx): void {
           origin: "kicad_filled_polygon",
         });
         addChildNode(edit, fGeomId, pourNode);
+      }
+      for (const [island, ring] of rings.entries()) {
         const fRegionId = edit.nextId(
           "copper_pour_region",
           TableId.CopperPourRegion,
@@ -191,7 +191,7 @@ export function writeCopper(ctx: WriteCtx): void {
         edit.table("copper_pour_region").add({
           id: fRegionId,
           seq_no: String(island),
-          geometry_id: fGeomId,
+          geometry_id: fGeomId!,
         });
         addChildNode(edit, fRegionId, pourNode);
         const fContourId = edit.nextId(

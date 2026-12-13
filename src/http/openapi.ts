@@ -95,6 +95,7 @@ function buildOpenApi(opts) {
         "Sch 新建/删除层次块：`GET|POST /api/sch/block`（drawn；`ref` + `cview`）；`DELETE /api/sch/block`（SSE）。`POST /api/sch/block/move` 移动左上角。\n" +
         "Sch 新建库/元件/符号：`POST /api/sch/lib`、`/api/sch/lib/part`、`/api/sch/lib/symbol`（对齐 yuanlitu onNewPart/onNewSymbol）。\n" +
         "Sch KiCad 符号库：`POST /api/sch/lib/import/kicad`（`.kicad_sym` → `.HQSchLib`）。\n" +
+        "Sch Altium 原理图：`POST /api/sch/import/altium`（`.SchDoc` / `.PrjPcb` → `.hqsch`，含层次子页，默认建 schview 会话）。\n" +
         "Sch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\n" +
         "Sch 按页 PNG：`GET|POST /api/sch/png`（`page`/`pageIndex`/`pageName`；有 `out` 写盘，否则返回 image/png）。\n" +
         "Sch SSE：`GET /api/sch/events?session=`；写盘后广播 `scene.reload`，schview 自动刷新。\n" +
@@ -2757,6 +2758,18 @@ function buildOpenApi(opts) {
           },
         },
       },
+      "/api/pcb/drc/run": {
+        post: {
+          tags: ["pcb"],
+          summary: "执行 DRC（当前仅：异网络导体间距 Different net clearance）",
+          description:
+            "对 .hqpcbx 会话执行 V5 同款异网导体间距检查（走线/过孔/引脚焊盘/铺铜，按对象规则取间距，默认回退 0.2 mm）。" +
+            "不修改工程。返回 rows（type/object/netA/netB/layer/actualValue/ruleValue/level/coordinate/…，" +
+            "含画布标记用毫米坐标 ax/ay/bx/by）。也接受 GET。",
+          parameters: [{ name: "session", in: "query", required: true, schema: { type: "string" } }],
+          responses: { "200": { description: "ok=true，rows 为违例列表" } },
+        },
+      },
       "/api/pcb/gerber": {
         get: {
           tags: ["pcb"],
@@ -3927,6 +3940,78 @@ function buildOpenApi(opts) {
               },
             },
             "400": { description: "路径或解析失败" },
+          },
+        },
+      },
+      "/api/sch/import/altium": {
+        post: {
+          tags: ["sch"],
+          summary: "导入 Altium 原理图（.SchDoc / .PrjPcb）→ hqsch",
+          description:
+            "解析 Altium Designer `.SchDoc`（二进制 OLE/CFB 或 ASCII）或 `.PrjPcb` 工程，递归加载层次子页（含 `Managed/Sheets/<GUID>/`），写出 version-4 `.hqsch`。导入元件、导线、总线、连接符和层次图块，显示 Signal Harness 和图框。默认创建 schview 会话。传 `session:false` 只转换。缺页和跳过的图片见 `stats`。",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                example: { schdoc: "/abs/Project.PrjPcb", hqsch: "/abs/out/Project.HQSch", overwrite: false },
+                schema: {
+                  type: "object",
+                  allOf: [
+                    { anyOf: ["schdoc", "prjpcb", "altium", "source"].map((key) => ({ required: [key] })) },
+                    { anyOf: ["hqsch", "output", "path"].map((key) => ({ required: [key] })) },
+                  ],
+                  properties: {
+                    schdoc: {
+                      type: "string",
+                      description: "服务端 `.SchDoc` 或 `.PrjPcb` 路径",
+                    },
+                    prjpcb: { type: "string", description: "输入路径，`schdoc` 的别名" },
+                    altium: { type: "string", description: "输入路径，`schdoc` 的别名" },
+                    source: { type: "string", description: "输入路径，`schdoc` 的别名" },
+                    hqsch: {
+                      type: "string",
+                      description: "服务端 `.hqsch` 输出路径",
+                    },
+                    output: { type: "string", description: "输出路径，`hqsch` 的别名" },
+                    path: { type: "string", description: "输出路径，`hqsch` 的别名" },
+                    overwrite: { type: "boolean", default: true },
+                    session: {
+                      type: "boolean",
+                      default: true,
+                      description: "是否创建 schview 会话",
+                    },
+                    readonly: { type: "boolean" },
+                    id: { type: "string", description: "可选会话 ID" },
+                    sessionId: { type: "string", description: "会话 ID，`id` 的别名" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": {
+              description: "已写出 .hqsch（并按需创建会话）",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      ok: { type: "boolean" },
+                      hqsch: { type: "string" },
+                      stats: {
+                        type: "object",
+                        description:
+                          "schematics / pages / parts / wires / buses / namedNets / skippedImages / missingSheets / notes",
+                        additionalProperties: true,
+                      },
+                      session: { type: "object", additionalProperties: true },
+                    },
+                  },
+                },
+              },
+            },
+            "400": { description: "路径或解析失败" },
+            "405": { description: "仅支持 POST" },
           },
         },
       },

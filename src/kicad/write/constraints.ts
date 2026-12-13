@@ -57,14 +57,12 @@ export function writeConstraints(ctx: WriteCtx, src: KicadBoard) {
         rulename: spaceName,
       });
     };
-    for (let i = 0; i < CONDUCTOR_TYPES.length; i++) {
-      for (let j = i; j < CONDUCTOR_TYPES.length; j++) {
-        add(CONDUCTOR_TYPES[i], CONDUCTOR_TYPES[j]);
-      }
-    }
-    for (let i = 0; i < CONDUCTOR_TYPES.length; i++) {
-      for (let j = i; j < CONDUCTOR_TYPES.length; j++) {
-        add(CONDUCTOR_TYPES[i], CONDUCTOR_TYPES[j], "1");
+    // 间距矩阵按实际导电层索引逐层生成；层 0 的记录不代表全部层。
+    for (let layer = 0; layer < ctx.copper; layer++) {
+      for (let i = 0; i < CONDUCTOR_TYPES.length; i++) {
+        for (let j = i; j < CONDUCTOR_TYPES.length; j++) {
+          add(CONDUCTOR_TYPES[i], CONDUCTOR_TYPES[j], String(layer));
+        }
       }
     }
     const edge = s.hasEdgeClearance ? s.edgeClearanceMm : 0.5;

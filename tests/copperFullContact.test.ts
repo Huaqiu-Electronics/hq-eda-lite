@@ -1,0 +1,163 @@
+import { before, test } from "node:test";
+import assert from "node:assert/strict";
+import { ClipperRuntime } from "../src/geometry/clipperRuntime";
+import { ClipRegionBool } from "../src/geometry/clipRegionBool";
+import { CurveMath } from "../src/geometry/curveMath";
+import { FullContact } from "../src/board/copper/fullContact";
+import { CopperNativeRun } from "../src/board/copper/nativeRun";
+import { LocalMaterial } from "../src/geometry/localMaterial";
+import { MaterialChanges } from "../src/geometry/materialChanges";
+import type { CopperContact } from "../src/board/copper/planObjects";
+
+before(() => ClipperRuntime.load());
+const math = new CurveMath();
+const rect = (x: number, y: number, w: number, h: number) => [{
+  outer: math.lines([{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }]), holes: [],
+}];
+const base = rect(0, 0, 10000000, 10000000);
+function via(id: string, x: number, radius = 200000, clearance = 100000): CopperContact {
+  const center = { x, y: 5000000 };
+  return { id, net: 1, layer: 0, kind: "via", center,
+    body: [{ outer: math.circle(center, radius), holes: [] }], clearance, baseClearance: clearance,
+    connection: { pattern: "full", min: 0, max: 0, width: 0, oversize: 0 }, source: {} };
+}
+
+test("incremental Full skips distant unchanged islands and matches full scans including a removed hole", () => {
+  const clip = new ClipRegionBool();
+  const objects = [via("near", 1000000), via("far", 8000000)];
+  const incremental = new FullContact(objects, base, clip), reference = new FullContact(objects, base, clip);
+  const first = [...rect(0, 4000000, 2000000, 2000000), ...rect(7000000, 4000000, 2000000, 2000000)];
+  const hole = rect(900000, 4900000, 200000, 200000)[0].outer;
+  const second = [{ ...first[0], holes: [hole] }, first[1]];
+  for (const material of [first, second, first]) {
+    assert.deepEqual(incremental.scan(material).map(x => x.id), reference.scan(material, true).map(x => x.id));
+  }
+  assert.ok(incremental.scanned < reference.scanned);
+  assert.deepEqual(incremental.scan(first, true), []);
+  assert.deepEqual(incremental.denied.map(x => x.id), reference.denied.map(x => x.id));
+});
+
+test("material changes include deleted hole interiors and recover conservatively after unknown curves", () => {
+  const changes = new MaterialChanges(), hole = rect(100, 100, 200, 200)[0].outer;
+  const solid = rect(0, 0, 1000, 1000), holed = [{ ...solid[0], holes: [hole] }];
+  assert.equal(changes.update(holed), undefined);
+  assert.deepEqual(changes.update(solid), [{ minX: 100, minY: 100, maxX: 300, maxY: 300 }]);
+  assert.deepEqual(changes.update(solid), []);
+  assert.equal(changes.update([{ outer: math.circle({ x: 0, y: 0 }, 100), holes: [] }]), undefined);
+  assert.equal(changes.update([]), undefined);
+  assert.deepEqual(changes.update([]), []);
+});
+
+test("Full origin accepts interior and closed boundary, but rejects a partial overlap", () => {
+  const clip = new ClipRegionBool(), current = rect(500000, 0, 9500000, 10000000);
+  const interior = via("1", 1000000), boundary = via("2", 500000), partial = via("3", 400000);
+  const full = new FullContact([interior, boundary, partial], base, clip);
+  assert.deepEqual(full.scan(current).map(item => item.id), ["3"]);
+  assert.deepEqual(full.scan(current), []);
+  assert.equal(full.rounds, 1);
+});
+
+test("separated Full inside BASE stays inactive; exact tangent circle envelope is not separated", () => {
+  const clip = new ClipRegionBool(), current = rect(1000000, 0, 9000000, 10000000);
+  const separated = via("1", 200000), tangent = via("2", 700000);
+  const full = new FullContact([separated, tangent], base, clip);
+  assert.deepEqual(full.scan(current).map(item => item.id), ["2"]);
+});
+
+test("Full qualification uses electrical gap without shaping extras and preserves holes", () => {
+  const clip = new ClipRegionBool(), object = via("1", 400000, 100000, 1000000);
+  object.baseClearance = 100000;
+  const full = new FullContact([object], base, clip);
+  assert.deepEqual(full.scan(rect(700000, 0, 9300000, 10000000)), []);
+  const hole = clip.run("difference", base, rect(300000, 4900000, 200000, 200000));
+  assert.equal(full.state(hole, object.center!), -1);
+  assert.equal(full.state(hole, { x: 300000, y: 5000000 }), 0);
+});
+
+test("same-net tracks use their entire physical copper and double only the shaping extra", () => {
+  const clip = new ClipRegionBool(), track = via("1", 0);
+  track.kind = "track";
+  track.clearance = 300000; track.baseClearance = 100000;
+  track.body = rect(500000, 4000000, 2000000, 100000);
+  const full = new FullContact([track], base, clip);
+  assert.deepEqual(full.scan(rect(2000000, 0, 8000000, 10000000)), []);
+  const added = full.scan(rect(3000000, 0, 7000000, 10000000));
+  assert.equal(added[0].clearance, 500000);
+  assert.equal(track.clearance, 300000);
+});
+
+test("track interior proof avoids intersection but boundary and missed endpoints retain full contact", () => {
+  const clip = new ClipRegionBool(), track = via("track", 0);
+  track.kind = "track";
+  track.body = rect(1000000, 4000000, 8000000, 200000);
+  track.source = { x1_mm: 1100000, y1_mm: 4100000, x2_mm: 8900000, y2_mm: 4100000 };
+  const inside = new FullContact([track], base, clip);
+  assert.deepEqual(inside.scan(base), []);
+  assert.equal(inside.calls.track_proof_hits, 1);
+  assert.equal(inside.calls.track_intersection_ms ?? 0, 0);
+  // 两端都在普通铜外，走线中段仍横穿普通铜，必须执行完整求交并保留。
+  const crossing = new FullContact([track], base, clip);
+  assert.deepEqual(crossing.scan(rect(4000000, 0, 1000000, 10000000)), []);
+  assert.equal(crossing.calls.track_proof_hits ?? 0, 0);
+  assert.equal(crossing.calls.track_intersection_ms, 1);
+  const tangent = new FullContact([track], base, clip);
+  assert.deepEqual(tangent.scan(rect(1000000, 4200000, 8000000, 100000)), [track]);
+});
+
+test("local material keeps enclosing islands and holes and matches whole material intersection", () => {
+  const clip = new ClipRegionBool(), local = new LocalMaterial();
+  const holed = clip.run("difference", base, rect(2000000, 2000000, 6000000, 6000000));
+  const distant = rect(20000000, 0, 1000000, 1000000), material = [...holed, ...distant];
+  for (const body of [rect(3000000, 3000000, 1000000, 1000000),
+    rect(1000000, 3000000, 2000000, 1000000), rect(10000000, 0, 1000000, 1000000)]) {
+    const nearby = local.near(material, body);
+    assert.equal(nearby.includes(distant[0]), false);
+    assert.deepEqual(clip.run("intersection", body, nearby), clip.run("intersection", body, material));
+  }
+  // 同一计算中铜皮版本变化时，按新材料身份重建索引，不能沿用旧的空查询。
+  assert.equal(local.near(distant, base).length, 0);
+  assert.equal(local.near([...distant, ...base], base).length, 1);
+});
+
+test("Full repair cascades from original sources and stops without mutating the plan", () => {
+  const contacts = [via("1", -100000, 200000, 400000), via("2", 400000)];
+  const plan = { base, board: [], obstacles: [], tracks: [], minWidth: 200000, contacts };
+  const original = structuredClone(plan);
+  const result = new CopperNativeRun().run(plan);
+  assert.equal(result.report.full_contact_rounds, 2);
+  assert.equal(result.report.full_contact_rejected, 2);
+  assert.equal(math.contains(result.curves, { x: 500000, y: 5000000 }), false);
+  assert.equal(math.contains(result.curves, { x: 2000000, y: 5000000 }), true);
+  assert.deepEqual(plan, original);
+});
+
+test("legacy contacts missing a Full gap do not invent a new clearance contract", () => {
+  const object = via("1", -100000);
+  delete object.baseClearance;
+  assert.deepEqual(new FullContact([object], base, new ClipRegionBool()).scan(base), []);
+});
+
+
+test("noncircular Full uses the whole expanded body rather than its bounding circle", () => {
+  const object = via("1", 400000);
+  object.kind = "smd";
+  object.body = rect(350000, 4000000, 100000, 2000000);
+  const full = new FullContact([object], base, new ClipRegionBool());
+  assert.deepEqual(full.scan(rect(600000, 0, 9400000, 10000000)), []);
+  assert.deepEqual(full.scan(rect(500000, 0, 9500000, 10000000)).map(item => item.id), ["1"]);
+});
+
+test("Full qualification excludes thermal bodies before any bridge generation", () => {
+  const center = { x: 5000000, y: 5000000 }, body = [{ outer: math.circle(center, 500000), holes: [] }];
+  const contact = via("1", center.x);
+  const plan = { base, board: [], obstacles: [], tracks: [], minWidth: 0, contacts: [contact],
+    thermals: [{ id: "2", center, body, gap: 100000, width: 100000, w: 1000000, h: 1000000,
+      angle: 0, pattern: "ortho" as const, min: 0, max: 4 }] };
+  // Full 与普通铜完全分离时不伪造拒绝；热桥不能把这个空域说成原点有效。
+  const clip = new ClipRegionBool();
+  const ordinary = clip.run("difference", base, clip.offset(body, 100000));
+  const full = new FullContact([contact], base, clip);
+  assert.equal(full.state(ordinary, center), -1);
+  assert.deepEqual(full.scan(ordinary), []);
+  assert.equal(new CopperNativeRun().run(plan).report.full_contact_rejected, 0);
+});

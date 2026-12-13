@@ -2,17 +2,26 @@ import { performance } from "node:perf_hooks";
 import { CurveMath } from "../../geometry/curveMath";
 import { BoxIndex } from "../../geometry/boxIndex";
 import { RegionCheck } from "../../geometry/regionCheck";
-import { CLIP_CHORD_DBU, CLIP_CLEAR_DBU, CLIP_SCALE, ClipRegionBool } from "../../geometry/clipRegionBool";
-import { COPPER_TOL, type CurveEdge, type CurveSet } from "../../geometry/curveTypes";
-import { CopperCurveCodec } from "./curveCodec";
+import { ClipRegionBool } from "../../geometry/clipRegionBool";
+import type { CurveEdge, CurveSet } from "../../geometry/curveTypes";
+import { checkEngineeringOutput } from "../../geometry/engineeringOutput";
 import { ThermalGeometry, type CopperThermal } from "./thermalGeometry";
+import { FullContact } from "./fullContact";
+import { OrdinaryCopper } from "./ordinaryCopper";
+import type { CopperReport } from "./copperReport";
+import type { CopperContact, CopperHigher } from "./planObjects";
 
-export type CopperObstacle = { curves: CurveSet; clearance: number; sampledPad?: boolean };
+export type CopperObstacle = { curves: CurveSet; clearance: number; baseClearance?: number; sampledPad?: boolean; priorityId?: string };
 export type CopperPlan = {
+  /** 已解析的铜区级规则快照；不含数据库句柄或延迟解析器。 */
+  ruleSnapshot?: Record<string, unknown>;
+  limits?: { copperOut: CurveSet; routeOut: CurveSet; routeIn?: CurveSet };
+  contacts?: CopperContact[];
+  higherCopper?: CopperHigher[];
   base: CurveSet;
   board: CurveSet;
   obstacles: CopperObstacle[];
-  tracks: { edge: CurveEdge; radius: number }[];
+  tracks: { edge: CurveEdge; radius: number; electricalRadius?: number }[];
   minWidth: number;
   anchors?: CurveSet;
   islandMinArea?: number;
@@ -74,95 +83,174 @@ export class CopperNativeRun {
         [edge.a, edge.b].some(p => Math.abs(m.distance(p, edge.center) - edge.radius) > 2)))
       throw new Error("copper.native_track_support");
   }
-  run(plan: CopperPlan) {
+  run(plan: CopperPlan): { curves: CurveSet; report: CopperReport } {
     const start = performance.now(), stages: Record<string, number> = {};
     let phase = start;
     const stamp = (name: string) => { const now = performance.now(); stages[name] = now - phase; phase = now; };
     const check = new RegionCheck();
-    const boolean = this.turf;
+    const boolean = this.turf, guard = boolean.constructionGuard;
     let current = boolean.run("union", check.normalize(plan.base));
     if (!current.length) throw new Error("copper.native_base");
     if (plan.board.length) current = boolean.run("intersection", current, boolean.run("union", check.normalize(plan.board)));
     if (!current.length) throw new Error("geom.board_clip_empty");
     const allowed = current;
-    const bounds = this.bounds(current.flatMap(region => region.outer));
+    if (!Number.isSafeInteger(plan.minWidth) || plan.minWidth < 0) throw new Error("copper.native_min_width");
+    const thermal = new ThermalGeometry(boolean);
+    const pads = thermal.prepare(plan.thermals ?? [], plan.base);
+    const nominalIsolation = thermal.isolation(pads);
+    // 相关热外形可越过BASE，但物理板域仍独立裁切；普通铜从原BASE计算。
+    let heatDomain = pads.length ? boolean.run("union", allowed, nominalIsolation) : allowed;
+    if (pads.length && plan.board.length) heatDomain = boolean.run("intersection", heatDomain, plan.board);
+    const heatSafeBase = boolean.offset(heatDomain, -guard);
+    const openingRadius = plan.minWidth ? Math.max(1, Math.floor(plan.minWidth / 2)) : 0;
+    const erodedBase = boolean.offset(allowed, -guard - openingRadius);
+    current = heatDomain === allowed ? heatSafeBase : boolean.offset(allowed, -guard);
+    const bounds = this.bounds(heatSafeBase.flatMap(region => region.outer));
     stamp("base_ms");
-    const blockers: CurveSet = [];
+    const blockers: CurveSet = [], openedBlockers: CurveSet = [], physicalBlockers: CurveSet = [];
+    const heatBlockers: CurveSet = [];
+    const copperOut = plan.limits?.copperOut ?? [];
+    if (copperOut.length) {
+      blockers.push(...boolean.offset(copperOut, guard));
+      if (openingRadius) openedBlockers.push(...boolean.offset(copperOut, guard + openingRadius));
+    }
     for (const item of plan.obstacles) {
       if (!Number.isSafeInteger(item.clearance) || item.clearance < 0) throw new Error("copper.native_clearance");
+      const gap = item.baseClearance ?? item.clearance;
+      if (!Number.isSafeInteger(gap) || gap < 0 || gap > item.clearance) throw new Error("copper.electrical_gap_range");
       const source = check.normalize(item.curves);
-      if (!this.intersects(bounds, this.bounds(source.flatMap(region => region.outer)), item.clearance + CLIP_CLEAR_DBU)) continue;
-      const curved = source.some(({ outer, holes }) => [outer, ...holes].some(ring => ring.some(edge => edge.center)));
-      const needsMargin = item.clearance > 0 || curved || item.sampledPad;
-      const clearance = item.clearance + (needsMargin ? CLIP_CLEAR_DBU : 0);
+      if (!this.intersects(bounds, this.bounds(source.flatMap(region => region.outer)), item.clearance + guard)) continue;
+      const clearance = item.clearance + guard;
+      if (!item.priorityId) {
+        physicalBlockers.push(...this.material(JSON.stringify(["offset", gap, source]), () => boolean.offset(source, gap)));
+        heatBlockers.push(...this.material(JSON.stringify(["offset", gap + guard, source]), () => boolean.offset(source, gap + guard)));
+      }
       blockers.push(...this.material(JSON.stringify(["offset", clearance, source]), () => boolean.offset(source, clearance)));
+      if (openingRadius) openedBlockers.push(...this.material(JSON.stringify(["offset", clearance + openingRadius, source]),
+        () => boolean.offset(source, clearance + openingRadius)));
     }
     for (const track of plan.tracks) {
       this.validateTrack(track.edge, track.radius);
-      if (!this.intersects(bounds, this.bounds([track.edge]), track.radius + CLIP_CLEAR_DBU)) continue;
-      const radius = track.radius + CLIP_CLEAR_DBU;
-      blockers.push(...this.material(JSON.stringify(["track", radius, track.edge]), () => this.turf.stroke(track.edge, radius)));
+      const electrical = track.electricalRadius ?? track.radius;
+      if (!Number.isFinite(electrical) || electrical <= 0 || electrical > track.radius) throw new Error("copper.electrical_radius_range");
+      if (!this.intersects(bounds, this.bounds([track.edge]), track.radius + guard)) continue;
+      const radius = track.radius + guard;
+      physicalBlockers.push(...this.material(JSON.stringify(["track", electrical, track.edge]), () => this.turf.stroke(track.edge, electrical)));
+      const heatTrack = this.material(JSON.stringify(["track", radius, track.edge]), () => this.turf.stroke(track.edge, radius));
+      blockers.push(...heatTrack);
+      heatBlockers.push(...this.material(JSON.stringify(["track", electrical + guard, track.edge]),
+        () => this.turf.stroke(track.edge, electrical + guard)));
+      if (openingRadius) openedBlockers.push(...this.material(JSON.stringify(["track", radius + openingRadius, track.edge]),
+        () => this.turf.stroke(track.edge, radius + openingRadius)));
     }
+    for (const high of plan.higherCopper ?? []) {
+      const gap = high.baseClearance ?? high.clearance;
+      if (!Number.isSafeInteger(gap) || gap < 0 || gap > high.clearance) throw new Error("copper.priority_gap_range");
+      physicalBlockers.push(...boolean.offset(high.actual, gap));
+      heatBlockers.push(...boolean.offset(high.actual, gap + guard));
+    }
+    // 热孔在恢复之前参与制造孔，热桥本体不作为普通铜进入ACTUAL。
+    const thermalOpenings = thermal.isolation(pads, guard + openingRadius);
+    openedBlockers.push(...thermalOpenings);
     stamp("expand_ms");
-    current = boolean.run("difference", current, blockers);
-    stamp("difference_ms");
-    if (!Number.isSafeInteger(plan.minWidth) || plan.minWidth < 0) throw new Error("copper.native_min_width");
-    if (plan.minWidth && current.length) {
-      const radius = Math.max(1, Math.floor(plan.minWidth / 2));
-      const eroded = boolean.offset(current, -radius);
-      const restored = boolean.offset(eroded, radius > 1 ? radius - 1 : radius);
-      // 折线近似的恢复边界可能越过原铜面，开运算结果必须是原材料的子集。
-      current = boolean.run("intersection", restored, current);
-    }
+    const ordinary = new OrdinaryCopper(boolean, { safe: current, eroded: erodedBase,
+      blockers, openedBlockers, thermalOpenings, radius: openingRadius, guard });
+    current = ordinary.material();
     stamp("opening_ms");
-    // 在开运算之后扣除隔离带，保留规则指定的热焊盘辐条宽度。
-    const thermal = new ThermalGeometry(boolean);
-    const cuts = thermal.cuts(plan.thermals ?? [], current, plan.minWidth);
-    if (cuts.length) {
-      const isolation = cuts.flatMap(cut => cut.obstacle);
-      current = boolean.run("difference", current, isolation);
-      blockers.push(...isolation);
-      stamp("thermal_ms");
+    const fullStart = performance.now();
+    const full = new FullContact(plan.contacts ?? [], plan.base, boolean);
+    const fullStages: Record<string, number> = { initialize_ms: performance.now() - fullStart, contact_plane_ms: 0,
+      scan_ms: 0, rejected_expand_ms: 0, ordinary_rebuild_ms: 0 };
+    // 资格只读取普通铜减去完整热隔离区；后续生成的新热桥不能反向证明 Full。
+
+    while (true) {
+      let tick = performance.now();
+      const contactPlane = nominalIsolation.length ? boolean.run("difference", current, nominalIsolation) : current;
+      fullStages.contact_plane_ms += performance.now() - tick;
+      tick = performance.now();
+      const added = full.scan(contactPlane);
+      fullStages.scan_ms += performance.now() - tick;
+      if (!added.length) break;
+      tick = performance.now();
+      ordinary.append(added);
+      fullStages.rejected_expand_ms += performance.now() - tick;
+      tick = performance.now();
+      current = ordinary.material();
+      fullStages.ordinary_rebuild_ms += performance.now() - tick;
     }
+    // 局部失效证明不能替代最终完整材料验收；发现遗漏必须停止发布。
+    const auditStart = performance.now();
+    current = ordinary.publish();
+    fullStages.publication_ms = performance.now() - auditStart;
+    const finalScanStart = performance.now();
+    const auditPlane = nominalIsolation.length ? boolean.run("difference", current, nominalIsolation) : current;
+    if (full.scan(auditPlane, true).length) throw new Error("copper.full_incremental_mismatch");
+    fullStages.final_scan_ms = performance.now() - finalScanStart;
+    full.timing.final_audit_ms = performance.now() - auditStart;
+    const components = ordinary.report();
+    full.calls.ordinary_components_updated = components.updated;
+    full.calls.ordinary_components_reused = components.reused;
+    full.calls.ordinary_rings_restored = components.restored;
+    full.calls.ordinary_rings_restore_reused = components.restoreReused;
+    stamp("full_contact_ms");
+    // 复核已经物化了同一份扣除热隔离的普通铜，后续直接复用。
+    current = auditPlane;
+    if (boolean.run("intersection", current, ordinary.physical()).length) throw new Error("copper.full_output_domain");
+    const heatSafe = boolean.run("difference", heatSafeBase, heatBlockers);
+    // Full收敛后生成一次；高区ACTUAL只约束物理热桥，BASE继续约束普通铜。
+    const generated = thermal.generate(pads, current, heatSafe, plan.minWidth, plan.limits);
+    // 粗预算不足只触发从原始计划细化，不能把粗离散失败当作无桥证明。
+    if (boolean.curveError > 100 && generated.report.some(row => !row.ok)) {
+      const coarseMs = performance.now() - start;
+      const refined = new CopperNativeRun(new ClipRegionBool(100)).run(plan);
+      refined.report.thermal_refined = true;
+      refined.report.coarse_trial_ms = coarseMs;
+      refined.report.elapsed_ms = performance.now() - start;
+      return refined;
+    }
+    current = generated.curves;
+    stamp("thermal_ms");
+    const checks: Record<string, number> = {};
+    let checkPhase = performance.now();
+    const checkStamp = (name: string) => { const now = performance.now(); checks[name] = now - checkPhase; checkPhase = now; };
     // 精确结果必须在许可域内且不穿障；不用整板周长乘容差掩盖局部越界。
-    check.normalize(current);
-    const outside = boolean.run("difference", current, allowed);
-    const overlap = boolean.run("intersection", current, blockers);
-    // WASM 内部使用 1/1024 DBU 网格，两次裁切的局部舍入预算为 2/1024 DBU。
-    // 用许可域膨胀和障碍腐蚀检查，避免按全板周长累积放宽面积门禁。
-    if (outside.length || overlap.length) {
-      const error = 2 / CLIP_SCALE;
-      const escaped = boolean.run("difference", current, boolean.offset(allowed, error));
-      const invaded = boolean.run("intersection", current, boolean.offset(blockers, -error));
-      const violation = [...escaped, ...invaded].reduce((area, { outer }) => {
-        const origin = outer[0].a;
-        return area + Math.abs(outer.reduce((sum, edge) => sum +
-          this.math.cross(this.math.sub(edge.a, origin), this.math.sub(edge.b, origin)), 0)) / 2;
-      }, 0);
-      if (violation > COPPER_TOL.area) throw new Error("copper.native_output_domain");
-    }
-    // 量化器逐边证明舍入位移上限，并重新验证最终 DTO 拓扑。
-    const quantized = check.normalize(new CopperCurveCodec().quantize(current));
-    const assessed = cuts.map(cut => thermal.assess(cut, quantized));
-    const diagnose = plan.anchors !== undefined || plan.islandMinArea !== undefined;
+    checkEngineeringOutput(current);
+    checkStamp("topology_ms");
+    const outside = boolean.run("difference", current, heatDomain);
+    checkStamp("outside_ms");
+    const overlap = boolean.run("intersection", current, physicalBlockers);
+    checkStamp("obstacle_overlap_ms");
+    // 从原来源按原间距重建验收材料；构造guard不作为间距放宽或面积容差。
+    if (outside.length || overlap.length) throw new Error("copper.native_output_domain");
+    // 与 CopperIntRows 一致，发布完整原整数点，禁止末尾取整或二次Union修面。
+    const published = current;
+    const diagnose = plan.anchors !== undefined || plan.islandMinArea !== undefined || pads.length > 0;
     const regions = diagnose ? this.islandConnectivity(
-      quantized, [...(plan.anchors ?? []), ...assessed.flatMap(item => item.roots)]) : undefined;
+      published, [...(plan.anchors ?? []), ...generated.roots]) : undefined;
     const threshold = plan.islandMinArea;
-    const curves = threshold === undefined ? quantized : quantized.filter((region, index) =>
+    const curves = threshold === undefined ? published : published.filter((region, index) =>
       regions![index].connected || (threshold > 0 && this.islandArea(region) >= threshold));
-    const finalThermal = curves.length === quantized.length ? assessed : cuts.map(cut => thermal.assess(cut, curves));
     const islands = regions && {
       connected: regions.filter(region => region.connected).length,
       isolated: regions.filter(region => !region.connected).length,
       regions,
-      ...(threshold === undefined ? {} : { removed: quantized.length - curves.length }),
+      ...(threshold === undefined ? {} : { removed: published.length - curves.length }),
     };
+    checkStamp("island_connectivity_ms");
     stamp("check_ms");
     return { curves, report: { ok: true, offset_mode: "typescript_clipper2_wasm", material_representation: "line",
-      chord_error_dbu: CLIP_CHORD_DBU, clearance_margin_dbu: CLIP_CLEAR_DBU,
+      chord_error_dbu: boolean.curveError, clearance_margin_dbu: guard,
       native_only: false, native_arcs: 0,
-      min_width_dbu: plan.minWidth, quantization_dbu: 2.5, thermal: finalThermal.map(item => item.report), islands,
-      ...stages, elapsed_ms: performance.now() - start } };
+      engineering_alignment: "integer_dbu", coordinate_grid_dbu: 1, construction_guard_dbu: guard,
+      source_domain_verified: true,
+      full_contact_rounds: full.rounds, full_contact_rejected: full.denied.length,
+      full_contact_scanned: full.scanned,
+      full_timing_ms: fullStages, full_predicate_ms: full.timing,
+      check_timing_ms: checks,
+      publication_source_reused: true, publication_rounding: false,
+      min_width_dbu: plan.minWidth, quantization_dbu: 0, thermal: generated.report, islands,
+      thermal_refined: false, coarse_trial_ms: 0, thermal_isolation_before_opening: true, thermal_generation_passes: pads.length ? 1 : 0, island_filter_passes: threshold === undefined ? 0 : 1,
+      full_predicate_calls: full.calls, ...stages, elapsed_ms: performance.now() - start } };
   }
 
   /** 每个外环及其孔是一个铜岛。只有正面积交集才算接网。 */

@@ -156,17 +156,17 @@ test("box index returns all touching candidates in original order", () => {
 test("expanded obstacles are reused only for matching geometry and clearance", () => {
   class CountingBool extends ClipRegionBool {
     count = 0;
-    offset(set: CurveSet, delta: number) { this.count++; return super.offset(set, delta); }
+    offset(set: CurveSet, delta: number) { if (delta > 0) this.count++; return super.offset(set, delta); }
   }
   const bool = new CountingBool(), engine = new CopperNativeRun(bool);
   const obstacle = { curves: rect(300000, 300000, 500000, 500000), clearance: 50000 };
   const plan = { base: rect(0, 0, 1000000, 1000000), board: [], tracks: [], minWidth: 0 };
   const first = engine.run({ ...plan, obstacles: [obstacle] });
   const again = engine.run({ ...plan, obstacles: [obstacle] });
-  assert.equal(bool.count, 1);
+  assert.equal(bool.count, 2);
   assert.deepEqual(again.curves, first.curves);
   const changed = engine.run({ ...plan, obstacles: [{ ...obstacle, clearance: 90000 }] });
-  assert.equal(bool.count, 2);
+  assert.equal(bool.count, 4);
   assert.equal(math.contains(first.curves, { x: 220000, y: 400000 }), true);
   assert.equal(math.contains(changed.curves, { x: 220000, y: 400000 }), false);
 });
@@ -224,18 +224,18 @@ test("Clipper2 WASM repour keeps thermal spokes, checks connections and leaves i
   const blocked = engine.run({
     ...plan, obstacles: [{ curves: rect(2510000, 1900000, 400000, 200000), clearance: 0 }],
   });
-  assert.deepEqual(blocked.report.thermal, [{ source: "71", count: 3, min: 4, max: 4, ok: false }]);
+  assert.deepEqual(blocked.report.thermal, [{ source: "71", count: 0, min: 4, max: 4, ok: false }]);
   const narrowed = engine.run({
     ...plan, minWidth: 0, obstacles: [{ curves: rect(2550000, 2030000, 50000, 70000), clearance: 0 }],
   });
-  assert.deepEqual(narrowed.report.thermal, [{ source: "71", count: 3, min: 4, max: 4, ok: false }]);
+  assert.deepEqual(narrowed.report.thermal, [{ source: "71", count: 0, min: 4, max: 4, ok: false }]);
   assert.equal(math.contains(narrowed.curves, { x: 2600000, y: 2000000 }), false);
 
-  // 隔离环外只剩不足 508 DBU 的既有铜，完整桥带仍不能计为接通。
+  // 连接不足撤回整组；过浅的既有铜不能作为接入窗。
   const shallowLanding = engine.run({
     ...plan, minWidth: 0, obstacles: [{ curves: rect(2700350, 1900000, 150000, 200000), clearance: 0 }],
   });
-  assert.deepEqual(shallowLanding.report.thermal, [{ source: "71", count: 3, min: 4, max: 4, ok: false }]);
+  assert.deepEqual(shallowLanding.report.thermal, [{ source: "71", count: 0, min: 4, max: 4, ok: false }]);
 
   const filtered = engine.run({
     ...plan, base: [...plan.base, ...rect(5000000, 0, 1000000, 1000000)],
@@ -260,6 +260,7 @@ test("Clipper2 WASM island diagnostics distinguish copper contact from an edge t
     connected: 1, isolated: 1, regions: [{ index: 0, connected: true }, { index: 1, connected: false }],
   });
   assert.equal(engine.run({ ...plan, islandMinArea: 0 }).curves.length, 1);
-  assert.equal(engine.run({ ...plan, islandMinArea: 1000000000000 }).curves.length, 2);
-  assert.equal(engine.run({ ...plan, islandMinArea: 1000000000001 }).curves.length, 1);
+  const actualArea = area([result.curves[1]]);
+  assert.equal(engine.run({ ...plan, islandMinArea: actualArea }).curves.length, 2);
+  assert.equal(engine.run({ ...plan, islandMinArea: actualArea + 1 }).curves.length, 1);
 });

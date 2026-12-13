@@ -7,11 +7,59 @@ import { convertKicadPcbToHqpcbx } from "../src/kicad";
 import { loadProject, type ProjectTables } from "../orm";
 import { projectToSceneGzip } from "../src/scene/fromProject";
 import { projectToGerberFiles } from "../src/export/toGerbv";
+import { DatabaseSync } from "node:sqlite";
+import { SqliteBoard } from "../src/board/sqliteBoard";
 
 const SAMPLE = path.resolve(
   __dirname,
   "../../Samples/Boards/src/01_tracks_vias.kicad_pcb",
 );
+
+test("multiple KiCad fill islands share one ACTUAL per copper layer and reopen in SQLite", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-islands-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "islands.kicad_pcb"), hqpcbxPath = path.join(tmp, "islands.hqpcbx");
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20240108) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal)) (setup) (net 0 "")
+    (zone (net 0) (net_name "") (layers "F&B.Cu")
+      (polygon (pts (xy 0 0) (xy 20 0) (xy 20 20) (xy 0 20)))
+      (filled_polygon (layer "F.Cu") (pts (xy 1 1) (xy 3 1) (xy 3 3) (xy 1 3)))
+      (filled_polygon (layer "F.Cu") (pts (xy 5 5) (xy 8 5) (xy 8 8) (xy 5 8)))
+      (filled_polygon (layer "B.Cu") (pts (xy 2 2) (xy 4 2) (xy 4 4) (xy 2 4))))
+    (zone (net 0) (net_name "") (layer "F.Cu")
+      (polygon (pts (xy 30 30) (xy 40 30) (xy 40 40) (xy 30 40)))))`);
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const project = loadProject(hqpcbxPath), geometries = project.rows("copper_pour_geometry");
+  assert.equal(geometries.filter(r => r.geom_role === "BASE").length, 3);
+  const actuals = geometries.filter(r => r.geom_role === "ACTUAL");
+  assert.equal(actuals.length, 2);
+  assert.equal(new Set(actuals.map(r => r.pour_id)).size, 2);
+  assert.deepEqual(actuals.map(g => project.rows("copper_pour_region")
+    .filter(r => r.geometry_id === g.id).map(r => Number(r.seq_no))).sort((a, b) => b.length - a.length), [[0, 1], [0]]);
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  new SqliteBoard(db, fs.readFileSync(hqpcbxPath, "utf8"));
+  assert.equal(db.prepare("SELECT count(*) AS n FROM copper_pour_geometry WHERE geom_role='ACTUAL'").get()!.n, 2);
+});
+
+test("six-layer import writes clearance matrices for every conductor layer", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-six-layer-rules-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "six.kicad_pcb");
+  const hqpcbxPath = path.join(tmp, "six.hqpcbx");
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20240108) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal)
+      (3 "In3.Cu" signal) (4 "In4.Cu" signal) (31 "B.Cu" signal))
+    (setup) (net 0 "") (net 1 "GND"))`);
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const rows = loadProject(hqpcbxPath).rows("designrule_space")
+    .filter(r => r.rulename === "RF-0.2");
+  for (let layer = 0; layer < 6; layer++) {
+    const matrix = rows.filter(r => Number(r.layer) === layer);
+    assert.equal(matrix.length, 45, `layer ${layer} must have its complete conductor matrix`);
+    assert.ok(matrix.some(r => r.object1 === "1" && r.object2 === "2" && Number(r.space) === 0.2));
+  }
+});
 
 test("import kicad_pcb to hqpcbx and build scene", () => {
   assert.ok(fs.existsSync(SAMPLE), "sample kicad_pcb missing: " + SAMPLE);

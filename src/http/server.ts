@@ -37,6 +37,7 @@ import { parseCircularPsk } from "../service/viaPadstacks";
 import { applyAdditionalRules, readAdditionalRules, type AdditionalRuleSection } from "../service/additionalDesignRules";
 import { applyConstraintChanges, readConstraintSnapshot } from "../service/constraintSnapshots";
 import { readConstraintParts, readObjectRule, readRuleAreas } from "../service/constraintReadViews";
+import { runDrcDiffNet } from "../service/drc/DrcDiffCheck";
 import { copperCreateOptions, createSolidCopper } from "../service/copper/create";
 import { CopperBatch } from "../service/copper/batch";
 import { computeCopperLayers } from "../service/copper/layerParallel";
@@ -144,7 +145,7 @@ import {
 } from "../sch/schQuery";
 import { exportHqpcbNetlist } from "../sch/exportHqpcbNetlist";
 import { convertKicadPcbToHqpcbx, convertKicadSchToHqsch, convertKicadSymToHqschLib } from "../kicad";
-import { convertAltiumPcbToHqpcbx } from "../altium";
+import { convertAltiumPcbToHqpcbx, convertAltiumSchToHqsch } from "../altium";
 import { convertAllegroBrdToHqpcbx } from "../allegro";
 
 const VERSION = "0.1.0";
@@ -556,6 +557,9 @@ class LiteServer {
     if (p === "/api/sch/lib/import/kicad") {
       return this.handleKicadSymImport(req, res);
     }
+    if (p === "/api/sch/import/altium") {
+      return this.handleAltiumSchImport(req, res);
+    }
     if (p === "/api/sch/new" || p === "/api/sch/create") {
       return this.handleSchNew(req, res);
     }
@@ -574,6 +578,7 @@ class LiteServer {
     if (p === "/api/pcb/rules/length") return this.handleDesignRules(req, res, u, "length");
     if (p === "/api/pcb/constraints") return this.handleConstraintSnapshot(req, res, u);
     if (p === "/api/pcb/rules/object") return this.handleObjectRule(req, res, u);
+    if (p === "/api/pcb/drc/run") return this.handleDrcRun(req, res, u);
     if (p === "/api/pcb/gerber") return this.handlePcbGerber(req, res, u);
     if (p === "/api/pcb/png") return this.handlePcbPng(req, res, u);
     if (p === "/api/sch/png" || p === "/api/sch/export/png") {
@@ -1214,6 +1219,63 @@ class LiteServer {
   }
 
   /**
+   * POST /api/sch/import/altium — 读取 Altium `.SchDoc`（二进制 OLE / ASCII，含层次子页与
+   * `Managed/Sheets/<GUID>/`）或 `.PrjPcb` 工程，写出 `.hqsch`，默认创建 schview 会话。
+   * body: { schdoc|prjpcb|altium|source, hqsch|output|path, overwrite?, session?, readonly?, id|sessionId? }
+   * session=false 时只转换不建会话。
+   */
+  async handleAltiumSchImport(req, res) {
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain" });
+      res.end("POST only");
+      return;
+    }
+    let body;
+    try {
+      body = await readJSON(req);
+    } catch (_) {
+      res.writeHead(400, { "Content-Type": "text/plain" });
+      res.end("bad json");
+      return;
+    }
+    try {
+      const src = String(
+        body.schdoc || body.prjpcb || body.altium || body.source || "",
+      ).trim();
+      const hqsch = String(body.hqsch || body.output || body.path || "").trim();
+      if (!src) throw new Error("missing schdoc / prjpcb / altium path");
+      if (!hqsch) throw new Error("missing hqsch / output path");
+      const hqschAbs = path.resolve(hqsch);
+      const id = String(body.id || body.sessionId || "").trim();
+      const sessions = body.session === false ? null : this.sessions;
+      if (id && sessions?.mode === "multi" && sessions.get(id)) {
+        throw new Error("session id already exists: " + id);
+      }
+      const stats = convertAltiumSchToHqsch({
+        schDoc: src,
+        hqsch: hqschAbs,
+        overwrite: body.overwrite !== false,
+      });
+      const pub = sessions?.create(hqschAbs, { readonly: body.readonly, id });
+      const existing = this.sessions?.list().find((s) =>
+        s.id !== pub?.id && safeRealpath(s.board) === safeRealpath(hqschAbs)
+      );
+      if (existing) this.afterSchEdit(existing.id, "sch.import.altium");
+      writeJSON(
+        res,
+        { ok: true, hqsch: hqschAbs, stats, ...(pub ? { session: pub } : {}) },
+        201,
+      );
+    } catch (e) {
+      writeJSON(
+        res,
+        { ok: false, error: String(e && e.message ? e.message : e) },
+        400,
+      );
+    }
+  }
+
+  /**
    * POST /api/sch/lib/import/kicad — 读取 .kicad_sym，写出 .HQSchLib。
    * body: { kicad|kicad_sym|source, hqschlib|output|path, overwrite? }
    */
@@ -1727,6 +1789,25 @@ class LiteServer {
     }
   }
 
+  /** 对当前 .hqpcbx 会话执行 DRC（目前仅「异网络导体间距」），不修改工程。 */
+  private handleDrcRun(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+    if (req.method !== "GET" && req.method !== "POST") {
+      writeJSON(res, { ok: false, error: "method not allowed" }, 405);
+      return;
+    }
+    try {
+      const sid = url.searchParams.get("session") || "";
+      if (!sid) throw boardError(400, "session is required");
+      const { board, session } = this.resolveReadableBoard(sid, null);
+      if (!session || path.extname(board).toLowerCase() !== ".hqpcbx")
+        throw boardError(403, "DRC 仅支持 .hqpcbx 工程会话");
+      const result = this.sessions!.documents.readDatabase(board, (db) => runDrcDiffNet(db));
+      writeJSON(res, { ...result, session: sid });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
   /** 校验浏览器选中的 PSK 文本，预览阶段不写工程。 */
   private async handleViaPsk(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
     if (req.method !== "POST") {
@@ -1805,17 +1886,17 @@ class LiteServer {
         // 工程锁贯穿冻结、计算与发布；外部文件变化必须拒绝旧快照。
         const hash = () => crypto.createHash("sha256").update(fs.readFileSync(source)).digest("hex");
         const before = hash();
-        let prepared;
         try {
-          prepared = documents.readDatabase(source, db => {
+          const results = await documents.computeEdit(source, db => {
             const ids = body?.scope === "all" ? batch.list(db).map(row => String(row.id)) :
               multi ? body?.pourIds : [body?.pourId];
             return batch.prepare(db, ids as string[], body?.minWidthMm);
-          });
-          const computed = await computeCopperLayers(prepared.sources, prepared.completed);
-          if (this.sessions?.get(rec.id) !== rec || rec.board !== source || hash() !== before)
-            throw boardError(409, "铺铜期间工程已变更，请重新执行");
-          const results = documents.editDatabase(source, db => batch.publish(db, prepared.sources, computed));
+          }, async prepared => {
+            const computed = await computeCopperLayers(prepared.sources, prepared.completed);
+            if (this.sessions?.get(rec.id) !== rec || rec.board !== source || hash() !== before)
+              throw boardError(409, "铺铜期间工程已变更，请重新执行");
+            return computed;
+          }, (db, prepared, computed) => batch.publish(db, prepared.sources, computed));
           return multi ? { results, completed: results.length } : results[0];
         } catch (error) {
           if (error instanceof Error && !("status" in error)) throw boardError(409, error.message);

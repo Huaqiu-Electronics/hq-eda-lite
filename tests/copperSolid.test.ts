@@ -13,10 +13,13 @@ import { closeOpenedProject, openHqpcbxFile } from "../orm/openHqpcbxProject";
 import { loadProject } from "../orm";
 import { distPointToSegment } from "../src/board/trackGeometry";
 import { CurveMath } from "../src/geometry/curveMath";
+import { CLIP_CLEAR_DBU } from "../src/geometry/clipRegionBool";
 import { CopperGeometry } from "../src/board/copper/copperGeometry";
 import type { CopperPoint } from "../src/board/copper/storedGeometry";
 import { previewSolidCopper, previewSolidCopperTracks } from "../src/service/copper/solidPreview";
 import { createCopperInputCache, prepareCopperInput } from "../src/service/copper/input";
+import { CopperFillSvc } from "../src/service/copper/fillService";
+import { CopperRingCodec } from "../src/board/copper/ringCodec";
 import { CopperBatch } from "../src/service/copper/batch";
 import { LiteServer } from "../src/http/server";
 import { SessionHub } from "../src/session/hub";
@@ -398,9 +401,10 @@ test("changing the spacing rule moves the solid copper edge", () => {
     const first = measure();
     db.exec("UPDATE designrule_space SET space=0.80 WHERE id=1");
     const second = measure();
-    assert.ok(first >= 0.50 && first <= 0.5003, String(first));
-    assert.ok(second >= 0.80 && second <= 0.8003, String(second));
-    assert.ok(Math.abs(second - first - 0.3) < 0.00001);
+    assert.ok(first >= 0.50 && first <= 0.5071, String(first));
+    assert.ok(second >= 0.80 && second <= 0.8071, String(second));
+    // 不同半径按ArcApprox重新离散，规则增量误差受1000 DBU曲线预算约束。
+    assert.ok(Math.abs(second - first - 0.3) < 0.001, `${first}, ${second}`);
     db.exec(`
       INSERT INTO layer(id,layer_id,is_conductor,conductor_index) VALUES (1,0,1,0),(2,1,1,1);
       UPDATE copper_pour SET raw_geom_json='{"min_thickness":["0.2"]}' WHERE id=21;
@@ -413,9 +417,9 @@ test("changing the spacing rule moves the solid copper edge", () => {
     const full = previewSolidCopper(db, "21");
     assert.equal(full.islands.length, 1);
     assert.equal(full.islands[0].holes.length, 2);
-    // V5 nativeOpening 恢复 radius-1，正式板域边界保留 1 DBU 内缩。
-    assert.equal(Math.min(...full.islands[0].outer.map(point => point.X)), dbu(0.5) + 1);
-    assert.equal(Math.max(...full.islands[0].outer.map(point => point.X)), dbu(9.5) - 1);
+    // V5 engineering 的构造guard为6*1000+32，不再使用原生分支radius-1配方。
+    assert.equal(Math.min(...full.islands[0].outer.map(point => point.X)), dbu(0.5) + CLIP_CLEAR_DBU);
+    assert.equal(Math.max(...full.islands[0].outer.map(point => point.X)), dbu(9.5) - CLIP_CLEAR_DBU);
     assert.ok(full.islands[0].holes.some(hole =>
       Math.min(...hole.map(point => point.X)) <= dbu(2) &&
       Math.max(...hole.map(point => point.X)) >= dbu(3) &&
@@ -487,9 +491,9 @@ test("prepares board and keepout contours and resolves layer-specific pad and vi
         (103,5000,'B.Cu','{"keepoutRules":"copperpour=not_allowed"}'),
         (104,5000,'*.Cu','{"keepoutRules":"tracks=not_allowed;copperpour=allowed"}');
       INSERT INTO area_figure_contour(id,area_figure_id,contour_type) VALUES
-        (201,101,1),(202,101,2),(203,102,1);
+        (201,101,1),(202,101,2),(203,102,1),(204,104,1);
       INSERT INTO area_figure_segment(id,contour_id,segment_type,x1,y1,x2,y2,cx,cy,radius,clockwise) VALUES
-        (301,201,2,0,0,10,0,5,0,5,1),(302,202,1,1,1,2,1,0,0,0,0),(303,203,1,4,4,5,4,0,0,0,0);
+        (301,201,2,0,0,10,0,5,0,5,1),(302,202,1,1,1,2,1,0,0,0,0),(303,203,1,4,4,5,4,0,0,0,0),(304,204,1,6,6,7,6,0,0,0,0);
       INSERT INTO symbol_pin_def(id,padstack_def_id) VALUES (400,500),(401,501);
       INSERT INTO component_pin(id,symbol_pin_def_id,net_id,abs_x_mm,abs_y_mm,layer_from_id,layer_to_id) VALUES
         (410,400,2,1000000,2000000,0,0),(411,400,1,2000000,2000000,0,0),
@@ -510,12 +514,37 @@ test("prepares board and keepout contours and resolves layer-specific pad and vi
     assert.deepEqual(input.boardOutlines[0].rings.map(ring => ring.role), [1, 2]);
     assert.equal(input.boardOutlines[0].rings[0].segments[0].radius, 5);
     assert.deepEqual(input.keepouts.map(area => area.id), ["102"]);
+    assert.deepEqual(input.routeOut.map(area => area.id), ["104"]);
+    assert.deepEqual(prepareCopperInput(db, "21", { avoid: false }).routeOut.map(area => area.id), ["104"]);
+    db.exec(`UPDATE area_figure SET raw_geom_json='{"keepoutRules":"tracks=invalid"}' WHERE id=104`);
+    assert.throws(() => prepareCopperInput(db, "21"), /用途规则无效/);
+    db.exec(`UPDATE area_figure SET raw_geom_json='{"keepoutRules":"tracks=not_allowed;copperpour=allowed"}' WHERE id=104`);
+
     assert.deepEqual(input.padObstacles.map(({ id, pad, clearanceDbu }) =>
       [id, pad.x, pad.y, pad.w, pad.h, clearanceDbu]),
     [["410", 1000000, 2000000, 900000, 500000, dbu(0.31)]]);
     assert.deepEqual(input.viaObstacles.map(({ id, x, y, diameterDbu, clearanceDbu }) =>
       [id, x, y, diameterDbu, clearanceDbu]),
     [["420", 4000000, 5000000, 600000, dbu(0.42)]]);
+    // 用有效 BASE 装配正式计划；Full 对象必须保留 ID、中心和重新避让所需的间距。
+    db.prepare("UPDATE copper_pour_contour SET ring_data=? WHERE id=51").run(
+      new CopperRingCodec().encode([{ x: 0, y: 0 }, { x: 10000000, y: 0 },
+        { x: 10000000, y: 10000000 }, { x: 0, y: 10000000 }]));
+    db.exec("DELETE FROM area_figure_segment; DELETE FROM area_figure_contour; DELETE FROM area_figure");
+    const plan = new CopperFillSvc().prepare(db, "21").plan;
+
+    const fullVia = plan.contacts!.find(item => item.id === "421")!;
+    assert.deepEqual([fullVia.kind, fullVia.net, fullVia.layer, fullVia.connection.pattern], ["via", 1, 0, "full"]);
+    assert.deepEqual(fullVia.center, { x: 4000000, y: 5000000 });
+    assert.ok(fullVia.clearance > 0);
+    assert.equal(plan.contacts!.find(item => item.id === "411")!.kind, "smd");
+    const extraFull = prepareCopperInput(db, "21", {
+      values: { source_allegro_rules: { smd_oversize_mm: 0.05, via_oversize_mm: 0.08 } },
+    });
+    assert.equal(extraFull.viaAnchors[0].clearanceDbu - extraFull.viaAnchors[0].baseClearanceDbu, dbu(0.08));
+    assert.equal(extraFull.padAnchors[0].clearanceDbu - extraFull.padAnchors[0].baseClearanceDbu, dbu(0.05));
+
+    assert.deepEqual(structuredClone(plan), plan);
     db.exec(`
       UPDATE constraint_net SET netclass='POWER' WHERE id=1;
       INSERT INTO constraint_net_class(id,name,samenetspace) VALUES(601,'POWER','same-power');
@@ -536,6 +565,9 @@ test("prepares board and keepout contours and resolves layer-specific pad and vi
     });
     assert.equal(withExtras.padObstacles.find(row => row.id === "410")?.clearanceDbu, dbu(0.36));
     assert.equal(withExtras.padObstacles.find(row => row.id === "411")?.clearanceDbu, dbu(0.17));
+    assert.equal(withExtras.padObstacles.find(row => row.id === "410")?.baseClearanceDbu, dbu(0.31));
+    assert.equal(withExtras.viaObstacles.find(row => row.id === "421")?.baseClearanceDbu, dbu(0.23));
+
     assert.equal(withExtras.viaObstacles.find(row => row.id === "420")?.clearanceDbu, dbu(0.50));
     assert.equal(withExtras.viaObstacles.find(row => row.id === "421")?.clearanceDbu, dbu(0.23));
     db.prepare('UPDATE "global" SET value=? WHERE id=30').run(JSON.stringify({

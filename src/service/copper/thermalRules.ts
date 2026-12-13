@@ -4,7 +4,7 @@ import { readCopperRuleRoot } from "./allegroGapRules";
 
 export type ThermalKind = "through" | "smd" | "via";
 export type ThermalPattern = "full" | "none" | "ortho" | "diag" | "eight";
-export type ThermalRule = { pattern: ThermalPattern; min: number; max: number; width: number; oversize: number; gap?: number };
+export type ThermalRule = { pattern: ThermalPattern; min: number; max: number; width: number; oversize: number; gap?: number; fixedWidth?: boolean };
 
 const patterns: Record<string, ThermalPattern> = {
   full: "full", "full contact": "full", full_contact: "full", none: "none",
@@ -105,7 +105,7 @@ export function readThermalRules(values: Record<string, any>, connection: string
     const max = item.max ?? count;
     if (![min, max].every(n => Number.isInteger(n) && n >= 0 && n <= 8))
       throw boardError(409, "热焊盘连接数必须为 0 至 8");
-    return { pattern, min, max: Math.max(min, max), width, oversize, gap };
+    return { pattern, min, max: Math.max(min, max), width, oversize, gap, fixedWidth: !(legacy && config.width_mode === "oversize") };
   };
   return { through: row("through"), smd: row("smd"), via: row("via") };
 }

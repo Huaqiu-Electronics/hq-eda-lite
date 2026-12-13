@@ -818,6 +818,7 @@ async function main() {
     } catch {
       /* ignore */
     }
+    renderDrcMarks()
   }
 
   function pickCtx() {
@@ -1023,6 +1024,7 @@ async function main() {
         })
       })
     } else schedulePaint()
+    if (mode !== '2d') renderDrcMarks()
   }
 
   const bandSvg = document.getElementById('pcb-select-band')
@@ -1212,6 +1214,313 @@ async function main() {
       console.warn('[boot] Constraints', e)
       setStatus('Constraints: ' + (e?.message || e))
     }
+  }
+
+  // ───────────── DRC（检查 → DRC / 查看）─────────────
+  // 对应 PCB_V5 check.drc / check.view：服务端执行「异网络导体间距」，结果弹表格 + 画布 DRC 标记。
+  const drc = { rows: [], meta: null, sel: -1, running: false, dlg: null, svg: null, busy: null, error: '' }
+  const SVG_NS = 'http://www.w3.org/2000/svg'
+  const escHtml = (s) =>
+    String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+
+  function drcSessionId() {
+    if (cfg.session) return String(cfg.session)
+    try {
+      return new URL(String(sceneUrl || ''), location.origin).searchParams.get('session') || ''
+    } catch {
+      return ''
+    }
+  }
+
+  function ensureDrcSvg() {
+    if (drc.svg) return drc.svg
+    const host = canvas.parentElement
+    if (!host) return null
+    const svg = document.createElementNS(SVG_NS, 'svg')
+    svg.id = 'pcb-drc-marks'
+    svg.setAttribute('aria-hidden', 'true')
+    svg.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3;overflow:hidden;display:none'
+    host.appendChild(svg)
+    drc.svg = svg
+    return svg
+  }
+
+  /** 世界坐标(mm) → 画布屏幕像素（与 screenToWorld 互逆，含镜像翻转）。 */
+  function worldToScreen(x, y) {
+    const b = scene?.bounds
+    if (!b) return null
+    let sx = view.ox + (x - b.min_x) * view.scale
+    if (viewMirror) sx = canvas.clientWidth - sx
+    const sy = view.oy + (b.max_y - y) * view.scale
+    return { x: sx, y: sy }
+  }
+
+  /** 在画布上重绘全部 DRC 标记（每次 paint 后调用）。 */
+  function renderDrcMarks() {
+    const svg = ensureDrcSvg()
+    if (!svg) return
+    if (mode !== '2d' || !drc.rows.length || !viewVisible('drc') || !scene) {
+      svg.style.display = 'none'
+      return
+    }
+    const w = canvas.clientWidth
+    const h = canvas.clientHeight
+    const color = viewColors.drc || '#e74c3c'
+    let out = ''
+    drc.rows.forEach((row, i) => {
+      if (layerOn[row.layerId] === false) return
+      const a = worldToScreen(row.ax, row.ay)
+      const b = worldToScreen(row.bx, row.by)
+      if (!a || !b) return
+      const mx = (a.x + b.x) / 2
+      const my = (a.y + b.y) / 2
+      if (mx < -30 || my < -30 || mx > w + 30 || my > h + 30) return
+      const sel = i === drc.sel
+      const sw = sel ? 2.4 : 1.4
+      const col = sel ? '#ffd400' : color
+      const r = sel ? 13 : 9
+      // 两最近点连线（缩放到可见时），圆圈标出违例位置，十字便于瞄准。
+      if (Math.hypot(a.x - b.x, a.y - b.y) > 2) {
+        out += `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="${col}" stroke-width="${sw}"/>`
+      }
+      out += `<circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="${r}" fill="${sel ? 'rgba(255,212,0,0.18)' : 'rgba(231,76,60,0.12)'}" stroke="${col}" stroke-width="${sw}"/>`
+      out += `<path d="M${(mx - r - 3).toFixed(1)} ${my.toFixed(1)}H${(mx + r + 3).toFixed(1)}M${mx.toFixed(1)} ${(my - r - 3).toFixed(1)}V${(my + r + 3).toFixed(1)}" stroke="${col}" stroke-width="1"/>`
+    })
+    svg.innerHTML = out
+    svg.style.display = 'block'
+  }
+
+  function closeDrcDialog() {
+    if (drc.dlg) {
+      drc.dlg.remove()
+      drc.dlg = null
+    }
+  }
+
+  function selectDrcRow(i, focus) {
+    drc.sel = i
+    const row = drc.rows[i]
+    if (drc.dlg) {
+      drc.dlg.querySelectorAll('tbody tr').forEach((tr) => {
+        tr.classList.toggle('sel', Number(tr.dataset.i) === i)
+      })
+      const cur = drc.dlg.querySelector('tbody tr.sel')
+      if (cur && focus) cur.scrollIntoView({ block: 'nearest' })
+    }
+    if (row && focus) {
+      focusWorld((row.ax + row.bx) / 2, (row.ay + row.by) / 2, 4)
+    } else {
+      schedulePaint()
+    }
+  }
+
+  function clearDrcMarks() {
+    drc.rows = []
+    drc.meta = null
+    drc.error = ''
+    drc.sel = -1
+    closeDrcDialog()
+    schedulePaint()
+    setStatus(lang === 'en' ? 'DRC marks cleared' : '已清除 DRC 标记')
+  }
+
+  /** 弹出 DRC 结果表格（不遮挡画布，可点行定位）。 */
+  function openDrcDialog() {
+    closeDrcDialog()
+    const en = lang === 'en'
+    const mask = document.createElement('div')
+    mask.className = 'drc-mask'
+    // 不压暗/不拦截画布，便于边看表边看板上标记。
+    mask.style.cssText = 'background:transparent;pointer-events:none;align-items:flex-end;padding-bottom:28px;'
+    const dlg = document.createElement('div')
+    dlg.className = 'drc-dlg drc-view-dlg'
+    dlg.style.cssText = 'pointer-events:auto;height:min(340px,60vh);'
+    const cols = en
+      ? ['#', 'Type', 'Object', 'Net A', 'Net B', 'RefDes A', 'RefDes B', 'Layer', 'Actual', 'Rule', 'Level', 'Coordinate', 'Status']
+      : ['序号', '类型', '对象', '网络A', '网络B', '位号A', '位号B', '层', '实际值(mm)', '规则值(mm)', '等级', '坐标(mm)', '状态']
+    const widths = [44, 130, 190, 70, 70, 60, 60, 80, 80, 80, 60, 210, 80]
+    const total = drc.rows.length
+    const type = drc.meta?.type || 'Different net clearance'
+    const head = document.createElement('div')
+    head.className = 'drc-head'
+    head.innerHTML = `<span class="drc-title">${escHtml((en ? 'DRC Report' : 'DRC 检查结果') + ' — ' + type + (drc.error ? '' : ' (' + total + ')'))}</span>`
+    const x = document.createElement('button')
+    x.type = 'button'
+    x.className = 'drc-x'
+    x.textContent = '×'
+    x.addEventListener('click', closeDrcDialog)
+    head.appendChild(x)
+    const body = document.createElement('div')
+    body.className = 'drc-body'
+    const wrap = document.createElement('div')
+    wrap.className = 'drc-table-wrap'
+    let html =
+      '<table class="drc-table"><colgroup>' +
+      widths.map((wd) => `<col style="width:${wd}px">`).join('') +
+      '</colgroup><thead><tr>' +
+      cols.map((c) => `<th>${escHtml(c)}</th>`).join('') +
+      '</tr></thead><tbody>'
+    drc.rows.forEach((r, i) => {
+      const cells = [
+        i + 1, r.type, r.object, r.netA, r.netB, r.refDesA, r.refDesB, r.layer, r.actualValue, r.ruleValue, r.level, r.coordinate, r.status,
+      ]
+      html +=
+        `<tr data-i="${i}"${i === drc.sel ? ' class="sel"' : ''}>` +
+        cells.map((c) => `<td title="${escHtml(c)}">${escHtml(c)}</td>`).join('') +
+        '</tr>'
+    })
+    html += '</tbody></table>'
+    wrap.innerHTML = html
+    if (drc.error) {
+      wrap.innerHTML = ''
+      const err = document.createElement('p')
+      err.className = 'drc-empty'
+      err.style.cssText = 'position:static;padding:16px;color:#e74c3c;white-space:pre-wrap;word-break:break-all'
+      err.textContent = (en ? 'DRC failed: ' : 'DRC 检查失败：') + drc.error
+      wrap.appendChild(err)
+    } else if (!total) {
+      const empty = document.createElement('p')
+      empty.className = 'drc-empty'
+      empty.style.cssText = 'position:static;padding:16px'
+      empty.textContent = en ? 'Check finished: no violations found.' : '检查完成：未发现异网络导体间距违例。'
+      wrap.appendChild(empty)
+    }
+    wrap.addEventListener('click', (e) => {
+      const tr = e.target?.closest?.('tbody tr')
+      if (tr) selectDrcRow(Number(tr.dataset.i), true)
+    })
+    body.appendChild(wrap)
+    const foot = document.createElement('div')
+    foot.className = 'drc-foot'
+    const meta = drc.meta
+    const info = document.createElement('span')
+    info.style.cssText = 'margin-right:auto;font-size:11px;opacity:.7;align-self:center'
+    info.textContent = meta
+      ? (en ? 'Conductors ' : '导体 ') + meta.conductors + (en ? ' · pairs ' : ' · 检查对 ') + meta.pairs +
+        (en ? ' · ' : ' · 耗时 ') + meta.elapsedMs + ' ms' + (meta.truncated ? (en ? ' · truncated' : ' · 结果已截断') : '')
+      : ''
+    foot.appendChild(info)
+    const mk = (label, fn) => {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.className = 'chip'
+      b.textContent = label
+      b.addEventListener('click', fn)
+      foot.appendChild(b)
+    }
+    mk(en ? 'Re-run' : '重新检查', () => void runDrc())
+    mk(en ? 'Clear marks' : '清除标记', clearDrcMarks)
+    mk(en ? 'Close' : '关闭', closeDrcDialog)
+    dlg.append(head, body, foot)
+    mask.appendChild(dlg)
+    ;(root || document.body).appendChild(mask)
+    drc.dlg = mask
+  }
+
+  /** 检查进行中的遮罩：检查完成前一直显示，结束后关闭并弹出结果。 */
+  function showDrcBusy() {
+    hideDrcBusy()
+    const en = lang === 'en'
+    const mask = document.createElement('div')
+    mask.className = 'drc-mask'
+    mask.style.cssText = 'background:rgba(0,0,0,.35);pointer-events:auto;align-items:center;justify-content:center;z-index:9999'
+    const box = document.createElement('div')
+    box.style.cssText =
+      'padding:18px 28px;border-radius:8px;background:#1f2430;color:#fff;font-size:14px;box-shadow:0 6px 24px rgba(0,0,0,.45);display:flex;align-items:center;gap:12px'
+    const spin = document.createElement('span')
+    spin.style.cssText =
+      'width:16px;height:16px;border:2px solid rgba(255,255,255,.3);border-top-color:#fff;border-radius:50%;display:inline-block;animation:drcspin .8s linear infinite'
+    const msg = document.createElement('span')
+    msg.textContent = en ? 'DRC running, please wait…' : 'DRC 检查中，请稍候…'
+    if (!document.getElementById('drc-spin-style')) {
+      const st = document.createElement('style')
+      st.id = 'drc-spin-style'
+      st.textContent = '@keyframes drcspin{to{transform:rotate(360deg)}}'
+      document.head.appendChild(st)
+    }
+    box.append(spin, msg)
+    mask.appendChild(box)
+    ;(root || document.body).appendChild(mask)
+    drc.busy = mask
+  }
+
+  function hideDrcBusy() {
+    if (drc.busy) {
+      drc.busy.remove()
+      drc.busy = null
+    }
+  }
+
+  /** 检查 → DRC：请求服务端检查，检查完毕后无论有无违例、成功与否都弹出结果窗口。 */
+  async function runDrc() {
+    if (drc.running) return
+    const en = lang === 'en'
+    const session = drcSessionId()
+    if (!session) {
+      drc.rows = []
+      drc.meta = null
+      drc.sel = -1
+      drc.error = en ? 'No project session; open a .hqpcbx board first.' : '无工程会话，请先打开 .hqpcbx 工程。'
+      openDrcDialog()
+      setStatus(en ? 'DRC needs a session-backed .hqpcbx board' : '无工程会话，无法执行 DRC')
+      return
+    }
+    drc.running = true
+    setStatus(en ? 'DRC running…' : 'DRC 检查中…')
+    showDrcBusy()
+    // 先让等待遮罩绘制出来，再发起请求。
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)))
+    try {
+      const res = await fetch('/api/pcb/drc/run?session=' + encodeURIComponent(session), { method: 'POST' })
+      let j = null
+      let raw = ''
+      try {
+        raw = await res.text()
+        j = JSON.parse(raw)
+      } catch {
+        /* ignore */
+      }
+      if (!res.ok || !j || j.ok === false) {
+        throw new Error((j && (j.error || j.message)) || 'HTTP ' + res.status + (raw && !j ? ' ' + raw.slice(0, 200) : ''))
+      }
+      drc.error = ''
+      drc.rows = Array.isArray(j.rows) ? j.rows : []
+      drc.meta = j
+      drc.sel = -1
+      viewOn.drc = true
+      hideDrcBusy()
+      openDrcDialog()
+      schedulePaint()
+      setStatus(
+        en
+          ? `DRC done: ${drc.rows.length} different-net clearance violation(s)`
+          : `DRC 完成：${drc.rows.length} 个异网络导体间距违例`
+      )
+    } catch (e) {
+      console.warn('[boot] DRC', e)
+      hideDrcBusy()
+      drc.rows = []
+      drc.meta = null
+      drc.sel = -1
+      drc.error = String(e?.message || e)
+      openDrcDialog()
+      schedulePaint()
+      setStatus('DRC: ' + drc.error)
+    } finally {
+      hideDrcBusy()
+      drc.running = false
+    }
+  }
+
+  /** 检查 → 查看：重新打开上一次 DRC 结果。 */
+  function viewDrc() {
+    if (!drc.meta && !drc.error) {
+      setStatus(lang === 'en' ? 'No DRC result yet — run Check → DRC first' : '尚无 DRC 结果，请先执行 检查 → DRC')
+      return
+    }
+    viewOn.drc = true
+    openDrcDialog()
+    schedulePaint()
   }
 
   // Pointer wiring：左键框选/点选；中键拖动画布；空格/Alt+左键平移；右键菜单
@@ -1672,6 +1981,15 @@ async function main() {
     if (action === 'export-gerber') return void exportGerberZip()
     if (action === 'setup-layer-stack') return void openLayerStack()
     if (action === 'setup-constraints') return void openConstraints()
+    if (action === 'drc-run') return void runDrc()
+    if (action === 'drc-view') return viewDrc()
+    if (action === 'drc-settings') {
+      return setStatus(
+        lang === 'en'
+          ? 'DRC settings: only "Different net clearance" is implemented (always on)'
+          : 'DRC 设置：目前仅实现「异网络导体间距」检查（始终启用）'
+      )
+    }
     if (action === 'view-3d') return setMode(mode === '3d' ? '2d' : '3d')
     if (action === 'flip-view') {
       viewMirror = !viewMirror
