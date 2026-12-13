@@ -353,6 +353,21 @@ export function commitAsciiPad(
     pad.compIndex = Number.isFinite(idx) && idx >= 0 ? idx : -1;
   }
   pad.netName = asciiNetName(netNames, props.get("NET") ?? "");
+  // 无网络通孔且 mid≪top：金标内层无缩小 mid（AD024；ASCII 常无 REMOVEDPADS）。
+  {
+    const topSz = Math.max(pad.sizeTopXMm, pad.sizeTopYMm);
+    const midSz = Math.max(pad.sizeMidXMm, pad.sizeMidYMm);
+    if (
+      pad.thruHole &&
+      !pad.netName.trim() &&
+      midSz > 1e-9 &&
+      midSz < topSz - 0.05 &&
+      !(pad.unusedMidRemoved?.some(Boolean) ?? false)
+    ) {
+      pad.removeUnusedPadShapes = true;
+      pad.unusedMidRemoved = Array.from({ length: 32 }, () => true);
+    }
+  }
 
   // 孔/铜相对焊盘偏移：PADXOFFSET0/PADYOFFSET0（层 0=Top；AD001 SW3 ±5.9055mil）。
   // 二进制来自 APAD6；ASCII 无 APAD 时靠这两键。

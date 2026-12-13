@@ -82,8 +82,11 @@ function stackKey(
         ? "rrect"
         : "rect";
   const side = pad.altiumLayer === 32 ? "b" : "t";
-  // _ru0 = 导出勿按「未用内层」丢 mid flash（无 APAD6，或已按 APAD6 逐层标志在写入时剔除，后缀 _um）；
-  // _ru1 = 启用 Remove Unused 但无逐层标志，导出按走线启发。
+  // _ru0 = 导出勿按走线启发丢 mid（无 APAD6，或已有 _um 逐层标志）。
+  // _ru1 = 启用 Remove Unused 但无 APAD6/um，导出按走线启发。
+  // _um = 内层「已移除」位：仍写入 mid 几何供铺铜开窗；toGerbv 按位跳过暗闪
+  //（AD024 安装孔：删 mid 几何会丢开窗 → In* file2_only≈5.1mm）。
+  // APAD6 位全 0 仍走 _ru0（AD024：_ru1 会误删内层盘抬 XOR）。
   const um = pad.unusedMidRemoved
     ? `_um${pad.unusedMidRemoved.map((v) => (v ? 1 : 0)).join("")}`
     : "";
@@ -224,9 +227,9 @@ function ensureStack(
       const midSz = copperSizeForScope(pad, "mid");
       const botSz = copperSizeForScope(pad, "bot");
       if (topSz) appendPadGeom(ctx, stackNode, pad, topCu, "Begin", 0, topSz, pad.shapeTop);
+      // mid 几何始终写入：铺铜把 pad 当障碍开窗；unusedMidRemoved 只影响导出暗闪（_um）。
       if (midSz) {
         for (let i = 1; i < copper - 1; i++) {
-          if (pad.unusedMidRemoved?.[i]) continue;
           appendPadGeom(ctx, stackNode, pad, topCu + i, `Inner_${i}`, 0, midSz, pad.shapeMid);
         }
       }
@@ -483,7 +486,9 @@ export function writePads(ctx: WriteCtx, src: AltiumBoard): void {
       ctx.board.addNode(pinDefId, symNode);
 
       const net = resolveNetName(ctx.nets, pad.netName);
-      const onBottom = pad.altiumLayer === 32 || (host?.onBottom ?? false);
+      // 铜层只看 pad.altiumLayer（1=Top / 32=Bottom）。勿用 host.onBottom：
+      // 骑跨/straddle（如 AD024 PCIe）器件在 Bottom，但仍有 Top 金手指。
+      const onBottom = pad.altiumLayer === 32;
       let from: number = topCu;
       let to: number = topCu;
       if (pad.thruHole) {

@@ -133,6 +133,9 @@ export function pinGeometry(project: Project) {
         geomCopper.every((l) => pinSpan.has(l));
       const stack = padstacks.get(def?.padstack_def_id || "");
       const isKicad = /^kicad_[\da-f]+$/i.test(stack?.definition_key || stack?.padstack_name || "");
+      const isAltium = /^ad_/i.test(
+        String(stack?.definition_key || stack?.padstack_name || ""),
+      );
       // KiCad board pad layers are already absolute. Stencil-only and mask-only
       // pads have no copper geometry from which to detect an already-flipped pad.
       const absoluteNonCopper = !geomCopper.length && isKicad;
@@ -140,6 +143,9 @@ export function pinGeometry(project: Project) {
       // 不得再镜像，否则会把 End 翻到 TOP、Begin 翻到 BOTTOM。
       const thruAbsolute =
         geomCopper.includes(topCopper) && geomCopper.includes(botCopper);
+      // Altium SMD padstack 已按 altiumLayer 写成绝对 Top/Bottom（含骑跨金手指）；
+      // 底面器件 is_mirrored 不得再把 Top 盘翻到底（AD024 PCIe straddle）。
+      const altiumAbsoluteSmd = isAltium && geomCopper.length > 0;
       // KiCad serializes each pad geometry with absolute board layers even when
       // its footprint is on B.Cu. Mirroring those layers again collapses paired
       // front/back pads onto the bottom side.
@@ -147,6 +153,7 @@ export function pinGeometry(project: Project) {
         sign < 0 &&
         !isKicad &&
         !alreadyBottomSmd &&
+        !altiumAbsoluteSmd &&
         !absoluteNonCopper &&
         !thruAbsolute;
       // KiCad pad.at → pin.abs（孔位）；铜/阻焊 flash = abs + CW_Rotate(drill.offset)

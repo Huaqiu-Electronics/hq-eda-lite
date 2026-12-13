@@ -439,17 +439,62 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
     [5, -3], // Pastemask_Top
     [6, -4], // Pastemask_Bottom
   ];
+  /** 0x130c / mils/1000 stacks often use table base 0x70 + copperStart 11. */
+  function detectPadTable(at: number, count: number): { base: number; copperStart: number } {
+    let best = { base: 0x74, copperStart: 12, score: -1 };
+    for (const base of [0x74, 0x70]) {
+      for (const copperStart of [12, 11, 10]) {
+        let score = 0;
+        const layers = Math.min(count, 4);
+        for (let layerIndex = 0; layerIndex < layers; layerIndex++) {
+          const regAt = at + base + (copperStart + layerIndex * 3) * 28;
+          const clrAt = regAt + 28;
+          const regType = index.word(regAt) & 255;
+          const regX = Math.abs(index.word(regAt + 4) | 0);
+          const regY = Math.abs(index.word(regAt + 8) | 0);
+          const validReg =
+            (regType === 2 ||
+              regType === 3 ||
+              regType === 5 ||
+              regType === 6 ||
+              regType === 11 ||
+              regType === 12 ||
+              regType === 22) &&
+            (regType === 22 || (regX > 0 && regY > 0));
+          if (!validReg) continue;
+          score += 10;
+          const clrType = index.word(clrAt) & 255;
+          const clrX = Math.abs(index.word(clrAt + 4) | 0);
+          const clrY = Math.abs(index.word(clrAt + 8) | 0);
+          const clrMax = Math.max(clrX, clrY);
+          const regMax = Math.max(regX, regY);
+          if (clrType === 0 || clrType === 23) score += 1;
+          else if (clrMax > regMax) score += 6;
+          else if (clrMax === regMax) score += 2;
+          else if (clrMax > 0 && clrMax < regMax) score -= 5;
+        }
+        if (score > best.score) best = { base, copperStart, score };
+      }
+    }
+    return { base: best.base, copperStart: best.copperStart };
+  }
+
   const figKeys = new Set<number>();
   for (const at of offsets) {
     const count = index.word(at + 48) >>> 16;
     if (count < 1 || count > 256) continue;
+    const { base, copperStart } = detectPadTable(at, count);
     for (let layer = 0; layer < count; layer++) {
-      const base = at + 0x74 + (12 + layer * 3) * 28;
-      if (index.word(base) === 22 && index.word(base + 20)) figKeys.add(index.word(base + 20));
+      const slotAt = at + base + (copperStart + layer * 3) * 28;
+      if (index.word(slotAt) === 22 && index.word(slotAt + 20)) {
+        figKeys.add(index.word(slotAt + 20));
+      }
     }
     for (const [slotIndex] of kTechSlotToRole) {
-      const base = at + 0x74 + slotIndex * 28;
-      if (index.word(base) === 22 && index.word(base + 20)) figKeys.add(index.word(base + 20));
+      const slotAt = at + base + slotIndex * 28;
+      if (index.word(slotAt) === 22 && index.word(slotAt + 20)) {
+        figKeys.add(index.word(slotAt + 20));
+      }
     }
   }
   const figures = readFigures(index.data, figKeys, units);
@@ -543,7 +588,8 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
 
   function readAt(at: number): AllegroPadGeom {
     const count = index.word(at + 48) >>> 16;
-    const end = at + 0x74 + (10 + count * 3) * 28 - 4;
+    const { base, copperStart } = detectPadTable(at, count);
+    const end = at + base + (Math.max(10, copperStart) + count * 3) * 28 - 4;
     if (at < 0 || count < 1 || count > 256 || end > index.data.length) {
       return emptyGeom();
     }
@@ -557,8 +603,8 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
         figType: 0,
         outline: [],
       };
-      const baseOff = 12 + layerIndex * 3;
-      slot(at + 0x74 + baseOff * 28, layer);
+      const baseOff = copperStart + layerIndex * 3;
+      slot(at + base + baseOff * 28, layer);
       if (layer.figType === 0) continue;
       // Slot+1 = plane clearance flash (matches gold Negative D03; UI may label
       // Thermal). Prefer valid circle/obround ≥ Regular; ignore null type-23 gaps.
@@ -569,7 +615,7 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
         figType: 0,
         outline: [],
       };
-      slot(at + 0x74 + (baseOff + 1) * 28, clearProbe);
+      slot(at + base + (baseOff + 1) * 28, clearProbe);
       if (
         clearProbe.figType !== 0 &&
         clearProbe.sizeXMm > 0.05 &&
@@ -591,7 +637,7 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
       result.layers.push(layer);
     }
     for (const [slotIndex, role] of kTechSlotToRole) {
-      const tech = tryTechSlot(at + 0x74 + slotIndex * 28, role);
+      const tech = tryTechSlot(at + base + slotIndex * 28, role);
       if (tech) result.layers.push(tech);
     }
     // Pre-16.6 / misaligned stacks may yield no readable copper — empty geom,

@@ -39,11 +39,18 @@ function readPadName(payload: Buffer): string {
 }
 
 /**
- * Pads6 subs[5] may carry HOLETYPE=2 + HOLEWIDTH (slot length, AU).
- * Pattern seen on AD001 P6: `… 00 02 <i32 AU slotLen>`.
+ * Pads6 槽长（mm）。
+ * APAD6（≥596B）：holeshape@262 + slot@263（与 hole_offset 布局一致）；仅 holeshape==2 为槽。
+ * 短块：兼容 `00 02 <i32 AU>` 扫描（AD001 P6）。勿对 APAD6 全文扫描——易误读（AD024 安装孔→假 _s42）。
  */
 function readPadSlotLenMm(sub5: Buffer, drillMm: number): number {
   if (sub5.length < 5 || drillMm <= 1e-9) return 0;
+  if (sub5.length >= 596) {
+    const holeShape = sub5[262] ?? 0;
+    if (holeShape !== 2) return 0;
+    const slot = auToMm(rdI32(sub5, 263));
+    return slot > drillMm + 0.05 && slot < 50 ? slot : 0;
+  }
   for (let i = 1; i + 4 < sub5.length; i++) {
     if (sub5[i] !== 2 || sub5[i - 1] !== 0) continue;
     const slot = auToMm(rdI32(sub5, i + 1));
@@ -347,6 +354,21 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
     if (s5.length >= 596 && s5[532] === 9) pad.cornerPct = s5[564];
     if (pad.removeUnusedPadShapes && s5.length >= 628) {
       pad.unusedMidRemoved = Array.from(s5.subarray(596, 628), (v) => v !== 0);
+    }
+    // 无网络通孔且 mid≪top：金标内层无缩小 mid 盘（AD024 安装孔）；勿动 mid≈top（AD001 等）。
+    {
+      const topSz = Math.max(pad.sizeTopXMm, pad.sizeTopYMm);
+      const midSz = Math.max(pad.sizeMidXMm, pad.sizeMidYMm);
+      if (
+        pad.removeUnusedPadShapes &&
+        pad.thruHole &&
+        !pad.netName.trim() &&
+        midSz > 1e-9 &&
+        midSz < topSz - 0.05 &&
+        !(pad.unusedMidRemoved?.some(Boolean) ?? false)
+      ) {
+        pad.unusedMidRemoved = Array.from({ length: 32 }, () => true);
+      }
     }
 
     const hasTop = topX > 1e-9 || topY > 1e-9;
