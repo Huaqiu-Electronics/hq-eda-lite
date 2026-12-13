@@ -18,6 +18,8 @@ function auToMmAu(au: number): number {
  * 劣弧对应的数学 CW（与 export/geomSample.clockwiseForMinorArc 同式）。
  * ShapeBased 顶点 a1/a2（度）对 AD008 铜区缺口与端点轴承一致且为短弧；
  * 若一律写 clockwise=true，优弧会把邻近大孔 clearance 盘填成实心铜（AD008 F.Cu ~18）。
+ * 恰半圆（|δ|=π）劣/优等长：默认 CW，对齐 ASCII primScan 与金标 G02
+ * （AD005 MP 键孔；若落 CCW 则 G03 错半圆 → Cu/Mask ~87）。
  */
 function clockwiseForMinorArc(
   x1: number,
@@ -31,6 +33,8 @@ function clockwiseForMinorArc(
   const a1 = Math.atan2(y2 - cy, x2 - cx);
   let deltaCc = a1 - a0;
   while (deltaCc <= 0) deltaCc += Math.PI * 2;
+  // deltaCc ∈ (0, 2π]；恰半圆信 CW（与 primScan cross≈0 → cw 一致）
+  if (Math.abs(deltaCc - Math.PI) <= 1e-9) return true;
   return deltaCc > Math.PI + 1e-12;
 }
 
