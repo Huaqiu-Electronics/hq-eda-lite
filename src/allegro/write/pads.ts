@@ -278,15 +278,26 @@ function ensureStack(ctx: WriteCtx, cache: Map<string, string>, pad: AllegroPad)
       }
     }
   };
+  let stackAntiX = 0;
+  let stackAntiY = 0;
+  for (const layer of pad.layerGeometries) {
+    if (layer.layerIndex < 0) continue;
+    stackAntiX = Math.max(stackAntiX, layer.clearSizeXMm ?? 0);
+    stackAntiY = Math.max(stackAntiY, layer.clearSizeYMm ?? 0);
+  }
   const writeClearGeom = (
     layerId: number,
     scope: string,
     source: AllegroPadLayer,
   ) => {
-    const cx = source.clearSizeXMm ?? 0;
-    const cy = source.clearSizeYMm ?? 0;
+    let cx = source.clearSizeXMm ?? 0;
+    let cy = source.clearSizeYMm ?? 0;
+    if (!(cx > 0.05) || !(cy > 0.05)) {
+      cx = stackAntiX;
+      cy = stackAntiY;
+    }
     if (!(cx > 0.05) || !(cy > 0.05)) return;
-    if (Math.max(cx, cy) <= Math.max(source.sizeXMm, source.sizeYMm) + 1e-4) return;
+    if (Math.max(cx, cy) < Math.max(source.sizeXMm, source.sizeYMm) - 1e-4) return;
     const clearLayer: AllegroPadLayer = {
       ...source,
       sizeXMm: cx,

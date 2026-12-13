@@ -42,10 +42,15 @@ export function writeStack(ctx: WriteCtx): void {
       thickness: String(thick),
     });
   };
+  const pourLayers = new Set(
+    (ctx.src.pours || []).map((p) => p.layerIndex).filter((i) => i >= 0),
+  );
   for (let i = 0; i < copper; i++) {
     if (i > 0) addRow(`Dielectric ${i}`, "dielectric", kDielThickMm);
     const name = names[i] || `Signal ${i + 1}`;
-    addRow(name, copperLayerType(name), kCuThickMm);
+    // Inner Dynamic Shape hosts are often aliased L3/signal but plotted Negative.
+    const innerPour = i > 0 && i < copper - 1 && pourLayers.has(i);
+    addRow(name, innerPour ? "plane" : copperLayerType(name), kCuThickMm);
   }
   ctx.stats.notes.push(`叠构：写入 ${ordinal} 层 stackup。`);
 }

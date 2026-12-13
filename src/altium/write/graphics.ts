@@ -61,6 +61,9 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
   const copper = ctx.copper;
   const stackCu = src.stack.copper;
   for (const line of src.lines) {
+    // ASCII 铺铜轮廓笔：KEEPOUT=TRUE 仍带 MID 层号；落到 graphic_path 铜层
+    // 会被 toGerbv 描成 1.27mm 线（AD024 lite_ascii In* ~176）。与弧 keepout 一致跳过。
+    if (line.keepout && isAltiumCopperLayer(line.altiumLayer)) continue;
     const layerId = mapAltiumLayerId(line.altiumLayer, copper, stackCu);
     if (layerId == null) continue;
     writeLine(ctx, line.x1Mm, line.y1Mm, line.x2Mm, line.y2Mm, line.widthMm, layerId);

@@ -143,9 +143,20 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
   const viaRule = pickViaSolderMaskRule(src.rules);
   const maskExp = viaRule ? viaRule.gapMm : solderExpandMm(src.rules);
   const fromHole = !!viaRule?.solderFromHole;
+  // Pads6+Vias6 偶发同坐标同孔径双写（AD024 安装孔）：via 全层 top 径会盖掉
+  // 铺铜开窗+mid 盘，In* XOR≈5.1mm；金标仅 ComponentPad mid。
+  const thruPadKeys = new Set<string>();
+  for (const pad of src.pads) {
+    if (!pad.thruHole || !(pad.drillMm > 0.05)) continue;
+    thruPadKeys.add(
+      `${pad.xMm.toFixed(4)},${pad.yMm.toFixed(4)},${pad.drillMm.toFixed(4)}`,
+    );
+  }
   for (const via of src.vias) {
     const sizeMm = Math.max(via.sizeMm, via.drillMm);
     const drillMm = Math.max(via.drillMm, 0.05);
+    const padDupKey = `${via.xMm.toFixed(4)},${via.yMm.toFixed(4)},${via.drillMm.toFixed(4)}`;
+    if (thruPadKeys.has(padDupKey)) continue;
     // SOLDERMASKFROMHOLE（AD052）：基径=孔径；否则=外径。负外扩→开窗≤0 不写（AD011）。
     const maskBase = fromHole ? drillMm : sizeMm;
     const maskDia = Math.max(0, maskBase + 2 * maskExp);

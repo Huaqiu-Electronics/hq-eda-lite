@@ -605,10 +605,17 @@ function commitRecord(
     return;
   }
   if (t === "component") {
+    // 另存 ASCII 常无 SOURCEDESIGNATOR/DESIGNATOR/NAME（AD024/009/028）；
+    // writeComponents 跳过空 refdes → 无 component_pin → Mask/Paste/Cu 千级 file1_only。
+    // 与二进制 scan 一致：NAME 回退后再 U{n}，保证器件与焊盘索引可写出。
     let refdes = (props.get("SOURCEDESIGNATOR") ?? "").trim();
     if (refdes === "*") refdes = "";
     if (!refdes) refdes = (props.get("DESIGNATOR") ?? "").trim();
     if (refdes === "*") refdes = "";
+    if (!refdes) refdes = (props.get("NAME") ?? "").trim();
+    if (refdes === "*") refdes = "";
+    const idx = asciiSaveIndex(props, ctx.compsByIndex.length);
+    if (!refdes) refdes = `U${idx + 1}`;
     const comp: AltiumComp = {
       refdes,
       pattern: (props.get("PATTERN") ?? "").trim(),
@@ -622,7 +629,6 @@ function commitRecord(
       nameOn: asciiBool(props.get("NAMEON") ?? ""),
       commentOn: asciiBool(props.get("COMMENTON") ?? ""),
     };
-    const idx = asciiSaveIndex(props, ctx.compsByIndex.length);
     while (ctx.compsByIndex.length <= idx) {
       ctx.compsByIndex.push({
         refdes: "",

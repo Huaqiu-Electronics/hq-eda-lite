@@ -302,21 +302,24 @@ function clipSegs(segs: AllegroSeg[], outline: AllegroPt[]): AllegroSeg[] {
     minY = Math.min(minY, pt.yMm);
     maxY = Math.max(maxY, pt.yMm);
   }
-  const x0 = minX - 2;
-  const x1 = maxX + 2;
-  const y0 = minY - 2;
-  const y1 = maxY + 2;
-  return segs.filter(
-    (seg) =>
-      seg.x1Mm >= x0 &&
-      seg.x1Mm <= x1 &&
-      seg.y1Mm >= y0 &&
-      seg.y1Mm <= y1 &&
-      seg.x2Mm >= x0 &&
-      seg.x2Mm <= x1 &&
-      seg.y2Mm >= y0 &&
-      seg.y2Mm <= y1,
-  );
+  // V5 does not drop ETCH by outline AABB; a tight both-ends test cut board 28
+  // BOTTOM ~1085→458 draws. Keep if either end is inside, or the segment box
+  // overlaps the outline box (edge-crossing tracks).
+  const pad = 5;
+  const x0 = minX - pad;
+  const x1 = maxX + pad;
+  const y0 = minY - pad;
+  const y1 = maxY + pad;
+  const endIn = (x: number, y: number) =>
+    x >= x0 && x <= x1 && y >= y0 && y <= y1;
+  return segs.filter((seg) => {
+    if (endIn(seg.x1Mm, seg.y1Mm) || endIn(seg.x2Mm, seg.y2Mm)) return true;
+    const sx0 = Math.min(seg.x1Mm, seg.x2Mm);
+    const sx1 = Math.max(seg.x1Mm, seg.x2Mm);
+    const sy0 = Math.min(seg.y1Mm, seg.y2Mm);
+    const sy1 = Math.max(seg.y1Mm, seg.y2Mm);
+    return sx1 >= x0 && sx0 <= x1 && sy1 >= y0 && sy0 <= y1;
+  });
 }
 
 function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {

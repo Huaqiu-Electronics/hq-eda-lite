@@ -303,8 +303,19 @@ function appendTrackArcs17(
 }
 
 export function bindPourNets17(board: AllegroBoard): void {
+  // Via net census: orphan pour nets (0 vias on board) are usually wrong shapeNet
+  // hits (40 L5 net 714 vs real GND 284) — force majority rebind.
+  const viaNetCount = new Map<string, number>();
+  for (const via of board.vias) {
+    const n = via.netName.trim();
+    if (!n) continue;
+    viaNetCount.set(n, (viaNetCount.get(n) ?? 0) + 1);
+  }
   for (const pour of board.pours) {
-    if (pour.netName.trim() || pour.pts.length < 3) continue;
+    if (pour.pts.length < 3) continue;
+    const named = pour.netName.trim();
+    const orphan = !!named && (viaNetCount.get(named) ?? 0) === 0;
+    if (named && !orphan) continue;
     let minX = pour.pts[0]!.xMm;
     let maxX = minX;
     let minY = pour.pts[0]!.yMm;

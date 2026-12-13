@@ -355,21 +355,8 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
     if (pad.removeUnusedPadShapes && s5.length >= 628) {
       pad.unusedMidRemoved = Array.from(s5.subarray(596, 628), (v) => v !== 0);
     }
-    // 无网络通孔且 mid≪top：金标内层无缩小 mid 盘（AD024 安装孔）；勿动 mid≈top（AD001 等）。
-    {
-      const topSz = Math.max(pad.sizeTopXMm, pad.sizeTopYMm);
-      const midSz = Math.max(pad.sizeMidXMm, pad.sizeMidYMm);
-      if (
-        pad.removeUnusedPadShapes &&
-        pad.thruHole &&
-        !pad.netName.trim() &&
-        midSz > 1e-9 &&
-        midSz < topSz - 0.05 &&
-        !(pad.unusedMidRemoved?.some(Boolean) ?? false)
-      ) {
-        pad.unusedMidRemoved = Array.from({ length: 32 }, () => true);
-      }
-    }
+    // 勿对 mid≪top 空网通孔强置 unusedMidRemoved：金标 In* 仍闪 mid
+    //（AD024 安装孔 D158=C3.81）；In* 大面积来自 Pads6/Vias6 双写 via。
 
     const hasTop = topX > 1e-9 || topY > 1e-9;
     const hasMid = midX > 1e-9 || midY > 1e-9;

@@ -77,18 +77,29 @@ function ensureViaStack(
     });
     ctx.edit.addNode(gid, stackNode);
   };
+  // Propagate AntiPad across copper slots: End/near-bottom often lack slot+1
+  // while Begin..Inner carry clearSize (07 L6/L7, 09 L10/L11).
+  let stackAnti = 0;
+  for (let lid = from; lid <= to; lid++) {
+    const src = byIndex.get(lid);
+    const c = src
+      ? Math.max(src.clearSizeXMm ?? 0, src.clearSizeYMm ?? 0)
+      : 0;
+    if (c > stackAnti) stackAnti = c;
+  }
   for (let lid = from; lid <= to; lid++) {
     const scope = scopeFor(lid, from, to);
     // copperLayerId(i) === i for Allegro stacks; padstack layerIndex matches.
     const src = byIndex.get(lid);
     const regular = src ? Math.max(src.sizeXMm, src.sizeYMm) : sizeMm;
-    const clear = src
+    const clearRaw = src
       ? Math.max(src.clearSizeXMm ?? 0, src.clearSizeYMm ?? 0)
       : 0;
+    const clear = clearRaw > 0.05 ? clearRaw : stackAnti;
     const padDia = regular > 0.01 ? regular : sizeMm;
     writeCircle(lid, scope, padDia, "1");
     // pad_use_type 3 = AntiPad — plane CLEAR flash (gold Negative D03).
-    if (clear > padDia + 1e-4) {
+    if (clear >= padDia - 1e-4 && clear > 0.05) {
       writeCircle(lid, scope, clear, "3");
     }
   }
