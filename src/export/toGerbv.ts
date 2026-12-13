@@ -2456,6 +2456,16 @@ function projectToGerbvLayers(
       .filter((r) => String(r.padstack_name || "").includes("_ru0"))
       .map((r) => String(r.id)),
   );
+  // `_um01…`：导入已标「内层移除」——mid 几何仍在（铺铜开窗），暗闪按铜层序号跳过。
+  const unusedMidByStack = new Map<string, boolean[]>();
+  for (const r of proj.rows("padstack_def")) {
+    const m = /_um([01]+)/.exec(String(r.padstack_name || ""));
+    if (!m) continue;
+    unusedMidByStack.set(
+      String(r.id),
+      [...m[1]!].map((c) => c === "1"),
+    );
+  }
   // 走线（供 via remove_unused 与 Altium unused-pad 共用）。
   // 存整段而非仅端点：近距掠过焊盘的走线（未落在孔心）金标仍视为已使用。
   const tracesByLayer = new Map<
@@ -2637,6 +2647,18 @@ function projectToGerbvLayers(
         pourCopperKeys.has(layerKey)
       ) {
         continue;
+      }
+      // Altium `_um`：内层已标移除 → 跳过暗闪（留几何给铺铜开窗；AD024 安装孔）。
+      {
+        const umBits = unusedMidByStack.get(String(def?.padstack_def_id || ""));
+        if (
+          umBits &&
+          copperOrder.includes(layerKey) &&
+          !outerCopperKeys.has(layerKey)
+        ) {
+          const cidx = copperOrder.indexOf(layerKey);
+          if (cidx >= 0 && umBits[cidx]) continue;
+        }
       }
       // Altium Remove Unused Pad Shapes（padstack `_ru1`）：内层无同网走线近距触及 →
       // 跳过 mid flash。探测半径 max(焊盘半径+0.02, 3.0)——AD004 VPOS@In2 最近同网
