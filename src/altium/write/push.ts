@@ -43,10 +43,37 @@ export function pushAltiumToBoard(
 
   writeStack(ctx);
   // 供 toGerbv 对阻焊/锡膏闪点做 f32 trunc（铜层用裸坐标，见 scan xMmMask）。
-  if (src.sheet.valid) {
+  {
     const meta = ctx.edit.table("project_meta");
-    meta.add({ key: "altium_sheet_x_mm", value: String(src.sheet.xMm) });
-    meta.add({ key: "altium_sheet_y_mm", value: String(src.sheet.yMm) });
+    if (src.sheet.valid) {
+      meta.add({ key: "altium_sheet_x_mm", value: String(src.sheet.xMm) });
+      meta.add({ key: "altium_sheet_y_mm", value: String(src.sheet.yMm) });
+    }
+    // Internal Plane 负片开窗：正式 PlaneClearance / PULLBACKDISTANCE。
+    // 不写 PlaneConnect Relief/Direct（热焊盘连通模式在导入侧屏蔽）。
+    const planeClr = (() => {
+      let byName: (typeof src.rules)[number] | undefined;
+      let byAll: (typeof src.rules)[number] | undefined;
+      let allPri = -1;
+      for (const rule of src.rules) {
+        if (rule.kind.toUpperCase() !== "PLANECLEARANCE" || !rule.enabled) continue;
+        if (rule.name.toLowerCase() === "planeclearance") byName = rule;
+        if (rule.scopeAll && rule.priority >= allPri) {
+          allPri = rule.priority;
+          byAll = rule;
+        }
+      }
+      return (byName ?? byAll)?.gapMm ?? 0;
+    })();
+    if (planeClr > 1e-9) {
+      meta.add({ key: "altium_plane_clearance_mm", value: String(planeClr) });
+    }
+    if (src.planePullbackMm > 1e-9) {
+      meta.add({
+        key: "altium_plane_pullback_mm",
+        value: String(src.planePullbackMm),
+      });
+    }
   }
   stats.notes.push(noteView(src));
   writeFonts(ctx, src);

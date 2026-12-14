@@ -719,3 +719,24 @@ export function fillAltiumSheet(boardProps: PropMap, sheet: AltiumSheet): void {
     if (!(w > 1e-3 && h > 1e-3)) sheet.valid = true;
   }
 }
+
+/**
+ * Board / V9 叠构 `PULLBACKDISTANCE` → Internal Plane 负片板边开窗。
+ * 二进制常见 `V9_STACK_LAYER{n}_PULLBACKDISTANCE`；ASCII 多为裸 `PULLBACKDISTANCE`。
+ */
+export function fillAltiumPlanePullback(
+  boardProps: PropMap,
+  board: { planePullbackMm: number },
+): void {
+  let pb = parseLenMm(boardProps.get("PULLBACKDISTANCE") ?? "");
+  if (!(pb > 1e-9)) {
+    for (const [key, val] of boardProps) {
+      const up = key.toUpperCase();
+      if (up === "PULLBACKDISTANCE" || up.endsWith("_PULLBACKDISTANCE")) {
+        pb = parseLenMm(val);
+        if (pb > 1e-9) break;
+      }
+    }
+  }
+  if (pb > 1e-9) board.planePullbackMm = pb;
+}

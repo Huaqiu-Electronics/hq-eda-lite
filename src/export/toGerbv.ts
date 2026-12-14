@@ -1171,7 +1171,13 @@ function projectToGerbvLayers(
   // plane 过滤改由 exportProfile.planePadNetFilter 控制（默认 KiCad=关）。
   const fromKicad =
     exportProfile.vendor === "kicad" || projectLooksLikeKicad(proj);
+  const fromAltiumVendor = exportProfile.vendor === "altium";
   const planeLayerIds = new Set<number>();
+  /**
+   * Altium Internal Plane：金标为 Negative 开窗（板边 pullback + hole+2×PlaneClearance）。
+   * 与 Allegro planePadNetFilter 正片同网回填分离；屏蔽 PlaneConnect Relief/Direct。
+   */
+  const altiumNegPlaneIds = new Set<number>();
   /** Cadence Suppress unconnected internal pads → layer_stack.via_suppressed. */
   const viaSuppressLayerIds = new Set<number>();
   const copperLids = [...meta.entries()]
@@ -1203,8 +1209,23 @@ function projectToGerbvLayers(
     if (exportProfile.planePadNetFilter && isPlaneRow) {
       planeLayerIds.add(lid);
     }
+    if (fromAltiumVendor && isPlaneRow) {
+      altiumNegPlaneIds.add(lid);
+    }
     if (Number(row.via_suppressed) === 1) {
       viaSuppressLayerIds.add(lid);
+    }
+  }
+  let altiumPlaneClearanceMm = 0;
+  let altiumPlanePullbackMm = 0;
+  for (const row of proj.rows("project_meta")) {
+    if (row.key === "altium_plane_clearance_mm") {
+      const v = Number(row.value);
+      if (Number.isFinite(v) && v > 0) altiumPlaneClearanceMm = v;
+    }
+    if (row.key === "altium_plane_pullback_mm") {
+      const v = Number(row.value);
+      if (Number.isFinite(v) && v > 0) altiumPlanePullbackMm = v;
     }
   }
 
@@ -1713,6 +1734,8 @@ function projectToGerbvLayers(
     flash: { x: number; y: number; w: number; h: number };
   }> = [];
   for (const { rid, lid, outers, holes } of prepared) {
+    // Altium Internal Plane：金标负片无 pour 实心，跳过正片铺铜。
+    if (altiumNegPlaneIds.has(lid)) continue;
     const img = ensure(lid);
     const polyHoles: SegInput[][] = [];
     const clearFlashes: Array<{ x: number; y: number; w: number; h: number }> = [];
@@ -1787,6 +1810,8 @@ function projectToGerbvLayers(
   // 几何只用 x1/y1/… 列；raw_geom_json 在 AD 导入里常是 net 元数据，禁止当几何。
   for (const row of proj.rows("trace_segment")) {
     const lid = cellInt(row, "layer_id");
+    // Altium Internal Plane：负片开窗，不画正片走线。
+    if (altiumNegPlaneIds.has(lid)) continue;
     const w = Math.max(0.05, mm(cellNum(row, "width_mm")) || 0.2);
     const seg = resolveTraceArcCenter(
       segFromRow(
@@ -2724,6 +2749,38 @@ function projectToGerbvLayers(
       // KiCad 仍 flash 铜盘。阻焊/锡膏开窗仍保留。
       const layerKey = normalizeCopperLayerId(p.layer);
       const padLid = Number(p.layer);
+      // Altium Internal Plane 负片开窗：hole+2×PlaneClearance（圆）或 pad+2×clr（异形）。
+      // 屏蔽 PlaneConnect Relief/Direct；一律全开窗对齐金标负片结构。
+      if (altiumNegPlaneIds.has(padLid) && fromAltium) {
+        if (!(altiumPlaneClearanceMm > 1e-9)) continue;
+        const clr = altiumPlaneClearanceMm;
+        const holeMm = hole > 0 ? dbuMm(hole) : 0;
+        const pw = mm(Number(p.w));
+        const ph = mm(Number(p.h));
+        const img = ensure(padLid);
+        if (holeMm > 1e-9 && Math.abs(pw - ph) <= 0.05) {
+          img.addFlashCircle(pinXmm, pinYmm, holeMm + 2 * clr);
+        } else if (pw > 0 && ph > 0) {
+          const cw = pw + 2 * clr;
+          const ch = ph + 2 * clr;
+          if (Math.abs(cw - ch) <= 0.05) {
+            img.addFlashCircle(pinXmm, pinYmm, 0.5 * (cw + ch));
+          } else if (
+            typeof (img as { addFlashObround?: Function }).addFlashObround ===
+            "function"
+          ) {
+            (img as { addFlashObround: Function }).addFlashObround(
+              pinXmm,
+              pinYmm,
+              cw,
+              ch,
+            );
+          } else {
+            img.addFlashRect?.(pinXmm, pinYmm, cw, ch);
+          }
+        }
+        continue;
+      }
       if (planeLayerIds.has(padLid) && !planeAllowsDarkNet(padLid, pinNet)) {
         // 正片异网：不 dark、不合成 CLEAR（开窗只信 ACTUAL 孔；29 GND）。
         // 负片（Plot negative）：仍写 CLEAR AntiPad，供比较器极性换算（09 pgp）。
@@ -3024,6 +3081,17 @@ function projectToGerbvLayers(
             : stackPadFallback > 0
               ? mm(stackPadFallback)
               : outer;
+        // Altium Internal Plane：开窗 = hole + 2×PlaneClearance（屏蔽热焊盘连通模式）。
+        if (altiumNegPlaneIds.has(lid)) {
+          if (altiumPlaneClearanceMm > 1e-9 && hole > 0) {
+            ensure(lid).addFlashCircle(
+              x,
+              y,
+              hole + 2 * altiumPlaneClearanceMm,
+            );
+          }
+          continue;
+        }
         // Plane: 同网 dark；异网正片不合成 CLEAR；负片仍 CLEAR（09）。不读 fill_options。
         if (planeLayerIds.has(lid)) {
           if (!planeAllowsDarkNet(lid, viaNet)) {
@@ -3072,6 +3140,16 @@ function projectToGerbvLayers(
         }
         const layerOuter =
           layerPadDbu && layerPadDbu > 0 ? mm(layerPadDbu) : outer;
+        if (altiumNegPlaneIds.has(lid)) {
+          if (altiumPlaneClearanceMm > 1e-9 && hole > 0) {
+            ensure(lid).addFlashCircle(
+              x,
+              y,
+              hole + 2 * altiumPlaneClearanceMm,
+            );
+          }
+          continue;
+        }
         if (planeLayerIds.has(lid)) {
           if (!planeAllowsDarkNet(lid, viaNet)) {
             if (!planeNegLayerIds.has(lid)) continue;
@@ -3110,6 +3188,54 @@ function projectToGerbvLayers(
   }
 
   tBench = benchMark("vias", tBench);
+
+  // Altium Internal Plane：板边 pullback 开窗（金标 NonConductor 笔宽 = 2×PULLBACKDISTANCE）。
+  if (altiumNegPlaneIds.size > 0 && altiumPlanePullbackMm > 1e-9) {
+    const strokeW = 2 * altiumPlanePullbackMm;
+    const outlineFigIds = new Set<string>();
+    for (const row of proj.rows("area_figure")) {
+      const id = String(row.id || "").trim();
+      if (!id || id === "0") continue;
+      if (String(row.name || "") !== "board_outline") continue;
+      outlineFigIds.add(id);
+    }
+    if (outlineFigIds.size > 0) {
+      const contMeta = new Map<
+        string,
+        { type: number; segs: SegInput[] }
+      >();
+      for (const row of proj.rows("area_figure_contour")) {
+        const figId = String(row.area_figure_id || "").trim();
+        if (!outlineFigIds.has(figId)) continue;
+        const cid = String(row.id || "").trim();
+        if (!cid) continue;
+        contMeta.set(cid, {
+          type: cellInt(row, "contour_type"),
+          segs: [],
+        });
+      }
+      for (const row of proj.rows("area_figure_segment")) {
+        const cid = String(row.contour_id || "").trim();
+        const c = contMeta.get(cid);
+        if (!c) continue;
+        c.segs.push(
+          segFromRow(row, "x1", "y1", "x2", "y2", "cx", "cy", "radius"),
+        );
+      }
+      const outers: SegInput[][] = [];
+      for (const c of contMeta.values()) {
+        if (isHoleContour(c.type)) continue;
+        if (c.segs.length < 1) continue;
+        outers.push(c.segs);
+      }
+      for (const lid of altiumNegPlaneIds) {
+        const img = ensure(lid);
+        for (const segs of outers) {
+          strokeSegs(img, segs, strokeW, sampleOpts);
+        }
+      }
+    }
+  }
 
   // —— graphic_path：填充圆/多边形走 area_figure；此处一律描边（含闭合轮廓）——
   // source_shape_type=4 圆：按 diameter=min(w,h) parametric 两段半圆弧输出。
@@ -3494,6 +3620,8 @@ function projectToGerbvLayers(
         : fig.layer_id !== null
           ? fig.layer_id
           : 3000;
+    // Altium Internal Plane：负片开窗，跳过正片 area_figure。
+    if (altiumNegPlaneIds.has(lid)) continue;
     // figure_type=2 / usage keepout：禁铜障碍，不进入导体 Gerber 正片。
     if (isCopperKeepoutPlot(lid, fig.usage, fig.figure_type)) continue;
     // Altium Overlay：r≈1 整圆 Arc → 金标 %LPC*% 挖空 + 暗描边环（AD004）。

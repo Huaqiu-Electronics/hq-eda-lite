@@ -51,8 +51,8 @@ export function scanTrackKeys17(
   data: Buffer,
   netByBranch: Map<number, string>,
   fpDefKeys: Set<number>,
-  box: BoardBox,
-  layout: SegLayout,
+  _box: BoardBox,
+  _layout: SegLayout,
 ): { subclassByKey: Map<number, number>; netByTrack: Map<number, string> } {
   const subclassByKey = new Map<number, number>();
   const netByTrack = new Map<number, string>();
@@ -69,7 +69,8 @@ export function scanTrackKeys17(
     if (net) netByTrack.set(key, net);
   }
   for (let i = 0; i + kLineSize <= data.length; i++) {
-    if (data[i] !== kTypeLine || (data[i + 1] !== 0 && data[i + 1] !== 2)) continue;
+    // Match V5 ScanTracks: LINE head byte1 must be 0 (not subtype 2).
+    if (data[i] !== kTypeLine || data[i + 1] !== 0) continue;
     if (data[i + 2] !== kClassEtch) continue;
     const key = u32(data, i + 4);
     if (key === 0 || key > kKeyMax || subclassByKey.has(key)) continue;
@@ -79,58 +80,9 @@ export function scanTrackKeys17(
     if (parent !== 0 && fpDefKeys.has(parent)) continue;
     subclassByKey.set(key, subclass);
   }
-  inferTrackParentsFromSegments(
-    data,
-    box,
-    layout,
-    netByBranch,
-    subclassByKey,
-    netByTrack,
-  );
+  // Do not invent TRACK parents from in-box segment tips — V5 ScanTracks only
+  // keeps byte-scanned ETCH TRACK/LINE keys (board 04 false L5/L2/L9 segs).
   return { subclassByKey, netByTrack };
-}
-
-/** Parents of in-box segments often lack a byte-scanned ETCH TRACK; resolve header by key. */
-function inferTrackParentsFromSegments(
-  data: Buffer,
-  box: BoardBox,
-  layout: SegLayout,
-  netByBranch: Map<number, string>,
-  subclassByKey: Map<number, number>,
-  netByTrack: Map<number, string>,
-): void {
-  const parents = new Set<number>();
-  for (let i = 0; i + kSegSize <= data.length; i++) {
-    const type = data[i]!;
-    if (type !== kTypeSegH && type !== kTypeSegD && type !== kTypeSegV) continue;
-    if (data[i + 2] !== 0 || data[i + 3] !== 0) continue;
-    if (data[i + 1] !== 0 && data[i + 1] !== 2) continue;
-    const field = i + 4;
-    const width = u32(data, field + layout.widthOff);
-    if (width < kWidthMin || width > kWidthMax) continue;
-    const sx = i32(data, field + layout.xyOff);
-    const sy = i32(data, field + layout.xyOff + 4);
-    const ex = i32(data, field + layout.xyOff + 8);
-    const ey = i32(data, field + layout.xyOff + 12);
-    if (sx === ex && sy === ey) continue;
-    if (!inBoard(sx, sy, box) || !inBoard(ex, ey, box)) continue;
-    parents.add(u32(data, field + 8));
-  }
-  for (const parent of parents) {
-    if (subclassByKey.has(parent)) continue;
-    for (let i = 0; i + kTrackSize <= data.length; i++) {
-      if (data[i] !== kTypeTrack || u32(data, i + 4) !== parent) continue;
-      if (data[i + 2] !== kClassEtch) continue;
-      if (data[i + 1] !== 0 && data[i + 1] !== 2) continue;
-      const subclass = data[i + 3]!;
-      if (subclass > 64 && subclass !== 245 && subclass !== 246) continue;
-      subclassByKey.set(parent, subclass);
-      const branch = u32(data, i + kTrackBranchOff);
-      const net = netByBranch.get(branch);
-      if (net) netByTrack.set(parent, net);
-      break;
-    }
-  }
 }
 
 export function scanSegments17(

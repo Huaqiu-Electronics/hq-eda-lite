@@ -450,6 +450,11 @@ export interface AltiumBoard {
   rules: AltiumRule[];
   stack: AltiumStack;
   sheet: AltiumSheet;
+  /**
+   * Board `PULLBACKDISTANCE`（毫米）。Internal Plane 负片 Gerber 板边开窗笔宽 = 2×pullback。
+   * 0 = 未写入；不编码 PlaneConnect Relief/Direct（热焊盘连通模式已屏蔽）。
+   */
+  planePullbackMm: number;
   /** Lowercase name → value from sibling `.PrjPcb` `[ParameterN]` (e.g. project_title). */
   projectParams: Record<string, string>;
   notes: string[];
@@ -479,6 +484,7 @@ export function emptyAltiumBoard(): AltiumBoard {
     rules: [],
     stack: { copper: [], userAlias: [], hasMaskTop: false, hasMaskBot: false, maskTopMm: 0, maskBotMm: 0 },
     sheet: { xMm: 0, yMm: 0, widthMm: 0, heightMm: 0, valid: false },
+    planePullbackMm: 0,
     projectParams: {},
     notes: [],
   };

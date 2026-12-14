@@ -19,6 +19,7 @@ import {
   altiumCopperIndex,
   altiumPlotLayerName,
   fillAltiumSheet,
+  fillAltiumPlanePullback,
   mapAltiumLayerId,
   parseAltiumArcs,
   parseAltiumPads,
@@ -273,6 +274,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
     board.copperCount = board.stack.copper.length;
   }
   fillAltiumSheet(boardProps, board.sheet);
+  fillAltiumPlanePullback(boardProps, board);
 
   const netRows = readPropRecords(cfb.stream("Nets6/Data"));
   const netNames: string[] = [];

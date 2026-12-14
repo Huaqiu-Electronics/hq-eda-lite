@@ -25,7 +25,11 @@ import {
   type AsciiTrackRaw,
 } from "./asciiPrim.js";
 import { altiumLayerFromName } from "./layers.js";
-import { altiumPlotLayerName, fillAltiumSheet } from "./primScan.js";
+import {
+  altiumPlotLayerName,
+  fillAltiumSheet,
+  fillAltiumPlanePullback,
+} from "./primScan.js";
 import { fillAltiumRuleFromProps } from "./ruleScan.js";
 import { parseAltiumStack } from "./stackScan.js";
 import {
@@ -826,6 +830,7 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
     board.stack.copper,
   );
   fillAltiumSheet(boardProps, board.sheet);
+  fillAltiumPlanePullback(boardProps, board);
 
   // 外框：ASCII 挖槽 Region 常在，但最大环偶缺 → 用 Board VX 补外轮廓。
   {
