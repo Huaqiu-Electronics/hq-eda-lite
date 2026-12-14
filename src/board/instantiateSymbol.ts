@@ -4,9 +4,9 @@ import { conductorLayers, copperSpan } from "./layerSpan";
 const ARTWORK_TABLES = [
   "graphic_path",
   "line_figure",
+  "graphic_object",
   "area_figure",
   "graphic_label",
-  "graphic_object",
 ] as const;
 
 const CHILD_SEGMENT_TABLES = [
@@ -136,7 +136,9 @@ export function copySymbolArtwork(
         fields.text = ref;
         if (prototypeRef && r.text === prototypeRef) fields.is_designator = "1";
       }
-      copy(table, r, owner, fields);
+      const node = sourceBoard.table("object_node").lookup("object_id", r.id)[0];
+      const parent = node && sourceBoard.table("object_node").lookup("id", node.parent_node_id)[0];
+      copy(table, r, nodes.get(parent?.object_id) ?? owner, fields);
     }
   }
 

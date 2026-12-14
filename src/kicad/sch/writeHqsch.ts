@@ -467,6 +467,19 @@ function writePage(lines: string[], page: HqPage, pad: string) {
     }
     lines.push(pad + "  )");
   }
+  for (const occ of page.occurrences ?? []) {
+    lines.push(pad + "  (occ " + q(occ.path));
+    for (const [guid, ref] of occ.references) {
+      lines.push(pad + '    (instocc (refid ' + guid + ') (attrs (attr "Part Reference" ' + q(ref) + ')))');
+    }
+    for (const [id, name] of occ.wireNames) {
+      lines.push(pad + "    (netocc (refid " + id + ") (nm " + q(name) + "))");
+    }
+    lines.push(pad + "  )");
+  }
+  for (const image of page.bitmaps ?? []) {
+    lines.push(pad + "  (bitmapinst " + pt("min", image.a) + " " + pt("max", image.b) + " (b64 " + q(image.b64) + "))");
+  }
   for (const g of page.graphics) {
     if (g.kind === "line") {
       lines.push(pad + "  (lineinst " + pt("start", g.a) + " " + pt("end", g.b) + " " + color() + ")");
@@ -507,6 +520,7 @@ function writePage(lines: string[], page: HqPage, pad: string) {
 export function designToHqsch(design: HqDesign, dsnPath: string): string {
   const lines: string[] = [];
   lines.push("(hqsch (version 4) (encoding utf-8)");
+  if (design.singlePinNets === false) lines.push("  (singlepinnets 0)");
   lines.push("  (dtype \"\") (pwd \"\") (obj SCHEMATIC) (root " + q(design.root) + ")");
   lines.push("  (dsnpath " + q(dsnPath.replace(/\\/g, "/")) + ") (errmsg \"\")");
   lines.push("  (pagenum " + design.schematics.length + ") (loopsch \"\") (looppage \"\") (loopocc \"\") (loopguid 0)");

@@ -133,54 +133,30 @@ export function pinGeometry(project: Project) {
         geomCopper.every((l) => pinSpan.has(l));
       const stack = padstacks.get(def?.padstack_def_id || "");
       const isKicad = /^kicad_[\da-f]+$/i.test(stack?.definition_key || stack?.padstack_name || "");
-      const isAltium = /^ad_/i.test(
-        String(stack?.definition_key || stack?.padstack_name || ""),
-      );
-      // KiCad board pad layers are already absolute. Stencil-only and mask-only
-      // pads have no copper geometry from which to detect an already-flipped pad.
-      const absoluteNonCopper = !geomCopper.length && isKicad;
-      // Allegro/AD 通孔 padstack 的 Begin/End 是板级绝对 TOP/BOTTOM，底面器件
-      // 不得再镜像，否则会把 End 翻到 TOP、Begin 翻到 BOTTOM。
-      const thruAbsolute =
-        geomCopper.includes(topCopper) && geomCopper.includes(botCopper);
-      // Altium SMD padstack 已按 altiumLayer 写成绝对 Top/Bottom（含骑跨金手指）；
-      // 底面器件 is_mirrored 不得再把 Top 盘翻到底（AD024 PCIe straddle）。
-      const altiumAbsoluteSmd = isAltium && geomCopper.length > 0;
-      // KiCad serializes each pad geometry with absolute board layers even when
-      // its footprint is on B.Cu. Mirroring those layers again collapses paired
-      // front/back pads onto the bottom side.
-      const shouldMirrorLayer =
-        sign < 0 &&
-        !isKicad &&
-        !alreadyBottomSmd &&
-        !altiumAbsoluteSmd &&
-        !absoluteNonCopper &&
-        !thruAbsolute;
-      // KiCad pad.at → pin.abs（孔位）；铜/阻焊 flash = abs + CW_Rotate(drill.offset)
-      //（与 Pcbnew Gerber 一致，TO-92 等偏孔焊盘）。offset 在导入时已随板级 Y
-      // 翻转改写；底面封装的 is_mirrored 不得再对 offset_x 取反，否则会双倍反号
-      //（077 RF1：KiCad 242.804 vs 误镜像 243.554，Δ=2×0.375）。
-      let holeOffX = 0;
-      let holeOffY = 0;
-      for (const g of geometry) {
-        const ox = Number(g.offset_x_mm) || 0;
-        const oy = Number(g.offset_y_mm) || 0;
-        if (ox || oy) {
-          holeOffX = isKicad ? ox : sign * ox;
-          holeOffY = oy;
-          break;
-        }
-      }
-      // KiCad RotatePoint：正角顺时针。
-      const holeX = x + holeOffX * cosA + holeOffY * sinA;
-      const holeY = y - holeOffX * sinA + holeOffY * cosA;
+      const isAltium = /^ad_/i.test(stack?.definition_key || stack?.padstack_name || "");
+      // FPT Padstacks are local to the footprint, including asymmetric through pads.
+      // Imported AD/Allegro Begin/End and KiCad board layers are already absolute.
+      const isFpt = /^\s*<Padstack\b/i.test(stack?.raw_definition || "");
+      const thruAbsolute = geomCopper.includes(topCopper) && geomCopper.includes(botCopper);
+      // A KiCad or AD pad can be on the opposite side of its footprint. Compare the
+      // current pin span with the stored copper, never the footprint side alone.
+      const movedSide = pinSpan.size === 1 && geomCopper.length > 0 &&
+        geomCopper.every(l => !pinSpan.has(l) && pinSpan.has(mirror.get(l) ?? l));
+      const shouldMirrorLayer = isFpt ? sign < 0 : (isKicad || isAltium) ? movedSide
+        : sign < 0 && !alreadyBottomSmd && !thruAbsolute;
+      // The drill stays at the pin origin. Offsets belong to each flash.
+      const holeX = x, holeY = y;
       const pads = geometry.map((g) => {
         // mirror 表键是 normalize 后的铜层 id（空串→"0"）；Allegro Begin 常写空 layer_id。
         const layerKey = normalizeCopperLayerId(g.layer_id);
         const layer =
           (shouldMirrorLayer ? mirror.get(layerKey) : undefined) ?? g.layer_id;
-        const cx = holeX;
-        const cy = holeY;
+        const ox = (Number(g.offset_x_mm) || 0) * (isKicad ? (movedSide ? -1 : 1) : sign);
+        const oy = Number(g.offset_y_mm) || 0;
+        // FPT uses local CCW coordinates. KiCad drill offsets are stored CW.
+        const sin = isFpt ? sinA : -sinA;
+        const cx = x + ox * cosA - oy * sin;
+        const cy = y + ox * sin + oy * cosA;
         const padAngle = angle + sign * (Number(g.rotation_deg) || 0);
         const theta = (padAngle * Math.PI) / 180;
         if (!outlines.has(g.id)) outlines.set(g.id, storedOutline(g, project));
@@ -196,7 +172,7 @@ export function pinGeometry(project: Project) {
         let customMerged = false;
         let syntheticPaste = false;
         const ring = freePolyByGeom.get(String(g.id));
-        if (ring && ring.length >= 3) {
+        if (!isFpt && ring && ring.length >= 3) {
           customPts = ring.map((p) => ({ x: p.x, y: p.y }));
           customMerged = true;
         }
@@ -210,6 +186,7 @@ export function pinGeometry(project: Project) {
         }
         return {
           layer,
+          isFpt,
           x: cx,
           y: cy,
           outline,
@@ -240,6 +217,7 @@ export function pinGeometry(project: Project) {
         if (Number.isFinite(wMm) && wMm > 0 && Number.isFinite(hMm) && hMm > 0) {
           pads.push({
             layer: pin.layer_from_id,
+            isFpt,
             x,
             y,
             w: wMm * 1e6,

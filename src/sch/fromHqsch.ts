@@ -1094,6 +1094,8 @@ function addWires(
         "",
         bus ? "bus" : ""
       );
+      const wireId = numChild(w, "id", -1);
+      if (wireId >= 0) page.groups[gid].refId = wireId;
       if (pushLine(page, a, b, theme.wire, bus ? 3 : 1.4)) {
         tagLast(page, gid, "wire");
       }
@@ -1209,6 +1211,16 @@ function addPageGfx(
   dark: boolean,
   fonts: FontTable
 ) {
+  for (const image of children(pageNode, "bitmapinst")) {
+    const body = pageGfxBody(image, "bitmap");
+    const min = pointChild(body, "min"), max = pointChild(body, "max");
+    const data = atomChild(body, "b64");
+    if (!min || !max || !data) continue;
+    const a = { x: min.x, y: flipY(min.y) }, b = { x: max.x, y: flipY(max.y) };
+    page.prims.push({ kind: "image", pts: [a, b], imageSrc: "data:image/png;base64," + data });
+    uniteBox(page, a);
+    uniteBox(page, b);
+  }
   for (const ln of children(pageNode, "lineinst")) {
     const body = pageGfxBody(ln, "line");
     const a0 = pointChild(body, "start");
@@ -2112,6 +2124,12 @@ function applyPortOccToGroup(
  * 页内 `(occ …)`：对齐 Jupiter ReadOccurrence（part/drawn/symbol/titleblk 用户属性 + 块/元件 portocc）。
  */
 function applyOccurrence(page: SchPageDto, occNode: SList) {
+  const wires = new Map(page.groups.filter(g => g.kind === "wire").map(g => [g.refId, g]));
+  for (const net of children(occNode, "netocc")) {
+    const group = wires.get(numChild(net, "refid", -1));
+    const name = atomChild(net, "nm");
+    if (group && name) group.title = name;
+  }
   const deltas: OccInstDelta[] = [];
   collectOccInstDeltas(occNode, deltas);
   for (const { refId, attrs, ports } of deltas) {

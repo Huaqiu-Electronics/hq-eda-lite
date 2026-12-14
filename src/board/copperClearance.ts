@@ -1,4 +1,12 @@
+import { TableId } from "../kicad/write/ids";
 import { BoardEdit, Row, boardError } from "./boardEdit";
+import {
+  createBoardClearanceResolver,
+  DEFAULT_CLEARANCE_MM,
+  pinRuleObjectType,
+  RuleObjectType,
+  viaRuleObjectType,
+} from "./boardRules";
 import { conductorLayers, copperSpan } from "./layerSpan";
 import { isUnplacedOwned } from "./objectViews";
 import { pinGeometry } from "./pinGeometry";
@@ -7,7 +15,32 @@ import {
   distSegmentToAabb, distSegmentToPad, distSegmentToTraceSegment, ends, parseNetIdFromJson,
 } from "./trackGeometry";
 
-export const DEFAULT_TRACK_CLEARANCE_MM = 0.2;
+export const DEFAULT_TRACK_CLEARANCE_MM = DEFAULT_CLEARANCE_MM;
+
+export function spatialCandidates(
+  board: BoardEdit,
+  tableName: string,
+  hitIds?: ReadonlySet<string>,
+): Row[] {
+  if (!hitIds) return board.rows(tableName);
+  if (!board.hasTable(tableName)) return [];
+  const dirty = board.spatialDirtyIds(tableName);
+  if (!hitIds.size && !dirty.size) return [];
+  const table = board.table(tableName);
+  const seen = new Set<string>();
+  const out: Row[] = [];
+  for (const id of hitIds) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    for (const row of table.lookup("id", id)) out.push(row);
+  }
+  for (const id of dirty) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    for (const row of table.lookup("id", id)) out.push(row);
+  }
+  return out;
+}
 
 export function createDefinedNetHelper(board: BoardEdit) {
   const definedNets = new Set(
@@ -35,43 +68,60 @@ export function buildTraceParentLookup(board: BoardEdit) {
 
 export function copperClearance(
   board: BoardEdit,
-  gap: number,
+  gap: number | undefined,
   radiusLookup: { layerRadius(via: Row, layer: string): number },
 ) {
   const copper = conductorLayers(board);
   const pins = pinGeometry(board);
   const { isSameKnownNet } = createDefinedNetHelper(board);
   const { parentObjOf, routesById } = buildTraceParentLookup(board);
+  const rules = createBoardClearanceResolver(board, gap);
 
   function canPlaceVia(via: Row, p: Point): boolean {
     const layers = copperSpan(copper, via.layer_from_id, via.layer_to_id);
     const spanLayers = new Set(layers);
     const viaNet = String(via.net_id || "").trim();
+    const viaType = viaRuleObjectType(via);
+    const maxViaR = Math.max(0, ...layers.map((lid) => radiusLookup.layerRadius(via, lid)));
+    const expand = maxViaR + rules.maxGapDbu;
+    const hitIds = board.spatial
+      ? board.spatial.queryBox(
+          p.x - expand,
+          p.y - expand,
+          p.x + expand,
+          p.y + expand,
+          [TableId.Via, TableId.ComponentPin, TableId.TraceSegment, TableId.CopperPour],
+        )
+      : undefined;
 
-    for (const other of board.rows("via")) {
+    for (const other of spatialCandidates(board, "via", hitIds)) {
       if (other.id === via.id) continue;
       const otherNet = String(other.net_id || "").trim();
-      if (isSameKnownNet(otherNet, viaNet)) continue;
+      const sameNet = isSameKnownNet(otherNet, viaNet);
       const otherSpan = copperSpan(copper, other.layer_from_id, other.layer_to_id);
       const shared = otherSpan.filter((lid) => spanLayers.has(lid));
       if (!shared.length) continue;
       const ox = Number(other.x_mm);
       const oy = Number(other.y_mm);
       const dist = Math.hypot(p.x - ox, p.y - oy);
+      const otherType = viaRuleObjectType(other);
       for (const lid of shared) {
+        // Same-net copper may join, but repeated stitching must not stack drill holes.
+        const pairGap = sameNet ? 0 : rules.pairGap(viaType, viaNet, lid, otherType, otherNet).gapDbu;
         const limit =
           radiusLookup.layerRadius(via, lid) +
-          gap +
+          pairGap +
           radiusLookup.layerRadius(other, lid);
         if (dist < limit) return false;
       }
     }
 
-    for (const pin of board.rows("component_pin")) {
+    for (const pin of spatialCandidates(board, "component_pin", hitIds)) {
       if (isUnplacedOwned(pins.owners, pin.id)) continue;
       const pinNet = String(pin.net_id || "").trim();
       if (isSameKnownNet(pinNet, viaNet)) continue;
       const { pads, hole } = pins.projectPin(pin);
+      const pinType = pinRuleObjectType(pin);
       const pinLayers = copperSpan(copper, pin.layer_from_id, pin.layer_to_id);
       const sharedPinLayers = pinLayers.filter((lid) => spanLayers.has(lid));
       if (hole > 0 && sharedPinLayers.length) {
@@ -80,7 +130,8 @@ export function copperClearance(
           p.y - Number(pin.abs_y_mm),
         );
         for (const lid of sharedPinLayers) {
-          if (distHole < radiusLookup.layerRadius(via, lid) + gap + hole / 2) {
+          const pairGap = rules.pairGap(viaType, viaNet, lid, pinType, pinNet).gapDbu;
+          if (distHole < radiusLookup.layerRadius(via, lid) + pairGap + hole / 2) {
             return false;
           }
         }
@@ -88,16 +139,17 @@ export function copperClearance(
       for (const pad of pads) {
         const lid = String(pad.layer);
         if (!spanLayers.has(lid)) continue;
+        const pairGap = rules.pairGap(viaType, viaNet, lid, pinType, pinNet).gapDbu;
         if (
           distPointToPad(p.x, p.y, pad) <
-          radiusLookup.layerRadius(via, lid) + gap
+          radiusLookup.layerRadius(via, lid) + pairGap
         ) {
           return false;
         }
       }
     }
 
-    for (const seg of board.rows("trace_segment")) {
+    for (const seg of spatialCandidates(board, "trace_segment", hitIds)) {
       const routeId = parentObjOf.get(seg.id);
       const route = routeId ? routesById.get(routeId) : undefined;
       const segNet =
@@ -108,11 +160,12 @@ export function copperClearance(
       if (!spanLayers.has(segLayer)) continue;
       const segW = Number(seg.width_mm) || Number(route?.width_mm) || 0;
       const dist = distPointToTraceSegment(p.x, p.y, seg);
-      const limit = radiusLookup.layerRadius(via, segLayer) + gap + segW / 2;
+      const pairGap = rules.pairGap(viaType, viaNet, segLayer, RuleObjectType.eTrack, segNet).gapDbu;
+      const limit = radiusLookup.layerRadius(via, segLayer) + pairGap + segW / 2;
       if (dist === null || dist < limit) return false;
     }
 
-    for (const pour of board.rows("copper_pour")) {
+    for (const pour of spatialCandidates(board, "copper_pour", hitIds)) {
       if (!spanLayers.has(pour.layer_id)) continue;
       const pourNet =
         (pour.net_id && pour.net_id !== "0" ? pour.net_id : "") ||
@@ -123,7 +176,8 @@ export function copperClearance(
       const maxX = Number(pour.max_x);
       const maxY = Number(pour.max_y);
       if (!(maxX > minX && maxY > minY)) return false;
-      const margin = radiusLookup.layerRadius(via, pour.layer_id) + gap;
+      const pairGap = rules.pairGap(viaType, viaNet, pour.layer_id, RuleObjectType.eCopper, pourNet).gapDbu;
+      const margin = radiusLookup.layerRadius(via, pour.layer_id) + pairGap;
       if (
         p.x + margin > minX &&
         p.x - margin < maxX &&
@@ -145,9 +199,19 @@ export function copperClearance(
         (route.net_id && route.net_id !== "0" ? route.net_id : "") ||
         parseNetIdFromJson(leg.raw_geom_json);
       const legW = Number(leg.width_mm) || Number(route.width_mm) || 0;
-      const margin = legW / 2 + gap;
+      const halfLeg = legW / 2;
+      const queryMargin = halfLeg + rules.maxGapDbu;
+      const hitIds = board.spatial
+        ? board.spatial.queryBox(
+            Math.min(start.x, end.x) - queryMargin,
+            Math.min(start.y, end.y) - queryMargin,
+            Math.max(start.x, end.x) + queryMargin,
+            Math.max(start.y, end.y) + queryMargin,
+            [TableId.Via, TableId.ComponentPin, TableId.TraceSegment, TableId.CopperPour],
+          )
+        : undefined;
 
-      for (const obstacle of board.rows("trace_segment")) {
+      for (const obstacle of spatialCandidates(board, "trace_segment", hitIds)) {
         const obsRouteId = parentObjOf.get(obstacle.id);
         const obsRoute = obsRouteId
           ? routesById.get(obsRouteId)
@@ -160,7 +224,8 @@ export function copperClearance(
         const obsLayer = obstacle.layer_id || obsRoute?.layer_id || "";
         if (obsLayer !== legLayer) continue;
         const obsW = Number(obstacle.width_mm) || Number(obsRoute?.width_mm) || 0;
-        const limit = margin + obsW / 2;
+        const pairGap = rules.pairGap(RuleObjectType.eTrack, legNet, legLayer, RuleObjectType.eTrack, obsNet).gapDbu;
+        const limit = halfLeg + pairGap + obsW / 2;
         const dist = distSegmentToTraceSegment(start, end, obstacle);
         const obsSt = Number(obstacle.segment_type || 1);
         const label = obsRoute?.id ?? obstacle.id;
@@ -177,11 +242,14 @@ export function copperClearance(
         }
       }
 
-      for (const pin of board.rows("component_pin")) {
+      for (const pin of spatialCandidates(board, "component_pin", hitIds)) {
         if (isUnplacedOwned(pins.owners, pin.id)) continue;
         const pinNet = String(pin.net_id || "").trim();
         if (isSameKnownNet(pinNet, legNet)) continue;
         const { pads, hole } = pins.projectPin(pin);
+        const pinType = pinRuleObjectType(pin);
+        const pairGap = rules.pairGap(RuleObjectType.eTrack, legNet, legLayer, pinType, pinNet).gapDbu;
+        const margin = halfLeg + pairGap;
         const pinLayers = copperSpan(copper, pin.layer_from_id, pin.layer_to_id);
         if (hole > 0 && pinLayers.includes(legLayer)) {
           if (
@@ -206,7 +274,7 @@ export function copperClearance(
         }
       }
 
-      for (const via of board.rows("via")) {
+      for (const via of spatialCandidates(board, "via", hitIds)) {
         const viaNet = String(via.net_id || "").trim();
         if (isSameKnownNet(viaNet, legNet)) continue;
         if (
@@ -216,6 +284,8 @@ export function copperClearance(
         ) {
           continue;
         }
+        const pairGap = rules.pairGap(RuleObjectType.eTrack, legNet, legLayer, viaRuleObjectType(via), viaNet).gapDbu;
+        const margin = halfLeg + pairGap;
         const dist = distPointToSegment(
           Number(via.x_mm),
           Number(via.y_mm),
@@ -229,7 +299,7 @@ export function copperClearance(
         }
       }
 
-      for (const pour of board.rows("copper_pour")) {
+      for (const pour of spatialCandidates(board, "copper_pour", hitIds)) {
         if (pour.layer_id !== legLayer) continue;
         const pourNet =
           (pour.net_id && pour.net_id !== "0" ? pour.net_id : "") ||
@@ -239,6 +309,8 @@ export function copperClearance(
         const minY = Number(pour.min_y);
         const maxX = Number(pour.max_x);
         const maxY = Number(pour.max_y);
+        const pairGap = rules.pairGap(RuleObjectType.eTrack, legNet, legLayer, RuleObjectType.eCopper, pourNet).gapDbu;
+        const margin = halfLeg + pairGap;
         if (
           !(maxX > minX && maxY > minY) ||
           distSegmentToAabb(start, end, minX, minY, maxX, maxY) < margin

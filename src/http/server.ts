@@ -74,6 +74,8 @@ import {
 } from "../service/xinlingLibrary";
 import { slideTrack } from "../board/slideTrack";
 import { listBoardMetadata } from "../board/boardMetadata";
+import { queryComponentsSql, queryViasSql, queryBoardMetadataSql, readComponentFootprintSql } from "../board/sqliteQueries";
+import { stitchVias } from "../board/stitchVias";
 import { editViaDetailed } from "../board/vias";
 import { exportGerberZip } from "../export/gerber";
 import { exportProjectPng, type PngExportOpts } from "../export/png";
@@ -528,9 +530,10 @@ class LiteServer {
     }
     if (p === "/api/pcb/step") return this.handleStep(req, res, u);
     if (p === "/api/pcb/components/footprint") return this.handleComponentFootprint(req, res, u);
-    if (p === "/api/pcb/components") return this.handleComponents(req, res, u);
+    if (p === "/api/pcb/components" || p === "/api/pcb/component") return this.handleComponents(req, res, u, p === "/api/pcb/component");
     if (p === "/api/pcb/metadata") return this.handleMetadata(req, res, u);
-    if (p === "/api/pcb/vias") return this.handleVias(req, res, u);
+    if (p === "/api/pcb/vias/stitch") return this.handleViaStitch(req, res, u);
+    if (p === "/api/pcb/via" || p === "/api/pcb/vias") return this.handleVias(req, res, u);
     if (p === "/api/pcb/line") return this.handlePcbLine(req, res, u);
     if (p === "/api/pcb/track/slide") return this.handleTrackSlide(req, res, u);
     if (p === "/api/pcb/track" || p === "/api/pcb/tracks") {
@@ -2037,6 +2040,13 @@ class LiteServer {
         url.searchParams.get("session"),
         url.searchParams.get("path"),
       );
+      if (this.sessions && path.extname(board).toLowerCase() === ".hqpcbx") {
+        writeJSON(res, {
+          ok: true,
+          ...this.sessions.documents.readDatabase(board, (db) => queryBoardMetadataSql(db)),
+        });
+        return;
+      }
       const project = this.sessionDraft(session?.id)?.database.project(board) ?? loadProject(board);
       writeJSON(res, { ok: true, ...listBoardMetadata(project) });
     } catch (error) {
@@ -2053,8 +2063,11 @@ class LiteServer {
         if (!sid) throw boardError(400, "session is required");
         const { session, board } = this.resolveReadableBoard(sid, null);
         if (path.extname(board).toLowerCase() !== ".hqpcbx") throw boardError(400, "footprint editing requires .hqpcbx");
-        const document = this.sessions!.documents.get(board)?.database.readBoard() ?? new BoardEdit(fs.readFileSync(board, "utf8"));
-        writeJSON(res, { ok: true, ...readComponentFootprint(document, url.searchParams.get("id"), scope(session!)) });
+        const targetId = url.searchParams.get("id");
+        const result = this.sessions
+          ? this.sessions.documents.readDatabase(board, (db) => readComponentFootprintSql(db, targetId, scope(session!)))
+          : readComponentFootprint(new BoardEdit(fs.readFileSync(board, "utf8")), targetId, scope(session!));
+        writeJSON(res, { ok: true, ...result });
       } else if (req.method === "POST") {
         const { body, rec } = await this.readEditableBodyAndSession(req, url);
         const result = await this.applyBoardEdit(
@@ -2073,8 +2086,9 @@ class LiteServer {
     req: import("http").IncomingMessage,
     res: import("http").ServerResponse,
     url: URL,
+    defaultPatchMove = false,
   ) {
-    if (req.method !== "GET" && req.method !== "POST") {
+    if (req.method !== "GET" && req.method !== "POST" && req.method !== "PATCH") {
       writeJSON(res, { ok: false, error: "method not allowed" }, 405);
       return;
     }
@@ -2087,6 +2101,13 @@ class LiteServer {
         const id = url.searchParams.get("id");
         const ref = url.searchParams.get("ref");
         const limit = this.parsePositiveLimit(url);
+        if (this.sessions && path.extname(board).toLowerCase() === ".hqpcbx") {
+          writeJSON(res, {
+            ok: true,
+            ...this.sessions.documents.readDatabase(board, (db) => queryComponentsSql(db, { id, ref, limit })),
+          });
+          return;
+        }
         const project = this.sessionDraft(session?.id)?.database.project(board) ?? loadProject(board);
         const rows = project
           .rows("component_instance")
@@ -2106,6 +2127,9 @@ class LiteServer {
       }
 
       const { body, rec } = await this.readEditableBodyAndSession(req, url);
+      if ((req.method === "PATCH" || defaultPatchMove) && body.action === undefined) {
+        body.action = "move";
+      }
       const source = rec.board;
       const prepared = await prepareComponentPlacement(body);
       const component = await this.applyBoardEdit(
@@ -2149,6 +2173,79 @@ class LiteServer {
     }
   }
 
+  async handleViaStitch(
+    req: import("http").IncomingMessage,
+    res: import("http").ServerResponse,
+    url: URL,
+  ) {
+    if (req.method !== "POST") {
+      writeJSON(res, { ok: false, error: "method not allowed" }, 405);
+      return;
+    }
+    try {
+      let rawBody: unknown;
+      try {
+        rawBody = await readJSON(req);
+      } catch {
+        throw boardError(400, "bad json");
+      }
+      if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+        throw boardError(400, "request body must be a JSON object");
+      }
+      const body = rawBody as Record<string, unknown>;
+      if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") {
+        throw boardError(400, "dryRun must be a boolean");
+      }
+      const sidRaw =
+        body.session !== undefined ? body.session : url.searchParams.get("session");
+      if (sidRaw !== null && sidRaw !== undefined && typeof sidRaw !== "string") {
+        throw boardError(400, "session must be a string");
+      }
+      if (body.path !== undefined && typeof body.path !== "string") {
+        throw boardError(400, "path must be a string");
+      }
+      if (body.dryRun === true) {
+        const sid = typeof sidRaw === "string" ? sidRaw.trim() || null : null;
+        const boardPath =
+          typeof body.path === "string"
+            ? body.path.trim() || null
+            : url.searchParams.get("path");
+        const { board, session } = this.resolveReadableBoard(sid, boardPath);
+        if (path.extname(board).toLowerCase() !== ".hqpcbx") {
+          throw boardError(400, "via stitch requires a .hqpcbx project");
+        }
+        const doc =
+          this.sessionDraft(session?.id)?.database.readBoard() ??
+          new BoardEdit(fs.readFileSync(board, "utf8"));
+        const result = stitchVias(doc, body);
+        writeJSON(res, {
+          ok: true,
+          ...(session ? { session: session.id } : {}),
+          ...result,
+        });
+        return;
+      }
+      const sid = typeof sidRaw === "string" ? sidRaw.trim() : "";
+      const rec = this.requireEditableSession(sid);
+      if (path.extname(rec.board).toLowerCase() !== ".hqpcbx") {
+        throw boardError(403, "editing requires writable .hqpcbx");
+      }
+      const result = await this.applyBoardEdit(
+        rec,
+        "via.stitch",
+        (board) => stitchVias(board, body),
+        rec.board,
+      );
+      writeJSON(res, {
+        ok: true,
+        session: rec.id,
+        ...result,
+      });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
   async handleVias(
     req: import("http").IncomingMessage,
     res: import("http").ServerResponse,
@@ -2167,6 +2264,13 @@ class LiteServer {
         const id = url.searchParams.get("id");
         const netId = url.searchParams.get("netId");
         const limit = this.parsePositiveLimit(url);
+        if (this.sessions && path.extname(board).toLowerCase() === ".hqpcbx") {
+          writeJSON(res, {
+            ok: true,
+            ...this.sessions.documents.readDatabase(board, (db) => queryViasSql(db, { id, netId, limit })),
+          });
+          return;
+        }
         const project = this.sessionDraft(session?.id)?.database.project(board) ?? loadProject(board);
         const drills = viaDrillDiameters(project);
         const rows = project

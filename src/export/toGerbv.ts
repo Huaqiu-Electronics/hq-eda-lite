@@ -2623,6 +2623,14 @@ function projectToGerbvLayers(
       }
       return;
     }
+    // FPT coordinates use the same CCW convention as the editor. KiCad
+    // macros below use the board importer's clockwise convention.
+    if (p.isFpt && !clear && (isRect || isOval || isRoundRect)) {
+      const radius = isOval ? Math.min(p.w, p.h) / 2 : isRoundRect ? p.radius : 0;
+      const poly = roundRectPoly(-p.w / 2, -p.h / 2, p.w, p.h, radius);
+      fillRotatedPolyCcw(img, p.x, p.y, poly, cos, sin);
+      return;
+    }
     // 非正交：矩形→AMRotRect；圆角矩形→AMRoundRect（角点预旋转）
     // 与 FreePoly 相同：AM 旋转写入 [0,360)，避免比较器对负角偏 1px。
     let rotGerber = ((-normAngle % 360) + 360) % 360;

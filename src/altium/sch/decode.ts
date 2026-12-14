@@ -264,6 +264,7 @@ export function isAltiumPrjPcb(filePath: string): boolean {
 export function readAltiumSchStreams(filePath: string): {
   fileHeader: AltiumSchRecord[];
   additional: AltiumSchRecord[];
+  storage?: Buffer;
   storageStreams: string[];
 } {
   if (isOleCompoundFile(filePath)) {
@@ -280,6 +281,7 @@ export function readAltiumSchStreams(filePath: string): {
     return {
       fileHeader: decodeBinarySchStream(fhBuf),
       additional: addBuf.length > 0 ? decodeBinarySchStream(addBuf) : [],
+      storage: cfb.stream("Storage"),
       storageStreams: cfb.streamNames(),
     };
   }
@@ -310,6 +312,7 @@ export function readAltiumSchStreams(filePath: string): {
  * paths of `.SchDoc` documents that exist on disk (in declaration order).
  */
 export function parsePrjPcbSchDocs(prjPcbPath: string): {
+  singlePinNets?: boolean;
   schDocs: string[];
   missing: string[];
 } {
@@ -321,13 +324,18 @@ export function parsePrjPcbSchDocs(prjPcbPath: string): {
   const seen = new Set<string>();
 
   let inDocSection = false;
+  let inDesign = false;
+  let singlePinNets: boolean | undefined;
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      inDesign = /^\[Design\]$/i.test(trimmed);
       inDocSection = /^\[Document\d+\]$/i.test(trimmed);
       continue;
     }
+    if (inDesign && /^NetlistSinglePinNets\s*=\s*[01]$/i.test(trimmed))
+      singlePinNets = trimmed.endsWith("1");
     if (!inDocSection) continue;
     const eq = trimmed.indexOf("=");
     if (eq <= 0) continue;
@@ -346,5 +354,5 @@ export function parsePrjPcbSchDocs(prjPcbPath: string): {
       missing.push(relRaw);
     }
   }
-  return { schDocs, missing };
+  return { schDocs, missing, singlePinNets };
 }

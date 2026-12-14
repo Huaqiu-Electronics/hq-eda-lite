@@ -163,7 +163,7 @@ export function resolvePadstackForAdd(
     throw boardError(400, "padstack must be a non-empty string");
   }
 
-  const qualified = resolveQualifiedViaPadstacks(board);
+  let qualified = resolveQualifiedViaPadstacks(board);
   const padstackId =
     typeof args.padstackId === "string" ? args.padstackId.trim() : undefined;
   const padstackName =
@@ -198,6 +198,10 @@ export function resolvePadstackForAdd(
     }
     return matches[0];
   }
+
+  // A local via resize should not change the default for future placements.
+  const shared = qualified.filter(q => !/^lite_via_\d+$/.test(q.stack.definition_key));
+  if (shared.length) qualified = shared;
 
   // Priority 2: unique qualified padstack already used on this net
   const byId = new Map(qualified.map((q) => [q.id, q]));

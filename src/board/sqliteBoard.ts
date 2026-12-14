@@ -3,11 +3,22 @@ import type { ProjectTables } from "../../orm";
 import { decodeBlobCell } from "../../orm/codec/plainText";
 import { HqpcbxTable, type HqpcbxRowFormat } from "../../orm/hqpcbxTable";
 import { BoardEdit } from "./boardEdit";
+import { BoardSpatialIndex } from "./boardSpatial";
 import { parseSections, serializeSections, type BoardSections, type Section } from "./sections";
 
 interface StoredTable {
   table: HqpcbxTable;
   format: HqpcbxRowFormat[];
+  linesCache: string[] | null;
+}
+
+function sameLines(a: readonly string[], b: readonly string[]) {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }
 
 // Retain the interchange envelope (comments, section order and newline style).
@@ -25,7 +36,12 @@ function copySections(source: BoardSections, rows: (name: string) => string[]): 
 
 export class SqliteBoard {
   private layout: BoardSections;
+  private cachedChanges = 0;
+  private totalChanges() {
+    return Number(this.db.prepare("SELECT total_changes() AS n").get()!.n);
+  }
   private tables = new Map<string, StoredTable>();
+  readonly spatial: BoardSpatialIndex;
 
   constructor(private db: DatabaseSync, source: string) {
     const input = parseSections(source);
@@ -33,9 +49,15 @@ export class SqliteBoard {
     this.transaction(() => {
       for (const [name, section] of input.tables) {
         const table = new HqpcbxTable(db, name, section.header, section.rows);
-        this.tables.set(name, { table, format: table.write([], [], section.rows) });
+        this.tables.set(name, {
+          table,
+          format: table.write([], [], section.rows),
+          linesCache: [...section.rows],
+        });
       }
     });
+    this.spatial = new BoardSpatialIndex(db);
+    this.cachedChanges = this.totalChanges();
   }
 
   private transaction<T>(run: () => T) {
@@ -50,15 +72,26 @@ export class SqliteBoard {
     }
   }
 
+  // Services can write through the shared connection without going through
+  // BoardEdit. Refresh both representations before subsequent spatial queries.
+  private refreshSqlChanges() {
+    if (this.totalChanges() === this.cachedChanges) return;
+    for (const stored of this.tables.values()) stored.linesCache = null;
+    this.spatial.syncTables(new Set(this.tables.keys()));
+    this.cachedChanges = this.totalChanges();
+  }
+
   private snapshot() {
+    this.refreshSqlChanges();
     return copySections(this.layout, name => {
-      const { table, format } = this.tables.get(name)!;
-      return table.lines(format);
+      const stored = this.tables.get(name)!;
+      if (!stored.linesCache) stored.linesCache = stored.table.lines(stored.format);
+      return stored.linesCache;
     });
   }
 
   readBoard() {
-    return new BoardEdit(this.snapshot());
+    return new BoardEdit(this.snapshot(), this.spatial);
   }
 
   /** 同步读取当前草稿连接；调用方不得保留或关闭连接。 */
@@ -68,7 +101,9 @@ export class SqliteBoard {
 
   /** 在现有交换格式表内事务写入；调用方不得改表结构。 */
   editDatabase<T>(update: (db: DatabaseSync) => T): T {
-    return this.transaction(() => update(this.db));
+    const result = this.transaction(() => update(this.db));
+    this.refreshSqlChanges();
+    return result;
   }
 
   /** 命令级保存点贯穿读取、异步计算和同步发布；调用方须持有工程锁且禁止并发写此连接。
@@ -76,15 +111,17 @@ export class SqliteBoard {
    */
   async computeDatabase<T>(run: (db: DatabaseSync) => Promise<T>): Promise<T> {
     this.db.exec("SAVEPOINT board_compute");
+    let result: T;
     try {
-      const result = await run(this.db);
+      result = await run(this.db);
       this.db.exec("RELEASE SAVEPOINT board_compute");
-      return result;
     } catch (error) {
       this.db.exec("ROLLBACK TO SAVEPOINT board_compute");
       this.db.exec("RELEASE SAVEPOINT board_compute");
       throw error;
     }
+    this.refreshSqlChanges();
+    return result;
   }
 
   exportText() {
@@ -109,25 +146,29 @@ export class SqliteBoard {
   }
 
   edit<T>(change: (board: BoardEdit) => T) {
+    const input = this.snapshot();
     const committed = this.transaction(() => {
-      const input = this.snapshot();
       const before = new Map([...input.tables].map(([name, section]) => [name, section.rows]));
-      const board = new BoardEdit(input);
+      const board = new BoardEdit(input, this.spatial);
       const result = change(board);
       const edited = board.toSections();
       const tables = new Map(this.tables);
+      const dirtyTables = new Set<string>();
       for (const [name, section] of edited.tables) {
         const old = before.get(name);
-        if (old === section.rows) continue;
+        if (old && sameLines(old, section.rows)) continue;
+        dirtyTables.add(name);
         const stored = tables.get(name);
         const table = stored?.table ?? new HqpcbxTable(this.db, name, section.header, section.rows);
         const format = table.write(stored?.format ?? [], old ?? [], section.rows);
-        tables.set(name, { table, format });
+        tables.set(name, { table, format, linesCache: [...section.rows] });
       }
-      return { result, tables, layout: copySections(edited, () => []) };
+      return { result, tables, layout: copySections(edited, () => []), dirtyTables };
     });
     this.tables = committed.tables;
     this.layout = committed.layout;
+    if (committed.dirtyTables.size) this.spatial.syncTables(committed.dirtyTables);
+    this.cachedChanges = this.totalChanges();
     return committed.result;
   }
 

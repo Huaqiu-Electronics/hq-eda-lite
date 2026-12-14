@@ -1,3 +1,4 @@
+import { UnionFind } from "./unionFind";
 /**
  * HQSch → HQPCB 网表（.vnt XML）。
  * 对齐 yuanlitu VxNetlist::ExportMars（华秋 EDA「工具 → 生成网表 → HQPCB」）。
@@ -171,28 +172,6 @@ function preferNetName(a: string, b: string): string {
   return aa.length <= bb.length ? aa : bb;
 }
 
-class UnionFind {
-  parent = new Map<string, string>();
-  ensure(k: string) {
-    if (!this.parent.has(k)) this.parent.set(k, k);
-  }
-  find(k: string): string {
-    this.ensure(k);
-    const p = this.parent.get(k)!;
-    if (p !== k) {
-      const r = this.find(p);
-      this.parent.set(k, r);
-      return r;
-    }
-    return k;
-  }
-  union(a: string, b: string) {
-    const ra = this.find(a);
-    const rb = this.find(b);
-    if (ra !== rb) this.parent.set(ra, rb);
-  }
-}
-
 function parsePhyPinNums(phy: SList | null): Map<number, string> {
   const map = new Map<number, string>();
   if (!phy) return map;
@@ -255,11 +234,13 @@ function buildPackagePinIndex(root: SList): Map<string, PkgPins> {
 
 function collectParts(
   page: SList,
-  pkgPins: Map<string, PkgPins>
+  pkgPins: Map<string, PkgPins>,
+  refs?: Map<number, string>,
+  route = ""
 ): PartInst[] {
   const out: PartInst[] = [];
   for (const part of children(page, "part")) {
-    const rawRef = (atomChild(part, "ref") || listName(part) || "").trim();
+    const rawRef = (refs?.get(numChild(part, "guid", -1)) || atomChild(part, "ref") || listName(part) || "").trim();
     if (!rawRef || rawRef.startsWith("$")) continue;
     const ref = partRefBase(rawRef);
     const pkg = atomChild(part, "pkg") || "";
@@ -269,7 +250,7 @@ function collectParts(
       attrGet(attrs, "Value", "value") || atomChild(part, "value") || "";
     const footprint = attrGet(attrs, "pcbFootprint", "PCB Footprint", "Footprint");
     const manufacturer = attrGet(attrs, "Manufacturer", "manufacturer");
-    const instanceName = atomChild(part, "nm") || "";
+    const instanceName = (route && route !== "/" ? route + "/" : "") + (atomChild(part, "nm") || "");
     const section =
       numChild(part, "dev", 0) ||
       (() => {
@@ -311,15 +292,17 @@ function collectParts(
   return out;
 }
 
-function collectWires(page: SList): WireSeg[] {
+function collectWires(page: SList, overrides?: Map<number, string>): WireSeg[] {
   const out: WireSeg[] = [];
   const emit = (net: SList) => {
     for (const w of children(net, "wire")) {
       const a = pointChild(w, "start");
       const b = pointChild(w, "end");
       if (!a || !b) continue;
-      const nm = atomChild(w, "nm") || listName(net) || "";
+      const compiled = overrides?.get(numChild(w, "id", -1));
+      const nm = compiled || atomChild(w, "nm") || listName(net) || "";
       out.push({ a, b, nm });
+      if (compiled) continue;
       for (const al of children(w, "alias")) {
         const an = atomChild(al, "nm") || "";
         if (an && !an.startsWith("$") && an !== "~") {
@@ -330,7 +313,7 @@ function collectWires(page: SList): WireSeg[] {
     for (const nested of children(net, "net")) emit(nested);
   };
   for (const net of children(page, "net")) emit(net);
-  for (const bus of children(page, "bus")) emit(bus);
+  if (!overrides?.size) for (const bus of children(page, "bus")) emit(bus);
   return out;
 }
 
@@ -376,7 +359,8 @@ function collectNameHits(page: SList, pkgPins: Map<string, PkgPins>): NameHit[] 
 function buildPageConnectivity(
   parts: PartInst[],
   wires: WireSeg[],
-  names: NameHit[]
+  names: NameHit[],
+  autoPrefix = ""
 ): { nets: Map<string, { name: string; nodes: HqpcbNetNode[] }> } {
   const uf = new UnionFind();
   const nameByRoot = new Map<string, string>();
@@ -456,7 +440,7 @@ function buildPageConnectivity(
       const r = uf.find(ptKey(pin.hot));
       let nm = (nameByRoot.get(r) || "").trim();
       if (!nm) {
-        nm = "N" + String(1000000 + autoSeq++).slice(-7);
+        nm = autoPrefix + "N" + String(1000000 + autoSeq++).slice(-7);
         nameByRoot.set(r, nm);
       }
       let bucket = nets.get(r);
@@ -556,14 +540,30 @@ export function buildHqpcbNetlist(
   const allParts: PartInst[] = [];
   const mergedNets = new Map<string, { name: string; nodes: HqpcbNetNode[] }>();
 
+  let occurrenceNumber = 0;
   for (const sch of children(root, "schematic")) {
     for (const page of children(sch, "page")) {
-      const parts = collectParts(page, pkgPins);
-      allParts.push(...parts);
-      const wires = collectWires(page);
-      const names = collectNameHits(page, pkgPins);
-      const { nets } = buildPageConnectivity(parts, wires, names);
-      mergeNetMaps(mergedNets, nets);
+      const occurrences = children(page, "occ");
+      for (const occ of occurrences.length ? occurrences : [undefined]) {
+        const refs = new Map<number, string>();
+        const overrides = new Map<number, string>();
+        if (occ) {
+          for (const inst of children(occ, "instocc")) {
+            const ref = attrGet(readAttrs(inst), "Part Reference", "Reference");
+            if (ref) refs.set(numChild(inst, "refid", -1), ref);
+          }
+          for (const net of children(occ, "netocc")) {
+            const name = atomChild(net, "nm");
+            if (name) overrides.set(numChild(net, "refid", -1), name);
+          }
+        }
+        const parts = collectParts(page, pkgPins, refs, occ && listName(occ));
+        allParts.push(...parts);
+        const wires = collectWires(page, overrides);
+        const names = overrides.size ? [] : collectNameHits(page, pkgPins);
+        const { nets } = buildPageConnectivity(parts, wires, names, overrides.size ? "NC_" + ++occurrenceNumber + "_" : "");
+        mergeNetMaps(mergedNets, nets);
+      }
     }
   }
 
@@ -630,6 +630,7 @@ export function buildHqpcbNetlist(
     .map(({ section: _s, ...rest }) => rest)
     .sort((a, b) => a.name.localeCompare(b.name));
 
+  const includeIsolatedPins = numChild(root, "singlepinnets", 1) !== 0;
   const nets: HqpcbNet[] = [...mergedNets.values()]
     .map((n) => ({
       name: n.name.toUpperCase(),
@@ -639,7 +640,8 @@ export function buildHqpcbNetlist(
         return a.pinnum.localeCompare(b.pinnum, undefined, { numeric: true });
       }),
     }))
-    .filter((n) => n.nodes.length > 0)
+    // A named wire (for example a test point) remains a net even with one package pin.
+    .filter(n => n.nodes.length > 0 && (includeIsolatedPins || n.nodes.length > 1 || !/^NC_\d+_N\d+$/.test(n.name)))
     .sort((a, b) => a.name.localeCompare(b.name));
 
   const { date, time } = formatTimestamp(opts?.now);

@@ -1,3 +1,4 @@
+import { TableId } from "../kicad/write/ids";
 import {
   BoardEdit,
   Input,
@@ -7,10 +8,11 @@ import {
   numberArg,
   targetPosition,
 } from "./boardEdit";
+import { addFootprintArea } from "./footprintGraphics";
 import { importFootprint } from "./footprint";
-import { componentView } from "./objectViews";
+import { componentView, isComponentLocked } from "./objectViews";
 import { conductorLayers, copperSpan, mirroredLayers } from "./layerSpan";
-import { buildTraceParentLookup, createDefinedNetHelper } from "./copperClearance";
+import { buildTraceParentLookup, createDefinedNetHelper, spatialCandidates } from "./copperClearance";
 import { pinGeometry } from "./pinGeometry";
 import { distPointToPad, distPointToTraceSegment, distTraceSegmentToPad, parseNetIdFromJson } from "./trackGeometry";
 import { createViaLayerRadiusLookup } from "./vias";
@@ -18,6 +20,34 @@ import { createViaLayerRadiusLookup } from "./vias";
 function normalizeDeg(deg: number): number {
   const r = deg % 360;
   return r < 0 ? r + 360 : r;
+}
+
+function setComponentLocked(part: Row, locked: boolean): void {
+  const raw = String(part.custom_attr_raw || "").trim();
+  let obj: Record<string, unknown> = {};
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        obj = parsed as Record<string, unknown>;
+      }
+    } catch {
+      obj = { raw };
+    }
+  }
+  if (locked) obj.locked = true;
+  else delete obj.locked;
+  part.custom_attr_raw = Object.keys(obj).length ? JSON.stringify(obj) : "";
+}
+
+function assertUnlockedComponent(part: Row, args: Input): void {
+  if (isComponentLocked(part) && args.locked !== false) {
+    throw boardError(409, "component is locked: " + part.refdes, {
+      gate: "component_locked",
+      id: part.id,
+      refdes: part.refdes,
+    });
+  }
 }
 
 function findTargetComponent(board: BoardEdit, args: Input): Row {
@@ -70,8 +100,31 @@ function assertNoConnectedComponentCopper(board: BoardEdit, owned: Set<string>, 
     const pinLayerSet = new Set(pinLayers);
     const px = Number(pin.abs_x_mm);
     const py = Number(pin.abs_y_mm);
+    let minX = px - hole / 2;
+    let maxX = px + hole / 2;
+    let minY = py - hole / 2;
+    let maxY = py + hole / 2;
+    for (const pad of pads) {
+      if (pad.outline?.length) {
+        for (const pt of pad.outline) {
+          if (pt.x < minX) minX = pt.x;
+          if (pt.x > maxX) maxX = pt.x;
+          if (pt.y < minY) minY = pt.y;
+          if (pt.y > maxY) maxY = pt.y;
+        }
+      } else {
+        const halfDiag = Math.hypot((pad.w || 0) / 2, (pad.h || 0) / 2);
+        minX = Math.min(minX, pad.x - halfDiag);
+        maxX = Math.max(maxX, pad.x + halfDiag);
+        minY = Math.min(minY, pad.y - halfDiag);
+        maxY = Math.max(maxY, pad.y + halfDiag);
+      }
+    }
+    const copperHits = board.spatial
+      ? board.spatial.queryBox(minX, minY, maxX, maxY, [TableId.Via, TableId.TraceSegment])
+      : undefined;
 
-    for (const via of board.rows("via")) {
+    for (const via of spatialCandidates(board, "via", copperHits)) {
       const viaNet = String(via.net_id || "").trim();
       if (isKnownNet(pinNet) && isKnownNet(viaNet) && viaNet !== pinNet) continue;
       const viaSpan = copperSpan(copper, via.layer_from_id, via.layer_to_id);
@@ -93,7 +146,7 @@ function assertNoConnectedComponentCopper(board: BoardEdit, owned: Set<string>, 
       }
     }
 
-    for (const seg of board.rows("trace_segment")) {
+    for (const seg of spatialCandidates(board, "trace_segment", copperHits)) {
       const routeId = parentObjOf.get(seg.id);
       const route = routeId ? routesById.get(routeId) : undefined;
       const segNet = (route?.net_id && route.net_id !== "0" ? route.net_id : "") || parseNetIdFromJson(seg.raw_geom_json);
@@ -260,6 +313,7 @@ export function editComponent(board: BoardEdit, args: Input) {
     };
   } else if (args.action === "unplace" || args.action === "delete") {
     part = findTargetComponent(board, args);
+    assertUnlockedComponent(part, args);
     const owned = board.children(part.id);
     assertUnlockedOwnedGraphics(board, owned);
     if (args.action === "unplace" && !Number(part.placed_flag)) {
@@ -280,7 +334,14 @@ export function editComponent(board: BoardEdit, args: Input) {
       throw boardError(400, "use place, move, unplace or delete");
     }
     part = findTargetComponent(board, args);
+    assertUnlockedComponent(part, args);
 
+    if (!placing && args.locked !== undefined &&
+        !["x", "y", "dx", "dy", "side", "angle"].some(k => args[k] !== undefined)) {
+      if (typeof args.locked !== "boolean") throw boardError(400, "locked must be a boolean");
+      setComponentLocked(part, args.locked);
+      return componentView(part);
+    }
     if (placing) {
       if (args.dx !== undefined || args.dy !== undefined) {
         throw boardError(400, "place requires absolute x and y");
@@ -293,13 +354,13 @@ export function editComponent(board: BoardEdit, args: Input) {
         throw boardError(409, "place the component first");
       }
       if (
-        !["x", "y", "dx", "dy", "angle", "side"].some(
+        !["x", "y", "dx", "dy", "angle", "side", "locked"].some(
           (key) => args[key] !== undefined,
         )
       ) {
         throw boardError(
           400,
-          "component move requires coordinates, angle or side",
+          "component move requires coordinates, angle, side, or locked",
         );
       }
     }
@@ -542,6 +603,20 @@ export function editComponent(board: BoardEdit, args: Input) {
         throw boardError(409, "unsupported graphic_object geometry: " + r.id);
       }
       r.geom_json = JSON.stringify(rec);
+      // Legacy component silk polygons have no segment rows. Materialize a
+      // single child area on edit so the viewer and exporter use the same data.
+      if ((r.layer_id === "1004" || r.layer_id === "1005") &&
+          Object.keys(rec).length === 1 && rec.outline && typeof rec.outline === "object") {
+        const outline = rec.outline as Record<string, unknown>;
+        const points = outline.points;
+        const node = board.table("object_node").lookup("object_id", r.id)[0];
+        if (node && Object.keys(outline).length === 1 && Array.isArray(points) && points.length >= 3 &&
+            points.every(p => Number.isSafeInteger(p?.x) && Number.isSafeInteger(p?.y)) &&
+            !board.children(r.id).size) {
+          addFootprintArea(board, node.id, flip ? flipLayer(r.layer_id) : r.layer_id,
+            points[0].x, points[0].y, points.map(p => [String(p.x), String(p.y)]));
+        }
+      }
     }
     if (flip) {
       r.layer_id = flipLayer(r.layer_id);
@@ -585,6 +660,12 @@ export function editComponent(board: BoardEdit, args: Input) {
     }
   }
 
+  if (effectiveArgs.locked !== undefined) {
+    if (typeof effectiveArgs.locked !== "boolean") {
+      throw boardError(400, "locked must be a boolean");
+    }
+    setComponentLocked(part, effectiveArgs.locked);
+  }
   Object.assign(part, {
     x_mm: String(pos.x),
     y_mm: String(pos.y),

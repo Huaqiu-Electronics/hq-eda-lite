@@ -262,7 +262,15 @@ export type HqSymbolDef = {
   geoms: HqGeom[];
 };
 
+export type HqOccurrence = {
+  path: string;
+  references: Map<number, string>;
+  wireNames: Map<number, string>;
+};
+
 export type HqPage = {
+  bitmaps?: { a: Pt; b: Pt; b64: string }[];
+  occurrences?: HqOccurrence[];
   name: string;
   paper: string;
   metric: 0 | 1;
@@ -283,6 +291,7 @@ export type HqSchematic = {
 };
 
 export type HqDesign = {
+  singlePinNets?: boolean;
   root: string;
   schematics: HqSchematic[];
   packages: HqPackage[];

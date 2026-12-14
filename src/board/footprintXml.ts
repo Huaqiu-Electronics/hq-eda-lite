@@ -1,6 +1,11 @@
 import { DOMParser, Element } from "@xmldom/xmldom";
 import { BoardEdit, boardError } from "./boardEdit";
-import { conductorLayers } from "./layerSpan";
+import { conductorLayers, normalizeCopperLayerId } from "./layerSpan";
+import {
+  ensureBoardLayer,
+  normalizeLayerNameKey,
+  V5_LAYER_ALIASES,
+} from "./v5Layers";
 
 export function elements(e: Element, tag: string): Element[] {
   return Array.from(e.getElementsByTagName(tag));
@@ -48,55 +53,51 @@ export function units(e: Element, fallbackScale = 1): number {
 }
 
 export function layerId(board: BoardEdit, input: string | null): string {
-  const name = (input || "")
-    .replace(/^.*\//, "")
-    .replace(/[_ ]/g, "")
-    .toLowerCase();
+  const name = normalizeLayerNameKey(input || "");
   if (!name) throw boardError(400, "missing FPT layer name");
-  const aliases: Record<string, string> = {
-    top: "0",
-    begin: "0",
-    bottom: "1",
-    end: "1",
-    silktop: "1004",
-    silkscreentop: "1004",
-    silkbottom: "1005",
-    silkscreenbottom: "1005",
-    soldertop: "1000",
-    soldermasktop: "1000",
-    solderbottom: "1001",
-    soldermaskbottom: "1001",
-    pastetop: "1002",
-    solderpastetop: "1002",
-    pastebottom: "1003",
-    solderpastebottom: "1003",
-    courtyardtop: "2000",
-    componentareatop: "2000",
-    courtyardbottom: "2001",
-    componentareabottom: "2001",
-    assemblytop: "2002",
-    assemblybottom: "2003",
-  };
+
   const order = conductorLayers(board);
-  if (order.length && (name === "top" || name === "begin")) return order[0];
-  if (order.length && (name === "bottom" || name === "end")) {
-    return order[order.length - 1];
+  if (order.length) {
+    if (name === "top" || name === "begin" || name === "fcu") return order[0];
+    if (name === "bottom" || name === "end" || name === "bcu") {
+      return order[order.length - 1];
+    }
+    if (name === "inner" || name === "internal") {
+      if (order.length >= 3) return order[1];
+      throw boardError(400, "unknown FPT layer: " + input);
+    }
+    const innerMatch = /^(?:inner|in)(\d+)(?:cu)?$/.exec(name);
+    if (innerMatch) {
+      const idx = Number(innerMatch[1]);
+      if (idx >= 1 && idx < order.length - 1) return order[idx];
+      throw boardError(400, "unknown FPT layer: " + input);
+    }
+    const condMatch = /^conductor(\d+)$/.exec(name);
+    if (condMatch) {
+      const idx = Number(condMatch[1]);
+      if (idx >= 1 && idx <= order.length) return order[idx - 1];
+      throw boardError(400, "unknown FPT layer: " + input);
+    }
   }
-  const norm = (s: string | undefined) =>
-    String(s || "")
-      .replace(/[_ ]/g, "")
-      .toLowerCase();
+
   const source = board
     .rows("layer")
     .find(
       (r) =>
-        norm(r.cad_layer_name) === name || norm(r.logical_layer_name) === name,
+        normalizeLayerNameKey(r.cad_layer_name) === name ||
+        normalizeLayerNameKey(r.logical_layer_name) === name,
     );
-  const id = source?.layer_id ?? aliases[name];
-  if (!id || !board.rows("layer").some((r) => r.layer_id === id)) {
-    throw boardError(400, "unknown FPT layer: " + input);
+  if (source) {
+    return normalizeCopperLayerId(source.layer_id);
   }
-  return id;
+
+  const aliasId = V5_LAYER_ALIASES[name];
+  if (aliasId) {
+    const ensured = ensureBoardLayer(board, aliasId);
+    if (ensured) return ensured;
+  }
+
+  throw boardError(400, "unknown FPT layer: " + input);
 }
 
 export function parseFootprintXml(xml: string): Element {

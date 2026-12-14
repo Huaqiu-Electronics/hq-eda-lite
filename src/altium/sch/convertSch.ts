@@ -79,18 +79,20 @@ export function convertAltiumSchToHqsch(options: ConvertAltiumSchOpts): AltiumSc
   if (project.missingSheets.length) {
     notes.push("missing sub-sheets: " + project.missingSheets.join(", "));
   }
-  const childSheets = [...project.resolvedSheets.values()];
-  if (new Set(childSheets).size < childSheets.length) {
-    notes.push("repeated sheets retain logical component designators; physical channel annotation is not imported");
-  }
-  if (project.docs.some((doc) => doc.harnessWires.length || doc.harnessConnectors.length)) {
-    notes.push("signal harnesses are drawn; compiled harness member nets are not imported");
+  const occurrences = design.schematics.flatMap(s => s.page.occurrences ?? []);
+  const annotated = occurrences.reduce((n, o) => n + o.references.size, 0);
+  if (annotated) notes.push("physical designators applied: " + annotated);
+  const missing = design.schematics.filter(s => (s.page.occurrences?.length ?? 0) > 1)
+    .reduce((sum, { page }) => sum + page.occurrences!.reduce((n, o) => n + page.parts.length - o.references.size, 0), 0);
+  if (missing) notes.push("repeated component instances without physical annotation: " + missing);
+  if (project.docs.some(doc => doc.harnessConnectors.length)) {
+    notes.push("signal harness members resolved from sheet connections and entry names");
   }
 
   return {
     outputPath: hqsch,
     schematics: design.schematics.length,
-    pages: design.schematics.length,
+    pages: occurrences.length,
     parts,
     wires,
     buses,

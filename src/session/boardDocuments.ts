@@ -66,7 +66,7 @@ export class BoardDocuments {
     const draft = this.drafts.get(key);
     if (draft) return draft.database.readDatabase(read);
     const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
-    const connection = new DatabaseSync(":memory:");
+    const connection = new DatabaseSync(":memory:", { readBigInts: true });
     try {
       return new SqliteBoard(connection, fs.readFileSync(key, "utf8")).readDatabase(read);
     } finally {
@@ -93,7 +93,7 @@ export class BoardDocuments {
       let database = draft?.database;
       if (!database) {
         const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
-        connection = new DatabaseSync(":memory:");
+        connection = new DatabaseSync(":memory:", { readBigInts: true });
         database = new SqliteBoard(connection, text!);
       }
       const beforeText = draft ? database.exportText() : text!;
@@ -141,7 +141,7 @@ export class BoardDocuments {
     const source = fs.readFileSync(key);
     const sourceText = source.toString("utf8");
     const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
-    const connection = new DatabaseSync(":memory:");
+    const connection = new DatabaseSync(":memory:", { readBigInts: true });
     try {
       const database = new SqliteBoard(connection, sourceText);
       const result = change(database);
@@ -167,7 +167,7 @@ export class BoardDocuments {
     const snapshotText = fromStack[fromStack.length - 1]!;
     const currentText = draft.database.exportText();
     const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
-    const connection = new DatabaseSync(":memory:");
+    const connection = new DatabaseSync(":memory:", { readBigInts: true });
     let nextDb: SqliteBoard;
     try {
       nextDb = new SqliteBoard(connection, snapshotText);

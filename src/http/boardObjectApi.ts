@@ -47,6 +47,7 @@ const componentSchema = {
     y: number,
     angle: number,
     mirrored: bool,
+    locked: bool,
     layer_id: integer,
     placed: bool,
     com_def_id: text,
@@ -388,6 +389,21 @@ export const boardObjectPaths = {
       responses: footprintResponses,
     },
   },
+  "/api/pcb/component": {
+    patch: {
+      tags: ["pcb"], operationId: "patch_component", summary: "移动、翻面或锁定器件",
+      requestBody: { required: true, content: { "application/json": { schema: {
+        type: "object", required: ["session"], properties: {
+          session: text, id: text, ref: text, locked: bool, angle: number,
+          side: { type: "string", enum: ["top", "bottom"] }, x: number, y: number, dx: number, dy: number,
+        },
+      } } } },
+      responses: {
+        "200": jsonResponse("Updated component", editComponentResponseSchema),
+        "409": jsonResponse("Component locked or connected", errorResponseSchema),
+      },
+    },
+  },
   "/api/pcb/components": {
     get: {
       tags: ["pcb"],
@@ -427,6 +443,7 @@ export const boardObjectPaths = {
               properties: {
                 session: text,
                 action: { type: "string", enum: ["place", "move", "unplace", "delete"] },
+                locked: bool,
                 id: text,
                 ref: text,
                 x: number,
@@ -538,7 +555,7 @@ export const boardObjectPaths = {
     post: {
       tags: ["pcb"],
       operationId: "edit_via",
-      summary: "新增、移动或删除独立过孔",
+      summary: "新增、移动、更新属性或删除独立过孔",
       requestBody: {
         required: true,
         content: {
@@ -548,7 +565,12 @@ export const boardObjectPaths = {
               required: ["session", "action"],
               properties: {
                 session: text,
-                action: { type: "string", enum: ["add", "move", "delete"] },
+                action: { type: "string", enum: ["add", "update", "move", "delete"] },
+                drillMm: number,
+                padMm: number,
+                fromLayer: integer,
+                toLayer: integer,
+                locked: bool,
                 id: text,
                 x: number,
                 y: number,
@@ -581,6 +603,77 @@ export const boardObjectPaths = {
           errorResponseSchema,
         ),
         "500": jsonResponse("Internal or file I/O error", errorResponseSchema),
+      },
+    },
+  },
+  "/api/pcb/vias/stitch": {
+    post: {
+      tags: ["pcb"],
+      operationId: "stitch_vias",
+      summary: "在指定区域（多边形/包围盒）按网格或边界阵列批量生成缝合过孔（支持 dryRun 预览）",
+      requestBody: {
+        required: true,
+        content: {
+          "application/json": {
+            schema: {
+              type: "object",
+              required: ["pitchMm"],
+              properties: {
+                session: text,
+                path: text,
+                mode: { type: "string", enum: ["grid", "perimeter"] },
+                pitchMm: number,
+                offsetMm: number,
+                maxVias: integer,
+                netId: text,
+                net: text,
+                padstackId: text,
+                padstack: text,
+                polygon: outlineSchema,
+                bounds: {
+                  type: "object",
+                  required: ["minX", "minY", "maxX", "maxY"],
+                  properties: { minX: number, minY: number, maxX: number, maxY: number },
+                },
+                clearance: number,
+                dryRun: bool,
+              },
+            },
+          },
+        },
+      },
+      responses: {
+        "200": jsonResponse("Stitched or previewed via array", {
+          type: "object",
+          required: ["ok", "dryRun", "mode", "netId", "padstackId", "placedCount", "skippedCount", "vias"],
+          properties: {
+            ok: { type: "boolean", enum: [true] },
+            session: text,
+            dryRun: bool,
+            mode: { type: "string", enum: ["grid", "perimeter"] },
+            netId: text,
+            padstackId: text,
+            placedCount: integer,
+            skippedCount: integer,
+            vias: {
+              type: "array",
+              items: {
+                anyOf: [
+                  viaSchema,
+                  {
+                    type: "object",
+                    required: ["x", "y", "netId", "padstackId"],
+                    properties: { x: number, y: number, netId: text, padstackId: text },
+                  },
+                ],
+              },
+            },
+          },
+        }),
+        "400": jsonResponse("Invalid stitch geometry, net, padstack, or density limit", errorResponseSchema),
+        "403": jsonResponse("Read-only session, DesignReadOnly board, or non-.hqpcbx file", errorResponseSchema),
+        "404": jsonResponse("Unknown session or board", errorResponseSchema),
+        "500": jsonResponse("Internal error", errorResponseSchema),
       },
     },
   },
