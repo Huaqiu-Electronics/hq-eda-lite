@@ -124,6 +124,28 @@ npm run package
 # → hqpcb-lite-YYYYMMDD.zip（解压得 hqpcb-lite-YYYYMMDD/）
 ```
 
+### GitHub Release 发版
+
+推送形如 `v*` 的 tag 后，[`.github/workflows/release.yml`](./.github/workflows/release.yml) 会自动执行 `npm run package`，并把 `hqpcb-lite-*.zip` 挂到对应 [Release](https://github.com/Huaqiu-Electronics/hq-eda-lite/releases)。
+
+```bash
+# 1. 确保 main 已推到 origin（GitHub）
+git push origin main
+
+# 2. 打版本 tag 并推送（触发 Actions）
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+也可本地打包后手动发版：
+
+```bash
+npm run package
+gh release create v0.1.0 ./hqpcb-lite-*.zip \
+  --title "v0.1.0" \
+  --notes "Release notes here"
+```
+
 `dist/` 可单独拷走运行：
 
 ```bash
