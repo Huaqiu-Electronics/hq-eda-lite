@@ -162,6 +162,26 @@ export function readTracks(board: AllegroBoard, data: Buffer, objectStart: numbe
       skippedTracks++;
       continue;
     }
+    // Match V5 NativeTrack16: thermal TRACK (bit 0x8000 at +16) must resolve a
+    // unique conductor SHAPE owner at +28/+40; else soft-skip (no Direct/Relief guess).
+    const thermal = (index.word(at + 16) & 0x8000) !== 0;
+    let owner = 0;
+    let thermalBad = false;
+    if (thermal) {
+      for (const end of [index.word(at + 28), index.word(at + 40)]) {
+        const shape = index.find(end, 0, 0x28);
+        if (shape < 0 || ((index.word(shape) >>> 16) & 255) !== 6) continue;
+        if (owner !== 0 && owner !== end) {
+          thermalBad = true;
+          break;
+        }
+        owner = end;
+      }
+      if (thermalBad || owner === 0) {
+        skippedTracks++;
+        continue;
+      }
+    }
     const layer = index.word(at) >>> 24;
     if (layer >= board.copperCount) {
       skippedTracks++;

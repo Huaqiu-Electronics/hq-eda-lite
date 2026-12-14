@@ -2588,17 +2588,8 @@ function projectToGerbvLayers(
       .filter((r) => String(r.padstack_name || "").includes("_ru0"))
       .map((r) => String(r.id)),
   );
-  /** APAD6 板级 Remove Unused：ad_via_*_ru1 内层仅同网走线触及处 flash（对齐金标 D03）。 */
-  const altiumViaRemoveUnusedStacks = new Set(
-    proj
-      .rows("padstack_def")
-      .filter((r) => {
-        const n = String(r.padstack_name || "");
-        return n.startsWith("ad_via_") && n.includes("_ru1");
-      })
-      .map((r) => String(r.id)),
-  );
-  // `_um01…`：导入已标「内层移除」——mid 几何仍在（铺铜开窗），暗闪按铜层序号跳过。
+  // `_um01…`：Pad/Via REMOVEDPADS —— mid 几何可保留供铺铜开窗，暗闪按铜层序号跳过。
+  // Via 禁止板级 `_ru1`/走线触及启发（AD046：正式字段与金标 C0.4 闪数逐层对齐）。
   const unusedMidByStack = new Map<string, boolean[]>();
   for (const r of proj.rows("padstack_def")) {
     const m = /_um([01]+)/.exec(String(r.padstack_name || ""));
@@ -2715,6 +2706,14 @@ function projectToGerbvLayers(
   if (copperOrder.length >= 2) {
     outerCopperKeys.add(copperOrder[copperOrder.length - 1]!);
   }
+  /** Via/Pad `_um`：跳过已移除内层暗闪（正式 REMOVEDPADS，非走线启发）。 */
+  const viaUnusedMidSkip = (padstackDefId: string, layerKey: string): boolean => {
+    const umBits = unusedMidByStack.get(padstackDefId);
+    if (!umBits) return false;
+    if (!copperOrder.includes(layerKey) || outerCopperKeys.has(layerKey)) return false;
+    const cidx = copperOrder.indexOf(layerKey);
+    return cidx >= 0 && !!umBits[cidx];
+  };
   const pourCopperKeys = new Set<string>();
   for (const row of proj.rows("copper_pour")) {
     pourCopperKeys.add(normalizeCopperLayerId(row.layer_id));
@@ -2923,13 +2922,11 @@ function projectToGerbvLayers(
       if (planeLayerIds.has(padLid) && viaInCompactPourHole(padLid, pinXmm, pinYmm)) {
         continue;
       }
-      // Cadence Suppress：内层 signal 未连通焊盘不 dark（与 via 同源 via_suppressed）。
-      // Plane 同网已由 planeAllowsDarkNet 决定，不做 island 二次过滤。
+      // Cadence Suppress YES：未连通内层焊盘不 dark（signal + plane；photoplot 真标志）。
       if (
         viaSuppressLayerIds.has(padLid) &&
         copperOrder.includes(layerKey) &&
-        !outerCopperKeys.has(layerKey) &&
-        !planeLayerIds.has(padLid)
+        !outerCopperKeys.has(layerKey)
       ) {
         const padR = mm(Math.max(Number(p.w), Number(p.h)) / 2);
         const connected =
@@ -3120,8 +3117,8 @@ function projectToGerbvLayers(
           // Antipad VOID 已挖空则不 dark 回填。
           continue;
         }
-        // Cadence Suppress YES：仅 signal；plane 由 planeAllowsDarkNet / 段表 VOID 决定。
-        if (viaSuppressLayerIds.has(lid) && !planeLayerIds.has(lid)) {
+        // Cadence Suppress YES：未连通焊盘不 dark（含 plane；与 photoplot 一致）。
+        if (viaSuppressLayerIds.has(lid)) {
           const connected =
             layerHasTraceAt(layer, x, y, layerOuter * 0.5, viaNet) ||
             viaOnIslandCopper(lid, x, y);
@@ -3129,11 +3126,8 @@ function projectToGerbvLayers(
         }
         if (
           fromAltiumVendor &&
-          altiumViaRemoveUnusedStacks.has(String(row.padstackdef_id)) &&
-          copperOrder.includes(layer) &&
-          !outerCopperKeys.has(layer) &&
           !planeLayerIds.has(lid) &&
-          !layerHasTraceAt(layer, x, y, layerOuter * 0.5, viaNet)
+          viaUnusedMidSkip(String(row.padstackdef_id), layer)
         ) {
           continue;
         }
@@ -3186,7 +3180,7 @@ function projectToGerbvLayers(
         } else if (skipViaInPourHole(lid, viaNet, x, y)) {
           continue;
         }
-        if (viaSuppressLayerIds.has(lid) && !planeLayerIds.has(lid)) {
+        if (viaSuppressLayerIds.has(lid)) {
           const connected =
             layerHasTraceAt(layer, x, y, layerOuter * 0.5, viaNet) ||
             viaOnIslandCopper(lid, x, y);
@@ -3194,11 +3188,8 @@ function projectToGerbvLayers(
         }
         if (
           fromAltiumVendor &&
-          altiumViaRemoveUnusedStacks.has(String(row.padstackdef_id)) &&
-          copperOrder.includes(layer) &&
-          !outerCopperKeys.has(layer) &&
           !planeLayerIds.has(lid) &&
-          !layerHasTraceAt(layer, x, y, layerOuter * 0.5, viaNet)
+          viaUnusedMidSkip(String(row.padstackdef_id), layer)
         ) {
           continue;
         }
@@ -4206,6 +4197,7 @@ function projectToGerbvLayers(
       /** 真粗体面（Arial Bold 等） */
       faceAlreadyBold?: boolean;
       inverted?: boolean;
+      invertedRect?: boolean;
       mirrorX?: boolean;
       /** 镜像 Newstroke：字形 X 用 KiROUND（见 js-gerbv add-text） */
       roundGlyphXKi?: boolean;
@@ -4251,6 +4243,7 @@ function projectToGerbvLayers(
       inverted:
         cellInt(row, "is_inverted") !== 0 ||
         cellInt(row, "is_inverted_rect") !== 0,
+      invertedRect: cellInt(row, "is_inverted_rect") !== 0,
     };
     if (boxHeightMm > 0) textOpts.boxHeight = boxHeightMm;
     if (boxWidthMm > 0) textOpts.boxWidth = boxWidthMm;

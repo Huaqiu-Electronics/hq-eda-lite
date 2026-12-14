@@ -38,6 +38,26 @@ function milToMmAu(mil: number): number {
   return auToMm(Math.round(mil * 10000));
 }
 
+/**
+ * ASCII `REMOVEDPADS=SerializeLayerHash…,16777218=1,…`
+ * → `unusedMidRemoved[copperIdx]`（copperIdx = layer−1；1=Top→0）。
+ */
+export function parseRemovedPadsUm(rem: string): boolean[] | undefined {
+  if (!rem.includes("1677721") && !rem.includes("CustomLayerHash")) return undefined;
+  const um = new Array<boolean>(32).fill(false);
+  let any = false;
+  for (const m of rem.matchAll(/(\d{5,})=1/g)) {
+    const id = Number.parseInt(m[1]!, 10);
+    const layer = id >= 0x01000000 ? id - 0x01000000 : id;
+    const copperIdx = layer - 1;
+    if (copperIdx >= 0 && copperIdx < um.length) {
+      um[copperIdx] = true;
+      any = true;
+    }
+  }
+  return any ? um : undefined;
+}
+
 /** 无单位 → mil；显式 mm/mil/in。mil/裸数字经 AU 量化。 */
 export function asciiLenMm(text: string): number {
   const t = text.trim();
@@ -357,22 +377,10 @@ export function commitAsciiPad(
 
   // REMOVEDPADS=SerializeLayerHash…,16777218=1,16777219=1 → unusedMidRemoved[copperIdx]
   {
-    const rem = props.get("REMOVEDPADS") ?? "";
-    if (rem.includes("1677721") || rem.includes("CustomLayerHash")) {
+    const um = parseRemovedPadsUm(props.get("REMOVEDPADS") ?? "");
+    if (um) {
       pad.removeUnusedPadShapes = true;
-      const um = new Array<boolean>(32).fill(false);
-      let any = false;
-      for (const m of rem.matchAll(/(\d{5,})=1/g)) {
-        const id = Number.parseInt(m[1]!, 10);
-        // 0x01000000|layer：layer 1=Top …；内层铜下标 = layer-1。
-        const layer = id >= 0x01000000 ? id - 0x01000000 : id;
-        const copperIdx = layer - 1;
-        if (copperIdx >= 1 && copperIdx < um.length) {
-          um[copperIdx] = true;
-          any = true;
-        }
-      }
-      if (any) pad.unusedMidRemoved = um;
+      pad.unusedMidRemoved = um;
     }
   }
 
@@ -483,6 +491,11 @@ export function commitAsciiVia(
   const tentAll = asciiBool(props.get("TENTING") ?? "");
   via.tentTop = tentAll || asciiBool(props.get("TENTINGTOP") ?? "");
   via.tentBot = tentAll || asciiBool(props.get("TENTINGBOTTOM") ?? "");
+  // Via REMOVEDPADS（与 Pad 同口径；AD046 In* 金标少闪 ~2212×C0.4）。
+  {
+    const um = parseRemovedPadsUm(props.get("REMOVEDPADS") ?? "");
+    if (um) via.unusedMidRemoved = um;
+  }
   vias.push(via);
   return true;
 }

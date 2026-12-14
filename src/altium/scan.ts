@@ -30,7 +30,7 @@ import {
 import { parseAltiumRules } from "./ruleScan.js";
 import { parseAltiumStack } from "./stackScan.js";
 import { expandAltiumSpecialText, loadAltiumProjectParams } from "./textUtil.js";
-import type { AltiumBoard, AltiumComp, AltiumLine, AltiumSeg } from "./types.js";
+import type { AltiumBoard, AltiumComp, AltiumLine, AltiumSeg, AltiumVia } from "./types.js";
 import { emptyAltiumBoard } from "./types.js";
 import {
   auToMm,
@@ -219,7 +219,7 @@ function parseVias(data: Buffer, netNames: string[], vias: AltiumBoard["vias"]):
     const net = rd16(b, 3);
     // flags1 @1: bit5 tent top, bit6 tent bottom (KiCad AVIA6 / Altium Vias6).
     const flags1 = b[1] ?? 0;
-    const via = {
+    const via: AltiumVia = {
       xMm: auToMmFlash(rdI32(b, 13)),
       yMm: auToMmFlash(rdI32(b, 17)),
       sizeMm: auToMm(rdI32(b, 21)),
@@ -231,6 +231,11 @@ function parseVias(data: Buffer, netNames: string[], vias: AltiumBoard["vias"]):
     if (via.sizeMm <= 0) via.sizeMm = 0.45;
     if (via.drillMm <= 0) via.drillMm = 0.2;
     if (net !== kNetNone && net < netNames.length) via.netName = netNames[net]!;
+    // REMOVEDPADS：body[209+copperIdx]≠0（与 ASCII SerializeLayerHash 逐层一致；AD046）。
+    if (b.length >= 209 + 32) {
+      const um = Array.from(b.subarray(209, 209 + 32), (v) => v !== 0);
+      if (um.some(Boolean)) via.unusedMidRemoved = um;
+    }
     vias.push(via);
     pos += 5 + subLen;
   }

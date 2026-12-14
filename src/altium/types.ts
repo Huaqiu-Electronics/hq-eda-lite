@@ -49,6 +49,11 @@ export interface AltiumVia {
   netName: string;
   tentTop: boolean;
   tentBot: boolean;
+  /**
+   * Via `REMOVEDPADS` / Vias6 body[209+copperIdx]：内层已移除铜环。
+   * copperIdx 与 Pad 相同（0=Top…）；导出 `_um` 跳过暗闪。
+   */
+  unusedMidRemoved?: boolean[];
 }
 
 export interface AltiumPad {
