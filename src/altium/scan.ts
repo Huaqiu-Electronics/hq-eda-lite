@@ -20,6 +20,7 @@ import {
   altiumPlotLayerName,
   fillAltiumSheet,
   fillAltiumPlanePullback,
+  fillAltiumPlaneNets,
   mapAltiumLayerId,
   parseAltiumArcs,
   parseAltiumPads,
@@ -287,6 +288,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   }
   fillAltiumSheet(boardProps, board.sheet);
   fillAltiumPlanePullback(boardProps, board);
+  fillAltiumPlaneNets(boardProps, board.stack);
 
   const netRows = readPropRecords(cfb.stream("Nets6/Data"));
   const netNames: string[] = [];

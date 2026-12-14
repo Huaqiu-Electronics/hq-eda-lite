@@ -14,6 +14,7 @@ const KEPT = new Set([
   "PASTEMASKEXPANSION",
   "PLANECLEARANCE",
   "POLYGONCONNECT",
+  "PLANECONNECT",
   "HOLESIZE",
   "MATCHEDLENGTHS",
 ]);
@@ -132,6 +133,16 @@ export function fillAltiumRuleFromProps(props: PropMap, rule: AltiumRule): boole
   } else if (kindUp === "POLYGONCONNECT") {
     rule.style = propGet(props, "CONNECTSTYLE").trim();
     rule.gapMm = firstLen(props, ["AIRGAPWIDTH"]);
+    rule.widthMm = firstLen(props, ["RELIEFCONDUCTORWIDTH"]);
+    rule.minWidthMm = Number.parseFloat(propGet(props, "RELIEFENTRIES", "0"));
+  } else if (kindUp === "PLANECONNECT") {
+    // 正式 PLANECONNECTSTYLE=Direct|Relief|…；不写热焊盘宏，仅 Direct+单网时同网免开窗。
+    rule.style = (
+      propGet(props, "PLANECONNECTSTYLE") || propGet(props, "CONNECTSTYLE")
+    ).trim();
+    rule.stylePad = propGet(props, "PAD.PLANECONNECTSTYLE").trim();
+    rule.styleVia = propGet(props, "VIA.PLANECONNECTSTYLE").trim();
+    rule.gapMm = firstLen(props, ["RELIEFAIRGAP", "AIRGAPWIDTH"]);
     rule.widthMm = firstLen(props, ["RELIEFCONDUCTORWIDTH"]);
     rule.minWidthMm = Number.parseFloat(propGet(props, "RELIEFENTRIES", "0"));
   } else if (kindUp === "HOLESIZE") {

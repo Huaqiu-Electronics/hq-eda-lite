@@ -56,6 +56,7 @@ function expandPadLayers(
   layers: string[],
   copper: number,
   attr: string,
+  copperNames?: readonly string[],
 ): number[] {
   const out = new Set<number>();
   const first = LayerType.Conductor1;
@@ -66,7 +67,7 @@ function expandPadLayers(
       for (let i = first; i <= last; i++) out.add(i);
       continue;
     }
-    const id = mapKicadLayer(raw.trim(), copper);
+    const id = mapKicadLayer(raw.trim(), copper, copperNames);
     if (id !== undefined) out.add(id);
   }
   if (!out.size) {
@@ -83,8 +84,8 @@ function ensurePadstack(ctx: WriteCtx, pad: KicadPad, cache: Map<string, string>
   const key = padstackKey(pad);
   const hit = cache.get(key);
   if (hit) return hit;
-  const { edit, copper } = ctx;
-  const layers = expandPadLayers(pad.layers, copper, pad.attr);
+  const { edit, copper, copperNames } = ctx;
+  const layers = expandPadLayers(pad.layers, copper, pad.attr, copperNames);
   const fromId = layers[0] ?? LayerType.Conductor1;
   const toId = layers[layers.length - 1] ?? fromId;
   const padstackId = edit.nextId("padstack_def", TableId.PadstackDef);

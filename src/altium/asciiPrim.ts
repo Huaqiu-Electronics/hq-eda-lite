@@ -264,7 +264,8 @@ export function commitAsciiPad(
   pad.name = (props.get("NAME") ?? "").trim();
   pad.xMm = asciiCoordMm(props, "X");
   pad.yMm = asciiCoordMm(props, "Y");
-  // 分层尺寸：显式 TOP/MID/BOT（含 0=该层无铜）；缺轴时回退 XSIZE/YSIZE
+  // 分层尺寸：键存在且为 0 → 该层无铜（AD063 MIDXSIZE=0mil）；
+  // 键整层缺省 → 回退 XSIZE/YSIZE（AD025 通孔仅 TOP*，ASCII 省略 MID/BOT）。
   // （AD001 排针：仅 XSIZE + TOPYSIZE/MIDYSIZE/BOTYSIZE，无 TOPXSIZE）。
   const hasTop = props.has("TOPXSIZE") || props.has("TOPYSIZE");
   const hasMid = props.has("MIDXSIZE") || props.has("MIDYSIZE");
@@ -288,7 +289,7 @@ export function commitAsciiPad(
     layerPresent: boolean,
     fallbackMm: number,
   ): number => {
-    if (!layerPresent) return 0;
+    if (!layerPresent) return fallbackMm;
     if (props.has(key)) return asciiLenMm(props.get(key) ?? "");
     return fallbackMm;
   };

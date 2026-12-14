@@ -19,6 +19,8 @@ export type WriteCtx = {
   /** Scanned KiCad board (Y-flipped) */
   src: KicadBoard;
   copper: number;
+  /** `(layers)` 物理序铜名，供 mapKicadLayer 解析非 InN.Cu 别名。 */
+  copperNames: string[];
   nets: NetMaps;
   stats: ImportStats;
   parentByRef: Map<string, string>;
@@ -34,11 +36,24 @@ export function buildNetMaps(kicad: KicadBoard): NetMaps {
     const name = net.name.trim();
     if (name) unique.add(name);
   }
+  // KiCad 10 可无板级 `(net N "name")`：网名只出现在区/焊盘等对象上。
+  for (const zone of kicad.zones) {
+    const name = zone.netName.trim();
+    if (name) unique.add(name);
+  }
+  for (const fp of kicad.footprints) {
+    for (const pad of fp.pads) {
+      const name = (pad.netName || "").trim();
+      if (name) unique.add(name);
+    }
+  }
   const sorted = [...unique].sort();
   const netIdByName = new Map<string, number>();
   sorted.forEach((name, i) => netIdByName.set(name, i + 1));
   const nameByKicadId = new Map<number, string>();
-  for (const net of kicad.nets) nameByKicadId.set(net.id, net.name);
+  for (const net of kicad.nets) {
+    if (net.id !== 0 || net.name.trim()) nameByKicadId.set(net.id, net.name);
+  }
   return {
     netIdByName,
     idByName: netIdByName,

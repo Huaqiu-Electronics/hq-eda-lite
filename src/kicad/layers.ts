@@ -88,6 +88,8 @@ export function expandZoneLayers(
 export function mapKicadLayer(
   layer: string,
   copperCount: number,
+  /** `(layers)` 物理序铜名；缺省时仅认 F.Cu / B.Cu / InN.Cu。 */
+  copperNames?: readonly string[],
 ): number | undefined {
   if (copperCount < 2) return undefined;
   const name = layer.trim();
@@ -99,6 +101,13 @@ export function mapKicadLayer(
     const idx = Number.parseInt(name.slice(2, name.length - 3), 10);
     if (Number.isFinite(idx) && idx >= 1 && idx + 1 <= copperCount) {
       return LayerType.Conductor1 + idx;
+    }
+  }
+  // 叠构声明的铜名（Gnd2.Cu / Inner1.Cu / TOP.Cu…）→ 物理下标；禁止按名字猜电源/地。
+  if (copperNames && copperNames.length >= 2) {
+    const at = copperNames.findIndex((n) => n.trim().toLowerCase() === lower);
+    if (at >= 0 && at < copperCount) {
+      return LayerType.Conductor1 + at;
     }
   }
   if (lower === "edge.cuts") return LayerType.Outline;
@@ -141,8 +150,9 @@ export function mapKicadLayer(
 export function mapAreaLayer(
   layer: string,
   copperCount: number,
+  copperNames?: readonly string[],
 ): number {
-  const id = mapKicadLayer(layer, copperCount);
+  const id = mapKicadLayer(layer, copperCount, copperNames);
   return id === undefined ? LayerType.Keepout1 : id;
 }
 

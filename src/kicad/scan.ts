@@ -45,6 +45,7 @@ import {
   propertyValue,
   readAt,
   readLayer,
+  readNet,
   readNetId,
   readNetName,
   collectCustomPrimitiveRings,
@@ -91,22 +92,34 @@ function numProp(node: KicadNode, name: string, fallback = 0): number {
   return Number.isFinite(v) ? v : fallback;
 }
 
-function countCopper(layers: KicadNode): number {
-  let n = 0;
+/**
+ * 从 `(layers …)` 抽出物理序铜名（与 Gerber L 序一致）。
+ * 格式：`(N "Name" signal|power|mixed|jumper)` 或旧式 `(N Name signal)`。
+ */
+function readCopperLayerNames(layers: KicadNode): string[] {
+  const names: string[] = [];
   for (const k of layers.kids.slice(1)) {
     if (!k.isList) continue;
-    // (0 "F.Cu" signal) or (F.Cu signal)
     const a1 = atomAt(k, 1);
     const a2 = atomAt(k, 2);
-    const name = a1.includes(".Cu") || a1 === "F.Cu" || a1 === "B.Cu" ? a1 : a2;
-    const typ = name === a1 ? a2 : atomAt(k, 3);
-    if (/Cu$/i.test(name) || typ === "signal" || typ === "power" || typ === "mixed") {
-      if (/\.Cu$/i.test(name) || /^F\.Cu$/i.test(name) || /^B\.Cu$/i.test(name) || /^In\d+\.Cu$/i.test(name)) {
-        n++;
-      }
+    const name = /\.Cu/i.test(a1) ? a1 : a2;
+    const typ = (/\.Cu/i.test(a1) ? a2 : atomAt(k, 3)).toLowerCase();
+    if (!name || !/\.Cu/i.test(name)) continue;
+    if (
+      typ !== "signal" &&
+      typ !== "power" &&
+      typ !== "mixed" &&
+      typ !== "jumper"
+    ) {
+      continue;
     }
+    names.push(name);
   }
-  return Math.max(2, n || 2);
+  return names;
+}
+
+function countCopper(layers: KicadNode): number {
+  return Math.max(2, readCopperLayerNames(layers).length || 2);
 }
 
 function parseArcNode(node: KicadNode): KicadArc | null {
@@ -1013,13 +1026,16 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
   board.sourcePath = sourcePath;
   board.version = numProp(root, "version");
   const layers = child(root, "layers");
-  if (layers) board.copperCount = countCopper(layers);
+  if (layers) {
+    board.copperLayerNames = readCopperLayerNames(layers);
+    board.copperCount = countCopper(layers);
+  }
 
   for (const net of children(root, "net")) {
-    const id = numInt(atomAt(net, 1));
-    const name = atomAt(net, 2);
-    if (!name && id === 0) continue;
-    board.nets.push({ id, name });
+    // 旧式 `(net N "name")`；KiCad 10 可只写 `(net "/GND")`。
+    const parsed = readNet(net);
+    if (!parsed.netName.trim() && parsed.netId === 0) continue;
+    board.nets.push({ id: parsed.netId, name: parsed.netName });
   }
 
   for (const seg of children(root, "segment")) {

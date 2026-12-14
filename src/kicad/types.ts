@@ -354,6 +354,12 @@ export type KicadBoard = {
   setup: KicadSetupDef;
   stackup: KicadStackup;
   copperCount: number;
+  /**
+   * `(layers …)` 中 signal/power/mixed/jumper 且名含 `.Cu` 的层名，
+   * 自上而下物理序（与 Gerber L1…Ln / CopperConductor 序一致）。
+   * 用于 Gnd2.Cu、Inner1.Cu 等非 InN.Cu 别名 → 导体下标。
+   */
+  copperLayerNames: string[];
   nets: KicadNet[];
   netClasses: KicadNetClass[];
   segments: KicadSeg[];
@@ -427,6 +433,7 @@ export function emptyBoard(sourcePath = ""): KicadBoard {
       dielectricConstraints: false,
     },
     copperCount: 2,
+    copperLayerNames: [],
     nets: [],
     netClasses: [],
     segments: [],

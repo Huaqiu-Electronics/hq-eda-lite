@@ -740,3 +740,28 @@ export function fillAltiumPlanePullback(
   }
   if (pb > 1e-9) board.planePullbackMm = pb;
 }
+
+/**
+ * Board `PLANE{n}NETNAME` → stack.copper[].netName（Internal Plane 39–54，n=1…16）。
+ * 正式字段；用于 PlaneConnect=Direct 时同网省略负片开窗（非名启发）。
+ */
+export function fillAltiumPlaneNets(
+  boardProps: PropMap,
+  stack: { copper: { altiumIndex: number; netName?: string }[] },
+): void {
+  for (let n = 1; n <= 16; n++) {
+    const raw = (
+      boardProps.get(`PLANE${n}NETNAME`) ??
+      boardProps.get(`plane${n}netname`) ??
+      ""
+    ).trim();
+    if (!raw) continue;
+    const altiumIndex = 38 + n;
+    for (const cu of stack.copper) {
+      if (cu.altiumIndex === altiumIndex) {
+        cu.netName = raw;
+        break;
+      }
+    }
+  }
+}

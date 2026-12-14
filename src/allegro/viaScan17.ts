@@ -24,6 +24,8 @@ export function readVias17(board: AllegroBoard, data: Buffer): AllegroVia[] {
   const netByBranch = new Map<number, string>();
   for (let i = 0; i + 64 <= data.length; i++) {
     if (data[i] !== 0x04) continue;
+    // 与 scanBranches17 一致：BRANCH class/subclass 须为 0，滤幽灵键。
+    if (data[i + 2] !== 0 || data[i + 3] !== 0) continue;
     const key = u32(data, i + 4);
     if (!key || netByBranch.has(key)) continue;
     const name = netByKey.get(u32(data, i + 12)) ?? netByKey.get(u32(data, i + 8)) ?? "";

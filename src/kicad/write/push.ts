@@ -20,6 +20,7 @@ export function pushKicadToBoard(src: KicadBoard, edit: BoardEdit): ImportStats 
     board: edit,
     src,
     copper: Math.max(2, src.copperCount || 2),
+    copperNames: src.copperLayerNames ?? [],
     nets,
     stats,
     parentByRef: new Map(),

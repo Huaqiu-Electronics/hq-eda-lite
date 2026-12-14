@@ -90,14 +90,14 @@ function writeOpenStrokeSeg(
 
 /** Write board/fp stroked lines as graphic_path + segment_type=1. */
 export function writeGraphicsLines(ctx: WriteCtx): void {
-  const { src: board, copper, parentByRef, stats } = ctx;
+  const { src: board, copper, copperNames, parentByRef, stats } = ctx;
   let lineWritten = 0;
   let skipped = 0;
   const dashRatio = board.setup.dashLengthRatio;
   const gapRatio = board.setup.gapLengthRatio;
   for (const line of board.graphics) {
     // Keep source plot strokes separately from the assembled board outline.
-    const layerId = mapKicadLayer(line.layer, copper);
+    const layerId = mapKicadLayer(line.layer, copper, copperNames);
     if (layerId === undefined) {
       skipped++;
       continue;
@@ -143,13 +143,13 @@ export function writeGraphicsLines(ctx: WriteCtx): void {
  * source_shape_type=4 so Gerber export uses strokeCirclePath, not zero-length segs.
  */
 export function writeGraphicsExtras(ctx: WriteCtx): void {
-  const { src: board, edit, copper, parentByRef, stats } = ctx;
+  const { src: board, edit, copper, copperNames, parentByRef, stats } = ctx;
   let arcWritten = 0;
   let circleWritten = 0;
   let labelWritten = 0;
 
   for (const arc of board.arcs) {
-    const layerId = mapKicadLayer(arc.layer, copper);
+    const layerId = mapKicadLayer(arc.layer, copper, copperNames);
     if (layerId === undefined || !(arc.radiusMm > 0)) continue;
     // 整圆 arc：toGerbv.strokeSegs 会滤掉 start==end 段，必须走 source_shape_type=4。
     const fullCircle =
@@ -236,7 +236,7 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
     // 描边环会在 Mask 上变成细环，与 KiCad 实心圆 XOR（vme F.Mask ≈1.97）。
     // 填充圆只走 area_figure（含 Edge.Cuts 开孔）；此处再画环会 XOR。
     if (circle.filled) continue;
-    const layerId = mapKicadLayer(circle.layer, copper);
+    const layerId = mapKicadLayer(circle.layer, copper, copperNames);
     if (layerId === undefined || !(circle.radiusMm > 0)) continue;
     // 与 V5 KicadGfxWrite 一致：origin = 圆心；width/height = 直径。
     // toGerbv 对 source_shape_type=4 按圆心+直径描环。
@@ -283,7 +283,7 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
   for (const poly of board.polys) {
     // 纯填充只走 area_figure（含 Edge.Cuts）；fill+width 时仍写轮廓描边。
     if (poly.filled && !(poly.widthMm > 0)) continue;
-    const layerId = mapKicadLayer(poly.layer, copper);
+    const layerId = mapKicadLayer(poly.layer, copper, copperNames);
     if (layerId === undefined || poly.pts.length < 2) continue;
     const widthMm = poly.widthMm > 0 ? poly.widthMm : 0.12;
     const parent = poly.ownerRef
@@ -386,7 +386,7 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
     // 尊重 pcbplotparams.plotreference / plotvalue
     if (text.isDesignator && !board.setup.plotReference) continue;
     if (text.isValue && !board.setup.plotValue) continue;
-    const layerId = mapKicadLayer(text.layer, copper);
+    const layerId = mapKicadLayer(text.layer, copper, copperNames);
     if (layerId === undefined) continue;
     // 封装文字在写出时展开 REFERENCE/VALUE/自定义 property（066 `${Purpose…}`）。
     // 板级 ${COMPANY}/${TITLE} 已在导入扫描时写入 text.text。

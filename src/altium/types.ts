@@ -410,6 +410,10 @@ export interface AltiumRule {
    * → 开窗 = drill+2×exp = 0.3048，非 size+2×exp）。
    */
   solderFromHole?: boolean;
+  /** PlaneConnect `PAD.PLANECONNECTSTYLE`（All 规则分流）；空则回退 style。 */
+  stylePad?: string;
+  /** PlaneConnect `VIA.PLANECONNECTSTYLE`；空则回退 style。 */
+  styleVia?: string;
 }
 
 /**
@@ -441,6 +445,11 @@ export interface AltiumStackCu {
    * 写入 layer_stack.layer_type=plane，Gerber 名 CopperPlaneN.GPN（InP）。
    */
   isPlane?: boolean;
+  /**
+   * Board `PLANE{n}NETNAME`（n=altiumIndex−38）。单网如 `GND`；
+   * `(No Net)` / `(Multiple Nets)` 表示无网或分割平面（导出不按同网省略开窗）。
+   */
+  netName?: string;
   hasCopper: boolean;
   copperMm: number;
   hasDiel: boolean;

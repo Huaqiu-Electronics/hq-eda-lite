@@ -49,8 +49,8 @@ export function pushAltiumToBoard(
       meta.add({ key: "altium_sheet_x_mm", value: String(src.sheet.xMm) });
       meta.add({ key: "altium_sheet_y_mm", value: String(src.sheet.yMm) });
     }
-    // Internal Plane 负片开窗：正式 PlaneClearance / PULLBACKDISTANCE。
-    // 不写 PlaneConnect Relief/Direct（热焊盘连通模式在导入侧屏蔽）。
+    // Internal Plane 负片开窗：正式 PlaneClearance / PULLBACKDISTANCE / PLANE{n}NETNAME。
+    // PlaneConnect：仅记录 style；Relief 热焊盘宏仍屏蔽（一律圆开窗）；Direct+单网同网免开窗。
     // 板级 All（焊盘默认）与 SCOPE=IsVia（过孔）分字段写入；禁混用单一 gap。
     const planeClr = (() => {
       let byName: (typeof src.rules)[number] | undefined;
@@ -96,6 +96,60 @@ export function pushAltiumToBoard(
         key: "altium_plane_pullback_mm",
         value: String(src.planePullbackMm),
       });
+    }
+    // PlaneConnect：仅 All/All（PRIORITY 越小越高）；Relief 热焊盘宏仍屏蔽。
+    {
+      let best: (typeof src.rules)[number] | undefined;
+      let bestPri = Number.POSITIVE_INFINITY;
+      for (const rule of src.rules) {
+        if (rule.kind.toUpperCase() !== "PLANECONNECT" || !rule.enabled) continue;
+        if (!rule.scopeAll) continue;
+        if (rule.priority < bestPri) {
+          bestPri = rule.priority;
+          best = rule;
+        }
+      }
+      if (best) {
+        const style = (best.style ?? "").trim();
+        const padSt = (best.stylePad || style).trim();
+        const viaSt = (best.styleVia || style).trim();
+        if (style) meta.add({ key: "altium_plane_connect_style", value: style });
+        if (padSt) meta.add({ key: "altium_plane_connect_pad_style", value: padSt });
+        if (viaSt) meta.add({ key: "altium_plane_connect_via_style", value: viaSt });
+      }
+      // 正式 SCOPE1EXPRESSION=IsVia 的 PlaneConnect 覆盖 via 风格（AD058）。
+      let viaBest: (typeof src.rules)[number] | undefined;
+      let viaPri = Number.POSITIVE_INFINITY;
+      for (const rule of src.rules) {
+        if (rule.kind.toUpperCase() !== "PLANECONNECT" || !rule.enabled) continue;
+        if (rule.scope1.trim().toLowerCase() !== "isvia") continue;
+        if (rule.priority < viaPri) {
+          viaPri = rule.priority;
+          viaBest = rule;
+        }
+      }
+      const viaScoped = (viaBest?.style || viaBest?.styleVia || "").trim();
+      if (viaScoped) {
+        meta.add({ key: "altium_plane_connect_via_style", value: viaScoped });
+      }
+    }
+    // 物理铜序 → 单网名；跳过 (No Net)/(Multiple Nets)。
+    {
+      const parts: string[] = [];
+      for (let i = 0; i < src.stack.copper.length; i++) {
+        const cu = src.stack.copper[i]!;
+        if (!cu.isPlane) continue;
+        const net = (cu.netName ?? "").trim();
+        if (!net) continue;
+        const up = net.toUpperCase();
+        if (up === "(NO NET)" || up === "(MULTIPLE NETS)" || up === "NO NET") {
+          continue;
+        }
+        parts.push(`${i}=${net}`);
+      }
+      if (parts.length > 0) {
+        meta.add({ key: "altium_plane_nets", value: parts.join(";") });
+      }
     }
   }
   stats.notes.push(noteView(src));

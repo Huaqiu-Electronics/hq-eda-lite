@@ -388,6 +388,26 @@ function copyOnePkg(name, srcRoot, dstRoot, prebuilds) {
         "  warn: Cadence fixedAdvanceCadence missing — Allegro stick XOR~26 until restore",
       );
     }
+    // 旁路仓库 js-gerbv 的 backend（ROTATEDRECTD / RoundRect 等），避免 npm 包覆盖 WIP。
+    const gerbvRepoLib = [
+      path.resolve(LITE_ROOT, "..", "..", "js-gerbv", "lib"),
+      path.resolve(LITE_ROOT, "..", "js-gerbv", "lib"),
+    ].find((p) => fs.existsSync(path.join(p, "backend", "export-rs274x.js")));
+    if (gerbvRepoLib) {
+      const backendFiles = ["backend/export-rs274x.js", "backend/image.js", "backend/index.js"];
+      for (const rel of backendFiles) {
+        const src = path.join(gerbvRepoLib, rel);
+        const dst = path.join(dstRoot, "lib", rel);
+        if (!fs.existsSync(src)) continue;
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.copyFileSync(src, dst);
+      }
+      const idxSrc = path.join(path.dirname(gerbvRepoLib), "index.js");
+      if (fs.existsSync(idxSrc)) {
+        fs.copyFileSync(idxSrc, path.join(dstRoot, "index.js"));
+      }
+      console.log("  ok js-gerbv backend ← " + gerbvRepoLib);
+    }
     return;
   }
 

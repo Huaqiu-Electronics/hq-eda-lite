@@ -172,25 +172,56 @@ export function parseArc(node: KicadNode): KicadArc | undefined {
   const s = readXy(node, "start");
   const m = readXy(node, "mid");
   const e = readXy(node, "end");
-  if (!s || !m || !e) return undefined;
-  // 011 F.Silk：两条 start==end 的 gr_arc（logo 小环）曾被 circleFrom3 整段丢掉。
-  const fullCircle = Math.hypot(s.x - e.x, s.y - e.y) <= 1e-9;
-  let c = circleFrom3(s.x, s.y, m.x, m.y, e.x, e.y);
-  if (!c && fullCircle) c = circleFromFullArcSME(s.x, s.y, m.x, m.y);
-  if (!c) return undefined;
+  // 新格式：start/mid/end 在圆周上。
+  if (s && m && e) {
+    // 011 F.Silk：两条 start==end 的 gr_arc（logo 小环）曾被 circleFrom3 整段丢掉。
+    const fullCircle = Math.hypot(s.x - e.x, s.y - e.y) <= 1e-9;
+    let c = circleFrom3(s.x, s.y, m.x, m.y, e.x, e.y);
+    if (!c && fullCircle) c = circleFromFullArcSME(s.x, s.y, m.x, m.y);
+    if (!c) return undefined;
+    return {
+      x1Mm: s.x,
+      y1Mm: s.y,
+      x2Mm: e.x,
+      y2Mm: e.y,
+      cxMm: c.cx,
+      cyMm: c.cy,
+      radiusMm: c.radius,
+      clockwise: c.clockwise,
+      widthMm: 0.15,
+      layer: "",
+      ownerRef: "",
+      fullCircle: fullCircle || undefined,
+    };
+  }
+  // 旧格式：`(start cx cy) (end x y) (angle deg)` — start 是圆心；
+  // 圆周起点 = end 绕圆心旋转 +angle（板坐标，对齐随包 Gerber 接缝）。
+  if (!s || !e) return undefined;
+  const angleRaw = prop1(node, "angle");
+  if (!angleRaw) return undefined;
+  const angleDeg = numReal(angleRaw, 0);
+  if (!(Math.abs(angleDeg) > 0) || !Number.isFinite(angleDeg)) return undefined;
+  const radiusMm = Math.hypot(e.x - s.x, e.y - s.y);
+  if (!(radiusMm > 0) || !Number.isFinite(radiusMm)) return undefined;
+  const rad = (angleDeg * Math.PI) / 180;
+  const dx = e.x - s.x;
+  const dy = e.y - s.y;
+  const startX = s.x + dx * Math.cos(rad) - dy * Math.sin(rad);
+  const startY = s.y + dx * Math.sin(rad) + dy * Math.cos(rad);
+  if (!Number.isFinite(startX) || !Number.isFinite(startY)) return undefined;
+  const cross = (startX - s.x) * (e.y - s.y) - (startY - s.y) * (e.x - s.x);
   return {
-    x1Mm: s.x,
-    y1Mm: s.y,
+    x1Mm: startX,
+    y1Mm: startY,
     x2Mm: e.x,
     y2Mm: e.y,
-    cxMm: c.cx,
-    cyMm: c.cy,
-    radiusMm: c.radius,
-    clockwise: c.clockwise,
+    cxMm: s.x,
+    cyMm: s.y,
+    radiusMm,
+    clockwise: cross < 0,
     widthMm: 0.15,
     layer: "",
     ownerRef: "",
-    fullCircle: fullCircle || undefined,
   };
 }
 

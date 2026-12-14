@@ -238,7 +238,7 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
     const onEdge = /edge\.cuts/i.test(poly.layer);
     const layerId = onEdge
       ? LAYER.BoardOutline
-      : mapKicadLayer(poly.layer, ctx.copper);
+      : mapKicadLayer(poly.layer, ctx.copper, ctx.copperNames);
     if (layerId == null) continue;
     const onSilk = /silk/i.test(poly.layer);
     const onCu = /(^|[.])Cu$/i.test(poly.layer);
@@ -291,7 +291,7 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
     const onEdge = /edge\.cuts/i.test(circle.layer);
     const layerId = onEdge
       ? LAYER.BoardOutline
-      : mapKicadLayer(circle.layer, ctx.copper);
+      : mapKicadLayer(circle.layer, ctx.copper, ctx.copperNames);
     if (layerId == null) continue;
     const figId = ctx.board.nextId("area_figure", TBL.AreaFigure);
     const paintR =

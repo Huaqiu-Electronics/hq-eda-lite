@@ -26,6 +26,7 @@ export function viaPadLayers(
   copper: number,
   segments: KicadSeg[],
   allVias: KicadVia[] = [],
+  copperNames: readonly string[] = [],
 ): number[] {
   if (!via.removeUnusedLayers) {
     return fullViaSpan(fromId, toId);
@@ -49,7 +50,7 @@ export function viaPadLayers(
     if (toId !== fromId) pads.push(toId);
   }
   for (const name of via.zoneLayerConnections) {
-    const lid = mapKicadLayer(name, copper);
+    const lid = mapKicadLayer(name, copper, copperNames);
     if (lid != null && lid >= fromId && lid <= toId) pads.push(lid);
   }
   const padR = Math.max(via.sizeMm * 0.5, 0.01);
@@ -63,7 +64,7 @@ export function viaPadLayers(
       (seg.x2Mm - via.xMm) * (seg.x2Mm - via.xMm) +
       (seg.y2Mm - via.yMm) * (seg.y2Mm - via.yMm);
     if (d1 > padR2 && d2 > padR2) continue;
-    const lid = mapKicadLayer(seg.layer, copper);
+    const lid = mapKicadLayer(seg.layer, copper, copperNames);
     if (lid != null && lid >= fromId && lid <= toId) pads.push(lid);
   }
   const uniq = [...new Set(pads)].sort((a, b) => a - b);
@@ -154,12 +155,13 @@ export function writeVias(ctx: WriteCtx, src?: KicadBoard) {
 }
 
 function writeOneVia(ctx: WriteCtx, via: KicadVia, board: KicadBoard) {
+  const names = ctx.copperNames;
   let from =
-    mapKicadLayer(via.layerFrom, ctx.copper) ??
-    mapKicadLayer("F.Cu", ctx.copper)!;
+    mapKicadLayer(via.layerFrom, ctx.copper, names) ??
+    mapKicadLayer("F.Cu", ctx.copper, names)!;
   let to =
-    mapKicadLayer(via.layerTo, ctx.copper) ??
-    mapKicadLayer("B.Cu", ctx.copper)!;
+    mapKicadLayer(via.layerTo, ctx.copper, names) ??
+    mapKicadLayer("B.Cu", ctx.copper, names)!;
   if (from > to) [from, to] = [to, from];
 
   const sizeMm = via.sizeMm > 0.01 ? via.sizeMm : 0.45;
@@ -170,6 +172,7 @@ function writeOneVia(ctx: WriteCtx, via: KicadVia, board: KicadBoard) {
     ctx.copper,
     board.segments,
     board.vias,
+    names,
   );
   const padKeySuffix = via.removeUnusedLayers
     ? "u" + padLayers.join(".")

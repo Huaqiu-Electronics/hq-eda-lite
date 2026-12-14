@@ -29,6 +29,7 @@ import {
   altiumPlotLayerName,
   fillAltiumSheet,
   fillAltiumPlanePullback,
+  fillAltiumPlaneNets,
 } from "./primScan.js";
 import { fillAltiumRuleFromProps } from "./ruleScan.js";
 import { parseAltiumStack } from "./stackScan.js";
@@ -831,6 +832,7 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
   );
   fillAltiumSheet(boardProps, board.sheet);
   fillAltiumPlanePullback(boardProps, board);
+  fillAltiumPlaneNets(boardProps, board.stack);
 
   // 外框：ASCII 挖槽 Region 常在，但最大环偶缺 → 用 Board VX 补外轮廓。
   {

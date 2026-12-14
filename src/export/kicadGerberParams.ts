@@ -113,13 +113,19 @@ export function applyKicadPlotToProfile(
   };
 }
 
-/** HQ 板 Y 已相对 KiCad 取负：originY = −aux_y。 */
-export function plotOriginFromKicadParams(plot: KicadPcbPlotParams): {
+/**
+ * Gerber 数值原点。
+ *
+ * KiCad 10 随包金标：即使 `(useauxorigin yes)`，坐标仍是板绝对系（Y 翻转后）；
+ * `%TF.SameCoordinates,PXxPYy*%` 只标识辅助原点，不把数值改成相对 aux。
+ * 对数值再减 aux 会与同目录 Gerber 整板错位（0368/0340/0418 等大面积 XOR）。
+ * `useauxorigin` / `aux_axis_origin` 仍入库供元数据；此处不平移几何。
+ */
+export function plotOriginFromKicadParams(_plot: KicadPcbPlotParams): {
   originX: number;
   originY: number;
 } {
-  if (!plot.useAuxOrigin) return { originX: 0, originY: 0 };
-  return { originX: plot.auxOriginXMm, originY: -plot.auxOriginYMm };
+  return { originX: 0, originY: 0 };
 }
 
 /**

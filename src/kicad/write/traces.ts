@@ -35,7 +35,7 @@ function endsTouch(
 export function writeTraces(ctx: WriteCtx, src: KicadBoard) {
   const prepared: SegRow[] = [];
   for (const seg of src.segments) {
-    const layerId = mapKicadLayer(seg.layer, ctx.copper);
+    const layerId = mapKicadLayer(seg.layer, ctx.copper, ctx.copperNames);
     if (layerId == null) continue;
     const width = mmToStore(seg.widthMm);
     if (width <= 0) continue;

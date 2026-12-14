@@ -82,7 +82,7 @@ export function writeCopper(ctx: WriteCtx): void {
     }
 
     for (const target of layers) {
-      const layerId = mapKicadLayer(target, copper);
+      const layerId = mapKicadLayer(target, copper, ctx.copperNames);
       if (layerId === undefined) {
         stats.notes.push("跳过未映射 zone 层: " + target);
         continue;
@@ -122,7 +122,8 @@ export function writeCopper(ctx: WriteCtx): void {
         is_filled: "1",
         width_mm: String(dbu(maxX - minX)),
         height_mm: String(dbu(maxY - minY)),
-        raw_geom_json: JSON.stringify(zone.rules ?? {}),
+        // 禁止 raw_geom_json / fill_options 旁路：成面/多岛/热连通不进旁路字段。
+        raw_geom_json: "",
         net_id: netId > 0 ? String(netId) : "",
         zone_row_id: "",
         island_index: "0",
