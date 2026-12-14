@@ -1223,11 +1223,7 @@ function projectToGerbvLayers(
     if (Number(row.via_suppressed) === 1) {
       viaSuppressLayerIds.add(lid);
     }
-    const plotNeg = String(row.plot_negative ?? "").trim().toLowerCase();
-    if (
-      (plotNeg === "1" || plotNeg === "true") &&
-      (planeLayerIds.has(lid) || isPlaneRow)
-    ) {
+    if (Number(row.plot_negative) === 1 && (planeLayerIds.has(lid) || isPlaneRow)) {
       planeNegLayerIds.add(lid);
       planeLayerIds.add(lid);
     }

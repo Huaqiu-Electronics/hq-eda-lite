@@ -1,7 +1,7 @@
 -- HQ PCB V5 Data Dictionary Tables Initialization SQL
 -- Namespace: hq_pcb_v5_data_dictionary_sqlite
 -- Dialect: sqlite
--- Generated: 2026-12-14T04:55:42.602Z
+-- Generated: 2026-12-14T04:58:50.931Z
 -- Branch: trunk
 -- Version: 1.0
 -- Baseline: empty dictionary
@@ -653,7 +653,7 @@ CREATE TABLE "layer_stack" (
   "loss_tangent" TEXT DEFAULT '',
   "pin_suppressed" INTEGER DEFAULT 0,
   "via_suppressed" INTEGER DEFAULT 0,
-  "plot_negative" TEXT NOT NULL DEFAULT '0',
+  "plot_negative" INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY ("id")
 );
 

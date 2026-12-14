@@ -620,7 +620,7 @@ const TABLE_META = Object.freeze({
     { name: "loss_tangent", sqlType: "TEXT", defaultValue: "\"\"" },
     { name: "pin_suppressed", sqlType: "INTEGER", defaultValue: "0" },
     { name: "via_suppressed", sqlType: "INTEGER", defaultValue: "0" },
-    { name: "plot_negative", sqlType: "TEXT", defaultValue: "0" }
+    { name: "plot_negative", sqlType: "INTEGER", defaultValue: "0" }
     ],
   },
   "layer_stack_material": {
