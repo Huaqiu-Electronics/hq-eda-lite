@@ -81,7 +81,11 @@ export function writeStack(ctx: WriteCtx): void {
     }
     const thick =
       cu.hasCopper && cu.copperMm > 0 ? cu.copperMm : kCuThickMm;
-    addRow(cu.name || `Signal ${i + 1}`, "signal", thick);
+    addRow(
+      cu.name || (cu.isPlane ? `Plane ${i + 1}` : `Signal ${i + 1}`),
+      cu.isPlane ? "plane" : "signal",
+      thick,
+    );
   }
   if (stack.hasMaskBot) {
     addRow(

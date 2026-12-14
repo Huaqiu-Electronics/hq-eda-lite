@@ -21,6 +21,7 @@ import {
   commitAsciiVia,
   flushAsciiTracks,
   parseAsciiProps,
+  resolveAsciiRegionCompFromPads,
   type AsciiTrackRaw,
 } from "./asciiPrim.js";
 import { altiumLayerFromName } from "./layers.js";
@@ -346,7 +347,6 @@ function inferAsciiCopper(boardProps: PropMap): number {
       name.includes("overlay") ||
       name.includes("solder") ||
       name.includes("paste") ||
-      name.includes("plane") ||
       name.includes("drill") ||
       name.includes("mech")
     ) {
@@ -358,7 +358,8 @@ function inferAsciiCopper(boardProps: PropMap): number {
       name.includes("mid layer") ||
       name.includes("mid-layer") ||
       name.includes("signal") ||
-      name.includes("ground")
+      name.includes("ground") ||
+      name.includes("plane")
     ) {
       signal++;
     }
@@ -678,7 +679,15 @@ function commitRecord(
     return;
   }
   if (t === "region") {
-    if (commitAsciiRegion(props, ctx.netNames, ctx.board.regions, ctx.state)) {
+    if (
+      commitAsciiRegion(
+        props,
+        ctx.netNames,
+        ctx.board.regions,
+        ctx.state,
+        ctx.board.pads,
+      )
+    ) {
       ctx.stats.regionN++;
     }
     return;
@@ -799,7 +808,7 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
   parseAltiumStack(boardProps, board.stack, board.notes);
   const copperFromStack = inferAsciiCopper(boardProps);
   if (board.stack.copper.length >= 2) {
-    // LAYER*NEXT 已含全部信号导体（含跳过的 Internal Plane 槽）；勿再用
+    // LAYER*NEXT 已含全部导体（含 Internal Plane 39–54）；勿再用
     // asciiCopperNeed 按逻辑 Mid 抬升，否则垫幽灵层导致 Bottom 错位（见 scan.ts）。
     board.copperCount = board.stack.copper.length;
   } else {
@@ -968,6 +977,9 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
   }
 
   loadAsciiFallbackFonts(board, asciiDir);
+
+  // Region 常夹在 Pads 流中间：PADINDEX 提交时 pads 未齐，扫完再映 compIndex。
+  resolveAsciiRegionCompFromPads(board.regions, board.pads);
 
   if (
     board.texts.length === 0 &&

@@ -276,6 +276,16 @@ export interface AltiumRegion {
   holes: AltiumPt[][];
   /** Owner component index (Regions6 body[7..8]); −1 = free. */
   compIndex?: number;
+  /**
+   * ASCII `PADINDEX`（焊盘 INDEXFORSAVE）。Region 常夹在 Pads 流中间，
+   * 提交时 pads[] 尚未齐；扫完后 `resolveAsciiRegionCompFromPads` 再映到 compIndex。
+   */
+  padIndex?: number;
+  /**
+   * `SOLDERMASKEXPANSIONMODE`：0=None 1=Rule 2=Manual。
+   * 自由铜区仅 Rule/Manual 出阻焊开窗（AD046 底两大 G36）；None 不开（禁一律自由开窗）。
+   */
+  solderMaskExpMode?: number;
 }
 
 export interface AltiumPoly {
@@ -394,6 +404,11 @@ export interface AltiumRule {
 export interface AltiumStackCu {
   altiumIndex: number;
   name: string;
+  /**
+   * Altium Internal Plane（LAYER 39–54）在 LAYER*NEXT 链上出现时为 true。
+   * 写入 layer_stack.layer_type=plane，Gerber 名 CopperPlaneN.GPN（InP）。
+   */
+  isPlane?: boolean;
   hasCopper: boolean;
   copperMm: number;
   hasDiel: boolean;

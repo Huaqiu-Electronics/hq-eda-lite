@@ -137,14 +137,23 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
       `${pad.xMm.toFixed(4)},${pad.yMm.toFixed(4)},${pad.drillMm.toFixed(4)}`,
     );
   }
+  const boardExp = boardSolderExpandMm(src);
   for (const via of src.vias) {
     const sizeMm = Math.max(via.sizeMm, via.drillMm);
     const drillMm = Math.max(via.drillMm, 0.05);
     const padDupKey = `${via.xMm.toFixed(4)},${via.yMm.toFixed(4)},${via.drillMm.toFixed(4)}`;
     if (thruPadKeys.has(padDupKey)) continue;
-    // SOLDERMASKFROMHOLE（AD052）：基径=孔径；否则=外径。负外扩→开窗≤0 不写（AD011）。
+    // SOLDERMASKFROMHOLE（AD052）：基径=孔径；否则=外径。负外扩→开窗≤0 不写（AD011 全盖油）。
+    // AD034：via 规则 −0.3429 本应盖油，但仅顶盖油（tentTop&&!tentBot）底面金标仍按板规开窗 C0.6024。
     const maskBase = fromHole ? drillMm : sizeMm;
-    const maskDia = Math.max(0, maskBase + 2 * maskExp);
+    const viaMaskDia = Math.max(0, maskBase + 2 * maskExp);
+    const boardMaskDia = Math.max(0, maskBase + 2 * boardExp);
+    let maskTopDia = via.tentTop ? 0 : viaMaskDia;
+    let maskBotDia = via.tentBot ? 0 : viaMaskDia;
+    if (viaMaskDia <= 1e-9 && boardMaskDia > 1e-9) {
+      if (!via.tentTop && via.tentBot) maskTopDia = boardMaskDia;
+      if (via.tentTop && !via.tentBot) maskBotDia = boardMaskDia;
+    }
     const key = viaStackKey(via, maskExp, fromHole);
     const stackId = ensureViaPadstack(
       ctx,
@@ -153,8 +162,8 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
       drillMm,
       from,
       to,
-      maskDia,
-      maskDia,
+      maskTopDia,
+      maskBotDia,
       via.tentTop,
       via.tentBot,
     );

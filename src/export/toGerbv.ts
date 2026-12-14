@@ -66,6 +66,7 @@ import {
   type GerberExportOptions,
   type GerberExportProfile,
 } from "./gerberExportProfile";
+import { loadArtworkPlotNegative } from "../allegro/artworkSuppress.js";
 import {
   plotOriginFromKicadParams,
   resolveExportWithKicadPlot,
@@ -174,11 +175,16 @@ function classifyLayer(
   return "other";
 }
 
+/**
+ * 铜层 Gerber 文件名：Top/Bottom 固定；内电平面与信号内层分别编号
+ *（金标 InP→CopperPlaneN.GPN；Signal_k→CopperConductor{k+1}.Gk）。
+ */
 function layerFileName(
   kind: LayerKind,
   lid: number,
   name: string,
-  copperOrder: string[] = []
+  copperOrder: string[] = [],
+  copperFileByLid?: Map<number, string>,
 ): string {
   const safe = String(name || "L" + lid).replace(/[^\w.-]+/g, "_");
   if (kind === "outline") return "BoardOutline.GKO";
@@ -195,6 +201,8 @@ function layerFileName(
   if (lid === 6000) return "Dimension_Top.GBR";
   if (lid === 9100 || /^solderpad/i.test(safe)) return "SolderPad_Top.GBR";
   if (kind === "copper") {
+    const mapped = copperFileByLid?.get(lid);
+    if (mapped) return mapped;
     const key = normalizeCopperLayerId(lid);
     const idx = copperOrder.indexOf(key);
     if (copperOrder.length >= 1 && idx === 0) return "CopperTop.GTL";
@@ -204,6 +212,51 @@ function layerFileName(
     return `Copper${safe}.G${lid}`;
   }
   return `${safe}.GBR`;
+}
+
+/** 按 layer_stack 的 signal/plane 为各导体 lid 生成与金标比对表一致的文件名。 */
+function buildCopperFileNameMap(
+  proj: ProjectTables,
+  copperOrder: string[],
+): Map<number, string> {
+  const out = new Map<number, string>();
+  if (copperOrder.length < 2) return out;
+  const planeFlags: boolean[] = [];
+  for (const row of proj.rows("layer_stack")) {
+    const typ = String(row.layer_type || "").toLowerCase();
+    const func = String(row.function_name || "").toLowerCase();
+    const isCopperRow =
+      typ === "signal" ||
+      typ === "plane" ||
+      typ === "conductor" ||
+      func === "signal" ||
+      func === "plane";
+    if (!isCopperRow) continue;
+    planeFlags.push(typ === "plane" || func === "plane");
+  }
+  let signalMid = 0;
+  let planeMid = 0;
+  for (let i = 0; i < copperOrder.length; i++) {
+    const lid = Number(normalizeCopperLayerId(copperOrder[i]!));
+    if (!Number.isFinite(lid)) continue;
+    if (i === 0) {
+      out.set(lid, "CopperTop.GTL");
+      continue;
+    }
+    if (i === copperOrder.length - 1) {
+      out.set(lid, "CopperBottom.GBL");
+      continue;
+    }
+    const isPlane = planeFlags[i] === true;
+    if (isPlane) {
+      planeMid++;
+      out.set(lid, `CopperPlane${planeMid}.GP${planeMid}`);
+    } else {
+      signalMid++;
+      out.set(lid, `CopperConductor${signalMid + 1}.G${signalMid}`);
+    }
+  }
+  return out;
 }
 
 function strokePoly(img: GerbvImage, xsDbu: number[], ysDbu: number[], widthMm: number) {
@@ -1144,17 +1197,31 @@ function projectToGerbvLayers(
       const m = meta.get(lid);
       if (m) m.alias = alias;
     }
+    const isPlaneRow = typ === "plane" || func === "plane";
     // plane 焊盘网过滤：只认 stack 的 plane 类型/功能，禁止层名 gnd|pwr 启发式
     //（ETCH 已把 L3_SIG1 等写成 signal；名启发会把正片 signal+pour 误当 plane）。
-    if (
-      exportProfile.planePadNetFilter &&
-      (typ === "plane" || func === "plane")
-    ) {
+    if (exportProfile.planePadNetFilter && isPlaneRow) {
       planeLayerIds.add(lid);
     }
     if (Number(row.via_suppressed) === 1) {
       viaSuppressLayerIds.add(lid);
     }
+  }
+
+  /** Cadence Plot negative YES → 不做同网 dark 回填（负片极性由比较器换算）。 */
+  const planeNegLayerIds = new Set<number>();
+  if (
+    exportProfile.vendor === "allegro" &&
+    opts?.artworkAuditDir &&
+    planeLayerIds.size > 0
+  ) {
+    const names = copperLids.map((lid) => String(meta.get(lid)?.alias || ""));
+    const neg = loadArtworkPlotNegative(opts.artworkAuditDir, names);
+    names.forEach((_, i) => {
+      if (!neg.flags[i]) return;
+      const lid = copperLids[i];
+      if (lid != null && planeLayerIds.has(lid)) planeNegLayerIds.add(lid);
+    });
   }
 
   const plotOrigin = plotOriginFromKicadParams(kicadPlot);
@@ -1219,43 +1286,16 @@ function projectToGerbvLayers(
     const n = String(netId ?? "").trim();
     return n !== "" && n !== "0";
   };
-  // Via census / compact VOID：在不读 fill_options 的前提下，用几何密度近似
-  // Cadence 正片平面「多数 via dark」；多网 POWER 仍一律 CLEAR（屏蔽热焊盘差别）。
-  const viaNetCounts = new Map<string, number>();
-  let viaTotalForPlane = 0;
-  for (const row of proj.rows("via")) {
-    const n = String(row.net_id ?? "").trim();
-    if (!netIdPresent(n)) continue;
-    viaTotalForPlane++;
-    viaNetCounts.set(n, (viaNetCounts.get(n) ?? 0) + 1);
-  }
-  const planeSameNetViaRatio = (lid: number): number => {
-    const nets = pourNetsByLayer.get(lid);
-    if (!nets || nets.size === 0 || viaTotalForPlane < 1) return 1;
-    let hit = 0;
-    for (const n of nets) hit += viaNetCounts.get(n) ?? 0;
-    return hit / viaTotalForPlane;
-  };
-  const planeDenseCompactVoids = new Map<number, boolean>();
+  // Plane dark：只认 photoplot 真标志，不读 fill_options、禁止层名/密度启发式。
+  // Plot negative YES → 不 dark 回填（负片胶片）。
+  // Suppress NO + 正片 → 全盘 dark（VOID 已由段表挖孔）。
+  // Suppress YES → 仅 pour 同网 dark。热焊盘差别由导入 ACTUAL 孔几何承载。
   const planeAllowsDarkNet = (lid: number, netId: string): boolean => {
     if (!planeLayerIds.has(lid)) return true;
+    if (planeNegLayerIds.has(lid)) return false;
+    if (!viaSuppressLayerIds.has(lid)) return true;
     const nets = pourNetsByLayer.get(lid);
     if (!nets || nets.size === 0) return true;
-    // 不读 fill_options / FullContact。多岛正片平面：pour 网很多时金标几乎全 via dark。
-    if (nets.size >= 20) return true;
-    // 密 compact VOID + 低同网 via 比：正片 GND 金标多数 dark（07）；阈值 <0.38 以免 40 回潮。
-    if (planeDenseCompactVoids.get(lid) && planeSameNetViaRatio(lid) < 0.38) {
-      return true;
-    }
-    // 多网 POWER 名层：负片同网仍 antipad → 禁用同网 dark（屏蔽热焊盘连通差别）。
-    const alias = String(meta.get(lid)?.alias || "").toLowerCase();
-    const powerLike =
-      (alias.includes("pwr") || alias.includes("power")) &&
-      !alias.includes("gnd") &&
-      !alias.includes("ground");
-    if (powerLike && nets.size > 1) {
-      return false;
-    }
     if (!netIdPresent(netId)) return false;
     return nets.has(String(netId).trim());
   };
@@ -1455,16 +1495,6 @@ function projectToGerbvLayers(
   };
   for (const p of prepared) {
     for (const hs of p.holes) addHoleCenter(p.lid, hs);
-  }
-  for (const [lid, list] of pourHolesByLayer) {
-    let compact = 0;
-    for (const h of list) {
-      if (Math.max(h.maxX - h.minX, h.maxY - h.minY) <= 3) compact++;
-    }
-    planeDenseCompactVoids.set(
-      lid,
-      compact >= 100 || (viaTotalForPlane > 0 && compact >= viaTotalForPlane * 0.15),
-    );
   }
   // Island pour copper (outers minus that pour's holes) inside large cutouts.
   const pourIslandsByLayer = new Map<
@@ -2695,13 +2725,10 @@ function projectToGerbvLayers(
       const layerKey = normalizeCopperLayerId(p.layer);
       const padLid = Number(p.layer);
       if (planeLayerIds.has(padLid) && !planeAllowsDarkNet(padLid, pinNet)) {
-        // Opposite-net plane pad:
-        // - compact VOID → skip (already punched)
-        // - on pour copper or in any hole → CLEAR AntiPad (09/40)
-        // - truly off pour → dark Regular (07 gold ~all dark off-island)
+        // 正片异网：不 dark、不合成 CLEAR（开窗只信 ACTUAL 孔；29 GND）。
+        // 负片（Plot negative）：仍写 CLEAR AntiPad，供比较器极性换算（09 pgp）。
+        if (!planeNegLayerIds.has(padLid)) continue;
         if (viaInCompactPourHole(padLid, pinXmm, pinYmm)) continue;
-        // CLEAR when on pour / in hole; if layer has no pour islands, CLEAR all
-        // opposite-net (09 Negative sparse-VOID). Off-footprint + has pour → skip.
         const padNeedsClear =
           !pourIslandsByLayer.has(padLid) ||
           viaInPourFootprint(padLid, pinXmm, pinYmm) ||
@@ -2828,6 +2855,24 @@ function projectToGerbvLayers(
         mm(Math.max(Number(p.w), Number(p.h))) <= 0.0254 + 1e-6
       ) {
         continue;
+      }
+      // Plane 同网：compact VOID 已挖孔则不再 dark（与 via 一致；防 07/09 双闪）。
+      if (planeLayerIds.has(padLid) && viaInCompactPourHole(padLid, pinXmm, pinYmm)) {
+        continue;
+      }
+      // Cadence Suppress：内层 signal 未连通焊盘不 dark（与 via 同源 via_suppressed）。
+      // Plane 同网已由 planeAllowsDarkNet 决定，不做 island 二次过滤。
+      if (
+        viaSuppressLayerIds.has(padLid) &&
+        copperOrder.includes(layerKey) &&
+        !outerCopperKeys.has(layerKey) &&
+        !planeLayerIds.has(padLid)
+      ) {
+        const padR = mm(Math.max(Number(p.w), Number(p.h)) / 2);
+        const connected =
+          layerHasTraceAt(layerKey, pinXmm, pinYmm, padR * 0.5, pinNet) ||
+          viaOnIslandCopper(padLid, pinXmm, pinYmm);
+        if (!connected) continue;
       }
       // 阻焊外扩已写在 pad_geometry（规则或手动，含手动 0）。
       // 导出不再加 0.065：AD002 手动 0 的开窗与铜同尺寸，金标也不外扩。
@@ -2979,9 +3024,10 @@ function projectToGerbvLayers(
             : stackPadFallback > 0
               ? mm(stackPadFallback)
               : outer;
-        // Plane: same-net → dark (skip compact VOID); opposite-net → CLEAR on pour.
+        // Plane: 同网 dark；异网正片不合成 CLEAR；负片仍 CLEAR（09）。不读 fill_options。
         if (planeLayerIds.has(lid)) {
           if (!planeAllowsDarkNet(lid, viaNet)) {
+            if (!planeNegLayerIds.has(lid)) continue;
             if (viaInCompactPourHole(lid, x, y)) continue;
             const needsClear =
               !pourIslandsByLayer.has(lid) ||
@@ -3000,16 +3046,11 @@ function projectToGerbvLayers(
           // Antipad VOID 已挖空则不 dark 回填。
           continue;
         }
-        // Cadence Suppress YES：仅信号层跳未连通 Regular。
-        // 平面层仍走 planeAllowsDarkNet / AntiPad CLEAR（不读 fill_options）；
-        // 对 plane 再套 Suppress 会误杀同网 dark（04 L5-PWR 回潮）。
-        if (
-          viaSuppressLayerIds.has(lid) &&
-          !planeLayerIds.has(lid)
-        ) {
+        // Cadence Suppress YES：仅 signal；plane 由 planeAllowsDarkNet / 段表 VOID 决定。
+        if (viaSuppressLayerIds.has(lid) && !planeLayerIds.has(lid)) {
           const connected =
             layerHasTraceAt(layer, x, y, layerOuter * 0.5, viaNet) ||
-            viaOnIslandCopper(lid, x, y, viaNet);
+            viaOnIslandCopper(lid, x, y);
           if (!connected) continue;
         }
         ensure(lid).addFlashCircle(
@@ -3033,6 +3074,7 @@ function projectToGerbvLayers(
           layerPadDbu && layerPadDbu > 0 ? mm(layerPadDbu) : outer;
         if (planeLayerIds.has(lid)) {
           if (!planeAllowsDarkNet(lid, viaNet)) {
+            if (!planeNegLayerIds.has(lid)) continue;
             if (viaInCompactPourHole(lid, x, y)) continue;
             const needsClear =
               !pourIslandsByLayer.has(lid) ||
@@ -3050,13 +3092,10 @@ function projectToGerbvLayers(
         } else if (skipViaInPourHole(lid, viaNet, x, y)) {
           continue;
         }
-        if (
-          viaSuppressLayerIds.has(lid) &&
-          !planeLayerIds.has(lid)
-        ) {
+        if (viaSuppressLayerIds.has(lid) && !planeLayerIds.has(lid)) {
           const connected =
             layerHasTraceAt(layer, x, y, layerOuter * 0.5, viaNet) ||
-            viaOnIslandCopper(lid, x, y, viaNet);
+            viaOnIslandCopper(lid, x, y);
           if (!connected) continue;
         }
         ensure(lid).addFlashCircle(
@@ -4400,12 +4439,25 @@ function projectToGerberFiles(
   const built = projectToGerbvLayers(proj, opts);
   tBench = benchMark("projectToGerbvLayers", tBench);
   const copperOrder = conductorLayers(proj);
+  // KiCad/Altium：InP→CopperPlaneN.GPN、信号内层按信号序 CopperConductor；
+  // Allegro 胶片映射依赖物理序 CopperConductor，勿拆 Plane 名。
+  const { profile: nameProfile } = resolveExportWithKicadPlot(proj, opts);
+  const copperFileByLid =
+    nameProfile.vendor === "kicad" || nameProfile.vendor === "altium"
+      ? buildCopperFileNameMap(proj, copperOrder)
+      : undefined;
   const files: GerberLayerFile[] = [];
   for (const L of built.layers) {
     const buf = L.image.exportRs274x();
     if (!buf || !buf.length) continue;
     files.push({
-      name: layerFileName(L.kind, L.layerId, L.name, copperOrder),
+      name: layerFileName(
+        L.kind,
+        L.layerId,
+        L.name,
+        copperOrder,
+        copperFileByLid,
+      ),
       data: Buffer.from(buf),
     });
   }

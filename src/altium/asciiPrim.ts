@@ -629,6 +629,8 @@ export function commitAsciiRegion(
   netNames: string[],
   regions: AltiumRegion[],
   state: { maxMidIdx: number; hasBottom: boolean },
+  /** 已提交焊盘：`PADINDEX` → `pads[i].compIndex`（AD005 键孔 Region 无 COMPONENT）。 */
+  pads?: AltiumPad[],
 ): boolean {
   const boardCutout = asciiBool(props.get("ISBOARDCUTOUT") ?? "");
   const keepout = asciiBool(props.get("KEEPOUT") ?? "");
@@ -674,6 +676,28 @@ export function commitAsciiRegion(
     const pidx = Number.parseInt(polyTok, 10);
     if (Number.isFinite(pidx) && pidx >= 0) polyIndex = pidx;
   }
+  // COMPONENT= 优先；PADINDEX 先记下标（Region 常夹在 Pads 流中，提交时 pads 未齐）。
+  let compIndex = -1;
+  const compTok = (props.get("COMPONENT") ?? "").trim();
+  if (compTok && compTok !== "-1") {
+    const cidx = Number.parseInt(compTok, 10);
+    if (Number.isFinite(cidx) && cidx >= 0) compIndex = cidx;
+  }
+  let padIndex: number | undefined;
+  const padTok = (props.get("PADINDEX") ?? "").trim();
+  if (padTok && padTok !== "-1") {
+    const pidx = Number.parseInt(padTok, 10);
+    if (Number.isFinite(pidx) && pidx >= 0) padIndex = pidx;
+  }
+  if (compIndex < 0 && padIndex != null && pads && padIndex < pads.length) {
+    const pci = pads[padIndex]!.compIndex;
+    if (pci >= 0) compIndex = pci;
+  }
+  const maskModeTok = (props.get("SOLDERMASKEXPANSIONMODE") ?? "None")
+    .trim()
+    .toLowerCase();
+  const solderMaskExpMode =
+    maskModeTok === "manual" ? 2 : maskModeTok === "rule" ? 1 : 0;
   regions.push({
     name: (props.get("NAME") ?? "").trim(),
     kind: Number.parseInt((props.get("KIND") ?? "0").trim() || "0", 10),
@@ -682,11 +706,29 @@ export function commitAsciiRegion(
     boardCutout,
     keepout,
     polyIndex,
+    compIndex,
+    padIndex,
+    solderMaskExpMode,
     pts,
     holes,
   });
   noteCopperLayer(altiumLayer, state);
   return true;
+}
+
+/** Pads 流结束后：PADINDEX → pads[i].compIndex（AD005 键孔 ASCII 阻焊）。 */
+export function resolveAsciiRegionCompFromPads(
+  regions: AltiumRegion[],
+  pads: AltiumPad[],
+): void {
+  if (!regions.length || !pads.length) return;
+  for (const r of regions) {
+    if ((r.compIndex ?? -1) >= 0) continue;
+    const pidx = r.padIndex;
+    if (pidx == null || pidx < 0 || pidx >= pads.length) continue;
+    const pci = pads[pidx]!.compIndex;
+    if (pci >= 0) r.compIndex = pci;
+  }
 }
 
 /** Board VX 弧 → 折线弦（对齐二进制 ShapeBased 外框；避免 isArc 走切线弦分叉）。 */

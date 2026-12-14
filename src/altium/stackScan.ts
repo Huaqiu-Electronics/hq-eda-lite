@@ -7,28 +7,41 @@ function layerProp(props: PropMap, index: number, suffix: string): string {
   return props.get(`LAYER${index}${suffix}`) ?? "";
 }
 
-function isV9SignalName(name: string): boolean {
+/** Altium 经典层号 39–54 = Internal Plane 1–16（非 Mechanical；Mechanical 为 57–72）。 */
+function isInternalPlaneLayerIndex(index: number): boolean {
+  return index >= 39 && index <= 54;
+}
+
+/**
+ * V9 层名 → 导体（信号 / 内电平面）。
+ * 平面只认名含 plane / internal plane（与 LAYER 39–54 枚举一致）；
+ * 勿用 gnd/pwr 别名启发（LAYER*NEXT 链才是权威）。
+ */
+function classifyV9CopperName(name: string): "signal" | "plane" | null {
   const n = name.trim().toLowerCase();
-  if (!n) return false;
+  if (!n) return null;
   if (
     n.includes("dielectric") ||
     n.includes("overlay") ||
     n.includes("solder") ||
     n.includes("paste") ||
-    n.includes("plane") ||
     n.includes("drill") ||
     n.includes("mech")
   ) {
-    return false;
+    return null;
   }
-  return (
+  if (n.includes("plane") || n.includes("internal plane")) return "plane";
+  if (
     n.includes("top layer") ||
     n.includes("bottom layer") ||
     n.includes("mid layer") ||
     n.includes("mid-layer") ||
     n.includes("signal") ||
     n.includes("ground")
-  );
+  ) {
+    return "signal";
+  }
+  return null;
 }
 
 function isV9MaskName(name: string): { isMask: boolean; isTop: boolean } {
@@ -74,6 +87,7 @@ function fillCopperFromV9(v9Layers: Map<number, PropMap>, stack: AltiumStack): v
   fillMaskFromV9(v9Layers, stack);
   let pending: AltiumStackCu | null = null;
   let midOrdinal = 0;
+  let planeOrdinal = 0;
   const sorted = [...v9Layers.keys()].sort((a, b) => a - b);
   for (const idx of sorted) {
     const fields = v9Layers.get(idx)!;
@@ -95,13 +109,15 @@ function fillCopperFromV9(v9Layers: Map<number, PropMap>, stack: AltiumStack): v
       pending = null;
       continue;
     }
-    if (!isV9SignalName(name)) {
+    const kind = classifyV9CopperName(name);
+    if (!kind) {
       pending = null;
       continue;
     }
     const cu: AltiumStackCu = {
       altiumIndex: 0,
       name,
+      isPlane: kind === "plane",
       hasCopper: false,
       copperMm: 0,
       hasDiel: false,
@@ -112,7 +128,11 @@ function fillCopperFromV9(v9Layers: Map<number, PropMap>, stack: AltiumStack): v
     };
     if (lower.includes("top layer")) cu.altiumIndex = 1;
     else if (lower.includes("bottom layer")) cu.altiumIndex = 32;
-    else {
+    else if (kind === "plane") {
+      // V9 无经典层号时占 Internal Plane 槽（39+），供 map 回退；有 LAYER* 时以链表为准。
+      planeOrdinal++;
+      cu.altiumIndex = Math.min(38 + planeOrdinal, 54);
+    } else {
       midOrdinal++;
       cu.altiumIndex = midOrdinal + 1;
       if (cu.altiumIndex >= 32) cu.altiumIndex = 31;
@@ -141,7 +161,7 @@ function enrichCopperFromV9(v9Layers: Map<number, PropMap>, copper: AltiumStackC
       lastSignal = "";
       continue;
     }
-    if (!isV9SignalName(name)) {
+    if (!classifyV9CopperName(name)) {
       lastSignal = "";
       continue;
     }
@@ -190,7 +210,11 @@ function appendStackNotes(
     notes.push(`层叠：${source} 解析导体 ${stack.copper.length} 层（${names}）。`);
   }
   if (skippedPlane > 0) {
-    notes.push(`层叠：跳过非信号链表节点 ${skippedPlane} 个（内电平面等）。`);
+    notes.push(`层叠：跳过非导体链表节点 ${skippedPlane} 个（丝印/阻焊等）。`);
+  }
+  const planeN = stack.copper.filter((c) => c.isPlane).length;
+  if (planeN > 0) {
+    notes.push(`层叠：纳入 Internal Plane ${planeN} 层（Gerber InP / CopperPlane）。`);
   }
   if (aliasCount > 0) notes.push(`层叠：解析 Mechanical/User 别名 ${aliasCount} 个。`);
   if (stack.hasMaskTop || stack.hasMaskBot) {
@@ -217,10 +241,13 @@ export function parseAltiumStack(boardProps: PropMap, stack: AltiumStack, notes:
     let index = 1;
     for (let hop = 0; hop < 128 && index > 0; hop++) {
       const next = Number.parseInt(layerProp(boardProps, index, "NEXT").trim() || "0", 10);
-      if (index >= 1 && index <= 32) {
+      const asSignal = index >= 1 && index <= 32;
+      const asPlane = isInternalPlaneLayerIndex(index);
+      if (asSignal || asPlane) {
         const cu: AltiumStackCu = {
           altiumIndex: index,
           name: layerProp(boardProps, index, "NAME").trim(),
+          isPlane: asPlane,
           hasCopper: false,
           copperMm: 0,
           hasDiel: false,
@@ -232,6 +259,7 @@ export function parseAltiumStack(boardProps: PropMap, stack: AltiumStack, notes:
         if (!cu.name) {
           if (index === 1) cu.name = "Top Layer";
           else if (index === 32) cu.name = "Bottom Layer";
+          else if (asPlane) cu.name = `Internal Plane ${index - 38}`;
           else cu.name = `Mid-Layer ${index - 1}`;
         }
         const copper = parseLenMm(layerProp(boardProps, index, "COPTHICK"));

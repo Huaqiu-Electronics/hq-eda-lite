@@ -85,6 +85,8 @@ export function mapAltiumLayerId(
   if (altiumLayer === 36) return ePasteBottom;
   if (altiumLayer === 37) return eSolderTop;
   if (altiumLayer === 38) return eSolderBottom;
+  // 未入叠构的 Internal Plane 槽（39–54）仍落到 User，避免丢几何；
+  // 已在 LAYER*NEXT 纳入 stack.copper 时上方 altiumCopperIndex 已命中导体。
   if (altiumLayer >= 39 && altiumLayer <= 54) {
     return Math.min(eUser1 + (altiumLayer - 39), eUser10);
   }

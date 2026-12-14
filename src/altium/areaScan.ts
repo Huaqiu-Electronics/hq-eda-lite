@@ -181,6 +181,11 @@ function parseOneRegion(
   region.polyIndex = -1;
   region.compIndex = comp === 0xffff ? -1 : comp;
   region.netName = "";
+  {
+    const mode = (props.get("SOLDERMASKEXPANSIONMODE") ?? "None").trim().toLowerCase();
+    region.solderMaskExpMode =
+      mode === "manual" ? 2 : mode === "rule" ? 1 : 0;
+  }
   const v7 = props.get("V7_LAYER") ?? "";
   region.altiumLayer = altiumLayerFromName(v7);
   if (region.altiumLayer <= 0) region.altiumLayer = layerV6;
@@ -221,6 +226,39 @@ function parseOneRegion(
   return region.pts.length >= 3 || region.holes.length > 0;
 }
 
+/**
+ * `ExtendedPrimitiveInformation/Data`：`PRIMITIVEOBJECTID=Region` + `TYPE=Mask`
+ * → ShapeBased 流内 type=11 序号 → SOLDERMASKEXPANSIONMODE（AD046 底 Rule 两大 G36）。
+ */
+export function parseExtendedRegionMaskModes(data: Buffer): Map<number, number> {
+  const out = new Map<number, number>();
+  if (!data.length) return out;
+  let pos = 0;
+  while (pos + 4 <= data.length) {
+    const len = rd32(data, pos);
+    if (len <= 0 || len > 100_000 || pos + 4 + len > data.length) {
+      pos++;
+      continue;
+    }
+    const payload = data.subarray(pos + 4, pos + 4 + len);
+    pos += 4 + len;
+    const text =
+      payload.length >= 2 && payload[1] === 0
+        ? payload.toString("utf16le")
+        : payload.toString("latin1");
+    if (!/PRIMITIVEOBJECTID=Region/i.test(text)) continue;
+    const props = parseProps(text.startsWith("|") ? text : `|${text}`);
+    if ((props.get("TYPE") ?? "").trim().toLowerCase() !== "mask") continue;
+    const idx = Number.parseInt(props.get("PRIMITIVEINDEX") ?? "-1", 10);
+    if (!Number.isFinite(idx) || idx < 0) continue;
+    const mode = (props.get("SOLDERMASKEXPANSIONMODE") ?? "None")
+      .trim()
+      .toLowerCase();
+    out.set(idx, mode === "manual" ? 2 : mode === "rule" ? 1 : 0);
+  }
+  return out;
+}
+
 export function parseAltiumRegions(
   data: Buffer,
   netNames: string[],
@@ -228,10 +266,13 @@ export function parseAltiumRegions(
   onlyFree: boolean,
   regions: AltiumRegion[],
   notes: string[] | null,
+  /** ShapeBased type=11 序号 → solderMaskExpMode（ExtendedPrimitive TYPE=Mask）。 */
+  maskModesByStreamIdx?: Map<number, number>,
 ): void {
   if (!data.length) return;
   let pos = 0;
   let bad = 0;
+  let streamIdx = 0;
   while (pos + 5 <= data.length) {
     const type = data[pos]!;
     const subLen = rd32(data, pos + 1);
@@ -252,8 +293,11 @@ export function parseAltiumRegions(
       holes: [],
     };
     if (parseOneRegion(data.subarray(pos + 5, pos + 5 + subLen), netNames, extended, onlyFree, region)) {
+      const ext = maskModesByStreamIdx?.get(streamIdx);
+      if (ext != null && ext > 0) region.solderMaskExpMode = ext;
       regions.push(region);
     } else bad++;
+    streamIdx++;
     pos += 5 + subLen;
   }
   if (bad > 0 && notes) notes.push(`Regions 跳过 ${bad} 条。`);

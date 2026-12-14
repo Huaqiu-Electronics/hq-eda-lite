@@ -11,9 +11,11 @@ export {
 } from "./layers.js";
 export {
   loadArtworkViaSuppress,
+  loadArtworkPlotNegative,
   normalizeLayerToken,
   compactLayerToken,
   parsePhotoplotSuppressYes,
+  parsePhotoplotNegativeYes,
   viaSuppressFlagsForLayers,
 } from "./artworkSuppress.js";
 export { loadAuditStackup } from "./auditStackup.js";

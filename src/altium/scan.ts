@@ -7,6 +7,7 @@ import {
   parseAltiumBodies,
   parseAltiumFills,
   parseAltiumRegions,
+  parseExtendedRegionMaskModes,
 } from "./areaScan.js";
 import { loadAltiumAsciiBoard } from "./asciiScan.js";
 import { AltiumCfb, isOleCompoundFile } from "./cfb.js";
@@ -89,18 +90,20 @@ function inferCopperCount(boardProps: PropMap): number {
       name.includes("overlay") ||
       name.includes("solder") ||
       name.includes("paste") ||
-      name.includes("plane") ||
       name.includes("drill") ||
       name.includes("mech")
     ) {
       continue;
     }
+    // 含 Internal Plane（名含 plane）；权威层数仍以 parseAltiumStack / LAYER*NEXT 为准。
     if (
       name.includes("top layer") ||
       name.includes("bottom layer") ||
       name.includes("mid layer") ||
       name.includes("mid-layer") ||
-      name.includes("signal")
+      name.includes("signal") ||
+      name.includes("plane") ||
+      name.includes("ground")
     ) {
       signal++;
     }
@@ -305,9 +308,8 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   }
 
   const tracksData = cfb.stream("Tracks6/Data");
-  // 有 LAYER*NEXT 叠构时层数以 stack 为准。copperFromTracks 按逻辑 Mid 下标抬升
-  // 会在跳过 Internal Plane 后多垫幽灵导体（AD077：3 信号被抬成 4 → Bottom 几何进 Cond3，
-  // CopperBottom 近空，B.Cu XOR 数千 mm²）。
+  // 有 LAYER*NEXT 叠构时层数以 stack 为准（含 Internal Plane 39–54）。
+  // 无叠构时 copperFromTracks 按逻辑 Mid 抬升；有 stack 时禁止抬升以免垫幽灵层。
   if (board.stack.copper.length < 2) {
     board.copperCount = copperFromTracks(tracksData, board.copperCount);
   }
@@ -344,10 +346,29 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
 
   const shapeRegions = cfb.stream("ShapeBasedRegions6/Data");
   const regions6 = cfb.stream("Regions6/Data");
+  const regionMaskModes = parseExtendedRegionMaskModes(
+    cfb.stream("ExtendedPrimitiveInformation/Data"),
+  );
   if (shapeRegions.length > 0) {
-    parseAltiumRegions(shapeRegions, netNames, true, true, board.regions, board.notes);
+    parseAltiumRegions(
+      shapeRegions,
+      netNames,
+      true,
+      true,
+      board.regions,
+      board.notes,
+      regionMaskModes,
+    );
   } else {
-    parseAltiumRegions(regions6, netNames, false, true, board.regions, board.notes);
+    parseAltiumRegions(
+      regions6,
+      netNames,
+      false,
+      true,
+      board.regions,
+      board.notes,
+      regionMaskModes,
+    );
   }
   if (regions6.length > 0) {
     attachAltiumPolyIslands(regions6, false, board.polys, board.notes);

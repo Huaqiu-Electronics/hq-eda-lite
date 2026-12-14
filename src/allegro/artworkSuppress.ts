@@ -5,6 +5,7 @@ import path from "node:path";
 
 const FILM = /PROCESSING FILM\s*<\s*([^>]*?)\s*>/gi;
 const SUPPRESS = /Suppress unconnected internal pads\s+(YES|NO)/i;
+const PLOT_NEG = /Plot negative\s+(YES|NO)/i;
 
 /** Normalize film / ETCH names for Suppress matching (L3-SIG1 ↔ L3_SIG1). */
 export function normalizeLayerToken(raw: string): string {
@@ -27,13 +28,17 @@ export function compactLayerToken(raw: string): string {
   return t;
 }
 
-/** Leading copper index embedded in film/layer names (2 from LY2_GND / LYR02). */
+/**
+ * Copper index embedded in film/layer names.
+ * Leading: LY2_GND / LYR02 → 2；Trailing: PGP06 / POWER06 / GND02 → 6/2.
+ */
 export function layerIndexToken(raw: string): string | null {
   const c = compactLayerToken(raw);
-  const m = /^(\d+)/.exec(c);
-  if (!m) return null;
-  // LYR02 ↔ L2：去掉前导零，保留纯 0。
-  return String(Number(m[1]));
+  const lead = /^(\d+)/.exec(c);
+  if (lead) return String(Number(lead[1]));
+  const trail = /(\d+)$/.exec(c);
+  if (trail) return String(Number(trail[1]));
+  return null;
 }
 
 /**
@@ -99,6 +104,33 @@ export function viaSuppressFlagsForLayers(
 }
 
 /**
+ * Parse photoplot.log: film name → Plot negative YES.
+ */
+export function parsePhotoplotNegativeYes(logText: string): Set<string> {
+  const out = new Set<string>();
+  const parts = String(logText || "").split(FILM);
+  for (let i = 1; i + 1 < parts.length; i += 2) {
+    const name = parts[i] ?? "";
+    const body = parts[i + 1] ?? "";
+    const m = PLOT_NEG.exec(body);
+    PLOT_NEG.lastIndex = 0;
+    if (!m || m[1]!.toUpperCase() !== "YES") continue;
+    const tok = normalizeLayerToken(name);
+    if (tok) out.add(tok);
+  }
+  return out;
+}
+
+function readPhotoplotLog(logPath: string): string | null {
+  if (!fs.existsSync(logPath)) return null;
+  try {
+    return fs.readFileSync(logPath, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Load sibling audit/photoplot.log next to board.brd when present.
  * Missing log → empty (no via_suppressed); do not guess from pour/traces.
  */
@@ -107,19 +139,11 @@ export function loadArtworkViaSuppress(brdPath: string, layerNames: string[]): {
   note: string;
 } {
   const logPath = path.join(path.dirname(path.resolve(brdPath)), "audit", "photoplot.log");
-  if (!fs.existsSync(logPath)) {
+  const text = readPhotoplotLog(logPath);
+  if (text == null) {
     return {
       flags: layerNames.map(() => false),
       note: "artwork Suppress：无 audit/photoplot.log，via_suppressed 保持 0",
-    };
-  }
-  let text = "";
-  try {
-    text = fs.readFileSync(logPath, "utf8");
-  } catch (e) {
-    return {
-      flags: layerNames.map(() => false),
-      note: `artwork Suppress：读 photoplot.log 失败（${e instanceof Error ? e.message : String(e)}）`,
     };
   }
   const films = parsePhotoplotSuppressYes(text);
@@ -130,5 +154,37 @@ export function loadArtworkViaSuppress(brdPath: string, layerNames: string[]): {
     note: hit
       ? `artwork Suppress YES→via_suppressed：${hit}`
       : `artwork Suppress：photoplot 无匹配 ETCH 的 YES（films=${[...films].slice(0, 8).join(",") || "∅"}）`,
+  };
+}
+
+/**
+ * Load Plot negative YES films → per-copper-layer flags（与 Suppress 同一套名匹配）。
+ * logPath 可为 audit/photoplot.log 或板目录（自动拼 audit/）。
+ */
+export function loadArtworkPlotNegative(
+  logOrBoardDir: string,
+  layerNames: string[],
+): { flags: boolean[]; note: string } {
+  let logPath = path.resolve(logOrBoardDir);
+  if (!logPath.endsWith("photoplot.log")) {
+    const asFile = path.join(logPath, "photoplot.log");
+    const asAudit = path.join(logPath, "audit", "photoplot.log");
+    logPath = fs.existsSync(asFile) ? asFile : asAudit;
+  }
+  const text = readPhotoplotLog(logPath);
+  if (text == null) {
+    return {
+      flags: layerNames.map(() => false),
+      note: "artwork Plot negative：无 photoplot.log",
+    };
+  }
+  const films = parsePhotoplotNegativeYes(text);
+  const flags = viaSuppressFlagsForLayers(layerNames, films);
+  const hit = layerNames.filter((_, i) => flags[i]).join("/");
+  return {
+    flags,
+    note: hit
+      ? `artwork Plot negative YES：${hit}`
+      : `artwork Plot negative：无匹配（films=${[...films].slice(0, 8).join(",") || "∅"}）`,
   };
 }

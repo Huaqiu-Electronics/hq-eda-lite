@@ -185,6 +185,11 @@ export interface GerberExportOptions {
    * 别名：`ad`→altium，`cadence`→allegro。
    */
   vendor?: GerberExportVendorInput;
+  /**
+   * Allegro：板目录或 audit/ 路径，用于读 photoplot.log 的 Plot negative
+   *（与 via_suppressed 同源真标志；缺省不读、不猜测）。
+   */
+  artworkAuditDir?: string;
   /** 浅覆盖 profile / sample / font 个别字段（在选定厂商底稿上改）。 */
   overrides?: Partial<Omit<GerberExportProfile, "sample" | "font" | "image" | "vendor">> & {
     sample?: Partial<GerberSampleParams>;

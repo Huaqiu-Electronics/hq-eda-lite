@@ -689,6 +689,17 @@ export function writeSoldermaskEdgeOpenings(ctx: WriteCtx, src: AltiumBoard): vo
 
   const copper = ctx.copper;
   const stackCu = src.stack.copper;
+  // AD032：KIND=1 阻焊区≈整板（内缩环挖空）。AD034 仅有小块 KIND=1（~33mm²），
+  // 若仍写整板实心会 XOR 五千级（金标仅焊盘闪）。
+  const ringArea = (() => {
+    let a = 0;
+    for (let i = 0; i < insetPts.length; i++) {
+      const p = insetPts[i]!;
+      const q = insetPts[(i + 1) % insetPts.length]!;
+      a += p.xMm * q.yMm - q.xMm * p.yMm;
+    }
+    return Math.abs(a) / 2;
+  })();
   for (const altiumLayer of [37, 38]) {
     const region = src.regions.find(
       (r) =>
@@ -701,6 +712,14 @@ export function writeSoldermaskEdgeOpenings(ctx: WriteCtx, src: AltiumBoard): vo
         r.pts.length >= 3,
     );
     if (!region) continue;
+    let holeA = 0;
+    for (let i = 0; i < region.pts.length; i++) {
+      const p = region.pts[i]!;
+      const q = region.pts[(i + 1) % region.pts.length]!;
+      holeA += p.xMm * q.yMm - q.xMm * p.yMm;
+    }
+    holeA = Math.abs(holeA) / 2;
+    if (!(holeA > 0.5 * ringArea)) continue;
     const layerId = mapAltiumLayerId(altiumLayer, copper, stackCu);
     if (layerId == null) continue;
     writeAreaRing(ctx, insetPts, layerId, `altium_soldermask_edge_${altiumLayer}`, {
@@ -973,22 +992,33 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
   for (let i = 0; i < src.regions.length; i++) {
     const region = src.regions[i]!;
     if (region.keepout || region.boardCutout || region.kind !== 0) continue;
-    // 仅器件铜区开阻焊：全开自由 Region 会淹没 AD005/AD046（金标仅少数大块）。
-    // AD046 两大 G36≈自由 L32 并集 — 待有硬证据规则后再开，禁止一律自由开窗。
-    if ((region.compIndex ?? -1) < 0 || region.polyIndex >= 0) continue;
+    if (region.polyIndex >= 0) continue;
+    const ci = region.compIndex ?? -1;
+    const maskMode = region.solderMaskExpMode ?? 0;
+    // 器件铜区 或 自由铜且 SOLDERMASKEXPANSIONMODE=Rule/Manual（AD046 底两大 G36）。
+    // 禁一律自由开窗（Mode=None 的大块铜不开；伤 AD005/046）。
+    if (ci < 0 && maskMode === 0) continue;
     const side = sideLayers(region.altiumLayer);
     if (!side || region.pts.length < 3) continue;
     const rxs = region.pts.map((p) => p.xMm);
     const rys = region.pts.map((p) => p.yMm);
-    if (overlaps(manualAny, [Math.min(...rxs), Math.min(...rys), Math.max(...rxs), Math.max(...rys)])) {
+    const bb: Box = [Math.min(...rxs), Math.min(...rys), Math.max(...rxs), Math.max(...rys)];
+    // 自由 Rule/Manual：只看手画阻焊（与 V5 manualMask 一致）。
+    // 勿用 manualAny——顶锡膏碎区 AABB 会误挡底铜 Rule 开窗（AD046 region 959）。
+    if (ci < 0 && maskMode > 0) {
+      if (overlaps(manualMask, bb)) continue;
+    } else if (overlaps(manualAny, bb)) {
       continue;
     }
-    const ci = region.compIndex ?? -1;
-    const hasSmd = src.pads.some(
-      (p) => p.compIndex === ci && !p.thruHole && !p.holeOnlyPad,
-    );
+    const hasSmd =
+      ci >= 0 &&
+      src.pads.some(
+        (p) => p.compIndex === ci && !p.thruHole && !p.holeOnlyPad,
+      );
     // 通孔安装孔键孔 Region（AD005 MP）：金标仅顶阻焊 G36；底仅焊盘 flash。
-    const skipBotMaskThruOnly = !hasSmd && region.altiumLayer === 32;
+    // 自由 Rule/Manual 铜区（AD046）不走此跳过。
+    const skipBotMaskThruOnly =
+      ci >= 0 && !hasSmd && region.altiumLayer === 32;
     if (side.mask && !skipBotMaskThruOnly) {
       // 轴对齐矩形：AABB ±exp；含弧 SMD：AABB±exp（AD008 SK6812）；
       // 含弧通孔：原形不外扩（AD005）；非 AA 折线：原形 ∪ 描边 2×exp。
