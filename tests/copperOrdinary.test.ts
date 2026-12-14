@@ -43,6 +43,8 @@ test("component differences reuse distant islands and preserve holes and nested 
   const source = [left, ...rect(400000, 400000, 100000, 100000), ...rect(3000000, 0, 1000000, 1000000)];
   const parts = new RegionDifference(clip, source, []);
   parts.material([]);
+  // 多岛分开求差不能证明整区顺序和孔归属一致。
+  assert.equal(parts.initialDifference(), undefined);
   const cut = rect(0, 0, 300000, 1000000);
   parts.invalidate(cut);
   const local = parts.material(cut), complete = clip.run("difference", source, cut);
@@ -50,6 +52,37 @@ test("component differences reuse distant islands and preserve holes and nested 
   assert.deepEqual(clip.run("difference", complete, local), []);
   assert.equal(parts.updates, 4);
   assert.equal(parts.reused, 2);
+});
+
+test("initial difference requires the exact ordered inputs and preserves empty material", () => {
+  const clip = new ClipRegionBool(), base = rect(0, 0, 1000000, 1000000);
+  const empty = new RegionDifference(clip, base, base);
+  // 尚未计算与被完全裁空是不同状态；后者可以安全复用空集合。
+  assert.equal(empty.initialDifference(), undefined);
+  empty.material([]);
+  assert.deepEqual(empty.initialDifference(), []);
+  // 空间索引剔除远端障碍后，仍须按原完整配方发布。
+  const filtered = new RegionDifference(clip, base, rect(2000000, 0, 500000, 500000));
+  filtered.material([]);
+  assert.equal(filtered.initialDifference(), undefined);
+});
+
+test("ring identity is scoped to its hole role and content fallback remains available", () => {
+  const clip = new ClipRegionBool(), restore = new RingRestore(clip, 10000);
+  const outer = rect(0, 0, 1000000, 1000000)[0].outer;
+  const inner = rect(200000, 200000, 500000, 500000)[0].outer;
+  const raw = [{ outer, holes: [inner] }];
+  const first = restore.material(raw);
+  // 重复借用同一对不可变原环时，外环和孔应分别跳过一次序列化。
+  assert.deepEqual(restore.material(raw), first);
+  assert.equal(restore.identityHits, 2);
+  // 深拷贝只能命中内容缓存；原孔改作外环必须重新扩张。
+  assert.deepEqual(restore.material(structuredClone(raw)), first);
+  assert.equal(restore.identityHits, 2);
+  assert.equal(restore.reused, 4);
+  const island = [{ outer: inner, holes: [] }];
+  assert.deepEqual(restore.material(island), clip.offset(island, 10000));
+  assert.equal(restore.created, 3);
 });
 
 test("ordinary source ledger preserves the old full-area recipe across batches and isolated callers", () => {
@@ -69,6 +102,10 @@ test("ordinary source ledger preserves the old full-area recipe across batches a
         : clip.run("difference", allowed, thermal);
     };
     assert.deepEqual(field.material(), reference());
+    // 零轮发布只复用完整差集；后续拒绝来源到达后，命中次数不能再增长。
+    assert.deepEqual(field.publish(), reference());
+    assert.equal(field.initialHits, radius ? 2 : 1);
+    assert.ok(field.timing.publish_safe_ms >= 0);
     const objects: CopperContact[] = [2000000, 8000000].map((x, i) => ({
       id: String(i + 1), kind: "via", net: 1, layer: 0, body: rect(x, 4800000, 500000, 500000),
       clearance: 100000, baseClearance: 100000,
@@ -85,6 +122,8 @@ test("ordinary source ledger preserves the old full-area recipe across batches a
     ledger[0].body.length = 0;
     assert.deepEqual(field.material(), stable);
     const published = field.publish();
+    // 新增来源必须同时让安全域和腐蚀域退出零轮快速路径。
+    assert.equal(field.initialHits, radius ? 2 : 1);
     assert.deepEqual(published, reference());
     // 双向几何对照只在回归执行，正式发布保留完整来源物化和 Full 复核。
     assert.deepEqual(clip.run("difference", stable, published), []);

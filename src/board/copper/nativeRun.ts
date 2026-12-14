@@ -188,6 +188,9 @@ export class CopperNativeRun {
     fullStages.final_scan_ms = performance.now() - finalScanStart;
     full.timing.final_audit_ms = performance.now() - auditStart;
     const components = ordinary.report();
+    // 身份命中属于环复用子集，初始差集命中按两个材料域独立计数。
+    full.calls.ordinary_identity_hits = components.identityHits;
+    full.calls.ordinary_initial_hits = ordinary.initialHits;
     full.calls.ordinary_components_updated = components.updated;
     full.calls.ordinary_components_reused = components.reused;
     full.calls.ordinary_rings_restored = components.restored;
@@ -245,7 +248,7 @@ export class CopperNativeRun {
       source_domain_verified: true,
       full_contact_rounds: full.rounds, full_contact_rejected: full.denied.length,
       full_contact_scanned: full.scanned,
-      full_timing_ms: fullStages, full_predicate_ms: full.timing,
+      ordinary_timing_ms: ordinary.timing, full_timing_ms: fullStages, full_predicate_ms: full.timing,
       check_timing_ms: checks,
       publication_source_reused: true, publication_rounding: false,
       min_width_dbu: plan.minWidth, quantization_dbu: 0, thermal: generated.report, islands,

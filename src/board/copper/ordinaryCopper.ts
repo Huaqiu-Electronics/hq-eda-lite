@@ -13,6 +13,23 @@ type FullSource = { object: CopperContact; physical: CurveSet; blocked: CurveSet
 
 /** 普通铜原配方与 Full 来源账本；分量仅服务资格，最终从完整来源发布。 */
 export class OrdinaryCopper {
+  /** 准备及发布阶段累计毫秒，包含在外层 opening 与 Full 耗时中。 */
+  readonly timing: Record<string, number> = {};
+  initialHits = 0;
+  private measure(name: string, run: () => CurveSet): CurveSet {
+    const start = performance.now();
+    try { return run(); } finally {
+      this.timing[name] = (this.timing[name] ?? 0) + performance.now() - start;
+    }
+  }
+
+  // 新增 Full 后保持一次完整求差，避免改变交点取整顺序。
+  private publishDifference(parts: RegionDifference, base: CurveSet, fixed: CurveSet, extra: CurveSet) {
+    const initial = this.sources.length === 0 ? parts.initialDifference() : undefined;
+    if (initial) { this.initialHits++; return initial; }
+    return this.clip.run("difference", base, [...fixed, ...extra]);
+  }
+
   private readonly fixed: OrdinaryDomain;
   private readonly sources: FullSource[] = [];
   private readonly seen = new Set<string>();
@@ -52,15 +69,21 @@ export class OrdinaryCopper {
   material(complete = false): CurveSet {
     const d = this.fixed;
     const blocked = this.sources.flatMap(s => s.blocked);
-    const safe = complete ? this.clip.run("difference", d.safe, [...d.blockers, ...blocked])
-      : this.safeParts.material(blocked);
+    const phase = complete ? "publish_" : "prepare_";
+    const safe = this.measure(phase + "safe_ms", () => complete
+      ? this.publishDifference(this.safeParts, d.safe, d.blockers, blocked)
+      : this.safeParts.material(blocked));
     if (!safe.length) return safe;
-    if (!d.radius) return this.clip.run("difference", safe, d.thermalOpenings);
+    if (!d.radius) return this.measure(phase + "thermal_ms",
+      () => this.clip.run("difference", safe, d.thermalOpenings));
     const opened = this.sources.flatMap(s => s.opened);
-    const eroded = complete ? this.clip.run("difference", d.eroded, [...d.openedBlockers, ...opened])
-      : this.erodedParts.material(opened);
-    const restored = complete ? this.clip.offset(eroded, d.radius) : this.restore.material(eroded);
-    return this.clip.run("intersection", restored, safe);
+    const eroded = this.measure(phase + "eroded_ms", () => complete
+      ? this.publishDifference(this.erodedParts, d.eroded, d.openedBlockers, opened)
+      : this.erodedParts.material(opened));
+    // 即使差集命中也保留整区偏移、最终裁界和调用方的接触复核。
+    const restored = this.measure(phase + "offset_ms", () => complete
+      ? this.clip.offset(eroded, d.radius) : this.restore.material(eroded));
+    return this.measure(phase + "intersection_ms", () => this.clip.run("intersection", restored, safe));
   }
 
   /** 完整物理避让形状仅用于最终输出域核对，不作为普通铜输入。 */
@@ -72,7 +95,7 @@ export class OrdinaryCopper {
   /** 统计只说明实际工作量，不参与接受几何。 */
   report() { return { updated: this.safeParts.updates + this.erodedParts.updates,
     reused: this.safeParts.reused + this.erodedParts.reused,
-    restored: this.restore.created, restoreReused: this.restore.reused }; }
+    identityHits: this.restore.identityHits, restored: this.restore.created, restoreReused: this.restore.reused }; }
 
   /** 供回归核对来源身份和规则；返回深拷贝，调用者不能修改账本。 */
   ledger(): CopperContact[] { return structuredClone(this.sources.map(source => source.object)); }
