@@ -290,38 +290,6 @@ function insideOutline(pourBox: BoardBox, cand: PourCand): boolean {
   return spillX * 2 <= spanX && spillY * 2 <= spanY;
 }
 
-function clipSegs(segs: AllegroSeg[], outline: AllegroPt[]): AllegroSeg[] {
-  if (outline.length < 3 || !segs.length) return segs;
-  let minX = outline[0]!.xMm;
-  let maxX = minX;
-  let minY = outline[0]!.yMm;
-  let maxY = minY;
-  for (const pt of outline) {
-    minX = Math.min(minX, pt.xMm);
-    maxX = Math.max(maxX, pt.xMm);
-    minY = Math.min(minY, pt.yMm);
-    maxY = Math.max(maxY, pt.yMm);
-  }
-  // V5 does not drop ETCH by outline AABB; a tight both-ends test cut board 28
-  // BOTTOM ~1085→458 draws. Keep if either end is inside, or the segment box
-  // overlaps the outline box (edge-crossing tracks).
-  const pad = 5;
-  const x0 = minX - pad;
-  const x1 = maxX + pad;
-  const y0 = minY - pad;
-  const y1 = maxY + pad;
-  const endIn = (x: number, y: number) =>
-    x >= x0 && x <= x1 && y >= y0 && y <= y1;
-  return segs.filter((seg) => {
-    if (endIn(seg.x1Mm, seg.y1Mm) || endIn(seg.x2Mm, seg.y2Mm)) return true;
-    const sx0 = Math.min(seg.x1Mm, seg.x2Mm);
-    const sx1 = Math.max(seg.x1Mm, seg.x2Mm);
-    const sy0 = Math.min(seg.y1Mm, seg.y2Mm);
-    const sy1 = Math.max(seg.y1Mm, seg.y2Mm);
-    return sx1 >= x0 && sx0 <= x1 && sy1 >= y0 && sy0 <= y1;
-  });
-}
-
 function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
   const units = board.units;
   const layout16 = board.segLayout16;
@@ -497,13 +465,8 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
     if (!insideOutline(pourBox, cand)) continue;
     keptPolys.push(cand.poly);
   }
-  if (outline.poly && outline.poly.pts.length >= 3) {
-    const before = board.segs.length;
-    board.segs = clipSegs(board.segs, outline.poly.pts);
-    board.notes.push(
-      `tracks${layout16 ? "16" : "17"}: outline clip ${before}->${board.segs.length}`,
-    );
-  }
+  // Do not AABB-clip ETCH tracks to outline: V5 keeps all segs; clipping
+  // dropped board-28 BOTTOM ~half of D01 vs gold (2627→1452).
   board.pours = keptPolys;
   bindPourNets17(board);
   // Native16: unnamed ETCH SHAPE hits are common false positives (sample 01).
@@ -533,7 +496,7 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
   return keptPolys;
 }
 
-/** Fill ETCH pours for Native16 and 17.x; may clip segs to the board outline. */
+/** Fill ETCH pours for Native16 and 17.x (tracks kept; no outline AABB clip). */
 export function readPours(board?: AllegroBoard, data?: Buffer): AllegroPoly[] {
   if (!board || !data) return [];
   return scanEtch(board, data);
