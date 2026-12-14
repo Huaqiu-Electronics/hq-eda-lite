@@ -1,3 +1,4 @@
+import { embeddedBitmaps } from "./images.js";
 /**
  * Altium Designer `.SchDoc` and `.PrjPcb` semantic parser.
  * Converts decoded `FileHeader` + `Additional` records into structured `AltiumSchDoc` ASTs
@@ -449,7 +450,9 @@ function matchesComponentPartAndMode(
  */
 export function parseAltiumSchDoc(filePath: string): AltiumSchDoc {
   const absPath = path.resolve(filePath);
-  const { fileHeader, additional } = readAltiumSchStreams(absPath);
+  const { fileHeader, additional, storage } = readAltiumSchStreams(absPath);
+  const bitmaps = embeddedBitmaps(storage ?? Buffer.alloc(0));
+  const images: AltiumSchDoc["images"] = [];
 
   const sheetIdx = fileHeader.findIndex((r) => Math.trunc(num(r, "RECORD", -1)) === 31);
   if (sheetIdx < 0) throw new Error("Altium .SchDoc missing sheet record: " + absPath);
@@ -644,6 +647,7 @@ export function parseAltiumSchDoc(filePath: string): AltiumSchDoc {
       : 10;
 
     components.push({
+      uniqueId: str(rec, "UNIQUEID").trim(),
       libRef,
       designItemId,
       sourceLib,
@@ -711,6 +715,7 @@ export function parseAltiumSchDoc(filePath: string): AltiumSchDoc {
     }
 
     sheetSymbols.push({
+      uniqueId: str(rec, "UNIQUEID").trim(),
       name: name || (fileName ? path.basename(fileName, path.extname(fileName)) : "Sheet"),
       fileName,
       at,
@@ -831,7 +836,9 @@ export function parseAltiumSchDoc(filePath: string): AltiumSchDoc {
       return;
     }
     if (kind === 30) {
-      skippedImages += 1;
+      const b64 = bitmaps.get(str(rec, "FILENAME").trim().toLowerCase());
+      if (b64) images.push({ a: ptOf(rec), b: ptOf(rec, "CORNER.X", "CORNER.Y"), b64 });
+      else skippedImages += 1;
       return;
     }
     if (kind === 28 || kind === 209) {
@@ -936,6 +943,7 @@ export function parseAltiumSchDoc(filePath: string): AltiumSchDoc {
     harnessConnectors,
     graphics,
     noConnects,
+    images,
     skippedImages,
   };
 }
@@ -1024,6 +1032,8 @@ export function resolveAltiumChildSheet(
 }
 
 export type AltiumSchProject = {
+  projectFile?: string;
+  singlePinNets?: boolean;
   rootPath: string;
   projectRootDir: string;
   docs: AltiumSchDoc[];
@@ -1059,8 +1069,10 @@ export function loadAltiumSchProject(entryPath: string): AltiumSchProject {
   };
 
   let prjStem = "";
+  let singlePinNets: boolean | undefined;
   if (ext === ".prjpcb" || isAltiumPrjPcb(absEntry)) {
     const parsed = parsePrjPcbSchDocs(absEntry);
+    singlePinNets = parsed.singlePinNets;
     seeds = parsed.schDocs;
     for (const m of parsed.missing) addMissing(m);
     prjStem = path.basename(absEntry, path.extname(absEntry)).toLowerCase();
@@ -1130,6 +1142,8 @@ export function loadAltiumSchProject(entryPath: string): AltiumSchProject {
   }
 
   return {
+    singlePinNets,
+    projectFile: prjStem ? absEntry : undefined,
     rootPath,
     projectRootDir,
     docs,

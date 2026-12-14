@@ -69,6 +69,7 @@ export type AltiumSchParam = {
 };
 
 export type AltiumSchComponent = {
+  uniqueId?: string;
   libRef: string;
   designItemId: string;
   sourceLib: string;
@@ -137,6 +138,7 @@ export type AltiumSchSheetEntry = {
 };
 
 export type AltiumSchSheetSymbol = {
+  uniqueId?: string;
   name: string;
   fileName: string;
   at: Pt;
@@ -185,6 +187,7 @@ export type AltiumSchDoc = {
   harnessConnectors: AltiumSchHarnessConnector[];
   graphics: AltiumSchGeom[];
   noConnects: Pt[];
+  images?: { a: Pt; b: Pt; b64: string }[];
   skippedImages: number;
 };
 

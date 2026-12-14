@@ -1,3 +1,4 @@
+import { compileOccurrences, type HarnessMember } from "./occurrences.js";
 /**
  * Convert parsed Altium `.SchDoc` project ASTs (`AltiumSchProject`) into an `HqDesign`
  * compatible with `designToHqsch` (`src/kicad/sch/writeHqsch.ts`), `loadHqschScene`
@@ -676,6 +677,7 @@ export function buildHqDesignFromAltium(project: AltiumSchProject): HqDesign {
     return pkg;
   };
 
+  const members = new Map<HqPage, HarnessMember[]>();
   let skippedImages = 0;
   const schematics: HqDesign["schematics"] = [];
 
@@ -691,6 +693,7 @@ export function buildHqDesignFromAltium(project: AltiumSchProject): HqDesign {
 
     const page: HqPage = {
       name: "PAGE1",
+      bitmaps: doc.images?.map(({a, b, b64}) => ({ a: toPage(a), b: toPage(b), b64 })),
       paper: doc.sheet.paper,
       metric: 1,
       p2p: 2540,
@@ -958,6 +961,8 @@ export function buildHqDesignFromAltium(project: AltiumSchProject): HqDesign {
 
     // 8) Harness Connectors (RECORD=215/216/217) -> page graphics + cut points
     const harnessPoints: Pt[] = [];
+    const terminals: HarnessMember[] = [];
+    members.set(page, terminals);
     for (const hc of doc.harnessConnectors) {
       const tl = toPage(hc.at);
       const br: Pt = { x: round3(tl.x + hc.xSize), y: round3(tl.y - hc.ySize) };
@@ -975,6 +980,7 @@ export function buildHqDesignFromAltium(project: AltiumSchProject): HqDesign {
         const ep = sheetEntryHot(tl, hc.xSize, hc.ySize, ent.side, ent.distanceFromTop);
         harnessPoints.push(ep);
         if (ent.name) {
+          terminals.push({primary: pri, terminal: ep, type: hc.typeName, name: ent.name});
           const estW = Math.max(ent.name.length * 5.2 + 4, 18);
           const tx =
             ent.side === 1
@@ -1099,6 +1105,7 @@ export function buildHqDesignFromAltium(project: AltiumSchProject): HqDesign {
   }
 
   const design: HqDesign = {
+    singlePinNets: project.singlePinNets,
     root: nameByPath.get(project.rootPath) || schematics[0]?.name || "SCH",
     schematics,
     packages: [...packages.values()],
@@ -1109,6 +1116,7 @@ export function buildHqDesignFromAltium(project: AltiumSchProject): HqDesign {
     namedNets: 0,
   };
   propagateSheetNets(design);
+  compileOccurrences(project, design, members);
   design.namedNets = countNamedNets(design);
   return design;
 }
