@@ -48,7 +48,7 @@ export class SqliteBoard {
     this.layout = copySections(input, () => []);
     this.transaction(() => {
       for (const [name, section] of input.tables) {
-        const table = new HqpcbxTable(db, name, section.header, section.rows);
+        const table = this.createTable(name, section);
         this.tables.set(name, {
           table,
           format: table.write([], [], section.rows),
@@ -58,6 +58,19 @@ export class SqliteBoard {
     });
     this.spatial = new BoardSpatialIndex(db);
     this.cachedChanges = this.totalChanges();
+  }
+
+  /** 在草稿建表事务内对齐正式库的轮廓查询索引，避免逐环读回 ACTUAL 时扫描全部线段。 */
+  private createTable(name: string, section: Section) {
+    const table = new HqpcbxTable(this.db, name, section.header, section.rows);
+    if (name === "copper_pour_segment") {
+      // 交换文件可能只携带部分列。仅为具备完整索引列的草稿建索引，不改导出格式。
+      const columns = this.db.prepare("PRAGMA table_info(copper_pour_segment)").all().map(row => row.name);
+      if (columns.includes("contour_id") && columns.includes("seq_no")) {
+        this.db.exec("CREATE INDEX idx_copper_segment_contour ON copper_pour_segment(contour_id, seq_no)");
+      }
+    }
+    return table;
   }
 
   private transaction<T>(run: () => T) {
@@ -159,7 +172,7 @@ export class SqliteBoard {
         if (old && sameLines(old, section.rows)) continue;
         dirtyTables.add(name);
         const stored = tables.get(name);
-        const table = stored?.table ?? new HqpcbxTable(this.db, name, section.header, section.rows);
+        const table = stored?.table ?? this.createTable(name, section);
         const format = table.write(stored?.format ?? [], old ?? [], section.rows);
         tables.set(name, { table, format, linesCache: [...section.rows] });
       }
