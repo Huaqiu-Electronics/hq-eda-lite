@@ -52,8 +52,18 @@ export function altiumCopperIndex(
   return -1;
 }
 
-export function isAltiumCopperLayer(altiumLayer: number): boolean {
-  return altiumCopperIndex(altiumLayer, 32) >= 0;
+/**
+ * 是否 Altium 导体层（信号 + Internal Plane 39–54）。
+ * 无 stack 时仍认经典 Plane 槽，避免 plane Region 被当成非铜写入 area_figure
+ *（AD013 负片 InP 遭 G36/%LPC*% 污染）。
+ */
+export function isAltiumCopperLayer(
+  altiumLayer: number,
+  stackCopper?: readonly AltiumCuSlot[] | null,
+): boolean {
+  if (altiumCopperIndex(altiumLayer, 32, stackCopper) >= 0) return true;
+  if (altiumLayer >= 39 && altiumLayer <= 54) return true;
+  return false;
 }
 
 /**

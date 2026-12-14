@@ -488,13 +488,30 @@ export function commitAsciiVia(
   };
   if (via.sizeMm <= 0) via.sizeMm = Math.max(via.drillMm * 1.6, 0.45);
   if (via.drillMm <= 0) via.drillMm = Math.max(via.sizeMm * 0.4, 0.2);
-  const tentAll = asciiBool(props.get("TENTING") ?? "");
-  via.tentTop = tentAll || asciiBool(props.get("TENTINGTOP") ?? "");
-  via.tentBot = tentAll || asciiBool(props.get("TENTINGBOTTOM") ?? "");
+  // TENTINGTOP/BOTTOM 优先（与二进制 flags1 bit5/6 分面一致）；仅当两侧键皆无时 TENTING 双侧。
+  {
+    const tentAll = asciiBool(props.get("TENTING") ?? "");
+    const hasTop = props.has("TENTINGTOP");
+    const hasBot = props.has("TENTINGBOTTOM");
+    if (hasTop || hasBot) {
+      via.tentTop = asciiBool(props.get("TENTINGTOP") ?? "");
+      via.tentBot = asciiBool(props.get("TENTINGBOTTOM") ?? "");
+    } else {
+      via.tentTop = tentAll;
+      via.tentBot = tentAll;
+    }
+  }
   // Via REMOVEDPADS（与 Pad 同口径；AD046 In* 金标少闪 ~2212×C0.4）。
   {
     const um = parseRemovedPadsUm(props.get("REMOVEDPADS") ?? "");
     if (um) via.unusedMidRemoved = um;
+  }
+  // 盲埋：STARTLAYER/ENDLAYER（AD025/098/099 uVia 1-2 / 5-6、Blind 2-5）。
+  {
+    const startL = altiumLayerFromName(props.get("STARTLAYER") ?? "");
+    const endL = altiumLayerFromName(props.get("ENDLAYER") ?? "");
+    if (startL > 0) via.startAltiumLayer = startL;
+    if (endL > 0) via.endAltiumLayer = endL;
   }
   vias.push(via);
   return true;

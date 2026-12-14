@@ -105,6 +105,11 @@ function ensureViaStack(
     if (clear > 0.05 && clear >= regular - 1e-4) {
       writeCircle(lid, scope, clear, "3");
     }
+    // pad_use_type 4 = Thermal（slot+2 type23）；PlotNeg CLEAR 优先。
+    const thermal = Math.max(src.thermalSizeXMm ?? 0, src.thermalSizeYMm ?? 0);
+    if (thermal > 0.01 && thermal < 5) {
+      writeCircle(lid, scope, thermal, "4");
+    }
   }
   const writeTech = (layerId: number, scope: string, source: AllegroPadLayer) => {
     const circle = Math.abs(source.sizeXMm - source.sizeYMm) < 1e-4;

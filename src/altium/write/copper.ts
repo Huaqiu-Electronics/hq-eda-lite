@@ -1,4 +1,4 @@
-import type { AltiumPt } from "../types.js";
+import type { AltiumPt, AltiumStackCu } from "../types.js";
 import { isAltiumCopperLayer, mapAltiumLayerId, mmToStore } from "../layers.js";
 import { altiumAuBankersMil001 } from "../util.js";
 import { TableId, WriteCtx, resolveNetName } from "./context.js";
@@ -169,6 +169,20 @@ function writeActualIsland(
   writeRegionRings(ctx, pourNode, fRegionId, outline, holes);
 }
 
+/** Internal Plane：导入侧屏蔽成面/多岛（金标 InP 仅负片开窗）。 */
+function isAltiumPlaneStackLayer(
+  altiumLayer: number,
+  stackCu: readonly AltiumStackCu[],
+): boolean {
+  if (altiumLayer >= 39 && altiumLayer <= 54) {
+    const idx = stackCu.findIndex((c) => c.altiumIndex === altiumLayer);
+    if (idx >= 0) return !!stackCu[idx]!.isPlane;
+    return true;
+  }
+  const idx = stackCu.findIndex((c) => c.altiumIndex === altiumLayer);
+  return idx >= 0 && !!stackCu[idx]!.isPlane;
+}
+
 export function writeCopper(ctx: WriteCtx): void {
   const { src: board, edit, copper, nets, stats } = ctx;
   const stackCu = board.stack.copper;
@@ -177,7 +191,9 @@ export function writeCopper(ctx: WriteCtx): void {
 
   for (let polyIndex = 0; polyIndex < board.polys.length; polyIndex++) {
     const poly = board.polys[polyIndex]!;
-    if (!isAltiumCopperLayer(poly.altiumLayer)) continue;
+    if (!isAltiumCopperLayer(poly.altiumLayer, stackCu)) continue;
+    // 屏蔽 Internal Plane 成面/多岛分组（勿写 pour → 负片 Gerber 无实心岛）。
+    if (isAltiumPlaneStackLayer(poly.altiumLayer, stackCu)) continue;
     const outline = closedPts(poly.pts);
     if (outline.length < 3) {
       stats.notes.push(`跳过退化 Polygon BASE poly[${polyIndex}]`);
@@ -258,7 +274,8 @@ export function writeCopper(ctx: WriteCtx): void {
       region.polyIndex >= 0
     )
       continue;
-    if (!isAltiumCopperLayer(region.altiumLayer)) continue;
+    if (!isAltiumCopperLayer(region.altiumLayer, stackCu)) continue;
+    if (isAltiumPlaneStackLayer(region.altiumLayer, stackCu)) continue;
     const outline = closedPts(region.pts);
     if (outline.length < 3) continue;
     const layerId = mapAltiumLayerId(region.altiumLayer, copper, stackCu);

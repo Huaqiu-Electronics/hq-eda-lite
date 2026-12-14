@@ -50,6 +50,12 @@ export interface AltiumVia {
   tentTop: boolean;
   tentBot: boolean;
   /**
+   * 盲埋孔起止：ASCII `STARTLAYER`/`ENDLAYER`；Vias6 `body[29]`/`body[30]`（Altium 层号）。
+   * 缺省 1/32 = Top→Bottom 通孔。经 `stack.copper` 映射物理序后写 padstack 跨层。
+   */
+  startAltiumLayer?: number;
+  endAltiumLayer?: number;
+  /**
    * Via `REMOVEDPADS` / Vias6 body[209+copperIdx]：内层已移除铜环。
    * copperIdx 与 Pad 相同（0=Top…）；导出 `_um` 跳过暗闪。
    */
@@ -404,6 +410,27 @@ export interface AltiumRule {
    * → 开窗 = drill+2×exp = 0.3048，非 size+2×exp）。
    */
   solderFromHole?: boolean;
+}
+
+/**
+ * REMOVEDPADS / Vias6@209 位按下标 = AltiumLayer−1。
+ * 导出 `_um` 须按 stack.copper 物理序重排，否则 Mid 重排板（AD046）In* 错位。
+ */
+export function remapUnusedMidToPhysical(
+  um: boolean[] | undefined,
+  stackCu: readonly { altiumIndex: number }[],
+): boolean[] | undefined {
+  if (!um || !um.some(Boolean) || stackCu.length < 2) return um;
+  const out = new Array<boolean>(Math.max(um.length, stackCu.length)).fill(false);
+  let any = false;
+  for (let phys = 0; phys < stackCu.length; phys++) {
+    const altiumIdx = stackCu[phys]!.altiumIndex;
+    if (!(altiumIdx >= 1)) continue;
+    const bit = !!um[altiumIdx - 1];
+    out[phys] = bit;
+    if (bit) any = true;
+  }
+  return any ? out : undefined;
 }
 
 export interface AltiumStackCu {

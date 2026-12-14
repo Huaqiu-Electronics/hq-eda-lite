@@ -1,5 +1,5 @@
-import type { AltiumBoard, AltiumComp, AltiumPad, AltiumRule } from "../types.js";
-import { shapeFlagsFor } from "../types.js";
+import type { AltiumBoard, AltiumComp, AltiumPad, AltiumRule, AltiumStackCu } from "../types.js";
+import { remapUnusedMidToPhysical, shapeFlagsFor } from "../types.js";
 import { isAltiumSignalPadLayer, LayerType, mmToStore } from "../layers.js";
 import { TableId, WriteCtx, resolveNetName } from "./context.js";
 
@@ -111,6 +111,7 @@ function stackKey(
   pad: AltiumPad,
   skipTopMask: boolean,
   skipBotMask: boolean,
+  stackCu: readonly AltiumStackCu[],
 ): string {
   const shapeTag = pad.isCircle
     ? "circ"
@@ -125,9 +126,12 @@ function stackKey(
   // _um = 内层「已移除」位：仍写入 mid 几何供铺铜开窗；toGerbv 按位跳过暗闪
   //（AD024 安装孔：删 mid 几何会丢开窗 → In* file2_only≈5.1mm）。
   // APAD6 位全 0 仍走 _ru0（AD024：_ru1 会误删内层盘抬 XOR）。
-  const um = pad.unusedMidRemoved
-    ? `_um${pad.unusedMidRemoved.map((v) => (v ? 1 : 0)).join("")}`
-    : "";
+  // `_um` 位序 = 物理铜序（remap AltiumLayer−1 → stack.copper；AD046 Mid 重排）。
+  const umBits = remapUnusedMidToPhysical(pad.unusedMidRemoved, stackCu);
+  const um =
+    umBits && umBits.some(Boolean)
+      ? `_um${umBits.map((v) => (v ? 1 : 0)).join("")}`
+      : "";
   const ru = pad.removeUnusedPadShapes && !pad.unusedMidRemoved ? 1 : 0;
   const mb = pad.solderBotFromCuse
     ? `b${pad.solderExpBotMm.toFixed(4)}`
@@ -166,17 +170,18 @@ function axisPair(x: number, y: number): { x: number; y: number } | null {
   return { x: x > 1e-9 ? x : y, y: y > 1e-9 ? y : x };
 }
 
-/** Top 未设时 mid/bot 自用；mid/bot 未设时继承 top（Altium 多层焊盘常见）。 */
+/**
+ * 分层铜尺寸：0 = 该层无铜（金标不闪），勿回退到 top。
+ * AD063 安装孔 Top=7.4 / Mid=Bot=0 → 底铜多 C7.4（~137 mm²）即此回退所致。
+ * 无分层时解析侧已把 XSIZE 写入 top/mid/bot，此处不必再继承。
+ */
 function copperSizeForScope(
   pad: AltiumPad,
   scope: "top" | "mid" | "bot",
 ): { x: number; y: number } | null {
-  const top = axisPair(pad.sizeTopXMm, pad.sizeTopYMm);
-  const mid = axisPair(pad.sizeMidXMm, pad.sizeMidYMm);
-  const bot = axisPair(pad.sizeBotXMm, pad.sizeBotYMm);
-  if (scope === "top") return top;
-  if (scope === "mid") return mid ?? top;
-  return bot ?? top;
+  if (scope === "top") return axisPair(pad.sizeTopXMm, pad.sizeTopYMm);
+  if (scope === "mid") return axisPair(pad.sizeMidXMm, pad.sizeMidYMm);
+  return axisPair(pad.sizeBotXMm, pad.sizeBotYMm);
 }
 
 function appendPadGeom(
@@ -236,7 +241,7 @@ function ensureStack(
   const tiny = isTinyCompanionPad(pad);
   const skipTopMask = tiny || padCoveredByManualMask(ctx.src, pad, false);
   const skipBotMask = tiny || padCoveredByManualMask(ctx.src, pad, true);
-  const key = stackKey(pad, skipTopMask, skipBotMask);
+  const key = stackKey(pad, skipTopMask, skipBotMask, ctx.src.stack.copper);
   const hit = cache.get(key);
   if (hit) return hit;
   const copper = ctx.copper;

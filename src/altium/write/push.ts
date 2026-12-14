@@ -51,22 +51,45 @@ export function pushAltiumToBoard(
     }
     // Internal Plane 负片开窗：正式 PlaneClearance / PULLBACKDISTANCE。
     // 不写 PlaneConnect Relief/Direct（热焊盘连通模式在导入侧屏蔽）。
+    // 板级 All（焊盘默认）与 SCOPE=IsVia（过孔）分字段写入；禁混用单一 gap。
     const planeClr = (() => {
       let byName: (typeof src.rules)[number] | undefined;
       let byAll: (typeof src.rules)[number] | undefined;
-      let allPri = -1;
+      let allPri = Number.POSITIVE_INFINITY;
       for (const rule of src.rules) {
         if (rule.kind.toUpperCase() !== "PLANECLEARANCE" || !rule.enabled) continue;
         if (rule.name.toLowerCase() === "planeclearance") byName = rule;
-        if (rule.scopeAll && rule.priority >= allPri) {
+        // Altium PRIORITY 越小越高；取最高优先的 All 作用域。
+        if (rule.scopeAll && rule.priority < allPri) {
           allPri = rule.priority;
           byAll = rule;
         }
       }
       return (byName ?? byAll)?.gapMm ?? 0;
     })();
+    const planeClrVia = (() => {
+      let best: (typeof src.rules)[number] | undefined;
+      let bestPri = Number.POSITIVE_INFINITY;
+      for (const rule of src.rules) {
+        if (rule.kind.toUpperCase() !== "PLANECLEARANCE" || !rule.enabled) continue;
+        const s1 = rule.scope1.trim().toLowerCase();
+        // 正式 SCOPE1EXPRESSION=IsVia / 含 IsVia（与 Via 阻焊挑规同口径）。
+        if (s1 !== "isvia" && s1 !== "via" && !s1.includes("isvia")) continue;
+        if (rule.priority < bestPri) {
+          bestPri = rule.priority;
+          best = rule;
+        }
+      }
+      return best?.gapMm ?? 0;
+    })();
     if (planeClr > 1e-9) {
       meta.add({ key: "altium_plane_clearance_mm", value: String(planeClr) });
+    }
+    if (planeClrVia > 1e-9) {
+      meta.add({
+        key: "altium_plane_clearance_via_mm",
+        value: String(planeClrVia),
+      });
     }
     if (src.planePullbackMm > 1e-9) {
       meta.add({

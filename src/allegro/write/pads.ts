@@ -307,6 +307,23 @@ function ensureStack(ctx: WriteCtx, cache: Map<string, string>, pad: AllegroPad)
     };
     writeGeom(layerId, scope, clearLayer, "3");
   };
+  const writeThermalGeom = (
+    layerId: number,
+    scope: string,
+    source: AllegroPadLayer,
+  ) => {
+    const tx = source.thermalSizeXMm ?? 0;
+    const ty = source.thermalSizeYMm ?? 0;
+    if (!(tx > 0.01) || !(ty > 0.01) || tx >= 5 || ty >= 5) return;
+    const thermalLayer: AllegroPadLayer = {
+      ...source,
+      sizeXMm: tx,
+      sizeYMm: ty,
+      figType: 2,
+      outline: [],
+    };
+    writeGeom(layerId, scope, thermalLayer, "4");
+  };
   if (pad.layerGeometries.length) {
     // Only serialize layers present in the source; do not invent mask/paste from copper.
     for (const source of pad.layerGeometries) {
@@ -322,6 +339,7 @@ function ensureStack(ctx: WriteCtx, cache: Map<string, string>, pad: AllegroPad)
               : `Inner_${index}`;
         writeGeom(boardIndex, scope, source);
         writeClearGeom(boardIndex, scope, source);
+        writeThermalGeom(boardIndex, scope, source);
         // Cadence Placement films ≈ outer copper pad flashes (not Assembly text).
         if (boardIndex === top) {
           writeGeom(LayerType.PlacementTop, "Placement_Top", source);

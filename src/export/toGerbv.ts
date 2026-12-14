@@ -18,6 +18,7 @@ import {
   isUnplacedOwned,
   viaAntipadDiametersByLayer,
   viaPadDiametersByLayer,
+  viaThermalDiametersByLayer,
 } from "../board/objectViews";
 import { footprintViaId } from "../board/footprintVias";
 import { pinGeometry } from "../board/pinGeometry";
@@ -1229,17 +1230,28 @@ function projectToGerbvLayers(
     }
   }
   let altiumPlaneClearanceMm = 0;
+  /** Via 专用 PlaneClearance（SCOPE=IsVia）；缺省回退板级 all。 */
+  let altiumPlaneClearanceViaMm = 0;
   let altiumPlanePullbackMm = 0;
   for (const row of proj.rows("project_meta")) {
     if (row.key === "altium_plane_clearance_mm") {
       const v = Number(row.value);
       if (Number.isFinite(v) && v > 0) altiumPlaneClearanceMm = v;
     }
+    if (row.key === "altium_plane_clearance_via_mm") {
+      const v = Number(row.value);
+      if (Number.isFinite(v) && v > 0) altiumPlaneClearanceViaMm = v;
+    }
     if (row.key === "altium_plane_pullback_mm") {
       const v = Number(row.value);
       if (Number.isFinite(v) && v > 0) altiumPlanePullbackMm = v;
     }
   }
+  const planeClrForVia =
+    altiumPlaneClearanceViaMm > 1e-9
+      ? altiumPlaneClearanceViaMm
+      : altiumPlaneClearanceMm;
+  const planeClrForPad = altiumPlaneClearanceMm;
 
   const plotOrigin = plotOriginFromKicadParams(kicadPlot);
   // 整圆半弧拆分来自 Gerber 参数集 image.splitFullCircles（kicad=true / altium=false）。
@@ -1607,7 +1619,7 @@ function projectToGerbvLayers(
     if (inLarge) return !viaOnIslandCopper(lid, xMm, yMm, netId);
     return false;
   };
-  /** Compact VOID already punched — skip CLEAR flash (Positive planes; avoids double-cut). */
+  /** Compact VOID 已挖孔 → 跳过负片 CLEAR 再闪（避免双开窗）。正片 plane dark 不走此跳过。 */
   const viaInCompactPourHole = (lid: number, xMm: number, yMm: number): boolean => {
     const list = pourHolesByLayer.get(lid);
     if (!list) return false;
@@ -1886,6 +1898,28 @@ function projectToGerbvLayers(
   const pins = pinGeometry(proj);
   // AntiPad (pad_use_type=3) for plane CLEAR — pins and vias share padstack_def.
   const viaLayerAntipads = viaAntipadDiametersByLayer(proj);
+  // Thermal (pad_use_type=4, slot+2 type23)：PlotNeg 同网 CLEAR 用源热径，非 AntiPad。
+  const viaLayerThermals = viaThermalDiametersByLayer(proj);
+  /** PlotNeg CLEAR 径：同网（pour.net_id）→ thermal；异网 → AntiPad。非连通模式合成。 */
+  const plotNegClearMm = (
+    stackId: string,
+    layerKey: string,
+    lid: number,
+    netId: string,
+    fallbackMm: number,
+  ): number => {
+    const antiDbu = viaLayerAntipads.get(stackId)?.get(layerKey);
+    const antiMm = antiDbu && antiDbu > 0 ? mm(antiDbu) : 0;
+    const sameNet =
+      netIdPresent(netId) && (pourNetsByLayer.get(lid)?.has(String(netId).trim()) ?? false);
+    if (sameNet) {
+      const thermDbu = viaLayerThermals.get(stackId)?.get(layerKey);
+      if (thermDbu && thermDbu > 0) return mm(thermDbu);
+      // 同网无热径：不闪满 AntiPad（全接触 / 仅信 ACTUAL 孔）。
+      return 0;
+    }
+    return antiMm > 0 ? antiMm : fallbackMm;
+  };
   // Altium sheet ORIGIN：阻焊/锡膏闪点 f32 trunc；铜层用 component_pin 裸坐标。
   let altiumSheet: { x: number; y: number } | null = null;
   {
@@ -2755,10 +2789,10 @@ function projectToGerbvLayers(
       const layerKey = normalizeCopperLayerId(p.layer);
       const padLid = Number(p.layer);
       // Altium Internal Plane 负片开窗：hole+2×PlaneClearance（圆）或 pad+2×clr（异形）。
-      // 屏蔽 PlaneConnect Relief/Direct；一律全开窗对齐金标负片结构。
+      // 屏蔽 PlaneConnect Relief/Direct；一律全开窗。焊盘用板级 clr（非 Via 专用）。
       if (altiumNegPlaneIds.has(padLid) && fromAltium) {
-        if (!(altiumPlaneClearanceMm > 1e-9)) continue;
-        const clr = altiumPlaneClearanceMm;
+        if (!(planeClrForPad > 1e-9)) continue;
+        const clr = planeClrForPad;
         const holeMm = hole > 0 ? dbuMm(hole) : 0;
         const pw = mm(Number(p.w));
         const ph = mm(Number(p.h));
@@ -2797,19 +2831,15 @@ function projectToGerbvLayers(
           viaInAnyPourHole(padLid, pinXmm, pinYmm);
         if (padNeedsClear) {
           const stackId = String(def?.padstack_def_id || "");
-          const antiDbu = viaLayerAntipads.get(stackId)?.get(String(padLid));
-          const antiMm = antiDbu && antiDbu > 0 ? mm(antiDbu) : 0;
-          const pw = antiMm > 0 ? antiMm : mm(Number(p.w));
-          const ph = antiMm > 0 ? antiMm : mm(Number(p.h));
-          if (pw > 0 && ph > 0) {
-            const img = ensure(padLid);
-            if (Math.abs(pw - ph) <= 0.03) {
-              img.addFlashCircle(pinXmm, pinYmm, 0.5 * (pw + ph), true);
-            } else if (typeof (img as { addFlashObround?: Function }).addFlashObround === "function") {
-              (img as { addFlashObround: Function }).addFlashObround(
-                pinXmm, pinYmm, pw, ph, true,
-              );
-            }
+          const clearMm = plotNegClearMm(
+            stackId,
+            String(padLid),
+            padLid,
+            pinNet,
+            mm(Math.max(Number(p.w), Number(p.h))),
+          );
+          if (clearMm > 0) {
+            ensure(padLid).addFlashCircle(pinXmm, pinYmm, clearMm, true);
           }
         }
         continue;
@@ -2918,10 +2948,8 @@ function projectToGerbvLayers(
       ) {
         continue;
       }
-      // Plane 同网：compact VOID 已挖孔则不再 dark（与 via 一致；防 07/09 双闪）。
-      if (planeLayerIds.has(padLid) && viaInCompactPourHole(padLid, pinXmm, pinYmm)) {
-        continue;
-      }
+      // Plane dark：ACTUAL VOID 只负责开窗；焊盘/via 仍须 dark。
+      // 勿因 compact VOID 含盘心而跳过 flash（热焊盘环孔会误杀盘铜；07 Suppress NO 正片）。
       // Cadence Suppress YES：未连通内层焊盘不 dark（signal + plane；photoplot 真标志）。
       if (
         viaSuppressLayerIds.has(padLid) &&
@@ -3084,13 +3112,13 @@ function projectToGerbvLayers(
             : stackPadFallback > 0
               ? mm(stackPadFallback)
               : outer;
-        // Altium Internal Plane：开窗 = hole + 2×PlaneClearance（屏蔽热焊盘连通模式）。
+        // Altium Internal Plane：开窗 = hole + 2×Via PlaneClearance（屏蔽热焊盘连通模式）。
         if (altiumNegPlaneIds.has(lid)) {
-          if (altiumPlaneClearanceMm > 1e-9 && hole > 0) {
+          if (planeClrForVia > 1e-9 && hole > 0) {
             ensure(lid).addFlashCircle(
               x,
               y,
-              hole + 2 * altiumPlaneClearanceMm,
+              hole + 2 * planeClrForVia,
             );
           }
           continue;
@@ -3105,14 +3133,18 @@ function projectToGerbvLayers(
               viaInPourFootprint(lid, x, y) ||
               viaInAnyPourHole(lid, x, y);
             if (needsClear) {
-              const antiDbu = viaLayerAntipads.get(String(row.padstackdef_id))?.get(layer);
-              const clearDia =
-                antiDbu && antiDbu > 0 ? mm(antiDbu) : layerOuter;
+              const clearDia = plotNegClearMm(
+                String(row.padstackdef_id),
+                layer,
+                lid,
+                viaNet,
+                layerOuter,
+              );
               if (clearDia > 0) ensure(lid).addFlashCircle(x, y, clearDia, true);
             }
             continue;
           }
-          if (viaInCompactPourHole(lid, x, y)) continue;
+          // 正片 plane dark：VOID 开窗后仍 flash 盘（热焊盘盘心常落在 compact VOID 内）。
         } else if (skipViaInPourHole(lid, viaNet, x, y)) {
           // Antipad VOID 已挖空则不 dark 回填。
           continue;
@@ -3151,11 +3183,11 @@ function projectToGerbvLayers(
         const layerOuter =
           layerPadDbu && layerPadDbu > 0 ? mm(layerPadDbu) : outer;
         if (altiumNegPlaneIds.has(lid)) {
-          if (altiumPlaneClearanceMm > 1e-9 && hole > 0) {
+          if (planeClrForVia > 1e-9 && hole > 0) {
             ensure(lid).addFlashCircle(
               x,
               y,
-              hole + 2 * altiumPlaneClearanceMm,
+              hole + 2 * planeClrForVia,
             );
           }
           continue;
@@ -3169,14 +3201,18 @@ function projectToGerbvLayers(
               viaInPourFootprint(lid, x, y) ||
               viaInAnyPourHole(lid, x, y);
             if (needsClear) {
-              const antiDbu = viaLayerAntipads.get(String(row.padstackdef_id))?.get(layer);
-              const clearDia =
-                antiDbu && antiDbu > 0 ? mm(antiDbu) : layerOuter;
+              const clearDia = plotNegClearMm(
+                String(row.padstackdef_id),
+                layer,
+                lid,
+                viaNet,
+                layerOuter,
+              );
               if (clearDia > 0) ensure(lid).addFlashCircle(x, y, clearDia, true);
             }
             continue;
           }
-          if (viaInCompactPourHole(lid, x, y)) continue;
+          // 正片 plane dark：勿因 compact VOID 跳过 flash。
         } else if (skipViaInPourHole(lid, viaNet, x, y)) {
           continue;
         }
@@ -4008,6 +4044,17 @@ function projectToGerbvLayers(
       if (!family || !fontconfigHasFamily(family)) continue;
     }
     const lid = cellInt(row, "layer_id", 1004);
+    // Altium Internal Plane：负片开窗层上 TTF 会 G36+%LPC*% 污染极性（AD013）。
+    // Stroke 字可留（金标亦有描边）；仅跳过 TrueType / render_cache。
+    if (altiumNegPlaneIds.has(lid)) {
+      const ft = String(row.font_type || "").toLowerCase();
+      const ttf =
+        ft.includes("true") ||
+        ft.includes("ttf") ||
+        cellInt(row, "is_use_ttfonts") === 1 ||
+        props?.kicadRenderCache === true;
+      if (ttf) continue;
+    }
     const img = ensure(lid);
     if (typeof img.addText !== "function") {
       throw new Error(

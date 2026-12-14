@@ -181,6 +181,11 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
       if (text.isDesignator && !nameOn) continue;
     }
     if (text.fmt.fontType === AltiumFontType.Barcode) continue;
+    // Internal Plane：屏蔽 TTF（导出 G36/%LPC*% 污染负片）；Stroke 层名标注保留。
+    const onPlane =
+      (text.altiumLayer >= 39 && text.altiumLayer <= 54) ||
+      stackCu.some((c) => c.altiumIndex === text.altiumLayer && c.isPlane);
+    if (onPlane && text.fmt.fontType === AltiumFontType.TrueType) continue;
     const layerId = mapAltiumLayerId(text.altiumLayer, copper, stackCu);
     if (layerId == null) continue;
     const labelId = ctx.board.nextId("graphic_label", TableId.GraphicLabel);
@@ -773,6 +778,15 @@ export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
 
   for (let i = 0; i < src.fills.length; i++) {
     const fill = src.fills[i]!;
+    // Internal Plane：屏蔽成面 Fill（金标 InP 仅负片开窗）。
+    if (
+      !fill.keepout &&
+      isAltiumCopperLayer(fill.altiumLayer, stackCu) &&
+      (fill.altiumLayer >= 39 && fill.altiumLayer <= 54
+        || stackCu.some((c) => c.altiumIndex === fill.altiumLayer && c.isPlane))
+    ) {
+      continue;
+    }
     let layerId: number | null;
     let figureType = 0;
     if (fill.keepout) {

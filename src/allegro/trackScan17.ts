@@ -36,6 +36,9 @@ export function scanBranches17(
   const kBranchSize = 64;
   for (let i = 0; i + kBranchSize <= data.length; i++) {
     if (data[i] !== kTypeBranch) continue;
+    // Cadence BRANCH：class/subclass 均为 0。type 字节 0x04 极常见，
+    // 字节扫描会把错位记录收成幽灵键（19：key=38→1P0V），污染 shapeNet +68。
+    if (data[i + 2] !== 0 || data[i + 3] !== 0) continue;
     const key = u32(data, i + 4);
     if (key === 0 || key > kKeyMax || netByBranch.has(key)) continue;
     const a = u32(data, i + 8);

@@ -231,6 +231,13 @@ function parseVias(data: Buffer, netNames: string[], vias: AltiumBoard["vias"]):
     if (via.sizeMm <= 0) via.sizeMm = 0.45;
     if (via.drillMm <= 0) via.drillMm = 0.2;
     if (net !== kNetNone && net < netNames.length) via.netName = netNames[net]!;
+    // START/END：body[29]/[30] Altium 层号（AD025 TOP→MID1=1,2；MID2→BOTTOM=3,32）。
+    if (b.length > 30) {
+      const startL = b[29] ?? 0;
+      const endL = b[30] ?? 0;
+      if (startL > 0) via.startAltiumLayer = startL;
+      if (endL > 0) via.endAltiumLayer = endL;
+    }
     // REMOVEDPADS：body[209+copperIdx]≠0（与 ASCII SerializeLayerHash 逐层一致；AD046）。
     if (b.length >= 209 + 32) {
       const um = Array.from(b.subarray(209, 209 + 32), (v) => v !== 0);

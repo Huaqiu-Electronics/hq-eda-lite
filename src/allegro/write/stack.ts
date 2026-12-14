@@ -3,21 +3,6 @@ import type { WriteCtx } from "./context.js";
 const kDielThickMm = 0.2;
 const kCuThickMm = 0.035;
 
-/** Match V5 AllegroStackWrite::copperFunction — Plane vs Signal by alias. */
-function copperLayerType(alias: string): "plane" | "signal" {
-  const lower = alias.toLowerCase();
-  if (
-    lower.includes("gnd") ||
-    lower.includes("pwr") ||
-    lower.includes("power") ||
-    lower.includes("plane") ||
-    lower.includes("dummy")
-  ) {
-    return "plane";
-  }
-  return "signal";
-}
-
 /** Record ETCH names in layer_stack. Copper Gerber ids still come from the skeleton. */
 export function writeStack(ctx: WriteCtx): void {
   const copper = ctx.copper;
@@ -48,9 +33,9 @@ export function writeStack(ctx: WriteCtx): void {
   for (let i = 0; i < copper; i++) {
     if (i > 0) addRow(`Dielectric ${i}`, "dielectric", kDielThickMm);
     const name = names[i] || `Signal ${i + 1}`;
-    // Prefer ETCH flags (CONDUCTOR bit 0x8000); never invent plane from pour presence.
+    // 只认 ETCH flags bit 0x8000；缺表时默认 signal，禁止层名 gnd|pwr 启发。
     const typ =
-      types.length === copper ? types[i]! : copperLayerType(name);
+      types.length === copper ? types[i]! : "signal";
     const viaSup = suppress.length === copper && suppress[i] ? 1 : 0;
     const neg = plotNeg.length === copper && plotNeg[i] ? 1 : 0;
     ctx.board.table("layer_stack").add({

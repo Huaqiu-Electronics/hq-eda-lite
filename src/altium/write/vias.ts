@@ -1,5 +1,6 @@
 import type { AltiumBoard, AltiumRule, AltiumVia } from "../types.js";
-import { LayerType, mmToStore } from "../layers.js";
+import { remapUnusedMidToPhysical } from "../types.js";
+import { altiumCopperIndex, LayerType, mmToStore } from "../layers.js";
 import { TableId } from "./context.js";
 import { WriteCtx, resolveNetName } from "./context.js";
 import { boardSolderExpandMm } from "./pads.js";
@@ -22,13 +23,50 @@ function pickViaSolderMaskRule(rules: AltiumRule[]): AltiumRule | undefined {
   return bestVia;
 }
 
-function viaStackKey(via: AltiumVia, maskExp: number, fromHole: boolean): string {
-  // 正式 Via REMOVEDPADS → `_um`（禁板级 `_ru1` 走线启发）。
+/**
+ * 盲埋跨层：STARTLAYER/ENDLAYER（Altium 层号）→ 物理铜序 → Conductor 层 ID。
+ * 缺省 1/32 = Top→Bottom 通孔；无法映射时回退全栈。
+ */
+function viaSpanConductorIds(
+  via: AltiumVia,
+  copper: number,
+  stackCu: AltiumBoard["stack"]["copper"],
+): { from: number; to: number; startL: number; endL: number } {
+  const first = LayerType.Conductor1;
+  const last = first + copper - 1;
+  const startL = via.startAltiumLayer && via.startAltiumLayer > 0 ? via.startAltiumLayer : 1;
+  const endL = via.endAltiumLayer && via.endAltiumLayer > 0 ? via.endAltiumLayer : 32;
+  let fromIdx = 0;
+  let toIdx = copper - 1;
+  const si = altiumCopperIndex(startL, copper, stackCu);
+  const ei = altiumCopperIndex(endL, copper, stackCu);
+  if (si >= 0) fromIdx = si;
+  if (ei >= 0) toIdx = ei;
+  if (fromIdx > toIdx) {
+    const t = fromIdx;
+    fromIdx = toIdx;
+    toIdx = t;
+  }
+  return { from: first + fromIdx, to: first + toIdx, startL, endL };
+}
+
+function viaStackKey(
+  via: AltiumVia,
+  maskExp: number,
+  fromHole: boolean,
+  stackCu: AltiumBoard["stack"]["copper"],
+  from: number,
+  to: number,
+): string {
+  // 正式 Via REMOVEDPADS → `_um`（禁板级 `_ru1`）；位序按物理铜序（Mid 重排）。
+  const umBits = remapUnusedMidToPhysical(via.unusedMidRemoved, stackCu);
   const um =
-    via.unusedMidRemoved && via.unusedMidRemoved.some(Boolean)
-      ? `_um${via.unusedMidRemoved.map((v) => (v ? 1 : 0)).join("")}`
+    umBits && umBits.some(Boolean)
+      ? `_um${umBits.map((v) => (v ? 1 : 0)).join("")}`
       : "";
-  return `ad_via_${via.sizeMm.toFixed(4)}_d${via.drillMm.toFixed(4)}_m${maskExp.toFixed(4)}_fh${fromHole ? 1 : 0}_tt${via.tentTop ? 1 : 0}_tb${via.tentBot ? 1 : 0}${um}`;
+  // 跨层写入键，避免盲埋与通孔复用同一 padstack。
+  const span = `_L${from}-${to}`;
+  return `ad_via_${via.sizeMm.toFixed(4)}_d${via.drillMm.toFixed(4)}_m${maskExp.toFixed(4)}_fh${fromHole ? 1 : 0}_tt${via.tentTop ? 1 : 0}_tb${via.tentBot ? 1 : 0}${span}${um}`;
 }
 
 function ensureViaPadstack(
@@ -42,6 +80,8 @@ function ensureViaPadstack(
   maskBotDia: number,
   tentTop: boolean,
   tentBot: boolean,
+  writeMaskTop: boolean,
+  writeMaskBot: boolean,
 ): string {
   let cache = viaStackCache.get(ctx.edit);
   if (!cache) {
@@ -81,7 +121,8 @@ function ensureViaPadstack(
     });
     ctx.edit.addNode(gid, stackNode);
   }
-  if (!tentTop && maskTopDia > 0) {
+  // 仅跨到外层时写阻焊开窗（盲埋不碰 Bottom 不写 bot Mask）。
+  if (writeMaskTop && !tentTop && maskTopDia > 0) {
     const gid = ctx.edit.nextId("pad_geometry", TableId.PadGeometry);
     const md = mmToStore(maskTopDia);
     ctx.edit.table("pad_geometry").add({
@@ -97,7 +138,7 @@ function ensureViaPadstack(
     });
     ctx.edit.addNode(gid, stackNode);
   }
-  if (!tentBot && maskBotDia > 0) {
+  if (writeMaskBot && !tentBot && maskBotDia > 0) {
     const gid = ctx.edit.nextId("pad_geometry", TableId.PadGeometry);
     const md = mmToStore(maskBotDia);
     ctx.edit.table("pad_geometry").add({
@@ -128,8 +169,8 @@ function ensureViaPadstack(
 }
 
 export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
-  const from = LayerType.Conductor1;
-  const to = from + ctx.copper - 1;
+  const boardFirst = LayerType.Conductor1;
+  const boardLast = boardFirst + ctx.copper - 1;
   const viaRule = pickViaSolderMaskRule(src.rules);
   const maskExp = viaRule ? viaRule.gapMm : boardSolderExpandMm(src);
   const fromHole = !!viaRule?.solderFromHole;
@@ -148,6 +189,9 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
     const drillMm = Math.max(via.drillMm, 0.05);
     const padDupKey = `${via.xMm.toFixed(4)},${via.yMm.toFixed(4)},${via.drillMm.toFixed(4)}`;
     if (thruPadKeys.has(padDupKey)) continue;
+    const { from, to } = viaSpanConductorIds(via, ctx.copper, src.stack.copper);
+    const touchesTop = from === boardFirst;
+    const touchesBot = to === boardLast;
     // SOLDERMASKFROMHOLE（AD052）：基径=孔径；否则=外径。负外扩→开窗≤0 不写（AD011 全盖油）。
     // AD034：via 规则 −0.3429 本应盖油，但仅顶盖油（tentTop&&!tentBot）底面金标仍按板规开窗 C0.6024。
     const maskBase = fromHole ? drillMm : sizeMm;
@@ -159,7 +203,9 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
       if (!via.tentTop && via.tentBot) maskTopDia = boardMaskDia;
       if (via.tentTop && !via.tentBot) maskBotDia = boardMaskDia;
     }
-    const key = viaStackKey(via, maskExp, fromHole);
+    if (!touchesTop) maskTopDia = 0;
+    if (!touchesBot) maskBotDia = 0;
+    const key = viaStackKey(via, maskExp, fromHole, src.stack.copper, from, to);
     const stackId = ensureViaPadstack(
       ctx,
       key,
@@ -171,12 +217,15 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
       maskBotDia,
       via.tentTop,
       via.tentBot,
+      touchesTop,
+      touchesBot,
     );
     const net = resolveNetName(ctx.nets, via.netName);
     const viaId = ctx.edit.nextId("via", TableId.Via);
     const x = mmToStore(via.xMm);
     const y = mmToStore(via.yMm);
     const half = mmToStore(sizeMm / 2);
+    const blind = from !== boardFirst || to !== boardLast;
     ctx.edit.table("via").add({
       id: viaId,
       net_id: String(net.id || 0),
@@ -189,7 +238,7 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
       bbox_max_y: String(y + half),
       layer_from_id: String(from),
       layer_to_id: String(to),
-      is_blind_buried: "0",
+      is_blind_buried: blind ? "1" : "0",
       ismicro: "0",
       is_tented_top: via.tentTop ? "1" : "0",
       is_tented_bottom: via.tentBot ? "1" : "0",

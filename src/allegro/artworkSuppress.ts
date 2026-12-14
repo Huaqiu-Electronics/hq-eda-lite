@@ -1,37 +1,42 @@
-/** Cadence artwork film flags from audit/photoplot.log (gold plot settings). */
+/** Cadence artwork film flags from audit/photoplot.log → 导入落库。
+ * Suppress → layer_stack.via_suppressed；Plot negative → layer_stack.plot_negative。
+ * 导出只读落库字段 / GerberExportProfile，不再读 log / artworkAuditDir。
+ */
 
 import fs from "node:fs";
 import path from "node:path";
 
 const FILM = /PROCESSING FILM\s*<\s*([^>]*?)\s*>/gi;
-const SUPPRESS = /Suppress unconnected internal pads\s+(YES|NO)/i;
+/** Cadence 三态：YES / NO / DYNAMIC；YES 与 DYNAMIC 均落库 via_suppressed=1（导出只读表）。 */
+const SUPPRESS = /Suppress unconnected internal pads\s+(YES|NO|DYNAMIC)/i;
 const PLOT_NEG = /Plot negative\s+(YES|NO)/i;
 
-/** Normalize film / ETCH names for Suppress matching (L3-SIG1 ↔ L3_SIG1). */
+/** Normalize film / ETCH names for matching (L3-SIG1 ↔ L3_SIG1；bot↔BOTTOM). */
 export function normalizeLayerToken(raw: string): string {
-  return String(raw || "")
+  let t = String(raw || "")
     .trim()
     .replace(/\.gbr$/i, "")
     .replace(/[\s.-]+/g, "_")
     .toUpperCase();
-}
-
-/**
- * Compact identity for Cadence film ↔ subclass: strip separators and LYR/L prefixes.
- * LYR15_GND7 ↔ L15-GND7 ↔ 15GND7；ly2gnd ↔ LY2_GND.
- */
-export function compactLayerToken(raw: string): string {
-  let t = normalizeLayerToken(raw).replace(/_/g, "");
-  t = t.replace(/^(LYR|LAYER)/, "");
-  // Cadence: LY2_GND / L2-GND1 / ly5pwr → leading index digits.
-  t = t.replace(/^LY?(?=\d)/, "");
+  // Cadence 胶片短名 ↔ 层别名（字典别名，非密度/几何启发式）。
+  if (t === "BOT" || t === "BOTT") t = "BOTTOM";
   return t;
 }
 
 /**
- * Copper index embedded in film/layer names.
- * Leading: LY2_GND / LYR02 → 2；Trailing: PGP06 / POWER06 / GND02 → 6/2.
+ * Compact identity for Cadence film ↔ subclass: strip separators and LYR/LAY/L prefixes.
+ * 例：LAY2_GND → 2GND；L01 → 01；BB_X15_REVB_L2 → 2。
  */
+export function compactLayerToken(raw: string): string {
+  let t = normalizeLayerToken(raw).replace(/_/g, "");
+  t = t.replace(/^(LYR|LAYER|LAY)/, "");
+  t = t.replace(/^LY?(?=\d)/, "");
+  // 仅当剩余串以 L+数字 开头时剥 L（避免 SILK 等误伤）。
+  t = t.replace(/^L(?=\d)/, "");
+  return t;
+}
+
+/** Copper index embedded in film/layer names (leading or trailing digits). */
 export function layerIndexToken(raw: string): string | null {
   const c = compactLayerToken(raw);
   const lead = /^(\d+)/.exec(c);
@@ -42,35 +47,13 @@ export function layerIndexToken(raw: string): string | null {
 }
 
 /**
- * Parse photoplot.log: film name → Suppress YES.
- * Returns normalized film tokens that enable unused-pad suppression.
+ * Map YES films onto copper layer names (norm / compact / unique index).
  */
-export function parsePhotoplotSuppressYes(logText: string): Set<string> {
-  const out = new Set<string>();
-  const parts = String(logText || "").split(FILM);
-  // split keeps captures: [pre, name0, body0, name1, body1, ...]
-  for (let i = 1; i + 1 < parts.length; i += 2) {
-    const name = parts[i] ?? "";
-    const body = parts[i + 1] ?? "";
-    const m = SUPPRESS.exec(body);
-    SUPPRESS.lastIndex = 0;
-    if (!m || m[1]!.toUpperCase() !== "YES") continue;
-    const tok = normalizeLayerToken(name);
-    if (tok) out.add(tok);
-  }
-  return out;
-}
-
-/**
- * Map Suppress-YES films onto copper layer names.
- * Match by normalized / compact token, or unique shared layer-index digit
- * (ly5pwr ↔ LY5_GND when only one copper name carries "5").
- */
-export function viaSuppressFlagsForLayers(
+export function filmYesFlagsForLayers(
   layerNames: string[],
-  suppressFilms: Set<string>,
+  yesFilms: Set<string>,
 ): boolean[] {
-  const filmList = [...suppressFilms];
+  const filmList = [...yesFilms];
   const compactFilms = new Set(filmList.map(compactLayerToken));
   const indexToFilms = new Map<string, string[]>();
   for (const f of filmList) {
@@ -82,8 +65,8 @@ export function viaSuppressFlagsForLayers(
   }
   const indexToLayers = new Map<string, number[]>();
   layerNames.forEach((name, i) => {
-    const idx = layerIndexToken(name);
-    if (!idx) return;
+    // 名中无数字时用铜叠 1-based 序（Cadence L01=顶铜），与胶片 L0N 对齐。
+    const idx = layerIndexToken(name) ?? String(i + 1);
     const list = indexToLayers.get(idx) ?? [];
     list.push(i);
     indexToLayers.set(idx, list);
@@ -91,34 +74,49 @@ export function viaSuppressFlagsForLayers(
 
   return layerNames.map((name, i) => {
     const norm = normalizeLayerToken(name);
-    if (suppressFilms.has(norm)) return true;
+    if (yesFilms.has(norm)) return true;
     const compact = compactLayerToken(name);
     if (compactFilms.has(compact)) return true;
-    const idx = layerIndexToken(name);
-    if (!idx) return false;
+    const idx = layerIndexToken(name) ?? String(i + 1);
     const films = indexToFilms.get(idx);
     const layers = indexToLayers.get(idx);
-    // Unique film index ↔ unique copper index (Cadence film embeds layer number).
     return !!films && films.length === 1 && !!layers && layers.length === 1 && layers[0] === i;
   });
 }
 
-/**
- * Parse photoplot.log: film name → Plot negative YES.
- */
-export function parsePhotoplotNegativeYes(logText: string): Set<string> {
+/** @deprecated Use filmYesFlagsForLayers. */
+export const viaSuppressFlagsForLayers = filmYesFlagsForLayers;
+
+function parseFilmFlag(
+  logText: string,
+  flagRe: RegExp,
+  accept: (value: string) => boolean,
+): Set<string> {
   const out = new Set<string>();
   const parts = String(logText || "").split(FILM);
   for (let i = 1; i + 1 < parts.length; i += 2) {
     const name = parts[i] ?? "";
     const body = parts[i + 1] ?? "";
-    const m = PLOT_NEG.exec(body);
-    PLOT_NEG.lastIndex = 0;
-    if (!m || m[1]!.toUpperCase() !== "YES") continue;
+    const m = flagRe.exec(body);
+    flagRe.lastIndex = 0;
+    if (!m || !accept(m[1]!.toUpperCase())) continue;
     const tok = normalizeLayerToken(name);
     if (tok) out.add(tok);
   }
   return out;
+}
+
+/** Suppress YES|DYNAMIC → 待匹配胶片名集合。 */
+export function parsePhotoplotSuppressYes(logText: string): Set<string> {
+  return parseFilmFlag(
+    logText,
+    SUPPRESS,
+    (v) => v === "YES" || v === "DYNAMIC",
+  );
+}
+
+export function parsePhotoplotNegativeYes(logText: string): Set<string> {
+  return parseFilmFlag(logText, PLOT_NEG, (v) => v === "YES");
 }
 
 function readPhotoplotLog(logPath: string): string | null {
@@ -131,8 +129,8 @@ function readPhotoplotLog(logPath: string): string | null {
 }
 
 /**
- * Load sibling audit/photoplot.log next to board.brd when present.
- * Missing log → empty (no via_suppressed); do not guess from pour/traces.
+ * 导入落库：photoplot Suppress YES|DYNAMIC → via_suppressed。
+ * 导出禁止再读 log（只读 layer_stack / GerberExportProfile）。
  */
 export function loadArtworkViaSuppress(brdPath: string, layerNames: string[]): {
   flags: boolean[];
@@ -147,19 +145,18 @@ export function loadArtworkViaSuppress(brdPath: string, layerNames: string[]): {
     };
   }
   const films = parsePhotoplotSuppressYes(text);
-  const flags = viaSuppressFlagsForLayers(layerNames, films);
+  const flags = filmYesFlagsForLayers(layerNames, films);
   const hit = layerNames.filter((_, i) => flags[i]).join("/");
   return {
     flags,
     note: hit
-      ? `artwork Suppress YES→via_suppressed：${hit}`
-      : `artwork Suppress：photoplot 无匹配 ETCH 的 YES（films=${[...films].slice(0, 8).join(",") || "∅"}）`,
+      ? `artwork Suppress YES|DYNAMIC→via_suppressed：${hit}`
+      : `artwork Suppress：无匹配 ETCH 的 YES|DYNAMIC（films=${[...films].slice(0, 8).join(",") || "∅"}）`,
   };
 }
 
 /**
- * Load Plot negative YES films → per-copper-layer flags（与 Suppress 同一套名匹配）。
- * logPath 可为 audit/photoplot.log 或板目录（自动拼 audit/）。
+ * 导入落库：photoplot Plot negative YES → plot_negative。
  */
 export function loadArtworkPlotNegative(
   logOrBoardDir: string,
@@ -179,7 +176,7 @@ export function loadArtworkPlotNegative(
     };
   }
   const films = parsePhotoplotNegativeYes(text);
-  const flags = viaSuppressFlagsForLayers(layerNames, films);
+  const flags = filmYesFlagsForLayers(layerNames, films);
   const hit = layerNames.filter((_, i) => flags[i]).join("/");
   return {
     flags,

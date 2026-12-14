@@ -88,10 +88,10 @@ export function viaPadDiametersByLayer(project: {
   return byStack;
 }
 
-/** pad_use_type=3 AntiPad diameters for plane CLEAR flashes. */
-export function viaAntipadDiametersByLayer(project: {
-  rows(name: string): Row[];
-}): Map<string, Map<string, number>> {
+function padUseDiametersByLayer(
+  project: { rows(name: string): Row[] },
+  padUseType: number,
+): Map<string, Map<string, number>> {
   const nodes = project.rows("object_node");
   const objects = new Map(nodes.map((n) => [n.id, n.object_id]));
   const parent = new Map(
@@ -99,7 +99,7 @@ export function viaAntipadDiametersByLayer(project: {
   );
   const byStack = new Map<string, Map<string, number>>();
   for (const g of project.rows("pad_geometry")) {
-    if (Number(g.pad_use_type) !== 3) continue;
+    if (Number(g.pad_use_type) !== padUseType) continue;
     const stackId = parent.get(g.id);
     if (!stackId) continue;
     const d = Math.max(
@@ -119,6 +119,20 @@ export function viaAntipadDiametersByLayer(project: {
     if (d > prev) layers.set(layer, d);
   }
   return byStack;
+}
+
+/** pad_use_type=3 AntiPad diameters for plane CLEAR flashes. */
+export function viaAntipadDiametersByLayer(project: {
+  rows(name: string): Row[];
+}): Map<string, Map<string, number>> {
+  return padUseDiametersByLayer(project, 3);
+}
+
+/** pad_use_type=4 Thermal diameters (padstack slot+2); PlotNeg CLEAR prefers these. */
+export function viaThermalDiametersByLayer(project: {
+  rows(name: string): Row[];
+}): Map<string, Map<string, number>> {
+  return padUseDiametersByLayer(project, 4);
 }
 
 export function viaDrillDiameters(project: { rows(name: string): Row[] }) {

@@ -16,6 +16,7 @@ export {
   compactLayerToken,
   parsePhotoplotSuppressYes,
   parsePhotoplotNegativeYes,
+  filmYesFlagsForLayers,
   viaSuppressFlagsForLayers,
 } from "./artworkSuppress.js";
 export { loadAuditStackup } from "./auditStackup.js";

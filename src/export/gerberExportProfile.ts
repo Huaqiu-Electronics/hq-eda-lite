@@ -149,6 +149,12 @@ export interface GerberExportProfile {
    * 内层 via 落在 pour VOID 内时跳过再 flash（KiCad/Allegro）；Altium 内层仍留 ViaPad。
    */
   skipViaInPourHole: boolean;
+  /**
+   * Cadence「Suppress unconnected internal pads」导出侧开关。
+   * true：对本套 profile 启用未连通焊盘抑制；false：仅当 layer_stack.via_suppressed=1。
+   * 不读 photoplot.log；与落库 via_suppressed 二选一或叠加。
+   */
+  suppressUnconnectedInternalPads: boolean;
   /** KiCad `solder_mask_min_width>0` 时合并阻焊开窗。 */
   mergeMaskMinWidth: boolean;
   /**
@@ -298,6 +304,7 @@ export const GERBER_EXPORT_PROFILES: Record<GerberExportVendor, GerberExportProf
     font: { ...KICAD_FONT },
     planePadNetFilter: false,
     skipViaInPourHole: true,
+    suppressUnconnectedInternalPads: false,
     mergeMaskMinWidth: true,
     collapseFullRoundRectToOval: false,
     signalClearAntipad: false,
@@ -317,6 +324,7 @@ export const GERBER_EXPORT_PROFILES: Record<GerberExportVendor, GerberExportProf
     // Altium 金标对紧凑开窗内过孔仍 Dark（AD024 In* PASS 依赖 pad 径 flash）。
     // 一律 skip / 异网改 drill 均误伤 AD024/AD071；AD028 异网 ViaPad=drill 另案。
     skipViaInPourHole: false,
+    suppressUnconnectedInternalPads: false,
     mergeMaskMinWidth: false,
     collapseFullRoundRectToOval: false,
     signalClearAntipad: false,
@@ -334,6 +342,8 @@ export const GERBER_EXPORT_PROFILES: Record<GerberExportVendor, GerberExportProf
     font: { ...ALLEGRO_FONT },
     planePadNetFilter: true,
     skipViaInPourHole: true,
+    // 默认关：按层走 layer_stack.via_suppressed；需要整板开关时用 overrides。
+    suppressUnconnectedInternalPads: false,
     mergeMaskMinWidth: false,
     // Allegro 满圆角常与 O 对齐；与历史 toGerbv 折叠行为一致。
     collapseFullRoundRectToOval: true,

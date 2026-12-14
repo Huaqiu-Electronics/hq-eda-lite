@@ -76,6 +76,13 @@ export interface AllegroPadLayer {
    */
   clearSizeXMm?: number;
   clearSizeYMm?: number;
+  /**
+   * Thermal-pad flash (padstack slot+2, Cadence type 23). Plot-negative films
+   * flash this size instead of full AntiPad (gold pgp MACRO ≈0.12 mm).
+   * Source padstack geometry only — not fill_options / connect-mode synthesis.
+   */
+  thermalSizeXMm?: number;
+  thermalSizeYMm?: number;
   /** Named multi-paste (e.g. S315P4S130); export as G36 so compare sees offsets. */
   syntheticPaste?: boolean;
 }
@@ -202,8 +209,7 @@ export interface AllegroBoard {
    */
   layerTypes: Array<"signal" | "plane">;
   /**
-   * Cadence artwork「Suppress unconnected internal pads」per copper layer
-   * (from audit/photoplot.log). Writers map true → layer_stack.via_suppressed=1.
+   * photoplot Suppress YES → writers → layer_stack.via_suppressed（导出只读表）。
    */
   viaSuppressByLayer: boolean[];
   /**

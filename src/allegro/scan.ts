@@ -108,7 +108,7 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
   }
   if (layerNames.length < 2) {
     // Cadence audit/stackup.txt 带真名+CONDUCTOR/PLANE（0x130c 无显式 ETCH 表）。
-    // 优先于字符串表/合成 L2…，否则 photoplot Suppress 对不上 GND_IN2 等。
+    // 优先于字符串表/合成 L2…，否则层名与金标 ETCH 对不上。
     const audit = loadAuditStackup(absolute);
     if (audit.layers.length >= 2) {
       layerNames = audit.layers.map((l) => l.name);

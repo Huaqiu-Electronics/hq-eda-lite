@@ -629,10 +629,24 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
         layer.clearSizeXMm = clearProbe.sizeXMm;
         layer.clearSizeYMm = clearProbe.sizeYMm;
       }
+      // Slot+2 THERMAL-PAD：Cadence type 23 尺寸即负片热焊盘闪径（非 FIG 轮廓）。
+      // 不走 slot()：type 23 非 regular/FIG，slot 会清空 figType。
+      const thermAt = at + base + (baseOff + 2) * 28;
+      const thermType = index.word(thermAt) & 255;
+      if (thermType === 23) {
+        const tx = units.rawToMm(Math.abs(index.word(thermAt + 4) | 0));
+        const ty = units.rawToMm(Math.abs(index.word(thermAt + 8) | 0));
+        if (tx > 0.01 && tx < 5 && ty > 0.01 && ty < 5) {
+          layer.thermalSizeXMm = tx;
+          layer.thermalSizeYMm = ty;
+        }
+      }
       const hasRegular = layer.figType !== 0;
       const hasClear =
         (layer.clearSizeXMm ?? 0) > 0.05 && (layer.clearSizeYMm ?? 0) > 0.05;
-      if (!hasRegular && !hasClear) continue;
+      const hasThermal =
+        (layer.thermalSizeXMm ?? 0) > 0.01 && (layer.thermalSizeYMm ?? 0) > 0.01;
+      if (!hasRegular && !hasClear && !hasThermal) continue;
       if (!result.hasCopper && hasRegular) {
         result.xMm = layer.sizeXMm;
         result.yMm = layer.sizeYMm;
