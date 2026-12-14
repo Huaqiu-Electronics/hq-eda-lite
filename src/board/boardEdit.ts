@@ -1,3 +1,4 @@
+import { getTableMeta } from "../../orm/generated/tableMeta";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -7,24 +8,31 @@ import {
   parseColumnSpec,
   splitPipe,
 } from "../../orm/codec/plainText";
+import type { BoardSpatialIndex } from "./boardSpatial";
 import { parseSections, serializeSections, typedId } from "./sections";
 
 export type Row = Record<string, string>;
 export type Input = Record<string, unknown>;
-export type HttpErrorStatus = 400 | 403 | 404 | 409 | 500 | 503;
+export type HttpErrorStatus = 400 | 403 | 404 | 409 | 422 | 500 | 503;
 type Section = { header: string; rows: string[] };
 
 export class BoardError extends Error {
   readonly status: HttpErrorStatus;
-  constructor(status: HttpErrorStatus, message: string) {
+  readonly details?: Record<string, unknown>;
+  constructor(status: HttpErrorStatus, message: string, details?: Record<string, unknown>) {
     super(message);
     this.name = "BoardError";
     this.status = status;
+    this.details = details;
   }
 }
 
-export function boardError(status: HttpErrorStatus, message: string) {
-  return new BoardError(status, message);
+export function boardError(
+  status: HttpErrorStatus,
+  message: string,
+  details?: Record<string, unknown>,
+) {
+  return new BoardError(status, message, details);
 }
 
 export function safeRealpath(filePath: string): string {
@@ -65,6 +73,7 @@ export async function withBoardFileLock<T>(
 class EditableTable {
   readonly rows: Row[];
   private readonly indexes = new Map<string, Map<string, Row[]>>();
+  readonly touchedIds = new Set<string>();
   // Only stable identity and ownership columns are indexed during a transaction.
   lookup(
     column: "id" | "object_id" | "parent_node_id",
@@ -99,6 +108,7 @@ class EditableTable {
   add(values: Row) {
     const row = Object.assign(bindPositional(this.columns, []) as Row, values);
     this.rows.push(row);
+    if (row.id) this.touchedIds.add(row.id);
     for (const [key, index] of this.indexes) {
       if (!index.has(row[key])) index.set(row[key], []);
       index.get(row[key])!.push(row);
@@ -135,13 +145,29 @@ export class BoardEdit {
   private readonly tables = new Map<string, EditableTable>();
   private readonly ids = new Map<string, bigint>();
   private siblingOrder?: Map<string, number>;
-  constructor(source: string | ReturnType<typeof parseSections>) {
+  readonly spatial?: BoardSpatialIndex;
+  constructor(source: string | ReturnType<typeof parseSections>, spatial?: BoardSpatialIndex) {
     this.sections = typeof source === "string" ? parseSections(source) : source;
+    this.spatial = spatial;
+  }
+
+  hasTable(name: string): boolean {
+    return this.sections.tables.has(name);
   }
 
   table(name: string) {
     let table = this.tables.get(name);
     if (!table) {
+      // Older .hqpcbx files predate polygon pads. Add the dictionary sections
+      // lazily on the first contour write, preserving the original envelope.
+      if (!this.hasTable(name) && (name === "pad_geometry_contour" || name === "pad_geometry_contour_segment")) {
+        const columns = getTableMeta(name).columns.map(c => [c.name, c.sqlType, c.defaultValue].join(":"));
+        const section = { header: ["begin:" + name, ...columns].join("|"), rows: [], end: "end:" + name };
+        const i = this.sections.lines.findIndex(line => typeof line === "string" && line.trim() === "file:finish");
+        if (i < 0) throw boardError(400, "missing file:finish");
+        this.sections.lines.splice(i, 0, section);
+        this.sections.tables.set(name, section);
+      }
       const section = this.sections.tables.get(name);
       if (!section) throw boardError(400, "board missing table " + name);
       table = new EditableTable(section);
@@ -152,6 +178,15 @@ export class BoardEdit {
 
   rows(name: string): Row[] {
     return this.sections.tables.has(name) ? this.table(name).rows : [];
+  }
+
+  markSpatialDirty(tableName: string, id: string) {
+    if (!id || !this.sections.tables.has(tableName)) return;
+    this.table(tableName).touchedIds.add(id);
+  }
+
+  spatialDirtyIds(tableName: string): ReadonlySet<string> {
+    return this.tables.get(tableName)?.touchedIds ?? new Set<string>();
   }
 
   private readMaxId(name: string, type: number): bigint {

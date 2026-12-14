@@ -1,3 +1,4 @@
+import { TableId } from "../kicad/write/ids";
 import {
   BoardEdit,
   Input,
@@ -12,6 +13,7 @@ import {
   copperClearance,
   createDefinedNetHelper,
   DEFAULT_TRACK_CLEARANCE_MM,
+  spatialCandidates,
 } from "./copperClearance";
 import { conductorLayers, copperSpan } from "./layerSpan";
 import { isUnplacedOwned, viaDrillDiameters, viaPadDiametersByLayer, viaView } from "./objectViews";
@@ -71,8 +73,18 @@ function checkViaNonTraceConnections(
   isKnownNet: (id: string) => boolean,
   radiusLookup: ReturnType<typeof createViaLayerRadiusLookup>,
 ): string | null {
+  const maxR = Math.max(0, ...[...spanLayers].map((lid) => radiusLookup.layerRadius(via, lid)));
+  const hits = board.spatial
+    ? board.spatial.queryBox(
+        vx - maxR,
+        vy - maxR,
+        vx + maxR,
+        vy + maxR,
+        [TableId.ComponentPin, TableId.CopperPour, TableId.Via],
+      )
+    : undefined;
   const pins = pinGeometry(board);
-  for (const pin of board.rows("component_pin")) {
+  for (const pin of spatialCandidates(board, "component_pin", hits)) {
     if (isUnplacedOwned(pins.owners, pin.id)) continue;
     const pinNet = String(pin.net_id || "").trim();
     if (isKnownNet(pinNet) && pinNet !== netId) continue;
@@ -109,7 +121,7 @@ function checkViaNonTraceConnections(
     }
   }
 
-  for (const pour of board.rows("copper_pour")) {
+  for (const pour of spatialCandidates(board, "copper_pour", hits)) {
     if (!spanLayers.has(pour.layer_id)) continue;
     const pourNet =
       (pour.net_id && pour.net_id !== "0" ? pour.net_id : "") ||
@@ -133,7 +145,7 @@ function checkViaNonTraceConnections(
     }
   }
 
-  for (const other of board.rows("via")) {
+  for (const other of spatialCandidates(board, "via", hits)) {
     if (other.id === via.id) continue;
     const otherNet = String(other.net_id || "").trim();
     if (isKnownNet(otherNet) && otherNet !== netId) continue;
@@ -185,7 +197,17 @@ export function findViaConnectionReason(
 
   // 1. Check same-net (or unknown-net) trace segments inside the via's copper span
   const { parentObjOf, routesById } = buildTraceParentLookup(board);
-  for (const seg of board.rows("trace_segment")) {
+  const maxTraceR = Math.max(0, ...span.map((lid) => radiusLookup.layerRadius(via, lid)));
+  const traceHits = board.spatial
+    ? board.spatial.queryBox(
+        vx - maxTraceR,
+        vy - maxTraceR,
+        vx + maxTraceR,
+        vy + maxTraceR,
+        [TableId.TraceSegment],
+      )
+    : undefined;
+  for (const seg of spatialCandidates(board, "trace_segment", traceHits)) {
     const routeId = parentObjOf.get(seg.id);
     const route = routeId ? routesById.get(routeId) : undefined;
     const segNet =
@@ -277,6 +299,16 @@ export function moveConnectedVia(
   }
 
   const { parentObjOf, routesById } = buildTraceParentLookup(board);
+  const maxTraceR = Math.max(0, ...[...spanLayers].map((lid) => radiusLookup.layerRadius(via, lid)));
+  const traceHits = board.spatial
+    ? board.spatial.queryBox(
+        ox - maxTraceR,
+        oy - maxTraceR,
+        ox + maxTraceR,
+        oy + maxTraceR,
+        [TableId.TraceSegment],
+      )
+    : undefined;
   const attached: Array<{
     route: Row;
     seg: Row;
@@ -284,7 +316,7 @@ export function moveConnectedVia(
     anchor: Point;
   }> = [];
 
-  for (const seg of board.rows("trace_segment")) {
+  for (const seg of spatialCandidates(board, "trace_segment", traceHits)) {
     const routeId = parentObjOf.get(seg.id);
     const route = routeId ? routesById.get(routeId) : undefined;
     const segNet =
@@ -397,6 +429,7 @@ export function moveConnectedVia(
     }
     via.x_mm = String(x);
     via.y_mm = String(y);
+    board.markSpatialDirty("via", via.id);
   }
 
   return Array.from(affectedMap.values()).map(({ route, addedSegmentIds }) => ({
@@ -435,8 +468,18 @@ function collectConnectedDetachedTracks(
   }
   const radiusLookup = createViaLayerRadiusLookup(board);
   const { parentObjOf, routesById } = buildTraceParentLookup(board);
+  const maxTraceR = Math.max(0, ...[...spanLayers].map((lid) => radiusLookup.layerRadius(via, lid)));
+  const traceHits = board.spatial
+    ? board.spatial.queryBox(
+        vx - maxTraceR,
+        vy - maxTraceR,
+        vx + maxTraceR,
+        vy + maxTraceR,
+        [TableId.TraceSegment],
+      )
+    : undefined;
   const detached = new Map<string, Row>();
-  for (const seg of board.rows("trace_segment")) {
+  for (const seg of spatialCandidates(board, "trace_segment", traceHits)) {
     const routeId = parentObjOf.get(seg.id);
     const route = routeId ? routesById.get(routeId) : undefined;
     const segNet =
@@ -462,16 +505,7 @@ function collectConnectedDetachedTracks(
   }));
 }
 
-export function addVia(board: BoardEdit, args: Input) {
-  if (args.dx !== undefined || args.dy !== undefined) {
-    throw boardError(400, "via add requires absolute x and y");
-  }
-  if (args.x === undefined || args.y === undefined) {
-    throw boardError(400, "via add requires x and y");
-  }
-  const x = dbu(numberArg(args.x, "x"));
-  const y = dbu(numberArg(args.y, "y"));
-
+export function resolveViaNet(board: BoardEdit, args: Input) {
   if (
     args.netId !== undefined &&
     (typeof args.netId !== "string" || !args.netId.trim())
@@ -499,9 +533,116 @@ export function addVia(board: BoardEdit, args: Input) {
   if (netMatches.length !== 1) {
     throw boardError(400, "unknown or inconsistent via net");
   }
-  const net = netMatches[0];
+  return netMatches[0];
+}
+
+/** Keep shared stack definitions immutable. Validate the proposed copper before
+ * creating any nodes so a rejected update also leaves a standalone BoardEdit intact. */
+function updateVia(board: BoardEdit, via: Row, args: Input) {
+  if (["x", "y", "dx", "dy"].some(k => args[k] !== undefined))
+    throw boardError(400, "use move for via coordinates");
+  if (args.locked !== undefined && typeof args.locked !== "boolean")
+    throw boardError(400, "locked must be a boolean");
+  if (Number(via.is_fixed) || (Number(via.is_locked) && args.locked !== false))
+    throw boardError(409, "via is locked or fixed");
+
+  const select = args.padstackId !== undefined || args.padstack !== undefined;
+  const changeNet = args.net !== undefined || args.netId !== undefined;
+  const span = args.fromLayer !== undefined || args.toLayer !== undefined;
+  if (!select && !changeNet && !span && args.drillMm === undefined && args.padMm === undefined) {
+    if (args.locked === undefined) throw boardError(400, "no via properties to update");
+    via.is_locked = args.locked ? "1" : "0";
+    return viaView(via, viaDrillDiameters(board).get(via.padstackdef_id));
+  }
+  const reason = findViaConnectionReason(board, via);
+  if (reason) throw boardError(409, reason);
+  const net = changeNet ? resolveViaNet(board, args) : board.rows("constraint_net").find(r => r.id === via.net_id);
+  if (!net) throw boardError(400, "unknown via net");
+  let target = select ? args : { padstackId: via.padstackdef_id };
+  if (span) {
+    const from = numberArg(args.fromLayer, "fromLayer");
+    const to = numberArg(args.toLayer, "toLayer");
+    if (!select) {
+      const matches = resolveQualifiedViaPadstacks(board).filter(q => q.fromLayer === from && q.toLayer === to);
+      const current = matches.find(q => q.id === via.padstackdef_id);
+      if (!current && matches.length !== 1) throw boardError(400, "specify a valid padstackId for this layer span");
+      target = { padstackId: (current ?? matches[0]).id };
+    }
+  }
+  const chosen = resolvePadstackForAdd(board, net, target);
+  if (span && (chosen.fromLayer !== args.fromLayer || chosen.toLayer !== args.toLayer))
+    throw boardError(400, "layer span does not match padstack");
+  const pad = args.padMm === undefined ? chosen.padDbu : dbu(numberArg(args.padMm, "padMm"));
+  const drill = args.drillMm === undefined ? chosen.drillDbu : dbu(numberArg(args.drillMm, "drillMm"));
+  if (drill <= 0 || drill >= pad) throw boardError(400, "require 0 < drillMm < padMm");
+  const resize = pad !== chosen.padDbu || drill !== chosen.drillDbu;
+  const x = Number(via.x_mm), y = Number(via.y_mm);
+  const lo = Math.floor(pad / 2), hi = pad - lo;
+  const candidate = {
+    ...via, net_id: net.id, padstackdef_id: chosen.id, via_name: chosen.name,
+    layer_from_id: chosen.fromLayerId, layer_to_id: chosen.toLayerId,
+    is_blind_buried: chosen.blindBuried ? "1" : "0",
+    bbox_min_x: String(x - lo), bbox_max_x: String(x + hi),
+    bbox_min_y: String(y - lo), bbox_max_y: String(y + hi),
+  };
+  const lookup = createViaLayerRadiusLookup(board);
+  const clearance = copperClearance(board, undefined, {
+    ...lookup,
+    layerRadius: (row, lid) => row === candidate && pad !== chosen.padDbu ? pad / 2 : lookup.layerRadius(row, lid),
+  });
+  if (!clearance.canPlaceVia(candidate, {x, y})) throw boardError(409, "insufficient copper clearance");
+  if (resize) {
+    const owned = board.children(chosen.id);
+    const pads = board.rows("pad_geometry").filter(g => owned.has(g.id));
+    const drills = board.rows("drill_geometry").filter(d => owned.has(d.id));
+    if (drills.length !== 1 || owned.size !== pads.length + 1 ||
+        pads.some(g => Number(g.pad_use_type) === 1 &&
+          (Number(g.geometry_type) !== 2 || (pad === chosen.padDbu &&
+            Math.max(+g.width_mm, +g.height_mm, +g.diameter_mm) <= drill))))
+      throw boardError(409, "cannot resize a complex padstack or remove its annular ring");
+    const id = board.nextId("padstack_def", 2);
+    const name = "lite_via_" + id;
+    board.table("padstack_def").add({...chosen.stack, id, padstack_name: name,
+      definition_key: name, signature_content: "", raw_definition: "", fpt_id: ""});
+    const owner = board.addNode(id);
+    const hole = board.table("drill_geometry").add({...drills[0], id: board.nextId("drill_geometry", 4),
+      drill_name: name, diameter_mm: String(drill)});
+    board.addNode(hole.id, owner);
+    for (const geometry of pads) {
+      const copy = board.table("pad_geometry").add({...geometry, id: board.nextId("pad_geometry", 5)});
+      if (pad !== chosen.padDbu && Number(copy.pad_use_type) === 1) {
+        copy.diameter_mm = copy.width_mm = copy.height_mm = String(pad);
+        copy.raw_geom_json = copy.raw_vx_item = "";
+      }
+      board.addNode(copy.id, owner);
+    }
+    candidate.padstackdef_id = id;
+    candidate.via_name = name;
+  }
+  Object.assign(via, candidate);
+  if (args.locked !== undefined) via.is_locked = args.locked ? "1" : "0";
+  return viaView(via, drill / 1e6);
+}
+
+export function addVia(board: BoardEdit, args: Input) {
+  if (args.dx !== undefined || args.dy !== undefined) {
+    throw boardError(400, "via add requires absolute x and y");
+  }
+  if (args.x === undefined || args.y === undefined) {
+    throw boardError(400, "via add requires x and y");
+  }
+  const x = dbu(numberArg(args.x, "x"));
+  const y = dbu(numberArg(args.y, "y"));
+
+  const net = resolveViaNet(board, args);
+
 
   const chosen = resolvePadstackForAdd(board, net, args);
+  return insertVia(board, net, chosen, x, y);
+}
+
+/** Insert an already validated via, without re-reading every padstack per stitch point. */
+export function insertVia(board: BoardEdit, net: Row, chosen: ReturnType<typeof resolvePadstackForAdd>, x: number, y: number) {
   const half = Math.round(chosen.padDbu / 2);
   const via = board.table("via").add({
     id: board.nextId("via", 32),
@@ -557,8 +698,8 @@ export function editViaDetailed(board: BoardEdit, args: Input): EditViaResult {
   if (args.action === "add") {
     return { via: addVia(board, args) };
   }
-  if (args.action !== "move" && args.action !== "delete") {
-    throw boardError(400, "use add, move or delete");
+  if (args.action !== "update" && args.action !== "move" && args.action !== "delete") {
+    throw boardError(400, "use add, update, move or delete");
   }
   if (typeof args.id !== "string" || !args.id.trim()) {
     throw boardError(400, "via id must be a non-empty decimal string");
@@ -569,6 +710,7 @@ export function editViaDetailed(board: BoardEdit, args: Input): EditViaResult {
     throw boardError(404, "unknown via id");
   }
 
+  if (args.action === "update") return { via: updateVia(board, via, args) };
   if (args.action === "move") {
     if (!["x", "y", "dx", "dy"].some((k) => args[k] !== undefined)) {
       throw boardError(400, "via move requires x, y, dx or dy");
@@ -588,7 +730,7 @@ export function editViaDetailed(board: BoardEdit, args: Input): EditViaResult {
       if (ox !== pos.x || oy !== pos.y) {
         const clearance = copperClearance(
           board,
-          dbu(DEFAULT_TRACK_CLEARANCE_MM),
+          undefined,
           createViaLayerRadiusLookup(board),
         );
         if (!clearance.canPlaceVia(via, pos)) {

@@ -1,5 +1,20 @@
 import type { Row } from "./boardEdit";
 
+export function isComponentLocked(r: Row): boolean {
+  const raw = String(r.custom_attr_raw || "").trim();
+  if (!raw) return false;
+  if (raw === "locked" || raw === "true") return true;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return Boolean((parsed as Record<string, unknown>).locked);
+    }
+  } catch {
+    return /\blocked\s*:\s*true\b/i.test(raw);
+  }
+  return false;
+}
+
 export function componentView(r: Row) {
   return {
     id: r.id,
@@ -13,6 +28,7 @@ export function componentView(r: Row) {
     mirrored: Number(r.is_mirrored) !== 0,
     layer_id: Number(r.layer_id),
     placed: Number(r.placed_flag) !== 0,
+    locked: isComponentLocked(r),
     com_def_id: r.com_def_id === "0" ? "" : r.com_def_id,
   };
 }

@@ -151,6 +151,45 @@ function parseSvgSubpaths(d: string, ox: number, oy: number): number[][][] {
   return subpaths;
 }
 
+export function addFootprintArea(
+  board: BoardEdit, owner: string, lid: string, x: number, y: number, data: string[][],
+) {
+  const id = board.nextId("area_figure", 6);
+  board.table("area_figure").add({
+    id,
+    geometry_type: "4",
+    obj_type: "2",
+    is_filled: "1",
+    layer_id: lid,
+    origin_x_mm: String(x),
+    origin_y_mm: String(y),
+  });
+  const parent = board.addNode(id, owner);
+  const contour = board.nextId("area_figure_contour", 33);
+  board
+    .table("area_figure_contour")
+    .add({ id: contour, area_figure_id: id, contour_type: "1" });
+  const cn = board.addNode(contour, parent);
+  const last = data[data.length - 1];
+  if (data[0][0] !== last[0] || data[0][1] !== last[1]) {
+    data.push(data[0]);
+  }
+  for (let i = 1; i < data.length; i++) {
+    const sid = board.nextId("area_figure_segment", 34);
+    board.table("area_figure_segment").add({
+      id: sid,
+      contour_id: contour,
+      seq_no: String(i - 1),
+      segment_type: "1",
+      x1: data[i - 1][0],
+      y1: data[i - 1][1],
+      x2: data[i][0],
+      y2: data[i][1],
+    });
+    board.addNode(sid, cn);
+  }
+}
+
 export function addGraphics(
   board: BoardEdit,
   root: Element,
@@ -302,44 +341,8 @@ export function addGraphics(
 
       for (const points of subpaths) {
         if (usage === "Area") {
-          const id = board.nextId("area_figure", 6);
-          const data = points.map(([a, b]) => [
-            String(dbu(a * unit)),
-            String(dbu(b * unit)),
-          ]);
-          board.table("area_figure").add({
-            id,
-            geometry_type: "4",
-            obj_type: "2",
-            is_filled: "1",
-            layer_id: lid,
-            origin_x_mm: String(dbu(x * unit)),
-            origin_y_mm: String(dbu(y * unit)),
-          });
-          const parent = board.addNode(id, owner);
-          const contour = board.nextId("area_figure_contour", 33);
-          board
-            .table("area_figure_contour")
-            .add({ id: contour, area_figure_id: id, contour_type: "1" });
-          const cn = board.addNode(contour, parent);
-          const last = data[data.length - 1];
-          if (data[0][0] !== last[0] || data[0][1] !== last[1]) {
-            data.push(data[0]);
-          }
-          for (let i = 1; i < data.length; i++) {
-            const sid = board.nextId("area_figure_segment", 34);
-            board.table("area_figure_segment").add({
-              id: sid,
-              contour_id: contour,
-              seq_no: String(i - 1),
-              segment_type: "1",
-              x1: data[i - 1][0],
-              y1: data[i - 1][1],
-              x2: data[i][0],
-              y2: data[i][1],
-            });
-            board.addNode(sid, cn);
-          }
+          addFootprintArea(board, owner, lid, dbu(x * unit), dbu(y * unit),
+            points.map(([a, b]) => [String(dbu(a * unit)), String(dbu(b * unit))]));
           continue;
         }
 

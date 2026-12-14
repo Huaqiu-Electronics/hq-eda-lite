@@ -1,4 +1,5 @@
 import type { Row } from "./boardEdit";
+import { V5_LAYER_META } from "./v5Layers";
 
 /** KiCad/HQPCB F.Cu 常写空 layer_id；与数字 0 视为同一铜层键。 */
 export function normalizeCopperLayerId(id: string | number | null | undefined): string {
@@ -37,6 +38,19 @@ export function mirroredLayers(board: { rows(name: string): Row[] }) {
       .replace(/\b(top|bottom)\b/, (s) => (s === "top" ? "bottom" : "top"));
     const mate = layers.find((r) => r.cad_layer_name.toLowerCase() === other);
     if (mate) pairs.set(row.layer_id, mate.layer_id);
+  }
+  for (const [id, spec] of V5_LAYER_META) {
+    const idStr = String(id);
+    if (pairs.has(idStr) || !/\b(top|bottom)\b/i.test(spec.name)) continue;
+    const other = spec.name
+      .toLowerCase()
+      .replace(/\b(top|bottom)\b/, (s) => (s === "top" ? "bottom" : "top"));
+    for (const [mateId, mateSpec] of V5_LAYER_META) {
+      if (mateSpec.name.toLowerCase() === other) {
+        pairs.set(idStr, String(mateId));
+        break;
+      }
+    }
   }
   return pairs;
 }

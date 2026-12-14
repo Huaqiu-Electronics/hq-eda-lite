@@ -5,7 +5,7 @@ import { footprintViaId } from "./footprintVias";
 import { attr, elements, parseFootprintXml, units } from "./footprintXml";
 import { editComponent } from "./components";
 import { copySymbolArtwork, hasSymbolArtwork } from "./instantiateSymbol";
-import { componentView } from "./objectViews";
+import { componentView, isComponentLocked } from "./objectViews";
 
 function target(board: BoardEdit, id: unknown) {
   if (typeof id !== "string" || !/^\d+$/.test(id)) throw boardError(400, "expected component id as a decimal string");
@@ -48,22 +48,82 @@ function pose(part: Row) {
   };
 }
 
-function revision(board: BoardEdit, session: string, id: string) {
-  return createHash("sha256").update(session).update("\0").update(id).update("\0").update(board.serialize()).digest("hex");
+type FootprintRevisionPayload = {
+  component: ReturnType<typeof componentView>;
+  symbol: {
+    id: string;
+    footprint_name: string;
+    package_name: string;
+    definition_key: string;
+    raw_definition: string;
+  };
+  padstacks: ReturnType<typeof componentPadstacks>;
+  pins: Array<{
+    id: string;
+    number: string;
+    viaId: string | null;
+    padstackId: string;
+    netId: string;
+    x: number;
+    y: number;
+    rotation: number;
+  }>;
+};
+
+export function computeFootprintRevision(
+  session: string,
+  payload: FootprintRevisionPayload,
+): string {
+  const normalized = {
+    component: payload.component,
+    symbol: payload.symbol,
+    padstacks: [...payload.padstacks]
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .map((s) => ({
+        ...s,
+        geometries: [...s.geometries].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+      })),
+    pins: [...payload.pins].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+  };
+  return createHash("sha256")
+    .update(JSON.stringify([session, normalized]))
+    .digest("hex");
+}
+
+function snapshotForFootprint(board: BoardEdit, id: unknown) {
+  const state = target(board, id);
+  const { part, symbol, pins } = state;
+  const transform = pose(part);
+  const payload: FootprintRevisionPayload = {
+    component: componentView(part),
+    symbol: {
+      id: symbol.id,
+      footprint_name: symbol.footprint_name || "",
+      package_name: symbol.package_name || "",
+      definition_key: symbol.definition_key || "",
+      raw_definition: symbol.raw_definition || "",
+    },
+    padstacks: componentPadstacks(board, pins.map(p => p.def)),
+    pins: pins.map(({ pin, def }) => ({
+      id: pin.id,
+      number: def.pin_number,
+      viaId: footprintViaId(def) ?? null,
+      padstackId: def.padstack_def_id,
+      netId: pin.net_id,
+      ...transform.local(pin),
+      rotation: Number(def.rotation_deg),
+    })),
+  };
+  return { state, payload };
 }
 
 export function readComponentFootprint(board: BoardEdit, id: unknown, session: string) {
-  const { part, pins } = target(board, id);
-  const transform = pose(part);
+  const { payload } = snapshotForFootprint(board, id);
   return {
-    component: componentView(part),
-    revision: revision(board, session, part.id),
-    padstacks: componentPadstacks(board, pins.map(p => p.def)),
-    pins: pins.map(({ pin, def }) => ({
-      id: pin.id, number: def.pin_number, viaId: footprintViaId(def) ?? null,
-      padstackId: def.padstack_def_id, netId: pin.net_id,
-      ...transform.local(pin), rotation: Number(def.rotation_deg),
-    })),
+    component: payload.component,
+    revision: computeFootprintRevision(session, payload),
+    padstacks: payload.padstacks,
+    pins: payload.pins,
   };
 }
 
@@ -176,10 +236,13 @@ export function editComponentFootprint(board: BoardEdit, args: Input, session: s
   if (board.rows("global").some(r => r.key === "DesignReadOnly" && r.value.trim() === "1")) {
     throw boardError(403, "board is DesignReadOnly");
   }
-  const state = target(board, args.id);
+  const { state, payload } = snapshotForFootprint(board, args.id);
   const { part, symbol, pins } = state;
+  if (isComponentLocked(part)) throw boardError(409, "component is locked: " + part.refdes);
   if (typeof args.revision !== "string" || !args.revision) throw boardError(400, "revision is required");
-  if (args.revision !== revision(board, session, part.id)) throw boardError(409, "stale footprint revision; read the target again");
+  if (args.revision !== computeFootprintRevision(session, payload)) {
+    throw boardError(409, "stale footprint revision; read the target again");
+  }
   const changes = args.changes === undefined ? [] : args.changes;
   const stackChanges = args.padstackChanges === undefined ? [] : args.padstackChanges;
   if (!Array.isArray(changes) || !Array.isArray(stackChanges) || !(changes.length + stackChanges.length)) {
