@@ -77,7 +77,8 @@ const VIEW_TABLES = Object.freeze([
   "project_image",
   "graphic_image",
   "pad_geometry_contour",
-  "pad_geometry_contour_segment"
+  "pad_geometry_contour_segment",
+  "backdrill_operation"
 ]);
 
 /** Gerber / circuit-json 映射优先表（子集）。 */

@@ -1,7 +1,7 @@
 -- HQ PCB V5 Data Dictionary Tables Initialization SQL
 -- Namespace: hq_pcb_v5_data_dictionary_sqlite
 -- Dialect: sqlite
--- Generated: 2026-12-05T02:51:57.711Z
+-- Generated: 2026-12-14T04:55:42.602Z
 -- Branch: trunk
 -- Version: 1.0
 -- Baseline: empty dictionary
@@ -653,6 +653,7 @@ CREATE TABLE "layer_stack" (
   "loss_tangent" TEXT DEFAULT '',
   "pin_suppressed" INTEGER DEFAULT 0,
   "via_suppressed" INTEGER DEFAULT 0,
+  "plot_negative" TEXT NOT NULL DEFAULT '0',
   PRIMARY KEY ("id")
 );
 
@@ -1214,4 +1215,35 @@ CREATE TABLE "pad_geometry_contour_segment" (
   "clockwise" INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY ("id")
 );
+
+-- [Tables] Added table: backdrill_operation
+-- 已生成的背钻加工记录(backdrill_operation)，一次背钻对应一条记录。
+CREATE TABLE "backdrill_operation" (
+  "id" INTEGER NOT NULL DEFAULT -1,
+  "target_kind" INTEGER NOT NULL DEFAULT 0,
+  "target_id" INTEGER NOT NULL DEFAULT -1,
+  "source_drill_geometry_id" INTEGER NOT NULL DEFAULT -1,
+  "rule_id" TEXT DEFAULT '',
+  "x_mm" INTEGER NOT NULL DEFAULT 0,
+  "y_mm" INTEGER NOT NULL DEFAULT 0,
+  "from_layer_id" INTEGER NOT NULL DEFAULT -1,
+  "to_layer_id" INTEGER NOT NULL DEFAULT -1,
+  "no_cut_layer_id" INTEGER NOT NULL DEFAULT -1,
+  "source_drill_diameter" INTEGER NOT NULL DEFAULT 0,
+  "backdrill_diameter" INTEGER NOT NULL DEFAULT 0,
+  "drill_depth" INTEGER NOT NULL DEFAULT 0,
+  "manufacturing_stub_length" INTEGER NOT NULL DEFAULT 0,
+  "remaining_stub_length" INTEGER DEFAULT 0,
+  "max_pth_stub" INTEGER DEFAULT 0,
+  "min_pin_pth" INTEGER DEFAULT 0,
+  "diameter_oversize" INTEGER NOT NULL DEFAULT 0,
+  "antipad_oversize" INTEGER NOT NULL DEFAULT 0,
+  "keepout_expansion" INTEGER NOT NULL DEFAULT 0,
+  "regular_pad_reduction" INTEGER NOT NULL DEFAULT 0,
+  "solder_mask_expansion" INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY ("id")
+);
+
+CREATE UNIQUE INDEX "uq_backdrill_operation_target_hole_pair" ON "backdrill_operation" ("target_kind", "target_id", "source_drill_geometry_id", "from_layer_id", "to_layer_id");
+CREATE INDEX "idx_backdrill_operation_layer_pair_diameter" ON "backdrill_operation" ("from_layer_id", "to_layer_id", "backdrill_diameter");
 

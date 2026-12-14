@@ -44,6 +44,7 @@ export function writeStack(ctx: WriteCtx): void {
     });
   };
   const suppress = ctx.src.viaSuppressByLayer ?? [];
+  const plotNeg = ctx.src.plotNegByLayer ?? [];
   for (let i = 0; i < copper; i++) {
     if (i > 0) addRow(`Dielectric ${i}`, "dielectric", kDielThickMm);
     const name = names[i] || `Signal ${i + 1}`;
@@ -51,6 +52,7 @@ export function writeStack(ctx: WriteCtx): void {
     const typ =
       types.length === copper ? types[i]! : copperLayerType(name);
     const viaSup = suppress.length === copper && suppress[i] ? 1 : 0;
+    const neg = plotNeg.length === copper && plotNeg[i] ? "1" : "0";
     ctx.board.table("layer_stack").add({
       id: String(++ordinal),
       template_id: templateId,
@@ -60,6 +62,7 @@ export function writeStack(ctx: WriteCtx): void {
       thickness: String(kCuThickMm),
       pin_suppressed: String(viaSup),
       via_suppressed: String(viaSup),
+      plot_negative: neg,
     });
   }
   ctx.stats.notes.push(`叠构：写入 ${ordinal} 层 stackup。`);

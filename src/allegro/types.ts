@@ -206,6 +206,10 @@ export interface AllegroBoard {
    * (from audit/photoplot.log). Writers map true → layer_stack.via_suppressed=1.
    */
   viaSuppressByLayer: boolean[];
+  /**
+   * Cadence「Plot negative YES」per copper layer → layer_stack.plot_negative='1'.
+   */
+  plotNegByLayer: boolean[];
   segLayout16: boolean;
   nets: AllegroNet[];
   comps: AllegroComp[];

@@ -73,7 +73,7 @@ begin:layer_configuration|id:INTEGER:-1|name:TEXT:''|mode:INTEGER:0|last_mode:IN
 end:layer_configuration
 begin:layer|id:INTEGER:-1|layer_id:INTEGER:0|cad_layer_name:TEXT:''|logical_layer_name:TEXT:''|layer_group:TEXT:''|is_conductor:INTEGER:0|conductor_index:INTEGER:0|is_visible:INTEGER:0
 end:layer
-begin:layer_stack|id:INTEGER:-1|template_id:INTEGER:0|ordinal:INTEGER:0|page_name:TEXT:''|layer_name:TEXT:''|system_id:TEXT:''|layer_type:TEXT:''|function_name:TEXT:''|fpc_layer:TEXT:''|thickness:TEXT:''|material:TEXT:''|conductivity:TEXT:''|dielectric:TEXT:''|loss_tangent:TEXT:''|pin_suppressed:INTEGER:0|via_suppressed:INTEGER:0
+begin:layer_stack|id:INTEGER:-1|template_id:INTEGER:0|ordinal:INTEGER:0|page_name:TEXT:''|layer_name:TEXT:''|system_id:TEXT:''|layer_type:TEXT:''|function_name:TEXT:''|fpc_layer:TEXT:''|thickness:TEXT:''|material:TEXT:''|conductivity:TEXT:''|dielectric:TEXT:''|loss_tangent:TEXT:''|pin_suppressed:INTEGER:0|via_suppressed:INTEGER:0|plot_negative:TEXT:'0'
 end:layer_stack
 begin:layer_stack_material|id:INTEGER:-1|template_id:INTEGER:0|ordinal:INTEGER:0|name:TEXT:''|material:TEXT:''|function_name:TEXT:''|thickness:TEXT:''|tolerance_add:TEXT:''|tolerance_sub:TEXT:''|weight:TEXT:''|conductivity:TEXT:''|dielectric:TEXT:''|loss:TEXT:''
 end:layer_stack_material

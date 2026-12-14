@@ -19,7 +19,10 @@ import { readStringTable } from "./strings.js";
 import { readTexts } from "./textScan.js";
 import { readTracks } from "./trackScan.js";
 import { loadAuditStackup } from "./auditStackup.js";
-import { loadArtworkViaSuppress } from "./artworkSuppress.js";
+import {
+  loadArtworkViaSuppress,
+  loadArtworkPlotNegative,
+} from "./artworkSuppress.js";
 import { AllegroImportError, type AllegroBoard } from "./types.js";
 import { AllegroUnits } from "./units.js";
 import { readVias } from "./viaScan.js";
@@ -156,6 +159,11 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     masked < 0x00140000 || versionText.startsWith("allv16") || versionText.startsWith("batv16");
   const artwork = loadArtworkViaSuppress(absolute, layerNames);
   notes.push(artwork.note);
+  const plotNeg = loadArtworkPlotNegative(
+    path.join(path.dirname(absolute), "audit"),
+    layerNames,
+  );
+  notes.push(plotNeg.note);
   const board: AllegroBoard = {
     sourcePath: absolute,
     versionText,
@@ -165,6 +173,7 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     layerNames,
     layerTypes,
     viaSuppressByLayer: artwork.flags,
+    plotNegByLayer: plotNeg.flags,
     segLayout16,
     nets: [],
     comps: [],

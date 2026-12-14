@@ -66,7 +66,6 @@ import {
   type GerberExportOptions,
   type GerberExportProfile,
 } from "./gerberExportProfile";
-import { loadArtworkPlotNegative } from "../allegro/artworkSuppress.js";
 import {
   plotOriginFromKicadParams,
   resolveExportWithKicadPlot,
@@ -214,13 +213,20 @@ function layerFileName(
   return `${safe}.GBR`;
 }
 
-/** 按 layer_stack 的 signal/plane 为各导体 lid 生成与金标比对表一致的文件名。 */
+/**
+ * 按 layer_stack 的 signal/plane 为各导体 lid 生成与金标比对表一致的文件名。
+ * KiCad：全部 .Cu 为正片物理序，一律 CopperConductor（power 的 function=Plane 不改文件名）。
+ * Altium：InP→CopperPlaneN.GPN，信号内层按信号序 CopperConductor。
+ */
 function buildCopperFileNameMap(
   proj: ProjectTables,
   copperOrder: string[],
+  vendor?: string,
 ): Map<number, string> {
   const out = new Map<number, string>();
   if (copperOrder.length < 2) return out;
+  // KiCad 比对表与 lite 一致：内层按物理序 CopperConductor{i+1}.Gi，不拆 Plane 名。
+  const splitPlaneNames = vendor === "altium";
   const planeFlags: boolean[] = [];
   for (const row of proj.rows("layer_stack")) {
     const typ = String(row.layer_type || "").toLowerCase();
@@ -247,7 +253,7 @@ function buildCopperFileNameMap(
       out.set(lid, "CopperBottom.GBL");
       continue;
     }
-    const isPlane = planeFlags[i] === true;
+    const isPlane = splitPlaneNames && planeFlags[i] === true;
     if (isPlane) {
       planeMid++;
       out.set(lid, `CopperPlane${planeMid}.GP${planeMid}`);
@@ -1180,6 +1186,8 @@ function projectToGerbvLayers(
   const altiumNegPlaneIds = new Set<number>();
   /** Cadence Suppress unconnected internal pads → layer_stack.via_suppressed. */
   const viaSuppressLayerIds = new Set<number>();
+  /** Plot negative → layer_stack.plot_negative（导入写入；导出不读 audit/）。 */
+  const planeNegLayerIds = new Set<number>();
   const copperLids = [...meta.entries()]
     .filter(([, m]) => m.conductor)
     .sort((a, b) => a[0] - b[0])
@@ -1215,6 +1223,14 @@ function projectToGerbvLayers(
     if (Number(row.via_suppressed) === 1) {
       viaSuppressLayerIds.add(lid);
     }
+    const plotNeg = String(row.plot_negative ?? "").trim().toLowerCase();
+    if (
+      (plotNeg === "1" || plotNeg === "true") &&
+      (planeLayerIds.has(lid) || isPlaneRow)
+    ) {
+      planeNegLayerIds.add(lid);
+      planeLayerIds.add(lid);
+    }
   }
   let altiumPlaneClearanceMm = 0;
   let altiumPlanePullbackMm = 0;
@@ -1227,22 +1243,6 @@ function projectToGerbvLayers(
       const v = Number(row.value);
       if (Number.isFinite(v) && v > 0) altiumPlanePullbackMm = v;
     }
-  }
-
-  /** Cadence Plot negative YES → 不做同网 dark 回填（负片极性由比较器换算）。 */
-  const planeNegLayerIds = new Set<number>();
-  if (
-    exportProfile.vendor === "allegro" &&
-    opts?.artworkAuditDir &&
-    planeLayerIds.size > 0
-  ) {
-    const names = copperLids.map((lid) => String(meta.get(lid)?.alias || ""));
-    const neg = loadArtworkPlotNegative(opts.artworkAuditDir, names);
-    names.forEach((_, i) => {
-      if (!neg.flags[i]) return;
-      const lid = copperLids[i];
-      if (lid != null && planeLayerIds.has(lid)) planeNegLayerIds.add(lid);
-    });
   }
 
   const plotOrigin = plotOriginFromKicadParams(kicadPlot);
@@ -3196,7 +3196,8 @@ function projectToGerbvLayers(
     for (const row of proj.rows("area_figure")) {
       const id = String(row.id || "").trim();
       if (!id || id === "0") continue;
-      if (String(row.name || "") !== "board_outline") continue;
+      // 表列 figure_name（非 name）
+      if (String(row.figure_name || "") !== "board_outline") continue;
       outlineFigIds.add(id);
     }
     if (outlineFigIds.size > 0) {
@@ -4567,12 +4568,12 @@ function projectToGerberFiles(
   const built = projectToGerbvLayers(proj, opts);
   tBench = benchMark("projectToGerbvLayers", tBench);
   const copperOrder = conductorLayers(proj);
-  // KiCad/Altium：InP→CopperPlaneN.GPN、信号内层按信号序 CopperConductor；
+  // KiCad：物理序 CopperConductor；Altium：InP→CopperPlaneN.GPN；
   // Allegro 胶片映射依赖物理序 CopperConductor，勿拆 Plane 名。
   const { profile: nameProfile } = resolveExportWithKicadPlot(proj, opts);
   const copperFileByLid =
     nameProfile.vendor === "kicad" || nameProfile.vendor === "altium"
-      ? buildCopperFileNameMap(proj, copperOrder)
+      ? buildCopperFileNameMap(proj, copperOrder, nameProfile.vendor)
       : undefined;
   const files: GerberLayerFile[] = [];
   for (const L of built.layers) {

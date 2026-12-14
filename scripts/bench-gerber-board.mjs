@@ -79,10 +79,7 @@ async function main() {
   const tableNames = Object.keys(proj.tables || proj || {}).length;
   console.log(`loadProject   ${loadMs.toFixed(0)}ms`);
 
-  const artworkAuditDir = path.join(path.dirname(abs), "audit");
-  const gerberOpts = vendor
-    ? { vendor, artworkAuditDir }
-    : { artworkAuditDir };
+  const gerberOpts = vendor ? { vendor } : {};
   const profile = resolveGerberExportProfile(gerberOpts, proj);
   console.log(`profile       vendor=${profile.vendor} inchArc=${profile.sample.inchArcChords} sigClear=${profile.signalClearAntipad}`);
 

@@ -619,7 +619,8 @@ const TABLE_META = Object.freeze({
     { name: "dielectric", sqlType: "TEXT", defaultValue: "\"\"" },
     { name: "loss_tangent", sqlType: "TEXT", defaultValue: "\"\"" },
     { name: "pin_suppressed", sqlType: "INTEGER", defaultValue: "0" },
-    { name: "via_suppressed", sqlType: "INTEGER", defaultValue: "0" }
+    { name: "via_suppressed", sqlType: "INTEGER", defaultValue: "0" },
+    { name: "plot_negative", sqlType: "TEXT", defaultValue: "0" }
     ],
   },
   "layer_stack_material": {
@@ -1127,6 +1128,33 @@ const TABLE_META = Object.freeze({
     { name: "cy", sqlType: "INTEGER", defaultValue: "0" },
     { name: "radius", sqlType: "INTEGER", defaultValue: "0" },
     { name: "clockwise", sqlType: "INTEGER", defaultValue: "0" }
+    ],
+  },
+  "backdrill_operation": {
+    name: "backdrill_operation",
+    columns: [
+    { name: "id", sqlType: "INTEGER", defaultValue: "-1" },
+    { name: "target_kind", sqlType: "INTEGER", defaultValue: "0" },
+    { name: "target_id", sqlType: "INTEGER", defaultValue: "-1" },
+    { name: "source_drill_geometry_id", sqlType: "INTEGER", defaultValue: "-1" },
+    { name: "rule_id", sqlType: "TEXT", defaultValue: "\"\"" },
+    { name: "x_mm", sqlType: "INTEGER", defaultValue: "0" },
+    { name: "y_mm", sqlType: "INTEGER", defaultValue: "0" },
+    { name: "from_layer_id", sqlType: "INTEGER", defaultValue: "-1" },
+    { name: "to_layer_id", sqlType: "INTEGER", defaultValue: "-1" },
+    { name: "no_cut_layer_id", sqlType: "INTEGER", defaultValue: "-1" },
+    { name: "source_drill_diameter", sqlType: "INTEGER", defaultValue: "0" },
+    { name: "backdrill_diameter", sqlType: "INTEGER", defaultValue: "0" },
+    { name: "drill_depth", sqlType: "INTEGER", defaultValue: "0" },
+    { name: "manufacturing_stub_length", sqlType: "INTEGER", defaultValue: "0" },
+    { name: "remaining_stub_length", sqlType: "INTEGER", defaultValue: "0" },
+    { name: "max_pth_stub", sqlType: "INTEGER", defaultValue: "0" },
+    { name: "min_pin_pth", sqlType: "INTEGER", defaultValue: "0" },
+    { name: "diameter_oversize", sqlType: "INTEGER", defaultValue: "0" },
+    { name: "antipad_oversize", sqlType: "INTEGER", defaultValue: "0" },
+    { name: "keepout_expansion", sqlType: "INTEGER", defaultValue: "0" },
+    { name: "regular_pad_reduction", sqlType: "INTEGER", defaultValue: "0" },
+    { name: "solder_mask_expansion", sqlType: "INTEGER", defaultValue: "0" }
     ],
   }
 });

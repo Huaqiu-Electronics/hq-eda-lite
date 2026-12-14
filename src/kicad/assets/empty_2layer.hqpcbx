@@ -215,7 +215,7 @@ begin:layer|id:INTEGER:-1|layer_id:INTEGER:0|cad_layer_name:TEXT:''|logical_laye
 3659174697238584|7008|User Layer 9|User Layer 9|user|||1
 3659174697238585|7009|User Layer 10|User Layer 10|user|||1
 end:layer
-begin:layer_stack|id:INTEGER:-1|template_id:INTEGER:0|ordinal:INTEGER:0|page_name:TEXT:''|layer_name:TEXT:''|system_id:TEXT:''|layer_type:TEXT:''|function_name:TEXT:''|fpc_layer:TEXT:''|thickness:TEXT:''|material:TEXT:''|conductivity:TEXT:''|dielectric:TEXT:''|loss_tangent:TEXT:''|pin_suppressed:INTEGER:0|via_suppressed:INTEGER:0
+begin:layer_stack|id:INTEGER:-1|template_id:INTEGER:0|ordinal:INTEGER:0|page_name:TEXT:''|layer_name:TEXT:''|system_id:TEXT:''|layer_type:TEXT:''|function_name:TEXT:''|fpc_layer:TEXT:''|thickness:TEXT:''|material:TEXT:''|conductivity:TEXT:''|dielectric:TEXT:''|loss_tangent:TEXT:''|pin_suppressed:INTEGER:0|via_suppressed:INTEGER:0|plot_negative:TEXT:'0'
 end:layer_stack
 begin:layer_stack_material|id:INTEGER:-1|template_id:INTEGER:0|ordinal:INTEGER:0|name:TEXT:''|material:TEXT:''|function_name:TEXT:''|thickness:TEXT:''|tolerance_add:TEXT:''|tolerance_sub:TEXT:''|weight:TEXT:''|conductivity:TEXT:''|dielectric:TEXT:''|loss:TEXT:''
 end:layer_stack_material
