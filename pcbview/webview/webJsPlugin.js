@@ -2,6 +2,7 @@
  * Web 端 javascript 插件宿主：同包加载 main.js + HQML（LeftPanel / Property / LayerStack）。
  * 提供 App / HqmlBundle / runtime.query / executeCmdlet / startMiniProgram 浏览器侧子集。
  */
+import { requestConstraints } from './webWorkspaceRequest.js'
 import { openPluginPanel } from './webHqml.js?v=aot-tabs-1'
 import { TOP_LAYER_TITLE, VIEW_TREE } from './pcbViewConstants.js'
 import { sceneToLayerStackSnap } from './webLayerStack.js'
@@ -794,8 +795,7 @@ export function createWebJsPluginHost(opts) {
         return thenableResolve({ columns: [], rows: [] })
       },
       /**
-       * 执行 cmdlet；WebView 侧拦截 workspace.request，立即回 workspace.response，
-       * 否则 ConstraintsDemo 会一直等桌面绑定，模态永远打不开。
+       * Dispatch workspace requests asynchronously and preserve the desktop response envelope.
        * @param {string} cmd 完整 cmdlet 行。
        * @returns {{ then: function }} thenable，rc 语义与桌面一致。
        */
@@ -814,19 +814,37 @@ export function createWebJsPluginHost(opts) {
               req = {}
             }
           }
-          const cfg = (typeof window !== 'undefined' && window.__PCBVIEW__) || {}
+          const cfg = pcbCfg()
+          const constraints = pluginId === CONSTRAINTS_ID
+          const session = constraints ? String(cfg.session || '') : ''
           const docKey = String(cfg.title || cfg.sceneUrl || 'pcbweb-doc')
-          const workspaceId = 'pcbweb-workspace'
-          // 微任务回包，保证 subscribeDataEvent 已挂上。
-          queueMicrotask(() => {
+          // Distinguish reopened documents with identical titles.
+          const workspaceId = session ? 'pcbweb-workspace:' + session : 'pcbweb-workspace'
+          queueMicrotask(async () => {
+            let result = {}
+            try {
+              if (constraints && !(req?.resource === 'workspace' && req.operation === 'scope')) {
+                if (req?.workspaceId !== workspaceId || req?.documentKey !== docKey ||
+                    String(pcbCfg().session || '') !== session) {
+                  throw new Error('原工程会话已变更，请重新打开约束窗口')
+                }
+                result = await requestConstraints(req, session)
+                if (String(pcbCfg().session || '') !== session) {
+                  throw new Error('工程已切换，请重新打开约束窗口')
+                }
+              }
+            } catch (error) {
+              result = { ok: false, error: String(error?.message || error) }
+            }
             publishDataEvent('pcb.data.workspace.response', {
-              requestId,
-              resource: String(req.resource || 'workspace'),
-              operation: String(req.operation || 'scope'),
-              workspaceId,
-              documentKey: docKey,
               ok: true,
               error: null,
+              ...result,
+              requestId,
+              resource: String(req?.resource || 'workspace'),
+              operation: String(req?.operation || 'scope'),
+              workspaceId,
+              documentKey: docKey,
               context: {
                 targetWorkspaceId: workspaceId,
                 targetWindowId: 1,
