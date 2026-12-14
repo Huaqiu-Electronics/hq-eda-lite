@@ -41453,6 +41453,47 @@ ${scopeBlock(inner)}
     return api;
   }
 
+  // webview/webWorkspaceRequest.js
+  var sections = ["nets", "netClass", "netClassClass", "diffPair", "netGroup", "pinPair", "matchGroup"];
+  var rules = ["width", "diff", "spacing", "via", "board", "component", "smd", "length"];
+  async function requestConstraints(req, session, send = fetch) {
+    if (!session) throw new Error("\u5F53\u524D\u9884\u89C8\u6CA1\u6709\u5728\u7EBF\u5DE5\u7A0B\u4F1A\u8BDD\uFF0C\u65E0\u6CD5\u8BFB\u53D6\u6216\u4FDD\u5B58\u7EA6\u675F");
+    const { resource, operation } = req;
+    const params = new URLSearchParams({ session });
+    const read = operation === "read";
+    const apply = operation === "apply";
+    const section = sections.find((name) => resource === "constraints." + name);
+    const rule = rules.find((name) => resource === "rules." + name);
+    let endpoint;
+    if (resource === "query" && read && [...sections, "part", "ruleArea"].includes(req.constraintSection)) {
+      endpoint = "constraints";
+      params.set("section", req.constraintSection);
+    } else if (section && (read || apply)) {
+      endpoint = "constraints";
+      params.set("section", section);
+    } else if (rule && (read || apply && rule !== "length")) {
+      endpoint = "rules/" + rule;
+    } else if (resource === "rules.via" && operation === "psk") {
+      endpoint = "rules/via/psk";
+    } else if (resource === "rules.object" && read) {
+      endpoint = "rules/object";
+      for (const key of ["operation", "first", "second", "layer"]) {
+        if (typeof req.query?.[key] === "string") params.set(key, req.query[key]);
+      }
+    } else {
+      throw new Error("\u5F53\u524D\u5DE5\u7A0B\u4E0D\u652F\u6301\u8BE5\u7EA6\u675F\u64CD\u4F5C");
+    }
+    const response = await send("/api/pcb/" + endpoint + "?" + params, read ? void 0 : {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req.payload)
+    });
+    const data = await response.json();
+    if (!response.ok || !data?.ok) throw new Error(data?.error || "\u5DE5\u7A0B\u7EA6\u675F\u8BF7\u6C42\u5931\u8D25");
+    if (section && !data.edit) throw new Error("\u5DE5\u7A0B\u672A\u8FD4\u56DE\u7EA6\u675F\u7F16\u8F91\u6570\u636E");
+    return section ? data.edit : data;
+  }
+
   // webview/webJsPlugin.js
   var LEFT_PANEL_ID = "sample.leftpanel.demo";
   var LEFT_PANEL_CMD = "left_panel_demo";
@@ -42125,18 +42166,35 @@ ${scopeBlock(inner)}
                 req = {};
               }
             }
-            const cfg = typeof window !== "undefined" && window.__PCBVIEW__ || {};
+            const cfg = pcbCfg2();
+            const constraints = pluginId === CONSTRAINTS_ID;
+            const session = constraints ? String(cfg.session || "") : "";
             const docKey = String(cfg.title || cfg.sceneUrl || "pcbweb-doc");
-            const workspaceId = "pcbweb-workspace";
-            queueMicrotask(() => {
+            const workspaceId = session ? "pcbweb-workspace:" + session : "pcbweb-workspace";
+            queueMicrotask(async () => {
+              let result = {};
+              try {
+                if (constraints && !(req?.resource === "workspace" && req.operation === "scope")) {
+                  if (req?.workspaceId !== workspaceId || req?.documentKey !== docKey || String(pcbCfg2().session || "") !== session) {
+                    throw new Error("\u539F\u5DE5\u7A0B\u4F1A\u8BDD\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u7EA6\u675F\u7A97\u53E3");
+                  }
+                  result = await requestConstraints(req, session);
+                  if (String(pcbCfg2().session || "") !== session) {
+                    throw new Error("\u5DE5\u7A0B\u5DF2\u5207\u6362\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u7EA6\u675F\u7A97\u53E3");
+                  }
+                }
+              } catch (error2) {
+                result = { ok: false, error: String(error2?.message || error2) };
+              }
               publishDataEvent("pcb.data.workspace.response", {
-                requestId,
-                resource: String(req.resource || "workspace"),
-                operation: String(req.operation || "scope"),
-                workspaceId,
-                documentKey: docKey,
                 ok: true,
                 error: null,
+                ...result,
+                requestId,
+                resource: String(req?.resource || "workspace"),
+                operation: String(req?.operation || "scope"),
+                workspaceId,
+                documentKey: docKey,
                 context: {
                   targetWorkspaceId: workspaceId,
                   targetWindowId: 1,
