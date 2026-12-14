@@ -22,8 +22,19 @@ function pickViaSolderMaskRule(rules: AltiumRule[]): AltiumRule | undefined {
   return bestVia;
 }
 
-function viaStackKey(via: AltiumVia, maskExp: number, fromHole: boolean): string {
-  return `ad_via_${via.sizeMm.toFixed(4)}_d${via.drillMm.toFixed(4)}_m${maskExp.toFixed(4)}_fh${fromHole ? 1 : 0}_tt${via.tentTop ? 1 : 0}_tb${via.tentBot ? 1 : 0}`;
+/** 任一盘 Pads6 subs[5]≥596（APAD6）→ 板级 Remove Unused；过孔内层按走线触及导出。 */
+function boardRemoveUnusedPadShapes(src: AltiumBoard): boolean {
+  return src.pads.some((p) => p.removeUnusedPadShapes);
+}
+
+function viaStackKey(
+  via: AltiumVia,
+  maskExp: number,
+  fromHole: boolean,
+  removeUnused: boolean,
+): string {
+  const ru = removeUnused ? "_ru1" : "";
+  return `ad_via_${via.sizeMm.toFixed(4)}_d${via.drillMm.toFixed(4)}_m${maskExp.toFixed(4)}_fh${fromHole ? 1 : 0}_tt${via.tentTop ? 1 : 0}_tb${via.tentBot ? 1 : 0}${ru}`;
 }
 
 function ensureViaPadstack(
@@ -138,6 +149,7 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
     );
   }
   const boardExp = boardSolderExpandMm(src);
+  const removeUnusedVias = boardRemoveUnusedPadShapes(src);
   for (const via of src.vias) {
     const sizeMm = Math.max(via.sizeMm, via.drillMm);
     const drillMm = Math.max(via.drillMm, 0.05);
@@ -154,7 +166,7 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
       if (!via.tentTop && via.tentBot) maskTopDia = boardMaskDia;
       if (via.tentTop && !via.tentBot) maskBotDia = boardMaskDia;
     }
-    const key = viaStackKey(via, maskExp, fromHole);
+    const key = viaStackKey(via, maskExp, fromHole, removeUnusedVias);
     const stackId = ensureViaPadstack(
       ctx,
       key,

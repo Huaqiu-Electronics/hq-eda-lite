@@ -2588,6 +2588,16 @@ function projectToGerbvLayers(
       .filter((r) => String(r.padstack_name || "").includes("_ru0"))
       .map((r) => String(r.id)),
   );
+  /** APAD6 板级 Remove Unused：ad_via_*_ru1 内层仅同网走线触及处 flash（对齐金标 D03）。 */
+  const altiumViaRemoveUnusedStacks = new Set(
+    proj
+      .rows("padstack_def")
+      .filter((r) => {
+        const n = String(r.padstack_name || "");
+        return n.startsWith("ad_via_") && n.includes("_ru1");
+      })
+      .map((r) => String(r.id)),
+  );
   // `_um01…`：导入已标「内层移除」——mid 几何仍在（铺铜开窗），暗闪按铜层序号跳过。
   const unusedMidByStack = new Map<string, boolean[]>();
   for (const r of proj.rows("padstack_def")) {
@@ -3117,6 +3127,16 @@ function projectToGerbvLayers(
             viaOnIslandCopper(lid, x, y);
           if (!connected) continue;
         }
+        if (
+          fromAltiumVendor &&
+          altiumViaRemoveUnusedStacks.has(String(row.padstackdef_id)) &&
+          copperOrder.includes(layer) &&
+          !outerCopperKeys.has(layer) &&
+          !planeLayerIds.has(lid) &&
+          !layerHasTraceAt(layer, x, y, layerOuter * 0.5, viaNet)
+        ) {
+          continue;
+        }
         ensure(lid).addFlashCircle(
           x,
           y,
@@ -3171,6 +3191,16 @@ function projectToGerbvLayers(
             layerHasTraceAt(layer, x, y, layerOuter * 0.5, viaNet) ||
             viaOnIslandCopper(lid, x, y);
           if (!connected) continue;
+        }
+        if (
+          fromAltiumVendor &&
+          altiumViaRemoveUnusedStacks.has(String(row.padstackdef_id)) &&
+          copperOrder.includes(layer) &&
+          !outerCopperKeys.has(layer) &&
+          !planeLayerIds.has(lid) &&
+          !layerHasTraceAt(layer, x, y, layerOuter * 0.5, viaNet)
+        ) {
+          continue;
         }
         ensure(lid).addFlashCircle(
           x,
