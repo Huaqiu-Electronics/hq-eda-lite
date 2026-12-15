@@ -438,39 +438,6 @@ function loadCopper(db, names, items) {
 /* 规则                                                                */
 /* ------------------------------------------------------------------ */
 
-/** 同差分对走线的对内 Gap（mm）；不适用返回 -1。 */
-function diffPairGapMm(db, net1, net2, layer) {
-  if (net1 <= 0 || net2 <= 0 || net1 === net2 || layer < 0) return -1;
-  try {
-    const pair = db
-      .prepare(
-        "SELECT a.diffpair AS name FROM constraint_net a INNER JOIN constraint_net b ON b.id=? AND a.diffpair=b.diffpair WHERE a.id=? AND a.diffpair<>'' LIMIT 1",
-      )
-      .get(net2, net1);
-    const dpName = String(pair?.name ?? "").trim();
-    if (!dpName) return -1;
-    let ruleName = "";
-    const bound = db.prepare("SELECT trim(difftrackwidthrule) AS rule FROM constraint_diff_pair WHERE name=? LIMIT 1").get(dpName);
-    if (bound) ruleName = String(bound.rule ?? "").trim();
-    if (!ruleName) {
-      const any = db
-        .prepare("SELECT widthrulename AS rule FROM designrule_diff_track_width WHERE length(trim(widthrulename))>0 LIMIT 1")
-        .get();
-      ruleName = String(any?.rule ?? "").trim();
-    }
-    if (!ruleName) return -1;
-    const gap = db.prepare("SELECT mingap, defaultgap FROM designrule_diff_track_width WHERE widthrulename=? AND layer=? LIMIT 1").get(ruleName, layer);
-    if (!gap) return -1;
-    const minGap = num(gap.mingap);
-    const defGap = num(gap.defaultgap);
-    if (minGap > 0) return minGap;
-    if (defGap > 0) return defGap;
-  } catch {
-    /* 缺表按不适用处理 */
-  }
-  return -1;
-}
-
 /** 全局最大间距（mm），用于邻域扩框。 */
 function maxSpacingMm(db, fallbackMm) {
   let max = fallbackMm > 0 ? fallbackMm : 0.2;
@@ -546,29 +513,17 @@ function runDrcDiffNet(db, options = {}) {
   items.sort((a, b) => a.minX - b.minX);
 
   const ruleCache = new Map();
-  const gapCache = new Map();
   const ruleOf = (a, b, layer) => {
     const key = `${Math.min(a.ruleType, b.ruleType)}|${Math.max(a.ruleType, b.ruleType)}|${Math.min(a.netId, b.netId)}|${Math.max(a.netId, b.netId)}|${layer}`;
     if (ruleCache.has(key)) return ruleCache.get(key);
-    let rule = 0;
-    if (a.ruleType === DesignRuleObjectType.eTrack && b.ruleType === DesignRuleObjectType.eTrack) {
-      const gkey = `${Math.min(a.netId, b.netId)}|${Math.max(a.netId, b.netId)}|${layer}`;
-      let gap = gapCache.get(gkey);
-      if (gap === undefined) {
-        gap = diffPairGapMm(db, a.netId, b.netId, layer);
-        gapCache.set(gkey, gap);
-      }
-      if (gap > 0) rule = gap;
+    // 差分对内 Gap 与普通矩阵使用同一个入口，避免未绑定时绕过工程默认差分线宽。
+    let rule = fallbackMm;
+    try {
+      const r = rules.getRuleSpaceOfConductors(a.ruleType, a.netId, layer, b.ruleType, b.netId, layer, db);
+      if (r && r.space > 0) rule = r.space;
+    } catch {
+      /* 规则读取失败走回退 */
     }
-    if (!(rule > 0)) {
-      try {
-        const r = rules.getRuleSpaceOfConductors(a.ruleType, a.netId, layer, b.ruleType, b.netId, layer, db);
-        if (r && r.space > 0) rule = r.space;
-      } catch {
-        /* 规则读取失败走回退 */
-      }
-    }
-    if (!(rule > 0)) rule = fallbackMm;
     ruleCache.set(key, rule);
     return rule;
   };

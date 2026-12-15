@@ -287,6 +287,39 @@
   #pcb-constraints-modal .web-hqml-tab-btn.active {
     background: var(--hq-tab-selected-bg, #2f8ed8); color: #fff;
   }
+  /* 插件的对话框底色跟随系统色系，文字和输入框也应使用同一套颜色。 */
+  #pcb-constraints-modal .lite-rule-actions {
+    position: absolute; top: 2px; right: 20px; z-index: 5;
+  }
+  #pcb-constraints-modal .lite-rule-actions > div { display: flex; gap: 5px; }
+  #pcb-constraints-modal .lite-rule-actions input { width: 145px; }
+  #pcb-constraints-modal .lite-rule-actions :is(input, button) {
+    box-sizing: border-box; height: 22px; font: inherit; padding: 1px 7px;
+    background: var(--field-bg); color: var(--text); border: 1px solid var(--rules-dialog-frame); border-radius: 3px;
+  }
+  #pcb-constraints-modal .lite-rule-actions button:disabled { opacity: .5; }
+  #pcb-constraints-modal .lite-rule-actions button:enabled:hover { background: var(--hq-control-hover-bg); cursor: pointer; }
+  #pcb-constraints-modal .rules-dialog {
+    --text: var(--rules-dialog-title-text);
+    --field-bg: var(--rules-dialog-bg);
+    --button-bg: var(--rules-dialog-title-bg);
+    --button-text: var(--rules-dialog-title-text);
+    color: var(--text);
+  }
+  #pcb-constraints-modal .rules-dialog input {
+    box-sizing: border-box; border: 1px solid var(--rules-dialog-frame); padding: 2px 5px;
+  }
+  #pcb-constraints-modal .rules-dialog button {
+    background: var(--button-bg); color: var(--button-text); border: 1px solid var(--rules-dialog-frame);
+    border-radius: 3px; cursor: pointer;
+  }
+  #pcb-constraints-modal button:is(.constraint-dialog-ok, .netclass-name-ok, .width-name-ok, .via-dialog-ok) {
+    background: #126ab4; color: white; border-color: #126ab4;
+  }
+  #pcb-constraints-modal .constraint-dialog-hint {
+    overflow: auto; overflow-wrap: anywhere; user-select: text; line-height: 18px;
+  }
+  #pcb-constraints-modal :is(.constraint-dialog-error, .netclass-name-error) { overflow: auto; }
   /* LayerStack 表：保证 qml-loader 转换的 HTML 表可见，不被空壳盖住。 */
   .pcb-mp-modal-body .layer-stack-table:where(:not(.web-hqml-root, .web-hqml-root *)),
   .pcb-mp-modal-body .web-hqml-qml-loader,
@@ -297,6 +330,14 @@
   .pcb-mp-modal-body .web-layer-stack-grid table {
     display: table !important; width: 100%;
   }
+  .pcb-save-dialog { width: min(380px, 80vw); padding: 22px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+  .pcb-save-dialog::backdrop { background: #0007; }
+  .pcb-save-dialog form { display: grid; gap: 16px; font-size: 14px; }
+  .pcb-save-dialog input { display: block; width: 100%; box-sizing: border-box; padding: 9px; margin-top: 6px; background: var(--panel-2); color: inherit; border: 1px solid var(--line); }
+  .pcb-save-dialog span:empty { display: none; }
+  .pcb-save-dialog footer { display: flex; justify-content: flex-end; gap: 10px; }
+  .pcb-save-dialog button { border: 1px solid var(--line); border-radius: 4px; padding: 6px 14px; background: var(--panel-2); color: inherit; cursor: pointer; }
+  .pcb-save-dialog [type=submit] { background: #126ab4; color: white; }
 </style>
 <script type="importmap">
 {

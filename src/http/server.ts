@@ -4827,7 +4827,7 @@ class LiteServer {
           ""
       ).trim();
       if (sid === "string") sid = "";
-      if (sid && this.sessions && !this.sessions.get(sid)) {
+      if (!forcedSession && sid && this.sessions && !this.sessions.get(sid)) {
         const hasDestination = ["directory", "dir", "name", "fileName", "filename", "path", "dest", "to"]
           .some((key) => String(saveBody[key] ?? "").trim());
         if (hasDestination) sid = "";

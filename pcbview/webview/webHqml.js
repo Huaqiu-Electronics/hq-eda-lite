@@ -1607,6 +1607,8 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
       }
 
       if (tag === 'qml-loader') {
+        // RulesDialogDrag.qml 是原生标题栏拖动区，不能用层叠表覆盖弹窗。
+        if (attrs.source !== 'qml/LayerStackGrid.qml') continue
         const el = document.createElement('div')
         el.className = (attrs.class || '') + ' web-hqml-qml-loader'
         if (fillHeight) el.dataset.hqmlFillHeight = 'true'
@@ -1796,10 +1798,20 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
         // 供 </select> 闭合时回写；option 尚未入 DOM 时提前赋 value 会失效。
         if (htmlTag === 'select') el.dataset.hqModel = hqModel
         bindModel(el, hqModel, el.type === 'checkbox' ? 'checkbox' : 'text', {
-          skipChangeListen: !!(changeHandler && tag !== 'tabs'),
+          // 约束页的顶层文本框输入时已写回模型。失焦时重绘会吞掉紧随其后的按钮点击。
+          skipChangeListen: !!(changeHandler && tag !== 'tabs') ||
+            (opts?.bundleId === 'constraints' && tag === 'input' && el.type === 'text' && !hqModel.includes('.')),
         })
       }
-      if (onInput) bindInput(el, onInput, hqModel)
+      if (onInput) {
+        const key = hqModel || onInput
+        if (!inputControls.has(key)) inputControls.set(key, [])
+        inputControls.get(key).push(el)
+        el.addEventListener('input', () => {
+          if (hqModel) pathSet(data, hqModel, el.value)
+          callHandler(onInput, { currentTarget: el, target: el, detail: { value: el.value } })
+        })
+      }
       bindContextMenu(el, onRightClick, callHandler, () => ({
         value: el.dataset.value ?? el.value,
       }))
@@ -2218,7 +2230,8 @@ export async function openPluginPanel(base, bundleId, mount, hqc, i18n, loadText
   })
   page.hqa = (extra && extra.hqa) || null
 
-  const api = mountHqml(hqml, page, mount, hqc, {
+  const markup = extra?.adaptMarkup ? extra.adaptMarkup(hqml) : hqml
+  const api = mountHqml(markup, page, mount, hqc, {
     bundleId,
     styleElement: panelStyle,
     assetBase: prefix,

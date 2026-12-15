@@ -138,7 +138,20 @@ export class HqpcbxTable {
   lines(format: readonly Format[]) {
     return Array.from(this.orderedRows(format), ({ row, entry }) => {
       const normalized = this.normalized(this.columns.map(c => fromSql(row[c.name])));
-      return entry?.spelling?.normalized === normalized ? entry.spelling.raw : normalized;
+      const spelling = entry?.spelling;
+      if (!spelling) return normalized;
+      if (spelling.normalized === normalized) return spelling.raw;
+      if (!this.name.startsWith("constraint_")) return normalized;
+
+      // 约束编辑只改动个别字段。SQLite 把 REAL 默认值 0.0 读成 0，
+      // 沿用未变字段的原始空白、小数精度及省略的尾列，避免整行被改写。
+      const cells = splitPipe(spelling.raw, this.columns.length);
+      const before = splitPipe(spelling.normalized, this.columns.length);
+      const after = splitPipe(normalized, this.columns.length);
+      for (let i = 0; i < after.length; i++) {
+        if (before[i] !== after[i]) cells[i] = after[i];
+      }
+      return cells.map(encodeCell).join("|");
     });
   }
 

@@ -65,6 +65,11 @@ function toStr(v) {
   return String(v);
 }
 
+function explicitRule(value) {
+  const name = toStr(value).trim();
+  return name === "-" || name.toLowerCase() === "default" ? "" : name;
+}
+
 /**
  * @param {boolean|number|unknown} v
  * @returns {boolean}
@@ -247,10 +252,9 @@ class ObjectRuleService {
         strRule &&
         designruleService.getDiffTrackWidthOfRuleLayer(strRule, layer1, diffTrackWidthPo, sql)
       ) {
-        const defaultgap = toNum(diffTrackWidthPo.defaultgap);
-        if (Number.isFinite(defaultgap) && defaultgap >= 0) {
-          return { ruleName: "", space: defaultgap };
-        }
+        const minGap = toNum(diffTrackWidthPo.mingap);
+        const gap = minGap > 0 ? minGap : toNum(diffTrackWidthPo.defaultgap);
+        if (gap > 0) return { ruleName: "", space: gap };
       }
     }
 
@@ -292,7 +296,7 @@ class ObjectRuleService {
     const netPo = constraintsService.getNetRecordPoOfNet(net, sql);
     const strDpName = toStr(netPo.diffpair);
     if (strDpName) {
-      const strWidthRule = toStr(
+      const strWidthRule = explicitRule(
         constraintsService.getDiffPairRecordPoOfName(strDpName, sql).difftrackwidthrule
       );
       if (!strWidthRule) {
@@ -369,25 +373,25 @@ class ObjectRuleService {
     const netPo1 = constraintsService.getNetRecordPoOfNet(net1, sql);
     const strDiffpairName = constraintsService.getNetDiffPairName(net1, sql);
     if (strDiffpairName) {
-      const strDiffSpace = toStr(
+      const strDiffSpace = explicitRule(
         constraintsService.getDiffPairRecordPoOfName(strDiffpairName, sql).diffnetspace
       );
-      if (strDiffSpace && strDiffSpace !== "default") {
+      if (strDiffSpace) {
         return { ruleName: strDiffSpace, type: SpaceRuleType.eDP };
       }
     } else {
-      const strDiffSpace = toStr(netPo1.diffnetspace);
-      if (strDiffSpace && strDiffSpace !== "default") {
+      const strDiffSpace = explicitRule(netPo1.diffnetspace);
+      if (strDiffSpace) {
         return { ruleName: strDiffSpace, type: SpaceRuleType.eDP };
       }
     }
 
     const strNetGroupName = toStr(netPo1.netgroup);
     if (strNetGroupName) {
-      const strDiffSpace = toStr(
+      const strDiffSpace = explicitRule(
         constraintsService.getNetGroupRecordPoOfName(strNetGroupName, sql).diffnetspace
       );
-      if (strDiffSpace && strDiffSpace !== "default") {
+      if (strDiffSpace) {
         return { ruleName: strDiffSpace, type: SpaceRuleType.eNetGroup };
       }
     }
@@ -395,10 +399,10 @@ class ObjectRuleService {
     const strNetClassName = toStr(netPo1.netclass);
     // V5 C++ 此处误用 strNetGroupName；按 netclass 是否配置读取（修复 copy-paste bug）
     if (strNetClassName) {
-      const strDiffSpace = toStr(
+      const strDiffSpace = explicitRule(
         constraintsService.getNetClassRecordPoOfName(strNetClassName, sql).diffnetspace
       );
-      if (strDiffSpace && strDiffSpace !== "default") {
+      if (strDiffSpace) {
         return { ruleName: strDiffSpace, type: SpaceRuleType.eNetClass };
       }
     }
@@ -432,10 +436,10 @@ class ObjectRuleService {
     /** @type {{ ruleName: string, type: number }} */
     let parClassClass = { ruleName: "", type: SpaceRuleType.eNone };
     if (strNetClass1 && strNetClass2) {
-      const strRule = toStr(
+      const strRule = explicitRule(
         constraintsService.getNetClassClassRecordPoOfName(strNetClass1, strNetClass2, sql).value
       );
-      if (strRule && strRule !== "default") {
+      if (strRule) {
         parClassClass = { ruleName: strRule, type: SpaceRuleType.eClassClass };
       }
     }

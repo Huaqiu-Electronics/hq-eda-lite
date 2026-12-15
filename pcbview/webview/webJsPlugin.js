@@ -22,6 +22,30 @@ const LAYER_STACK_BUNDLE = 'layer_stack'
 const CONSTRAINTS_ID = 'sample.constraints.demo'
 const CONSTRAINTS_CMD = 'constraints_demo'
 const CONSTRAINTS_BUNDLE = 'constraints'
+
+// V5 的这些草稿操作已有页面方法，当前模板缺少入口。仅在 Lite 加载时补齐。
+export function withDesignRuleActions(markup) {
+  if (markup.includes('on-click="onDesignAdd"')) return markup
+  return markup.replace('<div class="design-apply">', `
+    <div class="lite-rule-actions">
+      <div hq-if="designHasRuleList">
+        <input hq-model="designRuleName" placeholder="Rule name" disabled="{{ designEditDisabled }}" />
+        <button on-click="onDesignAdd" disabled="{{ designEditDisabled }}">Add</button>
+        <button hq-if="designCanRename" on-click="onDesignRename" disabled="{{ designEditDisabled }}">Rename</button>
+        <button hq-if="designCanRename" on-click="onDesignDelete" disabled="{{ designEditDisabled }}">Delete</button>
+      </div>
+      <div hq-if="showDesignTrackWidth">
+        <button on-click="onWidthAddOpen" disabled="{{ widthEditDisabled }}">Add</button>
+        <button on-click="onWidthRenameOpen" disabled="{{ widthNoRename }}">Rename</button>
+        <button on-click="onWidthDelete" disabled="{{ widthNoDelete }}">Delete</button>
+      </div>
+      <div hq-if="showDesignVia">
+        <button on-click="onViaDelete" disabled="{{ viaEditDisabled }}">Remove via</button>
+        <button on-click="onViaSpaceDelete" disabled="{{ viaEditDisabled }}">Remove spacing</button>
+      </div>
+    </div>
+    <div class="design-apply">`)
+}
 const TOPIC_LAYER_SCHEMA_SNAPSHOT = 'pcb.data.layer_schema.snapshot'
 const TOPIC_LAYER_VISIBILITY = 'pcb.data.layer_schema.layer_visibility_changed'
 const TOPIC_PROPERTY_SELECTION = 'pcb.data.property.selection.changed'
@@ -513,6 +537,8 @@ function synthesizeViewOptions(viewOn, viewColors) {
  * @param {boolean} [opts.forwardHost] 是否把 cmdlet/query 转发桌面 /api/plugin/host
  */
 export function createWebJsPluginHost(opts) {
+  // 每个编辑器独立保存 Apply 前的读取基线，窗口释放时一并回收。
+  const constraintSnapshots = new Map()
   const commandCbs = new Map()
   const controlBus = new Map()
   const dataBus = new Map()
@@ -817,7 +843,8 @@ export function createWebJsPluginHost(opts) {
           const cfg = pcbCfg()
           const constraints = pluginId === CONSTRAINTS_ID
           const session = constraints ? String(cfg.session || '') : ''
-          const docKey = String(cfg.title || cfg.sceneUrl || 'pcbweb-doc')
+          // 另存会改变标题，但同一会话中的约束窗口仍指向同一份工程数据。
+          const docKey = session ? 'pcbweb-document:' + session : String(cfg.title || cfg.sceneUrl || 'pcbweb-doc')
           // Distinguish reopened documents with identical titles.
           const workspaceId = session ? 'pcbweb-workspace:' + session : 'pcbweb-workspace'
           queueMicrotask(async () => {
@@ -828,7 +855,7 @@ export function createWebJsPluginHost(opts) {
                     String(pcbCfg().session || '') !== session) {
                   throw new Error('原工程会话已变更，请重新打开约束窗口')
                 }
-                result = await requestConstraints(req, session)
+                result = await requestConstraints(req, session, fetch, constraintSnapshots)
                 if (String(pcbCfg().session || '') !== session) {
                   throw new Error('工程已切换，请重新打开约束窗口')
                 }
@@ -1059,6 +1086,7 @@ export function createWebJsPluginHost(opts) {
     const loadText = makeJsPluginStaticLoader(pluginId) || opts.loadText
     void openPluginPanel(base, bundleId || LAYER_STACK_BUNDLE, body, methods, undefined, loadText, {
       hqa: methods,
+      adaptMarkup: id === CONSTRAINTS_BUNDLE ? withDesignRuleActions : undefined,
       assetBlobMap: assetBlobByPlugin[pluginId] || null,
       initialData: {
         loading: !bootSnap,
@@ -1082,6 +1110,12 @@ export function createWebJsPluginHost(opts) {
           api.dlg = dlg
           api.hqc = methods
           api.hqa = methods
+          // V5 差分对菜单使用 modify，通用的成员弹窗使用 edit-member。
+          if (modalDomId === 'pcb-constraints-modal' && api.onDiffPairContextMenuCommand) {
+            const command = api.onDiffPairContextMenuCommand
+            api.onDiffPairContextMenuCommand = event => command(event.detail?.command === 'modify'
+              ? { ...event, detail: { ...event.detail, command: 'edit-member' } } : event)
+          }
           if (api.data) api.data.loading = api.data.loading !== false
           try {
             const result = typeof methods.readInitialState === 'function' ? methods.readInitialState() : null

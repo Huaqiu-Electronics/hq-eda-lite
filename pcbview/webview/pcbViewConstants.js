@@ -109,8 +109,8 @@ export const MENU_BAR = [
     items: [
       { label: '新建', disabled: true },
       { label: '打开', disabled: true },
-      { label: '保存', disabled: true },
-      { label: '另存为', disabled: true },
+      { label: '保存', action: 'pcb-save' },
+      { label: '另存为', action: 'pcb-save-as' },
       {
         id: 'import',
         label: '导入',

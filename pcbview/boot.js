@@ -16,6 +16,7 @@ import { extrudeBoard3DFrom2D } from './webview/board3dFrom2d.js'
 import { createBoard3DView } from './webview/board3dView.js'
 import { stepBytesFromCfg, stepDefIdsFromCfg, ensureOcctScript } from './webview/board3dStep.js'
 import { VIEW_TREE, MENU_BAR, defaultLayerVisible } from './webview/pcbViewConstants.js'
+import { createBoardSaver } from './webview/boardSave.js'
 import {
   buildPropertyRows,
   propertySelectionCountText,
@@ -367,6 +368,7 @@ async function main() {
   if (titleEl) titleEl.textContent = title
   const roEl = $('#pcb-readonly')
   const isEn = cfg.lang === 'en'
+  const saver = createBoardSaver(cfg, setStatus, titleEl)
   if (roEl && readonly) {
     roEl.style.display = ''
     roEl.textContent = isEn ? 'Read-only' : '只读'
@@ -381,6 +383,7 @@ async function main() {
   let rulerActive = false
 
   function enterFrozenReadonly() {
+    saver.freeze()
     if (roEl) {
       roEl.style.display = ''
       roEl.textContent = isEn ? 'Read-only · closed' : '只读 · 已关闭'
@@ -1905,6 +1908,7 @@ async function main() {
         btn.className = 'menu-item'
         btn.textContent = item.label
         btn.disabled = !!item.disabled
+        if (item.action === 'pcb-save' || item.action === 'pcb-save-as') saver.bind(btn)
         btn.addEventListener('click', () => {
           closeAll()
           if (item.action) runMenuAction(item.action)
@@ -1969,6 +1973,7 @@ async function main() {
   }
 
   function runMenuAction(action) {
+    if (action === 'pcb-save' || action === 'pcb-save-as') return void saver.save(action === 'pcb-save-as')
     if (action === 'reload') return void requestReload()
     if (action === 'exit') {
       try {
@@ -2319,7 +2324,7 @@ async function main() {
     if (cfg.offlineEmbedded || cfg.sceneGzBase64 || cfg.sceneText) return
     try {
       setStatus('Reloading scene…')
-      const next = await loadNdjson(sceneUrl, setStatus)
+      const next = await loadNdjson(cfg.sceneUrl || sceneUrl, setStatus)
       await applyLoadedScene(next)
     } catch (e) {
       setStatus('Reload error: ' + (e?.message || e))
