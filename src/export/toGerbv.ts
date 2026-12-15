@@ -3170,9 +3170,12 @@ function projectToGerbvLayers(
         pourIslandsByLayer.has(padLid)
       ) {
         const padR = mm(Math.max(Number(p.w), Number(p.h)) / 2);
+        // 连通抑制须按「同网」空间连通：落在同网 pour 岛铜（VOID 感知）或有同网走线。
+        // 不传 netId 会把落在**异网/平面网** pour 铜上的焊盘误判连通 → 内层过闪
+        //（14 LYR6 +1800、12 PWR1 +1100）。金标仅闪真连通盘，异网走 ACTUAL VOID。
         const connected =
           layerHasTraceAt(layerKey, pinXmm, pinYmm, padR * 0.5, pinNet) ||
-          viaOnIslandCopper(padLid, pinXmm, pinYmm);
+          viaOnIslandCopper(padLid, pinXmm, pinYmm, pinNet);
         if (!connected) continue;
       }
       // 阻焊外扩已写在 pad_geometry（规则或手动，含手动 0）。
