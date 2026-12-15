@@ -3383,10 +3383,11 @@ function projectToGerbvLayers(
           continue;
         }
         // Suppress：有 pour 岛才连通抑制；无 pour 闪满 padstack（与 pads 一致）。
+        // 同网空间连通（VOID 感知）：异网/平面网铜上的 via 不算连通（见焊盘分支注释）。
         if (viaSuppressLayerIds.has(lid) && pourIslandsByLayer.has(lid)) {
           const connected =
             layerHasTraceAt(layer, x, y, layerOuter * 0.5, viaNet) ||
-            viaOnIslandCopper(lid, x, y);
+            viaOnIslandCopper(lid, x, y, viaNet);
           if (!connected) continue;
         }
         if (
@@ -3468,7 +3469,7 @@ function projectToGerbvLayers(
         if (viaSuppressLayerIds.has(lid) && pourIslandsByLayer.has(lid)) {
           const connected =
             layerHasTraceAt(layer, x, y, layerOuter * 0.5, viaNet) ||
-            viaOnIslandCopper(lid, x, y);
+            viaOnIslandCopper(lid, x, y, viaNet);
           if (!connected) continue;
         }
         if (
