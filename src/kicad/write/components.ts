@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import type { KicadBoard, KicadFp, KicadPad } from "../types";
+import type { KicadBoard, KicadFp, KicadPad, KicadSeg } from "../types";
 import { LayerType, mapKicadLayer, mmToStore, mmToStoreGerber6 } from "../layers";
 import { mergeCustomPadOutline } from "../customPadUnion";
 import {
@@ -34,7 +34,11 @@ function shapeClassOf(gtype: number): string {
   }
 }
 
-function padstackKey(pad: KicadPad, omitPaste = false): string {
+function padstackKey(
+  pad: KicadPad,
+  omitPaste = false,
+  copperLayerIds?: number[],
+): string {
   const payload = JSON.stringify({
     attr: pad.attr,
     shape: pad.shape,
@@ -49,6 +53,12 @@ function padstackKey(pad: KicadPad, omitPaste = false): string {
     round: pad.roundRatio,
     angle: pad.angleDeg,
     layers: [...pad.layers].sort(),
+    removeUnused: pad.removeUnusedLayers || undefined,
+    keepEnds: pad.removeUnusedLayers ? pad.keepEndLayers : undefined,
+    zlc: pad.removeUnusedLayers
+      ? [...pad.zoneLayerConnections].sort()
+      : undefined,
+    copperLids: copperLayerIds,
     mask: pad.hasSolderMaskMargin ? pad.solderMaskMarginMm : null,
     pasteMargin: pad.hasSolderPasteMargin ? pad.solderPasteMarginMm : null,
     pasteRatio: pad.hasSolderPasteRatio ? pad.solderPasteRatio : null,
@@ -60,17 +70,108 @@ function padstackKey(pad: KicadPad, omitPaste = false): string {
   return "kicad_" + crypto.createHash("sha256").update(payload).digest("hex").slice(0, 16);
 }
 
-function wantsCopper(layers: string[], which: "top" | "bottom" | "inner"): boolean {
+/**
+ * KiCad pad FlashLayer（remove_unused_layers）：端层 + zone_layer_connections +
+ * 走线端点落入焊盘铜半径的层。与 viaPadLayers 同口径，不含 via-via 全跨度。
+ */
+function padCopperLayerIds(
+  pad: KicadPad,
+  copper: number,
+  copperNames: readonly string[],
+  segments: KicadSeg[],
+  worldXMm: number,
+  worldYMm: number,
+): number[] {
+  const top = 0;
+  const bot = copper - 1;
+  const enabled = new Set<number>();
+  const joined = pad.layers.join(",").toLowerCase();
+  const starCu = joined.includes("*.cu") || joined.includes("*.*");
+  if (starCu || pad.layers.length === 0) {
+    for (let i = top; i <= bot; i++) enabled.add(i);
+  } else {
+    if (wantsCopper(pad.layers, "top", copperNames)) enabled.add(top);
+    if (wantsCopper(pad.layers, "bottom", copperNames)) enabled.add(bot);
+    for (const raw of pad.layers) {
+      const lid = mapKicadLayer(raw.trim(), copper, copperNames);
+      if (lid != null && lid >= top && lid <= bot) enabled.add(lid);
+    }
+  }
+  if (!pad.removeUnusedLayers) {
+    return [...enabled].sort((a, b) => a - b);
+  }
+  const keep = new Set<number>();
+  if (pad.keepEndLayers) {
+    if (enabled.has(top)) keep.add(top);
+    if (bot !== top && enabled.has(bot)) keep.add(bot);
+  }
+  for (const name of pad.zoneLayerConnections) {
+    const lid = mapKicadLayer(name, copper, copperNames);
+    if (lid != null && enabled.has(lid)) keep.add(lid);
+  }
+  const padR = Math.max(pad.sizeXMm, pad.sizeYMm || pad.sizeXMm, 0.02) * 0.5;
+  const padR2 = padR * padR;
+  const padNetName = (pad.netName || "").trim();
+  for (const seg of segments) {
+    // 旧板常 `(net "GND")` 无数字 id：按名称匹配；有 id 时优先 id。
+    if (pad.netId > 0 && seg.netId > 0) {
+      if (seg.netId !== pad.netId) continue;
+    } else {
+      const segNetName = (seg.netName || "").trim();
+      if (!padNetName || !segNetName || padNetName !== segNetName) continue;
+    }
+    const d1 =
+      (seg.x1Mm - worldXMm) * (seg.x1Mm - worldXMm) +
+      (seg.y1Mm - worldYMm) * (seg.y1Mm - worldYMm);
+    const d2 =
+      (seg.x2Mm - worldXMm) * (seg.x2Mm - worldXMm) +
+      (seg.y2Mm - worldYMm) * (seg.y2Mm - worldYMm);
+    if (d1 > padR2 && d2 > padR2) continue;
+    const lid = mapKicadLayer(seg.layer, copper, copperNames);
+    if (lid != null && enabled.has(lid)) keep.add(lid);
+  }
+  if (!keep.size) {
+    if (enabled.has(top)) keep.add(top);
+    if (bot !== top && enabled.has(bot)) keep.add(bot);
+  }
+  return [...keep].sort((a, b) => a - b);
+}
+
+function wantsCopper(
+  layers: string[],
+  which: "top" | "bottom" | "inner",
+  copperNames: readonly string[] = [],
+): boolean {
   // 空 layers 仅兼容旧源；现代 KiCad 总有列表。不能因 thru/NPTH 推断铜层，
   // 否则仅 `*.Mask` 的机械孔会在全铜层打 Ø 盘（021/059 F.Cu 等）。
   if (layers.length === 0) return true;
   const joined = layers.join(",").toLowerCase();
   if (joined.includes("*.cu") || joined.includes("*.*")) return true;
   if (which !== "inner" && layers.some((l) => /^f&b\.cu$/i.test(l))) return true;
-  if (which === "top") return layers.some((l) => /^f\.cu$/i.test(l));
-  if (which === "bottom") return layers.some((l) => /^b\.cu$/i.test(l));
-  // 显式 InN.Cu，或 *.Cu 已在上方命中
-  if (which === "inner") return layers.some((l) => /^in\d+\.cu$/i.test(l));
+  if (which === "top") {
+    if (layers.some((l) => /^f\.cu$/i.test(l))) return true;
+    // 叠构物理序首层（Front_1.Cu / TOP.Cu…），禁止按名字猜。
+    const topName = copperNames.length >= 2 ? copperNames[0].trim().toLowerCase() : "";
+    return !!topName && layers.some((l) => l.trim().toLowerCase() === topName);
+  }
+  if (which === "bottom") {
+    if (layers.some((l) => /^b\.cu$/i.test(l))) return true;
+    const botName =
+      copperNames.length >= 2
+        ? copperNames[copperNames.length - 1].trim().toLowerCase()
+        : "";
+    return !!botName && layers.some((l) => l.trim().toLowerCase() === botName);
+  }
+  // 显式 InN.Cu，或叠构内层名；*.Cu 已在上方命中
+  if (which === "inner") {
+    if (layers.some((l) => /^in\d+\.cu$/i.test(l))) return true;
+    if (copperNames.length > 2) {
+      const mid = new Set(
+        copperNames.slice(1, -1).map((n) => n.trim().toLowerCase()),
+      );
+      return layers.some((l) => mid.has(l.trim().toLowerCase()));
+    }
+  }
   return false;
 }
 
@@ -102,8 +203,9 @@ function ensurePadstack(
   cache: Map<string, string>,
   pad: KicadPad,
   omitPaste = false,
+  copperLayerIds?: number[],
 ): string {
-  const key = padstackKey(pad, omitPaste);
+  const key = padstackKey(pad, omitPaste, copperLayerIds);
   if (cache.has(key)) return cache.get(key)!;
   const thru = /thru/i.test(pad.attr);
   const topCu = 0;
@@ -202,27 +304,28 @@ function ensurePadstack(
   const copperMeta = copperOutline?.length
     ? { merged: true as const }
     : undefined;
-  // 严格按 layers：thru/NPTH 不隐含铜。仅 `*.Mask` 机械孔只开阻焊不开铜。
-  if (wantsCopper(pad.layers, "top")) {
-    addGeom("Begin", topCu, w, h, gt, corner, copperOutline, copperMeta);
-  }
-  // *.Cu / 显式内层：SMD 也可铺满内层铜（fiducial 等）
-  if (wantsCopper(pad.layers, "inner") && ctx.copper > 2) {
-    for (let i = 1; i < ctx.copper - 1; i++) {
-      addGeom(`Inner_${i}`, i, w, h, gt, corner, copperOutline, copperMeta);
-    }
-  }
-  if (wantsCopper(pad.layers, "bottom")) {
-    addGeom("End", botCu, w, h, gt, corner, copperOutline, copperMeta);
+  // remove_unused：只落计算出的铜层；否则按 layers / *.Cu 全开。
+  const lids =
+    copperLayerIds ??
+    padCopperLayerIds(
+      pad,
+      ctx.copper,
+      ctx.copperNames,
+      ctx.src.segments,
+      pad.xMm,
+      pad.yMm,
+    );
+  for (const lid of lids) {
+    let scope = `Inner_${lid}`;
+    if (lid === topCu) scope = "Begin";
+    else if (lid === botCu && botCu !== topCu) scope = "End";
+    addGeom(scope, lid, w, h, gt, corner, copperOutline, copperMeta);
   }
 
   // KiCad plot：mask = 铜尺寸+2×margin；rect+margin→roundrect(r=margin)；
   // roundrect：mask_r = copper_r + margin（与 V5 KicadPadWrite 一致）。
   // 仅 Mask 层焊盘（无铜）不套 pad_to_mask_clearance，按原尺寸开窗。
-  const padHasCopper =
-    wantsCopper(pad.layers, "top") ||
-    wantsCopper(pad.layers, "bottom") ||
-    wantsCopper(pad.layers, "inner");
+  const padHasCopper = lids.length > 0;
   const margin =
     padHasCopper && pad.hasSolderMaskMargin ? pad.solderMaskMarginMm : 0;
   const maskGeom = () => {
@@ -441,8 +544,17 @@ export function writeComponents(ctx: WriteCtx, src: KicadBoard) {
     const symNode = ctx.board.addNode(symId);
 
     for (const pad of fp.pads) {
+      const abs = mapLocal(fp.xMm, fp.yMm, fp.angleDeg, pad.xMm, pad.yMm);
+      const copperLids = padCopperLayerIds(
+        pad,
+        ctx.copper,
+        ctx.copperNames,
+        src.segments,
+        abs.x,
+        abs.y,
+      );
       // 随包 Gerber 多数仍含 DNP 锡膏（KiCad plot 选项因板而异）；为压参考差，DNP 仍写 Paste。
-      const stackId = ensurePadstack(ctx, padCache, pad, false);
+      const stackId = ensurePadstack(ctx, padCache, pad, false, copperLids);
       const pinDefId = ctx.board.nextId("symbol_pin_def", TBL.SymbolPinDef);
       const thru = /thru/i.test(pad.attr);
       // 仅 np_thru_hole 为机械/非镀。空编号 thru_hole（084 RJ1 Ø3.25）仍是 PTH，KiCad 会 flash 铜。
@@ -459,7 +571,7 @@ export function writeComponents(ctx: WriteCtx, src: KicadBoard) {
         padstack_object_type: thru ? "2" : "1",
         raw_pin_obj: JSON.stringify({
           number: pad.number,
-          padstackName: padstackKey(pad, false),
+          padstackName: padstackKey(pad, false, copperLids),
           offsetXMm: pad.drillOffsetXMm,
           offsetYMm: pad.drillOffsetYMm,
           rotationDeg: pad.angleDeg,
@@ -472,7 +584,6 @@ export function writeComponents(ctx: WriteCtx, src: KicadBoard) {
       });
       ctx.board.addNode(pinDefId, symNode);
 
-      const abs = mapLocal(fp.xMm, fp.yMm, fp.angleDeg, pad.xMm, pad.yMm);
       let netId = 0;
       if (pad.netName) {
         netId = ctx.nets.idByName.get(pad.netName.trim()) || 0;
@@ -480,8 +591,8 @@ export function writeComponents(ctx: WriteCtx, src: KicadBoard) {
         netId = resolveNet(ctx.nets, pad.netId).id;
       }
       const pinId = ctx.board.nextId("component_pin", TBL.ComponentPin);
-      const padTop = wantsCopper(pad.layers, "top");
-      const padBottom = wantsCopper(pad.layers, "bottom");
+      const padTop = copperLids.includes(0);
+      const padBottom = copperLids.includes(bot);
       const from = thru || padTop ? 0 : padBottom ? bot : fp.onBottom ? bot : 0;
       const to = thru || (padTop && padBottom) ? bot : from;
       ctx.board.table("component_pin").add({

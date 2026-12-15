@@ -341,7 +341,9 @@ export const GERBER_EXPORT_PROFILES: Record<GerberExportVendor, GerberExportProf
     sample: { ...ALLEGRO_SAMPLE },
     font: { ...ALLEGRO_FONT },
     planePadNetFilter: true,
-    skipViaInPourHole: true,
+    // 金标正片 SIG/内层对紧凑 ACTUAL VOID 内过孔仍 Dark D03（07 SIG2：2738 vs 曾 skip→2304）。
+    // VOID 只开窗；pad/via dark 须回填。与 Altium 一致；禁连通模式启发。
+    skipViaInPourHole: false,
     // 默认关：按层走 layer_stack.via_suppressed；需要整板开关时用 overrides。
     suppressUnconnectedInternalPads: false,
     mergeMaskMinWidth: false,

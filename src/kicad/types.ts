@@ -19,6 +19,8 @@ export type KicadSeg = {
   widthMm: number;
   layer: string;
   netId: number;
+  /** KiCad `(net "NAME")` 或 `(net N "NAME")` 的名称；旧板常无数字 id。 */
+  netName: string;
   isArc: boolean;
   cxMm: number;
   cyMm: number;
@@ -35,6 +37,8 @@ export type KicadVia = {
   layerFrom: string;
   layerTo: string;
   netId: number;
+  /** 与 segment 相同：旧板 `(net "GND")` 无数字 id 时靠名称匹配。 */
+  netName: string;
   isMicro: boolean;
   /** KiCad `(free yes)`：可改网的自由过孔。 */
   isFree: boolean;
@@ -144,6 +148,15 @@ export type KicadPad = {
   layers: string[];
   netId: number;
   netName: string;
+  /**
+   * KiCad `(remove_unused_layers yes)`：仅在端层 / zone_layer_connections /
+   * 走线端点层保留铜环（与过孔同口径）。
+   */
+  removeUnusedLayers: boolean;
+  /** 与 remove_unused 配套；缺省 true，仅显式 no 时去掉端层铜环。 */
+  keepEndLayers: boolean;
+  /** `(zone_layer_connections "In1.Cu" …)`：铺铜连接层仍落铜环。 */
+  zoneLayerConnections: string[];
   zoneConnect: number;
   thermalGapMm: number;
   thermalWidthMm: number;

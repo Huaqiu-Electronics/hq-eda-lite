@@ -31,10 +31,20 @@ export function viaPadLayers(
   if (!via.removeUnusedLayers) {
     return fullViaSpan(fromId, toId);
   }
+  const sameNet = (
+    a: { netId: number; netName?: string },
+    b: { netId: number; netName?: string },
+  ): boolean => {
+    if (a.netId > 0 && b.netId > 0) return a.netId === b.netId;
+    const an = (a.netName || "").trim();
+    const bn = (b.netName || "").trim();
+    if (an || bn) return an === bn;
+    return a.netId === b.netId;
+  };
   if (allVias.length) {
     const r = via.sizeMm * 0.5;
     for (const other of allVias) {
-      if (other === via || other.netId !== via.netId) continue;
+      if (other === via || !sameNet(other, via)) continue;
       const dx = other.xMm - via.xMm;
       const dy = other.yMm - via.yMm;
       const lim = r + other.sizeMm * 0.5;
@@ -56,7 +66,7 @@ export function viaPadLayers(
   const padR = Math.max(via.sizeMm * 0.5, 0.01);
   const padR2 = padR * padR;
   for (const seg of segments) {
-    if (seg.netId !== via.netId) continue;
+    if (!sameNet(seg, via)) continue;
     const d1 =
       (seg.x1Mm - via.xMm) * (seg.x1Mm - via.xMm) +
       (seg.y1Mm - via.yMm) * (seg.y1Mm - via.yMm);

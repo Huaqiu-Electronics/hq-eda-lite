@@ -480,6 +480,21 @@ function parsePad(node: KicadNode): KicadPad | null {
   const smm = child(node, "solder_mask_margin");
   const spm = child(node, "solder_paste_margin");
   const spr = child(node, "solder_paste_margin_ratio") || child(node, "solder_paste_ratio");
+  const ru = prop1(node, "remove_unused_layers").toLowerCase();
+  const removeUnusedLayers = ru === "yes" || ru === "true";
+  let keepEndLayers = true;
+  const zoneLayerConnections: string[] = [];
+  if (removeUnusedLayers) {
+    const ke = prop1(node, "keep_end_layers").toLowerCase();
+    keepEndLayers = !(ke === "no" || ke === "false");
+    const zlc = child(node, "zone_layer_connections");
+    if (zlc) {
+      for (let i = 1; i < zlc.kids.length; i++) {
+        const n = atomAt(zlc, i).trim();
+        if (n) zoneLayerConnections.push(n);
+      }
+    }
+  }
 
   return {
     number,
@@ -500,6 +515,9 @@ function parsePad(node: KicadNode): KicadPad | null {
     layers,
     netId: readNetId(node),
     netName: readNetName(node),
+    removeUnusedLayers,
+    keepEndLayers,
+    zoneLayerConnections,
     zoneConnect: Number.isFinite(zoneConnect) ? zoneConnect : -1,
     thermalGapMm: thermalGap ? numReal(atomAt(thermalGap, 1)) : -1,
     thermalWidthMm: thermalWidth ? numReal(atomAt(thermalWidth, 1)) : -1,
@@ -1042,6 +1060,10 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
     const s = readXy(seg, "start");
     const e = readXy(seg, "end");
     if (!s || !e) continue;
+    const segNet = (() => {
+      const n = child(seg, "net");
+      return n ? readNet(n) : { netId: 0, netName: "" };
+    })();
     board.segments.push({
       x1Mm: s.x,
       y1Mm: s.y,
@@ -1049,7 +1071,8 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
       y2Mm: e.y,
       widthMm: readStrokeWidth(seg, 0.25) || numProp(seg, "width", 0.25),
       layer: prop1(seg, "layer"),
-      netId: numProp(seg, "net"),
+      netId: segNet.netId,
+      netName: segNet.netName,
       isArc: false,
       cxMm: 0,
       cyMm: 0,
@@ -1062,6 +1085,10 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
     // track arc
     const a = parseArcNode(arcNode);
     if (!a) continue;
+    const arcNet = (() => {
+      const n = child(arcNode, "net");
+      return n ? readNet(n) : { netId: 0, netName: "" };
+    })();
     const item: KicadSeg = {
       x1Mm: a.x1Mm,
       y1Mm: a.y1Mm,
@@ -1069,7 +1096,8 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
       y2Mm: a.y2Mm,
       widthMm: readStrokeWidth(arcNode, 0.25) || numProp(arcNode, "width", 0.25),
       layer: prop1(arcNode, "layer"),
-      netId: numProp(arcNode, "net"),
+      netId: arcNet.netId,
+      netName: arcNet.netName,
       isArc: true,
       cxMm: a.cxMm,
       cyMm: a.cyMm,
@@ -1083,6 +1111,10 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
     const at = readAt(via);
     if (!at) continue;
     const layersN = child(via, "layers");
+    const viaNet = (() => {
+      const n = child(via, "net");
+      return n ? readNet(n) : { netId: 0, netName: "" };
+    })();
     const item: KicadVia = {
       xMm: at.x,
       yMm: at.y,
@@ -1090,7 +1122,8 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
       drillMm: numProp(via, "drill", 0.3),
       layerFrom: layersN ? atomAt(layersN, 1) : "F.Cu",
       layerTo: layersN ? atomAt(layersN, 2) : "B.Cu",
-      netId: numProp(via, "net"),
+      netId: viaNet.netId,
+      netName: viaNet.netName,
       isMicro: false,
       isFree: false,
       removeUnusedLayers: false,

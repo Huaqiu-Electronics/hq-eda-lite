@@ -747,21 +747,22 @@ export function fillAltiumPlanePullback(
  */
 export function fillAltiumPlaneNets(
   boardProps: PropMap,
-  stack: { copper: { altiumIndex: number; netName?: string }[] },
+  stack: { copper: { altiumIndex: number; isPlane?: boolean; netName?: string }[] },
 ): void {
-  for (let n = 1; n <= 16; n++) {
+  // PLANE{k}NETNAME 的 k 按「实际启用的内电层顺序」（1-based，slot 升序）编号，
+  // 而非 LAYER 槽号 38+n：孤立/未入栈的 Internal Plane 槽被跳过，编号向前压实。
+  // 例：AD057 仅 LAYER40(IP 槽2) 入栈 → 第 1 个启用面 → PLANE1NETNAME=GND。
+  const planes = stack.copper
+    .filter((c) => c.isPlane && c.altiumIndex >= 39 && c.altiumIndex <= 54)
+    .sort((a, b) => a.altiumIndex - b.altiumIndex);
+  let k = 0;
+  for (const cu of planes) {
+    k++;
     const raw = (
-      boardProps.get(`PLANE${n}NETNAME`) ??
-      boardProps.get(`plane${n}netname`) ??
+      boardProps.get(`PLANE${k}NETNAME`) ??
+      boardProps.get(`plane${k}netname`) ??
       ""
     ).trim();
-    if (!raw) continue;
-    const altiumIndex = 38 + n;
-    for (const cu of stack.copper) {
-      if (cu.altiumIndex === altiumIndex) {
-        cu.netName = raw;
-        break;
-      }
-    }
+    if (raw) cu.netName = raw;
   }
 }

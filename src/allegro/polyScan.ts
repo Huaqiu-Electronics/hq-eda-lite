@@ -431,6 +431,45 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
 
   const holes = attachVoids(data, arcs, units, etch, layout16);
   const bareDropped = dropBarePlanes(etch, placeSpanX, placeSpanY);
+  // SHAPE sourceKey is unique in-file. Byte-scan collisions can reuse a real key
+  // with a different first-seg and emit a fragment ring; keep one per key
+  // (most voids, then largest AABB) — identity dedupe, same as V5 ScanShapeEmit.
+  {
+    const best = new Map<number, number>();
+    for (let i = 0; i < etch.length; i++) {
+      const key = etch[i]!.poly.sourceKey ?? 0;
+      if (!key) continue;
+      const prev = best.get(key);
+      if (prev === undefined) {
+        best.set(key, i);
+        continue;
+      }
+      const cand = etch[i]!;
+      const cur = etch[prev]!;
+      const holeGain = cand.poly.holes.length - cur.poly.holes.length;
+      if (holeGain > 0) {
+        best.set(key, i);
+        continue;
+      }
+      if (holeGain < 0) continue;
+      const a = Math.max(0, cand.maxX - cand.minX) * Math.max(0, cand.maxY - cand.minY);
+      const b = Math.max(0, cur.maxX - cur.minX) * Math.max(0, cur.maxY - cur.minY);
+      if (a > b) best.set(key, i);
+    }
+    if (best.size > 0) {
+      const keep = new Set<number>();
+      for (const idx of best.values()) keep.add(idx);
+      for (let i = 0; i < etch.length; i++) {
+        if (!(etch[i]!.poly.sourceKey ?? 0)) keep.add(i);
+      }
+      const uniq: PourCand[] = [];
+      for (let i = 0; i < etch.length; i++) {
+        if (keep.has(i)) uniq.push(etch[i]!);
+      }
+      etch.length = 0;
+      etch.push(...uniq);
+    }
+  }
   // Prefer true BOARD/OUTLINE. boardPick is a large board-class shell heuristic and
   // can be a truncated island (board 46: pick yMax≪core → BOTTOM edge pours fail
   // insideOutline). Always union with placement core so edge Dynamic Shapes stay.

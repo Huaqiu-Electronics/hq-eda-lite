@@ -116,6 +116,33 @@ export function pushAltiumToBoard(
         if (style) meta.add({ key: "altium_plane_connect_style", value: style });
         if (padSt) meta.add({ key: "altium_plane_connect_pad_style", value: padSt });
         if (viaSt) meta.add({ key: "altium_plane_connect_via_style", value: viaSt });
+        // Relief 热焊盘几何：RELIEFAIRGAP / RELIEFCONDUCTORWIDTH / RELIEFENTRIES。
+        // PAD./VIA. 分流（AD013/074 All 规则各存 pad/via 参数）；缺省回退通用值。
+        // 导出侧 toGerbv 据此对同网焊盘/过孔发 4-spoke 清铜。
+        const padAir = best.padReliefAirgapMm ?? best.gapMm;
+        const padCond = best.padReliefConductorMm ?? best.widthMm;
+        const padEnt = best.padReliefEntries ?? best.minWidthMm;
+        const viaAir = best.viaReliefAirgapMm ?? best.gapMm;
+        const viaCond = best.viaReliefConductorMm ?? best.widthMm;
+        const viaEnt = best.viaReliefEntries ?? best.minWidthMm;
+        if (padAir > 1e-9) {
+          meta.add({ key: "altium_plane_relief_pad_airgap_mm", value: String(padAir) });
+        }
+        if (padCond > 1e-9) {
+          meta.add({ key: "altium_plane_relief_pad_conductor_mm", value: String(padCond) });
+        }
+        if (padEnt > 0) {
+          meta.add({ key: "altium_plane_relief_pad_entries", value: String(Math.round(padEnt)) });
+        }
+        if (viaAir > 1e-9) {
+          meta.add({ key: "altium_plane_relief_via_airgap_mm", value: String(viaAir) });
+        }
+        if (viaCond > 1e-9) {
+          meta.add({ key: "altium_plane_relief_via_conductor_mm", value: String(viaCond) });
+        }
+        if (viaEnt > 0) {
+          meta.add({ key: "altium_plane_relief_via_entries", value: String(Math.round(viaEnt)) });
+        }
       }
       // 正式 SCOPE1EXPRESSION=IsVia 的 PlaneConnect 覆盖 via 风格（AD058）。
       let viaBest: (typeof src.rules)[number] | undefined;

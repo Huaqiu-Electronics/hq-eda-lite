@@ -10,6 +10,7 @@ import {
   parseExtendedRegionMaskModes,
 } from "./areaScan.js";
 import { loadAltiumAsciiBoard } from "./asciiScan.js";
+import { boardOutlineFromProps } from "./asciiPrim.js";
 import { AltiumCfb, isOleCompoundFile } from "./cfb.js";
 import { parseAltiumClasses, parseAltiumPairs } from "./classScan.js";
 import { parseAltiumDims } from "./dimScan.js";
@@ -406,6 +407,48 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   parseAltiumClasses(cfb.stream("Classes6/Data"), board.netClasses, board.notes);
   parseAltiumPairs(cfb.stream("DifferentialPairs6/Data"), board.diffPairs, board.notes);
   parseAltiumRules(cfb.stream("Rules6/Data"), board.rules, board.notes);
+
+  // Board6 VX/VY：无 ISBOARDCUTOUT Region 时合成外框（AD023/020/055… Profile）。
+  // 与 ASCII `boardOutlineFromProps` 同口径；已有足够大的 boardCutout 则不重复。
+  {
+    const outline = boardOutlineFromProps(boardProps);
+    if (outline && outline.pts.length >= 3) {
+      const outlineArea = (() => {
+        let minX = outline.pts[0]!.xMm;
+        let maxX = minX;
+        let minY = outline.pts[0]!.yMm;
+        let maxY = minY;
+        for (const p of outline.pts) {
+          minX = Math.min(minX, p.xMm);
+          maxX = Math.max(maxX, p.xMm);
+          minY = Math.min(minY, p.yMm);
+          maxY = Math.max(maxY, p.yMm);
+        }
+        return Math.max(0, (maxX - minX) * (maxY - minY));
+      })();
+      let maxCutArea = 0;
+      for (const r of board.regions) {
+        if (!r.boardCutout || r.pts.length < 3) continue;
+        let minX = r.pts[0]!.xMm;
+        let maxX = minX;
+        let minY = r.pts[0]!.yMm;
+        let maxY = minY;
+        for (const p of r.pts) {
+          minX = Math.min(minX, p.xMm);
+          maxX = Math.max(maxX, p.xMm);
+          minY = Math.min(minY, p.yMm);
+          maxY = Math.max(maxY, p.yMm);
+        }
+        maxCutArea = Math.max(maxCutArea, (maxX - minX) * (maxY - minY));
+      }
+      if (maxCutArea < outlineArea * 0.5) {
+        board.regions.push(outline);
+        board.notes.push(
+          `板框：自 Board6 VX 合成外框 boardCutout（${outline.pts.length} 点）。`,
+        );
+      }
+    }
+  }
 
   let haveCut = false;
   let minX = 0;

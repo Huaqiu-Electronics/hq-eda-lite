@@ -414,6 +414,13 @@ export interface AltiumRule {
   stylePad?: string;
   /** PlaneConnect `VIA.PLANECONNECTSTYLE`；空则回退 style。 */
   styleVia?: string;
+  /** PlaneConnect Relief 热焊盘几何（PAD./VIA. 分流；缺省回退 gap/width/minWidth）。 */
+  padReliefAirgapMm?: number;
+  padReliefConductorMm?: number;
+  padReliefEntries?: number;
+  viaReliefAirgapMm?: number;
+  viaReliefConductorMm?: number;
+  viaReliefEntries?: number;
 }
 
 /**

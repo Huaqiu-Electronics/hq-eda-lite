@@ -38,6 +38,11 @@ export function compactLayerToken(raw: string): string {
 
 /** Copper index embedded in film/layer names (leading or trailing digits). */
 export function layerIndexToken(raw: string): string | null {
+  const norm = normalizeLayerToken(raw);
+  // Cadence 层胶片扩展名 <设计号>.l<N> → 规范化后成「…_L<N>」结尾（如 517541.l9→517541_L9）。
+  // 设计号前缀会让 leading 数字误取 517541，须优先按 .l<N> 尾缀取真实铜层号。
+  const ext = /_L(\d+)$/.exec(norm);
+  if (ext) return String(Number(ext[1]));
   const c = compactLayerToken(raw);
   const lead = /^(\d+)/.exec(c);
   if (lead) return String(Number(lead[1]));

@@ -1191,6 +1191,16 @@ function projectToGerbvLayers(
   const altiumPlaneNetByLid = new Map<number, string>();
   let altiumPlaneConnectPadDirect = false;
   let altiumPlaneConnectViaDirect = false;
+  /** PlaneConnect 风格（pad/via 分流）：direct|relief|noconnect；缺省 relief。 */
+  let altiumPlaneConnectPadStyle = "relief";
+  let altiumPlaneConnectViaStyle = "relief";
+  /** Relief 热焊盘几何（正式 RELIEFAIRGAP / RELIEFCONDUCTORWIDTH / RELIEFENTRIES；pad/via 分流）。 */
+  let altiumPlaneReliefPadAirgapMm = 0;
+  let altiumPlaneReliefPadConductorMm = 0;
+  let altiumPlaneReliefPadEntries = 4;
+  let altiumPlaneReliefViaAirgapMm = 0;
+  let altiumPlaneReliefViaConductorMm = 0;
+  let altiumPlaneReliefViaEntries = 4;
   let altiumPlaneClearanceMm = 0;
   /** Via 专用 PlaneClearance（SCOPE=IsVia）；缺省回退板级 all。 */
   let altiumPlaneClearanceViaMm = 0;
@@ -1210,21 +1220,46 @@ function projectToGerbvLayers(
     }
     if (row.key === "altium_plane_connect_style") {
       const s = String(row.value || "").trim().toLowerCase();
-      if (s === "direct") {
-        altiumPlaneConnectPadDirect = true;
-        altiumPlaneConnectViaDirect = true;
-      } else if (s === "relief") {
-        altiumPlaneConnectPadDirect = false;
-        altiumPlaneConnectViaDirect = false;
+      if (s === "direct" || s === "relief" || s.includes("noconnect")) {
+        altiumPlaneConnectPadStyle = s.includes("noconnect") ? "noconnect" : s;
+        altiumPlaneConnectViaStyle = altiumPlaneConnectPadStyle;
+        altiumPlaneConnectPadDirect = s === "direct";
+        altiumPlaneConnectViaDirect = s === "direct";
       }
     }
     if (row.key === "altium_plane_connect_pad_style") {
-      altiumPlaneConnectPadDirect =
-        String(row.value || "").trim().toLowerCase() === "direct";
+      const s = String(row.value || "").trim().toLowerCase();
+      altiumPlaneConnectPadStyle = s.includes("noconnect") ? "noconnect" : s;
+      altiumPlaneConnectPadDirect = s === "direct";
     }
     if (row.key === "altium_plane_connect_via_style") {
-      altiumPlaneConnectViaDirect =
-        String(row.value || "").trim().toLowerCase() === "direct";
+      const s = String(row.value || "").trim().toLowerCase();
+      altiumPlaneConnectViaStyle = s.includes("noconnect") ? "noconnect" : s;
+      altiumPlaneConnectViaDirect = s === "direct";
+    }
+    if (row.key === "altium_plane_relief_pad_airgap_mm") {
+      const v = Number(row.value);
+      if (Number.isFinite(v) && v > 0) altiumPlaneReliefPadAirgapMm = v;
+    }
+    if (row.key === "altium_plane_relief_pad_conductor_mm") {
+      const v = Number(row.value);
+      if (Number.isFinite(v) && v > 0) altiumPlaneReliefPadConductorMm = v;
+    }
+    if (row.key === "altium_plane_relief_pad_entries") {
+      const v = Number(row.value);
+      if (Number.isFinite(v) && v >= 1) altiumPlaneReliefPadEntries = Math.round(v);
+    }
+    if (row.key === "altium_plane_relief_via_airgap_mm") {
+      const v = Number(row.value);
+      if (Number.isFinite(v) && v > 0) altiumPlaneReliefViaAirgapMm = v;
+    }
+    if (row.key === "altium_plane_relief_via_conductor_mm") {
+      const v = Number(row.value);
+      if (Number.isFinite(v) && v > 0) altiumPlaneReliefViaConductorMm = v;
+    }
+    if (row.key === "altium_plane_relief_via_entries") {
+      const v = Number(row.value);
+      if (Number.isFinite(v) && v >= 1) altiumPlaneReliefViaEntries = Math.round(v);
     }
     if (row.key === "altium_plane_nets") {
       // "physIdx=NetName;..."
@@ -1303,6 +1338,74 @@ function projectToGerbvLayers(
     if (!planeNet) return false;
     const objNet = netNameById.get(String(netIdStr || "")) || "";
     return objNet.length > 0 && objNet === planeNet;
+  };
+  /**
+   * 负片平面上某对象的连通模式（按正式 PlaneConnect 风格 + 单网匹配）：
+   *   "skip"    = 同网 Direct：免开窗（实心铜连通）
+   *   "thermal" = 同网 Relief：发 4-spoke 热焊盘清铜
+   *   "antipad" = 异网 / NoConnect / 无单网：整圆（异形）清铜
+   */
+  const planeConnectMode = (
+    lid: number,
+    netIdStr: string,
+    kind: "pad" | "via",
+  ): "skip" | "thermal" | "antipad" => {
+    const style = kind === "pad" ? altiumPlaneConnectPadStyle : altiumPlaneConnectViaStyle;
+    const planeNet = altiumPlaneNetByLid.get(lid);
+    if (!planeNet) return "antipad";
+    const objNet = netNameById.get(String(netIdStr || "")) || "";
+    const sameNet = objNet.length > 0 && objNet === planeNet;
+    if (!sameNet) return "antipad";
+    if (style === "direct") return "skip";
+    if (style === "noconnect") return "antipad";
+    return "thermal"; // relief（缺省）
+  };
+  /**
+   * 负片平面热焊盘清铜：环带 [innerDiam, outerDiam] 扣除 N 条 spoke，
+   * 以 CLEAR FreePoly 分段近似 Gerber thermal（AM primitive 7，rot 45°）。
+   * innerDiam = hole/pad+2×PlaneClearance（= antipad 直径，热焊盘连接 hub）。
+   */
+  const emitPlaneThermal = (
+    img: GerbvImage,
+    cx: number,
+    cy: number,
+    innerDiam: number,
+    airgapMm: number,
+    spokeWidthMm: number,
+    entries: number,
+  ): void => {
+    const freePoly = (img as unknown as { addFlashFreePoly?: Function }).addFlashFreePoly;
+    const ri = 0.5 * innerDiam;
+    const ro = ri + Math.max(airgapMm, 1e-4);
+    const n = entries >= 1 ? entries : 4;
+    if (typeof freePoly !== "function") {
+      // 无 FreePoly：退化为整圆 antipad（环带外径），不优于现状但不崩。
+      img.addFlashCircle(cx, cy, 2 * ro, true);
+      return;
+    }
+    // 每条 spoke 对应角半宽 = asin(halfSpoke / ro)；在 ro 处张开的角度缺口。
+    const halfSpoke = Math.min(0.5 * spokeWidthMm, ro * 0.999);
+    const gapHalfAng = Math.asin(Math.min(1, halfSpoke / ro));
+    const rot = Math.PI / 4; // 45°
+    const seg = 10; // 每段弧细分
+    for (let k = 0; k < n; k++) {
+      const spokeAng = rot + (2 * Math.PI * k) / n;
+      // 本段弧带：从上一 spoke 的尾到本 spoke 的头（角度区间）。
+      const a0 = spokeAng + gapHalfAng;
+      const a1 = spokeAng + (2 * Math.PI) / n - gapHalfAng;
+      if (a1 <= a0) continue;
+      // pts 相对 flash 原点 (cx,cy)。
+      const pts: Array<{ x: number; y: number }> = [];
+      for (let s = 0; s <= seg; s++) {
+        const a = a0 + ((a1 - a0) * s) / seg;
+        pts.push({ x: ro * Math.cos(a), y: ro * Math.sin(a) });
+      }
+      for (let s = seg; s >= 0; s--) {
+        const a = a0 + ((a1 - a0) * s) / seg;
+        pts.push({ x: ri * Math.cos(a), y: ri * Math.sin(a) });
+      }
+      (freePoly as Function).call(img, cx, cy, pts, 0, true);
+    }
   };
   const planeClrForVia =
     altiumPlaneClearanceViaMm > 1e-9
@@ -1499,7 +1602,8 @@ function projectToGerbvLayers(
   }
 
   // Inner-layer via antipads：VOID/LPC 已清孔后再 flash 会复铜。
-  // 是否跳过由 exportProfile.skipViaInPourHole 决定（KiCad/Allegro=true；Altium=false）。
+  // 是否跳过由 exportProfile.skipViaInPourHole 决定（KiCad=true；Allegro/Altium=false）。
+  // Allegro 正片金标对紧凑 VOID 内 via 仍 Dark；skip 会少 D03（07 SIG / 多板内层）。
   const outerCopper = new Set<number>();
   if (copperLids.length >= 1) outerCopper.add(copperLids[0]!);
   if (copperLids.length >= 2) outerCopper.add(copperLids[copperLids.length - 1]!);
@@ -2873,16 +2977,35 @@ function projectToGerbvLayers(
       const layerKey = normalizeCopperLayerId(p.layer);
       const padLid = Number(p.layer);
       // Altium Internal Plane 负片开窗：hole+2×PlaneClearance（圆）或 pad+2×clr（异形）。
-      // Direct+PLANE{n}NETNAME 单网：同网免开窗；Relief 仍全开（不写热焊盘宏）。
+      // PlaneConnect 连通模式：Direct 同网免开窗；Relief 同网发 4-spoke 热焊盘；
+      // 异网 / NoConnect 整圆（异形）清铜。
       if (altiumNegPlaneIds.has(padLid) && fromAltium) {
-        if (skipAltiumPlaneClearance(padLid, pinNet, "pad")) continue;
+        const mode = planeConnectMode(padLid, pinNet, "pad");
+        if (mode === "skip") continue;
         if (!(planeClrForPad > 1e-9)) continue;
         const clr = planeClrForPad;
         const holeMm = hole > 0 ? dbuMm(hole) : 0;
         const pw = mm(Number(p.w));
         const ph = mm(Number(p.h));
         const img = ensure(padLid);
-        if (holeMm > 1e-9 && Math.abs(pw - ph) <= 0.05) {
+        if (
+          mode === "thermal" &&
+          altiumPlaneReliefPadConductorMm > 1e-9 &&
+          altiumPlaneReliefPadAirgapMm > 1e-9 &&
+          Math.abs(pw - ph) <= 0.05
+        ) {
+          // hub 直径 = 盘/孔 + 2×PlaneClearance（与 antipad 直径一致）。
+          const innerDiam = holeMm > 1e-9 ? holeMm + 2 * clr : pw + 2 * clr;
+          emitPlaneThermal(
+            img,
+            pinXmm,
+            pinYmm,
+            innerDiam,
+            altiumPlaneReliefPadAirgapMm,
+            altiumPlaneReliefPadConductorMm,
+            altiumPlaneReliefPadEntries,
+          );
+        } else if (holeMm > 1e-9 && Math.abs(pw - ph) <= 0.05) {
           img.addFlashCircle(pinXmm, pinYmm, holeMm + 2 * clr);
         } else if (pw > 0 && ph > 0) {
           const cw = pw + 2 * clr;
@@ -3202,18 +3325,29 @@ function projectToGerbvLayers(
             : stackPadFallback > 0
               ? mm(stackPadFallback)
               : outer;
-        // Altium Internal Plane：开窗 = hole + 2×Via PlaneClearance；Direct 同网免开窗。
+        // Altium Internal Plane：开窗 = hole + 2×Via PlaneClearance；Direct 同网免开窗；
+        // Relief 同网发 4-spoke 热焊盘；异网/NoConnect 整圆清铜。
         if (altiumNegPlaneIds.has(lid)) {
-          if (
-            !skipAltiumPlaneClearance(lid, viaNet, "via") &&
-            planeClrForVia > 1e-9 &&
-            hole > 0
-          ) {
-            ensure(lid).addFlashCircle(
-              x,
-              y,
-              hole + 2 * planeClrForVia,
-            );
+          const vMode = planeConnectMode(lid, viaNet, "via");
+          if (vMode !== "skip" && planeClrForVia > 1e-9 && hole > 0) {
+            const innerDiam = hole + 2 * planeClrForVia;
+            if (
+              vMode === "thermal" &&
+              altiumPlaneReliefViaConductorMm > 1e-9 &&
+              altiumPlaneReliefViaAirgapMm > 1e-9
+            ) {
+              emitPlaneThermal(
+                ensure(lid),
+                x,
+                y,
+                innerDiam,
+                altiumPlaneReliefViaAirgapMm,
+                altiumPlaneReliefViaConductorMm,
+                altiumPlaneReliefViaEntries,
+              );
+            } else {
+              ensure(lid).addFlashCircle(x, y, innerDiam);
+            }
           }
           continue;
         }
@@ -3279,16 +3413,26 @@ function projectToGerbvLayers(
         const layerOuter =
           layerPadDbu && layerPadDbu > 0 ? mm(layerPadDbu) : outer;
         if (altiumNegPlaneIds.has(lid)) {
-          if (
-            !skipAltiumPlaneClearance(lid, viaNet, "via") &&
-            planeClrForVia > 1e-9 &&
-            hole > 0
-          ) {
-            ensure(lid).addFlashCircle(
-              x,
-              y,
-              hole + 2 * planeClrForVia,
-            );
+          const vMode = planeConnectMode(lid, viaNet, "via");
+          if (vMode !== "skip" && planeClrForVia > 1e-9 && hole > 0) {
+            const innerDiam = hole + 2 * planeClrForVia;
+            if (
+              vMode === "thermal" &&
+              altiumPlaneReliefViaConductorMm > 1e-9 &&
+              altiumPlaneReliefViaAirgapMm > 1e-9
+            ) {
+              emitPlaneThermal(
+                ensure(lid),
+                x,
+                y,
+                innerDiam,
+                altiumPlaneReliefViaAirgapMm,
+                altiumPlaneReliefViaConductorMm,
+                altiumPlaneReliefViaEntries,
+              );
+            } else {
+              ensure(lid).addFlashCircle(x, y, innerDiam);
+            }
           }
           continue;
         }

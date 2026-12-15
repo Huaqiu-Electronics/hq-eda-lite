@@ -270,7 +270,8 @@ function sheetOutlineLines(board: AltiumBoard): AltiumLine[] {
     y1Mm: y1,
     x2Mm: x2,
     y2Mm: y2,
-    widthMm: 0.15,
+    // Altium Profile 金标笔宽 1mil（0.0254）；勿用 0.15（AD023/020 Edge 百级 XOR）。
+    widthMm: 0.0254,
     altiumLayer: 74,
     keepout: false,
   });
@@ -941,12 +942,15 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
   // Region 遇任一手画（AD003 U400 仅画阻焊，金标亦无锡膏）全跳；
   // Fill 只看手画阻焊（AD004 J4 有手画锡膏 Fill，阻焊仍自动）。
   type Box = [number, number, number, number];
-  const manualMask: Box[] = [];
+  // 顶/底手画阻焊分侧：底 L38 Fill AABB 不得挡顶铜 Rule 开窗（AD059 F Mask ~127）。
+  const manualMaskTop: Box[] = [];
+  const manualMaskBot: Box[] = [];
   const manualAny: Box[] = [];
   const addManual = (l: number, b: Box) => {
     if (l < 35 || l > 38) return;
     manualAny.push(b);
-    if (l === 37 || l === 38) manualMask.push(b);
+    if (l === 37) manualMaskTop.push(b);
+    if (l === 38) manualMaskBot.push(b);
   };
   for (const r of src.regions) {
     if (r.pts.length < 3) continue;
@@ -977,15 +981,17 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
       : altiumLayer === 32
         ? { mask: mapAltiumLayerId(38, copper), paste: mapAltiumLayerId(36, copper) }
         : null;
+  const manualMaskFor = (altiumCuLayer: number) =>
+    altiumCuLayer === 32 ? manualMaskBot : manualMaskTop;
 
   for (let i = 0; i < src.fills.length; i++) {
     const fill = src.fills[i]!;
-    // 外层铜 Fill（含自由 Fill）→ 阻焊开窗；已手画 L37/38 同位则跳过（AD056 poly 盖住假开窗；AD071 自由长条需开）。
+    // 外层铜 Fill（含自由 Fill）→ 阻焊开窗；已手画同侧 L37/38 则跳过（AD056 poly 盖住假开窗；AD071 自由长条需开）。
     if (fill.keepout) continue;
     const side = sideLayers(fill.altiumLayer);
     if (!side?.mask) continue;
     if (
-      overlaps(manualMask, [
+      overlaps(manualMaskFor(fill.altiumLayer), [
         Math.min(fill.x1Mm, fill.x2Mm),
         Math.min(fill.y1Mm, fill.y2Mm),
         Math.max(fill.x1Mm, fill.x2Mm),
@@ -1009,21 +1015,18 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
     if (region.polyIndex >= 0) continue;
     const ci = region.compIndex ?? -1;
     const maskMode = region.solderMaskExpMode ?? 0;
-    // 器件铜区 或 自由铜且 SOLDERMASKEXPANSIONMODE=Rule/Manual（AD046 底两大 G36）。
-    // 禁一律自由开窗（Mode=None 的大块铜不开；伤 AD005/046）。
-    if (ci < 0 && maskMode === 0) continue;
+    // 仅 SOLDERMASKEXPANSIONMODE=Rule/Manual 开窗（器件与自由同一口径）。
+    // Mode=None 不开：AD059 器件区曾假 G36 ~108；禁一律自由开窗（伤 AD005/046）。
+    if (maskMode === 0) continue;
     const side = sideLayers(region.altiumLayer);
     if (!side || region.pts.length < 3) continue;
     const rxs = region.pts.map((p) => p.xMm);
     const rys = region.pts.map((p) => p.yMm);
     const bb: Box = [Math.min(...rxs), Math.min(...rys), Math.max(...rxs), Math.max(...rys)];
-    // 自由 Rule/Manual：只看手画阻焊（与 V5 manualMask 一致）。
-    // 勿用 manualAny——顶锡膏碎区 AABB 会误挡底铜 Rule 开窗（AD046 region 959）。
-    if (ci < 0 && maskMode > 0) {
-      if (overlaps(manualMask, bb)) continue;
-    } else if (overlaps(manualAny, bb)) {
-      continue;
-    }
+    // 阻焊开窗：只看同侧手画阻焊（顶↔L37，底↔L38；AD059 勿被对侧 Fill AABB 误挡）。
+    // 锡膏仍用 manualAny（AD003 仅手画阻焊亦跳过锡膏）。
+    const maskBlocked = overlaps(manualMaskFor(region.altiumLayer), bb);
+    if (ci < 0 && maskMode > 0 && maskBlocked) continue;
     const hasSmd =
       ci >= 0 &&
       src.pads.some(
@@ -1033,7 +1036,7 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
     // 自由 Rule/Manual 铜区（AD046）不走此跳过。
     const skipBotMaskThruOnly =
       ci >= 0 && !hasSmd && region.altiumLayer === 32;
-    if (side.mask && !skipBotMaskThruOnly) {
+    if (side.mask && !skipBotMaskThruOnly && !maskBlocked) {
       // 轴对齐矩形：AABB ±exp；含弧 SMD：AABB±exp（AD008 SK6812）；
       // 含弧通孔：原形不外扩（AD005）；非 AA 折线：原形 ∪ 描边 2×exp。
       const hasArc = region.pts.some((p) => p.isArc && p.radiusMm > 1e-6);
@@ -1072,7 +1075,13 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
       }
     }
     // 锡膏：仅 SMD 器件铜区（AD004 L2）；通孔安装孔 Region（AD005 MP）金标无 Paste。
-    if (side.paste && pasteExp >= -1e-9 && hasSmd) {
+    // 任一手画 Mask/Paste AABB 命中则跳过（AD003 U400 仅画阻焊亦无 Paste）。
+    if (
+      side.paste &&
+      pasteExp >= -1e-9 &&
+      hasSmd &&
+      !overlaps(manualAny, bb)
+    ) {
       writeAreaRing(ctx, region.pts, side.paste, `altium_region_paste_${i}`, {
         isFilled: true,
         holes: region.holes,

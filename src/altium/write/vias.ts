@@ -7,15 +7,39 @@ import { boardSolderExpandMm } from "./pads.js";
 
 const viaStackCache = new WeakMap<object, Map<string, string>>();
 
-/** Via 阻焊规则：优先 SCOPE=IsVia（Altium PRIORITY 越小越高）。 */
-function pickViaSolderMaskRule(rules: AltiumRule[]): AltiumRule | undefined {
+/** SCOPE 中 InNet('…') 网名；无则空。 */
+function scopeInNetNames(scope1: string): string[] {
+  const out: string[] = [];
+  const re = /InNet\s*\(\s*'([^']+)'\s*\)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(scope1)) !== null) {
+    if (m[1]) out.push(m[1]);
+  }
+  return out;
+}
+
+/**
+ * Via 阻焊规则：SCOPE 须含 IsVia，且 InNet('X') 时 via 网须命中。
+ * 更窄 SCOPE（带 InNet）优先于裸 IsVia（AD063 GND_VIA −0.1 → C0.4）；
+ * 同窄度下 Altium PRIORITY 越小越高。勿把 InNet 规则套到非该网 via（AD071）。
+ */
+function pickViaSolderMaskRule(
+  rules: AltiumRule[],
+  via: AltiumVia,
+): AltiumRule | undefined {
   let bestVia: AltiumRule | undefined;
   let bestPri = Number.POSITIVE_INFINITY;
+  let bestSpec = -1;
   for (const rule of rules) {
     if (rule.kind.toUpperCase() !== "SOLDERMASKEXPANSION" || !rule.enabled) continue;
-    const s1 = rule.scope1.trim().toLowerCase();
-    if (s1 !== "isvia" && s1 !== "via" && !s1.includes("isvia")) continue;
-    if (rule.priority < bestPri) {
+    const s1 = rule.scope1.trim();
+    const s1l = s1.toLowerCase();
+    if (s1l !== "isvia" && s1l !== "via" && !s1l.includes("isvia")) continue;
+    const nets = scopeInNetNames(s1);
+    if (nets.length > 0 && !nets.some((n) => n === via.netName)) continue;
+    const spec = nets.length > 0 ? 1 : 0;
+    if (spec > bestSpec || (spec === bestSpec && rule.priority < bestPri)) {
+      bestSpec = spec;
       bestPri = rule.priority;
       bestVia = rule;
     }
@@ -171,9 +195,6 @@ function ensureViaPadstack(
 export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
   const boardFirst = LayerType.Conductor1;
   const boardLast = boardFirst + ctx.copper - 1;
-  const viaRule = pickViaSolderMaskRule(src.rules);
-  const maskExp = viaRule ? viaRule.gapMm : boardSolderExpandMm(src);
-  const fromHole = !!viaRule?.solderFromHole;
   // Pads6+Vias6 偶发同坐标同孔径双写（AD024 安装孔）：via 全层 top 径会盖掉
   // 铺铜开窗+mid 盘，In* XOR≈5.1mm；金标仅 ComponentPad mid。
   const thruPadKeys = new Set<string>();
@@ -185,6 +206,9 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
   }
   const boardExp = boardSolderExpandMm(src);
   for (const via of src.vias) {
+    const viaRule = pickViaSolderMaskRule(src.rules, via);
+    const maskExp = viaRule ? viaRule.gapMm : boardExp;
+    const fromHole = !!viaRule?.solderFromHole;
     const sizeMm = Math.max(via.sizeMm, via.drillMm);
     const drillMm = Math.max(via.drillMm, 0.05);
     const padDupKey = `${via.xMm.toFixed(4)},${via.yMm.toFixed(4)},${via.drillMm.toFixed(4)}`;

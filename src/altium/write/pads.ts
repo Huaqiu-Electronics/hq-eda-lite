@@ -3,27 +3,34 @@ import { remapUnusedMidToPhysical, shapeFlagsFor } from "../types.js";
 import { isAltiumSignalPadLayer, LayerType, mmToStore } from "../layers.js";
 import { TableId, WriteCtx, resolveNetName } from "./context.js";
 
-/** 仅启用规则；无启用则 0（禁用 CAM 2mil 不等于金标，见 AD075 Pads6 缓存 4mil）。 */
-export function ruleExpandMm(rules: AltiumRule[], kind: string, preferName: string): number {
-  let byName: AltiumRule | undefined;
+/**
+ * 板级 / 焊盘外扩：只取 SCOPE=All 的启用规则。
+ * IsVia 等同名规则（AD019 `SolderMaskExpansion` gap=0.08）不得套到焊盘/Fill；
+ * Via 走 `pickViaSolderMaskRule`。Altium PRIORITY 越小越高。
+ */
+export function ruleExpandMm(rules: AltiumRule[], kind: string, _preferName?: string): number {
   let byAll: AltiumRule | undefined;
-  let allPri = -1;
+  let allPri = Number.POSITIVE_INFINITY;
   const want = kind.toUpperCase();
   for (const rule of rules) {
-    if (rule.kind.toUpperCase() !== want || !rule.enabled) continue;
-    if (rule.name.toLowerCase() === preferName.toLowerCase()) byName = rule;
-    if (rule.scopeAll && rule.priority >= allPri) {
+    if (rule.kind.toUpperCase() !== want || !rule.enabled || !rule.scopeAll) continue;
+    if (rule.priority < allPri) {
       allPri = rule.priority;
       byAll = rule;
     }
   }
-  const pick = byName ?? byAll;
-  return pick ? pick.gapMm : 0;
+  return byAll ? byAll.gapMm : 0;
 }
 
 export function hasEnabledRule(rules: AltiumRule[], kind: string): boolean {
   const want = kind.toUpperCase();
   return rules.some((r) => r.kind.toUpperCase() === want && r.enabled);
+}
+
+/** 是否存在 SCOPE=All 的启用规则（仅 IsVia 时不算板级外扩）。 */
+export function hasScopeAllEnabledRule(rules: AltiumRule[], kind: string): boolean {
+  const want = kind.toUpperCase();
+  return rules.some((r) => r.kind.toUpperCase() === want && r.enabled && r.scopeAll);
 }
 
 /** 焊盘缓存众数外扩（Pads6 mode=1 / ASCII CSE）；供 via/Fill 在无启用板规时对齐。 */
@@ -47,9 +54,9 @@ export function padCachedExpandMm(board: AltiumBoard, solder: boolean): number {
   return best;
 }
 
-/** 板级阻焊外扩：启用规则优先，否则 Pads6/CSE 缓存众数。 */
+/** 板级阻焊外扩：SCOPE=All 规则优先，否则 Pads6/CSE 缓存众数（AD030 仅 IsVia 规则）。 */
 export function boardSolderExpandMm(board: AltiumBoard): number {
-  if (hasEnabledRule(board.rules, "SOLDERMASKEXPANSION")) {
+  if (hasScopeAllEnabledRule(board.rules, "SOLDERMASKEXPANSION")) {
     return ruleExpandMm(board.rules, "SOLDERMASKEXPANSION", "SolderMaskExpansion");
   }
   return padCachedExpandMm(board, true);
@@ -70,7 +77,8 @@ function padExpandMm(
   preferName: string,
 ): number {
   if (!fromRule) return padValue;
-  if (hasEnabledRule(rules, kind)) return ruleExpandMm(rules, kind, preferName);
+  // 仅 SCOPE=All 才覆盖；纯 IsVia 规则留给 via，焊盘用 Pads6/CSE 缓存（AD019/030）。
+  if (hasScopeAllEnabledRule(rules, kind)) return ruleExpandMm(rules, kind, preferName);
   // −1 = 未写入缓存；≥0（含 0）为 Pads6@90 / ASCII CSE。
   return padValue > -1 + 1e-9 ? padValue : 0;
 }
@@ -320,7 +328,8 @@ function ensureStack(
     "PasteMaskExpansion",
   );
   // 顶阻焊跟 Top 铜；top=0（如 X2）→ 开窗直径=2×exp（金标 Top 0.13）。
-  // 底阻焊跟 Bot 铜（无则 Mid）；X2 bot=1.524 → 底开窗 1.654=1.524+2×0.065。
+  // 底阻焊跟 Bot 铜（无则 Mid）；bot=mid=0 勿继承 top（AD063 安装孔底金标 C0.1=2×0.05，
+  // 继承 top7.4 → C7.5 ×4 ≈177 mm²）。X2 bot=1.524 → 1.654=1.524+2×0.065。
   // holeOnly：铜尺寸为 0。手动外扩（AD001 角孔 3.2+2×0.075、器件孔 +4mil）跟 sizeX/Y；
   // 跟规则（自由 NPTH AD004、器件孔 AD006）基径 0 → 开窗=2×规则 exp≈0.1016。
   const holeOnlyZeroBase = pad.holeOnlyPad && pad.solderFromRule;
@@ -334,8 +343,7 @@ function ensureStack(
       ? { x: pad.sizeXMm, y: pad.sizeYMm }
       : { x: 0, y: 0 }
     : axisPair(pad.sizeBotXMm, pad.sizeBotYMm) ??
-      axisPair(pad.sizeMidXMm, pad.sizeMidYMm) ??
-      topMask;
+      axisPair(pad.sizeMidXMm, pad.sizeMidYMm) ?? { x: 0, y: 0 };
   // FROMHOLEEDGE：基径=孔径（槽孔=槽长×孔径），再加外扩（AD014 3.45 铜→3.0 开窗）。
   if (pad.solderFromHoleEdge && pad.drillMm > 1e-9) {
     const hx = pad.slotLenMm > 1e-9 ? pad.slotLenMm : pad.drillMm;

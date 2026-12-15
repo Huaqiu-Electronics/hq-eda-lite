@@ -320,6 +320,9 @@ export function parsePad(padNode: KicadNode): KicadPad | undefined {
     layers: [],
     netId: 0,
     netName: "",
+    removeUnusedLayers: false,
+    keepEndLayers: true,
+    zoneLayerConnections: [],
     zoneConnect: -1,
     thermalGapMm: -1,
     thermalWidthMm: -1,
@@ -424,6 +427,19 @@ export function parsePad(padNode: KicadNode): KicadPad | undefined {
           pad.shape = "custom";
           if (!pad.customAnchor) pad.customAnchor = "rect";
         }
+      }
+    }
+  }
+  const ru = prop1(padNode, "remove_unused_layers").toLowerCase();
+  pad.removeUnusedLayers = ru === "yes" || ru === "true";
+  if (pad.removeUnusedLayers) {
+    const ke = prop1(padNode, "keep_end_layers").toLowerCase();
+    pad.keepEndLayers = !(ke === "no" || ke === "false");
+    const zlc = child(padNode, "zone_layer_connections");
+    if (zlc) {
+      for (let i = 1; i < zlc.kids.length; i++) {
+        const n = atomAt(zlc, i).trim();
+        if (n) pad.zoneLayerConnections.push(n);
       }
     }
   }
