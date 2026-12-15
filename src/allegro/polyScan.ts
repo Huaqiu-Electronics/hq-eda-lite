@@ -340,8 +340,16 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
       rejectedOpen++;
       continue;
     }
-    const ring = walkSegRing(first, key, arcs, units);
-    if (!ring || !isClosedRing(ring.xs, ring.ys, units)) {
+    let ring = walkSegRing(first, key, arcs, units);
+    let ringOk = !!ring && isClosedRing(ring.xs, ring.ys, units);
+    // V5 ScanShapes::readRing：BOARD 类在混合段图（直线+ARC）失败时回退纯直线段图
+    //（byKey）。板框常为 sub=0 大环（14 无 0xEA/0xFD），混合图一个坏弧节点即断链；
+    // 无回退则板框丢失 → pourBox 只剩 placement core → 边缘真 pour 被 insideOutline 误杀。
+    if (!ringOk && layerClass === kClassBoard && findSeg(lines, first, key)) {
+      ring = walkSegRing(first, key, lines, units);
+      ringOk = !!ring && isClosedRing(ring.xs, ring.ys, units);
+    }
+    if (!ringOk) {
       rejectedOpen++;
       continue;
     }
@@ -470,14 +478,16 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
   }
   // Prefer true BOARD/OUTLINE. boardPick is a large board-class shell heuristic and
   // can be a truncated island (board 46: pick yMax≪core → BOTTOM edge pours fail
-  // insideOutline). Always union with placement core so edge Dynamic Shapes stay.
+  // insideOutline). Always union soft(+35%) with placement core so edge Dynamic
+  // Shapes stay. **勿**在无板框时把 pourBox 收成纯 core：样板 14 outline=0 时曾把
+  // L6 负 y 岛（net133，y≈−35…−11）误杀 → via_suppressed 过杀 Ø0.508 约百闪、LYR6 XOR~1500。
   const outline = official.poly && official.poly.pts.length >= 3 ? official : boardPick;
   let pourBox: BoardBox = {
     ...soft,
-    xMin: box.coreXMin,
-    xMax: box.coreXMax,
-    yMin: box.coreYMin,
-    yMax: box.coreYMax,
+    xMin: Math.min(soft.xMin, box.coreXMin),
+    xMax: Math.max(soft.xMax, box.coreXMax),
+    yMin: Math.min(soft.yMin, box.coreYMin),
+    yMax: Math.max(soft.yMax, box.coreYMax),
     fromPlace: box.fromPlace,
   };
   if (outline.poly && outline.poly.pts.length >= 3) {
@@ -485,10 +495,10 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
     if (outArea * 2 >= placeArea) {
       pourBox = {
         ...soft,
-        xMin: Math.min(outline.minX, box.coreXMin),
-        xMax: Math.max(outline.maxX, box.coreXMax),
-        yMin: Math.min(outline.minY, box.coreYMin),
-        yMax: Math.max(outline.maxY, box.coreYMax),
+        xMin: Math.min(outline.minX, soft.xMin, box.coreXMin),
+        xMax: Math.max(outline.maxX, soft.xMax, box.coreXMax),
+        yMin: Math.min(outline.minY, soft.yMin, box.coreYMin),
+        yMax: Math.max(outline.maxY, soft.yMax, box.coreYMax),
         fromPlace: box.fromPlace,
       };
     }

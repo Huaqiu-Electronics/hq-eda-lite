@@ -7,6 +7,7 @@ import {
   parseAltiumBodies,
   parseAltiumFills,
   parseAltiumRegions,
+  parseExtendedMaskModes,
   parseExtendedRegionMaskModes,
 } from "./areaScan.js";
 import { loadAltiumAsciiBoard } from "./asciiScan.js";
@@ -363,9 +364,9 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
 
   const shapeRegions = cfb.stream("ShapeBasedRegions6/Data");
   const regions6 = cfb.stream("Regions6/Data");
-  const regionMaskModes = parseExtendedRegionMaskModes(
-    cfb.stream("ExtendedPrimitiveInformation/Data"),
-  );
+  const extPrimData = cfb.stream("ExtendedPrimitiveInformation/Data");
+  const regionMaskModes = parseExtendedRegionMaskModes(extPrimData);
+  const fillMaskModes = parseExtendedMaskModes(extPrimData, "Fill");
   if (shapeRegions.length > 0) {
     parseAltiumRegions(
       shapeRegions,
@@ -392,7 +393,13 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   } else if (shapeRegions.length > 0) {
     attachAltiumPolyIslands(shapeRegions, true, board.polys, board.notes);
   }
-  parseAltiumFills(cfb.stream("Fills6/Data"), netNames, board.fills, board.notes);
+  parseAltiumFills(
+    cfb.stream("Fills6/Data"),
+    netNames,
+    board.fills,
+    board.notes,
+    fillMaskModes,
+  );
   parseAltiumDims(cfb.stream("Dimensions6/Data"), board.dims, board.notes);
 
   const shapeBodies = cfb.stream("ShapeBasedComponentBodies6/Data");

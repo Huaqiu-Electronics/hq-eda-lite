@@ -78,6 +78,8 @@ export function loadKicadGerberParams(proj: ProjectTables): KicadPcbPlotParams {
   const hasStored =
     fromGlobal.solderMaskMinWidthMm > 0 ||
     fromGlobal.subtractMaskFromSilk ||
+    fromGlobal.viasOnMask ||
+    fromGlobal.hasViaTenting ||
     fromGlobal.useAuxOrigin ||
     fromGlobal.hasGerberPrecision;
   if (hasStored) return fromGlobal;

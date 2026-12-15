@@ -94,8 +94,15 @@ export function writeCopper(ctx: WriteCtx): void {
           : layers.length === 1;
       }).map((fill) => closedPts(fill.pts)).filter((ring) => ring.length >= 3);
       if (layerId >= copper) {
-        if (layerId === LayerType.SoldermaskTop || layerId === LayerType.SoldermaskBottom ||
-            layerId === LayerType.SilkTop || layerId === LayerType.SilkBottom) {
+        // Mask / Silk / Paste zone：照 filled_polygon 写 area_figure，不进 copper_pour。
+        if (
+          layerId === LayerType.SoldermaskTop ||
+          layerId === LayerType.SoldermaskBottom ||
+          layerId === LayerType.SilkTop ||
+          layerId === LayerType.SilkBottom ||
+          layerId === LayerType.PastemaskTop ||
+          layerId === LayerType.PastemaskBottom
+        ) {
           writeNonCopperZone(ctx, layerId, target, rings);
         }
         continue;

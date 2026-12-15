@@ -119,7 +119,11 @@ export function writeNonCopperZone(
       id,
       obj_type: "2",
       figure_type: "0",
-      figure_name: /mask/i.test(sourceLayer) ? "kicad_mask_zone" : "kicad_silk_zone",
+      figure_name: /paste/i.test(sourceLayer)
+        ? "kicad_paste_zone"
+        : /mask/i.test(sourceLayer)
+          ? "kicad_mask_zone"
+          : "kicad_silk_zone",
       geometry_type: "4",
       layer_id: String(layerId),
       source_shape_type: "3",

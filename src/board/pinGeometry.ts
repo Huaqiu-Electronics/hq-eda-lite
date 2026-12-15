@@ -54,7 +54,6 @@ export function pinGeometry(project: Project) {
   const owners = pinOwners(project);
   const copperOrder = conductorLayers(project);
   const copperSet = new Set(copperOrder);
-  const topCopper = copperOrder[0] || "0";
   const mirror = mirroredLayers(project);
   const defs = new Map(project.rows("symbol_pin_def").map((r) => [r.id, r]));
   const nodes = project.rows("object_node");
@@ -82,6 +81,8 @@ export function pinGeometry(project: Project) {
   const holes = new Map<string | undefined, number>();
   const holePlated = new Map<string | undefined, boolean>();
   const slotted = new Set<string>();
+  /** padstack → 槽孔宽高（DBU）；无槽则缺省。正式 drill_geometry.slot_*。 */
+  const slotSizeByStack = new Map<string, { w: number; h: number }>();
   for (const r of project.rows("drill_geometry")) {
     const stackId = parent.get(r.id);
     if (!stackId) continue;
@@ -92,7 +93,10 @@ export function pinGeometry(project: Project) {
     holes.set(stackId, Math.max(diam, slotW, slotH));
     const stack = padstacks.get(stackId);
     const isSlot = slotW > 0 && slotH > 0;
-    if (isSlot) slotted.add(stackId);
+    if (isSlot) {
+      slotted.add(stackId);
+      slotSizeByStack.set(String(stackId), { w: slotW, h: slotH });
+    }
     // FPT NonPlated 圆孔曾用 drill_type=2；KiCad 槽孔也写 drill_type=2 表示外形。
     // 有槽尺寸时勿把 PTH 槽当成非镀；NPTH 靠 pin/def is_mechanical。
     const dt = Number(r.drill_type || stack?.drill_type || 1);
@@ -125,25 +129,18 @@ export function pinGeometry(project: Project) {
       const geomCopper = geometry
         .map((g) => normalizeCopperLayerId(g.layer_id))
         .filter((l) => copperSet.has(l));
-      const botCopper = copperOrder[copperOrder.length - 1] || topCopper;
-      const alreadyBottomSmd =
-        sign < 0 &&
-        geomCopper.length > 0 &&
-        !geomCopper.includes(topCopper) &&
-        geomCopper.every((l) => pinSpan.has(l));
       const stack = padstacks.get(def?.padstack_def_id || "");
       const isKicad = /^kicad_[\da-f]+$/i.test(stack?.definition_key || stack?.padstack_name || "");
-      const isAltium = /^ad_/i.test(stack?.definition_key || stack?.padstack_name || "");
       // FPT Padstacks are local to the footprint, including asymmetric through pads.
-      // Imported AD/Allegro Begin/End and KiCad board layers are already absolute.
+      // Imported AD/Allegro Begin/End and KiCad board layers are already absolute
+      // （含双面金手指：顶/底工艺槽分栈后铜层已是板绝对面，不能再按 is_mirrored 整栈翻转，
+      // 否则 CON12 类底面放置会把 TOP 盘镜像到 BOTTOM → 0/36 vs 金标 18/18）。
       const isFpt = /^\s*<Padstack\b/i.test(stack?.raw_definition || "");
-      const thruAbsolute = geomCopper.includes(topCopper) && geomCopper.includes(botCopper);
-      // A KiCad or AD pad can be on the opposite side of its footprint. Compare the
+      // A pad can be on the opposite side of its footprint. Compare the
       // current pin span with the stored copper, never the footprint side alone.
       const movedSide = pinSpan.size === 1 && geomCopper.length > 0 &&
         geomCopper.every(l => !pinSpan.has(l) && pinSpan.has(mirror.get(l) ?? l));
-      const shouldMirrorLayer = isFpt ? sign < 0 : (isKicad || isAltium) ? movedSide
-        : sign < 0 && !alreadyBottomSmd && !thruAbsolute;
+      const shouldMirrorLayer = isFpt ? sign < 0 : movedSide;
       // The drill stays at the pin origin. Offsets belong to each flash.
       const holeX = x, holeY = y;
       const pads = geometry.map((g) => {
@@ -237,12 +234,17 @@ export function pinGeometry(project: Project) {
       }
       const mech =
         Number(def?.is_mechanical) === 1 || Number(pin.is_mechanical) === 1;
+      const stackKey = String(def?.padstack_def_id || "");
+      const slotWH = slotSizeByStack.get(stackKey);
       return {
         pads,
         owner,
         def,
         hole: holes.get(def?.padstack_def_id) || 0,
         slot: slotted.has(def?.padstack_def_id || ""),
+        /** 槽孔宽高（DBU）；无槽为 undefined。平面开窗用 slot+2×PlaneClearance（AD009 金标 O）。 */
+        slotW: slotWH?.w,
+        slotH: slotWH?.h,
         isKicad,
         holeX,
         holeY,

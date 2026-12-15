@@ -646,9 +646,9 @@ function tessellateAltiumRing(pts: AltiumPt[], chordMm = 0.1): { x: number; y: n
   return out;
 }
 
-/** Inward offset (mm) of a closed Altium ring via Clipper; returns line-only AltiumPt[]. */
-function insetAltiumRing(pts: AltiumPt[], gapMm: number): AltiumPt[] {
-  if (!(gapMm > 1e-9)) return closeRing(pts);
+/** Clipper offset (mm) of a closed Altium ring; returns line-only AltiumPt[]. */
+function offsetAltiumRing(pts: AltiumPt[], deltaMm: number): AltiumPt[] {
+  if (!(Math.abs(deltaMm) > 1e-9)) return closeRing(pts);
   const poly = tessellateAltiumRing(pts);
   if (poly.length < 3) return closeRing(pts);
   const scale = 1e6;
@@ -656,7 +656,7 @@ function insetAltiumRing(pts: AltiumPt[], gapMm: number): AltiumPt[] {
   const offset = new Clipper.ClipperOffset(2, 1000);
   offset.AddPath(path, Clipper.JoinType.jtRound, Clipper.EndType.etClosedPolygon);
   const out: { X: number; Y: number }[][] = [];
-  offset.Execute(out, -gapMm * scale);
+  offset.Execute(out, deltaMm * scale);
   const best = out.filter((p) => p.length >= 3).sort((a, b) => b.length - a.length)[0];
   if (!best) return closeRing(pts);
   return best.map((p) => ({
@@ -668,6 +668,16 @@ function insetAltiumRing(pts: AltiumPt[], gapMm: number): AltiumPt[] {
     radiusMm: 0,
     clockwise: false,
   }));
+}
+
+/** Inward offset (mm) of a closed Altium ring via Clipper; returns line-only AltiumPt[]. */
+function insetAltiumRing(pts: AltiumPt[], gapMm: number): AltiumPt[] {
+  return offsetAltiumRing(pts, -gapMm);
+}
+
+/** Outward round offset (mm) — SMD 含弧阻焊外扩（勿 AABB 塌成方框，AD071）。 */
+function expandAltiumRing(pts: AltiumPt[], gapMm: number): AltiumPt[] {
+  return offsetAltiumRing(pts, gapMm);
 }
 
 /**
@@ -986,8 +996,10 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
 
   for (let i = 0; i < src.fills.length; i++) {
     const fill = src.fills[i]!;
-    // 外层铜 Fill（含自由 Fill）→ 阻焊开窗；已手画同侧 L37/38 则跳过（AD056 poly 盖住假开窗；AD071 自由长条需开）。
+    // 外层铜 Fill → 阻焊开窗：仅 SOLDERMASKEXPANSIONMODE=Rule/Manual（与 Region 同口径）。
+    // Mode=None 不开：AD097 两大假 R 闪 ~248；AD071 Rule 长条仍开。
     if (fill.keepout) continue;
+    if ((fill.solderMaskExpMode ?? 0) === 0) continue;
     const side = sideLayers(fill.altiumLayer);
     if (!side?.mask) continue;
     if (
@@ -1047,17 +1059,17 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
           holes: region.holes,
         });
       } else if (hasArc && hasSmd && maskExp > 1e-9) {
-        const minX = Math.min(...rxs) - maskExp;
-        const maxX = Math.max(...rxs) + maskExp;
-        const minY = Math.min(...rys) - maskExp;
-        const maxY = Math.max(...rys) + maskExp;
-        writeAreaRing(
-          ctx,
-          fillCorners(minX, minY, maxX, maxY, 0),
-          side.mask,
-          `altium_region_mask_${i}`,
-          { isFilled: true, holes: region.holes },
-        );
+        // 含弧 SMD：Clipper jtRound 外扩保留圆角（金标 ~120 点开窗）。
+        // 旧 AABB±exp 塌成方框 → AD071 F Mask ~116；AD008 SK6812 亦应走圆角外扩。
+        const expanded = expandAltiumRing(region.pts, maskExp);
+        const holes =
+          maskExp > 1e-9 && region.holes?.length
+            ? region.holes.map((h) => insetAltiumRing(h, maskExp))
+            : region.holes;
+        writeAreaRing(ctx, expanded, side.mask, `altium_region_mask_${i}`, {
+          isFilled: true,
+          holes,
+        });
       } else {
         writeAreaRing(ctx, region.pts, side.mask, `altium_region_mask_${i}`, {
           isFilled: true,

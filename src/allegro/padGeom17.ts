@@ -14,6 +14,8 @@ const kFigCircle = 2;
 const kFigRoundSq = 3;
 const kFigSquare = 5;
 const kFigOblong = 6;
+/** 17.x / Native16 长圆（SMD010X055 等）；落库前归一成 11。 */
+const kFigOblong12 = 12;
 const kFigOblong2 = 11;
 const kFigShape = 22;
 const kMagicMask = 0xffffff00;
@@ -26,6 +28,7 @@ function isCopperFig(type: number): boolean {
     type === kFigSquare ||
     type === kFigOblong ||
     type === kFigOblong2 ||
+    type === kFigOblong12 ||
     type === kFigShape
   );
 }
@@ -137,9 +140,11 @@ export function readPadGeom17(
       figType: slot.figType,
       outline: slot.figKey ? [...(figures.get(slot.figKey) ?? [])] : [],
     };
-    // type=6 is FIG_RECTANGLE (AllegroPadShape); type=11 stays oblong.
+    // type=6 is FIG_RECTANGLE (AllegroPadShape); type=12→11 oblong（同 padScan/Native16）。
     if (slot.figType === 3) {
       layer.figType = Math.abs(layer.sizeXMm - layer.sizeYMm) < 1e-4 ? 2 : 5;
+    } else if (slot.figType === kFigOblong12) {
+      layer.figType = kFigOblong2;
     }
     // +0x48 FLASH/AntiPad：尺寸 ≥ regular 才认（同 16.x clearProbe 口径）。
     const layerOff = copperBase + layerIndex * kCuStride;
@@ -165,7 +170,7 @@ export function readPadGeom17(
     if (!outW) {
       outW = slot.w;
       outH = slot.h;
-      outFig = slot.figType;
+      outFig = layer.figType;
     }
   }
   // Fixed tech slots 14–17: SolderTop/Bottom, PasteTop/Bottom (AllegroPadGeom.cpp).
@@ -178,7 +183,7 @@ export function readPadGeom17(
       layerIndex: -role - 1,
       sizeXMm: units.rawToMm(slot.w),
       sizeYMm: units.rawToMm(slot.h),
-      figType: slot.figType,
+      figType: slot.figType === kFigOblong12 ? kFigOblong2 : slot.figType,
       outline: slot.figKey ? [...(figures.get(slot.figKey) ?? [])] : [],
     });
   }

@@ -419,24 +419,27 @@ function ensurePadstack(
   let pasteH = mmToStore(Math.max(
     0, (pad.sizeYMm || pad.sizeXMm) + 2 * (pasteAbs + pasteRatio * (pad.sizeYMm || pad.sizeXMm)),
   ));
-  // 锡膏：尺寸 = 铜 + 2×(abs+ratio×边)。外形：
-  // - roundrect 铜：r' = max(0, copper_r+abs)（负 abs 收到 0 仍保持 roundrect）。
-  // - rect 铜：仅当开窗相对铜外扩（常见纯正 abs）时收成 roundrect(r=abs)；
-  //   若 ratio 收缩使开窗≤铜（021 CAP_AL：ratio=-0.1+abs0.01），Pcbnew 仍写 R。
+  // 锡膏尺寸 = 铜 + 2×margin。KiCad GetSolderPasteMargin：
+  // margin.x = abs + ratio×宽，margin.y = abs + ratio×高。
+  // - rect：两轴 margin 都 >0 时收成 roundrect，r = margin.x（0114 金标 0.066）。
+  //   某轴收缩则仍写 R（021：ratio=-0.1+abs0.01）。
+  // - roundrect：rratio 不变，作用在锡膏短边上（r = rratio×pasteMin）。
+  //   不要再加 margin.x：0148 ratio=-0.1 时会把圆角缩过金标。
   let pasteGt = gt;
   let pasteCorner = corner;
   const copperWmm = pad.sizeXMm;
   const copperHmm = pad.sizeYMm || pad.sizeXMm;
-  if (gt === 1 && pasteAbs > 1e-12) {
-    const pasteWmm = Math.max(0, copperWmm + 2 * (pasteAbs + pasteRatio * copperWmm));
-    const pasteHmm = Math.max(0, copperHmm + 2 * (pasteAbs + pasteRatio * copperHmm));
-    if (pasteWmm > copperWmm + 1e-9 && pasteHmm > copperHmm + 1e-9) {
-      pasteGt = 3;
-      pasteCorner = mmToStore(pasteAbs);
-    }
+  const marginX = pasteAbs + pasteRatio * copperWmm;
+  const marginY = pasteAbs + pasteRatio * copperHmm;
+  const pasteWmm = Math.max(0, copperWmm + 2 * marginX);
+  const pasteHmm = Math.max(0, copperHmm + 2 * marginY);
+  const pasteMin = Math.min(pasteWmm, pasteHmm);
+  if (gt === 1 && marginX > 1e-12 && marginY > 1e-12) {
+    pasteGt = 3;
+    pasteCorner = mmToStoreGerber6(Math.min(marginX, pasteMin * 0.5));
   } else if (gt === 3) {
-    const copperR = Math.min(copperWmm, copperHmm) * pad.roundRatio;
-    pasteCorner = mmToStoreGerber6(Math.max(0, copperR + pasteAbs));
+    const r = Math.max(0, Math.min(pad.roundRatio * pasteMin, pasteMin * 0.5));
+    pasteCorner = mmToStoreGerber6(r);
   }
   // FreePoly 锡膏：绝对外扩走 merge；比例外扩对不规则外形无稳定映射，与 V5 一致用铜轮廓。
   const pasteOutline = gt === 5 ? customOutlinePts(pasteAbs) : undefined;

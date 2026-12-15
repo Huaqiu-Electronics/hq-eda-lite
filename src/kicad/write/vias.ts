@@ -1,4 +1,5 @@
 import type { KicadBoard, KicadSeg, KicadVia } from "../types";
+import { resolveKicadViaTenting } from "../pcbPlotParams";
 import { mapKicadLayer, mmToStore } from "../layers";
 import { TBL } from "./ids";
 import { WriteCtx, resolveNet } from "./context";
@@ -206,6 +207,8 @@ function writeOneVia(ctx: WriteCtx, via: KicadVia, board: KicadBoard) {
   const first = 0;
   const last = ctx.copper - 1;
   const blind = from > first || to < last;
+  // 板级 tenting / viasonmask → is_tented_*（导出按侧开阻焊窗）。
+  const tent = resolveKicadViaTenting(via, board.setup.plotParams);
   ctx.edit.table("via").add({
     id: viaId,
     net_id: String(net.id || 0),
@@ -220,6 +223,8 @@ function writeOneVia(ctx: WriteCtx, via: KicadVia, board: KicadBoard) {
     layer_to_id: String(to),
     is_blind_buried: blind ? "1" : "0",
     ismicro: via.isMicro ? "1" : "0",
+    is_tented_top: tent.tentTop ? "1" : "0",
+    is_tented_bottom: tent.tentBot ? "1" : "0",
   });
   ctx.edit.addNode(viaId);
   ctx.stats.viaWritten++;

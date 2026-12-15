@@ -29,7 +29,51 @@ function mapLocal(
   return { x: ox + lx * c - ly * s, y: oy + lx * s + ly * c };
 }
 
-function bottomOnly(pad: AllegroPad): boolean {
+/** Padstack 工艺槽：-1/-3=顶阻焊/钢网，-2/-4=底（Cadence TOP/BOTTOM 绝对面）。 */
+function techSides(pad: AllegroPad): { top: boolean; bot: boolean } {
+  let top = false;
+  let bot = false;
+  for (const layer of pad.layerGeometries) {
+    if (layer.layerIndex === -1 || layer.layerIndex === -3) top = true;
+    if (layer.layerIndex === -2 || layer.layerIndex === -4) bot = true;
+  }
+  return { top, bot };
+}
+
+/**
+ * 同一封装内同时存在「仅顶工艺」与「仅底工艺」SMD → 双面金手指类封装。
+ * 此时工艺槽表示板绝对面，不能再按器件 onBottom 把顶面栈镜像到 End。
+ */
+function dualSidedSmdFootprint(pads: readonly AllegroPad[]): boolean {
+  let topOnly = false;
+  let botOnly = false;
+  for (const pad of pads) {
+    if (pad.drillMm > 0.01) continue;
+    const s = techSides(pad);
+    if (s.top && !s.bot) topOnly = true;
+    if (s.bot && !s.top) botOnly = true;
+  }
+  return topOnly && botOnly;
+}
+
+/**
+ * SMD 铜皮落在板底？通孔 false。
+ * 双面封装：仅底工艺→底、仅顶工艺→顶；单面底工艺栈→底；其余跟器件面。
+ * 禁止用栈名 _BOT 启发（改认工艺槽）。
+ */
+function smdBoardBottom(
+  pad: AllegroPad,
+  placeOnBottom: boolean,
+  siblings: readonly AllegroPad[],
+): boolean {
+  if (pad.drillMm > 0.01) return false;
+  const s = techSides(pad);
+  if (s.bot && !s.top) return true;
+  if (dualSidedSmdFootprint(siblings) && s.top && !s.bot) return false;
+  return placeOnBottom || !!pad.onBottom;
+}
+
+function bottomOnly(pad: AllegroPad, siblings?: readonly AllegroPad[]): boolean {
   let copperSlots = 0;
   for (const layer of pad.layerGeometries) {
     if (layer.layerIndex >= 0) copperSlots++;
@@ -38,9 +82,7 @@ function bottomOnly(pad: AllegroPad): boolean {
   // 底面单面铜 SMD：源 padstack 常只有 TOP 槽。必须单独成栈并映到 End，
   // 否则 PlacementTop 会吃进底面焊盘（样板 03：PLACE_TOP 多 ~400 flash，PLACE_BOT≈14 vs 金标~470）。
   // boardLevel MARK 与普通底面器件同一规则；通孔仍走多槽分支。
-  if (pad.onBottom && pad.drillMm <= 0.01) return true;
-  const name = pad.stackName.trim().toUpperCase();
-  return name.endsWith("_B") || name.endsWith("_BOT") || name.includes("_BOT_");
+  return smdBoardBottom(pad, !!pad.onBottom, siblings ?? [pad]);
 }
 
 function selectLayer(pad: AllegroPad, layerIndex: number): AllegroPadLayer {
@@ -56,7 +98,7 @@ function selectLayer(pad: AllegroPad, layerIndex: number): AllegroPadLayer {
   };
 }
 
-function stackKeyOf(pad: AllegroPad): string {
+function stackKeyOf(pad: AllegroPad, siblings?: readonly AllegroPad[]): string {
   const name = pad.stackName.trim() || "default";
   const parts = pad.layerGeometries.map((layer) => {
     const ox =
@@ -75,7 +117,7 @@ function stackKeyOf(pad: AllegroPad): string {
     const cy = (layer.clearSizeYMm ?? 0).toFixed(4);
     return `${layer.layerIndex}:${layer.figType}:${layer.sizeXMm.toFixed(4)}:${layer.sizeYMm.toFixed(4)}:c${cx}x${cy}@${ox},${oy}`;
   });
-  const side = pad.onBottom && pad.drillMm <= 0.01 ? "_sideBot" : "";
+  const side = bottomOnly(pad, siblings) ? "_sideBot" : "";
   return `${name.toLowerCase()}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_c${pad.hasCopper ? 1 : 0}${side}_l${parts.join(",")}`;
 }
 
@@ -213,15 +255,20 @@ function applyShape(source: AllegroPadLayer): {
   };
 }
 
-function ensureStack(ctx: WriteCtx, cache: Map<string, string>, pad: AllegroPad): string {
-  const key = stackKeyOf(pad);
+function ensureStack(
+  ctx: WriteCtx,
+  cache: Map<string, string>,
+  pad: AllegroPad,
+  siblings?: readonly AllegroPad[],
+): string {
+  const key = stackKeyOf(pad, siblings);
   const hit = cache.get(key);
   if (hit) return hit;
   const copper = ctx.copper;
   const top = 0;
   const bot = copper - 1;
   const thru = pad.drillMm > 0.01;
-  const onBot = bottomOnly(pad);
+  const onBot = bottomOnly(pad, siblings);
   let stackLayer = 0;
   for (const layer of pad.layerGeometries) {
     if (layer.layerIndex >= 0) {
@@ -470,6 +517,10 @@ export function writePads(ctx: WriteCtx): void {
     const pinDefIds: string[] = [];
     const placedPads: AllegroPad[] = [];
     const place = compByRef.get(ref) ?? comp;
+    // 先收集本封装全部 SMD，供双面金手指工艺槽判侧（CON12 TOP/BOTTOM 同 XY）。
+    const siblingPads = pads.filter(
+      (p) => !(p.drillMm <= 0.01 && p.layerGeometries.length === 0),
+    );
     for (const pad of pads) {
       // Null padstacks (Allegro regular slot below the copper floor) must not
       // become a default 0.5 mm flash. Gerber export invents that size when a
@@ -478,13 +529,19 @@ export function writePads(ctx: WriteCtx): void {
       // Native16 器件引脚 pad.onBottom 常未置位；侧面以 component_instance 为准。
       // 否则底面 SMD 与顶面共 PlacementTop 栈（样板 03 PLACE_TOP 多 ~400、PLACE_BOT≈空）。
       // 仅 SMD：通孔引脚置 onBottom 会镜像叠层，样板 01 内层丢 248 个盘（L02…L11 ≈293 mm²）。
-      const sided: AllegroPad =
-        !pad.boardLevel && place.onBottom && !pad.onBottom && pad.drillMm <= 0.01
-          ? { ...pad, onBottom: true }
-          : pad;
+      // 双面封装：铜皮面由工艺槽决定，不能整器件 onBottom 盖掉顶面栈。
+      const placeBot = !!place.onBottom;
+      const copperBot = smdBoardBottom(pad, placeBot, siblingPads);
+      const sided: AllegroPad = {
+        ...pad,
+        onBottom:
+          pad.drillMm > 0.01
+            ? pad.onBottom
+            : copperBot,
+      };
       placedPads.push(sided);
-      const key = stackKeyOf(sided);
-      const stackId = ensureStack(ctx, cache, sided);
+      const key = stackKeyOf(sided, siblingPads);
+      const stackId = ensureStack(ctx, cache, sided, siblingPads);
       const pinDefId = ctx.edit.nextId("symbol_pin_def", TableId.SymbolPinDef);
       ctx.edit.table("symbol_pin_def").add({
         id: pinDefId,
@@ -494,7 +551,8 @@ export function writePads(ctx: WriteCtx): void {
         loc_x_mm: String(mmToStore(sided.xMm)),
         loc_y_mm: String(mmToStore(sided.yMm)),
         rotation_deg: String(sided.angleDeg),
-        is_mirrored: sided.onBottom ? "1" : "0",
+        // 镜像跟器件姿态；铜皮面已由 sided.onBottom / 工艺槽分开处理。
+        is_mirrored: placeBot ? "1" : "0",
         is_mechanical: sided.isMechanical ? "1" : "0",
         padstack_object_type: sided.drillMm > 0 ? "2" : "1",
         raw_pin_obj: pinRaw(sided, key, false),
@@ -525,14 +583,16 @@ export function writePads(ctx: WriteCtx): void {
       const thru = pad.drillMm > 0;
       const net = resolveNetName(ctx.nets, pad.netName);
       const pinId = ctx.edit.nextId("component_pin", TableId.ComponentPin);
+      // 铜皮层：双面封装跟 sided.onBottom；单面仍跟器件镜像。
+      const copperBot = thru ? false : !!pad.onBottom;
       ctx.edit.table("component_pin").add({
         id: pinId,
         symbol_pin_def_id: pinDefIds[i]!,
         net_id: String(net.id || 0),
         abs_x_mm: String(mmToStore(world.x)),
         abs_y_mm: String(mmToStore(world.y)),
-        layer_from_id: String(thru ? top : mirror ? bot : top),
-        layer_to_id: String(thru ? bot : mirror ? bot : top),
+        layer_from_id: String(thru ? top : copperBot ? bot : top),
+        layer_to_id: String(thru ? bot : copperBot ? bot : top),
         is_mechanical: pad.isMechanical ? "1" : "0",
       });
       ctx.edit.addNode(pinId, compNode);

@@ -80,6 +80,16 @@ export function expandZoneLayers(
       pushUnique("B.SilkS");
       continue;
     }
+    if (lower === "*.paste") {
+      pushUnique("F.Paste");
+      pushUnique("B.Paste");
+      continue;
+    }
+    if (lower === "f&b.paste") {
+      pushUnique("F.Paste");
+      pushUnique("B.Paste");
+      continue;
+    }
     pushUnique(name);
   }
   return out;

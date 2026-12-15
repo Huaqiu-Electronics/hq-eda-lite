@@ -557,6 +557,11 @@ export function commitAsciiFill(
 ): boolean {
   const layer = altiumLayerFromName(props.get("LAYER") ?? "");
   if (layer <= 0) return false;
+  const maskModeTok = (props.get("SOLDERMASKEXPANSIONMODE") ?? "None")
+    .trim()
+    .toLowerCase();
+  const solderMaskExpMode =
+    maskModeTok === "manual" ? 2 : maskModeTok === "rule" ? 1 : 0;
   fills.push({
     x1Mm: asciiLenMm(props.get("X1") ?? ""),
     y1Mm: asciiLenMm(props.get("Y1") ?? ""),
@@ -566,6 +571,7 @@ export function commitAsciiFill(
     altiumLayer: layer,
     keepout: asciiBool(props.get("KEEPOUT") ?? ""),
     netName: asciiNetName(netNames, props.get("NET") ?? ""),
+    solderMaskExpMode,
   });
   return true;
 }

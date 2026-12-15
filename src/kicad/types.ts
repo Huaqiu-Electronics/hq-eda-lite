@@ -45,6 +45,12 @@ export type KicadVia = {
   removeUnusedLayers: boolean;
   keepEndLayers: boolean;
   zoneLayerConnections: string[];
+  /** 单孔显式 `(tenting …)`；缺省则继承板级 tenting / viasonmask。 */
+  hasTenting: boolean;
+  /** 顶阻焊盖孔（仅 hasTenting 时有效）。 */
+  tentFront: boolean;
+  /** 底阻焊盖孔（仅 hasTenting 时有效）。 */
+  tentBack: boolean;
 };
 
 /** Board/footprint stroked line (`gr_line` / `fp_line`). */

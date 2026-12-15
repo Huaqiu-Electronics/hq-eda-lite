@@ -12,7 +12,7 @@
  *
  * 其它扫描注意：
  * - Edge.Cuts 与普通丝印同表，层过滤在 write 阶段。
- * - gr_curve 离散 12 段折线；整圆 gr_arc（start≈end）保留 fullCircle 标志。
+ * - gr_curve/fp_curve：按 KiCad Gerber 默认弦高 10nm 离散折线；整圆 gr_arc 保留 fullCircle。
  * - knockout / render_cache / zone filled_polygon 另有专用分支，勿与描边虚线混用。
  * - setup.plotReference / plotValue 控制位号与 Value 是否落丝印（与 V5 一致）。
  * - setup.plotParams：完整 pcbplotparams（精度/aux/subtractmask/min_width…）入库。
@@ -32,7 +32,10 @@ import {
   head,
   parseKicadSexpr,
 } from "./sexp";
-import { parseKicadPcbPlotParams } from "./pcbPlotParams";
+import {
+  parseKicadPcbPlotParams,
+  parseKicadTentingSides,
+} from "./pcbPlotParams";
 import { expandImportedBoardText } from "./boardText";
 import {
   arcFromSME,
@@ -63,6 +66,7 @@ import {
   mergeCustomPadOutline,
   unionRings,
 } from "./customPadUnion";
+import { cubicBezierPolylineMaxError } from "../geometry/bezier";
 import {
   KicadArc,
   KicadBoard,
@@ -81,6 +85,42 @@ import {
   KicadZone,
   emptyBoard,
 } from "./types";
+
+/** `gr_curve` / `fp_curve` 控制点 → graphics 折线段（KiCad Gerber 弦高 10nm）。 */
+function pushCubicCurveLines(
+  board: KicadBoard,
+  ctrl: { xMm: number; yMm: number }[],
+  widthMm: number,
+  layer: string,
+  ownerRef: string,
+): void {
+  if (ctrl.length < 4) return;
+  const p0 = ctrl[0];
+  const p1 = ctrl[1];
+  const p2 = ctrl[2];
+  const p3 = ctrl[3];
+  const poly = cubicBezierPolylineMaxError(
+    p0.xMm,
+    p0.yMm,
+    p1.xMm,
+    p1.yMm,
+    p2.xMm,
+    p2.yMm,
+    p3.xMm,
+    p3.yMm,
+  );
+  for (let i = 1; i < poly.xs.length; i++) {
+    board.graphics.push({
+      x1Mm: poly.xs[i - 1],
+      y1Mm: poly.ys[i - 1],
+      x2Mm: poly.xs[i],
+      y2Mm: poly.ys[i],
+      widthMm,
+      layer,
+      ownerRef,
+    });
+  }
+}
 
 function prop1(node: KicadNode, name: string): string {
   const c = child(node, name);
@@ -632,7 +672,7 @@ function parseFootprint(node: KicadNode): KicadFp | null {
 }
 
 /**
- * 封装内 fp_line/arc/circle/poly/rect/text → 板坐标图元（调用方已处理 at 变换）。
+ * 封装内 fp_line/arc/circle/curve/poly/rect/text → 板坐标图元（调用方已处理 at 变换）。
  * strokeType 原样保留，供丝印虚线框等与板级 gr_* 共用写出路径。
  * 仅收集几何；层合法性与 Edge 拼环在后续 write/outline 阶段处理。
  * fp_poly 填充走 area；带 width 的描边与板级相同，虚线按边重启图案。
@@ -667,6 +707,18 @@ function addFpGraphics(board: KicadBoard, fp: KicadNode, ownerRef: string) {
       c.ownerRef = ownerRef;
       board.circles.push(c);
     }
+  }
+  // fp_curve：与 gr_curve 同，KiCad Gerber 弦高 10nm；缺层默认 F.SilkS（0546/0817）。
+  for (const gr of children(fp, "fp_curve")) {
+    const ctrl = readPts(gr);
+    if (ctrl.length < 4) continue;
+    pushCubicCurveLines(
+      board,
+      ctrl,
+      readStrokeWidth(gr, 0.15),
+      readLayer(gr) || prop1(gr, "layer") || "F.SilkS",
+      ownerRef,
+    );
   }
   for (const gr of children(fp, "fp_poly")) {
     const pts = readPts(gr);
@@ -1132,6 +1184,9 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
       removeUnusedLayers: false,
       keepEndLayers: true,
       zoneLayerConnections: [],
+      hasTenting: false,
+      tentFront: false,
+      tentBack: false,
     };
     const micro = prop1(via, "microvia").toLowerCase();
     const viaType = prop1(via, "via_type").toLowerCase();
@@ -1162,6 +1217,13 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
         }
       }
     }
+    // 单孔 `(tenting …)` 覆盖板级默认（KiCad 9+）。
+    const viaTent = parseKicadTentingSides(child(via, "tenting"));
+    if (viaTent) {
+      item.hasTenting = true;
+      item.tentFront = viaTent.front;
+      item.tentBack = viaTent.back;
+    }
     board.vias.push(item);
   }
 
@@ -1181,52 +1243,18 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
       ownerRef: "",
     });
   }
-  // gr_curve：三次贝塞尔，离散为折线（与 V5 KicadPcbScan 12 段一致）。
-  // 034 丝印 logo 全是 gr_curve；漏解析会少 ~11 mm²（Lite 12→V5 0.9）。
-  // 曲线无独立 dash 语义时仍按实线段入 graphics（KiCad 对 curve 少用 dash）。
+  // gr_curve：三次贝塞尔，按 KiCad Gerber 默认弦高 10nm 离散（原固定 12 段过稀）。
+  // 034/0635/0695 丝印 logo 大量 gr_curve；漏解析或过稀会少面积。
   for (const gr of children(root, "gr_curve")) {
     const ctrl = readPts(gr);
     if (ctrl.length < 4) continue;
-    const widthMm = readStrokeWidth(gr, 0.15);
-    const layer = readLayer(gr) || prop1(gr, "layer");
-    const p0 = ctrl[0];
-    const p1 = ctrl[1];
-    const p2 = ctrl[2];
-    const p3 = ctrl[3];
-    const cubicAt = (t: number) => {
-      const u = 1 - t;
-      const uu = u * u;
-      const tt = t * t;
-      const uuu = uu * u;
-      const ttt = tt * t;
-      return {
-        x:
-          uuu * p0.xMm +
-          3 * uu * t * p1.xMm +
-          3 * u * tt * p2.xMm +
-          ttt * p3.xMm,
-        y:
-          uuu * p0.yMm +
-          3 * uu * t * p1.yMm +
-          3 * u * tt * p2.yMm +
-          ttt * p3.yMm,
-      };
-    };
-    const kBezSteps = 12;
-    let prev = { x: p0.xMm, y: p0.yMm };
-    for (let step = 1; step <= kBezSteps; step++) {
-      const cur = cubicAt(step / kBezSteps);
-      board.graphics.push({
-        x1Mm: prev.x,
-        y1Mm: prev.y,
-        x2Mm: cur.x,
-        y2Mm: cur.y,
-        widthMm,
-        layer,
-        ownerRef: "",
-      });
-      prev = cur;
-    }
+    pushCubicCurveLines(
+      board,
+      ctrl,
+      readStrokeWidth(gr, 0.15),
+      readLayer(gr) || prop1(gr, "layer"),
+      "",
+    );
   }
   for (const gr of children(root, "gr_arc")) {
     const a = parseArcNode(gr);
@@ -1275,11 +1303,13 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
   for (const gr of children(root, "gr_poly")) {
     const pts = readPts(gr);
     if (pts.length < 3) continue;
+    // 老格式板级 gr_poly 可缺 (fill)：与 fp_poly 同，KiCad 老语义默认填充
+    //（0635 F Silk 金标 G36=2；显式 (fill no) 才不填）。
     board.polys.push({
       pts,
       widthMm: readStrokeWidth(gr, 0.12),
       strokeType: readStrokeType(gr),
-      filled: readFilled(gr),
+      filled: child(gr, "fill") ? readFilled(gr) : true,
       layer: readLayer(gr) || prop1(gr, "layer"),
       ownerRef: "",
     });

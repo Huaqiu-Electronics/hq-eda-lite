@@ -319,6 +319,12 @@ export interface AltiumFill {
   keepout: boolean;
   /** Owner component index (Fills6 body[7..8]); −1 = free. */
   compIndex?: number;
+  /**
+   * `SOLDERMASKEXPANSIONMODE`：0=None 1=Rule 2=Manual。
+   * ASCII 直接读；二进制来自 ExtendedPrimitive `PRIMITIVEOBJECTID=Fill` TYPE=Mask。
+   * 缺省 0：Mode=None 不开阻焊窗（AD097 两大假 R 闪）。
+   */
+  solderMaskExpMode?: number;
 }
 
 export interface AltiumDim {

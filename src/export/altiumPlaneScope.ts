@@ -10,9 +10,17 @@
 export interface PlaneObjCtx {
   kind: "pad" | "via";
   netName: string;
+  /** 该网所属 NetClass 名（来自 constraint_net.netclass / constraint_net_class）。 */
+  netClassNames?: string[];
   holeMm: number;
   /** 目标层焊盘 X 尺寸（近似顶层/内层/底层同值，PadXSize_* 用）。 */
   padMm: number;
+  /** Top 层盘径（真实值；缺省回退 padMm）。 */
+  padTopMm?: number;
+  /** Mid-Layer1 盘径（真实值；缺省回退 padMm）。 */
+  padMid1Mm?: number;
+  /** Bottom 层盘径（真实值；缺省回退 padMm）。 */
+  padBotMm?: number;
   plated: boolean;
   refdes: string;
   packageName: string;
@@ -260,9 +268,20 @@ class ScopeEval {
         return this.ctx.packageName.trim().toLowerCase() === str1(args).trim().toLowerCase();
       case "innet":
         return this.ctx.netName.trim().toLowerCase() === str1(args).trim().toLowerCase();
+      case "innetclass": {
+        const want = str1(args).trim().toLowerCase();
+        const classes = this.ctx.netClassNames ?? [];
+        return classes.some((c) => c.trim().toLowerCase() === want);
+      }
+      case "inpadclass": {
+        // Altium 系统类「All Pads」含全部焊盘；其它 PadClass 需成员表（未导入则不匹配）。
+        const want = str1(args).trim().toLowerCase();
+        if (want === "all pads") return this.ctx.kind === "pad";
+        throw new Error(`unsupported PadClass ${want}`);
+      }
       default:
-        // 类成员类函数（InNetClass/InPadClass/InComponentClass/InNamedPolygon/
-        // OnOutside 等）暂无成员数据 → 不匹配，回退后续规则。
+        // 类成员类函数（InComponentClass/InNamedPolygon/OnOutside 等）暂无成员数据
+        // → 不匹配，回退后续规则。
         throw new Error(`unsupported function ${name}`);
     }
   }
@@ -286,11 +305,20 @@ class ScopeEval {
         return this.ctx.holeMm;
       case "padxsize_toplayer":
       case "padysize_toplayer":
+        // PadXSize_* 为焊盘属性；AD 对 Via 不求值该查询（AD013 Via16mil 规则
+        // 金标从未命中）→ Via 上下文一律不匹配。
+        if (this.ctx.kind !== "pad") throw new Error("PadXSize on via unsupported");
+        return this.ctx.padTopMm ?? this.ctx.padMm;
       case "padxsize_bottomlayer":
       case "padysize_bottomlayer":
-        return this.ctx.padMm;
+        if (this.ctx.kind !== "pad") throw new Error("PadXSize on via unsupported");
+        return this.ctx.padBotMm ?? this.ctx.padMm;
       default:
-        if (/^pad[xy]size_midlayer\d+$/.test(name)) return this.ctx.padMm;
+        if (/^pad[xy]size_midlayer\d+$/.test(name)) {
+          if (this.ctx.kind !== "pad") throw new Error("PadXSize on via unsupported");
+          if (/^pad[xy]size_midlayer1$/.test(name)) return this.ctx.padMid1Mm ?? this.ctx.padMm;
+          return this.ctx.padMm;
+        }
         throw new Error(`unsupported identifier ${name}`);
     }
   }

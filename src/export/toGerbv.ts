@@ -1315,11 +1315,50 @@ function projectToGerbvLayers(
     }
   }
   const netNameById = new Map<string, string>();
+  /** net_id / net_name → NetClass 名列表（正式 constraint_net.netclass + constraint_net_class）。 */
+  const netClassNamesByNetId = new Map<string, string[]>();
+  const netClassNamesByNetName = new Map<string, string[]>();
   for (const nrow of proj.rows("constraint_net")) {
     const id = String(nrow.id ?? "");
     const name = String(nrow.netname ?? nrow.net_name ?? nrow.name ?? "").trim();
     if (id && name) netNameById.set(id, name);
+    const cls = String(nrow.netclass ?? "").trim();
+    if (cls) {
+      if (id) {
+        const arr = netClassNamesByNetId.get(id) ?? [];
+        if (!arr.includes(cls)) arr.push(cls);
+        netClassNamesByNetId.set(id, arr);
+      }
+      if (name) {
+        const arr = netClassNamesByNetName.get(name) ?? [];
+        if (!arr.includes(cls)) arr.push(cls);
+        netClassNamesByNetName.set(name, arr);
+      }
+    }
   }
+  for (const crow of proj.rows("constraint_net_class")) {
+    const cname = String(crow.name ?? "").trim();
+    if (!cname) continue;
+    for (const mid of String(crow.member ?? "").split(/\s+/)) {
+      if (!mid) continue;
+      const arr = netClassNamesByNetId.get(mid) ?? [];
+      if (!arr.includes(cname)) arr.push(cname);
+      netClassNamesByNetId.set(mid, arr);
+      const nname = netNameById.get(mid);
+      if (nname) {
+        const arr2 = netClassNamesByNetName.get(nname) ?? [];
+        if (!arr2.includes(cname)) arr2.push(cname);
+        netClassNamesByNetName.set(nname, arr2);
+      }
+    }
+  }
+  const planeNetClasses = (netIdStr: string): string[] => {
+    const id = String(netIdStr || "");
+    const byId = netClassNamesByNetId.get(id);
+    if (byId && byId.length) return byId;
+    const nname = netNameById.get(id) || "";
+    return netClassNamesByNetName.get(nname) ?? [];
+  };
   /** Cadence Suppress unconnected internal pads → layer_stack.via_suppressed. */
   const viaSuppressLayerIds = new Set<number>();
   /** Plot negative → layer_stack.plot_negative（导入写入；导出不读 audit/）。 */
@@ -1417,9 +1456,11 @@ function projectToGerbvLayers(
     return "thermal"; // relief（缺省）
   };
   /**
-   * 负片平面热焊盘清铜：环带 [innerDiam, outerDiam] 扣除 N 条 spoke，
-   * 以 CLEAR FreePoly 分段近似 Gerber thermal（AM primitive 7，rot 45°）。
-   * innerDiam = hole/pad+2×PlaneClearance（= antipad 直径，热焊盘连接 hub）。
+   * 负片平面热焊盘清铜：金标 `%AMTHDn*` + Gerber primitive 7（rot 45°）。
+   * innerDiam = hole/pad+2×PlaneClearance（hub）；
+   * outer = inner+2×RELIEFAIRGAP（径向环宽）；
+   * gap 参数 = RELIEFCONDUCTORWIDTH（金标 THD gap；AD013 Fixations 0.762 ≠ airgap）。
+   * 禁 FreePoly 弦近似。
    */
   const emitPlaneThermal = (
     img: GerbvImage,
@@ -1428,40 +1469,68 @@ function projectToGerbvLayers(
     innerDiam: number,
     airgapMm: number,
     spokeWidthMm: number,
-    entries: number,
+    _entries: number,
   ): void => {
-    const freePoly = (img as unknown as { addFlashFreePoly?: Function }).addFlashFreePoly;
-    const ri = 0.5 * innerDiam;
-    const ro = ri + Math.max(airgapMm, 1e-4);
-    const n = entries >= 1 ? entries : 4;
-    if (typeof freePoly !== "function") {
-      // 无 FreePoly：退化为整圆 antipad（环带外径），不优于现状但不崩。
-      img.addFlashCircle(cx, cy, 2 * ro, true);
+    const thermal = (img as unknown as { addFlashThermal?: Function })
+      .addFlashThermal;
+    const air = Math.max(airgapMm, 1e-4);
+    const gap = Math.max(spokeWidthMm > 1e-9 ? spokeWidthMm : air, 1e-4);
+    const outerDiam = innerDiam + 2 * air;
+    if (typeof thermal === "function") {
+      (thermal as Function).call(
+        img,
+        cx,
+        cy,
+        outerDiam,
+        innerDiam,
+        gap,
+        45,
+        true,
+      );
       return;
     }
-    // 每条 spoke 对应角半宽 = asin(halfSpoke / ro)；在 ro 处张开的角度缺口。
-    const halfSpoke = Math.min(0.5 * spokeWidthMm, ro * 0.999);
-    const gapHalfAng = Math.asin(Math.min(1, halfSpoke / ro));
-    const rot = Math.PI / 4; // 45°
-    const seg = 10; // 每段弧细分
-    for (let k = 0; k < n; k++) {
-      const spokeAng = rot + (2 * Math.PI * k) / n;
-      // 本段弧带：从上一 spoke 的尾到本 spoke 的头（角度区间）。
-      const a0 = spokeAng + gapHalfAng;
-      const a1 = spokeAng + (2 * Math.PI) / n - gapHalfAng;
-      if (a1 <= a0) continue;
-      // pts 相对 flash 原点 (cx,cy)。
-      const pts: Array<{ x: number; y: number }> = [];
-      for (let s = 0; s <= seg; s++) {
-        const a = a0 + ((a1 - a0) * s) / seg;
-        pts.push({ x: ro * Math.cos(a), y: ro * Math.sin(a) });
-      }
-      for (let s = seg; s >= 0; s--) {
-        const a = a0 + ((a1 - a0) * s) / seg;
-        pts.push({ x: ri * Math.cos(a), y: ri * Math.sin(a) });
-      }
-      (freePoly as Function).call(img, cx, cy, pts, 0, true);
+    // 无 THD API：退化为外径整圆 antipad。
+    img.addFlashCircle(cx, cy, outerDiam, true);
+  };
+  /** 椭圆/槽孔 Plane thermal：金标 %AMTHOVALD*（js-gerbv addFlashThermalOval）。 */
+  const emitPlaneThermalOval = (
+    img: GerbvImage,
+    cx: number,
+    cy: number,
+    hubW: number,
+    hubH: number,
+    airgapMm: number,
+    spokeWidthMm: number,
+    angleDeg: number,
+  ): void => {
+    const thermalOval = (img as unknown as { addFlashThermalOval?: Function })
+      .addFlashThermalOval;
+    const air = Math.max(airgapMm, 1e-4);
+    const gap = Math.max(spokeWidthMm > 1e-9 ? spokeWidthMm : air, 1e-4);
+    if (typeof thermalOval === "function" && hubW > 1e-9 && hubH > 1e-9) {
+      (thermalOval as Function).call(
+        img,
+        cx,
+        cy,
+        hubW,
+        hubH,
+        air,
+        gap,
+        angleDeg,
+        true,
+      );
+      return;
     }
+    // 无 THOVALD API：退化为外接圆 THD。
+    emitPlaneThermal(
+      img,
+      cx,
+      cy,
+      Math.max(hubW, hubH),
+      air,
+      gap,
+      4,
+    );
   };
   const planeClrForVia =
     altiumPlaneClearanceViaMm > 1e-9
@@ -1959,8 +2028,9 @@ function projectToGerbvLayers(
     flash: { x: number; y: number; w: number; h: number };
   }> = [];
   for (const { rid, lid, outers, holes } of prepared) {
-    // Altium Internal Plane：金标负片无 pour 实心，跳过正片铺铜。
-    if (altiumNegPlaneIds.has(lid)) continue;
+    // 负片平面：金标胶片以暗闪开窗为主（AD Internal Plane / Allegro Plot negative）。
+    // 跳过正片 ACTUAL 铺铜+LPC；开窗只靠 pad/via 暗闪（%LPD*%），对齐金标 D03 极性。
+    if (altiumNegPlaneIds.has(lid) || planeNegLayerIds.has(lid)) continue;
     const img = ensure(lid);
     const polyHoles: SegInput[][] = [];
     const clearFlashes: Array<{ x: number; y: number; w: number; h: number }> = [];
@@ -2035,8 +2105,8 @@ function projectToGerbvLayers(
   // 几何只用 x1/y1/… 列；raw_geom_json 在 AD 导入里常是 net 元数据，禁止当几何。
   for (const row of proj.rows("trace_segment")) {
     const lid = cellInt(row, "layer_id");
-    // Altium Internal Plane：负片开窗，不画正片走线。
-    if (altiumNegPlaneIds.has(lid)) continue;
+    // 负片平面：不画正片走线（AD Internal Plane / Allegro Plot negative）。
+    if (altiumNegPlaneIds.has(lid) || planeNegLayerIds.has(lid)) continue;
     const w = Math.max(0.05, mm(cellNum(row, "width_mm")) || 0.2);
     const seg = resolveTraceArcCenter(
       segFromRow(
@@ -2847,7 +2917,7 @@ function projectToGerbvLayers(
       }
       return;
     }
-    // 非正交长圆：KiCad 写 %AMHorizOval（端点已含旋转），不用 G36 多边形。
+    // 非正交长圆：KiCad %AMHorizOval；Altium 金标 %AMOVALD*（21+两端圆）。
     // 正交仍走上面的 Gerber O。Allegro isFpt 已在前面返回，不进这里。
     if (isOval && typeof flashHorizOval === "function") {
       const ow = p.w;
@@ -2855,24 +2925,45 @@ function projectToGerbvLayers(
       const alongY = oh + 1e-9 >= ow;
       const stroke = alongY ? ow : oh;
       const half = Math.abs(oh - ow) / 2;
-      // 与 fillRotatedPolyCcw 相同：KiCad 正角在本坐标（Y 已翻转）下为顺时针。
-      const rotPt = (lx: number, ly: number): [number, number] => [
-        lx * cos + ly * sin,
-        -lx * sin + ly * cos,
-      ];
-      const a = alongY ? rotPt(0, -half) : rotPt(-half, 0);
-      const b = alongY ? rotPt(0, half) : rotPt(half, 0);
-      flashHorizOval.call(
-        img,
-        dbuMm(p.x),
-        dbuMm(p.y),
-        dbuMm(stroke),
-        dbuMm(a[0]),
-        dbuMm(a[1]),
-        dbuMm(b[0]),
-        dbuMm(b[1]),
-        clear,
-      );
+      if (exportProfile.vendor === "altium") {
+        // Altium OVALD：primitive 21 旋转用数学角（Y 向上），长轴=焊盘角+90°
+        //（瘦高盘 h>w；AD039 金标 45°→135°、135°→225°）。勿用 KiCad Y 翻转 rotPt。
+        const majorDeg = alongY ? normAngle + 90 : normAngle;
+        const mrad = (majorDeg * Math.PI) / 180;
+        const ex = half * Math.cos(mrad);
+        const ey = half * Math.sin(mrad);
+        flashHorizOval.call(
+          img,
+          dbuMm(p.x),
+          dbuMm(p.y),
+          dbuMm(stroke),
+          dbuMm(-ex),
+          dbuMm(-ey),
+          dbuMm(ex),
+          dbuMm(ey),
+          { altiumOval: true },
+          clear,
+        );
+      } else {
+        // 与 fillRotatedPolyCcw 相同：KiCad 正角在本坐标（Y 已翻转）下为顺时针。
+        const rotPt = (lx: number, ly: number): [number, number] => [
+          lx * cos + ly * sin,
+          -lx * sin + ly * cos,
+        ];
+        const a = alongY ? rotPt(0, -half) : rotPt(-half, 0);
+        const b = alongY ? rotPt(0, half) : rotPt(half, 0);
+        flashHorizOval.call(
+          img,
+          dbuMm(p.x),
+          dbuMm(p.y),
+          dbuMm(stroke),
+          dbuMm(a[0]),
+          dbuMm(a[1]),
+          dbuMm(b[0]),
+          dbuMm(b[1]),
+          clear,
+        );
+      }
       return;
     }
     if (!clear) {
@@ -3073,7 +3164,19 @@ function projectToGerbvLayers(
     pourCopperKeys.add(normalizeCopperLayerId(row.layer_id));
   }
   for (const row of proj.rows("component_pin")) {
-    const { pads, hole, holeX, holeY, plated, def, owner, slot, isKicad } = pins.projectPin(row);
+    const {
+      pads,
+      hole,
+      holeX,
+      holeY,
+      plated,
+      def,
+      owner,
+      slot,
+      slotW,
+      slotH,
+      isKicad,
+    } = pins.projectPin(row);
     if (owner && Number(owner.placed_flag) === 0) continue;
     // 同源 padstack 铜圆角：mask roundrect 半径应为 copper_r+margin。
     const copperRoundRect = pads.find(
@@ -3116,11 +3219,22 @@ function projectToGerbvLayers(
         const pw = mm(Number(p.w));
         const ph = mm(Number(p.h));
         // Scoped 平面规则：按对象求值 SCOPE1EXPRESSION（首条命中即生效；无命中回退板级）。
+        // PadXSize_* 用真实分层盘径（Top/Mid1/Bottom），勿用平面层盘径近似（会误命中
+        // 「顶/中/底三面同径」类规则，如 AD013 PlaneClearance_Via 16mil 9mil）。
+        const layerSizeOf = (key: string | undefined): number | undefined => {
+          if (!key) return undefined;
+          const pd = pads.find((c) => normalizeCopperLayerId(c.layer) === key);
+          return pd ? mm(Math.max(Number(pd.w), Number(pd.h))) : undefined;
+        };
         const padCtx: PlaneObjCtx = {
           kind: "pad",
           netName: netNameById.get(String(pinNet || "")) || "",
+          netClassNames: planeNetClasses(pinNet),
           holeMm,
           padMm: Math.max(pw, ph),
+          padTopMm: layerSizeOf(copperOrder[0]),
+          padMid1Mm: layerSizeOf(copperOrder[1]),
+          padBotMm: layerSizeOf(copperOrder[copperOrder.length - 1]),
           plated: !!plated,
           refdes: String((owner as { refdes?: string } | undefined)?.refdes ?? ""),
           packageName: String(
@@ -3145,9 +3259,22 @@ function projectToGerbvLayers(
             ? Math.round(connSel.entries)
             : altiumPlaneReliefPadEntries;
         const img = ensure(padLid);
-        if (mode === "thermal" && reliefCond > 1e-9 && reliefAir > 1e-9 && Math.abs(pw - ph) <= 0.05) {
-          // hub 直径 = 盘/孔 + 2×PlaneClearance（与 antipad 直径一致）。
-          const innerDiam = holeMm > 1e-9 ? holeMm + 2 * clr : pw + 2 * clr;
+        // 槽孔正式尺寸（drill_geometry.slot_*）；平面开窗按槽而非铜盘（AD009 金标 O）。
+        const slotWm =
+          typeof slotW === "number" && slotW > 0 ? mm(slotW) : 0;
+        const slotHm =
+          typeof slotH === "number" && slotH > 0 ? mm(slotH) : 0;
+        const hasSlot = slotWm > 1e-9 && slotHm > 1e-9;
+        const ovalPad = Math.abs(pw - ph) > 0.05;
+        if (
+          mode === "thermal" &&
+          reliefCond > 1e-9 &&
+          reliefAir > 1e-9 &&
+          !ovalPad &&
+          !hasSlot
+        ) {
+          // 圆盘 Relief：hub=hole+2×PlaneClearance；gap=RELIEFCONDUCTORWIDTH。
+          const innerDiam = holeMm > 1e-9 ? holeMm + 2 * clr : Math.max(pw, ph);
           emitPlaneThermal(
             img,
             pinXmm,
@@ -3157,11 +3284,31 @@ function projectToGerbvLayers(
             reliefCond,
             reliefEntries,
           );
-        } else if (holeMm > 1e-9 && Math.abs(pw - ph) <= 0.05) {
+        } else if (
+          mode === "thermal" &&
+          reliefCond > 1e-9 &&
+          reliefAir > 1e-9 &&
+          (ovalPad || hasSlot)
+        ) {
+          // 椭圆/槽孔 Relief：金标 %AMTHOVALD*；hub=slot/pad+2×PlaneClearance。
+          const hubW = (hasSlot ? slotWm : pw) + 2 * clr;
+          const hubH = (hasSlot ? slotHm : ph) + 2 * clr;
+          emitPlaneThermalOval(
+            img,
+            pinXmm,
+            pinYmm,
+            hubW,
+            hubH,
+            reliefAir,
+            reliefCond,
+            Number(p.angle) || 0,
+          );
+        } else if (holeMm > 1e-9 && !ovalPad && !hasSlot) {
           img.addFlashCircle(pinXmm, pinYmm, holeMm + 2 * clr);
-        } else if (pw > 0 && ph > 0) {
-          const cw = pw + 2 * clr;
-          const ch = ph + 2 * clr;
+        } else if (hasSlot || (pw > 0 && ph > 0)) {
+          // 异网/NoConnect：槽孔→slot+2×clr；否则铜盘+2×clr。
+          const cw = (hasSlot ? slotWm : pw) + 2 * clr;
+          const ch = (hasSlot ? slotHm : ph) + 2 * clr;
           if (Math.abs(cw - ch) <= 0.05) {
             img.addFlashCircle(pinXmm, pinYmm, 0.5 * (cw + ch));
           } else if (
@@ -3182,7 +3329,8 @@ function projectToGerbvLayers(
       }
       if (planeLayerIds.has(padLid) && !planeAllowsDarkNet(padLid, pinNet)) {
         // 正片异网：不 dark、不合成 CLEAR（开窗只信 ACTUAL 孔；29 GND）。
-        // 负片（Plot negative）：仍写 CLEAR AntiPad，供比较器极性换算（09 pgp）。
+        // 负片（Plot negative）：无正片铺铜时开窗用 %LPD*% 暗闪（金标 pgp/GND D03 全暗）。
+        // 不读 fill_options；不合成连通模式；金标 MACRO 残差另案（勿发明辐条）。
         if (!planeNegLayerIds.has(padLid)) continue;
         if (viaInCompactPourHole(padLid, pinXmm, pinYmm)) continue;
         const padNeedsClear =
@@ -3201,7 +3349,7 @@ function projectToGerbvLayers(
             mm(Math.max(Number(p.w), Number(p.h))),
           );
           if (clearMm > 0) {
-            ensure(padLid).addFlashCircle(pinXmm, pinYmm, clearMm, true);
+            ensure(padLid).addFlashCircle(pinXmm, pinYmm, clearMm, false);
           }
         }
         continue;
@@ -3481,8 +3629,20 @@ function projectToGerbvLayers(
           const viaCtx: PlaneObjCtx = {
             kind: "via",
             netName: netNameById.get(String(viaNet || "")) || "",
+            netClassNames: planeNetClasses(viaNet),
             holeMm: hole,
             padMm: layerOuter,
+            // PadXSize_* 用真实分层盘径（Top/Mid1/Bottom），勿用平面层盘径近似
+            //（AD013 PlaneClearance_Via 16mil 要求三面同径才命中）。
+            padTopMm: stackPads?.get(copperOrder[0])
+              ? mm(stackPads.get(copperOrder[0]))
+              : undefined,
+            padMid1Mm: stackPads?.get(copperOrder[1])
+              ? mm(stackPads.get(copperOrder[1]))
+              : undefined,
+            padBotMm: stackPads?.get(copperOrder[copperOrder.length - 1])
+              ? mm(stackPads.get(copperOrder[copperOrder.length - 1]))
+              : undefined,
             plated: true,
             refdes: "",
             packageName: "",
@@ -3491,7 +3651,6 @@ function projectToGerbvLayers(
           const vMode = planeConnectMode(lid, viaNet, "via", connSel?.style);
           const clr = selectPlaneClearance(altiumPlaneRules, viaCtx) ?? planeClrForVia;
           if (vMode !== "skip" && clr > 1e-9 && hole > 0) {
-            const innerDiam = hole + 2 * clr;
             const reliefAir =
               connSel?.airgapMm && connSel.airgapMm > 1e-9
                 ? connSel.airgapMm
@@ -3509,18 +3668,18 @@ function projectToGerbvLayers(
                 ensure(lid),
                 x,
                 y,
-                innerDiam,
+                hole + 2 * clr,
                 reliefAir,
                 reliefCond,
                 reliefEntries,
               );
             } else {
-              ensure(lid).addFlashCircle(x, y, innerDiam);
+              ensure(lid).addFlashCircle(x, y, hole + 2 * clr);
             }
           }
           continue;
         }
-        // Plane: 同网 dark；异网正片不合成 CLEAR；负片仍 CLEAR（09）。不读 fill_options。
+        // Plane: 同网 dark；异网正片不合成 CLEAR；负片暗闪开窗。不读 fill_options。
         if (planeLayerIds.has(lid)) {
           if (!planeAllowsDarkNet(lid, viaNet)) {
             if (!planeNegLayerIds.has(lid)) continue;
@@ -3539,7 +3698,7 @@ function projectToGerbvLayers(
                 y,
                 layerOuter,
               );
-              if (clearDia > 0) ensure(lid).addFlashCircle(x, y, clearDia, true);
+              if (clearDia > 0) ensure(lid).addFlashCircle(x, y, clearDia, false);
             }
             continue;
           }
@@ -3591,8 +3750,19 @@ function projectToGerbvLayers(
           const viaCtx: PlaneObjCtx = {
             kind: "via",
             netName: netNameById.get(String(viaNet || "")) || "",
+            netClassNames: planeNetClasses(viaNet),
             holeMm: hole,
             padMm: layerOuter,
+            // PadXSize_* 用真实分层盘径（Top/Mid1/Bottom）。
+            padTopMm: stackPads?.get(copperOrder[0])
+              ? mm(stackPads.get(copperOrder[0]))
+              : undefined,
+            padMid1Mm: stackPads?.get(copperOrder[1])
+              ? mm(stackPads.get(copperOrder[1]))
+              : undefined,
+            padBotMm: stackPads?.get(copperOrder[copperOrder.length - 1])
+              ? mm(stackPads.get(copperOrder[copperOrder.length - 1]))
+              : undefined,
             plated: true,
             refdes: "",
             packageName: "",
@@ -3601,7 +3771,6 @@ function projectToGerbvLayers(
           const vMode = planeConnectMode(lid, viaNet, "via", connSel?.style);
           const clr = selectPlaneClearance(altiumPlaneRules, viaCtx) ?? planeClrForVia;
           if (vMode !== "skip" && clr > 1e-9 && hole > 0) {
-            const innerDiam = hole + 2 * clr;
             const reliefAir =
               connSel?.airgapMm && connSel.airgapMm > 1e-9
                 ? connSel.airgapMm
@@ -3619,13 +3788,13 @@ function projectToGerbvLayers(
                 ensure(lid),
                 x,
                 y,
-                innerDiam,
+                hole + 2 * clr,
                 reliefAir,
                 reliefCond,
                 reliefEntries,
               );
             } else {
-              ensure(lid).addFlashCircle(x, y, innerDiam);
+              ensure(lid).addFlashCircle(x, y, hole + 2 * clr);
             }
           }
           continue;
@@ -3648,7 +3817,7 @@ function projectToGerbvLayers(
                 y,
                 layerOuter,
               );
-              if (clearDia > 0) ensure(lid).addFlashCircle(x, y, clearDia, true);
+              if (clearDia > 0) ensure(lid).addFlashCircle(x, y, clearDia, false);
             }
             continue;
           }
@@ -3683,6 +3852,47 @@ function projectToGerbvLayers(
       }
       flashViaTechOpenings(stackPads, x, y);
       drillForSpan(viaPlated).addFlashCircle(x, y, hole);
+    }
+    // KiCad 过孔阻焊开窗：导入写入 is_tented_*（板级 tenting / viasonmask + 单孔覆盖）。
+    // 未盖油侧以 C=盘径+2×pad_to_mask_clearance 闪 F/B Mask（0601/0487）。
+    if (fromKicad) {
+      const rawTop = row.is_tented_top;
+      const rawBot = row.is_tented_bottom;
+      const explicitTent = (v: unknown): boolean | null => {
+        if (v === undefined || v === null || String(v).trim() === "") return null;
+        const n = Number(v);
+        if (n === 0) return false;
+        if (n === 1) return true;
+        return null; // -1 等未指定 → 回落 viasOnMask
+      };
+      const et = explicitTent(rawTop);
+      const eb = explicitTent(rawBot);
+      const tentTop = et != null ? et : !kicadPlot.viasOnMask;
+      const tentBot = eb != null ? eb : !kicadPlot.viasOnMask;
+      if (!tentTop || !tentBot) {
+        const clr = kicadPlot.hasPadToMaskClearance
+          ? 2 * kicadPlot.padToMaskClearanceMm
+          : 0;
+        const viaStackPads = viaLayerPads.get(row.padstackdef_id);
+        const topL = copperOrder[0];
+        const botL = copperOrder[copperOrder.length - 1];
+        if (!tentTop && fromStr === topL) {
+          const d = viaStackPads?.get(topL);
+          ensure(MASK_LAYER_TOP).addFlashCircle(
+            x,
+            y,
+            (d != null && d > 0 ? mm(d) : outer) + clr,
+          );
+        }
+        if (!tentBot && botL !== topL && toStr === botL) {
+          const d = viaStackPads?.get(botL);
+          ensure(MASK_LAYER_BOTTOM).addFlashCircle(
+            x,
+            y,
+            (d != null && d > 0 ? mm(d) : outer) + clr,
+          );
+        }
+      }
     }
   }
 
@@ -4120,8 +4330,8 @@ function projectToGerbvLayers(
         : fig.layer_id !== null
           ? fig.layer_id
           : 3000;
-    // Altium Internal Plane：负片开窗，跳过正片 area_figure。
-    if (altiumNegPlaneIds.has(lid)) continue;
+    // 负片平面：跳过正片 area_figure（AD Internal Plane / Allegro Plot negative）。
+    if (altiumNegPlaneIds.has(lid) || planeNegLayerIds.has(lid)) continue;
     // figure_type=2 / usage keepout：禁铜障碍，不进入导体 Gerber 正片。
     if (isCopperKeepoutPlot(lid, fig.usage, fig.figure_type)) continue;
     // Altium Overlay：r≈1 整圆 Arc → 金标 %LPC*% 挖空 + 暗描边环（AD004）。
@@ -4305,6 +4515,48 @@ function projectToGerbvLayers(
             false,
             figLpc,
           );
+        }
+        // Internal Plane 负片：Edge 挖槽 G36 须同步清铜（金标 Plane≡Profile 挖槽；
+        // AD009/074/056 我侧 Plane G36=0）。board_outline 外框仍只走 pullback 描边。
+        if (
+          lid === 3000 &&
+          !strokeOnly &&
+          fig.name !== "board_outline" &&
+          altiumNegPlaneIds.size > 0 &&
+          fromAltiumVendor
+        ) {
+          const planeLpc = {
+            ...figLpc,
+            altiumProfile: true,
+            lpcTangentChords: !!exportProfile.sample.lpcTangentChords,
+          };
+          for (const planeLid of altiumNegPlaneIds) {
+            const pimg = ensure(planeLid);
+            fillRegionWithHoleSegs(
+              pimg,
+              outer0,
+              holes,
+              false,
+              strokeMm,
+              false,
+              planeLpc,
+            );
+            for (let i = 1; i < outers.length; i++) {
+              const oiRaw = outers[i]!;
+              const oi = collapseOutline
+                ? collapseBoardOutlineFilletChords(oiRaw)
+                : oiRaw;
+              fillRegionWithHoleSegs(
+                pimg,
+                oi,
+                [],
+                false,
+                strokeMm,
+                false,
+                planeLpc,
+              );
+            }
+          }
         }
         emittedFigs.add(figId);
         continue;

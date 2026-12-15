@@ -2,7 +2,7 @@
  * KiCad `setup.pcbplotparams` + 阻焊相关 setup 字段。
  * 与 Pcbnew PCB_PLOT_PARAMS / board setup 对齐；导入写入 global，导出再读回。
  */
-import { atomAt, child, type KicadNode } from "./sexp";
+import { atomAt, child, head, type KicadNode } from "./sexp";
 import { numReal } from "./scanUtil";
 
 /** Gerber 相关的板级光绘参数（缺省值对齐 KiCad 常见板文件）。 */
@@ -38,6 +38,17 @@ export interface KicadPcbPlotParams {
   /** setup.`pad_to_mask_clearance` / `solder_mask_margin` */
   padToMaskClearanceMm: number;
   hasPadToMaskClearance: boolean;
+  /** pcbplotparams.`viasonmask`：过孔开阻焊窗（无 `setup.tenting` 时的旧语义；0601） */
+  viasOnMask: boolean;
+  /**
+   * 是否读到板级 `setup.tenting`（KiCad 9+；与 viasonmask 互斥出现于样例集）。
+   * 有则按 tentFront/tentBack 决定默认盖油；无则回落 viasOnMask。
+   */
+  hasViaTenting: boolean;
+  /** 板级默认顶阻焊盖孔（tenting 含 front / both） */
+  viaTentFront: boolean;
+  /** 板级默认底阻焊盖孔（tenting 含 back / both） */
+  viaTentBack: boolean;
 }
 
 export const DEFAULT_KICAD_PCB_PLOT_PARAMS: KicadPcbPlotParams = {
@@ -61,7 +72,80 @@ export const DEFAULT_KICAD_PCB_PLOT_PARAMS: KicadPcbPlotParams = {
   solderMaskMinWidthMm: 0,
   padToMaskClearanceMm: 0,
   hasPadToMaskClearance: false,
+  viasOnMask: false,
+  hasViaTenting: false,
+  viaTentFront: false,
+  viaTentBack: false,
 };
+
+/**
+ * 解析 `(tenting …)`：
+ * - 扁平：`none` / `front` / `back` / `both` / `front back`
+ * - 嵌套（KiCad 9+ 常见，~132 板）：`(front yes|no) (back yes|no)`
+ * `none` 或双侧 no → 开窗；yes → 该侧盖油。
+ * @returns null 表示节点不存在。
+ */
+export function parseKicadTentingSides(
+  tentNode: KicadNode | null | undefined,
+): { front: boolean; back: boolean } | null {
+  if (!tentNode) return null;
+  const toks: string[] = [];
+  let sawSideFlag = false;
+  let front = false;
+  let back = false;
+  for (let i = 1; i < tentNode.kids.length; i++) {
+    const kid = tentNode.kids[i];
+    if (kid.isList) {
+      const side = head(kid).trim().toLowerCase();
+      const on = atomAt(kid, 1).trim().toLowerCase();
+      const yes = on === "yes" || on === "true" || on === "1";
+      if (side === "front") {
+        sawSideFlag = true;
+        front = yes;
+      } else if (side === "back") {
+        sawSideFlag = true;
+        back = yes;
+      }
+      continue;
+    }
+    const t = kid.atom.trim().toLowerCase();
+    if (t) toks.push(t);
+  }
+  if (sawSideFlag) {
+    return { front, back };
+  }
+  if (toks.length === 0 || toks.includes("none")) {
+    return { front: false, back: false };
+  }
+  if (toks.includes("both")) {
+    return { front: true, back: true };
+  }
+  return {
+    front: toks.includes("front"),
+    back: toks.includes("back"),
+  };
+}
+
+/**
+ * 过孔顶/底盖油（Gerber 阻焊开窗）。
+ *
+ * 伴生 Gerber（KiCad 10.0.8 样例集）只跟板级 `setup.tenting` / `viasonmask`：
+ * 单孔 `(tenting …)` 仍扫描入库，但不改变开窗（0567：23 孔 override，金标无对应闪）。
+ * 无 tenting 时 viasonmask=true → 双侧开窗，否则双侧盖油。
+ */
+export function resolveKicadViaTenting(
+  _via: { hasTenting?: boolean; tentFront?: boolean; tentBack?: boolean },
+  plot: Pick<
+    KicadPcbPlotParams,
+    "hasViaTenting" | "viaTentFront" | "viaTentBack" | "viasOnMask"
+  >,
+): { tentTop: boolean; tentBot: boolean } {
+  if (plot.hasViaTenting) {
+    return { tentTop: plot.viaTentFront, tentBot: plot.viaTentBack };
+  }
+  const open = !!plot.viasOnMask;
+  return { tentTop: !open, tentBot: !open };
+}
 
 /** global 表键前缀；导出侧只认这套，避免再扫 sibling .kicad_pcb。 */
 export const KICAD_PLOT_GLOBAL_PREFIX = "kicad.plot.";
@@ -94,17 +178,25 @@ export function parseKicadPcbPlotParams(
   const minW = child(setupNode, "solder_mask_min_width");
   if (minW) out.solderMaskMinWidthMm = numReal(atomAt(minW, 1));
 
-  // aux 在 setup 根上，不在 pcbplotparams 内。
+  // aux / tenting 在 setup 根上，不在 pcbplotparams 内。
   const aux = child(setupNode, "aux_axis_origin");
   if (aux) {
     out.auxOriginXMm = numReal(atomAt(aux, 1));
     out.auxOriginYMm = numReal(atomAt(aux, 2));
+  }
+  // KiCad 9+ `setup.tenting`：过孔阻焊盖油默认（与 viasonmask 互斥于样例集）。
+  const tent = parseKicadTentingSides(child(setupNode, "tenting"));
+  if (tent) {
+    out.hasViaTenting = true;
+    out.viaTentFront = tent.front;
+    out.viaTentBack = tent.back;
   }
 
   const plot = child(setupNode, "pcbplotparams");
   if (!plot) return out;
 
   out.useAuxOrigin = yes(child(plot, "useauxorigin"), out.useAuxOrigin);
+  out.viasOnMask = yes(child(plot, "viasonmask"), out.viasOnMask);
   out.subtractMaskFromSilk = yes(
     child(plot, "subtractmaskfromsilk"),
     out.subtractMaskFromSilk,
@@ -165,6 +257,19 @@ export function kicadPlotParamsToGlobalEntries(
     { key: `${pref}aux_origin_x_mm`, value: String(p.auxOriginXMm) },
     { key: `${pref}aux_origin_y_mm`, value: String(p.auxOriginYMm) },
     { key: `${pref}subtractmaskfromsilk`, value: b(p.subtractMaskFromSilk) },
+    { key: `${pref}viasonmask`, value: b(p.viasOnMask) },
+    {
+      key: `${pref}via_tenting`,
+      value: p.hasViaTenting
+        ? p.viaTentFront && p.viaTentBack
+          ? "front back"
+          : p.viaTentFront
+            ? "front"
+            : p.viaTentBack
+              ? "back"
+              : "none"
+        : "",
+    },
     { key: `${pref}plotreference`, value: b(p.plotReference) },
     { key: `${pref}plotvalue`, value: b(p.plotValue) },
     { key: `${pref}plotinvisibletext`, value: b(p.plotInvisibleText) },
@@ -226,6 +331,25 @@ export function kicadPlotParamsFromGlobalRows(
   const sub =
     g(`${pref}subtractmaskfromsilk`) ?? g("plot.subtractmaskfromsilk");
   if (sub != null && sub !== "") out.subtractMaskFromSilk = truthy(sub);
+
+  const vm = g(`${pref}viasonmask`);
+  if (vm != null && vm !== "") out.viasOnMask = truthy(vm);
+
+  const vt = g(`${pref}via_tenting`);
+  if (vt != null && vt !== "") {
+    out.hasViaTenting = true;
+    const toks = vt.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (toks.includes("none") || toks.length === 0) {
+      out.viaTentFront = false;
+      out.viaTentBack = false;
+    } else if (toks.includes("both")) {
+      out.viaTentFront = true;
+      out.viaTentBack = true;
+    } else {
+      out.viaTentFront = toks.includes("front");
+      out.viaTentBack = toks.includes("back");
+    }
+  }
 
   const pr = g(`${pref}plotreference`);
   if (pr != null && pr !== "") out.plotReference = truthy(pr);
