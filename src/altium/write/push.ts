@@ -91,6 +91,40 @@ export function pushAltiumToBoard(
         value: String(planeClrVia),
       });
     }
+    // Scoped 平面规则全量（PLANECONNECT/PLANECLEARANCE，ENABLED=TRUE，按 PRIORITY 升序）。
+    // 导出侧对每个焊盘/过孔按顺序求值 SCOPE1EXPRESSION（Altium 查询语法子集），
+    // 首条命中即用其 clearance/connect + Relief 几何（PAD./VIA. 分流）；
+    // 无命中回退既有板级字段。正式规则字段，禁启发。
+    {
+      const list = src.rules
+        .filter(
+          (r) =>
+            r.enabled &&
+            (r.kind.toUpperCase() === "PLANECLEARANCE" ||
+              r.kind.toUpperCase() === "PLANECONNECT"),
+        )
+        .sort((a, b) => a.priority - b.priority)
+        .map((r) => ({
+          k: r.kind.toUpperCase() === "PLANECONNECT" ? "con" : "clr",
+          n: r.name,
+          p: r.priority,
+          s: r.scope1,
+          g: r.gapMm > 1e-9 ? r.gapMm : 0,
+          st: (r.style || "").trim(),
+          sp: (r.stylePad || "").trim(),
+          sv: (r.styleVia || "").trim(),
+          pga: r.padReliefAirgapMm ?? 0,
+          pcw: r.padReliefConductorMm ?? 0,
+          pen: r.padReliefEntries ?? 0,
+          vga: r.viaReliefAirgapMm ?? 0,
+          vcw: r.viaReliefConductorMm ?? 0,
+          ven: r.viaReliefEntries ?? 0,
+        }));
+      if (list.length > 0) {
+        // 表达式为 Altium 查询语法（or/and、单引号串），无 `|`；JSON 可安全入 meta。
+        meta.add({ key: "altium_plane_rules", value: JSON.stringify(list) });
+      }
+    }
     if (src.planePullbackMm > 1e-9) {
       meta.add({
         key: "altium_plane_pullback_mm",
@@ -176,6 +210,36 @@ export function pushAltiumToBoard(
       }
       if (parts.length > 0) {
         meta.add({ key: "altium_plane_nets", value: parts.join(";") });
+      }
+    }
+    // 分割平面（多岛）岛网：平面层 Polygon/Fill 的正式 NET。值格式
+    // `physIdx=net1,net2;physIdx=...`（网名逗号分隔）；供导出侧点在岛内 + 同网判定
+    //（Direct 免开窗 / Relief 热焊盘），替代对 (No Net) 面一律整圆开窗。
+    {
+      const parts: string[] = [];
+      for (let i = 0; i < src.stack.copper.length; i++) {
+        const cu = src.stack.copper[i]!;
+        if (!cu.isPlane) continue;
+        const nets = new Set<string>();
+        for (const poly of src.polys) {
+          if (poly.altiumLayer !== cu.altiumIndex) continue;
+          for (const island of poly.islands) {
+            const nm = (island.netName || poly.netName || "").trim();
+            if (nm) nets.add(nm);
+          }
+          const nm = (poly.netName || "").trim();
+          if (nm && poly.islands.length === 0) nets.add(nm);
+        }
+        for (const fill of src.fills) {
+          if (fill.altiumLayer !== cu.altiumIndex) continue;
+          const nm = (fill.netName || "").trim();
+          if (nm) nets.add(nm);
+        }
+        if (nets.size === 0) continue;
+        parts.push(`${i}=${[...nets].join(",")}`);
+      }
+      if (parts.length > 0) {
+        meta.add({ key: "altium_plane_island_nets", value: parts.join(";") });
       }
     }
   }

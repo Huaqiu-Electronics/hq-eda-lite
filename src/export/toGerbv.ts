@@ -54,6 +54,13 @@ import {
   type Polyline,
   type SegInput,
 } from "./geomSample";
+import {
+  parseAltiumPlaneRules,
+  selectPlaneClearance,
+  selectPlaneConnect,
+  type PlaneObjCtx,
+  type PlaneRuleRow,
+} from "./altiumPlaneScope";
 import { circleFrom3 } from "../kicad/scanUtil";
 import {
   ALLEGRO_MACRO10_MM,
@@ -1189,6 +1196,19 @@ function projectToGerbvLayers(
   /** phys copper index → plane net name（仅单网）。 */
   const altiumPlaneNetByPhys = new Map<number, string>();
   const altiumPlaneNetByLid = new Map<number, string>();
+  /** 分割平面岛网：phys copper index → 岛网名集合（平面层 Polygon/Fill 正式 NET）。 */
+  const altiumPlaneIslandNetsByPhys = new Map<number, Set<string>>();
+  const altiumPlaneIslandNetsByLid = new Map<number, Set<string>>();
+  /** 平面对象网匹配：分割面岛网集合优先（几何真值）；无岛时回退单网标。
+   * 实心面岛网≡单网（无行为差）；stale 单网标（AD013 InP2 标 +3V3 实为
+   * +3V3/VDD_MCU/+5V/+3V3_ST_LINK 分割）由岛网纠正。 */
+  const isAltiumPlaneSameNet = (lid: number, objNet: string): boolean => {
+    const inets = altiumPlaneIslandNetsByLid.get(lid);
+    if (inets) return inets.has(objNet);
+    const planeNet = altiumPlaneNetByLid.get(lid);
+    if (planeNet) return objNet === planeNet;
+    return false;
+  };
   let altiumPlaneConnectPadDirect = false;
   let altiumPlaneConnectViaDirect = false;
   /** PlaneConnect 风格（pad/via 分流）：direct|relief|noconnect；缺省 relief。 */
@@ -1197,6 +1217,8 @@ function projectToGerbvLayers(
   /** Relief 热焊盘几何（正式 RELIEFAIRGAP / RELIEFCONDUCTORWIDTH / RELIEFENTRIES；pad/via 分流）。 */
   let altiumPlaneReliefPadAirgapMm = 0;
   let altiumPlaneReliefPadConductorMm = 0;
+  /** Scoped 平面规则（PLANECONNECT/PLANECLEARANCE 全量，PRIORITY 升序）；空 = 无。 */
+  let altiumPlaneRules: PlaneRuleRow[] = [];
   let altiumPlaneReliefPadEntries = 4;
   let altiumPlaneReliefViaAirgapMm = 0;
   let altiumPlaneReliefViaConductorMm = 0;
@@ -1271,6 +1293,26 @@ function projectToGerbvLayers(
         if (Number.isFinite(phys) && net) altiumPlaneNetByPhys.set(phys, net);
       }
     }
+    if (row.key === "altium_plane_island_nets") {
+      // 分割平面岛网："physIdx=net1,net2;..."（来自平面 Polygon/Fill 的正式 NET）。
+      for (const part of String(row.value || "").split(";")) {
+        const eq = part.indexOf("=");
+        if (eq <= 0) continue;
+        const phys = Number(part.slice(0, eq));
+        const nets = part
+          .slice(eq + 1)
+          .split(",")
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0);
+        if (Number.isFinite(phys) && nets.length > 0) {
+          altiumPlaneIslandNetsByPhys.set(phys, new Set(nets));
+        }
+      }
+    }
+    if (row.key === "altium_plane_rules") {
+      // Scoped 平面规则全量（JSON；导入侧按正式 SCOPE1EXPRESSION/PRIORITY 写入）。
+      altiumPlaneRules = parseAltiumPlaneRules(String(row.value || ""));
+    }
   }
   const netNameById = new Map<string, string>();
   for (const nrow of proj.rows("constraint_net")) {
@@ -1316,6 +1358,8 @@ function projectToGerbvLayers(
       altiumNegPlaneIds.add(lid);
       const pnet = altiumPlaneNetByPhys.get(physIdx);
       if (pnet) altiumPlaneNetByLid.set(lid, pnet);
+      const inets = altiumPlaneIslandNetsByPhys.get(physIdx);
+      if (inets) altiumPlaneIslandNetsByLid.set(lid, inets);
     }
     if (Number(row.via_suppressed) === 1) {
       viaSuppressLayerIds.add(lid);
@@ -1335,26 +1379,38 @@ function projectToGerbvLayers(
       return false;
     }
     const planeNet = altiumPlaneNetByLid.get(lid);
-    if (!planeNet) return false;
     const objNet = netNameById.get(String(netIdStr || "")) || "";
-    return objNet.length > 0 && objNet === planeNet;
+    if (planeNet) {
+      return objNet.length > 0 && objNet === planeNet;
+    }
+    // 分割平面（多岛）：岛网集合命中即视为同网（正式 Polygon/Fill NET，非启发）。
+    const inets = altiumPlaneIslandNetsByLid.get(lid);
+    if (!inets) return false;
+    return objNet.length > 0 && inets.has(objNet);
   };
   /**
-   * 负片平面上某对象的连通模式（按正式 PlaneConnect 风格 + 单网匹配）：
+   * 负片平面上某对象的连通模式（按正式 PlaneConnect 风格 + 网匹配）：
    *   "skip"    = 同网 Direct：免开窗（实心铜连通）
    *   "thermal" = 同网 Relief：发 4-spoke 热焊盘清铜
-   *   "antipad" = 异网 / NoConnect / 无单网：整圆（异形）清铜
+   *   "antipad" = 异网 / NoConnect / 无网：整圆（异形）清铜
+   * 单网面（PLANE{n}NETNAME）精确匹配；分割平面回退岛网集合
+   * （平面层 Polygon/Fill 正式 NET；几何点在岛内判定后续按残差再补）。
    */
   const planeConnectMode = (
     lid: number,
     netIdStr: string,
     kind: "pad" | "via",
+    styleOverride?: string,
   ): "skip" | "thermal" | "antipad" => {
-    const style = kind === "pad" ? altiumPlaneConnectPadStyle : altiumPlaneConnectViaStyle;
-    const planeNet = altiumPlaneNetByLid.get(lid);
-    if (!planeNet) return "antipad";
+    const style = (
+      styleOverride != null && styleOverride.trim()
+        ? styleOverride.trim().toLowerCase()
+        : kind === "pad"
+          ? altiumPlaneConnectPadStyle
+          : altiumPlaneConnectViaStyle
+    );
     const objNet = netNameById.get(String(netIdStr || "")) || "";
-    const sameNet = objNet.length > 0 && objNet === planeNet;
+    const sameNet = objNet.length > 0 && isAltiumPlaneSameNet(lid, objNet);
     if (!sameNet) return "antipad";
     if (style === "direct") return "skip";
     if (style === "noconnect") return "antipad";
@@ -2647,6 +2703,8 @@ function projectToGerbvLayers(
       .addFlashRect;
     const flashObround = (img as unknown as { addFlashObround?: Function })
       .addFlashObround;
+    const flashHorizOval = (img as unknown as { addFlashHorizOval?: Function })
+      .addFlashHorizOval;
     const flashRoundRect = (img as unknown as { addFlashRoundRect?: Function })
       .addFlashRoundRect;
     const flashRotRect = (img as unknown as { addFlashRotRect?: Function })
@@ -2789,8 +2847,36 @@ function projectToGerbvLayers(
       }
       return;
     }
+    // 非正交长圆：KiCad 写 %AMHorizOval（端点已含旋转），不用 G36 多边形。
+    // 正交仍走上面的 Gerber O。Allegro isFpt 已在前面返回，不进这里。
+    if (isOval && typeof flashHorizOval === "function") {
+      const ow = p.w;
+      const oh = p.h || p.w;
+      const alongY = oh + 1e-9 >= ow;
+      const stroke = alongY ? ow : oh;
+      const half = Math.abs(oh - ow) / 2;
+      // 与 fillRotatedPolyCcw 相同：KiCad 正角在本坐标（Y 已翻转）下为顺时针。
+      const rotPt = (lx: number, ly: number): [number, number] => [
+        lx * cos + ly * sin,
+        -lx * sin + ly * cos,
+      ];
+      const a = alongY ? rotPt(0, -half) : rotPt(-half, 0);
+      const b = alongY ? rotPt(0, half) : rotPt(half, 0);
+      flashHorizOval.call(
+        img,
+        dbuMm(p.x),
+        dbuMm(p.y),
+        dbuMm(stroke),
+        dbuMm(a[0]),
+        dbuMm(a[1]),
+        dbuMm(b[0]),
+        dbuMm(b[1]),
+        clear,
+      );
+      return;
+    }
     if (!clear) {
-      const radius = isOval ? Math.min(p.w, p.h) / 2 : p.radius;
+      const radius = p.radius;
       const poly = roundRectPoly(-p.w / 2, -p.h / 2, p.w, p.h, radius);
       fillRotatedPolyCcw(img, p.x, p.y, poly, cos, sin);
     }
@@ -2923,6 +3009,52 @@ function projectToGerbvLayers(
     }
     return false;
   };
+  /**
+   * Suppress YES|DYNAMIC 连通判定（全部取自段表，无启发）：
+   * 1) 同网走线接触；2) 同网 pour 岛铜（VOID 感知）；
+   * 3) 同网热焊盘 relief：同网 pour 外环含盘心，且盘心所在孔的跨度 ≈ padstack
+   *    THERMAL OD（slot+2，pad_use_type=4）。大于热径的孔是真实 VOID（未连通）。
+   */
+  const suppressConnected = (
+    lid: number,
+    layerKey: string,
+    x: number,
+    y: number,
+    netId: string,
+    stackId: string,
+    padRadiusMm: number,
+  ): boolean => {
+    if (layerHasTraceAt(layerKey, x, y, padRadiusMm, netId)) return true;
+    if (viaOnIslandCopper(lid, x, y, netId)) return true;
+    if (!netIdPresent(netId)) return false;
+    const thermDbu = viaLayerThermals.get(stackId)?.get(layerKey) ?? 0;
+    if (!(thermDbu > 0)) return false;
+    const thermMm = mm(thermDbu);
+    const want = String(netId).trim();
+    const list = pourIslandsByLayer.get(lid);
+    if (!list) return false;
+    let inRelief = false;
+    for (const pour of list) {
+      if (pour.netId && pour.netId !== want) continue;
+      let inside = false;
+      for (const o of pour.outers) {
+        if (x < o.minX || x > o.maxX || y < o.minY || y > o.maxY) continue;
+        if (pointInRing(x, y, o.xs, o.ys)) {
+          inside = true;
+          break;
+        }
+      }
+      if (!inside) continue;
+      for (const h of pour.holes) {
+        if (!holeContains(h, x, y)) continue;
+        const span = Math.max(h.maxX - h.minX, h.maxY - h.minY);
+        // 弦化误差容差 2%；超过热径的孔是挖空区，不是热焊盘 relief。
+        if (span <= thermMm * 1.02 + 0.01) inRelief = true;
+        else return false;
+      }
+    }
+    return inRelief;
+  };
   const outerCopperKeys = new Set<string>();
   if (copperOrder.length >= 1) outerCopperKeys.add(copperOrder[0]!);
   if (copperOrder.length >= 2) {
@@ -2980,20 +3112,40 @@ function projectToGerbvLayers(
       // PlaneConnect 连通模式：Direct 同网免开窗；Relief 同网发 4-spoke 热焊盘；
       // 异网 / NoConnect 整圆（异形）清铜。
       if (altiumNegPlaneIds.has(padLid) && fromAltium) {
-        const mode = planeConnectMode(padLid, pinNet, "pad");
-        if (mode === "skip") continue;
-        if (!(planeClrForPad > 1e-9)) continue;
-        const clr = planeClrForPad;
         const holeMm = hole > 0 ? dbuMm(hole) : 0;
         const pw = mm(Number(p.w));
         const ph = mm(Number(p.h));
+        // Scoped 平面规则：按对象求值 SCOPE1EXPRESSION（首条命中即生效；无命中回退板级）。
+        const padCtx: PlaneObjCtx = {
+          kind: "pad",
+          netName: netNameById.get(String(pinNet || "")) || "",
+          holeMm,
+          padMm: Math.max(pw, ph),
+          plated: !!plated,
+          refdes: String((owner as { refdes?: string } | undefined)?.refdes ?? ""),
+          packageName: String(
+            (owner as { package_name?: string } | undefined)?.package_name ?? "",
+          ),
+        };
+        const connSel = selectPlaneConnect(altiumPlaneRules, padCtx);
+        const mode = planeConnectMode(padLid, pinNet, "pad", connSel?.style);
+        if (mode === "skip") continue;
+        const clr = selectPlaneClearance(altiumPlaneRules, padCtx) ?? planeClrForPad;
+        if (!(clr > 1e-9)) continue;
+        const reliefAir =
+          connSel?.airgapMm && connSel.airgapMm > 1e-9
+            ? connSel.airgapMm
+            : altiumPlaneReliefPadAirgapMm;
+        const reliefCond =
+          connSel?.conductorMm && connSel.conductorMm > 1e-9
+            ? connSel.conductorMm
+            : altiumPlaneReliefPadConductorMm;
+        const reliefEntries =
+          connSel?.entries && connSel.entries >= 1
+            ? Math.round(connSel.entries)
+            : altiumPlaneReliefPadEntries;
         const img = ensure(padLid);
-        if (
-          mode === "thermal" &&
-          altiumPlaneReliefPadConductorMm > 1e-9 &&
-          altiumPlaneReliefPadAirgapMm > 1e-9 &&
-          Math.abs(pw - ph) <= 0.05
-        ) {
+        if (mode === "thermal" && reliefCond > 1e-9 && reliefAir > 1e-9 && Math.abs(pw - ph) <= 0.05) {
           // hub 直径 = 盘/孔 + 2×PlaneClearance（与 antipad 直径一致）。
           const innerDiam = holeMm > 1e-9 ? holeMm + 2 * clr : pw + 2 * clr;
           emitPlaneThermal(
@@ -3001,9 +3153,9 @@ function projectToGerbvLayers(
             pinXmm,
             pinYmm,
             innerDiam,
-            altiumPlaneReliefPadAirgapMm,
-            altiumPlaneReliefPadConductorMm,
-            altiumPlaneReliefPadEntries,
+            reliefAir,
+            reliefCond,
+            reliefEntries,
           );
         } else if (holeMm > 1e-9 && Math.abs(pw - ph) <= 0.05) {
           img.addFlashCircle(pinXmm, pinYmm, holeMm + 2 * clr);
@@ -3138,17 +3290,9 @@ function projectToGerbvLayers(
       ) {
         continue;
       }
-      // KiCad subtractmaskfromsilk：阻焊开窗 ⊇ 同尺丝印焊盘 → 净墨为 0。
-      // 跳过「同侧也有 Mask」的丝印盘，避免实心 D03（081 USB 5×3.5）；
-      // 勿对全部阻焊盘做丝印 %LPC*%（曾抬 024 丝印数 mm²）。
-      if (
-        subtractMaskFromSilk(kicadPlot) &&
-        (lid === SILK_LAYER_TOP || lid === SILK_LAYER_BOTTOM)
-      ) {
-        const maskLid =
-          lid === SILK_LAYER_TOP ? MASK_LAYER_TOP : MASK_LAYER_BOTTOM;
-        if (pads.some((c) => Number(c.layer) === maskLid)) continue;
-      }
+      // 焊盘 layers 含 F/B.SilkS 时，同目录金标仍闪光该盘（42 块板 D03 数与
+      // 声明丝印的焊盘数一致，含 subtractmaskfromsilk=true）。不要因为同侧
+      // 还有 Mask 就丢掉这颗闪光。完整丝印∩阻焊裁剪不是「整盘不画」。
       // AD005 安装孔伴生 1mil 盘（width=height=0.0254）：金标铜层无 D03；
       // 误 flash 成 C0.0254 抬 In*.Cu 约 0.5mm²（8 孔×边条）。
       if (
@@ -3170,12 +3314,15 @@ function projectToGerbvLayers(
         pourIslandsByLayer.has(padLid)
       ) {
         const padR = mm(Math.max(Number(p.w), Number(p.h)) / 2);
-        // 连通抑制须按「同网」空间连通：落在同网 pour 岛铜（VOID 感知）或有同网走线。
-        // 不传 netId 会把落在**异网/平面网** pour 铜上的焊盘误判连通 → 内层过闪
-        //（14 LYR6 +1800、12 PWR1 +1100）。金标仅闪真连通盘，异网走 ACTUAL VOID。
-        const connected =
-          layerHasTraceAt(layerKey, pinXmm, pinYmm, padR * 0.5, pinNet) ||
-          viaOnIslandCopper(padLid, pinXmm, pinYmm, pinNet);
+        const connected = suppressConnected(
+          padLid,
+          layerKey,
+          pinXmm,
+          pinYmm,
+          pinNet,
+          String(def?.padstack_def_id || ""),
+          padR * 0.5,
+        );
         if (!connected) continue;
       }
       // 阻焊外扩已写在 pad_geometry（规则或手动，含手动 0）。
@@ -3329,24 +3476,43 @@ function projectToGerbvLayers(
               ? mm(stackPadFallback)
               : outer;
         // Altium Internal Plane：开窗 = hole + 2×Via PlaneClearance；Direct 同网免开窗；
-        // Relief 同网发 4-spoke 热焊盘；异网/NoConnect 整圆清铜。
+        // Relief 同网发 4-spoke 热焊盘；异网/NoConnect 整圆清铜。scoped 规则按对象求值。
         if (altiumNegPlaneIds.has(lid)) {
-          const vMode = planeConnectMode(lid, viaNet, "via");
-          if (vMode !== "skip" && planeClrForVia > 1e-9 && hole > 0) {
-            const innerDiam = hole + 2 * planeClrForVia;
-            if (
-              vMode === "thermal" &&
-              altiumPlaneReliefViaConductorMm > 1e-9 &&
-              altiumPlaneReliefViaAirgapMm > 1e-9
-            ) {
+          const viaCtx: PlaneObjCtx = {
+            kind: "via",
+            netName: netNameById.get(String(viaNet || "")) || "",
+            holeMm: hole,
+            padMm: layerOuter,
+            plated: true,
+            refdes: "",
+            packageName: "",
+          };
+          const connSel = selectPlaneConnect(altiumPlaneRules, viaCtx);
+          const vMode = planeConnectMode(lid, viaNet, "via", connSel?.style);
+          const clr = selectPlaneClearance(altiumPlaneRules, viaCtx) ?? planeClrForVia;
+          if (vMode !== "skip" && clr > 1e-9 && hole > 0) {
+            const innerDiam = hole + 2 * clr;
+            const reliefAir =
+              connSel?.airgapMm && connSel.airgapMm > 1e-9
+                ? connSel.airgapMm
+                : altiumPlaneReliefViaAirgapMm;
+            const reliefCond =
+              connSel?.conductorMm && connSel.conductorMm > 1e-9
+                ? connSel.conductorMm
+                : altiumPlaneReliefViaConductorMm;
+            const reliefEntries =
+              connSel?.entries && connSel.entries >= 1
+                ? Math.round(connSel.entries)
+                : altiumPlaneReliefViaEntries;
+            if (vMode === "thermal" && reliefCond > 1e-9 && reliefAir > 1e-9) {
               emitPlaneThermal(
                 ensure(lid),
                 x,
                 y,
                 innerDiam,
-                altiumPlaneReliefViaAirgapMm,
-                altiumPlaneReliefViaConductorMm,
-                altiumPlaneReliefViaEntries,
+                reliefAir,
+                reliefCond,
+                reliefEntries,
               );
             } else {
               ensure(lid).addFlashCircle(x, y, innerDiam);
@@ -3383,11 +3549,16 @@ function projectToGerbvLayers(
           continue;
         }
         // Suppress：有 pour 岛才连通抑制；无 pour 闪满 padstack（与 pads 一致）。
-        // 同网空间连通（VOID 感知）：异网/平面网铜上的 via 不算连通（见焊盘分支注释）。
         if (viaSuppressLayerIds.has(lid) && pourIslandsByLayer.has(lid)) {
-          const connected =
-            layerHasTraceAt(layer, x, y, layerOuter * 0.5, viaNet) ||
-            viaOnIslandCopper(lid, x, y, viaNet);
+          const connected = suppressConnected(
+            lid,
+            layer,
+            x,
+            y,
+            viaNet,
+            String(row.padstackdef_id || ""),
+            layerOuter * 0.5,
+          );
           if (!connected) continue;
         }
         if (
@@ -3417,22 +3588,41 @@ function projectToGerbvLayers(
         const layerOuter =
           layerPadDbu && layerPadDbu > 0 ? mm(layerPadDbu) : outer;
         if (altiumNegPlaneIds.has(lid)) {
-          const vMode = planeConnectMode(lid, viaNet, "via");
-          if (vMode !== "skip" && planeClrForVia > 1e-9 && hole > 0) {
-            const innerDiam = hole + 2 * planeClrForVia;
-            if (
-              vMode === "thermal" &&
-              altiumPlaneReliefViaConductorMm > 1e-9 &&
-              altiumPlaneReliefViaAirgapMm > 1e-9
-            ) {
+          const viaCtx: PlaneObjCtx = {
+            kind: "via",
+            netName: netNameById.get(String(viaNet || "")) || "",
+            holeMm: hole,
+            padMm: layerOuter,
+            plated: true,
+            refdes: "",
+            packageName: "",
+          };
+          const connSel = selectPlaneConnect(altiumPlaneRules, viaCtx);
+          const vMode = planeConnectMode(lid, viaNet, "via", connSel?.style);
+          const clr = selectPlaneClearance(altiumPlaneRules, viaCtx) ?? planeClrForVia;
+          if (vMode !== "skip" && clr > 1e-9 && hole > 0) {
+            const innerDiam = hole + 2 * clr;
+            const reliefAir =
+              connSel?.airgapMm && connSel.airgapMm > 1e-9
+                ? connSel.airgapMm
+                : altiumPlaneReliefViaAirgapMm;
+            const reliefCond =
+              connSel?.conductorMm && connSel.conductorMm > 1e-9
+                ? connSel.conductorMm
+                : altiumPlaneReliefViaConductorMm;
+            const reliefEntries =
+              connSel?.entries && connSel.entries >= 1
+                ? Math.round(connSel.entries)
+                : altiumPlaneReliefViaEntries;
+            if (vMode === "thermal" && reliefCond > 1e-9 && reliefAir > 1e-9) {
               emitPlaneThermal(
                 ensure(lid),
                 x,
                 y,
                 innerDiam,
-                altiumPlaneReliefViaAirgapMm,
-                altiumPlaneReliefViaConductorMm,
-                altiumPlaneReliefViaEntries,
+                reliefAir,
+                reliefCond,
+                reliefEntries,
               );
             } else {
               ensure(lid).addFlashCircle(x, y, innerDiam);
@@ -3467,9 +3657,15 @@ function projectToGerbvLayers(
           continue;
         }
         if (viaSuppressLayerIds.has(lid) && pourIslandsByLayer.has(lid)) {
-          const connected =
-            layerHasTraceAt(layer, x, y, layerOuter * 0.5, viaNet) ||
-            viaOnIslandCopper(lid, x, y, viaNet);
+          const connected = suppressConnected(
+            lid,
+            layer,
+            x,
+            y,
+            viaNet,
+            String(row.padstackdef_id || ""),
+            layerOuter * 0.5,
+          );
           if (!connected) continue;
         }
         if (
@@ -4754,8 +4950,9 @@ function projectToGerbvLayers(
     }
   }
 
-  // subtractmaskfromsilk：丝印∩阻焊的完整几何裁剪仍待对齐 KiCad。
-  // 同侧 Mask 的丝印焊盘已在 flash 循环跳过（081）；勿再对全部阻焊盘 %LPC*%（024）。
+  // subtractmaskfromsilk 的完整丝印∩阻焊裁剪仍待对齐 KiCad。金标在焊盘
+  // layers 声明丝印时仍闪光该盘（42 块板核对，D03 数=声明丝印的焊盘数），
+  // 所以丝印焊盘不再因同侧 Mask 被跳过；勿对全部阻焊盘做丝印 %LPC*%（024）。
   void subtractMaskFromSilk(kicadPlot);
 
   // Allegro TOP_SOLDERPAD：Dark 场 + Clear PIN（Cadence 负片胶片；≠ Pastemask）。

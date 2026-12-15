@@ -245,11 +245,10 @@ export function parseCircle(node: KicadNode): KicadCircle | undefined {
 }
 
 /**
- * 展开封装文本变量（对齐 FOOTPRINT::ResolveTextVar）。
- * 顺序：先 `${REFERENCE}` / `${VALUE}`，再遍历 `props` 做 `${Name}` → Value。
- * Reference/Value 键跳过二次替换，避免与专用占位符冲突。
- * 未知 `${…}` 保留原文（与 KiCad ExpandTextVars 未解析时一致）。
- * 066 丝印大量 `${Purpose PinN}` 依赖本函数 + scan 收集的 props。
+ * 展开封装文本变量（对齐 FOOTPRINT::ResolveTextVar / ExpandTextVars）。
+ * 变量名**大小写不敏感**：`${Value}`/`${value}`/`${VALUE}` 都指向 Value 字段
+ * （0414 金标对 `${Value}` 画出展开值；旧实现只认全大写，混合大小写落成字面量）。
+ * Reference/Value 内建键优先；自定义 property 不覆盖内建。未知 `${…}` 保留原文。
  */
 export function resolveText(
   raw: string,
@@ -257,19 +256,23 @@ export function resolveText(
   value: string,
   props?: Record<string, string>,
 ): string {
-  // 无 `$` 时短路，避免无意义的多轮 replace。
+  // 无 `$` 时短路，避免无意义的多轮替换。
   if (!raw.includes("$")) return raw;
-  let out = raw
-    .replaceAll("${REFERENCE}", refdes)
-    .replaceAll("${VALUE}", value);
+  const vars = new Map<string, string>();
+  vars.set("reference", refdes);
+  vars.set("value", value);
   if (props) {
     for (const [k, v] of Object.entries(props)) {
-      // 专用占位符已处理；勿用 property 原文再盖一次。
-      if (k === "Reference" || k === "Value") continue;
-      out = out.replaceAll(`\${${k}}`, v);
+      const lk = k.trim().toLowerCase();
+      // 内建占位符已处理；勿用 property 原文再盖一次。
+      if (lk === "reference" || lk === "value") continue;
+      if (!vars.has(lk)) vars.set(lk, v);
     }
   }
-  return out;
+  return raw.replace(/\$\{([^{}]+)\}/g, (tok, name: string) => {
+    const hit = vars.get(name.trim().toLowerCase());
+    return hit === undefined ? tok : hit;
+  });
 }
 
 export function readTextEffects(node: KicadNode): {

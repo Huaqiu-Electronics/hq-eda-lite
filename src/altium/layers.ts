@@ -179,6 +179,13 @@ export function altiumLayerFromName(layerName: string): number {
     const idx = Number.parseInt(mid[1]!, 10);
     if (idx >= 1 && idx <= 30) return 1 + idx;
   }
+  // Internal Plane N（39–54）：分割平面的 Polygon/Fill 原语挂在这类层名下
+  //（AD057 LAYER=PLANE2 / Internal Plane 2）。正式层名，非启发。
+  const plane = /^(?:INTERNAL\s*PLANE|PLANE)\s*(\d+)$/.exec(n);
+  if (plane) {
+    const idx = Number.parseInt(plane[1]!, 10);
+    if (idx >= 1 && idx <= 16) return 38 + idx;
+  }
   return 0;
 }
 

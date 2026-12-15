@@ -140,6 +140,17 @@ export interface GerbvImage {
     height: number,
     clear?: boolean
   ): GerbvImage;
+  /** KiCad AMHorizOval. End centers are offsets from (x,y), already rotated. */
+  addFlashHorizOval?(
+    x: number,
+    y: number,
+    width: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    clear?: boolean
+  ): GerbvImage;
   addFlashRoundRect?(
     x: number,
     y: number,

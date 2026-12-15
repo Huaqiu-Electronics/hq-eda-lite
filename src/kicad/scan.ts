@@ -675,8 +675,11 @@ function addFpGraphics(board: KicadBoard, fp: KicadNode, ownerRef: string) {
       pts,
       widthMm: readStrokeWidth(gr, 0.12),
       strokeType: readStrokeType(gr),
-      filled: readFilled(gr),
-      layer: readLayer(gr) || prop1(gr, "layer"),
+      // 老格式 LOGO 封装（0518 Mixed Lib:CPM12deg）fp_poly 无 (fill)：
+      // KiCad 老语义多边形默认填充（金标 G36 实证）；显式 (fill no) 才不填。
+      filled: child(gr, "fill") ? readFilled(gr) : true,
+      // 老格式 fp_* 图元可缺 (layer)：KiCad 默认 F.SilkS（0518 金标 F 丝印实证）。
+      layer: readLayer(gr) || prop1(gr, "layer") || "F.SilkS",
       ownerRef,
     });
   }

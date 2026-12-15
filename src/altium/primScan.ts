@@ -747,22 +747,24 @@ export function fillAltiumPlanePullback(
  */
 export function fillAltiumPlaneNets(
   boardProps: PropMap,
-  stack: { copper: { altiumIndex: number; isPlane?: boolean; netName?: string }[] },
+  stack: { copper: { altiumIndex: number; netName?: string }[] },
 ): void {
-  // PLANE{k}NETNAME 的 k 按「实际启用的内电层顺序」（1-based，slot 升序）编号，
-  // 而非 LAYER 槽号 38+n：孤立/未入栈的 Internal Plane 槽被跳过，编号向前压实。
-  // 例：AD057 仅 LAYER40(IP 槽2) 入栈 → 第 1 个启用面 → PLANE1NETNAME=GND。
-  const planes = stack.copper
-    .filter((c) => c.isPlane && c.altiumIndex >= 39 && c.altiumIndex <= 54)
-    .sort((a, b) => a.altiumIndex - b.altiumIndex);
-  let k = 0;
-  for (const cu of planes) {
-    k++;
+  // PLANE{n}NETNAME 按 LAYER 槽号映射：n = altiumIndex − 38（Internal Plane slot 39…54）。
+  // 实心单网面（AD009/013/058/074）据此取单网；分割平面写 (No Net)/(Multiple Nets)，
+  // 其真实网由各 PLANE 槽上的 Polygon/Fill 原语的 NET 承载（见 split-plane 处理）。
+  for (let n = 1; n <= 16; n++) {
     const raw = (
-      boardProps.get(`PLANE${k}NETNAME`) ??
-      boardProps.get(`plane${k}netname`) ??
+      boardProps.get(`PLANE${n}NETNAME`) ??
+      boardProps.get(`plane${n}netname`) ??
       ""
     ).trim();
-    if (raw) cu.netName = raw;
+    if (!raw) continue;
+    const altiumIndex = 38 + n;
+    for (const cu of stack.copper) {
+      if (cu.altiumIndex === altiumIndex) {
+        cu.netName = raw;
+        break;
+      }
+    }
   }
 }

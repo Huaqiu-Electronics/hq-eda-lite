@@ -404,11 +404,9 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
     if (layerClass !== kClassEtch) continue;
     if (board.fpDefKeys.has(u32(data, i + kShapeParentOff))) continue;
     if (spanX < 100 || spanY < 100 || spanX > spanMaxX || spanY > spanMaxY) continue;
-    // Byte1-only SHAPE hits can close near (0,0) outside the placement core.
-    if (overlap(minX, maxX, minY, maxY) <= 0) {
-      rejectedCore++;
-      continue;
-    }
+    // 勿在此用 placement-core overlap 拒绝（14：L6/L7 平面 y<core 的 4 块真 pour 被
+    // 误杀，V5 全保留）。板内归属统一由扫描后的 insideOutline(pourBox=core∪板框)
+    // 过滤，与 V5 ScanShapeEmit 同口径；原点附近假阳性由中心+溢出检验挡住。
     const nativeCurves = ring.arcs.some((edge) => edge.isArc);
     if (!nativeCurves && ringIsBadPour(ring.xs, ring.ys, units)) continue;
     const pts = makePolyPts(ring.xs, ring.ys, ring.arcs, units, true);

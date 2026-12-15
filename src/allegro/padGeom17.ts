@@ -76,6 +76,38 @@ export function copperBaseForMagic(magic: number): number {
   return (magic & kMagicMask) >= kPadLayout15 ? 0x41c : kCuBase;
 }
 
+/**
+ * 17.x 每层三子槽：REGULAR +0x00、FLASH/AntiPad +0x48、THERMAL +0x6c
+ * （0x90 步长内；实测 14 via 2200raw：+0x48=3200 antipad、+0x6c=3200 thermal OD）。
+ * type 23/28 为 FLASH/符号型；尺寸编码与 regular 相同（type,0,w,h）。
+ */
+function readSubSlot17(
+  data: Buffer,
+  padOff: number,
+  slot: number,
+  units: AllegroUnits,
+): { wMm: number; hMm: number } | null {
+  const base = padOff + slot;
+  if (base < 0 || base + 16 > data.length) return null;
+  const type = i32(data, base);
+  if (type === 0) return null;
+  const a = i32(data, base + 4);
+  const b = i32(data, base + 8);
+  const c = i32(data, base + 12);
+  let w = 0;
+  let h = 0;
+  if (a === 0 && dbuOk(b, units, 0.05) && dbuOk(c, units, 0.05)) {
+    w = b;
+    h = c;
+  } else if (dbuOk(a, units, 0.05) && dbuOk(b, units, 0.05)) {
+    w = a;
+    h = b;
+  } else {
+    return null;
+  }
+  return { wMm: units.rawToMm(Math.abs(w)), hMm: units.rawToMm(Math.abs(h)) };
+}
+
 export function readPadGeom17(
   data: Buffer,
   padOff: number,
@@ -108,6 +140,26 @@ export function readPadGeom17(
     // type=6 is FIG_RECTANGLE (AllegroPadShape); type=11 stays oblong.
     if (slot.figType === 3) {
       layer.figType = Math.abs(layer.sizeXMm - layer.sizeYMm) < 1e-4 ? 2 : 5;
+    }
+    // +0x48 FLASH/AntiPad：尺寸 ≥ regular 才认（同 16.x clearProbe 口径）。
+    const layerOff = copperBase + layerIndex * kCuStride;
+    const anti = readSubSlot17(data, padOff, layerOff + 0x48, units);
+    if (
+      anti &&
+      Math.max(anti.wMm, anti.hMm) >= Math.max(layer.sizeXMm, layer.sizeYMm) - 1e-6
+    ) {
+      layer.clearSizeXMm = anti.wMm;
+      layer.clearSizeYMm = anti.hMm;
+    }
+    // +0x6c THERMAL：OD 尺寸（type 23/2 均按 (type,0,w,h) 编码）。
+    const therm = readSubSlot17(data, padOff, layerOff + 0x6c, units);
+    if (
+      therm &&
+      therm.wMm > 0.01 && therm.wMm < 5 &&
+      therm.hMm > 0.01 && therm.hMm < 5
+    ) {
+      layer.thermalSizeXMm = therm.wMm;
+      layer.thermalSizeYMm = therm.hMm;
     }
     layers.push(layer);
     if (!outW) {
