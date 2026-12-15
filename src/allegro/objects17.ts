@@ -52,15 +52,11 @@ export function readObjects17(
   const fpDefKeys = new Set<number>();
   const accepted = new Set<number>();
 
-  for (const at of placed) {
+  const appendComp = (at: number, refdes: string) => {
     const type = u32(data, at);
     const key = u32(data, at + 4);
-    const refAt = refs.get(u32(data, at + 40));
-    if (refAt === undefined || accepted.has(key)) continue;
-    if (u32(data, refAt + 24) !== key) continue;
     const definition = u32(data, at + 12);
-    if (!packages.has(definition)) continue;
-
+    if (!packages.has(definition) || accepted.has(key)) return;
     const onBottomHigh = (type >>> 16) === 1;
     const subtype = (type >>> 8) & 0xff;
     let sourceAngle = i32Signed(data, at + 28) / 1000;
@@ -72,11 +68,10 @@ export function readObjects17(
     const embedded = type >>> 24;
     let layerIndex = -1;
     if (embedded > 0 && embedded < copperCount - 1) layerIndex = embedded;
-
     comps.push({
       key,
       definitionKey: definition,
-      refdes: names.get(u32(data, refAt + 28)) ?? "",
+      refdes,
       packageName: packages.get(definition) ?? "",
       xMm: units.rawToMm(i32Signed(data, at + 32)),
       yMm: units.rawToMm(i32Signed(data, at + 36)),
@@ -88,6 +83,20 @@ export function readObjects17(
     });
     fpDefKeys.add(definition);
     accepted.add(key);
+  };
+
+  for (const at of placed) {
+    const key = u32(data, at + 4);
+    const refAt = refs.get(u32(data, at + 40));
+    if (refAt === undefined || accepted.has(key)) continue;
+    if (u32(data, refAt + 24) !== key) continue;
+    appendComp(at, names.get(u32(data, refAt + 28)) ?? "");
+  }
+  // 无位号但有封装定义的放置（Donut 等机械/测试盘）。
+  for (const at of placed) {
+    const key = u32(data, at + 4);
+    if (accepted.has(key) || u32(data, at + 40) !== 0) continue;
+    appendComp(at, "");
   }
 
   return {

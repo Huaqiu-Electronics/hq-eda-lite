@@ -128,7 +128,8 @@ function indexPadSizes17(
   for (let i = 0; i + 40 <= data.length; i++) {
     if (data[i] !== kTypePad || data[i + 1] !== 0 || data[i + 2]! > 0x20) continue;
     const layerMode = u32(data, i + 32);
-    if (layerMode !== 1 && layerMode !== 257) continue;
+    // 1 / 257 常见；321（0x141）见于 Donut 等异形 padstack。
+    if (layerMode !== 1 && layerMode !== 257 && layerMode !== 321) continue;
     const name = (names.get(u32(data, i + 12)) ?? "").trim();
     if (!name) continue;
     const geomOffsets: number[] = [];
@@ -151,7 +152,7 @@ function indexPadSizes17(
     const key = u32(data, i + 4);
     const name = (names.get(u32(data, i + 12)) ?? "").trim();
     const layerMode = u32(data, i + 32);
-    if (key === 0 || byKey.has(key) || !name || (layerMode !== 1 && layerMode !== 257)) {
+    if (key === 0 || byKey.has(key) || !name || (layerMode !== 1 && layerMode !== 257 && layerMode !== 321)) {
       continue;
     }
     // Slot below the copper floor is a null pad (gold zero circle), not a 0.5 mm stub.
@@ -208,7 +209,8 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
   const fpPreFlip = new Map<number, boolean>();
   const fpLayers = new Map<number, number>();
   for (const comp of board.comps) {
-    if (comp.key && comp.refdes.trim()) {
+    // 无位号机械放置（Donut 等）也要进 fpRef，否则 SYMBOL 链无法归属。
+    if (comp.key) {
       fpRef.set(comp.key, comp.refdes.trim());
       fpDef.set(comp.key, comp.definitionKey);
       fpPreFlip.set(comp.key, !!comp.preFlipX);
@@ -311,9 +313,9 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
 
   const outPads: AllegroPad[] = [];
   for (const comp of board.comps) {
-    if (!comp.key) continue;
-    const ref = fpRef.get(comp.key);
-    if (!ref) continue;
+    if (!comp.key || !fpRef.has(comp.key)) continue;
+    const ref = fpRef.get(comp.key) ?? "";
+    const orphan = !ref;
     const seenNum = new Set<string>();
     const ordered: { key: number; node: PinNode }[] = [];
     const symBucket = pinsByFp.get(comp.key);
@@ -337,11 +339,12 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
       if (!sz) continue;
       const sourceX = board.units.rawToMm(node.x);
       const localX = fpPreFlip.get(comp.key) ? -sourceX : sourceX;
+      const localY = board.units.rawToMm(node.y);
       const pad: AllegroPad = {
         refdes: ref,
         number: node.number,
         xMm: localX,
-        yMm: board.units.rawToMm(node.y),
+        yMm: localY,
         sizeXMm: sz.xMm,
         sizeYMm: sz.yMm,
         drillMm: sz.drillMm,
@@ -366,6 +369,17 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
           inner = { ...inner, layerIndex: embedded };
           pad.layerGeometries = [inner];
         }
+      }
+      if (orphan) {
+        const mirroredX = comp.onBottom ? -localX : localX;
+        const rad = comp.angleDeg * 0.017453292519943295;
+        pad.xMm = comp.xMm + mirroredX * Math.cos(rad) - localY * Math.sin(rad);
+        pad.yMm = comp.yMm + mirroredX * Math.sin(rad) + localY * Math.cos(rad);
+        pad.boardLevel = true;
+        pad.isMechanical = true;
+        pad.ownerName = comp.packageName;
+        pad.angleDeg = comp.angleDeg;
+        pad.onBottom = comp.onBottom;
       }
       outPads.push(pad);
     }

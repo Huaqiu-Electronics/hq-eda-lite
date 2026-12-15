@@ -18,6 +18,8 @@ const kFigOblong = 6;
 const kFigOblong12 = 12;
 const kFigOblong2 = 11;
 const kFigShape = 22;
+/** Donut（Cadence/KiCad TYPE_DONUT=0x19）：外径 + Z1 内径。 */
+const kFigDonut = 25;
 const kMagicMask = 0xffffff00;
 const kPadLayout15 = 0x00150000;
 
@@ -29,8 +31,47 @@ function isCopperFig(type: number): boolean {
     type === kFigOblong ||
     type === kFigOblong2 ||
     type === kFigOblong12 ||
-    type === kFigShape
+    type === kFigShape ||
+    type === kFigDonut
   );
+}
+
+/** Donut → 外环+内环接缝多边形（FreePoly 填成圆环）。 */
+function donutOutlineMm(outerMm: number, innerMm: number): AllegroPt[] {
+  const outerR = outerMm * 0.5;
+  const innerR = innerMm * 0.5;
+  if (!(outerR > 0.01) || !(innerR > 0) || !(innerR < outerR - 1e-4)) return [];
+  const kSeg = 32;
+  const twoPi = Math.PI * 2;
+  const ring: AllegroPt[] = [];
+  for (let i = 0; i < kSeg; i++) {
+    const a = (twoPi * i) / kSeg;
+    ring.push({ xMm: outerR * Math.cos(a), yMm: outerR * Math.sin(a), isArc: false, cxMm: 0, cyMm: 0, radiusMm: 0, clockwise: false, widthMm: 0 });
+  }
+  for (let i = 0; i < kSeg; i++) {
+    const a = (twoPi * (kSeg - 1 - i)) / kSeg;
+    ring.push({ xMm: innerR * Math.cos(a), yMm: innerR * Math.sin(a), isArc: false, cxMm: 0, cyMm: 0, radiusMm: 0, clockwise: false, widthMm: 0 });
+  }
+  return ring;
+}
+
+function normalizeDonutLayer(
+  data: Buffer,
+  slotBase: number,
+  units: AllegroUnits,
+  layer: AllegroPadLayer,
+): void {
+  if (layer.figType !== kFigDonut) return;
+  const outerMm = Math.max(layer.sizeXMm, layer.sizeYMm);
+  const innerDbu = slotBase >= 0 && slotBase + 20 <= data.length ? i32(data, slotBase + 16) : 0;
+  const innerMm = dbuOk(innerDbu, units) ? units.rawToMm(Math.abs(innerDbu)) : 0;
+  const ring = donutOutlineMm(outerMm, innerMm);
+  if (ring.length < 6) {
+    layer.figType = kFigCircle;
+    return;
+  }
+  layer.outline = ring;
+  layer.figType = kFigShape;
 }
 
 function dbuOk(dbu: number, units: AllegroUnits, minMm = 0.05): boolean {
@@ -146,8 +187,9 @@ export function readPadGeom17(
     } else if (slot.figType === kFigOblong12) {
       layer.figType = kFigOblong2;
     }
-    // +0x48 FLASH/AntiPad：尺寸 ≥ regular 才认（同 16.x clearProbe 口径）。
     const layerOff = copperBase + layerIndex * kCuStride;
+    normalizeDonutLayer(data, padOff + layerOff, units, layer);
+    // +0x48 FLASH/AntiPad：尺寸 ≥ regular 才认（同 16.x clearProbe 口径）。
     const anti = readSubSlot17(data, padOff, layerOff + 0x48, units);
     if (
       anti &&
@@ -179,13 +221,15 @@ export function readPadGeom17(
     // Tech openings may be as small as ~0.025 mm; copper still uses 0.05 mm.
     const slot = readSlot(data, padOff, techBase + (14 + role) * kTechStride, units, 0.001);
     if (!slot) continue;
-    layers.push({
+    const techLayer: AllegroPadLayer = {
       layerIndex: -role - 1,
       sizeXMm: units.rawToMm(slot.w),
       sizeYMm: units.rawToMm(slot.h),
       figType: slot.figType === kFigOblong12 ? kFigOblong2 : slot.figType,
       outline: slot.figKey ? [...(figures.get(slot.figKey) ?? [])] : [],
-    });
+    };
+    normalizeDonutLayer(data, padOff + techBase + (14 + role) * kTechStride, units, techLayer);
+    layers.push(techLayer);
   }
   const hasCopper = layers.some((layer) => layer.layerIndex >= 0);
   if (!hasCopper && drillMm <= 0 && layers.length === 0) return null;

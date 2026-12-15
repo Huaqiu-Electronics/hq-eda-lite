@@ -193,6 +193,16 @@ function applyShape(source: AllegroPadLayer): {
   const width = mmToStore(source.sizeXMm);
   const height = mmToStore(source.sizeYMm);
   if (source.figType === 22 && source.outline.length >= 3) {
+    // contour 为正式源；raw.outline 同步一份给 V5 PinFlash。
+    const outline = tessellatePadOutline(source.outline).map((p) => ({
+      x: mmToStore(p.xMm),
+      y: mmToStore(p.yMm),
+    }));
+    const rawObj: Record<string, unknown> = {
+      source: "allegro_fig_shape",
+      outline,
+    };
+    if (source.syntheticPaste) rawObj.syntheticPaste = true;
     return {
       geometryType: 5,
       shapeClass: "custom",
@@ -200,9 +210,7 @@ function applyShape(source: AllegroPadLayer): {
       height,
       diameter: 0,
       corner: 0,
-      raw: source.syntheticPaste
-        ? '{"source":"allegro_fig_shape","note":"outline in pad_geometry_contour","syntheticPaste":true}'
-        : '{"source":"allegro_fig_shape","note":"outline in pad_geometry_contour"}',
+      raw: JSON.stringify(rawObj),
       custom: true,
     };
   }
