@@ -45,16 +45,30 @@ function readPadName(payload: Buffer): string {
  */
 function readPadSlotLenMm(sub5: Buffer, drillMm: number): number {
   if (sub5.length < 5 || drillMm <= 1e-9) return 0;
+  // 槽长可短于 HOLESIZE（AD013 椭圆孔 HOLEWIDTH=0.838 < drill=1.499）；
+  // 仅要求与孔径可区分。禁止过大假值（AD024 全文误读 ~42）。
+  const accept = (slot: number): number =>
+    slot > 0.05 && Math.abs(slot - drillMm) > 0.05 && slot < 50 ? slot : 0;
   if (sub5.length >= 596) {
+    // APAD6：holeshape@262 + slot@263（KiCad 布局）。部分板 holeshape 不在精确
+    // 262（AD013 椭圆槽孔 ASCII HOLETYPE=2/HOLEWIDTH 有值、二进制 @262≠2）；
+    // 仅在 250..280 窄窗扫 `00 02 <i32>`，禁止全文扫（AD024 安装孔假 _s42）。
     const holeShape = sub5[262] ?? 0;
-    if (holeShape !== 2) return 0;
-    const slot = auToMm(rdI32(sub5, 263));
-    return slot > drillMm + 0.05 && slot < 50 ? slot : 0;
+    if (holeShape === 2) {
+      const slot = accept(auToMm(rdI32(sub5, 263)));
+      if (slot > 0) return slot;
+    }
+    for (let i = 251; i <= 279 && i + 4 < sub5.length; i++) {
+      if (sub5[i] !== 2 || sub5[i - 1] !== 0) continue;
+      const slot = accept(auToMm(rdI32(sub5, i + 1)));
+      if (slot > 0) return slot;
+    }
+    return 0;
   }
   for (let i = 1; i + 4 < sub5.length; i++) {
     if (sub5[i] !== 2 || sub5[i - 1] !== 0) continue;
-    const slot = auToMm(rdI32(sub5, i + 1));
-    if (slot > drillMm + 0.05 && slot < 50) return slot;
+    const slot = accept(auToMm(rdI32(sub5, i + 1)));
+    if (slot > 0) return slot;
   }
   return 0;
 }

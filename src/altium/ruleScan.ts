@@ -145,15 +145,20 @@ export function fillAltiumRuleFromProps(props: PropMap, rule: AltiumRule): boole
     rule.gapMm = firstLen(props, ["RELIEFAIRGAP", "AIRGAPWIDTH"]);
     rule.widthMm = firstLen(props, ["RELIEFCONDUCTORWIDTH"]);
     rule.minWidthMm = Number.parseFloat(propGet(props, "RELIEFENTRIES", "0"));
+    const reliefExp = firstLen(props, ["RELIEFEXPANSION"]);
     // PAD./VIA. 前缀 Relief 几何（AD013/074：All 规则分流存 pad/via 各自参数）。
     rule.padReliefAirgapMm = firstLen(props, ["PAD.RELIEFAIRGAP"]) || rule.gapMm;
     rule.padReliefConductorMm = firstLen(props, ["PAD.RELIEFCONDUCTORWIDTH"]) || rule.widthMm;
     rule.padReliefEntries =
       Number.parseFloat(propGet(props, "PAD.RELIEFENTRIES", "0")) || rule.minWidthMm;
+    rule.padReliefExpansionMm =
+      firstLen(props, ["PAD.RELIEFEXPANSION"]) || reliefExp;
     rule.viaReliefAirgapMm = firstLen(props, ["VIA.RELIEFAIRGAP"]) || rule.gapMm;
     rule.viaReliefConductorMm = firstLen(props, ["VIA.RELIEFCONDUCTORWIDTH"]) || rule.widthMm;
     rule.viaReliefEntries =
       Number.parseFloat(propGet(props, "VIA.RELIEFENTRIES", "0")) || rule.minWidthMm;
+    rule.viaReliefExpansionMm =
+      firstLen(props, ["VIA.RELIEFEXPANSION"]) || reliefExp;
   } else if (kindUp === "HOLESIZE") {
     rule.minWidthMm = firstLen(props, ["MINLIMIT"]);
     rule.maxWidthMm = firstLen(props, ["MAXLIMIT"]);

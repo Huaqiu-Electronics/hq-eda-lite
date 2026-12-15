@@ -162,12 +162,36 @@ function countCopper(layers: KicadNode): number {
   return Math.max(2, readCopperLayerNames(layers).length || 2);
 }
 
+/**
+ * `(layer X)` 或 `(layers A B …)`；多一层推一条。
+ * 走线（0765）与图元（0060/0599 Cu+Mask）共用。
+ */
+function readLayerList(node: KicadNode): string[] {
+  const layersN = child(node, "layers");
+  if (layersN) {
+    const out: string[] = [];
+    for (let i = 1; i < layersN.kids.length; i++) {
+      const a = atomAt(layersN, i);
+      if (a) out.push(a);
+    }
+    if (out.length) return out;
+  }
+  const one = prop1(node, "layer");
+  return one ? [one] : [];
+}
+
+/** 多层层表展开时必须拷点环：共享 pts 会被 flipKicadBoardYToHq 翻两次回到原 Y（0969）。 */
+function clonePts(pts: { xMm: number; yMm: number; isArc?: boolean; cxMm?: number; cyMm?: number; radiusMm?: number; clockwise?: boolean }[]) {
+  return pts.map((p) => ({ ...p }));
+}
+
 function parseArcNode(node: KicadNode): KicadArc | null {
   const parsed = parseArc(node) || arcFromSME(node);
   if (!parsed) return null;
   return {
     ...parsed,
     widthMm: readStrokeWidth(node, 0.15),
+    // 层由调用方按 readLayerList 展开；此处仅保留单层兼容字段。
     layer: readLayer(node) || prop1(node, "layer"),
     ownerRef: parsed.ownerRef || "",
   };
@@ -193,6 +217,7 @@ function parseCircleNode(node: KicadNode): KicadCircle | null {
     radiusMm: Math.hypot(end.x - center.x, end.y - center.y),
     widthMm: readStrokeWidth(node, 0.15),
     filled: readFilled(node),
+    // 层由调用方按 readLayerList 展开。
     layer: readLayer(node) || prop1(node, "layer"),
     ownerRef: "",
   };
@@ -679,61 +704,78 @@ function parseFootprint(node: KicadNode): KicadFp | null {
  * 文本 knockout / mirror 属性在 parse 文本节点时读取，不在本函数展开笔画。
  */
 function addFpGraphics(board: KicadBoard, fp: KicadNode, ownerRef: string) {
+  // `(layers A B…)` 一层一条；仅缺层才默认 F.SilkS（勿把 Cu+Mask 误成丝印）。
   for (const gr of children(fp, "fp_line")) {
     const s = readXy(gr, "start");
     const e = readXy(gr, "end");
     if (!s || !e) continue;
-    board.graphics.push({
-      x1Mm: s.x,
-      y1Mm: s.y,
-      x2Mm: e.x,
-      y2Mm: e.y,
-      widthMm: readStrokeWidth(gr, 0.15),
-      strokeType: readStrokeType(gr),
-      layer: readLayer(gr) || prop1(gr, "layer"),
-      ownerRef,
-    });
+    const layers = readLayerList(gr);
+    const resolved = layers.length ? layers : ["F.SilkS"];
+    const widthMm = readStrokeWidth(gr, 0.15);
+    const strokeType = readStrokeType(gr);
+    for (const layer of resolved) {
+      if (!isFpGfxLayer(layer)) continue;
+      board.graphics.push({
+        x1Mm: s.x,
+        y1Mm: s.y,
+        x2Mm: e.x,
+        y2Mm: e.y,
+        widthMm,
+        strokeType,
+        layer,
+        ownerRef,
+      });
+    }
   }
   for (const gr of children(fp, "fp_arc")) {
     const a = parseArcNode(gr);
-    if (a) {
-      a.ownerRef = ownerRef;
-      board.arcs.push(a);
+    if (!a) continue;
+    const layers = readLayerList(gr);
+    const resolved = layers.length ? layers : ["F.SilkS"];
+    for (const layer of resolved) {
+      if (!isFpGfxLayer(layer)) continue;
+      board.arcs.push({ ...a, layer, ownerRef });
     }
   }
   for (const gr of children(fp, "fp_circle")) {
     const c = parseCircleNode(gr);
-    if (c) {
-      c.ownerRef = ownerRef;
-      board.circles.push(c);
+    if (!c) continue;
+    const layers = readLayerList(gr);
+    const resolved = layers.length ? layers : ["F.SilkS"];
+    for (const layer of resolved) {
+      if (!isFpGfxLayer(layer)) continue;
+      board.circles.push({ ...c, layer, ownerRef });
     }
   }
-  // fp_curve：与 gr_curve 同，KiCad Gerber 弦高 10nm；缺层默认 F.SilkS（0546/0817）。
+  // fp_curve：与 gr_curve 同，KiCad Gerber 弦高 10nm；仅缺层默认 F.SilkS（0546/0817）。
   for (const gr of children(fp, "fp_curve")) {
     const ctrl = readPts(gr);
     if (ctrl.length < 4) continue;
-    pushCubicCurveLines(
-      board,
-      ctrl,
-      readStrokeWidth(gr, 0.15),
-      readLayer(gr) || prop1(gr, "layer") || "F.SilkS",
-      ownerRef,
-    );
+    const layers = readLayerList(gr);
+    const resolved = layers.length ? layers : ["F.SilkS"];
+    const widthMm = readStrokeWidth(gr, 0.15);
+    for (const layer of resolved) {
+      if (!isFpGfxLayer(layer)) continue;
+      pushCubicCurveLines(board, ctrl, widthMm, layer, ownerRef);
+    }
   }
   for (const gr of children(fp, "fp_poly")) {
     const pts = readPts(gr);
     if (pts.length < 3) continue;
-    board.polys.push({
+    const layers = readLayerList(gr);
+    const resolved = layers.length ? layers : ["F.SilkS"];
+    const base = {
       pts,
       widthMm: readStrokeWidth(gr, 0.12),
       strokeType: readStrokeType(gr),
-      // 老格式 LOGO 封装（0518 Mixed Lib:CPM12deg）fp_poly 无 (fill)：
-      // KiCad 老语义多边形默认填充（金标 G36 实证）；显式 (fill no) 才不填。
+      // 老格式 LOGO 封装（0518）fp_poly 无 (fill)：默认填充；显式 (fill no) 才不填。
       filled: child(gr, "fill") ? readFilled(gr) : true,
-      // 老格式 fp_* 图元可缺 (layer)：KiCad 默认 F.SilkS（0518 金标 F 丝印实证）。
-      layer: readLayer(gr) || prop1(gr, "layer") || "F.SilkS",
       ownerRef,
-    });
+    };
+    for (const layer of resolved) {
+      if (!isFpGfxLayer(layer)) continue;
+      board.polys.push({ ...base, pts: clonePts(base.pts), layer });
+    }
   }
   for (const gr of children(fp, "fp_rect")) {
     const s = readXy(gr, "start");
@@ -741,15 +783,20 @@ function addFpGraphics(board: KicadBoard, fp: KicadNode, ownerRef: string) {
     if (!s || !e) continue;
     // (radius R)：圆角/胶囊描边；无 radius 仍为直角四边（075 Edge 开槽）。
     const rr = numReal(prop1(gr, "radius"), 0);
-    board.polys.push({
+    const layers = readLayerList(gr);
+    const resolved = layers.length ? layers : ["F.SilkS"];
+    const base = {
       pts: roundedRectStrokePts(s.x, s.y, e.x, e.y, rr),
       widthMm: readStrokeWidth(gr, 0.12),
       strokeType: readStrokeType(gr),
       filled: readFilled(gr),
-      layer: readLayer(gr) || prop1(gr, "layer"),
       ownerRef,
-      fromRect: true,
-    });
+      fromRect: true as const,
+    };
+    for (const layer of resolved) {
+      if (!isFpGfxLayer(layer)) continue;
+      board.polys.push({ ...base, pts: clonePts(base.pts), layer });
+    }
   }
   for (const t of children(fp, "fp_text")) {
     const text = parseTextNode(t, ownerRef, atomAt(t, 1) === "reference");
@@ -1119,21 +1166,24 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
       const n = child(seg, "net");
       return n ? readNet(n) : { netId: 0, netName: "" };
     })();
-    board.segments.push({
-      x1Mm: s.x,
-      y1Mm: s.y,
-      x2Mm: e.x,
-      y2Mm: e.y,
-      widthMm: readStrokeWidth(seg, 0.25) || numProp(seg, "width", 0.25),
-      layer: prop1(seg, "layer"),
-      netId: segNet.netId,
-      netName: segNet.netName,
-      isArc: false,
-      cxMm: 0,
-      cyMm: 0,
-      radiusMm: 0,
-      clockwise: false,
-    });
+    const widthMm = readStrokeWidth(seg, 0.25) || numProp(seg, "width", 0.25);
+    for (const layer of readLayerList(seg)) {
+      board.segments.push({
+        x1Mm: s.x,
+        y1Mm: s.y,
+        x2Mm: e.x,
+        y2Mm: e.y,
+        widthMm,
+        layer,
+        netId: segNet.netId,
+        netName: segNet.netName,
+        isArc: false,
+        cxMm: 0,
+        cyMm: 0,
+        radiusMm: 0,
+        clockwise: false,
+      });
+    }
   }
 
   for (const arcNode of children(root, "arc")) {
@@ -1144,22 +1194,25 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
       const n = child(arcNode, "net");
       return n ? readNet(n) : { netId: 0, netName: "" };
     })();
-    const item: KicadSeg = {
-      x1Mm: a.x1Mm,
-      y1Mm: a.y1Mm,
-      x2Mm: a.x2Mm,
-      y2Mm: a.y2Mm,
-      widthMm: readStrokeWidth(arcNode, 0.25) || numProp(arcNode, "width", 0.25),
-      layer: prop1(arcNode, "layer"),
-      netId: arcNet.netId,
-      netName: arcNet.netName,
-      isArc: true,
-      cxMm: a.cxMm,
-      cyMm: a.cyMm,
-      radiusMm: a.radiusMm,
-      clockwise: a.clockwise,
-    };
-    board.segments.push(item);
+    const widthMm =
+      readStrokeWidth(arcNode, 0.25) || numProp(arcNode, "width", 0.25);
+    for (const layer of readLayerList(arcNode)) {
+      board.segments.push({
+        x1Mm: a.x1Mm,
+        y1Mm: a.y1Mm,
+        x2Mm: a.x2Mm,
+        y2Mm: a.y2Mm,
+        widthMm,
+        layer,
+        netId: arcNet.netId,
+        netName: arcNet.netName,
+        isArc: true,
+        cxMm: a.cxMm,
+        cyMm: a.cyMm,
+        radiusMm: a.radiusMm,
+        clockwise: a.clockwise,
+      });
+    }
   }
 
   for (const via of children(root, "via")) {
@@ -1228,41 +1281,57 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
   }
 
   // 板级直线：含 Edge.Cuts 与普通绘图；虚线 type 写入 strokeType。
+  // `(layers A B…)` 一层一条（同走线；0060/0599 Cu+Mask 图元）。
   for (const gr of children(root, "gr_line")) {
     const s = readXy(gr, "start");
     const e = readXy(gr, "end");
     if (!s || !e) continue;
-    board.graphics.push({
-      x1Mm: s.x,
-      y1Mm: s.y,
-      x2Mm: e.x,
-      y2Mm: e.y,
-      widthMm: readStrokeWidth(gr, 0.15),
-      strokeType: readStrokeType(gr),
-      layer: readLayer(gr) || prop1(gr, "layer"),
-      ownerRef: "",
-    });
+    const layers = readLayerList(gr);
+    const resolved = layers.length ? layers : [""];
+    const widthMm = readStrokeWidth(gr, 0.15);
+    const strokeType = readStrokeType(gr);
+    for (const layer of resolved) {
+      board.graphics.push({
+        x1Mm: s.x,
+        y1Mm: s.y,
+        x2Mm: e.x,
+        y2Mm: e.y,
+        widthMm,
+        strokeType,
+        layer,
+        ownerRef: "",
+      });
+    }
   }
   // gr_curve：三次贝塞尔，按 KiCad Gerber 默认弦高 10nm 离散（原固定 12 段过稀）。
   // 034/0635/0695 丝印 logo 大量 gr_curve；漏解析或过稀会少面积。
   for (const gr of children(root, "gr_curve")) {
     const ctrl = readPts(gr);
     if (ctrl.length < 4) continue;
-    pushCubicCurveLines(
-      board,
-      ctrl,
-      readStrokeWidth(gr, 0.15),
-      readLayer(gr) || prop1(gr, "layer"),
-      "",
-    );
+    const layers = readLayerList(gr);
+    const resolved = layers.length ? layers : [""];
+    const widthMm = readStrokeWidth(gr, 0.15);
+    for (const layer of resolved) {
+      pushCubicCurveLines(board, ctrl, widthMm, layer, "");
+    }
   }
   for (const gr of children(root, "gr_arc")) {
     const a = parseArcNode(gr);
-    if (a) board.arcs.push(a);
+    if (!a) continue;
+    const layers = readLayerList(gr);
+    const resolved = layers.length ? layers : [""];
+    for (const layer of resolved) {
+      board.arcs.push({ ...a, layer });
+    }
   }
   for (const gr of children(root, "gr_circle")) {
     const c = parseCircleNode(gr);
-    if (c) board.circles.push(c);
+    if (!c) continue;
+    const layers = readLayerList(gr);
+    const resolved = layers.length ? layers : [""];
+    for (const layer of resolved) {
+      board.circles.push({ ...c, layer });
+    }
   }
   // PCB_TARGET：Pcbnew PlotPcbTarget = 圆 + 十字。plus：r=size/3、臂 ±size/2；
   // x：r=size/2、斜臂 ±size/2（013 Edge 漏画 ≈1.48 mm²）。
@@ -1300,19 +1369,24 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
   }
   // gr_poly / gr_rect：四点矩形亦入 polys，便于与 fp_rect 共用描边/虚线展开。
   // 023 B Silk 虚线框即 gr_rect+(type dash)；fill no + width>0 只描边不铺铜。
+  // `(layers A B…)` 一层一条（0969/0599 Cu+Mask）。
   for (const gr of children(root, "gr_poly")) {
     const pts = readPts(gr);
     if (pts.length < 3) continue;
     // 老格式板级 gr_poly 可缺 (fill)：与 fp_poly 同，KiCad 老语义默认填充
     //（0635 F Silk 金标 G36=2；显式 (fill no) 才不填）。
-    board.polys.push({
+    const layers = readLayerList(gr);
+    const resolved = layers.length ? layers : [""];
+    const base = {
       pts,
       widthMm: readStrokeWidth(gr, 0.12),
       strokeType: readStrokeType(gr),
       filled: child(gr, "fill") ? readFilled(gr) : true,
-      layer: readLayer(gr) || prop1(gr, "layer"),
       ownerRef: "",
-    });
+    };
+    for (const layer of resolved) {
+      board.polys.push({ ...base, pts: clonePts(base.pts), layer });
+    }
   }
   for (const gr of children(root, "gr_rect")) {
     const s = readXy(gr, "start");
@@ -1320,15 +1394,19 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
     if (!s || !e) continue;
     // 角序与圆角弧见 roundedRectStrokePts；丝印写出阶段再规范 AA 直角框。
     const rr = numReal(prop1(gr, "radius"), 0);
-    board.polys.push({
+    const layers = readLayerList(gr);
+    const resolved = layers.length ? layers : [""];
+    const base = {
       pts: roundedRectStrokePts(s.x, s.y, e.x, e.y, rr),
       widthMm: readStrokeWidth(gr, 0.12),
       strokeType: readStrokeType(gr),
       filled: readFilled(gr),
-      layer: readLayer(gr) || prop1(gr, "layer"),
       ownerRef: "",
-      fromRect: true,
-    });
+      fromRect: true as const,
+    };
+    for (const layer of resolved) {
+      board.polys.push({ ...base, pts: clonePts(base.pts), layer });
+    }
   }
   for (const gr of children(root, "gr_text")) {
     const t = parseTextNode(gr, "", false);

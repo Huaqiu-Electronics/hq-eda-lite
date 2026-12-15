@@ -1,4 +1,5 @@
 import type { KicadBoard, KicadLine, KicadPt } from "../types";
+import { decodeFillRings } from "../fillRings";
 import { fractureFilledPoly } from "../fractureFilledPoly";
 import { LAYER, mapKicadLayer, mmToStore } from "../layers";
 import { TBL } from "./ids";
@@ -114,26 +115,35 @@ export function writeNonCopperZone(
   rings: KicadPt[][],
 ): void {
   for (const ring of rings) {
-    const id = ctx.board.nextId("area_figure", TBL.AreaFigure);
-    ctx.board.table("area_figure").add({
-      id,
-      obj_type: "2",
-      figure_type: "0",
-      figure_name: /paste/i.test(sourceLayer)
-        ? "kicad_paste_zone"
-        : /mask/i.test(sourceLayer)
-          ? "kicad_mask_zone"
-          : "kicad_silk_zone",
-      geometry_type: "4",
-      layer_id: String(layerId),
-      source_shape_type: "3",
-      usage_raw: sourceLayer,
-      is_filled: "1",
-    });
-    ctx.board.addNode(id);
-    // Keep KiCad's connected ring: retraced bridges preserve holes in a G36 region.
-    writeContour(ctx, id, ring, 1, 0);
-    ctx.stats.filledWritten++;
+    // V5 KicadMaskWrite：精确往返桥 → 外环+孔（contour_type=2）。禁 Clipper/成面启发式。
+    const islands = decodeFillRings(ring);
+    if (!islands) {
+      throw new Error(
+        `KiCad non-copper zone fill-ring decode failed on ${sourceLayer}`,
+      );
+    }
+    for (const island of islands) {
+      const id = ctx.board.nextId("area_figure", TBL.AreaFigure);
+      ctx.board.table("area_figure").add({
+        id,
+        obj_type: "2",
+        figure_type: "0",
+        figure_name: /paste/i.test(sourceLayer)
+          ? "kicad_paste_zone"
+          : /mask/i.test(sourceLayer)
+            ? "kicad_mask_zone"
+            : "kicad_silk_zone",
+        geometry_type: "4",
+        layer_id: String(layerId),
+        source_shape_type: "3",
+        usage_raw: sourceLayer,
+        is_filled: "1",
+      });
+      ctx.board.addNode(id);
+      writeContour(ctx, id, island.outer, 1, 0);
+      island.holes.forEach((h, i) => writeContour(ctx, id, h, 2, i + 1));
+      ctx.stats.filledWritten++;
+    }
   }
 }
 

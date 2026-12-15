@@ -593,11 +593,15 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
     if (at < 0 || count < 1 || count > 256 || end > index.data.length) {
       return emptyGeom();
     }
+    // PADSTACK head 高字节 = 绝对起始铜层（VIA8C16_L7_TO_L10→6；L3_L10→2）。
+    // 槽表仅存 count 层相对几何；禁把盲孔/底侧栈重映射成 0…n−1（TOP 过闪共性）。
+    const startLayer = index.word(at) >>> 24;
     const result = emptyGeom();
     result.drillMm = units.rawToMm(index.word(at + 16) | 0);
     for (let layerIndex = 0; layerIndex < count; layerIndex++) {
+      const absLayer = startLayer + layerIndex;
       const layer: AllegroPadLayer = {
-        layerIndex,
+        layerIndex: absLayer,
         sizeXMm: 0,
         sizeYMm: 0,
         figType: 0,
@@ -610,7 +614,7 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
       // Keep AntiPad-only layers (Null REGULAR-PAD) so writers can emit pad_use_type=3
       // without inventing a Regular diameter from the stack summary sizeMm.
       const clearProbe: AllegroPadLayer = {
-        layerIndex,
+        layerIndex: absLayer,
         sizeXMm: 0,
         sizeYMm: 0,
         figType: 0,

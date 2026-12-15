@@ -1214,14 +1214,16 @@ function projectToGerbvLayers(
   /** PlaneConnect 风格（pad/via 分流）：direct|relief|noconnect；缺省 relief。 */
   let altiumPlaneConnectPadStyle = "relief";
   let altiumPlaneConnectViaStyle = "relief";
-  /** Relief 热焊盘几何（正式 RELIEFAIRGAP / RELIEFCONDUCTORWIDTH / RELIEFENTRIES；pad/via 分流）。 */
+  /** Relief 热焊盘几何（正式 RELIEFAIRGAP / RELIEFCONDUCTORWIDTH / RELIEFENTRIES / RELIEFEXPANSION；pad/via 分流）。 */
   let altiumPlaneReliefPadAirgapMm = 0;
   let altiumPlaneReliefPadConductorMm = 0;
+  let altiumPlaneReliefPadExpansionMm = 0;
   /** Scoped 平面规则（PLANECONNECT/PLANECLEARANCE 全量，PRIORITY 升序）；空 = 无。 */
   let altiumPlaneRules: PlaneRuleRow[] = [];
   let altiumPlaneReliefPadEntries = 4;
   let altiumPlaneReliefViaAirgapMm = 0;
   let altiumPlaneReliefViaConductorMm = 0;
+  let altiumPlaneReliefViaExpansionMm = 0;
   let altiumPlaneReliefViaEntries = 4;
   let altiumPlaneClearanceMm = 0;
   /** Via 专用 PlaneClearance（SCOPE=IsVia）；缺省回退板级 all。 */
@@ -1271,6 +1273,10 @@ function projectToGerbvLayers(
       const v = Number(row.value);
       if (Number.isFinite(v) && v >= 1) altiumPlaneReliefPadEntries = Math.round(v);
     }
+    if (row.key === "altium_plane_relief_pad_expansion_mm") {
+      const v = Number(row.value);
+      if (Number.isFinite(v) && v > 0) altiumPlaneReliefPadExpansionMm = v;
+    }
     if (row.key === "altium_plane_relief_via_airgap_mm") {
       const v = Number(row.value);
       if (Number.isFinite(v) && v > 0) altiumPlaneReliefViaAirgapMm = v;
@@ -1282,6 +1288,10 @@ function projectToGerbvLayers(
     if (row.key === "altium_plane_relief_via_entries") {
       const v = Number(row.value);
       if (Number.isFinite(v) && v >= 1) altiumPlaneReliefViaEntries = Math.round(v);
+    }
+    if (row.key === "altium_plane_relief_via_expansion_mm") {
+      const v = Number(row.value);
+      if (Number.isFinite(v) && v > 0) altiumPlaneReliefViaExpansionMm = v;
     }
     if (row.key === "altium_plane_nets") {
       // "physIdx=NetName;..."
@@ -1457,16 +1467,16 @@ function projectToGerbvLayers(
   };
   /**
    * 负片平面热焊盘清铜：金标 `%AMTHDn*` + Gerber primitive 7（rot 45°）。
-   * innerDiam = hole/pad+2×PlaneClearance（hub）；
-   * outer = inner+2×RELIEFAIRGAP（径向环宽）；
-   * gap 参数 = RELIEFCONDUCTORWIDTH（金标 THD gap；AD013 Fixations 0.762 ≠ airgap）。
+   * 金标 AMPARAMS（AD013/074/019）：XSize=OD（该层铜盘径）、Gap=RELIEFAIRGAP、
+   * Width=RELIEFCONDUCTORWIDTH（宏 gap 参数）。故 OD=padDiam，ID=OD−2×air，
+   * gap=conductor；禁止用 hole+2×PlaneClearance 当 hub 再外扩 air（会整体偏大一圈）。
    * 禁 FreePoly 弦近似。
    */
   const emitPlaneThermal = (
     img: GerbvImage,
     cx: number,
     cy: number,
-    innerDiam: number,
+    padDiam: number,
     airgapMm: number,
     spokeWidthMm: number,
     _entries: number,
@@ -1475,7 +1485,12 @@ function projectToGerbvLayers(
       .addFlashThermal;
     const air = Math.max(airgapMm, 1e-4);
     const gap = Math.max(spokeWidthMm > 1e-9 ? spokeWidthMm : air, 1e-4);
-    const outerDiam = innerDiam + 2 * air;
+    const outerDiam = padDiam;
+    const innerDiam = outerDiam - 2 * air;
+    if (!(innerDiam > 1e-9) || !(outerDiam > innerDiam)) {
+      img.addFlashCircle(cx, cy, outerDiam, true);
+      return;
+    }
     if (typeof thermal === "function") {
       (thermal as Function).call(
         img,
@@ -1492,7 +1507,11 @@ function projectToGerbvLayers(
     // 无 THD API：退化为外径整圆 antipad。
     img.addFlashCircle(cx, cy, outerDiam, true);
   };
-  /** 椭圆/槽孔 Plane thermal：金标 %AMTHOVALD*（js-gerbv addFlashThermalOval）。 */
+  /**
+   * 椭圆/槽孔 Plane thermal：金标 %AMTHOVALD*（js-gerbv addFlashThermalOval）。
+   * 槽孔：hub=slot+2×PlaneClearance（金标 So；AD013 1.6002）；非槽椭圆：hub=铜盘 pw/ph。
+   * js-gerbv 内 Si=So−2×RELIEFAIRGAP（勿再对外扩 air）。
+   */
   const emitPlaneThermalOval = (
     img: GerbvImage,
     cx: number,
@@ -3273,13 +3292,22 @@ function projectToGerbvLayers(
           !ovalPad &&
           !hasSlot
         ) {
-          // 圆盘 Relief：hub=hole+2×PlaneClearance；gap=RELIEFCONDUCTORWIDTH。
-          const innerDiam = holeMm > 1e-9 ? holeMm + 2 * clr : Math.max(pw, ph);
+          // 圆盘 Relief OD（金标 AMPARAMS XSize；ID=OD−2×Gap；gap 宏参=Width）：
+          // Gap≡Width：OD=antipad+2×air（hub=antipad；AD009/074）。
+          // Gap≠Width：OD=max(盘, antipad)（AD013 Fixations/CN4）。
+          const antipad = holeMm > 1e-9 ? holeMm + 2 * clr : 0;
+          const padDiam = Math.max(pw, ph);
+          if (!(padDiam > 1e-9) && !(antipad > 1e-9)) continue;
+          const airEqCond = Math.abs(reliefAir - reliefCond) < 1e-4;
+          const outerDiam = airEqCond
+            ? antipad + 2 * reliefAir
+            : Math.max(padDiam, antipad);
+          if (!(outerDiam > 1e-9)) continue;
           emitPlaneThermal(
             img,
             pinXmm,
             pinYmm,
-            innerDiam,
+            outerDiam,
             reliefAir,
             reliefCond,
             reliefEntries,
@@ -3290,9 +3318,26 @@ function projectToGerbvLayers(
           reliefAir > 1e-9 &&
           (ovalPad || hasSlot)
         ) {
-          // 椭圆/槽孔 Relief：金标 %AMTHOVALD*；hub=slot/pad+2×PlaneClearance。
-          const hubW = (hasSlot ? slotWm : pw) + 2 * clr;
-          const hubH = (hasSlot ? slotHm : ph) + 2 * clr;
+          // 槽孔 THOVALD：正式 So=slot短+2×(RELIEFEXPANSION+RELIEFAIRGAP)
+          // （AD013/019/022/074 金标；非 PlaneClearance / 非 Gap≡Width 启发）。
+          // 长轴差取自 |slotW−slotH|；js-gerbv 内 Si=So−2×air。
+          let hubW: number;
+          let hubH: number;
+          if (hasSlot) {
+            const reliefExp =
+              connSel?.expansionMm && connSel.expansionMm > 1e-9
+                ? connSel.expansionMm
+                : altiumPlaneReliefPadExpansionMm;
+            const len = Math.abs(slotWm - slotHm);
+            const stroke =
+              Math.min(slotWm, slotHm) + 2 * (reliefExp + reliefAir);
+            hubW = stroke;
+            hubH = stroke + len;
+          } else {
+            hubW = pw;
+            hubH = ph;
+          }
+          if (!(hubW > 1e-9 && hubH > 1e-9)) continue;
           emitPlaneThermalOval(
             img,
             pinXmm,
@@ -3664,11 +3709,17 @@ function projectToGerbvLayers(
                 ? Math.round(connSel.entries)
                 : altiumPlaneReliefViaEntries;
             if (vMode === "thermal" && reliefCond > 1e-9 && reliefAir > 1e-9) {
+              const antipad = hole + 2 * clr;
+              const viaPad = layerOuter > 1e-9 ? layerOuter : 0;
+              const airEqCond = Math.abs(reliefAir - reliefCond) < 1e-4;
+              const outerDiam = airEqCond
+                ? antipad + 2 * reliefAir
+                : Math.max(viaPad, antipad);
               emitPlaneThermal(
                 ensure(lid),
                 x,
                 y,
-                hole + 2 * clr,
+                outerDiam,
                 reliefAir,
                 reliefCond,
                 reliefEntries,
@@ -3784,11 +3835,17 @@ function projectToGerbvLayers(
                 ? Math.round(connSel.entries)
                 : altiumPlaneReliefViaEntries;
             if (vMode === "thermal" && reliefCond > 1e-9 && reliefAir > 1e-9) {
+              const antipad = hole + 2 * clr;
+              const viaPad = layerOuter > 1e-9 ? layerOuter : 0;
+              const airEqCond = Math.abs(reliefAir - reliefCond) < 1e-4;
+              const outerDiam = airEqCond
+                ? antipad + 2 * reliefAir
+                : Math.max(viaPad, antipad);
               emitPlaneThermal(
                 ensure(lid),
                 x,
                 y,
-                hole + 2 * clr,
+                outerDiam,
                 reliefAir,
                 reliefCond,
                 reliefEntries,

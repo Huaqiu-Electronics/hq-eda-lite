@@ -116,9 +116,11 @@ export function pushAltiumToBoard(
           pga: r.padReliefAirgapMm ?? 0,
           pcw: r.padReliefConductorMm ?? 0,
           pen: r.padReliefEntries ?? 0,
+          pex: r.padReliefExpansionMm ?? 0,
           vga: r.viaReliefAirgapMm ?? 0,
           vcw: r.viaReliefConductorMm ?? 0,
           ven: r.viaReliefEntries ?? 0,
+          vex: r.viaReliefExpansionMm ?? 0,
         }));
       if (list.length > 0) {
         // 表达式为 Altium 查询语法（or/and、单引号串），无 `|`；JSON 可安全入 meta。
@@ -156,9 +158,11 @@ export function pushAltiumToBoard(
         const padAir = best.padReliefAirgapMm ?? best.gapMm;
         const padCond = best.padReliefConductorMm ?? best.widthMm;
         const padEnt = best.padReliefEntries ?? best.minWidthMm;
+        const padExp = best.padReliefExpansionMm ?? 0;
         const viaAir = best.viaReliefAirgapMm ?? best.gapMm;
         const viaCond = best.viaReliefConductorMm ?? best.widthMm;
         const viaEnt = best.viaReliefEntries ?? best.minWidthMm;
+        const viaExp = best.viaReliefExpansionMm ?? 0;
         if (padAir > 1e-9) {
           meta.add({ key: "altium_plane_relief_pad_airgap_mm", value: String(padAir) });
         }
@@ -168,6 +172,12 @@ export function pushAltiumToBoard(
         if (padEnt > 0) {
           meta.add({ key: "altium_plane_relief_pad_entries", value: String(Math.round(padEnt)) });
         }
+        if (padExp > 1e-9) {
+          meta.add({
+            key: "altium_plane_relief_pad_expansion_mm",
+            value: String(padExp),
+          });
+        }
         if (viaAir > 1e-9) {
           meta.add({ key: "altium_plane_relief_via_airgap_mm", value: String(viaAir) });
         }
@@ -176,6 +186,12 @@ export function pushAltiumToBoard(
         }
         if (viaEnt > 0) {
           meta.add({ key: "altium_plane_relief_via_entries", value: String(Math.round(viaEnt)) });
+        }
+        if (viaExp > 1e-9) {
+          meta.add({
+            key: "altium_plane_relief_via_expansion_mm",
+            value: String(viaExp),
+          });
         }
       }
       // 正式 SCOPE1EXPRESSION=IsVia 的 PlaneConnect 覆盖 via 风格（AD058）。

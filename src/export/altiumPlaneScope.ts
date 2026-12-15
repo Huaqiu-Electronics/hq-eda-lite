@@ -40,9 +40,13 @@ export interface PlaneRuleRow {
   pga: number;
   pcw: number;
   pen: number;
+  /** PAD.RELIEFEXPANSION（mm）。 */
+  pex: number;
   vga: number;
   vcw: number;
   ven: number;
+  /** VIA.RELIEFEXPANSION（mm）。 */
+  vex: number;
 }
 
 export interface PlaneConnectSel {
@@ -52,6 +56,8 @@ export interface PlaneConnectSel {
   airgapMm: number;
   conductorMm: number;
   entries: number;
+  /** RELIEFEXPANSION（mm；pad/via 分流）。 */
+  expansionMm: number;
 }
 
 // —— 词法 ——
@@ -443,7 +449,17 @@ export function selectPlaneConnect(
     const conductor =
       ctx.kind === "pad" ? Number(rule.pcw) || 0 : Number(rule.vcw) || 0;
     const entries = ctx.kind === "pad" ? Number(rule.pen) || 0 : Number(rule.ven) || 0;
-    return { style, stylePad, styleVia, airgapMm: airgap, conductorMm: conductor, entries };
+    const expansion =
+      ctx.kind === "pad" ? Number(rule.pex) || 0 : Number(rule.vex) || 0;
+    return {
+      style,
+      stylePad,
+      styleVia,
+      airgapMm: airgap,
+      conductorMm: conductor,
+      entries,
+      expansionMm: expansion,
+    };
   }
   return null;
 }

@@ -424,9 +424,13 @@ export interface AltiumRule {
   padReliefAirgapMm?: number;
   padReliefConductorMm?: number;
   padReliefEntries?: number;
+  /** `PAD.RELIEFEXPANSION` / `RELIEFEXPANSION`：槽孔 THOVALD hub = slot+2×(exp+air)。 */
+  padReliefExpansionMm?: number;
   viaReliefAirgapMm?: number;
   viaReliefConductorMm?: number;
   viaReliefEntries?: number;
+  /** `VIA.RELIEFEXPANSION` / `RELIEFEXPANSION`。 */
+  viaReliefExpansionMm?: number;
 }
 
 /**
