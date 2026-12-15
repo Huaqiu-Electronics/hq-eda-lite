@@ -287,6 +287,33 @@
   #pcb-constraints-modal .web-hqml-tab-btn.active {
     background: var(--hq-tab-selected-bg, #2f8ed8); color: #fff;
   }
+  /* Spacing：三个表格共用一行，表内滚动，规则下拉框始终排在表格下方。 */
+  #pcb-constraints-modal .constraints-page:has(.web-hqml-tab-pane:not([hidden]) .spacing-rule-layout) {
+    container-type: size; min-height: 600px;
+  }
+  #pcb-constraints-modal .spacing-rule-layout {
+    display: grid; grid-template-columns: 76px 100px minmax(0, 1fr);
+    grid-template-rows: 18px minmax(0, 1fr) auto; gap: 8px;
+    /* 预留工具栏 30px、网络区 290px、设计区标题和上下留白 50px。 */
+    height: min(356px, 100cqh - 370px); width: auto; margin: 10px 16px 0 8px;
+  }
+  #pcb-constraints-modal .spacing-rule-layout > * {
+    position: static; width: auto; height: auto; min-width: 0; min-height: 0;
+  }
+  #pcb-constraints-modal :is(.spacing-rule-title, .spacing-combo-grid) { grid-column: 1 / -1; }
+  #pcb-constraints-modal .spacing-rule-layout .web-hqml-vtable {
+    box-sizing: border-box; padding: 0; overflow: auto;
+    width: 100% !important; height: 100% !important; min-height: 0 !important;
+  }
+  #pcb-constraints-modal .spacing-table-area :is(th, td) {
+    padding: 0 3px; line-height: 16px !important; text-align: center;
+  }
+  #pcb-constraints-modal .spacing-table-area td:first-child { white-space: nowrap; text-align: left; }
+  #pcb-constraints-modal .spacing-combo-grid {
+    display: grid; grid-template-columns: 1.2fr repeat(4, 1fr); gap: 10px;
+  }
+  #pcb-constraints-modal .spacing-field { position: relative; inset: auto; width: auto; }
+  #pcb-constraints-modal .spacing-rule-picker { width: 100% !important; }
   /* 插件的对话框底色跟随系统色系，文字和输入框也应使用同一套颜色。 */
   #pcb-constraints-modal .lite-rule-actions {
     position: absolute; top: 2px; right: 20px; z-index: 5;
