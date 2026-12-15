@@ -646,7 +646,12 @@ class DesignRuleService {
   getDefaultDiffTrackWidthRule(sql) {
     const db = this._resolveDb(sql);
     if (!db) return "";
-    return this._globalGet(db, GlobalKeyType.eDesignruleDefaultDiffTrackWidth);
+    const name = this._globalGet(db, GlobalKeyType.eDesignruleDefaultDiffTrackWidth);
+    if (name) return name;
+    // 与 V5 一致，只有缺少全局设置的旧工程才按记录顺序取第一条命名规则。
+    const first = this._get(db, `SELECT widthrulename FROM ${TABLES.diffTrackWidth}
+      WHERE trim(widthrulename) <> '' ORDER BY id LIMIT 1`, []);
+    return toStr(first?.widthrulename);
   }
 
   /**
