@@ -10,8 +10,17 @@ export const CLIP_CHORD_DBU = ENGINEERING_ERROR_DBU;
 // 弦高之外保留端点与整数舍入预算，由调用方补偿障碍外侧。
 export const CLIP_CLEAR_DBU = ENGINEERING_GUARD_DBU;
 
+/** 单个铜区的适配器计时与工作量。输入含临时单路径释放，release 只计批容器和结果树。 */
+export function newClipProfile() {
+  return { ring_convert_ms: 0, wasm_input_ms: 0, wasm_execute_ms: 0, wasm_output_ms: 0,
+    wasm_release_ms: 0, boolean_calls: 0, offset_calls: 0, input_vertices: 0, output_vertices: 0,
+    offset_source_hits: 0, offset_input_hits: 0 };
+}
+
 /** 原版 Clipper2 WASM 的 PCB 平面适配器；内存仅限一次同步调用。 */
 export class ClipRegionBool {
+  // 实例可能在同一层连续计算多个铜区，每次运行替换统计对象，已返回的报告不再变化。
+  profile = newClipProfile();
   constructor(readonly curveError = ENGINEERING_ERROR_DBU) {
     if (!Number.isSafeInteger(curveError) || curveError < 1) throw new Error("geom.clip_error_budget");
   }
@@ -24,18 +33,50 @@ export class ClipRegionBool {
   /** 缓存不可变输入的 JS 点列，避免长期持有 WASM 堆对象。 */
   prepare(set: CurveSet) { this.prepared.set(set, this.rings(set)); }
 
+  /** 固定差集的整数输入仅由当前铜区持有。新增障碍按原序追加，所有交点只取整一次。 */
+  prepareDifference(base: CurveSet, fixed: CurveSet): (extra: CurveSet) => CurveSet {
+    const subject = this.rings(base), clips = this.rings(fixed);
+    return extra => this.execute("difference", subject, extra.length ? clips.concat(this.rings(extra)) : clips);
+  }
+
   /** 中心线圆头描边；输入和半径均使用 DBU。 */
   stroke(edge: CurveEdge, radius: number): CurveSet {
     if (!Number.isFinite(radius) || radius <= 0) throw new Error("geom.clip_radius");
     return this.run("union", engineeringStroke(edge, radius, this.curveError));
   }
 
-  /** 合并材料后偏移，正值外扩、负值内缩。 */
+  private offsetSource?: { input: CurveSet; normalized?: CurveSet; path?: Paths64 };
+
+  /** 同步只读借用同一障碍物。多种间距共用首次并集，退出或异常时释放引用，不跨对象缓存。 */
+  withOffsetSource<T>(input: CurveSet, run: () => T): T {
+    const previous = this.offsetSource;
+    const scope: NonNullable<typeof this.offsetSource> = { input };
+    this.offsetSource = scope;
+    try { return run(); } finally {
+      this.offsetSource = previous;
+      if (scope.path) {
+        const start = performance.now();
+        scope.path.delete();
+        this.profile.wasm_release_ms += performance.now() - start;
+      }
+    }
+  }
+
+  /** 合并材料后偏移，正值外扩、负值内缩。各半径始终从同一原始并集独立展开。 */
   offset(set: CurveSet, delta: number): CurveSet {
     if (!Number.isFinite(delta)) throw new Error("geom.clip_delta");
-    if (!delta) return this.run("union", set);
-    const source = this.run("union", set);
+    const shared = this.offsetSource?.input === set ? this.offsetSource : undefined;
+    if (shared?.normalized) this.profile.offset_source_hits++;
+    const source = shared?.normalized ?? this.run("union", set);
+    if (shared) shared.normalized = source;
+    if (!delta) return source;
     if (delta < 0) return this.grow(this.rings(source), delta, true);
+    // 单个无孔外环的每次正偏移读取相同路径。保留原先两次并集，不改变整数圆整或输出顺序。
+    if (shared && source.length === 1 && !source[0].holes.length) {
+      if (shared.path) this.profile.offset_input_hits++;
+      shared.path ??= this.paths([this.ring(source[0].outer, true)]);
+      return this.run("union", this.inflate(shared.path, delta, true));
+    }
     // 对齐 EngClip::splitGrow：外岛外扩、各自孔内缩，再局部扣孔，最后全局并集。
     const grown = source.flatMap(region => {
       const outer = this.grow([this.ring(region.outer, true)], delta, true);
@@ -47,42 +88,83 @@ export class ClipRegionBool {
 
   private grow(rings: number[][], delta: number, closed: boolean): CurveSet {
     if (!rings.length) return [];
-    const m = ClipperRuntime.get(), input = this.paths(rings);
+    const input = this.paths(rings);
+    try { return this.inflate(input, delta, closed); } finally {
+      const start = performance.now();
+      input.delete();
+      this.profile.wasm_release_ms += performance.now() - start;
+    }
+  }
+
+  /** 输入只读借用；原生偏移结果直接传给布尔引擎，释放前只导出最终树。 */
+  private inflate(input: Paths64, delta: number, closed: boolean): CurveSet {
+    const m = ClipperRuntime.get();
     let output: Paths64 | undefined;
     try {
+      const start = performance.now();
       output = m.InflatePaths64(input, delta * this.scale, m.JoinType.Round,
         closed ? m.EndType.Polygon : m.EndType.Round, 2, this.curveError * this.scale / 2);
+      this.profile.wasm_execute_ms += performance.now() - start;
+      this.profile.offset_calls++;
       return this.boolean("union", output);
-    } finally { output?.delete(); input.delete(); }
+    } finally {
+      const start = performance.now();
+      output?.delete();
+      this.profile.wasm_release_ms += performance.now() - start;
+    }
   }
 
   run(op: Exclude<CurveOp, "positive">, left: CurveSet, right: CurveSet = []): CurveSet {
-    const subject = this.paths(this.prepared.get(left) ?? this.rings(left));
+    return this.execute(op, this.prepared.get(left) ?? this.rings(left), this.prepared.get(right) ?? this.rings(right));
+  }
+
+  /** 仅跨调用复用 JS 点列；WASM 容器在本次同步布尔操作结束时全部释放。 */
+  private execute(op: Exclude<CurveOp, "positive">, left: number[][], right: number[][]): CurveSet {
+    const subject = this.paths(left);
     let clip: Paths64 | undefined;
     try {
-      clip = this.paths(this.prepared.get(right) ?? this.rings(right));
+      if (right.length) clip = this.paths(right);
       return this.boolean(op, subject, clip);
-    } finally { clip?.delete(); subject.delete(); }
+    } finally {
+      const start = performance.now();
+      clip?.delete(); subject.delete();
+      this.profile.wasm_release_ms += performance.now() - start;
+    }
   }
 
   private boolean(op: Exclude<CurveOp, "positive">, subject: Paths64, clip?: Paths64): CurveSet {
+    const start = performance.now();
     const m = ClipperRuntime.get(), engine = new m.Clipper64(), tree = new m.PolyPath64();
     try {
       engine.AddSubject(subject);
       if (clip) { if (op === "union") engine.AddSubject(clip); else engine.AddClip(clip); }
       const kind = op === "union" ? m.ClipType.Union : op === "difference" ? m.ClipType.Difference : m.ClipType.Intersection;
+      const ready = performance.now();
+      this.profile.wasm_input_ms += ready - start;
       if (!engine.ExecutePoly(kind, m.FillRule.NonZero, tree)) throw new Error("geom.clip_failed");
-      return this.regions(tree);
-    } finally { tree.delete(); engine.delete(); }
+      const done = performance.now();
+      this.profile.boolean_calls++;
+      this.profile.wasm_execute_ms += done - ready;
+      const result = this.regions(tree);
+      this.profile.wasm_output_ms += performance.now() - done;
+      return result;
+    } finally {
+      const start = performance.now();
+      tree.delete(); engine.delete();
+      this.profile.wasm_release_ms += performance.now() - start;
+    }
   }
 
   private paths(rings: number[][]): Paths64 {
+    const start = performance.now();
     const m = ClipperRuntime.get(), paths = new m.Paths64();
     try {
       for (const ring of rings) {
+        this.profile.input_vertices += ring.length / 2;
         const path = m.MakePath64(ring);
         try { paths.push_back(path); } finally { path.delete(); }
       }
+      this.profile.wasm_input_ms += performance.now() - start;
       return paths;
     } catch (error) { paths.delete(); throw error; }
   }
@@ -103,26 +185,39 @@ export class ClipRegionBool {
     }), edge.b];
   }
 
-  /** 量化后移除重复点，避免生成零长度边；坐标沿用 Lite 的 32 位 DBU 合同。 */
-  private clean(points: { x: number; y: number }[], closed: boolean): number[] {
+  /** 直线直接写入点列，圆弧仍按原误差预算采样；engineeringRound 同时检查 32 位 DBU 范围。 */
+  private clean(ring: CurveRing): number[] {
     const result: number[] = [];
-    for (const p of points) {
+    const append = (p: CurveEdge["a"]) => {
       const x = engineeringRound(p.x), y = engineeringRound(p.y);
-      if (![x, y].every(n => Number.isSafeInteger(n) && Math.abs(n) <= 0x7fffffff * this.scale)) throw new Error("geom.clip_coordinate");
-      if (result.length && result[result.length - 2] === x && result[result.length - 1] === y) continue;
+      if (result.length && result[result.length - 2] === x && result[result.length - 1] === y) return;
       result.push(x, y);
+    };
+    for (const edge of ring) {
+      if (!edge.center) append(edge.a);
+      else for (const p of this.sample(edge)) append(p);
     }
-    if (closed && result.length > 2 && result[0] === result[result.length - 2] && result[1] === result[result.length - 1]) result.splice(-2);
-    if (result.length < (closed ? 6 : 4)) throw new Error("geom.clip_too_small");
+    if (result.length > 2 && result[0] === result[result.length - 2] && result[1] === result[result.length - 1]) result.length -= 2;
+    if (result.length < 6) throw new Error("geom.clip_too_small");
     return result;
   }
 
   private ring(ring: CurveRing, outer: boolean): number[] {
-    const points = this.clean(ring.flatMap(edge => this.sample(edge)), true);
-    // 整数面积符号不经浮点乘积，保留极小环的方向。
-    const area = points.reduce((sum, _, i) => i % 2 ? sum : sum +
-      BigInt(points[i]) * BigInt(points[(i + 3) % points.length]) -
-      BigInt(points[(i + 2) % points.length]) * BigInt(points[i + 1]), 0n);
+    const start = performance.now();
+    const result = this.convertRing(ring, outer);
+    this.profile.ring_convert_ms += performance.now() - start;
+    return result;
+  }
+
+  private convertRing(ring: CurveRing, outer: boolean): number[] {
+    const points = this.clean(ring);
+    // 相邻边共用顶点，只做一次整数转换；包含末点回到首点的闭合边。
+    let area = 0n, ax = BigInt(points[points.length - 2]), ay = BigInt(points[points.length - 1]);
+    for (let i = 0; i < points.length; i += 2) {
+      const bx = BigInt(points[i]), by = BigInt(points[i + 1]);
+      area += ax * by - bx * ay;
+      ax = bx; ay = by;
+    }
     if ((area > 0n) === outer) return points;
     const reverse: number[] = [];
     for (let i = points.length - 2; i >= 0; i -= 2) reverse.push(points[i], points[i + 1]);
@@ -130,24 +225,36 @@ export class ClipRegionBool {
   }
 
   /** 树节点和 polygon 都借用父树内存，不调用 delete；父树统一释放原生对象。 */
-  private regions(tree: PolyPath64): CurveSet {
-    const result: CurveSet = [];
-    for (let i = 0; i < tree.count(); i++) {
+  private regions(tree: PolyPath64, result: CurveSet = []): CurveSet {
+    const count = tree.count();
+    for (let i = 0; i < count; i++) {
       const node = tree.child(i);
       if (!node.isHole()) {
         const outer = this.lines(node), holes: CurveRing[] = [];
-        for (let j = 0; j < node.count(); j++) holes.push(this.lines(node.child(j)));
+        const children = node.count();
+        for (let j = 0; j < children; j++) holes.push(this.lines(node.child(j)));
         result.push({ outer, holes });
       }
-      result.push(...this.regions(node));
+      // 深度优先追加，孔内岛仍排在父岛之后，避免每个子树分配中间数组。
+      this.regions(node, result);
     }
     return result;
   }
 
   private lines(node: PolyPath64): CurveRing {
-    const path: Path64 = node.polygon(), points = [], view = path.view();
-    for (let i = 0; i < view.length; i += 3) points.push({ x: Number(view[i]) / this.scale, y: Number(view[i + 1]) / this.scale });
-    // 保留库输出的全部顶点、起点与次序；发布器不另行选起点或清理路径。
-    return this.math.lines(points);
+    const path: Path64 = node.polygon(), view = path.view();
+    this.profile.output_vertices += view.length / 3;
+    // 直接连接相邻点；保留库的起点、方向、闭环共享点和全部顶点，不持有 WASM 视图。
+    const edges: CurveRing = [];
+    if (!view.length) return edges;
+    const first = { x: Number(view[0]) / this.scale, y: Number(view[1]) / this.scale };
+    let a = first;
+    for (let i = 3; i < view.length; i += 3) {
+      const b = { x: Number(view[i]) / this.scale, y: Number(view[i + 1]) / this.scale };
+      edges.push({ a, b });
+      a = b;
+    }
+    edges.push({ a, b: first });
+    return edges;
   }
 }

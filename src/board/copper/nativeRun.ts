@@ -2,7 +2,7 @@ import { performance } from "node:perf_hooks";
 import { CurveMath } from "../../geometry/curveMath";
 import { BoxIndex } from "../../geometry/boxIndex";
 import { RegionCheck } from "../../geometry/regionCheck";
-import { ClipRegionBool } from "../../geometry/clipRegionBool";
+import { ClipRegionBool, newClipProfile } from "../../geometry/clipRegionBool";
 import type { CurveEdge, CurveSet } from "../../geometry/curveTypes";
 import { checkEngineeringOutput } from "../../geometry/engineeringOutput";
 import { ThermalGeometry, type CopperThermal } from "./thermalGeometry";
@@ -89,6 +89,7 @@ export class CopperNativeRun {
     const stamp = (name: string) => { const now = performance.now(); stages[name] = now - phase; phase = now; };
     const check = new RegionCheck();
     const boolean = this.turf, guard = boolean.constructionGuard;
+    boolean.profile = newClipProfile();
     let current = boolean.run("union", check.normalize(plan.base));
     if (!current.length) throw new Error("copper.native_base");
     if (plan.board.length) current = boolean.run("intersection", current, boolean.run("union", check.normalize(plan.board)));
@@ -121,13 +122,17 @@ export class CopperNativeRun {
       const source = check.normalize(item.curves);
       if (!this.intersects(bounds, this.bounds(source.flatMap(region => region.outer)), item.clearance + guard)) continue;
       const clearance = item.clearance + guard;
-      if (!item.priorityId) {
-        physicalBlockers.push(...this.material(JSON.stringify(["offset", gap, source]), () => boolean.offset(source, gap)));
-        heatBlockers.push(...this.material(JSON.stringify(["offset", gap + guard, source]), () => boolean.offset(source, gap + guard)));
-      }
-      blockers.push(...this.material(JSON.stringify(["offset", clearance, source]), () => boolean.offset(source, clearance)));
-      if (openingRadius) openedBlockers.push(...this.material(JSON.stringify(["offset", clearance + openingRadius, source]),
-        () => boolean.offset(source, clearance + openingRadius)));
+      // 各间距仍分别查展开缓存；全部命中时无需构造中间并集。
+      boolean.withOffsetSource(source, () => {
+        const expand = (delta: number) => this.material(JSON.stringify(["offset", delta, source]),
+          () => boolean.offset(source, delta));
+        if (!item.priorityId) {
+          physicalBlockers.push(...expand(gap));
+          heatBlockers.push(...expand(gap + guard));
+        }
+        blockers.push(...expand(clearance));
+        if (openingRadius) openedBlockers.push(...expand(clearance + openingRadius));
+      });
     }
     for (const track of plan.tracks) {
       this.validateTrack(track.edge, track.radius);
@@ -191,6 +196,8 @@ export class CopperNativeRun {
     // 身份命中属于环复用子集，初始差集命中按两个材料域独立计数。
     full.calls.ordinary_identity_hits = components.identityHits;
     full.calls.ordinary_initial_hits = ordinary.initialHits;
+    // 有新增避让时只复用点列，区别于直接复用差集结果。
+    full.calls.ordinary_prepared_hits = ordinary.preparedHits;
     full.calls.ordinary_components_updated = components.updated;
     full.calls.ordinary_components_reused = components.reused;
     full.calls.ordinary_rings_restored = components.restored;
@@ -206,6 +213,11 @@ export class CopperNativeRun {
     if (boolean.curveError > 100 && generated.report.some(row => !row.ok)) {
       const coarseMs = performance.now() - start;
       const refined = new CopperNativeRun(new ClipRegionBool(100)).run(plan);
+      // 细化重算的总成本包含粗算，两套独立适配器只在返回时汇总一次。
+      const profile = refined.report.wasm_profile;
+      if (profile) for (const key of Object.keys(profile) as (keyof typeof profile)[]) {
+        profile[key] += boolean.profile[key];
+      }
       refined.report.thermal_refined = true;
       refined.report.coarse_trial_ms = coarseMs;
       refined.report.elapsed_ms = performance.now() - start;
@@ -248,7 +260,8 @@ export class CopperNativeRun {
       source_domain_verified: true,
       full_contact_rounds: full.rounds, full_contact_rejected: full.denied.length,
       full_contact_scanned: full.scanned,
-      ordinary_timing_ms: ordinary.timing, full_timing_ms: fullStages, full_predicate_ms: full.timing,
+      wasm_profile: boolean.profile, ordinary_timing_ms: ordinary.timing,
+      full_timing_ms: fullStages, full_predicate_ms: full.timing,
       check_timing_ms: checks,
       publication_source_reused: true, publication_rounding: false,
       min_width_dbu: plan.minWidth, quantization_dbu: 0, thermal: generated.report, islands,

@@ -1,0 +1,53 @@
+import { before, test } from "node:test";
+import assert from "node:assert/strict";
+import { ClipperRuntime } from "../src/geometry/clipperRuntime";
+import { ClipRegionBool } from "../src/geometry/clipRegionBool";
+import { CurveMath } from "../src/geometry/curveMath";
+import { CopperNativeRun } from "../src/board/copper/nativeRun";
+
+before(() => ClipperRuntime.load());
+const math = new CurveMath();
+const disk = (x: number, radius: number) => [{ outer: math.circle({ x, y: 0 }, radius), holes: [] }];
+
+test("scoped WASM input matches independent offsets and cannot survive exceptions", () => {
+  const clip = new ClipRegionBool(), independent = new ClipRegionBool();
+  const body = disk(-500000, 200000);
+  // 零偏移和负偏移不能覆盖正偏移使用的原始路径。
+  assert.throws(() => clip.withOffsetSource(body, () => {
+    for (const delta of [20000, 0, -15000, 40000]) {
+      assert.deepEqual(clip.offset(body, delta), independent.offset(body, delta));
+    }
+    assert.equal(clip.profile.offset_source_hits, 3);
+    assert.equal(clip.profile.offset_input_hits, 1);
+    throw Error("end scope");
+  }), /end scope/);
+  // 离开只读借用作用域后，同一数组可以替换为不同形状。
+  body[0] = disk(100000, 50000)[0];
+  assert.deepEqual(clip.offset(body, 20000), independent.offset(body, 20000));
+  assert.equal(clip.profile.offset_input_hits, 1);
+});
+
+test("multiple rings retain direct holes and nested islands", () => {
+  const clip = new ClipRegionBool(), independent = new ClipRegionBool();
+  const body = [...clip.run("difference", disk(0, 900000), disk(0, 600000)), ...disk(0, 200000)];
+  clip.withOffsetSource(body, () => {
+    for (const delta of [10000, 25000]) {
+      assert.deepEqual(clip.offset(body, delta), independent.offset(body, delta));
+    }
+  });
+  // 多环路径只能复用并集，不能直接套用单个外环的 WASM 输入。
+  assert.equal(clip.profile.offset_source_hits, 1);
+  assert.equal(clip.profile.offset_input_hits, 0);
+});
+
+test("each zone owns an independent WASM profile", () => {
+  const engine = new CopperNativeRun();
+  const plan = { base: disk(0, 1000000), board: [], obstacles: [], tracks: [], minWidth: 0 };
+  const first = engine.run(plan).report.wasm_profile!;
+  const snapshot = { ...first };
+  const second = engine.run({ ...plan, minWidth: 50000 }).report.wasm_profile!;
+  assert.notEqual(first, second);
+  assert.deepEqual(first, snapshot);
+  assert.ok(first.boolean_calls > 0 && first.input_vertices > 0 && first.output_vertices > 0);
+  assert.ok(Object.values(second).every(value => Number.isFinite(value) && value >= 0));
+});

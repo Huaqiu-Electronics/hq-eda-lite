@@ -16,6 +16,7 @@ export class OrdinaryCopper {
   /** 准备及发布阶段累计毫秒，包含在外层 opening 与 Full 耗时中。 */
   readonly timing: Record<string, number> = {};
   initialHits = 0;
+  preparedHits = 0;
   private measure(name: string, run: () => CurveSet): CurveSet {
     const start = performance.now();
     try { return run(); } finally {
@@ -27,6 +28,8 @@ export class OrdinaryCopper {
   private publishDifference(parts: RegionDifference, base: CurveSet, fixed: CurveSet, extra: CurveSet) {
     const initial = this.sources.length === 0 ? parts.initialDifference() : undefined;
     if (initial) { this.initialHits++; return initial; }
+    const combined = parts.withAdditions(extra);
+    if (combined) { this.preparedHits++; return combined; }
     return this.clip.run("difference", base, [...fixed, ...extra]);
   }
 
@@ -55,9 +58,10 @@ export class OrdinaryCopper {
     // 整批展开成功才登记，异常不能留下部分更新的来源账本。
     const additions = objects.map(source => {
       const object = structuredClone(source), gap = object.clearance + this.fixed.guard;
-      return { object, physical: this.clip.offset(object.body, object.clearance),
+      // 同一来源三种半径独立展开，仅复用偏移前的规范化输入。
+      return this.clip.withOffsetSource(object.body, () => ({ object, physical: this.clip.offset(object.body, object.clearance),
         blocked: this.clip.offset(object.body, gap),
-        opened: this.fixed.radius ? this.clip.offset(object.body, gap + this.fixed.radius) : [] };
+        opened: this.fixed.radius ? this.clip.offset(object.body, gap + this.fixed.radius) : [] }));
     });
     for (const entry of additions) {
       this.sources.push(entry); this.seen.add(entry.object.id);
