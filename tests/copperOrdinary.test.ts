@@ -43,6 +43,9 @@ test("component differences reuse distant islands and preserve holes and nested 
   const source = [left, ...rect(400000, 400000, 100000, 100000), ...rect(3000000, 0, 1000000, 1000000)];
   const parts = new RegionDifference(clip, source, []);
   parts.material([]);
+  // 多岛分开求差不能证明整区顺序和孔归属一致。
+  assert.equal(parts.initialDifference(), undefined);
+  assert.equal(parts.withAdditions([]), undefined);
   const cut = rect(0, 0, 300000, 1000000);
   parts.invalidate(cut);
   const local = parts.material(cut), complete = clip.run("difference", source, cut);
@@ -50,6 +53,88 @@ test("component differences reuse distant islands and preserve holes and nested 
   assert.deepEqual(clip.run("difference", complete, local), []);
   assert.equal(parts.updates, 4);
   assert.equal(parts.reused, 2);
+});
+
+test("fixed cuts keep independent boundary frames across alternating and spanning updates", () => {
+  const clip = new ClipRegionBool(), base = rect(0, 0, 12000000, 6000000);
+  // 一个原岛被固定禁布带切成三岛，左岛带直接孔，右岛与中岛必须保持独立。
+  const fixed = [...rect(3000000, -10000, 1000000, 6020000), ...rect(8000000, -10000, 1000000, 6020000),
+    ...rect(500000, 500000, 500000, 500000)];
+  const parts = new RegionDifference(clip, base, fixed), initial = parts.material([]);
+  assert.equal(initial.length, 3);
+  const all: CurveRegion[] = [];
+  const update = (batch: CurveRegion[]) => {
+    parts.invalidate(batch);
+    all.push(...batch);
+    const actual = parts.material(all);
+    // 使用完整准备域一次求差作基准，两个方向都不能出现额外材料。
+    const reference = clip.run("difference", parts.initialDifference()!, all);
+    assert.deepEqual(clip.run("difference", actual, reference), []);
+    assert.deepEqual(clip.run("difference", reference, actual), []);
+    return actual;
+  };
+  const left = update(rect(-100000, 2000000, 600000, 500000));
+  assert.equal(left.filter(region => initial.includes(region)).length, 2);
+  // 轮换到另一岛的边界，先前已进入触边模式的左岛仍应复用。
+  const right = update(rect(11400000, 2000000, 700000, 500000));
+  assert.equal(right.filter(region => left.includes(region)).length, 2);
+  // 完全落在固定禁布带的来源不应使任何子岛失效。
+  const gap = update(rect(3200000, 1000000, 500000, 500000));
+  assert.ok(gap.every((region, i) => region === right[i]));
+  // 同批跨越多个子岛，再覆盖整岛，验证空材料和后续更新不会使其复活。
+  update([...rect(2000000, 3500000, 8000000, 500000), ...rect(4300000, 3300000, 500000, 500000)]);
+  update(rect(3900000, -10000, 4200000, 6020000));
+  update(rect(6000000, 1300000, 500000, 500000));
+});
+
+test("initial difference requires the exact ordered inputs and preserves empty material", () => {
+  const clip = new ClipRegionBool(), base = rect(0, 0, 1000000, 1000000);
+  const empty = new RegionDifference(clip, base, base);
+  // 尚未计算与被完全裁空是不同状态；后者可以安全复用空集合。
+  assert.equal(empty.initialDifference(), undefined);
+  empty.material([]);
+  assert.deepEqual(empty.initialDifference(), []);
+  // 空间索引剔除远端障碍后，仍须按原完整配方发布。
+  const filtered = new RegionDifference(clip, base, rect(2000000, 0, 500000, 500000));
+  filtered.material([]);
+  assert.equal(filtered.initialDifference(), undefined);
+  assert.equal(filtered.withAdditions(base), undefined);
+});
+
+test("prepared Full inputs preserve the original single-pass integer intersection", () => {
+  const clip = new ClipRegionBool(), base = rect(0, 0, 10000, 10000);
+  const fixed = [{ outer: math.lines([{ x: 2000, y: -1100 }, { x: 7500, y: 8000 },
+    { x: 1800, y: 7000 }]), holes: [] }];
+  const extra = rect(0, 121, 9000, 1000);
+  const parts = new RegionDifference(clip, base, fixed);
+  parts.material([]);
+  // 斜边穿越板框后再次求交会把横坐标从 3342 舍入到 3343 DBU。
+  const reference = clip.run("difference", base, [...fixed, ...extra]);
+  const split = clip.run("difference", parts.initialDifference()!, extra);
+  assert.notDeepEqual(split, reference);
+  assert.deepEqual(parts.withAdditions(extra), reference);
+  // 第二次调用只接收本次传入的累计集合，不得向固定输入追加上次障碍。
+  const other = rect(100, 3200, 4000, 500);
+  assert.deepEqual(parts.withAdditions(other), clip.run("difference", base, [...fixed, ...other]));
+  assert.deepEqual(parts.withAdditions([]), parts.initialDifference());
+});
+
+test("ring identity is scoped to its hole role and content fallback remains available", () => {
+  const clip = new ClipRegionBool(), restore = new RingRestore(clip, 10000);
+  const outer = rect(0, 0, 1000000, 1000000)[0].outer;
+  const inner = rect(200000, 200000, 500000, 500000)[0].outer;
+  const raw = [{ outer, holes: [inner] }];
+  const first = restore.material(raw);
+  // 重复借用同一对不可变原环时，外环和孔应分别跳过一次序列化。
+  assert.deepEqual(restore.material(raw), first);
+  assert.equal(restore.identityHits, 2);
+  // 深拷贝只能命中内容缓存；原孔改作外环必须重新扩张。
+  assert.deepEqual(restore.material(structuredClone(raw)), first);
+  assert.equal(restore.identityHits, 2);
+  assert.equal(restore.reused, 4);
+  const island = [{ outer: inner, holes: [] }];
+  assert.deepEqual(restore.material(island), clip.offset(island, 10000));
+  assert.equal(restore.created, 3);
 });
 
 test("ordinary source ledger preserves the old full-area recipe across batches and isolated callers", () => {
@@ -69,6 +154,10 @@ test("ordinary source ledger preserves the old full-area recipe across batches a
         : clip.run("difference", allowed, thermal);
     };
     assert.deepEqual(field.material(), reference());
+    // 零轮发布只复用完整差集；后续拒绝来源到达后，命中次数不能再增长。
+    assert.deepEqual(field.publish(), reference());
+    assert.equal(field.initialHits, radius ? 2 : 1);
+    assert.ok(field.timing.publish_safe_ms >= 0);
     const objects: CopperContact[] = [2000000, 8000000].map((x, i) => ({
       id: String(i + 1), kind: "via", net: 1, layer: 0, body: rect(x, 4800000, 500000, 500000),
       clearance: 100000, baseClearance: 100000,
@@ -85,6 +174,9 @@ test("ordinary source ledger preserves the old full-area recipe across batches a
     ledger[0].body.length = 0;
     assert.deepEqual(field.material(), stable);
     const published = field.publish();
+    assert.equal(field.preparedHits, radius ? 2 : 1);
+    // 新增来源必须同时让安全域和腐蚀域退出零轮快速路径。
+    assert.equal(field.initialHits, radius ? 2 : 1);
     assert.deepEqual(published, reference());
     // 双向几何对照只在回归执行，正式发布保留完整来源物化和 Full 复核。
     assert.deepEqual(clip.run("difference", stable, published), []);

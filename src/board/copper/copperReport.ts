@@ -9,6 +9,10 @@ export type CopperReport = {
   islands?: { connected: number; isolated: number; regions: { index: number; connected: boolean }[]; removed?: number };
   thermal_refined: boolean; coarse_trial_ms: number; thermal_isolation_before_opening: boolean;
   thermal_generation_passes: number; island_filter_passes: number; elapsed_ms: number;
+  /** 普通铜准备和发布子阶段耗时，包含在外层计时内。 */
+  ordinary_timing_ms?: Record<string, number>;
+  /** 几何适配器各阶段累计毫秒及跨 JS/WASM 边界的顶点数，已包含在外层耗时。 */
+  wasm_profile?: ReturnType<typeof import("../../geometry/clipRegionBool").newClipProfile>;
   /** Full阶段墙钟分解及其内部谓词成本；scan_ms包含predicate时间，不可重复相加。 */
   full_timing_ms?: Record<string, number>;
   full_predicate_ms?: Record<string, number>;

@@ -5,7 +5,10 @@ import type { computeCopperLayer } from "./layerCompute";
 
 type LayerOutput = ReturnType<typeof computeCopperLayer>;
 
-/** 冻结后的独立层最多两层并行；任何工作线程失败则停止其余任务。 */
+// 与 V5 CopperBatchRun 对齐，限制同一批次同时持有几何缓存的工作线程数。
+const MAX_PARALLEL_LAYERS = 8;
+
+/** 冻结后的独立层并行计算，同层保持输入顺序；任何工作线程失败则停止其余任务。 */
 export async function computeCopperLayers(sources: CopperPrepared[], existing: Map<string, CurveSet>) {
   const groups = new Map<number, CopperPrepared[]>();
   for (const source of sources) {
@@ -37,7 +40,7 @@ export async function computeCopperLayers(sources: CopperPrepared[], existing: M
     });
   });
   try {
-    await Promise.all(Array.from({ length: Math.min(2, layers.length) }, async () => {
+    await Promise.all(Array.from({ length: Math.min(MAX_PARALLEL_LAYERS, layers.length) }, async () => {
       while (next < layers.length) {
         const layer = layers[next++];
         for (const result of await run(layer)) results.set(result.id, result.output);
