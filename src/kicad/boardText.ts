@@ -2,8 +2,9 @@
  * 板级文本变量展开，对齐 BOARD::ResolveTextVar + TITLE_BLOCK::TextVarResolver。
  * 标题栏关键字先取字段（空字符串也算命中，不回退 property；002 无 title
  * 时 ${TITLE} 仍是空行）。字段里的 `${NAME}` 再用板级 property 展开
- * （041：company=`${COMPANY}` → the78mole）。property 值为空时保留
- * `${NAME}`（002 VERSION="" 时 Gerber 仍是字面 `${VERSION}`）。
+ * （041：company=`${COMPANY}` → the78mole）。已定义的 property 即使值为空
+ * 也展开成空串（002：VERSION=""，rev=`${VERSION}` → 丝印不画字面 `${VERSION}`；
+ * 与 KiCad 10 光绘一致）。未定义的 `${NAME}` 仍保留原文。
  */
 import type { KicadBoard, KicadSheetMeta } from "./types";
 
@@ -33,9 +34,8 @@ export function resolveBoardText(
   };
   const propValue = (token: string): string | undefined => {
     if (!Object.prototype.hasOwnProperty.call(vars, token)) return undefined;
-    const v = vars[token];
-    // 空 property 不吞掉占位符（002 `${VERSION}`）。
-    return v === "" ? undefined : v;
+    // 空串也算命中：光绘侧应消掉占位符，不能留下字面 `${VERSION}`。
+    return vars[token];
   };
   const applyProps = (text: string) =>
     text.replace(/\$\{([^{}]+)\}/g, (full, token: string) => {
