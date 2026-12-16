@@ -37,7 +37,10 @@ export function writeTraces(ctx: WriteCtx, src: KicadBoard) {
   for (const seg of src.segments) {
     const layerId = mapKicadLayer(seg.layer, ctx.copper, ctx.copperNames);
     if (layerId == null) continue;
-    const width = mmToStore(seg.widthMm);
+    // Mask 共层走线：开窗宽 = 铜宽 + 2×solder_mask_margin（0769/0215）。
+    const onMask = /mask/i.test(seg.layer);
+    const margin = onMask ? Math.max(0, seg.solderMaskMarginMm || 0) : 0;
+    const width = mmToStore(seg.widthMm + 2 * margin);
     if (width <= 0) continue;
     const net = resolveNet(ctx.nets, seg.netId);
     const id = ctx.board.nextId("trace_segment", TBL.TraceSegment);

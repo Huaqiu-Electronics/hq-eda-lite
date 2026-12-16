@@ -364,8 +364,8 @@ export function commitAsciiPad(
     isRoundedRectName(props.get("TOPSHAPE") ?? "") ||
     isRoundedRectName(props.get("BOTSHAPE") ?? "");
   if (roundedName) {
-    // 无 APAD6 时仍须走 smdRoundRect（等边 ROUNDEDRECTANGLE≠圆）。
-    pad.removeUnusedPadShapes = true;
+    // cornerPct 已够 useSmdRoundRect（等边 ROUNDEDRECTANGLE≠圆）。
+    // 勿借 removeUnusedPadShapes 开 _ru1：无 REMOVEDPADS 时启发会误删 mid（AD043 ascii In*）。
     if (pad.cornerPct <= 0) pad.cornerPct = 50;
   }
   if (pad.shapeTop === 1 || pad.shapeBot === 1 || roundedName) applyRoundShape(pad);

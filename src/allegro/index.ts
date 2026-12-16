@@ -29,4 +29,10 @@ export { readGfx } from "./gfxScan.js";
 export { isAllegroBrdFile, loadAllegroBoard, maskedMagic } from "./scan.js";
 export { convertAllegroBrdToHqpcbx } from "./convert.js";
 export type { ConvertAllegroOpts } from "./convert.js";
+export {
+  applyAllegroColorsToEdit,
+  buildAllegroLayerColors,
+  readAllegroPalette,
+} from "./colors.js";
+export type { AllegroLayerColors, AllegroPalette, Rgba } from "./colors.js";
 export { pushAllegroToBoard } from "./write/push.js";

@@ -30,7 +30,6 @@ import {
   type GerbvPolyline,
 } from "./gerbvNative";
 import {
-  fontconfigHasFamily,
   resolveExactFontFile,
   resolveFontFile,
   resolveKicadPlotFont,
@@ -2073,9 +2072,59 @@ function projectToGerbvLayers(
     flash: { x: number; y: number; w: number; h: number };
   }> = [];
   for (const { rid, lid, outers, holes } of prepared) {
-    // 负片平面：金标胶片以暗闪开窗为主（AD Internal Plane / Allegro Plot negative）。
-    // 跳过正片 ACTUAL 铺铜+LPC；开窗只靠 pad/via 暗闪（%LPD*%），对齐金标 D03 极性。
-    if (altiumNegPlaneIds.has(lid) || planeNegLayerIds.has(lid)) continue;
+    // Altium 负片平面：仍跳过正片铺铜（开窗走 AD 规则路径）。
+    if (altiumNegPlaneIds.has(lid)) continue;
+    // Allegro Plot negative：不画正片外环铺铜（金标大 G36 多为 %LPC*% 外框，负片
+    // 光栅下无墨）；ACTUAL 孔洞按暗绘开窗（段表 G36/圆闪），对齐金标负片暗开窗。
+    // 不读 fill_options；不发明 MACRO 辐条 / 成面规则。
+    if (planeNegLayerIds.has(lid)) {
+      const img = ensure(lid);
+      const cadenceLpc = {
+        ...pourLpcOptsFromProfile(exportProfile),
+        sample: sampleOpts,
+      };
+      for (const hs of holes) {
+        const flash = planeFlashFromHole(hs);
+        if (flash) {
+          if (Math.abs(flash.w - flash.h) <= 0.03) {
+            img.addFlashCircle(
+              flash.x,
+              flash.y,
+              0.5 * (flash.w + flash.h),
+              false,
+            );
+          } else if (
+            typeof (img as { addFlashObround?: Function }).addFlashObround ===
+            "function"
+          ) {
+            (img as { addFlashObround: Function }).addFlashObround(
+              flash.x,
+              flash.y,
+              flash.w,
+              flash.h,
+              false,
+            );
+          } else if (
+            typeof (img as { addFlashRect?: Function }).addFlashRect ===
+            "function"
+          ) {
+            (img as { addFlashRect: Function }).addFlashRect(
+              flash.x,
+              flash.y,
+              flash.w,
+              flash.h,
+              false,
+            );
+          } else {
+            fillRegionWithHoleSegs(img, hs, [], false, 0.1, false, cadenceLpc);
+          }
+        } else {
+          fillRegionWithHoleSegs(img, hs, [], false, 0.1, false, cadenceLpc);
+        }
+      }
+      emittedRegions.add(rid);
+      continue;
+    }
     const img = ensure(lid);
     const polyHoles: SegInput[][] = [];
     const clearFlashes: Array<{ x: number; y: number; w: number; h: number }> = [];
@@ -2289,6 +2338,8 @@ function projectToGerbvLayers(
    * 圆：`kicadMaskCirclePoly`；RR/oval：`kicadMaskRoundRectPoly`（CornerList）。
    * maxError 见 `maskMaxErrDbu`（half 自适应）。
    * 合并推迟到 area_figure 之后，避免图元绕过 min_width。
+   * 有孔 Mask zone：Pcbnew Inflate(CHAMFER)=Clipper2 Square，但本管线把有孔
+   * zone 整树并入 merge 时 Clipper1/Clipper2 均大幅抬 XOR（0519→17k），仍即时写出。
    */
   type NmPt = { X: number; Y: number };
   /** artwork：F.Mask 上 fp_rect/poly 等，只进 exact 并集（跳线桥靠重叠合并）；勿胀缩以免大开窗被 Square 收坏（097）。 */
@@ -2425,6 +2476,8 @@ function projectToGerbvLayers(
     if (maskHalfNm <= 0) return clipperUnionPolys(exact);
     // 焊盘几何放大 → jtSquare 收；Mask artwork（fp_rect/poly）仅 ∪exact。
     // 外环+孔+孔内岛整树胀缩后再与 exact 并（0830 QFN 环孔不可丢）。
+    // 有孔 Mask zone 勿进 inflate：Clipper1/Clipper2 Square 整树并入均抬 XOR
+    //（0519 157→17k / 0242 98→4944），有孔仍即时写出（见 NOTES）。
     const inflated = openings
       .filter((o) => !o.artwork)
       .map((o) => orientRingCcw(o.inflated))
@@ -4662,16 +4715,9 @@ function projectToGerbvLayers(
     const areaB = Math.abs(b.width / MM_TO_DBU) * Math.abs(b.height / MM_TO_DBU);
     return areaB - areaA;
   });
-  // render_cache：本机 fontconfig 能精确命中 face 时跳过 cache、改走下方 addText
-  //（对齐 kicad-cli 现场 TTF；082 Arial N≡R≠cache）。缺字仍画 cache（勿 Verdana 顶替）。
-  // 随包 REF 若按旧 cache 出图（012/017），本机有字后 L 会跟 cli 走，需按 L≡N 替 REF。
+  // render_cache：源内已有字形轮廓时一律画 cache 段表，勿用本机 FreeType 顶替
+  //（同目录 Gerber 对齐；禁 fontconfig 启发式跳过 cache）。无 cache 的字仍走下方 addText。
   for (const [figId, fig] of areaFigOrder) {
-    if (
-      fig.render_cache_font &&
-      fontconfigHasFamily(fig.render_cache_font)
-    ) {
-      continue;
-    }
     const lid =
       fig.layer_id === 3000 || fig.figure_type === 3
         ? 3000
@@ -4752,8 +4798,13 @@ function projectToGerbvLayers(
         // LPC 会清掉先画的焊盘开窗（AD004 安装孔旁 Logo：中心 3.1 孔误清 4.1 flash → ~7.5）。
         // KiCad Mask zone 亦走 localHoles（cut-in/keyhole）；勿 LPC（0242 大假孔误清）。
         // 中等孔数 earcut 碎三角由 js-gerbv CUTIN_HOLE_LIMIT 抬高修复（0519）。
+        // Altium 阻焊/丝印带孔 area_figure：金标用同轮廓挖空（非层全局 %LPC*%）。
+        // LPC 会清掉先画的焊盘开窗（AD004 安装孔旁 Logo；pads 在 area_figure 之前）。
+        // Mask/Silk 默认 cut-in（保先画焊盘 flash）。名含 `_lpc` 时走 %LPC*%
+        //（AD071 无通孔盘 ShapeBased：cut-in 桥留左侧条带；金标清圆心无盘可 LPC）。
         const altiumArtworkLocalHole =
           holes.length > 0 &&
+          !/_lpc(?:_|$)/.test(fig.name) &&
           (lid === SILK_LAYER_TOP ||
             lid === SILK_LAYER_BOTTOM ||
             lid === MASK_LAYER_TOP ||
@@ -4812,9 +4863,11 @@ function projectToGerbvLayers(
           }
         }
         // min_width>0：无孔填充阻焊图元并入 maskOpenings（与焊盘同批合并）。
-        // 有孔（zone keyhole）仍即时写出：进合并曾抬 0519/0242 XOR（假孔/胀缩互扰）。
-        // 中等孔数碎三角由 js-gerbv CUTIN_HOLE_LIMIT=32 cut-in 修（0519 单块 2875）。
+        // 有孔 zone 仍即时写出（Clipper1/Clipper2 整树并入均抬 XOR，见 NOTES）。
+        // 无孔 kicad_mask_zone：Pcbnew 亦 Inflate → 非 artwork（0492 全无孔 zone）。
+        // fp_rect/poly 仍 artwork=只 ∪exact（097）。
         if (maskAsPoly && isMaskLayer && !strokeOnly && holes.length === 0) {
+          const asArtwork = !kicadArtworkZone;
           for (let i = 0; i < outers.length; i++) {
             const oi =
               lid === 1001 ? plotRectOrderSegs(outers[i]!) : outers[i]!;
@@ -4827,7 +4880,7 @@ function projectToGerbvLayers(
                 Y: Math.round(poly.ys[j]!),
               })),
               undefined,
-              true, // artwork：只 ∪exact
+              asArtwork,
             );
           }
           emittedFigs.add(figId);
@@ -5111,12 +5164,8 @@ function projectToGerbvLayers(
     try {
       props = JSON.parse(String(row.properties_json || "{}"));
     } catch {}
-    // 有 render_cache 且本机缺该 face：只画 cache，勿叠 addText / 勿 Verdana。
-    // 本机能命中 face：上面已跳过 cache，此处必须 addText（对齐 kicad-cli）。
-    if (props?.kicadRenderCache === true) {
-      const family = String(row.font_family || "").trim();
-      if (!family || !fontconfigHasFamily(family)) continue;
-    }
+    // 源有 render_cache：只画上面 area_figure cache，勿叠 addText（勿本机 TTF/Verdana）。
+    if (props?.kicadRenderCache === true) continue;
     const lid = cellInt(row, "layer_id", 1004);
     // Altium Internal Plane：负片开窗层上 TTF 会 G36+%LPC*% 污染极性（AD013）。
     // Stroke 字可留（金标亦有描边）；仅跳过 TrueType / render_cache。

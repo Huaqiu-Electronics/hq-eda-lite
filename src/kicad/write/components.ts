@@ -347,25 +347,19 @@ function ensurePadstack(
     }
     return { sizeX, sizeY, gtype, cr };
   };
-  // 与 V5 KicadPadWrite：仅当 layers 声明了 Mask（或空 layers）才写阻焊。
+  // 与 V5 KicadPadWrite：仅当 layers **声明了** Mask 才写阻焊。
+  // 空 `(layers)` 不得臆造开窗（0463 NPTH Ø1.2954 四孔：金标无 Mask，曾 +4×1.49）。
   // 仅 `*.Cu` 的通孔不因 solder_mask_margin 补开窗（jetson 23×Ø0.45 B Mask XOR）。
   const joinedLayers = pad.layers.join(",").toLowerCase();
   const wantMask =
-    pad.layers.length === 0 ||
     joinedLayers.includes("*.mask") ||
     pad.layers.some((l) => /[fb]\..*mask/i.test(l));
   if (wantMask) {
     const starMask = joinedLayers.includes("*.mask");
     // 严格按 layers 落阻焊：`*.Cu`+`F.Mask` 不得因 solder_mask_margin 补 B.Mask
     // （015 通孔方垫仅 F.Mask → 曾误开 B Mask ≈3.88 mm²）。
-    const maskTop =
-      pad.layers.length === 0
-        ? wantsCopper(pad.layers, "top") || thru
-        : starMask || wantsMask(pad.layers, "top");
-    const maskBot =
-      pad.layers.length === 0
-        ? wantsCopper(pad.layers, "bottom") || thru
-        : starMask || wantsMask(pad.layers, "bottom");
+    const maskTop = starMask || wantsMask(pad.layers, "top");
+    const maskBot = starMask || wantsMask(pad.layers, "bottom");
     if (maskTop) {
       const m = maskGeom();
       const outline = gt === 5 ? customOutlinePts(margin) : undefined;

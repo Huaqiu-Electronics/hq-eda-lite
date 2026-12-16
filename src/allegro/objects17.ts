@@ -50,6 +50,10 @@ export function readObjects17(
 
   const comps: AllegroComp[] = [];
   const fpDefKeys = new Set<number>();
+  // 全部封装定义键屏蔽 SHAPE 父链（与 Native16 全量 FDEF 口径一致）。
+  for (const defKey of packages.keys()) {
+    if (defKey) fpDefKeys.add(defKey);
+  }
   const accepted = new Set<number>();
 
   const appendComp = (at: number, refdes: string) => {

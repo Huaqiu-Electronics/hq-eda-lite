@@ -26,6 +26,11 @@ export type KicadSeg = {
   cyMm: number;
   radiusMm: number;
   clockwise: boolean;
+  /**
+   * 走线级 `(solder_mask_margin)`；落 Mask 层时开窗宽 = width+2×margin。
+   * 铜层走线忽略；缺省 0。
+   */
+  solderMaskMarginMm: number;
 };
 
 /** Through/micro via with optional free/keep-end layer flags. */

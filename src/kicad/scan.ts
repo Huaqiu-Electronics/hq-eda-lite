@@ -1167,6 +1167,7 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
       return n ? readNet(n) : { netId: 0, netName: "" };
     })();
     const widthMm = readStrokeWidth(seg, 0.25) || numProp(seg, "width", 0.25);
+    const solderMaskMarginMm = numProp(seg, "solder_mask_margin", 0);
     for (const layer of readLayerList(seg)) {
       board.segments.push({
         x1Mm: s.x,
@@ -1182,6 +1183,7 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
         cyMm: 0,
         radiusMm: 0,
         clockwise: false,
+        solderMaskMarginMm,
       });
     }
   }
@@ -1196,6 +1198,7 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
     })();
     const widthMm =
       readStrokeWidth(arcNode, 0.25) || numProp(arcNode, "width", 0.25);
+    const solderMaskMarginMm = numProp(arcNode, "solder_mask_margin", 0);
     for (const layer of readLayerList(arcNode)) {
       board.segments.push({
         x1Mm: a.x1Mm,
@@ -1211,6 +1214,7 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
         cyMm: a.cyMm,
         radiusMm: a.radiusMm,
         clockwise: a.clockwise,
+        solderMaskMarginMm,
       });
     }
   }

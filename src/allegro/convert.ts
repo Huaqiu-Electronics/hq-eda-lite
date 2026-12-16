@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { BoardEdit } from "../board/boardEdit.js";
 import { buildEmptyHqpcbx } from "../kicad/skeleton.js";
 import type { ImportStats } from "../kicad/types.js";
+import { applyAllegroColorsToEdit, buildAllegroLayerColors } from "./colors.js";
 import { buildNetMaps } from "./write/context.js";
 import { isAllegroBrdFile, loadAllegroBoard } from "./scan.js";
 import { pushAllegroToBoard } from "./write/push.js";
@@ -31,6 +32,15 @@ export function convertAllegroBrdToHqpcbx(options: ConvertAllegroOpts): ImportSt
   const board = loadAllegroBoard(brdPath);
   const skeleton = buildEmptyHqpcbx(board.copperCount);
   const edit = new BoardEdit(skeleton);
+  const brdBytes = fs.readFileSync(brdPath);
+  const layerColors = buildAllegroLayerColors(brdBytes, board.copperCount);
+  if (layerColors) {
+    const styled = applyAllegroColorsToEdit(edit, layerColors);
+    board.notes.push(...layerColors.notes);
+    board.notes.push(`allegro colors: styled ${styled} layer_configuration rows`);
+  } else {
+    board.notes.push("allegro colors: palette missing; kept skeleton defaults");
+  }
   const stats = pushAllegroToBoard(board, edit);
   const data = edit.serialize();
   fs.mkdirSync(path.dirname(hqpcbxPath), { recursive: true });

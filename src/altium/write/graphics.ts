@@ -619,6 +619,122 @@ function tessellateAltiumRing(pts: AltiumPt[], chordMm = 0.1): { x: number; y: n
   return out;
 }
 
+function polyToAltiumPts(path: { X: number; Y: number }[], scale: number): AltiumPt[] {
+  return path.map((p) => ({
+    xMm: p.X / scale,
+    yMm: p.Y / scale,
+    isArc: false,
+    cxMm: 0,
+    cyMm: 0,
+    radiusMm: 0,
+    clockwise: false,
+  }));
+}
+
+const ptLine = (xMm: number, yMm: number): AltiumPt => ({
+  xMm,
+  yMm,
+  isArc: false,
+  cxMm: 0,
+  cyMm: 0,
+  radiusMm: 0,
+  clockwise: false,
+});
+
+/**
+ * Region 轮廓弧 → 挖孔环（非圆角）：
+ * - 正式字段：弧 CX/CY/R；圆心 inset>0
+ * - holeInset：孔径 r−inset（Mask exp）；bridgeExp：桥接到 AABB±exp 外框
+ * - bridgeToAabb：无通孔盘金标「优弧 + 凹口侧桥」（勿先造 D 再 Clipper inset，桥会被缩断）
+ */
+function interiorArcHolesFromRing(
+  pts: AltiumPt[],
+  opts?: { bridgeToAabb?: boolean; holeInset?: number; bridgeExp?: number },
+): AltiumPt[][] {
+  if (pts.length < 3) return [];
+  const holeInset = opts?.holeInset ?? 0;
+  const bridgeExp = opts?.bridgeExp ?? 0;
+  const xs = pts.map((p) => p.xMm);
+  const ys = pts.map((p) => p.yMm);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const edgeMinX = minX - bridgeExp;
+  const edgeMaxX = maxX + bridgeExp;
+  const edgeMinY = minY - bridgeExp;
+  const edgeMaxY = maxY + bridgeExp;
+  const holes: AltiumPt[][] = [];
+  const seen: { cx: number; cy: number; r: number }[] = [];
+  const ring = closeRing(pts);
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i]!;
+    const b = ring[(i + 1) % ring.length]!;
+    if (!b.isArc || !(b.radiusMm > 1e-6)) continue;
+    const cx = b.cxMm;
+    const cy = b.cyMm;
+    const r0 = b.radiusMm;
+    const inset =
+      Math.min(cx - minX, maxX - cx, cy - minY, maxY - cy) - r0;
+    if (inset <= 1e-4) continue;
+    if (seen.some((s) => Math.hypot(s.cx - cx, s.cy - cy) < 1e-4 && Math.abs(s.r - r0) < 1e-4)) {
+      continue;
+    }
+    seen.push({ cx, cy, r: r0 });
+    const r = Math.max(1e-6, r0 - holeInset);
+    if (!opts?.bridgeToAabb) {
+      const nFull = Math.max(24, Math.ceil((2 * Math.PI * r) / 0.05));
+      const hole: AltiumPt[] = [];
+      for (let k = 0; k < nFull; k++) {
+        const t = (2 * Math.PI * k) / nFull;
+        hole.push(ptLine(cx + r * Math.cos(t), cy + r * Math.sin(t)));
+      }
+      holes.push(hole);
+      continue;
+    }
+    const a0 = Math.atan2(a.yMm - cy, a.xMm - cx);
+    const a1 = Math.atan2(b.yMm - cy, b.xMm - cx);
+    let da = a1 - a0;
+    if (b.clockwise) {
+      while (da > 0) da -= 2 * Math.PI;
+      while (da <= -2 * Math.PI) da += 2 * Math.PI;
+    } else {
+      while (da < 0) da += 2 * Math.PI;
+      while (da >= 2 * Math.PI) da -= 2 * Math.PI;
+    }
+    if (Math.abs(da) < Math.PI - 1e-6) {
+      da += da < 0 ? -2 * Math.PI : 2 * Math.PI;
+    }
+    const n = Math.max(24, Math.ceil((Math.abs(da) * r) / 0.05));
+    const hole: AltiumPt[] = [];
+    for (let k = 0; k <= n; k++) {
+      const t = a0 + (da * k) / n;
+      hole.push(ptLine(cx + r * Math.cos(t), cy + r * Math.sin(t)));
+    }
+    const midX = (a.xMm + b.xMm) / 2;
+    const midY = (a.yMm + b.yMm) / 2;
+    const dL = midX - minX;
+    const dR = maxX - midX;
+    const dB = midY - minY;
+    const dT = maxY - midY;
+    const m = Math.min(dL, dR, dB, dT);
+    // 弦端点投影到外扩 AABB 边（桥宽随 maskExp 外扩，对齐金标）。
+    const ay = a.yMm + Math.sign(a.yMm - cy || 1) * 0; // keep y
+    const by = b.yMm;
+    if (m === dL) {
+      hole.push(ptLine(edgeMinX, by), ptLine(edgeMinX, ay));
+    } else if (m === dR) {
+      hole.push(ptLine(edgeMaxX, by), ptLine(edgeMaxX, ay));
+    } else if (m === dB) {
+      hole.push(ptLine(b.xMm, edgeMinY), ptLine(a.xMm, edgeMinY));
+    } else {
+      hole.push(ptLine(b.xMm, edgeMaxY), ptLine(a.xMm, edgeMaxY));
+    }
+    holes.push(hole);
+  }
+  return holes;
+}
+
 /** Clipper offset (mm) of a closed Altium ring; returns line-only AltiumPt[]. */
 function offsetAltiumRing(pts: AltiumPt[], deltaMm: number): AltiumPt[] {
   if (!(Math.abs(deltaMm) > 1e-9)) return closeRing(pts);
@@ -632,15 +748,7 @@ function offsetAltiumRing(pts: AltiumPt[], deltaMm: number): AltiumPt[] {
   offset.Execute(out, deltaMm * scale);
   const best = out.filter((p) => p.length >= 3).sort((a, b) => b.length - a.length)[0];
   if (!best) return closeRing(pts);
-  return best.map((p) => ({
-    xMm: p.X / scale,
-    yMm: p.Y / scale,
-    isArc: false,
-    cxMm: 0,
-    cyMm: 0,
-    radiusMm: 0,
-    clockwise: false,
-  }));
+  return polyToAltiumPts(best, scale);
 }
 
 /** Inward offset (mm) of a closed Altium ring via Clipper; returns line-only AltiumPt[]. */
@@ -871,18 +979,9 @@ function fillCorners(
   return out;
 }
 
-/** 轴对齐矩形环 → 四角外扩 exp；含弧/斜边或顶点不足返回 null。 */
-function axisAlignedExpandRing(pts: AltiumPt[], exp: number): AltiumPt[] | null {
-  if (!(exp > 0) || pts.length < 4) return null;
-  // 弧端点常共线（AD005 MP 半圆键孔），不可压成 AABB，否则丢半圆 → Mask ~50 mm²。
-  if (pts.some((p) => p.isArc && p.radiusMm > 1e-6)) return null;
-  for (let k = 0; k < pts.length; k++) {
-    const a = pts[k]!;
-    const b = pts[(k + 1) % pts.length]!;
-    const ax = Math.abs(a.xMm - b.xMm);
-    const ay = Math.abs(a.yMm - b.yMm);
-    if (ax > 1e-6 && ay > 1e-6) return null;
-  }
+/** 顶点 AABB 外扩 exp → 矩形环（不检查边是否轴对齐）。 */
+function aabbExpandRing(pts: AltiumPt[], exp: number): AltiumPt[] | null {
+  if (pts.length < 3) return null;
   const xs = pts.map((p) => p.xMm);
   const ys = pts.map((p) => p.yMm);
   const minX = Math.min(...xs) - exp;
@@ -904,6 +1003,21 @@ function axisAlignedExpandRing(pts: AltiumPt[], exp: number): AltiumPt[] | null 
     corner(maxX, maxY),
     corner(minX, maxY),
   ];
+}
+
+/** 轴对齐矩形环 → 四角外扩 exp；含弧/斜边或顶点不足返回 null。 */
+function axisAlignedExpandRing(pts: AltiumPt[], exp: number): AltiumPt[] | null {
+  if (!(exp > 0) || pts.length < 4) return null;
+  // 弧端点常共线（AD005 MP 半圆键孔），不可压成 AABB，否则丢半圆 → Mask ~50 mm²。
+  if (pts.some((p) => p.isArc && p.radiusMm > 1e-6)) return null;
+  for (let k = 0; k < pts.length; k++) {
+    const a = pts[k]!;
+    const b = pts[(k + 1) % pts.length]!;
+    const ax = Math.abs(a.xMm - b.xMm);
+    const ay = Math.abs(a.yMm - b.yMm);
+    if (ax > 1e-6 && ay > 1e-6) return null;
+  }
+  return aabbExpandRing(pts, exp);
 }
 
 /**
@@ -1015,40 +1129,87 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
     // 自由 Rule/Manual 铜区（AD046）不走此跳过。
     const skipBotMaskThruOnly =
       ci >= 0 && !hasSmd && region.altiumLayer === 32;
+    const hasArc = region.pts.some((p) => p.isArc && p.radiusMm > 1e-6);
+    // 弧心通孔盘：全圆孔+cut-in；无则优弧+桥接 AABB（_lpc）对齐金标。
+    const thruAtArc =
+      ci >= 0 &&
+      src.pads.some((p) => {
+        if (p.compIndex !== ci || !p.thruHole || !(p.drillMm > 1e-6)) return false;
+        return region.pts.some((q) => {
+          if (!q.isArc || !(q.radiusMm > 1e-6)) return false;
+          const inset =
+            Math.min(
+              q.cxMm - Math.min(...region.pts.map((t) => t.xMm)),
+              Math.max(...region.pts.map((t) => t.xMm)) - q.cxMm,
+              q.cyMm - Math.min(...region.pts.map((t) => t.yMm)),
+              Math.max(...region.pts.map((t) => t.yMm)) - q.cyMm,
+            ) - q.radiusMm;
+          if (inset <= 1e-4) return false;
+          return (
+            Math.hypot(p.xMm - q.cxMm, p.yMm - q.cyMm) + p.drillMm * 0.5 <=
+            q.radiusMm + 1e-3
+          );
+        });
+      });
+    // 通孔：全圆 r 再 inset；无通孔：直接按 r−exp + 桥到 AABB±exp（勿再 inset）。
+    const arcHolesMask = interiorArcHolesFromRing(region.pts, {
+      bridgeToAabb: !thruAtArc,
+      holeInset: thruAtArc ? 0 : Math.max(0, maskExp),
+      bridgeExp: thruAtArc ? 0 : Math.max(0, maskExp),
+    });
+    const arcHolesPaste = interiorArcHolesFromRing(region.pts, {
+      bridgeToAabb: !thruAtArc,
+      holeInset: 0,
+      bridgeExp: 0,
+    });
+    const maskHoles = [...(region.holes ?? []), ...arcHolesMask];
+    const pasteHoles = [...(region.holes ?? []), ...arcHolesPaste];
+    const maskFigName = thruAtArc
+      ? `altium_region_mask_${i}`
+      : `altium_region_mask_lpc_${i}`;
+    // AD071 ShapeBased 含内弧：金标外环 AABB±exp + 挖孔。
+    const shapeBasedAabb = hasArc && hasSmd && arcHolesMask.length > 0;
     if (side.mask && !skipBotMaskThruOnly && !maskBlocked) {
-      // 轴对齐矩形：AABB ±exp；含弧 SMD：AABB±exp（AD008 SK6812）；
-      // 含弧通孔：原形不外扩（AD005）；非 AA 折线：原形 ∪ 描边 2×exp。
-      const hasArc = region.pts.some((p) => p.isArc && p.radiusMm > 1e-6);
-      const aaExp = hasArc ? null : axisAlignedExpandRing(region.pts, maskExp);
-      if (aaExp) {
-        writeAreaRing(ctx, aaExp, side.mask, `altium_region_mask_${i}`, {
-          isFilled: true,
-          holes: region.holes,
-        });
-      } else if (hasArc && hasSmd && maskExp > 1e-9) {
-        // 含弧 SMD：Clipper jtRound 外扩保留圆角（金标 ~120 点开窗）。
-        // 旧 AABB±exp 塌成方框 → AD071 F Mask ~116；AD008 SK6812 亦应走圆角外扩。
-        const expanded = expandAltiumRing(region.pts, maskExp);
-        const holes =
-          maskExp > 1e-9 && region.holes?.length
-            ? region.holes.map((h) => insetAltiumRing(h, maskExp))
-            : region.holes;
-        writeAreaRing(ctx, expanded, side.mask, `altium_region_mask_${i}`, {
-          isFilled: true,
-          holes,
-        });
+      const holes = thruAtArc
+        ? maskHoles.map((h) =>
+            maskExp > 1e-9 ? insetAltiumRing(h, maskExp) : h,
+          )
+        : maskHoles;
+      if (shapeBasedAabb) {
+        const aaExp = aabbExpandRing(region.pts, maskExp);
+        writeAreaRing(
+          ctx,
+          aaExp ?? region.pts,
+          side.mask,
+          maskFigName,
+          { isFilled: true, holes },
+        );
       } else {
-        writeAreaRing(ctx, region.pts, side.mask, `altium_region_mask_${i}`, {
-          isFilled: true,
-          holes: region.holes,
-        });
-        if (maskExp > 1e-9 && !hasArc) {
-          const ring = region.pts;
-          for (let k = 0; k < ring.length; k++) {
-            const a = ring[k]!;
-            const b = ring[(k + 1) % ring.length]!;
-            if (Math.hypot(b.xMm - a.xMm, b.yMm - a.yMm) < 1e-9) continue;
-            writeLine(ctx, a.xMm, a.yMm, b.xMm, b.yMm, 2 * maskExp, side.mask);
+        const aaExp = hasArc ? null : axisAlignedExpandRing(region.pts, maskExp);
+        if (aaExp) {
+          writeAreaRing(ctx, aaExp, side.mask, maskFigName, {
+            isFilled: true,
+            holes: maskHoles,
+          });
+        } else if (hasArc && hasSmd && maskExp > 1e-9) {
+          const expanded = expandAltiumRing(region.pts, maskExp);
+          writeAreaRing(ctx, expanded, side.mask, maskFigName, {
+            isFilled: true,
+            holes: maskHoles,
+          });
+        } else {
+          writeAreaRing(ctx, region.pts, side.mask, maskFigName, {
+            isFilled: true,
+            holes: maskHoles,
+          });
+          if (maskExp > 1e-9 && !hasArc) {
+            const ring = region.pts;
+            for (let k = 0; k < ring.length; k++) {
+              const a = ring[k]!;
+              const b = ring[(k + 1) % ring.length]!;
+              if (Math.hypot(b.xMm - a.xMm, b.yMm - a.yMm) < 1e-9) continue;
+              writeLine(ctx, a.xMm, a.yMm, b.xMm, b.yMm, 2 * maskExp, side.mask);
+            }
           }
         }
       }
@@ -1061,9 +1222,12 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
       hasSmd &&
       !overlaps(manualAny, bb)
     ) {
-      writeAreaRing(ctx, region.pts, side.paste, `altium_region_paste_${i}`, {
+      const pasteOuter = shapeBasedAabb
+        ? aabbExpandRing(region.pts, 0) ?? region.pts
+        : region.pts;
+      writeAreaRing(ctx, pasteOuter, side.paste, `altium_region_paste_${i}`, {
         isFilled: true,
-        holes: region.holes,
+        holes: pasteHoles,
       });
     }
   }

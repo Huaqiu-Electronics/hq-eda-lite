@@ -633,13 +633,26 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
         layer.clearSizeXMm = clearProbe.sizeXMm;
         layer.clearSizeYMm = clearProbe.sizeYMm;
       }
-      // Slot+2 THERMAL-PAD：Cadence type 23 尺寸即负片热焊盘闪径（非 FIG 轮廓）。
-      // 不走 slot()：type 23 非 regular/FIG，slot 会清空 figType。
+      // Slot+2 THERMAL-PAD 闪径：与 17.x readSubSlot 一致，接受非零 type + 合法尺寸
+      //（Native16 实证多为 type 2/6 圆，不限 type 23；不走 slot() 以免非铜 FIG 被清空）。
       const thermAt = at + base + (baseOff + 2) * 28;
       const thermType = index.word(thermAt) & 255;
-      if (thermType === 23) {
-        const tx = units.rawToMm(Math.abs(index.word(thermAt + 4) | 0));
-        const ty = units.rawToMm(Math.abs(index.word(thermAt + 8) | 0));
+      if (thermType !== 0) {
+        const a = Math.abs(index.word(thermAt + 4) | 0);
+        const b = Math.abs(index.word(thermAt + 8) | 0);
+        const c = Math.abs(index.word(thermAt + 12) | 0);
+        // 布局 A: type,0,w,h；布局 B: type,w,h,pad（与 AllegroPadGeom::readSubSlot 同口径）
+        let rawX = 0;
+        let rawY = 0;
+        if (a === 0 && b > 0 && c > 0) {
+          rawX = b;
+          rawY = c;
+        } else if (a > 0 && b > 0) {
+          rawX = a;
+          rawY = b;
+        }
+        const tx = units.rawToMm(rawX);
+        const ty = units.rawToMm(rawY);
         if (tx > 0.01 && tx < 5 && ty > 0.01 && ty < 5) {
           layer.thermalSizeXMm = tx;
           layer.thermalSizeYMm = ty;

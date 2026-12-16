@@ -27,7 +27,16 @@ export class NativeIndex {
     const group = this.records.get(type);
     if (!group) return -1;
     const item = group.get(key);
-    return item && item.length === 1 ? item[0]! : -1;
+    if (!item || item.length === 0) return -1;
+    if (item.length === 1) return item[0]!;
+    // 歧义键：FP/PIN 链上同 key 可能有多偏移；取头字段仍合法的候选，避免整链断掉。
+    if (type === 0x2d || type === 0x32) {
+      for (const at of item) {
+        const head = this.word(at);
+        if ((head & 255) === type && ((head >>> 8) & 255) <= 2) return at;
+      }
+    }
+    return -1;
   }
 
   netName(branch: number): string {
@@ -82,7 +91,7 @@ export class NativeIndex {
         seen.add(current);
         current = this.word(place + 8);
       }
-      if (current !== 0 && current !== defKey) continue;
+      // 已验证的 place 仍发布：尾端歧义键/断链不应整链丢弃（30 SM-7351-RES-0402 曾丢 663）。
       for (const key of seen) this.owners.set(key, defKey);
     }
   }
@@ -112,13 +121,21 @@ export function readObjects(index: NativeIndex, units: AllegroUnits): {
 
   const comps: AllegroComp[] = [];
   const fpDefKeys = new Set<number>();
+  // 全部 FDEF(0x2b) 键都屏蔽 SHAPE 父链：未放置的定义铜是封装模板，
+  // 不能当板级 ETCH（09：CHASIS_GND 挂孤儿 FDEF → 近原点伪 pour 撑爆 ROI）。
+  const fdefs = index.records.get(0x2b);
+  if (fdefs) {
+    for (const defKey of fdefs.keys()) {
+      if (defKey) fpDefKeys.add(defKey);
+    }
+  }
   const keys = [...index.owners.keys()].sort((a, b) => a - b);
   for (const key of keys) {
     const at = index.find(0x2d, key);
     if (at < 0) continue;
     const compAt = index.find(7, index.word(at + 12));
     const defKey = index.owners.get(key) ?? 0;
-    fpDefKeys.add(defKey);
+    if (defKey) fpDefKeys.add(defKey);
     if (compAt < 0 || index.word(compAt + 12) !== key) continue;
     const refdes = index.names.get(index.word(compAt + 20)) ?? "";
     if (!refdes) continue;

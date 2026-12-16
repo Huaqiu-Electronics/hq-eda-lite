@@ -1,5 +1,5 @@
 import type { AltiumBoard, AltiumComp, AltiumPad, AltiumRule, AltiumStackCu } from "../types.js";
-import { remapUnusedMidToPhysical, shapeFlagsFor } from "../types.js";
+import { remapUnusedMidToPhysical, shapeFlagsFor, useSmdRoundRect } from "../types.js";
 import { isAltiumSignalPadLayer, LayerType, mmToStore } from "../layers.js";
 import { TableId, WriteCtx, resolveNetName } from "./context.js";
 
@@ -207,11 +207,12 @@ function appendPadGeom(
   const sy = sizeOverride?.y ?? pad.sizeYMm;
   const shape = shapeOverride ?? pad.shapeTop;
   const flags = shapeFlagsFor(shape, sx, sy, {
-    smdRoundRect: pad.removeUnusedPadShapes && !pad.thruHole && pad.drillMm <= 1e-6,
+    // 显式 cornerPct（APAD6/CRPCT）通孔等边也 RR（AD058）；无孔 SMD+APAD6 同前。
+    smdRoundRect: useSmdRoundRect(pad),
     cornerPct: pad.cornerPct,
   });
   // 按层 shape：Top/Bot 常为矩形方焊盘(R)，Mid 常为 ROUND→圆(C)（AD001 金标）。
-  // SMD+APAD6 ROUND 不等边 → roundrect；通孔/无 APAD6 → oval。
+  // SMD+APAD6 / 显式 CRPCT → roundrect；通孔无 cornerPct → oval/圆。
   const sized: AltiumPad = {
     ...pad,
     sizeXMm: sx,
