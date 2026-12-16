@@ -60,6 +60,15 @@ export interface AltiumVia {
    * copperIdx 与 Pad 相同（0=Top…）；导出 `_um` 跳过暗闪。
    */
   unusedMidRemoved?: boolean[];
+  /**
+   * 各铜层盘径（mm），下标 = 物理铜序（0=Top…）。
+   * ASCII `TOPLAYERSIZE`/`MIDLAYER{n}SIZE`/`BOTTOMLAYERSIZE`；Vias6 `body[76+4*idx]`
+   * 非 0 → `sizeMm`，0 → `drillMm`（金标 In* 对 0mil 层闪 C,hole，AD028）。
+   * 缺省（无分层字段）→ 各层均 `sizeMm`。
+   */
+  layerSizeMm?: number[];
+  /** ASCII `BOTTOMLAYERSIZE`；write 时并入 `layerSizeMm[last]`。 */
+  sizeBotMm?: number;
 }
 
 export interface AltiumPad {

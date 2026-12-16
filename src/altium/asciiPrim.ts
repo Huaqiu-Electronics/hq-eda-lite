@@ -520,6 +520,31 @@ export function commitAsciiVia(
     if (startL > 0) via.startAltiumLayer = startL;
     if (endL > 0) via.endAltiumLayer = endL;
   }
+  // 分层盘径：TOP/MID{n}/BOTTOM SIZE（0mil → 孔径；缺省键 → DIAMETER）。
+  {
+    const hasTop = props.has("TOPLAYERSIZE");
+    const hasBot = props.has("BOTTOMLAYERSIZE");
+    let hasMid = false;
+    for (let i = 1; i <= 32; i++) {
+      if (props.has(`MIDLAYER${i}SIZE`)) {
+        hasMid = true;
+        break;
+      }
+    }
+    if (hasTop || hasBot || hasMid) {
+      // layerSizeMm[0]=Top，[1..]=MIDLAYER1…；Bot 用 sizeBotMm，write 按铜层数并入末位。
+      // NaN = 键缺省 → 继承 sizeMm；0 = 0mil → drillMm。
+      const slots: number[] = [
+        hasTop ? asciiLenMm(props.get("TOPLAYERSIZE") ?? "") : Number.NaN,
+      ];
+      for (let i = 1; i <= 30; i++) {
+        const raw = props.get(`MIDLAYER${i}SIZE`);
+        slots.push(raw == null ? Number.NaN : asciiLenMm(raw));
+      }
+      via.layerSizeMm = slots;
+      if (hasBot) via.sizeBotMm = asciiLenMm(props.get("BOTTOMLAYERSIZE") ?? "");
+    }
+  }
   vias.push(via);
   return true;
 }

@@ -74,6 +74,37 @@ function viaSpanConductorIds(
   return { from: first + fromIdx, to: first + toIdx, startL, endL };
 }
 
+/**
+ * 解析 via 各物理铜层盘径：layerSizeMm / sizeBotMm（ASCII）或二进制已展平数组。
+ * NaN/缺省 → sizeMm；≤0 → drillMm（金标 0mil 层闪孔径）。
+ */
+function resolveViaLayerSizesMm(
+  via: AltiumVia,
+  copper: number,
+  sizeMm: number,
+  drillMm: number,
+): number[] | undefined {
+  const raw = via.layerSizeMm;
+  if (!raw || raw.length === 0) return undefined;
+  const out: number[] = [];
+  for (let i = 0; i < copper; i++) {
+    let v: number;
+    if (i === copper - 1 && copper > 1 && via.sizeBotMm != null) {
+      v = via.sizeBotMm;
+    } else if (i < raw.length) {
+      v = raw[i]!;
+    } else {
+      v = Number.NaN;
+    }
+    if (!Number.isFinite(v)) out.push(sizeMm);
+    else if (v <= 1e-9) out.push(drillMm);
+    else out.push(v);
+  }
+  // 与全 sizeMm 相同则不必特化键。
+  if (out.every((d) => Math.abs(d - sizeMm) < 1e-9)) return undefined;
+  return out;
+}
+
 function viaStackKey(
   via: AltiumVia,
   maskExp: number,
@@ -81,6 +112,7 @@ function viaStackKey(
   stackCu: AltiumBoard["stack"]["copper"],
   from: number,
   to: number,
+  layerSizes: number[] | undefined,
 ): string {
   // 正式 Via REMOVEDPADS → `_um`（禁板级 `_ru1`）；位序按物理铜序（Mid 重排）。
   const umBits = remapUnusedMidToPhysical(via.unusedMidRemoved, stackCu);
@@ -90,7 +122,11 @@ function viaStackKey(
       : "";
   // 跨层写入键，避免盲埋与通孔复用同一 padstack。
   const span = `_L${from}-${to}`;
-  return `ad_via_${via.sizeMm.toFixed(4)}_d${via.drillMm.toFixed(4)}_m${maskExp.toFixed(4)}_fh${fromHole ? 1 : 0}_tt${via.tentTop ? 1 : 0}_tb${via.tentBot ? 1 : 0}${span}${um}`;
+  const ls =
+    layerSizes && layerSizes.length > 0
+      ? `_ls${layerSizes.map((d) => d.toFixed(3)).join("x")}`
+      : "";
+  return `ad_via_${via.sizeMm.toFixed(4)}_d${via.drillMm.toFixed(4)}_m${maskExp.toFixed(4)}_fh${fromHole ? 1 : 0}_tt${via.tentTop ? 1 : 0}_tb${via.tentBot ? 1 : 0}${span}${um}${ls}`;
 }
 
 function ensureViaPadstack(
@@ -106,6 +142,7 @@ function ensureViaPadstack(
   tentBot: boolean,
   writeMaskTop: boolean,
   writeMaskBot: boolean,
+  layerSizes: number[] | undefined,
 ): string {
   let cache = viaStackCache.get(ctx.edit);
   if (!cache) {
@@ -126,11 +163,17 @@ function ensureViaPadstack(
     layer_to_id: String(to),
   });
   const stackNode = ctx.edit.addNode(stackId);
-  const dia = mmToStore(sizeMm);
+  const boardFirst = LayerType.Conductor1;
   for (let L = from; L <= to; L++) {
     let scope = `Inner_${L - from}`;
     if (L === from) scope = "Begin";
     else if (L === to && to !== from) scope = "End";
+    const cidx = L - boardFirst;
+    const layerDia =
+      layerSizes && cidx >= 0 && cidx < layerSizes.length
+        ? layerSizes[cidx]!
+        : sizeMm;
+    const dia = mmToStore(layerDia);
     const gid = ctx.edit.nextId("pad_geometry", TableId.PadGeometry);
     ctx.edit.table("pad_geometry").add({
       id: gid,
@@ -229,7 +272,21 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
     }
     if (!touchesTop) maskTopDia = 0;
     if (!touchesBot) maskBotDia = 0;
-    const key = viaStackKey(via, maskExp, fromHole, src.stack.copper, from, to);
+    const layerSizes = resolveViaLayerSizesMm(
+      via,
+      ctx.copper,
+      sizeMm,
+      drillMm,
+    );
+    const key = viaStackKey(
+      via,
+      maskExp,
+      fromHole,
+      src.stack.copper,
+      from,
+      to,
+      layerSizes,
+    );
     const stackId = ensureViaPadstack(
       ctx,
       key,
@@ -243,6 +300,7 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
       via.tentBot,
       touchesTop,
       touchesBot,
+      layerSizes,
     );
     const net = resolveNetName(ctx.nets, via.netName);
     const viaId = ctx.edit.nextId("via", TableId.Via);

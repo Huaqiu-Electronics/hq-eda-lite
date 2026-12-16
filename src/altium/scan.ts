@@ -246,6 +246,28 @@ function parseVias(data: Buffer, netNames: string[], vias: AltiumBoard["vias"]):
       const um = Array.from(b.subarray(209, 209 + 32), (v) => v !== 0);
       if (um.some(Boolean)) via.unusedMidRemoved = um;
     }
+    // 分层盘径：body[76+4*copperIdx] 的 **低 16 位** 非 0 → sizeMm，0 → drillMm。
+    // 高 16 位从 Mid6 槽起常有脏值（0x2000…），不可整字判非 0（AD028 In6 曾全错成 C,size）。
+    // 与 ASCII TOP/MID/BOTTOM SIZE 对齐；无 0 槽 → 不设（各层 sizeMm）。
+    if (b.length >= 76 + 4) {
+      const nSlots = Math.min(32, Math.floor((Math.min(b.length, 209) - 76) / 4));
+      if (nSlots > 0) {
+        const sizes: number[] = [];
+        let anyZero = false;
+        let anyPad = false;
+        for (let i = 0; i < nSlots; i++) {
+          const flagLo = rd32(b, 76 + 4 * i) & 0xffff;
+          if (flagLo !== 0) {
+            sizes.push(via.sizeMm);
+            anyPad = true;
+          } else {
+            sizes.push(via.drillMm);
+            anyZero = true;
+          }
+        }
+        if (anyZero) via.layerSizeMm = sizes;
+      }
+    }
     vias.push(via);
     pos += 5 + subLen;
   }
