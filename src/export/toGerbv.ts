@@ -2076,10 +2076,54 @@ function projectToGerbvLayers(
   for (const { rid, lid, outers, holes } of prepared) {
     // Altium 负片平面：仍跳过正片铺铜（开窗走 AD 规则路径）。
     if (altiumNegPlaneIds.has(lid)) continue;
-    // Allegro Plot negative：不画正片外环（金标 LPD 外框−LPC 岛 与暗闪模型在
-    // 比较器下不等价；09 外框+LPC 曾 146→1159）。开窗仅靠 pad/via 板级暗闪。
-    // 不读 fill_options；不发明 MACRO 辐条。
+    // Allegro Plot negative：不画正片外环铺铜（金标大 G36 多为 %LPC*% 外框，负片
+    // 光栅下与暗闪模型不等价；整框+LPC 曾使 09 146→1159）。ACTUAL 孔洞按暗绘开窗
+    //（段表 G36/圆闪）；pad/via 另有板级暗闪补 pour 外开窗。不读 fill_options。
     if (planeNegLayerIds.has(lid)) {
+      const img = ensure(lid);
+      const cadenceLpc = {
+        ...pourLpcOptsFromProfile(exportProfile),
+        sample: sampleOpts,
+      };
+      for (const hs of holes) {
+        const flash = planeFlashFromHole(hs);
+        if (flash) {
+          if (Math.abs(flash.w - flash.h) <= 0.03) {
+            img.addFlashCircle(
+              flash.x,
+              flash.y,
+              0.5 * (flash.w + flash.h),
+              false,
+            );
+          } else if (
+            typeof (img as { addFlashObround?: Function }).addFlashObround ===
+            "function"
+          ) {
+            (img as { addFlashObround: Function }).addFlashObround(
+              flash.x,
+              flash.y,
+              flash.w,
+              flash.h,
+              false,
+            );
+          } else if (
+            typeof (img as { addFlashRect?: Function }).addFlashRect ===
+            "function"
+          ) {
+            (img as { addFlashRect: Function }).addFlashRect(
+              flash.x,
+              flash.y,
+              flash.w,
+              flash.h,
+              false,
+            );
+          } else {
+            fillRegionWithHoleSegs(img, hs, [], false, 0.1, false, cadenceLpc);
+          }
+        } else {
+          fillRegionWithHoleSegs(img, hs, [], false, 0.1, false, cadenceLpc);
+        }
+      }
       emittedRegions.add(rid);
       continue;
     }
