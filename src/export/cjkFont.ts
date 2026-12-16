@@ -301,6 +301,10 @@ export function resolveExactFontFile(
 /**
  * fontconfig 是否真正提供该族名（与 KiCad/Qt 一致）。
  * `fc-match` 对未知族会静默落到 Verdana/DejaVu，故必须核对返回的 family。
+ *
+ * 匹配须严格：允许 ``Arial``→``Arial Bold``（返回族以请求为前缀+空格/连字符），
+ * 禁止 ``Fira Code Light``→``Fira Code``（``key.startsWith(f)`` 会误跳过 render_cache，
+ * 阻焊/丝印 TTF 字用错字重，与 KiCad 画布 cache 分叉——Thunderscope F.Mask「NM」）。
  */
 export function fontconfigHasFamily(family: string): boolean {
   const key = String(family || "").trim().toLowerCase();
@@ -318,7 +322,10 @@ export function fontconfigHasFamily(family: string): boolean {
       .split(/[,\n]/)
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
-    ok = families.some((f) => f === key || f.startsWith(key) || key.startsWith(f));
+    ok = families.some(
+      (f) =>
+        f === key || f.startsWith(`${key} `) || f.startsWith(`${key}-`),
+    );
   } catch {
     ok = false;
   }
