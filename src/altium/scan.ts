@@ -28,6 +28,7 @@ import {
   parseAltiumPads,
   parseAltiumPolys,
   parseAltiumTexts,
+  parseAltiumSmartUnions,
   parseAltiumWideStrings,
 } from "./primScan.js";
 import { parseAltiumRules } from "./ruleScan.js";
@@ -366,7 +367,14 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   parseAltiumPads(cfb.stream("Pads6/Data"), netNames, board.pads, board.notes);
   parseAltiumArcs(cfb.stream("Arcs6/Data"), netNames, board.arcs, board.notes);
   const wideStrings = parseAltiumWideStrings(cfb.stream("WideStrings6/Data"));
-  parseAltiumTexts(cfb.stream("Texts6/Data"), wideStrings, board.texts, board.notes);
+  const smartUnions = parseAltiumSmartUnions(cfb.stream("SmartUnions/Data"));
+  parseAltiumTexts(
+    cfb.stream("Texts6/Data"),
+    wideStrings,
+    board.texts,
+    board.notes,
+    smartUnions,
+  );
   for (const text of board.texts) {
     const comp = text.compIndex >= 0 && text.compIndex < board.comps.length ? board.comps[text.compIndex]! : null;
     expandAltiumSpecialText(

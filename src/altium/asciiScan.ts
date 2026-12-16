@@ -35,6 +35,7 @@ import { fillAltiumRuleFromProps } from "./ruleScan.js";
 import { parseAltiumStack } from "./stackScan.js";
 import {
   applyAltiumTextAnchor,
+  strokeLocalInsetDeltaMm,
   expandAltiumSpecialText,
   loadAltiumProjectParams,
   normalizeAltiumFontFamily,
@@ -305,11 +306,9 @@ function fillAsciiText(
     const sw = text.fmt.strokeWidthMm;
     const smallPinBox = (text.boxWidthMm || 0) <= 2 * text.heightMm + 1e-6;
     if (smallPinBox) {
-      const rad = (text.angleDeg * Math.PI) / 180;
-      const c = Math.cos(rad);
-      const s = Math.sin(rad);
-      text.xMm += sw * c - sw * s;
-      text.yMm += sw * s + sw * c;
+      const d = strokeLocalInsetDeltaMm(text.angleDeg, sw, text.mirrored);
+      text.xMm += d.dx;
+      text.yMm += d.dy;
       justCode = 3;
       justValid = false;
     } else {
@@ -327,16 +326,18 @@ function fillAsciiText(
   }
   applyAltiumTextAnchor(text, justCode, justValid, boxW);
   if (strokeJc6InsetAfterAnchor > 0) {
-    const sw = strokeJc6InsetAfterAnchor;
-    const rad = (text.angleDeg * Math.PI) / 180;
-    const c = Math.cos(rad);
-    const s = Math.sin(rad);
-    text.xMm += sw * c - sw * s;
-    text.yMm += sw * s + sw * c;
+    const d = strokeLocalInsetDeltaMm(
+      text.angleDeg,
+      strokeJc6InsetAfterAnchor,
+      text.mirrored,
+    );
+    text.xMm += d.dx;
+    text.yMm += d.dy;
   }
   // Stroke Default + 有框 + 单行左下：与二进制一致内缩 (sw,sw)（AD057 CDONE）。
-  // ASCII 常给无框字填 INVRECT/X1X2 外扩框（Banker：X1=X−sw）；仅当 X1/Y1 贴
-  // Texts6 点（框角=锚点）才内缩。Sans 框标题勿内缩；多行走导出 padBottom。
+  // ASCII 常给无框字填 INVRECT/X1X2 外扩框（Banker：X1=X−sw）；仅当框角贴
+  // Texts6 点才内缩：非镜像 X1/Y1；镜像正式落在 X2/Y1（AD043 Bottom Overlay）。
+  // 镜像内缩：local X 取反再旋转（与 mirrorX 绘制一致）。
   {
     const parts = text.text.split(/\n/);
     while (parts.length > 1 && parts[parts.length - 1] === "") parts.pop();
@@ -345,8 +346,12 @@ function fillAsciiText(
     const y0 = asciiLenMm(props.get("Y") ?? "");
     const x1 = asciiLenMm(props.get("X1") ?? "");
     const y1 = asciiLenMm(props.get("Y1") ?? "");
-    const boxCornerIsOrigin =
-      Math.abs(x1 - x0) <= 1e-3 && Math.abs(y1 - y0) <= 1e-3;
+    const x2 = asciiLenMm(props.get("X2") ?? "");
+    const boxCornerIsOrigin = text.mirrored
+      ? Math.abs(x2 - x0) <= 1e-3 && Math.abs(y1 - y0) <= 1e-3
+      : Math.abs(x1 - x0) <= 1e-3 && Math.abs(y1 - y0) <= 1e-3;
+    const angNorm = ((text.angleDeg % 360) + 360) % 360;
+    const upright = angNorm <= 1e-3 || Math.abs(angNorm - 360) <= 1e-3;
     if (
       singleLine &&
       boxCornerIsOrigin &&
@@ -356,14 +361,16 @@ function fillAsciiText(
       ((text.boxWidthMm || 0) > 1e-9 || (text.boxHeightMm || 0) > 1e-9) &&
       text.originType === "bottom_left" &&
       text.textAlign === "left" &&
-      (text.textBaseline === "bottom" || text.textBaseline === "baseline")
+      (text.textBaseline === "bottom" || text.textBaseline === "baseline") &&
+      (upright || !text.isDesignator)
     ) {
-      const sw = text.fmt.strokeWidthMm;
-      const rad = (text.angleDeg * Math.PI) / 180;
-      const c = Math.cos(rad);
-      const s = Math.sin(rad);
-      text.xMm += sw * c - sw * s;
-      text.yMm += sw * s + sw * c;
+      const d = strokeLocalInsetDeltaMm(
+        text.angleDeg,
+        text.fmt.strokeWidthMm,
+        text.mirrored,
+      );
+      text.xMm += d.dx;
+      text.yMm += d.dy;
     }
   }
   return { ok: !!text.text.trim(), layerName: layer };

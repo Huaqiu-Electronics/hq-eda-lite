@@ -127,6 +127,11 @@ export type KicadText = {
   hasRenderCache?: boolean;
   /** gr_text_box：空的 ${TITLE} 仍占一行，不要丢掉首空行。 */
   isTextBox?: boolean;
+  /**
+   * gr_text_box 列宽 mm（对角边长 − 水平 margins；竖排用上下 margins）。
+   * 写入前按 Pcbnew `FONT::LinebreakText` 折行。
+   */
+  textBoxColWidthMm?: number;
 };
 
 /** Polygon / path vertex; optional native arc payload when `isArc`. */

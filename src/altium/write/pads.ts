@@ -2,6 +2,7 @@ import type { AltiumBoard, AltiumComp, AltiumPad, AltiumRule, AltiumStackCu } fr
 import { remapUnusedMidToPhysical, shapeFlagsFor, useSmdRoundRect } from "../types.js";
 import {
   altiumCopperIndex,
+  isAltiumPastePadLayer,
   isAltiumSignalPadLayer,
   LayerType,
   mmToStore,
@@ -133,7 +134,14 @@ function stackKey(
       : pad.cornerRMm > 1e-9
         ? "rrect"
         : "rect";
-  const side = pad.altiumLayer === 32 ? "b" : "t";
+  const side =
+    pad.altiumLayer === 36
+      ? "pb"
+      : pad.altiumLayer === 35
+        ? "pt"
+        : pad.altiumLayer === 32
+          ? "b"
+          : "t";
   // _ru0 = 导出勿按走线启发丢 mid（无 APAD6，或已有 _um 逐层标志）。
   // _ru1 = 启用 Remove Unused 但无 APAD6/um，导出按走线启发。
   // _um = 内层「已移除」位：仍写入 mid 几何供铺铜开窗；toGerbv 按位跳过暗闪
@@ -262,8 +270,10 @@ function ensureStack(
   const copper = ctx.copper;
   const topCu = LayerType.Conductor1;
   const botCu = topCu + copper - 1;
+  const onPasteLayer = isAltiumPastePadLayer(pad.altiumLayer);
+  const onBottomPaste = pad.altiumLayer === 36;
   const onBottom = pad.altiumLayer === 32;
-  const smdCuIdx = !pad.thruHole
+  const smdCuIdx = !pad.thruHole && !onPasteLayer
     ? altiumCopperIndex(pad.altiumLayer, copper, ctx.src.stack.copper)
     : -1;
   const onMidOnly = smdCuIdx > 0 && smdCuIdx < copper - 1;
@@ -272,6 +282,9 @@ function ensureStack(
     : onBottom
       ? botCu
       : topCu;
+  const pasteLayerId = onBottomPaste
+    ? LayerType.PastemaskBottom
+    : LayerType.PastemaskTop;
   const stackId = ctx.edit.nextId("padstack_def", TableId.PadstackDef);
   ctx.edit.table("padstack_def").add({
     id: stackId,
@@ -286,11 +299,40 @@ function ensureStack(
           ? "2"
           : "1"
         : "0",
-    layer_from_id: String(pad.thruHole ? topCu : smdCu),
-    layer_to_id: String(pad.thruHole ? botCu : smdCu),
+    // Paste 层 Pad：只挂锡膏层（AD053 通孔旁手工锡膏窗）。
+    layer_from_id: String(onPasteLayer ? pasteLayerId : pad.thruHole ? topCu : smdCu),
+    layer_to_id: String(onPasteLayer ? pasteLayerId : pad.thruHole ? botCu : smdCu),
     number: pad.name,
   });
   const stackNode = ctx.edit.addNode(stackId);
+
+  // Altium LAYER=Top/Bottom Paste：正式锡膏焊盘，只写 Pastemask，不写铜/阻焊。
+  if (onPasteLayer) {
+    const pasteExp = padExpandMm(
+      pad.pasteFromRule,
+      pad.pasteExpMm,
+      ctx.src.rules,
+      "PASTEMASKEXPANSION",
+      "PasteMaskExpansion",
+    );
+    const pasteSize = {
+      x: pad.sizeXMm > 1e-9 ? pad.sizeXMm : pad.sizeTopXMm,
+      y: pad.sizeYMm > 1e-9 ? pad.sizeYMm : pad.sizeTopYMm || pad.sizeXMm,
+    };
+    if (Math.min(pasteSize.x, pasteSize.y) + 2 * pasteExp > 1e-6) {
+      appendPadGeom(
+        ctx,
+        stackNode,
+        pad,
+        pasteLayerId,
+        onBottomPaste ? "Paste_Bottom" : "Paste_Top",
+        pasteExp,
+        pasteSize,
+      );
+    }
+    cache.set(key, stackId);
+    return stackId;
+  }
 
   // holeOnlyPad：各层铜尺寸均为 0 → 只出阻焊+钻孔。
   // 否则按 Top/Mid/Bot 分层尺寸+shape；内层按 unused-pad 掩码跳过无连线层。
@@ -494,8 +536,12 @@ export function writePads(ctx: WriteCtx, src: AltiumBoard): void {
   let skippedNonSignal = 0;
   for (let i = 0; i < src.pads.length; i++) {
     const pad = src.pads[i]!;
-    // Mechanical/Overlay 等：不参与铜阻焊锡膏（AD008 Mech14 → 假 B.Paste/B.Mask）。
-    if (!isAltiumSignalPadLayer(pad.altiumLayer, src.copperCount, src.stack.copper)) {
+    // Mechanical/Overlay/Mask：不参与铜阻焊锡膏（AD008 Mech14 → 假 B.Paste/B.Mask）。
+    // Paste 层（35/36）正式锡膏焊盘例外（AD053 通孔旁锡膏窗）。
+    if (
+      !isAltiumSignalPadLayer(pad.altiumLayer, src.copperCount, src.stack.copper) &&
+      !isAltiumPastePadLayer(pad.altiumLayer)
+    ) {
       skippedNonSignal++;
       continue;
     }
@@ -589,7 +635,13 @@ export function writePads(ctx: WriteCtx, src: AltiumBoard): void {
       const onBottom = pad.altiumLayer === 32;
       let from: number = topCu;
       let to: number = topCu;
-      if (pad.thruHole) {
+      if (isAltiumPastePadLayer(pad.altiumLayer)) {
+        from =
+          pad.altiumLayer === 36
+            ? LayerType.PastemaskBottom
+            : LayerType.PastemaskTop;
+        to = from;
+      } else if (pad.thruHole) {
         from = topCu;
         to = botCu;
       } else {

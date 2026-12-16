@@ -6,6 +6,7 @@ import { i32, u32 } from "./buf.js";
 import { copperBaseForMagic, indexPadstackOffsets, readPadGeom17 } from "./padGeom17.js";
 import { readPinLinks17 } from "./pinLinks17.js";
 import { readFiguresForPad } from "./padFig17.js";
+import { makeBoardBox } from "./scanLayout.js";
 import {
   AllegroImportError,
   type AllegroBoard,
@@ -13,7 +14,12 @@ import {
   type AllegroPt,
 } from "./types.js";
 
-const kLocalMax = 500000;
+/** 与 ScanShapes spanMax 同源：板框跨度×2，下限 1.5e6（勿用固定 5e5 砍掉大封装局部脚）。 */
+function pinLocalMax(board: AllegroBoard): number {
+  const box = makeBoardBox(board);
+  return Math.max(1500000, (box.xMax - box.xMin) * 2, (box.yMax - box.yMin) * 2);
+}
+
 const kTypePin = 0x0d;
 const kTypePad = 0x1c;
 const kTypeSymInst = 0x32;
@@ -47,6 +53,7 @@ function indexPins(
   names: Map<number, string>,
   pads: Set<number>,
   layout: PinLayout,
+  localMax: number,
 ): Map<number, PinNode> {
   const pinByKey = new Map<number, PinNode>();
   for (let i = 0; i + kPinSize <= data.length; i++) {
@@ -61,7 +68,7 @@ function indexPins(
     if (!pads.has(pad)) continue;
     const x = i32(data, i + layout.xOff);
     const y = i32(data, i + layout.yOff);
-    if (Math.abs(x) > kLocalMax || Math.abs(y) > kLocalMax) continue;
+    if (Math.abs(x) > localMax || Math.abs(y) > localMax) continue;
     pinByKey.set(key, {
       number: num.trim(),
       x,
@@ -79,11 +86,12 @@ function pickPinLayout17(
   data: Buffer,
   names: Map<number, string>,
   pads: Set<number>,
+  localMax: number,
 ): { layout: PinLayout; pinByKey: Map<number, PinNode> } {
   const layout16: PinLayout = { xOff: 16, yOff: 20, padOff: 24 };
   const layout17: PinLayout = { xOff: 20, yOff: 24, padOff: 28 };
-  const pin16 = indexPins(data, names, pads, layout16);
-  const pin17 = indexPins(data, names, pads, layout17);
+  const pin16 = indexPins(data, names, pads, layout16, localMax);
+  const pin17 = indexPins(data, names, pads, layout17, localMax);
   const use16 = pin16.size > pin17.size;
   return { layout: use16 ? layout16 : layout17, pinByKey: use16 ? pin16 : pin17 };
 }
@@ -197,7 +205,8 @@ function indexPadSizes17(
 export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number, string>): void {
   const padSizes = indexPadSizes17(data, names, board, false);
   const pads = new Set(padSizes.keys());
-  const { pinByKey } = pickPinLayout17(data, names, pads);
+  const localMax = pinLocalMax(board);
+  const { pinByKey } = pickPinLayout17(data, names, pads, localMax);
   if (!pinByKey.size) {
     board.notes.push("pads17: pinmap=0");
     board.pads = [];
@@ -337,9 +346,14 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
       if (node.number) seenNum.add(node.number);
       const sz = padSizes.get(node.pad);
       if (!sz) continue;
+      // preFlipX（0x0001002d）：反向封装基准。放置角已 +180 归零后，写端仍按
+      // onBottom 做 X 镜像；Y 向 180° 分量须在局部坐标一并取反，否则底面大封装
+      // 脚位落在 cy+ly（金标/audit 为 cy−ly）。
       const sourceX = board.units.rawToMm(node.x);
-      const localX = fpPreFlip.get(comp.key) ? -sourceX : sourceX;
-      const localY = board.units.rawToMm(node.y);
+      const sourceY = board.units.rawToMm(node.y);
+      const preFlip = !!fpPreFlip.get(comp.key);
+      const localX = preFlip ? -sourceX : sourceX;
+      const localY = preFlip ? -sourceY : sourceY;
       const pad: AllegroPad = {
         refdes: ref,
         number: node.number,

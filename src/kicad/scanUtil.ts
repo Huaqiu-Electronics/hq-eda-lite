@@ -770,10 +770,10 @@ export function layerHasKnockout(parent: KicadNode): boolean {
   return false;
 }
 /**
- * 文本框锚点（KiCad Y 向下，毫米）。
- * start/end 是对角；margins 为 left/top/right/bottom。
- * 半线宽内缩与原先左上角公式一致，right/bottom 改落到对边，
- * 否则 justify right/bottom 会从 start 往框外画。
+ * 文本框锚点（KiCad Y 向下，毫米）= PCB_TEXTBOX::GetDrawPos（0° 轴对齐）。
+ * GetCornersInSequence 来自 getBoundingBox（按 stroke 半宽外扩）；再加减 margins。
+ * 缺省 GetLegacyTextMargin=stroke/2+0.75×H 时，半宽对消 → 净内缩 0.75×H。
+ * center/middle 不加 margin；left/right/top/bottom 才加减。
  */
 export function textBoxAnchorMm(
   x1: number,
@@ -786,18 +786,30 @@ export function textBoxAnchorMm(
   marginB: number,
   align: string,
   baseline: string,
-  borderInset: number,
+  strokeWidthMm = 0,
 ): { x: number; y: number } {
-  const left = Math.min(x1, x2) + marginL - borderInset;
-  const right = Math.max(x1, x2) - marginR + borderInset;
-  const top = Math.min(y1, y2) + marginT - borderInset;
-  const bottom = Math.max(y1, y2) - marginB + borderInset;
+  const half = Math.max(0, strokeWidthMm) / 2;
+  const left = Math.min(x1, x2) - half;
+  const right = Math.max(x1, x2) + half;
+  const top = Math.min(y1, y2) - half;
+  const bottom = Math.max(y1, y2) + half;
   const h = align.toLowerCase();
   const v = baseline.toLowerCase();
-  const x = h === "right" ? right : h === "center" ? (left + right) / 2 : left;
-  const y =
-    v === "bottom" ? bottom : v === "middle" || v === "center" ? (top + bottom) / 2 : top;
+  let x: number;
+  if (h === "right") x = right - marginR;
+  else if (h === "center") x = (left + right) / 2;
+  else x = left + marginL;
+  let y: number;
+  if (v === "bottom") y = bottom - marginB;
+  else if (v === "middle" || v === "center") y = (top + bottom) / 2;
+  else y = top + marginT;
   return { x, y };
+}
+
+/** PCB_TEXTBOX::GetLegacyTextMargin：stroke/2 + 0.75×字高（无 (margins) 时；stroke&lt;0 视为 0）。 */
+export function textBoxLegacyMarginMm(strokeWidthMm: number, heightMm: number): number {
+  const stroke = strokeWidthMm > 0 ? strokeWidthMm : 0;
+  return stroke * 0.5 + Math.max(0, heightMm) * 0.75;
 }
 
 export function arcFromSME(node: KicadNode): KicadArc | undefined {

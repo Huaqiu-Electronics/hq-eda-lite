@@ -1,8 +1,20 @@
 /** Pads / Arcs / Texts / Polys / layer map (mirrors AltiumPrimScan.cpp). */
 
-import type { AltiumArc, AltiumPad, AltiumPoly, AltiumPt, AltiumSheet, AltiumText } from "./types.js";
+import type {
+  AltiumArc,
+  AltiumPad,
+  AltiumPoly,
+  AltiumPt,
+  AltiumSheet,
+  AltiumSmartUnion,
+  AltiumText,
+} from "./types.js";
 import { AltiumFontType, AltiumStrokeFont, applyRoundShape } from "./types.js";
-import { applyAltiumTextAnchor, normalizeAltiumFontFamily } from "./textUtil.js";
+import {
+  applyAltiumTextAnchor,
+  normalizeAltiumFontFamily,
+  strokeLocalInsetDeltaMm,
+} from "./textUtil.js";
 import {
   altiumCopperIndex,
   altiumPlotLayerName,
@@ -538,13 +550,112 @@ function defaultText(): AltiumText {
   };
 }
 
+/**
+ * SmartUnions/Data：记录头 `<type> 05 00 00` + `|PROP=…`。
+ * UNIONTYPE=3 = Layer Stack Tables（与 UnionNames 一致）。
+ */
+export function parseAltiumSmartUnions(data: Buffer): AltiumSmartUnion[] {
+  const out: AltiumSmartUnion[] = [];
+  if (!data.length) return out;
+  let i = 0;
+  while (i + 4 < data.length) {
+    if (
+      data[i + 1] === 0x05 &&
+      data[i + 2] === 0x00 &&
+      data[i + 3] === 0x00 &&
+      data[i + 4] === 0x7c
+    ) {
+      let next = i + 5;
+      while (
+        next + 4 < data.length &&
+        !(
+          data[next + 1] === 0x05 &&
+          data[next + 2] === 0x00 &&
+          data[next + 3] === 0x00 &&
+          data[next + 4] === 0x7c
+        )
+      ) {
+        next++;
+      }
+      if (!(next + 4 < data.length && data[next + 1] === 0x05)) next = data.length;
+      const props = parseProps(data.toString("latin1", i + 4, next));
+      out.push({
+        layer: (props.get("LAYER") ?? "").trim(),
+        unionIndex: Number.parseInt(props.get("UNIONINDEX") ?? "0", 10) || 0,
+        unionType: Number.parseInt(props.get("UNIONTYPE") ?? "0", 10) || 0,
+        x1Mm: parseLenMm(props.get("X1") ?? ""),
+        y1Mm: parseLenMm(props.get("Y1") ?? ""),
+        x2Mm: parseLenMm(props.get("X2") ?? ""),
+        y2Mm: parseLenMm(props.get("Y2") ?? ""),
+      });
+      i = next;
+      continue;
+    }
+    i++;
+  }
+  return out;
+}
+
+/** Overlay 层叠表 SmartUnion（UNIONTYPE=3）AABB。 */
+function layerStackTableUnions(unions: AltiumSmartUnion[] | null | undefined): AltiumSmartUnion[] {
+  if (!unions?.length) return [];
+  return unions.filter(
+    (u) => u.unionType === 3 && /OVERLAY/i.test(u.layer || ""),
+  );
+}
+
+function textInLayerStackTableUnion(
+  xMm: number,
+  yMm: number,
+  altiumLayer: number,
+  unions: AltiumSmartUnion[],
+): boolean {
+  const want =
+    altiumLayer === 33 ? "TOPOVERLAY" : altiumLayer === 34 ? "BOTTOMOVERLAY" : "";
+  if (!want) return false;
+  for (const u of unions) {
+    if ((u.layer || "").toUpperCase() !== want) continue;
+    const minX = Math.min(u.x1Mm, u.x2Mm);
+    const maxX = Math.max(u.x1Mm, u.x2Mm);
+    const minY = Math.min(u.y1Mm, u.y2Mm);
+    const maxY = Math.max(u.y1Mm, u.y2Mm);
+    if (xMm >= minX - 1e-3 && xMm <= maxX + 1e-3 && yMm >= minY - 1e-3 && yMm <= maxY + 1e-3) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 层叠表字：二进制 Texts6 存 X1（框左），金标落笔 X=X1+WIDTH；Y 已是基线。
+ * 正式条件：SmartUnions UNIONTYPE=3 + Texts6 body[1]==8 + 无框。
+ * （勿对 f1=12 误命中框内位号；AD003 无此类 Union 故 DUT f1=8 不受影响。）
+ */
+export function applyAltiumLayerStackTableTextSwX(
+  text: AltiumText,
+  flags1: number,
+  stackUnions: AltiumSmartUnion[],
+): void {
+  if (!stackUnions.length) return;
+  if (flags1 !== 8) return;
+  if ((text.boxWidthMm || 0) > 1e-9 || (text.boxHeightMm || 0) > 1e-9) return;
+  const sw = text.fmt.strokeWidthMm;
+  if (!(sw > 0) || text.fmt.fontType !== AltiumFontType.Stroke) return;
+  if (!textInLayerStackTableUnion(text.xMm, text.yMm, text.altiumLayer, stackUnions)) return;
+  const rad = (text.angleDeg * Math.PI) / 180;
+  text.xMm += sw * Math.cos(rad);
+  text.yMm += sw * Math.sin(rad);
+}
+
 export function parseAltiumTexts(
   data: Buffer,
   wideStrings: Map<number, string>,
   texts: AltiumText[],
   notes: string[] | null,
+  smartUnions?: AltiumSmartUnion[] | null,
 ): void {
   if (!data.length) return;
+  const stackUnions = layerStackTableUnions(smartUnions);
   let pos = 0;
   let bad = 0;
   while (pos < data.length) {
@@ -566,6 +677,7 @@ export function parseAltiumTexts(
     pos += bodyLen;
     const text = defaultText();
     text.altiumLayer = body[0]!;
+    const flags1 = body.length >= 2 ? body[1]! : 0;
     if (body.length >= 9) {
       const comp = rd16(body, 7);
       text.compIndex = comp === kCompNone ? -1 : comp;
@@ -642,11 +754,9 @@ export function parseAltiumTexts(
         const sw = text.fmt.strokeWidthMm;
         const smallPinBox = (text.boxWidthMm || 0) <= 2 * text.heightMm + 1e-6;
         if (smallPinBox) {
-          const rad = (text.angleDeg * Math.PI) / 180;
-          const c = Math.cos(rad);
-          const s = Math.sin(rad);
-          text.xMm += sw * c - sw * s;
-          text.yMm += sw * s + sw * c;
+          const d = strokeLocalInsetDeltaMm(text.angleDeg, sw, text.mirrored);
+          text.xMm += d.dx;
+          text.yMm += d.dy;
           justCode = 3;
         } else {
           justValid = true;
@@ -695,20 +805,28 @@ export function parseAltiumTexts(
     if (text.heightMm <= 0) text.heightMm = 1;
     applyAltiumTextAnchor(text, justCode, justValid, boxWidthMm);
     if (strokeJc6InsetAfterAnchor > 0) {
-      const sw = strokeJc6InsetAfterAnchor;
-      const rad = (text.angleDeg * Math.PI) / 180;
-      const c = Math.cos(rad);
-      const s = Math.sin(rad);
-      text.xMm += sw * c - sw * s;
-      text.yMm += sw * s + sw * c;
+      const d = strokeLocalInsetDeltaMm(
+        text.angleDeg,
+        strokeJc6InsetAfterAnchor,
+        text.mirrored,
+      );
+      text.xMm += d.dx;
+      text.yMm += d.dy;
     }
     // Stroke Default + 有框 + 单行左下：金标路径相对 Texts6 点内缩 (sw,sw)
     // （AD057 CDONE / GND 等）。Sans 框标题（AD001 LEGEND）金标贴锚点，勿内缩。
     // 多行由 js-gerbv addTextAltiumStroke padBottom 内缩，此处勿叠。
+    // 镜像：local X 取反再旋转（与 mirrorX 绘制一致；AD043/076 底丝印）。
     {
       const parts = text.text.split(/\n/);
       while (parts.length > 1 && parts[parts.length - 1] === "") parts.pop();
       const singleLine = parts.length <= 1;
+      // Stroke Default + 有框 + 单行左下：
+      // - upright 非镜像：(+sw,+sw)；upright 镜像：(−sw,+sw)
+      // - 旋转 + 非位号：旋内缩（镜像翻 local X）
+      // - 旋转 + 位号：Texts6 已是落笔点，勿再内缩（AD076 IC38B / B4）
+      const angNorm = ((text.angleDeg % 360) + 360) % 360;
+      const upright = angNorm <= 1e-3 || Math.abs(angNorm - 360) <= 1e-3;
       if (
         singleLine &&
         text.fmt.fontType === AltiumFontType.Stroke &&
@@ -717,16 +835,19 @@ export function parseAltiumTexts(
         ((text.boxWidthMm || 0) > 1e-9 || (text.boxHeightMm || 0) > 1e-9) &&
         text.originType === "bottom_left" &&
         text.textAlign === "left" &&
-        (text.textBaseline === "bottom" || text.textBaseline === "baseline")
+        (text.textBaseline === "bottom" || text.textBaseline === "baseline") &&
+        (upright || !text.isDesignator)
       ) {
-        const sw = text.fmt.strokeWidthMm;
-        const rad = (text.angleDeg * Math.PI) / 180;
-        const c = Math.cos(rad);
-        const s = Math.sin(rad);
-        text.xMm += sw * c - sw * s;
-        text.yMm += sw * s + sw * c;
+        const d = strokeLocalInsetDeltaMm(
+          text.angleDeg,
+          text.fmt.strokeWidthMm,
+          text.mirrored,
+        );
+        text.xMm += d.dx;
+        text.yMm += d.dy;
       }
     }
+    applyAltiumLayerStackTableTextSwX(text, flags1, stackUnions);
     if (text.text.trim()) texts.push(text);
   }
   if (bad > 0 && notes) notes.push(`Texts6 有 ${bad} 处记录跳过。`);

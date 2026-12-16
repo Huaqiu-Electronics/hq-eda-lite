@@ -279,6 +279,18 @@ export interface AltiumText {
   barcode: AltiumBarcode;
 }
 
+/** SmartUnions/Data 一条（层叠表 UNIONTYPE=3 等）。 */
+export interface AltiumSmartUnion {
+  layer: string;
+  unionIndex: number;
+  /** 3 = Layer Stack Tables（UnionNames）。 */
+  unionType: number;
+  x1Mm: number;
+  y1Mm: number;
+  x2Mm: number;
+  y2Mm: number;
+}
+
 export interface AltiumSheet {
   xMm: number;
   yMm: number;

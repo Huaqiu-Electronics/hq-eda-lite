@@ -60,6 +60,7 @@ import {
   readYes,
   roundedRectStrokePts,
   textBoxAnchorMm,
+  textBoxLegacyMarginMm,
 } from "./scanUtil";
 import {
   chamferedRectPts,
@@ -85,6 +86,232 @@ import {
   KicadZone,
   emptyBoard,
 } from "./types";
+
+/** VECTOR2 Resize：保向改长（可负，负则反向）。 */
+function resizeVec(
+  x: number,
+  y: number,
+  newLen: number,
+): { x: number; y: number } {
+  const len = Math.hypot(x, y);
+  if (!(len > 1e-18)) return { x: 0, y: 0 };
+  return { x: (x * newLen) / len, y: (y * newLen) / len };
+}
+
+/**
+ * `(dimension (type aligned) …)` → 引线/尺寸线/箭头 + 嵌套 `gr_text`。
+ * 对齐 Pcbnew `PCB_DIM_ALIGNED::updateGeometry`（0009/0835 Edge）。
+ * 尺寸线暂不按文字框敲空（CollectKnockedOutSegments）；先出全段。
+ */
+function pushAlignedDimension(board: KicadBoard, node: KicadNode): void {
+  const ptsNode = child(node, "pts");
+  if (!ptsNode) return;
+  const pts = readPts(ptsNode);
+  if (pts.length < 2) return;
+  const start = pts[0]!;
+  const end = pts[1]!;
+  const height = numProp(node, "height");
+  const style = child(node, "style");
+  const thicknessMm = style
+    ? numProp(style, "thickness", 0.1) || 0.1
+    : 0.1;
+  const arrowLength = style ? numProp(style, "arrow_length", 1.27) : 1.27;
+  const extensionHeightStyle = style
+    ? numProp(style, "extension_height", arrowLength * Math.sin((27.5 * Math.PI) / 180))
+    : arrowLength * Math.sin((27.5 * Math.PI) / 180);
+  const extensionOffset = style ? numProp(style, "extension_offset", 0.5) : 0.5;
+  const layer = readLayer(node) || prop1(node, "layer");
+  if (!layer) return;
+
+  const dx = end.xMm - start.xMm;
+  const dy = end.yMm - start.yMm;
+  let extX: number;
+  let extY: number;
+  if (height > 0) {
+    extX = -dy;
+    extY = dx;
+  } else {
+    extX = dy;
+    extY = -dx;
+  }
+  const extensionHeight =
+    Math.abs(height) - extensionOffset + extensionHeightStyle;
+  const pushSeg = (x1: number, y1: number, x2: number, y2: number) => {
+    board.graphics.push({
+      x1Mm: x1,
+      y1Mm: y1,
+      x2Mm: x2,
+      y2Mm: y2,
+      widthMm: thicknessMm,
+      layer,
+      ownerRef: "",
+    });
+  };
+  const off0 = resizeVec(extX, extY, extensionOffset);
+  const offH = resizeVec(extX, extY, extensionHeight);
+  pushSeg(
+    start.xMm + off0.x,
+    start.yMm + off0.y,
+    start.xMm + off0.x + offH.x,
+    start.yMm + off0.y + offH.y,
+  );
+  pushSeg(
+    end.xMm + off0.x,
+    end.yMm + off0.y,
+    end.xMm + off0.x + offH.x,
+    end.yMm + off0.y + offH.y,
+  );
+
+  // KiCad：sign(h)*extension.Resize(h) 在上述 ext 分支下 ≡ extension.Resize(|h|)
+  const crossDist = resizeVec(extX, extY, Math.abs(height));
+  const cbx1 = start.xMm + crossDist.x;
+  const cby1 = start.yMm + crossDist.y;
+  const cbx2 = end.xMm + crossDist.x;
+  const cby2 = end.yMm + crossDist.y;
+  pushSeg(cbx1, cby1, cbx2, cby2);
+
+  const dimAngle = Math.atan2(dy, dx);
+  const arrowRad = (27.5 * Math.PI) / 180;
+  const drawArrow = (px: number, py: number, anAngle: number) => {
+    // RotatePoint((L,0), -anAngle ± 27.5°)
+    for (const delta of [arrowRad, -arrowRad]) {
+      const a = -anAngle + delta;
+      pushSeg(
+        px,
+        py,
+        px + arrowLength * Math.cos(a),
+        py + arrowLength * Math.sin(a),
+      );
+    }
+  };
+  drawArrow(cbx1, cby1, dimAngle);
+  drawArrow(cbx2, cby2, dimAngle + Math.PI);
+
+  for (const gr of children(node, "gr_text")) {
+    const t = parseTextNode(gr, "", false);
+    if (t) {
+      board.texts.push(t);
+      appendTextRenderCache(board, gr, t);
+    }
+  }
+}
+
+/**
+ * `(dimension (type orthogonal) …)` → Pcbnew `PCB_DIM_ORTHOGONAL::updateGeometry`（0835 Edge）。
+ * `(orientation 0)`=水平测量，`1`=竖直。
+ */
+function pushOrthogonalDimension(board: KicadBoard, node: KicadNode): void {
+  const ptsNode = child(node, "pts");
+  if (!ptsNode) return;
+  const pts = readPts(ptsNode);
+  if (pts.length < 2) return;
+  const start = pts[0]!;
+  const end = pts[1]!;
+  const height = numProp(node, "height");
+  const orientation = numProp(node, "orientation"); // 0=H, 1=V
+  const style = child(node, "style");
+  const thicknessMm = style
+    ? numProp(style, "thickness", 0.1) || 0.1
+    : 0.1;
+  const arrowLength = style ? numProp(style, "arrow_length", 1.27) : 1.27;
+  const extensionHeightStyle = style
+    ? numProp(
+        style,
+        "extension_height",
+        arrowLength * Math.sin((27.5 * Math.PI) / 180),
+      )
+    : arrowLength * Math.sin((27.5 * Math.PI) / 180);
+  const extensionOffset = style ? numProp(style, "extension_offset", 0.5) : 0.5;
+  const layer = readLayer(node) || prop1(node, "layer");
+  if (!layer) return;
+
+  const pushSeg = (x1: number, y1: number, x2: number, y2: number) => {
+    board.graphics.push({
+      x1Mm: x1,
+      y1Mm: y1,
+      x2Mm: x2,
+      y2Mm: y2,
+      widthMm: thicknessMm,
+      layer,
+      ownerRef: "",
+    });
+  };
+
+  let extX = 0;
+  let extY = 0;
+  if (orientation === 0) {
+    extX = 0;
+    extY = height;
+  } else {
+    extX = height;
+    extY = 0;
+  }
+  let extensionHeight =
+    Math.abs(height) - extensionOffset + extensionHeightStyle;
+  const off0 = resizeVec(extX, extY, extensionOffset);
+  const offH = resizeVec(extX, extY, extensionHeight);
+  pushSeg(
+    start.xMm + off0.x,
+    start.yMm + off0.y,
+    start.xMm + off0.x + offH.x,
+    start.yMm + off0.y + offH.y,
+  );
+
+  const crossDist = resizeVec(extX, extY, Math.abs(height));
+  const cbx1 = start.xMm + crossDist.x;
+  const cby1 = start.yMm + crossDist.y;
+  let cbx2: number;
+  let cby2: number;
+  if (orientation === 0) {
+    cbx2 = end.xMm;
+    cby2 = cby1;
+  } else {
+    cbx2 = cbx1;
+    cby2 = end.yMm;
+  }
+  pushSeg(cbx1, cby1, cbx2, cby2);
+
+  // 第二引线：从 crossbar 端点回到 end
+  if (orientation === 0) {
+    extX = 0;
+    extY = end.yMm - cby2;
+  } else {
+    extX = end.xMm - cbx2;
+    extY = 0;
+  }
+  const extLen = Math.hypot(extX, extY);
+  extensionHeight = extLen - extensionOffset + extensionHeightStyle;
+  const offH2 = resizeVec(extX, extY, extensionHeight);
+  const offTip = resizeVec(extX, extY, extensionHeightStyle);
+  // KiCad：extStart = crossBarEnd - extension.Resize(extension_height_style)
+  const extStartX = cbx2 - offTip.x;
+  const extStartY = cby2 - offTip.y;
+  pushSeg(extStartX, extStartY, extStartX + offH2.x, extStartY + offH2.y);
+
+  const crossBarAngle = Math.atan2(cby2 - cby1, cbx2 - cbx1);
+  const arrowRad = (27.5 * Math.PI) / 180;
+  const drawArrow = (px: number, py: number, anAngle: number) => {
+    for (const delta of [arrowRad, -arrowRad]) {
+      const a = -anAngle + delta;
+      pushSeg(
+        px,
+        py,
+        px + arrowLength * Math.cos(a),
+        py + arrowLength * Math.sin(a),
+      );
+    }
+  };
+  drawArrow(cbx1, cby1, crossBarAngle);
+  drawArrow(cbx2, cby2, crossBarAngle + Math.PI);
+
+  for (const gr of children(node, "gr_text")) {
+    const t = parseTextNode(gr, "", false);
+    if (t) {
+      board.texts.push(t);
+      appendTextRenderCache(board, gr, t);
+    }
+  }
+}
 
 /** `gr_curve` / `fp_curve` 控制点 → graphics 折线段（KiCad Gerber 弦高 10nm）。 */
 function pushCubicCurveLines(
@@ -311,7 +538,7 @@ function parseTextNode(
   }
   if (!text.trim()) return null;
   let at = readAt(node);
-  // 文本框先记下对角与边距，对齐读完后再落到对应内角。
+  // 文本框先记下对角与边距；无 (margins) 时用 GetLegacyTextMargin（见下，需字高）。
   let boxCorners: {
     x1: number;
     y1: number;
@@ -321,13 +548,16 @@ function parseTextNode(
     marginT: number;
     marginR: number;
     marginB: number;
-    borderInset: number;
+    marginsExplicit: boolean;
+    strokeWidthMm: number;
   } | null = null;
   if (!at && kind === "gr_text_box") {
     const start = readXy(node, "start");
     const end = readXy(node, "end");
     const margins = child(node, "margins");
     if (start && end) {
+      // GetWidth()：无 stroke 时为 0（sexpr 哨兵 -1 → max(0,-1)）。
+      const strokeW = Math.max(0, readWidth(node, -1));
       boxCorners = {
         x1: start.x,
         y1: start.y,
@@ -337,7 +567,8 @@ function parseTextNode(
         marginT: margins ? numReal(atomAt(margins, 2)) : 0,
         marginR: margins ? numReal(atomAt(margins, 3)) : 0,
         marginB: margins ? numReal(atomAt(margins, 4)) : 0,
-        borderInset: readStrokeWidth(node, 0) * 0.5,
+        marginsExplicit: !!margins,
+        strokeWidthMm: strokeW,
       };
       at = { x: start.x, y: start.y, angle: 0 };
     }
@@ -348,6 +579,14 @@ function parseTextNode(
   const size = font ? child(font, "size") : null;
   const height = size ? numReal(atomAt(size, 1), 1) : 1;
   const charWidth = size ? numReal(atomAt(size, 2), height) : height;
+  // PCB_TEXTBOX 解析后无 (margins)：GetLegacyTextMargin = stroke/2 + 0.75×H。
+  if (boxCorners && !boxCorners.marginsExplicit) {
+    const legacy = textBoxLegacyMarginMm(boxCorners.strokeWidthMm, height);
+    boxCorners.marginL = legacy;
+    boxCorners.marginT = legacy;
+    boxCorners.marginR = legacy;
+    boxCorners.marginB = legacy;
+  }
   // 无 (thickness) 时留 0：写入侧按 KiCad GetEffectiveTextPenWidth。
   // bold 缺省笔宽 = H/5（非 bold 写侧仍用 0.15，避免 002 等板回归）。
   // 若此处默认 0.15，026 size2+(bold yes) 会永远到不了金标 0.4 mm。
@@ -386,7 +625,18 @@ function parseTextNode(
     textAlign = "left";
     textBaseline = "top";
   }
+  const mirrored =
+    !!justify &&
+    justify.kids.some((k) => !k.isList && k.atom.toLowerCase() === "mirror");
+  let textBoxColWidthMm: number | undefined;
   if (boxCorners) {
+    // GetDrawPos：IsMirrored() 时左右对齐对调（aIsFlipped=false）。
+    let drawAlign = textAlign;
+    if (mirrored) {
+      if (drawAlign === "left") drawAlign = "right";
+      else if (drawAlign === "right") drawAlign = "left";
+    }
+    // PCB_TEXTBOX::GetDrawPos：bbox（半宽外扩）角 + margin。
     const anchor = textBoxAnchorMm(
       boxCorners.x1,
       boxCorners.y1,
@@ -396,15 +646,21 @@ function parseTextNode(
       boxCorners.marginT,
       boxCorners.marginR,
       boxCorners.marginB,
-      textAlign,
+      drawAlign,
       textBaseline,
-      boxCorners.borderInset,
+      boxCorners.strokeWidthMm,
     );
     at = { x: anchor.x, y: anchor.y, angle: at.angle };
+    // GetShownText：列宽 = 外扩后边长 − margins。
+    const absAng = ((at.angle % 180) + 180) % 180;
+    const horizontal = absAng < 45 || absAng > 135;
+    const half = Math.max(0, boxCorners.strokeWidthMm) / 2;
+    const edgeW = Math.abs(boxCorners.x2 - boxCorners.x1) + 2 * half;
+    const edgeH = Math.abs(boxCorners.y2 - boxCorners.y1) + 2 * half;
+    textBoxColWidthMm = horizontal
+      ? edgeW - boxCorners.marginL - boxCorners.marginR
+      : edgeH - boxCorners.marginT - boxCorners.marginB;
   }
-  const mirrored =
-    !!justify &&
-    justify.kids.some((k) => !k.isList && k.atom.toLowerCase() === "mirror");
   return {
     text,
     xMm: at.x,
@@ -427,6 +683,7 @@ function parseTextNode(
     italic: italic || undefined,
     hasRenderCache: children(child(node, "render_cache") ?? node, "polygon").length > 0,
     isTextBox: kind === "gr_text_box",
+    textBoxColWidthMm,
   };
 }
 
@@ -1412,6 +1669,17 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
       board.polys.push({ ...base, pts: clonePts(base.pts), layer });
     }
   }
+  // dimension：嵌套 gr_text 不在根上；须先展开几何+文字（0009/0835 Edge）。
+  for (const dim of children(root, "dimension")) {
+    const typeNode = child(dim, "type");
+    const kind = (typeNode ? atomAt(typeNode, 1) : "aligned").toLowerCase();
+    if (kind === "aligned" || kind === "") {
+      pushAlignedDimension(board, dim);
+    } else if (kind === "orthogonal") {
+      pushOrthogonalDimension(board, dim);
+    }
+    // radial/center/leader：后续按 Pcbnew 几何补。
+  }
   for (const gr of children(root, "gr_text")) {
     const t = parseTextNode(gr, "", false);
     if (t) {
@@ -1424,11 +1692,21 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
     if (t) board.texts.push(t);
     const start = readXy(gr, "start");
     const end = readXy(gr, "end");
-    // 与 V5 / Pcbnew 一致：仅显式 `(border yes)` 画框；缺省或 `no` 不画
-    // （0760 等无 border 的丝印文本框金标无外框；缺省当 yes 会多出 ~0.15 描边框）。
-    if (start && end && readYes(gr, "border")) {
+    // PCB_TEXTBOX 边框：显式 `(border yes|no)`；无 token 时按文件版本兼容
+    // （sexpr parser：version < 20230825 → stroke.GetWidth() >= 0；否则构造默认 true）。
+    // 0760 无 stroke → 旧规则不画框；0625 有 stroke 0.05 → 画 Edge 框。
+    const borderTok = child(gr, "border");
+    let borderOn = false;
+    if (borderTok) {
+      borderOn = readYes(gr, "border");
+    } else if (board.version > 0 && board.version < 20230825) {
+      borderOn = readWidth(gr, -1) >= 0;
+    } else {
+      borderOn = true;
+    }
+    const widthMm = readWidth(gr, 0);
+    if (start && end && borderOn && widthMm > 0) {
       const layer = readLayer(gr) || prop1(gr, "layer");
-      const widthMm = readStrokeWidth(gr, 0.15);
       const pts = [start, { x: end.x, y: start.y }, end, { x: start.x, y: end.y }, start];
       for (let i = 0; i < 4; i++) {
         board.graphics.push({
