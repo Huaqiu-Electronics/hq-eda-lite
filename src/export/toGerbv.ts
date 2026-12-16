@@ -2064,12 +2064,14 @@ function projectToGerbvLayers(
     lid: number;
     flash: { x: number; y: number; w: number; h: number };
   }> = [];
+
   for (const { rid, lid, outers, holes } of prepared) {
     // Altium 负片平面：仍跳过正片铺铜（开窗走 AD 规则路径）。
     if (altiumNegPlaneIds.has(lid)) continue;
-    // Allegro Plot negative：不画正片外环铺铜（金标大 G36 多为 %LPC*% 外框，负片
-    // 光栅下与暗闪模型不等价；整框+LPC 曾使 09 146→1159）。ACTUAL 孔洞按暗绘开窗
-    //（段表 G36/圆闪）；pad/via 另有板级暗闪补 pour 外开窗。不读 fill_options。
+    // Allegro Plot negative：金标 = LPD 外框 + LPC pour + LPD 孔/盘暗闪。
+    // 外框须 Photoplot Outline（非 Board Outline / pour AABB）：09 用板框+LPC 曾
+    // 146→1294（ACTUAL pour 与金标 LPC 外环不一致时整框暗残留）。有真 Photoplot
+    // Outline 段表前仍只暗绘 ACTUAL 孔 + 板级盘闪。不读 fill_options。
     if (planeNegLayerIds.has(lid)) {
       const img = ensure(lid);
       const cadenceLpc = {
@@ -3571,20 +3573,10 @@ function projectToGerbvLayers(
           continue;
         }
       }
-      // Allegro：无网络通孔（安装孔等；hqpcbx 常写 net_id=0）在**有铺铜的内层**
-      // 只保留铺铜开窗（样板 03 金标 SIG/GND 仅 Clear，TOP=Clear+Dark）。
-      // 无铺铜的内层照常闪盘（样板 01 L02…L11 金标有 NUT/安装孔盘；曾漏 248 盘 ≈293 mm²）。
-      if (
-        !fromKicad &&
-        !fromAltium &&
-        hole > 0 &&
-        !netIdPresent(pinNet) &&
-        copperOrder.includes(layerKey) &&
-        !outerCopperKeys.has(layerKey) &&
-        pourCopperKeys.has(layerKey)
-      ) {
-        continue;
-      }
+      // Allegro 无网络通孔（安装孔 / NPTH）：金标按 padstack Regular 闪盘（42/33/41
+      // 内层 Ø2.6–3.0 等），不得因「有铺铜内层」跳过暗闪。开窗仍由 pour VOID /
+      // AntiPad CLEAR 负责；有 Regular 几何就闪，无则本就不会进入 pads。
+      // （旧逻辑跳过导致 42/33/41 内层同面积 goldOnly≈126/210/161；03 铜残差与此无关。）
       // Altium `_um`：内层已标移除 → 跳过暗闪（留几何给铺铜开窗；AD024 安装孔）。
       {
         const umBits = unusedMidByStack.get(String(def?.padstack_def_id || ""));

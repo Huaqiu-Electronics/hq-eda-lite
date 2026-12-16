@@ -1,3 +1,4 @@
+import { LayerType } from "../../kicad/layers.js";
 import { copperLayerId, mmToStore } from "../layers.js";
 import type { AllegroPt } from "../types.js";
 import { TableId, resolveNetName, type WriteCtx } from "./context.js";
@@ -151,4 +152,84 @@ export function writePours(ctx: WriteCtx): void {
 
   stats.pourWritten = pourWritten;
   stats.notes.push(`铜区 pours: ${pourWritten}`);
+
+  // Board Outline → area_figure（PlotNeg LPD 外框；对齐 V5 AllegroAreaJob::outlines）
+  let outlineWritten = 0;
+  for (let i = 0; i < board.outlines.length; i++) {
+    const poly = board.outlines[i]!;
+    if (poly.pts.length < 3) continue;
+    let minX = poly.pts[0]!.xMm;
+    let minY = poly.pts[0]!.yMm;
+    let maxX = minX;
+    let maxY = minY;
+    for (const p of poly.pts) {
+      minX = Math.min(minX, p.xMm);
+      minY = Math.min(minY, p.yMm);
+      maxX = Math.max(maxX, p.xMm);
+      maxY = Math.max(maxY, p.yMm);
+    }
+    const figId = edit.nextId("area_figure", TableId.AreaFigure);
+    edit.table("area_figure").add({
+      id: figId,
+      obj_type: "2",
+      figure_type: "3",
+      figure_name: `allegro_board_outline_${i}`,
+      geometry_type: "4",
+      layer_id: String(LayerType.Outline),
+      source_shape_type: "3",
+      usage_raw: "BOARD_GEOMETRY",
+      is_filled: "0",
+      origin_x_mm: String(mmToStore(minX)),
+      origin_y_mm: String(mmToStore(minY)),
+      width_mm: String(mmToStore(maxX - minX)),
+      height_mm: String(mmToStore(maxY - minY)),
+    });
+    edit.addNode(figId);
+    const contourId = edit.nextId("area_figure_contour", TableId.AreaFigureContour);
+    edit.table("area_figure_contour").add({
+      id: contourId,
+      area_figure_id: figId,
+      contour_type: "1",
+      seq_no: "0",
+    });
+    writeRingSegmentsArea(ctx, poly.pts, contourId);
+    outlineWritten++;
+  }
+  if (outlineWritten) stats.notes.push(`board outlines: ${outlineWritten}`);
+}
+
+/** area_figure_segment 环（与 gfx 填充分块同口径）。 */
+function writeRingSegmentsArea(
+  ctx: WriteCtx,
+  ring: AllegroPt[],
+  contourId: string,
+): void {
+  if (ring.length < 3) return;
+  let last = ring.length - 1;
+  const head = ring[0]!;
+  const tail = ring[last]!;
+  if (Math.abs(head.xMm - tail.xMm) < kDupMm && Math.abs(head.yMm - tail.yMm) < kDupMm) {
+    last--;
+  }
+  const count = last + 1;
+  if (count < 3) return;
+  for (let i = 0; i < count; i++) {
+    const a = ring[i]!;
+    const end = i + 1 < count ? ring[i + 1]! : head;
+    const id = ctx.edit.nextId("area_figure_segment", TableId.AreaFigureSegment);
+    ctx.edit.table("area_figure_segment").add({
+      id,
+      contour_id: contourId,
+      seq_no: String(i),
+      segment_type: "1",
+      x1: String(mmToStore(a.xMm)),
+      y1: String(mmToStore(a.yMm)),
+      x2: String(mmToStore(end.xMm)),
+      y2: String(mmToStore(end.yMm)),
+      cx: "0",
+      cy: "0",
+      radius: "0",
+      clockwise: "0",
+    });
+  }
 }

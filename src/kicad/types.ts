@@ -69,6 +69,10 @@ export type KicadLine = {
   strokeType?: string;
   layer: string;
   ownerRef: string;
+  /** PCB_TARGET / Edge curve 折线：出图但不参与板框拼接。 */
+  isTarget?: boolean;
+  /** Edge.Cuts curve 端点拓扑边：只拼板框，不出图。 */
+  outlineOnly?: boolean;
 };
 
 /** Mid-arc geometry (`gr_arc` / `fp_arc`); may be a full 360° ring. */

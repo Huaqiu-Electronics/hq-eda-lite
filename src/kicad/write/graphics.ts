@@ -198,6 +198,8 @@ export function writeGraphicsLines(ctx: WriteCtx): void {
   const dashRatio = board.setup.dashLengthRatio;
   const gapRatio = board.setup.gapLengthRatio;
   for (const line of board.graphics) {
+    // Edge curve 端点拓扑边只拼板框，不描边入库（折线另条出图）。
+    if (line.outlineOnly) continue;
     // Keep source plot strokes separately from the assembled board outline.
     const layerId = mapKicadLayer(line.layer, copper, copperNames);
     if (layerId === undefined) {

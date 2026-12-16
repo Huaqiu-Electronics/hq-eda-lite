@@ -224,6 +224,11 @@ export interface AllegroBoard {
   vias: AllegroVia[];
   pads: AllegroPad[];
   pours: AllegroPoly[];
+  /**
+   * BOARD_GEOMETRY 板框（BGEOM_OUTLINE / DESIGN_OUTLINE / boardPick），
+   * 写入 area_figure 供 PlotNeg LPD 外框；空则导出不加 invented 外框。
+   */
+  outlines: AllegroPoly[];
   gfx: AllegroGfx[];
   texts: AllegroText[];
   notes: string[];

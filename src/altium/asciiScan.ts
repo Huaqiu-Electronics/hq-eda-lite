@@ -201,15 +201,22 @@ function fillAsciiText(
   text.isComment = asciiBool(props.get("COMMENT") ?? "");
   text.inverted = asciiBool(props.get("INVERTED") ?? "");
   text.invertedRect = asciiBool(props.get("USEINVERTEDRECTANGLE") ?? "");
-  text.boxWidthMm = asciiLenMm(props.get("INVRECTWIDTH") ?? "");
-  text.boxHeightMm = asciiLenMm(props.get("INVRECTHEIGHT") ?? "");
-  if (text.boxWidthMm <= 1e-9) {
-    const x1 = asciiLenMm(props.get("X1") ?? "");
-    const x2 = asciiLenMm(props.get("X2") ?? "");
-    const y1 = asciiLenMm(props.get("Y1") ?? "");
-    const y2 = asciiLenMm(props.get("Y2") ?? "");
-    text.boxWidthMm = Math.abs(x2 - x1);
-    text.boxHeightMm = Math.abs(y2 - y1);
+  // ASCII MULTILINE=TRUE ↔ Texts6 isFrame（多板核对 0 误报）。无 Frame 时
+  // INVRECT/X1X2 常是墨区 AABB，不能当文本框（AD046 LimeSDR-QPCIe / 旋转框字）。
+  const isFrame = asciiBool(props.get("MULTILINE") ?? "");
+  text.boxWidthMm = 0;
+  text.boxHeightMm = 0;
+  if (isFrame || text.invertedRect) {
+    text.boxWidthMm = asciiLenMm(props.get("INVRECTWIDTH") ?? "");
+    text.boxHeightMm = asciiLenMm(props.get("INVRECTHEIGHT") ?? "");
+    if (text.boxWidthMm <= 1e-9) {
+      const x1 = asciiLenMm(props.get("X1") ?? "");
+      const x2 = asciiLenMm(props.get("X2") ?? "");
+      const y1 = asciiLenMm(props.get("Y1") ?? "");
+      const y2 = asciiLenMm(props.get("Y2") ?? "");
+      text.boxWidthMm = Math.abs(x2 - x1);
+      text.boxHeightMm = Math.abs(y2 - y1);
+    }
   }
   if (text.invertedRect) text.inverted = true;
 
@@ -286,9 +293,10 @@ function fillAsciiText(
     );
   }
   // 与二进制一致：默认不信任 justCode（位号 Stroke just=5/6 仍左下）。
-  // 仅 TrueType 非默认码、或 Stroke justCode=6 特例启用锚点。
+  // TrueType 仅真框（MULTILINE/isFrame 或反白）非默认码；Stroke justCode=6 特例。
   let justValid = false;
   if (
+    (isFrame || text.invertedRect) &&
     text.fmt.fontType === AltiumFontType.TrueType &&
     justCode >= 1 &&
     justCode <= 9 &&
@@ -334,27 +342,18 @@ function fillAsciiText(
     text.xMm += d.dx;
     text.yMm += d.dy;
   }
-  // Stroke Default + 有框 + 单行左下：与二进制一致内缩 (sw,sw)（AD057 CDONE）。
-  // ASCII 常给无框字填 INVRECT/X1X2 外扩框（Banker：X1=X−sw）；仅当框角贴
-  // Texts6 点才内缩：非镜像 X1/Y1；镜像正式落在 X2/Y1（AD043 Bottom Overlay）。
+  // Stroke Default + isFrame(MULTILINE) + 单行左下：与二进制 Texts6 body[230] 一致内缩。
+  // 旋转框 AABB 的 X1/Y1 不等于锚点，旧 boxCorner 门控会漏掉 AD046 90° 框字。
   // 镜像内缩：local X 取反再旋转（与 mirrorX 绘制一致）。
   {
     const parts = text.text.split(/\n/);
     while (parts.length > 1 && parts[parts.length - 1] === "") parts.pop();
     const singleLine = parts.length <= 1;
-    const x0 = asciiLenMm(props.get("X") ?? "");
-    const y0 = asciiLenMm(props.get("Y") ?? "");
-    const x1 = asciiLenMm(props.get("X1") ?? "");
-    const y1 = asciiLenMm(props.get("Y1") ?? "");
-    const x2 = asciiLenMm(props.get("X2") ?? "");
-    const boxCornerIsOrigin = text.mirrored
-      ? Math.abs(x2 - x0) <= 1e-3 && Math.abs(y1 - y0) <= 1e-3
-      : Math.abs(x1 - x0) <= 1e-3 && Math.abs(y1 - y0) <= 1e-3;
     const angNorm = ((text.angleDeg % 360) + 360) % 360;
     const upright = angNorm <= 1e-3 || Math.abs(angNorm - 360) <= 1e-3;
     if (
       singleLine &&
-      boxCornerIsOrigin &&
+      isFrame &&
       text.fmt.fontType === AltiumFontType.Stroke &&
       text.fmt.strokeFont === AltiumStrokeFont.Default &&
       text.fmt.strokeWidthMm > 0 &&

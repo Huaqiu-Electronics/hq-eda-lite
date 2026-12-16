@@ -209,7 +209,9 @@ export function parseArc(node: KicadNode): KicadArc | undefined {
   const startX = s.x + dx * Math.cos(rad) - dy * Math.sin(rad);
   const startY = s.y + dx * Math.sin(rad) + dy * Math.cos(rad);
   if (!Number.isFinite(startX) || !Number.isFinite(startY)) return undefined;
-  const cross = (startX - s.x) * (e.y - s.y) - (startY - s.y) * (e.x - s.x);
+  // KiCad: angle<0 → CW（Y-up）。勿用 start×end 叉积：|angle|>180 时叉积只反映
+  // 劣弧（0236 Edge -183.97° → 误 CCW）；±180° 叉积为 0 丢符号。
+  // flipKicadBoardYToHq 会再翻转 clockwise，故此处先取 angle>0，翻转后与金标 G02/G03 一致。
   return {
     x1Mm: startX,
     y1Mm: startY,
@@ -218,7 +220,7 @@ export function parseArc(node: KicadNode): KicadArc | undefined {
     cxMm: s.x,
     cyMm: s.y,
     radiusMm,
-    clockwise: cross < 0,
+    clockwise: angleDeg > 0,
     widthMm: 0.15,
     layer: "",
     ownerRef: "",

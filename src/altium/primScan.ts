@@ -717,6 +717,8 @@ export function parseAltiumTexts(
     let boxWidthMm = 0;
     /** 大框 justCode=6：applyAltiumTextAnchor 之后再旋入 (sw,sw) */
     let strokeJc6InsetAfterAnchor = 0;
+    /** KiCad ATEXT6 isFrame：真文本框才内缩；INVRECT 墨区不算框（AD076 EEM）。 */
+    let isFrame = false;
     if (body.length >= 137) {
       const marginMm = auToMm(rdI32(body, 111));
       text.invertedRect = body[123]! !== 0;
@@ -726,13 +728,27 @@ export function parseAltiumTexts(
       boxWidthMm = boxW - 2 * marginMm;
       text.boxWidthMm = boxW;
       text.boxHeightMm = boxH;
-      const remaining = body.length - 137;
-      if (remaining >= 115 && body.length > 240) justValid = body[240]! !== 0;
+      // body[230]=Frame：AD049 等 bodyLen=232（remaining=95<103）仍有该字节；
+      // 勿用 remaining≥103 门控，否则非 Frame 被回退成 boxW∧boxH→误锚点。
+      if (body.length > 230) {
+        isFrame = body[230]! !== 0;
+      } else {
+        isFrame = boxW > 1e-9 && boxH > 1e-9;
+      }
+      // 非 Frame：Texts6 boxW/H 常是墨区/缓存宽（AD049 Vision），不是锚点框。
+      // KiCad HelperSetTextAlignment：仅 isFrame 用 rect；自由字勿按存储宽 just。
+      // ASCII MULTILINE↔isFrame 已同样不把 INVRECT 当框（AD046 LimeSDR）。
+      if (!isFrame && !text.invertedRect) {
+        text.boxWidthMm = 0;
+        text.boxHeightMm = 0;
+        boxWidthMm = 0;
+      }
+      if (body.length > 240) justValid = body[240]! !== 0;
       // Stroke 大量记录 justCode=5/6 但 b[240]=0，金标按左下；不能一律信任 justCode。
-      // TrueType 框文字（如 AD001 SW1 justCode=2）b[240] 常为 0，金标按 middle：
-      // 仅对 TrueType 非默认码信任 justCode。
+      // TrueType 真框（isFrame/反白）非默认码才信任 justCode（AD001 SW1）。
       if (
         !justValid &&
+        (isFrame || text.invertedRect) &&
         text.fmt.fontType === AltiumFontType.TrueType &&
         justCode >= 1 &&
         justCode <= 9 &&
@@ -813,22 +829,19 @@ export function parseAltiumTexts(
       text.xMm += d.dx;
       text.yMm += d.dy;
     }
-    // Stroke Default + 有框 + 单行左下：金标路径相对 Texts6 点内缩 (sw,sw)
-    // （AD057 CDONE / GND 等）。Sans 框标题（AD001 LEGEND）金标贴锚点，勿内缩。
-    // 多行由 js-gerbv addTextAltiumStroke padBottom 内缩，此处勿叠。
-    // 镜像：local X 取反再旋转（与 mirrorX 绘制一致；AD043/076 底丝印）。
+    // Stroke Default + 正式 Frame 框 + 单行左下：相对 Texts6 点内缩 (sw,sw)
+    // （AD057 CDONE）。isFrame=0 时 Texts6 已是落笔（AD076 EEM），勿叠缩。
+    // Sans 框标题勿内缩；多行走导出 padBottom。
+    // 镜像：local X 取反再旋转（AD043 底丝印）。旋转位号勿内缩（AD076 IC38B）。
     {
       const parts = text.text.split(/\n/);
       while (parts.length > 1 && parts[parts.length - 1] === "") parts.pop();
       const singleLine = parts.length <= 1;
-      // Stroke Default + 有框 + 单行左下：
-      // - upright 非镜像：(+sw,+sw)；upright 镜像：(−sw,+sw)
-      // - 旋转 + 非位号：旋内缩（镜像翻 local X）
-      // - 旋转 + 位号：Texts6 已是落笔点，勿再内缩（AD076 IC38B / B4）
       const angNorm = ((text.angleDeg % 360) + 360) % 360;
       const upright = angNorm <= 1e-3 || Math.abs(angNorm - 360) <= 1e-3;
       if (
         singleLine &&
+        isFrame &&
         text.fmt.fontType === AltiumFontType.Stroke &&
         text.fmt.strokeFont === AltiumStrokeFont.Default &&
         text.fmt.strokeWidthMm > 0 &&

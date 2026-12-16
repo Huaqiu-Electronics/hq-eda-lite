@@ -148,8 +148,11 @@ export function writeNonCopperZone(
 }
 
 export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
-  // Board outline from Edge.Cuts lines (+ arcs as lines approx via endpoints)
-  const edgeLines = src.graphics.filter((l) => /edge\.cuts/i.test(l.layer));
+  // Board outline from Edge.Cuts lines (+ arcs as lines approx via endpoints).
+  // 跳过 isTarget（curve 折线）；保留 outlineOnly 端点拓扑边（与 V5 KicadOutline 一致）。
+  const edgeLines = src.graphics.filter(
+    (l) => /edge\.cuts/i.test(l.layer) && !l.isTarget,
+  );
   for (const arc of src.arcs) {
     if (/edge\.cuts/i.test(arc.layer)) {
       edgeLines.push({

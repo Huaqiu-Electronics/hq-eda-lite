@@ -326,6 +326,20 @@ function pushCubicCurveLines(
   const p1 = ctrl[1];
   const p2 = ctrl[2];
   const p3 = ctrl[3];
+  const edgeCuts = /edge\.cuts/i.test(layer);
+  // Edge.Cuts：端点拓扑边只拼板框；折线出图且 isTarget，避免短边与拼接容差互伤。
+  if (edgeCuts) {
+    board.graphics.push({
+      x1Mm: p0.xMm,
+      y1Mm: p0.yMm,
+      x2Mm: p3.xMm,
+      y2Mm: p3.yMm,
+      widthMm,
+      layer,
+      ownerRef,
+      outlineOnly: true,
+    });
+  }
   const poly = cubicBezierPolylineMaxError(
     p0.xMm,
     p0.yMm,
@@ -345,6 +359,7 @@ function pushCubicCurveLines(
       widthMm,
       layer,
       ownerRef,
+      isTarget: edgeCuts || undefined,
     });
   }
 }

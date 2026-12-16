@@ -30,6 +30,8 @@ interface PinNode {
   number: string;
   x: number;
   y: number;
+  /** PIN @+40 毫度 → 度（图元相对角；90/270 时导出正交闪点须换 W/H）。 */
+  angleDeg: number;
   pad: number;
   definition: number;
   next: number;
@@ -69,10 +71,14 @@ function indexPins(
     const x = i32(data, i + layout.xOff);
     const y = i32(data, i + layout.yOff);
     if (Math.abs(x) > localMax || Math.abs(y) > localMax) continue;
+    // 相对角在 PIN+40（毫度）；仅接受 ±360° 内，排除未校验窗口的噪声。
+    const angleRaw = i32(data, i + 40);
+    const angleDeg = Math.abs(angleRaw) <= 360000 ? angleRaw / 1000 : 0;
     pinByKey.set(key, {
       number: num.trim(),
       x,
       y,
+      angleDeg,
       pad,
       definition: u32(data, i + 16),
       next: u32(data, i + 12),
@@ -372,7 +378,8 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
         sourceInstKey: comp.key,
         boardLevel: false,
         isMechanical: !node.number && sz.drillMm > 0,
-        angleDeg: 0,
+        // 写入 symbol_pin_def.rotation_deg；导出 padAngle=θ±pinAngle（见 pinGeometry）。
+        angleDeg: node.angleDeg,
         onBottom: comp.onBottom,
         ownerName: "",
       };
@@ -434,7 +441,7 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
         sourceInstKey: position.key,
         boardLevel: true,
         isMechanical: true,
-        angleDeg: position.angleDeg,
+        angleDeg: position.angleDeg + node.angleDeg,
         onBottom: position.onBottom,
         ownerName: position.definitionName,
       });
