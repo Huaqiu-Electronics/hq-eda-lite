@@ -75,10 +75,10 @@ html, body { margin: 0; height: 100%; overflow: hidden; }
 :where(#pcbview-root) > .workspace.right-collapsed > .right { visibility: hidden; pointer-events: none; }
 :where(#pcbview-root > .workspace) > .drawer-toggle {
   align-self: center; width: 16px; height: 48px; margin: 0; padding: 0;
-  border: 1px solid var(--line); border-radius: 2px; background: var(--panel-2);
-  color: var(--muted); cursor: pointer; font: inherit; line-height: 1; z-index: 2;
+  border: 1px solid #aeb4bc; border-radius: 3px; background: #e5e7eb;
+  color: #30343b; cursor: pointer; font: bold 20px/1 system-ui, sans-serif; z-index: 2;
 }
-:where(#pcbview-root > .workspace) > .drawer-toggle:hover { color: var(--text); border-color: var(--accent); }
+:where(#pcbview-root > .workspace) > .drawer-toggle:hover { background: #fff; color: #15181d; }
 :where(#pcbview-root) > .titlebar .unit-wrap {
   display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px;
 }

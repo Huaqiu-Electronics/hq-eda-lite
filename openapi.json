@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "hqpcb-lite",
-    "description": "独立 Node HTTP 网关：会话（multi|single）+ Scene + 自有 web 前端 + 插件静态。仅 REST，无 Arrow/RPC / AiAgentBase。当前 sessionMode=multi。\n\n**示例工程**：`samples/04_all_basics.hqpcbx`\n\n调用时请将示例路径替换为服务端板文件的绝对路径。\n\n**HQSch 样例**（version-4 sexpr）：`samples/music.HQSch` → `samples/music.HQSch`\n\nPCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\nSch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。\nSch 新建：`POST /api/sch/new` 写出空白 `.HQSch` 并返回 `session`（含 viewUrl）。\nSch 保存：`POST /api/sch/save`（另存 `path=` 并切换会话；编辑已即时写源文件）。\nSch 纸面图元：`GET|POST /api/sch/graphic`（line/rect/polyline/circle/arc/text）；`POST /api/sch/graphic/update` 修改；`DELETE /api/sch/graphic` 或 `POST …/delete`（按 id/ids；SSE）。\nSch 管脚/导线查询：`GET /api/sch/pins`、`GET /api/sch/wires`（纸面 mil / Y 向下）。\nSch 页面：`GET|POST /api/sch/pages` 列举/新建；`POST /api/sch/page/rename` 改名；`DELETE /api/sch/pages` 或 `POST /api/sch/page/delete` 删除（SSE `scene.reload`）。\nSch 放置导线：`POST /api/sch/wire`（mil，Y 向下，正交；对齐 yuanlitu PlaceWire）。\nSch 删除导线：`DELETE /api/sch/wire` 或 `POST /api/sch/wire/delete`（按 id/ids 或端点；SSE `scene.reload`）。\nSch 放置/删除元件：`POST /api/sch/part`（`.HQSchLib` / `.kicad_sym` / design cache）；`DELETE /api/sch/part`（SSE）。`POST /api/sch/part/rotate` 旋转（`rot` 0–3 或 `delta`）。`POST /api/sch/part/move` 移动（`x`/`y` 或 `dx`/`dy`）。\nSch 元件/符号属性：`GET /api/sch/part/attrs`、`GET /api/sch/symbol/attrs` 列举；`POST …/attr` 添加、`POST …/attr/update` 修改、`POST …/attr/delete` 删除（part 按 id/ref；symbol 按 id；SSE）。\nSch 放置/删除连接符号：`GET|POST /api/sch/symbol`（电源/地/离页符/端口；cache 或 `.HQSchLib`）；`DELETE /api/sch/symbol`（SSE）。`POST /api/sch/symbol/rotate` 按实例 id 旋转。`POST /api/sch/symbol/move` 按实例 id 移动。\nSch 新建/删除层次块：`GET|POST /api/sch/block`（drawn；`ref` + `cview`）；`DELETE /api/sch/block`（SSE）。`POST /api/sch/block/move` 移动左上角。\nSch 新建库/元件/符号：`POST /api/sch/lib`、`/api/sch/lib/part`、`/api/sch/lib/symbol`（对齐 yuanlitu onNewPart/onNewSymbol）。\nSch KiCad 符号库：`POST /api/sch/lib/import/kicad`（`.kicad_sym` → `.HQSchLib`）。\nSch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\nSch 按页 PNG：`GET|POST /api/sch/png`（`page`/`pageIndex`/`pageName`；有 `out` 写盘，否则返回 image/png）。\nSch SSE：`GET /api/sch/events?session=`；写盘后广播 `scene.reload`，schview 自动刷新。\nPCB 芯灵在线封装库：`GET /api/pcb/library/categories` 分类树；`GET|POST /api/pcb/library/search` 分页检索器件；`GET|POST /api/pcb/library/detail` 查器件详情与 CAD/3D STEP 链接；`POST /api/pcb/components` 支持 `xinling` / `kicadFootprint` / `footprintUrl` 放置并自动烘焙 3D STEP。\n单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
+    "description": "独立 Node HTTP 网关：会话（multi|single）+ Scene + 自有 web 前端 + 插件静态。仅 REST，无 Arrow/RPC / AiAgentBase。当前 sessionMode=multi。\n\n**示例工程**：`samples/04_all_basics.hqpcbx`\n\n调用时请将示例路径替换为服务端板文件的绝对路径。\n\n**HQSch 样例**（version-4 sexpr）：`samples/music.HQSch` → `samples/music.HQSch`\n\nPCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\nSch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。\nSch 新建：`POST /api/sch/new` 写出空白 `.HQSch` 并返回 `session`（含 viewUrl）。\nSch 保存：`POST /api/sch/save`（另存 `path=` 并切换会话；编辑已即时写源文件）。\nSch 纸面图元：`GET|POST /api/sch/graphic`（line/rect/polyline/circle/arc/text）；`POST /api/sch/graphic/update` 修改；`DELETE /api/sch/graphic` 或 `POST …/delete`（按 id/ids；SSE）。\nSch 管脚/导线查询：`GET /api/sch/pins`、`GET /api/sch/wires`（纸面 mil / Y 向下）。\nSch 页面：`GET|POST /api/sch/pages` 列举/新建；`POST /api/sch/page/rename` 改名；`DELETE /api/sch/pages` 或 `POST /api/sch/page/delete` 删除（SSE `scene.reload`）。\nSch 放置导线：`POST /api/sch/wire`（mil，Y 向下，正交；对齐 yuanlitu PlaceWire）。\nSch 删除导线：`DELETE /api/sch/wire` 或 `POST /api/sch/wire/delete`（按 id/ids 或端点；SSE `scene.reload`）。\nSch 放置/删除元件：`POST /api/sch/part`（`.HQSchLib` / `.kicad_sym` / design cache）；`DELETE /api/sch/part`（SSE）。`POST /api/sch/part/rotate` 旋转（`rot` 0–3 或 `delta`）。`POST /api/sch/part/move` 移动（`x`/`y` 或 `dx`/`dy`）。\nSch 元件/符号属性：`GET /api/sch/part/attrs`、`GET /api/sch/symbol/attrs` 列举；`POST …/attr` 添加、`POST …/attr/update` 修改、`POST …/attr/delete` 删除（part 按 id/ref；symbol 按 id；SSE）。\nSch 放置/删除连接符号：`GET|POST /api/sch/symbol`（电源/地/离页符/端口；cache 或 `.HQSchLib`）；`DELETE /api/sch/symbol`（SSE）。`POST /api/sch/symbol/rotate` 按实例 id 旋转。`POST /api/sch/symbol/move` 按实例 id 移动。\nSch 新建/删除层次块：`GET|POST /api/sch/block`（drawn；`ref` + `cview`）；`DELETE /api/sch/block`（SSE）。`POST /api/sch/block/move` 移动左上角。\nSch 新建库/元件/符号：`POST /api/sch/lib`、`/api/sch/lib/part`、`/api/sch/lib/symbol`（对齐 yuanlitu onNewPart/onNewSymbol）。\nSch KiCad 符号库：`POST /api/sch/lib/import/kicad`（`.kicad_sym` → `.HQSchLib`）。\nSch Altium 原理图：`POST /api/sch/import/altium`（`.SchDoc` / `.PrjPcb` → `.hqsch`，含层次子页，默认建 schview 会话）。\nSch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\nSch 按页 PNG：`GET|POST /api/sch/png`（`page`/`pageIndex`/`pageName`；有 `out` 写盘，否则返回 image/png）。\nSch SSE：`GET /api/sch/events?session=`；写盘后广播 `scene.reload`，schview 自动刷新。\nPCB 芯灵在线封装库：`GET /api/pcb/library/categories` 分类树；`GET|POST /api/pcb/library/search` 分页检索器件；`GET|POST /api/pcb/library/detail` 查器件详情与 CAD/3D STEP 链接；`POST /api/pcb/components` 支持 `xinling` / `kicadFootprint` / `footprintUrl` 放置并自动烘焙 3D STEP。\n单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
     "version": "0.1.0"
   },
   "servers": [
@@ -103,6 +103,9 @@
                 "type": "number"
               },
               "mirrored": {
+                "type": "boolean"
+              },
+              "locked": {
                 "type": "boolean"
               },
               "layer_id": {
@@ -5483,6 +5486,31 @@
         "operationId": "post_sch_notify"
       }
     },
+    "/api/pcb/drc/run": {
+      "post": {
+        "tags": [
+          "pcb"
+        ],
+        "summary": "执行 DRC（当前仅：异网络导体间距 Different net clearance）",
+        "description": "对 .hqpcbx 会话执行 V5 同款异网导体间距检查（走线/过孔/引脚焊盘/铺铜，按对象规则取间距，默认回退 0.2 mm）。不修改工程。返回 rows（type/object/netA/netB/layer/actualValue/ruleValue/level/coordinate/…，含画布标记用毫米坐标 ax/ay/bx/by）。也接受 GET。",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "ok=true，rows 为违例列表"
+          }
+        },
+        "operationId": "post_api_pcb_drc_run"
+      }
+    },
     "/api/pcb/gerber": {
       "get": {
         "tags": [
@@ -6474,6 +6502,235 @@
         }
       }
     },
+    "/api/pcb/component": {
+      "patch": {
+        "tags": [
+          "pcb"
+        ],
+        "operationId": "patch_component",
+        "summary": "移动、翻面或锁定器件",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "session"
+                ],
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "ref": {
+                    "type": "string"
+                  },
+                  "locked": {
+                    "type": "boolean"
+                  },
+                  "angle": {
+                    "type": "number"
+                  },
+                  "side": {
+                    "type": "string",
+                    "enum": [
+                      "top",
+                      "bottom"
+                    ]
+                  },
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  },
+                  "dx": {
+                    "type": "number"
+                  },
+                  "dy": {
+                    "type": "number"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated component",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "session",
+                    "component"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "session": {
+                      "type": "string"
+                    },
+                    "component": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "required": [
+                            "id",
+                            "refdes",
+                            "symbolDefId",
+                            "side",
+                            "package",
+                            "x",
+                            "y",
+                            "angle",
+                            "mirrored",
+                            "layer_id",
+                            "placed",
+                            "com_def_id"
+                          ],
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "description": "十进制字符串 64 位对象 ID"
+                            },
+                            "refdes": {
+                              "type": "string"
+                            },
+                            "symbolDefId": {
+                              "type": "string"
+                            },
+                            "side": {
+                              "type": "string",
+                              "enum": [
+                                "top",
+                                "bottom"
+                              ]
+                            },
+                            "package": {
+                              "type": "string"
+                            },
+                            "x": {
+                              "type": "number"
+                            },
+                            "y": {
+                              "type": "number"
+                            },
+                            "angle": {
+                              "type": "number"
+                            },
+                            "mirrored": {
+                              "type": "boolean"
+                            },
+                            "locked": {
+                              "type": "boolean"
+                            },
+                            "layer_id": {
+                              "type": "integer"
+                            },
+                            "placed": {
+                              "type": "boolean"
+                            },
+                            "com_def_id": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "required": [
+                            "id",
+                            "refdes",
+                            "deleted"
+                          ],
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "refdes": {
+                              "type": "string"
+                            },
+                            "deleted": {
+                              "type": "boolean",
+                              "enum": [
+                                true
+                              ]
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    "warnings": {
+                      "type": "array",
+                      "description": "KiCad 转换或封装解析警告；line/column 在文本解析告警时返回。",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "message"
+                        ],
+                        "properties": {
+                          "message": {
+                            "type": "string"
+                          },
+                          "line": {
+                            "type": "integer"
+                          },
+                          "column": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    },
+                    "libraryPart": {
+                      "type": "object",
+                      "description": "通过 xinling 解析出的器件摘要与 CAD 资源 URL（mpn/value/manufacturer/package/datasheet/strHtml/footprintUrl/stepUrl）。"
+                    },
+                    "hasStep": {
+                      "type": "boolean",
+                      "description": "使用 xinling 放置时是否已成功烘焙并绑定 3D STEP 模型。"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Component locked or connected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/pcb/components": {
       "get": {
         "tags": [
@@ -6594,6 +6851,9 @@
                             "type": "number"
                           },
                           "mirrored": {
+                            "type": "boolean"
+                          },
+                          "locked": {
                             "type": "boolean"
                           },
                           "layer_id": {
@@ -6718,6 +6978,9 @@
                       "unplace",
                       "delete"
                     ]
+                  },
+                  "locked": {
+                    "type": "boolean"
                   },
                   "id": {
                     "type": "string"
@@ -6902,6 +7165,9 @@
                               "type": "number"
                             },
                             "mirrored": {
+                              "type": "boolean"
+                            },
+                            "locked": {
                               "type": "boolean"
                             },
                             "layer_id": {
@@ -7347,7 +7613,7 @@
           "pcb"
         ],
         "operationId": "edit_via",
-        "summary": "新增、移动或删除独立过孔",
+        "summary": "新增、移动、更新属性或删除独立过孔",
         "requestBody": {
           "required": true,
           "content": {
@@ -7366,9 +7632,25 @@
                     "type": "string",
                     "enum": [
                       "add",
+                      "update",
                       "move",
                       "delete"
                     ]
+                  },
+                  "drillMm": {
+                    "type": "number"
+                  },
+                  "padMm": {
+                    "type": "number"
+                  },
+                  "fromLayer": {
+                    "type": "integer"
+                  },
+                  "toLayer": {
+                    "type": "integer"
+                  },
+                  "locked": {
+                    "type": "boolean"
                   },
                   "id": {
                     "type": "string"
@@ -7703,6 +7985,358 @@
           },
           "500": {
             "description": "Internal or file I/O error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pcb/vias/stitch": {
+      "post": {
+        "tags": [
+          "pcb"
+        ],
+        "operationId": "stitch_vias",
+        "summary": "在指定区域（多边形/包围盒）按网格或边界阵列批量生成缝合过孔（支持 dryRun 预览）",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "pitchMm"
+                ],
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "grid",
+                      "perimeter"
+                    ]
+                  },
+                  "pitchMm": {
+                    "type": "number"
+                  },
+                  "offsetMm": {
+                    "type": "number"
+                  },
+                  "maxVias": {
+                    "type": "integer"
+                  },
+                  "netId": {
+                    "type": "string"
+                  },
+                  "net": {
+                    "type": "string"
+                  },
+                  "padstackId": {
+                    "type": "string"
+                  },
+                  "padstack": {
+                    "type": "string"
+                  },
+                  "polygon": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 1024,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "x",
+                        "y"
+                      ],
+                      "properties": {
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        }
+                      }
+                    }
+                  },
+                  "bounds": {
+                    "type": "object",
+                    "required": [
+                      "minX",
+                      "minY",
+                      "maxX",
+                      "maxY"
+                    ],
+                    "properties": {
+                      "minX": {
+                        "type": "number"
+                      },
+                      "minY": {
+                        "type": "number"
+                      },
+                      "maxX": {
+                        "type": "number"
+                      },
+                      "maxY": {
+                        "type": "number"
+                      }
+                    }
+                  },
+                  "clearance": {
+                    "type": "number"
+                  },
+                  "dryRun": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Stitched or previewed via array",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "dryRun",
+                    "mode",
+                    "netId",
+                    "padstackId",
+                    "placedCount",
+                    "skippedCount",
+                    "vias"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "session": {
+                      "type": "string"
+                    },
+                    "dryRun": {
+                      "type": "boolean"
+                    },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "grid",
+                        "perimeter"
+                      ]
+                    },
+                    "netId": {
+                      "type": "string"
+                    },
+                    "padstackId": {
+                      "type": "string"
+                    },
+                    "placedCount": {
+                      "type": "integer"
+                    },
+                    "skippedCount": {
+                      "type": "integer"
+                    },
+                    "vias": {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "required": [
+                              "id",
+                              "netId",
+                              "padstackId",
+                              "name",
+                              "x",
+                              "y",
+                              "fromLayer",
+                              "toLayer",
+                              "blindBuried",
+                              "padDiameter",
+                              "drillDiameter",
+                              "fixed",
+                              "locked"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "description": "十进制字符串 64 位过孔 ID"
+                              },
+                              "netId": {
+                                "type": "string"
+                              },
+                              "padstackId": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "x": {
+                                "type": "number"
+                              },
+                              "y": {
+                                "type": "number"
+                              },
+                              "fromLayer": {
+                                "type": "integer"
+                              },
+                              "toLayer": {
+                                "type": "integer"
+                              },
+                              "blindBuried": {
+                                "type": "boolean"
+                              },
+                              "padDiameter": {
+                                "type": "number"
+                              },
+                              "drillDiameter": {
+                                "type": "number"
+                              },
+                              "fixed": {
+                                "type": "boolean"
+                              },
+                              "locked": {
+                                "type": "boolean"
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "required": [
+                              "x",
+                              "y",
+                              "netId",
+                              "padstackId"
+                            ],
+                            "properties": {
+                              "x": {
+                                "type": "number"
+                              },
+                              "y": {
+                                "type": "number"
+                              },
+                              "netId": {
+                                "type": "string"
+                              },
+                              "padstackId": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid stitch geometry, net, padstack, or density limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Read-only session, DesignReadOnly board, or non-.hqpcbx file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown session or board",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "error"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
             "content": {
               "application/json": {
                 "schema": {
@@ -10143,6 +10777,161 @@
         "operationId": "post_api_sch_import_kicad"
       }
     },
+    "/api/sch/import/altium": {
+      "post": {
+        "tags": [
+          "sch"
+        ],
+        "summary": "导入 Altium 原理图（.SchDoc / .PrjPcb）→ hqsch",
+        "description": "解析 Altium Designer `.SchDoc`（二进制 OLE/CFB 或 ASCII）或 `.PrjPcb` 工程，递归加载层次子页（含 `Managed/Sheets/<GUID>/`），写出 version-4 `.hqsch`。导入元件、导线、总线、连接符和层次图块，显示 Signal Harness 和图框。默认创建 schview 会话。传 `session:false` 只转换。缺页和跳过的图片见 `stats`。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "example": {
+                "schdoc": "/abs/Project.PrjPcb",
+                "hqsch": "/abs/out/Project.HQSch",
+                "overwrite": false
+              },
+              "schema": {
+                "type": "object",
+                "allOf": [
+                  {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "schdoc"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "prjpcb"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "altium"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "source"
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "hqsch"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "output"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "path"
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "properties": {
+                  "schdoc": {
+                    "type": "string",
+                    "description": "服务端 `.SchDoc` 或 `.PrjPcb` 路径"
+                  },
+                  "prjpcb": {
+                    "type": "string",
+                    "description": "输入路径，`schdoc` 的别名"
+                  },
+                  "altium": {
+                    "type": "string",
+                    "description": "输入路径，`schdoc` 的别名"
+                  },
+                  "source": {
+                    "type": "string",
+                    "description": "输入路径，`schdoc` 的别名"
+                  },
+                  "hqsch": {
+                    "type": "string",
+                    "description": "服务端 `.hqsch` 输出路径"
+                  },
+                  "output": {
+                    "type": "string",
+                    "description": "输出路径，`hqsch` 的别名"
+                  },
+                  "path": {
+                    "type": "string",
+                    "description": "输出路径，`hqsch` 的别名"
+                  },
+                  "overwrite": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "session": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "是否创建 schview 会话"
+                  },
+                  "readonly": {
+                    "type": "boolean"
+                  },
+                  "id": {
+                    "type": "string",
+                    "description": "可选会话 ID"
+                  },
+                  "sessionId": {
+                    "type": "string",
+                    "description": "会话 ID，`id` 的别名"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "已写出 .hqsch（并按需创建会话）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "hqsch": {
+                      "type": "string"
+                    },
+                    "stats": {
+                      "type": "object",
+                      "description": "schematics / pages / parts / wires / buses / namedNets / skippedImages / missingSheets / notes",
+                      "additionalProperties": true
+                    },
+                    "session": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "路径或解析失败"
+          },
+          "405": {
+            "description": "仅支持 POST"
+          }
+        },
+        "operationId": "post_api_sch_import_altium"
+      }
+    },
     "/api/sch/lib/import/kicad": {
       "post": {
         "tags": [
@@ -10228,7 +11017,7 @@
                   "directory": {
                     "type": "string",
                     "description": "保存目录。亦接受 dir。与 name 一起使用",
-                    "example": "C:/Users/msi/hqpcbprojects"
+                    "example": "C:/hqpcbprojects"
                   },
                   "name": {
                     "type": "string",
@@ -10249,7 +11038,7 @@
                   }
                 },
                 "example": {
-                  "directory": "C:/Users/msi/hqpcbprojects",
+                  "directory": "C:/hqpcbprojects",
                   "name": "hqpcb_demo.hqpcbx"
                 }
               }

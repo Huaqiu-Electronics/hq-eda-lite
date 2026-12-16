@@ -18,7 +18,7 @@
   - [Playbook 1：芯灵在线封装库选型 → 一键放件 + 3D STEP 烘焙 → 提取 STEP 与 Gerber](#playbook-1芯灵在线封装库选型--一键放件--3d-step-烘焙--提取-step-与-gerber)
   - [Playbook 2：本地 KiCad `Lib:Name` / 远程 URL 放件 + 封装焊盘引脚原子微调](#playbook-2本地-kicad-libname--远程-url-放件--封装焊盘引脚原子微调)
   - [Playbook 3：新建 PCB → 摆件 / 打孔 / 走线 / 推挤滑线 → Undo/Redo → 导出与保存](#playbook-3新建-pcb--摆件--打孔--走线--推挤滑线--undoredo--导出与保存)
-  - [Playbook 4：第三方 EDA 工程导入（KiCad / Altium / Allegro PCB 与 KiCad SCH）](#playbook-4第三方-eda-工程导入kicad--altium--allegro-pcb-与-kicad-sch)
+  - [Playbook 4：第三方 EDA 工程导入](#playbook-4第三方-eda-工程导入)
   - [Playbook 5：原理图（`.HQSch`）从零建库、摆件、写属性、正交连线与导出 `.vnt` 网表](#playbook-5原理图hqsch从零建库摆件写属性正交连线与导出-vnt-网表)
   - [Playbook 6：无副作用只读审计与批量离线导出（PNG / Gerber / HTML / Scene / STEP）](#playbook-6无副作用只读审计与批量离线导出png--gerber--html--scene--step)
   - [Playbook 7：浏览器工作台联调与 SSE 事件流同步](#playbook-7浏览器工作台联调与-sse-事件流同步)
@@ -240,7 +240,7 @@
 
 ---
 
-### Playbook 4：第三方 EDA 工程导入（KiCad / Altium / Allegro PCB 与 KiCad SCH）
+### Playbook 4：第三方 EDA 工程导入
 
 | 源格式 | 调用接口 | 关键请求字段 | 产物 |
 | --- | --- | --- | --- |
@@ -248,8 +248,11 @@
 | Altium PCB (`.PcbDoc`) | `POST /api/pcb/import/altium` | `{ "pcbdoc": "/abs/in.PcbDoc", "hqpcbx": "/tmp/out.hqpcbx", "overwrite": true }` | 生成 `.hqpcbx` 并自动打开 `session` |
 | Allegro PCB (`.brd`) | `POST /api/pcb/import/allegro` | `{ "brd": "/abs/in.brd", "hqpcbx": "/tmp/out.hqpcbx", "overwrite": true }` | 生成 `.hqpcbx` 并自动打开 `session` |
 | KiCad SCH (`.kicad_sch`) | `POST /api/sch/import/kicad` | `{ "kicad": "/abs/in.kicad_sch", "hqsch": "/tmp/out.HQSch", "overwrite": true }` | 生成 `.HQSch` |
+| Altium SCH (`.SchDoc` / `.PrjPcb`) | `POST /api/sch/import/altium` | `{ "schdoc": "/abs/Project.PrjPcb", "hqsch": "/tmp/out.HQSch", "overwrite": false }` | 生成 `.HQSch` 并返回 schview 会话 |
 
 导入完成后，如使用 PCB 导入接口可直接从 `response.session.id` 继续调用后续 `/api/pcb/*` 编辑；如使用 `/api/sch/import/kicad`，再调用 `POST /api/session` 传入 `{ "board": "/tmp/out.HQSch" }` 获取原理图会话。
+
+Altium 原理图导入会加载层次子页。`session.viewUrl` 打开预览，`session:false` 只转换文件。`stats.missingSheets` 和 `stats.skippedImages` 分别列出缺失子页和未导入的嵌入图片数量。
 
 ---
 

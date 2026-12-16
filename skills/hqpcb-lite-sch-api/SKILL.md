@@ -1,7 +1,7 @@
 ---
 name: hqpcb-lite-sch-api
 description: >-
-  Basic schematic REST APIs for hqpcb-lite HQSch: scene, pins, wires, parts,
+  Basic schematic REST APIs for hqpcb-lite HQSch: Altium import, scene, pins, wires, parts,
   pages, netlist, PNG. Use when placing wires/parts on .HQSch, querying mil
   coordinates, or schview data APIs. Sessions/viewers in hqpcb-lite-session-view;
   Python in hqpcb-lite-python.
@@ -10,7 +10,16 @@ description: >-
 # Sch 基础 REST
 
 默认 `BASE=http://127.0.0.1:18760`。坐标：**mil，Y 向下**。仅 **version-4 明文 sexpr**。  
-先 `POST /api/session`（`board=*.HQSch`）或 `POST /api/sch/new`。
+已有 `.HQSch` 用 `POST /api/session`，空白图用 `POST /api/sch/new`，Altium 工程用 `POST /api/sch/import/altium`。
+
+## 导入 Altium 原理图
+
+```bash
+curl -sS -X POST "$BASE/api/sch/import/altium" -H 'Content-Type: application/json' \
+  -d '{"schdoc":"/abs/Project.PrjPcb","hqsch":"/tmp/Project.HQSch","overwrite":false}'
+```
+
+`schdoc` 可传 `.SchDoc` 或 `.PrjPcb`。从响应的 `session.id` 获取原理图会话，`session.viewUrl` 打开 schview。只转换文件时传 `session:false`。检查 `stats.missingSheets` 确认层次子页是否齐全。
 
 ## 新建 / 场景 / 保存
 

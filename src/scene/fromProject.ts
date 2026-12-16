@@ -5,6 +5,7 @@ import zlib from "zlib";
 import { cellInt, cellNum, decodeBlobCell, type ProjectTables } from "../../orm";
 import { decodeCopperRing, selectActualCopper } from "../board/copper/storedGeometry";
 import { conductorLayers } from "../board/layerSpan";
+import { V5_LAYER_META } from "../board/v5Layers";
 import { pinGeometry } from "../board/pinGeometry";
 import { componentView, isUnplacedOwned, pinOwners } from "../board/objectViews";
 
@@ -32,8 +33,27 @@ function hexColor(c) {
   );
 }
 
+const TOP_GROUP_NAMES: Record<number, string> = {
+  1: "mask",
+  2: "component",
+  3: "board",
+  4: "constraint",
+  5: "keepout",
+  6: "manufacturing",
+  7: "user",
+};
+
+function inferLayerGroup(layerId: number): string {
+  const v5 = V5_LAYER_META.get(layerId);
+  if (v5) return v5.group;
+  if (layerId >= 0 && layerId < 1000) return "conductor";
+  return TOP_GROUP_NAMES[Math.floor(layerId / 1000)] || "other";
+}
+
 /** @param {number} layerId */
 function defaultColor(layerId) {
+  const v5 = V5_LAYER_META.get(layerId);
+  if (v5) return v5.color;
   if (layerId === 0) return [200, 52, 52, 255];
   if (layerId === 1) return [77, 127, 196, 255];
   if (layerId === BOARD_LAYER) return [220, 200, 40, 255];
@@ -258,6 +278,7 @@ function projectToBoardItems(proj) {
   const items = [];
   /** @type {Map<number,[number,number,number,number]>} */
   const colors = new Map();
+  const layerConfigNames = new Map<number, string>();
   /** @type {Map<number,{name:string,group:string}>} */
   const layerMeta = new Map();
   /** @type {Map<string,string>} */
@@ -267,6 +288,8 @@ function projectToBoardItems(proj) {
 
   for (const row of proj.rows("layer_configuration")) {
     const lid = cellInt(row, "id");
+    const cfgName = String(row.name || "").trim();
+    if (cfgName) layerConfigNames.set(lid, cfgName);
     colors.set(lid, [
       Math.max(0, Math.min(255, cellInt(row, "r", 200))),
       Math.max(0, Math.min(255, cellInt(row, "g", 200))),
@@ -277,7 +300,7 @@ function projectToBoardItems(proj) {
   for (const row of proj.rows("layer")) {
     const lid = cellInt(row, "layer_id");
     layerMeta.set(lid, {
-      name: row.logical_layer_name || row.cad_layer_name || "Layer" + lid,
+      name: String(row.logical_layer_name || row.cad_layer_name || "").trim(),
       group: row.layer_group || "",
     });
   }
@@ -702,11 +725,19 @@ function projectToBoardItems(proj) {
     }
   }
 
+  let hasAdSilk = false;
   for (const row of proj.rows("graphic_label")) {
     const text = row.text || "";
     if (!text || isUnplacedOwned(owners, row.id)) continue;
+    const adText = /"source"\s*:\s*"altium"/.test(row.properties_json || "");
+    const boxed = adText && cellInt(row, "is_use_ttfonts") !== 0;
+    if (adText && cellInt(row, "layer_id") === 1005) hasAdSilk = true;
     items.push({
       kind: "label",
+      align: row.text_align || "left",
+      baseline: row.text_baseline || "top",
+      boxWidth: boxed ? cellNum(row, "box_width_mm") : 0,
+      boxHeight: boxed ? cellNum(row, "box_height_mm") : 0,
       layer_id: cellInt(row, "layer_id"),
       xs: [cellNum(row, "origin_x_mm")],
       ys: [cellNum(row, "origin_y_mm")],
@@ -720,24 +751,55 @@ function projectToBoardItems(proj) {
 
   appendCopperItems(proj, items, netNames);
 
-  for (const [lid, meta] of layerMeta) {
-    const alias = layerAliases.get(meta.name);
-    if (alias) meta.name = alias;
+  const used = new Set(items.map((it) => it.layer_id));
+  const allLayerIds = new Set<number>();
+  for (const lid of used) {
+    if (Number.isFinite(lid)) allLayerIds.add(lid);
+  }
+  let hasConductorMeta = false;
+  for (const lid of layerMeta.keys()) {
+    allLayerIds.add(lid);
+    if (lid >= 0 && lid < 1000) hasConductorMeta = true;
+  }
+  for (const lid of colors.keys()) {
+    if (lid >= 1000 || (!hasConductorMeta && lid >= 0 && lid < 1000)) {
+      allLayerIds.add(lid);
+    }
+  }
+  if (![...allLayerIds].some((lid) => lid >= 0 && lid < 1000)) {
+    allLayerIds.add(0);
+    allLayerIds.add(1);
+  }
+  for (const lid of V5_LAYER_META.keys()) {
+    if (lid >= 1000) allLayerIds.add(lid);
   }
 
   // 空导电层仍属于板层叠，画布需要允许用户查看和选择它。
-  const used = new Set([...items.map((it) => it.layer_id), ...Array.from(copper, Number)]);
+  for (const lid of copper) {
+    const n = Number(lid);
+    if (Number.isFinite(n)) allLayerIds.add(n);
+  }
+  const sortedLayerIds = [...allLayerIds].sort((a, b) => a - b);
   /** @type {any[]} */
   const layers = [];
   let zi = 0;
-  for (const lid of used) {
-    const meta = layerMeta.get(lid) || { name: "Layer" + lid, group: "" };
+  for (const lid of sortedLayerIds) {
+    const meta = layerMeta.get(lid);
+    const v5 = V5_LAYER_META.get(lid);
+    const baseName =
+      meta?.name ||
+      layerConfigNames.get(lid) ||
+      v5?.name ||
+      (lid >= 0 && lid < 1000 ? `Conductor${lid + 1}` : `Layer${lid}`);
+    const name = layerAliases.get(baseName) || baseName;
+    const group = meta?.group || inferLayerGroup(lid);
     layers.push({
       id: lid,
-      name: meta.name,
-      group: meta.group || "other",
+      name,
+      group,
       color: hexColor(colors.get(lid) || defaultColor(lid)),
-      visible: true,
+      // AD bottom silkscreen is mirrored in the top view. Keep it independently switchable.
+      visible: !(hasAdSilk && lid === 1005),
       z: -(++zi),
     });
   }
@@ -882,7 +944,10 @@ function boardToCloud(scene) {
         y: mm(ys[0]),
         text: String(it.text || ""),
         layer_id: lid,
-        size: wMm || 1.0,
+        align: it.align,
+        baseline: it.baseline,
+        ...(it.boxWidth > 0 && { maxWidth: mm(it.boxWidth) }),
+        size: it.boxHeight > 0 ? Math.min(wMm || 1.0, mm(it.boxHeight)) : wMm || 1.0,
         rot: Number(it.angle || 0),
         mirrored: !!it.mirrored,
         designator: !!it.designator,
@@ -926,6 +991,8 @@ function boardToCloud(scene) {
       vias: vias.length,
       traces: traces.length,
       coppers: coppers.length,
+      // A pour can contain multiple outer contours and clearance holes.
+      copperAreas: new Set(coppers.filter(c => !c.hole).map(c => c.pour_id ?? c.region_id)).size,
       pads: pads.length,
       outlines: outlines.length,
       nets: nets.length,

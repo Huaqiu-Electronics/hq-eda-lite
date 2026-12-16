@@ -1,3 +1,4 @@
+import { RegionCheck } from "../../geometry/regionCheck";
 import { CurveMath } from "../../geometry/curveMath";
 import type { CurvePoint, CurveRing, CurveSet } from "../../geometry/curveTypes";
 import { ClipRegionBool } from "../../geometry/clipRegionBool";
@@ -6,6 +7,56 @@ export type PadShapeInput = {
   x: number; y: number; w: number; h: number; angle: number; shape: string; radius?: number;
   outline?: CurvePoint[]; customPts?: CurvePoint[]; customMerged?: boolean;
 };
+
+/** 自定义焊盘轮廓可能包含显式闭合点，或量化为同一 DBU 的连续顶点。 */
+function customOutline(points: CurvePoint[], id: string): CurveSet {
+  const distinct = points.filter((p, i) => !i || p.x !== points[i - 1].x || p.y !== points[i - 1].y);
+  const last = distinct.at(-1);
+  if (last && last.x === distinct[0].x && last.y === distinct[0].y) distinct.pop();
+  // A→B→A 原路往返不贡献面积。也检查跨首尾的短刺，绝不按距离吞并窄铜。
+  for (let i = 0; i < distinct.length && distinct.length >= 3; i++) {
+    const n = distinct.length, a = distinct[i], c = distinct[(i + 2) % n];
+    if (a.x !== c.x || a.y !== c.y) continue;
+    const j = (i + 1) % n, k = (i + 2) % n;
+    distinct.splice(Math.max(j, k), 1);
+    distinct.splice(Math.min(j, k), 1);
+    i = -1;
+  }
+  if (distinct.length < 3) throw new Error(`copper.native_custom_pad_degenerate: ${id}`);
+  const m = new CurveMath();
+  // KiCad 用一对反向重合的桥边把内孔串入外环。只拆完全重合的桥，不修补普通交叉。
+  const loops = splitBridges(distinct).map(loop => m.lines(loop));
+  if (loops.length === 1) return [{ outer: loops[0], holes: [] }];
+  // 最大环仅作为候选外环，归属和内外环相交最终由 RegionCheck 验证。
+  loops.sort((a, b) => Math.abs(m.area(b)) - Math.abs(m.area(a)));
+  const [outer, ...holes] = loops;
+  if (holes.some(hole => Math.sign(m.area(hole)) === Math.sign(m.area(outer))))
+    throw new Error("copper.native_custom_pad_winding");
+  return new RegionCheck().normalize([{ outer, holes }]);
+}
+
+/** 拆掉 A→B 和 B→A，得到两个独立闭环。任一侧退化时由原校验拒绝。 */
+function splitBridges(points: CurvePoint[]): CurvePoint[][] {
+  // 使用迭代栈处理多个孔，避免复杂封装的嵌套桥使调用栈溢出。
+  const pending = [points], loops: CurvePoint[][] = [];
+  while (pending.length) {
+    const ring = pending.pop()!;
+    const edges = new Map<string, number>();
+    let split = false;
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i], b = ring[(i + 1) % ring.length];
+      const j = edges.get([b.x, b.y, a.x, a.y].join(","));
+      if (j !== undefined && i - j >= 4 && ring.length - (i - j) >= 4) {
+        pending.push(ring.slice(j + 1, i), [...ring.slice(i + 1), ...ring.slice(0, j)]);
+        split = true;
+        break;
+      }
+      edges.set([a.x, a.y, b.x, b.y].join(","), i);
+    }
+    if (!split) loops.push(ring);
+  }
+  return loops;
+}
 
 /** 目标层焊盘的解析铜形。长度 DBU、角度顺时针度数，输入输出均为独立值。 */
 export class CopperPadShape {
@@ -23,8 +74,8 @@ export class CopperPadShape {
     const world = (p: CurvePoint) => ({ x: pad.x + p.x * Math.cos(radians) - p.y * Math.sin(radians),
       y: pad.y + p.x * Math.sin(radians) + p.y * Math.cos(radians) });
     if (shape === "custom") {
-      if (pad.outline?.length >= 3) return [{ outer: m.lines(pad.outline), holes: [] }];
-      if (pad.customPts?.length >= 3 && pad.customMerged) return [{ outer: m.lines(pad.customPts.map(world)), holes: [] }];
+      if (pad.outline?.length >= 3) return customOutline(pad.outline, id);
+      if (pad.customPts?.length >= 3 && pad.customMerged) return customOutline(pad.customPts.map(world), id);
       throw new Error(`copper.native_custom_pad_not_migrated: ${id}`);
     }
     if (!["rect", "square", "oval", "rounded_rectangle"].includes(shape)) throw new Error(`copper.native_pad_unsupported: ${shape}`);

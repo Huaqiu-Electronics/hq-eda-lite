@@ -2,7 +2,7 @@ import type { KicadBoard, KicadSeg, KicadVia } from "../types";
 import { resolveKicadViaTenting } from "../pcbPlotParams";
 import { mapKicadLayer, mmToStore } from "../layers";
 import { TBL } from "./ids";
-import { WriteCtx, resolveNet } from "./context";
+import { WriteCtx, conductorNet } from "./context";
 
 const viaStackCache = new WeakMap<object, Map<string, string>>();
 
@@ -199,16 +199,21 @@ function writeOneVia(ctx: WriteCtx, via: KicadVia, board: KicadBoard) {
     padLayers,
   );
 
-  const net = resolveNet(ctx.nets, via.netId);
+  // 网名与走线使用同一映射，以便铺铜能识别同网络的过孔锚点。
+  // 无网络的自由过孔仍用 0，不能回退到最后一个纯名称网络。
+  const net = conductorNet(ctx.nets, via);
+  // 主键不依赖网络编号，修复网名映射后仍能按同一对象 ID 对比历史 DRC。
   const viaId = ctx.edit.nextId("via", TBL.Via);
   const x = mmToStore(via.xMm);
   const y = mmToStore(via.yMm);
   const half = mmToStore(sizeMm / 2);
   const first = 0;
   const last = ctx.copper - 1;
+  // 过孔的铜层跨度由层序决定，与是否绑定网络无关。
   const blind = from > first || to < last;
   // 板级 tenting / viasonmask → is_tented_*（导出按侧开阻焊窗）。
   const tent = resolveKicadViaTenting(via, board.setup.plotParams);
+  // net_id 是后续铺铜与 DRC 的权威网络归属，不能只在显示字段中保存名称。
   ctx.edit.table("via").add({
     id: viaId,
     net_id: String(net.id || 0),

@@ -4079,14 +4079,14 @@ function buildOpenApi(opts) {
                   type: "object",
                   properties: {
                     session: { type: "string", description: "要保存的工程。省略，或试调用占位值 string，都使用当前工程。没有打开的工程时失败" },
-                    directory: { type: "string", description: "保存目录。亦接受 dir。与 name 一起使用", example: "C:/Users/msi/hqpcbprojects" },
+                    directory: { type: "string", description: "保存目录。亦接受 dir。与 name 一起使用", example: "C:/hqpcbprojects" },
                     name: { type: "string", description: "工程文件名。不以 .hqpcbx 结尾时自动补上", example: "hqpcb_demo.hqpcbx" },
                     path: { type: "string", description: "完整 .hqpcbx 路径，或与 name 配合时的保存目录" },
                     returnText: { type: "boolean", description: "为 true 时成功响应带 .hqpcbx 全文" },
                     exportOnly: { type: "boolean", description: "为 true 时只返回全文，不写盘、不丢弃未保存编辑" },
                   },
                   example: {
-                    directory: "C:/Users/msi/hqpcbprojects",
+                    directory: "C:/hqpcbprojects",
                     name: "hqpcb_demo.hqpcbx",
                   },
                 },

@@ -69,7 +69,7 @@
             on-color-rightclick="onLayerSwatchRightClick"
             show-toggle="true"
             toggle-field="visible"
-            toggle-leaves="false"
+            toggle-leaves="true"
             toggle-position="leading"
             toggle-icon-on-src="{{ layerVisibilityOpenIcon }}"
             toggle-icon-off-src="{{ layerVisibilityCloseIcon }}"

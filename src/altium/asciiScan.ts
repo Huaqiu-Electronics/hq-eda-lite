@@ -35,6 +35,7 @@ import { fillAltiumRuleFromProps } from "./ruleScan.js";
 import { parseAltiumStack } from "./stackScan.js";
 import {
   applyAltiumTextAnchor,
+  applyPhysicalDesignators,
   strokeLocalInsetDeltaMm,
   expandAltiumSpecialText,
   loadAltiumProjectParams,
@@ -833,6 +834,7 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
   }
 
   board.comps = compsByIndex;
+  applyPhysicalDesignators(board);
   board.rules = [...rulesByKey.values()];
 
   for (let i = 0; i < board.texts.length; i++) {

@@ -1,8 +1,11 @@
+import { fractureFilledPoly } from "../fractureFilledPoly";
 import { dbu, expandZoneLayers, LayerType, mapKicadLayer } from "../layers";
-import type { KicadPt } from "../types";
+import { zonePolygons } from "./zonePolygons";
+import type { KicadPt, KicadZone } from "../types";
 import { writeNonCopperZone } from "./areas";
 import { TableId, WriteCtx, addChildNode, addRootNode } from "./context";
 
+/** KiCad 可省略最后的重复起点，写出时统一用末点到首点闭合。 */
 function closedPts(pts: KicadPt[]): KicadPt[] {
   if (pts.length < 3) return [];
   const out = [...pts];
@@ -14,6 +17,29 @@ function closedPts(pts: KicadPt[]): KicadPt[] {
   return out.length >= 3 ? out : [];
 }
 
+/** 只消除 DBU 网格中精确共线且折返的直线尖刺，不吸附近邻点或修补交叉边。 */
+function removeRetrace(ring: KicadPt[]): KicadPt[] {
+  if (ring.length <= 3 || ring.some(p => p.isArc)) return ring;
+  // 闭合边也可能折返。删除尖端后从前一个顶点重新检查受影响的两条边。
+  let i = 0, checked = 0;
+  while (ring.length > 3 && checked < ring.length) {
+    const n = ring.length;
+    const a = ring[(i + n - 1) % n], b = ring[i], c = ring[(i + 1) % n];
+    const ux = dbu(b.xMm) - dbu(a.xMm), uy = dbu(b.yMm) - dbu(a.yMm);
+    const vx = dbu(c.xMm) - dbu(b.xMm), vy = dbu(c.yMm) - dbu(b.yMm);
+    if (ux * vx + uy * vy <= 0 && BigInt(ux) * BigInt(vy) === BigInt(uy) * BigInt(vx)) {
+      ring.splice(i, 1);
+      i = (i + ring.length - 1) % ring.length;
+      checked = 0;
+    } else {
+      i = (i + 1) % n;
+      checked++;
+    }
+  }
+  return ring;
+}
+
+/** 末段只回到本环起点，不跨越相邻 polygon 的边界。 */
 function writeRingSegments(
   ctx: WriteCtx,
   ring: KicadPt[],
@@ -37,6 +63,7 @@ function writeRingSegments(
       x2: String(dbu(b.xMm)),
       y2: String(dbu(b.yMm)),
     };
+    // 弧参数挂在终点，拆环后必须保留原点对象及其圆心信息。
     if (b.isArc && b.radiusMm > 0) {
       row.segment_type = "2";
       row.cx = String(dbu(b.cxMm));
@@ -48,17 +75,37 @@ function writeRingSegments(
   }
 }
 
+/** 只写入铺铜服务支持的规则。KiCad 的 hatch 描边和 fill 参数不能当作 Lite 网格填充。 */
+function copperRules(zone: KicadZone, order?: number): string {
+  if (zone.isTeardrop) return JSON.stringify({ source_copper: { kind: "teardrop" } });
+  const { priority, min_thickness, source_kicad, thermal } = zone.rules;
+  // min_thickness 使用原始毫米参数数组，由 CopperOptions 统一校验并换算为 DBU。
+  // KiCad 异网区只避让实际铜；空 ACTUAL 不能变回完整边界占位。
+  // 连接规则在扫描阶段保留嵌套数字，复用既有按种类热连接合同，不在写出时猜测。
+  return JSON.stringify({ priority, min_thickness, source_kicad, thermal,
+    priority_geometry: "actual", pour_order: order });
+}
+
+/** 按目标铜层分别建立铜区，BASE 保存可编辑边界，ACTUAL 保存已有填充。 */
 export function writeCopper(ctx: WriteCtx): void {
   const { src: board, edit, copper, nets, stats } = ctx;
   let pourWritten = 0;
   let zoneFound = 0;
+  // UUID 降序与 KiCad HigherPriority 一致；用既有次序字段传入统一批次排序。
+  const orders = new Map(board.zones.filter(zone => zone.uuid)
+    .sort((a, b) => a.uuid! < b.uuid! ? 1 : a.uuid! > b.uuid! ? -1 : 0)
+    .map((zone, order) => [zone, order]));
 
   for (const zone of board.zones) {
     if (zone.isKeepout) continue;
     zoneFound++;
-    let outline = closedPts(zone.outline);
+    const [boundary, ...holes] = zonePolygons(zone).map(points => removeRetrace(closedPts(points)));
+    // 多环中不能跳过退化的孔洞，否则会在挖空位置生成铜皮。
+    if (holes.length && [boundary, ...holes].some(ring => !ring.length))
+      throw new Error("KiCad zone polygon has fewer than three points");
+    let outline = boundary;
     if (outline.length < 3) {
-      // Some KiCad boards only ship filled_polygon islands; use first island as BASE.
+      // 缺失外边界时沿用单环导入策略，仅用首个有效填充岛回退。
       const firstFill = zone.fills.find((f) => closedPts(f.pts).length >= 3);
       if (firstFill) {
         outline = closedPts(firstFill.pts);
@@ -68,6 +115,7 @@ export function writeCopper(ctx: WriteCtx): void {
         continue;
       }
     }
+    // 同一多层 zone 复用边界，各层缓存岛只归属其声明的层。
     const layers = expandZoneLayers(zone.layers.length ? zone.layers : [zone.layer], copper);
     if (!layers.length) throw new Error("KiCad zone missing target layer");
 
@@ -107,11 +155,21 @@ export function writeCopper(ctx: WriteCtx): void {
         }
         continue;
       }
-      let minX = outline[0].xMm;
-      let minY = outline[0].yMm;
+      // KiCad 生成的泪滴以其实际铜岛作为固定导体。普通动态铜区永远使用源边界。
+      // 无弧单环发生真交叉时，沿用 KiCad 填充多边形的非零绕数拆岛。
+      // 多环及含弧边界不能按普通折线拆分，保留原始轮廓供严格校验。
+      const islands = !zone.isTeardrop && !holes.length && !outline.some(p => p.isArc)
+        ? fractureFilledPoly(outline) : null;
+      if (islands) stats.notes.push("KiCad 自交铜区按非零绕数拆分为 " + islands.length + " 个岛");
+      const bases = zone.isTeardrop && rings.length
+        ? rings.map(ring => [removeRetrace([...ring])])
+        : islands?.map(part => [part.outer, ...part.holes]) ?? [[outline, ...holes]];
+      // 固定铜形可能分成多个岛，包围框包含每个岛的外环。
+      let minX = bases[0][0][0].xMm;
+      let minY = bases[0][0][0].yMm;
       let maxX = minX;
       let maxY = minY;
-      for (const p of outline) {
+      for (const [outer] of bases) for (const p of outer) {
         minX = Math.min(minX, p.xMm);
         minY = Math.min(minY, p.yMm);
         maxX = Math.max(maxX, p.xMm);
@@ -130,7 +188,8 @@ export function writeCopper(ctx: WriteCtx): void {
         width_mm: String(dbu(maxX - minX)),
         height_mm: String(dbu(maxY - minY)),
         // 禁止 raw_geom_json / fill_options 旁路：成面/多岛/热连通不进旁路字段。
-        raw_geom_json: "",
+        raw_geom_json: copperRules(zone, orders.get(zone)),
+        is_teardrop: zone.isTeardrop ? "1" : "0",
         net_id: netId > 0 ? String(netId) : "",
         zone_row_id: "",
         island_index: "0",
@@ -148,33 +207,40 @@ export function writeCopper(ctx: WriteCtx): void {
         id: geomId,
         pour_id: pourId,
         geom_role: "BASE",
+        // 首次导入即为有效的第 1 版边界。版本 0 表示未建立修订，不能作为有效填充依据。
+        source_rev: "1",
         fill_state: rings.length ? "2" : "0",
         origin: "kicad",
       });
       addChildNode(edit, geomId, pourNode);
-      const regionId = edit.nextId(
-        "copper_pour_region",
-        TableId.CopperPourRegion,
-      );
-      edit.table("copper_pour_region").add({
-        id: regionId,
-        seq_no: "0",
-        geometry_id: geomId,
-      });
-      addChildNode(edit, regionId, pourNode);
-      const contourId = edit.nextId(
-        "copper_pour_contour",
-        TableId.CopperPourContour,
-      );
-      edit.table("copper_pour_contour").add({
-        id: contourId,
-        region_id: regionId,
-        contour_type: "1",
-        seq_no: "0",
-        is_closed: "1",
-      });
-      addChildNode(edit, contourId, pourNode);
-      writeRingSegments(ctx, outline, contourId);
+      for (const [island, contours] of bases.entries()) {
+        const regionId = edit.nextId(
+          "copper_pour_region",
+          TableId.CopperPourRegion,
+        );
+        edit.table("copper_pour_region").add({
+          id: regionId,
+          seq_no: String(island),
+          geometry_id: geomId,
+        });
+        addChildNode(edit, regionId, pourNode);
+        // 外环与孔洞共享一个 BASE region，角色由顺序确定，不依赖 Y 翻转后的绕向。
+        for (const [index, ring] of contours.entries()) {
+          const contourId = edit.nextId(
+            "copper_pour_contour",
+            TableId.CopperPourContour,
+          );
+          edit.table("copper_pour_contour").add({
+            id: contourId,
+            region_id: regionId,
+            contour_type: index === 0 ? "1" : "2",
+            seq_no: String(index),
+            is_closed: "1",
+          });
+          addChildNode(edit, contourId, pourNode);
+          writeRingSegments(ctx, ring, contourId);
+        }
+      }
 
       // 每个铜区仅有一条 ACTUAL，所有缓存铜岛共用该几何槽位；无缓存不创建空槽位。
       const fGeomId = rings.length ? edit.nextId(
@@ -186,6 +252,8 @@ export function writeCopper(ctx: WriteCtx): void {
           id: fGeomId,
           pour_id: pourId,
           geom_role: "ACTUAL",
+          // KiCad 源填充与同次写入的 BASE 对应，DRC 只读取匹配当前版本的铜岛。
+          source_rev: "1",
           fill_state: "2",
           origin: "kicad_filled_polygon",
         });
