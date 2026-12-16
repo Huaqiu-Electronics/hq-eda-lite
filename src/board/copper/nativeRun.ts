@@ -9,7 +9,7 @@ import { ThermalGeometry, type CopperThermal } from "./thermalGeometry";
 import { FullContact } from "./fullContact";
 import { OrdinaryCopper } from "./ordinaryCopper";
 import type { CopperReport } from "./copperReport";
-import type { CopperContact, CopperHigher } from "./planObjects";
+import type { CopperContact, CopperHigher, WidthSupport } from "./planObjects";
 
 export type CopperObstacle = { curves: CurveSet; clearance: number; baseClearance?: number; sampledPad?: boolean; priorityId?: string };
 export type CopperPlan = {
@@ -18,6 +18,10 @@ export type CopperPlan = {
   limits?: { copperOut: CurveSet; routeOut: CurveSet; routeIn?: CurveSet };
   contacts?: CopperContact[];
   higherCopper?: CopperHigher[];
+  /** 同网邻区的制造支撑，最终发布仍严格裁到本区许可域。 */
+  widthSupport?: WidthSupport[];
+  /** KiCad 同网直连不执行 V5 的局部 Full 资格回退；缺省仍执行原生资格检查。 */
+  fullContact?: "qualified" | "direct";
   base: CurveSet;
   board: CurveSet;
   obstacles: CopperObstacle[];
@@ -83,6 +87,22 @@ export class CopperNativeRun {
         [edge.a, edge.b].some(p => Math.abs(m.distance(p, edge.center) - edge.radius) > 2)))
       throw new Error("copper.native_track_support");
   }
+  /** 借用邻区的最小宽度支撑域；返回值只用于腐蚀，不能直接作为发布域。 */
+  private widthDomain(plan: CopperPlan, allowed: CurveSet, check: RegionCheck): CurveSet {
+    if (!plan.widthSupport?.length || !plan.minWidth) return allowed;
+    const boolean = this.turf, probe = boolean.offset(allowed, 1), support: CurveSet = [];
+    for (const item of plan.widthSupport) {
+      const base = check.normalize(item.base);
+      if (!boolean.run("intersection", probe, base).length) continue;
+      if (item.blockers.length && !boolean.run("difference", allowed, item.blockers).length) continue;
+      support.push(...base);
+    }
+    if (!support.length) return allowed;
+    const band = boolean.offset(allowed, plan.minWidth);
+    const domain = boolean.run("intersection", boolean.run("union", allowed, support), band);
+    return plan.board.length ? boolean.run("intersection", domain, plan.board) : domain;
+  }
+
   run(plan: CopperPlan): { curves: CurveSet; report: CopperReport } {
     const start = performance.now(), stages: Record<string, number> = {};
     let phase = start;
@@ -104,9 +124,12 @@ export class CopperNativeRun {
     if (pads.length && plan.board.length) heatDomain = boolean.run("intersection", heatDomain, plan.board);
     const heatSafeBase = boolean.offset(heatDomain, -guard);
     const openingRadius = plan.minWidth ? Math.max(1, Math.floor(plan.minWidth / 2)) : 0;
-    const erodedBase = boolean.offset(allowed, -guard - openingRadius);
+    // 先借相交同网邻区支撑最小宽度，再裁回本区；不能单独腐蚀一个窄连接补片。
+    const manufacturing = this.widthDomain(plan, allowed, check);
+    const erodedBase = boolean.offset(manufacturing, -guard - openingRadius);
     current = heatDomain === allowed ? heatSafeBase : boolean.offset(allowed, -guard);
-    const bounds = this.bounds(heatSafeBase.flatMap(region => region.outer));
+    // 支撑区附近的实际障碍也必须进入制造孔，防止从被遮挡的邻区借出虚假宽度。
+    const bounds = this.bounds([...heatSafeBase, ...manufacturing].flatMap(region => region.outer));
     stamp("base_ms");
     const blockers: CurveSet = [], openedBlockers: CurveSet = [], physicalBlockers: CurveSet = [];
     const heatBlockers: CurveSet = [];
@@ -163,7 +186,9 @@ export class CopperNativeRun {
     current = ordinary.material();
     stamp("opening_ms");
     const fullStart = performance.now();
-    const full = new FullContact(plan.contacts ?? [], plan.base, boolean);
+    if (plan.fullContact !== undefined && !["qualified", "direct"].includes(plan.fullContact))
+      throw new Error("copper.full_contact_policy");
+    const full = new FullContact(plan.fullContact === "direct" ? [] : plan.contacts ?? [], plan.base, boolean);
     const fullStages: Record<string, number> = { initialize_ms: performance.now() - fullStart, contact_plane_ms: 0,
       scan_ms: 0, rejected_expand_ms: 0, ordinary_rebuild_ms: 0 };
     // 资格只读取普通铜减去完整热隔离区；后续生成的新热桥不能反向证明 Full。

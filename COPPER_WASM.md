@@ -64,10 +64,16 @@ Lite仍明确拒绝网格填充、BASE预平滑和sharp_radius，不能将这些
 本体、中心、有效间距以及 Full/None/热连接参数。`source` 保留原始投影字段及其原单位，
 统一计算使用 body/center/clearance（DBU）。对象快照随整个计划进入 worker，不能包含数据库句柄。
 `higherCopper` 将高优先级 BASE 和已完成 ACTUAL 分开传递；空 ACTUAL 是合法结果，不能回退为 BASE。
-普通铜使用 BASE 避让；Full 接触资格接入下述迭代；热桥安全域独立使用 ACTUAL 及基础电气间距。
+普通铜默认使用 BASE 避让；Full 接触资格接入下述迭代；热桥安全域独立使用 ACTUAL 及基础电气间距。
+
+KiCad 导入的动态铜区记录 `priority_geometry: "actual"`，普通铜对排序在先的异网铜区使用已完成 ACTUAL 加有效间距避让；合法空 ACTUAL 不占位，不能回退为 BASE。规则随 `ruleSnapshot` 和准备输入进入分层 worker，单区重铺仍校验外部高区 ACTUAL 的修订和完成状态。原生板缺省值为 `base`。
+KiCad 的显式优先级保持降序，同优先级按源 UUID 降序决胜，转换为现有 `pour_order`；源文件没有 UUID 时保留文件顺序。固定泪滴仍为固定实际铜形，不参与动态重铺。
+来源依据为 KiCad 10.0.0 的 [ZONE::HigherPriority / TransformShapeToPolygon](https://github.com/KiCad/kicad-source-mirror/blob/10.0.0/pcbnew/zone.cpp) 和 [buildDifferentNetZoneClearances](https://github.com/KiCad/kicad-source-mirror/blob/10.0.0/pcbnew/zone_filler.cpp)；已核对 033 使用的 [8.0.0](https://github.com/KiCad/kicad-source-mirror/blob/8.0.0/pcbnew/zone_filler.cpp) 和 029 使用的 [9.0.0](https://github.com/KiCad/kicad-source-mirror/blob/9.0.0/pcbnew/zone_filler.cpp) 同样以实际填充执行异网避让。最小复现及串并行回归见 `tests/kicadZonePriority.test.ts`。
 
 
 ### Full 接触资格
+
+KiCad 导入使用其同网直连语义：同网焊盘、过孔或走线不会因原点落在本铜区外、或未与本区单独搭接而转成异网避让。`CopperPlan.fullContact="direct"` 保留全部接触对象快照，但不执行下述 V5 Full 资格回退。异网物理间距、热隔离及板域校验继续执行；原生板缺省仍为 `qualified`。
 
 `FullContact` 对齐当前 V5 `PilotContact` 的基本分类：焊盘/过孔原点落在普通铜内部或闭界即合格；
 原点位于 BASE 内且电气包络完全分离时不增加障碍；局部搭接转为避让。
@@ -82,9 +88,11 @@ Lite仍明确拒绝网格填充、BASE预平滑和sharp_radius，不能将这些
 
 ### 热焊盘分阶段计算
 
+KiCad 导入保留 `connect_pads` 的热连接、直连、禁连及仅通孔热连接模式，并保留嵌套 `thermal_gap` / `thermal_bridge_width` 毫米值；缺省均为 0.5 mm。模式只约束焊盘，过孔保持同网直连。来源适配复用既有按种类热连接规则，回归见 `tests/kicadZoneThermal.test.ts`。
+
 - 正面积本体/原BASE交集固定相关来源；完整本体及间隙一起成为热隔离孔，不把本体写进ACTUAL。
 - `ThermalShape` 从原形状参数分别构造名义隔离和 `guard + minWidth/2` 制造孔；制造孔在普通铜开运算前扣除。
-- 普通铜和Full资格稳定后才生成最终热桥。高区BASE继续保留普通铜占位，高区ACTUAL独立约束热桥物理安全域，空ACTUAL不会回退到BASE。
+- 普通铜和Full资格稳定后才生成最终热桥。原生缺省规则用高区BASE保留普通铜占位，KiCad 来源按上述规则使用ACTUAL；热桥物理安全域独立使用高区ACTUAL，空ACTUAL不会回退到BASE。
 - 相关热外形可以提供BASE外的有限热许可域，但仍裁到实际板域；热桥不能以新增自身证明既有铜接入。
 - Round脚印固定；整数最近点判定名义端点悬垂。原圆帽内的轴向/横向事件只提出接入窗，最终整带、窗口、连续连接矩形分别由BigInt `EngineeringCover` 证明。
 - 与V5的EngCover一致：材料边界不得进入凸直带开放内部，且分数质心处于铜侧。不再以面积小于1DBU²或布尔空差集放行缺口。
@@ -102,6 +110,10 @@ Lite仍明确拒绝网格填充、BASE预平滑和sharp_radius，不能将这些
 剩余边界：原生曲线/焊盘采样相位、
 V5阻塞证书与局部细化优化尚未逐项证明一致。不能据本节宣称完整迁移或所有整板结果等同V5。
 
+
+## 同网邻区的制造宽度支撑
+
+KiCad 相交同网铜区的 BASE 为最小铜宽提供制造支撑：只借用距当前边界一个最小铜宽内的邻域，腐蚀、恢复后仍裁回本区许可域；支撑域附近的真实异网障碍、热隔离和板域仍参与计算。更高异网 BASE 完全隔断本区时不借用该同网邻区。这对齐 KiCad `ZONE::BuildSmoothedPoly` 的同网 apron 处理，避免 012 的窄三角补铜被独立腐蚀为空。串并行和域约束回归见 `tests/copperWidthSupport.test.ts` 与 `tests/kicadZonePriority.test.ts`。
 
 ## 路由用途与电气间距补齐
 

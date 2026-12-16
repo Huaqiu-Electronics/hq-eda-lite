@@ -37,6 +37,7 @@ import {
   parseKicadTentingSides,
 } from "./pcbPlotParams";
 import { expandImportedBoardText } from "./boardText";
+import { readZoneThermal } from "./zoneRules";
 import {
   arcFromSME,
   layerHasKnockout,
@@ -841,10 +842,9 @@ function parseZone(node: KicadNode): KicadZone {
     }
     keepoutRules = parts.join(";");
   }
-  const outline: ReturnType<typeof readPts> = [];
-  for (const poly of children(node, "polygon")) {
-    outline.push(...readPts(poly));
-  }
+  // 翻转坐标仍遍历同一批点，写 BASE 时按原 polygon 的长度还原独立闭环。
+  const polygons = children(node, "polygon").map(poly => readPts(poly));
+  const outline = polygons.flat();
   const fills = [];
   for (const fp of children(node, "filled_polygon")) {
     fills.push({
@@ -852,7 +852,16 @@ function parseZone(node: KicadNode): KicadZone {
       pts: readPts(fp),
     });
   }
+  // 只读取 KiCad 的显式泪滴属性，不根据名称或优先级推断普通铜区。
+  const attr = child(node, "attr");
   const rules: Record<string, unknown> = {};
+  // 优先级属于整个 zone，各目标层共享。缺省时保留 Lite 的同级排序。
+  const priority = prop1(node, "priority");
+  if (priority) {
+    const value = Number(priority);
+    if (!Number.isSafeInteger(value)) throw new Error("KiCad zone priority 无效");
+    rules.priority = value;
+  }
   for (const key of [
     "connect_pads",
     "min_thickness",
@@ -870,7 +879,8 @@ function parseZone(node: KicadNode): KicadZone {
     if (c) rules[key] = c.kids.slice(1).map((k) => (k.isList ? head(k) : k.atom));
   }
   return {
-    rules,
+    rules: { ...rules, ...readZoneThermal(node) },
+    uuid: (prop1(node, "uuid") || prop1(node, "tstamp")).toLowerCase(),
     netId: readNetId(node),
     netName: readNetName(node),
     layer,
@@ -878,6 +888,8 @@ function parseZone(node: KicadNode): KicadZone {
     isKeepout: !!keepout,
     keepoutRules,
     outline,
+    isTeardrop: !!(attr && child(attr, "teardrop")),
+    polygonSizes: polygons.map(points => points.length),
     fills,
   };
 }

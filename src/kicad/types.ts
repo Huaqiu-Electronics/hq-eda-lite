@@ -19,7 +19,7 @@ export type KicadSeg = {
   widthMm: number;
   layer: string;
   netId: number;
-  /** KiCad `(net "NAME")` 或 `(net N "NAME")` 的名称；旧板常无数字 id。 */
+  /** KiCad `(net "NAME")` 或 `(net N "NAME")` 的名称；纯名称格式没有数字 id。 */
   netName: string;
   isArc: boolean;
   cxMm: number;
@@ -42,7 +42,7 @@ export type KicadVia = {
   layerFrom: string;
   layerTo: string;
   netId: number;
-  /** 与 segment 相同：旧板 `(net "GND")` 无数字 id 时靠名称匹配。 */
+  /** 与 segment 相同：`(net "GND")` 无数字 id 时靠名称匹配。 */
   netName: string;
   isMicro: boolean;
   /** KiCad `(free yes)`：可改网的自由过孔。 */
@@ -257,6 +257,8 @@ export type KicadPoly = {
 };
 
 export type KicadZone = {
+  /** 源 UUID：同优先级异网区按其降序决胜；缺失时沿用文件顺序。 */
+  uuid?: string;
   rules: Record<string, unknown>;
   netId: number;
   netName: string;
@@ -265,6 +267,10 @@ export type KicadZone = {
   isKeepout: boolean;
   keepoutRules: string;
   outline: KicadPt[];
+  /** 各 polygon 的原始点数，含显式闭合点。旧调用方可省略单环的长度。 */
+  polygonSizes?: number[];
+  /** KiCad 自动生成的泪滴由上游定义，Lite 将它作为固定导体。 */
+  isTeardrop?: boolean;
   fills: KicadZoneFill[];
 };
 
