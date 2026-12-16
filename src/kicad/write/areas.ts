@@ -1,14 +1,40 @@
+import { zonePolygons } from "./zonePolygons";
 import type { KicadBoard, KicadLine, KicadPt } from "../types";
 import { fractureFilledPoly } from "../fractureFilledPoly";
 import { LAYER, mapKicadLayer, mmToStore } from "../layers";
 import { TBL } from "./ids";
 import type { WriteCtx } from "./context";
 
+/** 只在精确拼接失败时匹配唯一近邻。原始描边仍用于 Gerber，匹配只作用于板域。 */
+function joinOutlineEnds(segments: {a: KicadPt; b: KicadPt}[]) {
+  const points = segments.flatMap(s => [s.a, s.b]);
+  const groups = new Map<string, KicadPt[]>();
+  for (const point of points) {
+    const key = mmToStore(point.xMm) + "," + mmToStore(point.yMm);
+    const group = groups.get(key) ?? [];
+    group.push(point);
+    groups.set(key, group);
+  }
+  // 已闭合的角点不参与近邻合并，防止把相邻的开槽误并到外框。
+  const ends = [...groups.values()].filter(group => group.length === 1).flat();
+  const candidates = ends.map(p => ends.filter(q => p !== q &&
+    Math.hypot(p.xMm - q.xMm, p.yMm - q.yMm) <= 0.01));
+  for (const [i, matches] of candidates.entries()) {
+    if (matches.length !== 1) continue;
+    const j = ends.indexOf(matches[0]);
+    if (j <= i || candidates[j].length !== 1) continue;
+    // 不把单独的小线段折叠为点。10 µm 是端点匹配上限，超限继续交由拓扑校验。
+    if (Math.floor(points.indexOf(ends[i]) / 2) === Math.floor(points.indexOf(ends[j]) / 2)) continue;
+    Object.assign(ends[j], ends[i]);
+  }
+}
+
 function chainOutline(lines: KicadLine[]): KicadPt[][] {
   const unused = lines.map((l) => ({
     a: { xMm: l.x1Mm, yMm: l.y1Mm },
     b: { xMm: l.x2Mm, yMm: l.y2Mm },
   }));
+  joinOutlineEnds(unused);
   const rings: KicadPt[][] = [];
   const eq = (p: KicadPt, q: KicadPt) =>
     Math.hypot(p.xMm - q.xMm, p.yMm - q.yMm) < 1e-6;
@@ -154,6 +180,11 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
     }
   }
   const rings = chainOutline(edgeLines);
+  // 未填充的 Edge.Cuts 矩形与折线是闭合板界，不能只把封装开槽当作主板框。
+  for (const poly of src.polys) {
+    if (!poly.filled && !poly.isRenderCache && /^Edge\.Cuts$/i.test(poly.layer) && poly.pts.length >= 3)
+      rings.push(poly.pts);
+  }
   if (rings.length) {
     // largest ring by bbox area as outer
     const scored = rings.map((r) => {
@@ -230,7 +261,9 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
       }),
     });
     ctx.board.addNode(figId);
-    writeContour(ctx, figId, pts, 1, 0);
+    // 禁布区同样遵守 zone 的多环语义，孔洞内部允许铺铜。
+    zonePolygons(zone).forEach((ring, index) =>
+      writeContour(ctx, figId, ring, index === 0 ? 1 : 2, index));
     ctx.stats.keepoutWritten++;
   }
 

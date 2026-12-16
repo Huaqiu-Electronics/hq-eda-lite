@@ -2,7 +2,7 @@ import type { KicadBoard, KicadSeg } from "../types";
 import { mapKicadLayer, mmToStore } from "../layers";
 import { arcMidFromCenterCw } from "../../geom/arcMid";
 import { TBL } from "./ids";
-import { WriteCtx, netJson, resolveNet } from "./context";
+import { WriteCtx, netJson, conductorNet } from "./context";
 
 type SegRow = {
   seg: KicadSeg;
@@ -13,6 +13,7 @@ type SegRow = {
   id: string;
 };
 
+/** 路径只按端点的精确坐标相接，交叉但无公共端点的走线不在这里合并。 */
 function endsTouch(
   a: { x1: number; y1: number; x2: number; y2: number },
   b: { x1: number; y1: number; x2: number; y2: number },
@@ -32,14 +33,38 @@ function endsTouch(
   return false;
 }
 
+/** KiCad 圆端直线的零长段相当于圆盘。只合并与已有端帽完全重合或被其覆盖的圆盘。 */
+function coveredEndpoint(seg: KicadSeg, segments: KicadSeg[]): boolean {
+  if (seg.isArc || seg.x1Mm !== seg.x2Mm || seg.y1Mm !== seg.y2Mm) return false;
+  // 同时核对名称与编号，避免旧版按编号、新版按名称引用网络时跨网合并。
+  if (!seg.netId && !seg.netName) return false;
+  // 仅对退化线段查找覆盖者，普通布线不需要额外的全表遍历。
+  return segments.some(other => {
+    if (other.isArc || other.layer !== seg.layer || other.widthMm < seg.widthMm ||
+        other.netId !== seg.netId || other.netName !== seg.netName) return false;
+    // 用落盘后的 DBU 排除退化的覆盖段，两个零长段不能互相消除。
+    if (mmToStore(other.x1Mm) === mmToStore(other.x2Mm) &&
+        mmToStore(other.y1Mm) === mmToStore(other.y2Mm)) return false;
+    return (seg.x1Mm === other.x1Mm && seg.y1Mm === other.y1Mm) ||
+      (seg.x1Mm === other.x2Mm && seg.y1Mm === other.y2Mm);
+  });
+}
+
+/** 先解析目标层、宽度和网络，再对有效走线分组建链。 */
 export function writeTraces(ctx: WriteCtx, src: KicadBoard) {
   const prepared: SegRow[] = [];
   for (const seg of src.segments) {
     const layerId = mapKicadLayer(seg.layer, ctx.copper, ctx.copperNames);
     if (layerId == null) continue;
+    // 以落盘精度判断线宽，微小正数在量化后也可能变为零。
     const width = mmToStore(seg.widthMm);
     if (width <= 0) continue;
-    const net = resolveNet(ctx.nets, seg.netId);
+    // 在分配主键前处理冗余端帽，独立圆盘仍保留给下游诊断。
+    if (coveredEndpoint(seg, src.segments)) {
+      ctx.stats.notes.push("合并同层同网且被走线端帽覆盖的零长段");
+      continue;
+    }
+    const net = conductorNet(ctx.nets, seg);
     const id = ctx.board.nextId("trace_segment", TBL.TraceSegment);
     prepared.push({
       seg,
@@ -51,7 +76,7 @@ export function writeTraces(ctx: WriteCtx, src: KicadBoard) {
     });
   }
 
-  // group by net/layer/width
+  // 层、网络或 DBU 线宽不同的走线不能共用同一条路径。
   const groups = new Map<string, SegRow[]>();
   for (const row of prepared) {
     const key = `${row.netId}/${row.layerId}/${row.width}`;
@@ -60,7 +85,7 @@ export function writeTraces(ctx: WriteCtx, src: KicadBoard) {
   }
 
   for (const group of groups.values()) {
-    // chain connected segments into paths
+    // 每个连通链单独写路径，端点不相接的线段保留为不同路径。
     const unused = new Set(group);
     while (unused.size) {
       const start = unused.values().next().value as SegRow;

@@ -128,8 +128,8 @@ function trackShape(seg) {
 }
 
 /** 焊盘局部坐标 → 世界坐标（与 pinGeometry 轮廓变换一致：x 先镜像再旋转）。 */
-function padTransform(p) {
-  const theta = (num(p.angle) * Math.PI) / 180;
+function padTransform(p, clockwise) {
+  const theta = (num(p.angle) * (clockwise ? -1 : 1) * Math.PI) / 180;
   const cos = Math.cos(theta);
   const sin = Math.sin(theta);
   const sign = p.mirrored ? -1 : 1;
@@ -139,14 +139,18 @@ function padTransform(p) {
 }
 
 /** 焊盘 → 形状；尺寸无效返回 null。 */
-function padShape(p) {
-  const tf = padTransform(p);
+function padShape(p, isKicad) {
   if (Array.isArray(p.outline) && p.outline.length >= 3) {
     return polyShape([p.outline.map((pt) => ({ x: pt.x, y: pt.y }))]);
   }
   if (Array.isArray(p.customPts) && p.customPts.length >= 3) {
+    // 自定义轮廓保留原有局部坐标变换，不套用标准焊盘的角度约定。
+    const tf = padTransform(p, false);
     return polyShape([p.customPts.map((pt) => tf(pt.x, pt.y))]);
   }
+  // KiCad 导入已翻转 Y 和角度。标准焊盘与铺铜及 Gerber 一致，在板坐标中顺时针旋转。
+  // FPT 使用编辑器的逆时针角度，世界坐标轮廓在上方直接使用。
+  const tf = padTransform(p, isKicad && !p.isFpt);
   const w = num(p.w);
   const h = num(p.h);
   if (!(w > 0) || !(h > 0)) return null;
@@ -370,7 +374,7 @@ function loadPins(db, names, items) {
     for (const p of projected.pads) {
       const layerKey = String(p.layer === "" || p.layer == null ? "0" : p.layer);
       if (conductor.size && !conductor.has(layerKey)) continue;
-      const shape = padShape(p);
+      const shape = padShape(p, projected.isKicad);
       if (!shape) continue;
       const layer = num(layerKey);
       items.push(

@@ -13,6 +13,7 @@ import { CopperSource } from "./source";
 import type { ThermalRule } from "./thermalRules";
 import { DesignRuleObjectType } from "../DesignRuleService";
 import { CopperBatchReads } from "./batchReads";
+import { CopperWidth } from "./widthSupport";
 
 export type CopperPrepared = {
   id: string; revision: number; layer: number; net: number; rules: CopperRules; plan: CopperPlan;
@@ -28,6 +29,7 @@ export class CopperFillSvc {
   constructor(private readonly reads?: CopperBatchReads) {}
   prepare(db: DatabaseSync, id: string, minWidthMm?: unknown,
     inputCache?: ReturnType<typeof createCopperInputCache>): CopperPrepared {
+    // 同步读取数据库并冻结输入；返回值中的几何和规则不再借用数据库句柄。
     const started = performance.now(), timing: Record<string, number> = {};
     let phase = started;
     const stamp = (name: string) => { const now = performance.now(); timing[name] = now - phase; phase = now; };
@@ -41,10 +43,14 @@ export class CopperFillSvc {
     if (rules.fixed) throw boardError(409, "固定铜形不支持重新铺铜");
     const layer = Number(row.layer_id), net = Math.max(0, Number(row.net_id));
     const plan: CopperPlan = { base: source.curves, board: [], obstacles: [], tracks: [], minWidth: rules.minWidth };
+    // KiCad 的同网直连导体不因中心落在本铜区以外而变成避让对象。
+    plan.fullContact = rules.values.source_kicad ? "direct" : "qualified";
+    // 来源占位规则属于配方，必须与有效间距一起可追溯并能跨线程传递。
     plan.ruleSnapshot = { values: structuredClone(rules.values), mode: rules.mode,
       minWidth: rules.minWidth, clearance: rules.clearance, avoid: rules.avoid,
       connection: rules.connection, thermal: structuredClone(rules.thermal),
-      islandMinArea: rules.islandMinArea, fixed: rules.fixed, priority: rules.priority, order: rules.order };
+      islandMinArea: rules.islandMinArea, fixed: rules.fixed, priority: rules.priority, order: rules.order,
+      priorityGeometry: rules.priorityGeometry };
     if (net > 0) plan.islandMinArea = rules.islandMinArea;
     const result: CopperPrepared = { id, revision: Number(source.slot.source_rev), layer, net, rules, plan, higher: [], prepareTiming: timing };
     if (!Number.isSafeInteger(result.revision) || result.revision < 0) throw boardError(409, "BASE 修订无效");
@@ -118,6 +124,8 @@ export class CopperFillSvc {
     }
     stamp("via_geometry_ms");
     this.higher(db, result);
+    // 只有 KiCad 来源使用相邻同网边界支撑，原生板的制造域保持既有合同。
+    plan.widthSupport = new CopperWidth().read(db, result, this.reads);
     stamp("higher_copper_ms");
     timing.total_ms = performance.now() - started;
     return result;
@@ -134,6 +142,7 @@ export class CopperFillSvc {
     }
   }
   before(a: CopperPrepared, b: CopperPrepared) {
+    // 显式次序供导入器映射源决胜键，最终主键只为没有源次序的对象稳定排序。
     if ((a.net > 0) !== (b.net > 0)) return a.net > 0;
     if (a.rules.priority !== b.rules.priority) return a.rules.priority > b.rules.priority;
     if (a.rules.order !== b.rules.order) return a.rules.order < b.rules.order;
@@ -144,6 +153,7 @@ export class CopperFillSvc {
     const rows = this.reads?.layer(target.layer) ?? db.prepare("SELECT CAST(id AS TEXT) AS id,CAST(net_id AS TEXT) AS net_id,raw_geom_json FROM copper_pour WHERE layer_id=? ORDER BY id").all(target.layer);
     for (const row of rows) {
       const id = String(row.id), net = Math.max(0, Number(row.net_id));
+      // 当前同网区不互相避让；来源适配不能将同网导体转换为异网障碍。
       if (id === target.id || (net > 0 && net === target.net)) continue;
       const rules = this.reads ? this.reads.options({ id, net_id: String(row.net_id), raw_geom_json: row.raw_geom_json })
         : new CopperOptions().read(row.raw_geom_json, false);
@@ -152,6 +162,7 @@ export class CopperFillSvc {
       if (!rules.fixed && !this.before(candidate, target)) continue;
       const base = (this.reads ? this.reads.base(id) : new CopperSource().read(db, id)).curves;
       const { clearanceDbu: clearance, baseClearanceDbu: baseClearance } = spacing(DesignRuleObjectType.eCopper, net, `铜区 ${id}`);
+      // 固定铜的 BASE 本身就是实际铜形，不依赖动态批次的完成结果。
       if (rules.fixed) target.plan.obstacles.push({ curves: base, clearance, baseClearance });
       else target.higher.push({ id, base, clearance, baseClearance });
     }
@@ -161,9 +172,11 @@ export class CopperFillSvc {
     const obstacles = [...prepared.plan.obstacles];
     const higherCopper = prepared.higher.map(high => ({ ...high, actual: completed.get(high.id)! }));
     for (const high of prepared.higher) {
+      // has 区分合法空数组和未完成依赖，禁止用空值回退绕开批次一致性。
       if (!completed.has(high.id)) throw boardError(409, `copper.layer_missing_higher_actual: ${high.id}`);
-      // 普通铜保持 BASE 占位，同时将 ACTUAL 独立传递，供热连接规则消费。
-      obstacles.push({ curves: high.base, clearance: high.clearance, priorityId: high.id });
+      // 按来源规则选择普通铜的占位形状，空 ACTUAL 也是完整、有效的结果。
+      const curves = prepared.rules.priorityGeometry === "actual" ? completed.get(high.id)! : high.base;
+      obstacles.push({ curves, clearance: high.clearance, priorityId: high.id });
     }
     const result = this.geometry.run({ ...prepared.plan, obstacles, higherCopper });
     return { ...result, report: { ...result.report, prepare_timing_ms: prepared.prepareTiming }, state: 2 };
@@ -173,6 +186,7 @@ export class CopperFillSvc {
     if (minWidth != null) prepared.plan.minWidth = minWidth;
     for (const high of prepared.higher) {
       const base = new CopperSource().read(db, high.id), actual = new CopperSource().read(db, high.id, "ACTUAL");
+      // 单区预览与正式批次使用相同的外部依赖资格，旧缓存不能参与几何计算。
       if (![2, 4].includes(Number(actual.slot.fill_state)) || Number(actual.slot.source_rev) !== Number(base.slot.source_rev))
         throw boardError(409, `copper.higher_actual_stale: ${high.id}`);
       completed.set(high.id, actual.curves);

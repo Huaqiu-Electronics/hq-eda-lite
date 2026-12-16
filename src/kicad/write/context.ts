@@ -47,12 +47,19 @@ export function buildNetMaps(kicad: KicadBoard): NetMaps {
       if (name) unique.add(name);
     }
   }
+  // 无板级网络表时，走线或过孔可能是某个网络的唯一引用。
+  for (const items of [kicad.segments, kicad.vias]) {
+    for (const item of items) {
+      const name = item.netName?.trim();
+      if (name) unique.add(name);
+    }
+  }
   const sorted = [...unique].sort();
   const netIdByName = new Map<string, number>();
   sorted.forEach((name, i) => netIdByName.set(name, i + 1));
   const nameByKicadId = new Map<number, string>();
   for (const net of kicad.nets) {
-    if (net.id !== 0 || net.name.trim()) nameByKicadId.set(net.id, net.name);
+    if (net.id !== 0) nameByKicadId.set(net.id, net.name);
   }
   return {
     netIdByName,
@@ -77,6 +84,13 @@ export function resolveNet(
   const name = (nets.nameByKicadId.get(kicadNetId) ?? "").trim();
   const id = name ? nets.netIdByName.get(name) ?? 0 : 0;
   return { name, id, netName: name, netId: id };
+}
+
+/** 优先采用对象自带的网名。旧式纯数字引用仍通过板级编号表解析。 */
+export function conductorNet(nets: NetMaps, item: { netId: number; netName?: string }) {
+  const name = item.netName?.trim();
+  if (!name) return resolveNet(nets, item.netId);
+  return { name, id: nets.idByName.get(name) ?? 0 };
 }
 
 export function netJson(netName: string, netId: number): string {
