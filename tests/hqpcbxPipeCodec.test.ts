@@ -16,3 +16,25 @@ test("splitPipe: Value=/ must not be read as V5 |/ escape when column count is k
 test("splitPipe: real embedded pipe still decodes with |/", () => {
   assert.deepEqual(splitPipe("a|ON |/ OFF|c", 3), ["a", "ON | OFF", "c"]);
 });
+
+test("splitPipe: V5 |/ after backslashes is embedded pipe (not Value=/)", () => {
+  // 0378 K_65 Value `\\|` → V5 `\\\\|/`；须保持 placed_flag，勿拆成 `\\`+`/`。
+  const line =
+    "2814749767109645|K_65|\\\\|/|LibraryGlobalFootprints:dome-tactile-pad|281474976725465||209100000|-97450000||||1";
+  const fields = splitPipe(line, 14);
+  assert.equal(fields[1], "K_65");
+  assert.equal(fields[2], "\\|");
+  assert.equal(fields[3], "LibraryGlobalFootprints:dome-tactile-pad");
+  assert.equal(fields[11], "1");
+});
+
+test("splitPipe: Value starting with / must stay plain (not |/ escape)", () => {
+  // 0378 K_51 Value `/?` → 行内 `|/?|` 与转义同形；decoded 会得到 refdes=`K_51|?`。
+  const line =
+    "2814749767109641|K_51|/?|LibraryGlobalFootprints:dome-tactile-pad|281474976725453||183600000|-113650000||||1";
+  const fields = splitPipe(line, 14);
+  assert.equal(fields[1], "K_51");
+  assert.equal(fields[2], "/?");
+  assert.equal(fields[3], "LibraryGlobalFootprints:dome-tactile-pad");
+  assert.equal(fields[11], "1");
+});

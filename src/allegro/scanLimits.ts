@@ -29,7 +29,21 @@ export const kShapeParentOff = 12;
 export const kShapeFirstOff17 = 40;
 export const kShapeFirstOff16 = 32;
 export const kTrackBranchOff = 12;
+/** VIA/ETCH subclass 低 7 位为层/槽；bit7 为实例属性位（0x80|0x10=144 等仍是板级对象）。 */
 export const kViaSubMax = 64;
+/** 板级 VIA：清 bit7 后再与 kViaSubMax 比；金标 D03 实证 subclass 144/128/176 为真铜。 */
+export function viaSubclassInRange(subclass: number): boolean {
+  return (subclass & 0x7f) <= kViaSubMax;
+}
+/**
+ * ETCH TRACK/LINE 层号：清 bit7 后作 conductor index；245/246 为既有底面特殊子类原样保留。
+ * 返回 null 表示应丢弃（非铜层假阳性）。
+ */
+export function etchSubclassLayer(subclass: number): number | null {
+  if (subclass === 245 || subclass === 246) return subclass;
+  const layer = subclass & 0x7f;
+  return layer <= kViaSubMax ? layer : null;
+}
 export const kKeyMax = 0xffffffff;
 export const kWidthMin = 20;
 export const kWidthMax = 80000;

@@ -146,7 +146,8 @@ function stackKey(
     : "";
   const tn = `${pad.tentSolder ? 1 : 0}${pad.tentSolderBot ? "b" : ""}`;
   const fh = pad.solderFromHoleEdge ? 1 : 0;
-  return `ad_${shapeTag}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_t${pad.sizeTopXMm.toFixed(3)}x${pad.sizeTopYMm.toFixed(3)}_i${pad.sizeMidXMm.toFixed(3)}x${pad.sizeMidYMm.toFixed(3)}_b${pad.sizeBotXMm.toFixed(3)}x${pad.sizeBotYMm.toFixed(3)}_st${pad.shapeTop}sm${pad.shapeMid}sb${pad.shapeBot}_r${pad.cornerRMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_s${pad.slotLenMm.toFixed(4)}_m${pad.solderExpMm.toFixed(4)}${pad.solderFromRule ? "r" : "m"}${mb}_p${pad.pasteExpMm.toFixed(4)}${pad.pasteFromRule ? "r" : "m"}_${side}${pad.thruHole ? 1 : 0}_h${pad.holeOnlyPad ? 1 : 0}_tn${tn}_fh${fh}_ru${ru}${um}_mt${skipTopMask ? 0 : 1}_mb${skipBotMask ? 0 : 1}`;
+  const pl = pad.plated === false ? 0 : 1;
+  return `ad_${shapeTag}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_t${pad.sizeTopXMm.toFixed(3)}x${pad.sizeTopYMm.toFixed(3)}_i${pad.sizeMidXMm.toFixed(3)}x${pad.sizeMidYMm.toFixed(3)}_b${pad.sizeBotXMm.toFixed(3)}x${pad.sizeBotYMm.toFixed(3)}_st${pad.shapeTop}sm${pad.shapeMid}sb${pad.shapeBot}_r${pad.cornerRMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_s${pad.slotLenMm.toFixed(4)}_m${pad.solderExpMm.toFixed(4)}${pad.solderFromRule ? "r" : "m"}${mb}_p${pad.pasteExpMm.toFixed(4)}${pad.pasteFromRule ? "r" : "m"}_${side}${pad.thruHole ? 1 : 0}_h${pad.holeOnlyPad ? 1 : 0}_pl${pl}_tn${tn}_fh${fh}_ru${ru}${um}_mt${skipTopMask ? 0 : 1}_mb${skipBotMask ? 0 : 1}`;
 }
 
 function padGeomTypes(pad: AltiumPad): {
@@ -263,7 +264,13 @@ function ensureStack(
     definition_key: key,
     unit_name: "mm",
     object_type: pad.thruHole ? "2" : "1",
-    drill_type: pad.thruHole && pad.drillMm > 0 ? "1" : "0",
+    // drill_type=2：NonPlated（与 pinGeometry holePlated / PadIsPlated 同源）。
+    drill_type:
+      pad.thruHole && pad.drillMm > 0
+        ? pad.plated === false
+          ? "2"
+          : "1"
+        : "0",
     layer_from_id: String(pad.thruHole ? topCu : onBottom ? botCu : topCu),
     layer_to_id: String(pad.thruHole ? botCu : onBottom ? botCu : topCu),
     number: pad.name,
@@ -380,6 +387,9 @@ function ensureStack(
 
   if (pad.thruHole && pad.drillMm > 0) {
     const did = ctx.edit.nextId("drill_geometry", TableId.DrillGeometry);
+    // 圆孔：drill_type 1=PTH、2=NPTH（pinGeometry holePlated / PadIsPlated）。
+    // 槽孔：仍写 2 表示外形槽；pinGeometry 对有 slot_* 的强制 plated（KiCad 槽语义）。
+    const roundDrillType = pad.plated === false ? "2" : "1";
     if (pad.slotLenMm > 1e-9) {
       ctx.edit.table("drill_geometry").add({
         id: did,
@@ -393,7 +403,7 @@ function ensureStack(
       ctx.edit.table("drill_geometry").add({
         id: did,
         drill_name: key,
-        drill_type: "1",
+        drill_type: roundDrillType,
         diameter_mm: String(mmToStore(pad.drillMm)),
       });
     }

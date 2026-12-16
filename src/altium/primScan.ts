@@ -308,6 +308,8 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
       compIndex: -1,
       netName: "",
       thruHole: false,
+      // Pads6 body[60]：1=PLATED，0=NPTH（与 ASCII PLATED 对齐；AD098/025/013）。
+      plated: body.length > 60 ? body[60]! !== 0 : true,
       tentSolder: (body[1]! & 0x20) !== 0,
       tentSolderBot: (body[1]! & 0x40) !== 0,
       isCircle: false,

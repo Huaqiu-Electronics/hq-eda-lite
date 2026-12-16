@@ -181,6 +181,7 @@ function emptyPad(): AltiumPad {
     compIndex: -1,
     netName: "",
     thruHole: false,
+    plated: true,
     tentSolder: false,
     tentSolderBot: false,
     isCircle: false,
@@ -388,6 +389,11 @@ export function commitAsciiPad(
   pad.thruHole =
     pad.drillMm > 1e-9 || layerName.trim().toUpperCase().includes("MULTI");
   if (pad.thruHole && pad.altiumLayer !== 74) pad.altiumLayer = 74;
+  // 正式字段 PLATED（缺省 TRUE）；FALSE → NPTH，供 PadIsPlated 平面规则。
+  {
+    const raw = (props.get("PLATED") ?? "TRUE").trim().toUpperCase();
+    pad.plated = raw !== "FALSE" && raw !== "0" && raw !== "NO";
+  }
   // 无 APAD6 的通孔勿默认 _ru1：金标仍保留未连线 mid（AD001 P10.18 / In1）。
   // 有 REMOVEDPADS 时已在上方置 removeUnused + unusedMidRemoved。
   noteCopperLayer(altiumLayerFromName(layerName), state);

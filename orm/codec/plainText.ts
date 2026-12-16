@@ -84,8 +84,17 @@ function splitPipe(line: string, expectedFields?: number): string[] {
     if (decodedOk && !plainOk) return decoded;
     if (plainOk && !decodedOk) return plain;
     if (plainOk && decodedOk) return plain; // 网络名 `/foo` 优先按分隔理解
-    // 均不精确：选更接近列数的一侧。Value/sheet 为 `/` 时行内出现 `|/`，
-    // 若误走 decoded 会把 `SW56|/|pkg` 并成 refdes=`SW56|` 并整行错位（placed→0）。
+    // 均不精确：V5 `|/` 与「分隔符 + 以 / 开头的 Value」歧义。
+    // - plain 字段更多且 refdes 未被粘连 → 真嵌入 `|` 转义（0378 K_65 `\\|`→`\\\\|/`；
+    //   错位后 placed_flag 空 → Number('')===0 跳过焊盘闪）。
+    // - Value 为 `/` 或 `/…`（`SW56|/|pkg`、`K_51|/?|pkg`）时 decoded 会把分隔符当转义，
+    //   refdes 变成 `SW56|` / `K_51|?` → plain[1]!==decoded[1]，改走列数距离保 plain。
+    if (
+      plain.length > decoded.length &&
+      String(decoded[1] ?? "") === String(plain[1] ?? "")
+    ) {
+      return decoded;
+    }
     const plainDist = Math.abs(plain.length - want);
     const decodedDist = Math.abs(decoded.length - want);
     if (plainDist !== decodedDist) {

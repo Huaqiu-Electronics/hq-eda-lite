@@ -86,37 +86,10 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
     if (isAltiumCopperLayer(arc.altiumLayer) && arc.keepout) {
       continue;
     }
-    // AD004：丝印 r≈1 整圆 = 金标 %LPC*% 挖空 + 暗描边环（宽≈0.1）。
-    // AD005 r≪w 丝印点：仍走 graphic_path；toGerbv strokeCirclePath 对 Altium 不自交收笔宽。
-    // 仅暗描会填回 Region；仅 CLEAR 会丢环（~0.63 mm²）。corner_radius 存笔宽。
-    // r=3.15/4 整圆金标仅暗描边，走下方 graphic_path。
-    if (
-      arc.fullCircle &&
-      (arc.altiumLayer === 33 || arc.altiumLayer === 34) &&
-      Math.abs(arc.radiusMm - 1) < 0.05
-    ) {
-      const dia = mmToStore(arc.radiusMm * 2);
-      const stroke = mmToStore(arc.widthMm > 0 ? arc.widthMm : 0.1);
-      const figId = ctx.board.nextId("area_figure", TableId.AreaFigure);
-      ctx.board.table("area_figure").add({
-        id: figId,
-        layer_id: String(layerId),
-        figure_name: "altium_silk_clear",
-        figure_type: "0",
-        geometry_type: "2",
-        usage_raw: "altium_silk_clear",
-        origin_x_mm: String(mmToStore(arc.cxMm)),
-        origin_y_mm: String(mmToStore(arc.cyMm)),
-        width_mm: String(dia),
-        height_mm: String(dia),
-        diameter_mm: String(dia),
-        corner_radius_mm: String(stroke),
-        is_filled: "1",
-      });
-      ctx.board.addNode(figId);
-      ctx.stats.arcWritten++;
-      continue;
-    }
+    // Overlay 整圆 Arc：一律 graphic_path 暗描边（正式 WIDTH）。
+    // 曾用 r≈1→altium_silk_clear（%LPC*%+环）对齐 AD004，属半径启发；
+    // 多板真整圆远多于金标 LPC（AD057 8 vs 2、AD074 22 vs 4）→ 误挖丝印大面积。
+    // AD005 r≪w 丝印点仍走 graphic_path；toGerbv strokeCirclePath 对 Altium 不自交收笔宽。
     let x1 = arc.cxMm;
     let y1 = arc.cyMm;
     let x2 = arc.cxMm;
@@ -789,15 +762,9 @@ export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
 
   for (let i = 0; i < src.fills.length; i++) {
     const fill = src.fills[i]!;
-    // Internal Plane：屏蔽成面 Fill（金标 InP 仅负片开窗）。
-    if (
-      !fill.keepout &&
-      isAltiumCopperLayer(fill.altiumLayer, stackCu) &&
-      (fill.altiumLayer >= 39 && fill.altiumLayer <= 54
-        || stackCu.some((c) => c.altiumIndex === fill.altiumLayer && c.isPlane))
-    ) {
-      continue;
-    }
+    // Internal Plane 上的显式 Fill 原语是金标负片 NonConductor（%ADD*R* 闪），
+    // 不是 Polygon 成面/多岛——须写入 area_figure，由 toGerbv 按负片开窗导出。
+    // （成面 Polygon 仍在 write/copper.ts 屏蔽。）
     let layerId: number | null;
     let figureType = 0;
     if (fill.keepout) {

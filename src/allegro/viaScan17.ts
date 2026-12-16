@@ -9,7 +9,7 @@ import {
   kTrackBranchOff,
   kTypeVia,
   kViaSize,
-  kViaSubMax,
+  viaSubclassInRange,
 } from "./scanLimits.js";
 import { inBoard, makeBoardBox, makeViaLayout } from "./scanLayout.js";
 import type { AllegroBoard, AllegroVia } from "./types.js";
@@ -42,7 +42,8 @@ export function readVias17(board: AllegroBoard, data: Buffer): AllegroVia[] {
     if (data[i] !== kTypeVia || data[i + 1]! > 2) continue;
     if (data[i + 2] !== kClassVia) continue;
     const subclass = data[i + 3]!;
-    if (subclass > kViaSubMax) continue;
+    // bit7=属性位：144/128/176 等仍是板级过孔（14 金标少闪 ~340×C0.559）。
+    if (!viaSubclassInRange(subclass)) continue;
     const key = u32(data, i + 4);
     const pad = u32(data, i + viaLay.padOff);
     const x = i32(data, i + viaLay.xOff);

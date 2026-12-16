@@ -394,7 +394,13 @@ function copyOnePkg(name, srcRoot, dstRoot, prebuilds) {
       path.resolve(LITE_ROOT, "..", "js-gerbv", "lib"),
     ].find((p) => fs.existsSync(path.join(p, "backend", "export-rs274x.js")));
     if (gerbvRepoLib) {
-      const backendFiles = ["backend/export-rs274x.js", "backend/image.js", "backend/index.js"];
+      const backendFiles = [
+        "backend/export-rs274x.js",
+        "backend/image.js",
+        "backend/index.js",
+        // Mask zone 中等孔数 cut-in（CUTIN_HOLE_LIMIT）；勿被 npm 包旧值覆盖
+        "fill-holes.js",
+      ];
       for (const rel of backendFiles) {
         const src = path.join(gerbvRepoLib, rel);
         const dst = path.join(dstRoot, "lib", rel);

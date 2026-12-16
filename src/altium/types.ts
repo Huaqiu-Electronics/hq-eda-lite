@@ -118,6 +118,11 @@ export interface AltiumPad {
   netName: string;
   thruHole: boolean;
   /**
+   * ASCII `PLATED` / Pads6 body[60]：镀通孔。FALSE/0 → NPTH。
+   * 导出 `PadIsPlated` 平面规则与 drill_type=2（NonPlated）同源。
+   */
+  plated: boolean;
+  /**
    * Pads6 body[1] bit 0x20：阻焊盖油（顶+底都不开窗，AD002 SJ0805）。
    * 同层 Fill 仍画开窗；锡膏不受影响。
    */

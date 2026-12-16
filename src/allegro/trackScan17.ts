@@ -4,6 +4,7 @@
 
 import { f32, i32, u32 } from "./buf.js";
 import {
+  etchSubclassLayer,
   kArcSize,
   kClassEtch,
   kEtchWidthMaxMm,
@@ -65,8 +66,9 @@ export function scanTrackKeys17(
     const key = u32(data, i + 4);
     if (key === 0 || key > kKeyMax) continue;
     const subclass = data[i + 3]!;
-    if (subclass > 64 && subclass !== 245 && subclass !== 246) continue;
-    subclassByKey.set(key, subclass);
+    const layer = etchSubclassLayer(subclass);
+    if (layer == null) continue;
+    subclassByKey.set(key, layer);
     const branch = u32(data, i + kTrackBranchOff);
     const net = netByBranch.get(branch);
     if (net) netByTrack.set(key, net);
@@ -78,10 +80,11 @@ export function scanTrackKeys17(
     const key = u32(data, i + 4);
     if (key === 0 || key > kKeyMax || subclassByKey.has(key)) continue;
     const subclass = data[i + 3]!;
-    if (subclass > 64) continue;
+    const layer = etchSubclassLayer(subclass);
+    if (layer == null) continue;
     const parent = u32(data, i + kFigParentOff);
     if (parent !== 0 && fpDefKeys.has(parent)) continue;
-    subclassByKey.set(key, subclass);
+    subclassByKey.set(key, layer);
   }
   // Do not invent TRACK parents from in-box segment tips — V5 ScanTracks only
   // keeps byte-scanned ETCH TRACK/LINE keys (board 04 false L5/L2/L9 segs).
