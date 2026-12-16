@@ -163,6 +163,11 @@ function rememberView() {
   } catch { /* Storage may be disabled for embedded frames. */ }
 }
 
+const publishDrawing = window.bindDrawingContext?.("schematic",
+  () => ({ pages: doc.pages, index: pageIndex, ids: selectedGroupIds, pinIndex: selectedPinIndex }),
+  ids => applySelection(selectedGroupIds.filter(id => ids.has(String(id))), selectedPinIndex)
+);
+
 function selectPageIndex(i) {
   const n = Number(i) | 0;
   if (!doc.pages || !doc.pages.length) return;
@@ -171,6 +176,7 @@ function selectPageIndex(i) {
   selectedGroupId = null;
   selectedGroupIds = [];
   selectedPinIndex = null;
+  publishDrawing?.();
   schPanels?.showSelection?.(null);
   updateTitleHud();
   fit();
@@ -436,6 +442,7 @@ function applySelection(gids, pinIndex, statusTag) {
     Number(pinIndex) >= 0
       ? Number(pinIndex)
       : null;
+  publishDrawing?.();
   const g = selectedGroupId == null ? null : findGroup(selectedGroupId);
   schPanels?.showSelection?.(
     selectedGroupIds.length <= 1 ? g : g,
@@ -1373,6 +1380,7 @@ async function loadScene(opts = {}) {
   applyThemeChrome();
   applyChromeI18n();
   fillPageSelect();
+  publishDrawing?.();
   updateTitleHud();
   setStatus(t().statusOk(doc.pages.length));
   if (keepView || restored) paint();

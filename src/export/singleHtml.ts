@@ -343,7 +343,7 @@ function packPcbHtml(
       <button type="button" id="btn-lang">${opts.lang === "zh" ? "EN" : "中文"}</button>
     </div>
   </div>
-  <div class="workspace" id="pcb-body">
+  <div class="workspace left-collapsed right-collapsed" id="pcb-body">
     <aside class="left" id="drawer-left" aria-label="left-dock">
       <div class="left-stack">
         <div id="panel-layers" class="left-panel" style="display:flex"></div>
@@ -354,12 +354,12 @@ function packPcbHtml(
         <button type="button" data-left-tab="layers" class="active">${opts.lang === "en" ? "Layer" : "层"}</button>
       </div>
     </aside>
-    <button type="button" class="drawer-toggle" id="btn-drawer-left" title="折叠左侧">‹</button>
+    <button type="button" class="drawer-toggle" id="btn-drawer-left" title="${opts.lang === "en" ? "Expand left panel" : "展开左侧面板"}">›</button>
     <main class="viewport">
       <canvas id="pcb-canvas" class="canvas"></canvas>
       <div id="pcb-3d" class="board3d-host view-off"></div>
     </main>
-    <button type="button" class="drawer-toggle" id="btn-drawer-right" title="折叠右侧">›</button>
+    <button type="button" class="drawer-toggle" id="btn-drawer-right" title="${opts.lang === "en" ? "Expand right panel" : "展开右侧面板"}">‹</button>
     <aside class="right" id="drawer-right" aria-label="right-dock">
       <div class="right-stack">
         <div id="pcb-props" class="right-pane property-panel active" data-right-pane="property"></div>
