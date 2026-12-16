@@ -2,8 +2,28 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import type { AltiumComp, AltiumText } from "./types.js";
+import type { AltiumBoard, AltiumComp, AltiumText } from "./types.js";
 import { AltiumFontType, AltiumStrokeFont } from "./types.js";
+
+/** Repeated sheets can share a source reference. The linked PCB designator is physical,
+ * even when NAMEON hides the label. Resolve literals before expanding .Designator. */
+export function applyPhysicalDesignators(board: AltiumBoard): void {
+  const names = new Map<number, string>();
+  for (const text of board.texts) {
+    const i = text.compIndex;
+    if (!text.isDesignator || text.isComment || !board.comps[i]) continue;
+    const name = text.text.trim();
+    if (!name || /^['"]?[.=]/.test(name) || /[\r\n\0]/.test(name)) continue;
+    // Do not choose arbitrarily between conflicting labels.
+    names.set(i, names.has(i) && names.get(i) !== name ? "" : name);
+  }
+  for (const [i, name] of names) {
+    const part = board.comps[i]!;
+    if (!name || name === part.refdes) continue;
+    part.sourceRefdes = part.refdes;
+    part.refdes = name;
+  }
+}
 
 /** Parse `[ParameterN] Name=/Value=` from a `.PrjPcb` (UTF-8 / BOM). */
 export function parseAltiumPrjPcbParameters(filePath: string): Record<string, string> {

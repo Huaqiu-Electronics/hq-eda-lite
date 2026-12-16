@@ -457,6 +457,7 @@ export function parseAltiumArcs(data: Buffer, netNames: string[], arcs: AltiumAr
       continue;
     }
     const arc: AltiumArc = {
+      polyIndex: rd16(b, 5),
       altiumLayer: b[0]!,
       keepout: b[2] === 2,
       cxMm: auToMm(rdI32(b, 13)),

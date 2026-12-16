@@ -486,7 +486,7 @@ function boardStatsRows(scene, meta) {
     { k: '走线', v: String(scene?.stats?.traces ?? 0) },
     { k: '过孔', v: String(scene?.stats?.vias ?? 0) },
     { k: '焊盘', v: String(scene?.stats?.pads ?? 0) },
-    { k: '铜皮', v: String(scene?.stats?.coppers ?? 0) },
+    { k: '铜皮', v: String(scene?.stats?.copperAreas ?? scene?.stats?.coppers ?? 0) },
     { k: '网络', v: String(scene?.stats?.nets ?? 0) },
     { k: '截断', v: scene?.truncated ? '是' : '否' },
   ]

@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import path from "node:path";
+import fs from "node:fs";
+import { loadAltiumBoard } from "../src/altium/scan";
+import { emptyAltiumBoard } from "../src/altium/types";
+import { applyPhysicalDesignators } from "../src/altium/textUtil";
+import { BoardEdit } from "../src/board/boardEdit";
+import { boardToCloud, projectToBoardItems } from "../src/scene/fromProject";
+import { buildEmptyHqpcbx } from "../src/kicad/skeleton";
+import { pushAltiumToBoard } from "../src/altium/write/push";
+import { matchLegacyReferences } from "../src/altium/legacyPreview";
+
+function sample() {
+  const board = emptyAltiumBoard();
+  board.comps = ["D1","D1","U1","U2","R3","R4"].map((refdes,xMm) => ({
+    refdes, xMm, yMm:0, onBottom:false, angleDeg:0, nameOn:false, commentOn:false,
+    pattern:"SMD", libRef:"", sourceDesc:"", fpDesc:"",
+  }));
+  board.texts = ["D5","D6","U2","U1",".Designator","R8"].map((text,compIndex) => ({
+    text, compIndex, isDesignator:true, isComment:false,
+  })) as typeof board.texts;
+  board.texts.push({...board.texts[5], text:"R9"}, {...board.texts[0],compIndex:-1,text:"BAD"});
+  return board;
+}
+
+test("physical designators apply by component index before special texts, including hidden and swapped labels", () => {
+  const board = sample();
+  applyPhysicalDesignators(board);
+  assert.deepEqual(board.comps.map(c=>c.refdes), ["D5","D6","U2","U1","R3","R4"]);
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  board.texts = [];
+  pushAltiumToBoard(board,edit);
+  assert.deepEqual(edit.rows("component_instance").map(r=>r.instance_name), ["D5","D6","U2","U1","R3","R4"]);
+});
+
+test("legacy mapping requires exact component placement, pin nets and unambiguous physical refs", () => {
+  const board = sample();
+  board.comps.length=2;
+  board.texts.length=2;
+  board.pads = [{compIndex:0, xMm:1,yMm:2,name:"1",netName:"VBAT"}] as typeof board.pads;
+  applyPhysicalDesignators(board);
+  const scene = {components: [0,1].map(i=>({id:String(i),refdes:"D1",package:"SMD",x:i,y:0,mirrored:false,angle:0,placed:true})),
+    pads:[{root_id:"0",pin_num:"1",x:1,y:2,net:"VBAT"}]} as ReturnType<typeof boardToCloud>;
+  assert.deepEqual(matchLegacyReferences(scene,board),["D5","D6"]);
+  scene.components[0].x=5;
+  assert.equal(matchLegacyReferences(scene,board),undefined);
+  scene.components[0].x=0;
+  scene.pads[0].net="GND";
+  assert.equal(matchLegacyReferences(scene,board),undefined);
+  scene.pads[0].net="VBAT";
+  board.comps[1].refdes="D5";
+  assert.equal(matchLegacyReferences(scene,board),undefined);
+});
+
+test("AD project and old HQPCBX resolve physical refs directly on every scene pad", {skip:!process.env.AD_SAMPLE}, async () => {
+  const base = path.join(process.env.AD_SAMPLE!, "Bluetooth_Sentinel");
+  const board = loadAltiumBoard(base+".PcbDoc");
+  const physical = new Map(board.texts.filter(t=>t.isDesignator).map(t=>[t.compIndex,t.text]));
+  const edit=new BoardEdit(buildEmptyHqpcbx(board.copperCount));
+  pushAltiumToBoard(board,edit);
+  const { legacyPreviewText }=await import("../src/altium/legacyPreview");
+  const file=base+".hqpcbx";
+  const legacy=legacyPreviewText(fs.readFileSync(file,"utf8"),base+".PcbDoc");
+  assert.ok(legacy);
+  for (const project of [edit,new BoardEdit(legacy)]) {
+    const scene=boardToCloud(projectToBoardItems(project));
+    const labels=new Map(scene.components.map((c,i)=>[c.id,physical.get(i)]));
+    assert.equal(labels.size,73);
+    assert.equal(scene.pads.length,224);
+    for(const part of scene.components) assert.equal(part.refdes,labels.get(part.id));
+    for(const pad of scene.pads) assert.equal(pad.refdes,labels.get(pad.root_id));
+  }
+});

@@ -313,6 +313,20 @@ python3 samples/demo_export_html.py
 
 流程对齐 PCB：`POST /api/session`（`board=*.HQSch`）→ `viewUrl` 指向 `/schview` → `GET /api/sch/scene` 返回 gzip JSON（`fmt=sch-dto-1`，SchPageDto 风格，mil / Y 向下）。
 
+### 导入 Altium 原理图
+
+`POST /api/sch/import/altium` 支持二进制或 ASCII `.SchDoc`，也支持 `.PrjPcb` 工程。保留工程目录和 `Managed/Sheets` 子目录可一起导入层次子页。服务会写出 version-4 `.HQSch`，并返回 `session.viewUrl`，可直接打开 schview。
+
+```bash
+curl -sS -X POST http://127.0.0.1:18760/api/sch/import/altium \
+  -H 'Content-Type: application/json' \
+  -d '{"schdoc":"/abs/Project.PrjPcb","hqsch":"/abs/out/Project.HQSch","overwrite":false}'
+```
+
+传 `session:false` 可只转换文件。缺失子页和跳过的嵌入图片分别见 `stats.missingSheets` 和 `stats.skippedImages`。原理图可导出预览 PNG 和 `.vnt` 网表。多通道物理位号与 Harness 网络的编译结果仍以 Altium 为准。
+
+### 新建和保存 HQSch
+
 新建空白原理图（对齐 yuanlitu NewDesign）：`POST /api/sch/new`（别名 `/api/sch/create`）写出 version-4 `.HQSch`（默认 `SCHEMATIC1` / `PAGE1`，纸张 B）并返回 `session`（含 `viewUrl`）。省略 `path` 时落到临时目录。
 
 ```bash

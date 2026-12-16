@@ -6,6 +6,7 @@ export interface AltiumNet {
 }
 
 export interface AltiumComp {
+  sourceRefdes?: string;
   refdes: string;
   pattern: string;
   libRef: string;
@@ -20,6 +21,7 @@ export interface AltiumComp {
 }
 
 export interface AltiumSeg {
+  polyIndex?: number;
   x1Mm: number;
   y1Mm: number;
   x2Mm: number;
@@ -221,6 +223,7 @@ export function applyRoundShape(pad: AltiumPad): void {
 }
 
 export interface AltiumArc {
+  polyIndex?: number;
   cxMm: number;
   cyMm: number;
   radiusMm: number;

@@ -725,6 +725,14 @@ class HqpcbLiteClient:
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 
+    def post_api_pcb_drc_run(self, session: str, **kwargs: Any) -> Any:
+        """执行 DRC（当前仅：异网络导体间距 Different net clearance） (POST /api/pcb/drc/run)."""
+        path = "/api/pcb/drc/run"
+        q: Dict[str, str] = {}
+        q["session"] = str(session)
+        payload = None
+        return self._request("POST", path, query=q, json_body=payload, **kwargs)
+
     def export_gerber(self, session: Optional[str] = None, path: Optional[str] = None, out: Optional[str] = None, vendor: Optional[str] = None, **kwargs: Any) -> Any:
         """导出 Gerber zip（GET） (GET /api/pcb/gerber)."""
         endpoint = "/api/pcb/gerber"
@@ -809,6 +817,12 @@ class HqpcbLiteClient:
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 
+    def patch_component(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """移动、翻面或锁定器件 (PATCH /api/pcb/component)."""
+        path = "/api/pcb/component"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("PATCH", path, json_body=payload, **kwargs)
+
     def list_components(self, session: Optional[str] = None, id: Optional[str] = None, path: Optional[str] = None, ref: Optional[str] = None, limit: Optional[str] = None, **kwargs: Any) -> Any:
         """查询器件实例 (GET /api/pcb/components)."""
         endpoint = "/api/pcb/components"
@@ -850,8 +864,14 @@ class HqpcbLiteClient:
         return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
 
     def edit_via(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
-        """新增、移动或删除独立过孔 (POST /api/pcb/vias)."""
+        """新增、移动、更新属性或删除独立过孔 (POST /api/pcb/vias)."""
         path = "/api/pcb/vias"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def stitch_vias(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """在指定区域（多边形/包围盒）按网格或边界阵列批量生成缝合过孔（支持 dryRun 预览） (POST /api/pcb/vias/stitch)."""
+        path = "/api/pcb/vias/stitch"
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 
@@ -999,6 +1019,12 @@ class HqpcbLiteClient:
     def post_api_sch_import_kicad(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
         """导入 KiCad 原理图 → hqsch (POST /api/sch/import/kicad)."""
         path = "/api/sch/import/kicad"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def post_api_sch_import_altium(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """导入 Altium 原理图（.SchDoc / .PrjPcb）→ hqsch (POST /api/sch/import/altium)."""
+        path = "/api/sch/import/altium"
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 

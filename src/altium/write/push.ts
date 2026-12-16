@@ -37,7 +37,6 @@ export function pushAltiumToBoard(
     stats,
     compNodeByIndex: new Map(),
     compIdByIndex: new Map(),
-    parentByRef: new Map(),
     fontIdByKey: new Map(),
   };
 

@@ -224,10 +224,7 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
       // Mark Altium so Gerber export can avoid KiCad Newstroke/pen clamp.
       properties_json: JSON.stringify({ source: "altium" }),
     });
-    const parent =
-      text.compIndex >= 0 && text.compIndex < src.comps.length
-        ? ctx.parentByRef.get(src.comps[text.compIndex]!.refdes)
-        : undefined;
+    const parent = ctx.compNodeByIndex.get(text.compIndex);
     ctx.board.addNode(labelId, parent ?? "0");
     ctx.stats.labelWritten++;
   }
@@ -560,13 +557,7 @@ export function writeBodies(ctx: WriteCtx, src: AltiumBoard): void {
       body.compIndex >= 0 &&
       body.compIndex < src.comps.length &&
       src.comps[body.compIndex]!.onBottom;
-    const parent =
-      body.compIndex >= 0
-        ? ctx.compNodeByIndex.get(body.compIndex) ||
-          (body.compIndex < src.comps.length
-            ? ctx.parentByRef.get(src.comps[body.compIndex]!.refdes)
-            : undefined)
-        : undefined;
+    const parent = ctx.compNodeByIndex.get(body.compIndex);
     const name = body.name?.trim() || `body_${i}`;
     const h3d = body.heightMm > 1e-4 ? body.heightMm : 1.0;
     writeAreaRing(ctx, body.pts, layerId, name, {

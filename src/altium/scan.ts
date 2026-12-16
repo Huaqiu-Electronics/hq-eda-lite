@@ -10,6 +10,7 @@ import {
   parseExtendedMaskModes,
   parseExtendedRegionMaskModes,
 } from "./areaScan.js";
+import { recoverPolygonStrokes } from "./polygonStrokes.js";
 import { loadAltiumAsciiBoard } from "./asciiScan.js";
 import { boardOutlineFromProps } from "./asciiPrim.js";
 import { AltiumCfb, isOleCompoundFile } from "./cfb.js";
@@ -32,7 +33,7 @@ import {
 } from "./primScan.js";
 import { parseAltiumRules } from "./ruleScan.js";
 import { parseAltiumStack } from "./stackScan.js";
-import { expandAltiumSpecialText, loadAltiumProjectParams } from "./textUtil.js";
+import { applyPhysicalDesignators, expandAltiumSpecialText, loadAltiumProjectParams } from "./textUtil.js";
 import type { AltiumBoard, AltiumComp, AltiumLine, AltiumSeg, AltiumVia } from "./types.js";
 import { emptyAltiumBoard } from "./types.js";
 import {
@@ -173,6 +174,7 @@ function parseTracks(
     const cu = altiumCopperIndex(layer, copperCount, stackCopper);
     if (cu >= 0) {
       const seg: AltiumSeg = {
+        polyIndex: rd16(b, 5),
         x1Mm,
         y1Mm,
         x2Mm,
@@ -367,6 +369,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   parseAltiumArcs(cfb.stream("Arcs6/Data"), netNames, board.arcs, board.notes);
   const wideStrings = parseAltiumWideStrings(cfb.stream("WideStrings6/Data"));
   parseAltiumTexts(cfb.stream("Texts6/Data"), wideStrings, board.texts, board.notes);
+  applyPhysicalDesignators(board);
   for (const text of board.texts) {
     const comp = text.compIndex >= 0 && text.compIndex < board.comps.length ? board.comps[text.compIndex]! : null;
     expandAltiumSpecialText(
@@ -415,6 +418,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   } else if (shapeRegions.length > 0) {
     attachAltiumPolyIslands(shapeRegions, true, board.polys, board.notes);
   }
+  recoverPolygonStrokes(board);
   parseAltiumFills(
     cfb.stream("Fills6/Data"),
     netNames,
