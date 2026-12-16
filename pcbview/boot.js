@@ -729,6 +729,7 @@ async function main() {
   }
 
   function fit() {
+    if (mode === '3d') return view3d?.fit?.()
     if (!scene?.bounds || !canvas) return
     const w = canvas.clientWidth
     const h = canvas.clientHeight
@@ -984,7 +985,7 @@ async function main() {
     const stepDefIds = stepDefIdsFromCfg()
     // 场景 has_step（fmt≥21）或 live API：按真 STEP 贴装，不画方块占位。
     const liveStep = livePath
-    scene3d = extrudeBoard3DFrom2D(scene, { stepDefIds, liveStep })
+    scene3d = extrudeBoard3DFrom2D(scene, { stepDefIds, liveStep, layerOn })
     if (!view3d) view3d = createBoard3DView({ el: host3d, log: setStatus })
     const nStep = (scene3d.steps || []).filter((s) => s.has_step).length
     const loadSteps = nStep > 0 && (hasBaked || livePath || typeof globalThis.occtimportjs === 'function')

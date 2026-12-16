@@ -10228,7 +10228,7 @@
                   "directory": {
                     "type": "string",
                     "description": "保存目录。亦接受 dir。与 name 一起使用",
-                    "example": "C:/Users/msi/hqpcbprojects"
+                    "example": "C:/hqpcbprojects"
                   },
                   "name": {
                     "type": "string",
@@ -10249,7 +10249,7 @@
                   }
                 },
                 "example": {
-                  "directory": "C:/Users/msi/hqpcbprojects",
+                  "directory": "C:/hqpcbprojects",
                   "name": "hqpcb_demo.hqpcbx"
                 }
               }

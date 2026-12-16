@@ -197,7 +197,7 @@ export function createBoard3DView(host) {
       tex.colorSpace = THREE.SRGBColorSpace
       tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy?.() || 1)
       tex.needsUpdate = true
-      const wMm = hMm * (canvas.width / canvas.height)
+      const wMm = Math.min(lab.maxWidth || Infinity, hMm * (canvas.width / canvas.height))
       const geo = new THREE.PlaneGeometry(wMm, hMm)
       const mat = new THREE.MeshBasicMaterial({
         map: tex,
@@ -293,8 +293,7 @@ export function createBoard3DView(host) {
       const p = obj.userData.part
       const kv = kindVis.get(p.kind)
       // STEP / 板框不受 2D 层显隐影响（Assembly 预设会关导体层，否则 3D 空板）
-      // silk 也忽略 2D 层开关（由 kind 滤镜控制），避免切 Assembly 后 3D 无丝印
-      const ignoreLayer = p.kind === 'step' || p.kind === 'board' || p.kind === 'drill' || p.kind === 'silk'
+      const ignoreLayer = p.kind === 'step' || p.kind === 'board' || p.kind === 'drill'
       const lv = !ignoreLayer && p.layer_id != null && layerVis.has(p.layer_id)
         ? layerVis.get(p.layer_id)
         : true
@@ -597,6 +596,7 @@ export function createBoard3DView(host) {
     reloadSteps: (stepOpts) => lastScene && loadSteps(lastScene, stepOpts),
     fit: () => {
       if (!root) return
+      if (lastScene?.center && lastScene.radius > 0) return fit(lastScene.center, lastScene.radius)
       const box = new THREE.Box3().setFromObject(root)
       const size = box.getSize(new THREE.Vector3())
       const center = box.getCenter(new THREE.Vector3())

@@ -2,10 +2,12 @@
  * HQSch 预览：/api/sch/scene + 左右 HQML 面板 + 深浅色 / 中英文切换。
  */
 import { createSchPanels } from "./panels.js?v=bindinput-1";
+import { saveSchView, readSchView } from "./viewState.js";
 
 const qs = new URLSearchParams(location.search);
 const sessionId = (qs.get("session") || "").trim();
 const boardPath = (qs.get("path") || "").trim();
+const viewKey = qs.get("viewKey") || sessionId;
 
 const I18N = {
   zh: {
@@ -152,6 +154,15 @@ function filterAllows(kind) {
   return !!selectFilters[kind];
 }
 
+// DSH tears down inactive preview iframes. Persist before the iframe disappears:
+// an unload event is not guaranteed when switching document tabs.
+function rememberView() {
+  if (!sessionId || window.parent === window) return;
+  try {
+    saveSchView(window.sessionStorage, viewKey, doc.pages, pageIndex, camera, canvas.clientWidth, canvas.clientHeight);
+  } catch { /* Storage may be disabled for embedded frames. */ }
+}
+
 function selectPageIndex(i) {
   const n = Number(i) | 0;
   if (!doc.pages || !doc.pages.length) return;
@@ -163,6 +174,7 @@ function selectPageIndex(i) {
   schPanels?.showSelection?.(null);
   updateTitleHud();
   fit();
+  rememberView();
   schPanels?.refreshData?.();
 }
 
@@ -1319,6 +1331,7 @@ async function loadEmbeddedScene() {
  * keepView=true：SSE 推送刷新时保留缩放/平移，只重绘。
  */
 async function loadScene(opts = {}) {
+  const firstLoad = !doc.pages.length;
   const keepView = !!(opts && opts.keepView);
   setStatus(t().statusLoading);
   const embedded = await loadEmbeddedScene();
@@ -1342,7 +1355,14 @@ async function loadScene(opts = {}) {
     doc = JSON.parse(text);
   }
   if (!doc.pages || !doc.pages.length) throw new Error(t().emptyPages);
-  pageIndex = Math.min(pageIndex, doc.pages.length - 1);
+  let restored = null;
+  if (firstLoad && sessionId && window.parent !== window) {
+    try {
+      restored = readSchView(window.sessionStorage, viewKey, doc.pages, canvas.clientWidth, canvas.clientHeight);
+    } catch { /* Fall back to fit on the first page. */ }
+  }
+  pageIndex = restored?.index ?? Math.min(pageIndex, doc.pages.length - 1);
+  if (restored) camera = restored.camera;
   imageCache.clear();
   // 预热图框 bitmap，避免首帧空白
   for (const pg of doc.pages || []) {
@@ -1355,7 +1375,7 @@ async function loadScene(opts = {}) {
   fillPageSelect();
   updateTitleHud();
   setStatus(t().statusOk(doc.pages.length));
-  if (keepView) paint();
+  if (keepView || restored) paint();
   else fit();
   schPanels?.refreshData?.();
 }
@@ -1480,7 +1500,7 @@ pageSel.addEventListener("change", () => {
   selectPageIndex(Number(pageSel.value) | 0);
 });
 
-document.getElementById("btnFit").addEventListener("click", fit);
+document.getElementById("btnFit").addEventListener("click", () => { fit(); rememberView(); });
 document.getElementById("btnReload").addEventListener("click", () => {
   loadScene().catch((e) => {
     setStatus(String(e && e.message ? e.message : e));
@@ -1529,6 +1549,7 @@ function endDrag(ev) {
     /* ignore */
   }
   if (mode0 === "pan") {
+    rememberView();
     paint();
     return;
   }
@@ -1641,6 +1662,7 @@ canvas.addEventListener(
     camera.scale = Math.max(0.02, Math.min(40, camera.scale * factor));
     camera.x = mx - before.x * camera.scale;
     camera.y = my - before.y * camera.scale;
+    rememberView();
     paint();
   },
   { passive: false }

@@ -14,7 +14,6 @@ function closedPts(pts: AltiumPt[]): AltiumPt[] {
   // Duplicate close point: keep end-arc on the kept first vertex (segment last→first).
   if (Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm) < 1e-6) {
     out.pop();
-    if (out.length < 3) return [];
     if (b.isArc && b.radiusMm > 0) {
       out[0] = {
         ...a,
@@ -26,7 +25,19 @@ function closedPts(pts: AltiumPt[]): AltiumPt[] {
       };
     }
   }
-  return out;
+  // A circular segment can close with only an arc and a chord. Split the
+  // chord without changing the exact arc so the three-vertex writer accepts it.
+  if (out.length === 2 && out[0]!.isArc !== out[1]!.isArc) {
+    const [start, end] = [out[0]!, out[1]!];
+    if (Math.hypot(start.xMm - end.xMm, start.yMm - end.yMm) < 1e-6) return [];
+    const chordEnd = start.isArc ? 1 : 0;
+    out.splice(chordEnd, 0, {
+      ...out[chordEnd]!,
+      xMm: (start.xMm + end.xMm) / 2,
+      yMm: (start.yMm + end.yMm) / 2,
+    });
+  }
+  return out.length >= 3 ? out : [];
 }
 
 function mmToAu(mm: number): number {
@@ -148,17 +159,20 @@ function writeActualIsland(
   outline: AltiumPt[],
   holes: AltiumPt[][],
   origin: string,
-): void {
+  geometryId?: string,
+): string {
   const { edit } = ctx;
-  const fGeomId = edit.nextId("copper_pour_geometry", TableId.CopperPourGeometry);
-  edit.table("copper_pour_geometry").add({
-    id: fGeomId,
-    pour_id: pourId,
-    geom_role: "ACTUAL",
-    fill_state: "2",
-    origin,
-  });
-  edit.addNode(fGeomId, pourNode);
+  const fGeomId = geometryId ?? edit.nextId("copper_pour_geometry", TableId.CopperPourGeometry);
+  if (!geometryId) {
+    edit.table("copper_pour_geometry").add({
+      id: fGeomId,
+      pour_id: pourId,
+      geom_role: "ACTUAL",
+      fill_state: "2",
+      origin,
+    });
+    edit.addNode(fGeomId, pourNode);
+  }
   const fRegionId = edit.nextId("copper_pour_region", TableId.CopperPourRegion);
   edit.table("copper_pour_region").add({
     id: fRegionId,
@@ -167,6 +181,7 @@ function writeActualIsland(
   });
   edit.addNode(fRegionId, pourNode);
   writeRegionRings(ctx, pourNode, fRegionId, outline, holes);
+  return fGeomId;
 }
 
 /** Internal Plane：导入侧屏蔽成面/多岛（金标 InP 仅负片开窗）。 */
@@ -255,12 +270,14 @@ export function writeCopper(ctx: WriteCtx): void {
     writeRegionRings(ctx, pourNode, regionId, outline, poly.holes);
     holeContours += poly.holes.filter((h) => closedPts(h).length >= 3).length;
 
+    // All regions of a revision must share one ACTUAL geometry.
+    let actualId: string | undefined;
     let islandSeq = 0;
     for (const island of poly.islands) {
       const ring = closedPts(island.pts);
       if (ring.length < 3) continue;
       islandSeq++;
-      writeActualIsland(ctx, pourNode, pourId, islandSeq, ring, island.holes, "altium_island");
+      actualId = writeActualIsland(ctx, pourNode, pourId, islandSeq, ring, island.holes, "altium_island", actualId);
       holeContours += island.holes.filter((h) => closedPts(h).length >= 3).length;
     }
     pourWritten++;

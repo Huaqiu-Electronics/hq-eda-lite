@@ -267,7 +267,9 @@ function buildSchOfflineModule(
   );
   panels = stripModuleExports(panels);
 
+  const viewState = stripModuleExports(fs.readFileSync(path.join(schviewRoot, "viewState.js"), "utf8"));
   let app = fs.readFileSync(appPath, "utf8");
+  app = app.replace(/^import .*from "\.\/viewState\.js";/m, "");
   app = app.replace(
     /import\s*\{\s*createSchPanels\s*\}\s*from\s*["'][^"']+["']\s*;?/,
     ""
@@ -291,6 +293,8 @@ function buildSchOfflineModule(
     webHqml +
     "\n" +
     panels +
+    "\n" +
+    viewState +
     "\n" +
     app
   );

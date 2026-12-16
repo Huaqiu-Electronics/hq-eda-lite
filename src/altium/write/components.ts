@@ -25,7 +25,6 @@ export function writeComponents(ctx: WriteCtx, src: AltiumBoard): void {
     const compNode = ctx.board.addNode(compId);
     ctx.compIdByIndex.set(ci, compId);
     ctx.compNodeByIndex.set(ci, compNode);
-    ctx.parentByRef.set(comp.refdes, compNode);
     ctx.stats.placeWritten++;
   });
 }
