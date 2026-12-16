@@ -334,6 +334,38 @@ function fillAsciiText(
     text.xMm += sw * c - sw * s;
     text.yMm += sw * s + sw * c;
   }
+  // Stroke Default + 有框 + 单行左下：与二进制一致内缩 (sw,sw)（AD057 CDONE）。
+  // ASCII 常给无框字填 INVRECT/X1X2 外扩框（Banker：X1=X−sw）；仅当 X1/Y1 贴
+  // Texts6 点（框角=锚点）才内缩。Sans 框标题勿内缩；多行走导出 padBottom。
+  {
+    const parts = text.text.split(/\n/);
+    while (parts.length > 1 && parts[parts.length - 1] === "") parts.pop();
+    const singleLine = parts.length <= 1;
+    const x0 = asciiLenMm(props.get("X") ?? "");
+    const y0 = asciiLenMm(props.get("Y") ?? "");
+    const x1 = asciiLenMm(props.get("X1") ?? "");
+    const y1 = asciiLenMm(props.get("Y1") ?? "");
+    const boxCornerIsOrigin =
+      Math.abs(x1 - x0) <= 1e-3 && Math.abs(y1 - y0) <= 1e-3;
+    if (
+      singleLine &&
+      boxCornerIsOrigin &&
+      text.fmt.fontType === AltiumFontType.Stroke &&
+      text.fmt.strokeFont === AltiumStrokeFont.Default &&
+      text.fmt.strokeWidthMm > 0 &&
+      ((text.boxWidthMm || 0) > 1e-9 || (text.boxHeightMm || 0) > 1e-9) &&
+      text.originType === "bottom_left" &&
+      text.textAlign === "left" &&
+      (text.textBaseline === "bottom" || text.textBaseline === "baseline")
+    ) {
+      const sw = text.fmt.strokeWidthMm;
+      const rad = (text.angleDeg * Math.PI) / 180;
+      const c = Math.cos(rad);
+      const s = Math.sin(rad);
+      text.xMm += sw * c - sw * s;
+      text.yMm += sw * s + sw * c;
+    }
+  }
   return { ok: !!text.text.trim(), layerName: layer };
 }
 

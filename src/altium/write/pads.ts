@@ -1,6 +1,11 @@
 import type { AltiumBoard, AltiumComp, AltiumPad, AltiumRule, AltiumStackCu } from "../types.js";
 import { remapUnusedMidToPhysical, shapeFlagsFor, useSmdRoundRect } from "../types.js";
-import { isAltiumSignalPadLayer, LayerType, mmToStore } from "../layers.js";
+import {
+  altiumCopperIndex,
+  isAltiumSignalPadLayer,
+  LayerType,
+  mmToStore,
+} from "../layers.js";
 import { TableId, WriteCtx, resolveNetName } from "./context.js";
 
 /**
@@ -258,6 +263,15 @@ function ensureStack(
   const topCu = LayerType.Conductor1;
   const botCu = topCu + copper - 1;
   const onBottom = pad.altiumLayer === 32;
+  const smdCuIdx = !pad.thruHole
+    ? altiumCopperIndex(pad.altiumLayer, copper, ctx.src.stack.copper)
+    : -1;
+  const onMidOnly = smdCuIdx > 0 && smdCuIdx < copper - 1;
+  const smdCu = onMidOnly
+    ? topCu + smdCuIdx
+    : onBottom
+      ? botCu
+      : topCu;
   const stackId = ctx.edit.nextId("padstack_def", TableId.PadstackDef);
   ctx.edit.table("padstack_def").add({
     id: stackId,
@@ -272,8 +286,8 @@ function ensureStack(
           ? "2"
           : "1"
         : "0",
-    layer_from_id: String(pad.thruHole ? topCu : onBottom ? botCu : topCu),
-    layer_to_id: String(pad.thruHole ? botCu : onBottom ? botCu : topCu),
+    layer_from_id: String(pad.thruHole ? topCu : smdCu),
+    layer_to_id: String(pad.thruHole ? botCu : smdCu),
     number: pad.name,
   });
   const stackNode = ctx.edit.addNode(stackId);
@@ -295,6 +309,24 @@ function ensureStack(
       if (botCu !== topCu && botSz) {
         appendPadGeom(ctx, stackNode, pad, botCu, "End", 0, botSz, pad.shapeBot);
       }
+    } else if (onMidOnly) {
+      // SMD LAYER=MIDn：只写该物理内层（AD046 NetTie Mid1；无 Top/Mask/Paste）。
+      const midSz =
+        copperSizeForScope(pad, "mid") ??
+        copperSizeForScope(pad, "top") ?? {
+          x: pad.sizeXMm,
+          y: pad.sizeYMm,
+        };
+      appendPadGeom(
+        ctx,
+        stackNode,
+        pad,
+        smdCu,
+        `Inner_${smdCuIdx}`,
+        0,
+        midSz,
+        pad.shapeMid || pad.shapeTop,
+      );
     } else if (onBottom) {
       const botSz = copperSizeForScope(pad, "bot") ?? copperSizeForScope(pad, "top");
       if (botSz) {
@@ -359,7 +391,8 @@ function ensureStack(
     topMask = { x: hx, y: hy };
     botMask = { x: hx, y: hy };
   }
-  const pasteSize = topMask;
+  // 底面 SMD 锡膏跟 Bot 铜（AD046 等清掉镜像 top 后勿再用 topMask→0 → 开窗缩成 2×exp）。
+  const pasteSize = onBottom ? botMask : topMask;
   const pasteAlive =
     Math.min(pasteSize.x, pasteSize.y) + 2 * pasteExp > 1e-6;
   // Altium paste Gerber is SMD-only (AD001 Top Paste flashes ≈ SMD count).
@@ -367,22 +400,25 @@ function ensureStack(
   // pasteExp 很负（如 −padSize）→ 无锡膏开窗（测试点 PP*）。
   // 手画阻焊 Region / 1mil companion：勿再出 pad flash（AD005 B Mask）。
   const tentBot = pad.tentSolder || pad.tentSolderBot;
-  if (onBottom) {
-    if (!tentBot && !skipBotMask) {
-      appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, maskExpBot, botMask);
-    }
-    if (!pad.thruHole && !pad.holeOnlyPad && pasteAlive) {
-      appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskBottom, "Paste_Bottom", pasteExp, pasteSize);
-    }
-  } else {
-    if (!pad.tentSolder && !skipTopMask) {
-      appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskTop, maskScopeTop, maskExpTop, topMask);
-    }
-    if (!pad.thruHole && !pad.holeOnlyPad && pasteAlive) {
-      appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskTop, "Paste_Top", pasteExp, pasteSize);
-    }
-    if (pad.thruHole && !tentBot && !skipBotMask) {
-      appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, maskExpBot, botMask);
+  // 内层 SMD 无阻焊/锡膏 Gerber（AD046 Mid1 NetTie）。
+  if (!onMidOnly) {
+    if (onBottom) {
+      if (!tentBot && !skipBotMask) {
+        appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, maskExpBot, botMask);
+      }
+      if (!pad.thruHole && !pad.holeOnlyPad && pasteAlive) {
+        appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskBottom, "Paste_Bottom", pasteExp, pasteSize);
+      }
+    } else {
+      if (!pad.tentSolder && !skipTopMask) {
+        appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskTop, maskScopeTop, maskExpTop, topMask);
+      }
+      if (!pad.thruHole && !pad.holeOnlyPad && pasteAlive) {
+        appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskTop, "Paste_Top", pasteExp, pasteSize);
+      }
+      if (pad.thruHole && !tentBot && !skipBotMask) {
+        appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, maskExpBot, botMask);
+      }
     }
   }
 
@@ -548,7 +584,7 @@ export function writePads(ctx: WriteCtx, src: AltiumBoard): void {
       ctx.board.addNode(pinDefId, symNode);
 
       const net = resolveNetName(ctx.nets, pad.netName);
-      // 铜层只看 pad.altiumLayer（1=Top / 32=Bottom）。勿用 host.onBottom：
+      // 铜层只看 pad.altiumLayer（1=Top / MidN / 32=Bottom）。勿用 host.onBottom：
       // 骑跨/straddle（如 AD024 PCIe）器件在 Bottom，但仍有 Top 金手指。
       const onBottom = pad.altiumLayer === 32;
       let from: number = topCu;
@@ -556,9 +592,19 @@ export function writePads(ctx: WriteCtx, src: AltiumBoard): void {
       if (pad.thruHole) {
         from = topCu;
         to = botCu;
-      } else if (onBottom) {
-        from = botCu;
-        to = botCu;
+      } else {
+        const cuIdx = altiumCopperIndex(
+          pad.altiumLayer,
+          ctx.copper,
+          src.stack.copper,
+        );
+        if (cuIdx >= 0) {
+          from = topCu + cuIdx;
+          to = from;
+        } else if (onBottom) {
+          from = botCu;
+          to = botCu;
+        }
       }
       const flash = padFlashXy(pad);
       const pinId = ctx.board.nextId("component_pin", TableId.ComponentPin);

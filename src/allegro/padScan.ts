@@ -538,7 +538,12 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
     }
     // Empty-size / unknown type (pre-16.6 padstack layouts often misalign as
     // type 56/76/80/…): vacant slot — keep converting the rest of the board.
+    // Must clear sizes too (match AllegroPad16 soft-skip); leftover DBU→mm from
+    // misaligned words becomes board-scale rect flashes (e.g. 19 BOTTOM ~46m).
     layer.figType = 0;
+    layer.sizeXMm = 0;
+    layer.sizeYMm = 0;
+    layer.outline = [];
     return;
   }
 

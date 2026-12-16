@@ -249,6 +249,7 @@ export function parseCircle(node: KicadNode): KicadCircle | undefined {
  * 变量名**大小写不敏感**：`${Value}`/`${value}`/`${VALUE}` 都指向 Value 字段
  * （0414 金标对 `${Value}` 画出展开值；旧实现只认全大写，混合大小写落成字面量）。
  * Reference/Value 内建键优先；自定义 property 不覆盖内建。未知 `${…}` 保留原文。
+ * 另：`%R`→位号、`%V`→值、`%%`→`%`（0353 等 `fp_text user %R` 丝印；禁启发式）。
  */
 export function resolveText(
   raw: string,
@@ -256,8 +257,8 @@ export function resolveText(
   value: string,
   props?: Record<string, string>,
 ): string {
-  // 无 `$` 时短路，避免无意义的多轮替换。
-  if (!raw.includes("$")) return raw;
+  // 无 `$`/`%` 时短路，避免无意义的多轮替换。
+  if (!raw.includes("$") && !raw.includes("%")) return raw;
   const vars = new Map<string, string>();
   vars.set("reference", refdes);
   vars.set("value", value);
@@ -269,10 +270,14 @@ export function resolveText(
       if (!vars.has(lk)) vars.set(lk, v);
     }
   }
-  return raw.replace(/\$\{([^{}]+)\}/g, (tok, name: string) => {
+  let out = raw.replace(/\$\{([^{}]+)\}/g, (tok, name: string) => {
     const hit = vars.get(name.trim().toLowerCase());
     return hit === undefined ? tok : hit;
   });
+  // KiCad 旧式占位：先锁 %%，再替换 %R/%V（大小写敏感，与 Pcbnew 一致）。
+  out = out.replace(/%%/g, "\0");
+  out = out.replace(/%R/g, refdes).replace(/%V/g, value);
+  return out.replace(/\0/g, "%");
 }
 
 export function readTextEffects(node: KicadNode): {

@@ -407,6 +407,29 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
     }
     if (pad.sizeYMm <= 0) pad.sizeYMm = pad.sizeXMm;
     if (pad.sizeXMm <= 0) pad.sizeXMm = pad.sizeYMm;
+    // SMD 单层：正式 body[0]=LAYER 决定铜层。Pads6 常把 XSIZE 镜像进 top/mid/bot，
+    // 但 LAYER=MID1 盘不得闪 Top（AD046 NetTie → F.Cu/Paste +3.3）。
+    if (!pad.thruHole) {
+      if (pad.altiumLayer >= 2 && pad.altiumLayer <= 31) {
+        if (!(pad.sizeMidXMm > 1e-9 || pad.sizeMidYMm > 1e-9)) {
+          pad.sizeMidXMm = pad.sizeXMm;
+          pad.sizeMidYMm = pad.sizeYMm;
+        }
+        pad.sizeTopXMm = 0;
+        pad.sizeTopYMm = 0;
+        pad.sizeBotXMm = 0;
+        pad.sizeBotYMm = 0;
+      } else if (pad.altiumLayer === 32) {
+        if (!(pad.sizeBotXMm > 1e-9 || pad.sizeBotYMm > 1e-9)) {
+          pad.sizeBotXMm = pad.sizeXMm;
+          pad.sizeBotYMm = pad.sizeYMm;
+        }
+        pad.sizeTopXMm = 0;
+        pad.sizeTopYMm = 0;
+        pad.sizeMidXMm = 0;
+        pad.sizeMidYMm = 0;
+      }
+    }
     // 主外形跟 Top shape；Mid/Bot 在 write 时按层单独套用（金标 In* 常 ROUND、Top/Bot 矩形）。
     if (pad.shapeTop === 1) applyRoundShape(pad);
     if (!pad.name) pad.name = `P${pads.length + 1}`;
@@ -678,6 +701,31 @@ export function parseAltiumTexts(
       const s = Math.sin(rad);
       text.xMm += sw * c - sw * s;
       text.yMm += sw * s + sw * c;
+    }
+    // Stroke Default + 有框 + 单行左下：金标路径相对 Texts6 点内缩 (sw,sw)
+    // （AD057 CDONE / GND 等）。Sans 框标题（AD001 LEGEND）金标贴锚点，勿内缩。
+    // 多行由 js-gerbv addTextAltiumStroke padBottom 内缩，此处勿叠。
+    {
+      const parts = text.text.split(/\n/);
+      while (parts.length > 1 && parts[parts.length - 1] === "") parts.pop();
+      const singleLine = parts.length <= 1;
+      if (
+        singleLine &&
+        text.fmt.fontType === AltiumFontType.Stroke &&
+        text.fmt.strokeFont === AltiumStrokeFont.Default &&
+        text.fmt.strokeWidthMm > 0 &&
+        ((text.boxWidthMm || 0) > 1e-9 || (text.boxHeightMm || 0) > 1e-9) &&
+        text.originType === "bottom_left" &&
+        text.textAlign === "left" &&
+        (text.textBaseline === "bottom" || text.textBaseline === "baseline")
+      ) {
+        const sw = text.fmt.strokeWidthMm;
+        const rad = (text.angleDeg * Math.PI) / 180;
+        const c = Math.cos(rad);
+        const s = Math.sin(rad);
+        text.xMm += sw * c - sw * s;
+        text.yMm += sw * s + sw * c;
+      }
     }
     if (text.text.trim()) texts.push(text);
   }

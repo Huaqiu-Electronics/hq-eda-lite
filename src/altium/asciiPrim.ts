@@ -370,11 +370,38 @@ export function commitAsciiPad(
   }
   if (pad.shapeTop === 1 || pad.shapeBot === 1 || roundedName) applyRoundShape(pad);
 
-  // 无分层键时：仅填 Top（Mid/Bot=0 → 写盘继承 Top），对齐二进制 Pads6。
+  // 无分层键时：
+  // - 通孔/MULTILAYER：Top=Mid=Bot=XSIZE（write 不继承；AD003 ascii 曾只留 Top→In*/B 千级）。
+  // - 单层 SMD：按正式 LAYER 只填该铜层（AD046 NetTie MID1 勿闪 Top）。
   // 有 TOPXSIZE=0 + MIDXSIZE>0：Top 保持 0（该层无铜）。
   if (!hasTop && !hasMid && !hasBot) {
-    pad.sizeTopXMm = pad.sizeXMm;
-    pad.sizeTopYMm = pad.sizeYMm;
+    const layerU = layerName.trim().toUpperCase();
+    const multi = layerU.includes("MULTI");
+    const holeMm = asciiLenMm(props.get("HOLESIZE") ?? "");
+    const thruLike = multi || holeMm > 1e-9;
+    pad.sizeTopXMm = 0;
+    pad.sizeTopYMm = 0;
+    pad.sizeMidXMm = 0;
+    pad.sizeMidYMm = 0;
+    pad.sizeBotXMm = 0;
+    pad.sizeBotYMm = 0;
+    if (thruLike) {
+      pad.sizeTopXMm = pad.sizeXMm;
+      pad.sizeTopYMm = pad.sizeYMm;
+      pad.sizeMidXMm = pad.sizeXMm;
+      pad.sizeMidYMm = pad.sizeYMm;
+      pad.sizeBotXMm = pad.sizeXMm;
+      pad.sizeBotYMm = pad.sizeYMm;
+    } else if (pad.altiumLayer === 32) {
+      pad.sizeBotXMm = pad.sizeXMm;
+      pad.sizeBotYMm = pad.sizeYMm;
+    } else if (pad.altiumLayer >= 2 && pad.altiumLayer <= 31) {
+      pad.sizeMidXMm = pad.sizeXMm;
+      pad.sizeMidYMm = pad.sizeYMm;
+    } else {
+      pad.sizeTopXMm = pad.sizeXMm;
+      pad.sizeTopYMm = pad.sizeYMm;
+    }
   }
 
   // REMOVEDPADS=SerializeLayerHash…,16777218=1,16777219=1 → unusedMidRemoved[copperIdx]

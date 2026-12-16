@@ -102,7 +102,13 @@ export function writeGraphicsLines(ctx: WriteCtx): void {
       skipped++;
       continue;
     }
-    const widthMm = line.widthMm > 0 ? line.widthMm : 0.15;
+    // Edge.Cuts 笔宽 0：Pcbnew 用层缺省 0.1mm（0301 金标 C,0.1）；勿抬成 0.15。
+    const widthMm =
+      line.widthMm > 0
+        ? line.widthMm
+        : /edge\.cuts/i.test(line.layer)
+          ? 0.1
+          : 0.15;
     const parent = line.ownerRef
       ? (parentByRef.get(line.ownerRef) ?? "0")
       : "0";
@@ -167,7 +173,15 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
         origin_y_mm: String(dbu(arc.cyMm)),
         width_mm: String(diam),
         height_mm: String(diam),
-        line_width_mm: String(dbu(arc.widthMm > 0 ? arc.widthMm : 0.15)),
+        line_width_mm: String(
+          dbu(
+            arc.widthMm > 0
+              ? arc.widthMm
+              : /edge\.cuts/i.test(arc.layer)
+                ? 0.1
+                : 0.15,
+          ),
+        ),
         is_closed: "1",
       });
       const segId = edit.nextId(
@@ -206,7 +220,15 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
       origin_y_mm: String(dbu(minY)),
       width_mm: String(dbu(maxX - minX)),
       height_mm: String(dbu(maxY - minY)),
-      line_width_mm: String(dbu(arc.widthMm > 0 ? arc.widthMm : 0.15)),
+      line_width_mm: String(
+        dbu(
+          arc.widthMm > 0
+            ? arc.widthMm
+            : /edge\.cuts/i.test(arc.layer)
+              ? 0.1
+              : 0.15,
+        ),
+      ),
     });
     const segId = edit.nextId(
       "graphic_path_segment",
@@ -251,7 +273,15 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
       origin_y_mm: String(dbu(circle.cyMm)),
       width_mm: String(diam),
       height_mm: String(diam),
-      line_width_mm: String(dbu(circle.widthMm > 0 ? circle.widthMm : 0.15)),
+      line_width_mm: String(
+        dbu(
+          circle.widthMm > 0
+            ? circle.widthMm
+            : /edge\.cuts/i.test(circle.layer)
+              ? 0.1
+              : 0.15,
+        ),
+      ),
       is_closed: "1",
     });
     const segId = edit.nextId(

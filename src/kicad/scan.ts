@@ -1422,10 +1422,11 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
   for (const gr of children(root, "gr_text_box")) {
     const t = parseTextNode(gr, "", false);
     if (t) board.texts.push(t);
-    const border = child(gr, "border");
     const start = readXy(gr, "start");
     const end = readXy(gr, "end");
-    if (start && end && (!border || readYes(gr, "border"))) {
+    // 与 V5 / Pcbnew 一致：仅显式 `(border yes)` 画框；缺省或 `no` 不画
+    // （0760 等无 border 的丝印文本框金标无外框；缺省当 yes 会多出 ~0.15 描边框）。
+    if (start && end && readYes(gr, "border")) {
       const layer = readLayer(gr) || prop1(gr, "layer");
       const widthMm = readStrokeWidth(gr, 0.15);
       const pts = [start, { x: end.x, y: start.y }, end, { x: start.x, y: end.y }, start];

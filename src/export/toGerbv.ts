@@ -1877,8 +1877,10 @@ function projectToGerbvLayers(
     }
     return { minX, minY, maxX, maxY, xs, ys, circle: circleFromSegs(segs) };
   };
+  // Include outer copper: via_suppressed + pour must gate outer vias too
+  // (14 TOP empty-net overflashes). pad suppress still skips outerCopperKeys.
+  // pourHolesByLayer / Clear antipad path still skips outer via addHoleCenter.
   for (const p of prepared) {
-    if (outerCopper.has(p.lid)) continue;
     const outers = p.outers.map(ringHole).filter((r): r is PourHole => !!r);
     if (!outers.length) continue;
     const holes = p.holes.map(ringHole).filter((r): r is PourHole => !!r);
@@ -2074,54 +2076,10 @@ function projectToGerbvLayers(
   for (const { rid, lid, outers, holes } of prepared) {
     // Altium 负片平面：仍跳过正片铺铜（开窗走 AD 规则路径）。
     if (altiumNegPlaneIds.has(lid)) continue;
-    // Allegro Plot negative：不画正片外环铺铜（金标大 G36 多为 %LPC*% 外框，负片
-    // 光栅下无墨）；ACTUAL 孔洞按暗绘开窗（段表 G36/圆闪），对齐金标负片暗开窗。
-    // 不读 fill_options；不发明 MACRO 辐条 / 成面规则。
+    // Allegro Plot negative：不画正片外环（金标 LPD 外框−LPC 岛 与暗闪模型在
+    // 比较器下不等价；09 外框+LPC 曾 146→1159）。开窗仅靠 pad/via 板级暗闪。
+    // 不读 fill_options；不发明 MACRO 辐条。
     if (planeNegLayerIds.has(lid)) {
-      const img = ensure(lid);
-      const cadenceLpc = {
-        ...pourLpcOptsFromProfile(exportProfile),
-        sample: sampleOpts,
-      };
-      for (const hs of holes) {
-        const flash = planeFlashFromHole(hs);
-        if (flash) {
-          if (Math.abs(flash.w - flash.h) <= 0.03) {
-            img.addFlashCircle(
-              flash.x,
-              flash.y,
-              0.5 * (flash.w + flash.h),
-              false,
-            );
-          } else if (
-            typeof (img as { addFlashObround?: Function }).addFlashObround ===
-            "function"
-          ) {
-            (img as { addFlashObround: Function }).addFlashObround(
-              flash.x,
-              flash.y,
-              flash.w,
-              flash.h,
-              false,
-            );
-          } else if (
-            typeof (img as { addFlashRect?: Function }).addFlashRect ===
-            "function"
-          ) {
-            (img as { addFlashRect: Function }).addFlashRect(
-              flash.x,
-              flash.y,
-              flash.w,
-              flash.h,
-              false,
-            );
-          } else {
-            fillRegionWithHoleSegs(img, hs, [], false, 0.1, false, cadenceLpc);
-          }
-        } else {
-          fillRegionWithHoleSegs(img, hs, [], false, 0.1, false, cadenceLpc);
-        }
-      }
       emittedRegions.add(rid);
       continue;
     }
@@ -3062,6 +3020,12 @@ function projectToGerbvLayers(
       return;
     }
     if (isRoundRect && typeof flashRoundRect === "function") {
+      // Altium ROUNDEDRECTD：AM Rotation=焊盘角（与 ROTATEDRECTD / AMPARAMS 一致）；
+      // KiCad RoundRect 仍用 Y 翻转 -angle。
+      const rotRound =
+        exportProfile.vendor === "altium"
+          ? (((normAngle % 360) + 360) % 360 || 0)
+          : rotGerber;
       flashRoundRect.call(
         img,
         dbuMm(p.x),
@@ -3070,7 +3034,7 @@ function projectToGerbvLayers(
         dbuMm(p.h),
         dbuMm(Math.max(0, Number(p.radius) || 0)),
         {
-          rotationDeg: rotGerber,
+          rotationDeg: rotRound === 360 ? 0 : rotRound,
           ...(exportProfile.vendor === "altium"
             ? { altiumRoundRect: true }
             : {}),
@@ -3081,13 +3045,16 @@ function projectToGerbvLayers(
     }
     if (isRect && typeof flashRotRect === "function") {
       if (exportProfile.vendor === "altium") {
+        // Altium ROTATEDRECTD：AMPARAMS Rotation=焊盘角（CCW，AD046 315°）；
+        // 勿用 KiCad Y 翻转的 -angle（曾把 315→45，角点与金标正交错位）。
+        const rotAlt = ((normAngle % 360) + 360) % 360;
         flashRotRect.call(
           img,
           dbuMm(p.x),
           dbuMm(p.y),
           dbuMm(p.w),
           dbuMm(p.h),
-          rotGerber,
+          rotAlt === 360 ? 0 : rotAlt,
           { altiumRotRect: true },
           clear,
         );
@@ -3302,9 +3269,11 @@ function projectToGerbvLayers(
     stackId: string,
     padRadiusMm: number,
   ): boolean => {
+    // No net → Cadence unconnected → suppress. Do not treat "any pour copper"
+    // or "any nearby trace" as connectivity (14 TOP empty-net extras).
+    if (!netIdPresent(netId)) return false;
     if (layerHasTraceAt(layerKey, x, y, padRadiusMm, netId)) return true;
     if (viaOnIslandCopper(lid, x, y, netId)) return true;
-    if (!netIdPresent(netId)) return false;
     const thermDbu = viaLayerThermals.get(stackId)?.get(layerKey) ?? 0;
     if (!(thermDbu > 0)) return false;
     const thermMm = mm(thermDbu);
@@ -3547,12 +3516,9 @@ function projectToGerbvLayers(
         // 负片（Plot negative）：无正片铺铜时开窗用 %LPD*% 暗闪（金标 pgp/GND D03 全暗）。
         // 不读 fill_options；不合成连通模式；金标 MACRO 残差另案（勿发明辐条）。
         if (!planeNegLayerIds.has(padLid)) continue;
-        if (viaInCompactPourHole(padLid, pinXmm, pinYmm)) continue;
-        const padNeedsClear =
-          !pourIslandsByLayer.has(padLid) ||
-          viaInPourFootprint(padLid, pinXmm, pinYmm) ||
-          viaInAnyPourHole(padLid, pinXmm, pinYmm);
-        if (padNeedsClear) {
+        // PlotNeg 无正片铺铜：开窗暗闪必须板级全发（金标 pgp 对 pour 外 via
+        // 仍 D03）。勿用 pour 足迹门控 / compact-VOID 跳过（19 L6 少 121）。
+        {
           const stackId = String(def?.padstack_def_id || "");
           const clearMm = plotNegClearMm(
             stackId,
@@ -4052,23 +4018,17 @@ function projectToGerbvLayers(
         if (planeLayerIds.has(lid)) {
           if (!planeAllowsDarkNet(lid, viaNet)) {
             if (!planeNegLayerIds.has(lid)) continue;
-            if (viaInCompactPourHole(lid, x, y)) continue;
-            const needsClear =
-              !pourIslandsByLayer.has(lid) ||
-              viaInPourFootprint(lid, x, y) ||
-              viaInAnyPourHole(lid, x, y);
-            if (needsClear) {
-              const clearDia = plotNegClearMm(
-                String(row.padstackdef_id),
-                layer,
-                lid,
-                viaNet,
-                x,
-                y,
-                layerOuter,
-              );
-              if (clearDia > 0) ensure(lid).addFlashCircle(x, y, clearDia, false);
-            }
+            // PlotNeg：板级暗闪开窗（勿 pour 足迹门控；19 L6 goldOnly×121）。
+            const clearDia = plotNegClearMm(
+              String(row.padstackdef_id),
+              layer,
+              lid,
+              viaNet,
+              x,
+              y,
+              layerOuter,
+            );
+            if (clearDia > 0) ensure(lid).addFlashCircle(x, y, clearDia, false);
             continue;
           }
           // 正片 plane dark：VOID 开窗后仍 flash 盘（热焊盘盘心常落在 compact VOID 内）。
@@ -4077,18 +4037,23 @@ function projectToGerbvLayers(
           continue;
         }
         // Suppress：有 pour 岛才连通抑制；无 pour 闪满 padstack（与 pads 一致）。
-        // 外层无 pour 时勿强行 suppressConnected：仅走线判定会误杀金标仍闪的 via。
+        // 外层：全量 suppressConnected 过严（14 TOP 186→321）；仅抑制无网 via
+        //（金标 Suppress 对 empty-net 不闪；有网 via 外层仍满闪 padstack）。
         if (viaSuppressLayerIds.has(lid) && pourIslandsByLayer.has(lid)) {
-          const connected = suppressConnected(
-            lid,
-            layer,
-            x,
-            y,
-            viaNet,
-            String(row.padstackdef_id || ""),
-            layerOuter * 0.5,
-          );
-          if (!connected) continue;
+          if (outerCopper.has(lid)) {
+            if (!netIdPresent(viaNet)) continue;
+          } else {
+            const connected = suppressConnected(
+              lid,
+              layer,
+              x,
+              y,
+              viaNet,
+              String(row.padstackdef_id || ""),
+              layerOuter * 0.5,
+            );
+            if (!connected) continue;
+          }
         }
         if (
           fromAltiumVendor &&
@@ -4183,23 +4148,17 @@ function projectToGerbvLayers(
         if (planeLayerIds.has(lid)) {
           if (!planeAllowsDarkNet(lid, viaNet)) {
             if (!planeNegLayerIds.has(lid)) continue;
-            if (viaInCompactPourHole(lid, x, y)) continue;
-            const needsClear =
-              !pourIslandsByLayer.has(lid) ||
-              viaInPourFootprint(lid, x, y) ||
-              viaInAnyPourHole(lid, x, y);
-            if (needsClear) {
-              const clearDia = plotNegClearMm(
-                String(row.padstackdef_id),
-                layer,
-                lid,
-                viaNet,
-                x,
-                y,
-                layerOuter,
-              );
-              if (clearDia > 0) ensure(lid).addFlashCircle(x, y, clearDia, false);
-            }
+            // PlotNeg：板级暗闪开窗（勿 pour 足迹门控）。
+            const clearDia = plotNegClearMm(
+              String(row.padstackdef_id),
+              layer,
+              lid,
+              viaNet,
+              x,
+              y,
+              layerOuter,
+            );
+            if (clearDia > 0) ensure(lid).addFlashCircle(x, y, clearDia, false);
             continue;
           }
           // 正片 plane dark：勿因 compact VOID 跳过 flash。
@@ -4207,16 +4166,20 @@ function projectToGerbvLayers(
           continue;
         }
         if (viaSuppressLayerIds.has(lid) && pourIslandsByLayer.has(lid)) {
-          const connected = suppressConnected(
-            lid,
-            layer,
-            x,
-            y,
-            viaNet,
-            String(row.padstackdef_id || ""),
-            layerOuter * 0.5,
-          );
-          if (!connected) continue;
+          if (outerCopper.has(lid)) {
+            if (!netIdPresent(viaNet)) continue;
+          } else {
+            const connected = suppressConnected(
+              lid,
+              layer,
+              x,
+              y,
+              viaNet,
+              String(row.padstackdef_id || ""),
+              layerOuter * 0.5,
+            );
+            if (!connected) continue;
+          }
         }
         if (
           fromAltiumVendor &&

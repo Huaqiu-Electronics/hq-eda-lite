@@ -392,17 +392,21 @@ function ensureStack(
             : index === copper - 1
               ? "End"
               : `Inner_${index}`;
-        writeGeom(boardIndex, scope, source);
+        // Null REGULAR-PAD（figType=0 / size≈0）：不写 pad_use_type=1，同 AllegroStackJob。
+        const regular = Math.max(source.sizeXMm, source.sizeYMm);
+        if (regular > 0.01) {
+          writeGeom(boardIndex, scope, source);
+          // Cadence Placement films ≈ outer copper pad flashes (not Assembly text).
+          if (boardIndex === top) {
+            writeGeom(LayerType.PlacementTop, "Placement_Top", source);
+            writeGeom(LayerType.PlacementAll, "Placement_All", source);
+          } else if (boardIndex === bot) {
+            writeGeom(LayerType.PlacementBottom, "Placement_Bottom", source);
+            writeGeom(LayerType.PlacementAll, "Placement_All", source);
+          }
+        }
         writeClearGeom(boardIndex, scope, source);
         writeThermalGeom(boardIndex, scope, source);
-        // Cadence Placement films ≈ outer copper pad flashes (not Assembly text).
-        if (boardIndex === top) {
-          writeGeom(LayerType.PlacementTop, "Placement_Top", source);
-          writeGeom(LayerType.PlacementAll, "Placement_All", source);
-        } else if (boardIndex === bot) {
-          writeGeom(LayerType.PlacementBottom, "Placement_Bottom", source);
-          writeGeom(LayerType.PlacementAll, "Placement_All", source);
-        }
       } else if (index === -1) {
         // Padstack Soldermask_Top is the component side; bottom SMD → board bottom mask.
         writeGeom(

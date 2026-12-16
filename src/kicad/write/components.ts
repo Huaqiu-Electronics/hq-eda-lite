@@ -435,8 +435,10 @@ function ensurePadstack(
     const r = Math.max(0, Math.min(pad.roundRatio * pasteMin, pasteMin * 0.5));
     pasteCorner = mmToStoreGerber6(r);
   }
-  // FreePoly 锡膏：绝对外扩走 merge；比例外扩对不规则外形无稳定映射，与 V5 一致用铜轮廓。
-  const pasteOutline = gt === 5 ? customOutlinePts(pasteAbs) : undefined;
+  // FreePoly 锡膏：KiCad GetSolderPasteMargin 后 Inflate（含 ratio）。
+  // 各向异性 margin.x/y 用均值作 ROUND 内缩/外扩（0242：-0.05×size → 1.2→1.08）。
+  const pasteCustomMargin = 0.5 * (marginX + marginY);
+  const pasteOutline = gt === 5 ? customOutlinePts(pasteCustomMargin) : undefined;
   if (pasteOutline && pasteOutline.length >= 3) {
     const xs = pasteOutline.map((p) => p.x);
     const ys = pasteOutline.map((p) => p.y);
