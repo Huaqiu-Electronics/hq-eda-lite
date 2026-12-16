@@ -10,7 +10,7 @@ import { isKicadPcbFile, mergeKicadPro, resolveKicadPair } from "./pro";
 import { loadKicadBoardFile } from "./scan";
 import { buildEmptyHqpcbx } from "./skeleton";
 import type { ImportStats } from "./types";
-import { strokeRingPts } from "./write/graphics";
+import { reverseStrokeRingWithArcs, strokeRingPts } from "./write/graphics";
 import { pushKicadToBoard } from "./write/push";
 
 export type ConvertOpts = {
@@ -41,6 +41,7 @@ export function convertKicadPcbToHqpcbx(options: ConvertOpts): ImportStats {
   flipKicadBoardYToHq(board);
   // 锡膏 fp_rect/gr_rect：Y 翻转后绕向与 KiCad PlotRect 相反（040）。
   // 底阻焊同（054 B Mask 6×3）；顶阻焊金标为反 PlotRect，勿强制（否则 F Mask 1px）。
+  // Edge.Cuts fromRect：直角翻转后同 PlotRect（0011）；圆角需再反环（0936 G02↔G03）。
   // 勿动 fp_poly（011）。
   for (const poly of board.polys) {
     if (
@@ -48,6 +49,12 @@ export function convertKicadPcbToHqpcbx(options: ConvertOpts): ImportStats {
       (/paste/i.test(poly.layer) || /b\.mask/i.test(poly.layer))
     ) {
       poly.pts = strokeRingPts(poly.pts);
+    } else if (poly.fromRect && /edge\.cuts/i.test(poly.layer)) {
+      if (poly.pts.some((p) => p.isArc)) {
+        poly.pts = reverseStrokeRingWithArcs(poly.pts);
+      } else {
+        poly.pts = strokeRingPts(poly.pts);
+      }
     }
   }
 

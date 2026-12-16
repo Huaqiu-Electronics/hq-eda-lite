@@ -1213,24 +1213,23 @@ function projectToGerbvLayers(
   const planeLayerIds = new Set<number>();
   /**
    * Altium Internal Plane：金标为 Negative 开窗（板边 pullback + hole+2×PlaneClearance）。
-   * PlaneConnect=Direct + PLANE{n}NETNAME 单网：同网免开窗；Relief 仍全开窗（不写热焊盘宏）。
-   * 分割平面 (Multiple Nets) 不按同网省略（屏蔽多岛分组）。
+   * PlaneConnect=Direct + 同网：免开窗；Relief 仍开窗（热焊盘走正式 RELIEF*，非成面/多岛启发）。
+   * 禁 raw_geom / fill_options；禁点含多岛分组与热焊盘连通模式差别启发。
    */
   const altiumNegPlaneIds = new Set<number>();
-  /** phys copper index → plane net name（仅单网）。 */
+  /** phys copper index → plane net name（仅单网；跳过 No/Multiple Nets）。 */
   const altiumPlaneNetByPhys = new Map<number, string>();
   const altiumPlaneNetByLid = new Map<number, string>();
-  /** 分割平面岛网：phys copper index → 岛网名集合（平面层 Polygon/Fill 正式 NET）。 */
+  /** 平面层 Polygon/Fill 正式 NET 集合（分割面或单网 stale 纠正）。 */
   const altiumPlaneIslandNetsByPhys = new Map<number, Set<string>>();
   const altiumPlaneIslandNetsByLid = new Map<number, Set<string>>();
-  /** 平面对象网匹配：分割面岛网集合优先（几何真值）；无岛时回退单网标。
-   * 实心面岛网≡单网（无行为差）；stale 单网标（AD013 InP2 标 +3V3 实为
-   * +3V3/VDD_MCU/+5V/+3V3_ST_LINK 分割）由岛网纠正。
-   * 注意：岛网并集≠点在岛内（AD019 InP2 异岛网误同网）；成面/多岛 pour
-   * 导入已屏蔽，点含判定待正式岛轮廓元数据，禁启发。 */
+  /** 平面对象网匹配（仅正式 NET 名，不做点含/岛分组）：
+   * - 有平面层 Polygon/Fill NET 集合：objNet∈集合（AD057 分割面 Direct；AD013 stale 单网纠正）。
+   * - 否则有 PLANE{n}NETNAME 单网：精确匹配。
+   * - 否则不同网（整圆开窗）。 */
   const isAltiumPlaneSameNet = (lid: number, objNet: string): boolean => {
     const inets = altiumPlaneIslandNetsByLid.get(lid);
-    if (inets) return inets.has(objNet);
+    if (inets && inets.size > 0) return inets.has(objNet);
     const planeNet = altiumPlaneNetByLid.get(lid);
     if (planeNet) return objNet === planeNet;
     return false;
@@ -1444,7 +1443,7 @@ function projectToGerbvLayers(
       planeLayerIds.add(lid);
     }
   }
-  /** Direct + 单网平面：同网对象不写负片开窗（pad/via 分流；Relief=全开）。 */
+  /** Direct + 同网：不写负片开窗（pad/via 分流；Relief=全开）。同网判定见 isAltiumPlaneSameNet。 */
   const skipAltiumPlaneClearance = (
     lid: number,
     netIdStr: string,
@@ -1453,23 +1452,15 @@ function projectToGerbvLayers(
     if (kind === "pad" ? !altiumPlaneConnectPadDirect : !altiumPlaneConnectViaDirect) {
       return false;
     }
-    const planeNet = altiumPlaneNetByLid.get(lid);
     const objNet = netNameById.get(String(netIdStr || "")) || "";
-    if (planeNet) {
-      return objNet.length > 0 && objNet === planeNet;
-    }
-    // 分割平面（多岛）：岛网集合命中即视为同网（正式 Polygon/Fill NET，非启发）。
-    const inets = altiumPlaneIslandNetsByLid.get(lid);
-    if (!inets) return false;
-    return objNet.length > 0 && inets.has(objNet);
+    return objNet.length > 0 && isAltiumPlaneSameNet(lid, objNet);
   };
   /**
    * 负片平面上某对象的连通模式（按正式 PlaneConnect 风格 + 网匹配）：
    *   "skip"    = 同网 Direct：免开窗（实心铜连通）
    *   "thermal" = 同网 Relief：发 4-spoke 热焊盘清铜
    *   "antipad" = 异网 / NoConnect / 无网：整圆（异形）清铜
-   * 单网面（PLANE{n}NETNAME）精确匹配；分割平面回退岛网集合
-   * （平面层 Polygon/Fill 正式 NET；几何点在岛内判定后续按残差再补）。
+   * 同网判定仅正式 NET 名（见 isAltiumPlaneSameNet）；禁点含多岛分组启发。
    */
   const planeConnectMode = (
     lid: number,
@@ -3643,9 +3634,10 @@ function projectToGerbvLayers(
       // The slot length is not a circular hole diameter. In particular, a
       // rectangular KiCad pad matching an oval slot still has copper corners.
       const rectOverSlot = isKicad && slot && (p.shape === "rect" || p.shape === "square");
-      // hole 已是 max(diameter, slotW, slotH)；槽孔 pad≤drill 用长边即可丢掉 NPTH 长槽铜。
+      // KiCad：NPTH 外径≤钻孔无环形铜可跳过。Allegro 金标仍闪 size=drill 安装孔
+      //（30 HOLE126NPL C3.1999×12 @TOP；`!fromAltium` 曾误伤 Allegro）。
       if (
-        !fromAltium &&
+        fromKicad &&
         !plated &&
         !rectOverSlot &&
         hole > 0 &&
@@ -3681,7 +3673,11 @@ function projectToGerbvLayers(
       // 无 pour 的内层（44 GND02/SIG03 金标仍闪满盘/via）不抑制——否则 183→12。
       // 有 pour 时必须抑制（24 L3），禁止整层放开。
       // 外层 pad 仍不走此门：外层无 pour 时连通判定过严会误杀金标仍闪的 SMD/通孔盘。
+      // 正片 plane 同网：与 via 一致，允许 dark，不再二次 suppressConnected。
+      const planeSameNetPad =
+        planeLayerIds.has(padLid) && planeAllowsDarkNet(padLid, pinNet);
       if (
+        !planeSameNetPad &&
         viaSuppressLayerIds.has(padLid) &&
         copperOrder.includes(layerKey) &&
         !outerCopperKeys.has(layerKey) &&
@@ -4058,22 +4054,30 @@ function projectToGerbvLayers(
           }
           continue;
         }
-        // Plane: 同网 dark；异网正片不合成 CLEAR；负片暗闪开窗。不读 fill_options。
+        // Cadence "Suppress unconnected *internal* pads"：只抑 span 内层；
+        // 起止层仍暗闪 Regular（30 L2 盲孔 0→1 / 1→2 异网 C0.457×433）。
+        const viaEndpoint =
+          normalizeCopperLayerId(layer) === fromStr ||
+          normalizeCopperLayerId(layer) === toStr;
+        // Plane: 同网 dark；异网正片内层跳过；起止层仍 Regular；负片暗闪开窗。
         if (planeLayerIds.has(lid)) {
           if (!planeAllowsDarkNet(lid, viaNet)) {
-            if (!planeNegLayerIds.has(lid)) continue;
-            // PlotNeg：板级暗闪开窗（勿 pour 足迹门控；19 L6 goldOnly×121）。
-            const clearDia = plotNegClearMm(
-              String(row.padstackdef_id),
-              layer,
-              lid,
-              viaNet,
-              x,
-              y,
-              layerOuter,
-            );
-            if (clearDia > 0) ensure(lid).addFlashCircle(x, y, clearDia, false);
-            continue;
+            if (planeNegLayerIds.has(lid)) {
+              // PlotNeg：板级暗闪开窗（勿 pour 足迹门控；19 L6 goldOnly×121）。
+              const clearDia = plotNegClearMm(
+                String(row.padstackdef_id),
+                layer,
+                lid,
+                viaNet,
+                x,
+                y,
+                layerOuter,
+              );
+              if (clearDia > 0) ensure(lid).addFlashCircle(x, y, clearDia, false);
+              continue;
+            }
+            // 正片异网：内层 suppress → 不 dark；起止层仍 flash（antipad 由 VOID/CLEAR）。
+            if (viaSuppressLayerIds.has(lid) && !viaEndpoint) continue;
           }
           // 正片 plane dark：VOID 开窗后仍 flash 盘（热焊盘盘心常落在 compact VOID 内）。
         } else if (skipViaInPourHole(lid, viaNet, x, y)) {
@@ -4081,12 +4085,20 @@ function projectToGerbvLayers(
           continue;
         }
         // Suppress：有 pour 岛才连通抑制；无 pour 闪满 padstack（与 pads 一致）。
-        // 外层：全量 suppressConnected 过严（14 TOP 186→321）；仅抑制无网 via
-        //（金标 Suppress 对 empty-net 不闪；有网 via 外层仍满闪 padstack）。
-        if (viaSuppressLayerIds.has(lid) && pourIslandsByLayer.has(lid)) {
+        // 外层：全量 suppressConnected 过严（14 TOP 186→321）；仅抑制无网 via。
+        // 起止层不走内层 suppressConnected（同上 internal 语义）。
+        // 正片 plane 同网：photoplot 已允许 dark；勿再因热孔>thermOD 被 suppressConnected 误杀
+        // （金标 Direct/Flash 同网在 antipad VOID 内仍 Regular dark；30 L6 同网漏闪）。
+        const planeSameNetDark =
+          planeLayerIds.has(lid) && planeAllowsDarkNet(lid, viaNet);
+        if (
+          !planeSameNetDark &&
+          viaSuppressLayerIds.has(lid) &&
+          pourIslandsByLayer.has(lid)
+        ) {
           if (outerCopper.has(lid)) {
             if (!netIdPresent(viaNet)) continue;
-          } else {
+          } else if (!viaEndpoint) {
             const connected = suppressConnected(
               lid,
               layer,
@@ -4189,30 +4201,42 @@ function projectToGerbvLayers(
           }
           continue;
         }
+        const viaEndpoint =
+          normalizeCopperLayerId(layer) === fromStr ||
+          normalizeCopperLayerId(layer) === toStr;
         if (planeLayerIds.has(lid)) {
           if (!planeAllowsDarkNet(lid, viaNet)) {
-            if (!planeNegLayerIds.has(lid)) continue;
-            // PlotNeg：板级暗闪开窗（勿 pour 足迹门控）。
-            const clearDia = plotNegClearMm(
-              String(row.padstackdef_id),
-              layer,
-              lid,
-              viaNet,
-              x,
-              y,
-              layerOuter,
-            );
-            if (clearDia > 0) ensure(lid).addFlashCircle(x, y, clearDia, false);
-            continue;
+            if (planeNegLayerIds.has(lid)) {
+              // PlotNeg：板级暗闪开窗（勿 pour 足迹门控）。
+              const clearDia = plotNegClearMm(
+                String(row.padstackdef_id),
+                layer,
+                lid,
+                viaNet,
+                x,
+                y,
+                layerOuter,
+              );
+              if (clearDia > 0) ensure(lid).addFlashCircle(x, y, clearDia, false);
+              continue;
+            }
+            // 正片异网：仅抑 internal；起止层仍 Regular dark。
+            if (viaSuppressLayerIds.has(lid) && !viaEndpoint) continue;
           }
           // 正片 plane dark：勿因 compact VOID 跳过 flash。
         } else if (skipViaInPourHole(lid, viaNet, x, y)) {
           continue;
         }
-        if (viaSuppressLayerIds.has(lid) && pourIslandsByLayer.has(lid)) {
+        const planeSameNetDark =
+          planeLayerIds.has(lid) && planeAllowsDarkNet(lid, viaNet);
+        if (
+          !planeSameNetDark &&
+          viaSuppressLayerIds.has(lid) &&
+          pourIslandsByLayer.has(lid)
+        ) {
           if (outerCopper.has(lid)) {
             if (!netIdPresent(viaNet)) continue;
-          } else {
+          } else if (!viaEndpoint) {
             const connected = suppressConnected(
               lid,
               layer,

@@ -44,6 +44,107 @@ export function strokeRingPts<T extends { xMm: number; yMm: number; isArc?: bool
   return [tl, tr, br, bl];
 }
 
+/**
+ * 闭合描边环反向（弧挂在段终点）：Y 翻转后 Edge 圆角框绕向与金标相反时用（0936）。
+ * 每段 A→B(arc) 变为 B→A(arc'!cw)，再整环逆序。
+ */
+export function reverseStrokeRingWithArcs<
+  T extends {
+    xMm: number;
+    yMm: number;
+    isArc?: boolean;
+    cxMm?: number;
+    cyMm?: number;
+    radiusMm?: number;
+    clockwise?: boolean;
+  },
+>(pts: T[]): T[] {
+  const n = pts.length;
+  if (n < 2) return pts;
+  type Seg = {
+    ax: number;
+    ay: number;
+    bx: number;
+    by: number;
+    arc: {
+      cxMm: number;
+      cyMm: number;
+      radiusMm: number;
+      clockwise: boolean;
+    } | null;
+  };
+  const segs: Seg[] = [];
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % n];
+    segs.push({
+      ax: a.xMm,
+      ay: a.yMm,
+      bx: b.xMm,
+      by: b.yMm,
+      arc:
+        b.isArc && (b.radiusMm ?? 0) > 0
+          ? {
+              cxMm: b.cxMm ?? 0,
+              cyMm: b.cyMm ?? 0,
+              radiusMm: b.radiusMm ?? 0,
+              clockwise: !!b.clockwise,
+            }
+          : null,
+    });
+  }
+  const rev = segs
+    .map((s) => ({
+      ax: s.bx,
+      ay: s.by,
+      bx: s.ax,
+      by: s.ay,
+      arc: s.arc
+        ? { ...s.arc, clockwise: !s.arc.clockwise }
+        : null,
+    }))
+    .reverse();
+  const out: T[] = [];
+  for (let i = 0; i < rev.length; i++) {
+    const s = rev[i];
+    if (i === 0) {
+      out.push({ ...pts[0], xMm: s.ax, yMm: s.ay, isArc: false } as T);
+      delete (out[0] as { isArc?: boolean }).isArc;
+      delete (out[0] as { cxMm?: number }).cxMm;
+      delete (out[0] as { cyMm?: number }).cyMm;
+      delete (out[0] as { radiusMm?: number }).radiusMm;
+      delete (out[0] as { clockwise?: boolean }).clockwise;
+    }
+    const end = { ...pts[0], xMm: s.bx, yMm: s.by } as T;
+    delete (end as { isArc?: boolean }).isArc;
+    delete (end as { cxMm?: number }).cxMm;
+    delete (end as { cyMm?: number }).cyMm;
+    delete (end as { radiusMm?: number }).radiusMm;
+    delete (end as { clockwise?: boolean }).clockwise;
+    if (s.arc) {
+      (end as { isArc?: boolean }).isArc = true;
+      (end as { cxMm?: number }).cxMm = s.arc.cxMm;
+      (end as { cyMm?: number }).cyMm = s.arc.cyMm;
+      (end as { radiusMm?: number }).radiusMm = s.arc.radiusMm;
+      (end as { clockwise?: boolean }).clockwise = s.arc.clockwise;
+    }
+    out.push(end);
+  }
+  // 闭环：末点应回到起点，去掉重复收尾。
+  if (out.length > 1) {
+    const a = out[0];
+    const b = out[out.length - 1];
+    if (
+      Math.abs(a.xMm - b.xMm) < 1e-9 &&
+      Math.abs(a.yMm - b.yMm) < 1e-9 &&
+      !b.isArc
+    ) {
+      out.pop();
+    }
+  }
+  return out;
+}
+
 /** 单条实线短段 → 独立 graphic_path（虚线间隙不可并入同一 polyline）。 */
 function writeOpenStrokeSeg(
   ctx: WriteCtx,
@@ -321,7 +422,11 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
       : "0";
     // 丝印 AA 框（094）与锡膏/底阻焊 `fp_rect`/`gr_rect`（040/054）用 PlotRect 角序；
     // 顶阻焊金标反序；`fp_poly` 保持作者点序（011）。
+    // Edge.Cuts `gr_rect`/`fp_rect`：Pcbnew 在 Y-up 为 BL→BR→TR→TL（miny 起笔）；
+    // Y 翻转后即 HQ 坐标下的 PlotRect（strokeRingPts）。作者 start 在 PCB-TL 时
+    //（0011）保持 start→end 会与金标反绕向 → 2540DPI 整圈 1px XOR。
     const ring =
+      (/edge\.cuts/i.test(poly.layer) && poly.fromRect) ||
       /silk/i.test(poly.layer) ||
       ((/paste/i.test(poly.layer) || /b\.mask/i.test(poly.layer)) &&
         poly.fromRect)
