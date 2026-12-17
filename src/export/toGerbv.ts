@@ -5217,21 +5217,14 @@ function projectToGerbvLayers(
     } catch (_) {}
     // KiCad labels always carry thicknessMm+charWidthMm (or kicad* flags).
     // Altium: properties.source==="altium" or font_type set without KiCad props.
-    // V5 曾写 header 含 is_locked 但行缺 properties_json → props 空；不得把
-    // font_type=stroke / StrokeSans 误判成 Altium（否则 Ω 等非 ASCII 强要 TTF）。
-    const fontFamilyRaw = String(row.font_family || "");
+    // 勿把 font_family=StrokeSans 判成 KiCad（Altium Sans Serif 正式族名）→ AD001 Silk 崩。
+    const isKicadLabel =
+      !!props &&
+      (props.kicadMirror === true ||
+        props.kicadMultiline === true ||
+        (Number(props.thicknessMm) > 0 && Number(props.charWidthMm) > 0));
     const fontTypeRaw = String(row.font_type || "").toLowerCase();
     const strokeFontRaw = String(row.stroke_font || "").toLowerCase();
-    const isKicadStrokeFamily = /^strokesans$/i.test(
-      fontFamilyRaw.replace(/[\s_-]+/g, ""),
-    );
-    const isKicadLabel =
-      fromKicad ||
-      isKicadStrokeFamily ||
-      (!!props &&
-        (props.kicadMirror === true ||
-          props.kicadMultiline === true ||
-          (Number(props.thicknessMm) > 0 && Number(props.charWidthMm) > 0)));
     const profileStroke = String(exportProfile.font.defaultStrokeFont || "")
       .toLowerCase()
       .replace(/[\s_-]+/g, "");
