@@ -147,10 +147,13 @@ function parseTracks(
   lines: AltiumLine[],
   notes: string[] | null,
   stackCopper?: readonly { altiumIndex: number }[] | null,
+  /** Tracks6 流序号 → solderMaskExpMode（ExtendedPrimitive TYPE=Mask）。 */
+  maskModesByStreamIdx?: Map<number, number>,
 ): void {
   if (!data.length) return;
   let pos = 0;
   let skipped = 0;
+  let streamIdx = 0;
   while (pos + 5 <= data.length) {
     const type = data[pos]!;
     const subLen = rd32(data, pos + 1);
@@ -161,6 +164,7 @@ function parseTracks(
     }
     const b = data.subarray(pos + 5, pos + 5 + subLen);
     if (b.length < 33) {
+      streamIdx++;
       pos += 5 + subLen;
       continue;
     }
@@ -172,6 +176,7 @@ function parseTracks(
     const y2Mm = auToMm(rdI32(b, 25));
     let widthMm = auToMm(rdI32(b, 29));
     if (widthMm <= 0) widthMm = 0.15;
+    const maskMode = maskModesByStreamIdx?.get(streamIdx) ?? 0;
     const cu = altiumCopperIndex(layer, copperCount, stackCopper);
     if (cu >= 0) {
       const seg: AltiumSeg = {
@@ -184,6 +189,7 @@ function parseTracks(
         layerIndex: cu,
         netName: net !== kNetNone && net < netNames.length ? netNames[net]! : "",
         keepout: b[2] === 2,
+        solderMaskExpMode: maskMode,
       };
       segs.push(seg);
     } else {
@@ -201,6 +207,7 @@ function parseTracks(
         });
       }
     }
+    streamIdx++;
     pos += 5 + subLen;
   }
   if (skipped > 0 && notes) notes.push(`跳过不可映射层走线 ${skipped} 条。`);
@@ -351,6 +358,9 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   }
 
   const tracksData = cfb.stream("Tracks6/Data");
+  const extPrimDataEarly = cfb.stream("ExtendedPrimitiveInformation/Data");
+  const trackMaskModes = parseExtendedMaskModes(extPrimDataEarly, "Track");
+  const arcMaskModes = parseExtendedMaskModes(extPrimDataEarly, "Arc");
   // 有 LAYER*NEXT 叠构时层数以 stack 为准（含 Internal Plane 39–54）。
   // 无叠构时 copperFromTracks 按逻辑 Mid 抬升；有 stack 时禁止抬升以免垫幽灵层。
   if (board.stack.copper.length < 2) {
@@ -364,10 +374,17 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
     board.lines,
     board.notes,
     board.stack.copper,
+    trackMaskModes,
   );
   parseVias(cfb.stream("Vias6/Data"), netNames, board.vias);
   parseAltiumPads(cfb.stream("Pads6/Data"), netNames, board.pads, board.notes);
-  parseAltiumArcs(cfb.stream("Arcs6/Data"), netNames, board.arcs, board.notes);
+  parseAltiumArcs(
+    cfb.stream("Arcs6/Data"),
+    netNames,
+    board.arcs,
+    board.notes,
+    arcMaskModes,
+  );
   const wideStrings = parseAltiumWideStrings(cfb.stream("WideStrings6/Data"));
   const smartUnions = parseAltiumSmartUnions(cfb.stream("SmartUnions/Data"));
   parseAltiumTexts(
@@ -397,7 +414,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
 
   const shapeRegions = cfb.stream("ShapeBasedRegions6/Data");
   const regions6 = cfb.stream("Regions6/Data");
-  const extPrimData = cfb.stream("ExtendedPrimitiveInformation/Data");
+  const extPrimData = extPrimDataEarly;
   const regionMaskModes = parseExtendedRegionMaskModes(extPrimData);
   const fillMaskModes = parseExtendedMaskModes(extPrimData, "Fill");
   if (shapeRegions.length > 0) {

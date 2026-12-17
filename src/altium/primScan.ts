@@ -450,10 +450,18 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
   if (bad > 0 && notes) notes.push(`Pads6 有 ${bad} 处记录未完整解析。`);
 }
 
-export function parseAltiumArcs(data: Buffer, netNames: string[], arcs: AltiumArc[], notes: string[] | null): void {
+export function parseAltiumArcs(
+  data: Buffer,
+  netNames: string[],
+  arcs: AltiumArc[],
+  notes: string[] | null,
+  /** Arcs6 流序号 → solderMaskExpMode（ExtendedPrimitive TYPE=Mask）。 */
+  maskModesByStreamIdx?: Map<number, number>,
+): void {
   if (!data.length) return;
   let pos = 0;
   let bad = 0;
+  let streamIdx = 0;
   while (pos + 5 <= data.length) {
     const type = data[pos]!;
     const subLen = rd32(data, pos + 1);
@@ -465,6 +473,7 @@ export function parseAltiumArcs(data: Buffer, netNames: string[], arcs: AltiumAr
     const b = data.subarray(pos + 5, pos + 5 + subLen);
     if (b.length < 45) {
       bad++;
+      streamIdx++;
       pos += 5 + subLen;
       continue;
     }
@@ -480,6 +489,7 @@ export function parseAltiumArcs(data: Buffer, netNames: string[], arcs: AltiumAr
       widthMm: auToMm(rdI32(b, 41)),
       netName: "",
       fullCircle: false,
+      solderMaskExpMode: maskModesByStreamIdx?.get(streamIdx) ?? 0,
     };
     const net = rd16(b, 3);
     arc.startDeg = b.readDoubleLE(25);
@@ -489,6 +499,7 @@ export function parseAltiumArcs(data: Buffer, netNames: string[], arcs: AltiumAr
     arc.fullCircle = span >= 359 || (span < 1e-6 && arc.radiusMm > 0);
     if (net !== kNetNone && net < netNames.length) arc.netName = netNames[net]!;
     if (arc.radiusMm > 0) arcs.push(arc);
+    streamIdx++;
     pos += 5 + subLen;
   }
   if (bad > 0 && notes) notes.push(`Arcs6 有 ${bad} 处记录跳过。`);

@@ -1222,4 +1222,84 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
       });
     }
   }
+
+  // 外层铜 Track/Arc：SOLDERMASKEXPANSIONMODE=Rule/Manual → 阻焊笔宽 = 铜宽+2×板规。
+  // 正式字段；AD059 TOP Rule 走线/弧金标粗 C 笔。Mode=None 不开。
+  const maskW = (w: number) => Math.max(0, w + 2 * maskExp);
+  for (const seg of src.segs) {
+    if (seg.keepout) continue;
+    if ((seg.solderMaskExpMode ?? 0) === 0) continue;
+    if (!(seg.widthMm > 0)) continue;
+    const altiumCu =
+      seg.layerIndex === 0 ? 1 : copper >= 2 && seg.layerIndex === copper - 1 ? 32 : 0;
+    if (altiumCu === 0) continue;
+    const side = sideLayers(altiumCu);
+    if (!side?.mask) continue;
+    writeLine(
+      ctx,
+      seg.x1Mm,
+      seg.y1Mm,
+      seg.x2Mm,
+      seg.y2Mm,
+      maskW(seg.widthMm),
+      side.mask,
+    );
+  }
+  for (const arc of src.arcs) {
+    if (arc.keepout) continue;
+    if ((arc.solderMaskExpMode ?? 0) === 0) continue;
+    if (!(arc.radiusMm > 0) || !(arc.widthMm > 0)) continue;
+    if (arc.altiumLayer !== 1 && arc.altiumLayer !== 32) continue;
+    const side = sideLayers(arc.altiumLayer);
+    if (!side?.mask) continue;
+    const rad = (deg: number) => (deg * Math.PI) / 180;
+    let x1 = arc.cxMm;
+    let y1 = arc.cyMm;
+    let x2 = arc.cxMm;
+    let y2 = arc.cyMm;
+    if (arc.fullCircle) {
+      x1 = arc.cxMm + arc.radiusMm;
+      y1 = arc.cyMm;
+      x2 = arc.cxMm - arc.radiusMm;
+      y2 = arc.cyMm;
+    } else {
+      x1 = arc.cxMm + arc.radiusMm * Math.cos(rad(arc.startDeg));
+      y1 = arc.cyMm + arc.radiusMm * Math.sin(rad(arc.startDeg));
+      x2 = arc.cxMm + arc.radiusMm * Math.cos(rad(arc.endDeg));
+      y2 = arc.cyMm + arc.radiusMm * Math.sin(rad(arc.endDeg));
+    }
+    const minX = Math.min(x1, x2, arc.cxMm - arc.radiusMm);
+    const minY = Math.min(y1, y2, arc.cyMm - arc.radiusMm);
+    const maxX = Math.max(x1, x2, arc.cxMm + arc.radiusMm);
+    const maxY = Math.max(y1, y2, arc.cyMm + arc.radiusMm);
+    const pathId = ctx.board.nextId("graphic_path", TableId.GraphicPath);
+    ctx.board.table("graphic_path").add({
+      id: pathId,
+      layer_id: String(side.mask),
+      source_shape_type: arc.fullCircle ? String(SOURCE_CIRCLE) : String(SOURCE_PATH),
+      usage_raw: "altium_track_mask_arc",
+      origin_x_mm: String(mmToStore(minX)),
+      origin_y_mm: String(mmToStore(minY)),
+      width_mm: String(mmToStore(maxX - minX)),
+      height_mm: String(mmToStore(maxY - minY)),
+      line_width_mm: String(mmToStore(maskW(arc.widthMm))),
+      is_closed: arc.fullCircle ? "1" : "",
+    });
+    const segId = ctx.board.nextId("graphic_path_segment", TableId.GraphicPathSegment);
+    ctx.board.table("graphic_path_segment").add({
+      id: segId,
+      graphic_path_id: pathId,
+      seq_no: "0",
+      segment_type: "2",
+      x1_mm: String(mmToStore(x1)),
+      y1_mm: String(mmToStore(y1)),
+      x2_mm: String(mmToStore(x2)),
+      y2_mm: String(mmToStore(y2)),
+      cx_mm: String(mmToStore(arc.cxMm)),
+      cy_mm: String(mmToStore(arc.cyMm)),
+      radius_mm: String(mmToStore(arc.radiusMm)),
+      clockwise: "0",
+    });
+    ctx.board.addNode(pathId);
+  }
 }
