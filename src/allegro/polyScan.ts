@@ -457,6 +457,8 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
     if (!nativeCurves && ringIsBadPour(ring.xs, ring.ys, units)) continue;
     const pts = makePolyPts(ring.xs, ring.ys, ring.arcs, units, true);
     if (pts.length < 3) continue;
+    const link = shapeNetLink(data, i, netByKey, netByBranch, nativeIndex);
+    if (link.linked) netLinkedKeys.add(key);
     etch.push({
       shapeKey: key,
       minX,
@@ -465,7 +467,7 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
       maxY,
       poly: {
         layerIndex: subclass,
-        netName: shapeNet(data, i, netByKey, netByBranch),
+        netName: link.name,
         sourceKey: key,
         pts,
         holes: [],
@@ -554,14 +556,20 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
   // dropped board-28 BOTTOM ~half of D01 vs gold (2627→1452).
   board.pours = keptPolys;
   bindPourNets17(board);
-  // Native16: unnamed ETCH SHAPE hits are common false positives (sample 01).
-  // Sample 03 planes/pours all resolve nets; drop empty names to match V5.
+  // Native16：无 BRANCH/NET 对象链的空名 ETCH SHAPE 多为字节扫描假阳性。
+  // 有正式 BRANCH→NET（含 string-table 空名）则保留几何，与 V5 不按空名丢 pour 对齐。
   let unnamedDrop = 0;
   if (layout16) {
-    const namedOnly = keptPolys.filter((p) => !!p.netName.trim());
-    unnamedDrop = keptPolys.length - namedOnly.length;
+    const kept: AllegroPoly[] = [];
+    for (const p of keptPolys) {
+      if (p.netName.trim() || netLinkedKeys.has(p.sourceKey ?? 0)) {
+        kept.push(p);
+        continue;
+      }
+      unnamedDrop++;
+    }
     keptPolys.length = 0;
-    keptPolys.push(...namedOnly);
+    keptPolys.push(...kept);
     board.pours = keptPolys;
   }
   // PlotNeg LPD 外框：官方板框优先，否则 boardPick（与 V5 ScanShapeEmit 一致）。
