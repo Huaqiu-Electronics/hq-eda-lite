@@ -1,6 +1,8 @@
 /** ETCH SHAPE pours (ScanShapes + ScanVoids). Native16 uses first@+32 / segLayout16; 17.x uses +40. */
 
 import { i32, u32 } from "./buf.js";
+import { NativeIndex } from "./objects.js";
+import { readStringTable } from "./strings.js";
 import { bindPourNets17, scanBranches17 } from "./trackScan17.js";
 import {
   kClassBoard,
@@ -113,18 +115,43 @@ function resolveVoidFirst(
   return 0;
 }
 
-function shapeNet(
+/**
+ * SHAPE → 网名 / 对象链。
+ * 槽位顺序与 V5 ScanShapes 一致（+68/+64/+12/+8）。
+ * Cadence 可存在 string-table 空名 NET：BRANCH→NET 仍是正式链接，不能当伪 SHAPE 丢掉。
+ */
+function shapeNetLink(
   data: Buffer,
   at: number,
   netByKey: Map<number, string>,
   netByBranch: Map<number, string>,
-): string {
+  index: NativeIndex | null,
+): { name: string; linked: boolean } {
   for (const off of [68, 64, 12, 8]) {
     const link = u32(data, at + off);
-    const name = netByKey.get(link) || netByBranch.get(link) || "";
-    if (name) return name;
+    if (!link) continue;
+    const named = netByKey.get(link) || netByBranch.get(link) || "";
+    if (named) return { name: named, linked: true };
+    if (!index) continue;
+    const branchAt = index.find(4, link);
+    if (branchAt >= 0) {
+      const netA = index.word(branchAt + 12);
+      const netB = index.word(branchAt + 8);
+      for (const netKey of [netA, netB]) {
+        if (!netKey) continue;
+        const netAt = index.find(0x1b, netKey);
+        if (netAt < 0) continue;
+        const name = index.names.get(index.word(netAt + 12)) ?? "";
+        return { name, linked: true };
+      }
+    }
+    const netAt = index.find(0x1b, link);
+    if (netAt >= 0) {
+      const name = index.names.get(index.word(netAt + 12)) ?? "";
+      return { name, linked: true };
+    }
   }
-  return "";
+  return { name: "", linked: false };
 }
 
 function tryVoidCircle(

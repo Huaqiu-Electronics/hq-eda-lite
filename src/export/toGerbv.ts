@@ -1225,10 +1225,10 @@ function projectToGerbvLayers(
   const altiumPlaneIslandNetsByLid = new Map<number, Set<string>>();
   /** 平面对象网匹配（仅正式 NET 名，不做点含/岛分组）：
    * - 有 PLANE{n}NETNAME 单网：精确匹配（优先）。
-   *   多网层若先用 Polygon/Fill 网并集，会把异网 via（如 GND on +3V3）误判同网，
-   *   Direct 免开窗 → AD019 InP2 ~164 / AD013 InP 百级假缺窗。
-   * - 无 PLANE 单网时，有平面层 Polygon/Fill NET 集合：objNet∈集合（AD057 无 PLANE 名的分割面 Direct）。
-   * - 否则不同网（整圆开窗）。禁点含多岛。 */
+   *   勿在有单网标时改用 Polygon/Fill 网并集：会把异网 via 误判同网，
+   *   Direct 免开窗 → AD019 InP2 ~164（并集）vs ~53（单网优先）。
+   * - 无 PLANE 单网时，有平面层 Polygon/Fill NET 集合：objNet∈集合（AD057）。
+   * - 否则不同网。禁点含多岛 / 成面启发。 */
   const isAltiumPlaneSameNet = (lid: number, objNet: string): boolean => {
     const planeNet = altiumPlaneNetByLid.get(lid);
     if (planeNet) return objNet === planeNet;

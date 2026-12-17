@@ -227,9 +227,9 @@ export function pushAltiumToBoard(
         meta.add({ key: "altium_plane_nets", value: parts.join(";") });
       }
     }
-    // 分割平面（多岛）岛网：平面层 Polygon/Fill 的正式 NET。值格式
-    // `physIdx=net1,net2;physIdx=...`（网名逗号分隔）；供导出侧点在岛内 + 同网判定
-    //（Direct 免开窗 / Relief 热焊盘），替代对 (No Net) 面一律整圆开窗。
+    // 分割平面岛网：平面层 Polygon/Fill 的正式 NET。值格式
+    // `physIdx=net1,net2;physIdx=...`（网名逗号分隔）；供导出侧同网判定
+    //（NET 数>1→集合成员；Direct 免开窗）。禁点含多岛；非 (No Net) 一律整圆。
     {
       const parts: string[] = [];
       for (let i = 0; i < src.stack.copper.length; i++) {
