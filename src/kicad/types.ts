@@ -69,6 +69,10 @@ export type KicadLine = {
   strokeType?: string;
   layer: string;
   ownerRef: string;
+  /** PCB_TARGET / Edge curve 折线：出图但不参与板框拼接。 */
+  isTarget?: boolean;
+  /** Edge.Cuts curve 端点拓扑边：只拼板框，不出图。 */
+  outlineOnly?: boolean;
 };
 
 /** Mid-arc geometry (`gr_arc` / `fp_arc`); may be a full 360° ring. */
@@ -127,6 +131,11 @@ export type KicadText = {
   hasRenderCache?: boolean;
   /** gr_text_box：空的 ${TITLE} 仍占一行，不要丢掉首空行。 */
   isTextBox?: boolean;
+  /**
+   * gr_text_box 列宽 mm（对角边长 − 水平 margins；竖排用上下 margins）。
+   * 写入前按 Pcbnew `FONT::LinebreakText` 折行。
+   */
+  textBoxColWidthMm?: number;
 };
 
 /** Polygon / path vertex; optional native arc payload when `isArc`. */

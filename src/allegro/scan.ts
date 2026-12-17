@@ -182,6 +182,7 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     vias: [],
     pads: [],
     pours: [],
+    outlines: [],
     gfx: [],
     texts: [],
     notes,

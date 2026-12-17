@@ -1,4 +1,5 @@
 import { dbu, mapKicadLayer } from "../layers";
+import { linebreakStrokeTextMm } from "../linebreakStrokeText";
 import { resolveText } from "../scanUtil";
 import {
   TableId,
@@ -197,6 +198,8 @@ export function writeGraphicsLines(ctx: WriteCtx): void {
   const dashRatio = board.setup.dashLengthRatio;
   const gapRatio = board.setup.gapLengthRatio;
   for (const line of board.graphics) {
+    // Edge curve 端点拓扑边只拼板框，不描边入库（折线另条出图）。
+    if (line.outlineOnly) continue;
     // Keep source plot strokes separately from the assembled board outline.
     const layerId = mapKicadLayer(line.layer, copper, copperNames);
     if (layerId === undefined) {
@@ -538,17 +541,6 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
       display = text.text;
     }
     if (!display.trim()) continue;
-    // 与 V5 KicadGfxWrite 对齐：丢掉首尾空行；多行拆成多条 label；
-    // 行距 = height * 1.68 * 0.9583；Y 翻转后 ox = x - along*sinA。
-    const lines = display.split("\n");
-    // gr_text：去掉首空行；尾部只剥一个空行（存储用 `\n`）。
-    // `Channel 7\n\n` 须保留一行空行，否则 middle 锚点少半个 pitch（032）。
-    // 文本框保留首空行：002 `${TITLE}\n${REVISION}` 在标题为空时修订号仍在第二行。
-    if (!text.isTextBox) {
-      while (lines.length && lines[0] === "") lines.shift();
-    }
-    if (lines.length && lines[lines.length - 1] === "") lines.pop();
-    if (!lines.length) continue;
 
     const heightMm = text.heightMm > 0 ? text.heightMm : 1;
     const charWidthMm = text.charWidthMm > 0 ? text.charWidthMm : heightMm;
@@ -563,6 +555,32 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
           : text.knockout
             ? heightMm / 8
             : 0.15;
+    // PCB_TEXTBOX：Pcbnew GetShownText → FONT::LinebreakText（按列宽折行）。
+    // 无 face 时用 Newstroke 字宽；有 face 仍按 stroke 表估宽（同目录 Gerber 多为 stroke）。
+    if (
+      text.isTextBox &&
+      text.textBoxColWidthMm != null &&
+      text.textBoxColWidthMm > 0 &&
+      !text.fontFace
+    ) {
+      display = linebreakStrokeTextMm(
+        display,
+        text.textBoxColWidthMm,
+        charWidthMm,
+        thicknessMm,
+      );
+    }
+    // 与 V5 KicadGfxWrite 对齐：丢掉首尾空行；多行拆成多条 label；
+    // 行距 = height * 1.68 * 0.9583；Y 翻转后 ox = x - along*sinA。
+    const lines = display.split("\n");
+    // gr_text：去掉首空行；尾部只剥一个空行（存储用 `\n`）。
+    // `Channel 7\n\n` 须保留一行空行，否则 middle 锚点少半个 pitch（032）。
+    // 文本框保留首空行：002 `${TITLE}\n${REVISION}` 在标题为空时修订号仍在第二行。
+    if (!text.isTextBox) {
+      while (lines.length && lines[0] === "") lines.shift();
+    }
+    if (lines.length && lines[lines.length - 1] === "") lines.pop();
+    if (!lines.length) continue;
     const pitch = heightMm * 1.68 * 0.9583;
     // 与 V5 KicadGfxWrite 对齐：
     // - 多行偏移用「原始角度」算 sin/cos（镜像不加 180）

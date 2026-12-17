@@ -2064,12 +2064,14 @@ function projectToGerbvLayers(
     lid: number;
     flash: { x: number; y: number; w: number; h: number };
   }> = [];
+
   for (const { rid, lid, outers, holes } of prepared) {
     // Altium 负片平面：仍跳过正片铺铜（开窗走 AD 规则路径）。
     if (altiumNegPlaneIds.has(lid)) continue;
-    // Allegro Plot negative：不画正片外环铺铜（金标大 G36 多为 %LPC*% 外框，负片
-    // 光栅下与暗闪模型不等价；整框+LPC 曾使 09 146→1159）。ACTUAL 孔洞按暗绘开窗
-    //（段表 G36/圆闪）；pad/via 另有板级暗闪补 pour 外开窗。不读 fill_options。
+    // Allegro Plot negative：金标 = LPD 外框 + LPC pour + LPD 孔/盘暗闪。
+    // 外框须 Photoplot Outline（非 Board Outline / pour AABB）：09 用板框+LPC 曾
+    // 146→1294（ACTUAL pour 与金标 LPC 外环不一致时整框暗残留）。有真 Photoplot
+    // Outline 段表前仍只暗绘 ACTUAL 孔 + 板级盘闪。不读 fill_options。
     if (planeNegLayerIds.has(lid)) {
       const img = ensure(lid);
       const cadenceLpc = {
@@ -3290,10 +3292,12 @@ function projectToGerbvLayers(
     return false;
   };
   /**
-   * Suppress YES|DYNAMIC 连通判定（全部取自段表，无启发）：
+   * Suppress YES|DYNAMIC 连通判定（全部取自段表/padstack，无启发）：
    * 1) 同网走线接触；2) 同网 pour 岛铜（VOID 感知）；
-   * 3) 同网热焊盘 relief：同网 pour 外环含盘心，且盘心所在孔的跨度 ≈ padstack
-   *    THERMAL OD（slot+2，pad_use_type=4）。大于热径的孔是真实 VOID（未连通）。
+   * 3) 同网热焊盘 relief：同网 pour 外环含盘心，且盘心所在孔跨度 ≤ padstack
+   *    THERMAL OD（type4）或 AntiPad OD（type3）。Cadence ACTUAL 热孔常按 AntiPad
+   *    开窗；仅认 type4 会在无 THERMAL 槽时把同网 Direct/Flash 误杀（30 L6）。
+   *    大于 AntiPad/THERMAL 的孔是真实 VOID（未连通）。
    */
   const suppressConnected = (
     lid: number,
@@ -3310,8 +3314,10 @@ function projectToGerbvLayers(
     if (layerHasTraceAt(layerKey, x, y, padRadiusMm, netId)) return true;
     if (viaOnIslandCopper(lid, x, y, netId)) return true;
     const thermDbu = viaLayerThermals.get(stackId)?.get(layerKey) ?? 0;
-    if (!(thermDbu > 0)) return false;
-    const thermMm = mm(thermDbu);
+    const antiDbu = viaLayerAntipads.get(stackId)?.get(layerKey) ?? 0;
+    const reliefDbu = Math.max(thermDbu, antiDbu);
+    if (!(reliefDbu > 0)) return false;
+    const reliefMm = mm(reliefDbu);
     const want = String(netId).trim();
     const list = pourIslandsByLayer.get(lid);
     if (!list) return false;
@@ -3330,8 +3336,8 @@ function projectToGerbvLayers(
       for (const h of pour.holes) {
         if (!holeContains(h, x, y)) continue;
         const span = Math.max(h.maxX - h.minX, h.maxY - h.minY);
-        // 弦化误差容差 2%；超过热径的孔是挖空区，不是热焊盘 relief。
-        if (span <= thermMm * 1.02 + 0.01) inRelief = true;
+        // 弦化误差容差 2%；超过 AntiPad/THERMAL 的孔是挖空区，不是热焊盘 relief。
+        if (span <= reliefMm * 1.02 + 0.01) inRelief = true;
         else return false;
       }
     }
@@ -3547,13 +3553,10 @@ function projectToGerbvLayers(
         continue;
       }
       if (planeLayerIds.has(padLid) && !planeAllowsDarkNet(padLid, pinNet)) {
-        // 正片异网：不 dark、不合成 CLEAR（开窗只信 ACTUAL 孔；29 GND）。
-        // 负片（Plot negative）：无正片铺铜时开窗用 %LPD*% 暗闪（金标 pgp/GND D03 全暗）。
-        // 不读 fill_options；不合成连通模式；金标 MACRO 残差另案（勿发明辐条）。
-        if (!planeNegLayerIds.has(padLid)) continue;
-        // PlotNeg 无正片铺铜：开窗暗闪必须板级全发（金标 pgp 对 pour 外 via
-        // 仍 D03）。勿用 pour 足迹门控 / compact-VOID 跳过（19 L6 少 121）。
-        {
+        // 负片：开窗用 %LPD*% 暗闪（金标 pgp/GND D03 全暗）。不读 fill_options。
+        // 正片异网：勿盲跳过——交下方 suppressConnected（走线/岛铜/AntiPad 热孔）；
+        // 30 L6 异网 via/pin 可有 ETCH 无 pour。
+        if (planeNegLayerIds.has(padLid)) {
           const stackId = String(def?.padstack_def_id || "");
           const clearMm = plotNegClearMm(
             stackId,
@@ -3567,23 +3570,13 @@ function projectToGerbvLayers(
           if (clearMm > 0) {
             ensure(padLid).addFlashCircle(pinXmm, pinYmm, clearMm, false);
           }
+          continue;
         }
-        continue;
       }
-      // Allegro：无网络通孔（安装孔等；hqpcbx 常写 net_id=0）在**有铺铜的内层**
-      // 只保留铺铜开窗（样板 03 金标 SIG/GND 仅 Clear，TOP=Clear+Dark）。
-      // 无铺铜的内层照常闪盘（样板 01 L02…L11 金标有 NUT/安装孔盘；曾漏 248 盘 ≈293 mm²）。
-      if (
-        !fromKicad &&
-        !fromAltium &&
-        hole > 0 &&
-        !netIdPresent(pinNet) &&
-        copperOrder.includes(layerKey) &&
-        !outerCopperKeys.has(layerKey) &&
-        pourCopperKeys.has(layerKey)
-      ) {
-        continue;
-      }
+      // Allegro 无网络通孔（安装孔 / NPTH）：金标按 padstack Regular 闪盘（42/33/41
+      // 内层 Ø2.6–3.0 等），不得因「有铺铜内层」跳过暗闪。开窗仍由 pour VOID /
+      // AntiPad CLEAR 负责；有 Regular 几何就闪，无则本就不会进入 pads。
+      // （旧逻辑跳过导致 42/33/41 内层同面积 goldOnly≈126/210/161；03 铜残差与此无关。）
       // Altium `_um`：内层已标移除 → 跳过暗闪（留几何给铺铜开窗；AD024 安装孔）。
       {
         const umBits = unusedMidByStack.get(String(def?.padstack_def_id || ""));
@@ -3673,11 +3666,8 @@ function projectToGerbvLayers(
       // 无 pour 的内层（44 GND02/SIG03 金标仍闪满盘/via）不抑制——否则 183→12。
       // 有 pour 时必须抑制（24 L3），禁止整层放开。
       // 外层 pad 仍不走此门：外层无 pour 时连通判定过严会误杀金标仍闪的 SMD/通孔盘。
-      // 正片 plane 同网：与 via 一致，允许 dark，不再二次 suppressConnected。
-      const planeSameNetPad =
-        planeLayerIds.has(padLid) && planeAllowsDarkNet(padLid, pinNet);
+      // 注意：不可对全部通孔（hole>0）豁免抑制——14/24/48 会 liteOnly 过闪数百 mm²。
       if (
-        !planeSameNetPad &&
         viaSuppressLayerIds.has(padLid) &&
         copperOrder.includes(layerKey) &&
         !outerCopperKeys.has(layerKey) &&
@@ -4076,8 +4066,9 @@ function projectToGerbvLayers(
               if (clearDia > 0) ensure(lid).addFlashCircle(x, y, clearDia, false);
               continue;
             }
-            // 正片异网：内层 suppress → 不 dark；起止层仍 flash（antipad 由 VOID/CLEAR）。
-            if (viaSuppressLayerIds.has(lid) && !viaEndpoint) continue;
+            // 正片异网：勿在此直接 continue。Cadence Suppress = 抑「未连通」盘；
+            // 连通含同网走线（30 L6 V5_0D 有 ETCH 无 pour）。交下方 suppressConnected。
+            // 起止层仍走 Regular（viaEndpoint 跳过 suppressConnected）。
           }
           // 正片 plane dark：VOID 开窗后仍 flash 盘（热焊盘盘心常落在 compact VOID 内）。
         } else if (skipViaInPourHole(lid, viaNet, x, y)) {
@@ -4087,15 +4078,7 @@ function projectToGerbvLayers(
         // Suppress：有 pour 岛才连通抑制；无 pour 闪满 padstack（与 pads 一致）。
         // 外层：全量 suppressConnected 过严（14 TOP 186→321）；仅抑制无网 via。
         // 起止层不走内层 suppressConnected（同上 internal 语义）。
-        // 正片 plane 同网：photoplot 已允许 dark；勿再因热孔>thermOD 被 suppressConnected 误杀
-        // （金标 Direct/Flash 同网在 antipad VOID 内仍 Regular dark；30 L6 同网漏闪）。
-        const planeSameNetDark =
-          planeLayerIds.has(lid) && planeAllowsDarkNet(lid, viaNet);
-        if (
-          !planeSameNetDark &&
-          viaSuppressLayerIds.has(lid) &&
-          pourIslandsByLayer.has(lid)
-        ) {
+        if (viaSuppressLayerIds.has(lid) && pourIslandsByLayer.has(lid)) {
           if (outerCopper.has(lid)) {
             if (!netIdPresent(viaNet)) continue;
           } else if (!viaEndpoint) {
@@ -4220,20 +4203,13 @@ function projectToGerbvLayers(
               if (clearDia > 0) ensure(lid).addFlashCircle(x, y, clearDia, false);
               continue;
             }
-            // 正片异网：仅抑 internal；起止层仍 Regular dark。
-            if (viaSuppressLayerIds.has(lid) && !viaEndpoint) continue;
+            // 正片异网：交 suppressConnected（走线/岛铜/AntiPad 热孔）；勿盲 continue。
           }
           // 正片 plane dark：勿因 compact VOID 跳过 flash。
         } else if (skipViaInPourHole(lid, viaNet, x, y)) {
           continue;
         }
-        const planeSameNetDark =
-          planeLayerIds.has(lid) && planeAllowsDarkNet(lid, viaNet);
-        if (
-          !planeSameNetDark &&
-          viaSuppressLayerIds.has(lid) &&
-          pourIslandsByLayer.has(lid)
-        ) {
+        if (viaSuppressLayerIds.has(lid) && pourIslandsByLayer.has(lid)) {
           if (outerCopper.has(lid)) {
             if (!netIdPresent(viaNet)) continue;
           } else if (!viaEndpoint) {

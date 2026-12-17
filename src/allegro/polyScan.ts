@@ -526,6 +526,11 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
     keptPolys.push(...namedOnly);
     board.pours = keptPolys;
   }
+  // PlotNeg LPD 外框：官方板框优先，否则 boardPick（与 V5 ScanShapeEmit 一致）。
+  board.outlines = [];
+  if (outline.poly && outline.poly.pts.length >= 3) {
+    board.outlines.push(outline.poly);
+  }
   const byLayer = new Map<number, number>();
   let named = 0;
   for (const pour of keptPolys) {

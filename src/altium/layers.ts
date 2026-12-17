@@ -70,6 +70,8 @@ export function isAltiumCopperLayer(
  * 焊盘是否参与 Gerber 铜/阻焊/锡膏：仅 Top / Mid / Bottom / MultiLayer。
  * Mechanical / Overlay / Paste / Mask 等层上的 Pad（如 AD008 Mech14 装配点）
  * 若当 SMD 写出，会在底铜/底阻焊/底锡膏多出整片 Ø1 开窗（B Paste ~75、B Mask 部分）。
+ * Paste 层 Pad（35/36）走 `isAltiumPastePadLayer`，只写锡膏、不写铜。
+ * Overlay 层 Pad（33/34）走 `isAltiumSilkPadLayer`，只写丝印、不写铜。
  */
 export function isAltiumSignalPadLayer(
   altiumLayer: number,
@@ -78,6 +80,16 @@ export function isAltiumSignalPadLayer(
 ): boolean {
   if (altiumLayer === 74) return true; // MultiLayer
   return altiumCopperIndex(altiumLayer, copperCount, stackCopper) >= 0;
+}
+
+/** Altium Top Paste(35) / Bottom Paste(36) 专用焊盘（通孔旁手工锡膏窗等）。 */
+export function isAltiumPastePadLayer(altiumLayer: number): boolean {
+  return altiumLayer === 35 || altiumLayer === 36;
+}
+
+/** Altium Top/Bottom Overlay(33/34) 专用焊盘（丝印闪光条，AD100 金标 ~227 D03）。 */
+export function isAltiumSilkPadLayer(altiumLayer: number): boolean {
+  return altiumLayer === 33 || altiumLayer === 34;
 }
 
 /** Map Altium internal layer id to hqpcbx layer_id. */
