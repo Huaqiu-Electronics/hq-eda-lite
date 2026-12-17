@@ -1224,14 +1224,16 @@ function projectToGerbvLayers(
   const altiumPlaneIslandNetsByPhys = new Map<number, Set<string>>();
   const altiumPlaneIslandNetsByLid = new Map<number, Set<string>>();
   /** 平面对象网匹配（仅正式 NET 名，不做点含/岛分组）：
-   * - 有平面层 Polygon/Fill NET 集合：objNet∈集合（AD057 分割面 Direct；AD013 stale 单网纠正）。
-   * - 否则有 PLANE{n}NETNAME 单网：精确匹配。
-   * - 否则不同网（整圆开窗）。 */
+   * - 有 PLANE{n}NETNAME 单网：精确匹配（优先）。
+   *   多网层若先用 Polygon/Fill 网并集，会把异网 via（如 GND on +3V3）误判同网，
+   *   Direct 免开窗 → AD019 InP2 ~164 / AD013 InP 百级假缺窗。
+   * - 无 PLANE 单网时，有平面层 Polygon/Fill NET 集合：objNet∈集合（AD057 无 PLANE 名的分割面 Direct）。
+   * - 否则不同网（整圆开窗）。禁点含多岛。 */
   const isAltiumPlaneSameNet = (lid: number, objNet: string): boolean => {
-    const inets = altiumPlaneIslandNetsByLid.get(lid);
-    if (inets && inets.size > 0) return inets.has(objNet);
     const planeNet = altiumPlaneNetByLid.get(lid);
     if (planeNet) return objNet === planeNet;
+    const inets = altiumPlaneIslandNetsByLid.get(lid);
+    if (inets && inets.size > 0) return inets.has(objNet);
     return false;
   };
   let altiumPlaneConnectPadDirect = false;
@@ -5215,13 +5217,21 @@ function projectToGerbvLayers(
     } catch (_) {}
     // KiCad labels always carry thicknessMm+charWidthMm (or kicad* flags).
     // Altium: properties.source==="altium" or font_type set without KiCad props.
-    const isKicadLabel =
-      !!props &&
-      (props.kicadMirror === true ||
-        props.kicadMultiline === true ||
-        (Number(props.thicknessMm) > 0 && Number(props.charWidthMm) > 0));
+    // V5 曾写 header 含 is_locked 但行缺 properties_json → props 空；不得把
+    // font_type=stroke / StrokeSans 误判成 Altium（否则 Ω 等非 ASCII 强要 TTF）。
+    const fontFamilyRaw = String(row.font_family || "");
     const fontTypeRaw = String(row.font_type || "").toLowerCase();
     const strokeFontRaw = String(row.stroke_font || "").toLowerCase();
+    const isKicadStrokeFamily = /^strokesans$/i.test(
+      fontFamilyRaw.replace(/[\s_-]+/g, ""),
+    );
+    const isKicadLabel =
+      fromKicad ||
+      isKicadStrokeFamily ||
+      (!!props &&
+        (props.kicadMirror === true ||
+          props.kicadMultiline === true ||
+          (Number(props.thicknessMm) > 0 && Number(props.charWidthMm) > 0)));
     const profileStroke = String(exportProfile.font.defaultStrokeFont || "")
       .toLowerCase()
       .replace(/[\s_-]+/g, "");
