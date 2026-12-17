@@ -11,14 +11,15 @@ import { runDrcDiffNet } from "../src/service/drc/DrcDiffCheck";
 import { CopperSource } from "../src/service/copper/source";
 import { computeCopperLayers } from "../src/service/copper/layerParallel";
 import { CopperOptions } from "../src/service/copper/options";
+import { CopperFillSvc } from "../src/service/copper/fillService";
 
 /** 每项用例独立建板，释放数据库后再清理本项临时目录。坐标和铜宽单位为 mm。 */
-function imported(t: TestContext, zones: string) {
+function imported(t: TestContext, zones: string, setup = "") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-priority-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const kicadPath = path.join(dir, "board.kicad_pcb"), hqpcbxPath = path.join(dir, "board.hqpcbx");
   fs.writeFileSync(kicadPath, `(kicad_pcb (version 20260101) (generator pcbnew)
-    (layers (0 "F.Cu" signal) (31 "B.Cu" signal)) (setup)
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal)) (setup ${setup})
     (net 1 "GND") (net 2 "VCC") ${zones})`);
   convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
   const opened = openHqpcbxText(fs.readFileSync(hqpcbxPath, "utf8"));
@@ -69,7 +70,7 @@ test("优先级占位规则保留原生缺省值并拒绝未知形状", () => {
   assert.throws(() => options.read('{"priority_geometry":"unknown"}'), /占位形状无效/);
 });
 
-test("KiCad 窄三角与相邻同网区共同满足最小宽度，跨线程仍只发布本区", async t => {
+test("KiCad 窄三角独立执行最小宽度，邻区重叠也不能补宽", async t => {
   const db = imported(t, `
     (segment (start 0.4 0.1) (end 1 0.1) (width 0.2) (layer "F.Cu") (net 1))
     (zone (net 1) (net_name "GND") (layer "F.Cu") (priority 54) (min_thickness 0.25)
@@ -79,13 +80,10 @@ test("KiCad 窄三角与相邻同网区共同满足最小宽度，跨线程仍�
   await ClipperRuntime.load();
   const batch = new CopperBatch(), zones = batch.list(db);
   const prepared = batch.prepare(db, zones.map(zone => zone.id));
-  assert.equal(prepared.sources[0].plan.widthSupport!.length, 1);
-  // 同网线没有穿过三角形，不能按 V5 的失连 Full 规则反向切空补铜。
-  assert.equal(prepared.sources[0].plan.fullContact, "direct");
   const parallel = await computeCopperLayers(prepared.sources, prepared.completed);
   const results = batch.run(db, zones.map(zone => zone.id));
-  assert.deepEqual(results.map(result => result.islands), [1, 1]);
-  // 邻区只用于制造宽度证明，结果逐顶点一致；没有新增跨网避让例外。
+  // 0.25 mm 直角三角形的内切圆直径约 0.146 mm，只允许邻区保留铜。
+  assert.deepEqual(results.map(result => result.islands), [0, 1]);
   for (const zone of zones)
     assert.deepEqual(parallel.get(zone.id)!.curves, new CopperSource().read(db, zone.id, "ACTUAL").curves);
   assert.equal(runDrcDiffNet(db).rows.length, 0);
@@ -106,4 +104,143 @@ test("KiCad 同优先级异网区按 UUID 降序排序，不依赖文件中的�
   assert.deepEqual(results.map(r => r.islands), [1, 0]);
   // 明确优先级仍优先于 UUID；本项仅覆盖源优先级相同的决胜规则。
   assert.equal(runDrcDiffNet(db).rows.length, 0);
+});
+
+/** 异网竖线把高区分为左右两块，左侧可选直连走线，右侧无接触。尺寸单位为 mm。 */
+function dividedZone(fill: string, contact = true) {
+  return `
+    (segment (start 5 -1) (end 5 6) (width 0.4) (layer "F.Cu") (net 1))
+    ${contact ? '(segment (start 1 2) (end 2 2) (width 0.2) (layer "F.Cu") (net 2))' : ""}
+    (zone (net 2) (layer "F.Cu") (priority 3) (min_thickness 0.25) (fill yes ${fill})
+      (polygon (pts (xy 0 0) (xy 10 0) (xy 10 5) (xy 0 5))))`;
+}
+
+/** 模拟宿主显式修改铜区规则。保留源快照、热连接和优先级，避免退化为普通原生区测试。 */
+function setPolicy(db: ReturnType<typeof imported>, id: string, policy: string, area = 0) {
+  db.prepare("UPDATE copper_pour SET raw_geom_json=json_set(raw_geom_json, '$.island_policy', ?, '$.min_island_area', ?) WHERE id=?")
+    .run(policy, area, id);
+}
+
+test("KiCad 同网过孔只搭接边缘时按 Full 资格避让，旧布尔来源和新快照一致", async t => {
+  const db = imported(t, `
+    (via (at -0.1 2) (size 1) (drill 0.5) (layers "F.Cu" "B.Cu") (net 1))
+    (zone (net 1) (layer "F.Cu") (min_thickness 0.1)
+      (polygon (pts (xy 0 0) (xy 4 0) (xy 4 4) (xy 0 4))))`);
+  await ClipperRuntime.load();
+  const batch = new CopperBatch(), id = batch.list(db)[0].id;
+  const { sources, completed } = batch.prepare(db, [id]);
+  const output = (await computeCopperLayers(sources, completed)).get(id)!;
+  assert.equal(output.report.full_contact_rejected, 1);
+  assert.equal(output.curves.length, 1);
+  // 旧工程的来源标记也不能绕过资格判定。
+  db.prepare("UPDATE copper_pour SET raw_geom_json=json_set(raw_geom_json, '$.source_kicad', json('true')) WHERE id=?").run(id);
+  assert.equal(batch.run(db, [id])[0].report.full_contact_rejected, 1);
+  assert.deepEqual(new CopperSource().read(db, id, "ACTUAL").curves, output.curves);
+});
+
+test("KiCad 高区去掉无接触铜岛后低区能回填，预览与两条批次路径一致", async t => {
+  const db = imported(t, dividedZone("") + `
+    (zone (net 1) (layer "F.Cu") (min_thickness 0.25)
+      (polygon (pts (xy 6 1) (xy 9 1) (xy 9 4) (xy 6 4))))`);
+  await ClipperRuntime.load();
+  const batch = new CopperBatch(), ids = batch.list(db).map(z => z.id);
+  setPolicy(db, ids[0], "remove_unconnected");
+  const prepared = batch.prepare(db, ids);
+  const parallel = await computeCopperLayers(prepared.sources, prepared.completed);
+  const results = batch.run(db, ids);
+  assert.deepEqual(results.map(r => r.islands), [1, 1]);
+  // 单凭低区有铜不足以通过，验证高区保留的是带接触的左半边。
+  assert.ok(parallel.get(ids[0])!.curves[0].outer.every(edge => edge.a.x < 5_000_000));
+  for (const id of ids) {
+    const saved = new CopperSource().read(db, id, "ACTUAL").curves;
+    assert.deepEqual(parallel.get(id)!.curves, saved);
+    assert.deepEqual(new CopperFillSvc().preview(db, id).curves, saved);
+  }
+  assert.equal(runDrcDiffNet(db).rows.length, 0);
+});
+
+for (const mode of ["", "0", "1", "2"]) {
+  test(`KiCad 孤岛模式 ${mode || "缺省"} 只保存在来源快照，按宿主规则过滤`, async t => {
+    const db = imported(t, dividedZone(mode ? `(island_removal_mode ${mode}) (island_area_min 25)` : ""));
+    await ClipperRuntime.load();
+    const batch = new CopperBatch(), id = batch.list(db)[0].id;
+    const { rules, plan } = new CopperFillSvc().prepare(db, id);
+    assert.equal(plan.islandMinArea, undefined);
+    assert.equal(rules.values.source_kicad.file_version, 20260101);
+    assert.deepEqual(rules.values.source_kicad.fill, mode
+      ? ["fill", "yes", ["island_removal_mode", mode], ["island_area_min", "25"]] : ["fill", "yes"]);
+    assert.equal(batch.run(db, [id])[0].islands, 2);
+    // 右侧岛约 23 mm²；左侧连接岛在两种阈值下都必须保留。
+    setPolicy(db, id, "remove_small", 25e12);
+    assert.equal(batch.run(db, [id])[0].islands, 1);
+    setPolicy(db, id, "remove_small", 20e12);
+    assert.equal(batch.run(db, [id])[0].islands, 2);
+  });
+}
+
+test("显式删除失连岛时 KiCad 整区无接触可发布空 ACTUAL", async t => {
+  const db = imported(t, dividedZone("(island_removal_mode 0)", false));
+  await ClipperRuntime.load();
+  const batch = new CopperBatch(), id = batch.list(db)[0].id;
+  assert.equal(batch.run(db, [id])[0].islands, 2);
+  setPolicy(db, id, "remove_unconnected");
+  const [result] = batch.run(db, [id]);
+  assert.equal(result.islands, 0);
+  assert.equal(result.report.islands?.removed, 2);
+  assert.deepEqual(new CopperSource().read(db, id, "ACTUAL").curves, []);
+});
+
+test("同网邻区包围盒重叠不能豁免失连岛过滤", async t => {
+  // 右侧铜未接触 x=12 的导体，邻区的 BASE 不能代替实体锚点。
+  const db = imported(t, dividedZone("") + `
+    (segment (start 11 2) (end 12 2) (width 0.2) (layer "F.Cu") (net 2))
+    (zone (net 2) (layer "F.Cu")
+      (polygon (pts (xy 8 1) (xy 13 1) (xy 13 4) (xy 8 4))))`);
+  await ClipperRuntime.load();
+  const batch = new CopperBatch();
+  const ids = batch.list(db).map(z => z.id);
+  setPolicy(db, ids[0], "remove_unconnected");
+  const [high] = batch.run(db, ids);
+  assert.equal(high.islands, 1);
+  assert.equal(high.report.islands?.connected, 1);
+  assert.equal(high.report.islands?.removed, 1);
+});
+
+for (const margin of [0, 0.35, 0.5]) {
+  test(`KiCad 板边间距 ${margin} mm 同时限制底层外框和开槽`, async t => {
+    // 用底层验证全板边距规则不会因数据库缺省层号为 0 而只在顶层生效。
+    const db = imported(t, `
+      (gr_rect (start 0 0) (end 20 20) (layer "Edge.Cuts") (fill no))
+      (gr_rect (start 8 8) (end 12 12) (layer "Edge.Cuts") (fill no))
+      (zone (net 1) (layer "B.Cu") (min_thickness 0.1)
+        (polygon (pts (xy 0 0) (xy 20 0) (xy 20 20) (xy 0 20))))`,
+      margin === 0.5 ? "" : `(min_copper_edge_clearance ${margin})`);
+    await ClipperRuntime.load();
+    const id = new CopperBatch().list(db)[0].id;
+    const { curves } = new CopperFillSvc().preview(db, id);
+    assert.equal(curves.length, 1);
+    assert.equal(curves[0].holes.length, 1);
+    // 额外构造余量小于 0.01 mm，约束上下界防止重复应用边距。
+    const outside = Math.min(...curves[0].outer.map(e => e.a.x)) / 1e6;
+    const slot = 8 - Math.min(...curves[0].holes[0].map(e => e.a.x)) / 1e6;
+    for (const distance of [outside, slot]) assert.ok(distance >= margin && distance < margin + 0.01, String(distance));
+  });
+}
+
+test("KiCad 非法孤岛规则不能退化为无条件删除", t => {
+  for (const rule of ["(island_removal_mode 3)", "(island_removal_mode 2) (island_area_min -1)"])
+    assert.throws(() => imported(t, dividedZone(rule)), /KiCad zone island_.*无效/);
+});
+
+test("KiCad 板边间距覆盖整个窄区时允许空铜，不能回退为不裁切", async t => {
+  const db = imported(t, `
+    (gr_rect (start 0 0) (end 10 10) (layer "Edge.Cuts") (fill no))
+    (zone (net 1) (layer "F.Cu") (min_thickness 0.1)
+      (polygon (pts (xy 0 1) (xy 0.4 1) (xy 0.4 9) (xy 0 9))))`);
+  await ClipperRuntime.load();
+  const batch = new CopperBatch(), id = batch.list(db)[0].id;
+  const [result] = batch.run(db, [id]);
+  assert.equal(result.islands, 0);
+  // 保存后仍有已完成的 ACTUAL 槽，查找者不能再把这个窄区当成障碍物。
+  assert.deepEqual(new CopperSource().read(db, id, "ACTUAL").curves, []);
 });

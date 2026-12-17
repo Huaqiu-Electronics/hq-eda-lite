@@ -17,33 +17,35 @@ function triangle(): CopperPlan {
     board: [], obstacles: [], tracks: [], minWidth: 250000 };
 }
 
-test("同网邻区为窄补铜提供制造宽度，发布仍只落在本区", () => {
-  const plan = triangle(), run = new CopperNativeRun(), clip = new ClipRegionBool();
+test("窄补铜只能依靠本区 BASE 满足最小铜宽", () => {
+  const plan = triangle(), run = new CopperNativeRun();
   assert.equal(run.run(plan).curves.length, 0);
-  plan.widthSupport = [{ base: rect(-500000, -500000, 1500000, 1500000), blockers: [] }];
-  const result = run.run(plan);
+  // 缩小最小铜宽后可以成面，且恢复不越过原始斜边。
+  plan.minWidth = 100000;
+  const result = run.run(plan), clip = new ClipRegionBool();
   assert.equal(result.curves.length, 1);
   assert.equal(clip.run("difference", result.curves, plan.base).length, 0);
   assert.equal(math.contains(result.curves, { x: 175000, y: 75000 }), true);
 });
 
-test("相邻支撑不能跨越断开的同网边界或被异网边界完全隔断", () => {
-  const far = triangle();
-  far.widthSupport = [{ base: rect(300000, -500000, 1000000, 1500000), blockers: [] }];
-  assert.equal(new CopperNativeRun().run(far).curves.length, 0);
-  const covered = triangle();
-  covered.widthSupport = [{ base: rect(-500000, -500000, 1500000, 1500000), blockers: covered.base }];
-  assert.equal(new CopperNativeRun().run(covered).curves.length, 0);
+test("同一 BASE 的独立分量分别通过最小宽度判断", () => {
+  const plan = triangle(), large = rect(300000, -500000, 1000000, 1500000);
+  plan.base.push(...large);
+  const result = new CopperNativeRun().run(plan);
+  assert.equal(result.curves.length, 1);
+  assert.equal(new ClipRegionBool().run("difference", result.curves, large).length, 0);
 });
 
-test("制造支撑必须承受真实异网避让和板域裁切", () => {
+test("满足宽度的 BASE 经避让和板域裁切后仍须满足最小铜宽", () => {
   const plan = triangle();
-  plan.widthSupport = [{ base: rect(-500000, -500000, 1500000, 1500000), blockers: [] }];
-  // 邻区存在不允许跨过覆盖本区的异网导体。间距仍按 0.2 mm 执行。
-  plan.obstacles = [{ curves: rect(-500000, -500000, 1500000, 1500000), clearance: 200000 }];
+  const narrow = plan.base;
+  plan.base = rect(0, 0, 1000000, 1000000);
+  assert.equal(new CopperNativeRun().run(plan).curves.length, 1);
+  // 障碍左侧只剩 0.4 - 0.2 = 0.2 mm，低于 0.25 mm。
+  plan.obstacles = [{ curves: rect(400000, -500000, 1000000, 2000000), clearance: 200000 }];
   assert.equal(new CopperNativeRun().run(plan).curves.length, 0);
   plan.obstacles = [];
-  // 相邻同网铜落在板外时不能用来证明板内补片的制造宽度。
-  plan.board = plan.base;
+  // 板内只剩窄三角形，板外铜不能参与宽度恢复。
+  plan.board = narrow;
   assert.equal(new CopperNativeRun().run(plan).curves.length, 0);
 });

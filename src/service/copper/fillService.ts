@@ -7,13 +7,12 @@ import type { CopperPlan } from "../../board/copper/nativeRun";
 import type { CopperThermal } from "../../board/copper/thermalGeometry";
 import type { CurveSet } from "../../geometry/curveTypes";
 import { createCopperInputCache, prepareCopperInput } from "./input";
-import { spacingResolver } from "./gapRules";
+import { kicadBoardGap, spacingResolver } from "./gapRules";
 import { CopperOptions, type CopperRules } from "./options";
 import { CopperSource } from "./source";
 import type { ThermalRule } from "./thermalRules";
 import { DesignRuleObjectType } from "../DesignRuleService";
 import { CopperBatchReads } from "./batchReads";
-import { CopperWidth } from "./widthSupport";
 
 export type CopperPrepared = {
   id: string; revision: number; layer: number; net: number; rules: CopperRules; plan: CopperPlan;
@@ -43,8 +42,6 @@ export class CopperFillSvc {
     if (rules.fixed) throw boardError(409, "固定铜形不支持重新铺铜");
     const layer = Number(row.layer_id), net = Math.max(0, Number(row.net_id));
     const plan: CopperPlan = { base: source.curves, board: [], obstacles: [], tracks: [], minWidth: rules.minWidth };
-    // KiCad 的同网直连导体不因中心落在本铜区以外而变成避让对象。
-    plan.fullContact = rules.values.source_kicad ? "direct" : "qualified";
     // 来源占位规则属于配方，必须与有效间距一起可追溯并能跨线程传递。
     plan.ruleSnapshot = { values: structuredClone(rules.values), mode: rules.mode,
       minWidth: rules.minWidth, clearance: rules.clearance, avoid: rules.avoid,
@@ -59,6 +56,11 @@ export class CopperFillSvc {
     const input = prepareCopperInput(db, id, rules, inputCache);
     stamp("object_input_ms");
     plan.board = input.boardOutlines.flatMap(area => this.codec.regions([area.rings]));
+    // 读取实时规则，单区预览和分层 worker 使用同一份板边距离快照。
+    if (plan.board.length && rules.values.source_kicad) {
+      plan.boardClearance = kicadBoardGap(db);
+      plan.ruleSnapshot.boardClearance = plan.boardClearance;
+    }
     plan.limits = { copperOut: input.keepouts.flatMap(area => this.codec.regions([area.rings])),
       routeOut: input.routeOut.flatMap(area => this.codec.regions([area.rings])),
       routeIn: input.routeIn.flatMap(area => this.codec.regions([area.rings])) };
@@ -124,8 +126,6 @@ export class CopperFillSvc {
     }
     stamp("via_geometry_ms");
     this.higher(db, result);
-    // 只有 KiCad 来源使用相邻同网边界支撑，原生板的制造域保持既有合同。
-    plan.widthSupport = new CopperWidth().read(db, result, this.reads);
     stamp("higher_copper_ms");
     timing.total_ms = performance.now() - started;
     return result;
@@ -153,8 +153,9 @@ export class CopperFillSvc {
     const rows = this.reads?.layer(target.layer) ?? db.prepare("SELECT CAST(id AS TEXT) AS id,CAST(net_id AS TEXT) AS net_id,raw_geom_json FROM copper_pour WHERE layer_id=? ORDER BY id").all(target.layer);
     for (const row of rows) {
       const id = String(row.id), net = Math.max(0, Number(row.net_id));
-      // 当前同网区不互相避让；来源适配不能将同网导体转换为异网障碍。
-      if (id === target.id || (net > 0 && net === target.net)) continue;
+      if (id === target.id) continue;
+      // 同网邻区既不参与优先级避让，也不能用它的 BASE 为本区证明连接或铜宽。
+      if (net > 0 && net === target.net) continue;
       const rules = this.reads ? this.reads.options({ id, net_id: String(row.net_id), raw_geom_json: row.raw_geom_json })
         : new CopperOptions().read(row.raw_geom_json, false);
       if (rules.mode === 0) continue;

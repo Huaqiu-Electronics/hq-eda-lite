@@ -37,7 +37,7 @@ import {
   parseKicadTentingSides,
 } from "./pcbPlotParams";
 import { expandImportedBoardText } from "./boardText";
-import { readZoneThermal } from "./zoneRules";
+import { readZoneIslands, readZoneThermal } from "./zoneRules";
 import {
   arcFromSME,
   layerHasKnockout,
@@ -879,7 +879,7 @@ function parseZone(node: KicadNode): KicadZone {
     if (c) rules[key] = c.kids.slice(1).map((k) => (k.isList ? head(k) : k.atom));
   }
   return {
-    rules: { ...rules, ...readZoneThermal(node) },
+    rules: { ...rules, ...readZoneThermal(node), ...readZoneIslands(node) },
     uuid: (prop1(node, "uuid") || prop1(node, "tstamp")).toLowerCase(),
     netId: readNetId(node),
     netName: readNetName(node),
