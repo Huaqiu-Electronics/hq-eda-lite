@@ -11,7 +11,9 @@ import {
 } from "./boardEdit";
 import { conductorLayers, copperSpan } from "./layerSpan";
 import { toDbu, typedId } from "./sections";
-import { addVia } from "./vias";
+import { addVia, createViaLayerRadiusLookup } from "./vias";
+import { createBoardClearanceResolver } from "./boardRules";
+import { copperClearance } from "./copperClearance";
 
 const TABLE_TRACE_PATH = 28;
 const TABLE_TRACE_SEG = 31;
@@ -29,6 +31,7 @@ function assertAngle45(x1: number, y1: number, x2: number, y2: number) {
   );
 }
 
+/** 两端点和多段折线请求统一转为毫米坐标，写入前再量化。 */
 function normalizePointsMm(track: Record<string, unknown>): {
   x: number;
   y: number;
@@ -96,6 +99,7 @@ function normalizeNetNameInput(raw: unknown): string | undefined {
   return raw.trim();
 }
 
+/** 按目标网络及真实导体层解析规则。所有子操作共用调用方的编辑事务。 */
 export function appendTrackAndVias(
   board: BoardEdit,
   track: Record<string, unknown>,
@@ -119,13 +123,7 @@ export function appendTrackAndVias(
     );
   }
 
-  const widthMm =
-    track.width !== undefined ? numberArg(track.width, "width") : 0.25;
-  const width = dbu(widthMm);
-  if (width <= 0) {
-    throw boardError(400, "track width must be positive");
-  }
-
+  // 层号与 Design Rules 中的 layer_id 相同，不使用导体层序号。
   let layer = 0;
   if (track.layer !== undefined) {
     if (
@@ -146,6 +144,7 @@ export function appendTrackAndVias(
   }
   const viaInputs = (track.vias as unknown[] | undefined) || [];
 
+  // 同时传入名称和 ID 时必须唯一指向同一网络。
   const reqNetId = normalizeNetIdInput(track.netId);
   const reqNetName = normalizeNetNameInput(track.net);
   const definedNets = board.rows("constraint_net");
@@ -172,15 +171,28 @@ export function appendTrackAndVias(
     }
   }
 
+  // 网络归属确定后才能选择单端或差分线宽，返回值与实际写入精度一致。
+  const rules = createBoardClearanceResolver(board);
+  const width = rules.trackWidth(resolvedNetId, layer, track.width);
+  const widthMm = width / 1e6;
   const segCount = ptsDbu.length - 1;
+  const route = { net_id: resolvedNetId, layer_id: String(layer), width_mm: String(width) };
+  // 完整检查每一段，失败时连路径 ID 的高水位都不修改。
+  const legs = ptsDbu.slice(1).map((end, i) => ({
+    layer_id: route.layer_id, width_mm: route.width_mm, segment_type: "1",
+    x1_mm: String(ptsDbu[i].x), y1_mm: String(ptsDbu[i].y),
+    x2_mm: String(end.x), y2_mm: String(end.y),
+  }));
+  copperClearance(board, undefined, createViaLayerRadiusLookup(board), rules)
+    .checkTracks(new Map(legs.map(leg => [leg, route])));
+
+  // 几何与间距通过后才分配真实主键和对象节点。
   const pathId = board.nextId("trace_path", TABLE_TRACE_PATH);
   const first = ptsDbu[0];
   const last = ptsDbu[ptsDbu.length - 1];
   board.table("trace_path").add({
     id: pathId,
-    net_id: resolvedNetId,
-    layer_id: String(layer),
-    width_mm: String(width),
+    ...route,
     segment_count: String(segCount),
     x1_mm: String(first.x),
     y1_mm: String(first.y),
@@ -188,6 +200,7 @@ export function appendTrackAndVias(
     y2_mm: String(last.y),
   });
   const parentNodeId = board.addNode(pathId);
+  // 兼容旧版仅从线段读取网络的路径，超出安全整数范围的 ID 保留文本。
   const rawNetObj = {
     net: resolvedNet,
     netId: /^\d+$/.test(resolvedNetId) && Number.isSafeInteger(Number(resolvedNetId))
@@ -196,25 +209,19 @@ export function appendTrackAndVias(
   };
   const segmentIds: string[] = [];
   for (let i = 0; i < segCount; i++) {
-    const a = ptsDbu[i];
-    const b = ptsDbu[i + 1];
+    // 使用前面校验过的整数坐标，保持每段的线宽与父路径一致。
     const segId = board.nextId("trace_segment", TABLE_TRACE_SEG);
     board.table("trace_segment").add({
       id: segId,
-      layer_id: String(layer),
+      ...legs[i],
       seq_no: String(i),
-      segment_type: "1",
-      x1_mm: String(a.x),
-      y1_mm: String(a.y),
-      x2_mm: String(b.x),
-      y2_mm: String(b.y),
-      width_mm: String(width),
       raw_geom_json: JSON.stringify(rawNetObj),
     });
     board.addNode(segId, parentNodeId);
     segmentIds.push(segId);
   }
 
+  // 随线创建的过孔只允许连接当前网络并跨越目标层。
   const vias = viaInputs.map((item) => {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
       throw boardError(400, "each via must be a JSON object");
@@ -233,6 +240,7 @@ export function appendTrackAndVias(
       netId: resolvedNetId,
       net: resolvedNet,
     });
+    // 过孔落点由 addVia 校验，此处核对层跨度。
     const viaSpan = copperSpan(
       copper,
       String(created.fromLayer),
@@ -250,6 +258,7 @@ export function appendTrackAndVias(
   return {
     pathId,
     segmentIds,
+    // 单段接口仍可通过 segmentId 引用第一段。
     segmentId: segmentIds[0],
     net: resolvedNet,
     netId: resolvedNetId,

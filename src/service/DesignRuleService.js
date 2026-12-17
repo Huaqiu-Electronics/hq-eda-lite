@@ -11,7 +11,7 @@
  *   const rule = svc.getSpacingDefault();
  *
  * Lite 说明：addTrackWidthRule / addDiffTrackWidthRule / addSpaceRule 的层数取自
- *   构造选项 `_conductorCount`，或 `SELECT COUNT(DISTINCT layer) FROM designrule_track_width`
+ *   构造选项 `_conductorIds` 提供的真实层号，旧调用沿用 `_conductorCount`，或 `SELECT COUNT(DISTINCT layer) FROM designrule_track_width`
  *   （V5 用 LayerSchemaService.getConductorLayer / getAllLayerConfig，此处无该服务）。
  */
 
@@ -215,7 +215,7 @@ function parseGlobalDouble(raw) {
 class DesignRuleService {
   /**
    * @param {import("node:sqlite").DatabaseSync|null} [db]
-   * @param {{ _conductorCount?: number }} [options]
+   * @param {{ _conductorIds?: number[], _conductorCount?: number }} [options]
    */
   constructor(db = null, options = {}) {
     /** @type {import("node:sqlite").DatabaseSync|null} */
@@ -224,6 +224,7 @@ class DesignRuleService {
     this._workspace = null;
     /** @type {number|undefined} */
     this._conductorCount = options._conductorCount;
+    this._conductorIds = options._conductorIds?.slice();
   }
 
   /**
@@ -570,11 +571,13 @@ class DesignRuleService {
     const db = this._resolveDb(sql);
     if (!db) return DESIGNRULE_INVALID_VALUE;
     const [o1, o2] = normalizeObjectPair(type1, type2);
-    const rows = this._all(
-      db,
-      `SELECT space FROM ${TABLES.space} WHERE rulename = ? AND layer = ? AND object1 = ? AND object2 = ?`,
-      [toStr(strRule), toNum(layerType), o1, o2]
-    );
+    // 铜区导入矩阵允许反向存储，同一格按两种方向完整读取，与铺铜使用相同的对象对。
+    const copper = o1 === DesignRuleObjectType.eCopper || o2 === DesignRuleObjectType.eCopper;
+    const pair = copper && o1 !== o2;
+    const rows = this._all(db,
+      `SELECT space FROM ${TABLES.space} WHERE rulename = ? AND layer = ? AND
+       ((object1 = ? AND object2 = ?)${pair ? " OR (object1 = ? AND object2 = ?)" : ""})`,
+      [toStr(strRule), toNum(layerType), o1, o2, ...(pair ? [o2, o1] : [])]);
     if (!rows || !rows.length) return DESIGNRULE_INVALID_VALUE;
     return pickStrictSpacing(rows);
   }
@@ -1400,7 +1403,7 @@ class DesignRuleService {
       name,
     ]);
     if (dup) return;
-    const nLayer = this._resolveConductorLayerCount(db);
+    const nLayer = this._conductorIds?.length ?? this._resolveConductorLayerCount(db);
     if (nLayer <= 0) return;
     let nextId = this._nextId(db, TABLES.trackWidth);
     for (let i = 0; i < nLayer; i++) {
@@ -1408,7 +1411,7 @@ class DesignRuleService {
         !this._run(
           db,
           `INSERT INTO ${TABLES.trackWidth} (id, layer, widthrulename) VALUES (?, ?, ?)`,
-          [nextId++, i, name]
+          [nextId++, this._conductorIds?.[i] ?? i, name]
         )
       ) {
         return;
@@ -1501,7 +1504,7 @@ class DesignRuleService {
       [name]
     );
     if (dup) return;
-    const nLayer = this._resolveConductorLayerCount(db);
+    const nLayer = this._conductorIds?.length ?? this._resolveConductorLayerCount(db);
     if (nLayer <= 0) return;
     let nextId = this._nextId(db, TABLES.diffTrackWidth);
     for (let i = 0; i < nLayer; i++) {
@@ -1509,7 +1512,7 @@ class DesignRuleService {
         !this._run(
           db,
           `INSERT INTO ${TABLES.diffTrackWidth} (id, layer, widthrulename) VALUES (?, ?, ?)`,
-          [nextId++, i, name]
+          [nextId++, this._conductorIds?.[i] ?? i, name]
         )
       ) {
         return;
@@ -1589,7 +1592,7 @@ class DesignRuleService {
     const name = toStr(strRule);
     const dup = this._get(db, `SELECT id FROM ${TABLES.space} WHERE rulename = ? LIMIT 1`, [name]);
     if (dup) return;
-    const nLayer = this._resolveConductorLayerCount(db);
+    const nLayer = this._conductorIds?.length ?? this._resolveConductorLayerCount(db);
     if (nLayer <= 0) return;
     const template = buildConductorSpacingRows();
     let nextId = this._nextId(db, TABLES.space);
@@ -1599,7 +1602,7 @@ class DesignRuleService {
           !this._run(
             db,
             `INSERT INTO ${TABLES.space} (id, object1, object2, space, layer, rulename) VALUES (?, ?, ?, ?, ?, ?)`,
-            [nextId++, tpl.object1, tpl.object2, 0.2, i, name]
+            [nextId++, tpl.object1, tpl.object2, 0.2, this._conductorIds?.[i] ?? i, name]
           )
         ) {
           return;

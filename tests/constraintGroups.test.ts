@@ -13,12 +13,15 @@ const plugin = vm.createContext({ Page() {} });
 vm.runInContext(fs.readFileSync(path.join(__dirname,
   "../plugins/PCB/ConstraintsDemo/pages/constraints/constraints.hqs"), "utf8"), plugin);
 
+/** 读写共用工程连接，写入由 SqliteBoard 的实际事务负责回滚。 */
 function fixture(t, source = boardText) {
   const open = (text: string) => new SqliteBoard(new DatabaseSync(":memory:", { readBigInts: true }), text);
   let board = open(source);
   t.after(() => board.close());
   const read = (section: string) => board.readDatabase(db => readConstraintSnapshot(db, section, false));
+  // 模拟同一弹窗连续编辑，重开时明确丢弃缓存。
   const snapshots = new Map();
+  // 使用真实的整页转增量逻辑，避免只验证原生 API。
   const send = async (url: string, init?: RequestInit) => {
     const section = new URL(url, "http://localhost").searchParams.get("section")!;
     const result = init?.body
@@ -51,12 +54,106 @@ test("只修改异网间距时保留原始空白、数值精度、层次网络�
   const nets = f.read("nets").edit.rows;
   assert.equal(nets[0].voltage, 12);
   await f.apply("nets", nets.map(n => n.id === "3" ? n : { ...n, diffnetspace: "EdgeClr0.5" }));
+  // 未编辑列保留原始拼写，便于发现整行重写造成的精度变化。
   const expected = source.replace(row, row.replace("RF-0.2", "EdgeClr0.5"))
     .replace("2|SIG|RF-0.2|RF-0.2", "2|SIG|EdgeClr0.5|RF-0.2");
   assert.equal(f.text(), expected);
   f.reopen();
   assert.equal(f.text(), expected);
   assert.equal(f.read("nets").edit.rows[0].diffnetspace, "EdgeClr0.5");
+});
+
+// 规则只改名称时，网络行本身没有变化，旧草稿也必须失效。
+test("默认过孔过滤普通焊盘，候选改名使旧网络版本失效", t => {
+  const db = new DatabaseSync(":memory:", { readBigInts: true });
+  t.after(() => db.close());
+  db.exec(fs.readFileSync(path.join(__dirname, "../orm/generated/HQPCBLite_Table_Initialization.sql"), "utf8"));
+  db.exec(`INSERT INTO constraint_net(id,netname) VALUES(1,'GND');
+    INSERT INTO designrule_via(id,padstackname,isvia) VALUES(1,'pad',0),(2,'Via',1);
+    INSERT INTO designrule_space(id,object1,object2,layer,rulename,space) VALUES(1,1,2,0,'old',0.22)`);
+  const edit = () => readConstraintSnapshot(db, "nets", false).edit;
+  const before = edit();
+  assert.deepEqual(before.rules.defaultvia, ["Via"]);
+  // 模拟另一窗口修改规则，首次草稿的 revision 必须拒绝写入。
+  db.exec("UPDATE designrule_space SET rulename='new' WHERE id=1");
+  const apply = (revision: string, fields: object) =>
+    applyConstraintChanges(db, "nets", { revision, changes: [{ id: "1", fields }] });
+  assert.throws(() => apply(before.revision, { diffnetspace: "old" }), /已变化/);
+  assert.throws(() => apply(edit().revision, { diffnetspace: "old" }), /不存在的规则/);
+  assert.throws(() => apply(edit().revision, { defaultvia: "pad" }), /不存在的规则/);
+  assert.throws(() => apply(edit().revision, { minpropdelay: 3, maxpropdelay: 2 }), /最小约束/);
+});
+
+// 执行插件的查询投影、对话框和整页提交，确保页面临时 ID 不会进入工程。
+for (const section of ["pinPair", "matchGroup"]) test(section + " 新增、改名、迁移、延迟、删除及重开", async t => {
+  const f = fixture(t);
+  const page = { data: { selectedConstraintPage: "constraint." + section },
+    _constraintEdits: {}, setData(patch) { Object.assign(this.data, patch); } };
+  const key = plugin.constraintGroupKey(section);
+  const load = () => {
+    const { rows, edit } = f.read(section);
+    page.data[key] = plugin[section + "GroupsFromQueryRows"](plugin.prepareConstraintRows(section, rows, edit));
+    plugin.acceptConstraintRead(page, section, edit);
+    return page.data[key];
+  };
+  const commit = () => f.apply(section, plugin.constraintSubmitRows(page, section));
+  const pair = section === "pinPair";
+  load();
+  plugin.openConstraintDialog(page, section, "", []);
+  Object.assign(page.data, { constraintDialogName: "A", constraintDialogMembers: pair ? "1" : "1,2" });
+  plugin.confirmConstraintDialog(page);
+  assert.equal(page.data.showConstraintDialog, false);
+  const [created] = (await commit()).rows;
+  assert.ok(Number(created.id) > 0);
+  f.reopen();
+  const [group] = load();
+  if (pair) {
+    // 无匹配组也应能建立引脚对。所属网络按真实名称反查 ID。
+    assert.equal(created.matchGroup, "");
+    group.netName = "SIG";
+    Object.assign(group.members[0], { pinPair: "B", minPropDelay: "1.125", maxPropDelay: "2" });
+  } else {
+    assert.equal(created.baseline, 0);
+    Object.assign(group, { matchGroupName: "B", baseline: "SIG", relativeDelay: "-2.125", members: group.members.slice(1) });
+  }
+  // 网络变动属于原行更新，不能重新分配引脚对或匹配组的 ID。
+  const [saved] = (await commit()).rows;
+  assert.equal(saved.id, created.id);
+  f.reopen();
+  assert.deepEqual(f.read(section).edit.rows, [saved]);
+  const original = f.text();
+  if (pair) {
+    assert.deepEqual(saved, { ...created, netid: "2", pinpair: "B", minpropdelay: 1.125, maxpropdelay: 2 });
+    await assert.rejects(f.apply(section, [{ ...saved, netid: "999" }]), /网络/);
+    await assert.rejects(f.apply(section, [saved, { ...saved, id: "", netid: "1" }]), /重复/);
+    await assert.rejects(f.apply(section, [{ ...saved, maxpropdelay: "1" }]), /最小约束/);
+  } else {
+    assert.deepEqual(saved, { ...created, name: "B", member: "2", baseline: 2, relativedelay: -2.125 });
+    assert.deepEqual(f.read("nets").edit.rows.map(row => row.matchgroup), ["", "B", ""]);
+    await assert.rejects(f.apply(section, [{ ...saved, name: "C", member: "3" }]), /基准/);
+  }
+  // 无效的最终状态必须回滚，包括已经执行的归属及名称变动。
+  assert.equal(f.text(), original);
+  load();
+  page.data[key] = [];
+  assert.deepEqual((await commit()).rows, []);
+  f.reopen();
+  assert.deepEqual(f.read(section).edit.rows, []);
+  assert.deepEqual(f.read("nets").edit.rows.map(row => row.matchgroup), ["", "", ""]);
+});
+
+test("旧引脚对显式关联随匹配组改名、移除同步，独立引脚对不受影响", async t => {
+  const f = fixture(t);
+  const [group] = (await f.apply("matchGroup", [{ id: "", name: "G", member: "1 2", baseline: "1" }])).rows;
+  // 同一网络并存旧版显式关联和 V5 独立引脚对，只有前者应跟随改名。
+  const pairs = () => f.read("pinPair").edit;
+  f.patch("pinPair", { revision: pairs().revision, changes: [],
+    added: [{ name: "A", netId: "1", matchGroup: "G" }, { name: "B", netId: "1" }] });
+  await f.apply("matchGroup", [{ ...group, name: "Next" }]);
+  assert.deepEqual(pairs().rows.map(r => r.matchGroup), ["Next", ""]);
+  await f.apply("matchGroup", []);
+  f.reopen();
+  assert.deepEqual(pairs().rows.map(r => r.matchGroup), ["", ""]);
 });
 
 const groups = { netClass: "netclass", netGroup: "netgroup", diffPair: "diffpair" };
@@ -79,6 +176,7 @@ for (const [section, owner] of Object.entries(groups)) {
       assert.equal(page.data.showConstraintDialog, false);
     };
     const nets = () => f.read("nets").edit.rows;
+    // 删除后对照完整网络快照，确认没有改动其他类型的归属或电气参数。
     const initial = nets();
     load();
     dialog("", "Group-A", "1,2");
@@ -147,6 +245,7 @@ test("拒绝重复、无效、冲突成员和非法字段，回滚所有变动",
   const f = fixture(t);
   const [a] = (await f.apply("diffPair", [{ id: "", name: "A", member: "1 2" }])).rows;
   const baseline = f.text();
+  // 既有差分对改名与非法成员一起提交时，名称也应回滚。
   for (const member of ["", "1", "1 1", "1 2 3", "1 999", "1 3x"]) {
     await assert.rejects(f.apply("diffPair", [{ ...a, name: "B", member }]), /成员|网络/);
     assert.equal(f.text(), baseline);
@@ -169,7 +268,11 @@ test("原生增量兼容旧格式，矩阵变化后拒绝过期的网络类删�
   const second = f.patch("netClass", { revision: first.revision, changes: [], renamed: [{ id, name: "B" }] });
   assert.deepEqual(f.read("nets").edit.rows.map(row => row.netclass), ["B", "B", ""]);
   const matrix = f.read("netClassClass").edit;
+  // 类间矩阵同样只接受有效的间距引用。
+  assert.throws(() => f.patch("netClassClass", { revision: matrix.revision,
+    changes: [{ id: matrix.rows[0].id, fields: { value: "missing" } }] }), /不存在的规则/);
   f.patch("netClassClass", { revision: matrix.revision, changes: [{ id: matrix.rows[0].id, fields: { value: "RF-0.2" } }] });
+  // 矩阵已更新，按旧分组快照提交删除会丢失新的类间规则。
   const unchanged = f.text();
   assert.throws(() => f.patch("netClass", { revision: second.revision, changes: [], removed: [id] }), /约束已变化/);
   assert.equal(f.text(), unchanged);

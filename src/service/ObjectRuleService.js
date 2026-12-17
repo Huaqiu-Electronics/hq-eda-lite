@@ -258,7 +258,9 @@ class ObjectRuleService {
       }
     }
 
-    const vecSpaceRules = this.getSpaceRuleOfNets(net1, net2, sql);
+    // 铜区两侧分别继承网络约束，普通导体对继续使用原有的优先级选择。
+    const copper = type1 === DesignRuleObjectType.eCopper || type2 === DesignRuleObjectType.eCopper;
+    const vecSpaceRules = copper ? this.getCopperSpaceRules(net1, net2, sql) : this.getSpaceRuleOfNets(net1, net2, sql);
     /** @type {{ ruleName: string, space: number }} */
     let re = emptyRuleSpace();
     for (const rule of vecSpaceRules) {
@@ -269,7 +271,7 @@ class ObjectRuleService {
         type2,
         sql
       );
-      if (dNowSpace > re.space + 1e-6) {
+      if (dNowSpace > re.space + (copper ? 0 : 1e-6)) {
         re = { ruleName: rule, space: dNowSpace };
       }
     }
@@ -414,6 +416,31 @@ class ObjectRuleService {
       strDefaultSpace = designruleService.getSpacingDefault(sql);
     }
     return { ruleName: strDefaultSpace, type: SpaceRuleType.eDefault };
+  }
+
+  /**
+   * 异网铜区与 DRC 共用的候选矩阵。保留组、差分对及类间约束，同时满足 V5 两侧网络各自的下限。
+   * @param {number} net1 第一侧网络 ID
+   * @param {number} net2 第二侧网络 ID
+   * @param {import("node:sqlite").DatabaseSync|null} [sql] 当前草稿只读连接
+   * @returns {string[]} 去重后的矩阵名，调用方按层及对象类型取最大有效间距。
+   */
+  getCopperSpaceRules(net1, net2, sql) {
+    const names = new Set(this.getSpaceRuleOfNets(net1, net2, sql));
+    for (const id of [net1, net2]) {
+      if (id <= 0) continue;
+      // 原有优先级可能让组或差分对遮住另一侧的规则；两端独立解析后再比较数值。
+      const local = this.getSpaceRuleOfNet(id, sql);
+      // 差分对与电源、另一差分对的缺省值由对象对决定，不能再混入差分对到单线的缺省值。
+      if (local.type !== SpaceRuleType.eDefault) names.add(local.ruleName);
+      const net = this._constraints.getNetRecordPoOfNet(id, sql);
+      const cls = toStr(net.netclass);
+      const inherited = explicitRule(net.diffnetspace) ||
+        (cls && explicitRule(this._constraints.getNetClassRecordPoOfName(cls, sql).diffnetspace)) ||
+        this._designRule.getSpacingDefault(sql);
+      if (inherited) names.add(inherited);
+    }
+    return [...names].filter(Boolean);
   }
 
   /**
