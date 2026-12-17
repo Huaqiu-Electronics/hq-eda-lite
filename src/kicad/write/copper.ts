@@ -76,13 +76,15 @@ function writeRingSegments(
 }
 
 /** 只写入铺铜服务支持的规则。KiCad 的 hatch 描边和 fill 参数不能当作 Lite 网格填充。 */
-function copperRules(zone: KicadZone, order?: number): string {
+function copperRules(zone: KicadZone, version: number, order?: number): string {
   if (zone.isTeardrop) return JSON.stringify({ source_copper: { kind: "teardrop" } });
   const { priority, min_thickness, source_kicad, thermal } = zone.rules;
   // min_thickness 使用原始毫米参数数组，由 CopperOptions 统一校验并换算为 DBU。
   // KiCad 异网区只避让实际铜；空 ACTUAL 不能变回完整边界占位。
   // 连接规则在扫描阶段保留嵌套数字，复用既有按种类热连接合同，不在写出时猜测。
-  return JSON.stringify({ priority, min_thickness, source_kicad, thermal,
+  // 保留文件版本和源表达式，重铺只读取宿主显式设置的 island_policy。
+  const source = { ...(source_kicad as Record<string, unknown>), file_version: version };
+  return JSON.stringify({ priority, min_thickness, source_kicad: source, thermal,
     priority_geometry: "actual", pour_order: order });
 }
 
@@ -188,7 +190,7 @@ export function writeCopper(ctx: WriteCtx): void {
         width_mm: String(dbu(maxX - minX)),
         height_mm: String(dbu(maxY - minY)),
         // 禁止 raw_geom_json / fill_options 旁路：成面/多岛/热连通不进旁路字段。
-        raw_geom_json: copperRules(zone, orders.get(zone)),
+        raw_geom_json: copperRules(zone, board.version, orders.get(zone)),
         is_teardrop: zone.isTeardrop ? "1" : "0",
         net_id: netId > 0 ? String(netId) : "",
         zone_row_id: "",

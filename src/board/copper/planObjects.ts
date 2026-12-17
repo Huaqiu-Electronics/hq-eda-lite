@@ -23,6 +23,3 @@ export type CopperContact = {
 export type CopperHigher = {
   id: string; clearance: number; baseClearance?: number; base: CurveSet; actual: CurveSet;
 };
-
-/** 同网边界的制造支撑；blockers 只用于识别完全隔断，不替代实际避让材料。 */
-export type WidthSupport = { base: CurveSet; blockers: CurveSet };

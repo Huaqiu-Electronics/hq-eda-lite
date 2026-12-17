@@ -10,6 +10,22 @@ const ruleName = (name: unknown) => {
   return value === "-" || value.toLowerCase() === "default" ? "" : value;
 };
 
+/** KiCad 导入器单独写入全板铜到板框的规则，单位为 mm，空层号落库后也可能为 0。 */
+export function kicadBoardGap(db: DatabaseSync): number {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='designrule_space'").get()) return 0;
+  const { eCopper, eBoardOutline } = DesignRuleObjectType;
+  // 该项与异网铜间距独立，不能使用网络矩阵或直接套用导入器的缺省值。
+  const rows = db.prepare(`SELECT DISTINCT space FROM designrule_space
+    WHERE (layer IS NULL OR layer = '' OR layer = 0)
+      AND ((object1=? AND object2=?) OR (object2=? AND object1=?))`)
+    .all(eBoardOutline, eCopper, eBoardOutline, eCopper);
+  if (!rows.length) return 0;
+  const mm = Number(rows[0].space);
+  if (rows.length !== 1 || rows[0].space == null || !Number.isFinite(mm) || mm < 0 || mm > 2147.483647)
+    throw boardError(409, "KiCad 铜到板边间距无效或存在多条不同的全板规则");
+  return dbu(mm);
+}
+
 /** 解析铜区所在层的 Copper 矩阵；显式铜区值优先，缺项继承基准值。 */
 export function spacingResolver(db: DatabaseSync, net: number, layer: number, override?: number,
   values?: Record<string, unknown>) {
