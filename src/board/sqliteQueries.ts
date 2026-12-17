@@ -49,6 +49,24 @@ function placeholders(n: number): string {
   return Array.from({ length: n }, () => "?").join(", ");
 }
 
+/** 仅列出工程根节点下的图形线。保留 64 位字符串 ID，通过包围盒区分同层同宽的线。 */
+export function queryLineFiguresSql(db: DatabaseSync, id: string | null, limit: number) {
+  if (id !== null && !/^[1-9]\d*$/.test(id)) throw boardError(400, "invalid line id");
+  if (!hasSqlTable(db, "line_figure") || !hasSqlTable(db, "object_node")) return [];
+  const rows = sqlRows(db, `
+    SELECT f.id, f.layer_id, f.line_width_mm, f.is_locked,
+           f.origin_x_mm, f.origin_y_mm, f.width_mm, f.height_mm
+    FROM line_figure f JOIN object_node n ON n.object_id = f.id
+    WHERE n.parent_node_id = 0 AND ${id ? "f.id = ?" : "1"}
+    ORDER BY f.id LIMIT ?`, [...(id ? [sqlIdParam(id)] : []), Number.isFinite(limit) ? limit : -1]);
+  return rows.map(row => ({
+    id: String(row.id), layerId: Number(row.layer_id), widthMm: Number(row.line_width_mm) / 1e6,
+    locked: Number(row.is_locked) !== 0,
+    boundsMm: { x: Number(row.origin_x_mm) / 1e6, y: Number(row.origin_y_mm) / 1e6,
+      width: Number(row.width_mm) / 1e6, height: Number(row.height_mm) / 1e6 },
+  }));
+}
+
 export function queryViasSql(
   db: DatabaseSync,
   opts: { id?: string | null; netId?: string | null; limit: number },
