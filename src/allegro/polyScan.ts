@@ -322,6 +322,15 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
   const layout16 = board.segLayout16;
   const shapeFirstOff = layout16 ? kShapeFirstOff16 : kShapeFirstOff17;
   const { netByKey, netByBranch } = netMaps(board, data);
+  // Native16：用对象索引识别 BRANCH→NET（含空名 NET）；17.x 无此索引需求。
+  let nativeIndex: NativeIndex | null = null;
+  if (layout16) {
+    const { names, objectStart } = readStringTable(data);
+    if (names.size > 0 && objectStart < data.length) {
+      nativeIndex = new NativeIndex(data, names, objectStart);
+    }
+  }
+  const netLinkedKeys = new Set<number>();
   const box = makeBoardBox(board);
   const soft = expandBoxPct(box, 35);
   const exempt = collectExempt(data);
