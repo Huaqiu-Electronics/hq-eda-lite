@@ -13,6 +13,15 @@ function closedPts(pts: KicadPt[]): KicadPt[] {
   const b = out[out.length - 1];
   if (Math.abs(a.xMm - b.xMm) < 1e-6 && Math.abs(a.yMm - b.yMm) < 1e-6) {
     out.pop();
+  } else {
+    // 环中首次回到起点即闭合；其后为多余点（闭合环语义，非容差猜点）。
+    for (let i = 3; i < out.length; i++) {
+      const p = out[i];
+      if (Math.abs(a.xMm - p.xMm) < 1e-6 && Math.abs(a.yMm - p.yMm) < 1e-6) {
+        out.length = i;
+        break;
+      }
+    }
   }
   return out.length >= 3 ? out : [];
 }
