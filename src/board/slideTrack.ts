@@ -1,10 +1,10 @@
 import { BoardEdit, Input, Row, boardError, dbu, numberArg } from "./boardEdit";
 import { conductorLayers, copperSpan } from "./layerSpan";
+import { createBoardClearanceResolver, RuleObjectType, viaRuleObjectType } from "./boardRules";
 import {
   buildTraceParentLookup,
   copperClearance,
   createDefinedNetHelper,
-  DEFAULT_TRACK_CLEARANCE_MM,
 } from "./copperClearance";
 import {
   Point,
@@ -25,6 +25,7 @@ export type PushedViaSummary = {
   to: [number, number];
 };
 
+/** 滑动仅改变几何，保留原线宽。推挤、绕线及终检使用相同的工程规则快照。 */
 export function slideTrack(board: BoardEdit, args: Input) {
   if (
     board
@@ -46,8 +47,9 @@ export function slideTrack(board: BoardEdit, args: Input) {
   if (!delta) {
     throw boardError(400, "delta must be non-zero");
   }
-  const gap = dbu(numberArg(args.clearance ?? DEFAULT_TRACK_CLEARANCE_MM, "clearance"));
-  if (gap < 0) {
+  // 省略 clearance 时让工程解析每个对象对。显式值可提高本次操作的下限。
+  const gap = args.clearance === undefined ? undefined : dbu(numberArg(args.clearance, "clearance"));
+  if (gap !== undefined && gap < 0) {
     throw boardError(400, "clearance must be non-negative");
   }
   if (args.shoveVias !== undefined && typeof args.shoveVias !== "boolean") {
@@ -74,6 +76,7 @@ export function slideTrack(board: BoardEdit, args: Input) {
     throw boardError(409, "slide requires a straight segment");
   }
 
+  // 只允许对原始直线滑动，避免将圆弧错误展开为弦。
   const [a, b] = ends(segment);
   const dx = b.x - a.x;
   const dy = b.y - a.y;
@@ -82,6 +85,7 @@ export function slideTrack(board: BoardEdit, args: Input) {
     throw boardError(409, "slide requires H/V/45 degree geometry");
   }
 
+  // 法向决定滑动方向，沿线内缩量用于生成两端斜接。
   let nx: number;
   let ny: number;
   let norm: Point;
@@ -101,6 +105,7 @@ export function slideTrack(board: BoardEdit, args: Input) {
       y: Math.round((dy / length) * Math.abs(delta)) || 0,
     };
   } else {
+    // 斜线的两个坐标分量同步量化，保持拐点位于 45 度网格上。
     const step = Math.round(Math.abs(delta) / Math.SQRT2);
     if (step <= 0 || 2 * step >= Math.abs(dx)) {
       throw boardError(400, "slide distance exceeds segment length");
@@ -129,6 +134,9 @@ export function slideTrack(board: BoardEdit, args: Input) {
   const { isSameKnownNet } = createDefinedNetHelper(board);
   const radiusLookup = createViaLayerRadiusLookup(board);
   const segW = Number(segment.width_mm) || Number(path.width_mm) || 0;
+  // 仅检查原线宽能否继续使用，不要用默认线宽覆盖人工设置。
+  const rules = createBoardClearanceResolver(board, gap);
+  rules.trackWidth(pathNet, Number(segLayer), segW / 1e6);
 
   // Reject slides that would break an interior same-net via contact on this segment.
   for (const via of board.rows("via")) {
@@ -144,6 +152,7 @@ export function slideTrack(board: BoardEdit, args: Input) {
     const atEndA = Math.hypot(vx - a.x, vy - a.y) <= tol;
     const atEndB = Math.hypot(vx - b.x, vy - b.y) <= tol;
     if (atEndA || atEndB) continue;
+    // 位于原线段中部的过孔必须仍与至少一段新铜相接。
     const newDist = Math.min(
       ...points
         .slice(1)
@@ -168,6 +177,7 @@ export function slideTrack(board: BoardEdit, args: Input) {
       parseNetIdFromJson(other.raw_geom_json);
     if (!isSameKnownNet(pathNet, otherNet)) continue;
 
+    // 对原来存在的同网分支验证滑动后的接触，防止支线悬空。
     const contact = (segW + (Number(other.width_mm) || Number(route?.width_mm) || 0)) / 2;
     const original = distSegmentToTraceSegment(a, b, other);
     if (original !== null && original > contact) continue;
@@ -192,6 +202,7 @@ export function slideTrack(board: BoardEdit, args: Input) {
     ],
   ]);
 
+  // 只记录实际发生移动的过孔，便于调用方发布增量补丁。
   const pushedViaIds: string[] = [];
   const pushedVias: PushedViaSummary[] = [];
 
@@ -204,7 +215,9 @@ export function slideTrack(board: BoardEdit, args: Input) {
       continue;
     }
     const center = { x: Number(via.x_mm), y: Number(via.y_mm) };
-    const required = radiusLookup.layerRadius(via, segLayer) + segW / 2 + gap;
+    // 普通过孔、盲埋孔和微孔可使用不同的走线间距。
+    const pairGap = rules.pairGap(RuleObjectType.eTrack, pathNet, segLayer, viaRuleObjectType(via), viaNet);
+    const required = radiusLookup.layerRadius(via, segLayer) + segW / 2 + pairGap.gapDbu;
     const nearest = Math.min(
       ...points
         .slice(1)
@@ -224,12 +237,14 @@ export function slideTrack(board: BoardEdit, args: Input) {
       throw boardError(409, "via obstructs slide: " + via.id);
     }
 
-    const clearance = copperClearance(board, gap, radiusLookup);
+    // 先前推挤可能已重排相邻路径，重新读取对象树并保留规则快照。
+    const clearance = copperClearance(board, gap, radiusLookup, rules);
     let destination: Point | undefined;
     for (let step = 0; step < 48 && !destination; step++) {
       const shift =
         Math.sign(delta) *
         (required - nearest + 2 + step * Math.max(1, required / 4));
+      // 移动量取整后再次检查，避免亚 DBU 误差吞掉指定间距。
       const candidate = {
         x: Math.round(center.x + nx * shift),
         y: Math.round(center.y + ny * shift),
@@ -242,6 +257,7 @@ export function slideTrack(board: BoardEdit, args: Input) {
       throw boardError(409, "no free position for via " + via.id);
     }
 
+    // 位移计算使用 DBU，对外摘要使用毫米。
     const from: [number, number] = [center.x / 1e6, center.y / 1e6];
     const rerouted = moveConnectedVia(
       board,
@@ -257,6 +273,7 @@ export function slideTrack(board: BoardEdit, args: Input) {
       from,
       to: [destination.x / 1e6, destination.y / 1e6],
     });
+    // 过孔关联走线也要计入同一操作的受影响路径列表。
     for (const item of rerouted) {
       const route = lookup.routesById.get(item.pathId);
       if (!route) continue;
@@ -269,8 +286,10 @@ export function slideTrack(board: BoardEdit, args: Input) {
     }
   }
 
-  copperClearance(board, gap, radiusLookup).checkTracks(changed);
+  // 检查包括推挤后重建线段在内的最终几何；一次冲突回滚整个命令。
+  copperClearance(board, gap, radiusLookup, rules).checkTracks(changed);
 
+  // 从操作后的真实路径读取线段 ID，避免返回已经被替换的临时段。
   const affectedTracks: AffectedTrackSummary[] = Array.from(
     affectedMap.values(),
   ).map(({ route, addedSegmentIds }) => ({

@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { boardError } from "../board/boardEdit";
 import { ConstraintsService, GlobalKeyType } from "./ConstraintsService";
 import { DesignRuleService } from "./DesignRuleService";
-import { conductorLayers } from "./trackWidthRules";
+import { ruleLayers } from "./trackWidthRules";
 
 type SpacingRow = { id: string; rule: string; layerId: string; a: number; b: number; space: number };
 type SpacingSetting = { id: string; value: string };
@@ -12,10 +12,12 @@ const slots = [
   GlobalKeyType.eDesignruleDifferentNetSpaing, GlobalKeyType.eDesignruleSameNetSpaing,
   GlobalKeyType.eDesignruleDiif2Diff, GlobalKeyType.eDesignruleDiff2Single, GlobalKeyType.eDesignruleDiff2PowerGnd,
 ];
-const cellKey = (row: SpacingRow) => JSON.stringify([row.rule, row.layerId, Math.min(row.a, row.b), Math.max(row.a, row.b)]);
+// V5 矩阵以有向对象对持久化，插件负责将正反两个方向投影到同一格。
+const cellKey = (row: SpacingRow) => JSON.stringify([row.rule, row.layerId, row.a, row.b]);
 const validName = (name: unknown): name is string => typeof name === "string" && !!name.trim() &&
   name === name.trim() && name.length <= 128 && !/[\r\n]/.test(name);
 
+/** 改名和删除按规则名影响整套矩阵。先检查跨页引用，避免改动同名 Board 数据。 */
 function checkSpacingReferences(db: DatabaseSync, renamed: Map<string, string>, deleted: Set<string>) {
   if (!renamed.size && !deleted.size) return;
   const constraints = new ConstraintsService(db);
@@ -39,7 +41,7 @@ export function readSpacingRules(db: DatabaseSync, readOnly: boolean) {
       a: Number(row.object1), b: Number(row.object2), space: Number(row.space) }));
   const get = db.prepare("SELECT value FROM global WHERE id = ?");
   const values = slots.map((id) => ({ id: String(id), value: String(get.get(id)?.value ?? "") }));
-  const layers = conductorLayers(db, rows).map((id) => ({ id, title: `Conductor${Number(id) + 1}` }));
+  const layers = ruleLayers(db);
   const revision = createHash("sha256").update(JSON.stringify([rows, values, layers])).digest("hex");
   return { rows, values, layers, revision, readOnly, savesToDraft: true, canManageRules: true };
 }
@@ -66,13 +68,15 @@ export function applySpacingRules(db: DatabaseSync, payload: unknown) {
     renamed.set(old.rule, row.rule);
     targets.add(row.rule);
   }
+  // 先把原记录映射到改名后的名称空间，再检查新单元格冲突。
   const oldCells = new Set(before.rows.map((row) => cellKey({ ...row, rule: renamed.get(row.rule) ?? row.rule })));
   const newNames = new Set<string>();
   const supplied = new Set<string>();
   const changes = new Map<string, SpacingRow>();
   for (const row of request.rows) {
     const old = row && oldRows.get(row.id);
-    if (!row || typeof row.id !== "string" || supplied.has(row.id) ||
+    // 新增使用插件的临时 ID，已有单元格必须保留原始主键及对象方向。
+    if (!row || typeof row.id !== "string" || (!old && !row.id.startsWith("new-")) || supplied.has(row.id) ||
         typeof row.rule !== "string" || (old && (row.a !== old.a || row.b !== old.b ||
           row.layerId !== old.layerId || row.rule !== (renamed.get(old.rule) ?? old.rule))))
       throw boardError(400, "间距记录无效或重复");
@@ -106,23 +110,20 @@ export function applySpacingRules(db: DatabaseSync, payload: unknown) {
           (setting.value !== before.values[i].value || deleted.has(setting.value) || renamed.has(setting.value))))
       throw boardError(400, "默认间距必须引用当前工程中的间距规则");
   }
-  if (newNames.size && (!layerIds.length || layerIds.some((id, index) => id !== String(index))))
+  if (newNames.size && !layerIds.length)
     throw boardError(409, "工程导电层编号无法用于新建间距规则");
   checkSpacingReferences(db, renamed, deleted);
-  const service = new DesignRuleService(db, { _conductorCount: layerIds.length });
+  const service = new DesignRuleService(db, { _conductorIds: layerIds.map(Number) });
   for (const [from, to] of renamed) service.modifySpaceRule(from, to);
   for (const name of deleted) service.deleteSpaceRule(name);
-  for (const name of newNames) service.addSpaceRule(name);
-  const existing = new Set(readSpacingRules(db, false).rows.map(cellKey));
-  for (const [key, row] of changes) {
-    if (!existing.has(key)) {
-      // 旧工程可能只存了部分矩阵。Service 只能更新已有单元格，先补缺失记录。
-      db.prepare("INSERT INTO designrule_space (rulename, layer, object1, object2, space) VALUES (?, ?, ?, ?, ?)")
-        .run(row.rule, Number(row.layerId), Math.min(row.a, row.b), Math.max(row.a, row.b), row.space);
-    } else {
-      service.modifySpace(row.rule, Number(row.layerId), row.a, row.b, row.space);
-    }
+  // 插件新增规则已提供完整单元格。按原始方向保存，不生成草稿之外的镜像记录。
+  const insert = db.prepare("INSERT INTO designrule_space (rulename,layer,object1,object2,space) VALUES (?,?,?,?,?)");
+  const update = db.prepare("UPDATE designrule_space SET space=? WHERE id=?");
+  for (const row of changes.values()) {
+    if (oldRows.has(row.id)) update.run(row.space, row.id);
+    else insert.run(row.rule, Number(row.layerId), row.a, row.b, row.space);
   }
+  // 与页面五个选项的顺序一致，保留没有变化的历史默认值。
   const setters = [service.setSpacingDefault, service.setSameSpacing, service.setSpacingDiff2Diff,
     service.setSpacingDiff2Single, service.setSpacingDiff2PowerGnd];
   for (const [i, setting] of request.values.entries()) {
@@ -132,6 +133,7 @@ export function applySpacingRules(db: DatabaseSync, payload: unknown) {
   }
   const after = readSpacingRules(db, false);
   const written = new Map(after.rows.map((row) => [cellKey(row), row]));
+  // 回读同时检查规则名称、真实行身份及五个默认映射。
   const savedIds = new Map(after.rows.map((row) => [row.id, row]));
   if ([...changes].some(([key, row]) => written.get(key)?.space !== row.space) ||
       before.rows.some((row) => deleted.has(row.rule) ? savedIds.get(row.id)?.rule === row.rule :

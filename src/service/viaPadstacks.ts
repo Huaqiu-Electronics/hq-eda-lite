@@ -1,4 +1,5 @@
-import { DOMParser } from "@xmldom/xmldom";
+import { parseViaPsk, resolvePskLayers } from "./viaPsk";
+import { writePadGeometryContour } from "../board/padContour";
 import type { DatabaseSync } from "node:sqlite";
 import { boardError } from "../board/boardEdit";
 import { toDbu } from "../board/sections";
@@ -6,40 +7,8 @@ import { TableId } from "../kicad/write/ids";
 
 export type ViaPadstack = { name: string; diameter: number; drill: number; xml?: string; outerOnly?: boolean };
 
-/** 读取可无损映射到圆形通孔焊盘栈的 PSK。其他几何明确拒绝。 */
-export function parseCircularPsk(xml: unknown): ViaPadstack {
-  const invalid = () => boardError(400, "PSK 需要毫米单位、同径圆形铜焊盘和圆形通孔；该文件包含不支持的定义");
-  if (typeof xml !== "string" || !xml || xml.length > 256_000 || /<!DOCTYPE|<!ENTITY/i.test(xml)) throw invalid();
-  const document = new DOMParser({ onError: () => { throw invalid(); } }).parseFromString(xml, "text/xml");
-  const root = document.documentElement;
-  if (!root || root.nodeName !== "Padstack") throw invalid();
-  const children = (node: typeof root) => Array.from(node.childNodes).filter((child) => child.nodeType === 1)
-    .map((child) => child as typeof root);
-  const attribute = (node: typeof root, key: string) => node.getAttribute(key) ?? "";
-  const onlyAttributes = (node: typeof root, keys: string[]) => Array.from(node.attributes)
-    .every((item) => keys.includes(item.name));
-  const nodes = children(root);
-  const units = nodes.find((node) => node.nodeName === "Units");
-  const drill = nodes.find((node) => node.nodeName === "Drill");
-  const layers = nodes.filter((node) => node.nodeName === "DesignLayer");
-  const holes = drill ? children(drill) : [];
-  const padList = layers.flatMap(children);
-  const at = layers.map((node) => attribute(node, "Usage"));
-  if (!onlyAttributes(root, ["Name", "Usage"]) || !units || !drill ||
-      nodes.length !== layers.length + 2 || !["Millimeter", "mm"].includes(attribute(units, "Type")) ||
-      !onlyAttributes(units, ["Type"]) || children(units).length ||
-      !onlyAttributes(drill, ["Name"]) || holes.length !== 1 || holes[0].nodeName !== "Hole" ||
-      !onlyAttributes(holes[0], ["FinishedSize"]) || children(holes[0]).length ||
-      !(at.length === 1 && at[0] === "All") && !(at.length === 2 && at.includes("Begin") && at.includes("End")) ||
-      layers.some((node) => !onlyAttributes(node, ["Usage"]) || children(node).length !== 1) ||
-      padList.some((pad) => pad.nodeName !== "RegularPad" || attribute(pad, "Geometry") !== "Circle" ||
-        !onlyAttributes(pad, ["Geometry", "Diameter"]) || children(pad).length))
-    throw invalid();
-  const diameters = padList.map((pad) => Number(attribute(pad, "Diameter")));
-  if (!diameters.every((value) => value === diameters[0])) throw invalid();
-  return { name: attribute(root, "Name").trim(), diameter: diameters[0],
-    drill: Number(attribute(holes[0], "FinishedSize")), xml, outerOnly: at.length === 2 };
-}
+/** 保留 HTTP 预览入口名称。预览和 Apply 使用相同的 XML 解析器。 */
+export const parseCircularPsk = parseViaPsk;
 
 /** 生成和 BoardEdit 一致的类型主键与高水位，保留撤销、删除后的 ID 历史。 */
 function nextId(db: DatabaseSync, table: string, type: number) {
@@ -69,13 +38,7 @@ export function createViaPadstack(db: DatabaseSync, pad: ViaPadstack, layers: nu
   const stack = nextId(db, "padstack_def", TableId.PadstackDef);
   db.prepare(`INSERT INTO padstack_def (id,padstack_name,definition_key,unit_name,object_type,drill_type,layer_from_id,layer_to_id,raw_definition)
     VALUES (?,?,?,'mm',2,1,?,?,?)`).run(stack, pad.name, pad.name, from, to, pad.xml ?? "");
-  const addNode = (object: bigint, parent: bigint, order: number) => {
-    const id = nextId(db, "object_node", 18);
-    db.prepare("INSERT INTO object_node (id,object_id,parent_node_id,sort_order) VALUES (?,?,?,?)").run(id, object, parent, order);
-    return id;
-  };
-  const rootOrder = Number(db.prepare("SELECT COALESCE(MAX(sort_order),0) AS n FROM object_node WHERE parent_node_id=0").get()?.n);
-  const parent = addNode(stack, 0n, rootOrder + 1);
+  const { addNode, parent } = stackNodes(db, stack);
   const diameter = toDbu(pad.diameter);
   const insertPad = db.prepare(`INSERT INTO pad_geometry (id,layer_scope,layer_id,pad_use_type,geometry_type,width_mm,height_mm,diameter_mm)
     VALUES (?,?,?,1,2,?,?,?)`);
@@ -89,4 +52,81 @@ export function createViaPadstack(db: DatabaseSync, pad: ViaPadstack, layers: nu
   db.prepare("INSERT INTO drill_geometry (id,drill_name,drill_type,diameter_mm) VALUES (?,?,1,?)")
     .run(drill, pad.name, toDbu(pad.drill));
   addNode(drill, parent, layers.length + 1);
+}
+
+/** 在当前连接内创建定义根节点，几何及钻孔按源顺序挂在同一个父节点上。 */
+function stackNodes(db: DatabaseSync, stack: bigint) {
+  const addNode = (object: bigint, parent: bigint, order: number) => {
+    const id = nextId(db, "object_node", 18);
+    db.prepare("INSERT INTO object_node (id,object_id,parent_node_id,sort_order) VALUES (?,?,?,?)").run(id, object, parent, order);
+    return id;
+  };
+  const rootOrder = Number(db.prepare("SELECT COALESCE(MAX(sort_order),0) AS n FROM object_node WHERE parent_node_id=0").get()?.n);
+  const parent = addNode(stack, 0n, rootOrder + 1);
+  return { addNode, parent };
+}
+
+/** 复用板编辑器的轮廓编码。旧工程若无轮廓表则拒绝写入，避免异形焊盘丢失。 */
+function outlineStore(db: DatabaseSync) {
+  return {
+    nextId: (table: string, type: number) => String(nextId(db, table, type)),
+    table(name: string) {
+      if (!["pad_geometry_contour", "pad_geometry_contour_segment"].includes(name) ||
+          !db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name))
+        throw boardError(409, "工程缺少异形焊盘轮廓表：" + name);
+      return { add(row: Record<string, string>) {
+        // 列名仅来自 writePadGeometryContour 的固定记录结构，参数值保持十进制文本。
+        const keys = Object.keys(row);
+        db.prepare("INSERT INTO " + name + "(" + keys.join(",") + ") VALUES(" + keys.map(() => "?").join(",") + ")")
+          .run(...Object.values(row));
+      } };
+    },
+  };
+}
+
+/** PSK 独立定义与手工圆孔共用主键和对象树。按实际层展开几何，保留普通、避让和热焊盘用途。 */
+export function saveViaPsk(db: DatabaseSync, pad: ReturnType<typeof parseViaPsk>, layers: {id: string; title: string}[]) {
+  if (layers.length < 2) throw boardError(400, "PSK 导入需要两个导体层");
+  const existing = db.prepare("SELECT raw_definition FROM padstack_def WHERE definition_key=? OR padstack_name=?")
+    .get(pad.name, pad.name);
+  if (existing) {
+    if (existing.raw_definition === pad.xml) return;
+    throw boardError(409, "工程已存在不同的同名焊盘栈");
+  }
+  const resolve = resolvePskLayers(layers);
+  const stack = nextId(db, "padstack_def", TableId.PadstackDef);
+  const insert = db.prepare(`INSERT INTO padstack_def(id,padstack_name,definition_key,unit_name,object_type,usage_raw,
+    drill_type,layer_from_id,layer_to_id,raw_definition) VALUES(?,?,?,?,?,?,?,?,?,?)`);
+  insert.run(stack, pad.name, pad.name, pad.unit, pad.drillType ? 2 : 1, pad.usage,
+    pad.drillType, layers[0].id, layers[layers.length - 1].id, pad.xml);
+  // 支持新版字典的独立金属化字段，同时不改变旧库结构。
+  if (db.prepare("SELECT 1 FROM pragma_table_info('padstack_def') WHERE name='plating'").get())
+    db.prepare("UPDATE padstack_def SET plating=? WHERE id=?").run(pad.plating, stack);
+  const { parent, addNode } = stackNodes(db, stack);
+  const geometry = db.prepare(`INSERT INTO pad_geometry(id,layer_scope,layer_id,pad_use_type,geometry_type,shape_class,
+    width_mm,height_mm,diameter_mm,corner_radius_mm,offset_x_mm,offset_y_mm,rotation_deg,polygon_side_count,raw_geom_json)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  // 新库使用正式轮廓表，未具备这些表的旧版工程沿用 ShapeSymbol 的 XML 和 outline 表达。
+  const contours = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pad_geometry_contour'").get();
+  let order = 0;
+  for (const g of pad.pads) {
+    // 阻焊层按名称映射；未解析到真实层时禁止错误地写到顶层铜。
+    const mask = g.mask && db.prepare("SELECT layer_id FROM layer WHERE logical_layer_name=? OR cad_layer_name=?")
+      .get(g.scope, g.scope);
+    if (g.mask && !mask) throw boardError(400, "PSK 阻焊层无法映射：" + g.scope);
+    for (const layer of mask ? [Number(mask.layer_id)] : resolve(g.scope)) {
+      const id = nextId(db, "pad_geometry", TableId.PadGeometry);
+      geometry.run(id, g.scope, layer, g.use, g.kind, g.shape, g.width, g.height, g.diameter, g.radius,
+        g.x, g.y, g.rotation, g.sides, g.raw);
+      if (g.points && contours) writePadGeometryContour(outlineStore(db), String(id), g.points);
+      addNode(id, parent, ++order);
+    }
+  }
+  if (!order && !pad.drillType) throw boardError(400, "PSK 在工程中没有可落地的几何");
+  if (pad.drillType) {
+    const id = nextId(db, "drill_geometry", TableId.DrillGeometry);
+    db.prepare(`INSERT INTO drill_geometry(id,drill_name,drill_type,diameter_mm,slot_width_mm,slot_height_mm)
+      VALUES(?,?,?,?,?,?)`).run(id, pad.drillName || pad.name, pad.drillType, pad.diameter, pad.slotX, pad.slotY);
+    addNode(id, parent, ++order);
+  }
 }

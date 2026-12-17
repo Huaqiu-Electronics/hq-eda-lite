@@ -10,6 +10,7 @@ import {
 import { conductorLayers, copperSpan } from "./layerSpan";
 import { isUnplacedOwned } from "./objectViews";
 import { pinGeometry } from "./pinGeometry";
+import { trackPourClearance } from "./trackPourClearance";
 import {
   Point, distPointToPad, distPointToSegment, distPointToTraceSegment,
   distSegmentToAabb, distSegmentToPad, distSegmentToTraceSegment, ends, parseNetIdFromJson,
@@ -17,6 +18,7 @@ import {
 
 export const DEFAULT_TRACK_CLEARANCE_MM = DEFAULT_CLEARANCE_MM;
 
+/** 空间索引只排除无关对象，尚未提交到索引的脏行仍需参与精检。 */
 export function spatialCandidates(
   board: BoardEdit,
   tableName: string,
@@ -42,6 +44,7 @@ export function spatialCandidates(
   return out;
 }
 
+/** 未分网或悬空网络 ID 之间不能套用同网接触豁免。 */
 export function createDefinedNetHelper(board: BoardEdit) {
   const definedNets = new Set(
     board
@@ -56,6 +59,7 @@ export function createDefinedNetHelper(board: BoardEdit) {
   return { definedNets, isKnownNet, isSameKnownNet };
 }
 
+/** 从对象树还原线段所属走线，优先沿用父路径的网络身份。 */
 export function buildTraceParentLookup(board: BoardEdit) {
   const nodes = board.rows("object_node");
   const objByNode = new Map(nodes.map((n) => [n.id, n.object_id]));
@@ -66,16 +70,19 @@ export function buildTraceParentLookup(board: BoardEdit) {
   return { parentObjOf, routesById };
 }
 
+/** 走线新增、滑动与推挤复用同一份规则。每次几何改变后重新索引路径和焊盘。 */
 export function copperClearance(
   board: BoardEdit,
   gap: number | undefined,
   radiusLookup: { layerRadius(via: Row, layer: string): number },
+  rules = createBoardClearanceResolver(board, gap),
 ) {
   const copper = conductorLayers(board);
   const pins = pinGeometry(board);
   const { isSameKnownNet } = createDefinedNetHelper(board);
   const { parentObjOf, routesById } = buildTraceParentLookup(board);
-  const rules = createBoardClearanceResolver(board, gap);
+  // 正式铜岛可能带孔或彼此分离。仅在包围盒命中时展开对应 ACTUAL。
+  const trackClearsPour = trackPourClearance(board);
 
   function canPlaceVia(via: Row, p: Point): boolean {
     const layers = copperSpan(copper, via.layer_from_id, via.layer_to_id);
@@ -83,6 +90,7 @@ export function copperClearance(
     const viaNet = String(via.net_id || "").trim();
     const viaType = viaRuleObjectType(via);
     const maxViaR = Math.max(0, ...layers.map((lid) => radiusLookup.layerRadius(via, lid)));
+    // 粗筛窗口覆盖规则表中的最大间距，精检按实际层和对象对取值。
     const expand = maxViaR + rules.maxGapDbu;
     const hitIds = board.spatial
       ? board.spatial.queryBox(
@@ -116,6 +124,7 @@ export function copperClearance(
       }
     }
 
+    // 通孔钻孔和各层焊盘分别判定，避免只检查某一个表面。
     for (const pin of spatialCandidates(board, "component_pin", hitIds)) {
       if (isUnplacedOwned(pins.owners, pin.id)) continue;
       const pinNet = String(pin.net_id || "").trim();
@@ -149,6 +158,7 @@ export function copperClearance(
       }
     }
 
+    // 旧板可能只在线段原始数据里记录网络号。
     for (const seg of spatialCandidates(board, "trace_segment", hitIds)) {
       const routeId = parentObjOf.get(seg.id);
       const route = routeId ? routesById.get(routeId) : undefined;
@@ -165,6 +175,7 @@ export function copperClearance(
       if (dist === null || dist < limit) return false;
     }
 
+    // 过孔只检查其实际跨越的铜层。
     for (const pour of spatialCandidates(board, "copper_pour", hitIds)) {
       if (!spanLayers.has(pour.layer_id)) continue;
       const pourNet =
@@ -191,6 +202,7 @@ export function copperClearance(
     return true;
   }
 
+  /** 检查一笔操作生成的全部直线段，任一冲突抛错，由上层事务整体回滚。 */
   function checkTracks(changed: Map<Row, Row>) {
     for (const [leg, route] of changed) {
       const [start, end] = ends(leg);
@@ -200,6 +212,7 @@ export function copperClearance(
         parseNetIdFromJson(leg.raw_geom_json);
       const legW = Number(leg.width_mm) || Number(route.width_mm) || 0;
       const halfLeg = legW / 2;
+      // 候选线段尚未写库时也可使用这条查询路径。
       const queryMargin = halfLeg + rules.maxGapDbu;
       const hitIds = board.spatial
         ? board.spatial.queryBox(
@@ -216,6 +229,7 @@ export function copperClearance(
         const obsRoute = obsRouteId
           ? routesById.get(obsRouteId)
           : undefined;
+        // 允许同一路径相邻线段共享拐点。
         if (obsRoute && obsRoute.id === route.id) continue;
         const obsNet =
           (obsRoute?.net_id && obsRoute.net_id !== "0" ? obsRoute.net_id : "") ||
@@ -225,10 +239,12 @@ export function copperClearance(
         if (obsLayer !== legLayer) continue;
         const obsW = Number(obstacle.width_mm) || Number(obsRoute?.width_mm) || 0;
         const pairGap = rules.pairGap(RuleObjectType.eTrack, legNet, legLayer, RuleObjectType.eTrack, obsNet).gapDbu;
+        // 规则是边缘间距，几何函数给出中心线距离。
         const limit = halfLeg + pairGap + obsW / 2;
         const dist = distSegmentToTraceSegment(start, end, obstacle);
         const obsSt = Number(obstacle.segment_type || 1);
         const label = obsRoute?.id ?? obstacle.id;
+        // 无法可靠求距的曲线保守拒绝，禁止按直线弦放行。
         if (dist === null) {
           throw boardError(409, "curved track obstructs track: " + label);
         }
@@ -249,6 +265,7 @@ export function copperClearance(
         const { pads, hole } = pins.projectPin(pin);
         const pinType = pinRuleObjectType(pin);
         const pairGap = rules.pairGap(RuleObjectType.eTrack, legNet, legLayer, pinType, pinNet).gapDbu;
+        // 点到孔心需再加孔半径，焊盘距离函数已包含铜形边界。
         const margin = halfLeg + pairGap;
         const pinLayers = copperSpan(copper, pin.layer_from_id, pin.layer_to_id);
         if (hole > 0 && pinLayers.includes(legLayer)) {
@@ -294,6 +311,7 @@ export function copperClearance(
           end.x,
           end.y,
         );
+        // 堆叠焊盘直径可能逐层不同，使用本段所在层的实际半径。
         if (dist < margin + radiusLookup.layerRadius(via, legLayer)) {
           throw boardError(409, "via obstructs rerouted track: " + via.id);
         }
@@ -311,10 +329,10 @@ export function copperClearance(
         const maxY = Number(pour.max_y);
         const pairGap = rules.pairGap(RuleObjectType.eTrack, legNet, legLayer, RuleObjectType.eCopper, pourNet).gapDbu;
         const margin = halfLeg + pairGap;
-        if (
-          !(maxX > minX && maxY > minY) ||
-          distSegmentToAabb(start, end, minX, minY, maxX, maxY) < margin
-        ) {
+        // 无有效包围盒时仍可能是合法空 Ready，由版本槽位和正式岛决定。
+        if (maxX > minX && maxY > minY &&
+            distSegmentToAabb(start, end, minX, minY, maxX, maxY) >= margin) continue;
+        if (!trackClearsPour(pour, start, end, margin)) {
           throw boardError(409, "copper pour obstructs track: " + pour.id);
         }
       }

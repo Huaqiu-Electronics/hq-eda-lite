@@ -17,13 +17,22 @@ type WidthRow = Width & Partial<DiffFields>;
 
 const rowKey = (row: Pick<Width, "rule" | "layerId">) => JSON.stringify([row.rule, row.layerId]);
 
-export function conductorLayers(db: DatabaseSync, rows: Pick<Width, "layerId">[]) {
-  const hasLayers = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'layer'").get();
-  const layers = hasLayers ? db.prepare(`SELECT DISTINCT conductor_index AS id FROM layer
-    WHERE is_conductor = 1 ORDER BY conductor_index`).all().map((row) => String(Number(row.id))) : [];
-  return layers.length ? layers : [...new Set(rows.map((row) => row.layerId))].sort((a, b) => Number(a) - Number(b));
+/** 规则和盲埋孔都引用 layer_id。显示顺序或导电层序号变化不能改变规则归属。 */
+export function ruleLayers(db: DatabaseSync) {
+  const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='layer'").get();
+  if (!exists) return [];
+  const rows = db.prepare("SELECT layer_id,logical_layer_name,cad_layer_name FROM layer WHERE is_conductor=1 ORDER BY layer_id").all();
+  return rows.map(row => ({ id: String(row.layer_id),
+    title: String(row.logical_layer_name || row.cad_layer_name || row.layer_id) }));
 }
 
+/** 旧调用者只需要层号。缺少层表的只读片段沿用现存记录顺序。 */
+export function conductorLayers(db: DatabaseSync, rows: Pick<Width, "layerId">[]) {
+  const layers = ruleLayers(db);
+  return layers.length ? layers.map(layer => layer.id) : [...new Set(rows.map(row => row.layerId))];
+}
+
+/** 线宽单位为毫米。差分附加字段只从差分表取值，禁止用单线默认值覆盖。 */
 function widthRows(db: DatabaseSync, diff: boolean): WidthRow[] {
   let rows: Record<string, unknown>[];
   const table = diff ? "designrule_diff_track_width" : "designrule_track_width";
@@ -52,23 +61,24 @@ export function readTrackWidthRules(db: DatabaseSync, readOnly: boolean, diff = 
   const rows = widthRows(db, diff);
   const savedDefault = diff ? service.getDefaultDiffTrackWidthRule() : service.getDefaultTrackWidthRule();
   const defaultRule = rows.some((row) => row.rule === savedDefault) ? savedDefault : rows[0]?.rule || "";
-  const layerIds = conductorLayers(db, rows);
-  const revision = createHash("sha256").update(JSON.stringify([savedDefault, rows, layerIds])).digest("hex");
-  const layers = layerIds.map((id) => ({ id, title: `Conductor${Number(id) + 1}` }));
+  const layers = ruleLayers(db);
+  const revision = createHash("sha256").update(JSON.stringify([savedDefault, rows, layers])).digest("hex");
   return { revision, defaultRule, rows, layers, readOnly, canManageRules: true, savesToDraft: true };
 }
 
 function validateWidths(row: WidthRow, diff: boolean) {
   const { defaultWidth, minWidth, maxWidth, neck } = row;
+  // 差分规则兼容旧工程使用 0 表示未设置上限或颈缩。普通线宽只允许 -1。
   if (![defaultWidth, minWidth, maxWidth, neck].every(Number.isFinite) ||
-      defaultWidth <= 0 || minWidth < 0 || minWidth > defaultWidth ||
-      maxWidth < -1 || (maxWidth > 0 && maxWidth < defaultWidth) || neck < -1) {
+      defaultWidth <= 0 || minWidth <= 0 || minWidth > defaultWidth ||
+      (maxWidth !== -1 && !(diff && maxWidth === 0) && maxWidth < defaultWidth) ||
+      (neck !== -1 && !(diff && neck === 0) && (neck <= 0 || neck > defaultWidth))) {
     throw boardError(400, "线宽数值无效，最小值不得大于默认值，正数上限不得小于默认值");
   }
   if (diff) {
     const { defaultGap, minGap, charZ, neckGap } = row as Width & DiffFields;
     if (![defaultGap, minGap, charZ, neckGap].every(Number.isFinite) ||
-        defaultGap < 0 || minGap < 0 || minGap > defaultGap || charZ < -1 || neckGap < -1)
+        defaultGap < 0 || minGap < 0 || minGap > defaultGap || (charZ < 0 && charZ !== -1) || (neckGap < 0 && neckGap !== -1))
       throw boardError(400, "差分间距或阻抗无效，最小间距不得大于默认间距");
   }
 }
@@ -84,6 +94,7 @@ export function applyTrackWidthRules(db: DatabaseSync, payload: unknown, diff = 
     throw boardError(400, "必须选择有效的默认线宽规则");
   const existing = new Map(before.rows.map((row) => [rowKey(row), row]));
   const priorNames = new Set(before.rows.map((row) => row.rule));
+  // 同一个规则的各层必须使用相同来源，否则无法唯一确认更名对象。
   const origins = new Map<string, string>();
   const renames = new Map<string, string>();
   const kept = new Set<string>();
@@ -110,26 +121,29 @@ export function applyTrackWidthRules(db: DatabaseSync, payload: unknown, diff = 
       minWidth: row.minWidth, maxWidth: row.maxWidth, neck: row.neck,
       ...(diff ? { defaultGap: row.defaultGap, minGap: row.minGap, charZ: row.charZ, neckGap: row.neckGap } : {}) };
     planned.set(key, next);
-    if (old && JSON.stringify({ ...old, rule: next.rule }) === JSON.stringify(next)) continue;
+    // 校验在跳过未变更行之前执行，确保默认规则指向有效的完整层集。
     validateWidths(next, diff);
+    if (old && JSON.stringify({ ...old, rule: next.rule }) === JSON.stringify(next)) continue;
     changed.set(key, next);
   }
   const layerIds = before.layers.map((layer) => layer.id);
   for (const row of before.rows) {
     if (renames.has(row.rule) && !kept.has(rowKey(row))) throw boardError(400, "已有规则必须保留全部层记录");
   }
-  for (const [name, origin] of origins) {
-    if (!origin && (!layerIds.length || layerIds.some((id, i) => id !== String(i)) ||
+  // 整页提交须覆盖每个导体层，包括非连续编号及已有规则。
+  for (const name of origins.keys()) {
+    if (!layerIds.length ||
         [...planned.values()].filter((row) => row.rule === name).length !== layerIds.length ||
-        layerIds.some((id) => !planned.has(rowKey({ rule: name, layerId: id })))))
+        layerIds.some((id) => !planned.has(rowKey({ rule: name, layerId: id }))))
       throw boardError(400, "新增规则必须覆盖工程的每个导电层");
   }
   const constraints = new ConstraintsService(db);
+  // 差分宽度由差分对引用，普通宽度由网络、网络类和网络组引用。
   const references = new Set(diff ? constraints.getDiffPairRecordPOs()
     .map((row) => (row as { difftrackwidthrule?: string }).difftrackwidthrule) : [
     ...constraints.getNetRecordPOs(), ...constraints.getNetGroupRecordPOs(), ...constraints.getNetClassRecordPOs(),
   ].map((row) => (row as { widthrule?: string }).widthrule));
-  const service = new DesignRuleService(db, { _conductorCount: layerIds.length });
+  const service = new DesignRuleService(db, { _conductorIds: layerIds.map(Number) });
   const getDefault = () => diff ? service.getDefaultDiffTrackWidthRule() : service.getDefaultTrackWidthRule();
   for (const name of priorNames) {
     if (renames.get(name) !== name && references.has(name))
@@ -164,6 +178,7 @@ export function applyTrackWidthRules(db: DatabaseSync, payload: unknown, diff = 
     else service.setDefaultTrackWidthRule(requested.defaultRule);
   }
   const after = readTrackWidthRules(db, false, diff);
+  // 校验以规则名和真实层号为键，数据库返回顺序不影响结果。
   const written = new Map(after.rows.map((row) => [rowKey(row), row]));
   if (getDefault() !== requested.defaultRule || written.size !== planned.size)
     throw boardError(409, "线宽规则写入失败，已回滚");
