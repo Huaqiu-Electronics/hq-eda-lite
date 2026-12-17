@@ -335,7 +335,54 @@ const footprintResponses = {
   "409": jsonResponse("Stale revision, ambiguous pin or connectivity conflict", errorRef),
 };
 
+// Line 采用毫米笔画宽度。ID 必须按字符串传递，避免 JS 数字丢失低位。
+const lineSession = { name: "session", in: "query", required: true, schema: text };
+const lineId = { ...text, pattern: "^[1-9][0-9]*$" };
+const lineWidth = { ...number, minimum: 0, exclusiveMinimum: true, description: "线宽（mm），取整后至少 1 DBU" };
+const lineFields = { id: lineId, layerId: integer, widthMm: number };
+const lineResult = jsonResponse("图形线及实际线宽", { type: "object", properties: {
+  ok: bool, line: { type: "object", properties: { ...lineFields, segments: integer } },
+} });
+const lineErrors = {
+  "400": jsonResponse("参数非法", errorResponseSchema),
+  "403": jsonResponse("工程或会话不可编辑", errorResponseSchema),
+  "404": jsonResponse("找不到会话或目标线", errorResponseSchema),
+  "409": jsonResponse("图形锁定、归属冲突或线段无效", errorResponseSchema),
+};
+
 export const boardObjectPaths = {
+  "/api/pcb/line": {
+    get: {
+      tags: ["pcb"], operationId: "list_line_figures", summary: "查询板级图形线、线宽及包围盒（mm）",
+      parameters: [lineSession, { name: "id", in: "query", schema: lineId },
+        { name: "limit", in: "query", schema: { ...integer, minimum: 1 } }],
+      responses: { "200": jsonResponse("当前工程草稿中的图形线", { type: "object", properties: {
+        ok: bool, lines: { type: "array", items: { type: "object", properties: { ...lineFields, locked: bool,
+          boundsMm: { type: "object", properties: { x: number, y: number, width: number, height: number } },
+        } } },
+      } }), ...lineErrors },
+    },
+    post: {
+      tags: ["pcb"], operationId: "create_line_figure", summary: "按毫米点列创建独立图形线，默认线宽 0.2 mm",
+      parameters: [lineSession],
+      requestBody: { required: true, content: { "application/json": { schema: {
+        type: "object", required: ["layerId", "points"], properties: {
+          layerId: integer, width: { ...lineWidth, default: 0.2 },
+          points: { type: "array", minItems: 2, maxItems: 65537,
+            items: { type: "array", minItems: 2, maxItems: 2, items: number } },
+        },
+      } } } },
+      responses: { "201": lineResult, ...lineErrors },
+    },
+    patch: {
+      tags: ["pcb"], operationId: "update_line_width", summary: "修改未锁定的板级图形线宽，保留原始线段",
+      parameters: [lineSession],
+      requestBody: { required: true, content: { "application/json": { schema: {
+        type: "object", required: ["id", "width"], properties: { id: lineId, width: lineWidth },
+      } } } },
+      responses: { "200": lineResult, ...lineErrors },
+    },
+  },
   "/api/pcb/metadata": {
     get: {
       tags: ["pcb"],

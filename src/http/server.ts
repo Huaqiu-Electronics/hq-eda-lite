@@ -49,7 +49,7 @@ import {
   safeJoin,
 } from "./swagger";
 import { appendTrackAndVias } from "../board/hqpcbxEdit";
-import { appendLineFigure } from "../board/lineFigures";
+import { appendLineFigure, updateLineFigureWidth } from "../board/lineFigures";
 import {
   BoardEdit,
   BoardError,
@@ -74,7 +74,7 @@ import {
 } from "../service/xinlingLibrary";
 import { slideTrack } from "../board/slideTrack";
 import { listBoardMetadata } from "../board/boardMetadata";
-import { queryComponentsSql, queryViasSql, queryBoardMetadataSql, readComponentFootprintSql } from "../board/sqliteQueries";
+import { queryComponentsSql, queryViasSql, queryBoardMetadataSql, readComponentFootprintSql, queryLineFiguresSql } from "../board/sqliteQueries";
 import { stitchVias } from "../board/stitchVias";
 import { editViaDetailed } from "../board/vias";
 import { exportGerberZip } from "../export/gerber";
@@ -1912,23 +1912,35 @@ class LiteServer {
     }
   }
 
-  /** 将图形线写入可编辑工程草稿，并推送场景更新。 */
+  /** 读取当前工程图形线，新增与改宽共用草稿事务和场景推送。 */
   private async handlePcbLine(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
-    if (req.method !== "POST") {
+    if (req.method !== "GET" && req.method !== "POST" && req.method !== "PATCH") {
       writeJSON(res, { ok: false, error: "method not allowed" }, 405);
       return;
     }
     try {
-      const session = this.requireEditableSession(url.searchParams.get("session") || "");
+      const sid = url.searchParams.get("session") || "";
+      if (req.method === "GET") {
+        if (!sid) throw boardError(400, "session is required");
+        const { board } = this.resolveReadableBoard(sid, null);
+        if (path.extname(board).toLowerCase() !== ".hqpcbx") throw boardError(403, "requires .hqpcbx");
+        const lines = this.sessions!.documents.readDatabase(board, db =>
+          queryLineFiguresSql(db, url.searchParams.get("id"), this.parsePositiveLimit(url)));
+        writeJSON(res, { ok: true, lines });
+        return;
+      }
+      const session = this.requireEditableSession(sid);
       if (path.extname(session.board).toLowerCase() !== ".hqpcbx")
         throw boardError(403, "editing requires writable .hqpcbx");
       const body = await readJSON(req).catch(() => { throw boardError(400, "bad json"); });
       if (!body || typeof body !== "object" || Array.isArray(body))
         throw boardError(400, "request body must be a JSON object");
       const input = body as Record<string, unknown>;
-      const line = await this.applyBoardEdit(session, "board.line.create",
-        board => appendLineFigure(board, input.layerId, input.points));
-      writeJSON(res, { ok: true, line }, 201);
+      const create = req.method === "POST";
+      const line = await this.applyBoardEdit(session, create ? "board.line.create" : "board.line.update",
+        board => create ? appendLineFigure(board, input.layerId, input.points, input.width)
+          : updateLineFigureWidth(board, input.id, input.width));
+      writeJSON(res, { ok: true, line }, create ? 201 : 200);
     } catch (error) {
       this.writeBoardError(res, error);
     }
