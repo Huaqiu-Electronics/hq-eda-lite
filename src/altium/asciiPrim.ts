@@ -30,6 +30,8 @@ export type AsciiTrackRaw = {
   altiumLayer: number;
   netName: string;
   keepout: boolean;
+  /** SOLDERMASKEXPANSIONMODE：0=None 1=Rule 2=Manual。 */
+  solderMaskExpMode: number;
 };
 
 /** mil → 四舍五入 AU → `auToMm`（与二进制 Tracks6 对齐，抑 9.8425mil→0.2499995）。 */
@@ -205,6 +207,11 @@ export function commitAsciiTrack(
   if (layer <= 0) return false;
   let widthMm = asciiLenMm(props.get("WIDTH") ?? "");
   if (widthMm <= 0) widthMm = 0.15;
+  const maskModeTok = (props.get("SOLDERMASKEXPANSIONMODE") ?? "None")
+    .trim()
+    .toLowerCase();
+  const solderMaskExpMode =
+    maskModeTok === "manual" ? 2 : maskModeTok === "rule" ? 1 : 0;
   tracks.push({
     x1Mm: asciiLenMm(props.get("X1") ?? ""),
     y1Mm: asciiLenMm(props.get("Y1") ?? ""),
@@ -214,6 +221,7 @@ export function commitAsciiTrack(
     altiumLayer: layer,
     netName: asciiNetName(netNames, props.get("NET") ?? ""),
     keepout: asciiBool(props.get("KEEPOUT") ?? "") || layer === 56,
+    solderMaskExpMode,
   });
   noteCopperLayer(layer, state);
   return true;
@@ -240,6 +248,7 @@ export function flushAsciiTracks(
         layerIndex: cu,
         netName: track.netName,
         keepout: false,
+        solderMaskExpMode: track.solderMaskExpMode,
       });
     } else {
       lines.push({
@@ -593,6 +602,11 @@ export function commitAsciiArc(
   const endDeg = Number.parseFloat((props.get("ENDANGLE") ?? "").trim() || "0");
   let span = Math.abs(endDeg - startDeg);
   while (span > 360) span -= 360;
+  const maskModeTok = (props.get("SOLDERMASKEXPANSIONMODE") ?? "None")
+    .trim()
+    .toLowerCase();
+  const solderMaskExpMode =
+    maskModeTok === "manual" ? 2 : maskModeTok === "rule" ? 1 : 0;
   arcs.push({
     cxMm: asciiCoordMm(props, "X"),
     cyMm: asciiCoordMm(props, "Y"),
@@ -604,6 +618,7 @@ export function commitAsciiArc(
     netName: asciiNetName(netNames, props.get("NET") ?? ""),
     fullCircle: span < 1e-6 || span > 359.5,
     keepout: asciiBool(props.get("KEEPOUT") ?? "") || layer === 56,
+    solderMaskExpMode,
   });
   return true;
 }

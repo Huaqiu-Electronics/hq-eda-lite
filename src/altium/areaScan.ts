@@ -227,12 +227,13 @@ function parseOneRegion(
 }
 
 /**
- * `ExtendedPrimitiveInformation/Data`：`PRIMITIVEOBJECTID=Region|Fill` + `TYPE=Mask`
- * → 流内序号 → SOLDERMASKEXPANSIONMODE（Region：AD046；Fill：AD071 Rule 长条 / AD097 None）。
+ * `ExtendedPrimitiveInformation/Data`：`PRIMITIVEOBJECTID=Region|Fill|Track|Arc` + `TYPE=Mask`
+ * → 流内序号 → SOLDERMASKEXPANSIONMODE
+ * （Region：AD046；Fill：AD071；Track/Arc Rule：AD059 外层铜开阻焊窗）。
  */
 export function parseExtendedMaskModes(
   data: Buffer,
-  objectId: "Region" | "Fill",
+  objectId: "Region" | "Fill" | "Track" | "Arc",
 ): Map<number, number> {
   const out = new Map<number, number>();
   if (!data.length) return out;

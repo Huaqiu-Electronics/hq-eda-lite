@@ -58,7 +58,7 @@ function loadHqpcbx(filePath: string): ProjectTables {
   const steps = new Map<string, Buffer>();
 
   let table: string | null = null;
-  let columns: { name: string; def: string }[] = [];
+  let columns: { name: string; def: string; type: string }[] = [];
   let sawBegin = false;
 
   for (const raw of text.split(/\r?\n/)) {
@@ -71,7 +71,7 @@ function loadHqpcbx(filePath: string): ProjectTables {
         .slice(1)
         .map(parseColumnSpec)
         .filter((c): c is NonNullable<typeof c> => !!c)
-        .map((c) => ({ name: c.name, def: c.def }));
+        .map((c) => ({ name: c.name, def: c.def, type: c.type }));
       if (!bag.has(table)) bag.set(table, []);
       continue;
     }
@@ -84,7 +84,7 @@ function loadHqpcbx(filePath: string): ProjectTables {
 
     // 标准 begin/列位格式
     if (table && columns.length) {
-      const row = bindPositional(columns, splitPipe(raw, columns.length)) as Record<string, string>;
+      const row = bindPositional(columns, splitPipe(raw, columns)) as Record<string, string>;
       bag.get(table!)!.push(row);
       if (table === "component_def") {
         const id = row.id;

@@ -107,7 +107,7 @@ export class HqpcbxTable {
         retained.add(current[i].key);
         return current[i];
       }
-      const row = bindPositional(this.columns, splitPipe(line, this.columns.length));
+      const row = bindPositional(this.columns, splitPipe(line, this.columns));
       const values = this.columns.map(c => toSql(c, row[c.name]));
       const key = this.primary ? fromSql(values[this.columns.indexOf(this.primary)]) : String(i + 1);
       if (retained.has(key)) throw new Error("duplicate key in " + this.name + ": " + key);
@@ -145,9 +145,9 @@ export class HqpcbxTable {
 
       // 约束编辑只改动个别字段。SQLite 把 REAL 默认值 0.0 读成 0，
       // 沿用未变字段的原始空白、小数精度及省略的尾列，避免整行被改写。
-      const cells = splitPipe(spelling.raw, this.columns.length);
-      const before = splitPipe(spelling.normalized, this.columns.length);
-      const after = splitPipe(normalized, this.columns.length);
+      const cells = splitPipe(spelling.raw, this.columns);
+      const before = splitPipe(spelling.normalized, this.columns);
+      const after = splitPipe(normalized, this.columns);
       for (let i = 0; i < after.length; i++) {
         if (before[i] !== after[i]) cells[i] = after[i];
       }

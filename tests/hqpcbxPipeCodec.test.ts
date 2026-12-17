@@ -38,3 +38,62 @@ test("splitPipe: Value starting with / must stay plain (not |/ escape)", () => {
   assert.equal(fields[3], "LibraryGlobalFootprints:dome-tactile-pad");
   assert.equal(fields[11], "1");
 });
+
+test("splitPipe: Value with embedded | as |/ keeps placed_flag (affinity)", () => {
+  // 0572 J8 Value `5v|GND|Do` → V5 `5v|/GND|/Do`；plain 恰 14 列但 symbol 列非整数。
+  // 无类型时旧逻辑选 plain → placed 空跳过焊盘；有类型亲和须选 decoded。
+  const line =
+    "2814749767110593|J8|5v|/GND|/Do|Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical|281474976790599|10414574138376209|72040000|-113000000|90|||1";
+  const types = [
+    "INTEGER",
+    "TEXT",
+    "TEXT",
+    "TEXT",
+    "INTEGER",
+    "INTEGER",
+    "INTEGER",
+    "INTEGER",
+    "REAL",
+    "INTEGER",
+    "INTEGER",
+    "INTEGER",
+    "INTEGER",
+    "TEXT",
+  ];
+  const fields = splitPipe(line, types);
+  assert.equal(fields[1], "J8");
+  assert.equal(fields[2], "5v|GND|Do");
+  assert.equal(fields[6], "72040000");
+  assert.equal(fields[7], "-113000000");
+  assert.equal(fields[11], "1");
+});
+
+test("splitPipe: Value with embedded pipes uses column affinity (0572 J8)", () => {
+  // V5 写出 `5v|GND|Do` → `5v|/GND|/Do`；plain 恰为 14 列但 symbol_def_id=/Do 非整数。
+  // 仅比列数会误选 plain → placed_flag 空 → 跳过焊盘闪；亲和打分须选 decoded。
+  const line =
+    "2814749767110593|J8|5v|/GND|/Do|Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical|281474976790599|10414574138376209|72040000|-113000000|90|||1";
+  const types = [
+    "INTEGER",
+    "TEXT",
+    "TEXT",
+    "TEXT",
+    "INTEGER",
+    "INTEGER",
+    "INTEGER",
+    "INTEGER",
+    "REAL",
+    "INTEGER",
+    "INTEGER",
+    "INTEGER",
+    "INTEGER",
+    "TEXT",
+  ];
+  const fields = splitPipe(line, types);
+  assert.equal(fields[1], "J8");
+  assert.equal(fields[2], "5v|GND|Do");
+  assert.equal(fields[3], "Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical");
+  assert.equal(fields[6], "72040000");
+  assert.equal(fields[7], "-113000000");
+  assert.equal(fields[11], "1");
+});

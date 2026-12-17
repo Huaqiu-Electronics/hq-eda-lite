@@ -336,16 +336,18 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
     if (!key || key > kKeyMax) continue;
     const subclass = data[i + 3]!;
     const first = u32(data, i + shapeFirstOff);
-    if (!findSeg(arcs, first, key)) {
-      rejectedOpen++;
-      continue;
-    }
-    let ring = walkSegRing(first, key, arcs, units);
+    // 对齐 V5 readRing：先试混合段图（byKeyArc），失败再试纯直线（byKey）。
+    // 不可在 arcs 缺首段时直接 reject——板框/ETCH 真环可能只在 lines 图可闭合
+    //（41 L8 缺岛；BOARD 坏弧断链）。
+    let ring = findSeg(arcs, first, key)
+      ? walkSegRing(first, key, arcs, units)
+      : null;
     let ringOk = !!ring && isClosedRing(ring.xs, ring.ys, units);
-    // V5 ScanShapes::readRing：BOARD 类在混合段图（直线+ARC）失败时回退纯直线段图
-    //（byKey）。板框常为 sub=0 大环（14 无 0xEA/0xFD），混合图一个坏弧节点即断链；
-    // 无回退则板框丢失 → pourBox 只剩 placement core → 边缘真 pour 被 insideOutline 误杀。
-    if (!ringOk && layerClass === kClassBoard && findSeg(lines, first, key)) {
+    if (
+      !ringOk &&
+      (layerClass === kClassBoard || layerClass === kClassEtch) &&
+      findSeg(lines, first, key)
+    ) {
       ring = walkSegRing(first, key, lines, units);
       ringOk = !!ring && isClosedRing(ring.xs, ring.ys, units);
     }

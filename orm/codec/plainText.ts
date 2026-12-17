@@ -60,31 +60,81 @@ function splitPipeMode(line: string, decodePipeSlash: boolean): string[] {
 }
 
 /**
+ * 列亲和性打分（对齐 V5 `HqpcbxBulkTableWrite::scoreFieldSplit`）。
+ * @param fields 已切字段
+ * @param types begin 头列类型（INTEGER/REAL/TEXT/BLOB）；缺省只校验长度
+ * @param want 表列数；允许字段更少（尾列默认），禁止更多
+ * @returns 字段数；非法为 -1
+ */
+function scoreFieldSplit(
+  fields: string[],
+  want: number,
+  types?: readonly string[],
+): number {
+  if (!fields.length || fields.length > want) return -1;
+  if (!types || types.length === 0) return fields.length;
+  for (let i = 0; i < fields.length; i++) {
+    const text = fields[i];
+    if (text === "") continue;
+    const aff = String(types[i] || "TEXT").toUpperCase();
+    if (aff === "INTEGER") {
+      if (!/^[+-]?\d+$/.test(text)) return -1;
+    } else if (aff === "REAL") {
+      if (!Number.isFinite(Number(text))) return -1;
+    }
+  }
+  return fields.length;
+}
+
+/** `splitPipe` 第二参：列数，或带 `type` 的列描述（优先，对齐 V5 亲和择优）。 */
+type SplitPipeExpected =
+  | number
+  | readonly { type?: string }[]
+  | readonly string[];
+
+/**
  * 按 hqpcbx 规则拆 `|` 字段（支持 `\\` `\n` `\|` `\b`，以及 V5 DAO 的 `|/`）。
  * @param {string} line
- * @param {number} [expectedFields] 列数（begin 头字段数）；有 `|/` 时用于双解析择优
+ * @param {SplitPipeExpected} [expected] 列数或列类型；有 `|/` 时双解析择优
  * @returns {string[]}
  * @details V5 写出嵌入 `|` 为 `|/`（丝印 `ON | OFF` → `ON |/ OFF`）；lite 写出 `\|`。
  *          层次网络名常以 `/` 开头（`3|/12Vext|power`），与嵌入管道撞车——
- *          传入 expectedFields 后择字段数匹配的一侧（同 V5 HqpcbxBulkTableWrite）。
+ *          传入列类型后按 INTEGER/REAL 亲和打分（同 V5 HqpcbxBulkTableWrite）；
+ *          仅传列数时保留「两边等长 → plain」以兼容 `/` 前缀网名单测。
  */
-function splitPipe(line: string, expectedFields?: number): string[] {
+function splitPipe(line: string, expected?: SplitPipeExpected): string[] {
   if (!line.includes("|/")) {
     return splitPipeMode(line, false);
   }
   const plain = splitPipeMode(line, false);
   const decoded = splitPipeMode(line, true);
-  const want =
-    typeof expectedFields === "number" && expectedFields > 0
-      ? expectedFields
-      : 0;
+  let want = 0;
+  /** @type {string[]|undefined} */
+  let types: string[] | undefined;
+  if (typeof expected === "number" && expected > 0) {
+    want = expected;
+  } else if (Array.isArray(expected) && expected.length > 0) {
+    want = expected.length;
+    types = expected.map((c) =>
+      typeof c === "string" ? c : String(c?.type || "TEXT"),
+    );
+  }
   if (want > 0) {
-    const plainOk = plain.length === want;
-    const decodedOk = decoded.length === want;
-    if (decodedOk && !plainOk) return decoded;
-    if (plainOk && !decodedOk) return plain;
-    if (plainOk && decodedOk) return plain; // 网络名 `/foo` 优先按分隔理解
-    // 均不精确：V5 `|/` 与「分隔符 + 以 / 开头的 Value」歧义。
+    if (types) {
+      // V5：两套都合法时保留 DAO `|/`→`|`；仅 escape 非法且 separator 合法才走 plain。
+      const scoreEsc = scoreFieldSplit(decoded, want, types);
+      const scoreSep = scoreFieldSplit(plain, want, types);
+      if (scoreEsc < 0 && scoreSep >= 0) return plain;
+      if (scoreEsc >= 0) return decoded;
+    } else {
+      // 无类型：等长精确匹配（历史行为；`/` 前缀网名单测依赖）。
+      const plainOk = plain.length === want;
+      const decodedOk = decoded.length === want;
+      if (decodedOk && !plainOk) return decoded;
+      if (plainOk && !decodedOk) return plain;
+      if (plainOk && decodedOk) return plain;
+    }
+    // 均不精确 / 亲和双败：V5 `|/` 与「分隔符 + 以 / 开头的 Value」歧义。
     // - plain 字段更多且 refdes 未被粘连 → 真嵌入 `|` 转义（0378 K_65 `\\|`→`\\\\|/`；
     //   错位后 placed_flag 空 → Number('')===0 跳过焊盘闪）。
     // - Value 为 `/` 或 `/…`（`SW56|/|pkg`、`K_51|/?|pkg`）时 decoded 会把分隔符当转义，

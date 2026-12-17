@@ -31,6 +31,12 @@ export interface AltiumSeg {
   netName: string;
   /** Tracks6 body[2]==2：禁布线（AD004 铺铜轮廓笔），金标铜层不含。 */
   keepout?: boolean;
+  /**
+   * `SOLDERMASKEXPANSIONMODE`：0=None 1=Rule 2=Manual。
+   * ASCII 直接读；二进制来自 ExtendedPrimitive `PRIMITIVEOBJECTID=Track` TYPE=Mask。
+   * Rule/Manual 时外层铜走线按 width+2×板规开阻焊窗（AD059）。
+   */
+  solderMaskExpMode?: number;
 }
 
 export interface AltiumLine {
@@ -235,6 +241,11 @@ export interface AltiumArc {
   fullCircle: boolean;
   /** Arcs6 body[2]==2：禁布线弧。 */
   keepout: boolean;
+  /**
+   * `SOLDERMASKEXPANSIONMODE`：0=None 1=Rule 2=Manual（与 Track 同口径；AD059）。
+   * ASCII 直读；二进制 ExtendedPrimitive `PRIMITIVEOBJECTID=Arc` TYPE=Mask。
+   */
+  solderMaskExpMode?: number;
 }
 
 export interface AltiumTextFmt {
