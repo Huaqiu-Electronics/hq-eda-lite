@@ -3666,6 +3666,7 @@ function projectToGerbvLayers(
       // 无 pour 的内层（44 GND02/SIG03 金标仍闪满盘/via）不抑制——否则 183→12。
       // 有 pour 时必须抑制（24 L3），禁止整层放开。
       // 外层 pad 仍不走此门：外层无 pour 时连通判定过严会误杀金标仍闪的 SMD/通孔盘。
+      // 注意：不可对全部通孔（hole>0）豁免抑制——14/24/48 会 liteOnly 过闪数百 mm²。
       if (
         viaSuppressLayerIds.has(padLid) &&
         copperOrder.includes(layerKey) &&

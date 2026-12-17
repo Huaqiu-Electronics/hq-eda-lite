@@ -3,6 +3,7 @@ import { remapUnusedMidToPhysical, shapeFlagsFor, useSmdRoundRect } from "../typ
 import {
   altiumCopperIndex,
   isAltiumPastePadLayer,
+  isAltiumSilkPadLayer,
   isAltiumSignalPadLayer,
   LayerType,
   mmToStore,
@@ -139,9 +140,13 @@ function stackKey(
       ? "pb"
       : pad.altiumLayer === 35
         ? "pt"
-        : pad.altiumLayer === 32
-          ? "b"
-          : "t";
+        : pad.altiumLayer === 34
+          ? "sb"
+          : pad.altiumLayer === 33
+            ? "st"
+            : pad.altiumLayer === 32
+              ? "b"
+              : "t";
   // _ru0 = 导出勿按走线启发丢 mid（无 APAD6，或已有 _um 逐层标志）。
   // _ru1 = 启用 Remove Unused 但无 APAD6/um，导出按走线启发。
   // _um = 内层「已移除」位：仍写入 mid 几何供铺铜开窗；toGerbv 按位跳过暗闪
@@ -271,9 +276,11 @@ function ensureStack(
   const topCu = LayerType.Conductor1;
   const botCu = topCu + copper - 1;
   const onPasteLayer = isAltiumPastePadLayer(pad.altiumLayer);
+  const onSilkLayer = isAltiumSilkPadLayer(pad.altiumLayer);
   const onBottomPaste = pad.altiumLayer === 36;
+  const onBottomSilk = pad.altiumLayer === 34;
   const onBottom = pad.altiumLayer === 32;
-  const smdCuIdx = !pad.thruHole && !onPasteLayer
+  const smdCuIdx = !pad.thruHole && !onPasteLayer && !onSilkLayer
     ? altiumCopperIndex(pad.altiumLayer, copper, ctx.src.stack.copper)
     : -1;
   const onMidOnly = smdCuIdx > 0 && smdCuIdx < copper - 1;
@@ -285,6 +292,7 @@ function ensureStack(
   const pasteLayerId = onBottomPaste
     ? LayerType.PastemaskBottom
     : LayerType.PastemaskTop;
+  const silkLayerId = onBottomSilk ? LayerType.SilkBottom : LayerType.SilkTop;
   const stackId = ctx.edit.nextId("padstack_def", TableId.PadstackDef);
   ctx.edit.table("padstack_def").add({
     id: stackId,
@@ -299,9 +307,13 @@ function ensureStack(
           ? "2"
           : "1"
         : "0",
-    // Paste 层 Pad：只挂锡膏层（AD053 通孔旁手工锡膏窗）。
-    layer_from_id: String(onPasteLayer ? pasteLayerId : pad.thruHole ? topCu : smdCu),
-    layer_to_id: String(onPasteLayer ? pasteLayerId : pad.thruHole ? botCu : smdCu),
+    // Paste/Overlay 层 Pad：只挂锡膏/丝印（AD053 / AD100）。
+    layer_from_id: String(
+      onPasteLayer ? pasteLayerId : onSilkLayer ? silkLayerId : pad.thruHole ? topCu : smdCu,
+    ),
+    layer_to_id: String(
+      onPasteLayer ? pasteLayerId : onSilkLayer ? silkLayerId : pad.thruHole ? botCu : smdCu,
+    ),
     number: pad.name,
   });
   const stackNode = ctx.edit.addNode(stackId);
@@ -328,6 +340,27 @@ function ensureStack(
         onBottomPaste ? "Paste_Bottom" : "Paste_Top",
         pasteExp,
         pasteSize,
+      );
+    }
+    cache.set(key, stackId);
+    return stackId;
+  }
+
+  // Altium LAYER=Top/Bottom Overlay：丝印闪光盘，只写 Silk，不写铜/阻焊/锡膏。
+  if (onSilkLayer) {
+    const silkSize = {
+      x: pad.sizeXMm > 1e-9 ? pad.sizeXMm : pad.sizeTopXMm,
+      y: pad.sizeYMm > 1e-9 ? pad.sizeYMm : pad.sizeTopYMm || pad.sizeXMm,
+    };
+    if (Math.min(silkSize.x, silkSize.y) > 1e-6) {
+      appendPadGeom(
+        ctx,
+        stackNode,
+        pad,
+        silkLayerId,
+        onBottomSilk ? "Silk_Bottom" : "Silk_Top",
+        0,
+        silkSize,
       );
     }
     cache.set(key, stackId);
@@ -536,11 +569,12 @@ export function writePads(ctx: WriteCtx, src: AltiumBoard): void {
   let skippedNonSignal = 0;
   for (let i = 0; i < src.pads.length; i++) {
     const pad = src.pads[i]!;
-    // Mechanical/Overlay/Mask：不参与铜阻焊锡膏（AD008 Mech14 → 假 B.Paste/B.Mask）。
-    // Paste 层（35/36）正式锡膏焊盘例外（AD053 通孔旁锡膏窗）。
+    // Mechanical/Mask：不参与铜阻焊锡膏（AD008 Mech14 → 假 B.Paste/B.Mask）。
+    // Paste(35/36) / Overlay(33/34) 正式例外（AD053 锡膏窗；AD100 丝印闪光条）。
     if (
       !isAltiumSignalPadLayer(pad.altiumLayer, src.copperCount, src.stack.copper) &&
-      !isAltiumPastePadLayer(pad.altiumLayer)
+      !isAltiumPastePadLayer(pad.altiumLayer) &&
+      !isAltiumSilkPadLayer(pad.altiumLayer)
     ) {
       skippedNonSignal++;
       continue;
@@ -641,6 +675,10 @@ export function writePads(ctx: WriteCtx, src: AltiumBoard): void {
             ? LayerType.PastemaskBottom
             : LayerType.PastemaskTop;
         to = from;
+      } else if (isAltiumSilkPadLayer(pad.altiumLayer)) {
+        from =
+          pad.altiumLayer === 34 ? LayerType.SilkBottom : LayerType.SilkTop;
+        to = from;
       } else if (pad.thruHole) {
         from = topCu;
         to = botCu;
@@ -675,7 +713,7 @@ export function writePads(ctx: WriteCtx, src: AltiumBoard): void {
   }
   if (skippedNonSignal > 0) {
     ctx.stats.notes.push(
-      `跳过非信号层焊盘 ${skippedNonSignal}（Mechanical/Overlay 等，不写铜/阻焊/锡膏）`,
+      `跳过非信号层焊盘 ${skippedNonSignal}（Mechanical/Mask 等，不写铜/阻焊/锡膏/丝印）`,
     );
   }
 }
