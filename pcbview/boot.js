@@ -1235,9 +1235,33 @@ async function main() {
     }
   }
 
-  // ───────────── DRC（检查 → DRC / 查看）─────────────
-  // 对应 PCB_V5 check.drc / check.view：服务端执行「异网络导体间距」，结果弹表格 + 画布 DRC 标记。
-  const drc = { rows: [], meta: null, sel: -1, running: false, dlg: null, svg: null, busy: null, error: '' }
+  // ───────────── DRC（检查 → DRC / 查看 / 设置）─────────────
+  // 对应 PCB_V5 check.drc / check.view / DRC Settings：按勾选条目执行，结果弹表格 + 画布标记。
+  const drc = {
+    rows: [],
+    meta: null,
+    sel: -1,
+    running: false,
+    dlg: null,
+    settingsDlg: null,
+    svg: null,
+    busy: null,
+    error: '',
+    settings: null,
+    settingsDraft: null,
+    settingsTab: 'conductor',
+    settingsSel: { conductor: 0, nonConductor: 0 },
+  }
+  const DRC_IMPLEMENTED = new Set([
+    'Different net clearance',
+    'Same net clearance',
+    'Isolated copper',
+    'Route keepin',
+    'Route keepout',
+    'Board cutout',
+    'Cavity',
+    'Hole',
+  ])
   const SVG_NS = 'http://www.w3.org/2000/svg'
   const escHtml = (s) =>
     String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
@@ -1248,6 +1272,380 @@ async function main() {
       return new URL(String(sceneUrl || ''), location.origin).searchParams.get('session') || ''
     } catch {
       return ''
+    }
+  }
+
+  function drcDisplayLabel(name) {
+    const map = {
+      Silksceen: 'Silkscreen',
+      'Silksceen solder': 'Silkscreen-solder',
+      'Silksceen paste': 'Silkscreen-paste',
+      'Silksceen Hole': 'Silkscreen-hole',
+      'Route keepin': 'Route Keepin',
+      'Route keepout': 'Route Keepout',
+    }
+    return map[name] || name
+  }
+
+  async function fetchDrcSettings() {
+    const session = drcSessionId()
+    if (!session) throw new Error(lang === 'en' ? 'No project session' : '无工程会话')
+    const res = await fetch('/api/pcb/drc/settings?session=' + encodeURIComponent(session))
+    const j = await res.json().catch(() => null)
+    if (!res.ok || !j || j.ok === false) throw new Error((j && (j.error || j.message)) || 'HTTP ' + res.status)
+    drc.settings = j.settings
+    drc.settingsDraft = JSON.parse(JSON.stringify(j.settings))
+    return j.settings
+  }
+
+  async function saveDrcSettings(settings) {
+    const session = drcSessionId()
+    if (!session) throw new Error(lang === 'en' ? 'No project session' : '无工程会话')
+    const res = await fetch('/api/pcb/drc/settings?session=' + encodeURIComponent(session), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings }),
+    })
+    const j = await res.json().catch(() => null)
+    if (!res.ok || !j || j.ok === false) throw new Error((j && (j.error || j.message)) || 'HTTP ' + res.status)
+    drc.settings = j.settings
+    drc.settingsDraft = JSON.parse(JSON.stringify(j.settings))
+    return j.settings
+  }
+
+  function closeDrcSettingsDialog() {
+    if (drc.settingsDlg) {
+      drc.settingsDlg.remove()
+      drc.settingsDlg = null
+    }
+  }
+
+  function currentSettingsGroup() {
+    const draft = drc.settingsDraft
+    if (!draft) return []
+    return drc.settingsTab === 'non-conductor' ? draft.m_vecNonConductorsInfos : draft.m_vecConductorsInfos
+  }
+
+  /** 勾选/取消整组规则（含子项），对齐 V5 All 行。 */
+  function setGroupEnabled(group, enabled) {
+    for (const row of group) {
+      row.bEnable = !!enabled
+      if (Array.isArray(row.vecSubInfos)) {
+        for (const sub of row.vecSubInfos) sub.strValue = enabled ? 'true' : 'false'
+      }
+    }
+  }
+
+  function groupAllChecked(group) {
+    return group.length > 0 && group.every((row) => !!row.bEnable)
+  }
+
+  function renderDrcSettingsBody(body) {
+    const en = lang === 'en'
+    const draft = drc.settingsDraft
+    if (!draft) {
+      body.innerHTML = '<p class="drc-empty soft">' + escHtml(en ? 'Loading…' : '加载中…') + '</p>'
+      return
+    }
+    const group = currentSettingsGroup()
+    const key = drc.settingsTab === 'non-conductor' ? 'nonConductor' : 'conductor'
+    // UI 索引：0 = All，其后为实际规则（对齐 V5 isAll 首行）。
+    const uiCount = group.length + 1
+    let sel = Number(drc.settingsSel[key])
+    if (!Number.isFinite(sel) || sel < 0 || sel >= uiCount) sel = 0
+    drc.settingsSel[key] = sel
+    const isAllSel = sel === 0
+    const rule = isAllSel ? null : group[sel - 1]
+    const subs = rule && Array.isArray(rule.vecSubInfos) ? rule.vecSubInfos : []
+    const allOn = groupAllChecked(group)
+
+    body.innerHTML = ''
+    const tabs = document.createElement('div')
+    tabs.className = 'drc-tabs'
+    const mkTab = (id, label) => {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.textContent = label
+      if (drc.settingsTab === id) b.classList.add('on')
+      b.addEventListener('click', () => {
+        drc.settingsTab = id
+        renderDrcSettingsBody(body)
+      })
+      tabs.appendChild(b)
+    }
+    mkTab('conductor', en ? 'Conductor' : '导体')
+    mkTab('non-conductor', en ? 'Non-conductor' : '非导体')
+    const levelBtn = document.createElement('button')
+    levelBtn.type = 'button'
+    levelBtn.className = 'level-btn'
+    levelBtn.textContent = en ? 'Levels' : '等级'
+    levelBtn.addEventListener('click', () => openDrcLevelSettings(body))
+    tabs.appendChild(levelBtn)
+    body.appendChild(tabs)
+
+    const pane = document.createElement('div')
+    pane.className = 'settings-pane'
+    const left = document.createElement('div')
+    left.className = 'rule-list'
+
+    const appendRuleRow = (opts) => {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'rule-row' + (opts.sel ? ' sel' : '') + (opts.isAll ? ' all-row' : '')
+      const cb = document.createElement('input')
+      cb.type = 'checkbox'
+      cb.checked = !!opts.checked
+      cb.addEventListener('click', (e) => e.stopPropagation())
+      cb.addEventListener('change', () => {
+        opts.onCheck(cb.checked)
+        renderDrcSettingsBody(body)
+      })
+      const lab = document.createElement('span')
+      lab.className = 'rule-label' + (opts.na ? ' na' : '')
+      lab.textContent = opts.label
+      btn.append(cb, lab)
+      btn.addEventListener('click', () => {
+        drc.settingsSel[key] = opts.index
+        renderDrcSettingsBody(body)
+      })
+      left.appendChild(btn)
+    }
+
+    appendRuleRow({
+      index: 0,
+      sel: isAllSel,
+      isAll: true,
+      checked: allOn,
+      label: 'All',
+      onCheck: (checked) => setGroupEnabled(group, checked),
+    })
+    group.forEach((row, i) => {
+      const implemented = DRC_IMPLEMENTED.has(row.strName)
+      appendRuleRow({
+        index: i + 1,
+        sel: sel === i + 1,
+        checked: !!row.bEnable,
+        na: !implemented,
+        label: drcDisplayLabel(row.strName) + (implemented ? '' : en ? ' (N/A)' : ' (未实现)'),
+        onCheck: (checked) => {
+          row.bEnable = checked
+          if (Array.isArray(row.vecSubInfos)) {
+            for (const sub of row.vecSubInfos) sub.strValue = checked ? 'true' : 'false'
+          }
+        },
+      })
+    })
+
+    const right = document.createElement('div')
+    right.className = 'mapping-box'
+    const title = document.createElement('p')
+    title.className = 'mapping-title'
+    title.textContent = isAllSel
+      ? en
+        ? 'Layer mapping'
+        : '层映射'
+      : rule
+        ? drcDisplayLabel(rule.strName)
+        : en
+          ? 'Sub items'
+          : '子项'
+    right.appendChild(title)
+    const mapList = document.createElement('div')
+    mapList.className = 'mapping-list'
+    if (isAllSel) {
+      const note = document.createElement('p')
+      note.className = 'drc-empty soft'
+      note.textContent = en
+        ? 'Select All to enable or disable every rule in this tab.'
+        : '勾选 All 可一键启用/关闭本页全部检查项。'
+      mapList.appendChild(note)
+    } else if (!subs.length) {
+      const note = document.createElement('p')
+      note.className = 'drc-empty soft'
+      note.textContent = en ? 'No sub-items for this rule.' : '该规则无子项。'
+      mapList.appendChild(note)
+    } else {
+      subs.forEach((sub) => {
+        const rowEl = document.createElement('label')
+        rowEl.className = 'map-row'
+        const cb = document.createElement('input')
+        cb.type = 'checkbox'
+        cb.checked = sub.strValue === 'true' || sub.strValue === '1'
+        cb.disabled = !rule?.bEnable
+        cb.addEventListener('change', () => {
+          sub.strValue = cb.checked ? 'true' : 'false'
+          if (rule && Array.isArray(rule.vecSubInfos)) {
+            rule.bEnable = rule.vecSubInfos.some((s) => s.strValue === 'true' || s.strValue === '1')
+            renderDrcSettingsBody(body)
+          }
+        })
+        const lab = document.createElement('span')
+        lab.className = 'rule-label'
+        lab.textContent = drcDisplayLabel(sub.strName)
+        rowEl.append(cb, lab)
+        mapList.appendChild(rowEl)
+      })
+    }
+    right.appendChild(mapList)
+    pane.append(left, right)
+    body.appendChild(pane)
+  }
+
+  function openDrcLevelSettings(parentBody) {
+    const en = lang === 'en'
+    const draft = drc.settingsDraft
+    if (!draft) return
+    const mask = document.createElement('div')
+    mask.className = 'level-mask'
+    const dlg = document.createElement('div')
+    dlg.className = 'level-dlg'
+    const head = document.createElement('div')
+    head.className = 'drc-head'
+    head.innerHTML = `<span class="drc-title">${escHtml(en ? 'DRC Levels' : 'DRC 等级阈值')}</span>`
+    const body = document.createElement('div')
+    body.className = 'level-body'
+    const row = document.createElement('div')
+    row.className = 'level-row'
+    const mk = (badge, cls, key) => {
+      const b = document.createElement('span')
+      b.className = 'badge ' + cls
+      b.textContent = badge
+      const inp = document.createElement('input')
+      inp.type = 'number'
+      inp.value = String(draft[key] ?? 0)
+      inp.addEventListener('change', () => {
+        draft[key] = Number(inp.value) || 0
+      })
+      return [b, inp]
+    }
+    const [b1, i1] = mk('H', 'b1', 'm_nHighLevel')
+    const [b2, i2] = mk('M', 'b2', 'm_nMediumLevel')
+    const [b3, i3] = mk('L', 'b3', 'm_nLowLevel')
+    const sym1 = document.createElement('span')
+    sym1.className = 'sym'
+    sym1.textContent = '≥'
+    const sym2 = document.createElement('span')
+    sym2.className = 'sym'
+    sym2.textContent = '>'
+    const sym3 = document.createElement('span')
+    sym3.className = 'sym'
+    sym3.textContent = '≥'
+    row.append(b1, sym1, i1, b2, sym2, i2, b3, sym3, i3)
+    body.appendChild(row)
+    const foot = document.createElement('div')
+    foot.className = 'drc-foot'
+    const ok = document.createElement('button')
+    ok.type = 'button'
+    ok.className = 'chip'
+    ok.textContent = en ? 'OK' : '确定'
+    ok.addEventListener('click', () => {
+      mask.remove()
+      renderDrcSettingsBody(parentBody)
+    })
+    foot.appendChild(ok)
+    dlg.append(head, body, foot)
+    mask.appendChild(dlg)
+    mask.addEventListener('click', (e) => {
+      if (e.target === mask) mask.remove()
+    })
+    ;(drc.settingsDlg || document.body).appendChild(mask)
+  }
+
+  /** 打开 DRC Settings（对齐 V5 导体/非导体勾选页）。 */
+  async function openDrcSettings() {
+    const en = lang === 'en'
+    closeDrcSettingsDialog()
+    const session = drcSessionId()
+    if (!session) {
+      setStatus(en ? 'DRC settings need a .hqpcbx session' : '无工程会话，无法打开 DRC 设置')
+      return
+    }
+    const mask = document.createElement('div')
+    mask.className = 'drc-mask'
+    mask.style.cssText = 'background:rgba(0,0,0,.45);pointer-events:auto;align-items:center;justify-content:center;z-index:9998'
+    const dlg = document.createElement('div')
+    dlg.className = 'drc-dlg drc-settings-dlg'
+    dlg.style.cssText = 'pointer-events:auto'
+    const head = document.createElement('div')
+    head.className = 'drc-head'
+    head.innerHTML = `<span class="drc-title">${escHtml(en ? 'DRC Settings' : 'DRC 设置')}</span>`
+    const x = document.createElement('button')
+    x.type = 'button'
+    x.className = 'drc-x'
+    x.textContent = '×'
+    x.addEventListener('click', closeDrcSettingsDialog)
+    head.appendChild(x)
+    const body = document.createElement('div')
+    body.className = 'drc-body settings-body'
+    body.textContent = en ? 'Loading…' : '加载中…'
+    const foot = document.createElement('div')
+    foot.className = 'drc-foot'
+    const mk = (label, fn) => {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.className = 'chip'
+      b.textContent = label
+      b.addEventListener('click', fn)
+      foot.appendChild(b)
+      return b
+    }
+    mk(en ? 'Check' : '检查', async () => {
+      try {
+        await saveDrcSettings(drc.settingsDraft)
+        closeDrcSettingsDialog()
+        await runDrc()
+      } catch (e) {
+        setStatus('DRC settings: ' + (e?.message || e))
+      }
+    })
+    mk(en ? 'Import' : '导入', () => {
+      const input = document.createElement('input')
+      input.type = 'file'
+      input.accept = 'application/json,.json'
+      input.addEventListener('change', async () => {
+        const file = input.files && input.files[0]
+        if (!file) return
+        try {
+          const text = await file.text()
+          const obj = JSON.parse(text)
+          await saveDrcSettings(obj.settings || obj)
+          renderDrcSettingsBody(body)
+          setStatus(en ? 'DRC settings imported' : '已导入 DRC 设置')
+        } catch (e) {
+          setStatus('DRC import: ' + (e?.message || e))
+        }
+      })
+      input.click()
+    })
+    mk(en ? 'Export' : '导出', () => {
+      const blob = new Blob([JSON.stringify(drc.settingsDraft || {}, null, 4)], { type: 'application/json' })
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(blob)
+      a.download = 'drc_settings.json'
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000)
+    })
+    mk(en ? 'Save' : '保存', async () => {
+      try {
+        await saveDrcSettings(drc.settingsDraft)
+        setStatus(en ? 'DRC settings saved' : 'DRC 设置已保存')
+      } catch (e) {
+        setStatus('DRC save: ' + (e?.message || e))
+      }
+    })
+    mk(en ? 'Cancel' : '取消', closeDrcSettingsDialog)
+    dlg.append(head, body, foot)
+    mask.appendChild(dlg)
+    mask.addEventListener('click', (e) => {
+      if (e.target === mask) closeDrcSettingsDialog()
+    })
+    document.body.appendChild(mask)
+    drc.settingsDlg = mask
+    try {
+      await fetchDrcSettings()
+      renderDrcSettingsBody(body)
+    } catch (e) {
+      body.textContent = (en ? 'Failed: ' : '加载失败：') + (e?.message || e)
     }
   }
 
@@ -1326,8 +1724,10 @@ async function main() {
       const cur = drc.dlg.querySelector('tbody tr.sel')
       if (cur && focus) cur.scrollIntoView({ block: 'nearest' })
     }
-    if (row && focus) {
-      focusWorld((row.ax + row.bx) / 2, (row.ay + row.by) / 2, 4)
+    if (row && focus && Number.isFinite(row.ax) && Number.isFinite(row.ay)) {
+      const bx = Number.isFinite(row.bx) ? row.bx : row.ax
+      const by = Number.isFinite(row.by) ? row.by : row.ay
+      focusWorld((row.ax + bx) / 2, (row.ay + by) / 2, 4)
     } else {
       schedulePaint()
     }
@@ -1359,7 +1759,7 @@ async function main() {
       : ['序号', '类型', '对象', '网络A', '网络B', '位号A', '位号B', '层', '实际值(mm)', '规则值(mm)', '等级', '坐标(mm)', '状态']
     const widths = [44, 130, 190, 70, 70, 60, 60, 80, 80, 80, 60, 210, 80]
     const total = drc.rows.length
-    const type = drc.meta?.type || 'Different net clearance'
+    const type = drc.meta?.type || 'DRC'
     const head = document.createElement('div')
     head.className = 'drc-head'
     head.innerHTML = `<span class="drc-title">${escHtml((en ? 'DRC Report' : 'DRC 检查结果') + ' — ' + type + (drc.error ? '' : ' (' + total + ')'))}</span>`
@@ -1401,7 +1801,10 @@ async function main() {
       const empty = document.createElement('p')
       empty.className = 'drc-empty'
       empty.style.cssText = 'position:static;padding:16px'
-      empty.textContent = en ? 'Check finished: no violations found.' : '检查完成：未发现异网络导体间距违例。'
+      empty.textContent = en
+        ? 'Check finished: no violations found.'
+        : '检查完成：未发现违例。' +
+          (drc.meta?.enabledCount === 0 ? '（未启用任何已实现的检查项，请先打开 DRC 设置）' : '')
       wrap.appendChild(empty)
     }
     wrap.addEventListener('click', (e) => {
@@ -1490,7 +1893,11 @@ async function main() {
     // 先让等待遮罩绘制出来，再发起请求。
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)))
     try {
-      const res = await fetch('/api/pcb/drc/run?session=' + encodeURIComponent(session), { method: 'POST' })
+      const res = await fetch('/api/pcb/drc/run?session=' + encodeURIComponent(session), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      })
       let j = null
       let raw = ''
       try {
@@ -1505,15 +1912,20 @@ async function main() {
       drc.error = ''
       drc.rows = Array.isArray(j.rows) ? j.rows : []
       drc.meta = j
+      if (j.settings) {
+        drc.settings = j.settings
+        drc.settingsDraft = JSON.parse(JSON.stringify(j.settings))
+      }
       drc.sel = -1
       viewOn.drc = true
       hideDrcBusy()
       openDrcDialog()
       schedulePaint()
+      const enabled = j.enabledCount != null ? j.enabledCount : ''
       setStatus(
         en
-          ? `DRC done: ${drc.rows.length} different-net clearance violation(s)`
-          : `DRC 完成：${drc.rows.length} 个异网络导体间距违例`
+          ? `DRC done: ${drc.rows.length} violation(s)` + (enabled !== '' ? ` · ${enabled} rule(s)` : '')
+          : `DRC 完成：${drc.rows.length} 个违例` + (enabled !== '' ? ` · 已启用 ${enabled} 项` : '')
       )
     } catch (e) {
       console.warn('[boot] DRC', e)
@@ -2013,13 +2425,7 @@ async function main() {
     if (action === 'setup-constraints') return void openConstraints()
     if (action === 'drc-run') return void runDrc()
     if (action === 'drc-view') return viewDrc()
-    if (action === 'drc-settings') {
-      return setStatus(
-        lang === 'en'
-          ? 'DRC settings: only "Different net clearance" is implemented (always on)'
-          : 'DRC 设置：目前仅实现「异网络导体间距」检查（始终启用）'
-      )
-    }
+    if (action === 'drc-settings') return void openDrcSettings()
     if (action === 'view-3d') return setMode(mode === '3d' ? '2d' : '3d')
     if (action === 'flip-view') {
       viewMirror = !viewMirror

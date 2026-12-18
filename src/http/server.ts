@@ -37,7 +37,8 @@ import { parseCircularPsk } from "../service/viaPadstacks";
 import { applyAdditionalRules, readAdditionalRules, type AdditionalRuleSection } from "../service/additionalDesignRules";
 import { applyConstraintChanges, readConstraintSnapshot } from "../service/constraintSnapshots";
 import { readConstraintParts, readObjectRule, readRuleAreas } from "../service/constraintReadViews";
-import { runDrcDiffNet } from "../service/drc/DrcDiffCheck";
+import { runDrcAll } from "../service/drc/DrcRunner";
+import { DrcSettingsService } from "../service/drc/DrcSettingsService";
 import { copperCreateOptions, createSolidCopper } from "../service/copper/create";
 import { CopperBatch } from "../service/copper/batch";
 import { computeCopperLayers } from "../service/copper/layerParallel";
@@ -581,7 +582,8 @@ class LiteServer {
     if (p === "/api/pcb/rules/length") return this.handleDesignRules(req, res, u, "length");
     if (p === "/api/pcb/constraints") return this.handleConstraintSnapshot(req, res, u);
     if (p === "/api/pcb/rules/object") return this.handleObjectRule(req, res, u);
-    if (p === "/api/pcb/drc/run") return this.handleDrcRun(req, res, u);
+    if (p === "/api/pcb/drc/run") return void this.handleDrcRun(req, res, u);
+    if (p === "/api/pcb/drc/settings") return void this.handleDrcSettings(req, res, u);
     if (p === "/api/pcb/gerber") return this.handlePcbGerber(req, res, u);
     if (p === "/api/pcb/png") return this.handlePcbPng(req, res, u);
     if (p === "/api/sch/png" || p === "/api/sch/export/png") {
@@ -1792,8 +1794,47 @@ class LiteServer {
     }
   }
 
-  /** 对当前 .hqpcbx 会话执行 DRC（目前仅「异网络导体间距」），不修改工程。 */
-  private handleDrcRun(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+  /** 取会话级 DRC Settings（对齐 V5 工作区 DrcSettingsService）。 */
+  private drcSettingsOf(session: { drcSettingsService?: InstanceType<typeof DrcSettingsService> }) {
+    if (!session.drcSettingsService) session.drcSettingsService = new DrcSettingsService();
+    return session.drcSettingsService;
+  }
+
+  /** GET/POST DRC Settings：读取或保存规则勾选快照。 */
+  private async handleDrcSettings(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+    if (req.method !== "GET" && req.method !== "POST") {
+      writeJSON(res, { ok: false, error: "method not allowed" }, 405);
+      return;
+    }
+    try {
+      const sid = url.searchParams.get("session") || "";
+      if (!sid) throw boardError(400, "session is required");
+      const { board, session } = this.resolveReadableBoard(sid, null);
+      if (!session || path.extname(board).toLowerCase() !== ".hqpcbx")
+        throw boardError(403, "DRC 设置仅支持 .hqpcbx 工程会话");
+      const svc = this.drcSettingsOf(session as { drcSettingsService?: InstanceType<typeof DrcSettingsService> });
+      if (req.method === "GET") {
+        const reset = url.searchParams.get("reset") === "1";
+        if (reset) svc.resetToDefault();
+        writeJSON(res, { ok: true, session: sid, settings: svc.toJSON() });
+        return;
+      }
+      const body = (await readJSON(req)) as { settings?: unknown; reset?: unknown } | null;
+      if (body?.reset) {
+        svc.resetToDefault();
+        writeJSON(res, { ok: true, session: sid, settings: svc.toJSON() });
+        return;
+      }
+      const saved = svc.saveRuleJson(body?.settings ?? body);
+      if (!saved.ok) throw boardError(400, saved.error || "DRC settings save failed");
+      writeJSON(res, { ok: true, session: sid, settings: svc.toJSON() });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /** 对当前 .hqpcbx 会话按 Settings 启用项执行 DRC，不修改工程。 */
+  private async handleDrcRun(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
     if (req.method !== "GET" && req.method !== "POST") {
       writeJSON(res, { ok: false, error: "method not allowed" }, 405);
       return;
@@ -1804,8 +1845,20 @@ class LiteServer {
       const { board, session } = this.resolveReadableBoard(sid, null);
       if (!session || path.extname(board).toLowerCase() !== ".hqpcbx")
         throw boardError(403, "DRC 仅支持 .hqpcbx 工程会话");
-      const result = this.sessions!.documents.readDatabase(board, (db) => runDrcDiffNet(db));
-      writeJSON(res, { ...result, session: sid });
+      const svc = this.drcSettingsOf(session as { drcSettingsService?: InstanceType<typeof DrcSettingsService> });
+      let drcSettings = svc.toJSON();
+      if (req.method === "POST") {
+        const body = (await readJSON(req)) as { settings?: unknown; save?: unknown } | null;
+        if (body?.settings) {
+          const saved = svc.saveRuleJson(body.settings);
+          if (!saved.ok) throw boardError(400, saved.error || "DRC settings invalid");
+          drcSettings = svc.toJSON();
+        }
+      }
+      const result = this.sessions!.documents.readDatabase(board, (db) =>
+        runDrcAll(db, { drcSettings }),
+      );
+      writeJSON(res, { ...result, session: sid, settings: drcSettings });
     } catch (error) {
       this.writeBoardError(res, error);
     }

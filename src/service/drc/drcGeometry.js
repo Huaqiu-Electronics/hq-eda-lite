@@ -449,4 +449,75 @@ function shapeBox(shape) {
   return { minX: x0, minY: y0, maxX: x1, maxY: y1 };
 }
 
-module.exports = { shapeDistance, arcPoints, arcThroughPoints, shapeBox, partBox, pointSeg, segSeg, inPoly };
+/** 从形状取样探测点（胶囊端点 / 多边形顶点）。 */
+function shapeProbes(shape) {
+  const pts = [];
+  for (const p of shape.parts || []) {
+    if (p.t === "cap") {
+      pts.push({ x: p.ax, y: p.ay }, { x: p.bx, y: p.by });
+    } else if (p.t === "poly") {
+      for (const ring of p.rings || []) for (const pt of ring) pts.push(pt);
+      for (const ring of p.holes || []) for (const pt of ring) pts.push(pt);
+    }
+  }
+  return pts;
+}
+
+/**
+ * Route keepout 侵入：材料进入区域内部（相切允许）。
+ * 对齐 V5 DrcAreaGeom::intrudes —— 距离为负，或零距离且探测点严格在区域内。
+ */
+function shapeIntrudes(areaShape, itemShape) {
+  const gap = shapeDistance(areaShape, itemShape, Infinity);
+  if (!gap.ok) return false;
+  if (gap.d < -1e-6) return true;
+  if (gap.d > 1e-6) return false;
+  for (const part of areaShape.parts || []) {
+    if (part.t !== "poly") continue;
+    for (const pt of shapeProbes(itemShape)) {
+      if (inPoly(pt.x, pt.y, part)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 形状到另一多边形外环边的最小距离（用于 Keepin 边界净距）。
+ * @returns {{ ok: boolean, d: number, ax: number, ay: number, bx: number, by: number }}
+ */
+function shapeBoundaryDistance(itemShape, areaPoly, limit = Infinity) {
+  if (!areaPoly || areaPoly.t !== "poly") return { ok: false, d: Infinity, ax: 0, ay: 0, bx: 0, by: 0 };
+  const edges = [];
+  for (const ring of areaPoly.rings || []) {
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i];
+      const b = ring[(i + 1) % ring.length];
+      edges.push({ t: "cap", ax: a.x, ay: a.y, bx: b.x, by: b.y, r: 0 });
+    }
+  }
+  if (!edges.length) return { ok: false, d: Infinity, ax: 0, ay: 0, bx: 0, by: 0 };
+  return shapeDistance(itemShape, { parts: edges }, limit);
+}
+
+/** 形状是否完全落在 keepin 多边形内（探测点均在面内）。 */
+function shapeInsidePoly(itemShape, areaPoly) {
+  if (!areaPoly || areaPoly.t !== "poly") return false;
+  const probes = shapeProbes(itemShape);
+  if (!probes.length) return false;
+  return probes.every((pt) => inPoly(pt.x, pt.y, areaPoly));
+}
+
+module.exports = {
+  shapeDistance,
+  arcPoints,
+  arcThroughPoints,
+  shapeBox,
+  partBox,
+  pointSeg,
+  segSeg,
+  inPoly,
+  shapeProbes,
+  shapeIntrudes,
+  shapeBoundaryDistance,
+  shapeInsidePoly,
+};

@@ -1,73 +1,59 @@
 /**
  * @file DrcDiffCheck.js
- * @brief JS 版「异网络导体间距」DRC（Different net clearance），对齐 PCB_V5
- *        Services/PCB/Service/src/service/DrcDiffCheck.cpp + DrcDiffLoad.cpp。
+ * @brief JS 版导体间距 DRC：Different / Same net clearance。
  *
- * 流程与 V5 一致：
- *   1. 读取 Track / Via / Pin / Copper 四类导体（含网络、层跨度、规则对象类型、精确铜区形状）；
- *   2. R-tree 的替代：按 minX 排序的扫描线 + AABB 外扩「全局最大间距」取邻域；
- *   3. 仅检查双方均有网络且网络不同、且存在公共导体层（含 Conductor1 = 0）的对象对；
- *   4. 间距规则：同差分对走线 → 对内 Gap（mingap 优先，否则 defaultgap）；
- *      否则 ObjectRuleService.getRuleSpaceOfConductors；仍无则回退 0.2 mm；
- *   5. 精确几何最小距离；实际值与规则值按 4 位小数取整后比较，相等不报；
- *   6. 等级 High / Medium / Low 取自 DrcSettings 阈值（10 / 5 / 0）。
+ * Different net（对齐 V5 DrcDiffCheck）：
+ *   Track / Via / Pin / Copper 全量异网对，扫描线邻域 + 同网矩阵间距。
  *
- * 与 V5 的差异（本工程数据库没有对应表/索引）：
- *   - 无 rule_area 表：不解析 Rule Area 局部规则；
- *   - 无 object_rtree / object_catalog：引脚焊盘由 pinGeometry 求真实形状（含旋转、镜像、自由焊盘轮廓），
- *     网络取 trace_path → 走线 JSON 回退；
- *   - 铺铜只读取当前有效（ACTUAL）填充结果；尚无填充结果的铺铜直接跳过，不以索引矩形兜底。
+ * Same net（铜皮热焊盘专用，对齐铺铜同网间距语义）：
+ *   仅检查铜皮与「产生热焊盘」的同网焊盘/过孔之间的环带间距，是否满足约束中的同网络间距；
+ *   不检查走线-走线等其它同网导体对。环带沿热焊盘辐条间隙方向射线采样，避免辐条搭接把距离算成 0。
  *
  * 用法：
- *   const { runDrcDiffNet } = require("./drc/DrcDiffCheck");
- *   const result = runDrcDiffNet(db);   // db: node:sqlite DatabaseSync（工程草稿连接，只读使用）
- *   result.rows  // DrcCheckReportRow[]
+ *   const { runDrcDiffNet, runDrcSameNet } = require("./drc/DrcDiffCheck");
+ *   const result = runDrcDiffNet(db);
  */
 
 "use strict";
 
-const { ConstraintsService } = require("../ConstraintsService");
+const { ConstraintsService, GlobalKeyType } = require("../ConstraintsService");
 const { DesignRuleService, DesignRuleObjectType } = require("../DesignRuleService");
 const { ObjectService } = require("../ObjectService");
 const { ObjectRuleService } = require("../ObjectRuleService");
 const { pinGeometry } = require("../../board/pinGeometry");
-const { shapeDistance, arcPoints, arcThroughPoints, shapeBox } = require("./drcGeometry");
+const { shapeDistance, arcPoints, arcThroughPoints, shapeBox, inPoly, pointSeg } = require("./drcGeometry");
+const {
+  DBU_PER_MM,
+  DEFAULT_SETTINGS,
+  hasTable,
+  safeAll,
+  num,
+  round4,
+  levelText,
+  loadNames,
+  ConnGraph,
+  finishItem: finishWithBox,
+} = require("./drcCommon");
 
-const DBU_PER_MM = 1000000;
 const TYPE_NAME = "Different net clearance";
+const SAME_TYPE_NAME = "Same net clearance";
+const ClearanceMode = Object.freeze({ DifferentNet: "DifferentNet", SameNet: "SameNet" });
 const MAX_PAIRS = 50000000;
 const MAX_ISSUES = 200000;
 
-/** 与 V5 DrcSettings 默认等级阈值一致。 */
-const DEFAULT_SETTINGS = Object.freeze({ highLevel: 10, mediumLevel: 5, lowLevel: 0 });
-
-/* ------------------------------------------------------------------ */
-/* 基础工具                                                            */
-/* ------------------------------------------------------------------ */
-
-/** @param {import("node:sqlite").DatabaseSync} db @param {string} name */
-function hasTable(db, name) {
-  return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
-}
-
-/** 读出所有行；失败（表不存在等）返回空数组。 */
-function safeAll(db, sql, params = []) {
-  try {
-    return db.prepare(sql).all(...params);
-  } catch {
-    return [];
-  }
-}
-
-function num(v, fallback = 0) {
-  if (v == null || v === "") return fallback;
-  const n = typeof v === "bigint" ? Number(v) : Number(v);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-function round4(mm) {
-  return Math.round(mm * 10000) / 10000;
-}
+const PIN_RULE_TYPES = new Set([
+  DesignRuleObjectType.eSmdPin,
+  DesignRuleObjectType.eThroughPin,
+  DesignRuleObjectType.eTestPin,
+]);
+const VIA_RULE_TYPES = new Set([
+  DesignRuleObjectType.eThroughVia,
+  DesignRuleObjectType.eBBVia,
+  DesignRuleObjectType.eMicroVia,
+  DesignRuleObjectType.eTestVia,
+]);
+const THERMAL_PATTERNS = new Set(["ortho", "diag", "eight"]);
+const CONNECTION_MODES = new Set(["none", "thermal", "solid", "tht_thermal"]);
 
 /** 数据库行适配成 pinGeometry 需要的 `{ rows(name) }`（全部单元格转字符串，与 .hqpcbx 一致）。 */
 function dbProject(db) {
@@ -91,6 +77,10 @@ function dbProject(db) {
       return rows;
     },
   };
+}
+
+function finishItem(item) {
+  return finishWithBox(item, shapeBox);
 }
 
 /* ------------------------------------------------------------------ */
@@ -222,26 +212,6 @@ function segmentsToRing(segments) {
 /* 导体装载                                                            */
 /* ------------------------------------------------------------------ */
 
-function finishItem(item) {
-  const b = shapeBox(item.shape);
-  item.minX = b.minX;
-  item.minY = b.minY;
-  item.maxX = b.maxX;
-  item.maxY = b.maxY;
-  return item;
-}
-
-/** 网络 / 层名查找表。 */
-function loadNames(db) {
-  const nets = new Map();
-  for (const r of safeAll(db, "SELECT id, netname FROM constraint_net")) nets.set(num(r.id), String(r.netname ?? ""));
-  const layers = new Map();
-  for (const r of safeAll(db, "SELECT layer_id, logical_layer_name, cad_layer_name FROM layer")) {
-    layers.set(num(r.layer_id), String(r.logical_layer_name || r.cad_layer_name || ""));
-  }
-  return { nets, layers };
-}
-
 /** 走线：网络 = trace_path.net_id(>0) → raw_geom_json.netId。 */
 function loadTracks(db, names, items) {
   // object_node 对象 → 父对象；trace_path 对象 → net_id。
@@ -288,6 +258,7 @@ function loadTracks(db, names, items) {
         ruleType: DesignRuleObjectType.eTrack,
         objectType: "Track",
         refDes: "",
+        connKey: `track:${seg.oid}`,
         shape,
       }),
     );
@@ -337,6 +308,7 @@ function loadVias(db, names, items) {
         ruleType,
         objectType,
         refDes: "",
+        connKey: `via:${v.oid}`,
         shape: capShape(num(v.x_mm), num(v.y_mm), num(v.x_mm), num(v.y_mm), radius),
       }),
     );
@@ -388,6 +360,7 @@ function loadPins(db, names, items) {
           ruleType,
           objectType,
           refDes: String(owner?.refdes ?? ""),
+          connKey: `pin:${pin.id}`,
           shape,
         }),
       );
@@ -432,10 +405,23 @@ function loadCopper(db, names, items) {
         ruleType: DesignRuleObjectType.eCopper,
         objectType: "Copper",
         refDes: "",
+        connKey: `copper:${pour.oid}`,
         shape: { parts },
       }),
     );
   }
+}
+
+/** 装载四类导体；供其它 DRC 条目复用。 */
+function loadConductors(db) {
+  const names = loadNames(db);
+  /** @type {any[]} */
+  const items = [];
+  loadTracks(db, names, items);
+  loadVias(db, names, items);
+  loadPins(db, names, items);
+  loadCopper(db, names, items);
+  return { names, items };
 }
 
 /* ------------------------------------------------------------------ */
@@ -459,14 +445,6 @@ function maxSpacingMm(db, fallbackMm) {
   return max;
 }
 
-function levelText(settings, actualMm, ruleMm) {
-  const ratio = ruleMm > 1e-12 ? ((ruleMm - actualMm) / ruleMm) * 10 : 10;
-  if (ratio >= settings.highLevel) return "High";
-  if (ratio >= settings.mediumLevel) return "Medium";
-  if (ratio >= settings.lowLevel) return "Low";
-  return "";
-}
-
 /** 两对象共同覆盖的最低导体层；无交集 -1。 */
 function sharedLayer(a, b) {
   const lo = Math.max(Math.min(a.layerFrom, a.layerTo), Math.min(b.layerFrom, b.layerTo));
@@ -475,32 +453,254 @@ function sharedLayer(a, b) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Same net：铜皮热焊盘                                                 */
+/* ------------------------------------------------------------------ */
+
+/** @param {unknown} text */
+function parseJsonObject(text) {
+  if (text == null || text === "") return null;
+  if (typeof text === "object" && !Array.isArray(text)) return text;
+  try {
+    const value = JSON.parse(String(text));
+    return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 读取铜区热焊盘样式；无热焊盘目标时返回 null（对齐 copper/thermalRules 遗留 KiCad 判定）。 */
+function readPourThermalConfig(rawGeomJson) {
+  const raw = parseJsonObject(rawGeomJson);
+  if (!raw) return null;
+  let values = raw;
+  if (raw.fill_options_json != null) values = parseJsonObject(raw.fill_options_json) || {};
+  else if (raw.fill_options != null) values = parseJsonObject(raw.fill_options) || raw.fill_options || {};
+  const legacy = values.pad_connection == null && values.thermal_relief == null;
+  const connection = String(values.pad_connection ?? (values.thermal_relief ? "thermal" : "solid")).toLowerCase();
+  // 显式 thermal，或旧 KiCad 仅写 thermal 对象时，才进入热焊盘检查。
+  if (connection !== "thermal" && !(legacy && values.thermal != null)) return null;
+  const thermal = values.thermal && typeof values.thermal === "object" ? values.thermal : {};
+  const count = num(values.thermal_spoke_count ?? values.spoke_count, 4);
+  const defaultPattern = (kind) => {
+    // 对齐 readThermalRules：KiCad 遗留 via 默认 full；其它按辐条数/种类。
+    if (legacy && kind === "via" && values.source_kicad) return "";
+    if (legacy && thermal.enabled === false) return "";
+    if (count === 8) return "eight";
+    return kind === "smd" ? "ortho" : "diag";
+  };
+  const row = (kind) => {
+    const item = (legacy || kind === "via" ? thermal[kind] : undefined);
+    const local = item && typeof item === "object" && !Array.isArray(item) ? item : {};
+    const key = String(local.pattern ?? "").trim().toLowerCase();
+    const map = {
+      ortho: "ortho",
+      orthogonal: "ortho",
+      diag: "diag",
+      diagonal: "diag",
+      eight: "eight",
+      "8way": "eight",
+      "8_way": "eight",
+      "8 way contact": "eight",
+      full: "",
+      "full contact": "",
+      full_contact: "",
+      none: "",
+    };
+    const pattern = local.pattern == null ? defaultPattern(kind) : Object.prototype.hasOwnProperty.call(map, key) ? map[key] : "";
+    return THERMAL_PATTERNS.has(pattern) ? pattern : "";
+  };
+  const config = { through: row("through"), smd: row("smd"), via: row("via") };
+  if (!config.through && !config.smd && !config.via) return null;
+  return config;
+}
+
+/**
+ * 解析焊盘/过孔局部 zoneConnection 覆盖后的热焊盘样式。
+ * @returns {""|"ortho"|"diag"|"eight"}
+ */
+function resolveThermalPattern(rawOverride, fallbackPattern, kind) {
+  let pattern = THERMAL_PATTERNS.has(fallbackPattern) ? fallbackPattern : "";
+  const rule = parseJsonObject(rawOverride);
+  if (!rule) return pattern;
+  let mode = rule.zoneConnection;
+  if (typeof mode === "number") {
+    if (mode === -1) mode = undefined;
+    else mode = ["none", "thermal", "solid", "tht_thermal"][mode];
+  }
+  if (mode == null || mode === "") return pattern;
+  const normalized = String(mode).trim().toLowerCase();
+  if (!CONNECTION_MODES.has(normalized)) return pattern;
+  if (normalized === "solid") return "";
+  if (normalized === "none") return "";
+  if (normalized === "tht_thermal") return kind === "smd" ? "" : "diag";
+  return kind === "smd" ? "ortho" : kind === "via" ? (pattern || "diag") : "diag";
+}
+
+/** 铜区 raw_geom_json：pourId → thermal patterns | null。 */
+function loadPourThermalMap(db) {
+  /** @type {Map<string, {through:string,smd:string,via:string}|null>} */
+  const map = new Map();
+  if (!hasTable(db, "copper_pour")) return map;
+  for (const row of safeAll(db, "SELECT CAST(id AS TEXT) AS oid, raw_geom_json FROM copper_pour")) {
+    map.set(row.oid, readPourThermalConfig(row.raw_geom_json));
+  }
+  return map;
+}
+
+/** pinId → raw_pin_obj 文本。 */
+function loadPinThermalRaw(db) {
+  /** @type {Map<string, string>} */
+  const map = new Map();
+  if (!hasTable(db, "component_pin") || !hasTable(db, "symbol_pin_def")) return map;
+  for (const row of safeAll(
+    db,
+    "SELECT CAST(p.id AS TEXT) AS pid, d.raw_pin_obj AS raw FROM component_pin p " +
+      "LEFT JOIN symbol_pin_def d ON CAST(d.id AS TEXT)=CAST(p.symbol_pin_def_id AS TEXT)",
+  )) {
+    if (row.raw) map.set(row.pid, String(row.raw));
+  }
+  return map;
+}
+
+/** viaId → 实例连接覆盖对象。 */
+function loadViaThermalRaw(db) {
+  /** @type {Map<string, object>} */
+  const map = new Map();
+  if (!hasTable(db, "global")) return map;
+  for (const row of safeAll(db, `SELECT value FROM global WHERE id=${Number(GlobalKeyType.eCopperRuleData)} LIMIT 1`)) {
+    const root = parseJsonObject(row.value);
+    if (!root || root.version !== 1) continue;
+    const connections = root.via_connections;
+    if (!connections || typeof connections !== "object") continue;
+    for (const [id, value] of Object.entries(connections)) {
+      const rule = parseJsonObject(value);
+      if (rule) map.set(String(id), rule);
+    }
+  }
+  return map;
+}
+
+/** 点是否落在导体形状铜区内。 */
+function pointInShape(shape, x, y) {
+  for (const p of shape.parts || []) {
+    if (p.t === "poly") {
+      if (inPoly(x, y, p)) return true;
+      continue;
+    }
+    if (p.t === "cap") {
+      const hit = pointSeg(x, y, p.ax, p.ay, p.bx, p.by);
+      if (hit.d <= p.r + 1e-6) return true;
+    }
+  }
+  return false;
+}
+
+/** 热焊盘环带采样角：取辐条夹角中线，测量铜皮到焊盘的空气间距。 */
+function thermalGapAngles(pattern) {
+  if (pattern === "eight") {
+    const out = [];
+    for (let i = 0; i < 8; i++) out.push(Math.PI / 8 + (i * Math.PI) / 4);
+    return out;
+  }
+  if (pattern === "ortho") {
+    return [Math.PI / 4, (3 * Math.PI) / 4, (5 * Math.PI) / 4, (7 * Math.PI) / 4];
+  }
+  // diag 及缺省：辐条在 45°，间隙在轴向。
+  return [0, Math.PI / 2, Math.PI, (3 * Math.PI) / 2];
+}
+
+/**
+ * 沿射线测量焊盘外缘到铜皮的环带间距。
+ * @returns {{ ok: boolean, d: number, ax: number, ay: number, bx: number, by: number }}
+ */
+function thermalAnnularGap(copperShape, padShape, pattern, limitDbu) {
+  const box = shapeBox(padShape);
+  const cx = (box.minX + box.maxX) / 2;
+  const cy = (box.minY + box.maxY) / 2;
+  const padReach = Math.hypot(box.maxX - box.minX, box.maxY - box.minY) / 2 + 1;
+  const maxT = Math.max(limitDbu * 2, padReach + limitDbu, 1);
+  const step = Math.max(500, Math.min(5000, maxT / 400));
+  let best = null;
+  for (const angle of thermalGapAngles(pattern)) {
+    const dx = Math.cos(angle);
+    const dy = Math.sin(angle);
+    let padExit = -1;
+    for (let t = 0; t <= maxT; t += step) {
+      const x = cx + dx * t;
+      const y = cy + dy * t;
+      const insidePad = pointInShape(padShape, x, y);
+      if (padExit < 0) {
+        if (!insidePad) padExit = Math.max(0, t - step);
+        continue;
+      }
+      if (pointInShape(copperShape, x, y)) {
+        const d = Math.max(0, t - padExit);
+        const ax = cx + dx * padExit;
+        const ay = cy + dy * padExit;
+        if (!best || d < best.d) best = { ok: true, d, ax, ay, bx: x, by: y };
+        break;
+      }
+    }
+  }
+  if (best) return best;
+  // 射线未打到铜皮时回退到普通形状距离（例如热焊盘未生成或铜皮过远）。
+  return shapeDistance(copperShape, padShape, limitDbu);
+}
+
+function makeIssueRow(typeName, a, b, layer, actualMm, ruleMm, gap, settings) {
+  const pt = (x, y) => `(${(x / DBU_PER_MM).toFixed(4)},${(y / DBU_PER_MM).toFixed(4)})`;
+  return {
+    type: typeName,
+    object: `${a.objectType}:${a.objectId} / ${b.objectType}:${b.objectId}`,
+    netA: a.netName,
+    netB: b.netName,
+    refDesA: a.refDes || "",
+    refDesB: b.refDes || "",
+    layer: a.layerName || b.layerName,
+    actualValue: actualMm.toFixed(4),
+    level: levelText(settings, actualMm, ruleMm),
+    ruleValue: ruleMm.toFixed(4),
+    coordinate: `${pt(gap.ax, gap.ay)}-${pt(gap.bx, gap.by)}`,
+    status: "Unmodified",
+    objectIdA: a.objectId,
+    objectIdB: b.objectId,
+    objectTypeA: a.objectType,
+    objectTypeB: b.objectType,
+    layerId: layer,
+    pointA: pt(gap.ax, gap.ay),
+    pointB: pt(gap.bx, gap.by),
+    ax: gap.ax / DBU_PER_MM,
+    ay: gap.ay / DBU_PER_MM,
+    bx: gap.bx / DBU_PER_MM,
+    by: gap.by / DBU_PER_MM,
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* 检查入口                                                            */
 /* ------------------------------------------------------------------ */
 
 /**
- * 执行异网导体间距检查。
+ * 执行导体间距检查（Different / Same net）。
  *
  * @param {import("node:sqlite").DatabaseSync} db 工程数据库（只读使用）
- * @param {{ fallbackMm?: number, settings?: Partial<typeof DEFAULT_SETTINGS>, maxIssues?: number }} [options]
- * @returns {{
- *   ok: true, type: string, rows: object[], conductors: number, pairs: number, truncated: boolean,
- *   maxSpaceMm: number, elapsedMs: number
- * }}
+ * @param {{
+ *   fallbackMm?: number,
+ *   settings?: Partial<typeof DEFAULT_SETTINGS>,
+ *   maxIssues?: number,
+ *   mode?: typeof ClearanceMode[keyof typeof ClearanceMode],
+ *   items?: any[],
+ * }} [options]
  */
-function runDrcDiffNet(db, options = {}) {
+function runDrcClearance(db, options = {}) {
   const started = Date.now();
   const settings = { ...DEFAULT_SETTINGS, ...(options.settings || {}) };
   const fallbackMm = options.fallbackMm > 0 ? options.fallbackMm : 0.2;
   const maxIssues = options.maxIssues > 0 ? options.maxIssues : MAX_ISSUES;
+  const mode = options.mode === ClearanceMode.SameNet ? ClearanceMode.SameNet : ClearanceMode.DifferentNet;
+  const typeName = mode === ClearanceMode.SameNet ? SAME_TYPE_NAME : TYPE_NAME;
 
-  const names = loadNames(db);
-  /** @type {any[]} */
-  const items = [];
-  loadTracks(db, names, items);
-  loadVias(db, names, items);
-  loadPins(db, names, items);
-  loadCopper(db, names, items);
+  const items = Array.isArray(options.items) ? options.items.slice() : loadConductors(db).items;
 
   const constraints = new ConstraintsService(db);
   const rules = new ObjectRuleService({
@@ -509,6 +709,9 @@ function runDrcDiffNet(db, options = {}) {
     designRuleService: new DesignRuleService(db),
     objectService: new ObjectService(db),
   });
+
+  const connGraph = new ConnGraph();
+  if (mode === ClearanceMode.SameNet) connGraph.load(db, items);
 
   const maxSpaceMm = maxSpacingMm(db, fallbackMm);
   const maxSpaceDbu = maxSpaceMm * DBU_PER_MM;
@@ -520,7 +723,6 @@ function runDrcDiffNet(db, options = {}) {
   const ruleOf = (a, b, layer) => {
     const key = `${Math.min(a.ruleType, b.ruleType)}|${Math.max(a.ruleType, b.ruleType)}|${Math.min(a.netId, b.netId)}|${Math.max(a.netId, b.netId)}|${layer}`;
     if (ruleCache.has(key)) return ruleCache.get(key);
-    // 差分对内 Gap 与普通矩阵使用同一个入口，避免未绑定时绕过工程默认差分线宽。
     let rule = fallbackMm;
     try {
       const r = rules.getRuleSpaceOfConductors(a.ruleType, a.netId, layer, b.ruleType, b.netId, layer, db);
@@ -542,10 +744,13 @@ function runDrcDiffNet(db, options = {}) {
     for (let j = i + 1; j < items.length; j++) {
       const b = items[j];
       if (b.minX > a.maxX + maxSpaceDbu) break;
-      if (b.netId <= 0 || a.netId === b.netId) continue;
+      if (b.netId <= 0) continue;
+      const sameNet = a.netId === b.netId;
+      if (mode === ClearanceMode.SameNet ? !sameNet : sameNet) continue;
       if (b.minY > a.maxY + maxSpaceDbu || b.maxY < a.minY - maxSpaceDbu) continue;
       const layer = sharedLayer(a, b);
       if (layer < 0) continue;
+      if (mode === ClearanceMode.SameNet && connGraph.isConn(a, b)) continue;
       const ruleMm = ruleOf(a, b, layer);
       const ruleDbu = ruleMm * DBU_PER_MM;
       if (a.maxX + ruleDbu < b.minX || b.maxX + ruleDbu < a.minX || a.maxY + ruleDbu < b.minY || b.maxY + ruleDbu < a.minY) continue;
@@ -559,35 +764,32 @@ function runDrcDiffNet(db, options = {}) {
       if (round4(actualMm) + 1e-12 >= round4(ruleMm)) continue;
 
       const pt = (x, y) => `(${(x / DBU_PER_MM).toFixed(4)},${(y / DBU_PER_MM).toFixed(4)})`;
-      const first = a;
-      const second = b;
       const row = {
-        type: TYPE_NAME,
-        object: `${first.objectType}:${first.objectId} / ${second.objectType}:${second.objectId}`,
-        netA: first.netName,
-        netB: second.netName,
-        refDesA: first.refDes || "",
-        refDesB: second.refDes || "",
-        layer: first.layerName || second.layerName,
+        type: typeName,
+        object: `${a.objectType}:${a.objectId} / ${b.objectType}:${b.objectId}`,
+        netA: a.netName,
+        netB: b.netName,
+        refDesA: a.refDes || "",
+        refDesB: b.refDes || "",
+        layer: a.layerName || b.layerName,
         actualValue: actualMm.toFixed(4),
         level: levelText(settings, actualMm, ruleMm),
         ruleValue: ruleMm.toFixed(4),
         coordinate: `${pt(gap.ax, gap.ay)}-${pt(gap.bx, gap.by)}`,
         status: "Unmodified",
-        objectIdA: first.objectId,
-        objectIdB: second.objectId,
-        objectTypeA: first.objectType,
-        objectTypeB: second.objectType,
+        objectIdA: a.objectId,
+        objectIdB: b.objectId,
+        objectTypeA: a.objectType,
+        objectTypeB: b.objectType,
         layerId: layer,
         pointA: pt(gap.ax, gap.ay),
         pointB: pt(gap.bx, gap.by),
-        // 画布标记使用的毫米坐标（与场景坐标系一致）。
         ax: gap.ax / DBU_PER_MM,
         ay: gap.ay / DBU_PER_MM,
         bx: gap.bx / DBU_PER_MM,
         by: gap.by / DBU_PER_MM,
       };
-      const key = `${first.objectType}:${first.objectId}|${second.objectType}:${second.objectId}`;
+      const key = `${a.objectType}:${a.objectId}|${b.objectType}:${b.objectId}`;
       const prev = found.get(key);
       if (!prev || row.layerId < prev.layerId) found.set(key, row);
       if (found.size >= maxIssues) {
@@ -600,7 +802,7 @@ function runDrcDiffNet(db, options = {}) {
   const rows = [...found.values()];
   return {
     ok: true,
-    type: TYPE_NAME,
+    type: typeName,
     rows,
     conductors: items.length,
     pairs,
@@ -610,4 +812,150 @@ function runDrcDiffNet(db, options = {}) {
   };
 }
 
-module.exports = { runDrcDiffNet, DEFAULT_SETTINGS, TYPE_NAME };
+/** 异网络导体间距。 */
+function runDrcDiffNet(db, options = {}) {
+  return runDrcClearance(db, { ...options, mode: ClearanceMode.DifferentNet });
+}
+
+/**
+ * 同网络间距：仅检查铜皮热焊盘处，铜皮与产生热焊盘的焊盘/过孔环带是否满足同网络间距。
+ *
+ * @param {import("node:sqlite").DatabaseSync} db
+ * @param {{
+ *   fallbackMm?: number,
+ *   settings?: Partial<typeof DEFAULT_SETTINGS>,
+ *   maxIssues?: number,
+ *   items?: any[],
+ * }} [options]
+ */
+function runDrcSameNet(db, options = {}) {
+  const started = Date.now();
+  const settings = { ...DEFAULT_SETTINGS, ...(options.settings || {}) };
+  const fallbackMm = options.fallbackMm > 0 ? options.fallbackMm : 0.2;
+  const maxIssues = options.maxIssues > 0 ? options.maxIssues : MAX_ISSUES;
+  const items = Array.isArray(options.items) ? options.items : loadConductors(db).items;
+
+  const pourThermal = loadPourThermalMap(db);
+  const pinRaw = loadPinThermalRaw(db);
+  const viaRaw = loadViaThermalRaw(db);
+
+  const coppers = items.filter((it) => it.ruleType === DesignRuleObjectType.eCopper && it.netId > 0 && pourThermal.get(it.objectId));
+  const pads = items.filter(
+    (it) => it.netId > 0 && (PIN_RULE_TYPES.has(it.ruleType) || VIA_RULE_TYPES.has(it.ruleType)),
+  );
+  if (!coppers.length || !pads.length) {
+    return {
+      ok: true,
+      type: SAME_TYPE_NAME,
+      rows: [],
+      conductors: items.length,
+      pairs: 0,
+      truncated: false,
+      maxSpaceMm: fallbackMm,
+      elapsedMs: Date.now() - started,
+    };
+  }
+
+  const constraints = new ConstraintsService(db);
+  const rules = new ObjectRuleService({
+    db,
+    constraintsService: constraints,
+    designRuleService: new DesignRuleService(db),
+    objectService: new ObjectService(db),
+  });
+  const ruleCache = new Map();
+  const ruleOf = (a, b, layer) => {
+    const key = `${Math.min(a.ruleType, b.ruleType)}|${Math.max(a.ruleType, b.ruleType)}|${Math.min(a.netId, b.netId)}|${Math.max(a.netId, b.netId)}|${layer}`;
+    if (ruleCache.has(key)) return ruleCache.get(key);
+    let rule = fallbackMm;
+    try {
+      const r = rules.getRuleSpaceOfConductors(a.ruleType, a.netId, layer, b.ruleType, b.netId, layer, db);
+      if (r && r.space > 0) rule = r.space;
+    } catch {
+      /* 规则读取失败走回退 */
+    }
+    ruleCache.set(key, rule);
+    return rule;
+  };
+
+  /** @type {Map<string, any>} */
+  const found = new Map();
+  let pairs = 0;
+  let truncated = false;
+
+  outer: for (const copper of coppers) {
+    const thermal = pourThermal.get(copper.objectId);
+    if (!thermal) continue;
+    for (const pad of pads) {
+      if (pad.netId !== copper.netId) continue;
+      const layer = sharedLayer(copper, pad);
+      if (layer < 0) continue;
+
+      const isVia = VIA_RULE_TYPES.has(pad.ruleType);
+      const kind = isVia ? "via" : pad.ruleType === DesignRuleObjectType.eSmdPin ? "smd" : "through";
+      const fallbackPattern = thermal[kind] || "";
+      const pattern = resolveThermalPattern(isVia ? viaRaw.get(pad.objectId) : pinRaw.get(pad.objectId), fallbackPattern, kind);
+      if (!THERMAL_PATTERNS.has(pattern)) continue;
+
+      if (++pairs > MAX_PAIRS) {
+        truncated = true;
+        break outer;
+      }
+
+      const ruleMm = ruleOf(copper, pad, layer);
+      const ruleDbu = ruleMm * DBU_PER_MM;
+      if (
+        copper.maxX + ruleDbu < pad.minX ||
+        pad.maxX + ruleDbu < copper.minX ||
+        copper.maxY + ruleDbu < pad.minY ||
+        pad.maxY + ruleDbu < copper.minY
+      ) {
+        continue;
+      }
+
+      // 沿辐条间隙方向量环带，避免热焊盘辐条搭接把间距算成 0。
+      const gap = thermalAnnularGap(copper.shape, pad.shape, pattern, ruleDbu);
+      if (!gap.ok) continue;
+      const actualMm = gap.d / DBU_PER_MM;
+      if (round4(actualMm) + 1e-12 >= round4(ruleMm)) continue;
+
+      const row = makeIssueRow(SAME_TYPE_NAME, copper, pad, layer, actualMm, ruleMm, gap, settings);
+      const key = `${copper.objectType}:${copper.objectId}|${pad.objectType}:${pad.objectId}`;
+      const prev = found.get(key);
+      if (!prev || row.layerId < prev.layerId) found.set(key, row);
+      if (found.size >= maxIssues) {
+        truncated = true;
+        break outer;
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    type: SAME_TYPE_NAME,
+    rows: [...found.values()],
+    conductors: items.length,
+    pairs,
+    truncated,
+    maxSpaceMm: maxSpacingMm(db, fallbackMm),
+    elapsedMs: Date.now() - started,
+  };
+}
+
+module.exports = {
+  runDrcDiffNet,
+  runDrcSameNet,
+  runDrcClearance,
+  loadConductors,
+  loadCopper,
+  loadTracks,
+  loadVias,
+  loadPins,
+  segmentsToRing,
+  capShape,
+  polyShape,
+  ClearanceMode,
+  DEFAULT_SETTINGS,
+  TYPE_NAME,
+  SAME_TYPE_NAME,
+};

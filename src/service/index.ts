@@ -7,6 +7,12 @@ const designRule = require("./DesignRuleService");
 const objectSvc = require("./ObjectService");
 const objectRule = require("./ObjectRuleService");
 const drcDiff = require("./drc/DrcDiffCheck");
+const drcIso = require("./drc/DrcIsoCheck");
+const drcArea = require("./drc/DrcAreaCheck");
+const drcHole = require("./drc/DrcHoleCheck");
+const drcBoard = require("./drc/DrcBoardCheck");
+const drcRunner = require("./drc/DrcRunner");
+const drcSettings = require("./drc/DrcSettingsService");
 
 export const ConstraintsService = constraints.ConstraintsService;
 export const GlobalKeyType = constraints.GlobalKeyType;
@@ -27,3 +33,25 @@ export const SpaceRuleType = objectRule.SpaceRuleType;
 
 /** DRC：异网络导体间距（Different net clearance）。 */
 export const runDrcDiffNet = drcDiff.runDrcDiffNet;
+/** DRC：同网络未连接导体间距（Same net clearance）。 */
+export const runDrcSameNet = drcDiff.runDrcSameNet;
+/** DRC：孤铜（Isolated copper）。 */
+export const runDrcIsoCopper = drcIso.runDrcIsoCopper;
+/** DRC：Route keepout。 */
+export const runDrcRouteKeepout = drcArea.runDrcRouteKeepout;
+/** DRC：Route keepin。 */
+export const runDrcRouteKeepin = drcArea.runDrcRouteKeepin;
+/** DRC：钻孔与铜皮间距（Hole）。 */
+export const runDrcHole = drcHole.runDrcHole;
+/** DRC：Board cutout。 */
+export const runDrcBoardCutout = drcBoard.runDrcBoardCutout;
+/** DRC：Cavity。 */
+export const runDrcCavity = drcBoard.runDrcCavity;
+/** DRC：按 Settings 启用项聚合执行。 */
+export const runDrcAll = drcRunner.runDrcAll;
+
+export const DrcSettingsService = drcSettings.DrcSettingsService;
+export const DrcSettingsNames = drcSettings.Names;
+export const initDrcSettingsDefault = drcSettings.initDefault;
+export const saveDrcRuleJson = drcSettings.saveRuleJson;
+export const checksFromDrcSettings = drcSettings.checksFromSettings;
