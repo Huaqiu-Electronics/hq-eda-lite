@@ -12,6 +12,10 @@ import { CopperSource } from "../src/service/copper/source";
 import { computeCopperLayers } from "../src/service/copper/layerParallel";
 import { CopperOptions } from "../src/service/copper/options";
 import { CopperFillSvc } from "../src/service/copper/fillService";
+import { applyAdditionalRules, readAdditionalRules } from "../src/service/additionalDesignRules";
+import { applySpacingRules, readSpacingRules } from "../src/service/spacingRules";
+import { copperBoardGap } from "../src/service/copper/gapRules";
+import { DesignRuleObjectType as Type } from "../src/service/DesignRuleService";
 
 /** 每项用例独立建板，释放数据库后再清理本项临时目录。坐标和铜宽单位为 mm。 */
 function imported(t: TestContext, zones: string, setup = "") {
@@ -226,6 +230,69 @@ for (const margin of [0, 0.35, 0.5]) {
     for (const distance of [outside, slot]) assert.ok(distance >= margin && distance < margin + 0.01, String(distance));
   });
 }
+
+test("板级约束能读取 BigInt 工程，原生铜区和导入铜区都按实际层重铺", async t => {
+  const db = imported(t, `
+    (gr_rect (start 0 0) (end 10 10) (layer "Edge.Cuts") (fill no))
+    (zone (net 1) (layer "B.Cu") (min_thickness 0.1)
+      (polygon (pts (xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10))))`);
+  await ClipperRuntime.load();
+  const id = new CopperBatch().list(db)[0].id;
+  const board = readAdditionalRules(db, "board", false);
+  // V5 插件编辑汇总单元格时更新全部命中记录，服务保留原层号与主键。
+  const cells = board.rows.filter(r => r.a === Type.eBoardOutline && r.b === Type.eCopper);
+  assert.deepEqual(cells.map(cell => cell.layerId).sort(), ["0", "1"]);
+  assert.equal(Math.max(...cells.map(cell => cell.space)), 0.5);
+  for (const cell of cells) cell.space = 0.33;
+  const updated = applyAdditionalRules(db, "board", board);
+  assert.equal(copperBoardGap(db, 0), 330000);
+  assert.equal(copperBoardGap(db, 1), 330000);
+  // 修改底层后汇总最大值不变，旧草稿仍必须失效。删除来源标签模拟普通铜区。
+  db.exec("UPDATE copper_pour SET raw_geom_json=json_remove(raw_geom_json, '$.source_kicad')");
+  db.prepare("UPDATE designrule_space SET space=0.18 WHERE object1=? AND object2=? AND layer=1")
+    .run(Type.eBoardOutline, Type.eCopper);
+  assert.throws(() => applyAdditionalRules(db, "board", updated), /已变化/);
+  const result = new CopperFillSvc().preview(db, id);
+  const left = Math.min(...result.curves[0].outer.map(e => e.a.x));
+  assert.ok(left >= 180000 && left < 190000);
+  assert.equal(copperBoardGap(db, 0), 330000);
+  // 旧版 Lite 只有一条 RF 全板记录。显式分层的反向记录优先，零值允许贴边。
+  db.exec("DELETE FROM designrule_space WHERE object1=11 AND object2=2 AND layer=1");
+  assert.equal(copperBoardGap(db, 1), 0);
+  db.exec("UPDATE designrule_space SET rulename='RF-0.33' WHERE object1=11 AND object2=2");
+  assert.equal(copperBoardGap(db, 1), 330000);
+  db.exec("INSERT INTO designrule_space(object1,object2,layer,space) VALUES(2,11,1,0)");
+  assert.equal(copperBoardGap(db, 1), 0);
+  db.exec("INSERT INTO designrule_space(object1,object2,layer,space) VALUES(11,2,1,0.5)");
+  assert.throws(() => copperBoardGap(db, 1), /冲突/);
+});
+
+test("KiCad 网类间距进入各层矩阵，Apply 后 DRC 与下一次重铺使用同一格", async t => {
+  const db = imported(t, `
+    (net_class "Power" "" (clearance 0.42) (add_net "GND"))
+    (net_class "Duplicate" "" (clearance 0.42))
+    (segment (start 5 -1) (end 5 11) (width 0.2) (layer "B.Cu") (net 2))
+    (zone (net 1) (layer "B.Cu") (min_thickness 0.1)
+      (polygon (pts (xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10))))`);
+  await ClipperRuntime.load();
+  const batch = new CopperBatch(), id = batch.list(db)[0].id;
+  const draft = readSpacingRules(db, false);
+  const cells = draft.rows.filter(r => r.rule === "RF-0.42" && r.a === Type.eTrack && r.b === Type.eCopper);
+  assert.deepEqual(cells.map(r => r.layerId).sort(), ["0", "1"]);
+  // 从正式 ACTUAL 量取到走线边缘的净距，扣去半线宽并允许不足 0.01 mm 的构造余量。
+  const measured = () => {
+    const { curves } = new CopperSource().read(db, id, "ACTUAL");
+    return Math.min(...curves.flatMap(c => c.outer.map(e => Math.abs(e.a.x - 5000000)))) / 1e6 - 0.1;
+  };
+  batch.run(db, [id]);
+  assert.ok(measured() >= 0.42 && measured() < 0.43);
+  cells.find(r => r.layerId === "1")!.space = 0.55;
+  applySpacingRules(db, draft);
+  assert.ok(runDrcDiffNet(db).rows.some(r => r.ruleValue === "0.5500"));
+  batch.run(db, [id]);
+  assert.ok(measured() >= 0.55 && measured() < 0.56);
+  assert.equal(runDrcDiffNet(db).rows.length, 0);
+});
 
 test("KiCad 非法孤岛规则不能退化为无条件删除", t => {
   for (const rule of ["(island_removal_mode 3)", "(island_removal_mode 2) (island_area_min -1)"])

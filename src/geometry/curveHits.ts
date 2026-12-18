@@ -18,6 +18,17 @@ export class CurveHits {
       const line = a.center ? b : a, arc = a.center ? a : b;
       const v = m.sub(line.b, line.a), q = m.sub(line.a, arc.center);
       const vv = v.x * v.x + v.y * v.y, t = -(v.x * q.x + v.y * q.y) / vv;
+      // 轴向圆角与近切直线共端点时，垂足的舍入误差会被开方放大，产生伪自交。
+      // 仅在端点精确落在圆上时使用已知根。另一根关于垂足对称，仍需保留真实穿越。
+      for (const p of [line.a, line.b]) {
+        if (!(p.x === arc.a.x && p.y === arc.a.y || p.x === arc.b.x && p.y === arc.b.y)) continue;
+        const u = m.sub(p, arc.center);
+        if (!vv || (u.x !== 0 && u.y !== 0) || Math.abs(u.x || u.y) !== arc.radius) continue;
+        // 从共端点计算位移，避免在长线末端对接近 1 的参数做减法。
+        const k = -2 * (v.x * u.x + v.y * u.y) / vv;
+        const other = { x: p.x + k * v.x, y: p.y + k * v.y };
+        return k < 0 ? [other, { ...p }] : [{ ...p }, other];
+      }
       const foot = { x: line.a.x + t * v.x, y: line.a.y + t * v.y };
       const distance = m.distance(foot, arc.center), gap = arc.radius - distance;
       if (gap < -1e-6) return [];

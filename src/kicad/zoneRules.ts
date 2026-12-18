@@ -34,9 +34,10 @@ export function readZoneThermal(node: KicadNode): Record<string, unknown> {
   if (modes.length > 1 || modes.some(mode => !["yes", "no", "thru_hole_only"].includes(mode)))
     throw new Error("KiCad zone connect_pads 无效");
   const mode = modes[0];
-  const length = (key: string) => {
-    const value = fill && child(fill, key);
-    if (!value) return 0.5; // KiCad zones.h 的热间隙与热桥宽度缺省均为 0.5 mm。
+  // clearance 属于 connect_pads，热间隙与铜桥宽度属于 fill，均以毫米存储。
+  const length = (parent: KicadNode | undefined, key: string) => {
+    const value = parent && child(parent, key);
+    if (!value) return undefined;
     const text = atomAt(value, 1), number = Number(text);
     if (value.kids.length !== 2 || !text.trim() || !Number.isFinite(number) || number < 0 || number > 2147.483647)
       throw new Error(`KiCad zone ${key} 无效`);
@@ -45,7 +46,8 @@ export function readZoneThermal(node: KicadNode): Record<string, unknown> {
   // KiCad 的 connect_pads 只约束焊盘，过孔仍直连；按种类显式保存，避免误套通孔热规则。
   const through = mode === "yes" ? "full" : mode === "no" ? "none" : "diag";
   const smd = mode === "yes" || mode === "thru_hole_only" ? "full" : mode === "no" ? "none" : "ortho";
-  return { thermal: { enabled: true,
-    gap_mm: length("thermal_gap"), width_mm: length("thermal_bridge_width"),
+  // 缺省间距继承矩阵；显式零与缺省分开，源规则快照仍保留原文。
+  return { clearance_mm: length(connect, "clearance"), thermal: { enabled: true,
+    gap_mm: length(fill, "thermal_gap") ?? 0.5, width_mm: length(fill, "thermal_bridge_width") ?? 0.5,
     through: { pattern: through }, smd: { pattern: smd }, via: { pattern: "full" } } };
 }

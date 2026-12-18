@@ -27,6 +27,7 @@ export function resolveKicadPair(sourcePath: string): KicadPathPair {
   const abs = path.resolve(sourcePath);
   if (!fs.existsSync(abs)) throw new Error("KiCad file not found: " + abs);
   if (isKicadPcbFile(abs)) {
+    // 现代项目与旧工程共存时，优先选同名的 JSON 工程文件。
     const base = abs.replace(/\.kicad_pcb$/i, "");
     const candidates = [base + ".kicad_pro", base + ".pro"];
     const pro = candidates.find((p) => fs.existsSync(p)) || "";
@@ -63,7 +64,22 @@ export function mergeKicadPro(proPath: string, board: KicadBoard) {
 
   const design = json.board?.design_settings || json.design_settings || {};
   const s = board.setup || emptySetup();
+  // 新工程将制造下限放在 rules 内，旧工程把同名字段放在 design_settings 下。
+  // 板边距离不能用作网络间距，PCB 中明确写出的设置优先。
+  function projectSpacing(keys: string[]) {
+    for (const source of [design.rules, design]) {
+      for (const key of keys) {
+        if (source?.[key] == null) continue;
+        const mm = asNum(source[key]);
+        if (mm == null || mm < 0 || mm > 2147.483647)
+          throw new Error(`KiCad 工程 ${key} 间距无效`);
+        return mm;
+      }
+    }
+    return undefined;
+  }
 
+  // 兼容旧版平铺字段，首个可解析的别名生效，数值 0 也算已设置。
   const fillIf = (
     has: boolean,
     keys: string[],
@@ -79,10 +95,12 @@ export function mergeKicadPro(proPath: string, board: KicadBoard) {
     }
   };
 
-  fillIf(s.hasClearance, ["min_clearance", "copper_edge_clearance"], (n) => {
+  // 明确的工程最小间距也约束网类，不把板边值混入 Default。
+  const minimum = projectSpacing(["min_clearance"]);
+  if (minimum != null) {
     s.hasClearance = true;
-    s.clearanceMm = n;
-  });
+    s.clearanceMm = Math.max(s.clearanceMm, minimum);
+  }
   fillIf(s.hasWidth, ["first_track_width", "track_width"], (n) => {
     s.hasWidth = true;
     s.traceWidthMm = n;
@@ -103,10 +121,14 @@ export function mergeKicadPro(proPath: string, board: KicadBoard) {
     s.hasHoleToHole = true;
     s.holeToHoleMm = n;
   });
-  fillIf(s.hasEdgeClearance, ["min_copper_edge_clearance"], (n) => {
-    s.hasEdgeClearance = true;
-    s.edgeClearanceMm = n;
-  });
+  // 板边与导体之间的最小距离独立于网类和 zone。
+  if (!s.hasEdgeClearance) {
+    const edge = projectSpacing(["min_copper_edge_clearance", "copper_edge_clearance"]);
+    if (edge != null) {
+      s.hasEdgeClearance = true;
+      s.edgeClearanceMm = edge;
+    }
+  }
 
   if (Array.isArray(design.track_widths)) {
     for (const w of design.track_widths) {
@@ -137,6 +159,7 @@ export function mergeKicadPro(proPath: string, board: KicadBoard) {
   const netSettings = json.net_settings || {};
   const classes = netSettings.classes || [];
   if (!hadClasses && Array.isArray(classes)) {
+    // 同一网类可由多个匹配式选中，后续按实际网名去重。
     const patternMap = new Map<string, string[]>();
     if (Array.isArray(netSettings.netclass_patterns)) {
       for (const p of netSettings.netclass_patterns) {
@@ -150,6 +173,9 @@ export function mergeKicadPro(proPath: string, board: KicadBoard) {
 
     for (const c of classes) {
       if (!c || typeof c !== "object") continue;
+      // 非法间距不能转成零间距进入规则矩阵。
+      if (c.clearance != null && (asNum(c.clearance) == null || Number(c.clearance) < 0))
+        throw new Error("KiCad 工程网类间距无效");
       const nc: KicadNetClass = {
         name: String(c.name || ""),
         hasClearance: c.clearance != null,
@@ -173,6 +199,7 @@ export function mergeKicadPro(proPath: string, board: KicadBoard) {
         netNames: [],
       };
       if (!nc.name) continue;
+      // 精确指定与通配规则可同时存在，均需映射到对应的网络行。
       const assignments =
         netSettings.netclass_assignments || netSettings.assignments;
       if (assignments && typeof assignments === "object") {
@@ -197,9 +224,17 @@ export function mergeKicadPro(proPath: string, board: KicadBoard) {
     }
   }
 
+  // 只抬升工程明确限制的网类；没有独立值的网类继续继承默认矩阵。
+  if (minimum != null) {
+    for (const nc of board.netClasses) {
+      if (nc.hasClearance) nc.clearanceMm = Math.max(nc.clearanceMm, minimum);
+    }
+  }
+
   // Board-level diff_pair_dimensions → fill Default class DP width/gap if missing.
   const dims = design.diff_pair_dimensions;
   if (Array.isArray(dims) && dims.length) {
+    // 首组差分尺寸只用于补齐 Default 中缺失的默认宽度与间距。
     const first = dims[0];
     const w = asNum(first?.width);
     const g = asNum(first?.gap);
