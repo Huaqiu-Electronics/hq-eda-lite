@@ -121,6 +121,25 @@ export function mapAltiumLayerId(
   return null;
 }
 
+/**
+ * Keepout 图元层映射（对齐 V5 `mapKeepoutLayer`）。
+ * 铜层 / Keep-Out(56) / MultiLayer(74) → Keepout1。
+ * 金标 Board_Profile 不含 keepout 实心；74→Outline 曾把 keepout 填进 Edge G36
+ *（AD024×29 / AD028×20 / AD013×9）。
+ */
+export function mapKeepoutLayer(
+  altiumLayer: number,
+  copperCount: number,
+  stackCopper?: readonly AltiumCuSlot[] | null,
+): number {
+  if (isAltiumCopperLayer(altiumLayer, stackCopper) || altiumLayer === 56 || altiumLayer === 74) {
+    return LayerType.Keepout1;
+  }
+  const mapped = mapAltiumLayerId(altiumLayer, copperCount, stackCopper);
+  if (mapped == null || mapped === LayerType.Outline) return LayerType.Keepout1;
+  return mapped;
+}
+
 /** 0-based conductor index → LayerType conductor id (V5 copperLayerId). */
 export function copperLayerId(layerIndex: number, copperCount: number): number {
   const copper = Math.max(2, copperCount);

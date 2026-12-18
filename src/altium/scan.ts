@@ -31,6 +31,7 @@ import {
   parseAltiumSmartUnions,
   parseAltiumWideStrings,
 } from "./primScan.js";
+import { recoverPolygonStrokes } from "./polygonStrokes.js";
 import { parseAltiumRules } from "./ruleScan.js";
 import { parseAltiumStack } from "./stackScan.js";
 import { applyPhysicalDesignators, expandAltiumSpecialText, loadAltiumProjectParams } from "./textUtil.js";
@@ -275,6 +276,17 @@ function parseVias(data: Buffer, netNames: string[], vias: AltiumBoard["vias"]):
           }
         }
         if (anyZero) via.layerSizeMm = sizes;
+      }
+    }
+    // Via 阻焊：body[66]=CSEV（1=Rule 2=Manual），body[54]=CSE/Manual AU（对齐 Pads6
+    // mode@102 / man@90；AD044 Manual+CSE → 开窗=size+2×CSE，勿套板规）。
+    if (b.length > 66) {
+      const csev = b[66] ?? 0;
+      if (csev === 2) {
+        via.solderExpMm = b.length >= 58 ? auToMm(rdI32(b, 54)) : 0;
+        via.solderFromRule = false;
+      } else if (csev === 1) {
+        via.solderFromRule = true;
       }
     }
     vias.push(via);

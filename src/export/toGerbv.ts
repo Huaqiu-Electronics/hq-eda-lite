@@ -1661,7 +1661,13 @@ function projectToGerbvLayers(
     const role = String(row.geom_role || "").trim().toUpperCase();
     // KiCad BASE is an editable boundary, not plotted copper. A KiCad zone
     // with no cached ACTUAL must not become a solid pour during export.
-    if (role === "BASE" && row.origin === "kicad") continue;
+    // origin===kicad（lite）或 vendor=kicad（V5 曾误写 import: normalized DTO）均跳过。
+    if (
+      role === "BASE" &&
+      (row.origin === "kicad" || fromKicad)
+    ) {
+      continue;
+    }
     geomLayer.set(gid, pourLayer.get(pourId) ?? 0);
     geomPour.set(gid, pourId);
     if (role === "ACTUAL") actualGeom.add(gid);

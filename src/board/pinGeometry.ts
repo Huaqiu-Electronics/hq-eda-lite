@@ -33,6 +33,8 @@ export function normalizePadShape(
   }
   if (s === "circle" || s === "round") return "circle";
   if (s === "rectangle" || s === "rect") return "rect";
+  // KiCad trapezoid 无 delta 时与 rect 同形；旧 V5 曾把 shape_class 留成 trapezoid → G36。
+  if (s === "trapezoid") return "rect";
   if (s === "square") return "square";
   if (s === "oval" || s === "obround" || s === "oblong") return "oval";
   if (

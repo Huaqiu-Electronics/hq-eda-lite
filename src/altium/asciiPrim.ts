@@ -581,6 +581,22 @@ export function commitAsciiVia(
       if (hasBot) via.sizeBotMm = asciiLenMm(props.get("BOTTOMLAYERSIZE") ?? "");
     }
   }
+  // Via CSEV/Manual：与 Pad 同口径。ASCII 常写 *_MANUAL=0mil，真值在 CSE（AD044
+  // 底开窗 C0.35/C0.44 = DIAMETER+2×CSE；曾误用板规 1.9685mil → C0.45/C0.50）。
+  {
+    const modeMan =
+      (props.get("SOLDERMASKEXPANSIONMODE") ?? "").trim().toLowerCase() ===
+      "manual";
+    const csev = Number.parseInt((props.get("CSEV") ?? "").trim() || "0", 10);
+    if (csev === 2 || modeMan) {
+      const man = asciiLenMm(props.get("SOLDERMASKEXPANSION_MANUAL") ?? "");
+      const cse = asciiLenMm(props.get("CSE") ?? "");
+      via.solderExpMm = Math.abs(man) > 1e-9 ? man : cse;
+      via.solderFromRule = false;
+    } else if (csev === 1) {
+      via.solderFromRule = true;
+    }
+  }
   vias.push(via);
   return true;
 }

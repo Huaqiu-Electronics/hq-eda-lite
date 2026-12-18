@@ -77,6 +77,15 @@ export interface AltiumVia {
   layerSizeMm?: number[];
   /** ASCII `BOTTOMLAYERSIZE`；write 时并入 `layerSizeMm[last]`。 */
   sizeBotMm?: number;
+  /**
+   * Via 阻焊单边外扩（mm）。与 Pad `solderExpMm` 同口径：
+   * ASCII `CSEV=2`/`SOLDERMASKEXPANSIONMODE=Manual` → `SOLDERMASKEXPANSION_MANUAL`，≈0 则用 `CSE`；
+   * Vias6 `body[66]`=2 + `body[54]` i32 AU（AD044 Manual 0 / 0.7874mil）。
+   * `solderFromRule=false` 时 write 用此值（可 0）；未置 / Rule 仍走板规/`IsVia`。
+   */
+  solderExpMm?: number;
+  /** false = Manual（跟 `solderExpMm`）；true/缺省 = 跟规则。 */
+  solderFromRule?: boolean;
 }
 
 export interface AltiumPad {

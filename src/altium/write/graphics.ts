@@ -4,6 +4,7 @@ import {
   isAltiumCopperLayer,
   LayerType,
   mapAltiumLayerId,
+  mapKeepoutLayer,
   mmToStore,
 } from "../layers.js";
 import { TableId, WriteCtx } from "./context.js";
@@ -265,15 +266,19 @@ const kAltiumMechanical1 = 57;
 function injectMechProfileArcs(pts: AltiumPt[], src: AltiumBoard): AltiumPt[] {
   if (pts.length < 4) return pts;
   if (pts.some((p) => p.isArc && p.radiusMm > 1e-6)) return pts;
-  const mechArcs = src.arcs.filter(
-    (a) =>
-      a.altiumLayer === kAltiumMechanical1 &&
-      a.widthMm > 0.05 &&
-      a.widthMm < 0.16 &&
-      a.radiusMm > 0 &&
-      !a.fullCircle,
-  );
-  if (mechArcs.length < 4 || pts.length < 8) return pts;
+  // 笔宽：金标 Profile 1mil（0.0254，AD024/013）；AD003≈0.12 / AD004≈0.10 圆角带。
+  // 旧门控 >0.05 漏掉 1mil Profile 弧 → AD024 Edge 弦化 XOR~26。
+  // 勿收 0.0127 装饰弧（AD004 全量 Mech 曾 Edge→5.28）。
+  const mechArcs = src.arcs.filter((a) => {
+    if (a.altiumLayer !== kAltiumMechanical1 || !(a.radiusMm > 0) || a.fullCircle) {
+      return false;
+    }
+    const w = a.widthMm;
+    const profilePen = Math.abs(w - 0.0254) < 1e-4;
+    const filletPen = w > 0.05 && w < 0.16;
+    return profilePen || filletPen;
+  });
+  if (mechArcs.length < 1 || pts.length < 8) return pts;
 
   const rad = (deg: number) => (deg * Math.PI) / 180;
   const nearest = (x: number, y: number, ring: AltiumPt[]): number => {
@@ -288,22 +293,24 @@ function injectMechProfileArcs(pts: AltiumPt[], src: AltiumBoard): AltiumPt[] {
     }
     return best < 0.35 ? bi : -1;
   };
-  const chordOk = (
+  /** 沿 dir(+1/−1) 从 from 走到 to：中间点须贴合圆弧（Profile 短弧常与环下标反向）。 */
+  const chordOkDir = (
     ring: AltiumPt[],
     from: number,
     to: number,
     cx: number,
     cy: number,
     r: number,
+    dir: 1 | -1,
   ): boolean => {
     const n = ring.length;
-    let i = (from + 1) % n;
+    let i = (from + dir + n) % n;
     let steps = 0;
     while (i !== to && steps < n) {
       if (Math.abs(Math.hypot(ring[i]!.xMm - cx, ring[i]!.yMm - cy) - r) > 0.12) {
         return false;
       }
-      i = (i + 1) % n;
+      i = (i + dir + n) % n;
       steps++;
     }
     return steps >= 1 && steps < n / 2;
@@ -312,7 +319,12 @@ function injectMechProfileArcs(pts: AltiumPt[], src: AltiumBoard): AltiumPt[] {
   const ring = pts.map((p) => ({ ...p }));
   // 先在原环上收集全部可替换弧，再一次重建——逐个替换会改索引，AD004 右上角常漏嵌。
   // 金标 G02：endDeg→startDeg（CW）；弧属性落在终点（writeContourSegments 读 b.isArc）。
-  type Rep = { iA: number; iB: number; arc: (typeof mechArcs)[number] };
+  type Rep = {
+    iA: number;
+    iB: number;
+    arc: (typeof mechArcs)[number];
+    dir: 1 | -1;
+  };
   const reps: Rep[] = [];
   const used = new Set<number>();
   for (const arc of mechArcs) {
@@ -323,31 +335,41 @@ function injectMechProfileArcs(pts: AltiumPt[], src: AltiumBoard): AltiumPt[] {
     const iA = nearest(xA, yA, ring);
     const iB = nearest(xB, yB, ring);
     if (iA < 0 || iB < 0 || iA === iB) continue;
-    if (!chordOk(ring, iA, iB, arc.cxMm, arc.cyMm, arc.radiusMm)) continue;
+    let dir: 1 | -1 | 0 = 0;
+    if (chordOkDir(ring, iA, iB, arc.cxMm, arc.cyMm, arc.radiusMm, 1)) dir = 1;
+    else if (chordOkDir(ring, iA, iB, arc.cxMm, arc.cyMm, arc.radiusMm, -1)) {
+      dir = -1;
+    }
+    if (!dir) continue;
     if (used.has(iA) || used.has(iB)) continue;
     used.add(iA);
     used.add(iB);
-    reps.push({ iA, iB, arc });
+    reps.push({ iA, iB, arc, dir });
   }
   if (!reps.length) return pts;
-  const byStart = new Map(reps.map((r) => [r.iA, r]));
+  // 环一律 +1 遍历。dir=+1：在 iA 发射 A→B（CW）；dir=-1：短弦与下标反向，
+  // 先遇到 iB，发射 B→A（CCW=同劣弧），避免 seen 早停漏掉外框（AD028/013 回归）。
+  const byHit = new Map<number, Rep>();
+  for (const r of reps) byHit.set(r.dir === 1 ? r.iA : r.iB, r);
   const n = ring.length;
   const out: AltiumPt[] = [];
   const seen = new Set<number>();
   let i = 0;
   while (seen.size < n) {
     if (seen.has(i)) break;
-    const rep = byStart.get(i);
+    const rep = byHit.get(i);
     if (rep) {
-      let j = i;
-      while (j !== rep.iB) {
+      const from = rep.dir === 1 ? rep.iA : rep.iB;
+      const to = rep.dir === 1 ? rep.iB : rep.iA;
+      let j = from;
+      while (j !== to) {
         seen.add(j);
         j = (j + 1) % n;
       }
-      seen.add(rep.iB);
+      seen.add(to);
       out.push({
-        xMm: ring[rep.iA]!.xMm,
-        yMm: ring[rep.iA]!.yMm,
+        xMm: ring[from]!.xMm,
+        yMm: ring[from]!.yMm,
         isArc: false,
         cxMm: 0,
         cyMm: 0,
@@ -355,15 +377,16 @@ function injectMechProfileArcs(pts: AltiumPt[], src: AltiumBoard): AltiumPt[] {
         clockwise: false,
       });
       out.push({
-        xMm: ring[rep.iB]!.xMm,
-        yMm: ring[rep.iB]!.yMm,
+        xMm: ring[to]!.xMm,
+        yMm: ring[to]!.yMm,
         isArc: true,
         cxMm: rep.arc.cxMm,
         cyMm: rep.arc.cyMm,
         radiusMm: rep.arc.radiusMm,
-        clockwise: true,
+        // A→B 金标 CW；B→A 同劣弧为 CCW。
+        clockwise: rep.dir === 1,
       });
-      i = (rep.iB + 1) % n;
+      i = (to + 1) % n;
     } else {
       seen.add(i);
       out.push({ ...ring[i]! });
@@ -836,7 +859,8 @@ export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
     let figureType = 0;
     let name = region.name || `altium_region_${i}`;
     if (region.keepout) {
-      layerId = mapAltiumLayerId(region.altiumLayer, copper, stackCu) ?? LayerType.Keepout1;
+      // 勿 mapAltiumLayerId：MultiLayer(74)→Outline 会进 Edge G36（AD024/028/013）。
+      layerId = mapKeepoutLayer(region.altiumLayer, copper, stackCu);
       figureType = 2;
       name = region.name || "keepout";
       ctx.stats.keepoutWritten++;
@@ -867,7 +891,7 @@ export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
     let layerId: number | null;
     let figureType = 0;
     if (fill.keepout) {
-      layerId = mapAltiumLayerId(fill.altiumLayer, copper, stackCu) ?? LayerType.Keepout1;
+      layerId = mapKeepoutLayer(fill.altiumLayer, copper, stackCu);
       figureType = 2;
       ctx.stats.keepoutWritten++;
     } else {
