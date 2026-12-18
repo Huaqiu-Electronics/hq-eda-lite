@@ -36,22 +36,34 @@ function isCopperFig(type: number): boolean {
   );
 }
 
-/** Donut → 外环+内环接缝多边形（FreePoly 填成圆环）。 */
+/**
+ * Donut → 单环接缝多边形（FreePoly / earcut 填成圆环，中心不填）。
+ * 外圆先回到角 0，再沿同一射线切入内圆并原路返回，接缝面积为 0。
+ * 若在最后一瓣直接跳进内圆，两条径向边错开 360°/n，圆环缺一瓣。
+ */
 function donutOutlineMm(outerMm: number, innerMm: number): AllegroPt[] {
   const outerR = outerMm * 0.5;
   const innerR = innerMm * 0.5;
   if (!(outerR > 0.01) || !(innerR > 0) || !(innerR < outerR - 1e-4)) return [];
   const kSeg = 32;
   const twoPi = Math.PI * 2;
+  const at = (radius: number, angle: number): AllegroPt => ({
+    xMm: radius * Math.cos(angle),
+    yMm: radius * Math.sin(angle),
+    isArc: false,
+    cxMm: 0,
+    cyMm: 0,
+    radiusMm: 0,
+    clockwise: false,
+    widthMm: 0,
+  });
   const ring: AllegroPt[] = [];
-  for (let i = 0; i < kSeg; i++) {
-    const a = (twoPi * i) / kSeg;
-    ring.push({ xMm: outerR * Math.cos(a), yMm: outerR * Math.sin(a), isArc: false, cxMm: 0, cyMm: 0, radiusMm: 0, clockwise: false, widthMm: 0 });
-  }
-  for (let i = 0; i < kSeg; i++) {
-    const a = (twoPi * (kSeg - 1 - i)) / kSeg;
-    ring.push({ xMm: innerR * Math.cos(a), yMm: innerR * Math.sin(a), isArc: false, cxMm: 0, cyMm: 0, radiusMm: 0, clockwise: false, widthMm: 0 });
-  }
+  for (let i = 0; i < kSeg; i++) ring.push(at(outerR, (twoPi * i) / kSeg));
+  // 补上外圆最后一瓣；接缝固定在角 0，回程与去程重合。
+  ring.push(at(outerR, 0));
+  ring.push(at(innerR, 0));
+  for (let i = kSeg - 1; i >= 1; i--) ring.push(at(innerR, (twoPi * i) / kSeg));
+  ring.push(at(innerR, 0));
   return ring;
 }
 

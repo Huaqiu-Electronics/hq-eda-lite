@@ -1793,6 +1793,41 @@ function projectToGerbvLayers(
     }
     return inside;
   };
+  /**
+   * 闭多边形含边界（非启发）：射线法常把落在水平边/顶点上的盘心判外；
+   * Cadence ACTUAL 外环含边，同网 via 落在 pour 边线上仍属岛铜连通（14 LYR3 GND 簇）。
+   */
+  const pointInOrOnRing = (
+    x: number,
+    y: number,
+    xs: number[],
+    ys: number[],
+  ): boolean => {
+    if (pointInRing(x, y, xs, ys)) return true;
+    const eps2 = 1e-12; // mm²：仅几何落边，不扩 pad 半径
+    for (let i = 0, j = xs.length - 1; i < xs.length; j = i++) {
+      const x1 = xs[j]!;
+      const y1 = ys[j]!;
+      const x2 = xs[i]!;
+      const y2 = ys[i]!;
+      const vx = x2 - x1;
+      const vy = y2 - y1;
+      const len2 = vx * vx + vy * vy;
+      if (len2 < 1e-24) {
+        const dx = x - x1;
+        const dy = y - y1;
+        if (dx * dx + dy * dy <= eps2) return true;
+        continue;
+      }
+      let t = ((x - x1) * vx + (y - y1) * vy) / len2;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const dx = x - (x1 + t * vx);
+      const dy = y - (y1 + t * vy);
+      if (dx * dx + dy * dy <= eps2) return true;
+    }
+    return false;
+  };
   const holeContains = (h: PourHole, xMm: number, yMm: number): boolean => {
     if (h.circle) {
       const dx = xMm - h.circle.cx;
@@ -1800,7 +1835,7 @@ function projectToGerbvLayers(
       return dx * dx + dy * dy <= (h.circle.r + 1e-4) ** 2;
     }
     if (xMm < h.minX || xMm > h.maxX || yMm < h.minY || yMm > h.maxY) return false;
-    return pointInRing(xMm, yMm, h.xs, h.ys);
+    return pointInOrOnRing(xMm, yMm, h.xs, h.ys);
   };
   const circleFromSegs = (segs: SegInput[]): PourHole["circle"] | undefined => {
     const arcs = segs.filter((s) => (s.st | 0) === 2 && Number(s.rad) > 0);
@@ -1899,7 +1934,7 @@ function projectToGerbvLayers(
       let inOuter = false;
       for (const o of pour.outers) {
         if (xMm < o.minX || xMm > o.maxX || yMm < o.minY || yMm > o.maxY) continue;
-        if (pointInRing(xMm, yMm, o.xs, o.ys)) {
+        if (pointInOrOnRing(xMm, yMm, o.xs, o.ys)) {
           inOuter = true;
           break;
         }
@@ -1917,7 +1952,7 @@ function projectToGerbvLayers(
     for (const pour of list) {
       for (const o of pour.outers) {
         if (xMm < o.minX || xMm > o.maxX || yMm < o.minY || yMm > o.maxY) continue;
-        if (pointInRing(xMm, yMm, o.xs, o.ys)) return true;
+        if (pointInOrOnRing(xMm, yMm, o.xs, o.ys)) return true;
       }
     }
     return false;
@@ -3329,7 +3364,7 @@ function projectToGerbvLayers(
       let inside = false;
       for (const o of pour.outers) {
         if (x < o.minX || x > o.maxX || y < o.minY || y > o.maxY) continue;
-        if (pointInRing(x, y, o.xs, o.ys)) {
+        if (pointInOrOnRing(x, y, o.xs, o.ys)) {
           inside = true;
           break;
         }
@@ -5466,13 +5501,19 @@ function projectToGerbvLayers(
       // 2) 精确族名/路径（禁止 MiSTer 等回退到 Arial Unicode）
       // 3) 导出参数 defaultTtfPath / defaultTtfFamily
       // 4) 默认 CJK（仅非 Altium）
+      // 样式面优先：磁盘/系统「Consolas Bold Italic」优于 project_font 误挂的 Regular
+      //（AD008 ascii/V5 Legend TTF；金标用 EmbeddedFonts BI）。
       let fontFile =
+        (family && (bold || italic)
+          ? resolveExactFontFile(family, { bold, italic })
+          : null) ||
         resolveProjectFontFile(proj, {
           fontId: cellInt(row, "font_id"),
           family,
           bold,
           italic,
-        }) || null;
+        }) ||
+        null;
       // EmbeddedFonts 常只嵌 Regular（weight=400），Texts6 另标 is_bold。
       // 若系统/字体目录有真 Bold 面则优先（AD004 Arial Bold 标题）；否则仍走
       // Regular+FreeType Embolden（AD003 Open Sans）。
@@ -5513,6 +5554,15 @@ function projectToGerbvLayers(
       if (!fontFile) {
         fontFile = resolveExactFontFile(family, { bold, italic });
       }
+      // 无样式面时再退 Regular（FT Embolden / italic tilt）。
+      if (!fontFile && (bold || italic)) {
+        fontFile = resolveExactFontFile(family) || resolveProjectFontFile(proj, {
+          fontId: cellInt(row, "font_id"),
+          family,
+          bold: false,
+          italic: false,
+        });
+      }
       if (!fontFile && exportProfile.font.defaultTtfPath) {
         fontFile = exportProfile.font.defaultTtfPath;
       }
@@ -5535,7 +5585,9 @@ function projectToGerbvLayers(
       textOpts.fontFile = fontFile;
       if (family) textOpts.fontFamily = family;
       if (bold) textOpts.bold = true;
+      if (italic) textOpts.italic = true;
       // embedded 落盘 sha.ttf：把 project_font.weight 传给 js-gerbv，避免真 Bold 再 Embolden。
+      // 若实际选用的是磁盘样式面（路径含 Bold），亦标 faceAlreadyBold。
       {
         const fid = cellInt(row, "font_id");
         const pf =
@@ -5546,10 +5598,15 @@ function projectToGerbvLayers(
             : undefined;
         const weight = pf ? Number(pf.weight) || 0 : 0;
         const disp = pf ? String(pf.display_name || '').toLowerCase() : '';
+        const fileBase = String(fontFile || "")
+          .toLowerCase()
+          .split(/[/\\]/)
+          .pop() || "";
         if (weight > 0) textOpts.fontWeight = weight;
         if (
           weight >= 600 ||
-          /bold|black|heavy|extrabold|demibold|semibold/.test(disp)
+          /bold|black|heavy|extrabold|demibold|semibold/.test(disp) ||
+          /bold|black|heavy/.test(fileBase)
         ) {
           textOpts.faceAlreadyBold = true;
         }

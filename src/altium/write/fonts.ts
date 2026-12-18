@@ -68,7 +68,11 @@ export function writeFonts(ctx: WriteCtx, src: AltiumBoard): void {
   ctx.stats.notes.push(`fonts: project_font +${written} (keys=${ctx.fontIdByKey.size})`);
 }
 
-/** Resolve `project_font.id` for a TTF graphic_label. */
+/**
+ * Resolve `project_font.id` for a TTF graphic_label.
+ * 仅精确样式；缺 Bold Italic 时返回 0，由导出侧走磁盘/系统同名面
+ * （勿把 Regular id 挂到 BI 文本——AD008 ascii 丝印 XOR）。
+ */
 export function resolveFontId(
   ctx: WriteCtx,
   family: string,
@@ -77,11 +81,5 @@ export function resolveFontId(
 ): number {
   const fam = family.trim();
   if (!fam || ctx.fontIdByKey.size === 0) return 0;
-  return (
-    ctx.fontIdByKey.get(fontLookupKey(fam, bold, italic)) ??
-    ctx.fontIdByKey.get(fontLookupKey(fam, bold, false)) ??
-    ctx.fontIdByKey.get(fontLookupKey(fam, false, italic)) ??
-    ctx.fontIdByKey.get(fontLookupKey(fam, false, false)) ??
-    0
-  );
+  return ctx.fontIdByKey.get(fontLookupKey(fam, bold, italic)) ?? 0;
 }

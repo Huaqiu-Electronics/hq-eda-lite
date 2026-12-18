@@ -10,7 +10,6 @@ import {
   parseExtendedMaskModes,
   parseExtendedRegionMaskModes,
 } from "./areaScan.js";
-import { recoverPolygonStrokes } from "./polygonStrokes.js";
 import { loadAltiumAsciiBoard } from "./asciiScan.js";
 import { boardOutlineFromProps } from "./asciiPrim.js";
 import { AltiumCfb, isOleCompoundFile } from "./cfb.js";

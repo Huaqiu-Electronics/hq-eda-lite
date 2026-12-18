@@ -289,11 +289,12 @@ export function resolveExactFontFile(
   if (p.includes("/") || p.includes("\\") || /\.(ttf|otf)$/i.test(p)) {
     return isUsableFontFile(p) ? path.resolve(p) : null;
   }
+  // 有 bold/italic 时只认样式面（Consolas Bold Italic）；勿退回 Regular
+  // （AD008 Legend Consolas BI → 误用 Regular 丝印 D01 减半、XOR~167）。
   if (style?.bold || style?.italic) {
     const styled = [p, style.bold ? "Bold" : "", style.italic ? "Italic" : ""]
       .filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
-    const hit = findFontByFamilyName(styled);
-    if (hit) return hit;
+    return findFontByFamilyName(styled);
   }
   return findFontByFamilyName(p);
 }
@@ -423,34 +424,35 @@ export function resolveProjectFontFile(
     }
   };
 
+  const fam = String(opts.family || "").trim().toLowerCase();
+  const wantBold = !!opts.bold;
+  const wantItalic = !!opts.italic;
+  const styleMatch = (row: Record<string, string>): boolean => {
+    const w = Number(row.weight) || 400;
+    const it = Math.trunc(Number(row.italic) || 0) !== 0;
+    const bold = w >= 600;
+    return bold === wantBold && it === wantItalic;
+  };
+
   const fontId = Math.trunc(Number(opts.fontId) || 0);
   if (fontId > 0) {
     const row = rows.find((r) => Math.trunc(Number(r.id) || 0) === fontId);
-    if (row) {
+    // font_id 仅在样式一致时采用；ascii 曾把 Regular id 挂到 BI 文本。
+    if (row && styleMatch(row)) {
       const pathHit = materializeRow(row);
       if (pathHit) return pathHit;
     }
   }
 
-  const fam = String(opts.family || "").trim().toLowerCase();
   if (!fam) return null;
-  const wantBold = !!opts.bold;
-  const wantItalic = !!opts.italic;
-  let soft: Record<string, string> | null = null;
   for (const row of rows) {
     const rowFam = String(row.family_name || row.display_name || "")
       .trim()
       .toLowerCase();
     if (!rowFam || rowFam !== fam) continue;
-    const w = Number(row.weight) || 400;
-    const it = Math.trunc(Number(row.italic) || 0) !== 0;
-    const bold = w >= 600;
-    if (bold === wantBold && it === wantItalic) {
-      const hit = materializeRow(row);
-      if (hit) return hit;
-    }
-    if (!soft && bold === wantBold) soft = row;
-    if (!soft && !bold && !it) soft = row;
+    if (!styleMatch(row)) continue;
+    const hit = materializeRow(row);
+    if (hit) return hit;
   }
-  return soft ? materializeRow(soft) : null;
+  return null;
 }
