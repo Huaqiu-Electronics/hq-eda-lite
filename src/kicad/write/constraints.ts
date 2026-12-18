@@ -5,6 +5,7 @@ import type { WriteCtx } from "./context";
 function wid(mm: number) {
   return "Wid" + String(Number(mm.toPrecision(10)));
 }
+/** 网络绑定和矩阵必须使用相同的毫米值格式化方式，避免浮点尾数生成悬空引用。 */
 function rf(mm: number) {
   return "RF-" + String(Number(mm.toPrecision(10)));
 }
@@ -15,13 +16,16 @@ function viaName(dia: number, drill: number) {
   return "";
 }
 
+// 顺序对应 DesignRuleObjectType 的导体编号，板框与机械孔单独生成。
 const CONDUCTOR_TYPES = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 const BOARD_EDGE_COLS = [1, 2, 6, 7, 3, 4, 5, 10];
 const BOARD_OUTLINE = 11;
 
 export function writeConstraints(ctx: WriteCtx, src: KicadBoard) {
   const s = src.setup;
-  const clearance = s.hasClearance ? s.clearanceMm : 0.2;
+  // Default 网类提供未单独分配的网络间距，旧文件仍可回退到 setup。
+  const defaultClass = src.netClasses.find(nc => nc.name === "Default" && nc.hasClearance);
+  const clearance = defaultClass?.clearanceMm ?? (s.hasClearance ? s.clearanceMm : 0.2);
   const width = s.hasWidth ? s.traceWidthMm : 0.25;
   const viaDia = s.hasViaDia ? s.viaDiaMm : 0;
   const viaDrill = s.hasViaDrill ? s.viaDrillMm : 0;
@@ -47,38 +51,45 @@ export function writeConstraints(ctx: WriteCtx, src: KicadBoard) {
 
   if (!ctx.board.table("designrule_space").rows.length) {
     let id = 1;
-    const add = (o1: number, o2: number, layer = "") => {
-      ctx.board.table("designrule_space").add({
-        id: String(id++),
-        object1: String(o1),
-        object2: String(o2),
-        space: String(clearance),
-        layer,
-        rulename: spaceName,
-      });
-    };
-    // 间距矩阵按实际导电层索引逐层生成；层 0 的记录不代表全部层。
-    for (let layer = 0; layer < ctx.copper; layer++) {
-      for (let i = 0; i < CONDUCTOR_TYPES.length; i++) {
-        for (let j = i; j < CONDUCTOR_TYPES.length; j++) {
-          add(CONDUCTOR_TYPES[i], CONDUCTOR_TYPES[j], String(layer));
+    // 网类引用的每个 RF 规则都要有可查询的导体矩阵；相同间距只生成一次。
+    const spaces = new Map([[spaceName, clearance]]);
+    for (const nc of src.netClasses) {
+      if (nc.hasClearance) spaces.set(rf(nc.clearanceMm), nc.clearanceMm);
+    }
+    for (const [name, mm] of spaces) {
+      if (!Number.isFinite(mm) || mm < 0 || mm > 2147.483647) throw new Error("KiCad 网类间距无效");
+      // 同一规则覆盖每个实际导电层，每对对象只写上三角单元格。
+      for (let layer = 0; layer < ctx.copper; layer++) {
+        for (const [i, a] of CONDUCTOR_TYPES.entries()) {
+          for (const b of CONDUCTOR_TYPES.slice(i)) {
+            ctx.board.table("designrule_space").add({
+              id: String(id++), object1: String(a), object2: String(b),
+              space: String(mm), layer: String(layer), rulename: name,
+            });
+          }
         }
       }
     }
+    // 保留兼容的板边保护值，导入报告明确说明其来源，不能用铜区间距推断板边。
     const edge = s.hasEdgeClearance ? s.edgeClearanceMm : 0.5;
-    const edgeName = rf(edge);
-    for (const col of BOARD_EDGE_COLS) {
+    if (!s.hasEdgeClearance) ctx.stats.notes.push("KiCad 未指定板边间距，沿用 Lite 默认 0.5 mm，请核对工程规则");
+    if (!Number.isFinite(edge) || edge < 0 || edge > 2147.483647) throw new Error("KiCad 板边间距无效");
+    // 板边与异网间距即使数值相同也分开命名，避免修改 RF 矩阵时混入板边项。
+    const edgeName = "EdgeClr" + String(Number(edge.toPrecision(10)));
+    // 按 V5 的导电层编号保存板框规则，底层和内层可独立覆盖顶层。
+    for (let layer = 0; layer < ctx.copper; layer++) for (const col of BOARD_EDGE_COLS) {
       ctx.board.table("designrule_space").add({
         id: String(id++),
         object1: String(BOARD_OUTLINE),
         object2: String(col),
         space: String(edge),
-        layer: "",
+        layer: String(layer),
         rulename: edgeName,
       });
     }
   }
 
+  // 五个间距默认项保存规则名，重铺时再按当前导体层解析单元格。
   for (const g of ctx.board.table("global").rows) {
     if (["17", "18", "19", "20", "21"].includes(g.id) || ["17", "18", "19", "20", "21"].includes(g.key)) {
       g.key = g.key || g.id;
@@ -126,6 +137,7 @@ export function writeConstraints(ctx: WriteCtx, src: KicadBoard) {
       .map((n) => ctx.nets.idByName.get(n.trim()))
       .filter((id): id is number => !!id)
       .sort((a, b) => a - b);
+    // 源文件可只配置线宽或过孔。此时继续引用已写入的缺省间距。
     const cClear = nc.hasClearance ? nc.clearanceMm : clearance;
     const cWidth = nc.hasWidth ? nc.traceWidthMm : width;
     ctx.board.table("constraint_net_class").add({

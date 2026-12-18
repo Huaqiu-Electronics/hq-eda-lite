@@ -1,5 +1,6 @@
 import { fractureFilledPoly } from "../fractureFilledPoly";
 import { dbu, expandZoneLayers, LayerType, mapKicadLayer } from "../layers";
+import { importedZoneRules } from "./importedZoneRules";
 import { zonePolygons } from "./zonePolygons";
 import type { KicadPt, KicadZone } from "../types";
 import { writeNonCopperZone } from "./areas";
@@ -85,21 +86,22 @@ function writeRingSegments(
 }
 
 /** 只写入铺铜服务支持的规则。KiCad 的 hatch 描边和 fill 参数不能当作 Lite 网格填充。 */
-function copperRules(zone: KicadZone, version: number, order?: number): string {
+function copperRules(zone: KicadZone, version: number, effective: Record<string, unknown>, order?: number): string {
   if (zone.isTeardrop) return JSON.stringify({ source_copper: { kind: "teardrop" } });
-  const { priority, min_thickness, source_kicad, thermal } = zone.rules;
+  const { priority, min_thickness, source_kicad } = zone.rules;
   // min_thickness 使用原始毫米参数数组，由 CopperOptions 统一校验并换算为 DBU。
   // KiCad 异网区只避让实际铜；空 ACTUAL 不能变回完整边界占位。
   // 连接规则在扫描阶段保留嵌套数字，复用既有按种类热连接合同，不在写出时猜测。
   // 保留文件版本和源表达式，重铺只读取宿主显式设置的 island_policy。
   const source = { ...(source_kicad as Record<string, unknown>), file_version: version };
-  return JSON.stringify({ priority, min_thickness, source_kicad: source, thermal,
+  return JSON.stringify({ priority, min_thickness, source_kicad: source, ...effective,
     priority_geometry: "actual", pour_order: order });
 }
 
 /** 按目标铜层分别建立铜区，BASE 保存可编辑边界，ACTUAL 保存已有填充。 */
 export function writeCopper(ctx: WriteCtx): void {
   const { src: board, edit, copper, nets, stats } = ctx;
+  const effectiveRules = importedZoneRules(ctx);
   let pourWritten = 0;
   let zoneFound = 0;
   // UUID 降序与 KiCad HigherPriority 一致；用既有次序字段传入统一批次排序。
@@ -199,7 +201,7 @@ export function writeCopper(ctx: WriteCtx): void {
         width_mm: String(dbu(maxX - minX)),
         height_mm: String(dbu(maxY - minY)),
         // 禁止 raw_geom_json / fill_options 旁路：成面/多岛/热连通不进旁路字段。
-        raw_geom_json: copperRules(zone, board.version, orders.get(zone)),
+        raw_geom_json: copperRules(zone, board.version, effectiveRules(zone, netId, layerId), orders.get(zone)),
         is_teardrop: zone.isTeardrop ? "1" : "0",
         net_id: netId > 0 ? String(netId) : "",
         zone_row_id: "",

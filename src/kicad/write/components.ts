@@ -576,6 +576,9 @@ export function writeComponents(ctx: WriteCtx, src: KicadBoard) {
           rotationDeg: pad.angleDeg,
           widthMm: pad.sizeXMm,
           heightMm: pad.sizeYMm,
+          // oval 即使长宽相同也保留源形状，避免按显示圆形误判热桥方向。
+          kicadPadShape: pad.shape,
+          thermalBridgeAngle: pad.thermalBridgeAngle,
           zoneConnection: pad.zoneConnect,
           thermalGapMm: pad.thermalGapMm,
           thermalWidthMm: pad.thermalWidthMm,

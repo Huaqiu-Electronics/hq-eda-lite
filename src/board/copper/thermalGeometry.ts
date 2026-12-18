@@ -14,6 +14,8 @@ export type CopperThermal = {
   id: string; body: CurveSet; center: CurvePoint; gap: number; width: number;
   w: number; h: number; angle: number; rectangular?: boolean;
   shape?: PadShapeInput;
+  /** KiCad 通孔的实际钻孔轮廓，单位 DBU。原生计划不提供，保持盘边搭接。 */
+  kicadDrill?: PadShapeInput;
   fixedWidth?: boolean;
   pattern: "ortho" | "diag" | "eight"; min: number; max: number;
 };
@@ -46,7 +48,8 @@ export class ThermalGeometry {
     return pads.length ? this.clip.run("union", pads.flatMap(pad => this.shape.expand(pad, extra))) : [];
   }
 
-  generate(pads: CopperThermal[], ordinary: CurveSet, safe: CurveSet, minWidth: number, limits?: { routeOut: CurveSet; routeIn?: CurveSet }) {
+  generate(pads: CopperThermal[], ordinary: CurveSet, safe: CurveSet, minWidth: number,
+    limits?: { routeOut: CurveSet; routeIn?: CurveSet }, mechanical: CurveSet = []) {
     if (!pads.length) return { curves: ordinary, roots: [] as CurveSet, report: [] as { source: string; count: number; min: number; max: number; ok: boolean }[] };
     const routes = new CopperRouteLimits(this.clip, limits);
     const groups: ThermalGroup[] = pads.map(pad => {
@@ -54,9 +57,10 @@ export class ThermalGeometry {
       const plane = this.clip.run("intersection", window, this.local(ordinary, window));
       const allowed = this.clip.run("intersection", window, this.local(safe, window));
       const spokes: Spoke[] = [];
+      const holes = mechanical.length && pad.kicadDrill ? this.local(mechanical, window) : [];
       for (const angle of this.directions(pad)) {
         if (spokes.length >= pad.max) break;
-        const spoke = this.candidate(pad, grown, angle, minWidth, plane, allowed, routes);
+        const spoke = this.candidate(pad, grown, angle, minWidth, plane, allowed, routes, holes);
         if (spoke) spokes.push(spoke);
       }
       // 数量下限作用于整组；不足时不保留部分桥，也不保留其孤岛根。
@@ -88,7 +92,7 @@ export class ThermalGeometry {
   }
 
   private candidate(pad: CopperThermal, grown: CurveSet, angle: number, minWidth: number,
-    ordinary: CurveSet, safe: CurveSet, routes: CopperRouteLimits): Spoke | undefined {
+    ordinary: CurveSet, safe: CurveSet, routes: CopperRouteLimits, holes: CurveSet): Spoke | undefined {
     const c = Math.cos(angle), s = Math.sin(angle);
     // 沿原中心射线求名义外形出口；投影仅构造候选，资格由完整整数带覆盖证明。
     let reach = 0;
@@ -118,12 +122,27 @@ export class ThermalGeometry {
     if (!routes.allows(footprint)) return;
     const raw = this.clip.run("difference", footprint, pad.body);
     const proposal = this.clip.offset(raw, this.landingDepth);
-    const bridge = this.clip.run("intersection", proposal, safe);
+    let bridge = this.clip.run("intersection", proposal, safe);
+    if (pad.kicadDrill) {
+      // 盘内仅补名义矩形与本体的交集，不能把起点圆帽铺到盘外或跨过禁布边界。
+      const inner = this.clip.run("intersection", nominal, pad.body);
+      const extended = this.clip.run("union", bridge, this.clip.run("intersection", inner, safe));
+      bridge = this.clip.run("difference", extended, new CopperPadShape(this.clip).build(pad.kicadDrill, pad.id));
+    }
     const material = this.clip.run("union", [...ordinary, ...pad.body], bridge);
-    for (const width of [pad.width, Math.max(1, pad.width - 4)]) {
-      const band = this.shape.rectangle(pad, angle, 0, end, width);
+    const checks = [pad.width, Math.max(1, pad.width - 4)].map(width => ({ width, side: 0 }));
+    // 只有非镀孔切到名义桥带时，才在原桥宽内寻找连续的最小铜宽通道。
+    // 检查带偏移不移动实际铜桥，落点和合并后复核均使用同一条带。
+    if (holes.length && minWidth > 0 && minWidth < pad.width && this.clip.run("intersection", nominal, holes).length &&
+        this.cover.covers(nominal, this.clip.run("union", material, holes))) {
+      const margin = Math.floor((pad.width - minWidth) / 2);
+      for (const side of [0, margin, -margin]) checks.push({ width: minWidth, side });
+    }
+    for (const { width, side } of checks) {
+      const axis = side ? { ...pad, center: { x: pad.center.x - s * side, y: pad.center.y + c * side } } : pad;
+      const band = this.shape.rectangle(axis, angle, 0, end, width);
       if (!this.cover.covers(band, material)) continue;
-      const joint = proof.joint(pad, angle, end, band, footprint, ordinary, material, minWidth, width);
+      const joint = proof.joint(axis, angle, end, band, footprint, ordinary, material, minWidth, width);
       if (joint) return { band, joint, landing: this.clip.run("difference", band, grown),
         metal: this.clip.run("intersection", footprint, bridge) };
     }

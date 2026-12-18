@@ -178,6 +178,8 @@ export type KicadPad = {
   /** `(zone_layer_connections "In1.Cu" …)`：铺铜连接层仍落铜环。 */
   zoneLayerConnections: string[];
   zoneConnect: number;
+  /** 焊盘局部坐标下的热桥角度（度），缺省时由原始焊盘形状决定。 */
+  thermalBridgeAngle?: number;
   thermalGapMm: number;
   thermalWidthMm: number;
   hasSolderMaskMargin: boolean;

@@ -248,6 +248,8 @@ export function pinGeometry(project: Project) {
         isKicad,
         holeX,
         holeY,
+        // 钻孔随引脚旋转，不继承单层铜盘的独立旋转。无铜层图元的槽也需要此角度。
+        drillAngle: normAngle,
         // NPTH/机械孔优先；否则 padstack 级（FPT NonPlated 圆孔）。
         plated: mech ? false : (holePlated.get(def?.padstack_def_id) ?? true),
       };

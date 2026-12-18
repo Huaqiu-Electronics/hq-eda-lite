@@ -11,7 +11,7 @@ import { OrdinaryCopper } from "./ordinaryCopper";
 import type { CopperReport } from "./copperReport";
 import type { CopperContact, CopperHigher } from "./planObjects";
 
-export type CopperObstacle = { curves: CurveSet; clearance: number; baseClearance?: number; sampledPad?: boolean; priorityId?: string };
+export type CopperObstacle = { curves: CurveSet; clearance: number; baseClearance?: number; sampledPad?: boolean; priorityId?: string; mechanical?: boolean };
 export type CopperPlan = {
   /** 已解析的铜区级规则快照；不含数据库句柄或延迟解析器。 */
   ruleSnapshot?: Record<string, unknown>;
@@ -127,6 +127,8 @@ export class CopperNativeRun {
       blockers.push(...boolean.offset(copperOut, guard));
       if (openingRadius) openedBlockers.push(...boolean.offset(copperOut, guard + openingRadius));
     }
+    // 保留非镀孔安全边界，供热桥独立判断裁切来源。其它障碍仍执行原有宽度要求。
+    const mechanical: CurveSet = [];
     for (const item of plan.obstacles) {
       if (!Number.isSafeInteger(item.clearance) || item.clearance < 0) throw new Error("copper.native_clearance");
       const gap = item.baseClearance ?? item.clearance;
@@ -141,6 +143,7 @@ export class CopperNativeRun {
         if (!item.priorityId) {
           physicalBlockers.push(...expand(gap));
           heatBlockers.push(...expand(gap + guard));
+          if (item.mechanical) mechanical.push(...expand(gap + guard));
         }
         blockers.push(...expand(clearance));
         if (openingRadius) openedBlockers.push(...expand(clearance + openingRadius));
@@ -221,7 +224,7 @@ export class CopperNativeRun {
     if (boolean.run("intersection", current, ordinary.physical()).length) throw new Error("copper.full_output_domain");
     const heatSafe = boolean.run("difference", heatSafeBase, heatBlockers);
     // Full收敛后生成一次；高区ACTUAL只约束物理热桥，BASE继续约束普通铜。
-    const generated = thermal.generate(pads, current, heatSafe, plan.minWidth, plan.limits);
+    const generated = thermal.generate(pads, current, heatSafe, plan.minWidth, plan.limits, mechanical);
     // 粗预算不足只触发从原始计划细化，不能把粗离散失败当作无桥证明。
     if (boolean.curveError > 100 && generated.report.some(row => !row.ok)) {
       const coarseMs = performance.now() - start;

@@ -3,6 +3,7 @@ import { boardError, dbu, type Row } from "../../board/boardEdit";
 import { conductorLayers, copperSpan, normalizeCopperLayerId } from "../../board/layerSpan";
 import { isUnplacedOwned, viaDrillDiameters, viaPadDiametersByLayer } from "../../board/objectViews";
 import { pinGeometry } from "../../board/pinGeometry";
+import type { PadShapeInput } from "../../board/copper/padShape";
 import { parseNetIdFromJson } from "../../board/trackGeometry";
 import { readBoardAreas } from "./areaInput";
 import { DesignRuleObjectType } from "../DesignRuleService";
@@ -170,8 +171,10 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
   const pins = cache.pins();
   const padAnchors: { id: string; netId: number; kind: ThermalKind; thermal: ThermalRule; clearanceDbu: number; baseClearanceDbu: number; pad: ReturnType<typeof pins.projectPin>["pads"][number] }[] = [];
   const viaAnchors: { id: string; netId: number; thermal: ThermalRule; clearanceDbu: number; baseClearanceDbu: number; x: number; y: number; diameterDbu: number }[] = [];
+  // 非镀通孔跨越全部导体层，不能依赖当前层是否有铜焊盘来决定是否避让。
+  const mechanicalHoles: PadShapeInput[] = [];
   if (options.avoid === false)
-    return { ...input, ...areas, padObstacles: [], viaObstacles: [], padAnchors, viaAnchors };
+    return { ...input, ...areas, mechanicalHoles, padObstacles: [], viaObstacles: [], padAnchors, viaAnchors };
   const spacing = spacingResolver(db, input.netId, input.layer, options.clearance, options.values);
   const foreign = (net: number) => input.netId <= 0 || input.netId !== net;
   const fallback: ThermalRule = {
@@ -179,13 +182,28 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
   };
   const pinDefs = cache.pinDefs();
   const viaRules = cache.viaRules();
+  // 铜区和焊盘栈都来自 KiCad 才切换行为，避免原生板复用导入封装时改变重铺结果。
+  const imported = !!options.values?.source_kicad;
   const padObstacles = project.rows("component_pin").flatMap(pin => {
-    if (+pin.is_mechanical || isUnplacedOwned(pins.owners, pin.id)) return [];
+    if ((!imported && +pin.is_mechanical) || isUnplacedOwned(pins.owners, pin.id)) return [];
     const netId = ruleNet(pin.net_id);
     const projected = pins.projectPin(pin);
+    // KiCad 的长槽以钻孔中心和自身尺寸定位，不能使用铜盘偏移或最大外径代替。
+    const drill: PadShapeInput | undefined = imported && projected.isKicad && projected.hole > 0 ? {
+      x: projected.holeX, y: projected.holeY, angle: projected.drillAngle,
+      w: projected.slotW ?? projected.hole, h: projected.slotH ?? projected.hole,
+      shape: projected.slot ? "oval" : "circle",
+    } : undefined;
+    // 原生机械引脚沿用跳过语义。导入孔只参与几何避让，不进入网络间距解析。
+    if (+pin.is_mechanical || (drill && !projected.plated)) {
+      if (drill) mechanicalHoles.push(drill);
+      return [];
+    }
+    // 先收集通孔再按铜层筛选焊盘，避免内层没有 flash 时丢失机械孔。
     const pads = projected.pads.filter(pad => normalizeCopperLayerId(pad.layer) === layer);
     if (!pads.length) return [];
     const kind: ThermalKind = pin.layer_from_id === pin.layer_to_id ? "smd" : "through";
+    // 仅同网引脚解析单焊盘连接覆盖，异网铜始终走障碍物路径。
     const thermal = foreign(netId) ? undefined : resolveThermalOverride(
       pinDefs.get(pin.symbol_pin_def_id)?.raw_pin_obj, options.thermal?.[kind] ?? fallback, kind, true);
     const type = +pin.is_test_point ? DesignRuleObjectType.eTestPin :
@@ -197,8 +215,9 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
     }
     const rule = thermal?.pattern !== "none" && thermal?.gap != null ? { clearanceDbu: thermal.gap, baseClearanceDbu: thermal.gap, ruleName: "thermal" }
       : spacing(type, netId, `焊盘 ${pin.id}`);
+    // 钻孔和铜盘分开传递，偏心钻孔不能随铜盘中心平移。
     return pads.map(pad => ({
-      id: pin.id, netId, kind, pad, holeDbu: projected.hole,
+      id: pin.id, netId, kind, pad, drill, holeDbu: projected.hole,
       holeX: projected.holeX, holeY: projected.holeY, thermal, ...rule,
     }));
   });
@@ -227,5 +246,5 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
       holeDbu: dbu(drills.get(via.padstackdef_id) ?? 0), thermal, ...rule,
     }];
   });
-  return { ...input, ...areas, padObstacles, viaObstacles, padAnchors, viaAnchors };
+  return { ...input, ...areas, mechanicalHoles, padObstacles, viaObstacles, padAnchors, viaAnchors };
 }
