@@ -1524,8 +1524,10 @@ function projectToGerbvLayers(
     const gap = Math.max(spokeWidthMm > 1e-9 ? spokeWidthMm : air, 1e-4);
     const outerDiam = padDiam;
     const innerDiam = outerDiam - 2 * air;
+    // Altium 负片平面金标把开窗/热焊盘画成 Dark（无 LPC）。比对器忽略
+    // FilePolarity，LPC 热焊盘在空画布上会被擦成无墨（AD019 InP THOVALD）。
     if (!(innerDiam > 1e-9) || !(outerDiam > innerDiam)) {
-      img.addFlashCircle(cx, cy, outerDiam, true);
+      img.addFlashCircle(cx, cy, outerDiam, false);
       return;
     }
     if (typeof thermal === "function") {
@@ -1537,12 +1539,12 @@ function projectToGerbvLayers(
         innerDiam,
         gap,
         45,
-        true,
+        false,
       );
       return;
     }
     // 无 THD API：退化为外径整圆 antipad。
-    img.addFlashCircle(cx, cy, outerDiam, true);
+    img.addFlashCircle(cx, cy, outerDiam, false);
   };
   /**
    * 椭圆/槽孔 Plane thermal：金标 %AMTHOVALD*（js-gerbv addFlashThermalOval）。
@@ -1573,7 +1575,7 @@ function projectToGerbvLayers(
         air,
         gap,
         angleDeg,
-        true,
+        false,
       );
       return;
     }
@@ -2454,8 +2456,8 @@ function projectToGerbvLayers(
   /**
    * KiCad `solder_mask_min_width>0`（PlotSolderMaskLayer）：
    * 焊盘开窗几何放大 → Deflate(jtSquare) → ∪exact；
-   * fp_rect/fp_poly 与焊盘同批 Inflate→Deflate，再 ∪exact（GenerateLayerPoly）。
-   * 只 ∪exact 时近距开窗不合并（0215）；exact 回并保住原开窗面积。
+   * F.Mask 上 fp_rect/fp_poly（SolderJumper 桥等）并入 exact（artwork），
+   * 不参与胀缩（大开窗被 Square 收会半面积，097）；靠与焊盘重叠合并。
    * 圆：`kicadMaskCirclePoly`；RR/oval：`kicadMaskRoundRectPoly`（CornerList）。
    * maxError 见 `maskMaxErrDbu`（half 自适应）。
    * 合并推迟到 area_figure 之后，避免图元绕过 min_width。
@@ -2954,7 +2956,7 @@ function projectToGerbvLayers(
         const localRot = Number(
           (p as { localRotDeg?: number }).localRotDeg || 0,
         );
-        if (padMirrored && exportProfile.vendor !== "kicad") {
+        if (padMirrored && !fromKicad) {
           const localMod = ((localRot % 180) + 180) % 180;
           if (localMod > 0.05 && localMod < 179.95) {
             rotDeg = (rotDeg + 180) % 360;
@@ -5014,10 +5016,10 @@ function projectToGerbvLayers(
         }
         // min_width>0：无孔填充阻焊图元并入 maskOpenings（与焊盘同批合并）。
         // 有孔 zone 仍即时写出（Clipper1/Clipper2 整树并入均抬 XOR，见 NOTES）。
-        // KiCad GenerateLayerPoly：焊盘与 fp/gr 图元一律 Inflate→Deflate，再 ∪exact。
-        // 勿把 fp_rect/poly 当 artwork 只 ∪exact（0215 近距开窗不合并）。
+        // 无孔 kicad_mask_zone：Pcbnew 亦 Inflate → 非 artwork（0492 全无孔 zone）。
+        // fp_rect/poly 仍 artwork=只 ∪exact（097）。
         if (maskAsPoly && isMaskLayer && !strokeOnly && holes.length === 0) {
-          const asArtwork = false;
+          const asArtwork = !kicadArtworkZone;
           for (let i = 0; i < outers.length; i++) {
             const oi =
               lid === 1001 ? plotRectOrderSegs(outers[i]!) : outers[i]!;
@@ -5265,6 +5267,8 @@ function projectToGerbvLayers(
             X: Math.round(x),
             Y: Math.round(poly.ys[j]!),
           })),
+          undefined,
+          true,
         );
       } else {
         fillRegionWithHoles(img, poly, [], strokeOnly);

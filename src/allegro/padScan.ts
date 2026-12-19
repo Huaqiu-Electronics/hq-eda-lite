@@ -453,7 +453,9 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
     for (const base of [0x74, 0x70]) {
       for (const copperStart of [12, 11, 10]) {
         let score = 0;
-        const layers = Math.min(count, 4);
+        // 必须覆盖 count 层。只看前 4 层时，0x130c 的 copperStart 11/12 会打平，
+        // 先试到的 12 把 AntiPad 当成 Regular，末层 Regular 落到表外（22 BOTTOM 缺盘）。
+        const layers = count;
         for (let layerIndex = 0; layerIndex < layers; layerIndex++) {
           const regAt = at + base + (copperStart + layerIndex * 3) * 28;
           const clrAt = regAt + 28;
