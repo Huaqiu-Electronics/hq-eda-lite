@@ -23,7 +23,22 @@ const eNCDrillFigure =
   TopLayerType.Manufacturing * MAXIMUM_SUB_LAYERS + 4;
 
 /** LAYER* NEXT 链上的导体槽（含 altiumIndex=逻辑层号）。 */
-export type AltiumCuSlot = { altiumIndex: number };
+export type AltiumCuSlot = { altiumIndex: number; isPlane?: boolean };
+
+/**
+ * Internal Plane（叠构 isPlane 或经典槽 39–54）。
+ * 成面 Polygon/多岛仍屏蔽；显式 Region/Fill/文字开窗走 area_figure NonConductor。
+ */
+export function isAltiumPlaneStackLayer(
+  altiumLayer: number,
+  stackCopper?: readonly AltiumCuSlot[] | null,
+): boolean {
+  if (stackCopper && stackCopper.length > 0) {
+    const hit = stackCopper.find((c) => c.altiumIndex === altiumLayer);
+    if (hit) return !!hit.isPlane;
+  }
+  return altiumLayer >= 39 && altiumLayer <= 54;
+}
 
 /**
  * Altium 逻辑层号 → 物理叠层导体下标。
@@ -54,8 +69,8 @@ export function altiumCopperIndex(
 
 /**
  * 是否 Altium 导体层（信号 + Internal Plane 39–54）。
- * 无 stack 时仍认经典 Plane 槽，避免 plane Region 被当成非铜写入 area_figure
- *（AD013 负片 InP 遭 G36/%LPC*% 污染）。
+ * Plane 上显式 Region/Fill 开窗由 `isAltiumPlaneStackLayer` + area_figure 另写；
+ * 成面 Polygon 仍不进 pour。
  */
 export function isAltiumCopperLayer(
   altiumLayer: number,

@@ -1,5 +1,10 @@
-import type { AltiumPt, AltiumStackCu } from "../types.js";
-import { isAltiumCopperLayer, mapAltiumLayerId, mmToStore } from "../layers.js";
+import type { AltiumPt } from "../types.js";
+import {
+  isAltiumCopperLayer,
+  isAltiumPlaneStackLayer,
+  mapAltiumLayerId,
+  mmToStore,
+} from "../layers.js";
 import { altiumAuBankersMil001 } from "../util.js";
 import { TableId, WriteCtx, resolveNetName } from "./context.js";
 
@@ -182,20 +187,6 @@ function writeActualIsland(
   edit.addNode(fRegionId, pourNode);
   writeRegionRings(ctx, pourNode, fRegionId, outline, holes);
   return fGeomId;
-}
-
-/** Internal Plane：导入侧屏蔽成面/多岛（金标 InP 仅负片开窗）。 */
-function isAltiumPlaneStackLayer(
-  altiumLayer: number,
-  stackCu: readonly AltiumStackCu[],
-): boolean {
-  if (altiumLayer >= 39 && altiumLayer <= 54) {
-    const idx = stackCu.findIndex((c) => c.altiumIndex === altiumLayer);
-    if (idx >= 0) return !!stackCu[idx]!.isPlane;
-    return true;
-  }
-  const idx = stackCu.findIndex((c) => c.altiumIndex === altiumLayer);
-  return idx >= 0 && !!stackCu[idx]!.isPlane;
 }
 
 export function writeCopper(ctx: WriteCtx): void {

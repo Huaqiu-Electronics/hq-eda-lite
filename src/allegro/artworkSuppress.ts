@@ -52,7 +52,30 @@ export function layerIndexToken(raw: string): string | null {
 }
 
 /**
- * Map YES films onto copper layer names (norm / compact / unique index).
+ * Cadence `L<n>_<SUBCLASS>` / `Ln-SUBCLASS` 胶片 → 子类名（SIG2/GND/PWR）。
+ * 例：L4_SIG2→SIG2；L2_GND→GND。无 Ln_ 前缀则 null（TOP/BOTTOM 走精确匹配）。
+ */
+export function filmSubclassToken(raw: string): string | null {
+  const norm = normalizeLayerToken(raw);
+  const m = /^(?:LYR|LAYER|LAY|L)?(\d+)_(.+)$/i.exec(norm);
+  if (!m || !m[2]) return null;
+  const sub = normalizeLayerToken(m[2]);
+  return sub || null;
+}
+
+/**
+ * 铜层别名是否带 Cadence 层序前缀（L4_GND / LYR2…）。
+ * SIG2/GND 等纯子类名尾缀数字不是胶片层序，勿当 index（否则 SIG2 污染 index=2，
+ * L2_GND/L4_SIG2 唯一序匹配失败 → via_suppressed 漏写）。
+ */
+export function layerIndexFromCopperAlias(raw: string): string | null {
+  const norm = normalizeLayerToken(raw);
+  if (!/^(?:LYR|LAYER|LAY|L)?\d/i.test(norm)) return null;
+  return layerIndexToken(raw);
+}
+
+/**
+ * Map YES films onto copper layer names (norm / compact / subclass / unique index).
  */
 export function filmYesFlagsForLayers(
   layerNames: string[],
@@ -60,6 +83,17 @@ export function filmYesFlagsForLayers(
 ): boolean[] {
   const filmList = [...yesFilms];
   const compactFilms = new Set(filmList.map(compactLayerToken));
+  const subclassFilms = new Set(
+    filmList
+      .map(filmSubclassToken)
+      .filter((s): s is string => !!s),
+  );
+  // compact 去层序前缀：4SIG2→SIG2，便于 L4_SIG2 ↔ SIG2。
+  const subclassFromCompact = new Set(
+    [...compactFilms]
+      .map((c) => c.replace(/^\d+/, ""))
+      .filter((s) => s.length >= 2),
+  );
   const indexToFilms = new Map<string, string[]>();
   for (const f of filmList) {
     const idx = layerIndexToken(f);
@@ -70,8 +104,8 @@ export function filmYesFlagsForLayers(
   }
   const indexToLayers = new Map<string, number[]>();
   layerNames.forEach((name, i) => {
-    // 名中无数字时用铜叠 1-based 序（Cadence L01=顶铜），与胶片 L0N 对齐。
-    const idx = layerIndexToken(name) ?? String(i + 1);
+    // 纯子类别名用铜叠 1-based 序（Cadence L01=顶铜）；带 Ln 前缀才用名内数字。
+    const idx = layerIndexFromCopperAlias(name) ?? String(i + 1);
     const list = indexToLayers.get(idx) ?? [];
     list.push(i);
     indexToLayers.set(idx, list);
@@ -82,7 +116,9 @@ export function filmYesFlagsForLayers(
     if (yesFilms.has(norm)) return true;
     const compact = compactLayerToken(name);
     if (compactFilms.has(compact)) return true;
-    const idx = layerIndexToken(name) ?? String(i + 1);
+    // L4_SIG2 ↔ SIG2 / L2_GND ↔ GND（胶片子类 = 层别名）。
+    if (subclassFilms.has(norm) || subclassFromCompact.has(compact)) return true;
+    const idx = layerIndexFromCopperAlias(name) ?? String(i + 1);
     const films = indexToFilms.get(idx);
     const layers = indexToLayers.get(idx);
     return !!films && films.length === 1 && !!layers && layers.length === 1 && layers[0] === i;

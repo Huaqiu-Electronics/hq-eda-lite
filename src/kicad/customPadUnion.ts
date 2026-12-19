@@ -159,6 +159,44 @@ function toMulti(ringPts: Pt2[]): polygonClipping.MultiPolygon {
   return [[ring]];
 }
 
+/**
+ * 共边/共直径时 polygon-clipping.union 会抛（圆锚∪半矩形 tab，0189 MountingHole）。
+ * 对齐 V5：外推顶点 1e-6→1e-4 再并；仍失败才跳过该片。
+ */
+function nudgeMulti(
+  multi: polygonClipping.MultiPolygon,
+  amount: number,
+): polygonClipping.MultiPolygon {
+  return multi.map((poly) =>
+    poly.map((ring) => {
+      if (ring.length < 3) return ring;
+      let cx = 0;
+      let cy = 0;
+      const open = stripClose(ring as [number, number][]);
+      for (const p of open) {
+        cx += p[0];
+        cy += p[1];
+      }
+      cx /= open.length;
+      cy /= open.length;
+      const out: [number, number][] = open.map(([x, y]) => {
+        let dx = x - cx;
+        let dy = y - cy;
+        const len = Math.hypot(dx, dy);
+        if (len > 1e-12) {
+          dx = (dx / len) * amount;
+          dy = (dy / len) * amount;
+        } else {
+          dx = amount;
+          dy = 0;
+        }
+        return [x + dx, y + dy];
+      });
+      return closeRing(out);
+    }),
+  );
+}
+
 function unionMultis(
   parts: polygonClipping.MultiPolygon[],
 ): polygonClipping.MultiPolygon {
@@ -166,10 +204,32 @@ function unionMultis(
   if (!valid.length) return [];
   let acc = valid[0]!;
   for (let i = 1; i < valid.length; i++) {
+    const next = valid[i]!;
     try {
-      acc = polygonClipping.union(acc, valid[i]!);
+      acc = polygonClipping.union(acc, next);
+      continue;
     } catch {
-      /* skip */
+      /* 共线退化：先外推 next，再外推 acc（对齐 V5 nudgeRing）。 */
+    }
+    let merged = false;
+    for (const amount of [1e-6, 1e-5, 1e-4]) {
+      try {
+        acc = polygonClipping.union(acc, nudgeMulti(next, amount));
+        merged = true;
+        break;
+      } catch {
+        /* try larger nudge */
+      }
+    }
+    if (merged) continue;
+    for (const amount of [1e-5, 1e-4]) {
+      try {
+        acc = polygonClipping.union(nudgeMulti(acc, amount), next);
+        merged = true;
+        break;
+      } catch {
+        /* try larger nudge */
+      }
     }
   }
   return acc;
@@ -886,19 +946,26 @@ export function mergeCustomPadOutline(
     ? unionMultis([toMulti(aRing), ...parts])
     : primOnlyMulti;
   let withAnchor = multiToFreePolyRing(withAnchorMulti);
-  // 共边退化：精确并集反而小于纯 prims → 微外扩锚区再并（对 2540DPI 不可见）。
-  if (
-    aRing &&
-    primOnly.length >= 3 &&
-    ptsArea(withAnchor) < ptsArea(primOnly) * 0.999
-  ) {
-    const nudged = anchorRing(anchor, sizeXMm + 2e-5, sizeYMm + 2e-5);
-    if (nudged) {
+  const anchorOnly = aRing ? multiToFreePolyRing(toMulti(aRing)) : [];
+  // 共边退化两类（对齐 V5 KicadScanUtil nudge）：
+  // 1) 并集面积 < 纯 prims；2) 并集≈纯锚区（union 抛错跳过 prim，0189 圆∪半矩形）。
+  const needNudge =
+    !!aRing &&
+    parts.length > 0 &&
+    ((primOnly.length >= 3 &&
+      ptsArea(withAnchor) < ptsArea(primOnly) * 0.999) ||
+      (anchorOnly.length >= 3 &&
+        ptsArea(withAnchor) <= ptsArea(anchorOnly) * 1.001 + 1e-9));
+  if (needNudge) {
+    for (const pad of [2e-5, 2e-4]) {
+      const nudged = anchorRing(anchor, sizeXMm + pad, sizeYMm + pad);
+      if (!nudged) continue;
       const retryMulti = unionMultis([toMulti(nudged), ...parts]);
       const retry = multiToFreePolyRing(retryMulti);
-      if (ptsArea(retry) >= ptsArea(withAnchor)) {
+      if (ptsArea(retry) > ptsArea(withAnchor) * 1.001) {
         withAnchor = retry;
         withAnchorMulti = retryMulti;
+        break;
       }
     }
   }

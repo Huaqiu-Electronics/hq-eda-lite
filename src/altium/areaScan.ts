@@ -39,19 +39,27 @@ function clockwiseForMinorArc(
 }
 
 /**
- * ShapeBased 37-byte vertices: (px,py) is contour order.
- * isRound marks the edge FROM this vertex TO the next as an arc about (cx,cy).
- * Board cutout / Profile：保持旧行为一律 CW（AD001 Edge 挖槽）。
- * 其它自由铜区：按端点取劣弧（AD008 安装孔旁 Region 缺口）。
+ * ShapeBased 37-byte vertices: (px,py) 轮廓序；isRound = 本顶点→下一为弧。
+ * 自由铜区：a1/a2（度）= ASCII SA/EA，逆时针几何区间（可 >180°，AltiumVxRing）；
+ * 挖槽/Profile：一律 CW（AD001 Edge）。禁端点劣弧启发（AD070 300° 内凹）。
  */
 function readExtendedShapePoints(
   body: Buffer,
   offRef: { off: number },
   count: number,
   pts: AltiumPt[],
-  preferMinorArc = false,
+  forceCw = false,
 ): void {
-  let pending: { cx: number; cy: number; radius: number } | null = null;
+  let pending: {
+    cx: number;
+    cy: number;
+    radius: number;
+    sa: number;
+    ea: number;
+    hasAngles: boolean;
+  } | null = null;
+  const dist = (x0: number, y0: number, x1: number, y1: number) =>
+    Math.hypot(x0 - x1, y0 - y1);
   for (let i = 0; i < count; i++) {
     if (offRef.off + 37 > body.length) break;
     const isRound = body[offRef.off]! !== 0;
@@ -64,7 +72,8 @@ function readExtendedShapePoints(
     offRef.off += 8;
     const radius = auToMmAu(rdI32(body, offRef.off));
     offRef.off += 4;
-    // a1/a2（度）仍消费对齐；自由区弧向由端点劣弧决定，挖槽仍强制 CW。
+    const a1 = body.readDoubleLE(offRef.off);
+    const a2 = body.readDoubleLE(offRef.off + 8);
     offRef.off += 16;
 
     const pt: AltiumPt = {
@@ -82,14 +91,38 @@ function readExtendedShapePoints(
       pt.cxMm = pending.cx;
       pt.cyMm = pending.cy;
       pt.radiusMm = pending.radius;
-      pt.clockwise = preferMinorArc
-        ? clockwiseForMinorArc(prev.xMm, prev.yMm, px, py, pending.cx, pending.cy)
-        : true;
+      if (forceCw) {
+        pt.clockwise = true;
+      } else if (pending.hasAngles) {
+        const r = pending.radius;
+        const sx = pending.cx + r * Math.cos((pending.sa * Math.PI) / 180);
+        const sy = pending.cy + r * Math.sin((pending.sa * Math.PI) / 180);
+        const ex = pending.cx + r * Math.cos((pending.ea * Math.PI) / 180);
+        const ey = pending.cy + r * Math.sin((pending.ea * Math.PI) / 180);
+        pt.clockwise =
+          dist(prev.xMm, prev.yMm, ex, ey) < dist(prev.xMm, prev.yMm, sx, sy);
+      } else {
+        pt.clockwise = clockwiseForMinorArc(
+          prev.xMm,
+          prev.yMm,
+          px,
+          py,
+          pending.cx,
+          pending.cy,
+        );
+      }
       pending = null;
     }
     pts.push(pt);
     if (isRound && radius > 1e-6) {
-      pending = { cx, cy, radius };
+      pending = {
+        cx,
+        cy,
+        radius,
+        sa: a1,
+        ea: a2,
+        hasAngles: Number.isFinite(a1) && Number.isFinite(a2),
+      };
     }
   }
   if (pending && pts.length > 0) {
@@ -100,16 +133,26 @@ function readExtendedShapePoints(
       first.cxMm = pending.cx;
       first.cyMm = pending.cy;
       first.radiusMm = pending.radius;
-      first.clockwise = preferMinorArc
-        ? clockwiseForMinorArc(
-            last.xMm,
-            last.yMm,
-            first.xMm,
-            first.yMm,
-            pending.cx,
-            pending.cy,
-          )
-        : true;
+      if (forceCw) {
+        first.clockwise = true;
+      } else if (pending.hasAngles) {
+        const r = pending.radius;
+        const sx = pending.cx + r * Math.cos((pending.sa * Math.PI) / 180);
+        const sy = pending.cy + r * Math.sin((pending.sa * Math.PI) / 180);
+        const ex = pending.cx + r * Math.cos((pending.ea * Math.PI) / 180);
+        const ey = pending.cy + r * Math.sin((pending.ea * Math.PI) / 180);
+        first.clockwise =
+          dist(last.xMm, last.yMm, ex, ey) < dist(last.xMm, last.yMm, sx, sy);
+      } else {
+        first.clockwise = clockwiseForMinorArc(
+          last.xMm,
+          last.yMm,
+          first.xMm,
+          first.yMm,
+          pending.cx,
+          pending.cy,
+        );
+      }
     }
   }
 }
@@ -194,9 +237,9 @@ function parseOneRegion(
   const num = rd32(body, offRef.off);
   offRef.off += 4;
   if (extended) {
-    // 挖槽/Profile 保留强制 CW；自由铜区劣弧（AD008 F.Cu 大孔旁缺口）。
-    const preferMinorArc = !region.boardCutout;
-    readExtendedShapePoints(body, offRef, num + 1, region.pts, preferMinorArc);
+    // 挖槽强制 CW；自由铜区 a1/a2=SA/EA（AD070 优弧内凹；AD008 短弧同口径）。
+    const forceCw = !!region.boardCutout;
+    readExtendedShapePoints(body, offRef, num + 1, region.pts, forceCw);
   } else {
     for (let i = 0; i < num; i++) {
       if (offRef.off + 16 > body.length) break;

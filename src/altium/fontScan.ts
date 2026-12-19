@@ -24,7 +24,32 @@ function sniffFormat(blob: Buffer): string {
   return "ttf";
 }
 
-function styleFlags(styleName: string): { weight: number; italic: number } {
+/** 从 SFNT OS/2 表读正式 usWeightClass 与 fsSelection（不依赖英文样式名，兼容 Fet/Fett）。 */
+function readSfntOs2Style(blob: Buffer): { weight: number; italic: number } | null {
+  if (blob.length < 12) return null;
+  const numTables = blob.readUInt16BE(4);
+  if (12 + numTables * 16 > blob.length) return null;
+  for (let i = 0; i < numTables; i++) {
+    const rec = 12 + i * 16;
+    if (blob.toString("ascii", rec, rec + 4) === "OS/2") {
+      const off = blob.readUInt32BE(rec + 8);
+      const len = blob.readUInt32BE(rec + 12);
+      if (len >= 64 && off + 64 <= blob.length) {
+        const usWeight = blob.readUInt16BE(off + 4);
+        const fsSel = blob.readUInt16BE(off + 62);
+        const italic = (fsSel & 0x0001) !== 0 ? 1 : 0;
+        const weight = usWeight >= 100 && usWeight <= 1000 ? usWeight : (fsSel & 0x0020) !== 0 ? 700 : 400;
+        return { weight, italic };
+      }
+      break;
+    }
+  }
+  return null;
+}
+
+function styleFlags(styleName: string, blob?: Buffer): { weight: number; italic: number } {
+  const os2 = blob ? readSfntOs2Style(blob) : null;
+  if (os2) return os2;
   const s = styleName.toLowerCase();
   const italic = s.includes("italic") || s.includes("oblique") ? 1 : 0;
   let weight = 400;
@@ -115,7 +140,7 @@ export function parseAltiumEmbeddedFonts(
     }
     pos = zlibAt + compLen;
     if (blob.length < 4) continue;
-    const { weight, italic } = styleFlags(styleName);
+    const { weight, italic } = styleFlags(styleName, blob);
     fonts.push({
       displayName: displayName || familyName,
       familyName: familyName || displayName,

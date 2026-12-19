@@ -818,8 +818,8 @@ function parsePad(node: KicadNode): KicadPad | null {
   const smm = child(node, "solder_mask_margin");
   const spm = child(node, "solder_paste_margin");
   const spr = child(node, "solder_paste_margin_ratio") || child(node, "solder_paste_ratio");
-  const ru = prop1(node, "remove_unused_layers").toLowerCase();
-  const removeUnusedLayers = ru === "yes" || ru === "true";
+  // KiCad 新格式写裸 `(remove_unused_layers)`，旧格式写 yes/true；缺席为 false。
+  const removeUnusedLayers = readYes(node, "remove_unused_layers");
   let keepEndLayers = true;
   const zoneLayerConnections: string[] = [];
   if (removeUnusedLayers) {
@@ -1545,8 +1545,8 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
       bareMicro || micro === "yes" || micro === "true" || viaType === "micro";
     const free = prop1(via, "free").toLowerCase();
     item.isFree = bareFree || free === "yes" || free === "true";
-    const ru = prop1(via, "remove_unused_layers").toLowerCase();
-    item.removeUnusedLayers = ru === "yes" || ru === "true";
+    // 与 pad 同口径：裸 `(remove_unused_layers)` 即为启用。
+    item.removeUnusedLayers = readYes(via, "remove_unused_layers");
     if (item.removeUnusedLayers) {
       const ke = prop1(via, "keep_end_layers").toLowerCase();
       item.keepEndLayers = !(ke === "no" || ke === "false");
@@ -1558,8 +1558,8 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
         }
       }
     }
-    // 单孔 `(tenting …)` 覆盖板级默认（KiCad 9+）。
-    const viaTent = parseKicadTentingSides(child(via, "tenting"));
+    // 单孔 `(tenting …)` 显式 yes/no 覆盖板级；`none` 继承板级（非开窗）。
+    const viaTent = parseKicadTentingSides(child(via, "tenting"), { forVia: true });
     if (viaTent) {
       item.hasTenting = true;
       item.tentFront = viaTent.front;
@@ -1716,7 +1716,13 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
   }
   for (const gr of children(root, "gr_text_box")) {
     const t = parseTextNode(gr, "", false);
-    if (t) board.texts.push(t);
+    if (t) {
+      board.texts.push(t);
+      // 与 gr_text 相同：源内 render_cache 字形轮廓入 polys → area_figure。
+      // 仅标 hasRenderCache 而不挂多边形时，导出会跳过 addText → Mask/Silk 缺字
+      //（0975 F.Mask「PD240W」text_box；全库 ~10 板 text_box+cache）。
+      appendTextRenderCache(board, gr, t);
+    }
     const start = readXy(gr, "start");
     const end = readXy(gr, "end");
     // PCB_TEXTBOX 边框：显式 `(border yes|no)`；无 token 时按文件版本兼容

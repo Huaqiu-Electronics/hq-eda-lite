@@ -39,6 +39,7 @@ import {
 import {
   chainSegments,
   circlePoly,
+  clampArcCwToVertexAabb,
   resolveContourArcCw,
   ellipsePoly,
   kicadMaskCirclePoly,
@@ -1014,16 +1015,29 @@ function fillRegionWithHoleSegs(
     lpcTangentChords?: boolean;
     inchArcChords?: boolean;
     minorArcFix?: boolean;
+    /** 孔轮廓一律劣弧；未设时回落 minorArcFix。 */
+    holeMinorArcFix?: boolean;
+    /** 孔弧：优弧中点出顶点 AABB 则翻 cw。 */
+    holeArcAabbClamp?: boolean;
     sample?: GeomSampleOpts;
   },
 ) {
   if (!outerSegs.length) return;
   const sample = lpcOpts?.sample;
+  const prepHole = (h: SegInput[]) =>
+    lpcOpts?.holeArcAabbClamp ? clampArcCwToVertexAabb(h) : h;
   if (strokeOnly) {
     strokeSegs(img, outerSegs, strokeMm, sample);
-    for (const hs of holeSegLists) strokeSegs(img, hs, strokeMm, sample);
+    for (const hs of holeSegLists) strokeSegs(img, prepHole(hs), strokeMm, sample);
     return;
   }
+  const outerFix = !!lpcOpts?.minorArcFix;
+  const holeFix =
+    lpcOpts?.holeMinorArcFix !== undefined
+      ? !!lpcOpts.holeMinorArcFix
+      : outerFix;
+  const holeLpcOpts =
+    holeFix === outerFix ? lpcOpts : { ...lpcOpts, minorArcFix: holeFix };
   // 铜皮快路径：直接 RS-274X，避免 nets / createHole
   const canKeepHolesLocal = localHoles && holeSegLists.length > 0 &&
     typeof img.createPolygon === "function";
@@ -1031,7 +1045,7 @@ function fillRegionWithHoleSegs(
     const outer = segsToLpcCmds(outerSegs, lpcOpts);
     const holes = holeSegLists
       .filter((h) => h.length >= 1)
-      .map((h) => segsToLpcCmds(h, lpcOpts));
+      .map((h) => segsToLpcCmds(prepHole(h), holeLpcOpts));
     if (outer.length >= 2) img.appendRegionLpc(outer, holes, lpcOpts);
     return;
   }
@@ -1041,13 +1055,13 @@ function fillRegionWithHoleSegs(
   }
   const first = outerSegs[0];
   const poly = img.createPolygon(dbuMm(first.x1), dbuMm(first.y1));
-  const minorArcFix = !!lpcOpts?.minorArcFix;
-  appendContourEdges(poly, outerSegs, sample, minorArcFix);
+  appendContourEdges(poly, outerSegs, sample, outerFix);
   for (const hs of holeSegLists) {
     if (!hs.length) continue;
-    const hf = hs[0];
+    const clamped = prepHole(hs);
+    const hf = clamped[0];
     const hole = poly.createHole(dbuMm(hf.x1), dbuMm(hf.y1));
-    appendContourEdges(hole, hs, sample, minorArcFix);
+    appendContourEdges(hole, clamped, sample, holeFix);
     hole.endHole();
   }
   poly.endArea();
@@ -2003,9 +2017,10 @@ function projectToGerbvLayers(
   };
 
   // 铺铜只消费 copper_pour_* 表段；禁止 sibling filled_polygon / raw_geom_json 旁路。
+  // Allegro「全 Dark→再 Clear」曾试：邻网带孔外环重叠时延后 LPC 会误清邻铜
+  //（06 0.5→142 / 24→1546），且 16 仍 ~420；保持内联 VOID + 带孔先画。
   prepared.sort((a, b) => {
-    // 带孔主铺铜先画；其后同层其它带孔岛再 LPD 盖上（避免大铺铜 %LPC*% 清掉先画的邻网铜）。
-    // 无孔碎岛最后画。
+    // 带孔主铺铜先画，避免后画碎岛被巨型 LPC 清掉。
     const ah = a.holes.length > 0 ? 0 : 1;
     const bh = b.holes.length > 0 ? 0 : 1;
     if (ah !== bh) return ah - bh;
@@ -2119,6 +2134,7 @@ function projectToGerbvLayers(
       const img = ensure(lid);
       const cadenceLpc = {
         ...pourLpcOptsFromProfile(exportProfile),
+        // 勿硬覆盖为 allegro：劣弧纠正仅 Altium（pourLpcOptsFromProfile）；Allegro 开则扭外环。
         sample: sampleOpts,
       };
       for (const hs of holes) {
@@ -2181,8 +2197,8 @@ function projectToGerbvLayers(
     } else {
       polyHoles.push(...holes);
     }
-    // Dark pour first; CLEAR flashes after so they punch the plane.
-    // 铺铜 LPC：KiCad 真弧；Allegro 英寸弦；Altium 仅禁 collapse（切线弦见外形）。
+    // Dark pour + 内联复杂 VOID；圆 antipad 延后统一 Clear（防后画碎岛盖回）。
+    // 铺铜 LPC：走 pourLpcOptsFromProfile（Allegro 真弧、无劣弧扭向；Altium 劣弧纠正）。
     const cadenceLpc = {
       ...pourLpcOptsFromProfile(exportProfile),
       sample: sampleOpts,
@@ -4774,10 +4790,14 @@ function projectToGerbvLayers(
         : fig.layer_id !== null
           ? fig.layer_id
           : 3000;
-    // 负片平面：跳过正片 area_figure；但 Altium plane 层显式 Fill（altium_fill*）
-    // 金标为 NonConductor %ADD*R* 开窗（AD012/074/079…），须暗闪而非跳过。
+    // 负片平面：跳过正片 area_figure；但 Altium plane 层显式 Fill/Region
+    //（altium_fill* / altium_plane_clear*）金标为 NonConductor G36/%ADD*R* 开窗
+    //（AD012/074/079 Fill；AD013 Plane KIND=0/1 Region），须暗绘而非跳过。
+    const planeClearanceFig =
+      fig.name.startsWith("altium_fill") ||
+      fig.name.startsWith("altium_plane_clear");
     const planeFillClearance =
-      fig.name.startsWith("altium_fill") &&
+      planeClearanceFig &&
       (altiumNegPlaneIds.has(lid) || planeNegLayerIds.has(lid));
     if (
       (altiumNegPlaneIds.has(lid) || planeNegLayerIds.has(lid)) &&
@@ -4867,10 +4887,9 @@ function projectToGerbvLayers(
             exportProfile,
             lid === 3000 && !kicadProfile && exportProfile.sample.lpcTangentChords,
           ),
-          // Altium 非 Edge：劣弧纠正（AD004 丝印/锡膏 Region 圆角 flag 常反；
-          // 锡膏环形扇区存盘 cw 优弧，但金标按劣弧；关掉纠正 B Paste 0.25→16）。
-          // KiCad 段表 cw 可信；034 USB-C 锡膏勿翻。
-          minorArcFix: lid !== 3000 && exportProfile.vendor === "altium",
+          // Altium 图元：信 SA/EA·a1/a2 存盘 cw（可 >180°，AD070 铜内凹）。
+          // 出口不再劣弧覆盖；圆角/扇区由导入正式扫角对齐（曾把优弧拧成外凸）。
+          minorArcFix: false,
           // 阻焊键孔：金标 2.5°+5°k 半步弦；用负 chordMm 走 5° 角步（见 segsToLpcCmds）。
           ...(isMaskLayer ? { altiumArcChordMm: -1 } : {}),
           sample: sampleOpts,
@@ -5217,17 +5236,7 @@ function projectToGerbvLayers(
     // 源有 render_cache：只画上面 area_figure cache，勿叠 addText（勿本机 TTF/Verdana）。
     if (props?.kicadRenderCache === true) continue;
     const lid = cellInt(row, "layer_id", 1004);
-    // Altium Internal Plane：负片开窗层上 TTF 会 G36+%LPC*% 污染极性（AD013）。
-    // Stroke 字可留（金标亦有描边）；仅跳过 TrueType / render_cache。
-    if (altiumNegPlaneIds.has(lid)) {
-      const ft = String(row.font_type || "").toLowerCase();
-      const ttf =
-        ft.includes("true") ||
-        ft.includes("ttf") ||
-        cellInt(row, "is_use_ttfonts") === 1 ||
-        props?.kicadRenderCache === true;
-      if (ttf) continue;
-    }
+    // Internal Plane TTF：金标暗绘 G36 NonConductor（AD013）；负片层上暗=开窗，勿 LPC 跳过。
     const img = ensure(lid);
     if (typeof img.addText !== "function") {
       throw new Error(
@@ -5447,7 +5456,7 @@ function projectToGerbvLayers(
       ttfUnhintedMaxChordDeviceUnits?: number;
       ttfOutlineEngine?: "auto" | "freetype" | "coretext" | "bitmap" | "opentype";
       useFreeTypeHinting?: boolean;
-      ttfHoleFill?: "lpc" | "nolpc";
+      ttfHoleFill?: "lpc" | "nolpc" | "evenodd";
       /**
        * Altium Stroke 大框注释内缩/填行距（AD003 CURRENT/Spy）。
        * 位号框勿开（AD001 误开→丝印/铜字整板 XOR）。
@@ -5507,18 +5516,18 @@ function projectToGerbvLayers(
       // 2) 精确族名/路径（禁止 MiSTer 等回退到 Arial Unicode）
       // 3) 导出参数 defaultTtfPath / defaultTtfFamily
       // 4) 默认 CJK（仅非 Altium）
-      // 样式面优先：磁盘/系统「Consolas Bold Italic」优于 project_font 误挂的 Regular
-      //（AD008 ascii/V5 Legend TTF；金标用 EmbeddedFonts BI）。
+      // project_font 优先（已按 weight/italic 精确匹配，不会返回误挂的 Regular）；
+      // 缺失时再查磁盘/系统精确样式面（AD008 ascii/V5 Consolas Bold Italic）。
       let fontFile =
-        (family && (bold || italic)
-          ? resolveExactFontFile(family, { bold, italic })
-          : null) ||
         resolveProjectFontFile(proj, {
           fontId: cellInt(row, "font_id"),
           family,
           bold,
           italic,
         }) ||
+        (family && (bold || italic)
+          ? resolveExactFontFile(family, { bold, italic })
+          : null) ||
         null;
       // EmbeddedFonts 常只嵌 Regular（weight=400），Texts6 另标 is_bold。
       // 若系统/字体目录有真 Bold 面则优先（AD004 Arial Bold 标题）；否则仍走

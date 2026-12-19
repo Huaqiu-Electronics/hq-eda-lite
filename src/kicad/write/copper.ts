@@ -13,6 +13,17 @@ function closedPts(pts: KicadPt[]): KicadPt[] {
   const a = out[0];
   const b = out[out.length - 1];
   if (Math.abs(a.xMm - b.xMm) < 1e-6 && Math.abs(a.yMm - b.yMm) < 1e-6) {
+    // 重复尾点若携带闭合弧参数，转挂到首点供 writeRingSegments 闭合边消费。
+    if (b.isArc && !a.isArc) {
+      out[0] = {
+        ...a,
+        isArc: true,
+        cxMm: b.cxMm,
+        cyMm: b.cyMm,
+        radiusMm: b.radiusMm,
+        clockwise: b.clockwise,
+      };
+    }
     out.pop();
   } else {
     // 环中首次回到起点即闭合；其后为多余点（闭合环语义，非容差猜点）。

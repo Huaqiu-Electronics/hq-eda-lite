@@ -185,8 +185,9 @@ function familySearchDirs(): string[] {
 
 /**
  * 按字体族名在常见目录里找同名 .ttf/.otf（忽略大小写；空格可省略）。
+ * @param strict 为 true 时仅认精确 stem（用于 bold/italic 样式面，禁止退回 Regular）。
  */
-function findFontByFamilyName(family: string): string | null {
+function findFontByFamilyName(family: string, strict = false): string | null {
   const key = family.trim().toLowerCase();
   if (!key) return null;
   const compact = key.replace(/[\s_-]+/g, "");
@@ -200,6 +201,7 @@ function findFontByFamilyName(family: string): string | null {
   } = { exact: [], regular: [], softPlain: [], softWeight: [] };
   const weightToken =
     /(bold|black|heavy|extrabold|demibold|semibold|medium|light|thin|italic|oblique)/;
+  const wantWeight = weightToken.test(compact);
   for (const dir of familySearchDirs()) {
     if (!dir || !fs.existsSync(dir)) continue;
     let entries: string[] = [];
@@ -217,10 +219,15 @@ function findFontByFamilyName(family: string): string | null {
       const full = path.join(dir, name);
       if (!isUsableFontFile(full)) continue;
       if (stem === compact) dirHits.exact.push(path.resolve(full));
+      else if (strict) continue;
       else if (stem === compact + "regular" || stem === compact + "regular400") {
         dirHits.regular.push(path.resolve(full));
       } else if (stem.startsWith(compact) || compact.startsWith(stem)) {
         const suffix = stem.startsWith(compact) ? stem.slice(compact.length) : "";
+        // 请求含字重/斜体时禁止用更短的无样式 stem（如 "calibribold" 误命中 "calibri"）。
+        if (wantWeight && compact.startsWith(stem) && !weightToken.test(stem)) {
+          continue;
+        }
         if (suffix && weightToken.test(suffix)) {
           dirHits.softWeight.push(path.resolve(full));
         } else {
@@ -230,9 +237,11 @@ function findFontByFamilyName(family: string): string | null {
     }
   }
   if (dirHits.exact.length) return dirHits.exact[0];
-  if (dirHits.regular.length) return dirHits.regular[0];
-  if (dirHits.softPlain.length) return dirHits.softPlain[0];
-  if (dirHits.softWeight.length) return dirHits.softWeight[0];
+  if (!strict) {
+    if (dirHits.regular.length) return dirHits.regular[0];
+    if (dirHits.softPlain.length) return dirHits.softPlain[0];
+    if (dirHits.softWeight.length) return dirHits.softWeight[0];
+  }
   const mapped = FAMILY_FILES[key];
   if (mapped) {
     for (const f of mapped) {
@@ -294,7 +303,7 @@ export function resolveExactFontFile(
   if (style?.bold || style?.italic) {
     const styled = [p, style.bold ? "Bold" : "", style.italic ? "Italic" : ""]
       .filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
-    return findFontByFamilyName(styled);
+    return findFontByFamilyName(styled, true);
   }
   return findFontByFamilyName(p);
 }

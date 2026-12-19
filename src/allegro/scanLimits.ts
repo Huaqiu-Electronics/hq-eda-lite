@@ -47,7 +47,12 @@ export function etchSubclassLayer(subclass: number): number | null {
 export const kKeyMax = 0xffffffff;
 export const kWidthMin = 20;
 export const kWidthMax = 80000;
-export const kEtchWidthMaxMm = 2.0;
+/**
+ * ETCH 线宽只认内部单位上下限 kWidthMin/kWidthMax。
+ * 旧毫米上限 2.0 会丢掉 16_CREATABLE-D3 上 TRACK 链已证明的 2.5mm 段（raw=25000）。
+ * 假阳性超粗段由 parent∈ETCH TRACK、软盒、H/V 端点一致性与 kWidthMax 剔除。
+ */
+export const kEtchWidthMaxMm = Number.POSITIVE_INFINITY;
 export const kRingCloseMm = 0.05;
 export const kXMinDef = -600000;
 export const kXMaxDef = 900000;

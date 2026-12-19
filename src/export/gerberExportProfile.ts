@@ -120,8 +120,11 @@ export interface GerberFontParams {
    * 无探测程序时回落 opentype。轮廓坐标保留亚像素，弦化后再 `ttfSnapDeviceGrid`。
    */
   useFreeTypeHinting: boolean;
-  /** TTF 字腔：`lpc`=外环 dark+%LPC*%（对齐 Altium 金标）；`nolpc`=earcut。 */
-  ttfHoleFill: "lpc" | "nolpc";
+  /**
+   * TTF 字腔：`lpc`=外环 dark + `%LPC*%` 挖腔（Altium 金标 Legend：AD013/100 批量 LPC）；
+   * `nolpc`=cut-in/earcut（KiCad）；`evenodd`=同 G36 内外环（预留）。
+   */
+  ttfHoleFill: "lpc" | "nolpc" | "evenodd";
   /**
    * 描边默认字库（`graphic_label.stroke_font` 为空时）。
    * `newstroke` = KiCad Newstroke；`default` / `sans` / `serif` = Altium .Fnt；
@@ -230,7 +233,9 @@ const ALLEGRO_SAMPLE: GerberSampleParams = {
   roundRectArcSteps: 8,
   arcMaxSegLenMm: 0.05,
   freePolySnapMm: 0,
-  inchArcChords: true,
+  // 金标 pour/VOID 为 G02/G03 真弧；英寸弦化曾为对齐比较器弦密，但多板 LPC
+  // 拓扑已齐仍数百 mm² XOR（16/33）。改写真弧；优弧/劣弧仍信存盘 cw。
+  inchArcChords: false,
   lpcTangentChords: false,
   collapseNearCircle: false,
 };
@@ -267,6 +272,7 @@ const ALTIUM_FONT: GerberFontParams = {
   // AD001 Overlay：FT 亚像素+弦后吸附；不去共线点。有 fpgm 弦长 DU=41，无 fpgm DU=48。
   // 轴缩放：无 fpgm 1.0005/1.0，有 fpgm 0.99968/0.99962（AD001）；
   // Open Sans 合成粗体见 js-gerbv ÷54 + scale0.980 + nudgeX3.0 + nudgeY-1 + FT target=1(MONO) + ADV 1.002（AD003 PASS）。
+  // 注：DU 再加密（20）对 AD013/100 大面积 XOR 几乎无增益，且抬 AD003 Open Sans。
   ttfMaxChordMm: 0.025,
   ttfMaxChordDeviceUnits: 41,
   ttfMaxFlatnessDeviceUnits: 0,
@@ -283,6 +289,8 @@ const ALTIUM_FONT: GerberFontParams = {
   // auto：有 FT probe 即用（含无 fpgm 字）；bitmap/coretext 已 A/B 更差。
   ttfOutlineEngine: "auto",
   useFreeTypeHinting: true,
+  // 金标 Legend：外环 dark + `%LPC*%` 字腔（AD013 Bot holes=464 / AD100 Top=736；
+  // 非 nolpc keyhole——keyhole 桥接会大面积 XOR）。阴文 invert 仍强制 LPC。
   ttfHoleFill: "lpc",
   defaultStrokeFont: "default",
   strokeWidthOverHeight: 0.15,
@@ -462,21 +470,33 @@ export interface GerberLpcOpts {
   lpcTangentChords?: boolean;
   inchArcChords?: boolean;
   /**
-   * 劣弧纠正：ShapeBased 自由铜区曾一律 CW，优弧填大孔（AD008 F.Cu ~18）。
+   * 劣弧纠正（外环+孔）：ShapeBased 自由铜区曾一律 CW，优弧填大孔（AD008 F.Cu ~18）。
    * 恰半圆仍信存盘 cw（AD005 键孔）。
    */
   minorArcFix?: boolean;
+  /**
+   * 仅孔轮廓一律劣弧（Altium）。Allegro 勿用：盒内合法优弧被扭后 06/16/07 升。
+   */
+  holeMinorArcFix?: boolean;
+  /**
+   * 孔弧：仅当优弧中点落在该孔顶点 AABB 外且翻向后入盒时改 cw（几何自洽，非连通启发）。
+   */
+  holeArcAabbClamp?: boolean;
 }
 
 /**
- * 铺铜 LPC：Allegro 英寸弦、Altium 劣弧纠正；切线弦留给外形挖槽。
+ * 铺铜 LPC：Allegro 真弧（inchArcChords 关）；Altium 外环/孔劣弧；切线弦留给外形挖槽。
  * KiCad 返回等价于「真弧」的选项（collapse 开、无弦化）。
  */
 export function pourLpcOptsFromProfile(profile: GerberExportProfile): GerberLpcOpts {
   return {
     collapseNearCircle: profile.sample.collapseNearCircle,
     inchArcChords: profile.sample.inchArcChords || undefined,
+    // Altium：外环/孔信 SA/EA·a1/a2（可 >180°，AD070）——仅 Altium 开劣弧纠正。
+    // Allegro：存盘 cw 保持；开 minorArcFix 会扭外环（06 0.51→43~94 已证伪）。
     minorArcFix: profile.vendor === "altium",
+    holeMinorArcFix: profile.vendor === "altium",
+    holeArcAabbClamp: false,
   };
 }
 

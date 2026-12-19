@@ -1,7 +1,8 @@
-import type { AltiumBoard, AltiumLine, AltiumPt } from "../types.js";
+import type { AltiumBoard, AltiumLine, AltiumPt, AltiumRegion } from "../types.js";
 import { AltiumFontType, AltiumStrokeFont } from "../types.js";
 import {
   isAltiumCopperLayer,
+  isAltiumPlaneStackLayer,
   LayerType,
   mapAltiumLayerId,
   mapKeepoutLayer,
@@ -155,11 +156,7 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
       if (text.isDesignator && !nameOn) continue;
     }
     if (text.fmt.fontType === AltiumFontType.Barcode) continue;
-    // Internal Plane：屏蔽 TTF（导出 G36/%LPC*% 污染负片）；Stroke 层名标注保留。
-    const onPlane =
-      (text.altiumLayer >= 39 && text.altiumLayer <= 54) ||
-      stackCu.some((c) => c.altiumIndex === text.altiumLayer && c.isPlane);
-    if (onPlane && text.fmt.fontType === AltiumFontType.TrueType) continue;
+    // Internal Plane TTF：金标为负片暗绘 G36 开窗（AD013「2」/「B」），勿再屏蔽。
     const layerId = mapAltiumLayerId(text.altiumLayer, copper, stackCu);
     if (layerId == null) continue;
     const labelId = ctx.board.nextId("graphic_label", TableId.GraphicLabel);
@@ -775,6 +772,48 @@ function expandAltiumRing(pts: AltiumPt[], gapMm: number): AltiumPt[] {
   return offsetAltiumRing(pts, gapMm);
 }
 
+/** 多边形有向面积绝对值（mm²）。 */
+function ringAbsAreaMm2(pts: AltiumPt[]): number {
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i]!;
+    const q = pts[(i + 1) % pts.length]!;
+    a += p.xMm * q.yMm - q.xMm * p.yMm;
+  }
+  return Math.abs(a) / 2;
+}
+
+/**
+ * 阻焊 KIND=1 是否为「整板级清窗」源（AD032）：面积 > ½ 内缩板框。
+ * 小板块手绘开窗（AD013 L38×35）不命中，走实心 area_figure。
+ */
+function isSoldermaskBoardClearKind1(
+  region: AltiumRegion,
+  src: AltiumBoard,
+): boolean {
+  if (region.kind !== 1 || region.keepout || region.boardCutout) return false;
+  if (region.altiumLayer !== 37 && region.altiumLayer !== 38) return false;
+  if ((region.compIndex ?? -1) >= 0 || region.polyIndex >= 0) return false;
+  if (region.pts.length < 3) return false;
+  const cutouts = src.regions.filter((r) => r.boardCutout && r.pts.length >= 3);
+  if (!cutouts.length) return false;
+  let outer = cutouts[0]!;
+  let maxArea = -1;
+  for (const c of cutouts) {
+    const xs = c.pts.map((p) => p.xMm);
+    const ys = c.pts.map((p) => p.yMm);
+    const area = (Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys));
+    if (area > maxArea) {
+      maxArea = area;
+      outer = c;
+    }
+  }
+  const gap = ruleExpandMm(src.rules, "BOARDOUTLINECLEARANCE", "BoardOutlineClearance");
+  const insetPts = insetAltiumRing(injectMechProfileArcs(outer.pts, src), gap);
+  if (insetPts.length < 3) return false;
+  return ringAbsAreaMm2(region.pts) > 0.5 * ringAbsAreaMm2(insetPts);
+}
+
 /**
  * AD032：金标阻焊 = 板框内缩 BoardOutlineClearance 整填 − KIND=1 ShapeBased 区 %LPC*% + 焊盘开窗。
  * 导出为 outer(内缩板框) + hole(KIND=1) 的 area_figure，toGerbv 走局部挖空 → 板边阻焊开窗环。
@@ -802,15 +841,7 @@ export function writeSoldermaskEdgeOpenings(ctx: WriteCtx, src: AltiumBoard): vo
   const stackCu = src.stack.copper;
   // AD032：KIND=1 阻焊区≈整板（内缩环挖空）。AD034 仅有小块 KIND=1（~33mm²），
   // 若仍写整板实心会 XOR 五千级（金标仅焊盘闪）。
-  const ringArea = (() => {
-    let a = 0;
-    for (let i = 0; i < insetPts.length; i++) {
-      const p = insetPts[i]!;
-      const q = insetPts[(i + 1) % insetPts.length]!;
-      a += p.xMm * q.yMm - q.xMm * p.yMm;
-    }
-    return Math.abs(a) / 2;
-  })();
+  const ringArea = ringAbsAreaMm2(insetPts);
   for (const altiumLayer of [37, 38]) {
     const region = src.regions.find(
       (r) =>
@@ -823,14 +854,7 @@ export function writeSoldermaskEdgeOpenings(ctx: WriteCtx, src: AltiumBoard): vo
         r.pts.length >= 3,
     );
     if (!region) continue;
-    let holeA = 0;
-    for (let i = 0; i < region.pts.length; i++) {
-      const p = region.pts[i]!;
-      const q = region.pts[(i + 1) % region.pts.length]!;
-      holeA += p.xMm * q.yMm - q.xMm * p.yMm;
-    }
-    holeA = Math.abs(holeA) / 2;
-    if (!(holeA > 0.5 * ringArea)) continue;
+    if (!(ringAbsAreaMm2(region.pts) > 0.5 * ringArea)) continue;
     const layerId = mapAltiumLayerId(altiumLayer, copper, stackCu);
     if (layerId == null) continue;
     writeAreaRing(ctx, insetPts, layerId, `altium_soldermask_edge_${altiumLayer}`, {
@@ -848,12 +872,29 @@ export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
   for (let i = 0; i < src.regions.length; i++) {
     const region = src.regions[i]!;
     if (region.pts.length < 3) continue;
-    // Copper islands/outlines go through writeCopper, not solid area_figure.
-    if (!region.keepout && !region.boardCutout && isAltiumCopperLayer(region.altiumLayer)) {
-      continue;
-    }
     // Board cutouts already written as outline stroke in writeBoardOutline.
     if (region.boardCutout) continue;
+    // Internal Plane KIND=0 Region → 负片 NonConductor G36（AD013 金标矩形开窗）。
+    // KIND=1 ShapeBased：挖槽由 Edge→plane（cutout+2×pullback）承担；圆窗由焊盘闪灯承担；
+    // 勿再写以免与 sync/闪灯双绘。成面 Polygon 仍在 writeCopper 屏蔽。
+    const onPlane = isAltiumPlaneStackLayer(region.altiumLayer, stackCu);
+    if (onPlane && !region.keepout && region.kind === 0) {
+      const planeLid = mapAltiumLayerId(region.altiumLayer, copper, stackCu);
+      if (planeLid == null) continue;
+      writeAreaRing(
+        ctx,
+        region.pts,
+        planeLid,
+        region.name || `altium_plane_clear_${i}`,
+        { figureType: 0, isFilled: true, holes: region.holes },
+      );
+      ctx.stats.areaWritten = (ctx.stats.areaWritten || 0) + 1;
+      continue;
+    }
+    // Copper islands/outlines go through writeCopper, not solid area_figure.
+    if (!region.keepout && isAltiumCopperLayer(region.altiumLayer, stackCu)) {
+      continue;
+    }
 
     let layerId: number | null = null;
     let figureType = 0;
@@ -870,10 +911,19 @@ export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
       // Profile 只收 writeBoardOutline 的外框/挖槽。层 74 上的普通区域
       // （AD002 altium_region_2）不是板框，画进 Edge 会多出整块填充。
       if (layerId === LayerType.Outline) continue;
-      // kind≠0：与 writeCopper 一致，不当实心自由区。AD002 底丝印 kind=1
-      // 圆在金标 Overlay 里不出现（约 2.28 mm²）。
-      // 阻焊 KIND=1 ShapeBased 由 writeSoldermaskEdgeOpenings 写成板边开窗环。
-      if (region.kind !== 0) continue;
+      // kind≠0：丝印 Overlay 跳过（AD002）。Paste L35/36 KIND=1 手绘 → 金标 G36
+      // （AD013×35）。Mask L37/38：小板块手绘同写；整板级清窗仍由
+      // writeSoldermaskEdgeOpenings（面积 >½ 内缩板框）承担（AD032）。
+      if (region.kind !== 0) {
+        const al = region.altiumLayer;
+        if (al === 35 || al === 36) {
+          // Paste KIND=1 artwork
+        } else if (al === 37 || al === 38) {
+          if (isSoldermaskBoardClearKind1(region, src)) continue;
+        } else {
+          continue;
+        }
+      }
       ctx.stats.areaWritten = (ctx.stats.areaWritten || 0) + 1;
     }
     writeAreaRing(ctx, region.pts, layerId, name, {

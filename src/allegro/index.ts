@@ -14,6 +14,8 @@ export {
   loadArtworkPlotNegative,
   normalizeLayerToken,
   compactLayerToken,
+  filmSubclassToken,
+  layerIndexFromCopperAlias,
   parsePhotoplotSuppressYes,
   parsePhotoplotNegativeYes,
   filmYesFlagsForLayers,

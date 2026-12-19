@@ -440,8 +440,8 @@ export function parsePad(padNode: KicadNode): KicadPad | undefined {
       }
     }
   }
-  const ru = prop1(padNode, "remove_unused_layers").toLowerCase();
-  pad.removeUnusedLayers = ru === "yes" || ru === "true";
+  // 与 scan.ts / V5 同口径：裸 `(remove_unused_layers)` 即为启用。
+  pad.removeUnusedLayers = readYes(padNode, "remove_unused_layers");
   if (pad.removeUnusedLayers) {
     const ke = prop1(padNode, "keep_end_layers").toLowerCase();
     pad.keepEndLayers = !(ke === "no" || ke === "false");
@@ -519,16 +519,30 @@ export function collectCustomPrimitiveRings(
       continue;
     }
     if (kind === "gr_arc" || kind === "fp_arc") {
-      const s = readXy(kid, "start");
-      const m = readXy(kid, "mid");
-      const e = readXy(kid, "end");
-      if (!s || !m || !e) continue;
+      // 须走 parseArc：旧格式 `(start cx cy)(end)(angle)` 无 mid（0596 线框焊盘等）。
+      // 仅读 start/mid/end 会整段丢掉弧，只剩第一条 gr_line → FreePoly 残条。
+      const arc = parseArc(kid);
+      const w = readWidth(kid, 0);
+      if (!arc || !(w > 1e-12) || !(arc.radiusMm > 0)) continue;
+      const a0 = Math.atan2(arc.y1Mm - arc.cyMm, arc.x1Mm - arc.cxMm);
+      const a1 = Math.atan2(arc.y2Mm - arc.cyMm, arc.x2Mm - arc.cxMm);
+      let sweep = a1 - a0;
+      if (arc.clockwise && sweep > 0) sweep -= 2 * Math.PI;
+      if (!arc.clockwise && sweep < 0) sweep += 2 * Math.PI;
+      if (arc.fullCircle && Math.abs(sweep) < 1e-9) {
+        sweep = arc.clockwise ? -2 * Math.PI : 2 * Math.PI;
+      }
+      const amid = a0 + sweep * 0.5;
+      const mid = {
+        x: arc.cxMm + arc.radiusMm * Math.cos(amid),
+        y: arc.cyMm + arc.radiusMm * Math.sin(amid),
+      };
       multis.push(
         ...multisFromPrimitiveKind(kind, {
-          start: s,
-          mid: m,
-          end: e,
-          widthMm: readWidth(kid, 0),
+          start: { x: arc.x1Mm, y: arc.y1Mm },
+          mid,
+          end: { x: arc.x2Mm, y: arc.y2Mm },
+          widthMm: w,
         }),
       );
       continue;
@@ -841,6 +855,29 @@ export function readPts(ptsNode: KicadNode): KicadPt[] {
           > kEpsMm
       ) {
         out.push(emptyPt(arc.x1Mm, arc.y1Mm));
+      }
+      if (arc.fullCircle && arc.radiusMm > 0) {
+        // 与 V5 readPts 一致：360° 整圆弧精确拆分为 4 段 90° 原生圆弧，
+        // 满足全链路闭合环 ≥3 顶点契约，避免 zone BASE 退化后回退 filled_polygon。
+        const rx = arc.x1Mm - arc.cxMm;
+        const ry = arc.y1Mm - arc.cyMm;
+        const sign = arc.clockwise ? -1 : 1;
+        const pushQuarter = (xMm: number, yMm: number) => {
+          out.push({
+            xMm,
+            yMm,
+            isArc: true,
+            cxMm: arc.cxMm,
+            cyMm: arc.cyMm,
+            radiusMm: arc.radiusMm,
+            clockwise: arc.clockwise,
+          });
+        };
+        pushQuarter(arc.cxMm - sign * ry, arc.cyMm + sign * rx);
+        pushQuarter(arc.cxMm - rx, arc.cyMm - ry);
+        pushQuarter(arc.cxMm + sign * ry, arc.cyMm - sign * rx);
+        pushQuarter(arc.x2Mm, arc.y2Mm);
+        continue;
       }
       out.push({
         xMm: arc.x2Mm,

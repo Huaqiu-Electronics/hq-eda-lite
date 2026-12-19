@@ -31,7 +31,6 @@ import {
   parseAltiumSmartUnions,
   parseAltiumWideStrings,
 } from "./primScan.js";
-import { recoverPolygonStrokes } from "./polygonStrokes.js";
 import { parseAltiumRules } from "./ruleScan.js";
 import { parseAltiumStack } from "./stackScan.js";
 import { applyPhysicalDesignators, expandAltiumSpecialText, loadAltiumProjectParams } from "./textUtil.js";
@@ -454,7 +453,9 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   } else if (shapeRegions.length > 0) {
     attachAltiumPolyIslands(shapeRegions, true, board.polys, board.notes);
   }
-  recoverPolygonStrokes(board);
+  // 禁止 Clipper 笔画成面/多岛（AD008：1.4 万 hatch 笔画 → 2.6 万孔环 → Cu~507）。
+  // 金标/V5 保留 Polygon 所属 Track/Arc 原笔；不在导入侧做成面联合。
+  // recoverPolygonStrokes 仅供 preview 单测显式调用。
   parseAltiumFills(
     cfb.stream("Fills6/Data"),
     netNames,

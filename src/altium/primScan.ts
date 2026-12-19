@@ -149,41 +149,39 @@ export function appendAltiumArc(
   pushArc(startDeg, startDeg + span);
 }
 
+/**
+ * VX 弧：与 V5 `AltiumVxRing` 同口径——SA/EA 定义逆时针几何区间（可 >180°）；
+ * 轮廓入口靠近 EA 则反向遍历（clockwise=true）。
+ * AD070 安装孔旁 Region SA=30°/EA=330° → 300° 内凹（禁叉积劣弧外凸）。
+ */
 export function fillPtsFromVxProps(props: PropMap, toMm: (t: string) => number, pts: AltiumPt[]): void {
-  const pushLine = (xMm: number, yMm: number) => {
-    if (pts.length) {
-      const last = pts[pts.length - 1]!;
-      if (Math.hypot(last.xMm - xMm, last.yMm - yMm) < 1e-4) return;
-    }
-    pts.push({
-      xMm,
-      yMm,
-      isArc: false,
-      cxMm: 0,
-      cyMm: 0,
-      radiusMm: 0,
-      clockwise: false,
-    });
+  const kJoinMm = 1e-4;
+  const dist = (a: { xMm: number; yMm: number }, b: { xMm: number; yMm: number }) =>
+    Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm);
+  const polar = (cx: number, cy: number, r: number, deg: number) => {
+    const rad = (deg * Math.PI) / 180;
+    return { xMm: cx + r * Math.cos(rad), yMm: cy + r * Math.sin(rad) };
   };
-  // KIND≠0：弧在「本顶点 → 下一顶点」；isArc/圆心落在终点（对齐二进制 ShapeBased）。
+
   let pending: { cxMm: number; cyMm: number; radiusMm: number } | null = null;
+
   for (let i = 0; i < 4096; i++) {
     const vxKey = `VX${i}`;
     if (!props.has(vxKey)) break;
     const kind = Number.parseInt(props.get(`KIND${i}`) ?? "0", 10);
     const xMm = toMm(props.get(vxKey) ?? "");
     const yMm = toMm(props.get(`VY${i}`) ?? "");
+    const vertex = { xMm, yMm };
+
+    // 无 SA/EA 的挂起弧：下一顶点为终点（旧 ShapeBased 路径）。
     if (pending) {
       const prev = pts[pts.length - 1]!;
-      const ax = prev.xMm - pending.cxMm;
-      const ay = prev.yMm - pending.cyMm;
-      const bx = xMm - pending.cxMm;
-      const by = yMm - pending.cyMm;
-      const cross = ax * by - ay * bx;
-      // 叉积<0 → 数学 CW；半圆(cross≈0) 与二进制 ShapeBased 一律 cw。
+      const a0 = Math.atan2(prev.yMm - pending.cyMm, prev.xMm - pending.cxMm);
+      const a1 = Math.atan2(yMm - pending.cyMm, xMm - pending.cxMm);
+      let deltaCc = a1 - a0;
+      while (deltaCc <= 0) deltaCc += Math.PI * 2;
       const clockwise =
-        cross < 0 ||
-        Math.abs(cross) < 1e-12 * pending.radiusMm * pending.radiusMm;
+        Math.abs(deltaCc - Math.PI) <= 1e-9 || deltaCc > Math.PI + 1e-12;
       pts.push({
         xMm,
         yMm,
@@ -194,25 +192,100 @@ export function fillPtsFromVxProps(props: PropMap, toMm: (t: string) => number, 
         clockwise,
       });
       pending = null;
-    } else {
-      pushLine(xMm, yMm);
+      if (kind === 0) continue;
     }
-    if (kind === 0) continue;
+
+    if (kind === 0) {
+      if (
+        pts.length === 0 ||
+        !pts[pts.length - 1]!.isArc ||
+        dist(pts[pts.length - 1]!, vertex) > kJoinMm
+      ) {
+        pts.push({
+          xMm,
+          yMm,
+          isArc: false,
+          cxMm: 0,
+          cyMm: 0,
+          radiusMm: 0,
+          clockwise: false,
+        });
+      }
+      continue;
+    }
+
     const radiusMm = toMm(props.get(`R${i}`) ?? "");
+    if (radiusMm <= 1e-9) continue;
     const cxMm = toMm(props.get(`CX${i}`) ?? "");
     const cyMm = toMm(props.get(`CY${i}`) ?? "");
-    if (radiusMm <= 1e-9) continue;
-    pending = { cxMm, cyMm, radiusMm };
+    const sa = Number.parseFloat(props.get(`SA${i}`) ?? "NaN");
+    const ea = Number.parseFloat(props.get(`EA${i}`) ?? "NaN");
+
+    if (!Number.isFinite(sa) || !Number.isFinite(ea)) {
+      // 无角：入口点入列，弧属性挂到下一顶点。
+      if (pts.length === 0 || dist(pts[pts.length - 1]!, vertex) > kJoinMm) {
+        pts.push({
+          xMm: vertex.xMm,
+          yMm: vertex.yMm,
+          isArc: false,
+          cxMm: 0,
+          cyMm: 0,
+          radiusMm: 0,
+          clockwise: false,
+        });
+      }
+      pending = { cxMm, cyMm, radiusMm };
+      continue;
+    }
+
+    // SA/EA 逆时针区间（AltiumVxRing）。
+    let span = (ea - sa) % 360;
+    if (span < 0) span += 360;
+    const full = span === 0;
+    const start = polar(cxMm, cyMm, radiusMm, sa);
+    const end = polar(cxMm, cyMm, radiusMm, ea);
+    const reverse = !full && dist(vertex, end) < dist(vertex, start);
+    const entry = reverse ? end : start;
+    if (pts.length === 0 || dist(pts[pts.length - 1]!, entry) > kJoinMm) {
+      pts.push({
+        xMm: entry.xMm,
+        yMm: entry.yMm,
+        isArc: false,
+        cxMm: 0,
+        cyMm: 0,
+        radiusMm: 0,
+        clockwise: false,
+      });
+    }
+    const pieces = full ? 3 : 1;
+    for (let p = 1; p <= pieces; p++) {
+      const arrival = full
+        ? p === pieces
+          ? start
+          : polar(cxMm, cyMm, radiusMm, sa + 120 * p)
+        : reverse
+          ? start
+          : end;
+      pts.push({
+        xMm: arrival.xMm,
+        yMm: arrival.yMm,
+        isArc: true,
+        cxMm,
+        cyMm,
+        radiusMm,
+        clockwise: reverse,
+      });
+    }
   }
-  // 末顶点 KIND≠0：弧闭合到首点（AD001 挖槽半圆；对齐二进制 ShapeBased wrap）。
+
+  // 末顶点无 SA/EA 弧闭合到首点。
   if (pending && pts.length && !pts[0]!.isArc) {
     const prev = pts[pts.length - 1]!;
     const first = pts[0]!;
-    const ax = prev.xMm - pending.cxMm;
-    const ay = prev.yMm - pending.cyMm;
-    const bx = first.xMm - pending.cxMm;
-    const by = first.yMm - pending.cyMm;
-    const cross = ax * by - ay * bx;
+    const a0 = Math.atan2(prev.yMm - pending.cyMm, prev.xMm - pending.cxMm);
+    const a1 = Math.atan2(first.yMm - pending.cyMm, first.xMm - pending.cxMm);
+    let deltaCc = a1 - a0;
+    while (deltaCc <= 0) deltaCc += Math.PI * 2;
     pts[0] = {
       ...first,
       isArc: true,
@@ -220,8 +293,7 @@ export function fillPtsFromVxProps(props: PropMap, toMm: (t: string) => number, 
       cyMm: pending.cyMm,
       radiusMm: pending.radiusMm,
       clockwise:
-        cross < 0 ||
-        Math.abs(cross) < 1e-12 * pending.radiusMm * pending.radiusMm,
+        Math.abs(deltaCc - Math.PI) <= 1e-9 || deltaCc > Math.PI + 1e-12,
     };
   }
 }
@@ -758,6 +830,7 @@ export function parseAltiumTexts(
       if (body.length > 240) justValid = body[240]! !== 0;
       // Stroke 大量记录 justCode=5/6 但 b[240]=0，金标按左下；不能一律信任 justCode。
       // TrueType 真框（isFrame/反白）非默认码才信任 justCode（AD001 SW1）。
+      // Stroke 超宽折行框心在 js-gerbv wrap 路径处理（AD046 12V EXT）。
       if (
         !justValid &&
         (isFrame || text.invertedRect) &&
@@ -768,20 +841,18 @@ export function parseAltiumTexts(
       ) {
         justValid = true;
       }
-      // Stroke justCode=6 + justValid=0：
-      // - 小框（boxW≤2×H，AD001 多数脚位「1」box≈ink+2×sw）：
-      //   金标路径相对存储点内缩 (sw,sw)，再按左下（单行 bottom→baseline）。
-      // - 大框（J21 旁「1」boxW≈29≫H）：先 justCode=6 → bottom_center（dx=boxW/2），
-      //   apply 后再内缩 (sw,sw)（金标干 x=9.24/y0=23.6）。
+      // Stroke justCode=6：
+      // - justValid=0 小框（boxW≤2×H，AD001 脚位「1」）：内缩 (sw,sw) 再按左下。
+      // - 其余（含 justValid=1，AD073 OSC Tune）：bottom_center 后再内缩 (sw,sw)。
+      //   ASCII 无 justValid，大框 jc6 一律走后支；二进制 jv1 曾漏内缩 → AD073 F Silk~197。
       if (
-        !justValid &&
         justCode === 6 &&
         text.fmt.fontType === AltiumFontType.Stroke &&
         text.fmt.strokeWidthMm > 0
       ) {
         const sw = text.fmt.strokeWidthMm;
         const smallPinBox = (text.boxWidthMm || 0) <= 2 * text.heightMm + 1e-6;
-        if (smallPinBox) {
+        if (!justValid && smallPinBox) {
           const d = strokeLocalInsetDeltaMm(text.angleDeg, sw, text.mirrored);
           text.xMm += d.dx;
           text.yMm += d.dy;
