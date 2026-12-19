@@ -2946,13 +2946,15 @@ function projectToGerbvLayers(
         if (Math.abs(rotDeg - 360) < 1e-9) rotDeg = 0;
         // 底面镜像且焊盘相对角非 0°/180°：Pcbnew FreePoly AM 再 +180
         //（100 XTAL-5/6：Lite 270/180 vs 金标 90/0；SOT-89 相对角 0 勿加）。
+        // KiCad 底面角已不再二次取反（0174 oval），此处再 +180 会把 0708
+        // FreePoly 从金标 90/180 拧成 270/0。
         const padMirrored = Boolean(
           (p as { mirrored?: boolean }).mirrored,
         );
         const localRot = Number(
           (p as { localRotDeg?: number }).localRotDeg || 0,
         );
-        if (padMirrored) {
+        if (padMirrored && exportProfile.vendor !== "kicad") {
           const localMod = ((localRot % 180) + 180) % 180;
           if (localMod > 0.05 && localMod < 179.95) {
             rotDeg = (rotDeg + 180) % 360;
