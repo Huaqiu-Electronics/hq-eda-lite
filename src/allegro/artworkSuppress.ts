@@ -7,7 +7,9 @@ import fs from "node:fs";
 import path from "node:path";
 
 const FILM = /PROCESSING FILM\s*<\s*([^>]*?)\s*>/gi;
-/** Cadence 三态：YES / NO / DYNAMIC；YES 与 DYNAMIC 均落库 via_suppressed=1（导出只读表）。 */
+/** Cadence 三态：YES / NO / DYNAMIC。
+ * YES|DYNAMIC → via_suppressed=1；DYNAMIC 另写 pin_suppressed=2（导出只读表）。
+ */
 const SUPPRESS = /Suppress unconnected internal pads\s+(YES|NO|DYNAMIC)/i;
 const PLOT_NEG = /Plot negative\s+(YES|NO)/i;
 
@@ -156,6 +158,11 @@ export function parsePhotoplotSuppressYes(logText: string): Set<string> {
   );
 }
 
+/** Suppress DYNAMIC 胶片：与 YES 分流，供 pin_suppressed=2。 */
+export function parsePhotoplotSuppressDynamic(logText: string): Set<string> {
+  return parseFilmFlag(logText, SUPPRESS, (v) => v === "DYNAMIC");
+}
+
 export function parsePhotoplotNegativeYes(logText: string): Set<string> {
   return parseFilmFlag(logText, PLOT_NEG, (v) => v === "YES");
 }
@@ -175,6 +182,7 @@ function readPhotoplotLog(logPath: string): string | null {
  */
 export function loadArtworkViaSuppress(brdPath: string, layerNames: string[]): {
   flags: boolean[];
+  dynamicFlags: boolean[];
   note: string;
 } {
   const logPath = path.join(path.dirname(path.resolve(brdPath)), "audit", "photoplot.log");
@@ -182,16 +190,24 @@ export function loadArtworkViaSuppress(brdPath: string, layerNames: string[]): {
   if (text == null) {
     return {
       flags: layerNames.map(() => false),
+      dynamicFlags: layerNames.map(() => false),
       note: "artwork Suppress：无 audit/photoplot.log，via_suppressed 保持 0",
     };
   }
   const films = parsePhotoplotSuppressYes(text);
   const flags = filmYesFlagsForLayers(layerNames, films);
+  const dynamicFlags = filmYesFlagsForLayers(
+    layerNames,
+    parsePhotoplotSuppressDynamic(text),
+  );
   const hit = layerNames.filter((_, i) => flags[i]).join("/");
+  const dyn = layerNames.filter((_, i) => dynamicFlags[i]).join("/");
   return {
     flags,
+    dynamicFlags,
     note: hit
-      ? `artwork Suppress YES|DYNAMIC→via_suppressed：${hit}`
+      ? `artwork Suppress YES|DYNAMIC→via_suppressed：${hit}` +
+        (dyn ? `；DYNAMIC→pin_suppressed=2：${dyn}` : "")
       : `artwork Suppress：无匹配 ETCH 的 YES|DYNAMIC（films=${[...films].slice(0, 8).join(",") || "∅"}）`,
   };
 }

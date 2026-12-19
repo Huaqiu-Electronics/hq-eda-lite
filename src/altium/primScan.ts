@@ -989,7 +989,7 @@ export function parseAltiumTexts(
       }
       // Stroke justCode=6：
       // - justValid=0 小框（boxW≤2×H，AD001 脚位「1」）：内缩 (sw,sw) 再按左下。
-      // - 其余（含 justValid=1，AD073 OSC Tune）：bottom_center 后再内缩 (sw,sw)。
+      // - 其余（含 justValid=1，AD073 OSC Tune）：bottom_center 后只沿局部 Y 内缩 sw。
       //   ASCII 无 justValid，大框 jc6 一律走后支；二进制 jv1 曾漏内缩 → AD073 F Silk~197。
       if (
         justCode === 6 &&
@@ -1064,10 +1064,12 @@ export function parseAltiumTexts(
     }
     if (!usedJc) applyAltiumTextAnchor(text, justCode, justValid, boxWidthMm);
     if (strokeJc6InsetAfterAnchor > 0) {
+      // just=6 已 bottom_center：金标墨心在框心（AD073 OSC Tune），只沿局部 Y 内缩 sw。
       const d = strokeLocalInsetDeltaMm(
         text.angleDeg,
         strokeJc6InsetAfterAnchor,
         text.mirrored,
+        0,
       );
       text.xMm += d.dx;
       text.yMm += d.dy;

@@ -1412,6 +1412,8 @@ function projectToGerbvLayers(
   };
   /** Cadence Suppress unconnected internal pads → layer_stack.via_suppressed. */
   const viaSuppressLayerIds = new Set<number>();
+  /** photoplot Suppress DYNAMIC → layer_stack.pin_suppressed=2。 */
+  const dynamicSuppressLayerIds = new Set<number>();
   /** Plot negative → layer_stack.plot_negative（导入写入；导出不读 audit/）。 */
   const planeNegLayerIds = new Set<number>();
   const copperLids = [...meta.entries()]
@@ -1453,6 +1455,9 @@ function projectToGerbvLayers(
     }
     if (Number(row.via_suppressed) === 1) {
       viaSuppressLayerIds.add(lid);
+    }
+    if (Number(row.pin_suppressed) === 2) {
+      dynamicSuppressLayerIds.add(lid);
     }
     if (Number(row.plot_negative) === 1 && (planeLayerIds.has(lid) || isPlaneRow)) {
       planeNegLayerIds.add(lid);
@@ -3756,7 +3761,13 @@ function projectToGerbvLayers(
         const padR = mm(Math.max(Number(p.w), Number(p.h)) / 2);
         const stackId = String(def?.padstack_def_id || "");
         // padstack 关闭抑制：未连通内层盘仍按 Regular 闪（14 PAD062 / 30 70RD50）。
-        if (!allegroKeepUnusedInternal.has(stackId)) {
+        // DYNAMIC：孤立机械孔（is_mechanical 且盘心不在 pour 外环内）金标仍闪；
+        // YES 胶片同条件金标不闪（14/30/48），故只在 pin_suppressed=2 放开。
+        const dynamicMechKeep =
+          dynamicSuppressLayerIds.has(padLid) &&
+          Number(row.is_mechanical) === 1 &&
+          !viaInPourFootprint(padLid, pinXmm, pinYmm);
+        if (!allegroKeepUnusedInternal.has(stackId) && !dynamicMechKeep) {
           const connected = suppressConnected(
             padLid,
             layerKey,

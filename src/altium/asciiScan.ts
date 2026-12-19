@@ -310,7 +310,7 @@ function fillAsciiText(
   }
   let strokeJc6InsetAfterAnchor = 0;
   const justCodeRaw = justCode;
-  // Stroke justCode=6：小框脚位「1」先内缩 (sw,sw) 再左下；大框先 bottom_center 再内缩。
+  // Stroke justCode=6：小框脚位「1」先内缩 (sw,sw) 再左下；大框 bottom_center 后只沿局部 Y 内缩 sw。
   if (
     justCode === 6 &&
     text.fmt.fontType === AltiumFontType.Stroke &&
@@ -357,11 +357,13 @@ function fillAsciiText(
   } else {
     applyAltiumTextAnchor(text, justCode, justValid, boxW);
   }
-  if (strokeJc6InsetAfterAnchor > 0) {
+    if (strokeJc6InsetAfterAnchor > 0) {
+    // just=6 已 bottom_center：金标墨心在框心（AD073 OSC Tune），只沿局部 Y 内缩 sw。
     const d = strokeLocalInsetDeltaMm(
       text.angleDeg,
       strokeJc6InsetAfterAnchor,
       text.mirrored,
+      0,
     );
     text.xMm += d.dx;
     text.yMm += d.dy;

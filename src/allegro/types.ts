@@ -216,9 +216,14 @@ export interface AllegroBoard {
    */
   layerTypes: Array<"signal" | "plane">;
   /**
-   * photoplot Suppress YES → writers → layer_stack.via_suppressed（导出只读表）。
+   * photoplot Suppress YES|DYNAMIC → writers → layer_stack.via_suppressed（导出只读表）。
    */
   viaSuppressByLayer: boolean[];
+  /**
+   * photoplot Suppress DYNAMIC → writers → layer_stack.pin_suppressed=2。
+   * YES 仍写 pin_suppressed=1；导出只读表，不读 log。
+   */
+  suppressDynamicByLayer: boolean[];
   /**
    * Cadence「Plot negative YES」per copper layer → layer_stack.plot_negative='1'.
    */

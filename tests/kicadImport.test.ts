@@ -221,3 +221,24 @@ test("a KiCad mask zone hole stays local to the zone", () => {
   assert.match(mask.data.toString(), /G36\*/);
   assert.doesNotMatch(mask.data.toString(), /%LPC\*%/);
 });
+
+test("hidden KiCad QR barcode still plots filled silk modules", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-barcode-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "barcode.kicad_pcb");
+  const hqpcbxPath = path.join(tmp, "barcode.hqpcbx");
+  // Pcbnew PlotBarCode 不看 hide；hide 只关 HRT。0162 金标 F.Silk 有 QR G36。
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20260206) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user))
+    (setup) (net 0 "")
+    (barcode (at 10 10 0) (layer "F.SilkS") (size 8 8)
+      (text "HQPCB") (text_height 1) (type qr) (ecc_level M) (hide yes)))`);
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const project = loadProject(hqpcbxPath);
+  const silk = project.rows("area_figure").filter((r) => r.usage_raw === "F.SilkS");
+  assert.ok(silk.length >= 10);
+  const gerber = new Map(projectToGerberFiles(project).files.map((f) => [f.name, f.data.toString()]));
+  const gto = gerber.get("SilkTop.GTO") ?? "";
+  assert.match(gto, /G36\*/);
+  assert.ok((gto.match(/G36\*/g) || []).length >= 10);
+});

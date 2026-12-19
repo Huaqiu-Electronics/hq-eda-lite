@@ -94,8 +94,10 @@ export function strokeLocalInsetDeltaMm(
   angleDeg: number,
   sw: number,
   mirrored: boolean,
+  localXMm?: number,
 ): { dx: number; dy: number } {
-  const lx = mirrored ? -sw : sw;
+  const lx0 = localXMm === undefined ? sw : localXMm;
+  const lx = mirrored ? -lx0 : lx0;
   const ly = sw;
   const rad = (angleDeg * Math.PI) / 180;
   const c = Math.cos(rad);

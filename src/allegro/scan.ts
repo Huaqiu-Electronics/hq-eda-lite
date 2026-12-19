@@ -173,6 +173,7 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     layerNames,
     layerTypes,
     viaSuppressByLayer: artwork.flags,
+    suppressDynamicByLayer: artwork.dynamicFlags,
     plotNegByLayer: plotNeg.flags,
     segLayout16,
     nets: [],

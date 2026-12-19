@@ -22,6 +22,7 @@
  * - 双路径回归入口：temp-samples/Kicad_400/_dual_work/run_timed_batch.py。
  * - 文本粗细：缺 thickness 勿填 0.15；`(bold yes)` 须识别（见 parseTextNode）。
  * - knockout 多行整块写入在 write/graphics；有 render_cache 时收尾做 hull−glyphs。
+ * - `(barcode …)`：PlotBarCode 不看 hide，符号铺进 size 框；背面层镜像 X。
  */
 import fs from "fs";
 import {
@@ -70,6 +71,7 @@ import {
 } from "./customPadUnion";
 import { cubicBezierPolylineMaxError } from "../geometry/bezier";
 import { applyKnockoutRenderCaches } from "./knockoutCache";
+import { appendKicadBarcodes } from "./barcode";
 import {
   KicadArc,
   KicadBoard,
@@ -1768,6 +1770,9 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
     }
   }
 
+  // 板级 barcode：PlotBarCode 只看层掩码，`(hide yes)` 仍画符号。
+  appendKicadBarcodes(board, root, "");
+
   // footprints (and legacy modules)
   const fps = [
     ...children(root, "footprint"),
@@ -1825,6 +1830,12 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
         fp.onBottom,
       );
     }
+    // barcode 在板坐标生成（含背面镜像），勿再走局部 poly 变换。
+    appendKicadBarcodes(board, fpNode, fp.refdes, {
+      xMm: fp.xMm,
+      yMm: fp.yMm,
+      angleDeg: fp.angleDeg,
+    });
   }
 
   for (const z of children(root, "zone")) {

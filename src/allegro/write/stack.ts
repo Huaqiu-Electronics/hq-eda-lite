@@ -29,6 +29,7 @@ export function writeStack(ctx: WriteCtx): void {
     });
   };
   const suppress = ctx.src.viaSuppressByLayer ?? [];
+  const dynamic = ctx.src.suppressDynamicByLayer ?? [];
   const plotNeg = ctx.src.plotNegByLayer ?? [];
   for (let i = 0; i < copper; i++) {
     if (i > 0) addRow(`Dielectric ${i}`, "dielectric", kDielThickMm);
@@ -37,6 +38,9 @@ export function writeStack(ctx: WriteCtx): void {
     const typ =
       types.length === copper ? types[i]! : "signal";
     const viaSup = suppress.length === copper && suppress[i] ? 1 : 0;
+    // DYNAMIC=2：与 YES=1 分流。via_suppressed 仍为 1，导出按三态读 pin_suppressed。
+    const pinSup =
+      dynamic.length === copper && dynamic[i] ? 2 : viaSup;
     const neg = plotNeg.length === copper && plotNeg[i] ? 1 : 0;
     ctx.board.table("layer_stack").add({
       id: String(++ordinal),
@@ -45,7 +49,7 @@ export function writeStack(ctx: WriteCtx): void {
       layer_name: name,
       layer_type: typ,
       thickness: String(kCuThickMm),
-      pin_suppressed: String(viaSup),
+      pin_suppressed: String(pinSup),
       via_suppressed: String(viaSup),
       plot_negative: String(neg),
     });
