@@ -111,7 +111,17 @@ export function pinGeometry(project: Project) {
     projectPin(pin: Row) {
       const owner = owners.get(pin.id);
       const def = defs.get(pin.symbol_pin_def_id);
-      const angle = worldPinAngle(owner, Number(def?.rotation_deg || 0));
+      const stack = padstacks.get(def?.padstack_def_id || "");
+      const isKicad = /^kicad_[\da-f]+$/i.test(stack?.definition_key || stack?.padstack_name || "");
+      const isAltium = String(stack?.definition_key || stack?.padstack_name || "")
+        .toLowerCase()
+        .startsWith("ad_");
+      const localRot = Number(def?.rotation_deg || 0);
+      // KiCad 入库相对角已在 flip 时取反。底面再按 is_mirrored 取反会把非正交
+      // oval 左右镜像（0174/0567 HorizOval 端点 X 反号）。Altium/Allegro 仍走 worldPinAngle。
+      const angle = isKicad
+        ? Number(owner?.angle_deg || 0) + localRot
+        : worldPinAngle(owner, localRot);
       const normAngle = Number.isFinite(angle)
         ? ((angle % 360) + 360) % 360
         : 0;
@@ -131,8 +141,6 @@ export function pinGeometry(project: Project) {
       const geomCopper = geometry
         .map((g) => normalizeCopperLayerId(g.layer_id))
         .filter((l) => copperSet.has(l));
-      const stack = padstacks.get(def?.padstack_def_id || "");
-      const isKicad = /^kicad_[\da-f]+$/i.test(stack?.definition_key || stack?.padstack_name || "");
       // FPT Padstacks are local to the footprint, including asymmetric through pads.
       // Imported AD/Allegro Begin/End and KiCad board layers are already absolute
       // （含双面金手指：顶/底工艺槽分栈后铜层已是板绝对面，不能再按 is_mirrored 整栈翻转，
@@ -150,10 +158,11 @@ export function pinGeometry(project: Project) {
         const layerKey = normalizeCopperLayerId(g.layer_id);
         const layer =
           (shouldMirrorLayer ? mirror.get(layerKey) : undefined) ?? g.layer_id;
-        const ox = (Number(g.offset_x_mm) || 0) * (isKicad ? (movedSide ? -1 : 1) : sign);
+        // Altium hole_offset 在焊盘局部坐标，金标按焊盘角 CCW 旋转，底面器件不再翻 X
+        // （AD058 J30 金标铜 = LOCATION+rot(offset)）。KiCad 仍 CW；FPT 局部 CCW。
+        const ox = (Number(g.offset_x_mm) || 0) * (isKicad ? (movedSide ? -1 : 1) : isAltium ? 1 : sign);
         const oy = Number(g.offset_y_mm) || 0;
-        // FPT uses local CCW coordinates. KiCad drill offsets are stored CW.
-        const sin = isFpt ? sinA : -sinA;
+        const sin = isFpt || isAltium ? sinA : -sinA;
         const cx = x + ox * cosA - oy * sin;
         const cy = y + ox * sin + oy * cosA;
         const padAngle = angle + sign * (Number(g.rotation_deg) || 0);
@@ -251,7 +260,12 @@ export function pinGeometry(project: Project) {
         holeX,
         holeY,
         // 钻孔随引脚旋转，不继承单层铜盘的独立旋转。无铜层图元的槽也需要此角度。
-        drillAngle: normAngle,
+        // Altium HOLEROTATION / hole_rotation_deg 是相对焊盘的槽轴（AD019 90° → 金标竖槽）。
+        drillAngle: (() => {
+          const holeRot = Number(stack?.hole_rotation_deg) || 0;
+          const a = normAngle + (isAltium ? holeRot : 0);
+          return Number.isFinite(a) ? ((a % 360) + 360) % 360 : 0;
+        })(),
         // NPTH/机械孔优先；否则 padstack 级（FPT NonPlated 圆孔）。
         plated: mech ? false : (holePlated.get(def?.padstack_def_id) ?? true),
       };

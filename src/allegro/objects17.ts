@@ -45,7 +45,8 @@ export function readObjects17(
     if (next !== 0 && !netsMap.has(next)) continue;
     let name = (names.get(u32(data, netAt + 12)) ?? "").trim();
     if (name.startsWith("\\") && name.endsWith("\\")) name = name.slice(1, -1);
-    if (name) nets.push({ key, name });
+    // 空名 NET 仍保留键：铜层归属不依赖网名是否非空。
+    nets.push({ key, name });
   }
 
   const comps: AllegroComp[] = [];

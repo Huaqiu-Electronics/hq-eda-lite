@@ -63,6 +63,7 @@ import {
   roundedRectStrokePts,
   textBoxAnchorMm,
   textBoxLegacyMarginMm,
+  trapezoidPadPts,
 } from "./scanUtil";
 import {
   chamferedRectPts,
@@ -596,7 +597,8 @@ function parseTextNode(
   const effects = child(node, "effects");
   const font = effects ? child(effects, "font") : null;
   const size = font ? child(font, "size") : null;
-  const height = size ? numReal(atomAt(size, 1), 1) : 1;
+  // KiCad parseEDA_TEXT：v5 之前缺 `(size)` 表示 60 mil = 1.524 mm，不是 1.0。
+  const height = size ? numReal(atomAt(size, 1), 1) : 1.524;
   const charWidth = size ? numReal(atomAt(size, 2), height) : height;
   // PCB_TEXTBOX 解析后无 (margins)：GetLegacyTextMargin = stroke/2 + 0.75×H。
   if (boxCorners && !boxCorners.marginsExplicit) {
@@ -823,6 +825,21 @@ function parsePad(node: KicadNode): KicadPad | null {
         outShape = "custom";
         outAnchor = outAnchor || "rect";
       }
+    }
+  }
+  // trapezoid + 非零 `(rect_delta)` → FreePoly（0164 Outline4P）。delta=0 仍按矩形。
+  if (customPts.length < 3 && shape.toLowerCase() === "trapezoid") {
+    const delta = child(node, "rect_delta");
+    const dx = delta ? numReal(atomAt(delta, 1)) : 0;
+    const dy = delta ? numReal(atomAt(delta, 2)) : 0;
+    if (Math.abs(dx) > 1e-12 || Math.abs(dy) > 1e-12) {
+      customPts = trapezoidPadPts(sizeX, sizeY, dx, dy).map((p) => ({
+        xMm: p.x,
+        yMm: p.y,
+        isArc: false,
+      }));
+      outShape = "custom";
+      outAnchor = outAnchor || "rect";
     }
   }
 

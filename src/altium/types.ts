@@ -107,13 +107,22 @@ export interface AltiumPad {
   sizeTopYMm: number;
   sizeMidXMm: number;
   sizeMidYMm: number;
+  /**
+   * 逐内层铜尺寸（mm），下标 = Mid 序号（1=Mid1/MIDXSIZE，2=MID2XSIZE…）。
+   * 缺项回退 `sizeMidX/YMm`。AD058 安装孔 Mid2/Mid3=4mm、Mid1=5mm。
+   */
+  sizeMidXByLayer?: number[];
+  sizeMidYByLayer?: number[];
   sizeBotXMm: number;
   sizeBotYMm: number;
   drillMm: number;
   slotLenMm: number;
+  /** ASCII `HOLEROTATION` / APAD6 slotrot：钻槽相对焊盘局部角（度）。 */
+  slotAngleDeg: number;
   /**
    * Pads6 subs[5] hole_offset[0]（焊盘局部坐标）。
-   * SMD 无孔时 Altium Gerber 仍用该偏移闪铜（AD001 U5 ±0.1 / SW3 ±0.15）。
+   * 铜/阻焊闪点相对 LOCATION 偏移；PTH 孔心仍在 LOCATION（AD058 金标孔 −83.2,50.2 / 铜 −83.0,50.0）。
+   * SMD 无孔时把偏移并入闪点（AD001 U5 ±0.1 / SW3 ±0.15）。
    */
   holeOffsetXMm: number;
   holeOffsetYMm: number;
@@ -207,7 +216,9 @@ export function shapeFlagsFor(
       const pct = opts.cornerPct != null && opts.cornerPct > 0 ? opts.cornerPct : 50;
       const halfMin = 0.5 * Math.min(sizeXMm, sizeYMm);
       const cornerRMm = (pct / 100) * halfMin;
-      if (cornerRMm >= halfMin - 1e-9) {
+      // pct≥100 仅等边才收成圆。不等边满圆角是胶囊圆角矩形（AD049 0.3×1.448 r=0.15），
+      // 金标 %AMROUNDEDRECT，勿写成 C。
+      if (cornerRMm >= halfMin - 1e-9 && Math.abs(sizeXMm - sizeYMm) < 1e-4) {
         return { isCircle: true, isOval: false, cornerRMm: 0 };
       }
       return { isCircle: false, isOval: false, cornerRMm };

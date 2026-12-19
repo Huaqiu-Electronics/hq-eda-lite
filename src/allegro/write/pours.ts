@@ -17,7 +17,13 @@ function writeRingSegments(ctx: WriteCtx, ring: AllegroPt[], contourId: string):
     last--;
   }
   const count = last + 1;
-  if (count < 3) return;
+  // 两段对弧闭合成整圆（Cadence VOID 常见）；剥闭合点后只剩 2 段，不能当退化环丢掉。
+  if (count < 2) return;
+  if (count < 3) {
+    const b = ring[1]!;
+    const close = closeEdge ?? head;
+    if (!(b.isArc && b.radiusMm > 0 && close.isArc && close.radiusMm > 0)) return;
+  }
   for (let i = 0; i < count; i++) {
     const a = ring[i]!;
     const end = i + 1 < count ? ring[i + 1]! : head;

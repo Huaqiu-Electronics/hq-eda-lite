@@ -417,8 +417,9 @@ function ensurePadstack(
   // margin.x = abs + ratio×宽，margin.y = abs + ratio×高。
   // - rect：两轴 margin 都 >0 时收成 roundrect，r = margin.x（0114 金标 0.066）。
   //   某轴收缩则仍写 R（021：ratio=-0.1+abs0.01）。
-  // - roundrect：rratio 不变，作用在锡膏短边上（r = rratio×pasteMin）。
-  //   不要再加 margin.x：0148 ratio=-0.1 时会把圆角缩过金标。
+  // - roundrect：KiCad 10 Plot Pad（issue 24327）：
+  //   两轴 clearance 相同 → r = max(0, 铜圆角 + margin.x)（0289/0895 金标）；
+  //   两轴不同（ratio 作用在非方焊盘）→ 保持 rratio，r = rratio×锡膏短边（0148）。
   let pasteGt = gt;
   let pasteCorner = corner;
   const copperWmm = pad.sizeXMm;
@@ -432,7 +433,11 @@ function ensurePadstack(
     pasteGt = 3;
     pasteCorner = mmToStoreGerber6(Math.min(marginX, pasteMin * 0.5));
   } else if (gt === 3) {
-    const r = Math.max(0, Math.min(pad.roundRatio * pasteMin, pasteMin * 0.5));
+    const sameXY = Math.abs(marginX - marginY) <= 1e-12;
+    const copperR = Math.min(copperWmm, copperHmm) * pad.roundRatio;
+    const r = sameXY
+      ? Math.max(0, Math.min(copperR + marginX, pasteMin * 0.5))
+      : Math.max(0, Math.min(pad.roundRatio * pasteMin, pasteMin * 0.5));
     pasteCorner = mmToStoreGerber6(r);
   }
   // FreePoly 锡膏：KiCad GetSolderPasteMargin 后 Inflate（含 ratio）。

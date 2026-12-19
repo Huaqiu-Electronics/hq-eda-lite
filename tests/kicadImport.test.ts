@@ -242,3 +242,102 @@ test("hidden KiCad QR barcode still plots filled silk modules", (t) => {
   assert.match(gto, /G36\*/);
   assert.ok((gto.match(/G36\*/g) || []).length >= 10);
 });
+
+test("KiCad trapezoid rect_delta plots Outline4P corners, zero delta stays rect", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-trap-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "trap.kicad_pcb");
+  const hqpcbxPath = path.join(tmp, "trap.hqpcbx");
+  // 0164：size 3.50012×1.99898、rect_delta 0.39878 0 → 金标 Outline4P。
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20160815) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (35 "F.Paste" user) (39 "F.Mask" user))
+    (setup (pad_to_mask_clearance 0)) (net 0 "")
+    (footprint "trap" (layer "F.Cu") (at 10 10)
+      (pad "1" smd trapezoid (at 0 0) (size 3.50012 1.99898) (rect_delta 0.39878 0)
+        (layers "F.Cu" "F.Paste" "F.Mask"))
+      (pad "2" smd trapezoid (at 6 0) (size 1.2 0.8) (rect_delta 0 0)
+        (layers "F.Cu" "F.Paste" "F.Mask"))))`);
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const project = loadProject(hqpcbxPath);
+  const copper = projectToGerberFiles(project).files.find((f) => f.name === "CopperTop.GTL");
+  assert.ok(copper);
+  const gtl = copper.data.toString();
+  assert.match(gtl, /FreePoly|Outline4P|G36\*/);
+  assert.match(gtl, /%ADD\d+R,1\.200000X0\.800000\*%/);
+  const contours = project.rows("pad_geometry_contour_segment");
+  assert.ok(contours.length >= 4);
+});
+
+test("KiCad bottom non-ortho oval keeps HorizOval endpoint signs", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-bot-oval-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "oval.kicad_pcb");
+  const hqpcbxPath = path.join(tmp, "oval.hqpcbx");
+  // 0174 J1：底面 pad 绝对角 150°，size 1.7×2.5。金标端点 (0.2, 0.34641)。
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20240108) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (34 "B.Paste" user) (38 "B.Mask" user))
+    (setup) (net 0 "")
+    (footprint "hex" (layer "B.Cu") (at 100 100)
+      (pad "1" smd oval (at 3.531949 -13.749846 150) (size 1.7 2.5)
+        (layers "B.Cu" "B.Paste" "B.Mask"))))`);
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const project = loadProject(hqpcbxPath);
+  const paste = projectToGerberFiles(project).files.find((f) => f.name === "Pastemask_Bottom.GBR");
+  assert.ok(paste);
+  const gbp = paste.data.toString();
+  assert.match(gbp, /HorizOval,1\.700000X-?0\.200000X-?0\.34641/);
+  assert.match(gbp, /X0\.200000X0\.34641/);
+  assert.doesNotMatch(gbp, /X-0\.200000X0\.34641/);
+});
+
+test("KiCad paste roundrect radius follows same-XY Minkowski rule", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-paste-rr-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const writeBoard = (name: string, setup: string) => {
+    const kicadPath = path.join(tmp, `${name}.kicad_pcb`);
+    const hqpcbxPath = path.join(tmp, `${name}.hqpcbx`);
+    fs.writeFileSync(kicadPath, `(kicad_pcb (version 20240108) (generator pcbnew)
+      (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (35 "F.Paste" user) (39 "F.Mask" user))
+      (setup ${setup})
+      (footprint "R" (layer "F.Cu") (at 5 5)
+        (pad "1" smd roundrect (at 0 0) (size 1 1.2) (layers "F.Cu" "F.Paste" "F.Mask")
+          (roundrect_rratio 0.25))))`);
+    convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+    return loadProject(hqpcbxPath);
+  };
+  // 0289/0895：仅 abs clearance，两轴相同 → r = 铜圆角 + margin。
+  const absBoard = writeBoard("abs", "(pad_to_paste_clearance -0.05)");
+  const absPaste = absBoard.rows("pad_geometry").find((r) => r.layer_scope === "Paste_Top");
+  assert.ok(absPaste);
+  assert.equal(Number(absPaste.width_mm), 900000);
+  assert.equal(Number(absPaste.height_mm), 1100000);
+  assert.equal(Number(absPaste.corner_radius_mm), 200000);
+  // 0148：ratio 作用在非方焊盘，两轴 margin 不同 → 保持 rratio×锡膏短边。
+  const ratioBoard = writeBoard("ratio", "(pad_to_paste_clearance_ratio -0.1)");
+  const ratioPaste = ratioBoard.rows("pad_geometry").find((r) => r.layer_scope === "Paste_Top");
+  assert.ok(ratioPaste);
+  assert.equal(Number(ratioPaste.width_mm), 800000);
+  assert.equal(Number(ratioPaste.height_mm), 960000);
+  assert.equal(Number(ratioPaste.corner_radius_mm), 200000);
+});
+
+test("KiCad legacy font without size uses 1.524 mm", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-legacy-font-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "legacy-font.kicad_pcb");
+  const hqpcbxPath = path.join(tmp, "legacy-font.hqpcbx");
+  // 0164 CC2：`(font (thickness 0.3048))` 无 size → KiCad 60 mil。
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20160815) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (36 "B.SilkS" user))
+    (setup) (net 0 "")
+    (module "c" (layer "B.Cu") (at 10 10)
+      (fp_text reference CC2 (at 0 0) (layer "B.SilkS")
+        (effects (font (thickness 0.3048)) (justify mirror)))))`);
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const project = loadProject(hqpcbxPath);
+  const labels = project.rows("graphic_label");
+  const cc2 = labels.find((r) => String(r.text) === "CC2");
+  assert.ok(cc2);
+  assert.equal(Number(cc2.font_size_mm), 1524000);
+  assert.equal(Number(cc2.text_height_mm), 1524000);
+});

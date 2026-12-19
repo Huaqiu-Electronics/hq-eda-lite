@@ -59,9 +59,9 @@ export function readPinLinks17(
     if (![...members.values()].includes(pin)) continue;
     const off = pinKeyOff.get(pin)!;
     if (off < 4 || off + 16 > data.length || u32(data, off) !== pin) continue;
-    const pinDef = u32(data, off + 12);
-    const ownerDef = definitions.get(instance);
-    if (ownerDef === undefined || (pinDef !== 0 && pinDef !== ownerDef)) continue;
+    // 17.x PIN+16 不是封装定义键（23/14/02/44 上与 COMP definitionKey 重合数为 0）。
+    // 归属只认已验证的 SYMBOL 成员链 ownerPins；勿再用 PIN+16==定义 拒链。
+    if (!definitions.has(instance)) continue;
 
     let instMap = result.get(instance);
     if (!instMap) {

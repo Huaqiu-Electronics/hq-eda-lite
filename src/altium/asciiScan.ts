@@ -310,7 +310,7 @@ function fillAsciiText(
   }
   let strokeJc6InsetAfterAnchor = 0;
   const justCodeRaw = justCode;
-  // Stroke justCode=6：小框脚位「1」先内缩 (sw,sw) 再左下；大框 bottom_center 后只沿局部 Y 内缩 sw。
+  // Stroke justCode=6：小框脚位「1」先内缩 (sw,sw) 再左下；大框先 bottom_center 再内缩。
   if (
     justCode === 6 &&
     text.fmt.fontType === AltiumFontType.Stroke &&
@@ -331,8 +331,9 @@ function fillAsciiText(
   }
   let boxW = text.boxWidthMm;
   if (text.inverted || text.invertedRect) {
-    const marginMm = asciiLenMm(props.get("INVERTEDTTTEXTBORDER") ?? "");
-    boxW = Math.max(0, text.boxWidthMm - 2 * marginMm);
+    // 金标阴文矩形是外框 INVRECT（AD049 CAM 2 / AD022 LED 1），
+    // INVERTEDTTTEXTBORDER 是框内边距，不能从 just 锚点框宽里扣掉。
+    boxW = text.boxWidthMm;
   } else if (boxW <= 1e-9) {
     // 非反白框：INVRECT* / X1X2 已写入 boxWidthMm；锚点仍要用框宽。
     boxW = text.boxWidthMm;
@@ -358,12 +359,10 @@ function fillAsciiText(
     applyAltiumTextAnchor(text, justCode, justValid, boxW);
   }
     if (strokeJc6InsetAfterAnchor > 0) {
-    // just=6 已 bottom_center：金标墨心在框心（AD073 OSC Tune），只沿局部 Y 内缩 sw。
     const d = strokeLocalInsetDeltaMm(
       text.angleDeg,
       strokeJc6InsetAfterAnchor,
       text.mirrored,
-      0,
     );
     text.xMm += d.dx;
     text.yMm += d.dy;

@@ -145,7 +145,8 @@ export function fontHeight(parent: KicadNode, fallback: number): number {
   const effects = child(parent, "effects");
   const font = effects && child(effects, "font");
   const size = font && child(font, "size");
-  if (!size) return fallback;
+  // 与 parseEDA_TEXT 一致：缺 size 时用 legacy 60 mil，忽略调用方 1.0 兜底。
+  if (!size) return 1.524;
   return numReal(atomAt(size, 1), fallback);
 }
 
@@ -154,7 +155,8 @@ export function fontWidth(parent: KicadNode, fallback: number): number {
   const effects = child(parent, "effects");
   const font = effects && child(effects, "font");
   const size = font && child(font, "size");
-  if (!size) return fallback;
+  // 缺 size：legacy 默认宽=高=1.524。
+  if (!size) return 1.524;
   const w = atomAt(size, 2);
   return w ? numReal(w, fallback) : fallback;
 }
@@ -308,6 +310,29 @@ export function readTextEffects(node: KicadNode): {
   return { mirrored, textAlign, textBaseline };
 }
 
+/**
+ * KiCad `PAD_SHAPE::TRAPEZOID` 四角（文件 Y 向下）。
+ * 与 `pad.cpp` `buildEffectiveShape` 一致：`trap_delta = rect_delta / 2`。
+ * 点环随后经 `flipKicadBoardYToHq` 取反 Y，对齐金标 `%AMOutline4P`。
+ */
+export function trapezoidPadPts(
+  sizeXMm: number,
+  sizeYMm: number,
+  deltaXMm: number,
+  deltaYMm: number,
+): { x: number; y: number }[] {
+  const hx = sizeXMm * 0.5;
+  const hy = (sizeYMm || sizeXMm) * 0.5;
+  const dx = deltaXMm * 0.5;
+  const dy = deltaYMm * 0.5;
+  return [
+    { x: -hx - dy, y: hy + dx },
+    { x: hx + dy, y: hy - dx },
+    { x: hx - dy, y: -hy + dx },
+    { x: -hx + dy, y: -hy - dx },
+  ];
+}
+
 /** custom：全部 gr_poly 布尔并集（对齐 V5 / KiCad MergePrimitivesAsPolygon）。 */
 export function parsePad(padNode: KicadNode): KicadPad | undefined {
   if (!padNode.isList) return undefined;
@@ -438,6 +463,25 @@ export function parsePad(padNode: KicadNode): KicadPad | undefined {
           if (!pad.customAnchor) pad.customAnchor = "rect";
         }
       }
+    }
+  }
+  // trapezoid + 非零 `(rect_delta)` → FreePoly。delta=0 与 rect 同形，保持矩形 flash。
+  if (
+    pad.customPts.length < 3 &&
+    pad.shape.toLowerCase() === "trapezoid"
+  ) {
+    const delta = child(padNode, "rect_delta");
+    const dx = delta ? numReal(atomAt(delta, 1)) : 0;
+    const dy = delta ? numReal(atomAt(delta, 2)) : 0;
+    if (Math.abs(dx) > 1e-12 || Math.abs(dy) > 1e-12) {
+      pad.customPts = trapezoidPadPts(
+        pad.sizeXMm,
+        pad.sizeYMm || pad.sizeXMm,
+        dx,
+        dy,
+      ).map((p) => emptyPt(p.x, p.y));
+      pad.shape = "custom";
+      if (!pad.customAnchor) pad.customAnchor = "rect";
     }
   }
   // 与 scan.ts / V5 同口径：裸 `(remove_unused_layers)` 即为启用。

@@ -39,6 +39,38 @@ test("splitPipe: Value starting with / must stay plain (not |/ escape)", () => {
   assert.equal(fields[11], "1");
 });
 
+test("splitPipe: runtime column types must keep Value=/ (0378 K_51)", () => {
+  // loadProject 传入列类型；旧逻辑两套都亲和合法时一律 decoded → placed_flag 错位。
+  const types = [
+    "INTEGER",
+    "TEXT",
+    "TEXT",
+    "TEXT",
+    "INTEGER",
+    "INTEGER",
+    "INTEGER",
+    "INTEGER",
+    "REAL",
+    "INTEGER",
+    "INTEGER",
+    "INTEGER",
+    "INTEGER",
+    "TEXT",
+  ];
+  const line =
+    "2814749767106593|K_51|/?|LibraryGlobalFootprints:dome-tactile-pad|281474976710689||183600000|-113650000|0|||1||";
+  const fields = splitPipe(line, types);
+  assert.equal(fields[1], "K_51");
+  assert.equal(fields[2], "/?");
+  assert.equal(fields[11], "1");
+  const sw =
+    "2814749767121147|SW56|/|6502 Parts:SW_Cherry_MX_1.00u_PCB|281474976745003||336852500|-282070000||||1";
+  const swFields = splitPipe(sw, types);
+  assert.equal(swFields[1], "SW56");
+  assert.equal(swFields[2], "/");
+  assert.equal(swFields[11], "1");
+});
+
 test("splitPipe: Value with embedded pipes uses column affinity (0572 J8)", () => {
   // V5 写出 `5v|GND|Do` → `5v|/GND|/Do`；plain 恰为 14 列但 symbol_def_id=/Do 非整数。
   // 仅比列数会误选 plain → placed_flag 空 → 跳过焊盘闪；亲和打分须选 decoded。

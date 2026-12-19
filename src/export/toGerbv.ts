@@ -1588,6 +1588,80 @@ function projectToGerbvLayers(
       4,
     );
   };
+  /**
+   * 负片平面异形开窗。正交走 Gerber O/R（90° 互换宽高）；非正交椭圆走 %AMOVALD*。
+   * 槽孔角 = 引脚角 + HOLEROTATION（AD019 金标 O,1.5×4 竖槽）。
+   */
+  const emitPlaneClearFlash = (
+    img: GerbvImage,
+    cx: number,
+    cy: number,
+    widthMm: number,
+    heightMm: number,
+    angleDeg: number,
+    asOval: boolean,
+  ): void => {
+    if (!(widthMm > 1e-9) || !(heightMm > 1e-9)) return;
+    if (Math.abs(widthMm - heightMm) <= 0.05) {
+      img.addFlashCircle(cx, cy, 0.5 * (widthMm + heightMm));
+      return;
+    }
+    const ang = ((angleDeg % 360) + 360) % 360;
+    const angMod = ang % 180;
+    const ortho = angMod < 1 || Math.abs(angMod - 90) < 1;
+    let cw = widthMm;
+    let ch = heightMm;
+    if (ortho && Math.abs(angMod - 90) < 1) {
+      cw = heightMm;
+      ch = widthMm;
+    }
+    if (ortho) {
+      if (asOval) {
+        const flashObround = (img as unknown as { addFlashObround?: Function })
+          .addFlashObround;
+        if (typeof flashObround === "function") {
+          flashObround.call(img, cx, cy, cw, ch);
+          return;
+        }
+      }
+      img.addFlashRect?.(cx, cy, cw, ch);
+      return;
+    }
+    if (asOval) {
+      const flashHorizOval = (img as unknown as { addFlashHorizOval?: Function })
+        .addFlashHorizOval;
+      if (typeof flashHorizOval === "function") {
+        const alongY = heightMm + 1e-9 >= widthMm;
+        const stroke = alongY ? widthMm : heightMm;
+        const half = Math.abs(heightMm - widthMm) / 2;
+        const majorDeg = alongY ? ang + 90 : ang;
+        const mrad = (majorDeg * Math.PI) / 180;
+        const ex = half * Math.cos(mrad);
+        const ey = half * Math.sin(mrad);
+        flashHorizOval.call(
+          img,
+          cx,
+          cy,
+          stroke,
+          -ex,
+          -ey,
+          ex,
+          ey,
+          { altiumOval: true },
+        );
+        return;
+      }
+    }
+    const flashRotRect = (img as unknown as { addFlashRotRect?: Function })
+      .addFlashRotRect;
+    if (typeof flashRotRect === "function") {
+      flashRotRect.call(img, cx, cy, widthMm, heightMm, ang, {
+        altiumRotRect: true,
+      });
+      return;
+    }
+    img.addFlashRect?.(cx, cy, cw, ch);
+  };
   const planeClrForVia =
     altiumPlaneClearanceViaMm > 1e-9
       ? altiumPlaneClearanceViaMm
@@ -1967,18 +2041,6 @@ function projectToGerbvLayers(
       if (!inOuter) continue;
       if (pour.holes.some((h) => holeContains(h, xMm, yMm))) continue;
       return true;
-    }
-    return false;
-  };
-  /** Inside any pour outer (ignore holes) — plane CLEAR footprint. */
-  const viaInPourFootprint = (lid: number, xMm: number, yMm: number): boolean => {
-    const list = pourIslandsByLayer.get(lid);
-    if (!list) return false;
-    for (const pour of list) {
-      for (const o of pour.outers) {
-        if (xMm < o.minX || xMm > o.maxX || yMm < o.minY || yMm > o.maxY) continue;
-        if (pointInOrOnRing(xMm, yMm, o.xs, o.ys)) return true;
-      }
     }
     return false;
   };
@@ -2392,8 +2454,8 @@ function projectToGerbvLayers(
   /**
    * KiCad `solder_mask_min_width>0`（PlotSolderMaskLayer）：
    * 焊盘开窗几何放大 → Deflate(jtSquare) → ∪exact；
-   * F.Mask 上 fp_rect/fp_poly（SolderJumper 桥等）并入 exact（artwork），
-   * 不参与胀缩（大开窗被 Square 收会半面积，097）；靠与焊盘重叠合并。
+   * fp_rect/fp_poly 与焊盘同批 Inflate→Deflate，再 ∪exact（GenerateLayerPoly）。
+   * 只 ∪exact 时近距开窗不合并（0215）；exact 回并保住原开窗面积。
    * 圆：`kicadMaskCirclePoly`；RR/oval：`kicadMaskRoundRectPoly`（CornerList）。
    * maxError 见 `maskMaxErrDbu`（half 自适应）。
    * 合并推迟到 area_figure 之后，避免图元绕过 min_width。
@@ -3458,6 +3520,7 @@ function projectToGerbvLayers(
       slotW,
       slotH,
       isKicad,
+      drillAngle,
     } = pins.projectPin(row);
     if (owner && Number(owner.placed_flag) === 0) continue;
     // 同源 padstack 铜圆角：mask roundrect 半径应为 copper_r+margin。
@@ -3500,9 +3563,20 @@ function projectToGerbvLayers(
         const holeMm = hole > 0 ? dbuMm(hole) : 0;
         const pw = mm(Number(p.w));
         const ph = mm(Number(p.h));
-        // 开窗中心用盘心（SMD 可有 offset）；通孔无偏置时与孔心重合。
-        const flashX = Number.isFinite(Number(p.x)) ? mm(Number(p.x)) : pinXmm;
-        const flashY = Number.isFinite(Number(p.y)) ? mm(Number(p.y)) : pinYmm;
+        // 金标负片开窗在孔心（AD058 孔 −83.2,50.2 / 铜 −83.0,50.0）；SMD 仍用盘心。
+        const flashX =
+          hole > 0
+            ? pinXmm
+            : Number.isFinite(Number(p.x))
+              ? mm(Number(p.x))
+              : pinXmm;
+        const flashY =
+          hole > 0
+            ? pinYmm
+            : Number.isFinite(Number(p.y))
+              ? mm(Number(p.y))
+              : pinYmm;
+        const planeAng = hole > 0 ? drillAngle : Number(p.angle) || 0;
         // Scoped 平面规则：按对象求值 SCOPE1EXPRESSION（首条命中即生效；无命中回退板级）。
         // PadXSize_* 用真实分层盘径（Top/Mid1/Bottom），勿用平面层盘径近似（会误命中
         // 「顶/中/底三面同径」类规则，如 AD013 PlaneClearance_Via 16mil 9mil）。
@@ -3601,39 +3675,18 @@ function projectToGerbvLayers(
             hubH,
             reliefAir,
             reliefCond,
-            Number(p.angle) || 0,
+            planeAng,
           );
         } else if (holeMm > 1e-9 && !hasSlot) {
           img.addFlashCircle(flashX, flashY, holeMm + 2 * clr);
         } else if (hasSlot || (pw > 0 && ph > 0)) {
           // 异网/NoConnect：槽孔→slot+2×clr；否则铜盘+2×clr（SMD 矩形→金标 R）。
-          let cw = (hasSlot ? slotWm : pw) + 2 * clr;
-          let ch = (hasSlot ? slotHm : ph) + 2 * clr;
-          // addFlashRect 无转角：90°/270° 盘把宽高写入孔径（与金标 R,W×H 一致）。
-          const angMod = ((Number(p.angle) || 0) % 180 + 180) % 180;
-          if (Math.abs(angMod - 90) < 1) {
-            const t = cw;
-            cw = ch;
-            ch = t;
-          }
+          const cw = (hasSlot ? slotWm : pw) + 2 * clr;
+          const ch = (hasSlot ? slotHm : ph) + 2 * clr;
           const shape = String(p.shape || "").toLowerCase();
-          if (Math.abs(cw - ch) <= 0.05) {
-            img.addFlashCircle(flashX, flashY, 0.5 * (cw + ch));
-          } else if (
-            (shape === "oval" || shape === "obround" || hasSlot) &&
-            typeof (img as { addFlashObround?: Function }).addFlashObround ===
-              "function"
-          ) {
-            (img as { addFlashObround: Function }).addFlashObround(
-              flashX,
-              flashY,
-              cw,
-              ch,
-            );
-          } else {
-            // rect / roundrect：金标 %ADD*R*（AD074/012）；勿默认走 Obround。
-            img.addFlashRect?.(flashX, flashY, cw, ch);
-          }
+          const asOval =
+            hasSlot || shape === "oval" || shape === "obround";
+          emitPlaneClearFlash(img, flashX, flashY, cw, ch, planeAng, asOval);
         }
         continue;
       }
@@ -3761,12 +3814,13 @@ function projectToGerbvLayers(
         const padR = mm(Math.max(Number(p.w), Number(p.h)) / 2);
         const stackId = String(def?.padstack_def_id || "");
         // padstack 关闭抑制：未连通内层盘仍按 Regular 闪（14 PAD062 / 30 70RD50）。
-        // DYNAMIC：孤立机械孔（is_mechanical 且盘心不在 pour 外环内）金标仍闪；
-        // YES 胶片同条件金标不闪（14/30/48），故只在 pin_suppressed=2 放开。
+        // DYNAMIC：无脚号机械孔金标内层仍闪 Regular（24 80C52D / 43 NPTH / 23 C100H65），
+        // 含盘心落在 pour 外环内的 Dark+Clear。有脚号的板级安装孔（24 MTG125）金标只开窗。
+        // YES 胶片同条件金标不闪 Regular（14 LYR2），故只在 pin_suppressed=2 放开。
         const dynamicMechKeep =
           dynamicSuppressLayerIds.has(padLid) &&
           Number(row.is_mechanical) === 1 &&
-          !viaInPourFootprint(padLid, pinXmm, pinYmm);
+          !String(def?.pin_number || "").trim();
         if (!allegroKeepUnusedInternal.has(stackId) && !dynamicMechKeep) {
           const connected = suppressConnected(
             padLid,
@@ -3801,10 +3855,13 @@ function projectToGerbvLayers(
           xMm: sx + Number((xMm - sx).toFixed(dec)),
           yMm: sy + Number((yMm - sy).toFixed(dec)),
         });
+        // 闪点用盘心 p.x/y（含 PTH hole_offset）；孔心仍是 pinXmm/pinYmm。
+        const flashXmm = Number.isFinite(Number(p.x)) ? mm(Number(p.x)) : pinXmm;
+        const flashYmm = Number.isFinite(Number(p.y)) ? mm(Number(p.y)) : pinYmm;
         if (isPaste || (isMask && square)) {
           const q = quantizeFlashXyAltiumF32(
-            pinXmm,
-            pinYmm,
+            flashXmm,
+            flashYmm,
             sx,
             sy,
             square ? "squareDiv" : "rectMul",
@@ -3812,10 +3869,10 @@ function projectToGerbvLayers(
           const s = isPaste ? q : snapSheetRel(q.xMm, q.yMm, 5);
           flash = { ...p, x: s.xMm * MM_TO_DBU, y: s.yMm * MM_TO_DBU };
         } else if (isMask) {
-          const s = snapSheetRel(pinXmm, pinYmm, 5);
+          const s = snapSheetRel(flashXmm, flashYmm, 5);
           flash = { ...p, x: s.xMm * MM_TO_DBU, y: s.yMm * MM_TO_DBU };
         } else if (copperOrder.includes(layerKey)) {
-          const s = snapSheetRel(pinXmm, pinYmm, 4);
+          const s = snapSheetRel(flashXmm, flashYmm, 4);
           flash = { ...p, x: s.xMm * MM_TO_DBU, y: s.yMm * MM_TO_DBU };
         }
       }
@@ -3945,26 +4002,12 @@ function projectToGerbvLayers(
               hubH,
               reliefAir,
               reliefCond,
-              0,
+              drillAngle,
             );
           } else if (hasSlot) {
             const cw = slotWm + 2 * clr;
             const ch = slotHm + 2 * clr;
-            if (Math.abs(cw - ch) <= 0.05) {
-              img.addFlashCircle(pinXmm, pinYmm, 0.5 * (cw + ch));
-            } else if (
-              typeof (img as { addFlashObround?: Function }).addFlashObround ===
-              "function"
-            ) {
-              (img as { addFlashObround: Function }).addFlashObround(
-                pinXmm,
-                pinYmm,
-                cw,
-                ch,
-              );
-            } else {
-              img.addFlashRect?.(pinXmm, pinYmm, cw, ch);
-            }
+            emitPlaneClearFlash(img, pinXmm, pinYmm, cw, ch, drillAngle, true);
           } else {
             img.addFlashCircle(pinXmm, pinYmm, holeMm + 2 * clr);
           }
@@ -4969,10 +5012,10 @@ function projectToGerbvLayers(
         }
         // min_width>0：无孔填充阻焊图元并入 maskOpenings（与焊盘同批合并）。
         // 有孔 zone 仍即时写出（Clipper1/Clipper2 整树并入均抬 XOR，见 NOTES）。
-        // 无孔 kicad_mask_zone：Pcbnew 亦 Inflate → 非 artwork（0492 全无孔 zone）。
-        // fp_rect/poly 仍 artwork=只 ∪exact（097）。
+        // KiCad GenerateLayerPoly：焊盘与 fp/gr 图元一律 Inflate→Deflate，再 ∪exact。
+        // 勿把 fp_rect/poly 当 artwork 只 ∪exact（0215 近距开窗不合并）。
         if (maskAsPoly && isMaskLayer && !strokeOnly && holes.length === 0) {
-          const asArtwork = !kicadArtworkZone;
+          const asArtwork = false;
           for (let i = 0; i < outers.length; i++) {
             const oi =
               lid === 1001 ? plotRectOrderSegs(outers[i]!) : outers[i]!;
@@ -5220,8 +5263,6 @@ function projectToGerbvLayers(
             X: Math.round(x),
             Y: Math.round(poly.ys[j]!),
           })),
-          undefined,
-          true,
         );
       } else {
         fillRegionWithHoles(img, poly, [], strokeOnly);
@@ -5704,10 +5745,9 @@ function projectToGerbvLayers(
       textOpts.italic = true;
     }
 
-    // Altium Stroke 大框注释：CURRENT 单行内缩；Spy/FPGA 多行填距。
-    // 宽单行须粗笔（sw≥0.45），否则 AD001 「TOP SIDE COPPER」等标题框
-    // boxW/H≥5 会误内缩→铜/阻焊/锡膏 XOR。
-    // 多行排除 oversized（AD001 Digital Audio boxH≥2·n·H）。
+    // Altium Stroke 多行填距（Spy/FPGA）。单行框字 (sw,sw) 已在导入侧按
+    // isFrame/MULTILINE 写入 origin（AD003 CURRENT / AD058 BaseMod）；此处再
+    // strokeBoxPad 会叠缩一笔宽。多行排除 oversized（AD001 Digital Audio）。
     if (
       isAltiumLabel &&
       !wantTtf &&
@@ -5721,16 +5761,12 @@ function projectToGerbvLayers(
       const nLines = Math.max(1, lineParts.length);
       const oversized =
         multiline && boxHeightMm >= 2 * nLines * heightMm - 1e-6;
-      const wideSingle =
-        !multiline &&
-        strokeMm >= 0.45 - 1e-6 &&
-        boxWidthMm >= 5 * heightMm - 1e-6;
       const thickMulti =
         multiline &&
         !oversized &&
         strokeMm >= 0.25 - 1e-6 &&
         boxHeightMm >= 2.5 * heightMm - 1e-6;
-      if (wideSingle || thickMulti) textOpts.strokeBoxPad = true;
+      if (thickMulti) textOpts.strokeBoxPad = true;
     }
 
     if (mirrored && textOpts.inverted) {

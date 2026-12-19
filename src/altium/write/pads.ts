@@ -165,7 +165,16 @@ function stackKey(
   const tn = `${pad.tentSolder ? 1 : 0}${pad.tentSolderBot ? "b" : ""}`;
   const fh = pad.solderFromHoleEdge ? 1 : 0;
   const pl = pad.plated === false ? 0 : 1;
-  return `ad_${shapeTag}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_t${pad.sizeTopXMm.toFixed(3)}x${pad.sizeTopYMm.toFixed(3)}_i${pad.sizeMidXMm.toFixed(3)}x${pad.sizeMidYMm.toFixed(3)}_b${pad.sizeBotXMm.toFixed(3)}x${pad.sizeBotYMm.toFixed(3)}_st${pad.shapeTop}sm${pad.shapeMid}sb${pad.shapeBot}_r${pad.cornerRMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_s${pad.slotLenMm.toFixed(4)}_m${pad.solderExpMm.toFixed(4)}${pad.solderFromRule ? "r" : "m"}${mb}_p${pad.pasteExpMm.toFixed(4)}${pad.pasteFromRule ? "r" : "m"}_${side}${pad.thruHole ? 1 : 0}_h${pad.holeOnlyPad ? 1 : 0}_pl${pl}_tn${tn}_fh${fh}_ru${ru}${um}_mt${skipTopMask ? 0 : 1}_mb${skipBotMask ? 0 : 1}`;
+  const off =
+    Math.abs(pad.holeOffsetXMm) > 1e-12 || Math.abs(pad.holeOffsetYMm) > 1e-12
+      ? `_o${pad.holeOffsetXMm.toFixed(4)},${pad.holeOffsetYMm.toFixed(4)}`
+      : "";
+  const slotA =
+    Math.abs(pad.slotAngleDeg) > 1e-9 ? `_slot${pad.slotAngleDeg}` : "";
+  const midL = pad.sizeMidXByLayer
+    ? `_ml${pad.sizeMidXByLayer.map((v, i) => (i ? (v ?? "").toString() : "")).join(",")}`
+    : "";
+  return `ad_${shapeTag}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_t${pad.sizeTopXMm.toFixed(3)}x${pad.sizeTopYMm.toFixed(3)}_i${pad.sizeMidXMm.toFixed(3)}x${pad.sizeMidYMm.toFixed(3)}_b${pad.sizeBotXMm.toFixed(3)}x${pad.sizeBotYMm.toFixed(3)}_st${pad.shapeTop}sm${pad.shapeMid}sb${pad.shapeBot}_r${pad.cornerRMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_s${pad.slotLenMm.toFixed(4)}_m${pad.solderExpMm.toFixed(4)}${pad.solderFromRule ? "r" : "m"}${mb}_p${pad.pasteExpMm.toFixed(4)}${pad.pasteFromRule ? "r" : "m"}_${side}${pad.thruHole ? 1 : 0}_h${pad.holeOnlyPad ? 1 : 0}_pl${pl}_tn${tn}_fh${fh}_ru${ru}${um}${off}${slotA}${midL}_mt${skipTopMask ? 0 : 1}_mb${skipBotMask ? 0 : 1}`;
 }
 
 function padGeomTypes(pad: AltiumPad): {
@@ -211,6 +220,27 @@ function copperSizeForScope(
   return axisPair(pad.sizeBotXMm, pad.sizeBotYMm);
 }
 
+/** 物理内层 → Altium Mid 序号尺寸；无逐层表则回退 MIDXSIZE。 */
+function copperSizeForInnerPhys(
+  pad: AltiumPad,
+  physIdx: number,
+  stackCu: readonly { altiumIndex: number }[],
+): { x: number; y: number } | null {
+  const alt = stackCu[physIdx]?.altiumIndex;
+  if (alt != null && alt >= 2 && alt <= 31 && pad.sizeMidXByLayer) {
+    const midN = alt - 1;
+    const x = pad.sizeMidXByLayer[midN];
+    const y = pad.sizeMidYByLayer?.[midN];
+    if (x != null || y != null) {
+      return axisPair(
+        x ?? pad.sizeMidXMm,
+        y ?? (x != null && x > 1e-9 ? x : pad.sizeMidYMm),
+      );
+    }
+  }
+  return copperSizeForScope(pad, "mid");
+}
+
 function appendPadGeom(
   ctx: WriteCtx,
   stackNode: string,
@@ -243,6 +273,11 @@ function appendPadGeom(
   const w = mmToStore(Math.max(0, sx + 2 * expandMm));
   const h = mmToStore(Math.max(0, sy + 2 * expandMm));
   const gid = ctx.edit.nextId("pad_geometry", TableId.PadGeometry);
+  // PTH：孔在 LOCATION，铜/阻焊按局部 hole_offset 闪（pinGeometry 再旋到板坐标）。
+  const pthOff =
+    pad.thruHole && pad.drillMm > 1e-9
+      ? { x: pad.holeOffsetXMm || 0, y: pad.holeOffsetYMm || 0 }
+      : { x: 0, y: 0 };
   ctx.edit.table("pad_geometry").add({
     id: gid,
     layer_scope: scope,
@@ -256,6 +291,8 @@ function appendPadGeom(
     diameter_mm: gtype === 2 ? String(w) : "0",
     corner_radius_mm:
       gtype === 3 ? String(mmToStore(Math.max(0, cornerR + expandMm))) : "0",
+    offset_x_mm: String(mmToStore(pthOff.x)),
+    offset_y_mm: String(mmToStore(pthOff.y)),
     rotation_deg: "0",
   });
   ctx.edit.addNode(gid, stackNode);
@@ -315,6 +352,7 @@ function ensureStack(
       onPasteLayer ? pasteLayerId : onSilkLayer ? silkLayerId : pad.thruHole ? botCu : smdCu,
     ),
     number: pad.name,
+    hole_rotation_deg: String(pad.slotAngleDeg || 0),
   });
   const stackNode = ctx.edit.addNode(stackId);
 
@@ -376,9 +414,20 @@ function ensureStack(
       const botSz = copperSizeForScope(pad, "bot");
       if (topSz) appendPadGeom(ctx, stackNode, pad, topCu, "Begin", 0, topSz, pad.shapeTop);
       // mid 几何始终写入：铺铜把 pad 当障碍开窗；unusedMidRemoved 只影响导出暗闪（_um）。
-      if (midSz) {
+      if (midSz || pad.sizeMidXByLayer) {
         for (let i = 1; i < copper - 1; i++) {
-          appendPadGeom(ctx, stackNode, pad, topCu + i, `Inner_${i}`, 0, midSz, pad.shapeMid);
+          const layerMid = copperSizeForInnerPhys(pad, i, ctx.src.stack.copper);
+          if (!layerMid) continue;
+          appendPadGeom(
+            ctx,
+            stackNode,
+            pad,
+            topCu + i,
+            `Inner_${i}`,
+            0,
+            layerMid,
+            pad.shapeMid,
+          );
         }
       }
       if (botCu !== topCu && botSz) {
@@ -526,9 +575,9 @@ function ensureStack(
 }
 
 /**
- * Pads6 hole_offset 在焊盘局部坐标；旋转到板坐标后加到 LOCATION。
- * 仅 SMD（无钻）：金标 Gerber 铜/阻焊/锡膏闪点含此偏移（AD001 U5/SW3）。
- * PTH 的 hole offset 只动孔心，铜仍在 LOCATION，此处不并入 abs。
+ * Pads6 hole_offset 在焊盘局部坐标。
+ * SMD 无钻：偏移并入闪点（AD001 U5/SW3）。
+ * PTH：孔心留在 LOCATION，铜/阻焊偏移写在 pad_geometry.offset_*（AD058）。
  */
 function padFlashXy(pad: AltiumPad): { x: number; y: number } {
   let x = pad.xMm;
@@ -556,10 +605,12 @@ function padToLocal(
   const rad = (-host.angleDeg * Math.PI) / 180;
   const c = Math.cos(rad);
   const s = Math.sin(rad);
+  const delta = pad.angleDeg - host.angleDeg;
   return {
     x: dx * c - dy * s,
     y: dx * s + dy * c,
-    rot: pad.angleDeg - host.angleDeg,
+    // 与 V5 pinAngle 一致：底面器件局部角取反，worldPinAngle 再按 is_mirrored 还原板角。
+    rot: host.onBottom ? -delta : delta,
   };
 }
 

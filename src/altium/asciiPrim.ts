@@ -169,6 +169,7 @@ function emptyPad(): AltiumPad {
     sizeBotYMm: 0,
     drillMm: 0,
     slotLenMm: 0,
+    slotAngleDeg: 0,
     holeOffsetXMm: 0,
     holeOffsetYMm: 0,
     angleDeg: 0,
@@ -307,10 +308,38 @@ export function commitAsciiPad(
   pad.sizeTopYMm = layerAxis("TOPYSIZE", hasTop, pad.sizeYMm || pad.sizeXMm);
   pad.sizeMidXMm = layerAxis("MIDXSIZE", hasMid, pad.sizeXMm);
   pad.sizeMidYMm = layerAxis("MIDYSIZE", hasMid, pad.sizeYMm || pad.sizeXMm);
+  // MID2XSIZE… 覆盖对应 Mid；缺键回退 MIDXSIZE（AD058 安装孔 Mid2/3=4mm）。
+  {
+    const xs: number[] = [];
+    const ys: number[] = [];
+    xs[1] = pad.sizeMidXMm;
+    ys[1] = pad.sizeMidYMm;
+    let any = false;
+    for (let n = 2; n <= 30; n++) {
+      const xk = `MID${n}XSIZE`;
+      const yk = `MID${n}YSIZE`;
+      if (!props.has(xk) && !props.has(yk)) continue;
+      xs[n] = props.has(xk) ? asciiLenMm(props.get(xk) ?? "") : pad.sizeMidXMm;
+      ys[n] = props.has(yk)
+        ? asciiLenMm(props.get(yk) ?? "")
+        : xs[n]! > 1e-9
+          ? xs[n]!
+          : pad.sizeMidYMm;
+      any = true;
+    }
+    if (any) {
+      pad.sizeMidXByLayer = xs;
+      pad.sizeMidYByLayer = ys;
+    }
+  }
   pad.sizeBotXMm = layerAxis("BOTXSIZE", hasBot, pad.sizeXMm);
   pad.sizeBotYMm = layerAxis("BOTYSIZE", hasBot, pad.sizeYMm || pad.sizeXMm);
   pad.drillMm = asciiLenMm(props.get("HOLESIZE") ?? "");
   pad.angleDeg = Number.parseFloat((props.get("ROTATION") ?? "").trim() || "0");
+  {
+    const holeRot = Number.parseFloat((props.get("HOLEROTATION") ?? "").trim() || "0");
+    pad.slotAngleDeg = Number.isFinite(holeRot) ? holeRot : 0;
+  }
   const layerName = props.get("LAYER") ?? "";
   pad.altiumLayer = altiumLayerFromName(layerName);
   if (pad.altiumLayer <= 0) return false;

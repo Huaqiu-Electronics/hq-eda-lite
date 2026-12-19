@@ -100,6 +100,15 @@ function readPadHoleOffsetMm(sub5: Buffer): { x: number; y: number } {
   return { x: auToMmFlash(rdI32(sub5, offX0)), y: auToMmFlash(rdI32(sub5, offY0)) };
 }
 
+/** APAD6 slotrot：holeshape@262 + slot@263 之后的 IEEE double（度）。 */
+function readPadSlotAngleDeg(sub5: Buffer): number {
+  if (sub5.length < 596) return 0;
+  const off = 29 * 4 + 29 * 4 + 29 + 1 + 1 + 4;
+  if (off + 8 > sub5.length) return 0;
+  const deg = sub5.readDoubleLE(off);
+  return Number.isFinite(deg) ? deg : 0;
+}
+
 export function appendAltiumArc(
   cx: number,
   cy: number,
@@ -380,6 +389,7 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
       sizeBotYMm: botY,
       drillMm: auToMm(rdI32(body, 45)),
       slotLenMm: 0,
+      slotAngleDeg: 0,
       holeOffsetXMm: 0,
       holeOffsetYMm: 0,
       angleDeg: 0,
@@ -451,6 +461,7 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
     pad.compIndex = comp === kCompNone ? -1 : comp;
     if (net !== kNetNone && net < netNames.length) pad.netName = netNames[net]!;
     pad.slotLenMm = readPadSlotLenMm(subs[5]!, pad.drillMm);
+    pad.slotAngleDeg = readPadSlotAngleDeg(subs[5]!);
     const holeOff = readPadHoleOffsetMm(subs[5]!);
     pad.holeOffsetXMm = holeOff.x;
     pad.holeOffsetYMm = holeOff.y;
@@ -459,6 +470,27 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
     if (s5.length >= 596 && s5[532] === 9) pad.cornerPct = s5[564];
     if (pad.removeUnusedPadShapes && s5.length >= 628) {
       pad.unusedMidRemoved = Array.from(s5.subarray(596, 628), (v) => v !== 0);
+    }
+    // APAD6 inner_size[0]=Mid2（KiCad In2）；Mid1 仍用 Pads6 midsize。
+    if (s5.length >= 232) {
+      const xs: number[] = [];
+      const ys: number[] = [];
+      xs[1] = pad.sizeMidXMm;
+      ys[1] = pad.sizeMidYMm;
+      let any = false;
+      for (let i = 0; i < 29; i++) {
+        const x = auToMm(rdI32(s5, i * 4));
+        const y = auToMm(rdI32(s5, 29 * 4 + i * 4));
+        xs[i + 2] = x;
+        ys[i + 2] = y;
+        if (Math.abs(x - pad.sizeMidXMm) > 1e-9 || Math.abs(y - pad.sizeMidYMm) > 1e-9) {
+          any = true;
+        }
+      }
+      if (any) {
+        pad.sizeMidXByLayer = xs;
+        pad.sizeMidYByLayer = ys;
+      }
     }
     // 勿对 mid≪top 空网通孔强置 unusedMidRemoved：金标 In* 仍闪 mid
     //（AD024 安装孔 D158=C3.81）；In* 大面积来自 Pads6/Vias6 双写 via。
@@ -958,6 +990,8 @@ export function parseAltiumTexts(
       boxWidthMm = boxW - 2 * marginMm;
       text.boxWidthMm = boxW;
       text.boxHeightMm = boxH;
+      // 反白框金标按外框 INVRECT 对齐（AD049 CAM 2）；margin 不参与 just 锚点。
+      if (text.invertedRect) boxWidthMm = boxW;
       // body[230]=Frame：AD049 等 bodyLen=232（remaining=95<103）仍有该字节；
       // 勿用 remaining≥103 门控，否则非 Frame 被回退成 boxW∧boxH→误锚点。
       if (body.length > 230) {
@@ -989,7 +1023,7 @@ export function parseAltiumTexts(
       }
       // Stroke justCode=6：
       // - justValid=0 小框（boxW≤2×H，AD001 脚位「1」）：内缩 (sw,sw) 再按左下。
-      // - 其余（含 justValid=1，AD073 OSC Tune）：bottom_center 后只沿局部 Y 内缩 sw。
+      // - 其余（含 justValid=1，AD073 OSC Tune）：bottom_center 后再内缩 (sw,sw)。
       //   ASCII 无 justValid，大框 jc6 一律走后支；二进制 jv1 曾漏内缩 → AD073 F Silk~197。
       if (
         justCode === 6 &&
@@ -1064,12 +1098,10 @@ export function parseAltiumTexts(
     }
     if (!usedJc) applyAltiumTextAnchor(text, justCode, justValid, boxWidthMm);
     if (strokeJc6InsetAfterAnchor > 0) {
-      // just=6 已 bottom_center：金标墨心在框心（AD073 OSC Tune），只沿局部 Y 内缩 sw。
       const d = strokeLocalInsetDeltaMm(
         text.angleDeg,
         strokeJc6InsetAfterAnchor,
         text.mirrored,
-        0,
       );
       text.xMm += d.dx;
       text.yMm += d.dy;
