@@ -927,6 +927,34 @@ export function boardOutlineFromProps(boardProps: PropMap): AltiumRegion | null 
   };
 }
 
+/** ASCII 记录键：字母数字与 `.` `_`（LOCATION.X / V9_STACK_LAYER1_NAME）。 */
+function isAsciiPropKeyChar(c: string): boolean {
+  const code = c.charCodeAt(0);
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    c === "_" ||
+    c === "."
+  );
+}
+
+/**
+ * 下一字段起点：`|KEY=`。TEXT 值可含 `|`（AD077 `20 | 10 V/V`），
+ * 不能把值内每个 `|` 当分隔，否则 WIDTH 丢失、笔宽 0。
+ */
+function findNextAsciiPropSep(body: string, from: number): number {
+  const n = body.length;
+  for (let k = from; k < n; k++) {
+    if (body[k] !== "|") continue;
+    let p = k + 1;
+    if (p >= n || !isAsciiPropKeyChar(body[p]!)) continue;
+    while (p < n && isAsciiPropKeyChar(body[p]!)) p++;
+    if (p < n && body[p] === "=") return k;
+  }
+  return n;
+}
+
 export function parseAsciiProps(body: string): PropMap {
   const props: PropMap = new Map();
   let i = 0;
@@ -936,18 +964,18 @@ export function parseAsciiProps(body: string): PropMap {
       i++;
     }
     if (i >= n) break;
+    const next = findNextAsciiPropSep(body, i);
     const eq = body.indexOf("=", i);
-    if (eq < 0) break;
-    const key = body.slice(i, eq).trim();
-    let j = eq + 1;
-    // 值可含 TEXT 多行 \r\n；仅以 | 分隔。若值内遇换行就截断会丢 WIDTH 等后续键
-    // （AD001 RGB/Digital Audio 等 → 笔宽 0 → F Silk ~313）。
-    while (j < n && body[j] !== "|") {
-      j++;
+    if (eq < 0 || eq >= next) {
+      i = next;
+      continue;
     }
-    const val = body.slice(eq + 1, j);
+    const key = body.slice(i, eq).trim();
+    // 值可含 TEXT 多行 \r\n 与 `|`；字段边界是下一 `|KEY=`。
+    // 若值内遇换行就截断会丢 WIDTH 等后续键（AD001 RGB → 笔宽 0）。
+    const val = body.slice(eq + 1, next);
     if (key) props.set(key.toUpperCase(), val);
-    i = j;
+    i = next;
   }
   return props;
 }

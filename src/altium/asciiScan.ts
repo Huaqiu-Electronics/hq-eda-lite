@@ -35,6 +35,7 @@ import { fillAltiumRuleFromProps } from "./ruleScan.js";
 import { parseAltiumStack } from "./stackScan.js";
 import {
   applyAltiumTextAnchor,
+  applyAltiumTextJustAlignOnly,
   applyPhysicalDesignators,
   strokeLocalInsetDeltaMm,
   expandAltiumSpecialText,
@@ -194,6 +195,8 @@ function fillAsciiText(
   if (text.altiumLayer <= 0) text.altiumLayer = 33;
   text.xMm = asciiLenMm(props.get("X") ?? "");
   text.yMm = asciiLenMm(props.get("Y") ?? "");
+  const storedXMm = text.xMm;
+  const storedYMm = text.yMm;
   text.heightMm = asciiLenMm(props.get("HEIGHT") ?? "");
   if (text.heightMm <= 0) text.heightMm = 1;
   text.angleDeg = Number.parseFloat((props.get("ROTATION") ?? "").trim() || "0");
@@ -306,6 +309,7 @@ function fillAsciiText(
     justValid = true;
   }
   let strokeJc6InsetAfterAnchor = 0;
+  const justCodeRaw = justCode;
   // Stroke justCode=6：小框脚位「1」先内缩 (sw,sw) 再左下；大框先 bottom_center 再内缩。
   if (
     justCode === 6 &&
@@ -333,7 +337,26 @@ function fillAsciiText(
     // 非反白框：INVRECT* / X1X2 已写入 boxWidthMm；锚点仍要用框宽。
     boxW = text.boxWidthMm;
   }
-  applyAltiumTextAnchor(text, justCode, justValid, boxW);
+  // 真框：Altium 写出 JUSTIFICATIONCENETER* 即金标锚点（AD073 OSC Tune）。
+  // 无框位号（AD001 P2）即使带该字段仍以 X/Y 为落点，金标与存储点一致。
+  const hasJc =
+    (isFrame || text.invertedRect) &&
+    props.has("JUSTIFICATIONCENETERX") &&
+    props.has("JUSTIFICATIONCENETERY");
+  const jcX = hasJc ? asciiLenMm(props.get("JUSTIFICATIONCENETERX") ?? "") : 0;
+  const jcY = hasJc ? asciiLenMm(props.get("JUSTIFICATIONCENETERY") ?? "") : 0;
+  // JC≠X/Y：存储点仍是框角，金标落在 JustificationCenter（AD073 OSC Tune）。
+  // JC≡X/Y：该字段未给出新落点，仍走原 just/内缩（AD001 SW1 / 脚位「1」）。
+  const jcMoved =
+    hasJc &&
+    (Math.abs(jcX - storedXMm) > 1e-6 || Math.abs(jcY - storedYMm) > 1e-6);
+  if (jcMoved) {
+    text.xMm = jcX;
+    text.yMm = jcY;
+    applyAltiumTextJustAlignOnly(text, justCodeRaw);
+  } else {
+    applyAltiumTextAnchor(text, justCode, justValid, boxW);
+  }
   if (strokeJc6InsetAfterAnchor > 0) {
     const d = strokeLocalInsetDeltaMm(
       text.angleDeg,

@@ -172,11 +172,7 @@ export function pinGeometry(project: Project) {
         let syntheticPaste = false;
         const ring = freePolyByGeom.get(String(g.id));
         if (!isFpt && ring && ring.length >= 3) {
-          // 与 outline 相同：底面 sign=-1 时局部 X 取反。轮廓点仍是焊盘局部坐标，
-          // 旋转由导出侧按 pad.angle 施加；此处只做放置镜像，避免 BOTTOM FreePoly
-          // 世界中心偏 2·cx（07 U258 等）。
-          customPts = ring.map((p) => ({ x: sign * p.x, y: p.y }));
-          if (sign < 0) customPts.reverse();
+          customPts = ring.map((p) => ({ x: p.x, y: p.y }));
           customMerged = true;
         }
         try {

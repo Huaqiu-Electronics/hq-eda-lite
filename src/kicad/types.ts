@@ -121,6 +121,11 @@ export type KicadText = {
   /** fp_text value / property Value */
   isValue?: boolean;
   knockout: boolean;
+  /**
+   * knockout 文本的 render_cache 字形（板坐标）。扫描收尾做成 hull−glyphs，
+   * 不把字形当阳文 area_figure。
+   */
+  knockoutGlyphs?: KicadPt[][];
   /** KiCad `unlocked`（节点级或 `(at … unlocked)`）：关闭 keep_upright。 */
   unlocked?: boolean;
   /** KiCad `(font (face "…"))` TrueType 族名；空=stroke。 */
@@ -259,6 +264,8 @@ export type KicadPoly = {
   filled: boolean;
   layer: string;
   ownerRef: string;
+  /** knockout hull−glyphs 的孔；写出 contour_type=2。 */
+  holes?: KicadPt[][];
   /** KiCad render_cache polygons are already in absolute board coordinates. */
   absolute?: boolean;
   isRenderCache?: boolean;

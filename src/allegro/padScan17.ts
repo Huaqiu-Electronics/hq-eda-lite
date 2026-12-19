@@ -123,6 +123,7 @@ interface PadSize {
   hasCopper: boolean;
   name: string;
   fromGeom: boolean;
+  keepUnusedInternal: boolean;
 }
 
 function indexPadSizes17(
@@ -179,6 +180,8 @@ function indexPadSizes17(
       hasCopper: false,
       name,
       fromGeom: false,
+      // 17.x layerMode 257：padstack 未勾选 Suppress unconnected internal pads。
+      keepUnusedInternal: layerMode === 257,
     };
     nameByKey.set(key, name);
     const geom = readPadGeom17(data, i, board.units, board.copperCount, figMap);
@@ -371,6 +374,7 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
         figType: sz.figType,
         layerGeometries: sz.layers,
         hasCopper: sz.hasCopper,
+        keepUnusedInternal: sz.keepUnusedInternal,
         stackName: sz.name,
         netName: instanceNets.get(comp.key)?.get(pinKey) ?? "",
         sourcePinKey: pinKey,
@@ -434,6 +438,7 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
         figType: size.figType,
         layerGeometries: size.layers,
         hasCopper: size.hasCopper,
+        keepUnusedInternal: size.keepUnusedInternal,
         stackName: size.name,
         netName: "",
         sourcePinKey: pinKey,

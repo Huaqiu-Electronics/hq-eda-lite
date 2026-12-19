@@ -351,7 +351,15 @@ function readFigures(
 }
 
 function emptyGeom(): AllegroPadGeom {
-  return { xMm: 0, yMm: 0, drillMm: 0, figType: 0, hasCopper: false, layers: [] };
+  return {
+    xMm: 0,
+    yMm: 0,
+    drillMm: 0,
+    figType: 0,
+    hasCopper: false,
+    layers: [],
+    keepUnusedInternal: false,
+  };
 }
 
 /** Build a local FIG ring for regular pad primitives shifted by (dx,dy). */
@@ -603,6 +611,8 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
     const startLayer = index.word(at) >>> 24;
     const result = emptyGeom();
     result.drillMm = units.rawToMm(index.word(at + 16) | 0);
+    // 16.x padstack +43：1=不抑制未连接内层盘，2=允许抑制。与 30 金标 unused 闪盘逐栈对齐。
+    result.keepUnusedInternal = at + 43 < index.data.length && index.data[at + 43] === 1;
     for (let layerIndex = 0; layerIndex < count; layerIndex++) {
       const absLayer = startLayer + layerIndex;
       const layer: AllegroPadLayer = {
@@ -711,6 +721,7 @@ function blankPad(): AllegroPad {
     figType: 0,
     layerGeometries: [],
     hasCopper: true,
+    keepUnusedInternal: false,
     stackName: "",
     netName: "",
     sourcePinKey: 0,
@@ -907,6 +918,7 @@ export function readPins(index: NativeIndex, board: AllegroBoard, reader: PadRea
       pad.drillMm = geom.drillMm;
       pad.figType = geom.figType;
       pad.hasCopper = geom.hasCopper;
+      pad.keepUnusedInternal = !!geom.keepUnusedInternal;
       pad.layerGeometries = expandNamedPasteArray(geom.layers, pad.stackName);
       result.push(pad);
       current = index.word(at + 20);

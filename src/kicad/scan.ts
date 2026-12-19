@@ -21,7 +21,7 @@
  * - 修改本文件后请保持注释行占比 ≥5%（仓库硬性约定）。
  * - 双路径回归入口：temp-samples/Kicad_400/_dual_work/run_timed_batch.py。
  * - 文本粗细：缺 thickness 勿填 0.15；`(bold yes)` 须识别（见 parseTextNode）。
- * - knockout 多行整块写入在 write/graphics，本文件只置 knockout 标志。
+ * - knockout 多行整块写入在 write/graphics；有 render_cache 时收尾做 hull−glyphs。
  */
 import fs from "fs";
 import {
@@ -69,6 +69,7 @@ import {
   unionRings,
 } from "./customPadUnion";
 import { cubicBezierPolylineMaxError } from "../geometry/bezier";
+import { applyKnockoutRenderCaches } from "./knockoutCache";
 import {
   KicadArc,
   KicadBoard,
@@ -713,6 +714,13 @@ function appendTextRenderCache(
   for (const polygon of children(cache, "polygon")) {
     const pts = readPts(polygon);
     if (pts.length < 3) continue;
+    // knockout 的 cache 是字形，不是成图；收尾按 hull−glyphs 做阴文。
+    if (text.knockout) {
+      if (!text.knockoutGlyphs) text.knockoutGlyphs = [];
+      text.knockoutGlyphs.push(pts);
+      text.hasRenderCache = true;
+      continue;
+    }
     board.polys.push({
       pts,
       widthMm: 0,
@@ -734,7 +742,13 @@ function parsePad(node: KicadNode): KicadPad | null {
   if (!at) return null;
   const size = child(node, "size");
   const sizeX = size ? numReal(atomAt(size, 1)) : 0;
-  const sizeY = size ? numReal(atomAt(size, 2)) : sizeX;
+  // KiCad Plot Pad CIRCLE 只用 GetSize().x；旧板 size 两轴可不等（0702 3.5×2.5 → C,3.5）。
+  const sizeY =
+    shape.toLowerCase() === "circle"
+      ? sizeX
+      : size
+        ? numReal(atomAt(size, 2), sizeX)
+        : sizeX;
   let drillMm = 0;
   let drillX = 0;
   let drillY = 0;
@@ -1848,6 +1862,8 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
   }
   // ${COMPANY} 等在导入时替换，写出只使用展开后的正文。
   expandImportedBoardText(board);
+  // 封装文字已变换到板坐标后再做 knockout hull（cache 本身已是绝对坐标）。
+  applyKnockoutRenderCaches(board);
 
   return board;
 }

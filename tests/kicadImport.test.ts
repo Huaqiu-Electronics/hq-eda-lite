@@ -121,8 +121,9 @@ test("Gerber plots layer-specific zone caches and original Edge.Cuts strokes", (
   assert.deepEqual(project.rows("copper_pour").map((r) => Number(r.layer_id)).sort(), [0, 1, 3]);
   assert.equal(project.rows("graphic_label").filter((r) => r.text === "BOX").length, 1);
   assert.equal(project.rows("graphic_path").filter((r) => r.layer_id === "0").length, 4);
+  // 纯锡膏焊盘无铜，KiCad GetSolderPasteMargin clearance=0，开窗保持 1 mm。
   assert.ok(project.rows("pad_geometry").some(
-    (r) => r.layer_id === "1003" && r.width_mm === "800000" && r.height_mm === "800000",
+    (r) => r.layer_id === "1003" && r.width_mm === "1000000" && r.height_mm === "1000000",
   ));
   assert.match(files.get("CopperTop.GTL") ?? "", /G36\*/);
   assert.match(files.get("CopperBottom.GBL") ?? "", /G36\*/);
@@ -142,6 +143,52 @@ test("Gerber plots layer-specific zone caches and original Edge.Cuts strokes", (
   const outline = files.get("BoardOutline.GKO") ?? "";
   assert.match(outline, /%ADD\d+C,0\.0750*\*%/);
   assert.doesNotMatch(outline, /G36\*/);
+});
+
+test("legacy circle pads flash KiCad size.x even when size y differs", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-circle-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "circle.kicad_pcb");
+  const hqpcbxPath = path.join(tmp, "circle.hqpcbx");
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20240108) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user))
+    (setup) (net 0 "")
+    (footprint "D" (layer "F.Cu") (at 10 10)
+      (pad "1" thru_hole circle (at 0 0) (size 3.5 2.5) (drill 1.6) (layers "*.Cu" "*.Mask"))))`);
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const project = loadProject(hqpcbxPath);
+  const copper = project.rows("pad_geometry").find((r) => r.layer_scope === "Begin");
+  assert.equal(copper?.shape_class, "circle");
+  assert.equal(copper?.width_mm, "3500000");
+  assert.equal(copper?.height_mm, "3500000");
+  const gerber = new Map(projectToGerberFiles(project).files.map((f) => [f.name, f.data.toString()]));
+  assert.match(gerber.get("CopperTop.GTL") ?? "", /%ADD\d+C,3\.5/);
+  assert.doesNotMatch(gerber.get("CopperTop.GTL") ?? "", /G36\*/);
+});
+
+test("knockout text with render_cache plots hull minus glyphs", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-knockout-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "knockout.kicad_pcb");
+  const hqpcbxPath = path.join(tmp, "knockout.hqpcbx");
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20240108) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user))
+    (setup) (net 0 "")
+    (gr_text "I" (at 5 5 0) (layer "F.SilkS" knockout)
+      (effects (font (size 1 1) (thickness 0.15)))
+      (render_cache "I" 0
+        (polygon (pts (xy 4.8 4.6) (xy 5.2 4.6) (xy 5.2 5.4) (xy 4.8 5.4))))))`);
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const project = loadProject(hqpcbxPath);
+  const silk = project.rows("area_figure").filter((r) => r.usage_raw === "F.SilkS");
+  assert.equal(silk.length, 1);
+  assert.equal(silk[0].figure_name, "kicad_filled_poly");
+  const holes = project.rows("area_figure_contour").filter(
+    (r) => r.area_figure_id === silk[0].id && r.contour_type === "2",
+  );
+  assert.equal(holes.length, 1);
+  const gerber = new Map(projectToGerberFiles(project).files.map((f) => [f.name, f.data.toString()]));
+  assert.match(gerber.get("SilkTop.GTO") ?? "", /G36\*/);
 });
 
 test("a KiCad mask zone hole stays local to the zone", () => {

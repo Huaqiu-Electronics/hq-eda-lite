@@ -38,6 +38,9 @@ export function flipKicadBoardYToHq(board: KicadBoard): void {
   // 多边形只翻坐标，不 reverse 顶点（丝印角序由 writeGraphics 规范）。
   for (const poly of board.polys) {
     for (const pt of poly.pts) flipPt(pt);
+    for (const hole of poly.holes || []) {
+      for (const pt of hole) flipPt(pt);
+    }
   }
   for (const fp of board.footprints) {
     fp.yMm = -fp.yMm;

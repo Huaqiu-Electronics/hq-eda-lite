@@ -30,6 +30,7 @@ import {
   parseAltiumTexts,
   parseAltiumSmartUnions,
   parseAltiumWideStrings,
+  rewriteAltiumLayerStackTableFromBoard6,
 } from "./primScan.js";
 import { parseAltiumRules } from "./ruleScan.js";
 import { parseAltiumStack } from "./stackScan.js";
@@ -404,6 +405,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
     board.notes,
     smartUnions,
   );
+  rewriteAltiumLayerStackTableFromBoard6(board.texts, boardProps, smartUnions);
   applyPhysicalDesignators(board);
   for (const text of board.texts) {
     const comp = text.compIndex >= 0 && text.compIndex < board.comps.length ? board.comps[text.compIndex]! : null;

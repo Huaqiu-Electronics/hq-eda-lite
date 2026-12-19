@@ -94,6 +94,11 @@ export interface AllegroPadGeom {
   figType: number;
   hasCopper: boolean;
   layers: AllegroPadLayer[];
+  /**
+   * Padstack 关闭「Suppress unconnected internal pads」时为 true。
+   * 17.x：layerMode==257；16.x：记录 +43 == 1。金标内层仍闪未连通盘。
+   */
+  keepUnusedInternal?: boolean;
 }
 
 export interface AllegroPad {
@@ -117,6 +122,8 @@ export interface AllegroPad {
   angleDeg: number;
   onBottom: boolean;
   ownerName: string;
+  /** 源 padstack 关闭未连接内层盘抑制；写入 padstack_def.usage_raw。 */
+  keepUnusedInternal?: boolean;
 }
 
 export interface AllegroVia {

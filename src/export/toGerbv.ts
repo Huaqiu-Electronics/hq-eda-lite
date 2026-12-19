@@ -2646,7 +2646,7 @@ function projectToGerbvLayers(
       const hh = (p.h || p.w) / 2;
       const half = maskHalfNm;
       // 旋转用 cosPad/sinPad（CW）；90° swap 场景由角度本身涵盖。
-      if (isCircle && Math.abs(hw - hh) < 0.5) {
+      if (isCircle) {
         const exact = polyToNmRing(
           kicadMaskCirclePoly(0, 0, hw, maskMaxErrDbu),
           p.x,
@@ -2669,10 +2669,7 @@ function projectToGerbvLayers(
       }
       let poly: Polyline | null = null;
       let inflatedPoly: Polyline | null = null;
-      if (isCircle) {
-        // 非正圆：仍按椭圆采样，放大走 jtRound。
-        poly = ellipsePoly(0, 0, hw, hh);
-      } else if (isOv) {
+      if (isOv) {
         if (Math.abs(p.w - (p.h || p.w)) < 0.5) {
           const exact = polyToNmRing(
             kicadMaskCirclePoly(0, 0, hw, maskMaxErrDbu),
@@ -2898,18 +2895,37 @@ function projectToGerbvLayers(
         if (allegroBake) {
           flashPts = bakeReflectMm(ptsMm);
           rotDeg = 0;
+        } else if (exportProfile.vendor === "allegro" && padMirrored) {
+          // 底面放置：焊盘局部先 X 镜像，再按 +normAngle 烘焙。金标 MACRO 闪点已含
+          // 镜像后偏置（07 U381 @0° 铜心 pin+(-1.045,-0.128)；U258 @90° 铜心 pin+(-0.57,0)）。
+          // 轮廓段表仍是库内未镜像坐标，镜像属于放置变换，不是改段表。
+          let mirroredPts = ptsMm.map((q) => ({ x: -q.x, y: q.y }));
+          mirroredPts.reverse();
+          const cyMm = localCyMean / MM_TO_DBU;
+          let bakeDeg = ((normAngle % 360) + 360) % 360;
+          if (Math.abs(cyMm) < 1e-3) bakeDeg = (bakeDeg + 180) % 360;
+          if (bakeDeg > 0.05 && bakeDeg < 359.95) {
+            const rad = (bakeDeg * Math.PI) / 180;
+            const c = Math.cos(rad);
+            const s = Math.sin(rad);
+            flashPts = mirroredPts.map((q) => ({
+              x: q.x * c - q.y * s,
+              y: q.x * s + q.y * c,
+            }));
+          } else {
+            flashPts = mirroredPts;
+          }
+          rotDeg = 0;
         } else if (
           exportProfile.vendor === "allegro" &&
           Math.abs(rotDeg) > 0.05
         ) {
-          // 金标 QFN 等为预旋转 MACRO（闪 0°）；AM $1 旋转在比较器上易偏 1px。
-          // 左右对称单端指状盘（localCy≈0，如 U4100）：烘焙符号取反
-          // （+normAngle，镜像再 +180），否则 90°/270° 尖端与 MACRO 对吹。
-          // 非对称仍用 rotDeg（已含 -angle 与 mirrored +180）；SOT89→allegroBake。
+          // 顶面未镜像：金标 QFN 等为预旋转 MACRO（闪 0°）。
+          // 左右对称单端指状盘（localCy≈0）烘焙 +normAngle；非对称保持 -angle。
           const cyMm = localCyMean / MM_TO_DBU;
           const bakeDeg =
             Math.abs(cyMm) < 1e-3
-              ? (((normAngle + (padMirrored ? 180 : 0)) % 360) + 360) % 360
+              ? ((normAngle % 360) + 360) % 360
               : rotDeg;
           const rad = (bakeDeg * Math.PI) / 180;
           const c = Math.cos(rad);
@@ -2992,12 +3008,8 @@ function projectToGerbvLayers(
       return;
     }
     if (p.shape === "circle" || p.shape === "round") {
-      if (Math.abs(p.w - p.h) < 1e-6) {
-        img.addFlashCircle(dbuMm(p.x), dbuMm(p.y), dbuMm(p.w), clear);
-      } else if (!clear) {
-        const poly = ellipsePoly(0, 0, p.w / 2, p.h / 2);
-        fillRotatedPolyCcw(img, p.x, p.y, poly, cos, sin);
-      }
+      // KiCad FlashPadCircle 只用 GetSize().x，旧板 size 两轴不等仍是圆。
+      img.addFlashCircle(dbuMm(p.x), dbuMm(p.y), dbuMm(p.w), clear);
       return;
     }
     let isOval = ["oval", "obround", "oblong"].includes(p.shape);
@@ -3237,6 +3249,13 @@ function projectToGerbvLayers(
       .filter((r) => String(r.padstack_name || "").includes("_ru0"))
       .map((r) => String(r.id)),
   );
+  // Allegro padstack 关闭 Suppress unconnected internal pads → usage_raw 正式字段。
+  const allegroKeepUnusedInternal = new Set(
+    proj
+      .rows("padstack_def")
+      .filter((r) => String(r.usage_raw || "") === "keep_unused_internal")
+      .map((r) => String(r.id)),
+  );
   // `_um01…`：Pad/Via REMOVEDPADS —— mid 几何可保留供铺铜开窗，暗闪按铜层序号跳过。
   // Via 禁止板级 `_ru1`/走线触及启发（AD046：正式字段与金标 C0.4 闪数逐层对齐）。
   const unusedMidByStack = new Map<string, boolean[]>();
@@ -3367,9 +3386,11 @@ function projectToGerbvLayers(
     stackId: string,
     padRadiusMm: number,
   ): boolean => {
-    // No net → Cadence unconnected → suppress. Do not treat "any pour copper"
-    // or "any nearby trace" as connectivity (14 TOP empty-net extras).
-    if (!netIdPresent(netId)) return false;
+    // 无网脚：本层走线触及仍算连通（14 net0 盘旁 GND 走线，金标内层仍闪）。
+    // 不把任意铺铜当成连通，避免空网脚在平面上过闪。
+    if (!netIdPresent(netId)) {
+      return layerHasTraceAt(layerKey, x, y, padRadiusMm);
+    }
     if (layerHasTraceAt(layerKey, x, y, padRadiusMm, netId)) return true;
     if (viaOnIslandCopper(lid, x, y, netId)) return true;
     const thermDbu = viaLayerThermals.get(stackId)?.get(layerKey) ?? 0;
@@ -3733,16 +3754,20 @@ function projectToGerbvLayers(
         pourIslandsByLayer.has(padLid)
       ) {
         const padR = mm(Math.max(Number(p.w), Number(p.h)) / 2);
-        const connected = suppressConnected(
-          padLid,
-          layerKey,
-          pinXmm,
-          pinYmm,
-          pinNet,
-          String(def?.padstack_def_id || ""),
-          padR * 0.5,
-        );
-        if (!connected) continue;
+        const stackId = String(def?.padstack_def_id || "");
+        // padstack 关闭抑制：未连通内层盘仍按 Regular 闪（14 PAD062 / 30 70RD50）。
+        if (!allegroKeepUnusedInternal.has(stackId)) {
+          const connected = suppressConnected(
+            padLid,
+            layerKey,
+            pinXmm,
+            pinYmm,
+            pinNet,
+            stackId,
+            padR * 0.5,
+          );
+          if (!connected) continue;
+        }
       }
       // 阻焊外扩已写在 pad_geometry（规则或手动，含手动 0）。
       // 导出不再加 0.065：AD002 手动 0 的开窗与铜同尺寸，金标也不外扩。

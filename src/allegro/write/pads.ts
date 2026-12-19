@@ -118,7 +118,7 @@ function stackKeyOf(pad: AllegroPad, siblings?: readonly AllegroPad[]): string {
     return `${layer.layerIndex}:${layer.figType}:${layer.sizeXMm.toFixed(4)}:${layer.sizeYMm.toFixed(4)}:c${cx}x${cy}@${ox},${oy}`;
   });
   const side = bottomOnly(pad, siblings) ? "_sideBot" : "";
-  return `${name.toLowerCase()}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_c${pad.hasCopper ? 1 : 0}${side}_l${parts.join(",")}`;
+  return `${name.toLowerCase()}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_c${pad.hasCopper ? 1 : 0}_k${pad.keepUnusedInternal ? 1 : 0}${side}_l${parts.join(",")}`;
 }
 
 function sweepOf(a: AllegroPt, edge: AllegroPt): { a0: number; sweep: number; steps: number } {
@@ -297,6 +297,8 @@ function ensureStack(
     drill_type: thru ? "1" : "0",
     layer_from_id: String(fromId),
     layer_to_id: String(toId),
+    // 正式落库：padstack 关闭未连接内层盘抑制。导出只读 usage_raw，不读 BRD。
+    usage_raw: pad.keepUnusedInternal ? "keep_unused_internal" : "",
   });
   const stackNode = ctx.edit.addNode(stackId);
   const writeGeom = (

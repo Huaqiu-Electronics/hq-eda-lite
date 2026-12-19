@@ -12,6 +12,7 @@ import type {
 import { AltiumFontType, AltiumStrokeFont, applyRoundShape } from "./types.js";
 import {
   applyAltiumTextAnchor,
+  applyAltiumTextJustAlignOnly,
   normalizeAltiumFontFamily,
   strokeLocalInsetDeltaMm,
 } from "./textUtil.js";
@@ -731,6 +732,147 @@ export function applyAltiumLayerStackTableTextSwX(
   text.yMm += sw * Math.sin(rad);
 }
 
+interface AltiumV9StackRow {
+  name: string;
+  copperMm: number;
+  dielMm: number;
+  dielMaterial: string;
+  dielConst: number;
+}
+
+/** Board6 V9 全层叠（含介质/阻焊/丝印；不含 Paste）。供层叠表按金标重写单元格。 */
+function listAltiumV9StackRows(boardProps: PropMap): AltiumV9StackRow[] {
+  const byIdx = new Map<number, Map<string, string>>();
+  const re = /^V9_STACK_LAYER(\d+)_(.+)$/;
+  for (const [key, val] of boardProps) {
+    const m = re.exec(key);
+    if (!m) continue;
+    const idx = Number.parseInt(m[1]!, 10);
+    if (!byIdx.has(idx)) byIdx.set(idx, new Map());
+    byIdx.get(idx)!.set(m[2]!, val);
+  }
+  const rows: AltiumV9StackRow[] = [];
+  for (const idx of [...byIdx.keys()].sort((a, b) => a - b)) {
+    const f = byIdx.get(idx)!;
+    const name = (f.get("NAME") ?? "").trim();
+    if (!name) continue;
+    if (/paste/i.test(name)) continue;
+    rows.push({
+      name,
+      copperMm: parseLenMm(f.get("COPTHICK") ?? ""),
+      dielMm: parseLenMm(f.get("DIELHEIGHT") ?? ""),
+      dielMaterial: (f.get("DIELMATERIAL") ?? "").trim(),
+      dielConst: Number.parseFloat(f.get("DIELCONST") ?? "") || 0,
+    });
+  }
+  return rows;
+}
+
+function formatStackThicknessMm(mm: number): string {
+  return `${mm.toFixed(3)}mm`;
+}
+
+function formatStackDielConst(v: number): string {
+  return String(Number(v.toFixed(3)));
+}
+
+/**
+ * 二进制 Texts6 层叠表是缓存：Layer 列给每一行编号、Material 写 Copper、小数用逗号。
+ * 金标 Gerber / ASCII 按 Board6 V9 现表绘制：仅铜层编号、Material=DIELMATERIAL、小数点。
+ * 正式条件：SmartUnions UNIONTYPE=3 + Overlay + 无框。按 Name 列对齐 V9_STACK_LAYER*_NAME。
+ */
+export function rewriteAltiumLayerStackTableFromBoard6(
+  texts: AltiumText[],
+  boardProps: PropMap,
+  smartUnions: AltiumSmartUnion[] | null | undefined,
+): void {
+  const unions = layerStackTableUnions(smartUnions);
+  if (!unions.length || !boardProps.size) return;
+  const stackRows = listAltiumV9StackRows(boardProps);
+  if (!stackRows.length) return;
+  const byName = new Map(stackRows.map((r) => [r.name, r]));
+  let copperSeq = 0;
+  const copperIndexByName = new Map<string, number>();
+  for (const r of stackRows) {
+    if (r.copperMm > 0) {
+      copperSeq += 1;
+      copperIndexByName.set(r.name, copperSeq);
+    }
+  }
+
+  const tableIdx: number[] = [];
+  for (let i = 0; i < texts.length; i++) {
+    const t = texts[i]!;
+    if (t.altiumLayer !== 33 && t.altiumLayer !== 34) continue;
+    if ((t.boxWidthMm || 0) > 1e-9 || (t.boxHeightMm || 0) > 1e-9) continue;
+    if (!textInLayerStackTableUnion(t.xMm, t.yMm, t.altiumLayer, unions)) continue;
+    tableIdx.push(i);
+  }
+  if (!tableIdx.length) return;
+
+  const headerY = Math.max(...tableIdx.map((i) => texts[i]!.yMm));
+  const header = tableIdx
+    .map((i) => texts[i]!)
+    .filter((t) => Math.abs(t.yMm - headerY) < 0.2);
+  const colX = (label: string): number | null => {
+    const hit = header.find((t) => t.text === label);
+    return hit ? hit.xMm : null;
+  };
+  const xLayer = colX("Layer");
+  const xName = colX("Name");
+  const xMaterial = colX("Material");
+  const xThickness = colX("Thickness");
+  const xConstant = colX("Constant");
+  if (xName == null) return;
+
+  const near = (a: number, b: number | null) => b != null && Math.abs(a - b) < 0.4;
+  const drop = new Set<number>();
+
+  const rowYs: number[] = [];
+  for (const i of tableIdx) {
+    const y = texts[i]!.yMm;
+    if (Math.abs(y - headerY) < 0.2) continue;
+    if (!rowYs.some((yy) => Math.abs(yy - y) < 0.2)) rowYs.push(y);
+  }
+
+  for (const y of rowYs) {
+    const row = tableIdx.filter((i) => Math.abs(texts[i]!.yMm - y) < 0.2);
+    const nameCell = row
+      .map((i) => texts[i]!)
+      .find((t) => near(t.xMm, xName) || byName.has(t.text));
+    if (!nameCell) continue;
+    const layer = byName.get(nameCell.text);
+    if (!layer) continue;
+
+    for (const i of row) {
+      const t = texts[i]!;
+      if (near(t.xMm, xLayer)) {
+        const idx = copperIndexByName.get(layer.name);
+        if (idx) t.text = String(idx);
+        else drop.add(i);
+      } else if (near(t.xMm, xMaterial)) {
+        if (layer.dielMaterial) t.text = layer.dielMaterial;
+        else drop.add(i);
+      } else if (near(t.xMm, xThickness)) {
+        const mm = layer.copperMm > 0 ? layer.copperMm : layer.dielMm;
+        if (mm > 0) t.text = formatStackThicknessMm(mm);
+        else drop.add(i);
+      } else if (near(t.xMm, xConstant)) {
+        if (layer.dielConst > 0) t.text = formatStackDielConst(layer.dielConst);
+        else drop.add(i);
+      }
+    }
+  }
+
+  if (!drop.size) return;
+  const kept: AltiumText[] = [];
+  for (let i = 0; i < texts.length; i++) {
+    if (!drop.has(i)) kept.push(texts[i]!);
+  }
+  texts.length = 0;
+  texts.push(...kept);
+}
+
 export function parseAltiumTexts(
   data: Buffer,
   wideStrings: Map<number, string>,
@@ -768,6 +910,8 @@ export function parseAltiumTexts(
     }
     text.xMm = auToMm(rdI32(body, 13));
     text.yMm = auToMm(rdI32(body, 17));
+    const storedXMm = text.xMm;
+    const storedYMm = text.yMm;
     text.heightMm = auToMm(rdI32(body, 21));
     if (body.length >= 27) {
       text.fmt.strokeFont = rd16(body, 25);
@@ -797,6 +941,7 @@ export function parseAltiumTexts(
       text.text = wideStrings.get(wideIndex)!;
     }
     let justCode = 3;
+    let justCodeRaw = 3;
     let justValid = false;
     let boxWidthMm = 0;
     /** 大框 justCode=6：applyAltiumTextAnchor 之后再旋入 (sw,sw) */
@@ -809,6 +954,7 @@ export function parseAltiumTexts(
       const boxW = auToMm(rdI32(body, 124));
       const boxH = auToMm(rdI32(body, 128));
       justCode = body[132]!;
+      justCodeRaw = justCode;
       boxWidthMm = boxW - 2 * marginMm;
       text.boxWidthMm = boxW;
       text.boxHeightMm = boxH;
@@ -902,7 +1048,21 @@ export function parseAltiumTexts(
     }
     text.text = text.text.replace(/\r\n/g, "\n");
     if (text.heightMm <= 0) text.heightMm = 1;
-    applyAltiumTextAnchor(text, justCode, justValid, boxWidthMm);
+    // Texts6 bodyLen≥252：@244/@248 为 JustificationCenter（ASCII JUSTIFICATIONCENETER*）。
+    // 仅真框/反白框采用；无框记录该点可≠X/Y，金标仍按存储点（AD001 P2）。
+    let usedJc = false;
+    if (body.length >= 252 && (isFrame || text.invertedRect)) {
+      const jcX = auToMm(rdI32(body, 244));
+      const jcY = auToMm(rdI32(body, 248));
+      // JC≠存储点才改锚；JC≡X/Y 时仍走原 just 平移（AD001）。
+      if (Math.abs(jcX - storedXMm) > 1e-6 || Math.abs(jcY - storedYMm) > 1e-6) {
+        text.xMm = jcX;
+        text.yMm = jcY;
+        applyAltiumTextJustAlignOnly(text, justCodeRaw);
+        usedJc = true;
+      }
+    }
+    if (!usedJc) applyAltiumTextAnchor(text, justCode, justValid, boxWidthMm);
     if (strokeJc6InsetAfterAnchor > 0) {
       const d = strokeLocalInsetDeltaMm(
         text.angleDeg,
