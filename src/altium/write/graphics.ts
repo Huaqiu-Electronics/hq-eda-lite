@@ -874,18 +874,19 @@ export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
     if (region.pts.length < 3) continue;
     // Board cutouts already written as outline stroke in writeBoardOutline.
     if (region.boardCutout) continue;
-    // Internal Plane KIND=0 Region → 负片 NonConductor G36（AD013 金标矩形开窗）。
-    // KIND=1 ShapeBased：挖槽由 Edge→plane（cutout+2×pullback）承担；圆窗由焊盘闪灯承担；
-    // 勿再写以免与 sync/闪灯双绘。成面 Polygon 仍在 writeCopper 屏蔽。
+    // Internal Plane Region → 负片 NonConductor G36。
+    // KIND=0：AD013 矩形开窗。KIND=1：金标按 Region 轮廓暗绘
+    //（AD084 62.96；AD036 矩形；AD013 19mm 方窗与 27 顶点圆窗）。
+    // 板框挖槽仍走 boardCutout→Edge。成面 Polygon 仍在 writeCopper 屏蔽。
     const onPlane = isAltiumPlaneStackLayer(region.altiumLayer, stackCu);
-    if (onPlane && !region.keepout && region.kind === 0) {
+    if (onPlane && !region.keepout && (region.kind === 0 || region.kind === 1)) {
       const planeLid = mapAltiumLayerId(region.altiumLayer, copper, stackCu);
       if (planeLid == null) continue;
       writeAreaRing(
         ctx,
         region.pts,
         planeLid,
-        region.name || `altium_plane_clear_${i}`,
+        `altium_plane_clear_${i}`,
         { figureType: 0, isFilled: true, holes: region.holes },
       );
       ctx.stats.areaWritten = (ctx.stats.areaWritten || 0) + 1;
@@ -1158,10 +1159,16 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
     ) {
       continue;
     }
-    const x1 = Math.min(fill.x1Mm, fill.x2Mm) - maskExp;
-    const x2 = Math.max(fill.x1Mm, fill.x2Mm) + maskExp;
-    const y1 = Math.min(fill.y1Mm, fill.y2Mm) - maskExp;
-    const y2 = Math.max(fill.y1Mm, fill.y2Mm) + maskExp;
+    // Manual 用正式外扩（可为负）；Rule 用板规。收缩后无面积则不开窗（AD099 −39.3701mil）。
+    const fillMaskExp =
+      (fill.solderMaskExpMode ?? 0) === 2 && fill.solderMaskExpMm != null
+        ? fill.solderMaskExpMm
+        : maskExp;
+    const x1 = Math.min(fill.x1Mm, fill.x2Mm) - fillMaskExp;
+    const x2 = Math.max(fill.x1Mm, fill.x2Mm) + fillMaskExp;
+    const y1 = Math.min(fill.y1Mm, fill.y2Mm) - fillMaskExp;
+    const y2 = Math.max(fill.y1Mm, fill.y2Mm) + fillMaskExp;
+    if (!(x2 - x1 > 1e-9) || !(y2 - y1 > 1e-9)) continue;
     writeAreaRing(ctx, fillCorners(x1, y1, x2, y2, fill.angleDeg), side.mask, `altium_fill_mask_${i}`, {
       isFilled: true,
     });
@@ -1176,6 +1183,11 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
     // 仅 SOLDERMASKEXPANSIONMODE=Rule/Manual 开窗（器件与自由同一口径）。
     // Mode=None 不开：AD059 器件区曾假 G36 ~108；禁一律自由开窗（伤 AD005/046）。
     if (maskMode === 0) continue;
+    // Manual 用正式外扩；Rule 用板规（AD099 Region Manual 1.9685mil ≠ 板规 2.7559mil）。
+    const regionMaskExp =
+      maskMode === 2 && region.solderMaskExpMm != null
+        ? region.solderMaskExpMm
+        : maskExp;
     const side = sideLayers(region.altiumLayer);
     if (!side || region.pts.length < 3) continue;
     const rxs = region.pts.map((p) => p.xMm);
@@ -1219,8 +1231,8 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
     // 通孔：全圆 r 再 inset；无通孔：直接按 r−exp + 桥到 AABB±exp（勿再 inset）。
     const arcHolesMask = interiorArcHolesFromRing(region.pts, {
       bridgeToAabb: !thruAtArc,
-      holeInset: thruAtArc ? 0 : Math.max(0, maskExp),
-      bridgeExp: thruAtArc ? 0 : Math.max(0, maskExp),
+      holeInset: thruAtArc ? 0 : Math.max(0, regionMaskExp),
+      bridgeExp: thruAtArc ? 0 : Math.max(0, regionMaskExp),
     });
     const arcHolesPaste = interiorArcHolesFromRing(region.pts, {
       bridgeToAabb: !thruAtArc,
@@ -1237,11 +1249,11 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
     if (side.mask && !skipBotMaskThruOnly && !maskBlocked) {
       const holes = thruAtArc
         ? maskHoles.map((h) =>
-            maskExp > 1e-9 ? insetAltiumRing(h, maskExp) : h,
+            regionMaskExp > 1e-9 ? insetAltiumRing(h, regionMaskExp) : h,
           )
         : maskHoles;
       if (shapeBasedAabb) {
-        const aaExp = aabbExpandRing(region.pts, maskExp);
+        const aaExp = aabbExpandRing(region.pts, regionMaskExp);
         writeAreaRing(
           ctx,
           aaExp ?? region.pts,
@@ -1250,14 +1262,14 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
           { isFilled: true, holes },
         );
       } else {
-        const aaExp = hasArc ? null : axisAlignedExpandRing(region.pts, maskExp);
+        const aaExp = hasArc ? null : axisAlignedExpandRing(region.pts, regionMaskExp);
         if (aaExp) {
           writeAreaRing(ctx, aaExp, side.mask, maskFigName, {
             isFilled: true,
             holes: maskHoles,
           });
-        } else if (hasArc && hasSmd && maskExp > 1e-9) {
-          const expanded = expandAltiumRing(region.pts, maskExp);
+        } else if (hasArc && hasSmd && regionMaskExp > 1e-9) {
+          const expanded = expandAltiumRing(region.pts, regionMaskExp);
           writeAreaRing(ctx, expanded, side.mask, maskFigName, {
             isFilled: true,
             holes: maskHoles,
@@ -1267,13 +1279,13 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
             isFilled: true,
             holes: maskHoles,
           });
-          if (maskExp > 1e-9 && !hasArc) {
+          if (regionMaskExp > 1e-9 && !hasArc) {
             const ring = region.pts;
             for (let k = 0; k < ring.length; k++) {
               const a = ring[k]!;
               const b = ring[(k + 1) % ring.length]!;
               if (Math.hypot(b.xMm - a.xMm, b.yMm - a.yMm) < 1e-9) continue;
-              writeLine(ctx, a.xMm, a.yMm, b.xMm, b.yMm, 2 * maskExp, side.mask);
+              writeLine(ctx, a.xMm, a.yMm, b.xMm, b.yMm, 2 * regionMaskExp, side.mask);
             }
           }
         }
@@ -1281,10 +1293,12 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
     }
     // 锡膏：仅 SMD 器件铜区（AD004 L2）；通孔安装孔 Region（AD005 MP）金标无 Paste。
     // 任一手画 Mask/Paste AABB 命中则跳过（AD003 U400 仅画阻焊亦无 Paste）。
+    // 正式 PASTEMASKEXPANSIONMODE=None 不出（AD099 器件 Region）；缺字段仍按 SMD 出。
     if (
       side.paste &&
       pasteExp >= -1e-9 &&
       hasSmd &&
+      region.pasteMaskExpMode !== 0 &&
       !overlaps(manualAny, bb)
     ) {
       const pasteOuter = shapeBasedAabb

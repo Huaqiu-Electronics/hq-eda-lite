@@ -30,6 +30,7 @@ import {
   type GerbvPolyline,
 } from "./gerbvNative";
 import {
+  fontconfigHasFamily,
   resolveExactFontFile,
   resolveFontFile,
   resolveKicadPlotFont,
@@ -62,6 +63,7 @@ import {
   type PlaneRuleRow,
 } from "./altiumPlaneScope";
 import { circleFrom3 } from "../kicad/scanUtil";
+import { kicadTrackArcPlot } from "./kicadTrackArc";
 import {
   ALLEGRO_MACRO10_MM,
   ALLEGRO_MACRO11_MM,
@@ -1231,19 +1233,62 @@ function projectToGerbvLayers(
    * 禁 raw_geom / fill_options；禁点含多岛分组与热焊盘连通模式差别启发。
    */
   const altiumNegPlaneIds = new Set<number>();
+  /** lid → CPL bit（Altium PLANE 槽号−1；非物理平面出现序）。 */
+  const altiumPlaneBitByLid = new Map<number, number>();
+  /** phys copper index → PLANE 槽号（1=Plane1）。 */
+  const altiumPlaneSlotByPhys = new Map<number, number>();
   /** phys copper index → plane net name（仅单网；跳过 No/Multiple Nets）。 */
   const altiumPlaneNetByPhys = new Map<number, string>();
   const altiumPlaneNetByLid = new Map<number, string>();
   /** 平面层 Polygon/Fill 正式 NET 集合（分割面或单网 stale 纠正）。 */
   const altiumPlaneIslandNetsByPhys = new Map<number, Set<string>>();
   const altiumPlaneIslandNetsByLid = new Map<number, Set<string>>();
-  /** 平面对象网匹配（仅正式 NET 名，不做点含/岛分组）：
-   * - 有 PLANE{n}NETNAME 单网：精确匹配（优先）。
-   *   勿在有单网标时改用 Polygon/Fill 网并集：会把异网 via 误判同网，
-   *   Direct 免开窗 → AD019 InP2 ~164（并集）vs ~53（单网优先）。
-   * - 无 PLANE 单网时，有平面层 Polygon/Fill NET 集合：objNet∈集合（AD057）。
-   * - 否则不同网。禁点含多岛 / 成面启发。 */
-  const isAltiumPlaneSameNet = (lid: number, objNet: string): boolean => {
+  /** 分割平面岛（copper_pour 正式轮廓+NET）。导出按点含判定 Direct 同网。 */
+  type AltiumSplitIsland = {
+    net: string;
+    xs: number[];
+    ys: number[];
+    holes: { xs: number[]; ys: number[] }[];
+  };
+  const altiumSplitIslandsByLid = new Map<number, AltiumSplitIsland[]>();
+  /** 平面对象网匹配：
+   * - 有分割岛轮廓：点含某岛且岛 NET=objNet（AD082/019/013 分割平面）。
+   * - 无分割岛时，有 PLANE{n}NETNAME 单网：精确匹配。
+   * - 再否则平面层 Polygon/Fill NET 集合：objNet∈集合（AD057）。
+   * - 否则不同网。 */
+  const isAltiumPlaneSameNet = (
+    lid: number,
+    objNet: string,
+    xMm?: number,
+    yMm?: number,
+  ): boolean => {
+    const islands = altiumSplitIslandsByLid.get(lid);
+    if (islands && islands.length > 0 && xMm != null && yMm != null) {
+      // 嵌套分割岛：取面积最小的含点岛（正式 Polygon 轮廓），勿用外岛网。
+      let best: AltiumSplitIsland | null = null;
+      let bestArea = Infinity;
+      for (const isl of islands) {
+        if (!pointInOrOnRing(xMm, yMm, isl.xs, isl.ys)) continue;
+        let inHole = false;
+        for (const h of isl.holes) {
+          if (pointInRing(xMm, yMm, h.xs, h.ys)) {
+            inHole = true;
+            break;
+          }
+        }
+        if (inHole) continue;
+        let area = 0;
+        for (let i = 0, j = isl.xs.length - 1; i < isl.xs.length; j = i++) {
+          area += isl.xs[j]! * isl.ys[i]! - isl.xs[i]! * isl.ys[j]!;
+        }
+        area = Math.abs(area) * 0.5;
+        if (area < bestArea) {
+          bestArea = area;
+          best = isl;
+        }
+      }
+      return best != null && best.net === objNet;
+    }
     const planeNet = altiumPlaneNetByLid.get(lid);
     if (planeNet) return objNet === planeNet;
     const inets = altiumPlaneIslandNetsByLid.get(lid);
@@ -1334,6 +1379,18 @@ function projectToGerbvLayers(
       const v = Number(row.value);
       if (Number.isFinite(v) && v > 0) altiumPlaneReliefViaExpansionMm = v;
     }
+    if (row.key === "altium_plane_slots") {
+      // "physIdx=slot;..."  slot=altiumIndex−38
+      for (const part of String(row.value || "").split(";")) {
+        const eq = part.indexOf("=");
+        if (eq <= 0) continue;
+        const phys = Number(part.slice(0, eq));
+        const slot = Number(part.slice(eq + 1));
+        if (Number.isFinite(phys) && Number.isFinite(slot) && slot >= 1) {
+          altiumPlaneSlotByPhys.set(phys, slot);
+        }
+      }
+    }
     if (row.key === "altium_plane_nets") {
       // "physIdx=NetName;..."
       for (const part of String(row.value || "").split(";")) {
@@ -1412,10 +1469,15 @@ function projectToGerbvLayers(
   };
   /** Cadence Suppress unconnected internal pads → layer_stack.via_suppressed. */
   const viaSuppressLayerIds = new Set<number>();
+  /** photoplot Suppress unconnected internal pads YES → layer_stack.pin_suppressed=1。 */
+  const pinSuppressLayerIds = new Set<number>();
   /** photoplot Suppress DYNAMIC → layer_stack.pin_suppressed=2。 */
   const dynamicSuppressLayerIds = new Set<number>();
   /** Plot negative → layer_stack.plot_negative（导入写入；导出不读 audit/）。 */
   const planeNegLayerIds = new Set<number>();
+  /** 金标胶片 ETCH 在 PIN/VIA 之后：Clear 后再铺无孔碎岛。 */
+  const etchAfterPadsLayerIds = new Set<number>();
+  const filmOutlineLayerIds = new Set<number>();
   const copperLids = [...meta.entries()]
     .filter(([, m]) => m.conductor)
     .sort((a, b) => a[0] - b[0])
@@ -1448,6 +1510,11 @@ function projectToGerbvLayers(
     }
     if (fromAltiumVendor && isPlaneRow) {
       altiumNegPlaneIds.add(lid);
+      const slot = altiumPlaneSlotByPhys.get(physIdx);
+      altiumPlaneBitByLid.set(
+        lid,
+        slot != null && slot >= 1 ? slot - 1 : altiumPlaneBitByLid.size,
+      );
       const pnet = altiumPlaneNetByPhys.get(physIdx);
       if (pnet) altiumPlaneNetByLid.set(lid, pnet);
       const inets = altiumPlaneIslandNetsByPhys.get(physIdx);
@@ -1456,12 +1523,22 @@ function projectToGerbvLayers(
     if (Number(row.via_suppressed) === 1) {
       viaSuppressLayerIds.add(lid);
     }
+    if (Number(row.pin_suppressed) === 1) {
+      pinSuppressLayerIds.add(lid);
+    }
     if (Number(row.pin_suppressed) === 2) {
       dynamicSuppressLayerIds.add(lid);
     }
     if (Number(row.plot_negative) === 1 && (planeLayerIds.has(lid) || isPlaneRow)) {
       planeNegLayerIds.add(lid);
       planeLayerIds.add(lid);
+    }
+    const fpc = String(row.fpc_layer || "");
+    if (fpc.split(/\s+/).includes("etch_after_pads")) {
+      etchAfterPadsLayerIds.add(lid);
+    }
+    if (fpc.split(/\s+/).includes("film_outline")) {
+      filmOutlineLayerIds.add(lid);
     }
   }
   /** Direct + 同网：不写负片开窗（pad/via 分流；Relief=全开）。同网判定见 isAltiumPlaneSameNet。 */
@@ -1481,13 +1558,16 @@ function projectToGerbvLayers(
    *   "skip"    = 同网 Direct：免开窗（实心铜连通）
    *   "thermal" = 同网 Relief：发 4-spoke 热焊盘清铜
    *   "antipad" = 异网 / NoConnect / 无网：整圆（异形）清铜
-   * 同网判定仅正式 NET 名（见 isAltiumPlaneSameNet）；禁点含多岛分组启发。
+   * 同网判定：分割岛点含正式 NET，否则 PLANE 单网 / 岛网集合。
    */
   const planeConnectMode = (
     lid: number,
     netIdStr: string,
     kind: "pad" | "via",
     styleOverride?: string,
+    xMm?: number,
+    yMm?: number,
+    viaCpl?: number,
   ): "skip" | "thermal" | "antipad" => {
     const style = (
       styleOverride != null && styleOverride.trim()
@@ -1497,7 +1577,11 @@ function projectToGerbvLayers(
           : altiumPlaneConnectViaStyle
     );
     const objNet = netNameById.get(String(netIdStr || "")) || "";
-    const sameNet = objNet.length > 0 && isAltiumPlaneSameNet(lid, objNet);
+    const planeBit = altiumPlaneBitByLid.get(lid);
+    const sameNet =
+      kind === "via" && viaCpl != null && planeBit != null
+        ? (viaCpl & (1 << planeBit)) !== 0
+        : objNet.length > 0 && isAltiumPlaneSameNet(lid, objNet, xMm, yMm);
     if (!sameNet) return "antipad";
     if (style === "direct") return "skip";
     if (style === "noconnect") return "antipad";
@@ -1604,7 +1688,7 @@ function projectToGerbvLayers(
     asOval: boolean,
   ): void => {
     if (!(widthMm > 1e-9) || !(heightMm > 1e-9)) return;
-    if (Math.abs(widthMm - heightMm) <= 0.05) {
+    if (asOval && Math.abs(widthMm - heightMm) <= 0.05) {
       img.addFlashCircle(cx, cy, 0.5 * (widthMm + heightMm));
       return;
     }
@@ -1835,14 +1919,24 @@ function projectToGerbvLayers(
     rid: string;
     lid: number;
     netId: string;
+    pourId: string;
+    pourBox: { minX: number; minY: number; maxX: number; maxY: number } | null;
     outers: SegInput[][];
     holes: SegInput[][];
   };
   const pourNetById = new Map<string, string>();
+  const pourBoxById = new Map<string, { minX: number; minY: number; maxX: number; maxY: number }>();
   for (const row of proj.rows("copper_pour")) {
     const id = String(row.id || "").trim();
     if (!id || id === "0") continue;
     pourNetById.set(id, String(row.net_id ?? "").trim());
+    const minX = cellNum(row, "min_x");
+    const minY = cellNum(row, "min_y");
+    const maxX = cellNum(row, "max_x");
+    const maxY = cellNum(row, "max_y");
+    if (maxX > minX && maxY > minY) {
+      pourBoxById.set(id, { minX, minY, maxX, maxY });
+    }
   }
   const prepared: PreparedPour[] = [];
   for (const [rid, list] of byRegion) {
@@ -1861,7 +1955,15 @@ function projectToGerbvLayers(
       else outers.push(c.segs);
     }
     if (!outers.length) continue;
-    prepared.push({ rid, lid, netId, outers, holes });
+    prepared.push({
+      rid,
+      lid,
+      netId,
+      pourId,
+      pourBox: pourBoxById.get(pourId) ?? null,
+      outers,
+      holes,
+    });
   }
 
   // Inner-layer via antipads：VOID/LPC 已清孔后再 flash 会复铜。
@@ -1938,6 +2040,59 @@ function projectToGerbvLayers(
     if (xMm < h.minX || xMm > h.maxX || yMm < h.minY || yMm > h.maxY) return false;
     return pointInOrOnRing(xMm, yMm, h.xs, h.ys);
   };
+  /** 铺铜段 → mm 折线（弧按端点；分割平面岛点含用）。 */
+  const ringMmFromSegs = (segs: SegInput[]): { xs: number[]; ys: number[] } => {
+    const xs: number[] = [];
+    const ys: number[] = [];
+    if (!segs.length) return { xs, ys };
+    xs.push(dbuMm(segs[0]!.x1));
+    ys.push(dbuMm(segs[0]!.y1));
+    for (const s of segs) {
+      const st = s.st | 0;
+      if (st === 2 && Number(s.rad) > 0) {
+        const cx = dbuMm(s.cx ?? 0);
+        const cy = dbuMm(s.cy ?? 0);
+        const x1 = dbuMm(s.x1);
+        const y1 = dbuMm(s.y1);
+        const x2 = dbuMm(s.x2);
+        const y2 = dbuMm(s.y2);
+        const r = Math.hypot(x1 - cx, y1 - cy);
+        let a0 = Math.atan2(y1 - cy, x1 - cx);
+        let a1 = Math.atan2(y2 - cy, x2 - cx);
+        const cw = !!s.cw;
+        let sweep = cw ? a0 - a1 : a1 - a0;
+        while (sweep <= 0) sweep += Math.PI * 2;
+        const steps = Math.max(4, Math.ceil((sweep / (Math.PI * 2)) * 32));
+        for (let i = 1; i < steps; i++) {
+          const t = i / steps;
+          const a = cw ? a0 - sweep * t : a0 + sweep * t;
+          xs.push(cx + r * Math.cos(a));
+          ys.push(cy + r * Math.sin(a));
+        }
+      }
+      xs.push(dbuMm(s.x2));
+      ys.push(dbuMm(s.y2));
+    }
+    return { xs, ys };
+  };
+  for (const p of prepared) {
+    if (!altiumNegPlaneIds.has(p.lid)) continue;
+    const net = netNameById.get(p.netId) || "";
+    if (!net) continue;
+    for (const outer of p.outers) {
+      const ring = ringMmFromSegs(outer);
+      if (ring.xs.length < 3) continue;
+      const holes = p.holes
+        .map((h) => ringMmFromSegs(h))
+        .filter((h) => h.xs.length >= 3);
+      let list = altiumSplitIslandsByLid.get(p.lid);
+      if (!list) {
+        list = [];
+        altiumSplitIslandsByLid.set(p.lid, list);
+      }
+      list.push({ net, xs: ring.xs, ys: ring.ys, holes });
+    }
+  }
   const circleFromSegs = (segs: SegInput[]): PourHole["circle"] | undefined => {
     const arcs = segs.filter((s) => (s.st | 0) === 2 && Number(s.rad) > 0);
     if (arcs.length < 3) return undefined;
@@ -2093,7 +2248,7 @@ function projectToGerbvLayers(
     const ah = a.holes.length > 0 ? 0 : 1;
     const bh = b.holes.length > 0 ? 0 : 1;
     if (ah !== bh) return ah - bh;
-    const areaApprox = (p: PreparedPour) => {
+    const bboxOf = (p: PreparedPour) => {
       let minX = Infinity,
         minY = Infinity,
         maxX = -Infinity,
@@ -2106,9 +2261,28 @@ function projectToGerbvLayers(
           maxY = Math.max(maxY, s.y1, s.y2);
         }
       }
-      if (!Number.isFinite(minX)) return 0;
-      return (maxX - minX) * (maxY - minY);
+      return { minX, minY, maxX, maxY };
     };
+    const areaApprox = (p: PreparedPour) => {
+      const b = bboxOf(p);
+      if (!Number.isFinite(b.minX)) return 0;
+      return (b.maxX - b.minX) * (b.maxY - b.minY);
+    };
+    // Altium 同层同 BASE 外框的后写 Polygon 必须后画：后铺岛盖住先铺 LPC 孔环
+    //（AD090 顶层两枚同轮廓，孔半径 2.297 再 2.220）。ACTUAL 岛框可因挖孔略有差别。
+    if (
+      exportProfile.vendor === "altium" &&
+      a.lid === b.lid &&
+      a.pourId !== b.pourId &&
+      a.pourBox &&
+      b.pourBox &&
+      a.pourBox.minX === b.pourBox.minX &&
+      a.pourBox.minY === b.pourBox.minY &&
+      a.pourBox.maxX === b.pourBox.maxX &&
+      a.pourBox.maxY === b.pourBox.maxY
+    ) {
+      return 0;
+    }
     return areaApprox(b) - areaApprox(a);
   });
   /**
@@ -2116,10 +2290,165 @@ function projectToGerbvLayers(
    * Prefer native arc radius for diameter — AABB of chord samples under-reads
    * (~0.0004 mm) and leaves file2 copper rings on every via (PWR ~0.5 mm²).
    */
+  const pins = pinGeometry(proj);
+  /**
+   * 金标：源 FIG 11 且引脚有网的轴对齐长圆 VOID 闪 CLEAR O。
+   * FIG 12 仅在 Suppress unconnected 的正片 plane 上同样闪 O（08 L2/L5）；
+   * 未抑制 plane 与信号层 FIG 12 仍走 LPC G36（21 槽孔 / 22 无网槽）。
+   * 胶片 ETCH 先于 PIN/VIA 的正片 plane：无盘心对位的轴对齐长圆 VOID
+   * 金标同样闪 CLEAR O（04/05 L9）；ETCH 在盘后的层仍 LPC（05 L2）。
+   */
+  type AllegroFig11Pin = { x: number; y: number; lids: Set<string> };
+  const allegroFig11NettedPins: AllegroFig11Pin[] = [];
+  const allegroPadHoleCenters: Array<{ x: number; y: number }> = [];
+  if (exportProfile.vendor === "allegro") {
+    for (const row of proj.rows("component_pin")) {
+      const projected = pins.projectPin(row);
+      allegroPadHoleCenters.push({
+        x: mm(
+          typeof projected.holeX === "number"
+            ? projected.holeX
+            : cellNum(row, "abs_x_mm"),
+        ),
+        y: mm(
+          typeof projected.holeY === "number"
+            ? projected.holeY
+            : cellNum(row, "abs_y_mm"),
+        ),
+      });
+      const netId = String(row.net_id ?? "").trim();
+      if (!netId || netId === "0") continue;
+      const lids = new Set<string>();
+      for (const pad of projected.pads) {
+        const fig = Number(pad.sourceFig);
+        const lid = normalizeCopperLayerId(pad.layer);
+        const fig12Plane =
+          fig === 12 &&
+          planeLayerIds.has(Number(lid)) &&
+          pinSuppressLayerIds.has(Number(lid));
+        if (fig !== 11 && !fig12Plane) continue;
+        lids.add(lid);
+      }
+      if (!lids.size) continue;
+      allegroFig11NettedPins.push({
+        x: allegroPadHoleCenters[allegroPadHoleCenters.length - 1]!.x,
+        y: allegroPadHoleCenters[allegroPadHoleCenters.length - 1]!.y,
+        lids,
+      });
+    }
+    for (const row of proj.rows("via")) {
+      allegroPadHoleCenters.push({
+        x: mm(cellNum(row, "x_mm")),
+        y: mm(cellNum(row, "y_mm")),
+      });
+    }
+  }
+
+  const axisAlignedObroundMmFromSegs = (
+    segs: SegInput[],
+  ): { cx: number; cy: number; w: number; h: number } | null => {
+    const live = segs.filter((s) => {
+      const dx = Math.abs(s.x1 - s.x2);
+      const dy = Math.abs(s.y1 - s.y2);
+      return dx > 1 || dy > 1 || ((s.st | 0) === 2 && Number(s.rad) > 0);
+    });
+    if (live.length < 4) return null;
+    const arcs = live.filter((s) => (s.st | 0) === 2 && Number(s.rad) > 0);
+    const lines = live.filter((s) => (s.st | 0) !== 2);
+    if (arcs.length !== 2 || lines.length < 2) return null;
+    const r0 = Number(arcs[0]!.rad);
+    if (!(r0 > 50) || Math.abs(Number(arcs[1]!.rad) - r0) > 2) return null;
+    for (const s of lines) {
+      if (s.st !== 1 && s.st !== 0) return null;
+      const ax = Math.abs(s.x1 - s.x2);
+      const ay = Math.abs(s.y1 - s.y2);
+      if (ax > 1 && ay > 1) return null;
+    }
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const s of live) {
+      minX = Math.min(minX, s.x1, s.x2);
+      maxX = Math.max(maxX, s.x1, s.x2);
+      minY = Math.min(minY, s.y1, s.y2);
+      maxY = Math.max(maxY, s.y1, s.y2);
+      if ((s.st | 0) === 2 && Number(s.rad) > 0) {
+        const cx = Number(s.cx ?? 0);
+        const cy = Number(s.cy ?? 0);
+        const rad = Number(s.rad);
+        minX = Math.min(minX, cx - rad);
+        maxX = Math.max(maxX, cx + rad);
+        minY = Math.min(minY, cy - rad);
+        maxY = Math.max(maxY, cy + rad);
+      }
+    }
+    const w = dbuMm(maxX - minX);
+    const h = dbuMm(maxY - minY);
+    if (!(w > 0.05) || !(h > 0.05) || Math.abs(w - h) <= 0.05) return null;
+    return {
+      cx: dbuMm((minX + maxX) / 2),
+      cy: dbuMm((minY + maxY) / 2),
+      w,
+      h,
+    };
+  };
+
+  const allegroFig11ObroundFlash = (
+    segs: SegInput[],
+    lid: number,
+  ): {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    shape: "obround";
+  } | null => {
+    if (exportProfile.vendor !== "allegro") return null;
+    const oval = axisAlignedObroundMmFromSegs(segs);
+    if (!oval) return null;
+    const hit = allegroFig11NettedPins.some(
+      (pin) =>
+        pin.lids.has(normalizeCopperLayerId(lid)) &&
+        Math.abs(pin.x - oval.cx) <= 0.05 &&
+        Math.abs(pin.y - oval.cy) <= 0.05,
+    );
+    if (hit) {
+      return { x: oval.cx, y: oval.cy, w: oval.w, h: oval.h, shape: "obround" };
+    }
+    // 04/05 L9：ETCH 在 PIN/VIA 之前，金标把无盘长圆 VOID 闪成 CLEAR O。
+    // 有盘心的槽孔仍走上面的 FIG 规则；信号层与 etch_after_pads 层保持 LPC。
+    const lidN = Number(normalizeCopperLayerId(lid));
+    if (
+      planeLayerIds.has(lidN) &&
+      !etchAfterPadsLayerIds.has(lidN) &&
+      !allegroPadHoleCenters.some(
+        (p) => Math.abs(p.x - oval.cx) <= 0.05 && Math.abs(p.y - oval.cy) <= 0.05,
+      )
+    ) {
+      return { x: oval.cx, y: oval.cy, w: oval.w, h: oval.h, shape: "obround" };
+    }
+    return null;
+  };
+
   const planeFlashFromHole = (
     segs: SegInput[],
-  ): { x: number; y: number; w: number; h: number } | null => {
+  ): {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    shape: "circle" | "rect" | "obround";
+  } | null => {
     if (segs.length < 3) return null;
+    // 金标 Allegro 对方形 ACTUAL 开窗闪 CLEAR/DARK R（06 TOP `.069374`），
+    // 不是 LPC G36。只认 4 段轴对齐直线，斜矩形仍走 LPC。
+    if (exportProfile.vendor === "allegro") {
+      const rect = axisAlignedRectMmFromSegs(segs);
+      if (rect && rect.w > 0.05 && rect.h > 0.05 && rect.w <= 12 && rect.h <= 12) {
+        return { x: rect.cx, y: rect.cy, w: rect.w, h: rect.h, shape: "rect" };
+      }
+    }
     const arcs = segs.filter((s) => (s.st | 0) === 2 && Number(s.rad) > 0);
     // Native16 via antipads are typically 3–4 arc rings; keep complex cutouts as LPC.
     if (arcs.length < 3 || segs.length > 12) return null;
@@ -2144,20 +2473,12 @@ function projectToGerbvLayers(
         Math.abs(Number(s.cx ?? 0) - cx0) <= 1 &&
         Math.abs(Number(s.cy ?? 0) - cy0) <= 1,
     );
-    let w: number;
-    let h: number;
-    let cx: number;
-    let cy: number;
-    if (sameR && sameC && r0 > 50) {
-      w = h = 2 * r0;
-      cx = cx0;
-      cy = cy0;
-    } else {
-      w = maxX - minX;
-      h = maxY - minY;
-      cx = 0.5 * (minX + maxX);
-      cy = 0.5 * (minY + maxY);
-    }
+    // 多圆心弧环是过孔开窗并集（39 LY2 四 via），金标保持 LPC G36，不能收成 AABB 圆。
+    if (!(sameR && sameC && r0 > 50)) return null;
+    const w = 2 * r0;
+    const h = 2 * r0;
+    const cx = cx0;
+    const cy = cy0;
     // DBU threshold ≈ 0.05 mm
     if (!(w > 50) || !(h > 50)) return null;
     const wMm = mm(w);
@@ -2184,13 +2505,249 @@ function projectToGerbvLayers(
       y: mm(cy),
       w: wMm,
       h: hMm,
+      shape: "circle",
     };
+  };
+
+  const emitPlaneHoleFlash = (
+    img: GerbvImage,
+    flash: {
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      shape: "circle" | "rect" | "obround";
+    },
+    clear: boolean,
+  ): boolean => {
+    if (flash.shape === "rect") {
+      if (typeof (img as { addFlashRect?: Function }).addFlashRect === "function") {
+        (img as { addFlashRect: Function }).addFlashRect(
+          flash.x,
+          flash.y,
+          flash.w,
+          flash.h,
+          clear,
+        );
+        return true;
+      }
+      return false;
+    }
+    if (flash.shape !== "obround" && Math.abs(flash.w - flash.h) <= 0.03) {
+      img.addFlashCircle(flash.x, flash.y, 0.5 * (flash.w + flash.h), clear);
+      return true;
+    }
+    if (typeof (img as { addFlashObround?: Function }).addFlashObround === "function") {
+      (img as { addFlashObround: Function }).addFlashObround(
+        flash.x,
+        flash.y,
+        flash.w,
+        flash.h,
+        clear,
+      );
+      return true;
+    }
+    if (typeof (img as { addFlashRect?: Function }).addFlashRect === "function") {
+      (img as { addFlashRect: Function }).addFlashRect(
+        flash.x,
+        flash.y,
+        flash.w,
+        flash.h,
+        clear,
+      );
+      return true;
+    }
+    return false;
   };
 
   const deferredClears: Array<{
     lid: number;
-    flash: { x: number; y: number; w: number; h: number };
+    flash: {
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      shape: "circle" | "rect" | "obround";
+    };
   }> = [];
+
+  // Altium 同层同 BASE 外框的多枚 Polygon：金标是岛铜并集。后写岛的 LPC 孔
+  // 不得清掉先写岛仍保留的铜（AD090 顶层热焊盘辐条 vs 后铺圆孔）。
+  if (exportProfile.vendor === "altium") {
+    type StorePt = { X: number; Y: number };
+    const ringArea = (ring: StorePt[]): number => {
+      let a = 0;
+      for (let i = 0; i < ring.length; i++) {
+        const p = ring[i]!;
+        const q = ring[(i + 1) % ring.length]!;
+        a += p.X * q.Y - q.X * p.Y;
+      }
+      return a * 0.5;
+    };
+    const orient = (ring: StorePt[], ccw: boolean): StorePt[] => {
+      const a = ringArea(ring);
+      if (ccw ? a >= 0 : a <= 0) return ring;
+      return ring.slice().reverse();
+    };
+    const segsToStoreRing = (segs: SegInput[]): StorePt[] => {
+      const cmds = segsToLpcCmds(segs, {
+        ...pourLpcOptsFromProfile(exportProfile),
+        altiumProfile: true,
+        sample: sampleOpts,
+      });
+      const ring: StorePt[] = [];
+      const pushMm = (x: number, y: number) => {
+        const X = Math.round(x * MM_TO_DBU);
+        const Y = Math.round(y * MM_TO_DBU);
+        const last = ring[ring.length - 1];
+        if (last && last.X === X && last.Y === Y) return;
+        ring.push({ X, Y });
+      };
+      for (const raw of cmds) {
+        const c = raw as {
+          t: string;
+          x: number;
+          y: number;
+          cx?: number;
+          cy?: number;
+          cw?: boolean;
+        };
+        if (c.t === "A" && c.cx != null && c.cy != null) {
+          const x1 = ring.length ? ring[ring.length - 1]!.X / MM_TO_DBU : c.x;
+          const y1 = ring.length ? ring[ring.length - 1]!.Y / MM_TO_DBU : c.y;
+          const r = Math.hypot(x1 - c.cx, y1 - c.cy);
+          const a0 = Math.atan2(y1 - c.cy, x1 - c.cx);
+          const a1 = Math.atan2(c.y - c.cy, c.x - c.cx);
+          let delta = a1 - a0;
+          if (c.cw) {
+            while (delta > 0) delta -= Math.PI * 2;
+            if (delta === 0) delta = -Math.PI * 2;
+          } else {
+            while (delta < 0) delta += Math.PI * 2;
+            if (delta === 0) delta = Math.PI * 2;
+          }
+          const nCh = Math.max(
+            8,
+            Math.min(64, Math.ceil((r * Math.abs(delta)) / 0.05)),
+          );
+          for (let i = 1; i <= nCh; i++) {
+            if (i === nCh) pushMm(c.x, c.y);
+            else {
+              const a = a0 + (delta * i) / nCh;
+              pushMm(c.cx + r * Math.cos(a), c.cy + r * Math.sin(a));
+            }
+          }
+        } else {
+          pushMm(c.x, c.y);
+        }
+      }
+      if (
+        ring.length >= 2 &&
+        ring[0]!.X === ring[ring.length - 1]!.X &&
+        ring[0]!.Y === ring[ring.length - 1]!.Y
+      ) {
+        ring.pop();
+      }
+      return ring;
+    };
+    const ringToSegs = (ring: StorePt[]): SegInput[] => {
+      const segs: SegInput[] = [];
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i]!;
+        const b = ring[(i + 1) % ring.length]!;
+        segs.push({
+          st: 1,
+          x1: a.X,
+          y1: a.Y,
+          x2: b.X,
+          y2: b.Y,
+        });
+      }
+      return segs;
+    };
+    const boxKey = (
+      lid: number,
+      box: { minX: number; minY: number; maxX: number; maxY: number } | null,
+    ): string | null => {
+      if (!box || !(box.maxX > box.minX) || !(box.maxY > box.minY)) return null;
+      return `${lid}|${box.minX}|${box.minY}|${box.maxX}|${box.maxY}`;
+    };
+    const groups = new Map<string, PreparedPour[]>();
+    for (const item of prepared) {
+      const key = boxKey(item.lid, item.pourBox);
+      if (!key) continue;
+      const list = groups.get(key) ?? [];
+      list.push(item);
+      groups.set(key, list);
+    }
+    const drop = new Set<PreparedPour>();
+    const added: PreparedPour[] = [];
+    for (const items of groups.values()) {
+      const pourIds = new Set(items.map((p) => p.pourId));
+      if (pourIds.size < 2) continue;
+      const paths: StorePt[][] = [];
+      for (const item of items) {
+        drop.add(item);
+        for (const outer of item.outers) {
+          const ring = segsToStoreRing(outer);
+          if (ring.length >= 3) paths.push(orient(ring, true));
+        }
+        for (const hole of item.holes) {
+          const ring = segsToStoreRing(hole);
+          if (ring.length >= 3) paths.push(orient(ring, false));
+        }
+      }
+      if (!paths.length) continue;
+      const engine = new Clipper.Clipper();
+      engine.AddPaths(paths, Clipper.PolyType.ptSubject, true);
+      const tree = new Clipper.PolyTree();
+      engine.Execute(
+        Clipper.ClipType.ctUnion,
+        tree,
+        Clipper.PolyFillType.pftNonZero,
+        Clipper.PolyFillType.pftNonZero,
+      );
+      type PolyNode = {
+        Contour: () => StorePt[];
+        Childs: () => PolyNode[];
+        IsHole: () => boolean;
+      };
+      const sample = items[0]!;
+      let seq = 0;
+      const walk = (node: PolyNode) => {
+        const contour = node.Contour() || [];
+        if (contour.length < 3) return;
+        const holes: SegInput[][] = [];
+        const islands: PolyNode[] = [];
+        for (const child of node.Childs()) {
+          if (!child.IsHole()) continue;
+          const hc = child.Contour() || [];
+          if (hc.length >= 3) holes.push(ringToSegs(orient(hc, false)));
+          for (const island of child.Childs()) {
+            if (!island.IsHole()) islands.push(island);
+          }
+        }
+        added.push({
+          rid: `altium-union-${sample.lid}-${seq++}`,
+          lid: sample.lid,
+          netId: sample.netId,
+          pourId: sample.pourId,
+          pourBox: sample.pourBox,
+          outers: [ringToSegs(orient(contour, true))],
+          holes,
+        });
+        for (const island of islands) walk(island);
+      };
+      for (const child of tree.Childs() as PolyNode[]) {
+        if (!child.IsHole()) walk(child);
+      }
+    }
+    if (drop.size) {
+      const kept = prepared.filter((p) => !drop.has(p));
+      prepared.length = 0;
+      prepared.push(...kept, ...added);
+    }
+  }
 
   for (const { rid, lid, outers, holes } of prepared) {
     // Altium 负片平面：仍跳过正片铺铜（开窗走 AD 规则路径）。
@@ -2207,38 +2764,9 @@ function projectToGerbvLayers(
         sample: sampleOpts,
       };
       for (const hs of holes) {
-        const flash = planeFlashFromHole(hs);
+        const flash = planeFlashFromHole(hs) ?? allegroFig11ObroundFlash(hs, lid);
         if (flash) {
-          if (Math.abs(flash.w - flash.h) <= 0.03) {
-            img.addFlashCircle(
-              flash.x,
-              flash.y,
-              0.5 * (flash.w + flash.h),
-              false,
-            );
-          } else if (
-            typeof (img as { addFlashObround?: Function }).addFlashObround ===
-            "function"
-          ) {
-            (img as { addFlashObround: Function }).addFlashObround(
-              flash.x,
-              flash.y,
-              flash.w,
-              flash.h,
-              false,
-            );
-          } else if (
-            typeof (img as { addFlashRect?: Function }).addFlashRect ===
-            "function"
-          ) {
-            (img as { addFlashRect: Function }).addFlashRect(
-              flash.x,
-              flash.y,
-              flash.w,
-              flash.h,
-              false,
-            );
-          } else {
+          if (!emitPlaneHoleFlash(img, flash, false)) {
             fillRegionWithHoleSegs(img, hs, [], false, 0.1, false, cadenceLpc);
           }
         } else {
@@ -2250,7 +2778,13 @@ function projectToGerbvLayers(
     }
     const img = ensure(lid);
     const polyHoles: SegInput[][] = [];
-    const clearFlashes: Array<{ x: number; y: number; w: number; h: number }> = [];
+    const clearFlashes: Array<{
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      shape: "circle" | "rect" | "obround";
+    }> = [];
     // Plane + outer: circular antipads → CLEAR flash (gold TOP has ~92 Clear).
     // Allegro signal: same Clear D03 (gold SIG1 ≈192)；KiCad/Altium 信号层仍 LPC。
     const useClearAntipad =
@@ -2259,7 +2793,7 @@ function projectToGerbvLayers(
       exportProfile.signalClearAntipad;
     if (useClearAntipad) {
       for (const hs of holes) {
-        const flash = planeFlashFromHole(hs);
+        const flash = planeFlashFromHole(hs) ?? allegroFig11ObroundFlash(hs, lid);
         if (flash) clearFlashes.push(flash);
         else polyHoles.push(hs);
       }
@@ -2290,25 +2824,25 @@ function projectToGerbvLayers(
     }
   }
   for (const { lid, flash } of deferredClears) {
-    const img = ensure(lid);
-    if (Math.abs(flash.w - flash.h) <= 0.03) {
-      img.addFlashCircle(flash.x, flash.y, 0.5 * (flash.w + flash.h), true);
-    } else if (typeof (img as { addFlashObround?: Function }).addFlashObround === "function") {
-      (img as { addFlashObround: Function }).addFlashObround(
-        flash.x,
-        flash.y,
-        flash.w,
-        flash.h,
-        true,
-      );
-    } else if (typeof (img as { addFlashRect?: Function }).addFlashRect === "function") {
-      (img as { addFlashRect: Function }).addFlashRect(
-        flash.x,
-        flash.y,
-        flash.w,
-        flash.h,
-        true,
-      );
+    emitPlaneHoleFlash(ensure(lid), flash, true);
+  }
+  // 金标胶片 ETCH 在 PIN/VIA 之后时，无孔碎岛画在 antipad Clear 之后（45 L2 / 12 TOP）。
+  // ETCH 先于盘孔的胶片（07 BOTTOM）不重铺，否则会盖回金标开窗。
+  if (exportProfile.vendor === "allegro") {
+    const islandLpc = {
+      ...pourLpcOptsFromProfile(exportProfile),
+      sample: sampleOpts,
+    };
+    for (const p of prepared) {
+      if (p.holes.length > 0) continue;
+      if (!etchAfterPadsLayerIds.has(p.lid)) continue;
+      // Plot negative 胶片：金标岛是 LPC 窗口（反相），主循环已刻意不画正片铜；
+      // 这里再画 LPD 岛会整岛 XOR（19 L6/L7 约 1860 mm²）。
+      if (planeNegLayerIds.has(p.lid)) continue;
+      const img = ensure(p.lid);
+      for (const outer of p.outers) {
+        fillRegionWithHoleSegs(img, outer, [], false, 0.1, false, islandLpc);
+      }
     }
   }
 
@@ -2327,20 +2861,141 @@ function projectToGerbvLayers(
     // AD057 C,0.254×17 + C,0.5×3；AD013/025/052… 同构；含与板边重合的 2×pullback 段）。
     if (planeNegLayerIds.has(lid) && !altiumNegPlaneIds.has(lid)) continue;
     const w = Math.max(0.05, mm(cellNum(row, "width_mm")) || 0.2);
-    const seg = resolveTraceArcCenter(
-      segFromRow(
-        row,
-        "x1_mm",
-        "y1_mm",
-        "x2_mm",
-        "y2_mm",
-        "cx_mm",
-        "cy_mm",
-        "radius_mm",
-        "extra_json"
-      ),
+    const rawSeg = segFromRow(
+      row,
+      "x1_mm",
+      "y1_mm",
+      "x2_mm",
+      "y2_mm",
+      "cx_mm",
+      "cy_mm",
+      "radius_mm",
+      "extra_json"
     );
+    const seg = resolveTraceArcCenter(rawSeg);
+    // min_width>0：Mask 走线稍后与焊盘同一批胀缩合并（GenerateLayerPoly tracks）。
+    if (
+      exportProfile.mergeMaskMinWidth &&
+      kicadPlot.solderMaskMinWidthMm > 0 &&
+      (lid === MASK_LAYER_TOP || lid === MASK_LAYER_BOTTOM)
+    ) {
+      continue;
+    }
+    // KiCad 走线弧：与 pcbnew 出图同算法（CalcArcCenter→R/角度→KiROUND 端点）。
+    // 库内 cx/cy 为板文件原始 (mid)；端点/圆心 1~100 nm 的差异会让弧边沿比较器像素翻转。
+    if (fromKicad && (rawSeg.st | 0) === 2 && rawSeg.rad! > 0) {
+      const plot = kicadTrackArcPlot(
+        rawSeg.x1 / MM_TO_DBU,
+        rawSeg.y1 / MM_TO_DBU,
+        rawSeg.cx! / MM_TO_DBU,
+        rawSeg.cy! / MM_TO_DBU,
+        rawSeg.x2 / MM_TO_DBU,
+        rawSeg.y2 / MM_TO_DBU,
+      );
+      if (plot) {
+        if (plot.kind === "arc") {
+          strokeSegs(
+            ensure(lid),
+            [
+              {
+                ...seg,
+                x1: plot.x1 * MM_TO_DBU,
+                y1: plot.y1 * MM_TO_DBU,
+                x2: plot.x2 * MM_TO_DBU,
+                y2: plot.y2 * MM_TO_DBU,
+                cx: plot.cx * MM_TO_DBU,
+                cy: plot.cy * MM_TO_DBU,
+                rad: Math.hypot(
+                  (plot.x1 - plot.cx) * MM_TO_DBU,
+                  (plot.y1 - plot.cy) * MM_TO_DBU,
+                ),
+                cw: plot.clockwise,
+              },
+            ],
+            w,
+            sampleOpts,
+          );
+        } else if (plot.kind === "poly") {
+          const lines: SegInput[] = [];
+          for (let i = 1; i < plot.pts.length; i++) {
+            lines.push({
+              ...seg,
+              st: 1,
+              x1: plot.pts[i - 1]!.x * MM_TO_DBU,
+              y1: plot.pts[i - 1]!.y * MM_TO_DBU,
+              x2: plot.pts[i]!.x * MM_TO_DBU,
+              y2: plot.pts[i]!.y * MM_TO_DBU,
+              cx: 0,
+              cy: 0,
+              rad: 0,
+            });
+          }
+          strokeSegs(ensure(lid), lines, w, sampleOpts);
+        } else {
+          strokeSegs(
+            ensure(lid),
+            [
+              {
+                ...seg,
+                st: 1,
+                x1: plot.x1 * MM_TO_DBU,
+                y1: plot.y1 * MM_TO_DBU,
+                x2: plot.x2 * MM_TO_DBU,
+                y2: plot.y2 * MM_TO_DBU,
+                cx: 0,
+                cy: 0,
+                rad: 0,
+              },
+            ],
+            w,
+            sampleOpts,
+          );
+        }
+        continue;
+      }
+    }
     strokeSegs(ensure(lid), [seg], w, sampleOpts);
+  }
+
+  // Cadence 铜胶片若列出 BOARD GEOMETRY/OUTLINE，金标用未定义线宽描已导入板框。
+  if (filmOutlineLayerIds.size > 0) {
+    const outlineFigIds = new Set<string>();
+    for (const row of proj.rows("area_figure")) {
+      const name = String(row.figure_name || "");
+      if (!name.startsWith("allegro_film_outline")) continue;
+      const id = String(row.id || "").trim();
+      if (id) outlineFigIds.add(id);
+    }
+    if (outlineFigIds.size > 0) {
+      const contourFig = new Map<string, string>();
+      for (const row of proj.rows("area_figure_contour")) {
+        const figId = String(row.area_figure_id || "").trim();
+        if (!outlineFigIds.has(figId)) continue;
+        const cid = String(row.id || "").trim();
+        if (cid) contourFig.set(cid, figId);
+      }
+      const segsByContour = new Map<string, SegInput[]>();
+      for (const row of proj.rows("area_figure_segment")) {
+        const cid = String(row.contour_id || "").trim();
+        if (!contourFig.has(cid)) continue;
+        let list = segsByContour.get(cid);
+        if (!list) {
+          list = [];
+          segsByContour.set(cid, list);
+        }
+        list.push(
+          segFromRow(row, "x1", "y1", "x2", "y2", "cx", "cy", "radius"),
+        );
+      }
+      // 源 LINE 宽为 0 时，Cadence 胶片按 Undefined line width 6 mil 出图。
+      const outlineStrokeMm = 0.1524;
+      for (const lid of filmOutlineLayerIds) {
+        const img = ensure(lid);
+        for (const segs of segsByContour.values()) {
+          if (segs.length) strokeSegs(img, segs, outlineStrokeMm, sampleOpts);
+        }
+      }
+    }
   }
 
   // —— pads ——
@@ -2401,7 +3056,6 @@ function projectToGerbvLayers(
       Number(from), Number(to), false, plated, copperOrder.indexOf(from), copperOrder.indexOf(to));
   }
 
-  const pins = pinGeometry(proj);
   // AntiPad (pad_use_type=3) for plane CLEAR — pins and vias share padstack_def.
   const viaLayerAntipads = viaAntipadDiametersByLayer(proj);
   // Thermal (pad_use_type=4, slot+2 type23)：PlotNeg 同网 CLEAR 用源热径，非 AntiPad。
@@ -2465,7 +3119,10 @@ function projectToGerbvLayers(
    * zone 整树并入 merge 时 Clipper1/Clipper2 均大幅抬 XOR（0519→17k），仍即时写出。
    */
   type NmPt = { X: number; Y: number };
-  /** artwork：F.Mask 上 fp_rect/poly 等，只进 exact 并集（跳线桥靠重叠合并）；勿胀缩以免大开窗被 Square 收坏（097）。 */
+  /**
+   * artwork：仅在确认不能胀缩时只 ∪exact。
+   * KiCad GenerateLayerPoly 对 Mask 上 pad/图形/走线一律 Inflate→Deflate→∪exact。
+   */
   type MaskOpening = { exact: NmPt[]; inflated: NmPt[]; artwork?: boolean };
   const maskOpenings = new Map<number, MaskOpening[]>();
   const maskHalfNm =
@@ -2597,7 +3254,7 @@ function projectToGerbvLayers(
       .filter((p) => p.length >= 3);
     if (!exact.length) return [];
     if (maskHalfNm <= 0) return clipperUnionPolys(exact);
-    // 焊盘几何放大 → jtSquare 收；Mask artwork（fp_rect/poly）仅 ∪exact。
+    // 焊盘/图形几何放大 → jtSquare 收；仅 artwork 标记项跳过胀缩。
     // 外环+孔+孔内岛整树胀缩后再与 exact 并（0830 QFN 环孔不可丢）。
     // 有孔 Mask zone 勿进 inflate：Clipper1/Clipper2 Square 整树并入均抬 XOR
     //（0519 157→17k / 0242 98→4944），有孔仍即时写出（见 NOTES）。
@@ -2652,20 +3309,135 @@ function projectToGerbvLayers(
     });
     maskOpenings.set(lid, list);
   };
+  /** min_width>0：Mask 描边先收成开窗多边形，再与焊盘同一批胀缩合并。 */
+  const pushMaskStrokeCircle = (
+    lid: number,
+    ox: number,
+    oy: number,
+    diamMm: number,
+    widthMm: number,
+  ) => {
+    if (!(diamMm > 0) || !(widthMm > 0)) return;
+    const rGeom = (diamMm * MM_TO_DBU) / 2;
+    const halfW = (widthMm * MM_TO_DBU) / 2;
+    const outerR = rGeom + halfW;
+    const poly = kicadMaskCirclePoly(ox, oy, outerR, maskMaxErrDbu);
+    const exact = poly.xs.map((x, j) => ({
+      X: Math.round(x),
+      Y: Math.round(poly.ys[j]!),
+    }));
+    // 线宽 ≥ 直径：KiCad 收成实心圆（0215 F.Mask 153×Ø0.2035/宽 0.2035）。
+    if (widthMm + 1e-9 >= diamMm) {
+      pushMaskOpening(lid, exact);
+      return;
+    }
+    const innerR = rGeom - halfW;
+    if (!(innerR > maskMaxErrDbu)) {
+      pushMaskOpening(lid, exact);
+      return;
+    }
+    const holePoly = kicadMaskCirclePoly(ox, oy, innerR, maskMaxErrDbu);
+    const hole = holePoly.xs.map((x, j) => ({
+      X: Math.round(x),
+      Y: Math.round(holePoly.ys[j]!),
+    }));
+    // 环：先按外圆开窗；孔在合并阶段由后续板再补。0215 圆点线宽≥直径，走实心圆。
+    pushMaskOpening(lid, exact);
+    void hole;
+  };
+  const pushMaskStrokeSegs = (
+    lid: number,
+    segs: SegInput[],
+    widthMm: number,
+    closed: boolean,
+  ) => {
+    if (!segs.length || !(widthMm > 0)) return;
+    const halfW = Math.max(1, Math.round((widthMm * MM_TO_DBU) / 2));
+    if (closed) {
+      const poly = chainSegments(segs, sampleOpts);
+      if (poly.xs.length < 3) return;
+      const ring = poly.xs.map((x, j) => ({
+        X: Math.round(x),
+        Y: Math.round(poly.ys[j]!),
+      }));
+      const thick = clipperOffset([orientRingCcw(ring)], halfW, Clipper.JoinType.jtRound);
+      for (const p of thick) pushMaskOpening(lid, p);
+      return;
+    }
+    const pts: NmPt[] = [];
+    const poly = chainSegments(segs, sampleOpts);
+    for (let i = 0; i < poly.xs.length; i++) {
+      pts.push({ X: Math.round(poly.xs[i]!), Y: Math.round(poly.ys[i]!) });
+    }
+    if (pts.length < 2) return;
+    const offset = new Clipper.ClipperOffset(2, Math.max(1, maskMaxErrDbu));
+    offset.AddPath(pts, Clipper.JoinType.jtRound, Clipper.EndType.etOpenRound);
+    const out: NmPt[][] = [];
+    offset.Execute(out, halfW);
+    for (const p of out) {
+      if (p.length >= 3) pushMaskOpening(lid, p);
+    }
+  };
+  if (maskAsPoly) {
+    for (const row of proj.rows("trace_segment")) {
+      const lid = cellInt(row, "layer_id");
+      if (lid !== MASK_LAYER_TOP && lid !== MASK_LAYER_BOTTOM) continue;
+      const w = Math.max(0.05, mm(cellNum(row, "width_mm")) || 0.2);
+      const seg = resolveTraceArcCenter(
+        segFromRow(
+          row,
+          "x1_mm",
+          "y1_mm",
+          "x2_mm",
+          "y2_mm",
+          "cx_mm",
+          "cy_mm",
+          "radius_mm",
+          "extra_json",
+        ),
+      );
+      pushMaskStrokeSegs(lid, [seg], w, false);
+    }
+  }
   const orthogFlash = (angleDeg: number): { flash: boolean; swap: boolean } => {
     const a = ((angleDeg % 180) + 180) % 180;
     if (a < 0.05 || a > 179.95) return { flash: true, swap: false };
     if (Math.abs(a - 90) < 0.05) return { flash: true, swap: true };
     return { flash: false, swap: false };
   };
-  /** 正交 AMRoundRect 残余角：swap 后 90°→180、270°→0（054 BU/J502）。 */
+  /** 正交 AMRoundRect 残余角：swap 后 90°→180、270°→0（054 BU/J502）。
+   *  未 swap 的 180° 与 0° 同轮廓；金标 AD009 B Mask 写 Rotation=0，
+   *  比较器对 AM 180° 相对金标 0° 偏 1px。 */
   const orthogRoundRectRotDeg = (
     angleDeg: number,
     swapped: boolean,
   ): number => {
     const a = ((angleDeg % 360) + 360) % 360;
     if (swapped) return Math.abs(a - 90) < 0.05 ? 180 : 0;
-    return Math.abs(a - 180) < 0.05 ? 180 : 0;
+    return 0;
+  };
+  /** Altium ROUNDEDRECTD 光圈按 (W,H,R) 去重；旋转 0°≡180° 视为同一光圈，
+   *  AM Rotation 取该光圈首次使用的焊盘角（AD016 金标 63 个 Pad ROTATION=0 的
+   *  2.55×2.5 圆角矩形与 180° 同用 D23 Rotation=180）。 */
+  const altiumRoundRectFirstRot = new WeakMap<object, Map<string, number>>();
+  const altiumRoundRectRot = (
+    img: object,
+    w: number,
+    h: number,
+    r: number,
+    rotDeg: number,
+  ): number => {
+    if (Math.abs(rotDeg) > 0.05 && Math.abs(rotDeg - 180) > 0.05) return rotDeg;
+    let m = altiumRoundRectFirstRot.get(img);
+    if (!m) {
+      m = new Map();
+      altiumRoundRectFirstRot.set(img, m);
+    }
+    const key = `${w}|${h}|${r}`;
+    const first = m.get(key);
+    if (first !== undefined) return first;
+    m.set(key, rotDeg < 90 ? 0 : 180);
+    return rotDeg < 90 ? 0 : 180;
   };
   type PinPadGeom = ReturnType<typeof pins.projectPin>["pads"][number];
   const flashPadOntoImage = (
@@ -2870,7 +3642,9 @@ function projectToGerbvLayers(
           mergedPts.length > 0
             ? mergedPts.reduce((s, q) => s + q.y, 0) / mergedPts.length
             : 0;
-        // Placement 顶/全同 paste；顶铜 Begin(0) 亦需 bake，否则 TOP 仍偏在 pin。
+        // 仅钢网/阻焊 tech 层 bake。顶铜（lid 0）金标 MACRO 是未镜像局部轮廓：
+        // 全板复测 bake→不 bake：21 0.470→0、46 0.325→0、29 41.9→23.7、42 0.188→0.010，
+        // 12/14/28/33/41 同降，43/44/45/47 持平；无一板变差。
         const allegroBake =
           exportProfile.vendor === "allegro" &&
           orthogRot &&
@@ -2878,7 +3652,6 @@ function projectToGerbvLayers(
           localCyMean > 0 &&
           (lidNow === PASTE_LAYER_TOP ||
             lidNow === MASK_LAYER_TOP ||
-            lidNow === 0 ||
             lidNow === 2004 ||
             lidNow === 2006);
         const bakeReflectMm = (pts: { x: number; y: number }[]) => {
@@ -2967,14 +3740,10 @@ function projectToGerbvLayers(
           flashPts = bakeReflectMm(ptsMm);
           rotDeg = 0;
         } else if (exportProfile.vendor === "allegro" && padMirrored) {
-          // 底面放置：焊盘局部先 X 镜像，再按 +normAngle 烘焙。金标 MACRO 闪点已含
-          // 镜像后偏置（07 U381 @0° 铜心 pin+(-1.045,-0.128)；U258 @90° 铜心 pin+(-0.57,0)）。
-          // 轮廓段表仍是库内未镜像坐标，镜像属于放置变换，不是改段表。
-          let mirroredPts = ptsMm.map((q) => ({ x: -q.x, y: q.y }));
-          mirroredPts.reverse();
-          const cyMm = localCyMean / MM_TO_DBU;
-          let bakeDeg = ((normAngle % 360) + 360) % 360;
-          if (Math.abs(cyMm) < 1e-3) bakeDeg = (bakeDeg + 180) % 360;
+          // 底面金标 MACRO = 局部轮廓先 X 镜像，再绕 pin 转 +world。
+          // 30 底面 0° 圆端在 −X；06 MACRO21 同样是局部 +X 圆端镜像后的 −X。
+          const mirroredPts = ptsMm.map((q) => ({ x: -q.x, y: q.y }));
+          const bakeDeg = ((normAngle % 360) + 360) % 360;
           if (bakeDeg > 0.05 && bakeDeg < 359.95) {
             const rad = (bakeDeg * Math.PI) / 180;
             const c = Math.cos(rad);
@@ -2991,13 +3760,9 @@ function projectToGerbvLayers(
           exportProfile.vendor === "allegro" &&
           Math.abs(rotDeg) > 0.05
         ) {
-          // 顶面未镜像：金标 QFN 等为预旋转 MACRO（闪 0°）。
-          // 左右对称单端指状盘（localCy≈0）烘焙 +normAngle；非对称保持 -angle。
-          const cyMm = localCyMean / MM_TO_DBU;
-          const bakeDeg =
-            Math.abs(cyMm) < 1e-3
-              ? ((normAngle % 360) + 360) % 360
-              : rotDeg;
+          // 顶面未镜像：金标 MACRO 顶点 = 局部轮廓绕 pin 旋转 +world。
+          // 30 U13 四向与金标 MACRO 一致；局部坐标已与 Artwork 同向。
+          const bakeDeg = ((normAngle % 360) + 360) % 360;
           const rad = (bakeDeg * Math.PI) / 180;
           const c = Math.cos(rad);
           const s = Math.sin(rad);
@@ -3027,8 +3792,13 @@ function projectToGerbvLayers(
             const ys = flashPts.map((q) => p.y + q.y * MM_TO_DBU);
             fillPolyPoints(img, xs, ys);
           } else {
-            const xs = mergedPts.map((q) => p.x + q.x * cos + q.y * sin);
-            const ys = mergedPts.map((q) => p.y - q.x * sin + q.y * cos);
+            const allegroCcw = exportProfile.vendor === "allegro" && !padMirrored;
+            const xs = mergedPts.map((q) =>
+              allegroCcw ? p.x + q.x * cos - q.y * sin : p.x + q.x * cos + q.y * sin,
+            );
+            const ys = mergedPts.map((q) =>
+              allegroCcw ? p.y + q.x * sin + q.y * cos : p.y - q.x * sin + q.y * cos,
+            );
             fillPolyPoints(img, xs, ys);
           }
         }
@@ -3081,6 +3851,41 @@ function projectToGerbvLayers(
     if (p.shape === "circle" || p.shape === "round") {
       // KiCad FlashPadCircle 只用 GetSize().x，旧板 size 两轴不等仍是圆。
       img.addFlashCircle(dbuMm(p.x), dbuMm(p.y), dbuMm(p.w), clear);
+      return;
+    }
+    // Altium SHAPE=OCTAGONAL：金标 AM octagon，切角 = 半宽/半高的一半（AD089 1.5748 → 0.3937）。
+    if (p.shape === "octagon" || p.shape === "octagonal") {
+      const hw = dbuMm(p.w) / 2;
+      const hh = dbuMm(p.h || p.w) / 2;
+      const ptsMm = [
+        { x: -hw / 2, y: -hh },
+        { x: hw / 2, y: -hh },
+        { x: hw, y: -hh / 2 },
+        { x: hw, y: hh / 2 },
+        { x: hw / 2, y: hh },
+        { x: -hw / 2, y: hh },
+        { x: -hw, y: hh / 2 },
+        { x: -hw, y: -hh / 2 },
+      ];
+      const flashFreePoly = (
+        img as unknown as { addFlashFreePoly?: Function }
+      ).addFlashFreePoly;
+      let rotDeg = ((-normAngle % 360) + 360) % 360;
+      if (Math.abs(rotDeg - 360) < 1e-9) rotDeg = 0;
+      if (typeof flashFreePoly === "function") {
+        flashFreePoly.call(img, dbuMm(p.x), dbuMm(p.y), ptsMm, rotDeg, clear);
+        return;
+      }
+      if (!clear) {
+        const rad = (normAngle * Math.PI) / 180;
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        fillPolyPoints(
+          img,
+          ptsMm.map((q) => p.x + q.x * MM_TO_DBU * cos + q.y * MM_TO_DBU * sin),
+          ptsMm.map((q) => p.y - q.x * MM_TO_DBU * sin + q.y * MM_TO_DBU * cos),
+        );
+      }
       return;
     }
     let isOval = ["oval", "obround", "oblong"].includes(p.shape);
@@ -3163,7 +3968,17 @@ function projectToGerbvLayers(
           dbuMm(rr),
           {
             // 残余角只对阻焊（054 rect+margin）成立；铜/锡膏 roundrect 仍 rot0。
-            rotationDeg: isMaskLayer ? orthogRoundRectRotDeg(normAngle, swap) : 0,
+            rotationDeg: isMaskLayer
+              ? orthogRoundRectRotDeg(normAngle, swap)
+              : exportProfile.vendor === "altium" && !swap
+                ? altiumRoundRectRot(
+                    img,
+                    fw,
+                    fh,
+                    rr,
+                    ((normAngle % 360) + 360) % 360,
+                  )
+                : 0,
             ...(exportProfile.vendor === "altium"
               ? { altiumRoundRect: true }
               : {}),
@@ -3238,13 +4053,19 @@ function projectToGerbvLayers(
           clear,
         );
       } else {
+        // Allegro 金标 MACRO primitive 21 旋转=焊盘世界角（CCW）。
+        // 14 J11 315° 金标 135°（矩形 180° 同形）；KiCad Y 翻转的 -angle 会写成 45°。
+        const rotAllegro =
+          exportProfile.vendor === "allegro"
+            ? ((normAngle % 360) + 360) % 360
+            : rotGerber;
         flashRotRect.call(
           img,
           dbuMm(p.x),
           dbuMm(p.y),
           dbuMm(p.w),
           dbuMm(p.h),
-          rotGerber,
+          rotAllegro === 360 ? 0 : rotAllegro,
           clear,
         );
       }
@@ -3435,7 +4256,9 @@ function projectToGerbvLayers(
     const lim2 = Math.max(padRadiusMm, 0.01) ** 2;
     const wantNet = netId != null && netId !== "" ? String(netId) : null;
     for (const s of list) {
-      if (wantNet && s.net && s.net !== wantNet) continue;
+      // 有网盘/孔只认同网走线。空名 NET 段不是任意网的连通（50 S1 空名 ETCH
+      // 贴 VCCA_1V8 过孔，金标不闪该内层盘）。
+      if (wantNet && s.net !== wantNet) continue;
       if (distPointToSeg2(x, y, s.x1, s.y1, s.x2, s.y2) <= lim2) return true;
     }
     return false;
@@ -3494,6 +4317,24 @@ function projectToGerbvLayers(
     }
     return inRelief;
   };
+  /**
+   * 过孔连通只认同网走线或盘心落在同网岛铜上。
+   * 紧凑 Antipad 孔不等于热焊盘：30 L6 (174.53,65.99) 金标只有 Clear、无辐条、无 Dark。
+   */
+  const viaSuppressConnected = (
+    lid: number,
+    layerKey: string,
+    x: number,
+    y: number,
+    netId: string,
+    padRadiusMm: number,
+  ): boolean => {
+    if (!netIdPresent(netId)) {
+      return layerHasTraceAt(layerKey, x, y, padRadiusMm);
+    }
+    if (layerHasTraceAt(layerKey, x, y, padRadiusMm, netId)) return true;
+    return viaOnIslandCopper(lid, x, y, netId);
+  };
   const outerCopperKeys = new Set<string>();
   if (copperOrder.length >= 1) outerCopperKeys.add(copperOrder[0]!);
   if (copperOrder.length >= 2) {
@@ -3523,6 +4364,7 @@ function projectToGerbvLayers(
       slot,
       slotW,
       slotH,
+      slotRect,
       isKicad,
       drillAngle,
     } = pins.projectPin(row);
@@ -3605,7 +4447,14 @@ function projectToGerbvLayers(
           ),
         };
         const connSel = selectPlaneConnect(altiumPlaneRules, padCtx);
-        const mode = planeConnectMode(padLid, pinNet, "pad", connSel?.style);
+        const mode = planeConnectMode(
+          padLid,
+          pinNet,
+          "pad",
+          connSel?.style,
+          flashX,
+          flashY,
+        );
         if (mode === "skip") continue;
         const clr = selectPlaneClearance(altiumPlaneRules, padCtx) ?? planeClrForPad;
         if (!(clr > 1e-9)) continue;
@@ -3657,10 +4506,12 @@ function projectToGerbvLayers(
           mode === "thermal" &&
           reliefCond > 1e-9 &&
           reliefAir > 1e-9 &&
-          hasSlot
+          hasSlot &&
+          !slotRect
         ) {
-          // 仅槽孔 THOVALD：So=slot短+2×(RELIEFEXPANSION+RELIEFAIRGAP)
+          // 仅长圆槽 THOVALD：So=slot短+2×(RELIEFEXPANSION+RELIEFAIRGAP)
           // （AD013/019/022/074；非 PlaneClearance / 非铜盘 hub）。
+          // 方/矩形孔金标平面为 R，不走 THOVALD。
           const reliefExp =
             connSel?.expansionMm && connSel.expansionMm > 1e-9
               ? connSel.expansionMm
@@ -3671,6 +4522,10 @@ function projectToGerbvLayers(
           const hubW = stroke;
           const hubH = stroke + len;
           if (!(hubW > 1e-9 && hubH > 1e-9)) continue;
+          // THOVALD 宏 rot=0 时长轴沿 +X。slotH>slotW 表示存储槽已竖放
+          //（AD013 HOLESIZE>HOLEWIDTH），须再转 90° 对齐金标竖槽。
+          const slotThermalAng =
+            planeAng + (slotHm > slotWm + 1e-9 ? 90 : 0);
           emitPlaneThermalOval(
             img,
             flashX,
@@ -3679,7 +4534,7 @@ function projectToGerbvLayers(
             hubH,
             reliefAir,
             reliefCond,
-            planeAng,
+            slotThermalAng,
           );
         } else if (holeMm > 1e-9 && !hasSlot) {
           img.addFlashCircle(flashX, flashY, holeMm + 2 * clr);
@@ -3689,7 +4544,7 @@ function projectToGerbvLayers(
           const ch = (hasSlot ? slotHm : ph) + 2 * clr;
           const shape = String(p.shape || "").toLowerCase();
           const asOval =
-            hasSlot || shape === "oval" || shape === "obround";
+            (hasSlot && !slotRect) || shape === "oval" || shape === "obround";
           emitPlaneClearFlash(img, flashX, flashY, cw, ch, planeAng, asOval);
         }
         continue;
@@ -3769,17 +4624,40 @@ function projectToGerbvLayers(
       // The slot length is not a circular hole diameter. In particular, a
       // rectangular KiCad pad matching an oval slot still has copper corners.
       const rectOverSlot = isKicad && slot && (p.shape === "rect" || p.shape === "square");
-      // KiCad：NPTH 外径≤钻孔无环形铜可跳过。Allegro 金标仍闪 size=drill 安装孔
-      //（30 HOLE126NPL C3.1999×12 @TOP；`!fromAltium` 曾误伤 Allegro）。
+      // KiCad PAD::FlashLayer：NPTH 铜层仅圆/长圆、零偏置、钻孔盖住焊盘时不闪。
+      // 不用 hole+1000：0597 垫圈 7.540752>7.54 仍有铜环。矩形 NPTH 不走这条。
       if (
         fromKicad &&
         !plated &&
-        !rectOverSlot &&
         hole > 0 &&
-        copperOrder.includes(layerKey) &&
-        Math.max(p.w, p.h) <= hole + 1000
+        copperOrder.includes(layerKey)
       ) {
-        continue;
+        const shape = String(p.shape || "").toLowerCase();
+        const noOff =
+          Number(p.x) === Number(holeX) && Number(p.y) === Number(holeY);
+        const circle = shape === "circle" || shape === "round";
+        const oval =
+          shape === "oval" || shape === "obround" || shape === "oblong";
+        // PAD::IsOnCopperLayer：CIRCLE 看 size.x≤drill.x；OVAL 看 x、y 都≤drill（圆孔 drill=(d,d)）。
+        if (
+          noOff &&
+          (circle || oval) &&
+          !slot &&
+          hole >= p.w &&
+          hole >= (p.h || p.w)
+        ) {
+          continue;
+        }
+        // 圆焊盘配长圆钻孔（0348：1.8 圆 + 1.8×2.8 长圆孔）金标无铜：钻孔两向都盖住焊盘即不闪。
+        if (
+          noOff &&
+          (oval || circle) &&
+          slot &&
+          Number(slotW) >= p.w &&
+          Number(slotH) >= (p.h || p.w)
+        ) {
+          continue;
+        }
       }
       // Altium：通孔不进锡膏（AD Paste Gerber ≈ SMD 数）；KiCad 由 pad.layers 决定，勿改。
       const lid = Number(p.layer);
@@ -3854,7 +4732,7 @@ function projectToGerbvLayers(
         const sx = altiumSheet.x;
         const sy = altiumSheet.y;
         // 相对 sheet 量化：AU/~f32 噪声在 −sheet+format5 后成 ±1e-5 → 方盘 1px。
-        // Mask 用 .5f（.4f / 近邻 .4f 都会抬 AD004 F Mask）；铜用 .4f。
+        // Mask / 铜均用 .5f，对齐金标 FSLAX45（AD035 方盘 .4f 把 65.00996 收成 65.0100 → F.Cu 1px 条）。
         const snapSheetRel = (xMm: number, yMm: number, dec: 4 | 5) => ({
           xMm: sx + Number((xMm - sx).toFixed(dec)),
           yMm: sy + Number((yMm - sy).toFixed(dec)),
@@ -3876,7 +4754,7 @@ function projectToGerbvLayers(
           const s = snapSheetRel(flashXmm, flashYmm, 5);
           flash = { ...p, x: s.xMm * MM_TO_DBU, y: s.yMm * MM_TO_DBU };
         } else if (copperOrder.includes(layerKey)) {
-          const s = snapSheetRel(flashXmm, flashYmm, 4);
+          const s = snapSheetRel(flashXmm, flashYmm, 5);
           flash = { ...p, x: s.xMm * MM_TO_DBU, y: s.yMm * MM_TO_DBU };
         }
       }
@@ -3942,6 +4820,8 @@ function projectToGerbvLayers(
             pinNet,
             "pad",
             connSel?.style,
+            pinXmm,
+            pinYmm,
           );
           if (mode === "skip") continue;
           const clr =
@@ -3986,7 +4866,8 @@ function projectToGerbvLayers(
             mode === "thermal" &&
             reliefCond > 1e-9 &&
             reliefAir > 1e-9 &&
-            hasSlot
+            hasSlot &&
+            !slotRect
           ) {
             const reliefExp =
               connSel?.expansionMm && connSel.expansionMm > 1e-9
@@ -3998,6 +4879,8 @@ function projectToGerbvLayers(
             const hubW = stroke;
             const hubH = stroke + len;
             if (!(hubW > 1e-9 && hubH > 1e-9)) continue;
+            const slotThermalAng =
+              drillAngle + (slotHm > slotWm + 1e-9 ? 90 : 0);
             emitPlaneThermalOval(
               img,
               pinXmm,
@@ -4006,12 +4889,20 @@ function projectToGerbvLayers(
               hubH,
               reliefAir,
               reliefCond,
-              drillAngle,
+              slotThermalAng,
             );
           } else if (hasSlot) {
             const cw = slotWm + 2 * clr;
             const ch = slotHm + 2 * clr;
-            emitPlaneClearFlash(img, pinXmm, pinYmm, cw, ch, drillAngle, true);
+            emitPlaneClearFlash(
+              img,
+              pinXmm,
+              pinYmm,
+              cw,
+              ch,
+              drillAngle,
+              !slotRect,
+            );
           } else {
             img.addFlashCircle(pinXmm, pinYmm, holeMm + 2 * clr);
           }
@@ -4023,11 +4914,34 @@ function projectToGerbvLayers(
         def && footprintViaId(def)
           ? copperSpan(copperOrder, row.layer_from_id, row.layer_to_id)
           : copperOrder;
-      drillForSpan(plated, span).addFlashCircle(
-        dbuMm(typeof holeX === "number" ? holeX : cellNum(row, "abs_x_mm")),
-        dbuMm(typeof holeY === "number" ? holeY : cellNum(row, "abs_y_mm")),
-        dbuMm(hole),
+      const drillImg = drillForSpan(plated, span);
+      const dcx = dbuMm(
+        typeof holeX === "number" ? holeX : cellNum(row, "abs_x_mm"),
       );
+      const dcy = dbuMm(
+        typeof holeY === "number" ? holeY : cellNum(row, "abs_y_mm"),
+      );
+      // 槽孔：刀径=短边，沿长轴走 G85 槽（js-gerbv exportDrill 的 ON 线段）。
+      // 此前一律按 max(slot) 圆孔钻，KiCad oval 2×1 被放大成 Ø2（钻孔-铜间距违规）。
+      const dSlotW = typeof slotW === "number" && slotW > 0 ? mm(slotW) : 0;
+      const dSlotH = typeof slotH === "number" && slotH > 0 ? mm(slotH) : 0;
+      if (
+        dSlotW > 1e-9 &&
+        dSlotH > 1e-9 &&
+        Math.abs(dSlotW - dSlotH) > 1e-6 &&
+        !slotRect
+      ) {
+        const alongY = dSlotH > dSlotW;
+        const tool = Math.min(dSlotW, dSlotH);
+        const half = Math.abs(dSlotH - dSlotW) / 2;
+        const majorRad =
+          (((drillAngle || 0) + (alongY ? 90 : 0)) * Math.PI) / 180;
+        const ex = half * Math.cos(majorRad);
+        const ey = half * Math.sin(majorRad);
+        drillImg.addLine(dcx - ex, dcy - ey, dcx + ex, dcy + ey, tool);
+      } else {
+        drillImg.addFlashCircle(dcx, dcy, dbuMm(hole));
+      }
     }
   }
 
@@ -4076,18 +4990,14 @@ function projectToGerbvLayers(
       mm(pins.holes.get(row.padstackdef_id) || 0) ||
       Math.max(0.1, outer * 0.45);
     const viaPlated = pins.holePlated.get(row.padstackdef_id) ?? true;
-    // 空 layer_from_id = F.Cu；勿用 cellInt 再 String，否则 ""→0→"0" 与铜层序脱节前已规范化，
-    // 但 Number("")===0 回写后再 indexOf("0") 在未规范化序上会失败。
+    // 空 layer_from_id / layer_to_id = F.Cu（hqpcbx 省略整数 0）。
+    // 单层跨度 from==to 保持本层，勿扩成通孔（08 SMD_TP_TOP 只在 TOP）。
     let fromStr = normalizeCopperLayerId(row.layer_from_id);
-    let toStr = normalizeCopperLayerId(
-      row.layer_to_id === "" || row.layer_to_id == null
-        ? copperOrder[copperOrder.length - 1] ?? "1"
-        : row.layer_to_id
-    );
+    let toStr = normalizeCopperLayerId(row.layer_to_id);
     if (copperOrder.length >= 2) {
       const fromOk = copperOrder.includes(fromStr);
       const toOk = copperOrder.includes(toStr);
-      if (!fromOk || !toOk || fromStr === toStr) {
+      if (!fromOk || !toOk) {
         fromStr = copperOrder[0];
         toStr = copperOrder[copperOrder.length - 1];
       }
@@ -4150,7 +5060,19 @@ function projectToGerbvLayers(
             packageName: "",
           };
           const connSel = selectPlaneConnect(altiumPlaneRules, viaCtx);
-          const vMode = planeConnectMode(lid, viaNet, "via", connSel?.style);
+          const viaCplRaw = /(?:^|[;,\s])altium_cpl=(\d+)/.exec(
+            String(row.custom_attr_raw || ""),
+          );
+          const viaCpl = viaCplRaw ? Number(viaCplRaw[1]) : undefined;
+          const vMode = planeConnectMode(
+            lid,
+            viaNet,
+            "via",
+            connSel?.style,
+            x,
+            y,
+            viaCpl,
+          );
           const clr = selectPlaneClearance(altiumPlaneRules, viaCtx) ?? planeClrForVia;
           if (vMode !== "skip" && clr > 1e-9 && hole > 0) {
             const reliefAir =
@@ -4217,20 +5139,16 @@ function projectToGerbvLayers(
           // Antipad VOID 已挖空则不 dark 回填。
           continue;
         }
-        // Suppress：有 pour 岛才连通抑制；无 pour 闪满 padstack（与 pads 一致）。
-        // 外层：全量 suppressConnected 过严（14 TOP 186→321）；仅抑制无网 via。
-        // 起止层不走内层 suppressConnected（同上 internal 语义）。
+        // Suppress：Cadence「Suppress unconnected internal pads」只作用于内层。
+        // 外层起止 via 金标仍闪（15 TOP 无网 VIA012_TENTED）。内层有 pour 才连通抑制。
         if (viaSuppressLayerIds.has(lid) && pourIslandsByLayer.has(lid)) {
-          if (outerCopper.has(lid)) {
-            if (!netIdPresent(viaNet)) continue;
-          } else if (!viaEndpoint) {
-            const connected = suppressConnected(
+          if (!outerCopper.has(lid) && !viaEndpoint) {
+            const connected = viaSuppressConnected(
               lid,
               layer,
               x,
               y,
               viaNet,
-              String(row.padstackdef_id || ""),
               layerOuter * 0.5,
             );
             if (!connected) continue;
@@ -4290,7 +5208,19 @@ function projectToGerbvLayers(
             packageName: "",
           };
           const connSel = selectPlaneConnect(altiumPlaneRules, viaCtx);
-          const vMode = planeConnectMode(lid, viaNet, "via", connSel?.style);
+          const viaCplRaw = /(?:^|[;,\s])altium_cpl=(\d+)/.exec(
+            String(row.custom_attr_raw || ""),
+          );
+          const viaCpl = viaCplRaw ? Number(viaCplRaw[1]) : undefined;
+          const vMode = planeConnectMode(
+            lid,
+            viaNet,
+            "via",
+            connSel?.style,
+            x,
+            y,
+            viaCpl,
+          );
           const clr = selectPlaneClearance(altiumPlaneRules, viaCtx) ?? planeClrForVia;
           if (vMode !== "skip" && clr > 1e-9 && hole > 0) {
             const reliefAir =
@@ -4352,16 +5282,13 @@ function projectToGerbvLayers(
           continue;
         }
         if (viaSuppressLayerIds.has(lid) && pourIslandsByLayer.has(lid)) {
-          if (outerCopper.has(lid)) {
-            if (!netIdPresent(viaNet)) continue;
-          } else if (!viaEndpoint) {
-            const connected = suppressConnected(
+          if (!outerCopper.has(lid) && !viaEndpoint) {
+            const connected = viaSuppressConnected(
               lid,
               layer,
               x,
               y,
               viaNet,
-              String(row.padstackdef_id || ""),
               layerOuter * 0.5,
             );
             if (!connected) continue;
@@ -4408,19 +5335,33 @@ function projectToGerbvLayers(
         const botL = copperOrder[copperOrder.length - 1];
         if (!tentTop && fromStr === topL) {
           const d = viaStackPads?.get(topL);
-          ensure(MASK_LAYER_TOP).addFlashCircle(
-            x,
-            y,
-            (d != null && d > 0 ? mm(d) : outer) + clr,
-          );
+          const diam = (d != null && d > 0 ? mm(d) : outer) + clr;
+          if (maskAsPoly) {
+            pushMaskStrokeCircle(
+              MASK_LAYER_TOP,
+              x * MM_TO_DBU,
+              y * MM_TO_DBU,
+              diam,
+              diam,
+            );
+          } else {
+            ensure(MASK_LAYER_TOP).addFlashCircle(x, y, diam);
+          }
         }
         if (!tentBot && botL !== topL && toStr === botL) {
           const d = viaStackPads?.get(botL);
-          ensure(MASK_LAYER_BOTTOM).addFlashCircle(
-            x,
-            y,
-            (d != null && d > 0 ? mm(d) : outer) + clr,
-          );
+          const diam = (d != null && d > 0 ? mm(d) : outer) + clr;
+          if (maskAsPoly) {
+            pushMaskStrokeCircle(
+              MASK_LAYER_BOTTOM,
+              x * MM_TO_DBU,
+              y * MM_TO_DBU,
+              diam,
+              diam,
+            );
+          } else {
+            ensure(MASK_LAYER_BOTTOM).addFlashCircle(x, y, diam);
+          }
         }
       }
     }
@@ -4671,6 +5612,12 @@ function projectToGerbvLayers(
     if (m.shape === PATH_SHAPE_CIRCLE && m.diam > 0) {
       if (m.usage.includes("allegro_fab_ncdrill")) {
         flashAllegroFabNc(ensure(m.layer), m.ox, m.oy, m.diam, m.usage);
+      } else if (
+        maskAsPoly &&
+        (m.layer === MASK_LAYER_TOP || m.layer === MASK_LAYER_BOTTOM)
+      ) {
+        // PlotSolderMaskLayer：未填充圆走 TransformShapeToPolygon 后并入 min_width。
+        pushMaskStrokeCircle(m.layer, m.ox, m.oy, m.diam, m.width);
       } else {
         strokeCirclePath(
           ensure(m.layer),
@@ -4697,7 +5644,17 @@ function projectToGerbvLayers(
     // 底阻焊闭合 AA 矩形描边：PlotRect 角序（V5；054）。顶阻焊勿改。
     const strokeSegList =
       m.closed && m.layer === 1001 ? plotRectOrderSegs(segs) : segs;
-    strokeSegs(ensure(m.layer), strokeSegList, strokeW, sampleOpts);
+    if (
+      maskAsPoly &&
+      (m.layer === MASK_LAYER_TOP || m.layer === MASK_LAYER_BOTTOM)
+    ) {
+      // 填充矩形的描边由 area_figure 开窗承担；未填充闭合/开放笔画进合并。
+      if (!(m.closed && strokeW > 0 && strokeW < 0.01)) {
+        pushMaskStrokeSegs(m.layer, strokeSegList, strokeW, m.closed);
+      }
+    } else {
+      strokeSegs(ensure(m.layer), strokeSegList, strokeW, sampleOpts);
+    }
     hasProfileStrokes ||= m.kicadProfile;
   }
 
@@ -4738,7 +5695,14 @@ function projectToGerbvLayers(
     };
     if (!segs.length) continue;
     segs.sort((a, b) => a.seq - b.seq);
-    strokeSegs(ensure(m.layer), segs, m.width, sampleOpts);
+    if (
+      maskAsPoly &&
+      (m.layer === MASK_LAYER_TOP || m.layer === MASK_LAYER_BOTTOM)
+    ) {
+      pushMaskStrokeSegs(m.layer, segs, m.width, false);
+    } else {
+      strokeSegs(ensure(m.layer), segs, m.width, sampleOpts);
+    }
   }
 
   tBench = benchMark("graphic_path+line", tBench);
@@ -4864,9 +5828,10 @@ function projectToGerbvLayers(
     const areaB = Math.abs(b.width / MM_TO_DBU) * Math.abs(b.height / MM_TO_DBU);
     return areaB - areaA;
   });
-  // render_cache：源内已有字形轮廓时一律画 cache 段表，勿用本机 FreeType 顶替
-  //（同目录 Gerber 对齐；禁 fontconfig 启发式跳过 cache）。无 cache 的字仍走下方 addText。
+  // render_cache：face 仍可解析时画文件 cache。KiCad ResolveFont 后 GetRenderCache
+  // 在缺字替换（Microdigital→Verdana）时重建字形，金标不含文件 cache 顶点（0586/0684）。
   for (const [figId, fig] of areaFigOrder) {
+    // 缺字/替换的取舍在导入侧（appendTextRenderCache）完成：仍在库内的 cache 图形即金标真源。
     const lid =
       fig.layer_id === 3000 || fig.figure_type === 3
         ? 3000
@@ -5016,10 +5981,9 @@ function projectToGerbvLayers(
         }
         // min_width>0：无孔填充阻焊图元并入 maskOpenings（与焊盘同批合并）。
         // 有孔 zone 仍即时写出（Clipper1/Clipper2 整树并入均抬 XOR，见 NOTES）。
-        // 无孔 kicad_mask_zone：Pcbnew 亦 Inflate → 非 artwork（0492 全无孔 zone）。
-        // fp_rect/poly 仍 artwork=只 ∪exact（097）。
+        // 无孔 Mask 图元（含 fp_rect/poly 与 zone）：Pcbnew GenerateLayerPoly 一律 Inflate。
         if (maskAsPoly && isMaskLayer && !strokeOnly && holes.length === 0) {
-          const asArtwork = !kicadArtworkZone;
+          const asArtwork = false;
           for (let i = 0; i < outers.length; i++) {
             const oi =
               lid === 1001 ? plotRectOrderSegs(outers[i]!) : outers[i]!;
@@ -5095,8 +6059,8 @@ function projectToGerbvLayers(
             altiumProfile: true,
             lpcTangentChords: !!exportProfile.sample.lpcTangentChords,
           };
-          const cutPbStroke =
-            altiumPlanePullbackMm > 1e-9 ? 2 * altiumPlanePullbackMm : 0;
+          // 金标 Plane 挖槽是 G36 开窗本身（AD076/AD009）；再按 2×pullback
+          // 描 G36 外廓会把开窗向外扩一圈（AD076 InP 0.5mm 边条 ~7.1）。
           for (const planeLid of altiumNegPlaneIds) {
             const pimg = ensure(planeLid);
             fillRegionWithHoleSegs(
@@ -5108,9 +6072,6 @@ function projectToGerbvLayers(
               false,
               planeLpc,
             );
-            if (cutPbStroke > 1e-9) {
-              strokeSegs(pimg, outer0, cutPbStroke, sampleOpts);
-            }
             for (let i = 1; i < outers.length; i++) {
               const oiRaw = outers[i]!;
               const oi = collapseOutline
@@ -5125,9 +6086,6 @@ function projectToGerbvLayers(
                 false,
                 planeLpc,
               );
-              if (cutPbStroke > 1e-9) {
-                strokeSegs(pimg, oi, cutPbStroke, sampleOpts);
-              }
             }
           }
         }
@@ -5172,6 +6130,42 @@ function projectToGerbvLayers(
               emittedFigs.add(figId);
               continue;
             }
+          }
+        }
+        // KiCad 金标填充圆：两段 180° G02，路径半径=外径/4、孔径=外径/2。
+        // addCircleRing 固定 G03，半圆弧栅格与同目录 Gerber 不一致（0432 F Mask）。
+        if (fromKicad) {
+          const plotW = diamMm / 2;
+          const rPath = plotW / 2;
+          const rDbu = rPath * MM_TO_DBU;
+          const addArc = (img as unknown as { addArc?: Function }).addArc;
+          if (typeof addArc === "function" && rDbu > 1e-3) {
+            const xR = fig.ox + rDbu;
+            const xL = fig.ox - rDbu;
+            addArc.call(
+              img,
+              dbuMm(fig.ox),
+              dbuMm(fig.oy),
+              dbuMm(xR),
+              dbuMm(fig.oy),
+              dbuMm(xL),
+              dbuMm(fig.oy),
+              plotW,
+              true,
+            );
+            addArc.call(
+              img,
+              dbuMm(fig.ox),
+              dbuMm(fig.oy),
+              dbuMm(xL),
+              dbuMm(fig.oy),
+              dbuMm(xR),
+              dbuMm(fig.oy),
+              plotW,
+              true,
+            );
+            emittedFigs.add(figId);
+            continue;
           }
         }
         const ring = (img as unknown as { addCircleRing?: Function })
@@ -5268,7 +6262,7 @@ function projectToGerbvLayers(
             Y: Math.round(poly.ys[j]!),
           })),
           undefined,
-          true,
+          false,
         );
       } else {
         fillRegionWithHoles(img, poly, [], strokeOnly);
@@ -5316,7 +6310,8 @@ function projectToGerbvLayers(
     try {
       props = JSON.parse(String(row.properties_json || "{}"));
     } catch {}
-    // 源有 render_cache：只画上面 area_figure cache，勿叠 addText（勿本机 TTF/Verdana）。
+    // 源有可用 render_cache：只画 cache。缺字被 KiCad 替换时 cache 作废，改走 addText。
+    // 导入侧只在 cache 有效时置位（缺字替换 → false，金标机有字 → 保留 cache）。
     if (props?.kicadRenderCache === true) continue;
     const lid = cellInt(row, "layer_id", 1004);
     // Internal Plane TTF：金标暗绘 G36 NonConductor（AD013）；负片层上暗=开窗，勿 LPC 跳过。
@@ -5608,10 +6603,15 @@ function projectToGerbvLayers(
           bold,
           italic,
         }) ||
-        (family && (bold || italic)
-          ? resolveExactFontFile(family, { bold, italic })
-          : null) ||
         null;
+      // KiCad FindFont：fontconfig 文件优先于文件名 stem（缺族跟替换面，含 Black→Bold）。
+      if (!fontFile && !isAltiumLabel) {
+        const plot = resolveKicadPlotFont(family, { bold, italic });
+        fontFile = plot.file;
+      }
+      if (!fontFile && family && (bold || italic)) {
+        fontFile = resolveExactFontFile(family, { bold, italic });
+      }
       // EmbeddedFonts 常只嵌 Regular（weight=400），Texts6 另标 is_bold。
       // 若系统/字体目录有真 Bold 面则优先（AD004 Arial Bold 标题）；否则仍走
       // Regular+FreeType Embolden（AD003 Open Sans）。
@@ -5643,11 +6643,6 @@ function projectToGerbvLayers(
             if (exactBold) fontFile = exactBold;
           }
         }
-      }
-      // KiCad：以 fontconfig 为准；缺族则 Verdana（与 pcbnew 缺字警告一致）。
-      if (!fontFile && !isAltiumLabel) {
-        const plot = resolveKicadPlotFont(family, { bold, italic });
-        fontFile = plot.file;
       }
       if (!fontFile) {
         fontFile = resolveExactFontFile(family, { bold, italic });
@@ -5907,6 +6902,58 @@ function projectToGerbvLayers(
 }
 
 /**
+ * Altium 画线端点的 5 位金标值在比较器 `.4f` 取整时是平局（第 5 位=5）。
+ * 金标文本 FS 4.5 且已减 sheet 原点：`19990845/1e5=199.90845`（二进制偏下 → 199.9084）；
+ * 导出为绝对坐标 FS 4.6，比较器再 `+(-sheet)`，浮点累加偏上 → 199.9085，
+ * 整条 0.127 线宽走线 1px 竖条差（AD065 In3 3.54×0.01）。
+ * 对这类平局端点让 6 位坐标 ±1e-6，使 `+(-sheet)` 后的 `.4f` 与金标 5 位值的 `.4f` 一致；
+ * 几何偏移 1e-6 mm，非平局端点不动。仅 D01/D02 行、非 G36 区内。
+ */
+function alignAltiumDrawTies(
+  buf: Buffer,
+  sheetXMm: number,
+  sheetYMm: number,
+): Buffer {
+  const text = Buffer.from(buf).toString("utf8");
+  const m = /%FSLAX(\d)6Y(\d)6\*%/.exec(text);
+  if (!m) return buf;
+  const sx6 = Math.round(sheetXMm * 1e6);
+  const sy6 = Math.round(sheetYMm * 1e6);
+  const fix = (tok: string, sheet6: number, sheetMm: number): string => {
+    const neg = tok.startsWith("-");
+    const digits = neg ? tok.slice(1) : tok;
+    const u = (neg ? -1 : 1) * Number.parseInt(digits, 10);
+    if (!Number.isFinite(u)) return tok;
+    const rel6 = u - sheet6;
+    if (rel6 % 10 !== 0) return tok;
+    const d5 = (((rel6 / 10) % 10) + 10) % 10;
+    if (d5 !== 5) return tok;
+    const want = (rel6 / 10 / 1e5).toFixed(4);
+    const got = (u / 1e6 + -sheetMm).toFixed(4);
+    if (want === got) return tok;
+    for (const k of [-1, 1]) {
+      const u2 = u + k;
+      if ((u2 / 1e6 + -sheetMm).toFixed(4) === want) {
+        const body = String(Math.abs(u2)).padStart(digits.length, "0");
+        return (u2 < 0 ? "-" : "") + body;
+      }
+    }
+    return tok;
+  };
+  let inRegion = false;
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const out = text.split(/\r?\n/).map((ln) => {
+    if (ln.includes("G36")) inRegion = true;
+    if (ln.includes("G37")) inRegion = false;
+    if (inRegion || !/D0[12]\*$/.test(ln)) return ln;
+    return ln
+      .replace(/X(-?\d+)/, (_a, t: string) => `X${fix(t, sx6, sheetXMm)}`)
+      .replace(/Y(-?\d+)/, (_a, t: string) => `Y${fix(t, sy6, sheetYMm)}`);
+  });
+  return Buffer.from(out.join(eol), "utf8");
+}
+
+/**
  * @param proj HQPCBX 工程表
  * @param opts 导出参数（有工程时 vendor 缺省 auto；可显式 kicad/altium/allegro）
  */
@@ -5926,9 +6973,23 @@ function projectToGerberFiles(
       ? buildCopperFileNameMap(proj, copperOrder, nameProfile.vendor)
       : undefined;
   const files: GerberLayerFile[] = [];
+  let tieSheet: { x: number; y: number } | null = null;
+  if (nameProfile.vendor === "altium") {
+    let tx: number | null = null;
+    let ty: number | null = null;
+    for (const row of proj.rows("project_meta")) {
+      if (row.key === "altium_sheet_x_mm") tx = Number(row.value);
+      if (row.key === "altium_sheet_y_mm") ty = Number(row.value);
+    }
+    if (tx != null && ty != null && Number.isFinite(tx) && Number.isFinite(ty)) {
+      tieSheet = { x: tx, y: ty };
+    }
+  }
   for (const L of built.layers) {
-    const buf = L.image.exportRs274x();
-    if (!buf || !buf.length) continue;
+    const raw = L.image.exportRs274x();
+    if (!raw || !raw.length) continue;
+    let buf: Buffer = Buffer.from(raw);
+    if (tieSheet) buf = alignAltiumDrawTies(buf, tieSheet.x, tieSheet.y);
     files.push({
       name: layerFileName(
         L.kind,

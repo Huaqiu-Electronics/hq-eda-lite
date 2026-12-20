@@ -1,5 +1,9 @@
 import { dbu, mapKicadLayer } from "../layers";
 import { linebreakStrokeTextMm } from "../linebreakStrokeText";
+import {
+  kicadPlotFontFile,
+  linebreakOutlineTextMm,
+} from "../linebreakOutlineText";
 import { resolveText } from "../scanUtil";
 import {
   TableId,
@@ -521,9 +525,9 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
   // refdes → fp，供 `${Purpose PinN}` 等 property 变量展开。
   const fpByRef = new Map(board.footprints.map((fp) => [fp.refdes, fp]));
   for (const text of board.texts) {
-    // 尊重 pcbplotparams.plotreference / plotvalue
-    if (text.isDesignator && !board.setup.plotReference) continue;
-    if (text.isValue && !board.setup.plotValue) continue;
+    // 同目录金标由 kicad-cli pcb export gerbers 默认出图：始终画可见位号/Value。
+    // CLI 不读 pcbplotparams.plotreference/plotvalue（那是 GUI Plot 对话框开关）。
+    // 字段仍入库；hide 文字在扫描阶段已丢弃。
     const layerId = mapKicadLayer(text.layer, copper, copperNames);
     if (layerId === undefined) continue;
     // 封装文字在写出时展开 REFERENCE/VALUE/自定义 property（066 `${Purpose…}`）。
@@ -540,7 +544,8 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
     } else {
       display = text.text;
     }
-    if (!display.trim()) continue;
+    // 与 KiCad PlotText 同：只丢真正空串；纯空格 knockout 仍要出 hull。
+    if (!display) continue;
 
     const heightMm = text.heightMm > 0 ? text.heightMm : 1;
     const charWidthMm = text.charWidthMm > 0 ? text.charWidthMm : heightMm;
@@ -556,19 +561,29 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
             ? heightMm / 8
             : 0.15;
     // PCB_TEXTBOX：Pcbnew GetShownText → FONT::LinebreakText（按列宽折行）。
-    // 无 face 时用 Newstroke 字宽；有 face 仍按 stroke 表估宽（同目录 Gerber 多为 stroke）。
+    // 无 face 用 Newstroke；有可用 cache 时 Gerber 画 cache，不必折 label。
+    // 缺字或无 cache 时按 FindFont 实际 TTF advance×1.4 折行（0310 Roboto）。
     if (
       text.isTextBox &&
       text.textBoxColWidthMm != null &&
-      text.textBoxColWidthMm > 0 &&
-      !text.fontFace
+      text.textBoxColWidthMm > 0
     ) {
-      display = linebreakStrokeTextMm(
-        display,
-        text.textBoxColWidthMm,
-        charWidthMm,
-        thicknessMm,
-      );
+      if (!text.fontFace) {
+        display = linebreakStrokeTextMm(
+          display,
+          text.textBoxColWidthMm,
+          charWidthMm,
+          thicknessMm,
+        );
+      } else if (!text.hasRenderCache) {
+        display = linebreakOutlineTextMm(
+          display,
+          text.textBoxColWidthMm,
+          charWidthMm,
+          thicknessMm,
+          kicadPlotFontFile(text.fontFace, text.bold, text.italic),
+        );
+      }
     }
     // 与 V5 KicadGfxWrite 对齐：丢掉首尾空行；多行拆成多条 label；
     // 行距 = height * 1.68 * 0.9583；Y 翻转后 ox = x - along*sinA。
@@ -581,7 +596,11 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
     }
     if (lines.length && lines[lines.length - 1] === "") lines.pop();
     if (!lines.length) continue;
-    const pitch = heightMm * 1.68 * 0.9583;
+    // stroke：H×1.68×0.9583；outline：EDA_TEXT::GetInterline = H×1.68（0310 Verdana 实测）。
+    const pitch =
+      text.fontFace && !text.hasRenderCache
+        ? heightMm * 1.68
+        : heightMm * 1.68 * 0.9583;
     // 与 V5 KicadGfxWrite 对齐：
     // - 多行偏移用「原始角度」算 sin/cos（镜像不加 180）
     // - 入库 rotation 在镜像时 +180，is_mirrored 留空，仅 properties.kicadMirror

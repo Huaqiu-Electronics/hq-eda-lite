@@ -31,6 +31,9 @@ export function writeStack(ctx: WriteCtx): void {
   const suppress = ctx.src.viaSuppressByLayer ?? [];
   const dynamic = ctx.src.suppressDynamicByLayer ?? [];
   const plotNeg = ctx.src.plotNegByLayer ?? [];
+  const etchAfter = ctx.src.etchAfterPadsByLayer ?? [];
+  const filmOutline = ctx.src.filmOutlineByLayer ?? [];
+  const filmTooling = ctx.src.filmToolingByLayer ?? [];
   for (let i = 0; i < copper; i++) {
     if (i > 0) addRow(`Dielectric ${i}`, "dielectric", kDielThickMm);
     const name = names[i] || `Signal ${i + 1}`;
@@ -52,6 +55,13 @@ export function writeStack(ctx: WriteCtx): void {
       pin_suppressed: String(pinSup),
       via_suppressed: String(viaSup),
       plot_negative: String(neg),
+      fpc_layer: [
+        etchAfter.length === copper && etchAfter[i] ? "etch_after_pads" : "",
+        filmOutline.length === copper && filmOutline[i] ? "film_outline" : "",
+        filmTooling.length === copper && filmTooling[i] ? "film_tooling" : "",
+      ]
+        .filter(Boolean)
+        .join(" "),
     });
   }
   ctx.stats.notes.push(`叠构：写入 ${ordinal} 层 stackup。`);

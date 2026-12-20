@@ -1,6 +1,6 @@
 /**
  * 解析 TrueType/OpenType 字体路径（中文等非 Hershey 字符）。
- * 仅 TTF/OTF；TTC 集合体 opentype.js 不支持。
+ * 仅 TTF/OTF 给默认 CJK；KiCad 绘图可用 TTC（FreeType）。
  */
 import fs from "fs";
 import os from "os";
@@ -344,29 +344,95 @@ export function fontconfigHasFamily(family: string): boolean {
 }
 
 /**
- * KiCad 绘图缺字回退：与 pcbnew「找不到字体 → Verdana」对齐。
+ * KiCad FONTCONFIG::FindFont：用 fc-match 取实际文件。
+ * 族名与文件名可以不一致（Arial Rounded MT Bold → Arial Rounded Bold.ttf）；
+ * Helvetica 在 macOS 上是 TTC，FreeType 能读，opentype 不能。
+ */
+function fontconfigFontFile(
+  family: string,
+  style?: { bold?: boolean; italic?: boolean },
+): string | null {
+  const fam = String(family || "").trim();
+  if (!fam) return null;
+  let pattern = fam;
+  if (style?.bold && style?.italic) pattern += ":weight=bold:slant=italic";
+  else if (style?.bold) pattern += ":weight=bold";
+  else if (style?.italic) pattern += ":slant=italic";
+  try {
+    const out = execFileSync("fc-match", ["-f", "%{file}\n", pattern], {
+      encoding: "utf8",
+      timeout: 2000,
+    });
+    const file = String(out || "")
+      .split(/\n/)
+      .map((s) => s.trim())
+      .find(Boolean);
+    if (!file) return null;
+    const abs = path.resolve(file);
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return null;
+    const lower = abs.toLowerCase();
+    // KiCad FreeType 可读 TTC；勿因 opentype 限制退回 Arial Unicode。
+    if (
+      lower.endsWith(".ttf") ||
+      lower.endsWith(".otf") ||
+      lower.endsWith(".ttc") ||
+      lower.endsWith(".otc")
+    ) {
+      return abs;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * KiCad `FONTCONFIG::FindFont`：族名含 bold/heavy/black/thick/dark 时按粗体匹配。
+ * 0225 `Helvetica Black` 无 `(bold yes)`，pcbnew 仍替换 `Verdana Bold`。
+ */
+export function kicadFaceImpliesBold(family: string | undefined): boolean {
+  const name = String(family || "").toLowerCase();
+  return (
+    name.includes("bold") ||
+    name.includes("heavy") ||
+    name.includes("black") ||
+    name.includes("thick") ||
+    name.includes("dark")
+  );
+}
+
+/**
+ * KiCad 绘图字体：`FindFont` 用 fc-match 取实际文件。
+ * 缺族时跟 fontconfig 替换结果（JetBrainsMono NF→Inconsolata），不是一律 Verdana。
  * 本机仅有文件名模糊命中、fontconfig 无该族时，勿用 render_cache（否则 L≠N）。
  */
-
 export function resolveKicadPlotFont(
   family: string | undefined,
   style?: { bold?: boolean; italic?: boolean }
 ): { file: string | null; substituted: boolean; face: string } {
   const fam = String(family || "").trim();
-  const bold = !!style?.bold;
+  const bold = !!style?.bold || kicadFaceImpliesBold(fam);
   const italic = !!style?.italic;
-  if (fam && fontconfigHasFamily(fam)) {
+  if (fam) {
+    // 先走 fc-match 文件：族名≠文件名（0719），缺族时也用 fontconfig 替换面。
     const file =
-      resolveExactFontFile(fam, { bold, italic }) ||
-      resolveFontFile(fam, { bold, italic });
-    return { file, substituted: false, face: fam };
+      fontconfigFontFile(fam, { bold, italic }) ||
+      (fontconfigHasFamily(fam)
+        ? resolveExactFontFile(fam, { bold, italic })
+        : null);
+    if (file) {
+      return {
+        file,
+        substituted: !fontconfigHasFamily(fam),
+        face: fam,
+      };
+    }
   }
-  // KiCad：未知 face → Verdana（bold/italic 随样式）
   const face = "Verdana";
-  const file =
-    resolveExactFontFile(face, { bold, italic }) ||
-    resolveFontFile(face, { bold, italic });
-  return { file, substituted: !!fam, face };
+  const fallback =
+    fontconfigFontFile(face, { bold, italic }) ||
+    resolveExactFontFile(face, { bold, italic });
+  return { file: fallback, substituted: !!fam, face };
 }
 
 const projectFontPathCache = new Map<string, string>();

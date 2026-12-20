@@ -86,29 +86,25 @@
   .toolbar .muted:where(:not(.web-hqml-root, .web-hqml-root *)) { color: var(--muted); font-size: 12px; }
   .shell .body:where(:not(.web-hqml-root, .web-hqml-root *)) {
     display: grid;
-    grid-template-columns: min(300px, 42%) 1fr min(320px, 42%);
+    grid-template-columns: 300px 1fr 320px;
     min-height: 0;
     transition: grid-template-columns 0.15s ease;
   }
-  .shell .body.left-collapsed:where(:not(.web-hqml-root, .web-hqml-root *)) { grid-template-columns: 0 1fr min(320px, 75%); }
-  .shell .body.right-collapsed:where(:not(.web-hqml-root, .web-hqml-root *)) { grid-template-columns: min(300px, 75%) 1fr 0; }
+  .shell .body.left-collapsed:where(:not(.web-hqml-root, .web-hqml-root *)) { grid-template-columns: 0 1fr 320px; }
+  .shell .body.right-collapsed:where(:not(.web-hqml-root, .web-hqml-root *)) { grid-template-columns: 300px 1fr 0; }
   .shell .body.left-collapsed.right-collapsed:where(:not(.web-hqml-root, .web-hqml-root *)) { grid-template-columns: 0 1fr 0; }
-  #pcb-body.left-collapsed > #drawer-left,
-  #pcb-body.right-collapsed > #drawer-right {
-    visibility: hidden; overflow: hidden; border: 0; min-width: 0; padding: 0;
+  .shell .body.left-collapsed .left:where(:not(.web-hqml-root, .web-hqml-root *)),
+  .shell .body.right-collapsed .right:where(:not(.web-hqml-root, .web-hqml-root *)) {
+    overflow: hidden; border: 0; min-width: 0; padding: 0;
   }
   .workspace:where(:not(.web-hqml-root, .web-hqml-root *)) { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
   .workspace .drawer-fab:where(:not(.web-hqml-root, .web-hqml-root *)) {
     position: absolute; top: 50%; z-index: 6; transform: translateY(-50%);
-    display: grid; place-items: center; width: 24px; height: 52px; padding: 0;
-    background: #e5e7eb; color: #30343b; border: 1px solid #aeb4bc;
-    cursor: pointer; font: bold 24px/1 system-ui, sans-serif;
-    box-shadow: 0 1px 5px #0005;
+    width: 18px; height: 48px; padding: 0; border: 1px solid var(--line);
+    background: var(--panel); color: var(--muted); cursor: pointer; font-size: 12px;
   }
-  .workspace .drawer-fab:hover { background: #fff; color: #15181d; }
-  .workspace .drawer-fab:focus-visible { outline: 2px solid #4b5057; outline-offset: -4px; }
-  #btn-drawer-left { left: 0; border-radius: 0 4px 4px 0; }
-  #btn-drawer-right { right: 0; border-radius: 4px 0 0 4px; }
+  .workspace .drawer-fab.left:where(:not(.web-hqml-root, .web-hqml-root *)) { left: 0; border-radius: 0 4px 4px 0; }
+  .workspace .drawer-fab.right:where(:not(.web-hqml-root, .web-hqml-root *)) { right: 0; border-radius: 4px 0 0 4px; }
   #pcb-canvas:where(:not(.web-hqml-root, .web-hqml-root *)) { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
   #pcb-3d.board3d-host:where(:not(.web-hqml-root, .web-hqml-root *)) { position: absolute; inset: 0; }
   #pcb-select-band:where(:not(.web-hqml-root, .web-hqml-root *)) {
@@ -409,7 +405,7 @@
     <span class="spacer"></span>
     <span class="muted" id="unit-hint">单位 mm · Y 向上</span>
   </div>
-  <div class="body left-collapsed right-collapsed" id="pcb-body">
+  <div class="body" id="pcb-body">
     <aside class="left" id="drawer-left" aria-label="left-dock">
       <div class="left-stack">
         <div id="panel-layers" class="left-panel"></div>
@@ -422,7 +418,7 @@
       </div>
     </aside>
     <div class="workspace">
-      <button type="button" class="drawer-fab" id="btn-drawer-left" aria-controls="drawer-left" aria-expanded="false" title="展开左侧面板">›</button>
+      <button type="button" class="drawer-fab left" id="btn-drawer-left" title="折叠左侧">‹</button>
       <canvas id="pcb-canvas" class="canvas"></canvas>
       <canvas id="pcb-measure-overlay" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:2"></canvas>
       <svg id="pcb-select-band" aria-hidden="true">
@@ -431,7 +427,7 @@
         <line id="pcb-select-band-x2" class="select-band-x"/>
       </svg>
       <div id="pcb-3d" class="board3d-host view-off"></div>
-      <button type="button" class="drawer-fab" id="btn-drawer-right" aria-controls="drawer-right" aria-expanded="false" title="展开右侧面板">‹</button>
+      <button type="button" class="drawer-fab right" id="btn-drawer-right" title="折叠右侧">›</button>
     </div>
     <div id="pcb-ctx-menu" role="menu" aria-hidden="true"></div>
     <aside class="right" id="drawer-right" aria-label="right-dock">
@@ -488,7 +484,6 @@
     if (t) t.textContent = cfg.title;
   })();
 </script>
-<script src="/drawingContext.js"></script>
-<script type="module" src="./boot.js?v=drawers-1"></script>
+<script type="module" src="./boot.js?v=aot-tabs-1"></script>
 </body>
 </html>

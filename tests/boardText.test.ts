@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   expandImportedBoardText,
   resolveBoardText,
+  unescapeKicadString,
 } from "../src/kicad/boardText";
 import type { KicadBoard, KicadSheetMeta, KicadText } from "../src/kicad/types";
 
@@ -105,4 +106,15 @@ test("expandImportedBoardText keeps non-empty VERSION on board silk text", () =>
   expandImportedBoardText(board);
   assert.equal(board.texts[0]!.text, "\n2.0.1");
   assert.equal(board.texts[1]!.text, "2.0.1");
+});
+
+test("unescapeKicadString restores dblquote and slash but keeps markup braces", () => {
+  assert.equal(
+    unescapeKicadString("ПИР СЦХ {dblquote}Карно{dblquote} V2.0"),
+    "ПИР СЦХ \"Карно\" V2.0",
+  );
+  assert.equal(unescapeKicadString("E_D{slash}C"), "E_D/C");
+  assert.equal(unescapeKicadString("${REVISION}"), "${REVISION}");
+  assert.equal(unescapeKicadString("~{OE}"), "~{OE}");
+  assert.equal(unescapeKicadString("plain"), "plain");
 });

@@ -59,8 +59,115 @@ export function resolveBoardText(
   return output;
 }
 
+const KICAD_UNESCAPE: Record<string, string> = {
+  dblquote: '"',
+  quote: "'",
+  lt: "<",
+  gt: ">",
+  backslash: "\\",
+  slash: "/",
+  bar: "|",
+  comma: ",",
+  colon: ":",
+  space: " ",
+  dollar: "$",
+  tab: "\t",
+  return: "\n",
+  brace: "{",
+};
+
+/**
+ * KiCad `UnescapeString`：`{dblquote}`/`{slash}` 等还原为字符。
+ * `${VAR}` / `~{over}` / `^{super}` / `_{sub}` 保留花括号，交给后续展开与 markup。
+ */
+export function unescapeKicadString(raw: string): string {
+  if (!raw.includes("{")) return raw;
+  let out = "";
+  let prev = "";
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (ch !== "{") {
+      out += ch;
+      prev = ch;
+      continue;
+    }
+    let depth = 1;
+    let token = "";
+    let terminated = false;
+    for (i = i + 1; i < raw.length; i++) {
+      const c = raw[i]!;
+      if (c === "{") depth++;
+      else if (c === "}") depth--;
+      if (depth <= 0) {
+        terminated = true;
+        break;
+      }
+      token += c;
+    }
+    if (!terminated) {
+      out += "{" + unescapeKicadString(token);
+    } else if (prev === "$" || prev === "~" || prev === "^" || prev === "_") {
+      out += "{" + unescapeKicadString(token) + "}";
+    } else if (Object.prototype.hasOwnProperty.call(KICAD_UNESCAPE, token)) {
+      out += KICAD_UNESCAPE[token];
+    } else {
+      out += "{" + unescapeKicadString(token) + "}";
+    }
+    prev = out.length ? out[out.length - 1]! : "";
+  }
+  return out;
+}
+
+/**
+ * KiCad `ConvertToNewOverbarNotation`：旧板 `~TEXT~` / 行尾 `~TEXT` 改成 `~{TEXT}`。
+ * `~~` 收成一个 `~`；单独 `~` 是旧空串记号，原样保留。
+ * 仅 `(version) < 20210606` 的 `parseEDA_TEXT` 走这条（0087 `D0 ~~ D7`、0735 `~STK_RESET`）。
+ */
+export function convertToNewOverbarNotation(raw: string): string {
+  if (raw === "~") return raw;
+  let out = "";
+  let inOverbar = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (ch === "~") {
+      const next = raw[i + 1];
+      if (next === "~") {
+        if (raw[i + 2] === "{") {
+          out += "~~{}";
+          continue;
+        }
+        out += "~";
+        i += 1;
+        continue;
+      }
+      if (next === "{") return raw;
+      if (inOverbar) {
+        out += "}";
+        inOverbar = false;
+      } else {
+        out += "~{";
+        inOverbar = true;
+      }
+      continue;
+    }
+    if ((ch === " " || ch === "}" || ch === ")") && inOverbar) {
+      out += "}";
+      inOverbar = false;
+    }
+    out += ch;
+  }
+  if (inOverbar) out += "}";
+  return out;
+}
+
 /** 导入结束时展开板级文字。写出阶段只消费已经替换过的正文。 */
 export function expandImportedBoardText(board: KicadBoard): void {
+  // 与 KiCad parseEDA_TEXT 同：旧 overbar 在变量展开前改成 ~{}。
+  if (board.version > 0 && board.version < 20210606) {
+    for (const text of board.texts) {
+      text.text = convertToNewOverbarNotation(text.text);
+    }
+  }
   for (const text of board.texts) {
     if (text.ownerRef || !text.text.includes("$")) continue;
     text.text = resolveBoardText(text.text, board.sheet, board.sourcePath);

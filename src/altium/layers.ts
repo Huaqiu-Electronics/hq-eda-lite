@@ -235,6 +235,24 @@ export function altiumLayerFromName(layerName: string): number {
   return 0;
 }
 
+/**
+ * `.Layer_Name` 金标用 Board `LAYER{n}NAME`（AD051 MID1=`Signal Layer 1`），
+ * 缺省才回退 `Mid Layer n` / `Top Layer`。
+ */
+export function altiumLayerDisplayName(
+  altiumLayer: number,
+  boardProps: { get(key: string): string | undefined },
+  copperCount: number,
+): string {
+  const raw = (
+    boardProps.get(`LAYER${altiumLayer}NAME`) ??
+    boardProps.get(`layer${altiumLayer}name`) ??
+    ""
+  ).trim();
+  if (raw) return raw;
+  return altiumPlotLayerName(altiumLayer, copperCount);
+}
+
 /** `.Layer_Name` 在 Gerber 里展开成的 Altium 层名（不是 V5 的 Conductor1）。 */
 export function altiumPlotLayerName(altiumLayer: number, copperCount: number): string {
   const copper = Math.max(2, copperCount);

@@ -35231,8 +35231,8 @@ void main() {
       items: [
         { label: "\u65B0\u5EFA", disabled: true },
         { label: "\u6253\u5F00", disabled: true },
-        { label: "\u4FDD\u5B58", disabled: true },
-        { label: "\u53E6\u5B58\u4E3A", disabled: true },
+        { label: "\u4FDD\u5B58", action: "pcb-save" },
+        { label: "\u53E6\u5B58\u4E3A", action: "pcb-save-as" },
         {
           id: "import",
           label: "\u5BFC\u5165",
@@ -35399,6 +35399,114 @@ void main() {
       ]
     }
   ];
+
+  // webview/boardSave.js
+  function projectName(value, source) {
+    const name = value.trim();
+    if (!name || /[\\/:*?"<>|\x00-\x1f]/.test(name) || name.includes("..") || name === "string")
+      throw new Error("\u8BF7\u8F93\u5165\u6709\u6548\u7684\u5DE5\u7A0B\u6587\u4EF6\u540D\uFF0C\u4E0D\u542B\u8DEF\u5F84");
+    const file = /\.hqpcbx$/i.test(name) ? name : name + ".hqpcbx";
+    if (!/\.hqpcbx$/i.test(name) && /\.[^.]+$/.test(name)) throw new Error("\u5DE5\u7A0B\u6587\u4EF6\u540E\u7F00\u5FC5\u987B\u4E3A .hqpcbx");
+    if (file.toLowerCase() === source.toLowerCase()) throw new Error("\u8BF7\u4F7F\u7528\u4E0E\u5F53\u524D\u5DE5\u7A0B\u4E0D\u540C\u7684\u6587\u4EF6\u540D");
+    return file;
+  }
+  function chooseName(source) {
+    const dialog = document.createElement("dialog");
+    dialog.className = "pcb-save-dialog";
+    dialog.innerHTML = `<form>
+    <strong>\u53E6\u5B58\u4E3A</strong>
+    <label>\u540C\u76EE\u5F55\u4E0B\u7684\u65B0\u6587\u4EF6\u540D<input required autocomplete="off"></label>
+    <span role="alert"></span>
+    <footer><button type="button">\u53D6\u6D88</button><button type="submit">\u4E0B\u4E00\u6B65</button></footer>
+  </form>`;
+    const input = dialog.querySelector("input");
+    const submit = dialog.querySelector("[type=submit]");
+    const note = dialog.querySelector("span");
+    input.value = source.replace(/\.hqpcbx$/i, "") + "_copy.hqpcbx";
+    document.body.appendChild(dialog);
+    return new Promise((resolve) => {
+      let target = "";
+      dialog.onclose = () => {
+        dialog.remove();
+        resolve(dialog.returnValue);
+      };
+      dialog.querySelector("[type=button]").onclick = () => dialog.close();
+      dialog.querySelector("form").onsubmit = (event) => {
+        event.preventDefault();
+        if (target) return dialog.close(target);
+        try {
+          target = projectName(input.value, source);
+          input.value = target;
+          input.readOnly = true;
+          note.textContent = "\u82E5\u540C\u76EE\u5F55\u5DF2\u6709\u8BE5\u6587\u4EF6\uFF0C\u5C06\u8986\u76D6\u5176\u5185\u5BB9\u3002\u4FDD\u5B58\u540E\u4F1A\u5207\u6362\u5230\u65B0\u5DE5\u7A0B\u3002";
+          submit.textContent = "\u786E\u8BA4\u53E6\u5B58\u4E3A";
+          submit.focus();
+        } catch (error2) {
+          note.textContent = error2.message;
+        }
+      };
+      dialog.showModal();
+      input.select();
+    });
+  }
+  function createBoardSaver(cfg, setStatus, titleEl) {
+    const buttons = [];
+    const session = cfg.session;
+    let frozen = cfg.readonly !== false || !session || !!(cfg.offlineEmbedded || cfg.sceneText || cfg.sceneGzBase64);
+    let busy = false;
+    function refresh() {
+      for (const button of buttons) button.disabled = frozen || busy;
+    }
+    async function save(asCopy) {
+      if (busy || frozen) return;
+      busy = true;
+      refresh();
+      try {
+        const name = asCopy ? await chooseName(cfg.title || "board") : void 0;
+        if (asCopy && !name || frozen || session !== cfg.session) return;
+        setStatus("\u6B63\u5728\u4FDD\u5B58\u5DE5\u7A0B\u2026");
+        const response = await fetch("/api/session/" + encodeURIComponent(session) + "/save", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session, name })
+        });
+        const result = await response.json();
+        if (!response.ok || !result.ok) throw new Error(result.error || result.message || "\u4FDD\u5B58\u5931\u8D25");
+        if (frozen || session !== cfg.session) return;
+        if (asCopy) {
+          cfg.boardPath = result.board;
+          cfg.path = result.board;
+          cfg.title = document.title = result.name;
+          if (titleEl) titleEl.textContent = result.name;
+          const url = new URL(location.href);
+          url.searchParams.set("path", result.board);
+          history.replaceState(history.state, "", url);
+          if (cfg.sceneUrl) {
+            const sceneUrl = new URL(cfg.sceneUrl, location.href);
+            sceneUrl.searchParams.set("path", result.board);
+            cfg.sceneUrl = sceneUrl.pathname + sceneUrl.search;
+          }
+        }
+        setStatus(result.message);
+      } catch (error2) {
+        setStatus("\u5DE5\u7A0B\u4FDD\u5B58\u5931\u8D25\uFF1A" + error2.message);
+      } finally {
+        busy = false;
+        refresh();
+      }
+    }
+    return {
+      bind(button) {
+        buttons.push(button);
+        refresh();
+      },
+      freeze() {
+        frozen = true;
+        refresh();
+      },
+      save
+    };
+  }
 
   // webview/property.js
   var DIRS = ["North", "Northeast", "East", "SouthEast", "South", "SouthWest", "West", "NorthWest"];
@@ -38351,6 +38459,7 @@ void main() {
           continue;
         }
         if (tag === "qml-loader") {
+          if (attrs.source !== "qml/LayerStackGrid.qml") continue;
           const el3 = document.createElement("div");
           el3.className = (attrs.class || "") + " web-hqml-qml-loader";
           if (fillHeight) el3.dataset.hqmlFillHeight = "true";
@@ -38515,10 +38624,19 @@ void main() {
         if (hqModel) {
           if (htmlTag === "select") el2.dataset.hqModel = hqModel;
           bindModel(el2, hqModel, el2.type === "checkbox" ? "checkbox" : "text", {
-            skipChangeListen: !!(changeHandler && tag !== "tabs")
+            // 约束页的顶层文本框输入时已写回模型。失焦时重绘会吞掉紧随其后的按钮点击。
+            skipChangeListen: !!(changeHandler && tag !== "tabs") || opts?.bundleId === "constraints" && tag === "input" && el2.type === "text" && !hqModel.includes(".")
           });
         }
-        if (onInput) bindInput(el2, onInput, hqModel);
+        if (onInput) {
+          const key = hqModel || onInput;
+          if (!inputControls.has(key)) inputControls.set(key, []);
+          inputControls.get(key).push(el2);
+          el2.addEventListener("input", () => {
+            if (hqModel) pathSet(data, hqModel, el2.value);
+            callHandler(onInput, { currentTarget: el2, target: el2, detail: { value: el2.value } });
+          });
+        }
         bindContextMenu(el2, onRightClick, callHandler, () => ({
           value: el2.dataset.value ?? el2.value
         }));
@@ -38871,7 +38989,8 @@ ${scopeBlock(inner)}
       viewGrayIcon: dark ? "icons/black/unchecked.png" : "icons/light/unchecked.png"
     });
     page.hqa = extra && extra.hqa || null;
-    const api = mountHqml(hqml, page, mount, hqc, {
+    const markup = extra?.adaptMarkup ? extra.adaptMarkup(hqml) : hqml;
+    const api = mountHqml(markup, page, mount, hqc, {
       bundleId,
       styleElement: panelStyle,
       assetBase: prefix,
@@ -39597,6 +39716,104 @@ ${scopeBlock(inner)}
         return measure;
       }
     };
+  }
+
+  // webview/webWorkspaceRequest.js
+  var sections = ["nets", "netClass", "netClassClass", "diffPair", "netGroup", "pinPair", "matchGroup"];
+  var rules = ["width", "diff", "spacing", "via", "board", "component", "smd", "length"];
+  function constraintDelta(payload, snapshot) {
+    if (!snapshot || !snapshot.revision || snapshot.revision !== payload.revision)
+      throw new Error("\u7EA6\u675F\u7248\u672C\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u8BFB\u53D6");
+    if (snapshot.readOnly || !snapshot.canWrite) throw new Error("\u5F53\u524D\u7EA6\u675F\u9875\u9762\u53EA\u8BFB");
+    const remaining = new Map(snapshot.rows.map((row) => [row.id, row]));
+    const groups = snapshot.manageRecords && ["netClass", "netGroup", "diffPair"].includes(snapshot.section) && payload.section === snapshot.section && payload.operation === "apply";
+    const changes = [], members = [], added = [], renamed = [];
+    for (const row of payload.rows) {
+      if (groups && (typeof row?.name !== "string" || typeof row.member !== "string"))
+        throw new Error("\u5206\u7EC4\u8BB0\u5F55\u7F3A\u5C11\u540D\u79F0\u6216\u6210\u5458");
+      if (groups && row.id === "") {
+        const fields2 = Object.fromEntries(snapshot.writeFields.filter((key) => Object.hasOwn(row, key)).map((key) => [key, row[key]]));
+        added.push({ name: row.name, members: memberIds(row.member), fields: fields2 });
+        continue;
+      }
+      const original = remaining.get(row?.id);
+      if (!original) throw new Error("\u7EA6\u675F\u8BB0\u5F55\u65B0\u589E\u3001\u91CD\u590D\u6216\u5DF2\u5931\u6548\uFF0C\u8BF7\u6838\u5BF9\u540E\u91CD\u8BD5");
+      remaining.delete(row.id);
+      const fields = {};
+      for (const key of snapshot.writeFields) {
+        if (!Object.hasOwn(row, key) || String(row[key]) === String(original[key])) continue;
+        fields[key] = row[key];
+      }
+      if (Object.keys(fields).length) changes.push({ id: row.id, fields });
+      if (snapshot.manageMembers && Object.hasOwn(row, "member") && row.member !== original.member) {
+        members.push({ id: row.id, members: memberIds(row.member) });
+      }
+      if (Object.hasOwn(row, "name") && row.name !== original.name) {
+        if (!groups) throw new Error("\u5F53\u524D\u4E0D\u652F\u6301\u4FEE\u6539\u7EA6\u675F\u540D\u79F0");
+        renamed.push({ id: row.id, name: row.name });
+      }
+    }
+    if (remaining.size && !groups) throw new Error("\u7EA6\u675F\u8BB0\u5F55\u4E0D\u5B8C\u6574\uFF0C\u4E0D\u80FD\u63D0\u4EA4\u5220\u9664");
+    if (!changes.length && !members.length && !added.length && !remaining.size && !renamed.length)
+      throw new Error("\u672A\u68C0\u6D4B\u5230\u53EF\u5199\u5B57\u6BB5\u53D8\u5316");
+    return {
+      revision: payload.revision,
+      changes,
+      members,
+      ...groups ? { added, removed: [...remaining.keys()], renamed } : {}
+    };
+  }
+  function memberIds(value) {
+    if (typeof value !== "string") throw new Error("\u7EA6\u675F\u6210\u5458\u683C\u5F0F\u65E0\u6548");
+    return value.trim().split(/\s+/).filter(Boolean);
+  }
+  async function requestConstraints(req, session, send = fetch, snapshots) {
+    if (!session) throw new Error("\u5F53\u524D\u9884\u89C8\u6CA1\u6709\u5728\u7EBF\u5DE5\u7A0B\u4F1A\u8BDD\uFF0C\u65E0\u6CD5\u8BFB\u53D6\u6216\u4FDD\u5B58\u7EA6\u675F");
+    const { resource, operation } = req;
+    const params = new URLSearchParams({ session });
+    const read = operation === "read";
+    const apply = operation === "apply";
+    const section = sections.find((name) => resource === "constraints." + name);
+    const rule = rules.find((name) => resource === "rules." + name);
+    let endpoint;
+    if (resource === "query" && read && [...sections, "part", "ruleArea"].includes(req.constraintSection)) {
+      endpoint = "constraints";
+      params.set("section", req.constraintSection);
+    } else if (section && (read || apply)) {
+      endpoint = "constraints";
+      params.set("section", section);
+    } else if (rule && (read || apply && rule !== "length")) {
+      endpoint = "rules/" + rule;
+    } else if (resource === "rules.via" && operation === "psk") {
+      endpoint = "rules/via/psk";
+    } else if (resource === "rules.object" && read) {
+      endpoint = "rules/object";
+      for (const key of ["operation", "first", "second", "layer"]) {
+        if (typeof req.query?.[key] === "string") params.set(key, req.query[key]);
+      }
+    } else {
+      throw new Error("\u5F53\u524D\u5DE5\u7A0B\u4E0D\u652F\u6301\u8BE5\u7EA6\u675F\u64CD\u4F5C");
+    }
+    let payload = req.payload;
+    if (section && apply && Array.isArray(payload?.rows)) {
+      if (payload.section && payload.section !== section) throw new Error("\u7EA6\u675F\u9875\u9762\u4E0D\u5339\u914D");
+      const cached = snapshots?.get(section);
+      const snapshot = cached?.session === session ? cached.edit : await requestConstraints({ resource, operation: "read" }, session, send);
+      payload = constraintDelta(payload, snapshot);
+    }
+    const response = await send("/api/pcb/" + endpoint + "?" + params, read ? void 0 : {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const data = await response.json();
+    if (!response.ok || !data?.ok) throw new Error(data?.error || "\u5DE5\u7A0B\u7EA6\u675F\u8BF7\u6C42\u5931\u8D25");
+    if (section && !data.edit) throw new Error("\u5DE5\u7A0B\u672A\u8FD4\u56DE\u7EA6\u675F\u7F16\u8F91\u6570\u636E");
+    if (section && snapshots) snapshots.set(section, { session, edit: data.edit });
+    if ((rule === "width" || rule === "diff") && Array.isArray(data.rows)) {
+      for (const row of data.rows) row.originalRule = row.rule;
+    }
+    return section ? data.edit : data;
   }
 
   // webview/webHqml.js?v=aot-tabs-1
@@ -40920,6 +41137,7 @@ ${scopeBlock(inner)}
           continue;
         }
         if (tag === "qml-loader") {
+          if (attrs.source !== "qml/LayerStackGrid.qml") continue;
           const el3 = document.createElement("div");
           el3.className = (attrs.class || "") + " web-hqml-qml-loader";
           if (fillHeight) el3.dataset.hqmlFillHeight = "true";
@@ -41084,10 +41302,19 @@ ${scopeBlock(inner)}
         if (hqModel) {
           if (htmlTag === "select") el2.dataset.hqModel = hqModel;
           bindModel(el2, hqModel, el2.type === "checkbox" ? "checkbox" : "text", {
-            skipChangeListen: !!(changeHandler && tag !== "tabs")
+            // 约束页的顶层文本框输入时已写回模型。失焦时重绘会吞掉紧随其后的按钮点击。
+            skipChangeListen: !!(changeHandler && tag !== "tabs") || opts?.bundleId === "constraints" && tag === "input" && el2.type === "text" && !hqModel.includes(".")
           });
         }
-        if (onInput) bindInput(el2, onInput, hqModel);
+        if (onInput) {
+          const key = hqModel || onInput;
+          if (!inputControls.has(key)) inputControls.set(key, []);
+          inputControls.get(key).push(el2);
+          el2.addEventListener("input", () => {
+            if (hqModel) pathSet2(data, hqModel, el2.value);
+            callHandler(onInput, { currentTarget: el2, target: el2, detail: { value: el2.value } });
+          });
+        }
         bindContextMenu2(el2, onRightClick, callHandler, () => ({
           value: el2.dataset.value ?? el2.value
         }));
@@ -41440,7 +41667,8 @@ ${scopeBlock(inner)}
       viewGrayIcon: dark ? "icons/black/unchecked.png" : "icons/light/unchecked.png"
     });
     page.hqa = extra && extra.hqa || null;
-    const api = mountHqml2(hqml, page, mount, hqc, {
+    const markup = extra?.adaptMarkup ? extra.adaptMarkup(hqml) : hqml;
+    const api = mountHqml2(markup, page, mount, hqc, {
       bundleId,
       styleElement: panelStyle,
       assetBase: prefix,
@@ -41451,47 +41679,6 @@ ${scopeBlock(inner)}
     api.locale = locale;
     api.hqa = page.hqa;
     return api;
-  }
-
-  // webview/webWorkspaceRequest.js
-  var sections = ["nets", "netClass", "netClassClass", "diffPair", "netGroup", "pinPair", "matchGroup"];
-  var rules = ["width", "diff", "spacing", "via", "board", "component", "smd", "length"];
-  async function requestConstraints(req, session, send = fetch) {
-    if (!session) throw new Error("\u5F53\u524D\u9884\u89C8\u6CA1\u6709\u5728\u7EBF\u5DE5\u7A0B\u4F1A\u8BDD\uFF0C\u65E0\u6CD5\u8BFB\u53D6\u6216\u4FDD\u5B58\u7EA6\u675F");
-    const { resource, operation } = req;
-    const params = new URLSearchParams({ session });
-    const read = operation === "read";
-    const apply = operation === "apply";
-    const section = sections.find((name) => resource === "constraints." + name);
-    const rule = rules.find((name) => resource === "rules." + name);
-    let endpoint;
-    if (resource === "query" && read && [...sections, "part", "ruleArea"].includes(req.constraintSection)) {
-      endpoint = "constraints";
-      params.set("section", req.constraintSection);
-    } else if (section && (read || apply)) {
-      endpoint = "constraints";
-      params.set("section", section);
-    } else if (rule && (read || apply && rule !== "length")) {
-      endpoint = "rules/" + rule;
-    } else if (resource === "rules.via" && operation === "psk") {
-      endpoint = "rules/via/psk";
-    } else if (resource === "rules.object" && read) {
-      endpoint = "rules/object";
-      for (const key of ["operation", "first", "second", "layer"]) {
-        if (typeof req.query?.[key] === "string") params.set(key, req.query[key]);
-      }
-    } else {
-      throw new Error("\u5F53\u524D\u5DE5\u7A0B\u4E0D\u652F\u6301\u8BE5\u7EA6\u675F\u64CD\u4F5C");
-    }
-    const response = await send("/api/pcb/" + endpoint + "?" + params, read ? void 0 : {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(req.payload)
-    });
-    const data = await response.json();
-    if (!response.ok || !data?.ok) throw new Error(data?.error || "\u5DE5\u7A0B\u7EA6\u675F\u8BF7\u6C42\u5931\u8D25");
-    if (section && !data.edit) throw new Error("\u5DE5\u7A0B\u672A\u8FD4\u56DE\u7EA6\u675F\u7F16\u8F91\u6570\u636E");
-    return section ? data.edit : data;
   }
 
   // webview/webJsPlugin.js
@@ -41509,6 +41696,28 @@ ${scopeBlock(inner)}
   var CONSTRAINTS_ID = "sample.constraints.demo";
   var CONSTRAINTS_CMD = "constraints_demo";
   var CONSTRAINTS_BUNDLE = "constraints";
+  function withDesignRuleActions(markup) {
+    if (markup.includes('on-click="onDesignAdd"')) return markup;
+    return markup.replace('<div class="design-apply">', `
+    <div class="lite-rule-actions">
+      <div hq-if="designHasRuleList">
+        <input hq-model="designRuleName" placeholder="Rule name" disabled="{{ designEditDisabled }}" />
+        <button on-click="onDesignAdd" disabled="{{ designEditDisabled }}">Add</button>
+        <button hq-if="designCanRename" on-click="onDesignRename" disabled="{{ designEditDisabled }}">Rename</button>
+        <button hq-if="designCanRename" on-click="onDesignDelete" disabled="{{ designEditDisabled }}">Delete</button>
+      </div>
+      <div hq-if="showDesignTrackWidth">
+        <button on-click="onWidthAddOpen" disabled="{{ widthEditDisabled }}">Add</button>
+        <button on-click="onWidthRenameOpen" disabled="{{ widthNoRename }}">Rename</button>
+        <button on-click="onWidthDelete" disabled="{{ widthNoDelete }}">Delete</button>
+      </div>
+      <div hq-if="showDesignVia">
+        <button on-click="onViaDelete" disabled="{{ viaEditDisabled }}">Remove via</button>
+        <button on-click="onViaSpaceDelete" disabled="{{ viaEditDisabled }}">Remove spacing</button>
+      </div>
+    </div>
+    <div class="design-apply">`);
+  }
   var TOPIC_LAYER_SCHEMA_SNAPSHOT = "pcb.data.layer_schema.snapshot";
   var TOPIC_LAYER_VISIBILITY = "pcb.data.layer_schema.layer_visibility_changed";
   var TOPIC_PROPERTY_SELECTION = "pcb.data.property.selection.changed";
@@ -41522,7 +41731,6 @@ ${scopeBlock(inner)}
     "selectMechanical",
     "selectTestpoint",
     "selectArea",
-    "selectTeardrop",
     "selectComponent",
     "selectPin",
     "selectPad",
@@ -41542,7 +41750,6 @@ ${scopeBlock(inner)}
     "selectMechanical",
     "selectTestpoint",
     "selectArea",
-    "selectTeardrop",
     "selectComponent",
     "selectRats",
     "selectText",
@@ -41902,6 +42109,7 @@ ${scopeBlock(inner)}
     return { columns, rows };
   }
   function createWebJsPluginHost(opts) {
+    const constraintSnapshots = /* @__PURE__ */ new Map();
     const commandCbs = /* @__PURE__ */ new Map();
     const controlBus = /* @__PURE__ */ new Map();
     const dataBus = /* @__PURE__ */ new Map();
@@ -42146,8 +42354,7 @@ ${scopeBlock(inner)}
           return thenableResolve({ columns: [], rows: [] });
         },
         /**
-         * 执行 cmdlet；WebView 侧拦截 workspace.request，立即回 workspace.response，
-         * 否则 ConstraintsDemo 会一直等桌面绑定，模态永远打不开。
+         * Dispatch workspace requests asynchronously and preserve the desktop response envelope.
          * @param {string} cmd 完整 cmdlet 行。
          * @returns {{ then: function }} thenable，rc 语义与桌面一致。
          */
@@ -42169,7 +42376,7 @@ ${scopeBlock(inner)}
             const cfg = pcbCfg2();
             const constraints = pluginId === CONSTRAINTS_ID;
             const session = constraints ? String(cfg.session || "") : "";
-            const docKey = String(cfg.title || cfg.sceneUrl || "pcbweb-doc");
+            const docKey = session ? "pcbweb-document:" + session : String(cfg.title || cfg.sceneUrl || "pcbweb-doc");
             const workspaceId = session ? "pcbweb-workspace:" + session : "pcbweb-workspace";
             queueMicrotask(async () => {
               let result = {};
@@ -42178,7 +42385,7 @@ ${scopeBlock(inner)}
                   if (req?.workspaceId !== workspaceId || req?.documentKey !== docKey || String(pcbCfg2().session || "") !== session) {
                     throw new Error("\u539F\u5DE5\u7A0B\u4F1A\u8BDD\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u7EA6\u675F\u7A97\u53E3");
                   }
-                  result = await requestConstraints(req, session);
+                  result = await requestConstraints(req, session, fetch, constraintSnapshots);
                   if (String(pcbCfg2().session || "") !== session) {
                     throw new Error("\u5DE5\u7A0B\u5DF2\u5207\u6362\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u7EA6\u675F\u7A97\u53E3");
                   }
@@ -42376,6 +42583,7 @@ ${scopeBlock(inner)}
       const loadText = makeJsPluginStaticLoader(pluginId) || opts.loadText;
       void openPluginPanel2(base, bundleId || LAYER_STACK_BUNDLE, body, methods, void 0, loadText, {
         hqa: methods,
+        adaptMarkup: id === CONSTRAINTS_BUNDLE ? withDesignRuleActions : void 0,
         assetBlobMap: assetBlobByPlugin[pluginId] || null,
         initialData: {
           loading: !bootSnap,
@@ -42396,6 +42604,10 @@ ${scopeBlock(inner)}
           api.dlg = dlg;
           api.hqc = methods;
           api.hqa = methods;
+          if (modalDomId === "pcb-constraints-modal" && api.onDiffPairContextMenuCommand) {
+            const command = api.onDiffPairContextMenuCommand;
+            api.onDiffPairContextMenuCommand = (event) => command(event.detail?.command === "modify" ? { ...event, detail: { ...event.detail, command: "edit-member" } } : event);
+          }
           if (api.data) api.data.loading = api.data.loading !== false;
           try {
             const result = typeof methods.readInitialState === "function" ? methods.readInitialState() : null;
@@ -43589,6 +43801,7 @@ ${scopeBlock(inner)}
     if (titleEl) titleEl.textContent = title;
     const roEl = $("#pcb-readonly");
     const isEn = cfg.lang === "en";
+    const saver = createBoardSaver(cfg, setStatus, titleEl);
     if (roEl && readonly) {
       roEl.style.display = "";
       roEl.textContent = isEn ? "Read-only" : "\u53EA\u8BFB";
@@ -43601,6 +43814,7 @@ ${scopeBlock(inner)}
     let jsPluginHost = null;
     let rulerActive = false;
     function enterFrozenReadonly() {
+      saver.freeze();
       if (roEl) {
         roEl.style.display = "";
         roEl.textContent = isEn ? "Read-only \xB7 closed" : "\u53EA\u8BFB \xB7 \u5DF2\u5173\u95ED";
@@ -44695,6 +44909,7 @@ ${scopeBlock(inner)}
           btn.className = "menu-item";
           btn.textContent = item.label;
           btn.disabled = !!item.disabled;
+          if (item.action === "pcb-save" || item.action === "pcb-save-as") saver.bind(btn);
           btn.addEventListener("click", () => {
             closeAll();
             if (item.action) runMenuAction(item.action);
@@ -44760,6 +44975,7 @@ ${scopeBlock(inner)}
         }
         return;
       }
+      if (action === "pcb-save" || action === "pcb-save-as") return void saver.save(action === "pcb-save-as");
       if (action === "export-gerber") return void exportGerberZip();
       if (action === "setup-layer-stack") return void openLayerStack();
       if (action === "setup-constraints") return void openConstraints();
@@ -45038,7 +45254,7 @@ ${scopeBlock(inner)}
       if (cfg.offlineEmbedded || cfg.sceneGzBase64 || cfg.sceneText) return;
       try {
         setStatus("Reloading scene\u2026");
-        const next = await loadNdjson(sceneUrl, setStatus);
+        const next = await loadNdjson(cfg.sceneUrl || sceneUrl, setStatus);
         await applyLoadedScene(next);
       } catch (e) {
         setStatus("Reload error: " + (e?.message || e));

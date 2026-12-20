@@ -94,37 +94,41 @@
 .close-confirm-actions { display: flex; flex-direction: row; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .close-confirm-actions button { min-width: 68px; }
 
-/* 浅色：跟随宿主 host_theme=light（不依赖系统 prefers-color-scheme）。 */
-.layer-stack-page[data-theme="light"] {
-  --hq-page-background: #e7ebf4;
-  --layer-stack-color-scheme: light;
-  --layer-stack-surface: #e7ebf4;
-  --layer-stack-text: #383838;
-  --layer-stack-border: #d6dde9;
-  --layer-stack-accent: #3295e6;
-  --layer-stack-accent-text: #ffffff;
-  --layer-stack-panel: #f8f8f8;
-  --layer-stack-muted: #808080;
-  background-color: #e7ebf4;
-  color: #383838;
-  border-color: #d6dde9;
-}
-.layer-stack-page[data-theme="light"] .scope-tabs button,
-.layer-stack-page[data-theme="light"] .right-tabs button,
-.layer-stack-page[data-theme="light"] button { background-color: #d1d8e8; color: #383838; }
-.layer-stack-page[data-theme="light"] .scope-tabs button:selected,
-.layer-stack-page[data-theme="light"] .right-tabs button:selected { background-color: #3295e6; color: #ffffff; }
-.layer-stack-page[data-theme="light"] .template-list { background-color: #f8f8f8; border-color: #d6dde9; }
-.layer-stack-page[data-theme="light"] .template-select { background-color: #f8f8f8; color: #383838; }
-.layer-stack-page[data-theme="light"] .template-select:selected,
-.layer-stack-page[data-theme="light"] .template-select:hover { background-color: #b6d7f2; }
-.layer-stack-page[data-theme="light"] .layer-count-control input { background-color: #f8f8f8; color: #383838; }
-.layer-stack-page[data-theme="light"] .insert-control { background-color: #f8f8f8; color: #383838; --hq-select-popup-hover-color: #b6d7f2; }
-.layer-stack-page[data-theme="light"] .current-template-name { background-color: #f8f8f8; color: #383838; }
-.layer-stack-page[data-theme="light"] .left-pane,
-.layer-stack-page[data-theme="light"] .right-pane,
-.layer-stack-page[data-theme="light"] .info-panel,
-.layer-stack-page[data-theme="light"] .notice-panel {
-  background-color: #e7ebf4;
-  border-color: #d6dde9;
+/* 宿主通过 color_scheme 传递当前主题，预编译时先排除非当前主题的变量。 */
+@media (prefers-color-scheme: light) {
+  :root {
+    --hq-page-background: #e7ebf4;
+    --layer-stack-color-scheme: light;
+    --layer-stack-surface: #e7ebf4;
+    --layer-stack-text: #383838;
+    --layer-stack-border: #d6dde9;
+    --layer-stack-accent: #3295e6;
+    --layer-stack-accent-text: #ffffff;
+    --layer-stack-panel: #f8f8f8;
+    --layer-stack-muted: #808080;
+  }
+  .layer-stack-page {
+    background-color: #e7ebf4;
+    color: #383838;
+    border-color: #d6dde9;
+  }
+  .layer-stack-page .scope-tabs button,
+  .layer-stack-page .right-tabs button,
+  .layer-stack-page button { background-color: #d1d8e8; color: #383838; }
+  .layer-stack-page .scope-tabs button:selected,
+  .layer-stack-page .right-tabs button:selected { background-color: #3295e6; color: #ffffff; }
+  .layer-stack-page .template-list { background-color: #f8f8f8; border-color: #d6dde9; }
+  .layer-stack-page .template-select { background-color: #f8f8f8; color: #383838; }
+  .layer-stack-page .template-select:selected,
+  .layer-stack-page .template-select:hover { background-color: #b6d7f2; }
+  .layer-stack-page .layer-count-control input { background-color: #f8f8f8; color: #383838; }
+  .layer-stack-page .insert-control { background-color: #f8f8f8; color: #383838; --hq-select-popup-hover-color: #b6d7f2; }
+  .layer-stack-page .current-template-name { background-color: #f8f8f8; color: #383838; }
+  .layer-stack-page .left-pane,
+  .layer-stack-page .right-pane,
+  .layer-stack-page .info-panel,
+  .layer-stack-page .notice-panel {
+    background-color: #e7ebf4;
+    border-color: #d6dde9;
+  }
 }

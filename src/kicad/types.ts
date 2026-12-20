@@ -26,6 +26,9 @@ export type KicadSeg = {
   cyMm: number;
   radiusMm: number;
   clockwise: boolean;
+  /** 走线弧 `(mid x y)`：KiCad 出图用 start/mid/end 重算圆心（CalcArcCenter），须原样入库。 */
+  mxMm?: number;
+  myMm?: number;
   /**
    * 走线级 `(solder_mask_margin)`；落 Mask 层时开窗宽 = width+2×margin。
    * 铜层走线忽略；缺省 0。
@@ -90,6 +93,9 @@ export type KicadArc = {
   ownerRef: string;
   /** KiCad `gr_arc`/`fp_arc` with start≈end (360°); mid is the opposite point. */
   fullCircle?: boolean;
+  /** 新格式 mid；封装变换后供 Gerber 出图重建端点。 */
+  mxMm?: number;
+  myMm?: number;
 };
 
 /** Parametric circle from `gr_circle` / `fp_circle` (center + end radius). */
@@ -178,7 +184,7 @@ export type KicadPad = {
    * 走线端点层保留铜环（与过孔同口径）。
    */
   removeUnusedLayers: boolean;
-  /** 与 remove_unused 配套；缺省 true，仅显式 no 时去掉端层铜环。 */
+  /** 与 remove_unused 配套；缺 keep_end_layers 节点时为 false（KiCad REMOVE_ALL）。 */
   keepEndLayers: boolean;
   /** `(zone_layer_connections "In1.Cu" …)`：铺铜连接层仍落铜环。 */
   zoneLayerConnections: string[];
@@ -195,6 +201,23 @@ export type KicadPad = {
   solderPasteRatio: number;
   customAnchor: string;
   customPts: KicadPt[];
+  /**
+   * KiCad `(padstack (mode front_inner_back|custom) (layer …))`。
+   * 缺省空：全层共用顶层 size/shape。
+   */
+  padstackMode?: "" | "front_inner_back" | "custom";
+  /** padstack 分层外形；键为 `Inner` / `B.Cu` / `In1.Cu` 等。 */
+  padstackLayers?: Record<string, KicadPadLayerGeom>;
+};
+
+/** padstack 单层覆盖：未写的字段继承焊盘顶层。 */
+export type KicadPadLayerGeom = {
+  shape?: string;
+  sizeXMm?: number;
+  sizeYMm?: number;
+  roundRatio?: number;
+  drillOffsetXMm?: number;
+  drillOffsetYMm?: number;
 };
 
 export type KicadFpModel = {
@@ -353,9 +376,9 @@ export type KicadSetupDef = {
   solderPasteMarginMm: number;
   hasSolderPasteRatio: boolean;
   solderPasteRatio: number;
-  /** pcbplotparams.plotreference（缺省 true） */
+  /** pcbplotparams.plotreference（缺省 true；入库，Gerber 金标仍画可见位号） */
   plotReference: boolean;
-  /** pcbplotparams.plotvalue（缺省 true） */
+  /** pcbplotparams.plotvalue（缺省 true；入库，Gerber 金标仍画可见 Value） */
   plotValue: boolean;
   /** pcbplotparams.dashed_line_dash_ratio（ISO 128-2 默认 12） */
   dashLengthRatio: number;

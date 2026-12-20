@@ -2,7 +2,7 @@
  * Web 端 javascript 插件宿主：同包加载 main.js + HQML（LeftPanel / Property / LayerStack）。
  * 提供 App / HqmlBundle / runtime.query / executeCmdlet / startMiniProgram 浏览器侧子集。
  */
-import { bindViaFiles, requestConstraints } from './webWorkspaceRequest.js'
+import { requestConstraints } from './webWorkspaceRequest.js'
 import { openPluginPanel } from './webHqml.js?v=aot-tabs-1'
 import { TOP_LAYER_TITLE, VIEW_TREE } from './pcbViewConstants.js'
 import { sceneToLayerStackSnap } from './webLayerStack.js'
@@ -61,7 +61,6 @@ const PROPERTY_SELECT_FILTER_KEYS = [
   'selectMechanical',
   'selectTestpoint',
   'selectArea',
-  'selectTeardrop',
   'selectComponent',
   'selectPin',
   'selectPad',
@@ -83,7 +82,6 @@ const PROPERTY_SELECT_FILTER_DEFAULTS = new Set([
   'selectMechanical',
   'selectTestpoint',
   'selectArea',
-  'selectTeardrop',
   'selectComponent',
   'selectRats',
   'selectText',
@@ -1110,7 +1108,6 @@ export function createWebJsPluginHost(opts) {
           api.dlg = dlg
           api.hqc = methods
           api.hqa = methods
-          if (modalDomId === 'pcb-constraints-modal' && methods.viaRules) bindViaFiles(api)
           // V5 差分对菜单使用 modify，通用的成员弹窗使用 edit-member。
           if (modalDomId === 'pcb-constraints-modal' && api.onDiffPairContextMenuCommand) {
             const command = api.onDiffPairContextMenuCommand

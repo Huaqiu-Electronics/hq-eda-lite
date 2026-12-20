@@ -791,6 +791,34 @@ class HqpcbLiteClient:
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 
+    def list_line_figures(self, session: str, id: Optional[str] = None, limit: Optional[str] = None, **kwargs: Any) -> Any:
+        """查询板级图形线、线宽及包围盒（mm） (GET /api/pcb/line)."""
+        path = "/api/pcb/line"
+        q: Dict[str, str] = {}
+        q["session"] = str(session)
+        if id is not None:
+            q["id"] = str(id)
+        if limit is not None:
+            q["limit"] = str(limit)
+        payload = None
+        return self._request("GET", path, query=q, json_body=payload, **kwargs)
+
+    def create_line_figure(self, session: str, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """按毫米点列创建独立图形线，默认线宽 0.2 mm (POST /api/pcb/line)."""
+        path = "/api/pcb/line"
+        q: Dict[str, str] = {}
+        q["session"] = str(session)
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, query=q, json_body=payload, **kwargs)
+
+    def update_line_width(self, session: str, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """修改未锁定的板级图形线宽，保留原始线段 (PATCH /api/pcb/line)."""
+        path = "/api/pcb/line"
+        q: Dict[str, str] = {}
+        q["session"] = str(session)
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("PATCH", path, query=q, json_body=payload, **kwargs)
+
     def get_board_metadata(self, session: Optional[str] = None, path: Optional[str] = None, **kwargs: Any) -> Any:
         """查询板内网络、合格过孔焊盘栈及封装符号元数据 (GET /api/pcb/metadata)."""
         endpoint = "/api/pcb/metadata"

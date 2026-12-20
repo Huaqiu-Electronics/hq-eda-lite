@@ -61,6 +61,11 @@ function expandPadLayers(
   const out = new Set<number>();
   const first = LayerType.Conductor1;
   const last = first + copper - 1;
+  // 与 pcb_io_kicad_sexpr_parser 一致：thru_hole 始终占全部铜层。
+  if (attr.trim().toLowerCase() === "thru_hole") {
+    for (let i = first; i <= last; i++) out.add(i);
+    return [...out].sort((a, b) => a - b);
+  }
   for (const raw of layers) {
     const lower = raw.trim().toLowerCase();
     if (lower === "*.cu" || lower === "*.*") {

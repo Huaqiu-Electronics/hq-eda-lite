@@ -7,6 +7,7 @@ import { convertKicadPcbToHqpcbx } from "../src/kicad";
 import { loadProject, type ProjectTables } from "../orm";
 import { projectToSceneGzip } from "../src/scene/fromProject";
 import { projectToGerberFiles } from "../src/export/toGerbv";
+import { resolveKicadPlotFont } from "../src/export/cjkFont";
 import { DatabaseSync } from "node:sqlite";
 import { SqliteBoard } from "../src/board/sqliteBoard";
 
@@ -171,13 +172,15 @@ test("knockout text with render_cache plots hull minus glyphs", (t) => {
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const kicadPath = path.join(tmp, "knockout.kicad_pcb");
   const hqpcbxPath = path.join(tmp, "knockout.hqpcbx");
+  // 封装 fp_text 的 cache 在 KiCad 10 解析后仍保留；板级 gr_text 会被 SetVisible 清掉。
   fs.writeFileSync(kicadPath, `(kicad_pcb (version 20240108) (generator pcbnew)
     (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user))
     (setup) (net 0 "")
-    (gr_text "I" (at 5 5 0) (layer "F.SilkS" knockout)
-      (effects (font (size 1 1) (thickness 0.15)))
-      (render_cache "I" 0
-        (polygon (pts (xy 4.8 4.6) (xy 5.2 4.6) (xy 5.2 5.4) (xy 4.8 5.4))))))`);
+    (footprint "lib:KO" (layer "F.Cu") (at 0 0)
+      (fp_text user "I" (at 5 5 0) (layer "F.SilkS" knockout)
+        (effects (font (size 1 1) (thickness 0.15)))
+        (render_cache "I" 0
+          (polygon (pts (xy 4.8 4.6) (xy 5.2 4.6) (xy 5.2 5.4) (xy 4.8 5.4)))))))`);
   convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
   const project = loadProject(hqpcbxPath);
   const silk = project.rows("area_figure").filter((r) => r.usage_raw === "F.SilkS");
@@ -189,6 +192,30 @@ test("knockout text with render_cache plots hull minus glyphs", (t) => {
   assert.equal(holes.length, 1);
   const gerber = new Map(projectToGerberFiles(project).files.map((f) => [f.name, f.data.toString()]));
   assert.match(gerber.get("SilkTop.GTO") ?? "", /G36\*/);
+});
+
+test("board gr_text ignores file render_cache after KiCad SetVisible clears it", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-gr-text-cache-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "gr-text-cache.kicad_pcb");
+  const hqpcbxPath = path.join(tmp, "gr-text-cache.hqpcbx");
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20241229) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user))
+    (setup)
+    (gr_text "F" (at 10 10 0) (layer "F.SilkS")
+      (effects (font (face "Times New Roman") (size 5.5 5.5) (thickness 1) (bold yes)))
+      (render_cache "F" 0
+        (polygon (pts (xy 1.0 1.0) (xy 1.4 1.0) (xy 1.4 3.0) (xy 1.0 3.0))))))`);
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const project = loadProject(hqpcbxPath);
+  const cacheFigs = project.rows("area_figure").filter((r) => r.figure_name === "kicad_text_render_cache");
+  assert.equal(cacheFigs.length, 0);
+  const labels = project.rows("graphic_label");
+  assert.equal(labels.length, 1);
+  const gerber = new Map(projectToGerberFiles(project).files.map((f) => [f.name, f.data.toString()]));
+  const silk = gerber.get("SilkTop.GTO") ?? "";
+  assert.match(silk, /G36\*/);
+  assert.doesNotMatch(silk, /X1000000Y-1000000/);
 });
 
 test("a KiCad mask zone hole stays local to the zone", () => {
@@ -340,4 +367,251 @@ test("KiCad legacy font without size uses 1.524 mm", (t) => {
   assert.ok(cc2);
   assert.equal(Number(cc2.font_size_mm), 1524000);
   assert.equal(Number(cc2.text_height_mm), 1524000);
+});
+
+test("KiCad padstack front_inner_back uses per-layer pad sizes", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-padstack-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "padstack.kicad_pcb");
+  const hqpcbxPath = path.join(tmp, "padstack.hqpcbx");
+  // 0365：顶层 Ø1.6，Inner/B.Cu Ø1.8；阻焊跟同侧铜皮。
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20240108) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (31 "B.Cu" signal)
+      (35 "F.Mask" user) (34 "B.Mask" user))
+    (setup (pad_to_mask_clearance 0))
+    (footprint "P" (layer "F.Cu") (at 5 5)
+      (pad "1" thru_hole circle (at 0 0) (size 1.6 1.6) (drill 1.2)
+        (layers "*.Cu" "*.Mask")
+        (padstack (mode front_inner_back)
+          (layer "Inner" (shape circle) (size 1.8 1.8))
+          (layer "B.Cu" (shape circle) (size 1.8 1.8))))))`);
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const project = loadProject(hqpcbxPath);
+  const geoms = project.rows("pad_geometry");
+  const begin = geoms.find((r) => r.layer_scope === "Begin");
+  const inner = geoms.find((r) => String(r.layer_scope).startsWith("Inner_"));
+  const end = geoms.find((r) => r.layer_scope === "End");
+  const maskTop = geoms.find((r) => r.layer_scope === "Solder_Top");
+  const maskBot = geoms.find((r) => r.layer_scope === "Solder_Bottom");
+  assert.ok(begin && inner && end && maskTop && maskBot);
+  assert.equal(Number(begin.width_mm), 1600000);
+  assert.equal(Number(inner.width_mm), 1800000);
+  assert.equal(Number(end.width_mm), 1800000);
+  assert.equal(Number(maskTop.width_mm), 1600000);
+  assert.equal(Number(maskBot.width_mm), 1800000);
+});
+
+test("KiCad padstack custom uses per-layer size and offset", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-padstack-off-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "padstack-off.kicad_pcb");
+  const hqpcbxPath = path.join(tmp, "padstack-off.hqpcbx");
+  // 0574：顶层 offset 0.4 / 1.5×0.9；In1/B.Cu offset 0.05 / 0.8×0.8。
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20240108) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal) (31 "B.Cu" signal)
+      (35 "F.Mask" user) (34 "B.Mask" user))
+    (setup (pad_to_mask_clearance 0))
+    (footprint "P" (layer "F.Cu") (at 5 5)
+      (pad "1" thru_hole roundrect (at 0 0) (size 1.5 0.9) (drill 0.6 (offset 0.4 0))
+        (layers "*.Cu" "*.Mask") (roundrect_rratio 0.15)
+        (padstack (mode custom)
+          (layer "In1.Cu" (shape roundrect) (size 0.8 0.8) (offset 0.05 0) (roundrect_rratio 0.15))
+          (layer "In2.Cu" (shape roundrect) (size 1.905 1.27) (offset 0.4 0) (roundrect_rratio 0.15))
+          (layer "B.Cu" (shape roundrect) (size 0.8 0.8) (offset 0.05 0) (roundrect_rratio 0.15))))))`);
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const project = loadProject(hqpcbxPath);
+  const geoms = project.rows("pad_geometry");
+  const begin = geoms.find((r) => r.layer_scope === "Begin");
+  const in1 = geoms.find((r) => r.layer_scope === "Inner_1");
+  const in2 = geoms.find((r) => r.layer_scope === "Inner_2");
+  const end = geoms.find((r) => r.layer_scope === "End");
+  const maskTop = geoms.find((r) => r.layer_scope === "Solder_Top");
+  const maskBot = geoms.find((r) => r.layer_scope === "Solder_Bottom");
+  assert.ok(begin && in1 && in2 && end && maskTop && maskBot);
+  assert.equal(Number(begin.width_mm), 1500000);
+  assert.equal(Number(begin.offset_x_mm), 400000);
+  assert.equal(Number(in1.width_mm), 800000);
+  assert.equal(Number(in1.offset_x_mm), 50000);
+  assert.equal(Number(in2.width_mm), 1905000);
+  assert.equal(Number(in2.offset_x_mm), 400000);
+  assert.equal(Number(end.width_mm), 800000);
+  assert.equal(Number(end.offset_x_mm), 50000);
+  assert.equal(Number(maskTop.offset_x_mm), 400000);
+  assert.equal(Number(maskBot.width_mm), 800000);
+  assert.equal(Number(maskBot.offset_x_mm), 50000);
+});
+
+test("KiCad chamfer pad paste margin that collapses omits paste geometry", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-paste-collapse-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "paste-collapse.kicad_pcb");
+  const hqpcbxPath = path.join(tmp, "paste-collapse.hqpcbx");
+  // 0701 pad 41：chamfer FreePoly 0.9625 + solder_paste_margin -0.75 → 锡膏为空。
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20240108) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal)
+      (35 "F.Mask" user) (34 "B.Mask" user) (37 "F.Paste" user) (36 "B.Paste" user))
+    (setup (pad_to_mask_clearance 0))
+    (footprint "P" (layer "F.Cu") (at 5 5)
+      (pad "41" smd roundrect (at 0 0) (size 0.9625 0.9625)
+        (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0)
+        (chamfer_ratio 0.4) (chamfer top_left)
+        (solder_paste_margin -0.75))))`);
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const project = loadProject(hqpcbxPath);
+  const geoms = project.rows("pad_geometry");
+  assert.ok(geoms.some((r) => r.layer_scope === "Begin"));
+  assert.ok(geoms.some((r) => r.layer_scope === "Solder_Top"));
+  assert.equal(geoms.filter((r) => r.layer_scope === "Paste_Top").length, 0);
+});
+
+test("KiCad missing outline face rebuilds glyphs instead of file render_cache", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-missing-face-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "missing-face.kicad_pcb");
+  const hqpcbxPath = path.join(tmp, "missing-face.hqpcbx");
+  // 0586：Microdigital 本机不存在，KiCad 用 Verdana 重绘，金标不含文件 cache 顶点。
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20240108) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user))
+    (setup)
+    (gr_text "1" (at 10 10 0) (layer "F.SilkS")
+      (effects (font (face "Microdigital") (size 2.9 2.9) (thickness 0.3) (bold yes)) (justify left bottom))
+      (render_cache "1" 0
+        (polygon (pts (xy 1.0 1.0) (xy 1.4 1.0) (xy 1.4 3.0) (xy 1.0 3.0))))))`);
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const project = loadProject(hqpcbxPath);
+  const cacheFigs = project.rows("area_figure").filter((r) => r.figure_name === "kicad_text_render_cache");
+  assert.equal(cacheFigs.length, 0);
+  const labels = project.rows("graphic_label");
+  assert.equal(labels.length, 1);
+  const gerber = new Map(projectToGerberFiles(project).files.map((f) => [f.name, f.data.toString()]));
+  const silk = gerber.get("SilkTop.GTO") ?? "";
+  assert.match(silk, /G36\*/);
+  assert.doesNotMatch(silk, /X1000000Y-1000000/);
+});
+
+test("KiCad missing outline face linebreaks text_box with substituted Verdana", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-ttf-box-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "ttf-box.kicad_pcb");
+  const hqpcbxPath = path.join(tmp, "ttf-box.hqpcbx");
+  // 0310：Roboto 缺字→Verdana；text_box 须按 outline advance×1.4 折行，不能整段画出板外。
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20240108) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user))
+    (setup)
+    (gr_text_box "Welcome to Silkscreen, the open-source ESP32 reading/devkit platform."
+      (start 51.2 78.4) (end 95.6 113.06) (margins 1.0025 1.0025 1.0025 1.0025)
+      (layer "F.SilkS")
+      (effects (font (face "Roboto") (size 0.9 0.9) (thickness 0.15)) (justify top))
+      (render_cache "Welcome" 0
+        (polygon (pts (xy 1.0 1.0) (xy 1.4 1.0) (xy 1.4 3.0) (xy 1.0 3.0))))))`);
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const labels = loadProject(hqpcbxPath).rows("graphic_label").map((r) => String(r.text || ""));
+  assert.ok(labels.includes("platform."));
+  assert.ok(!labels.some((s) => s.includes("devkit platform.")));
+  const ys = loadProject(hqpcbxPath).rows("graphic_label").map((r) => Number(r.origin_y_mm));
+  assert.equal(ys.length, 2);
+  assert.ok(Math.abs(Math.abs(ys[1] - ys[0]) - 0.9 * 1.68 * 1e6) < 2);
+});
+
+test("KiCad whitespace knockout text is kept like PlotText", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-ko-space-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "ko-space.kicad_pcb");
+  const hqpcbxPath = path.join(tmp, "ko-space.hqpcbx");
+  // 0326：纯空格 knockout 金标仍画 hull 方块；PlotText 只跳过空串。
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20240108) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user))
+    (setup)
+    (gr_text "       " (at 10 10 90) (layer "F.SilkS" knockout)
+      (effects (font (size 1.5 1.5) (thickness 0.3) (bold yes)) (justify left bottom mirror))))`);
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const labels = loadProject(hqpcbxPath).rows("graphic_label");
+  assert.equal(labels.length, 1);
+  assert.equal(String(labels[0].text), "       ");
+  assert.equal(String(labels[0].is_inverted), "1");
+});
+
+test("KiCad silk hatch filled_polygon stays one bridged ring not LPC holes", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-silk-hatch-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "silk-hatch.kicad_pcb");
+  const hqpcbxPath = path.join(tmp, "silk-hatch.hqpcbx");
+  // 0972：B.SilkS hatch 缓存是自接触割线单环，金标整环 G36，不拆 %LPC*% 孔。
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20240108) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (36 "B.SilkS" user))
+    (setup)
+    (gr_line (start 0 0) (end 12 0) (stroke (width 0.15) (type solid)) (layer "B.SilkS"))
+    (zone (net 0) (net_name "") (layer "B.SilkS") (hatch edge 0.5)
+      (fill yes (mode hatch) (hatch_thickness 0.25) (hatch_gap 1.5))
+      (polygon (pts (xy 1 1) (xy 9 1) (xy 9 9) (xy 1 9)))
+      (filled_polygon (layer "B.SilkS")
+        (pts (xy 1 1) (xy 9 1) (xy 9 9) (xy 1 9) (xy 1 1)
+             (xy 3 3) (xy 3 7) (xy 7 7) (xy 7 3) (xy 3 3) (xy 1 1)))))`);
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const project = loadProject(hqpcbxPath);
+  const silk = project.rows("area_figure").filter((r) => r.figure_name === "kicad_silk_zone");
+  assert.equal(silk.length, 1);
+  const contours = project.rows("area_figure_contour")
+    .filter((r) => String(r.area_figure_id) === String(silk[0].id));
+  assert.equal(contours.length, 1);
+  assert.equal(String(contours[0].contour_type), "1");
+});
+
+test("KiCad plotvalue false still writes visible silk Value like kicad-cli gold", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-plotvalue-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "plotvalue.kicad_pcb");
+  const hqpcbxPath = path.join(tmp, "plotvalue.hqpcbx");
+  // 0513：pcbplotparams.plotvalue false，金标 CLI 仍画 F.SilkS 上 JACK_TRS。
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20240108) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user))
+    (setup (pcbplotparams (plotreference false) (plotvalue false)))
+    (footprint "P" (layer "F.Cu") (at 5 5)
+      (fp_text reference R1 (at 0 -1.5) (layer "F.SilkS")
+        (effects (font (size 1 1) (thickness 0.15))))
+      (fp_text value JACK_TRS (at 0 1.5) (layer "F.SilkS")
+        (effects (font (size 0.6 0.6) (thickness 0.1))))
+      (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu"))))`);
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const labels = loadProject(hqpcbxPath).rows("graphic_label").map((r) => String(r.text || ""));
+  assert.ok(labels.includes("R1"));
+  assert.ok(labels.includes("JACK_TRS"));
+});
+
+test("KiCad plot font file follows fontconfig, not filename stem", () => {
+  // 0719：族名 Arial Rounded MT Bold，文件是 Arial Rounded Bold.ttf；勿落到 Arial Unicode。
+  const rounded = resolveKicadPlotFont("Arial Rounded MT Bold");
+  assert.equal(rounded.substituted, false);
+  assert.match(String(rounded.file || ""), /Arial Rounded Bold\.ttf$/i);
+  const missing = resolveKicadPlotFont("DefinitelyMissingFaceXYZ");
+  assert.equal(missing.substituted, true);
+  assert.match(String(missing.file || ""), /Verdana/i);
+  // 0225：Helvetica Black 无 bold 开关，FindFont 仍按粗体替换 Verdana Bold。
+  const black = resolveKicadPlotFont("Helvetica Black");
+  assert.equal(black.substituted, true);
+  assert.match(String(black.file || ""), /Verdana Bold\.ttf$/i);
+});
+
+test("KiCad custom pad paste ratio uses margin.x not XY average", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-custom-paste-x-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "custom-paste-x.kicad_pcb");
+  const hqpcbxPath = path.join(tmp, "custom-paste-x.hqpcbx");
+  // 0708 pad 1：custom 0.45×0.8、fp ratio −0.05。金标 Inflate(margin.x=−0.0225)。
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20240108) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal)
+      (35 "F.Mask" user) (34 "B.Mask" user) (37 "F.Paste" user) (36 "B.Paste" user))
+    (setup (pad_to_mask_clearance 0))
+    (footprint "P" (layer "F.Cu") (at 5 5)
+      (solder_paste_margin_ratio -0.05)
+      (pad "1" smd custom (at 0 0) (size 0.45 0.8)
+        (layers "F.Cu" "F.Paste" "F.Mask")
+        (options (clearance outline) (anchor rect))
+        (primitives))))`);
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const paste = loadProject(hqpcbxPath).rows("pad_geometry")
+    .find((r) => r.layer_scope === "Paste_Top");
+  assert.ok(paste);
+  assert.equal(Number(paste.width_mm), 405000);
+  assert.equal(Number(paste.height_mm), 755000);
 });

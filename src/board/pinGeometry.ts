@@ -36,6 +36,7 @@ export function normalizePadShape(
   // KiCad trapezoid 无 delta 时与 rect 同形；旧 V5 曾把 shape_class 留成 trapezoid → G36。
   if (s === "trapezoid") return "rect";
   if (s === "square") return "square";
+  if (s === "octagon" || s === "octagonal") return "octagon";
   if (s === "oval" || s === "obround" || s === "oblong") return "oval";
   if (
     s === "roundrect" ||
@@ -84,7 +85,7 @@ export function pinGeometry(project: Project) {
   const holePlated = new Map<string | undefined, boolean>();
   const slotted = new Set<string>();
   /** padstack → 槽孔宽高（DBU）；无槽则缺省。正式 drill_geometry.slot_*。 */
-  const slotSizeByStack = new Map<string, { w: number; h: number }>();
+  const slotSizeByStack = new Map<string, { w: number; h: number; rect: boolean }>();
   for (const r of project.rows("drill_geometry")) {
     const stackId = parent.get(r.id);
     if (!stackId) continue;
@@ -95,14 +96,23 @@ export function pinGeometry(project: Project) {
     holes.set(stackId, Math.max(diam, slotW, slotH));
     const stack = padstacks.get(stackId);
     const isSlot = slotW > 0 && slotH > 0;
+    const shapeName = String(r.shape_name || "");
+    const slotRect = isSlot && /rect|square/i.test(shapeName);
     if (isSlot) {
       slotted.add(stackId);
-      slotSizeByStack.set(String(stackId), { w: slotW, h: slotH });
+      slotSizeByStack.set(String(stackId), { w: slotW, h: slotH, rect: slotRect });
     }
     // FPT NonPlated 圆孔曾用 drill_type=2；KiCad 槽孔也写 drill_type=2 表示外形。
-    // 有槽尺寸时勿把 PTH 槽当成非镀；NPTH 靠 pin/def is_mechanical。
+    // Altium 槽/方孔的镀层在 padstack_def.drill_type（NPTH=2）；强制 plated
+    // 会让 NPTH 槽走 PTH PlaneClearance（AD025/099 金标 O,5.0×2.2）。
     const dt = Number(r.drill_type || stack?.drill_type || 1);
-    holePlated.set(stackId, isSlot ? true : dt !== 2);
+    const stackKey = String(stack?.definition_key || stack?.padstack_name || "");
+    const isAltiumStack = stackKey.toLowerCase().startsWith("ad_");
+    if (isAltiumStack) {
+      holePlated.set(stackId, Number(stack?.drill_type || dt) !== 2);
+    } else {
+      holePlated.set(stackId, isSlot ? true : dt !== 2);
+    }
   }
   return {
     owners,
@@ -113,9 +123,8 @@ export function pinGeometry(project: Project) {
       const def = defs.get(pin.symbol_pin_def_id);
       const stack = padstacks.get(def?.padstack_def_id || "");
       const isKicad = /^kicad_[\da-f]+$/i.test(stack?.definition_key || stack?.padstack_name || "");
-      const isAltium = String(stack?.definition_key || stack?.padstack_name || "")
-        .toLowerCase()
-        .startsWith("ad_");
+      const stackName = String(stack?.definition_key || stack?.padstack_name || "");
+      const isAltium = stackName.toLowerCase().startsWith("ad_");
       const localRot = Number(def?.rotation_deg || 0);
       // KiCad 入库相对角已在 flip 时取反。底面再按 is_mirrored 取反会把非正交
       // oval 左右镜像（0174/0567 HorizOval 端点 X 反号）。Altium/Allegro 仍走 worldPinAngle。
@@ -160,9 +169,12 @@ export function pinGeometry(project: Project) {
           (shouldMirrorLayer ? mirror.get(layerKey) : undefined) ?? g.layer_id;
         // Altium hole_offset 在焊盘局部坐标，金标按焊盘角 CCW 旋转，底面器件不再翻 X
         // （AD058 J30 金标铜 = LOCATION+rot(offset)）。KiCad 仍 CW；FPT 局部 CCW。
+        // Allegro 与 FreePoly 轮廓同一变换：sign*ox 旋转，oy 不预乘 sign。
+        // padstack 名不一定带 allegro_ 前缀，以 figure_name=allegro_fig_N 为准。
+        const isAllegro = /^allegro_fig_\d+$/.test(String(g.figure_name || "").trim());
         const ox = (Number(g.offset_x_mm) || 0) * (isKicad ? (movedSide ? -1 : 1) : isAltium ? 1 : sign);
         const oy = Number(g.offset_y_mm) || 0;
-        const sin = isFpt || isAltium ? sinA : -sinA;
+        const sin = isFpt || isAltium || isAllegro ? sinA : -sinA;
         const cx = x + ox * cosA - oy * sin;
         const cy = y + ox * sin + oy * cosA;
         const padAngle = angle + sign * (Number(g.rotation_deg) || 0);
@@ -206,6 +218,11 @@ export function pinGeometry(project: Project) {
           /** symbol_pin_def 相对角；与 mirrored 一起决定 FreePoly +180。 */
           localRotDeg: Number(def?.rotation_deg || 0),
           shape: normalizePadShape(g.shape_class, Number(g.geometry_type)),
+          /** Allegro 源槽图元码；figure_name=`allegro_fig_N`。 */
+          sourceFig: (() => {
+            const m = /^allegro_fig_(\d+)$/.exec(String(g.figure_name || "").trim());
+            return m ? Number(m[1]) : 0;
+          })(),
           radius: Number(g.corner_radius_mm) || 0,
           customPts,
           customAnchor,
@@ -216,13 +233,22 @@ export function pinGeometry(project: Project) {
       if (!pads.length) {
         // Allegro null padstacks omit pad_geometry. Do NOT invent a 0.5 mm flash
         // (`Number(0)||0.5` used to XOR ~7 mm² on sample 02 TOP vs Cadence gold).
+        // Altium `_h1`：XSIZE/YSIZE=0，只出钻孔+阻焊；raw_pin 里的 drill 尺寸不能回填成铜 flash
+        //（AD042 MH0 金标 F.Cu 无 D03，误闪 R1.7/R1.2 → ~4.7 mm²）。
+        const holeOnlyAltium = isAltium && /_h1(?:_|$)/.test(stackName);
         let raw: { widthMm?: number; heightMm?: number; shape?: string } = {};
         try {
           raw = JSON.parse(def?.raw_pin_obj || "{}") || {};
         } catch {}
         const wMm = Number(raw.widthMm);
         const hMm = Number(raw.heightMm) || wMm;
-        if (Number.isFinite(wMm) && wMm > 0 && Number.isFinite(hMm) && hMm > 0) {
+        if (
+          !holeOnlyAltium &&
+          Number.isFinite(wMm) &&
+          wMm > 0 &&
+          Number.isFinite(hMm) &&
+          hMm > 0
+        ) {
           pads.push({
             layer: pin.layer_from_id,
             isFpt,
@@ -234,6 +260,7 @@ export function pinGeometry(project: Project) {
             mirrored: sign < 0,
             localRotDeg: Number(def?.rotation_deg || 0),
             shape: normalizePadShape(raw.shape),
+            sourceFig: 0,
             radius: 0,
             outline: undefined,
             customMerged: false,
@@ -256,6 +283,7 @@ export function pinGeometry(project: Project) {
         /** 槽孔宽高（DBU）；无槽为 undefined。平面开窗用 slot+2×PlaneClearance（AD009 金标 O）。 */
         slotW: slotWH?.w,
         slotH: slotWH?.h,
+        slotRect: !!slotWH?.rect,
         isKicad,
         holeX,
         holeY,

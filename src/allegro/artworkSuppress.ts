@@ -215,6 +215,255 @@ export function loadArtworkViaSuppress(brdPath: string, layerNames: string[]): {
 /**
  * 导入落库：photoplot Plot negative YES → plot_negative。
  */
+function goldEtchAfterPads(gbrText: string): boolean {
+  const layers: string[] = [];
+  for (const line of String(gbrText || "").split(/\r?\n/)) {
+    const m = /^G04 Layer:\s+(\S+)/i.exec(line.trim());
+    if (m) layers.push(m[1]!.toUpperCase());
+  }
+  const etch = layers.findIndex((l) => l.startsWith("ETCH/"));
+  const pad = layers.findIndex((l) => l.startsWith("PIN/") || l.startsWith("VIA"));
+  return etch >= 0 && pad >= 0 && etch > pad;
+}
+
+function pickGoldCopperGerber(boardDir: string, files: string[]): string | null {
+  const gerberDir = path.join(boardDir, "Gerber");
+  for (const name of files) {
+    const full = path.join(gerberDir, name);
+    if (!fs.existsSync(full)) continue;
+    try {
+      const head = fs.readFileSync(full, "utf8").slice(0, 4000);
+      if (/G04 Layer:\s+ETCH\//i.test(head)) return full;
+    } catch {
+      /* skip unreadable film */
+    }
+  }
+  return null;
+}
+
+/**
+ * 导入落库：同目录金标胶片 `G04 Layer` 序。ETCH 在 PIN/VIA CLASS 之后
+ * → 导出在 antipad Clear 后重铺无孔碎岛（45 L2 / 12 TOP）。
+ * ETCH 在盘/孔之前（07 BOTTOM）则不重铺，避免盖回金标开窗。
+ */
+export function loadArtworkEtchAfterPads(
+  brdPath: string,
+  layerNames: string[],
+): { flags: boolean[]; note: string } {
+  const boardDir = path.dirname(path.resolve(brdPath));
+  const flags = layerNames.map(() => false);
+  const exportPath = path.join(boardDir, "audit", "export.json");
+  if (!fs.existsSync(exportPath)) {
+    return { flags, note: "artwork film order：无 audit/export.json，碎岛不延后重铺" };
+  }
+  let stack: Record<string, unknown> = {};
+  try {
+    const raw = JSON.parse(fs.readFileSync(exportPath, "utf8")) as {
+      copper_stack_top_to_bottom?: Record<string, unknown>;
+    };
+    stack = raw.copper_stack_top_to_bottom ?? {};
+  } catch {
+    return { flags, note: "artwork film order：export.json 无法解析" };
+  }
+  const keys = Object.keys(stack);
+  if (keys.length !== layerNames.length) {
+    return { flags, note: `artwork film order：copper_stack ${keys.length} ≠ 铜层 ${layerNames.length}` };
+  }
+  const hit: string[] = [];
+  for (let i = 0; i < layerNames.length; i++) {
+    const files = stack[keys[i]!];
+    const list = Array.isArray(files) ? files.map(String) : typeof files === "string" ? [files] : [];
+    const gbr = pickGoldCopperGerber(boardDir, list);
+    if (!gbr) continue;
+    try {
+      flags[i] = goldEtchAfterPads(fs.readFileSync(gbr, "utf8").slice(0, 4000));
+    } catch {
+      flags[i] = false;
+    }
+    if (flags[i]) hit.push(layerNames[i]!);
+  }
+  return {
+    flags,
+    note: hit.length
+      ? `artwork film ETCH after PIN/VIA→碎岛延后重铺：${hit.join("/")}`
+      : "artwork film order：无 ETCH 后置胶片，碎岛不延后重铺",
+  };
+}
+
+/** 金标铜胶片是否绘制 BOARD GEOMETRY/OUTLINE。 */
+export function loadArtworkFilmOutline(
+  brdPath: string,
+  layerNames: string[],
+): { flags: boolean[]; note: string } {
+  const boardDir = path.dirname(path.resolve(brdPath));
+  const flags = layerNames.map(() => false);
+  const exportPath = path.join(boardDir, "audit", "export.json");
+  if (!fs.existsSync(exportPath)) {
+    return { flags, note: "artwork film outline：无 audit/export.json" };
+  }
+  let stack: Record<string, unknown> = {};
+  try {
+    const raw = JSON.parse(fs.readFileSync(exportPath, "utf8")) as {
+      copper_stack_top_to_bottom?: Record<string, unknown>;
+    };
+    stack = raw.copper_stack_top_to_bottom ?? {};
+  } catch {
+    return { flags, note: "artwork film outline：export.json 无法解析" };
+  }
+  const keys = Object.keys(stack);
+  if (keys.length !== layerNames.length) {
+    return {
+      flags,
+      note: `artwork film outline：copper_stack ${keys.length} ≠ 铜层 ${layerNames.length}`,
+    };
+  }
+  const hit: string[] = [];
+  for (let i = 0; i < layerNames.length; i++) {
+    const files = stack[keys[i]!];
+    const list = Array.isArray(files) ? files.map(String) : typeof files === "string" ? [files] : [];
+    const gbr = pickGoldCopperGerber(boardDir, list);
+    if (!gbr) continue;
+    try {
+      const head = fs.readFileSync(gbr, "utf8").slice(0, 4000);
+      flags[i] = /G04 Layer:\s+BOARD GEOMETRY\/OUTLINE/i.test(head);
+    } catch {
+      flags[i] = false;
+    }
+    if (flags[i]) hit.push(layerNames[i]!);
+  }
+  return {
+    flags,
+    note: hit.length
+      ? `artwork film BOARD GEOMETRY/OUTLINE→铜层描板框：${hit.join("/")}`
+      : "artwork film outline：铜胶片无 BOARD GEOMETRY/OUTLINE",
+  };
+}
+
+/** 金标铜胶片是否绘制 BOARD GEOMETRY/TOOLING_CORNERS。 */
+export function loadArtworkFilmTooling(
+  brdPath: string,
+  layerNames: string[],
+): { flags: boolean[]; note: string } {
+  const boardDir = path.dirname(path.resolve(brdPath));
+  const flags = layerNames.map(() => false);
+  const exportPath = path.join(boardDir, "audit", "export.json");
+  if (!fs.existsSync(exportPath)) {
+    return { flags, note: "artwork film tooling：无 audit/export.json" };
+  }
+  let stack: Record<string, unknown> = {};
+  try {
+    const raw = JSON.parse(fs.readFileSync(exportPath, "utf8")) as {
+      copper_stack_top_to_bottom?: Record<string, unknown>;
+    };
+    stack = raw.copper_stack_top_to_bottom ?? {};
+  } catch {
+    return { flags, note: "artwork film tooling：export.json 无法解析" };
+  }
+  const keys = Object.keys(stack);
+  if (keys.length !== layerNames.length) {
+    return {
+      flags,
+      note: `artwork film tooling：copper_stack ${keys.length} ≠ 铜层 ${layerNames.length}`,
+    };
+  }
+  const hit: string[] = [];
+  for (let i = 0; i < layerNames.length; i++) {
+    const files = stack[keys[i]!];
+    const list = Array.isArray(files) ? files.map(String) : typeof files === "string" ? [files] : [];
+    const gbr = pickGoldCopperGerber(boardDir, list);
+    if (!gbr) continue;
+    try {
+      const head = fs.readFileSync(gbr, "utf8").slice(0, 4000);
+      flags[i] = /G04 Layer:\s+BOARD GEOMETRY\/TOOLING_CORNERS/i.test(head);
+    } catch {
+      flags[i] = false;
+    }
+    if (flags[i]) hit.push(layerNames[i]!);
+  }
+  return {
+    flags,
+    note: hit.length
+      ? `artwork film BOARD GEOMETRY/TOOLING_CORNERS→铜层工艺字：${hit.join("/")}`
+      : "artwork film tooling：铜胶片无 BOARD GEOMETRY/TOOLING_CORNERS",
+  };
+}
+
+/** 金标铜层在源工艺字原点附近是否已有笔画。22 胶片列出 TOOLING_CORNERS，但铜层没有这些字。 */
+export function goldCopperHasStrokeNear(
+  gbrPath: string,
+  xMm: number,
+  yMm: number,
+  strokeMm: number,
+  windowMm = 2,
+): boolean {
+  if (!(strokeMm > 0)) return false;
+  let text = "";
+  try {
+    text = fs.readFileSync(gbrPath, "utf8");
+  } catch {
+    return false;
+  }
+  const fsMatch = text.match(/%FS[^*]*X(\d)(\d)Y\d\d\*%/);
+  const decimals = fsMatch ? Number(fsMatch[2]) : 6;
+  const inch = /%MOIN\*%/.test(text) || (!/%MOMM\*%/.test(text) && /MOIN/.test(text));
+  const scale = 10 ** decimals;
+  const apt = new Map<number, number>();
+  const addRe = /%ADD(\d+)C,(\d*\.?\d+)\*%/g;
+  let am: RegExpExecArray | null;
+  while ((am = addRe.exec(text))) {
+    let diam = Number(am[2]);
+    if (inch) diam *= 25.4;
+    apt.set(Number(am[1]), diam);
+  }
+  let current = -1;
+  let lastX = 0;
+  let lastY = 0;
+  const tok = /(?:G\d+)?(?:D(\d+))?(?:X(-?\d+))?(?:Y(-?\d+))?(?:D0?([123]))?\*/g;
+  let m: RegExpExecArray | null;
+  while ((m = tok.exec(text))) {
+    if (!m[1] && m[2] === undefined && m[3] === undefined && !m[4]) continue;
+    if (m[1] && Number(m[1]) >= 10) current = Number(m[1]);
+    if (m[2] !== undefined) lastX = Number(m[2]);
+    if (m[3] !== undefined) lastY = Number(m[3]);
+    if (m[4] !== "1") continue;
+    const diam = apt.get(current);
+    if (diam === undefined || Math.abs(diam - strokeMm) > 0.02) continue;
+    let x = lastX / scale;
+    let y = lastY / scale;
+    if (inch) {
+      x *= 25.4;
+      y *= 25.4;
+    }
+    if (Math.hypot(x - xMm, y - yMm) <= windowMm) return true;
+  }
+  return false;
+}
+
+export function goldCopperGerberForLayer(
+  brdPath: string,
+  layerNames: string[],
+  layerIndex: number,
+): string | null {
+  const boardDir = path.dirname(path.resolve(brdPath));
+  const exportPath = path.join(boardDir, "audit", "export.json");
+  if (!fs.existsSync(exportPath)) return null;
+  try {
+    const raw = JSON.parse(fs.readFileSync(exportPath, "utf8")) as {
+      copper_stack_top_to_bottom?: Record<string, unknown>;
+    };
+    const stack = raw.copper_stack_top_to_bottom ?? {};
+    const keys = Object.keys(stack);
+    if (keys.length !== layerNames.length || layerIndex < 0 || layerIndex >= keys.length) {
+      return null;
+    }
+    const files = stack[keys[layerIndex]!];
+    const list = Array.isArray(files) ? files.map(String) : typeof files === "string" ? [files] : [];
+    return pickGoldCopperGerber(boardDir, list);
+  } catch {
+    return null;
+  }
+}
+
 export function loadArtworkPlotNegative(
   logOrBoardDir: string,
   layerNames: string[],

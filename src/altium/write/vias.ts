@@ -258,7 +258,10 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
       : viaRule
         ? viaRule.gapMm
         : boardExp;
-    const fromHole = manualMask ? false : !!viaRule?.solderFromHole;
+    // 手动外扩：via 自带 FROMHOLEEDGE 时基径=孔径（AD042 CSE 4mil → 0.4+2×0.1016）。
+    const fromHole = manualMask
+      ? !!via.solderFromHoleEdge
+      : !!viaRule?.solderFromHole;
     const sizeMm = Math.max(via.sizeMm, via.drillMm);
     const drillMm = Math.max(via.drillMm, 0.05);
     const padDupKey = `${via.xMm.toFixed(4)},${via.yMm.toFixed(4)},${via.drillMm.toFixed(4)}`;
@@ -331,6 +334,10 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
       ismicro: "0",
       is_tented_top: via.tentTop ? "1" : "0",
       is_tented_bottom: via.tentBot ? "1" : "0",
+      custom_attr_raw:
+        via.planeCpl != null && via.planeCpl >= 0
+          ? `altium_cpl=${via.planeCpl}`
+          : "",
     });
     ctx.edit.addNode(viaId);
     ctx.stats.viaWritten++;

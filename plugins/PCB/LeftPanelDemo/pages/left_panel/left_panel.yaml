@@ -13,6 +13,14 @@ data:
   tabViewOptions: "View options"
   layerSetsLabel: "Layers sets"
   selectedLayerSetIndex: "0"
+  saveLabel: "Save"
+  importLabel: "Import"
+  exportLabel: "Export"
+  badgeTooltips:
+    - key: "S"
+      text: "Signal layer"
+    - key: "P"
+      text: "Plane layer"
   allLabel: "All"
   selectableLabel: "Selectable"
   onlyThisLabel: "Only This"
@@ -34,9 +42,12 @@ data:
   layerCheckboxCheckedIcon: "icons/light/checked.png"
   layerCheckboxUncheckedIcon: "icons/light/unchecked.png"
   layerVisibilityOpenIcon: "icons/light/LayerDisPlayOpenLight.png"
+  layerVisibilityPartialIcon: "icons/light/LayerDisPlayPartiallyLight.png"
   layerVisibilityCloseIcon: "icons/light/LayerDisPlayCloseLight.png"
   layerTreeExpandIcon: "icons/light/LayerDisPlayDownArrowLight.png"
   layerTreeCollapseIcon: "icons/light/LayerDisPlayRightArrowLight.png"
+  allVisibilityIcon: "icons/light/LayerDisPlayOpenLight.png"
+  allPartial: false
   allVisible: true
   allVisibleText: "o"
   allSelectable: true
@@ -117,9 +128,11 @@ data:
         - key: "S"
           label: "S"
           active: true
+          tooltip: "Signal layer"
         - key: "P"
           label: "P"
           active: true
+          tooltip: "Plane layer"
       children:
         - id: "conductor1"
           title: "Top"

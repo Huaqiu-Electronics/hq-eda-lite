@@ -8,6 +8,7 @@ import {
   kClassBoard,
   kClassBoundary,
   kClassEtch,
+  kFrectSize,
   kKeyMax,
   kShapeFirstOff16,
   kShapeFirstOff17,
@@ -16,7 +17,12 @@ import {
   kSpanMin,
   kSubDesignOut,
   kSubOutline,
+  kTypeBranch,
+  kTypeFrect,
+  kTypeLine,
   kTypeShape,
+  kLineFirstOff,
+  kLineSize,
   kTypeVoid,
   kVoidFirstAlt,
   kVoidFirstOff,
@@ -77,6 +83,14 @@ function collectExempt(data: Buffer): Set<number> {
   const keys = new Set<number>();
   for (let i = 0; i + kShapeSize <= data.length; i++) {
     if (data[i] !== kTypeShape || data[i + 1] !== 0 || data[i + 2] !== kClassBoard) continue;
+    const sub = data[i + 3]!;
+    if (sub !== kSubOutline && sub !== kSubDesignOut) continue;
+    const key = u32(data, i + 4);
+    if (key) keys.add(key);
+  }
+  // DESIGN_OUTLINE / OUTLINE 也常写成 BOARD LINE，段链 parent 是 LINE 键。
+  for (let i = 0; i + kLineSize <= data.length; i++) {
+    if (data[i] !== kTypeLine || data[i + 1] !== 0 || data[i + 2] !== kClassBoard) continue;
     const sub = data[i + 3]!;
     if (sub !== kSubOutline && sub !== kSubDesignOut) continue;
     const key = u32(data, i + 4);
@@ -317,6 +331,100 @@ function insideOutline(pourBox: BoardBox, cand: PourCand): boolean {
   return spillX * 2 <= spanX && spillY * 2 <= spanY;
 }
 
+/**
+ * BRANCH 必须在 +12 引用真实 NET 对象键（BRANCH→NET 对象链）。
+ * 只看 type 字节会把载荷里的 0x04 假记录（如 key=22）收成 BRANCH，
+ * 进而让 0x0e 假 FRECT 铺出整板矩形（09/42 TOP）。
+ */
+function collectBranchKeys(
+  data: Buffer,
+  index: NativeIndex | null,
+  netKeys: Set<number>,
+): Set<number> {
+  const keys = new Set<number>();
+  if (index) {
+    const group = index.records.get(kTypeBranch);
+    if (group) {
+      for (const [key, offsets] of group) {
+        if (offsets.some((at) => netKeys.has(u32(data, at + 12)))) keys.add(key);
+      }
+    }
+    return keys;
+  }
+  for (let i = 0; i + 16 <= data.length; i += 4) {
+    if (data[i] !== kTypeBranch || data[i + 2] !== 0 || data[i + 3] !== 0) continue;
+    const key = u32(data, i + 4);
+    if (key && netKeys.has(u32(data, i + 12))) keys.add(key);
+  }
+  return keys;
+}
+
+function rectPts(minX: number, minY: number, maxX: number, maxY: number): AllegroPt[] {
+  const corners: Array<[number, number]> = [
+    [minX, minY],
+    [maxX, minY],
+    [maxX, maxY],
+    [minX, maxY],
+    [minX, minY],
+  ];
+  return corners.map(([x, y]) => {
+    const p = emptyPt();
+    p.xMm = x;
+    p.yMm = y;
+    return p;
+  });
+}
+
+/** ETCH FRECTANGLE → 实心铺铜。金标按 G36 填充，不是描边。 */
+function appendEtchFrects(
+  board: AllegroBoard,
+  data: Buffer,
+  pours: AllegroPoly[],
+  index: NativeIndex | null,
+  netByKey: Map<number, string>,
+  netByBranch: Map<number, string>,
+): number {
+  const netKeys = new Set<number>();
+  for (const net of board.nets) {
+    if (net.key) netKeys.add(net.key);
+  }
+  const branches = collectBranchKeys(data, index, netKeys);
+  if (!branches.size) return 0;
+  const box = expandBoxPct(makeBoardBox(board), 35);
+  const seen = new Set(pours.map((p) => p.sourceKey ?? 0).filter((k) => k !== 0));
+  let added = 0;
+  for (let i = 0; i + kFrectSize <= data.length; i += 4) {
+    if (data[i] !== kTypeFrect || (data[i + 1] ?? 0) > 2 || data[i + 2] !== kClassEtch) continue;
+    const key = u32(data, i + 4);
+    if (!key || key > kKeyMax || seen.has(key)) continue;
+    const parent = u32(data, i + 12);
+    if (!parent || !branches.has(parent) || board.fpDefKeys.has(parent)) continue;
+    const layer = data[i + 3] ?? 0;
+    if (layer >= board.copperCount) continue;
+    const minX = board.units.rawToMm(i32(data, i + 28));
+    const minY = board.units.rawToMm(i32(data, i + 32));
+    const maxX = board.units.rawToMm(i32(data, i + 36));
+    const maxY = board.units.rawToMm(i32(data, i + 40));
+    if (!(maxX > minX && maxY > minY)) continue;
+    if (!inBoard(minX, minY, box) || !inBoard(maxX, maxY, box)) continue;
+    const netName =
+      (index ? index.netName(parent) : "") ||
+      netByBranch.get(parent) ||
+      netByKey.get(parent) ||
+      "";
+    pours.push({
+      layerIndex: layer,
+      netName,
+      sourceKey: key,
+      pts: rectPts(minX, minY, maxX, maxY),
+      holes: [],
+    });
+    seen.add(key);
+    added++;
+  }
+  return added;
+}
+
 function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
   const units = board.units;
   const layout16 = board.segLayout16;
@@ -516,6 +624,52 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
       etch.push(...uniq);
     }
   }
+  // BOARD LINE 的 OUTLINE / DESIGN_OUTLINE 是金标板框源；SHAPE 扫描收不到这类记录。
+  const lineOutlines: AllegroPoly[] = [];
+  for (let i = 0; i + kLineSize <= data.length; i++) {
+    if (data[i] !== kTypeLine || data[i + 1] !== 0 || data[i + 2] !== kClassBoard) continue;
+    const subclass = data[i + 3]!;
+    if (subclass !== kSubOutline && subclass !== kSubDesignOut) continue;
+    const key = u32(data, i + 4);
+    if (!key || key > kKeyMax) continue;
+    const first = u32(data, i + (layout16 ? 20 : 24));
+    let ring = findSeg(arcs, first, key) ? walkSegRing(first, key, arcs, units) : null;
+    let ringOk = !!ring && isClosedRing(ring.xs, ring.ys, units);
+    if (!ringOk && findSeg(lines, first, key)) {
+      ring = walkSegRing(first, key, lines, units);
+      ringOk = !!ring && isClosedRing(ring.xs, ring.ys, units);
+    }
+    if (!ring || ring.xs.length < 2) continue;
+    const closed = ringOk;
+    let minX = ring.xs[0]!;
+    let maxX = minX;
+    let minY = ring.ys[0]!;
+    let maxY = minY;
+    for (let k = 0; k < ring.xs.length; k++) {
+      minX = Math.min(minX, ring.xs[k]!);
+      maxX = Math.max(maxX, ring.xs[k]!);
+      minY = Math.min(minY, ring.ys[k]!);
+      maxY = Math.max(maxY, ring.ys[k]!);
+    }
+    const area = (maxX - minX) * (maxY - minY);
+    const poly = {
+      layerIndex: subclass,
+      netName: "",
+      holes: [] as AllegroPoly["holes"],
+      pts: makePolyPts(ring.xs, ring.ys, ring.arcs, units, false),
+    };
+    if (poly.pts.length >= 2) lineOutlines.push(poly);
+    if (closed && area > official.score) {
+      official = {
+        score: area,
+        poly,
+        minX,
+        maxX,
+        minY,
+        maxY,
+      };
+    }
+  }
   // Prefer true BOARD/OUTLINE. boardPick is a large board-class shell heuristic and
   // can be a truncated island (board 46: pick yMax≪core → BOTTOM edge pours fail
   // insideOutline). Always union soft(+35%) with placement core so edge Dynamic
@@ -572,11 +726,18 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
     keptPolys.push(...kept);
     board.pours = keptPolys;
   }
+  // ETCH FRECTANGLE(0x0e)：金标铺成 G36 实心矩形（45 L4/L5 GND 岛）。
+  // 只收 parent 为 BRANCH 的记录，避免 0x0e 字节扫描假阳性。
+  const frectAdded = appendEtchFrects(board, data, keptPolys, nativeIndex, netByKey, netByBranch);
+  board.pours = keptPolys;
   // PlotNeg LPD 外框：官方板框优先，否则 boardPick（与 V5 ScanShapeEmit 一致）。
+  // PlotNeg 外框仍是单个官方板框；多段 BOARD LINE 链只给铜胶片描边用（filmOutlines）。
   board.outlines = [];
+  board.filmOutlines = [];
   if (outline.poly && outline.poly.pts.length >= 3) {
     board.outlines.push(outline.poly);
   }
+  board.filmOutlines.push(...(lineOutlines.length ? lineOutlines : board.outlines));
   const byLayer = new Map<number, number>();
   let named = 0;
   for (const pour of keptPolys) {
@@ -589,7 +750,7 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
     .join(",");
   const tag = layout16 ? "pours16" : "pours17";
   board.notes.push(
-    `${tag}: etch=${keptPolys.length} holes=${holes} named=${named} unnamedDrop=${unnamedDrop} openReject=${rejectedOpen} boxReject=${rejectedBox} coreReject=${rejectedCore} planeReject=${rejectedPlane} bareDrop=${bareDropped} layers=${layers} outline=${outline.poly ? outline.poly.pts.length : 0}`,
+    `${tag}: etch=${keptPolys.length} holes=${holes} named=${named} unnamedDrop=${unnamedDrop} openReject=${rejectedOpen} boxReject=${rejectedBox} coreReject=${rejectedCore} planeReject=${rejectedPlane} bareDrop=${bareDropped} frect=${frectAdded} layers=${layers} outline=${outline.poly ? outline.poly.pts.length : 0}`,
   );
   return keptPolys;
 }

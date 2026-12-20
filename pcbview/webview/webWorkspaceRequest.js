@@ -9,31 +9,21 @@ function constraintDelta(payload, snapshot) {
     throw new Error('约束版本已变化，请重新读取')
   if (snapshot.readOnly || !snapshot.canWrite) throw new Error('当前约束页面只读')
   const remaining = new Map(snapshot.rows.map(row => [row.id, row]))
-  // 只有带页面标识的完整 Apply 才允许按缺行删除。网络身份由工程维护。
-  const manage = snapshot.manageRecords && snapshot.section !== 'nets' &&
+  // 只有 V5 的三种分组整页使用空 ID 新增、缺行删除。筛选只影响可见行，
+  // projectConstraintRows 始终投影全部分组。其他请求仍要求原有 ID 齐全。
+  const groups = snapshot.manageRecords && ['netClass', 'netGroup', 'diffPair'].includes(snapshot.section) &&
     payload.section === snapshot.section && payload.operation === 'apply'
-  const groups = manage && snapshot.manageMembers
-  const pairs = manage && snapshot.section === 'pinPair'
-  const matrix = manage && snapshot.section === 'netClassClass'
   const changes = [], members = [], added = [], renamed = []
   for (const row of payload.rows) {
     if (groups && (typeof row?.name !== 'string' || typeof row.member !== 'string'))
       throw new Error('分组记录缺少名称或成员')
-    if (pairs && (typeof row?.pinpair !== 'string' || typeof row.netid !== 'string'))
-      throw new Error('引脚对缺少名称或网络')
-    if (matrix && (typeof row?.netclass1 !== 'string' || typeof row.netclass2 !== 'string'))
-      throw new Error('类间矩阵缺少网络类')
-    if (manage && row.id === '') {
+    if (groups && row.id === '') {
       const fields = Object.fromEntries(snapshot.writeFields.filter(key => Object.hasOwn(row, key)).map(key => [key, row[key]]))
-      if (pairs) added.push({ name: row.pinpair, netId: row.netid, fields })
-      else if (matrix) added.push({ netclass1: row.netclass1, netclass2: row.netclass2, fields })
-      else added.push({ name: row.name, members: memberIds(row.member), fields })
+      added.push({ name: row.name, members: memberIds(row.member), fields })
       continue
     }
     const original = remaining.get(row?.id)
     if (!original) throw new Error('约束记录新增、重复或已失效，请核对后重试')
-    if (matrix && (original.netclass1 !== row.netclass1 || original.netclass2 !== row.netclass2))
-      throw new Error('类间矩阵不能替换已有类对')
     remaining.delete(row.id)
     const fields = {}
     for (const key of snapshot.writeFields) {
@@ -49,57 +39,16 @@ function constraintDelta(payload, snapshot) {
       renamed.push({ id: row.id, name: row.name })
     }
   }
-  if (remaining.size && !manage) throw new Error('约束记录不完整，不能提交删除')
+  if (remaining.size && !groups) throw new Error('约束记录不完整，不能提交删除')
   if (!changes.length && !members.length && !added.length && !remaining.size && !renamed.length)
     throw new Error('未检测到可写字段变化')
   return { revision: payload.revision, changes, members,
-    ...(manage ? { added, removed: [...remaining.keys()], renamed } : {}) }
+    ...(groups ? { added, removed: [...remaining.keys()], renamed } : {}) }
 }
 
 function memberIds(value) {
   if (typeof value !== 'string') throw new Error('约束成员格式无效')
   return value.trim().split(/\s+/).filter(Boolean)
-}
-
-// 每个弹窗单独保留用户选中的文件。插件只持有临时标识，预览和 Apply 发送相同文本。
-export function bindViaFiles(page, createInput = () => document.createElement('input')) {
-  const files = new Map()
-  let next = 0
-  const via = page.hqa.viaRules
-  const content = path => {
-    if (!files.has(path)) throw new Error('请重新选择 PSK 文件')
-    return files.get(path)
-  }
-  page.hq = { ...page.hq, chooseFile({ success, fail }) {
-    const input = createInput()
-    input.type = 'file'
-    input.accept = '.psk'
-    input.oncancel = () => success({ files: [] })
-    input.onchange = async () => {
-      const file = input.files?.[0]
-      if (!file) return success({ files: [] })
-      try {
-        if (file.size > 1024000) throw new Error('PSK 文件过大')
-        const path = 'psk-' + (++next)
-        files.set(path, await file.text())
-        success({ files: [{ path }] })
-      } catch (error) { fail({ error: error.message }) }
-    }
-    input.click()
-  } }
-  page.hqa = { ...page.hqa, async viaRules(payload) {
-    if (payload.operation === 'psk') {
-      if (!payload.path) return { directory: '' }
-      return via({ operation: 'psk', text: content(payload.path) })
-    }
-    if (payload.operation === 'apply' && payload.newPsk?.length) {
-      const newPsk = payload.newPsk.map(item => ({ name: item.name, text: content(item.path) }))
-      payload = { ...payload, newPsk }
-    }
-    const saved = await via(payload)
-    if (saved?.padstackNames) files.clear()
-    return saved
-  } }
 }
 
 export async function requestConstraints(req, session, send = fetch, snapshots) {

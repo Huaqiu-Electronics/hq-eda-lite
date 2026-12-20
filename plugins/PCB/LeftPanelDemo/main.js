@@ -139,6 +139,8 @@ function applyLayerThemeIcons(data, theme) {
     normalized === "dark" ? LAYER_VISIBILITY_DARK_OPEN_ICON : LAYER_VISIBILITY_LIGHT_OPEN_ICON;
   data.layerVisibilityCloseIcon =
     normalized === "dark" ? LAYER_VISIBILITY_DARK_CLOSE_ICON : LAYER_VISIBILITY_LIGHT_CLOSE_ICON;
+  // 切换主题时重新取当前状态对应的图片，避免 All 保留上一主题的配色。
+  data.allVisibilityIcon = layerEyeIcon(data, data.allVisible, data.allPartial);
   data.layerTreeExpandIcon =
     normalized === "dark" ? LAYER_TREE_DARK_EXPAND_ICON : LAYER_TREE_LIGHT_EXPAND_ICON;
   data.layerTreeCollapseIcon =
@@ -171,6 +173,65 @@ function queryRowsAsObjects(ds) {
   return out;
 }
 
+/**
+ * @brief 解析 Conductor 分组 S/P 徽标悬停文案。
+ * @param {string} key 徽标键，通常为 "S" 或 "P"。
+ * @returns {string} 提示文本；未知键返回空串。
+ * @details 优先读页面 data.badgeTooltips（i18n 可覆盖）；缺省回退英文 Signal/Plane layer。
+ */
+function layerBadgeTooltipText(key) {
+  var want = String(key || "");
+  var data = gLeftPanelContainer && gLeftPanelContainer.data ? gLeftPanelContainer.data : null;
+  var tips = data && data.badgeTooltips ? data.badgeTooltips : null;
+  if (tips && typeof tips.length === "number") {
+    for (var i = 0; i < tips.length; i++) {
+      var item = tips[i];
+      if (item && String(item.key) === want && item.text != null && String(item.text).length) {
+        return String(item.text);
+      }
+    }
+  } else if (tips && typeof tips === "object" && tips[want] != null) {
+    return String(tips[want]);
+  }
+  if (want === "S") {
+    return "Signal layer";
+  }
+  if (want === "P") {
+    return "Plane layer";
+  }
+  return "";
+}
+
+/**
+ * @brief 把当前语言的 S/P 提示写回图层树徽标，供 tree-view 徽标自身 tooltip 字段使用。
+ * @param {object} data 面板 data；可空。
+ * @returns {boolean} 是否改写了任一徽标。
+ */
+function stampLayerBadgeTooltips(data) {
+  if (!data || !data.layerTree || typeof data.layerTree.length !== "number") {
+    return false;
+  }
+  var changed = false;
+  for (var i = 0; i < data.layerTree.length; i++) {
+    var node = data.layerTree[i];
+    if (!node || !node.badges || typeof node.badges.length !== "number") {
+      continue;
+    }
+    for (var j = 0; j < node.badges.length; j++) {
+      var badge = node.badges[j];
+      if (!badge || typeof badge !== "object") {
+        continue;
+      }
+      var tip = layerBadgeTooltipText(badge.key);
+      if (String(badge.tooltip || "") !== tip) {
+        badge.tooltip = tip;
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
 function layerTreeFromQueryRows(rows) {
   // 虚拟表以文本传输列值；按数值序号恢复宿主层序，不能沿用 SQL 的字典序。
   rows = rows.slice().sort(function (a, b) {
@@ -181,7 +242,6 @@ function layerTreeFromQueryRows(rows) {
   var byGroup = {};
   var selectableLayerIds = [];
   var currentLayerId = "";
-  var allVisible = rows.length > 0;
   for (var i = 0; i < rows.length; i++) {
     var row = rows[i] || {};
     var groupId = String(row.top_layer_id || "");
@@ -203,8 +263,8 @@ function layerTreeFromQueryRows(rows) {
       // S/P 当前是 Conductor 分组的页面内状态按钮；SQL 重建树时需要恢复 YAML 中的默认定义。
       if (topLayerType === 0 || groupId === "group_conductor" || groupTitle.toLowerCase() === "conductor") {
         group.badges = [
-          { key: "S", label: "S", active: true },
-          { key: "P", label: "P", active: true },
+          { key: "S", label: "S", active: true, tooltip: layerBadgeTooltipText("S") },
+          { key: "P", label: "P", active: true, tooltip: layerBadgeTooltipText("P") },
         ];
       }
       byGroup[groupId] = group;
@@ -232,8 +292,6 @@ function layerTreeFromQueryRows(rows) {
       fillWidth: Number(row.fill_width) || 1,
     };
     group.children.push(layer);
-    group.visible = group.visible || visible;
-    allVisible = allVisible && visible;
     if (selectable) {
       selectableLayerIds.push(layerId);
     }
@@ -243,6 +301,7 @@ function layerTreeFromQueryRows(rows) {
   }
   for (var g = 0; g < groups.length; g++) {
     var children = groups[g].children || [];
+    groups[g].visible = layerGroupVisibility(children);
     var allSelectable = children.length > 0;
     for (var j = 0; j < children.length; j++) {
       if (!children[j].selectable) {
@@ -254,11 +313,13 @@ function layerTreeFromQueryRows(rows) {
       selectableLayerIds.push(groups[g].id);
     }
   }
+  var visibility = layerGroupVisibility(groups);
   return {
     layerTree: groups,
     selectableLayerIds: selectableLayerIds,
     currentLayerId: currentLayerId || (rows[0] ? String(rows[0].layer_id || "") : ""),
-    allVisible: allVisible,
+    allVisible: visibility === true,
+    allPartial: visibility === 0,
   };
 }
 
@@ -305,7 +366,7 @@ function layerSchemaTreeSig(nodes) {
           String(n.id || ""),
           String(n.kind || ""),
           String(n.title || ""),
-          n.visible === false ? "0" : "1",
+          String(n.visible),
           n.selectable ? "1" : "0",
           String(n.color || ""),
           String(Number(n.alpha) || 0),
@@ -343,7 +404,7 @@ function mergeLayerTreeVisFlags(prevNodes, modelNodes) {
       return modelNodes;
     }
     var childMerged = mergeLayerTreeVisFlags(prev.children, model.children);
-    var visChanged = (prev.visible === false) !== (model.visible === false);
+    var visChanged = prev.visible !== model.visible;
     var selChanged = !!prev.selectable !== !!model.selectable;
     var kidsChanged = childMerged !== listFromMaybeArray(prev.children);
     if (!visChanged && !selChanged && !kidsChanged) {
@@ -356,7 +417,7 @@ function mergeLayerTreeVisFlags(prevNodes, modelNodes) {
         copy[k] = prev[k];
       }
     }
-    copy.visible = model.visible !== false;
+    copy.visible = model.visible;
     copy.selectable = !!model.selectable;
     if (kidsChanged) {
       copy.children = childMerged;
@@ -423,7 +484,7 @@ function viewOptionsTreeSig(nodes) {
           String(n.id || ""),
           String(n.kind || ""),
           String(n.title || ""),
-          n.visible === false ? "0" : "1",
+          String(n.visible),
           String(n.color || ""),
           String(Number(n.alpha) || 0),
           n.outline ? "1" : "0",
@@ -462,7 +523,8 @@ function mergeViewTreeVisFlags(prevNodes, modelNodes) {
       return modelNodes;
     }
     var childMerged = mergeViewTreeVisFlags(prev.children, model.children);
-    var visChanged = (prev.visible === false) !== (model.visible === false);
+    // 数字 0 表示半开，不能和全开合并为同一状态。
+    var visChanged = prev.visible !== model.visible;
     var kidsChanged = childMerged !== listFromMaybeArray(prev.children);
     if (!visChanged && !kidsChanged) {
       out.push(prev);
@@ -474,7 +536,7 @@ function mergeViewTreeVisFlags(prevNodes, modelNodes) {
         copy[k] = prev[k];
       }
     }
-    copy.visible = model.visible !== false;
+    copy.visible = model.visible;
     if (kidsChanged) {
       copy.children = childMerged;
     } else if (listFromMaybeArray(prev.children).length) {
@@ -515,8 +577,9 @@ function applyLayerSchemaQueryResult(ds) {
     console.log("[LeftPanelDemo] layer schema query returned no rows");
     return;
   }
-  var model = layerTreeFromQueryRows(rows);
   var prev = container.data || {};
+  var model = layerTreeFromQueryRows(rows);
+  var eyeIcon = layerEyeIcon(prev, model.allVisible, model.allPartial);
   var forceTree = gForceLayerTreeReload;
   gForceLayerTreeReload = false;
   // 结构与显示字段未变时（例如仅 layer_schema.select），只 patch 选中/勾选，勿替换 layerTree。
@@ -529,7 +592,9 @@ function applyLayerSchemaQueryResult(ds) {
       patch.selectableLayerIds = model.selectableLayerIds;
       patch.allSelectable = model.selectableLayerIds.length > 0;
     }
-    if (!!prev.allVisible !== !!model.allVisible) {
+    if (prev.allVisible !== model.allVisible || prev.allPartial !== model.allPartial) {
+      patch.allVisibilityIcon = eyeIcon;
+      patch.allPartial = model.allPartial;
       patch.allVisible = model.allVisible;
       patch.allVisibleText = model.allVisible ? "o" : "-";
     }
@@ -552,7 +617,9 @@ function applyLayerSchemaQueryResult(ds) {
       visPatch.selectableLayerIds = model.selectableLayerIds;
       visPatch.allSelectable = model.selectableLayerIds.length > 0;
     }
-    if (!!prev.allVisible !== !!model.allVisible) {
+    if (prev.allVisible !== model.allVisible || prev.allPartial !== model.allPartial) {
+      visPatch.allVisibilityIcon = eyeIcon;
+      visPatch.allPartial = model.allPartial;
       visPatch.allVisible = model.allVisible;
       visPatch.allVisibleText = model.allVisible ? "o" : "-";
     }
@@ -573,6 +640,8 @@ function applyLayerSchemaQueryResult(ds) {
     layerTree: model.layerTree,
     selectableLayerIds: model.selectableLayerIds,
     currentLayerId: model.currentLayerId,
+    allVisibilityIcon: eyeIcon,
+    allPartial: model.allPartial,
     allVisible: model.allVisible,
     allVisibleText: model.allVisible ? "o" : "-",
     allSelectable: model.selectableLayerIds.length > 0,
@@ -793,7 +862,10 @@ function viewTreeFromQueryRows(rows) {
       fillWidth: Number(row.fill_width) || 1,
     };
     group.children.push(node);
-    group.visible = group.visible || visible;
+  }
+  // 与 Layers 共用三态汇总，首次打开和宿主回写均按子项的实际状态显示。
+  for (var g = 0; g < groups.length; g++) {
+    groups[g].visible = layerGroupVisibility(groups[g].children);
   }
   return { viewTree: groups };
 }
@@ -982,6 +1054,8 @@ function refreshLeftPanelUi(runtime, langHint, themeHint) {
   container.data.lang = lang;
   applyLayerThemeIcons(container.data, theme);
   applyI18nToData(container.data, lang);
+  // 语言切换后同步 S/P 徽标悬停文案，避免树节点仍持有旧语言 tooltip。
+  stampLayerBadgeTooltips(container.data);
   if (container.data.statusMode === "ticked") {
     container.data.status = String(container.data.statusTicked || "") + " " + Number(container.data.tickCount || 0);
   } else if (container.data.statusMode === "echoed") {
@@ -1219,14 +1293,24 @@ function shallowCopyTreeNode(node) {
   return copy;
 }
 
-function anyTreeChildVisible(children) {
+/** HQML 图片只绑定路径，三态选择在脚本中完成。 */
+function layerEyeIcon(data, visible, partial) {
+  if (partial) return data.layerVisibilityPartialIcon;
+  return visible ? data.layerVisibilityOpenIcon : data.layerVisibilityCloseIcon;
+}
+
+/**
+ * 汇总分组和 All 的眼睛。数字 0 表示半开，点击取反时全开；
+ * 只有布尔 false 才会让树控件将全部子层色块置灰。
+ */
+function layerGroupVisibility(children) {
   var list = listFromMaybeArray(children);
-  for (var i = 0; i < list.length; i++) {
-    if (list[i] && list[i].visible !== false) {
-      return true;
-    }
+  if (!list.length) return false;
+  var first = list[0].visible;
+  for (var i = 1; i < list.length; i++) {
+    if (list[i].visible !== first) return 0;
   }
-  return false;
+  return first;
 }
 
 function cloneSubtreeSetVisible(nodes, on) {
@@ -1266,7 +1350,7 @@ function mutateTreeVisibleInPlace(nodes, key, on) {
       return true;
     }
     if (mutateTreeVisibleInPlace(node.children, key, on)) {
-      node.visible = anyTreeChildVisible(node.children);
+      node.visible = layerGroupVisibility(node.children);
       return true;
     }
   }
@@ -1325,7 +1409,7 @@ function patchTreeNodeVisible(nodes, key, on) {
       if (newChildren !== childList) {
         var gcopy = shallowCopyTreeNode(node);
         gcopy.children = newChildren;
-        gcopy.visible = anyTreeChildVisible(newChildren);
+        gcopy.visible = layerGroupVisibility(newChildren);
         out.push(gcopy);
         changed = true;
         continue;
@@ -1350,33 +1434,8 @@ function findTreeNodeById(nodes, key) {
   return null;
 }
 
-function isAllLayerLeavesVisible(nodes) {
-  var found = false;
-  var allOn = true;
-  function walk(list) {
-    var arr = listFromMaybeArray(list);
-    for (var i = 0; i < arr.length; i++) {
-      var n = arr[i] || {};
-      var kids = listFromMaybeArray(n.children);
-      if (kids.length) {
-        walk(kids);
-        continue;
-      }
-      if (n.visible === undefined) {
-        continue;
-      }
-      found = true;
-      if (n.visible === false) {
-        allOn = false;
-      }
-    }
-  }
-  walk(nodes);
-  return found && allOn;
-}
-
 /**
- * 消费 layer_visibility_changed：若面板树尚未对齐则路径克隆 setData 并打计时。
+ * 消费 layer_visibility_changed：若面板树尚未对齐则更新对应分组和总开关。
  * @param {string|object} payloadJson 总线载荷。
  * @returns {void}
  */
@@ -1412,29 +1471,17 @@ function applyLayerVisibilityBusToPanel(payloadJson) {
     );
     return;
   }
-  var tMut = Date.now();
-  var hit = mutateTreeVisibleInPlace(prevTree, id, on);
-  var mutMs = Date.now() - tMut;
-  if (!hit) {
-    console.log(
-      "[LeftPanelDemo][layerSwitch] visiblePanelSetDataMs=0 skipped=1 miss id=" + id
-    );
-    return;
-  }
-  var allOn = isAllLayerLeavesVisible(prevTree);
-  // 总线侧也不 setData：任意 patch 仍 ~200ms；树已就地对齐，UI 眼由用户点击路径刷新。
-  if (container.data) {
-    container.data.allVisible = allOn;
-    container.data.allVisibleText = allOn ? "o" : "-";
-  }
-  console.log(
-    "[LeftPanelDemo][layerSwitch] visiblePanelSetDataMs=0 skipSetData=1 mutMs=" +
-      mutMs +
-      " skipped=0 id=" +
-      id +
-      " on=" +
-      (on ? "1" : "0")
-  );
+  // 宿主发起的变化没有页面点击事件，必须主动推送更新后的树。
+  if (!cur) return;
+  var tree = patchTreeNodeVisible(prevTree, id, on);
+  var allOn = layerGroupVisibility(tree);
+  leftPanelSetData({
+    layerTree: tree,
+    allVisibilityIcon: layerEyeIcon(container.data, allOn, allOn === 0),
+    allPartial: allOn === 0,
+    allVisible: allOn === true,
+    allVisibleText: allOn ? "o" : "-",
+  });
 }
 
 /**
@@ -1482,8 +1529,10 @@ function scheduleVisSetDataBench() {
     function oneShotZeroSetData(on, tag) {
       var t0 = Date.now();
       mutateTreeVisibleInPlace(container.data.layerTree, leafId, on);
-      var allOn = isAllLayerLeavesVisible(container.data.layerTree);
-      container.data.allVisible = allOn;
+      var allOn = layerGroupVisibility(container.data.layerTree);
+      container.data.allVisibilityIcon = layerEyeIcon(container.data, allOn, allOn === 0);
+      container.data.allPartial = allOn === 0;
+      container.data.allVisible = allOn === true;
       container.data.allVisibleText = allOn ? "o" : "-";
       console.log(
         "[LeftPanelDemo][layerSwitch] visSetDataBench " +
@@ -1503,10 +1552,12 @@ function scheduleVisSetDataBench() {
       var tMut = Date.now();
       mutateTreeVisibleInPlace(container.data.layerTree, leafId, on);
       var mutMs = Date.now() - tMut;
-      var allOn = isAllLayerLeavesVisible(container.data.layerTree);
+      var allOn = layerGroupVisibility(container.data.layerTree);
       var tSet = Date.now();
       container.setData({
-        allVisible: allOn,
+        allVisibilityIcon: layerEyeIcon(container.data, allOn, allOn === 0),
+        allPartial: allOn === 0,
+        allVisible: allOn === true,
         allVisibleText: allOn ? "o" : "-",
         status: "visBench " + tag,
       });
@@ -1530,10 +1581,13 @@ function scheduleVisSetDataBench() {
       var patchMs = Date.now() - tPatch;
       var tSet = Date.now();
       if (tree !== container.data.layerTree) {
+        var allOn = layerGroupVisibility(tree);
         container.setData({
           layerTree: tree,
-          allVisible: isAllLayerLeavesVisible(tree),
-          allVisibleText: isAllLayerLeavesVisible(tree) ? "o" : "-",
+          allVisibilityIcon: layerEyeIcon(container.data, allOn, allOn === 0),
+          allPartial: allOn === 0,
+          allVisible: allOn === true,
+          allVisibleText: allOn ? "o" : "-",
         });
       }
       console.log(

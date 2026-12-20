@@ -82,8 +82,69 @@ export function quantizeFlashXyAltiumF32(
   };
 }
 
+/**
+ * 过孔铜盘直径 AU→mm：金标光圈直接取 5 位小数（17.716mil→0.44999）。
+ * 不经 `snapGerberMm` 的 1e-4 吸附（会收成 0.45，圆盘栅格化整圈差 ~0.005mm²/个，AD034 ~4mm²）。
+ */
+export function auToMmDia(au: number): number {
+  return Math.round(auToMmRaw(au) * 1e5) / 1e5;
+}
+
 export function auToMm(au: number): number {
   return snapGerberMm(auToMmRaw(au));
+}
+
+/**
+ * 铜走线 AU→mm：Altium Gerber 用 float32(mil×0.0254) 再写 5 位小数。
+ * f64 会把 6038.022mil 收成 153.36576，金标为 153.36575（AD009 In3）。
+ */
+export function auToMmTrack(au: number): number {
+  return snapGerberMm(Math.fround(auToMmRaw(au)));
+}
+
+/**
+ * 铜走线坐标：先减 Board ORIGIN 再 snapGerberMm，对齐 Altium GerberX2「板坐标 − ORIGIN」。
+ * 绝对 AU 直接 snap 会在 −sheet 后落到相邻 1e-5（AD020 B.Cu 1523.2304mil）。
+ */
+export function auToMmFromOrigin(au: number, originAu: number, originMm: number): number {
+  return auToMmTrack(au - originAu) + originMm;
+}
+
+/** 长度属性 → Altium AU（1/10000 mil）。无法解析为 0。 */
+export function parseLenAu(text: string): number {
+  const t = text.trim();
+  if (!t) return 0;
+  const m = LEN_RE.exec(t);
+  if (!m) return 0;
+  const v = Number.parseFloat(m[1]!);
+  const u = (m[2] ?? "").toLowerCase();
+  if (!u || u === "mm") return Math.round((v / 0.0254) * 10000);
+  if (u === "mil" || u === "mils") return Math.round(v * 10000);
+  if (u === "in" || u === "inch" || u === "inches") return Math.round(v * 1000 * 10000);
+  if (u === "cm") return Math.round((v * 10) / 0.0254 * 10000);
+  return Math.round(v * 10000);
+}
+
+export type AltiumOriginQuant = {
+  xAu: number;
+  yAu: number;
+  xMm: number;
+  yMm: number;
+};
+
+/** Board ORIGINX/Y 存在时给出 Gerber 相对原点量化参数。 */
+export function altiumOriginQuant(
+  boardProps: PropMap,
+  sheetXMm: number,
+  sheetYMm: number,
+): AltiumOriginQuant | null {
+  if (!boardProps.has("ORIGINX") || !boardProps.has("ORIGINY")) return null;
+  return {
+    xAu: parseLenAu(boardProps.get("ORIGINX") ?? ""),
+    yAu: parseLenAu(boardProps.get("ORIGINY") ?? ""),
+    xMm: sheetXMm,
+    yMm: sheetYMm,
+  };
 }
 
 export function auToMmFromDouble(au: number): number {

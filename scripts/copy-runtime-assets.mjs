@@ -309,7 +309,7 @@ function copyOnePkg(name, srcRoot, dstRoot, prebuilds) {
       // Altium TTF 合成粗体依赖 scripts/ft-glyph-outline（AD003 Open Sans）。
       const keepScript =
         top === "scripts" &&
-        /^(ft-glyph-outline|ct-glyph-outline|ft-bitmap-outline)$/.test(
+        /^(ft-glyph-outline|ct-glyph-outline|ft-bitmap-outline|ft-kicad-outline)$/.test(
           rel.split(path.sep)[1] || "",
         );
       if (keepScript) return true;
@@ -337,6 +337,7 @@ function copyOnePkg(name, srcRoot, dstRoot, prebuilds) {
       "ft-glyph-outline",
       "ct-glyph-outline",
       "ft-bitmap-outline",
+      "ft-kicad-outline",
     ];
     const probeSrcDirs = [
       path.join(srcRoot, "scripts"),
@@ -380,6 +381,13 @@ function copyOnePkg(name, srcRoot, dstRoot, prebuilds) {
       fs.mkdirSync(path.dirname(cadenceDst), { recursive: true });
       fs.copyFileSync(src, cadenceDst);
       console.log("  ok js-gerbv Cadence add-text ← " + src);
+      // Newstroke 字形表与 add-text 同步；只拷 js 会让 ⊕ 等新字仍回退 '?'。
+      const strokeSrc = path.join(path.dirname(src), "hershey-newstroke.json");
+      const strokeDst = path.join(path.dirname(cadenceDst), "hershey-newstroke.json");
+      if (fs.existsSync(strokeSrc)) {
+        fs.copyFileSync(strokeSrc, strokeDst);
+        console.log("  ok js-gerbv newstroke ← " + strokeSrc);
+      }
       cadenceOk = true;
       break;
     }

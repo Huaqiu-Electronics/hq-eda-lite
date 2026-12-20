@@ -152,7 +152,11 @@ export function writeTraces(ctx: WriteCtx, src: KicadBoard) {
         // V5 显示：TraceSegment.cx/cy = 弧上中点（非圆心）；radius/clockwise 仍保留。
         let cxStore = 0;
         let cyStore = 0;
-        if (s.isArc && s.radiusMm > 0) {
+        if (s.isArc && s.radiusMm > 0 && s.mxMm != null && s.myMm != null) {
+          // 板文件原始 (mid)：KiCad 出图用 start/mid/end 重算圆心，不可由圆心反推中点。
+          cxStore = mmToStore(s.mxMm);
+          cyStore = mmToStore(s.myMm);
+        } else if (s.isArc && s.radiusMm > 0) {
           const mid = arcMidFromCenterCw(
             s.x1Mm,
             s.y1Mm,

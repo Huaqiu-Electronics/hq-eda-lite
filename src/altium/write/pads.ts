@@ -171,10 +171,11 @@ function stackKey(
       : "";
   const slotA =
     Math.abs(pad.slotAngleDeg) > 1e-9 ? `_slot${pad.slotAngleDeg}` : "";
+  const sq = pad.slotRect ? "_sq1" : "";
   const midL = pad.sizeMidXByLayer
     ? `_ml${pad.sizeMidXByLayer.map((v, i) => (i ? (v ?? "").toString() : "")).join(",")}`
     : "";
-  return `ad_${shapeTag}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_t${pad.sizeTopXMm.toFixed(3)}x${pad.sizeTopYMm.toFixed(3)}_i${pad.sizeMidXMm.toFixed(3)}x${pad.sizeMidYMm.toFixed(3)}_b${pad.sizeBotXMm.toFixed(3)}x${pad.sizeBotYMm.toFixed(3)}_st${pad.shapeTop}sm${pad.shapeMid}sb${pad.shapeBot}_r${pad.cornerRMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_s${pad.slotLenMm.toFixed(4)}_m${pad.solderExpMm.toFixed(4)}${pad.solderFromRule ? "r" : "m"}${mb}_p${pad.pasteExpMm.toFixed(4)}${pad.pasteFromRule ? "r" : "m"}_${side}${pad.thruHole ? 1 : 0}_h${pad.holeOnlyPad ? 1 : 0}_pl${pl}_tn${tn}_fh${fh}_ru${ru}${um}${off}${slotA}${midL}_mt${skipTopMask ? 0 : 1}_mb${skipBotMask ? 0 : 1}`;
+  return `ad_${shapeTag}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_t${pad.sizeTopXMm.toFixed(3)}x${pad.sizeTopYMm.toFixed(3)}_i${pad.sizeMidXMm.toFixed(3)}x${pad.sizeMidYMm.toFixed(3)}_b${pad.sizeBotXMm.toFixed(3)}x${pad.sizeBotYMm.toFixed(3)}_st${pad.shapeTop}sm${pad.shapeMid}sb${pad.shapeBot}_r${pad.cornerRMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_s${pad.slotLenMm.toFixed(4)}_m${pad.solderExpMm.toFixed(4)}${pad.solderFromRule ? "r" : "m"}${mb}_p${pad.pasteExpMm.toFixed(4)}${pad.pasteFromRule ? "r" : "m"}_${side}${pad.thruHole ? 1 : 0}_h${pad.holeOnlyPad ? 1 : 0}_pl${pl}_tn${tn}_fh${fh}_ru${ru}${um}${off}${slotA}${sq}${midL}_mt${skipTopMask ? 0 : 1}_mb${skipBotMask ? 0 : 1}`;
 }
 
 function padGeomTypes(pad: AltiumPad): {
@@ -187,7 +188,7 @@ function padGeomTypes(pad: AltiumPad): {
   }
   // Pads6 top_shape：1=ROUND（等边→圆；不等边→oval/胶囊，对齐金标 O）
   // 2=矩形（含宽高不等也必须 rect，禁止按尺寸差猜 oval）
-  // 3=八边形（暂当 rect）
+  // 3=八边形：由 appendPadGeom 按层 shape 写 shape_class=octagon。
   if (pad.isOval) {
     return { gtype: 4, shapeClass: "oval", cornerR: 0 };
   }
@@ -255,12 +256,12 @@ function appendPadGeom(
   const sy = sizeOverride?.y ?? pad.sizeYMm;
   const shape = shapeOverride ?? pad.shapeTop;
   const flags = shapeFlagsFor(shape, sx, sy, {
-    // 显式 cornerPct（APAD6/CRPCT）通孔等边也 RR（AD058）；无孔 SMD+APAD6 同前。
+    // 显式 cornerPct（APAD6 alt=9 / CRPCT）通孔等边也 RR（AD058）。
     smdRoundRect: useSmdRoundRect(pad),
     cornerPct: pad.cornerPct,
   });
   // 按层 shape：Top/Bot 常为矩形方焊盘(R)，Mid 常为 ROUND→圆(C)（AD001 金标）。
-  // SMD+APAD6 / 显式 CRPCT → roundrect；通孔无 cornerPct → oval/圆。
+  // 显式 CRPCT → roundrect；SHAPE=ROUND 无 cornerPct → oval/圆。
   const sized: AltiumPad = {
     ...pad,
     sizeXMm: sx,
@@ -269,7 +270,10 @@ function appendPadGeom(
     isOval: flags.isOval,
     cornerRMm: flags.cornerRMm > 1e-9 ? flags.cornerRMm : pad.cornerRMm,
   };
-  const { gtype, shapeClass, cornerR } = padGeomTypes(sized);
+  const octagon = shape === 3;
+  const { gtype, shapeClass, cornerR } = octagon
+    ? { gtype: 1, shapeClass: "octagon", cornerR: 0 }
+    : padGeomTypes(sized);
   const w = mmToStore(Math.max(0, sx + 2 * expandMm));
   const h = mmToStore(Math.max(0, sy + 2 * expandMm));
   const gid = ctx.edit.nextId("pad_geometry", TableId.PadGeometry);
@@ -528,20 +532,65 @@ function ensureStack(
   if (!onMidOnly) {
     if (onBottom) {
       if (!tentBot && !skipBotMask) {
-        appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, maskExpBot, botMask);
+        appendPadGeom(
+          ctx,
+          stackNode,
+          pad,
+          LayerType.SoldermaskBottom,
+          maskScopeBot,
+          maskExpBot,
+          botMask,
+          pad.shapeBot || pad.shapeTop,
+        );
       }
       if (!pad.thruHole && !pad.holeOnlyPad && pasteAlive) {
-        appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskBottom, "Paste_Bottom", pasteExp, pasteSize);
+        appendPadGeom(
+          ctx,
+          stackNode,
+          pad,
+          LayerType.PastemaskBottom,
+          "Paste_Bottom",
+          pasteExp,
+          pasteSize,
+          pad.shapeBot || pad.shapeTop,
+        );
       }
     } else {
       if (!pad.tentSolder && !skipTopMask) {
-        appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskTop, maskScopeTop, maskExpTop, topMask);
+        appendPadGeom(
+          ctx,
+          stackNode,
+          pad,
+          LayerType.SoldermaskTop,
+          maskScopeTop,
+          maskExpTop,
+          topMask,
+          pad.shapeTop,
+        );
       }
       if (!pad.thruHole && !pad.holeOnlyPad && pasteAlive) {
-        appendPadGeom(ctx, stackNode, pad, LayerType.PastemaskTop, "Paste_Top", pasteExp, pasteSize);
+        appendPadGeom(
+          ctx,
+          stackNode,
+          pad,
+          LayerType.PastemaskTop,
+          "Paste_Top",
+          pasteExp,
+          pasteSize,
+          pad.shapeTop,
+        );
       }
       if (pad.thruHole && !tentBot && !skipBotMask) {
-        appendPadGeom(ctx, stackNode, pad, LayerType.SoldermaskBottom, maskScopeBot, maskExpBot, botMask);
+        appendPadGeom(
+          ctx,
+          stackNode,
+          pad,
+          LayerType.SoldermaskBottom,
+          maskScopeBot,
+          maskExpBot,
+          botMask,
+          pad.shapeBot || pad.shapeTop,
+        );
       }
     }
   }
@@ -559,6 +608,7 @@ function ensureStack(
         diameter_mm: String(mmToStore(pad.drillMm)),
         slot_width_mm: String(mmToStore(pad.slotLenMm)),
         slot_height_mm: String(mmToStore(pad.drillMm)),
+        shape_name: pad.slotRect ? "rect" : "oval",
       });
     } else {
       ctx.edit.table("drill_geometry").add({

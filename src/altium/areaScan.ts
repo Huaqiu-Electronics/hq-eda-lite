@@ -2,7 +2,15 @@
 
 import type { AltiumBody, AltiumFill, AltiumPoly, AltiumPt, AltiumRegion } from "./types.js";
 import { altiumLayerFromName } from "./primScan.js";
-import { parseLenMm, parseProps, rd16, rd32, rdI32, type PropMap } from "./util.js";
+import {
+  auToMm,
+  parseLenMm,
+  parseProps,
+  rd16,
+  rd32,
+  rdI32,
+  type PropMap,
+} from "./util.js";
 
 const kRecRegion = 11;
 const kRecFill = 6;
@@ -219,6 +227,9 @@ function parseOneRegion(
   region.kind = Number.parseInt(props.get("KIND") ?? "0", 10);
   region.boardCutout = (props.get("ISBOARDCUTOUT") ?? "").toUpperCase() === "TRUE";
   region.keepout = flags2 === 2;
+  region.arcResolutionMm = props.has("ARCRESOLUTION")
+    ? parseLenMm(props.get("ARCRESOLUTION") ?? "")
+    : 0.0127;
   region.pts = [];
   region.holes = [];
   region.polyIndex = -1;
@@ -279,6 +290,34 @@ export function parseExtendedMaskModes(
   objectId: "Region" | "Fill" | "Track" | "Arc",
 ): Map<number, number> {
   const out = new Map<number, number>();
+  for (const [idx, info] of parseExtendedMaskInfo(data, objectId)) {
+    out.set(idx, info.mode);
+  }
+  return out;
+}
+
+/** ExtendedPrimitive TYPE=Mask 的正式模式与 Manual 外扩值。 */
+export type AltiumMaskExt = {
+  mode: number;
+  maskMm: number | null;
+  pasteMode: number | null;
+  pasteMm: number | null;
+};
+
+function maskModeFromTok(tok: string): number {
+  const mode = tok.trim().toLowerCase();
+  return mode === "manual" ? 2 : mode === "rule" ? 1 : 0;
+}
+
+/**
+ * `ExtendedPrimitiveInformation/Data`：Region|Fill TYPE=Mask
+ * → 流内序号 → 模式 + Manual 外扩（含锡膏模式；AD099 Fill −39.3701mil / Region Paste=None）。
+ */
+export function parseExtendedMaskInfo(
+  data: Buffer,
+  objectId: "Region" | "Fill" | "Track" | "Arc",
+): Map<number, AltiumMaskExt> {
+  const out = new Map<number, AltiumMaskExt>();
   if (!data.length) return out;
   const idRe = new RegExp(`PRIMITIVEOBJECTID=${objectId}`, "i");
   let pos = 0;
@@ -290,19 +329,30 @@ export function parseExtendedMaskModes(
     }
     const payload = data.subarray(pos + 4, pos + 4 + len);
     pos += 4 + len;
-    const text =
+    const rawText =
       payload.length >= 2 && payload[1] === 0
         ? payload.toString("utf16le")
         : payload.toString("latin1");
+    // 记录尾常带 \\0；末字段 Rule\\0 若不剥掉会被误判成 None（AD054 Paste=Rule）。
+    const text = rawText.replace(/\0/g, "");
     if (!idRe.test(text)) continue;
     const props = parseProps(text.startsWith("|") ? text : `|${text}`);
     if ((props.get("TYPE") ?? "").trim().toLowerCase() !== "mask") continue;
     const idx = Number.parseInt(props.get("PRIMITIVEINDEX") ?? "-1", 10);
     if (!Number.isFinite(idx) || idx < 0) continue;
-    const mode = (props.get("SOLDERMASKEXPANSIONMODE") ?? "None")
-      .trim()
-      .toLowerCase();
-    out.set(idx, mode === "manual" ? 2 : mode === "rule" ? 1 : 0);
+    const mode = maskModeFromTok(props.get("SOLDERMASKEXPANSIONMODE") ?? "None");
+    const maskTok = (props.get("SOLDERMASKEXPANSION_MANUAL") ?? "").trim();
+    const pasteTok = (props.get("PASTEMASKEXPANSIONMODE") ?? "").trim();
+    const pasteManTok = (props.get("PASTEMASKEXPANSION_MANUAL") ?? "").trim();
+    out.set(idx, {
+      mode,
+      maskMm: mode === 2 && maskTok ? parseLenMm(maskTok) : null,
+      pasteMode: pasteTok ? maskModeFromTok(pasteTok) : null,
+      pasteMm:
+        pasteTok && maskModeFromTok(pasteTok) === 2 && pasteManTok
+          ? parseLenMm(pasteManTok)
+          : null,
+    });
   }
   return out;
 }
@@ -319,8 +369,8 @@ export function parseAltiumRegions(
   onlyFree: boolean,
   regions: AltiumRegion[],
   notes: string[] | null,
-  /** ShapeBased type=11 序号 → solderMaskExpMode（ExtendedPrimitive TYPE=Mask）。 */
-  maskModesByStreamIdx?: Map<number, number>,
+  /** ShapeBased type=11 序号 → Mask 正式字段（ExtendedPrimitive TYPE=Mask）。 */
+  maskInfoByStreamIdx?: Map<number, AltiumMaskExt>,
 ): void {
   if (!data.length) return;
   let pos = 0;
@@ -346,8 +396,11 @@ export function parseAltiumRegions(
       holes: [],
     };
     if (parseOneRegion(data.subarray(pos + 5, pos + 5 + subLen), netNames, extended, onlyFree, region)) {
-      const ext = maskModesByStreamIdx?.get(streamIdx);
-      if (ext != null && ext > 0) region.solderMaskExpMode = ext;
+      const ext = maskInfoByStreamIdx?.get(streamIdx);
+      if (ext != null && ext.mode > 0) region.solderMaskExpMode = ext.mode;
+      if (ext?.maskMm != null) region.solderMaskExpMm = ext.maskMm;
+      if (ext?.pasteMode != null) region.pasteMaskExpMode = ext.pasteMode;
+      if (ext?.pasteMm != null) region.pasteMaskExpMm = ext.pasteMm;
       regions.push(region);
     } else bad++;
     streamIdx++;
@@ -361,8 +414,8 @@ export function parseAltiumFills(
   netNames: string[],
   fills: AltiumFill[],
   notes: string[] | null,
-  /** Fills6 流序号 → solderMaskExpMode（ExtendedPrimitive TYPE=Mask）。 */
-  maskModesByStreamIdx?: Map<number, number>,
+  /** Fills6 流序号 → Mask 正式字段（ExtendedPrimitive TYPE=Mask）。 */
+  maskInfoByStreamIdx?: Map<number, AltiumMaskExt>,
 ): void {
   if (!data.length) return;
   let pos = 0;
@@ -386,19 +439,22 @@ export function parseAltiumFills(
     const fill: AltiumFill = {
       altiumLayer: b[0]!,
       keepout: b[2] === 2,
-      x1Mm: auToMmAu(rdI32(b, 13)),
-      y1Mm: auToMmAu(rdI32(b, 17)),
-      x2Mm: auToMmAu(rdI32(b, 21)),
-      y2Mm: auToMmAu(rdI32(b, 25)),
+      // Fill 角点与 ASCII milToMmAu 同走 snapGerberMm（AD012 F.Cu 0.5×5 金标）。
+      // Region 外环仍用 auToMmAu，避免 snap 后 native_edges 自交。
+      x1Mm: auToMm(rdI32(b, 13)),
+      y1Mm: auToMm(rdI32(b, 17)),
+      x2Mm: auToMm(rdI32(b, 21)),
+      y2Mm: auToMm(rdI32(b, 25)),
       angleDeg: b.readDoubleLE(29),
       netName: "",
       compIndex: rd16(b, 7) === 0xffff ? -1 : rd16(b, 7),
     };
     const net = rd16(b, 3);
     if (net !== kNetNone && net < netNames.length) fill.netName = netNames[net]!;
-    const ext = maskModesByStreamIdx?.get(streamIdx);
-    if (ext != null && ext > 0) fill.solderMaskExpMode = ext;
+    const ext = maskInfoByStreamIdx?.get(streamIdx);
+    if (ext != null && ext.mode > 0) fill.solderMaskExpMode = ext.mode;
     else fill.solderMaskExpMode = 0;
+    if (ext?.maskMm != null) fill.solderMaskExpMm = ext.maskMm;
     fills.push(fill);
     streamIdx++;
     pos += 5 + subLen;

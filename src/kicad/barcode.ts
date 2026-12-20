@@ -3,9 +3,10 @@
  *
  * Pcbnew `PlotBarCode` 只看层掩码，不看 `(hide yes)`：hide 只关 human-readable 文字。
  * 符号几何对齐 `PCB_BARCODE::AssembleBarcode`：QR 矩阵铺进 size 框、背面层绕中心镜像 X、再旋转。
- * 矩阵用 ISO QR（金标 KiCad 10 / Zint 抽检 0162 正面、0640/0772 背面镜像一致）。
+ * 矩阵优先走与 KiCad 相同的 Zint `--dump`；无 Zint 时回退 Nayuki 自动 mask。
  * 禁 raw/fill_options；非 QR 类型暂不猜矩阵。
  */
+import { execFileSync } from "child_process";
 import polygonClipping from "polygon-clipping";
 import { qrcodegen } from "./qrcodegen";
 import { atomAt, child, children, type KicadNode } from "./sexp";
@@ -17,9 +18,83 @@ type Pair = [number, number];
 type Ring = Pair[];
 type Poly = Ring[];
 
+type QrMatrix = {
+  size: number;
+  getModule(x: number, y: number): boolean;
+};
+
 /** `(layer "B.SilkS")` 等背面层：AssembleBarcode 绕中心 Mirror LEFT_RIGHT。 */
 function isBackLayer(layer: string): boolean {
   return /^B\./i.test(layer) || /bottom/i.test(layer);
+}
+
+function zintSecure(token: string): number {
+  const t = token.trim().toUpperCase();
+  if (t === "M") return 2;
+  if (t === "Q") return 3;
+  if (t === "H") return 4;
+  return 1;
+}
+
+/** 解析 `zint --dump` 的十六进制行，行数即 QR 边长。 */
+function parseZintDump(dump: string): QrMatrix | null {
+  const rows = dump
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!rows.length) return null;
+  const size = rows.length;
+  const bits: boolean[][] = [];
+  for (const line of rows) {
+    // Zint `txt_hex_plot`：每个 hex 字符是 4 个模块，末尾不足 4 位左移补齐。
+    const nibbles = line.replace(/\s+/g, "");
+    let rowBits = "";
+    for (const hex of nibbles) {
+      const v = Number.parseInt(hex, 16);
+      if (!Number.isFinite(v)) return null;
+      rowBits += v.toString(2).padStart(4, "0");
+    }
+    if (rowBits.length < size) return null;
+    bits.push([...rowBits.slice(0, size)].map((ch) => ch === "1"));
+  }
+  return {
+    size,
+    getModule(x: number, y: number): boolean {
+      return y >= 0 && y < size && x >= 0 && x < size && bits[y][x];
+    },
+  };
+}
+
+/** KiCad `ComputeBarcode` 走 Zint；本机有 zint 时用同一 CLI 出矩阵。 */
+function encodeQrWithZint(text: string, eccTok: string): QrMatrix | null {
+  try {
+    const dump = execFileSync(
+      "zint",
+      ["-b", "QRCODE", `--secure=${zintSecure(eccTok)}`, "-d", text, "--dump"],
+      { encoding: "utf8", timeout: 4000 },
+    );
+    return parseZintDump(String(dump || ""));
+  } catch {
+    return null;
+  }
+}
+
+function encodeQrMatrix(text: string, eccTok: string): QrMatrix | null {
+  const zint = encodeQrWithZint(text, eccTok);
+  if (zint) return zint;
+  try {
+    const segs = qrcodegen.QrSegment.makeSegments(text);
+    return qrcodegen.QrCode.encodeSegments(
+      segs,
+      eccOf(eccTok),
+      1,
+      40,
+      -1,
+      false,
+    );
+  } catch {
+    return null;
+  }
 }
 
 function eccOf(token: string): qrcodegen.QrCode.Ecc {
@@ -87,7 +162,7 @@ function ringOf(pts: KicadPt[]): Ring {
  * 同行相邻暗模块合成一条矩形，贴近 Zint vector rectangles。
  */
 function qrSymbolPolys(
-  qr: qrcodegen.QrCode,
+  qr: QrMatrix,
   cx: number,
   cy: number,
   widthMm: number,
@@ -274,20 +349,8 @@ export function appendKicadBarcode(
   if (kind && kind !== "qr" && kind !== "qrcode") return;
   const eccNode = child(node, "ecc_level");
   const eccTok = eccNode ? atomAt(eccNode, 1) : "L";
-  let qr: qrcodegen.QrCode;
-  try {
-    const segs = qrcodegen.QrSegment.makeSegments(text);
-    qr = qrcodegen.QrCode.encodeSegments(
-      segs,
-      eccOf(eccTok),
-      1,
-      40,
-      -1,
-      false,
-    );
-  } catch {
-    return;
-  }
+  const qr = encodeQrMatrix(text, eccTok);
+  if (!qr) return;
   let cx = at.x;
   let cy = at.y;
   let angle = at.angle;

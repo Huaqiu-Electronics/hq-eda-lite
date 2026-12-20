@@ -1,6 +1,7 @@
-import type { KicadBoard, KicadSeg, KicadVia } from "../types";
+import type { KicadBoard, KicadFp, KicadPad, KicadSeg, KicadVia } from "../types";
 import { resolveKicadViaTenting } from "../pcbPlotParams";
 import { mapKicadLayer, mmToStore } from "../layers";
+import { mapLocal } from "../scanUtil";
 import { TBL } from "./ids";
 import { WriteCtx, conductorNet } from "./context";
 
@@ -28,6 +29,7 @@ export function viaPadLayers(
   segments: KicadSeg[],
   allVias: KicadVia[] = [],
   copperNames: readonly string[] = [],
+  footprints: readonly KicadFp[] = [],
 ): number[] {
   if (!via.removeUnusedLayers) {
     return fullViaSpan(fromId, toId);
@@ -78,12 +80,93 @@ export function viaPadLayers(
     const lid = mapKicadLayer(seg.layer, copper, copperNames);
     if (lid != null && lid >= fromId && lid <= toId) pads.push(lid);
   }
+  // KiCad IsConnectedOnLayer 含同网焊盘：盘中过孔（0084 U8）即使无走线也 Flash F.Cu。
+  const viaR = Math.max(via.sizeMm * 0.5, 0.01);
+  for (const fp of footprints) {
+    for (const pad of fp.pads) {
+      if (!sameNet(pad, via)) continue;
+      if (!viaHitsPad(via, viaR, fp, pad)) continue;
+      for (let lid = fromId; lid <= toId; lid++) {
+        if (padOnCopperLayer(pad, lid, copper, copperNames)) pads.push(lid);
+      }
+    }
+  }
   const uniq = [...new Set(pads)].sort((a, b) => a - b);
   if (!uniq.length) {
     uniq.push(fromId);
     if (toId !== fromId) uniq.push(toId);
   }
   return uniq;
+}
+
+/** PTH 解析后占全部铜层；其余按 layers / *.Cu。NPTH 仅在 FlashLayer 仍出铜时算连接。 */
+function padOnCopperLayer(
+  pad: KicadPad,
+  lid: number,
+  copper: number,
+  copperNames: readonly string[],
+): boolean {
+  const attr = pad.attr.trim().toLowerCase();
+  if (attr === "np_thru_hole") {
+    const drill = pad.drillOval
+      ? Math.max(pad.drillXMm, pad.drillYMm)
+      : pad.drillMm;
+    const size = Math.max(pad.sizeXMm, pad.sizeYMm || pad.sizeXMm);
+    if (drill > 0 && drill >= size && pad.drillOffsetXMm === 0 && pad.drillOffsetYMm === 0) {
+      return false;
+    }
+  }
+  if (attr === "thru_hole") return lid >= 0 && lid < copper;
+  const joined = pad.layers.join(",").toLowerCase();
+  if (joined.includes("*.cu") || joined.includes("*.*") || pad.layers.length === 0) {
+    return lid >= 0 && lid < copper;
+  }
+  if (pad.layers.some((l) => /^f&b\.cu$/i.test(l)) && (lid === 0 || lid === copper - 1)) {
+    return true;
+  }
+  for (const raw of pad.layers) {
+    const mapped = mapKicadLayer(raw.trim(), copper, copperNames);
+    if (mapped === lid) return true;
+  }
+  return false;
+}
+
+/** 过孔圆盘与焊盘铜外形是否严格相交（相切不算）。 */
+function viaHitsPad(via: KicadVia, viaR: number, fp: KicadFp, pad: KicadPad): boolean {
+  const at = mapLocal(pad.xMm, pad.yMm, fp.xMm, fp.yMm, fp.angleDeg, false);
+  // 入库后 pad 角已相对封装；世界角 = 封装角 + 相对角。
+  const worldAng = fp.angleDeg + pad.angleDeg;
+  const off = mapLocal(
+    pad.drillOffsetXMm,
+    pad.drillOffsetYMm,
+    0,
+    0,
+    worldAng,
+    false,
+  );
+  const cx = at.x + off.x;
+  const cy = at.y + off.y;
+  const dx = via.xMm - cx;
+  const dy = via.yMm - cy;
+  const rad = (-worldAng * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  // 与 mapLocal 互逆：先平移再旋回焊盘局部。
+  const lx = dx * c + dy * s;
+  const ly = -dx * s + dy * c;
+  const hx = Math.max(pad.sizeXMm, 0.01) * 0.5;
+  const hy = Math.max(pad.sizeYMm || pad.sizeXMm, 0.01) * 0.5;
+  const shape = pad.shape.trim().toLowerCase();
+  if (shape === "circle") {
+    return lx * lx + ly * ly < (hx + viaR) * (hx + viaR) - 1e-12;
+  }
+  if (shape === "oval" || shape === "obround" || shape === "oblong") {
+    const rx = hx + viaR;
+    const ry = hy + viaR;
+    return (lx * lx) / (rx * rx) + (ly * ly) / (ry * ry) < 1 - 1e-12;
+  }
+  // rect / roundrect / custom：轴对齐盒外扩 viaR，盘中过孔必中。
+  return Math.abs(lx) < hx + viaR - 1e-12 && Math.abs(ly) < hy + viaR - 1e-12;
 }
 
 function scopesForPads(
@@ -184,6 +267,7 @@ function writeOneVia(ctx: WriteCtx, via: KicadVia, board: KicadBoard) {
     board.segments,
     board.vias,
     names,
+    board.footprints,
   );
   const padKeySuffix = via.removeUnusedLayers
     ? "u" + padLayers.join(".")

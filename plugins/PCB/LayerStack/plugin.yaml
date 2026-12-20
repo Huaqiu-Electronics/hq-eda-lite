@@ -2,6 +2,9 @@ id: builtin.layer_stack
 name: Layer Stack
 version: 0.1.3
 runtime: javascript
+# Release 页面从插件内的 hqpcb_qml_dialog 读取预编译界面。
+permissions:
+  - io::read
 entry:
   - main.js
 qml:
@@ -18,4 +21,7 @@ pages:
 menus:
   - path: Setup/Layer Stack
     command: builtin.layer_stack.open
+    icons:
+      enable: "icons/menu_cmd/v4/{theme}/layer_stack.png"
+      disable: "icons/menu_cmd/v4/{theme}_disabled/layer_stack.png"
     titleKey: menu.layer_stack

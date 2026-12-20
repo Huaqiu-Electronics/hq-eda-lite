@@ -12,6 +12,7 @@ export {
 export {
   loadArtworkViaSuppress,
   loadArtworkPlotNegative,
+  loadArtworkEtchAfterPads,
   normalizeLayerToken,
   compactLayerToken,
   filmSubclassToken,

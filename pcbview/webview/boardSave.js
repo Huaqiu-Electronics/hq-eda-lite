@@ -53,7 +53,7 @@ function chooseName(source) {
 export function createBoardSaver(cfg, setStatus, titleEl) {
   const buttons = []
   const session = cfg.session
-  let frozen = cfg.readonly !== false || !session
+  let frozen = cfg.readonly !== false || !session || !!(cfg.offlineEmbedded || cfg.sceneText || cfg.sceneGzBase64)
   let busy = false
   function refresh() {
     for (const button of buttons) button.disabled = frozen || busy

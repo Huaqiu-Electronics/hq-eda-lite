@@ -1,7 +1,7 @@
 /**
  * Padstacks, symbols, and pins (AllegroStackJob + AllegroPadShape + AllegroPinWrite).
- * FIG_SHAPE rings are tessellated at ~2° into pad_geometry_contour
- * （金标 QFN 单端圆角 MACRO≈21 点；5° 弦化在 2540DPI 留 ~0.007 mm²/盘边环）。
+ * FIG_SHAPE rings are tessellated at 10° into pad_geometry_contour
+ * （金标 Cadence Artwork MACRO 弧步长 10°：03/06 单端圆角 21–22 点）。
  */
 
 import { writePadGeometryContour } from "../../board/padContour.js";
@@ -12,7 +12,7 @@ import { TableId, resolveNetName, type WriteCtx } from "./context.js";
 
 const DEG = 0.017453292519943295;
 const TWO_PI = Math.PI * 2;
-const ARC_STEP = (2 * Math.PI) / 180;
+const ARC_STEP = (10 * Math.PI) / 180;
 
 function mapLocal(
   lx: number,
@@ -98,6 +98,27 @@ function selectLayer(pad: AllegroPad, layerIndex: number): AllegroPadLayer {
   };
 }
 
+/**
+ * 底面放置的通孔：Cadence 把 padstack 上下对调后再出图。
+ * 铜层 i ↔ copper-1-i，阻焊/钢网顶底对调。通孔仍跨全叠层，不改成单面盘。
+ */
+function mirrorBottomThru(pad: AllegroPad, copper: number): AllegroPad {
+  if (!(pad.drillMm > 0.01) || copper < 2) return pad;
+  const last = copper - 1;
+  return {
+    ...pad,
+    layerGeometries: pad.layerGeometries.map((layer) => {
+      let layerIndex = layer.layerIndex;
+      if (layerIndex >= 0 && layerIndex <= last) layerIndex = last - layerIndex;
+      else if (layerIndex === -1) layerIndex = -2;
+      else if (layerIndex === -2) layerIndex = -1;
+      else if (layerIndex === -3) layerIndex = -4;
+      else if (layerIndex === -4) layerIndex = -3;
+      return { ...layer, layerIndex };
+    }),
+  };
+}
+
 function stackKeyOf(pad: AllegroPad, siblings?: readonly AllegroPad[]): string {
   const name = pad.stackName.trim() || "default";
   const parts = pad.layerGeometries.map((layer) => {
@@ -121,7 +142,7 @@ function stackKeyOf(pad: AllegroPad, siblings?: readonly AllegroPad[]): string {
   return `${name.toLowerCase()}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_c${pad.hasCopper ? 1 : 0}_k${pad.keepUnusedInternal ? 1 : 0}${side}_l${parts.join(",")}`;
 }
 
-function sweepOf(a: AllegroPt, edge: AllegroPt): { a0: number; sweep: number; steps: number } {
+function sweepOf(a: AllegroPt, edge: AllegroPt): { a0: number; sweep: number } {
   const a0 = Math.atan2(a.yMm - edge.cyMm, a.xMm - edge.cxMm);
   const a1 = Math.atan2(edge.yMm - edge.cyMm, edge.xMm - edge.cxMm);
   let sweep = a1 - a0;
@@ -132,14 +153,16 @@ function sweepOf(a: AllegroPt, edge: AllegroPt): { a0: number; sweep: number; st
     while (sweep < 0) sweep += TWO_PI;
     if (sweep <= 1e-12) sweep = TWO_PI;
   }
-  const steps = Math.max(1, Math.ceil(Math.abs(sweep) / ARC_STEP));
-  return { a0, sweep, steps };
+  return { a0, sweep };
 }
 
 function sampleArc(ring: AllegroPt[], a: AllegroPt, edge: AllegroPt, includeEnd: boolean): void {
-  const { a0, sweep, steps } = sweepOf(a, edge);
-  for (let s = 1; s < steps; s++) {
-    const ang = a0 + sweep * (s / steps);
+  // 金标 MACRO 从弧起点按 10° 步进，末段不足 10° 仍落到源终点。
+  const { a0, sweep } = sweepOf(a, edge);
+  const dir = sweep >= 0 ? 1 : -1;
+  const span = Math.abs(sweep);
+  for (let traveled = ARC_STEP; traveled < span - 1e-9; traveled += ARC_STEP) {
+    const ang = a0 + dir * traveled;
     const mid = emptyPt();
     mid.xMm = edge.cxMm + edge.radiusMm * Math.cos(ang);
     mid.yMm = edge.cyMm + edge.radiusMm * Math.sin(ang);
@@ -314,12 +337,18 @@ function ensureStack(
       layer_scope: scope,
       layer_id: String(layerId),
       pad_use_type: padUseType,
+      figure_name:
+        source.sourceFigType && source.sourceFigType > 0
+          ? `allegro_fig_${source.sourceFigType}`
+          : "",
       geometry_type: String(shape.geometryType),
       shape_class: shape.shapeClass,
       width_mm: String(shape.width),
       height_mm: String(shape.height),
       diameter_mm: String(shape.diameter),
       corner_radius_mm: String(shape.corner),
+      offset_x_mm: String(mmToStore(source.offsetXMm ?? 0)),
+      offset_y_mm: String(mmToStore(source.offsetYMm ?? 0)),
       rotation_deg: "0",
       raw_geom_json: shape.raw,
     });
@@ -553,9 +582,12 @@ export function writePads(ctx: WriteCtx): void {
             ? pad.onBottom
             : copperBot,
       };
+      // 通孔保持跨层；底面器件只对调 padstack 层槽，避免 TOP/BOTTOM 盘径对调。
+      const stacked =
+        placeBot && sided.drillMm > 0.01 ? mirrorBottomThru(sided, ctx.copper) : sided;
       placedPads.push(sided);
-      const key = stackKeyOf(sided, siblingPads);
-      const stackId = ensureStack(ctx, cache, sided, siblingPads);
+      const key = stackKeyOf(stacked, siblingPads);
+      const stackId = ensureStack(ctx, cache, stacked, siblingPads);
       const pinDefId = ctx.edit.nextId("symbol_pin_def", TableId.SymbolPinDef);
       ctx.edit.table("symbol_pin_def").add({
         id: pinDefId,
@@ -569,7 +601,7 @@ export function writePads(ctx: WriteCtx): void {
         is_mirrored: placeBot ? "1" : "0",
         is_mechanical: sided.isMechanical ? "1" : "0",
         padstack_object_type: sided.drillMm > 0 ? "2" : "1",
-        raw_pin_obj: pinRaw(sided, key, false),
+        raw_pin_obj: pinRaw(stacked, key, false),
       });
       ctx.edit.addNode(pinDefId, symNode);
       pinDefIds.push(pinDefId);
@@ -631,8 +663,10 @@ export function writePads(ctx: WriteCtx): void {
       bucket = { sym: symId, node: ctx.edit.addNode(symId) };
       freeSym.set(pad.sourceDefKey, bucket);
     }
-    const key = stackKeyOf(pad);
-    const stackId = ensureStack(ctx, cache, pad);
+    const stacked =
+      pad.onBottom && pad.drillMm > 0.01 ? mirrorBottomThru(pad, ctx.copper) : pad;
+    const key = stackKeyOf(stacked);
+    const stackId = ensureStack(ctx, cache, stacked);
     const pinDefId = ctx.edit.nextId("symbol_pin_def", TableId.SymbolPinDef);
     ctx.edit.table("symbol_pin_def").add({
       id: pinDefId,
@@ -643,7 +677,7 @@ export function writePads(ctx: WriteCtx): void {
       is_mirrored: pad.onBottom ? "1" : "0",
       is_mechanical: "1",
       padstack_object_type: pad.drillMm > 0 ? "2" : "1",
-      raw_pin_obj: pinRaw(pad, key, true),
+      raw_pin_obj: pinRaw(stacked, key, true),
     });
     ctx.edit.addNode(pinDefId, bucket.node);
     const thru = pad.drillMm > 0;

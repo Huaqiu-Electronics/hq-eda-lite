@@ -78,7 +78,7 @@ export interface GerberFontParams {
    */
   ttfMaxFlatnessDeviceUnits: number;
   /**
-   * Altium TTF：Bezier 弦化后把顶点吸附到 GDI 设备栅格（≈H/realizedCell，AD001≈0.00145mm）。
+   * Altium TTF：Bezier 弦化后把顶点吸附到设备栅格（pixelAU=floor(heightAU/1400)，AD001 Arial 80 mil≈0.00145mm）。
    * 金标 Overlay 顶点落在该栅格上；不吸附则弦化中间点漂在栅格外，边缘 XOR 涨。
    */
   ttfSnapDeviceGrid: boolean;
@@ -492,10 +492,10 @@ export function pourLpcOptsFromProfile(profile: GerberExportProfile): GerberLpcO
   return {
     collapseNearCircle: profile.sample.collapseNearCircle,
     inchArcChords: profile.sample.inchArcChords || undefined,
-    // Altium：外环/孔信 SA/EA·a1/a2（可 >180°，AD070）——仅 Altium 开劣弧纠正。
-    // Allegro：存盘 cw 保持；开 minorArcFix 会扭外环（06 0.51→43~94 已证伪）。
-    minorArcFix: profile.vendor === "altium",
-    holeMinorArcFix: profile.vendor === "altium",
+    // 外环/孔信导入存盘 cw（Altium SA/EA·a1/a2 可 >180°，AD070 300° 内凹）。
+    // 劣弧纠正会把优弧扭成短弧（AD070 lite F.Cu ~50）。Allegro 开纠正也会扭外环。
+    minorArcFix: false,
+    holeMinorArcFix: false,
     holeArcAabbClamp: false,
   };
 }

@@ -18,6 +18,7 @@ import {
 } from "./textUtil.js";
 import {
   altiumCopperIndex,
+  altiumLayerDisplayName,
   altiumPlotLayerName,
   altiumLayerFromName,
   mapAltiumLayerId,
@@ -35,7 +36,13 @@ import {
   type PropMap,
 } from "./util.js";
 
-export { altiumCopperIndex, altiumLayerFromName, altiumPlotLayerName, mapAltiumLayerId };
+export {
+  altiumCopperIndex,
+  altiumLayerDisplayName,
+  altiumLayerFromName,
+  altiumPlotLayerName,
+  mapAltiumLayerId,
+};
 
 const kRecPad = 2;
 const kRecArc = 1;
@@ -53,37 +60,71 @@ function readPadName(payload: Buffer): string {
 
 /**
  * Pads6 槽长（mm）。
- * APAD6（≥596B）：holeshape@262 + slot@263（与 hole_offset 布局一致）；仅 holeshape==2 为槽。
+ * APAD6（≥596B）：holeshape@262 + slot@263（与 hole_offset 布局一致）。
+ * holeshape 1=方/矩形孔（金标平面 R），2=长圆槽（金标 O）。
  * 短块：兼容 `00 02 <i32 AU>` 扫描（AD001 P6）。勿对 APAD6 全文扫描——易误读（AD024 安装孔→假 _s42）。
  */
-function readPadSlotLenMm(sub5: Buffer, drillMm: number): number {
-  if (sub5.length < 5 || drillMm <= 1e-9) return 0;
+function readPadHoleSlot(
+  sub5: Buffer,
+  drillMm: number,
+): { slotLenMm: number; slotRect: boolean; drillMm: number } {
+  const none = { slotLenMm: 0, slotRect: false, drillMm };
+  if (sub5.length < 5) return none;
   // 槽长可短于 HOLESIZE（AD013 椭圆孔 HOLEWIDTH=0.838 < drill=1.499）；
   // 仅要求与孔径可区分。禁止过大假值（AD024 全文误读 ~42）。
-  const accept = (slot: number): number =>
-    slot > 0.05 && Math.abs(slot - drillMm) > 0.05 && slot < 50 ? slot : 0;
+  const acceptOval = (slot: number): number =>
+    slot > 0.05 && (drillMm <= 1e-9 || Math.abs(slot - drillMm) > 0.05) && slot < 50
+      ? slot
+      : 0;
+  const acceptRect = (slot: number): number =>
+    slot > 0.05 && slot < 50 ? slot : 0;
+  const finishRect = (slot: number) => {
+    const side = drillMm > 1e-9 ? drillMm : slot;
+    return { slotLenMm: slot, slotRect: true, drillMm: side };
+  };
   if (sub5.length >= 596) {
     // APAD6：holeshape@262 + slot@263（KiCad 布局）。部分板 holeshape 不在精确
     // 262（AD013 椭圆槽孔 ASCII HOLETYPE=2/HOLEWIDTH 有值、二进制 @262≠2）；
-    // 仅在 250..280 窄窗扫 `00 02 <i32>`，禁止全文扫（AD024 安装孔假 _s42）。
+    // 仅在 250..280 窄窗扫 `00 01/02 <i32>`，禁止全文扫（AD024 安装孔假 _s42）。
     const holeShape = sub5[262] ?? 0;
+    const slotAt = auToMm(rdI32(sub5, 263));
+    if (holeShape === 1) {
+      const slot = acceptRect(slotAt);
+      if (slot > 0) return finishRect(slot);
+      if (drillMm > 1e-9) return finishRect(drillMm);
+      // SMD 缺省 holeshape=1 且无孔：不当成方孔，也不再窄窗误扫。
+      return none;
+    }
     if (holeShape === 2) {
-      const slot = accept(auToMm(rdI32(sub5, 263)));
-      if (slot > 0) return slot;
+      const slot = acceptOval(slotAt);
+      if (slot > 0) return { slotLenMm: slot, slotRect: false, drillMm };
     }
     for (let i = 251; i <= 279 && i + 4 < sub5.length; i++) {
-      if (sub5[i] !== 2 || sub5[i - 1] !== 0) continue;
-      const slot = accept(auToMm(rdI32(sub5, i + 1)));
-      if (slot > 0) return slot;
+      if (sub5[i - 1] !== 0) continue;
+      if (sub5[i] === 1) {
+        const slot = acceptRect(auToMm(rdI32(sub5, i + 1)));
+        if (slot > 0) return finishRect(slot);
+      }
+      if (sub5[i] === 2) {
+        const slot = acceptOval(auToMm(rdI32(sub5, i + 1)));
+        if (slot > 0) return { slotLenMm: slot, slotRect: false, drillMm };
+      }
     }
-    return 0;
+    return none;
   }
+  if (drillMm <= 1e-9) return none;
   for (let i = 1; i + 4 < sub5.length; i++) {
-    if (sub5[i] !== 2 || sub5[i - 1] !== 0) continue;
-    const slot = accept(auToMm(rdI32(sub5, i + 1)));
-    if (slot > 0) return slot;
+    if (sub5[i - 1] !== 0) continue;
+    if (sub5[i] === 1) {
+      const slot = acceptRect(auToMm(rdI32(sub5, i + 1)));
+      if (slot > 0) return finishRect(slot);
+    }
+    if (sub5[i] === 2) {
+      const slot = acceptOval(auToMm(rdI32(sub5, i + 1)));
+      if (slot > 0) return { slotLenMm: slot, slotRect: false, drillMm };
+    }
   }
-  return 0;
+  return none;
 }
 
 /**
@@ -175,9 +216,9 @@ export function fillPtsFromVxProps(props: PropMap, toMm: (t: string) => number, 
 
   let pending: { cxMm: number; cyMm: number; radiusMm: number } | null = null;
 
-  for (let i = 0; i < 4096; i++) {
+  // 顶点按 VX0,VX1,… 连续编号，缺号即结束。勿截在 4096：AD026 TOPOVERLAY Region 正式 4222 点。
+  for (let i = 0; props.has(`VX${i}`); i++) {
     const vxKey = `VX${i}`;
-    if (!props.has(vxKey)) break;
     const kind = Number.parseInt(props.get(`KIND${i}`) ?? "0", 10);
     const xMm = toMm(props.get(vxKey) ?? "");
     const yMm = toMm(props.get(`VY${i}`) ?? "");
@@ -389,6 +430,7 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
       sizeBotYMm: botY,
       drillMm: auToMm(rdI32(body, 45)),
       slotLenMm: 0,
+      slotRect: false,
       slotAngleDeg: 0,
       holeOffsetXMm: 0,
       holeOffsetYMm: 0,
@@ -457,10 +499,16 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
     if (body.length > 125 && body[125]! !== 0) {
       pad.solderFromHoleEdge = true;
     }
-    pad.thruHole = pad.altiumLayer === kLayerMulti || pad.drillMm > 1e-6;
     pad.compIndex = comp === kCompNone ? -1 : comp;
     if (net !== kNetNone && net < netNames.length) pad.netName = netNames[net]!;
-    pad.slotLenMm = readPadSlotLenMm(subs[5]!, pad.drillMm);
+    {
+      const holeSlot = readPadHoleSlot(subs[5]!, pad.drillMm);
+      pad.slotLenMm = holeSlot.slotLenMm;
+      pad.slotRect = holeSlot.slotRect;
+      pad.drillMm = holeSlot.drillMm;
+    }
+    pad.thruHole =
+      pad.altiumLayer === kLayerMulti || pad.drillMm > 1e-6 || pad.slotLenMm > 1e-9;
     pad.slotAngleDeg = readPadSlotAngleDeg(subs[5]!);
     const holeOff = readPadHoleOffsetMm(subs[5]!);
     pad.holeOffsetXMm = holeOff.x;
@@ -600,8 +648,11 @@ export function parseAltiumArcs(
     arc.startDeg = b.readDoubleLE(25);
     arc.endDeg = b.readDoubleLE(33);
     if (arc.widthMm <= 0) arc.widthMm = 0.15;
-    const span = Math.abs(arc.endDeg - arc.startDeg);
-    arc.fullCircle = span >= 359 || (span < 1e-6 && arc.radiusMm > 0);
+    // 整圆 = 起终角重合（逆时针跨度 ≡ 0 mod 360，含 0→360）。
+    // 勿用 |end-start|≥359：359.74→0.256 是 0.5° 短弧（AD016 D_P 圆角）；
+    // 2.121→1.909 是 359.79° 开弧（GND 圆环留缺口），也不是整圆。
+    const span = (((arc.endDeg - arc.startDeg) % 360) + 360) % 360;
+    arc.fullCircle = (span < 1e-6 || span >= 360 - 1e-6) && arc.radiusMm > 0;
     if (net !== kNetNone && net < netNames.length) arc.netName = netNames[net]!;
     if (arc.radiusMm > 0) arcs.push(arc);
     streamIdx++;
@@ -992,12 +1043,12 @@ export function parseAltiumTexts(
       text.boxHeightMm = boxH;
       // 反白框金标按外框 INVRECT 对齐（AD049 CAM 2）；margin 不参与 just 锚点。
       if (text.invertedRect) boxWidthMm = boxW;
-      // body[230]=Frame：AD049 等 bodyLen=232（remaining=95<103）仍有该字节；
-      // 勿用 remaining≥103 门控，否则非 Frame 被回退成 boxW∧boxH→误锚点。
+      // body[230]=Frame：仅正式字节为真才是文本框。bodyLen=230 无该字节
+      // （AD034 Titan/003 TTF just=5），boxW/H 是墨区 AABB，勿回退成 Frame。
       if (body.length > 230) {
         isFrame = body[230]! !== 0;
       } else {
-        isFrame = boxW > 1e-9 && boxH > 1e-9;
+        isFrame = false;
       }
       // 非 Frame：Texts6 boxW/H 常是墨区/缓存宽（AD049 Vision），不是锚点框。
       // KiCad HelperSetTextAlignment：仅 isFrame 用 rect；自由字勿按存储宽 just。

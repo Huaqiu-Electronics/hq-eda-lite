@@ -24,7 +24,7 @@ import {
   resolveAsciiRegionCompFromPads,
   type AsciiTrackRaw,
 } from "./asciiPrim.js";
-import { altiumLayerFromName } from "./layers.js";
+import { altiumLayerDisplayName, altiumLayerFromName } from "./layers.js";
 import {
   altiumPlotLayerName,
   fillAltiumSheet,
@@ -56,7 +56,7 @@ import {
   type AltiumRule,
   type AltiumText,
 } from "./types.js";
-import { quantizeFlashXyAltiumF32, type PropMap } from "./util.js";
+import { altiumOriginQuant, quantizeFlashXyAltiumF32, type PropMap } from "./util.js";
 
 function parseAsciiStrokeFont(token: string): AltiumStrokeFont {
   const t = token.trim().toUpperCase();
@@ -861,19 +861,6 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
   applyPhysicalDesignators(board);
   board.rules = [...rulesByKey.values()];
 
-  for (let i = 0; i < board.texts.length; i++) {
-    const text = board.texts[i]!;
-    const comp =
-      text.compIndex >= 0 && text.compIndex < board.comps.length
-        ? board.comps[text.compIndex]!
-        : null;
-    const layerName =
-      i < textLayerNames.length
-        ? textLayerNames[i]!
-        : altiumPlotLayerName(text.altiumLayer, board.copperCount);
-    expandAltiumSpecialText(text, comp, layerName, board.projectParams);
-  }
-
   parseAltiumStack(boardProps, board.stack, board.notes);
   const copperFromStack = inferAsciiCopper(boardProps);
   if (board.stack.copper.length >= 2) {
@@ -887,14 +874,28 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
       state.hasBottom,
     );
   }
+  for (let i = 0; i < board.texts.length; i++) {
+    const text = board.texts[i]!;
+    const comp =
+      text.compIndex >= 0 && text.compIndex < board.comps.length
+        ? board.comps[text.compIndex]!
+        : null;
+    expandAltiumSpecialText(
+      text,
+      comp,
+      altiumLayerDisplayName(text.altiumLayer, boardProps, board.copperCount),
+      board.projectParams,
+    );
+  }
+  fillAltiumSheet(boardProps, board.sheet);
   flushAsciiTracks(
     rawTracks,
     board.copperCount,
     board.segs,
     board.lines,
     board.stack.copper,
+    altiumOriginQuant(boardProps, board.sheet.xMm, board.sheet.yMm),
   );
-  fillAltiumSheet(boardProps, board.sheet);
   fillAltiumPlanePullback(boardProps, board);
   fillAltiumPlaneNets(boardProps, board.stack);
 
@@ -935,6 +936,35 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
         board.notes.push(
           `ASCII 板框：自 Board VX 合成外框 boardCutout（${outline.pts.length} 点；已有挖槽 ${board.regions.filter((r) => r.boardCutout).length - 1}）。`,
         );
+      } else {
+        let maxCut = null as (typeof board.regions)[number] | null;
+        let best = 0;
+        for (const r of board.regions) {
+          if (!r.boardCutout || r.pts.length < 3) continue;
+          let minX = r.pts[0]!.xMm;
+          let maxX = minX;
+          let minY = r.pts[0]!.yMm;
+          let maxY = minY;
+          for (const p of r.pts) {
+            minX = Math.min(minX, p.xMm);
+            maxX = Math.max(maxX, p.xMm);
+            minY = Math.min(minY, p.yMm);
+            maxY = Math.max(maxY, p.yMm);
+          }
+          const area = Math.max(0, (maxX - minX) * (maxY - minY));
+          if (area > best) {
+            best = area;
+            maxCut = r;
+          }
+        }
+        if (maxCut) {
+          maxCut.pts = outline.pts;
+          maxCut.holes = [];
+          maxCut.name = "BoardOutline";
+          board.notes.push(
+            `ASCII 板框：Profile 用 Board VX 外框（${outline.pts.length} 点）。`,
+          );
+        }
       }
     }
   }

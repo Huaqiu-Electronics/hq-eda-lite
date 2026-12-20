@@ -163,7 +163,7 @@ export function writePours(ctx: WriteCtx): void {
   let outlineWritten = 0;
   for (let i = 0; i < board.outlines.length; i++) {
     const poly = board.outlines[i]!;
-    if (poly.pts.length < 3) continue;
+    if (poly.pts.length < 2) continue;
     let minX = poly.pts[0]!.xMm;
     let minY = poly.pts[0]!.yMm;
     let maxX = minX;
@@ -202,28 +202,79 @@ export function writePours(ctx: WriteCtx): void {
     outlineWritten++;
   }
   if (outlineWritten) stats.notes.push(`board outlines: ${outlineWritten}`);
+
+  // 铜胶片 OUTLINE 描边源：独立命名，导出只对 film_outline 铜层取用。
+  let filmWritten = 0;
+  for (let i = 0; i < board.filmOutlines.length; i++) {
+    const poly = board.filmOutlines[i]!;
+    if (poly.pts.length < 2) continue;
+    let minX = poly.pts[0]!.xMm;
+    let minY = poly.pts[0]!.yMm;
+    let maxX = minX;
+    let maxY = minY;
+    for (const p of poly.pts) {
+      minX = Math.min(minX, p.xMm);
+      minY = Math.min(minY, p.yMm);
+      maxX = Math.max(maxX, p.xMm);
+      maxY = Math.max(maxY, p.yMm);
+    }
+    const figId = edit.nextId("area_figure", TableId.AreaFigure);
+    edit.table("area_figure").add({
+      id: figId,
+      obj_type: "2",
+      figure_type: "3",
+      figure_name: `allegro_film_outline_${i}`,
+      geometry_type: "4",
+      layer_id: String(LayerType.Outline),
+      source_shape_type: "3",
+      usage_raw: "BOARD_GEOMETRY",
+      is_filled: "0",
+      origin_x_mm: String(mmToStore(minX)),
+      origin_y_mm: String(mmToStore(minY)),
+      width_mm: String(mmToStore(maxX - minX)),
+      height_mm: String(mmToStore(maxY - minY)),
+    });
+    edit.addNode(figId);
+    const contourId = edit.nextId("area_figure_contour", TableId.AreaFigureContour);
+    edit.table("area_figure_contour").add({
+      id: contourId,
+      area_figure_id: figId,
+      contour_type: "1",
+      seq_no: "0",
+    });
+    writeRingSegmentsArea(ctx, poly.pts, contourId);
+    filmWritten++;
+  }
+  if (filmWritten) stats.notes.push(`film outlines: ${filmWritten}`);
 }
 
-/** area_figure_segment 环（与 gfx 填充分块同口径）。 */
+/** area_figure_segment 环：保留源弧，与 copper_pour_segment / V5 AllegroAreaJob 同口径。 */
 function writeRingSegmentsArea(
   ctx: WriteCtx,
   ring: AllegroPt[],
   contourId: string,
 ): void {
-  if (ring.length < 3) return;
+  if (ring.length < 2) return;
   let last = ring.length - 1;
+  let closeEdge: AllegroPt | null = null;
   const head = ring[0]!;
   const tail = ring[last]!;
-  if (Math.abs(head.xMm - tail.xMm) < kDupMm && Math.abs(head.yMm - tail.yMm) < kDupMm) {
+  const closed =
+    Math.abs(head.xMm - tail.xMm) < kDupMm && Math.abs(head.yMm - tail.yMm) < kDupMm;
+  if (closed) {
+    closeEdge = tail;
     last--;
   }
   const count = last + 1;
-  if (count < 3) return;
-  for (let i = 0; i < count; i++) {
+  if (count < 2) return;
+  const edgeCount = closed ? count : count - 1;
+  if (edgeCount < 1) return;
+  for (let i = 0; i < edgeCount; i++) {
     const a = ring[i]!;
     const end = i + 1 < count ? ring[i + 1]! : head;
+    const edge = i + 1 < count ? ring[i + 1]! : (closeEdge ?? head);
     const id = ctx.edit.nextId("area_figure_segment", TableId.AreaFigureSegment);
-    ctx.edit.table("area_figure_segment").add({
+    const row: Record<string, string> = {
       id,
       contour_id: contourId,
       seq_no: String(i),
@@ -236,6 +287,14 @@ function writeRingSegmentsArea(
       cy: "0",
       radius: "0",
       clockwise: "0",
-    });
+    };
+    if (edge.isArc && edge.radiusMm > 0) {
+      row.segment_type = "2";
+      row.cx = String(mmToStore(edge.cxMm));
+      row.cy = String(mmToStore(edge.cyMm));
+      row.radius = String(mmToStore(edge.radiusMm));
+      row.clockwise = edge.clockwise ? "1" : "0";
+    }
+    ctx.edit.table("area_figure_segment").add(row);
   }
 }

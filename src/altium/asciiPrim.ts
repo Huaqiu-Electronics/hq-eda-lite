@@ -16,7 +16,7 @@ import {
   type AltiumSeg,
   type AltiumVia,
 } from "./types.js";
-import { auToMm, auToMmRaw, type PropMap } from "./util.js";
+import { auToMm, auToMmDia, auToMmFlash, auToMmFromOrigin, auToMmRaw, auToMmTrack, type AltiumOriginQuant, type PropMap } from "./util.js";
 
 const LEN_RE =
   /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*([a-zA-Z]*)\s*$/;
@@ -26,6 +26,10 @@ export type AsciiTrackRaw = {
   y1Mm: number;
   x2Mm: number;
   y2Mm: number;
+  x1Au: number;
+  y1Au: number;
+  x2Au: number;
+  y2Au: number;
   widthMm: number;
   altiumLayer: number;
   netName: string;
@@ -38,6 +42,27 @@ export type AsciiTrackRaw = {
 function milToMmAu(mil: number): number {
   if (!Number.isFinite(mil) || mil === 0) return 0;
   return auToMm(Math.round(mil * 10000));
+}
+
+/** 焊盘/过孔中心：AU 后裸→mm，对齐二进制 `auToMmFlash`（勿 snapGerberMm）。 */
+function asciiLenMmFlash(text: string): number {
+  return auToMmFlash(asciiLenAu(text));
+}
+
+/** ASCII 长度 → AU；无单位按 mil。 */
+export function asciiLenAu(text: string): number {
+  const t = text.trim();
+  if (!t) return 0;
+  const m = LEN_RE.exec(t);
+  if (!m) return 0;
+  const v = Number.parseFloat(m[1]!);
+  if (!Number.isFinite(v) || v === 0) return 0;
+  const u = (m[2] ?? "").toLowerCase();
+  if (!u) return Math.round(v * 10000);
+  if (u === "mm") return Math.round((v / 0.0254) * 10000);
+  if (u === "mil" || u === "mils") return Math.round(v * 10000);
+  if (u === "in" || u === "inch" || u === "inches") return Math.round(v * 1000 * 10000);
+  return Math.round(v * 10000);
 }
 
 /**
@@ -58,6 +83,11 @@ export function parseRemovedPadsUm(rem: string): boolean[] | undefined {
     }
   }
   return any ? um : undefined;
+}
+
+/** 过孔铜盘直径：AU 量化后按 5 位小数（不吸附 1e-4）。 */
+function asciiLenMmDia(text: string): number {
+  return auToMmDia(asciiLenAu(text));
 }
 
 /** 无单位 → mil；显式 mm/mil/in。mil/裸数字经 AU 量化。 */
@@ -138,6 +168,12 @@ function asciiCoordMm(props: PropMap, key: string): number {
   return asciiLenMm(props.get(`LOCATION.${key}`) ?? "");
 }
 
+function asciiCoordMmFlash(props: PropMap, key: string): number {
+  const direct = props.get(key) ?? "";
+  if (direct.trim()) return asciiLenMmFlash(direct);
+  return asciiLenMmFlash(props.get(`LOCATION.${key}`) ?? "");
+}
+
 function asciiPadAxisMm(
   props: PropMap,
   primary: string,
@@ -169,6 +205,7 @@ function emptyPad(): AltiumPad {
     sizeBotYMm: 0,
     drillMm: 0,
     slotLenMm: 0,
+    slotRect: false,
     slotAngleDeg: 0,
     holeOffsetXMm: 0,
     holeOffsetYMm: 0,
@@ -213,11 +250,19 @@ export function commitAsciiTrack(
     .toLowerCase();
   const solderMaskExpMode =
     maskModeTok === "manual" ? 2 : maskModeTok === "rule" ? 1 : 0;
+  const x1 = props.get("X1") ?? "";
+  const y1 = props.get("Y1") ?? "";
+  const x2 = props.get("X2") ?? "";
+  const y2 = props.get("Y2") ?? "";
   tracks.push({
-    x1Mm: asciiLenMm(props.get("X1") ?? ""),
-    y1Mm: asciiLenMm(props.get("Y1") ?? ""),
-    x2Mm: asciiLenMm(props.get("X2") ?? ""),
-    y2Mm: asciiLenMm(props.get("Y2") ?? ""),
+    x1Mm: asciiLenMm(x1),
+    y1Mm: asciiLenMm(y1),
+    x2Mm: asciiLenMm(x2),
+    y2Mm: asciiLenMm(y2),
+    x1Au: asciiLenAu(x1),
+    y1Au: asciiLenAu(y1),
+    x2Au: asciiLenAu(x2),
+    y2Au: asciiLenAu(y2),
     widthMm,
     altiumLayer: layer,
     netName: asciiNetName(netNames, props.get("NET") ?? ""),
@@ -234,17 +279,22 @@ export function flushAsciiTracks(
   segs: AltiumSeg[],
   lines: AltiumLine[],
   stackCopper?: readonly { altiumIndex: number }[] | null,
+  origin?: AltiumOriginQuant | null,
 ): void {
   for (const track of tracks) {
     const cu = track.keepout
       ? -1
       : altiumCopperIndex(track.altiumLayer, copperCount, stackCopper);
     if (cu >= 0) {
+      const x1Mm = origin ? auToMmFromOrigin(track.x1Au, origin.xAu, origin.xMm) : auToMmTrack(track.x1Au);
+      const y1Mm = origin ? auToMmFromOrigin(track.y1Au, origin.yAu, origin.yMm) : auToMmTrack(track.y1Au);
+      const x2Mm = origin ? auToMmFromOrigin(track.x2Au, origin.xAu, origin.xMm) : auToMmTrack(track.x2Au);
+      const y2Mm = origin ? auToMmFromOrigin(track.y2Au, origin.yAu, origin.yMm) : auToMmTrack(track.y2Au);
       segs.push({
-        x1Mm: track.x1Mm,
-        y1Mm: track.y1Mm,
-        x2Mm: track.x2Mm,
-        y2Mm: track.y2Mm,
+        x1Mm,
+        y1Mm,
+        x2Mm,
+        y2Mm,
         widthMm: track.widthMm,
         layerIndex: cu,
         netName: track.netName,
@@ -273,8 +323,8 @@ export function commitAsciiPad(
 ): boolean {
   const pad = emptyPad();
   pad.name = (props.get("NAME") ?? "").trim();
-  pad.xMm = asciiCoordMm(props, "X");
-  pad.yMm = asciiCoordMm(props, "Y");
+  pad.xMm = asciiCoordMmFlash(props, "X");
+  pad.yMm = asciiCoordMmFlash(props, "Y");
   // 分层尺寸：键存在且为 0 → 该层无铜（AD063 MIDXSIZE=0mil）；
   // 键整层缺省 → 回退 XSIZE/YSIZE（AD025 通孔仅 TOP*，ASCII 省略 MID/BOT）。
   // （AD001 排针：仅 XSIZE + TOPYSIZE/MIDYSIZE/BOTYSIZE，无 TOPXSIZE）。
@@ -344,10 +394,16 @@ export function commitAsciiPad(
   pad.altiumLayer = altiumLayerFromName(layerName);
   if (pad.altiumLayer <= 0) return false;
   if (pad.sizeXMm <= 0 && pad.sizeYMm <= 0) {
+    const holeWidthMm = asciiLenMm(props.get("HOLEWIDTH") ?? "");
     if (pad.drillMm > 1e-6) {
       pad.holeOnlyPad = true;
       pad.sizeXMm = pad.drillMm;
       pad.sizeYMm = pad.drillMm;
+    } else if (holeWidthMm > 1e-6) {
+      // 方孔可只写 HOLEWIDTH、HOLESIZE=0（AD100 0.65mm）。
+      pad.holeOnlyPad = true;
+      pad.sizeXMm = holeWidthMm;
+      pad.sizeYMm = holeWidthMm;
     } else {
       return false;
     }
@@ -475,8 +531,8 @@ export function commitAsciiPad(
   // 孔/铜相对焊盘偏移：PADXOFFSET0/PADYOFFSET0（层 0=Top；AD001 SW3 ±5.9055mil）。
   // 二进制来自 APAD6；ASCII 无 APAD 时靠这两键。
   {
-    const ox = asciiLenMm(props.get("PADXOFFSET0") ?? "");
-    const oy = asciiLenMm(props.get("PADYOFFSET0") ?? "");
+    const ox = asciiLenMmFlash(props.get("PADXOFFSET0") ?? "");
+    const oy = asciiLenMmFlash(props.get("PADYOFFSET0") ?? "");
     if (Math.abs(ox) > 1e-9 || Math.abs(oy) > 1e-9) {
       pad.holeOffsetXMm = ox;
       pad.holeOffsetYMm = oy;
@@ -521,14 +577,42 @@ export function commitAsciiPad(
       pad.pasteExpMm = Math.abs(man) > 1e-9 ? man : cpe;
       pad.pasteFromRule = false;
     }
+    // PASTEMASKENABLED=FALSE：该盘不出锡膏（AD005 FD 基准点）。二进制 Pads6 以
+    // 手动外扩 ≈ −2540mm 表达同一语义，这里映射到同一编码。
+    const pasteEnTok = (props.get("PASTEMASKENABLED") ?? "").trim();
+    if (pasteEnTok !== "" && !asciiBool(pasteEnTok)) {
+      pad.pasteExpMm = -2540;
+      pad.pasteFromRule = false;
+    }
   }
-  if (Number.parseInt((props.get("HOLETYPE") ?? "").trim() || "0", 10) === 2) {
-    pad.slotLenMm = asciiLenMm(props.get("HOLEWIDTH") ?? "");
-    if (pad.holeOnlyPad && pad.slotLenMm > 1e-9) {
-      pad.sizeXMm = pad.slotLenMm;
-      pad.sizeYMm = pad.drillMm;
-      pad.sizeTopXMm = pad.sizeXMm;
-      pad.sizeTopYMm = pad.sizeYMm;
+  {
+    // HOLETYPE 1=方/矩形孔（金标平面 R），2=长圆槽（金标 O）。
+    // SMD 上 HOLETYPE=1 且 HOLESIZE=HOLEWIDTH=0 是缺省残留，不当成孔。
+    const holeType = Number.parseInt((props.get("HOLETYPE") ?? "").trim() || "0", 10);
+    const holeWidthMm = asciiLenMm(props.get("HOLEWIDTH") ?? "");
+    if (holeType === 2 && holeWidthMm > 1e-9) {
+      pad.slotLenMm = holeWidthMm;
+      pad.slotRect = false;
+    } else if (holeType === 1 && (holeWidthMm > 1e-9 || pad.drillMm > 1e-9)) {
+      pad.slotRect = true;
+      pad.slotLenMm = holeWidthMm > 1e-9 ? holeWidthMm : pad.drillMm;
+      if (!(pad.drillMm > 1e-9) && pad.slotLenMm > 1e-9) pad.drillMm = pad.slotLenMm;
+    }
+    if (pad.slotLenMm > 1e-9) {
+      pad.thruHole = true;
+      if (pad.altiumLayer !== 74) pad.altiumLayer = 74;
+      if (!(pad.sizeXMm > 1e-9) && !(pad.sizeYMm > 1e-9)) {
+        pad.holeOnlyPad = true;
+        pad.sizeXMm = pad.slotLenMm;
+        pad.sizeYMm = pad.drillMm > 1e-9 ? pad.drillMm : pad.slotLenMm;
+        pad.sizeTopXMm = pad.sizeXMm;
+        pad.sizeTopYMm = pad.sizeYMm;
+      } else if (pad.holeOnlyPad) {
+        pad.sizeXMm = pad.slotLenMm;
+        pad.sizeYMm = pad.drillMm > 1e-9 ? pad.drillMm : pad.slotLenMm;
+        pad.sizeTopXMm = pad.sizeXMm;
+        pad.sizeTopYMm = pad.sizeYMm;
+      }
     }
   }
   // TENTING / TENTINGTOP / TENTINGBOTTOM（二进制 body[1] bit5=双侧、bit6=仅底）。
@@ -550,9 +634,9 @@ export function commitAsciiVia(
   vias: AltiumVia[],
 ): boolean {
   const via: AltiumVia = {
-    xMm: asciiCoordMm(props, "X"),
-    yMm: asciiCoordMm(props, "Y"),
-    sizeMm: asciiLenMm(props.get("DIAMETER") ?? ""),
+    xMm: asciiCoordMmFlash(props, "X"),
+    yMm: asciiCoordMmFlash(props, "Y"),
+    sizeMm: asciiLenMmDia(props.get("DIAMETER") ?? ""),
     drillMm: asciiLenMm(props.get("HOLESIZE") ?? ""),
     netName: asciiNetName(netNames, props.get("NET") ?? ""),
     tentTop: false,
@@ -585,6 +669,11 @@ export function commitAsciiVia(
     if (startL > 0) via.startAltiumLayer = startL;
     if (endL > 0) via.endAltiumLayer = endL;
   }
+  // 正式 CPL：已连接平面位掩码（AD082 InP2 CPL=1 的 GND via 金标仍开窗）。
+  if (props.has("CPL")) {
+    const cpl = Number(props.get("CPL"));
+    if (Number.isFinite(cpl) && cpl >= 0) via.planeCpl = cpl | 0;
+  }
   // 分层盘径：TOP/MID{n}/BOTTOM SIZE（0mil → 孔径；缺省键 → DIAMETER）。
   {
     const hasTop = props.has("TOPLAYERSIZE");
@@ -600,14 +689,14 @@ export function commitAsciiVia(
       // layerSizeMm[0]=Top，[1..]=MIDLAYER1…；Bot 用 sizeBotMm，write 按铜层数并入末位。
       // NaN = 键缺省 → 继承 sizeMm；0 = 0mil → drillMm。
       const slots: number[] = [
-        hasTop ? asciiLenMm(props.get("TOPLAYERSIZE") ?? "") : Number.NaN,
+        hasTop ? asciiLenMmDia(props.get("TOPLAYERSIZE") ?? "") : Number.NaN,
       ];
       for (let i = 1; i <= 30; i++) {
         const raw = props.get(`MIDLAYER${i}SIZE`);
-        slots.push(raw == null ? Number.NaN : asciiLenMm(raw));
+        slots.push(raw == null ? Number.NaN : asciiLenMmDia(raw));
       }
       via.layerSizeMm = slots;
-      if (hasBot) via.sizeBotMm = asciiLenMm(props.get("BOTTOMLAYERSIZE") ?? "");
+      if (hasBot) via.sizeBotMm = asciiLenMmDia(props.get("BOTTOMLAYERSIZE") ?? "");
     }
   }
   // Via CSEV/Manual：与 Pad 同口径。ASCII 常写 *_MANUAL=0mil，真值在 CSE（AD044
@@ -625,6 +714,9 @@ export function commitAsciiVia(
     } else if (csev === 1) {
       via.solderFromRule = true;
     }
+  }
+  if (asciiBool(props.get("SOLDERMASKEXPANSIONFROMHOLEEDGE") ?? "")) {
+    via.solderFromHoleEdge = true;
   }
   vias.push(via);
   return true;
@@ -645,8 +737,8 @@ export function commitAsciiArc(
     (props.get("STARTANGLE") ?? "").trim() || "0",
   );
   const endDeg = Number.parseFloat((props.get("ENDANGLE") ?? "").trim() || "0");
-  let span = Math.abs(endDeg - startDeg);
-  while (span > 360) span -= 360;
+  // 逆时针跨度（同 V5 altiumArcCcwSpanDeg）：359.74→0.256 是 0.5° 短弧，非整圆。
+  const span = (((endDeg - startDeg) % 360) + 360) % 360;
   const maskModeTok = (props.get("SOLDERMASKEXPANSIONMODE") ?? "None")
     .trim()
     .toLowerCase();
@@ -661,7 +753,7 @@ export function commitAsciiArc(
     widthMm,
     altiumLayer: layer,
     netName: asciiNetName(netNames, props.get("NET") ?? ""),
-    fullCircle: span < 1e-6 || span > 359.5,
+    fullCircle: span < 1e-6 || span >= 360 - 1e-6,
     keepout: asciiBool(props.get("KEEPOUT") ?? "") || layer === 56,
     solderMaskExpMode,
   });
@@ -680,7 +772,7 @@ export function commitAsciiFill(
     .toLowerCase();
   const solderMaskExpMode =
     maskModeTok === "manual" ? 2 : maskModeTok === "rule" ? 1 : 0;
-  fills.push({
+  const fill: AltiumFill = {
     x1Mm: asciiLenMm(props.get("X1") ?? ""),
     y1Mm: asciiLenMm(props.get("Y1") ?? ""),
     x2Mm: asciiLenMm(props.get("X2") ?? ""),
@@ -690,7 +782,11 @@ export function commitAsciiFill(
     keepout: asciiBool(props.get("KEEPOUT") ?? ""),
     netName: asciiNetName(netNames, props.get("NET") ?? ""),
     solderMaskExpMode,
-  });
+  };
+  if (solderMaskExpMode === 2 && props.has("SOLDERMASKEXPANSION_MANUAL")) {
+    fill.solderMaskExpMm = asciiLenMm(props.get("SOLDERMASKEXPANSION_MANUAL") ?? "");
+  }
+  fills.push(fill);
   return true;
 }
 
@@ -803,9 +899,8 @@ export function commitAsciiRegion(
     fillPtsFromMvxProps(props, pts);
   }
   if (pts.length < 3) {
-    for (let i = 0; i < 4096; i++) {
+    for (let i = 0; props.has(`LOCATION.X${i}`) || props.has(`X${i}`); i++) {
       const xKey = `LOCATION.X${i}`;
-      if (!props.has(xKey) && !props.has(`X${i}`)) break;
       pts.push({
         xMm: asciiLenMm(
           props.has(xKey) ? (props.get(xKey) ?? "") : (props.get(`X${i}`) ?? ""),
@@ -853,7 +948,10 @@ export function commitAsciiRegion(
     .toLowerCase();
   const solderMaskExpMode =
     maskModeTok === "manual" ? 2 : maskModeTok === "rule" ? 1 : 0;
-  regions.push({
+  const pasteModeTok = (props.get("PASTEMASKEXPANSIONMODE") ?? "")
+    .trim()
+    .toLowerCase();
+  const region: AltiumRegion = {
     name: (props.get("NAME") ?? "").trim(),
     kind: Number.parseInt((props.get("KIND") ?? "0").trim() || "0", 10),
     altiumLayer,
@@ -864,9 +962,23 @@ export function commitAsciiRegion(
     compIndex,
     padIndex,
     solderMaskExpMode,
+    arcResolutionMm: props.has("ARCRESOLUTION")
+      ? asciiLenMm(props.get("ARCRESOLUTION") ?? "")
+      : 0.0127,
     pts,
     holes,
-  });
+  };
+  if (solderMaskExpMode === 2 && props.has("SOLDERMASKEXPANSION_MANUAL")) {
+    region.solderMaskExpMm = asciiLenMm(props.get("SOLDERMASKEXPANSION_MANUAL") ?? "");
+  }
+  if (pasteModeTok) {
+    region.pasteMaskExpMode =
+      pasteModeTok === "manual" ? 2 : pasteModeTok === "rule" ? 1 : 0;
+    if (region.pasteMaskExpMode === 2 && props.has("PASTEMASKEXPANSION_MANUAL")) {
+      region.pasteMaskExpMm = asciiLenMm(props.get("PASTEMASKEXPANSION_MANUAL") ?? "");
+    }
+  }
+  regions.push(region);
   noteCopperLayer(altiumLayer, state);
   return true;
 }

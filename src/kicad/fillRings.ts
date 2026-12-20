@@ -345,3 +345,13 @@ export function decodeFillRings(pts: KicadPt[]): FillRingIsland[] | null {
   if (!ringCheck(rings)) return null;
   return assemble(rings);
 }
+
+/**
+ * 把一组 Clipper2 输出环（外环 Area>0，孔 Area<0）按包含关系装配为 外环+孔。
+ * 与 decodeFillRings 共用同一 assemble；坐标先取整到 DBU，再回 mm。
+ */
+export function assembleRingsMm(rings: KicadPt[][]): FillRingIsland[] | null {
+  const pts = rings.map((r) => r.map(dbuPt)).filter((r) => r.length >= 3 && area2(r) !== 0n);
+  if (!pts.length) return [];
+  return assemble(pts);
+}

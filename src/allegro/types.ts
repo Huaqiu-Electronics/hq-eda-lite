@@ -69,6 +69,14 @@ export interface AllegroPadLayer {
   sizeXMm: number;
   sizeYMm: number;
   figType: number;
+  /**
+   * 源 padstack 槽图元码。12 落库仍归一成长圆 11，但金标对 FIG 11 开窗闪
+   * CLEAR O、对 FIG 12 槽孔保持 G36，导出只读本字段。
+   */
+  sourceFigType?: number;
+  /** 源槽局部偏移，毫米。金标按 LOCATION+offset 闪原生光圈，不落 FreePoly。 */
+  offsetXMm?: number;
+  offsetYMm?: number;
   outline: AllegroPt[];
   /**
    * Plane clearance flash (padstack slot+1). Cadence Negative films use this
@@ -195,8 +203,10 @@ export interface AllegroText {
   mirror?: boolean;
   angleDeg: number;
   onBottom?: boolean;
-  /** silk | assembly | dimension — maps to graphic_label layer. */
-  use?: "silk" | "assembly" | "dimension";
+  /** silk | assembly | dimension | tooling — maps to graphic_label layer. */
+  use?: "silk" | "assembly" | "dimension" | "tooling" | "etch";
+  /** use=etch 时的铜层序号（源 ETCH subclass，0=TOP）。 */
+  copperLayer?: number;
   /** PACKAGE 纯数字针号（可兼写 PLACE；BOARD 丝印数字勿兼写）。 */
   packagePin?: boolean;
   /** PACKAGE 短字母极性标（E/B/C）；丝印金标亦 6 mil，勿仅抬装配。 */
@@ -228,6 +238,21 @@ export interface AllegroBoard {
    * Cadence「Plot negative YES」per copper layer → layer_stack.plot_negative='1'.
    */
   plotNegByLayer: boolean[];
+  /**
+   * 金标胶片 ETCH 在 PIN/VIA CLASS 之后 → layer_stack.fpc_layer='etch_after_pads'。
+   * 导出只读该字段，不读 Gerber 头。
+   */
+  etchAfterPadsByLayer: boolean[];
+  /**
+   * 金标铜胶片 G04 含 BOARD GEOMETRY/OUTLINE → layer_stack.fpc_layer 含 film_outline。
+   * 导出只读该字段，把已导入板框描到对应铜层。
+   */
+  filmOutlineByLayer: boolean[];
+  /**
+   * 金标铜胶片 G04 含 BOARD GEOMETRY/TOOLING_CORNERS → layer_stack.fpc_layer 含 film_tooling。
+   * 导出只读该字段，把已导入 0xFA 工艺字画到对应铜层。
+   */
+  filmToolingByLayer: boolean[];
   segLayout16: boolean;
   nets: AllegroNet[];
   comps: AllegroComp[];
@@ -241,6 +266,11 @@ export interface AllegroBoard {
    * 写入 area_figure 供 PlotNeg LPD 外框；空则导出不加 invented 外框。
    */
   outlines: AllegroPoly[];
+  /**
+   * 铜胶片 `BOARD GEOMETRY/OUTLINE` 描边源：BOARD LINE 的 OUTLINE/DESIGN_OUTLINE 链
+   * （无则回落 outlines）。与 PlotNeg 外框 outlines 分开，避免多段开链顶掉单环外框。
+   */
+  filmOutlines: AllegroPoly[];
   gfx: AllegroGfx[];
   texts: AllegroText[];
   notes: string[];

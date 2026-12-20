@@ -10,6 +10,68 @@ import { TableId, WriteCtx, resolveNetName } from "./context.js";
 
 /** 长竖边（≥1mm、X 半 mil）才 bankers；横边保持裸 AU（见 snap 注释）。 */
 const POUR_HALF_MIL_MIN_RUN_MM = 1.0;
+/** Gerber 铜皮区域弧弦高。0.5 mil 金标半步点数与此一致（AD084 n=12，AD008 n=4）。 */
+const COPPER_GERBER_CHORD_ERR_MM = 0.008;
+/** `ARCRESOLUTION`≤0.1 mil 时金标铜皮保留 G02/G03（AD005）。 */
+const COPPER_KEEP_ARC_RES_MM = 0.00254;
+
+function linePt(xMm: number, yMm: number): AltiumPt {
+  return {
+    xMm,
+    yMm,
+    isArc: false,
+    cxMm: 0,
+    cyMm: 0,
+    radiusMm: 0,
+    clockwise: false,
+  };
+}
+
+/**
+ * 铜皮 Gerber 区域弧：金标 G36 无 G02。半步采样，段数 max(4, round(张角/步距))，
+ * 步距由弦高 0.008 mm 与半径决定。`ARCRESOLUTION`≤0.1 mil 不折。
+ */
+function flattenCopperRegionArcs(
+  ring: AltiumPt[],
+  arcResolutionMm: number,
+): AltiumPt[] {
+  if (
+    !(arcResolutionMm > COPPER_KEEP_ARC_RES_MM + 1e-9) ||
+    ring.length < 2 ||
+    !ring.some((p) => p.isArc && p.radiusMm > 1e-9)
+  ) {
+    return ring;
+  }
+  const out: AltiumPt[] = [];
+  for (let i = 0; i < ring.length; i++) {
+    const b = ring[i]!;
+    const a = ring[(i - 1 + ring.length) % ring.length]!;
+    if (!(b.isArc && b.radiusMm > 1e-9)) {
+      out.push(linePt(b.xMm, b.yMm));
+      continue;
+    }
+    const r = Math.hypot(a.xMm - b.cxMm, a.yMm - b.cyMm) || b.radiusMm;
+    const a0 = Math.atan2(a.yMm - b.cyMm, a.xMm - b.cxMm);
+    const a1 = Math.atan2(b.yMm - b.cyMm, b.xMm - b.cxMm);
+    let delta = a1 - a0;
+    if (b.clockwise) {
+      while (delta > 1e-12) delta -= Math.PI * 2;
+      if (Math.abs(delta) < 1e-12) delta = -Math.PI * 2;
+    } else {
+      while (delta < -1e-12) delta += Math.PI * 2;
+      if (Math.abs(delta) < 1e-12) delta = Math.PI * 2;
+    }
+    const err = Math.min(COPPER_GERBER_CHORD_ERR_MM, r * 0.5);
+    const step = 2 * Math.acos(Math.max(-1, Math.min(1, 1 - err / r)));
+    const nSec = Math.max(4, Math.round(Math.abs(delta) / step));
+    for (let k = 0; k < nSec; k++) {
+      const ang = a0 + ((k + 0.5) * delta) / nSec;
+      out.push(linePt(b.cxMm + r * Math.cos(ang), b.cyMm + r * Math.sin(ang)));
+    }
+    out.push(linePt(b.xMm, b.yMm));
+  }
+  return out;
+}
 
 function closedPts(pts: AltiumPt[]): AltiumPt[] {
   if (pts.length < 3) return [];
@@ -198,9 +260,10 @@ export function writeCopper(ctx: WriteCtx): void {
   for (let polyIndex = 0; polyIndex < board.polys.length; polyIndex++) {
     const poly = board.polys[polyIndex]!;
     if (!isAltiumCopperLayer(poly.altiumLayer, stackCu)) continue;
-    // 屏蔽 Internal Plane 成面/多岛分组（勿写 pour → 负片 Gerber 无实心岛）。
-    if (isAltiumPlaneStackLayer(poly.altiumLayer, stackCu)) continue;
-    const outline = closedPts(poly.pts);
+    // Internal Plane 分割岛写入 copper_pour（正式 Polygon NET/轮廓），供导出按
+    // 点含岛判定 Direct 同网。负片 Gerber 仍跳过正片 pour 暗绘（toGerbv）。
+    const planeSplit = isAltiumPlaneStackLayer(poly.altiumLayer, stackCu);
+    const outline = flattenCopperRegionArcs(closedPts(poly.pts), 0.0127);
     if (outline.length < 3) {
       stats.notes.push(`跳过退化 Polygon BASE poly[${polyIndex}]`);
       continue;
@@ -226,7 +289,9 @@ export function writeCopper(ctx: WriteCtx): void {
       owner_type: "",
       obj_type: "2",
       shape_type: "3",
-      figure_name: poly.name || `ad_poly_${pourWritten}`,
+      figure_name: planeSplit
+        ? poly.name || `altium_split_plane_${pourWritten}`
+        : poly.name || `ad_poly_${pourWritten}`,
       geometry_type: "4",
       layer_id: String(layerId),
       is_filled: hasIslands ? "1" : "0",
@@ -258,18 +323,39 @@ export function writeCopper(ctx: WriteCtx): void {
       geometry_id: geomId,
     });
     edit.addNode(regionId, pourNode);
-    writeRegionRings(ctx, pourNode, regionId, outline, poly.holes);
-    holeContours += poly.holes.filter((h) => closedPts(h).length >= 3).length;
+    const polyHoles = poly.holes.map((h) =>
+      flattenCopperRegionArcs(closedPts(h), 0.0127),
+    );
+    writeRegionRings(ctx, pourNode, regionId, outline, polyHoles);
+    holeContours += polyHoles.filter((h) => h.length >= 3).length;
 
     // All regions of a revision must share one ACTUAL geometry.
     let actualId: string | undefined;
     let islandSeq = 0;
     for (const island of poly.islands) {
-      const ring = closedPts(island.pts);
+      const ring = flattenCopperRegionArcs(
+        closedPts(island.pts),
+        island.arcResolutionMm ?? 0.0127,
+      );
       if (ring.length < 3) continue;
       islandSeq++;
-      actualId = writeActualIsland(ctx, pourNode, pourId, islandSeq, ring, island.holes, "altium_island", actualId);
+      actualId = writeActualIsland(
+        ctx,
+        pourNode,
+        pourId,
+        islandSeq,
+        ring,
+        island.holes.map((h) =>
+          flattenCopperRegionArcs(closedPts(h), island.arcResolutionMm ?? 0.0127),
+        ),
+        "altium_island",
+        actualId,
+      );
       holeContours += island.holes.filter((h) => closedPts(h).length >= 3).length;
+    }
+    // 分割平面常无 ACTUAL 缓存岛：用 BASE 轮廓作 ACTUAL，否则导出只认 ACTUAL 时丢岛。
+    if (planeSplit && islandSeq === 0) {
+      writeActualIsland(ctx, pourNode, pourId, 1, outline, polyHoles, "altium_split_plane");
     }
     pourWritten++;
   }
@@ -284,7 +370,10 @@ export function writeCopper(ctx: WriteCtx): void {
       continue;
     if (!isAltiumCopperLayer(region.altiumLayer, stackCu)) continue;
     if (isAltiumPlaneStackLayer(region.altiumLayer, stackCu)) continue;
-    const outline = closedPts(region.pts);
+    const outline = flattenCopperRegionArcs(
+      closedPts(region.pts),
+      region.arcResolutionMm ?? 0.0127,
+    );
     if (outline.length < 3) continue;
     const layerId = mapAltiumLayerId(region.altiumLayer, copper, stackCu);
     if (layerId == null) continue;
@@ -313,11 +402,14 @@ export function writeCopper(ctx: WriteCtx): void {
     const regionId = edit.nextId("copper_pour_region", TableId.CopperPourRegion);
     edit.table("copper_pour_region").add({ id: regionId, seq_no: "0", geometry_id: geomId });
     edit.addNode(regionId, pourNode);
-    writeRegionRings(ctx, pourNode, regionId, outline, region.holes);
-    holeContours += region.holes.filter((h) => closedPts(h).length >= 3).length;
+    const holes = region.holes.map((h) =>
+      flattenCopperRegionArcs(closedPts(h), region.arcResolutionMm ?? 0.0127),
+    );
+    writeRegionRings(ctx, pourNode, regionId, outline, holes);
+    holeContours += holes.filter((h) => h.length >= 3).length;
     // C++ append(base,{base}): free copper must publish ACTUAL or Gerber skips BASE
     // when any other pour already has ACTUAL geometry.
-    writeActualIsland(ctx, pourNode, pourId, 1, outline, region.holes, "altium_region");
+    writeActualIsland(ctx, pourNode, pourId, 1, outline, holes, "altium_region");
     holeContours += region.holes.filter((h) => closedPts(h).length >= 3).length;
     pourWritten++;
   }

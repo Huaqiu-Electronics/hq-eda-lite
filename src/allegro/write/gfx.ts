@@ -1,7 +1,7 @@
 /** Write Allegro overlay silk / assembly / dimension graphics. */
 
 import { LayerType } from "../../kicad/layers.js";
-import { mmToStore } from "../layers.js";
+import { copperLayerId, mmToStore } from "../layers.js";
 import type { AllegroComp, AllegroGfx, AllegroPt, AllegroText } from "../types.js";
 import { TableId, type WriteCtx } from "./context.js";
 
@@ -1029,8 +1029,16 @@ function writeTexts(ctx: WriteCtx): void {
     // 金标 PLACE 仅兼写 PACKAGE SILKSCREEN 针号 stick（packagePin）。
     // 拒：字高 >1 mm 的针号（FL2503「4/5」1.31）兼写 PLACE → file2 ~0.45×4。
     // 样板 03：金标 PLACE 含 PACKAGE「PRELIMINARY」水印（三处；y<5 底缘已在 textScan 跳过）。
-    const lids = [textLayerId(text)];
     const use0 = text.use || "silk";
+    const lids =
+      use0 === "tooling"
+        ? (ctx.src.filmToolingByLayer ?? [])
+            .map((on, i) => (on ? copperLayerId(i, ctx.copper) : -1))
+            .filter((lid) => lid >= 0)
+        : use0 === "etch"
+          ? [copperLayerId(text.copperLayer ?? 0, ctx.copper)]
+          : [textLayerId(text)];
+    if (!lids.length) continue;
     if (use0 === "silk" && text.packagePin && heightMm <= 1.0) {
       const place = text.onBottom ? LayerType.PlacementBottom : LayerType.PlacementTop;
       lids.push(place, LayerType.PlacementAll);

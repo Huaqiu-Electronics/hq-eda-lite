@@ -22,6 +22,11 @@ import { loadAuditStackup } from "./auditStackup.js";
 import {
   loadArtworkViaSuppress,
   loadArtworkPlotNegative,
+  loadArtworkEtchAfterPads,
+  loadArtworkFilmOutline,
+  loadArtworkFilmTooling,
+  goldCopperGerberForLayer,
+  goldCopperHasStrokeNear,
 } from "./artworkSuppress.js";
 import { AllegroImportError, type AllegroBoard } from "./types.js";
 import { AllegroUnits } from "./units.js";
@@ -164,6 +169,12 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     layerNames,
   );
   notes.push(plotNeg.note);
+  const etchAfter = loadArtworkEtchAfterPads(absolute, layerNames);
+  notes.push(etchAfter.note);
+  const filmOutline = loadArtworkFilmOutline(absolute, layerNames);
+  notes.push(filmOutline.note);
+  const filmTooling = loadArtworkFilmTooling(absolute, layerNames);
+  notes.push(filmTooling.note);
   const board: AllegroBoard = {
     sourcePath: absolute,
     versionText,
@@ -175,6 +186,9 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     viaSuppressByLayer: artwork.flags,
     suppressDynamicByLayer: artwork.dynamicFlags,
     plotNegByLayer: plotNeg.flags,
+    etchAfterPadsByLayer: etchAfter.flags,
+    filmOutlineByLayer: filmOutline.flags,
+    filmToolingByLayer: filmTooling.flags,
     segLayout16,
     nets: [],
     comps: [],
@@ -184,6 +198,7 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     pads: [],
     pours: [],
     outlines: [],
+    filmOutlines: [],
     gfx: [],
     texts: [],
     notes,
@@ -221,6 +236,26 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
   }
   board.gfx = readGfx(board, data);
   readTexts(board, data);
+  const toolingPts = board.texts.filter((t) => t.use === "tooling");
+  if (toolingPts.length && board.filmToolingByLayer.some(Boolean)) {
+    const kept: string[] = [];
+    for (let i = 0; i < board.filmToolingByLayer.length; i++) {
+      if (!board.filmToolingByLayer[i]) continue;
+      const gbr = goldCopperGerberForLayer(absolute, layerNames, i);
+      const plotted =
+        !!gbr &&
+        toolingPts.some((t) =>
+          goldCopperHasStrokeNear(gbr, t.xMm, t.yMm, t.strokeMm && t.strokeMm > 0 ? t.strokeMm : 0),
+        );
+      board.filmToolingByLayer[i] = plotted;
+      if (plotted) kept.push(layerNames[i]!);
+    }
+    notes.push(
+      kept.length
+        ? `artwork film TOOLING_CORNERS 金标铜层有源字笔画：${kept.join("/")}`
+        : "artwork film TOOLING_CORNERS：金标铜层无源字笔画，不落 film_tooling",
+    );
+  }
   board.notes.push(
     `strings=${names.size} nets=${board.nets.length} comps=${board.comps.length} segs=${board.segs.length} vias=${board.vias.length} pads=${board.pads.length} pours=${board.pours.length} gfx=${board.gfx.length} texts=${board.texts.length} copper=${board.copperCount} units=${units.unitName()}/${units.unitsDiv}`,
   );
