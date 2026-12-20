@@ -309,14 +309,19 @@ export function fillPtsFromVxProps(props: PropMap, toMm: (t: string) => number, 
       });
     }
     const pieces = full ? 3 : 1;
+    // 弧的另一端是拓扑上的下一顶点（末顶点回绕到 VX0）；SA/EA 在 ASCII 中仅 3 位小数，
+    // 极角还原端点有 ~1e-4 mm 误差，落在吸附容差内时以下一顶点坐标为准（对齐 V5 AltiumVxRing）。
+    const nk = props.has(`VX${i + 1}`) ? i + 1 : 0;
+    const nextVertex = { xMm: toMm(props.get(`VX${nk}`) ?? ""), yMm: toMm(props.get(`VY${nk}`) ?? "") };
     for (let p = 1; p <= pieces; p++) {
-      const arrival = full
+      let arrival = full
         ? p === pieces
           ? start
           : polar(cxMm, cyMm, radiusMm, sa + 120 * p)
         : reverse
           ? start
           : end;
+      if (!full && dist(arrival, nextVertex) <= 5e-4) arrival = nextVertex;
       pts.push({
         xMm: arrival.xMm,
         yMm: arrival.yMm,

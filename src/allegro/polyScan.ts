@@ -652,11 +652,13 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
       maxY = Math.max(maxY, ring.ys[k]!);
     }
     const area = (maxX - minX) * (maxY - minY);
-    const poly = {
+    const firstNode = findSeg(arcs, first, key) ?? findSeg(lines, first, key);
+    const poly: AllegroPoly = {
       layerIndex: subclass,
       netName: "",
       holes: [] as AllegroPoly["holes"],
       pts: makePolyPts(ring.xs, ring.ys, ring.arcs, units, false),
+      lineWidthMm: firstNode && firstNode.width > 0 ? units.rawToMm(firstNode.width) : 0,
     };
     if (poly.pts.length >= 2) lineOutlines.push(poly);
     if (closed && area > official.score) {

@@ -8,6 +8,7 @@ import {
   fallbackEtchLayersFromNames,
   peekCopperCountFromPadstacks,
   readEtchLayerEntries,
+  readBoardGeometrySubNames,
   syntheticEtchLayerNames,
 } from "./layers.js";
 import { NativeIndex, readObjects } from "./objects.js";
@@ -182,12 +183,14 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     units,
     copperCount: layerNames.length,
     layerNames,
+    boardSubNames: readBoardGeometrySubNames(data, names, objectStart),
     layerTypes,
     viaSuppressByLayer: artwork.flags,
     suppressDynamicByLayer: artwork.dynamicFlags,
     plotNegByLayer: plotNeg.flags,
     etchAfterPadsByLayer: etchAfter.flags,
     filmOutlineByLayer: filmOutline.flags,
+    filmUndefZeroByLayer: filmOutline.undefZero,
     filmToolingByLayer: filmTooling.flags,
     segLayout16,
     nets: [],

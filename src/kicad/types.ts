@@ -372,6 +372,8 @@ export type KicadSetupDef = {
   edgeClearanceMm: number;
   hasSolderMaskMargin: boolean;
   solderMaskMarginMm: number;
+  /** setup.solder_mask_min_width；>0 时 PlotSolderMaskLayer 走合并路径，走线开窗外扩计 2 次 margin。 */
+  solderMaskMinWidthMm: number;
   hasSolderPasteMargin: boolean;
   solderPasteMarginMm: number;
   hasSolderPasteRatio: boolean;
@@ -475,6 +477,7 @@ export function emptySetup(): KicadSetupDef {
     edgeClearanceMm: 0,
     hasSolderMaskMargin: false,
     solderMaskMarginMm: 0,
+    solderMaskMinWidthMm: 0,
     hasSolderPasteMargin: false,
     solderPasteMarginMm: 0,
     hasSolderPasteRatio: false,

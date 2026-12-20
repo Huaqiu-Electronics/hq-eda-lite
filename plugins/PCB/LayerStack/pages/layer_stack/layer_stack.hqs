@@ -209,6 +209,15 @@ Page({
         }
       });
     },
+    keepFpc() {
+      // 首次关闭请求只做预检，取消时恢复开关，不需要修改草稿。
+      this.setData({ showFpcConfirm: false, activeTemplate: this.data.activeTemplate });
+    },
+    clearFpc() {
+      if (!this.data.showFpcConfirm) return;
+      this.setData({ showFpcConfirm: false });
+      invoke(this, "setFpcEnabled", { value: false, clearFpc: true, revision: this.data.revision });
+    },
     toggleFpc(event) {
       const detail = event && event.detail ? event.detail : {};
       const value = typeof detail.value === "boolean"
@@ -352,6 +361,10 @@ Page({
       this.closeDialog();
     },
     closeDialog() {
+      if (this.data.showFpcConfirm) {
+        this.keepFpc();
+        return;
+      }
       if (this._closeRequested || this.data.showCloseConfirm) return;
       this._closeRequested = true;
       if (this.data.loading || this.data.gridEditEnabled !== "true") {

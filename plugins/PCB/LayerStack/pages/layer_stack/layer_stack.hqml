@@ -102,6 +102,16 @@
       <div class="save-template-action"><button on-click="requestAction" data-intent="save-as-template" disabled="{{ capabilities.saveAsTemplate.disabled }}">{{ saveAsTemplateLabel }}</button></div>
     </div>
   </div>
+  <div hq-if="showFpcConfirm" class="close-confirm-overlay" on-click="ignoreCloseBackdrop">
+    <div class="close-confirm-dialog">
+      <p class="close-confirm-title">关闭 FPC 模式</p>
+      <p>将清除当前模板所有 FPC 层标记，是否继续？</p>
+      <div class="close-confirm-actions">
+        <button on-click="keepFpc">否</button>
+        <button on-click="clearFpc">是</button>
+      </div>
+    </div>
+  </div>
   <div hq-if="showCloseConfirm" class="close-confirm-overlay" on-click="ignoreCloseBackdrop">
     <div class="close-confirm-dialog">
       <p class="close-confirm-title">未保存的修改</p>

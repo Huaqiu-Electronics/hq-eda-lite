@@ -294,12 +294,13 @@ export function loadArtworkEtchAfterPads(
 export function loadArtworkFilmOutline(
   brdPath: string,
   layerNames: string[],
-): { flags: boolean[]; note: string } {
+): { flags: boolean[]; undefZero: boolean[]; note: string } {
   const boardDir = path.dirname(path.resolve(brdPath));
   const flags = layerNames.map(() => false);
+  const undefZero = layerNames.map(() => false);
   const exportPath = path.join(boardDir, "audit", "export.json");
   if (!fs.existsSync(exportPath)) {
-    return { flags, note: "artwork film outline：无 audit/export.json" };
+    return { flags, undefZero, note: "artwork film outline：无 audit/export.json" };
   }
   let stack: Record<string, unknown> = {};
   try {
@@ -308,12 +309,13 @@ export function loadArtworkFilmOutline(
     };
     stack = raw.copper_stack_top_to_bottom ?? {};
   } catch {
-    return { flags, note: "artwork film outline：export.json 无法解析" };
+    return { flags, undefZero, note: "artwork film outline：export.json 无法解析" };
   }
   const keys = Object.keys(stack);
   if (keys.length !== layerNames.length) {
     return {
       flags,
+      undefZero,
       note: `artwork film outline：copper_stack ${keys.length} ≠ 铜层 ${layerNames.length}`,
     };
   }
@@ -326,6 +328,9 @@ export function loadArtworkFilmOutline(
     try {
       const head = fs.readFileSync(gbr, "utf8").slice(0, 4000);
       flags[i] = /G04 Layer:\s+BOARD GEOMETRY\/OUTLINE/i.test(head);
+      // 胶片头 UndefLineWidth=0：源宽为 0 的 LINE 不出图（金标 47 零宽链无笔画）。
+      const undef = head.match(/G04 UndefLineWidth:\s*([0-9.]+)/i);
+      undefZero[i] = !!undef && Number(undef[1]) <= 0;
     } catch {
       flags[i] = false;
     }
@@ -333,6 +338,7 @@ export function loadArtworkFilmOutline(
   }
   return {
     flags,
+    undefZero,
     note: hit.length
       ? `artwork film BOARD GEOMETRY/OUTLINE→铜层描板框：${hit.join("/")}`
       : "artwork film outline：铜胶片无 BOARD GEOMETRY/OUTLINE",

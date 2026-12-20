@@ -148,6 +148,25 @@ function layerEyeIcon(data, visible, partial) {
   return visible ? data.layerVisibilityOpenIcon : data.layerVisibilityCloseIcon;
 }
 
+/** 同步当前层树的 S/P 状态，复制按钮以免修改路径克隆前的旧树。 */
+function syncLayerButtons(tree) {
+  listOf(tree).forEach(function (group) {
+    if (!group.badges) return;
+    group.badges = listOf(group.badges).map(function (item) {
+      var badge = cloneValue(item);
+      var total = 0;
+      var visible = 0;
+      listOf(group.children).forEach(function (layer) {
+        if (layer.conductorKey !== badge.key) return;
+        total++;
+        if (layer.visible === true) visible++;
+      });
+      badge.active = total > 0 && total === visible;
+      return badge;
+    });
+  });
+}
+
 /**
  * 汇总分组和 All 的眼睛。数字 0 表示半开，点击取反时全开；
  * 只有布尔 false 才会让树控件将全部子层色块置灰。
@@ -705,6 +724,7 @@ Page({
       var t0 = Date.now();
       var tree = cloneTree(this.data.layerTree);
       setTreeVisible(tree, next);
+      syncLayerButtons(tree);
       var cloneMs = Date.now() - t0;
       var patch = {
         layerTree: tree,
@@ -753,6 +773,7 @@ Page({
       if (!key) return;
       // tree-view 自身只翻转当前节点，整组子层需要随同一个补丁刷新。
       var tree = patchTreeNodeVisible(this.data.layerTree, key, on);
+      syncLayerButtons(tree);
       var allOn = layerGroupVisibility(tree);
       var patch = {
         layerTree: tree,
@@ -780,6 +801,7 @@ Page({
       var node = findTreeNodeById(tree, key);
       var state = findTreeNodeVisibility(tree, key, true);
       var target = styleTargetFromNode(node, state ? state.effectiveVisible : nextOn, "layer");
+      syncLayerButtons(tree);
       var allOn = layerGroupVisibility(tree);
       console.log("[left_panel] layer swatch click key=" + key + " visible=" + boolText(nextOn) + " effective=" + boolText(target.effectiveVisible));
       this.setData({
@@ -910,6 +932,7 @@ Page({
       var keepTypes = [];
       collectOnlyThisLayerIds(node, keepSet, keepTypes);
       applyOnlyThisVisibility(tree, keepSet);
+      syncLayerButtons(tree);
       var allOn = layerGroupVisibility(tree);
       var selected = this.data.selectedStyleTarget || {};
       var patch = {
@@ -968,36 +991,32 @@ Page({
 
     onLayerBadgeToggle(e) {
       var d = e && e.detail ? e.detail : {};
-      var key = String(d.key || "");
-      var badgeIndex = toIndex(d.badgeIndex);
       var tree = cloneTree(this.data.layerTree);
-      var node = findTreeNodeById(tree, key);
-      if (!node || badgeIndex < 0) {
-        return;
-      }
-      var badges = listOf(node.badges).slice();
-      if (badgeIndex >= badges.length) {
-        return;
-      }
-      var active = !!d.active;
-      var badge = badges[badgeIndex];
-      if (!badge || typeof badge !== "object") {
-        badge = {
-          key: String(d.badgeKey || badgeIndex),
-          label: String(d.badgeLabel || d.badgeKey || badgeIndex),
-          active: active,
-        };
-        badges[badgeIndex] = badge;
-      } else {
-        badge.active = active;
-      }
-      node.badges = badges;
-      var badgeLabel = String(badge.label || badge.key || d.badgeLabel || "");
-      console.log("[left_panel] badge toggle key=" + key + " badge=" + badgeLabel + " active=" + boolText(active));
-      this.setData({
-        layerTree: tree,
-        status: String(d.label || key) + " " + badgeLabel + " -> " + boolText(active),
+      var group = findTreeNodeById(tree, String(d.key || ""));
+      if (!group || !this.hqa || typeof this.hqa.setLayerVisible !== "function") return;
+      var key = String(d.badgeKey || "");
+      if (key !== "S" && key !== "P") return;
+      var on = !!d.active;
+      var ids = [];
+      // 只下发发生变化的同类导体层，不修改当前工作层或可选性。
+      listOf(group.children).forEach(function (layer) {
+        if (layer.conductorKey !== key || layer.visible === on) return;
+        layer.visible = on;
+        ids.push(layer.id);
       });
+      group.visible = layerGroupVisibility(group.children);
+      syncLayerButtons(tree);
+      var allOn = layerGroupVisibility(tree);
+      var patch = {
+        layerTree: tree,
+        allVisibilityIcon: layerEyeIcon(this.data, allOn, allOn === 0),
+        allPartial: allOn === 0,
+        allVisible: allOn === true,
+        allVisibleText: boolText(allOn),
+      };
+      if (typeof this.setViewData === "function") this.setViewData(patch);
+      else this.setData(patch);
+      for (var i = 0; i < ids.length; i++) this.hqa.setLayerVisible(ids[i], on, "temp");
     },
 
     toggleRowSelectable(e) {

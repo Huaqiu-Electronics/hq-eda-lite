@@ -56,10 +56,13 @@ export function writeTraces(ctx: WriteCtx, src: KicadBoard) {
   for (const seg of src.segments) {
     const layerId = mapKicadLayer(seg.layer, ctx.copper, ctx.copperNames);
     if (layerId == null) continue;
-    // Mask 共层走线：开窗宽 = 铜宽 + 2×solder_mask_margin（0769/0215）。
+    // Mask 共层走线：开窗宽 = 铜宽 + 2×solder_mask_margin（0769）。
+    // solder_mask_min_width>0 时 PlotSolderMaskLayer 走 GenerateLayerPoly 合并路径，
+    // 走线在宽度与 TransformShapeToPolygon 各计一次 margin：外扩 2×margin/侧（kicad-cli 实测 0215：0.2/0.4/0.5→0.4/0.8/1.0）。
     const onMask = /mask/i.test(seg.layer);
     const margin = onMask ? Math.max(0, seg.solderMaskMarginMm || 0) : 0;
-    const width = mmToStore(seg.widthMm + 2 * margin);
+    const marginTimes = src.setup.solderMaskMinWidthMm > 0 ? 4 : 2;
+    const width = mmToStore(seg.widthMm + marginTimes * margin);
     if (width <= 0) continue;
     // 阻焊开窗可能各有不同的外扩量，不能按铜宽判断其端帽是否被覆盖。
     if (!onMask && coveredEndpoint(seg, src.segments)) {

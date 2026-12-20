@@ -362,7 +362,15 @@ function ensurePadstack(
   const padHasCopper = lids.length > 0;
   const margin =
     padHasCopper && pad.hasSolderMaskMargin ? pad.solderMaskMarginMm : 0;
+  // PAD::GetSolderMaskExpansion：负 margin 不得小于 -min(size.x,size.y)/2（custom 取锚点 size）。
+  const effMargin = (side: "top" | "bottom"): number => {
+    if (!(margin < 0)) return margin;
+    const lg = padGeomOnSide(pad, side, ctx.copperNames);
+    const minSize = Math.min(lg.sizeXMm, lg.sizeYMm || lg.sizeXMm);
+    return Math.max(margin, -minSize / 2);
+  };
   const maskGeom = (side: "top" | "bottom") => {
+    const margin = effMargin(side);
     const lg = padGeomOnSide(pad, side, ctx.copperNames);
     const lgt = geomType(lg.shape);
     let sizeX = lg.sizeXMm + 2 * margin;
@@ -408,7 +416,7 @@ function ensurePadstack(
     const maskBot = starMask || wantsMask(pad.layers, "bottom");
     if (maskTop) {
       const m = maskGeom("top");
-      const outline = m.shapeGt === 5 ? customOutlinePts(margin) : undefined;
+      const outline = m.shapeGt === 5 ? customOutlinePts(effMargin("top")) : undefined;
       let mw = mmToStore(m.sizeX);
       let mh = mmToStore(m.sizeY);
       if (outline && outline.length >= 3) {
@@ -432,7 +440,7 @@ function ensurePadstack(
     }
     if (maskBot) {
       const m = maskGeom("bottom");
-      const outline = m.shapeGt === 5 ? customOutlinePts(margin) : undefined;
+      const outline = m.shapeGt === 5 ? customOutlinePts(effMargin("bottom")) : undefined;
       let mw = mmToStore(m.sizeX);
       let mh = mmToStore(m.sizeY);
       if (outline && outline.length >= 3) {

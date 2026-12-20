@@ -48,6 +48,22 @@ npm run lite -- --board samples/04_all_basics.hqpcbx --open-browser
 
 环境变量：`PCB_LITE_LISTEN`、`PCB_LITE_SESSION_MODE`。
 
+### 后台常驻（macOS 无 `setsid`）
+
+macOS 没有 `setsid` 命令，**不要**写 `setsid node bin/hqpcb-lite.js …`（会报 `command not found`）。发布物后台常驻直接用后台 shell / `nohup`：
+
+```bash
+# 在发布物目录（dist）内：nohup + & + 重定向日志，再用 health 确认
+cd dist
+nohup node bin/hqpcb-lite.js --port 18760 --session-mode multi > /tmp/hqpcb-lite.log 2>&1 &
+echo $! > /tmp/hqpcb-lite.pid
+curl -sS "http://127.0.0.1:18760/api/health"
+```
+
+- 在 Agent / IDE 里启动时，直接用**后台 shell**（如 `block_until_ms: 0` 的后台终端）运行 `node bin/hqpcb-lite.js …`，无需 `setsid`。
+- 必须脱离终端会话时，可用 `nohup`，或 `(cmd &)` 子 shell；Linux 才有 `setsid`。
+- 停止：`curl -X POST …/api/pcb/shutdown`，或 `kill $(cat /tmp/hqpcb-lite.pid)`。
+
 ## 健康检查与端口探测
 
 ```bash

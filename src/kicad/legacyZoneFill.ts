@@ -3,6 +3,7 @@
  * zone 含 filled_polygon、不是 rule area、且没有 `(filled_areas_thickness no)` 时，
  * 缓存按旧「描边填充」策略保存（实际铜 = 多边形 + min_thickness 描边），读入即
  * `InflateWithLinkedHoles(min_thickness/2, ROUND_ALL_CORNERS, ARC_HIGH_DEF/2)`。
+ * 对 Mask/Paste/Silk 层缓存同样生效（PlotFilledAreas 绘制时按描边填充还原；0242 Mask 98→0.2）。
  * 这是文件显式标记驱动的确定转换：不重新铺铜，也不依赖层名/形状/密度判断。
  */
 import type { KicadPt, KicadZoneFill } from "./types";
@@ -13,7 +14,6 @@ import { KICAD_ARC_HIGH_DEF_IU, kicadInflatePathsRoundMm, type Pt2 } from "./kic
 /** 缺 `filled_areas_thickness` 即视为旧描边填充的最高文件格式（KiCad 9 写出端仍写 token）。 */
 export const LEGACY_STROKED_FILL_MAX_VERSION = 20241229;
 
-const isCopper = (layer: string) => /(^|[.])Cu$/i.test(layer);
 const toPt2 = (p: KicadPt): Pt2 => ({ x: p.xMm, y: p.yMm });
 const toKicadPt = (p: Pt2): KicadPt => ({ xMm: p.x, yMm: p.y });
 
@@ -28,12 +28,7 @@ export function inflateLegacyZoneFills(
   const keep: KicadZoneFill[] = [];
   const order: string[] = [];
   for (const fill of fills) {
-    const layer = fill.layer || zoneLayer;
-    if (!isCopper(layer)) {
-      keep.push(fill);
-      continue;
-    }
-    // 旧缓存的孔以零宽桥相连；与 KiCad Unfracture 同样先还原为外环+孔。
+      // 旧缓存的孔以零宽桥相连；与 KiCad Unfracture 同样先还原为外环+孔。
     const islands = decodeFillRings(fill.pts) ?? [{ outer: fill.pts, holes: [] }];
     if (!byLayer.has(fill.layer)) {
       byLayer.set(fill.layer, []);

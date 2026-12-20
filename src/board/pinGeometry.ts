@@ -236,6 +236,9 @@ export function pinGeometry(project: Project) {
         // Altium `_h1`：XSIZE/YSIZE=0，只出钻孔+阻焊；raw_pin 里的 drill 尺寸不能回填成铜 flash
         //（AD042 MH0 金标 F.Cu 无 D03，误闪 R1.7/R1.2 → ~4.7 mm²）。
         const holeOnlyAltium = isAltium && /_h1(?:_|$)/.test(stackName);
+        // KiCad 导入对每个铜层都写显式 pad_geometry；无铜层（如仅 Dwgs.User 的 NPTH）即无铜，
+        // 不能用 raw_pin_obj 的 width/height 回填成铜盘（0711 Alps 开孔 4×~6 mm²）。
+        const holeOnlyKicad = isKicad;
         let raw: { widthMm?: number; heightMm?: number; shape?: string } = {};
         try {
           raw = JSON.parse(def?.raw_pin_obj || "{}") || {};
@@ -244,6 +247,7 @@ export function pinGeometry(project: Project) {
         const hMm = Number(raw.heightMm) || wMm;
         if (
           !holeOnlyAltium &&
+          !holeOnlyKicad &&
           Number.isFinite(wMm) &&
           wMm > 0 &&
           Number.isFinite(hMm) &&

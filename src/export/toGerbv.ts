@@ -1478,6 +1478,7 @@ function projectToGerbvLayers(
   /** 金标胶片 ETCH 在 PIN/VIA 之后：Clear 后再铺无孔碎岛。 */
   const etchAfterPadsLayerIds = new Set<number>();
   const filmOutlineLayerIds = new Set<number>();
+  const filmUndefZeroLayerIds = new Set<number>();
   const copperLids = [...meta.entries()]
     .filter(([, m]) => m.conductor)
     .sort((a, b) => a[0] - b[0])
@@ -1539,6 +1540,9 @@ function projectToGerbvLayers(
     }
     if (fpc.split(/\s+/).includes("film_outline")) {
       filmOutlineLayerIds.add(lid);
+    }
+    if (fpc.split(/\s+/).includes("film_undef_zero")) {
+      filmUndefZeroLayerIds.add(lid);
     }
   }
   /** Direct + 同网：不写负片开窗（pad/via 分流；Relief=全开）。同网判定见 isAltiumPlaneSameNet。 */
@@ -2960,11 +2964,15 @@ function projectToGerbvLayers(
   // Cadence 铜胶片若列出 BOARD GEOMETRY/OUTLINE，金标用未定义线宽描已导入板框。
   if (filmOutlineLayerIds.size > 0) {
     const outlineFigIds = new Set<string>();
+    /** 源 LINE 线宽（figure.diameter_mm）；0 = 源未定义宽。 */
+    const figWidthMm = new Map<string, number>();
     for (const row of proj.rows("area_figure")) {
       const name = String(row.figure_name || "");
       if (!name.startsWith("allegro_film_outline")) continue;
       const id = String(row.id || "").trim();
-      if (id) outlineFigIds.add(id);
+      if (!id) continue;
+      outlineFigIds.add(id);
+      figWidthMm.set(id, cellNum(row, "diameter_mm"));
     }
     if (outlineFigIds.size > 0) {
       const contourFig = new Map<string, string>();
@@ -2987,12 +2995,15 @@ function projectToGerbvLayers(
           segFromRow(row, "x1", "y1", "x2", "y2", "cx", "cy", "radius"),
         );
       }
-      // 源 LINE 宽为 0 时，Cadence 胶片按 Undefined line width 6 mil 出图。
-      const outlineStrokeMm = 0.1524;
+      // 源 LINE 有宽按源宽；宽为 0 时按胶片 Undefined line width（6 mil；头为 0 则不出图）。
+      const undefStrokeMm = 0.1524;
       for (const lid of filmOutlineLayerIds) {
         const img = ensure(lid);
-        for (const segs of segsByContour.values()) {
-          if (segs.length) strokeSegs(img, segs, outlineStrokeMm, sampleOpts);
+        for (const [cid, segs] of segsByContour) {
+          if (!segs.length) continue;
+          const srcW = figWidthMm.get(contourFig.get(cid) ?? "") ?? 0;
+          const w = srcW > 0 ? srcW : filmUndefZeroLayerIds.has(lid) ? 0 : undefStrokeMm;
+          if (w > 0) strokeSegs(img, segs, w, sampleOpts);
         }
       }
     }

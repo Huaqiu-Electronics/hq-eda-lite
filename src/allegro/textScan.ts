@@ -493,12 +493,13 @@ function collectEtchTexts(
   magic: number,
   fonts: Map<number, FontBlock>,
   copperCount: number,
+  boardSubToCopper?: Map<number, number>,
 ): AllegroText[] {
   const layout = layoutOf(magic);
   const by31 = new Map<number, number>();
   for (let i = 0; i + kSGraphicSize <= data.length; i++) {
     if (data[i] !== kTypeSGraphic || data[i + 1] !== 0) continue;
-    if (data[i + 2] !== kClassEtchText) continue;
+    if (data[i + 2] !== kClassEtchText && !(boardSubToCopper?.size && data[i + 2] === kClassBoard)) continue;
     const key = u32(data, i + 4);
     if (!key || by31.has(key)) continue;
     by31.set(key, i);
@@ -508,8 +509,11 @@ function collectEtchTexts(
   const seen = new Set<string>();
   for (let i = 0; i + layout.wrapSize <= data.length; i++) {
     if (data[i] !== kTypeStrWrap || data[i + 1] !== 0) continue;
-    if (data[i + 2] !== kClassEtchText) continue;
-    const sub = data[i + 3]!;
+    const isEtch = data[i + 2] === kClassEtchText;
+    // BOARD GEOMETRY/<铜层名>：头部子类名表条目与铜层同名 → 字落该铜层（47「TOP/BOTTOM」）。
+    const boardCopper = data[i + 2] === kClassBoard ? boardSubToCopper?.get(data[i + 3]!) : undefined;
+    if (!isEtch && boardCopper === undefined) continue;
+    const sub = isEtch ? data[i + 3]! : boardCopper!;
     if (sub >= copperCount) continue;
     const sgAt = by31.get(u32(data, i + layout.ptrOff));
     if (sgAt === undefined) continue;
@@ -552,7 +556,19 @@ export function readTexts(board: AllegroBoard, data: Buffer): void {
   const fonts = readFontBlocks(data, board.units, board.magic);
   const refs = collectRefdesTexts(data, board.units, board.magic, fonts);
   const tooling = collectToolingTexts(data, board.units, board.magic, fonts);
-  const etchTexts = collectEtchTexts(data, board.units, board.magic, fonts, board.copperCount);
+  const boardSubToCopper = new Map<number, number>();
+  (board.boardSubNames ?? []).forEach((n, idx) => {
+    const ci = board.layerNames.findIndex((l) => l.toLowerCase() === n.toLowerCase());
+    if (n && ci >= 0) boardSubToCopper.set(idx, ci);
+  });
+  const etchTexts = collectEtchTexts(
+    data,
+    board.units,
+    board.magic,
+    fonts,
+    board.copperCount,
+    boardSubToCopper,
+  );
   board.texts = refs.concat(tooling, etchTexts);
   const silk = refs.filter((t) => t.use === "silk").length;
   const assy = refs.filter((t) => t.use === "assembly").length;

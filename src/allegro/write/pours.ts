@@ -233,6 +233,8 @@ export function writePours(ctx: WriteCtx): void {
       origin_y_mm: String(mmToStore(minY)),
       width_mm: String(mmToStore(maxX - minX)),
       height_mm: String(mmToStore(maxY - minY)),
+      // film 描边源线宽（mm）；0 = 源未定义宽。
+      diameter_mm: String(mmToStore(poly.lineWidthMm ?? 0)),
     });
     edit.addNode(figId);
     const contourId = edit.nextId("area_figure_contour", TableId.AreaFigureContour);

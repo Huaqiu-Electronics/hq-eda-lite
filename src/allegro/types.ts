@@ -157,6 +157,8 @@ export interface AllegroPoly {
   sourceKey?: number;
   /** ETCH VOID rings. Empty for board outlines. */
   holes: AllegroPt[][];
+  /** 板框 LINE 源线宽（mm）；0 = 源未定义宽，按胶片 UndefLineWidth 出图。 */
+  lineWidthMm?: number;
 }
 
 export interface AllegroGfx {
@@ -220,6 +222,8 @@ export interface AllegroBoard {
   units: AllegroUnits;
   copperCount: number;
   layerNames: string[];
+  /** 头部 BOARD GEOMETRY 子类名表（序号=记录 subclass）。 */
+  boardSubNames: string[];
   /**
    * Per-copper layer type from ETCH flags (bit 0x8000 → signal, else plane).
    * Empty when ETCH table absent — writers fall back to name-based roles.
@@ -248,6 +252,8 @@ export interface AllegroBoard {
    * 导出只读该字段，把已导入板框描到对应铜层。
    */
   filmOutlineByLayer: boolean[];
+  /** 同胶片头 UndefLineWidth=0：源宽 0 的 film outline 链不出笔画。 */
+  filmUndefZeroByLayer: boolean[];
   /**
    * 金标铜胶片 G04 含 BOARD GEOMETRY/TOOLING_CORNERS → layer_stack.fpc_layer 含 film_tooling。
    * 导出只读该字段，把已导入 0xFA 工艺字画到对应铜层。

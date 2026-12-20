@@ -7,7 +7,7 @@
  */
 import polygonClipping from "polygon-clipping";
 import { GERBER_EXPORT_PROFILES } from "../export/gerberExportProfile";
-import { kicadInflateRoundMm } from "./kicadClipperSync";
+import { kicadInflatePathsRoundMm, kicadInflateRoundMm } from "./kicadClipperSync";
 
 const DEFAULT_ARC_MAX_SEG_MM =
   GERBER_EXPORT_PROFILES.kicad.sample.arcMaxSegLenMm || 0.05;
@@ -1208,6 +1208,28 @@ function normalizePrimParts(
 
 /** ROUND_ALL_CORNERS 外扩：对齐 KiCad Inflate（Clipper2 Round + maxError 弧差）。 */
 function growOutlineRound(outline: Pt2[], m: number): Pt2[] {
+  // 轮廓可为 keyhole（环带 + 桥）：Clipper 外扩后桥闭合、孔单独成路径。
+  // 单环 API 只回第一条路径会丢孔（0794 pin5 地环 Mask：内孔被填实）；
+  // 多路径结果须把孔重新接回 keyhole。
+  if (m > 0 && outline.length >= 3) {
+    const paths = kicadInflatePathsRoundMm([{ outer: outline, holes: [] }], m);
+    if (paths.length >= 2) {
+      let outerIdx = 0;
+      let best = 0;
+      paths.forEach((r, i) => {
+        const a = Math.abs(signedAreaPts(r));
+        if (a > best) {
+          best = a;
+          outerIdx = i;
+        }
+      });
+      const outerSign = signedAreaPts(paths[outerIdx]!) >= 0;
+      const holes = paths.filter(
+        (r, i) => i !== outerIdx && r.length >= 3 && (signedAreaPts(r) >= 0) !== outerSign,
+      );
+      if (holes.length) return ringsToKeyhole(paths[outerIdx]!, holes);
+    }
+  }
   return kicadInflateRoundMm(outline, m);
 }
 

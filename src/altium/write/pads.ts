@@ -41,7 +41,22 @@ export function hasScopeAllEnabledRule(rules: AltiumRule[], kind: string): boole
 }
 
 /** 焊盘缓存众数外扩（Pads6 mode=1 / ASCII CSE）；供 via/Fill 在无启用板规时对齐。 */
+const padCachedExpandMemo = new WeakMap<AltiumBoard, [number | undefined, number | undefined]>();
 export function padCachedExpandMm(board: AltiumBoard, solder: boolean): number {
+  let memo = padCachedExpandMemo.get(board);
+  if (!memo) {
+    memo = [undefined, undefined];
+    padCachedExpandMemo.set(board, memo);
+  }
+  const mi = solder ? 0 : 1;
+  const hit = memo[mi];
+  if (hit !== undefined) return hit;
+  const v = padCachedExpandMmUncached(board, solder);
+  memo[mi] = v;
+  return v;
+}
+
+function padCachedExpandMmUncached(board: AltiumBoard, solder: boolean): number {
   const hist = new Map<number, number>();
   for (const p of board.pads) {
     const fromRule = solder ? p.solderFromRule : p.pasteFromRule;
@@ -82,12 +97,14 @@ function padExpandMm(
   rules: AltiumRule[],
   kind: string,
   preferName: string,
+  boardCachedMm: number,
 ): number {
   if (!fromRule) return padValue;
   // 仅 SCOPE=All 才覆盖；纯 IsVia 规则留给 via，焊盘用 Pads6/CSE 缓存（AD019/030）。
   if (hasScopeAllEnabledRule(rules, kind)) return ruleExpandMm(rules, kind, preferName);
-  // −1 = 未写入缓存；≥0（含 0）为 Pads6@90 / ASCII CSE。
-  return padValue > -1 + 1e-9 ? padValue : 0;
+  // −1 = 本盘未写入缓存 → 板级 Pads6/CSE 众数（对齐 V5 AltiumPadWrite；AD030 器件 276 全盘 −1，金标 +0.1016）；
+  // ≥0（含 0）为本盘 Pads6@90 / ASCII CSE。
+  return padValue > -1 + 1e-9 ? padValue : boardCachedMm;
 }
 
 /**
@@ -368,6 +385,7 @@ function ensureStack(
       ctx.src.rules,
       "PASTEMASKEXPANSION",
       "PasteMaskExpansion",
+      padCachedExpandMm(ctx.src, false),
     );
     const pasteSize = {
       x: pad.sizeXMm > 1e-9 ? pad.sizeXMm : pad.sizeTopXMm,
@@ -483,6 +501,7 @@ function ensureStack(
     ctx.src.rules,
     "SOLDERMASKEXPANSION",
     "SolderMaskExpansion",
+    padCachedExpandMm(ctx.src, true),
   );
   // CUSE+CSB：底阻焊可独立（含负扩张，AD008）；否则与顶面相同。
   const maskExpBot = pad.solderBotFromCuse ? pad.solderExpBotMm : maskExpTop;
@@ -494,6 +513,7 @@ function ensureStack(
     ctx.src.rules,
     "PASTEMASKEXPANSION",
     "PasteMaskExpansion",
+    padCachedExpandMm(ctx.src, false),
   );
   // 顶阻焊跟 Top 铜；top=0（如 X2）→ 开窗直径=2×exp（金标 Top 0.13）。
   // 底阻焊跟 Bot 铜（无则 Mid）；bot=mid=0 勿继承 top（AD063 安装孔底金标 C0.1=2×0.05，

@@ -33,6 +33,7 @@ export function writeStack(ctx: WriteCtx): void {
   const plotNeg = ctx.src.plotNegByLayer ?? [];
   const etchAfter = ctx.src.etchAfterPadsByLayer ?? [];
   const filmOutline = ctx.src.filmOutlineByLayer ?? [];
+  const filmUndefZero = ctx.src.filmUndefZeroByLayer ?? [];
   const filmTooling = ctx.src.filmToolingByLayer ?? [];
   for (let i = 0; i < copper; i++) {
     if (i > 0) addRow(`Dielectric ${i}`, "dielectric", kDielThickMm);
@@ -58,6 +59,7 @@ export function writeStack(ctx: WriteCtx): void {
       fpc_layer: [
         etchAfter.length === copper && etchAfter[i] ? "etch_after_pads" : "",
         filmOutline.length === copper && filmOutline[i] ? "film_outline" : "",
+        filmOutline.length === copper && filmOutline[i] && filmUndefZero[i] ? "film_undef_zero" : "",
         filmTooling.length === copper && filmTooling[i] ? "film_tooling" : "",
       ]
         .filter(Boolean)
