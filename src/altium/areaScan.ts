@@ -49,14 +49,13 @@ function clockwiseForMinorArc(
 /**
  * ShapeBased 37-byte vertices: (px,py) 轮廓序；isRound = 本顶点→下一为弧。
  * 自由铜区：a1/a2（度）= ASCII SA/EA，逆时针几何区间（可 >180°，AltiumVxRing）；
- * 挖槽/Profile：一律 CW（AD001 Edge）。禁端点劣弧启发（AD070 300° 内凹）。
+ * BoardRegions 切割区亦信 SA/EA；ISBOARDCUTOUT 只标类型，不改弧向（AD056）。
  */
 function readExtendedShapePoints(
   body: Buffer,
   offRef: { off: number },
   count: number,
   pts: AltiumPt[],
-  forceCw = false,
 ): void {
   let pending: {
     cx: number;
@@ -99,9 +98,7 @@ function readExtendedShapePoints(
       pt.cxMm = pending.cx;
       pt.cyMm = pending.cy;
       pt.radiusMm = pending.radius;
-      if (forceCw) {
-        pt.clockwise = true;
-      } else if (pending.hasAngles) {
+      if (pending.hasAngles) {
         const r = pending.radius;
         const sx = pending.cx + r * Math.cos((pending.sa * Math.PI) / 180);
         const sy = pending.cy + r * Math.sin((pending.sa * Math.PI) / 180);
@@ -141,9 +138,7 @@ function readExtendedShapePoints(
       first.cxMm = pending.cx;
       first.cyMm = pending.cy;
       first.radiusMm = pending.radius;
-      if (forceCw) {
-        first.clockwise = true;
-      } else if (pending.hasAngles) {
+      if (pending.hasAngles) {
         const r = pending.radius;
         const sx = pending.cx + r * Math.cos((pending.sa * Math.PI) / 180);
         const sy = pending.cy + r * Math.sin((pending.sa * Math.PI) / 180);
@@ -248,9 +243,8 @@ function parseOneRegion(
   const num = rd32(body, offRef.off);
   offRef.off += 4;
   if (extended) {
-    // 挖槽强制 CW；自由铜区 a1/a2=SA/EA（AD070 优弧内凹；AD008 短弧同口径）。
-    const forceCw = !!region.boardCutout;
-    readExtendedShapePoints(body, offRef, num + 1, region.pts, forceCw);
+    // BoardRegions/Regions6 均以记录的 SA/EA 定弧向；切割区标志不改变圆角方向。
+    readExtendedShapePoints(body, offRef, num + 1, region.pts);
   } else {
     for (let i = 0; i < num; i++) {
       if (offRef.off + 16 > body.length) break;

@@ -132,7 +132,19 @@ function padCopperLayerIds(
     const d2 =
       (seg.x2Mm - worldXMm) * (seg.x2Mm - worldXMm) +
       (seg.y2Mm - worldYMm) * (seg.y2Mm - worldYMm);
-    if (d1 > padR2 && d2 > padR2) continue;
+    // A same-net track can cross a round pad with both endpoints outside it.
+    // Copper touches when the segment centerline is within both copper radii.
+    const dx = seg.x2Mm - seg.x1Mm;
+    const dy = seg.y2Mm - seg.y1Mm;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 > 0
+      ? Math.max(0, Math.min(1, ((worldXMm - seg.x1Mm) * dx + (worldYMm - seg.y1Mm) * dy) / len2))
+      : 0;
+    const sx = seg.x1Mm + t * dx - worldXMm;
+    const sy = seg.y1Mm + t * dy - worldYMm;
+    const touchR = pad.sizeXMm * 0.5 + Math.max(0, seg.widthMm) * 0.5;
+    const crossesRoundPad = pad.shape.toLowerCase() === "circle" && sx * sx + sy * sy <= touchR * touchR;
+    if (d1 > padR2 && d2 > padR2 && !crossesRoundPad) continue;
     const lid = mapKicadLayer(seg.layer, copper, copperNames);
     if (lid != null && enabled.has(lid)) keep.add(lid);
   }
