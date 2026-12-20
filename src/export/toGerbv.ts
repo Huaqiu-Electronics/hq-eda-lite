@@ -2964,7 +2964,7 @@ function projectToGerbvLayers(
   // Cadence 铜胶片若列出 BOARD GEOMETRY/OUTLINE，金标用未定义线宽描已导入板框。
   if (filmOutlineLayerIds.size > 0) {
     const outlineFigIds = new Set<string>();
-    /** 源 LINE 线宽（figure.diameter_mm）；0 = 源未定义宽。 */
+    /** 源 LINE 线宽。hqpcbx `diameter_mm` 与其它长度字段同为 DBU，导出描边用 mm；0 = 源未定义宽。 */
     const figWidthMm = new Map<string, number>();
     for (const row of proj.rows("area_figure")) {
       const name = String(row.figure_name || "");
@@ -2972,7 +2972,7 @@ function projectToGerbvLayers(
       const id = String(row.id || "").trim();
       if (!id) continue;
       outlineFigIds.add(id);
-      figWidthMm.set(id, cellNum(row, "diameter_mm"));
+      figWidthMm.set(id, mm(cellNum(row, "diameter_mm")));
     }
     if (outlineFigIds.size > 0) {
       const contourFig = new Map<string, string>();
