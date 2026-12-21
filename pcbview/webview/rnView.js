@@ -1180,7 +1180,7 @@ export function createRnView() {
         ctx.textBaseline = canvasTextBaseline(t.baseline)
         ctx.fillStyle = isSelKey(selKeys, `text:${ti}`) ? selHex(opts) : (layerColor(opts, t.layer_id) || '#cfd8e3')
         ctx.font = `${Math.max(1, fontPx)}px Arial, "IBM Plex Sans", sans-serif`
-        ctx.fillText(t.text || '', 0, 0, t.maxWidth > 0 ? t.maxWidth * ppm : undefined)
+        ctx.fillText(t.text || '', 0, 0)
         ctx.restore()
       }
     }

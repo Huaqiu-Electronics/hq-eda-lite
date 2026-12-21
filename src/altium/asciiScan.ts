@@ -24,7 +24,7 @@ import {
   resolveAsciiRegionCompFromPads,
   type AsciiTrackRaw,
 } from "./asciiPrim.js";
-import { altiumLayerFromName } from "./layers.js";
+import { altiumLayerDisplayName, altiumLayerFromName } from "./layers.js";
 import {
   altiumPlotLayerName,
   fillAltiumSheet,
@@ -35,6 +35,7 @@ import { fillAltiumRuleFromProps } from "./ruleScan.js";
 import { parseAltiumStack } from "./stackScan.js";
 import {
   applyAltiumTextAnchor,
+  applyAltiumTextJustAlignOnly,
   applyPhysicalDesignators,
   strokeLocalInsetDeltaMm,
   expandAltiumSpecialText,
@@ -55,7 +56,7 @@ import {
   type AltiumRule,
   type AltiumText,
 } from "./types.js";
-import { quantizeFlashXyAltiumF32, type PropMap } from "./util.js";
+import { altiumOriginQuant, quantizeFlashXyAltiumF32, type PropMap } from "./util.js";
 
 function parseAsciiStrokeFont(token: string): AltiumStrokeFont {
   const t = token.trim().toUpperCase();
@@ -194,6 +195,8 @@ function fillAsciiText(
   if (text.altiumLayer <= 0) text.altiumLayer = 33;
   text.xMm = asciiLenMm(props.get("X") ?? "");
   text.yMm = asciiLenMm(props.get("Y") ?? "");
+  const storedXMm = text.xMm;
+  const storedYMm = text.yMm;
   text.heightMm = asciiLenMm(props.get("HEIGHT") ?? "");
   if (text.heightMm <= 0) text.heightMm = 1;
   text.angleDeg = Number.parseFloat((props.get("ROTATION") ?? "").trim() || "0");
@@ -306,6 +309,7 @@ function fillAsciiText(
     justValid = true;
   }
   let strokeJc6InsetAfterAnchor = 0;
+  const justCodeRaw = justCode;
   // Stroke justCode=6：小框脚位「1」先内缩 (sw,sw) 再左下；大框先 bottom_center 再内缩。
   if (
     justCode === 6 &&
@@ -327,14 +331,34 @@ function fillAsciiText(
   }
   let boxW = text.boxWidthMm;
   if (text.inverted || text.invertedRect) {
-    const marginMm = asciiLenMm(props.get("INVERTEDTTTEXTBORDER") ?? "");
-    boxW = Math.max(0, text.boxWidthMm - 2 * marginMm);
+    // 金标阴文矩形是外框 INVRECT（AD049 CAM 2 / AD022 LED 1），
+    // INVERTEDTTTEXTBORDER 是框内边距，不能从 just 锚点框宽里扣掉。
+    boxW = text.boxWidthMm;
   } else if (boxW <= 1e-9) {
     // 非反白框：INVRECT* / X1X2 已写入 boxWidthMm；锚点仍要用框宽。
     boxW = text.boxWidthMm;
   }
-  applyAltiumTextAnchor(text, justCode, justValid, boxW);
-  if (strokeJc6InsetAfterAnchor > 0) {
+  // 真框：Altium 写出 JUSTIFICATIONCENETER* 即金标锚点（AD073 OSC Tune）。
+  // 无框位号（AD001 P2）即使带该字段仍以 X/Y 为落点，金标与存储点一致。
+  const hasJc =
+    (isFrame || text.invertedRect) &&
+    props.has("JUSTIFICATIONCENETERX") &&
+    props.has("JUSTIFICATIONCENETERY");
+  const jcX = hasJc ? asciiLenMm(props.get("JUSTIFICATIONCENETERX") ?? "") : 0;
+  const jcY = hasJc ? asciiLenMm(props.get("JUSTIFICATIONCENETERY") ?? "") : 0;
+  // JC≠X/Y：存储点仍是框角，金标落在 JustificationCenter（AD073 OSC Tune）。
+  // JC≡X/Y：该字段未给出新落点，仍走原 just/内缩（AD001 SW1 / 脚位「1」）。
+  const jcMoved =
+    hasJc &&
+    (Math.abs(jcX - storedXMm) > 1e-6 || Math.abs(jcY - storedYMm) > 1e-6);
+  if (jcMoved) {
+    text.xMm = jcX;
+    text.yMm = jcY;
+    applyAltiumTextJustAlignOnly(text, justCodeRaw);
+  } else {
+    applyAltiumTextAnchor(text, justCode, justValid, boxW);
+  }
+    if (strokeJc6InsetAfterAnchor > 0) {
     const d = strokeLocalInsetDeltaMm(
       text.angleDeg,
       strokeJc6InsetAfterAnchor,
@@ -837,19 +861,6 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
   applyPhysicalDesignators(board);
   board.rules = [...rulesByKey.values()];
 
-  for (let i = 0; i < board.texts.length; i++) {
-    const text = board.texts[i]!;
-    const comp =
-      text.compIndex >= 0 && text.compIndex < board.comps.length
-        ? board.comps[text.compIndex]!
-        : null;
-    const layerName =
-      i < textLayerNames.length
-        ? textLayerNames[i]!
-        : altiumPlotLayerName(text.altiumLayer, board.copperCount);
-    expandAltiumSpecialText(text, comp, layerName, board.projectParams);
-  }
-
   parseAltiumStack(boardProps, board.stack, board.notes);
   const copperFromStack = inferAsciiCopper(boardProps);
   if (board.stack.copper.length >= 2) {
@@ -863,14 +874,28 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
       state.hasBottom,
     );
   }
+  for (let i = 0; i < board.texts.length; i++) {
+    const text = board.texts[i]!;
+    const comp =
+      text.compIndex >= 0 && text.compIndex < board.comps.length
+        ? board.comps[text.compIndex]!
+        : null;
+    expandAltiumSpecialText(
+      text,
+      comp,
+      altiumLayerDisplayName(text.altiumLayer, boardProps, board.copperCount),
+      board.projectParams,
+    );
+  }
+  fillAltiumSheet(boardProps, board.sheet);
   flushAsciiTracks(
     rawTracks,
     board.copperCount,
     board.segs,
     board.lines,
     board.stack.copper,
+    altiumOriginQuant(boardProps, board.sheet.xMm, board.sheet.yMm),
   );
-  fillAltiumSheet(boardProps, board.sheet);
   fillAltiumPlanePullback(boardProps, board);
   fillAltiumPlaneNets(boardProps, board.stack);
 
@@ -911,6 +936,35 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
         board.notes.push(
           `ASCII 板框：自 Board VX 合成外框 boardCutout（${outline.pts.length} 点；已有挖槽 ${board.regions.filter((r) => r.boardCutout).length - 1}）。`,
         );
+      } else {
+        let maxCut = null as (typeof board.regions)[number] | null;
+        let best = 0;
+        for (const r of board.regions) {
+          if (!r.boardCutout || r.pts.length < 3) continue;
+          let minX = r.pts[0]!.xMm;
+          let maxX = minX;
+          let minY = r.pts[0]!.yMm;
+          let maxY = minY;
+          for (const p of r.pts) {
+            minX = Math.min(minX, p.xMm);
+            maxX = Math.max(maxX, p.xMm);
+            minY = Math.min(minY, p.yMm);
+            maxY = Math.max(maxY, p.yMm);
+          }
+          const area = Math.max(0, (maxX - minX) * (maxY - minY));
+          if (area > best) {
+            best = area;
+            maxCut = r;
+          }
+        }
+        if (maxCut) {
+          maxCut.pts = outline.pts;
+          maxCut.holes = [];
+          maxCut.name = "BoardOutline";
+          board.notes.push(
+            `ASCII 板框：Profile 用 Board VX 外框（${outline.pts.length} 点）。`,
+          );
+        }
       }
     }
   }

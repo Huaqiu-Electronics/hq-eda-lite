@@ -1859,8 +1859,8 @@ class LiteServer {
         writeJSON(res, { ok: true, session: sid, settings: svc.toJSON() });
         return;
       }
-      const saved = svc.saveRuleJson(body?.settings ?? body);
-      if (!saved.ok) throw boardError(400, saved.error || "DRC settings save failed");
+      const saved = svc.saveRuleJson((body?.settings ?? body) as string | object);
+      if (!saved.ok) throw boardError(400, ("error" in saved ? saved.error : "") || "DRC settings save failed");
       writeJSON(res, { ok: true, session: sid, settings: svc.toJSON() });
     } catch (error) {
       this.writeBoardError(res, error);
@@ -1882,8 +1882,8 @@ class LiteServer {
       if (req.method === "POST") {
         const body = (await readJSON(req)) as { settings?: unknown; save?: unknown } | null;
         if (body?.settings) {
-          const saved = svc.saveRuleJson(body.settings);
-          if (!saved.ok) throw boardError(400, saved.error || "DRC settings invalid");
+          const saved = svc.saveRuleJson(body.settings as string | object);
+          if (!saved.ok) throw boardError(400, ("error" in saved ? saved.error : "") || "DRC settings invalid");
           drcSettings = svc.toJSON();
         }
       }

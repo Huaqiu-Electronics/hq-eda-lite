@@ -7,6 +7,7 @@
  */
 import polygonClipping from "polygon-clipping";
 import { GERBER_EXPORT_PROFILES } from "../export/gerberExportProfile";
+import { kicadInflatePathsRoundMm, kicadInflateRoundMm } from "./kicadClipperSync";
 
 const DEFAULT_ARC_MAX_SEG_MM =
   GERBER_EXPORT_PROFILES.kicad.sample.arcMaxSegLenMm || 0.05;
@@ -159,6 +160,44 @@ function toMulti(ringPts: Pt2[]): polygonClipping.MultiPolygon {
   return [[ring]];
 }
 
+/**
+ * 共边/共直径时 polygon-clipping.union 会抛（圆锚∪半矩形 tab，0189 MountingHole）。
+ * 对齐 V5：外推顶点 1e-6→1e-4 再并；仍失败才跳过该片。
+ */
+function nudgeMulti(
+  multi: polygonClipping.MultiPolygon,
+  amount: number,
+): polygonClipping.MultiPolygon {
+  return multi.map((poly) =>
+    poly.map((ring) => {
+      if (ring.length < 3) return ring;
+      let cx = 0;
+      let cy = 0;
+      const open = stripClose(ring as [number, number][]);
+      for (const p of open) {
+        cx += p[0];
+        cy += p[1];
+      }
+      cx /= open.length;
+      cy /= open.length;
+      const out: [number, number][] = open.map(([x, y]) => {
+        let dx = x - cx;
+        let dy = y - cy;
+        const len = Math.hypot(dx, dy);
+        if (len > 1e-12) {
+          dx = (dx / len) * amount;
+          dy = (dy / len) * amount;
+        } else {
+          dx = amount;
+          dy = 0;
+        }
+        return [x + dx, y + dy];
+      });
+      return closeRing(out);
+    }),
+  );
+}
+
 function unionMultis(
   parts: polygonClipping.MultiPolygon[],
 ): polygonClipping.MultiPolygon {
@@ -166,10 +205,32 @@ function unionMultis(
   if (!valid.length) return [];
   let acc = valid[0]!;
   for (let i = 1; i < valid.length; i++) {
+    const next = valid[i]!;
     try {
-      acc = polygonClipping.union(acc, valid[i]!);
+      acc = polygonClipping.union(acc, next);
+      continue;
     } catch {
-      /* skip */
+      /* 共线退化：先外推 next，再外推 acc（对齐 V5 nudgeRing）。 */
+    }
+    let merged = false;
+    for (const amount of [1e-6, 1e-5, 1e-4]) {
+      try {
+        acc = polygonClipping.union(acc, nudgeMulti(next, amount));
+        merged = true;
+        break;
+      } catch {
+        /* try larger nudge */
+      }
+    }
+    if (merged) continue;
+    for (const amount of [1e-5, 1e-4]) {
+      try {
+        acc = polygonClipping.union(nudgeMulti(acc, amount), next);
+        merged = true;
+        break;
+      } catch {
+        /* try larger nudge */
+      }
     }
   }
   return acc;
@@ -254,6 +315,192 @@ function circleRing(cx: number, cy: number, r: number, n?: number): Pt2[] {
   for (let i = 0; i < segs; i++) {
     const t = (i / segs) * Math.PI * 2;
     out.push({ x: cx + r * Math.cos(t), y: cy + r * Math.sin(t) });
+  }
+  return out;
+}
+
+/** KiCad IU：1 mm = 1e6 nm。 */
+const KICAD_IU_PER_MM = 1e6;
+/** BOARD_DESIGN_SETTINGS 缺省弧离散误差，对应 ARC_HIGH_DEF_MM。 */
+const KICAD_ARC_HIGH_DEF_MM = 0.005;
+
+function kiRound(x: number): number {
+  return x >= 0 ? Math.floor(x + 0.5) : Math.ceil(x - 0.5);
+}
+
+function mmToIu(mm: number): number {
+  return kiRound(mm * KICAD_IU_PER_MM);
+}
+
+/** 对齐 KiCad GetArcToSegmentCount：相对误差 acos，整圆最少 8 段。 */
+function kicadArcToSegmentCount(
+  radiusIu: number,
+  errorIu: number,
+  arcDeg = 360,
+): number {
+  const radius = Math.max(1, radiusIu);
+  const error = Math.max(1, errorIu);
+  const rel = error / radius;
+  let arcInc = ((180 / Math.PI) * Math.acos(Math.max(-1, Math.min(1, 1 - rel)))) * 2;
+  arcInc = Math.min(360 / 8, arcInc);
+  return Math.max(kiRound(Math.abs(arcDeg) / arcInc), 2);
+}
+
+/** 对齐 KiCad RotatePoint(int)：IU 平面旋转后回到整数坐标。 */
+function kicadRotateIu(x: number, y: number, deg: number): [number, number] {
+  let a = deg % 360;
+  if (a < 0) a += 360;
+  if (a < 1e-12) return [x, y];
+  if (Math.abs(a - 90) < 1e-9) return [y, -x];
+  if (Math.abs(a - 180) < 1e-9) return [-x, -y];
+  if (Math.abs(a - 270) < 1e-9) return [-y, x];
+  const rad = (a * Math.PI) / 180;
+  const s = Math.sin(rad);
+  const c = Math.cos(rad);
+  return [kiRound(y * s + x * c), kiRound(y * c - x * s)];
+}
+
+/**
+ * 对齐 KiCad TransformCircleToPolygon(center, radiusIu, maxError=ARC_HIGH_DEF, errorLoc)：
+ * 段数取整圆并上取到 8 的倍数，顶点从 delta/2 起、每点 RotatePoint(int) 取整；
+ * ERROR_OUTSIDE 时半径再加 CircleToEndSegmentDeltaRadius（空心环内孔用）。
+ */
+function kicadCircleRingIu(
+  cxIu: number,
+  cyIu: number,
+  radiusIn: number,
+  outside = false,
+): Pt2[] {
+  let radius = radiusIn;
+  if (!(radius > 0)) return [];
+  let numSegs = kicadArcToSegmentCount(radius, mmToIu(KICAD_ARC_HIGH_DEF_MM));
+  numSegs = Math.trunc((numSegs + 7) / 8) * 8;
+  if (outside) {
+    const alpha = Math.PI / numSegs;
+    radius += kiRound(Math.abs(radius * (1 - 1 / Math.cos(alpha))));
+  }
+  const delta = 360 / numSegs;
+  const out: Pt2[] = [];
+  for (let ang = delta / 2; ang < 360 - 1e-9; ang += delta) {
+    const [x, y] = kicadRotateIu(radius, 0, ang);
+    out.push({
+      x: (x + cxIu) / KICAD_IU_PER_MM,
+      y: (y + cyIu) / KICAD_IU_PER_MM,
+    });
+  }
+  return out;
+}
+
+/** 圆锚：入参直径 mm（PAD size.x）；半径按 IU 整除 2（padSize.x / 2）。 */
+function kicadCircleRing(diameterMm: number): Pt2[] {
+  return kicadCircleRingIu(0, 0, Math.trunc(mmToIu(diameterMm) / 2));
+}
+
+/**
+ * EDA_SHAPE::TransformShapeToPolygon(CIRCLE)：filled → circle(r+w/2)；
+ * 否则 TransformRingToPolygon（外圆 INSIDE，内孔 OUTSIDE；inner≤0 退化为实心圆）。
+ */
+function kicadCirclePrimMulti(
+  cMm: Pt2,
+  endMm: Pt2,
+  widthMm: number,
+  filled: boolean,
+): polygonClipping.MultiPolygon {
+  const cx = mmToIu(cMm.x);
+  const cy = mmToIu(cMm.y);
+  const r = kiRound(Math.hypot(mmToIu(endMm.x) - cx, mmToIu(endMm.y) - cy));
+  const w = mmToIu(Math.max(0, widthMm));
+  if (filled) {
+    return toMulti(kicadCircleRingIu(cx, cy, r + Math.trunc(w / 2)));
+  }
+  const inner = r - Math.trunc(w / 2);
+  const outer = inner + w;
+  if (inner <= 0) {
+    return toMulti(kicadCircleRingIu(cx, cy, r + Math.trunc(w / 2)));
+  }
+  const outerRing = kicadCircleRingIu(cx, cy, outer);
+  const innerRing = kicadCircleRingIu(cx, cy, inner, true);
+  try {
+    return polygonClipping.difference(toMulti(outerRing), toMulti(innerRing));
+  } catch {
+    return toMulti(outerRing);
+  }
+}
+
+/**
+ * 对齐 KiCad TransformOvalToPolygon（ERROR_INSIDE）：
+ * 段数取整圆并收到 8 的倍数，端帽从半步起笔，再按线宽 bbox 裁齐。
+ */
+function kicadOvalRing(
+  x1Mm: number,
+  y1Mm: number,
+  x2Mm: number,
+  y2Mm: number,
+  widthMm: number,
+): Pt2[] {
+  const aStart: [number, number] = [mmToIu(x1Mm), mmToIu(y1Mm)];
+  const aEnd: [number, number] = [mmToIu(x2Mm), mmToIu(y2Mm)];
+  const aWidth = mmToIu(widthMm);
+  if (!(aWidth > 0)) return [];
+  const radius = Math.trunc(aWidth / 2);
+  let numSegs = kicadArcToSegmentCount(radius, mmToIu(KICAD_ARC_HIGH_DEF_MM));
+  numSegs = Math.trunc((numSegs + 7) / 8) * 8;
+  const delta = 360 / numSegs;
+  let endp: [number, number] = [aEnd[0] - aStart[0], aEnd[1] - aStart[1]];
+  let startp: [number, number] = [aStart[0], aStart[1]];
+  if (endp[0] < 0) {
+    endp = [aStart[0] - aEnd[0], aStart[1] - aEnd[1]];
+    startp = [aEnd[0], aEnd[1]];
+  }
+  const deltaAngle = (Math.atan2(endp[1], endp[0]) * 180) / Math.PI;
+  const segLen = kiRound(Math.hypot(endp[0], endp[1]));
+  const pts: [number, number][] = [];
+  const add = (x: number, y: number) => {
+    pts.push([x, y]);
+  };
+  add(segLen, radius);
+  for (let ang = delta / 2; ang < 180 - 1e-12; ang += delta) {
+    const [cx, cy] = kicadRotateIu(0, radius, ang);
+    add(cx + segLen, cy);
+  }
+  add(segLen, -radius);
+  add(0, -radius);
+  for (let ang = delta / 2; ang < 180 - 1e-12; ang += delta) {
+    const [cx, cy] = kicadRotateIu(0, -radius, ang);
+    add(cx, cy);
+  }
+  add(0, radius);
+  const half = Math.trunc(aWidth / 2);
+  const bbox: [number, number][] = [
+    [-radius - 2, half],
+    [-radius - 2, -half],
+    [radius + segLen + 2, -half],
+    [radius + segLen + 2, half],
+  ];
+  let ring = pts;
+  try {
+    const clipped = polygonClipping.intersection(
+      [[closeRing(pts)]],
+      [[closeRing(bbox)]],
+    );
+    if (clipped[0]?.[0]?.length) {
+      ring = stripClose(clipped[0][0] as [number, number][]);
+    }
+  } catch {
+    ring = pts;
+  }
+  const out: Pt2[] = [];
+  for (const [x, y] of ring) {
+    const [rx, ry] = kicadRotateIu(x, y, -deltaAngle);
+    const px = (rx + startp[0]) / KICAD_IU_PER_MM;
+    const py = (ry + startp[1]) / KICAD_IU_PER_MM;
+    if (
+      out.length &&
+      Math.hypot(out[out.length - 1]!.x - px, out[out.length - 1]!.y - py) < 1e-12
+    ) {
+      continue;
+    }
+    out.push({ x: px, y: py });
   }
   return out;
 }
@@ -706,21 +953,9 @@ export function multisFromPrimitiveKind(
     if (!c || !e) return [];
     const r = Math.hypot(e.x - c.x, e.y - c.y);
     if (!(r > 0)) return [];
-    if (opts.filled !== false) {
-      const rr = r + Math.max(0, w) * 0.5;
-      return [toMulti(circleRing(c.x, c.y, rr))];
-    }
-    if (w > 1e-12) {
-      const multi = annulusMulti(
-        c.x,
-        c.y,
-        r + w * 0.5,
-        r - w * 0.5,
-        circleSegmentsForRadius(r + w * 0.5),
-      );
-      return multi.length ? [multi] : [];
-    }
-    return [toMulti(circleRing(c.x, c.y, r))];
+    // KiCad：filled → circle(r+w/2)；否则 ring（w=0 的空心圆 inner=r≥外圆，退化为 circle(r)）。
+    // 无线宽的空心圆沿用旧行为（实心 circle(r)），不在此改语义。
+    return [kicadCirclePrimMulti(c, e, w, opts.filled !== false || !(w > 1e-12))];
   }
   if (kind === "gr_rect" || kind === "fp_rect") {
     const a = opts.start;
@@ -794,9 +1029,8 @@ export function ringsFromPrimitiveKind(
       const stroked = strokePolyline(closed, w);
       return stroked.length >= 3 ? [stroked] : [];
     }
-    // fill+width：按 w/2 圆角外扩（等价 KiCad 实心∪描边外轮廓）。
-    // 勿 ring∪strokePolyline：polygon-clipping 在窄齿缝（005 width=0.01）
-    // 易丢掉凹角端点（金标 45 点 / 面积 4.520；旧并集约 28 点 / 4.516 → F.Cu 0.051）。
+    // fill+width：KiCad TransformShapeToPolygon → Inflate(width/2, ROUND_ALL_CORNERS, maxError)。
+    // 勿 Minkowski 圆盘并集：过密后再 DP 会偏离金标 FreePoly（0124 B.Cu 191→49）。
     if (opts.filled !== false && w > 1e-12) {
       const grown = growOutlineRound(ring, w * 0.5);
       return grown.length >= 3 ? [grown] : [ring];
@@ -807,7 +1041,8 @@ export function ringsFromPrimitiveKind(
     const a = opts.start;
     const b = opts.end;
     if (!a || !b || !(w > 1e-12)) return [];
-    const stroked = strokePolyline([a, b], w);
+    // 单段厚线走 KiCad TransformOvalToPolygon，勿再用圆盘∪矩形（0671 金手指顶点偏离金标）。
+    const stroked = kicadOvalRing(a.x, a.y, b.x, b.y, w);
     return stroked.length >= 3 ? [stroked] : [];
   }
   if (kind === "gr_arc" || kind === "fp_arc") {
@@ -842,19 +1077,9 @@ function anchorRing(
   const ay = sizeYMm > 0 ? sizeYMm : ax;
   if (!(ax > 1e-12 && ay > 1e-12)) return null;
   const anchorLower = (anchor || "rect").toLowerCase();
-  if (anchorLower === "circle" && Math.abs(ax - ay) < 1e-9) {
-    return circleRing(0, 0, ax * 0.5, 64);
-  }
   if (anchorLower === "circle") {
-    const n = 64;
-    const rx = ax * 0.5;
-    const ry = ay * 0.5;
-    const ell: Pt2[] = [];
-    for (let i = 0; i < n; i++) {
-      const t = (i / n) * Math.PI * 2;
-      ell.push({ x: rx * Math.cos(t), y: ry * Math.sin(t) });
-    }
-    return ell;
+    // PAD::MergePrimitivesAsPolygon：CIRCLE 锚一律 TransformCircleToPolygon(radius=size.x/2)。
+    return kicadCircleRing(ax);
   }
   return rectRing(ax, ay);
 }
@@ -886,19 +1111,26 @@ export function mergeCustomPadOutline(
     ? unionMultis([toMulti(aRing), ...parts])
     : primOnlyMulti;
   let withAnchor = multiToFreePolyRing(withAnchorMulti);
-  // 共边退化：精确并集反而小于纯 prims → 微外扩锚区再并（对 2540DPI 不可见）。
-  if (
-    aRing &&
-    primOnly.length >= 3 &&
-    ptsArea(withAnchor) < ptsArea(primOnly) * 0.999
-  ) {
-    const nudged = anchorRing(anchor, sizeXMm + 2e-5, sizeYMm + 2e-5);
-    if (nudged) {
+  const anchorOnly = aRing ? multiToFreePolyRing(toMulti(aRing)) : [];
+  // 共边退化两类（对齐 V5 KicadScanUtil nudge）：
+  // 1) 并集面积 < 纯 prims；2) 并集≈纯锚区（union 抛错跳过 prim，0189 圆∪半矩形）。
+  const needNudge =
+    !!aRing &&
+    parts.length > 0 &&
+    ((primOnly.length >= 3 &&
+      ptsArea(withAnchor) < ptsArea(primOnly) * 0.999) ||
+      (anchorOnly.length >= 3 &&
+        ptsArea(withAnchor) <= ptsArea(anchorOnly) * 1.001 + 1e-9));
+  if (needNudge) {
+    for (const pad of [2e-5, 2e-4]) {
+      const nudged = anchorRing(anchor, sizeXMm + pad, sizeYMm + pad);
+      if (!nudged) continue;
       const retryMulti = unionMultis([toMulti(nudged), ...parts]);
       const retry = multiToFreePolyRing(retryMulti);
-      if (ptsArea(retry) >= ptsArea(withAnchor)) {
+      if (ptsArea(retry) > ptsArea(withAnchor) * 1.001) {
         withAnchor = retry;
         withAnchorMulti = retryMulti;
+        break;
       }
     }
   }
@@ -974,30 +1206,31 @@ function normalizePrimParts(
   return (primRings as polygonClipping.MultiPolygon[]).filter((m) => m.length > 0);
 }
 
-/** ROUND_ALL_CORNERS 外扩：顶点圆盘 + 边矩形 Minkowski ∪。 */
+/** ROUND_ALL_CORNERS 外扩：对齐 KiCad Inflate（Clipper2 Round + maxError 弧差）。 */
 function growOutlineRound(outline: Pt2[], m: number): Pt2[] {
-  const grow: Pt2[][] = [outline];
-  const diskN = circleSegmentsForRadius(m);
-  for (const p of outline) {
-    grow.push(circleRing(p.x, p.y, m, diskN));
+  // 轮廓可为 keyhole（环带 + 桥）：Clipper 外扩后桥闭合、孔单独成路径。
+  // 单环 API 只回第一条路径会丢孔（0794 pin5 地环 Mask：内孔被填实）；
+  // 多路径结果须把孔重新接回 keyhole。
+  if (m > 0 && outline.length >= 3) {
+    const paths = kicadInflatePathsRoundMm([{ outer: outline, holes: [] }], m);
+    if (paths.length >= 2) {
+      let outerIdx = 0;
+      let best = 0;
+      paths.forEach((r, i) => {
+        const a = Math.abs(signedAreaPts(r));
+        if (a > best) {
+          best = a;
+          outerIdx = i;
+        }
+      });
+      const outerSign = signedAreaPts(paths[outerIdx]!) >= 0;
+      const holes = paths.filter(
+        (r, i) => i !== outerIdx && r.length >= 3 && (signedAreaPts(r) >= 0) !== outerSign,
+      );
+      if (holes.length) return ringsToKeyhole(paths[outerIdx]!, holes);
+    }
   }
-  for (let i = 0; i < outline.length; i++) {
-    const a = outline[i]!;
-    const b = outline[(i + 1) % outline.length]!;
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const len = Math.hypot(dx, dy);
-    if (len < 1e-12) continue;
-    const nx = (-dy / len) * m;
-    const ny = (dx / len) * m;
-    grow.push([
-      { x: a.x + nx, y: a.y + ny },
-      { x: b.x + nx, y: b.y + ny },
-      { x: b.x - nx, y: b.y - ny },
-      { x: a.x - nx, y: a.y - ny },
-    ]);
-  }
-  return unionRings(grow);
+  return kicadInflateRoundMm(outline, m);
 }
 
 /**
@@ -1042,7 +1275,8 @@ function shrinkOutlineRound(outline: Pt2[], m: number): Pt2[] {
     }
     const shrunk = polygonClipping.difference(toMulti(outline), band);
     const out = largestOuter(shrunk);
-    return out.length >= 3 ? out : outline;
+    // 内缩吃光轮廓时返回空，勿回退原环（0701 chamfer 锡膏 -0.75 曾整块落墨）。
+    return out.length >= 3 ? out : [];
   } catch {
     return outline;
   }

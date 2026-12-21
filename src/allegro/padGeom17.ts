@@ -191,6 +191,7 @@ export function readPadGeom17(
       sizeXMm: units.rawToMm(slot.w),
       sizeYMm: units.rawToMm(slot.h),
       figType: slot.figType,
+      sourceFigType: slot.figType,
       outline: slot.figKey ? [...(figures.get(slot.figKey) ?? [])] : [],
     };
     // type=6 is FIG_RECTANGLE (AllegroPadShape); type=12→11 oblong（同 padScan/Native16）。
@@ -238,6 +239,7 @@ export function readPadGeom17(
       sizeXMm: units.rawToMm(slot.w),
       sizeYMm: units.rawToMm(slot.h),
       figType: slot.figType === kFigOblong12 ? kFigOblong2 : slot.figType,
+      sourceFigType: slot.figType,
       outline: slot.figKey ? [...(figures.get(slot.figKey) ?? [])] : [],
     };
     normalizeDonutLayer(data, padOff + techBase + (14 + role) * kTechStride, units, techLayer);

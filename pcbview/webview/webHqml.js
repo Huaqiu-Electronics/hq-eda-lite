@@ -687,17 +687,6 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap,
         eye.width = pixels('toggle-icon-width', 12)
         eye.height = pixels('toggle-icon-height', 8)
         eye.alt = ''
-        eye.title = String(node[labelField] ?? key)
-        eye.setAttribute('role', 'switch')
-        eye.setAttribute('aria-label', eye.title)
-        eye.setAttribute('aria-checked', String(on))
-        eye.tabIndex = 0
-        eye.addEventListener('keydown', ev => {
-          if (ev.key !== 'Enter' && ev.key !== ' ') return
-          ev.preventDefault()
-          ev.stopPropagation()
-          eye.click()
-        })
         eye.style.position = 'absolute'
         eye.style.left = `${(toggleLeading ? 0 : arrowLeft + 20) + (20 - eye.width) / 2}px`
         eye.addEventListener('click', (ev) => {
@@ -711,7 +700,6 @@ function renderTreeView(host, attrs, data, callHandler, assetBase, assetBlobMap,
           }
           // 眼睛图标就地刷新（HQS 常跳过 setData）
           eye.src = next ? toggleOn : toggleOff
-          eye.setAttribute('aria-checked', String(next))
         })
         row.appendChild(eye)
       }
@@ -1220,21 +1208,6 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
         if (key.indexOf('.') < 0) data[key] = el.value
       })
     }
-  }
-
-  function bindInput(el, handler, modelKey) {
-    if (!el || !handler) return
-    el.addEventListener('input', () => {
-      const v = el.type === 'checkbox' ? el.checked : el.value
-      if (modelKey) {
-        if (String(modelKey).indexOf('.') < 0) data[modelKey] = v
-        else pathSet(data, modelKey, v)
-      }
-      callHandler(handler, {
-        currentTarget: el,
-        detail: { value: v },
-      })
-    })
   }
 
   function callHandler(name, arg) {

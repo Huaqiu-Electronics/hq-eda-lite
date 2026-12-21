@@ -2,7 +2,15 @@
 
 import type { AltiumBody, AltiumFill, AltiumPoly, AltiumPt, AltiumRegion } from "./types.js";
 import { altiumLayerFromName } from "./primScan.js";
-import { parseLenMm, parseProps, rd16, rd32, rdI32, type PropMap } from "./util.js";
+import {
+  auToMm,
+  parseLenMm,
+  parseProps,
+  rd16,
+  rd32,
+  rdI32,
+  type PropMap,
+} from "./util.js";
 
 const kRecRegion = 11;
 const kRecFill = 6;
@@ -39,19 +47,26 @@ function clockwiseForMinorArc(
 }
 
 /**
- * ShapeBased 37-byte vertices: (px,py) is contour order.
- * isRound marks the edge FROM this vertex TO the next as an arc about (cx,cy).
- * Board cutout / Profile：保持旧行为一律 CW（AD001 Edge 挖槽）。
- * 其它自由铜区：按端点取劣弧（AD008 安装孔旁 Region 缺口）。
+ * ShapeBased 37-byte vertices: (px,py) 轮廓序；isRound = 本顶点→下一为弧。
+ * 自由铜区：a1/a2（度）= ASCII SA/EA，逆时针几何区间（可 >180°，AltiumVxRing）；
+ * BoardRegions 切割区亦信 SA/EA；ISBOARDCUTOUT 只标类型，不改弧向（AD056）。
  */
 function readExtendedShapePoints(
   body: Buffer,
   offRef: { off: number },
   count: number,
   pts: AltiumPt[],
-  preferMinorArc = false,
 ): void {
-  let pending: { cx: number; cy: number; radius: number } | null = null;
+  let pending: {
+    cx: number;
+    cy: number;
+    radius: number;
+    sa: number;
+    ea: number;
+    hasAngles: boolean;
+  } | null = null;
+  const dist = (x0: number, y0: number, x1: number, y1: number) =>
+    Math.hypot(x0 - x1, y0 - y1);
   for (let i = 0; i < count; i++) {
     if (offRef.off + 37 > body.length) break;
     const isRound = body[offRef.off]! !== 0;
@@ -64,7 +79,8 @@ function readExtendedShapePoints(
     offRef.off += 8;
     const radius = auToMmAu(rdI32(body, offRef.off));
     offRef.off += 4;
-    // a1/a2（度）仍消费对齐；自由区弧向由端点劣弧决定，挖槽仍强制 CW。
+    const a1 = body.readDoubleLE(offRef.off);
+    const a2 = body.readDoubleLE(offRef.off + 8);
     offRef.off += 16;
 
     const pt: AltiumPt = {
@@ -82,14 +98,36 @@ function readExtendedShapePoints(
       pt.cxMm = pending.cx;
       pt.cyMm = pending.cy;
       pt.radiusMm = pending.radius;
-      pt.clockwise = preferMinorArc
-        ? clockwiseForMinorArc(prev.xMm, prev.yMm, px, py, pending.cx, pending.cy)
-        : true;
+      if (pending.hasAngles) {
+        const r = pending.radius;
+        const sx = pending.cx + r * Math.cos((pending.sa * Math.PI) / 180);
+        const sy = pending.cy + r * Math.sin((pending.sa * Math.PI) / 180);
+        const ex = pending.cx + r * Math.cos((pending.ea * Math.PI) / 180);
+        const ey = pending.cy + r * Math.sin((pending.ea * Math.PI) / 180);
+        pt.clockwise =
+          dist(prev.xMm, prev.yMm, ex, ey) < dist(prev.xMm, prev.yMm, sx, sy);
+      } else {
+        pt.clockwise = clockwiseForMinorArc(
+          prev.xMm,
+          prev.yMm,
+          px,
+          py,
+          pending.cx,
+          pending.cy,
+        );
+      }
       pending = null;
     }
     pts.push(pt);
     if (isRound && radius > 1e-6) {
-      pending = { cx, cy, radius };
+      pending = {
+        cx,
+        cy,
+        radius,
+        sa: a1,
+        ea: a2,
+        hasAngles: Number.isFinite(a1) && Number.isFinite(a2),
+      };
     }
   }
   if (pending && pts.length > 0) {
@@ -100,16 +138,24 @@ function readExtendedShapePoints(
       first.cxMm = pending.cx;
       first.cyMm = pending.cy;
       first.radiusMm = pending.radius;
-      first.clockwise = preferMinorArc
-        ? clockwiseForMinorArc(
-            last.xMm,
-            last.yMm,
-            first.xMm,
-            first.yMm,
-            pending.cx,
-            pending.cy,
-          )
-        : true;
+      if (pending.hasAngles) {
+        const r = pending.radius;
+        const sx = pending.cx + r * Math.cos((pending.sa * Math.PI) / 180);
+        const sy = pending.cy + r * Math.sin((pending.sa * Math.PI) / 180);
+        const ex = pending.cx + r * Math.cos((pending.ea * Math.PI) / 180);
+        const ey = pending.cy + r * Math.sin((pending.ea * Math.PI) / 180);
+        first.clockwise =
+          dist(last.xMm, last.yMm, ex, ey) < dist(last.xMm, last.yMm, sx, sy);
+      } else {
+        first.clockwise = clockwiseForMinorArc(
+          last.xMm,
+          last.yMm,
+          first.xMm,
+          first.yMm,
+          pending.cx,
+          pending.cy,
+        );
+      }
     }
   }
 }
@@ -176,6 +222,9 @@ function parseOneRegion(
   region.kind = Number.parseInt(props.get("KIND") ?? "0", 10);
   region.boardCutout = (props.get("ISBOARDCUTOUT") ?? "").toUpperCase() === "TRUE";
   region.keepout = flags2 === 2;
+  region.arcResolutionMm = props.has("ARCRESOLUTION")
+    ? parseLenMm(props.get("ARCRESOLUTION") ?? "")
+    : 0.0127;
   region.pts = [];
   region.holes = [];
   region.polyIndex = -1;
@@ -194,9 +243,8 @@ function parseOneRegion(
   const num = rd32(body, offRef.off);
   offRef.off += 4;
   if (extended) {
-    // 挖槽/Profile 保留强制 CW；自由铜区劣弧（AD008 F.Cu 大孔旁缺口）。
-    const preferMinorArc = !region.boardCutout;
-    readExtendedShapePoints(body, offRef, num + 1, region.pts, preferMinorArc);
+    // BoardRegions/Regions6 均以记录的 SA/EA 定弧向；切割区标志不改变圆角方向。
+    readExtendedShapePoints(body, offRef, num + 1, region.pts);
   } else {
     for (let i = 0; i < num; i++) {
       if (offRef.off + 16 > body.length) break;
@@ -236,6 +284,34 @@ export function parseExtendedMaskModes(
   objectId: "Region" | "Fill" | "Track" | "Arc",
 ): Map<number, number> {
   const out = new Map<number, number>();
+  for (const [idx, info] of parseExtendedMaskInfo(data, objectId)) {
+    out.set(idx, info.mode);
+  }
+  return out;
+}
+
+/** ExtendedPrimitive TYPE=Mask 的正式模式与 Manual 外扩值。 */
+export type AltiumMaskExt = {
+  mode: number;
+  maskMm: number | null;
+  pasteMode: number | null;
+  pasteMm: number | null;
+};
+
+function maskModeFromTok(tok: string): number {
+  const mode = tok.trim().toLowerCase();
+  return mode === "manual" ? 2 : mode === "rule" ? 1 : 0;
+}
+
+/**
+ * `ExtendedPrimitiveInformation/Data`：Region|Fill TYPE=Mask
+ * → 流内序号 → 模式 + Manual 外扩（含锡膏模式；AD099 Fill −39.3701mil / Region Paste=None）。
+ */
+export function parseExtendedMaskInfo(
+  data: Buffer,
+  objectId: "Region" | "Fill" | "Track" | "Arc",
+): Map<number, AltiumMaskExt> {
+  const out = new Map<number, AltiumMaskExt>();
   if (!data.length) return out;
   const idRe = new RegExp(`PRIMITIVEOBJECTID=${objectId}`, "i");
   let pos = 0;
@@ -247,19 +323,30 @@ export function parseExtendedMaskModes(
     }
     const payload = data.subarray(pos + 4, pos + 4 + len);
     pos += 4 + len;
-    const text =
+    const rawText =
       payload.length >= 2 && payload[1] === 0
         ? payload.toString("utf16le")
         : payload.toString("latin1");
+    // 记录尾常带 \\0；末字段 Rule\\0 若不剥掉会被误判成 None（AD054 Paste=Rule）。
+    const text = rawText.replace(/\0/g, "");
     if (!idRe.test(text)) continue;
     const props = parseProps(text.startsWith("|") ? text : `|${text}`);
     if ((props.get("TYPE") ?? "").trim().toLowerCase() !== "mask") continue;
     const idx = Number.parseInt(props.get("PRIMITIVEINDEX") ?? "-1", 10);
     if (!Number.isFinite(idx) || idx < 0) continue;
-    const mode = (props.get("SOLDERMASKEXPANSIONMODE") ?? "None")
-      .trim()
-      .toLowerCase();
-    out.set(idx, mode === "manual" ? 2 : mode === "rule" ? 1 : 0);
+    const mode = maskModeFromTok(props.get("SOLDERMASKEXPANSIONMODE") ?? "None");
+    const maskTok = (props.get("SOLDERMASKEXPANSION_MANUAL") ?? "").trim();
+    const pasteTok = (props.get("PASTEMASKEXPANSIONMODE") ?? "").trim();
+    const pasteManTok = (props.get("PASTEMASKEXPANSION_MANUAL") ?? "").trim();
+    out.set(idx, {
+      mode,
+      maskMm: mode === 2 && maskTok ? parseLenMm(maskTok) : null,
+      pasteMode: pasteTok ? maskModeFromTok(pasteTok) : null,
+      pasteMm:
+        pasteTok && maskModeFromTok(pasteTok) === 2 && pasteManTok
+          ? parseLenMm(pasteManTok)
+          : null,
+    });
   }
   return out;
 }
@@ -276,8 +363,8 @@ export function parseAltiumRegions(
   onlyFree: boolean,
   regions: AltiumRegion[],
   notes: string[] | null,
-  /** ShapeBased type=11 序号 → solderMaskExpMode（ExtendedPrimitive TYPE=Mask）。 */
-  maskModesByStreamIdx?: Map<number, number>,
+  /** ShapeBased type=11 序号 → Mask 正式字段（ExtendedPrimitive TYPE=Mask）。 */
+  maskInfoByStreamIdx?: Map<number, AltiumMaskExt>,
 ): void {
   if (!data.length) return;
   let pos = 0;
@@ -303,8 +390,11 @@ export function parseAltiumRegions(
       holes: [],
     };
     if (parseOneRegion(data.subarray(pos + 5, pos + 5 + subLen), netNames, extended, onlyFree, region)) {
-      const ext = maskModesByStreamIdx?.get(streamIdx);
-      if (ext != null && ext > 0) region.solderMaskExpMode = ext;
+      const ext = maskInfoByStreamIdx?.get(streamIdx);
+      if (ext != null && ext.mode > 0) region.solderMaskExpMode = ext.mode;
+      if (ext?.maskMm != null) region.solderMaskExpMm = ext.maskMm;
+      if (ext?.pasteMode != null) region.pasteMaskExpMode = ext.pasteMode;
+      if (ext?.pasteMm != null) region.pasteMaskExpMm = ext.pasteMm;
       regions.push(region);
     } else bad++;
     streamIdx++;
@@ -318,8 +408,8 @@ export function parseAltiumFills(
   netNames: string[],
   fills: AltiumFill[],
   notes: string[] | null,
-  /** Fills6 流序号 → solderMaskExpMode（ExtendedPrimitive TYPE=Mask）。 */
-  maskModesByStreamIdx?: Map<number, number>,
+  /** Fills6 流序号 → Mask 正式字段（ExtendedPrimitive TYPE=Mask）。 */
+  maskInfoByStreamIdx?: Map<number, AltiumMaskExt>,
 ): void {
   if (!data.length) return;
   let pos = 0;
@@ -343,19 +433,22 @@ export function parseAltiumFills(
     const fill: AltiumFill = {
       altiumLayer: b[0]!,
       keepout: b[2] === 2,
-      x1Mm: auToMmAu(rdI32(b, 13)),
-      y1Mm: auToMmAu(rdI32(b, 17)),
-      x2Mm: auToMmAu(rdI32(b, 21)),
-      y2Mm: auToMmAu(rdI32(b, 25)),
+      // Fill 角点与 ASCII milToMmAu 同走 snapGerberMm（AD012 F.Cu 0.5×5 金标）。
+      // Region 外环仍用 auToMmAu，避免 snap 后 native_edges 自交。
+      x1Mm: auToMm(rdI32(b, 13)),
+      y1Mm: auToMm(rdI32(b, 17)),
+      x2Mm: auToMm(rdI32(b, 21)),
+      y2Mm: auToMm(rdI32(b, 25)),
       angleDeg: b.readDoubleLE(29),
       netName: "",
       compIndex: rd16(b, 7) === 0xffff ? -1 : rd16(b, 7),
     };
     const net = rd16(b, 3);
     if (net !== kNetNone && net < netNames.length) fill.netName = netNames[net]!;
-    const ext = maskModesByStreamIdx?.get(streamIdx);
-    if (ext != null && ext > 0) fill.solderMaskExpMode = ext;
+    const ext = maskInfoByStreamIdx?.get(streamIdx);
+    if (ext != null && ext.mode > 0) fill.solderMaskExpMode = ext.mode;
     else fill.solderMaskExpMode = 0;
+    if (ext?.maskMm != null) fill.solderMaskExpMm = ext.maskMm;
     fills.push(fill);
     streamIdx++;
     pos += 5 + subLen;

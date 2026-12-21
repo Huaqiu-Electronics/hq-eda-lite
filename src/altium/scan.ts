@@ -7,8 +7,8 @@ import {
   parseAltiumBodies,
   parseAltiumFills,
   parseAltiumRegions,
+  parseExtendedMaskInfo,
   parseExtendedMaskModes,
-  parseExtendedRegionMaskModes,
 } from "./areaScan.js";
 import { loadAltiumAsciiBoard } from "./asciiScan.js";
 import { boardOutlineFromProps } from "./asciiPrim.js";
@@ -19,6 +19,7 @@ import { parseAltiumModels } from "./modelScan.js";
 import { parseAltiumEmbeddedFonts } from "./fontScan.js";
 import {
   altiumCopperIndex,
+  altiumLayerDisplayName,
   altiumPlotLayerName,
   fillAltiumSheet,
   fillAltiumPlanePullback,
@@ -30,6 +31,7 @@ import {
   parseAltiumTexts,
   parseAltiumSmartUnions,
   parseAltiumWideStrings,
+  rewriteAltiumLayerStackTableFromBoard6,
 } from "./primScan.js";
 import { parseAltiumRules } from "./ruleScan.js";
 import { parseAltiumStack } from "./stackScan.js";
@@ -37,8 +39,12 @@ import { applyPhysicalDesignators, expandAltiumSpecialText, loadAltiumProjectPar
 import type { AltiumBoard, AltiumComp, AltiumLine, AltiumSeg, AltiumVia } from "./types.js";
 import { emptyAltiumBoard } from "./types.js";
 import {
+  altiumOriginQuant,
   auToMm,
+  auToMmDia,
   auToMmFlash,
+  auToMmFromOrigin,
+  auToMmTrack,
   parseLenMm,
   propGet,
   quantizeFlashXyAltiumF32,
@@ -148,6 +154,7 @@ function parseTracks(
   stackCopper?: readonly { altiumIndex: number }[] | null,
   /** Tracks6 流序号 → solderMaskExpMode（ExtendedPrimitive TYPE=Mask）。 */
   maskModesByStreamIdx?: Map<number, number>,
+  origin?: { xAu: number; yAu: number; xMm: number; yMm: number } | null,
 ): void {
   if (!data.length) return;
   let pos = 0;
@@ -169,14 +176,39 @@ function parseTracks(
     }
     const layer = b[0]!;
     const net = rd16(b, 3);
-    const x1Mm = auToMm(rdI32(b, 13));
-    const y1Mm = auToMm(rdI32(b, 17));
-    const x2Mm = auToMm(rdI32(b, 21));
-    const y2Mm = auToMm(rdI32(b, 25));
+    const x1Au = rdI32(b, 13);
+    const y1Au = rdI32(b, 17);
+    const x2Au = rdI32(b, 21);
+    const y2Au = rdI32(b, 25);
     let widthMm = auToMm(rdI32(b, 29));
     if (widthMm <= 0) widthMm = 0.15;
     const maskMode = maskModesByStreamIdx?.get(streamIdx) ?? 0;
     const cu = altiumCopperIndex(layer, copperCount, stackCopper);
+    const copperTrack = cu >= 0;
+    const x1Mm =
+      copperTrack && origin
+        ? auToMmFromOrigin(x1Au, origin.xAu, origin.xMm)
+        : copperTrack
+          ? auToMmTrack(x1Au)
+          : auToMm(x1Au);
+    const y1Mm =
+      copperTrack && origin
+        ? auToMmFromOrigin(y1Au, origin.yAu, origin.yMm)
+        : copperTrack
+          ? auToMmTrack(y1Au)
+          : auToMm(y1Au);
+    const x2Mm =
+      copperTrack && origin
+        ? auToMmFromOrigin(x2Au, origin.xAu, origin.xMm)
+        : copperTrack
+          ? auToMmTrack(x2Au)
+          : auToMm(x2Au);
+    const y2Mm =
+      copperTrack && origin
+        ? auToMmFromOrigin(y2Au, origin.yAu, origin.yMm)
+        : copperTrack
+          ? auToMmTrack(y2Au)
+          : auToMm(y2Au);
     if (cu >= 0) {
       const seg: AltiumSeg = {
         polyIndex: rd16(b, 5),
@@ -212,7 +244,60 @@ function parseTracks(
   if (skipped > 0 && notes) notes.push(`跳过不可映射层走线 ${skipped} 条。`);
 }
 
-function parseVias(data: Buffer, netNames: string[], vias: AltiumBoard["vias"]): void {
+/**
+ * Vias6 分层盘径：`body[74]` PADMODE，`body[75+4*slot]` 直径 AU。
+ * SIMPLE 不写 `layerSizeMm`；0mil → drillMm。
+ */
+function applyViaBinaryLayerSizes(
+  b: Buffer,
+  via: AltiumVia,
+  stackCu: readonly { altiumIndex: number }[],
+  copperCount: number,
+): void {
+  if (b.length <= 74) return;
+  const mode = b[74]!;
+  if (mode !== 1 && mode !== 2) return;
+  if (b.length < 75 + 32 * 4) return;
+  const raw: number[] = [];
+  for (let i = 0; i < 32; i++) raw.push(auToMmDia(rdI32(b, 75 + 4 * i)));
+  const n = stackCu.length >= 2 ? stackCu.length : Math.max(copperCount, 2);
+  const sizes: number[] = [];
+  let differ = false;
+  for (let phys = 0; phys < n; phys++) {
+    const altium =
+      stackCu.length >= 2
+        ? stackCu[phys]!.altiumIndex
+        : phys === 0
+          ? 1
+          : phys === n - 1
+            ? 32
+            : phys + 1;
+    let slot = -1;
+    if (mode === 1) {
+      if (altium === 1) slot = 0;
+      else if (altium === 32) slot = 31;
+      else if (altium >= 2 && altium <= 31) slot = 1;
+    } else if (altium >= 1 && altium <= 32) {
+      slot = altium - 1;
+    }
+    let v = via.sizeMm;
+    if (slot >= 0) {
+      const rawV = raw[slot]!;
+      v = rawV > 1e-9 ? rawV : via.drillMm;
+    }
+    sizes.push(v);
+    if (Math.abs(v - via.sizeMm) > 1e-9) differ = true;
+  }
+  if (differ) via.layerSizeMm = sizes;
+}
+
+function parseVias(
+  data: Buffer,
+  netNames: string[],
+  vias: AltiumBoard["vias"],
+  stackCu: readonly { altiumIndex: number }[],
+  copperCount: number,
+): void {
   if (!data.length) return;
   let pos = 0;
   while (pos + 5 <= data.length) {
@@ -234,7 +319,7 @@ function parseVias(data: Buffer, netNames: string[], vias: AltiumBoard["vias"]):
     const via: AltiumVia = {
       xMm: auToMmFlash(rdI32(b, 13)),
       yMm: auToMmFlash(rdI32(b, 17)),
-      sizeMm: auToMm(rdI32(b, 21)),
+      sizeMm: auToMmDia(rdI32(b, 21)),
       drillMm: auToMm(rdI32(b, 25)),
       netName: "",
       tentTop: (flags1 & 0x20) !== 0,
@@ -250,33 +335,26 @@ function parseVias(data: Buffer, netNames: string[], vias: AltiumBoard["vias"]):
       if (startL > 0) via.startAltiumLayer = startL;
       if (endL > 0) via.endAltiumLayer = endL;
     }
+    // 正式 CPL 位掩码：Vias6 body[58]（与 ASCII CPL 对齐；AD082 实测）。
+    if (b.length > 58) via.planeCpl = b[58]! & 0xff;
     // REMOVEDPADS：body[209+copperIdx]≠0（与 ASCII SerializeLayerHash 逐层一致；AD046）。
     if (b.length >= 209 + 32) {
       const um = Array.from(b.subarray(209, 209 + 32), (v) => v !== 0);
       if (um.some(Boolean)) via.unusedMidRemoved = um;
     }
-    // 分层盘径：body[76+4*copperIdx] 的 **低 16 位** 非 0 → sizeMm，0 → drillMm。
-    // 高 16 位从 Mid6 槽起常有脏值（0x2000…），不可整字判非 0（AD028 In6 曾全错成 C,size）。
-    // 与 ASCII TOP/MID/BOTTOM SIZE 对齐；无 0 槽 → 不设（各层 sizeMm）。
-    if (b.length >= 76 + 4) {
-      const nSlots = Math.min(32, Math.floor((Math.min(b.length, 209) - 76) / 4));
-      if (nSlots > 0) {
-        const sizes: number[] = [];
-        let anyZero = false;
-        let anyPad = false;
-        for (let i = 0; i < nSlots; i++) {
-          const flagLo = rd32(b, 76 + 4 * i) & 0xffff;
-          if (flagLo !== 0) {
-            sizes.push(via.sizeMm);
-            anyPad = true;
-          } else {
-            sizes.push(via.drillMm);
-            anyZero = true;
-          }
-        }
-        if (anyZero) via.layerSizeMm = sizes;
+    applyViaBinaryLayerSizes(b, via, stackCu, copperCount);
+    // Via 阻焊：body[66]=CSEV（1=Rule 2=Manual），body[54]=CSE/Manual AU（对齐 Pads6
+    // mode@102 / man@90；AD044 Manual+CSE → 开窗=size+2×CSE，勿套板规）。
+    if (b.length > 66) {
+      const csev = b[66] ?? 0;
+      if (csev === 2) {
+        via.solderExpMm = b.length >= 58 ? auToMm(rdI32(b, 54)) : 0;
+        via.solderFromRule = false;
+      } else if (csev === 1) {
+        via.solderFromRule = true;
       }
     }
+    if (b.length > 258 && b[258]! !== 0) via.solderFromHoleEdge = true;
     vias.push(via);
     pos += 5 + subLen;
   }
@@ -374,8 +452,15 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
     board.notes,
     board.stack.copper,
     trackMaskModes,
+    altiumOriginQuant(boardProps, board.sheet.xMm, board.sheet.yMm),
   );
-  parseVias(cfb.stream("Vias6/Data"), netNames, board.vias);
+  parseVias(
+    cfb.stream("Vias6/Data"),
+    netNames,
+    board.vias,
+    board.stack.copper,
+    board.copperCount,
+  );
   parseAltiumPads(cfb.stream("Pads6/Data"), netNames, board.pads, board.notes);
   parseAltiumArcs(
     cfb.stream("Arcs6/Data"),
@@ -393,13 +478,14 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
     board.notes,
     smartUnions,
   );
+  rewriteAltiumLayerStackTableFromBoard6(board.texts, boardProps, smartUnions);
   applyPhysicalDesignators(board);
   for (const text of board.texts) {
     const comp = text.compIndex >= 0 && text.compIndex < board.comps.length ? board.comps[text.compIndex]! : null;
     expandAltiumSpecialText(
       text,
       comp,
-      altiumPlotLayerName(text.altiumLayer, board.copperCount),
+      altiumLayerDisplayName(text.altiumLayer, boardProps, board.copperCount),
       board.projectParams,
     );
   }
@@ -414,8 +500,8 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   const shapeRegions = cfb.stream("ShapeBasedRegions6/Data");
   const regions6 = cfb.stream("Regions6/Data");
   const extPrimData = extPrimDataEarly;
-  const regionMaskModes = parseExtendedRegionMaskModes(extPrimData);
-  const fillMaskModes = parseExtendedMaskModes(extPrimData, "Fill");
+  const regionMaskModes = parseExtendedMaskInfo(extPrimData, "Region");
+  const fillMaskModes = parseExtendedMaskInfo(extPrimData, "Fill");
   if (shapeRegions.length > 0) {
     parseAltiumRegions(
       shapeRegions,
@@ -442,7 +528,9 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   } else if (shapeRegions.length > 0) {
     attachAltiumPolyIslands(shapeRegions, true, board.polys, board.notes);
   }
-  recoverPolygonStrokes(board);
+  // 禁止 Clipper 笔画成面/多岛（AD008：1.4 万 hatch 笔画 → 2.6 万孔环 → Cu~507）。
+  // 金标/V5 保留 Polygon 所属 Track/Arc 原笔；不在导入侧做成面联合。
+  // recoverPolygonStrokes 仅供 preview 单测显式调用。
   parseAltiumFills(
     cfb.stream("Fills6/Data"),
     netNames,
@@ -465,40 +553,43 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   parseAltiumPairs(cfb.stream("DifferentialPairs6/Data"), board.diffPairs, board.notes);
   parseAltiumRules(cfb.stream("Rules6/Data"), board.rules, board.notes);
 
-  // Board6 VX/VY：无 ISBOARDCUTOUT Region 时合成外框（AD023/020/055… Profile）。
-  // 与 ASCII `boardOutlineFromProps` 同口径；已有足够大的 boardCutout 则不重复。
+  // Board6 VX/VY 是 Gerber Profile 外框。BoardRegions 层叠切割可以是另一条折线
+  //（AD084 金标起点对齐 VX，不对齐 Layer Stack Region）。较小的 boardCutout 仍作挖槽。
   {
     const outline = boardOutlineFromProps(boardProps);
     if (outline && outline.pts.length >= 3) {
-      const outlineArea = (() => {
-        let minX = outline.pts[0]!.xMm;
+      const bboxArea = (pts: { xMm: number; yMm: number }[]) => {
+        let minX = pts[0]!.xMm;
         let maxX = minX;
-        let minY = outline.pts[0]!.yMm;
+        let minY = pts[0]!.yMm;
         let maxY = minY;
-        for (const p of outline.pts) {
+        for (const p of pts) {
           minX = Math.min(minX, p.xMm);
           maxX = Math.max(maxX, p.xMm);
           minY = Math.min(minY, p.yMm);
           maxY = Math.max(maxY, p.yMm);
         }
         return Math.max(0, (maxX - minX) * (maxY - minY));
-      })();
+      };
+      const outlineArea = bboxArea(outline.pts);
+      let maxCut: (typeof board.regions)[number] | null = null;
       let maxCutArea = 0;
       for (const r of board.regions) {
         if (!r.boardCutout || r.pts.length < 3) continue;
-        let minX = r.pts[0]!.xMm;
-        let maxX = minX;
-        let minY = r.pts[0]!.yMm;
-        let maxY = minY;
-        for (const p of r.pts) {
-          minX = Math.min(minX, p.xMm);
-          maxX = Math.max(maxX, p.xMm);
-          minY = Math.min(minY, p.yMm);
-          maxY = Math.max(maxY, p.yMm);
+        const area = bboxArea(r.pts);
+        if (area > maxCutArea) {
+          maxCutArea = area;
+          maxCut = r;
         }
-        maxCutArea = Math.max(maxCutArea, (maxX - minX) * (maxY - minY));
       }
-      if (maxCutArea < outlineArea * 0.5) {
+      if (maxCut && maxCutArea >= outlineArea * 0.5) {
+        maxCut.pts = outline.pts;
+        maxCut.holes = [];
+        maxCut.name = "BoardOutline";
+        board.notes.push(
+          `板框：Profile 用 Board6 VX 外框（${outline.pts.length} 点）。`,
+        );
+      } else {
         board.regions.push(outline);
         board.notes.push(
           `板框：自 Board6 VX 合成外框 boardCutout（${outline.pts.length} 点）。`,

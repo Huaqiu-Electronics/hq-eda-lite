@@ -726,7 +726,9 @@ function runDrcClearance(db, options = {}) {
     let rule = fallbackMm;
     try {
       const r = rules.getRuleSpaceOfConductors(a.ruleType, a.netId, layer, b.ruleType, b.netId, layer, db);
-      if (r && r.space > 0) rule = r.space;
+      // 铜相关矩阵中的显式零间距有效，不能被 DRC 的缺省值重新放大。
+      const copper = a.ruleType === DesignRuleObjectType.eCopper || b.ruleType === DesignRuleObjectType.eCopper;
+      if (r && (r.space > 0 || (copper && r.space === 0))) rule = r.space;
     } catch {
       /* 规则读取失败走回退 */
     }

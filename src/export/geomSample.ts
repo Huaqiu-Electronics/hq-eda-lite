@@ -98,6 +98,82 @@ export function resolveContourArcCw(
   return deltaCc > Math.PI + 1e-12;
 }
 
+function arcSweepDelta(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  cx: number,
+  cy: number,
+  cw: boolean,
+): number {
+  const a0 = Math.atan2(y1 - cy, x1 - cx);
+  const a1 = Math.atan2(y2 - cy, x2 - cx);
+  let delta = a1 - a0;
+  if (cw) {
+    while (delta > 0) delta -= Math.PI * 2;
+    if (delta === 0) delta = -Math.PI * 2;
+  } else {
+    while (delta < 0) delta += Math.PI * 2;
+    if (delta === 0) delta = Math.PI * 2;
+  }
+  return delta;
+}
+
+/**
+ * Allegro ACTUAL VOID：恰半圆存盘 cw 走错侧时，弧中点落在顶点 AABB 外
+ * （16 高条开窗宽 7.3→9.9≈+2r）。仅纠正「|sweep|≈π 且中点出盒、翻向后入盒」；
+ * 优弧（>π）全翻已证伪（exp_only 升），此处不碰。
+ */
+export function clampArcCwToVertexAabb(segs: SegInput[]): SegInput[] {
+  if (segs.length < 1) return segs;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const s of segs) {
+    for (const [x, y] of [
+      [s.x1, s.y1],
+      [s.x2, s.y2],
+    ] as const) {
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (!Number.isFinite(minX)) return segs;
+  const pad = 100;
+  const inBox = (x: number, y: number) =>
+    x >= minX - pad && x <= maxX + pad && y >= minY - pad && y <= maxY + pad;
+
+  let changed = false;
+  const out = segs.map((s) => {
+    if ((s.st | 0) !== 2) return s;
+    const cx = s.cx ?? 0;
+    const cy = s.cy ?? 0;
+    const r = Math.hypot(s.x1 - cx, s.y1 - cy);
+    if (!(r > 1e-9)) return s;
+    const stored = !!s.cw;
+    const delta = arcSweepDelta(s.x1, s.y1, s.x2, s.y2, cx, cy, stored);
+    // 只收恰半圆错侧；优弧不动。
+    if (Math.abs(Math.abs(delta) - Math.PI) > 1e-9) return s;
+    const a0 = Math.atan2(s.y1 - cy, s.x1 - cx);
+    const mid = (d: number) => {
+      const a = a0 + d / 2;
+      return [cx + r * Math.cos(a), cy + r * Math.sin(a)] as const;
+    };
+    const [mx, my] = mid(delta);
+    if (inBox(mx, my)) return s;
+    const deltaFlip = arcSweepDelta(s.x1, s.y1, s.x2, s.y2, cx, cy, !stored);
+    const [fx, fy] = mid(deltaFlip);
+    if (!inBox(fx, fy)) return s;
+    changed = true;
+    return { ...s, cw: !stored };
+  });
+  return changed ? out : segs;
+}
+
 function arcPoints(
   x1: number,
   y1: number,

@@ -1,5 +1,6 @@
 import { zonePolygons } from "./zonePolygons";
-import type { KicadBoard, KicadLine, KicadPt } from "../types";
+import { CurveMath } from "../../geometry/curveMath";
+import type { KicadArc, KicadBoard, KicadLine, KicadPt } from "../types";
 import { decodeFillRings } from "../fillRings";
 import { fractureFilledPoly } from "../fractureFilledPoly";
 import { LAYER, mapKicadLayer, mmToStore } from "../layers";
@@ -7,7 +8,7 @@ import { TBL } from "./ids";
 import type { WriteCtx } from "./context";
 
 /** 只在精确拼接失败时匹配唯一近邻。原始描边仍用于 Gerber，匹配只作用于板域。 */
-function joinOutlineEnds(segments: {a: KicadPt; b: KicadPt}[]) {
+function joinOutlineEnds(segments: OutlineEdge[]) {
   const points = segments.flatMap(s => [s.a, s.b]);
   const groups = new Map<string, KicadPt[]>();
   for (const point of points) {
@@ -25,55 +26,72 @@ function joinOutlineEnds(segments: {a: KicadPt; b: KicadPt}[]) {
     const j = ends.indexOf(matches[0]);
     if (j <= i || candidates[j].length !== 1) continue;
     // 不把单独的小线段折叠为点。10 µm 是端点匹配上限，超限继续交由拓扑校验。
-    if (Math.floor(points.indexOf(ends[i]) / 2) === Math.floor(points.indexOf(ends[j]) / 2)) continue;
-    Object.assign(ends[j], ends[i]);
+    const first = segments[Math.floor(points.indexOf(ends[i]) / 2)];
+    const second = segments[Math.floor(points.indexOf(ends[j]) / 2)];
+    if (first === second) continue;
+    // 圆弧端点必须仍在支撑圆上。优先移动直线；两弧之间的小缝用短线连接。
+    if (first.arc && second.arc) segments.push({ a: ends[i], b: ends[j] });
+    else if (second.arc) Object.assign(ends[i], ends[j]);
+    else Object.assign(ends[j], ends[i]);
   }
 }
 
-function chainOutline(lines: KicadLine[]): KicadPt[][] {
-  const unused = lines.map((l) => ({
-    a: { xMm: l.x1Mm, yMm: l.y1Mm },
-    b: { xMm: l.x2Mm, yMm: l.y2Mm },
-  }));
-  joinOutlineEnds(unused);
+type OutlineEdge = { a: KicadPt; b: KicadPt; arc?: KicadArc };
+
+/** 弧参数属于有向边。写出点列时才挂到终点，保证头插和反向拼接都能保留原弧。 */
+function outlineEnd(edge: OutlineEdge, reverse = false): KicadPt {
+  const point = reverse ? edge.a : edge.b;
+  if (!edge.arc) return point;
+  const { cxMm, cyMm, radiusMm, clockwise } = edge.arc;
+  return { ...point, isArc: true, cxMm, cyMm, radiusMm, clockwise: reverse ? !clockwise : clockwise };
+}
+
+/** 三点反算圆心时，中点取整可能使相切的板边多出一个交点。仅校正偏差在 1 nm 内的轴向圆角。 */
+function normalizeOutlineArc(arc: KicadArc): KicadArc {
+  const x1 = mmToStore(arc.x1Mm), y1 = mmToStore(arc.y1Mm);
+  const x2 = mmToStore(arc.x2Mm), y2 = mmToStore(arc.y2Mm);
+  const radius = Math.abs(x2 - x1);
+  if (!radius || radius !== Math.abs(y2 - y1) || Math.abs(mmToStore(arc.radiusMm) - radius) > 1) return arc;
+  // 两个候选圆心都通过端点，使用原圆心消歧，保留弧向和原始描边。
+  for (const [x, y] of [[x1, y2], [x2, y1]]) {
+    if (Math.abs(mmToStore(arc.cxMm) - x) <= 1 && Math.abs(mmToStore(arc.cyMm) - y) <= 1)
+      return { ...arc, cxMm: x / 1e6, cyMm: y / 1e6, radiusMm: radius / 1e6 };
+  }
+  return arc;
+}
+
+function chainOutline(lines: (KicadLine | KicadArc)[]): KicadPt[][] {
+  const unused: OutlineEdge[] = [];
   const rings: KicadPt[][] = [];
+  for (const line of lines) {
+    const a = { xMm: line.x1Mm, yMm: line.y1Mm };
+    const b = { xMm: line.x2Mm, yMm: line.y2Mm };
+    const arc = "radiusMm" in line ? normalizeOutlineArc(line) : undefined;
+    if (arc && arc.radiusMm > 0 && (arc.fullCircle || Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm) < 1e-9)) {
+      // 整圆分为两条半圆，避免零长边参与其它轮廓的端点匹配。
+      const opposite = { xMm: 2 * arc.cxMm - a.xMm, yMm: 2 * arc.cyMm - a.yMm };
+      rings.push([a, outlineEnd({ a, b: opposite, arc }), outlineEnd({ a: opposite, b: a, arc })]);
+    } else unused.push({ a, b, arc });
+  }
+  joinOutlineEnds(unused);
   const eq = (p: KicadPt, q: KicadPt) =>
-    Math.hypot(p.xMm - q.xMm, p.yMm - q.yMm) < 1e-6;
+    mmToStore(p.xMm) === mmToStore(q.xMm) && mmToStore(p.yMm) === mmToStore(q.yMm);
 
   while (unused.length) {
     const first = unused.pop()!;
-    const ring: KicadPt[] = [first.a, first.b];
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (let i = 0; i < unused.length; i++) {
-        const seg = unused[i];
-        const head = ring[0];
-        const tail = ring[ring.length - 1];
-        if (eq(seg.a, tail)) {
-          ring.push(seg.b);
-          unused.splice(i, 1);
-          grew = true;
-          break;
-        }
-        if (eq(seg.b, tail)) {
-          ring.push(seg.a);
-          unused.splice(i, 1);
-          grew = true;
-          break;
-        }
-        if (eq(seg.a, head)) {
-          ring.unshift(seg.b);
-          unused.splice(i, 1);
-          grew = true;
-          break;
-        }
-        if (eq(seg.b, head)) {
-          ring.unshift(seg.a);
-          unused.splice(i, 1);
-          grew = true;
-          break;
-        }
+    const ring = [first.a, outlineEnd(first)];
+    while (!eq(ring[0], ring[ring.length - 1])) {
+      const head = ring[0], tail = ring[ring.length - 1];
+      const index = unused.findIndex(s => eq(s.a, tail) || eq(s.b, tail) || eq(s.a, head) || eq(s.b, head));
+      if (index < 0) break;
+      const [seg] = unused.splice(index, 1);
+      if (eq(seg.a, tail)) ring.push(outlineEnd(seg));
+      else if (eq(seg.b, tail)) ring.push(outlineEnd(seg, true));
+      else {
+        // 头插时原首点变成新边的终点；新首点尚无入边。
+        const reverse = eq(seg.a, head);
+        ring[0] = outlineEnd(seg, reverse);
+        ring.unshift(reverse ? seg.b : seg.a);
       }
     }
     if (ring.length >= 3) rings.push(ring);
@@ -107,8 +125,8 @@ function writeContour(
       ring = ring.slice(0, -1);
     }
   }
-  // 双弧整圆去重后仅 2 顶点，仍可写两段弧；无 closeArc 时仍需 ≥3。
-  if (ring.length < 2 || (ring.length < 3 && !closeArc)) return;
+  // 半圆和直径围成的闭环允许直线作为闭合边。
+  if (ring.length < 2 || (ring.length === 2 && !closeArc && !ring[1].isArc)) return;
   for (let i = 0; i < ring.length; i++) {
     const a = ring[i];
     const b = ring[(i + 1) % ring.length];
@@ -141,6 +159,26 @@ export function writeNonCopperZone(
   rings: KicadPt[][],
 ): void {
   for (const ring of rings) {
+    // 丝印：KiCad PlotGerberRegion 按 filled_polygon 自接触割线整环 G36（0972 hatch）。
+    // 拆成外环+LPC 孔会在笔画之后清墨，且孔数>32 必走 LPC。Mask/Paste 仍拆桥。
+    if (/silk/i.test(sourceLayer)) {
+      const id = ctx.board.nextId("area_figure", TBL.AreaFigure);
+      ctx.board.table("area_figure").add({
+        id,
+        obj_type: "2",
+        figure_type: "0",
+        figure_name: "kicad_silk_zone",
+        geometry_type: "4",
+        layer_id: String(layerId),
+        source_shape_type: "3",
+        usage_raw: sourceLayer,
+        is_filled: "1",
+      });
+      ctx.board.addNode(id);
+      writeContour(ctx, id, ring, 1, 0);
+      ctx.stats.filledWritten++;
+      continue;
+    }
     // V5 KicadMaskWrite：精确往返桥 → 外环+孔（contour_type=2）。禁 Clipper/成面启发式。
     const islands = decodeFillRings(ring);
     if (!islands) {
@@ -174,38 +212,35 @@ export function writeNonCopperZone(
 }
 
 export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
-  // Board outline from Edge.Cuts lines (+ arcs as lines approx via endpoints).
-  // 跳过 isTarget（curve 折线）；保留 outlineOnly 端点拓扑边（与 V5 KicadOutline 一致）。
-  const edgeLines = src.graphics.filter(
-    (l) => /edge\.cuts/i.test(l.layer) && !l.isTarget,
-  );
-  for (const arc of src.arcs) {
-    if (/edge\.cuts/i.test(arc.layer)) {
-      edgeLines.push({
-        x1Mm: arc.x1Mm,
-        y1Mm: arc.y1Mm,
-        x2Mm: arc.x2Mm,
-        y2Mm: arc.y2Mm,
-        widthMm: arc.widthMm,
-        layer: arc.layer,
-        ownerRef: "",
-      });
-    }
-  }
-  const rings = chainOutline(edgeLines);
+  // Edge.Cuts 已在扫描后完成 Y 翻转，保留原始圆心和方向供板域及重铺共用。
+  const rings = chainOutline([
+    ...src.graphics.filter(l => /^Edge\.Cuts$/i.test(l.layer) && !l.isTarget),
+    ...src.arcs.filter(a => /^Edge\.Cuts$/i.test(a.layer) && a.radiusMm > 0),
+  ]);
   // 未填充的 Edge.Cuts 矩形与折线是闭合板界，不能只把封装开槽当作主板框。
   for (const poly of src.polys) {
     if (!poly.filled && !poly.isRenderCache && /^Edge\.Cuts$/i.test(poly.layer) && poly.pts.length >= 3)
       rings.push(poly.pts);
   }
   if (rings.length) {
-    // largest ring by bbox area as outer
+    // 板框尺寸与主环选择都要计入弧段经过的极值点。
+    const math = new CurveMath();
     const scored = rings.map((r) => {
       let minX = Infinity,
         minY = Infinity,
         maxX = -Infinity,
         maxY = -Infinity;
-      for (const p of r) {
+      for (const [i, p] of r.entries()) {
+        if (p.isArc && p.radiusMm > 0) {
+          const start = r[(i + r.length - 1) % r.length];
+          const box = math.box({ a: { x: start.xMm, y: start.yMm }, b: { x: p.xMm, y: p.yMm },
+            center: { x: p.cxMm, y: p.cyMm }, radius: p.radiusMm, clockwise: p.clockwise });
+          minX = Math.min(minX, box.minX);
+          minY = Math.min(minY, box.minY);
+          maxX = Math.max(maxX, box.maxX);
+          maxY = Math.max(maxY, box.maxY);
+          continue;
+        }
         minX = Math.min(minX, p.xMm);
         minY = Math.min(minY, p.yMm);
         maxX = Math.max(maxX, p.xMm);
@@ -294,12 +329,12 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
     const onCu = /(^|[.])Cu$/i.test(poly.layer);
     // 非 cache 丝印/铜：bowtie→多 island；outer+hole→同 figure 的孔轮廓。
     const islands =
-      (onSilk || onCu) && !poly.isRenderCache && !onEdge
+      (onSilk || onCu) && !poly.isRenderCache && !onEdge && !poly.holes?.length
         ? fractureFilledPoly(poly.pts)
         : null;
     const chunks: { outer: KicadPt[]; holes: KicadPt[][] }[] = islands?.length
       ? islands
-      : [{ outer: poly.pts, holes: [] }];
+      : [{ outer: poly.pts, holes: poly.holes || [] }];
     for (const chunk of chunks) {
       const figId = ctx.board.nextId("area_figure", TBL.AreaFigure);
       // EdgeCutout / render_cache / 普通填充共用 area_figure 段表。

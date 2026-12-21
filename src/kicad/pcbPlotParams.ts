@@ -81,40 +81,49 @@ export const DEFAULT_KICAD_PCB_PLOT_PARAMS: KicadPcbPlotParams = {
 /**
  * 解析 `(tenting …)`：
  * - 扁平：`none` / `front` / `back` / `both` / `front back`
- * - 嵌套（KiCad 9+ 常见，~132 板）：`(front yes|no) (back yes|no)`
- * `none` 或双侧 no → 开窗；yes → 该侧盖油。
- * @returns null 表示节点不存在。
+ * - 嵌套（KiCad 9+）：`(front yes|no|none) (back …)`
+ *
+ * 板级：`none` → 双侧开窗；yes → 盖油；no → 开窗。
+ * 单孔（forVia）：`none` / `(front none)(back none)` → **继承板级**（返回 null）；
+ * 仅 `yes`/`no` 为显式覆盖（0687 `front/back no` 开窗；0032/0591 `none` 仍盖油≡金标）。
+ * @returns null 表示节点不存在，或单孔未定义（继承板级）。
  */
 export function parseKicadTentingSides(
   tentNode: KicadNode | null | undefined,
+  opts?: { forVia?: boolean },
 ): { front: boolean; back: boolean } | null {
   if (!tentNode) return null;
+  const forVia = !!opts?.forVia;
   const toks: string[] = [];
-  let sawSideFlag = false;
-  let front = false;
-  let back = false;
+  let front: boolean | undefined;
+  let back: boolean | undefined;
   for (let i = 1; i < tentNode.kids.length; i++) {
     const kid = tentNode.kids[i];
     if (kid.isList) {
       const side = head(kid).trim().toLowerCase();
       const on = atomAt(kid, 1).trim().toLowerCase();
-      const yes = on === "yes" || on === "true" || on === "1";
-      if (side === "front") {
-        sawSideFlag = true;
-        front = yes;
-      } else if (side === "back") {
-        sawSideFlag = true;
-        back = yes;
-      }
+      // none = 该侧未定义（继承）；yes/no 才是显式。
+      let val: boolean | undefined;
+      if (on === "yes" || on === "true" || on === "1") val = true;
+      else if (on === "no" || on === "false" || on === "0") val = false;
+      else if (on === "none") val = undefined;
+      else continue;
+      if (side === "front") front = val;
+      else if (side === "back") back = val;
       continue;
     }
     const t = kid.atom.trim().toLowerCase();
     if (t) toks.push(t);
   }
-  if (sawSideFlag) {
-    return { front, back };
+  if (front !== undefined || back !== undefined) {
+    // 嵌套：两侧皆 none → 继承；单侧显式时另一侧也须有值，缺省按开窗 false
+    // 不出现「只写 front no」而 back 静默开窗——KiCad 双侧同写。
+    if (front === undefined && back === undefined) return forVia ? null : { front: false, back: false };
+    return { front: front === true, back: back === true };
   }
   if (toks.length === 0 || toks.includes("none")) {
+    // 板级 none=双侧开窗；单孔扁平 none=未定义→继承板级（0591 金标仍盖油）。
+    if (forVia) return null;
     return { front: false, back: false };
   }
   if (toks.includes("both")) {
@@ -129,17 +138,20 @@ export function parseKicadTentingSides(
 /**
  * 过孔顶/底盖油（Gerber 阻焊开窗）。
  *
- * 伴生 Gerber（KiCad 10.0.8 样例集）只跟板级 `setup.tenting` / `viasonmask`：
- * 单孔 `(tenting …)` 仍扫描入库，但不改变开窗（0567：23 孔 override，金标无对应闪）。
- * 无 tenting 时 viasonmask=true → 双侧开窗，否则双侧盖油。
+ * 单孔显式 `(tenting …)` 覆盖板级（对齐 Pcbnew / 同目录 Gerber：0687 金标
+ * 127 闪 ≡ 127 孔 `tenting (front no)(back no)`）。无单孔时：板级
+ * `setup.tenting`；再无则 viasonmask=true→双侧开窗，否则双侧盖油。
  */
 export function resolveKicadViaTenting(
-  _via: { hasTenting?: boolean; tentFront?: boolean; tentBack?: boolean },
+  via: { hasTenting?: boolean; tentFront?: boolean; tentBack?: boolean },
   plot: Pick<
     KicadPcbPlotParams,
     "hasViaTenting" | "viaTentFront" | "viaTentBack" | "viasOnMask"
   >,
 ): { tentTop: boolean; tentBot: boolean } {
+  if (via.hasTenting) {
+    return { tentTop: !!via.tentFront, tentBot: !!via.tentBack };
+  }
   if (plot.hasViaTenting) {
     return { tentTop: plot.viaTentFront, tentBot: plot.viaTentBack };
   }

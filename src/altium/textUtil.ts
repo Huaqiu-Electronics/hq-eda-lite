@@ -103,6 +103,73 @@ export function strokeLocalInsetDeltaMm(
   return { dx: lx * c - ly * s, dy: lx * s + ly * c };
 }
 
+/**
+ * 仅按 justCode 填写对齐/原点类型，不平移坐标。
+ * ASCII `JUSTIFICATIONCENETER*` / Texts6 bodyLen≥252 的 JustificationCenter
+ * 已是金标落点（AD073 OSC Tune）；再按框宽平移会叠偏。
+ */
+export function applyAltiumTextJustAlignOnly(
+  text: AltiumText,
+  justCode: number,
+): void {
+  const code = justCode >= 1 && justCode <= 9 ? justCode : 3;
+  switch (code) {
+    case 1:
+      text.textAlign = "left";
+      text.textBaseline = "top";
+      text.originType = "top_left";
+      break;
+    case 2:
+      text.textAlign = "left";
+      text.textBaseline = "middle";
+      text.originType = "middle_left";
+      break;
+    case 4:
+      text.textAlign = "center";
+      text.textBaseline = "top";
+      text.originType = "top_center";
+      break;
+    case 5:
+      text.textAlign = "center";
+      text.textBaseline = "middle";
+      text.originType = "center";
+      break;
+    case 6:
+      text.textAlign = "center";
+      text.textBaseline = "bottom";
+      text.originType = "bottom_center";
+      break;
+    case 7:
+      text.textAlign = "right";
+      text.textBaseline = "top";
+      text.originType = "top_right";
+      break;
+    case 8:
+      text.textAlign = "right";
+      text.textBaseline = "middle";
+      text.originType = "middle_right";
+      break;
+    case 9:
+      text.textAlign = "right";
+      text.textBaseline = "bottom";
+      text.originType = "bottom_right";
+      break;
+    case 3:
+    default:
+      text.textAlign = "left";
+      text.textBaseline = "bottom";
+      text.originType = "bottom_left";
+      break;
+  }
+  const hasBox =
+    (text.boxWidthMm || 0) > 1e-6 || (text.boxHeightMm || 0) > 1e-6;
+  if (!hasBox) {
+    text.textAlign = "left";
+    text.textBaseline = "bottom";
+    text.originType = "bottom_left";
+  }
+}
+
 export function applyAltiumTextAnchor(
   text: AltiumText,
   justCode: number,

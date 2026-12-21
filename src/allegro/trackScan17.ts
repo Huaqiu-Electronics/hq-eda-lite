@@ -7,7 +7,6 @@ import {
   etchSubclassLayer,
   kArcSize,
   kClassEtch,
-  kEtchWidthMaxMm,
   kKeyMax,
   kSegSize,
   kTrackBranchOff,
@@ -122,7 +121,7 @@ export function scanSegments17(
     if (layerIndex === undefined) continue;
     if (!inBoard(sx, sy, box) || !inBoard(ex, ey, box)) continue;
     const widthMm = units.rawToMm(width | 0);
-    if (widthMm <= 0 || widthMm > kEtchWidthMaxMm) continue;
+    if (!(widthMm > 0)) continue;
     segs.push({
       x1Mm: units.rawToMm(sx),
       y1Mm: units.rawToMm(sy),
@@ -237,7 +236,7 @@ function appendTrackArcs17(
     );
     if (!solved) continue;
     const widthMm = units.rawToMm(width | 0);
-    if (widthMm <= 0 || widthMm > kEtchWidthMaxMm) continue;
+    if (!(widthMm > 0)) continue;
     seen.add(key);
     board.segs.push({
       x1Mm: units.rawToMm(sx),

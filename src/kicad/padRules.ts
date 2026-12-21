@@ -18,6 +18,7 @@ export function applyPadRules(board: KicadBoard, kicadPath?: string): void {
   if (kicadPath) {
     const text = fs.readFileSync(kicadPath, "utf8");
     const root = parseKicadSexpr(text);
+    // 同时兼容 footprint 和旧版 module，仅在源节点能逐一对应时合并局部规则。
     const sources = [
       ...children(root, "footprint"),
       ...children(root, "module"),
@@ -31,6 +32,7 @@ export function applyPadRules(board: KicadBoard, kicadPath?: string): void {
           const v = Number.parseInt(atomAt(zc, 1), 10);
           if (Number.isFinite(v) && v >= -1 && v <= 3) targetFp.zoneConnect = v;
         }
+        // 先合并板级与封装级阻焊，再用焊盘上的局部设置覆盖。
         const fpMask = child(sourceFp, "solder_mask_margin");
         if (fpMask) {
           const parsed = numReal(atomAt(fpMask, 1), Number.NaN);
@@ -64,6 +66,7 @@ export function applyPadRules(board: KicadBoard, kicadPath?: string): void {
         for (let padIndex = 0; padIndex < sourcePads.length; padIndex++) {
           const sourcePad = sourcePads[padIndex];
           const targetPad = targetFp.pads[padIndex];
+          // -1 表示继承封装，0 则显式禁止连接。
           const localZc = child(sourcePad, "zone_connect");
           let localConnect = -1;
           if (localZc) {
@@ -72,11 +75,21 @@ export function applyPadRules(board: KicadBoard, kicadPath?: string): void {
           }
           targetPad.zoneConnect =
             localConnect >= 0 ? localConnect : targetFp.zoneConnect;
+          // 热桥角是焊盘局部角度，与封装旋转分开，显式 0° 不能被默认值覆盖。
+          // 保留实际角度，方向枚举在按网络和层汇总铜区时解析。
+          const angle = child(sourcePad, "thermal_bridge_angle");
+          if (angle) {
+            const raw = atomAt(angle, 1);
+            if (angle.kids.length !== 2 || !raw.trim() || !Number.isFinite(Number(raw)))
+              throw new Error("KiCad pad thermal_bridge_angle 无效");
+            targetPad.thermalBridgeAngle = Number(raw);
+          }
           const gap = child(sourcePad, "thermal_gap");
           if (gap) {
             const v = numReal(atomAt(gap, 1), Number.NaN);
             if (Number.isFinite(v) && v >= 0) targetPad.thermalGapMm = v;
           }
+          // 新版使用 thermal_bridge_width，未声明时保留扫描阶段读取的旧 thermal_width。
           const bridge = child(sourcePad, "thermal_bridge_width");
           if (bridge) {
             const v = numReal(atomAt(bridge, 1), Number.NaN);
@@ -93,6 +106,7 @@ export function applyPadRules(board: KicadBoard, kicadPath?: string): void {
             targetPad.hasSolderMaskMargin = true;
             targetPad.solderMaskMarginMm = targetFp.solderMaskMarginMm;
           }
+          // 钢网尺寸同时受绝对收缩量和比例控制，两个参数独立继承。
           const padPasteMargin = child(sourcePad, "solder_paste_margin");
           const padPasteRatio =
             child(sourcePad, "solder_paste_margin_ratio") || child(sourcePad, "solder_paste_ratio");

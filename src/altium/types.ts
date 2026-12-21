@@ -64,19 +64,37 @@ export interface AltiumVia {
   startAltiumLayer?: number;
   endAltiumLayer?: number;
   /**
+   * 正式 `CPL`：已连接 Internal Plane 位掩码（bit0=Plane1）。
+   * ASCII `CPL=`；Vias6 `body[58]`。导出 Direct 同网按该位免开窗。
+   */
+  planeCpl?: number;
+  /**
    * Via `REMOVEDPADS` / Vias6 body[209+copperIdx]：内层已移除铜环。
    * copperIdx 与 Pad 相同（0=Top…）；导出 `_um` 跳过暗闪。
    */
   unusedMidRemoved?: boolean[];
   /**
    * 各铜层盘径（mm），下标 = 物理铜序（0=Top…）。
-   * ASCII `TOPLAYERSIZE`/`MIDLAYER{n}SIZE`/`BOTTOMLAYERSIZE`；Vias6 `body[76+4*idx]`
-   * 非 0 → `sizeMm`，0 → `drillMm`（金标 In* 对 0mil 层闪 C,hole，AD028）。
-   * 缺省（无分层字段）→ 各层均 `sizeMm`。
+   * ASCII `TOPLAYERSIZE`/`MIDLAYER{n}SIZE`/`BOTTOMLAYERSIZE`。
+   * Vias6：`body[74]`=`PADMODE`（0=SIMPLE 各层 `DIAMETER`；1=TOP_MIDDLE_BOTTOM
+   * 槽 0/1/31；2=FULL_STACK 槽=`altiumIndex−1`，Bottom=31）。
+   * `body[75+4*slot]` 为该层直径 AU；0 → `drillMm`（金标 In* 对 0mil 层闪 C,hole）。
+   * 缺省（SIMPLE / 无分层字段）→ 各层均 `sizeMm`。
    */
   layerSizeMm?: number[];
   /** ASCII `BOTTOMLAYERSIZE`；write 时并入 `layerSizeMm[last]`。 */
   sizeBotMm?: number;
+  /**
+   * Via 阻焊单边外扩（mm）。与 Pad `solderExpMm` 同口径：
+   * ASCII `CSEV=2`/`SOLDERMASKEXPANSIONMODE=Manual` → `SOLDERMASKEXPANSION_MANUAL`，≈0 则用 `CSE`；
+   * Vias6 `body[66]`=2 + `body[54]` i32 AU（AD044 Manual 0 / 0.7874mil）。
+   * `solderFromRule=false` 时 write 用此值（可 0）；未置 / Rule 仍走板规/`IsVia`。
+   */
+  solderExpMm?: number;
+  /** false = Manual（跟 `solderExpMm`）；true/缺省 = 跟规则。 */
+  solderFromRule?: boolean;
+  /** Vias6 body[258] / ASCII SOLDERMASKEXPANSIONFROMHOLEEDGE：手动外扩基径=孔径（AD042）。 */
+  solderFromHoleEdge?: boolean;
 }
 
 export interface AltiumPad {
@@ -98,13 +116,27 @@ export interface AltiumPad {
   sizeTopYMm: number;
   sizeMidXMm: number;
   sizeMidYMm: number;
+  /**
+   * 逐内层铜尺寸（mm），下标 = Mid 序号（1=Mid1/MIDXSIZE，2=MID2XSIZE…）。
+   * 缺项回退 `sizeMidX/YMm`。AD058 安装孔 Mid2/Mid3=4mm、Mid1=5mm。
+   */
+  sizeMidXByLayer?: number[];
+  sizeMidYByLayer?: number[];
   sizeBotXMm: number;
   sizeBotYMm: number;
   drillMm: number;
   slotLenMm: number;
   /**
+   * ASCII `HOLETYPE=1` / APAD6 holeshape=1：方孔或矩形孔。
+   * 金标平面开窗为 R（AD030 1.2064×3.4064、AD100 R,1.1×1.2）；HOLETYPE=2 仍为 O。
+   */
+  slotRect: boolean;
+  /** ASCII `HOLEROTATION` / APAD6 slotrot：钻槽相对焊盘局部角（度）。 */
+  slotAngleDeg: number;
+  /**
    * Pads6 subs[5] hole_offset[0]（焊盘局部坐标）。
-   * SMD 无孔时 Altium Gerber 仍用该偏移闪铜（AD001 U5 ±0.1 / SW3 ±0.15）。
+   * 铜/阻焊闪点相对 LOCATION 偏移；PTH 孔心仍在 LOCATION（AD058 金标孔 −83.2,50.2 / 铜 −83.0,50.0）。
+   * SMD 无孔时把偏移并入闪点（AD001 U5 ±0.1 / SW3 ±0.15）。
    */
   holeOffsetXMm: number;
   holeOffsetYMm: number;
@@ -179,11 +211,10 @@ export interface AltiumPad {
 
 /**
  * Map Pads6 shape byte + size → circle/oval/roundrect flags for one layer.
- * `smdRoundRect`: APAD6 无孔 SMD 的 ROUND → 金标 RoundedRectangle
- * （r=cornerPct%×短边/2；**等边也走 RR**，AD046 Mask C0.7 vs ROUNDEDRECT）。
- * 通孔 ROUND 不等边、无 cornerPct 时即使有 APAD6 仍是胶囊 O（AD003 J200 Z*）。
- * **正式 cornerPct**（APAD6 alt=9 / ASCII CRPCT|ROUNDEDRECTANGLE）时通孔等边也走 RR，
- * 勿塌成 C（AD058 金标 ROUNDEDRECTD 2.5×2.5 r=50%）。
+ * `smdRoundRect`：仅正式圆角（APAD6 alt=9 / ASCII CRPCT|ROUNDEDRECTANGLE）。
+ * SHAPE=ROUND 即使有 APAD6/`REMOVEDPADS` 仍是圆或胶囊（AD010 金标 C,0.35）。
+ * 通孔 ROUND 不等边、无 cornerPct 时是胶囊 O（AD003 J200 Z*）。
+ * **正式 cornerPct** 时通孔等边也走 RR，勿塌成 C（AD058 金标 ROUNDEDRECTD 2.5×2.5 r=50%）。
  */
 export function shapeFlagsFor(
   shape: number,
@@ -192,13 +223,15 @@ export function shapeFlagsFor(
   opts?: { smdRoundRect?: boolean; cornerPct?: number },
 ): { isCircle: boolean; isOval: boolean; cornerRMm: number } {
   if (shape === 1) {
-    // SMD+APAD6 或显式 cornerPct：RoundedRectangle（等边/不等边同一公式）。pct≥100 → 满圆角≡圆。
+    // 仅显式 cornerPct：RoundedRectangle（等边/不等边同一公式）。pct≥100 → 满圆角≡圆。
     // 缺省 50%（AD003 SOT 1.2×0.6→0.15）；AD004/AD046 有 10/18/20/25%。
     if (opts?.smdRoundRect) {
       const pct = opts.cornerPct != null && opts.cornerPct > 0 ? opts.cornerPct : 50;
       const halfMin = 0.5 * Math.min(sizeXMm, sizeYMm);
       const cornerRMm = (pct / 100) * halfMin;
-      if (cornerRMm >= halfMin - 1e-9) {
+      // pct≥100 仅等边才收成圆。不等边满圆角是胶囊圆角矩形（AD049 0.3×1.448 r=0.15），
+      // 金标 %AMROUNDEDRECT，勿写成 C。
+      if (cornerRMm >= halfMin - 1e-9 && Math.abs(sizeXMm - sizeYMm) < 1e-4) {
         return { isCircle: true, isOval: false, cornerRMm: 0 };
       }
       return { isCircle: false, isOval: false, cornerRMm };
@@ -212,10 +245,9 @@ export function shapeFlagsFor(
   return { isCircle: false, isOval: false, cornerRMm: 0 };
 }
 
-/** APAD6/CRPCT 显式圆角，或无孔 SMD+RemoveUnused → 走 RoundedRectangle。 */
+/** 仅正式 CRPCT / APAD6 alt=9 / ROUNDEDRECTANGLE 走 RoundedRectangle。 */
 export function useSmdRoundRect(pad: AltiumPad): boolean {
-  if (pad.cornerPct != null && pad.cornerPct > 0) return true;
-  return pad.removeUnusedPadShapes && !pad.thruHole && pad.drillMm <= 1e-6;
+  return pad.cornerPct != null && pad.cornerPct > 0;
 }
 
 export function applyRoundShape(pad: AltiumPad): void {
@@ -345,6 +377,21 @@ export interface AltiumRegion {
    * 自由铜区仅 Rule/Manual 出阻焊开窗（AD046 底两大 G36）；None 不开（禁一律自由开窗）。
    */
   solderMaskExpMode?: number;
+  /** Manual `SOLDERMASKEXPANSION_MANUAL`（mm）；Rule/缺省走板规。 */
+  solderMaskExpMm?: number;
+  /**
+   * `PASTEMASKEXPANSIONMODE`：0=None 1=Rule 2=Manual。
+   * 缺省 undefined：无正式字段时仍按 SMD 器件铜区出锡膏（AD004）。
+   * 显式 None 不出（AD099 器件 Region）。
+   */
+  pasteMaskExpMode?: number;
+  /** Manual `PASTEMASKEXPANSION_MANUAL`（mm）。 */
+  pasteMaskExpMm?: number;
+  /**
+   * `ARCRESOLUTION`（mm）。缺省 0.5 mil。
+   * Gerber 铜皮：≤0.1 mil 保留真弧（AD005）；更粗则按 0.008 mm 弦高半步折线（AD084）。
+   */
+  arcResolutionMm?: number;
 }
 
 export interface AltiumPoly {
@@ -373,6 +420,8 @@ export interface AltiumFill {
    * 缺省 0：Mode=None 不开阻焊窗（AD097 两大假 R 闪）。
    */
   solderMaskExpMode?: number;
+  /** Manual `SOLDERMASKEXPANSION_MANUAL`（mm）；可为负（AD099 −39.3701mil 收缩至无窗）。 */
+  solderMaskExpMm?: number;
 }
 
 export interface AltiumDim {

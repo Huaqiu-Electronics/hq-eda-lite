@@ -7,7 +7,7 @@ import type { CopperPlan } from "../../board/copper/nativeRun";
 import type { CopperThermal } from "../../board/copper/thermalGeometry";
 import type { CurveSet } from "../../geometry/curveTypes";
 import { createCopperInputCache, prepareCopperInput } from "./input";
-import { kicadBoardGap, spacingResolver } from "./gapRules";
+import { copperBoardGap, spacingResolver } from "./gapRules";
 import { CopperOptions, type CopperRules } from "./options";
 import { CopperSource } from "./source";
 import type { ThermalRule } from "./thermalRules";
@@ -57,8 +57,8 @@ export class CopperFillSvc {
     stamp("object_input_ms");
     plan.board = input.boardOutlines.flatMap(area => this.codec.regions([area.rings]));
     // 读取实时规则，单区预览和分层 worker 使用同一份板边距离快照。
-    if (plan.board.length && rules.values.source_kicad) {
-      plan.boardClearance = kicadBoardGap(db);
+    if (plan.board.length) {
+      plan.boardClearance = copperBoardGap(db, layer);
       plan.ruleSnapshot.boardClearance = plan.boardClearance;
     }
     plan.limits = { copperOut: input.keepouts.flatMap(area => this.codec.regions([area.rings])),
@@ -66,6 +66,12 @@ export class CopperFillSvc {
       routeIn: input.routeIn.flatMap(area => this.codec.regions([area.rings])) };
     stamp("area_geometry_ms");
     if (!rules.avoid) { timing.total_ms = performance.now() - started; return result; }
+    // 非镀钻孔是内部板边，无电气网络，不可作为同网连接点或孤岛根。
+    if (input.mechanicalHoles.length) {
+      const gap = plan.boardClearance ?? copperBoardGap(db, layer);
+      for (const hole of input.mechanicalHoles)
+        plan.obstacles.push({ ...this.geometry.pad(hole, "NPTH", gap), mechanical: true });
+    }
     plan.contacts = [
       ...input.padAnchors.map(item => ({
         id: item.id, net, layer, kind: item.kind, center: { x: item.pad.x, y: item.pad.y },
@@ -94,7 +100,7 @@ export class CopperFillSvc {
     })));
     plan.tracks = input.trackObstacles.map(track => this.geometry.track(track));
     stamp("track_geometry_ms");
-    for (const { id: pinId, netId, kind, pad, clearanceDbu, baseClearanceDbu, holeDbu, holeX, holeY, thermal } of input.padObstacles) {
+    for (const { id: pinId, netId, kind, pad, drill, clearanceDbu, baseClearanceDbu, holeDbu, holeX, holeY, thermal } of input.padObstacles) {
       const obstacle = { ...this.geometry.pad(pad, pinId, clearanceDbu), baseClearance: baseClearanceDbu };
       plan.contacts.push({ id: pinId, net: netId, layer,
         kind,
@@ -103,7 +109,7 @@ export class CopperFillSvc {
         source: { ...pad, holeDbu, holeX, holeY },
       });
       this.addConductor(plan, obstacle, thermal, {
-        id: pinId, center: { x: pad.x, y: pad.y }, w: pad.w, h: pad.h,
+        id: pinId, center: { x: pad.x, y: pad.y }, w: pad.w, h: pad.h, ...(drill ? { kicadDrill: drill } : {}),
         angle: -pad.angle * Math.PI / 180, shape: { ...pad }, rectangular: ["rect", "square", "oval", "rounded_rectangle"].includes(pad.shape),
       });
       if (holeDbu > 0 && (!thermal || thermal.pattern === "none"))
@@ -131,7 +137,7 @@ export class CopperFillSvc {
     return result;
   }
   private addConductor(plan: CopperPlan, obstacle: CopperPlan["obstacles"][number], rule: ThermalRule | undefined,
-    source: Pick<CopperThermal, "id" | "center" | "w" | "h" | "angle" | "rectangular" | "shape">) {
+    source: Pick<CopperThermal, "id" | "center" | "w" | "h" | "angle" | "rectangular" | "shape" | "kicadDrill">) {
     if (!rule || rule.pattern === "none") {
       plan.obstacles.push(obstacle);
     } else if (rule.pattern !== "full") {

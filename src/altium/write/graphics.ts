@@ -1,9 +1,11 @@
-import type { AltiumBoard, AltiumLine, AltiumPt } from "../types.js";
+import type { AltiumBoard, AltiumLine, AltiumPt, AltiumRegion } from "../types.js";
 import { AltiumFontType, AltiumStrokeFont } from "../types.js";
 import {
   isAltiumCopperLayer,
+  isAltiumPlaneStackLayer,
   LayerType,
   mapAltiumLayerId,
+  mapKeepoutLayer,
   mmToStore,
 } from "../layers.js";
 import { TableId, WriteCtx } from "./context.js";
@@ -154,11 +156,7 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
       if (text.isDesignator && !nameOn) continue;
     }
     if (text.fmt.fontType === AltiumFontType.Barcode) continue;
-    // Internal Plane：屏蔽 TTF（导出 G36/%LPC*% 污染负片）；Stroke 层名标注保留。
-    const onPlane =
-      (text.altiumLayer >= 39 && text.altiumLayer <= 54) ||
-      stackCu.some((c) => c.altiumIndex === text.altiumLayer && c.isPlane);
-    if (onPlane && text.fmt.fontType === AltiumFontType.TrueType) continue;
+    // Internal Plane TTF：金标为负片暗绘 G36 开窗（AD013「2」/「B」），勿再屏蔽。
     const layerId = mapAltiumLayerId(text.altiumLayer, copper, stackCu);
     if (layerId == null) continue;
     const labelId = ctx.board.nextId("graphic_label", TableId.GraphicLabel);
@@ -265,15 +263,19 @@ const kAltiumMechanical1 = 57;
 function injectMechProfileArcs(pts: AltiumPt[], src: AltiumBoard): AltiumPt[] {
   if (pts.length < 4) return pts;
   if (pts.some((p) => p.isArc && p.radiusMm > 1e-6)) return pts;
-  const mechArcs = src.arcs.filter(
-    (a) =>
-      a.altiumLayer === kAltiumMechanical1 &&
-      a.widthMm > 0.05 &&
-      a.widthMm < 0.16 &&
-      a.radiusMm > 0 &&
-      !a.fullCircle,
-  );
-  if (mechArcs.length < 4 || pts.length < 8) return pts;
+  // 笔宽：金标 Profile 1mil（0.0254，AD024/013）；AD003≈0.12 / AD004≈0.10 圆角带。
+  // 旧门控 >0.05 漏掉 1mil Profile 弧 → AD024 Edge 弦化 XOR~26。
+  // 勿收 0.0127 装饰弧（AD004 全量 Mech 曾 Edge→5.28）。
+  const mechArcs = src.arcs.filter((a) => {
+    if (a.altiumLayer !== kAltiumMechanical1 || !(a.radiusMm > 0) || a.fullCircle) {
+      return false;
+    }
+    const w = a.widthMm;
+    const profilePen = Math.abs(w - 0.0254) < 1e-4;
+    const filletPen = w > 0.05 && w < 0.16;
+    return profilePen || filletPen;
+  });
+  if (mechArcs.length < 1 || pts.length < 8) return pts;
 
   const rad = (deg: number) => (deg * Math.PI) / 180;
   const nearest = (x: number, y: number, ring: AltiumPt[]): number => {
@@ -288,22 +290,24 @@ function injectMechProfileArcs(pts: AltiumPt[], src: AltiumBoard): AltiumPt[] {
     }
     return best < 0.35 ? bi : -1;
   };
-  const chordOk = (
+  /** 沿 dir(+1/−1) 从 from 走到 to：中间点须贴合圆弧（Profile 短弧常与环下标反向）。 */
+  const chordOkDir = (
     ring: AltiumPt[],
     from: number,
     to: number,
     cx: number,
     cy: number,
     r: number,
+    dir: 1 | -1,
   ): boolean => {
     const n = ring.length;
-    let i = (from + 1) % n;
+    let i = (from + dir + n) % n;
     let steps = 0;
     while (i !== to && steps < n) {
       if (Math.abs(Math.hypot(ring[i]!.xMm - cx, ring[i]!.yMm - cy) - r) > 0.12) {
         return false;
       }
-      i = (i + 1) % n;
+      i = (i + dir + n) % n;
       steps++;
     }
     return steps >= 1 && steps < n / 2;
@@ -312,7 +316,12 @@ function injectMechProfileArcs(pts: AltiumPt[], src: AltiumBoard): AltiumPt[] {
   const ring = pts.map((p) => ({ ...p }));
   // 先在原环上收集全部可替换弧，再一次重建——逐个替换会改索引，AD004 右上角常漏嵌。
   // 金标 G02：endDeg→startDeg（CW）；弧属性落在终点（writeContourSegments 读 b.isArc）。
-  type Rep = { iA: number; iB: number; arc: (typeof mechArcs)[number] };
+  type Rep = {
+    iA: number;
+    iB: number;
+    arc: (typeof mechArcs)[number];
+    dir: 1 | -1;
+  };
   const reps: Rep[] = [];
   const used = new Set<number>();
   for (const arc of mechArcs) {
@@ -323,31 +332,41 @@ function injectMechProfileArcs(pts: AltiumPt[], src: AltiumBoard): AltiumPt[] {
     const iA = nearest(xA, yA, ring);
     const iB = nearest(xB, yB, ring);
     if (iA < 0 || iB < 0 || iA === iB) continue;
-    if (!chordOk(ring, iA, iB, arc.cxMm, arc.cyMm, arc.radiusMm)) continue;
+    let dir: 1 | -1 | 0 = 0;
+    if (chordOkDir(ring, iA, iB, arc.cxMm, arc.cyMm, arc.radiusMm, 1)) dir = 1;
+    else if (chordOkDir(ring, iA, iB, arc.cxMm, arc.cyMm, arc.radiusMm, -1)) {
+      dir = -1;
+    }
+    if (!dir) continue;
     if (used.has(iA) || used.has(iB)) continue;
     used.add(iA);
     used.add(iB);
-    reps.push({ iA, iB, arc });
+    reps.push({ iA, iB, arc, dir });
   }
   if (!reps.length) return pts;
-  const byStart = new Map(reps.map((r) => [r.iA, r]));
+  // 环一律 +1 遍历。dir=+1：在 iA 发射 A→B（CW）；dir=-1：短弦与下标反向，
+  // 先遇到 iB，发射 B→A（CCW=同劣弧），避免 seen 早停漏掉外框（AD028/013 回归）。
+  const byHit = new Map<number, Rep>();
+  for (const r of reps) byHit.set(r.dir === 1 ? r.iA : r.iB, r);
   const n = ring.length;
   const out: AltiumPt[] = [];
   const seen = new Set<number>();
   let i = 0;
   while (seen.size < n) {
     if (seen.has(i)) break;
-    const rep = byStart.get(i);
+    const rep = byHit.get(i);
     if (rep) {
-      let j = i;
-      while (j !== rep.iB) {
+      const from = rep.dir === 1 ? rep.iA : rep.iB;
+      const to = rep.dir === 1 ? rep.iB : rep.iA;
+      let j = from;
+      while (j !== to) {
         seen.add(j);
         j = (j + 1) % n;
       }
-      seen.add(rep.iB);
+      seen.add(to);
       out.push({
-        xMm: ring[rep.iA]!.xMm,
-        yMm: ring[rep.iA]!.yMm,
+        xMm: ring[from]!.xMm,
+        yMm: ring[from]!.yMm,
         isArc: false,
         cxMm: 0,
         cyMm: 0,
@@ -355,15 +374,16 @@ function injectMechProfileArcs(pts: AltiumPt[], src: AltiumBoard): AltiumPt[] {
         clockwise: false,
       });
       out.push({
-        xMm: ring[rep.iB]!.xMm,
-        yMm: ring[rep.iB]!.yMm,
+        xMm: ring[to]!.xMm,
+        yMm: ring[to]!.yMm,
         isArc: true,
         cxMm: rep.arc.cxMm,
         cyMm: rep.arc.cyMm,
         radiusMm: rep.arc.radiusMm,
-        clockwise: true,
+        // A→B 金标 CW；B→A 同劣弧为 CCW。
+        clockwise: rep.dir === 1,
       });
-      i = (rep.iB + 1) % n;
+      i = (to + 1) % n;
     } else {
       seen.add(i);
       out.push({ ...ring[i]! });
@@ -752,6 +772,48 @@ function expandAltiumRing(pts: AltiumPt[], gapMm: number): AltiumPt[] {
   return offsetAltiumRing(pts, gapMm);
 }
 
+/** 多边形有向面积绝对值（mm²）。 */
+function ringAbsAreaMm2(pts: AltiumPt[]): number {
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i]!;
+    const q = pts[(i + 1) % pts.length]!;
+    a += p.xMm * q.yMm - q.xMm * p.yMm;
+  }
+  return Math.abs(a) / 2;
+}
+
+/**
+ * 阻焊 KIND=1 是否为「整板级清窗」源（AD032）：面积 > ½ 内缩板框。
+ * 小板块手绘开窗（AD013 L38×35）不命中，走实心 area_figure。
+ */
+function isSoldermaskBoardClearKind1(
+  region: AltiumRegion,
+  src: AltiumBoard,
+): boolean {
+  if (region.kind !== 1 || region.keepout || region.boardCutout) return false;
+  if (region.altiumLayer !== 37 && region.altiumLayer !== 38) return false;
+  if ((region.compIndex ?? -1) >= 0 || region.polyIndex >= 0) return false;
+  if (region.pts.length < 3) return false;
+  const cutouts = src.regions.filter((r) => r.boardCutout && r.pts.length >= 3);
+  if (!cutouts.length) return false;
+  let outer = cutouts[0]!;
+  let maxArea = -1;
+  for (const c of cutouts) {
+    const xs = c.pts.map((p) => p.xMm);
+    const ys = c.pts.map((p) => p.yMm);
+    const area = (Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys));
+    if (area > maxArea) {
+      maxArea = area;
+      outer = c;
+    }
+  }
+  const gap = ruleExpandMm(src.rules, "BOARDOUTLINECLEARANCE", "BoardOutlineClearance");
+  const insetPts = insetAltiumRing(injectMechProfileArcs(outer.pts, src), gap);
+  if (insetPts.length < 3) return false;
+  return ringAbsAreaMm2(region.pts) > 0.5 * ringAbsAreaMm2(insetPts);
+}
+
 /**
  * AD032：金标阻焊 = 板框内缩 BoardOutlineClearance 整填 − KIND=1 ShapeBased 区 %LPC*% + 焊盘开窗。
  * 导出为 outer(内缩板框) + hole(KIND=1) 的 area_figure，toGerbv 走局部挖空 → 板边阻焊开窗环。
@@ -779,15 +841,7 @@ export function writeSoldermaskEdgeOpenings(ctx: WriteCtx, src: AltiumBoard): vo
   const stackCu = src.stack.copper;
   // AD032：KIND=1 阻焊区≈整板（内缩环挖空）。AD034 仅有小块 KIND=1（~33mm²），
   // 若仍写整板实心会 XOR 五千级（金标仅焊盘闪）。
-  const ringArea = (() => {
-    let a = 0;
-    for (let i = 0; i < insetPts.length; i++) {
-      const p = insetPts[i]!;
-      const q = insetPts[(i + 1) % insetPts.length]!;
-      a += p.xMm * q.yMm - q.xMm * p.yMm;
-    }
-    return Math.abs(a) / 2;
-  })();
+  const ringArea = ringAbsAreaMm2(insetPts);
   for (const altiumLayer of [37, 38]) {
     const region = src.regions.find(
       (r) =>
@@ -800,14 +854,7 @@ export function writeSoldermaskEdgeOpenings(ctx: WriteCtx, src: AltiumBoard): vo
         r.pts.length >= 3,
     );
     if (!region) continue;
-    let holeA = 0;
-    for (let i = 0; i < region.pts.length; i++) {
-      const p = region.pts[i]!;
-      const q = region.pts[(i + 1) % region.pts.length]!;
-      holeA += p.xMm * q.yMm - q.xMm * p.yMm;
-    }
-    holeA = Math.abs(holeA) / 2;
-    if (!(holeA > 0.5 * ringArea)) continue;
+    if (!(ringAbsAreaMm2(region.pts) > 0.5 * ringArea)) continue;
     const layerId = mapAltiumLayerId(altiumLayer, copper, stackCu);
     if (layerId == null) continue;
     writeAreaRing(ctx, insetPts, layerId, `altium_soldermask_edge_${altiumLayer}`, {
@@ -825,18 +872,37 @@ export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
   for (let i = 0; i < src.regions.length; i++) {
     const region = src.regions[i]!;
     if (region.pts.length < 3) continue;
-    // Copper islands/outlines go through writeCopper, not solid area_figure.
-    if (!region.keepout && !region.boardCutout && isAltiumCopperLayer(region.altiumLayer)) {
-      continue;
-    }
     // Board cutouts already written as outline stroke in writeBoardOutline.
     if (region.boardCutout) continue;
+    // Internal Plane Region → 负片 NonConductor G36。
+    // KIND=0：AD013 矩形开窗。KIND=1：金标按 Region 轮廓暗绘
+    //（AD084 62.96；AD036 矩形；AD013 19mm 方窗与 27 顶点圆窗）。
+    // 板框挖槽仍走 boardCutout→Edge。成面 Polygon 仍在 writeCopper 屏蔽。
+    const onPlane = isAltiumPlaneStackLayer(region.altiumLayer, stackCu);
+    if (onPlane && !region.keepout && (region.kind === 0 || region.kind === 1)) {
+      const planeLid = mapAltiumLayerId(region.altiumLayer, copper, stackCu);
+      if (planeLid == null) continue;
+      writeAreaRing(
+        ctx,
+        region.pts,
+        planeLid,
+        `altium_plane_clear_${i}`,
+        { figureType: 0, isFilled: true, holes: region.holes },
+      );
+      ctx.stats.areaWritten = (ctx.stats.areaWritten || 0) + 1;
+      continue;
+    }
+    // Copper islands/outlines go through writeCopper, not solid area_figure.
+    if (!region.keepout && isAltiumCopperLayer(region.altiumLayer, stackCu)) {
+      continue;
+    }
 
     let layerId: number | null = null;
     let figureType = 0;
     let name = region.name || `altium_region_${i}`;
     if (region.keepout) {
-      layerId = mapAltiumLayerId(region.altiumLayer, copper, stackCu) ?? LayerType.Keepout1;
+      // 勿 mapAltiumLayerId：MultiLayer(74)→Outline 会进 Edge G36（AD024/028/013）。
+      layerId = mapKeepoutLayer(region.altiumLayer, copper, stackCu);
       figureType = 2;
       name = region.name || "keepout";
       ctx.stats.keepoutWritten++;
@@ -846,10 +912,19 @@ export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
       // Profile 只收 writeBoardOutline 的外框/挖槽。层 74 上的普通区域
       // （AD002 altium_region_2）不是板框，画进 Edge 会多出整块填充。
       if (layerId === LayerType.Outline) continue;
-      // kind≠0：与 writeCopper 一致，不当实心自由区。AD002 底丝印 kind=1
-      // 圆在金标 Overlay 里不出现（约 2.28 mm²）。
-      // 阻焊 KIND=1 ShapeBased 由 writeSoldermaskEdgeOpenings 写成板边开窗环。
-      if (region.kind !== 0) continue;
+      // kind≠0：丝印 Overlay 跳过（AD002）。Paste L35/36 KIND=1 手绘 → 金标 G36
+      // （AD013×35）。Mask L37/38：小板块手绘同写；整板级清窗仍由
+      // writeSoldermaskEdgeOpenings（面积 >½ 内缩板框）承担（AD032）。
+      if (region.kind !== 0) {
+        const al = region.altiumLayer;
+        if (al === 35 || al === 36) {
+          // Paste KIND=1 artwork
+        } else if (al === 37 || al === 38) {
+          if (isSoldermaskBoardClearKind1(region, src)) continue;
+        } else {
+          continue;
+        }
+      }
       ctx.stats.areaWritten = (ctx.stats.areaWritten || 0) + 1;
     }
     writeAreaRing(ctx, region.pts, layerId, name, {
@@ -867,7 +942,7 @@ export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
     let layerId: number | null;
     let figureType = 0;
     if (fill.keepout) {
-      layerId = mapAltiumLayerId(fill.altiumLayer, copper, stackCu) ?? LayerType.Keepout1;
+      layerId = mapKeepoutLayer(fill.altiumLayer, copper, stackCu);
       figureType = 2;
       ctx.stats.keepoutWritten++;
     } else {
@@ -1084,10 +1159,16 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
     ) {
       continue;
     }
-    const x1 = Math.min(fill.x1Mm, fill.x2Mm) - maskExp;
-    const x2 = Math.max(fill.x1Mm, fill.x2Mm) + maskExp;
-    const y1 = Math.min(fill.y1Mm, fill.y2Mm) - maskExp;
-    const y2 = Math.max(fill.y1Mm, fill.y2Mm) + maskExp;
+    // Manual 用正式外扩（可为负）；Rule 用板规。收缩后无面积则不开窗（AD099 −39.3701mil）。
+    const fillMaskExp =
+      (fill.solderMaskExpMode ?? 0) === 2 && fill.solderMaskExpMm != null
+        ? fill.solderMaskExpMm
+        : maskExp;
+    const x1 = Math.min(fill.x1Mm, fill.x2Mm) - fillMaskExp;
+    const x2 = Math.max(fill.x1Mm, fill.x2Mm) + fillMaskExp;
+    const y1 = Math.min(fill.y1Mm, fill.y2Mm) - fillMaskExp;
+    const y2 = Math.max(fill.y1Mm, fill.y2Mm) + fillMaskExp;
+    if (!(x2 - x1 > 1e-9) || !(y2 - y1 > 1e-9)) continue;
     writeAreaRing(ctx, fillCorners(x1, y1, x2, y2, fill.angleDeg), side.mask, `altium_fill_mask_${i}`, {
       isFilled: true,
     });
@@ -1102,6 +1183,11 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
     // 仅 SOLDERMASKEXPANSIONMODE=Rule/Manual 开窗（器件与自由同一口径）。
     // Mode=None 不开：AD059 器件区曾假 G36 ~108；禁一律自由开窗（伤 AD005/046）。
     if (maskMode === 0) continue;
+    // Manual 用正式外扩；Rule 用板规（AD099 Region Manual 1.9685mil ≠ 板规 2.7559mil）。
+    const regionMaskExp =
+      maskMode === 2 && region.solderMaskExpMm != null
+        ? region.solderMaskExpMm
+        : maskExp;
     const side = sideLayers(region.altiumLayer);
     if (!side || region.pts.length < 3) continue;
     const rxs = region.pts.map((p) => p.xMm);
@@ -1145,8 +1231,8 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
     // 通孔：全圆 r 再 inset；无通孔：直接按 r−exp + 桥到 AABB±exp（勿再 inset）。
     const arcHolesMask = interiorArcHolesFromRing(region.pts, {
       bridgeToAabb: !thruAtArc,
-      holeInset: thruAtArc ? 0 : Math.max(0, maskExp),
-      bridgeExp: thruAtArc ? 0 : Math.max(0, maskExp),
+      holeInset: thruAtArc ? 0 : Math.max(0, regionMaskExp),
+      bridgeExp: thruAtArc ? 0 : Math.max(0, regionMaskExp),
     });
     const arcHolesPaste = interiorArcHolesFromRing(region.pts, {
       bridgeToAabb: !thruAtArc,
@@ -1163,11 +1249,11 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
     if (side.mask && !skipBotMaskThruOnly && !maskBlocked) {
       const holes = thruAtArc
         ? maskHoles.map((h) =>
-            maskExp > 1e-9 ? insetAltiumRing(h, maskExp) : h,
+            regionMaskExp > 1e-9 ? insetAltiumRing(h, regionMaskExp) : h,
           )
         : maskHoles;
       if (shapeBasedAabb) {
-        const aaExp = aabbExpandRing(region.pts, maskExp);
+        const aaExp = aabbExpandRing(region.pts, regionMaskExp);
         writeAreaRing(
           ctx,
           aaExp ?? region.pts,
@@ -1176,14 +1262,14 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
           { isFilled: true, holes },
         );
       } else {
-        const aaExp = hasArc ? null : axisAlignedExpandRing(region.pts, maskExp);
+        const aaExp = hasArc ? null : axisAlignedExpandRing(region.pts, regionMaskExp);
         if (aaExp) {
           writeAreaRing(ctx, aaExp, side.mask, maskFigName, {
             isFilled: true,
             holes: maskHoles,
           });
-        } else if (hasArc && hasSmd && maskExp > 1e-9) {
-          const expanded = expandAltiumRing(region.pts, maskExp);
+        } else if (hasArc && hasSmd && regionMaskExp > 1e-9) {
+          const expanded = expandAltiumRing(region.pts, regionMaskExp);
           writeAreaRing(ctx, expanded, side.mask, maskFigName, {
             isFilled: true,
             holes: maskHoles,
@@ -1193,13 +1279,13 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
             isFilled: true,
             holes: maskHoles,
           });
-          if (maskExp > 1e-9 && !hasArc) {
+          if (regionMaskExp > 1e-9 && !hasArc) {
             const ring = region.pts;
             for (let k = 0; k < ring.length; k++) {
               const a = ring[k]!;
               const b = ring[(k + 1) % ring.length]!;
               if (Math.hypot(b.xMm - a.xMm, b.yMm - a.yMm) < 1e-9) continue;
-              writeLine(ctx, a.xMm, a.yMm, b.xMm, b.yMm, 2 * maskExp, side.mask);
+              writeLine(ctx, a.xMm, a.yMm, b.xMm, b.yMm, 2 * regionMaskExp, side.mask);
             }
           }
         }
@@ -1207,10 +1293,12 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
     }
     // 锡膏：仅 SMD 器件铜区（AD004 L2）；通孔安装孔 Region（AD005 MP）金标无 Paste。
     // 任一手画 Mask/Paste AABB 命中则跳过（AD003 U400 仅画阻焊亦无 Paste）。
+    // 正式 PASTEMASKEXPANSIONMODE=None 不出（AD099 器件 Region）；缺字段仍按 SMD 出。
     if (
       side.paste &&
       pasteExp >= -1e-9 &&
       hasSmd &&
+      region.pasteMaskExpMode !== 0 &&
       !overlaps(manualAny, bb)
     ) {
       const pasteOuter = shapeBasedAabb

@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick 6.8
 import QtQuick.Controls 2.15
+import QtQuick.Controls.Basic as Basic
 
 /**
  * Layer Stack 高密度表格。
@@ -62,6 +63,7 @@ Item {
     readonly property var editableFieldKeys: [
         "name",
         "thickness",
+        "material",
         "conductivity",
         "dielectricConstant",
         "lossTangent"
@@ -296,8 +298,10 @@ Item {
             return false
         if (!row)
             return false
-        // System 页只有用户层名称可写，固定系统层始终只读。
-        return root.physicalPage || (key === "name" && row.editable === true)
+        // 改名权限按页签独立于增删权限和无盘工艺开关。
+        if (key === "name")
+            return root.physicalPage ? row.nameEditable === true : row.editable === true
+        return root.physicalPage
     }
 
     /**
@@ -327,7 +331,7 @@ Item {
         if (!nodeId.length)
             return
         const next = String(value === undefined || value === null ? "" : value).trim()
-        if (isDashValue(next))
+        if (key !== "material" && isDashValue(next))
             return
         const previous = editText(row, key).trim()
         if (next === previous)
@@ -337,6 +341,89 @@ Item {
             field: key,
             value: next
         }))
+    }
+
+    // 与新建工程的 select 对齐：20px 行高、单箭头和贴合输入框的实色列表。
+    component LayerChoice: Basic.ComboBox {
+        id: combo
+        required property var layerRow
+        required property string field
+        required property var choices
+        readonly property bool light: root.colorScheme === "light"
+        readonly property color ink: light ? "#383838" : "#e3e3e3"
+        readonly property color listColor: light ? "#f4f4f4" : "#2c2c2e"
+        readonly property string node: root.nodeIdFor(layerRow)
+        property string openedNode: ""
+        readonly property string currentLabel: root.displayText(layerRow, field)
+        // FPC 空值仍写回空串，仅在列表中用 No 表示取消标记。
+        model: Array.from(choices || [], function(value) { return value === "" ? "No" : String(value) })
+        currentIndex: model.indexOf(currentLabel)
+        displayText: currentLabel
+        leftPadding: 8
+        rightPadding: 20
+        verticalPadding: 0
+        hoverEnabled: true
+        background: Rectangle {
+            radius: 2
+            color: combo.hovered ? (combo.light ? "#e4e4e4" : "#3a3a3c")
+                                 : (combo.light ? "#f8f8f8" : "#222222")
+        }
+        contentItem: Text {
+            text: combo.displayText
+            color: combo.ink
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+        indicator: Text {
+            x: combo.width - width - 7
+            anchors.verticalCenter: parent.verticalCenter
+            text: "▾"
+            color: combo.ink
+        }
+        delegate: Basic.ItemDelegate {
+            id: option
+            required property int index
+            width: combo.popup.availableWidth
+            height: 20
+            hoverEnabled: true
+            highlighted: combo.highlightedIndex === index
+            leftPadding: 8
+            verticalPadding: 0
+            background: Rectangle {
+                color: option.hovered || option.highlighted
+                       ? (combo.light ? "#b6d7f2" : "#315b80") : combo.listColor
+            }
+            contentItem: Text {
+                text: combo.model[option.index] || ""
+                color: combo.ink
+                verticalAlignment: Text.AlignVCenter
+            }
+        }
+        popup: Basic.Popup {
+            y: combo.height
+            width: combo.width
+            padding: 1
+            margins: 6
+            height: combo.count * 20 + 2
+            background: Rectangle {
+                color: combo.listColor
+                border.color: combo.light ? "#c5c5c5" : "#444444"
+            }
+            contentItem: ListView {
+                clip: true
+                model: combo.popup.visible ? combo.delegateModel : null
+                currentIndex: combo.highlightedIndex
+                boundsBehavior: Flickable.StopAtBounds
+            }
+            onAboutToShow: combo.openedNode = combo.node
+        }
+        // 表格滚动时代理可被复用，不能把旧行的菜单选择写到新行。
+        onNodeChanged: if (popup && popup.visible) popup.close()
+        onActivated: function(index) {
+            if (!node || (openedNode && openedNode !== node) || index < 0 || index >= choices.length) return
+            if (model[index] !== currentLabel)
+                root.cellEdited(JSON.stringify({ nodeId: node, field: field, value: choices[index] }))
+        }
     }
 
     Rectangle {
@@ -632,13 +719,32 @@ Item {
                                     anchors.bottom: parent.bottom
                                     color: root.cellAccent(mainRowDelegate.rowData, mainCell.modelData.key)
                                 }
+                                // 下拉仅对宿主授权的字段开放，其他单元格继续使用原选行手势。
+                                readonly property var choices: {
+                                    const row = mainRowDelegate.rowData
+                                    return root.fieldsWritable && root.physicalPage && row
+                                            ? (row[modelData.key + "Options"] || []) : []
+                                }
+                                Loader {
+                                    id: choiceLoader
+                                    active: mainCell.choices.length > 0
+                                    anchors.centerIn: parent
+                                    width: parent.width - 10
+                                    height: 20
+                                    z: 2
+                                    sourceComponent: LayerChoice {
+                                        layerRow: mainRowDelegate.rowData
+                                        field: mainCell.modelData.key
+                                        choices: mainCell.choices
+                                    }
+                                }
                                 Text {
                                     anchors.fill: parent
                                     anchors.leftMargin: 10
                                     anchors.rightMargin: 8
                                     verticalAlignment: Text.AlignVCenter
                                     elide: Text.ElideRight
-                                    visible: !mainCellEditor.visible
+                                    visible: !choiceLoader.active && !mainCellEditor.visible
                                     color: root.cellTextColor(mainRowDelegate.rowData, mainCell.modelData.key, mainRowDelegate.selected)
                                     text: root.displayText(mainRowDelegate.rowData, mainCell.modelData.key)
                                 }

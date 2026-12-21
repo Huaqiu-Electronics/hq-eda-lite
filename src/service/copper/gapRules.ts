@@ -10,19 +10,25 @@ const ruleName = (name: unknown) => {
   return value === "-" || value.toLowerCase() === "default" ? "" : value;
 };
 
-/** KiCad 导入器单独写入全板铜到板框的规则，单位为 mm，空层号落库后也可能为 0。 */
-export function kicadBoardGap(db: DatabaseSync): number {
+/** 按导体层解析板框到铜间距，毫米仅在计划入口转为 DBU。旧工程可能只有全板一条记录。 */
+export function copperBoardGap(db: DatabaseSync, layer: number): number {
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='designrule_space'").get()) return 0;
   const { eCopper, eBoardOutline } = DesignRuleObjectType;
-  // 该项与异网铜间距独立，不能使用网络矩阵或直接套用导入器的缺省值。
-  const rows = db.prepare(`SELECT DISTINCT space FROM designrule_space
-    WHERE (layer IS NULL OR layer = '' OR layer = 0)
-      AND ((object1=? AND object2=?) OR (object2=? AND object1=?))`)
+  // 板级规则允许反向存储，独立于网络绑定的导体间距矩阵。
+  const all = db.prepare(`SELECT DISTINCT layer, space, rulename FROM designrule_space
+    WHERE (object1=? AND object2=?) OR (object2=? AND object1=?)`)
     .all(eBoardOutline, eCopper, eBoardOutline, eCopper);
+  const global = all.filter(row => row.layer == null || row.layer === "");
+  const specific = all.filter(row => row.layer != null && row.layer !== "" && Number(row.layer) === layer);
+  // Lite 早期的全板记录写入空层号，SQLite 读回时可能变为 0。分层工程禁止借用其它层。
+  const legacy = all.every(row => Number(row.layer) === 0 &&
+    (!row.rulename || String(row.rulename).startsWith("RF-")));
+  const rows = specific.length ? specific : global.length ? global : legacy ? all : [];
   if (!rows.length) return 0;
   const mm = Number(rows[0].space);
-  if (rows.length !== 1 || rows[0].space == null || !Number.isFinite(mm) || mm < 0 || mm > 2147.483647)
-    throw boardError(409, "KiCad 铜到板边间距无效或存在多条不同的全板规则");
+  if (!Number.isFinite(mm) || mm < 0 || mm > 2147.483647 ||
+      rows.some(row => row.space == null || row.space === "" || Number(row.space) !== mm))
+    throw boardError(409, `第 ${layer + 1} 层铜到板边间距无效或存在冲突`);
   return dbu(mm);
 }
 
@@ -62,10 +68,10 @@ export function spacingResolver(db: DatabaseSync, net: number, layer: number, ov
   return (objectType: number, obstacleNet: number, label: string) => {
     let candidates = bindings.get(obstacleNet);
     if (!candidates) {
-      candidates = net > 0 && net === obstacleNet ? [same] : rules.getSpaceRuleOfNets(net, obstacleNet);
+      candidates = net > 0 && net === obstacleNet ? [same] : rules.getCopperSpaceRules(net, obstacleNet);
       bindings.set(obstacleNet, candidates);
     }
-    // 仅在同优先级的候选间取较大值，同时返回实际生效的矩阵名。
+    // 异网按双方各自的有效规则和对象对规则取严，附加造型间距仅在选定矩阵后加一次。
     let name = "", best: number | undefined;
     for (const candidate of candidates) {
       const value = matrix.get(candidate)?.get(objectType);

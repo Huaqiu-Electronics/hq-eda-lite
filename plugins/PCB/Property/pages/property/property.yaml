@@ -24,7 +24,6 @@ data:
   filterMechanical: "Mechanical"
   filterTestpoint: "Testpoint"
   filterArea: "Area"
-  filterTeardrop: "Teardrop"
   filterComponent: "Component"
   filterPin: "Pin"
   filterPad: "Pad"
@@ -63,7 +62,6 @@ data:
   selectMechanical: false
   selectTestpoint: false
   selectArea: false
-  selectTeardrop: false
   selectComponent: false
   selectPin: false
   selectPad: false
@@ -82,7 +80,6 @@ data:
   selectMechanicalDisabled: true
   selectTestpointDisabled: true
   selectAreaDisabled: true
-  selectTeardropDisabled: true
   selectComponentDisabled: true
   selectPinDisabled: true
   selectPadDisabled: true

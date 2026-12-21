@@ -227,6 +227,20 @@ export function pushAltiumToBoard(
         meta.add({ key: "altium_plane_nets", value: parts.join(";") });
       }
     }
+    // 物理铜序 → Altium PLANE 槽号（n=altiumIndex−38）。CPL bit = 槽号−1，
+    // 勿用物理平面出现序（AD009 IP2 实为 PLANE3）。
+    {
+      const parts: string[] = [];
+      for (let i = 0; i < src.stack.copper.length; i++) {
+        const cu = src.stack.copper[i]!;
+        if (!cu.isPlane) continue;
+        const slot = cu.altiumIndex - 38;
+        if (slot >= 1 && slot <= 16) parts.push(`${i}=${slot}`);
+      }
+      if (parts.length > 0) {
+        meta.add({ key: "altium_plane_slots", value: parts.join(";") });
+      }
+    }
     // 分割平面岛网：平面层 Polygon/Fill 的正式 NET。值格式
     // `physIdx=net1,net2;physIdx=...`（网名逗号分隔）；供导出侧同网判定
     //（NET 数>1→集合成员；Direct 免开窗）。禁点含多岛；非 (No Net) 一律整圆。

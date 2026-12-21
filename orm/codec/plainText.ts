@@ -121,11 +121,20 @@ function splitPipe(line: string, expected?: SplitPipeExpected): string[] {
   }
   if (want > 0) {
     if (types) {
-      // V5：两套都合法时保留 DAO `|/`→`|`；仅 escape 非法且 separator 合法才走 plain。
+      // V5：仅一套合法时取合法者。两套都合法时不能一律 decoded：
+      // `K_51|/?|pkg` 的 decoded 把 `|/` 当成转义，字段变少但仍可能类型合法
+      //（空 INTEGER 放行）→ placed_flag 错位。列数精确匹配优先；仍歧义时
+      // 若 decoded 粘连了 plain 的第 2 字段则走 plain。
       const scoreEsc = scoreFieldSplit(decoded, want, types);
       const scoreSep = scoreFieldSplit(plain, want, types);
       if (scoreEsc < 0 && scoreSep >= 0) return plain;
-      if (scoreEsc >= 0) return decoded;
+      if (scoreSep < 0 && scoreEsc >= 0) return decoded;
+      if (scoreEsc >= 0 && scoreSep >= 0) {
+        if (plain.length === want && decoded.length !== want) return plain;
+        if (decoded.length === want && plain.length !== want) return decoded;
+        if (String(decoded[1] ?? "") !== String(plain[1] ?? "")) return plain;
+        return decoded;
+      }
     } else {
       // 无类型：等长精确匹配（历史行为；`/` 前缀网名单测依赖）。
       const plainOk = plain.length === want;

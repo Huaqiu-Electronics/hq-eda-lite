@@ -39,5 +39,8 @@ panels:
 menus:
   - path: View/Layer
     command: left_panel_demo
+    icons:
+      enable: "icons/menu_cmd/v4/{theme}/layer_appearance.png"
+      disable: "icons/menu_cmd/v4/{theme}_disabled/layer_appearance.png"
     titleKey: menu.layer
     needsProject: false

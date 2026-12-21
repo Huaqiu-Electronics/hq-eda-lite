@@ -8,9 +8,11 @@ import {
   kKeyMax,
   kTrackBranchOff,
   kTypeVia,
+  kViaMirrorSpan,
   kViaSize,
   viaSubclassInRange,
 } from "./scanLimits.js";
+import { mirrorViaSpan } from "./viaMirror.js";
 import { inBoard, makeBoardBox, makeViaLayout } from "./scanLayout.js";
 import type { AllegroBoard, AllegroVia } from "./types.js";
 
@@ -83,6 +85,9 @@ export function readVias17(board: AllegroBoard, data: Buffer): AllegroVia[] {
       const link = u32(data, i + off);
       via.netName = netByBranch.get(link) ?? netByKey.get(link) ?? "";
       if (via.netName) break;
+    }
+    if ((subclass & kViaMirrorSpan) !== 0) {
+      mirrorViaSpan(via, board.copperCount);
     }
     vias.push(via);
   }

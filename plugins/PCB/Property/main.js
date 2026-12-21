@@ -879,14 +879,19 @@ function propertySelectionCountText(count) {
 }
 
 function propertySummaryTypeLabel(info) {
-  return propertyT(String(info && info.label ? info.label : "None"));
+  const label = String(info && info.label ? info.label : "None");
+  return info && info.table === "area_figure" ? areaTypeTitle(label) : propertyT(label);
 }
 
 function propertyDisplayInfo(kindInfo, typed) {
   const info = Object.assign({}, kindInfo || {});
   if (info.table === "area_figure") {
-    info.label = isSilkscreenAreaFigure(typed) ? "Silkscreen" :
-      (isTeardropAreaFigure(typed) ? "Teardrop" : "Copper");
+    // 多选按未翻译的类型分组，摘要和 General / Type 共用同一显示名称。
+    info.label = areaTypeKey(typed);
+    info.v4Label = propertySummaryTypeLabel(info);
+  } else if (info.table === "copper_pour" && isCopperPourTeardrop(typed)) {
+    // V5 泪滴落在 copper_pour（is_teardrop），摘要类型需与 area_figure 泪滴一致显示为 Teardrop。
+    info.label = "Teardrop";
   } else if (info.table === "region" && isCopperRegion(typed)) {
     info.label = "Copper";
   } else if (info.table === "text_object" && isComponentSymbolText(typed)) {
@@ -1614,6 +1619,47 @@ function finiteNumber(value, fallback) {
   return Number.isFinite(number) ? number : fallback;
 }
 
+/**
+ * @brief 为选中摘要和 General / Type 解析非导体区域类型。
+ * @param {Object} object 属性查询返回的 area_figure 记录，数字字段也可能为字符串。
+ * @returns {string} 业务类型英文名，无法识别时返回 Area。
+ */
+function areaTypeKey(object) {
+  // 与属性行分派保持相同优先级，保留丝印层上的封装图形及泪滴原有显示。
+  if (isSilkscreenAreaFigure(object)) return "Silkscreen";
+  if (isTeardropAreaFigure(object)) return "Teardrop";
+
+  // 专用区域按业务类型区分，Route 和 Footprint 等具体用途保留在 Layer 行。
+  switch (Number(fieldValue(object, "figure_type"))) {
+  case 1: return "Keepin";
+  case 2: return "Keepout";
+  case 3: return "Board Outline";
+  case 4: return "Place Bound";
+  case 5: return "Package Geometry";
+  case 6: return "Height Area";
+  }
+
+  // 普通区域共用 figure_type=0，按 LayerType 合并顶底层，避免层改名影响对象类型。
+  const layerId = Number(fieldValue(object, "layer_id"));
+  switch (layerId) {
+  case 1000: case 1001: return "Soldermask";
+  case 1002: case 1003: return "Pastemask";
+  case 1006: case 1007: return "Coverlay";
+  case 1008: case 1009: return "Stiffener";
+  case 3007: return "Panel Outline";
+  case 3008: return "Zone Outline";
+  case 3009: return "Bend Area";
+  case 3010: return "Bend Line";
+  case 4004: return "Polar Grid";
+  case 4005: case 4006: return "Component Group";
+  case 6002: case 6003: return "Prob";
+  case 6006: return "Plot Outline";
+  case 6007: return "Cross Section Chart";
+  case 6008: return "Route Path";
+  }
+  return layerId >= 7000 && layerId <= 7009 ? "User Layer" : "Area";
+}
+
 /** @brief LayerType 的 1004/1005 分别为顶层和底层丝印，层改名时身份不变。 */
 function isSilkscreenAreaFigure(object) {
   const layerId = Number(fieldValue(object, "layer_id"));
@@ -1629,6 +1675,35 @@ function isTeardropAreaFigure(object) {
     }
   }
   return false;
+}
+
+/**
+ * @brief 判断 copper_pour 是否为泪滴铜形。
+ * @param {Object} object 属性查询返回的铜皮记录；数字字段也可能为字符串。
+ * @returns {boolean} 主表 is_teardrop / source_kind / 旧 fill_options 任一对上即为泪滴。
+ */
+function isCopperPourTeardrop(object) {
+  // 主表 is_teardrop 是仓库权威分类（与 CopperOpenLoad / CopperActApply 一致）。
+  if (truthyValue(fieldValue(object, "is_teardrop"))) {
+    return true;
+  }
+  // CopperSourceKind::Teardrop = 3；部分运行时视图可能只暴露 source_kind。
+  if (Number(fieldValue(object, "source_kind")) === 3) {
+    return true;
+  }
+  // 旧工程兼容：fill_options / raw_geom 内 source_copper.kind == teardrop。
+  const root = parseJsonObject(fieldValue(object, "raw_geom_json")) || {};
+  const options = parseJsonObject(fieldValue(object, "fill_options_json"))
+    || parseJsonObject(root.fill_options_json)
+    || parseJsonObject(root.fill_options)
+    || root;
+  const kind = String(
+    (((options || {}).source_copper) || {}).kind
+    || fieldValue(object, "figure_name")
+    || fieldValue(object, "geometry_type")
+    || ""
+  ).toLowerCase();
+  return kind.indexOf("teardrop") >= 0;
 }
 
 function isCopperRegion(object) {
@@ -2189,6 +2264,9 @@ function componentLockedText(object) {
 }
 
 function objectLockedText(object) {
+  // 线等图形直接提供锁定位，器件属性表通过 flags 的最低位传递实例锁定状态。
+  const locked = fieldValue(object, "is_locked");
+  if (locked != null && locked !== "") return propertyT(truthyValue(locked) ? "True" : "False");
   const flags = Number(fieldValue(object, "flags"));
   if (Number.isFinite(flags) && (flags & 1) !== 0) {
     return propertyT("True");

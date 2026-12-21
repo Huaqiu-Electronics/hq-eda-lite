@@ -23,7 +23,22 @@ const eNCDrillFigure =
   TopLayerType.Manufacturing * MAXIMUM_SUB_LAYERS + 4;
 
 /** LAYER* NEXT 链上的导体槽（含 altiumIndex=逻辑层号）。 */
-export type AltiumCuSlot = { altiumIndex: number };
+export type AltiumCuSlot = { altiumIndex: number; isPlane?: boolean };
+
+/**
+ * Internal Plane（叠构 isPlane 或经典槽 39–54）。
+ * 成面 Polygon/多岛仍屏蔽；显式 Region/Fill/文字开窗走 area_figure NonConductor。
+ */
+export function isAltiumPlaneStackLayer(
+  altiumLayer: number,
+  stackCopper?: readonly AltiumCuSlot[] | null,
+): boolean {
+  if (stackCopper && stackCopper.length > 0) {
+    const hit = stackCopper.find((c) => c.altiumIndex === altiumLayer);
+    if (hit) return !!hit.isPlane;
+  }
+  return altiumLayer >= 39 && altiumLayer <= 54;
+}
 
 /**
  * Altium 逻辑层号 → 物理叠层导体下标。
@@ -54,8 +69,8 @@ export function altiumCopperIndex(
 
 /**
  * 是否 Altium 导体层（信号 + Internal Plane 39–54）。
- * 无 stack 时仍认经典 Plane 槽，避免 plane Region 被当成非铜写入 area_figure
- *（AD013 负片 InP 遭 G36/%LPC*% 污染）。
+ * Plane 上显式 Region/Fill 开窗由 `isAltiumPlaneStackLayer` + area_figure 另写；
+ * 成面 Polygon 仍不进 pour。
  */
 export function isAltiumCopperLayer(
   altiumLayer: number,
@@ -119,6 +134,25 @@ export function mapAltiumLayerId(
   }
   if (altiumLayer === 74) return LayerType.Outline;
   return null;
+}
+
+/**
+ * Keepout 图元层映射（对齐 V5 `mapKeepoutLayer`）。
+ * 铜层 / Keep-Out(56) / MultiLayer(74) → Keepout1。
+ * 金标 Board_Profile 不含 keepout 实心；74→Outline 曾把 keepout 填进 Edge G36
+ *（AD024×29 / AD028×20 / AD013×9）。
+ */
+export function mapKeepoutLayer(
+  altiumLayer: number,
+  copperCount: number,
+  stackCopper?: readonly AltiumCuSlot[] | null,
+): number {
+  if (isAltiumCopperLayer(altiumLayer, stackCopper) || altiumLayer === 56 || altiumLayer === 74) {
+    return LayerType.Keepout1;
+  }
+  const mapped = mapAltiumLayerId(altiumLayer, copperCount, stackCopper);
+  if (mapped == null || mapped === LayerType.Outline) return LayerType.Keepout1;
+  return mapped;
 }
 
 /** 0-based conductor index → LayerType conductor id (V5 copperLayerId). */
@@ -199,6 +233,24 @@ export function altiumLayerFromName(layerName: string): number {
     if (idx >= 1 && idx <= 16) return 38 + idx;
   }
   return 0;
+}
+
+/**
+ * `.Layer_Name` 金标用 Board `LAYER{n}NAME`（AD051 MID1=`Signal Layer 1`），
+ * 缺省才回退 `Mid Layer n` / `Top Layer`。
+ */
+export function altiumLayerDisplayName(
+  altiumLayer: number,
+  boardProps: { get(key: string): string | undefined },
+  copperCount: number,
+): string {
+  const raw = (
+    boardProps.get(`LAYER${altiumLayer}NAME`) ??
+    boardProps.get(`layer${altiumLayer}name`) ??
+    ""
+  ).trim();
+  if (raw) return raw;
+  return altiumPlotLayerName(altiumLayer, copperCount);
 }
 
 /** `.Layer_Name` 在 Gerber 里展开成的 Altium 层名（不是 V5 的 Conductor1）。 */

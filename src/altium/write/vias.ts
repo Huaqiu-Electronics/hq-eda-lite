@@ -250,8 +250,18 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
   const boardExp = boardSolderExpandMm(src);
   for (const via of src.vias) {
     const viaRule = pickViaSolderMaskRule(src.rules, via);
-    const maskExp = viaRule ? viaRule.gapMm : boardExp;
-    const fromHole = !!viaRule?.solderFromHole;
+    // Manual（CSEV=2）：跟 via.solderExpMm（可 0；AD044 CSE 0/0.7874mil）。
+    // Rule/缺省：IsVia 规则或板规；SOLDERMASKFROMHOLE 仅规则路径。
+    const manualMask = via.solderFromRule === false && via.solderExpMm != null;
+    const maskExp = manualMask
+      ? via.solderExpMm!
+      : viaRule
+        ? viaRule.gapMm
+        : boardExp;
+    // 手动外扩：via 自带 FROMHOLEEDGE 时基径=孔径（AD042 CSE 4mil → 0.4+2×0.1016）。
+    const fromHole = manualMask
+      ? !!via.solderFromHoleEdge
+      : !!viaRule?.solderFromHole;
     const sizeMm = Math.max(via.sizeMm, via.drillMm);
     const drillMm = Math.max(via.drillMm, 0.05);
     const padDupKey = `${via.xMm.toFixed(4)},${via.yMm.toFixed(4)},${via.drillMm.toFixed(4)}`;
@@ -324,6 +334,10 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
       ismicro: "0",
       is_tented_top: via.tentTop ? "1" : "0",
       is_tented_bottom: via.tentBot ? "1" : "0",
+      custom_attr_raw:
+        via.planeCpl != null && via.planeCpl >= 0
+          ? `altium_cpl=${via.planeCpl}`
+          : "",
     });
     ctx.edit.addNode(viaId);
     ctx.stats.viaWritten++;

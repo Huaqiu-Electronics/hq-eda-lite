@@ -25,4 +25,7 @@ panels:
 menus:
   - path: View/Property
     command: property
+    icons:
+      enable: "icons/menu_cmd/v4/{theme}/attributes.png"
+      disable: "icons/menu_cmd/v4/{theme}_disabled/attributes.png"
     titleKey: menu.property

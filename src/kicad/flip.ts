@@ -17,6 +17,7 @@ export function flipKicadBoardYToHq(board: KicadBoard): void {
     seg.y1Mm = -seg.y1Mm;
     seg.y2Mm = -seg.y2Mm;
     seg.cyMm = -seg.cyMm;
+    if (seg.myMm != null) seg.myMm = -seg.myMm;
     if (seg.isArc) seg.clockwise = !seg.clockwise;
   }
   for (const via of board.vias) via.yMm = -via.yMm;
@@ -38,6 +39,9 @@ export function flipKicadBoardYToHq(board: KicadBoard): void {
   // 多边形只翻坐标，不 reverse 顶点（丝印角序由 writeGraphics 规范）。
   for (const poly of board.polys) {
     for (const pt of poly.pts) flipPt(pt);
+    for (const hole of poly.holes || []) {
+      for (const pt of hole) flipPt(pt);
+    }
   }
   for (const fp of board.footprints) {
     fp.yMm = -fp.yMm;
@@ -48,6 +52,11 @@ export function flipKicadBoardYToHq(board: KicadBoard): void {
       // 板文件 pad 角为绝对朝向；入库相对 fp，须减掉 fp 角。
       pad.angleDeg -= fp.angleDeg;
       pad.drillOffsetYMm = -pad.drillOffsetYMm;
+      if (pad.padstackLayers) {
+        for (const geom of Object.values(pad.padstackLayers)) {
+          if (geom.drillOffsetYMm != null) geom.drillOffsetYMm = -geom.drillOffsetYMm;
+        }
+      }
       for (const pt of pad.customPts) flipPt(pt);
     }
     for (const model of fp.models) {

@@ -297,13 +297,8 @@ function ringToOutline(
       tail.yMm = head.yMm;
     }
   }
-  for (const point of pts) {
-    point.yMm = -point.yMm;
-    if (point.isArc) {
-      point.cyMm = -point.cyMm;
-      point.clockwise = !point.clockwise;
-    }
-  }
+  // 金标 Artwork MACRO 与 FIG 局部坐标同向（30 MACRO30 圆端在 +Y）。
+  // 保留源 Y；实例旋转由导出按 +world 烘焙。
   return pts;
 }
 
@@ -351,7 +346,15 @@ function readFigures(
 }
 
 function emptyGeom(): AllegroPadGeom {
-  return { xMm: 0, yMm: 0, drillMm: 0, figType: 0, hasCopper: false, layers: [] };
+  return {
+    xMm: 0,
+    yMm: 0,
+    drillMm: 0,
+    figType: 0,
+    hasCopper: false,
+    layers: [],
+    keepUnusedInternal: false,
+  };
 }
 
 /** Build a local FIG ring for regular pad primitives shifted by (dx,dy). */
@@ -370,47 +373,54 @@ function regularOutline(
     p.yMm = y;
     return p;
   };
-  // Circle / square-as-circle → 16-gon approx (compare + export use custom contour).
-  if (figType === 2 || (figType === 3 && Math.abs(sizeXMm - sizeYMm) < 1e-4)) {
-    const r = Math.max(hx, hy);
-    const n = 16;
-    const out: AllegroPt[] = [];
-    for (let i = 0; i < n; i++) {
-      const a = (Math.PI * 2 * i) / n;
-      out.push(pt(dx + r * Math.cos(a), dy + r * Math.sin(a)));
-    }
-    return out;
-  }
-  // Oblong / capsule (11): stadium along longer axis.
-  if (figType === 11 || figType === 6) {
-    const alongX = sizeXMm >= sizeYMm;
-    const r = alongX ? hy : hx;
-    const half = alongX ? hx - r : hy - r;
-    if (half <= 1e-6) {
-      const n = 16;
-      const out: AllegroPt[] = [];
-      for (let i = 0; i < n; i++) {
-        const a = (Math.PI * 2 * i) / n;
-        out.push(pt(dx + r * Math.cos(a), dy + r * Math.sin(a)));
-      }
-      return out;
-    }
-    if (alongX) {
-      return [
-        pt(dx - half, dy - r),
-        pt(dx + half, dy - r),
-        pt(dx + half, dy + r),
-        pt(dx - half, dy + r),
-      ];
-    }
+  const arcTo = (x: number, y: number, cx: number, cy: number, radiusMm: number): AllegroPt => {
+    const p = pt(x, y);
+    p.isArc = true;
+    p.cxMm = cx;
+    p.cyMm = cy;
+    p.radiusMm = radiusMm;
+    p.clockwise = false;
+    return p;
+  };
+  // 对齐 V5 writeShiftedRing：圆/等轴长圆用四段四分弧，禁止 16 边折线。
+  if (figType === 2 || (figType === 11 && Math.abs(hx - hy) < 1e-4)) {
+    const r = hx;
     return [
-      pt(dx - r, dy - half),
-      pt(dx + r, dy - half),
-      pt(dx + r, dy + half),
-      pt(dx - r, dy + half),
+      arcTo(dx + r, dy, dx, dy, r),
+      arcTo(dx, dy + r, dx, dy, r),
+      arcTo(dx - r, dy, dx, dy, r),
+      arcTo(dx, dy - r, dx, dy, r),
     ];
   }
-  // Rectangle / square
+  // type=11 长圆：直边 + 两端半圆。type=6 是 FIG_RECTANGLE，走下方矩形。
+  if (figType === 11) {
+    const radius = Math.min(hx, hy);
+    const half = Math.max(hx, hy) - radius;
+    const ring: AllegroPt[] = [
+      arcTo(-half, -radius, -half, 0, radius),
+      pt(half, -radius),
+      arcTo(half, radius, half, 0, radius),
+      pt(-half, radius),
+    ];
+    for (const point of ring) {
+      if (hy > hx) {
+        const x = point.xMm;
+        const y = point.yMm;
+        const cx = point.cxMm;
+        const cy = point.cyMm;
+        point.xMm = -y;
+        point.yMm = x;
+        point.cxMm = -cy;
+        point.cyMm = cx;
+      }
+      point.xMm += dx;
+      point.yMm += dy;
+      point.cxMm += dx;
+      point.cyMm += dy;
+    }
+    return ring;
+  }
+  // Rectangle / square / type=6
   return [
     pt(dx - hx, dy - hy),
     pt(dx + hx, dy - hy),
@@ -439,51 +449,24 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
     [5, -3], // Pastemask_Top
     [6, -4], // Pastemask_Bottom
   ];
-  /** 0x130c / mils/1000 stacks often use table base 0x70 + copperStart 11. */
-  function detectPadTable(at: number, count: number): { base: number; copperStart: number } {
-    let best = { base: 0x74, copperStart: 12, score: -1 };
-    for (const base of [0x74, 0x70]) {
-      for (const copperStart of [12, 11, 10]) {
-        let score = 0;
-        const layers = Math.min(count, 4);
-        for (let layerIndex = 0; layerIndex < layers; layerIndex++) {
-          const regAt = at + base + (copperStart + layerIndex * 3) * 28;
-          const clrAt = regAt + 28;
-          const regType = index.word(regAt) & 255;
-          const regX = Math.abs(index.word(regAt + 4) | 0);
-          const regY = Math.abs(index.word(regAt + 8) | 0);
-          const validReg =
-            (regType === 2 ||
-              regType === 3 ||
-              regType === 5 ||
-              regType === 6 ||
-              regType === 11 ||
-              regType === 12 ||
-              regType === 22) &&
-            (regType === 22 || (regX > 0 && regY > 0));
-          if (!validReg) continue;
-          score += 10;
-          const clrType = index.word(clrAt) & 255;
-          const clrX = Math.abs(index.word(clrAt + 4) | 0);
-          const clrY = Math.abs(index.word(clrAt + 8) | 0);
-          const clrMax = Math.max(clrX, clrY);
-          const regMax = Math.max(regX, regY);
-          if (clrType === 0 || clrType === 23) score += 1;
-          else if (clrMax > regMax) score += 6;
-          else if (clrMax === regMax) score += 2;
-          else if (clrMax > 0 && clrMax < regMax) score -= 5;
-        }
-        if (score > best.score) best = { base, copperStart, score };
-      }
+  /**
+   * Native16 槽表布局由文件 magic 决定，禁止按 Regular/AntiPad 尺寸关系打分。
+   * 16.2/16.3（0x1302/0x130c）：表基址 +0x70，regular 从槽 11 起。
+   * 16.5/16.6（0x1310/0x1315）：表基址 +0x74，regular 从槽 12 起。
+   */
+  function padTableLayout(): { base: number; copperStart: number } {
+    const magic = index.word(0) & 0xffffff00;
+    if (magic === 0x00130200 || magic === 0x00130c00) {
+      return { base: 0x70, copperStart: 11 };
     }
-    return { base: best.base, copperStart: best.copperStart };
+    return { base: 0x74, copperStart: 12 };
   }
 
   const figKeys = new Set<number>();
   for (const at of offsets) {
     const count = index.word(at + 48) >>> 16;
     if (count < 1 || count > 256) continue;
-    const { base, copperStart } = detectPadTable(at, count);
+    const { base, copperStart } = padTableLayout();
     for (let layer = 0; layer < count; layer++) {
       const slotAt = at + base + (copperStart + layer * 3) * 28;
       if (index.word(slotAt) === 22 && index.word(slotAt + 20)) {
@@ -504,12 +487,14 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
     const type = index.word(at) & 255;
     if (type === 0) return;
     layer.figType = type;
+    layer.sourceFigType = type;
     layer.sizeXMm = units.rawToMm(index.word(at + 4) | 0);
     layer.sizeYMm = units.rawToMm(index.word(at + 8) | 0);
     const dx = units.rawToMm(index.word(at + 12) | 0);
     const dy = units.rawToMm(index.word(at + 16) | 0);
     if (type === 22) {
       const outline = (figures.get(index.word(at + 20)) ?? []).map((point) => ({ ...point }));
+      // FIG 局部坐标与金标 MACRO 同向，槽 dx/dy 直接加到轮廓。
       for (const point of outline) {
         point.xMm += dx;
         point.yMm += dy;
@@ -529,11 +514,9 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
       else if (type === 3) {
         layer.figType = Math.abs(layer.sizeXMm - layer.sizeYMm) < 1e-4 ? 2 : 5;
       }
-      // Regular primitives with local offset → FIG outline so write keeps the shift.
-      if (Math.abs(dx) > 1e-9 || Math.abs(dy) > 1e-9) {
-        layer.outline = regularOutline(layer.figType, layer.sizeXMm, layer.sizeYMm, dx, dy);
-        layer.figType = 22;
-      }
+      // 金标对偏置圆/长圆/矩形仍闪原生光圈；偏移写入 pad_geometry，不烘焙轮廓。
+      layer.offsetXMm = dx;
+      layer.offsetYMm = dy;
       return;
     }
     // Empty-size / unknown type (pre-16.6 padstack layouts often misalign as
@@ -551,20 +534,23 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
   function tryTechSlot(at: number, layerIndex: number): AllegroPadLayer | null {
     const type = index.word(at) & 255;
     if (type === 0) return null;
-    if (type !== 22 && (index.word(at + 12) !== 0 || index.word(at + 16) !== 0)) return null;
     const sizeXMm = units.rawToMm(Math.abs(index.word(at + 4) | 0));
     const sizeYMm = units.rawToMm(Math.abs(index.word(at + 8) | 0));
+    const dx = units.rawToMm(index.word(at + 12) | 0);
+    const dy = units.rawToMm(index.word(at + 16) | 0);
     const layer: AllegroPadLayer = {
       layerIndex,
       sizeXMm,
       sizeYMm,
       figType: type,
+      sourceFigType: type,
       outline: [],
     };
     if (type === 22) {
       const outline = (figures.get(index.word(at + 20)) ?? []).map((point) => ({ ...point }));
       const dx = units.rawToMm(index.word(at + 12) | 0);
       const dy = units.rawToMm(index.word(at + 16) | 0);
+      // 与铜 FIG 相同：局部坐标与金标 MACRO 同向，槽 dx/dy 直接写入。
       for (const point of outline) {
         point.xMm += dx;
         point.yMm += dy;
@@ -588,12 +574,15 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
     else if (type === 3) {
       layer.figType = Math.abs(sizeXMm - sizeYMm) < 1e-4 ? 2 : 5;
     }
+    // 工艺槽局部偏移与铜槽同一规则：写入 offset，金标仍闪原生光圈。
+    layer.offsetXMm = dx;
+    layer.offsetYMm = dy;
     return layer;
   }
 
   function readAt(at: number): AllegroPadGeom {
     const count = index.word(at + 48) >>> 16;
-    const { base, copperStart } = detectPadTable(at, count);
+    const { base, copperStart } = padTableLayout();
     const end = at + base + (Math.max(10, copperStart) + count * 3) * 28 - 4;
     if (at < 0 || count < 1 || count > 256 || end > index.data.length) {
       return emptyGeom();
@@ -603,6 +592,8 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
     const startLayer = index.word(at) >>> 24;
     const result = emptyGeom();
     result.drillMm = units.rawToMm(index.word(at + 16) | 0);
+    // 16.x padstack +43：1=不抑制未连接内层盘，2=允许抑制。与 30 金标 unused 闪盘逐栈对齐。
+    result.keepUnusedInternal = at + 43 < index.data.length && index.data[at + 43] === 1;
     for (let layerIndex = 0; layerIndex < count; layerIndex++) {
       const absLayer = startLayer + layerIndex;
       const layer: AllegroPadLayer = {
@@ -711,6 +702,7 @@ function blankPad(): AllegroPad {
     figType: 0,
     layerGeometries: [],
     hasCopper: true,
+    keepUnusedInternal: false,
     stackName: "",
     netName: "",
     sourcePinKey: 0,
@@ -907,6 +899,7 @@ export function readPins(index: NativeIndex, board: AllegroBoard, reader: PadRea
       pad.drillMm = geom.drillMm;
       pad.figType = geom.figType;
       pad.hasCopper = geom.hasCopper;
+      pad.keepUnusedInternal = !!geom.keepUnusedInternal;
       pad.layerGeometries = expandNamedPasteArray(geom.layers, pad.stackName);
       result.push(pad);
       current = index.word(at + 20);

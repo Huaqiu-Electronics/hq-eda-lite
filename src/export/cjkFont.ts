@@ -1,6 +1,6 @@
 /**
  * 解析 TrueType/OpenType 字体路径（中文等非 Hershey 字符）。
- * 仅 TTF/OTF；TTC 集合体 opentype.js 不支持。
+ * 仅 TTF/OTF 给默认 CJK；KiCad 绘图可用 TTC（FreeType）。
  */
 import fs from "fs";
 import os from "os";
@@ -185,8 +185,9 @@ function familySearchDirs(): string[] {
 
 /**
  * 按字体族名在常见目录里找同名 .ttf/.otf（忽略大小写；空格可省略）。
+ * @param strict 为 true 时仅认精确 stem（用于 bold/italic 样式面，禁止退回 Regular）。
  */
-function findFontByFamilyName(family: string): string | null {
+function findFontByFamilyName(family: string, strict = false): string | null {
   const key = family.trim().toLowerCase();
   if (!key) return null;
   const compact = key.replace(/[\s_-]+/g, "");
@@ -200,6 +201,7 @@ function findFontByFamilyName(family: string): string | null {
   } = { exact: [], regular: [], softPlain: [], softWeight: [] };
   const weightToken =
     /(bold|black|heavy|extrabold|demibold|semibold|medium|light|thin|italic|oblique)/;
+  const wantWeight = weightToken.test(compact);
   for (const dir of familySearchDirs()) {
     if (!dir || !fs.existsSync(dir)) continue;
     let entries: string[] = [];
@@ -217,10 +219,15 @@ function findFontByFamilyName(family: string): string | null {
       const full = path.join(dir, name);
       if (!isUsableFontFile(full)) continue;
       if (stem === compact) dirHits.exact.push(path.resolve(full));
+      else if (strict) continue;
       else if (stem === compact + "regular" || stem === compact + "regular400") {
         dirHits.regular.push(path.resolve(full));
       } else if (stem.startsWith(compact) || compact.startsWith(stem)) {
         const suffix = stem.startsWith(compact) ? stem.slice(compact.length) : "";
+        // 请求含字重/斜体时禁止用更短的无样式 stem（如 "calibribold" 误命中 "calibri"）。
+        if (wantWeight && compact.startsWith(stem) && !weightToken.test(stem)) {
+          continue;
+        }
         if (suffix && weightToken.test(suffix)) {
           dirHits.softWeight.push(path.resolve(full));
         } else {
@@ -230,9 +237,11 @@ function findFontByFamilyName(family: string): string | null {
     }
   }
   if (dirHits.exact.length) return dirHits.exact[0];
-  if (dirHits.regular.length) return dirHits.regular[0];
-  if (dirHits.softPlain.length) return dirHits.softPlain[0];
-  if (dirHits.softWeight.length) return dirHits.softWeight[0];
+  if (!strict) {
+    if (dirHits.regular.length) return dirHits.regular[0];
+    if (dirHits.softPlain.length) return dirHits.softPlain[0];
+    if (dirHits.softWeight.length) return dirHits.softWeight[0];
+  }
   const mapped = FAMILY_FILES[key];
   if (mapped) {
     for (const f of mapped) {
@@ -294,7 +303,7 @@ export function resolveExactFontFile(
   if (style?.bold || style?.italic) {
     const styled = [p, style.bold ? "Bold" : "", style.italic ? "Italic" : ""]
       .filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
-    return findFontByFamilyName(styled);
+    return findFontByFamilyName(styled, true);
   }
   return findFontByFamilyName(p);
 }
@@ -335,29 +344,95 @@ export function fontconfigHasFamily(family: string): boolean {
 }
 
 /**
- * KiCad 绘图缺字回退：与 pcbnew「找不到字体 → Verdana」对齐。
+ * KiCad FONTCONFIG::FindFont：用 fc-match 取实际文件。
+ * 族名与文件名可以不一致（Arial Rounded MT Bold → Arial Rounded Bold.ttf）；
+ * Helvetica 在 macOS 上是 TTC，FreeType 能读，opentype 不能。
+ */
+function fontconfigFontFile(
+  family: string,
+  style?: { bold?: boolean; italic?: boolean },
+): string | null {
+  const fam = String(family || "").trim();
+  if (!fam) return null;
+  let pattern = fam;
+  if (style?.bold && style?.italic) pattern += ":weight=bold:slant=italic";
+  else if (style?.bold) pattern += ":weight=bold";
+  else if (style?.italic) pattern += ":slant=italic";
+  try {
+    const out = execFileSync("fc-match", ["-f", "%{file}\n", pattern], {
+      encoding: "utf8",
+      timeout: 2000,
+    });
+    const file = String(out || "")
+      .split(/\n/)
+      .map((s) => s.trim())
+      .find(Boolean);
+    if (!file) return null;
+    const abs = path.resolve(file);
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return null;
+    const lower = abs.toLowerCase();
+    // KiCad FreeType 可读 TTC；勿因 opentype 限制退回 Arial Unicode。
+    if (
+      lower.endsWith(".ttf") ||
+      lower.endsWith(".otf") ||
+      lower.endsWith(".ttc") ||
+      lower.endsWith(".otc")
+    ) {
+      return abs;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * KiCad `FONTCONFIG::FindFont`：族名含 bold/heavy/black/thick/dark 时按粗体匹配。
+ * 0225 `Helvetica Black` 无 `(bold yes)`，pcbnew 仍替换 `Verdana Bold`。
+ */
+export function kicadFaceImpliesBold(family: string | undefined): boolean {
+  const name = String(family || "").toLowerCase();
+  return (
+    name.includes("bold") ||
+    name.includes("heavy") ||
+    name.includes("black") ||
+    name.includes("thick") ||
+    name.includes("dark")
+  );
+}
+
+/**
+ * KiCad 绘图字体：`FindFont` 用 fc-match 取实际文件。
+ * 缺族时跟 fontconfig 替换结果（JetBrainsMono NF→Inconsolata），不是一律 Verdana。
  * 本机仅有文件名模糊命中、fontconfig 无该族时，勿用 render_cache（否则 L≠N）。
  */
-
 export function resolveKicadPlotFont(
   family: string | undefined,
   style?: { bold?: boolean; italic?: boolean }
 ): { file: string | null; substituted: boolean; face: string } {
   const fam = String(family || "").trim();
-  const bold = !!style?.bold;
+  const bold = !!style?.bold || kicadFaceImpliesBold(fam);
   const italic = !!style?.italic;
-  if (fam && fontconfigHasFamily(fam)) {
+  if (fam) {
+    // 先走 fc-match 文件：族名≠文件名（0719），缺族时也用 fontconfig 替换面。
     const file =
-      resolveExactFontFile(fam, { bold, italic }) ||
-      resolveFontFile(fam, { bold, italic });
-    return { file, substituted: false, face: fam };
+      fontconfigFontFile(fam, { bold, italic }) ||
+      (fontconfigHasFamily(fam)
+        ? resolveExactFontFile(fam, { bold, italic })
+        : null);
+    if (file) {
+      return {
+        file,
+        substituted: !fontconfigHasFamily(fam),
+        face: fam,
+      };
+    }
   }
-  // KiCad：未知 face → Verdana（bold/italic 随样式）
   const face = "Verdana";
-  const file =
-    resolveExactFontFile(face, { bold, italic }) ||
-    resolveFontFile(face, { bold, italic });
-  return { file, substituted: !!fam, face };
+  const fallback =
+    fontconfigFontFile(face, { bold, italic }) ||
+    resolveExactFontFile(face, { bold, italic });
+  return { file: fallback, substituted: !!fam, face };
 }
 
 const projectFontPathCache = new Map<string, string>();

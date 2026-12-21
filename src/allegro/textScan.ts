@@ -14,6 +14,8 @@ const kMagicMask = 0xffffff00;
 const kTypeStrWrap = 0x30;
 const kTypeSGraphic = 0x31;
 const kClassBoard = 0x01;
+/** ETCH：铜层上的 TEXT（subclass = 铜层序号）。 */
+const kClassEtchText = 0x06;
 const kClassDrawing = 0x04;
 const kClassDrillLeg = 0x07;
 /** REFDES class。subclass 以样板 03 金标胶片对坐标：fb/fa=丝印顶/底，fd/fc=装配顶/底。 */
@@ -22,6 +24,8 @@ const kClassRefdes = 0x0d;
 const kClassPackage = 0x09;
 const kSubSilkTop = 0xf0;
 const kSubSilkBot = 0xf1;
+/** BOARD_GEOMETRY/TOOLING_CORNERS（KiCad Allegro LAYER_INFO 0xFA）。 */
+const kSubTooling = 0xfa;
 const kSubAutoTop = 0xf3;
 const kSubAutoBot = 0xf4;
 const kSubRefAssyT = 0xfa;
@@ -426,6 +430,123 @@ function collectRefdesTexts(
   return out;
 }
 
+/** BOARD_GEOMETRY/TOOLING_CORNERS 字：金标铜胶片列出该层时按 FontDef 落笔。 */
+function collectToolingTexts(
+  data: Buffer,
+  units: AllegroUnits,
+  magic: number,
+  fonts: Map<number, FontBlock>,
+): AllegroText[] {
+  const layout = layoutOf(magic);
+  const by31 = new Map<number, number>();
+  for (let i = 0; i + kSGraphicSize <= data.length; i++) {
+    if (data[i] !== kTypeSGraphic || data[i + 1] !== 0) continue;
+    if (data[i + 2] !== kClassBoard) continue;
+    const key = u32(data, i + 4);
+    if (!key || by31.has(key)) continue;
+    by31.set(key, i);
+  }
+  const out: AllegroText[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i + layout.wrapSize <= data.length; i++) {
+    if (data[i] !== kTypeStrWrap || data[i + 1] !== 0) continue;
+    if (data[i + 2] !== kClassBoard || data[i + 3] !== kSubTooling) continue;
+    const sgAt = by31.get(u32(data, i + layout.ptrOff));
+    if (sgAt === undefined) continue;
+    const body = readSgText(data, sgAt, layout.textOff);
+    if (!body) continue;
+    const xMm = units.rawToMm(i32(data, i + layout.xyOff));
+    const yMm = units.rawToMm(i32(data, i + layout.xyOff + 4));
+    if (!Number.isFinite(xMm) || !Number.isFinite(yMm)) continue;
+    if (Math.abs(xMm) > kCoordAbsMaxMm || Math.abs(yMm) > kCoordAbsMaxMm) continue;
+    const dedupe = `${body}@${xMm.toFixed(3)},${yMm.toFixed(3)}`;
+    if (seen.has(dedupe)) continue;
+    seen.add(dedupe);
+    const metrics = refdesMetrics(data, i, fonts);
+    out.push({
+      text: body,
+      xMm,
+      yMm,
+      heightMm: metrics.heightMm,
+      charWidthMm: metrics.charWidthMm,
+      advanceMm: metrics.advanceMm,
+      strokeMm: metrics.strokeMm,
+      strokeFromZero: metrics.strokeFromZero,
+      align: metrics.align,
+      mirror: metrics.mirror,
+      angleDeg: metrics.angleDeg,
+      onBottom: false,
+      use: "tooling",
+    });
+  }
+  return out;
+}
+
+
+/**
+ * ETCH/<铜层> 上的 TEXT：源记录 class=ETCH、subclass=铜层序号，金标该铜层按 FontDef 落笔
+ * （20 BOTTOM「C6R2」）。层归属只读源 subclass，不看胶片列表。
+ */
+function collectEtchTexts(
+  data: Buffer,
+  units: AllegroUnits,
+  magic: number,
+  fonts: Map<number, FontBlock>,
+  copperCount: number,
+  boardSubToCopper?: Map<number, number>,
+): AllegroText[] {
+  const layout = layoutOf(magic);
+  const by31 = new Map<number, number>();
+  for (let i = 0; i + kSGraphicSize <= data.length; i++) {
+    if (data[i] !== kTypeSGraphic || data[i + 1] !== 0) continue;
+    if (data[i + 2] !== kClassEtchText && !(boardSubToCopper?.size && data[i + 2] === kClassBoard)) continue;
+    const key = u32(data, i + 4);
+    if (!key || by31.has(key)) continue;
+    by31.set(key, i);
+  }
+  const out: AllegroText[] = [];
+  if (!by31.size) return out;
+  const seen = new Set<string>();
+  for (let i = 0; i + layout.wrapSize <= data.length; i++) {
+    if (data[i] !== kTypeStrWrap || data[i + 1] !== 0) continue;
+    const isEtch = data[i + 2] === kClassEtchText;
+    // BOARD GEOMETRY/<铜层名>：头部子类名表条目与铜层同名 → 字落该铜层（47「TOP/BOTTOM」）。
+    const boardCopper = data[i + 2] === kClassBoard ? boardSubToCopper?.get(data[i + 3]!) : undefined;
+    if (!isEtch && boardCopper === undefined) continue;
+    const sub = isEtch ? data[i + 3]! : boardCopper!;
+    if (sub >= copperCount) continue;
+    const sgAt = by31.get(u32(data, i + layout.ptrOff));
+    if (sgAt === undefined) continue;
+    const body = readSgText(data, sgAt, layout.textOff);
+    if (!body) continue;
+    const xMm = units.rawToMm(i32(data, i + layout.xyOff));
+    const yMm = units.rawToMm(i32(data, i + layout.xyOff + 4));
+    if (!Number.isFinite(xMm) || !Number.isFinite(yMm)) continue;
+    if (Math.abs(xMm) > kCoordAbsMaxMm || Math.abs(yMm) > kCoordAbsMaxMm) continue;
+    const dedupe = `${sub}:${body}@${xMm.toFixed(3)},${yMm.toFixed(3)}`;
+    if (seen.has(dedupe)) continue;
+    seen.add(dedupe);
+    const metrics = refdesMetrics(data, i, fonts);
+    out.push({
+      text: body,
+      xMm,
+      yMm,
+      heightMm: metrics.heightMm,
+      charWidthMm: metrics.charWidthMm,
+      advanceMm: metrics.advanceMm,
+      strokeMm: metrics.strokeMm,
+      strokeFromZero: metrics.strokeFromZero,
+      align: metrics.align,
+      mirror: metrics.mirror,
+      angleDeg: metrics.angleDeg,
+      onBottom: false,
+      use: "etch",
+      copperLayer: sub,
+    });
+  }
+  return out;
+}
+
 /**
  * 扫描位号与板级字。0x0d 真实坐标 + 0x36/0x08 FontDef 字号 + Cadence ansifont stick。
  * FAB 尺寸字暂缓：stick 字模与金标笔画 XOR 会抬 FAB（板内筛选仍净增 ~150）。
@@ -434,11 +555,25 @@ export function readTexts(board: AllegroBoard, data: Buffer): void {
   const dimAll = collectDimTexts(data, board.units, board.magic);
   const fonts = readFontBlocks(data, board.units, board.magic);
   const refs = collectRefdesTexts(data, board.units, board.magic, fonts);
-  board.texts = refs;
+  const tooling = collectToolingTexts(data, board.units, board.magic, fonts);
+  const boardSubToCopper = new Map<number, number>();
+  (board.boardSubNames ?? []).forEach((n, idx) => {
+    const ci = board.layerNames.findIndex((l) => l.toLowerCase() === n.toLowerCase());
+    if (n && ci >= 0) boardSubToCopper.set(idx, ci);
+  });
+  const etchTexts = collectEtchTexts(
+    data,
+    board.units,
+    board.magic,
+    fonts,
+    board.copperCount,
+    boardSubToCopper,
+  );
+  board.texts = refs.concat(tooling, etchTexts);
   const silk = refs.filter((t) => t.use === "silk").length;
   const assy = refs.filter((t) => t.use === "assembly").length;
   const dimN = dimAll.filter((t) => t.use === "dimension").length;
   board.notes.push(
-    `texts: refdes0x0d+pkg+boardSilk silk=${silk} assy=${assy} fontBlocks=${fonts.size} dim=0/${dimN} (ansifont stick; FAB dim text deferred)`,
+    `texts: refdes0x0d+pkg+boardSilk silk=${silk} assy=${assy} tooling=${tooling.length} etchText=${etchTexts.length} fontBlocks=${fonts.size} dim=0/${dimN} (ansifont stick; FAB dim text deferred)`,
   );
 }

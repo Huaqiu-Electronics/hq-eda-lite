@@ -8,6 +8,7 @@ import {
 } from "../../board/padContour";
 import { TBL } from "./ids";
 import { WriteCtx, resolveNet } from "./context";
+import { padGeomOnCopperName, padGeomOnSide } from "../padstack";
 
 function geomType(shape: string): number {
   const s = shape.toLowerCase();
@@ -59,6 +60,8 @@ function padstackKey(
       ? [...pad.zoneLayerConnections].sort()
       : undefined,
     copperLids: copperLayerIds,
+    padstackMode: pad.padstackMode || undefined,
+    padstackLayers: pad.padstackLayers,
     mask: pad.hasSolderMaskMargin ? pad.solderMaskMarginMm : null,
     pasteMargin: pad.hasSolderPasteMargin ? pad.solderPasteMarginMm : null,
     pasteRatio: pad.hasSolderPasteRatio ? pad.solderPasteRatio : null,
@@ -87,7 +90,10 @@ function padCopperLayerIds(
   const enabled = new Set<number>();
   const joined = pad.layers.join(",").toLowerCase();
   const starCu = joined.includes("*.cu") || joined.includes("*.*");
-  if (starCu || pad.layers.length === 0) {
+  // KiCad 解析器：PTH 在读完 (layers) 后强制并上 AllCuMask。
+  // 文件写 F&B.Cu 或漏掉 InN.Cu 时，铺铜/出图仍按全部铜层；NPTH 不走这条。
+  const pth = pad.attr.trim().toLowerCase() === "thru_hole";
+  if (pth || starCu || pad.layers.length === 0) {
     for (let i = top; i <= bot; i++) enabled.add(i);
   } else {
     if (wantsCopper(pad.layers, "top", copperNames)) enabled.add(top);
@@ -126,7 +132,19 @@ function padCopperLayerIds(
     const d2 =
       (seg.x2Mm - worldXMm) * (seg.x2Mm - worldXMm) +
       (seg.y2Mm - worldYMm) * (seg.y2Mm - worldYMm);
-    if (d1 > padR2 && d2 > padR2) continue;
+    // A same-net track can cross a round pad with both endpoints outside it.
+    // Copper touches when the segment centerline is within both copper radii.
+    const dx = seg.x2Mm - seg.x1Mm;
+    const dy = seg.y2Mm - seg.y1Mm;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 > 0
+      ? Math.max(0, Math.min(1, ((worldXMm - seg.x1Mm) * dx + (worldYMm - seg.y1Mm) * dy) / len2))
+      : 0;
+    const sx = seg.x1Mm + t * dx - worldXMm;
+    const sy = seg.y1Mm + t * dy - worldYMm;
+    const touchR = pad.sizeXMm * 0.5 + Math.max(0, seg.widthMm) * 0.5;
+    const crossesRoundPad = pad.shape.toLowerCase() === "circle" && sx * sx + sy * sy <= touchR * touchR;
+    if (d1 > padR2 && d2 > padR2 && !crossesRoundPad) continue;
     const lid = mapKicadLayer(seg.layer, copper, copperNames);
     if (lid != null && enabled.has(lid)) keep.add(lid);
   }
@@ -239,7 +257,12 @@ function ensurePadstack(
     if (!(Math.abs(marginMm) > 1e-12)) return base;
     // size=0：不再叠锚点，只对已合并轮廓做 ROUND 胀/缩。
     let outline = mergeCustomPadOutline("rect", 0, 0, [base], marginMm);
-    if (outline.length < 3) outline = base;
+    if (outline.length < 3) {
+      // 负 margin 内缩到空：KiCad 不出锡膏。勿回退铜轮廓
+      // （0701 pad 41 chamfer + solder_paste_margin -0.75 曾多闪 FreePoly）。
+      if (marginMm < -1e-12) return [];
+      outline = base;
+    }
     // solder_mask_min_width>0：GenerateLayerPoly 的 exactPolys 用 ERROR_OUTSIDE
     // （m_MaxError≈0.005），custom ROUND(clearance) 后再外扩一圈才齐金标
     // （002 SOT-89：5.302→5.312）。min_width=0（059）勿加。
@@ -261,6 +284,8 @@ function ensurePadstack(
     cr: number,
     outlinePts?: { x: number; y: number }[],
     meta?: { merged?: boolean },
+    geomOffX = offX,
+    geomOffY = offY,
   ) => {
     const gid = ctx.board.nextId("pad_geometry", TBL.PadGeometry);
     const hasOutline = !!(outlinePts && outlinePts.length >= 3);
@@ -275,8 +300,8 @@ function ensurePadstack(
       height_mm: String(hh),
       diameter_mm: gtype === 2 ? String(Math.max(ww, hh)) : "0",
       corner_radius_mm: String(cr),
-      offset_x_mm: String(offX),
-      offset_y_mm: String(offY),
+      offset_x_mm: String(geomOffX),
+      offset_y_mm: String(geomOffY),
       rotation_deg: "0",
       // 仅存 FreePoly 元数据；点环在 pad_geometry_contour(_segment)。
       raw_geom_json:
@@ -319,7 +344,28 @@ function ensurePadstack(
     let scope = `Inner_${lid}`;
     if (lid === topCu) scope = "Begin";
     else if (lid === botCu && botCu !== topCu) scope = "End";
-    addGeom(scope, lid, w, h, gt, corner, copperOutline, copperMeta);
+    const layerName = ctx.copperNames[lid] || (lid === topCu ? "F.Cu" : lid === botCu ? "B.Cu" : `In${lid}.Cu`);
+    const lg = padGeomOnCopperName(pad, layerName, ctx.copperNames);
+    const lgt = geomType(lg.shape);
+    const lw = mmToStore(lg.sizeXMm);
+    const lh = mmToStore(lg.sizeYMm);
+    const lcr =
+      lgt === 3
+        ? mmToStoreGerber6(Math.min(lg.sizeXMm, lg.sizeYMm) * lg.roundRatio)
+        : 0;
+    const layerOutline = lgt === 5 ? copperOutline : undefined;
+    addGeom(
+      scope,
+      lid,
+      lw,
+      lh,
+      lgt,
+      lcr,
+      layerOutline,
+      copperMeta,
+      mmToStore(lg.drillOffsetXMm),
+      mmToStore(lg.drillOffsetYMm),
+    );
   }
 
   // KiCad plot：mask = 铜尺寸+2×margin；rect+margin→roundrect(r=margin)；
@@ -328,24 +374,44 @@ function ensurePadstack(
   const padHasCopper = lids.length > 0;
   const margin =
     padHasCopper && pad.hasSolderMaskMargin ? pad.solderMaskMarginMm : 0;
-  const maskGeom = () => {
-    let sizeX = pad.sizeXMm + 2 * margin;
-    let sizeY = (pad.sizeYMm || pad.sizeXMm) + 2 * margin;
+  // PAD::GetSolderMaskExpansion：负 margin 不得小于 -min(size.x,size.y)/2（custom 取锚点 size）。
+  const effMargin = (side: "top" | "bottom"): number => {
+    if (!(margin < 0)) return margin;
+    const lg = padGeomOnSide(pad, side, ctx.copperNames);
+    const minSize = Math.min(lg.sizeXMm, lg.sizeYMm || lg.sizeXMm);
+    return Math.max(margin, -minSize / 2);
+  };
+  const maskGeom = (side: "top" | "bottom") => {
+    const margin = effMargin(side);
+    const lg = padGeomOnSide(pad, side, ctx.copperNames);
+    const lgt = geomType(lg.shape);
+    let sizeX = lg.sizeXMm + 2 * margin;
+    let sizeY = (lg.sizeYMm || lg.sizeXMm) + 2 * margin;
     if (sizeX < 0) sizeX = 0;
     if (sizeY < 0) sizeY = 0;
-    let gtype = gt;
-    let cr = corner;
-    if (margin > 0 && gt === 1) {
+    let gtype = lgt;
+    let cr =
+      lgt === 3
+        ? mmToStoreGerber6(Math.min(lg.sizeXMm, lg.sizeYMm) * lg.roundRatio)
+        : 0;
+    if (margin > 0 && lgt === 1) {
       // KiCad：矩形阻焊开窗 → roundrect，圆角半径=margin。
       gtype = 3;
       cr = mmToStore(margin);
-    } else if (gt === 3) {
+    } else if (lgt === 3) {
       // KiCad plot：mask 圆角 = 铜圆角 + margin（非外扩后短边×ratio）。
-      const copperR =
-        Math.min(pad.sizeXMm, pad.sizeYMm || pad.sizeXMm) * pad.roundRatio;
+      const copperR = Math.min(lg.sizeXMm, lg.sizeYMm || lg.sizeXMm) * lg.roundRatio;
       cr = mmToStoreGerber6(copperR + margin);
     }
-    return { sizeX, sizeY, gtype, cr };
+    return {
+      sizeX,
+      sizeY,
+      gtype,
+      cr,
+      shapeGt: lgt,
+      offX: mmToStore(lg.drillOffsetXMm),
+      offY: mmToStore(lg.drillOffsetYMm),
+    };
   };
   // 与 V5 KicadPadWrite：仅当 layers **声明了** Mask 才写阻焊。
   // 空 `(layers)` 不得臆造开窗（0463 NPTH Ø1.2954 四孔：金标无 Mask，曾 +4×1.49）。
@@ -361,8 +427,8 @@ function ensurePadstack(
     const maskTop = starMask || wantsMask(pad.layers, "top");
     const maskBot = starMask || wantsMask(pad.layers, "bottom");
     if (maskTop) {
-      const m = maskGeom();
-      const outline = gt === 5 ? customOutlinePts(margin) : undefined;
+      const m = maskGeom("top");
+      const outline = m.shapeGt === 5 ? customOutlinePts(effMargin("top")) : undefined;
       let mw = mmToStore(m.sizeX);
       let mh = mmToStore(m.sizeY);
       if (outline && outline.length >= 3) {
@@ -380,11 +446,13 @@ function ensurePadstack(
         m.cr,
         outline,
         outline?.length ? { merged: true } : undefined,
+        m.offX,
+        m.offY,
       );
     }
     if (maskBot) {
-      const m = maskGeom();
-      const outline = gt === 5 ? customOutlinePts(margin) : undefined;
+      const m = maskGeom("bottom");
+      const outline = m.shapeGt === 5 ? customOutlinePts(effMargin("bottom")) : undefined;
       let mw = mmToStore(m.sizeX);
       let mh = mmToStore(m.sizeY);
       if (outline && outline.length >= 3) {
@@ -402,6 +470,8 @@ function ensurePadstack(
         m.cr,
         outline,
         outline?.length ? { merged: true } : undefined,
+        m.offX,
+        m.offY,
       );
     }
   }
@@ -409,51 +479,94 @@ function ensurePadstack(
   // custom：与铜/阻焊一样必须写入 FreePoly 轮廓；仅靠 size（常为 ~0 锚点）会丢锡膏。
   const pasteAbs = padHasCopper && pad.hasSolderPasteMargin ? pad.solderPasteMarginMm : 0;
   const pasteRatio = padHasCopper && pad.hasSolderPasteRatio ? pad.solderPasteRatio : 0;
-  let pasteW = mmToStore(Math.max(0, pad.sizeXMm + 2 * (pasteAbs + pasteRatio * pad.sizeXMm)));
-  let pasteH = mmToStore(Math.max(
-    0, (pad.sizeYMm || pad.sizeXMm) + 2 * (pasteAbs + pasteRatio * (pad.sizeYMm || pad.sizeXMm)),
-  ));
-  // 锡膏尺寸 = 铜 + 2×margin。KiCad GetSolderPasteMargin：
-  // margin.x = abs + ratio×宽，margin.y = abs + ratio×高。
-  // - rect：两轴 margin 都 >0 时收成 roundrect，r = margin.x（0114 金标 0.066）。
-  //   某轴收缩则仍写 R（021：ratio=-0.1+abs0.01）。
-  // - roundrect：rratio 不变，作用在锡膏短边上（r = rratio×pasteMin）。
-  //   不要再加 margin.x：0148 ratio=-0.1 时会把圆角缩过金标。
-  let pasteGt = gt;
-  let pasteCorner = corner;
-  const copperWmm = pad.sizeXMm;
-  const copperHmm = pad.sizeYMm || pad.sizeXMm;
-  const marginX = pasteAbs + pasteRatio * copperWmm;
-  const marginY = pasteAbs + pasteRatio * copperHmm;
-  const pasteWmm = Math.max(0, copperWmm + 2 * marginX);
-  const pasteHmm = Math.max(0, copperHmm + 2 * marginY);
-  const pasteMin = Math.min(pasteWmm, pasteHmm);
-  if (gt === 1 && marginX > 1e-12 && marginY > 1e-12) {
-    pasteGt = 3;
-    pasteCorner = mmToStoreGerber6(Math.min(marginX, pasteMin * 0.5));
-  } else if (gt === 3) {
-    const r = Math.max(0, Math.min(pad.roundRatio * pasteMin, pasteMin * 0.5));
-    pasteCorner = mmToStoreGerber6(r);
+  const pasteFromSide = (side: "top" | "bottom") => {
+    const lg = padGeomOnSide(pad, side, ctx.copperNames);
+    const lgt = geomType(lg.shape);
+    const copperWmm = lg.sizeXMm;
+    const copperHmm = lg.sizeYMm || lg.sizeXMm;
+    const marginX = pasteAbs + pasteRatio * copperWmm;
+    const marginY = pasteAbs + pasteRatio * copperHmm;
+    const pasteWmm = Math.max(0, copperWmm + 2 * marginX);
+    const pasteHmm = Math.max(0, copperHmm + 2 * marginY);
+    const pasteMin = Math.min(pasteWmm, pasteHmm);
+    let pasteGt = lgt;
+    let pasteCorner =
+      lgt === 3
+        ? mmToStoreGerber6(Math.min(lg.sizeXMm, lg.sizeYMm) * lg.roundRatio)
+        : 0;
+    if (lgt === 1 && marginX > 1e-12 && marginY > 1e-12) {
+      pasteGt = 3;
+      pasteCorner = mmToStoreGerber6(Math.min(marginX, pasteMin * 0.5));
+    } else if (lgt === 3) {
+      const sameXY = Math.abs(marginX - marginY) <= 1e-12;
+      const copperR = Math.min(copperWmm, copperHmm) * lg.roundRatio;
+      const r = sameXY
+        ? Math.max(0, Math.min(copperR + marginX, pasteMin * 0.5))
+        : Math.max(0, Math.min(lg.roundRatio * pasteMin, pasteMin * 0.5));
+      pasteCorner = mmToStoreGerber6(r);
+    }
+    // KiCad PlotSolderPasteLayer：custom 只能各向同性胀缩，取 GetSolderPasteMargin().x
+    // （abs + ratio×size.x）。勿用 (margin.x+margin.y)/2——0708 0.45×0.8 + ratio −0.05
+    // 均值 −0.03125 会把 FreePoly 缩到 0.3875×0.7375，金标是 margin.x=−0.0225 → 0.405×0.755。
+    const pasteCustomMargin = pasteAbs + pasteRatio * copperWmm;
+    const pasteOutline = lgt === 5 ? customOutlinePts(pasteCustomMargin) : undefined;
+    let pasteW = mmToStore(pasteWmm);
+    let pasteH = mmToStore(pasteHmm);
+    if (pasteOutline && pasteOutline.length >= 3) {
+      const xs = pasteOutline.map((p) => p.x);
+      const ys = pasteOutline.map((p) => p.y);
+      pasteW = mmToStore(Math.max(...xs) - Math.min(...xs));
+      pasteH = mmToStore(Math.max(...ys) - Math.min(...ys));
+    }
+    const pasteMeta = pasteOutline?.length ? { merged: true as const } : undefined;
+    const pasteOk =
+      !omitPaste
+      && ((pasteOutline && pasteOutline.length >= 3) || (pasteW > 0 && pasteH > 0));
+    return {
+      pasteW,
+      pasteH,
+      pasteGt,
+      pasteCorner,
+      pasteOutline,
+      pasteMeta,
+      pasteOk,
+      offX: mmToStore(lg.drillOffsetXMm),
+      offY: mmToStore(lg.drillOffsetYMm),
+    };
+  };
+  if (wantsPaste(pad.layers, "top")) {
+    const p = pasteFromSide("top");
+    if (p.pasteOk) {
+      addGeom(
+        "Paste_Top",
+        1002,
+        p.pasteW,
+        p.pasteH,
+        p.pasteGt,
+        p.pasteCorner,
+        p.pasteOutline,
+        p.pasteMeta,
+        p.offX,
+        p.offY,
+      );
+    }
   }
-  // FreePoly 锡膏：KiCad GetSolderPasteMargin 后 Inflate（含 ratio）。
-  // 各向异性 margin.x/y 用均值作 ROUND 内缩/外扩（0242：-0.05×size → 1.2→1.08）。
-  const pasteCustomMargin = 0.5 * (marginX + marginY);
-  const pasteOutline = gt === 5 ? customOutlinePts(pasteCustomMargin) : undefined;
-  if (pasteOutline && pasteOutline.length >= 3) {
-    const xs = pasteOutline.map((p) => p.x);
-    const ys = pasteOutline.map((p) => p.y);
-    pasteW = mmToStore(Math.max(...xs) - Math.min(...xs));
-    pasteH = mmToStore(Math.max(...ys) - Math.min(...ys));
-  }
-  const pasteMeta = pasteOutline?.length ? { merged: true as const } : undefined;
-  const pasteOk =
-    !omitPaste
-    && ((pasteOutline && pasteOutline.length >= 3) || (pasteW > 0 && pasteH > 0));
-  if (wantsPaste(pad.layers, "top") && pasteOk) {
-    addGeom("Paste_Top", 1002, pasteW, pasteH, pasteGt, pasteCorner, pasteOutline, pasteMeta);
-  }
-  if (wantsPaste(pad.layers, "bottom") && pasteOk) {
-    addGeom("Paste_Bottom", 1003, pasteW, pasteH, pasteGt, pasteCorner, pasteOutline, pasteMeta);
+  if (wantsPaste(pad.layers, "bottom")) {
+    const p = pasteFromSide("bottom");
+    if (p.pasteOk) {
+      addGeom(
+        "Paste_Bottom",
+        1003,
+        p.pasteW,
+        p.pasteH,
+        p.pasteGt,
+        p.pasteCorner,
+        p.pasteOutline,
+        p.pasteMeta,
+        p.offX,
+        p.offY,
+      );
+    }
   }
   // KiCad permits pad flashes on manufacturing artwork layers. These are
   // intentional (test matrices and legends), not ordinary copper-pad silk.
@@ -576,6 +689,9 @@ export function writeComponents(ctx: WriteCtx, src: KicadBoard) {
           rotationDeg: pad.angleDeg,
           widthMm: pad.sizeXMm,
           heightMm: pad.sizeYMm,
+          // oval 即使长宽相同也保留源形状，避免按显示圆形误判热桥方向。
+          kicadPadShape: pad.shape,
+          thermalBridgeAngle: pad.thermalBridgeAngle,
           zoneConnection: pad.zoneConnect,
           thermalGapMm: pad.thermalGapMm,
           thermalWidthMm: pad.thermalWidthMm,

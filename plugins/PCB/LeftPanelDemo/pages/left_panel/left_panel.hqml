@@ -26,15 +26,15 @@
         <div class="scheme-toolbar" style="display:flex;height:24px">
           <div class="scheme-label" style="width:62px;height:24px">{{ layerSetsLabel }}</div>
           <picker class="scheme-picker" style="flex-grow:1;flex-shrink:1;min-width:80px;height:20px" option-height="20" mode="selector" hq-range="layerSets" hq-model="selectedLayerSetIndex" on-change="onLayerSetChange"></picker>
-          <image src="icons/save.png" style="width:14px;height:14px" on-click="saveLayerSet" />
-          <image src="icons/LayerDisPlayImport.png" style="width:14px;height:14px" on-click="importLayerSet" />
-          <image src="icons/LayerDisPlayExport.png" style="width:14px;height:14px" on-click="exportLayerSet" />
+          <image src="icons/save.png" style="width:14px;height:14px" tooltip="{{ saveLabel }}" tooltip-delay="300" on-click="saveLayerSet" />
+          <image src="icons/LayerDisPlayImport.png" style="width:14px;height:14px" tooltip="{{ importLabel }}" tooltip-delay="300" on-click="importLayerSet" />
+          <image src="icons/LayerDisPlayExport.png" style="width:14px;height:14px" tooltip="{{ exportLabel }}" tooltip-delay="300" on-click="exportLayerSet" />
         </div>
 
         <div class="tree-table layer-table">
           <div class="tree-row all-row" style="display:flex;align-items:center;height:23px">
             <div class="all-leading-actions">
-              <img class="eye-cell eye-icon" style="width:12px;height:8px" src="{{ allVisible ? layerVisibilityOpenIcon : layerVisibilityCloseIcon }}" on-click="toggleAllVisible" />
+              <img class="eye-cell eye-icon" style="width:12px;height:8px" src="{{ allVisibilityIcon }}" on-click="toggleAllVisible" />
               <div class="all-label" style="width:30px;height:22px">{{ allLabel }}</div>
             </div>
             <div class="all-fill-actions" data-active-fill="{{ fillMode }}">
@@ -69,9 +69,10 @@
             on-color-rightclick="onLayerSwatchRightClick"
             show-toggle="true"
             toggle-field="visible"
-            toggle-leaves="true"
+            toggle-leaves="false"
             toggle-position="leading"
             toggle-icon-on-src="{{ layerVisibilityOpenIcon }}"
+            toggle-icon-partial-src="{{ layerVisibilityPartialIcon }}"
             toggle-icon-off-src="{{ layerVisibilityCloseIcon }}"
             toggle-icon-width="12"
             toggle-icon-height="8"
@@ -83,6 +84,7 @@
             badge-background="#2f8ed8"
             badge-inactive-background="#5f6874"
             badge-color="#ffffff"
+            badge-tooltips="badgeTooltips"
             on-badge-toggle="onLayerBadgeToggle"
             group-background-color="var(--hq-layer-group-bg)"
             child-background-color="var(--hq-layer-child-bg)"
@@ -146,6 +148,7 @@
             toggle-position="leading"
             toggle-icon-on-src="{{ layerVisibilityOpenIcon }}"
             toggle-icon-off-src="{{ layerVisibilityCloseIcon }}"
+            toggle-icon-partial-src="{{ layerVisibilityPartialIcon }}"
             toggle-icon-width="12"
             toggle-icon-height="8"
             on-toggle="onViewVisibleChange"

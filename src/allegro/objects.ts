@@ -114,8 +114,9 @@ export function readObjects(index: NativeIndex, units: AllegroUnits): {
       if (at < 0) continue;
       const next = index.word(at + 8);
       if (next !== 0 && next !== sentinel && index.find(0x1b, next) < 0) continue;
+      // 空名 NET 仍是合法对象：BRANCH/TRACK 挂在它下面。丢掉会漏 ETCH 铜（50 S1 1.016 mm）。
       const name = index.names.get(index.word(at + 12)) ?? "";
-      if (name) nets.push({ key, name });
+      nets.push({ key, name });
     }
   }
 

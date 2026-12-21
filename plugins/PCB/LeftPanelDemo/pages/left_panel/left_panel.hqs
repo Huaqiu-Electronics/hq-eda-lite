@@ -125,39 +125,6 @@ function setTreeNodeVisible(nodes, key, on) {
 }
 
 /**
- * 就地改写可见性（不换节点引用）：命中节点后可选级联子树，并向上重算 group.visible。
- * tree-view 点眼睛已 __pcbBuildFlat；页面禁止再 setData(layerTree) 以免 ~200ms 整表重建。
- * @param {*} nodes 层/View 树根（与 this.data 同源）。
- * @param {string} key 目标节点 id。
- * @param {boolean} on 目标可见性。
- * @return {boolean} 是否命中并改写。
- */
-function mutateTreeVisibleInPlace(nodes, key, on) {
-  var list = listOf(nodes);
-  for (var i = 0; i < list.length; i++) {
-    var node = list[i];
-    if (!node || typeof node !== "object") {
-      continue;
-    }
-    // 命中：写自身，分组则级联子层（与 cmdlet / 指纹对齐）。
-    if (String(node.id) === key) {
-      node.visible = on;
-      var kids = listOf(node.children);
-      if (kids.length) {
-        setTreeVisible(kids, on);
-      }
-      return true;
-    }
-    if (mutateTreeVisibleInPlace(node.children, key, on)) {
-      // 祖先 group.visible 与「任一子可见」保持一致，供 allVisible / 指纹。
-      node.visible = anyChildVisible(node.children);
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
  * 浅拷贝节点（children 仍共用引用，供路径克隆）。
  * @param {object} node 原节点。
  * @return {object} 新对象。
@@ -175,19 +142,43 @@ function shallowCopyNode(node) {
   return copy;
 }
 
+/** HQML 图片只绑定路径，三态选择在脚本中完成。 */
+function layerEyeIcon(data, visible, partial) {
+  if (partial) return data.layerVisibilityPartialIcon;
+  return visible ? data.layerVisibilityOpenIcon : data.layerVisibilityCloseIcon;
+}
+
+/** 同步当前层树的 S/P 状态，复制按钮以免修改路径克隆前的旧树。 */
+function syncLayerButtons(tree) {
+  listOf(tree).forEach(function (group) {
+    if (!group.badges) return;
+    group.badges = listOf(group.badges).map(function (item) {
+      var badge = cloneValue(item);
+      var total = 0;
+      var visible = 0;
+      listOf(group.children).forEach(function (layer) {
+        if (layer.conductorKey !== badge.key) return;
+        total++;
+        if (layer.visible === true) visible++;
+      });
+      badge.active = total > 0 && total === visible;
+      return badge;
+    });
+  });
+}
+
 /**
- * 子节点是否任一可见（与层表 query 里 group.visible 推导一致）。
- * @param {Array} children 子节点列表。
- * @return {boolean}
+ * 汇总分组和 All 的眼睛。数字 0 表示半开，点击取反时全开；
+ * 只有布尔 false 才会让树控件将全部子层色块置灰。
  */
-function anyChildVisible(children) {
+function layerGroupVisibility(children) {
   var list = listOf(children);
-  for (var i = 0; i < list.length; i++) {
-    if (list[i] && list[i].visible !== false) {
-      return true;
-    }
+  if (!list.length) return false;
+  var first = list[0].visible;
+  for (var i = 1; i < list.length; i++) {
+    if (list[i].visible !== first) return 0;
   }
-  return false;
+  return first;
 }
 
 /**
@@ -246,7 +237,8 @@ function patchTreeNodeVisible(nodes, key, on) {
       if (newChildren !== childList) {
         var gcopy = shallowCopyNode(node);
         gcopy.children = newChildren;
-        gcopy.visible = anyChildVisible(newChildren);
+        // 图层和显示项都保留半开值，点击半开分组时树控件会请求全开。
+        gcopy.visible = layerGroupVisibility(newChildren);
         out.push(gcopy);
         changed = true;
         continue;
@@ -326,7 +318,7 @@ function applyOnlyThisVisibility(nodes, keepSet) {
     var children = listOf(node.children);
     if (children.length) {
       var childAny = applyOnlyThisVisibility(children, keepSet);
-      node.visible = childAny;
+      node.visible = layerGroupVisibility(children);
       if (childAny) {
         anyVisible = true;
       }
@@ -449,23 +441,6 @@ function forEachVisibleLayerNode(nodes, fn) {
 }
 
 /**
- * 判断层树中是否所有叶子层均为可见。
- * @param {Array} nodes 层树根列表。
- * @return {boolean} 存在叶子层且全部可见时为 true。
- */
-function isAllLayersVisible(nodes) {
-  var found = false;
-  var allOn = true;
-  forEachVisibleLayerNode(nodes, function (_id, visible) {
-    found = true;
-    if (!visible) {
-      allOn = false;
-    }
-  });
-  return found && allOn;
-}
-
-/**
  * 弹出系统原生右键菜单（经 hqa thenable 桥异步回传结果）。
  * @param {object} page 当前页实例，须有 hqa.showContextMenu。
  * @param {string[]} items 菜单项文案。
@@ -567,6 +542,14 @@ function applyLayerVisibleCmdlet(page, tree) {
   });
 }
 
+/**
+ * @brief 把层树勾选的可选性写回正式配置（perm），保存工程后重启可恢复。
+ * @param {Object} page 左侧层面板页。
+ * @param {Array} tree 当前层树。
+ * @param {string} key 层或组节点 id。
+ * @param {boolean} selectable 是否可选。
+ * @returns {void}
+ */
 function applyLayerSelectableCmdletForKey(page, tree, key, selectable) {
   if (!page || !page.hqa || typeof page.hqa.setLayerSelectable !== "function") {
     return;
@@ -575,15 +558,23 @@ function applyLayerSelectableCmdletForKey(page, tree, key, selectable) {
   if (!node) {
     return;
   }
+  // 层可选属于工程显示配置，须 perm 落库；temp 仅会话覆盖，保存/重启会丢。
   if (isLayerTreeNode(node)) {
-    page.hqa.setLayerSelectable(String(key), selectable, "temp");
+    page.hqa.setLayerSelectable(String(key), selectable, "perm");
     return;
   }
   forEachLayerNode(node.children, function (layerId) {
-    page.hqa.setLayerSelectable(layerId, selectable, "temp");
+    page.hqa.setLayerSelectable(layerId, selectable, "perm");
   });
 }
 
+/**
+ * @brief 按勾选集合批量同步全部层可选性到正式配置。
+ * @param {Object} page 左侧层面板页。
+ * @param {Array} tree 当前层树。
+ * @param {Array} checkedKeys 当前勾选的层/组 id。
+ * @returns {void}
+ */
 function applyLayerSelectableCmdlet(page, tree, checkedKeys) {
   if (!page || !page.hqa || typeof page.hqa.setLayerSelectable !== "function") {
     return;
@@ -593,8 +584,9 @@ function applyLayerSelectableCmdlet(page, tree, checkedKeys) {
   for (var i = 0; i < checked.length; i++) {
     checkedSet[String(checked[i])] = true;
   }
+  // 与单键路径一致：正式写 layer_configuration.selected。
   forEachLayerNode(tree, function (layerId) {
-    page.hqa.setLayerSelectable(layerId, !!checkedSet[String(layerId)], "temp");
+    page.hqa.setLayerSelectable(layerId, !!checkedSet[String(layerId)], "perm");
   });
 }
 
@@ -732,9 +724,12 @@ Page({
       var t0 = Date.now();
       var tree = cloneTree(this.data.layerTree);
       setTreeVisible(tree, next);
+      syncLayerButtons(tree);
       var cloneMs = Date.now() - t0;
       var patch = {
         layerTree: tree,
+        allVisibilityIcon: layerEyeIcon(this.data, next, false),
+        allPartial: false,
         allVisible: next,
         allVisibleText: boolText(next),
         status: "All visible -> " + boolText(next),
@@ -773,28 +768,24 @@ Page({
 
     onLayerVisibleChange(e) {
       var d = e && e.detail ? e.detail : {};
-      // tree-view 已翻转并 __pcbBuildFlat；任意 setData（含仅标量）仍 ~200ms，故此处零 setData。
       var key = String(d.key || "");
       var on = !!d.on;
-      var tree = this.data.layerTree;
-      var t0 = Date.now();
-      mutateTreeVisibleInPlace(tree, key, on);
-      // 仅改 JS data 供指纹/跳过；不推 QML（顶栏 All 眼可能短暂滞后，下次 reload 对齐）。
-      var allOn = isAllLayersVisible(tree);
-      this.data.allVisible = allOn;
-      this.data.allVisibleText = boolText(allOn);
-      this.data.status = String(d.label || "") + " visible -> " + boolText(on);
-      console.log(
-        "[left_panel][layerSwitch] visibleSetDataMs=0 skipSetData=1 mutMs=" +
-          (Date.now() - t0) +
-          " key=" +
-          key +
-          " on=" +
-          (on ? "1" : "0")
-      );
-      if (key) {
-        applyLayerVisibleCmdletForKey(this, tree, key, on);
-      }
+      if (!key) return;
+      // tree-view 自身只翻转当前节点，整组子层需要随同一个补丁刷新。
+      var tree = patchTreeNodeVisible(this.data.layerTree, key, on);
+      syncLayerButtons(tree);
+      var allOn = layerGroupVisibility(tree);
+      var patch = {
+        layerTree: tree,
+        allVisibilityIcon: layerEyeIcon(this.data, allOn, allOn === 0),
+        allPartial: allOn === 0,
+        allVisible: allOn === true,
+        allVisibleText: boolText(allOn),
+        status: String(d.label || "") + " visible -> " + boolText(on),
+      };
+      if (typeof this.setViewData === "function") this.setViewData(patch);
+      else this.setData(patch);
+      applyLayerVisibleCmdletForKey(this, tree, key, on);
     },
 
     onLayerSwatchClick(e) {
@@ -810,12 +801,15 @@ Page({
       var node = findTreeNodeById(tree, key);
       var state = findTreeNodeVisibility(tree, key, true);
       var target = styleTargetFromNode(node, state ? state.effectiveVisible : nextOn, "layer");
-      var allOn = isAllLayersVisible(tree);
+      syncLayerButtons(tree);
+      var allOn = layerGroupVisibility(tree);
       console.log("[left_panel] layer swatch click key=" + key + " visible=" + boolText(nextOn) + " effective=" + boolText(target.effectiveVisible));
       this.setData({
         layerTree: tree,
         selectedStyleTarget: target,
-        allVisible: allOn,
+        allVisibilityIcon: layerEyeIcon(this.data, allOn, allOn === 0),
+        allPartial: allOn === 0,
+        allVisible: allOn === true,
         allVisibleText: boolText(allOn),
         status: target.title + " visible -> " + boolText(nextOn),
       });
@@ -938,11 +932,14 @@ Page({
       var keepTypes = [];
       collectOnlyThisLayerIds(node, keepSet, keepTypes);
       applyOnlyThisVisibility(tree, keepSet);
-      var allOn = isAllLayersVisible(tree);
+      syncLayerButtons(tree);
+      var allOn = layerGroupVisibility(tree);
       var selected = this.data.selectedStyleTarget || {};
       var patch = {
         layerTree: tree,
-        allVisible: allOn,
+        allVisibilityIcon: layerEyeIcon(this.data, allOn, allOn === 0),
+        allPartial: allOn === 0,
+        allVisible: allOn === true,
         allVisibleText: boolText(allOn),
         status: (this.data.onlyThisLabel || "Only This") + " -> " + String(title || key || ""),
       };
@@ -994,36 +991,32 @@ Page({
 
     onLayerBadgeToggle(e) {
       var d = e && e.detail ? e.detail : {};
-      var key = String(d.key || "");
-      var badgeIndex = toIndex(d.badgeIndex);
       var tree = cloneTree(this.data.layerTree);
-      var node = findTreeNodeById(tree, key);
-      if (!node || badgeIndex < 0) {
-        return;
-      }
-      var badges = listOf(node.badges).slice();
-      if (badgeIndex >= badges.length) {
-        return;
-      }
-      var active = !!d.active;
-      var badge = badges[badgeIndex];
-      if (!badge || typeof badge !== "object") {
-        badge = {
-          key: String(d.badgeKey || badgeIndex),
-          label: String(d.badgeLabel || d.badgeKey || badgeIndex),
-          active: active,
-        };
-        badges[badgeIndex] = badge;
-      } else {
-        badge.active = active;
-      }
-      node.badges = badges;
-      var badgeLabel = String(badge.label || badge.key || d.badgeLabel || "");
-      console.log("[left_panel] badge toggle key=" + key + " badge=" + badgeLabel + " active=" + boolText(active));
-      this.setData({
-        layerTree: tree,
-        status: String(d.label || key) + " " + badgeLabel + " -> " + boolText(active),
+      var group = findTreeNodeById(tree, String(d.key || ""));
+      if (!group || !this.hqa || typeof this.hqa.setLayerVisible !== "function") return;
+      var key = String(d.badgeKey || "");
+      if (key !== "S" && key !== "P") return;
+      var on = !!d.active;
+      var ids = [];
+      // 只下发发生变化的同类导体层，不修改当前工作层或可选性。
+      listOf(group.children).forEach(function (layer) {
+        if (layer.conductorKey !== key || layer.visible === on) return;
+        layer.visible = on;
+        ids.push(layer.id);
       });
+      group.visible = layerGroupVisibility(group.children);
+      syncLayerButtons(tree);
+      var allOn = layerGroupVisibility(tree);
+      var patch = {
+        layerTree: tree,
+        allVisibilityIcon: layerEyeIcon(this.data, allOn, allOn === 0),
+        allPartial: allOn === 0,
+        allVisible: allOn === true,
+        allVisibleText: boolText(allOn),
+      };
+      if (typeof this.setViewData === "function") this.setViewData(patch);
+      else this.setData(patch);
+      for (var i = 0; i < ids.length; i++) this.hqa.setLayerVisible(ids[i], on, "temp");
     },
 
     toggleRowSelectable(e) {
@@ -1090,15 +1083,18 @@ Page({
 
     onViewVisibleChange(e) {
       var d = e && e.detail ? e.detail : {};
-      // 同层眼睛：零 setData，仅就地改 JS data + cmdlet。
       var key = String(d.key || "");
       var on = !!d.on;
-      var tree = this.data.viewTree;
-      mutateTreeVisibleInPlace(tree, key, on);
-      this.data.status = String(d.label || "") + " visible -> " + boolText(on);
-      if (key) {
-        applyViewVisibleCmdletForKey(this, tree, key, on);
-      }
+      if (!key) return;
+      // 树控件只翻转被点击的眼睛，子项色块和上级眼睛需要同步刷新。
+      var tree = patchTreeNodeVisible(this.data.viewTree, key, on);
+      var patch = {
+        viewTree: tree,
+        status: String(d.label || "") + " visible -> " + boolText(on),
+      };
+      if (typeof this.setViewData === "function") this.setViewData(patch);
+      else this.setData(patch);
+      applyViewVisibleCmdletForKey(this, tree, key, on);
     },
 
     onViewSwatchClick(e) {

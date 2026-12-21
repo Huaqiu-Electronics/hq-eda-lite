@@ -967,17 +967,7 @@ body {
   display: flex; flex-direction: column; position: relative;
 }
 .drc-view-dlg:where(:not(.web-hqml-root, .web-hqml-root *)) { width: min(1100px, 96vw); height: min(520px, 90vh); }
-.drc-settings-dlg:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  width: 455px; height: min(560px, 90vh);
-  background: #1b222c; color: #eef2f7;
-}
-.drc-settings-dlg .drc-head:where(:not(.web-hqml-root, .web-hqml-root *)) { background: #121820; border-bottom-color: #3a4554; }
-.drc-settings-dlg .drc-title:where(:not(.web-hqml-root, .web-hqml-root *)) { color: #f3f6fa; }
-.drc-settings-dlg .drc-x:where(:not(.web-hqml-root, .web-hqml-root *)) { color: #c5ced9; }
-.drc-settings-dlg .drc-body:where(:not(.web-hqml-root, .web-hqml-root *)) { color: #eef2f7; }
-.drc-settings-dlg .chip:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  background: #2a3340; color: #eef2f7; border: 1px solid #4a5666;
-}
+.drc-settings-dlg:where(:not(.web-hqml-root, .web-hqml-root *)) { width: 455px; height: min(560px, 90vh); }
 .drc-head:where(:not(.web-hqml-root, .web-hqml-root *)) {
   display: flex; align-items: center; justify-content: center;
   height: 32px; position: relative; flex: 0 0 auto;
@@ -1024,47 +1014,39 @@ body {
 }
 .drc-tabs button:where(:not(.web-hqml-root, .web-hqml-root *)) {
   height: 24px; padding: 0 12px; font-size: 12px;
-  border: 1px solid #3a4554; border-radius: 2px 2px 0 0;
-  background: #121820; color: #b8c2cf; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 2px 2px 0 0;
+  background: #1a1f26; color: var(--muted); cursor: pointer;
 }
 .drc-tabs button.on:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  background: #2c3644; color: #fff; border-bottom-color: #2c3644;
+  background: #2a3038; color: var(--text); border-bottom-color: #2a3038;
 }
 .drc-tabs .level-btn:where(:not(.web-hqml-root, .web-hqml-root *)) { margin-left: auto; border-radius: 2px; }
 .settings-pane:where(:not(.web-hqml-root, .web-hqml-root *)) {
   flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
-  border: 1px solid #3a4554; border-radius: 2px; background: #0f141a; padding: 6px;
+  border: 1px solid var(--line); border-radius: 2px; background: #15191e; padding: 6px;
 }
 .rule-list:where(:not(.web-hqml-root, .web-hqml-root *)),
 .mapping-list:where(:not(.web-hqml-root, .web-hqml-root *)) {
   overflow: auto; max-height: 100%;
-  background: #141a22; border: 1px solid #2d3744; border-radius: 2px;
 }
 .rule-row:where(:not(.web-hqml-root, .web-hqml-root *)),
 .map-row:where(:not(.web-hqml-root, .web-hqml-root *)) {
   display: flex; align-items: center; gap: 8px; width: 100%;
-  padding: 4px 8px; border: 0; background: transparent; color: #e8eef6;
+  padding: 3px 6px; border: 0; background: transparent; color: var(--text);
   font: inherit; font-size: 12px; text-align: left; cursor: pointer;
-  border-bottom: 1px solid #2a3340;
+  border-bottom: 1px solid #2a3038;
 }
 .rule-row:hover:where(:not(.web-hqml-root, .web-hqml-root *)),
-.map-row:hover:where(:not(.web-hqml-root, .web-hqml-root *)) { background: #243041; color: #fff; }
-.rule-row.sel:where(:not(.web-hqml-root, .web-hqml-root *)) { background: #2a5f96; color: #fff; }
-.rule-row.all-row:where(:not(.web-hqml-root, .web-hqml-root *)) { font-weight: 600; background: #1a2430; }
-.rule-label:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit;
-}
-.rule-label.na:where(:not(.web-hqml-root, .web-hqml-root *)) { color: #9aa7b8; }
+.map-row:hover:where(:not(.web-hqml-root, .web-hqml-root *)) { background: #1e2530; }
+.rule-row.sel:where(:not(.web-hqml-root, .web-hqml-root *)) { background: #1a3a5c; }
+.rule-label:where(:not(.web-hqml-root, .web-hqml-root *)) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mapping-box:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  border: 1px solid #3a4554; border-radius: 2px; display: flex; flex-direction: column; min-height: 0;
-  background: #141a22;
+  border: 1px solid var(--line); border-radius: 2px; display: flex; flex-direction: column; min-height: 0;
 }
 .mapping-title:where(:not(.web-hqml-root, .web-hqml-root *)) {
   margin: 0; padding: 6px 8px; font-size: 12px; font-weight: 600;
-  border-bottom: 1px solid #3a4554; background: #1a2430; color: #d7dee8;
+  border-bottom: 1px solid var(--line); background: #1c2128; color: var(--muted);
 }
-.drc-settings-dlg .drc-empty:where(:not(.web-hqml-root, .web-hqml-root *)),
-.drc-settings-dlg .drc-empty.soft:where(:not(.web-hqml-root, .web-hqml-root *)) { color: #aeb8c6; }
 .level-mask:where(:not(.web-hqml-root, .web-hqml-root *)) {
   position: absolute; inset: 0; z-index: 2;
   background: rgba(0, 0, 0, 0.5);

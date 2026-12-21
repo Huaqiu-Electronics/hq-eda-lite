@@ -40,7 +40,6 @@
           </div>
           <div class="select-action-row" style="display: flex; flex-direction: row; gap: 4px">
             <button class="select-filter-button" style="width:38px" selected="{{ selectArea }}" selected-readonly="{{ selectArea }}" on-click="applySelectFilterExclusions" disabled="{{ selectAreaDisabled }}" data-filter="selectArea">{{ filterArea }}</button>
-            <button class="select-filter-button" style="width:66px" selected="{{ selectTeardrop }}" selected-readonly="{{ selectTeardrop }}" on-click="applySelectFilterExclusions" disabled="{{ selectTeardropDisabled }}" data-filter="selectTeardrop">{{ filterTeardrop }}</button>
           </div>
           <div class="select-action-row" style="display: flex; flex-direction: row; gap: 4px">
             <button class="select-filter-button" style="width:68px" selected="{{ selectComponent }}" selected-readonly="{{ selectComponent }}" on-click="applySelectFilterExclusions" disabled="{{ selectComponentDisabled }}" data-filter="selectComponent">{{ filterComponent }}</button>

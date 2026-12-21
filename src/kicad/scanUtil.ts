@@ -1,5 +1,6 @@
 /** Helpers: child named, xy/at/arc/net/width/stroke parsing. */
 
+import { execFileSync } from "child_process";
 import {
   KicadNode,
   atomAt,
@@ -9,6 +10,7 @@ import {
   prop1,
 } from "./sexp";
 import type { KicadArc, KicadCircle, KicadPad, KicadPt } from "./types";
+import { kiRound, mmToIu, iuToMm } from "./kicadGerberPlot";
 import { emptyPt } from "./types";
 import type polygonClipping from "polygon-clipping";
 import {
@@ -21,6 +23,55 @@ import {
 } from "./customPadUnion";
 
 export { resolveBoardText } from "./boardText";
+
+const fontFaceAvailCache = new Map<string, boolean>();
+
+/**
+ * KiCad FONTCONFIG：请求族须出现在 fc-match 返回族名中。
+ * 缺字时 pcbnew 替换 Verdana 并重建 render_cache（0586 Microdigital）。
+ */
+export function fontFaceAvailable(family: string): boolean {
+  const key = String(family || "").trim().toLowerCase();
+  if (!key) return false;
+  const hit = fontFaceAvailCache.get(key);
+  if (hit !== undefined) return hit;
+  let ok = false;
+  try {
+    const out = execFileSync("fc-match", ["-f", "%{family}\n", String(family).trim()], {
+      encoding: "utf8",
+      timeout: 2000,
+    });
+    ok = String(out || "")
+      .split(/[,\n]/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+      .some((f) => f === key || f.startsWith(`${key} `) || f.startsWith(`${key}-`));
+  } catch {
+    ok = false;
+  }
+  fontFaceAvailCache.set(key, ok);
+  return ok;
+}
+
+/**
+ * 金标（Gerber/ 同目录）生成机的已装字体，仅收经金标逐族验证过的族
+ * （Yu Gothic/Calibri/Consolas/Bahnschrift/Century Gothic 用 cache 反而变差，如 0684 21→787，故不收）。
+ * 本机缺字但金标机有字时，pcbnew 用真字体重建 = 文件 render_cache 轮廓（0257 Malgun Gothic）；
+ * 金标机也没有的族（Microdigital/Cooper Black…）则替换 Verdana，文件 cache 不可信。
+ */
+const REFERENCE_MACHINE_FONTS = new Set(
+  [
+    "Malgun Gothic",
+    "Yu Gothic",
+    "Calibri",
+    "Consolas",
+    "Bahnschrift",
+  ].map((f) => f.toLowerCase()),
+);
+
+export function fontFaceOnReferenceMachine(family: string): boolean {
+  return REFERENCE_MACHINE_FONTS.has(String(family || "").trim().toLowerCase());
+}
 
 /** Parse a decimal atom; non-finite → fallback. */
 export function numReal(text: string, fallback = 0): number {
@@ -145,7 +196,8 @@ export function fontHeight(parent: KicadNode, fallback: number): number {
   const effects = child(parent, "effects");
   const font = effects && child(effects, "font");
   const size = font && child(font, "size");
-  if (!size) return fallback;
+  // 与 parseEDA_TEXT 一致：缺 size 时用 legacy 60 mil，忽略调用方 1.0 兜底。
+  if (!size) return 1.524;
   return numReal(atomAt(size, 1), fallback);
 }
 
@@ -154,7 +206,8 @@ export function fontWidth(parent: KicadNode, fallback: number): number {
   const effects = child(parent, "effects");
   const font = effects && child(effects, "font");
   const size = font && child(font, "size");
-  if (!size) return fallback;
+  // 缺 size：legacy 默认宽=高=1.524。
+  if (!size) return 1.524;
   const w = atomAt(size, 2);
   return w ? numReal(w, fallback) : fallback;
 }
@@ -192,39 +245,99 @@ export function parseArc(node: KicadNode): KicadArc | undefined {
       layer: "",
       ownerRef: "",
       fullCircle: fullCircle || undefined,
+      mxMm: m.x,
+      myMm: m.y,
     };
   }
-  // 旧格式：`(start cx cy) (end x y) (angle deg)` — start 是圆心；
-  // 圆周起点 = end 绕圆心旋转 +angle（板坐标，对齐随包 Gerber 接缝）。
+  // 旧格式：`(start cx cy) (end x y) (angle deg)`。
+  // Pcbnew：start=圆心，end=弧起点；SetArcAngleAndEnd 将起点绕圆心 RotatePoint(-angle)，
+  // 负角再交换起终点（0366 Edge 金标 G02 接缝）。
   if (!s || !e) return undefined;
   const angleRaw = prop1(node, "angle");
   if (!angleRaw) return undefined;
   const angleDeg = numReal(angleRaw, 0);
   if (!(Math.abs(angleDeg) > 0) || !Number.isFinite(angleDeg)) return undefined;
-  const radiusMm = Math.hypot(e.x - s.x, e.y - s.y);
-  if (!(radiusMm > 0) || !Number.isFinite(radiusMm)) return undefined;
-  const rad = (angleDeg * Math.PI) / 180;
-  const dx = e.x - s.x;
-  const dy = e.y - s.y;
-  const startX = s.x + dx * Math.cos(rad) - dy * Math.sin(rad);
-  const startY = s.y + dx * Math.sin(rad) + dy * Math.cos(rad);
-  if (!Number.isFinite(startX) || !Number.isFinite(startY)) return undefined;
-  // KiCad: angle<0 → CW（Y-up）。勿用 start×end 叉积：|angle|>180 时叉积只反映
-  // 劣弧（0236 Edge -183.97° → 误 CCW）；±180° 叉积为 0 丢符号。
-  // flipKicadBoardYToHq 会再翻转 clockwise，故此处先取 angle>0，翻转后与金标 G02/G03 一致。
+  const cxIu = mmToIu(s.x);
+  const cyIu = mmToIu(s.y);
+  let sx = mmToIu(e.x);
+  let sy = mmToIu(e.y);
+  const radiusIu = Math.hypot(sx - cxIu, sy - cyIu);
+  if (!(radiusIu > 0) || !Number.isFinite(radiusIu)) return undefined;
+  const rotated = rotatePointIu(sx - cxIu, sy - cyIu, -normalize720(angleDeg));
+  let ex = rotated.x + cxIu;
+  let ey = rotated.y + cyIu;
+  if (angleDeg < 0) {
+    const tx = sx;
+    const ty = sy;
+    sx = ex;
+    sy = ey;
+    ex = tx;
+    ey = ty;
+  }
+  const arcAngle = arcAngleDeg(sx - cxIu, sy - cyIu, ex - cxIu, ey - cyIu);
+  const midRel = rotatePointIu(sx - cxIu, sy - cyIu, -arcAngle / 2);
+  const mx = midRel.x + cxIu;
+  const my = midRel.y + cyIu;
+  const orient = (mx - sx) * (ey - sy) - (my - sy) * (ex - sx);
   return {
-    x1Mm: startX,
-    y1Mm: startY,
-    x2Mm: e.x,
-    y2Mm: e.y,
-    cxMm: s.x,
-    cyMm: s.y,
-    radiusMm,
-    clockwise: angleDeg > 0,
+    x1Mm: iuToMm(sx),
+    y1Mm: iuToMm(sy),
+    x2Mm: iuToMm(ex),
+    y2Mm: iuToMm(ey),
+    cxMm: iuToMm(cxIu),
+    cyMm: iuToMm(cyIu),
+    radiusMm: iuToMm(kiRound(radiusIu)),
+    clockwise: orient < 0,
     widthMm: 0.15,
     layer: "",
     ownerRef: "",
   };
+}
+
+/** KiCad EDA_ANGLE::Normalize720：落到 [-360, 360)。 */
+function normalize720(deg: number): number {
+  let a = deg;
+  while (a < -360) a += 360;
+  while (a >= 360) a -= 360;
+  return a;
+}
+
+/** KiCad RotatePoint（Y 向下，IU）。 */
+function rotatePointIu(
+  x: number,
+  y: number,
+  deg: number,
+): { x: number; y: number } {
+  let a = deg;
+  while (a < 0) a += 360;
+  while (a >= 360) a -= 360;
+  if (a === 0) return { x, y };
+  if (a === 90) return { x: y, y: -x };
+  if (a === 180) return { x: -x, y: -y };
+  if (a === 270) return { x: -y, y: x };
+  const rad = (a * Math.PI) / 180;
+  const s = Math.sin(rad);
+  const c = Math.cos(rad);
+  return { x: kiRound(y * s + x * c), y: kiRound(y * c - x * s) };
+}
+
+/** KiCad EDA_ANGLE(VECTOR2D)，Y 向下。 */
+function angleFromVecDeg(x: number, y: number): number {
+  if (x === 0 && y === 0) return 0;
+  if (y === 0) return x >= 0 ? 0 : -180;
+  if (x === 0) return y >= 0 ? 90 : -90;
+  if (x === y) return x >= 0 ? 45 : -135;
+  if (x === -y) return x >= 0 ? -45 : 135;
+  return (Math.atan2(y, x) * 180) / Math.PI;
+}
+
+/** KiCad EDA_SHAPE::GetArcAngle：终点角减起点角，必要时加 360。 */
+function arcAngleDeg(sx: number, sy: number, ex: number, ey: number): number {
+  const start = angleFromVecDeg(sx, sy);
+  let end = angleFromVecDeg(ex, ey);
+  if (end === start) end = start + 360;
+  while (end < start) end += 360;
+  return end - start;
 }
 
 /** Parse `gr_circle`/`fp_circle` center+end into a parametric circle. */
@@ -232,12 +345,20 @@ export function parseCircle(node: KicadNode): KicadCircle | undefined {
   const center = readXy(node, "center");
   const end = readXy(node, "end");
   if (!center || !end) return undefined;
-  const radiusMm = Math.hypot(end.x - center.x, end.y - center.y);
+  // Pcbnew：坐标先入 IU，半径 KiROUND(center.Distance(end))。
+  const radiusMm = iuToMm(
+    Math.max(
+      1,
+      kiRound(
+        Math.hypot(mmToIu(end.x) - mmToIu(center.x), mmToIu(end.y) - mmToIu(center.y)),
+      ),
+    ),
+  );
   if (!(radiusMm > 0)) return undefined;
   const fill = prop1(node, "fill").toLowerCase();
   return {
-    cxMm: center.x,
-    cyMm: center.y,
+    cxMm: iuToMm(mmToIu(center.x)),
+    cyMm: iuToMm(mmToIu(center.y)),
     radiusMm,
     widthMm: readWidth(node, 0.15),
     filled: fill === "solid" || fill === "yes" || fill === "true",
@@ -306,6 +427,29 @@ export function readTextEffects(node: KicadNode): {
     }
   }
   return { mirrored, textAlign, textBaseline };
+}
+
+/**
+ * KiCad `PAD_SHAPE::TRAPEZOID` 四角（文件 Y 向下）。
+ * 与 `pad.cpp` `buildEffectiveShape` 一致：`trap_delta = rect_delta / 2`。
+ * 点环随后经 `flipKicadBoardYToHq` 取反 Y，对齐金标 `%AMOutline4P`。
+ */
+export function trapezoidPadPts(
+  sizeXMm: number,
+  sizeYMm: number,
+  deltaXMm: number,
+  deltaYMm: number,
+): { x: number; y: number }[] {
+  const hx = sizeXMm * 0.5;
+  const hy = (sizeYMm || sizeXMm) * 0.5;
+  const dx = deltaXMm * 0.5;
+  const dy = deltaYMm * 0.5;
+  return [
+    { x: -hx - dy, y: hy + dx },
+    { x: hx + dy, y: hy - dx },
+    { x: hx - dy, y: -hy + dx },
+    { x: -hx + dy, y: -hy - dx },
+  ];
 }
 
 /** custom：全部 gr_poly 布尔并集（对齐 V5 / KiCad MergePrimitivesAsPolygon）。 */
@@ -440,11 +584,36 @@ export function parsePad(padNode: KicadNode): KicadPad | undefined {
       }
     }
   }
-  const ru = prop1(padNode, "remove_unused_layers").toLowerCase();
-  pad.removeUnusedLayers = ru === "yes" || ru === "true";
+  // trapezoid + 非零 `(rect_delta)` → FreePoly。delta=0 与 rect 同形，保持矩形 flash。
+  if (
+    pad.customPts.length < 3 &&
+    pad.shape.toLowerCase() === "trapezoid"
+  ) {
+    const delta = child(padNode, "rect_delta");
+    const dx = delta ? numReal(atomAt(delta, 1)) : 0;
+    const dy = delta ? numReal(atomAt(delta, 2)) : 0;
+    if (Math.abs(dx) > 1e-12 || Math.abs(dy) > 1e-12) {
+      pad.customPts = trapezoidPadPts(
+        pad.sizeXMm,
+        pad.sizeYMm || pad.sizeXMm,
+        dx,
+        dy,
+      ).map((p) => emptyPt(p.x, p.y));
+      pad.shape = "custom";
+      if (!pad.customAnchor) pad.customAnchor = "rect";
+    }
+  }
+  // 与 scan.ts / V5 同口径：裸 `(remove_unused_layers)` 即为启用。
+  pad.removeUnusedLayers = readYes(padNode, "remove_unused_layers");
   if (pad.removeUnusedLayers) {
-    const ke = prop1(padNode, "keep_end_layers").toLowerCase();
-    pad.keepEndLayers = !(ke === "no" || ke === "false");
+    // 与 scan.ts 同口径：缺 keep_end_layers 时 KiCad 为 REMOVE_ALL。
+    const keepNode = child(padNode, "keep_end_layers");
+    if (!keepNode) {
+      pad.keepEndLayers = false;
+    } else {
+      const ke = atomAt(keepNode, 1).toLowerCase();
+      pad.keepEndLayers = !(ke === "no" || ke === "false");
+    }
     const zlc = child(padNode, "zone_layer_connections");
     if (zlc) {
       for (let i = 1; i < zlc.kids.length; i++) {
@@ -519,16 +688,30 @@ export function collectCustomPrimitiveRings(
       continue;
     }
     if (kind === "gr_arc" || kind === "fp_arc") {
-      const s = readXy(kid, "start");
-      const m = readXy(kid, "mid");
-      const e = readXy(kid, "end");
-      if (!s || !m || !e) continue;
+      // 须走 parseArc：旧格式 `(start cx cy)(end)(angle)` 无 mid（0596 线框焊盘等）。
+      // 仅读 start/mid/end 会整段丢掉弧，只剩第一条 gr_line → FreePoly 残条。
+      const arc = parseArc(kid);
+      const w = readWidth(kid, 0);
+      if (!arc || !(w > 1e-12) || !(arc.radiusMm > 0)) continue;
+      const a0 = Math.atan2(arc.y1Mm - arc.cyMm, arc.x1Mm - arc.cxMm);
+      const a1 = Math.atan2(arc.y2Mm - arc.cyMm, arc.x2Mm - arc.cxMm);
+      let sweep = a1 - a0;
+      if (arc.clockwise && sweep > 0) sweep -= 2 * Math.PI;
+      if (!arc.clockwise && sweep < 0) sweep += 2 * Math.PI;
+      if (arc.fullCircle && Math.abs(sweep) < 1e-9) {
+        sweep = arc.clockwise ? -2 * Math.PI : 2 * Math.PI;
+      }
+      const amid = a0 + sweep * 0.5;
+      const mid = {
+        x: arc.cxMm + arc.radiusMm * Math.cos(amid),
+        y: arc.cyMm + arc.radiusMm * Math.sin(amid),
+      };
       multis.push(
         ...multisFromPrimitiveKind(kind, {
-          start: s,
-          mid: m,
-          end: e,
-          widthMm: readWidth(kid, 0),
+          start: { x: arc.x1Mm, y: arc.y1Mm },
+          mid,
+          end: { x: arc.x2Mm, y: arc.y2Mm },
+          widthMm: w,
         }),
       );
       continue;
@@ -841,6 +1024,29 @@ export function readPts(ptsNode: KicadNode): KicadPt[] {
           > kEpsMm
       ) {
         out.push(emptyPt(arc.x1Mm, arc.y1Mm));
+      }
+      if (arc.fullCircle && arc.radiusMm > 0) {
+        // 与 V5 readPts 一致：360° 整圆弧精确拆分为 4 段 90° 原生圆弧，
+        // 满足全链路闭合环 ≥3 顶点契约，避免 zone BASE 退化后回退 filled_polygon。
+        const rx = arc.x1Mm - arc.cxMm;
+        const ry = arc.y1Mm - arc.cyMm;
+        const sign = arc.clockwise ? -1 : 1;
+        const pushQuarter = (xMm: number, yMm: number) => {
+          out.push({
+            xMm,
+            yMm,
+            isArc: true,
+            cxMm: arc.cxMm,
+            cyMm: arc.cyMm,
+            radiusMm: arc.radiusMm,
+            clockwise: arc.clockwise,
+          });
+        };
+        pushQuarter(arc.cxMm - sign * ry, arc.cyMm + sign * rx);
+        pushQuarter(arc.cxMm - rx, arc.cyMm - ry);
+        pushQuarter(arc.cxMm + sign * ry, arc.cyMm - sign * rx);
+        pushQuarter(arc.x2Mm, arc.y2Mm);
+        continue;
       }
       out.push({
         xMm: arc.x2Mm,

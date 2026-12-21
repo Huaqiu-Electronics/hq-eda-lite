@@ -264,6 +264,38 @@ const PROPERTY_ZH = {
   'copper': '铜皮',
 };
 
+// 仅用于区域对象名称，避免把面积字段 Area 或同名层、网络的值一起翻译。
+const AREA_TYPE_ZH = {
+  'Area': '区域',
+  'Keepin': '允许区',
+  'Keepout': '禁止区',
+  'Place Bound': '放置边界',
+  'Package Geometry': '封装几何',
+  'Height Area': '高度区域',
+  'Soldermask': '阻焊',
+  'Pastemask': '锡膏',
+  'Coverlay': '覆盖膜',
+  'Stiffener': '补强板',
+  'Panel Outline': '拼板外框',
+  'Zone Outline': '分区轮廓',
+  'Bend Area': '弯折区',
+  'Bend Line': '弯折线',
+  'Polar Grid': '极坐标网格',
+  'Component Group': '元件组',
+  'Prob': '探针',
+  'Plot Outline': '绘图轮廓',
+  'Cross Section Chart': '叠层截面图',
+  'User Layer': '用户层',
+};
+
+/**
+ * @brief 仅覆盖区域类型专用译名，板框等已有名称沿用通用词典。
+ * @param {string} key 区域类型英文名。
+ * @returns {string} 当前语言下的区域名称。
+ */
+function areaTypeTitle(key) {
+  return propertyIsZh() && AREA_TYPE_ZH[key] ? AREA_TYPE_ZH[key] : propertyT(key);
+}
 
 /** Debug 逐个入口执行脚本，使用插件引擎的全局变量与 main.js 共享状态。 */
 var gPropertyLang = "en-US";

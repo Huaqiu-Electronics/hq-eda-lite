@@ -271,7 +271,7 @@ export function walkSegRing(
     arcs.push(attr);
     key = node.next;
   }
-  if (xs.length < 3) return null;
+  if (xs.length < 2) return null;
   return { xs, ys, arcs };
 }
 
@@ -301,7 +301,7 @@ export function makePolyPts(
   units: AllegroUnits,
   filled: boolean,
 ): AllegroPt[] {
-  if (xs.length < 3 || xs.length !== ys.length) return [];
+  if (xs.length < 2 || xs.length !== ys.length) return [];
   const pts: AllegroPt[] = [];
   for (let i = 0; i < xs.length; i++) {
     const pt = emptyPt();

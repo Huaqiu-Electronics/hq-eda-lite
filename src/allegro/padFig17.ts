@@ -1,4 +1,4 @@
-/** FIG_SHAPE rings for padstacks (AllegroPadFig). Local Y is flipped once. */
+/** FIG_SHAPE rings for padstacks (AllegroPadFig). Local Y-down is flipped to Y-up. */
 
 import { u32 } from "./buf.js";
 import { makeArcLayout, makeSegLayout, type BoardBox } from "./scanLayout.js";
@@ -61,13 +61,7 @@ export function readFiguresForPad(
     if (!ring || !isClosedRing(ring.xs, ring.ys, units)) continue;
     const pts = makePolyPts(ring.xs, ring.ys, ring.arcs, units, true);
     if (pts.length < 3) continue;
-    for (const point of pts) {
-      point.yMm = -point.yMm;
-      if (point.isArc) {
-        point.cyMm = -point.cyMm;
-        point.clockwise = !point.clockwise;
-      }
-    }
+    // 金标 MACRO 与 FIG 局部坐标同向，保持源 Y。
     result.set(shapeKey, pts);
   }
   return result;
