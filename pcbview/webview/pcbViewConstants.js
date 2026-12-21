@@ -108,7 +108,7 @@ export const MENU_BAR = [
     label: '文件',
     items: [
       { label: '新建', disabled: true },
-      { label: '打开', disabled: true },
+      { label: '打开', action: 'pcb-open' },
       { label: '保存', action: 'pcb-save' },
       { label: '另存为', action: 'pcb-save-as' },
       {

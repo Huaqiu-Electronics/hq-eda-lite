@@ -360,6 +360,11 @@ async function main() {
   }
 
   const cfg = window.__PCBVIEW__ || {}
+  try {
+    await ensureBoardSession()
+  } catch (e) {
+    console.warn('[boot] session', e)
+  }
   const sceneUrl = cfg.sceneUrl || './stream.ndjson.gz'
   const title = cfg.title || 'PCBView'
   const readonly = cfg.readonly !== false
@@ -936,8 +941,14 @@ async function main() {
     schedulePaint()
   }
 
-  /** 从 sceneUrl 解析板路径（hqpcb-web 在线 STEP 入口）。 */
+  /** 从页面或 sceneUrl 解析板路径（hqpcb-web 在线 STEP 入口）。 */
   function boardPathOf() {
+    try {
+      const pagePath = new URLSearchParams(location.search || '').get('path')
+      if (pagePath) return pagePath
+    } catch {
+      /* ignore */
+    }
     const u = String((window.__PCBVIEW__ || cfg).sceneUrl || cfg.sceneUrl || '')
     try {
       const q = new URL(u, location.origin).searchParams.get('path')
@@ -946,6 +957,72 @@ async function main() {
       /* ignore */
     }
     return String(cfg.boardPath || cfg.path || '')
+  }
+
+  function bindBoardSession(session) {
+    if (!session?.id) return
+    cfg.session = String(session.id)
+    cfg.sceneUrl = '/api/pcb/scene?session=' + encodeURIComponent(cfg.session)
+    if (session.board) cfg.path = String(session.board)
+    window.__PCBVIEW__ = Object.assign({}, window.__PCBVIEW__ || {}, {
+      session: cfg.session,
+      sceneUrl: cfg.sceneUrl,
+      path: cfg.path || boardPathOf(),
+    })
+    try {
+      const u = new URL(location.href)
+      u.searchParams.set('session', cfg.session)
+      const board = session.board || boardPathOf()
+      if (board) u.searchParams.set('path', board)
+      history.replaceState(null, '', u.pathname + u.search)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** 网页用 path= 打开时补建会话，否则 DRC / 设置没有 session。 */
+  async function ensureBoardSession() {
+    if (drcSessionId()) return drcSessionId()
+    const board = boardPathOf()
+    if (!board) return ''
+    const res = await fetch('/api/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ board, readonly: cfg.readonly === true }),
+    })
+    const j = await res.json().catch(() => null)
+    if (!res.ok || !j?.session?.id) {
+      throw new Error((j && (j.error || j.message)) || 'HTTP ' + res.status)
+    }
+    bindBoardSession(j.session)
+    return String(j.session.id)
+  }
+
+  async function openBoardFile() {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = '.hqpcbx,application/json'
+    input.addEventListener('change', async () => {
+      const file = input.files && input.files[0]
+      if (!file) return
+      setStatus(lang === 'en' ? 'Opening board…' : '正在打开工程…')
+      try {
+        const text = await file.text()
+        const res = await fetch('/api/pcb/open', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: file.name, text }),
+        })
+        const j = await res.json().catch(() => null)
+        if (!res.ok || !j || j.ok === false || !j.session?.viewUrl) {
+          throw new Error((j && (j.detail || j.error || j.message)) || 'HTTP ' + res.status)
+        }
+        location.href = j.session.viewUrl
+      } catch (e) {
+        setStatus((lang === 'en' ? 'Open failed: ' : '打开失败：') + (e?.message || e))
+      }
+    })
+    input.click()
   }
 
   async function stepBlobUrlOf(defId) {
@@ -1269,10 +1346,25 @@ async function main() {
   function drcSessionId() {
     if (cfg.session) return String(cfg.session)
     try {
+      const pageSid = new URLSearchParams(location.search || '').get('session')
+      if (pageSid) return pageSid
+    } catch {
+      /* ignore */
+    }
+    try {
       return new URL(String(sceneUrl || ''), location.origin).searchParams.get('session') || ''
     } catch {
       return ''
     }
+  }
+
+  function drcApiQuery() {
+    const q = new URLSearchParams()
+    const session = drcSessionId()
+    if (session) q.set('session', session)
+    const board = boardPathOf()
+    if (board) q.set('path', board)
+    return q.toString()
   }
 
   function drcDisplayLabel(name) {
@@ -1288,26 +1380,30 @@ async function main() {
   }
 
   async function fetchDrcSettings() {
-    const session = drcSessionId()
-    if (!session) throw new Error(lang === 'en' ? 'No project session' : '无工程会话')
-    const res = await fetch('/api/pcb/drc/settings?session=' + encodeURIComponent(session))
+    await ensureBoardSession().catch(() => '')
+    const query = drcApiQuery()
+    if (!query) throw new Error(lang === 'en' ? 'No project session' : '无工程会话')
+    const res = await fetch('/api/pcb/drc/settings?' + query)
     const j = await res.json().catch(() => null)
     if (!res.ok || !j || j.ok === false) throw new Error((j && (j.error || j.message)) || 'HTTP ' + res.status)
+    if (j.session) bindBoardSession({ id: j.session, board: boardPathOf() })
     drc.settings = j.settings
     drc.settingsDraft = JSON.parse(JSON.stringify(j.settings))
     return j.settings
   }
 
   async function saveDrcSettings(settings) {
-    const session = drcSessionId()
-    if (!session) throw new Error(lang === 'en' ? 'No project session' : '无工程会话')
-    const res = await fetch('/api/pcb/drc/settings?session=' + encodeURIComponent(session), {
+    await ensureBoardSession().catch(() => '')
+    const query = drcApiQuery()
+    if (!query) throw new Error(lang === 'en' ? 'No project session' : '无工程会话')
+    const res = await fetch('/api/pcb/drc/settings?' + query, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ settings }),
     })
     const j = await res.json().catch(() => null)
     if (!res.ok || !j || j.ok === false) throw new Error((j && (j.error || j.message)) || 'HTTP ' + res.status)
+    if (j.session) bindBoardSession({ id: j.session, board: boardPathOf() })
     drc.settings = j.settings
     drc.settingsDraft = JSON.parse(JSON.stringify(j.settings))
     return j.settings
@@ -1555,8 +1651,12 @@ async function main() {
   async function openDrcSettings() {
     const en = lang === 'en'
     closeDrcSettingsDialog()
-    const session = drcSessionId()
-    if (!session) {
+    try {
+      await ensureBoardSession()
+    } catch (e) {
+      setStatus((en ? 'DRC settings: ' : 'DRC 设置：') + (e?.message || e))
+    }
+    if (!drcSessionId() && !boardPathOf()) {
       setStatus(en ? 'DRC settings need a .hqpcbx session' : '无工程会话，无法打开 DRC 设置')
       return
     }
@@ -1877,8 +1977,18 @@ async function main() {
   async function runDrc() {
     if (drc.running) return
     const en = lang === 'en'
-    const session = drcSessionId()
-    if (!session) {
+    try {
+      await ensureBoardSession()
+    } catch (e) {
+      drc.rows = []
+      drc.meta = null
+      drc.sel = -1
+      drc.error = String(e?.message || e)
+      openDrcDialog()
+      setStatus('DRC: ' + drc.error)
+      return
+    }
+    if (!drcSessionId() && !boardPathOf()) {
       drc.rows = []
       drc.meta = null
       drc.sel = -1
@@ -1893,7 +2003,7 @@ async function main() {
     // 先让等待遮罩绘制出来，再发起请求。
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)))
     try {
-      const res = await fetch('/api/pcb/drc/run?session=' + encodeURIComponent(session), {
+      const res = await fetch('/api/pcb/drc/run?' + drcApiQuery(), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
@@ -1912,6 +2022,7 @@ async function main() {
       drc.error = ''
       drc.rows = Array.isArray(j.rows) ? j.rows : []
       drc.meta = j
+      if (j.session) bindBoardSession({ id: j.session, board: boardPathOf() })
       if (j.settings) {
         drc.settings = j.settings
         drc.settingsDraft = JSON.parse(JSON.stringify(j.settings))
@@ -2410,6 +2521,7 @@ async function main() {
   }
 
   function runMenuAction(action) {
+    if (action === 'pcb-open') return void openBoardFile()
     if (action === 'pcb-save' || action === 'pcb-save-as') return void saver.save(action === 'pcb-save-as')
     if (action === 'reload') return void requestReload()
     if (action === 'exit') {

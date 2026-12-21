@@ -1800,6 +1800,42 @@ class LiteServer {
     return session.drcSettingsService;
   }
 
+  /**
+   * DRC 需要可写会话。网页用 path= 直开时没有 session=，这里按板路径复用或新建会话。
+   */
+  private resolveDrcSession(url: URL): { sid: string; board: string; session: { id: string; board: string; drcSettingsService?: InstanceType<typeof DrcSettingsService> } } {
+    if (!this.sessions) throw boardError(503, "sessions disabled");
+    const sid = String(url.searchParams.get("session") || "").trim();
+    if (sid) {
+      const resolved = this.resolveReadableBoard(sid, null);
+      if (!resolved.session) throw boardError(400, "session is required");
+      return { sid: resolved.session.id, board: resolved.board, session: resolved.session as { id: string; board: string } };
+    }
+    const rawPath = String(url.searchParams.get("path") || "").trim();
+    if (!rawPath) throw boardError(400, "session is required");
+    const abs = path.resolve(rawPath);
+    try {
+      validateBoardPath(abs);
+    } catch (err) {
+      throw boardError(400, err instanceof Error ? err.message : String(err));
+    }
+    if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
+    const key = safeRealpath(abs);
+    for (const rec of this.sessions.map.values()) {
+      try {
+        if (safeRealpath(rec.board) === key) {
+          return { sid: rec.id, board: rec.board, session: rec };
+        }
+      } catch {
+        if (path.resolve(rec.board) === abs) return { sid: rec.id, board: rec.board, session: rec };
+      }
+    }
+    const pub = this.sessions.create(abs, { readonly: false });
+    const rec = this.sessions.get(pub.id);
+    if (!rec) throw boardError(500, "failed to create DRC session");
+    return { sid: rec.id, board: rec.board, session: rec };
+  }
+
   /** GET/POST DRC Settings：读取或保存规则勾选快照。 */
   private async handleDrcSettings(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
     if (req.method !== "GET" && req.method !== "POST") {
@@ -1807,12 +1843,10 @@ class LiteServer {
       return;
     }
     try {
-      const sid = url.searchParams.get("session") || "";
-      if (!sid) throw boardError(400, "session is required");
-      const { board, session } = this.resolveReadableBoard(sid, null);
-      if (!session || path.extname(board).toLowerCase() !== ".hqpcbx")
+      const { sid, board, session } = this.resolveDrcSession(url);
+      if (path.extname(board).toLowerCase() !== ".hqpcbx")
         throw boardError(403, "DRC 设置仅支持 .hqpcbx 工程会话");
-      const svc = this.drcSettingsOf(session as { drcSettingsService?: InstanceType<typeof DrcSettingsService> });
+      const svc = this.drcSettingsOf(session);
       if (req.method === "GET") {
         const reset = url.searchParams.get("reset") === "1";
         if (reset) svc.resetToDefault();
@@ -1840,12 +1874,10 @@ class LiteServer {
       return;
     }
     try {
-      const sid = url.searchParams.get("session") || "";
-      if (!sid) throw boardError(400, "session is required");
-      const { board, session } = this.resolveReadableBoard(sid, null);
-      if (!session || path.extname(board).toLowerCase() !== ".hqpcbx")
+      const { sid, board, session } = this.resolveDrcSession(url);
+      if (path.extname(board).toLowerCase() !== ".hqpcbx")
         throw boardError(403, "DRC 仅支持 .hqpcbx 工程会话");
-      const svc = this.drcSettingsOf(session as { drcSettingsService?: InstanceType<typeof DrcSettingsService> });
+      const svc = this.drcSettingsOf(session);
       let drcSettings = svc.toJSON();
       if (req.method === "POST") {
         const body = (await readJSON(req)) as { settings?: unknown; save?: unknown } | null;
