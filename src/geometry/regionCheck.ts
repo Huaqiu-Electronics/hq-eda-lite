@@ -25,12 +25,10 @@ export class RegionCheck {
     for (let a = 0; a < ordered.length; a++) for (let b = a + 1; b < ordered.length; b++) {
       if (ordered[b].box.minX > ordered[a].box.maxX) break;
       const i = Math.min(ordered[a].index, ordered[b].index), j = Math.max(ordered[a].index, ordered[b].index);
+      // 对齐 V5 NativeSelfHit：相邻边（含首尾）不参与自交边对检测。
+      if (j === i + 1 || (i === 0 && j === ring.length - 1)) continue;
       if (!m.overlap(ordered[a].box, ordered[b].box)) continue;
-      for (const point of this.hits.run(ring[i], ring[j])) {
-        const adjacent = j === i + 1 || (i === 0 && j === ring.length - 1);
-        const joint = [ring[i].a, ring[i].b].some(a => [ring[j].a, ring[j].b].some(b => m.near(a, b, 1e-4) && m.near(a, point, 1e-4)));
-        if (!adjacent || !joint) throw new Error("geom.ring_self_intersection");
-      }
+      if (this.hits.run(ring[i], ring[j]).length) throw new Error("geom.ring_self_intersection");
     }
     if (Math.abs(m.area(ring)) <= COPPER_TOL.area) throw new Error("geom.ring_area");
   }
