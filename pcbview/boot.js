@@ -1812,6 +1812,34 @@ async function main() {
     }
   }
 
+  /** 选中 DRC 行对应的铜皮/导体，画布高亮。 */
+  function highlightDrcRow(row) {
+    if (!row || !scene) return
+    const keys = new Set()
+    const hits = []
+    const wantCopper = (id) => {
+      const want = String(id || '')
+      if (!want) return
+      ;(scene.coppers || []).forEach((c, i) => {
+        if (c.hole) return
+        if (String(c.pour_id || '') !== want && String(c.region_id || '') !== want && String(c.id || '') !== want) return
+        const key = `copper:${i}`
+        if (keys.has(key)) return
+        keys.add(key)
+        hits.push({
+          kind: '面',
+          key,
+          net: c.net || '',
+          layer_id: c.layer_id,
+          objectId: c.pour_id || c.id,
+        })
+      })
+    }
+    if (row.objectTypeA === 'Copper') wantCopper(row.objectIdA)
+    if (row.objectTypeB === 'Copper') wantCopper(row.objectIdB)
+    if (keys.size) applySelection(keys, hits)
+  }
+
   function selectDrcRow(i, focus) {
     drc.sel = i
     const row = drc.rows[i]
@@ -1822,6 +1850,7 @@ async function main() {
       const cur = drc.dlg.querySelector('tbody tr.sel')
       if (cur && focus) cur.scrollIntoView({ block: 'nearest' })
     }
+    highlightDrcRow(row)
     if (row && focus && Number.isFinite(row.ax) && Number.isFinite(row.ay)) {
       const bx = Number.isFinite(row.bx) ? row.bx : row.ax
       const by = Number.isFinite(row.by) ? row.by : row.ay
