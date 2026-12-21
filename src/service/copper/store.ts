@@ -9,6 +9,19 @@ import type { CopperPrepared } from "./fillService";
 import { checkEngineeringOutput } from "../../geometry/engineeringOutput";
 import { CopperSource } from "./source";
 
+/** 外环逐边合并范围，避免大型铜区将全部坐标展开成函数参数。 */
+export function actualCopperBounds(curves: CurveSet) {
+  const math = new CurveMath();
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const region of curves) for (const edge of region.outer) {
+    const box = math.box(edge);
+    minX = Math.min(minX, box.minX); minY = Math.min(minY, box.minY);
+    maxX = Math.max(maxX, box.maxX); maxY = Math.max(maxY, box.maxY);
+  }
+  return minX === Infinity ? { minX: 0, minY: 0, maxX: 0, maxY: 0 } :
+    { minX: Math.floor(minX), minY: Math.floor(minY), maxX: Math.ceil(maxX), maxY: Math.ceil(maxY) };
+}
+
 /** ACTUAL 原子发布；纯线环存 BLOB，含弧环存原生参数，不创建逐边对象树节点。 */
 export class CopperStore {
   private counters = new Map<string, bigint>();
@@ -73,9 +86,7 @@ export class CopperStore {
           math.sweep(edge) * 180 / Math.PI);
       }
     }
-    const boxes = result.curves.flatMap(region => region.outer.map(edge => math.box(edge)));
-    const minX = boxes.length ? Math.floor(Math.min(...boxes.map(b => b.minX))) : 0, minY = boxes.length ? Math.floor(Math.min(...boxes.map(b => b.minY))) : 0;
-    const maxX = boxes.length ? Math.ceil(Math.max(...boxes.map(b => b.maxX))) : 0, maxY = boxes.length ? Math.ceil(Math.max(...boxes.map(b => b.maxY))) : 0;
+    const { minX, minY, maxX, maxY } = actualCopperBounds(result.curves);
     const raw = JSON.stringify({ ...source.rules.raw, fill_state: result.state, last_fill_revision: result.state === 2 ? revision : 0, fill_diagnostic: diagnostic });
     db.prepare("UPDATE copper_pour SET is_filled=?,raw_geom_json=?,min_x=?,min_y=?,max_x=?,max_y=?,width_mm=?,height_mm=? WHERE id=?")
       .run(Number(result.state === 2), raw, minX, minY, maxX, maxY, maxX - minX, maxY - minY, source.id);
