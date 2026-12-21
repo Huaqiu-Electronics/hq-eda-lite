@@ -2,10 +2,7 @@ import crypto from "crypto";
 import type { KicadBoard, KicadFp, KicadPad, KicadSeg } from "../types";
 import { LayerType, mapKicadLayer, mmToStore, mmToStoreGerber6 } from "../layers";
 import { mergeCustomPadOutline } from "../customPadUnion";
-import {
-  padCustomMetaJson,
-  writePadGeometryContour,
-} from "../../board/padContour";
+import { writePadGeometryContour } from "../../board/padContour";
 import { TBL } from "./ids";
 import { WriteCtx, resolveNet } from "./context";
 import { padGeomOnCopperName, padGeomOnSide } from "../padstack";
@@ -330,7 +327,6 @@ function ensurePadstack(
     gtype: number,
     cr: number,
     outlinePts?: { x: number; y: number }[],
-    meta?: { merged?: boolean },
     geomOffX = offX,
     geomOffY = offY,
   ) => {
@@ -350,14 +346,6 @@ function ensurePadstack(
       offset_x_mm: String(geomOffX),
       offset_y_mm: String(geomOffY),
       rotation_deg: "0",
-      // 仅存 FreePoly 元数据；点环在 pad_geometry_contour(_segment)。
-      raw_geom_json:
-        gtype === 5 || hasOutline
-          ? padCustomMetaJson({
-              anchor: pad.customAnchor || "rect",
-              merged: !!meta?.merged || hasOutline,
-            })
-          : "",
     });
     ctx.board.addNode(gid, node);
     if (hasOutline && outlinePts) {
@@ -373,9 +361,6 @@ function ensurePadstack(
   };
 
   const copperOutline = gt === 5 ? customOutlinePts(0) : undefined;
-  const copperMeta = copperOutline?.length
-    ? { merged: true as const }
-    : undefined;
   // remove_unused：只落计算出的铜层；否则按 layers / *.Cu 全开。
   const lids =
     copperLayerIds ??
@@ -410,7 +395,6 @@ function ensurePadstack(
       lgt,
       lcr,
       layerOutline,
-      copperMeta,
       mmToStore(lg.drillOffsetXMm),
       mmToStore(lg.drillOffsetYMm),
     );
@@ -493,7 +477,6 @@ function ensurePadstack(
         m.gtype,
         m.cr,
         outline,
-        outline?.length ? { merged: true } : undefined,
         m.offX,
         m.offY,
       );
@@ -517,7 +500,6 @@ function ensurePadstack(
         m.gtype,
         m.cr,
         outline,
-        outline?.length ? { merged: true } : undefined,
         m.offX,
         m.offY,
       );
@@ -566,7 +548,6 @@ function ensurePadstack(
       pasteW = mmToStore(Math.max(...xs) - Math.min(...xs));
       pasteH = mmToStore(Math.max(...ys) - Math.min(...ys));
     }
-    const pasteMeta = pasteOutline?.length ? { merged: true as const } : undefined;
     const pasteOk =
       !omitPaste
       && ((pasteOutline && pasteOutline.length >= 3) || (pasteW > 0 && pasteH > 0));
@@ -576,7 +557,6 @@ function ensurePadstack(
       pasteGt,
       pasteCorner,
       pasteOutline,
-      pasteMeta,
       pasteOk,
       offX: mmToStore(lg.drillOffsetXMm),
       offY: mmToStore(lg.drillOffsetYMm),
@@ -593,7 +573,6 @@ function ensurePadstack(
         p.pasteGt,
         p.pasteCorner,
         p.pasteOutline,
-        p.pasteMeta,
         p.offX,
         p.offY,
       );
@@ -610,7 +589,6 @@ function ensurePadstack(
         p.pasteGt,
         p.pasteCorner,
         p.pasteOutline,
-        p.pasteMeta,
         p.offX,
         p.offY,
       );

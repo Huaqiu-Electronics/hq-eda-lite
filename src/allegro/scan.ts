@@ -1,3 +1,4 @@
+import { resolveThermalPins } from "./thermalConnection.js";
 /** Load an Allegro `.brd` into memory DTOs. Native16 for 0x131000–0x140000; 17.2 for 0x140400–0x140700. */
 
 import fs from "node:fs";
@@ -15,6 +16,7 @@ import {
 import { NativeIndex, readObjects } from "./objects.js";
 import { readObjects17 } from "./objects17.js";
 import { readPads17 } from "./padScan17.js";
+import { readPhotoplotOutline } from "./photoplotOutline.js";
 import { createPadReader, readPins } from "./padScan.js";
 import { readPours } from "./polyScan.js";
 import { normalizeCoveredAllegroVoids } from "./coveredVoids.js";
@@ -43,6 +45,7 @@ const kDbKindOff = 8;
 const kDbKindBoard = 1;
 
 export function maskedMagic(magic: number): number {
+  // The low byte identifies a writer variant within the same record family.
   return magic & kMagicMask;
 }
 
@@ -53,6 +56,7 @@ function sniffOffset(magic: number): number {
 }
 
 export function isAllegroBrdFile(filePath: string): boolean {
+  // The sniff path reads only the header, so unsupported libraries never enter board conversion.
   let data: Buffer;
   try {
     const fd = fs.openSync(filePath, "r");
@@ -74,6 +78,7 @@ export function isAllegroBrdFile(filePath: string): boolean {
     .subarray(sniff, Math.min(data.length, sniff + kVerStrLen))
     .toString("latin1");
   const tag = region.slice(0, 3);
+  // Newer headers use a different version prefix, gated by the same board kind check.
   const buildChain = masked >= 0x00150000 && tag === "dbd";
   // Some 16.0 DRA/BRD sniff as `netv16-…/.allv16` (SLUGS) — accept embedded allv/batv.
   if (tag === "all" || tag === "bat" || buildChain) return true;
@@ -89,6 +94,7 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     throw new AllegroImportError("不是可识别的 Allegro .brd：" + absolute);
   }
   const data = fs.readFileSync(absolute);
+  // Parse object offsets and coordinate scales from the same in-memory file image.
   const magic = u32(data, 0);
   const masked = maskedMagic(magic);
   const sniff = sniffOffset(magic);
@@ -172,6 +178,7 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     layerNames,
   );
   notes.push(plotNeg.note);
+  // Film class selection and source geometry are carried separately into the writer.
   const etchAfter = loadArtworkEtchAfterPads(absolute, layerNames);
   notes.push(etchAfter.note);
   const filmOutline = loadArtworkFilmOutline(absolute, layerNames);
@@ -218,7 +225,10 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     );
   }
   if (native16) {
+    // Retain the source film boundary independently of the mechanical board outline.
+    if (masked >= 0x00130200) board.photoplotOutline = readPhotoplotOutline(data, units, objectStart);
     const index = new NativeIndex(data, names, objectStart);
+    // Pins, vias and tracks resolve their source references against this native object index.
     const objects = readObjects(index, units);
     board.nets = objects.nets;
     board.comps = objects.comps;
@@ -230,6 +240,7 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     board.vias = readVias(index, board, reader, data);
     board.pours = readPours(board, data);
   } else {
+    // Version 17 uses a different layout for components, padstacks and track segments.
     const objects = readObjects17(data, objectStart, names, units);
     board.nets = objects.nets;
     board.comps = objects.comps;
@@ -240,6 +251,7 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     board.vias = readVias(null, board, null, data);
     readPours(board, data);
   }
+  // Graphics and text share the completed layer map from either source layout.
   board.gfx = readGfx(board, data);
   readTexts(board, data);
   const toolingPts = board.texts.filter((t) => t.use === "tooling");
@@ -265,6 +277,8 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
   board.notes.push(
     `strings=${names.size} nets=${board.nets.length} comps=${board.comps.length} segs=${board.segs.length} vias=${board.vias.length} pads=${board.pads.length} pours=${board.pours.length} gfx=${board.gfx.length} texts=${board.texts.length} copper=${board.copperCount} units=${units.unitName()}/${units.unitsDiv}`,
   );
+  // Coverage checks require all ACTUAL islands and the resolved film polarity.
   normalizeCoveredAllegroVoids(board);
+  resolveThermalPins(board);
   return board;
 }

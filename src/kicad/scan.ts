@@ -14,8 +14,8 @@
  * - Edge.Cuts 与普通丝印同表，层过滤在 write 阶段。
  * - gr_curve/fp_curve：按 KiCad Gerber 默认弦高 10nm 离散折线；整圆 gr_arc 保留 fullCircle。
  * - knockout / render_cache / zone filled_polygon 另有专用分支，勿与描边虚线混用。
- * - 板级阳文 `gr_text` 在 KiCad 10 解析末尾 `SetVisible(true)` 会清掉文件 cache，出图按字体重建。
- * - 板级 knockout 阴文金标顶点与文件 cache 一致，仍按 cache 做 hull−glyphs。
+ * - 板级文字 `gr_text` 在 KiCad 10 解析末尾 `SetVisible(true)` 会清掉文件 cache，出图按字体重建。
+ * - 封装文字恢复相对角时 SetTextAngle 同样清除缓存，即使角度没变也要重绘。
  * - setup.plotReference / plotValue 入库；Gerber 对齐金标时仍写可见位号/Value（kicad-cli 默认）。
  * - setup.plotParams：完整 pcbplotparams（精度/aux/subtractmask/min_width…）入库。
  * - copperCount 由 stackup / layers 推断，供层 ID 映射；缺省至少双层。
@@ -35,10 +35,10 @@ import {
   children,
   head,
   parseKicadSexpr,
+  prop1,
 } from "./sexp";
 import {
   mapLocalIuMm,
-  plotKicadArcMm,
   plotKicadCircleMm,
 } from "./kicadGerberPlot";
 import {
@@ -46,7 +46,7 @@ import {
   parseKicadTentingSides,
 } from "./pcbPlotParams";
 import { expandImportedBoardText, unescapeKicadString } from "./boardText";
-import { readZoneIslands, readZoneThermal } from "./zoneRules";
+import { parseNetClass, parseZone, readCopperLayerNames } from "./scanZoneRules";
 import { parsePadstack } from "./padstack";
 import {
   arcFromSME,
@@ -69,8 +69,6 @@ import {
   readWidth,
   readXy,
   readYes,
-  fontFaceAvailable,
-  fontFaceOnReferenceMachine,
   roundedRectStrokePts,
   textBoxAnchorMm,
   textBoxLegacyMarginMm,
@@ -83,7 +81,6 @@ import {
 } from "./customPadUnion";
 import { cubicBezierPolylineMaxError } from "../geometry/bezier";
 import { applyKnockoutRenderCaches } from "./knockoutCache";
-import { inflateLegacyZoneFills, LEGACY_STROKED_FILL_MAX_VERSION } from "./legacyZoneFill";
 import { appendKicadBarcodes } from "./barcode";
 import {
   KicadArc,
@@ -92,7 +89,6 @@ import {
   KicadFp,
   KicadFpModel,
   KicadLine,
-  KicadNetClass,
   KicadPad,
   KicadPoly,
   KicadSeg,
@@ -100,8 +96,6 @@ import {
   KicadText,
   KicadVia,
   KicadViaSize,
-  KicadZone,
-  KicadZoneFill,
   emptyBoard,
 } from "./types";
 
@@ -278,7 +272,6 @@ function emitAlignedDimension(
     const t = parseTextNode(gr, "", false);
     if (t) {
       board.texts.push(t);
-      appendTextRenderCache(board, gr, t, false);
     }
   }
 }
@@ -395,7 +388,6 @@ function pushOrthogonalDimension(board: KicadBoard, node: KicadNode): void {
     const t = parseTextNode(gr, "", false);
     if (t) {
       board.texts.push(t);
-      appendTextRenderCache(board, gr, t, false);
     }
   }
 }
@@ -451,44 +443,9 @@ function pushCubicCurveLines(
   }
 }
 
-function prop1(node: KicadNode, name: string): string {
-  const c = child(node, name);
-  return c ? atomAt(c, 1) : "";
-}
-
 function numProp(node: KicadNode, name: string, fallback = 0): number {
   const v = Number(prop1(node, name));
   return Number.isFinite(v) ? v : fallback;
-}
-
-/**
- * 从 `(layers …)` 抽出物理序铜名（与 Gerber L 序一致）。
- * 格式：`(N "Name" signal|power|mixed|jumper)` 或旧式 `(N Name signal)`。
- */
-function readCopperLayerNames(layers: KicadNode): string[] {
-  const names: string[] = [];
-  for (const k of layers.kids.slice(1)) {
-    if (!k.isList) continue;
-    const a1 = atomAt(k, 1);
-    const a2 = atomAt(k, 2);
-    const name = /\.Cu/i.test(a1) ? a1 : a2;
-    const typ = (/\.Cu/i.test(a1) ? a2 : atomAt(k, 3)).toLowerCase();
-    if (!name || !/\.Cu/i.test(name)) continue;
-    if (
-      typ !== "signal" &&
-      typ !== "power" &&
-      typ !== "mixed" &&
-      typ !== "jumper"
-    ) {
-      continue;
-    }
-    names.push(name);
-  }
-  return names;
-}
-
-function countCopper(layers: KicadNode): number {
-  return Math.max(2, readCopperLayerNames(layers).length || 2);
 }
 
 /**
@@ -784,7 +741,8 @@ function parseTextNode(
     fontFace: fontFace || undefined,
     bold: bold || undefined,
     italic: italic || undefined,
-    hasRenderCache: children(child(node, "render_cache") ?? node, "polygon").length > 0,
+    // 只有真正写出缓存多边形后才允许出图端跳过标签。
+    hasRenderCache: false,
     isTextBox: kind === "gr_text_box" || kind === "table_cell",
     textBoxColWidthMm,
   };
@@ -878,28 +836,15 @@ function appendTextRenderCache(
   board: KicadBoard,
   node: KicadNode,
   text: KicadText,
-  keepFileCache = true,
 ): void {
   const cache = child(node, "render_cache");
   if (!cache) return;
-  // 板级 PCB_TEXT：parsePCB_TEXT 在读完 render_cache 后无条件 SetVisible(true)，
-  // EDA_TEXT::SetVisible 调用 ClearRenderCache。随后 PlotText 按 ResolveFont 重建字形。
-  // 封装 fp_text / property 与 PCB_TEXTBOX 不走这条路径，文件 cache 仍有效。
-  // 阴文 knockout 金标（0451）顶点与文件 cache 一致；阳文（0770）金标是重建轮廓。
-  // 本机缺字、金标机有字：重建结果 = 文件 cache，不论 gr_text 是否清 cache 都按 cache 出图。
-  const refMachineFont =
-    !!text.fontFace &&
-    !fontFaceAvailable(text.fontFace) &&
-    fontFaceOnReferenceMachine(text.fontFace);
-  if (!refMachineFont && !keepFileCache && !text.knockout) {
-    text.hasRenderCache = false;
-    return;
-  }
-  // 缺字时 KiCad ResolveFont 替换后重建 cache，文件轮廓不是 Gerber 真源。
-  if (!refMachineFont && text.fontFace && !fontFaceAvailable(text.fontFace)) {
-    text.hasRenderCache = false;
-    return;
-  }
+  // parsePCB_TEXT 在板级调用 SetVisible，封装文字和属性调用 SetTextAngle。
+  // 两者都会清除字形，阴文与阳文均由正式标签重绘。只有文本框和表格保留缓存。
+  if (!text.isTextBox || !text.fontFace) return;
+  // EDA_TEXT::GetRenderCache 按文字和旋转角校验。缺少键值或不匹配时重新排版。
+  const angle = atomAt(cache, 2);
+  if (atomAt(cache, 1) !== text.text || !angle || Number(angle) !== text.angleDeg) return;
   for (const polygon of children(cache, "polygon")) {
     const pts = readPts(polygon);
     if (pts.length < 3) continue;
@@ -910,6 +855,7 @@ function appendTextRenderCache(
       text.hasRenderCache = true;
       continue;
     }
+    text.hasRenderCache = true;
     board.polys.push({
       pts,
       widthMm: 0,
@@ -918,7 +864,6 @@ function appendTextRenderCache(
       ownerRef: text.ownerRef,
       absolute: true,
       isRenderCache: true,
-      renderCacheFont: text.fontFace || "",
     });
   }
 }
@@ -1305,7 +1250,6 @@ function addFpGraphics(board: KicadBoard, fp: KicadNode, ownerRef: string) {
     if (!text) continue;
     if (!isFpGfxLayer(text.layer)) continue;
     board.texts.push(text);
-    appendTextRenderCache(board, t, text);
   }
   for (const t of children(fp, "property")) {
     // Reference/Value 以及未 hide 的用户属性（002 的 Label「UART」）都是可见丝印。
@@ -1319,137 +1263,7 @@ function addFpGraphics(board: KicadBoard, fp: KicadNode, ownerRef: string) {
       if (!text.layer || !isFpGfxLayer(text.layer)) continue;
     } else if (text.layer && !isFpGfxLayer(text.layer)) continue;
     board.texts.push(text);
-    appendTextRenderCache(board, t, text);
   }
-}
-
-function parseZone(node: KicadNode, version: number): KicadZone {
-  const layersNode = child(node, "layers");
-  const layers: string[] = [];
-  if (layersNode) {
-    for (let i = 1; i < layersNode.kids.length; i++) {
-      const a = atomAt(layersNode, i);
-      if (a) layers.push(a);
-    }
-  }
-  const layer = prop1(node, "layer") || layers[0] || "";
-  const keepout = child(node, "keepout");
-  let keepoutRules = "";
-  if (keepout) {
-    const parts: string[] = [];
-    for (const k of keepout.kids.slice(1)) {
-      if (!k.isList) continue;
-      parts.push(`${head(k)}=${atomAt(k, 1)}`);
-    }
-    keepoutRules = parts.join(";");
-  }
-  // 翻转坐标仍遍历同一批点，写 BASE 时按原 polygon 的长度还原独立闭环。
-  const polygons = children(node, "polygon").map(poly => readPts(poly));
-  const outline = polygons.flat();
-  let fills: KicadZoneFill[] = [];
-  for (const fp of children(node, "filled_polygon")) {
-    fills.push({
-      layer: prop1(fp, "layer"),
-      pts: readPts(fp),
-    });
-  }
-  // legacy(v5) 描边填充缓存：与 KiCad 读取时一致，实际铜 = 缓存 + min_thickness/2 外扩。
-  const strokedNode = child(node, "filled_areas_thickness");
-  // 缺 token 且文件格式 ≤ 20241229（本地 KiCad 源码的写出端仍会写 `no`）即旧描边填充；
-  // KiCad 10 (20260206) 不再写该 token，其缓存即实际铜，不能再外扩。
-  const strokedFill = !(strokedNode && atomAt(strokedNode, 1) === "no") && version <= LEGACY_STROKED_FILL_MAX_VERSION;
-  const minThick = Number(prop1(node, "min_thickness") || 0);
-  if (strokedFill && !keepout && fills.length) {
-    fills = inflateLegacyZoneFills(fills, layer, minThick);
-  }
-  // 只读取 KiCad 的显式泪滴属性，不根据名称或优先级推断普通铜区。
-  const attr = child(node, "attr");
-  const rules: Record<string, unknown> = {};
-  // 优先级属于整个 zone，各目标层共享。缺省时保留 Lite 的同级排序。
-  const priority = prop1(node, "priority");
-  if (priority) {
-    const value = Number(priority);
-    if (!Number.isSafeInteger(value)) throw new Error("KiCad zone priority 无效");
-    rules.priority = value;
-  }
-  for (const key of [
-    "connect_pads",
-    "min_thickness",
-    "filled_areas_thickness",
-    "fill",
-    "hatch_thickness",
-    "hatch_gap",
-    "hatch_orientation",
-    "hatch_smoothing_level",
-    "hatch_smoothing_value",
-    "hatch_border_algorithm",
-    "hatch_min_hole_area",
-  ]) {
-    const c = child(node, key);
-    if (c) rules[key] = c.kids.slice(1).map((k) => (k.isList ? head(k) : k.atom));
-  }
-  return {
-    rules: { ...rules, ...readZoneThermal(node), ...readZoneIslands(node) },
-    uuid: (prop1(node, "uuid") || prop1(node, "tstamp")).toLowerCase(),
-    netId: readNetId(node),
-    netName: readNetName(node),
-    layer,
-    layers: layers.length ? layers : layer ? [layer] : [],
-    isKeepout: !!keepout,
-    keepoutRules,
-    outline,
-    isTeardrop: !!(attr && child(attr, "teardrop")),
-    polygonSizes: polygons.map(points => points.length),
-    fills,
-  };
-}
-
-function parseNetClass(node: KicadNode): KicadNetClass {
-  const nc: KicadNetClass = {
-    name: atomAt(node, 1) || prop1(node, "name"),
-    hasClearance: false,
-    clearanceMm: 0,
-    hasWidth: false,
-    traceWidthMm: 0,
-    hasViaDia: false,
-    viaDiaMm: 0,
-    hasViaDrill: false,
-    viaDrillMm: 0,
-    hasDpWidth: false,
-    dpWidthMm: 0,
-    hasDpGap: false,
-    dpGapMm: 0,
-    hasDpViaGap: false,
-    dpViaGapMm: 0,
-    hasMicroDia: false,
-    microDiaMm: 0,
-    hasMicroDrill: false,
-    microDrillMm: 0,
-    netNames: [],
-  };
-  const set = (key: string, field: keyof KicadNetClass, has: keyof KicadNetClass) => {
-    const c = child(node, key);
-    if (!c) return;
-    const v = numReal(atomAt(c, 1));
-    (nc as any)[has] = true;
-    (nc as any)[field] = v;
-  };
-  set("clearance", "clearanceMm", "hasClearance");
-  set("trace_width", "traceWidthMm", "hasWidth");
-  set("track_width", "traceWidthMm", "hasWidth");
-  set("via_dia", "viaDiaMm", "hasViaDia");
-  set("via_diameter", "viaDiaMm", "hasViaDia");
-  set("via_drill", "viaDrillMm", "hasViaDrill");
-  set("diff_pair_width", "dpWidthMm", "hasDpWidth");
-  set("diff_pair_gap", "dpGapMm", "hasDpGap");
-  set("diff_pair_via_gap", "dpViaGapMm", "hasDpViaGap");
-  set("microvia_dia", "microDiaMm", "hasMicroDia");
-  set("microvia_drill", "microDrillMm", "hasMicroDrill");
-  for (const a of children(node, "add_net")) {
-    const name = atomAt(a, 1);
-    if (name) nc.netNames.push(name);
-  }
-  return nc;
 }
 
 function parseSetup(node: KicadNode, board: KicadBoard) {
@@ -1668,7 +1482,7 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
   const layers = child(root, "layers");
   if (layers) {
     board.copperLayerNames = readCopperLayerNames(layers);
-    board.copperCount = countCopper(layers);
+    board.copperCount = Math.max(2, board.copperLayerNames.length);
   }
 
   for (const net of children(root, "net")) {
@@ -1957,14 +1771,13 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
     const t = parseTextNode(gr, "", false);
     if (t) {
       board.texts.push(t);
-      appendTextRenderCache(board, gr, t, false);
     }
   }
   for (const gr of children(root, "gr_text_box")) {
     const t = parseTextNode(gr, "", false);
     if (t) {
       board.texts.push(t);
-      // 与 gr_text 相同：源内 render_cache 字形轮廓入 polys → area_figure。
+      // 文本框保留有效源缓存，字形轮廓入 polys → area_figure。
       // 仅标 hasRenderCache 而不挂多边形时，导出会跳过 addText → Mask/Silk 缺字
       //（0975 F.Mask「PD240W」text_box；全库 ~10 板 text_box+cache）。
       appendTextRenderCache(board, gr, t);
@@ -2075,7 +1888,7 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
   }
 
   for (const z of children(root, "zone")) {
-    board.zones.push(parseZone(z, board.version));
+    board.zones.push(parseZone(z, board));
   }
   for (const nc of children(root, "net_class")) {
     board.netClasses.push(parseNetClass(nc));
@@ -2117,30 +1930,8 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
   return board;
 }
 
-/** 封装已落到板坐标后，按 KiCad 10 ThickArc/ThickCircle 量子化。 */
+/** 封装已落到板坐标后，按 KiCad 10 ThickCircle 量子化圆。弧的出图量子化在写入描边时进行。 */
 function applyKicadGerberPlotGeometry(board: KicadBoard): void {
-  for (const arc of board.arcs) {
-    if (arc.fullCircle) continue;
-    const plotted = plotKicadArcMm(
-      arc.x1Mm,
-      arc.y1Mm,
-      arc.x2Mm,
-      arc.y2Mm,
-      arc.cxMm,
-      arc.cyMm,
-      arc.mxMm != null && arc.myMm != null
-        ? { xMm: arc.mxMm, yMm: arc.myMm }
-        : undefined,
-    );
-    if (!plotted) continue;
-    arc.x1Mm = plotted.x1Mm;
-    arc.y1Mm = plotted.y1Mm;
-    arc.x2Mm = plotted.x2Mm;
-    arc.y2Mm = plotted.y2Mm;
-    arc.cxMm = plotted.cxMm;
-    arc.cyMm = plotted.cyMm;
-    arc.radiusMm = plotted.radiusMm;
-  }
   for (const circle of board.circles) {
     const plotted = plotKicadCircleMm(circle.cxMm, circle.cyMm, circle.radiusMm);
     circle.cxMm = plotted.cxMm;

@@ -8,6 +8,8 @@ import { loadProject, type ProjectTables } from "../orm";
 import { projectToSceneGzip } from "../src/scene/fromProject";
 import { projectToGerberFiles } from "../src/export/toGerbv";
 import { resolveKicadPlotFont } from "../src/export/cjkFont";
+import { convertKicadForGerber } from "../src/kicad/convert";
+import { decodeFillRings } from "../src/kicad/fillRings";
 import { DatabaseSync } from "node:sqlite";
 import { SqliteBoard } from "../src/board/sqliteBoard";
 
@@ -24,6 +26,8 @@ test("multiple KiCad fill islands share one ACTUAL per copper layer and reopen i
     (layers (0 "F.Cu" signal) (31 "B.Cu" signal)) (setup) (net 0 "")
     (zone (net 0) (net_name "") (layers "F&B.Cu")
       (polygon (pts (xy 0 0) (xy 20 0) (xy 20 20) (xy 0 20)))
+      (polygon (pts (xy 12 12) (xy 12 14) (xy 14 14) (xy 14 12)))
+      (polygon (pts (xy 17 17)))
       (filled_areas_thickness no)
       (filled_polygon (layer "F.Cu") (pts (xy 3 3) (xy 1 3) (xy 1 1) (xy 3 1)
         (xy 3 3) (xy 5 3) (xy 5 5) (xy 3 5)))
@@ -43,6 +47,12 @@ test("multiple KiCad fill islands share one ACTUAL per copper layer and reopen i
   t.after(() => db.close());
   new SqliteBoard(db, fs.readFileSync(hqpcbxPath, "utf8"));
   assert.equal(db.prepare("SELECT count(*) AS n FROM copper_pour_geometry WHERE geom_role='ACTUAL'").get()!.n, 2);
+  // 每层 BASE 保存真实的孔轮廓；单点 polygon 面积为零，不产生孔。
+  const holes = db.prepare(`SELECT g.pour_id, count(*) AS n FROM copper_pour_contour c
+    JOIN copper_pour_region r ON r.id = c.region_id
+    JOIN copper_pour_geometry g ON g.id = r.geometry_id
+    WHERE g.geom_role='BASE' AND c.contour_type=2 GROUP BY g.pour_id`).all();
+  assert.deepEqual(holes.map(row => row.n), [1, 1]);
   // 第一条源缓存由同一点连接两瓣，回到起点后仍应保留另一瓣及独立铜岛。
   const segments = db.prepare(`SELECT count(*) AS n FROM copper_pour_segment s
     JOIN copper_pour_contour c ON c.id = s.contour_id
@@ -50,6 +60,56 @@ test("multiple KiCad fill islands share one ACTUAL per copper layer and reopen i
     JOIN copper_pour_geometry g ON g.id = r.geometry_id
     WHERE g.geom_role='ACTUAL'`).get()!.n;
   assert.equal(segments, 16);
+});
+
+test("KiCad assigns unnamed fill islands once in layer stack order", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-first-layer-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "stack.kicad_pcb");
+  const hqpcbxPath = path.join(tmp, "stack.hqpcbx");
+  // First layer is In1, despite B.Cu being listed first. Explicit B.Cu still owns its island.
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20240108) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (1 "In1.Cu" power) (2 "In2.Cu" power) (31 "B.Cu" signal))
+    (setup) (net 0 "")
+    (zone (net 0) (layers "B.Cu" "In2.Cu" "In1.Cu") (filled_areas_thickness no)
+      (polygon (pts (xy 0 0) (xy 18 0) (xy 18 18) (xy 0 18)))
+      (filled_polygon (pts (xy 1 1) (xy 4 1) (xy 4 4) (xy 1 4)))
+      (filled_polygon (pts (xy 5 5) (xy 8 5) (xy 8 8) (xy 5 8)))
+      (filled_polygon (layer "B.Cu") (pts (xy 9 9) (xy 12 9) (xy 12 12) (xy 9 12))))
+    (zone (net 0) (layers "*.Mask") (filled_areas_thickness no)
+      (polygon (pts (xy 0 0) (xy 8 0) (xy 8 8) (xy 0 8)))
+      (filled_polygon (pts (xy 1 1) (xy 2 1) (xy 2 2) (xy 1 2)))))`);
+  convertKicadForGerber({ kicadPath, hqpcbxPath });
+  const project = loadProject(hqpcbxPath);
+  const pours = project.rows("copper_pour");
+  assert.equal(pours.length, 3);
+  assert.ok(pours.every(pour => !pour.raw_geom_json && !pour.fill_options_json));
+  const actuals = project.rows("copper_pour_geometry").filter(row => row.geom_role === "ACTUAL");
+  const regions = project.rows("copper_pour_region");
+  const counts = actuals.map(actual => [
+    Number(pours.find(pour => pour.id === actual.pour_id)!.layer_id),
+    regions.filter(region => region.geometry_id === actual.id).length,
+  ]);
+  assert.deepEqual(counts.sort((a, b) => a[0] - b[0]), [[1, 2], [3, 1]]);
+  // The mask wildcard has the same first-layer semantics as the copper stack.
+  const masks = project.rows("area_figure").filter(row => row.figure_name === "kicad_mask_zone");
+  assert.deepEqual(masks.map(mask => mask.usage_raw), ["F.Mask"]);
+  // Changing the source connection policy cannot change already materialized islands or thermal gaps.
+  const original = fs.readFileSync(kicadPath, "utf8");
+  const copper = (doc: ProjectTables) => projectToGerberFiles(doc).files
+    .filter(file => file.name.startsWith("Copper")).map(file => [file.name, file.data.toString()]);
+  const expected = copper(project);
+  assert.equal(expected.length, 2);
+  for (const connection of ["yes", "no", "thru_hole_only"]) {
+    const settings = `(connect_pads ${connection} (clearance 0.3))
+      (fill yes (mode hatch) (thermal_gap 0.5) (thermal_bridge_width 0.2) (island_removal_mode 2)
+        (island_area_min 12))`;
+    fs.writeFileSync(kicadPath, original.replace("(filled_areas_thickness no)", settings + " (filled_areas_thickness no)"));
+    convertKicadForGerber({ kicadPath, hqpcbxPath, overwrite: true });
+    const reloaded = loadProject(hqpcbxPath);
+    assert.ok(reloaded.rows("copper_pour").every(row => !row.raw_geom_json && !row.fill_options_json));
+    assert.deepEqual(copper(reloaded), expected);
+  }
 });
 
 test("KiCad applies legacy stroked fill only before format 20250210", (t) => {
@@ -211,24 +271,31 @@ test("knockout text with render_cache plots hull minus glyphs", (t) => {
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const kicadPath = path.join(tmp, "knockout.kicad_pcb");
   const hqpcbxPath = path.join(tmp, "knockout.hqpcbx");
-  // 封装 fp_text 的 cache 在 KiCad 10 解析后仍保留；板级 gr_text 会被 SetVisible 清掉。
+  // 文本框没有经过 PCB_TEXT 的 SetVisible/SetTextAngle，匹配的轮廓可用于阴文。
   fs.writeFileSync(kicadPath, `(kicad_pcb (version 20240108) (generator pcbnew)
     (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user))
     (setup) (net 0 "")
-    (footprint "lib:KO" (layer "F.Cu") (at 0 0)
-      (fp_text user "I" (at 5 5 0) (layer "F.SilkS" knockout)
-        (effects (font (size 1 1) (thickness 0.15)))
-        (render_cache "I" 0
-          (polygon (pts (xy 4.8 4.6) (xy 5.2 4.6) (xy 5.2 5.4) (xy 4.8 5.4)))))))`);
+    (gr_text_box "I" (start 3 3) (end 7 7) (layer "F.SilkS" knockout) (border no)
+      (effects (font (face "Verdana") (size 1 1) (thickness 0.15)))
+      (render_cache "I" 0
+        (polygon (pts (xy 4.8 4.6) (xy 5.2 4.6) (xy 5.2 5.4) (xy 4.8 5.4))))))`);
   convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
   const project = loadProject(hqpcbxPath);
   const silk = project.rows("area_figure").filter((r) => r.usage_raw === "F.SilkS");
   assert.equal(silk.length, 1);
   assert.equal(silk[0].figure_name, "kicad_filled_poly");
-  const holes = project.rows("area_figure_contour").filter(
-    (r) => r.area_figure_id === silk[0].id && r.contour_type === "2",
-  );
-  assert.equal(holes.length, 1);
+  // 阴文字孔通过往返割线并入同一轮廓。解码正式段表，核对字孔及其源坐标。
+  const contours = project.rows("area_figure_contour").filter(r => r.area_figure_id === silk[0].id);
+  assert.equal(contours.length, 1);
+  const ring = project.rows("area_figure_segment").filter(r => r.contour_id === contours[0].id)
+    .sort((a, b) => Number(a.seq_no) - Number(b.seq_no))
+    .map(r => ({ xMm: Number(r.x1) / 1e6, yMm: Number(r.y1) / 1e6 }));
+  const islands = decodeFillRings(ring);
+  assert.equal(islands?.length, 1);
+  assert.equal(islands[0].holes.length, 1);
+  const hole = islands[0].holes[0];
+  assert.deepEqual([...new Set(hole.map(p => p.xMm))].sort(), [4.8, 5.2]);
+  assert.deepEqual([...new Set(hole.map(p => p.yMm))].sort(), [-4.6, -5.4]);
   const gerber = new Map(projectToGerberFiles(project).files.map((f) => [f.name, f.data.toString()]));
   assert.match(gerber.get("SilkTop.GTO") ?? "", /G36\*/);
 });
@@ -653,4 +720,29 @@ test("KiCad custom pad paste ratio uses margin.x not XY average", (t) => {
   assert.ok(paste);
   assert.equal(Number(paste.width_mm), 405000);
   assert.equal(Number(paste.height_mm), 755000);
+});
+
+test("KiCad invalidates board and footprint glyphs regardless of installed font or polarity", t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-glyph-key-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "glyphs.kicad_pcb");
+  const hqpcbxPath = path.join(tmp, "glyphs.hqpcbx");
+  // 缓存故意在原点附近，真实字形应在各自标签的锚点周围。
+  const font = (face: string, angle = 0) => `(effects (font (face "${face}") (size 2 2)))
+    (render_cache "F" ${angle} (polygon (pts (xy 1 1) (xy 4 1) (xy 4 4) (xy 1 4))))`;
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20241229) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user))
+    (setup) (net 0 "")
+    (gr_text "F" (at 10 10) (layer "F.SilkS") ${font("Malgun Gothic")})
+    (gr_text "F" (at 20 10) (layer "F.SilkS" knockout) ${font("Verdana")})
+    (footprint "test" (layer "F.Cu") (at 0 0)
+      (fp_text user "F" (at 30 10 0) (layer "F.SilkS") ${font("Verdana")}))
+    (gr_text_box "F" (start 35 5) (end 45 15) (layer "F.SilkS") (border no) ${font("Verdana",90)}))`);
+  convertKicadForGerber({ kicadPath, hqpcbxPath });
+  const doc = loadProject(hqpcbxPath);
+  assert.equal(doc.rows("area_figure").length, 0);
+  assert.equal(doc.rows("graphic_label").length, 4);
+  const silk = projectToGerberFiles(doc).files.find(file => file.name === "SilkTop.GTO")!;
+  assert.match(silk.data.toString(), /G36\*/);
+  assert.doesNotMatch(silk.data.toString(), /X0*1000000Y-0*1000000D0[12]/);
 });

@@ -79,18 +79,24 @@ export interface AllegroPadLayer {
   offsetYMm?: number;
   outline: AllegroPt[];
   /**
-   * Plane clearance flash (padstack slot+1). Cadence Negative films use this
+   * Plane clearance flash (Native16 Regular − 2). Cadence Negative films use this
    * diameter for opposite-net antipads; Regular (sizeX/Y) stays for dark copper.
    */
   clearSizeXMm?: number;
   clearSizeYMm?: number;
+  /** Native16 独立避让槽。负片实例解析后仅保留适用的开窗。 */
+  antipad?: { fig: number; w: number; h: number; x: number; y: number };
+  antipadActive?: boolean;
   /**
-   * Thermal-pad flash (padstack slot+2, Cadence type 23). Plot-negative films
+   * Thermal-pad flash (Native16 Regular − 1, Cadence type 23). Plot-negative films
    * flash this size instead of full AntiPad (gold pgp MACRO ≈0.12 mm).
    * Source padstack geometry only — not fill_options / connect-mode synthesis.
    */
   thermalSizeXMm?: number;
   thermalSizeYMm?: number;
+  /** 完整的局部热符号链。仅在所属负片岛已核实后写成该引脚的开窗。 */
+  thermal?: { key: number; rings: AllegroPt[][]; x: number; y: number };
+  thermalConnected?: boolean;
   /** Named multi-paste (e.g. S315P4S130); export as G36 so compare sees offsets. */
   syntheticPaste?: boolean;
 }
@@ -281,6 +287,8 @@ export interface AllegroBoard {
    * （无则回落 outlines）。与 PlotNeg 外框 outlines 分开，避免多段开链顶掉单环外框。
    */
   filmOutlines: AllegroPoly[];
+  /** Native Photoplot Outline, with the exact final closing point and millimetre coordinates. */
+  photoplotOutline?: AllegroPt[];
   gfx: AllegroGfx[];
   texts: AllegroText[];
   notes: string[];

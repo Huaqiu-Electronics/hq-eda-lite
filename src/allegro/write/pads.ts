@@ -1,7 +1,6 @@
 /**
  * Padstacks, symbols, and pins (AllegroStackJob + AllegroPadShape + AllegroPinWrite).
- * FIG_SHAPE rings are tessellated at 10° into pad_geometry_contour
- * （金标 Cadence Artwork MACRO 弧步长 10°：03/06 单端圆角 21–22 点）。
+ * Copper FIG_SHAPE rings retain native line/arc records in pad_geometry_contour_segment.
  */
 
 import { writePadGeometryContour } from "../../board/padContour.js";
@@ -140,7 +139,11 @@ function stackKeyOf(pad: AllegroPad, siblings?: readonly AllegroPad[]): string {
     const dx = mmToStore(layer.offsetXMm ?? 0);
     const dy = mmToStore(layer.offsetYMm ?? 0);
     const offset = dx || dy ? `:${dx},${dy}` : "";
-    return `${layer.layerIndex}:${layer.figType}:${layer.sizeXMm.toFixed(4)}:${layer.sizeYMm.toFixed(4)}:c${cx}x${cy}@${ox},${oy}${offset}`;
+    const t = layer.thermalConnected ? layer.thermal : undefined;
+    const a = layer.antipadActive ? layer.antipad : undefined;
+    const anti = a ? `:a${a.fig},${[a.w,a.h,a.x,a.y].map(mmToStore).join(",")}` : "";
+    const connection = t ? `:t${t.key},${mmToStore(t.x)},${mmToStore(t.y)}` : "";
+    return `${layer.layerIndex}:${layer.figType}:${layer.sizeXMm.toFixed(4)}:${layer.sizeYMm.toFixed(4)}:c${cx}x${cy}@${ox},${oy}${offset}${connection}${anti}`;
   });
   const side = bottomOnly(pad, siblings) ? "_sideBot" : "";
   return `${name.toLowerCase()}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_c${pad.hasCopper ? 1 : 0}_k${pad.keepUnusedInternal ? 1 : 0}${side}_l${parts.join(",")}`;
@@ -214,22 +217,11 @@ function applyShape(source: AllegroPadLayer): {
   height: number;
   diameter: number;
   corner: number;
-  raw: string;
   custom: boolean;
 } {
   const width = mmToStore(source.sizeXMm);
   const height = mmToStore(source.sizeYMm);
   if (source.figType === 22 && source.outline.length >= 3) {
-    // contour 为正式源；raw.outline 同步一份给 V5 PinFlash。
-    const outline = tessellatePadOutline(source.outline).map((p) => ({
-      x: mmToStore(p.xMm),
-      y: mmToStore(p.yMm),
-    }));
-    const rawObj: Record<string, unknown> = {
-      source: "allegro_fig_shape",
-      outline,
-    };
-    if (source.syntheticPaste) rawObj.syntheticPaste = true;
     return {
       geometryType: 5,
       shapeClass: "custom",
@@ -237,7 +229,6 @@ function applyShape(source: AllegroPadLayer): {
       height,
       diameter: 0,
       corner: 0,
-      raw: JSON.stringify(rawObj),
       custom: true,
     };
   }
@@ -250,7 +241,6 @@ function applyShape(source: AllegroPadLayer): {
       height,
       diameter: mmToStore(source.sizeXMm),
       corner: 0,
-      raw: "",
       custom: false,
     };
   }
@@ -262,7 +252,6 @@ function applyShape(source: AllegroPadLayer): {
       height,
       diameter: 0,
       corner: mmToStore(Math.min(source.sizeXMm, source.sizeYMm) * 0.5),
-      raw: "",
       custom: false,
     };
   }
@@ -274,7 +263,6 @@ function applyShape(source: AllegroPadLayer): {
       height,
       diameter: 0,
       corner: 0,
-      raw: "",
       custom: false,
     };
   }
@@ -285,7 +273,6 @@ function applyShape(source: AllegroPadLayer): {
     height,
     diameter: 0,
     corner: 0,
-    raw: "",
     custom: false,
   };
 }
@@ -335,13 +322,19 @@ function ensureStack(
     padUseType = "1",
   ) => {
     const shape = applyShape(source);
+    const thermal = padUseType === "4" && source.thermalConnected ? source.thermal : undefined;
+    if (thermal) {
+      shape.geometryType = 5;
+      shape.shapeClass = "custom";
+      shape.diameter = 0;
+    }
     const gid = ctx.edit.nextId("pad_geometry", TableId.PadGeometry);
     ctx.edit.table("pad_geometry").add({
       id: gid,
       layer_scope: scope,
       layer_id: String(layerId),
       pad_use_type: padUseType,
-      figure_name:
+      figure_name: source.syntheticPaste ? "synthetic_paste" :
         source.sourceFigType && source.sourceFigType > 0
           ? `allegro_fig_${source.sourceFigType}`
           : "",
@@ -354,10 +347,40 @@ function ensureStack(
       offset_x_mm: String(mmToStore(source.offsetXMm ?? 0)),
       offset_y_mm: String(mmToStore(source.offsetYMm ?? 0)),
       rotation_deg: "0",
-      raw_geom_json: shape.raw,
     });
     ctx.edit.addNode(gid, stackNode);
+    // 每个热符号子形是单独的外环。原生铜形的端点、圆心、半径只做一次 DBU 转换。
+    const writeNativeRing = (ring: AllegroPt[], seq: number) => {
+      if (ring.length < 3) return;
+      const first = ring[0]!, last = ring[ring.length - 1]!;
+      const closed = mmToStore(first.xMm) === mmToStore(last.xMm) &&
+        mmToStore(first.yMm) === mmToStore(last.yMm);
+      const n = closed ? ring.length - 1 : ring.length;
+      if (n < 3 && !ring[1]!.isArc && !last.isArc) return;
+      const cid = ctx.edit.nextId("pad_geometry_contour", TableId.PadGeometryContour);
+      ctx.edit.table("pad_geometry_contour").add({
+        id: cid, pad_geometry_id: gid, contour_type: "1", seq_no: String(seq),
+      });
+      // 闭合弧由显式尾点携带，只有隐式闭合时才从首点取弧属性。
+      for (let i = 1; i <= n; i++) {
+        const a = ring[i - 1]!, b = ring[i % ring.length]!;
+        ctx.edit.table("pad_geometry_contour_segment").add({
+          id: ctx.edit.nextId("pad_geometry_contour_segment", TableId.PadGeometryContourSegment),
+          contour_id: cid, seq_no: String(i - 1), segment_type: b.isArc ? "2" : "1",
+          x1: String(mmToStore(a.xMm)), y1: String(mmToStore(a.yMm)),
+          x2: String(mmToStore(b.xMm)), y2: String(mmToStore(b.yMm)),
+          cx: String(mmToStore(b.cxMm)), cy: String(mmToStore(b.cyMm)),
+          radius: String(mmToStore(b.radiusMm)), clockwise: b.clockwise ? "1" : "0",
+        });
+      }
+    };
+    thermal?.rings.forEach(writeNativeRing);
     if (shape.custom && padUseType === "1") {
+      if (layerId >= top && layerId <= bot) {
+        writeNativeRing(source.outline, 0);
+        return;
+      }
+      // 工艺层仍提供原有的折线轮廓，铜层的光圈选择留给 Gerber 投影。
       const ring = tessellatePadOutline(source.outline);
       if (ring.length >= 3) {
         writePadGeometryContour(
@@ -404,7 +427,7 @@ function ensureStack(
   ) => {
     const tx = source.thermalSizeXMm ?? 0;
     const ty = source.thermalSizeYMm ?? 0;
-    if (!(tx > 0.01) || !(ty > 0.01) || tx >= 5 || ty >= 5) return;
+    if (!source.thermalConnected && (!(tx > 0.01) || !(ty > 0.01) || tx >= 5 || ty >= 5)) return;
     const thermalLayer: AllegroPadLayer = {
       ...source,
       sizeXMm: tx,
@@ -412,6 +435,11 @@ function ensureStack(
       figType: 2,
       outline: [],
     };
+    if (source.thermalConnected && source.thermal) {
+      thermalLayer.sourceFigType = 23;
+      thermalLayer.offsetXMm = source.thermal.x;
+      thermalLayer.offsetYMm = source.thermal.y;
+    }
     writeGeom(layerId, scope, thermalLayer, "4");
   };
   if (pad.layerGeometries.length) {
@@ -440,8 +468,15 @@ function ensureStack(
             writeGeom(LayerType.PlacementAll, "Placement_All", source);
           }
         }
-        writeClearGeom(boardIndex, scope, source);
-        writeThermalGeom(boardIndex, scope, source);
+        const a = source.antipadActive ? source.antipad : undefined;
+        if (a) {
+          // 异网负片开窗只保存本层源图形，避免把普通盘或其它层的尺寸套到该引脚。
+          writeGeom(boardIndex, scope, { ...source, figType: a.fig, sourceFigType: a.fig,
+            sizeXMm: a.w, sizeYMm: a.h, offsetXMm: a.x, offsetYMm: a.y, outline: [] }, "3");
+        } else {
+          writeClearGeom(boardIndex, scope, source);
+          writeThermalGeom(boardIndex, scope, source);
+        }
       } else if (index === -1) {
         // Padstack Soldermask_Top is the component side; bottom SMD → board bottom mask.
         writeGeom(

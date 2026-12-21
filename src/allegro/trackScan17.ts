@@ -35,10 +35,9 @@ export function scanBranches17(
   if (!netByKey.size) return netByBranch;
   const kBranchSize = 64;
   for (let i = 0; i + kBranchSize <= data.length; i++) {
-    if (data[i] !== kTypeBranch) continue;
-    // Cadence BRANCH：class/subclass 均为 0。type 字节 0x04 极常见，
-    // 字节扫描会把错位记录收成幽灵键（19：key=38→1P0V），污染 shapeNet +68。
-    if (data[i + 2] !== 0 || data[i + 3] !== 0) continue;
+    // BRANCH 使用完整记录头 04 00 00 00，与 Native16 对象索引一致。
+    // 其它记录的 04 29 00 00 可紧邻真实 NET 键，但没有 BRANCH 身份。
+    if (data[i] !== kTypeBranch || u32(data, i) !== kTypeBranch) continue;
     const key = u32(data, i + 4);
     if (key === 0 || key > kKeyMax || netByBranch.has(key)) continue;
     const a = u32(data, i + 8);

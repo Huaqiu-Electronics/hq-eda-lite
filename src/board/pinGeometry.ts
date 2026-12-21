@@ -1,5 +1,5 @@
 import { storedOutline } from "./padOutline";
-import { loadPadGeometryOuterRings } from "./padContour";
+import { loadPadGeometryOuterEdges, padContourPoints } from "./padContour";
 import type { Row } from "./boardEdit";
 import { pinOwners, worldPinAngle } from "./objectViews";
 import { conductorLayers, copperSpan, mirroredLayers, normalizeCopperLayerId } from "./layerSpan";
@@ -66,7 +66,8 @@ export function pinGeometry(project: Project) {
   );
   const outlines = new Map<string, ReturnType<typeof storedOutline>>();
   // FreePoly：只读 pad_geometry_contour(+segment)；禁止 raw_geom_json.pts。
-  const freePolyByGeom = loadPadGeometryOuterRings(project);
+  const padEdges = loadPadGeometryOuterEdges(project);
+  const freePolyByGeom = new Map([...padEdges].map(([id, edges]) => [id, padContourPoints(edges)]));
   const geometries = new Map<string, Row[]>();
   const validLayers = new Set(project.rows("layer").map((r) => String(r.layer_id)));
   // Allegro Placement films (Domain ePlacement* 2004–2006); also accept legacy 2100–2102.
@@ -179,7 +180,13 @@ export function pinGeometry(project: Project) {
         const cy = y + ox * sin + oy * cosA;
         const padAngle = angle + sign * (Number(g.rotation_deg) || 0);
         const theta = (padAngle * Math.PI) / 180;
-        if (!outlines.has(g.id)) outlines.set(g.id, storedOutline(g, project));
+        const syntheticPaste = g.figure_name === "synthetic_paste";
+        const ring = freePolyByGeom.get(String(g.id));
+        if (!outlines.has(g.id)) {
+          // An Allegro FIG with no contour must never fall back to an embedded drawing.
+          const legacy = !ring && !isAllegro && !syntheticPaste;
+          outlines.set(g.id, legacy ? storedOutline(g, project) : ring);
+        }
         const outline = outlines.get(g.id)?.map((pt) => ({
           x: cx + sign * pt.x * Math.cos(theta) - pt.y * Math.sin(theta),
           y: cy + sign * pt.x * Math.sin(theta) + pt.y * Math.cos(theta),
@@ -190,19 +197,9 @@ export function pinGeometry(project: Project) {
         let customPts: { x: number; y: number }[] | undefined;
         let customAnchor: "rect" | "circle" | undefined;
         let customMerged = false;
-        let syntheticPaste = false;
-        const ring = freePolyByGeom.get(String(g.id));
         if (!isFpt && ring && ring.length >= 3) {
           customPts = ring.map((p) => ({ x: p.x, y: p.y }));
           customMerged = true;
-        }
-        try {
-          const raw = JSON.parse(String(g.raw_geom_json || "{}")) as {
-            syntheticPaste?: boolean;
-          };
-          if (raw?.syntheticPaste) syntheticPaste = true;
-        } catch {
-          /* ignore */
         }
         return {
           layer,
@@ -225,6 +222,7 @@ export function pinGeometry(project: Project) {
           })(),
           radius: Number(g.corner_radius_mm) || 0,
           customPts,
+          customSegments: customPts ? padEdges.get(g.id) : undefined,
           customAnchor,
           customMerged,
           syntheticPaste,
@@ -269,6 +267,7 @@ export function pinGeometry(project: Project) {
             outline: undefined,
             customMerged: false,
             customPts: undefined,
+            customSegments: undefined,
             customAnchor: undefined,
             syntheticPaste: false,
           });

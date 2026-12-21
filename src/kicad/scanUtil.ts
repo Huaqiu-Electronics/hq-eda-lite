@@ -1,6 +1,5 @@
 /** Helpers: child named, xy/at/arc/net/width/stroke parsing. */
 
-import { execFileSync } from "child_process";
 import {
   KicadNode,
   atomAt,
@@ -23,55 +22,6 @@ import {
 } from "./customPadUnion";
 
 export { resolveBoardText } from "./boardText";
-
-const fontFaceAvailCache = new Map<string, boolean>();
-
-/**
- * KiCad FONTCONFIG：请求族须出现在 fc-match 返回族名中。
- * 缺字时 pcbnew 替换 Verdana 并重建 render_cache（0586 Microdigital）。
- */
-export function fontFaceAvailable(family: string): boolean {
-  const key = String(family || "").trim().toLowerCase();
-  if (!key) return false;
-  const hit = fontFaceAvailCache.get(key);
-  if (hit !== undefined) return hit;
-  let ok = false;
-  try {
-    const out = execFileSync("fc-match", ["-f", "%{family}\n", String(family).trim()], {
-      encoding: "utf8",
-      timeout: 2000,
-    });
-    ok = String(out || "")
-      .split(/[,\n]/)
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean)
-      .some((f) => f === key || f.startsWith(`${key} `) || f.startsWith(`${key}-`));
-  } catch {
-    ok = false;
-  }
-  fontFaceAvailCache.set(key, ok);
-  return ok;
-}
-
-/**
- * 金标（Gerber/ 同目录）生成机的已装字体，仅收经金标逐族验证过的族
- * （Yu Gothic/Calibri/Consolas/Bahnschrift/Century Gothic 用 cache 反而变差，如 0684 21→787，故不收）。
- * 本机缺字但金标机有字时，pcbnew 用真字体重建 = 文件 render_cache 轮廓（0257 Malgun Gothic）；
- * 金标机也没有的族（Microdigital/Cooper Black…）则替换 Verdana，文件 cache 不可信。
- */
-const REFERENCE_MACHINE_FONTS = new Set(
-  [
-    "Malgun Gothic",
-    "Yu Gothic",
-    "Calibri",
-    "Consolas",
-    "Bahnschrift",
-  ].map((f) => f.toLowerCase()),
-);
-
-export function fontFaceOnReferenceMachine(family: string): boolean {
-  return REFERENCE_MACHINE_FONTS.has(String(family || "").trim().toLowerCase());
-}
 
 /** Parse a decimal atom; non-finite → fallback. */
 export function numReal(text: string, fallback = 0): number {

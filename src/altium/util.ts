@@ -13,6 +13,43 @@ function snapGerberMm(mm: number): number {
   return Math.round(mm * 1e5) / 1e5;
 }
 
+/**
+ * 将轴对齐 Fill 转成 Gerber X/Y 4.5 的矩形闪点尺寸。
+ * 中心和宽高各舍入一次；斜转 Fill 仍按轮廓的角点坐标导入。
+ */
+export function altiumFillBounds(x1: number, y1: number, x2: number, y2: number, angleDeg: number) {
+  if (angleDeg % 90 !== 0) {
+    return { x1Mm: snapGerberMm(x1), y1Mm: snapGerberMm(y1), x2Mm: snapGerberMm(x2), y2Mm: snapGerberMm(y2) };
+  }
+  const roundCoordinate = (mm: number) => Math.sign(mm) * Math.round(Math.abs(mm) * 1e5) / 1e5;
+  const cx = roundCoordinate((x1 + x2) / 2);
+  const cy = roundCoordinate((y1 + y2) / 2);
+  const halfWidth = roundCoordinate(x2 - x1) / 2;
+  const halfHeight = roundCoordinate(y2 - y1) / 2;
+  return { x1Mm: cx - halfWidth, y1Mm: cy - halfHeight, x2Mm: cx + halfWidth, y2Mm: cy + halfHeight };
+}
+
+/** X45 的每个刻度为 0.00001 mm，1 AU 等于 127/500 个刻度。正负半格均远离零。 */
+export function altiumPlotMmFromAu(au: number): number {
+  const ticks = Math.floor((Math.abs(au) * 127 + 250) / 500);
+  return Math.sign(au) * ticks / 100000;
+}
+
+/** 盘心与原点均为原始 AU。只量化两者的差，再放回工程图纸坐标系。 */
+export function alignAltiumPadCenters(
+  pads: Array<{ xMm: number; yMm: number }>,
+  origin: AltiumOriginQuant | null,
+): void {
+  if (!origin) return;
+  for (const pad of pads) {
+    // 两种扫描器的盘心都经过 auToMmFlash，无损还原为整数 AU。
+    const x = Math.round(pad.xMm * 10000 / 0.0254);
+    const y = Math.round(pad.yMm * 10000 / 0.0254);
+    pad.xMm = origin.xMm + altiumPlotMmFromAu(x - origin.xAu);
+    pad.yMm = origin.yMm + altiumPlotMmFromAu(y - origin.yAu);
+  }
+}
+
 export function auToMmRaw(au: number): number {
   return (au / 10000.0) * 0.0254;
 }

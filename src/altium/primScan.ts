@@ -25,7 +25,9 @@ import {
 } from "./layers.js";
 import {
   auToMm,
+  altiumPlotMmFromAu,
   auToMmFlash,
+  parseLenAu,
   decodePackedName,
   parseLenMm,
   parseProps,
@@ -69,7 +71,8 @@ function readPadHoleSlot(
   drillMm: number,
 ): { slotLenMm: number; slotRect: boolean; drillMm: number } {
   const none = { slotLenMm: 0, slotRect: false, drillMm };
-  if (sub5.length < 5) return none;
+  // Pads6 主孔径为零时，APAD6 的孔形/宽度是残留参数，不构成钻孔。
+  if (sub5.length < 5 || drillMm <= 1e-9) return none;
   // 槽长可短于 HOLESIZE（AD013 椭圆孔 HOLEWIDTH=0.838 < drill=1.499）；
   // 仅要求与孔径可区分。禁止过大假值（AD024 全文误读 ~42）。
   const acceptOval = (slot: number): number =>
@@ -79,8 +82,7 @@ function readPadHoleSlot(
   const acceptRect = (slot: number): number =>
     slot > 0.05 && slot < 50 ? slot : 0;
   const finishRect = (slot: number) => {
-    const side = drillMm > 1e-9 ? drillMm : slot;
-    return { slotLenMm: slot, slotRect: true, drillMm: side };
+    return { slotLenMm: slot, slotRect: true, drillMm };
   };
   if (sub5.length >= 596) {
     // APAD6：holeshape@262 + slot@263（KiCad 布局）。部分板 holeshape 不在精确
@@ -414,12 +416,12 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
       bad++;
       continue;
     }
-    const topX = auToMm(rdI32(body, 21));
-    const topY = auToMm(rdI32(body, 25));
-    const midX = body.length >= 37 ? auToMm(rdI32(body, 29)) : 0;
-    const midY = body.length >= 41 ? auToMm(rdI32(body, 33)) : 0;
-    const botX = body.length >= 45 ? auToMm(rdI32(body, 37)) : 0;
-    const botY = body.length >= 45 ? auToMm(rdI32(body, 41)) : 0;
+    const topX = altiumPlotMmFromAu(rdI32(body, 21));
+    const topY = altiumPlotMmFromAu(rdI32(body, 25));
+    const midX = body.length >= 37 ? altiumPlotMmFromAu(rdI32(body, 29)) : 0;
+    const midY = body.length >= 41 ? altiumPlotMmFromAu(rdI32(body, 33)) : 0;
+    const botX = body.length >= 45 ? altiumPlotMmFromAu(rdI32(body, 37)) : 0;
+    const botY = body.length >= 45 ? altiumPlotMmFromAu(rdI32(body, 41)) : 0;
     const pad: AltiumPad = {
       name: readPadName(subs[0]!).trim(),
       altiumLayer: body[0]!,
@@ -532,8 +534,8 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
       ys[1] = pad.sizeMidYMm;
       let any = false;
       for (let i = 0; i < 29; i++) {
-        const x = auToMm(rdI32(s5, i * 4));
-        const y = auToMm(rdI32(s5, 29 * 4 + i * 4));
+        const x = altiumPlotMmFromAu(rdI32(s5, i * 4));
+        const y = altiumPlotMmFromAu(rdI32(s5, 29 * 4 + i * 4));
         xs[i + 2] = x;
         ys[i + 2] = y;
         if (Math.abs(x - pad.sizeMidXMm) > 1e-9 || Math.abs(y - pad.sizeMidYMm) > 1e-9) {
@@ -1064,7 +1066,13 @@ export function parseAltiumTexts(
         boxWidthMm = 0;
       }
       if (body.length > 240) justValid = body[240]! !== 0;
-      // Stroke 大量记录 justCode=5/6 但 b[240]=0，金标按左下；不能一律信任 justCode。
+      // Frame 的对齐码与高级捕捉标志独立。存框锚点，内距与字形边界由光绘统一计算。
+      const defaultFrame = isFrame && !text.inverted && !text.invertedRect &&
+        text.fmt.fontType === AltiumFontType.Stroke && text.fmt.strokeFont === AltiumStrokeFont.Default;
+      if (defaultFrame) {
+        justValid = true;
+        boxWidthMm = boxW;
+      }
       // TrueType 真框（isFrame/反白）非默认码才信任 justCode（AD001 SW1）。
       // Stroke 超宽折行框心在 js-gerbv wrap 路径处理（AD046 12V EXT）。
       if (
@@ -1082,7 +1090,7 @@ export function parseAltiumTexts(
       // - 其余（含 justValid=1，AD073 OSC Tune）：bottom_center 后再内缩 (sw,sw)。
       //   ASCII 无 justValid，大框 jc6 一律走后支；二进制 jv1 曾漏内缩 → AD073 F Silk~197。
       if (
-        justCode === 6 &&
+        !defaultFrame && justCode === 6 &&
         text.fmt.fontType === AltiumFontType.Stroke &&
         text.fmt.strokeWidthMm > 0
       ) {
@@ -1163,37 +1171,6 @@ export function parseAltiumTexts(
       text.xMm += d.dx;
       text.yMm += d.dy;
     }
-    // Stroke Default + 正式 Frame 框 + 单行左下：相对 Texts6 点内缩 (sw,sw)
-    // （AD057 CDONE）。isFrame=0 时 Texts6 已是落笔（AD076 EEM），勿叠缩。
-    // Sans 框标题勿内缩；多行走导出 padBottom。
-    // 镜像：local X 取反再旋转（AD043 底丝印）。旋转位号勿内缩（AD076 IC38B）。
-    {
-      const parts = text.text.split(/\n/);
-      while (parts.length > 1 && parts[parts.length - 1] === "") parts.pop();
-      const singleLine = parts.length <= 1;
-      const angNorm = ((text.angleDeg % 360) + 360) % 360;
-      const upright = angNorm <= 1e-3 || Math.abs(angNorm - 360) <= 1e-3;
-      if (
-        singleLine &&
-        isFrame &&
-        text.fmt.fontType === AltiumFontType.Stroke &&
-        text.fmt.strokeFont === AltiumStrokeFont.Default &&
-        text.fmt.strokeWidthMm > 0 &&
-        ((text.boxWidthMm || 0) > 1e-9 || (text.boxHeightMm || 0) > 1e-9) &&
-        text.originType === "bottom_left" &&
-        text.textAlign === "left" &&
-        (text.textBaseline === "bottom" || text.textBaseline === "baseline") &&
-        (upright || !text.isDesignator)
-      ) {
-        const d = strokeLocalInsetDeltaMm(
-          text.angleDeg,
-          text.fmt.strokeWidthMm,
-          text.mirrored,
-        );
-        text.xMm += d.dx;
-        text.yMm += d.dy;
-      }
-    }
     applyAltiumLayerStackTableTextSwX(text, flags1, stackUnions);
     if (text.text.trim()) texts.push(text);
   }
@@ -1246,8 +1223,8 @@ export function fillAltiumSheet(boardProps: PropMap, sheet: AltiumSheet): void {
   // Board6 ORIGINX/Y = 设计绝对原点；Altium GerberX2 多为「板坐标 − ORIGIN」。
   // SHEET* 常是空白图纸框（如 1000mil），与金标原点无关（AD001 ORIGIN≡板框；AD004 否）。
   if (boardProps.has("ORIGINX") && boardProps.has("ORIGINY")) {
-    sheet.xMm = parseLenMm(boardProps.get("ORIGINX") ?? "");
-    sheet.yMm = parseLenMm(boardProps.get("ORIGINY") ?? "");
+    sheet.xMm = altiumPlotMmFromAu(parseLenAu(boardProps.get("ORIGINX") ?? ""));
+    sheet.yMm = altiumPlotMmFromAu(parseLenAu(boardProps.get("ORIGINY") ?? ""));
     if (!(w > 1e-3 && h > 1e-3)) sheet.valid = true;
   }
 }

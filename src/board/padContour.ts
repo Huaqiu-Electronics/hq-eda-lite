@@ -111,18 +111,22 @@ export function padCustomMetaJson(opts: {
   return JSON.stringify(body);
 }
 
-/**
- * Outer-ring points (DBU) keyed by pad_geometry id.
- * Prefers contour_type=1 / lowest seq_no; holes are ignored here (FreePoly flash is one ring).
- */
-export function loadPadGeometryOuterRings(
+/** Native outer contour in local DBU. Arc parameters belong to the edge from start to end. */
+export type PadContourEdge = {
+  seq: number; st: number;
+  x1: number; y1: number; x2: number; y2: number;
+  cx: number; cy: number; rad: number; cw: boolean;
+};
+
+/** Extract the first exterior ring, retaining native edges for curve-aware consumers. */
+export function loadPadGeometryOuterEdges(
   project: { rows(name: string): Row[] },
-): Map<string, PtDbu[]> {
+): Map<string, PadContourEdge[]> {
   type CMeta = {
     padId: string;
     type: number;
     seq: number;
-    segs: { seq: number; x1: number; y1: number; x2: number; y2: number }[];
+    segs: PadContourEdge[];
   };
   const byContour = new Map<string, CMeta>();
   const byPad = new Map<string, CMeta[]>();
@@ -145,6 +149,9 @@ export function loadPadGeometryOuterRings(
     const meta = byContour.get(cid);
     if (!meta) continue;
     meta.segs.push({
+      st: Number(row.segment_type) || 1,
+      cx: Number(row.cx) || 0, cy: Number(row.cy) || 0,
+      rad: Number(row.radius) || 0, cw: Number(row.clockwise) === 1,
       seq: Number(row.seq_no) || 0,
       x1: Number(row.x1) || 0,
       y1: Number(row.y1) || 0,
@@ -152,16 +159,51 @@ export function loadPadGeometryOuterRings(
       y2: Number(row.y2) || 0,
     });
   }
-  const out = new Map<string, PtDbu[]>();
+  const out = new Map<string, PadContourEdge[]>();
   for (const [padId, list] of byPad) {
     const outer = list
       .filter((c) => c.type !== 2)
       .sort((a, b) => a.seq - b.seq)[0];
     if (!outer) continue;
     const segs = outer.segs.slice().sort((a, b) => a.seq - b.seq);
-    if (segs.length < 3) continue;
-    const pts: PtDbu[] = segs.map((s) => ({ x: s.x1, y: s.y1 }));
-    out.set(padId, pts);
+    if (segs.length >= 3 || (segs.length === 2 && segs.some(s => s.st === 2))) {
+      out.set(padId, segs);
+    }
   }
   return out;
+}
+
+/** Polygon consumers need a point view. Sample only here, never in the stored copper ring. */
+export function padContourPoints(edges: readonly PadContourEdge[]): PtDbu[] {
+  const points: PtDbu[] = [];
+  const step = Math.PI / 18; // Existing Artwork macro convention, 10° from the start of each arc.
+  for (const e of edges) {
+    points.push({ x: e.x1, y: e.y1 });
+    if (e.st !== 2 || !(e.rad > 0)) continue;
+    const start = Math.atan2(e.y1 - e.cy, e.x1 - e.cx);
+    const end = Math.atan2(e.y2 - e.cy, e.x2 - e.cx);
+    const dir = e.cw ? -1 : 1;
+    const delta = (end - start) * dir;
+    const span = delta > 0 ? delta : delta + 2 * Math.PI;
+    // The next edge supplies the exact endpoint, including the closing endpoint.
+    for (let i = 1; i * step < span; i++) {
+      const angle = start + dir * i * step;
+      points.push({
+        x: Math.round(e.cx + e.rad * Math.cos(angle)),
+        y: Math.round(e.cy + e.rad * Math.sin(angle)),
+      });
+    }
+  }
+  return points;
+}
+
+/** Preserve the point-only API for outline viewers and editor operations. */
+export function loadPadGeometryOuterRings(
+  project: { rows(name: string): Row[] },
+): Map<string, PtDbu[]> {
+  const rings = new Map<string, PtDbu[]>();
+  for (const [id, edges] of loadPadGeometryOuterEdges(project)) {
+    rings.set(id, padContourPoints(edges));
+  }
+  return rings;
 }

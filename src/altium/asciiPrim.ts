@@ -16,7 +16,7 @@ import {
   type AltiumSeg,
   type AltiumVia,
 } from "./types.js";
-import { auToMm, auToMmDia, auToMmFlash, auToMmFromOrigin, auToMmRaw, auToMmTrack, type AltiumOriginQuant, type PropMap } from "./util.js";
+import { altiumPlotMmFromAu, altiumFillBounds, auToMm, auToMmDia, auToMmFlash, auToMmFromOrigin, auToMmRaw, auToMmTrack, type AltiumOriginQuant, type PropMap } from "./util.js";
 
 const LEN_RE =
   /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*([a-zA-Z]*)\s*$/;
@@ -174,6 +174,10 @@ function asciiCoordMmFlash(props: PropMap, key: string): number {
   return asciiLenMmFlash(props.get(`LOCATION.${key}`) ?? "");
 }
 
+function padApertureMm(text: string): number {
+  return altiumPlotMmFromAu(asciiLenAu(text));
+}
+
 function asciiPadAxisMm(
   props: PropMap,
   primary: string,
@@ -181,13 +185,13 @@ function asciiPadAxisMm(
   fallB: string,
   fallC: string,
 ): number {
-  const primaryMm = asciiLenMm(props.get(primary) ?? "");
+  const primaryMm = padApertureMm(props.get(primary) ?? "");
   if (primaryMm > 0) return primaryMm;
-  const a = asciiLenMm(props.get(fallA) ?? "");
+  const a = padApertureMm(props.get(fallA) ?? "");
   if (a > 0) return a;
-  const b = asciiLenMm(props.get(fallB) ?? "");
+  const b = padApertureMm(props.get(fallB) ?? "");
   if (b > 0) return b;
-  return asciiLenMm(props.get(fallC) ?? "");
+  return padApertureMm(props.get(fallC) ?? "");
 }
 
 function emptyPad(): AltiumPad {
@@ -351,7 +355,7 @@ export function commitAsciiPad(
     fallbackMm: number,
   ): number => {
     if (!layerPresent) return fallbackMm;
-    if (props.has(key)) return asciiLenMm(props.get(key) ?? "");
+    if (props.has(key)) return padApertureMm(props.get(key) ?? "");
     return fallbackMm;
   };
   pad.sizeTopXMm = layerAxis("TOPXSIZE", hasTop, pad.sizeXMm);
@@ -369,9 +373,9 @@ export function commitAsciiPad(
       const xk = `MID${n}XSIZE`;
       const yk = `MID${n}YSIZE`;
       if (!props.has(xk) && !props.has(yk)) continue;
-      xs[n] = props.has(xk) ? asciiLenMm(props.get(xk) ?? "") : pad.sizeMidXMm;
+      xs[n] = props.has(xk) ? padApertureMm(props.get(xk) ?? "") : pad.sizeMidXMm;
       ys[n] = props.has(yk)
-        ? asciiLenMm(props.get(yk) ?? "")
+        ? padApertureMm(props.get(yk) ?? "")
         : xs[n]! > 1e-9
           ? xs[n]!
           : pad.sizeMidYMm;
@@ -394,16 +398,10 @@ export function commitAsciiPad(
   pad.altiumLayer = altiumLayerFromName(layerName);
   if (pad.altiumLayer <= 0) return false;
   if (pad.sizeXMm <= 0 && pad.sizeYMm <= 0) {
-    const holeWidthMm = asciiLenMm(props.get("HOLEWIDTH") ?? "");
     if (pad.drillMm > 1e-6) {
       pad.holeOnlyPad = true;
       pad.sizeXMm = pad.drillMm;
       pad.sizeYMm = pad.drillMm;
-    } else if (holeWidthMm > 1e-6) {
-      // 方孔可只写 HOLEWIDTH、HOLESIZE=0（AD100 0.65mm）。
-      pad.holeOnlyPad = true;
-      pad.sizeXMm = holeWidthMm;
-      pad.sizeYMm = holeWidthMm;
     } else {
       return false;
     }
@@ -585,16 +583,15 @@ export function commitAsciiPad(
   }
   {
     // HOLETYPE 1=方/矩形孔（金标平面 R），2=长圆槽（金标 O）。
-    // SMD 上 HOLETYPE=1 且 HOLESIZE=HOLEWIDTH=0 是缺省残留，不当成孔。
+    // HOLESIZE=0 表示无孔；HOLETYPE/HOLEWIDTH 可保留旧值（AD098/100）。
     const holeType = Number.parseInt((props.get("HOLETYPE") ?? "").trim() || "0", 10);
     const holeWidthMm = asciiLenMm(props.get("HOLEWIDTH") ?? "");
-    if (holeType === 2 && holeWidthMm > 1e-9) {
+    if (pad.drillMm > 1e-9 && holeType === 2 && holeWidthMm > 1e-9) {
       pad.slotLenMm = holeWidthMm;
       pad.slotRect = false;
-    } else if (holeType === 1 && (holeWidthMm > 1e-9 || pad.drillMm > 1e-9)) {
+    } else if (pad.drillMm > 1e-9 && holeType === 1) {
       pad.slotRect = true;
       pad.slotLenMm = holeWidthMm > 1e-9 ? holeWidthMm : pad.drillMm;
-      if (!(pad.drillMm > 1e-9) && pad.slotLenMm > 1e-9) pad.drillMm = pad.slotLenMm;
     }
     if (pad.slotLenMm > 1e-9) {
       pad.thruHole = true;
@@ -770,12 +767,13 @@ export function commitAsciiFill(
     .toLowerCase();
   const solderMaskExpMode =
     maskModeTok === "manual" ? 2 : maskModeTok === "rule" ? 1 : 0;
+  const angleDeg = Number.parseFloat((props.get("ROTATION") ?? "").trim() || "0");
   const fill: AltiumFill = {
-    x1Mm: asciiLenMm(props.get("X1") ?? ""),
-    y1Mm: asciiLenMm(props.get("Y1") ?? ""),
-    x2Mm: asciiLenMm(props.get("X2") ?? ""),
-    y2Mm: asciiLenMm(props.get("Y2") ?? ""),
-    angleDeg: Number.parseFloat((props.get("ROTATION") ?? "").trim() || "0"),
+    ...altiumFillBounds(
+      asciiLenMmFlash(props.get("X1") ?? ""), asciiLenMmFlash(props.get("Y1") ?? ""),
+      asciiLenMmFlash(props.get("X2") ?? ""), asciiLenMmFlash(props.get("Y2") ?? ""), angleDeg,
+    ),
+    angleDeg,
     altiumLayer: layer,
     keepout: asciiBool(props.get("KEEPOUT") ?? ""),
     netName: asciiNetName(netNames, props.get("NET") ?? ""),

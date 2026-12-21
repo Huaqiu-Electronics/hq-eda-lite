@@ -29,6 +29,7 @@ export function flipKicadBoardYToHq(board: KicadBoard): void {
     arc.y1Mm = -arc.y1Mm;
     arc.y2Mm = -arc.y2Mm;
     arc.cyMm = -arc.cyMm;
+    if (arc.myMm != null) arc.myMm = -arc.myMm;
     arc.clockwise = !arc.clockwise;
   }
   for (const circle of board.circles) circle.cyMm = -circle.cyMm;

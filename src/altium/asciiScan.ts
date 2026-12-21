@@ -56,7 +56,7 @@ import {
   type AltiumRule,
   type AltiumText,
 } from "./types.js";
-import { altiumOriginQuant, quantizeFlashXyAltiumF32, type PropMap } from "./util.js";
+import { alignAltiumPadCenters, altiumOriginQuant, quantizeFlashXyAltiumF32, type PropMap } from "./util.js";
 
 function parseAsciiStrokeFont(token: string): AltiumStrokeFont {
   const t = token.trim().toUpperCase();
@@ -296,9 +296,10 @@ function fillAsciiText(
       10,
     );
   }
-  // 与二进制一致：默认不信任 justCode（位号 Stroke just=5/6 仍左下）。
-  // TrueType 仅真框（MULTILINE/isFrame 或反白）非默认码；Stroke justCode=6 特例。
-  let justValid = false;
+  // MULTILINE 表示文本框，即使内容只有一行也按框对齐。字形内距留给光绘。
+  const defaultFrame = isFrame && !text.inverted && !text.invertedRect &&
+    text.fmt.fontType === AltiumFontType.Stroke && text.fmt.strokeFont === AltiumStrokeFont.Default;
+  let justValid = defaultFrame;
   if (
     (isFrame || text.invertedRect) &&
     text.fmt.fontType === AltiumFontType.TrueType &&
@@ -312,7 +313,7 @@ function fillAsciiText(
   const justCodeRaw = justCode;
   // Stroke justCode=6：小框脚位「1」先内缩 (sw,sw) 再左下；大框先 bottom_center 再内缩。
   if (
-    justCode === 6 &&
+    !defaultFrame && justCode === 6 &&
     text.fmt.fontType === AltiumFontType.Stroke &&
     text.fmt.strokeWidthMm > 0
   ) {
@@ -367,36 +368,6 @@ function fillAsciiText(
     );
     text.xMm += d.dx;
     text.yMm += d.dy;
-  }
-  // Stroke Default + isFrame(MULTILINE) + 单行左下：与二进制 Texts6 body[230] 一致内缩。
-  // 旋转框 AABB 的 X1/Y1 不等于锚点，旧 boxCorner 门控会漏掉 AD046 90° 框字。
-  // 镜像内缩：local X 取反再旋转（与 mirrorX 绘制一致）。
-  {
-    const parts = text.text.split(/\n/);
-    while (parts.length > 1 && parts[parts.length - 1] === "") parts.pop();
-    const singleLine = parts.length <= 1;
-    const angNorm = ((text.angleDeg % 360) + 360) % 360;
-    const upright = angNorm <= 1e-3 || Math.abs(angNorm - 360) <= 1e-3;
-    if (
-      singleLine &&
-      isFrame &&
-      text.fmt.fontType === AltiumFontType.Stroke &&
-      text.fmt.strokeFont === AltiumStrokeFont.Default &&
-      text.fmt.strokeWidthMm > 0 &&
-      ((text.boxWidthMm || 0) > 1e-9 || (text.boxHeightMm || 0) > 1e-9) &&
-      text.originType === "bottom_left" &&
-      text.textAlign === "left" &&
-      (text.textBaseline === "bottom" || text.textBaseline === "baseline") &&
-      (upright || !text.isDesignator)
-    ) {
-      const d = strokeLocalInsetDeltaMm(
-        text.angleDeg,
-        text.fmt.strokeWidthMm,
-        text.mirrored,
-      );
-      text.xMm += d.dx;
-      text.yMm += d.dy;
-    }
   }
   return { ok: !!text.text.trim(), layerName: layer };
 }
@@ -1043,6 +1014,7 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
   if (board.sheet.valid) {
     const sx = board.sheet.xMm;
     const sy = board.sheet.yMm;
+    alignAltiumPadCenters(board.pads, altiumOriginQuant(boardProps, sx, sy));
     for (const pad of board.pads) {
       const square = Math.abs(pad.sizeXMm - pad.sizeYMm) <= 1e-3;
       const q = quantizeFlashXyAltiumF32(

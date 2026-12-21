@@ -26,10 +26,10 @@ function closedPts(pts: KicadPt[], preserveWalk = false): KicadPt[] {
     }
     out.pop();
   } else if (!preserveWalk) {
-    // 环中首次回到起点即闭合；其后为多余点（闭合环语义，非容差猜点）。
+    // BASE 的闭合判定与 V5 同用整数 DBU。毫米浮点相减会误吞相隔 1 nm 的顶点。
     for (let i = 3; i < out.length; i++) {
       const p = out[i];
-      if (Math.abs(a.xMm - p.xMm) < 1e-6 && Math.abs(a.yMm - p.yMm) < 1e-6) {
+      if (dbu(a.xMm) === dbu(p.xMm) && dbu(a.yMm) === dbu(p.yMm)) {
         out.length = i;
         break;
       }
@@ -109,35 +109,46 @@ function copperRules(zone: KicadZone, version: number, effective: Record<string,
     priority_geometry: "actual", pour_order: order });
 }
 
-/** 按目标铜层分别建立铜区，BASE 保存可编辑边界，ACTUAL 保存已有填充。 */
-export function writeCopper(ctx: WriteCtx): void {
-  const { src: board, edit, copper, nets, stats } = ctx;
+/** 仅编辑导入需要按网和焊盘类型解析后续重铺的参数。 */
+function editorRules(ctx: WriteCtx) {
+  const board = ctx.src;
   const effectiveRules = importedZoneRules(ctx);
-  let pourWritten = 0;
-  let zoneFound = 0;
   // UUID 降序与 KiCad HigherPriority 一致；用既有次序字段传入统一批次排序。
   const orders = new Map(board.zones.filter(zone => zone.uuid)
     .sort((a, b) => a.uuid! < b.uuid! ? 1 : a.uuid! > b.uuid! ? -1 : 0)
     .map((zone, order) => [zone, order]));
+  return (zone: KicadZone, netId: number, layerId: number) =>
+    copperRules(zone, board.version, effectiveRules(zone, netId, layerId), orders.get(zone));
+}
+
+/** 按目标铜层分别建立铜区，BASE 保存可编辑边界，ACTUAL 保存已有填充。 */
+export function writeCopper(ctx: WriteCtx, purpose: "edit" | "gerber" = "edit"): void {
+  const { src: board, edit, copper, nets, stats } = ctx;
+  const rules = purpose === "edit" ? editorRules(ctx) : undefined;
+  let pourWritten = 0;
+  let zoneFound = 0;
 
   for (const zone of board.zones) {
     if (zone.isKeepout) continue;
     zoneFound++;
-    const [boundary, ...holes] = zonePolygons(zone).map(points => removeRetrace(closedPts(points)));
-    // 多环中不能跳过退化的孔洞，否则会在挖空位置生成铜皮。
-    if (holes.length && [boundary, ...holes].some(ring => !ring.length))
-      throw new Error("KiCad zone polygon has fewer than three points");
-    let outline = boundary;
+    const [outerPoints, ...holePoints] = zonePolygons(zone);
+    const boundary = removeRetrace(closedPts(outerPoints));
+    if (holePoints.length && !boundary.length)
+      throw new Error("KiCad zone outer polygon has fewer than three points");
+    const holes: KicadPt[][] = [];
+    for (const points of holePoints) {
+      const ring = removeRetrace(closedPts(points));
+      if (ring.length) holes.push(ring);
+      // 不足三点的纯直线孔精确为零面积；带弧的退化孔可能仍有面积。
+      else if (points.some(point => point.isArc))
+        throw new Error("KiCad zone curved hole has fewer than three points");
+    }
+    const outline = boundary;
     if (outline.length < 3) {
-      // 缺失外边界时沿用单环导入策略，仅用首个有效填充岛回退。
-      const firstFill = zone.fills.find((f) => closedPts(f.pts).length >= 3);
-      if (firstFill) {
-        outline = closedPts(firstFill.pts);
-        stats.notes.push("zone BASE 由 filled_polygon 回退");
-      } else {
-        stats.notes.push("跳过没有有效边界和缓存的空 zone");
-        continue;
-      }
+      // 缓存只描述实际铜，不能从某一个岛推测整块可编辑边界。
+      if (zone.fills.length) throw new Error("KiCad 填充岛缺少显式源 BASE");
+      stats.notes.push("跳过没有有效边界和缓存的空 zone");
+      continue;
     }
     // 同一多层 zone 复用边界，各层缓存岛只归属其声明的层。
     const layers = expandZoneLayers(zone.layers.length ? zone.layers : [zone.layer], copper);
@@ -211,8 +222,8 @@ export function writeCopper(ctx: WriteCtx): void {
         is_filled: "1",
         width_mm: String(dbu(maxX - minX)),
         height_mm: String(dbu(maxY - minY)),
-        // 禁止 raw_geom_json / fill_options 旁路：成面/多岛/热连通不进旁路字段。
-        raw_geom_json: copperRules(zone, board.version, effectiveRules(zone, netId, layerId), orders.get(zone)),
+        // 制造导入连规则字段也不写。每层 ACTUAL 的有向边完整表达热桥及开窗。
+        ...(rules ? { raw_geom_json: rules(zone, netId, layerId) } : {}),
         is_teardrop: zone.isTeardrop ? "1" : "0",
         net_id: netId > 0 ? String(netId) : "",
         zone_row_id: "",

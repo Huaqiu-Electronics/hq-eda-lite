@@ -1,0 +1,481 @@
+import { cellNum } from "../../orm";
+import { copperSpan, normalizeCopperLayerId } from "../board/layerSpan";
+import { viaPadDiametersByLayer } from "../board/objectViews";
+import { selectPlaneClearance, selectPlaneConnect, type PlaneObjCtx } from "./altiumPlaneScope";
+import {
+  MM_TO_DBU,
+  benchMark,
+  mm,
+  MASK_LAYER_TOP,
+  MASK_LAYER_BOTTOM,
+  PASTE_LAYER_TOP,
+  PASTE_LAYER_BOTTOM,
+} from "./gerbvCommon";
+import type { GerbvSession } from "./gerbvSession";
+import type { GerbvCopperState } from "./gerbvCopperPours";
+import type { GerbvPadState } from "./gerbvPadState";
+
+/** 绘制过孔的铜、工艺层及钻孔。 */
+export function renderGerbvVias(context: GerbvSession & GerbvCopperState & GerbvPadState) {
+  const {
+    proj,
+    ensure,
+    pins,
+    copperOrder,
+    altiumNegPlaneIds,
+    netIdPresent,
+    layerHasTraceAt,
+    netNameById,
+    planeNetClasses,
+    altiumPlaneRules,
+    planeConnectMode,
+    planeClrForVia,
+    altiumPlaneReliefViaAirgapMm,
+    altiumPlaneReliefViaConductorMm,
+    altiumPlaneReliefViaEntries,
+    altiumPlaneReliefViaExpansionMm,
+    emitPlaneThermal,
+    planeLayerIds,
+    planeAllowsDarkNet,
+    planeNegLayerIds,
+    plotNegClearMm,
+    skipViaInPourHole,
+    viaSuppressLayerIds,
+    pourIslandsByLayer,
+    outerCopper,
+    viaSuppressConnected,
+    fromAltiumVendor,
+    viaUnusedMidSkip,
+    drillForSpan,
+    fromKicad,
+    kicadPlot,
+    maskAsPoly,
+    pushMaskStrokeCircle,
+  } = context;
+  let { tBench } = context;
+  // —— vias ——
+  const viaLayerPads = viaPadDiametersByLayer(proj);
+  /** Allegro via padstack tech openings → Soldermask/Pastemask films. */
+  const flashViaTechOpenings = (
+    stackPads: Map<string, number> | undefined,
+    xMm: number,
+    yMm: number,
+  ): void => {
+    if (!stackPads) return;
+    for (const techLid of [
+      MASK_LAYER_TOP,
+      MASK_LAYER_BOTTOM,
+      PASTE_LAYER_TOP,
+      PASTE_LAYER_BOTTOM,
+    ]) {
+      const dbu = stackPads.get(String(techLid));
+      if (!(dbu != null && dbu > 0)) continue;
+      ensure(techLid).addFlashCircle(xMm, yMm, mm(dbu));
+    }
+  };
+  // KiCad remove_unused_layers：除端层/zone_layer_connections 外，走线端点落到过孔
+  // 铜盘半径内的层仍保留铜环（固定 0.02mm 会漏掉端点略偏的连接）。
+  for (const row of proj.rows("via")) {
+    const x = mm(cellNum(row, "x_mm"));
+    const y = mm(cellNum(row, "y_mm"));
+    const viaNet = String(row.net_id ?? "");
+    const minX = cellNum(row, "bbox_min_x");
+    const minY = cellNum(row, "bbox_min_y");
+    const maxX = cellNum(row, "bbox_max_x");
+    const maxY = cellNum(row, "bbox_max_y");
+    const dx = Math.abs(maxX - minX);
+    const dy = Math.abs(maxY - minY);
+    const outer = Math.max(
+      0.2,
+      mm(dx > 0 && dy > 0 ? Math.max(dx, dy) : 400000),
+    );
+    const hole =
+      mm(pins.holes.get(row.padstackdef_id) || 0) ||
+      Math.max(0.1, outer * 0.45);
+    const viaPlated = pins.holePlated.get(row.padstackdef_id) ?? true;
+    // 空 layer_from_id / layer_to_id = F.Cu（hqpcbx 省略整数 0）。
+    // 单层跨度 from==to 保持本层，勿扩成通孔（08 SMD_TP_TOP 只在 TOP）。
+    let fromStr = normalizeCopperLayerId(row.layer_from_id);
+    let toStr = normalizeCopperLayerId(row.layer_to_id);
+    if (copperOrder.length >= 2) {
+      const fromOk = copperOrder.includes(fromStr);
+      const toOk = copperOrder.includes(toStr);
+      if (!fromOk || !toOk) {
+        fromStr = copperOrder[0];
+        toStr = copperOrder[copperOrder.length - 1];
+      }
+    }
+    if (copperOrder.length >= 2) {
+      const span = copperSpan(copperOrder, fromStr, toStr);
+      const stackPads = viaLayerPads.get(row.padstackdef_id);
+      // padstack 无该层铜环（KiCad remove_unused_layers）→ 不 flash，勿回退 bbox。
+      // 但若该层有走线端点落在过孔上，KiCad 仍保留铜环，需补 flash。
+      // Altium Internal Plane 负片：即使 padstack 该层铜环为 0（REMOVEDPADS /
+      // mid=0），仍须开窗/热焊盘（金标 InP 对过孔发 THD/C；AD009/074）。
+      // 正片信号层仍按 KiCad remove_unused：无铜环且无走线端点则跳过。
+      const flashLayers =
+        stackPads && stackPads.size > 0
+          ? span.filter((layer) => {
+              if (altiumNegPlaneIds.has(Number(layer))) return true;
+              const d = stackPads.get(layer);
+              if (d != null && d > 0) return true;
+              // KiCad remove_unused_layers：只有同网走线接触才保留该层铜环。
+              // 无网盘/孔（net 0/空）仍按任意走线接触算连通，与 suppressConnected
+              // 同口径；有网过孔不得被异网/空网走线误保留（0999 In3-In6）。
+              return netIdPresent(viaNet)
+                ? layerHasTraceAt(layer, x, y, outer * 0.5, viaNet)
+                : layerHasTraceAt(layer, x, y, outer * 0.5);
+            })
+          : span;
+      // 走线补层用既有铜环直径（任一 padstack 层），否则 outer。
+      let stackPadFallback = 0;
+      if (stackPads) {
+        for (const d of stackPads.values()) {
+          if (d > stackPadFallback) stackPadFallback = d;
+        }
+      }
+      for (const layer of flashLayers) {
+        const lid = Number(layer);
+        const layerPadDbu = stackPads?.get(layer);
+        const layerOuter =
+          layerPadDbu && layerPadDbu > 0
+            ? mm(layerPadDbu)
+            : stackPadFallback > 0
+              ? mm(stackPadFallback)
+              : outer;
+        // Altium Internal Plane：开窗 = hole + 2×Via PlaneClearance；Direct 同网免开窗；
+        // Relief 同网发 4-spoke 热焊盘；异网/NoConnect 整圆清铜。scoped 规则按对象求值。
+        if (altiumNegPlaneIds.has(lid)) {
+          const viaCtx: PlaneObjCtx = {
+            kind: "via",
+            netName: netNameById.get(String(viaNet || "")) || "",
+            netClassNames: planeNetClasses(viaNet),
+            holeMm: hole,
+            padMm: layerOuter,
+            // PadXSize_* 用真实分层盘径（Top/Mid1/Bottom），勿用平面层盘径近似
+            //（AD013 PlaneClearance_Via 16mil 要求三面同径才命中）。
+            padTopMm: stackPads?.get(copperOrder[0])
+              ? mm(stackPads.get(copperOrder[0]))
+              : undefined,
+            padMid1Mm: stackPads?.get(copperOrder[1])
+              ? mm(stackPads.get(copperOrder[1]))
+              : undefined,
+            padBotMm: stackPads?.get(copperOrder[copperOrder.length - 1])
+              ? mm(stackPads.get(copperOrder[copperOrder.length - 1]))
+              : undefined,
+            plated: true,
+            refdes: "",
+            packageName: "",
+          };
+          const connSel = selectPlaneConnect(altiumPlaneRules, viaCtx);
+          const viaCplRaw = /(?:^|[;,\s])altium_cpl=(\d+)/.exec(
+            String(row.custom_attr_raw || ""),
+          );
+          const viaCpl = viaCplRaw ? Number(viaCplRaw[1]) : undefined;
+          const vMode = planeConnectMode(
+            lid,
+            viaNet,
+            "via",
+            connSel?.style,
+            x,
+            y,
+            viaCpl,
+          );
+          const clr = selectPlaneClearance(altiumPlaneRules, viaCtx) ?? planeClrForVia;
+          if (vMode !== "skip" && clr > 1e-9 && hole > 0) {
+            const reliefAir =
+              connSel?.airgapMm && connSel.airgapMm > 1e-9
+                ? connSel.airgapMm
+                : altiumPlaneReliefViaAirgapMm;
+            const reliefCond =
+              connSel?.conductorMm && connSel.conductorMm > 1e-9
+                ? connSel.conductorMm
+                : altiumPlaneReliefViaConductorMm;
+            const reliefEntries =
+              connSel?.entries && connSel.entries >= 1
+                ? Math.round(connSel.entries)
+                : altiumPlaneReliefViaEntries;
+            if (vMode === "thermal" && reliefCond > 1e-9 && reliefAir > 1e-9) {
+              const reliefExp =
+                connSel?.expansionMm && connSel.expansionMm > 1e-9
+                  ? connSel.expansionMm
+                  : altiumPlaneReliefViaExpansionMm;
+              const outerDiam = hole + 2 * (reliefExp + reliefAir);
+              emitPlaneThermal(
+                ensure(lid),
+                x,
+                y,
+                outerDiam,
+                reliefAir,
+                reliefCond,
+                reliefEntries,
+              );
+            } else {
+              ensure(lid).addFlashCircle(x, y, hole + 2 * clr);
+            }
+          }
+          continue;
+        }
+        // Cadence "Suppress unconnected *internal* pads"：只抑 span 内层；
+        // 起止层仍暗闪 Regular（30 L2 盲孔 0→1 / 1→2 异网 C0.457×433）。
+        const viaEndpoint =
+          normalizeCopperLayerId(layer) === fromStr ||
+          normalizeCopperLayerId(layer) === toStr;
+        // Plane: 同网 dark；异网正片内层跳过；起止层仍 Regular；负片暗闪开窗。
+        if (planeLayerIds.has(lid)) {
+          if (!planeAllowsDarkNet(lid, viaNet)) {
+            if (planeNegLayerIds.has(lid)) {
+              // PlotNeg：板级暗闪开窗（勿 pour 足迹门控；19 L6 goldOnly×121）。
+              const clearDia = plotNegClearMm(
+                String(row.padstackdef_id),
+                layer,
+                lid,
+                viaNet,
+                x,
+                y,
+                layerOuter,
+              );
+              if (clearDia > 0) ensure(lid).addFlashCircle(x, y, clearDia, false);
+              continue;
+            }
+            // 正片异网：勿在此直接 continue。Cadence Suppress = 抑「未连通」盘；
+            // 连通含同网走线（30 L6 V5_0D 有 ETCH 无 pour）。交下方 suppressConnected。
+            // 起止层仍走 Regular（viaEndpoint 跳过 suppressConnected）。
+          }
+          // 正片 plane dark：VOID 开窗后仍 flash 盘（热焊盘盘心常落在 compact VOID 内）。
+        } else if (skipViaInPourHole(lid, viaNet, x, y)) {
+          // Antipad VOID 已挖空则不 dark 回填。
+          continue;
+        }
+        // Suppress：Cadence「Suppress unconnected internal pads」只作用于内层。
+        // 外层起止 via 金标仍闪（15 TOP 无网 VIA012_TENTED）。内层有 pour 才连通抑制。
+        if (viaSuppressLayerIds.has(lid) && pourIslandsByLayer.has(lid)) {
+          if (!outerCopper.has(lid) && !viaEndpoint) {
+            const connected = viaSuppressConnected(
+              lid,
+              layer,
+              x,
+              y,
+              viaNet,
+              layerOuter * 0.5,
+            );
+            if (!connected) continue;
+          }
+        }
+        if (
+          fromAltiumVendor &&
+          !planeLayerIds.has(lid) &&
+          viaUnusedMidSkip(String(row.padstackdef_id), layer)
+        ) {
+          continue;
+        }
+        ensure(lid).addFlashCircle(
+          x,
+          y,
+          layerOuter,
+        );
+      }
+      // Allegro via soldermask/paste tech slots (padstack −1…−4 → 1000…1003).
+      flashViaTechOpenings(stackPads, x, y);
+      drillForSpan(viaPlated, span).addFlashCircle(x, y, hole);
+    } else {
+      const stackPads = viaLayerPads.get(row.padstackdef_id);
+      for (const layer of copperSpan(copperOrder, fromStr, toStr)) {
+        const lid = Number(layer);
+        const layerPadDbu = stackPads?.get(layer);
+        // 负片平面：无铜环也开窗（同 flashLayers 口径）。
+        if (
+          !altiumNegPlaneIds.has(lid) &&
+          stackPads &&
+          stackPads.size > 0 &&
+          !(layerPadDbu && layerPadDbu > 0)
+        ) {
+          continue;
+        }
+        const layerOuter =
+          layerPadDbu && layerPadDbu > 0 ? mm(layerPadDbu) : outer;
+        if (altiumNegPlaneIds.has(lid)) {
+          const viaCtx: PlaneObjCtx = {
+            kind: "via",
+            netName: netNameById.get(String(viaNet || "")) || "",
+            netClassNames: planeNetClasses(viaNet),
+            holeMm: hole,
+            padMm: layerOuter,
+            // PadXSize_* 用真实分层盘径（Top/Mid1/Bottom）。
+            padTopMm: stackPads?.get(copperOrder[0])
+              ? mm(stackPads.get(copperOrder[0]))
+              : undefined,
+            padMid1Mm: stackPads?.get(copperOrder[1])
+              ? mm(stackPads.get(copperOrder[1]))
+              : undefined,
+            padBotMm: stackPads?.get(copperOrder[copperOrder.length - 1])
+              ? mm(stackPads.get(copperOrder[copperOrder.length - 1]))
+              : undefined,
+            plated: true,
+            refdes: "",
+            packageName: "",
+          };
+          const connSel = selectPlaneConnect(altiumPlaneRules, viaCtx);
+          const viaCplRaw = /(?:^|[;,\s])altium_cpl=(\d+)/.exec(
+            String(row.custom_attr_raw || ""),
+          );
+          const viaCpl = viaCplRaw ? Number(viaCplRaw[1]) : undefined;
+          const vMode = planeConnectMode(
+            lid,
+            viaNet,
+            "via",
+            connSel?.style,
+            x,
+            y,
+            viaCpl,
+          );
+          const clr = selectPlaneClearance(altiumPlaneRules, viaCtx) ?? planeClrForVia;
+          if (vMode !== "skip" && clr > 1e-9 && hole > 0) {
+            const reliefAir =
+              connSel?.airgapMm && connSel.airgapMm > 1e-9
+                ? connSel.airgapMm
+                : altiumPlaneReliefViaAirgapMm;
+            const reliefCond =
+              connSel?.conductorMm && connSel.conductorMm > 1e-9
+                ? connSel.conductorMm
+                : altiumPlaneReliefViaConductorMm;
+            const reliefEntries =
+              connSel?.entries && connSel.entries >= 1
+                ? Math.round(connSel.entries)
+                : altiumPlaneReliefViaEntries;
+            if (vMode === "thermal" && reliefCond > 1e-9 && reliefAir > 1e-9) {
+              const reliefExp =
+                connSel?.expansionMm && connSel.expansionMm > 1e-9
+                  ? connSel.expansionMm
+                  : altiumPlaneReliefViaExpansionMm;
+              const outerDiam = hole + 2 * (reliefExp + reliefAir);
+              emitPlaneThermal(
+                ensure(lid),
+                x,
+                y,
+                outerDiam,
+                reliefAir,
+                reliefCond,
+                reliefEntries,
+              );
+            } else {
+              ensure(lid).addFlashCircle(x, y, hole + 2 * clr);
+            }
+          }
+          continue;
+        }
+        const viaEndpoint =
+          normalizeCopperLayerId(layer) === fromStr ||
+          normalizeCopperLayerId(layer) === toStr;
+        if (planeLayerIds.has(lid)) {
+          if (!planeAllowsDarkNet(lid, viaNet)) {
+            if (planeNegLayerIds.has(lid)) {
+              // PlotNeg：板级暗闪开窗（勿 pour 足迹门控）。
+              const clearDia = plotNegClearMm(
+                String(row.padstackdef_id),
+                layer,
+                lid,
+                viaNet,
+                x,
+                y,
+                layerOuter,
+              );
+              if (clearDia > 0) ensure(lid).addFlashCircle(x, y, clearDia, false);
+              continue;
+            }
+            // 正片异网：交 suppressConnected（走线/岛铜/AntiPad 热孔）；勿盲 continue。
+          }
+          // 正片 plane dark：勿因 compact VOID 跳过 flash。
+        } else if (skipViaInPourHole(lid, viaNet, x, y)) {
+          continue;
+        }
+        if (viaSuppressLayerIds.has(lid) && pourIslandsByLayer.has(lid)) {
+          if (!outerCopper.has(lid) && !viaEndpoint) {
+            const connected = viaSuppressConnected(
+              lid,
+              layer,
+              x,
+              y,
+              viaNet,
+              layerOuter * 0.5,
+            );
+            if (!connected) continue;
+          }
+        }
+        if (
+          fromAltiumVendor &&
+          !planeLayerIds.has(lid) &&
+          viaUnusedMidSkip(String(row.padstackdef_id), layer)
+        ) {
+          continue;
+        }
+        ensure(lid).addFlashCircle(
+          x,
+          y,
+          layerOuter,
+        );
+      }
+      flashViaTechOpenings(stackPads, x, y);
+      drillForSpan(viaPlated).addFlashCircle(x, y, hole);
+    }
+    // KiCad 过孔阻焊开窗：导入写入 is_tented_*（板级 tenting / viasonmask + 单孔覆盖）。
+    // 未盖油侧以 C=盘径+2×pad_to_mask_clearance 闪 F/B Mask（0601/0487）。
+    if (fromKicad) {
+      const rawTop = row.is_tented_top;
+      const rawBot = row.is_tented_bottom;
+      const explicitTent = (v: unknown): boolean | null => {
+        if (v === undefined || v === null || String(v).trim() === "") return null;
+        const n = Number(v);
+        if (n === 0) return false;
+        if (n === 1) return true;
+        return null; // -1 等未指定 → 回落 viasOnMask
+      };
+      const et = explicitTent(rawTop);
+      const eb = explicitTent(rawBot);
+      const tentTop = et != null ? et : !kicadPlot.viasOnMask;
+      const tentBot = eb != null ? eb : !kicadPlot.viasOnMask;
+      if (!tentTop || !tentBot) {
+        const clr = kicadPlot.hasPadToMaskClearance
+          ? 2 * kicadPlot.padToMaskClearanceMm
+          : 0;
+        const viaStackPads = viaLayerPads.get(row.padstackdef_id);
+        const topL = copperOrder[0];
+        const botL = copperOrder[copperOrder.length - 1];
+        if (!tentTop && fromStr === topL) {
+          const d = viaStackPads?.get(topL);
+          const diam = (d != null && d > 0 ? mm(d) : outer) + clr;
+          if (maskAsPoly) {
+            pushMaskStrokeCircle(
+              MASK_LAYER_TOP,
+              x * MM_TO_DBU,
+              y * MM_TO_DBU,
+              diam,
+              diam,
+            );
+          } else {
+            ensure(MASK_LAYER_TOP).addFlashCircle(x, y, diam);
+          }
+        }
+        if (!tentBot && botL !== topL && toStr === botL) {
+          const d = viaStackPads?.get(botL);
+          const diam = (d != null && d > 0 ? mm(d) : outer) + clr;
+          if (maskAsPoly) {
+            pushMaskStrokeCircle(
+              MASK_LAYER_BOTTOM,
+              x * MM_TO_DBU,
+              y * MM_TO_DBU,
+              diam,
+              diam,
+            );
+          } else {
+            ensure(MASK_LAYER_BOTTOM).addFlashCircle(x, y, diam);
+          }
+        }
+      }
+    }
+  }
+
+  tBench = benchMark("vias", tBench);
+
+  return tBench;
+}

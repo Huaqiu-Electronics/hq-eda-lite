@@ -292,7 +292,6 @@ export type KicadPoly = {
   /** KiCad render_cache polygons are already in absolute board coordinates. */
   absolute?: boolean;
   isRenderCache?: boolean;
-  renderCacheFont?: string;
   /** 来自 `fp_rect`/`gr_rect`（非 `fp_poly` 作者点列）。 */
   fromRect?: boolean;
 };

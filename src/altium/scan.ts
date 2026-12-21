@@ -39,7 +39,7 @@ import { applyPhysicalDesignators, expandAltiumSpecialText, loadAltiumProjectPar
 import type { AltiumBoard, AltiumComp, AltiumLine, AltiumSeg, AltiumVia } from "./types.js";
 import { emptyAltiumBoard } from "./types.js";
 import {
-  altiumOriginQuant,
+  alignAltiumPadCenters, altiumOriginQuant,
   auToMm,
   auToMmDia,
   auToMmFlash,
@@ -641,10 +641,11 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
 
   // flash：方焊盘 squareDiv → B Mask；矩形 rectMul（f32(rel*0.0254)）→ F Paste
   // （两步 milTrunc 会把同组 171.425 打成 .42499；rectMul 可同时对齐 174.52499）。
-  // 只写入 xMmMask/yMmMask：铜层保持裸 xMm/yMm（AD004 C26 B.Cu 1px）。
+  // 先统一图纸中的盘心，再计算阻焊位置。
   if (board.sheet.valid) {
     const sx = board.sheet.xMm;
     const sy = board.sheet.yMm;
+    alignAltiumPadCenters(board.pads, altiumOriginQuant(boardProps, sx, sy));
     for (const pad of board.pads) {
       const square = Math.abs(pad.sizeXMm - pad.sizeYMm) <= 1e-3;
       const q = quantizeFlashXyAltiumF32(pad.xMm, pad.yMm, sx, sy, square ? "squareDiv" : "rectMul");

@@ -74,7 +74,16 @@ function flattenCopperRegionArcs(
 }
 
 function closedPts(pts: AltiumPt[]): AltiumPt[] {
-  if (pts.length < 3) return [];
+  if (pts.length < 2) return [];
+  // 纯直线环在存储网格上至少要有三个不同的点。两点弓形另由下方拆弦处理。
+  if (!pts.some(p => p.isArc && p.radiusMm > 0)) {
+    const distinct = new Set<string>();
+    for (const p of pts) {
+      distinct.add(`${mmToStore(p.xMm)},${mmToStore(p.yMm)}`);
+      if (distinct.size === 3) break;
+    }
+    if (distinct.size < 3) return [];
+  }
   const out = [...pts];
   const a = out[0]!;
   const b = out[out.length - 1]!;
@@ -218,37 +227,37 @@ function writeRegionRings(
   }
 }
 
+// 与 V5 CopperGeomVer 一致，每个源版本都有一个派生版本。空版本没有 Region，
+// 即使整板都未铺铜，光绘也不会因缺少 ACTUAL 而把可编辑的 BASE 当成实铜。
+function beginActual(ctx: WriteCtx, pourNode: string, pourId: string, generation: number, origin: string) {
+  const { edit } = ctx;
+  const id = edit.nextId("copper_pour_geometry", TableId.CopperPourGeometry);
+  const actual = edit.table("copper_pour_geometry").add({
+    id, pour_id: pourId, geom_role: "ACTUAL", source_rev: "1",
+    generation: String(generation), fill_state: "0", origin,
+  });
+  edit.addNode(id, pourNode);
+  return actual;
+}
+
 function writeActualIsland(
   ctx: WriteCtx,
   pourNode: string,
-  pourId: string,
+  actual: ReturnType<typeof beginActual>,
   seqNo: number,
   outline: AltiumPt[],
   holes: AltiumPt[][],
-  origin: string,
-  geometryId?: string,
-): string {
+): void {
   const { edit } = ctx;
-  const fGeomId = geometryId ?? edit.nextId("copper_pour_geometry", TableId.CopperPourGeometry);
-  if (!geometryId) {
-    edit.table("copper_pour_geometry").add({
-      id: fGeomId,
-      pour_id: pourId,
-      geom_role: "ACTUAL",
-      fill_state: "2",
-      origin,
-    });
-    edit.addNode(fGeomId, pourNode);
-  }
   const fRegionId = edit.nextId("copper_pour_region", TableId.CopperPourRegion);
   edit.table("copper_pour_region").add({
     id: fRegionId,
     seq_no: String(seqNo),
-    geometry_id: fGeomId,
+    geometry_id: actual.id!,
   });
   edit.addNode(fRegionId, pourNode);
   writeRegionRings(ctx, pourNode, fRegionId, outline, holes);
-  return fGeomId;
+  actual.fill_state = "2";
 }
 
 export function writeCopper(ctx: WriteCtx): void {
@@ -283,8 +292,7 @@ export function writeCopper(ctx: WriteCtx): void {
       maxY = Math.max(maxY, p.yMm);
     }
     const pourId = edit.nextId("copper_pour", TableId.CopperPour);
-    const hasIslands = poly.islands.some((i) => closedPts(i.pts).length >= 3);
-    edit.table("copper_pour").add({
+    const pour = edit.table("copper_pour").add({
       id: pourId,
       owner_type: "",
       obj_type: "2",
@@ -294,10 +302,9 @@ export function writeCopper(ctx: WriteCtx): void {
         : poly.name || `ad_poly_${pourWritten}`,
       geometry_type: "4",
       layer_id: String(layerId),
-      is_filled: hasIslands ? "1" : "0",
+      is_filled: "0",
       width_mm: String(mmToStore(maxX - minX)),
       height_mm: String(mmToStore(maxY - minY)),
-      raw_geom_json: "",
       net_id: net.id > 0 ? String(net.id) : "",
       zone_row_id: "",
       island_index: "0",
@@ -312,7 +319,8 @@ export function writeCopper(ctx: WriteCtx): void {
       id: geomId,
       pour_id: pourId,
       geom_role: "BASE",
-      fill_state: hasIslands ? "2" : "0",
+      source_rev: "1",
+      fill_state: "1",
       origin: "altium",
     });
     edit.addNode(geomId, pourNode);
@@ -330,33 +338,41 @@ export function writeCopper(ctx: WriteCtx): void {
     holeContours += polyHoles.filter((h) => h.length >= 3).length;
 
     // All regions of a revision must share one ACTUAL geometry.
-    let actualId: string | undefined;
+    const actual = beginActual(ctx, pourNode, pourId, pourWritten + 1, "altium_island");
     let islandSeq = 0;
-    for (const island of poly.islands) {
+    for (const [index, island] of poly.islands.entries()) {
+      // 同 V5，未声明网络的岛继承父区。显式异网或异层不可写入这组 ACTUAL。
+      const islandNet = island.netName.trim();
+      if (mapAltiumLayerId(island.altiumLayer, copper, stackCu) !== layerId ||
+          (islandNet && islandNet !== net.name)) {
+        stats.notes.push(`跳过与 BASE 层/网不一致的岛 poly[${polyIndex}].island[${index}]`);
+        continue;
+      }
       const ring = flattenCopperRegionArcs(
         closedPts(island.pts),
         island.arcResolutionMm ?? 0.0127,
       );
       if (ring.length < 3) continue;
       islandSeq++;
-      actualId = writeActualIsland(
+      writeActualIsland(
         ctx,
         pourNode,
-        pourId,
+        actual,
         islandSeq,
         ring,
         island.holes.map((h) =>
           flattenCopperRegionArcs(closedPts(h), island.arcResolutionMm ?? 0.0127),
         ),
-        "altium_island",
-        actualId,
       );
       holeContours += island.holes.filter((h) => closedPts(h).length >= 3).length;
     }
     // 分割平面常无 ACTUAL 缓存岛：用 BASE 轮廓作 ACTUAL，否则导出只认 ACTUAL 时丢岛。
     if (planeSplit && islandSeq === 0) {
-      writeActualIsland(ctx, pourNode, pourId, 1, outline, polyHoles, "altium_split_plane");
+      actual.origin = "altium_split_plane";
+      writeActualIsland(ctx, pourNode, actual, 1, outline, polyHoles);
     }
+    // BASE 仅存编辑轮廓。是否已填充由 ACTUAL 是否含有效区域决定。
+    if (actual.fill_state === "2") pour.is_filled = "1";
     pourWritten++;
   }
 
@@ -395,7 +411,8 @@ export function writeCopper(ctx: WriteCtx): void {
       id: geomId,
       pour_id: pourId,
       geom_role: "BASE",
-      fill_state: "2",
+      source_rev: "1",
+      fill_state: "1",
       origin: "altium_region",
     });
     edit.addNode(geomId, pourNode);
@@ -409,7 +426,8 @@ export function writeCopper(ctx: WriteCtx): void {
     holeContours += holes.filter((h) => h.length >= 3).length;
     // C++ append(base,{base}): free copper must publish ACTUAL or Gerber skips BASE
     // when any other pour already has ACTUAL geometry.
-    writeActualIsland(ctx, pourNode, pourId, 1, outline, holes, "altium_region");
+    const actual = beginActual(ctx, pourNode, pourId, pourWritten + 1, "altium_region");
+    writeActualIsland(ctx, pourNode, actual, 1, outline, holes);
     holeContours += region.holes.filter((h) => closedPts(h).length >= 3).length;
     pourWritten++;
   }

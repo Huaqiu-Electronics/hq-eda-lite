@@ -22,6 +22,16 @@ export type ConvertOpts = {
 export type ConvertOptions = ConvertOpts;
 
 export function convertKicadPcbToHqpcbx(options: ConvertOpts): ImportStats {
+  return convertBoard(options, "edit");
+}
+
+/** 制造导入只用源板已完成的填充，禁止导出时按宿主铺铜参数重建热桥。 */
+export function convertKicadForGerber(options: ConvertOpts): ImportStats {
+  return convertBoard(options, "gerber");
+}
+
+/** 两种用途共享解析、单位转换、段表写入及原子发布。 */
+function convertBoard(options: ConvertOpts, purpose: "edit" | "gerber"): ImportStats {
   const kicadPath = path.resolve(options.kicadPath);
   const hqpcbxPath = path.resolve(options.hqpcbxPath);
   if (path.extname(hqpcbxPath).toLowerCase() !== ".hqpcbx") {
@@ -60,7 +70,7 @@ export function convertKicadPcbToHqpcbx(options: ConvertOpts): ImportStats {
 
   const skeleton = buildEmptyHqpcbx(board.copperCount);
   const edit = new BoardEdit(skeleton);
-  const stats = pushKicadToBoard(board, edit);
+  const stats = pushKicadToBoard(board, edit, purpose);
   const data = edit.serialize();
 
   fs.mkdirSync(path.dirname(hqpcbxPath), { recursive: true });

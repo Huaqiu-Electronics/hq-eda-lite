@@ -144,6 +144,7 @@ export function kicadInflatePathsRoundMm(
   polys: { outer: Pt2[]; holes: Pt2[][] }[],
   amountMm: number,
   maxErrorIu = KICAD_ARC_HIGH_DEF_IU,
+  mode: "plain" | "linkedHoles" = "plain",
 ): Pt2[][] {
   const rings: Pt2[][] = [];
   for (const poly of polys) {
@@ -174,7 +175,8 @@ export function kicadInflatePathsRoundMm(
   Atomics.store(s.i32, 5, Math.max(1, maxErrorIu | 0));
   Atomics.store(s.i32, 6, 0);
   Atomics.store(s.i32, 1, 1);
-  Atomics.store(s.i32, 0, 3);
+  // 旧版带桥填充在外扩前后都需成面，普通焊盘仍直接外扩。
+  Atomics.store(s.i32, 0, mode === "linkedHoles" ? 4 : 3);
   Atomics.notify(s.i32, 0);
   while (Atomics.load(s.i32, 1) !== 2) {
     Atomics.wait(s.i32, 1, 1);

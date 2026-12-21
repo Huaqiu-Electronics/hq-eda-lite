@@ -4,6 +4,8 @@ import {
   kicadPlotFontFile,
   linebreakOutlineTextMm,
 } from "../linebreakOutlineText";
+import { plotKicadArcMm } from "../kicadGerberPlot";
+import type { KicadArc } from "../types";
 import { resolveText } from "../scanUtil";
 import {
   TableId,
@@ -252,6 +254,20 @@ export function writeGraphicsLines(ctx: WriteCtx): void {
   if (skipped) stats.notes.push(`图形线跳过未知层 ${skipped} 条。`);
 }
 
+/** 将描边按 KiCad ThickArc 量子化。板域拼接仍使用原始端点，避免量子化引入断口。 */
+function plottedArc(arc: KicadArc): KicadArc {
+  if (arc.fullCircle) return arc;
+  // 出图函数接收 KiCad 向下为正的毫米坐标，持久化时恢复宿主 Y 轴及已解析的弧向。
+  const mid = arc.mxMm != null && arc.myMm != null
+    ? { xMm: arc.mxMm, yMm: -arc.myMm } : undefined;
+  const plot = plotKicadArcMm(arc.x1Mm, -arc.y1Mm, arc.x2Mm, -arc.y2Mm, arc.cxMm, -arc.cyMm, mid);
+  if (!plot) return arc;
+  return {
+    ...arc, x1Mm: plot.x1Mm, y1Mm: -plot.y1Mm, x2Mm: plot.x2Mm, y2Mm: -plot.y2Mm,
+    cxMm: plot.cxMm, cyMm: -plot.cyMm, radiusMm: plot.radiusMm,
+  };
+}
+
 /**
  * Write arcs/circles/polys/texts. Full-circle arcs (start≈end) become
  * source_shape_type=4 so Gerber export uses strokeCirclePath, not zero-length segs.
@@ -262,7 +278,8 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
   let circleWritten = 0;
   let labelWritten = 0;
 
-  for (const arc of board.arcs) {
+  for (const source of board.arcs) {
+    const arc = plottedArc(source);
     const layerId = mapKicadLayer(arc.layer, copper, copperNames);
     if (layerId === undefined || !(arc.radiusMm > 0)) continue;
     // 整圆 arc：toGerbv.strokeSegs 会滤掉 start==end 段，必须走 source_shape_type=4。

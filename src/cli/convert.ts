@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { convertAltiumPcbToHqpcbx } from "../altium/convert.js";
-import { convertKicadPcbToHqpcbx } from "../kicad/convert.js";
+import { convertKicadForGerber, convertKicadPcbToHqpcbx } from "../kicad/convert.js";
 import { emptyStats, type ImportStats } from "../kicad/types.js";
 import { packSingleHtml } from "../export/singleHtml.js";
 import { exportProjectPng, type PngExportOpts } from "../export/png.js";
@@ -141,6 +141,8 @@ type PreparedHqpcbx = {
 function prepareHqpcbx(opts: {
   pcb?: string;
   cad: CadKind;
+  /** 输出用途由调用链明确指定，已有 HQPCBX 不再经过 CAD 导入。 */
+  kicadImport?: typeof convertKicadPcbToHqpcbx;
   hqpcbx?: string;
   keepHqpcbx?: boolean;
   /** true=强制 skip；false=强制生成；undefined=自动 */
@@ -211,7 +213,7 @@ function prepareHqpcbx(opts: {
           hqpcbxPath: mid.path,
           overwrite: true,
         })
-      : convertKicadPcbToHqpcbx({
+      : (opts.kicadImport ?? convertKicadPcbToHqpcbx)({
           kicadPath: pcb,
           hqpcbxPath: mid.path,
           overwrite: true,
@@ -428,6 +430,7 @@ async function runGerberPipeline(
   const prepared = prepareHqpcbx({
     pcb: opts.pcb,
     cad,
+    kicadImport: convertKicadForGerber,
     hqpcbx: opts.hqpcbx,
     keepHqpcbx: opts.keepHqpcbx,
     skipHqpcbx: opts.skipHqpcbx,

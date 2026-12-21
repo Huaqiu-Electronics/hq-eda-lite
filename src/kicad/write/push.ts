@@ -12,7 +12,10 @@ import { writeGraphicsLines, writeGraphicsExtras } from "./graphics";
 import { writeAreas } from "./areas";
 import { writeCopper } from "./copper";
 
-export function pushKicadToBoard(src: KicadBoard, edit: BoardEdit): ImportStats {
+/** 写入翻转后的毫米坐标。先建立板内网络及焊盘身份，再关联各层铜岛。
+ * 编辑用途保留重铺规则。制造用途只依赖同一份源填充的实际轮廓。
+ */
+export function pushKicadToBoard(src: KicadBoard, edit: BoardEdit, purpose: "edit" | "gerber" = "edit"): ImportStats {
   const nets = buildNetMaps(src);
   const stats = emptyStats();
   const ctx: WriteCtx = {
@@ -37,7 +40,8 @@ export function pushKicadToBoard(src: KicadBoard, edit: BoardEdit): ImportStats 
   writeGraphicsLines(ctx);
   writeGraphicsExtras(ctx);
   writeAreas(ctx, src);
-  writeCopper(ctx);
+  // 两种用途都写 BASE 和 ACTUAL，不能按焊盘连通方式替换已保存的铜岛。
+  writeCopper(ctx, purpose);
 
   stats.notes.push(
     `push: tracks=${stats.trackSegs} vias=${stats.viaWritten} places=${stats.placeWritten} pads=${stats.padWritten} pairs=${stats.pairWritten || 0}`,

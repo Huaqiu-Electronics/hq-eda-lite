@@ -46,15 +46,20 @@ function outlineEnd(edge: OutlineEdge, reverse = false): KicadPt {
   return { ...point, isArc: true, cxMm, cyMm, radiusMm, clockwise: reverse ? !clockwise : clockwise };
 }
 
-/** 三点反算圆心时，中点取整可能使相切的板边多出一个交点。仅校正偏差在 1 nm 内的轴向圆角。 */
+/** 轴向四分之一圆的中点在两条半径的角平分线上。按原文件纳米坐标验证。 */
 function normalizeOutlineArc(arc: KicadArc): KicadArc {
+  if (arc.mxMm == null || arc.myMm == null) return arc;
   const x1 = mmToStore(arc.x1Mm), y1 = mmToStore(arc.y1Mm);
   const x2 = mmToStore(arc.x2Mm), y2 = mmToStore(arc.y2Mm);
   const radius = Math.abs(x2 - x1);
-  if (!radius || radius !== Math.abs(y2 - y1) || Math.abs(mmToStore(arc.radiusMm) - radius) > 1) return arc;
-  // 两个候选圆心都通过端点，使用原圆心消歧，保留弧向和原始描边。
+  if (!radius || radius !== Math.abs(y2 - y1)) return arc;
+  const mx = mmToStore(arc.mxMm), my = mmToStore(arc.myMm);
   for (const [x, y] of [[x1, y2], [x2, y1]]) {
-    if (Math.abs(mmToStore(arc.cxMm) - x) <= 1 && Math.abs(mmToStore(arc.cyMm) - y) <= 1)
+    // 同时验证弧向与取整后的中点，避免把另一侧的优弧当作圆角。
+    const clockwise = (x1 - x) * (y2 - y) < (y1 - y) * (x2 - x);
+    if (clockwise !== arc.clockwise) continue;
+    if (Math.round(x + (x1 + x2 - 2 * x) / Math.SQRT2) === mx &&
+        Math.round(y + (y1 + y2 - 2 * y) / Math.SQRT2) === my)
       return { ...arc, cxMm: x / 1e6, cyMm: y / 1e6, radiusMm: radius / 1e6 };
   }
   return arc;
@@ -353,12 +358,6 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
         source_shape_type: "3",
         usage_raw: poly.layer,
         is_filled: "1",
-        raw_geom_json: poly.isRenderCache
-          ? JSON.stringify({
-              sourceRole: "text_render_cache",
-              fontFace: poly.renderCacheFont,
-            })
-          : "",
       });
       ctx.board.addNode(figId);
       writeContour(ctx, figId, chunk.outer, 1, 0);

@@ -36,7 +36,7 @@ async function main() {
     Atomics.wait(i32, 0, 0);
     const cmd = Atomics.load(i32, 0);
     if (cmd === 2) break;
-    if (cmd === 3) {
+    if (cmd === 3 || cmd === 4) {
       // 多路径 ROUND 外扩（带孔多边形：外环正向、孔反向），输出全部路径。
       try {
         const nPaths = Atomics.load(i32, 2);
@@ -56,8 +56,15 @@ async function main() {
         const inflate = Math.abs(amount);
         const seg = Math.max(6, getArcToSegmentCount(inflate, maxError));
         const arcTol = inflate * (1 - Math.cos(Math.PI / seg));
-        const out = m.InflatePaths64(
-          paths, amount, m.JoinType.Round, m.EndType.Polygon, 2.0, arcTol);
+        // 对应 Unfracture 和 Fracture 的两次 Simplify。只对同一铜区同一层做并集。
+        const input = cmd === 4 ? m.UnionSelf64(paths, m.FillRule.NonZero) : paths;
+        const expanded = m.InflatePaths64(
+          input, amount, m.JoinType.Round, m.EndType.Polygon, 2.0, arcTol);
+        const out = cmd === 4 ? m.UnionSelf64(expanded, m.FillRule.NonZero) : expanded;
+        if (cmd === 4) {
+          input.delete();
+          expanded.delete();
+        }
         const lens = [];
         const pts = [];
         for (let p = 0; p < out.size(); p++) {

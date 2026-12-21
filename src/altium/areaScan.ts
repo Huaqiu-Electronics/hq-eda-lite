@@ -3,6 +3,7 @@
 import type { AltiumBody, AltiumFill, AltiumPoly, AltiumPt, AltiumRegion } from "./types.js";
 import { altiumLayerFromName } from "./primScan.js";
 import {
+  altiumFillBounds,
   auToMm,
   parseLenMm,
   parseProps,
@@ -430,16 +431,15 @@ export function parseAltiumFills(
       pos += 5 + subLen;
       continue;
     }
+    const angleDeg = b.readDoubleLE(29);
     const fill: AltiumFill = {
       altiumLayer: b[0]!,
       keepout: b[2] === 2,
-      // Fill 角点与 ASCII milToMmAu 同走 snapGerberMm（AD012 F.Cu 0.5×5 金标）。
-      // Region 外环仍用 auToMmAu，避免 snap 后 native_edges 自交。
-      x1Mm: auToMm(rdI32(b, 13)),
-      y1Mm: auToMm(rdI32(b, 17)),
-      x2Mm: auToMm(rdI32(b, 21)),
-      y2Mm: auToMm(rdI32(b, 25)),
-      angleDeg: b.readDoubleLE(29),
+      ...altiumFillBounds(
+        auToMmAu(rdI32(b, 13)), auToMmAu(rdI32(b, 17)),
+        auToMmAu(rdI32(b, 21)), auToMmAu(rdI32(b, 25)), angleDeg,
+      ),
+      angleDeg,
       netName: "",
       compIndex: rd16(b, 7) === 0xffff ? -1 : rd16(b, 7),
     };
