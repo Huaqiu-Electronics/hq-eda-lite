@@ -378,16 +378,20 @@ function copyOnePkg(name, srcRoot, dstRoot, prebuilds) {
       if (!fs.existsSync(src)) continue;
       const body = fs.readFileSync(src, "utf8");
       if (!body.includes("fixedAdvanceCadence")) continue;
-      fs.mkdirSync(path.dirname(cadenceDst), { recursive: true });
-      fs.copyFileSync(src, cadenceDst);
-      console.log("  ok js-gerbv Cadence add-text ← " + src);
-      // Newstroke 字形表与 add-text 同步；只拷 js 会让 ⊕ 等新字仍回退 '?'。
-      const strokeSrc = path.join(path.dirname(src), "hershey-newstroke.json");
-      const strokeDst = path.join(path.dirname(cadenceDst), "hershey-newstroke.json");
-      if (fs.existsSync(strokeSrc)) {
-        fs.copyFileSync(strokeSrc, strokeDst);
-        console.log("  ok js-gerbv newstroke ← " + strokeSrc);
+      const sourceLib = path.dirname(src);
+      const targetLib = path.dirname(cadenceDst);
+      const glyphFiles = ["hershey-newstroke.json"];
+      // 完整 Newstroke 表随依赖它的渲染器一起复制，兼容只带基础表的发布包。
+      if (body.includes("./kicad-newstroke.js")) {
+        glyphFiles.push("kicad-newstroke.js", "kicad-newstroke.txt.gz", "kicad-newstroke.NOTICE");
       }
+      if (!glyphFiles.every((name) => fs.existsSync(path.join(sourceLib, name)))) continue;
+      fs.mkdirSync(targetLib, { recursive: true });
+      for (const name of glyphFiles) {
+        fs.copyFileSync(path.join(sourceLib, name), path.join(targetLib, name));
+      }
+      fs.copyFileSync(src, cadenceDst);
+      console.log("  ok js-gerbv add-text and Newstroke ← " + sourceLib);
       cadenceOk = true;
       break;
     }

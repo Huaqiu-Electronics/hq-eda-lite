@@ -136,7 +136,11 @@ function stackKeyOf(pad: AllegroPad, siblings?: readonly AllegroPad[]): string {
         : "0";
     const cx = (layer.clearSizeXMm ?? 0).toFixed(4);
     const cy = (layer.clearSizeYMm ?? 0).toFixed(4);
-    return `${layer.layerIndex}:${layer.figType}:${layer.sizeXMm.toFixed(4)}:${layer.sizeYMm.toFixed(4)}:c${cx}x${cy}@${ox},${oy}`;
+    // 按落库 DBU 区分同名、等尺寸但锚点不同的焊盘层。
+    const dx = mmToStore(layer.offsetXMm ?? 0);
+    const dy = mmToStore(layer.offsetYMm ?? 0);
+    const offset = dx || dy ? `:${dx},${dy}` : "";
+    return `${layer.layerIndex}:${layer.figType}:${layer.sizeXMm.toFixed(4)}:${layer.sizeYMm.toFixed(4)}:c${cx}x${cy}@${ox},${oy}${offset}`;
   });
   const side = bottomOnly(pad, siblings) ? "_sideBot" : "";
   return `${name.toLowerCase()}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_c${pad.hasCopper ? 1 : 0}_k${pad.keepUnusedInternal ? 1 : 0}${side}_l${parts.join(",")}`;

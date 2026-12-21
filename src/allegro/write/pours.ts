@@ -151,7 +151,7 @@ export function writePours(ctx: WriteCtx): void {
     });
     const pourNode = edit.addNode(pourId);
     const holes = pour.holes ?? [];
-    addGeom(ctx, pourNode, pourId, "BASE", pour.pts, holes);
+    addGeom(ctx, pourNode, pourId, "BASE", pour.pts, pour.sourceHoles ?? holes);
     addGeom(ctx, pourNode, pourId, "ACTUAL", pour.pts, holes);
     pourWritten++;
   }

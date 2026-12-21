@@ -226,7 +226,8 @@ export function shapeFlagsFor(
     // 仅显式 cornerPct：RoundedRectangle（等边/不等边同一公式）。pct≥100 → 满圆角≡圆。
     // 缺省 50%（AD003 SOT 1.2×0.6→0.15）；AD004/AD046 有 10/18/20/25%。
     if (opts?.smdRoundRect) {
-      const pct = opts.cornerPct != null && opts.cornerPct > 0 ? opts.cornerPct : 50;
+      // 显式 0% 的圆角矩形保留直角，只有未给出百分比时取默认值。
+      const pct = opts.cornerPct ?? 50;
       const halfMin = 0.5 * Math.min(sizeXMm, sizeYMm);
       const cornerRMm = (pct / 100) * halfMin;
       // pct≥100 仅等边才收成圆。不等边满圆角是胶囊圆角矩形（AD049 0.3×1.448 r=0.15），
@@ -247,7 +248,7 @@ export function shapeFlagsFor(
 
 /** 仅正式 CRPCT / APAD6 alt=9 / ROUNDEDRECTANGLE 走 RoundedRectangle。 */
 export function useSmdRoundRect(pad: AltiumPad): boolean {
-  return pad.cornerPct != null && pad.cornerPct > 0;
+  return pad.cornerPct != null;
 }
 
 export function applyRoundShape(pad: AltiumPad): void {

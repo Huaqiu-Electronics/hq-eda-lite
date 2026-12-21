@@ -11,6 +11,7 @@ import {
 import { TableId, WriteCtx } from "./context.js";
 import { resolveFontId } from "./fonts.js";
 import { boardSolderExpandMm, ruleExpandMm } from "./pads.js";
+import { offsetConvexMaskRegion } from "./regionMask.js";
 import Clipper from "../../kicadToVenus/vendor/clipper.cjs";
 
 const SOURCE_LINE = 2;
@@ -444,7 +445,9 @@ function closeRing(pts: AltiumPt[]): AltiumPt[] {
   // Duplicate close point: keep end-arc on the kept first vertex (segment last→first).
   if (Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm) < 1e-6) {
     ring = ring.slice(0, -1);
-    if (ring.length < 3) return [];
+    // 两段源圆弧可闭成圆/透镜；去掉重复终点后仅两点也有两条有效边。
+    if (ring.length < 3 && !(ring.length === 2 && ring[1]!.isArc && b.isArc &&
+      ring[1]!.radiusMm > 0 && b.radiusMm > 0)) return [];
     if (b.isArc && b.radiusMm > 0) {
       ring[0] = {
         ...a,
@@ -505,7 +508,7 @@ function writeAreaRing(
   },
 ): string | undefined {
   const ring = closeRing(pts);
-  if (ring.length < 3) return undefined;
+  if (ring.length < 3 && !(ring.length === 2 && ring.every((p) => p.isArc && p.radiusMm > 0))) return undefined;
   const figId = ctx.board.nextId("area_figure", TableId.AreaFigure);
   const xs = ring.map((p) => p.xMm);
   const ys = ring.map((p) => p.yMm);
@@ -1262,9 +1265,13 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
           { isFilled: true, holes },
         );
       } else {
-        const aaExp = hasArc ? null : axisAlignedExpandRing(region.pts, regionMaskExp);
-        if (aaExp) {
-          writeAreaRing(ctx, aaExp, side.mask, maskFigName, {
+        const convexOffset = maskHoles.length === 0
+          ? offsetConvexMaskRegion(region.pts, regionMaskExp, region.arcResolutionMm ?? 0.0127)
+          : undefined;
+        const maskOutline = convexOffset ??
+          (hasArc ? null : axisAlignedExpandRing(region.pts, regionMaskExp));
+        if (maskOutline) {
+          writeAreaRing(ctx, maskOutline, side.mask, maskFigName, {
             isFilled: true,
             holes: maskHoles,
           });

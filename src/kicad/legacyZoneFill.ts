@@ -11,8 +11,8 @@ import { decodeFillRings, assembleRingsMm, type FillRingIsland } from "./fillRin
 import { fractureIsland, type IPt } from "./fractureRing";
 import { KICAD_ARC_HIGH_DEF_IU, kicadInflatePathsRoundMm, type Pt2 } from "./kicadClipperSync";
 
-/** 缺 `filled_areas_thickness` 即视为旧描边填充的最高文件格式（KiCad 9 写出端仍写 token）。 */
-export const LEGACY_STROKED_FILL_MAX_VERSION = 20241229;
+/** KiCad parseZONE 只对早于 20250210 的格式启用描边填充兼容读取。 */
+export const LEGACY_STROKED_FILL_MAX_VERSION = 20250210 - 1;
 
 const toPt2 = (p: KicadPt): Pt2 => ({ x: p.xMm, y: p.yMm });
 const toKicadPt = (p: Pt2): KicadPt => ({ xMm: p.x, yMm: p.y });

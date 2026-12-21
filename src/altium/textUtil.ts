@@ -87,15 +87,16 @@ export function loadAltiumProjectParams(pcbPath: string): Record<string, string>
 }
 
 /**
- * Stroke 框内缩局部 (sw,sw)：镜像时先翻 local X（与 js-gerbv mirrorX 再旋转一致），
- * 再旋到板坐标。upright 非镜像→(+sw,+sw)；upright 镜像→(−sw,+sw)。
+ * 将局部笔宽内缩转换到板坐标。显式底中锚点已给出沿文字方向的位置，
+ * 只内缩垂直方向。镜像时先翻转局部 X，再旋转到板坐标。
  */
 export function strokeLocalInsetDeltaMm(
   angleDeg: number,
   sw: number,
   mirrored: boolean,
+  insetAlongText = true,
 ): { dx: number; dy: number } {
-  const lx = mirrored ? -sw : sw;
+  const lx = insetAlongText ? (mirrored ? -sw : sw) : 0;
   const ly = sw;
   const rad = (angleDeg * Math.PI) / 180;
   const c = Math.cos(rad);

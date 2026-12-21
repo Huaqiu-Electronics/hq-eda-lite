@@ -354,7 +354,9 @@ function parseVias(
         via.solderFromRule = true;
       }
     }
-    if (b.length > 258 && b[258]! !== 0) via.solderFromHoleEdge = true;
+    // Vias6 316/321-byte layout: body[258] is the 0/1 FromHoleEdge flag.
+    // 308-byte records use this offset for other data (AD046: 40/67/242).
+    if (b.length >= 316 && b[258] === 1) via.solderFromHoleEdge = true;
     vias.push(via);
     pos += 5 + subLen;
   }

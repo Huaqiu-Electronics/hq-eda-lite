@@ -24,7 +24,9 @@ test("multiple KiCad fill islands share one ACTUAL per copper layer and reopen i
     (layers (0 "F.Cu" signal) (31 "B.Cu" signal)) (setup) (net 0 "")
     (zone (net 0) (net_name "") (layers "F&B.Cu")
       (polygon (pts (xy 0 0) (xy 20 0) (xy 20 20) (xy 0 20)))
-      (filled_polygon (layer "F.Cu") (pts (xy 1 1) (xy 3 1) (xy 3 3) (xy 1 3)))
+      (filled_areas_thickness no)
+      (filled_polygon (layer "F.Cu") (pts (xy 3 3) (xy 1 3) (xy 1 1) (xy 3 1)
+        (xy 3 3) (xy 5 3) (xy 5 5) (xy 3 5)))
       (filled_polygon (layer "F.Cu") (pts (xy 5 5) (xy 8 5) (xy 8 8) (xy 5 8)))
       (filled_polygon (layer "B.Cu") (pts (xy 2 2) (xy 4 2) (xy 4 4) (xy 2 4))))
     (zone (net 0) (net_name "") (layer "F.Cu")
@@ -41,6 +43,43 @@ test("multiple KiCad fill islands share one ACTUAL per copper layer and reopen i
   t.after(() => db.close());
   new SqliteBoard(db, fs.readFileSync(hqpcbxPath, "utf8"));
   assert.equal(db.prepare("SELECT count(*) AS n FROM copper_pour_geometry WHERE geom_role='ACTUAL'").get()!.n, 2);
+  // 第一条源缓存由同一点连接两瓣，回到起点后仍应保留另一瓣及独立铜岛。
+  const segments = db.prepare(`SELECT count(*) AS n FROM copper_pour_segment s
+    JOIN copper_pour_contour c ON c.id = s.contour_id
+    JOIN copper_pour_region r ON r.id = c.region_id
+    JOIN copper_pour_geometry g ON g.id = r.geometry_id
+    WHERE g.geom_role='ACTUAL'`).get()!.n;
+  assert.equal(segments, 16);
+});
+
+test("KiCad applies legacy stroked fill only before format 20250210", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-stroked-fill-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const cases = [
+    { version: 20250209, flag: "", minX: 4500000 },
+    { version: 20250209, flag: "(filled_areas_thickness no)", minX: 5000000 },
+    { version: 20250210, flag: "(filled_areas_thickness yes)", minX: 5000000 },
+  ];
+  for (const { version, flag, minX } of cases) {
+    const kicadPath = path.join(tmp, "legacy.kicad_pcb");
+    const hqpcbxPath = path.join(tmp, "legacy.hqpcbx");
+    fs.writeFileSync(kicadPath, `(kicad_pcb (version ${version}) (generator pcbnew)
+      (layers (0 "F.Cu" signal) (31 "B.Cu" signal)) (setup) (net 0 "")
+      (zone (net 0) (layer "F.Cu") (min_thickness 1) ${flag}
+        (polygon (pts (xy 0 0) (xy 20 0) (xy 20 20) (xy 0 20)))
+        (filled_polygon (layer "F.Cu") (pts (xy 5 5) (xy 10 5) (xy 10 10) (xy 5 10)))))`);
+    convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath, overwrite: true });
+    const project = loadProject(hqpcbxPath);
+    const fill = project.rows("copper_pour_geometry").find(row => row.geom_role === "ACTUAL");
+    assert.ok(fill);
+    const region = project.rows("copper_pour_region").find(row => row.geometry_id === fill.id);
+    assert.ok(region);
+    const contour = project.rows("copper_pour_contour").find(row => row.region_id === region.id);
+    assert.ok(contour);
+    // 旧格式在 1 mm 最小厚度下外扩 0.5 mm，新格式直接写成品轮廓。
+    const segments = project.rows("copper_pour_segment").filter(row => row.contour_id === contour.id);
+    assert.equal(Math.min(...segments.map(row => Number(row.x1))), minX, `${version} ${flag}`);
+  }
 });
 
 test("six-layer import writes clearance matrices for every conductor layer", (t) => {

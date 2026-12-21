@@ -1158,6 +1158,7 @@ export function parseAltiumTexts(
         text.angleDeg,
         strokeJc6InsetAfterAnchor,
         text.mirrored,
+        !usedJc,
       );
       text.xMm += d.dx;
       text.yMm += d.dy;

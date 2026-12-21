@@ -16,10 +16,10 @@ function fullViaSpan(fromId: number, toId: number): number[] {
 /**
  * Copper layers that keep a via ring (V5 PoViaStack / remove_unused_layers).
  *
- * KiCad FlashLayer：端层 + zone_layer_connections + 走线端点层；
+ * KiCad FlashLayer：端层 + zone_layer_connections + 同网走线铜形相交层；
  * 另：同网络另一过孔铜盘**相交**（非仅相切）时整段跨度落铜环
  *（IsConnectedOnLayer 在每层对 via-via 成立；free / 非 free 均适用）。
- * 走线端点落在过孔铜盘半径内即算连接（非固定 0.02mm）。
+ * 走线铜形与过孔铜盘严格相交即算连接，包含两端均在盘外的穿越线段。
  */
 export function viaPadLayers(
   via: KicadVia,
@@ -67,16 +67,17 @@ export function viaPadLayers(
     if (lid != null && lid >= fromId && lid <= toId) pads.push(lid);
   }
   const padR = Math.max(via.sizeMm * 0.5, 0.01);
-  const padR2 = padR * padR;
   for (const seg of segments) {
     if (!sameNet(seg, via)) continue;
-    const d1 =
-      (seg.x1Mm - via.xMm) * (seg.x1Mm - via.xMm) +
-      (seg.y1Mm - via.yMm) * (seg.y1Mm - via.yMm);
-    const d2 =
-      (seg.x2Mm - via.xMm) * (seg.x2Mm - via.xMm) +
-      (seg.y2Mm - via.yMm) * (seg.y2Mm - via.yMm);
-    if (d1 > padR2 && d2 > padR2) continue;
+    const dx = seg.x2Mm - seg.x1Mm;
+    const dy = seg.y2Mm - seg.y1Mm;
+    const length2 = dx * dx + dy * dy;
+    const t = length2 > 0 ? Math.max(0, Math.min(1,
+      ((via.xMm - seg.x1Mm) * dx + (via.yMm - seg.y1Mm) * dy) / length2)) : 0;
+    const px = seg.x1Mm + t * dx - via.xMm;
+    const py = seg.y1Mm + t * dy - via.yMm;
+    const copperR = padR + Math.max(0, seg.widthMm) * 0.5;
+    if (px * px + py * py >= copperR * copperR - 1e-12) continue;
     const lid = mapKicadLayer(seg.layer, copper, copperNames);
     if (lid != null && lid >= fromId && lid <= toId) pads.push(lid);
   }

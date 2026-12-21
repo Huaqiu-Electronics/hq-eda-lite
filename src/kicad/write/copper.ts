@@ -6,13 +6,13 @@ import type { KicadPt, KicadZone } from "../types";
 import { writeNonCopperZone } from "./areas";
 import { TableId, WriteCtx, addChildNode, addRootNode } from "./context";
 
-/** KiCad 可省略最后的重复起点，写出时统一用末点到首点闭合。 */
-function closedPts(pts: KicadPt[]): KicadPt[] {
+/** 去掉显式闭合终点。ACTUAL 缓存的行走顺序允许在中途重访起点。 */
+function closedPts(pts: KicadPt[], preserveWalk = false): KicadPt[] {
   if (pts.length < 3) return [];
   const out = [...pts];
   const a = out[0];
   const b = out[out.length - 1];
-  if (Math.abs(a.xMm - b.xMm) < 1e-6 && Math.abs(a.yMm - b.yMm) < 1e-6) {
+  if (dbu(a.xMm) === dbu(b.xMm) && dbu(a.yMm) === dbu(b.yMm)) {
     // 重复尾点若携带闭合弧参数，转挂到首点供 writeRingSegments 闭合边消费。
     if (b.isArc && !a.isArc) {
       out[0] = {
@@ -25,7 +25,7 @@ function closedPts(pts: KicadPt[]): KicadPt[] {
       };
     }
     out.pop();
-  } else {
+  } else if (!preserveWalk) {
     // 环中首次回到起点即闭合；其后为多余点（闭合环语义，非容差猜点）。
     for (let i = 3; i < out.length; i++) {
       const p = out[i];
@@ -164,7 +164,7 @@ export function writeCopper(ctx: WriteCtx): void {
         return fill.layer
           ? fill.layer.trim().toLowerCase() === targetName
           : layers.length === 1;
-      }).map((fill) => closedPts(fill.pts)).filter((ring) => ring.length >= 3);
+      }).map((fill) => closedPts(fill.pts, true)).filter((ring) => ring.length >= 3);
       if (layerId >= copper) {
         // Mask / Silk / Paste zone：照 filled_polygon 写 area_figure，不进 copper_pour。
         if (

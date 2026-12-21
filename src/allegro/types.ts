@@ -157,6 +157,8 @@ export interface AllegroPoly {
   sourceKey?: number;
   /** ETCH VOID rings. Empty for board outlines. */
   holes: AllegroPt[][];
+  /** 原始 BASE 孔；只有 ACTUAL 的覆盖归一化改变孔列时才保留快照。 */
+  sourceHoles?: AllegroPt[][];
   /** 板框 LINE 源线宽（mm）；0 = 源未定义宽，按胶片 UndefLineWidth 出图。 */
   lineWidthMm?: number;
 }
@@ -224,6 +226,8 @@ export interface AllegroBoard {
   layerNames: string[];
   /** 头部 BOARD GEOMETRY 子类名表（序号=记录 subclass）。 */
   boardSubNames: string[];
+  /** DRAWING FORMAT 子类名表（原始 subclass 序号，不能按坐标推层）。 */
+  drawingSubNames: string[];
   /**
    * Per-copper layer type from ETCH flags (bit 0x8000 → signal, else plane).
    * Empty when ETCH table absent — writers fall back to name-based roles.

@@ -98,23 +98,27 @@ export function readEtchLayerEntries(
 
 /**
  * 头部 class 子类名表（0x2A）：header+0x434 = BOARD GEOMETRY（class 1），+8 递增每 class。
- * 条目 12 字节，首 u32 为名字符串键；记录 subclass 字节即条目序号。
- * 仅与 ETCH 同族 magic（16.6+）；其它版本返回 []。
+ * 记录 subclass 字节即条目序号。16.3 条目为内联 32 字节名称 + 4 字节属性；
+ * 16.6+ 条目为 12 字节、首 u32 为名字符串键；其它版本返回 []。
  */
-export function readBoardGeometrySubNames(
+function readClassSubNames(
   data: Buffer,
   names: Map<number, string>,
   objectStart: number,
+  layerClass: 1 | 4,
 ): string[] {
   const magic = u32(data, 0) & 0xffffff00;
+  const inlineNames = magic === 0x00130c00;
   const v166 = magic === 0x00131500 || magic === 0x00131000;
   const v172 = magic >= 0x00140400 && magic <= 0x00140700;
   const v174 = magic === 0x00140900 || magic === 0x00140e00 || magic === 0x00141500;
   const v18 = magic >= 0x00150000 && magic <= 0x00160100;
-  if (!v166 && !v172 && !v174 && !v18) return [];
-  const entries = v166 || v172 ? 4 : 8;
-  if (0x434 + 4 > data.length) return [];
-  const key = u32(data, 0x434);
+  if (!inlineNames && !v166 && !v172 && !v174 && !v18) return [];
+  const entries = inlineNames || v166 || v172 ? 4 : 8;
+  const entrySize = inlineNames ? 36 : 12;
+  const headerOffset = 0x434 + (layerClass - 1) * 8;
+  if (headerOffset + 4 > data.length) return [];
+  const key = u32(data, headerOffset);
   if (!key) return [];
   let found = -1;
   let count = 0;
@@ -122,7 +126,7 @@ export function readBoardGeometrySubNames(
     const tag = u32(data, at);
     if ((tag & 0xffff) !== 0x2a) continue;
     const size = tag >>> 16;
-    const tail = at + entries + size * 12;
+    const tail = at + entries + size * entrySize;
     if (!size || tail + 4 > data.length) continue;
     if (u32(data, tail) !== key) continue;
     if (found >= 0) return [];
@@ -132,9 +136,22 @@ export function readBoardGeometrySubNames(
   if (found < 0) return [];
   const out: string[] = [];
   for (let i = 0; i < count; i++) {
-    out.push((names.get(u32(data, found + entries + i * 12)) ?? "").trim());
+    const off = found + entries + i * entrySize;
+    out.push(inlineNames
+      ? data.subarray(off, off + 32).toString("latin1").replace(/\0[\s\S]*$/, "").trim()
+      : (names.get(u32(data, off)) ?? "").trim());
   }
   return out;
+}
+
+/** BOARD GEOMETRY 子类名，保留源序号。 */
+export function readBoardGeometrySubNames(data: Buffer, names: Map<number, string>, objectStart: number): string[] {
+  return readClassSubNames(data, names, objectStart, 1);
+}
+
+/** DRAWING FORMAT 子类名，用于源图元到正式层的精确映射。 */
+export function readDrawingFormatSubNames(data: Buffer, names: Map<number, string>, objectStart: number): string[] {
+  return readClassSubNames(data, names, objectStart, 4);
 }
 
 export function readEtchLayers(

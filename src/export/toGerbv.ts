@@ -1287,7 +1287,10 @@ function projectToGerbvLayers(
           best = isl;
         }
       }
-      return best != null && best.net === objNet;
+      if (best) return best.net === objNet;
+      // 岛外仍可能有源 PLANE 单网底色；只在源明确给出单网时回退。
+      // No/Multiple Nets 不猜背景网，继续按异网开窗（AD082）。
+      if (!altiumPlaneNetByLid.has(lid)) return false;
     }
     const planeNet = altiumPlaneNetByLid.get(lid);
     if (planeNet) return objNet === planeNet;
@@ -5027,7 +5030,12 @@ function projectToGerbvLayers(
               if (altiumNegPlaneIds.has(Number(layer))) return true;
               const d = stackPads.get(layer);
               if (d != null && d > 0) return true;
-              return layerHasTraceAt(layer, x, y, outer * 0.5);
+              // KiCad remove_unused_layers：只有同网走线接触才保留该层铜环。
+              // 无网盘/孔（net 0/空）仍按任意走线接触算连通，与 suppressConnected
+              // 同口径；有网过孔不得被异网/空网走线误保留（0999 In3-In6）。
+              return netIdPresent(viaNet)
+                ? layerHasTraceAt(layer, x, y, outer * 0.5, viaNet)
+                : layerHasTraceAt(layer, x, y, outer * 0.5);
             })
           : span;
       // 走线补层用既有铜环直径（任一 padstack 层），否则 outer。

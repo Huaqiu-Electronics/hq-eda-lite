@@ -226,19 +226,28 @@ function goldEtchAfterPads(gbrText: string): boolean {
   return etch >= 0 && pad >= 0 && etch > pad;
 }
 
+// 铜菲林可以带板框、图框或层标签。带布置、装配等子类的组合菲林
+// 也可能声明 ETCH，不能用它的线宽和绘制顺序覆盖这些铜菲林的设置。
+const copperFilmClasses = new Set(["ETCH", "PIN", "VIA CLASS", "BOARD GEOMETRY", "DRAWING FORMAT"]);
+
 function pickGoldCopperGerber(boardDir: string, files: string[]): string | null {
   const gerberDir = path.join(boardDir, "Gerber");
+  let firstEtch: string | null = null;
   for (const name of files) {
     const full = path.join(gerberDir, name);
-    if (!fs.existsSync(full)) continue;
     try {
       const head = fs.readFileSync(full, "utf8").slice(0, 4000);
-      if (/G04 Layer:\s+ETCH\//i.test(head)) return full;
+      const classes = Array.from(head.matchAll(/^G04 Layer:[ \t]*([^/\r\n]+)\//gim),
+        (match) => match[1]!.trim().toUpperCase());
+      if (!classes.includes("ETCH")) continue;
+      // 同一用途的多个菲林仍按清单顺序。旧工程只有组合菲林时沿用该菲林。
+      firstEtch ??= full;
+      if (classes.every((filmClass) => copperFilmClasses.has(filmClass))) return full;
     } catch {
       /* skip unreadable film */
     }
   }
-  return null;
+  return firstEtch;
 }
 
 /**

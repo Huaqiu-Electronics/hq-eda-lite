@@ -9,6 +9,7 @@ import {
   peekCopperCountFromPadstacks,
   readEtchLayerEntries,
   readBoardGeometrySubNames,
+  readDrawingFormatSubNames,
   syntheticEtchLayerNames,
 } from "./layers.js";
 import { NativeIndex, readObjects } from "./objects.js";
@@ -16,6 +17,7 @@ import { readObjects17 } from "./objects17.js";
 import { readPads17 } from "./padScan17.js";
 import { createPadReader, readPins } from "./padScan.js";
 import { readPours } from "./polyScan.js";
+import { normalizeCoveredAllegroVoids } from "./coveredVoids.js";
 import { readStringTable } from "./strings.js";
 import { readTexts } from "./textScan.js";
 import { readTracks } from "./trackScan.js";
@@ -184,6 +186,7 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     copperCount: layerNames.length,
     layerNames,
     boardSubNames: readBoardGeometrySubNames(data, names, objectStart),
+    drawingSubNames: readDrawingFormatSubNames(data, names, objectStart),
     layerTypes,
     viaSuppressByLayer: artwork.flags,
     suppressDynamicByLayer: artwork.dynamicFlags,
@@ -262,5 +265,6 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
   board.notes.push(
     `strings=${names.size} nets=${board.nets.length} comps=${board.comps.length} segs=${board.segs.length} vias=${board.vias.length} pads=${board.pads.length} pours=${board.pours.length} gfx=${board.gfx.length} texts=${board.texts.length} copper=${board.copperCount} units=${units.unitName()}/${units.unitsDiv}`,
   );
+  normalizeCoveredAllegroVoids(board);
   return board;
 }

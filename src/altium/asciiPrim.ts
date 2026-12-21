@@ -426,9 +426,9 @@ export function commitAsciiPad(
   };
   const isRoundedRectName = (raw: string): boolean =>
     /ROUNDEDRECT/i.test(raw.trim());
-  const parseCrPct = (raw: string): number => {
+  const parseCrPct = (raw: string): number | undefined => {
     const v = Number.parseFloat(raw.trim());
-    return Number.isFinite(v) && v > 0 ? v : 0;
+    return Number.isFinite(v) && v >= 0 ? v : undefined;
   };
   const baseShape = asciiShapeCode(props.get("SHAPE") ?? "") ?? 2;
   pad.shapeTop =
@@ -442,14 +442,11 @@ export function commitAsciiPad(
     asciiShapeCode(props.get("BOTLAYERSHAPE") ?? "") ??
     baseShape;
   const topCr =
-    parseCrPct(props.get("TOPLAYERCRPCT") ?? "") ||
+    parseCrPct(props.get("TOPLAYERCRPCT") ?? "") ??
     parseCrPct(props.get("CRPCT") ?? "");
   const botCr =
-    parseCrPct(props.get("BOTTOMLAYERCRPCT") ?? "") ||
-    parseCrPct(props.get("BOTLAYERCRPCT") ?? "") ||
-    topCr;
-  if (topCr > 0) pad.cornerPct = topCr;
-  else if (botCr > 0) pad.cornerPct = botCr;
+    parseCrPct(props.get("BOTTOMLAYERCRPCT") ?? "") ??
+    parseCrPct(props.get("BOTLAYERCRPCT") ?? "");
   const roundedName =
     isRoundedRectName(props.get("SHAPE") ?? "") ||
     isRoundedRectName(props.get("TOPLAYERSHAPE") ?? "") ||
@@ -458,9 +455,10 @@ export function commitAsciiPad(
     isRoundedRectName(props.get("TOPSHAPE") ?? "") ||
     isRoundedRectName(props.get("BOTSHAPE") ?? "");
   if (roundedName) {
-    // cornerPct 已够 useSmdRoundRect（等边 ROUNDEDRECTANGLE≠圆）。
-    // 勿借 removeUnusedPadShapes 开 _ru1：无 REMOVEDPADS 时启发会误删 mid（AD043 ascii In*）。
-    if (pad.cornerPct <= 0) pad.cornerPct = 50;
+    // 圆角率 0% 是显式值，不能回退为缺省圆角。
+    pad.cornerPct = topCr ?? botCr ?? 50;
+  } else if ((topCr ?? 0) > 0 || (botCr ?? 0) > 0) {
+    pad.cornerPct = (topCr ?? 0) > 0 ? topCr : botCr;
   }
   if (pad.shapeTop === 1 || pad.shapeBot === 1 || roundedName) applyRoundShape(pad);
 

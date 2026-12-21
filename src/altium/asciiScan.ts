@@ -358,11 +358,12 @@ function fillAsciiText(
   } else {
     applyAltiumTextAnchor(text, justCode, justValid, boxW);
   }
-    if (strokeJc6InsetAfterAnchor > 0) {
+  if (strokeJc6InsetAfterAnchor > 0) {
     const d = strokeLocalInsetDeltaMm(
       text.angleDeg,
       strokeJc6InsetAfterAnchor,
       text.mirrored,
+      !jcMoved,
     );
     text.xMm += d.dx;
     text.yMm += d.dy;

@@ -23,9 +23,19 @@ import { writeComponents } from "./components.js";
 import { writeFonts } from "./fonts.js";
 
 export function pushAltiumToBoard(
-  src: AltiumBoard,
+  source: AltiumBoard,
   edit: BoardEdit,
 ): ImportStats {
+  // 器件背面的孤立 Polygon Cutout 不产生阻焊开窗，也不能遮挡焊盘开窗。
+  // 只依据 Region 类型、Polygon 引用和器件层面；保留同面及板级阻焊区域。
+  const regions = source.regions.filter((region) => {
+    const layer = region.altiumLayer;
+    if (region.kind !== 1 || region.polyIndex >= 0 || region.keepout || region.boardCutout ||
+      (layer !== 37 && layer !== 38)) return true;
+    const owner = source.comps[region.compIndex ?? -1];
+    return !owner || owner.onBottom === (layer === 38);
+  });
+  const src = regions.length === source.regions.length ? source : { ...source, regions };
   const nets = buildNetMaps(src);
   const stats = emptyStats();
   const ctx: WriteCtx = {

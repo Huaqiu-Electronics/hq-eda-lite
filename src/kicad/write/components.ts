@@ -73,6 +73,38 @@ function padstackKey(
   return "kicad_" + crypto.createHash("sha256").update(payload).digest("hex").slice(0, 16);
 }
 
+/** 判断走线铜形与局部坐标中的圆角矩形相交，所有长度以毫米计。 */
+function trackTouchesRoundRect(
+  x1: number, y1: number, x2: number, y2: number,
+  halfX: number, halfY: number, radius: number, trackRadius: number,
+): boolean {
+  const dx = x2 - x1, dy = y2 - y1;
+  const coreX = halfX - radius, coreY = halfY - radius;
+  const reach = radius + trackRadius;
+  // 外扩后的圆角矩形是两条正交矩形带与四个角圆盘的并集。
+  const hitsStrip = (width: number, height: number): boolean => {
+    let enter = 0, exit = 1;
+    for (const [start, direction, half] of [[x1, dx, width], [y1, dy, height]]) {
+      if (direction === 0) {
+        if (Math.abs(start) > half) return false;
+        continue;
+      }
+      const a = (-half - start) / direction, b = (half - start) / direction;
+      enter = Math.max(enter, Math.min(a, b));
+      exit = Math.min(exit, Math.max(a, b));
+    }
+    return enter <= exit;
+  };
+  if (hitsStrip(coreX, coreY + reach) || hitsStrip(coreX + reach, coreY)) return true;
+  const len2 = dx * dx + dy * dy;
+  for (const x of [-coreX, coreX]) for (const y of [-coreY, coreY]) {
+    const t = len2 > 0 ? Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / len2)) : 0;
+    const u = x1 + t * dx - x, v = y1 + t * dy - y;
+    if (u * u + v * v <= reach * reach) return true;
+  }
+  return false;
+}
+
 /**
  * KiCad pad FlashLayer（remove_unused_layers）：端层 + zone_layer_connections +
  * 走线端点落入焊盘铜半径的层。与 viaPadLayers 同口径，不含 via-via 全跨度。
@@ -84,6 +116,7 @@ function padCopperLayerIds(
   segments: KicadSeg[],
   worldXMm: number,
   worldYMm: number,
+  worldAngleDeg: number,
 ): number[] {
   const top = 0;
   const bot = copper - 1;
@@ -126,6 +159,23 @@ function padCopperLayerIds(
       const segNetName = (seg.netName || "").trim();
       if (!padNetName || !segNetName || padNetName !== segNetName) continue;
     }
+    const lid = mapKicadLayer(seg.layer, copper, copperNames);
+    if (lid == null || !enabled.has(lid)) continue;
+    const layerName = copperNames[lid] || (lid === top ? "F.Cu" : lid === bot ? "B.Cu" : `In${lid}.Cu`);
+    const geometry = padGeomOnCopperName(pad, layerName, copperNames);
+    if (geometry.shape.toLowerCase() === "roundrect") {
+      const local = (x: number, y: number) => {
+        const point = mapLocal(0, 0, -worldAngleDeg, x - worldXMm, y - worldYMm);
+        return { x: point.x - geometry.drillOffsetXMm, y: point.y - geometry.drillOffsetYMm };
+      };
+      const a = local(seg.x1Mm, seg.y1Mm), b = local(seg.x2Mm, seg.y2Mm);
+      const halfX = geometry.sizeXMm * 0.5, halfY = geometry.sizeYMm * 0.5;
+      const radius = Math.min(halfX, halfY) * Math.max(0, Math.min(1, 2 * geometry.roundRatio));
+      if (trackTouchesRoundRect(a.x, a.y, b.x, b.y, halfX, halfY, radius, Math.max(0, seg.widthMm) * 0.5)) {
+        keep.add(lid);
+      }
+      continue;
+    }
     const d1 =
       (seg.x1Mm - worldXMm) * (seg.x1Mm - worldXMm) +
       (seg.y1Mm - worldYMm) * (seg.y1Mm - worldYMm);
@@ -145,13 +195,10 @@ function padCopperLayerIds(
     const touchR = pad.sizeXMm * 0.5 + Math.max(0, seg.widthMm) * 0.5;
     const crossesRoundPad = pad.shape.toLowerCase() === "circle" && sx * sx + sy * sy <= touchR * touchR;
     if (d1 > padR2 && d2 > padR2 && !crossesRoundPad) continue;
-    const lid = mapKicadLayer(seg.layer, copper, copperNames);
-    if (lid != null && enabled.has(lid)) keep.add(lid);
+    keep.add(lid);
   }
-  if (!keep.size) {
-    if (enabled.has(top)) keep.add(top);
-    if (bot !== top && enabled.has(bot)) keep.add(bot);
-  }
+  // remove_unused_layers=yes 且 keep_end_layers=no 时，空集是合法的。
+  // 钻孔和技术层各自写入，不能为了保留它们而补造端层铜。
   return [...keep].sort((a, b) => a - b);
 }
 
@@ -339,6 +386,7 @@ function ensurePadstack(
       ctx.src.segments,
       pad.xMm,
       pad.yMm,
+      pad.angleDeg,
     );
   for (const lid of lids) {
     let scope = `Inner_${lid}`;
@@ -664,6 +712,7 @@ export function writeComponents(ctx: WriteCtx, src: KicadBoard) {
         src.segments,
         abs.x,
         abs.y,
+        fp.angleDeg + pad.angleDeg,
       );
       // 随包 Gerber 多数仍含 DNP 锡膏（KiCad plot 选项因板而异）；为压参考差，DNP 仍写 Paste。
       const stackId = ensurePadstack(ctx, padCache, pad, false, copperLids);
