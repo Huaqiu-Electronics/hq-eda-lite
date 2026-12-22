@@ -1326,6 +1326,10 @@ async function main() {
     settingsDraft: null,
     settingsTab: 'conductor',
     settingsSel: { conductor: 0, nonConductor: 0 },
+    layerFilter: 'all',
+    colFilters: null,
+    colMenu: null,
+    viewGeom: null,
   }
   const DRC_IMPLEMENTED = new Set([
     'Different net clearance',
@@ -1783,6 +1787,7 @@ async function main() {
     const color = viewColors.drc || '#e74c3c'
     let out = ''
     drc.rows.forEach((row, i) => {
+      if (!drcRowMatchesFilters(row)) return
       if (layerOn[row.layerId] === false) return
       const a = worldToScreen(row.ax, row.ay)
       const b = worldToScreen(row.bx, row.by)
@@ -1805,7 +1810,15 @@ async function main() {
     svg.style.display = 'block'
   }
 
+  function closeDrcColMenu() {
+    if (drc.colMenu) {
+      drc.colMenu.remove()
+      drc.colMenu = null
+    }
+  }
+
   function closeDrcDialog() {
+    closeDrcColMenu()
     if (drc.dlg) {
       drc.dlg.remove()
       drc.dlg = null
@@ -1870,10 +1883,359 @@ async function main() {
     setStatus(lang === 'en' ? 'DRC marks cleared' : '已清除 DRC 标记')
   }
 
+  function drcSceneLayerName(id) {
+    const n = Number(id)
+    const L = (scene?.layers || []).find((x) => Number(x.id) === n)
+    return L?.name || L?.title || (Number.isFinite(n) ? String(n) : '')
+  }
+
+  function drcRowLayerId(row) {
+    if (row?.layerId != null && row.layerId !== '' && Number.isFinite(Number(row.layerId))) return Number(row.layerId)
+    const name = String(row?.layer ?? '').trim()
+    if (!name) return null
+    const hit = (scene?.layers || []).find((x) => String(x.name || x.title || '') === name)
+    if (hit && Number.isFinite(Number(hit.id))) return Number(hit.id)
+    const asNum = Number(name)
+    return Number.isFinite(asNum) ? asNum : null
+  }
+
+  function drcRowLayerLabel(row) {
+    const id = drcRowLayerId(row)
+    if (id != null) {
+      const named = drcSceneLayerName(id)
+      if (named) return named
+    }
+    return String(row?.layer ?? '').trim()
+  }
+
+  function drcLayerFilterKey(row) {
+    const id = drcRowLayerId(row)
+    if (id != null) return String(id)
+    const label = drcRowLayerLabel(row)
+    return label ? 'name:' + label : ''
+  }
+
+  const DRC_COL_FILTERS = [
+    { idx: 1, key: 'type', value: (r) => String(r.type ?? '') },
+    { idx: 2, key: 'object', value: (r) => String(r.object ?? '') },
+    { idx: 3, key: 'netA', value: (r) => String(r.netA ?? '') },
+    { idx: 4, key: 'netB', value: (r) => String(r.netB ?? '') },
+    { idx: 7, key: 'layer', value: (r) => drcLayerFilterKey(r), label: (r) => drcRowLayerLabel(r) || String(r.layer ?? '') },
+    { idx: 8, key: 'actual', value: (r) => String(r.actualValue ?? '') },
+    { idx: 9, key: 'rule', value: (r) => String(r.ruleValue ?? '') },
+    { idx: 10, key: 'level', value: (r) => String(r.level ?? '') },
+    { idx: 12, key: 'status', value: (r) => String(r.status ?? '') },
+  ]
+
+  function resetDrcColFilters() {
+    drc.layerFilter = 'all'
+    drc.colFilters = { type: 'all', object: 'all', netA: 'all', netB: 'all', layer: 'all', actual: 'all', rule: 'all', level: 'all', status: 'all' }
+  }
+
+  function drcColFilterDef(key) {
+    return DRC_COL_FILTERS.find((c) => c.key === key)
+  }
+
+  function drcColFilterValue(row, key) {
+    const def = drcColFilterDef(key)
+    return def ? def.value(row) : ''
+  }
+
+  function drcColFilterLabel(row, key) {
+    const def = drcColFilterDef(key)
+    if (!def) return ''
+    return def.label ? def.label(row) : def.value(row)
+  }
+
+  function drcFiltersActive() {
+    const filters = drc.colFilters || {}
+    return DRC_COL_FILTERS.some((c) => (filters[c.key] || 'all') !== 'all')
+  }
+
+  function drcRowMatchesFilters(row) {
+    const filters = drc.colFilters || {}
+    for (const col of DRC_COL_FILTERS) {
+      const want = filters[col.key] || 'all'
+      if (want === 'all') continue
+      if (drcColFilterValue(row, col.key) !== want) return false
+    }
+    return true
+  }
+
+  function drcColFilterOptions(key) {
+    const map = new Map()
+    for (const row of drc.rows) {
+      const value = drcColFilterValue(row, key)
+      if (!value || map.has(value)) continue
+      map.set(value, drcColFilterLabel(row, key) || value)
+    }
+    return [...map.entries()].sort((a, b) => String(a[1]).localeCompare(String(b[1]), 'zh', { numeric: true }))
+  }
+
+  function drcLayerOptions() {
+    const map = new Map()
+    for (const row of drc.rows) {
+      const key = drcLayerFilterKey(row)
+      if (!key || map.has(key)) continue
+      map.set(key, drcRowLayerLabel(row) || key)
+    }
+    return [...map.entries()].sort((a, b) => {
+      const na = Number(a[0])
+      const nb = Number(b[0])
+      if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb
+      return String(a[1]).localeCompare(String(b[1]), 'zh')
+    })
+  }
+
+  function drcVisibleRows() {
+    return drc.rows.map((row, i) => ({ row, i })).filter(({ row }) => drcRowMatchesFilters(row))
+  }
+
+  function drcReportTitle(en) {
+    const type = drc.meta?.type || 'DRC'
+    if (drc.error) return (en ? 'DRC Report' : 'DRC 检查结果') + ' — ' + type
+    const vis = drcVisibleRows().length
+    const total = drc.rows.length
+    const count = !drcFiltersActive() || vis === total ? String(total) : vis + ' / ' + total
+    return (en ? 'DRC Report' : 'DRC 检查结果') + ' — ' + type + ' (' + count + ')'
+  }
+
+  function clampDrcViewGeom(geom) {
+    const minW = 480
+    const minH = 220
+    const maxW = Math.max(minW, window.innerWidth - 16)
+    const maxH = Math.max(minH, window.innerHeight - 16)
+    const w = Math.min(maxW, Math.max(minW, geom.w))
+    const h = Math.min(maxH, Math.max(minH, geom.h))
+    const left = Math.min(Math.max(8, geom.left), Math.max(8, window.innerWidth - w - 8))
+    const top = Math.min(Math.max(8, geom.top), Math.max(8, window.innerHeight - h - 8))
+    return { left, top, w, h }
+  }
+
+  function applyDrcViewGeom(dlg, geom) {
+    const g = clampDrcViewGeom(geom)
+    dlg.style.position = 'fixed'
+    dlg.style.left = g.left + 'px'
+    dlg.style.top = g.top + 'px'
+    dlg.style.width = g.w + 'px'
+    dlg.style.height = g.h + 'px'
+    dlg.style.margin = '0'
+    drc.viewGeom = g
+    return g
+  }
+
+  /** 报告窗口可拖边缩放，也可拖标题栏移动。 */
+  function enableDrcViewResize(dlg, head) {
+    const edges = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
+    for (const edge of edges) {
+      const handle = document.createElement('div')
+      handle.className = 'drc-resize drc-resize-' + edge
+      handle.dataset.edge = edge
+      dlg.appendChild(handle)
+    }
+    const startDrag = (mode, edge, ev) => {
+      if (ev.button != null && ev.button !== 0) return
+      ev.preventDefault()
+      ev.stopPropagation()
+      const start = dlg.getBoundingClientRect()
+      const ox = ev.clientX
+      const oy = ev.clientY
+      const onMove = (e) => {
+        const dx = e.clientX - ox
+        const dy = e.clientY - oy
+        let left = start.left
+        let top = start.top
+        let w = start.width
+        let h = start.height
+        if (mode === 'move') {
+          left += dx
+          top += dy
+        } else {
+          if (edge.includes('e')) w = start.width + dx
+          if (edge.includes('s')) h = start.height + dy
+          if (edge.includes('w')) {
+            w = start.width - dx
+            left = start.left + dx
+          }
+          if (edge.includes('n')) {
+            h = start.height - dy
+            top = start.top + dy
+          }
+          if (w < 480) {
+            if (edge.includes('w')) left = start.right - 480
+            w = 480
+          }
+          if (h < 220) {
+            if (edge.includes('n')) top = start.bottom - 220
+            h = 220
+          }
+        }
+        applyDrcViewGeom(dlg, { left, top, w, h })
+      }
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove)
+        window.removeEventListener('mouseup', onUp)
+      }
+      window.addEventListener('mousemove', onMove)
+      window.addEventListener('mouseup', onUp)
+    }
+    dlg.querySelectorAll('.drc-resize').forEach((handle) => {
+      handle.addEventListener('mousedown', (e) => startDrag('resize', handle.dataset.edge || '', e))
+    })
+    head.addEventListener('mousedown', (e) => {
+      if (e.target?.closest?.('.drc-x')) return
+      startDrag('move', '', e)
+    })
+    requestAnimationFrame(() => {
+      if (drc.viewGeom) {
+        applyDrcViewGeom(dlg, drc.viewGeom)
+        return
+      }
+      const r = dlg.getBoundingClientRect()
+      applyDrcViewGeom(dlg, { left: r.left, top: r.top, w: r.width, h: r.height })
+    })
+  }
+
+  function openDrcColMenu(btn, key, wrap, titleEl) {
+    closeDrcColMenu()
+    const menu = document.createElement('div')
+    menu.className = 'drc-col-menu'
+    const current = (drc.colFilters && drc.colFilters[key]) || 'all'
+    const addItem = (value, label) => {
+      const item = document.createElement('button')
+      item.type = 'button'
+      item.className = 'drc-col-menu-item' + (value === current ? ' on' : '')
+      item.textContent = label
+      item.addEventListener('click', (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        if (!drc.colFilters) resetDrcColFilters()
+        drc.colFilters[key] = value
+        if (key === 'layer') drc.layerFilter = value
+        closeDrcColMenu()
+        renderDrcReportTable(wrap, titleEl)
+        schedulePaint()
+      })
+      menu.appendChild(item)
+    }
+    addItem('all', 'All')
+    for (const [value, label] of drcColFilterOptions(key)) addItem(value, label)
+    document.body.appendChild(menu)
+    const r = btn.getBoundingClientRect()
+    const mw = Math.max(r.width, 128)
+    let left = r.left
+    let top = r.bottom
+    if (left + mw > window.innerWidth - 8) left = Math.max(8, window.innerWidth - mw - 8)
+    menu.style.minWidth = mw + 'px'
+    menu.style.left = left + 'px'
+    menu.style.top = top + 'px'
+    const mh = menu.getBoundingClientRect().height
+    if (top + mh > window.innerHeight - 8) menu.style.top = Math.max(8, r.top - mh) + 'px'
+    drc.colMenu = menu
+    const onDoc = (e) => {
+      if (menu.contains(e.target) || btn.contains(e.target)) return
+      closeDrcColMenu()
+      document.removeEventListener('mousedown', onDoc, true)
+    }
+    document.addEventListener('mousedown', onDoc, true)
+  }
+
+  function bindDrcColFilters(wrap, titleEl) {
+    wrap.querySelectorAll('.drc-col-filter').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        const key = btn.dataset.key || ''
+        if (drc.colMenu && drc.colMenu.dataset.key === key) {
+          closeDrcColMenu()
+          return
+        }
+        openDrcColMenu(btn, key, wrap, titleEl)
+        if (drc.colMenu) drc.colMenu.dataset.key = key
+      })
+    })
+    if (!wrap.dataset.drcFilterScroll) {
+      wrap.dataset.drcFilterScroll = '1'
+      wrap.addEventListener('scroll', closeDrcColMenu, { passive: true })
+    }
+  }
+
+  function renderDrcReportTable(wrap, titleEl) {
+    closeDrcColMenu()
+    const en = lang === 'en'
+    const cols = en
+      ? ['#', 'Type', 'Object', 'Net A', 'Net B', 'RefDes A', 'RefDes B', 'Layer', 'Actual', 'Rule', 'Level', 'Coordinate', 'Status']
+      : ['序号', '类型', '对象', '网络A', '网络B', '位号A', '位号B', '层', '实际值(mm)', '规则值(mm)', '等级', '坐标(mm)', '状态']
+    const widths = [44, 130, 190, 70, 70, 60, 60, 80, 80, 80, 60, 210, 80]
+    if (titleEl) titleEl.textContent = drcReportTitle(en)
+    if (drc.error) {
+      wrap.innerHTML = ''
+      const err = document.createElement('p')
+      err.className = 'drc-empty'
+      err.style.cssText = 'position:static;padding:16px;color:#e74c3c;white-space:pre-wrap;word-break:break-all'
+      err.textContent = (en ? 'DRC failed: ' : 'DRC 检查失败：') + drc.error
+      wrap.appendChild(err)
+      return
+    }
+    const visible = drcVisibleRows()
+    if (!drc.rows.length) {
+      wrap.innerHTML = ''
+      const empty = document.createElement('p')
+      empty.className = 'drc-empty'
+      empty.style.cssText = 'position:static;padding:16px'
+      empty.textContent = en
+        ? 'Check finished: no violations found.'
+        : '检查完成：未发现违例。' +
+          (drc.meta?.enabledCount === 0 ? '（未启用任何已实现的检查项，请先打开 DRC 设置）' : '')
+      wrap.appendChild(empty)
+      return
+    }
+    const filterByIdx = new Map(DRC_COL_FILTERS.map((c) => [c.idx, c]))
+    let html =
+      '<table class="drc-table"><colgroup>' +
+      widths.map((wd) => `<col style="width:${wd}px">`).join('') +
+      '</colgroup><thead><tr class="drc-head-row">' +
+      cols.map((c) => `<th>${escHtml(c)}</th>`).join('') +
+      '</tr><tr class="drc-filter-row">' +
+      cols.map((_, idx) => {
+        const col = filterByIdx.get(idx)
+        if (!col) return '<th></th>'
+        const cur = (drc.colFilters && drc.colFilters[col.key]) || 'all'
+        const shown = cur === 'all' ? '' : (drcColFilterOptions(col.key).find(([v]) => v === cur)?.[1] || cur)
+        return (
+          `<th><button type="button" class="drc-col-filter" data-key="${escHtml(col.key)}" title="${escHtml(shown || 'All')}">` +
+          `<span class="drc-col-filter-val">${escHtml(shown)}</span>` +
+          `<span class="drc-col-filter-arrow" aria-hidden="true"></span>` +
+          `</button></th>`
+        )
+      }).join('') +
+      '</tr></thead><tbody>'
+    for (const { row: r, i } of visible) {
+      const cells = [
+        i + 1, r.type, r.object, r.netA, r.netB, r.refDesA, r.refDesB, drcRowLayerLabel(r) || r.layer, r.actualValue, r.ruleValue, r.level, r.coordinate, r.status,
+      ]
+      html +=
+        `<tr data-i="${i}"${i === drc.sel ? ' class="sel"' : ''}>` +
+        cells.map((c) => `<td title="${escHtml(c)}">${escHtml(c)}</td>`).join('') +
+        '</tr>'
+    }
+    html += '</tbody></table>'
+    wrap.innerHTML = html
+    bindDrcColFilters(wrap, titleEl)
+    if (!visible.length) {
+      const empty = document.createElement('p')
+      empty.className = 'drc-empty'
+      empty.style.cssText = 'position:static;padding:16px'
+      empty.textContent = en ? 'No matching DRC violations.' : '没有符合筛选条件的 DRC 错误。'
+      wrap.appendChild(empty)
+    }
+  }
+
   /** 弹出 DRC 结果表格（不遮挡画布，可点行定位）。 */
   function openDrcDialog() {
     closeDrcDialog()
     const en = lang === 'en'
+    if (!drc.colFilters) resetDrcColFilters()
     const mask = document.createElement('div')
     mask.className = 'drc-mask'
     // 不压暗/不拦截画布，便于边看表边看板上标记。
@@ -1881,15 +2243,12 @@ async function main() {
     const dlg = document.createElement('div')
     dlg.className = 'drc-dlg drc-view-dlg'
     dlg.style.cssText = 'pointer-events:auto;height:min(340px,60vh);'
-    const cols = en
-      ? ['#', 'Type', 'Object', 'Net A', 'Net B', 'RefDes A', 'RefDes B', 'Layer', 'Actual', 'Rule', 'Level', 'Coordinate', 'Status']
-      : ['序号', '类型', '对象', '网络A', '网络B', '位号A', '位号B', '层', '实际值(mm)', '规则值(mm)', '等级', '坐标(mm)', '状态']
-    const widths = [44, 130, 190, 70, 70, 60, 60, 80, 80, 80, 60, 210, 80]
-    const total = drc.rows.length
-    const type = drc.meta?.type || 'DRC'
     const head = document.createElement('div')
     head.className = 'drc-head'
-    head.innerHTML = `<span class="drc-title">${escHtml((en ? 'DRC Report' : 'DRC 检查结果') + ' — ' + type + (drc.error ? '' : ' (' + total + ')'))}</span>`
+    const title = document.createElement('span')
+    title.className = 'drc-title'
+    title.textContent = drcReportTitle(en)
+    head.appendChild(title)
     const x = document.createElement('button')
     x.type = 'button'
     x.className = 'drc-x'
@@ -1900,40 +2259,7 @@ async function main() {
     body.className = 'drc-body'
     const wrap = document.createElement('div')
     wrap.className = 'drc-table-wrap'
-    let html =
-      '<table class="drc-table"><colgroup>' +
-      widths.map((wd) => `<col style="width:${wd}px">`).join('') +
-      '</colgroup><thead><tr>' +
-      cols.map((c) => `<th>${escHtml(c)}</th>`).join('') +
-      '</tr></thead><tbody>'
-    drc.rows.forEach((r, i) => {
-      const cells = [
-        i + 1, r.type, r.object, r.netA, r.netB, r.refDesA, r.refDesB, r.layer, r.actualValue, r.ruleValue, r.level, r.coordinate, r.status,
-      ]
-      html +=
-        `<tr data-i="${i}"${i === drc.sel ? ' class="sel"' : ''}>` +
-        cells.map((c) => `<td title="${escHtml(c)}">${escHtml(c)}</td>`).join('') +
-        '</tr>'
-    })
-    html += '</tbody></table>'
-    wrap.innerHTML = html
-    if (drc.error) {
-      wrap.innerHTML = ''
-      const err = document.createElement('p')
-      err.className = 'drc-empty'
-      err.style.cssText = 'position:static;padding:16px;color:#e74c3c;white-space:pre-wrap;word-break:break-all'
-      err.textContent = (en ? 'DRC failed: ' : 'DRC 检查失败：') + drc.error
-      wrap.appendChild(err)
-    } else if (!total) {
-      const empty = document.createElement('p')
-      empty.className = 'drc-empty'
-      empty.style.cssText = 'position:static;padding:16px'
-      empty.textContent = en
-        ? 'Check finished: no violations found.'
-        : '检查完成：未发现违例。' +
-          (drc.meta?.enabledCount === 0 ? '（未启用任何已实现的检查项，请先打开 DRC 设置）' : '')
-      wrap.appendChild(empty)
-    }
+    renderDrcReportTable(wrap, title)
     wrap.addEventListener('click', (e) => {
       const tr = e.target?.closest?.('tbody tr')
       if (tr) selectDrcRow(Number(tr.dataset.i), true)
@@ -1964,6 +2290,7 @@ async function main() {
     mask.appendChild(dlg)
     ;(root || document.body).appendChild(mask)
     drc.dlg = mask
+    enableDrcViewResize(dlg, head)
   }
 
   /** 检查进行中的遮罩：检查完成前一直显示，结束后关闭并弹出结果。 */
@@ -2055,6 +2382,7 @@ async function main() {
         drc.settingsDraft = JSON.parse(JSON.stringify(j.settings))
       }
       drc.sel = -1
+      resetDrcColFilters()
       viewOn.drc = true
       hideDrcBusy()
       openDrcDialog()
@@ -2088,6 +2416,7 @@ async function main() {
       return
     }
     viewOn.drc = true
+    resetDrcColFilters()
     openDrcDialog()
     schedulePaint()
   }
