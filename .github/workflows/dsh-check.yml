@@ -1,0 +1,27 @@
+name: Plugin checks
+on:
+  push:
+    branches: [dsh-hq]
+  pull_request:
+    branches: [dsh-hq]
+defaults:
+  run:
+    working-directory: dsh
+permissions:
+  contents: read
+jobs:
+  plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: dsh/package.json
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:release
+      - run: node --test ../tests/schview-interaction.test.mjs
+      - run: pnpm check
+      - run: pnpm pack:plugin
