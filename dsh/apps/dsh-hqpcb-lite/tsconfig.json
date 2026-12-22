@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "outDir": "runtime",
+    "rootDir": "engine"
+  },
+  "include": [
+    "engine/src/**/*.ts",
+    "engine/src/**/*.js",
+    "engine/orm/**/*.ts",
+    "engine/bin/**/*.ts"
+  ]
+}

@@ -5,6 +5,7 @@ import fs from "node:fs";
 import { loadAltiumBoard } from "../src/altium/scan";
 import { emptyAltiumBoard } from "../src/altium/types";
 import { applyPhysicalDesignators } from "../src/altium/textUtil";
+import { readComponentFootprint } from "../src/board/componentFootprint";
 import { BoardEdit } from "../src/board/boardEdit";
 import { boardToCloud, projectToBoardItems } from "../src/scene/fromProject";
 import { buildEmptyHqpcbx } from "../src/kicad/skeleton";
@@ -32,6 +33,20 @@ test("physical designators apply by component index before special texts, includ
   board.texts = [];
   pushAltiumToBoard(board,edit);
   assert.deepEqual(edit.rows("component_instance").map(r=>r.instance_name), ["D5","D6","U2","U1","R3","R4"]);
+});
+
+test("padless AD artwork retains a readable zero-pin footprint after reloading", () => {
+  const source = sample();
+  source.comps = [{ ...source.comps[0], refdes: "LOGO1", pattern: "BoardLogo" }];
+  source.texts = [];
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  pushAltiumToBoard(source, edit);
+  const saved = new BoardEdit(edit.serialize());
+  const part = saved.rows("component_instance")[0];
+  const footprint = readComponentFootprint(saved, part.id, "test");
+  assert.equal(footprint.component.package, "BoardLogo");
+  assert.deepEqual(footprint.pins, []);
+  assert.deepEqual(footprint.padstacks, []);
 });
 
 test("legacy mapping requires exact component placement, pin nets and unambiguous physical refs", () => {

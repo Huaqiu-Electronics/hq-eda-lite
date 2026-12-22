@@ -1,0 +1,14 @@
+node_modules/
+dist/
+/apps/dsh-hqpcb-lite/lib/
+/apps/dsh-hqpcb-lite/runtime/
+.DS_Store
+*.tsbuildinfo
+*.log
+__pycache__/
+*.pyc
+/.release.local.json
+/.release-backups/
+
+/apps/dsh-hqpcb-lite/engine/
+/docs/swagger-api-guide.md

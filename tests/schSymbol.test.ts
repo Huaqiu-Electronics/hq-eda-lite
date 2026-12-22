@@ -30,9 +30,8 @@ test("power symbol 名称 uses the Name attribute, not the symbol definition", (
   );
   assert.ok(vcc);
   const placed = page.groups.find((g) => g.detail === "GND_FIELD_SIGNAL");
-  if (placed) {
-    assert.equal(placed.props?.find((r) => r.key === "名称")?.value, "gnd");
-  }
+  assert.ok(placed);
+  assert.equal(placed.props?.find((r) => r.key === "名称")?.value, "GND");
 });
 
 function tmpCopy(src: string): string {

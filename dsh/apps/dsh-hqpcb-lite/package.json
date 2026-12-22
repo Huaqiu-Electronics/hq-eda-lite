@@ -1,0 +1,77 @@
+{
+  "name": "@huaqiu/dsh-hqpcb-lite",
+  "version": "0.1.0-20261222.1",
+  "description": "PCB Lite for DSH: Altium projects, PCB and schematic previews, and local tools",
+  "type": "module",
+  "main": "./lib/index.mjs",
+  "exports": {
+    ".": "./lib/index.mjs",
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/",
+    "tag": "next"
+  },
+  "files": [
+    "lib",
+    "runtime",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "plugin",
+    "huaqiu",
+    "pcb",
+    "schematic",
+    "eda",
+    "hqpcb-lite"
+  ],
+  "engines": {
+    "node": "^22.13.0 || >=23.4.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1",
+    "react": "^18"
+  },
+  "dependencies": {
+    "@huaqiu/js-gerbv": "^0.2.22",
+    "@turf/turf": "^7.5.1",
+    "@xmldom/xmldom": "^0.9.12",
+    "clipper2-js": "^1.2.4",
+    "clipper2-wasm": "0.4.0",
+    "jszip": "^3.10.1",
+    "pngjs": "^7.0.0",
+    "polygon-clipping": "^0.15.7"
+  },
+  "scripts": {
+    "build": "node ../../scripts/prepare-engine.mjs && node scripts/clean.mjs && tsc -p tsconfig.json && tsc -p tsconfig.web.json && node scripts/assets.mjs",
+    "typecheck": "node ../../scripts/prepare-engine.mjs && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "test": "pnpm run build && pnpm run test:built",
+    "check": "pnpm run typecheck && pnpm run test",
+    "package:plugin": "pnpm run build && node scripts/package.mjs",
+    "test:built": "node --import tsx --test tests/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/pngjs": "^6.0.5",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "swagger-ui-dist": "^5.36.0"
+  }
+}

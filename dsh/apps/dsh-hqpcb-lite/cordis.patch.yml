@@ -1,0 +1,6 @@
+# @huaqiu/dsh-hqpcb-lite — DSH standalone plugin bundle patch.
+# `inject` MUST match `lib/index.mjs` (`export const inject`).
+- insert:
+    - id: huaqiu-dsh-hqpcb-lite
+      name: '@huaqiu/dsh-hqpcb-lite'
+      inject: ['skills', 'tools', 'sessions']

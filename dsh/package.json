@@ -1,0 +1,23 @@
+{
+  "name": "dsh-hqpcb-lite",
+  "version": "0.1.0-20261222.1",
+  "private": true,
+  "description": "Workspace for the DSH HQPCB Lite plugin",
+  "packageManager": "pnpm@11.28.5",
+  "engines": {
+    "node": "^22.13.0 || >=23.4.0"
+  },
+  "scripts": {
+    "build": "pnpm --filter @huaqiu/dsh-hqpcb-lite run build",
+    "typecheck": "pnpm --filter @huaqiu/dsh-hqpcb-lite run typecheck",
+    "check": "pnpm --filter @huaqiu/dsh-hqpcb-lite run check",
+    "test": "pnpm --filter @huaqiu/dsh-hqpcb-lite run test",
+    "build:dsh-plugin": "pnpm run build",
+    "check:dsh-plugin": "pnpm run check",
+    "check:publish": "pnpm pack:plugin && node apps/dsh-hqpcb-lite/scripts/check-publish.mjs",
+    "pack:plugin": "pnpm --filter @huaqiu/dsh-hqpcb-lite run package:plugin",
+    "package:dsh-plugin": "pnpm run pack:plugin",
+    "release:local": "node scripts/release-local.mjs",
+    "test:release": "node --test scripts/*.test.mjs"
+  }
+}

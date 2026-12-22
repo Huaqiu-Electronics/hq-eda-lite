@@ -691,6 +691,11 @@ export function writePads(ctx: WriteCtx, src: AltiumBoard): void {
   const topCu: number = LayerType.Conductor1;
   const botCu: number = topCu + ctx.copper - 1;
 
+  // Logos and mechanical components can have a footprint but no electrical pads.
+  // Append them so existing definitions and pad IDs keep their allocation order.
+  for (const ci of ctx.compIdByIndex.keys()) {
+    if (!byComp.has(ci)) byComp.set(ci, []);
+  }
   for (const [ci, padIdxs] of byComp) {
     let compId = ci < 0 ? freeCompId : ctx.compIdByIndex.get(ci);
     let parentNode = ci < 0 ? freeCompNode : ctx.compNodeByIndex.get(ci);

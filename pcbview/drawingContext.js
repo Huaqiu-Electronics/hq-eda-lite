@@ -89,7 +89,7 @@
     } }
   }
 
-  window.bindDrawingContext = (kind, read, restore) => {
+  window.bindDrawingContext = (kind, read, restore, control) => {
     let port, applying = false
     function publish() {
       if (!port || applying) return
@@ -101,6 +101,15 @@
       port?.close()
       port = e.ports[0]
       port.onmessage = ({ data }) => {
+        if (kind === 'schematic' && data?.command && control) {
+          const { command } = data
+          if (command.expires <= Date.now()) return
+          let result
+          try { result = control(command) } catch { result = { status: 'unavailable' } }
+          publish()
+          port.postMessage({ reply: { id: command.id, ...result } })
+          return
+        }
         if (!Array.isArray(data) || !data.every(id => typeof id === 'string')) return
         applying = true
         try { restore(new Set(data)) } finally { applying = false }
