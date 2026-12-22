@@ -4,7 +4,7 @@ import { parsePadstack } from "./padstack";
 import { numInt, numReal, parseArc, propertyValue, readAt, readLayer, readNetId, readNetName, readWidth, collectCustomPrimitiveRings, readPts, readStrokeType, readStrokeWidth, readXy, readYes, roundedRectStrokePts, trapezoidPadPts } from "./scanUtil";
 import { chamferedRectPts, mergeCustomPadOutline } from "./customPadUnion";
 import { KicadBoard, KicadFp, KicadFpModel, KicadPad } from "./types";
-import { pushCubicCurveLines, readLayerList, clonePts, parseArcNode, readFilled, readHatch, parseCircleNode } from "./scanShapes";
+import { pushCubicCurveLines, readLayerList, clonePts, parseArcNode, readFilled, readHatch, closedShapePaint, polygonPlotWidth, parseCircleNode } from "./scanShapes";
 import { isFpGfxLayer, parseTextNode } from "./scanText";
 
 function parsePad(node: KicadNode): KicadPad | null {
@@ -372,7 +372,8 @@ export function addFpGraphics(board: KicadBoard, fp: KicadNode, ownerRef: string
     };
     for (const layer of resolved) {
       if (!isFpGfxLayer(layer)) continue;
-      board.polys.push({ ...base, pts: clonePts(base.pts), layer });
+      const widthMm = polygonPlotWidth(gr, resolved, layer, base.widthMm, board.setup.solderMaskMarginMm);
+      board.polys.push({ ...base, pts: clonePts(base.pts), layer, widthMm });
     }
   }
   for (const gr of children(fp, "fp_rect")) {
@@ -385,16 +386,15 @@ export function addFpGraphics(board: KicadBoard, fp: KicadNode, ownerRef: string
     const resolved = layers.length ? layers : ["F.SilkS"];
     const base = {
       pts: roundedRectStrokePts(s.x, s.y, e.x, e.y, rr),
-      widthMm: readStrokeWidth(gr, 0.12),
+      ...closedShapePaint(gr),
       strokeType: readStrokeType(gr),
-      hatch: readHatch(gr),
-      filled: readFilled(gr),
       ownerRef,
       fromRect: true as const,
     };
     for (const layer of resolved) {
       if (!isFpGfxLayer(layer)) continue;
-      board.polys.push({ ...base, pts: clonePts(base.pts), layer });
+      const widthMm = polygonPlotWidth(gr, resolved, layer, base.widthMm, board.setup.solderMaskMarginMm);
+      board.polys.push({ ...base, pts: clonePts(base.pts), layer, widthMm });
     }
   }
   for (const t of children(fp, "fp_text")) {

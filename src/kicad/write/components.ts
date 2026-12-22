@@ -4,7 +4,7 @@ import type { KicadBoard, KicadFp, KicadPad, KicadSeg } from "../types";
 import { LayerType, mapKicadLayer, mmToStore, mmToStoreGerber6 } from "../layers";
 import { linkedFace } from "../padFace";
 import { KICAD_ARC_HIGH_DEF_IU, kicadInflatePathsRoundMm, padUnionMm, type Pt2 } from "../kicadClipperSync";
-import { growOutlineRound, mergeCustomPadOutline } from "../customPadUnion";
+import { growOutlineRound } from "../customPadUnion";
 import { writePadGeometryContour } from "../../board/padContour";
 import { TBL } from "./ids";
 import { WriteCtx, resolveNet } from "./context";
@@ -75,10 +75,10 @@ function padstackKey(
   return "kicad_" + crypto.createHash("sha256").update(payload).digest("hex").slice(0, 16);
 }
 
-/** KiCad 原生 custom 阻焊。余量和公差均在偏移前转换为纳米，负余量可能使开窗消失。 */
-function customMaskOutline(base: Pt2[], marginMm: number, errorIu: number): Pt2[] {
+/** 自定义盘的有符号偏移。仅阻焊最小桥宽流程把外侧公差加到余量，负余量可能使开窗消失。 */
+function offsetCustomFace(base: Pt2[], marginMm: number, errorIu: number, outsideIu = 0): Pt2[] {
   const marginIu = Math.sign(marginMm) * mmToStore(Math.abs(marginMm));
-  const deltaIu = marginIu + errorIu;
+  const deltaIu = marginIu + outsideIu;
   if (deltaIu === 0) return base;
   const paths = kicadInflatePathsRoundMm([{ outer: base, holes: [] }], deltaIu / 1e6, errorIu);
   if (paths.length <= 1) return paths[0] ?? [];
@@ -318,13 +318,17 @@ function ensurePadstack(
         });
         const merged = linkedFace(padUnionMm([base, ...strokes]));
         if (!merged) throw new Error("自定义焊盘的阻焊描边并集无法闭合");
-        return customMaskOutline(merged, marginMm, errorIu);
+        return offsetCustomFace(merged, marginMm, errorIu, errorIu);
       }
-      return customMaskOutline(base, marginMm, errorIu);
+      return offsetCustomFace(base, marginMm, errorIu, errorIu);
     }
     if (!(Math.abs(marginMm) > 1e-12)) return base;
     // 已成面的铜轮廓直接偏移，不能再次按图元并集或简化。
-    if (marginMm < 0) return mergeCustomPadOutline("rect", 0, 0, [base], marginMm);
+    if (marginMm < 0) {
+      // 锡膏直接内缩成面后的轮廓，工程公差只控制圆角离散，不额外扩大开窗。
+      const errorIu = layer === "paste" ? ctx.src.setup.maxErrorIu : undefined;
+      return offsetCustomFace(base, marginMm, errorIu ?? KICAD_ARC_HIGH_DEF_IU);
+    }
     return growOutlineRound(base, marginMm);
   };
 

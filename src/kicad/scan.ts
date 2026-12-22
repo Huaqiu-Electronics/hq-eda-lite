@@ -38,7 +38,7 @@ import { applyKnockoutRenderCaches } from "./knockoutCache";
 import { appendKicadBarcodes } from "./barcode";
 import { KicadArc, KicadBoard, KicadCircle, KicadLine, KicadPoly, KicadStackLayer, KicadText, KicadVia, emptyBoard } from "./types";
 import { pushLegacyDimension, pushAlignedDimension, pushOrthogonalDimension } from "./scanDimensions";
-import { pushCubicCurveLines, numProp, readLayerList, clonePts, parseArcNode, readFilled, readHatch, parseCircleNode } from "./scanShapes";
+import { pushCubicCurveLines, numProp, readLayerList, clonePts, parseArcNode, readFilled, readHatch, closedShapePaint, polygonPlotWidth, parseCircleNode } from "./scanShapes";
 import { isFpGfxLayer, fpTextDrawAngleDeg, parseTextNode, appendKicadTable, appendTextRenderCache } from "./scanText";
 import { parseFootprint, addFpGraphics } from "./scanFootprints";
 
@@ -515,7 +515,8 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
       ownerRef: "",
     };
     for (const layer of resolved) {
-      board.polys.push({ ...base, pts: clonePts(base.pts), layer });
+      const widthMm = polygonPlotWidth(gr, resolved, layer, base.widthMm, board.setup.solderMaskMarginMm);
+      board.polys.push({ ...base, pts: clonePts(base.pts), layer, widthMm });
     }
   }
   for (const gr of children(root, "gr_rect")) {
@@ -528,15 +529,14 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
     const resolved = layers.length ? layers : [""];
     const base = {
       pts: roundedRectStrokePts(s.x, s.y, e.x, e.y, rr),
-      widthMm: readStrokeWidth(gr, 0.12),
+      ...closedShapePaint(gr),
       strokeType: readStrokeType(gr),
-      hatch: readHatch(gr),
-      filled: readFilled(gr),
       ownerRef: "",
       fromRect: true as const,
     };
     for (const layer of resolved) {
-      board.polys.push({ ...base, pts: clonePts(base.pts), layer });
+      const widthMm = polygonPlotWidth(gr, resolved, layer, base.widthMm, board.setup.solderMaskMarginMm);
+      board.polys.push({ ...base, pts: clonePts(base.pts), layer, widthMm });
     }
   }
   // dimension：嵌套 gr_text 不在根上；须先展开几何+文字（0009/0835 Edge）。

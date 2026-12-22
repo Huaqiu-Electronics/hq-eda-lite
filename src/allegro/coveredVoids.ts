@@ -5,7 +5,7 @@ import type { AllegroBoard, AllegroPoly, AllegroPt } from "./types.js";
 type Pt = { x: number; y: number };
 type Box = { left: number; bottom: number; right: number; top: number };
 type Disk = { index: number; ring: AllegroPt[] };
-type Material = { key: number; outer: Pt[]; box: Box; excluded: Box[]; disks: Map<string, Disk[]> };
+type Material = { ring: AllegroPt[]; key: number; outer: Pt[]; box: Box; excluded: Box[]; disks: Map<string, Disk[]> };
 
 function bounds(pts: readonly Pt[]): Box {
   const first = pts[0]!;
@@ -176,6 +176,88 @@ function trimSlot(hole: AllegroPt[], owner: number, group: Material[]): AllegroP
   return result ?? hole;
 }
 
+/** 单条轴向直边横贯矩形且其余边及内孔都与之相离，差集仍是矩形。 */
+function trimRectangle(hole: AllegroPt[], owner: number, group: Material[], target: Box): AllegroPt[] {
+  if (hole.some(p => p.widthMm !== 0)) return hole;
+  let result: AllegroPt[] | undefined;
+  for (const s of group) {
+    if (s.key === owner || !intersects(s.box,target) || s.excluded.some(b => intersects(b,target))) continue;
+    let edge: { axis: "x" | "y"; cut: number } | undefined, inside = false, valid = true;
+    for (let i = 0; i < s.outer.length; i++) {
+      const p = s.outer[i]!, q = s.outer[(i+1)%s.outer.length]!;
+      // 左下角的奇偶性决定被覆盖的一侧，与环的绕向无关。
+      if ((p.y > target.bottom) !== (q.y > target.bottom)) {
+        const det = BigInt(q.x-p.x)*BigInt(target.bottom-p.y)-BigInt(target.left-p.x)*BigInt(q.y-p.y);
+        if (q.y > p.y ? det > 0n : det < 0n) inside = !inside;
+      }
+      const b = bounds([p,q]);
+      if (!intersects(b,target)) continue;
+      if (edge) { valid = false; break; }
+      if (p.y === q.y && b.left < target.left && b.right > target.right &&
+          p.y > target.bottom && p.y < target.top) edge = {axis:"y",cut:p.y};
+      else if (p.x === q.x && b.bottom < target.bottom && b.top > target.top &&
+          p.x > target.left && p.x < target.right) edge = {axis:"x",cut:p.x};
+      else { valid = false; break; }
+    }
+    if (!valid || !edge) continue;
+    if (result) return hole;
+    const {axis,cut} = edge;
+    const prop = axis === "x" ? "xMm" : "yMm";
+    result = hole.map(p => (mmToStore(p[prop]) < cut) === inside ? {...p,[prop]:cut/1e6} : {...p});
+  }
+  return result ?? hole;
+}
+
+/** 在同网岛的直边与 VOID 弧段的真实交点处分段。保留原生圆心、半径和方向。 */
+function splitCrossings(hole: AllegroPt[], owner: number, group: Material[], grid: number): AllegroPt[] {
+  if (!(grid > 0) || hole.length < 2 || !hole.some(p => p.isArc)) return hole;
+  const out: AllegroPt[] = [];
+  for (let i = 0; i < hole.length; ++i) {
+    const arc = hole[i]!, start = hole[(i+hole.length-1)%hole.length]!;
+    if (!arc.isArc || arc.widthMm || !(arc.radiusMm > 0) ||
+        (start.xMm === arc.xMm && start.yMm === arc.yMm)) { out.push(arc); continue; }
+    const {cxMm:cx,cyMm:cy,radiusMm:r} = arc;
+    const box = supportBox(arc);
+    const a0 = Math.atan2(start.yMm-cy,start.xMm-cx);
+    const sweep = (x:number,y:number) => {
+      const d = (Math.atan2(y-cy,x-cx)-a0)*(arc.clockwise ? -1 : 1);
+      return d < 0 ? d+2*Math.PI : d;
+    };
+    const span = sweep(arc.xMm,arc.yMm);
+    const cuts = new Map<string,{angle:number,point:AllegroPt}>();
+    // 只使用未裁剪的轮廓。端点和相切不产生新的交叉，保留原有分段。
+    for (const s of group) {
+      if (s.key === owner || !intersects(s.box,box)) continue;
+      // 内孔或外弧可能参与交界时，不能只按直边切开原弧。
+      if (s.excluded.some(b => intersects(b,box))) continue;
+      const contour = s.ring;
+      for (let j = 0; j < contour.length; ++j) {
+        const p = contour[j]!, q = contour[(j+1)%contour.length]!;
+        if (q.isArc || q.widthMm || Math.min(p.xMm,q.xMm)>cx+r || Math.max(p.xMm,q.xMm)<cx-r ||
+            Math.min(p.yMm,q.yMm)>cy+r || Math.max(p.yMm,q.yMm)<cy-r) continue;
+        const dx = q.xMm-p.xMm, dy = q.yMm-p.yMm, x = p.xMm-cx, y = p.yMm-cy;
+        const a = dx*dx+dy*dy, b = x*dx+y*dy, disc = a*r*r-(x*dy-y*dx)**2;
+        if (!(disc>0)) continue;
+        for (const t of [(-b-Math.sqrt(disc))/a,(-b+Math.sqrt(disc))/a]) {
+          if (!(t>0 && t<1)) continue;
+          const ix = p.xMm+t*dx, iy = p.yMm+t*dy, angle = sweep(ix,iy);
+          if (!(angle>0 && angle<span)) continue;
+          const u = Math.round(ix/grid), v = Math.round(iy/grid);
+          if ([start,arc].some(e => Math.round(e.xMm/grid)===u && Math.round(e.yMm/grid)===v)) continue;
+          // 舍入不能翻转原生弧的角序，或跨过已有端点。
+          const snapped = sweep(u*grid,v*grid);
+          if (!(snapped>0 && snapped<span)) continue;
+          cuts.set(u+":"+v,{angle:snapped,point:{...arc,xMm:u*grid,yMm:v*grid}});
+        }
+      }
+    }
+    for (const cut of [...cuts.values()].sort((a,b)=>a.angle-b.angle)) out.push(cut.point);
+    out.push(arc);
+  }
+  return out.length === hole.length ? hole : out;
+}
+
+
 function materialFor(p: AllegroPoly): Material | undefined {
   if (!p.sourceKey) return;
   const outer = chordRing(p.pts);
@@ -185,7 +267,8 @@ function materialFor(p: AllegroPoly): Material | undefined {
   for (const pnt of p.pts) {
     if (!pnt.isArc) continue;
     if (!(pnt.radiusMm > 0)) return;
-    holes.push(supportBox(pnt));
+    const arc = supportBox(pnt);
+    holes.push(arc);
   }
   // 孔序与 excluded 前半段一一对应。保留归一化前的原生段，避免依赖处理顺序。
   const disks = new Map<string, Disk[]>();
@@ -196,7 +279,7 @@ function materialFor(p: AllegroPoly): Material | undefined {
     list.push({index,ring});
     disks.set(key,list);
   });
-  return { key: p.sourceKey, outer, box: bounds(outer), excluded: holes as Box[], disks };
+  return { ring:p.pts, key: p.sourceKey, outer, box: bounds(outer), excluded: holes as Box[], disks };
 }
 
 /** 同网材料取并集时，完整覆盖环带的两个同心开窗取交集。仍保留中心无铜区。 */
@@ -226,7 +309,7 @@ export function normalizeCoveredAllegroVoids(board: AllegroBoard): void {
     if (group) group.push(material);
     else groups.set(key, [material]);
   }
-  let removed = 0, reduced = 0, clipped = 0;
+  let removed = 0, reduced = 0, clipped = 0, divided = 0;
   for (const p of board.pours) {
     if (!p.sourceKey || !p.netName || board.plotNegByLayer[p.layerIndex]) continue;
     const group = groups.get(`${p.layerIndex}:${p.netName}`);
@@ -241,9 +324,14 @@ export function normalizeCoveredAllegroVoids(board: AllegroBoard): void {
       if (redundant) removed++;
       return !redundant;
     }).map(hole => {
-      const slot = trimSlot(hole,p.sourceKey!,group);
+      const rect = rectangle(hole);
+      const slot = rect ? trimRectangle(hole,p.sourceKey!,group,rect) : trimSlot(hole,p.sourceKey!,group);
       if (slot !== hole) clipped++;
-      return slot;
+      // 跨岛的整圆也有交点；只在几何被裁剪时沿用新生成的边。
+      if (slot !== hole || rect) return slot;
+      const split = splitCrossings(hole,p.sourceKey!,group,board.units?.rawToMm(1) ?? 0);
+      divided += split.length-hole.length;
+      return split;
     });
     // The editable boundary keeps its original holes; only plotted ACTUAL is normalized.
     if (normalized.length !== p.holes.length || normalized.some((h,i) => h !== p.holes[i])) {
@@ -251,7 +339,8 @@ export function normalizeCoveredAllegroVoids(board: AllegroBoard): void {
       p.holes = normalized;
     }
   }
-  if (clipped) board.notes.push(`ACTUAL 同网部分覆盖的长圆 VOID：${clipped}`);
+  if (divided) board.notes.push(`ACTUAL 同网岛与开窗弧交点：${divided}`);
+  if (clipped) board.notes.push(`ACTUAL 同网部分覆盖的矩形或长圆 VOID：${clipped}`);
   if (removed) board.notes.push(`ACTUAL 同网实铜完整覆盖的矩形或长圆 VOID：${removed}`);
   if (reduced) board.notes.push(`ACTUAL 同网同心孔取交集：${reduced}`);
 }

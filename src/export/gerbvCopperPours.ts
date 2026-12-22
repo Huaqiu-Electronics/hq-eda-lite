@@ -1,3 +1,4 @@
+import { rectClearIndex } from "./gerbvRectClear";
 import Clipper from "../kicadToVenus/vendor/clipper.cjs";
 import { cellInt } from "../../orm";
 import { pinGeometry } from "../board/pinGeometry";
@@ -598,7 +599,9 @@ export function renderGerbvCopperPours(context: GerbvSession) {
     }
   }
 
-  for (const { rid, lid, outers, holes } of prepared) {
+  // 仅共边的矩形开窗随相邻 DARK 完成后曝光，其余矩形维持内联顺序。
+  const pendingRects = new Map<number, PourFlash[]>();
+  for (const [index, { rid, lid, outers, holes }] of prepared.entries()) {
     // Altium 负片平面：仍跳过正片铺铜（开窗走 AD 规则路径）。
     if (altiumNegPlaneIds.has(lid)) continue;
     // 负片暗孔在全部 ACTUAL 开窗之后曝光，盘闪仍由 padstack 路径负责。
@@ -634,8 +637,13 @@ export function renderGerbvCopperPours(context: GerbvSession) {
         // ACTUAL defines the void independently of nearby pads, nets and thermal connectivity.
         const flash = planeFlashFromHole(hs, context) ??
           (exportProfile.vendor === "allegro" ? allegroClearObround(hs) : null);
-        if (flash && canFlashHole(img, flash)) clearFlashes.push(flash);
-        else polyHoles.push(hs);
+        if (!flash || !canFlashHole(img, flash)) polyHoles.push(hs);
+        else if (flash.shape === "rect" && exportProfile.vendor === "allegro") {
+          const at = rectClearIndex(hs, prepared, index);
+          const list = pendingRects.get(at) ?? [];
+          list.push(flash);
+          pendingRects.set(at, list);
+        } else clearFlashes.push(flash);
       }
     } else {
       polyHoles.push(...holes);
@@ -650,8 +658,7 @@ export function renderGerbvCopperPours(context: GerbvSession) {
     for (let i = 1; i < outers.length; i++) {
       fillRegionWithHoleSegs(img, outers[i], [], false, 0.1, false, cadenceLpc);
     }
-    // A rectangular VOID replaces an inline LPC region. Preserve its order relative to
-    // subsequent ACTUAL islands, including islands with holes of their own.
+    for (const flash of pendingRects.get(index) ?? []) emitPlaneHoleFlash(img, flash, true);
     for (const flash of clearFlashes) {
       if (flash.shape === "rect") emitPlaneHoleFlash(img, flash, true);
       else deferredClears.push({ lid, flash });

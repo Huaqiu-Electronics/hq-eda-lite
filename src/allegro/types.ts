@@ -167,7 +167,7 @@ export interface AllegroPoly {
   layerIndex: number;
   netName: string;
   pts: AllegroPt[];
-  /** Source SHAPE object key (@+4); used with ScanVoids dropBarePlanes. */
+  /** SHAPE 源键，标识独立铜岛及其 VOID 的父对象。 */
   sourceKey?: number;
   /** ETCH VOID rings. Empty for board outlines. */
   holes: AllegroPt[][];

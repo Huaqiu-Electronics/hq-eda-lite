@@ -138,3 +138,66 @@ test("支撑圆、内孔或边界可能接触时保留开窗，负片和异网�
     assert.equal(b.pours[0]!.holes.length,1);
   }
 });
+
+test("同网直边横贯矩形时保留未覆盖侧，跨岛与绕向无关",()=>{
+  for (const reverse of [true,false]) {
+    const ring=box(2), board=fixture(ring), [owner,cover]=board.pours;
+    cover!.pts=[point(-4,1),point(4,1),point(4,4),point(-4,4)];
+    if (reverse) { cover!.pts.reverse(); board.pours.reverse(); }
+    normalizeCoveredAllegroVoids(board);
+    assert.deepEqual(owner!.holes[0]!.map(p=>p.yMm),[-2,-2,1,1]);
+    assert.equal(owner!.sourceHoles![0],ring);
+    normalizeCoveredAllegroVoids(board);
+    assert.deepEqual(owner!.holes[0]!.map(p=>p.yMm),[-2,-2,1,1]);
+  }
+});
+
+test("覆盖岛内孔、多边切入和接触端点都不能证明矩形的差集",()=>{
+  for (const mode of ["inner","corner","touch","foreign","negative","stroke"]) {
+    const ring=box(2), board=fixture(ring), cover=board.pours[1]!;
+    const x=mode==="touch" ? 2 : mode==="corner" ? 1 : 4;
+    cover.pts=[point(-4,1),point(x,1),point(x,4),point(-4,4)];
+    if (mode==="inner") cover.holes.push(box(1.5));
+    if (mode==="foreign") cover.netName="VCC";
+    if (mode==="negative") board.plotNegByLayer[0]=true;
+    if (mode==="stroke") ring[0]!.widthMm=0.05;
+    normalizeCoveredAllegroVoids(board);
+    assert.equal(board.pours[0]!.holes[0],ring,mode);
+  }
+});
+
+test("开窗弧按同网直边的两个真交点顺序分段，保留弧向与原网格",()=>{
+  for (const mode of ["cut","reverse","tangent","miss","negative","foreign","arc","hole"]) {
+    // 半圆从左至右顺时针经过上方，两条竖边与其相交于 (±3,4)。
+    const ring=[point(-5,0),{...point(5,0),isArc:true,clockwise:true,radiusMm:5},
+      point(5,-1),point(-5,-1)];
+    if (mode==="reverse") {
+      ring[1]!.clockwise=false;
+      ring[0]!.xMm=5;ring[1]!.xMm=-5;
+      ring[2]!.xMm=-5;ring[3]!.xMm=5;
+    }
+    const board=fixture(ring), [owner,cover]=board.pours;
+    Object.assign(board,{units:{rawToMm:(v:number)=>v/100}});
+    const x=mode==="tangent" ? 5 : 3, top=mode==="miss" ? 2 : 6;
+    // 相切用例的底边放在半圆以下，避免底边自身又穿过两次圆弧。
+    const bottom=mode==="tangent" ? -2 : 1;
+    cover!.pts=[point(-x,bottom),point(x,bottom),point(x,top),point(-x,top)];
+    if (mode==="negative") board.plotNegByLayer[0]=true;
+    if (mode==="arc") Object.assign(cover!.pts[1]!,{isArc:true,cyMm:bottom,radiusMm:x});
+    if (mode==="hole") cover!.holes.push(box(1).map(p=>({...p,yMm:p.yMm+4})));
+    if (mode==="foreign") cover!.netName="VCC";
+    normalizeCoveredAllegroVoids(board);
+    if (mode!=="cut" && mode!=="reverse") {
+      assert.equal(owner!.holes[0],ring,mode);
+      continue;
+    }
+    const split=owner!.holes[0]!;
+    const first=mode==="cut" ? -3 : 3;
+    assert.equal(split.length,6);
+    assert.deepEqual(split.slice(1,3).map(p=>[p.xMm,p.yMm]),[[first,4],[-first,4]]);
+    assert.ok(split.slice(1,4).every(p=>p.isArc && p.radiusMm===5 && p.clockwise===(mode==="cut")));
+    assert.equal(owner!.sourceHoles![0],ring);
+    normalizeCoveredAllegroVoids(board);
+    assert.deepEqual(owner!.holes[0],split);
+  }
+});
