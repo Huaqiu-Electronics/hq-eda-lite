@@ -3,7 +3,6 @@ import { BoxIndex } from "../../geometry/boxIndex";
 import type { CurvePoint, CurveSet } from "../../geometry/curveTypes";
 import { ClipRegionBool } from "../../geometry/clipRegionBool";
 import { EngineeringCover } from "../../geometry/engineeringCover";
-import { engineeringRound } from "../../geometry/engineeringPrecision";
 import type { PadShapeInput } from "./padShape";
 import { CopperPadShape } from "./padShape";
 import { ThermalProof } from "./thermalProof";
@@ -16,12 +15,12 @@ export type CopperThermal = {
   shape?: PadShapeInput;
   /** KiCad 通孔的实际钻孔轮廓，单位 DBU。原生计划不提供，保持盘边搭接。 */
   kicadDrill?: PadShapeInput;
-  fixedWidth?: boolean;
+  fixedWidth?: boolean; bridgeAngleDeg?: number;
   pattern: "ortho" | "diag" | "eight"; min: number; max: number;
 };
 
-type Spoke = { band: CurveSet; joint: CurveSet; landing: CurveSet; metal: CurveSet };
-type ThermalGroup = { pad: CopperThermal; grown: CurveSet; spokes: Spoke[] };
+type Spoke = { landing: CurveSet; metal: CurveSet };
+type ThermalGroup = { pad: CopperThermal; spokes: Spoke[] };
 
 
 /** 普通铜与热桥分阶段；热桥只读取稳定普通铜，全部合格贡献最后一次合并。 */
@@ -49,102 +48,68 @@ export class ThermalGeometry {
   }
 
   generate(pads: CopperThermal[], ordinary: CurveSet, safe: CurveSet, minWidth: number,
-    limits?: { routeOut: CurveSet; routeIn?: CurveSet }, mechanical: CurveSet = []) {
+    limits?: { routeOut: CurveSet; routeIn?: CurveSet },
+    timing: Record<string, number> = {}, counts: Record<string, number> = {}) {
+    let last = performance.now();
+    const stamp = (key: string) => {
+      const now = performance.now();
+      timing[key] = (timing[key] ?? 0) + now - last;
+      last = now;
+    };
+    counts.pads = pads.length;
+    counts.candidates = 0;
     if (!pads.length) return { curves: ordinary, roots: [] as CurveSet, report: [] as { source: string; count: number; min: number; max: number; ok: boolean }[] };
     const routes = new CopperRouteLimits(this.clip, limits);
     const groups: ThermalGroup[] = pads.map(pad => {
       const grown = this.shape.expand(pad, 0), window = this.window(pad, grown, minWidth);
-      const plane = this.clip.run("intersection", window, this.local(ordinary, window));
-      const allowed = this.clip.run("intersection", window, this.local(safe, window));
+      stamp("window_ms");
+      const nearby = this.local(ordinary, window);
+      stamp("ordinary_query_ms");
+      const plane = this.clip.run("intersection", window, nearby);
+      stamp("ordinary_clip_ms");
+      const permitted = this.local(safe, window);
+      stamp("safe_query_ms");
+      const allowed = this.clip.run("intersection", window, permitted);
+      stamp("safe_clip_ms");
       const spokes: Spoke[] = [];
-      const holes = mechanical.length && pad.kicadDrill ? this.local(mechanical, window) : [];
-      for (const angle of this.directions(pad)) {
+      const directions = this.directions(pad);
+      stamp("directions_ms");
+      for (const angle of directions) {
         if (spokes.length >= pad.max) break;
-        const spoke = this.candidate(pad, grown, angle, minWidth, plane, allowed, routes, holes);
+        counts.candidates++;
+        const spoke = this.candidate(pad, grown, angle, plane, allowed, routes);
         if (spoke) spokes.push(spoke);
       }
+      stamp("candidates_ms");
       // 数量下限作用于整组；不足时不保留部分桥，也不保留其孤岛根。
-      return { pad, grown, spokes: spokes.length >= pad.min ? spokes : [] };
+      return { pad, spokes: spokes.length >= pad.min ? spokes : [] };
     });
-    let curves = this.join(ordinary, groups);
-    const limit = groups.reduce((n, group) => n + group.spokes.length, 0);
-    // 合并后重证，只撤回真实贡献；邻桥及原普通铜始终从原独立贡献保护。
-    for (let pass = 0; pass <= limit; pass++) {
-      let changed = false;
-      for (const group of groups) {
-        const material = this.clip.run("union", this.local(curves, this.window(group.pad, group.grown, minWidth)), group.pad.body);
-        const proved = group.spokes.filter(spoke => this.cover.covers(spoke.band, material) &&
-          this.cover.covers(spoke.joint, material));
-        if (proved.length === group.spokes.length) continue;
-        group.spokes = proved.length >= group.pad.min ? proved : [];
-        changed = true;
-      }
-      if (!changed) return { curves, roots: groups.flatMap(group => group.spokes.flatMap(spoke => spoke.landing)),
-        report: groups.map(({ pad, spokes }) => ({ source: pad.id, count: spokes.length,
-          min: pad.min, max: pad.max, ok: spokes.length >= pad.min })) };
-      curves = this.join(ordinary, groups);
-    }
-    throw new Error("copper.thermal_convergence");
+    // 每条入选热桥均已用实际裁剪后的铜验证桥带和落脚连接。统一合并，岛归属由调用方计算。
+    const curves = this.clip.run("union", ordinary, groups.flatMap(group => group.spokes.flatMap(spoke => spoke.metal)));
+    stamp("join_ms");
+    return { curves, roots: groups.flatMap(group => group.spokes.flatMap(spoke => spoke.landing)),
+      report: groups.map(({ pad, spokes }) => ({ source: pad.id, count: spokes.length,
+        min: pad.min, max: pad.max, ok: spokes.length >= pad.min })) };
   }
 
-  private join(ordinary: CurveSet, groups: ThermalGroup[]) {
-    return this.clip.run("union", ordinary, groups.flatMap(group => group.spokes.flatMap(spoke => spoke.metal)));
-  }
-
-  private candidate(pad: CopperThermal, grown: CurveSet, angle: number, minWidth: number,
-    ordinary: CurveSet, safe: CurveSet, routes: CopperRouteLimits, holes: CurveSet): Spoke | undefined {
-    const c = Math.cos(angle), s = Math.sin(angle);
-    // 沿原中心射线求名义外形出口；投影仅构造候选，资格由完整整数带覆盖证明。
-    let reach = 0;
-    for (const region of grown) for (const edge of region.outer) {
-      const ax = edge.a.x - pad.center.x, ay = edge.a.y - pad.center.y;
-      const dx = edge.b.x - edge.a.x, dy = edge.b.y - edge.a.y, denominator = c * dy - s * dx;
-      if (Math.abs(denominator) < 1e-12) continue;
-      const along = (ax * dy - ay * dx) / denominator, t = (ax * s - ay * c) / denominator;
-      if (t >= 0 && t <= 1) reach = Math.max(reach, along);
-    }
-    if (!(reach > 0)) return;
-    const first = pad.body[0]?.outer[0];
-    const circular = pad.shape?.shape === "circle" || (!pad.shape && first?.center &&
-      pad.body.length === 1 && pad.body[0].outer.every(edge => edge.center?.x === first.center!.x &&
-        edge.center?.y === first.center!.y && edge.radius === first.radius));
-    const diagonal = Math.abs(Math.abs(c) - Math.abs(s)) < 1e-12;
-    // 固定宽圆盘45度路径沿轴增加最小铜宽半孔径对角线，不能以增大gap替代。
-    const advance = circular && diagonal && pad.fixedWidth !== false && minWidth > 0 ? Math.ceil(minWidth / Math.sqrt(2)) : 0;
-    const end = advance + Math.ceil(reach) + Math.max(Math.floor(minWidth / 2), 2 * this.clip.curveError, 4) + 1;
-    const nominal = this.shape.rectangle(pad, angle, 0, end, pad.width);
-    const far = nominal[0].outer.map(edge => edge.a).sort((a, b) => b.x * c + b.y * s - a.x * c - a.y * s);
-    const tip = { x: engineeringRound((far[0].x + far[1].x) / 2), y: engineeringRound((far[0].y + far[1].y) / 2) };
+  private candidate(pad: CopperThermal, grown: CurveSet, angle: number,
+    ordinary: CurveSet, safe: CurveSet, routes: CopperRouteLimits): Spoke | undefined {
     const proof = new ThermalProof(this.clip);
-    if (!proof.tipAllows(pad.center, tip, pad.width, ordinary)) return;
-    const capsule = this.clip.stroke({ a: pad.center, b: tip }, Math.ceil(pad.width / 2));
-    const footprint = this.shape.convex(this.clip.run("union", capsule, nominal));
-    if (!routes.allows(footprint)) return;
-    const raw = this.clip.run("difference", footprint, pad.body);
-    const proposal = this.clip.offset(raw, this.landingDepth);
-    let bridge = this.clip.run("intersection", proposal, safe);
-    if (pad.kicadDrill) {
-      // 盘内仅补名义矩形与本体的交集，不能把起点圆帽铺到盘外或跨过禁布边界。
-      const inner = this.clip.run("intersection", nominal, pad.body);
-      const extended = this.clip.run("union", bridge, this.clip.run("intersection", inner, safe));
-      bridge = this.clip.run("difference", extended, new CopperPadShape(this.clip).build(pad.kicadDrill, pad.id));
-    }
-    const material = this.clip.run("union", [...ordinary, ...pad.body], bridge);
-    const checks = [pad.width, Math.max(1, pad.width - 4)].map(width => ({ width, side: 0 }));
-    // 只有非镀孔切到名义桥带时，才在原桥宽内寻找连续的最小铜宽通道。
-    // 检查带偏移不移动实际铜桥，落点和合并后复核均使用同一条带。
-    if (holes.length && minWidth > 0 && minWidth < pad.width && this.clip.run("intersection", nominal, holes).length &&
-        this.cover.covers(nominal, this.clip.run("union", material, holes))) {
-      const margin = Math.floor((pad.width - minWidth) / 2);
-      for (const side of [0, margin, -margin]) checks.push({ width: minWidth, side });
-    }
-    for (const { width, side } of checks) {
-      const axis = side ? { ...pad, center: { x: pad.center.x - s * side, y: pad.center.y + c * side } } : pad;
-      const band = this.shape.rectangle(axis, angle, 0, end, width);
-      if (!this.cover.covers(band, material)) continue;
-      const joint = proof.joint(axis, angle, end, band, footprint, ordinary, material, minWidth, width);
-      if (joint) return { band, joint, landing: this.clip.run("difference", band, grown),
-        metal: this.clip.run("intersection", footprint, bridge) };
+    for (const { end, landing } of proof.windows(pad, angle, grown, ordinary)) {
+      const band = this.shape.rectangle(pad, angle, 0, end, pad.width);
+      if (!routes.allows(band)) continue;
+      // 在裁切前证明整个规定宽度位于允许域，避免斜边求交取整形成亚 DBU 伪缺口。
+      // 本体只提供既有搭接，实际发布仍严格裁到安全域并排除钻孔。
+      if (!this.cover.covers(band, safe) &&
+          !this.cover.covers(band, this.clip.run("union", safe, pad.body))) continue;
+      const raw = pad.kicadDrill ? band : this.clip.run("difference", band, pad.body);
+      let metal = this.clip.run("intersection", raw, safe);
+      if (pad.kicadDrill) {
+        const drill = new CopperPadShape(this.clip).build(pad.kicadDrill, pad.id);
+        if (this.clip.run("intersection", band, this.clip.run("difference", drill, pad.body)).length) continue;
+        metal = this.clip.run("difference", metal, drill);
+      }
+      if (metal.length) return { landing, metal };
     }
     return undefined;
   }
@@ -173,6 +138,12 @@ export class ThermalGeometry {
 
   private directions(pad: CopperThermal) {
     const quarter = Math.PI / 2;
+    // 显式局部角度优先于长圆/矩形的外扩角点方向。实例旋转只叠加一次。
+    if (pad.bridgeAngleDeg != null && pad.pattern !== "eight") {
+      const sign = pad.shape?.mirrored ? -1 : 1;
+      const phase = pad.bridgeAngleDeg * Math.PI / 180;
+      return [0, 1, 2, 3].map(i => pad.angle + sign * (phase + i * quarter));
+    }
     const corner = pad.rectangular ? Math.atan2(pad.h / 2 + pad.gap, pad.w / 2 + pad.gap) : Math.PI / 4;
     const angles = pad.pattern === "diag" ? [] : [0, quarter, Math.PI, 3 * quarter];
     if (pad.pattern !== "ortho") angles.push(corner, Math.PI - corner, Math.PI + corner, 2 * Math.PI - corner);

@@ -1,3 +1,5 @@
+import { packOffset, unpackOffset } from "./packedOffset";
+import { deflateRawSync } from "node:zlib";
 import { performance } from "node:perf_hooks";
 import { CurveMath } from "../../geometry/curveMath";
 import { BoxIndex } from "../../geometry/boxIndex";
@@ -37,7 +39,10 @@ export class CopperNativeRun {
   private readonly expanded = new Map<string, { curves: CurveSet; bytes: number }>();
   private expandedBytes = 0;
   private readonly expandedLimit = 16 * 1024 * 1024;
-  constructor(private readonly turf = new ClipRegionBool()) {}
+  // 每层 worker 独立持有。单独限额，避免大铜皮与普通焊盘互相淘汰。
+  private readonly higherOffsets = new Map<string, { data: Float64Array; bytes: number }>();
+  private higherBytes = 0;
+  constructor(private readonly turf = new ClipRegionBool(), private readonly higherLimit = 64 * 1024 * 1024) {}
 
   /** 仅在同一次批次内复用完整输入一致的展开材料；按估算字节限制保留量。 */
   private material(key: string, build: () => CurveSet): CurveSet {
@@ -120,6 +125,13 @@ export class CopperNativeRun {
     // 热许可域可超出普通铜，障碍粗筛覆盖两者。
     const bounds = this.bounds([...heatSafeBase, ...allowed].flatMap(region => region.outer));
     stamp("base_ms");
+    const expansion: Record<string, number> = {};
+    let expandStart = phase;
+    const markExpansion = (key: string) => {
+      const now = performance.now();
+      expansion[key] = now - expandStart;
+      expandStart = now;
+    };
     const blockers: CurveSet = [], openedBlockers: CurveSet = [], physicalBlockers: CurveSet = [];
     const heatBlockers: CurveSet = [];
     const copperOut = plan.limits?.copperOut ?? [];
@@ -127,8 +139,7 @@ export class CopperNativeRun {
       blockers.push(...boolean.offset(copperOut, guard));
       if (openingRadius) openedBlockers.push(...boolean.offset(copperOut, guard + openingRadius));
     }
-    // 保留非镀孔安全边界，供热桥独立判断裁切来源。其它障碍仍执行原有宽度要求。
-    const mechanical: CurveSet = [];
+    markExpansion("limits_ms");
     for (const item of plan.obstacles) {
       if (!Number.isSafeInteger(item.clearance) || item.clearance < 0) throw new Error("copper.native_clearance");
       const gap = item.baseClearance ?? item.clearance;
@@ -143,12 +154,12 @@ export class CopperNativeRun {
         if (!item.priorityId) {
           physicalBlockers.push(...expand(gap));
           heatBlockers.push(...expand(gap + guard));
-          if (item.mechanical) mechanical.push(...expand(gap + guard));
         }
         blockers.push(...expand(clearance));
         if (openingRadius) openedBlockers.push(...expand(clearance + openingRadius));
       });
     }
+    markExpansion("obstacles_ms");
     for (const track of plan.tracks) {
       this.validateTrack(track.edge, track.radius);
       const electrical = track.electricalRadius ?? track.radius;
@@ -163,15 +174,52 @@ export class CopperNativeRun {
       if (openingRadius) openedBlockers.push(...this.material(JSON.stringify(["track", radius + openingRadius, track.edge]),
         () => this.turf.stroke(track.edge, radius + openingRadius)));
     }
+    markExpansion("tracks_ms");
+    const memo = { hits: 0, misses: 0, empty: 0, evictions: 0, skipped: 0, retained_bytes: this.higherBytes };
     for (const high of plan.higherCopper ?? []) {
       const gap = high.baseClearance ?? high.clearance;
       if (!Number.isSafeInteger(gap) || gap < 0 || gap > high.clearance) throw new Error("copper.priority_gap_range");
-      physicalBlockers.push(...boolean.offset(high.actual, gap));
-      heatBlockers.push(...boolean.offset(high.actual, gap + guard));
+      if (!high.actual.length) { memo.empty++; continue; }
+      // 同一 runner 的曲线精度和连接方式固定。以完整几何（含孔）和距离区分版本，不能仅用铜区 ID。
+      // 大轮廓的 JSON 键可能比偏移结果更大。无损压缩后仍按完整内容匹配。
+      const json = JSON.stringify(high.actual);
+      const source = json.length > 4096 ? "z" + deflateRawSync(json, { level: 1 }).toString("latin1") : json;
+      const expand = (delta: number) => {
+        const key = delta + ":" + source;
+        const hit = this.higherOffsets.get(key);
+        if (hit) {
+          memo.hits++;
+          this.higherOffsets.delete(key);
+          this.higherOffsets.set(key, hit);
+          return unpackOffset(hit.data);
+        }
+        memo.misses++;
+        const curves = boolean.offset(high.actual, delta);
+        const overhead = 2 * key.length + 256;
+        const data = packOffset(curves, this.higherLimit - overhead);
+        if (!data) { memo.skipped++; return curves; }
+        const bytes = overhead + data.byteLength;
+        while (this.higherBytes + bytes > this.higherLimit) {
+          const oldest = this.higherOffsets.keys().next().value!;
+          this.higherBytes -= this.higherOffsets.get(oldest)!.bytes;
+          this.higherOffsets.delete(oldest);
+          memo.evictions++;
+        }
+        this.higherOffsets.set(key, { data, bytes });
+        this.higherBytes += bytes;
+        return curves;
+      };
+      boolean.withOffsetSource(high.actual, () => {
+        physicalBlockers.push(...expand(gap));
+        heatBlockers.push(...expand(gap + guard));
+      });
     }
+    memo.retained_bytes = this.higherBytes;
     // 热孔在恢复之前参与制造孔，热桥本体不作为普通铜进入ACTUAL。
+    markExpansion("higher_actual_ms");
     const thermalOpenings = thermal.isolation(pads, guard + openingRadius);
     openedBlockers.push(...thermalOpenings);
+    markExpansion("thermal_isolation_ms");
     stamp("expand_ms");
     const ordinary = new OrdinaryCopper(boolean, { safe: current, eroded: erodedBase,
       blockers, openedBlockers, thermalOpenings, radius: openingRadius, guard });
@@ -222,9 +270,14 @@ export class CopperNativeRun {
     // 复核已经物化了同一份扣除热隔离的普通铜，后续直接复用。
     current = auditPlane;
     if (boolean.run("intersection", current, ordinary.physical()).length) throw new Error("copper.full_output_domain");
+    const thermalTiming: Record<string, number> = { physical_check_ms: performance.now() - phase };
+    const thermalCounts: Record<string, number> = {};
+    const safeStart = performance.now();
     const heatSafe = boolean.run("difference", heatSafeBase, heatBlockers);
     // Full收敛后生成一次；高区ACTUAL只约束物理热桥，BASE继续约束普通铜。
-    const generated = thermal.generate(pads, current, heatSafe, plan.minWidth, plan.limits, mechanical);
+    thermalTiming.safe_domain_ms = performance.now() - safeStart;
+    const generated = thermal.generate(pads, current, heatSafe, plan.minWidth, plan.limits,
+      thermalTiming, thermalCounts);
     // 粗预算不足只触发从原始计划细化，不能把粗离散失败当作无桥证明。
     if (boolean.curveError > 100 && generated.report.some(row => !row.ok)) {
       const coarseMs = performance.now() - start;
@@ -277,11 +330,13 @@ export class CopperNativeRun {
       source_domain_verified: true,
       full_contact_rounds: full.rounds, full_contact_rejected: full.denied.length,
       full_contact_scanned: full.scanned,
-      wasm_profile: boolean.profile, ordinary_timing_ms: ordinary.timing,
+      wasm_profile: boolean.profile, ordinary_timing_ms: ordinary.timing, expand_timing_ms: expansion,
+      higher_offset_cache: memo,
       full_timing_ms: fullStages, full_predicate_ms: full.timing,
       check_timing_ms: checks,
       publication_source_reused: true, publication_rounding: false,
       min_width_dbu: plan.minWidth, quantization_dbu: 0, thermal: generated.report, islands,
+      thermal_timing_ms: thermalTiming, thermal_counts: thermalCounts,
       thermal_refined: false, coarse_trial_ms: 0, thermal_isolation_before_opening: true, thermal_generation_passes: pads.length ? 1 : 0, island_filter_passes: threshold === undefined ? 0 : 1,
       full_predicate_calls: full.calls, ...stages, elapsed_ms: performance.now() - start } };
   }
