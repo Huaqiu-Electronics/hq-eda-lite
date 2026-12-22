@@ -51,3 +51,23 @@ test("each zone owns an independent WASM profile", () => {
   assert.ok(first.boolean_calls > 0 && first.input_vertices > 0 && first.output_vertices > 0);
   assert.ok(Object.values(second).every(value => Number.isFinite(value) && value >= 0));
 });
+
+test("higher ACTUAL offsets reuse only matching geometry and clearance", () => {
+  const runner = new CopperNativeRun();
+  const actual = disk(3000000, 100000);
+  const high = { id: "1", base: actual, actual, clearance: 10000 };
+  const plan = { base: disk(0, 1000000), board: [], obstacles: [], tracks: [], minWidth: 0, higherCopper: [high] };
+  const run = () => runner.run(plan).report.higher_offset_cache!;
+  assert.equal(run().misses, 2);
+  assert.equal(run().hits, 2);
+  high.clearance = 20000;
+  assert.equal(run().misses, 2);
+  actual[0] = disk(3200000, 120000)[0];
+  assert.equal(run().misses, 2);
+  assert.equal(run().hits, 2);
+  const small = new CopperNativeRun(new ClipRegionBool(), 1);
+  assert.equal(small.run(plan).report.higher_offset_cache!.skipped, 2);
+  assert.deepEqual(small.run(plan).curves, runner.run(plan).curves);
+  actual.length = 0;
+  assert.equal(run().empty, 1);
+});

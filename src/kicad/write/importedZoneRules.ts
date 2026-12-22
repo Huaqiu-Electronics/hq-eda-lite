@@ -70,10 +70,10 @@ export function importedZoneRules(ctx: WriteCtx) {
       const patterns = directions.get(key);
       if (!patterns) continue;
       const [pattern] = patterns;
-      // HQPCBX 现有字段每种焊盘只能表达一种方向，混合时保留原策略并报告。
+      // 铜区字段只提供兼容缺省值，重铺时按每个焊盘的局部角度和源形状解析。
       if (patterns.size === 1 && pattern) result[kind] = { ...thermal[kind], pattern };
       else if (!warnings.has(key)) {
-        ctx.stats.notes.push(`KiCad 网络/层/焊盘 ${key} 热桥方向混合或不支持，保留 ${thermal[kind].pattern}`);
+        ctx.stats.notes.push(`KiCad 网络/层/焊盘 ${key} 热桥方向按焊盘分别解析，铜区回退值为  ${thermal[kind].pattern}`);
         warnings.add(key);
       }
     }

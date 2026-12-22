@@ -675,6 +675,11 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
       yMm: fp.yMm,
       angleDeg: fp.angleDeg,
     });
+    // 板文件中的封装 zone 已使用板坐标和实际层范围（含背面封装）。
+    // 不走 fp 图形的局部变换，否则会重复旋转、平移或交换禁铺层。
+    for (const z of children(fpNode, "zone")) {
+      board.zones.push(parseZone(z, board));
+    }
   }
 
   for (const z of children(root, "zone")) {

@@ -12,7 +12,7 @@ import { ClipperRuntime } from "../src/geometry/clipperRuntime";
 
 /** 导入后重新打开，检查工作库和实际送入重铺器的 DBU 数值。 */
 async function prepare(t: TestContext, opts: {
-  gap?: string; angle?: string; shape?: string; mode?: string; setup?: string; project?: object;
+  extraPad?: string; gap?: string; angle?: string; shape?: string; mode?: string; setup?: string; project?: object;
 }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ki-rules-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -24,7 +24,7 @@ async function prepare(t: TestContext, opts: {
     (net 1 "GND") (net 2 "SIG")
     (footprint "J" (layer "F.Cu") (at 0 0)
       (pad "1" thru_hole ${opts.shape ?? "oval"} (at 3 3) (size 1 1) (drill 0.5)
-        (layers "*.Cu" "*.Mask") (net 1 "GND") ${opts.angle ?? ""}))
+        (layers "*.Cu" "*.Mask") (net 1 "GND") ${opts.angle ?? ""}) ${opts.extraPad ?? ""})
     (via (at 7 4) (size 1) (drill 0.5) (layers "F.Cu" "B.Cu") (net 2))
     (zone (net 1) (net_name "GND") (layer "B.Cu") (min_thickness 0.1)
       (connect_pads ${opts.mode ?? ""} ${opts.gap == null ? "" : "(clearance " + opts.gap + ")"})
@@ -104,8 +104,17 @@ test("铜区间距跨越不同网类时不降低更严格的规则", async t => 
   assert.ok(r.stats.notes.some(n => n.includes("最严值")));
 });
 
-test("无法用正交或对角表达的热桥角度给出提示", async t => {
+test("显式热桥角度保留到焊盘，非法值拒绝", async t => {
   const r = await prepare(t, { angle: "(thermal_bridge_angle 30)" });
-  assert.ok(r.stats.notes.some(n => n.includes("热桥方向")));
+  assert.equal(r.plan.thermals![0].bridgeAngleDeg, 30);
   await assert.rejects(prepare(t, { angle: "(thermal_bridge_angle invalid)" }), /thermal_bridge_angle 无效/);
+});
+
+test("同一 KiCad 铜区的圆形和长圆通孔分别确定热桥方向，显式角度优先", async t => {
+  const extraPad = '(pad "2" thru_hole circle (at 6 3) (size 1 1) (drill 0.5) (layers "*.Cu" "*.Mask") (net 1 "GND"))';
+  const r = await prepare(t, { extraPad });
+  assert.deepEqual(r.plan.thermals!.map(p => p.pattern), ["ortho", "diag"]);
+  const explicit = await prepare(t, { angle: "(thermal_bridge_angle 45)",
+    extraPad: extraPad.slice(0, -1) + " (thermal_bridge_angle 0))" });
+  assert.deepEqual(explicit.plan.thermals!.map(p => [p.pattern, p.bridgeAngleDeg]), [["diag", 45], ["ortho", 0]]);
 });

@@ -7,7 +7,7 @@ import type { CopperPlan } from "../../board/copper/nativeRun";
 import type { CopperThermal } from "../../board/copper/thermalGeometry";
 import type { CurveSet } from "../../geometry/curveTypes";
 import { createCopperInputCache, prepareCopperInput } from "./input";
-import { copperBoardGap, spacingResolver } from "./gapRules";
+import { copperBoardGap, mechanicalGap, spacingResolver } from "./gapRules";
 import { CopperOptions, type CopperRules } from "./options";
 import { CopperSource } from "./source";
 import type { ThermalRule } from "./thermalRules";
@@ -66,9 +66,9 @@ export class CopperFillSvc {
       routeIn: input.routeIn.flatMap(area => this.codec.regions([area.rings])) };
     stamp("area_geometry_ms");
     if (!rules.avoid) { timing.total_ms = performance.now() - started; return result; }
-    // 非镀钻孔是内部板边，无电气网络，不可作为同网连接点或孤岛根。
+    // 非镀钻孔按机械孔间距避让，无电气网络，不可作为同网连接点或孤岛根。
     if (input.mechanicalHoles.length) {
-      const gap = plan.boardClearance ?? copperBoardGap(db, layer);
+      const gap = mechanicalGap(db, net, layer, rules.clearance, rules.values);
       for (const hole of input.mechanicalHoles)
         plan.obstacles.push({ ...this.geometry.pad(hole, "NPTH", gap), mechanical: true });
     }
@@ -143,7 +143,7 @@ export class CopperFillSvc {
     } else if (rule.pattern !== "full") {
       (plan.thermals ??= []).push({
         ...source, body: obstacle.curves, gap: obstacle.clearance, width: rule.oversize || rule.width,
-        pattern: rule.pattern, min: rule.min, max: rule.max, fixedWidth: rule.fixedWidth !== false,
+        bridgeAngleDeg: rule.bridgeAngleDeg, pattern: rule.pattern, min: rule.min, max: rule.max, fixedWidth: rule.fixedWidth !== false,
       });
     }
   }
@@ -181,9 +181,8 @@ export class CopperFillSvc {
     for (const high of prepared.higher) {
       // has 区分合法空数组和未完成依赖，禁止用空值回退绕开批次一致性。
       if (!completed.has(high.id)) throw boardError(409, `copper.layer_missing_higher_actual: ${high.id}`);
-      // 按来源规则选择普通铜的占位形状，空 ACTUAL 也是完整、有效的结果。
-      const curves = prepared.rules.priorityGeometry === "actual" ? completed.get(high.id)! : high.base;
-      obstacles.push({ curves, clearance: high.clearance, priorityId: high.id });
+      // 普通铜始终预留冻结 BASE。真实导体由 higherCopper 单独提供给热连接和物理校验。
+      obstacles.push({ curves: high.base, clearance: high.clearance, priorityId: high.id });
     }
     const result = this.geometry.run({ ...prepared.plan, obstacles, higherCopper });
     return { ...result, report: { ...result.report, prepare_timing_ms: prepared.prepareTiming }, state: 2 };
