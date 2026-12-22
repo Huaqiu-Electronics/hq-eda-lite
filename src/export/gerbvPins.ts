@@ -4,14 +4,10 @@ import { cellNum } from "../../orm";
 import { copperSpan, normalizeCopperLayerId } from "../board/layerSpan";
 import { footprintViaId } from "../board/footprintVias";
 import { selectPlaneClearance, selectPlaneConnect, type PlaneObjCtx } from "./altiumPlaneScope";
-import { quantizeFlashXyAltiumF32 } from "../altium/util.js";
 import {
-  MM_TO_DBU,
   benchMark,
   dbuMm,
   mm,
-  MASK_LAYER_TOP,
-  MASK_LAYER_BOTTOM,
   PASTE_LAYER_TOP,
   PASTE_LAYER_BOTTOM,
 } from "./gerbvCommon";
@@ -57,7 +53,6 @@ export function renderGerbvPins(context: GerbvSession & GerbvCopperState & Gerbv
     dynamicSuppressLayerIds,
     allegroKeepUnusedInternal,
     suppressConnected,
-    altiumSheet,
     flashPadOntoImage,
     maskAsPoly,
     drillForSpan,
@@ -114,10 +109,15 @@ export function renderGerbvPins(context: GerbvSession & GerbvCopperState & Gerbv
       // KiCad 仍 flash 铜盘。阻焊/锡膏开窗仍保留。
       const layerKey = normalizeCopperLayerId(p.layer);
       const padLid = Number(p.layer);
+      // PIN 负片的正式几何仅由独立暗底工序清除一次。
+      if (padLid === 9100 && context.exportProfile.vendor === "allegro") continue;
       // Altium Internal Plane 负片开窗：hole+2×PlaneClearance（圆）或 pad+2×clr（异形）。
       // PlaneConnect 连通模式：Direct 同网免开窗；Relief 同网发 4-spoke 热焊盘；
       // 异网 / NoConnect 整圆（异形）清铜。
       if (altiumNegPlaneIds.has(padLid) && fromAltium) {
+        // 开窗已按实际物理层建栈，板级规则不能覆盖局部连接结论。
+        if (renderThermal(ensure(padLid), String(def?.padstack_def_id), padLid,
+          pinXmm * 1e6, pinYmm * 1e6, 0, false, true)) continue;
         // AD098/100 原生负片平面不为无孔跨层 Pad 出开窗。
         // component_pin 的层范围可为空；用正式 padstack 分层盘定义判断跨层。
         if (hole <= 0 && new Set(
@@ -439,46 +439,8 @@ export function renderGerbvPins(context: GerbvSession & GerbvCopperState & Gerbv
       }
       // 阻焊外扩已写在 pad_geometry（规则或手动，含手动 0）。
       // 导出不再加 0.065：AD002 手动 0 的开窗与铜同尺寸，金标也不外扩。
-      let flash = p;
-      // Altium 闪点：铜层始终裸 AU→mm（AD004 C26）。
-      // 锡膏：方 squareDiv / 矩形 rectMul（AD003 F Paste）。
-      // 阻焊：仅方盘 squareDiv（AD003 B Mask）；矩形盘保持裸坐标——rectMul 会把
-      // 62.999996 拉成 …994 使 −sheet+format5 从 37.6 掉成 37.59999（AD004 J4 1px）。
-      if (fromAltium && altiumSheet) {
-        const square = Math.abs(Number(p.w) - Number(p.h)) <= 1000;
-        const isMask =
-          lid === MASK_LAYER_TOP || lid === MASK_LAYER_BOTTOM;
-        const isPaste =
-          lid === PASTE_LAYER_TOP || lid === PASTE_LAYER_BOTTOM;
-        const sx = altiumSheet.x;
-        const sy = altiumSheet.y;
-        // 相对 sheet 量化：AU/~f32 噪声在 −sheet+format5 后成 ±1e-5 → 方盘 1px。
-        // Mask / 铜均用 .5f，对齐金标 FSLAX45（AD035 方盘 .4f 把 65.00996 收成 65.0100 → F.Cu 1px 条）。
-        const snapSheetRel = (xMm: number, yMm: number, dec: 4 | 5) => ({
-          xMm: sx + Number((xMm - sx).toFixed(dec)),
-          yMm: sy + Number((yMm - sy).toFixed(dec)),
-        });
-        // 闪点用盘心 p.x/y（含 PTH hole_offset）；孔心仍是 pinXmm/pinYmm。
-        const flashXmm = Number.isFinite(Number(p.x)) ? mm(Number(p.x)) : pinXmm;
-        const flashYmm = Number.isFinite(Number(p.y)) ? mm(Number(p.y)) : pinYmm;
-        if (isPaste || (isMask && square)) {
-          const q = quantizeFlashXyAltiumF32(
-            flashXmm,
-            flashYmm,
-            sx,
-            sy,
-            square ? "squareDiv" : "rectMul",
-          );
-          const s = isPaste ? q : snapSheetRel(q.xMm, q.yMm, 5);
-          flash = { ...p, x: s.xMm * MM_TO_DBU, y: s.yMm * MM_TO_DBU };
-        } else if (isMask) {
-          const s = snapSheetRel(flashXmm, flashYmm, 5);
-          flash = { ...p, x: s.xMm * MM_TO_DBU, y: s.yMm * MM_TO_DBU };
-        } else if (copperOrder.includes(layerKey)) {
-          const s = snapSheetRel(flashXmm, flashYmm, 5);
-          flash = { ...p, x: s.xMm * MM_TO_DBU, y: s.yMm * MM_TO_DBU };
-        }
-      }
+      // 盘心含正式孔偏移。不能按焊盘长宽再次改变铜层、阻焊或锡膏坐标。
+      const flash = p;
       // Apply the format limit only after pin suppression and plane connectivity have been resolved.
       if (context.exportProfile.vendor === "allegro" && copperOrder.includes(layerKey) &&
           emitLargePadRegion(ensure(lid), flash)) continue;
@@ -538,6 +500,8 @@ export function renderGerbvPins(context: GerbvSession & GerbvCopperState & Gerbv
         };
         for (const planeLid of altiumNegPlaneIds) {
           if (planeCovered.has(planeLid)) continue;
+          if (renderThermal(ensure(planeLid), String(def?.padstack_def_id), planeLid,
+            pinXmm * 1e6, pinYmm * 1e6, 0, false, true)) continue;
           const connSel = selectPlaneConnect(altiumPlaneRules, padCtxBase);
           const mode = planeConnectMode(
             planeLid,
@@ -635,7 +599,8 @@ export function renderGerbvPins(context: GerbvSession & GerbvCopperState & Gerbv
     }
     if (hole > 0) {
       const span =
-        def && footprintViaId(def)
+        // KiCad 封装孔贯穿板厚，盲埋孔来自独立 via 表，不读取编辑器的引脚快照。
+        !fromKicad && def && footprintViaId(def)
           ? copperSpan(copperOrder, row.layer_from_id, row.layer_to_id)
           : copperOrder;
       const drillImg = drillForSpan(plated, span);

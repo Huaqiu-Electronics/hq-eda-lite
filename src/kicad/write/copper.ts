@@ -1,3 +1,6 @@
+import { assembleBaseRingsMm } from "../fillRings";
+import { CurveMath } from "../../geometry/curveMath";
+import { kicadUnionMm } from "../kicadClipperSync";
 import { fractureFilledPoly } from "../fractureFilledPoly";
 import { dbu, expandZoneLayers, LayerType, mapKicadLayer } from "../layers";
 import { importedZoneRules } from "./importedZoneRules";
@@ -6,8 +9,8 @@ import type { KicadPt, KicadZone } from "../types";
 import { writeNonCopperZone } from "./areas";
 import { TableId, WriteCtx, addChildNode, addRootNode } from "./context";
 
-/** 去掉显式闭合终点。ACTUAL 缓存的行走顺序允许在中途重访起点。 */
-function closedPts(pts: KicadPt[], preserveWalk = false): KicadPt[] {
+/** 去掉显式闭合终点。边界和填充均读完整个 pts，中途重访起点可能连接另一岛。 */
+function closedPts(pts: KicadPt[]): KicadPt[] {
   if (pts.length < 3) return [];
   const out = [...pts];
   const a = out[0];
@@ -25,22 +28,13 @@ function closedPts(pts: KicadPt[], preserveWalk = false): KicadPt[] {
       };
     }
     out.pop();
-  } else if (!preserveWalk) {
-    // BASE 的闭合判定与 V5 同用整数 DBU。毫米浮点相减会误吞相隔 1 nm 的顶点。
-    for (let i = 3; i < out.length; i++) {
-      const p = out[i];
-      if (dbu(a.xMm) === dbu(p.xMm) && dbu(a.yMm) === dbu(p.yMm)) {
-        out.length = i;
-        break;
-      }
-    }
   }
   return out.length >= 3 ? out : [];
 }
 
 /** 只消除 DBU 网格中精确共线且折返的直线尖刺，不吸附近邻点或修补交叉边。 */
 function removeRetrace(ring: KicadPt[]): KicadPt[] {
-  if (ring.length <= 3 || ring.some(p => p.isArc)) return ring;
+  if (ring.length <= 3) return ring;
   // 闭合边也可能折返。删除尖端后从前一个顶点重新检查受影响的两条边。
   let i = 0, checked = 0;
   while (ring.length > 3 && checked < ring.length) {
@@ -48,7 +42,10 @@ function removeRetrace(ring: KicadPt[]): KicadPt[] {
     const a = ring[(i + n - 1) % n], b = ring[i], c = ring[(i + 1) % n];
     const ux = dbu(b.xMm) - dbu(a.xMm), uy = dbu(b.yMm) - dbu(a.yMm);
     const vx = dbu(c.xMm) - dbu(b.xMm), vy = dbu(c.yMm) - dbu(b.yMm);
-    if (ux * vx + uy * vy <= 0 && BigInt(ux) * BigInt(vy) === BigInt(uy) * BigInt(vx)) {
+    // 弧参数挂在终点。A→B→A 折返消去后只删零长入边，保留下一条原生弧。
+    const zeroLine = !b.isArc && ux === 0 && uy === 0;
+    if (zeroLine || (!b.isArc && !c.isArc && ux * vx + uy * vy < 0 &&
+        BigInt(ux) * BigInt(vy) === BigInt(uy) * BigInt(vx))) {
       ring.splice(i, 1);
       i = (i + ring.length - 1) % ring.length;
       checked = 0;
@@ -58,6 +55,25 @@ function removeRetrace(ring: KicadPt[]): KicadPt[] {
     }
   }
   return ring;
+}
+
+/** 含弧 BASE 不走直线布尔，使用与宿主一致的外环逆时针、孔顺时针方向。 */
+function orientBase(ring: KicadPt[], hole: boolean): KicadPt[] {
+  const point = (p: KicadPt) => ({ x: dbu(p.xMm), y: dbu(p.yMm) });
+  const area = new CurveMath().area(ring.map((start, i) => {
+    const end = ring[(i + 1) % ring.length];
+    const a = point(start), b = point(end);
+    // 有向面积计入圆弧与弦之间的面积。仅按端点判断会丢掉大弧的方向。
+    return end.isArc ? { a, b, center: { x: dbu(end.cxMm!), y: dbu(end.cyMm!) },
+      radius: dbu(end.radiusMm!), clockwise: end.clockwise } : { a, b };
+  }));
+  if (area === 0 || (area < 0) === hole) return ring;
+  // 原边的终点携带弧参数，反向后挂到原起点，闭合边与普通边处理相同。
+  return ring.map((start, i) => {
+    const end = ring[(i + 1) % ring.length];
+    const { xMm, yMm } = start;
+    return end.isArc ? { ...end, xMm, yMm, clockwise: !end.clockwise } : { xMm, yMm };
+  }).reverse();
 }
 
 /** 末段只回到本环起点，不跨越相邻 polygon 的边界。 */
@@ -152,6 +168,8 @@ export function writeCopper(ctx: WriteCtx, purpose: "edit" | "gerber" = "edit"):
     }
     // 同一多层 zone 复用边界，各层缓存岛只归属其声明的层。
     const layers = expandZoneLayers(zone.layers.length ? zone.layers : [zone.layer], copper);
+    // 两层板没有内层。仅声明内层集合的铜区不能回落到顶铜或底铜。
+    if (!layers.length && copper === 2 && zone.layer.toLowerCase() === "*in.cu") continue;
     if (!layers.length) throw new Error("KiCad zone missing target layer");
 
     let name = zone.netName.trim();
@@ -164,6 +182,21 @@ export function writeCopper(ctx: WriteCtx, purpose: "edit" | "gerber" = "edit"):
       stats.notes.push("zone net unmapped → 0: " + (name || zone.netId));
     }
 
+    // 制造路径同 V5 KicadNonzero，每个源边界只成面一次。含弧环保留正式弧段。
+    // ACTUAL 已包含热桥和孔的走向，不能与 BASE 一起求并集。
+    let sourceBases = [[outline, ...holes]];
+    if (purpose === "gerber" && sourceBases[0].every(r => r.every(p => !p.isArc))) {
+      const path = (r: KicadPt[]) => r.map(p => ({ x: p.xMm, y: p.yMm }));
+      const paths = kicadUnionMm(path(outline), holes.map(path));
+      const parts = assembleBaseRingsMm(paths.map(r => r.map(p => ({ xMm: p.x, yMm: p.y }))));
+      if (!parts?.length) throw new Error("KiCad BASE 非零绕数成面失败");
+      sourceBases = parts.map(part => [part.outer, ...part.holes]);
+    } else if (purpose === "gerber") {
+      sourceBases = [sourceBases[0].map((ring, i) => orientBase(ring, i > 0))];
+    } else if (purpose === "edit" && !zone.isTeardrop && !holes.length && !outline.some(p => p.isArc)) {
+      const parts = fractureFilledPoly(outline);
+      if (parts) sourceBases = parts.map(part => [part.outer, ...part.holes]);
+    }
     for (const target of layers) {
       const layerId = mapKicadLayer(target, copper, ctx.copperNames);
       if (layerId === undefined) {
@@ -175,7 +208,7 @@ export function writeCopper(ctx: WriteCtx, purpose: "edit" | "gerber" = "edit"):
         return fill.layer
           ? fill.layer.trim().toLowerCase() === targetName
           : layers.length === 1;
-      }).map((fill) => closedPts(fill.pts, true)).filter((ring) => ring.length >= 3);
+      }).map((fill) => closedPts(fill.pts)).filter((ring) => ring.length >= 3);
       if (layerId >= copper) {
         // Mask / Silk / Paste zone：照 filled_polygon 写 area_figure，不进 copper_pour。
         if (
@@ -190,15 +223,11 @@ export function writeCopper(ctx: WriteCtx, purpose: "edit" | "gerber" = "edit"):
         }
         continue;
       }
-      // KiCad 生成的泪滴以其实际铜岛作为固定导体。普通动态铜区永远使用源边界。
-      // 无弧单环发生真交叉时，沿用 KiCad 填充多边形的非零绕数拆岛。
-      // 多环及含弧边界不能按普通折线拆分，保留原始轮廓供严格校验。
-      const islands = !zone.isTeardrop && !holes.length && !outline.some(p => p.isArc)
-        ? fractureFilledPoly(outline) : null;
-      if (islands) stats.notes.push("KiCad 自交铜区按非零绕数拆分为 " + islands.length + " 个岛");
-      const bases = zone.isTeardrop && rings.length
+      // 制造导入的 BASE 始终使用源 polygon。泪滴身份由正式字段表达，
+      // 不能让填充岛数量改变源边界。编辑导入仍为固定导体建立可编辑曲线。
+      const bases = purpose === "edit" && zone.isTeardrop && rings.length
         ? rings.map(ring => [removeRetrace([...ring])])
-        : islands?.map(part => [part.outer, ...part.holes]) ?? [[outline, ...holes]];
+        : sourceBases;
       // 固定铜形可能分成多个岛，包围框包含每个岛的外环。
       let minX = bases[0][0][0].xMm;
       let minY = bases[0][0][0].yMm;

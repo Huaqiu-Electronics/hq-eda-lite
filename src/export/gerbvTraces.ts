@@ -27,7 +27,10 @@ export function renderGerbvTraces(context: GerbvSession) {
     // Altium Internal Plane：plane 层 Track 金标为 NonConductor 开窗（按原 width 描边；
     // AD057 C,0.254×17 + C,0.5×3；AD013/025/052… 同构；含与板边重合的 2×pullback 段）。
     if (planeNegLayerIds.has(lid) && !altiumNegPlaneIds.has(lid)) continue;
-    const w = Math.max(0.05, mm(cellNum(row, "width_mm")) || 0.2);
+    // KiCad 的正式线宽也是光圈直径，细线不能按显示下限加粗。
+    const width = mm(cellNum(row, "width_mm"));
+    if (fromKicad && !(width > 0)) continue;
+    const w = fromKicad ? width : Math.max(0.05, width || 0.2);
     const rawSeg = segFromRow(
       row,
       "x1_mm",
@@ -81,6 +84,7 @@ export function renderGerbvTraces(context: GerbvSession) {
             ],
             w,
             sampleOpts,
+            fromKicad,
           );
         } else if (plot.kind === "poly") {
           const lines: SegInput[] = [];
@@ -97,7 +101,7 @@ export function renderGerbvTraces(context: GerbvSession) {
               rad: 0,
             });
           }
-          strokeSegs(ensure(lid), lines, w, sampleOpts);
+          strokeSegs(ensure(lid), lines, w, sampleOpts, fromKicad);
         } else {
           strokeSegs(
             ensure(lid),
@@ -116,12 +120,13 @@ export function renderGerbvTraces(context: GerbvSession) {
             ],
             w,
             sampleOpts,
+            fromKicad,
           );
         }
         continue;
       }
     }
-    strokeSegs(ensure(lid), [seg], w, sampleOpts);
+    strokeSegs(ensure(lid), [seg], w, sampleOpts, fromKicad);
   }
 
   // Cadence 铜胶片若列出 BOARD GEOMETRY/OUTLINE，金标用未定义线宽描已导入板框。
@@ -166,7 +171,7 @@ export function renderGerbvTraces(context: GerbvSession) {
           if (!segs.length) continue;
           const srcW = figWidthMm.get(contourFig.get(cid) ?? "") ?? 0;
           const w = srcW > 0 ? srcW : filmUndefZeroLayerIds.has(lid) ? 0 : undefStrokeMm;
-          if (w > 0) strokeSegs(img, segs, w, sampleOpts);
+          if (w > 0) strokeSegs(img, segs, w, sampleOpts, fromKicad);
         }
       }
     }

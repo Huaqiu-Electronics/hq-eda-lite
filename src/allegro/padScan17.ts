@@ -50,6 +50,7 @@ function looksLikePinNum(text: string): boolean {
   return /^[\w+.\-/]+$/.test(t) || t.length === 0;
 }
 
+// PIN 索引保留原始记录偏移，网络读取还要回到同一条定义。
 function indexPins(
   data: Buffer,
   names: Map<number, string>,
@@ -102,6 +103,7 @@ function pickPinLayout17(
   return { layout: use16 ? layout16 : layout17, pinByKey: use16 ? pin16 : pin17 };
 }
 
+// 沿 next 键收集同一条引脚链，重复键是停止条件。
 function walkPins(start: number, pinByKey: Map<number, PinNode>): number[] {
   const out: number[] = [];
   const seen = new Set<number>();
@@ -126,6 +128,7 @@ interface PadSize {
   keepUnusedInternal: boolean;
 }
 
+// 先收集各层引用的 FIG，再解析栈，避免重复读取同一异形轮廓。
 function indexPadSizes17(
   data: Buffer,
   names: Map<number, string>,
@@ -147,6 +150,7 @@ function indexPadSizes17(
     if (layerMode !== 1 && layerMode !== 257 && layerMode !== 321) continue;
     const name = (names.get(u32(data, i + 12)) ?? "").trim();
     if (!name) continue;
+    // 铜层以 0x90 为步长，工艺角色在独立的 36 字节槽中。
     const geomOffsets: number[] = [];
     for (let layer = 0; layer < layerTotal; layer++) {
       geomOffsets.push(copperBase + layer * 0x90);
@@ -211,6 +215,7 @@ function indexPadSizes17(
   return byKey;
 }
 
+// 先关联定义、放置与网络，再展开局部引脚和板级机械脚。
 export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number, string>): void {
   const padSizes = indexPadSizes17(data, names, board, false);
   const pads = new Set(padSizes.keys());
@@ -224,6 +229,7 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
 
   const fpRef = new Map<number, string>();
   const fpDef = new Map<number, number>();
+  // 反向底面基准属于实例，不能缓存到同封装共用的栈或 PIN。
   const fpPreFlip = new Map<number, boolean>();
   const fpLayers = new Map<number, number>();
   for (const comp of board.comps) {
@@ -236,6 +242,7 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
     }
   }
 
+  // 放置成员和定义成员分开索引，实例可覆盖同号定义脚。
   const pinsByFp = new Map<number, Map<number, PinNode>>();
   const pinsByDef = new Map<number, Map<number, PinNode>>();
   for (const [key, node] of pinByKey) {
@@ -308,6 +315,7 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
     }
   }
 
+  // 按放置键隔离不同器件的同名引脚，空编号机械脚不参与名称关联。
   const ownerPins = new Map<number, Map<string, number>>();
   for (const [owner, bucket] of pinsByFp) {
     const numbers = new Map<string, number>();
@@ -320,6 +328,7 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
   const pinKeyOff = new Map<number, number>();
   for (const [k, node] of pinByKey) pinKeyOff.set(k, node.keyOff);
 
+  // 同一 PIN 定义在不同实例上可以连接不同网络。
   const instanceNets = readPinLinks17(
     data,
     board.nets,
@@ -334,12 +343,14 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
     if (!comp.key || !fpRef.has(comp.key)) continue;
     const ref = fpRef.get(comp.key) ?? "";
     const orphan = !ref;
+    // 去重集合只在本实例生效，下一器件从空集合开始。
     const seenNum = new Set<string>();
     const ordered: { key: number; node: PinNode }[] = [];
     const symBucket = pinsByFp.get(comp.key);
     if (symBucket) {
       for (const [k, node] of symBucket) ordered.push({ key: k, node });
     }
+    // 仅补入实例缺失的脚号，多个空编号机械脚保留各自的键。
     const defBucket = pinsByDef.get(comp.definitionKey);
     if (defBucket) {
       const nums = symNums.get(comp.key);
@@ -382,12 +393,13 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
         sourceInstKey: comp.key,
         boardLevel: false,
         isMechanical: !node.number && sz.drillMm > 0,
-        // 写入 symbol_pin_def.rotation_deg；导出 padAngle=θ±pinAngle（见 pinGeometry）。
-        angleDeg: node.angleDeg,
+        // 0x0001002d 的局部基准已旋转半周。槽偏移和轮廓与脚位一起换基。
+        angleDeg: preFlip ? (node.angleDeg + 540) % 360 : node.angleDeg,
         onBottom: comp.onBottom,
         ownerName: "",
       };
       const embedded = fpLayers.get(comp.key) ?? -1;
+      // 嵌入实例只使用指定导体层，不能把定义的外层工艺槽带入内层。
       if (embedded >= 0 && sz.hasCopper) {
         let inner = sz.layers.find((l) => l.layerIndex >= 0);
         if (inner) {
@@ -403,13 +415,15 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
         pad.boardLevel = true;
         pad.isMechanical = true;
         pad.ownerName = comp.packageName;
-        pad.angleDeg = comp.angleDeg;
+        // 板级脚没有器件父节点，在此合成与正式引脚一致的镜像角。
+        pad.angleDeg = comp.angleDeg + (comp.onBottom ? -pad.angleDeg : pad.angleDeg);
         pad.onBottom = comp.onBottom;
       }
       outPads.push(pad);
     }
   }
 
+  // 已由器件链发布的放置键不能再生成自由焊盘。
   const componentKeys = new Set<number>();
   for (const comp of board.comps) if (comp.key) componentKeys.add(comp.key);
   let freeCount = 0;
@@ -471,6 +485,7 @@ interface FreePos {
   flipLocalX: boolean;
 }
 
+// 机械放置从所属 FDEF 的首键开始，整条链的父键都须一致。
 function readFreePositions(
   data: Buffer,
   names: Map<number, string>,
@@ -507,6 +522,7 @@ function readFreePositions(
     records.set(key, { next: u32(data, at + 8), definition, type, at });
   }
   const positions: FreePos[] = [];
+  // 跨定义复用同一放置键与当前链内的循环分别检查。
   const claimed = new Set<number>();
   for (const [defKey, def] of defs) {
     if (dupDefs.has(defKey)) {
@@ -527,6 +543,7 @@ function readFreePositions(
       }
       chain.add(current);
       claimed.add(current);
+      // 即使放置已归属器件，也要沿其 next 继续核验后续成员。
       if (!componentKeys.has(current)) {
         positions.push({
           key: current,

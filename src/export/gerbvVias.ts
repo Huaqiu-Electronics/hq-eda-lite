@@ -1,4 +1,5 @@
 import { cellNum } from "../../orm";
+import { thermalRegions } from "./gerbvThermal";
 import { copperSpan, normalizeCopperLayerId } from "../board/layerSpan";
 import { viaPadDiametersByLayer } from "../board/objectViews";
 import { selectPlaneClearance, selectPlaneConnect, type PlaneObjCtx } from "./altiumPlaneScope";
@@ -55,6 +56,7 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
   let { tBench } = context;
   // —— vias ——
   const viaLayerPads = viaPadDiametersByLayer(proj);
+  const renderPlane = altiumNegPlaneIds.size ? thermalRegions(proj) : undefined;
   /** Allegro via padstack tech openings → Soldermask/Pastemask films. */
   const flashViaTechOpenings = (
     stackPads: Map<string, number> | undefined,
@@ -73,9 +75,18 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
       ensure(techLid).addFlashCircle(xMm, yMm, mm(dbu));
     }
   };
-  // KiCad remove_unused_layers：除端层/zone_layer_connections 外，走线端点落到过孔
-  // 铜盘半径内的层仍保留铜环（固定 0.02mm 会漏掉端点略偏的连接）。
+  // KiCad 的条件铜环已在导入时按孔径和实际走线几何写入分层焊盘栈。
+  const renderSlot = context.exportProfile.vendor === "allegro" && planeNegLayerIds.size
+    ? thermalRegions(proj, true) : undefined;
   for (const row of proj.rows("via")) {
+    // 已选定的负片开窗独立于 Regular 是否存在，先逐层消费，防止重复闪圆。
+    const drawn = new Set<number>();
+    if (renderSlot) {
+      for (const lid of planeNegLayerIds) {
+        if (renderSlot(ensure(lid), row.padstackdef_id, lid,
+          cellNum(row,"x_mm"), cellNum(row,"y_mm"), 0, false)) drawn.add(lid);
+      }
+    }
     const x = mm(cellNum(row, "x_mm"));
     const y = mm(cellNum(row, "y_mm"));
     const viaNet = String(row.net_id ?? "");
@@ -109,19 +120,16 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
       const span = copperSpan(copperOrder, fromStr, toStr);
       const stackPads = viaLayerPads.get(row.padstackdef_id);
       // padstack 无该层铜环（KiCad remove_unused_layers）→ 不 flash，勿回退 bbox。
-      // 但若该层有走线端点落在过孔上，KiCad 仍保留铜环，需补 flash。
       // Altium Internal Plane 负片：即使 padstack 该层铜环为 0（REMOVEDPADS /
       // mid=0），仍须开窗/热焊盘（金标 InP 对过孔发 THD/C；AD009/074）。
-      // 正片信号层仍按 KiCad remove_unused：无铜环且无走线端点则跳过。
       const flashLayers =
         stackPads && stackPads.size > 0
           ? span.filter((layer) => {
               if (altiumNegPlaneIds.has(Number(layer))) return true;
               const d = stackPads.get(layer);
               if (d != null && d > 0) return true;
-              // KiCad remove_unused_layers：只有同网走线接触才保留该层铜环。
-              // 无网盘/孔（net 0/空）仍按任意走线接触算连通，与 suppressConnected
-              // 同口径；有网过孔不得被异网/空网走线误保留（0999 In3-In6）。
+              // 空层表示已移除。不能再用外径和弧弦推测连接，补回被移除的铜环。
+              if (fromKicad) return false;
               return netIdPresent(viaNet)
                 ? layerHasTraceAt(layer, x, y, outer * 0.5, viaNet)
                 : layerHasTraceAt(layer, x, y, outer * 0.5);
@@ -135,6 +143,7 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
         }
       }
       for (const layer of flashLayers) {
+        if (drawn.has(Number(layer))) continue;
         const lid = Number(layer);
         const layerPadDbu = stackPads?.get(layer);
         const layerOuter =
@@ -146,6 +155,7 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
         // Altium Internal Plane：开窗 = hole + 2×Via PlaneClearance；Direct 同网免开窗；
         // Relief 同网发 4-spoke 热焊盘；异网/NoConnect 整圆清铜。scoped 规则按对象求值。
         if (altiumNegPlaneIds.has(lid)) {
+          if (renderPlane?.(ensure(lid), row.padstackdef_id, lid, x * 1e6, y * 1e6, 0, false, true)) continue;
           const viaCtx: PlaneObjCtx = {
             kind: "via",
             netName: netNameById.get(String(viaNet || "")) || "",
@@ -168,10 +178,6 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
             packageName: "",
           };
           const connSel = selectPlaneConnect(altiumPlaneRules, viaCtx);
-          const viaCplRaw = /(?:^|[;,\s])altium_cpl=(\d+)/.exec(
-            String(row.custom_attr_raw || ""),
-          );
-          const viaCpl = viaCplRaw ? Number(viaCplRaw[1]) : undefined;
           const vMode = planeConnectMode(
             lid,
             viaNet,
@@ -179,7 +185,6 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
             connSel?.style,
             x,
             y,
-            viaCpl,
           );
           const clr = selectPlaneClearance(altiumPlaneRules, viaCtx) ?? planeClrForVia;
           if (vMode !== "skip" && clr > 1e-9 && hole > 0) {
@@ -281,6 +286,7 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
     } else {
       const stackPads = viaLayerPads.get(row.padstackdef_id);
       for (const layer of copperSpan(copperOrder, fromStr, toStr)) {
+        if (drawn.has(Number(layer))) continue;
         const lid = Number(layer);
         const layerPadDbu = stackPads?.get(layer);
         // 负片平面：无铜环也开窗（同 flashLayers 口径）。
@@ -295,6 +301,7 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
         const layerOuter =
           layerPadDbu && layerPadDbu > 0 ? mm(layerPadDbu) : outer;
         if (altiumNegPlaneIds.has(lid)) {
+          if (renderPlane?.(ensure(lid), row.padstackdef_id, lid, x * 1e6, y * 1e6, 0, false, true)) continue;
           const viaCtx: PlaneObjCtx = {
             kind: "via",
             netName: netNameById.get(String(viaNet || "")) || "",
@@ -316,10 +323,6 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
             packageName: "",
           };
           const connSel = selectPlaneConnect(altiumPlaneRules, viaCtx);
-          const viaCplRaw = /(?:^|[;,\s])altium_cpl=(\d+)/.exec(
-            String(row.custom_attr_raw || ""),
-          );
-          const viaCpl = viaCplRaw ? Number(viaCplRaw[1]) : undefined;
           const vMode = planeConnectMode(
             lid,
             viaNet,
@@ -327,7 +330,6 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
             connSel?.style,
             x,
             y,
-            viaCpl,
           );
           const clr = selectPlaneClearance(altiumPlaneRules, viaCtx) ?? planeClrForVia;
           if (vMode !== "skip" && clr > 1e-9 && hole > 0) {

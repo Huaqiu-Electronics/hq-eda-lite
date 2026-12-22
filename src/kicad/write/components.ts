@@ -1,7 +1,8 @@
 import crypto from "crypto";
+import { mapLocalIuMm } from "../kicadGerberPlot";
 import type { KicadBoard, KicadFp, KicadPad, KicadSeg } from "../types";
 import { LayerType, mapKicadLayer, mmToStore, mmToStoreGerber6 } from "../layers";
-import { mergeCustomPadOutline } from "../customPadUnion";
+import { growOutlineRound, mergeCustomPadOutline } from "../customPadUnion";
 import { writePadGeometryContour } from "../../board/padContour";
 import { TBL } from "./ids";
 import { WriteCtx, resolveNet } from "./context";
@@ -70,42 +71,60 @@ function padstackKey(
   return "kicad_" + crypto.createHash("sha256").update(payload).digest("hex").slice(0, 16);
 }
 
-/** 判断走线铜形与局部坐标中的圆角矩形相交，所有长度以毫米计。 */
-function trackTouchesRoundRect(
-  x1: number, y1: number, x2: number, y2: number,
-  halfX: number, halfY: number, radius: number, trackRadius: number,
-): boolean {
-  const dx = x2 - x1, dy = y2 - y1;
-  const coreX = halfX - radius, coreY = halfY - radius;
-  const reach = radius + trackRadius;
-  // 外扩后的圆角矩形是两条正交矩形带与四个角圆盘的并集。
-  const hitsStrip = (width: number, height: number): boolean => {
-    let enter = 0, exit = 1;
-    for (const [start, direction, half] of [[x1, dx, width], [y1, dy, height]]) {
-      if (direction === 0) {
-        if (Math.abs(start) > half) return false;
-        continue;
-      }
-      const a = (-half - start) / direction, b = (half - start) / direction;
-      enter = Math.max(enter, Math.min(a, b));
-      exit = Math.min(exit, Math.max(a, b));
-    }
-    return enter <= exit;
+type Point = { x: number; y: number };
+const sub = (a: Point, b: Point) => ({ x: a.x - b.x, y: a.y - b.y });
+const dot = (a: Point, b: Point) => a.x * b.x + a.y * b.y;
+const cross = (a: Point, b: Point) => a.x * b.y - a.y * b.x;
+const iu = (x: number, y: number) => ({ x: mmToStore(x), y: mmToStore(y) });
+
+/** KiCad PAD::GetEffectiveHoleShape。槽孔是中轴线加两个圆头，孔位不含铜心偏置。 */
+function trackHitsHole(pad: KicadPad, x: number, y: number, angle: number, seg: KicadSeg): boolean {
+  const hx = Math.trunc(mmToStore(pad.drillOval ? pad.drillXMm : pad.drillMm) / 2);
+  const hy = Math.trunc(mmToStore(pad.drillOval ? pad.drillYMm : pad.drillMm) / 2);
+  const radius = Math.min(hx, hy);
+  const reach = radius + Math.ceil(mmToStore(seg.widthMm) / 2);
+  const origin = iu(x, y);
+  const offset = mapLocal(0, 0, angle, (hx - radius) / 1e6, (hy - radius) / 1e6);
+  const half = iu(offset.x, offset.y);
+  const a = sub(origin, half), b = { x: origin.x + half.x, y: origin.y + half.y };
+  const s = iu(seg.x1Mm, seg.y1Mm), t = iu(seg.x2Mm, seg.y2Mm);
+  const near = (p: Point, start: Point, end: Point) => {
+    const d = sub(end, start), u = sub(p, start), v = sub(p, end);
+    const e = dot(u, d), f = dot(d, d);
+    const d2 = e <= 0 ? dot(u, u) : e >= f ? dot(v, v) : dot(u, u) - e * e / f;
+    return Math.round(Math.max(0, d2)) < reach * reach;
   };
-  if (hitsStrip(coreX, coreY + reach) || hitsStrip(coreX + reach, coreY)) return true;
-  const len2 = dx * dx + dy * dy;
-  for (const x of [-coreX, coreX]) for (const y of [-coreY, coreY]) {
-    const t = len2 > 0 ? Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / len2)) : 0;
-    const u = x1 + t * dx - x, v = y1 + t * dy - y;
-    if (u * u + v * v <= reach * reach) return true;
+  if (near(s, a, b) || near(t, a, b)) return true;
+  const axis = sub(b, a);
+  if (!seg.isArc) {
+    if (near(a, s, t) || near(b, s, t)) return true;
+    // 两条中轴在内部相交时，两对端点都可能在对方笔画之外。
+    const line = sub(t, s);
+    return cross(axis, sub(s, a)) * cross(axis, sub(t, a)) < 0
+      && cross(line, sub(a, s)) * cross(line, sub(b, s)) < 0;
   }
-  return false;
+  const c = iu(seg.cxMm, seg.cyMm), r = mmToStore(seg.radiusMm);
+  const u = sub(s, c), v = sub(t, c), sign = seg.clockwise ? -1 : 1;
+  const onArc = (p: Point) => {
+    const after = sign * cross(u, p) >= 0, before = sign * cross(p, v) >= 0;
+    return sign * cross(u, v) < 0 ? after || before : after && before;
+  };
+  // 槽端、圆心在槽轴上的垂足及圆与槽轴的交点覆盖所有内部极值。
+  const w = sub(a, c), len2 = dot(axis, axis);
+  const touches = (p: Point) => onArc(p) && Math.abs(Math.hypot(p.x, p.y) - r) < reach;
+  if (touches(w) || touches(sub(b, c))) return true;
+  if (!len2) return false;
+  const k = -dot(w, axis) / len2;
+  const at = (f: number) => ({ x: w.x + f * axis.x, y: w.y + f * axis.y });
+  const foot = at(k);
+  if (k > 0 && k < 1 && touches(foot)) return true;
+  const discriminant = r * r - dot(foot, foot);
+  if (discriminant < 0) return false;
+  const offsetT = Math.sqrt(discriminant / len2);
+  return [k - offsetT, k + offsetT].some(f => f >= 0 && f <= 1 && onArc(at(f)));
 }
 
-/**
- * KiCad pad FlashLayer（remove_unused_layers）：端层 + zone_layer_connections +
- * 走线端点落入焊盘铜半径的层。与 viaPadLayers 同口径，不含 via-via 全跨度。
- */
+/** 只对可移除的 PTH 铜环检查同网走线与孔壁的接触，显式层连接优先。 */
 function padCopperLayerIds(
   pad: KicadPad,
   copper: number,
@@ -133,7 +152,7 @@ function padCopperLayerIds(
       if (lid != null && lid >= top && lid <= bot) enabled.add(lid);
     }
   }
-  if (!pad.removeUnusedLayers) {
+  if (!pth || !pad.removeUnusedLayers) {
     return [...enabled].sort((a, b) => a - b);
   }
   const keep = new Set<number>();
@@ -145,8 +164,6 @@ function padCopperLayerIds(
     const lid = mapKicadLayer(name, copper, copperNames);
     if (lid != null && enabled.has(lid)) keep.add(lid);
   }
-  const padR = Math.max(pad.sizeXMm, pad.sizeYMm || pad.sizeXMm, 0.02) * 0.5;
-  const padR2 = padR * padR;
   const padNetName = (pad.netName || "").trim();
   for (const seg of segments) {
     // 旧板常 `(net "GND")` 无数字 id：按名称匹配；有 id 时优先 id。
@@ -158,41 +175,7 @@ function padCopperLayerIds(
     }
     const lid = mapKicadLayer(seg.layer, copper, copperNames);
     if (lid == null || !enabled.has(lid)) continue;
-    const layerName = copperNames[lid] || (lid === top ? "F.Cu" : lid === bot ? "B.Cu" : `In${lid}.Cu`);
-    const geometry = padGeomOnCopperName(pad, layerName, copperNames);
-    if (geometry.shape.toLowerCase() === "roundrect") {
-      const local = (x: number, y: number) => {
-        const point = mapLocal(0, 0, -worldAngleDeg, x - worldXMm, y - worldYMm);
-        return { x: point.x - geometry.drillOffsetXMm, y: point.y - geometry.drillOffsetYMm };
-      };
-      const a = local(seg.x1Mm, seg.y1Mm), b = local(seg.x2Mm, seg.y2Mm);
-      const halfX = geometry.sizeXMm * 0.5, halfY = geometry.sizeYMm * 0.5;
-      const radius = Math.min(halfX, halfY) * Math.max(0, Math.min(1, 2 * geometry.roundRatio));
-      if (trackTouchesRoundRect(a.x, a.y, b.x, b.y, halfX, halfY, radius, Math.max(0, seg.widthMm) * 0.5)) {
-        keep.add(lid);
-      }
-      continue;
-    }
-    const d1 =
-      (seg.x1Mm - worldXMm) * (seg.x1Mm - worldXMm) +
-      (seg.y1Mm - worldYMm) * (seg.y1Mm - worldYMm);
-    const d2 =
-      (seg.x2Mm - worldXMm) * (seg.x2Mm - worldXMm) +
-      (seg.y2Mm - worldYMm) * (seg.y2Mm - worldYMm);
-    // A same-net track can cross a round pad with both endpoints outside it.
-    // Copper touches when the segment centerline is within both copper radii.
-    const dx = seg.x2Mm - seg.x1Mm;
-    const dy = seg.y2Mm - seg.y1Mm;
-    const len2 = dx * dx + dy * dy;
-    const t = len2 > 0
-      ? Math.max(0, Math.min(1, ((worldXMm - seg.x1Mm) * dx + (worldYMm - seg.y1Mm) * dy) / len2))
-      : 0;
-    const sx = seg.x1Mm + t * dx - worldXMm;
-    const sy = seg.y1Mm + t * dy - worldYMm;
-    const touchR = pad.sizeXMm * 0.5 + Math.max(0, seg.widthMm) * 0.5;
-    const crossesRoundPad = pad.shape.toLowerCase() === "circle" && sx * sx + sy * sy <= touchR * touchR;
-    if (d1 > padR2 && d2 > padR2 && !crossesRoundPad) continue;
-    keep.add(lid);
+    if (!keep.has(lid) && trackHitsHole(pad, worldXMm, worldYMm, worldAngleDeg, seg)) keep.add(lid);
   }
   // remove_unused_layers=yes 且 keep_end_layers=no 时，空集是合法的。
   // 钻孔和技术层各自写入，不能为了保留它们而补造端层铜。
@@ -294,28 +277,17 @@ function ensurePadstack(
   const offX = mmToStore(pad.drillOffsetXMm);
   const offY = mmToStore(pad.drillOffsetYMm);
   /** FreePoly：scan 已做 anchor∪prims；margin>0 外扩、margin<0 内缩（锡膏）。 */
-  const customOutlinePts = (marginMm: number): { x: number; y: number }[] => {
-    if (gt !== 5) return [];
-    const base = pad.customPts.map((p) => ({ x: p.xMm, y: p.yMm }));
+  const customOutlinePts = (marginMm: number, layer: "copper" | "mask" | "paste", points: KicadPad["customPts"]): { x: number; y: number }[] => {
+    const base = points.map((p) => ({ x: p.xMm, y: p.yMm }));
     if (base.length < 3) return [];
     if (!(Math.abs(marginMm) > 1e-12)) return base;
-    // size=0：不再叠锚点，只对已合并轮廓做 ROUND 胀/缩。
-    let outline = mergeCustomPadOutline("rect", 0, 0, [base], marginMm);
-    if (outline.length < 3) {
-      // 负 margin 内缩到空：KiCad 不出锡膏。勿回退铜轮廓
-      // （0701 pad 41 chamfer + solder_paste_margin -0.75 曾多闪 FreePoly）。
-      if (marginMm < -1e-12) return [];
-      outline = base;
-    }
-    // solder_mask_min_width>0：GenerateLayerPoly 的 exactPolys 用 ERROR_OUTSIDE
-    // （m_MaxError≈0.005），custom ROUND(clearance) 后再外扩一圈才齐金标
-    // （002 SOT-89：5.302→5.312）。min_width=0（059）勿加。
-    // 勿对全部开窗做此外扩——会桥接邻近焊盘（001/097 曾炸到数十 mm²）。
+    // 已成面的铜轮廓直接偏移，不能再次按图元并集或简化。
+    if (marginMm < 0) return mergeCustomPadOutline("rect", 0, 0, [base], marginMm);
+    const outline = growOutlineRound(base, marginMm);
+    // 只有阻焊的最小桥宽流程会生成 ERROR_OUTSIDE 轮廓。
+    // 锡膏沿用本层余量，不能受 solder_mask_min_width 影响。
     const minW = ctx.src.setup?.plotParams?.solderMaskMinWidthMm ?? 0;
-    if (marginMm > 1e-12 && minW > 1e-12) {
-      const outer = mergeCustomPadOutline("rect", 0, 0, [outline], 0.005);
-      if (outer.length >= 3) outline = outer;
-    }
+    if (layer === "mask" && minW > 0) return growOutlineRound(outline, 0.005);
     return outline;
   };
 
@@ -360,7 +332,6 @@ function ensurePadstack(
     }
   };
 
-  const copperOutline = gt === 5 ? customOutlinePts(0) : undefined;
   // remove_unused：只落计算出的铜层；否则按 layers / *.Cu 全开。
   const lids =
     copperLayerIds ??
@@ -386,7 +357,7 @@ function ensurePadstack(
       lgt === 3
         ? mmToStoreGerber6(Math.min(lg.sizeXMm, lg.sizeYMm) * lg.roundRatio)
         : 0;
-    const layerOutline = lgt === 5 ? copperOutline : undefined;
+    const layerOutline = lgt === 5 ? customOutlinePts(0, "copper", lg.customPts ?? []) : undefined;
     addGeom(
       scope,
       lid,
@@ -460,7 +431,8 @@ function ensurePadstack(
     const maskBot = starMask || wantsMask(pad.layers, "bottom");
     if (maskTop) {
       const m = maskGeom("top");
-      const outline = m.shapeGt === 5 ? customOutlinePts(effMargin("top")) : undefined;
+      const outline = m.shapeGt === 5 ? customOutlinePts(effMargin("top"), "mask",
+        padGeomOnSide(pad, "top", ctx.copperNames).customPts ?? []) : undefined;
       let mw = mmToStore(m.sizeX);
       let mh = mmToStore(m.sizeY);
       if (outline && outline.length >= 3) {
@@ -483,7 +455,8 @@ function ensurePadstack(
     }
     if (maskBot) {
       const m = maskGeom("bottom");
-      const outline = m.shapeGt === 5 ? customOutlinePts(effMargin("bottom")) : undefined;
+      const outline = m.shapeGt === 5 ? customOutlinePts(effMargin("bottom"), "mask",
+        padGeomOnSide(pad, "bottom", ctx.copperNames).customPts ?? []) : undefined;
       let mw = mmToStore(m.sizeX);
       let mh = mmToStore(m.sizeY);
       if (outline && outline.length >= 3) {
@@ -539,7 +512,7 @@ function ensurePadstack(
     // （abs + ratio×size.x）。勿用 (margin.x+margin.y)/2——0708 0.45×0.8 + ratio −0.05
     // 均值 −0.03125 会把 FreePoly 缩到 0.3875×0.7375，金标是 margin.x=−0.0225 → 0.405×0.755。
     const pasteCustomMargin = pasteAbs + pasteRatio * copperWmm;
-    const pasteOutline = lgt === 5 ? customOutlinePts(pasteCustomMargin) : undefined;
+    const pasteOutline = lgt === 5 ? customOutlinePts(pasteCustomMargin, "paste", lg.customPts ?? []) : undefined;
     let pasteW = mmToStore(pasteWmm);
     let pasteH = mmToStore(pasteHmm);
     if (pasteOutline && pasteOutline.length >= 3) {
@@ -646,7 +619,7 @@ function mapLocal(
   };
 }
 
-export function writeComponents(ctx: WriteCtx, src: KicadBoard) {
+export function writeComponents(ctx: WriteCtx, src: KicadBoard, purpose: "edit" | "gerber" = "edit") {
   const padCache = new Map<string, string>();
   const bot = ctx.copper - 1;
 
@@ -682,7 +655,10 @@ export function writeComponents(ctx: WriteCtx, src: KicadBoard) {
     const symNode = ctx.board.addNode(symId);
 
     for (const pad of fp.pads) {
-      const abs = mapLocal(fp.xMm, fp.yMm, fp.angleDeg, pad.xMm, pad.yMm);
+      // 返回 KiCad 源坐标系，局部旋转先取整到 IU，再加封装原点。
+      // 焊盘连通检查和最终实例必须共享同一个整数中心。
+      const pos = mapLocalIuMm(pad.xMm, -pad.yMm, fp.xMm, -fp.yMm, -fp.angleDeg);
+      const abs = { x: pos.x, y: -pos.y };
       const copperLids = padCopperLayerIds(
         pad,
         ctx.copper,
@@ -708,7 +684,8 @@ export function writeComponents(ctx: WriteCtx, src: KicadBoard) {
         rotation_deg: String(pad.angleDeg),
         is_mechanical: mechanical,
         padstack_object_type: thru ? "2" : "1",
-        raw_pin_obj: JSON.stringify({
+        // 只有编辑用途保留源属性，制造路径直接消费正式几何。
+        raw_pin_obj: purpose === "edit" ? JSON.stringify({
           number: pad.number,
           padstackName: padstackKey(pad, false, copperLids),
           offsetXMm: pad.drillOffsetXMm,
@@ -722,7 +699,7 @@ export function writeComponents(ctx: WriteCtx, src: KicadBoard) {
           zoneConnection: pad.zoneConnect,
           thermalGapMm: pad.thermalGapMm,
           thermalWidthMm: pad.thermalWidthMm,
-        }),
+        }) : "",
       });
       ctx.board.addNode(pinDefId, symNode);
 

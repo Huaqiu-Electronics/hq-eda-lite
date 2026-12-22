@@ -53,6 +53,8 @@ export type KicadVia = {
   removeUnusedLayers: boolean;
   keepEndLayers: boolean;
   zoneLayerConnections: string[];
+  /** 显式空表也禁止按旧文件格式补充连接。 */
+  hasZoneLayerConnections?: boolean;
   /** 单孔显式 `(tenting …)`；缺省则继承板级 tenting / viasonmask。 */
   hasTenting: boolean;
   /** 顶阻焊盖孔（仅 hasTenting 时有效）。 */
@@ -99,7 +101,11 @@ export type KicadArc = {
 };
 
 /** Parametric circle from `gr_circle` / `fp_circle` (center + end radius). */
+/** 非实心图形的填充类型。保留到板坐标确定后再展开。 */
+export type HatchMode = "hatch" | "reverse_hatch" | "cross_hatch";
+
 export type KicadCircle = {
+  hatch?: HatchMode;
   cxMm: number;
   cyMm: number;
   radiusMm: number;
@@ -188,6 +194,8 @@ export type KicadPad = {
   keepEndLayers: boolean;
   /** `(zone_layer_connections "In1.Cu" …)`：铺铜连接层仍落铜环。 */
   zoneLayerConnections: string[];
+  /** 显式空表也禁止按旧文件格式补充连接。 */
+  hasZoneLayerConnections?: boolean;
   zoneConnect: number;
   /** 焊盘局部坐标下的热桥角度（度），缺省时由原始焊盘形状决定。 */
   thermalBridgeAngle?: number;
@@ -212,6 +220,8 @@ export type KicadPad = {
 
 /** padstack 单层覆盖：未写的字段继承焊盘顶层。 */
 export type KicadPadLayerGeom = {
+  /** 当前层已合并锚盘的局部实心轮廓，不覆盖其它层。 */
+  customPts?: KicadPt[];
   shape?: string;
   sizeXMm?: number;
   sizeYMm?: number;
@@ -280,6 +290,7 @@ export type KicadFp = {
 export type KicadZoneFill = { layer: string; pts: KicadPt[] };
 
 export type KicadPoly = {
+  hatch?: HatchMode;
   pts: KicadPt[];
   widthMm: number;
   /** `(stroke (type …))`；虚线描边在 write 侧展开为短实线段。 */

@@ -4,6 +4,9 @@ import { BoardEdit } from "../src/board/boardEdit";
 import { buildEmptyHqpcbx } from "../src/kicad/skeleton";
 import { emptyAltiumBoard, type AltiumRegion } from "../src/altium/types";
 import { buildNetMaps, emptyStats } from "../src/altium/write/context";
+import { fillAltiumSheet } from "../src/altium/primScan";
+import { auToMmRaw } from "../src/altium/util";
+import { commitAsciiRegion } from "../src/altium/asciiRegion";
 import { writeCopper } from "../src/altium/write/copper";
 
 // 使用正式 BoardEdit 表和序列化回读，检查导入后几何关系与填充状态的一致性。
@@ -14,8 +17,9 @@ function square(x: number, size: number) {
 }
 
 // 三层叠构中的第二层为分割平面，首尾均为普通信号层。
-function write(layer: number, islands: AltiumRegion[]) {
+function write(layer: number, islands: AltiumRegion[], props?: Map<string, string>) {
   const src = emptyAltiumBoard();
+  if (props) fillAltiumSheet(props, src.sheet);
   src.stack.copper = [1, 39, 32].map((altiumIndex) => ({
     altiumIndex, name: String(altiumIndex), isPlane: altiumIndex === 39,
     hasCopper: true, copperMm: 0.035, hasDiel: false, dielMm: 0,
@@ -71,4 +75,101 @@ test("a collapsed line ring has no area while an arc and its chord enclose coppe
   const filled = write(1, [{ ...island, pts: [a!, arc], arcResolutionMm: 0.001 }]);
   assert.equal(filled.rows("copper_pour")[0]!.is_filled, "1");
   assert.equal(filled.rows("copper_pour_segment").filter(s => s.segment_type === "2").length, 1);
+});
+
+test("cached islands use single precision after relative plot conversion on both axes", () => {
+  // 50393705 AU → 128.00001 mm → float32 128.000015258789… → 128.00002 mm。
+  const offset = auToMmRaw(50393705);
+  const pts = square(0, 0.25).map(p => ({ ...p, xMm: p.xMm + offset, yMm: p.yMm - offset }));
+  const origin = new Map([["ORIGINX", "0mil"], ["ORIGINY", "0mil"]]);
+  const first = write(1, [{ ...island, pts }], origin).rows("copper_pour_segment")[4]!;
+  assert.deepEqual([first.x1, first.y1], ["128000020", "-128000020"]);
+  // 缺少原点时不能把图纸位置当作零原点。
+  const raw = write(1, [{ ...island, pts }]).rows("copper_pour_segment")[4]!;
+  assert.deepEqual([raw.x1, raw.y1], [String(Math.round(offset * 1e6)), String(Math.round(-offset * 1e6))]);
+});
+
+test("cached copper and holes use the original AU origin on both axes", () => {
+  // 绝对图纸坐标与原点分开舍入时会跨过半格。整体平移不得改变相对成面结果。
+  for (const shift of [0, 1, -250, 16123456]) {
+    const x = 5000000 + shift;
+    const y = 7000000 - shift;
+    const props = new Map([["ORIGINX", x / 10000 + "mil"], ["ORIGINY", y / 10000 + "mil"]]);
+    const ring = (span: number) => square(0, span).map(p => ({
+      ...p, xMm: auToMmRaw(x + 250 + p.xMm), yMm: auToMmRaw(y - 250 + p.yMm),
+    }));
+    // 孔相对外环偏移 0.254 mm，验证两环使用同一个图纸原点。
+    const hole = ring(10000).map(p => ({ ...p, xMm: p.xMm + 0.254, yMm: p.yMm + 0.254 }));
+    const edit = write(1, [{ ...island, pts: ring(500000), holes: [hole] }], props);
+    const sheet = emptyAltiumBoard().sheet;
+    fillAltiumSheet(props, sheet);
+    const segs = edit.rows("copper_pour_segment");
+    assert.equal(segs.length, 12);
+    assert.deepEqual([segs[0]!.x1, segs[0]!.y1], ["0", "0"]);
+    // Y 从 −0.000635 移至 +0.253365 mm，半格取整方向随相对坐标的符号改变。
+    for (const [index, expectedX, expectedY] of [[4, 640, -640], [8, 254640, 253370]] as const) {
+      const first = segs[index]!;
+      assert.equal(Number(first.x1) - Math.round(sheet.xMm * 1e6), expectedX);
+      assert.equal(Number(first.y1) - Math.round(sheet.yMm * 1e6), expectedY);
+      assert.equal(segs[index + 3]!.x2, first.x1);
+      assert.equal(segs[index + 3]!.y2, first.y1);
+    }
+    for (const table of ["copper_pour", "copper_pour_geometry"]) {
+      for (const row of edit.rows(table)) {
+        assert.ok(!row.raw_geom_json && !row.geom_json && !row.fill_options_json);
+      }
+    }
+  }
+});
+
+test("standalone copper preserves BASE and plots the ACTUAL outer ring and hole from source AU", () => {
+  for (const holeWidth of [10000, 1]) {
+    const src = emptyAltiumBoard();
+    const ox = 5000001, oy = 7000001;
+    const mil = (n: number) => (n / 10000).toFixed(4) + "mil";
+    fillAltiumSheet(new Map([["ORIGINX", mil(ox)], ["ORIGINY", mil(oy)]]), src.sheet);
+    // VX/VY 是带单位的长度，H0VX/H0VY 是整数 AU。二者须使用相同的设计原点。
+    const props = new Map([["LAYER", "TOP"], ["KIND", "0"], ["ISSHAPEBASED", "TRUE"],
+      ["MAINCONTOURVERTEXCOUNT", "4"]]);
+    for (const [i, p] of square(0, 1).entries()) {
+      props.set("VX" + i, mil(ox + 250 + p.xMm * 500000));
+      props.set("VY" + i, mil(oy - 250 + p.yMm * 500000));
+      props.set("H0VX" + i, String(ox + 100250 + p.xMm * holeWidth));
+      props.set("H0VY" + i, String(oy + 99750 + p.yMm * holeWidth));
+    }
+    assert.ok(commitAsciiRegion(props, [], src.regions, {maxMidIdx: 0, hasBottom: false}));
+    const edit = new BoardEdit(buildEmptyHqpcbx(2));
+    writeCopper({src, edit, board: edit, copper: 2, nets: buildNetMaps(src), stats: emptyStats(),
+      compNodeByIndex: new Map(), compIdByIndex: new Map(), fontIdByKey: new Map()});
+    const saved = new BoardEdit(edit.serialize());
+    const segs = saved.rows("copper_pour_segment");
+    assert.equal(segs.length, 16);
+    assert.deepEqual(saved.rows("copper_pour_geometry").map(g => g.geom_role), ["BASE", "ACTUAL"]);
+    const xy = (i: number) => [Number(segs[i]!.x1), Number(segs[i]!.y1)];
+    assert.deepEqual(xy(0), [12700638, 17779368]);
+    // 单 AU 孔落到同一绘图格点时，不得单独丢孔或让内外环落在两个网格。
+    assert.deepEqual(xy(8), holeWidth === 1 ? xy(0) : [12700640, 17779360]);
+    assert.deepEqual(xy(12), holeWidth === 1 ? xy(4) : [12954640, 18033370]);
+  }
+});
+
+test("copper arc groups respect source resolution, sweep and hole ownership", () => {
+  // 同一圆弧只改变源分辨率。首末半步不替换与直边共用的端点。
+  for (const [error, count] of [[0.0127, 24], [0.0254, 20], [0.00635, 36]] as const) {
+    for (const clockwise of [false, true]) {
+      const [point] = square(0, 1);
+      const y = clockwise ? -1 : 1;
+      const start = { ...point!, xMm: 4 + Math.sqrt(3), yMm: 4 + y };
+      const end = { ...start, isArc: true, yMm: 4 - y, cxMm: 4, cyMm: 4, radiusMm: 2, clockwise };
+      const edit = write(1, [{ ...island, pts: square(0, 9), arcResolutionMm: error,
+        holes: [[start, end, { ...point!, xMm: 6, yMm: 4 }]] }]);
+      const hole = edit.rows("copper_pour_contour").find(c => c.contour_type === "2")!;
+      const edges = edit.rows("copper_pour_segment").filter(s => s.contour_id === hole.id);
+      assert.equal(edges.length, count + 3);
+      const first = (30 + 150 / count) * Math.PI / 180;
+      assert.equal(Number(edges[0]!.x2), Math.round((4 + 2 * Math.cos(first)) * 1e6));
+      assert.equal(Number(edges[0]!.y2), Math.round((4 + y * 2 * Math.sin(first)) * 1e6));
+      assert.equal(Number(edges[count]!.y2), (4 - y) * 1e6);
+    }
+  }
 });

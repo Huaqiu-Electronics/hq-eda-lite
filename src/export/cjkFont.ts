@@ -354,10 +354,13 @@ function fontconfigFontFile(
 ): string | null {
   const fam = String(family || "").trim();
   if (!fam) return null;
-  let pattern = fam;
-  if (style?.bold && style?.italic) pattern += ":weight=bold:slant=italic";
-  else if (style?.bold) pattern += ":weight=bold";
-  else if (style?.italic) pattern += ":slant=italic";
+  // KiCad FindFont 依次添加 FC_STYLE 字符串。字重与倾斜数值的匹配优先级不同，
+  // 同时请求粗体和斜体时会选到不同的替代字面。族名按 FcNameParse 规则转义。
+  const styles: string[] = [];
+  if (style?.bold) styles.push("Bold");
+  if (style?.italic) styles.push("Italic");
+  const pattern = fam.replace(/[\\,:-]/g, "\\$&") +
+    (styles.length ? ":style=" + styles.join(",") : "");
   try {
     const out = execFileSync("fc-match", ["-f", "%{file}\n", pattern], {
       encoding: "utf8",

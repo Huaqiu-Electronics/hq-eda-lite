@@ -55,19 +55,29 @@ export function allegroClearObround(segs: readonly SegInput[]): PourFlash | null
   };
 }
 
+/** Four nonzero, alternating, axial sides must close at identical integer endpoints. */
+export function allegroRectHole(segs: SegInput[]): PourFlash | null {
+  if (segs.length !== 4) return null;
+  for (let i = 0; i < 4; i++) {
+    const a = segs[i]!, b = segs[(i + 1) % 4]!;
+    if ((a.st !== 1 && a.st !== 0) || a.x2 !== b.x1 || a.y2 !== b.y1) return null;
+    const vertical = a.x1 === a.x2;
+    if (vertical === (a.y1 === a.y2) || vertical === (b.x1 === b.x2)) return null;
+  }
+  // A rectangle is determined by its edges. No dimensional cut-off or pad lookup is needed.
+  const rect = axisAlignedRectMmFromSegs(segs);
+  return rect ? { x: rect.cx, y: rect.cy, w: rect.w, h: rect.h, shape: "rect" } : null;
+}
+
 /** Existing rectangular and circular aperture paths shared by positive and negative planes. */
 export function planeFlashFromHole(
   segs: SegInput[],
   { exportProfile, sampleOpts }: Pick<GerbvSession, "exportProfile" | "sampleOpts">,
 ): PourFlash | null {
   if (segs.length < 3) return null;
-  // 金标 Allegro 对方形 ACTUAL 开窗闪 CLEAR/DARK R（06 TOP `.069374`），
-  // 不是 LPC G36。只认 4 段轴对齐直线，斜矩形仍走 LPC。
   if (exportProfile.vendor === "allegro") {
-    const rect = axisAlignedRectMmFromSegs(segs);
-    if (rect && rect.w > 0.05 && rect.h > 0.05 && rect.w <= 12 && rect.h <= 12) {
-      return { x: rect.cx, y: rect.cy, w: rect.w, h: rect.h, shape: "rect" };
-    }
+    const rect = allegroRectHole(segs);
+    if (rect) return rect;
   }
   const arcs = segs.filter((s) => (s.st | 0) === 2 && Number(s.rad) > 0);
   // Native16 via antipads are typically 3–4 arc rings; keep complex cutouts as LPC.

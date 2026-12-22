@@ -2,14 +2,13 @@ import type { KicadBoard, KicadSeg } from "../types";
 import { mapKicadLayer, mmToStore } from "../layers";
 import { arcMidFromCenterCw } from "../../geom/arcMid";
 import { TBL } from "./ids";
-import { WriteCtx, netJson, conductorNet } from "./context";
+import { WriteCtx, conductorNet } from "./context";
 
 type SegRow = {
   seg: KicadSeg;
   layerId: number;
   width: number;
   netId: number;
-  netName: string;
   id: string;
 };
 
@@ -76,7 +75,6 @@ export function writeTraces(ctx: WriteCtx, src: KicadBoard) {
       layerId,
       width,
       netId: net.id,
-      netName: net.name,
       id,
     });
   }
@@ -187,7 +185,6 @@ export function writeTraces(ctx: WriteCtx, src: KicadBoard) {
           cy_mm: String(cyStore),
           radius_mm: s.isArc ? String(mmToStore(s.radiusMm)) : "0",
           clockwise: s.isArc && s.clockwise ? "1" : "0",
-          raw_geom_json: netJson(row.netName, row.netId),
         });
         ctx.board.addNode(row.id, parent);
         ctx.stats.trackSegs++;

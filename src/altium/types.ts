@@ -50,6 +50,7 @@ export interface AltiumLine {
 }
 
 export interface AltiumVia {
+  planeContact?: import("./planeContact.js").PlaneContact;
   xMm: number;
   yMm: number;
   sizeMm: number;
@@ -63,11 +64,6 @@ export interface AltiumVia {
    */
   startAltiumLayer?: number;
   endAltiumLayer?: number;
-  /**
-   * 正式 `CPL`：已连接 Internal Plane 位掩码（bit0=Plane1）。
-   * ASCII `CPL=`；Vias6 `body[58]`。导出 Direct 同网按该位免开窗。
-   */
-  planeCpl?: number;
   /**
    * Via `REMOVEDPADS` / Vias6 body[209+copperIdx]：内层已移除铜环。
    * copperIdx 与 Pad 相同（0=Top…）；导出 `_um` 跳过暗闪。
@@ -98,16 +94,10 @@ export interface AltiumVia {
 }
 
 export interface AltiumPad {
+  planeContact?: import("./planeContact.js").PlaneContact;
   name: string;
   xMm: number;
   yMm: number;
-  /**
-   * 阻焊/锡膏闪点用（`quantizeFlashXyAltiumF32` 后）。
-   * 铜层仍用 `xMm/yMm` 裸坐标：全盘 f32 trunc 会把 AD004 C26 Y 拉成
-   * format5 37.59999（金标 37.60000）→ B.Cu 焊盘上下边 1px。
-   */
-  xMmMask?: number;
-  yMmMask?: number;
   /** 主尺寸（mask/兼容）：优先 top，否则 mid/bot */
   sizeXMm: number;
   sizeYMm: number;
@@ -142,7 +132,7 @@ export interface AltiumPad {
   holeOffsetYMm: number;
   angleDeg: number;
   /**
-   * 阻焊外扩（mm，顶面 / CSE）。`solderFromRule` 为真时忽略本值，跟 Rules6。
+   * 阻焊外扩（mm，顶面 / CSE）。`solderFromRule` 为真时优先采用适用规则，缺失时保留本值。
    * 手动模式可以正好是 −1（AD002 测试点/基准点），不能再拿 −1 当规则哨兵。
    */
   solderExpMm: number;
@@ -187,6 +177,8 @@ export interface AltiumPad {
   cornerRMm: number;
   /** APAD6 cornerradius[0]（%，仅 alt_shape[0]=9 RoundedRectangle）；r=pct×短边/2 */
   cornerPct?: number;
+  /** PADMODE=1 的内层和底层独立于顶层。成员缺省表示本层不是圆角矩形，零是有效比例。 */
+  layerCorners?: { mid?: number; bottom?: number };
   /** Pads6 body[49]/[50]/[51]：1=ROUND 2=矩形 3=八边形 */
   shapeTop: number;
   shapeMid: number;
@@ -317,6 +309,10 @@ export interface AltiumText {
   mirrored: boolean;
   inverted: boolean;
   invertedRect: boolean;
+  /** 反白自由字的独立框角。xMm/yMm 保留实际字形基线。 */
+  boxOrigin?: { xMm: number; yMm: number };
+  /** 无框文字在显式左下或中心锚点上的局部墨区尺寸。与字号、折行框分别存储。 */
+  inkSize?: { widthMm: number; heightMm: number };
   boxWidthMm: number;
   boxHeightMm: number;
   isComment: boolean;
@@ -339,6 +335,8 @@ export interface AltiumSmartUnion {
 }
 
 export interface AltiumSheet {
+  /** 仅扫描期使用，图纸的毫米原点已经舍入，不能反推原始 AU。 */
+  originAu?: { x: number; y: number };
   xMm: number;
   yMm: number;
   widthMm: number;
@@ -354,6 +352,18 @@ export interface AltiumPt {
   cyMm: number;
   radiusMm: number;
   clockwise: boolean;
+  /** 源支撑圆上的入口角和有向扫角（度），独立于量化后的接缝。 */
+  entryDeg?: number;
+  sweepDeg?: number;
+}
+
+/** Region 的 SA/EA 定义逆时针角区间；轮廓反向时由 EA 起步。 */
+export function bindRegionAngles(pt: AltiumPt, sa: number, ea: number): void {
+  let span = (ea - sa) % 360;
+  if (!Number.isFinite(span) || span === 0) return;
+  if (span < 0) span += 360;
+  pt.entryDeg = pt.clockwise ? ea : sa;
+  pt.sweepDeg = pt.clockwise ? -span : span;
 }
 
 export interface AltiumRegion {
@@ -362,6 +372,8 @@ export interface AltiumRegion {
   altiumLayer: number;
   kind: number;
   polyIndex: number;
+  /** Board VX 外框，缺省时沿用 BoardRegions 中的板边。 */
+  boardOutline?: boolean;
   boardCutout: boolean;
   keepout: boolean;
   pts: AltiumPt[];

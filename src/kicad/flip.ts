@@ -56,6 +56,7 @@ export function flipKicadBoardYToHq(board: KicadBoard): void {
       if (pad.padstackLayers) {
         for (const geom of Object.values(pad.padstackLayers)) {
           if (geom.drillOffsetYMm != null) geom.drillOffsetYMm = -geom.drillOffsetYMm;
+          for (const pt of geom.customPts ?? []) flipPt(pt);
         }
       }
       for (const pt of pad.customPts) flipPt(pt);

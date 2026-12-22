@@ -5,6 +5,16 @@ import path from "node:path";
 import type { AltiumBoard, AltiumComp, AltiumText } from "./types.js";
 import { AltiumFontType, AltiumStrokeFont } from "./types.js";
 
+/** 仅对独立静态文字保留墨区。调用方核实左下捕捉点、零边距及无联合归属。 */
+export function setFreeTextInkSize(text: AltiumText, widthMm: number, heightMm: number): boolean {
+  // 旋转、镜像后的板坐标外框不直接作为局部尺寸。特殊串在导入后还会展开。
+  if (text.fmt.fontType !== AltiumFontType.TrueType || text.mirrored || text.angleDeg % 360 !== 0 ||
+      text.inverted || text.invertedRect || text.compIndex >= 0 || text.isDesignator || text.isComment ||
+      text.text.includes("\n") || text.text.startsWith(".") || !(widthMm > 0 && heightMm > 0)) return false;
+  text.inkSize = { widthMm, heightMm };
+  return true;
+}
+
 /** Repeated sheets can share a source reference. The linked PCB designator is physical,
  * even when NAMEON hides the label. Resolve literals before expanding .Designator. */
 export function applyPhysicalDesignators(board: AltiumBoard): void {
@@ -162,13 +172,20 @@ export function applyAltiumTextJustAlignOnly(
       text.originType = "bottom_left";
       break;
   }
-  const hasBox =
-    (text.boxWidthMm || 0) > 1e-6 || (text.boxHeightMm || 0) > 1e-6;
-  if (!hasBox) {
-    text.textAlign = "left";
-    text.textBaseline = "bottom";
-    text.originType = "bottom_left";
-  }
+}
+
+/**
+ * 自由反白字没有独立对齐点时，源框为上次排版的缓存。
+ * 正式模型使用基线和对称的反白描边，描边向外的半宽等于单边框距。
+ */
+export function applyAutoKnockout(text: AltiumText, borderMm: number): void {
+  text.inverted = true;
+  text.invertedRect = false;
+  text.boxWidthMm = text.boxHeightMm = 0;
+  text.textAlign = "left";
+  text.textBaseline = "baseline";
+  text.originType = "bottom_left";
+  text.fmt.strokeWidthMm = 2 * borderMm;
 }
 
 export function applyAltiumTextAnchor(
@@ -177,81 +194,22 @@ export function applyAltiumTextAnchor(
   justValid: boolean,
   boxWidthMm: number,
 ): void {
-  let code = 3;
-  if (justValid && justCode >= 1 && justCode <= 9) code = justCode;
   const w = Math.max(0, boxWidthMm);
-  const h = text.boxHeightMm > 1e-6 ? text.boxHeightMm : text.heightMm > 0 ? text.heightMm : 1;
-  let dx = 0;
-  let dy = 0;
-  switch (code) {
-    case 1:
-      text.textAlign = "left";
-      text.textBaseline = "top";
-      text.originType = "top_left";
-      dy = h;
-      break;
-    case 2:
-      text.textAlign = "left";
-      text.textBaseline = "middle";
-      text.originType = "middle_left";
-      dy = h * 0.5;
-      break;
-    case 4:
-      text.textAlign = "center";
-      text.textBaseline = "top";
-      text.originType = "top_center";
-      dx = w * 0.5;
-      dy = h;
-      break;
-    case 5:
-      text.textAlign = "center";
-      text.textBaseline = "middle";
-      text.originType = "center";
-      dx = w * 0.5;
-      dy = h * 0.5;
-      break;
-    case 6:
-      text.textAlign = "center";
-      text.textBaseline = "bottom";
-      text.originType = "bottom_center";
-      dx = w * 0.5;
-      break;
-    case 7:
-      text.textAlign = "right";
-      text.textBaseline = "top";
-      text.originType = "top_right";
-      dx = w;
-      dy = h;
-      break;
-    case 8:
-      text.textAlign = "right";
-      text.textBaseline = "middle";
-      text.originType = "middle_right";
-      dx = w;
-      dy = h * 0.5;
-      break;
-    case 9:
-      text.textAlign = "right";
-      text.textBaseline = "bottom";
-      text.originType = "bottom_right";
-      dx = w;
-      break;
-    case 3:
-    default:
-      text.textAlign = "left";
-      text.textBaseline = "bottom";
-      text.originType = "bottom_left";
-      break;
-  }
-  // 无文本框：Texts6 坐标已是落点。再按字高做 justCode=5 的 dy=H/2
-  // 会把 AD002「14」偏到错误锚点；金标按存储点左下绘制。
+  // 扫描器只为正式文本框保留宽高。底中对齐由源对齐码指定，与高级捕捉独立。
+  const bottomCenter = justCode === 6 && w > 0 && !text.inverted && !text.invertedRect &&
+    text.fmt.fontType === AltiumFontType.Stroke && text.fmt.strokeFont !== AltiumStrokeFont.Default;
+  const code = (justValid || bottomCenter) && justCode >= 1 && justCode <= 9 ? justCode : 3;
+  // 这里只处理存储原点。无框时它是左下落笔点，显式对齐中心已由扫描器单独解析。
   const hasBox = w > 1e-6 || text.boxHeightMm > 1e-6;
-  if (!hasBox) {
-    text.textAlign = "left";
-    text.textBaseline = "bottom";
-    text.originType = "bottom_left";
-    return;
-  }
+  applyAltiumTextJustAlignOnly(text, hasBox ? code : 3);
+  if (!hasBox) return;
+  // Sans 和 Serif 后续会在局部两轴各加一笔宽。内容区半宽加左内距等于框半宽。
+  // 默认笔画字库的内距由排版计算，显式中心通过 applyAltiumTextJustAlignOnly 直接定位。
+  const inset = bottomCenter ? Math.max(0, text.fmt.strokeWidthMm) : 0;
+  const h = text.boxHeightMm > 1e-6 ? text.boxHeightMm : text.heightMm > 0 ? text.heightMm : 1;
+  // AD 九点对齐按列排列，每列依次为上、中、下。
+  let dx = Math.floor((code - 1) / 3) * w / 2 - inset;
+  const dy = (2 - (code - 1) % 3) * h / 2;
   if (text.mirrored) dx = -dx;
   if (Math.abs(dx) > 1e-15 || Math.abs(dy) > 1e-15) {
     const rad = (text.angleDeg * Math.PI) / 180;

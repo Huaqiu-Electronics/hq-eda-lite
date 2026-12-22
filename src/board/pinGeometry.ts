@@ -53,7 +53,7 @@ export function normalizePadShape(
 }
 
 // All lengths and world positions are DBU. Only the file format's rotation is in degrees.
-export function pinGeometry(project: Project) {
+export function pinGeometry(project: Project, options: { formalPadsOnly?: boolean } = {}) {
   const owners = pinOwners(project);
   const copperOrder = conductorLayers(project);
   const copperSet = new Set(copperOrder);
@@ -75,7 +75,9 @@ export function pinGeometry(project: Project) {
   for (const g of project.rows("pad_geometry")) {
     if (+g.pad_use_type !== 1) continue;
     if (g.layer_id === "-1") continue;
-    if (validLayers.size && !validLayers.has(String(g.layer_id))) continue;
+    // 独立 PIN 胶片只存在于工艺槽，不占用电气叠层。
+    const film = Number(g.layer_id) === 9100 && g.layer_scope === "SolderPad_Top";
+    if (validLayers.size && !validLayers.has(String(g.layer_id)) && !film) continue;
     const stack = parent.get(g.id);
     if (!stack) continue;
     if (!geometries.has(stack)) geometries.set(stack, []);
@@ -228,7 +230,8 @@ export function pinGeometry(project: Project) {
           syntheticPaste,
         };
       });
-      if (!pads.length) {
+      // Allegro 缺槽即无盘，旧工程的引脚附件也不能补画铜盘。
+      if (!pads.length && !options.formalPadsOnly) {
         // Allegro null padstacks omit pad_geometry. Do NOT invent a 0.5 mm flash
         // (`Number(0)||0.5` used to XOR ~7 mm² on sample 02 TOP vs Cadence gold).
         // Altium `_h1`：XSIZE/YSIZE=0，只出钻孔+阻焊；raw_pin 里的 drill 尺寸不能回填成铜 flash

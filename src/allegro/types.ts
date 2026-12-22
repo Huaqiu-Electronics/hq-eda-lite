@@ -95,8 +95,14 @@ export interface AllegroPadLayer {
   thermalSizeXMm?: number;
   thermalSizeYMm?: number;
   /** 完整的局部热符号链。仅在所属负片岛已核实后写成该引脚的开窗。 */
-  thermal?: { key: number; rings: AllegroPt[][]; x: number; y: number };
+  thermal?: { key: number; rings: AllegroPt[][]; x: number; y: number; mirrored?: boolean };
   thermalConnected?: boolean;
+  /** 普通盘槽明确引用同层且已验证的符号定义。 */
+  regularFlashName?: string;
+  /** 负片同网连接按制片警告使用普通长圆盘。 */
+  regularRelief?: boolean;
+  /** 正片源制片规则已证明此实例内层无连接，仅省略 Regular。 */
+  suppressRegular?: boolean;
   /** Named multi-paste (e.g. S315P4S130); export as G36 so compare sees offsets. */
   syntheticPaste?: boolean;
 }
@@ -136,6 +142,8 @@ export interface AllegroPad {
   angleDeg: number;
   onBottom: boolean;
   ownerName: string;
+  /** PIN 负片的逐实例普通盘，写入独立工艺槽。 */
+  solderPadTop?: boolean;
   /** 源 padstack 关闭未连接内层盘抑制；写入 padstack_def.usage_raw。 */
   keepUnusedInternal?: boolean;
 }
@@ -163,17 +171,23 @@ export interface AllegroPoly {
   sourceKey?: number;
   /** ETCH VOID rings. Empty for board outlines. */
   holes: AllegroPt[][];
-  /** 原始 BASE 孔；只有 ACTUAL 的覆盖归一化改变孔列时才保留快照。 */
+  /** 动态铜岛对应的原始 BOUNDARY，不含派生避让与热连接。 */
+  sourceOuter?: AllegroPt[];
+  /** BASE 永久孔与 ACTUAL 孔列分别保存。 */
   sourceHoles?: AllegroPt[][];
   /** 板框 LINE 源线宽（mm）；0 = 源未定义宽，按胶片 UndefLineWidth 出图。 */
   lineWidthMm?: number;
 }
 
 export interface AllegroGfx {
+  /** LINE 所属的放置实例已经通过父键校验，不能按装配层的相似笔画删除。 */
+  placedLine?: boolean;
+  /** Verified SHAPE contours. Inner rings belong only to this figure. */
+  holes?: AllegroPt[][];
   layerIndex: number;
   pts: AllegroPt[];
   /** silk | assembly | placement | keepout | dimension | soldermask | pastemask. */
-  use?: "silk" | "assembly" | "placement" | "keepout" | "dimension" | "soldermask" | "pastemask";
+  use?: "etch" | "outline" | "silk" | "assembly" | "placement" | "keepout" | "dimension" | "soldermask" | "pastemask";
   onBottom?: boolean;
   widthMm?: number;
   closed?: boolean;
@@ -189,10 +203,12 @@ export interface AllegroGfx {
    * film=只主层；side=主层+对应 Placement；side+all=再加 Placement All；
    * all3=Top+Bottom+All。
    */
+  placementMember?: boolean;
   placeWith?: "film" | "side" | "side+all" | "all3";
 }
 
 export interface AllegroText {
+  strokeGridMm?: number;
   text: string;
   refdes?: string;
   xMm: number;
@@ -214,7 +230,7 @@ export interface AllegroText {
   angleDeg: number;
   onBottom?: boolean;
   /** silk | assembly | dimension | tooling — maps to graphic_label layer. */
-  use?: "silk" | "assembly" | "dimension" | "tooling" | "etch";
+  use?: "placement" | "silk" | "assembly" | "dimension" | "tooling" | "etch";
   /** use=etch 时的铜层序号（源 ETCH subclass，0=TOP）。 */
   copperLayer?: number;
   /** PACKAGE 纯数字针号（可兼写 PLACE；BOARD 丝印数字勿兼写）。 */
@@ -224,6 +240,7 @@ export interface AllegroText {
 }
 
 export interface AllegroBoard {
+  explicitPlacementTop?: boolean;
   sourcePath: string;
   versionText: string;
   magic: number;

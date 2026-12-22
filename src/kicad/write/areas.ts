@@ -216,7 +216,7 @@ export function writeNonCopperZone(
   }
 }
 
-export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
+export function writeAreas(ctx: WriteCtx, src: KicadBoard, purpose: "edit" | "gerber" = "edit") {
   // Edge.Cuts 已在扫描后完成 Y 翻转，保留原始圆心和方向供板域及重铺共用。
   const rings = chainOutline([
     ...src.graphics.filter(l => /^Edge\.Cuts$/i.test(l.layer) && !l.isTarget),
@@ -309,9 +309,10 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
       width_mm: String(mmToStore(maxX - minX)),
       height_mm: String(mmToStore(maxY - minY)),
       is_filled: "1",
-      raw_geom_json: JSON.stringify({
+      // 只有编辑用途保留源属性，制造路径直接消费正式几何。
+      raw_geom_json: purpose === "edit" ? JSON.stringify({
         keepoutRules: zone.keepoutRules || "",
-      }),
+      }) : "",
     });
     ctx.board.addNode(figId);
     // 禁布区同样遵守 zone 的多环语义，孔洞内部允许铺铜。

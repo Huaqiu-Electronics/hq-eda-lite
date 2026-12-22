@@ -26,6 +26,41 @@ function getArcToSegmentCount(radius, errorMax) {
   return Math.max(kiRound(360 / arcInc), 2);
 }
 
+// 与 V5 EngSample::region 一致。每个孔各自按 NonZero 成面，再取全部孔的并。
+// 同一位置被两个孔覆盖仍是空白，伸出边界的孔也不能形成新的材料岛。
+function baseRegion(m, paths) {
+  const rule = m.FillRule.NonZero;
+  if (paths.size() === 1) return m.UnionSelf64(paths, rule);
+  const holes = new m.Paths64();
+  let outer, voids;
+  try {
+    for (let index = 0; index < paths.size(); index++) {
+      const single = new m.Paths64();
+      const path = paths.get(index);
+      single.push_back(path);
+      path.delete();
+      const parts = m.UnionSelf64(single, rule);
+      single.delete();
+      if (index === 0) {
+        outer = parts;
+        continue;
+      }
+      for (let j = 0; j < parts.size(); j++) {
+        const loop = parts.get(j);
+        holes.push_back(loop);
+        loop.delete();
+      }
+      parts.delete();
+    }
+    voids = m.UnionSelf64(holes, rule);
+    return m.Difference64(outer, voids, rule);
+  } finally {
+    holes.delete();
+    voids?.delete();
+    outer?.delete();
+  }
+}
+
 async function main() {
   const factory = require("clipper2-wasm");
   const m = await factory();
@@ -36,7 +71,7 @@ async function main() {
     Atomics.wait(i32, 0, 0);
     const cmd = Atomics.load(i32, 0);
     if (cmd === 2) break;
-    if (cmd === 3 || cmd === 4) {
+    if (cmd === 3 || cmd === 4 || cmd === 5 || cmd === 6) {
       // 多路径 ROUND 外扩（带孔多边形：外环正向、孔反向），输出全部路径。
       try {
         const nPaths = Atomics.load(i32, 2);
@@ -58,8 +93,11 @@ async function main() {
         const arcTol = inflate * (1 - Math.cos(Math.PI / seg));
         // 对应 Unfracture 和 Fracture 的两次 Simplify。只对同一铜区同一层做并集。
         const input = cmd === 4 ? m.UnionSelf64(paths, m.FillRule.NonZero) : paths;
-        const expanded = m.InflatePaths64(
-          input, amount, m.JoinType.Round, m.EndType.Polygon, 2.0, arcTol);
+        // 焊盘的所有原语都是正材料，不能将第二条路径起的原语当作铜区孔。
+        let expanded;
+        if (cmd === 6) expanded = m.UnionSelf64(paths, m.FillRule.NonZero);
+        else if (cmd === 5) expanded = baseRegion(m, paths);
+        else expanded = m.InflatePaths64(input, amount, m.JoinType.Round, m.EndType.Polygon, 2.0, arcTol);
         const out = cmd === 4 ? m.UnionSelf64(expanded, m.FillRule.NonZero) : expanded;
         if (cmd === 4) {
           input.delete();

@@ -3,6 +3,7 @@ import type { GerbvSession } from "./gerbvSession";
 import type { PinPadGeom } from "./gerbvPadState";
 import { ellipsePoly, kicadMaskCirclePoly, kicadMaskOvalPoly, kicadMaskRoundRectPoly,
   roundRectPoly, type Polyline } from "./geomSample";
+import { kiRound } from "../kicad/kicadGerberPlot";
 import { mergeCustomPadOutline } from "../kicad/customPadUnion";
 import { MM_TO_DBU, dbuMm, MASK_LAYER_TOP, MASK_LAYER_BOTTOM, PASTE_LAYER_TOP } from "./gerbvCommon";
 import { fillPolyPoints, fillRotatedPolyCcw } from "./gerbvShapeGeometry";
@@ -41,28 +42,15 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
     if (swapped) return Math.abs(a - 90) < 0.05 ? 180 : 0;
     return 0;
   };
-  /** Altium ROUNDEDRECTD 光圈按 (W,H,R) 去重；旋转 0°≡180° 视为同一光圈，
-   *  AM Rotation 取该光圈首次使用的焊盘角（AD016 金标 63 个 Pad ROTATION=0 的
-   *  2.55×2.5 圆角矩形与 180° 同用 D23 Rotation=180）。 */
-  const altiumRoundRectFirstRot = new WeakMap<object, Map<string, number>>();
-  const altiumRoundRectRot = (
-    img: object,
-    w: number,
-    h: number,
-    r: number,
-    rotDeg: number,
-  ): number => {
-    if (Math.abs(rotDeg) > 0.05 && Math.abs(rotDeg - 180) > 0.05) return rotDeg;
-    let m = altiumRoundRectFirstRot.get(img);
-    if (!m) {
-      m = new Map();
-      altiumRoundRectFirstRot.set(img, m);
-    }
-    const key = `${w}|${h}|${r}`;
-    const first = m.get(key);
+  // AD 同一板的上下层共用光圈定义。按源引脚顺序首次出现的角度建宏，
+  // 半圈只交换对角，四分之一圈则保留独立的轴向。映射的生命周期限于本次导出。
+  const altiumRoundRectFirstRot = new Map<string, number>();
+  const altiumRoundRectRot = (w: number, h: number, r: number, rotDeg: number): number => {
+    const key = `${w}|${h}|${r}|${rotDeg % 180}`;
+    const first = altiumRoundRectFirstRot.get(key);
     if (first !== undefined) return first;
-    m.set(key, rotDeg < 90 ? 0 : 180);
-    return rotDeg < 90 ? 0 : 180;
+    altiumRoundRectFirstRot.set(key, rotDeg);
+    return rotDeg;
   };
   const flashPadOntoImage = (
     img: GerbvImage,
@@ -110,52 +98,27 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
       const hw = p.w / 2;
       const hh = (p.h || p.w) / 2;
       const half = maskHalfNm;
-      // 旋转用 cosPad/sinPad（CW）；90° swap 场景由角度本身涵盖。
-      if (isCircle) {
-        const exact = polyToNmRing(
-          kicadMaskCirclePoly(0, 0, hw, maskMaxErrDbu),
+      // PAD::TransformShapeToPolygon 先求板上形心。圆及整数半轴相等的
+      // 椭圆直接在板坐标采样，只有长短轴不同的椭圆需要旋转两端的圆心。
+      const circularOval = isOv && (fromKicad
+        ? Math.trunc(hw) === Math.trunc(hh)
+        : Math.abs(p.w - (p.h || p.w)) < 0.5);
+      if (isCircle || circularOval) {
+        const radius = fromKicad ? Math.trunc(hw) : hw;
+        const circle = (extra: number) => polyToNmRing(
+          kicadMaskCirclePoly(0, 0, radius + extra, maskMaxErrDbu),
           p.x,
           p.y,
-          cosPad,
-          sinPad,
+          fromKicad ? 1 : cosPad,
+          fromKicad ? 0 : sinPad,
         );
-        const inflated =
-          half > 0
-            ? polyToNmRing(
-                kicadMaskCirclePoly(0, 0, hw + half, maskMaxErrDbu),
-                p.x,
-                p.y,
-                cosPad,
-                sinPad,
-              )
-            : exact;
-        pushMaskOpening(lidEarly, exact, inflated);
+        const exact = circle(0);
+        pushMaskOpening(lidEarly, exact, half > 0 ? circle(half) : exact);
         return;
       }
       let poly: Polyline | null = null;
       let inflatedPoly: Polyline | null = null;
       if (isOv) {
-        if (Math.abs(p.w - (p.h || p.w)) < 0.5) {
-          const exact = polyToNmRing(
-            kicadMaskCirclePoly(0, 0, hw, maskMaxErrDbu),
-            p.x,
-            p.y,
-            cosPad,
-            sinPad,
-          );
-          const inflated =
-            half > 0
-              ? polyToNmRing(
-                  kicadMaskCirclePoly(0, 0, hw + half, maskMaxErrDbu),
-                  p.x,
-                  p.y,
-                  cosPad,
-                  sinPad,
-                )
-              : exact;
-          pushMaskOpening(lidEarly, exact, inflated);
-          return;
-        }
         // 腰圆：δ/2 起笔半圆（同 circle），勿 CornerList 满圆角（002 JST tip）。
         poly = kicadMaskOvalPoly(-hw, -hh, p.w, p.h || p.w, maskMaxErrDbu);
         if (half > 0) {
@@ -475,19 +438,20 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
       img.addFlashCircle(dbuMm(p.x), dbuMm(p.y), dbuMm(p.w), clear);
       return;
     }
-    // Altium SHAPE=OCTAGONAL：金标 AM octagon，切角 = 半宽/半高的一半（AD089 1.5748 → 0.3937）。
+    // 八边形的四条斜边为 45°，两个轴使用同一切角长度，旋转前在局部坐标构造。
     if (p.shape === "octagon" || p.shape === "octagonal") {
       const hw = dbuMm(p.w) / 2;
       const hh = dbuMm(p.h || p.w) / 2;
+      const cut = Math.min(hw, hh) / 2;
       const ptsMm = [
-        { x: -hw / 2, y: -hh },
-        { x: hw / 2, y: -hh },
-        { x: hw, y: -hh / 2 },
-        { x: hw, y: hh / 2 },
-        { x: hw / 2, y: hh },
-        { x: -hw / 2, y: hh },
-        { x: -hw, y: hh / 2 },
-        { x: -hw, y: -hh / 2 },
+        { x: -hw + cut, y: -hh },
+        { x: hw - cut, y: -hh },
+        { x: hw, y: -hh + cut },
+        { x: hw, y: hh - cut },
+        { x: hw - cut, y: hh },
+        { x: -hw + cut, y: hh },
+        { x: -hw, y: hh - cut },
+        { x: -hw, y: -hh + cut },
       ];
       const flashFreePoly = (
         img as unknown as { addFlashFreePoly?: Function }
@@ -535,8 +499,10 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
       (isRect || isOval || isRoundRect) &&
       typeof flashRect === "function"
     ) {
-      const fw = swap ? p.h : p.w;
-      const fh = swap ? p.w : p.h;
+      // 阻焊按开窗后的板轴尺寸出图，铜和锡膏使用焊盘局部尺寸与板角。
+      const localAxes = isRoundRect && exportProfile.vendor === "altium" && !isMaskLayer;
+      const fw = swap && !localAxes ? p.h : p.w;
+      const fh = swap && !localAxes ? p.w : p.h;
       // 真 oval：KiCad 阻焊用 Gerber O；勿收成 hy≈0 RoundRect（hackrf F Mask ~0.34）。
       // 满圆角 roundrect 仍走 AMRoundRect（与 Pcbnew 一致）。
       if (isOval && typeof flashObround === "function") {
@@ -589,18 +555,9 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
           dbuMm(fh),
           dbuMm(rr),
           {
-            // 残余角只对阻焊（054 rect+margin）成立；铜/锡膏 roundrect 仍 rot0。
             rotationDeg: isMaskLayer
               ? orthogRoundRectRotDeg(normAngle, swap)
-              : exportProfile.vendor === "altium" && !swap
-                ? altiumRoundRectRot(
-                    img,
-                    fw,
-                    fh,
-                    rr,
-                    ((normAngle % 360) + 360) % 360,
-                  )
-                : 0,
+              : localAxes ? altiumRoundRectRot(fw, fh, rr, normAngle) : 0,
             ...(exportProfile.vendor === "altium"
               ? { altiumRoundRect: true }
               : {}),
@@ -694,7 +651,7 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
       return;
     }
     // 非正交长圆：KiCad %AMHorizOval；Altium 金标 %AMOVALD*（21+两端圆）。
-    // 正交仍走上面的 Gerber O。Allegro isFpt 已在前面返回，不进这里。
+    // 正交仍走上面的 Gerber O。非正交长圆按焊盘世界角旋转长轴。
     if (isOval && typeof flashHorizOval === "function") {
       const ow = p.w;
       const oh = p.h || p.w;
@@ -720,11 +677,26 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
           { altiumOval: true },
           clear,
         );
+      } else if (fromKicad) {
+        // GERBER_PLOTTER::FlashPadOval 先归一化源角度。竖长盘交换轴后只减一次 180°。
+        // AM_ROTATED_OVAL 从长轴正端开始，奇数 IU 的轴差在旋转前做整数除法。
+        let angle = (360 - normAngle) % 360;
+        if (ow < oh) {
+          angle += 90;
+          if (angle > 180) angle -= 180;
+        }
+        const length = Math.trunc(Math.abs(kiRound(ow) - kiRound(oh)) / 2);
+        const axis = angle * Math.PI / 180;
+        // RotatePoint 输出在转换到 Gerber 时翻转 Y。两个端点分别是正、负半轴。
+        const x = dbuMm(kiRound(length * Math.cos(axis)));
+        const y = dbuMm(kiRound(length * Math.sin(axis)));
+        flashHorizOval.call(img, dbuMm(p.x), dbuMm(p.y), dbuMm(stroke), x, y, -x, -y, clear);
       } else {
-        // 与 fillRotatedPolyCcw 相同：KiCad 正角在本坐标（Y 已翻转）下为顺时针。
+        // Allegro 长圆和矩形使用相同的世界角，板坐标 Y 向上，正角逆时针。
+        const axisSin = exportProfile.vendor === "allegro" ? sin : -sin;
         const rotPt = (lx: number, ly: number): [number, number] => [
-          lx * cos + ly * sin,
-          -lx * sin + ly * cos,
+          lx * cos - ly * axisSin,
+          lx * axisSin + ly * cos,
         ];
         const a = alongY ? rotPt(0, -half) : rotPt(-half, 0);
         const b = alongY ? rotPt(0, half) : rotPt(half, 0);

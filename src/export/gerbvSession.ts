@@ -66,10 +66,6 @@ export function createGerbvSession(proj: ProjectTables, opts?: GerberExportOptio
    * 禁 raw_geom / fill_options；禁点含多岛分组与热焊盘连通模式差别启发。
    */
   const altiumNegPlaneIds = new Set<number>();
-  /** lid → CPL bit（Altium PLANE 槽号−1；非物理平面出现序）。 */
-  const altiumPlaneBitByLid = new Map<number, number>();
-  /** phys copper index → PLANE 槽号（1=Plane1）。 */
-  const altiumPlaneSlotByPhys = new Map<number, number>();
   /** phys copper index → plane net name（仅单网；跳过 No/Multiple Nets）。 */
   const altiumPlaneNetByPhys = new Map<number, string>();
   const altiumPlaneNetByLid = new Map<number, string>();
@@ -215,18 +211,6 @@ export function createGerbvSession(proj: ProjectTables, opts?: GerberExportOptio
       const v = Number(row.value);
       if (Number.isFinite(v) && v > 0) altiumPlaneReliefViaExpansionMm = v;
     }
-    if (row.key === "altium_plane_slots") {
-      // "physIdx=slot;..."  slot=altiumIndex−38
-      for (const part of String(row.value || "").split(";")) {
-        const eq = part.indexOf("=");
-        if (eq <= 0) continue;
-        const phys = Number(part.slice(0, eq));
-        const slot = Number(part.slice(eq + 1));
-        if (Number.isFinite(phys) && Number.isFinite(slot) && slot >= 1) {
-          altiumPlaneSlotByPhys.set(phys, slot);
-        }
-      }
-    }
     if (row.key === "altium_plane_nets") {
       // "physIdx=NetName;..."
       for (const part of String(row.value || "").split(";")) {
@@ -347,11 +331,6 @@ export function createGerbvSession(proj: ProjectTables, opts?: GerberExportOptio
     }
     if (fromAltiumVendor && isPlaneRow) {
       altiumNegPlaneIds.add(lid);
-      const slot = altiumPlaneSlotByPhys.get(physIdx);
-      altiumPlaneBitByLid.set(
-        lid,
-        slot != null && slot >= 1 ? slot - 1 : altiumPlaneBitByLid.size,
-      );
       const pnet = altiumPlaneNetByPhys.get(physIdx);
       if (pnet) altiumPlaneNetByLid.set(lid, pnet);
       const inets = altiumPlaneIslandNetsByPhys.get(physIdx);
@@ -407,7 +386,6 @@ export function createGerbvSession(proj: ProjectTables, opts?: GerberExportOptio
     styleOverride?: string,
     xMm?: number,
     yMm?: number,
-    viaCpl?: number,
   ): "skip" | "thermal" | "antipad" => {
     const style = (
       styleOverride != null && styleOverride.trim()
@@ -417,11 +395,7 @@ export function createGerbvSession(proj: ProjectTables, opts?: GerberExportOptio
           : altiumPlaneConnectViaStyle
     );
     const objNet = netNameById.get(String(netIdStr || "")) || "";
-    const planeBit = altiumPlaneBitByLid.get(lid);
-    const sameNet =
-      kind === "via" && viaCpl != null && planeBit != null
-        ? (viaCpl & (1 << planeBit)) !== 0
-        : objNet.length > 0 && isAltiumPlaneSameNet(lid, objNet, xMm, yMm);
+    const sameNet = objNet.length > 0 && isAltiumPlaneSameNet(lid, objNet, xMm, yMm);
     if (!sameNet) return "antipad";
     if (style === "direct") return "skip";
     if (style === "noconnect") return "antipad";

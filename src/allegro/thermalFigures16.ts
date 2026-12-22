@@ -1,5 +1,6 @@
-import { i32, readArcTriple, u32 } from "./buf.js";
-import { emptyPt, type AllegroPt } from "./types.js";
+import { u32 } from "./buf.js";
+import { readRing16 } from "./ring16.js";
+import type { AllegroPt } from "./types.js";
 import type { AllegroUnits } from "./units.js";
 
 /** 一次建立 FDEF、定义铜形及其子段索引。热符号的每个外环独立闭合。 */
@@ -25,50 +26,6 @@ export function readThermalFigures(data: Buffer, units: AllegroUnits, start: num
           shapes.has(u32(data, i + 12))) insert(edges, i);
     }
   }
-  function ring(parent: number, key: number) {
-    const points: AllegroPt[] = [], seen = new Set<number>();
-    while (key !== parent) {
-      const at = edges.get(key) ?? -1;
-      if (at < 0 || seen.has(key) || u32(data, at + 12) !== parent) return;
-      seen.add(key);
-      const xMm = units.rawToMm(i32(data, at + 24)), yMm = units.rawToMm(i32(data, at + 28));
-      if (!points.length) points.push({ ...emptyPt(), xMm, yMm });
-      if (points.at(-1)!.xMm !== xMm || points.at(-1)!.yMm !== yMm) return;
-      const end = emptyPt();
-      end.xMm = units.rawToMm(i32(data, at + 32));
-      end.yMm = units.rawToMm(i32(data, at + 36));
-      if (data[at] === 1) {
-        const arc = readArcTriple(data, at + 40);
-        if (!arc) return;
-        // 源端点按整数 DBU 量化，圆心和半径保留浮点精度。
-        for (const j of [24, 32]) {
-          const r = Math.hypot(i32(data, at + j) - arc.x, i32(data, at + j + 4) - arc.y);
-          if (Math.abs(r - arc.r) > 1) return;
-        }
-        end.isArc = true;
-        end.cxMm = units.rawToMm(arc.x);
-        end.cyMm = units.rawToMm(arc.y);
-        end.radiusMm = units.rawToMm(arc.r);
-        end.clockwise = !!(u32(data, at) & 0x40000000);
-      }
-      points.push(end);
-      key = u32(data, at + 8);
-    }
-    // 单条同端点 ARC 表示整圆。四个有向四分之一弧保持同一圆心、半径及方向。
-    if (points.length === 2 && points[1]!.isArc && points[0]!.xMm === points[1]!.xMm &&
-        points[0]!.yMm === points[1]!.yMm) {
-      const e = points.pop()!, sign = e.clockwise ? -1 : 1;
-      let x = e.xMm - e.cxMm, y = e.yMm - e.cyMm;
-      for (let i = 1; i < 4; i++) {
-        [x, y] = [-sign * y, sign * x];
-        points.push({ ...e, xMm: e.cxMm + x, yMm: e.cyMm + y });
-      }
-      points.push(e);
-    }
-    if (points.length < 4 || points[0]!.xMm !== points.at(-1)!.xMm ||
-        points[0]!.yMm !== points.at(-1)!.yMm) return;
-    return points;
-  }
   return (first: number, name: number): AllegroPt[][] | undefined => {
     if (!first || !name) return;
     if (!indexed) index();
@@ -83,7 +40,7 @@ export function readThermalFigures(data: Buffer, units: AllegroUnits, start: num
       const at = shapes.get(key) ?? -1;
       if (at < 0 || seen.has(key) || u32(data, at + 12) !== owner) return;
       seen.add(key);
-      const pts = ring(key, u32(data, at + 32));
+      const pts = readRing16(data, units, edges, key, u32(data, at + 32));
       if (!pts) return;
       rings.push(pts);
       key = u32(data, at + 8);

@@ -1,0 +1,291 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { emptyText, fillAsciiText } from "../src/altium/asciiText";
+import { parseAltiumTexts } from "../src/altium/textScan";
+import type { AltiumText } from "../src/altium/types";
+
+// 只改变框标志、缓存宽度和捕捉选项。X/Y 是自由文字的落笔原点，不能再加笔宽。
+function readBoth(frame: boolean, width: number, snap: boolean, font = 1, explicit = true) {
+  const data = Buffer.alloc(257);
+  data[0] = 5;
+  data.writeUInt32LE(252, 1);
+  const body = data.subarray(5);
+  body[0] = 33;
+  body.writeInt32LE(1000000, 13);
+  body.writeInt32LE(2000000, 17);
+  body.writeInt32LE(400000, 21);
+  body.writeUInt16LE(font, 25);
+  body.writeDoubleLE(90, 27);
+  body[35] = 1;
+  body.writeInt32LE(100000, 36);
+  body.writeInt32LE(width * 10000, 124);
+  body.writeInt32LE(600000, 128);
+  // 对齐码和缓存宽度都存在时，仅显式框标志启用框内对齐。
+  body[132] = 6;
+  body[230] = Number(frame);
+  body[240] = Number(snap);
+  // 故意令框中心偏离 X/Y，以便检出自由文字误取框中心。
+  body.writeInt32LE(explicit ? 1500000 : 1000000, 244);
+  body.writeInt32LE(explicit ? 1800000 : 2000000, 248);
+  const texts: AltiumText[] = [];
+  parseAltiumTexts(data, new Map([[0, "AB"]]), texts, null);
+  assert.equal(texts.length, 1);
+  const ascii = emptyText();
+  // ASCII 属性名保留源格式的 CENETER 拼写。
+  const fields = new Map(Object.entries({
+    LAYER: "TOPOVERLAY", TEXT: "AB", X: "100mil", Y: "200mil", HEIGHT: "40mil",
+    WIDTH: "10mil", FONT: ["", "DEFAULT", "SANSSERIF", "SERIF"][font]!, MIRROR: "TRUE", ROTATION: "90",
+    TTFINVERTEDTEXTJUSTIFY: "6", INVRECTWIDTH: width + "mil", INVRECTHEIGHT: "60mil",
+    ADVANCESNAPPING: String(snap), MULTILINE: String(frame),
+    JUSTIFICATIONCENETERX: "150mil", JUSTIFICATIONCENETERY: "180mil",
+  }));
+  if (!explicit) {
+    fields.delete("JUSTIFICATIONCENETERX");
+    fields.delete("JUSTIFICATIONCENETERY");
+  }
+  assert.ok(fillAsciiText(fields, ascii).ok);
+  return [texts[0]!, ascii];
+}
+
+test("free stroked text ignores cached box width and stored justification center", () => {
+  for (const width of [20, 400]) for (const snap of [false, true]) {
+    for (const t of readBoth(false, width, snap)) {
+      assert.deepEqual([t.xMm, t.yMm, t.boxWidthMm, t.textAlign], [2.54, 5.08, 0, "left"]);
+    }
+  }
+});
+
+test("a declared frame keeps its explicit justification center independent of snapping", () => {
+  for (const snap of [false, true]) for (const t of readBoth(true, 400, snap)) {
+    assert.deepEqual([t.xMm, t.yMm, t.boxWidthMm, t.textAlign], [3.81, 4.572, 10.16, "center"]);
+  }
+});
+
+test("TrueType top right uses the full frame despite a stored inverted border", () => {
+  // 231 字节文本有框标志，没有显式捕捉中心。源框宽 100mil，残留边距 20mil。
+  const data = Buffer.alloc(236);
+  data[0] = 5;
+  data.writeUInt32LE(231, 1);
+  const body = data.subarray(5);
+  body[0] = 33;
+  body[43] = 1;
+  body.writeInt32LE(400000, 21);
+  body.writeInt32LE(200000, 111);
+  body.writeInt32LE(1000000, 124);
+  body.writeInt32LE(600000, 128);
+  body[132] = 7;
+  body[230] = 1;
+  const texts: AltiumText[] = [];
+  parseAltiumTexts(data, new Map([[0, "AB"]]), texts, null);
+  const ascii = emptyText();
+  assert.ok(fillAsciiText(new Map(Object.entries({
+    LAYER: "TOPOVERLAY", TEXT: "AB", X: "0mil", Y: "0mil", HEIGHT: "40mil",
+    TEXTKIND: "1", USETTFONTS: "TRUE", MULTILINE: "TRUE", TTFINVERTEDTEXTJUSTIFY: "7",
+    INVRECTWIDTH: "100mil", INVRECTHEIGHT: "60mil",
+  })),ascii).ok);
+  for (const t of [texts[0]!,ascii]) {
+    assert.equal(t.originType,"top_right");
+    assert.ok(Math.abs(t.xMm-2.54)<1e-12 && Math.abs(t.yMm-1.524)<1e-12);
+  }
+});
+
+test("bottom-center stroke frames rotate and mirror about their declared midpoint", () => {
+  // 镜像后旋转 90°，底边的法向笔宽映射到板 -X，沿框方向的半宽映射到板 -Y。
+  for (const face of [2, 3]) for (const snap of [false, true]) {
+    for (const width of [40, 400]) {
+      for (const t of readBoth(true, width, snap, face, false)) {
+        assert.equal(t.fmt.strokeFont, face);
+        assert.deepEqual([t.textAlign, t.textBaseline, t.originType], ["center", "bottom", "bottom_center"]);
+        assert.ok(Math.abs(t.xMm - (2.54 - 0.254)) < 1e-9);
+        assert.ok(Math.abs(t.yMm - (5.08 - width * 0.0254 / 2)) < 1e-9);
+      }
+      // 显式给出锚点时只需法向内距，不得叠加框宽。
+      for (const t of readBoth(true, width, snap, face, true)) {
+        assert.ok(Math.abs(t.xMm - (3.81 - 0.254)) < 1e-9);
+        assert.ok(Math.abs(t.yMm - 4.572) < 1e-9);
+      }
+    }
+  }
+});
+
+test("unframed centered TrueType stores the explicit anchor regardless of cached ink dimensions", () => {
+  for (const snap of [false, true]) for (const present of [false, true]) {
+    const data = Buffer.alloc(257);
+    data[0] = 5;
+    data.writeUInt32LE(252, 1);
+    const body = data.subarray(5);
+    body[0] = 33;
+    body[43] = 1;
+    // 长记录的扩展区会覆盖首段字体类型，两个字段都按 TrueType 写入。
+    body[160] = 1;
+    body[132] = 5;
+    body[240] = Number(snap);
+    body.writeInt32LE(1000000, 13);
+    body.writeInt32LE(2000000, 17);
+    body.writeInt32LE(400000, 21);
+    body.writeInt32LE(3000000, 124);
+    body.writeInt32LE(123457, 128);
+    body.writeInt32LE(0, 244);
+    body.writeInt32LE(1800000, 248);
+    // 短记录仅含中心 X，不能把缺省的 Y 当作零。
+    const bytes = present ? data : data.subarray(0, 253);
+    bytes.writeUInt32LE(bytes.length - 5, 1);
+    const texts: AltiumText[] = [];
+    parseAltiumTexts(bytes, new Map([[0, "AB"]]), texts, null);
+    const ascii = emptyText();
+    const props = new Map(Object.entries({
+      LAYER: "TOPOVERLAY", TEXT: "AB", X: "100mil", Y: "200mil", HEIGHT: "40mil",
+      USETTFONTS: "TRUE", TEXTKIND: "1", TTFINVERTEDTEXTJUSTIFY: "5",
+      ADVANCESNAPPING: String(snap), INVRECTWIDTH: "300mil", INVRECTHEIGHT: "12.3457mil",
+      JUSTIFICATIONCENETERX: "0mil",
+    }));
+    if (present) props.set("JUSTIFICATIONCENETERY", "180mil");
+    assert.ok(fillAsciiText(props, ascii).ok);
+    for (const t of [texts[0]!, ascii]) {
+      assert.deepEqual([t.boxWidthMm, t.boxHeightMm], [0, 0]);
+      // 墨区保留源 AU 的精度，不改变九点锚点，也不产生折行框。
+      assert.deepEqual(t.inkSize, present && snap
+        ? { widthMm: 300 * 0.0254, heightMm: 12.3457 * 0.0254 } : undefined);
+      assert.deepEqual([t.xMm, t.yMm, t.textAlign, t.textBaseline], present && snap
+        ? [0, 4.572, "center", "middle"] : [2.54, 5.08, "left", "bottom"]);
+    }
+  }
+});
+
+test("free inverted TrueType retains the source baseline and its separate lower-left corner", () => {
+  // Include a zero coordinate in the corner and a non-symmetric baseline offset.
+  const data = Buffer.alloc(257);
+  data[0] = 5;
+  data.writeUInt32LE(252, 1);
+  const body = data.subarray(5);
+  body[0] = 33;
+  body[43] = body[160] = 1;
+  body[110] = body[123] = 1;
+  body[132] = 3;
+  body.writeInt32LE(50000, 13);
+  body.writeInt32LE(260000, 17);
+  body.writeInt32LE(400000, 21);
+  body.writeInt32LE(1000000, 124);
+  body.writeInt32LE(600000, 128);
+  body.writeInt32LE(200000, 248);
+  const texts: AltiumText[] = [];
+  parseAltiumTexts(data, new Map([[0, "g"]]), texts, null);
+  const ascii = emptyText();
+  assert.ok(fillAsciiText(new Map(Object.entries({
+    LAYER: "TOPOVERLAY", TEXT: "g", X: "5mil", Y: "26mil", HEIGHT: "40mil",
+    TEXTKIND: "1", USETTFONTS: "TRUE", INVERTED: "TRUE", USEINVERTEDRECTANGLE: "TRUE",
+    TTFINVERTEDTEXTJUSTIFY: "3", INVRECTWIDTH: "100mil", INVRECTHEIGHT: "60mil",
+    JUSTIFICATIONCENETERX: "0mil", JUSTIFICATIONCENETERY: "20mil",
+  })), ascii).ok);
+  for (const t of [texts[0]!, ascii]) {
+    assert.equal(t.textBaseline, "baseline");
+    assert.deepEqual(t.boxOrigin, { xMm: 0, yMm: 0.508 });
+    assert.ok(Math.abs(t.xMm - 0.127) < 1e-12 && Math.abs(t.yMm - 0.6604) < 1e-12);
+  }
+});
+
+test("explicit zero stroke height stays distinct from an absent ASCII height", () => {
+  const props = new Map(Object.entries({ LAYER: "TOPOVERLAY", TEXT: "R6", HEIGHT: "0mil" }));
+  const t = emptyText();
+  assert.ok(fillAsciiText(props, t).ok);
+  assert.equal(t.heightMm, 0);
+  props.delete("HEIGHT");
+  assert.ok(fillAsciiText(props, t).ok);
+  assert.equal(t.heightMm, 1);
+});
+
+test("a free negative label follows its baseline and border instead of the saved text extent", () => {
+  // Texts6 保留与落点重合的 JC，ASCII 无 JC。两者的缓存框宽故意不同。
+  for (const margin of [0, 4]) {
+    const data = Buffer.alloc(257);
+    data[0] = 5;
+    data.writeUInt32LE(252, 1);
+    const b = data.subarray(5);
+    b[0] = 33;
+    b[43] = b[160] = b[110] = b[123] = 1;
+    b[132] = 5;
+    b.writeDoubleLE(90, 27);
+    for (const offset of [13, 244]) b.writeInt32LE(1000000, offset);
+    for (const offset of [17, 248]) b.writeInt32LE(2000000, offset);
+    b.writeInt32LE(400000, 21);
+    b.writeInt32LE(margin * 10000, 111);
+    b.writeInt32LE(3000000, 124);
+    b.writeInt32LE(300000, 128);
+    const rows: AltiumText[] = [];
+    parseAltiumTexts(data, new Map([[0, "REV"]]), rows, null);
+    const ascii = emptyText();
+    const attrs = new Map(Object.entries({
+      LAYER: "TOPOVERLAY", TEXT: "REV", ROTATION: "90", X: "100mil", Y: "200mil", HEIGHT: "40mil",
+      USETTFONTS: "TRUE", TEXTKIND: "1", INVERTED: "TRUE", USEINVERTEDRECTANGLE: "TRUE",
+      INVRECTWIDTH: "125mil", INVRECTHEIGHT: "30mil", TTFINVERTEDTEXTJUSTIFY: "5",
+      INVERTEDTTTEXTBORDER: margin + "mil",
+    }));
+    assert.ok(fillAsciiText(attrs, ascii).ok);
+    for (const text of [rows[0]!, ascii]) {
+      assert.deepEqual([text.textAlign, text.textBaseline], ["left", "baseline"]);
+      assert.deepEqual([text.xMm, text.yMm, text.angleDeg], [2.54, 5.08, 90]);
+      assert.deepEqual([text.inverted, text.invertedRect], [true, false]);
+      assert.deepEqual([text.boxWidthMm, text.boxHeightMm], [0, 0]);
+      assert.ok(Math.abs(text.fmt.strokeWidthMm - 2 * margin * 0.0254) < 1e-12);
+    }
+    // 对应的正式框仍以声明的尺寸及中心对齐，边距不能改写它。
+    attrs.set("MULTILINE", "TRUE");
+    const fixed = emptyText();
+    assert.ok(fillAsciiText(attrs, fixed).ok);
+    assert.equal(fixed.invertedRect, true);
+    assert.equal(fixed.textBaseline, "middle");
+    assert.equal(fixed.boxWidthMm, 3.175);
+  }
+});
+
+test("free TrueType ink has a separate size and lower left anchor in both encodings", () => {
+  // 左下角落在板原点，基线高于它。刻意让字号、墨区和实际框使用不同的量。
+  for (const mode of ["free", "frame", "union", "margin", "rotated", "legacy", "component"]) {
+    const data = Buffer.alloc(257);
+    data[0] = 5;
+    data.writeUInt32LE(252, 1);
+    const b = data.subarray(5);
+    b[0] = 33;
+    b[43] = b[160] = 1;
+    b[132] = 3;
+    b[240] = mode === "legacy" ? 0 : 1;
+    b[230] = mode === "frame" ? 1 : 0;
+    // 使用源文件的组件空值，区分自由文字和第零号组件。
+    b.writeUInt16LE(mode === "component" ? 0 : 0xffff, 7);
+    b.writeInt32LE(20000, 17);
+    b.writeInt32LE(400000, 21);
+    b.writeDoubleLE(mode === "rotated" ? 90 : 0, 27);
+    b.writeInt32LE(mode === "margin" ? 10000 : 0, 111);
+    b.writeInt32LE(mode === "union" ? 2 : 0, 119);
+    b.writeInt32LE(1200000, 124);
+    b.writeInt32LE(300000, 128);
+    const rows: AltiumText[] = [];
+    parseAltiumTexts(data, new Map([[0, "Ab"]]), rows, null);
+    const ascii = emptyText();
+    const attrs = new Map(Object.entries({
+      LAYER: "TOPOVERLAY", TEXT: "Ab", TEXTKIND: "1", X: "0mil", Y: "2mil", HEIGHT: "40mil",
+      ADVANCESNAPPING: String(mode !== "legacy"), TTFINVERTEDTEXTJUSTIFY: "3",
+      JUSTIFICATIONCENETERX: "0mil", JUSTIFICATIONCENETERY: "0mil",
+      ROTATION: mode === "rotated" ? "90" : "0", COMPONENT: mode === "component" ? "0" : "",
+      MULTILINE: String(mode === "frame"), UNIONINDEX: mode === "union" ? "2" : "0",
+      TEXTBORDERMARGIN: mode === "margin" ? "1mil" : "0mil",
+      INVRECTWIDTH: "120mil", INVRECTHEIGHT: "30mil",
+    }));
+    assert.ok(fillAsciiText(attrs, ascii).ok);
+    for (const t of [rows[0]!, ascii]) {
+      if (mode !== "free") {
+        assert.equal(t.inkSize, undefined, mode);
+        continue;
+      }
+      // 自由墨区不创建排版框。零值捕捉点与缺失值必须分开处理。
+      assert.deepEqual([t.xMm, t.yMm, t.boxWidthMm, t.boxHeightMm], [0, 0, 0, 0]);
+      assert.ok(Math.abs(t.inkSize!.widthMm - 3.048) < 1e-9);
+      assert.ok(Math.abs(t.inkSize!.heightMm - 0.762) < 1e-9);
+      assert.ok(Math.abs(t.heightMm - 1.016) < 1e-9);
+    }
+    attrs.delete("JUSTIFICATIONCENETERY");
+    const incomplete = emptyText();
+    assert.ok(fillAsciiText(attrs, incomplete).ok);
+    assert.equal(incomplete.inkSize, undefined);
+  }
+});

@@ -1,0 +1,106 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readOutlineText16 } from "../src/allegro/outlineText16";
+import { AllegroUnits } from "../src/allegro/units";
+
+const units = new AllegroUnits(1, 1000);
+function fixture() {
+  const b = Buffer.alloc(544);
+  function put(at: number, ...words: number[]) {
+    words.forEach((w,i) => b.writeUInt32LE(w >>> 0, at + 4*i));
+  }
+  put(0,0x130c03);
+  put(0x8c,80,81);
+  // 文字链包含独立属性记录，字体表有一个字块，笔宽未定义。
+  put(160,0x80036,70,0,1);
+  put(196,79900,59800,20100,100000,0,0);
+  put(240,0x150003,81,82);
+  put(280,0xfd010030,82,80,83,0,0x01020001,-1000,2000,0,90000);
+  put(336,0xfd010031,83,82,-1000,2000,3<<16);
+  b.write("AB",360);
+  // 同类封装标签没有从板级首键进入，不应复制到铜胶片。
+  put(384,0xfd010030,84,91,85,0,0x10001,0,0,0,0);
+  put(440,0xfd010031,85,84,0,0,3<<16);
+  b.write("CD",464);
+  return b;
+}
+
+test("板级 OUTLINE 文字按各胶片宽度展开，保留源字宽与进给", () => {
+  const b = fixture();
+  const labels = readOutlineText16(b,160,units,[6,undefined,0,4]);
+  assert.deepEqual(labels.map(t=>[t.copperLayer,t.strokeMm]),[[0,6*0.0254],[3,4*0.0254]]);
+  assert.ok(labels.every(t=>t.text==="AB" && t.align==="right" && t.mirror && t.angleDeg===90));
+  assert.equal(labels[0]!.charWidthMm,units.rawToMm(59800));
+  assert.equal(labels[0]!.advanceMm,units.rawToMm(59800)+units.rawToMm(20100));
+  // 非零源宽度优先，未启用 OUTLINE 的层仍不能出字。
+  b.writeUInt32LE(5000,216);
+  assert.deepEqual(readOutlineText16(b,160,units,[0,undefined]).map(t=>t.strokeMm),[units.rawToMm(5000)]);
+});
+
+test("断链、循环、源键冲突、内容坐标不符和字块缺失均不出字", () => {
+  for (const [at,w] of [[144,99],[288,81],[288,91],[344,81],[348,0],[300,0x10002],[388,82]] as const) {
+    const b=fixture();
+    b.writeUInt32LE(w,at);
+    assert.deepEqual(readOutlineText16(b,160,units,[6]),[],String(at));
+  }
+});
+
+test("板级丝印保留负坐标，字串面别必须与包装一致", () => {
+  for (const head of [0xf0010030, 0xf1010030]) {
+    const b = fixture();
+    b.writeUInt32LE(5000, 216);
+    // 只修改包装，不同步修改字串图层时，应拒绝这对记录。
+    b.writeUInt32LE(head, 280);
+    assert.deepEqual(readOutlineText16(b, 160, units, []), []);
+    b.writeUInt32LE(head + 1, 336);
+    const labels = readOutlineText16(b, 160, units, []);
+    assert.deepEqual(labels.map(t => [t.use, t.onBottom, t.xMm, t.advanceMm]),
+      [["silk", head === 0xf0010030, units.rawToMm(-1000), units.rawToMm(59800) + units.rawToMm(20100)]]);
+  }
+});
+
+test("放置文字链独立验尾，拒绝定义与断链，保留针号属性", () => {
+  const b = fixture();
+  b.writeUInt32LE(5000, 216);
+  b.writeUInt32LE(0xf7090030, 384);
+  b.writeUInt32LE(0xf7090031, 440);
+  b.write("12", 464);
+  // 实例 91 的首键为 84，末节点 next 也必须指回 91。
+  b.writeUInt32LE(0x2d, 480);
+  b.writeUInt32LE(91, 484);
+  b.writeUInt32LE(84, 524);
+  const read = () => readOutlineText16(b, 160, units, [], new Set([91]));
+  assert.deepEqual(readOutlineText16(b, 160, units, []), []);
+  assert.deepEqual(read().map(t => [t.text, t.packagePin, t.onBottom]), [["12", true, false]]);
+  b.writeUInt32LE(84, 392);
+  assert.deepEqual(read(), []);
+});
+
+test("零宽丝印字使用本面制片声明，不能从其他胶片借用笔宽", () => {
+  const b = fixture();
+  b.writeUInt32LE(0xf0010030, 280);
+  b.writeUInt32LE(0xf0010031, 336);
+  // 底面文字不能使用顶层笔宽，也不能借用铜层 OUTLINE 宽度。
+  const widths = new Map([["SILK_TOP", 8]]);
+  const read = () => readOutlineText16(b, 160, units, [10], new Set(), widths);
+  assert.deepEqual(read(), []);
+  widths.set("SILK_BOTTOM", 6);
+  assert.equal(read()[0]!.strokeMm, 6 * units.unitToMm());
+  b.writeUInt32LE(5000, 216);
+  assert.equal(read()[0]!.strokeMm, units.rawToMm(5000));
+});
+
+test("板外 ETCH 层名按源层序和 02 字串互指还原，不重复普通字串", () => {
+  const b = fixture();
+  b.writeUInt32LE(5000, 216);
+  b.writeUInt32LE(0x01060030, 280);
+  b.writeUInt32LE(0x01060231, 336);
+  const read = (count: number) => readOutlineText16(b, 160, units, [], new Set(), new Map(), count);
+  assert.deepEqual(read(2).map(t => [t.text, t.use, t.copperLayer]), [["AB", "etch", 1]]);
+  assert.deepEqual(read(1), []);
+  // 第一种是普通 ETCH 字串，第二种虽然标志正确但铜层序号不符。
+  for (const h of [0x01060031, 0x00060231]) {
+    b.writeUInt32LE(h, 336);
+    assert.deepEqual(read(2), []);
+  }
+});

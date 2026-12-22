@@ -1,6 +1,7 @@
+import { LayerType } from "../kicad/layers";
+import { fractureIsland } from "../kicad/fractureRing";
 import { cellInt, cellNum } from "../../orm";
 import { isUnplacedOwned } from "../board/objectViews";
-import type { GerbvImage } from "./gerbvNative";
 import {
   chainSegments,
   circlePoly,
@@ -11,24 +12,16 @@ import {
   type Polyline,
   type SegInput,
 } from "./geomSample";
-import {
-  ALLEGRO_MACRO10_MM,
-  ALLEGRO_MACRO11_MM,
-  ALLEGRO_MACRO12_MM,
-  type AllegroFabNcPrim,
-} from "./allegroFabNcMacros";
 import { figureLpcOptsFromProfile } from "./gerberExportProfile";
 import {
   MM_TO_DBU,
   benchMark,
   isHoleContour,
   dbuMm,
-  mm,
   MASK_LAYER_TOP,
   MASK_LAYER_BOTTOM,
   PASTE_LAYER_TOP,
   PASTE_LAYER_BOTTOM,
-  defaultGraphicStrokeMm,
   SILK_LAYER_TOP,
   SILK_LAYER_BOTTOM,
 } from "./gerbvCommon";
@@ -37,15 +30,15 @@ import {
   axisAlignedRectMmFromSegs,
   fillRegionWithHoleSegs,
   strokeSegs,
-  strokePoly,
   plotRectOrderSegs,
-  collapseBoardOutlineFilletChords,
   fillRegionWithHoles,
 } from "./gerbvShapeGeometry";
 import type { GerbvSession } from "./gerbvSession";
 import { isAllegroPhotoplotOutline } from "./gerbvPhotoplot";
 import type { GerbvCopperState } from "./gerbvCopperPours";
 import type { GerbvPadState } from "./gerbvPadState";
+
+import { PATH_SHAPE_CIRCLE, renderGraphicPaths } from "./gerbvGraphicPaths";
 
 /** 绘制线型图元与区域，并发布合并后的阻焊开窗。 */
 export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & GerbvPadState) {
@@ -56,16 +49,13 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
     ensure,
     sampleOpts,
     isCopperKeepoutPlot,
-    copperOrder,
-    splitFullCircles,
     pins,
     maskAsPoly,
-    pushMaskStrokeCircle,
-    pushMaskStrokeSegs,
     planeNegLayerIds,
     exportProfile,
     fromKicad,
     pushMaskOpening,
+    pushMaskArea,
     fromAltiumVendor,
     maskOpenings,
     mergeMaskOpenings,
@@ -129,291 +119,14 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
     }
   }
 
-  // —— graphic_path：填充圆/多边形走 area_figure；此处一律描边（含闭合轮廓）——
-  // source_shape_type=4 圆：按 diameter=min(w,h) parametric 两段半圆弧输出。
-  // Altium（usage_raw 含 altium）：origin 是包围盒左下角，圆心 = origin + diam/2
-  // （AD001 丝印圆 arc.cx/cy 与此一致；误用 origin 当圆心会整圈偏 -r，如 +5V 旁圆环）。
-  // 勿把线宽抬到 ≥0.05：KiCad 填充 fp_poly 常带 width≈0.002 的“描边”，
-  // 抬高后会在 area_figure 外包一圈假墨（jetson logo/OSHW F.Mask XOR）。
-  const PATH_SHAPE_CIRCLE = 4;
-    const pathMeta = new Map<
-    string,
-    {
-      layer: number;
-      width: number;
-      shape: number;
-      ox: number;
-      oy: number;
-      diam: number;
-      closed: boolean;
-      kicadProfile: boolean;
-      usage: string;
-    }
-  >();
-  for (const row of proj.rows("graphic_path")) {
-    const id = String(row.id || "").trim();
-    if (!id || id === "0") continue;
-    const wStore = cellNum(row, "width_mm");
-    const hStore = cellNum(row, "height_mm");
-    const diamStore =
-      wStore > 0 && hStore > 0
-        ? Math.min(wStore, hStore)
-        : Math.max(wStore, hStore);
-    const layer = cellInt(row, "layer_id");
-    const rawW = mm(cellNum(row, "line_width_mm", 100000));
-    const shape = cellInt(row, "source_shape_type");
-    const usage = String(row.usage_raw || "").toLowerCase();
-    // Allegro ROUTE_KEEPOUT 常挂在导体 layer_id 上；ETCH 验收不能画成正铜。
-    if (isCopperKeepoutPlot(layer, usage)) continue;
-    // AD002：铜层 0.0254 整圆装饰弧金标不画（安装孔）。layer_id 空/0 都会落到顶铜。
-    if (
-      usage.includes("altium_arc") &&
-      shape === PATH_SHAPE_CIRCLE &&
-      diamStore > 0 &&
-      rawW > 0 &&
-      rawW <= 0.0254 + 1e-6 &&
-      copperOrder.includes(String(layer))
-    ) {
-      continue;
-    }
-    let ox = cellNum(row, "origin_x_mm");
-    let oy = cellNum(row, "origin_y_mm");
-    // Altium Arc/Circle：Texts/Tracks 同源，origin=bbox 左下，非圆心。
-    if (shape === PATH_SHAPE_CIRCLE && diamStore > 0 && usage.includes("altium")) {
-      ox += diamStore / 2;
-      oy += diamStore / 2;
-    }
-    pathMeta.set(id, {
-      layer,
-      width: defaultGraphicStrokeMm(layer, rawW),
-      shape,
-      ox,
-      oy,
-      diam: mm(diamStore),
-      closed: cellInt(row, "is_closed") !== 0,
-      kicadProfile: layer === 3000 && usage === "edge.cuts",
-      usage,
-    });
-  }
-  const pathSegs = new Map<string, (SegInput & { seq: number })[]>();
-  for (const row of proj.rows("graphic_path_segment")) {
-    const pid = String(row.graphic_path_id || "").trim();
-    if (!pid || pid === "0") continue;
-    if (!pathSegs.has(pid)) pathSegs.set(pid, []);
-    const seg = segFromRow(
-      row,
-      "x1_mm",
-      "y1_mm",
-      "x2_mm",
-      "y2_mm",
-      "cx_mm",
-      "cy_mm",
-      "radius_mm"
-    );
-    pathSegs.get(pid)!.push({ ...seg, seq: cellInt(row, "seq_no") });
-  }
-  const strokeCirclePath = (
-    img: GerbvImage,
-    ox: number,
-    oy: number,
-    diamMm: number,
-    widthMm: number,
-    /** Altium 丝印点 r≪w：金标 C0.15 沿几何 R 描边；勿走 KiCad 自交收成 C0.085（AD005）。 */
-    altiumStroke = false,
-  ) => {
-    if (!(diamMm > 0)) return;
-    const wIn = Math.max(0.01, widthMm);
-    // ox/oy 为 store DBU；diam/width 为 mm（与 pathMeta 一致）。
-    const rGeomMm = diamMm * 0.5;
-    // KiCad：当线宽 ≥ 直径（自交）时，按内径 0～外径 (R+W/2) 的中径圆环描边：
-    //   rPath = outer/2，pen = outer；与 plot 的 G02+I 一致（jetson 丝印 0.05/0.15 → 0.0625/0.125）。
-    // 否则中心线半径 = 几何 R，笔宽 = W。
-    let rPathMm = rGeomMm;
-    let wMm = wIn;
-    if (wIn + 1e-9 >= 2 * rGeomMm && !altiumStroke) {
-      const outerMm = rGeomMm + wIn * 0.5;
-      rPathMm = outerMm * 0.5;
-      wMm = outerMm;
-    }
-    const rDbu = rPathMm * MM_TO_DBU;
-    // splitFullCircles（Gerber 参数）：两段 180°；否则单段 360°（Altium G03）。
-    const addArc = (img as unknown as { addArc?: Function }).addArc;
-    if (typeof addArc === "function" && rDbu > 1e-3) {
-      const xR = ox + rDbu;
-      const xL = ox - rDbu;
-      if (splitFullCircles) {
-        addArc.call(
-          img,
-          dbuMm(ox),
-          dbuMm(oy),
-          dbuMm(xR),
-          dbuMm(oy),
-          dbuMm(xL),
-          dbuMm(oy),
-          wMm,
-          true,
-        );
-        addArc.call(
-          img,
-          dbuMm(ox),
-          dbuMm(oy),
-          dbuMm(xL),
-          dbuMm(oy),
-          dbuMm(xR),
-          dbuMm(oy),
-          wMm,
-          true,
-        );
-      } else {
-        addArc.call(
-          img,
-          dbuMm(ox),
-          dbuMm(oy),
-          dbuMm(xR),
-          dbuMm(oy),
-          dbuMm(xR),
-          dbuMm(oy),
-          wMm,
-          false,
-        );
-      }
-      return;
-    }
-    const poly = circlePoly(ox, oy, rDbu, sampleOpts.circleSegments);
-    strokePoly(img, poly.xs, poly.ys, widthMm);
-  };
-  /** 金标 NCDRILL_FIGURE：MACRO11/10/12 = 环 + 工具号笔画，非空心 G03。 */
-  const flashAllegroFabNc = (
-    img: GerbvImage,
-    ox: number,
-    oy: number,
-    diamMm: number,
-    usage: string,
-  ) => {
-    const cx = dbuMm(ox);
-    const cy = dbuMm(oy);
-    // MH→MACRO10；工具 V→MACRO12；其余过孔→MACRO11。
-    const prims: AllegroFabNcPrim[] = usage.includes("allegro_fab_ncdrill12")
-      ? ALLEGRO_MACRO12_MM
-      : diamMm >= 1.8
-        ? ALLEGRO_MACRO10_MM
-        : ALLEGRO_MACRO11_MM;
-    for (const p of prims) {
-      if (p.t === "C") {
-        img.addFlashCircle(cx + p.x, cy + p.y, p.d);
-      } else {
-        img.addLine(cx + p.x1, cy + p.y1, cx + p.x2, cy + p.y2, p.w);
-      }
-    }
-  };
-  let hasProfileStrokes = false;
-  for (const [pid, m] of pathMeta) {
-    if (isUnplacedOwned(pins.owners, pid)) continue;
-    // KiCad 填充 poly 仍描边（常见 width=0.01）；跳过会在 Mask logo 等处留下
-    // 1px file1_only 细缝。仅跳过真正零宽占位。勿把缺省线宽抬到 ≥0.05。
-    if (m.closed && !(m.width > 1e-9)) continue;
-    if (m.shape === PATH_SHAPE_CIRCLE && m.diam > 0) {
-      if (m.usage.includes("allegro_fab_ncdrill")) {
-        flashAllegroFabNc(ensure(m.layer), m.ox, m.oy, m.diam, m.usage);
-      } else if (
-        maskAsPoly &&
-        (m.layer === MASK_LAYER_TOP || m.layer === MASK_LAYER_BOTTOM)
-      ) {
-        // PlotSolderMaskLayer：未填充圆走 TransformShapeToPolygon 后并入 min_width。
-        pushMaskStrokeCircle(m.layer, m.ox, m.oy, m.diam, m.width);
-      } else {
-        strokeCirclePath(
-          ensure(m.layer),
-          m.ox,
-          m.oy,
-          m.diam,
-          m.width,
-          // 仅 r≪w 丝印点跳过 KiCad 自交收笔；其它 Altium 整圆保持原口径（护 AD003）。
-          m.usage.includes("altium") && m.width + 1e-9 >= 2 * m.diam,
-        );
-      }
-      hasProfileStrokes ||= m.kicadProfile;
-      continue;
-    }
-    const segs = pathSegs.get(pid);
-    if (!segs || !segs.length) continue;
-    segs.sort((a, b) => a.seq - b.seq);
-    // Mask 填充 poly：KiCad 同轮廓 hairline 描边；在 2540DPI 下 width≈0.002 仍不够盖住
-    // 与光栅器差 1px 的 file1_only 细缝，抬到 0.01（1px@2540）对齐边缘而不致假墨。
-    let strokeW = m.width;
-    if (m.closed && (m.layer === 1000 || m.layer === 1001) && strokeW > 0 && strokeW < 0.01) {
-      strokeW = 0.01;
-    }
-    // 底阻焊闭合 AA 矩形描边：PlotRect 角序（V5；054）。顶阻焊勿改。
-    const strokeSegList =
-      m.closed && m.layer === 1001 ? plotRectOrderSegs(segs) : segs;
-    if (
-      maskAsPoly &&
-      (m.layer === MASK_LAYER_TOP || m.layer === MASK_LAYER_BOTTOM)
-    ) {
-      // 填充矩形的描边由 area_figure 开窗承担；未填充闭合/开放笔画进合并。
-      if (!(m.closed && strokeW > 0 && strokeW < 0.01)) {
-        pushMaskStrokeSegs(m.layer, strokeSegList, strokeW, m.closed);
-      }
-    } else {
-      strokeSegs(ensure(m.layer), strokeSegList, strokeW, sampleOpts);
-    }
-    hasProfileStrokes ||= m.kicadProfile;
-  }
-
-  // —— line_figure（同 graphic_path：描边）——
-  const lineMeta = new Map<string, { layer: number; width: number }>();
-  for (const row of proj.rows("line_figure")) {
-    const id = String(row.id || "").trim();
-    if (!id || id === "0") continue;
-    const layer = cellInt(row, "layer_id");
-    const rawW = mm(cellNum(row, "line_width_mm", 100000));
-    lineMeta.set(id, {
-      layer,
-      width: defaultGraphicStrokeMm(layer, rawW),
-    });
-  }
-  const lineSegs = new Map<string, (SegInput & { seq: number })[]>();
-  for (const row of proj.rows("line_figure_segment")) {
-    const fid = String(row.line_figure_id || "").trim();
-    if (!fid || fid === "0") continue;
-    if (!lineSegs.has(fid)) lineSegs.set(fid, []);
-    const seg = segFromRow(
-      row,
-      "x1_mm",
-      "y1_mm",
-      "x2_mm",
-      "y2_mm",
-      "cx_mm",
-      "cy_mm",
-      "radius_mm"
-    );
-    lineSegs.get(fid)!.push({ ...seg, seq: cellInt(row, "seq_no") });
-  }
-  for (const [fid, segs] of lineSegs) {
-    if (isUnplacedOwned(pins.owners, fid)) continue;
-    const m = lineMeta.get(fid) || {
-      layer: SILK_LAYER_TOP,
-      width: 0.12,
-    };
-    if (!segs.length) continue;
-    segs.sort((a, b) => a.seq - b.seq);
-    if (
-      maskAsPoly &&
-      (m.layer === MASK_LAYER_TOP || m.layer === MASK_LAYER_BOTTOM)
-    ) {
-      pushMaskStrokeSegs(m.layer, segs, m.width, false);
-    } else {
-      strokeSegs(ensure(m.layer), segs, m.width, sampleOpts);
-    }
-  }
-
+  const { pathMeta, strokeCirclePath, hasProfileStrokes } = renderGraphicPaths(context);
   tBench = benchMark("graphic_path+line", tBench);
 
   // —— area_figure：多轮廓（外环+孔），边=直线/弧/贝塞尔 ——
   type AreaFig = {
     figure_type: number;
     geometry_type: number;
+    source_shape_type: number;
     layer_id: number | null;
     ox: number;
     oy: number;
@@ -426,7 +139,6 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
     is_filled: boolean;
     name: string;
     usage: string;
-    render_cache_font: string;
   };
   const areaFigs = new Map<string, AreaFig>();
   for (const row of proj.rows("area_figure")) {
@@ -436,16 +148,10 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
     if (!fid || fid === "0" || isUnplacedOwned(pins.owners, fid)) continue;
     const rawLid = String(row.layer_id ?? "").trim();
     const parsedLid = rawLid === "" ? null : Number(rawLid);
-    let renderCacheFont = "";
-    try {
-      const meta = JSON.parse(String(row.raw_geom_json || "{}"));
-      if (meta?.sourceRole === "text_render_cache") {
-        renderCacheFont = String(meta.fontFace || "");
-      }
-    } catch {}
     areaFigs.set(fid, {
       figure_type: cellInt(row, "figure_type", -1),
       geometry_type: cellInt(row, "geometry_type"),
+      source_shape_type: cellInt(row, "source_shape_type"),
       layer_id:
         parsedLid !== null && Number.isFinite(parsedLid)
           ? Math.trunc(parsedLid)
@@ -461,7 +167,6 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
       is_filled: cellInt(row, "is_filled") !== 0,
       name: String(row.figure_name || ""),
       usage: String(row.usage_raw || "").toLowerCase(),
-      render_cache_font: renderCacheFont,
     });
   }
 
@@ -577,15 +282,19 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
     if (lid === 3000 && fig.name.startsWith("altium_region")) continue;
     const kicadProfile = lid === 3000 && fig.usage === "edge.cuts";
     // 有 Edge 源笔画时跳过拼装外框 BoardOutline；保留 fill yes 的 Edge 开槽（G36）。
-    if (kicadProfile && hasProfileStrokes && !fig.is_filled) continue;
+    // 板框源笔画携带实际线宽。负片暗底的辅助外框不再重复画到独立板框片上。
+    const boardProfile = lid === 3000 && fig.usage === "board_geometry";
+    if ((kicadProfile || boardProfile) && hasProfileStrokes && !fig.is_filled) continue;
     const img = ensure(lid);
     let strokeOnly = !fig.is_filled || fig.figure_type === 3;
     let strokeMm = 0.1;
-    // Altium Profile：外框细描边(0.0254) + 内部挖槽 G36 填充。V5/Lite 常把两者都标成
-    // figure_type=3；按包围盒区分，避免整板填充 XOR 或挖槽只剩描边。
     if (kicadProfile) {
       // 拼装外框：有源笔画时已跳过；无源笔画时描边。开槽 fill → G36。
       strokeOnly = !fig.is_filled;
+    } else if (lid === 3000 && fromAltiumVendor) {
+      // AD 外框和槽分别以描边和填充保存，尺寸不影响制版方式。
+      strokeOnly = !fig.is_filled;
+      strokeMm = 0.0254;
     } else if (lid === 3000) {
       if (fig.is_filled) {
         strokeOnly = false;
@@ -625,8 +334,17 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
         // LPC 会清掉先画的焊盘开窗（AD004 安装孔旁 Logo；pads 在 area_figure 之前）。
         // Mask/Silk 默认 cut-in（保先画焊盘 flash）。名含 `_lpc` 时走 %LPC*%
         //（AD071 无通孔盘 ShapeBased：cut-in 桥留左侧条带；金标清圆心无盘可 LPC）。
+        // A closed single ARC is a native circle. Flash the clear aperture after its
+        // own outer contour, before later artwork can draw inside the hole.
+        const artworkShape = exportProfile.vendor === "allegro" && fig.source_shape_type === 3 && (
+          (fig.usage === "allegro_silk" && (lid === SILK_LAYER_TOP || lid === SILK_LAYER_BOTTOM)) ||
+          (fig.usage === "allegro_placement" && lid === LayerType.PlacementTop));
+        const clearCircles = artworkShape && !strokeOnly && outers.length === 1 && holes.length > 0 &&
+          typeof img.addFlashCircle === "function" && holes.every(([s, ...tail]) =>
+            !tail.length && s?.st === 2 && (s.rad ?? 0) > 0 && s.cx != null && s.cy != null &&
+            s.x1 === s.x2 && s.y1 === s.y2);
         const altiumArtworkLocalHole =
-          holes.length > 0 &&
+          !clearCircles && holes.length > 0 &&
           !/_lpc(?:_|$)/.test(fig.name) &&
           (lid === SILK_LAYER_TOP ||
             lid === SILK_LAYER_BOTTOM ||
@@ -654,8 +372,9 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
         // 与金标 flash 差 1px 边条。
         // KiCad 丝印金标对 AA 矩形走 G36（非 R flash）；R 与 G36 1px 边带累加
         // 可超丝印阈值（085 B Silk 411 个 5 点 G36→R → sig≈1.21）。
+        // AD 丝印路径保留 G36 轮廓，矩形 Fill 才能使用矩形光圈。名称和长宽不决定图元类型。
         const silkAaRect =
-          !fromKicad &&
+          !artworkShape && !fromKicad && (!fromAltiumVendor || fig.source_shape_type === 1) &&
           (lid === SILK_LAYER_TOP || lid === SILK_LAYER_BOTTOM);
         const altiumFillAaRect =
           fig.name.startsWith("altium_fill") &&
@@ -684,60 +403,48 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
             continue;
           }
         }
-        // min_width>0：无孔填充阻焊图元并入 maskOpenings（与焊盘同批合并）。
-        // 有孔 zone 仍即时写出（Clipper1/Clipper2 整树并入均抬 XOR，见 NOTES）。
-        // 无孔 Mask 图元（含 fp_rect/poly 与 zone）：Pcbnew GenerateLayerPoly 一律 Inflate。
-        if (maskAsPoly && isMaskLayer && !strokeOnly && holes.length === 0) {
-          const asArtwork = false;
-          for (let i = 0; i < outers.length; i++) {
-            const oi =
-              lid === 1001 ? plotRectOrderSegs(outers[i]!) : outers[i]!;
-            const poly = chainSegments(oi, sampleOpts);
-            if (poly.xs.length < 3) continue;
-            pushMaskOpening(
-              lid,
-              poly.xs.map((x, j) => ({
-                X: Math.round(x),
-                Y: Math.round(poly.ys[j]!),
-              })),
-              undefined,
-              asArtwork,
-            );
+        // 实心多边形已在导入时拆为每岛一面。孔与所属外环一起参与最小阻焊桥合并。
+        // 有孔的源 zone 仍按其分层填充直接出图，不能用图元规则重算。
+        const maskPolygon = fromKicad && fig.name === "kicad_filled_poly";
+        if (maskAsPoly && isMaskLayer && !strokeOnly && (!holes.length || maskPolygon)) {
+          const contour = (segs: SegInput[]) => {
+            const poly = chainSegments(segs, sampleOpts);
+            return poly.xs.map((x, j) => ({
+              X: Math.round(x), Y: Math.round(poly.ys[j]!),
+            }));
+          };
+          const inner = holes.map(contour);
+          for (const outer of outers) {
+            const ordered = lid === 1001 ? plotRectOrderSegs(outer) : outer;
+            pushMaskArea(lid, contour(ordered), inner);
           }
           emittedFigs.add(figId);
           continue;
         }
         // 底阻焊填充 AA 矩形：PlotRect 角序（V5；054）。顶阻焊勿改。
-        // AD005 board_outline：大圆角折线 → 单段 Arc（金标 G03）。
-        const collapseOutline =
-          strokeOnly &&
-          lid === 3000 &&
-          exportProfile.vendor === "altium" &&
-          (fig.figure_type === 3 || fig.name === "board_outline");
-        const outer0raw =
+        const outer0 =
           !strokeOnly && lid === 1001
             ? plotRectOrderSegs(outers[0])
             : outers[0]!;
-        const outer0 = collapseOutline
-          ? collapseBoardOutlineFilletChords(outer0raw)
-          : outer0raw;
         fillRegionWithHoleSegs(
           img,
           outer0,
-          holes,
+          clearCircles ? [] : holes,
           strokeOnly,
           strokeMm,
           kicadArtworkZone || altiumArtworkLocalHole,
           figLpc,
         );
+        if (clearCircles) {
+          for (const [s] of holes) {
+            img.addFlashCircle!(dbuMm(s!.cx!), dbuMm(s!.cy!), dbuMm(2 * s!.rad!), true);
+          }
+        }
         for (let i = 1; i < outers.length; i++) {
-          const oiRaw =
+          const oi =
             !strokeOnly && lid === 1001
               ? plotRectOrderSegs(outers[i])
               : outers[i]!;
-          const oi = collapseOutline
-            ? collapseBoardOutlineFilletChords(oiRaw)
-            : oiRaw;
           fillRegionWithHoleSegs(
             img,
             oi,
@@ -778,10 +485,7 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
               planeLpc,
             );
             for (let i = 1; i < outers.length; i++) {
-              const oiRaw = outers[i]!;
-              const oi = collapseOutline
-                ? collapseBoardOutlineFilletChords(oiRaw)
-                : oiRaw;
+              const oi = outers[i]!;
               fillRegionWithHoleSegs(
                 pimg,
                 oi,
@@ -976,26 +680,24 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
     }
   }
 
-  // KiCad PlotSolderMaskLayer：焊盘 + Mask 图元开窗统一膨胀-合并-收缩后写出。
-  // 保留环孔与孔内岛（fillRegionWithHoles）；勿只填外环（0830 QFN 中心 EP）。
+  // 最小阻焊桥布尔运算已经确定每个岛及其直接孔。KiCad 在出图前
+  // 按岛连接这些孔，同层的其他开窗不能被全局清除极性覆盖。
   if (maskAsPoly && maskOpenings.size) {
     for (const [maskLid, openings] of maskOpenings) {
       const merged = mergeMaskOpenings(openings);
       const img = ensure(maskLid);
       for (const poly of merged) {
         if (poly.outer.length < 3) continue;
-        fillRegionWithHoles(
-          img,
-          {
-            xs: poly.outer.map((pt) => pt.X),
-            ys: poly.outer.map((pt) => pt.Y),
-          },
-          poly.holes.map((h) => ({
-            xs: h.map((pt) => pt.X),
-            ys: h.map((pt) => pt.Y),
-          })),
-          false,
-        );
+        if (fromKicad && poly.holes.length) {
+          // Fracture 在 Y 向下的整数网格运行。恢复原绕向后再排序、求交。
+          const source = (ring: typeof poly.outer) => ring.map(({ X, Y }) => ({ x: X, y: -Y })).reverse();
+          const ring = fractureIsland(source(poly.outer), poly.holes.map(source));
+          if (!ring) throw new Error("KiCad 阻焊开窗的孔无法连接到所属外环");
+          fillRegionWithHoles(img, { xs: ring.map(p => p.x), ys: ring.map(p => -p.y) }, [], false);
+          continue;
+        }
+        const line = (path: typeof poly.outer) => ({ xs: path.map(p => p.X), ys: path.map(p => p.Y) });
+        fillRegionWithHoles(img, line(poly.outer), poly.holes.map(line), false);
       }
     }
   }

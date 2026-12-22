@@ -1,7 +1,7 @@
 /** KiCad 叠层、铜区和网络类的源规则解析。所有填充按源层分组后再处理旧版描边。 */
 import { atomAt, child, children, head, prop1, type KicadNode } from "./sexp";
 import { numReal, readNetId, readNetName, readPts } from "./scanUtil";
-import { expandZoneLayers, mapKicadLayer } from "./layers";
+import { dbu, expandZoneLayers, mapKicadLayer } from "./layers";
 import { readZoneIslands, readZoneThermal } from "./zoneRules";
 import { inflateLegacyZoneFills, LEGACY_STROKED_FILL_MAX_VERSION } from "./legacyZoneFill";
 import type { KicadBoard, KicadNetClass, KicadZone, KicadZoneFill } from "./types";
@@ -32,9 +32,30 @@ export function readCopperLayerNames(layers: KicadNode): string[] {
   return names;
 }
 
+/** 对应 parseOutlinePoints 的 SHAPE_LINE_CHAIN::Append。每个外环、孔和岛单独建链。 */
+function readZonePts(node: KicadNode) {
+  const pts = readPts(node);
+  let count = 0;
+  for (const p of pts) {
+    // 仅跳过与上一顶点重合的直线终点。弧参数属于到达边，往返桥会再次经过同一点。
+    const prev = pts[count - 1];
+    if (!p.isArc && prev && dbu(prev.xMm) === dbu(p.xMm) && dbu(prev.yMm) === dbu(p.yMm))
+      continue;
+    pts[count++] = p;
+  }
+  pts.length = count;
+  return pts;
+}
+
+/** 目标层和填充岛使用同一导体名，在旧版描边外扩之前合并同层别名。 */
+function zoneLayerName(name: string, board: KicadBoard): string {
+  const id = mapKicadLayer(name, board.copperCount, board.copperLayerNames);
+  if (id === undefined || id >= board.copperCount) return name;
+  return board.copperLayerNames[id] ?? name;
+}
+
 /** KiCad parseZONE 的 GetFirstLayer 先遍历铜叠层，再按 TechAndUserUIOrder 选择工艺层。 */
-function firstZoneLayer(names: string[], board: KicadBoard): string {
-  const targets = expandZoneLayers(names, board.copperCount);
+function firstZoneLayer(targets: string[], board: KicadBoard): string {
   if (targets.length === 1) return targets[0];
   let first = "";
   let index = board.copperCount;
@@ -73,14 +94,17 @@ export function parseZone(node: KicadNode, board: KicadBoard): KicadZone {
     keepoutRules = parts.join(";");
   }
   // 翻转坐标仍遍历同一批点，写 BASE 时按原 polygon 的长度还原独立闭环。
-  const polygons = children(node, "polygon").map(poly => readPts(poly));
+  const polygons = children(node, "polygon").map(readZonePts);
   const outline = polygons.flat();
-  const defaultLayer = firstZoneLayer(layers.length ? layers : [layer], board);
+  const source = layers.length ? layers : layer ? [layer] : [];
+  const targets = expandZoneLayers(source, board.copperCount);
+  const physical = [...new Set(targets.map(name => zoneLayerName(name, board)))];
+  const defaultLayer = firstZoneLayer(physical, board);
   let fills: KicadZoneFill[] = [];
   for (const fp of children(node, "filled_polygon")) {
     fills.push({
-      layer: prop1(fp, "layer") || defaultLayer,
-      pts: readPts(fp),
+      layer: zoneLayerName(prop1(fp, "layer") || defaultLayer, board),
+      pts: readZonePts(fp),
     });
   }
   // legacy(v5) 描边填充缓存：与 KiCad 读取时一致，实际铜 = 缓存 + min_thickness/2 外扩。
@@ -93,6 +117,8 @@ export function parseZone(node: KicadNode, board: KicadBoard): KicadZone {
   }
   // 只读取 KiCad 的显式泪滴属性，不根据名称或优先级推断普通铜区。
   const attr = child(node, "attr");
+  const drop = attr && child(attr, "teardrop");
+  const dropType = drop && prop1(drop, "type");
   const rules: Record<string, unknown> = {};
   // 优先级属于整个 zone，各目标层共享。缺省时保留 Lite 的同级排序。
   const priority = prop1(node, "priority");
@@ -122,12 +148,13 @@ export function parseZone(node: KicadNode, board: KicadBoard): KicadZone {
     uuid: (prop1(node, "uuid") || prop1(node, "tstamp")).toLowerCase(),
     netId: readNetId(node),
     netName: readNetName(node),
-    layer,
-    layers: layers.length ? layers : layer ? [layer] : [],
+    layer: keepout ? layer : physical[0] ?? layer,
+    // 禁布区保留其原始层集合。普通铜区同一物理层只能建立一个 BASE。
+    layers: keepout ? source : physical,
     isKeepout: !!keepout,
     keepoutRules,
     outline,
-    isTeardrop: !!(attr && child(attr, "teardrop")),
+    isTeardrop: dropType === "padvia" || dropType === "track_end",
     polygonSizes: polygons.map(points => points.length),
     fills,
   };
@@ -173,6 +200,8 @@ export function parseNetClass(node: KicadNode): KicadNetClass {
   set("diff_pair_gap", "dpGapMm", "hasDpGap");
   set("diff_pair_via_gap", "dpViaGapMm", "hasDpViaGap");
   set("microvia_dia", "microDiaMm", "hasMicroDia");
+  // 旧式板内网络类使用 uvia_drill。
+  set("uvia_drill", "microDrillMm", "hasMicroDrill");
   set("microvia_drill", "microDrillMm", "hasMicroDrill");
   for (const a of children(node, "add_net")) {
     const name = atomAt(a, 1);

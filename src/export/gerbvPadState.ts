@@ -1,5 +1,6 @@
 import Clipper from "../kicadToVenus/vendor/clipper.cjs";
 import { cellInt, cellNum } from "../../orm";
+import { buildTraceParentLookup } from "../board/copperClearance";
 import { conductorLayers, normalizeCopperLayerId } from "../board/layerSpan";
 import { viaAntipadDiametersByLayer, viaThermalDiametersByLayer } from "../board/objectViews";
 import { pinGeometry } from "../board/pinGeometry";
@@ -130,53 +131,18 @@ export function createGerbvPadState(context: GerbvSession & GerbvCopperState) {
     }
     return antiMm > 0 ? antiMm : fallbackMm;
   };
-  // Altium sheet ORIGIN：阻焊/锡膏闪点 f32 trunc；铜层用 component_pin 裸坐标。
-  let altiumSheet: { x: number; y: number } | null = null;
-  {
-    let sx: number | null = null;
-    let sy: number | null = null;
-    for (const row of proj.rows("project_meta")) {
-      if (row.key === "altium_sheet_x_mm") sx = Number(row.value);
-      if (row.key === "altium_sheet_y_mm") sy = Number(row.value);
-    }
-    if (
-      sx != null &&
-      sy != null &&
-      Number.isFinite(sx) &&
-      Number.isFinite(sy)
-    ) {
-      altiumSheet = { x: sx, y: sy };
-    }
-  }
   // 仅 min_width>0 且 profile 允许时把阻焊圆角改 G36；其余保持 AM。
   const maskMinW = solderMaskMinWidthMm(kicadPlot);
   const maskAsPoly = exportProfile.mergeMaskMinWidth && maskMinW > 0;
-  /**
-   * KiCad `solder_mask_min_width>0`（PlotSolderMaskLayer）：
-   * 焊盘开窗几何放大 → Deflate(jtSquare) → ∪exact；
-   * F.Mask 上 fp_rect/fp_poly（SolderJumper 桥等）并入 exact（artwork），
-   * 不参与胀缩（大开窗被 Square 收会半面积，097）；靠与焊盘重叠合并。
-   * 圆：`kicadMaskCirclePoly`；RR/oval：`kicadMaskRoundRectPoly`（CornerList）。
-   * maxError 见 `maskMaxErrDbu`（half 自适应）。
-   * 合并推迟到 area_figure 之后，避免图元绕过 min_width。
-   * 有孔 Mask zone：Pcbnew Inflate(CHAMFER)=Clipper2 Square，但本管线把有孔
-   * zone 整树并入 merge 时 Clipper1/Clipper2 均大幅抬 XOR（0519→17k），仍即时写出。
-   */
+  // 先合并按最小桥宽外扩的开窗，再回缩并叠加原始开窗。孔与外环共同参与偏移。
   type NmPt = { X: number; Y: number };
   // 每次偏移都可能拆成外环、孔和岛。内孔保持负绕向，孔内的独立开窗保持正绕向。
   type MaskOpening = { exact: NmPt[][]; inflated: NmPt[][] };
   const maskOpenings = new Map<number, MaskOpening[]>();
-  const maskHalfNm =
-    maskAsPoly && maskMinW > 0
-      ? Math.max(1, Math.round((maskMinW * MM_TO_DBU) / 2 - 1))
-      : 0;
-  /**
-   * Clipper1 Square 与金标 Clipper2 tip 对齐：half≈0.04（smmw0.08）需更密弦化（0.003）
-   * 才能露出 tip；half≥0.045（002/097）用 0.005 才与金标粗 CornerList n≈21 一致。
-   * 002 走 0.003 会回退 F Mask（曾 0.04→0.33），勿抬高阈值。
-   */
-  const maskMaxErrDbu =
-    maskHalfNm > 0 && maskHalfNm < 42000 ? 3000 : KICAD_MASK_MAX_ERROR_DBU;
+  // KiCad GenerateLayerPoly 先在整数纳米下取半宽，再减 1 nm，
+  // 使间距恰等于最小桥宽的开窗保持分离。弦误差不随桥宽调整。
+  const maskHalfNm = maskAsPoly ? Math.max(0, Math.trunc(Math.round(maskMinW * MM_TO_DBU) / 2) - 1) : 0;
+  const maskMaxErrDbu = KICAD_MASK_MAX_ERROR_DBU;
   /** Clipper NonZero 并集：外环须同向。FreePoly 段表常为 CW，offset 结果为 CCW，
    * 混并会正负抵消成薄边（0193 TDSON 仅 Mask custom ≈18 mm²→8 条缝）。
    * 并须保留 PolyTree 孔与孔内岛（0830 QFN 引脚环+中心 EP；只取外环会填实中心）。 */
@@ -312,6 +278,11 @@ export function createGerbvPadState(context: GerbvSession & GerbvCopperState) {
     });
     maskOpenings.set(lid, list);
   };
+  // 面的直属孔与外环一起偏移。反绕向仅在同一开窗内扣孔，独立焊盘仍能正常露铜。
+  const pushMaskArea = (lid: number, outer: NmPt[], holes: NmPt[][]) => {
+    if (outer.length < 3) return;
+    pushMaskPaths(lid, [orientRingCcw(outer), ...holes.filter(h => h.length >= 3).map(orientRingCw)]);
+  };
   const pushMaskOpening = (lid: number, exact: NmPt[], inflated?: NmPt[], artwork = false) => {
     if (exact.length < 3) return;
     const expanded = inflated && inflated.length >= 3 ? [orientRingCcw(inflated)] : undefined;
@@ -381,10 +352,15 @@ export function createGerbvPadState(context: GerbvSession & GerbvCopperState) {
     }
   };
   if (maskAsPoly) {
-    for (const row of proj.rows("trace_segment")) {
+    // AD 的连通性来自正式路径，即使未分配网络也不能以 JSON 重写。
+  const adPaths = context.fromAltiumVendor ? buildTraceParentLookup(proj) : null;
+  for (const row of proj.rows("trace_segment")) {
       const lid = cellInt(row, "layer_id");
       if (lid !== MASK_LAYER_TOP && lid !== MASK_LAYER_BOTTOM) continue;
-      const w = Math.max(0.05, mm(cellNum(row, "width_mm")) || 0.2);
+      // KiCad 的正式线宽也是光圈直径，细线不能按显示下限加粗。
+      const width = mm(cellNum(row, "width_mm"));
+      if (fromKicad && !(width > 0)) continue;
+      const w = fromKicad ? width : Math.max(0.05, width || 0.2);
       const seg = resolveTraceArcCenter(
         segFromRow(
           row,
@@ -436,11 +412,18 @@ export function createGerbvPadState(context: GerbvSession & GerbvCopperState) {
     );
   }
   // 走线（供 via remove_unused 与 Altium unused-pad 共用）。
-  // 存整段而非仅端点：近距掠过焊盘的走线（未落在孔心）金标仍视为已使用。
+  // DYNAMIC 只认同层同网的正式子段端点。多段路径的中间节点也可直接接孔。
+  // 比较双方均由整数 DBU 除以相同尺度得到，禁止用焊盘半径或公差吸附。
+  const dynamicEnds = new Set<string>();
+  const endpoint = (layer: string, net: string, x: number, y: number) =>
+    `${layer}/${net}/${x}/${y}`;
   const tracesByLayer = new Map<
     string,
     Array<{ x1: number; y1: number; x2: number; y2: number; net: string }>
   >();
+  // KiCad、Allegro 与 AD 的网络由正式路径声明。旧 Allegro 工程需重新导入，空网不得从载荷恢复。
+  const paths = fromKicad || context.fromAltiumVendor || context.exportProfile.vendor === "allegro"
+    ? buildTraceParentLookup(proj) : null;
   for (const row of proj.rows("trace_segment")) {
     const layer = normalizeCopperLayerId(row.layer_id);
     let list = tracesByLayer.get(layer);
@@ -449,8 +432,11 @@ export function createGerbvPadState(context: GerbvSession & GerbvCopperState) {
       tracesByLayer.set(layer, list);
     }
     let net = String(row.net_id ?? "");
-    // Altium lite hqpcbx 常把 netId 只写在 raw_geom_json。
-    if (!net) {
+    if (paths) {
+      const path = paths.parentObjOf.get(row.id);
+      if (path) net = paths.routesById.get(path)?.net_id ?? net;
+    } else if (!net) {
+      // 仅保留其它来源已有的历史网号兼容。
       try {
         const j = JSON.parse(String(row.raw_geom_json || "{}")) as {
           netId?: string | number;
@@ -460,13 +446,18 @@ export function createGerbvPadState(context: GerbvSession & GerbvCopperState) {
         /* ignore */
       }
     }
-    list.push({
+    const segment = {
       x1: mm(cellNum(row, "x1_mm")),
       y1: mm(cellNum(row, "y1_mm")),
       x2: mm(cellNum(row, "x2_mm")),
       y2: mm(cellNum(row, "y2_mm")),
       net,
-    });
+    };
+    list.push(segment);
+    if (context.dynamicSuppressLayerIds.has(Number(layer)) && netIdPresent(net) && net !== "-1") {
+      dynamicEnds.add(endpoint(layer, net, segment.x1, segment.y1));
+      dynamicEnds.add(endpoint(layer, net, segment.x2, segment.y2));
+    }
   }
   /** Slotted thru pads keep mid on all inners (AD004 GND oval slot=1.2). */
   const slottedPadstacks = new Set(
@@ -605,6 +596,11 @@ export function createGerbvPadState(context: GerbvSession & GerbvCopperState) {
     netId: string,
     padRadiusMm: number,
   ): boolean => {
+    if (context.dynamicSuppressLayerIds.has(lid)) {
+      // 导入的实铜岛已按孔洞分组。掠过孔心附近的走线不构成节点连接。
+      return netIdPresent(netId) && netId !== "-1" &&
+        (dynamicEnds.has(endpoint(layerKey, netId, x, y)) || viaOnIslandCopper(lid, x, y, netId));
+    }
     if (!netIdPresent(netId)) {
       return layerHasTraceAt(layerKey, x, y, padRadiusMm);
     }
@@ -642,7 +638,6 @@ export function createGerbvPadState(context: GerbvSession & GerbvCopperState) {
     netsWithBotPour,
     allegroKeepUnusedInternal,
     suppressConnected,
-    altiumSheet,
     flashPadOntoImage,
     maskAsPoly,
     drillForSpan,
@@ -652,6 +647,7 @@ export function createGerbvPadState(context: GerbvSession & GerbvCopperState) {
     isCopperKeepoutPlot,
     pushMaskStrokeSegs,
     pushMaskOpening,
+    pushMaskArea,
     maskOpenings,
     mergeMaskOpenings,
     drillGroups,

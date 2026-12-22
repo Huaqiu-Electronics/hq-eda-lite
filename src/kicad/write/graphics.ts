@@ -4,7 +4,7 @@ import {
   kicadPlotFontFile,
   linebreakOutlineTextMm,
 } from "../linebreakOutlineText";
-import { plotKicadArcMm } from "../kicadGerberPlot";
+import { mmToIu, plotKicadArcMm } from "../kicadGerberPlot";
 import type { KicadArc } from "../types";
 import { resolveText } from "../scanUtil";
 import {
@@ -162,6 +162,8 @@ function writeOpenStrokeSeg(
   parentId: string,
 ): void {
   const { edit } = ctx;
+  // 曲线细分和虚线端点可能恰落在半纳米处。翻转 Y 后仍按
+  // KiROUND / V5 mmToStore 对称取整，避免负坐标偏向零。
   const minX = Math.min(seg.x1Mm, seg.x2Mm);
   const minY = Math.min(seg.y1Mm, seg.y2Mm);
   const maxX = Math.max(seg.x1Mm, seg.x2Mm);
@@ -172,11 +174,11 @@ function writeOpenStrokeSeg(
     layer_id: String(layerId),
     source_shape_type: String(SOURCE_LINE),
     usage_raw: usage,
-    origin_x_mm: String(dbu(minX)),
-    origin_y_mm: String(dbu(minY)),
-    width_mm: String(dbu(maxX - minX)),
-    height_mm: String(dbu(maxY - minY)),
-    line_width_mm: String(dbu(widthMm)),
+    origin_x_mm: String(mmToIu(minX)),
+    origin_y_mm: String(mmToIu(minY)),
+    width_mm: String(mmToIu(maxX - minX)),
+    height_mm: String(mmToIu(maxY - minY)),
+    line_width_mm: String(mmToIu(widthMm)),
     is_closed: "",
   });
   const segId = edit.nextId(
@@ -188,10 +190,10 @@ function writeOpenStrokeSeg(
     graphic_path_id: pathId,
     seq_no: "0",
     segment_type: "1",
-    x1_mm: String(dbu(seg.x1Mm)),
-    y1_mm: String(dbu(seg.y1Mm)),
-    x2_mm: String(dbu(seg.x2Mm)),
-    y2_mm: String(dbu(seg.y2Mm)),
+    x1_mm: String(mmToIu(seg.x1Mm)),
+    y1_mm: String(mmToIu(seg.y1Mm)),
+    x2_mm: String(mmToIu(seg.x2Mm)),
+    y2_mm: String(mmToIu(seg.y2Mm)),
   });
   edit.addNode(pathId, parentId);
 }

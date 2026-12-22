@@ -24,6 +24,7 @@ export type WriteCtx = {
 };
 
 export function buildNetMaps(board: AltiumBoard): NetMaps {
+  // 源网表可能不完整，先收集各类电气对象明确引用的网名。
   const unique = new Set<string>();
   const add = (raw: string) => {
     const n = raw.trim();
@@ -36,6 +37,7 @@ export function buildNetMaps(board: AltiumBoard): NetMaps {
   for (const poly of board.polys) add(poly.netName);
   for (const arc of board.arcs) add(arc.netName);
   for (const fill of board.fills) add(fill.netName);
+  // 固定网号分配顺序，零保留给无网对象。
   const sorted = [...unique].sort();
   const netIdByName = new Map<string, number>();
   sorted.forEach((name, i) => netIdByName.set(name, i + 1));
@@ -49,11 +51,6 @@ export function resolveNetName(
   const name = netName.trim();
   const id = name ? nets.netIdByName.get(name) ?? 0 : 0;
   return { name, id };
-}
-
-export function netJson(netName: string, netId: number): string {
-  if (!netName || !netId) return "";
-  return JSON.stringify({ net: netName, netId });
 }
 
 export { TableId, emptyStats };

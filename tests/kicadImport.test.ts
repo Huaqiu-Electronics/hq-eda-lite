@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -682,6 +683,16 @@ test("KiCad plotvalue false still writes visible silk Value like kicad-cli gold"
   const labels = loadProject(hqpcbxPath).rows("graphic_label").map((r) => String(r.text || ""));
   assert.ok(labels.includes("R1"));
   assert.ok(labels.includes("JACK_TRS"));
+});
+
+test("KiCad 同时请求粗体和斜体时按顺序匹配字体样式", () => {
+  const family = "DefinitelyMissingFaceXYZ";
+  const expected = execFileSync("fc-match", [
+    "-f", "%{file}", family + ":style=Bold:style=Italic",
+  ], { encoding: "utf8" });
+  const font = resolveKicadPlotFont(family, { bold: true, italic: true });
+  assert.equal(font.substituted, true);
+  assert.equal(font.file, expected);
 });
 
 test("KiCad plot font file follows fontconfig, not filename stem", () => {

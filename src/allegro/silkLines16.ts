@@ -1,0 +1,121 @@
+import type { OutlineFilm16 } from "./silkFilm16.js";
+import { i32, readArcTriple, u32 } from "./buf.js";
+import { emptyPt, type AllegroBoard, type AllegroGfx } from "./types.js";
+
+/** Native16 board and placed PACKAGE silk. Definitions share layer codes but have no placed LINE chain. */
+export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units">, start: number,
+                            owners: ReadonlySet<number>,
+                            widths: ReadonlyMap<string, number>,
+                            outlineFilms: readonly OutlineFilm16[] = [],
+                            films: ReadonlyMap<number, OutlineFilm16> = new Map(),
+                            view?: OutlineFilm16): AllegroGfx[] {
+  if (start < 0 || data.length < 0x64 || (u32(data, 0) >>> 16) !== 0x13) return [];
+  const root = u32(data, 0x5c);
+  const heads = new Map<number, number>();
+  const lines = new Map<number, number>(), edges = new Map<number, number>();
+  const put = (map: Map<number, number>, key: number, at: number) => {
+    if (key) map.set(key, map.has(key) ? -1 : at);
+  };
+  if (root) heads.set(root, u32(data, 0x60));
+  for (let i = start; i + 24 <= data.length; i += 4) {
+    const h = u32(data, i), id = u32(data, i + 4);
+    if ((h & 0xffff) === 0x2d && owners.has(id) && i + 40 <= data.length) put(heads, id, u32(data, i + 36));
+    if ((h & 0xffff) === 0x14) put(lines, id, i);
+    if ((h >= 0x15 && h <= 0x17) || h === 1 || h === 0x40000001) put(edges, id, i);
+  }
+  const mm = (v: number) => board.units.rawToMm(v);
+  const point = (at: number) => ({ ...emptyPt(), xMm: mm(i32(data, at)), yMm: mm(i32(data, at+4)) });
+  // Each segment owns its width. Preserve ARC parameters on its endpoint, including full turns.
+  function path(at: number, onBottom: boolean, pkg: boolean, film?: OutlineFilm16): AllegroGfx[] {
+    // Every edge must point back to this LINE. Buffer the complete path
+    // so a broken tail cannot leave open artwork in the output.
+    const id = u32(data, at + 4), seen = new Set<number>(), result: AllegroGfx[] = [];
+    let key = u32(data, at + 20);
+    while (key !== id) {
+      const i = edges.get(key) ?? -1;
+      if (i < 0 || i + 40 > data.length || seen.has(key) || u32(data, i + 12) !== id) return [];
+      seen.add(key);
+      const raw = i32(data, i + 20);
+      if (raw < 0) return [];
+      const widthMm = raw ? mm(raw) : film?.widthMm ?? (widths.get(onBottom ? "SILK_BOTTOM" : "SILK_TOP") ?? 0) * board.units.unitToMm();
+      const a = point(i + 24), b = point(i + 32);
+      const h = u32(data, i);
+      if ((h & 255) === 1) {
+        const arc = readArcTriple(data, i + 40);
+        if (!arc) return [];
+        b.isArc = true;
+        b.cxMm = mm(arc.x);
+        b.cyMm = mm(arc.y);
+        b.radiusMm = mm(arc.r);
+        b.clockwise = h === 0x40000001;
+      }
+      if (widthMm > 0) result.push({ layerIndex: 0, use: film?.use ?? "silk", onBottom, widthMm,
+        closed: false, filled: false, placedLine: true, pts: [a, b], placeWith: film?.use === "assembly" ? "film" : pkg ? "side+all" : undefined });
+      key = u32(data, i + 8);
+    }
+    if (result.length && result.length === seen.size && result.every((g, j) => {
+      if (!j) return true;
+      const prev = result[(j + result.length - 1) % result.length]!.pts[1]!;
+      return g.widthMm === result[0]!.widthMm &&
+        prev.xMm === g.pts[0]!.xMm && prev.yMm === g.pts[0]!.yMm;
+    })) {
+      const first = result[0]!, end = first.pts[1]!;
+      const tail = result.at(-1)!.pts[1]!;
+      const closed = first.pts[0]!.xMm === tail.xMm && first.pts[0]!.yMm === tail.yMm;
+      if (closed && result.length === 1 && end.isArc) {
+        return [{ ...first, closed: true, radiusMm: end.radiusMm,
+          pts: [{ ...emptyPt(), xMm: end.cxMm, yMm: end.cyMm }] }];
+      }
+      if (result.length >= (closed ? 3 : 2) && result.every(g => !g.pts[1]!.isArc)) {
+        const pts = result.map(g => g.pts[0]!);
+        if (!closed) pts.push(tail);
+        return [{ ...first, closed, pts }];
+      }
+    }
+    return result;
+  }
+  const out: AllegroGfx[] = [];
+  for (const [owner, first] of heads) {
+    const seen = new Set<number>(), pending: AllegroGfx[] = [];
+    let key = first;
+    while (key && key !== owner) {
+      const at = lines.get(key) ?? -1;
+      if (at < 0 || seen.has(key) || u32(data, at+12) !== owner) break;
+      seen.add(key);
+      const h = u32(data, at), pkg = owner !== root;
+      // A placed symbol may own BOARD GEOMETRY. Only PACKAGE lines share placement layers.
+      if (view) {
+        if (view.boardLayers?.has(h >>> 16)) {
+          for (const g of path(at,view.onBottom,false,view)) pending.push(g);
+        }
+      } else if (pkg && (h === 0xf7090014 || h === 0xf6090014)) {
+        for (const g of path(at, h === 0xf6090014, true)) pending.push(g);
+      } else if (h === 0xf0010014 || h === 0xf1010014) {
+        const bottom = h === 0xf0010014;
+        if (!films.has(bottom ? 0xf609 : 0xf709) || films.has(h >>> 16)) {
+          for (const g of path(at, bottom, false)) pending.push(g);
+        }
+      } else if (pkg && (h === 0xfd090014 || h === 0xfc090014)) {
+        const film = films.get(h >>> 16);
+        if (film) for (const g of path(at, film.onBottom, true, film)) pending.push(g);
+      } else if (h === 0xee010014 || h === 0xed010014) {
+        const film = films.get(h >>> 16);
+        if (film) for (const g of path(at, film.onBottom, false, film)) pending.push(g);
+        // A BOARD line may also be a member of an assembly film.
+        // Its layer, face and default width then come from that film.
+        for (const target of outlineFilms) {
+          if (!target.boardLayers?.has(h >>> 16)) continue;
+          for (const g of path(at, target.onBottom, false, target)) pending.push(g);
+        }
+      } else if (h === 0xfd010014) {
+        for (const film of outlineFilms) {
+          for (const g of path(at, film.onBottom, false, film)) pending.push(g);
+        }
+      }
+      key = u32(data, at + 8);
+    }
+    // A broken parent list must not publish a partial prefix.
+    if (key === owner) for (const g of pending) out.push(g);
+  }
+  return out;
+}

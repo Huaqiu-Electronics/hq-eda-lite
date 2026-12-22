@@ -1,0 +1,51 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { AllegroUnits, kAlgUnitMils, kAlgUnitMm } from "../src/allegro/units";
+import { mmToStore } from "../src/allegro/layers";
+import { positionDbu } from "../src/allegro/write/position";
+import { allegroRectHole } from "../src/export/gerbvPourApertures";
+
+test("half-nanometre coordinates retain nearest-even film words, including negative positions", () => {
+  const units = new AllegroUnits(kAlgUnitMils, 10000);
+  // At this resolution a source unit is 2.54 nm. Sweep both signs and every phase of the lattice.
+  for (let raw = -1000; raw <= 1000; raw++) {
+    const x = positionDbu(units, units.rawToMm(raw));
+    const residual = Math.abs(50 * x - raw * 127);
+    assert.ok(residual <= 25);
+    if (residual !== 25) continue;
+    assert.equal(Math.abs(x % 2), 1);
+    assert.equal(Math.round(x / 25.4) % 2 === 0, true);
+  }
+});
+
+test("off-grid positions and metric snapshots retain their ordinary DBU rounding", () => {
+  const mils = new AllegroUnits(kAlgUnitMils, 10000);
+  const metric = new AllegroUnits(kAlgUnitMm, 10000);
+  const half = mils.rawToMm(25);
+  // A quarter-turn can leave a floating-point residual, while its exact source sum remains integral.
+  assert.equal(positionDbu(mils, half + Number.EPSILON, true), 63);
+  for (const delta of [-1e-8, 1e-8]) {
+    assert.equal(positionDbu(mils, half + delta), mmToStore(half + delta));
+  }
+  for (let raw = 1; raw < 1000; raw++) {
+    assert.equal(positionDbu(metric, metric.rawToMm(raw)), raw * 100);
+  }
+});
+
+test("a rectangular VOID requires four connected perpendicular sides, independent of size", () => {
+  // Neither the aperture width nor the aspect ratio identifies a rectangle.
+  for (const w of [30000, 24500000]) {
+    const points = [[0,0],[w,0],[w,2000000],[0,2000000]];
+    const edges = points.map(([x1,y1],i) => {
+      const [x2,y2] = points[(i + 1) % points.length]!;
+      return { st: 1, x1,y1,x2,y2 };
+    });
+    assert.deepEqual(allegroRectHole(edges), { shape: "rect", x: w/2e6, y: 1, w: w/1e6, h: 2 });
+    const gap = edges.map(s => ({...s}));
+    gap[2]!.y2++;
+    assert.equal(allegroRectHole(gap), null);
+    // Even a one-DBU slope is a different source shape.
+    gap[3]!.y1++;
+    assert.equal(allegroRectHole(gap), null);
+  }
+});

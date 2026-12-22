@@ -1,0 +1,125 @@
+import { KicadNode, atomAt, child, prop1 } from "./sexp";
+import { arcFromSME, parseArc, parseCircle, readLayer, readStrokeWidth } from "./scanUtil";
+import { cubicBezierPolylineMaxError } from "../geometry/bezier";
+import { KicadArc, KicadBoard, KicadCircle } from "./types";
+
+/** `gr_curve` / `fp_curve` 控制点 → graphics 折线段（KiCad Gerber 弦高 10nm）。 */
+export function pushCubicCurveLines(
+  board: KicadBoard,
+  ctrl: { xMm: number; yMm: number }[],
+  widthMm: number,
+  layer: string,
+  ownerRef: string,
+): void {
+  if (ctrl.length < 4) return;
+  const p0 = ctrl[0];
+  const p1 = ctrl[1];
+  const p2 = ctrl[2];
+  const p3 = ctrl[3];
+  const edgeCuts = /edge\.cuts/i.test(layer);
+  // Edge.Cuts：端点拓扑边只拼板框；折线出图且 isTarget，避免短边与拼接容差互伤。
+  if (edgeCuts) {
+    board.graphics.push({
+      x1Mm: p0.xMm,
+      y1Mm: p0.yMm,
+      x2Mm: p3.xMm,
+      y2Mm: p3.yMm,
+      widthMm,
+      layer,
+      ownerRef,
+      outlineOnly: true,
+    });
+  }
+  const poly = cubicBezierPolylineMaxError(
+    p0.xMm,
+    p0.yMm,
+    p1.xMm,
+    p1.yMm,
+    p2.xMm,
+    p2.yMm,
+    p3.xMm,
+    p3.yMm,
+  );
+  for (let i = 1; i < poly.xs.length; i++) {
+    board.graphics.push({
+      x1Mm: poly.xs[i - 1],
+      y1Mm: poly.ys[i - 1],
+      x2Mm: poly.xs[i],
+      y2Mm: poly.ys[i],
+      widthMm,
+      layer,
+      ownerRef,
+      isTarget: edgeCuts || undefined,
+    });
+  }
+}
+
+export function numProp(node: KicadNode, name: string, fallback = 0): number {
+  const v = Number(prop1(node, name));
+  return Number.isFinite(v) ? v : fallback;
+}
+
+/**
+ * `(layer X)` 或 `(layers A B …)`；多一层推一条。
+ * 走线（0765）与图元（0060/0599 Cu+Mask）共用。
+ */
+export function readLayerList(node: KicadNode): string[] {
+  const layersN = child(node, "layers");
+  if (layersN) {
+    const out: string[] = [];
+    for (let i = 1; i < layersN.kids.length; i++) {
+      const a = atomAt(layersN, i);
+      if (a) out.push(a);
+    }
+    if (out.length) return out;
+  }
+  const one = prop1(node, "layer");
+  return one ? [one] : [];
+}
+
+/** 多层层表展开时必须拷点环：共享 pts 会被 flipKicadBoardYToHq 翻两次回到原 Y（0969）。 */
+export function clonePts(pts: { xMm: number; yMm: number; isArc?: boolean; cxMm?: number; cyMm?: number; radiusMm?: number; clockwise?: boolean }[]) {
+  return pts.map((p) => ({ ...p }));
+}
+
+export function parseArcNode(node: KicadNode): KicadArc | null {
+  const parsed = parseArc(node) || arcFromSME(node);
+  if (!parsed) return null;
+  return {
+    ...parsed,
+    widthMm: readStrokeWidth(node, 0.15),
+    // 层由调用方按 readLayerList 展开；此处仅保留单层兼容字段。
+    layer: readLayer(node) || prop1(node, "layer"),
+    ownerRef: parsed.ownerRef || "",
+  };
+}
+
+/** 仅三种显式填充方式生成网格，空白与实心沿用原入口。 */
+export function readHatch(node: KicadNode): import("./types").HatchMode | undefined {
+  const mode = prop1(node, "fill");
+  return mode === "hatch" || mode === "reverse_hatch" || mode === "cross_hatch" ? mode : undefined;
+}
+
+export function readFilled(node: KicadNode): boolean {
+  const fill = child(node, "fill");
+  return (
+    !!fill &&
+    (atomAt(fill, 1) === "yes" ||
+      atomAt(fill, 1) === "solid" ||
+      atomAt(fill, 1) === "true")
+  );
+}
+
+export function parseCircleNode(node: KicadNode): KicadCircle | null {
+  const parsed = parseCircle(node);
+  if (!parsed) return null;
+  return {
+    ...parsed,
+    widthMm: readStrokeWidth(node, 0.15),
+    hatch: readHatch(node),
+    filled: readFilled(node),
+    // 层由调用方按 readLayerList 展开。
+    layer: readLayer(node) || prop1(node, "layer"),
+    ownerRef: "",
+  };
+}

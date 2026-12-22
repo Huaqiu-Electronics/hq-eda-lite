@@ -45,8 +45,9 @@ export function alignAltiumPadCenters(
     // 两种扫描器的盘心都经过 auToMmFlash，无损还原为整数 AU。
     const x = Math.round(pad.xMm * 10000 / 0.0254);
     const y = Math.round(pad.yMm * 10000 / 0.0254);
-    pad.xMm = origin.xMm + altiumPlotMmFromAu(x - origin.xAu);
-    pad.yMm = origin.yMm + altiumPlotMmFromAu(y - origin.yAu);
+    // 光圈尺寸独立于闪点坐标，不能随盘心一起量化。
+    pad.xMm = origin.xMm + auToMmTrack(x - origin.xAu);
+    pad.yMm = origin.yMm + auToMmTrack(y - origin.yAu);
   }
 }
 
@@ -54,69 +55,9 @@ export function auToMmRaw(au: number): number {
   return (au / 10000.0) * 0.0254;
 }
 
-/**
- * Pads6/Vias6 中心 / hole_offset：裸 AU→mm（不经 1e-4 snap）。
- * 1e-4 round 会把 167.924955→167.925 → Paste 大毛刺。
- * load 末再经 `quantizeFlashXyAltiumF32`（相对 sheet 的 f32 mil×0.0254）对齐金标 X45。
- */
+/** 先保留中心的原始 AU 精度，读取图纸原点后再统一定位。 */
 export function auToMmFlash(au: number): number {
   return auToMmRaw(au);
-}
-
-/** 与 run_ad100_dual sheet snap（1e-4）一致。 */
-export function snapSheetMm(mm: number): number {
-  return Math.round(mm * 1e4) / 1e4;
-}
-
-export type FlashQuantMode = "squareDiv" | "rectMul";
-
-/**
- * Pads flash 相对 sheet 的 float32 微调（scan 按外形门控）：
- * - `squareDiv`：`f32((f32(relAu)/10000)*0.0254)` 下溢 → 方焊盘 B Mask
- * - `rectMul`：`f32((relAu/10000)*0.0254)` → 矩形锡膏（174.52499 与 171.425 同组混用）
- */
-export function quantizeFlashXyAltiumF32(
-  xMm: number,
-  yMm: number,
-  sheetXMm: number,
-  sheetYMm: number,
-  mode: FlashQuantMode = "squareDiv",
-): { xMm: number; yMm: number } {
-  const f32 = Math.fround;
-  const sx = snapSheetMm(sheetXMm);
-  const sy = snapSheetMm(sheetYMm);
-  const sheetAuX = Math.round((sx / 0.0254) * 10000);
-  const sheetAuY = Math.round((sy / 0.0254) * 10000);
-  const xAu = Math.round((xMm / 0.0254) * 10000);
-  const yAu = Math.round((yMm / 0.0254) * 10000);
-  const r5 = (v: number) => Number(v.toFixed(5));
-  const t5 = (v: number) => Math.trunc(v * 1e5) / 1e5;
-  // 门控未命中时必须退回**输入** mm：AU 往返 `rel64+sheet` 会把
-  // 62.999996→62.999994…，−sheet 后 format5 从 37.6 掉成 37.59999（AD004 B Mask 1px）。
-  const pick = (
-    au: number,
-    sheetAu: number,
-    sheetMm: number,
-    origMm: number,
-  ): number => {
-    const relAu = au - sheetAu;
-    const rel64 = (relAu / 10000) * 0.0254;
-    if (mode === "rectMul") {
-      // 仅当 f32(rel×0.0254) 把 format5 从 round 拉到 trunc（金标 174.52499 /
-      // 140.77499）；171.425 等同组 round 保持原坐标。
-      const mul = f32((relAu / 10000) * 0.0254);
-      if (r5(rel64) !== t5(rel64) && r5(mul) === t5(rel64)) {
-        return mul + sheetMm;
-      }
-      return origMm;
-    }
-    const div = f32((f32(relAu) / f32(10000)) * f32(0.0254));
-    return div < rel64 ? div + sheetMm : origMm;
-  };
-  return {
-    xMm: pick(xAu, sheetAuX, sx, xMm),
-    yMm: pick(yAu, sheetAuY, sy, yMm),
-  };
 }
 
 /**
@@ -131,18 +72,24 @@ export function auToMm(au: number): number {
   return snapGerberMm(auToMmRaw(au));
 }
 
-/**
- * 铜走线 AU→mm：Altium Gerber 用 float32(mil×0.0254) 再写 5 位小数。
- * f64 会把 6038.022mil 收成 153.36576，金标为 153.36575（AD009 In3）。
- */
-export function auToMmTrack(au: number): number {
-  return snapGerberMm(Math.fround(auToMmRaw(au)));
+/** 成面点先求相对 X45 坐标，再按单精度绘图坐标输出五位小数。 */
+export function auToMmRegion(au: number): number {
+  return roundPlotMm(altiumPlotMmFromAu(au));
 }
 
-/**
- * 铜走线坐标：先减 Board ORIGIN 再 snapGerberMm，对齐 Altium GerberX2「板坐标 − ORIGIN」。
- * 绝对 AU 直接 snap 会在 −sheet 后落到相邻 1e-5（AD020 B.Cu 1523.2304mil）。
- */
+/** 走线端点和闪点先以双精度毫米取五位小数。区域点仍按定点换算。 */
+export function auToMmTrack(au: number): number {
+  // 非半格时两者一致。半格直接转十进制，避免乘 1e5 二次舍入。
+  if (Math.abs(au) % 500 !== 250) return auToMmRegion(au);
+  return roundPlotMm(Number((au * 0.0254 / 10000).toFixed(5)));
+}
+
+function roundPlotMm(mm: number): number {
+  const plotted = Math.fround(mm);
+  return Math.sign(plotted) * Math.round(Math.abs(plotted) * 100000) / 100000;
+}
+
+/** 图纸原点仅在相对坐标完成换算后加回。 */
 export function auToMmFromOrigin(au: number, originAu: number, originMm: number): number {
   return auToMmTrack(au - originAu) + originMm;
 }

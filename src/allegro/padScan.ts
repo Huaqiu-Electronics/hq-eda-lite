@@ -316,6 +316,9 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
         if (thermType === 23) {
           const key = index.word(thermAt + 20);
           const rings = thermals(key, index.word(thermAt - 4));
+          // 普通槽类型前的名称键与热槽及 FDEF 三者相同，仍须核实制片声明。
+          const name = index.word(thermAt + 24);
+          if (rings && name && name === index.word(thermAt - 4)) layer.regularFlashName = index.names.get(name);
           if (rings) layer.thermal = {
             key, rings, x: units.rawToMm(index.word(thermAt + 12) | 0),
             y: units.rawToMm(index.word(thermAt + 16) | 0),

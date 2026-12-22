@@ -1,3 +1,4 @@
+import { binaryContact } from "./planeContact.js";
 /** Pads / Arcs / Texts / Polys / layer map (mirrors AltiumPrimScan.cpp). */
 
 import type {
@@ -6,16 +7,8 @@ import type {
   AltiumPoly,
   AltiumPt,
   AltiumSheet,
-  AltiumSmartUnion,
-  AltiumText,
 } from "./types.js";
-import { AltiumFontType, AltiumStrokeFont, applyRoundShape } from "./types.js";
-import {
-  applyAltiumTextAnchor,
-  applyAltiumTextJustAlignOnly,
-  normalizeAltiumFontFamily,
-  strokeLocalInsetDeltaMm,
-} from "./textUtil.js";
+import { applyRoundShape } from "./types.js";
 import {
   altiumCopperIndex,
   altiumLayerDisplayName,
@@ -34,9 +27,11 @@ import {
   rd16,
   rd32,
   rdI32,
-  utf16leString,
   type PropMap,
 } from "./util.js";
+
+import { polygonGrid } from "./polygonGrid.js";
+export * from "./textScan.js";
 
 export {
   altiumCopperIndex,
@@ -48,7 +43,6 @@ export {
 
 const kRecPad = 2;
 const kRecArc = 1;
-const kRecText = 5;
 const kLayerMulti = 74;
 const kNetNone = 0xffff;
 const kCompNone = 0xffff;
@@ -207,7 +201,9 @@ export function appendAltiumArc(
  * 轮廓入口靠近 EA 则反向遍历（clockwise=true）。
  * AD070 安装孔旁 Region SA=30°/EA=330° → 300° 内凹（禁叉积劣弧外凸）。
  */
-export function fillPtsFromVxProps(props: PropMap, toMm: (t: string) => number, pts: AltiumPt[]): void {
+export function fillPtsFromVxProps(
+  props: PropMap, toMm: (t: string) => number, pts: AltiumPt[], boardOutline = false,
+): void {
   const kJoinMm = 1e-4;
   const dist = (a: { xMm: number; yMm: number }, b: { xMm: number; yMm: number }) =>
     Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm);
@@ -298,6 +294,17 @@ export function fillPtsFromVxProps(props: PropMap, toMm: (t: string) => number, 
     const start = polar(cxMm, cyMm, radiusMm, sa);
     const end = polar(cxMm, cyMm, radiusMm, ea);
     const reverse = !full && dist(vertex, end) < dist(vertex, start);
+    // 板框显式自环使用源顶点，角度仅决定行进方向。比较原字段，不把小缺口或隐式闭合当作整圆。
+    if (boardOutline && !full && props.get(vxKey) && props.get(`VY${i}`) &&
+        props.get(vxKey) === props.get(`VX${i + 1}`) &&
+        props.get(`VY${i}`) === props.get(`VY${i + 1}`)) {
+      const prev = pts[pts.length - 1];
+      if (!prev || prev.xMm !== xMm || prev.yMm !== yMm) {
+        pts.push({ xMm, yMm, isArc: false, cxMm: 0, cyMm: 0, radiusMm: 0, clockwise: false });
+      }
+      pts.push({ xMm, yMm, isArc: true, cxMm, cyMm, radiusMm, clockwise: reverse });
+      continue;
+    }
     const entry = reverse ? end : start;
     if (pts.length === 0 || dist(pts[pts.length - 1]!, entry) > kJoinMm) {
       pts.push({
@@ -375,7 +382,9 @@ export function fillAltiumPolyFromProps(props: PropMap, netNames: string[], poly
     if (!Number.isNaN(idx) && idx >= 0 && idx < netNames.length) poly.netName = netNames[idx]!;
     else poly.netName = netRaw;
   }
-  fillPtsFromVxProps(props, parseLenMm, poly.pts);
+  const grid = polygonGrid(props);
+  if (grid) poly.pts = grid;
+  else fillPtsFromVxProps(props, parseLenMm, poly.pts);
   return poly.pts.length >= 3;
 }
 
@@ -423,6 +432,7 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
     const botX = body.length >= 45 ? altiumPlotMmFromAu(rdI32(body, 37)) : 0;
     const botY = body.length >= 45 ? altiumPlotMmFromAu(rdI32(body, 41)) : 0;
     const pad: AltiumPad = {
+      planeContact: binaryContact(body, 67),
       name: readPadName(subs[0]!).trim(),
       altiumLayer: body[0]!,
       xMm: auToMmFlash(rdI32(body, 13)),
@@ -442,12 +452,12 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
       holeOffsetXMm: 0,
       holeOffsetYMm: 0,
       angleDeg: 0,
-      solderExpMm: -1,
+      solderExpMm: 0,
       solderFromRule: true,
       solderExpBotMm: -1,
       solderBotFromCuse: false,
       solderFromHoleEdge: false,
-      pasteExpMm: -1,
+      pasteExpMm: 0,
       pasteFromRule: true,
       compIndex: -1,
       netName: "",
@@ -469,33 +479,14 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
     const net = rd16(body, 3);
     const comp = rd16(body, 7);
     if (body.length >= 60) pad.angleDeg = body.readDoubleLE(52);
-    // body@86/@90：Paste/Solder 手动外扩（AU）；@101/@102：mode（1=跟规则，2=手动）。
-    // AD001：76 盘 maskMode=2×0.05（金标开窗比板规 0.065 小 0.03/边）。
+    // CPE/CSE 独立检查四字节长度。仅模式 2 为手动，跟规则也保留对象值。
     if (body.length >= 90) {
-      const pasteMan = auToMm(rdI32(body, 86));
-      const maskMan = auToMm(rdI32(body, 90));
-      const pasteMode = body.length > 101 ? body[101]! : 0;
-      const maskMode = body.length > 102 ? body[102]! : 0;
-      // mode=2 手动（含 0 与正好 −1 mm）。跟规则只看 mode，不再用 −1 当哨兵：
-      // AD002 基准点/测试点 paste 手动 −1 mm，垫尺寸 1 mm → 无锡膏。
-      if (pasteMode === 2) {
-        pad.pasteExpMm = pasteMan;
-        pad.pasteFromRule = false;
-      } else if (Math.abs(pasteMan) > 1e-9 && pasteMode !== 1) {
-        pad.pasteExpMm = pasteMan;
-        pad.pasteFromRule = false;
-      }
-      if (maskMode === 2) {
-        pad.solderExpMm = maskMan;
-        pad.solderFromRule = false;
-      } else if (maskMode === 1) {
-        // 跟规则仍缓存 man@90（AD075 二进制 Rules6 无启用 4mil，Pads6 2292 盘为 0.1016）。
-        pad.solderExpMm = maskMan;
-        pad.solderFromRule = true;
-      } else if (Math.abs(maskMan) > 1e-9 && maskMode !== 0) {
-        pad.solderExpMm = maskMan;
-        pad.solderFromRule = false;
-      }
+      pad.pasteExpMm = auToMm(rdI32(body, 86));
+      pad.pasteFromRule = body[101] !== 2;
+    }
+    if (body.length >= 94) {
+      pad.solderExpMm = auToMm(rdI32(body, 90));
+      pad.solderFromRule = body[102] !== 2;
     }
     // CUSE@120 + CSB@121：底阻焊独立外扩（可负；AD008 圆盘 −0.5 / 椭圆 −0.8）。
     if (body.length >= 125 && body[120]! !== 0) {
@@ -523,6 +514,11 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
     // APAD6：alt_shape[32]@532、cornerradius[32]@564（KiCad APAD6_SIZE_AND_SHAPE）。
     const s5 = subs[5]!;
     if (s5.length >= 596 && s5[532] === 9) pad.cornerPct = s5[564];
+    // 三段式焊盘的公共内层取 Mid1，底层固定取槽 31。仅 alt_shape=9 才读取对应的圆角率。
+    if (body[62] === 1 && s5.length >= 596) {
+      const pct = (slot: number) => s5[532 + slot] === 9 ? s5[564 + slot] : undefined;
+      pad.layerCorners = { mid: pct(1), bottom: pct(31) };
+    }
     if (pad.removeUnusedPadShapes && s5.length >= 628) {
       pad.unusedMidRemoved = Array.from(s5.subarray(596, 628), (v) => v !== 0);
     }
@@ -668,515 +664,6 @@ export function parseAltiumArcs(
   if (bad > 0 && notes) notes.push(`Arcs6 有 ${bad} 处记录跳过。`);
 }
 
-export function parseAltiumWideStrings(data: Buffer): Map<number, string> {
-  const table = new Map<number, string>();
-  let pos = 0;
-  while (pos + 8 <= data.length) {
-    const index = rd32(data, pos);
-    const length = rd32(data, pos + 4);
-    pos += 8;
-    if (length <= 2) {
-      table.set(index, "");
-      continue;
-    }
-    if (pos + length > data.length) break;
-    let text = utf16leString(data, pos, Math.floor(length / 2));
-    text = text.replace(/\0/g, "");
-    table.set(index, text);
-    pos += length;
-  }
-  return table;
-}
-
-function defaultText(): AltiumText {
-  return {
-    text: "",
-    xMm: 0,
-    yMm: 0,
-    heightMm: 1,
-    angleDeg: 0,
-    altiumLayer: 33,
-    fontFamily: "",
-    textAlign: "left",
-    textBaseline: "bottom",
-    originType: "bottom_left",
-    mirrored: false,
-    inverted: false,
-    invertedRect: false,
-    boxWidthMm: 0,
-    boxHeightMm: 0,
-    isComment: false,
-    isDesignator: false,
-    compIndex: -1,
-    fmt: { fontType: 0, strokeFont: 1, strokeWidthMm: 0, bold: false, italic: false },
-    barcode: {
-      present: false,
-      kind: 0,
-      fullWMm: 0,
-      fullHMm: 0,
-      marginXMm: 0,
-      marginYMm: 0,
-      minWMm: 0,
-      renderMode: 0,
-      inverted: false,
-      showText: true,
-      fontName: "",
-    },
-  };
-}
-
-/**
- * SmartUnions/Data：记录头 `<type> 05 00 00` + `|PROP=…`。
- * UNIONTYPE=3 = Layer Stack Tables（与 UnionNames 一致）。
- */
-export function parseAltiumSmartUnions(data: Buffer): AltiumSmartUnion[] {
-  const out: AltiumSmartUnion[] = [];
-  if (!data.length) return out;
-  let i = 0;
-  while (i + 4 < data.length) {
-    if (
-      data[i + 1] === 0x05 &&
-      data[i + 2] === 0x00 &&
-      data[i + 3] === 0x00 &&
-      data[i + 4] === 0x7c
-    ) {
-      let next = i + 5;
-      while (
-        next + 4 < data.length &&
-        !(
-          data[next + 1] === 0x05 &&
-          data[next + 2] === 0x00 &&
-          data[next + 3] === 0x00 &&
-          data[next + 4] === 0x7c
-        )
-      ) {
-        next++;
-      }
-      if (!(next + 4 < data.length && data[next + 1] === 0x05)) next = data.length;
-      const props = parseProps(data.toString("latin1", i + 4, next));
-      out.push({
-        layer: (props.get("LAYER") ?? "").trim(),
-        unionIndex: Number.parseInt(props.get("UNIONINDEX") ?? "0", 10) || 0,
-        unionType: Number.parseInt(props.get("UNIONTYPE") ?? "0", 10) || 0,
-        x1Mm: parseLenMm(props.get("X1") ?? ""),
-        y1Mm: parseLenMm(props.get("Y1") ?? ""),
-        x2Mm: parseLenMm(props.get("X2") ?? ""),
-        y2Mm: parseLenMm(props.get("Y2") ?? ""),
-      });
-      i = next;
-      continue;
-    }
-    i++;
-  }
-  return out;
-}
-
-/** Overlay 层叠表 SmartUnion（UNIONTYPE=3）AABB。 */
-function layerStackTableUnions(unions: AltiumSmartUnion[] | null | undefined): AltiumSmartUnion[] {
-  if (!unions?.length) return [];
-  return unions.filter(
-    (u) => u.unionType === 3 && /OVERLAY/i.test(u.layer || ""),
-  );
-}
-
-function textInLayerStackTableUnion(
-  xMm: number,
-  yMm: number,
-  altiumLayer: number,
-  unions: AltiumSmartUnion[],
-): boolean {
-  const want =
-    altiumLayer === 33 ? "TOPOVERLAY" : altiumLayer === 34 ? "BOTTOMOVERLAY" : "";
-  if (!want) return false;
-  for (const u of unions) {
-    if ((u.layer || "").toUpperCase() !== want) continue;
-    const minX = Math.min(u.x1Mm, u.x2Mm);
-    const maxX = Math.max(u.x1Mm, u.x2Mm);
-    const minY = Math.min(u.y1Mm, u.y2Mm);
-    const maxY = Math.max(u.y1Mm, u.y2Mm);
-    if (xMm >= minX - 1e-3 && xMm <= maxX + 1e-3 && yMm >= minY - 1e-3 && yMm <= maxY + 1e-3) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
- * 层叠表字：二进制 Texts6 存 X1（框左），金标落笔 X=X1+WIDTH；Y 已是基线。
- * 正式条件：SmartUnions UNIONTYPE=3 + Texts6 body[1]==8 + 无框。
- * （勿对 f1=12 误命中框内位号；AD003 无此类 Union 故 DUT f1=8 不受影响。）
- */
-export function applyAltiumLayerStackTableTextSwX(
-  text: AltiumText,
-  flags1: number,
-  stackUnions: AltiumSmartUnion[],
-): void {
-  if (!stackUnions.length) return;
-  if (flags1 !== 8) return;
-  if ((text.boxWidthMm || 0) > 1e-9 || (text.boxHeightMm || 0) > 1e-9) return;
-  const sw = text.fmt.strokeWidthMm;
-  if (!(sw > 0) || text.fmt.fontType !== AltiumFontType.Stroke) return;
-  if (!textInLayerStackTableUnion(text.xMm, text.yMm, text.altiumLayer, stackUnions)) return;
-  const rad = (text.angleDeg * Math.PI) / 180;
-  text.xMm += sw * Math.cos(rad);
-  text.yMm += sw * Math.sin(rad);
-}
-
-interface AltiumV9StackRow {
-  name: string;
-  copperMm: number;
-  dielMm: number;
-  dielMaterial: string;
-  dielConst: number;
-}
-
-/** Board6 V9 全层叠（含介质/阻焊/丝印；不含 Paste）。供层叠表按金标重写单元格。 */
-function listAltiumV9StackRows(boardProps: PropMap): AltiumV9StackRow[] {
-  const byIdx = new Map<number, Map<string, string>>();
-  const re = /^V9_STACK_LAYER(\d+)_(.+)$/;
-  for (const [key, val] of boardProps) {
-    const m = re.exec(key);
-    if (!m) continue;
-    const idx = Number.parseInt(m[1]!, 10);
-    if (!byIdx.has(idx)) byIdx.set(idx, new Map());
-    byIdx.get(idx)!.set(m[2]!, val);
-  }
-  const rows: AltiumV9StackRow[] = [];
-  for (const idx of [...byIdx.keys()].sort((a, b) => a - b)) {
-    const f = byIdx.get(idx)!;
-    const name = (f.get("NAME") ?? "").trim();
-    if (!name) continue;
-    if (/paste/i.test(name)) continue;
-    rows.push({
-      name,
-      copperMm: parseLenMm(f.get("COPTHICK") ?? ""),
-      dielMm: parseLenMm(f.get("DIELHEIGHT") ?? ""),
-      dielMaterial: (f.get("DIELMATERIAL") ?? "").trim(),
-      dielConst: Number.parseFloat(f.get("DIELCONST") ?? "") || 0,
-    });
-  }
-  return rows;
-}
-
-function formatStackThicknessMm(mm: number): string {
-  return `${mm.toFixed(3)}mm`;
-}
-
-function formatStackDielConst(v: number): string {
-  return String(Number(v.toFixed(3)));
-}
-
-/**
- * 二进制 Texts6 层叠表是缓存：Layer 列给每一行编号、Material 写 Copper、小数用逗号。
- * 金标 Gerber / ASCII 按 Board6 V9 现表绘制：仅铜层编号、Material=DIELMATERIAL、小数点。
- * 正式条件：SmartUnions UNIONTYPE=3 + Overlay + 无框。按 Name 列对齐 V9_STACK_LAYER*_NAME。
- */
-export function rewriteAltiumLayerStackTableFromBoard6(
-  texts: AltiumText[],
-  boardProps: PropMap,
-  smartUnions: AltiumSmartUnion[] | null | undefined,
-): void {
-  const unions = layerStackTableUnions(smartUnions);
-  if (!unions.length || !boardProps.size) return;
-  const stackRows = listAltiumV9StackRows(boardProps);
-  if (!stackRows.length) return;
-  const byName = new Map(stackRows.map((r) => [r.name, r]));
-  let copperSeq = 0;
-  const copperIndexByName = new Map<string, number>();
-  for (const r of stackRows) {
-    if (r.copperMm > 0) {
-      copperSeq += 1;
-      copperIndexByName.set(r.name, copperSeq);
-    }
-  }
-
-  const tableIdx: number[] = [];
-  for (let i = 0; i < texts.length; i++) {
-    const t = texts[i]!;
-    if (t.altiumLayer !== 33 && t.altiumLayer !== 34) continue;
-    if ((t.boxWidthMm || 0) > 1e-9 || (t.boxHeightMm || 0) > 1e-9) continue;
-    if (!textInLayerStackTableUnion(t.xMm, t.yMm, t.altiumLayer, unions)) continue;
-    tableIdx.push(i);
-  }
-  if (!tableIdx.length) return;
-
-  const headerY = Math.max(...tableIdx.map((i) => texts[i]!.yMm));
-  const header = tableIdx
-    .map((i) => texts[i]!)
-    .filter((t) => Math.abs(t.yMm - headerY) < 0.2);
-  const colX = (label: string): number | null => {
-    const hit = header.find((t) => t.text === label);
-    return hit ? hit.xMm : null;
-  };
-  const xLayer = colX("Layer");
-  const xName = colX("Name");
-  const xMaterial = colX("Material");
-  const xThickness = colX("Thickness");
-  const xConstant = colX("Constant");
-  if (xName == null) return;
-
-  const near = (a: number, b: number | null) => b != null && Math.abs(a - b) < 0.4;
-  const drop = new Set<number>();
-
-  const rowYs: number[] = [];
-  for (const i of tableIdx) {
-    const y = texts[i]!.yMm;
-    if (Math.abs(y - headerY) < 0.2) continue;
-    if (!rowYs.some((yy) => Math.abs(yy - y) < 0.2)) rowYs.push(y);
-  }
-
-  for (const y of rowYs) {
-    const row = tableIdx.filter((i) => Math.abs(texts[i]!.yMm - y) < 0.2);
-    const nameCell = row
-      .map((i) => texts[i]!)
-      .find((t) => near(t.xMm, xName) || byName.has(t.text));
-    if (!nameCell) continue;
-    const layer = byName.get(nameCell.text);
-    if (!layer) continue;
-
-    for (const i of row) {
-      const t = texts[i]!;
-      if (near(t.xMm, xLayer)) {
-        const idx = copperIndexByName.get(layer.name);
-        if (idx) t.text = String(idx);
-        else drop.add(i);
-      } else if (near(t.xMm, xMaterial)) {
-        if (layer.dielMaterial) t.text = layer.dielMaterial;
-        else drop.add(i);
-      } else if (near(t.xMm, xThickness)) {
-        const mm = layer.copperMm > 0 ? layer.copperMm : layer.dielMm;
-        if (mm > 0) t.text = formatStackThicknessMm(mm);
-        else drop.add(i);
-      } else if (near(t.xMm, xConstant)) {
-        if (layer.dielConst > 0) t.text = formatStackDielConst(layer.dielConst);
-        else drop.add(i);
-      }
-    }
-  }
-
-  if (!drop.size) return;
-  const kept: AltiumText[] = [];
-  for (let i = 0; i < texts.length; i++) {
-    if (!drop.has(i)) kept.push(texts[i]!);
-  }
-  texts.length = 0;
-  texts.push(...kept);
-}
-
-export function parseAltiumTexts(
-  data: Buffer,
-  wideStrings: Map<number, string>,
-  texts: AltiumText[],
-  notes: string[] | null,
-  smartUnions?: AltiumSmartUnion[] | null,
-): void {
-  if (!data.length) return;
-  const stackUnions = layerStackTableUnions(smartUnions);
-  let pos = 0;
-  let bad = 0;
-  while (pos < data.length) {
-    if (pos + 1 > data.length) break;
-    const type = data[pos]!;
-    pos++;
-    if (type !== kRecText) break;
-    if (pos + 4 > data.length) {
-      bad++;
-      break;
-    }
-    const bodyLen = rd32(data, pos);
-    pos += 4;
-    if (pos + bodyLen > data.length || bodyLen < 45) {
-      bad++;
-      break;
-    }
-    const body = data.subarray(pos, pos + bodyLen);
-    pos += bodyLen;
-    const text = defaultText();
-    text.altiumLayer = body[0]!;
-    const flags1 = body.length >= 2 ? body[1]! : 0;
-    if (body.length >= 9) {
-      const comp = rd16(body, 7);
-      text.compIndex = comp === kCompNone ? -1 : comp;
-    }
-    text.xMm = auToMm(rdI32(body, 13));
-    text.yMm = auToMm(rdI32(body, 17));
-    const storedXMm = text.xMm;
-    const storedYMm = text.yMm;
-    text.heightMm = auToMm(rdI32(body, 21));
-    if (body.length >= 27) {
-      text.fmt.strokeFont = rd16(body, 25);
-      if (text.fmt.strokeFont < 1 || text.fmt.strokeFont > 3) text.fmt.strokeFont = AltiumStrokeFont.Default;
-    }
-    if (body.length >= 35) text.angleDeg = body.readDoubleLE(27);
-    if (body.length >= 36) text.mirrored = body[35]! !== 0;
-    if (body.length >= 40) text.fmt.strokeWidthMm = auToMm(rdI32(body, 36));
-    text.fmt.fontType = AltiumFontType.Stroke;
-    text.fontFamily = "";
-    if (body.length >= 123) {
-      text.isComment = body[40]! !== 0;
-      text.isDesignator = body[41]! !== 0;
-      text.fmt.fontType = body[43]!;
-      text.fmt.bold = body[44]! !== 0;
-      text.fmt.italic = body[45]! !== 0;
-      if (body.length >= 110) {
-        const trimmed = utf16leString(body, 46, 32).trim();
-        if (trimmed) text.fontFamily = trimmed;
-      }
-      text.inverted = body[110]! !== 0;
-    }
-    normalizeAltiumFontFamily(text);
-    let wideIndex = 0xffffffff;
-    if (body.length >= 119) wideIndex = rd32(body, 115);
-    if (wideIndex !== 0xffffffff && wideStrings.has(wideIndex)) {
-      text.text = wideStrings.get(wideIndex)!;
-    }
-    let justCode = 3;
-    let justCodeRaw = 3;
-    let justValid = false;
-    let boxWidthMm = 0;
-    /** 大框 justCode=6：applyAltiumTextAnchor 之后再旋入 (sw,sw) */
-    let strokeJc6InsetAfterAnchor = 0;
-    /** KiCad ATEXT6 isFrame：真文本框才内缩；INVRECT 墨区不算框（AD076 EEM）。 */
-    let isFrame = false;
-    if (body.length >= 137) {
-      const marginMm = auToMm(rdI32(body, 111));
-      text.invertedRect = body[123]! !== 0;
-      const boxW = auToMm(rdI32(body, 124));
-      const boxH = auToMm(rdI32(body, 128));
-      justCode = body[132]!;
-      justCodeRaw = justCode;
-      boxWidthMm = boxW - 2 * marginMm;
-      text.boxWidthMm = boxW;
-      text.boxHeightMm = boxH;
-      // 反白框金标按外框 INVRECT 对齐（AD049 CAM 2）；margin 不参与 just 锚点。
-      if (text.invertedRect) boxWidthMm = boxW;
-      // body[230]=Frame：仅正式字节为真才是文本框。bodyLen=230 无该字节
-      // （AD034 Titan/003 TTF just=5），boxW/H 是墨区 AABB，勿回退成 Frame。
-      if (body.length > 230) {
-        isFrame = body[230]! !== 0;
-      } else {
-        isFrame = false;
-      }
-      // 非 Frame：Texts6 boxW/H 常是墨区/缓存宽（AD049 Vision），不是锚点框。
-      // KiCad HelperSetTextAlignment：仅 isFrame 用 rect；自由字勿按存储宽 just。
-      // ASCII MULTILINE↔isFrame 已同样不把 INVRECT 当框（AD046 LimeSDR）。
-      if (!isFrame && !text.invertedRect) {
-        text.boxWidthMm = 0;
-        text.boxHeightMm = 0;
-        boxWidthMm = 0;
-      }
-      if (body.length > 240) justValid = body[240]! !== 0;
-      // Frame 的对齐码与高级捕捉标志独立。存框锚点，内距与字形边界由光绘统一计算。
-      const defaultFrame = isFrame && !text.inverted && !text.invertedRect &&
-        text.fmt.fontType === AltiumFontType.Stroke && text.fmt.strokeFont === AltiumStrokeFont.Default;
-      if (defaultFrame) {
-        justValid = true;
-        boxWidthMm = boxW;
-      }
-      // TrueType 真框（isFrame/反白）非默认码才信任 justCode（AD001 SW1）。
-      // Stroke 超宽折行框心在 js-gerbv wrap 路径处理（AD046 12V EXT）。
-      if (
-        !justValid &&
-        (isFrame || text.invertedRect) &&
-        text.fmt.fontType === AltiumFontType.TrueType &&
-        justCode >= 1 &&
-        justCode <= 9 &&
-        justCode !== 3
-      ) {
-        justValid = true;
-      }
-      // Stroke justCode=6：
-      // - justValid=0 小框（boxW≤2×H，AD001 脚位「1」）：内缩 (sw,sw) 再按左下。
-      // - 其余（含 justValid=1，AD073 OSC Tune）：bottom_center 后再内缩 (sw,sw)。
-      //   ASCII 无 justValid，大框 jc6 一律走后支；二进制 jv1 曾漏内缩 → AD073 F Silk~197。
-      if (
-        !defaultFrame && justCode === 6 &&
-        text.fmt.fontType === AltiumFontType.Stroke &&
-        text.fmt.strokeWidthMm > 0
-      ) {
-        const sw = text.fmt.strokeWidthMm;
-        const smallPinBox = (text.boxWidthMm || 0) <= 2 * text.heightMm + 1e-6;
-        if (!justValid && smallPinBox) {
-          const d = strokeLocalInsetDeltaMm(text.angleDeg, sw, text.mirrored);
-          text.xMm += d.dx;
-          text.yMm += d.dy;
-          justCode = 3;
-        } else {
-          justValid = true;
-          strokeJc6InsetAfterAnchor = sw;
-        }
-      }
-    }
-    if (text.invertedRect) text.inverted = true;
-    if (body.length >= 230) {
-      const kBc = 137;
-      // body@137 起是扩展块（含 fontType）；仅 fontType=Barcode 才标 present。
-      text.fmt.fontType = body[kBc + 23]!;
-      text.barcode.fullWMm = auToMm(rdI32(body, kBc));
-      text.barcode.fullHMm = auToMm(rdI32(body, kBc + 4));
-      text.barcode.marginXMm = auToMm(rdI32(body, kBc + 8));
-      text.barcode.marginYMm = auToMm(rdI32(body, kBc + 12));
-      text.barcode.minWMm = auToMm(rdI32(body, kBc + 16));
-      text.barcode.kind = body[kBc + 20]!;
-      text.barcode.renderMode = body[kBc + 21]!;
-      text.barcode.inverted = body[kBc + 22]! !== 0;
-      if (body.length >= kBc + 88) {
-        text.barcode.fontName = utf16leString(body, kBc + 24, 32).trim();
-      }
-      text.barcode.present = text.fmt.fontType === AltiumFontType.Barcode;
-      if (text.barcode.present && text.barcode.fontName) {
-        text.fontFamily = text.barcode.fontName;
-      }
-      normalizeAltiumFontFamily(text);
-    }
-    if (pos + 4 <= data.length) {
-      const nameLen = rd32(data, pos);
-      if (nameLen > 0 && nameLen < 500 && pos + 4 + nameLen <= data.length) {
-        const payload = data.subarray(pos + 4, pos + 4 + nameLen);
-        pos += 4 + nameLen;
-        if (!text.text && payload.length > 0) {
-          const n = payload[0]!;
-          if (n > 0 && 1 + n <= payload.length) {
-            text.text = payload.subarray(1, 1 + n).toString("latin1");
-          } else {
-            text.text = utf16leString(payload, 0, Math.floor(payload.length / 2)).replace(/\0/g, "");
-          }
-        }
-      }
-    }
-    text.text = text.text.replace(/\r\n/g, "\n");
-    if (text.heightMm <= 0) text.heightMm = 1;
-    // Texts6 bodyLen≥252：@244/@248 为 JustificationCenter（ASCII JUSTIFICATIONCENETER*）。
-    // 仅真框/反白框采用；无框记录该点可≠X/Y，金标仍按存储点（AD001 P2）。
-    let usedJc = false;
-    if (body.length >= 252 && (isFrame || text.invertedRect)) {
-      const jcX = auToMm(rdI32(body, 244));
-      const jcY = auToMm(rdI32(body, 248));
-      // JC≠存储点才改锚；JC≡X/Y 时仍走原 just 平移（AD001）。
-      if (Math.abs(jcX - storedXMm) > 1e-6 || Math.abs(jcY - storedYMm) > 1e-6) {
-        text.xMm = jcX;
-        text.yMm = jcY;
-        applyAltiumTextJustAlignOnly(text, justCodeRaw);
-        usedJc = true;
-      }
-    }
-    if (!usedJc) applyAltiumTextAnchor(text, justCode, justValid, boxWidthMm);
-    if (strokeJc6InsetAfterAnchor > 0) {
-      const d = strokeLocalInsetDeltaMm(
-        text.angleDeg,
-        strokeJc6InsetAfterAnchor,
-        text.mirrored,
-        !usedJc,
-      );
-      text.xMm += d.dx;
-      text.yMm += d.dy;
-    }
-    applyAltiumLayerStackTableTextSwX(text, flags1, stackUnions);
-    if (text.text.trim()) texts.push(text);
-  }
-  if (bad > 0 && notes) notes.push(`Texts6 有 ${bad} 处记录跳过。`);
-}
-
 export function parseAltiumPolys(data: Buffer, netNames: string[], polys: AltiumPoly[], notes: string[] | null): void {
   if (!data.length) return;
   let pos = 0;
@@ -1209,6 +696,7 @@ export function fillAltiumSheet(boardProps: PropMap, sheet: AltiumSheet): void {
   sheet.widthMm = 0;
   sheet.heightMm = 0;
   sheet.valid = false;
+  delete sheet.originAu;
   const x = parseLenMm(boardProps.get("SHEETX") ?? "");
   const y = parseLenMm(boardProps.get("SHEETY") ?? "");
   const w = parseLenMm(boardProps.get("SHEETWIDTH") ?? "");
@@ -1223,8 +711,12 @@ export function fillAltiumSheet(boardProps: PropMap, sheet: AltiumSheet): void {
   // Board6 ORIGINX/Y = 设计绝对原点；Altium GerberX2 多为「板坐标 − ORIGIN」。
   // SHEET* 常是空白图纸框（如 1000mil），与金标原点无关（AD001 ORIGIN≡板框；AD004 否）。
   if (boardProps.has("ORIGINX") && boardProps.has("ORIGINY")) {
-    sheet.xMm = altiumPlotMmFromAu(parseLenAu(boardProps.get("ORIGINX") ?? ""));
-    sheet.yMm = altiumPlotMmFromAu(parseLenAu(boardProps.get("ORIGINY") ?? ""));
+    // 保留源原点到铜岛写入结束。缺少 ORIGIN 时不能用板框左下角代替。
+    const x = parseLenAu(boardProps.get("ORIGINX") ?? "");
+    const y = parseLenAu(boardProps.get("ORIGINY") ?? "");
+    sheet.originAu = { x, y };
+    sheet.xMm = altiumPlotMmFromAu(x);
+    sheet.yMm = altiumPlotMmFromAu(y);
     if (!(w > 1e-3 && h > 1e-3)) sheet.valid = true;
   }
 }

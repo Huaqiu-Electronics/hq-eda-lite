@@ -8,7 +8,8 @@
  * 边支持直线/弧/贝塞尔采样；圆/椭圆/矩形/圆角矩形/正多边形。
  */
 import { cellInt, cellNum, type ProjectTables } from "../../orm";
-import { conductorLayers, normalizeCopperLayerId } from "../board/layerSpan";
+import { conductorLayers } from "../board/layerSpan";
+import { solderPadFrame } from "./gerbvPhotoplot";
 import { isUnplacedOwned } from "../board/objectViews";
 import {
   resolveExactFontFile,
@@ -78,7 +79,6 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
     ensure,
     exportProfile,
     kicadPlot,
-    copperOrder,
     flashPadOntoImage,
     maskAsPoly,
     meta,
@@ -87,7 +87,29 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
     tBench,
   } = context;
   // —— graphic_label → js-gerbv addText（ASCII=Hershey；中文等=TTF）——
-  for (const row of proj.rows("graphic_label")) {
+  const labels = proj.rows("graphic_label");
+  type InkGroup = Array<{ text: string; width: number; height: number }>;
+  const groups = new Map<string, InkGroup>();
+  const byLabel = new Map<(typeof labels)[number], InkGroup>();
+  // 只合并同一字面和字号的常规居中文字。合成粗斜体会改变轮廓边界。
+  for (const row of labels) {
+    if (row.text_align !== "center" || row.text_baseline !== "middle" ||
+        row.font_type !== "truetype" || !cellInt(row, "is_use_ttfonts") ||
+        cellInt(row, "is_bold") || cellInt(row, "is_italic") ||
+        cellInt(row, "is_inverted") || cellInt(row, "is_inverted_rect") ||
+        cellNum(row, "box_width_mm") || cellNum(row, "box_height_mm") ||
+        !row.text || /[\r\n]/.test(row.text) || isUnplacedOwned(pins.owners, String(row.id))) continue;
+    const width = mm(cellNum(row, "text_width_mm"));
+    const height = mm(cellNum(row, "text_height_mm"));
+    if (!(width > 0 && height > 0 && cellNum(row, "font_size_mm") > 0)) continue;
+    // 字符串和尺寸均取自可编辑的标签，字体轮廓由渲染器读取。
+    const key = JSON.stringify([row.font_id, row.font_family, row.font_size_mm]);
+    const group = groups.get(key) ?? [];
+    group.push({ text: row.text, width, height });
+    groups.set(key, group);
+    byLabel.set(row, group);
+  }
+  for (const row of labels) {
     const text = String(row.text || "");
     if (!text || isUnplacedOwned(pins.owners, String(row.id || "").trim())) continue;
     // Altium 工程参数特殊串：金标常按字面绘制（AD004 `.project_title`/`\n`.revision`）；
@@ -185,12 +207,12 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
         : alignRaw === "right"
           ? "right"
           : "left";
-    // Altium justCode 中心：applyAltiumTextAnchor 已按框/字高平移锚点。
-    // boxW=0 时再按字形居中会沿字向（旋转 90° 时的板 Y）偏半宽（AD002「14」）。
+    // 无框笔画字按落笔点输出。TrueType 可以在没有文本框的情况下保存显式的墨区中心。
     const boxWForAlign = mm(cellNum(row, "box_width_mm"));
     if (
       isAltiumLabel &&
       align === "center" &&
+      !cellInt(row, "is_use_ttfonts", 0) &&
       !(boxWForAlign > 1e-6)
     ) {
       align = "left";
@@ -257,31 +279,32 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
       angle: number;
       lineGap: number;
       fontFile?: string;
-      /** 字体族名（embedded 落盘路径无族名时供 Open Sans 门控） */
+      /** 字体族名，嵌入字体的落盘路径可能只有摘要 */
       fontFamily?: string;
       /** TTF is_bold：无 Bold 字重时 js-gerbv FreeType 合成粗体 */
       bold?: boolean;
       /** KiCad Newstroke 斜体（ITALIC_TILT）；Altium/TTF 不用 */
       italic?: boolean;
-      /** project_font.weight；≥600 时勿再 Embolden（sha.ttf 无 Bold 文件名） */
-      fontWeight?: number;
-      /** 真粗体面（Arial Bold 等） */
-      faceAlreadyBold?: boolean;
       inverted?: boolean;
       invertedRect?: boolean;
+      knockoutMargin?: number;
       mirrorX?: boolean;
       /** 镜像 Newstroke：字形 X 用 KiROUND（见 js-gerbv add-text） */
       roundGlyphXKi?: boolean;
       strokeFont?: string;
       /** Altium Stroke 等宽字盒（mm/字）；KiCad 不设 */
       fixedAdvance?: number;
+      strokeGridMm?: number;
       /** kicad=Newstroke fudge；altium=.Fnt；allegro=ansifont stick、无 fudge */
       layout?: "altium" | "kicad" | "allegro";
       /** Texts6 文本框高（mm）；Stroke 2 行过大框时行距改 2×H */
       boxHeight?: number;
       /** Texts6 文本框宽（mm）；TTF 阴文矩形用 */
       boxWidth?: number;
+      boxOrigin?: { x: number; y: number };
       /** 来自 GerberExportProfile.font → js-gerbv Altium TTF */
+      inkSize?: { width: number; height: number };
+      altiumInkGroup?: InkGroup;
       altiumDeviceEm?: number;
       ttfMaxChordMm?: number;
       ttfMaxChordDeviceUnits?: number;
@@ -316,6 +339,15 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
         cellInt(row, "is_inverted_rect") !== 0,
       invertedRect: cellInt(row, "is_inverted_rect") !== 0,
     };
+    // 基线锚定的反白字使用独立框角。历史九点对齐文字仍围绕原来的锚点排版。
+    if (isAltiumLabel && wantTtf && textOpts.invertedRect && baseline === "baseline") {
+      textOpts.boxOrigin = { x: mm(cellNum(row, "box_left_mm")), y: mm(cellNum(row, "box_bottom_mm")) };
+    }
+    // 反白描边向外扩半个笔宽。零宽是显式无边距，不能用普通文字缺省笔宽。
+    if (isAltiumLabel && wantTtf && textOpts.inverted && !textOpts.invertedRect &&
+        baseline === "baseline" && !hasTextBox) {
+      textOpts.knockoutMargin = mm(cellNum(row, "stroke_width_mm")) / 2;
+    }
     if (boxHeightMm > 0) textOpts.boxHeight = boxHeightMm;
     if (boxWidthMm > 0) textOpts.boxWidth = boxWidthMm;
     // Altium：全套 GDI/FT 参数。KiCad TTF：至少 holeFill=nolpc（金标无 LPC）+ 弦长。
@@ -325,6 +357,20 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
       textOpts.ttfHoleFill = exportProfile.font.ttfHoleFill;
     }
     if (isAltiumLabel) {
+      // 单行文字的原生墨区和折行框各自独立。按字号取形，再将墨区定位到左下锚点。
+      const width = mm(cellNum(row, "text_width_mm"));
+      const height = mm(cellNum(row, "text_height_mm"));
+      const size = mm(cellNum(row, "font_size_mm"));
+      if (wantTtf && !hasTextBox && !multiline && !textOpts.inverted &&
+          align === "left" && valign === "bottom" && width > 0 && height > 0 && size > 0) {
+        textOpts.height = size;
+        textOpts.inkSize = { width, height };
+      }
+      const inkGroup = byLabel.get(row);
+      if (inkGroup && wantTtf && align === "center" && valign === "center") {
+        textOpts.height = size;
+        textOpts.altiumInkGroup = inkGroup;
+      }
       textOpts.altiumDeviceEm = exportProfile.font.altiumDeviceEm;
       textOpts.ttfMaxChordDeviceUnits =
         exportProfile.font.ttfMaxChordDeviceUnits;
@@ -372,41 +418,7 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
         const plot = resolveKicadPlotFont(family, { bold, italic });
         fontFile = plot.file;
       }
-      if (!fontFile && family && (bold || italic)) {
-        fontFile = resolveExactFontFile(family, { bold, italic });
-      }
-      // EmbeddedFonts 常只嵌 Regular（weight=400），Texts6 另标 is_bold。
-      // 若系统/字体目录有真 Bold 面则优先（AD004 Arial Bold 标题）；否则仍走
-      // Regular+FreeType Embolden（AD003 Open Sans）。
-      if (fontFile && bold && family) {
-        const fid = cellInt(row, "font_id");
-        const pf =
-          fid > 0
-            ? proj
-                .rows("project_font")
-                .find((r) => Math.trunc(Number(r.id) || 0) === fid)
-            : undefined;
-        const weight = pf ? Number(pf.weight) || 400 : 400;
-        const disp = pf
-          ? String(pf.display_name || pf.family_name || "").toLowerCase()
-          : "";
-        const embeddedBold =
-          weight >= 600 ||
-          /bold|black|heavy|extrabold|demibold|semibold/.test(disp);
-        // Open Sans 即使有 Bold.ttf 也必须走 Regular+FT Embolden（AD003
-        // ÷54×0.980 nudge 锁定）；误用 Bold 面 → F Silk ~31。
-        // Arial：HQPCB_FONT_DIR / 系统真 Bold 优于 embedded sha（AD004 标题；
-        // AD006 B Silk「ONLY SET ONE!」sha 轮廓 1px 边）。
-        if (!/^open\s*sans$/i.test(family.trim())) {
-          if (!embeddedBold || /^arial$/i.test(family.trim())) {
-            const exactBold = resolveExactFontFile(family, {
-              bold: true,
-              italic,
-            });
-            if (exactBold) fontFile = exactBold;
-          }
-        }
-      }
+      // 优先使用工程内匹配的样式，缺失时再按同一族和样式寻找可用字体。
       if (!fontFile) {
         fontFile = resolveExactFontFile(family, { bold, italic });
       }
@@ -442,31 +454,7 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
       if (family) textOpts.fontFamily = family;
       if (bold) textOpts.bold = true;
       if (italic) textOpts.italic = true;
-      // embedded 落盘 sha.ttf：把 project_font.weight 传给 js-gerbv，避免真 Bold 再 Embolden。
-      // 若实际选用的是磁盘样式面（路径含 Bold），亦标 faceAlreadyBold。
-      {
-        const fid = cellInt(row, "font_id");
-        const pf =
-          fid > 0
-            ? proj
-                .rows("project_font")
-                .find((r) => Math.trunc(Number(r.id) || 0) === fid)
-            : undefined;
-        const weight = pf ? Number(pf.weight) || 0 : 0;
-        const disp = pf ? String(pf.display_name || '').toLowerCase() : '';
-        const fileBase = String(fontFile || "")
-          .toLowerCase()
-          .split(/[/\\]/)
-          .pop() || "";
-        if (weight > 0) textOpts.fontWeight = weight;
-        if (
-          weight >= 600 ||
-          /bold|black|heavy|extrabold|demibold|semibold/.test(disp) ||
-          /bold|black|heavy/.test(fileBase)
-        ) {
-          textOpts.faceAlreadyBold = true;
-        }
-      }
+      // 文件的 OS/2 和 head 样式位由光绘端读取，文件名不参与字重判定。
       if (isAltiumLabel) textOpts.layout = "altium";
     } else if (isAllegroStick) {
       // Cadence ansifont：字形 X = FontDef CharWidth；光标 = CharWidth + CharacterSpace
@@ -481,6 +469,7 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
             ? charWidthMm
             : heightMm;
       textOpts.fixedAdvance = fixedAdv;
+      if (props && Number(props.strokeGridMm) > 0) textOpts.strokeGridMm = Number(props.strokeGridMm);
       if (valign === "bottom") valign = "baseline";
       textOpts.valign = valign;
     } else if (isAltiumLabel) {
@@ -536,62 +525,24 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
   // 所以丝印焊盘不再因同侧 Mask 被跳过；勿对全部阻焊盘做丝印 %LPC*%（024）。
   void subtractMaskFromSilk(kicadPlot);
 
-  // Allegro TOP_SOLDERPAD：Dark 场 + Clear PIN（Cadence 负片胶片；≠ Pastemask）。
-  // 金标样板 02 场为板框 ±2.54 mm（-2.54…162.56）。
+  // PIN 负片只使用导入时已经解析的独立工艺槽。按实例投影保留偏移、角度和轮廓。
   const SOLDERPAD_LAYER = 9100;
-  {
-    type SpHit = {
-      copper: PinPadGeom;
-      round: PinPadGeom | undefined;
-    };
-    const hits: SpHit[] = [];
+  if (exportProfile.vendor === "allegro" && proj.rows("pad_geometry").some(
+    g => Number(g.layer_id) === SOLDERPAD_LAYER && g.layer_scope === "SolderPad_Top",
+  )) {
+    const hits: PinPadGeom[] = [];
     for (const row of proj.rows("component_pin")) {
-      const { pads, owner, def } = pins.projectPin(row);
+      const { pads, owner } = pins.projectPin(row);
       if (owner && Number(owner.placed_flag) === 0) continue;
-      let flag = false;
-      try {
-        const raw = JSON.parse(String(def?.raw_pin_obj || "{}"));
-        flag = !!raw.allegroSolderPad;
-      } catch {
-        flag = false;
+      for (const p of pads) {
+        if (Number(p.layer) === SOLDERPAD_LAYER && Number(p.w) > 0 && Number(p.h) > 0) hits.push(p);
       }
-      if (!flag) continue;
-      const copper = pads.find((c) =>
-        copperOrder.includes(normalizeCopperLayerId(c.layer)),
-      );
-      if (!copper || !(Number(copper.w) > 0) || !(Number(copper.h) > 0)) continue;
-      const round = pads.find(
-        (c) =>
-          (c.shape === "roundrect" || c.shape === "rounded_rectangle") &&
-          copperOrder.includes(normalizeCopperLayerId(c.layer)) &&
-          Number(c.radius) >= 0,
-      );
-      hits.push({ copper, round });
     }
-    if (hits.length) {
+    const frame = solderPadFrame(proj);
+    if (hits.length && frame) {
+      // 独立 PIN 负片沿用 100 mil 工艺边，仅从正式矩形板框外扩。
+      const { minX, minY, maxX, maxY } = frame;
       const margin = 2.54 * MM_TO_DBU;
-      let minX = Infinity;
-      let minY = Infinity;
-      let maxX = -Infinity;
-      let maxY = -Infinity;
-      const expandXY = (x: number, y: number) => {
-        minX = Math.min(minX, x);
-        minY = Math.min(minY, y);
-        maxX = Math.max(maxX, x);
-        maxY = Math.max(maxY, y);
-      };
-      // Cadence 场 ≈ 板框 ±2.54 mm；用铺铜段估板框（Lite Allegro 常无 outline 表）。
-      for (const row of proj.rows("copper_pour_segment")) {
-        expandXY(cellNum(row, "x1"), cellNum(row, "y1"));
-        expandXY(cellNum(row, "x2"), cellNum(row, "y2"));
-      }
-      if (!(maxX > minX) || !(maxY > minY)) {
-        for (const hit of hits) {
-          const hx = Math.max(Number(hit.copper.w), Number(hit.copper.h)) / 2;
-          expandXY(Number(hit.copper.x) - hx, Number(hit.copper.y) - hx);
-          expandXY(Number(hit.copper.x) + hx, Number(hit.copper.y) + hx);
-        }
-      }
       const img = ensure(SOLDERPAD_LAYER);
       fillPolyPoints(
         img,
@@ -599,7 +550,8 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
         [minY - margin, minY - margin, maxY + margin, maxY + margin],
       );
       for (const hit of hits) {
-        flashPadOntoImage(img, hit.copper, true, hit.round, maskAsPoly);
+        const round = hit.shape === "roundrect" || hit.shape === "rounded_rectangle" ? hit : undefined;
+        flashPadOntoImage(img, hit, true, round, maskAsPoly);
       }
       meta.set(SOLDERPAD_LAYER, {
         conductor: false,
@@ -651,58 +603,6 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
 }
 
 /**
- * Altium 画线端点的 5 位金标值在比较器 `.4f` 取整时是平局（第 5 位=5）。
- * 金标文本 FS 4.5 且已减 sheet 原点：`19990845/1e5=199.90845`（二进制偏下 → 199.9084）；
- * 导出为绝对坐标 FS 4.6，比较器再 `+(-sheet)`，浮点累加偏上 → 199.9085，
- * 整条 0.127 线宽走线 1px 竖条差（AD065 In3 3.54×0.01）。
- * 对这类平局端点让 6 位坐标 ±1e-6，使 `+(-sheet)` 后的 `.4f` 与金标 5 位值的 `.4f` 一致；
- * 几何偏移 1e-6 mm，非平局端点不动。仅 D01/D02 行、非 G36 区内。
- */
-function alignAltiumDrawTies(
-  buf: Buffer,
-  sheetXMm: number,
-  sheetYMm: number,
-): Buffer {
-  const text = Buffer.from(buf).toString("utf8");
-  const m = /%FSLAX(\d)6Y(\d)6\*%/.exec(text);
-  if (!m) return buf;
-  const sx6 = Math.round(sheetXMm * 1e6);
-  const sy6 = Math.round(sheetYMm * 1e6);
-  const fix = (tok: string, sheet6: number, sheetMm: number): string => {
-    const neg = tok.startsWith("-");
-    const digits = neg ? tok.slice(1) : tok;
-    const u = (neg ? -1 : 1) * Number.parseInt(digits, 10);
-    if (!Number.isFinite(u)) return tok;
-    const rel6 = u - sheet6;
-    if (rel6 % 10 !== 0) return tok;
-    const d5 = (((rel6 / 10) % 10) + 10) % 10;
-    if (d5 !== 5) return tok;
-    const want = (rel6 / 10 / 1e5).toFixed(4);
-    const got = (u / 1e6 + -sheetMm).toFixed(4);
-    if (want === got) return tok;
-    for (const k of [-1, 1]) {
-      const u2 = u + k;
-      if ((u2 / 1e6 + -sheetMm).toFixed(4) === want) {
-        const body = String(Math.abs(u2)).padStart(digits.length, "0");
-        return (u2 < 0 ? "-" : "") + body;
-      }
-    }
-    return tok;
-  };
-  let inRegion = false;
-  const eol = text.includes("\r\n") ? "\r\n" : "\n";
-  const out = text.split(/\r?\n/).map((ln) => {
-    if (ln.includes("G36")) inRegion = true;
-    if (ln.includes("G37")) inRegion = false;
-    if (inRegion || !/D0[12]\*$/.test(ln)) return ln;
-    return ln
-      .replace(/X(-?\d+)/, (_a, t: string) => `X${fix(t, sx6, sheetXMm)}`)
-      .replace(/Y(-?\d+)/, (_a, t: string) => `Y${fix(t, sy6, sheetYMm)}`);
-  });
-  return Buffer.from(out.join(eol), "utf8");
-}
-
-/**
  * @param proj HQPCBX 工程表
  * @param opts 导出参数（有工程时 vendor 缺省 auto；可显式 kicad/altium/allegro）
  */
@@ -722,23 +622,11 @@ function projectToGerberFiles(
       ? buildCopperFileNameMap(proj, copperOrder, nameProfile.vendor)
       : undefined;
   const files: GerberLayerFile[] = [];
-  let tieSheet: { x: number; y: number } | null = null;
-  if (nameProfile.vendor === "altium") {
-    let tx: number | null = null;
-    let ty: number | null = null;
-    for (const row of proj.rows("project_meta")) {
-      if (row.key === "altium_sheet_x_mm") tx = Number(row.value);
-      if (row.key === "altium_sheet_y_mm") ty = Number(row.value);
-    }
-    if (tx != null && ty != null && Number.isFinite(tx) && Number.isFinite(ty)) {
-      tieSheet = { x: tx, y: ty };
-    }
-  }
+  // 导入侧已完成图纸坐标转换。导出保留绘图器生成的每个端点。
   for (const L of built.layers) {
     const raw = L.image.exportRs274x();
     if (!raw || !raw.length) continue;
-    let buf: Buffer = Buffer.from(raw);
-    if (tieSheet) buf = alignAltiumDrawTies(buf, tieSheet.x, tieSheet.y);
+    const buf: Buffer = Buffer.from(raw);
     files.push({
       name: layerFileName(
         L.kind,
