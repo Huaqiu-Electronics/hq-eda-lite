@@ -12,6 +12,7 @@ import { conductorLayers } from "../board/layerSpan";
 import { solderPadFrame } from "./gerbvPhotoplot";
 import { isUnplacedOwned } from "../board/objectViews";
 import {
+  resolveAltiumBoldBase,
   resolveExactFontFile,
   resolveFontFile,
   resolveKicadPlotFont,
@@ -88,13 +89,15 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
   } = context;
   // —— graphic_label → js-gerbv addText（ASCII=Hershey；中文等=TTF）——
   const labels = proj.rows("graphic_label");
-  type InkGroup = Array<{ text: string; width: number; height: number }>;
+  type InkGroup = Array<{ text: string; width: number; height: number; bottom: boolean }>;
   const groups = new Map<string, InkGroup>();
   const byLabel = new Map<(typeof labels)[number], InkGroup>();
-  // 只合并同一字面和字号的常规居中文字。合成粗斜体会改变轮廓边界。
+  // 中心和左下锚点分别核对。合成粗斜体会改变轮廓边界，不能参与字面度量。
   for (const row of labels) {
-    if (row.text_align !== "center" || row.text_baseline !== "middle" ||
-        row.font_type !== "truetype" || !cellInt(row, "is_use_ttfonts") ||
+    const bottom = row.text_align === "left" && row.text_baseline === "bottom";
+    if (bottom ? cellNum(row, "rotation_deg") % 360 !== 0 :
+        row.text_align !== "center" || row.text_baseline !== "middle") continue;
+    if (row.font_type !== "truetype" || !cellInt(row, "is_use_ttfonts") ||
         cellInt(row, "is_bold") || cellInt(row, "is_italic") ||
         cellInt(row, "is_inverted") || cellInt(row, "is_inverted_rect") ||
         cellNum(row, "box_width_mm") || cellNum(row, "box_height_mm") ||
@@ -103,14 +106,16 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
     const height = mm(cellNum(row, "text_height_mm"));
     if (!(width > 0 && height > 0 && cellNum(row, "font_size_mm") > 0)) continue;
     // 字符串和尺寸均取自可编辑的标签，字体轮廓由渲染器读取。
-    const key = JSON.stringify([row.font_id, row.font_family, row.font_size_mm]);
+    const key = JSON.stringify([row.font_id, row.font_family, row.font_size_mm, bottom]);
     const group = groups.get(key) ?? [];
-    group.push({ text: row.text, width, height });
+    group.push({ text: row.text, width, height, bottom });
     groups.set(key, group);
     byLabel.set(row, group);
   }
   for (const row of labels) {
     const text = String(row.text || "");
+    // 仅已按对象树与圆环共同出片的 NC 字符不再单独描一次。
+    if (context.plottedDrillLabels.has(String(row.id))) continue;
     if (!text || isUnplacedOwned(pins.owners, String(row.id || "").trim())) continue;
     // Altium 工程参数特殊串：金标常按字面绘制（AD004 `.project_title`/`\n`.revision`）；
     // 转换期已把多枚空白分隔特殊串折成多行，此处不再跳过。
@@ -303,7 +308,7 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
       boxWidth?: number;
       boxOrigin?: { x: number; y: number };
       /** 来自 GerberExportProfile.font → js-gerbv Altium TTF */
-      inkSize?: { width: number; height: number };
+      inkSize?: { width: number; height: number } | "auto";
       altiumInkGroup?: InkGroup;
       altiumDeviceEm?: number;
       ttfMaxChordMm?: number;
@@ -361,13 +366,16 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
       const width = mm(cellNum(row, "text_width_mm"));
       const height = mm(cellNum(row, "text_height_mm"));
       const size = mm(cellNum(row, "font_size_mm"));
-      if (wantTtf && !hasTextBox && !multiline && !textOpts.inverted &&
-          align === "left" && valign === "bottom" && width > 0 && height > 0 && size > 0) {
-        textOpts.height = size;
-        textOpts.inkSize = { width, height };
-      }
       const inkGroup = byLabel.get(row);
-      if (inkGroup && wantTtf && align === "center" && valign === "center") {
+      if (wantTtf && !hasTextBox && !multiline && !textOpts.inverted &&
+          align === "left" && valign === "bottom" && size > 0) {
+        textOpts.height = size;
+        // 普通正体的缓存墨区已交由字格求解器核验。按排版后的自然边界定位，
+        // 不能再用同一缓存拉伸字距和笔画。合成样式未参与核验，仍保留其尺寸。
+        const naturalInk = exportProfile.vendor === "altium" && inkGroup != null;
+        textOpts.inkSize = naturalInk || !(width > 0 && height > 0) ? "auto" : { width, height };
+      }
+      if (inkGroup && wantTtf) {
         textOpts.height = size;
         textOpts.altiumInkGroup = inkGroup;
       }
@@ -413,6 +421,10 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
           italic,
         }) ||
         null;
+      // 保留精确的工程粗体和粗斜体。只有缺少正体粗字面时才检查合成用字库。
+      if (!fontFile && isAltiumLabel && bold && !italic) {
+        fontFile = resolveAltiumBoldBase(proj, family);
+      }
       // KiCad FindFont：fontconfig 文件优先于文件名 stem（缺族跟替换面，含 Black→Bold）。
       if (!fontFile && !isAltiumLabel) {
         const plot = resolveKicadPlotFont(family, { bold, italic });

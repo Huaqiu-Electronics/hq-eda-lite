@@ -30,7 +30,7 @@
 import fs from "fs";
 import { KicadNode, atomAt, child, children, head, parseKicadSexpr, prop1 } from "./sexp";
 import { mapLocalIuMm, plotKicadCircleMm } from "./kicadGerberPlot";
-import { parseKicadPcbPlotParams, parseKicadTentingSides } from "./pcbPlotParams";
+import { parseKicadPcbPlotParams, parseKicadTentingSides, resolveKicadViaTenting } from "./pcbPlotParams";
 import { expandImportedBoardText } from "./boardText";
 import { parseNetClass, parseZone, readCopperLayerNames } from "./scanZoneRules";
 import { numReal, readAt, readLayer, readNet, readPts, readStrokeType, readStrokeWidth, readWidth, readXy, readYes, roundedRectStrokePts } from "./scanUtil";
@@ -333,6 +333,10 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
     }
   }
 
+  // 先确定板级盖油，单孔只覆盖源文件明确指定的一面。
+  const setup = child(root, "setup");
+  if (setup) parseSetup(setup, board);
+  const defaults = resolveKicadViaTenting({}, board.setup.plotParams);
   for (const via of children(root, "via")) {
     const at = readAt(via);
     if (!at) continue;
@@ -396,7 +400,7 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
       }
     }
     // 单孔 `(tenting …)` 显式 yes/no 覆盖板级；`none` 继承板级（非开窗）。
-    const viaTent = parseKicadTentingSides(child(via, "tenting"), { forVia: true });
+    const viaTent = parseKicadTentingSides(child(via, "tenting"), { forVia: true, defaults });
     if (viaTent) {
       item.hasTenting = true;
       item.tentFront = viaTent.front;
@@ -679,8 +683,6 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
   for (const nc of children(root, "net_class")) {
     board.netClasses.push(parseNetClass(nc));
   }
-  const setup = child(root, "setup");
-  if (setup) parseSetup(setup, board);
   // PCB_VIA::GetDrillValue 在缺少正钻径时使用所属网络类。旧板直接在板内声明类。
   for (const via of board.vias) {
     if (via.drillMm > 0) continue;

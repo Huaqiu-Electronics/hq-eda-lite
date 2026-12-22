@@ -69,14 +69,22 @@ function flattenCopperRegionArcs(
 
 function closedPts(pts: AltiumPt[]): AltiumPt[] {
   if (pts.length < 2) return [];
-  // 纯直线环在存储网格上至少要有三个不同的点。两点弓形另由下方拆弦处理。
+  // 三个不同点仍可能全部共线。只拒绝在整数存储坐标下退化为点或直线的环。
+  // 交叉环的有向面积可能相消，不能据此删掉有效的多岛或键孔。原生弧另行处理。
   if (!pts.some(p => p.isArc && p.radiusMm > 0)) {
-    const distinct = new Set<string>();
+    const x0 = mmToStore(pts[0]!.xMm), y0 = mmToStore(pts[0]!.yMm);
+    let dx = 0, dy = 0, enclosed = false;
     for (const p of pts) {
-      distinct.add(`${mmToStore(p.xMm)},${mmToStore(p.yMm)}`);
-      if (distinct.size === 3) break;
+      const x = mmToStore(p.xMm) - x0, y = mmToStore(p.yMm) - y0;
+      if (!dx && !dy) {
+        dx = x;
+        dy = y;
+      } else if (BigInt(dx) * BigInt(y) !== BigInt(dy) * BigInt(x)) {
+        enclosed = true;
+        break;
+      }
     }
-    if (distinct.size < 3) return [];
+    if (!enclosed) return [];
   }
   const out = [...pts];
   const a = out[0]!;

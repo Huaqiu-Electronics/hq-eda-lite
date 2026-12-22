@@ -268,19 +268,20 @@ export function fillAsciiText(
     !defaultFrame && stroke && justCode === 6 ? text.fmt.strokeWidthMm : 0;
   const boxW = text.boxWidthMm;
   // 无框居中 TrueType 的 X/Y 受存档时的字形网格影响。高级捕捉保存的两轴中心独立于该网格。
-  const centeredTtf = !isFrame && !text.inverted && justCode === 5 &&
+  const centeredTtf = !isFrame && !text.inverted && !text.invertedRect && (justCode === 5 || justCode === 6) &&
     text.fmt.fontType === AltiumFontType.TrueType && asciiBool(props.get("ADVANCESNAPPING") ?? "");
   const hasAxes =
     !!props.get("JUSTIFICATIONCENETERX")?.trim() && !!props.get("JUSTIFICATIONCENETERY")?.trim();
   // 左下捕捉点和字号基线独立。边距或联合对象会改变矩形的含义。
-  const inkAnchor = hasAxes && !isFrame && justCode === 3 &&
-    asciiBool(props.get("ADVANCESNAPPING") ?? "") && Number(props.get("UNIONINDEX") ?? 0) === 0 &&
-    asciiLenMm(props.get("TEXTBORDERMARGIN") ?? "0mil") === 0 &&
-    setFreeTextInkSize(text, asciiLenMm(props.get("INVRECTWIDTH") ?? ""),
-      asciiLenMm(props.get("INVRECTHEIGHT") ?? ""));
-  // 与 Texts6 一致，显式中心独立于局部墨区。保留字号和宽高的 AU 精度。
   const lengthAu = (key: string) => asciiLenAu(props.get(key) ?? "");
-  if (centeredTtf && hasAxes && lengthAu("TEXTBORDERMARGIN") === 0 && Number(props.get("UNIONINDEX") ?? 0) === 0) {
+  const inkAnchor = hasAxes && !isFrame && justCode === 3 &&
+    asciiBool(props.get("ADVANCESNAPPING") ?? "") &&
+    asciiLenMm(props.get("TEXTBORDERMARGIN") ?? "0mil") === 0 &&
+    setFreeTextInkSize(text, auToMmRaw(lengthAu("INVRECTWIDTH")), auToMmRaw(lengthAu("INVRECTHEIGHT")),
+      Number(props.get("UNIONINDEX") ?? 0) !== 0);
+  // 与 Texts6 一致，显式中心独立于局部墨区。保留字号和宽高的 AU 精度。
+  if (inkAnchor && lengthAu("HEIGHT") > 0) text.heightMm = auToMmRaw(lengthAu("HEIGHT"));
+  if (centeredTtf && justCode === 5 && hasAxes && lengthAu("TEXTBORDERMARGIN") === 0 && Number(props.get("UNIONINDEX") ?? 0) === 0) {
     const widthMm = auToMmRaw(lengthAu("INVRECTWIDTH"));
     const heightMm = auToMmRaw(lengthAu("INVRECTHEIGHT"));
     const size = auToMmRaw(lengthAu("HEIGHT"));

@@ -1,6 +1,30 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { boardToolingTexts } from "../src/allegro/textScan";
+import { boardToolingTexts, readTexts } from "../src/allegro/textScan";
+import { AllegroUnits } from "../src/allegro/units";
+import type { AllegroBoard } from "../src/allegro/types";
+
+test("ETCH and named BOARD labels have independent body keys and use the physical film pen", () => {
+  const data = Buffer.alloc(1024);
+  const write = (at: number, ...words: number[]) => words.forEach((w,i) => data.writeUInt32LE(w,at+i*4));
+  write(192,0x80036,50,0,1);
+  write(228,1500,800,100);
+  // 板级包装在文件中更早，正文键跨类复用。两类文字映射到同一物理层。
+  for (const [at,head,text] of [[320,0x03010030,"BOARD"],[512,0x01060030,"ETCH"]] as const) {
+    write(at,head,at,0,110,0,1,100,200);
+    write(at+64,head+1,110,at,0,0,text.length<<16);
+    data.write(text,at+88);
+  }
+  const board = {units:new AllegroUnits(3,1000),magic:0x130c03,copperCount:2,
+    layerNames:["TOP","BOTTOM"],boardSubNames:["","","","BOTTOM"],notes:[]} as unknown as AllegroBoard;
+  const widths = new Map([["ETCH/1",0.125]]);
+  readTexts(board,data,widths);
+  assert.deepEqual(board.texts.map(t=>[t.text,t.strokeMm]),[["ETCH",0.125],["BOARD",0.125]]);
+  // 字块显式指定笔宽时不得被胶片默认值替换。
+  write(248,175);
+  readTexts(board,data,widths);
+  assert.deepEqual(board.texts.map(t=>t.strokeMm),[0.175,0.175]);
+});
 
 function source(ptr: number) {
   const b = Buffer.alloc(720);

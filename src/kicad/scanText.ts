@@ -128,7 +128,8 @@ export function parseTextNode(
         marginsExplicit: !!margins,
         strokeWidthMm: strokeW,
       };
-      at = { x: start.x, y: start.y, angle: kind === "fp_text_box" ? numProp(node, "angle") : 0 };
+      // parseTextBoxContent 只旋转文字。start/end 已在框的实际位置。
+      at = { x: start.x, y: start.y, angle: numProp(node, "angle") };
     }
   }
   if (!at) return null;
@@ -347,7 +348,10 @@ export function appendTextRenderCache(
   if (!text.isTextBox || !text.fontFace) return;
   // EDA_TEXT::GetRenderCache 按文字和旋转角校验。缺少键值或不匹配时重新排版。
   const angle = atomAt(cache, 2);
-  if (atomAt(cache, 1) !== text.text || !angle || Number(angle) !== text.angleDeg) return;
+  // FONT::LinebreakText 用 wxStringSplit 分行，末尾换行不会再添加空行。
+  // 只规范缓存键，保留连续换行中的空行和原始标签文字。
+  const shown = text.text.endsWith("\n") ? text.text.slice(0, -1) : text.text;
+  if (atomAt(cache, 1) !== shown || !angle || Number(angle) !== text.angleDeg) return;
   for (const polygon of children(cache, "polygon")) {
     const pts = readPts(polygon);
     if (pts.length < 3) continue;

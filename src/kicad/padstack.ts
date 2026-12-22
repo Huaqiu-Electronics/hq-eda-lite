@@ -8,6 +8,8 @@ import type { KicadPad, KicadPadLayerGeom } from "./types";
 export type ResolvedPadGeom = {
   customPts?: KicadPadLayerGeom["customPts"];
   shape: string;
+  /** 标记由标准几何展开的多边形，仅在继承顶层几何时保留。 */
+  polygonFromStandardPad?: boolean;
   sizeXMm: number;
   sizeYMm: number;
   roundRatio: number;
@@ -20,6 +22,7 @@ function defaultGeom(pad: KicadPad): ResolvedPadGeom {
   return {
     customPts: pad.customPts,
     shape: pad.shape,
+    polygonFromStandardPad: pad.polygonFromStandardPad,
     sizeXMm: pad.sizeXMm,
     sizeYMm: pad.shape.toLowerCase() === "circle" ? pad.sizeXMm : sizeY,
     roundRatio: pad.roundRatio,
@@ -37,6 +40,7 @@ function applyOverride(base: ResolvedPadGeom, ov?: KicadPadLayerGeom): ResolvedP
   return {
     customPts: ov.customPts ?? base.customPts,
     shape: ov.shape || base.shape,
+    polygonFromStandardPad: ov.shape ? false : base.polygonFromStandardPad,
     sizeXMm: sizeX,
     sizeYMm: sizeY,
     roundRatio: ov.roundRatio != null ? ov.roundRatio : base.roundRatio,

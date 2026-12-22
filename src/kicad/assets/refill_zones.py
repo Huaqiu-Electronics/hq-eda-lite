@@ -585,8 +585,8 @@ def curve_strokes(points, pattern):
                 remaining = pattern[slot]
 
 
-def patterned_curves(data, pcb, design):
-    """Expand patterned Beziers into standard lines in the original coordinate frame."""
+def normalize_curves(data, pcb, design):
+    """Convert cubic strokes into ordinary line segments in their local coordinate frame."""
     if b'gr_curve' not in data and b'fp_curve' not in data:
         return data
     options = design.GetPlotOptions()
@@ -601,23 +601,27 @@ def patterned_curves(data, pcb, design):
         attrs = {key: stroke[a+1:b-1].split()[1] for key, a, b in children(stroke, b'stroke')
                  if key in (b'type', b'width')}
         style = attrs.get(b'type')
-        if style not in (b'dash', b'dot', b'dash_dot', b'dash_dot_dot'):
+        solid = style in (None, b'default', b'solid')
+        if not solid and style not in (b'dash', b'dot', b'dash_dot', b'dash_dot_dot'):
+            return item
+        if b'width' not in attrs:
             return item
         width = pcb.FromMM(float(attrs[b'width']))
         if not width:
             return b''
         if width < 0:
-            raise ValueError('Non-positive patterned Bezier width')
+            raise ValueError('Negative Bezier width')
         # RENDER_SETTINGS accounts for the round caps at both ends of each mark.
         gap = max(options.GetDashedLineGapRatio() + 1, 1) * width
         dash = max(options.GetDashedLineDashRatio() - 1, 1) * width
         dot = width * 0.2
-        pattern = {b'dot': [dot, gap], b'dash': [dash, gap],
-                   b'dash_dot': [dash, gap, dot, gap],
-                   b'dash_dot_dot': [dash, gap, dot, gap, dot, gap]}[style]
+        pattern = None if solid else {
+            b'dot': [dot, gap], b'dash': [dash, gap],
+            b'dash_dot': [dash, gap, dot, gap],
+            b'dash_dot_dot': [dash, gap, dot, gap, dot, gap]}[style]
 
         # EDA_SHAPE::MakeEffectiveShapes uses the board design tolerance for
-        # SH_LINE_CHAIN. Ordinary solid curves go through the plotter unchanged.
+        # SH_LINE_CHAIN. Solid Gerber curves use BEZIER_POLY::GetPoly at 10 IU.
         pts = parts[b'pts']
         controls = []
         for key, a, b in children(pts, b'pts'):
@@ -632,7 +636,7 @@ def patterned_curves(data, pcb, design):
         shape.SetBezierC1(controls[1])
         shape.SetBezierC2(controls[2])
         shape.SetEnd(controls[3])
-        shape.RebuildBezierToSegmentsPointsList(tolerance)
+        shape.RebuildBezierToSegmentsPointsList(10 if solid else tolerance)
         path = [(pt.x, pt.y) for pt in shape.GetBezierPoints()]
 
         # Only the private manufacturing input changes. Keep footprint ownership,
@@ -640,9 +644,12 @@ def patterned_curves(data, pcb, design):
         tag = 'gr_line' if kind == b'gr_curve' else 'fp_line'
         layers = b' '.join(item[a:b] for key, a, b in fields if key in (b'layer', b'layers'))
         if not layers:
-            raise ValueError('Missing patterned Bezier layer')
+            raise ValueError('Missing Bezier layer')
         segments = []
-        for (x, y), (u, v) in curve_strokes(path, pattern):
+        edges = zip(path, path[1:]) if solid else curve_strokes(path, pattern)
+        for (x, y), (u, v) in edges:
+            if (x, y) == (u, v):
+                continue
             prefix = (f'({tag} (start {mm(x)} {mm(y)}) (end {mm(u)} {mm(v)})'
                       f' (stroke (width {mm(width)}) (type solid)) ')
             segments.append(prefix.encode('ascii') + layers + b')')
@@ -663,6 +670,102 @@ def patterned_curves(data, pcb, design):
         return b''.join(chunks + [block[cursor:]])
 
     return visit(data, b'kicad_pcb', b'gr_curve')
+
+
+def mask_artwork(data, pcb, design):
+    """Convert mask artwork into board-coordinate faces on the private import copy.
+
+    A zero-width filled polygon acquires ERROR_OUTSIDE only on the expanded
+    pass. Text must use the font's original stroke geometry on both passes.
+    Pads, tracks, vias and zone fills keep their own typed import paths.
+    """
+    settings = design.GetDesignSettings()
+    half = settings.m_SolderMaskMinWidth // 2 - 1
+    if half <= 0:
+        return data
+    error = settings.m_MaxError
+    layers = (pcb.F_Mask, pcb.B_Mask)
+    candidates = {}
+
+    def collect(item):
+        if item.GetLayer() not in layers:
+            return
+        if isinstance(item, pcb.PCB_SHAPE):
+            if item.GetShape() != pcb.SHAPE_T_POLY or not item.IsSolidFill():
+                return
+        elif not isinstance(item, pcb.PCB_TEXT):
+            return
+        key = uuid.UUID(item.m_Uuid.AsString())
+        if key in candidates:
+            raise ValueError(f"Ambiguous mask artwork identity {key}")
+        candidates[key] = item
+
+    for item in design.GetDrawings():
+        collect(item)
+    for footprint in design.GetFootprints():
+        for item in footprint.GraphicalItems():
+            if isinstance(item, pcb.PCB_SHAPE):
+                collect(item)
+    if not candidates:
+        return data
+
+    # Match by KiCad identity, never by coordinates or nearest outline. Leave
+    # legacy items without a persistent identifier and multi-layer items intact.
+    by_layer = {layer: [] for layer in layers}
+
+    def visit(block, root):
+        chunks, cursor = [], 0
+        for kind, a, b in children(block, root):
+            if root == b'kicad_pcb' and kind in (b'footprint', b'module'):
+                replacement = visit(block[a:b], kind)
+            elif kind in (b'gr_text', b'gr_poly', b'fp_poly'):
+                element = block[a:b]
+                fields = list(children(element, kind))
+                tags = {key for key, _, _ in fields}
+                if b'layers' in tags or not tags.intersection((b'uuid', b'tstamp')):
+                    continue
+                item = candidates.get(item_id(element, fields))
+                if item is None:
+                    continue
+                by_layer[item.GetLayer()].append(item)
+                replacement = b''
+            else:
+                continue
+            chunks.extend((block[cursor:a], replacement))
+            cursor = b
+        return b''.join(chunks + [block[cursor:]])
+
+    stripped = visit(data, b'kicad_pcb')
+    faces = []
+    for layer, items in by_layer.items():
+        if not items:
+            continue
+        exact = pcb.SHAPE_POLY_SET()
+        expanded = pcb.SHAPE_POLY_SET()
+        for item in items:
+            for target, delta in ((exact, 0), (expanded, half)):
+                if isinstance(item, pcb.PCB_TEXT):
+                    item.TransformTextToPolySet(target, delta, error, pcb.ERROR_OUTSIDE)
+                else:
+                    item.TransformShapeToPolySet(target, layer, delta, error, pcb.ERROR_OUTSIDE)
+
+        # GenerateLayerPoly joins the expanded shapes before chamfered
+        # deflation. Restore exact material so narrow strokes cannot vanish.
+        expanded.Simplify()
+        expanded.Deflate(half, pcb.CORNER_STRATEGY_CHAMFER_ALL_CORNERS, error)
+        expanded.BooleanAdd(exact)
+        expanded.Fracture()
+        # One standard polygon per island. Fracture links the holes to their
+        # own outer ring so the area writers can restore the contour hierarchy.
+        name = pcb.LSET.Name(layer)
+        for index in range(expanded.OutlineCount()):
+            chain = expanded.Outline(index)
+            points = (chain.CPoint(j) for j in range(chain.PointCount()))
+            coords = ' '.join(f'(xy {mm(p.x)} {mm(p.y)})' for p in points)
+            faces.append(f'\n(gr_poly (pts {coords}) (stroke (width 0) (type solid))'
+                         f' (fill yes) (layer "{name}"))')
+    pos = stripped.rindex(b')')
+    return stripped[:pos] + ''.join(faces).encode('utf-8') + stripped[pos:]
 
 
 def refill(board, settings):
@@ -720,7 +823,8 @@ def refill(board, settings):
     print(f'KiCad {pcb.GetBuildVersion()}, {sum(v is not None for v in fills.values())} manufacturing zones', file=sys.stderr, flush=True)
     data = replace_connections(data, zone_connections(pcb, design, copper))
     data = replace_fills(data, fills, regenerated, migrated_margins(settings, design))
-    return patterned_curves(data, pcb, design)
+    data = mask_artwork(data, pcb, design)
+    return normalize_curves(data, pcb, design)
 
 
 def main():

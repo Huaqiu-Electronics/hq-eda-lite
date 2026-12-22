@@ -2,8 +2,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { AllegroUnits, kAlgUnitMils, kAlgUnitMm } from "../src/allegro/units";
 import { mmToStore } from "../src/allegro/layers";
-import { positionDbu } from "../src/allegro/write/position";
+import { padContourDbu, positionDbu } from "../src/allegro/write/position";
 import { allegroRectHole } from "../src/export/gerbvPourApertures";
+
+test("local pad contour coordinates round half DBU away from zero", () => {
+  // 镜像前后的局部端点应完全对称。半 DBU 两侧不能被容差吸到同一边。
+  for (const sign of [-1,1]) {
+    assert.equal(padContourDbu(sign * 0.3769995), sign * 377000);
+    assert.equal(padContourDbu(sign * (0.3769995 - Number.EPSILON)), sign * 376999);
+    assert.equal(padContourDbu(sign * (0.3769995 + Number.EPSILON)), sign * 377000);
+    assert.equal(padContourDbu(sign * 0.0000005), sign);
+  }
+  assert.equal(padContourDbu(-0.0000004), 0);
+});
 
 test("half-nanometre coordinates retain nearest-even film words, including negative positions", () => {
   const units = new AllegroUnits(kAlgUnitMils, 10000);

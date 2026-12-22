@@ -32,11 +32,12 @@ function decode(data: Buffer) {
   const pours: AllegroPoly[] = [11,12].map(sourceKey => ({
     sourceKey,layerIndex: 0,netName: "SIGNAL",pts: [],holes: [[],[]],
   }));
-  linkBases172(data,128,{units: new AllegroUnits(3,1000),pours,nets: [{key:71,name:"SIGNAL"}]});
+  linkBases172(data,128,{units: new AllegroUnits(3,1000),copperCount: 2,pours,nets: [{key:71,name:"SIGNAL"}]});
   return pours;
 }
 
 test("17.2 shares the declared BASE and permanent void without copying island holes", () => {
+  // 两个 ETCH 成员指向同一编辑源，各自保留原有的实际开窗。
   const [a,b] = decode(fixture());
   assert.equal(a!.sourceOuter!.length,5);
   assert.equal(a!.sourceHoles!.length,1);

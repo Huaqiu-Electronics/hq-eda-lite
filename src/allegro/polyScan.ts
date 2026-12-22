@@ -319,20 +319,21 @@ function collectBranchKeys(
   return keys;
 }
 
-function rectPts(minX: number, minY: number, maxX: number, maxY: number): AllegroPt[] {
-  const corners: Array<[number, number]> = [
-    [minX, minY],
-    [maxX, minY],
-    [maxX, maxY],
-    [minX, maxY],
-    [minX, minY],
-  ];
-  return corners.map(([x, y]) => {
-    const p = emptyPt();
-    p.xMm = x;
-    p.yMm = y;
-    return p;
-  });
+/** 16.x FRECT 以首角为旋转中心，角度是千分之一度。局部对角点不是板坐标外包。 */
+export function etchRectangle(data: Buffer, at: number, units: AllegroUnits, native16: boolean) {
+  if (at < 0 || at + (native16 ? 60 : kFrectSize) > data.length) return;
+  const x = i32(data,at+28), y = i32(data,at+32);
+  const w = i32(data,at+36)-x, h = i32(data,at+40)-y;
+  if (w <= 0 || h <= 0) return;
+  const angle = native16 ? i32(data,at+56) : 0;
+  const turn = ((angle % 360000) + 360000) % 360000;
+  const rad = turn * Math.PI / 180000;
+  // 正交旋转使用整数轴向量，避免在存储单位边界引入三角误差。
+  const c = [1,0,-1,0][turn / 90000] ?? Math.cos(rad);
+  const s = [0,1,0,-1][turn / 90000] ?? Math.sin(rad);
+  const point = (u:number,v:number) => ({ ...emptyPt(),
+    xMm: units.rawToMm(x+u*c-v*s), yMm: units.rawToMm(y+u*s+v*c) });
+  return [point(0,0),point(w,0),point(w,h),point(0,h),point(0,0)];
 }
 
 /** ETCH FRECTANGLE → 实心铺铜。金标按 G36 填充，不是描边。 */
@@ -361,22 +362,18 @@ function appendEtchFrects(
     if (!parent || !branches.has(parent) || board.fpDefKeys.has(parent)) continue;
     const layer = data[i + 3] ?? 0;
     if (layer >= board.copperCount) continue;
-    const minX = board.units.rawToMm(i32(data, i + 28));
-    const minY = board.units.rawToMm(i32(data, i + 32));
-    const maxX = board.units.rawToMm(i32(data, i + 36));
-    const maxY = board.units.rawToMm(i32(data, i + 40));
-    if (!(maxX > minX && maxY > minY)) continue;
-    if (!inBoard(minX, minY, box) || !inBoard(maxX, maxY, box)) continue;
-    const netName =
-      (index ? index.netName(parent) : "") ||
-      netByBranch.get(parent) ||
-      netByKey.get(parent) ||
-      "";
+    // Native16 的空网也必须由完整、唯一的 BRANCH 父链声明。
+    if (board.segLayout16 && !netByBranch.has(parent)) continue;
+    const pts = etchRectangle(data,i,board.units,board.segLayout16);
+    if (!pts) continue;
+    if (!board.segLayout16 && pts.some(p => !inBoard(board.units.mmToRaw(p.xMm),board.units.mmToRaw(p.yMm),box))) continue;
+    const netName = board.segLayout16 ? netByBranch.get(parent)! :
+      (netByBranch.get(parent) || netByKey.get(parent) || "");
     pours.push({
       layerIndex: layer,
       netName,
       sourceKey: key,
-      pts: rectPts(minX, minY, maxX, maxY),
+      pts,
       holes: [],
     });
     seen.add(key);

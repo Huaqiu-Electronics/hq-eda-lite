@@ -1,6 +1,14 @@
 import { mmToStore } from "../layers.js";
 import { kAlgUnitMils, type AllegroUnits } from "../units.js";
 
+/** 原生焊盘轮廓使用 BoardUnits::mmToStore 的 llround 语义。
+ * 局部坐标可能为负，半 DBU 时按绝对值进位。这里不做板坐标的网格转换。
+ */
+export function padContourDbu(mm: number): number {
+  const magnitude = mmToStore(Math.abs(mm));
+  return mm < 0 && magnitude ? -magnitude : magnitude;
+}
+
 /**
  * Quantize board positions once for traces, pin centres and vias. At a true
  * half-nanometre tie choose the odd neighbour. Where the 25.4 nm film grid

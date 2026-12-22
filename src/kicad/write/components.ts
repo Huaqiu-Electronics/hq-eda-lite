@@ -2,6 +2,8 @@ import crypto from "crypto";
 import { mapLocalIuMm } from "../kicadGerberPlot";
 import type { KicadBoard, KicadFp, KicadPad, KicadSeg } from "../types";
 import { LayerType, mapKicadLayer, mmToStore, mmToStoreGerber6 } from "../layers";
+import { linkedFace } from "../padFace";
+import { KICAD_ARC_HIGH_DEF_IU, kicadInflatePathsRoundMm, padUnionMm, type Pt2 } from "../kicadClipperSync";
 import { growOutlineRound, mergeCustomPadOutline } from "../customPadUnion";
 import { writePadGeometryContour } from "../../board/padContour";
 import { TBL } from "./ids";
@@ -64,11 +66,33 @@ function padstackKey(
     pasteMargin: pad.hasSolderPasteMargin ? pad.solderPasteMarginMm : null,
     pasteRatio: pad.hasSolderPasteRatio ? pad.solderPasteRatio : null,
     anchor: pad.customAnchor,
+    polygonFromStandardPad: pad.polygonFromStandardPad || undefined,
     pts: pad.customPts,
+    strokes: pad.maskStrokes?.length ? pad.maskStrokes : undefined,
     // DNP 封装与可贴装封装不得共享含锡膏的 padstack。
     omitPaste: omitPaste || undefined,
   });
   return "kicad_" + crypto.createHash("sha256").update(payload).digest("hex").slice(0, 16);
+}
+
+/** KiCad 原生 custom 阻焊。余量和公差均在偏移前转换为纳米，负余量可能使开窗消失。 */
+function customMaskOutline(base: Pt2[], marginMm: number, errorIu: number): Pt2[] {
+  const marginIu = Math.sign(marginMm) * mmToStore(Math.abs(marginMm));
+  const deltaIu = marginIu + errorIu;
+  if (deltaIu === 0) return base;
+  const paths = kicadInflatePathsRoundMm([{ outer: base, holes: [] }], deltaIu / 1e6, errorIu);
+  if (paths.length <= 1) return paths[0] ?? [];
+
+  // Clipper 输出各岛的外环和反向孔。逐环闭合，保持原绕向，不按面积筛除任何子环。
+  // FreePoly 最后一条边由写入器闭合，往返割线的绕数相消。
+  const joined: Pt2[] = [];
+  for (const ring of paths) {
+    if (ring.length < 3) continue;
+    if (joined.length) joined.push(joined[0]!);
+    for (const pt of ring) joined.push(pt);
+    joined.push(ring[0]!);
+  }
+  return joined;
 }
 
 type Point = { x: number; y: number };
@@ -277,18 +301,31 @@ function ensurePadstack(
   const offX = mmToStore(pad.drillOffsetXMm);
   const offY = mmToStore(pad.drillOffsetYMm);
   /** FreePoly：scan 已做 anchor∪prims；margin>0 外扩、margin<0 内缩（锡膏）。 */
-  const customOutlinePts = (marginMm: number, layer: "copper" | "mask" | "paste", points: KicadPad["customPts"]): { x: number; y: number }[] => {
+  const customOutlinePts = (marginMm: number, layer: "copper" | "mask" | "paste", points: KicadPad["customPts"], polygonFromStandardPad = false): { x: number; y: number }[] => {
     const base = points.map((p) => ({ x: p.xMm, y: p.yMm }));
     if (base.length < 3) return [];
+    // PAD::TransformShapeToPolygon 在最小桥宽流程中给原生 custom 加一次 ERROR_OUTSIDE。
+    // 先将有符号余量取整到纳米，再叠加工差。零余量也要参与计算。
+    if (layer === "mask" && !polygonFromStandardPad && ctx.src.setup.solderMaskMinWidthMm > 0) {
+      const errorIu = ctx.src.setup.maxErrorIu ?? KICAD_ARC_HIGH_DEF_IU;
+      // EDA_SHAPE 先对各实心描边加外侧误差，再由 PAD 对并集施加开窗余量。
+      // 零宽原语、锚盘和其余图元只参与原有并集，不能整体重复外扩。
+      if (pad.maskStrokes?.length) {
+        const strokes = pad.maskStrokes.flatMap(({ widthIu, points }) => {
+          const outer = points.map(p => ({ x: p.xMm, y: p.yMm }));
+          const delta = Math.trunc(widthIu / 2) + errorIu;
+          return kicadInflatePathsRoundMm([{ outer, holes: [] }], delta / 1e6, errorIu);
+        });
+        const merged = linkedFace(padUnionMm([base, ...strokes]));
+        if (!merged) throw new Error("自定义焊盘的阻焊描边并集无法闭合");
+        return customMaskOutline(merged, marginMm, errorIu);
+      }
+      return customMaskOutline(base, marginMm, errorIu);
+    }
     if (!(Math.abs(marginMm) > 1e-12)) return base;
     // 已成面的铜轮廓直接偏移，不能再次按图元并集或简化。
     if (marginMm < 0) return mergeCustomPadOutline("rect", 0, 0, [base], marginMm);
-    const outline = growOutlineRound(base, marginMm);
-    // 只有阻焊的最小桥宽流程会生成 ERROR_OUTSIDE 轮廓。
-    // 锡膏沿用本层余量，不能受 solder_mask_min_width 影响。
-    const minW = ctx.src.setup?.plotParams?.solderMaskMinWidthMm ?? 0;
-    if (layer === "mask" && minW > 0) return growOutlineRound(outline, 0.005);
-    return outline;
+    return growOutlineRound(base, marginMm);
   };
 
   const addGeom = (
@@ -431,8 +468,9 @@ function ensurePadstack(
     const maskBot = starMask || wantsMask(pad.layers, "bottom");
     if (maskTop) {
       const m = maskGeom("top");
+      const sideGeom = padGeomOnSide(pad, "top", ctx.copperNames);
       const outline = m.shapeGt === 5 ? customOutlinePts(effMargin("top"), "mask",
-        padGeomOnSide(pad, "top", ctx.copperNames).customPts ?? []) : undefined;
+        sideGeom.customPts ?? [], sideGeom.polygonFromStandardPad) : undefined;
       let mw = mmToStore(m.sizeX);
       let mh = mmToStore(m.sizeY);
       if (outline && outline.length >= 3) {
@@ -441,7 +479,7 @@ function ensurePadstack(
         mw = mmToStore(Math.max(...xs) - Math.min(...xs));
         mh = mmToStore(Math.max(...ys) - Math.min(...ys));
       }
-      addGeom(
+      if (!outline || outline.length >= 3) addGeom(
         "Solder_Top",
         1000,
         mw,
@@ -455,8 +493,9 @@ function ensurePadstack(
     }
     if (maskBot) {
       const m = maskGeom("bottom");
+      const sideGeom = padGeomOnSide(pad, "bottom", ctx.copperNames);
       const outline = m.shapeGt === 5 ? customOutlinePts(effMargin("bottom"), "mask",
-        padGeomOnSide(pad, "bottom", ctx.copperNames).customPts ?? []) : undefined;
+        sideGeom.customPts ?? [], sideGeom.polygonFromStandardPad) : undefined;
       let mw = mmToStore(m.sizeX);
       let mh = mmToStore(m.sizeY);
       if (outline && outline.length >= 3) {
@@ -465,7 +504,7 @@ function ensurePadstack(
         mw = mmToStore(Math.max(...xs) - Math.min(...xs));
         mh = mmToStore(Math.max(...ys) - Math.min(...ys));
       }
-      addGeom(
+      if (!outline || outline.length >= 3) addGeom(
         "Solder_Bottom",
         1001,
         mw,

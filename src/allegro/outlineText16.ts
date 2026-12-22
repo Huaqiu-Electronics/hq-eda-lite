@@ -29,7 +29,7 @@ export function readOutlineText16(data: Buffer, start: number, units: AllegroUni
       continue;
     }
     const etch = (h & 0xffffff) === 0x060231;
-    if (!etch && kind !== 3 && kind !== 0x30 && h !== 0xfd010031 && h !== 0xf0010031 &&
+    if (!(view && kind === 0x31 && films.has(h >>> 16)) && !etch && kind !== 3 && kind !== 0x30 && h !== 0xfd010031 && h !== 0xf0010031 &&
         h !== 0xf1010031 && h !== 0xf6090031 && h !== 0xf7090031 && h !== 0xfa0d0031 && h !== 0xfb0d0031 &&
         h !== 0xf9010031 && h !== 0xf2090031 && h !== 0xfc0d0031 && h !== 0xfd0d0031 && h !== 0xfa020031 && h !== 0xfb020031) continue;
     // A STR_WRAP needs a non-null string pointer. An embedded key is not a second wrapper.
@@ -61,7 +61,7 @@ export function readOutlineText16(data: Buffer, start: number, units: AllegroUni
       const value = (head === 0xfa020030 || head === 0xfb020030) && films.has(head >>> 16);
       if ((head === 0xf0010030 || head === 0xf1010030) &&
           films.has(head === 0xf0010030 ? 0xf609 : 0xf709) && !films.has(head >>> 16)) continue;
-      const supported = view ? films.has(head >>> 16) : pkg ? packageSilk || ref || value || boardLabel
+      const supported = view ? (head & 65535) === 0x30 && films.has(head >>> 16) : pkg ? packageSilk || ref || value || boardLabel
         : etch || head === 0xfd010030 || head === 0xf0010030 || head === 0xf1010030 ||
           (packageSilk && silkFaces.has(head === 0xf6090030));
       if (!supported || at + 40 > data.length) continue;

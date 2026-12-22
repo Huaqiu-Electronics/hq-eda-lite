@@ -5,14 +5,58 @@ import type { AllegroBoard, AllegroGfx } from "./types.js";
 
 type Index = Map<number, number>;
 export type OutlineFilm16 = {
-  use: "placement" | "assembly" | "outline" | "silk" | "soldermask" | "pastemask";
+  copperLayer?: number;
+  use: "etch" | "dimension" | "placement" | "assembly" | "outline" | "silk" | "soldermask" | "pastemask";
   onBottom: boolean;
   widthMm: number;
+  process?: boolean;
+  placementAll?: boolean;
   boardLayers?: ReadonlySet<number>;
 };
 
+/** DRAWING FORMAT 图签与工艺图元各有独立的层号。只按完整成员集合映射用途。 */
+export function processFilm16(codes: ReadonlySet<number>, names: readonly string[] | undefined, formats: readonly string[] | undefined, copperCount: number):
+    Omit<OutlineFilm16,"widthMm"> | undefined {
+  if (!codes.has(0xfd01)) return;
+  const labels = [...codes].filter(c => (c & 255) === 4);
+  if (!labels.some(c => formats?.[c >>> 8] === "FILM_LABEL_OUTLINE") ||
+      !labels.every(c => (c >>> 8) >= 0xf9 || formats?.[c >>> 8])) return;
+  // FAB 的钻孔图和图例都须为制片成员。保留图框、制造和 BOARD 子类。
+  if (codes.has(0xf707) && codes.has(0xf807) && labels.some(c => formats?.[c >>> 8] === "FAB") &&
+      [...codes].every(c => [1,4,7].includes(c & 255))) return { use:"dimension", onBottom:false };
+  const content = [...codes].filter(c => c !== 0xfd01 && (c & 255) !== 4);
+  // 用户自定义的 BOARD 层按原表名称参与匹配，不能把某块板的下标当作固定子类。
+  const board = (name: string) => content.find(c => (c & 255) === 1 && names?.[c >>> 8] === name);
+  const matches = (...required: (number | undefined)[]) => content.length === required.length &&
+    required.every(c => c !== undefined && content.includes(c));
+  // 铜片中的 DRAWING FORMAT 是附加绘图，不能替代原有走线、铺铜和板框。
+  for (let layer=0; layer<copperCount; layer++) {
+    if (matches(layer*256+6,layer*256+12,layer*256+18))
+      return { use:"etch", onBottom:false, copperLayer:layer };
+  }
+  for (const onBottom of [false,true]) {
+    const side = onBottom ? "BOTTOM" : "TOP";
+    const n = Number(onBottom);
+    if (matches(0xfb0c-n*256,0xed09-n*256)) return { use:"pastemask", onBottom };
+    if (matches(0xfd12-n*256,0xfd0c-n*256,0xf409-n*256,0xee01-n*256)) return { use:"soldermask", onBottom };
+    if (matches(0xfd0d-n*256,0xfd09-n*256,board("ASSEMBLY_"+side)) ||
+        matches(0xfd0d-n*256,0xfd09-n*256,0xfd02-n*256)) return { use:"assembly", onBottom };
+    if (matches(0xfb0d-n*256,0xf709-n*256,0xf101-n*256) ||
+        matches(0xfb0d-n*256,0xf709-n*256,0xf101-n*256,0xfb02-n*256) ||
+        matches(0xfb0d-n*256,0xf709-n*256,0xf101-n*256,0xfb02-n*256,0x0007)) return { use:"silk", onBottom };
+  }
+  // PIN 物理层从零编号，底层取原叠层的最后一层。
+  const bottomPin = (copperCount - 1) * 256 + 0x0c;
+  if (matches(board("PLACEMENT_TOP"),0xfd0a,0x000c,0xfd09,0xfb09,0xf709))
+    return { use:"placement", onBottom:false };
+  if (matches(board("PLACEMENT_BOTTOM"),0xfd0a,bottomPin,0xfa09,0xf609))
+    return { use:"placement", onBottom:true };
+  if (matches(board("PLACEMENT_ALL"),0xfd0a,bottomPin,0x000c,0xfb09,0xfa09,0xf709,0xf609))
+    return { use:"placement", onBottom:false, placementAll:true };
+}
+
 /** Follow a single typed list. Ambiguous, cyclic or truncated input cannot prove membership. */
-function chain(data: Buffer, table: Index, root: number, first: number, next = 8): number[] {
+export function chain(data: Buffer, table: Index, root: number, first: number, next = 8): number[] {
   const seen = new Set<number>();
   const out: number[] = [];
   if (!root) return [];
@@ -27,13 +71,14 @@ function chain(data: Buffer, table: Index, root: number, first: number, next = 8
 }
 
 /** Native16 artwork uses a film list, a per-film layer list and separate placed symbol chains. */
-export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard, "comps" | "units" | "copperCount" | "plotNegByLayer" | "filmOutlineByLayer">,
+export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard, "comps" | "units" | "copperCount" | "plotNegByLayer" | "filmOutlineByLayer"> & Partial<Pick<AllegroBoard, "boardSubNames" | "drawingSubNames">>,
                            widths: Map<string, number>) {
   const placed = new Set(board.comps.map(c => c.key).filter(Boolean));
   const outlines: AllegroGfx[] = [];
   const silkFaces = new Map<boolean, boolean>();
   const outlineFilms: OutlineFilm16[] = [];
   let placementFilm: OutlineFilm16 | undefined;
+  const processFilms = new Map<string, OutlineFilm16 | null>();
   const drawingFilms = new Map<number, OutlineFilm16>();
   const inline = data.length >= 4 && (u32(data,0) & 0xffffff00) === 0x130200;
   const widthOffset = inline ? 36 : 24;
@@ -58,12 +103,33 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
   // Match complete class/subclass sets, including the BOARD GEOMETRY/OUTLINE member.
   type Target = { use: "etch" | OutlineFilm16["use"]; onBottom: boolean; layerIndex: number };
   const selected = new Map<string, Target & { raw: number; codes: Set<number> }>();
+  // 原生铜片内嵌名称占 20 字节。只对已核验的记录布局读取零宽文字的笔宽。
+  const layout = u32(data,0) & 0xffffff00;
+  const penOffset = [0x130200,0x130c00,0x131000].includes(layout) ? 36 : layout === 0x131500 ? 24 : 0;
+  const etchWidths = new Map<number,number>();
   for (const film of chain(data, films, u32(data,0xac), u32(data,0xb0))) {
     const group = u32(data,film+12), at = groups.get(group) ?? -1;
     if (at < 0 || u32(data,at+8) !== u32(data,film+4)) continue;
     const members = chain(data, layers, group, u32(data,at+12));
     const codes = new Set(members.map(i => u32(data,i) >>> 16));
     if (members.length !== codes.size) continue;
+    // 同一物理层的 ETCH、PIN、VIA CLASS 三者必须齐全。混层片和重复声明不提供默认值。
+    if (penOffset && film+penOffset+4 <= data.length) {
+      const copper = [...codes].filter(c => [6,12,18].includes(c & 255));
+      const layer = copper[0]! >>> 8;
+      if (copper.length === 3 && layer < board.copperCount && copper.every(c => (c >>> 8) === layer)) {
+        etchWidths.set(layer,etchWidths.has(layer) ? -1 : i32(data,film+penOffset));
+      }
+    }
+    const target = processFilm16(codes,board.boardSubNames, board.drawingSubNames, board.copperCount);
+    if (target) {
+      const id = [target.use, target.onBottom, target.placementAll, target.copperLayer].join("/");
+      const raw = i32(data,film+widthOffset);
+      const boardLayers = target.use === "etch" ? new Set([...codes].filter(c => (c & 255) === 4)) : codes;
+      processFilms.set(id, raw < 0 || processFilms.has(id) ? null :
+        { ...target, process: true, boardLayers, widthMm: board.units.rawToMm(raw) });
+      continue;
+    }
     const withOutline = codes.has(0xfd01);
     function select(use: Target["use"], onBottom: boolean, layerIndex: number, ...required: number[]) {
       if (codes.size !== required.length + Number(withOutline) || !required.every(code => codes.has(code))) return;
@@ -112,6 +178,10 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
       if (!board.plotNegByLayer[i]) select("etch", false, i, i*256+6, i*256+12, i*256+18);
     }
   }
+  // 与其余胶片选项一致，widths 用板单位，转为毫米只在生成文字时进行。
+  for (const [layer,raw] of etchWidths) {
+    if (raw >= 0) widths.set(`ETCH/${layer}`,raw / board.units.unitsDiv);
+  }
   if (selected.size) {
     const shapes = readFilmShapes16(data, start, board.units).filter(p => p.layerIndex === kSubDesignOut);
     for (const {use, onBottom, layerIndex, raw, codes} of selected.values()) {
@@ -148,5 +218,5 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
       }
     }
   }
-  return { placed, outlines, silkFaces, outlineFilms, drawingFilms, placementFilm };
+  return { placed, outlines, silkFaces, outlineFilms, drawingFilms, placementFilm, processFilms };
 }

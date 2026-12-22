@@ -1,4 +1,4 @@
-/** 将 KiCad 自定义焊盘的实心原语和锚区转换为局部整数纳米轮廓。 */
+/** 将 KiCad 自定义焊盘的有向原语和锚区转换为局部整数纳米轮廓。 */
 import { fractureIsland, type IPt } from "./fractureRing";
 import type { KicadArc } from "./types";
 import { atomAt, child, head, prop1, type KicadNode } from "./sexp";
@@ -127,23 +127,38 @@ function rectangle(part: KicadNode, width: number, rings: Pt2[][]): boolean {
   return true;
 }
 
-/** 实心圆先取整数半径，再加整数半笔宽。离散后才按圆心平移。 */
-function disk(part: KicadNode, width: number) {
+/** 先按整数半径离散圆盘或圆环，返回外缘，孔交给同一原语的并集输入。 */
+function disk(part: KicadNode, width: number, holes: Map<Pt2[], Pt2[][]>) {
   const c = child(part, "center"), e = child(part, "end");
   if (!c || !e || width < 0) return;
   const a = iu(c), b = iu(e);
   const distance = Math.hypot(b.x - a.x, b.y - a.y);
   const centerRadius = Math.max(1, kiRound(Math.min(distance, 2147483647 / 2)));
   const half = Math.trunc(width / 2);
-  // TransformRingToPolygon 在内半径非正时与实心圆共用离散规则。有孔的环仍走复合路径。
-  if (prop1(part, "fill") !== "yes" && centerRadius > half) return;
-  const radius = centerRadius + half;
-  return kicadCircleRing(iuToMm(2 * radius)).map(p => mm(a.x + mmToIu(p.x), a.y + mmToIu(p.y)));
+  // 孔径仅由原始半径和整除后的半线宽决定，1 nm 的正内半径仍是孔。
+  const inner = centerRadius - half;
+  const solid = ["yes", "solid", "true"].includes(prop1(part, "fill")) || inner <= 0;
+  if (!solid && width === 0) return;
+  // 奇数纳米的环宽将余量放在外侧。原语和锚盘的外缘都使用内接圆。
+  const radius = solid ? centerRadius + half : inner + width;
+  const outer = kicadCircleRing(iuToMm(2 * radius)).map(p => mm(a.x + mmToIu(p.x), a.y + mmToIu(p.y)));
+  if (!solid) {
+    // TransformCircleToPolygon 的外切孔先按原半径选段数，再加外切补偿。
+    const sides = Math.ceil(count(inner, accuracy, turn) / 8) * 8;
+    const r = inner + delta(inner, sides);
+    const hole: Pt2[] = [];
+    // 以半步角起笔，在局部坐标舍入之后再平移到整数圆心。
+    for (let i = 0; i < sides; ++i) {
+      const angle = (i + .5) * turn / sides;
+      hole.push(mm(a.x + kiRound(r * Math.cos(angle)), a.y - kiRound(r * Math.sin(angle))));
+    }
+    holes.set(outer, [hole]);
+  }
+  return outer;
 }
 
 /** 单个原语可有圆弧和真实笔宽，不按顶点数或面积推断其类型。 */
 function primitive(part: KicadNode, width: number, parseArc: ReadArc): Pt2[] | undefined {
-  if (head(part) === "gr_circle") return disk(part, width);
   if (head(part) === "gr_arc" && width > 0) {
     if (child(part, "mid")) return arcPoints(part, width);
     const arc = parseArc(part, true);
@@ -182,7 +197,7 @@ function primitive(part: KicadNode, width: number, parseArc: ReadArc): Pt2[] | u
 type ReadArc = (node: KicadNode, withLegacyMid: boolean) => KicadArc | undefined;
 
 /** Clipper 并集的外环为正，孔为负。多个外环不能丢弃任意一个。 */
-function linkedFace(paths: Pt2[][]): Pt2[] | undefined {
+export function linkedFace(paths: Pt2[][]): Pt2[] | undefined {
   const holes: IPt[][] = [];
   let outer: IPt[] | undefined;
   for (const path of paths) {
@@ -207,6 +222,8 @@ export function padFace(primitives: KicadNode, anchor: string, w: number, h: num
   const x = -Math.trunc(width / 2), y = -Math.trunc(height / 2);
   const rings = [anchor === "circle" ? kicadCircleRing(w)
     : [mm(x, y), mm(x + width, y), mm(x + width, y + height), mm(x, y + height)]];
+  // 以原语自身的外环作键，几何相同的两个圆也各自携带内孔。
+  const holes = new Map<Pt2[], Pt2[][]>();
   for (const part of primitives.kids) {
     if (!part.isList) continue;
     const widthIu = mmToIu(readWidth(part, 0));
@@ -214,12 +231,12 @@ export function padFace(primitives: KicadNode, anchor: string, w: number, h: num
       if (!rectangle(part, widthIu, rings)) return;
       continue;
     }
-    const path = primitive(part, widthIu, parseArc);
+    const path = head(part) === "gr_circle" ? disk(part, widthIu, holes) : primitive(part, widthIu, parseArc);
     if (!path || path.length < 3) return;
     rings.push(path);
   }
   if (rings.length === 1) return;
-  const out = padUnionMm(rings);
+  const out = padUnionMm(rings, holes);
   if (out.length === 1 && out[0].length >= 3) return out[0];
   if (out.length > 1) return linkedFace(out);
 }

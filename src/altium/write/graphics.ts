@@ -2,6 +2,7 @@ import type { AltiumBoard, AltiumLine, AltiumPt } from "../types.js";
 import { AltiumFontType, AltiumStrokeFont } from "../types.js";
 import { isAltiumCopperLayer, LayerType, mapAltiumLayerId, mmToStore } from "../layers.js";
 import { TableId, WriteCtx } from "./context.js";
+import { writeRoutedArc } from "./traces.js";
 import { maskContour } from "./maskContour.js";
 import { resolveFontId } from "./fonts.js";
 
@@ -68,6 +69,11 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
     if (layerId == null || !(arc.radiusMm > 0)) continue;
     // 铜层禁布由源 KEEPOUT 指定。有效整圆不能因笔宽较小而被删除。
     if (isAltiumCopperLayer(arc.altiumLayer) && arc.keepout) {
+      continue;
+    }
+    // 带网铜弧已具有唯一路径，不重复写入图形。阻焊投影仍单独消费源弧。
+    if (writeRoutedArc(ctx, arc)) {
+      ++ctx.stats.arcWritten;
       continue;
     }
     // Overlay 整圆 Arc：一律 graphic_path 暗描边（正式 WIDTH）。

@@ -224,12 +224,12 @@ export function shapeFlagsFor(
       const cornerRMm = (pct / 100) * halfMin;
       // pct≥100 仅等边才收成圆。不等边满圆角是胶囊圆角矩形（AD049 0.3×1.448 r=0.15），
       // 金标 %AMROUNDEDRECT，勿写成 C。
-      if (cornerRMm >= halfMin - 1e-9 && Math.abs(sizeXMm - sizeYMm) < 1e-4) {
+      if (pct >= 100 && sizeXMm === sizeYMm) {
         return { isCircle: true, isOval: false, cornerRMm: 0 };
       }
       return { isCircle: false, isOval: false, cornerRMm };
     }
-    if (Math.abs(sizeXMm - sizeYMm) < 1e-4) {
+    if (sizeXMm === sizeYMm) {
       return { isCircle: true, isOval: false, cornerRMm: 0 };
     }
     // 其余 ROUND 不等边：%ADD…O,% 胶囊（EQFP / 通孔安装孔）。
@@ -381,8 +381,8 @@ export interface AltiumRegion {
   /** Owner component index (Regions6 body[7..8]); −1 = free. */
   compIndex?: number;
   /**
-   * ASCII `PADINDEX`（焊盘 INDEXFORSAVE）。Region 常夹在 Pads 流中间，
-   * 提交时 pads[] 尚未齐；扫完后 `resolveAsciiRegionCompFromPads` 再映到 compIndex。
+   * 由 ASCII 的一基 PADINDEX 换算出的零基下标，未引用时不设置。
+   * Region 可以夹在 Pad 记录之间，扫完后统一解析组件和网络。
    */
   padIndex?: number;
   /**

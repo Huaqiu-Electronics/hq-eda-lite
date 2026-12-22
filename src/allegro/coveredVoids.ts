@@ -127,6 +127,55 @@ function covers(cover: Material, target: Box, skip = -1): boolean {
   return inside;
 }
 
+/** 沿长圆轴取 u，垂直方向取 v。仅在同网岛有一条直边完整横切两段半圆时裁孔。 */
+function trimSlot(hole: AllegroPt[], owner: number, group: Material[]): AllegroPt[] {
+  const target = obround(hole);
+  if (!target || hole.some(p => p.widthMm !== 0)) return hole;
+  const ends = (hole.length === 5 ? hole.slice(1) : hole).filter(p => p.isArc);
+  const vertical = mmToStore(ends[0]!.cxMm) === mmToStore(ends[1]!.cxMm);
+  const u = (p: Pt) => vertical ? p.y : p.x, v = (p: Pt) => vertical ? p.x : p.y;
+  const arc = hole.find(p => p.isArc)!;
+  const radius = mmToStore(arc.radiusMm);
+  const mid = mmToStore(vertical ? arc.cxMm : arc.cyMm);
+  const points = chordRing(hole);
+  const lo = Math.min(...points.map(u)), hi = Math.max(...points.map(u));
+  // 只在原生 DBU 范围内求交，未量化的半径不由弦长重新估计。
+  const sq = (n: number) => BigInt(n) ** 2n;
+  let result: AllegroPt[] | undefined;
+  for (const s of group) {
+    if (s.key === owner || !intersects(s.box,target) || s.excluded.some(b => intersects(b,target))) continue;
+    let cut: number | undefined, inside = false, valid = true;
+    for (let i = 0; i < s.outer.length; ++i) {
+      const p = s.outer[i]!, q = s.outer[(i+1)%s.outer.length]!;
+      const x = u(p), y = v(p), dx = u(q)-x, dy = v(q)-y;
+      const det = (a: number,b: number) => BigInt(dx)*BigInt(b-y) - BigInt(dy)*BigInt(a-x);
+      // 在左侧圆心的下端点发射水平射线，确定哪一侧有铜。
+      if ((y > mid-radius) !== (v(q) > mid-radius) &&
+          (dy > 0 ? det(lo,mid-radius) > 0n : det(lo,mid-radius) < 0n)) inside = !inside;
+      if (!intersects(bounds([p,q]),target)) continue;
+      // 两圆心同侧，且到直线的垂距均严格大于半径，则整条边与长圆凸包分离。
+      const a = det(lo,mid), b = det(hi,mid), limit = sq(radius)*(sq(dx)+sq(dy));
+      if (a*b > 0n && a*a > limit && b*b > limit) continue;
+      const left = lo - Math.min(x,u(q)), right = Math.max(x,u(q)) - hi;
+      const span = sq(radius)-sq(y-mid);
+      if (cut !== undefined || dy !== 0 || span <= 0n || left <= 0 || right <= 0 ||
+          sq(left) <= span || sq(right) <= span) { valid = false; break; }
+      cut = y;
+    }
+    if (!valid || cut === undefined) continue;
+    if (result) return hole;
+    const k = cut, extension = Math.sqrt(Number(sq(radius)-sq(k-mid)));
+    // 仅移动被覆盖侧的两个切点，端点携带的入弧保留方向、圆心和半径。
+    result = hole.map(p => {
+      const pt = {x:mmToStore(p.xMm), y:mmToStore(p.yMm)};
+      if ((v(pt) < k) !== inside) return {...p};
+      const end = u(pt) === lo ? lo-extension : hi+extension;
+      return {...p, xMm:(vertical ? k : end)/1e6, yMm:(vertical ? end : k)/1e6};
+    });
+  }
+  return result ?? hole;
+}
+
 function materialFor(p: AllegroPoly): Material | undefined {
   if (!p.sourceKey) return;
   const outer = chordRing(p.pts);
@@ -177,7 +226,7 @@ export function normalizeCoveredAllegroVoids(board: AllegroBoard): void {
     if (group) group.push(material);
     else groups.set(key, [material]);
   }
-  let removed = 0, reduced = 0;
+  let removed = 0, reduced = 0, clipped = 0;
   for (const p of board.pours) {
     if (!p.sourceKey || !p.netName || board.plotNegByLayer[p.layerIndex]) continue;
     const group = groups.get(`${p.layerIndex}:${p.netName}`);
@@ -191,6 +240,10 @@ export function normalizeCoveredAllegroVoids(board: AllegroBoard): void {
       const redundant = rect && group.some((s) => s.key !== p.sourceKey && covers(s, rect));
       if (redundant) removed++;
       return !redundant;
+    }).map(hole => {
+      const slot = trimSlot(hole,p.sourceKey!,group);
+      if (slot !== hole) clipped++;
+      return slot;
     });
     // The editable boundary keeps its original holes; only plotted ACTUAL is normalized.
     if (normalized.length !== p.holes.length || normalized.some((h,i) => h !== p.holes[i])) {
@@ -198,6 +251,7 @@ export function normalizeCoveredAllegroVoids(board: AllegroBoard): void {
       p.holes = normalized;
     }
   }
+  if (clipped) board.notes.push(`ACTUAL 同网部分覆盖的长圆 VOID：${clipped}`);
   if (removed) board.notes.push(`ACTUAL 同网实铜完整覆盖的矩形或长圆 VOID：${removed}`);
   if (reduced) board.notes.push(`ACTUAL 同网同心孔取交集：${reduced}`);
 }

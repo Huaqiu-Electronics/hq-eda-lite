@@ -3,7 +3,7 @@
  * Copper FIG_SHAPE rings retain native line/arc records in pad_geometry_contour_segment.
  */
 
-import { positionDbu } from "./position.js";
+import { padContourDbu, positionDbu } from "./position.js";
 import { writePadGeometryContour } from "../../board/padContour.js";
 import { LayerType } from "../../kicad/layers.js";
 import { mmToStore } from "../layers.js";
@@ -685,8 +685,8 @@ export function padGeometryWriter(ctx: WriteCtx, stackNode: string, top: number,
     const writeNativeRing = (ring: AllegroPt[], seq: number) => {
       if (ring.length < 3) return;
       const first = ring[0]!, last = ring[ring.length - 1]!;
-      const closed = mmToStore(first.xMm) === mmToStore(last.xMm) &&
-        mmToStore(first.yMm) === mmToStore(last.yMm);
+      const closed = padContourDbu(first.xMm) === padContourDbu(last.xMm) &&
+        padContourDbu(first.yMm) === padContourDbu(last.yMm);
       const n = closed ? ring.length - 1 : ring.length;
       if (n < 3 && !ring[1]!.isArc && !last.isArc) return;
       const cid = ctx.edit.nextId("pad_geometry_contour", TableId.PadGeometryContour);
@@ -699,9 +699,9 @@ export function padGeometryWriter(ctx: WriteCtx, stackNode: string, top: number,
         ctx.edit.table("pad_geometry_contour_segment").add({
           id: ctx.edit.nextId("pad_geometry_contour_segment", TableId.PadGeometryContourSegment),
           contour_id: cid, seq_no: String(i - 1), segment_type: b.isArc ? "2" : "1",
-          x1: String(mmToStore(a.xMm)), y1: String(mmToStore(a.yMm)),
-          x2: String(mmToStore(b.xMm)), y2: String(mmToStore(b.yMm)),
-          cx: String(mmToStore(b.cxMm)), cy: String(mmToStore(b.cyMm)),
+          x1: String(padContourDbu(a.xMm)), y1: String(padContourDbu(a.yMm)),
+          x2: String(padContourDbu(b.xMm)), y2: String(padContourDbu(b.yMm)),
+          cx: String(padContourDbu(b.cxMm)), cy: String(padContourDbu(b.cyMm)),
           radius: String(mmToStore(b.radiusMm)), clockwise: b.clockwise ? "1" : "0",
         });
       }

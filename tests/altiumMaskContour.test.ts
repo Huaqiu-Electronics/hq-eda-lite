@@ -4,7 +4,7 @@ import { emptyAltiumBoard, type AltiumPt } from "../src/altium/types";
 import { parseAltiumRegions } from "../src/altium/areaScan";
 import { commitAsciiRegion } from "../src/altium/asciiRegion";
 import { fillAltiumSheet } from "../src/altium/primScan";
-import { offsetLinearMaskRegion, splitMaskBridge } from "../src/altium/write/regionMask";
+import { maskEdgeSweep, offsetLinearMaskRegion, splitMaskBridge } from "../src/altium/write/regionMask";
 import { maskContour } from "../src/altium/write/maskContour";
 import { pushAltiumToBoard } from "../src/altium/write/push";
 import { BoardEdit } from "../src/board/boardEdit";
@@ -212,6 +212,33 @@ test("linear mask offsets intersect the two incident edges at a reflex vertex", 
   const slot = [point(0,0), point(3,0), point(3,3), point(2,3), point(2,1),
     point(1.9,1), point(1.9,3), point(0,3)];
   assert.equal(offsetLinearMaskRegion(slot, gap, 0.04), undefined);
+});
+
+test("closed slots retain both tangent caps and every edge on the native mask layer", () => {
+  const gap = 0.1, resolution = 0.04;
+  const slot = [point(0,0), point(3,0), point(3,3), point(2,3), point(2,1),
+    point(1.9,1), point(1.9,3), point(0,3)];
+  const cap = maskEdgeSweep(slot[0]!, slot[1]!, gap, resolution)!;
+  // 每个半圆八段，弦的中点到端点的距离恰为外扩量。
+  assert.equal(cap.length, 18);
+  for (let i = 0; i < 8; i++) {
+    const a = cap[i]!, b = cap[i + 1]!;
+    assert.ok(Math.abs(Math.hypot(a.xMm + b.xMm, a.yMm + b.yMm) / 2 - gap) < 1e-12);
+  }
+  assert.equal(maskEdgeSweep(slot[0]!, slot[0]!, gap, resolution), undefined);
+  assert.equal(maskEdgeSweep(slot[0]!, slot[1]!, gap, 0), undefined);
+  const src = emptyAltiumBoard();
+  src.regions.push({
+    name: "", netName: "", altiumLayer: 32, kind: 0, polyIndex: -1, keepout: false,
+    boardCutout: false, pts: slot, holes: [], arcResolutionMm: resolution,
+    solderMaskExpMode: 2, solderMaskExpMm: gap, pasteMaskExpMode: 0,
+  });
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  pushAltiumToBoard(src, edit);
+  const saved = new BoardEdit(edit.serialize());
+  const faces = saved.rows("area_figure").filter(r => r.figure_name?.startsWith("altium_mask_edge_"));
+  assert.equal(faces.length, slot.length);
+  assert.ok(faces.every(r => r.is_filled === "1" && !r.raw_geom_json));
 });
 
 test("an open reflex arc stays part of one contour after solder expansion", () => {

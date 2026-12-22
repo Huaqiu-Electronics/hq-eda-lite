@@ -203,11 +203,16 @@ export interface AllegroGfx {
    * film=只主层；side=主层+对应 Placement；side+all=再加 Placement All；
    * all3=Top+Bottom+All。
    */
+  filmMember172?: boolean;
   placementMember?: boolean;
+  filmMember16?: boolean;
+  placementAll?: boolean;
   placeWith?: "film" | "side" | "side+all" | "all3";
 }
 
 export interface AllegroText {
+  filmMember16?: boolean;
+  placementAll?: boolean;
   strokeGridMm?: number;
   text: string;
   refdes?: string;
@@ -230,7 +235,7 @@ export interface AllegroText {
   angleDeg: number;
   onBottom?: boolean;
   /** silk | assembly | dimension | tooling — maps to graphic_label layer. */
-  use?: "placement" | "silk" | "assembly" | "dimension" | "tooling" | "etch";
+  use?: "pastemask" | "soldermask" | "placement" | "silk" | "assembly" | "dimension" | "tooling" | "etch";
   /** use=etch 时的铜层序号（源 ETCH subclass，0=TOP）。 */
   copperLayer?: number;
   /** PACKAGE 纯数字针号（可兼写 PLACE；BOARD 丝印数字勿兼写）。 */
@@ -241,6 +246,7 @@ export interface AllegroText {
 
 export interface AllegroBoard {
   explicitPlacementTop?: boolean;
+  drillSymbols?: {xMm:number; yMm:number; diameterMm:number; letter:string; widthMm:number}[];
   sourcePath: string;
   versionText: string;
   magic: number;
@@ -266,23 +272,23 @@ export interface AllegroBoard {
    */
   suppressDynamicByLayer: boolean[];
   /**
-   * Cadence「Plot negative YES」per copper layer → layer_stack.plot_negative='1'.
+   * BRD FILM「Plot negative YES」per copper layer → layer_stack.plot_negative='1'.
    */
   plotNegByLayer: boolean[];
   /**
-   * 金标胶片 ETCH 在 PIN/VIA CLASS 之后 → layer_stack.fpc_layer='etch_after_pads'。
+   * BRD 铜胶片 ETCH 在 PIN/VIA CLASS 之后 → layer_stack.fpc_layer='etch_after_pads'。
    * 导出只读该字段，不读 Gerber 头。
    */
   etchAfterPadsByLayer: boolean[];
   /**
-   * 金标铜胶片 G04 含 BOARD GEOMETRY/OUTLINE → layer_stack.fpc_layer 含 film_outline。
+   * BRD 铜胶片 含 BOARD GEOMETRY/OUTLINE → layer_stack.fpc_layer 含 film_outline。
    * 导出只读该字段，把已导入板框描到对应铜层。
    */
   filmOutlineByLayer: boolean[];
-  /** 同胶片头 UndefLineWidth=0：源宽 0 的 film outline 链不出笔画。 */
+  /** 同片原生笔宽=0：源宽 0 的 film outline 链不出笔画。 */
   filmUndefZeroByLayer: boolean[];
   /**
-   * 金标铜胶片 G04 含 BOARD GEOMETRY/TOOLING_CORNERS → layer_stack.fpc_layer 含 film_tooling。
+   * BRD 铜胶片 含 BOARD GEOMETRY/TOOLING_CORNERS → layer_stack.fpc_layer 含 film_tooling。
    * 导出只读该字段，把已导入 0xFA 工艺字画到对应铜层。
    */
   filmToolingByLayer: boolean[];

@@ -70,6 +70,13 @@ test("a collapsed line ring has no area while an arc and its chord enclose coppe
   const actual = empty.rows("copper_pour_geometry").find(g => g.geom_role === "ACTUAL");
   assert.equal(actual?.fill_state, "0");
   assert.ok(empty.rows("copper_pour_region").every(r => r.geometry_id !== actual?.id));
+  // 斜线往返有多个不同坐标，但不能生成虚假的铜岛。
+  const line = [0, 2, 3, 4, 2, 0].map(x => ({ ...a!, xMm: x, yMm: 1 + 2 * x }));
+  assert.equal(write(1, [{ ...island, pts: line }]).rows("copper_pour")[0]!.is_filled, "0");
+  // 两瓣面积相消的交叉轮廓仍有非共线顶点，须保留。
+  const pts = square(1, 2);
+  assert.equal(write(1, [{ ...island, pts: [pts[0]!, pts[2]!, pts[1]!, pts[3]!] }])
+    .rows("copper_pour")[0]!.is_filled, "1");
   // 半圆保留原生弧，细分闭合弦只为满足下游三顶点约束。
   const arc = { ...b!, isArc: true, cxMm: 2, cyMm: 0, radiusMm: 1 };
   const filled = write(1, [{ ...island, pts: [a!, arc], arcResolutionMm: 0.001 }]);

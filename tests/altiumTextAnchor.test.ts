@@ -2,7 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { emptyText, fillAsciiText } from "../src/altium/asciiText";
 import { parseAltiumTexts } from "../src/altium/textScan";
-import type { AltiumText } from "../src/altium/types";
+import { AltiumFontType, emptyAltiumBoard, type AltiumText } from "../src/altium/types";
+import { BoardEdit } from "../src/board/boardEdit";
+import { buildEmptyHqpcbx } from "../src/kicad/skeleton";
+import { pushAltiumToBoard } from "../src/altium/write/push";
+import { projectToGerberFiles } from "../src/export/toGerbv";
 
 // 只改变框标志、缓存宽度和捕捉选项。X/Y 是自由文字的落笔原点，不能再加笔宽。
 function readBoth(frame: boolean, width: number, snap: boolean, font = 1, explicit = true) {
@@ -147,7 +151,7 @@ test("unframed centered TrueType stores the explicit anchor regardless of cached
       assert.deepEqual(t.inkSize, present && snap
         ? { widthMm: 300 * 0.0254, heightMm: 12.3457 * 0.0254 } : undefined);
       assert.deepEqual([t.xMm, t.yMm, t.textAlign, t.textBaseline], present && snap
-        ? [0, 4.572, "center", "middle"] : [2.54, 5.08, "left", "bottom"]);
+        ? [0, 4.572, "center", "middle"] : [2.54, 5.08, "left", "baseline"]);
     }
   }
 });
@@ -240,7 +244,7 @@ test("a free negative label follows its baseline and border instead of the saved
 
 test("free TrueType ink has a separate size and lower left anchor in both encodings", () => {
   // 左下角落在板原点，基线高于它。刻意让字号、墨区和实际框使用不同的量。
-  for (const mode of ["free", "frame", "union", "margin", "rotated", "legacy", "component"]) {
+  for (const mode of ["free", "frame", "union", "single", "surrogate", "margin", "rotated", "mirror", "legacy", "component"]) {
     const data = Buffer.alloc(257);
     data[0] = 5;
     data.writeUInt32LE(252, 1);
@@ -253,39 +257,106 @@ test("free TrueType ink has a separate size and lower left anchor in both encodi
     // 使用源文件的组件空值，区分自由文字和第零号组件。
     b.writeUInt16LE(mode === "component" ? 0 : 0xffff, 7);
     b.writeInt32LE(20000, 17);
-    b.writeInt32LE(400000, 21);
+    b.writeInt32LE(400001, 21);
     b.writeDoubleLE(mode === "rotated" ? 90 : 0, 27);
+    b[35] = mode === "mirror" ? 1 : 0;
     b.writeInt32LE(mode === "margin" ? 10000 : 0, 111);
     b.writeInt32LE(mode === "union" ? 2 : 0, 119);
-    b.writeInt32LE(1200000, 124);
-    b.writeInt32LE(300000, 128);
+    b.writeInt32LE(1200001, 124);
+    b.writeInt32LE(300001, 128);
     const rows: AltiumText[] = [];
-    parseAltiumTexts(data, new Map([[0, "Ab"]]), rows, null);
+    // 两个 UTF-16 单元可能是一个补充平面的码点，也可能是有字距的两个字符。
+    const value = mode === "single" ? "A" : mode === "surrogate" ? "𠀀" : "Ab";
+    parseAltiumTexts(data, new Map([[0, value]]), rows, null);
     const ascii = emptyText();
     const attrs = new Map(Object.entries({
-      LAYER: "TOPOVERLAY", TEXT: "Ab", TEXTKIND: "1", X: "0mil", Y: "2mil", HEIGHT: "40mil",
+      LAYER: "TOPOVERLAY", TEXT: value, TEXTKIND: "1", X: "0mil", Y: "2mil", HEIGHT: "40.0001mil",
       ADVANCESNAPPING: String(mode !== "legacy"), TTFINVERTEDTEXTJUSTIFY: "3",
       JUSTIFICATIONCENETERX: "0mil", JUSTIFICATIONCENETERY: "0mil",
-      ROTATION: mode === "rotated" ? "90" : "0", COMPONENT: mode === "component" ? "0" : "",
+      MIRROR: String(mode === "mirror"), ROTATION: mode === "rotated" ? "90" : "0", COMPONENT: mode === "component" ? "0" : "",
       MULTILINE: String(mode === "frame"), UNIONINDEX: mode === "union" ? "2" : "0",
       TEXTBORDERMARGIN: mode === "margin" ? "1mil" : "0mil",
-      INVRECTWIDTH: "120mil", INVRECTHEIGHT: "30mil",
+      INVRECTWIDTH: "120.0001mil", INVRECTHEIGHT: "30.0001mil",
     }));
     assert.ok(fillAsciiText(attrs, ascii).ok);
     for (const t of [rows[0]!, ascii]) {
-      if (mode !== "free") {
+      if (mode !== "free" && mode !== "rotated" && mode !== "mirror") {
+        // 联合只保留捕捉点，不用显示矩形约束自然字距。旧记录则沿用基线。
+        if (mode === "union" || mode === "single" || mode === "surrogate") {
+          assert.equal(t.text, value);
+          assert.deepEqual([t.xMm, t.yMm, t.textBaseline], [0, 0, "bottom"]);
+          assert.equal(t.heightMm, 40.0001 * 0.0254);
+        }
+        if (mode === "legacy") assert.deepEqual([t.yMm, t.textBaseline], [0.0508, "baseline"]);
         assert.equal(t.inkSize, undefined, mode);
         continue;
       }
       // 自由墨区不创建排版框。零值捕捉点与缺失值必须分开处理。
       assert.deepEqual([t.xMm, t.yMm, t.boxWidthMm, t.boxHeightMm], [0, 0, 0, 0]);
-      assert.ok(Math.abs(t.inkSize!.widthMm - 3.048) < 1e-9);
-      assert.ok(Math.abs(t.inkSize!.heightMm - 0.762) < 1e-9);
-      assert.ok(Math.abs(t.heightMm - 1.016) < 1e-9);
+      // 多出的一个 AU 不能在导入时被吸附到整 mil，否则跨标签网格校验会失真。
+      assert.equal(t.inkSize!.widthMm, 120.0001 * 0.0254);
+      assert.equal(t.inkSize!.heightMm, 30.0001 * 0.0254);
+      assert.equal(t.heightMm, 40.0001 * 0.0254);
+      assert.equal(t.mirrored, mode === "mirror");
     }
     attrs.delete("JUSTIFICATIONCENETERY");
     const incomplete = emptyText();
     assert.ok(fillAsciiText(attrs, incomplete).ok);
     assert.equal(incomplete.inkSize, undefined);
+  }
+});
+
+test("bottom center uses the declared axes, even for a mirrored quarter turn", () => {
+  const attrs = new Map(Object.entries({
+    LAYER: "BOTTOMSOLDER", TEXT: "g", TEXTKIND: "1", USETTFONTS: "TRUE",
+    X: "200mil", Y: "110mil", HEIGHT: "100mil", ADVANCESNAPPING: "TRUE",
+    MIRROR: "TRUE", ROTATION: "270", TTFINVERTEDTEXTJUSTIFY: "6",
+    JUSTIFICATIONCENETERX: "0mil", JUSTIFICATIONCENETERY: "80mil",
+    INVRECTWIDTH: "180mil", INVRECTHEIGHT: "90mil",
+  }));
+  const text = emptyText();
+  assert.ok(fillAsciiText(attrs, text).ok);
+  assert.deepEqual([text.xMm, text.yMm, text.textAlign, text.textBaseline],
+    [0, 2.032, "center", "bottom"]);
+  assert.equal(text.inkSize, undefined);
+  // 缺少任一轴都不能拼接存储落笔点与高级捕捉点。
+  attrs.delete("JUSTIFICATIONCENETERY");
+  const noAxis = emptyText();
+  assert.ok(fillAsciiText(attrs, noAxis).ok);
+  assert.equal(noAxis.xMm, 5.08);
+  assert.equal(noAxis.textAlign, "left");
+});
+
+test("free upright AD text uses natural ink at the anchor after reopening", () => {
+  function silk(mirror: boolean, width: number, size: number, bold = false) {
+    const board = emptyAltiumBoard();
+    const text = emptyText();
+    text.text = "Agy";
+    text.fontFamily = "Open Sans";
+    text.fmt.bold = bold;
+    text.fmt.fontType = AltiumFontType.TrueType;
+    text.mirrored = mirror;
+    text.heightMm = size;
+    // 模拟另一个显示设备保存了不同的宽高。编辑用的缓存仍可回读。
+    if (width) text.inkSize = { widthMm: width, heightMm: 0.4 };
+    board.texts.push(text);
+    const edit = new BoardEdit(buildEmptyHqpcbx(2));
+    pushAltiumToBoard(board, edit);
+    const saved = new BoardEdit(edit.serialize());
+    assert.equal(Number(saved.rows("graphic_label")[0]!.text_width_mm || 0), width * 1e6);
+    const project = { path: "", kind: "hqpcbx", rows: (name: string) => saved.rows(name),
+      tableNames: () => [], stepBlob: () => null };
+    const { files } = projectToGerberFiles(project, { vendor: "altium" });
+    const plot = String(files.find(f => f.name === "SilkTop.GTO")!.data);
+    assert.match(plot, /G36[*]/);
+    return plot;
+  }
+  for (const mirror of [true, false]) {
+    const reference = silk(mirror, 0, 2);
+    assert.equal(silk(mirror, 8, 2), reference);
+    // 字号仍应控制轮廓，即使两条记录显示框完全一样。
+    assert.notEqual(silk(mirror, 8, 3), reference);
+    // 粗体不能套用普通字面的度量约束，保持既有的墨区约束。
+    assert.notEqual(silk(mirror, 8, 2, true), silk(mirror, 0, 2, true));
   }
 });

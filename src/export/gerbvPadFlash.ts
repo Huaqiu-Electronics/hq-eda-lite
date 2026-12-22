@@ -5,7 +5,7 @@ import { ellipsePoly, kicadMaskCirclePoly, kicadMaskOvalPoly, kicadMaskRoundRect
   roundRectPoly, type Polyline } from "./geomSample";
 import { kiRound } from "../kicad/kicadGerberPlot";
 import { mergeCustomPadOutline } from "../kicad/customPadUnion";
-import { MM_TO_DBU, dbuMm, MASK_LAYER_TOP, MASK_LAYER_BOTTOM, PASTE_LAYER_TOP } from "./gerbvCommon";
+import { MM_TO_DBU, dbuMm, MASK_LAYER_TOP, MASK_LAYER_BOTTOM } from "./gerbvCommon";
 import { fillPolyPoints, fillRotatedPolyCcw } from "./gerbvShapeGeometry";
 
 type NmPt = { X: number; Y: number };
@@ -217,75 +217,29 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
         }
       }
       if (useMerged) {
-        // Allegro 顶面 tech FreePoly：正局部 Y 质心须 CCW 烘焙后锚 0°（SOT89 U2203）；
-        // 负 Y 质心勿 bake（SOTFL U1500）。bake 后再按烘焙 AABB 中心做 X 镜像，
-        // 否则 270° 厚端落右侧，金标 MACRO 厚端在左（PMT/SMT/TOP 同带双 blob）。
-        const lidNow = Number(p.layer);
-        const orthogRot =
-          Math.abs(((normAngle % 180) + 180) % 180 - 90) < 0.05;
-        const localCyMean =
-          mergedPts.length > 0
-            ? mergedPts.reduce((s, q) => s + q.y, 0) / mergedPts.length
-            : 0;
-        // 仅钢网/阻焊 tech 层 bake。顶铜（lid 0）金标 MACRO 是未镜像局部轮廓：
-        // 全板复测 bake→不 bake：21 0.470→0、46 0.325→0、29 41.9→23.7、42 0.188→0.010，
-        // 12/14/28/33/41 同降，43/44/45/47 持平；无一板变差。
-        const allegroBake =
-          exportProfile.vendor === "allegro" &&
-          orthogRot &&
-          customMerged &&
-          localCyMean > 0 &&
-          (lidNow === PASTE_LAYER_TOP ||
-            lidNow === MASK_LAYER_TOP ||
-            lidNow === 2004 ||
-            lidNow === 2006);
-        const bakeReflectMm = (pts: { x: number; y: number }[]) => {
-          const baked = pts.map((q) => ({
-            x: q.x * cos - q.y * sin,
-            y: q.x * sin + q.y * cos,
-          }));
-          let minX = Infinity;
-          let maxX = -Infinity;
-          for (const q of baked) {
-            minX = Math.min(minX, q.x);
-            maxX = Math.max(maxX, q.x);
-          }
-          if (!(maxX > minX) || !Number.isFinite(minX)) return baked;
-          const cx = 0.5 * (minX + maxX);
-          return baked.map((q) => ({ x: 2 * cx - q.x, y: q.y }));
+        // Allegro 的各层轮廓都以 pin 为原点，先按安装面镜像局部 X，再旋转到板坐标。
+        // 光圈、合并阻焊与区域填充共享此变换，偏心图形的原点也保持不变。
+        const allegro = exportProfile.vendor === "allegro";
+        const padMirrored = Boolean((p as { mirrored?: boolean }).mirrored);
+        const toBoardOffset = (point: { x: number; y: number }) => {
+          const x = allegro && padMirrored ? -point.x : point.x;
+          const y = point.y;
+          const s = allegro ? sin : -sin;
+          return { x: x * cos - y * s, y: x * s + y * cos };
         };
-        // min_width>0 时阻焊开窗必须进 G36 合并。AMFreePoly 比较器整块不落墨
-        // （002 U15 热焊盘约 7.8 mm²）。须与 paste bake 同路径，勿在 bake 前用 -angle 早退。
         const maskLid = Number(p.layer);
         if (
           maskAsPolyFlag &&
           !clear &&
           (maskLid === MASK_LAYER_TOP || maskLid === MASK_LAYER_BOTTOM)
         ) {
-          if (allegroBake) {
-            const baked = bakeReflectMm(
-              mergedPts.map((q) => ({
-                x: q.x / MM_TO_DBU,
-                y: q.y / MM_TO_DBU,
-              })),
-            );
-            pushMaskOpening(
-              maskLid,
-              baked.map((q) => ({
-                X: Math.round(p.x + q.x * MM_TO_DBU),
-                Y: Math.round(p.y + q.y * MM_TO_DBU),
-              })),
-            );
-          } else {
-            // custom 旋转与 FreePoly 的 rot=-angle 一致（异于普通 pad 的 +angle）。
-            pushMaskOpening(
-              maskLid,
-              mergedPts.map((q) => ({
-                X: Math.round(p.x + q.x * cos + q.y * sin),
-                Y: Math.round(p.y - q.x * sin + q.y * cos),
-              })),
-            );
-          }
+          pushMaskOpening(
+            maskLid,
+            mergedPts.map((q) => {
+              const d = toBoardOffset(q);
+              return { X: Math.round(p.x + d.x), Y: Math.round(p.y + d.y) };
+            }),
+          );
           return;
         }
         const flashFreePoly = (
@@ -308,58 +262,18 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
         //（100 XTAL-5/6：Lite 270/180 vs 金标 90/0；SOT-89 相对角 0 勿加）。
         // KiCad 底面角已不再二次取反（0174 oval），此处再 +180 会把 0708
         // FreePoly 从金标 90/180 拧成 270/0。
-        const padMirrored = Boolean(
-          (p as { mirrored?: boolean }).mirrored,
-        );
         const localRot = Number(
           (p as { localRotDeg?: number }).localRotDeg || 0,
         );
-        if (padMirrored && !fromKicad) {
+        if (!allegro && padMirrored && !fromKicad) {
           const localMod = ((localRot % 180) + 180) % 180;
           if (localMod > 0.05 && localMod < 179.95) {
             rotDeg = (rotDeg + 180) % 360;
           }
         }
-        let flashPts = ptsMm;
-        if (allegroBake) {
-          flashPts = bakeReflectMm(ptsMm);
-          rotDeg = 0;
-        } else if (exportProfile.vendor === "allegro" && padMirrored) {
-          // 底面金标 MACRO = 局部轮廓先 X 镜像，再绕 pin 转 +world。
-          // 30 底面 0° 圆端在 −X；06 MACRO21 同样是局部 +X 圆端镜像后的 −X。
-          const mirroredPts = ptsMm.map((q) => ({ x: -q.x, y: q.y }));
-          const bakeDeg = ((normAngle % 360) + 360) % 360;
-          if (bakeDeg > 0.05 && bakeDeg < 359.95) {
-            const rad = (bakeDeg * Math.PI) / 180;
-            const c = Math.cos(rad);
-            const s = Math.sin(rad);
-            flashPts = mirroredPts.map((q) => ({
-              x: q.x * c - q.y * s,
-              y: q.x * s + q.y * c,
-            }));
-          } else {
-            flashPts = mirroredPts;
-          }
-          rotDeg = 0;
-        } else if (
-          exportProfile.vendor === "allegro" &&
-          Math.abs(rotDeg) > 0.05
-        ) {
-          // 顶面未镜像：金标 MACRO 顶点 = 局部轮廓绕 pin 旋转 +world。
-          // 30 U13 四向与金标 MACRO 一致；局部坐标已与 Artwork 同向。
-          const bakeDeg = ((normAngle % 360) + 360) % 360;
-          const rad = (bakeDeg * Math.PI) / 180;
-          const c = Math.cos(rad);
-          const s = Math.sin(rad);
-          flashPts = ptsMm.map((q) => ({
-            x: q.x * c - q.y * s,
-            y: q.x * s + q.y * c,
-          }));
-          rotDeg = 0;
-        }
-        // Allegro 钢网：具名多闪 syntheticPaste 仍 G36（比对器丢偏置 AM）；
-        // 普通 FIG22 膏改烘焙 0° FreePoly（对齐金标 MACRO；整层 G36 曾 PMT 针脚边环）。
-        // 阻焊勿跟进 G36（曾使 SMT 3.63→4.06 / SMB 0.27→0.35）。
+        // 顶点已映射到板坐标轴，光圈宏不再重复旋转。
+        const flashPts = allegro ? ptsMm.map(toBoardOffset) : ptsMm;
+        if (allegro) rotDeg = 0;
         const techAsG36 =
           exportProfile.vendor === "allegro" &&
           Boolean((p as { syntheticPaste?: boolean }).syntheticPaste);
@@ -372,20 +286,8 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
           return;
         }
         if (!clear) {
-          if (allegroBake) {
-            const xs = flashPts.map((q) => p.x + q.x * MM_TO_DBU);
-            const ys = flashPts.map((q) => p.y + q.y * MM_TO_DBU);
-            fillPolyPoints(img, xs, ys);
-          } else {
-            const allegroCcw = exportProfile.vendor === "allegro" && !padMirrored;
-            const xs = mergedPts.map((q) =>
-              allegroCcw ? p.x + q.x * cos - q.y * sin : p.x + q.x * cos + q.y * sin,
-            );
-            const ys = mergedPts.map((q) =>
-              allegroCcw ? p.y + q.x * sin + q.y * cos : p.y - q.x * sin + q.y * cos,
-            );
-            fillPolyPoints(img, xs, ys);
-          }
+          const offsets = mergedPts.map(toBoardOffset);
+          fillPolyPoints(img, offsets.map((q) => p.x + q.x), offsets.map((q) => p.y + q.y));
         }
         return;
       }

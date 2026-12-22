@@ -183,8 +183,9 @@ function splitContacts(ring: Pt2[]): Pt2[][] {
 }
 
 /** 矩形锚区与实心原语使用同向的整数路径，不加描边。 */
-export function padUnionMm(rings: Pt2[][]): Pt2[][] {
-  const paths = processPaths(rings.map(outer => ({ outer, holes: [] })), 0, 0, "pad");
+export function padUnionMm(rings: Pt2[][], holesByOuter = new Map<Pt2[], Pt2[][]>()): Pt2[][] {
+  // 按原语保留内孔绕向。所有环一次求并，避免把穿过孔的其他实心笔画扣掉。
+  const paths = processPaths(rings.map(outer => ({ outer, holes: holesByOuter.get(outer) ?? [] })), 0, 0, "pad");
   // 对应 V5 的 PreserveCollinear(false)。仅删除严格位于同一直线段内的中间点。
   const iu = (v: number) => BigInt(kiRound(v * KICAD_IU_PER_MM));
   return paths.map(path => path.filter((b, i) => {

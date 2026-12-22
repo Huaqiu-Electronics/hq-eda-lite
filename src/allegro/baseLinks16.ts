@@ -2,6 +2,8 @@ import { u32 } from "./buf.js";
 import { readBoundaryRing } from "./ring16.js";
 import type { AllegroBoard, AllegroPoly, AllegroPt } from "./types.js";
 
+type CopperBoard = Pick<AllegroBoard, "units" | "pours" | "nets" | "copperCount">;
+
 /** Native16 PTR_ARRAY has 100 physical slots. Its free list uses one-based links. */
 function liveKeys(data: Buffer, at: number) {
   if (at < 0 || at + 428 > data.length) return;
@@ -86,17 +88,17 @@ function permanentHoles(data: Buffer, units: AllegroBoard["units"], base: number
 }
 
 /** Keep each resolved ETCH island independent. Only an intact BOUNDARY group can supply its BASE. */
-export function linkBases16(data: Buffer, start: number, board: Pick<AllegroBoard, "units" | "pours" | "nets">) {
+export function linkBases16(data: Buffer, start: number, board: CopperBoard) {
   if (data.length >= 4 && u32(data, 0) >>> 16 === 0x13) linkBoundaries(data, start, board, 0);
 }
 
 /** 只接受已核实的 17.2 布局。17.4 的数组起点不同。 */
-export function linkBases172(data: Buffer, start: number, board: Pick<AllegroBoard, "units" | "pours" | "nets">) {
+export function linkBases172(data: Buffer, start: number, board: CopperBoard) {
   if (data.length >= 4 && (u32(data, 0) & 0xffffff00) === 0x140400) linkBoundaries(data, start, board, 4);
 }
 
 /** 共享身份、闭链与完整性校验。shift 只选择本版已知的段头及引用字段位置。 */
-function linkBoundaries(data: Buffer, start: number, board: Pick<AllegroBoard, "units" | "pours" | "nets">,
+function linkBoundaries(data: Buffer, start: number, board: CopperBoard,
                         shift: 0 | 4) {
   if (start < 0 || !board.pours.length) return;
   const bases = new Map<number, number>(), tables = new Map<number, number>();
@@ -110,6 +112,10 @@ function linkBoundaries(data: Buffer, start: number, board: Pick<AllegroBoard, "
   }
   for (let i = start; i + 24 <= data.length; i += 4) {
     const tag = u32(data, i), kind = tag & 0xffffff;
+    // 只有物理铜层中的 SHAPE / VOID 才可能是组成员。段载荷中的越界层号
+    // 须在判重前排除，TABLE、PTR_ARRAY 和 0x26 引用没有该层号字段。
+    if ((kind === 0x150028 || kind === 0x060028 || kind === 0x060228 ||
+        (tag & 0xff00ff) === 0x150034) && (tag >>> 24) >= board.copperCount) continue;
     if (kind === 0x150028 && i + 52 + shift <= data.length) index(bases, i);
     else if (kind === 0x060028 || kind === 0x060228) index(shapes, i);
     else if (tag === 0xc002c) index(tables, i);
@@ -125,7 +131,9 @@ function linkBoundaries(data: Buffer, start: number, board: Pick<AllegroBoard, "
   if (!bases.size) return;
   for (let i = start; i + 40 + shift <= data.length; i += 4) {
     const h = u32(data, i);
-    if (h !== 1 && h !== 0x40000001 && (h < 21 || h > 23)) continue;
+    // Native16 的直线 0x15 也可带位 30。端点按链序读取，只有弧段使用方向位。
+    const flaggedLine = shift === 0 && h === 0x40000015;
+    if (h !== 1 && h !== 0x40000001 && !flaggedLine && (h < 21 || h > 23)) continue;
     const owner = u32(data, i + 12);
     const hole = voids.get(owner) ?? -1;
     if (!bases.has(owner) && hole < 0) continue;
@@ -142,13 +150,20 @@ function linkBoundaries(data: Buffer, start: number, board: Pick<AllegroBoard, "
   const groups = new Map<number, Set<number>>();
   for (const [id, at] of bases) {
     if (at < 0) continue;
-    // Some boundaries reference a 0x26 record whose next key is the TABLE.
-    // Resolve both forms by key and require the TABLE to point back to this boundary.
-    const ref = u32(data, at + 48 + shift);
-    if (!ref || (links.has(ref) && tables.has(ref))) continue;
-    const link = links.get(ref);
-    if (link !== undefined && link < 0) continue;
-    const tableId = link === undefined ? ref : u32(data, link + 8);
+    // BOUNDARY 可直接指向 TABLE，也可经多条 0x26 的 next 到达。
+    // 链上任一键重复、类型冲突或成环，都不能发布这组岛的编辑边界。
+    let tableId = u32(data, at + 48 + shift);
+    const visited = new Set<number>();
+    while (tableId && links.has(tableId)) {
+      const link = links.get(tableId)!;
+      if (link < 0 || tables.has(tableId) || visited.has(tableId)) {
+        tableId = 0;
+        break;
+      }
+      visited.add(tableId);
+      tableId = u32(data, link + 8);
+    }
+    if (!tableId) continue;
     const table = tables.get(tableId) ?? -1;
     if (table < 0 || u32(data, table + 8) !== id) continue;
     const keys = shift ? members172(data, arrays, table, shapes, nets) : groupKeys(data, arrays, table);

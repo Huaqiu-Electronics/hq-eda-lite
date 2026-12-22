@@ -385,14 +385,6 @@ export function createGerbvPadState(context: GerbvSession & GerbvCopperState) {
       .filter((r) => String(r.padstack_name || "").toLowerCase().startsWith("ad_"))
       .map((r) => String(r.id)),
   );
-  // Pads6 无 APAD6 块 → 名含 `_ru0`：不按 Remove Unused 丢 mid（projectPin 的 def
-  // 是 symbol_pin_def，无 padstack_name，必须用 padstack_def_id 查）。
-  const keepUnusedMidPadstacks = new Set(
-    proj
-      .rows("padstack_def")
-      .filter((r) => String(r.padstack_name || "").includes("_ru0"))
-      .map((r) => String(r.id)),
-  );
   // Allegro padstack 关闭 Suppress unconnected internal pads → usage_raw 正式字段。
   const allegroKeepUnusedInternal = new Set(
     proj
@@ -459,33 +451,6 @@ export function createGerbvPadState(context: GerbvSession & GerbvCopperState) {
       dynamicEnds.add(endpoint(layer, net, segment.x2, segment.y2));
     }
   }
-  /** Slotted thru pads keep mid on all inners (AD004 GND oval slot=1.2). */
-  const slottedPadstacks = new Set(
-    proj
-      .rows("padstack_def")
-      .filter((r) => {
-        const name = String(r.padstack_name || "");
-        // stackKey embeds `_s{slotLen}`；slot>0 → `_s` 后非 0.0000
-        const m = /_s(\d+\.\d+)_/.exec(name);
-        return m != null && Number(m[1]) > 1e-6;
-      })
-      .map((r) => String(r.id)),
-  );
-  // 底层有同网铺铜的网络：最后一内层仍留 mid（AD004 VBUSIN@In4；顶层铺铜不对称）。
-  const botCopperKey =
-    copperOrder.length >= 2 ? copperOrder[copperOrder.length - 1]! : "";
-  const netsWithBotPour = new Set<string>();
-  if (botCopperKey) {
-    for (const row of proj.rows("copper_pour")) {
-      if (normalizeCopperLayerId(row.layer_id) !== botCopperKey) continue;
-      const net = String(row.net_id ?? "");
-      if (net && net !== "0") netsWithBotPour.add(net);
-    }
-  }
-  const lastInnerKey = (() => {
-    const inners = copperOrder.filter((k) => k !== copperOrder[0] && k !== botCopperKey);
-    return inners.length ? inners[inners.length - 1]! : "";
-  })();
   const distPointToSeg2 = (
     x: number,
     y: number,
@@ -631,11 +596,7 @@ export function createGerbvPadState(context: GerbvSession & GerbvCopperState) {
     plotNegClearMm,
     unusedMidByStack,
     outerCopperKeys,
-    keepUnusedMidPadstacks,
-    slottedPadstacks,
     layerHasTraceAt,
-    lastInnerKey,
-    netsWithBotPour,
     allegroKeepUnusedInternal,
     suppressConnected,
     flashPadOntoImage,

@@ -54,6 +54,16 @@ function padApertureMm(text: string): number {
   return altiumPlotMmFromAu(asciiLenAu(text));
 }
 
+// 零铜径仍可通过正外扩产生阻焊开窗。先验证源文本，缺失、坏值及舍入到零的小数均不是显式零。
+function explicitZeroPad(layer: number, props: PropMap): boolean {
+  if (layer !== 1 && layer !== 32 && layer !== 74) return false;
+  const zero = /^\s*[+-]?(?:0+\.?0*|\.0+)(?:e[+-]?\d+)?\s*(?:mm|mils?|in|inch|inches)?\s*$/i;
+  if (!zero.test(props.get("XSIZE") ?? "") || !zero.test(props.get("YSIZE") ?? "")) return false;
+  // 分层轴覆盖和孔径独立于主尺寸，不能被零主尺寸吞掉。
+  return ["HOLESIZE", "TOPXSIZE", "TOPYSIZE", "MIDXSIZE", "MIDYSIZE", "BOTXSIZE", "BOTYSIZE"]
+    .every(key => !props.get(key) || zero.test(props.get(key)!));
+}
+
 function asciiPadAxisMm(
   props: PropMap,
   primary: string,
@@ -284,7 +294,7 @@ export function commitAsciiPad(
       pad.holeOnlyPad = true;
       pad.sizeXMm = pad.drillMm;
       pad.sizeYMm = pad.drillMm;
-    } else {
+    } else if (!explicitZeroPad(pad.altiumLayer, props)) {
       return false;
     }
   }
@@ -438,9 +448,23 @@ export function commitAsciiPad(
       "manual";
     const csev = Number.parseInt((props.get("CSEV") ?? "").trim() || "0", 10);
     if (csev === 2 || modeMan) {
-      const man = asciiLenMm(props.get("SOLDERMASKEXPANSION_MANUAL") ?? "");
-      const cse = asciiLenMm(props.get("CSE") ?? "");
-      pad.solderExpMm = Math.abs(man) > 1e-9 ? man : cse;
+      const manual = props.get("SOLDERMASKEXPANSION_MANUAL") ?? "";
+      const cached = props.get("CSE") ?? "";
+      const man = asciiLenMm(manual);
+      // 分层 SPM 记录会把 CSE 换成保留值。没有顶阻焊条目时，显式手动零
+      // 表示按焊盘原尺寸开窗。底面独立的 CSB 和锡膏层都不能提供顶面外扩。
+      let manualZero = false;
+      if (asciiLenAu(cached) === -999989999 && /^[-+]?0+(?:\.0*)?\s*(?:mil[s]?|mm|in|inch|cm)?$/i.test(manual.trim())) {
+        for (let index = 0; ; ++index) {
+          const layer = props.get(`SPM${index}.LAYER`)?.trim().toUpperCase();
+          if (layer === "TOPSOLDER") break;
+          if (!layer) {
+            manualZero = index > 0;
+            break;
+          }
+        }
+      }
+      pad.solderExpMm = man !== 0 || manualZero ? man : asciiLenMm(cached);
       pad.solderFromRule = false;
     } else if (csev === 1 || props.has("CSE")) {
       // 跟规则缓存 CSE（与 Pads6 mode=1 man@90 同口径）。

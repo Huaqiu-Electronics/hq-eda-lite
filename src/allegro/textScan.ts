@@ -532,19 +532,22 @@ function collectEtchTexts(
   magic: number,
   fonts: Map<number, FontBlock>,
   copperCount: number,
+  filmWidths: ReadonlyMap<string,number>,
   boardSubToCopper?: Map<number, number>,
 ): AllegroText[] {
   const layout = layoutOf(magic);
-  const by31 = new Map<number, number>();
+  // 两个来源的正文键分别索引。板级同名子类不能覆盖 ETCH 记录。
+  const etchStrings = new Map<number, number>(), boardStrings = new Map<number, number>();
   for (let i = 0; i + kSGraphicSize <= data.length; i++) {
     if (data[i] !== kTypeSGraphic || data[i + 1] !== 0) continue;
-    if (data[i + 2] !== kClassEtchText && !(boardSubToCopper?.size && data[i + 2] === kClassBoard)) continue;
+    const cls = data[i + 2];
+    if (cls !== kClassEtchText && !(boardSubToCopper?.size && cls === kClassBoard)) continue;
+    const records = cls === kClassEtchText ? etchStrings : boardStrings;
     const key = u32(data, i + 4);
-    if (!key || by31.has(key)) continue;
-    by31.set(key, i);
+    if (key && !records.has(key)) records.set(key, i);
   }
-  const out: AllegroText[] = [];
-  if (!by31.size) return out;
+  const out: AllegroText[] = [], boardLabels: AllegroText[] = [];
+  if (!etchStrings.size && !boardStrings.size) return out;
   const seen = new Set<string>();
   for (let i = 0; i + layout.wrapSize <= data.length; i++) {
     if (data[i] !== kTypeStrWrap || data[i + 1] !== 0) continue;
@@ -554,7 +557,7 @@ function collectEtchTexts(
     if (!isEtch && boardCopper === undefined) continue;
     const sub = isEtch ? data[i + 3]! : boardCopper!;
     if (sub >= copperCount) continue;
-    const sgAt = by31.get(u32(data, i + layout.ptrOff));
+    const sgAt = (isEtch ? etchStrings : boardStrings).get(u32(data, i + layout.ptrOff));
     if (sgAt === undefined) continue;
     const body = readSgText(data, sgAt, layout.textOff);
     if (!body) continue;
@@ -562,18 +565,20 @@ function collectEtchTexts(
     const yMm = units.rawToMm(i32(data, i + layout.xyOff + 4));
     if (!Number.isFinite(xMm) || !Number.isFinite(yMm)) continue;
     if (Math.abs(xMm) > kCoordAbsMaxMm || Math.abs(yMm) > kCoordAbsMaxMm) continue;
-    const dedupe = `${sub}:${body}@${xMm.toFixed(3)},${yMm.toFixed(3)}`;
+    // 去重键保留源整数锚点，近邻文字不因毫米格式化而合并。
+    const dedupe = JSON.stringify([data[i+2],sub,body,i32(data,i+layout.xyOff),i32(data,i+layout.xyOff+4)]);
     if (seen.has(dedupe)) continue;
     seen.add(dedupe);
     const metrics = refdesMetrics(data, i, fonts);
-    out.push({
+    (isEtch ? out : boardLabels).push({
       text: body,
       xMm,
       yMm,
       heightMm: metrics.heightMm,
       charWidthMm: metrics.charWidthMm,
       advanceMm: metrics.advanceMm,
-      strokeMm: metrics.strokeMm,
+      // 铜片零宽文字保留未定义状态或使用明确的本层笔宽，不能由字高估算。
+      strokeMm: metrics.strokeFromZero ? (filmWidths.get(`ETCH/${sub}`) ?? 0) * units.unitToMm() : metrics.strokeMm,
       strokeFromZero: metrics.strokeFromZero,
       align: metrics.align,
       mirror: metrics.mirror,
@@ -583,7 +588,8 @@ function collectEtchTexts(
       copperLayer: sub,
     });
   }
-  return out;
+  // 与原生 collectEtchTexts 一致，先输出 ETCH，再按源顺序输出 BOARD GEOMETRY。
+  return out.concat(boardLabels);
 }
 
 /**
@@ -606,6 +612,7 @@ export function readTexts(board: AllegroBoard, data: Buffer, filmWidths: Readonl
     board.magic,
     fonts,
     board.copperCount,
+    filmWidths,
     boardSubToCopper,
   );
   board.texts = refs.concat(tooling, etchTexts);

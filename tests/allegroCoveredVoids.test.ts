@@ -29,6 +29,40 @@ function disk(r:number, x=0) {
   });
 }
 
+test("同网直边贯穿两个半圆时仅保留未覆盖侧的长圆弧段", () => {
+  for (const reverse of [true,false]) {
+    const ring = slot();
+    if (reverse) ring.push({...ring[0]!});
+    const board = fixture(ring), [owner,cover] = board.pours;
+    cover!.pts = [point(-5,-5),point(0.6,-5),point(0.6,5),point(-5,5)];
+    if (reverse) board.pours.reverse();
+    normalizeCoveredAllegroVoids(board);
+    const trimmed = owner!.holes[0]!;
+    assert.equal(trimmed.length,ring.length);
+    assert.deepEqual(trimmed.slice(0,4).map(p => [p.xMm,p.yMm]),[[1,-1],[0.6,-1.8],[0.6,1.8],[1,1]]);
+    assert.deepEqual(trimmed.filter(p => p.isArc).map(p => [p.cyMm,p.radiusMm,p.clockwise]),
+      [[-1,1,true],[1,1,true]]);
+    assert.equal(owner!.sourceHoles![0],ring);
+    normalizeCoveredAllegroVoids(board);
+    assert.deepEqual(owner!.holes,[trimmed]);
+  }
+});
+
+test("相切、多边切入、覆盖岛有孔或参与网络不同时不裁剪长圆", () => {
+  for (const mode of ["tangent","short","void","other","negative","second"]) {
+    const ring=slot(), board=fixture(ring), cover=board.pours[1]!;
+    const x=mode==="tangent" ? 1 : 0.6;
+    const y=mode==="short" ? 1.8 : 5;
+    cover.pts=[point(-5,-5),point(x,-5),point(x,y),point(-5,y)];
+    if (mode==="void") cover.holes.push(box(0.25));
+    if (mode==="other") cover.netName="PWR";
+    if (mode==="negative") board.plotNegByLayer[0]=true;
+    if (mode==="second") board.pours.push({...cover,sourceKey:3});
+    normalizeCoveredAllegroVoids(board);
+    assert.equal(board.pours[0]!.holes[0],ring,mode);
+  }
+});
+
 test("同心孔取交集只改变 ACTUAL，保留中心避让和各自的原始环",()=>{
   for (const reverse of [true,false]) {
     const original=disk(2), small=disk(1), b=fixture(original);

@@ -207,8 +207,12 @@ export type KicadPad = {
   solderPasteMarginMm: number;
   hasSolderPasteRatio: boolean;
   solderPasteRatio: number;
+  /** 倒角矩形和梯形的成面轮廓沿用标准焊盘的阻焊公差。 */
+  polygonFromStandardPad?: boolean;
   customAnchor: string;
   customPts: KicadPt[];
+  /** 局部实心多边形的描边，按工程公差构造阻焊后丢弃。 */
+  maskStrokes?: { widthIu: number; points: KicadPt[] }[];
   /**
    * KiCad `(padstack (mode front_inner_back|custom) (layer …))`。
    * 缺省空：全层共用顶层 size/shape。
@@ -384,6 +388,8 @@ export type KicadSetupDef = {
   solderMaskMarginMm: number;
   /** setup.solder_mask_min_width；>0 时 PlotSolderMaskLayer 走合并路径，走线开窗外扩计 2 次 margin。 */
   solderMaskMinWidthMm: number;
+  /** 工程 rules.max_error 在导入时转换为纳米，未提供时沿用 ARC_HIGH_DEF。 */
+  maxErrorIu?: number;
   hasSolderPasteMargin: boolean;
   solderPasteMarginMm: number;
   hasSolderPasteRatio: boolean;

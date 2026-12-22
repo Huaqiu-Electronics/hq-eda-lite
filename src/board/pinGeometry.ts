@@ -294,10 +294,10 @@ export function pinGeometry(project: Project, options: { formalPadsOnly?: boolea
         holeX,
         holeY,
         // 钻孔随引脚旋转，不继承单层铜盘的独立旋转。无铜层图元的槽也需要此角度。
-        // Altium HOLEROTATION / hole_rotation_deg 是相对焊盘的槽轴（AD019 90° → 金标竖槽）。
+        // hole_rotation_deg 是相对焊盘的钻孔角，默认零。重命名焊盘栈不应改变槽轴。
         drillAngle: (() => {
           const holeRot = Number(stack?.hole_rotation_deg) || 0;
-          const a = normAngle + (isAltium ? holeRot : 0);
+          const a = normAngle + holeRot;
           return Number.isFinite(a) ? ((a % 360) + 360) % 360 : 0;
         })(),
         // NPTH/机械孔优先；否则 padstack 级（FPT NonPlated 圆孔）。

@@ -149,6 +149,7 @@ function parsePad(node: KicadNode): KicadPad | null {
     number,
     attr: typ,
     shape: outShape,
+    polygonFromStandardPad: outShape !== shape || undefined,
     xMm: at.x,
     yMm: at.y,
     angleDeg: at.angle,
@@ -179,6 +180,15 @@ function parsePad(node: KicadNode): KicadPad | null {
     solderPasteRatio: spr ? numReal(atomAt(spr, 1)) : 0,
     customAnchor: outAnchor,
     customPts,
+    // 旧格式非板框多边形省略 fill 时仍为实心。只记录有笔宽的直边轮廓。
+    maskStrokes: primitives && !padstackNode ? children(primitives, "gr_poly").flatMap(poly => {
+      const widthIu = Math.round(readWidth(poly, 0) * 1e6);
+      const fill = prop1(poly, "fill");
+      if (widthIu <= 0 || (fill && fill !== "yes")) return [];
+      const points = readPts(poly);
+      if (points.length < 3 || points.some(p => p.isArc)) return [];
+      return [{ widthIu, points }];
+    }) : undefined,
     padstackMode: padstack?.mode || "",
     padstackLayers: padstack && Object.keys(padstack.layers).length ? padstack.layers : undefined,
   };
