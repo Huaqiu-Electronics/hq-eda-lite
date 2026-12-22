@@ -17,6 +17,7 @@ const {
   num,
   boardSpaceMm,
   ptMm,
+  loadNames,
 } = require("./drcCommon");
 const { segmentsToRing } = require("./DrcDiffCheck");
 
@@ -150,6 +151,7 @@ function runDrcHole(db, options = {}) {
   const designRule = new DesignRuleService(db);
   const copperRule = boardSpaceMm(db, designRule, DesignRuleObjectType.eHole, DesignRuleObjectType.eCopper);
   const holes = loadHoles(db);
+  const names = loadNames(db);
   /** @type {object[]} */
   const rows = [];
 
@@ -185,7 +187,8 @@ function runDrcHole(db, options = {}) {
       netB: "",
       refDesA: "",
       refDesB: "",
-      layer: "",
+      layer: names.layers.get(best.edge.layer) || String(best.edge.layer || ""),
+      layerId: best.edge.layer,
       actualValue: best.actualMm.toFixed(4),
       ruleValue: copperRule.toFixed(4),
       level: best.actualMm < copperRule * 0.5 ? "High" : "Medium",
