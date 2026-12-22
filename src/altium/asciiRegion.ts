@@ -1,0 +1,282 @@
+/** ASCII Polygon、独立 Region、孔与板框。板框和曲线沿用通用 VX 解析。 */
+import { altiumLayerFromName, fillPtsFromVxProps } from "./primScan.js";
+import { asciiBool, asciiLenAu, asciiLenMm, asciiLenMmFlash, asciiNetName, noteCopperLayer } from "./asciiFields.js";
+import { auToMmRaw, type PropMap } from "./util.js";
+import { bindRegionAngles } from "./types.js";
+import type { AltiumPad, AltiumPoly, AltiumPt, AltiumRegion } from "./types.js";
+import { polygonGrid } from "./polygonGrid.js";
+
+export function commitAsciiPolygon(
+  props: PropMap,
+  netNames: string[],
+  polys: AltiumPoly[],
+  state: { maxMidIdx: number; hasBottom: boolean },
+): boolean {
+  // 始终占位：Region POLYGON= 是 Polygon 记录序，跳过会挂错岛（同二进制 Polygons6）。
+  const empty: AltiumPoly = {
+    name: "",
+    netName: "",
+    altiumLayer: 1,
+    pts: [],
+    holes: [],
+    islands: [],
+  };
+  if (asciiBool(props.get("KEEPOUT") ?? "") || asciiBool(props.get("SHELVED") ?? "")) {
+    polys.push(empty);
+    return false;
+  }
+  const layer = altiumLayerFromName(props.get("LAYER") ?? "");
+  if (layer <= 0) {
+    polys.push(empty);
+    return false;
+  }
+  // 只有纯直线、可精确还原 AU 的输入才进入整数折返消减。
+  const pts = polygonGrid(props) ?? [];
+  // 带圆弧的源顶点仍需按 KIND 和圆心属性解析，不取端点连成弦。
+  if (!pts.length) fillPtsFromVxProps(props, asciiLenMm, pts);
+  if (pts.length < 3) {
+    polys.push(empty);
+    return false;
+  }
+  // 此处仅构造编辑边界。岛和孔由后续 Region 记录按源下标归并。
+  const poly: AltiumPoly = {
+    name: (props.get("NAME") ?? "").trim(),
+    netName: asciiNetName(netNames, props.get("NET") ?? ""),
+    altiumLayer: layer,
+    pts,
+    holes: [],
+    islands: [],
+  };
+  noteCopperLayer(layer, state);
+  polys.push(poly);
+  return true;
+}
+
+/** 避让岛主环：`MVXn`/`MVYn` 为二进制同款 AU（/10000→mil）。 */
+function fillPtsFromMvxProps(props: PropMap, pts: AltiumPt[]): void {
+  for (let i = 0; i < 65536; i++) {
+    const xKey = `MVX${i}`;
+    if (!props.has(xKey)) break;
+    pts.push({
+      xMm: auToMmRaw(Number.parseFloat((props.get(xKey) ?? "").trim() || "0")),
+      yMm: auToMmRaw(Number.parseFloat((props.get(`MVY${i}`) ?? "").trim() || "0")),
+      isArc: false,
+      cxMm: 0,
+      cyMm: 0,
+      radiusMm: 0,
+      clockwise: false,
+    });
+  }
+}
+
+/** 避让岛孔：`HnVXm`/`HnVYm`（AU）。 */
+function fillHolesFromHnVxProps(props: PropMap, holes: AltiumPt[][]): void {
+  for (let h = 0; h < 4096; h++) {
+    const x0 = `H${h}VX0`;
+    if (!props.has(x0)) break;
+    // 每个 H 编号归属于当前岛，不能将不同岛的孔收进全板列表。
+    const hole: AltiumPt[] = [];
+    for (let i = 0; i < 65536; i++) {
+      const xKey = `H${h}VX${i}`;
+      if (!props.has(xKey)) break;
+      hole.push({
+        xMm: auToMmRaw(Number.parseFloat((props.get(xKey) ?? "").trim() || "0")),
+        yMm: auToMmRaw(
+          Number.parseFloat((props.get(`H${h}VY${i}`) ?? "").trim() || "0"),
+        ),
+        isArc: false,
+        cxMm: 0,
+        cyMm: 0,
+        radiusMm: 0,
+        clockwise: false,
+      });
+    }
+    if (hole.length >= 3) holes.push(hole);
+  }
+}
+
+/**
+ * ShapeBased 的第 i 条弧从 VX[i] 到 VX[i+1]，末段回到 VX[0]。
+ * 保留每个显式接缝及其 AU 精度，即便它与上一点只相差一个源单位。
+ */
+function indexedShapePoints(props: PropMap): AltiumPt[] | undefined {
+  if (!asciiBool(props.get("ISSHAPEBASED") ?? "")) return;
+  const n = Number(props.get("MAINCONTOURVERTEXCOUNT"));
+  if (!Number.isInteger(n) || n < 3 || n > props.size) return;
+  const mm = (key: string) => auToMmRaw(asciiLenAu(props.get(key) ?? ""));
+  const pts: AltiumPt[] = [];
+  for (let i = 0; i < n; ++i) {
+    if (!props.has(`VX${i}`) || !props.has(`VY${i}`)) return;
+    pts.push({ xMm: mm(`VX${i}`), yMm: mm(`VY${i}`), isArc: false,
+      cxMm: 0, cyMm: 0, radiusMm: 0, clockwise: false });
+  }
+  for (let i = 0; i < n; ++i) {
+    if (Number(props.get(`KIND${i}`)) !== 1) continue;
+    const cxMm = mm(`CX${i}`), cyMm = mm(`CY${i}`), radiusMm = mm(`R${i}`);
+    const sa = Number(props.get(`SA${i}`)), ea = Number(props.get(`EA${i}`));
+    // 整圆和无角度记录仍由通用 VX 解析器处理。
+    if (!(radiusMm > 0) || !Number.isFinite(sa + ea) || (ea - sa) % 360 === 0) return;
+    const s = sa * Math.PI / 180, e = ea * Math.PI / 180;
+    const a = pts[i]!;
+    // 入口向量在 SA→EA 弦方向的投影为正时，入口为 EA，按顺时针遍历。
+    const clockwise = (a.xMm - cxMm) * (Math.cos(e) - Math.cos(s)) +
+      (a.yMm - cyMm) * (Math.sin(e) - Math.sin(s)) > 0;
+    const arrival = pts[(i + 1) % n]!;
+    Object.assign(arrival, {isArc: true, clockwise, cxMm, cyMm, radiusMm});
+    bindRegionAngles(arrival, sa, ea);
+  }
+  // 直线与弧共用相同的原点换算，返回前不量化绝对坐标。
+  return pts;
+}
+
+export function commitAsciiRegion(
+  props: PropMap,
+  netNames: string[],
+  regions: AltiumRegion[],
+  state: { maxMidIdx: number; hasBottom: boolean },
+  /** 已提交焊盘：`PADINDEX` → `pads[i].compIndex`（AD005 键孔 Region 无 COMPONENT）。 */
+  pads?: AltiumPad[],
+): boolean {
+  const boardCutout = asciiBool(props.get("ISBOARDCUTOUT") ?? "");
+  const keepout = asciiBool(props.get("KEEPOUT") ?? "");
+  const v7 = props.get("V7_LAYER") ?? "";
+  let altiumLayer = altiumLayerFromName(
+    v7.trim() ? v7 : (props.get("LAYER") ?? ""),
+  );
+  if (altiumLayer <= 0) {
+    altiumLayer = altiumLayerFromName(props.get("LAYER") ?? "");
+  }
+  if (altiumLayer <= 0 && !boardCutout) return false;
+  // 与二进制 Regions6 头字段一致：父 Polygon 下标来自 POLYGON=，非 SUBPOLYINDEX。
+  let polyIndex = -1;
+  const polyTok = (props.get("POLYGON") ?? "").trim();
+  if (polyTok && polyTok !== "-1") {
+    const pidx = Number.parseInt(polyTok, 10);
+    if (Number.isFinite(pidx) && pidx >= 0) polyIndex = pidx;
+  }
+  const mask = altiumLayer >= 35 && altiumLayer <= 38;
+  // 独立实铜与阻焊共用主环和弧索引。原始 AU 留到扣除图纸原点后再量化。
+  const solidCopper = altiumLayer >= 1 && altiumLayer <= 32 && polyIndex < 0 &&
+    Number(props.get("KIND") ?? 0) === 0;
+  const pts = ((boardCutout || (!keepout && (mask || solidCopper))) && indexedShapePoints(props)) || [];
+  // 板内开槽与外板框使用相同的 AU 精度，圆心、半径和端点不能单独吸附。
+  const regionMm = boardCutout ? asciiLenMmFlash : asciiLenMm;
+  if (!pts.length) fillPtsFromVxProps(props, regionMm, pts);
+  if (pts.length < 3) {
+    fillPtsFromMvxProps(props, pts);
+  }
+  if (pts.length < 3) {
+    for (let i = 0; props.has(`LOCATION.X${i}`) || props.has(`X${i}`); i++) {
+      const xKey = `LOCATION.X${i}`;
+      pts.push({
+        xMm: regionMm(
+          props.has(xKey) ? (props.get(xKey) ?? "") : (props.get(`X${i}`) ?? ""),
+        ),
+        yMm: regionMm(
+          props.get(`LOCATION.Y${i}`) ?? props.get(`Y${i}`) ?? "",
+        ),
+        isArc: false,
+        cxMm: 0,
+        cyMm: 0,
+        radiusMm: 0,
+        clockwise: false,
+      });
+    }
+  }
+  if (pts.length < 3) return false;
+  const holes: AltiumPt[][] = [];
+  // 主环校验通过后才能接收内环，防止孔独立变成实心区域。
+  fillHolesFromHnVxProps(props, holes);
+  // COMPONENT= 优先；PADINDEX 先记下标（Region 常夹在 Pads 流中，提交时 pads 未齐）。
+  let compIndex = -1;
+  const compTok = (props.get("COMPONENT") ?? "").trim();
+  if (compTok && compTok !== "-1") {
+    // 器件索引为零也有效，缺省值与首个器件应当区分。
+    const cidx = Number.parseInt(compTok, 10);
+    if (Number.isFinite(cidx) && cidx >= 0) compIndex = cidx;
+  }
+  let padIndex: number | undefined;
+  const padTok = (props.get("PADINDEX") ?? "").trim();
+  if (padTok && padTok !== "-1") {
+    const pidx = Number.parseInt(padTok, 10);
+    if (Number.isFinite(pidx) && pidx >= 0) padIndex = pidx;
+  }
+  if (compIndex < 0 && padIndex != null && pads && padIndex < pads.length) {
+    const pci = pads[padIndex]!.compIndex;
+    if (pci >= 0) compIndex = pci;
+  }
+  const maskModeTok = (props.get("SOLDERMASKEXPANSIONMODE") ?? "None")
+    .trim()
+    .toLowerCase();
+  const solderMaskExpMode =
+    maskModeTok === "manual" ? 2 : maskModeTok === "rule" ? 1 : 0;
+  // 阻焊和锡膏扩展模式独立，不能从一面的显式设置推断另一项。
+  const pasteModeTok = (props.get("PASTEMASKEXPANSIONMODE") ?? "")
+    .trim()
+    .toLowerCase();
+  const region: AltiumRegion = {
+    name: (props.get("NAME") ?? "").trim(),
+    kind: Number.parseInt((props.get("KIND") ?? "0").trim() || "0", 10),
+    altiumLayer,
+    netName: asciiNetName(netNames, props.get("NET") ?? ""),
+    boardCutout,
+    keepout,
+    polyIndex,
+    compIndex,
+    padIndex,
+    solderMaskExpMode,
+    arcResolutionMm: props.has("ARCRESOLUTION")
+      ? asciiLenMm(props.get("ARCRESOLUTION") ?? "")
+      : 0.0127,
+    pts,
+    holes,
+  };
+  if (solderMaskExpMode === 2 && props.has("SOLDERMASKEXPANSION_MANUAL")) {
+    region.solderMaskExpMm = asciiLenMm(props.get("SOLDERMASKEXPANSION_MANUAL") ?? "");
+  }
+  if (pasteModeTok) {
+    region.pasteMaskExpMode =
+      pasteModeTok === "manual" ? 2 : pasteModeTok === "rule" ? 1 : 0;
+    if (region.pasteMaskExpMode === 2 && props.has("PASTEMASKEXPANSION_MANUAL")) {
+      region.pasteMaskExpMm = asciiLenMm(props.get("PASTEMASKEXPANSION_MANUAL") ?? "");
+    }
+  }
+  regions.push(region);
+  noteCopperLayer(altiumLayer, state);
+  return true;
+}
+
+/** Pads 流结束后：PADINDEX → pads[i].compIndex（AD005 键孔 ASCII 阻焊）。 */
+export function resolveAsciiRegionCompFromPads(
+  regions: AltiumRegion[],
+  pads: AltiumPad[],
+): void {
+  if (!regions.length || !pads.length) return;
+  for (const r of regions) {
+    if ((r.compIndex ?? -1) >= 0) continue;
+    const pidx = r.padIndex;
+    if (pidx == null || pidx < 0 || pidx >= pads.length) continue;
+    const pci = pads[pidx]!.compIndex;
+    if (pci >= 0) r.compIndex = pci;
+  }
+}
+
+/** Board 属性 KIND/VX/VY 序列 → 板框切割（ASCII 常无外框 Region）。 */
+export function boardOutlineFromProps(boardProps: PropMap): AltiumRegion | null {
+  // VX 中的起止角和弧向直接进入轮廓。弦化后无法从端点区分两个半圆。
+  const pts: AltiumPt[] = [];
+  fillPtsFromVxProps(boardProps, (s) => auToMmRaw(asciiLenAu(s)), pts, true);
+  if (pts.length < 3) return null;
+  return {
+    name: "BoardOutline",
+    kind: 0,
+    altiumLayer: 0,
+    netName: "",
+    boardOutline: true,
+    boardCutout: true,
+    keepout: false,
+    polyIndex: -1,
+    pts,
+    holes: [],
+  };
+}

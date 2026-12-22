@@ -4,8 +4,6 @@ import { u32 } from "./buf.js";
 import type { AllegroComp, AllegroNet } from "./types.js";
 import type { AllegroUnits } from "./units.js";
 
-const REF_PATTERN = /^[A-Za-z]+[0-9]+[A-Za-z]?$/;
-
 export function readObjects17(
   data: Buffer,
   objectStart: number,
@@ -18,7 +16,7 @@ export function readObjects17(
   fpDefKeys: Set<number>;
   note: string;
 } {
-  const refs = new Map<number, number>();
+  const refs = new Map<number, number[]>();
   const packages = new Map<number, string>();
   const netsMap = new Map<number, number>();
   const placed: number[] = [];
@@ -30,8 +28,11 @@ export function readObjects17(
     if ((type & 0xffff) === 0x1b && (type >>> 16) <= 0x20 && names.has(u32(data, at + 12))) {
       netsMap.set(key, at);
     }
-    if ((type & 0xffff) === 0x07 && REF_PATTERN.test(names.get(u32(data, at + 28)) ?? "")) {
-      refs.set(key, at);
+    if ((type & 0xffff) === 0x07 && names.get(u32(data, at + 28))) {
+      // 位号是源字符串。保留同键候选，随后以放置对象的反向引用消歧。
+      const candidates = refs.get(key);
+      if (candidates) candidates.push(at);
+      else refs.set(key, [at]);
     }
     if ((type & 0xff) === 0x2d && ((type >>> 8) & 0xff) <= 2) placed.push(at);
     if ((type & 0xffff) === 0x2b && u32(data, at + 12) === 0 && names.has(u32(data, at + 8))) {
@@ -92,10 +93,13 @@ export function readObjects17(
 
   for (const at of placed) {
     const key = u32(data, at + 4);
-    const refAt = refs.get(u32(data, at + 40));
-    if (refAt === undefined || accepted.has(key)) continue;
-    if (u32(data, refAt + 24) !== key) continue;
-    appendComp(at, names.get(u32(data, refAt + 28)) ?? "");
+    if (accepted.has(key)) continue;
+    const candidates = refs.get(u32(data, at + 40));
+    if (!candidates) continue;
+    // 仅唯一 COMP→FP 且 FP→COMP 一致的对象才能确定器件身份。
+    const linked = candidates.filter((refAt) => u32(data, refAt + 24) === key);
+    if (linked.length !== 1) continue;
+    appendComp(at, names.get(u32(data, linked[0]! + 28)) ?? "");
   }
   // 无位号但有封装定义的放置（Donut 等机械/测试盘）。
   for (const at of placed) {

@@ -6,7 +6,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { convertAltiumPcbToHqpcbx } from "../altium/convert.js";
-import { convertKicadPcbToHqpcbx } from "../kicad/convert.js";
+import type { RefillZones } from "../kicad/refillZones.js";
+import { convertKicadForGerber, convertKicadPcbToHqpcbx } from "../kicad/convert.js";
 import { emptyStats, type ImportStats } from "../kicad/types.js";
 import { packSingleHtml } from "../export/singleHtml.js";
 import { exportProjectPng, type PngExportOpts } from "../export/png.js";
@@ -53,7 +54,7 @@ export type HtmlConvertOpts = ConvertCommonOpts & HtmlPackOpts;
 
 export type PngConvertOpts = ConvertCommonOpts & PngExportOpts;
 
-export type GerberConvertOpts = ConvertCommonOpts & GerberExportOptions;
+export type GerberConvertOpts = ConvertCommonOpts & GerberExportOptions & { refillZones?: RefillZones };
 
 export type ConvertResult = {
   ok: true;
@@ -141,6 +142,8 @@ type PreparedHqpcbx = {
 function prepareHqpcbx(opts: {
   pcb?: string;
   cad: CadKind;
+  /** 输出用途由调用链明确指定，已有 HQPCBX 不再经过 CAD 导入。 */
+  kicadImport?: typeof convertKicadPcbToHqpcbx;
   hqpcbx?: string;
   keepHqpcbx?: boolean;
   /** true=强制 skip；false=强制生成；undefined=自动 */
@@ -211,7 +214,7 @@ function prepareHqpcbx(opts: {
           hqpcbxPath: mid.path,
           overwrite: true,
         })
-      : convertKicadPcbToHqpcbx({
+      : (opts.kicadImport ?? convertKicadPcbToHqpcbx)({
           kicadPath: pcb,
           hqpcbxPath: mid.path,
           overwrite: true,
@@ -275,12 +278,16 @@ export function convertAltiumToHqpcbx(opts: {
 
 /** KiCad .kicad_pcb → .hqpcbx */
 export function convertKicadToHqpcbx(opts: {
+  refillZones?: RefillZones;
   pcb: string;
   out: string;
   overwrite?: boolean;
   skipHqpcbx?: boolean;
 }): ConvertResult {
   const out = ensureExt(opts.out, ".hqpcbx", "hqpcbx");
+  if (opts.refillZones && (opts.skipHqpcbx || isHqpcbxPath(opts.pcb))) {
+    throw new Error("refill requires KiCad import, incompatible with --skip-hqpcbx");
+  }
   if (opts.skipHqpcbx || isHqpcbxPath(opts.pcb)) {
     const src = requireSource(opts.pcb, [".hqpcbx", ".kicad_pcb"], "input");
     if (!isHqpcbxPath(src)) {
@@ -310,6 +317,7 @@ export function convertKicadToHqpcbx(opts: {
   const pcb = requireSource(opts.pcb, [".kicad_pcb"], "pcb");
   assertOverwrite(out, opts.overwrite, "hqpcbx");
   const stats = convertKicadPcbToHqpcbx({
+    refillZones: opts.refillZones,
     kicadPath: pcb,
     hqpcbxPath: out,
     overwrite: true,
@@ -423,14 +431,19 @@ async function runGerberPipeline(
   cad: CadKind,
   opts: { pcb?: string; out: string } & GerberConvertOpts
 ): Promise<ConvertResult> {
+  // 重铺必须读源板，不能被同名的旧中间文件短路。
+  if (opts.refillZones && (cad !== "kicad" || !opts.pcb || isHqpcbxPath(opts.pcb) || opts.skipHqpcbx)) {
+    throw new Error("refill requires KiCad import, incompatible with --skip-hqpcbx");
+  }
   const zip = ensureExt(opts.out, ".zip", "gerber zip");
   assertOverwrite(zip, opts.overwrite, "gerber zip");
   const prepared = prepareHqpcbx({
     pcb: opts.pcb,
     cad,
+    kicadImport: input => convertKicadForGerber({ ...input, refillZones: opts.refillZones }),
     hqpcbx: opts.hqpcbx,
     keepHqpcbx: opts.keepHqpcbx,
-    skipHqpcbx: opts.skipHqpcbx,
+    skipHqpcbx: opts.refillZones ? false : opts.skipHqpcbx,
     overwrite: opts.overwrite,
     prefix: cad === "kicad" ? "hqpcb-lite-kicad" : "hqpcb-lite-hqpcbx",
   });

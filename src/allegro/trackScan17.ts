@@ -35,10 +35,9 @@ export function scanBranches17(
   if (!netByKey.size) return netByBranch;
   const kBranchSize = 64;
   for (let i = 0; i + kBranchSize <= data.length; i++) {
-    if (data[i] !== kTypeBranch) continue;
-    // Cadence BRANCH：class/subclass 均为 0。type 字节 0x04 极常见，
-    // 字节扫描会把错位记录收成幽灵键（19：key=38→1P0V），污染 shapeNet +68。
-    if (data[i + 2] !== 0 || data[i + 3] !== 0) continue;
+    // BRANCH 使用完整记录头 04 00 00 00，与 Native16 对象索引一致。
+    // 其它记录的 04 29 00 00 可紧邻真实 NET 键，但没有 BRANCH 身份。
+    if (data[i] !== kTypeBranch || u32(data, i) !== kTypeBranch) continue;
     const key = u32(data, i + 4);
     if (key === 0 || key > kKeyMax || netByBranch.has(key)) continue;
     const a = u32(data, i + 8);
@@ -257,65 +256,4 @@ function appendTrackArcs17(
     written++;
   }
   return written;
-}
-
-export function bindPourNets17(board: AllegroBoard): void {
-  // 空网名补全；孤儿显式网（全板 0 via，常见错读 shapeNet）允许重绑一次。
-  // 不读 fill_options；有 via 的具名网一律保留。
-  const viaNetCount = new Map<string, number>();
-  for (const via of board.vias) {
-    const n = via.netName.trim();
-    if (!n) continue;
-    viaNetCount.set(n, (viaNetCount.get(n) ?? 0) + 1);
-  }
-  for (const pour of board.pours) {
-    if (pour.pts.length < 3) continue;
-    const named = pour.netName.trim();
-    const orphan = !!named && (viaNetCount.get(named) ?? 0) === 0;
-    if (named && !orphan) continue;
-    let minX = pour.pts[0]!.xMm;
-    let maxX = minX;
-    let minY = pour.pts[0]!.yMm;
-    let maxY = minY;
-    for (const pt of pour.pts) {
-      minX = Math.min(minX, pt.xMm);
-      maxX = Math.max(maxX, pt.xMm);
-      minY = Math.min(minY, pt.yMm);
-      maxY = Math.max(maxY, pt.yMm);
-    }
-    const margin = Math.max(0.05, Math.min(maxX - minX, maxY - minY) * 0.02);
-    const votes = new Map<string, number>();
-    for (const seg of board.segs) {
-      if (!seg.netName.trim() || seg.layerIndex !== pour.layerIndex) continue;
-      const mx = 0.5 * (seg.x1Mm + seg.x2Mm);
-      const my = 0.5 * (seg.y1Mm + seg.y2Mm);
-      if (mx < minX - margin || mx > maxX + margin || my < minY - margin || my > maxY + margin) {
-        continue;
-      }
-      const n = seg.netName.trim();
-      votes.set(n, (votes.get(n) ?? 0) + 1);
-    }
-    for (const via of board.vias) {
-      if (!via.netName.trim()) continue;
-      if (
-        via.xMm < minX - margin ||
-        via.xMm > maxX + margin ||
-        via.yMm < minY - margin ||
-        via.yMm > maxY + margin
-      ) {
-        continue;
-      }
-      const n = via.netName.trim();
-      votes.set(n, (votes.get(n) ?? 0) + 2);
-    }
-    let best = "";
-    let bestVotes = 0;
-    for (const [name, count] of votes) {
-      if (count > bestVotes) {
-        bestVotes = count;
-        best = name;
-      }
-    }
-    if (bestVotes >= 2 && best) pour.netName = best;
-  }
 }

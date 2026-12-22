@@ -144,6 +144,63 @@ export function kicadInflatePathsRoundMm(
   polys: { outer: Pt2[]; holes: Pt2[][] }[],
   amountMm: number,
   maxErrorIu = KICAD_ARC_HIGH_DEF_IU,
+  mode: "plain" | "linkedHoles" = "plain",
+): Pt2[][] {
+  return processPaths(polys, amountMm, maxErrorIu, mode);
+}
+
+/** 对单个源 polygon 及其孔按非零绕数成面，不做偏移，不跨 zone 合并。 */
+export function kicadUnionMm(outer: Pt2[], holes: Pt2[][]): Pt2[][] {
+  return processPaths([{ outer, holes }], 0, 0, "union").flatMap(splitContacts);
+}
+
+/** 与 V5 相同，布尔输出中同向环接触于同一整数顶点时分别建轮廓。 */
+function splitContacts(ring: Pt2[]): Pt2[][] {
+  const path: Pt2[] = [];
+  const loops: Pt2[][] = [];
+  const positions = new Map<string, number>();
+  const key = (p: Pt2) => p.x + "," + p.y;
+  for (const point of [...ring, ring[0]]) {
+    const first = positions.get(key(point));
+    if (first !== undefined) {
+      const loop = path.splice(first);
+      for (const p of loop) positions.delete(key(p));
+      loops.push(loop);
+    }
+    positions.set(key(point), path.length);
+    path.push(point);
+  }
+  if (loops.length < 2) return [ring];
+  const area = (points: Pt2[]) => {
+    const iu = (v: number) => BigInt(kiRound(v * KICAD_IU_PER_MM));
+    return points.reduce((sum, p, i) => {
+      const q = points[(i + 1) % points.length];
+      return sum + iu(p.x) * iu(q.y) - iu(p.y) * iu(q.x);
+    }, 0n);
+  };
+  const original = area(ring);
+  return loops.every(loop => area(loop) * original > 0n) ? loops : [ring];
+}
+
+/** 矩形锚区与实心原语使用同向的整数路径，不加描边。 */
+export function padUnionMm(rings: Pt2[][]): Pt2[][] {
+  const paths = processPaths(rings.map(outer => ({ outer, holes: [] })), 0, 0, "pad");
+  // 对应 V5 的 PreserveCollinear(false)。仅删除严格位于同一直线段内的中间点。
+  const iu = (v: number) => BigInt(kiRound(v * KICAD_IU_PER_MM));
+  return paths.map(path => path.filter((b, i) => {
+    const a = path[(i + path.length - 1) % path.length];
+    const c = path[(i + 1) % path.length];
+    const ux = iu(b.x) - iu(a.x), uy = iu(b.y) - iu(a.y);
+    const vx = iu(c.x) - iu(b.x), vy = iu(c.y) - iu(b.y);
+    return ux * vy !== uy * vx || ux * vx + uy * vy <= 0n;
+  }));
+}
+
+function processPaths(
+  polys: { outer: Pt2[]; holes: Pt2[][] }[],
+  amountMm: number,
+  maxErrorIu: number,
+  mode: "plain" | "linkedHoles" | "union" | "pad",
 ): Pt2[][] {
   const rings: Pt2[][] = [];
   for (const poly of polys) {
@@ -165,8 +222,11 @@ export function kicadInflatePathsRoundMm(
   rings.forEach((r, k) => {
     s.coords[k] = r.length;
     for (const p of r) {
-      s.coords[off++] = kiRound(p.x * KICAD_IU_PER_MM);
-      s.coords[off++] = kiRound(p.y * KICAD_IU_PER_MM);
+      const x = kiRound(p.x * KICAD_IU_PER_MM);
+      const y = kiRound(p.y * KICAD_IU_PER_MM);
+      if (x !== (x | 0) || y !== (y | 0)) throw new Error("kicad.clipper_iu_overflow");
+      s.coords[off++] = x;
+      s.coords[off++] = y;
     }
   });
   Atomics.store(s.i32, 2, rings.length);
@@ -174,12 +234,15 @@ export function kicadInflatePathsRoundMm(
   Atomics.store(s.i32, 5, Math.max(1, maxErrorIu | 0));
   Atomics.store(s.i32, 6, 0);
   Atomics.store(s.i32, 1, 1);
-  Atomics.store(s.i32, 0, 3);
+  // 旧版带桥填充在外扩前后都需成面，普通焊盘仍直接外扩。
+  Atomics.store(s.i32, 0, mode === "pad" ? 6 : mode === "union" ? 5 : mode === "linkedHoles" ? 4 : 3);
   Atomics.notify(s.i32, 0);
   while (Atomics.load(s.i32, 1) !== 2) {
     Atomics.wait(s.i32, 1, 1);
   }
-  if (Atomics.load(s.i32, 6) !== 0) throw new Error("kicad.clipper_inflate_failed");
+  if (Atomics.load(s.i32, 6) !== 0) {
+    throw new Error(mode === "union" || mode === "pad" ? "kicad.clipper_union_failed" : "kicad.clipper_inflate_failed");
+  }
   const nOut = Atomics.load(s.i32, 3);
   const out: Pt2[][] = [];
   let p = nOut;

@@ -79,18 +79,30 @@ export interface AllegroPadLayer {
   offsetYMm?: number;
   outline: AllegroPt[];
   /**
-   * Plane clearance flash (padstack slot+1). Cadence Negative films use this
+   * Plane clearance flash (Native16 Regular − 2). Cadence Negative films use this
    * diameter for opposite-net antipads; Regular (sizeX/Y) stays for dark copper.
    */
   clearSizeXMm?: number;
   clearSizeYMm?: number;
+  /** Native16 独立避让槽。负片实例解析后仅保留适用的开窗。 */
+  antipad?: { fig: number; w: number; h: number; x: number; y: number };
+  antipadActive?: boolean;
   /**
-   * Thermal-pad flash (padstack slot+2, Cadence type 23). Plot-negative films
+   * Thermal-pad flash (Native16 Regular − 1, Cadence type 23). Plot-negative films
    * flash this size instead of full AntiPad (gold pgp MACRO ≈0.12 mm).
    * Source padstack geometry only — not fill_options / connect-mode synthesis.
    */
   thermalSizeXMm?: number;
   thermalSizeYMm?: number;
+  /** 完整的局部热符号链。仅在所属负片岛已核实后写成该引脚的开窗。 */
+  thermal?: { key: number; rings: AllegroPt[][]; x: number; y: number; mirrored?: boolean };
+  thermalConnected?: boolean;
+  /** 普通盘槽明确引用同层且已验证的符号定义。 */
+  regularFlashName?: string;
+  /** 负片同网连接按制片警告使用普通长圆盘。 */
+  regularRelief?: boolean;
+  /** 正片源制片规则已证明此实例内层无连接，仅省略 Regular。 */
+  suppressRegular?: boolean;
   /** Named multi-paste (e.g. S315P4S130); export as G36 so compare sees offsets. */
   syntheticPaste?: boolean;
 }
@@ -130,6 +142,8 @@ export interface AllegroPad {
   angleDeg: number;
   onBottom: boolean;
   ownerName: string;
+  /** PIN 负片的逐实例普通盘，写入独立工艺槽。 */
+  solderPadTop?: boolean;
   /** 源 padstack 关闭未连接内层盘抑制；写入 padstack_def.usage_raw。 */
   keepUnusedInternal?: boolean;
 }
@@ -157,15 +171,23 @@ export interface AllegroPoly {
   sourceKey?: number;
   /** ETCH VOID rings. Empty for board outlines. */
   holes: AllegroPt[][];
+  /** 动态铜岛对应的原始 BOUNDARY，不含派生避让与热连接。 */
+  sourceOuter?: AllegroPt[];
+  /** BASE 永久孔与 ACTUAL 孔列分别保存。 */
+  sourceHoles?: AllegroPt[][];
   /** 板框 LINE 源线宽（mm）；0 = 源未定义宽，按胶片 UndefLineWidth 出图。 */
   lineWidthMm?: number;
 }
 
 export interface AllegroGfx {
+  /** LINE 所属的放置实例已经通过父键校验，不能按装配层的相似笔画删除。 */
+  placedLine?: boolean;
+  /** Verified SHAPE contours. Inner rings belong only to this figure. */
+  holes?: AllegroPt[][];
   layerIndex: number;
   pts: AllegroPt[];
   /** silk | assembly | placement | keepout | dimension | soldermask | pastemask. */
-  use?: "silk" | "assembly" | "placement" | "keepout" | "dimension" | "soldermask" | "pastemask";
+  use?: "etch" | "outline" | "silk" | "assembly" | "placement" | "keepout" | "dimension" | "soldermask" | "pastemask";
   onBottom?: boolean;
   widthMm?: number;
   closed?: boolean;
@@ -181,10 +203,12 @@ export interface AllegroGfx {
    * film=只主层；side=主层+对应 Placement；side+all=再加 Placement All；
    * all3=Top+Bottom+All。
    */
+  placementMember?: boolean;
   placeWith?: "film" | "side" | "side+all" | "all3";
 }
 
 export interface AllegroText {
+  strokeGridMm?: number;
   text: string;
   refdes?: string;
   xMm: number;
@@ -206,7 +230,7 @@ export interface AllegroText {
   angleDeg: number;
   onBottom?: boolean;
   /** silk | assembly | dimension | tooling — maps to graphic_label layer. */
-  use?: "silk" | "assembly" | "dimension" | "tooling" | "etch";
+  use?: "placement" | "silk" | "assembly" | "dimension" | "tooling" | "etch";
   /** use=etch 时的铜层序号（源 ETCH subclass，0=TOP）。 */
   copperLayer?: number;
   /** PACKAGE 纯数字针号（可兼写 PLACE；BOARD 丝印数字勿兼写）。 */
@@ -216,6 +240,7 @@ export interface AllegroText {
 }
 
 export interface AllegroBoard {
+  explicitPlacementTop?: boolean;
   sourcePath: string;
   versionText: string;
   magic: number;
@@ -224,6 +249,8 @@ export interface AllegroBoard {
   layerNames: string[];
   /** 头部 BOARD GEOMETRY 子类名表（序号=记录 subclass）。 */
   boardSubNames: string[];
+  /** DRAWING FORMAT 子类名表（原始 subclass 序号，不能按坐标推层）。 */
+  drawingSubNames: string[];
   /**
    * Per-copper layer type from ETCH flags (bit 0x8000 → signal, else plane).
    * Empty when ETCH table absent — writers fall back to name-based roles.
@@ -277,6 +304,8 @@ export interface AllegroBoard {
    * （无则回落 outlines）。与 PlotNeg 外框 outlines 分开，避免多段开链顶掉单环外框。
    */
   filmOutlines: AllegroPoly[];
+  /** Native Photoplot Outline, with the exact final closing point and millimetre coordinates. */
+  photoplotOutline?: AllegroPt[];
   gfx: AllegroGfx[];
   texts: AllegroText[];
   notes: string[];

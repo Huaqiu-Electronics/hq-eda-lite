@@ -43,9 +43,5 @@ export function resolveNetName(
   return { name, id };
 }
 
-export function netJson(netName: string, netId: number): string {
-  if (!netName || !netId) return "";
-  return JSON.stringify({ net: netName, netId });
-}
 
 export { TableId, emptyStats };

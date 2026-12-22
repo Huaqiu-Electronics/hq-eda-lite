@@ -1,0 +1,184 @@
+import { u32 } from "./buf.js";
+import { readBoundaryRing } from "./ring16.js";
+import type { AllegroBoard, AllegroPoly, AllegroPt } from "./types.js";
+
+/** Native16 PTR_ARRAY has 100 physical slots. Its free list uses one-based links. */
+function liveKeys(data: Buffer, at: number) {
+  if (at < 0 || at + 428 > data.length) return;
+  const capacity = u32(data, at + 16), count = u32(data, at + 20);
+  if (capacity > 100 || count > capacity) return;
+  const slot = (i: number) => u32(data, at + 28 + i * 4);
+  const free = new Set<number>();
+  for (let link = u32(data, at + 24); link; link = slot(link - 1)) {
+    if (link > count || free.has(link - 1)) return;
+    free.add(link - 1);
+  }
+  const keys = new Set<number>();
+  for (let j = 0; j < count; j++) {
+    if (free.has(j)) continue;
+    const key = slot(j);
+    if (!key || keys.has(key)) return;
+    keys.add(key);
+  }
+  return keys;
+}
+
+/** 首个数组回指 TABLE，后续页逐一回指前驱。每一页独立排除空闲槽。 */
+function groupKeys(data: Buffer, arrays: ReadonlyMap<number,number>, table: number) {
+  const pages = new Set<number>(), keys = new Set<number>();
+  let previous = u32(data,table+4), key = u32(data,table+20);
+  while (key) {
+    const at = arrays.get(key) ?? -1;
+    if (at < 0 || pages.has(key) || u32(data,at+8) !== previous) return;
+    const page = liveKeys(data,at);
+    if (!page) return;
+    for (const member of page) {
+      if (keys.has(member)) return;
+      keys.add(member);
+    }
+    pages.add(key);
+    previous = key;
+    key = u32(data,at+12);
+  }
+  return keys;
+}
+
+/** 17.2 固定槽还包含版本索引，只有明确的 NET 与 ETCH 对象才参与分组。 */
+function members172(data: Buffer, arrays: ReadonlyMap<number,number>, table: number,
+                    shapes: ReadonlyMap<number,number>, nets: ReadonlyMap<number,string>) {
+  if (table + 32 > data.length) return;
+  const at = arrays.get(u32(data,table+28)) ?? -1;
+  if (at < 0 || at + 428 > data.length || u32(data,at+8) !== u32(data,table+4) ||
+      u32(data,at+12) !== 0) return;
+  const capacity = u32(data,at+16), count = u32(data,at+20);
+  if (capacity > 100 || count > capacity) return;
+  const keys = new Set<number>();
+  for (let j=0; j<count; ++j) {
+    const k = u32(data,at+28+4*j);
+    if (!k || (!shapes.has(k) && !nets.has(k))) continue;
+    if (keys.has(k) || (shapes.has(k) && nets.has(k))) return;
+    keys.add(k);
+  }
+  return keys;
+}
+
+/** BOUNDARY 的 +28（17.2 为 +36） 是永久 VOID 链，+8 回到所属外形。禁止把 ETCH 派生孔混入。 */
+function permanentHoles(data: Buffer, units: AllegroBoard["units"], base: number,
+                        voids: ReadonlyMap<number,number>, edges: ReadonlyMap<number,number>,
+                        count: number, shift: 0 | 4) {
+  const owner = u32(data,base+4), seen = new Set<number>();
+  const holes: AllegroPt[][] = [];
+  let key = u32(data,base+28+2*shift);
+  if (!key && !count) return holes;
+  while (key !== owner) {
+    const at = voids.get(key) ?? -1;
+    if (at < 0 || seen.has(key) || data[at+3] !== data[base+3] ||
+        u32(data,at+12) !== owner || (u32(data,at) & 0xffffff) !== 0x150034) return;
+    // 校验各孔自身的段父键、精确端点和尾键，任一不完整则拒绝整组。
+    if (at+24+shift > data.length) return;
+    const ring = readBoundaryRing(data, units, edges, key, u32(data,at+20+shift), "void", shift);
+    if (!ring) return;
+    holes.push(ring);
+    seen.add(key);
+    key = u32(data,at+8);
+  }
+  if (seen.size === count) return holes;
+}
+
+/** Keep each resolved ETCH island independent. Only an intact BOUNDARY group can supply its BASE. */
+export function linkBases16(data: Buffer, start: number, board: Pick<AllegroBoard, "units" | "pours" | "nets">) {
+  if (data.length >= 4 && u32(data, 0) >>> 16 === 0x13) linkBoundaries(data, start, board, 0);
+}
+
+/** 只接受已核实的 17.2 布局。17.4 的数组起点不同。 */
+export function linkBases172(data: Buffer, start: number, board: Pick<AllegroBoard, "units" | "pours" | "nets">) {
+  if (data.length >= 4 && (u32(data, 0) & 0xffffff00) === 0x140400) linkBoundaries(data, start, board, 4);
+}
+
+/** 共享身份、闭链与完整性校验。shift 只选择本版已知的段头及引用字段位置。 */
+function linkBoundaries(data: Buffer, start: number, board: Pick<AllegroBoard, "units" | "pours" | "nets">,
+                        shift: 0 | 4) {
+  if (start < 0 || !board.pours.length) return;
+  const bases = new Map<number, number>(), tables = new Map<number, number>();
+  const arrays = new Map<number, number>(), shapes = new Map<number, number>();
+  const links = new Map<number, number>();
+  const edges = new Map<number, number>();
+  const voids = new Map<number, number>(), holeCounts = new Map<number, number>();
+  function index(map: Map<number, number>, at: number) {
+    const key = u32(data, at + 4);
+    if (key) map.set(key, map.has(key) ? -1 : at);
+  }
+  for (let i = start; i + 24 <= data.length; i += 4) {
+    const tag = u32(data, i), kind = tag & 0xffffff;
+    if (kind === 0x150028 && i + 52 + shift <= data.length) index(bases, i);
+    else if (kind === 0x060028 || kind === 0x060228) index(shapes, i);
+    else if (tag === 0xc002c) index(tables, i);
+    else if (tag === 0x26) index(links, i);
+    else if (tag === 0x37) index(arrays, i);
+    // 额外核对以父键声明的内孔总数，链表断开时不能误判为空 BASE。
+    else if ((tag & 0xff00ff) === 0x150034) {
+      index(voids, i);
+      const owner = u32(data,i+12);
+      holeCounts.set(owner,(holeCounts.get(owner) ?? 0)+1);
+    }
+  }
+  if (!bases.size) return;
+  for (let i = start; i + 40 + shift <= data.length; i += 4) {
+    const h = u32(data, i);
+    if (h !== 1 && h !== 0x40000001 && (h < 21 || h > 23)) continue;
+    const owner = u32(data, i + 12);
+    const hole = voids.get(owner) ?? -1;
+    if (!bases.has(owner) && hole < 0) continue;
+    // An aligned payload can contain an edge tag and an owner key.
+    // Width is meaningful only for an edge reached from the declared ring head.
+    index(edges, i);
+  }
+  const nets = new Map(board.nets.map(n => [n.key, n.name]));
+  const actual = new Map<number, AllegroPoly | undefined>();
+  for (const p of board.pours) {
+    if (p.sourceKey) actual.set(p.sourceKey, actual.has(p.sourceKey) ? undefined : p);
+  }
+  const owners = new Map<number, number>();
+  const groups = new Map<number, Set<number>>();
+  for (const [id, at] of bases) {
+    if (at < 0) continue;
+    // Some boundaries reference a 0x26 record whose next key is the TABLE.
+    // Resolve both forms by key and require the TABLE to point back to this boundary.
+    const ref = u32(data, at + 48 + shift);
+    if (!ref || (links.has(ref) && tables.has(ref))) continue;
+    const link = links.get(ref);
+    if (link !== undefined && link < 0) continue;
+    const tableId = link === undefined ? ref : u32(data, link + 8);
+    const table = tables.get(tableId) ?? -1;
+    if (table < 0 || u32(data, table + 8) !== id) continue;
+    const keys = shift ? members172(data, arrays, table, shapes, nets) : groupKeys(data, arrays, table);
+    if (!keys) continue;
+    groups.set(id, keys);
+    for (const key of keys) {
+      if (actual.has(key)) owners.set(key, owners.has(key) ? -1 : id);
+    }
+  }
+  for (const [id, keys] of groups) {
+    const at = bases.get(id)!, layer = data[at + 3]!;
+    const netKeys = [...keys].filter(k => nets.has(k));
+    if (netKeys.length !== 1 || keys.size < 2) continue;
+    const net = netKeys[0]!, members: AllegroPoly[] = [];
+    for (const key of keys) {
+      if (key === net && !actual.has(key)) continue;
+      const p = actual.get(key), shape = shapes.get(key) ?? -1;
+      if (!p || shape < 0 || owners.get(key) !== id || data[shape + 3] !== layer ||
+          p.layerIndex !== layer || p.netName !== nets.get(net)) break;
+      members.push(p);
+    }
+    if (members.length !== keys.size - 1) continue;
+    const outer = readBoundaryRing(data, board.units, edges, id, u32(data, at + 32 + 2*shift), "outline", shift);
+    if (!outer) continue;
+    const holes = permanentHoles(data, board.units, at, voids, edges, holeCounts.get(id) ?? 0, shift);
+    if (!holes) continue;
+    // 同源岛复用不可变编辑边界，各岛原有的 ACTUAL 孔仍相互独立。
+    for (const p of members) {
+      p.sourceOuter = outer;
+      p.sourceHoles = holes;
+    }
+  }
+}

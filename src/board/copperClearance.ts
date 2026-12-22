@@ -60,7 +60,7 @@ export function createDefinedNetHelper(board: BoardEdit) {
 }
 
 /** 从对象树还原线段所属走线，优先沿用父路径的网络身份。 */
-export function buildTraceParentLookup(board: BoardEdit) {
+export function buildTraceParentLookup(board: Pick<BoardEdit, "rows">) {
   const nodes = board.rows("object_node");
   const objByNode = new Map(nodes.map((n) => [n.id, n.object_id]));
   const parentObjOf = new Map(

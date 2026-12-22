@@ -14,13 +14,52 @@ function fullViaSpan(fromId: number, toId: number): number[] {
 }
 
 /**
- * Copper layers that keep a via ring (V5 PoViaStack / remove_unused_layers).
- *
- * KiCad FlashLayer：端层 + zone_layer_connections + 走线端点层；
- * 另：同网络另一过孔铜盘**相交**（非仅相切）时整段跨度落铜环
- *（IsConnectedOnLayer 在每层对 via-via 成立；free / 非 free 均适用）。
- * 走线端点落在过孔铜盘半径内即算连接（非固定 0.02mm）。
+ * KiCad 的条件铜环在连通性检查中使用 NEVER_FLASHED，即钻孔圆。
+ * 走线是有限直线或有向圆弧加两端圆帽。所有长度用毫米，端点和线宽取源值。
  */
+function trackHitsDrill(via: KicadVia, seg: KicadSeg): boolean {
+  const limit = (via.drillMm + seg.widthMm) / 2;
+  const ax = seg.x1Mm - via.xMm, ay = seg.y1Mm - via.yMm;
+  const bx = seg.x2Mm - via.xMm, by = seg.y2Mm - via.yMm;
+  if (ax * ax + ay * ay < limit * limit || bx * bx + by * by < limit * limit) return true;
+  if (!seg.isArc) {
+    const dx = bx - ax, dy = by - ay;
+    const projection = -(ax * dx + ay * dy);
+    const length2 = dx * dx + dy * dy;
+    if (projection <= 0 || projection >= length2) return false;
+    const cross = ax * dy - ay * dx;
+    return cross * cross < limit * limit * length2;
+  }
+  // 径向投影必须落在实际扫角内。大弧取两个半平面的并集，小弧取交集。
+  const x = via.xMm - seg.cxMm, y = via.yMm - seg.cyMm;
+  if (Math.abs(Math.hypot(x, y) - seg.radiusMm) >= limit) return false;
+  const sx = seg.x1Mm - seg.cxMm, sy = seg.y1Mm - seg.cyMm;
+  const ex = seg.x2Mm - seg.cxMm, ey = seg.y2Mm - seg.cyMm;
+  const sign = seg.clockwise ? -1 : 1;
+  const afterStart = sign * (sx * y - sy * x) >= 0;
+  const beforeEnd = sign * (x * ey - y * ex) >= 0;
+  return sign * (sx * ey - sy * ex) < 0
+    ? afterStart || beforeEnd : afterStart && beforeEnd;
+}
+
+/** 叠层名称和反向盲孔跨度按写入孔记录时的同一规则解析。 */
+function viaSpan(via: KicadVia, copper: number, names: readonly string[]): [number, number] {
+  const from = mapKicadLayer(via.layerFrom, copper, names) ?? mapKicadLayer("F.Cu", copper, names)!;
+  const to = mapKicadLayer(via.layerTo, copper, names) ?? mapKicadLayer("B.Cu", copper, names)!;
+  return from > to ? [to, from] : [from, to];
+}
+
+/** KiCad 的圆形接触半径先量化直径，再整除二，单位纳米。 */
+function maxRadius(via: KicadVia): number {
+  return Math.trunc(mmToStore(Math.max(via.sizeMm, via.drillMm)) / 2);
+}
+
+function contactRadius(via: KicadVia, layer: number, first: number, last: number): number {
+  const fixed = !via.removeUnusedLayers || (via.keepEndLayers && (layer === first || layer === last));
+  return Math.trunc(mmToStore(fixed ? via.sizeMm : via.drillMm) / 2);
+}
+
+/** 端层和显式铜区连接直接保留。其余层按同网导体的几何连通性处理。 */
 export function viaPadLayers(
   via: KicadVia,
   fromId: number,
@@ -44,20 +83,27 @@ export function viaPadLayers(
     if (an || bn) return an === bn;
     return a.netId === b.netId;
   };
-  if (allVias.length) {
-    const r = via.sizeMm * 0.5;
-    for (const other of allVias) {
-      if (other === via || !sameNet(other, via)) continue;
-      const dx = other.xMm - via.xMm;
-      const dy = other.yMm - via.yMm;
-      const lim = r + other.sizeMm * 0.5;
-      // 严格相交：相切（d == lim）不触发全跨度（vme net1 边缘相切对）。
-      if (dx * dx + dy * dy < lim * lim - 1e-12) {
-        return fullViaSpan(fromId, toId);
-      }
+  const pads: number[] = [];
+  const x = mmToStore(via.xMm), y = mmToStore(via.yMm);
+  for (const other of allVias) {
+    if (other === via || !sameNet(other, via)) continue;
+    // 先用两孔可能达到的最大半径排除不相交的孔，避免为远处的孔解析叠层。
+    const dx = mmToStore(other.xMm) - x, dy = mmToStore(other.yMm) - y;
+    const reach = maxRadius(via) + maxRadius(other);
+    if ((dx || dy) && (Math.abs(dx) >= reach || Math.abs(dy) >= reach)) continue;
+    const [first, last] = viaSpan(other, copper, copperNames);
+    const lo = Math.max(first, fromId), hi = Math.min(last, toId);
+    if (lo > hi) continue;
+    const dist2 = BigInt(dx) ** 2n + BigInt(dy) ** 2n;
+    for (let lid = lo; lid <= hi; lid++) {
+      const radius = contactRadius(via, lid, fromId, toId) + contactRadius(other, lid, first, last);
+      if (dist2 !== 0n && dist2 >= BigInt(radius) ** 2n) continue;
+      // 任一共同层相交建立对象连接。IsConnectedOnLayer 再按对方实际跨度限制保留层。
+      if (lo === fromId && hi === toId) return fullViaSpan(fromId, toId);
+      pads.push(...fullViaSpan(lo, hi));
+      break;
     }
   }
-  const pads: number[] = [];
   if (via.keepEndLayers) {
     pads.push(fromId);
     if (toId !== fromId) pads.push(toId);
@@ -66,17 +112,8 @@ export function viaPadLayers(
     const lid = mapKicadLayer(name, copper, copperNames);
     if (lid != null && lid >= fromId && lid <= toId) pads.push(lid);
   }
-  const padR = Math.max(via.sizeMm * 0.5, 0.01);
-  const padR2 = padR * padR;
   for (const seg of segments) {
-    if (!sameNet(seg, via)) continue;
-    const d1 =
-      (seg.x1Mm - via.xMm) * (seg.x1Mm - via.xMm) +
-      (seg.y1Mm - via.yMm) * (seg.y1Mm - via.yMm);
-    const d2 =
-      (seg.x2Mm - via.xMm) * (seg.x2Mm - via.xMm) +
-      (seg.y2Mm - via.yMm) * (seg.y2Mm - via.yMm);
-    if (d1 > padR2 && d2 > padR2) continue;
+    if (!sameNet(seg, via) || !trackHitsDrill(via, seg)) continue;
     const lid = mapKicadLayer(seg.layer, copper, copperNames);
     if (lid != null && lid >= fromId && lid <= toId) pads.push(lid);
   }
@@ -250,14 +287,7 @@ export function writeVias(ctx: WriteCtx, src?: KicadBoard) {
 
 function writeOneVia(ctx: WriteCtx, via: KicadVia, board: KicadBoard) {
   const names = ctx.copperNames;
-  let from =
-    mapKicadLayer(via.layerFrom, ctx.copper, names) ??
-    mapKicadLayer("F.Cu", ctx.copper, names)!;
-  let to =
-    mapKicadLayer(via.layerTo, ctx.copper, names) ??
-    mapKicadLayer("B.Cu", ctx.copper, names)!;
-  if (from > to) [from, to] = [to, from];
-
+  const [from, to] = viaSpan(via, ctx.copper, names);
   const sizeMm = via.sizeMm > 0.01 ? via.sizeMm : 0.45;
   const padLayers = viaPadLayers(
     via,
@@ -272,7 +302,8 @@ function writeOneVia(ctx: WriteCtx, via: KicadVia, board: KicadBoard) {
   const padKeySuffix = via.removeUnusedLayers
     ? "u" + padLayers.join(".")
     : "full";
-  const key = `kicad_via_${sizeMm.toFixed(4)}_${via.drillMm.toFixed(4)}_${from}_${to}_${padKeySuffix}`;
+  // 栈键与几何都取整数纳米，避免近似尺寸误用同一个栈。
+  const key = `kicad_via_${mmToStore(sizeMm)}_${mmToStore(via.drillMm)}_${from}_${to}_${padKeySuffix}`;
   const stackId = ensureViaPadstack(
     ctx,
     key,

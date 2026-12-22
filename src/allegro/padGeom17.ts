@@ -100,7 +100,7 @@ function readSlot(
   slot: number,
   units: AllegroUnits,
   minMm = 0.05,
-): { w: number; h: number; figType: number; figKey: number } | null {
+): { w: number; h: number; figType: number; figKey: number; offsetX: number; offsetY: number } | null {
   const base = padOff + slot;
   if (base < 0 || base + 16 > data.length) return null;
   const type = i32(data, base);
@@ -120,11 +120,17 @@ function readSlot(
     return null;
   }
   const figKey = type === kFigShape ? u32(data, base + 32) : 0;
+  // 17.2 的 type,0,w,h 槽用有符号源单位记录焊盘相对 PIN 的偏移。
+  const magic = u32(data, 0) & kMagicMask;
+  const hasOffset = magic >= 0x00140400 && magic <= 0x00140700 &&
+    a === 0 && base + 28 <= data.length;
   return {
     w: Math.abs(width),
     h: Math.abs(height),
     figType: type,
     figKey,
+    offsetX: hasOffset ? i32(data, base + 20) : 0,
+    offsetY: hasOffset ? i32(data, base + 24) : 0,
   };
 }
 
@@ -192,6 +198,8 @@ export function readPadGeom17(
       sizeYMm: units.rawToMm(slot.h),
       figType: slot.figType,
       sourceFigType: slot.figType,
+      offsetXMm: units.rawToMm(slot.offsetX),
+      offsetYMm: units.rawToMm(slot.offsetY),
       outline: slot.figKey ? [...(figures.get(slot.figKey) ?? [])] : [],
     };
     // type=6 is FIG_RECTANGLE (AllegroPadShape); type=12→11 oblong（同 padScan/Native16）。
@@ -240,6 +248,8 @@ export function readPadGeom17(
       sizeYMm: units.rawToMm(slot.h),
       figType: slot.figType === kFigOblong12 ? kFigOblong2 : slot.figType,
       sourceFigType: slot.figType,
+      offsetXMm: units.rawToMm(slot.offsetX),
+      offsetYMm: units.rawToMm(slot.offsetY),
       outline: slot.figKey ? [...(figures.get(slot.figKey) ?? [])] : [],
     };
     normalizeDonutLayer(data, padOff + techBase + (14 + role) * kTechStride, units, techLayer);

@@ -1,0 +1,411 @@
+import type { AltiumBoard, AltiumPt } from "../types.js";
+import {
+  isAltiumCopperLayer,
+  isAltiumPlaneStackLayer,
+  LayerType,
+  mapAltiumLayerId,
+  mapKeepoutLayer,
+  mmToStore,
+} from "../layers.js";
+import { TableId, WriteCtx } from "./context.js";
+import { boardSolderExpandMm, ruleExpandMm } from "./pads.js";
+import { plotIslandRing } from "./copper.js";
+import { maskContour } from "./maskContour.js";
+import { offsetLinearMaskRegion, splitMaskBridge } from "./regionMask.js";
+import Clipper from "../../kicadToVenus/vendor/clipper.cjs";
+
+import { SOURCE_CIRCLE, SOURCE_PATH, fillCorners, closeRing, writeLine, writeAreaRing } from "./graphics.js";
+/**
+ * Tessellate Altium ring (line + arc vertices) to polyline for Clipper offset.
+ * Arc flag lives on the end vertex of each segment (same as writeContourSegments).
+ */
+function tessellateAltiumRing(pts: AltiumPt[], chordMm = 0.1): { x: number; y: number }[] {
+  const ring = closeRing(pts);
+  if (ring.length < 3) return [];
+  const out: { x: number; y: number }[] = [];
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i]!;
+    const b = ring[(i + 1) % ring.length]!;
+    out.push({ x: a.xMm, y: a.yMm });
+    if (!(b.isArc && b.radiusMm > 1e-6)) continue;
+    const cx = b.cxMm;
+    const cy = b.cyMm;
+    const r = b.radiusMm;
+    let a0 = Math.atan2(a.yMm - cy, a.xMm - cx);
+    let a1 = Math.atan2(b.yMm - cy, b.xMm - cx);
+    let da = a1 - a0;
+    if (b.clockwise) {
+      while (da > 0) da -= 2 * Math.PI;
+      while (da <= -2 * Math.PI) da += 2 * Math.PI;
+    } else {
+      while (da < 0) da += 2 * Math.PI;
+      while (da >= 2 * Math.PI) da -= 2 * Math.PI;
+    }
+    const n = Math.max(2, Math.ceil((Math.abs(da) * r) / Math.max(1e-6, chordMm)));
+    for (let k = 1; k < n; k++) {
+      const t = a0 + (da * k) / n;
+      out.push({ x: cx + r * Math.cos(t), y: cy + r * Math.sin(t) });
+    }
+  }
+  return out;
+}
+function polyToAltiumPts(path: { X: number; Y: number }[], scale: number): AltiumPt[] {
+  return path.map((p) => ({
+    xMm: p.X / scale,
+    yMm: p.Y / scale,
+    isArc: false,
+    cxMm: 0,
+    cyMm: 0,
+    radiusMm: 0,
+    clockwise: false,
+  }));
+}
+
+/** Clipper offset (mm) of a closed Altium ring; returns line-only AltiumPt[]. */
+function offsetAltiumRing(pts: AltiumPt[], deltaMm: number): AltiumPt[] {
+  if (!(Math.abs(deltaMm) > 1e-9)) return closeRing(pts);
+  const poly = tessellateAltiumRing(pts);
+  if (poly.length < 3) return closeRing(pts);
+  const scale = 1e6;
+  const path = poly.map((p) => ({ X: Math.round(p.x * scale), Y: Math.round(p.y * scale) }));
+  const offset = new Clipper.ClipperOffset(2, 1000);
+  offset.AddPath(path, Clipper.JoinType.jtRound, Clipper.EndType.etClosedPolygon);
+  const out: { X: number; Y: number }[][] = [];
+  offset.Execute(out, deltaMm * scale);
+  const best = out.filter((p) => p.length >= 3).sort((a, b) => b.length - a.length)[0];
+  if (!best) return closeRing(pts);
+  return polyToAltiumPts(best, scale);
+}
+
+/** Inward offset (mm) of a closed Altium ring via Clipper; returns line-only AltiumPt[]. */
+function insetAltiumRing(pts: AltiumPt[], gapMm: number): AltiumPt[] {
+  return offsetAltiumRing(pts, -gapMm);
+}
+
+/** Keepouts + non-copper free regions + fills → area_figure (mirrors AltiumGfxWrite). */
+export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
+  const copper = ctx.copper;
+  const stackCu = src.stack.copper;
+  for (let i = 0; i < src.regions.length; i++) {
+    const region = src.regions[i]!;
+    if (region.pts.length < 3) continue;
+    // Board cutouts already written as outline stroke in writeBoardOutline.
+    if (region.boardCutout) continue;
+    // Internal Plane Region → 负片 NonConductor G36。
+    // KIND=0：AD013 矩形开窗。KIND=1：金标按 Region 轮廓暗绘
+    //（AD084 62.96；AD036 矩形；AD013 19mm 方窗与 27 顶点圆窗）。
+    // 板框挖槽仍走 boardCutout→Edge。成面 Polygon 仍在 writeCopper 屏蔽。
+    const onPlane = isAltiumPlaneStackLayer(region.altiumLayer, stackCu);
+    if (onPlane && !region.keepout && (region.kind === 0 || region.kind === 1)) {
+      const planeLid = mapAltiumLayerId(region.altiumLayer, copper, stackCu);
+      if (planeLid == null) continue;
+      writeAreaRing(
+        ctx,
+        region.pts,
+        planeLid,
+        `altium_plane_clear_${i}`,
+        { figureType: 0, isFilled: true, holes: region.holes },
+      );
+      ctx.stats.areaWritten = (ctx.stats.areaWritten || 0) + 1;
+      continue;
+    }
+    // Copper islands/outlines go through writeCopper, not solid area_figure.
+    if (!region.keepout && isAltiumCopperLayer(region.altiumLayer, stackCu)) {
+      continue;
+    }
+
+    let layerId: number | null = null;
+    let figureType = 0;
+    let name = region.name || `altium_region_${i}`;
+    if (region.keepout) {
+      // 勿 mapAltiumLayerId：MultiLayer(74)→Outline 会进 Edge G36（AD024/028/013）。
+      layerId = mapKeepoutLayer(region.altiumLayer, copper, stackCu);
+      figureType = 2;
+      name = region.name || "keepout";
+      ctx.stats.keepoutWritten++;
+    } else {
+      layerId = mapAltiumLayerId(region.altiumLayer, copper, stackCu);
+      if (layerId == null) continue;
+      // Profile 只收 writeBoardOutline 的外框/挖槽。层 74 上的普通区域
+      // （AD002 altium_region_2）不是板框，画进 Edge 会多出整块填充。
+      if (layerId === LayerType.Outline) continue;
+      // 自由阻焊 Polygon Cutout 只约束铺面，开窗来自下方 Polygon 的实际岛和孔。
+      // 保留封装所属的阻焊图元及显式锡膏图元，独立 Fill 也不受挖空区影响。
+      if (region.kind !== 0) {
+        // 只有 KIND=1 适用封装开窗分支，KIND=2 轮廓不生成正片。
+        if (region.kind !== 1) continue;
+        const al = region.altiumLayer;
+        const componentMask = (al === 37 || al === 38) && (region.compIndex ?? -1) >= 0;
+        if (al !== 35 && al !== 36 && !componentMask) continue;
+      }
+      ctx.stats.areaWritten = (ctx.stats.areaWritten || 0) + 1;
+    }
+    // 显式丝印、锡膏和阻焊正区域共用相对图纸的制造网格。铺面实际岛、挖空区和禁布轮廓保留各自路径。
+    const plotRegion = !region.keepout && region.kind === 0 && region.polyIndex < 0 &&
+      region.altiumLayer >= 33 && region.altiumLayer <= 38;
+    const resolution = region.arcResolutionMm ?? 0.0127;
+    const outer = plotRegion ? maskContour(region.pts, resolution, src.sheet) : region.pts;
+    const holes = plotRegion ? region.holes.map(h => maskContour(h, resolution, src.sheet, true)) : region.holes;
+    writeAreaRing(ctx, outer, layerId, name, { figureType, isFilled: true, holes });
+  }
+
+  for (let i = 0; i < src.fills.length; i++) {
+    const fill = src.fills[i]!;
+    // Internal Plane 上的显式 Fill 原语是金标负片 NonConductor（%ADD*R* 闪），
+    // 不是 Polygon 成面/多岛——须写入 area_figure，由 toGerbv 按负片开窗导出。
+    // （成面 Polygon 仍在 write/copper.ts 屏蔽。）
+    let layerId: number | null;
+    let figureType = 0;
+    if (fill.keepout) {
+      layerId = mapKeepoutLayer(fill.altiumLayer, copper, stackCu);
+      figureType = 2;
+      ctx.stats.keepoutWritten++;
+    } else {
+      layerId = mapAltiumLayerId(fill.altiumLayer, copper, stackCu);
+      if (layerId == null) continue;
+      ctx.stats.filledWritten = (ctx.stats.filledWritten || 0) + 1;
+    }
+    // Rotated rectangle corners (AltiumFill angle).
+    const cx = 0.5 * (fill.x1Mm + fill.x2Mm);
+    const cy = 0.5 * (fill.y1Mm + fill.y2Mm);
+    const rad = (fill.angleDeg * Math.PI) / 180;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    const xs = [fill.x1Mm, fill.x2Mm, fill.x2Mm, fill.x1Mm];
+    const ys = [fill.y1Mm, fill.y1Mm, fill.y2Mm, fill.y2Mm];
+    const corners: AltiumPt[] = [];
+    for (let k = 0; k < 4; k++) {
+      const dx = xs[k]! - cx;
+      const dy = ys[k]! - cy;
+      corners.push({
+        xMm: cx + dx * c - dy * s,
+        yMm: cy + dx * s + dy * c,
+        isArc: false,
+        cxMm: 0,
+        cyMm: 0,
+        radiusMm: 0,
+        clockwise: false,
+      });
+    }
+    writeAreaRing(ctx, corners, layerId, `altium_fill_${i}`, {
+      sourceShapeType: 1,
+      figureType,
+      isFilled: true,
+    });
+  }
+
+  // Non-copper Polygons6 (Mask/Paste/Silk/…) → solid area_figure.
+  // writeCopper only accepts conductive layers; gold Mask G36 often comes from L37/38 polys.
+  for (let i = 0; i < src.polys.length; i++) {
+    const poly = src.polys[i]!;
+    if (isAltiumCopperLayer(poly.altiumLayer)) continue;
+    if (poly.pts.length < 3) continue;
+    const layerId = mapAltiumLayerId(poly.altiumLayer, copper, stackCu);
+    if (layerId == null) continue;
+    if (layerId === LayerType.Outline) continue;
+    // Prefer ACTUAL islands when present (same split as copper pours); else BASE outline.
+    const shapes =
+      poly.islands.length > 0
+        ? poly.islands.filter((isl) => isl.pts.length >= 3)
+        : null;
+    if (shapes && shapes.length > 0) {
+      for (let j = 0; j < shapes.length; j++) {
+        const isl = shapes[j]!;
+        writeAreaRing(
+          ctx,
+          // 已成面的制造层岛和内孔共用铜岛的相对原点网格。
+          plotIslandRing(isl.pts, src.sheet),
+          layerId,
+          isl.name || poly.name || `altium_poly_${i}_isl_${j}`,
+          { isFilled: true, holes: isl.holes.map(hole => plotIslandRing(hole, src.sheet)) },
+        );
+        ctx.stats.areaWritten = (ctx.stats.areaWritten || 0) + 1;
+      }
+    } else {
+      writeAreaRing(ctx, poly.pts, layerId, poly.name || `altium_poly_${i}`, {
+        isFilled: true,
+        holes: poly.holes,
+      });
+      ctx.stats.areaWritten = (ctx.stats.areaWritten || 0) + 1;
+    }
+  }
+}
+
+/** 外层铜的开窗模式属于源对象，手绘工艺层不能取消另一图元的曝光。 */
+export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): void {
+  const copper = ctx.copper;
+  const maskExp = boardSolderExpandMm(src);
+  const pasteExp = ruleExpandMm(src.rules, "PASTEMASKEXPANSION", "PasteMaskExpansion");
+  const sideLayers = (altiumLayer: number) =>
+    altiumLayer === 1
+      ? { mask: mapAltiumLayerId(37, copper), paste: mapAltiumLayerId(35, copper) }
+      : altiumLayer === 32
+        ? { mask: mapAltiumLayerId(38, copper), paste: mapAltiumLayerId(36, copper) }
+        : null;
+  for (let i = 0; i < src.fills.length; i++) {
+    const fill = src.fills[i]!;
+    // 外层铜 Fill → 阻焊开窗：仅 SOLDERMASKEXPANSIONMODE=Rule/Manual（与 Region 同口径）。
+    // Mode=None 不开：AD097 两大假 R 闪 ~248；AD071 Rule 长条仍开。
+    if (fill.keepout) continue;
+    if ((fill.solderMaskExpMode ?? 0) === 0) continue;
+    const side = sideLayers(fill.altiumLayer);
+    if (!side?.mask) continue;
+    // Manual 用正式外扩（可为负）；Rule 用板规。收缩后无面积则不开窗（AD099 −39.3701mil）。
+    const fillMaskExp =
+      (fill.solderMaskExpMode ?? 0) === 2 && fill.solderMaskExpMm != null
+        ? fill.solderMaskExpMm
+        : maskExp;
+    const x1 = Math.min(fill.x1Mm, fill.x2Mm) - fillMaskExp;
+    const x2 = Math.max(fill.x1Mm, fill.x2Mm) + fillMaskExp;
+    const y1 = Math.min(fill.y1Mm, fill.y2Mm) - fillMaskExp;
+    const y2 = Math.max(fill.y1Mm, fill.y2Mm) + fillMaskExp;
+    if (!(x2 - x1 > 1e-9) || !(y2 - y1 > 1e-9)) continue;
+    writeAreaRing(ctx, fillCorners(x1, y1, x2, y2, fill.angleDeg), side.mask, `altium_fill_mask_${i}`, {
+      isFilled: true,
+    });
+  }
+
+  for (let i = 0; i < src.regions.length; i++) {
+    const region = src.regions[i]!;
+    if (region.keepout || region.boardCutout || region.kind !== 0) continue;
+    if (region.polyIndex >= 0) continue;
+    const ci = region.compIndex ?? -1;
+    const maskMode = region.solderMaskExpMode ?? 0;
+    // 仅 SOLDERMASKEXPANSIONMODE=Rule/Manual 开窗（器件与自由同一口径）。
+    // Mode=None 不开：AD059 器件区曾假 G36 ~108；禁一律自由开窗（伤 AD005/046）。
+    if (maskMode === 0) continue;
+    // Manual 用正式外扩；Rule 用板规（AD099 Region Manual 1.9685mil ≠ 板规 2.7559mil）。
+    const regionMaskExp =
+      maskMode === 2 && region.solderMaskExpMm != null
+        ? region.solderMaskExpMm
+        : maskExp;
+    const side = sideLayers(region.altiumLayer);
+    if (!side || region.pts.length < 3) continue;
+    const hasSmd =
+      ci >= 0 &&
+      src.pads.some(
+        (p) => p.compIndex === ci && !p.thruHole && !p.holeOnlyPad,
+      );
+    // 通孔安装孔键孔 Region（AD005 MP）：金标仅顶阻焊 G36；底仅焊盘 flash。
+    // 自由 Rule/Manual 铜区（AD046）不走此跳过。
+    const skipBotMaskThruOnly =
+      ci >= 0 && !hasSmd && region.altiumLayer === 32;
+    // 先按原始角区间离散外环。凹弧属于同一条连续边界，只有源内环才是孔。
+    const resolution = region.arcResolutionMm ?? 0.0127;
+    const boundary = maskContour(region.pts, resolution, src.sheet);
+    const inner = region.holes.map(h => maskContour(h, resolution, src.sheet, true));
+    if (side.mask && !skipBotMaskThruOnly) {
+      // 切口连接的内环应独立内缩，不能让外扩描边穿过孔。锡膏沿用原始开口。
+      const split = regionMaskExp > 0 && inner.length === 0
+        ? splitMaskBridge(region.pts, (ring, hole) => maskContour(ring, resolution, src.sheet, hole))
+        : undefined;
+      const expanded = offsetLinearMaskRegion(split?.boundary ?? boundary, regionMaskExp, resolution);
+      const holes = (split && expanded ? [split.hole] : inner)
+        .map(h => regionMaskExp > 0 ? insetAltiumRing(h, regionMaskExp) : h);
+      writeAreaRing(ctx, expanded ?? boundary, side.mask, `altium_region_mask_${i}`, {
+        isFilled: true, holes,
+      });
+      if (!expanded && regionMaskExp > 0 && !boundary.some(p => p.isArc)) {
+        for (let k = 0; k < boundary.length; k++) {
+          const a = boundary[k]!;
+          const b = boundary[(k + 1) % boundary.length]!;
+          if (a.xMm === b.xMm && a.yMm === b.yMm) continue;
+          writeLine(ctx, a.xMm, a.yMm, b.xMm, b.yMm, 2 * regionMaskExp, side.mask);
+        }
+      }
+    }
+    // 锡膏：仅 SMD 器件铜区（AD004 L2）；通孔安装孔 Region（AD005 MP）金标无 Paste。
+    // 正式 PASTEMASKEXPANSIONMODE=None 不出（AD099 器件 Region）；缺字段仍按 SMD 出。
+    if (
+      side.paste &&
+      pasteExp >= -1e-9 &&
+      hasSmd &&
+      region.pasteMaskExpMode !== 0
+    ) {
+      // 显式内环只从源区域读取，锡膏不继承阻焊的外扩和孔内缩。
+      writeAreaRing(ctx, boundary, side.paste, `altium_region_paste_${i}`, {
+        isFilled: true, holes: inner,
+      });
+    }
+  }
+
+  // 外层铜 Track/Arc：SOLDERMASKEXPANSIONMODE=Rule/Manual → 阻焊笔宽 = 铜宽+2×板规。
+  // 正式字段；AD059 TOP Rule 走线/弧金标粗 C 笔。Mode=None 不开。
+  const maskW = (w: number) => Math.max(0, w + 2 * maskExp);
+  for (const seg of src.segs) {
+    if (seg.keepout) continue;
+    if ((seg.solderMaskExpMode ?? 0) === 0) continue;
+    if (!(seg.widthMm > 0)) continue;
+    const altiumCu =
+      seg.layerIndex === 0 ? 1 : copper >= 2 && seg.layerIndex === copper - 1 ? 32 : 0;
+    if (altiumCu === 0) continue;
+    const side = sideLayers(altiumCu);
+    if (!side?.mask) continue;
+    writeLine(
+      ctx,
+      seg.x1Mm,
+      seg.y1Mm,
+      seg.x2Mm,
+      seg.y2Mm,
+      maskW(seg.widthMm),
+      side.mask,
+    );
+  }
+  for (const arc of src.arcs) {
+    if (arc.keepout) continue;
+    if ((arc.solderMaskExpMode ?? 0) === 0) continue;
+    if (!(arc.radiusMm > 0) || !(arc.widthMm > 0)) continue;
+    if (arc.altiumLayer !== 1 && arc.altiumLayer !== 32) continue;
+    const side = sideLayers(arc.altiumLayer);
+    if (!side?.mask) continue;
+    const rad = (deg: number) => (deg * Math.PI) / 180;
+    let x1 = arc.cxMm;
+    let y1 = arc.cyMm;
+    let x2 = arc.cxMm;
+    let y2 = arc.cyMm;
+    if (arc.fullCircle) {
+      x1 = arc.cxMm + arc.radiusMm;
+      y1 = arc.cyMm;
+      x2 = arc.cxMm - arc.radiusMm;
+      y2 = arc.cyMm;
+    } else {
+      x1 = arc.cxMm + arc.radiusMm * Math.cos(rad(arc.startDeg));
+      y1 = arc.cyMm + arc.radiusMm * Math.sin(rad(arc.startDeg));
+      x2 = arc.cxMm + arc.radiusMm * Math.cos(rad(arc.endDeg));
+      y2 = arc.cyMm + arc.radiusMm * Math.sin(rad(arc.endDeg));
+    }
+    const minX = Math.min(x1, x2, arc.cxMm - arc.radiusMm);
+    const minY = Math.min(y1, y2, arc.cyMm - arc.radiusMm);
+    const maxX = Math.max(x1, x2, arc.cxMm + arc.radiusMm);
+    const maxY = Math.max(y1, y2, arc.cyMm + arc.radiusMm);
+    const pathId = ctx.board.nextId("graphic_path", TableId.GraphicPath);
+    ctx.board.table("graphic_path").add({
+      id: pathId,
+      layer_id: String(side.mask),
+      source_shape_type: arc.fullCircle ? String(SOURCE_CIRCLE) : String(SOURCE_PATH),
+      usage_raw: "altium_track_mask_arc",
+      origin_x_mm: String(mmToStore(minX)),
+      origin_y_mm: String(mmToStore(minY)),
+      width_mm: String(mmToStore(maxX - minX)),
+      height_mm: String(mmToStore(maxY - minY)),
+      line_width_mm: String(mmToStore(maskW(arc.widthMm))),
+      is_closed: arc.fullCircle ? "1" : "",
+    });
+    const segId = ctx.board.nextId("graphic_path_segment", TableId.GraphicPathSegment);
+    ctx.board.table("graphic_path_segment").add({
+      id: segId,
+      graphic_path_id: pathId,
+      seq_no: "0",
+      segment_type: "2",
+      x1_mm: String(mmToStore(x1)),
+      y1_mm: String(mmToStore(y1)),
+      x2_mm: String(mmToStore(x2)),
+      y2_mm: String(mmToStore(y2)),
+      cx_mm: String(mmToStore(arc.cxMm)),
+      cy_mm: String(mmToStore(arc.cyMm)),
+      radius_mm: String(mmToStore(arc.radiusMm)),
+      clockwise: "0",
+    });
+    ctx.board.addNode(pathId);
+  }
+}

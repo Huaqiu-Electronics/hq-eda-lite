@@ -29,6 +29,7 @@ export function flipKicadBoardYToHq(board: KicadBoard): void {
     arc.y1Mm = -arc.y1Mm;
     arc.y2Mm = -arc.y2Mm;
     arc.cyMm = -arc.cyMm;
+    if (arc.myMm != null) arc.myMm = -arc.myMm;
     arc.clockwise = !arc.clockwise;
   }
   for (const circle of board.circles) circle.cyMm = -circle.cyMm;
@@ -55,6 +56,7 @@ export function flipKicadBoardYToHq(board: KicadBoard): void {
       if (pad.padstackLayers) {
         for (const geom of Object.values(pad.padstackLayers)) {
           if (geom.drillOffsetYMm != null) geom.drillOffsetYMm = -geom.drillOffsetYMm;
+          for (const pt of geom.customPts ?? []) flipPt(pt);
         }
       }
       for (const pt of pad.customPts) flipPt(pt);

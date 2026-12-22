@@ -1,0 +1,372 @@
+import { KicadNode, atomAt, child, children, head, prop1 } from "./sexp";
+import { unescapeKicadString } from "./boardText";
+import { mapLocal, layerHasKnockout, numReal, readAt, readLayer, readPts, readStrokeType, readWidth, readXy, readYes, textBoxAnchorMm, textBoxLegacyMarginMm } from "./scanUtil";
+import { KicadBoard, KicadText } from "./types";
+import { numProp } from "./scanShapes";
+
+/** KiCad bare `hide` / `(hide)` / `(hide yes)` — missing means visible. */
+function isTextHidden(node: KicadNode): boolean {
+  return readYes(node, "hide");
+}
+
+/**
+ * KiCad bare `unlocked` / `(unlocked yes)` — missing means keep_upright.
+ * 新格式常把裸原子写在 `(at x y [angle] unlocked)` 内（037 R37 等），
+ * 只扫 fp_text/property 子节点会漏掉，keep_upright 把 ±90 收成对侧半圈。
+ */
+function isTextUnlocked(node: KicadNode): boolean {
+  if (readYes(node, "unlocked")) return true;
+  const at = child(node, "at");
+  if (!at) return false;
+  return at.kids.some(
+    (k) => !k.isList && k.atom.toLowerCase() === "unlocked",
+  );
+}
+
+/** Keep-upright：收束到 (-90, 90]（与 V5 KicadPcbScan 一致）。 */
+function keepUprightDeg(angleDeg: number): number {
+  let a = angleDeg;
+  while (a > 90) a -= 180;
+  while (a <= -90) a += 180;
+  return a;
+}
+
+export function fpTextDrawAngleDeg(fileAngleDeg: number, unlocked: boolean): number {
+  return unlocked ? fileAngleDeg : keepUprightDeg(fileAngleDeg);
+}
+
+/** 封装图形目标层（丝印/装配/院子/铜/阻焊/锡膏/Edge.Cuts）。 */
+export function isFpGfxLayer(layer: string): boolean {
+  const L = layer.toLowerCase();
+  return (
+    L === "edge.cuts" ||
+    L.includes("silk") ||
+    L.includes("crtyd") ||
+    L.includes("fab") ||
+    L.includes("cu") ||
+    L.includes("mask") ||
+    L.includes("paste")
+  );
+}
+
+/**
+ * 板级 `gr_text` / `gr_text_box` 正文：跳过可选裸原子 `locked`
+ * （024：`(gr_text locked "JLCJLCJLCJLC" …)`，否则会把 "locked" 当字画出来）。
+ */
+function grTextPayload(node: KicadNode): string {
+  for (let i = 1; i < node.kids.length; i++) {
+    const kid = node.kids[i]!;
+    if (kid.isList) break;
+    const a = kid.atom;
+    if (a.toLowerCase() === "locked") continue;
+    return a;
+  }
+  return "";
+}
+
+export function parseTextNode(
+  node: KicadNode,
+  ownerRef: string,
+  isDesignator: boolean,
+  parentRotation = 0,
+): KicadText | null {
+  // (gr_text [locked] "…" (at …) (layer …) (effects (font (size h w) (thickness t)) (justify …)))
+  // (fp_text reference|value|user "…" …)
+  if (isTextHidden(node)) return null;
+  let text = "";
+  let kind = head(node);
+  let isValue = false;
+  if (kind === "fp_text") {
+    const role = atomAt(node, 1);
+    text = atomAt(node, 2);
+    isDesignator = role === "reference";
+    isValue = role === "value";
+  } else if (kind === "gr_text" || kind === "gr_text_box" || kind === "fp_text_box" || kind === "table_cell") {
+    text = grTextPayload(node);
+  } else if (kind === "property") {
+    text = atomAt(node, 2);
+    const key = atomAt(node, 1);
+    isDesignator = key === "Reference";
+    isValue = key === "Value";
+  } else {
+    return null;
+  }
+  // KiCad 读入 quoted string 后走 UnescapeString（0963 F.Mask `{dblquote}`）。
+  text = unescapeKicadString(text);
+  // KiCad PlotText 只跳过 IsEmpty()；纯空格 knockout 仍画 hull（0326 空格阴文方块）。
+  if (!text) return null;
+  let at = readAt(node);
+  // 文本框先记下对角与边距；无 (margins) 时用 GetLegacyTextMargin（见下，需字高）。
+  let boxCorners: {
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    marginL: number;
+    marginT: number;
+    marginR: number;
+    marginB: number;
+    marginsExplicit: boolean;
+    strokeWidthMm: number;
+  } | null = null;
+  if (!at && (kind === "gr_text_box" || kind === "fp_text_box" || kind === "table_cell")) {
+    const start = readXy(node, "start");
+    const end = readXy(node, "end");
+    const margins = child(node, "margins");
+    if (start && end) {
+      // GetWidth()：无 stroke 时为 0（sexpr 哨兵 -1 → max(0,-1)）。
+      const strokeW = Math.max(0, readWidth(node, -1));
+      boxCorners = {
+        x1: start.x,
+        y1: start.y,
+        x2: end.x,
+        y2: end.y,
+        marginL: margins ? numReal(atomAt(margins, 1)) : 0,
+        marginT: margins ? numReal(atomAt(margins, 2)) : 0,
+        marginR: margins ? numReal(atomAt(margins, 3)) : 0,
+        marginB: margins ? numReal(atomAt(margins, 4)) : 0,
+        marginsExplicit: !!margins,
+        strokeWidthMm: strokeW,
+      };
+      at = { x: start.x, y: start.y, angle: kind === "fp_text_box" ? numProp(node, "angle") : 0 };
+    }
+  }
+  if (!at) return null;
+  const effects = child(node, "effects");
+  const font = effects ? child(effects, "font") : null;
+  const size = font ? child(font, "size") : null;
+  // KiCad parseEDA_TEXT：v5 之前缺 `(size)` 表示 60 mil = 1.524 mm，不是 1.0。
+  const height = size ? numReal(atomAt(size, 1), 1) : 1.524;
+  const charWidth = size ? numReal(atomAt(size, 2), height) : height;
+  // PCB_TEXTBOX 解析后无 (margins)：GetLegacyTextMargin = stroke/2 + 0.75×H。
+  if (boxCorners && !boxCorners.marginsExplicit) {
+    const legacy = textBoxLegacyMarginMm(boxCorners.strokeWidthMm, height);
+    boxCorners.marginL = legacy;
+    boxCorners.marginT = legacy;
+    boxCorners.marginR = legacy;
+    boxCorners.marginB = legacy;
+  }
+  // 无 (thickness) 时留 0：写入侧按 KiCad GetEffectiveTextPenWidth。
+  // bold 缺省笔宽 = H/5（非 bold 写侧仍用 0.15，避免 002 等板回归）。
+  // 若此处默认 0.15，026 size2+(bold yes) 会永远到不了金标 0.4 mm。
+  const thickness = font && child(font, "thickness") ? numProp(font, "thickness") : 0;
+  const faceNode = font ? child(font, "face") : null;
+  const fontFace = faceNode ? atomAt(faceNode, 1).trim() : "";
+  // KiCad 新旧两种：裸原子 `bold` / `(bold yes)`（026 大字丝印依赖）。
+  // prop1 读列表形；kids 扫裸原子；二者任一命中即真。
+  const flagOn = (name: string) => {
+    if (!font) return false;
+    if (font.kids.some((k) => !k.isList && k.atom.toLowerCase() === name)) {
+      return true;
+    }
+    const v = prop1(font, name).toLowerCase();
+    return v === "yes" || v === "true";
+  };
+  const bold = flagOn("bold");
+  const italic = flagOn("italic");
+  let textAlign = "center";
+  let textBaseline = "middle";
+  const justify = effects ? child(effects, "justify") : null;
+  if (justify) {
+    for (let i = 1; i < justify.kids.length; i++) {
+      const j = atomAt(justify, i).toLowerCase();
+      if (j === "left" || j === "right" || j === "center") textAlign = j;
+      if (j === "top" || j === "bottom" || j === "middle") textBaseline = j;
+      if (j === "mirror") {
+        /* mirrored via separate flag below */
+      }
+    }
+  }
+  const layerNode = child(node, "layer");
+  const layer = readLayer(node) || prop1(node, "layer");
+  // PCB_TEXTBOX 缺省 left/top，与普通 gr_text 的居中不同。
+  if ((kind === "gr_text_box" || kind === "fp_text_box" || kind === "table_cell") && !justify) {
+    textAlign = "left";
+    textBaseline = "top";
+  }
+  const mirrored =
+    !!justify &&
+    justify.kids.some((k) => !k.isList && k.atom.toLowerCase() === "mirror");
+  let textBoxColWidthMm: number | undefined;
+  if (boxCorners) {
+    // GetDrawPos：IsMirrored() 时左右对齐对调（aIsFlipped=false）。
+    let drawAlign = textAlign;
+    if (mirrored) {
+      if (drawAlign === "left") drawAlign = "right";
+      else if (drawAlign === "right") drawAlign = "left";
+    }
+    // PCB_TEXTBOX::GetDrawPos：bbox（半宽外扩）角 + margin。
+    // start/end 描述轴对齐矩形，竖排文字先在自身方向计算边距和列宽。
+    const { x1, y1, x2, y2 } = boxCorners;
+    const cx = (x1 + x2) / 2, cy = (y1 + y2) / 2;
+    const vertical = Math.abs(at.angle % 180) === 90;
+    const w = Math.abs(vertical ? y2 - y1 : x2 - x1);
+    const h = Math.abs(vertical ? x2 - x1 : y2 - y1);
+    const anchor = textBoxAnchorMm(
+      vertical ? cx - w / 2 : x1,
+      vertical ? cy - h / 2 : y1,
+      vertical ? cx + w / 2 : x2,
+      vertical ? cy + h / 2 : y2,
+      boxCorners.marginL,
+      boxCorners.marginT,
+      boxCorners.marginR,
+      boxCorners.marginB,
+      drawAlign,
+      textBaseline,
+      boxCorners.strokeWidthMm,
+    );
+    const pos = at.angle ? mapLocal(anchor.x - cx, anchor.y - cy, cx, cy, at.angle, false) : anchor;
+    at = { ...pos, angle: at.angle };
+    // GetShownText 的边距依据文字放置后的方向选择。
+    const horizontal = (at.angle + parentRotation) % 180 === 0;
+    const edge = w + boxCorners.strokeWidthMm;
+    textBoxColWidthMm = horizontal
+      ? edge - boxCorners.marginL - boxCorners.marginR
+      : edge - boxCorners.marginT - boxCorners.marginB;
+  }
+  return {
+    text,
+    xMm: at.x,
+    yMm: at.y,
+    angleDeg: at.angle,
+    heightMm: height,
+    charWidthMm: charWidth,
+    thicknessMm: thickness,
+    layer,
+    mirrored,
+    textAlign,
+    textBaseline,
+    ownerRef,
+    isDesignator,
+    isValue,
+    knockout: layerHasKnockout(node) || (!!layerNode && atomAt(layerNode, 2) === "knockout"),
+    unlocked: isTextUnlocked(node),
+    fontFace: fontFace || undefined,
+    bold: bold || undefined,
+    italic: italic || undefined,
+    // 只有真正写出缓存多边形后才允许出图端跳过标签。
+    hasRenderCache: false,
+    isTextBox: kind === "gr_text_box" || kind === "fp_text_box" || kind === "table_cell",
+    textBoxColWidthMm,
+  };
+}
+
+/**
+ * KiCad `(table (column_count N) (layer …) (border (external)(header)(stroke …))
+ * (separators (rows)(cols)(stroke …)) (cells (table_cell …)…))`。
+ * 单元格正文走文本框路径；边框按单元格边逐段描边（PCB_TABLE::DrawBorders）：
+ * external=表外缘四边，header=首行下沿，rows/cols=单元格之间的水平/竖直分隔线。
+ */
+export function appendKicadTable(board: KicadBoard, table: KicadNode): void {
+  const colCount = Math.max(1, Math.trunc(numReal(atomAt(child(table, "column_count") ?? table, 1), 1)));
+  const tableLayer = readLayer(table) || prop1(table, "layer");
+  const border = child(table, "border");
+  const seps = child(table, "separators");
+  const ext = border ? readYes(border, "external") : false;
+  const hdr = border ? readYes(border, "header") : false;
+  const rowsOn = seps ? readYes(seps, "rows") : false;
+  const colsOn = seps ? readYes(seps, "cols") : false;
+  const borderW = border ? readWidth(border, 0) : 0;
+  const sepW = seps ? readWidth(seps, 0) : 0;
+  const borderType = border ? readStrokeType(border) : "";
+  const sepType = seps ? readStrokeType(seps) : "";
+  const cellsNode = child(table, "cells");
+  if (!cellsNode) return;
+  type Cell = { x1: number; y1: number; x2: number; y2: number; row: number; col: number; cs: number; rs: number };
+  const cells: Cell[] = [];
+  let idx = 0;
+  for (const cell of children(cellsNode, "table_cell")) {
+    const row = Math.floor(idx / colCount);
+    const col = idx % colCount;
+    idx++;
+    const spanNode = child(cell, "span");
+    const cs = spanNode ? Math.trunc(numReal(atomAt(spanNode, 1), 1)) : 1;
+    const rs = spanNode ? Math.trunc(numReal(atomAt(spanNode, 2), 1)) : 1;
+    const t = parseTextNode(cell, "", false);
+    if (t) {
+      board.texts.push(t);
+      appendTextRenderCache(board, cell, t);
+    }
+    const a = readXy(cell, "start");
+    const b = readXy(cell, "end");
+    if (!a || !b || cs <= 0 || rs <= 0) continue;
+    cells.push({
+      x1: Math.min(a.x, b.x), y1: Math.min(a.y, b.y),
+      x2: Math.max(a.x, b.x), y2: Math.max(a.y, b.y),
+      row, col, cs, rs,
+    });
+  }
+  if (!cells.length) return;
+  const rowCount = Math.floor((idx + colCount - 1) / colCount);
+  const line = (x1: number, y1: number, x2: number, y2: number, w: number, type: string) => {
+    if (!(w > 0)) return;
+    board.graphics.push({
+      x1Mm: x1, y1Mm: y1, x2Mm: x2, y2Mm: y2,
+      widthMm: w, strokeType: type, layer: tableLayer, ownerRef: "",
+    });
+  };
+  // PCB_TABLE::DrawBorders 的出线顺序（金标 0776 B.SilkS）：
+  // 列分隔（按列、自上而下）→ 行分隔（逐格自右向左）→ 表头线 → 外框（TL→TR→BR→BL→TL 整边单段）。
+  // 方向影响 2540DPI 圆头栅格化，须与 Pcbnew 一致。
+  const byCol = [...cells].sort((a, b) => a.col - b.col || a.row - b.row);
+  if (colsOn) {
+    for (const c of byCol) {
+      if (c.col + c.cs < colCount) line(c.x2, c.y1, c.x2, c.y2, sepW, sepType);
+    }
+  }
+  if (rowsOn) {
+    for (const c of cells) {
+      if (c.row + c.rs < rowCount) line(c.x2, c.y2, c.x1, c.y2, sepW, sepType);
+    }
+  } else if (hdr) {
+    for (const c of cells) {
+      if (c.row === 0 && c.rs < rowCount) line(c.x2, c.y2, c.x1, c.y2, borderW, borderType);
+    }
+  }
+  if (ext) {
+    const tx1 = Math.min(...cells.map((c) => c.x1));
+    const ty1 = Math.min(...cells.map((c) => c.y1));
+    const tx2 = Math.max(...cells.map((c) => c.x2));
+    const ty2 = Math.max(...cells.map((c) => c.y2));
+    line(tx1, ty1, tx2, ty1, borderW, borderType);
+    line(tx2, ty1, tx2, ty2, borderW, borderType);
+    line(tx2, ty2, tx1, ty2, borderW, borderType);
+    line(tx1, ty2, tx1, ty1, borderW, borderType);
+  }
+}
+
+export function appendTextRenderCache(
+  board: KicadBoard,
+  node: KicadNode,
+  text: KicadText,
+): void {
+  const cache = child(node, "render_cache");
+  if (!cache) return;
+  // parsePCB_TEXT 在板级调用 SetVisible，封装文字和属性调用 SetTextAngle。
+  // 两者都会清除字形，阴文与阳文均由正式标签重绘。只有文本框和表格保留缓存。
+  if (!text.isTextBox || !text.fontFace) return;
+  // EDA_TEXT::GetRenderCache 按文字和旋转角校验。缺少键值或不匹配时重新排版。
+  const angle = atomAt(cache, 2);
+  if (atomAt(cache, 1) !== text.text || !angle || Number(angle) !== text.angleDeg) return;
+  for (const polygon of children(cache, "polygon")) {
+    const pts = readPts(polygon);
+    if (pts.length < 3) continue;
+    // knockout 的 cache 是字形，不是成图；收尾按 hull−glyphs 做阴文。
+    if (text.knockout) {
+      if (!text.knockoutGlyphs) text.knockoutGlyphs = [];
+      text.knockoutGlyphs.push(pts);
+      text.hasRenderCache = true;
+      continue;
+    }
+    text.hasRenderCache = true;
+    board.polys.push({
+      pts,
+      widthMm: 0,
+      filled: true,
+      layer: text.layer,
+      ownerRef: text.ownerRef,
+      absolute: true,
+      isRenderCache: true,
+    });
+  }
+}

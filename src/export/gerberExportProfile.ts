@@ -6,6 +6,7 @@
  * API 可显式指定厂商，缺省为 KiCad。
  */
 import type { ProjectTables } from "../../orm";
+import { projectLooksLikeKicad } from "./gerbvCommon";
 
 /** 内置厂商 id；`auto` 仅用于按工程启发式推断。 */
 export type GerberExportVendor = "kicad" | "altium" | "allegro";
@@ -92,18 +93,18 @@ export interface GerberFontParams {
    * 若 `ttfUnhintedOutlineScaleX/Y`>0 则对应轴覆盖本值。
    */
   ttfUnhintedOutlineScale: number;
-  /** 无 fpgm X 轴缩放；0=用 `ttfUnhintedOutlineScale`。AD001 MiSTer：**1.0005**。 */
+  /** 无 fpgm X 轴缩放；0=用 `ttfUnhintedOutlineScale`。 */
   ttfUnhintedOutlineScaleX: number;
-  /** 无 fpgm Y 轴缩放；0=用 `ttfUnhintedOutlineScale`。AD001 MiSTer：**1.0001**。 */
+  /** 无 fpgm Y 轴缩放；0=用 `ttfUnhintedOutlineScale`。 */
   ttfUnhintedOutlineScaleY: number;
   /**
    * 有 fpgm 字轮廓各向同性缩放。1=不调。
    * 若 `ttfHintedOutlineScaleX/Y`>0 则对应轴覆盖本值。
    */
   ttfHintedOutlineScale: number;
-  /** 有 fpgm X 轴缩放；0=用 `ttfHintedOutlineScale`。AD001 Arial：**0.9997**。 */
+  /** 有 fpgm X 轴缩放；0=用 `ttfHintedOutlineScale`。 */
   ttfHintedOutlineScaleX: number;
-  /** 有 fpgm Y 轴缩放；0=用 `ttfHintedOutlineScale`。AD001 Arial：**0.99965**。 */
+  /** 有 fpgm Y 轴缩放；0=用 `ttfHintedOutlineScale`。 */
   ttfHintedOutlineScaleY: number;
   /**
    * 无 fpgm 字专用弦长 DU；0=仍用 `ttfMaxChordDeviceUnits`。
@@ -149,7 +150,7 @@ export interface GerberExportProfile {
    */
   planePadNetFilter: boolean;
   /**
-   * 内层 via 落在 pour VOID 内时跳过再 flash（KiCad/Allegro）；Altium 内层仍留 ViaPad。
+   * 旧版开关。KiCad 过孔按正式焊盘层出图，不从铺铜孔的跨度推断是否消盘。
    */
   skipViaInPourHole: boolean;
   /**
@@ -270,21 +271,19 @@ const ALTIUM_FONT: GerberFontParams = {
   defaultTtfFamily: "",
   altiumDeviceEm: 1400,
   // AD001 Overlay：FT 亚像素+弦后吸附；不去共线点。有 fpgm 弦长 DU=41，无 fpgm DU=48。
-  // 轴缩放：无 fpgm 1.0005/1.0，有 fpgm 0.99968/0.99962（AD001）；
-  // Open Sans 合成粗体见 js-gerbv ÷54 + scale0.980 + nudgeX3.0 + nudgeY-1 + FT target=1(MONO) + ADV 1.002（AD003 PASS）。
-  // 注：DU 再加密（20）对 AD013/100 大面积 XOR 几乎无增益，且抬 AD003 Open Sans。
+  // 同一设备字号用于轮廓和进给。默认不按轴缩放，不对字族或样例进行校正。
   ttfMaxChordMm: 0.025,
   ttfMaxChordDeviceUnits: 41,
   ttfMaxFlatnessDeviceUnits: 0,
   ttfSnapDeviceGrid: true,
   // AD001 实测 true 反而涨到 ~2.3；保留参数默认关。
   ttfUnhintedUseEmCell: false,
-  ttfUnhintedOutlineScale: 1.0003,
-  ttfUnhintedOutlineScaleX: 1.0005,
-  ttfUnhintedOutlineScaleY: 1.0,
-  ttfHintedOutlineScale: 0.9997,
-  ttfHintedOutlineScaleX: 0.99968,
-  ttfHintedOutlineScaleY: 0.99962,
+  ttfUnhintedOutlineScale: 1,
+  ttfUnhintedOutlineScaleX: 0,
+  ttfUnhintedOutlineScaleY: 0,
+  ttfHintedOutlineScale: 1,
+  ttfHintedOutlineScaleX: 0,
+  ttfHintedOutlineScaleY: 0,
   ttfUnhintedMaxChordDeviceUnits: 48,
   // auto：有 FT probe 即用（含无 fpgm 字）；bitmap/coretext 已 A/B 更差。
   ttfOutlineEngine: "auto",
@@ -311,7 +310,7 @@ export const GERBER_EXPORT_PROFILES: Record<GerberExportVendor, GerberExportProf
     sample: { ...KICAD_SAMPLE },
     font: { ...KICAD_FONT },
     planePadNetFilter: false,
-    skipViaInPourHole: true,
+    skipViaInPourHole: false,
     suppressUnconnectedInternalPads: false,
     mergeMaskMinWidth: true,
     collapseFullRoundRectToOval: false,
@@ -391,6 +390,8 @@ export function normalizeGerberExportVendor(
  * padstack `ad_*` → Altium；pour origin / `allegro_*` padstack → Allegro；否则 KiCad。
  */
 export function detectGerberExportVendor(proj: ProjectTables): GerberExportVendor {
+  // 匹配导入器明确记录的来源优先于其他格式的旧式命名约定。
+  if (projectLooksLikeKicad(proj)) return "kicad";
   const isAltium = proj
     .rows("padstack_def")
     .some((r) => String(r.padstack_name || "").toLowerCase().startsWith("ad_"));
@@ -404,9 +405,6 @@ export function detectGerberExportVendor(proj: ProjectTables): GerberExportVendo
     .rows("padstack_def")
     .some((r) => String(r.padstack_name || "").toLowerCase().startsWith("allegro_"));
   if (isAllegroPad) return "allegro";
-  for (const row of proj.rows("layer_stack_template")) {
-    if (String(row.template_key || "").toLowerCase().includes("kicad")) return "kicad";
-  }
   return DEFAULT_GERBER_EXPORT_VENDOR;
 }
 

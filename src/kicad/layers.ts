@@ -60,6 +60,11 @@ export function expandZoneLayers(
       pushAllCu();
       continue;
     }
+    // KiCad InternalCuMask 只覆盖叠层中的内层。两层板上该集合为空。
+    if (lower === "*in.cu") {
+      for (let i = 1; i < copper - 1; i++) pushUnique(`In${i}.Cu`);
+      continue;
+    }
     if (lower === "f&b.cu") {
       pushUnique("F.Cu");
       pushUnique("B.Cu");
@@ -107,9 +112,10 @@ export function mapKicadLayer(
   if (lower === "f.cu" || lower === "top") return LayerType.Conductor1;
   if (lower === "b.cu" || lower === "bottom")
     return LayerType.Conductor1 + copperCount - 1;
-  if (lower.startsWith("in") && lower.endsWith(".cu")) {
-    const idx = Number.parseInt(name.slice(2, name.length - 3), 10);
-    if (Number.isFinite(idx) && idx >= 1 && idx + 1 <= copperCount) {
+  // 完整序号才是标准内层。不能把 In1Aux.Cu 截成 In1.Cu，也不能映射到底层。
+  if (/^in[0-9]+[.]cu$/.test(lower)) {
+    const idx = Number(lower.slice(2, -3));
+    if (idx >= 1 && idx < copperCount - 1) {
       return LayerType.Conductor1 + idx;
     }
   }

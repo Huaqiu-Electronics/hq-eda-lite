@@ -1,5 +1,5 @@
 import { storedOutline } from "./padOutline";
-import { loadPadGeometryOuterRings } from "./padContour";
+import { loadPadGeometryOuterEdges, padContourPoints } from "./padContour";
 import type { Row } from "./boardEdit";
 import { pinOwners, worldPinAngle } from "./objectViews";
 import { conductorLayers, copperSpan, mirroredLayers, normalizeCopperLayerId } from "./layerSpan";
@@ -53,7 +53,7 @@ export function normalizePadShape(
 }
 
 // All lengths and world positions are DBU. Only the file format's rotation is in degrees.
-export function pinGeometry(project: Project) {
+export function pinGeometry(project: Project, options: { formalPadsOnly?: boolean } = {}) {
   const owners = pinOwners(project);
   const copperOrder = conductorLayers(project);
   const copperSet = new Set(copperOrder);
@@ -66,7 +66,8 @@ export function pinGeometry(project: Project) {
   );
   const outlines = new Map<string, ReturnType<typeof storedOutline>>();
   // FreePoly：只读 pad_geometry_contour(+segment)；禁止 raw_geom_json.pts。
-  const freePolyByGeom = loadPadGeometryOuterRings(project);
+  const padEdges = loadPadGeometryOuterEdges(project);
+  const freePolyByGeom = new Map([...padEdges].map(([id, edges]) => [id, padContourPoints(edges)]));
   const geometries = new Map<string, Row[]>();
   const validLayers = new Set(project.rows("layer").map((r) => String(r.layer_id)));
   // Allegro Placement films (Domain ePlacement* 2004–2006); also accept legacy 2100–2102.
@@ -74,7 +75,9 @@ export function pinGeometry(project: Project) {
   for (const g of project.rows("pad_geometry")) {
     if (+g.pad_use_type !== 1) continue;
     if (g.layer_id === "-1") continue;
-    if (validLayers.size && !validLayers.has(String(g.layer_id))) continue;
+    // 独立 PIN 胶片只存在于工艺槽，不占用电气叠层。
+    const film = Number(g.layer_id) === 9100 && g.layer_scope === "SolderPad_Top";
+    if (validLayers.size && !validLayers.has(String(g.layer_id)) && !film) continue;
     const stack = parent.get(g.id);
     if (!stack) continue;
     if (!geometries.has(stack)) geometries.set(stack, []);
@@ -179,7 +182,13 @@ export function pinGeometry(project: Project) {
         const cy = y + ox * sin + oy * cosA;
         const padAngle = angle + sign * (Number(g.rotation_deg) || 0);
         const theta = (padAngle * Math.PI) / 180;
-        if (!outlines.has(g.id)) outlines.set(g.id, storedOutline(g, project));
+        const syntheticPaste = g.figure_name === "synthetic_paste";
+        const ring = freePolyByGeom.get(String(g.id));
+        if (!outlines.has(g.id)) {
+          // An Allegro FIG with no contour must never fall back to an embedded drawing.
+          const legacy = !ring && !isAllegro && !syntheticPaste;
+          outlines.set(g.id, legacy ? storedOutline(g, project) : ring);
+        }
         const outline = outlines.get(g.id)?.map((pt) => ({
           x: cx + sign * pt.x * Math.cos(theta) - pt.y * Math.sin(theta),
           y: cy + sign * pt.x * Math.sin(theta) + pt.y * Math.cos(theta),
@@ -190,19 +199,9 @@ export function pinGeometry(project: Project) {
         let customPts: { x: number; y: number }[] | undefined;
         let customAnchor: "rect" | "circle" | undefined;
         let customMerged = false;
-        let syntheticPaste = false;
-        const ring = freePolyByGeom.get(String(g.id));
         if (!isFpt && ring && ring.length >= 3) {
           customPts = ring.map((p) => ({ x: p.x, y: p.y }));
           customMerged = true;
-        }
-        try {
-          const raw = JSON.parse(String(g.raw_geom_json || "{}")) as {
-            syntheticPaste?: boolean;
-          };
-          if (raw?.syntheticPaste) syntheticPaste = true;
-        } catch {
-          /* ignore */
         }
         return {
           layer,
@@ -225,12 +224,14 @@ export function pinGeometry(project: Project) {
           })(),
           radius: Number(g.corner_radius_mm) || 0,
           customPts,
+          customSegments: customPts ? padEdges.get(g.id) : undefined,
           customAnchor,
           customMerged,
           syntheticPaste,
         };
       });
-      if (!pads.length) {
+      // Allegro 缺槽即无盘，旧工程的引脚附件也不能补画铜盘。
+      if (!pads.length && !options.formalPadsOnly) {
         // Allegro null padstacks omit pad_geometry. Do NOT invent a 0.5 mm flash
         // (`Number(0)||0.5` used to XOR ~7 mm² on sample 02 TOP vs Cadence gold).
         // Altium `_h1`：XSIZE/YSIZE=0，只出钻孔+阻焊；raw_pin 里的 drill 尺寸不能回填成铜 flash
@@ -269,6 +270,7 @@ export function pinGeometry(project: Project) {
             outline: undefined,
             customMerged: false,
             customPts: undefined,
+            customSegments: undefined,
             customAnchor: undefined,
             syntheticPaste: false,
           });

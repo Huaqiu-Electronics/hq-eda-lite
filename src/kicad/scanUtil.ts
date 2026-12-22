@@ -1,6 +1,5 @@
 /** Helpers: child named, xy/at/arc/net/width/stroke parsing. */
 
-import { execFileSync } from "child_process";
 import {
   KicadNode,
   atomAt,
@@ -11,6 +10,7 @@ import {
 } from "./sexp";
 import type { KicadArc, KicadCircle, KicadPad, KicadPt } from "./types";
 import { kiRound, mmToIu, iuToMm } from "./kicadGerberPlot";
+import { padFace } from "./padFace";
 import { emptyPt } from "./types";
 import type polygonClipping from "polygon-clipping";
 import {
@@ -23,55 +23,6 @@ import {
 } from "./customPadUnion";
 
 export { resolveBoardText } from "./boardText";
-
-const fontFaceAvailCache = new Map<string, boolean>();
-
-/**
- * KiCad FONTCONFIG：请求族须出现在 fc-match 返回族名中。
- * 缺字时 pcbnew 替换 Verdana 并重建 render_cache（0586 Microdigital）。
- */
-export function fontFaceAvailable(family: string): boolean {
-  const key = String(family || "").trim().toLowerCase();
-  if (!key) return false;
-  const hit = fontFaceAvailCache.get(key);
-  if (hit !== undefined) return hit;
-  let ok = false;
-  try {
-    const out = execFileSync("fc-match", ["-f", "%{family}\n", String(family).trim()], {
-      encoding: "utf8",
-      timeout: 2000,
-    });
-    ok = String(out || "")
-      .split(/[,\n]/)
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean)
-      .some((f) => f === key || f.startsWith(`${key} `) || f.startsWith(`${key}-`));
-  } catch {
-    ok = false;
-  }
-  fontFaceAvailCache.set(key, ok);
-  return ok;
-}
-
-/**
- * 金标（Gerber/ 同目录）生成机的已装字体，仅收经金标逐族验证过的族
- * （Yu Gothic/Calibri/Consolas/Bahnschrift/Century Gothic 用 cache 反而变差，如 0684 21→787，故不收）。
- * 本机缺字但金标机有字时，pcbnew 用真字体重建 = 文件 render_cache 轮廓（0257 Malgun Gothic）；
- * 金标机也没有的族（Microdigital/Cooper Black…）则替换 Verdana，文件 cache 不可信。
- */
-const REFERENCE_MACHINE_FONTS = new Set(
-  [
-    "Malgun Gothic",
-    "Yu Gothic",
-    "Calibri",
-    "Consolas",
-    "Bahnschrift",
-  ].map((f) => f.toLowerCase()),
-);
-
-export function fontFaceOnReferenceMachine(family: string): boolean {
-  return REFERENCE_MACHINE_FONTS.has(String(family || "").trim().toLowerCase());
-}
 
 /** Parse a decimal atom; non-finite → fallback. */
 export function numReal(text: string, fallback = 0): number {
@@ -221,7 +172,7 @@ export function fontStroke(parent: KicadNode, fallback: number): number {
   return stroke ? numReal(stroke, fallback) : fallback;
 }
 
-export function parseArc(node: KicadNode): KicadArc | undefined {
+export function parseArc(node: KicadNode, withLegacyMid = false): KicadArc | undefined {
   const s = readXy(node, "start");
   const m = readXy(node, "mid");
   const e = readXy(node, "end");
@@ -288,6 +239,8 @@ export function parseArc(node: KicadNode): KicadArc | undefined {
     cyMm: iuToMm(cyIu),
     radiusMm: iuToMm(kiRound(radiusIu)),
     clockwise: orient < 0,
+    // 焊盘笔画需使用源角度恢复的中点。其余旧式圆弧保留原有的圆心表示。
+    ...(withLegacyMid ? { mxMm: iuToMm(mx), myMm: iuToMm(my) } : {}),
     widthMm: 0.15,
     layer: "",
     ownerRef: "",
@@ -540,20 +493,20 @@ export function parsePad(padNode: KicadNode): KicadPad | undefined {
   }
   const primitives = child(padNode, "primitives");
   if (primitives) {
-    const rings = collectCustomPrimitiveRings(primitives);
+    const face = padFace(primitives, pad.customAnchor, pad.sizeXMm, pad.sizeYMm, readWidth, parseArc);
     // anchor ∪ prims；勿只并 prim 再取最大岛（会丢与锚点共边的侧指）。
     // 仅锡膏密轮廓 shrinkDense 0.001（010）；铜层勿缩（002 NFC）。
     const pasteOnly =
       pad.layers.length > 0 &&
       pad.layers.every((l) => /paste/i.test(l));
-    pad.customPts = mergeCustomPadOutline(
+    pad.customPts = (face ?? mergeCustomPadOutline(
       pad.customAnchor || "rect",
       pad.sizeXMm,
       pad.sizeYMm || pad.sizeXMm,
-      rings,
+      collectCustomPrimitiveRings(primitives),
       0,
       pasteOnly ? 0.001 : 0,
-    ).map((p) => emptyPt(p.x, p.y));
+    )).map((p) => emptyPt(p.x, p.y));
   }
   // 切角矩形 → FreePoly（与 scan.parsePad / KiCad Outline5P 一致；009 空 chamfer 亦密化）。
   if (pad.customPts.length < 3) {

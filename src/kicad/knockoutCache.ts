@@ -7,6 +7,8 @@
  * 旋转与 KiCad RotatePoint 一致（文件 Y 向下）。
  */
 import polygonClipping from "polygon-clipping";
+import { fractureIsland } from "./fractureRing";
+import { mmToStore } from "./layers";
 import type { KicadBoard, KicadPoly, KicadPt, KicadText } from "./types";
 
 type Pair = [number, number];
@@ -175,17 +177,26 @@ export function applyKnockoutRenderCaches(board: KicadBoard): void {
     } catch {
       continue;
     }
+    const polys: KicadPoly[] = [];
     for (const island of islandsFromClip(cut)) {
+      // KiCad fractures the text region before plotting. Its holes are local to
+      // this region and must not clear any previously drawn artwork.
+      const toDbu = (ring: KicadPt[]) => ring.map(p => ({ x: mmToStore(p.xMm), y: mmToStore(p.yMm) }));
+      const linked = fractureIsland(toDbu(island.outer), island.holes.map(toDbu));
+      if (!linked) {
+        text.hasRenderCache = false;
+        break;
+      }
       const poly: KicadPoly = {
-        pts: island.outer,
-        holes: island.holes,
+        pts: linked.map(p => ({ xMm: p.x / 1e6, yMm: p.y / 1e6 })),
         widthMm: 0,
         filled: true,
         layer: text.layer,
         ownerRef: text.ownerRef,
         absolute: true,
       };
-      board.polys.push(poly);
+      polys.push(poly);
     }
+    if (text.hasRenderCache) board.polys.push(...polys);
   }
 }

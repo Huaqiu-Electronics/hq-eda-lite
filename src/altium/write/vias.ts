@@ -1,9 +1,10 @@
+import { openingKey, planeOpenings, writeOpenings, type PlaneOpening } from "../planeContact.js";
 import type { AltiumBoard, AltiumRule, AltiumVia } from "../types.js";
 import { remapUnusedMidToPhysical } from "../types.js";
 import { altiumCopperIndex, LayerType, mmToStore } from "../layers.js";
 import { TableId } from "./context.js";
 import { WriteCtx, resolveNetName } from "./context.js";
-import { boardSolderExpandMm } from "./pads.js";
+import { boardSolderExpandMm, hasScopeAllEnabledRule } from "./pads.js";
 
 const viaStackCache = new WeakMap<object, Map<string, string>>();
 
@@ -122,16 +123,18 @@ function viaStackKey(
       : "";
   // 跨层写入键，避免盲埋与通孔复用同一 padstack。
   const span = `_L${from}-${to}`;
+  // 按存储单位（nm）区分孔径、外径和分层焊盘，避免不同尺寸共享首个栈。
   const ls =
     layerSizes && layerSizes.length > 0
-      ? `_ls${layerSizes.map((d) => d.toFixed(3)).join("x")}`
+      ? `_ls${layerSizes.map((d) => d.toFixed(6)).join("x")}`
       : "";
-  return `ad_via_${via.sizeMm.toFixed(4)}_d${via.drillMm.toFixed(4)}_m${maskExp.toFixed(4)}_fh${fromHole ? 1 : 0}_tt${via.tentTop ? 1 : 0}_tb${via.tentBot ? 1 : 0}${span}${um}${ls}`;
+  return `ad_via_${via.sizeMm.toFixed(6)}_d${via.drillMm.toFixed(6)}_m${maskExp.toFixed(6)}_fh${fromHole ? 1 : 0}_tt${via.tentTop ? 1 : 0}_tb${via.tentBot ? 1 : 0}${span}${um}${ls}`;
 }
 
 function ensureViaPadstack(
   ctx: WriteCtx,
-  key: string,
+  base: string,
+  openings: PlaneOpening[],
   sizeMm: number,
   drillMm: number,
   from: number,
@@ -149,7 +152,9 @@ function ensureViaPadstack(
     cache = new Map();
     viaStackCache.set(ctx.edit, cache);
   }
-  if (cache.has(key)) return cache.get(key)!;
+  const cacheKey = base + openingKey(openings);
+  if (cache.has(cacheKey)) return cache.get(cacheKey)!;
+  const key = openings.length ? base + "_p" + cache.size : base;
 
   const stackId = ctx.edit.nextId("padstack_def", TableId.PadstackDef);
   ctx.edit.table("padstack_def").add({
@@ -163,6 +168,7 @@ function ensureViaPadstack(
     layer_to_id: String(to),
   });
   const stackNode = ctx.edit.addNode(stackId);
+  writeOpenings(ctx, stackNode, from, openings);
   const boardFirst = LayerType.Conductor1;
   for (let L = from; L <= to; L++) {
     let scope = `Inner_${L - from}`;
@@ -231,7 +237,7 @@ function ensureViaPadstack(
     });
     ctx.edit.addNode(did, stackNode);
   }
-  cache.set(key, stackId);
+  cache.set(cacheKey, stackId);
   return stackId;
 }
 
@@ -247,7 +253,8 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
       `${pad.xMm.toFixed(4)},${pad.yMm.toFixed(4)},${pad.drillMm.toFixed(4)}`,
     );
   }
-  const boardExp = boardSolderExpandMm(src);
+  const boardExp = hasScopeAllEnabledRule(src.rules, "SOLDERMASKEXPANSION")
+    ? boardSolderExpandMm(src) : undefined;
   for (const via of src.vias) {
     const viaRule = pickViaSolderMaskRule(src.rules, via);
     // Manual（CSEV=2）：跟 via.solderExpMm（可 0；AD044 CSE 0/0.7874mil）。
@@ -257,7 +264,7 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
       ? via.solderExpMm!
       : viaRule
         ? viaRule.gapMm
-        : boardExp;
+        : boardExp ?? via.solderExpMm ?? 0;
     // 手动外扩：via 自带 FROMHOLEEDGE 时基径=孔径（AD042 CSE 4mil → 0.4+2×0.1016）。
     const fromHole = manualMask
       ? !!via.solderFromHoleEdge
@@ -273,7 +280,7 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
     // AD034：via 规则 −0.3429 本应盖油，但仅顶盖油（tentTop&&!tentBot）底面金标仍按板规开窗 C0.6024。
     const maskBase = fromHole ? drillMm : sizeMm;
     const viaMaskDia = Math.max(0, maskBase + 2 * maskExp);
-    const boardMaskDia = Math.max(0, maskBase + 2 * boardExp);
+    const boardMaskDia = boardExp == null ? 0 : Math.max(0, maskBase + 2 * boardExp);
     let maskTopDia = via.tentTop ? 0 : viaMaskDia;
     let maskBotDia = via.tentBot ? 0 : viaMaskDia;
     if (viaMaskDia <= 1e-9 && boardMaskDia > 1e-9) {
@@ -288,6 +295,7 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
       sizeMm,
       drillMm,
     );
+    const openings = planeOpenings(src, via.planeContact, via.netName, via.drillMm, from, to);
     const key = viaStackKey(
       via,
       maskExp,
@@ -300,6 +308,7 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
     const stackId = ensureViaPadstack(
       ctx,
       key,
+      openings,
       sizeMm,
       drillMm,
       from,
@@ -334,10 +343,6 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
       ismicro: "0",
       is_tented_top: via.tentTop ? "1" : "0",
       is_tented_bottom: via.tentBot ? "1" : "0",
-      custom_attr_raw:
-        via.planeCpl != null && via.planeCpl >= 0
-          ? `altium_cpl=${via.planeCpl}`
-          : "",
     });
     ctx.edit.addNode(viaId);
     ctx.stats.viaWritten++;

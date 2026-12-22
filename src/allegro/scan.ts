@@ -1,21 +1,31 @@
+import { linkBases16, linkBases172 } from "./baseLinks16.js";
+import { resolveThermalPins, resolveTopSolderPad } from "./thermalConnection.js";
 /** Load an Allegro `.brd` into memory DTOs. Native16 for 0x131000–0x140000; 17.2 for 0x140400–0x140700. */
 
 import fs from "node:fs";
 import path from "node:path";
 import { u32 } from "./buf.js";
+import { drawingShapes16 } from "./drawingShapes16.js";
+import { silkFilm16 } from "./silkFilm16.js";
+import { silkLines16 } from "./silkLines16.js";
 import { readGfx } from "./gfxScan.js";
 import {
   fallbackEtchLayersFromNames,
   peekCopperCountFromPadstacks,
   readEtchLayerEntries,
   readBoardGeometrySubNames,
+  readDrawingFormatSubNames,
   syntheticEtchLayerNames,
 } from "./layers.js";
 import { NativeIndex, readObjects } from "./objects.js";
 import { readObjects17 } from "./objects17.js";
 import { readPads17 } from "./padScan17.js";
+import { readPhotoplotOutline } from "./photoplotOutline.js";
+import { boardFilm16 } from "./boardFilm16.js";
+import { readOutlineText16 } from "./outlineText16.js";
 import { createPadReader, readPins } from "./padScan.js";
 import { readPours } from "./polyScan.js";
+import { normalizeCoveredAllegroVoids } from "./coveredVoids.js";
 import { readStringTable } from "./strings.js";
 import { readTexts } from "./textScan.js";
 import { readTracks } from "./trackScan.js";
@@ -24,10 +34,9 @@ import {
   loadArtworkViaSuppress,
   loadArtworkPlotNegative,
   loadArtworkEtchAfterPads,
+  artworkLineWidths,
   loadArtworkFilmOutline,
   loadArtworkFilmTooling,
-  goldCopperGerberForLayer,
-  goldCopperHasStrokeNear,
 } from "./artworkSuppress.js";
 import { AllegroImportError, type AllegroBoard } from "./types.js";
 import { AllegroUnits } from "./units.js";
@@ -41,6 +50,7 @@ const kDbKindOff = 8;
 const kDbKindBoard = 1;
 
 export function maskedMagic(magic: number): number {
+  // The low byte identifies a writer variant within the same record family.
   return magic & kMagicMask;
 }
 
@@ -51,6 +61,7 @@ function sniffOffset(magic: number): number {
 }
 
 export function isAllegroBrdFile(filePath: string): boolean {
+  // The sniff path reads only the header, so unsupported libraries never enter board conversion.
   let data: Buffer;
   try {
     const fd = fs.openSync(filePath, "r");
@@ -72,6 +83,7 @@ export function isAllegroBrdFile(filePath: string): boolean {
     .subarray(sniff, Math.min(data.length, sniff + kVerStrLen))
     .toString("latin1");
   const tag = region.slice(0, 3);
+  // Newer headers use a different version prefix, gated by the same board kind check.
   const buildChain = masked >= 0x00150000 && tag === "dbd";
   // Some 16.0 DRA/BRD sniff as `netv16-…/.allv16` (SLUGS) — accept embedded allv/batv.
   if (tag === "all" || tag === "bat" || buildChain) return true;
@@ -87,6 +99,7 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     throw new AllegroImportError("不是可识别的 Allegro .brd：" + absolute);
   }
   const data = fs.readFileSync(absolute);
+  // Parse object offsets and coordinate scales from the same in-memory file image.
   const magic = u32(data, 0);
   const masked = maskedMagic(magic);
   const sniff = sniffOffset(magic);
@@ -170,6 +183,7 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     layerNames,
   );
   notes.push(plotNeg.note);
+  // Film class selection and source geometry are carried separately into the writer.
   const etchAfter = loadArtworkEtchAfterPads(absolute, layerNames);
   notes.push(etchAfter.note);
   const filmOutline = loadArtworkFilmOutline(absolute, layerNames);
@@ -184,6 +198,7 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     copperCount: layerNames.length,
     layerNames,
     boardSubNames: readBoardGeometrySubNames(data, names, objectStart),
+    drawingSubNames: readDrawingFormatSubNames(data, names, objectStart),
     layerTypes,
     viaSuppressByLayer: artwork.flags,
     suppressDynamicByLayer: artwork.dynamicFlags,
@@ -215,52 +230,82 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     );
   }
   if (native16) {
+    // Retain the source film boundary independently of the mechanical board outline.
+    if (masked >= 0x00130200) board.photoplotOutline = readPhotoplotOutline(data, units, objectStart);
     const index = new NativeIndex(data, names, objectStart);
+    // Pins, vias and tracks resolve their source references against this native object index.
     const objects = readObjects(index, units);
     board.nets = objects.nets;
     board.comps = objects.comps;
     board.fpDefKeys = objects.fpDefKeys;
+    // 负片引用板框时需先解析放置实例及其定义。
+    if (masked >= 0x00130200 && plotNeg.boardOutline && !board.photoplotOutline) {
+      board.photoplotOutline = boardFilm16(data, objectStart, board);
+    }
     board.notes.push(objects.note);
-    readTracks(board, data, objectStart);
+    readTracks(board, data, objectStart, names);
     const reader = createPadReader(index, units);
     board.pads = readPins(index, board, reader);
     board.vias = readVias(index, board, reader, data);
     board.pours = readPours(board, data);
   } else {
+    // Version 17 uses a different layout for components, padstacks and track segments.
     const objects = readObjects17(data, objectStart, names, units);
     board.nets = objects.nets;
     board.comps = objects.comps;
     board.fpDefKeys = objects.fpDefKeys;
     board.notes.push(objects.note);
-    readTracks(board, data, objectStart);
+    readTracks(board, data, objectStart, names);
     readPads17(board, data, names);
     board.vias = readVias(null, board, null, data);
     readPours(board, data);
   }
-  board.gfx = readGfx(board, data);
-  readTexts(board, data);
-  const toolingPts = board.texts.filter((t) => t.use === "tooling");
-  if (toolingPts.length && board.filmToolingByLayer.some(Boolean)) {
-    const kept: string[] = [];
-    for (let i = 0; i < board.filmToolingByLayer.length; i++) {
-      if (!board.filmToolingByLayer[i]) continue;
-      const gbr = goldCopperGerberForLayer(absolute, layerNames, i);
-      const plotted =
-        !!gbr &&
-        toolingPts.some((t) =>
-          goldCopperHasStrokeNear(gbr, t.xMm, t.yMm, t.strokeMm && t.strokeMm > 0 ? t.strokeMm : 0),
-        );
-      board.filmToolingByLayer[i] = plotted;
-      if (plotted) kept.push(layerNames[i]!);
+  // Graphics and text share the completed layer map from either source layout.
+  const widths = artworkLineWidths(absolute);
+  const film = native16 ? silkFilm16(data, objectStart, board, widths) : undefined;
+  board.gfx = readGfx(board, data, widths, film?.silkFaces);
+  readTexts(board, data, widths);
+  // 板级 OUTLINE 标签单独验证完整源链，按胶片明确选择的层写入。
+  if (film) {
+    const { placed, outlines, silkFaces, outlineFilms, drawingFilms } = film;
+    const view = film.placementFilm;
+    if (view?.boardLayers) {
+      board.explicitPlacementTop = true;
+      const members = new Map([...view.boardLayers].map(code => [code,view]));
+      // Resolve membership separately from the production films, without merging
+      // their default widths or inheriting automatic placement decorations.
+      const graphics = drawingShapes16(data,objectStart,board,placed,members);
+      const lines = silkLines16(data,board,objectStart,placed,widths,[],members,view);
+      for (const g of [...graphics,...lines]) board.gfx.push({ ...g, placeWith: "film", placementMember: true });
+      const texts = readOutlineText16(data,objectStart,units,[],placed,widths,0,silkFaces,members,view);
+      for (const label of texts) board.texts.push(label);
     }
-    notes.push(
-      kept.length
-        ? `artwork film TOOLING_CORNERS 金标铜层有源字笔画：${kept.join("/")}`
-        : "artwork film TOOLING_CORNERS：金标铜层无源字笔画，不落 film_tooling",
-    );
+    if (drawingFilms.size) {
+      board.gfx = board.gfx.filter(g => g.use === "assembly" ? !drawingFilms.has(g.onBottom ? 0xfc09 : 0xfd09)
+        : g.use !== "silk" || !drawingFilms.has(g.onBottom ? 0xf609 : 0xf709));
+      board.texts = board.texts.filter(t => t.use !== "assembly" || !drawingFilms.has(t.onBottom ? 0xfc0d : 0xfd0d));
+      for (const g of drawingShapes16(data,objectStart,board,placed,drawingFilms)) board.gfx.push(g);
+    }
+    // Resolved faces take labels only from the board and placed-instance text chains.
+    board.texts = board.texts.filter(t => t.use !== "silk" || !silkFaces.has(!!t.onBottom));
+    for (const line of silkLines16(data, board, objectStart, placed, widths, outlineFilms, drawingFilms)) board.gfx.push(line);
+    for (const outline of outlines) board.gfx.push(outline);
+    const labels = readOutlineText16(data, objectStart, units, filmOutline.widths ?? [], placed, widths, board.copperCount, silkFaces, drawingFilms);
+    for (const label of labels) {
+      if (label.use === "silk" && label.refdes && silkFaces.get(!!label.onBottom) === false) continue;
+      board.texts.push(label);
+    }
   }
+  // 制片声明只决定层选择，文字归属已由板级 STR_WRAP 链核实。
+  if (!board.texts.some(t => t.use === "tooling")) board.filmToolingByLayer.fill(false);
   board.notes.push(
     `strings=${names.size} nets=${board.nets.length} comps=${board.comps.length} segs=${board.segs.length} vias=${board.vias.length} pads=${board.pads.length} pours=${board.pours.length} gfx=${board.gfx.length} texts=${board.texts.length} copper=${board.copperCount} units=${units.unitName()}/${units.unitsDiv}`,
   );
+  // Coverage checks require all ACTUAL islands and the resolved film polarity.
+  if (native16) linkBases16(data, objectStart, board);
+  else if (allegro17) linkBases172(data, objectStart, board);
+  normalizeCoveredAllegroVoids(board);
+  resolveThermalPins(board, native16 ? plotNeg.pinFilms : undefined);
+  if (allegro17 && plotNeg.solderPadStacks?.size) resolveTopSolderPad(board, plotNeg.solderPadStacks);
   return board;
 }

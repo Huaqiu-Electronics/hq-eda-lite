@@ -1,0 +1,395 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { commitAsciiPad } from "../src/altium/asciiPrim";
+import { parseAltiumPads } from "../src/altium/primScan";
+import { projectToGerberFiles } from "../src/export/toGerbv";
+import { BoardEdit } from "../src/board/boardEdit";
+import { buildEmptyHqpcbx } from "../src/kicad/skeleton";
+import { pushAltiumToBoard } from "../src/altium/write/push";
+import { emptyAltiumBoard, type AltiumPad } from "../src/altium/types";
+import { auToMmRegion, alignAltiumPadCenters, altiumPlotMmFromAu, auToMmFromOrigin, auToMmRaw, auToMmTrack } from "../src/altium/util";
+
+test("plot units round half ticks symmetrically and preserve aperture precision", () => {
+  // One half step in the last X45 place must round away from zero.
+  assert.equal(altiumPlotMmFromAu(250), 0.00064);
+  assert.equal(altiumPlotMmFromAu(-250), -0.00064);
+  assert.equal(altiumPlotMmFromAu(649610), 1.65001);
+});
+
+test("translating the source and its origin together preserves relative flash positions", () => {
+  for (const xAu of [0, 11, 71973220, -14023223]) {
+    const yAu = -xAu;
+    const xMm = altiumPlotMmFromAu(xAu);
+    const yMm = altiumPlotMmFromAu(yAu);
+    const pad = { xMm: auToMmRaw(xAu + 16592140), yMm: auToMmRaw(yAu - 16592140) };
+    alignAltiumPadCenters([pad], { xAu, yAu, xMm, yMm });
+    assert.equal(pad.xMm, xMm + 42.14404);
+    assert.equal(pad.yMm, yMm - 42.14404);
+  }
+  const untouched = { xMm: 0.000001, yMm: -1.23 };
+  alignAltiumPadCenters([untouched], null);
+  assert.deepEqual(untouched, { xMm: 0.000001, yMm: -1.23 });
+});
+
+test("Pads6 and ASCII read the same rectangular aperture without snapping to 0.0001 mm", () => {
+  const ascii: AltiumPad[] = [];
+  assert.ok(commitAsciiPad(new Map([
+    ["LAYER", "TOP"], ["XSIZE", "64.961mil"], ["YSIZE", "17.716mil"],
+  ]), [], ascii, { maxMidIdx: 0, hasBottom: false }));
+  // Pads6 record, four empty subrecords followed by the body and empty extension.
+  const body = Buffer.alloc(52);
+  body[0] = 1;
+  body[49] = 2;
+  body.writeInt32LE(649610, 21);
+  body.writeInt32LE(177160, 25);
+  const header = Buffer.alloc(21);
+  header[0] = 2;
+  header.writeUInt32LE(body.length, 17);
+  const binary: AltiumPad[] = [];
+  parseAltiumPads(Buffer.concat([header, body, Buffer.alloc(4)]), [], binary, null);
+  for (const pads of [ascii, binary]) {
+    assert.equal(pads.length, 1);
+    assert.equal(pads[0]!.sizeTopXMm, 1.65001);
+    assert.equal(pads[0]!.sizeTopYMm, 0.44999);
+  }
+});
+
+test("flash centers share the track grid without rounding aperture dimensions to float", () => {
+  // 50393705 AU 为 128.0000107 mm。先取 X45 再转单精度得到 128.000015258789…。
+  const delta = 50393705;
+  for (const shift of [0, 10000003, -123456789]) {
+    const origin = {
+      xAu: shift, yAu: -shift,
+      xMm: altiumPlotMmFromAu(shift), yMm: altiumPlotMmFromAu(-shift),
+    };
+    const flash = {
+      xMm: auToMmRaw(shift - delta), yMm: auToMmRaw(delta - shift),
+      sizeMm: altiumPlotMmFromAu(delta),
+    };
+    alignAltiumPadCenters([flash], origin);
+    assert.equal(flash.xMm, origin.xMm - 128.00002);
+    assert.equal(flash.yMm, origin.yMm + 128.00002);
+    assert.equal(flash.sizeMm, 128.00001);
+    assert.equal(flash.xMm, auToMmFromOrigin(shift - delta, shift, origin.xMm));
+  }
+});
+
+test("track coordinates retain X45 ticks adjacent to four-decimal grid lines", () => {
+  // 细分刻度处的竖线不得因接近四位小数而横移。
+  assert.equal(auToMmTrack(-13474413), -34.22501);
+  assert.equal(auToMmTrack(13474413), 34.22501);
+  assert.equal(auToMmTrack(50393705), 128.00002);
+  // 整板平移后，相对图纸的坐标不变。
+  for (const shift of [0, 12345678, -87654321]) {
+    const origin = altiumPlotMmFromAu(shift);
+    assert.equal(auToMmFromOrigin(shift - 13474413, shift, origin), origin - 34.22501);
+  }
+});
+
+test("explicit mask regions never suppress pad openings by location or pad size", () => {
+  for (const layer of ["TOP", "BOTTOM"]) {
+    const src = emptyAltiumBoard();
+    for (const [i, size] of ["12mil", "1mil", "12mil", "12mil"].entries()) {
+      const props = new Map([["LAYER", layer], ["X", i * 10 + "mil"], ["Y", "0mil"],
+        ["XSIZE", size], ["YSIZE", size], ["CSEV", "2"], ["CSE", i === 3 ? "-6mil" : "0mil"]]);
+      assert.ok(commitAsciiPad(props, [], src.pads, {maxMidIdx: 0, hasBottom: false}));
+    }
+    // 第三个盘明确盖油，第四个盘收缩至零；前两个盘即使与手画窗重叠也应保留开窗。
+    src.pads[2]!.tentSolder = true;
+    const pts = [[-0.01,-0.01],[0.3,-0.01],[0.3,0.01],[-0.01,0.01]].map(([x,y]) => ({
+      xMm: x!, yMm: y!, isArc: false, cxMm: 0, cyMm: 0, radiusMm: 0, clockwise: false,
+    }));
+    src.regions.push({name: "", netName: "", kind: 0, altiumLayer: layer === "TOP" ? 37 : 38,
+      polyIndex: -1, boardCutout: false, keepout: false, pts, holes: []});
+    const edit = new BoardEdit(buildEmptyHqpcbx(2));
+    pushAltiumToBoard(src, edit);
+    const saved = new BoardEdit(edit.serialize());
+    const scope = layer === "TOP" ? "Solder_Top" : "Solder_Bottom";
+    const windows = saved.rows("pad_geometry").filter(r => r.layer_scope === scope);
+    assert.deepEqual(windows.map(r => Number(r.width_mm)).sort((a,b) => a-b), [25400, 304800]);
+    assert.equal(saved.rows("area_figure_segment").length, 4);
+  }
+});
+
+test("Pads6 uses complete signed CPE and CSE values even without mode bytes", () => {
+  for (const length of [90, 91, 92, 93, 94, 103]) {
+    const body = Buffer.alloc(length);
+    body[0] = 1;
+    body[49] = 2;
+    body.writeInt32LE(400000, 21);
+    body.writeInt32LE(400000, 25);
+    body.writeInt32LE(-10000, 86);
+    if (length >= 94) body.writeInt32LE(40000, 90);
+    const header = Buffer.alloc(21);
+    header[0] = 2;
+    header.writeUInt32LE(length, 17);
+    const pads: AltiumPad[] = [];
+    parseAltiumPads(Buffer.concat([header, body, Buffer.alloc(4)]), [], pads, null);
+    assert.equal(pads[0]!.pasteExpMm, -0.0254);
+    assert.equal(pads[0]!.solderExpMm, length >= 94 ? 0.1016 : 0);
+    assert.ok(pads[0]!.pasteFromRule && pads[0]!.solderFromRule);
+  }
+});
+
+test("signed drill-only pad sizes expand before deciding whether a mask opening exists", () => {
+  const src = emptyAltiumBoard();
+  for (const [i, size] of ["-12mil", "-8mil", "-4mil", "0mil"].entries()) {
+    const props = new Map(Object.entries({
+      LAYER: "MULTILAYER", X: 100 * i + "mil", Y: "0mil", XSIZE: size, YSIZE: size,
+      HOLESIZE: "30mil", PLATED: "FALSE", CSEV: "2", CSE: "4mil",
+      ...(i === 0 ? {HOLETYPE: "2", HOLEWIDTH: "60mil"} : {}),
+    }));
+    assert.ok(commitAsciiPad(props, [], src.pads, {maxMidIdx: 0, hasBottom: false}));
+  }
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  pushAltiumToBoard(src, edit);
+  const saved = new BoardEdit(edit.serialize());
+  // 负数和零面积均不开窗。其余两枚同孔径焊盘分别开 4 mil、8 mil。
+  assert.equal(saved.rows("drill_geometry").length, 4);
+  for (const layer of ["Solder_Top", "Solder_Bottom"]) {
+    const widths = saved.rows("pad_geometry").filter(r => r.layer_scope === layer)
+      .map(r => Number(r.width_mm)).sort((a,b) => a-b);
+    assert.deepEqual(widths, [101600, 203200]);
+  }
+});
+
+test("a zero-size drill uses the hole diameter only with explicit hole-edge expansion", () => {
+  const src = emptyAltiumBoard();
+  for (const edge of [false, true]) {
+    const props = new Map(Object.entries({
+      LAYER: "MULTILAYER", X: edge ? "100mil" : "0mil", Y: "0mil",
+      XSIZE: "0mil", YSIZE: "0mil", HOLESIZE: "40mil", PLATED: "FALSE",
+      CSEV: "2", CSE: "20mil", SOLDERMASKEXPANSIONFROMHOLEEDGE: String(edge),
+    }));
+    assert.ok(commitAsciiPad(props, [], src.pads, {maxMidIdx: 0, hasBottom: false}));
+  }
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  pushAltiumToBoard(src, edit);
+  const saved = new BoardEdit(edit.serialize());
+  for (const layer of ["Solder_Top", "Solder_Bottom"]) {
+    const widths = saved.rows("pad_geometry").filter(r => r.layer_scope === layer)
+      .map(r => Number(r.width_mm)).sort((a,b) => a-b);
+    assert.deepEqual(widths, [1016000, 2032000]);
+  }
+});
+
+test("absent board rules preserve each pad's signed values without borrowing another pad's expansion", () => {
+  const src = emptyAltiumBoard();
+  for (let i = 0; i < 3; ++i) {
+    const props = new Map(Object.entries({
+      LAYER: "TOP", X: i * 100 + "mil", Y: "0mil", XSIZE: "40mil", YSIZE: "40mil",
+      CSEV: "1", CPEV: "1", ...(i === 2 ? {} : {CSE: "4mil", CPE: "-1mil"}),
+    }));
+    assert.ok(commitAsciiPad(props, [], src.pads, {maxMidIdx: 0, hasBottom: false}));
+  }
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  pushAltiumToBoard(src, edit);
+  const saved = new BoardEdit(edit.serialize());
+  const widths = (layer: string) => saved.rows("pad_geometry").filter(r => r.layer_scope === layer)
+    .map(r => Number(r.width_mm)).sort((a,b) => a-b);
+  assert.deepEqual(widths("Solder_Top"), [1016000, 1219200]);
+  assert.deepEqual(widths("Paste_Top"), [965200, 1016000]);
+});
+
+test("KIND=2 contours do not create positive component paste or solder regions", () => {
+  const src = emptyAltiumBoard();
+  const pts = [[0,0],[1,0],[1,1],[0,1]].map(([x,y]) => ({
+    xMm: x!, yMm: y!, isArc: false, cxMm: 0, cyMm: 0, radiusMm: 0, clockwise: false,
+  }));
+  for (const altiumLayer of [35,36,37,38]) {
+    for (const kind of [0,2]) src.regions.push({
+      name: "", netName: "", kind, altiumLayer, compIndex: 0,
+      polyIndex: -1, boardCutout: false, keepout: false, pts, holes: [],
+    });
+  }
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  pushAltiumToBoard(src, edit);
+  const saved = new BoardEdit(edit.serialize());
+  assert.equal(saved.rows("area_figure_segment").length, 16);
+});
+
+test("relative plotting rounds the converted millimetres on both sides of a decimal midpoint", () => {
+  // 两个相同余数的 AU 值经单位换算后分居十进制中点两侧，不能统一向零或向外取整。
+  for (const sign of [1, -1]) {
+    // 两轴分别使用正负非零原点，先量化绝对坐标会改变测试中的半格。
+    const origin = { xAu: 1234, yAu: -567, xMm: 1, yMm: -2 };
+    const pad = { xMm: auToMmRaw(origin.xAu + sign * 2265750),
+      yMm: auToMmRaw(origin.yAu + sign * 5940250) };
+    alignAltiumPadCenters([pad], origin);
+    assert.equal(pad.xMm, origin.xMm + sign * 5.755);
+    assert.equal(pad.yMm, origin.yMm + sign * 15.08824);
+    // 低侧结果也可以是奇数刻度，不能套用偶数舍入。
+    const odd = {xMm: auToMmRaw(origin.xAu + sign * 13922250), yMm: auToMmRaw(origin.yAu)};
+    alignAltiumPadCenters([odd], origin);
+    assert.equal(odd.xMm, origin.xMm + sign * 35.36251);
+    // 成面点保留定点半格规则。
+    assert.equal(auToMmRegion(sign * 250), sign * 0.00064);
+  }
+});
+
+test("roundrect flashes share half turns per orientation and preserve local dimensions", () => {
+  const src = emptyAltiumBoard();
+  src.copperCount = 2;
+  // 同形焊盘先出现竖向的 270°，再出现横向的 180°。保存时各个引脚仍有自己的板角。
+  // 底层仅含 90° 和 0°，按层单独建表会丢掉顶层先定义的角度。
+  const angles = [270, 180, 90, 0, 90, 0];
+  for (const [i, angle] of angles.entries()) {
+    assert.ok(commitAsciiPad(new Map([
+      ["LAYER",i < 4 ? "TOP" : "BOTTOM"], ["X", String(200 * i) + "mil"], ["Y","50mil"],
+      ["XSIZE","100mil"], ["YSIZE","50mil"], ["SHAPE","ROUNDEDRECTANGLE"],
+      ["CRPCT","25"], ["ROTATION",String(angle)],
+    ]), [], src.pads, {maxMidIdx: 0, hasBottom: false}));
+  }
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  pushAltiumToBoard(src, edit);
+  const saved = new BoardEdit(edit.serialize());
+  // 从序列化结果读回，检查对称去重没有反向覆盖引脚的可编辑角度。
+  assert.deepEqual(saved.rows("symbol_pin_def").map(r => Number(r.rotation_deg)), angles);
+  const project = {path:"", kind:"hqpcbx", rows:(name:string)=>saved.rows(name),
+    tableNames:()=>[], stepBlob:()=>null};
+  const {files} = projectToGerberFiles(project, {vendor:"altium"});
+  // 两个方向各生成一个宏，每个宏的第一条中心矩形保留局部 X 尺寸。
+  for (const layer of ["CopperTop.GTL", "Pastemask_Top.GBR", "CopperBottom.GBL", "Pastemask_Bottom.GBR"]) {
+    const film = files.find(f => f.name === layer)!.data.toString();
+    // D 码由每个文件自行分配，只核对 21 号图元的宽度和旋转角。
+    const macros = [...film.matchAll(/%AMROUNDEDRECTD[0-9]+[*]\s*21,1,([0-9.]+),[0-9.]+,0,0,([0-9.]+)[*]/g)];
+    assert.deepEqual(macros.map(m => [Number(m[1]), Number(m[2])]), [[2.54,270], [2.54,180]]);
+  }
+});
+
+test("copper draw and flash share the metric X45 grid without moving area vertices", () => {
+  for (const sign of [1, -1]) {
+    // 相同的半格余数，在双精度毫米下可分居十进制中点两侧。
+    assert.equal(auToMmTrack(sign * 26515750), sign * 67.35);
+    assert.equal(auToMmTrack(sign * 5940250), sign * 15.08824);
+    assert.equal(auToMmRegion(sign * 26515750), sign * 67.35001);
+  }
+});
+
+test("explicit solder apertures stay on their own side without copper or additional expansion", () => {
+  const src = emptyAltiumBoard();
+  for (const layer of ["TOPSOLDER","BOTTOMSOLDER"]) {
+    assert.ok(commitAsciiPad(new Map(Object.entries({
+      LAYER: layer, SHAPE: "RECTANGLE", XSIZE: "60mil", YSIZE: "50mil",
+      X: "100mil", Y: "100mil", CSE: "4mil", CSEV: "1",
+    })), [], src.pads, { maxMidIdx: 0, hasBottom: false }));
+  }
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  pushAltiumToBoard(src, edit);
+  const saved = new BoardEdit(edit.serialize());
+  const geometry = saved.rows("pad_geometry");
+  assert.deepEqual(geometry.map(r => r.layer_scope).sort(), ["Solder_Bottom","Solder_Top"]);
+  for (const r of geometry) assert.equal(Number(r.width_mm), 1524000);
+  for (const pin of saved.rows("component_pin")) assert.equal(pin.layer_from_id, pin.layer_to_id);
+});
+
+test("InComponent is evaluated before pad stack reuse and honors priority and manual values", () => {
+  const src = emptyAltiumBoard();
+  for (const [i, refdes] of ["J1","J2","J3"].entries()) {
+    src.comps.push({refdes, pattern: "same", libRef: "", sourceDesc: "", fpDesc: "",
+      xMm: 0, yMm: 0, angleDeg: 0, onBottom: false, nameOn: false, commentOn: false});
+    assert.ok(commitAsciiPad(new Map(Object.entries({
+      LAYER: "TOP", COMPONENT: String(i), XSIZE: "40mil", YSIZE: "40mil",
+      X: (100 * i) + "mil", Y: "0mil", CPE: "0mil", CPEV: i === 2 ? "2" : "1",
+    })), [], src.pads, {maxMidIdx: 0, hasBottom: false}));
+  }
+  function paste(scope1: string, priority: number, gapMm: number, enabled = true) {
+    src.rules.push({name: "paste", kind: "PasteMaskExpansion", style: "", scope1, scope2: "All",
+      priority, gapMm, scopeAll: scope1 === "All", enabled, widthMm: 0,
+      minWidthMm: 0, maxWidthMm: 0, drillMm: 0});
+  }
+  paste("All", 4, 0.05);
+  paste("InComponent('J1')", 3, -1);
+  paste("InComponent('J3')", 2, -1);
+  paste("InComponent('J2') And IsVia", 1, -1);
+  paste("InComponent('J2')", 1, -1, false);
+  paste("InComponent('J2')", 5, -1);
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  pushAltiumToBoard(src, edit);
+  const saved = new BoardEdit(edit.serialize());
+  // J1 被规则关窗，J2 使用全板规则，J3 显式零保留原尺寸。
+  assert.equal(saved.rows("padstack_def").length, 3);
+  assert.deepEqual(saved.rows("pad_geometry").filter(r => r.layer_scope === "Paste_Top")
+    .map(r => Number(r.width_mm)).sort((a,b) => a-b), [1016000,1116000]);
+});
+
+test("top, shared inner and bottom pad corners survive stack reuse and mask expansion", () => {
+  for (const binary of [false, true]) {
+    const src = emptyAltiumBoard();
+    src.copperCount = 4;
+    // 同一尺寸、同一顶层形状。只有第二个焊盘的底面另有圆角，第三个单独改变内层。
+    for (const [i, slot] of [-1, 31, 1].entries()) {
+      if (binary) {
+        const body = Buffer.alloc(103);
+        body[0] = 74;
+        body[62] = 1;
+        body.fill(1, 49, 52);
+        body.writeInt32LE(i * 1000000, 13);
+        for (const at of [21, 29, 37]) {
+          body.writeInt32LE(300000, at);
+          body.writeInt32LE(600000, at + 4);
+        }
+        body.writeInt32LE(100000, 45);
+        body.writeInt32LE(20000, 90);
+        body[102] = 2;
+        const ext = Buffer.alloc(596);
+        // 百分比槽有残值也不能将普通 ROUND 转为圆角矩形。
+        ext.fill(1, 532, 564);
+        ext.fill(50, 564);
+        ext[532] = 9;
+        if (slot > 0) { ext[532 + slot] = 9; ext[564 + slot] = 20; }
+        const head = Buffer.alloc(21), size = Buffer.alloc(4);
+        head[0] = 2;
+        head.writeUInt32LE(body.length, 17);
+        size.writeUInt32LE(ext.length);
+        parseAltiumPads(Buffer.concat([head, body, size, ext]), [], src.pads, null);
+      } else {
+        const props = new Map(Object.entries({
+          LAYER: "MULTILAYER", PADMODE: "1", X: i * 100 + "mil", HOLESIZE: "10mil",
+          TOPXSIZE: "30mil", TOPYSIZE: "60mil", MIDXSIZE: "30mil", MIDYSIZE: "60mil",
+          BOTXSIZE: "30mil", BOTYSIZE: "60mil", TOPSHAPE: "ROUNDEDRECTANGLE",
+          TOPLAYERCRPCT: "50", MIDSHAPE: slot === 1 ? "ROUNDEDRECTANGLE" : "ROUND",
+          BOTSHAPE: slot === 31 ? "ROUNDEDRECTANGLE" : "ROUND",
+          MID1LAYERCRPCT: "20", BOTTOMLAYERCRPCT: "20", CSE: "2mil", CSEV: "2",
+        }));
+        assert.ok(commitAsciiPad(props, [], src.pads, { maxMidIdx: 0, hasBottom: false }));
+      }
+    }
+    const edit = new BoardEdit(buildEmptyHqpcbx(4));
+    pushAltiumToBoard(src, edit);
+    const saved = new BoardEdit(edit.serialize());
+    const geometry = saved.rows("pad_geometry");
+    const shapes = (scope: string) => geometry.filter(g => g.layer_scope === scope)
+      .map(g => [g.shape_class, Number(g.corner_radius_mm || 0)]);
+    // 内层和底层的选择互不影响，阻焊只扩展同侧实际轮廓。
+    assert.deepEqual(shapes("Begin"), Array(3).fill(["roundrect", 190500]));
+    for (const scope of ["Inner_1", "Inner_2"])
+      assert.deepEqual(shapes(scope), [["oval", 0], ["oval", 0], ["roundrect", 76200]]);
+    assert.deepEqual(shapes("End"), [["oval", 0], ["roundrect", 76200], ["oval", 0]]);
+    assert.deepEqual(shapes("Solder_Bottom"), [["oval", 0], ["roundrect", 127000], ["oval", 0]]);
+  }
+});
+
+test("rectangular silk paths stay regions and only explicit Fill flashes", () => {
+  const src = emptyAltiumBoard();
+  // 同样的矩形，一条是路径，一条是 Fill。重命名后正式类型依然有效。
+  const pts = [[1, 1], [3, 1], [3, 2], [1, 2]].map(([x, y]) => ({
+    xMm: x!, yMm: y!, isArc: false, cxMm: 0, cyMm: 0, clockwise: false, radiusMm: 0,
+  }));
+  src.regions.push({name: "rectangle", altiumLayer: 34, pts, holes: [], polyIndex: -1, kind: 0,
+    boardCutout: false, netName: "", keepout: false});
+  src.fills.push({altiumLayer: 34, x1Mm: 5, y1Mm: 1, x2Mm: 7, y2Mm: 2,
+    angleDeg: 0, netName: "", keepout: false});
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  pushAltiumToBoard(src, edit);
+  const saved = new BoardEdit(edit.serialize());
+  const areas = saved.rows("area_figure").filter(r => r.layer_id === "1005");
+  assert.deepEqual(areas.map(r => r.source_shape_type), ["3", "1"]);
+  for (const a of areas) a.figure_name = "same";
+  const project = {path:"", kind:"hqpcbx", rows:(name:string)=>saved.rows(name),
+    tableNames:()=>[], stepBlob:()=>null};
+  const {files} = projectToGerberFiles(project, {vendor:"altium"});
+  const silk = String(files.find(f => f.name === "SilkBottom.GBO")!.data);
+  assert.equal(silk.match(/G36[*]/g)?.length, 1);
+  assert.equal(silk.match(/D03[*]/g)?.length, 1);
+});

@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { normalizeCoveredAllegroVoids } from "../src/allegro/coveredVoids";
+import { emptyPt, type AllegroBoard, type AllegroPt } from "../src/allegro/types";
+
+const point = (xMm:number,yMm:number) => ({...emptyPt(),xMm,yMm});
+const box = (r:number) => [point(-r,-r),point(r,-r),point(r,r),point(-r,r)];
+function slot() {
+  // 到达点持有弧属性。两弧均顺时针，下弧从右到左，上弧从左到右。
+  return [point(1,-1),{...point(-1,-1),isArc:true,clockwise:true,cyMm:-1,radiusMm:1},
+    point(-1,1),{...point(1,1),isArc:true,clockwise:true,cyMm:1,radiusMm:1}];
+}
+
+function fixture(hole: AllegroPt[]) {
+  const cover = box(5);
+  // 外环的上边改为远离孔的局部弧，两段公切线仍在孔的左右。
+  cover.splice(3,0,point(1,5),{...point(-1,5),isArc:true,cyMm:5,radiusMm:1});
+  return {notes:[],plotNegByLayer:[false],pours:[
+    {netName:"GND",layerIndex:0,sourceKey:1,pts:box(9),holes:[hole]},
+    {netName:"GND",layerIndex:0,sourceKey:2,pts:cover,holes:[]},
+  ]} as unknown as AllegroBoard;
+}
+
+/** 与原生整圆的三段弧表达一致，最后一段回到首点。 */
+function disk(r:number, x=0) {
+  return [0,1,2,0].map(i => {
+    const angle = 2*Math.PI*i/3;
+    return {...point(x+r*Math.cos(angle),r*Math.sin(angle)), isArc:true, cxMm:x, radiusMm:r};
+  });
+}
+
+test("同心孔取交集只改变 ACTUAL，保留中心避让和各自的原始环",()=>{
+  for (const reverse of [true,false]) {
+    const original=disk(2), small=disk(1), b=fixture(original);
+    const [owner,other]=b.pours;
+    other!.holes=[small];
+    if (reverse) b.pours.reverse();
+    normalizeCoveredAllegroVoids(b);
+    assert.deepEqual(owner!.holes,[small]);
+    // 替换后的内孔归本岛所有，后续编辑不能联动另一个岛。
+    assert.notEqual(owner!.holes[0],small);
+    assert.deepEqual(owner!.sourceHoles,[original]);
+    assert.equal(other!.holes[0],small);
+    normalizeCoveredAllegroVoids(b);
+    assert.deepEqual(owner!.sourceHoles,[original]);
+    assert.equal(b.pours.length,2);
+  }
+});
+
+test("异网、异层、反相、偏心及环带不完整时均保留大孔",()=>{
+  const cases:((b:AllegroBoard)=>void)[]=[
+    b=>{b.pours[1]!.netName="PWR";},
+    b=>{b.pours[1]!.layerIndex=1; b.plotNegByLayer.push(false);},
+    b=>{b.plotNegByLayer[0]=true;},
+    b=>{b.pours[1]!.sourceKey=1;},
+    // 即使仅相差 1 nm，偏心孔也不能按同心圆求交。
+    b=>{b.pours[1]!.holes=[disk(1,0.000001)];},
+    b=>{b.pours[1]!.holes.push(disk(0.1,1.6));},
+    b=>{b.pours[1]!.pts=box(2);},
+    b=>{b.pours[1]!.holes[0]![2]!.clockwise=true;},
+    b=>{b.pours[1]!.holes[0]![2]!.xMm+=0.000001;},
+    b=>{b.pours[1]!.holes[0]!.forEach(p=>p.widthMm=0.1);},
+  ];
+  for (const change of cases) {
+    const original=disk(2), b=fixture(original);
+    b.pours[1]!.holes=[disk(1)];
+    change(b);
+    normalizeCoveredAllegroVoids(b);
+    assert.equal(b.pours[0]!.holes[0],original);
+    assert.equal(b.pours[0]!.sourceHoles,undefined);
+  }
+});
+
+test("同网实铜完整覆盖长圆时仅整理 ACTUAL，闭合边和横向长圆一致",()=>{
+  const a=slot(), b=slot();
+  // 改变起点并显式闭合，避免把重复首点计算为第五条边。
+  b.push(b.shift()!);
+  b.unshift({...b.at(-1)!,isArc:false});
+  const horizontal=a.map(p=>({...p,xMm:-p.yMm,yMm:p.xMm,cxMm:-p.cyMm,cyMm:p.cxMm}));
+  for(const hole of [a,b,horizontal]) {
+    const board=fixture(hole);
+    normalizeCoveredAllegroVoids(board);
+    assert.equal(board.pours[0]!.holes.length,0);
+    assert.equal(board.pours[0]!.sourceHoles![0],hole);
+    assert.equal(board.pours.length,2);
+  }
+});
+
+test("支撑圆、内孔或边界可能接触时保留开窗，负片和异网不参与证明",()=>{
+  // 四条边本身不能证明开窗是长圆，还要核对两条弧的方向和半径。
+  const cases:((b:AllegroBoard)=>void)[]=[
+    b=>{b.pours[1]!.pts[4]!.radiusMm=3;},
+    b=>{b.pours[1]!.holes.push(box(0.25));},
+    b=>{b.pours[1]!.pts=box(2);},
+    b=>{b.pours[1]!.netName="PWR";},
+    b=>{b.plotNegByLayer[0]=true;},
+    b=>{b.pours[0]!.holes[0]![1]!.clockwise=false;},
+    b=>{b.pours[0]!.holes[0]![1]!.radiusMm=0.5;},
+  ];
+  for(const change of cases) {
+    const b=fixture(slot());
+    change(b);
+    normalizeCoveredAllegroVoids(b);
+    assert.equal(b.pours[0]!.holes.length,1);
+  }
+});

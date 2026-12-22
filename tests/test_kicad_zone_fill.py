@@ -1,0 +1,356 @@
+"""Zone identity, layer grouping and KiCad nanometre conversion without a KiCad install."""
+
+from pathlib import Path
+import runpy
+from types import SimpleNamespace
+import unittest
+from uuid import UUID
+
+lite = Path(__file__).resolve().parents[1]
+module = runpy.run_path(str(lite / "src/kicad/assets/refill_zones.py"))
+replace = module['replace_fills']
+polygons = module['filled_polygons']
+A, B = UUID(int=1), UUID(int=2)
+HEADER = b'(kicad_pcb (version 20260206)\r\n'
+
+
+def zone(key, fields=b''):
+    return b'(zone (uuid "' + str(key).encode() + b'")' + fields + b')'
+
+
+class LegacyProject(unittest.TestCase):
+    def test_version_scope(self):
+        valid = module['has_legacy_version']
+        self.assertTrue(valid(b'version = 1\r\n[general]\r\n'))
+        self.assertTrue(valid(b'last_client=kicad\n[pcbnew]\nversion=1\n'))
+        self.assertFalse(valid(b'[pcbnew]\n[eeschema]\nversion=1\n'))
+        self.assertFalse(valid(b'[pcbnew/libraries]\nversion=1\n'))
+        self.assertFalse(valid(b'[pcbnew]\nversion=invalid\n'))
+
+
+class InheritedDrills(unittest.TestCase):
+    def test_legacy_net_name_for_inherited_drill(self):
+        update = module['resolve_drills']
+        data = b'(kicad_pcb(version 20171130)(net 3 /~RESET)(via(net 3)))'
+        resolved = update(data, {('/~{RESET}', False): 400000})
+        self.assertEqual(resolved, data[:-2] + b'(drill 0.4)))')
+        current = data.replace(b'20171130', b'20210606')
+        with self.assertRaises(ValueError):
+            update(current, {('/~{RESET}', False): 400000})
+        self.assertEqual(module['legacy_net_name']('~A~|~B C~~D'), '~{A}|~{B} C~D')
+        self.assertEqual(module['legacy_net_name']('~{A}'), '~{A}')
+        self.assertEqual(module['legacy_net_name']('~'), '~')
+
+    def test_net_class_and_microvia_drills_do_not_override_explicit_sizes(self):
+        source = (HEADER + b'(net 3 "P WR")(via (net 3))(via micro (net 3))'
+                  b'(via (drill 0.8)(net 3))(via (net "GND")))')
+        sizes = {('P WR', False): 400000, ('P WR', True): 100000, ('GND', False): 350000}
+        update = module['resolve_drills']
+        expected = (HEADER + b'(net 3 "P WR")(via (net 3)(drill 0.4))(via micro (net 3)(drill 0.1))'
+                    b'(via (drill 0.8)(net 3))(via (net "GND")(drill 0.35)))')
+        self.assertEqual(update(source, sizes), expected)
+        self.assertEqual(update(expected, sizes), expected)
+        with self.assertRaises(ValueError):
+            update(source, {('P WR', False): 400000})
+
+
+class ZoneConnections(unittest.TestCase):
+    def test_only_forced_zone_layers_are_serialized_for_pads_and_vias(self):
+        class Pad:
+            m_Uuid = SimpleNamespace(AsString=lambda: str(A))
+
+            def GetRemoveUnconnected(self):
+                return True
+
+            def GetZoneLayerOverride(self, layer):
+                return {0: 0, 4: 1, 2: 2}[layer]
+
+        class Via(Pad):
+            m_Uuid = SimpleNamespace(AsString=lambda: str(B))
+
+        pcb = SimpleNamespace(PCB_VIA=Via, ZLO_FORCE_FLASHED=1)
+        design = SimpleNamespace(GetTracks=lambda: [object(), Via()], GetPads=lambda: [Pad()],
+                                 GetEnabledLayers=lambda: SimpleNamespace(CuStack=lambda: [0, 4, 2]))
+        tokens = {0: 'F.Cu', 4: 'In1.Cu', 2: 'B.Cu'}
+        result = module['zone_connections'](pcb, design, tokens)
+        self.assertEqual(result, {(kind, key): b'(zone_layer_connections "In1.Cu")'
+                                  for kind, key in [(b'via', B), (b'pad', A)]})
+        design.GetTracks = lambda: [Via(), Via()]
+        with self.assertRaises(ValueError):
+            module['zone_connections'](pcb, design, tokens)
+
+    def test_refresh_by_identity_and_preserve_nested_properties(self):
+        stale = b'(zone_layer_connections "In1.Cu")'
+        new = b'(zone_layer_connections "B.Cu")'
+        via = b'(via (tstamp 02)(remove_unused_layers))'
+        pad = b'(pad "9" thru_hole circle (uuid "' + str(A).encode() + b'")(remove_unused_layers yes)' + stale + b')'
+        data = HEADER + via + b'(footprint "x" (property "x" ' + stale + b')' + pad + b'))'
+        updates = {(b'pad', A): b'(zone_layer_connections)', (b'via', B): new}
+        update = module['replace_connections']
+        expect = data.replace(pad, pad.replace(stale, updates[b'pad', A])).replace(via, via[:-1] + new + b')')
+        self.assertEqual(update(data, updates), expect)
+        self.assertEqual(update(expect, updates), expect)
+        for bad in (data.replace(pad, b''), data.replace(pad, pad * 2), data.replace(stale, stale * 2)):
+            with self.assertRaises(ValueError):
+                update(bad, updates)
+
+
+class PatternedCurves(unittest.TestCase):
+    def test_chain_carries_marks_and_gaps_over_vertices(self):
+        walk = module['curve_strokes']
+        points = [(0, 0), (3, 0), (3, 0), (3, 3), (3, 10)]
+        self.assertEqual(list(walk(points, [5, 3, 1, 3])), [
+            ((0, 0), (3, 0)), ((3, 0), (3, 2)), ((3, 5), (3, 6)), ((3, 9), (3, 10))])
+        with self.assertRaises(ValueError):
+            list(walk(points, [0, 0]))
+
+    def test_only_patterned_board_and_footprint_curves_are_expanded(self):
+        # A synthetic native shape supplies a fixed polyline. Its first two
+        # edges are shorter than one complete period of the board pattern.
+        class Shape:
+            def set_point(self, value):
+                pass
+
+            SetStart = SetEnd = SetBezierC1 = SetBezierC2 = set_point
+
+            def RebuildBezierToSegmentsPointsList(self, tolerance):
+                self.tolerance = tolerance
+
+            def GetBezierPoints(self):
+                return [SimpleNamespace(x=x, y=0) for x in (0, 150000, 350000, 600000)]
+
+        shape = Shape()
+        pcb = SimpleNamespace(FromMM=lambda mm: round(mm * 1e6), SHAPE_T_BEZIER=1,
+                              PCB_SHAPE=lambda *_: shape, VECTOR2I=lambda x, y: (x, y))
+        options = SimpleNamespace(GetDashedLineGapRatio=lambda: 1, GetDashedLineDashRatio=lambda: 3)
+        board = SimpleNamespace(GetPlotOptions=lambda: options,
+                                GetDesignSettings=lambda: SimpleNamespace(m_MaxError=1234))
+        fields = (b'(pts (xy 0 0)(xy 0.2 0)(xy 0.4 0)(xy 0.6 0))'
+                  b'(stroke (width 0.1) (type dash)) (layer "F.SilkS")')
+        solid = b'(gr_curve ' + fields.replace(b'dash', b'solid') + b')'
+        data = HEADER + solid + b'(gr_curve ' + fields + b')(footprint "IC" (fp_curve ' + fields + b')))'
+        out = module['patterned_curves'](data, pcb, board)
+        self.assertEqual(shape.tolerance, 1234)
+        self.assertIn(solid, out)
+        self.assertEqual(out.count(b'(gr_line '), 3)
+        self.assertEqual(out.count(b'(fp_line '), 3)
+        self.assertEqual(out.count(b'(start 0.4 0) (end 0.6 0)'), 2)
+        self.assertEqual(out.count(b'(layer "F.SilkS")'), 7)
+        self.assertEqual(list(module['children'](out, b'kicad_pcb'))[-1][0], b'footprint')
+
+
+class CacheReplacement(unittest.TestCase):
+    def test_quoted_pad_groups_are_nested_data(self):
+        groups = br'(jumper_pad_groups ("14" "17") ( "A\"(zone)" "B"))'
+        prefix = HEADER + b'(footprint "IC" ' + groups + b')'
+        fill = b'(filled_polygon (layer "B.Cu"))'
+        self.assertEqual(replace(prefix + zone(A) + b')', {A: fill}),
+                         prefix + zone(A, fill) + b')')
+        for invalid in (b'("zone" "A")', b'(footprint (groups ("open)))',
+                        b'(footprint (groups ("A" "B"))'):
+            with self.assertRaises(ValueError):
+                replace(HEADER + invalid + b')', {})
+
+    def test_only_direct_children_change_and_identity_is_not_positional(self):
+        old = b'(filled_polygon (layer "F.Cu") (pts (xy 1 2)))'
+        prefix = (HEADER + b'# (zone (uuid ignored))\r\n' +
+                  b'(property "text" "escaped \\"(zone)(filled_polygon)\\"")' +
+                  b'(footprint "IC" ' + zone(A, old) + b')' + zone(B, old))
+        rules = b'(connect_pads thru_hole_only (clearance 0.2))(fill yes (thermal_gap 0.5))'
+        outline = b'(polygon (pts (xy 1 2) (xy 3 4) (xy 5 6)))'
+        data = prefix + zone(A, old + rules + old + outline) + b')\r\n'
+        new = b'(filled_polygon (layer "B.Cu") (pts (xy -1 3)))'
+        self.assertEqual(replace(data, {A: new, B: None}),
+                         prefix + zone(A, rules + outline + new) + b')\r\n')
+
+    def test_empty_result_removes_old_islands_and_missing_cache_can_gain_islands(self):
+        cache = b'(filled_polygon (layer "In1.Cu"))'
+        self.assertEqual(replace(HEADER + zone(A, cache) + zone(B) + b')', {B: cache, A: b''}),
+                         HEADER + zone(A) + zone(B, cache) + b')')
+
+    def test_uuid_and_tstamp_are_the_same_kicad_identity(self):
+        header = b'(kicad_pcb (version 20221018)'
+        identity = UUID('0b34abcd-aaf8-4f2d-88aa-839ae675ffab')
+        for value, key in [(str(identity).encode(), identity),
+                           (b'"' + str(identity).upper().encode() + b'"', identity),
+                           (b'A09bcDeF', UUID(int=0xa09bcdef)), (b'7ab', UUID(int=0x7ab))]:
+            with self.subTest(value=value):
+                tag = b'(zone (tstamp ' + value + b') (filled_areas_thickness no)'
+                cache = b'(filled_polygon (layer "B.Cu"))'
+                data = header + tag + cache + b')' + zone(B, b'(filled_areas_thickness no)') + b')'
+                self.assertEqual(replace(data, {B: b'', key: b''}), data.replace(cache, b''))
+
+    def test_reject_ambiguous_or_invalid_legacy_ids(self):
+        for body in [zone(A, b'(tstamp 1)'), zone(A) + b'(zone (tstamp 00000001))',
+                     b'(zone (tstamp 000000001))', b'(zone (tstamp x1))', b'(zone (tstamp 1 2))']:
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                replace(HEADER + body + b')', {A: b''})
+
+    def test_legacy_timestamp_on_distinct_layers_and_rule_areas(self):
+        keepout = b'(zone (tstamp 0) (layer B.Cu) (keepout (copperpour not_allowed)))'
+        top = b'(zone (tstamp 0)(layer F.Cu)(filled_areas_thickness no))'
+        bot = top.replace(b'F.Cu', b'"B.Cu"')
+        data = HEADER + keepout * 2 + top + bot + b')'
+        a, b = b'(filled_polygon (layer F.Cu))', b'(filled_polygon (layer B.Cu))'
+        mapping = {(UUID(int=0), 'B.Cu'): b, (UUID(int=0), 'F.Cu'): a}
+        self.assertEqual(replace(data, mapping), HEADER + keepout * 2 + top[:-1] + a + b')' +
+                         bot[:-1] + b + b'))')
+        for invalid in (data.replace(bot, top), data.replace(b'tstamp 0', b'uuid 0'),
+                        data.replace(b'(layer F.Cu)', b'(layers F.Cu B.Cu)')):
+            with self.assertRaises(ValueError):
+                replace(invalid, mapping)
+
+    def test_legacy_same_layer_same_stamp_requires_exact_source_rings(self):
+        # Equal extents on the same layer and a stale cache in both zones.
+        head = b'(zone (tstamp 0)(layer F.Cu)(filled_areas_thickness no)'
+        a = b'(polygon (pts (xy -0.000001 0)(xy 1 0)(xy 0 1)))'
+        b = a.replace(b'(xy 1 0)', b'(xy 1 1)')
+        cache = b'(filled_polygon (pts (xy 5 5))))'
+        data = HEADER + head + a + cache + head + b + cache + b')'
+        key = UUID(int=0), 'F.Cu'
+        first = key + ((((-1, 0), (1000000, 0), (0, 1000000)),),)
+        second = key + ((((-1, 0), (1000000, 1000000), (0, 1000000)),),)
+        fill = b'(filled_polygon (layer F.Cu))'
+        # Reverse dictionary order. The first zone has no surviving islands.
+        mapping = {second: fill, first: b''}
+        self.assertEqual(replace(data, mapping), HEADER + head + a + b')' + head + b + fill + b'))')
+        for bad in (data.replace(a, b), data.replace(b'-0.000001', b'-0.000002'),
+                    data.replace(b'-0.000001', b'-0.0000011'), data.replace(b'tstamp 0', b'uuid 0')):
+            with self.assertRaises(ValueError):
+                replace(bad, mapping)
+
+    def test_migrated_mask_paste_rules_use_effective_internal_units(self):
+        rules = dict(solder_mask_clearance=0.05, solder_mask_min_width=0.05,
+                     solder_paste_clearance=-0.01, solder_paste_margin_ratio=-0.02)
+        meta = dict(version=1)
+        settings = dict(board=dict(design_settings=dict(meta=meta, rules=rules)))
+        native = SimpleNamespace(m_SolderMaskExpansion=49999, m_SolderMaskMinWidth=49999,
+                                 m_SolderPasteMargin=-10000, m_SolderPasteMarginRatio=-0.02)
+        design = SimpleNamespace(GetDesignSettings=lambda: native)
+        margins = module['migrated_margins'](settings, design)
+        fp = b'(footprint "IC"(solder_mask_margin 0.37)(pad "1" smd circle))'
+        data = HEADER + b'(setup (pad_to_mask_clearance 0)(pcbplotparams (viasonmask no)))' + fp + b')'
+        result = replace(data, {}, margins=margins)
+        self.assertIn(b'(pad_to_mask_clearance 0.049999)', result)
+        self.assertIn(b'(solder_mask_min_width 0.049999)', result)
+        self.assertIn(b'(pad_to_paste_clearance -0.01)', result)
+        self.assertIn(b'(pad_to_paste_clearance_ratio -0.02)', result)
+        self.assertIn(fp, result)
+        self.assertEqual(result.count(b'pad_to_mask_clearance'), 1)
+        meta['version'] = 2
+        self.assertEqual(module['migrated_margins'](settings, design), {})
+
+    def test_layer_table_uses_file_token_and_not_user_alias(self):
+        data = HEADER + b'(layers (0 "F.Cu" signal "Display")(1 Inner_GND.Cu power hide)' \
+                        b'(31 "Back 4.Cu" mixed)(38 "B.Mask" user)))'
+        lookup = {'F.Cu': 0, 'Inner_GND.Cu': 4, 'Back 4.Cu': 2}
+        design = SimpleNamespace(GetLayerID=lookup.__getitem__)
+        self.assertEqual(module['copper_tokens'](data, design), {v: k for k, v in lookup.items()})
+        with self.assertRaises(ValueError):
+            module['copper_tokens'](data.replace(b'Inner_GND.Cu', b'F.Cu'), design)
+
+    def test_identity_failure_is_fatal(self):
+        for body in (zone(B), zone(A) + zone(A), b'(zone)', b'', zone(A)[:-1]):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                replace(HEADER + body + b')', {A: b''})
+
+    def test_no_second_expansion_of_a_physical_fill(self):
+        old = b'(kicad_pcb (version 20241229)'
+        fill = b'(filled_polygon (layer "B.Cu") (pts (xy 1 2)))'
+        rules = b'(min_thickness 0.254)(connect_pads thru_hole_only)'
+        flag = b'(filled_areas_thickness no)'
+        for flags in (b'', b'(filled_areas_thickness yes)', flag):
+            with self.subTest(flags=flags):
+                data = old + zone(A, rules + flags + b'(fill_segments (pts (xy 0 0)))' + fill) + b')'
+                actual = replace(data, {A: fill})
+                expected = old + zone(A, rules + (b'' if flags else b' ') + flag + fill) + b')'
+                self.assertEqual(actual, expected)
+                self.assertEqual(replace(actual, {A: fill}), expected)
+        for invalid in (flag + flag, b'(filled_areas_thickness maybe)'):
+            with self.assertRaises(ValueError):
+                replace(old + zone(A, invalid) + b')', {A: fill})
+        data = old + zone(A, b'(filled_areas_thickness no)') + b')'
+        self.assertEqual(replace(data, {A: b''}), data)
+
+
+class GeneratedTeardrops(unittest.TestCase):
+    attr = b'(attr (teardrop (type padvia)))'
+    drop = b'(zone (net "GND A")(layer "F.Cu")' + attr + b'(polygon (pts (xy 0 1)(xy 1 2)(xy 2 1))))'
+
+    def test_replace_generated_set_without_pairing_or_changing_other_objects(self):
+        prefix = b'(kicad_pcb (version 20241229)(net 13 "GND A")'
+        fp = b'(footprint "A" (property "text" "(teardrop)")' + self.drop + b')'
+        other = zone(A, b'(filled_areas_thickness no)(connect_pads yes)')
+        old = zone(B, self.attr)
+        tail = b'\n# trailing comment )\n)'
+        data = prefix + fp + old + other + tail
+        # Generated zones deliberately carry no UUID in KiCad 10. The new
+        # count and order need not match the source board's derived zones.
+        new = HEADER + self.drop * 2 + b'(gr_line (layer "F.Cu")))'
+        translated = self.drop.replace(b'(net "GND A")', b'(net 13)(net_name "GND A")')
+        translated = translated[:-1] + b'(filled_areas_thickness no))'
+        self.assertEqual(replace(data, {A: b''}, new),
+                         prefix + fp + other + translated + b'\n' + translated + tail)
+        self.assertEqual(replace(data, {A: b''}, HEADER + b')'), prefix + fp + other + tail)
+
+    def test_no_matching_net_is_fatal_and_named_nets_are_preserved(self):
+        native = HEADER + self.drop + b')'
+        self.assertEqual(replace(HEADER + b')', {}, native), HEADER.rstrip() + self.drop + b'\r\n)')
+        for nets in [b'(net 1 "GND")', b'(net 1 "GND A")(net 2 "GND A")']:
+            with self.subTest(nets=nets), self.assertRaises(ValueError):
+                replace(HEADER + nets + b')', {}, native)
+
+
+class NativeZones(unittest.TestCase):
+    def setUp(self):
+        points = [(0, -1), (1, 2345678), (0, -1), (3000000, 0)]
+        self.chain = SimpleNamespace(ArcCount=lambda: 0, PointCount=lambda: len(points),
+                                     CPoint=lambda i: SimpleNamespace(x=points[i][0], y=points[i][1]))
+        self.poly = SimpleNamespace(OutlineCount=lambda: 2, Outline=lambda i: self.chain,
+                                    HoleCount=lambda i: 0)
+        self.engine = SimpleNamespace(F_SilkS=5, B_SilkS=7, F_Mask=1, B_Mask=3,
+                                      F_Paste=13, B_Paste=15, IsCopperLayer=lambda layer: layer in (0, 2),
+                                      LSET=SimpleNamespace(Name={0: 'F.Cu', 2: 'B.Cu'}.__getitem__))
+        self.zone = SimpleNamespace(GetIsRuleArea=lambda: False, GetLayerSet=lambda: SimpleNamespace(Seq=lambda: [0, 2]),
+                                    IsIsland=lambda layer, i: i == 1, GetFilledPolysList=lambda layer: self.poly)
+
+    def test_group_by_layer_preserving_return_bridges_and_one_nanometre(self):
+        data = polygons(self.engine, self.zone)
+        self.assertEqual(data.count(b'(layer "F.Cu")'), 2)
+        self.assertEqual(data.count(b'(layer "B.Cu")'), 2)
+        self.assertEqual(data.count(b'(island)'), 2)
+        self.assertEqual(data.count(b'(xy 0 -0.000001) (xy 0.000001 2.345678) (xy 0 -0.000001) (xy 3 0)'), 4)
+
+    def test_do_not_discard_separate_holes_or_arcs(self):
+        self.poly.HoleCount = lambda i: 1
+        with self.assertRaises(ValueError):
+            polygons(self.engine, self.zone)
+        self.poly.HoleCount = lambda i: 0
+        self.chain.ArcCount = lambda: 1
+        with self.assertRaises(ValueError):
+            polygons(self.engine, self.zone)
+
+    def test_silk_hatch_keeps_native_islands_and_bridges(self):
+        self.zone.GetLayerSet = lambda: SimpleNamespace(Seq=lambda: [7])
+        self.engine.LSET.Name = {7: 'B.SilkS'}.__getitem__
+        data = polygons(self.engine, self.zone)
+        self.assertEqual(data.count(b'(layer "B.SilkS")'), 2)
+        self.assertEqual(data.count(b'(island)'), 1)
+        self.zone.GetLayerSet = lambda: SimpleNamespace(Seq=lambda: [0, 7])
+        with self.assertRaises(ValueError):
+            polygons(self.engine, self.zone)
+
+    def test_mask_and_paste_use_each_layers_actual_islands(self):
+        self.zone.GetLayerSet = lambda: SimpleNamespace(Seq=lambda: [1, 15])
+        self.engine.LSET.Name = {1: 'F.Mask', 15: 'B.Paste'}.__getitem__
+        data = polygons(self.engine, self.zone)
+        self.assertEqual(data.count(b'(layer "F.Mask")'), 2)
+        self.assertEqual(data.count(b'(layer "B.Paste")'), 2)
+        self.assertEqual(data.count(b'(island)'), 2)
+
+    def test_keepouts_and_other_artwork_are_not_refilled(self):
+        self.zone.GetIsRuleArea = lambda: True
+        self.assertIsNone(polygons(self.engine, self.zone))
+        self.zone.GetIsRuleArea = lambda: False
+        self.zone.GetLayerSet = lambda: SimpleNamespace(Seq=lambda: [9])
+        self.assertIsNone(polygons(self.engine, self.zone))

@@ -5,6 +5,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { usesBoardOutline } from "./boardFilm16.js";
 
 const FILM = /PROCESSING FILM\s*<\s*([^>]*?)\s*>/gi;
 /** Cadence 三态：YES / NO / DYNAMIC。
@@ -226,19 +227,28 @@ function goldEtchAfterPads(gbrText: string): boolean {
   return etch >= 0 && pad >= 0 && etch > pad;
 }
 
+// 铜菲林可以带板框、图框或层标签。带布置、装配等子类的组合菲林
+// 也可能声明 ETCH，不能用它的线宽和绘制顺序覆盖这些铜菲林的设置。
+const copperFilmClasses = new Set(["ETCH", "PIN", "VIA CLASS", "BOARD GEOMETRY", "DRAWING FORMAT"]);
+
 function pickGoldCopperGerber(boardDir: string, files: string[]): string | null {
   const gerberDir = path.join(boardDir, "Gerber");
+  let firstEtch: string | null = null;
   for (const name of files) {
     const full = path.join(gerberDir, name);
-    if (!fs.existsSync(full)) continue;
     try {
       const head = fs.readFileSync(full, "utf8").slice(0, 4000);
-      if (/G04 Layer:\s+ETCH\//i.test(head)) return full;
+      const classes = Array.from(head.matchAll(/^G04 Layer:[ \t]*([^/\r\n]+)\//gim),
+        (match) => match[1]!.trim().toUpperCase());
+      if (!classes.includes("ETCH")) continue;
+      // 同一用途的多个菲林仍按清单顺序。旧工程只有组合菲林时沿用该菲林。
+      firstEtch ??= full;
+      if (classes.every((filmClass) => copperFilmClasses.has(filmClass))) return full;
     } catch {
       /* skip unreadable film */
     }
   }
-  return null;
+  return firstEtch;
 }
 
 /**
@@ -294,10 +304,12 @@ export function loadArtworkEtchAfterPads(
 export function loadArtworkFilmOutline(
   brdPath: string,
   layerNames: string[],
-): { flags: boolean[]; undefZero: boolean[]; note: string } {
+): { flags: boolean[]; undefZero: boolean[]; widths?: (number | undefined)[]; note: string } {
   const boardDir = path.dirname(path.resolve(brdPath));
   const flags = layerNames.map(() => false);
   const undefZero = layerNames.map(() => false);
+  // 按物理层保留胶片的未定义线宽，单位与板单位相同。未启用 OUTLINE 的层不参与。
+  const widths = new Array<number | undefined>(layerNames.length);
   const exportPath = path.join(boardDir, "audit", "export.json");
   if (!fs.existsSync(exportPath)) {
     return { flags, undefZero, note: "artwork film outline：无 audit/export.json" };
@@ -331,6 +343,7 @@ export function loadArtworkFilmOutline(
       // 胶片头 UndefLineWidth=0：源宽为 0 的 LINE 不出图（金标 47 零宽链无笔画）。
       const undef = head.match(/G04 UndefLineWidth:\s*([0-9.]+)/i);
       undefZero[i] = !!undef && Number(undef[1]) <= 0;
+      if (flags[i]) widths[i] = undef && Number.isFinite(Number(undef[1])) ? Number(undef[1]) : 0;
     } catch {
       flags[i] = false;
     }
@@ -339,6 +352,7 @@ export function loadArtworkFilmOutline(
   return {
     flags,
     undefZero,
+    widths,
     note: hit.length
       ? `artwork film BOARD GEOMETRY/OUTLINE→铜层描板框：${hit.join("/")}`
       : "artwork film outline：铜胶片无 BOARD GEOMETRY/OUTLINE",
@@ -394,86 +408,48 @@ export function loadArtworkFilmTooling(
   };
 }
 
-/** 金标铜层在源工艺字原点附近是否已有笔画。22 胶片列出 TOOLING_CORNERS，但铜层没有这些字。 */
-export function goldCopperHasStrokeNear(
-  gbrPath: string,
-  xMm: number,
-  yMm: number,
-  strokeMm: number,
-  windowMm = 2,
-): boolean {
-  if (!(strokeMm > 0)) return false;
-  let text = "";
-  try {
-    text = fs.readFileSync(gbrPath, "utf8");
-  } catch {
-    return false;
-  }
-  const fsMatch = text.match(/%FS[^*]*X(\d)(\d)Y\d\d\*%/);
-  const decimals = fsMatch ? Number(fsMatch[2]) : 6;
-  const inch = /%MOIN\*%/.test(text) || (!/%MOMM\*%/.test(text) && /MOIN/.test(text));
-  const scale = 10 ** decimals;
-  const apt = new Map<number, number>();
-  const addRe = /%ADD(\d+)C,(\d*\.?\d+)\*%/g;
-  let am: RegExpExecArray | null;
-  while ((am = addRe.exec(text))) {
-    let diam = Number(am[2]);
-    if (inch) diam *= 25.4;
-    apt.set(Number(am[1]), diam);
-  }
-  let current = -1;
-  let lastX = 0;
-  let lastY = 0;
-  const tok = /(?:G\d+)?(?:D(\d+))?(?:X(-?\d+))?(?:Y(-?\d+))?(?:D0?([123]))?\*/g;
-  let m: RegExpExecArray | null;
-  while ((m = tok.exec(text))) {
-    if (!m[1] && m[2] === undefined && m[3] === undefined && !m[4]) continue;
-    if (m[1] && Number(m[1]) >= 10) current = Number(m[1]);
-    if (m[2] !== undefined) lastX = Number(m[2]);
-    if (m[3] !== undefined) lastY = Number(m[3]);
-    if (m[4] !== "1") continue;
-    const diam = apt.get(current);
-    if (diam === undefined || Math.abs(diam - strokeMm) > 0.02) continue;
-    let x = lastX / scale;
-    let y = lastY / scale;
-    if (inch) {
-      x *= 25.4;
-      y *= 25.4;
-    }
-    if (Math.hypot(x - xMm, y - yMm) <= windowMm) return true;
-  }
-  return false;
+
+/** 只在本次导入使用，作用域为单一铜胶片。 */
+export interface PinFilm {
+  regularReliefs: Set<string>;
+  darkFlashes: Map<string, Set<number>>;
 }
 
-export function goldCopperGerberForLayer(
-  brdPath: string,
-  layerNames: string[],
-  layerIndex: number,
-): string | null {
-  const boardDir = path.dirname(path.resolve(brdPath));
-  const exportPath = path.join(boardDir, "audit", "export.json");
-  if (!fs.existsSync(exportPath)) return null;
-  try {
-    const raw = JSON.parse(fs.readFileSync(exportPath, "utf8")) as {
-      copper_stack_top_to_bottom?: Record<string, unknown>;
-    };
-    const stack = raw.copper_stack_top_to_bottom ?? {};
-    const keys = Object.keys(stack);
-    if (keys.length !== layerNames.length || layerIndex < 0 || layerIndex >= keys.length) {
-      return null;
-    }
-    const files = stack[keys[layerIndex]!];
-    const list = Array.isArray(files) ? files.map(String) : typeof files === "string" ? [files] : [];
-    return pickGoldCopperGerber(boardDir, list);
-  } catch {
-    return null;
+/** 只接受完整名称唯一对应的胶片，保留层号后的全部子类名称。 */
+export function pinFilmDeclarations(text: string, names: string[]): PinFilm[] {
+  const canonical = (s: string) => s.trim().toUpperCase().replace(/^LAYER(?=\d)/, "L");
+  const blocks = new Map<string,string>();
+  for (const b of text.split(/PROCESSING FILM\s*</i).slice(1)) {
+    const end = b.indexOf(">");
+    if (end <= 0) continue;
+    const name = canonical(b.slice(0,end));
+    blocks.set(name, blocks.has(name) ? "" : b.slice(end+1));
   }
+  return names.map(name => {
+    const block = blocks.get(canonical(name)) ?? "";
+    const regularReliefs = new Set<string>(), darkFlashes = new Map<string, Set<number>>();
+    // 热闪替代警告只用于该负片的指定栈，不能跨层继承。
+    if (/Plot negative\s+YES\b/i.test(block)) {
+      const warning = /No thermal flash for padstack "([^"\r\n]+)",\s*regular pad used\./gi;
+      for (const m of block.matchAll(warning)) regularReliefs.add(m[1]!);
+    } else if (/Plot negative\s+NO\b/i.test(block)) {
+      // 非镜像正片按千分之一度核对实例角度，不用尺寸相似性推断符号。
+      const flash = /^\s*FLASH SYM\s+(\S+)\s+(-?\d+\.\d{3})\s+NO\s+DARK\s*$/gm;
+      for (const m of block.matchAll(flash)) {
+        const angles = darkFlashes.get(m[1]!) ?? new Set<number>();
+        angles.add(Math.round(Number(m[2])*1000));
+        darkFlashes.set(m[1]!, angles);
+      }
+    }
+    return { regularReliefs, darkFlashes };
+  });
 }
 
 export function loadArtworkPlotNegative(
   logOrBoardDir: string,
   layerNames: string[],
-): { flags: boolean[]; note: string } {
+): { flags: boolean[]; note: string; boardOutline?: boolean; solderPadStacks?: Set<string>;
+     pinFilms?: PinFilm[] } {
   let logPath = path.resolve(logOrBoardDir);
   if (!logPath.endsWith("photoplot.log")) {
     const asFile = path.join(logPath, "photoplot.log");
@@ -488,12 +464,50 @@ export function loadArtworkPlotNegative(
     };
   }
   const films = parsePhotoplotNegativeYes(text);
+  // PIN 独立胶片不能从其它负片继承极性或热闪方式。重复声明不选片。
+  const blocks = text.split(/PROCESSING FILM\s*</i).slice(1).filter(b => /^\s*TOP_SOLDERPAD\s*>/i.test(b));
+  const pinFilm = blocks.length === 1 ? blocks[0]! : "";
+  const solderPadStacks = new Set<string>();
+  if (usesBoardOutline("PROCESSING FILM <" + pinFilm)) {
+    // 替代警告按源栈发布，同一胶片其它栈可能仍有真实热闪。
+    const regular = /No thermal flash for padstack "([^"\r\n]+)",\s*regular pad used\./gi;
+    for (const match of pinFilm.matchAll(regular)) solderPadStacks.add(match[1]!);
+  }
   const flags = filmYesFlagsForLayers(layerNames, films);
   const hit = layerNames.filter((_, i) => flags[i]).join("/");
   return {
     flags,
+    boardOutline: usesBoardOutline(text),
+    pinFilms: pinFilmDeclarations(text, layerNames),
+    solderPadStacks,
     note: hit
       ? `artwork Plot negative YES：${hit}`
       : `artwork Plot negative：无匹配（films=${[...films].slice(0, 8).join(",") || "∅"}）`,
   };
+}
+
+/** 丝印和独立板框的未定义笔宽，值为设计单位。重复声明不选用。 */
+export function artworkLineWidths(brdPath: string): Map<string, number> {
+  const widths = new Map<string, number>();
+  const log = readPhotoplotLog(path.join(path.dirname(brdPath), "audit", "photoplot.log"));
+  if (!log) return widths;
+  const films = Array.from(log.matchAll(FILM));
+  const seen = new Set<string>();
+  films.forEach((film, i) => {
+    const raw = film[1]!.trim().toUpperCase();
+    // 同一面的短名和全名共享去重键，不能因别名不同就取第一个。
+    const name = ["SST", "TOP_OVERLAY", "SILKSCREEN_TOP", "TOPSILK"].includes(raw) ? "SILK_TOP"
+      : ["SSB", "SILK_BOT", "BOTTOM_OVERLAY", "SILKSCREEN_BOTTOM", "BOTSILK"].includes(raw) ? "SILK_BOTTOM" : raw;
+    if (name !== "SILK_TOP" && name !== "SILK_BOTTOM" && name !== "OUTLINE") return;
+    if (seen.has(name)) {
+      widths.delete(name);
+      return;
+    }
+    seen.add(name);
+    const body = log.slice(film.index! + film[0].length, films[i + 1]?.index);
+    const matches = Array.from(body.matchAll(/^[ \t]*Undefined line width[ \t]+([0-9]+(?:\.[0-9]+)?)[ \t]*$/gim));
+    const value = Number(matches[0]?.[1]);
+    if (matches.length === 1 && Number.isFinite(value)) widths.set(name, value);
+  });
+  return widths;
 }

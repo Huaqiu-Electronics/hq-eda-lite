@@ -1,8 +1,10 @@
 /** Regions / Fills / Bodies (mirrors AltiumAreaScan.cpp). */
 
+import { bindRegionAngles } from "./types.js";
 import type { AltiumBody, AltiumFill, AltiumPoly, AltiumPt, AltiumRegion } from "./types.js";
 import { altiumLayerFromName } from "./primScan.js";
 import {
+  altiumFillBounds,
   auToMm,
   parseLenMm,
   parseProps,
@@ -69,6 +71,7 @@ function readExtendedShapePoints(
     Math.hypot(x0 - x1, y0 - y1);
   for (let i = 0; i < count; i++) {
     if (offRef.off + 37 > body.length) break;
+    // 出发点记录的 isRound 描述下一条边，不能覆盖当前到达弧。
     const isRound = body[offRef.off]! !== 0;
     offRef.off++;
     const px = auToMmAu(rdI32(body, offRef.off));
@@ -79,6 +82,7 @@ function readExtendedShapePoints(
     offRef.off += 8;
     const radius = auToMmAu(rdI32(body, offRef.off));
     offRef.off += 4;
+    // 完整的双精度角区间保留到制造轮廓计算，不能先转到绘图网格。
     const a1 = body.readDoubleLE(offRef.off);
     const a2 = body.readDoubleLE(offRef.off + 8);
     offRef.off += 16;
@@ -92,6 +96,7 @@ function readExtendedShapePoints(
       radiusMm: 0,
       clockwise: false,
     };
+    // 有向角度和共享端点分别保存，端点只决定接缝位置。
     if (pending) {
       const prev = pts[pts.length - 1]!;
       pt.isArc = true;
@@ -106,6 +111,8 @@ function readExtendedShapePoints(
         const ey = pending.cy + r * Math.sin((pending.ea * Math.PI) / 180);
         pt.clockwise =
           dist(prev.xMm, prev.yMm, ex, ey) < dist(prev.xMm, prev.yMm, sx, sy);
+        // 角度绑定必须发生在弧向确定后，反向遍历时入口为 EA。
+        bindRegionAngles(pt, pending.sa, pending.ea);
       } else {
         pt.clockwise = clockwiseForMinorArc(
           prev.xMm,
@@ -118,6 +125,7 @@ function readExtendedShapePoints(
       }
       pending = null;
     }
+    // 先消费到达弧，再登记出发弧，可连续处理相邻圆角。
     pts.push(pt);
     if (isRound && radius > 1e-6) {
       pending = {
@@ -130,6 +138,7 @@ function readExtendedShapePoints(
       };
     }
   }
+  // 没有重复闭点时，将最后一段参数挂到环首。
   if (pending && pts.length > 0) {
     const first = pts[0]!;
     const last = pts[pts.length - 1]!;
@@ -146,6 +155,8 @@ function readExtendedShapePoints(
         const ey = pending.cy + r * Math.sin((pending.ea * Math.PI) / 180);
         first.clockwise =
           dist(last.xMm, last.yMm, ex, ey) < dist(last.xMm, last.yMm, sx, sy);
+        // 隐式闭合弧沿用相同的分段精度。
+        bindRegionAngles(first, pending.sa, pending.ea);
       } else {
         first.clockwise = clockwiseForMinorArc(
           last.xMm,
@@ -240,6 +251,7 @@ function parseOneRegion(
   if (region.altiumLayer <= 0) region.altiumLayer = layerV6;
   if (net !== kNetNone && net < netNames.length) region.netName = netNames[net]!;
 
+  // 扩展环多存一个闭合顶点，普通环直接按记录数读取。
   const num = rd32(body, offRef.off);
   offRef.off += 4;
   if (extended) {
@@ -251,6 +263,7 @@ function parseOneRegion(
       const x = body.readDoubleLE(offRef.off);
       const y = body.readDoubleLE(offRef.off + 8);
       offRef.off += 16;
+      // 双精度点列已经离散，无需再次应用弧分辨率。
       region.pts.push({ xMm: auToMmAu(x), yMm: auToMmAu(y), isArc: false, cxMm: 0, cyMm: 0, radiusMm: 0, clockwise: false });
     }
   }
@@ -430,16 +443,15 @@ export function parseAltiumFills(
       pos += 5 + subLen;
       continue;
     }
+    const angleDeg = b.readDoubleLE(29);
     const fill: AltiumFill = {
       altiumLayer: b[0]!,
       keepout: b[2] === 2,
-      // Fill 角点与 ASCII milToMmAu 同走 snapGerberMm（AD012 F.Cu 0.5×5 金标）。
-      // Region 外环仍用 auToMmAu，避免 snap 后 native_edges 自交。
-      x1Mm: auToMm(rdI32(b, 13)),
-      y1Mm: auToMm(rdI32(b, 17)),
-      x2Mm: auToMm(rdI32(b, 21)),
-      y2Mm: auToMm(rdI32(b, 25)),
-      angleDeg: b.readDoubleLE(29),
+      ...altiumFillBounds(
+        auToMmAu(rdI32(b, 13)), auToMmAu(rdI32(b, 17)),
+        auToMmAu(rdI32(b, 21)), auToMmAu(rdI32(b, 25)), angleDeg,
+      ),
+      angleDeg,
       netName: "",
       compIndex: rd16(b, 7) === 0xffff ? -1 : rd16(b, 7),
     };

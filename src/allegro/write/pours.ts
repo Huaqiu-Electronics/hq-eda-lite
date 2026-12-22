@@ -1,4 +1,5 @@
 import { LayerType } from "../../kicad/layers.js";
+import { V5_LAYER_TYPE } from "../../board/v5Layers.js";
 import { copperLayerId, mmToStore } from "../layers.js";
 import type { AllegroPt } from "../types.js";
 import { TableId, resolveNetName, type WriteCtx } from "./context.js";
@@ -24,6 +25,7 @@ function writeRingSegments(ctx: WriteCtx, ring: AllegroPt[], contourId: string):
     const close = closeEdge ?? head;
     if (!(b.isArc && b.radiusMm > 0 && close.isArc && close.radiusMm > 0)) return;
   }
+  // Each contour edge stores its arrival point's arc data, including a closing arc.
   for (let i = 0; i < count; i++) {
     const a = ring[i]!;
     const end = i + 1 < count ? ring[i + 1]! : head;
@@ -57,6 +59,7 @@ function writeRegion(
   outline: AllegroPt[],
   holes: AllegroPt[][],
 ): void {
+  // Use a separate contour identity for the outer ring and for every attached void.
   const contourId = ctx.edit.nextId("copper_pour_contour", TableId.CopperPourContour);
   ctx.edit.table("copper_pour_contour").add({
     id: contourId,
@@ -67,6 +70,7 @@ function writeRegion(
   });
   ctx.edit.addNode(contourId, pourNode);
   writeRingSegments(ctx, outline, contourId);
+  // Hole order is local to this region and continues after the outer contour.
   let holeSeq = 0;
   for (const hole of holes) {
     if (hole.length < 3) continue;
@@ -92,6 +96,7 @@ function addGeom(
   outline: AllegroPt[],
   holes: AllegroPt[][],
 ): void {
+  // Keep BASE and ACTUAL identities independent even when their boundaries coincide.
   const geomId = ctx.edit.nextId("copper_pour_geometry", TableId.CopperPourGeometry);
   ctx.edit.table("copper_pour_geometry").add({
     id: geomId,
@@ -119,13 +124,15 @@ export function writePours(ctx: WriteCtx): void {
     const pour = board.pours[i]!;
     if (pour.pts.length < 3 || pour.layerIndex < 0 || pour.layerIndex >= copper) continue;
     const layerId = copperLayerId(pour.layerIndex, copper);
+    // Persist only deliberate conductor-layer mappings from the imported source stack.
     if (layerId < 0) continue;
     const net = resolveNetName(nets, pour.netName);
-    let minX = pour.pts[0]!.xMm;
-    let minY = pour.pts[0]!.yMm;
+    const base = pour.sourceOuter ?? pour.pts;
+    let minX = base[0]!.xMm;
+    let minY = base[0]!.yMm;
     let maxX = minX;
     let maxY = minY;
-    for (const p of pour.pts) {
+    for (const p of base) {
       minX = Math.min(minX, p.xMm);
       minY = Math.min(minY, p.yMm);
       maxX = Math.max(maxX, p.xMm);
@@ -142,7 +149,8 @@ export function writePours(ctx: WriteCtx): void {
       is_filled: "1",
       width_mm: String(mmToStore(maxX - minX)),
       height_mm: String(mmToStore(maxY - minY)),
-      raw_geom_json: "",
+      zone_row_id: pourId,
+      island_index: "0",
       net_id: net.id > 0 ? String(net.id) : "",
       min_x: String(mmToStore(minX)),
       min_y: String(mmToStore(minY)),
@@ -151,7 +159,7 @@ export function writePours(ctx: WriteCtx): void {
     });
     const pourNode = edit.addNode(pourId);
     const holes = pour.holes ?? [];
-    addGeom(ctx, pourNode, pourId, "BASE", pour.pts, holes);
+    addGeom(ctx, pourNode, pourId, "BASE", base, pour.sourceHoles ?? holes);
     addGeom(ctx, pourNode, pourId, "ACTUAL", pour.pts, holes);
     pourWritten++;
   }
@@ -248,6 +256,42 @@ export function writePours(ctx: WriteCtx): void {
     filmWritten++;
   }
   if (filmWritten) stats.notes.push(`film outlines: ${filmWritten}`);
+  // The source photoplot rectangle is independent of the per-copper-layer outline strokes.
+  if (board.photoplotOutline) writePhotoplotOutline(ctx, board.photoplotOutline);
+}
+
+/** Store the film input as ordinary geometry on the manufacturing Plot Outline layer. */
+function writePhotoplotOutline(ctx: WriteCtx, ring: AllegroPt[]): void {
+  const edit = ctx.edit;
+  const figId = edit.nextId("area_figure", TableId.AreaFigure);
+  const xs = ring.map((p) => mmToStore(p.xMm));
+  const ys = ring.map((p) => mmToStore(p.yMm));
+  // The display bounds are in DBU; Gerber reads the actual edge sequence below.
+  edit.table("area_figure").add({
+    id: figId,
+    obj_type: "2",
+    figure_type: "2",
+    figure_name: "allegro_photoplot_outline",
+    geometry_type: "4",
+    layer_id: String(V5_LAYER_TYPE.PlotOutline),
+    source_shape_type: "3",
+    usage_raw: "ALLEGRO_PHOTOPLOT_OUTLINE",
+    is_filled: "0",
+    origin_x_mm: String(Math.min(...xs)),
+    origin_y_mm: String(Math.min(...ys)),
+    width_mm: String(Math.max(...xs) - Math.min(...xs)),
+    height_mm: String(Math.max(...ys) - Math.min(...ys)),
+  });
+  edit.addNode(figId);
+  // The verified source chain is already closed; reuse the common area edge writer.
+  const contourId = edit.nextId("area_figure_contour", TableId.AreaFigureContour);
+  edit.table("area_figure_contour").add({
+    id: contourId,
+    area_figure_id: figId,
+    contour_type: "1",
+    seq_no: "0",
+  });
+  writeRingSegmentsArea(ctx, ring, contourId);
 }
 
 /** area_figure_segment 环：保留源弧，与 copper_pour_segment / V5 AllegroAreaJob 同口径。 */
@@ -264,12 +308,14 @@ function writeRingSegmentsArea(
   const closed =
     Math.abs(head.xMm - tail.xMm) < kDupMm && Math.abs(head.yMm - tail.yMm) < kDupMm;
   if (closed) {
+    // Drop the repeated vertex while retaining its metadata for the returning edge.
     closeEdge = tail;
     last--;
   }
   const count = last + 1;
   if (count < 2) return;
   const edgeCount = closed ? count : count - 1;
+  // Open drafting chains must remain open when written on a manufacturing layer.
   if (edgeCount < 1) return;
   for (let i = 0; i < edgeCount; i++) {
     const a = ring[i]!;
@@ -291,6 +337,7 @@ function writeRingSegmentsArea(
       clockwise: "0",
     };
     if (edge.isArc && edge.radiusMm > 0) {
+      // Circle center and direction stay in the formal segment row for artwork generation.
       row.segment_type = "2";
       row.cx = String(mmToStore(edge.cxMm));
       row.cy = String(mmToStore(edge.cyMm));

@@ -1,0 +1,57 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readPhotoplotOutline } from "../src/allegro/photoplotOutline";
+import { AllegroUnits } from "../src/allegro/units";
+
+const shapeKey = 0x40;
+// The standard 76-byte SHAPE record precedes the referenced SEGMENT records.
+const first = 76;
+
+/** Four straight native segments close back to the film's SHAPE record. */
+function sourceRectangle(): Buffer {
+  const source = Buffer.alloc(first + 4 * 40);
+  source.writeUInt32LE(0xfd070028, 0);
+  source.writeUInt32LE(shapeKey, 4);
+  source.writeUInt32LE(0x101, 32);
+  const vertices = [[-100, -200], [300, -200], [300, 400], [-100, 400]];
+  for (let i = 0; i < 4; i++) {
+    const at = first + i * 40;
+    const start = vertices[i]!;
+    const end = vertices[(i + 1) % 4]!;
+    source.writeUInt32LE(0x15, at);
+    source.writeUInt32LE(0x101 + i, at + 4);
+    source.writeUInt32LE(i < 3 ? 0x102 + i : shapeKey, at + 8);
+    source.writeUInt32LE(shapeKey, at + 12);
+    source.writeInt32LE(start[0]!, at + 24);
+    source.writeInt32LE(start[1]!, at + 28);
+    source.writeInt32LE(end[0]!, at + 32);
+    source.writeInt32LE(end[1]!, at + 36);
+  }
+  return source;
+}
+
+test("Allegro Photoplot Outline preserves the linked native rectangle", () => {
+  const units = new AllegroUnits();
+  const ring = readPhotoplotOutline(sourceRectangle(), units, 0);
+  // Source vertex order and the repeated closing vertex both survive unit conversion.
+  const expected = [[-100, -200], [300, -200], [300, 400], [-100, 400], [-100, -200]];
+  assert.deepEqual(
+    ring?.map((p) => [p.xMm, p.yMm]),
+    expected.map(([x, y]) => [units.rawToMm(x!), units.rawToMm(y!)]),
+  );
+});
+
+test("Allegro Photoplot Outline requires a unique rectangle and exact reciprocal links", () => {
+  const units = new AllegroUnits();
+  // A missing backlink or a slightly displaced endpoint must not create a production dark background.
+  const wrongOwner = sourceRectangle();
+  wrongOwner.writeUInt32LE(0x41, first + 12);
+  const openEnd = sourceRectangle();
+  openEnd.writeInt32LE(-199, first + 3 * 40 + 36);
+  const wrongTerminal = sourceRectangle();
+  wrongTerminal.writeUInt32LE(0x101, first + 3 * 40 + 8);
+  const duplicate = Buffer.concat([sourceRectangle(), sourceRectangle()]);
+  for (const source of [wrongOwner, openEnd, wrongTerminal, duplicate]) {
+    assert.equal(readPhotoplotOutline(source, units, 0), undefined);
+  }
+});

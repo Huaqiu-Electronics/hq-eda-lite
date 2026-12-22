@@ -1,0 +1,303 @@
+import { cellInt, cellNum } from "../../orm";
+import { isUnplacedOwned } from "../board/objectViews";
+import type { GerbvImage } from "./gerbvNative";
+import { circlePoly, type SegInput } from "./geomSample";
+import {
+  ALLEGRO_MACRO10_MM,
+  ALLEGRO_MACRO11_MM,
+  ALLEGRO_MACRO12_MM,
+  type AllegroFabNcPrim,
+} from "./allegroFabNcMacros";
+import {
+  MM_TO_DBU,
+  dbuMm,
+  mm,
+  MASK_LAYER_TOP,
+  MASK_LAYER_BOTTOM,
+  defaultGraphicStrokeMm,
+  SILK_LAYER_TOP,
+} from "./gerbvCommon";
+import { segFromRow, strokeSegs, strokePoly, plotRectOrderSegs } from "./gerbvShapeGeometry";
+import type { GerbvSession } from "./gerbvSession";
+import type { GerbvCopperState } from "./gerbvCopperPours";
+import type { GerbvPadState } from "./gerbvPadState";
+
+export const PATH_SHAPE_CIRCLE = 4;
+
+/** 统一绘制 graphic_path 与 line_figure，返回区域去重和负片描边所需的信息。 */
+export function renderGraphicPaths(context: GerbvSession & GerbvCopperState & GerbvPadState) {
+  const {
+    proj,
+    ensure,
+    sampleOpts,
+    isCopperKeepoutPlot,
+    splitFullCircles,
+    pins,
+    maskAsPoly,
+    pushMaskStrokeCircle,
+    pushMaskStrokeSegs,
+  } = context;
+  // —— graphic_path：填充圆/多边形走 area_figure；此处一律描边（含闭合轮廓）——
+  // source_shape_type=4 圆：按 diameter=min(w,h) parametric 两段半圆弧输出。
+  // Altium（usage_raw 含 altium）：origin 是包围盒左下角，圆心 = origin + diam/2
+  // （AD001 丝印圆 arc.cx/cy 与此一致；误用 origin 当圆心会整圈偏 -r，如 +5V 旁圆环）。
+  // 勿把线宽抬到 ≥0.05：KiCad 填充 fp_poly 常带 width≈0.002 的“描边”，
+  // 抬高后会在 area_figure 外包一圈假墨（jetson logo/OSHW F.Mask XOR）。
+  const pathMeta = new Map<
+    string,
+    {
+      layer: number;
+      width: number;
+      shape: number;
+      ox: number;
+      oy: number;
+      diam: number;
+      closed: boolean;
+      profileStroke: boolean;
+      usage: string;
+    }
+  >();
+  for (const row of proj.rows("graphic_path")) {
+    const id = String(row.id || "").trim();
+    if (!id || id === "0") continue;
+    const wStore = cellNum(row, "width_mm");
+    const hStore = cellNum(row, "height_mm");
+    const diamStore =
+      wStore > 0 && hStore > 0
+        ? Math.min(wStore, hStore)
+        : Math.max(wStore, hStore);
+    const layer = cellInt(row, "layer_id");
+    const rawW = mm(cellNum(row, "line_width_mm", 100000));
+    const shape = cellInt(row, "source_shape_type");
+    const usage = String(row.usage_raw || "").toLowerCase();
+    // Allegro ROUTE_KEEPOUT 常挂在导体 layer_id 上；ETCH 验收不能画成正铜。
+    if (isCopperKeepoutPlot(layer, usage)) continue;
+    let ox = cellNum(row, "origin_x_mm");
+    let oy = cellNum(row, "origin_y_mm");
+    // Altium Arc/Circle：Texts/Tracks 同源，origin=bbox 左下，非圆心。
+    if (shape === PATH_SHAPE_CIRCLE && diamStore > 0 && usage.includes("altium")) {
+      ox += diamStore / 2;
+      oy += diamStore / 2;
+    }
+    pathMeta.set(id, {
+      layer,
+      width: defaultGraphicStrokeMm(layer, rawW),
+      shape,
+      ox,
+      oy,
+      diam: mm(diamStore),
+      closed: cellInt(row, "is_closed") !== 0,
+      profileStroke: layer === 3000 && (usage === "edge.cuts" || usage === "board_geometry"),
+      usage,
+    });
+  }
+  const pathSegs = new Map<string, (SegInput & { seq: number })[]>();
+  for (const row of proj.rows("graphic_path_segment")) {
+    const pid = String(row.graphic_path_id || "").trim();
+    if (!pid || pid === "0") continue;
+    if (!pathSegs.has(pid)) pathSegs.set(pid, []);
+    const seg = segFromRow(
+      row,
+      "x1_mm",
+      "y1_mm",
+      "x2_mm",
+      "y2_mm",
+      "cx_mm",
+      "cy_mm",
+      "radius_mm"
+    );
+    pathSegs.get(pid)!.push({ ...seg, seq: cellInt(row, "seq_no") });
+  }
+  const strokeCirclePath = (
+    img: GerbvImage,
+    ox: number,
+    oy: number,
+    diamMm: number,
+    widthMm: number,
+    /** Altium 丝印点 r≪w：金标 C0.15 沿几何 R 描边；勿走 KiCad 自交收成 C0.085（AD005）。 */
+    altiumStroke = false,
+  ) => {
+    if (!(diamMm > 0)) return;
+    const wIn = altiumStroke || context.fromKicad ? widthMm : Math.max(0.01, widthMm);
+    // ox/oy 为 store DBU；diam/width 为 mm（与 pathMeta 一致）。
+    const rGeomMm = diamMm * 0.5;
+    // KiCad：当线宽 ≥ 直径（自交）时，按内径 0～外径 (R+W/2) 的中径圆环描边：
+    //   rPath = outer/2，pen = outer；与 plot 的 G02+I 一致（jetson 丝印 0.05/0.15 → 0.0625/0.125）。
+    // 否则中心线半径 = 几何 R，笔宽 = W。
+    let rPathMm = rGeomMm;
+    let wMm = wIn;
+    if (wIn + 1e-9 >= 2 * rGeomMm && !altiumStroke) {
+      const outerMm = rGeomMm + wIn * 0.5;
+      rPathMm = outerMm * 0.5;
+      wMm = outerMm;
+    }
+    const rDbu = rPathMm * MM_TO_DBU;
+    // splitFullCircles（Gerber 参数）：两段 180°；否则单段 360°（Altium G03）。
+    const addArc = (img as unknown as { addArc?: Function }).addArc;
+    if (typeof addArc === "function" && rDbu > 1e-3) {
+      const xR = ox + rDbu;
+      const xL = ox - rDbu;
+      if (splitFullCircles) {
+        addArc.call(
+          img,
+          dbuMm(ox),
+          dbuMm(oy),
+          dbuMm(xR),
+          dbuMm(oy),
+          dbuMm(xL),
+          dbuMm(oy),
+          wMm,
+          true,
+        );
+        addArc.call(
+          img,
+          dbuMm(ox),
+          dbuMm(oy),
+          dbuMm(xL),
+          dbuMm(oy),
+          dbuMm(xR),
+          dbuMm(oy),
+          wMm,
+          true,
+        );
+      } else {
+        addArc.call(
+          img,
+          dbuMm(ox),
+          dbuMm(oy),
+          dbuMm(xR),
+          dbuMm(oy),
+          dbuMm(xR),
+          dbuMm(oy),
+          wMm,
+          false,
+        );
+      }
+      return;
+    }
+    const poly = circlePoly(ox, oy, rDbu, sampleOpts.circleSegments);
+    strokePoly(img, poly.xs, poly.ys, widthMm, context.fromKicad);
+  };
+  /** 金标 NCDRILL_FIGURE：MACRO11/10/12 = 环 + 工具号笔画，非空心 G03。 */
+  const flashAllegroFabNc = (
+    img: GerbvImage,
+    ox: number,
+    oy: number,
+    diamMm: number,
+    usage: string,
+  ) => {
+    const cx = dbuMm(ox);
+    const cy = dbuMm(oy);
+    // MH→MACRO10；工具 V→MACRO12；其余过孔→MACRO11。
+    const prims: AllegroFabNcPrim[] = usage.includes("allegro_fab_ncdrill12")
+      ? ALLEGRO_MACRO12_MM
+      : diamMm >= 1.8
+        ? ALLEGRO_MACRO10_MM
+        : ALLEGRO_MACRO11_MM;
+    for (const p of prims) {
+      if (p.t === "C") {
+        img.addFlashCircle(cx + p.x, cy + p.y, p.d);
+      } else {
+        img.addLine(cx + p.x1, cy + p.y1, cx + p.x2, cy + p.y2, p.w);
+      }
+    }
+  };
+  let hasProfileStrokes = false;
+  for (const [pid, m] of pathMeta) {
+    if (isUnplacedOwned(pins.owners, pid)) continue;
+    // KiCad 填充 poly 仍描边（常见 width=0.01）；跳过会在 Mask logo 等处留下
+    // 1px file1_only 细缝。仅跳过真正零宽占位。勿把缺省线宽抬到 ≥0.05。
+    if (m.closed && !(m.width > 1e-9)) continue;
+    if (m.shape === PATH_SHAPE_CIRCLE && m.diam > 0) {
+      if (m.usage.includes("allegro_fab_ncdrill")) {
+        flashAllegroFabNc(ensure(m.layer), m.ox, m.oy, m.diam, m.usage);
+      } else if (
+        maskAsPoly &&
+        (m.layer === MASK_LAYER_TOP || m.layer === MASK_LAYER_BOTTOM)
+      ) {
+        // PlotSolderMaskLayer：未填充圆走 TransformShapeToPolygon 后并入 min_width。
+        pushMaskStrokeCircle(m.layer, m.ox, m.oy, m.diam, m.width);
+      } else {
+        strokeCirclePath(
+          ensure(m.layer),
+          m.ox,
+          m.oy,
+          m.diam,
+          m.width,
+          // AD 整圆保留记录中的半径与线宽，包括内径为零的实心点。
+          m.usage.includes("altium"),
+        );
+      }
+      hasProfileStrokes ||= m.profileStroke;
+      continue;
+    }
+    const segs = pathSegs.get(pid);
+    if (!segs || !segs.length) continue;
+    segs.sort((a, b) => a.seq - b.seq);
+    // 线宽来自正式路径，不能按验收光栅分辨率扩大细线。
+    const strokeW = m.width;
+    // 底阻焊闭合 AA 矩形描边：PlotRect 角序（V5；054）。顶阻焊勿改。
+    const strokeSegList =
+      m.closed && m.layer === 1001 ? plotRectOrderSegs(segs) : segs;
+    if (
+      maskAsPoly &&
+      (m.layer === MASK_LAYER_TOP || m.layer === MASK_LAYER_BOTTOM)
+    ) {
+      pushMaskStrokeSegs(m.layer, strokeSegList, strokeW, m.closed);
+    } else {
+      // A declared placement stroke can be narrower than the generic plotter minimum.
+      strokeSegs(ensure(m.layer), strokeSegList, strokeW, sampleOpts,
+        context.fromKicad || m.usage === "allegro_placement");
+    }
+    hasProfileStrokes ||= m.profileStroke;
+  }
+
+  // —— line_figure（同 graphic_path：描边）——
+  const lineMeta = new Map<string, { layer: number; width: number }>();
+  for (const row of proj.rows("line_figure")) {
+    const id = String(row.id || "").trim();
+    if (!id || id === "0") continue;
+    const layer = cellInt(row, "layer_id");
+    const rawW = mm(cellNum(row, "line_width_mm", 100000));
+    lineMeta.set(id, {
+      layer,
+      width: defaultGraphicStrokeMm(layer, rawW),
+    });
+  }
+  const lineSegs = new Map<string, (SegInput & { seq: number })[]>();
+  for (const row of proj.rows("line_figure_segment")) {
+    const fid = String(row.line_figure_id || "").trim();
+    if (!fid || fid === "0") continue;
+    if (!lineSegs.has(fid)) lineSegs.set(fid, []);
+    const seg = segFromRow(
+      row,
+      "x1_mm",
+      "y1_mm",
+      "x2_mm",
+      "y2_mm",
+      "cx_mm",
+      "cy_mm",
+      "radius_mm"
+    );
+    lineSegs.get(fid)!.push({ ...seg, seq: cellInt(row, "seq_no") });
+  }
+  for (const [fid, segs] of lineSegs) {
+    if (isUnplacedOwned(pins.owners, fid)) continue;
+    const m = lineMeta.get(fid) || {
+      layer: SILK_LAYER_TOP,
+      width: 0.12,
+    };
+    if (!segs.length) continue;
+    segs.sort((a, b) => a.seq - b.seq);
+    if (
+      maskAsPoly &&
+      (m.layer === MASK_LAYER_TOP || m.layer === MASK_LAYER_BOTTOM)
+    ) {
+      pushMaskStrokeSegs(m.layer, segs, m.width, false);
+    } else {
+      strokeSegs(ensure(m.layer), segs, m.width, sampleOpts, context.fromKicad);
+    }
+  }
+
+  return { pathMeta, strokeCirclePath, hasProfileStrokes };
+}

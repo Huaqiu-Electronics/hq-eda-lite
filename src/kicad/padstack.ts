@@ -1,10 +1,12 @@
 /** KiCad padstack 分层尺寸：front 用焊盘顶层，inner/back 或 custom 层覆盖。 */
 
 import { atomAt, child, children, type KicadNode } from "./sexp";
-import { numReal } from "./scanUtil";
+import { padFace } from "./padFace";
+import { numReal, parseArc, readWidth } from "./scanUtil";
 import type { KicadPad, KicadPadLayerGeom } from "./types";
 
 export type ResolvedPadGeom = {
+  customPts?: KicadPadLayerGeom["customPts"];
   shape: string;
   sizeXMm: number;
   sizeYMm: number;
@@ -16,6 +18,7 @@ export type ResolvedPadGeom = {
 function defaultGeom(pad: KicadPad): ResolvedPadGeom {
   const sizeY = pad.sizeYMm || pad.sizeXMm;
   return {
+    customPts: pad.customPts,
     shape: pad.shape,
     sizeXMm: pad.sizeXMm,
     sizeYMm: pad.shape.toLowerCase() === "circle" ? pad.sizeXMm : sizeY,
@@ -32,6 +35,7 @@ function applyOverride(base: ResolvedPadGeom, ov?: KicadPadLayerGeom): ResolvedP
   let sizeY = ov.sizeYMm != null && ov.sizeYMm > 0 ? ov.sizeYMm : base.sizeYMm;
   if (shape === "circle") sizeY = sizeX;
   return {
+    customPts: ov.customPts ?? base.customPts,
     shape: ov.shape || base.shape,
     sizeXMm: sizeX,
     sizeYMm: sizeY,
@@ -42,7 +46,7 @@ function applyOverride(base: ResolvedPadGeom, ov?: KicadPadLayerGeom): ResolvedP
 }
 
 /** 解析 `(padstack …)`；无节点则返回空。 */
-export function parsePadstack(node: KicadNode): {
+export function parsePadstack(node: KicadNode, width = 0, height = 0): {
   mode: "" | "front_inner_back" | "custom";
   layers: Record<string, KicadPadLayerGeom>;
 } {
@@ -67,6 +71,15 @@ export function parsePadstack(node: KicadNode): {
     if (offset) {
       geom.drillOffsetXMm = numReal(atomAt(offset, 1));
       geom.drillOffsetYMm = numReal(atomAt(offset, 2));
+    }
+    // 分层自定义原语使用本层锚区。与顶层复用同一整数成面过程。
+    const primitives = child(layer, "primitives");
+    if (geom.shape === "custom" && primitives) {
+      const options = child(layer, "options");
+      const anchor = options ? child(options, "anchor") : undefined;
+      const points = padFace(primitives, anchor ? atomAt(anchor, 1) : "rect",
+        geom.sizeXMm ?? width, geom.sizeYMm ?? height, readWidth, parseArc);
+      if (points) geom.customPts = points.map(p => ({ xMm: p.x, yMm: p.y, isArc: false }));
     }
     layers[name] = geom;
   }

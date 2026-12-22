@@ -126,6 +126,7 @@ function layerIdFor(gfx: AllegroGfx): number {
   const bot = !!gfx.onBottom;
   if (use === "placement") return bot ? LayerType.PlacementBottom : LayerType.PlacementTop;
   if (use === "assembly") return bot ? LayerType.AssemblyBottom : LayerType.AssemblyTop;
+  if (use === "outline") return LayerType.Outline;
   if (use === "dimension") return LayerType.DimensionTop;
   if (use === "keepout") return LayerType.Keepout1;
   if (use === "soldermask") return bot ? LayerType.SoldermaskBottom : LayerType.SoldermaskTop;
@@ -137,6 +138,7 @@ function usageRaw(gfx: AllegroGfx): string {
   const use = gfx.use || "silk";
   if (use === "placement") return "ALLEGRO_PLACEMENT";
   if (use === "assembly") return "ALLEGRO_ASSEMBLY";
+  if (use === "outline" || use === "etch") return "BOARD_GEOMETRY";
   if (use === "dimension") return "ALLEGRO_DIMENSION";
   if (use === "keepout") return "ALLEGRO_KEEPOUT";
   if (use === "soldermask") return "ALLEGRO_SOLDERMASK";
@@ -275,7 +277,11 @@ function writeStrokedOnLid(ctx: WriteCtx, gfx: AllegroGfx, lid: number): void {
       id: segId,
       graphic_path_id: pathId,
       seq_no: String(s),
-      segment_type: "1",
+      segment_type: b.isArc ? "2" : "1",
+      ...(b.isArc ? {
+        cx_mm: String(mmToStore(b.cxMm)), cy_mm: String(mmToStore(b.cyMm)),
+        radius_mm: String(mmToStore(b.radiusMm)), clockwise: b.clockwise ? "1" : "0",
+      } : {}),
       x1_mm: String(mmToStore(a.xMm)),
       y1_mm: String(mmToStore(a.yMm)),
       x2_mm: String(mmToStore(b.xMm)),
@@ -286,11 +292,24 @@ function writeStrokedOnLid(ctx: WriteCtx, gfx: AllegroGfx, lid: number): void {
 }
 
 function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
-  const lids = layersOf(gfx);
+  if (gfx.placementMember && !gfx.radiusMm) {
+    writeStrokedOnLid(ctx, gfx, LayerType.PlacementTop);
+    return;
+  }
+  if (gfx.use === "assembly" && gfx.placedLine && !gfx.radiusMm) {
+    writeStrokedOnLid(ctx, gfx, layerIdFor(gfx));
+    return;
+  }
+  // A film-specific board outline has its own explicit conductor and stroke.
+  if (gfx.use === "etch") {
+    writeStrokedOnLid(ctx, gfx, copperLayerId(gfx.layerIndex, ctx.copper));
+    return;
+  }
+  const lids = layersOf(gfx).filter(id => !ctx.src.explicitPlacementTop || gfx.placementMember || id !== LayerType.PlacementTop);
   if (!lids.length) return;
   // 样板 03 R513：开轮廓「P」silk+assembly 双挂；金标 SSB/PLACE/ASB 皆无。
   // 装配侧已在下方 lids 循环跳过；丝印侧整条不写（仅 3 条、全在底面）。
-  if ((gfx.use || "silk") === "silk" && !gfx.closed && !gfx.radiusMm && gfx.pts.length >= 2) {
+  if (!gfx.placedLine && (gfx.use || "silk") === "silk" && !gfx.closed && !gfx.radiusMm && gfx.pts.length >= 2) {
     let minX = gfx.pts[0]!.xMm;
     let maxX = minX;
     let minY = gfx.pts[0]!.yMm;
@@ -430,7 +449,7 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
     // R513：FC 2×1.25→3.80 远大于 FA，仍写。|Δ|≤0.2 且同中心有 FA 则跳过。
     if ((grew || squareOk) && !padBoundNearFaFill(ctx, gfx, pts, 0.2)) {
       const place = gfx.onBottom ? placeBot : placeTop;
-      writeFilledOn(ctx, { ...gfx, pts, use: "placement", filled: true }, place);
+      if (!ctx.src.explicitPlacementTop || gfx.onBottom) writeFilledOn(ctx, { ...gfx, pts, use: "placement", filled: true }, place);
       writeFilledOn(ctx, { ...gfx, pts, use: "placement", filled: true }, placeAll);
     }
   }
@@ -875,7 +894,11 @@ function padBoundNearFaFill(
 }
 
 function writeFilled(ctx: WriteCtx, gfx: AllegroGfx): void {
-  const lids = layersOf(gfx);
+  if (gfx.placementMember) {
+    writeFilledOn(ctx, gfx, LayerType.PlacementTop);
+    return;
+  }
+  const lids = layersOf(gfx).filter(id => !ctx.src.explicitPlacementTop || gfx.placementMember || id !== LayerType.PlacementTop);
   if (!lids.length) return;
   const placeTop = LayerType.PlacementTop;
   const placeBot = LayerType.PlacementBottom;
@@ -896,7 +919,7 @@ function writeFilled(ctx: WriteCtx, gfx: AllegroGfx): void {
     }
     return;
   }
-  if (gfx.pts.length < 3) return;
+  if (gfx.pts.length < 3 && !(gfx.pts.length === 1 && gfx.pts[0]?.isArc)) return;
   // FA/FB 小于同中心丝印闭合时只灌丝印（右列金标 ~3.14，FA 仅 ~2.80）。
   // 改成 FA 不让位曾 PLACE_TOP 33.7→38.7（拒）。
   let skipPlace = false;
@@ -951,7 +974,7 @@ function writeFilledOn(ctx: WriteCtx, gfx: AllegroGfx, lid: number): void {
   // 仅小极性方闪→圆（F7 等）；PLACE_BOUND/FA 大方框金标为 G36 方，勿圆化。
   // 真圆走 radiusMm（writeFilled）或下方轮廓。
   if (
-    use !== "pastemask" &&
+    !gfx.holes && use !== "pastemask" &&
     w > 0 &&
     h > 0 &&
     Math.abs(w - h) < 0.02 &&
@@ -973,36 +996,39 @@ function writeFilledOn(ctx: WriteCtx, gfx: AllegroGfx, lid: number): void {
     is_filled: "1",
   });
   ctx.edit.addNode(figId);
-  const contourId = ctx.edit.nextId("area_figure_contour", TableId.AreaFigureContour);
-  ctx.edit.table("area_figure_contour").add({
-    id: contourId,
-    area_figure_id: figId,
-    contour_type: "1",
-    seq_no: "0",
-  });
-  for (let s = 0; s < gfx.pts.length; s++) {
-    const a = gfx.pts[s]!;
-    const b = gfx.pts[(s + 1) % gfx.pts.length]!;
-    const segId = ctx.edit.nextId("area_figure_segment", TableId.AreaFigureSegment);
-    ctx.edit.table("area_figure_segment").add({
-      id: segId,
-      contour_id: contourId,
-      seq_no: String(s),
-      segment_type: "1",
-      x1: String(mmToStore(a.xMm)),
-      y1: String(mmToStore(a.yMm)),
-      x2: String(mmToStore(b.xMm)),
-      y2: String(mmToStore(b.yMm)),
-      cx: "0",
-      cy: "0",
-      radius: "0",
-      clockwise: "0",
+  for (const [seq, ring] of [gfx.pts, ...(gfx.holes ?? [])].entries()) {
+    const contourId = ctx.edit.nextId("area_figure_contour", TableId.AreaFigureContour);
+    ctx.edit.table("area_figure_contour").add({
+      id: contourId,
+      area_figure_id: figId,
+      contour_type: seq ? "2" : "1",
+      seq_no: String(seq),
     });
+    for (let s = 0; s < ring.length; s++) {
+      const a = ring[s]!;
+      const b = ring[(s + 1) % ring.length]!;
+      const segId = ctx.edit.nextId("area_figure_segment", TableId.AreaFigureSegment);
+      ctx.edit.table("area_figure_segment").add({
+        id: segId,
+        contour_id: contourId,
+        seq_no: String(s),
+        segment_type: b.isArc ? "2" : "1",
+        x1: String(mmToStore(a.xMm)),
+        y1: String(mmToStore(a.yMm)),
+        x2: String(mmToStore(b.xMm)),
+        y2: String(mmToStore(b.yMm)),
+        cx: b.isArc ? String(mmToStore(b.cxMm)) : "0",
+        cy: b.isArc ? String(mmToStore(b.cyMm)) : "0",
+        radius: b.isArc ? String(mmToStore(b.radiusMm)) : "0",
+        clockwise: b.isArc && b.clockwise ? "1" : "0",
+      });
+    }
   }
   ctx.stats.filledWritten++;
 }
 
 function textLayerId(text: AllegroText): number {
+  if (text.use === "placement") return text.onBottom ? LayerType.PlacementBottom : LayerType.PlacementTop;
   const use = text.use || "silk";
   const bot = !!text.onBottom;
   if (use === "dimension") return LayerType.DimensionTop;
@@ -1047,6 +1073,7 @@ function writeTexts(ctx: WriteCtx): void {
       lids.push(text.onBottom ? LayerType.PlacementBottom : LayerType.PlacementTop);
     }
     for (const lid of lids) {
+      if (ctx.src.explicitPlacementTop && lid === LayerType.PlacementTop && text.use !== "placement") continue;
       // FontDef StrokeWidth=0 → 扫描侧 0.116×h；装配金标小字常 6 mil。
       // 凡 assembly+strokeFromZero 抬 6 mil（ASB 2.36→0.51 / AST 1.59→1.42）。
       // PACKAGE 极性字「E/B/C」丝印金标同 6 mil（SSB 曾留 E file1 0.17）。
@@ -1094,6 +1121,7 @@ function writeTexts(ctx: WriteCtx): void {
         is_inverted: "",
         is_special_deal: "",
         properties_json: JSON.stringify({
+          strokeGridMm: text.strokeGridMm,
           charWidthMm: text.charWidthMm && text.charWidthMm > 0 ? text.charWidthMm : heightMm,
           // Cadence 光标 = CharWidth + CharacterSpace；js-gerbv allegro fixedAdvance。
           fixedAdvanceMm:

@@ -1,17 +1,13 @@
-import type { AltiumPt } from "../types.js";
+import type { AltiumPt, AltiumSheet } from "../types.js";
 import {
   isAltiumCopperLayer,
   isAltiumPlaneStackLayer,
   mapAltiumLayerId,
   mmToStore,
 } from "../layers.js";
-import { altiumAuBankersMil001 } from "../util.js";
+import { auToMmRegion } from "../util.js";
 import { TableId, WriteCtx, resolveNetName } from "./context.js";
 
-/** 长竖边（≥1mm、X 半 mil）才 bankers；横边保持裸 AU（见 snap 注释）。 */
-const POUR_HALF_MIL_MIN_RUN_MM = 1.0;
-/** Gerber 铜皮区域弧弦高。0.5 mil 金标半步点数与此一致（AD084 n=12，AD008 n=4）。 */
-const COPPER_GERBER_CHORD_ERR_MM = 0.008;
 /** `ARCRESOLUTION`≤0.1 mil 时金标铜皮保留 G02/G03（AD005）。 */
 const COPPER_KEEP_ARC_RES_MM = 0.00254;
 
@@ -27,10 +23,7 @@ function linePt(xMm: number, yMm: number): AltiumPt {
   };
 }
 
-/**
- * 铜皮 Gerber 区域弧：金标 G36 无 G02。半步采样，段数 max(4, round(张角/步距))，
- * 步距由弦高 0.008 mm 与半径决定。`ARCRESOLUTION`≤0.1 mil 不折。
- */
+/** 按源 ARCRESOLUTION（毫米）离散铜区圆弧。外环和每个孔保持独立，精细弧仍用原生弧。 */
 function flattenCopperRegionArcs(
   ring: AltiumPt[],
   arcResolutionMm: number,
@@ -61,9 +54,10 @@ function flattenCopperRegionArcs(
       while (delta < -1e-12) delta += Math.PI * 2;
       if (Math.abs(delta) < 1e-12) delta = Math.PI * 2;
     }
-    const err = Math.min(COPPER_GERBER_CHORD_ERR_MM, r * 0.5);
-    const step = 2 * Math.acos(Math.max(-1, Math.min(1, 1 - err / r)));
-    const nSec = Math.max(4, Math.round(Math.abs(delta) / step));
+    // 弦高 e = 2r sin²(步角/4)。按 Regions6 的四点组向上取整，保证弦高不超限。
+    const step = 4 * Math.asin(Math.sqrt(Math.min(0.5, arcResolutionMm / (2 * r))));
+    const groups = Math.max(1, Math.ceil(Math.abs(delta) / (4 * step)));
+    const nSec = 4 * groups;
     for (let k = 0; k < nSec; k++) {
       const ang = a0 + ((k + 0.5) * delta) / nSec;
       out.push(linePt(b.cxMm + r * Math.cos(ang), b.cyMm + r * Math.sin(ang)));
@@ -74,7 +68,16 @@ function flattenCopperRegionArcs(
 }
 
 function closedPts(pts: AltiumPt[]): AltiumPt[] {
-  if (pts.length < 3) return [];
+  if (pts.length < 2) return [];
+  // 纯直线环在存储网格上至少要有三个不同的点。两点弓形另由下方拆弦处理。
+  if (!pts.some(p => p.isArc && p.radiusMm > 0)) {
+    const distinct = new Set<string>();
+    for (const p of pts) {
+      distinct.add(`${mmToStore(p.xMm)},${mmToStore(p.yMm)}`);
+      if (distinct.size === 3) break;
+    }
+    if (distinct.size < 3) return [];
+  }
   const out = [...pts];
   const a = out[0]!;
   const b = out[out.length - 1]!;
@@ -107,45 +110,31 @@ function closedPts(pts: AltiumPt[]): AltiumPt[] {
   return out.length >= 3 ? out : [];
 }
 
-function mmToAu(mm: number): number {
-  return (mm / 0.0254) * 10000;
-}
-
-function auToMmRaw(au: number): number {
-  return (au / 10000.0) * 0.0254;
-}
-
-/**
- * 长竖边（常数 X、AU≡5 mod 10）bankers 0.001 mil — AD003 In* 竖边需要。
- * 不 snap 横边（常数 Y）：AD004 VDD_5V 底边绝对 AU 半 mil，bankers→even
- * 会从 43.3249959 推到 43.324983，−ORIGIN 后成 17.92498，金标 17.925 → 1px 条。
- */
-function snapPourRingLongHalfMil(ring: AltiumPt[]): AltiumPt[] {
-  const n = ring.length;
-  if (n < 2) return ring;
-  const minLenAu = (POUR_HALF_MIL_MIN_RUN_MM / 0.0254) * 10000;
-  const au = ring.map((p) => ({ x: mmToAu(p.xMm), y: mmToAu(p.yMm) }));
-  return ring.map((p, i) => {
-    let xAu = au[i]!.x;
-    const yAu = au[i]!.y;
-    const rx = Math.round(xAu);
-    if (Math.abs(rx % 10) === 5) {
-      let a = i;
-      let b = i;
-      while (Math.round(au[(a - 1 + n) % n]!.x) === rx) {
-        a = (a - 1 + n) % n;
-        if (a === i) break;
-      }
-      while (Math.round(au[(b + 1) % n]!.x) === rx) {
-        b = (b + 1) % n;
-        if (b === i) break;
-      }
-      const ySpan = Math.max(au[a]!.y, au[b]!.y, yAu) - Math.min(au[a]!.y, au[b]!.y, yAu);
-      if (ySpan >= minLenAu) xAu = altiumAuBankersMil001(rx);
-    }
-    if (xAu === au[i]!.x) return p;
-    return { ...p, xMm: auToMmRaw(xAu) };
+/** 将 AD 已成面的岛及其孔转换到图纸网格。缓存岛和独立实铜均只投影 ACTUAL，BASE 保留设计精度。 */
+export function plotIslandRing(ring: AltiumPt[], sheet: AltiumSheet): AltiumPt[] {
+  const origin = sheet.originAu;
+  // 没有图纸原点时不推断偏移。
+  if (!origin) return ring;
+  const relativeMm = (mm: number, originAu: number) => {
+    const au = Math.sign(mm) * Math.round(Math.abs(mm) * 10000 / 0.0254);
+    return auToMmRegion(au - originAu);
+  };
+  const out = ring.map(p => {
+    const xMm = sheet.xMm + relativeMm(p.xMm, origin.x);
+    const yMm = sheet.yMm + relativeMm(p.yMm, origin.y);
+    if (!p.isArc) return { ...p, xMm, yMm };
+    // 圆心与端点同属绝对坐标。半径只换算长度，保留源弧方向。
+    return { ...p, xMm, yMm, cxMm: sheet.xMm + relativeMm(p.cxMm, origin.x),
+      cyMm: sheet.yMm + relativeMm(p.cyMm, origin.y), radiusMm: relativeMm(p.radiusMm, 0) };
   });
+  // 量化使短弧两端重合时保留原环，避免被下游解释成一整圈。
+  for (const [i, p] of out.entries()) {
+    if (!p.isArc) continue;
+    const prev = i ? i - 1 : out.length - 1;
+    if (!(p.radiusMm > 0) || (out[prev]!.xMm === p.xMm && out[prev]!.yMm === p.yMm &&
+      (ring[prev]!.xMm !== ring[i]!.xMm || ring[prev]!.yMm !== ring[i]!.yMm))) return ring;
+  }
+  return out;
 }
 
 function writeRingSegments(
@@ -153,11 +142,10 @@ function writeRingSegments(
   ring: AltiumPt[],
   contourId: string,
 ): void {
-  const snapped = snapPourRingLongHalfMil(ring);
-  const n = snapped.length;
+  const n = ring.length;
   for (let i = 0; i < n; i++) {
-    const a = snapped[i]!;
-    const b = snapped[(i + 1) % n]!;
+    const a = ring[i]!;
+    const b = ring[(i + 1) % n]!;
     const id = ctx.edit.nextId("copper_pour_segment", TableId.CopperPourSegment);
     const row: Record<string, string> = {
       id,
@@ -218,37 +206,37 @@ function writeRegionRings(
   }
 }
 
+// 与 V5 CopperGeomVer 一致，每个源版本都有一个派生版本。空版本没有 Region，
+// 即使整板都未铺铜，光绘也不会因缺少 ACTUAL 而把可编辑的 BASE 当成实铜。
+function beginActual(ctx: WriteCtx, pourNode: string, pourId: string, generation: number, origin: string) {
+  const { edit } = ctx;
+  const id = edit.nextId("copper_pour_geometry", TableId.CopperPourGeometry);
+  const actual = edit.table("copper_pour_geometry").add({
+    id, pour_id: pourId, geom_role: "ACTUAL", source_rev: "1",
+    generation: String(generation), fill_state: "0", origin,
+  });
+  edit.addNode(id, pourNode);
+  return actual;
+}
+
 function writeActualIsland(
   ctx: WriteCtx,
   pourNode: string,
-  pourId: string,
+  actual: ReturnType<typeof beginActual>,
   seqNo: number,
   outline: AltiumPt[],
   holes: AltiumPt[][],
-  origin: string,
-  geometryId?: string,
-): string {
+): void {
   const { edit } = ctx;
-  const fGeomId = geometryId ?? edit.nextId("copper_pour_geometry", TableId.CopperPourGeometry);
-  if (!geometryId) {
-    edit.table("copper_pour_geometry").add({
-      id: fGeomId,
-      pour_id: pourId,
-      geom_role: "ACTUAL",
-      fill_state: "2",
-      origin,
-    });
-    edit.addNode(fGeomId, pourNode);
-  }
   const fRegionId = edit.nextId("copper_pour_region", TableId.CopperPourRegion);
   edit.table("copper_pour_region").add({
     id: fRegionId,
     seq_no: String(seqNo),
-    geometry_id: fGeomId,
+    geometry_id: actual.id!,
   });
   edit.addNode(fRegionId, pourNode);
   writeRegionRings(ctx, pourNode, fRegionId, outline, holes);
-  return fGeomId;
+  actual.fill_state = "2";
 }
 
 export function writeCopper(ctx: WriteCtx): void {
@@ -283,8 +271,7 @@ export function writeCopper(ctx: WriteCtx): void {
       maxY = Math.max(maxY, p.yMm);
     }
     const pourId = edit.nextId("copper_pour", TableId.CopperPour);
-    const hasIslands = poly.islands.some((i) => closedPts(i.pts).length >= 3);
-    edit.table("copper_pour").add({
+    const pour = edit.table("copper_pour").add({
       id: pourId,
       owner_type: "",
       obj_type: "2",
@@ -294,10 +281,9 @@ export function writeCopper(ctx: WriteCtx): void {
         : poly.name || `ad_poly_${pourWritten}`,
       geometry_type: "4",
       layer_id: String(layerId),
-      is_filled: hasIslands ? "1" : "0",
+      is_filled: "0",
       width_mm: String(mmToStore(maxX - minX)),
       height_mm: String(mmToStore(maxY - minY)),
-      raw_geom_json: "",
       net_id: net.id > 0 ? String(net.id) : "",
       zone_row_id: "",
       island_index: "0",
@@ -312,7 +298,8 @@ export function writeCopper(ctx: WriteCtx): void {
       id: geomId,
       pour_id: pourId,
       geom_role: "BASE",
-      fill_state: hasIslands ? "2" : "0",
+      source_rev: "1",
+      fill_state: "1",
       origin: "altium",
     });
     edit.addNode(geomId, pourNode);
@@ -330,33 +317,42 @@ export function writeCopper(ctx: WriteCtx): void {
     holeContours += polyHoles.filter((h) => h.length >= 3).length;
 
     // All regions of a revision must share one ACTUAL geometry.
-    let actualId: string | undefined;
+    const actual = beginActual(ctx, pourNode, pourId, pourWritten + 1, "altium_island");
     let islandSeq = 0;
-    for (const island of poly.islands) {
+    for (const [index, island] of poly.islands.entries()) {
+      // 同 V5，未声明网络的岛继承父区。显式异网或异层不可写入这组 ACTUAL。
+      const islandNet = island.netName.trim();
+      if (mapAltiumLayerId(island.altiumLayer, copper, stackCu) !== layerId ||
+          (islandNet && islandNet !== net.name)) {
+        stats.notes.push(`跳过与 BASE 层/网不一致的岛 poly[${polyIndex}].island[${index}]`);
+        continue;
+      }
       const ring = flattenCopperRegionArcs(
         closedPts(island.pts),
         island.arcResolutionMm ?? 0.0127,
       );
       if (ring.length < 3) continue;
       islandSeq++;
-      actualId = writeActualIsland(
+      writeActualIsland(
         ctx,
         pourNode,
-        pourId,
+        actual,
         islandSeq,
-        ring,
-        island.holes.map((h) =>
+        plotIslandRing(ring, board.sheet),
+        island.holes.map((h) => plotIslandRing(
           flattenCopperRegionArcs(closedPts(h), island.arcResolutionMm ?? 0.0127),
-        ),
-        "altium_island",
-        actualId,
+          board.sheet,
+        )),
       );
       holeContours += island.holes.filter((h) => closedPts(h).length >= 3).length;
     }
     // 分割平面常无 ACTUAL 缓存岛：用 BASE 轮廓作 ACTUAL，否则导出只认 ACTUAL 时丢岛。
     if (planeSplit && islandSeq === 0) {
-      writeActualIsland(ctx, pourNode, pourId, 1, outline, polyHoles, "altium_split_plane");
+      actual.origin = "altium_split_plane";
+      writeActualIsland(ctx, pourNode, actual, 1, outline, polyHoles);
     }
+    // BASE 仅存编辑轮廓。是否已填充由 ACTUAL 是否含有效区域决定。
+    if (actual.fill_state === "2") pour.is_filled = "1";
     pourWritten++;
   }
 
@@ -395,7 +391,8 @@ export function writeCopper(ctx: WriteCtx): void {
       id: geomId,
       pour_id: pourId,
       geom_role: "BASE",
-      fill_state: "2",
+      source_rev: "1",
+      fill_state: "1",
       origin: "altium_region",
     });
     edit.addNode(geomId, pourNode);
@@ -407,10 +404,14 @@ export function writeCopper(ctx: WriteCtx): void {
     );
     writeRegionRings(ctx, pourNode, regionId, outline, holes);
     holeContours += holes.filter((h) => h.length >= 3).length;
-    // C++ append(base,{base}): free copper must publish ACTUAL or Gerber skips BASE
-    // when any other pour already has ACTUAL geometry.
-    writeActualIsland(ctx, pourNode, pourId, 1, outline, holes, "altium_region");
-    holeContours += region.holes.filter((h) => closedPts(h).length >= 3).length;
+    // 独立实铜没有父 Polygon，但其 ACTUAL 与缓存岛使用同一原点和制造网格。
+    const actual = beginActual(ctx, pourNode, pourId, pourWritten + 1, "altium_region");
+    const plotted = closedPts(plotIslandRing(outline, board.sheet));
+    const voids = holes.map(h => closedPts(plotIslandRing(h, board.sheet)));
+    // 量化使外环或某个孔退化时，整组保留设计坐标，不能只删掉孔。
+    const intact = plotted.length >= 3 && holes.every((h, i) => h.length < 3 || voids[i]!.length >= 3);
+    writeActualIsland(ctx, pourNode, actual, 1, intact ? plotted : outline, intact ? voids : holes);
+    holeContours += holes.filter(h => h.length >= 3).length;
     pourWritten++;
   }
 

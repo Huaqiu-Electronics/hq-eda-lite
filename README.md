@@ -87,6 +87,17 @@ curl -s -X POST localhost:$PORT/api/pcb/import/kicad \
   -d "{\"kicad\":\"/abs/board.kicad_pcb\",\"hqpcbx\":\"/abs/out/board.hqpcbx\",\"overwrite\":true}"
 ```
 
+### KiCad 命令行导入时重铺
+
+```bash
+dist/hqpcb-lite-cli kicad-gerber --in Board.kicad_pcb --out Board.zip --hqpcbx Board.hqpcbx \
+  --refill-zones --kicad-project original/Board.kicad_pro
+```
+
+`kicad-hqpcbx` 和 `kicad-gerber` 默认保留源板填充。显式重铺需要 `KICAD_PYTHON` 指向带 `pcbnew` 的解释器。工程文件默认与 PCB 同名，规则默认取工程旁同名的 `.kicad_dru`，可用 `--kicad-rules FILE` 指定。工程应来自相同提交。程序接口的 `refillZones` 支持 `true` 或 `{ project, rules }`。重铺会重新导入，不能配合 `--skip-hqpcbx`。中间工程已存在时仍遵守覆盖选项。
+
+普通铜区按 `uuid` 或旧版 `tstamp` 精确匹配。启用了泪滴的板需要 KiCad 10 CLI，可通过 `KICAD_CLI` 指定。macOS 上优先使用同一 KiCad.app 内的 CLI。重铺会在隔离副本上重新生成泪滴，按原板网络声明转换并交给正常导入流程，不改写原板。
+
 ### 导入 Altium 二进制 PcbDoc
 
 独立解析 OLE/CFB `.PcbDoc`（对齐 V5 `BuiltinAltiumImport` 扫描写库），写出 `.hqpcbx`，创建会话。**不调用 V5 CLI**。ASCII `.PcbDoc` 暂不支持。

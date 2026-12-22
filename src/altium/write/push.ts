@@ -6,11 +6,12 @@ import { writeCopper } from "./copper.js";
 import {
   writeBodies,
   writeBoardOutline,
-  writeComponentCopperOpenings,
   writeGraphics,
-  writeKeepoutAreas,
-  writeSoldermaskEdgeOpenings,
 } from "./graphics.js";
+import {
+  writeKeepoutAreas,
+  writeComponentCopperOpenings,
+} from "./graphicAreas.js";
 import { writeModels } from "./models.js";
 import { writePads } from "./pads.js";
 import { writeNetClasses, writePairs } from "./pairs.js";
@@ -23,9 +24,19 @@ import { writeComponents } from "./components.js";
 import { writeFonts } from "./fonts.js";
 
 export function pushAltiumToBoard(
-  src: AltiumBoard,
+  source: AltiumBoard,
   edit: BoardEdit,
 ): ImportStats {
+  // 器件背面的孤立 Polygon Cutout 不产生阻焊开窗，也不能遮挡焊盘开窗。
+  // 只依据 Region 类型、Polygon 引用和器件层面；保留同面及板级阻焊区域。
+  const regions = source.regions.filter((region) => {
+    const layer = region.altiumLayer;
+    if (region.kind !== 1 || region.polyIndex >= 0 || region.keepout || region.boardCutout ||
+      (layer !== 37 && layer !== 38)) return true;
+    const owner = source.comps[region.compIndex ?? -1];
+    return !owner || owner.onBottom === (layer === 38);
+  });
+  const src = regions.length === source.regions.length ? source : { ...source, regions };
   const nets = buildNetMaps(src);
   const stats = emptyStats();
   const ctx: WriteCtx = {
@@ -41,7 +52,7 @@ export function pushAltiumToBoard(
   };
 
   writeStack(ctx);
-  // 供 toGerbv 对阻焊/锡膏闪点做 f32 trunc（铜层用裸坐标，见 scan xMmMask）。
+  // 记录设计原点。各层不再按焊盘外形重新量化中心。
   {
     const meta = ctx.edit.table("project_meta");
     if (src.sheet.valid) {
@@ -282,7 +293,6 @@ export function pushAltiumToBoard(
   writeGraphics(ctx, src);
   writeBoardOutline(ctx, src);
   writeKeepoutAreas(ctx, src);
-  writeSoldermaskEdgeOpenings(ctx, src);
   writeComponentCopperOpenings(ctx, src);
   writeBodies(ctx, src);
   writeCopper(ctx);

@@ -1,0 +1,161 @@
+import { mmToStore } from "./layers.js";
+import type { PinFilm } from "./artworkSuppress.js";
+import type { AllegroBoard, AllegroPt, AllegroPadLayer } from "./types.js";
+
+/** DBU 整数射线判定。弧与弦围成的弓形包含查询点时需额外翻转一次奇偶性。 */
+export function ringContainsPin(ring: AllegroPt[], x: number, y: number): boolean | undefined {
+  if (ring.length < 3) return;
+  let inside = false;
+  // 显式重复首点时，闭合边已经存于尾点，不能再把首点作为一条零长弧。
+  const repeated = ring[0]!.xMm === ring.at(-1)!.xMm && ring[0]!.yMm === ring.at(-1)!.yMm;
+  for (let i = repeated ? 1 : 0; i < ring.length; i++) {
+    const p = ring[(i + ring.length - 1) % ring.length]!, q = ring[i]!;
+    const ax = mmToStore(p.xMm) - x, ay = mmToStore(p.yMm) - y;
+    const bx = mmToStore(q.xMm) - x, by = mmToStore(q.yMm) - y;
+    // 与原生通路的有符号 64 位行列式使用相同的可验证范围。
+    if (Math.max(Math.abs(ax),Math.abs(ay),Math.abs(bx),Math.abs(by)) > 0x7fffffff) return;
+    if (q.isArc) {
+      const dx = mmToStore(q.cxMm) - x, dy = mmToStore(q.cyMm) - y;
+      const r = mmToStore(q.radiusMm);
+      if (Math.max(Math.abs(dx),Math.abs(dy),r) > 0x7fffffff) return;
+      const dist = BigInt(dx)**2n + BigInt(dy)**2n - BigInt(r)**2n;
+      if (r <= 0 || dist === 0n) return;
+      if (dist < 0n) {
+        // 顺时针弧在有向弦左侧。弦上的退化情形留作未决。
+        const side = BigInt(ax)*BigInt(by) - BigInt(bx)*BigInt(ay);
+        if (!side) return;
+        if ((side > 0n) === q.clockwise) inside = !inside;
+      }
+    }
+    if ((ay > 0 && by > 0) || (ay < 0 && by < 0)) continue;
+    const det = BigInt(ax) * BigInt(by) - BigInt(bx) * BigInt(ay);
+    if (!det && Math.min(ax,bx) <= 0 && Math.max(ax,bx) >= 0) return;
+    if ((ay > 0) !== (by > 0) && (det > 0n) === (by > ay)) inside = !inside;
+  }
+  return inside;
+}
+
+// 检查使用实际铜岛的正片，不以热槽直径或开窗大小猜测连接方式。
+// 只有普通盘完全落在钻孔内且孔壁与本层同网铜之间有明确净空时才抑制。
+function isolatedBarrel(board: AllegroBoard, net: string, lid: number, x: number, y: number, drill: number) {
+  if (!net || board.segs.some(s => s.layerIndex === lid && s.netName === net)) return false;
+  let cleared = false;
+  for (const island of board.pours) {
+    if (island.layerIndex !== lid || island.netName !== net) continue;
+    // 同心完整圆孔必须严格包住孔壁。判定只对该孔所属的岛生效。
+    const clear = island.holes.some(h => {
+      if (h.length < 3 || ringContainsPin(h, x, y) !== true) return false;
+      const repeated = h[0]!.xMm === h.at(-1)!.xMm && h[0]!.yMm === h.at(-1)!.yMm;
+      const arcs = repeated ? h.slice(1) : h;
+      return arcs.every(q => q.isArc && q.clockwise === arcs[0]!.clockwise &&
+        mmToStore(q.cxMm) === x && mmToStore(q.cyMm) === y &&
+        mmToStore(q.radiusMm) === mmToStore(arcs[0]!.radiusMm) && 2 * mmToStore(q.radiusMm) > drill);
+    });
+    if (clear) { cleared = true; continue; }
+    // 其它岛只有在整个外环（含圆弧支撑圆）与钻孔严格分离时才可排除。
+    if (island.pts.length < 3) return false;
+    let left = Infinity, bottom = Infinity, right = -Infinity, top = -Infinity;
+    for (const q of island.pts) {
+      const px = mmToStore(q.xMm), py = mmToStore(q.yMm);
+      const cx = q.isArc ? mmToStore(q.cxMm) : px, cy = q.isArc ? mmToStore(q.cyMm) : py;
+      const r = q.isArc ? mmToStore(q.radiusMm) : 0;
+      if (q.isArc && !(r > 0)) return false;
+      left = Math.min(left, px, cx - r);
+      bottom = Math.min(bottom, py, cy - r);
+      right = Math.max(right, px, cx + r);
+      top = Math.max(top, py, cy + r);
+    }
+    if (2 * Math.max(left - x, x - right, bottom - y, y - top) <= drill) return false;
+  }
+  return cleared;
+}
+
+/** 每个放置引脚单独求值，缓存的源栈不能被一个实例的连通结果污染。 */
+export function resolveThermalPins(board: AllegroBoard, films?: PinFilm[]) {
+  const negative = board.plotNegByLayer.some(Boolean);
+  if (!negative && !board.viaSuppressByLayer?.some(Boolean) && !films?.some(f => f.darkFlashes.size)) return;
+  function resolve(l: AllegroPadLayer, lid: number, net: string, x: number, y: number, stack?: string) {
+    // 任一独立同网实铜岛包含引脚即可。孔仅对所属岛生效，边界不猜。
+    let uncertain = false;
+    for (const p of board.pours) {
+      if (p.layerIndex !== lid || !net || p.netName !== net) continue;
+      const outer = ringContainsPin(p.pts, x, y);
+      if (outer === false) continue;
+      let inHole = false, ambiguous = outer === undefined;
+      for (const h of p.holes) {
+        const hit = ringContainsPin(h, x, y);
+        if (hit) { inHole = true; break; }
+        if (hit === undefined) ambiguous = true;
+      }
+      if (inHole) continue;
+      if (ambiguous) {
+        uncertain = true;
+        continue;
+      }
+      if (l.thermal) return { ...l, thermalConnected: true };
+      // 仅当前同网实铜岛证明连通，且当前胶片声明替代的实例可用普通盘。
+      if (stack && !l.thermalSizeXMm && l.figType === 11 && films?.[lid]?.regularReliefs.has(stack))
+        return { ...l, regularRelief: true };
+      return l;
+    }
+    // 无同网岛时只发布 AntiPad；不拿热槽半径代替异网开口。
+    return !uncertain && l.antipad ? { ...l, antipadActive: true } : l;
+  }
+  // 过孔扫描已将翻面实例映射到板层和板坐标。只对有完整符号的负片层选槽。
+  for (const via of board.vias ?? []) {
+    const x = mmToStore(via.xMm), y = mmToStore(via.yMm);
+    via.layerGeometries = via.layerGeometries.map(l =>
+      l.thermal && board.plotNegByLayer[l.layerIndex]
+        ? resolve(l, l.layerIndex, via.netName, x, y) : l);
+  }
+  const owners = new Map(board.comps.map(c => [c.key, c]));
+  for (const pin of board.pads) {
+    if (pin.drillMm <= 0 || !pin.layerGeometries.some(l => l.thermal || l.antipad)) continue;
+    const place = pin.boardLevel ? undefined : owners.get(pin.sourceInstKey);
+    if (!pin.boardLevel && !place) continue;
+    const angle = (place?.angleDeg ?? 0) * Math.PI / 180;
+    const local = place?.onBottom ? -pin.xMm : pin.xMm;
+    const x = mmToStore((place?.xMm ?? 0) + local * Math.cos(angle) - pin.yMm * Math.sin(angle));
+    const y = mmToStore((place?.yMm ?? 0) + local * Math.sin(angle) + pin.yMm * Math.cos(angle));
+    pin.layerGeometries = pin.layerGeometries.map(l => {
+      if (!l.thermal && !l.antipad) return l;
+      const lid = (place?.onBottom || (pin.boardLevel && pin.onBottom)) ? board.copperCount - 1 - l.layerIndex : l.layerIndex;
+      if (!board.plotNegByLayer[lid]) {
+        const rotation = (Math.round(((place?.angleDeg ?? 0) + pin.angleDeg)*1000) % 360000 + 360000) % 360000;
+        // 定义和正片均声明该非镜像闪光时，保留普通槽偏移、符号尺寸及单环原生线弧。
+        if (l.regularFlashName && !place?.onBottom && !pin.onBottom && l.figType === 2 &&
+            films?.[lid]?.darkFlashes.get(l.regularFlashName)?.has(rotation) && l.thermal?.rings.length === 1) {
+          return { ...l, figType:22, sourceFigType:23, sizeXMm:l.thermalSizeXMm!, sizeYMm:l.thermalSizeYMm!,
+            outline:l.thermal.rings[0]! };
+        }
+        // YES 只处理明确的内层同心圆盘。DYNAMIC、保留未用盘和外层沿用源栈。
+        const drill = mmToStore(pin.drillMm);
+        if (board.segLayout16 && lid > 0 && lid < board.copperCount - 1 &&
+            board.viaSuppressByLayer?.[lid] && !board.suppressDynamicByLayer?.[lid] && !pin.keepUnusedInternal &&
+            l.figType === 2 && l.sizeXMm > 0 && l.sizeXMm === l.sizeYMm && !l.offsetXMm && !l.offsetYMm &&
+            mmToStore(l.sizeXMm) <= drill && isolatedBarrel(board, pin.netName, lid, x, y, drill)) {
+          return { ...l, suppressRegular: true };
+        }
+        return l;
+      }
+      return resolve(l, lid, pin.netName, x, y, pin.stackName);
+    });
+  }
+}
+
+/** 将指定 PIN 负片的实铜归属固化到实例，不能按栈名共享选择结果。 */
+export function resolveTopSolderPad(board: AllegroBoard, regularStacks: ReadonlySet<string>) {
+  const owners = new Map(board.comps.map(c => [c.key, c]));
+  for (const pin of board.pads) {
+    if (!regularStacks.has(pin.stackName)) continue;
+    if (!pin.hasCopper || !pin.netName || pin.drillMm > 0 || pin.onBottom) continue;
+    const place = pin.boardLevel ? undefined : owners.get(pin.sourceInstKey);
+    if ((!pin.boardLevel && !place) || place?.onBottom) continue;
+    const angle = (place?.angleDeg ?? 0) * Math.PI / 180;
+    const x = mmToStore((place?.xMm ?? 0) + pin.xMm * Math.cos(angle) - pin.yMm * Math.sin(angle));
+    const y = mmToStore((place?.yMm ?? 0) + pin.xMm * Math.sin(angle) + pin.yMm * Math.cos(angle));
+    // 只扣除本岛的孔，落在轮廓或孔边界上时不据此判定连通。
+    pin.solderPadTop = board.pours.some(p => p.layerIndex === 0 && p.netName === pin.netName &&
+      ringContainsPin(p.pts, x, y) === true && p.holes.every(h => ringContainsPin(h, x, y) === false));
+  }
+}

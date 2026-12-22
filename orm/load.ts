@@ -47,6 +47,63 @@ function parseKvHqpcbxLine(raw: string): { table: string; row: Record<string, st
   return { table, row };
 }
 
+type NetRecord = Record<string, string>;
+type NetLine = {
+  raw: string;
+  columns: { name: string; type: string; def: string }[];
+  row: NetRecord;
+};
+
+/**
+ * DAO 的 |/ 既可能是字面竖线，也可能是分列后以 / 开头的值。
+ * 由正式网络类成员或间距规则引用及列位置证明唯一拆分。
+ * 同一网络出现在多个类中时，不能用成员表消除歧义。
+ */
+function bindNetReferences(lines: NetLine[], classes: NetRecord[], spaces: NetRecord[]) {
+  if (!lines.length) return;
+  const rules = new Set(spaces.map(r => r.rulename).filter(Boolean));
+  const membership = new Map<string, string | null>();
+  for (const group of classes) {
+    for (const id of (group.member || "").split(/\s+/)) {
+      if (id) membership.set(id, membership.has(id) ? null : group.name);
+    }
+  }
+  for (const { raw, columns, row } of lines) {
+    const name = membership.get(row.id);
+    const parts = raw.split("|");
+    if (parts[0] !== row.id || !/^[0-9]+$/.test(row.id) ||
+        columns[0]?.name !== "id" || columns[0].type !== "INTEGER" ||
+        columns[1]?.name !== "netname") continue;
+    let end = columns.findIndex(c => c.name === "netclass");
+    if (classes.length) {
+      // 成员 ID 唯一，且对应的类名只在行尾出现一次。
+      if (!name || row.netclass === name || name.includes("|") || name.startsWith("/") ||
+          parts[parts.length - 1] !== name || parts.indexOf(name, 1) !== parts.length - 1) continue;
+    } else {
+      // 无网络类的导入记录只写异网和同网间距。两列必须能分别引用正式间距表。
+      // 若更早的分隔也能开始有效规则名，或规则名本身可含竖线，不消解歧义。
+      if (columns[2]?.name !== "diffnetspace" || columns[3]?.name !== "samenetspace" ||
+          !rules.has(parts[parts.length - 2]) || !rules.has(parts[parts.length - 1]) ||
+          parts.slice(2, -2).some(value => !value || rules.has(value)) ||
+          Array.from(rules).some(value => value.includes("|"))) continue;
+      end = 3;
+    }
+    if (end < 2 || parts.length <= end + 1 ||
+        !columns.slice(1, end + 1).every(c => c.type === "TEXT")) continue;
+
+    // 整数 ID 后的分隔符是强制的。其后即使把所有可转义的 |/ 都解码，
+    // 也必须刚好落到类名列。此时少解码任何一处都会使类名错位。
+    const fields = parts.slice(0, 2);
+    for (const cell of parts.slice(2)) {
+      if (cell.startsWith("/")) fields[fields.length - 1] += "|" + cell.slice(1);
+      else fields.push(cell);
+    }
+    if (fields.length === end + 1 && fields[end] === parts[parts.length - 1]) {
+      Object.assign(row, bindPositional(columns, fields));
+    }
+  }
+}
+
 /**
  * @param {string} filePath
  * @returns {ProjectTables}
@@ -60,6 +117,7 @@ function loadHqpcbx(filePath: string): ProjectTables {
   let table: string | null = null;
   let columns: { name: string; def: string; type: string }[] = [];
   let sawBegin = false;
+  const netLines: NetLine[] = [];
 
   for (const raw of text.split(/\r?\n/)) {
     if (!raw) continue;
@@ -86,6 +144,10 @@ function loadHqpcbx(filePath: string): ProjectTables {
     if (table && columns.length) {
       const row = bindPositional(columns, splitPipe(raw, columns)) as Record<string, string>;
       bag.get(table!)!.push(row);
+      // 仅保留有双义分隔符的 DAO 网表行，等类表加载完成后再验证。
+      if (table === "constraint_net" && raw.includes("|/") && !raw.includes("\\")) {
+        netLines.push({ raw, columns, row });
+      }
       if (table === "component_def") {
         const id = row.id;
         const cell = row.step || "";
@@ -120,6 +182,7 @@ function loadHqpcbx(filePath: string): ProjectTables {
     }
   }
 
+  bindNetReferences(netLines, bag.get("constraint_net_class") || [], bag.get("designrule_space") || []);
   return makeProject(abs, "hqpcbx", bag, steps);
 }
 

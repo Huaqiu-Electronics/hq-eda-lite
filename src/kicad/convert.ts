@@ -4,7 +4,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { BoardEdit } from "../board/boardEdit";
+import { expandHatching } from "./hatching";
+import { normalizePlotText } from "./plotText";
+import { restoreLegacyZoneContacts } from "./legacyZoneContacts";
 import { flipKicadBoardYToHq } from "./flip";
+import { normalizeMaskPolygons } from "./maskPolygon";
 import { applyPadRules } from "./padRules";
 import { isKicadPcbFile, mergeKicadPro, resolveKicadPair } from "./pro";
 import { loadKicadBoardFile } from "./scan";
@@ -12,8 +16,13 @@ import { buildEmptyHqpcbx } from "./skeleton";
 import type { ImportStats } from "./types";
 import { reverseStrokeRingWithArcs, strokeRingPts } from "./write/graphics";
 import { pushKicadToBoard } from "./write/push";
+import { splitDashedRectangles } from "./write/strokeDash";
+
+import { withZoneSource, type RefillZones } from "./refillZones";
 
 export type ConvertOpts = {
+  /** 使用源板同名工程，或显式给出对应版本的工程和规则。 */
+  refillZones?: RefillZones;
   kicadPath: string;
   hqpcbxPath: string;
   overwrite?: boolean;
@@ -22,6 +31,16 @@ export type ConvertOpts = {
 export type ConvertOptions = ConvertOpts;
 
 export function convertKicadPcbToHqpcbx(options: ConvertOpts): ImportStats {
+  return convertBoard(options, "edit");
+}
+
+/** 制造导入只用源板已完成的填充，禁止导出时按宿主铺铜参数重建热桥。 */
+export function convertKicadForGerber(options: ConvertOpts): ImportStats {
+  return convertBoard(options, "gerber");
+}
+
+/** 两种用途共享解析、单位转换、段表写入及原子发布。 */
+function convertBoard(options: ConvertOpts, purpose: "edit" | "gerber"): ImportStats {
   const kicadPath = path.resolve(options.kicadPath);
   const hqpcbxPath = path.resolve(options.hqpcbxPath);
   if (path.extname(hqpcbxPath).toLowerCase() !== ".hqpcbx") {
@@ -31,14 +50,25 @@ export function convertKicadPcbToHqpcbx(options: ConvertOpts): ImportStats {
     throw new Error("output exists (pass overwrite: true): " + hqpcbxPath);
   }
 
-  const pair = resolveKicadPair(kicadPath);
-  if (!isKicadPcbFile(pair.pcbPath)) {
-    throw new Error("not a .kicad_pcb file: " + pair.pcbPath);
+  // 只在源板读取阶段切换填充来源。两种输入共用解析、坐标转换和正式几何表。
+  const { board, projectName } = withZoneSource(kicadPath, options.refillZones, file => {
+    const pair = resolveKicadPair(file);
+    if (!isKicadPcbFile(pair.pcbPath)) {
+      throw new Error("not a .kicad_pcb file: " + pair.pcbPath);
+    }
+    const parsed = loadKicadBoardFile(pair.pcbPath);
+    if (pair.proPath) mergeKicadPro(pair.proPath, parsed);
+    applyPadRules(parsed, pair.pcbPath);
+    return { board: parsed, projectName: pair.proPath && path.basename(pair.proPath) };
+  });
+  if (purpose === "gerber") {
+    normalizePlotText(board);
+    expandHatching(board);
+    splitDashedRectangles(board);
+    normalizeMaskPolygons(board);
   }
-  const board = loadKicadBoardFile(pair.pcbPath);
-  if (pair.proPath) mergeKicadPro(pair.proPath, board);
-  applyPadRules(board, pair.pcbPath);
   flipKicadBoardYToHq(board);
+  if (purpose === "gerber") restoreLegacyZoneContacts(board);
   // 锡膏 fp_rect/gr_rect：Y 翻转后绕向与 KiCad PlotRect 相反（040）。
   // 底阻焊同（054 B Mask 6×3）；顶阻焊金标为反 PlotRect，勿强制（否则 F Mask 1px）。
   // Edge.Cuts fromRect：直角翻转后同 PlotRect（0011）；圆角需再反环（0936 G02↔G03）。
@@ -60,7 +90,7 @@ export function convertKicadPcbToHqpcbx(options: ConvertOpts): ImportStats {
 
   const skeleton = buildEmptyHqpcbx(board.copperCount);
   const edit = new BoardEdit(skeleton);
-  const stats = pushKicadToBoard(board, edit);
+  const stats = pushKicadToBoard(board, edit, purpose);
   const data = edit.serialize();
 
   fs.mkdirSync(path.dirname(hqpcbxPath), { recursive: true });
@@ -75,7 +105,8 @@ export function convertKicadPcbToHqpcbx(options: ConvertOpts): ImportStats {
   stats.layerCount = board.copperCount;
   stats.netCount = board.nets.filter((n) => n.name).length;
   stats.outputPath = hqpcbxPath;
-  if (pair.proPath) stats.notes.push("merged " + path.basename(pair.proPath));
+  if (projectName) stats.notes.push("merged " + projectName);
+  if (options.refillZones) stats.notes.push("refilled zones with KiCad");
   stats.notes.push("wrote " + hqpcbxPath);
   return stats;
 }

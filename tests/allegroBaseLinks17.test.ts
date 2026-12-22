@@ -1,0 +1,76 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { linkBases172 } from "../src/allegro/baseLinks16.js";
+import { AllegroUnits } from "../src/allegro/units.js";
+import type { AllegroPoly } from "../src/allegro/types.js";
+
+function fixture() {
+  const data = Buffer.alloc(1800);
+  const put = (at: number, ...words: number[]) =>
+    words.forEach((v,i) => data.writeUInt32LE(v, at + 4*i));
+  put(0,0x140400);
+  put(128,0x150028,81);
+  put(164,87,101,0,0,82);
+  put(224,0xc002c,82,81);
+  put(252,83);
+  // 17.2 数组中可有版本索引与空槽。对象引用必须按 NET、ETCH 类型核实。
+  put(320,0x37,83,82,0,100,5,0,71,0,11,4,12);
+  put(780,0x60028,11);
+  put(860,0x60228,12);
+  put(940,0x150034,87,81,81,0,0,111);
+  function rectangle(at: number, key: number, owner: number, lo: number, hi: number) {
+    const corners = [[lo,lo],[hi,lo],[hi,hi],[lo,hi]];
+    corners.forEach((p,i) => put(at+44*i,21,key+i,i===3 ? owner : key+i+1,owner,
+      0,0,0,...p,...corners[(i+1)%4]!));
+  }
+  rectangle(1000,101,81,0,100);
+  rectangle(1200,111,87,10,20);
+  return data;
+}
+
+function decode(data: Buffer) {
+  const pours: AllegroPoly[] = [11,12].map(sourceKey => ({
+    sourceKey,layerIndex: 0,netName: "SIGNAL",pts: [],holes: [[],[]],
+  }));
+  linkBases172(data,128,{units: new AllegroUnits(3,1000),pours,nets: [{key:71,name:"SIGNAL"}]});
+  return pours;
+}
+
+test("17.2 shares the declared BASE and permanent void without copying island holes", () => {
+  const [a,b] = decode(fixture());
+  assert.equal(a!.sourceOuter!.length,5);
+  assert.equal(a!.sourceHoles!.length,1);
+  assert.equal(a!.sourceHoles![0]!.length,5);
+  assert.equal(a!.sourceOuter,b!.sourceOuter);
+  assert.equal(a!.sourceHoles,b!.sourceHoles);
+  assert.deepEqual(a!.holes,[[],[]]);
+});
+
+test("a two-arc permanent hole retains both arcs and rejects retracing", () => {
+  const data = fixture();
+  for (const [at,key,next,x,end] of [[1200,111,112,10,30],[1300,112,87,30,10]] as const) {
+    [0x40000001,key,next,87,0,0,0,x,20,end,20].forEach((v,i) => data.writeUInt32LE(v,at+i*4));
+    // 双精度值在 ARC 中按高字在前存放。
+    [20,20,10].forEach((v,i) => {
+      const bits = Buffer.alloc(8);
+      bits.writeDoubleLE(v);
+      data.writeUInt32LE(bits.readUInt32LE(4),at+44+8*i);
+      data.writeUInt32LE(bits.readUInt32LE(0),at+48+8*i);
+    });
+  }
+  const ring = decode(data)[0]!.sourceHoles![0]!;
+  assert.equal(ring.length,3);
+  assert.ok(ring[1]!.isArc && ring[2]!.isArc);
+  data.writeUInt32LE(1,1300);
+  assert.ok(decode(data).every(p => !p.sourceOuter));
+});
+
+test("17.2 rejects foreign layouts, incomplete groups and broken void geometry", () => {
+  // 版本、TABLE 回指、数组前驱、尾页、重复成员、跨层、孔归属、孔端点。
+  for (const [offset,value] of [[0,0x140900],[232,999],[328,999],[332,999],[364,11],
+                                 [860,0x1060228],[952,999],[1228,13]] as const) {
+    const data = fixture();
+    data.writeUInt32LE(value,offset);
+    assert.ok(decode(data).every(p => !p.sourceOuter && !p.sourceHoles),String(offset));
+  }
+});

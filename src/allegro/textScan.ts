@@ -24,8 +24,6 @@ const kClassRefdes = 0x0d;
 const kClassPackage = 0x09;
 const kSubSilkTop = 0xf0;
 const kSubSilkBot = 0xf1;
-/** BOARD_GEOMETRY/TOOLING_CORNERS（KiCad Allegro LAYER_INFO 0xFA）。 */
-const kSubTooling = 0xfa;
 const kSubAutoTop = 0xf3;
 const kSubAutoBot = 0xf4;
 const kSubRefAssyT = 0xfa;
@@ -307,6 +305,7 @@ function refdesMetrics(
  * （样板 03「E/B/C」@F6/FC，ASB/SSB 双胶片）；拒「3.4」等尺寸短标。
  */
 function collectRefdesTexts(
+  filmWidths: ReadonlyMap<string, number>,
   data: Buffer,
   units: AllegroUnits,
   magic: number,
@@ -350,6 +349,10 @@ function collectRefdesTexts(
     const sub = data[i + 3]!;
     let kind: { use: NonNullable<AllegroText["use"]>; onBottom: boolean } | null = null;
     if (cls === kClassRefdes || cls === kClassPackage) {
+      if ((magic >>> 16) === 0x13 && cls === kClassPackage &&
+          (sub === kSubPkgSilkT || sub === kSubPkgSilkB)) continue;
+      // Native16 位号只接受放置实例的文字链，不能用正文内容猜测模板。
+      if ((magic >>> 16) === 0x13 && cls === kClassRefdes && (sub === kSubRefAssyT || sub === kSubRefAssyB)) continue;
       kind = refdesUse(sub);
       if (
         kind &&
@@ -361,6 +364,8 @@ function collectRefdesTexts(
       }
     } else if (cls === kClassBoard) {
       // BOARD GEOMETRY/SILKSCREEN_*（样板 03「RX_CH1」）；FAB_NOTES 等仍走 dim 暂缓。
+      // Native16 板级丝印仅由头部 0x90 链发布，不能再从负载线性搜索补入。
+      if ((magic >>> 16) === 0x13 && (sub === kSubSilkTop || sub === kSubSilkBot)) continue;
       const bu = boardTextUse(cls, sub, magic);
       if (bu.use === "silk") kind = bu;
     }
@@ -406,8 +411,15 @@ function collectRefdesTexts(
     if (cls === kClassBoard && (xMm < -1 || xMm > 200 || yMm < -1 || yMm > 500)) continue;
     const dedupe = `${kind.use}:${kind.onBottom ? "B" : "T"}:${body}@${xMm.toFixed(3)},${yMm.toFixed(3)}`;
     if (seen.has(dedupe)) continue;
-    seen.add(dedupe);
     const metrics = refdesMetrics(data, i, fonts);
+    // 17.x 的零宽字采用本面胶片声明。显式零表示不出笔画，不能按字高补宽。
+    if ((magic >>> 16) === 0x14 && kind.use === "silk" && metrics.strokeFromZero) {
+      const width = filmWidths.get(kind.onBottom ? "SILK_BOTTOM" : "SILK_TOP");
+      if (!width) continue;
+      metrics.strokeMm = width * units.unitToMm();
+      metrics.strokeFromZero = false;
+    }
+    seen.add(dedupe);
     out.push({
       text: body,
       refdes: cls === kClassRefdes ? body : undefined,
@@ -430,7 +442,46 @@ function collectRefdesTexts(
   return out;
 }
 
-/** BOARD_GEOMETRY/TOOLING_CORNERS 字：金标铜胶片列出该层时按 FontDef 落笔。 */
+/** 板级工艺字只能由 STR_WRAP 主链和 SGRAPHIC 的双向引用共同证明。 */
+export function boardToolingTexts(data: Buffer, magic: number): Map<number, number> {
+  const layout = layoutOf(magic);
+  const result = new Map<number, number>();
+  if (data.length < 0x94) return result;
+  const strings = new Map<number, number>();
+  const links = new Map<number, number>();
+  // 同键冲突保留为无效记录，不按扫描先后选择。
+  function add(table: Map<number, number>, at: number) {
+    const key = u32(data, at + 4);
+    if (key) table.set(key, table.has(key) ? -1 : at);
+  }
+  for (let i = 0; i + 12 <= data.length; i += 4) {
+    if ((u32(data, i) & 0xffff) === kTypeSGraphic) add(strings, i);
+  }
+  for (let i = 0; i + 12 <= data.length; i += 4) {
+    const h = u32(data, i);
+    if ((h & 0xffff) === 3) { add(links, i); continue; }
+    if ((h & 0xffff) !== kTypeStrWrap || i + layout.wrapSize > data.length) continue;
+    const sg = strings.get(u32(data, i + layout.ptrOff));
+    // 载荷中的同值键必须先通过类别、子类、字符串回指三项校验。
+    if (sg === undefined || sg < 0 || u32(data, sg) !== h + 1 ||
+        u32(data, sg + 8) !== u32(data, i + 4)) continue;
+    add(links, i);
+  }
+  const tail = u32(data, 0x8c);
+  let key = u32(data, 0x90);
+  const seen = new Set<number>();
+  // 仅板头可达的字参与出片。FDEF 的文字链回到定义，不能混入。
+  while (tail && key !== tail) {
+    const at = links.get(key);
+    if (!key || at === undefined || at < 0 || seen.has(key)) return new Map();
+    seen.add(key);
+    if (u32(data, at) === 0xfa010030) result.set(at, strings.get(u32(data, at + layout.ptrOff))!);
+    key = u32(data, at + 8);
+  }
+  return result;
+}
+
+/** 按 FontDef 还原板级工艺字，胶片选择独立处理。 */
 function collectToolingTexts(
   data: Buffer,
   units: AllegroUnits,
@@ -438,21 +489,9 @@ function collectToolingTexts(
   fonts: Map<number, FontBlock>,
 ): AllegroText[] {
   const layout = layoutOf(magic);
-  const by31 = new Map<number, number>();
-  for (let i = 0; i + kSGraphicSize <= data.length; i++) {
-    if (data[i] !== kTypeSGraphic || data[i + 1] !== 0) continue;
-    if (data[i + 2] !== kClassBoard) continue;
-    const key = u32(data, i + 4);
-    if (!key || by31.has(key)) continue;
-    by31.set(key, i);
-  }
   const out: AllegroText[] = [];
   const seen = new Set<string>();
-  for (let i = 0; i + layout.wrapSize <= data.length; i++) {
-    if (data[i] !== kTypeStrWrap || data[i + 1] !== 0) continue;
-    if (data[i + 2] !== kClassBoard || data[i + 3] !== kSubTooling) continue;
-    const sgAt = by31.get(u32(data, i + layout.ptrOff));
-    if (sgAt === undefined) continue;
+  for (const [i, sgAt] of boardToolingTexts(data, magic)) {
     const body = readSgText(data, sgAt, layout.textOff);
     if (!body) continue;
     const xMm = units.rawToMm(i32(data, i + layout.xyOff));
@@ -551,10 +590,10 @@ function collectEtchTexts(
  * 扫描位号与板级字。0x0d 真实坐标 + 0x36/0x08 FontDef 字号 + Cadence ansifont stick。
  * FAB 尺寸字暂缓：stick 字模与金标笔画 XOR 会抬 FAB（板内筛选仍净增 ~150）。
  */
-export function readTexts(board: AllegroBoard, data: Buffer): void {
+export function readTexts(board: AllegroBoard, data: Buffer, filmWidths: ReadonlyMap<string, number> = new Map()): void {
   const dimAll = collectDimTexts(data, board.units, board.magic);
   const fonts = readFontBlocks(data, board.units, board.magic);
-  const refs = collectRefdesTexts(data, board.units, board.magic, fonts);
+  const refs = collectRefdesTexts(filmWidths, data, board.units, board.magic, fonts);
   const tooling = collectToolingTexts(data, board.units, board.magic, fonts);
   const boardSubToCopper = new Map<number, number>();
   (board.boardSubNames ?? []).forEach((n, idx) => {

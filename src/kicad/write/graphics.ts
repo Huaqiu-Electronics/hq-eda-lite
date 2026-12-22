@@ -4,6 +4,8 @@ import {
   kicadPlotFontFile,
   linebreakOutlineTextMm,
 } from "../linebreakOutlineText";
+import { mmToIu, plotKicadArcMm } from "../kicadGerberPlot";
+import type { KicadArc } from "../types";
 import { resolveText } from "../scanUtil";
 import {
   TableId,
@@ -160,6 +162,8 @@ function writeOpenStrokeSeg(
   parentId: string,
 ): void {
   const { edit } = ctx;
+  // 曲线细分和虚线端点可能恰落在半纳米处。翻转 Y 后仍按
+  // KiROUND / V5 mmToStore 对称取整，避免负坐标偏向零。
   const minX = Math.min(seg.x1Mm, seg.x2Mm);
   const minY = Math.min(seg.y1Mm, seg.y2Mm);
   const maxX = Math.max(seg.x1Mm, seg.x2Mm);
@@ -170,11 +174,11 @@ function writeOpenStrokeSeg(
     layer_id: String(layerId),
     source_shape_type: String(SOURCE_LINE),
     usage_raw: usage,
-    origin_x_mm: String(dbu(minX)),
-    origin_y_mm: String(dbu(minY)),
-    width_mm: String(dbu(maxX - minX)),
-    height_mm: String(dbu(maxY - minY)),
-    line_width_mm: String(dbu(widthMm)),
+    origin_x_mm: String(mmToIu(minX)),
+    origin_y_mm: String(mmToIu(minY)),
+    width_mm: String(mmToIu(maxX - minX)),
+    height_mm: String(mmToIu(maxY - minY)),
+    line_width_mm: String(mmToIu(widthMm)),
     is_closed: "",
   });
   const segId = edit.nextId(
@@ -186,10 +190,10 @@ function writeOpenStrokeSeg(
     graphic_path_id: pathId,
     seq_no: "0",
     segment_type: "1",
-    x1_mm: String(dbu(seg.x1Mm)),
-    y1_mm: String(dbu(seg.y1Mm)),
-    x2_mm: String(dbu(seg.x2Mm)),
-    y2_mm: String(dbu(seg.y2Mm)),
+    x1_mm: String(mmToIu(seg.x1Mm)),
+    y1_mm: String(mmToIu(seg.y1Mm)),
+    x2_mm: String(mmToIu(seg.x2Mm)),
+    y2_mm: String(mmToIu(seg.y2Mm)),
   });
   edit.addNode(pathId, parentId);
 }
@@ -252,6 +256,20 @@ export function writeGraphicsLines(ctx: WriteCtx): void {
   if (skipped) stats.notes.push(`图形线跳过未知层 ${skipped} 条。`);
 }
 
+/** 将描边按 KiCad ThickArc 量子化。板域拼接仍使用原始端点，避免量子化引入断口。 */
+function plottedArc(arc: KicadArc): KicadArc {
+  if (arc.fullCircle) return arc;
+  // 出图函数接收 KiCad 向下为正的毫米坐标，持久化时恢复宿主 Y 轴及已解析的弧向。
+  const mid = arc.mxMm != null && arc.myMm != null
+    ? { xMm: arc.mxMm, yMm: -arc.myMm } : undefined;
+  const plot = plotKicadArcMm(arc.x1Mm, -arc.y1Mm, arc.x2Mm, -arc.y2Mm, arc.cxMm, -arc.cyMm, mid);
+  if (!plot) return arc;
+  return {
+    ...arc, x1Mm: plot.x1Mm, y1Mm: -plot.y1Mm, x2Mm: plot.x2Mm, y2Mm: -plot.y2Mm,
+    cxMm: plot.cxMm, cyMm: -plot.cyMm, radiusMm: plot.radiusMm,
+  };
+}
+
 /**
  * Write arcs/circles/polys/texts. Full-circle arcs (start≈end) become
  * source_shape_type=4 so Gerber export uses strokeCirclePath, not zero-length segs.
@@ -262,7 +280,8 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
   let circleWritten = 0;
   let labelWritten = 0;
 
-  for (const arc of board.arcs) {
+  for (const source of board.arcs) {
+    const arc = plottedArc(source);
     const layerId = mapKicadLayer(arc.layer, copper, copperNames);
     if (layerId === undefined || !(arc.radiusMm > 0)) continue;
     // 整圆 arc：toGerbv.strokeSegs 会滤掉 start==end 段，必须走 source_shape_type=4。
