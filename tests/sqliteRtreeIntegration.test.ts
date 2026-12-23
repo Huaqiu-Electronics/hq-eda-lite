@@ -161,6 +161,10 @@ test("FPT layer offsets rotate separately from the drill and survive a round tri
     const pin = saved.rows("component_pin").find(p => saved.children(part.id).has(p.id))!;
     const { pads, holeX, holeY } = pinGeometry(saved).projectPin(pin);
     assert.deepEqual([holeX, holeY], [60e6, 10e6]);
+    const stackId = saved.rows("symbol_pin_def").find(d => d.id === pin.symbol_pin_def_id)!.padstack_def_id;
+    const stack = saved.rows("padstack_def").find(s => s.id === stackId)!;
+    stack.raw_definition = '<?xml version="1.0"?> <!-- local --> ' + stack.raw_definition;
+    assert.deepEqual(pinGeometry(saved).projectPin(pin).pads, pads);
     assert.deepEqual(pads.map(p => [p.layer, p.x, p.y]), [["1", 59.75e6, 10e6], ["0", 60e6, 9.9e6]]);
   } finally { board.close(); }
 });

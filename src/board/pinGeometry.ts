@@ -6,6 +6,18 @@ import { conductorLayers, copperSpan, mirroredLayers, normalizeCopperLayerId } f
 
 type Project = { rows(name: string): Row[] };
 
+// Standalone padstack XML may have a declaration and comments before the root.
+// Keep this linear in the size of the prefix, even for a damaged definition.
+export function padstackXmlBody(xml: string) {
+  let body = xml.replace(/^\s*<\?xml\b[^?]*\?>/i, "").trimStart();
+  while (body.startsWith("<!--")) {
+    const end = body.indexOf("-->", 4);
+    if (end < 0) break;
+    body = body.slice(end + 3).trimStart();
+  }
+  return body;
+}
+
 /** geometry_type：与 kicad/altium write 一致 — 1=rect 2=circle 3=roundrect 4=oval 5=custom */
 const GEOM_TYPE_SHAPES: Record<number, string> = {
   1: "rect",
@@ -157,7 +169,7 @@ export function pinGeometry(project: Project, options: { formalPadsOnly?: boolea
       // Imported AD/Allegro Begin/End and KiCad board layers are already absolute
       // （含双面金手指：顶/底工艺槽分栈后铜层已是板绝对面，不能再按 is_mirrored 整栈翻转，
       // 否则 CON12 类底面放置会把 TOP 盘镜像到 BOTTOM → 0/36 vs 金标 18/18）。
-      const isFpt = /^\s*<Padstack\b/i.test(stack?.raw_definition || "");
+      const isFpt = /^<Padstack\b/i.test(padstackXmlBody(stack?.raw_definition || ""));
       // A pad can be on the opposite side of its footprint. Compare the
       // current pin span with the stored copper, never the footprint side alone.
       const movedSide = pinSpan.size === 1 && geomCopper.length > 0 &&
