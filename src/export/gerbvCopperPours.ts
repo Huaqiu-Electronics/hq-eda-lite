@@ -1,3 +1,4 @@
+import { rectClearIndex } from "./gerbvRectClear";
 import Clipper from "../kicadToVenus/vendor/clipper.cjs";
 import { cellInt } from "../../orm";
 import { pinGeometry } from "../board/pinGeometry";
@@ -466,24 +467,26 @@ export function renderGerbvCopperPours(context: GerbvSession) {
   // 所有权和导入时的独立区域保持不变，其他网的孔也不参与此布尔运算。
   if (exportProfile.vendor === "altium") {
     type StorePt = { X: number; Y: number };
-    const ringArea = (ring: StorePt[]): number => {
-      let a = 0;
+    // 在整数 DBU 上计算两倍有向面积，避免大坐标小孔的乘积相消。
+    const twiceArea = (ring: StorePt[]): bigint => {
+      let a = 0n;
       for (let i = 0; i < ring.length; i++) {
         const p = ring[i]!;
         const q = ring[(i + 1) % ring.length]!;
-        a += p.X * q.Y - q.X * p.Y;
+        a += BigInt(p.X) * BigInt(q.Y) - BigInt(q.X) * BigInt(p.Y);
       }
-      return a * 0.5;
+      return a;
     };
     const orient = (ring: StorePt[], ccw: boolean): StorePt[] => {
-      const a = ringArea(ring);
-      if (ccw ? a >= 0 : a <= 0) return ring;
+      const a = twiceArea(ring);
+      if (ccw ? a >= 0n : a <= 0n) return ring;
       return ring.slice().reverse();
     };
     // 直接使用正式直线段的整数端点。含弧或不闭合的轮廓走原生段输出。
     const closedLines = (segs: SegInput[]) => segs.length >= 3 && segs.every((edge,i) => {
       const next = segs[(i + 1) % segs.length]!;
-      return edge.st === 1 && edge.x2 === next.x1 && edge.y2 === next.y1;
+      return edge.st === 1 && Number.isSafeInteger(edge.x1) && Number.isSafeInteger(edge.y1)
+        && edge.x2 === next.x1 && edge.y2 === next.y1;
     });
     const segsToStoreRing = (segs: SegInput[]) => segs.map(e => ({X:e.x1,Y:e.y1}));
     const ringToSegs = (ring: StorePt[]): SegInput[] => {
@@ -547,6 +550,8 @@ export function renderGerbvCopperPours(context: GerbvSession) {
       for (const item of items) drop.add(item);
       const sample = items[0]!;
       let seq = 0;
+      // 非零并集的输入绕向与 AD 出片顺序分开处理。Gerber 坐标中外环顺时针、
+      // 孔环逆时针，孔内的岛递归按外环输出。曝光极性仍由外环与孔的角色决定。
       const walk = (node: PolyNode) => {
         const contour = node.Contour() || [];
         if (contour.length < 3) return;
@@ -555,7 +560,7 @@ export function renderGerbvCopperPours(context: GerbvSession) {
         for (const child of node.Childs()) {
           if (!child.IsHole()) continue;
           const hc = child.Contour() || [];
-          if (hc.length >= 3) holes.push(ringToSegs(orient(hc, false)));
+          if (hc.length >= 3) holes.push(ringToSegs(orient(hc, true)));
           for (const island of child.Childs()) {
             if (!island.IsHole()) islands.push(island);
           }
@@ -565,7 +570,7 @@ export function renderGerbvCopperPours(context: GerbvSession) {
           lid: sample.lid,
           netId: sample.netId,
           pourId: sample.pourId,
-          outers: [ringToSegs(orient(contour, true))],
+          outers: [ringToSegs(orient(contour, false))],
           holes,
         });
         for (const island of islands) walk(island);
@@ -594,7 +599,9 @@ export function renderGerbvCopperPours(context: GerbvSession) {
     }
   }
 
-  for (const { rid, lid, outers, holes } of prepared) {
+  // 仅共边的矩形开窗随相邻 DARK 完成后曝光，其余矩形维持内联顺序。
+  const pendingRects = new Map<number, PourFlash[]>();
+  for (const [index, { rid, lid, outers, holes }] of prepared.entries()) {
     // Altium 负片平面：仍跳过正片铺铜（开窗走 AD 规则路径）。
     if (altiumNegPlaneIds.has(lid)) continue;
     // 负片暗孔在全部 ACTUAL 开窗之后曝光，盘闪仍由 padstack 路径负责。
@@ -630,8 +637,13 @@ export function renderGerbvCopperPours(context: GerbvSession) {
         // ACTUAL defines the void independently of nearby pads, nets and thermal connectivity.
         const flash = planeFlashFromHole(hs, context) ??
           (exportProfile.vendor === "allegro" ? allegroClearObround(hs) : null);
-        if (flash && canFlashHole(img, flash)) clearFlashes.push(flash);
-        else polyHoles.push(hs);
+        if (!flash || !canFlashHole(img, flash)) polyHoles.push(hs);
+        else if (flash.shape === "rect" && exportProfile.vendor === "allegro") {
+          const at = rectClearIndex(hs, prepared, index);
+          const list = pendingRects.get(at) ?? [];
+          list.push(flash);
+          pendingRects.set(at, list);
+        } else clearFlashes.push(flash);
       }
     } else {
       polyHoles.push(...holes);
@@ -646,8 +658,7 @@ export function renderGerbvCopperPours(context: GerbvSession) {
     for (let i = 1; i < outers.length; i++) {
       fillRegionWithHoleSegs(img, outers[i], [], false, 0.1, false, cadenceLpc);
     }
-    // A rectangular VOID replaces an inline LPC region. Preserve its order relative to
-    // subsequent ACTUAL islands, including islands with holes of their own.
+    for (const flash of pendingRects.get(index) ?? []) emitPlaneHoleFlash(img, flash, true);
     for (const flash of clearFlashes) {
       if (flash.shape === "rect") emitPlaneHoleFlash(img, flash, true);
       else deferredClears.push({ lid, flash });

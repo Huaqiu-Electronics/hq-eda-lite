@@ -1,4 +1,5 @@
 import fs from "fs";
+import { resolveBoardText } from "./boardText";
 import path from "path";
 import type { KicadBoard, KicadNetClass, KicadViaSize } from "./types";
 import { emptySetup } from "./types";
@@ -62,8 +63,32 @@ export function mergeKicadPro(proPath: string, board: KicadBoard) {
     throw new Error("invalid .kicad_pro JSON: " + (e?.message || e));
   }
 
+  // 板属性（含显式空串）优先。工程提供后备值，封装字段留到所属实例解析。
+  const vars = json.text_variables;
+  if (vars && typeof vars === "object" && !Array.isArray(vars)) {
+    const project = new Map<string, string>();
+    for (const [key, value] of Object.entries(vars)) {
+      if (typeof value === "string" && !Object.prototype.hasOwnProperty.call(board.sheet.textVars, key))
+        project.set(key, value);
+    }
+    if (project.size) {
+      board.sheet.textVars = { ...Object.fromEntries(project), ...board.sheet.textVars };
+      // 扫描已处理旧式上划线和板级变量，只展开仍引用工程变量的正文。
+      for (const text of board.texts) {
+        if (text.ownerRef || !text.text.includes("${")) continue;
+        if (Array.from(text.text.matchAll(/\$\{([^{}]+)\}/g)).some(m => project.has(m[1])))
+          text.text = resolveBoardText(text.text, board.sheet, board.sourcePath);
+      }
+    }
+  }
+
   const design = json.board?.design_settings || json.design_settings || {};
   const s = board.setup || emptySetup();
+  // BOARD_DESIGN_SETTINGS 声明的有效范围为 0.0001 至 1 mm。
+  const maxError = design.rules?.max_error;
+  if (typeof maxError === "number" && maxError >= 0.0001 && maxError <= 1) {
+    s.maxErrorIu = Math.round(maxError * 1e6);
+  }
   // 新工程将制造下限放在 rules 内，旧工程把同名字段放在 design_settings 下。
   // 板边距离不能用作网络间距，PCB 中明确写出的设置优先。
   function projectSpacing(keys: string[]) {

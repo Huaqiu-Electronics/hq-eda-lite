@@ -104,9 +104,11 @@ class PatternedCurves(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(walk(points, [0, 0]))
 
-    def test_only_patterned_board_and_footprint_curves_are_expanded(self):
+    def test_board_and_footprint_curves_use_plot_or_pattern_tolerance(self):
         # A synthetic native shape supplies a fixed polyline. Its first two
         # edges are shorter than one complete period of the board pattern.
+        tolerances = []
+
         class Shape:
             def set_point(self, value):
                 pass
@@ -114,7 +116,7 @@ class PatternedCurves(unittest.TestCase):
             SetStart = SetEnd = SetBezierC1 = SetBezierC2 = set_point
 
             def RebuildBezierToSegmentsPointsList(self, tolerance):
-                self.tolerance = tolerance
+                tolerances.append(tolerance)
 
             def GetBezierPoints(self):
                 return [SimpleNamespace(x=x, y=0) for x in (0, 150000, 350000, 600000)]
@@ -129,14 +131,100 @@ class PatternedCurves(unittest.TestCase):
                   b'(stroke (width 0.1) (type dash)) (layer "F.SilkS")')
         solid = b'(gr_curve ' + fields.replace(b'dash', b'solid') + b')'
         data = HEADER + solid + b'(gr_curve ' + fields + b')(footprint "IC" (fp_curve ' + fields + b')))'
-        out = module['patterned_curves'](data, pcb, board)
-        self.assertEqual(shape.tolerance, 1234)
-        self.assertIn(solid, out)
-        self.assertEqual(out.count(b'(gr_line '), 3)
+        out = module['normalize_curves'](data, pcb, board)
+        self.assertEqual(tolerances, [10, 1234, 1234])
+        self.assertNotIn(solid, out)
+        self.assertIn(b"(start 0.15 0) (end 0.35 0)", out)
+        self.assertEqual(out.count(b'(gr_line '), 6)
         self.assertEqual(out.count(b'(fp_line '), 3)
         self.assertEqual(out.count(b'(start 0.4 0) (end 0.6 0)'), 2)
-        self.assertEqual(out.count(b'(layer "F.SilkS")'), 7)
+        self.assertEqual(out.count(b'(layer "F.SilkS")'), 9)
         self.assertEqual(list(module['children'](out, b'kicad_pcb'))[-1][0], b'footprint')
+
+
+class MaskArtwork(unittest.TestCase):
+    def test_no_bridge_keeps_the_original_sources(self):
+        data = HEADER + b'(gr_poly (layer "B.Mask"))(gr_text "original" (layer "F.Mask")))'
+        board = SimpleNamespace(GetDesignSettings=lambda: SimpleNamespace(m_SolderMaskMinWidth=0))
+        self.assertIs(module['mask_artwork'](data, None, board), data)
+
+    def test_mask_primitives_are_merged_by_side_before_deflation(self):
+        calls = []
+
+        class Shape:
+            def __init__(self, identity, layer):
+                self.m_Uuid = SimpleNamespace(AsString=lambda: str(identity))
+                self.layer = layer
+
+            def GetLayer(self):
+                return self.layer
+
+            def GetShape(self):
+                return 8
+
+            def IsSolidFill(self):
+                return True
+
+            def TransformShapeToPolySet(self, target, layer, delta, error, side):
+                calls.append(('shape', layer, delta, error, side))
+
+        class Text:
+            m_Uuid = SimpleNamespace(AsString=lambda: str(B))
+
+            def GetLayer(self):
+                return 2
+
+            def TransformTextToPolySet(self, target, delta, error, side):
+                calls.append(('text', delta, error, side))
+
+        class Faces:
+            def Simplify(self):
+                calls.append('union')
+
+            def Deflate(self, half, join, error):
+                calls.append(('deflate', half, join, error))
+
+            def BooleanAdd(self, exact):
+                self.exact = exact
+                calls.append('restore')
+
+            def Fracture(self):
+                calls.append('fracture')
+
+            def OutlineCount(self):
+                return 2
+
+            def Outline(self, index):
+                # First island contains a hole linked by a reciprocal edge.
+                pts = [(0, 0), (20, 0), (20, 20), (0, 20), (0, 0),
+                       (4, 4), (4, 8), (8, 8), (8, 4), (4, 4)]
+                if index:
+                    pts = [(30, 0), (40, 0), (40, 10)]
+                return SimpleNamespace(PointCount=lambda: len(pts),
+                                       CPoint=lambda j: SimpleNamespace(x=pts[j][0], y=pts[j][1]))
+
+        pcb = SimpleNamespace(F_Mask=1, B_Mask=2, PCB_SHAPE=Shape, PCB_TEXT=Text,
+                              SHAPE_T_POLY=8, ERROR_OUTSIDE=1, SHAPE_POLY_SET=Faces,
+                              CORNER_STRATEGY_CHAMFER_ALL_CORNERS=3,
+                              LSET=SimpleNamespace(Name=lambda layer: 'F.Mask' if layer == 1 else 'B.Mask'))
+        settings = SimpleNamespace(m_SolderMaskMinWidth=100001, m_MaxError=2300)
+        fp = SimpleNamespace(GraphicalItems=lambda: [Shape(A, 1)])
+        board = SimpleNamespace(GetDesignSettings=lambda: settings, GetDrawings=lambda: [Text()],
+                                GetFootprints=lambda: [fp])
+        keep = b'(gr_poly (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000003"))'
+        data = HEADER + keep + (f'(footprint "part" (fp_poly (stroke (width 0)) (fill yes)'
+                                f' (layer "F.Mask") (uuid "{A}")))'
+                                f'(gr_text "mask" (layer "B.Mask") (uuid "{B}")))').encode()
+        result = module['mask_artwork'](data, pcb, board)
+        self.assertIn(keep, result)
+        self.assertNotIn(b'(fp_poly', result)
+        self.assertNotIn(b'(gr_text', result)
+        self.assertEqual(result.count(b'(layer "F.Mask")'), 2)
+        self.assertEqual(result.count(b'(layer "B.Mask")'), 2)
+        self.assertEqual(result.count(b'(xy 0.000004 0.000004)'), 4)
+        merge = ['union', ('deflate', 49999, 3, 2300), 'restore', 'fracture']
+        self.assertEqual(calls, [('shape', 1, 0, 2300, 1), ('shape', 1, 49999, 2300, 1)] + merge +
+                         [('text', 0, 2300, 1), ('text', 49999, 2300, 1)] + merge)
 
 
 class CacheReplacement(unittest.TestCase):

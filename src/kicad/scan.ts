@@ -30,7 +30,7 @@
 import fs from "fs";
 import { KicadNode, atomAt, child, children, head, parseKicadSexpr, prop1 } from "./sexp";
 import { mapLocalIuMm, plotKicadCircleMm } from "./kicadGerberPlot";
-import { parseKicadPcbPlotParams, parseKicadTentingSides } from "./pcbPlotParams";
+import { parseKicadPcbPlotParams, parseKicadTentingSides, resolveKicadViaTenting } from "./pcbPlotParams";
 import { expandImportedBoardText } from "./boardText";
 import { parseNetClass, parseZone, readCopperLayerNames } from "./scanZoneRules";
 import { numReal, readAt, readLayer, readNet, readPts, readStrokeType, readStrokeWidth, readWidth, readXy, readYes, roundedRectStrokePts } from "./scanUtil";
@@ -38,7 +38,7 @@ import { applyKnockoutRenderCaches } from "./knockoutCache";
 import { appendKicadBarcodes } from "./barcode";
 import { KicadArc, KicadBoard, KicadCircle, KicadLine, KicadPoly, KicadStackLayer, KicadText, KicadVia, emptyBoard } from "./types";
 import { pushLegacyDimension, pushAlignedDimension, pushOrthogonalDimension } from "./scanDimensions";
-import { pushCubicCurveLines, numProp, readLayerList, clonePts, parseArcNode, readFilled, readHatch, parseCircleNode } from "./scanShapes";
+import { pushCubicCurveLines, numProp, readLayerList, clonePts, parseArcNode, readFilled, readHatch, closedShapePaint, polygonPlotWidth, parseCircleNode } from "./scanShapes";
 import { isFpGfxLayer, fpTextDrawAngleDeg, parseTextNode, appendKicadTable, appendTextRenderCache } from "./scanText";
 import { parseFootprint, addFpGraphics } from "./scanFootprints";
 
@@ -333,6 +333,10 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
     }
   }
 
+  // 先确定板级盖油，单孔只覆盖源文件明确指定的一面。
+  const setup = child(root, "setup");
+  if (setup) parseSetup(setup, board);
+  const defaults = resolveKicadViaTenting({}, board.setup.plotParams);
   for (const via of children(root, "via")) {
     const at = readAt(via);
     if (!at) continue;
@@ -396,7 +400,7 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
       }
     }
     // 单孔 `(tenting …)` 显式 yes/no 覆盖板级；`none` 继承板级（非开窗）。
-    const viaTent = parseKicadTentingSides(child(via, "tenting"), { forVia: true });
+    const viaTent = parseKicadTentingSides(child(via, "tenting"), { forVia: true, defaults });
     if (viaTent) {
       item.hasTenting = true;
       item.tentFront = viaTent.front;
@@ -511,7 +515,8 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
       ownerRef: "",
     };
     for (const layer of resolved) {
-      board.polys.push({ ...base, pts: clonePts(base.pts), layer });
+      const widthMm = polygonPlotWidth(gr, resolved, layer, base.widthMm, board.setup.solderMaskMarginMm);
+      board.polys.push({ ...base, pts: clonePts(base.pts), layer, widthMm });
     }
   }
   for (const gr of children(root, "gr_rect")) {
@@ -524,15 +529,14 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
     const resolved = layers.length ? layers : [""];
     const base = {
       pts: roundedRectStrokePts(s.x, s.y, e.x, e.y, rr),
-      widthMm: readStrokeWidth(gr, 0.12),
+      ...closedShapePaint(gr),
       strokeType: readStrokeType(gr),
-      hatch: readHatch(gr),
-      filled: readFilled(gr),
       ownerRef: "",
       fromRect: true as const,
     };
     for (const layer of resolved) {
-      board.polys.push({ ...base, pts: clonePts(base.pts), layer });
+      const widthMm = polygonPlotWidth(gr, resolved, layer, base.widthMm, board.setup.solderMaskMarginMm);
+      board.polys.push({ ...base, pts: clonePts(base.pts), layer, widthMm });
     }
   }
   // dimension：嵌套 gr_text 不在根上；须先展开几何+文字（0009/0835 Edge）。
@@ -671,6 +675,11 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
       yMm: fp.yMm,
       angleDeg: fp.angleDeg,
     });
+    // 板文件中的封装 zone 已使用板坐标和实际层范围（含背面封装）。
+    // 不走 fp 图形的局部变换，否则会重复旋转、平移或交换禁铺层。
+    for (const z of children(fpNode, "zone")) {
+      board.zones.push(parseZone(z, board));
+    }
   }
 
   for (const z of children(root, "zone")) {
@@ -679,8 +688,6 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
   for (const nc of children(root, "net_class")) {
     board.netClasses.push(parseNetClass(nc));
   }
-  const setup = child(root, "setup");
-  if (setup) parseSetup(setup, board);
   // PCB_VIA::GetDrillValue 在缺少正钻径时使用所属网络类。旧板直接在板内声明类。
   for (const via of board.vias) {
     if (via.drillMm > 0) continue;

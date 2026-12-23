@@ -42,11 +42,6 @@ export function renderGerbvPins(context: GerbvSession & GerbvCopperState & Gerbv
     plotNegClearMm,
     unusedMidByStack,
     outerCopperKeys,
-    keepUnusedMidPadstacks,
-    slottedPadstacks,
-    layerHasTraceAt,
-    lastInnerKey,
-    netsWithBotPour,
     fromKicad,
     viaSuppressLayerIds,
     pourIslandsByLayer,
@@ -87,12 +82,6 @@ export function renderGerbvPins(context: GerbvSession & GerbvCopperState & Gerbv
     const copperPad = pads.find((c) =>
       copperOrder.includes(normalizeCopperLayerId(c.layer)),
     );
-    const topCopperPad = pads.find(
-      (c) => normalizeCopperLayerId(c.layer) === copperOrder[0],
-    );
-    const topCopperArea = topCopperPad
-      ? Number(topCopperPad.w) * Number(topCopperPad.h)
-      : 0;
     const pinXmm = mm(
       typeof holeX === "number" ? holeX : cellNum(row, "abs_x_mm"),
     );
@@ -117,7 +106,7 @@ export function renderGerbvPins(context: GerbvSession & GerbvCopperState & Gerbv
       if (altiumNegPlaneIds.has(padLid) && fromAltium) {
         // 开窗已按实际物理层建栈，板级规则不能覆盖局部连接结论。
         if (renderThermal(ensure(padLid), String(def?.padstack_def_id), padLid,
-          pinXmm * 1e6, pinYmm * 1e6, 0, false, true)) continue;
+          pinXmm * 1e6, pinYmm * 1e6, slot ? drillAngle : 0, false, true)) continue;
         // AD098/100 原生负片平面不为无孔跨层 Pad 出开窗。
         // component_pin 的层范围可为空；用正式 padstack 分层盘定义判断跨层。
         if (hole <= 0 && new Set(
@@ -307,41 +296,7 @@ export function renderGerbvPins(context: GerbvSession & GerbvCopperState & Gerbv
           if (cidx >= 0 && umBits[cidx]) continue;
         }
       }
-      // Altium Remove Unused Pad Shapes（padstack `_ru1`）：内层无同网走线近距触及 →
-      // 跳过 mid flash。探测半径 max(焊盘半径+0.02, 3.0)——AD004 VPOS@In2 最近同网
-      // 线 2.89mm；USB_D_N@In2 最近 7.9mm 仍省略。槽孔 `_s>0` 保留 mid。
-      // 底层有同网铺铜 → 最后一内层保留（AD004 VBUSIN@In4）。`_ru0` 不省略。
-      // mid 大于 top 不省略；盘≤孔（无环，AD003 30×30 盘/30 孔@In1）不省略。
-      // 有环无网盘仍省略（AD004 J8 B8 0.65/0.4）。
-      if (
-        fromAltium &&
-        hole > 0 &&
-        Math.max(Number(p.w), Number(p.h)) > hole + 1000 &&
-        copperOrder.includes(layerKey) &&
-        !outerCopperKeys.has(layerKey) &&
-        !(topCopperArea > 0 && Number(p.w) * Number(p.h) > topCopperArea + 1) &&
-        !keepUnusedMidPadstacks.has(String(def?.padstack_def_id || "")) &&
-        !slottedPadstacks.has(String(def?.padstack_def_id || ""))
-      ) {
-        const padR = mm(Math.max(Number(p.w), Number(p.h)) / 2);
-        const reach = Math.max(padR + 0.02, 3.0);
-        const touched = layerHasTraceAt(
-          layerKey,
-          pinXmm,
-          pinYmm,
-          reach,
-          pinNet,
-        );
-        const keepForBotPour =
-          Boolean(lastInnerKey) &&
-          layerKey === lastInnerKey &&
-          Boolean(pinNet) &&
-          pinNet !== "0" &&
-          netsWithBotPour.has(pinNet);
-        if (!touched && !keepForBotPour) {
-          continue;
-        }
-      }
+      // AD 只采用源对象明确移除的层。走线距离和其它层铺铜不能决定本层是否保留。
       // The slot length is not a circular hole diameter. In particular, a
       // rectangular KiCad pad matching an oval slot still has copper corners.
       const rectOverSlot = isKicad && slot && (p.shape === "rect" || p.shape === "square");
@@ -501,7 +456,7 @@ export function renderGerbvPins(context: GerbvSession & GerbvCopperState & Gerbv
         for (const planeLid of altiumNegPlaneIds) {
           if (planeCovered.has(planeLid)) continue;
           if (renderThermal(ensure(planeLid), String(def?.padstack_def_id), planeLid,
-            pinXmm * 1e6, pinYmm * 1e6, 0, false, true)) continue;
+            pinXmm * 1e6, pinYmm * 1e6, slot ? drillAngle : 0, false, true)) continue;
           const connSel = selectPlaneConnect(altiumPlaneRules, padCtxBase);
           const mode = planeConnectMode(
             planeLid,

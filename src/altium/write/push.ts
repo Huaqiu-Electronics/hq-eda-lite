@@ -56,6 +56,11 @@ export function pushAltiumToBoard(
   {
     const meta = ctx.edit.table("project_meta");
     if (src.sheet.valid) {
+      // X45 毫米坐标不能唯一反解为 AU。只保留源文件同时声明的两个原点分量。
+      if (src.sheet.originAu) {
+        meta.add({ key: "altium_origin_x_au", value: String(src.sheet.originAu.x) });
+        meta.add({ key: "altium_origin_y_au", value: String(src.sheet.originAu.y) });
+      }
       meta.add({ key: "altium_sheet_x_mm", value: String(src.sheet.xMm) });
       meta.add({ key: "altium_sheet_y_mm", value: String(src.sheet.yMm) });
     }

@@ -8,8 +8,12 @@ export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units">, st
                             widths: ReadonlyMap<string, number>,
                             outlineFilms: readonly OutlineFilm16[] = [],
                             films: ReadonlyMap<number, OutlineFilm16> = new Map(),
-                            view?: OutlineFilm16): AllegroGfx[] {
-  if (start < 0 || data.length < 0x64 || (u32(data, 0) >>> 16) !== 0x13) return [];
+                            view?: OutlineFilm16, compKeys?: ReadonlyMap<number,number>): AllegroGfx[] {
+  if (start < 0 || data.length < 0x64) return [];
+  // 17.2 inserts two words before instance lists and one before LINE/edge payloads.
+  const v17 = (u32(data,0) >>> 16) === 0x14;
+  if (v17 ? !view : (u32(data,0) >>> 16) !== 0x13) return [];
+  const shift = v17 ? 4 : 0;
   const root = u32(data, 0x5c);
   const heads = new Map<number, number>();
   const lines = new Map<number, number>(), edges = new Map<number, number>();
@@ -17,9 +21,10 @@ export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units">, st
     if (key) map.set(key, map.has(key) ? -1 : at);
   };
   if (root) heads.set(root, u32(data, 0x60));
-  for (let i = start; i + 24 <= data.length; i += 4) {
+  for (let i = start; i + 24 + shift <= data.length; i += 4) {
     const h = u32(data, i), id = u32(data, i + 4);
-    if ((h & 0xffff) === 0x2d && owners.has(id) && i + 40 <= data.length) put(heads, id, u32(data, i + 36));
+    if ((h & 0xffff) === 0x2d && owners.has(id) && (!compKeys?.has(id) || compKeys.get(id) === u32(data,i+12)) &&
+        i + 40 + shift*2 <= data.length) put(heads, id, u32(data, i + 36 + shift*2));
     if ((h & 0xffff) === 0x14) put(lines, id, i);
     if ((h >= 0x15 && h <= 0x17) || h === 1 || h === 0x40000001) put(edges, id, i);
   }
@@ -30,18 +35,18 @@ export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units">, st
     // Every edge must point back to this LINE. Buffer the complete path
     // so a broken tail cannot leave open artwork in the output.
     const id = u32(data, at + 4), seen = new Set<number>(), result: AllegroGfx[] = [];
-    let key = u32(data, at + 20);
+    let key = u32(data, at + 20 + shift);
     while (key !== id) {
       const i = edges.get(key) ?? -1;
-      if (i < 0 || i + 40 > data.length || seen.has(key) || u32(data, i + 12) !== id) return [];
+      if (i < 0 || i + 40 + shift > data.length || seen.has(key) || u32(data, i + 12) !== id) return [];
       seen.add(key);
-      const raw = i32(data, i + 20);
+      const raw = i32(data, i + 20 + shift);
       if (raw < 0) return [];
       const widthMm = raw ? mm(raw) : film?.widthMm ?? (widths.get(onBottom ? "SILK_BOTTOM" : "SILK_TOP") ?? 0) * board.units.unitToMm();
-      const a = point(i + 24), b = point(i + 32);
+      const a = point(i + 24 + shift), b = point(i + 32 + shift);
       const h = u32(data, i);
       if ((h & 255) === 1) {
-        const arc = readArcTriple(data, i + 40);
+        const arc = readArcTriple(data, i + 40 + shift);
         if (!arc) return [];
         b.isArc = true;
         b.cxMm = mm(arc.x);
@@ -63,6 +68,8 @@ export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units">, st
       const tail = result.at(-1)!.pts[1]!;
       const closed = first.pts[0]!.xMm === tail.xMm && first.pts[0]!.yMm === tail.yMm;
       if (closed && result.length === 1 && end.isArc) {
+        // 同端点圆弧保留起笔位置和方向。只保存圆心与半径会丢失这两项。
+        if (film?.process) return result;
         return [{ ...first, closed: true, radiusMm: end.radiusMm,
           pts: [{ ...emptyPt(), xMm: end.cxMm, yMm: end.cyMm }] }];
       }

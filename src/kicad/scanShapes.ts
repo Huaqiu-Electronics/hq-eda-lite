@@ -110,14 +110,32 @@ export function readFilled(node: KicadNode): boolean {
   );
 }
 
+/** 单个外层铜图元同时开窗时，阻焊描边使用两侧外扩量。显式零覆盖板级设置。 */
+export function polygonPlotWidth(node: KicadNode, layers: string[], layer: string,
+  widthMm: number, boardMarginMm: number): number {
+  const copper = layer === "F.Mask" ? "F.Cu" : layer === "B.Mask" ? "B.Cu" : "";
+  if (!copper || !layers.includes(copper)) return widthMm;
+  const margin = child(node, "solder_mask_margin")
+    ? numProp(node, "solder_mask_margin") : boardMarginMm;
+  // 与 PCB_SHAPE 一样按整数纳米计算，空心图形不能产生负笔宽。
+  return Math.max(0, Math.round(widthMm * 1e6) + 2 * Math.round(margin * 1e6)) / 1e6;
+}
+
+/** KiCad 圆和矩形的初始笔宽为零。只有省略 fill 时才由零宽决定实心。 */
+export function closedShapePaint(node: KicadNode) {
+  const widthMm = readStrokeWidth(node, 0);
+  const filled = child(node, "fill") ? readFilled(node) : widthMm === 0;
+  const hatch = readHatch(node);
+  // 显式空心图形不能用零宽笔画。与 KiCad DEFAULT_LINE_WIDTH 一致。
+  return { filled, hatch, widthMm: !filled && !hatch && widthMm <= 0 ? 0.1 : widthMm };
+}
+
 export function parseCircleNode(node: KicadNode): KicadCircle | null {
   const parsed = parseCircle(node);
   if (!parsed) return null;
   return {
     ...parsed,
-    widthMm: readStrokeWidth(node, 0.15),
-    hatch: readHatch(node),
-    filled: readFilled(node),
+    ...closedShapePaint(node),
     // 层由调用方按 readLayerList 展开。
     layer: readLayer(node) || prop1(node, "layer"),
     ownerRef: "",

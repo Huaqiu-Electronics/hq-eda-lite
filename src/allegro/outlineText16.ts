@@ -1,6 +1,31 @@
+import { groupKeys } from "./baseLinks16.js";
+import { chain as definitionChain } from "./silkFilm16.js";
 import { i32, u32 } from "./buf.js";
 import type { AllegroText } from "./types.js";
 import type { AllegroUnits } from "./units.js";
+
+/** 已验证的 TABLE 成员数组内只有键和空闲槽，低字与文字头相同也不是文字。 */
+function pointerPages(data: Buffer, start: number) {
+  const tables = new Map<number,number>(), arrays = new Map<number,number>();
+  for (let i=start; i+24<=data.length; i+=4) {
+    const h = u32(data,i);
+    if (h !== 0x37 && h !== 0x110002c && h !== 0xc002c) continue;
+    const index = h === 0x37 ? arrays : tables;
+    const key = u32(data,i+4);
+    if (key) index.set(key,index.has(key) ? -1 : i);
+  }
+  const pages = new Set<number>();
+  for (const at of tables.values()) {
+    // 图形表和铜区表都按 +20 的首键校验完整前驱链与空闲槽。
+    if (at < 0 || !u32(data,at+20) || !groupKeys(data,arrays,at)) continue;
+    for (let k = u32(data,at+20); k;) {
+      const page = arrays.get(k)!;
+      pages.add(page);
+      k = u32(data,page+12);
+    }
+  }
+  return pages;
+}
 
 /** 按板头和放置实例的文字链解析 Native16 图层标签，排除 FDEF 本地副本。 */
 export function readOutlineText16(data: Buffer, start: number, units: AllegroUnits,
@@ -10,37 +35,62 @@ export function readOutlineText16(data: Buffer, start: number, units: AllegroUni
                                   copperCount = filmWidths.length,
                                   silkFaces: ReadonlyMap<boolean, boolean> = new Map(),
                                   films: ReadonlyMap<number, import("./silkFilm16.js").OutlineFilm16> = new Map(),
-                                  view?: import("./silkFilm16.js").OutlineFilm16): AllegroText[] {
+                                  view?: import("./silkFilm16.js").OutlineFilm16,
+                                  compKeys?: ReadonlyMap<number,number>): AllegroText[] {
   const instances = new Map<number, number>();
   if (data.length < 0x94 || start < 0 || (u32(data, 0) >>> 16) !== 0x13) return [];
   const links = new Map<number, number>(), strings = new Map<number, number>();
-  let font = -1;
+  const pinTexts = view && (films.has(0xf101) || films.has(0xf001));
+  const pins = new Map<number,number>();
+  const defs = new Map<number,number>();
+  const pages = pointerPages(data,start);
   for (let i = start; i + 24 <= data.length; i += 4) {
     const h = u32(data, i), kind = h & 0xffff;
-    // Native16 字块每项 32 字节。必须有完整、唯一的字表。
-    const count = h === 0x80036 ? u32(data, i + 12) : 0;
-    if (count && i + 28 + count * 32 <= data.length) {
-      font = font === -1 ? i : -2;
+    // 28 字节头和 100 个四字节槽，循环尾部再前进一个字。
+    if (h === 0x37 && pages.has(i)) { i += 428-4; continue; }
+    // 只对板头 DEF 链寻址。坐标载荷中也可能出现完整的 0x00080036。
+    if (kind === 0x36) {
+      const id = u32(data,i+4);
+      if (id) defs.set(id,defs.has(id) ? -1 : i);
       continue;
     }
     if (kind === 0x2d && i + 48 <= data.length) {
       const id = u32(data, i + 4);
+      if (compKeys?.has(id) && compKeys.get(id) !== u32(data,i+12)) continue;
       if (placed.has(id)) instances.set(id, instances.has(id) ? -1 : i);
       continue;
     }
+    // PIN 实例的 +52 是独立的文字首键，+20 和 +24 分别是下一引脚和所属放置。
+    if (pinTexts && (h & 0xffffff) === 0x0c0032 && i+56 <= data.length) {
+      const id = u32(data,i+4);
+      if (id) pins.set(id,pins.has(id) ? -1 : i);
+      continue;
+    }
     const etch = (h & 0xffffff) === 0x060231;
-    if (!etch && kind !== 3 && kind !== 0x30 && h !== 0xfd010031 && h !== 0xf0010031 &&
+    if (!(view && kind === 0x31 && films.has(h >>> 16)) && !etch && kind !== 3 && kind !== 0x30 && h !== 0xfd010031 && h !== 0xf0010031 &&
         h !== 0xf1010031 && h !== 0xf6090031 && h !== 0xf7090031 && h !== 0xfa0d0031 && h !== 0xfb0d0031 &&
         h !== 0xf9010031 && h !== 0xf2090031 && h !== 0xfc0d0031 && h !== 0xfd0d0031 && h !== 0xfa020031 && h !== 0xfb020031) continue;
     // A STR_WRAP needs a non-null string pointer. An embedded key is not a second wrapper.
     if (kind === 0x30 && !u32(data, i+12)) continue;
+    // 图形文字必须有图层类。无类的 0x30 数值也能出现在索引数组中，不能占用包装键。
+    if (kind === 0x30 && !(h & 0xff0000)) continue;
+    // STR 键的低位可能恰为 0x30。包装与字串互指时，键所在字不是另一条包装。
+    if (kind === 0x30 && i >= start+4 && (u32(data,i-4) & 65535) === 0x31) {
+      const wrap = links.get(u32(data,i+4)) ?? -1;
+      if (wrap >= 0 && u32(data,wrap)+1 === u32(data,i-4) && u32(data,wrap+12) === h) continue;
+    }
     const dest = kind === 0x31 || etch ? strings : links;
     const id = u32(data, i + 4);
     if (id) dest.set(id, dest.has(id) ? -1 : i);
   }
-  if (font < 0 || !strings.size) return [];
+  if (data.length < 0xdc || !strings.size) return [];
+  // 以 +0xd8 首键遍历到 +0xd4 尾键，链上只允许一份字表。
+  const fonts = definitionChain(data,defs,u32(data,0xd4),u32(data,0xd8)).filter(i => u32(data,i) === 0x80036);
+  if (fonts.length !== 1) return [];
+  const font = fonts[0]!, count = u32(data,font+12);
+  if (!count || font+28+count*32 > data.length) return [];
   // 局部校验整条 next 链。坏链不能污染其他实例或板级图层。
-  function chain(key: number, tail: number, pkg: boolean): AllegroText[] {
+  function chain(key: number, tail: number, pkg: boolean, pin = false): AllegroText[] {
     if (!key || !tail) return [];
     const pending: AllegroText[] = [];
     const seen = new Set<number>();
@@ -51,6 +101,7 @@ export function readOutlineText16(data: Buffer, start: number, units: AllegroUni
       // 0x03 属性节点同样通过 next 参与链校验。
       key = u32(data, at + 8);
       const head = u32(data, at);
+      if (pin && head !== 0xf1010030 && head !== 0xf0010030) continue;
       // 0x06 的 02 标志字串属于板级 ETCH 文字链，普通 00 字串仍由 collectEtchTexts 负责。
       const etch = !pkg && (head & 0xffffff) === 0x060030 && (head >>> 24) < copperCount;
       const assembly = (head === 0xfc0d0030 || head === 0xfd0d0030) && films.has(head >>> 16);
@@ -61,7 +112,7 @@ export function readOutlineText16(data: Buffer, start: number, units: AllegroUni
       const value = (head === 0xfa020030 || head === 0xfb020030) && films.has(head >>> 16);
       if ((head === 0xf0010030 || head === 0xf1010030) &&
           films.has(head === 0xf0010030 ? 0xf609 : 0xf709) && !films.has(head >>> 16)) continue;
-      const supported = view ? films.has(head >>> 16) : pkg ? packageSilk || ref || value || boardLabel
+      const supported = view ? (head & 65535) === 0x30 && films.has(head >>> 16) : pkg ? packageSilk || ref || value || boardLabel
         : etch || head === 0xfd010030 || head === 0xf0010030 || head === 0xf1010030 ||
           (packageSilk && silkFaces.has(head === 0xf6090030));
       if (!supported || at + 40 > data.length) continue;
@@ -112,10 +163,27 @@ export function readOutlineText16(data: Buffer, start: number, units: AllegroUni
     }
     return pending;
   }
+  // 引脚链必须完整回到放置实例。每个文字链另以引脚自身为尾键。
+  function pinLabels(at: number, owner: number): AllegroText[] {
+    const ids = new Set<number>();
+    for (let k = u32(data,at+40); k !== owner;) {
+      const p = pins.get(k) ?? -1;
+      if (p < 0 || ids.has(k) || u32(data,p+24) !== owner) return [];
+      ids.add(k);
+      k = u32(data,p+20);
+    }
+    const result: AllegroText[] = [];
+    for (const id of ids) {
+      const first = u32(data,pins.get(id)!+52);
+      for (const label of chain(first,id,true,true)) result.push(label);
+    }
+    return result;
+  }
   const labels = chain(u32(data, 0x90), u32(data, 0x8c), false);
   for (const [key, at] of instances) {
     // 0x2d 的 +44 是放置文字首键，结束键必须是该实例自身。
     if (at >= 0) for (const label of chain(u32(data, at + 44), key, true)) labels.push(label);
+    if (pinTexts && at >= 0) for (const label of pinLabels(at,key)) labels.push(label);
   }
   return labels;
 }

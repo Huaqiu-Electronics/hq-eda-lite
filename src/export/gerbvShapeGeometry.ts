@@ -370,13 +370,15 @@ export function axisAlignedRectMmFromSegs(
   segs: SegInput[],
 ): { cx: number; cy: number; w: number; h: number } | null {
   if (segs.length !== 4) return null;
-  for (const s of segs) {
-    // segment_type 1 = 直线；允许 0 默认。
+  // 正式表为整数 DBU。哪怕一端偏移一个单位，也要按原有斜边出图。
+  // 四条非零直边须首尾相连，水平和垂直交替，才能以矩形替代原轮廓。
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i]!;
+    const next = segs[(i + 1) % segs.length]!;
     if (s.st !== 1 && s.st !== 0) return null;
-    const ax = Math.abs(s.x1 - s.x2);
-    const ay = Math.abs(s.y1 - s.y2);
-    // 非轴对齐（斜边）
-    if (ax > 1 && ay > 1) return null;
+    if (s.x2 !== next.x1 || s.y2 !== next.y1) return null;
+    const vertical = s.x1 === s.x2;
+    if (vertical === (s.y1 === s.y2) || vertical === (next.x1 === next.x2)) return null;
   }
   let minX = Infinity;
   let minY = Infinity;

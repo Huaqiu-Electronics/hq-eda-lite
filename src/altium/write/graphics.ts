@@ -1,7 +1,9 @@
-import type { AltiumBoard, AltiumLine, AltiumPt } from "../types.js";
+import type { AltiumArc, AltiumBoard, AltiumLine, AltiumPt, AltiumSheet } from "../types.js";
 import { AltiumFontType, AltiumStrokeFont } from "../types.js";
 import { isAltiumCopperLayer, LayerType, mapAltiumLayerId, mmToStore } from "../layers.js";
 import { TableId, WriteCtx } from "./context.js";
+import { auToMmTrack } from "../util.js";
+import { writeRoutedArc } from "./traces.js";
 import { maskContour } from "./maskContour.js";
 import { resolveFontId } from "./fonts.js";
 
@@ -51,6 +53,33 @@ export function writeLine(
   ctx.stats.lineWritten++;
 }
 
+/** 将丝印开弧按图纸原点投影。缺原点或投影退化时，由调用方保留源几何。 */
+function projectOpenArc(arc: AltiumArc, sheet: AltiumSheet) {
+  const origin = sheet.originAu;
+  if (!origin || arc.keepout || (arc.altiumLayer !== 33 && arc.altiumLayer !== 34)) return;
+  const au = (mm: number) => Math.round(mm * 10000 / 0.0254);
+  const r = au(arc.radiusMm);
+  const x = au(arc.cxMm) - origin.x;
+  const y = au(arc.cyMm) - origin.y;
+  // 同 V5 llround，先在源整数网格上构造两个端点，负半格远离零取整。
+  const round = (v: number) => Math.sign(v) * Math.round(Math.abs(v));
+  const offset = (deg: number) => {
+    const a = deg * (Math.PI / 180);
+    return { dx: round(r * Math.cos(a)), dy: round(r * Math.sin(a)) };
+  };
+  const start = offset(arc.startDeg);
+  const end = offset(arc.endDeg);
+  const x1 = sheet.xMm + auToMmTrack(x + start.dx);
+  const y1 = sheet.yMm + auToMmTrack(y + start.dy);
+  const x2 = sheet.xMm + auToMmTrack(x + end.dx);
+  const y2 = sheet.yMm + auToMmTrack(y + end.dy);
+  // IJ 是起点到圆心的向量，独立取整，不能用两个投影点相减。
+  const i = auToMmTrack(-start.dx);
+  const j = auToMmTrack(-start.dy);
+  if ((x1 === x2 && y1 === y2) || (!i && !j)) return;
+  return { x1, y1, x2, y2, cxMm: x1 + i, cyMm: y1 + j, radiusMm: Math.hypot(i, j) };
+}
+
 export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
   const copper = ctx.copper;
   const stackCu = src.stack.copper;
@@ -63,11 +92,29 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
     writeLine(ctx, line.x1Mm, line.y1Mm, line.x2Mm, line.y2Mm, line.widthMm, layerId);
   }
 
-  for (const arc of src.arcs) {
+  for (const source of src.arcs) {
+    let arc = source;
+    const origin = src.sheet.originAu;
+    if (origin && arc.fullCircle && !arc.keepout && (arc.altiumLayer === 33 || arc.altiumLayer === 34)) {
+      // 先投影最右端的起点与独立的半径，再还原正式圆心。保留小于绘图格的实体。
+      const au = (mm: number) => Math.round(mm * 10000 / 0.0254);
+      const r = au(arc.radiusMm);
+      const radiusMm = auToMmTrack(r);
+      if (radiusMm > 0) {
+        arc = { ...source, radiusMm,
+          cxMm: src.sheet.xMm + auToMmTrack(au(source.cxMm) + r - origin.x) - radiusMm,
+          cyMm: src.sheet.yMm + auToMmTrack(au(source.cyMm) - origin.y) };
+      }
+    }
     const layerId = mapAltiumLayerId(arc.altiumLayer, copper, stackCu);
     if (layerId == null || !(arc.radiusMm > 0)) continue;
     // 铜层禁布由源 KEEPOUT 指定。有效整圆不能因笔宽较小而被删除。
     if (isAltiumCopperLayer(arc.altiumLayer) && arc.keepout) {
+      continue;
+    }
+    // 带网铜弧已具有唯一路径，不重复写入图形。阻焊投影仍单独消费源弧。
+    if (writeRoutedArc(ctx, arc)) {
+      ++ctx.stats.arcWritten;
       continue;
     }
     // Overlay 整圆 Arc：一律 graphic_path 暗描边（正式 WIDTH）。
@@ -85,10 +132,16 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
       x2 = arc.cxMm - arc.radiusMm;
       y2 = arc.cyMm;
     } else {
-      x1 = arc.cxMm + arc.radiusMm * Math.cos(rad(arc.startDeg));
-      y1 = arc.cyMm + arc.radiusMm * Math.sin(rad(arc.startDeg));
-      x2 = arc.cxMm + arc.radiusMm * Math.cos(rad(arc.endDeg));
-      y2 = arc.cyMm + arc.radiusMm * Math.sin(rad(arc.endDeg));
+      const projected = projectOpenArc(arc, src.sheet);
+      if (projected) {
+        ({ x1, y1, x2, y2 } = projected);
+        arc = { ...arc, cxMm: projected.cxMm, cyMm: projected.cyMm, radiusMm: projected.radiusMm };
+      } else {
+        x1 = arc.cxMm + arc.radiusMm * Math.cos(rad(arc.startDeg));
+        y1 = arc.cyMm + arc.radiusMm * Math.sin(rad(arc.startDeg));
+        x2 = arc.cxMm + arc.radiusMm * Math.cos(rad(arc.endDeg));
+        y2 = arc.cyMm + arc.radiusMm * Math.sin(rad(arc.endDeg));
+      }
     }
     const minX = Math.min(x1, x2, arc.cxMm - arc.radiusMm);
     const minY = Math.min(y1, y2, arc.cyMm - arc.radiusMm);

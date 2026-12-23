@@ -393,3 +393,72 @@ test("rectangular silk paths stay regions and only explicit Fill flashes", () =>
   assert.equal(silk.match(/G36[*]/g)?.length, 1);
   assert.equal(silk.match(/D03[*]/g)?.length, 1);
 });
+
+test("explicit zero copper and drill keep mask expansion but add no copper or holes", () => {
+  for (const source of ["binary", "ascii"]) {
+    const src = emptyAltiumBoard();
+    if (source === "ascii") {
+      const props = new Map(Object.entries({
+        LAYER: "MULTILAYER", XSIZE: "0mil", YSIZE: "+0.000mm", HOLESIZE: "0",
+        CSEV: "2", CSE: "4mil", SHAPE: "ROUND",
+      }));
+      assert.ok(commitAsciiPad(props, [], src.pads, {maxMidIdx: 0, hasBottom: false}));
+    } else {
+      // Pads6 显式零轴和零孔，手动外扩为 40000 AU。
+      const body = Buffer.alloc(103);
+      body[0] = 74;
+      body.fill(1, 49, 52);
+      body.writeInt32LE(40000, 90);
+      body[102] = 2;
+      const header = Buffer.alloc(21);
+      header[0] = 2;
+      header.writeUInt32LE(body.length, 17);
+      parseAltiumPads(Buffer.concat([header, body, Buffer.alloc(4)]), [], src.pads, null);
+    }
+    const pad = src.pads[0]!;
+    assert.deepEqual([pad.sizeXMm, pad.sizeYMm, pad.drillMm], [0, 0, 0]);
+    const edit = new BoardEdit(buildEmptyHqpcbx(2));
+    pushAltiumToBoard(src, edit);
+    const saved = new BoardEdit(edit.serialize());
+    assert.equal(saved.rows("drill_geometry").length, 0);
+    // 每面均按 2 × 4 mil 开窗。回读后不允许额外的铜层或锡膏图形。
+    const rows = saved.rows("pad_geometry");
+    assert.deepEqual(rows.map(r => r.layer_scope).sort(), ["Solder_Bottom", "Solder_Top"]);
+    assert.deepEqual(rows.map(r => Number(r.width_mm)), [203200, 203200]);
+  }
+});
+
+test("missing or invalid dimensions cannot turn into an explicit zero pad", () => {
+  const base = {LAYER: "MULTILAYER", XSIZE: "0mil", YSIZE: "0mil", CSEV: "2", CSE: "5mil"};
+  for (const patch of [{XSIZE: ""}, {YSIZE: "?"}, {XSIZE: "0inchx"}, {HOLESIZE: "-1mil"},
+      {XSIZE: "0.000001mil"}, {TOPXSIZE: "-5mil"}, {LAYER: "MECHANICAL16"}]) {
+    const fields = new Map(Object.entries({...base, ...patch}));
+    if (!fields.get("XSIZE")) fields.delete("XSIZE");
+    assert.equal(commitAsciiPad(fields, [], [], {maxMidIdx: 0, hasBottom: false}), false);
+  }
+});
+
+test("ASCII split mask fields keep explicit zero when top expansion has no cached value", () => {
+  function pad(cse: string, manual: string | undefined, layers: string[]) {
+    const props = new Map([["LAYER","TOP"],["XSIZE","40mil"],["YSIZE","40mil"],
+      ["CSEV","2"],["CSE",cse],["CUSE","TRUE"],["CSB","3mil"]]);
+    if (manual !== undefined) props.set("SOLDERMASKEXPANSION_MANUAL", manual);
+    layers.forEach((layer,i) => props.set(`SPM${i}.LAYER`,layer));
+    const pads: AltiumPad[] = [];
+    assert.ok(commitAsciiPad(props, [], pads, {maxMidIdx:0, hasBottom:false}));
+    return pads[0]!;
+  }
+  // 不从另一面的独立开窗或锡膏层读取顶面尺寸。
+  const split = ["TOPPASTE","BOTTOMSOLDER"];
+  const reserved = "-99998.9999mil";
+  const opened = pad(reserved,"0mil",split);
+  assert.equal(opened.solderExpMm,0);
+  assert.equal(opened.solderFromRule,false);
+  assert.equal(opened.solderExpBotMm,0.0762);
+  // 普通缩窗、非零缓存、独立顶层和没有声明零值的情况保持各自语义。
+  assert.equal(pad("-2mil","0mil",split).solderExpMm,-0.0508);
+  assert.equal(pad("4mil","0mil",split).solderExpMm,0.1016);
+  assert.equal(pad(reserved,"3mil",split).solderExpMm,0.0762);
+  assert.equal(pad(reserved,"0mil",["TOPPASTE","topsolder"]).solderExpMm,pad(reserved,"0mil",[]).solderExpMm);
+  for (const value of [undefined,"","invalid"]) assert.ok(pad(reserved,value,split).solderExpMm < 0);
+});

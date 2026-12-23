@@ -95,27 +95,21 @@ function stackKey(
             : pad.altiumLayer === 32
               ? "b"
               : "t";
-  // _ru0 = 导出勿按走线启发丢 mid（无 APAD6，或已有 _um 逐层标志）。
-  // _ru1 = 启用 Remove Unused 但无 APAD6/um，导出按走线启发。
-  // _um = 内层「已移除」位：仍写入 mid 几何供铺铜开窗；toGerbv 按位跳过暗闪
-  //（AD024 安装孔：删 mid 几何会丢开窗 → In* file2_only≈5.1mm）。
-  // APAD6 位全 0 仍走 _ru0（AD024：_ru1 会误删内层盘抬 XOR）。
-  // `_um` 位序 = 物理铜序（remap AltiumLayer−1 → stack.copper；AD046 Mid 重排）。
+  // 将源层号映射为物理顺序。仅显式 REMOVEDPADS 位禁止闪盘，缺省时保留。
   const umBits = remapUnusedMidToPhysical(pad.unusedMidRemoved, stackCu);
   const um =
     umBits && umBits.some(Boolean)
       ? `_um${umBits.map((v) => (v ? 1 : 0)).join("")}`
       : "";
-  const ru = pad.removeUnusedPadShapes && !pad.unusedMidRemoved ? 1 : 0;
   const mb = pad.solderBotFromCuse
-    ? `b${pad.solderExpBotMm.toFixed(4)}`
+    ? `b${pad.solderExpBotMm.toFixed(6)}`
     : "";
   const tn = `${pad.tentSolder ? 1 : 0}${pad.tentSolderBot ? "b" : ""}`;
   const fh = pad.solderFromHoleEdge ? 1 : 0;
   const pl = pad.plated === false ? 0 : 1;
   const off =
     Math.abs(pad.holeOffsetXMm) > 1e-12 || Math.abs(pad.holeOffsetYMm) > 1e-12
-      ? `_o${pad.holeOffsetXMm.toFixed(4)},${pad.holeOffsetYMm.toFixed(4)}`
+      ? `_o${pad.holeOffsetXMm.toFixed(6)},${pad.holeOffsetYMm.toFixed(6)}`
       : "";
   const slotA =
     Math.abs(pad.slotAngleDeg) > 1e-9 ? `_slot${pad.slotAngleDeg}` : "";
@@ -123,7 +117,8 @@ function stackKey(
   const midL = pad.sizeMidXByLayer
     ? `_ml${pad.sizeMidXByLayer.map((v, i) => (i ? (v ?? "").toString() : "")).join(",")}`
     : "";
-  return `ad_${shapeTag}_${pad.sizeXMm.toFixed(4)}x${pad.sizeYMm.toFixed(4)}_t${pad.sizeTopXMm.toFixed(3)}x${pad.sizeTopYMm.toFixed(3)}_i${pad.sizeMidXMm.toFixed(3)}x${pad.sizeMidYMm.toFixed(3)}_b${pad.sizeBotXMm.toFixed(3)}x${pad.sizeBotYMm.toFixed(3)}_st${pad.shapeTop}sm${pad.shapeMid}sb${pad.shapeBot}_r${pad.cornerRMm.toFixed(4)}_d${pad.drillMm.toFixed(4)}_s${pad.slotLenMm.toFixed(4)}_m${pad.solderExpMm.toFixed(4)}${pad.solderFromRule ? "r" : "m"}${mb}_p${pad.pasteExpMm.toFixed(4)}${pad.pasteFromRule ? "r" : "m"}_${side}${pad.thruHole ? 1 : 0}_h${pad.holeOnlyPad ? 1 : 0}_pl${pl}_tn${tn}_fh${fh}_ru${ru}${um}${off}${slotA}${sq}${midL}`;
+  // 分层尺寸按 DBU 精度入键，不能把相差一个制造网格的两个轴合并。
+  return `ad_${shapeTag}_${pad.sizeXMm.toFixed(6)}x${pad.sizeYMm.toFixed(6)}_t${pad.sizeTopXMm.toFixed(6)}x${pad.sizeTopYMm.toFixed(6)}_i${pad.sizeMidXMm.toFixed(6)}x${pad.sizeMidYMm.toFixed(6)}_b${pad.sizeBotXMm.toFixed(6)}x${pad.sizeBotYMm.toFixed(6)}_st${pad.shapeTop}sm${pad.shapeMid}sb${pad.shapeBot}_r${pad.cornerRMm.toFixed(6)}_d${pad.drillMm.toFixed(6)}_s${pad.slotLenMm.toFixed(6)}_m${pad.solderExpMm.toFixed(6)}${pad.solderFromRule ? "r" : "m"}${mb}_p${pad.pasteExpMm.toFixed(6)}${pad.pasteFromRule ? "r" : "m"}_${side}${pad.thruHole ? 1 : 0}_h${pad.holeOnlyPad ? 1 : 0}_pl${pl}_tn${tn}_fh${fh}${um}${off}${slotA}${sq}${midL}`;
 }
 
 function padGeomTypes(pad: AltiumPad): {
@@ -259,8 +254,8 @@ function ensureStack(
   const copper = ctx.copper;
   const topCu = LayerType.Conductor1;
   const botCu = topCu + copper - 1;
-  const openings = solderLayer(pad.altiumLayer) == null && pad.thruHole && !pad.slotRect && !pad.slotLenMm
-    ? planeOpenings(ctx.src, pad.planeContact, pad.netName, pad.drillMm, topCu, botCu) : [];
+  const openings = solderLayer(pad.altiumLayer) == null && pad.thruHole
+    ? planeOpenings(ctx.src, pad.planeContact, pad.netName, pad.drillMm, topCu, botCu, pad.slotLenMm, pad.slotRect) : [];
   const maskLayer = solderLayer(pad.altiumLayer);
   // 工艺层自身就是开窗尺寸。其它焊盘先求值再复用，避免相同铜盘共享不同开窗。
   const maskExpTop = maskLayer == null ? padExpandMm(ctx.src, pad, true) : 0;
@@ -613,6 +608,11 @@ export function writePads(ctx: WriteCtx, src: AltiumBoard): void {
   const topCu: number = LayerType.Conductor1;
   const botCu: number = topCu + ctx.copper - 1;
 
+  // Logos and mechanical components can have a footprint but no electrical pads.
+  // Append them so existing definitions and pad IDs keep their allocation order.
+  for (const ci of ctx.compIdByIndex.keys()) {
+    if (!byComp.has(ci)) byComp.set(ci, []);
+  }
   for (const [ci, padIdxs] of byComp) {
     let compId = ci < 0 ? freeCompId : ctx.compIdByIndex.get(ci);
     let parentNode = ci < 0 ? freeCompNode : ctx.compNodeByIndex.get(ci);

@@ -14,15 +14,15 @@ function localDate(): string {
     .map(n => String(n).padStart(2, "0")).join("-");
 }
 
-for (const mode of ["lite", "v5"]) {
+for (const mode of ["lite", "v5"]) for (const width of [0, 0.02]) {
   const cli = process.env.HQPCB_CLI;
-  test(`KiCad ${mode} 带描边阻焊多边形保留内孔，板级日期在导入时展开`, {
+  test(`KiCad ${mode} 线宽 ${width} mm 的阻焊多边形保留内孔，板级日期在导入时展开`, {
     skip: mode === "v5" && !cli,
   }, t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-mask-polygon-"));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const pcb = path.join(dir, "mask.kicad_pcb"), hq = path.join(dir, "mask.hqpcbx");
-    // 往返割线连接外环和内孔，线宽为 0.02 mm。孔内另有一个独立开窗。
+    // 往返割线连接外环和内孔，分别验证零线宽和正线宽。孔内另有一个独立开窗。
     fs.writeFileSync(pcb, `(kicad_pcb (version 20241229) (generator "pcbnew")
       (title_block (date "2001-02-03"))
       (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user) (1 "F.Mask" user))
@@ -31,7 +31,7 @@ for (const mode of ["lite", "v5"]) {
         (effects (font (size 1 1) (thickness 0.15))))
       (gr_poly (pts (xy 1 1) (xy 5 1) (xy 5 5) (xy 1 5) (xy 1 1)
         (xy 2 2) (xy 2 4) (xy 4 4) (xy 4 2) (xy 2 2) (xy 1 1))
-        (stroke (width 0.02) (type solid)) (fill yes) (layer "F.Mask"))
+        (stroke (width ${width}) (type solid)) (fill yes) (layer "F.Mask"))
       (gr_poly (pts (xy 2.5 2.5) (xy 3.5 2.5) (xy 3.5 3.5) (xy 2.5 3.5))
         (stroke (width 0) (type solid)) (fill yes) (layer "F.Mask")))`);
     const start = localDate();
@@ -47,8 +47,8 @@ for (const mode of ["lite", "v5"]) {
     assert.deepEqual(contours.map(c => Number(c.contour_type)).sort(), [1, 1, 2]);
     const xs = p.rows("area_figure_segment").filter(s => contours.some(c => c.id === s.contour_id))
       .map(s => Number(s.x1));
-    // 线宽的一半加 5 微米外侧误差。成面后不再保留重复的描边路径。
-    assert.deepEqual([Math.min(...xs), Math.max(...xs)], [985000, 5015000]);
+    // 有描边时用半线宽加 5 微米外侧误差。成面后不再保留重复的描边路径。
+    assert.deepEqual([Math.min(...xs), Math.max(...xs)], width ? [985000, 5015000] : [1000000, 5000000]);
     assert.ok(p.rows("graphic_path").every(g => Number(g.layer_id) !== 1000));
     const mask = projectToGerberFiles(p).files.find(f => f.name === "Soldermask_Top.GBR");
     assert.ok(mask);

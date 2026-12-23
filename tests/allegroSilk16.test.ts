@@ -1,6 +1,9 @@
+import { projectFilms172 } from "../src/allegro/films172.js";
 import { drawingShapes16 } from "../src/allegro/drawingShapes16.js";
 import { linkBases16 } from "../src/allegro/baseLinks16.js";
-import type { AllegroPoly } from "../src/allegro/types.js";
+import { readPins } from "../src/allegro/padScan.js";
+import { NativeIndex } from "../src/allegro/objects.js";
+import { type AllegroBoard, emptyPt, type AllegroPoly } from "../src/allegro/types.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { silkFilm16 } from "../src/allegro/silkFilm16.js";
@@ -16,9 +19,16 @@ function put(b: Buffer, at: number, ...words: number[]) {
 function run(b: Buffer) {
   const board = { units, comps: [], copperCount: 2, plotNegByLayer: [false, false], filmOutlineByLayer: [true, true] };
   const widths = new Map<string, number>();
-  const { placed, outlines, silkFaces, outlineFilms, drawingFilms } = silkFilm16(b, 192, board, widths);
+  const { placed, outlines, silkFaces, outlineFilms, drawingFilms, processFilms } = silkFilm16(b, 192, board, widths);
   const lines = silkLines16(b, board, 192, placed, widths, outlineFilms, drawingFilms);
   const drawings = drawingShapes16(b, 192, board, placed, drawingFilms);
+  // 与正式导入保持一致，独立工艺片使用本片的板级与实例链及笔宽。
+  for (const target of processFilms?.values() ?? []) {
+    if (!target?.boardLayers) continue;
+    const members = new Map([...target.boardLayers].map(c => [c,target]));
+    lines.unshift(...silkLines16(b,board,192,placed,widths,[],members,target));
+    drawings.push(...drawingShapes16(b,192,board,placed,members));
+  }
   return { drawings, lines, placed, outlines, board, widths, silkFaces };
 }
 
@@ -63,7 +73,8 @@ test("Native16 placed silk retains thin strokes, signed coordinates and the orig
 test("Native16 text is selected by placement and reciprocal references, even for an unnamed part", () => {
   const b = placedSource();
   put(b, 300, 95);
-  put(b, 512, 0x80036, 120, 0, 1);
+  put(b,0xd4,119,120);
+  put(b,512,0x80036,120,119,1);
   put(b, 548, 500, 400, 100);
   put(b, 600, 0xfa0d0030, 95, 92, 96, 0, 0x01010001, -500, 300);
   put(b, 660, 0xfa0d0031, 96, 95, -500, 300, 3 << 16);
@@ -88,6 +99,44 @@ function filmSource(codes: number[], width = 104) {
   return b;
 }
 
+test("独立板框的默认笔宽不得读取内嵌名称", () => {
+  for (const magic of [0x130204,0x130c03,0x131003,0x131504]) {
+    const data = filmSource([0xfd01],123);
+    put(data,0,magic);
+    put(data,292,345);
+    const result = silkFilm16(data,192,run(data).board,new Map());
+    assert.equal(result.outlineFilms[0]?.widthMm,magic===0x131504 ? 0.123 : 0.345);
+  }
+});
+
+test("放置键相同时检查 COMP 回指，仍有两个合法候选时不发布", () => {
+  const data=placedSource();
+  put(data,268,201);
+  put(data,640,0x2d,92,91,202);
+  const read=()=>silkLines16(data,{units},192,new Set([92]),new Map(),[],new Map(),undefined,new Map([[92,201]]));
+  assert.equal(read().length,1);
+  put(data,652,201);
+  assert.equal(read().length,0);
+});
+
+test("copper text uses only the unique same-layer film and its versioned pen slot", () => {
+  for (const magic of [0x130204,0x130c03,0x131003,0x131504]) {
+    const b = filmSource([0x106,0x10c,0x112,0x101],123);
+    put(b,0,magic);
+    put(b,292,345);
+    // 内嵌命名时 +24 属于名称。16.6 的 +36 已是其它字段。
+    assert.equal(run(b).widths.get("ETCH/1"),magic === 0x131504 ? 0.123 : 0.345);
+    put(b,264,71);
+    put(b,512,0x38,71,60,72,0,0,123,0,0,345);
+    put(b,580,0x39,72,71,73);
+    [0x106,0x10c,0x112].forEach((c,i) => put(b,640+16*i,(c<<16)|0x3a,73+i,i===2 ? 72 : 74+i));
+    assert.equal(run(b).widths.has("ETCH/1"),false);
+  }
+  for (const codes of [[0x106,0x10c,0x12],[0x106,0x10c],[0x106,0x10c,0x112,0x06]]) {
+    assert.equal(run(filmSource(codes)).widths.has("ETCH/1"),false);
+  }
+});
+
 test("Native16 film membership selects separate outline paths and preserves zero-width exclusions", () => {
   const copper = [0xfd01,0x106,0x10c,0x112];
   const board = run(filmSource(copper));
@@ -99,8 +148,8 @@ test("Native16 film membership selects separate outline paths and preserves zero
   assert.deepEqual(run(filmSource([...copper,0xf101])).outlines, []);
   assert.deepEqual(run(filmSource([0xfd01,0x106,0x10c,0x12])).outlines, []);
   const mask = run(filmSource([0xfd01,0xfc12,0xfc0c,0xf309,0xed01]));
-  assert.deepEqual(mask.outlines.map(g=>[g.use,g.onBottom]), [["soldermask",true]]);
-  assert.equal(run(filmSource([0xfd01,0xfb12,0xfb0c,0xed09])).outlines[0]!.use, "pastemask");
+  assert.deepEqual(mask.drawings.map(g=>[g.use,g.onBottom]), [["soldermask",true]]);
+  assert.equal(run(filmSource([0xfd01,0xfb12,0xfb0c,0xed09])).drawings[0]!.use, "pastemask");
   const silk = filmSource([0xf001,0xf609,0xfd01,0xfa0d]);
   assert.equal(run(silk).widths.get("SILK_BOTTOM"),0.104);
   put(silk,328,90);
@@ -122,7 +171,7 @@ test("Native16 BASE follows the live slots of a single network and preserves act
     const pours: AllegroPoly[] = [11,12].map(sourceKey => ({
       sourceKey, layerIndex: 0, netName: "GND", pts: [], holes: [[]],
     }));
-    linkBases16(data, 256, { units, pours, nets: [{ key: 71, name: "GND" }] });
+    linkBases16(data, 256, { units, pours, copperCount: 2, nets: [{ key: 71, name: "GND" }] });
     return pours;
   }
   // A separate 0x26 object may occur between the boundary and the member table.
@@ -130,6 +179,21 @@ test("Native16 BASE follows the live slots of a single network and preserves act
   put(tableBridge,304,84);
   put(tableBridge,1200,0x26,84,82,99,0);
   assert.ok(decode(tableBridge).every(p => p.sourceOuter?.length === 5));
+  // 多级 next 必须到达同一回指表。第二跳的断链、循环和键冲突全部拒绝。
+  const chain = Buffer.from(tableBridge);
+  put(chain,1208,85);
+  put(chain,1220,0x26,85,82,91,0);
+  assert.deepEqual(decode(chain), decode(buf));
+  for (const next of [0,84,85,86]) {
+    const bad = Buffer.from(chain);
+    put(bad,1228,next);
+    assert.ok(decode(bad).every(p => !p.sourceOuter));
+  }
+  for (const kind of [0x26,0xc002c]) {
+    const bad = Buffer.from(chain);
+    put(bad,1240,kind,85,82,0,0,83);
+    assert.ok(decode(bad).every(p => !p.sourceOuter));
+  }
   put(tableBridge,1208,83);
   assert.ok(decode(tableBridge).every(p => !p.sourceOuter));
   put(tableBridge,1208,82);
@@ -164,6 +228,23 @@ test("Native16 BASE follows the live slots of a single network and preserves act
     const stroked = Buffer.from(detached);
     put(stroked,offset,17);
     assert.ok(decode(stroked).every(p => !p.sourceOuter && !p.sourceHoles));
+  }
+  // 带位 30 的 0x15 仍为直线，永久孔中的一条合法短边不能使整组失联。
+  const flagged = Buffer.from(pages);
+  put(flagged,1280,0x40000015);
+  assert.deepEqual(decode(flagged),decode(pages));
+  for (const [at,value] of [[1280,0x20000015],[1292,81],[1300,1],[1304,21]] as const) {
+    const invalid = Buffer.from(flagged);
+    put(invalid,at,value);
+    assert.ok(decode(invalid).every(p => !p.sourceOuter && !p.sourceHoles));
+  }
+  // 层号等于叠层数时无效。相同键落在另一有效层时仍须拒绝歧义。
+  for (const [tag,key] of [[0x060028,11],[0x150028,81],[0x150034,87]] as const) {
+    const duplicate = Buffer.from(pages);
+    put(duplicate,2300,tag | (2 << 24),key,81,81);
+    assert.deepEqual(decode(duplicate),decode(pages));
+    put(duplicate,2300,tag | (1 << 24));
+    assert.ok(decode(duplicate).every(p => !p.sourceOuter && !p.sourceHoles));
   }
   const multiPage=decode(pages);
   assert.equal(multiPage[0]!.sourceOuter,multiPage[1]!.sourceOuter);
@@ -258,7 +339,8 @@ test("Native16 projects LINE on PIN-only mask and paste films using explicit wid
 test("Native16 board-owned PACKAGE text requires a resolved film and reciprocal string", () => {
   const b = filmSource([0xfd01,0xf101,0xf709]);
   put(b,0x8c,94,95);
-  put(b,512,0x80036,120,0,1);
+  put(b,0xd4,119,120);
+  put(b,512,0x80036,120,119,1);
   put(b,548,500,400,100);
   put(b,568,50);
   put(b,600,0xf7090030,95,94,96,0,0x10001,-500,300,0,225000);
@@ -402,4 +484,100 @@ test("Native16 placement film uses complete membership, rotated FRECT and source
   const paths = silkLines16(fixture,board,192,run(fixture).placed,widths,[],members,view);
   assert.deepEqual(paths.map(g => g.widthMm),[0.001]);
   assert.ok(paths.every(g => g.use === "placement"));
+});
+
+// 17.2 uses the same reciprocal FILM groups as Native16 but different object offsets.
+function filmBoard172(b: Buffer) {
+  const board = { ...run(b).board, gfx:[], texts:[], vias:[{
+    layerGeometries: [0,-1,-2,-3,-4].map(layerIndex => ({ layerIndex })),
+  }] } as unknown as import("../src/allegro/types.js").AllegroBoard;
+  projectFilms172(b,192,board);
+  return board;
+}
+
+test("17.2 PIN mask excludes only that side's VIA slot and requires an intact group", () => {
+  const mask = (codes: number[]) => {
+    const b = filmSource(codes);
+    put(b,0,0x140400);
+    return b;
+  };
+  const members = [0xfd01,0xfc0c,0xf309];
+  const b = mask(members);
+  const slots = (data: Buffer) => filmBoard172(data).vias[0]!.layerGeometries.map(l => l.layerIndex);
+  assert.deepEqual(slots(b),[0,-1,-3,-4]);
+  assert.deepEqual(slots(mask([...members,0xfc12])),[0,-1,-2,-3,-4]);
+  put(b,328,1001);
+  assert.deepEqual(slots(b),[0,-1,-2,-3,-4]);
+});
+
+test("17.2 outline uses LINE +24 and exact edge widths; STR_WRAP strips its terminator", () => {
+  const b = filmSource([0xfd01,0xfb0d,0xf709],10);
+  put(b,0,0x140400);
+  put(b,0x5c,120,121);
+  put(b,496,0xfd010014,121,120,120,0,0,122);
+  put(b,536,0x15,122,121,121,0,0,0,-2000,3000,4000,3000);
+  put(b,0x8c,150,151);
+  put(b,600,0xf7090030,151,150,150,0,0x30001,0,152,0,0,1500,-500,0,90000);
+  put(b,660,0xf7090031,152,151,1500,-500,0x30000,0x3241);
+  put(b,724,0x80036,170,0,0,1);
+  put(b,764,700,500,200,0,0,100);
+  const board = filmBoard172(b);
+  assert.deepEqual(board.gfx.map(g => [g.use,g.widthMm,g.pts[0]!.xMm]),[["silk",0.01,-2]]);
+  assert.deepEqual(board.texts.map(t => [t.text,t.align,t.angleDeg,t.yMm]),[["A2","center",90,-0.5]]);
+  put(b,560,35);
+  assert.equal(filmBoard172(b).gfx[0]!.widthMm,0.035);
+  put(b,548,999);
+  put(b,668,999);
+  assert.deepEqual(filmBoard172(b).gfx,[]);
+  assert.deepEqual(filmBoard172(b).texts,[]);
+});
+
+test("工艺片保持带状态 RECT 的后继、SHAPE 的弧弦孔和完整父链", () => {
+  const b = filmSource([0xfd01,0xfd0c,0xee01]);
+  put(b,0x78,93);
+  put(b,512,0xfd0a0224,93,91,90);
+  put(b,0x54,110,111);
+  put(b,568,0xee010228,111,110,110,0,0,0,115,112,0,1);
+  put(b,620,21,112,113,111,0,0,0,0,1000,0);
+  put(b,668,21,113,114,111,0,0,1000,0,0,1000);
+  put(b,716,21,114,111,111,0,0,0,1000,0,0);
+  put(b,764,0xee010034,115,111,111,0,116);
+  put(b,804,1,116,117,115,0,0,100,200,300,200);
+  [200,200,100].forEach((value,i) => {
+    const bits = Buffer.alloc(8);
+    bits.writeDoubleLE(value);
+    put(b,844+i*8,bits.readUInt32LE(4),bits.readUInt32LE());
+  });
+  put(b,896,22,117,115,115,0,0,300,200,100,200);
+  const figures = run(b).drawings;
+  assert.deepEqual(figures.map(g => g.pts.length),[4,3]);
+  assert.deepEqual(figures[1]!.holes![0]!.map(p => p.isArc),[true,false]);
+  // 拒绝断链、错父键、两直线折返和不闭合的弦。
+  for (const [at,n] of [[520,93],[524,110],[804,21],[908,111],[928,101]] as const) {
+    const bad = Buffer.from(b);
+    put(bad,at,n);
+    assert.equal(run(bad).drawings.length,1);
+  }
+});
+
+test("空钢网槽不按名称展开，也不缩放铜 FIG22", () => {
+  const b = Buffer.alloc(768);
+  put(b,192,0x2d,101);
+  put(b,232,102);
+  put(b,288,0x32,102,0,0,0,101,101,0,103);
+  put(b,384,0x0d,103,201,0,0,0,104);
+  put(b,480,0x1c,104,0,202);
+  put(b,528,1<<16);
+  const names = new Map([[201,"1"],[202,"S315P4S130"]]);
+  const index = new NativeIndex(b,names,192);
+  index.owners.set(101,100);
+  const outline = [[0,0],[1,0],[0,1]].map(([xMm,yMm]) => ({...emptyPt(),xMm:xMm!,yMm:yMm!}));
+  const layers = [{layerIndex:0,sizeXMm:1,sizeYMm:1,figType:22,outline}];
+  const reader = {read: () => ({xMm:1,yMm:1,drillMm:0,figType:22,hasCopper:true,layers})};
+  for (const name of ["S315P4S130","R40_120P2S40","other"]) {
+    names.set(202,name);
+    const [pin] = readPins(index,{units,notes:[]} as unknown as AllegroBoard,reader);
+    assert.equal(pin!.stackName,name);
+    assert.deepEqual(pin!.layerGeometries.map(g => g.layerIndex),[0]);
+  }
 });

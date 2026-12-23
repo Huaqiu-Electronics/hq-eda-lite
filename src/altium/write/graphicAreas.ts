@@ -11,7 +11,7 @@ import { TableId, WriteCtx } from "./context.js";
 import { boardSolderExpandMm, ruleExpandMm } from "./pads.js";
 import { plotIslandRing } from "./copper.js";
 import { maskContour } from "./maskContour.js";
-import { offsetLinearMaskRegion, splitMaskBridge } from "./regionMask.js";
+import { maskEdgeSweep, offsetLinearMaskRegion, splitMaskBridge } from "./regionMask.js";
 import Clipper from "../../kicadToVenus/vendor/clipper.cjs";
 
 import { SOURCE_CIRCLE, SOURCE_PATH, fillCorners, closeRing, writeLine, writeAreaRing } from "./graphics.js";
@@ -310,7 +310,14 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
           const a = boundary[k]!;
           const b = boundary[(k + 1) % boundary.length]!;
           if (a.xMm === b.xMm && a.yMm === b.yMm) continue;
-          writeLine(ctx, a.xMm, a.yMm, b.xMm, b.yMm, 2 * regionMaskExp, side.mask);
+          // 自交时保留全部边的正片，原面的内孔不向各边重复分配。
+          const sweep = maskEdgeSweep(a, b, regionMaskExp, resolution);
+          if (sweep) {
+            writeAreaRing(ctx, sweep, side.mask, `altium_mask_edge_${i}_${k}`, { isFilled: true });
+          } else {
+            // 缺少有效分辨率时保留连续圆头描边。
+            writeLine(ctx, a.xMm, a.yMm, b.xMm, b.yMm, 2 * regionMaskExp, side.mask);
+          }
         }
       }
     }

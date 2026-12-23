@@ -3,12 +3,6 @@ import { isUnplacedOwned } from "../board/objectViews";
 import type { GerbvImage } from "./gerbvNative";
 import { circlePoly, type SegInput } from "./geomSample";
 import {
-  ALLEGRO_MACRO10_MM,
-  ALLEGRO_MACRO11_MM,
-  ALLEGRO_MACRO12_MM,
-  type AllegroFabNcPrim,
-} from "./allegroFabNcMacros";
-import {
   MM_TO_DBU,
   dbuMm,
   mm,
@@ -178,30 +172,36 @@ export function renderGraphicPaths(context: GerbvSession & GerbvCopperState & Ge
     const poly = circlePoly(ox, oy, rDbu, sampleOpts.circleSegments);
     strokePoly(img, poly.xs, poly.ys, widthMm, context.fromKicad);
   };
-  /** 金标 NCDRILL_FIGURE：MACRO11/10/12 = 环 + 工具号笔画，非空心 G03。 */
-  const flashAllegroFabNc = (
-    img: GerbvImage,
-    ox: number,
-    oy: number,
-    diamMm: number,
-    usage: string,
-  ) => {
-    const cx = dbuMm(ox);
-    const cy = dbuMm(oy);
-    // MH→MACRO10；工具 V→MACRO12；其余过孔→MACRO11。
-    const prims: AllegroFabNcPrim[] = usage.includes("allegro_fab_ncdrill12")
-      ? ALLEGRO_MACRO12_MM
-      : diamMm >= 1.8
-        ? ALLEGRO_MACRO10_MM
-        : ALLEGRO_MACRO11_MM;
-    for (const p of prims) {
-      if (p.t === "C") {
-        img.addFlashCircle(cx + p.x, cy + p.y, p.d);
-      } else {
-        img.addLine(cx + p.x1, cy + p.y1, cx + p.x2, cy + p.y2, p.w);
-      }
+  // 以正式父子关系确定孔标，不能按邻近位置、孔径或图层文字推测工具号。
+  const drillNodes = new Map<string,string>();
+  const drillLabels = new Map<string,string>();
+  if ([...pathMeta.values()].some(p => p.usage === "allegro_drill_symbol")) {
+    const nodes = proj.rows("object_node");
+    for (const row of nodes) {
+      const id = String(row.object_id);
+      if (pathMeta.get(id)?.usage === "allegro_drill_symbol") drillNodes.set(String(row.id),id);
     }
-  };
+    for (const row of nodes) {
+      const id = drillNodes.get(String(row.parent_node_id));
+      if (id) drillLabels.set(id,drillLabels.has(id) ? "" : String(row.object_id));
+    }
+  }
+  const labels = new Map(proj.rows("graphic_label").map(r => [String(r.id),r]));
+  function plotDrill(pid: string, img: GerbvImage, layer: number, x: number, y: number, d: number, w: number) {
+    const label = labels.get(drillLabels.get(pid) ?? "");
+    if (!label || !img.addFlashDrillSymbol || label.text?.length !== 1) return false;
+    // 若用户编辑了文字的位置、旋转或字形，仍按两个普通图元分别绘制。
+    if (cellInt(label,"layer_id") !== layer || cellNum(label,"origin_x_mm") !== x ||
+        cellNum(label,"origin_y_mm") !== y || cellNum(label,"rotation_deg") || cellInt(label,"is_mirrored") ||
+        label.stroke_font !== "allegro" || label.text_align !== "center" || label.text_baseline !== "center" ||
+        mm(cellNum(label,"stroke_width_mm")) !== w ||
+        ["font_size_mm","text_width_mm","text_height_mm"].some(k => cellNum(label,k) !== Math.round(d*MM_TO_DBU/2))) return false;
+    let grid = 0;
+    try { grid = Number(JSON.parse(label.properties_json || "{}").strokeGridMm); } catch { return false; }
+    if (!img.addFlashDrillSymbol(dbuMm(x),dbuMm(y),d,w,label.text,grid)) return false;
+    context.plottedDrillLabels.add(String(label.id));
+    return true;
+  }
   let hasProfileStrokes = false;
   for (const [pid, m] of pathMeta) {
     if (isUnplacedOwned(pins.owners, pid)) continue;
@@ -209,9 +209,8 @@ export function renderGraphicPaths(context: GerbvSession & GerbvCopperState & Ge
     // 1px file1_only 细缝。仅跳过真正零宽占位。勿把缺省线宽抬到 ≥0.05。
     if (m.closed && !(m.width > 1e-9)) continue;
     if (m.shape === PATH_SHAPE_CIRCLE && m.diam > 0) {
-      if (m.usage.includes("allegro_fab_ncdrill")) {
-        flashAllegroFabNc(ensure(m.layer), m.ox, m.oy, m.diam, m.usage);
-      } else if (
+      if (m.usage === "allegro_drill_symbol" && plotDrill(pid,ensure(m.layer),m.layer,m.ox,m.oy,m.diam,m.width)) continue;
+      if (
         maskAsPoly &&
         (m.layer === MASK_LAYER_TOP || m.layer === MASK_LAYER_BOTTOM)
       ) {

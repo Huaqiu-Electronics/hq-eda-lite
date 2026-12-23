@@ -2,8 +2,37 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { AllegroUnits, kAlgUnitMils, kAlgUnitMm } from "../src/allegro/units";
 import { mmToStore } from "../src/allegro/layers";
-import { positionDbu } from "../src/allegro/write/position";
+import { readBoundaryRing, voidCircle } from "../src/allegro/ring16";
+import { padContourDbu, positionDbu } from "../src/allegro/write/position";
 import { allegroRectHole } from "../src/export/gerbvPourApertures";
+
+test("永久整圆与 ACTUAL 的同一源圆心在半 DBU 处得到相同的三弧端点", () => {
+  const units = new AllegroUnits(kAlgUnitMils,1000);
+  const b = Buffer.alloc(96);
+  const x = 2672900, y = 3658400, r = 13865;
+  [1,11,12,12,0,0,x+r,y,x+r,y].forEach((v,i) => b.writeUInt32LE(v,4*i));
+  // Native16 的双精度字段按高字在前、字内小端保存。
+  [x,y,r].forEach((v,i) => {
+    const pair = Buffer.alloc(8);
+    pair.writeDoubleLE(v);
+    b.writeUInt32LE(pair.readUInt32LE(4),40+i*8);
+    b.writeUInt32LE(pair.readUInt32LE(0),44+i*8);
+  });
+  const base = readBoundaryRing(b,units,new Map([[11,0]]),12,11,"void",0);
+  const actual = voidCircle(x*units.rawToMm(1),y*units.rawToMm(1),units.rawToMm(r),0);
+  assert.deepEqual(base, actual);
+});
+
+test("local pad contour coordinates round half DBU away from zero", () => {
+  // 镜像前后的局部端点应完全对称。半 DBU 两侧不能被容差吸到同一边。
+  for (const sign of [-1,1]) {
+    assert.equal(padContourDbu(sign * 0.3769995), sign * 377000);
+    assert.equal(padContourDbu(sign * (0.3769995 - Number.EPSILON)), sign * 376999);
+    assert.equal(padContourDbu(sign * (0.3769995 + Number.EPSILON)), sign * 377000);
+    assert.equal(padContourDbu(sign * 0.0000005), sign);
+  }
+  assert.equal(padContourDbu(-0.0000004), 0);
+});
 
 test("half-nanometre coordinates retain nearest-even film words, including negative positions", () => {
   const units = new AllegroUnits(kAlgUnitMils, 10000);

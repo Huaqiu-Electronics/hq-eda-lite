@@ -4,7 +4,7 @@ import type { CurvePoint, CurveRing, CurveSet } from "../../geometry/curveTypes"
 import { ClipRegionBool } from "../../geometry/clipRegionBool";
 
 export type PadShapeInput = {
-  x: number; y: number; w: number; h: number; angle: number; shape: string; radius?: number;
+  x: number; y: number; w: number; h: number; angle: number; mirrored?: boolean; shape: string; radius?: number;
   outline?: CurvePoint[]; customPts?: CurvePoint[]; customMerged?: boolean;
 };
 

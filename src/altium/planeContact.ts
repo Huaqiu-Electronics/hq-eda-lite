@@ -1,3 +1,4 @@
+import { slotReliefRings } from "../board/slotRelief.js";
 import { asciiLenAu } from "./asciiFields.js";
 import { LayerType, mmToStore } from "./layers.js";
 import { altiumPlotMmFromAu, type PropMap } from "./util.js";
@@ -48,29 +49,37 @@ export interface PlaneOpening {
   diameter: number;
   inner: number;
   gap: number;
+  /** 槽的局部 X 与 Y 跨度差，保留符号。圆的两轴相等。 */
+  span?: number;
+  rect?: boolean;
 }
 
-/** 返回圆孔所在实际物理层上的开窗，尺寸均为 DBU。空反焊盘表示该层直接相连。 */
+/** 返回钻孔所在实际物理层上的开窗，尺寸均为 DBU。空反焊盘表示该层直接相连。 */
 export function planeOpenings(board: AltiumBoard, contact: PlaneContact | undefined,
-  net: string, drill: number, first: number, last: number): PlaneOpening[] {
+  net: string, drill: number, first: number, last: number,
+  slot = 0, rect = false): PlaneOpening[] {
   if (!contact || (contact.slots < 0 && net.trim()) || !(drill > 0) || !(contact.clearance > 0)) return [];
   const out: PlaneOpening[] = [];
+  const span = slot > 0 ? mmToStore(slot) - mmToStore(drill) : 0;
+  // 两轴分别按工程精度入库。避空由孔边外扩，热槽半径取短轴。
+  const short = mmToStore(drill) + Math.min(span, 0);
   for (const [i, cu] of board.stack.copper.entries()) {
     const layer = LayerType.Conductor1 + i, bit = cu.altiumIndex - 39;
     if (!cu.isPlane || bit < 0 || bit >= 16 || layer < first || layer > last) continue;
     const connected = !!net.trim() && (contact.slots & (1 << bit)) !== 0;
-    if (!connected || contact.style === "noconnect") {
-      out.push({layer, diameter: mmToStore(drill + 2 * contact.clearance), inner: 0, gap: 0});
+    if (!connected || contact.style === "noconnect" || (rect && contact.style === "relief")) {
+      const shape = slot > 0 ? { span, rect } : {};
+      out.push({layer, diameter: short + 2 * mmToStore(contact.clearance), inner: 0, gap: 0, ...shape});
     } else if (contact.style === "direct") {
       out.push({layer, diameter: 0, inner: 0, gap: 0});
     } else {
       // 只发布能由四段闭合的四辐热隔离。奇数直径不能无损表示整数 DBU 半径。
-      const inner = mmToStore(drill + 2 * contact.expansion);
+      const inner = short + 2 * mmToStore(contact.expansion);
       const diameter = inner + 2 * mmToStore(contact.air);
       const gap = mmToStore(contact.width);
-      if (contact.entries !== 4 || contact.expansion < 0 || inner % 2 || gap % 2 || gap <= 0 || diameter <= inner ||
+      if (contact.entries !== 4 || contact.expansion < 0 || span % 2 || inner % 2 || gap % 2 || gap <= 0 || diameter <= inner ||
           inner <= 0 || 2 * gap * gap >= inner * inner) return [];
-      out.push({layer, diameter, inner, gap});
+      out.push({layer, diameter, inner, gap, ...(span ? {span} : {})});
     }
   }
   return out;
@@ -78,21 +87,27 @@ export function planeOpenings(board: AltiumBoard, contact: PlaneContact | undefi
 
 /** 仅用于导入缓存区分同外径、不同平面开窗的栈。导出只查正式几何。 */
 export function openingKey(rows: PlaneOpening[]): string {
-  return rows.map(r => `_p${r.layer}-${r.diameter}-${r.inner}-${r.gap}`).join("");
+  return rows.map(r => `_p${r.layer}-${r.diameter}-${r.inner}-${r.gap}-${r.span ?? 0}-${Number(!!r.rect)}`).join("");
 }
 
 export function writeOpenings(ctx: WriteCtx, parent: string, first: number, rows: PlaneOpening[]) {
   for (const r of rows) {
     const id = ctx.edit.nextId("pad_geometry", TableId.PadGeometry);
-    const d = String(r.diameter);
+    const span = r.span ?? 0;
+    const shape = r.inner ? "custom" : r.rect ? "rect" : span ? "oval" : "circle";
+    const type = r.inner ? 5 : r.rect ? 1 : span ? 4 : 2;
     ctx.edit.table("pad_geometry").add({
       id, layer_scope: "Inner_" + (r.layer - first), layer_id: String(r.layer),
-      pad_use_type: r.inner ? "4" : "3", geometry_type: r.inner ? "5" : "2",
-      shape_class: r.inner ? "custom" : "circle", width_mm: d, height_mm: d,
-      diameter_mm: r.inner ? "0" : d, rotation_deg: r.inner ? "45" : "0",
+      pad_use_type: r.inner ? "4" : "3", geometry_type: String(type), shape_class: shape,
+      width_mm: String(r.diameter + Math.max(0, span)), height_mm: String(r.diameter - Math.min(0, span)),
+      diameter_mm: type === 2 ? String(r.diameter) : "0", rotation_deg: r.inner && !span ? "45" : "0",
     });
     ctx.edit.addNode(id, parent);
     if (!r.inner) continue;
+    if (span) {
+      writeSlotRelief(ctx, id, r, span);
+      continue;
+    }
     // 各瓣均为独立外环，按外圆逆时针、内圆顺时针闭合，不跨瓣连接。
     const w = r.gap / 2, ro = r.diameter / 2, ri = r.inner / 2;
     const x = (radius: number) => Math.round(Math.sqrt(radius * radius - w * w));
@@ -113,6 +128,26 @@ export function writeOpenings(ctx: WriteCtx, parent: string, first: number, rows
         });
       }
       pts = pts.map(([x,y]) => [-y,x]);
+    }
+  }
+}
+
+/** 沿槽轴切分热隔离环。两个端瓣各四段，两个侧瓣各八段，全部为独立外环。 */
+function writeSlotRelief(ctx: WriteCtx, id: string, row: PlaneOpening, span: number) {
+  const rings = slotReliefRings(span, row.diameter / 2, row.inner / 2, row.gap / 2);
+  for (const [q, ring] of rings.entries()) {
+    const cid = ctx.edit.nextId("pad_geometry_contour", TableId.PadGeometryContour);
+    ctx.edit.table("pad_geometry_contour").add({
+      id: cid, pad_geometry_id: id, contour_type: "1", seq_no: String(q),
+    });
+    // 每条边保留局部圆心和扫向，导出可逐段校验或直接绘制。
+    for (const [i, e] of ring.entries()) {
+      ctx.edit.table("pad_geometry_contour_segment").add({
+        id: ctx.edit.nextId("pad_geometry_contour_segment", TableId.PadGeometryContourSegment),
+        contour_id: cid, seq_no: String(i), segment_type: String(e.st),
+        x1: String(e.x1), y1: String(e.y1), x2: String(e.x2), y2: String(e.y2),
+        cx: String(e.cx), cy: String(e.cy), radius: String(e.rad), clockwise: e.cw ? "1" : "0",
+      });
     }
   }
 }

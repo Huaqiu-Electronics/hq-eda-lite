@@ -35,6 +35,13 @@ export function altiumPlotMmFromAu(au: number): number {
   return Math.sign(au) * ticks / 100000;
 }
 
+// Legacy HQPCBX snapshots predate plot-grid alignment. Keep the original
+// coordinates for read-only identity matching without changing serialized pads.
+const originalCenters = new WeakMap<object, { xMm: number; yMm: number }>();
+export function originalPadCenter(pad: object) {
+  return originalCenters.get(pad);
+}
+
 /** 盘心与原点均为原始 AU。只量化两者的差，再放回工程图纸坐标系。 */
 export function alignAltiumPadCenters(
   pads: Array<{ xMm: number; yMm: number }>,
@@ -42,6 +49,7 @@ export function alignAltiumPadCenters(
 ): void {
   if (!origin) return;
   for (const pad of pads) {
+    if (!originalCenters.has(pad)) originalCenters.set(pad, { xMm: pad.xMm, yMm: pad.yMm });
     // 两种扫描器的盘心都经过 auToMmFlash，无损还原为整数 AU。
     const x = Math.round(pad.xMm * 10000 / 0.0254);
     const y = Math.round(pad.yMm * 10000 / 0.0254);

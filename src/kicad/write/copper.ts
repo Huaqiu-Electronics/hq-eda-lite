@@ -117,12 +117,12 @@ function copperRules(zone: KicadZone, version: number, effective: Record<string,
   if (zone.isTeardrop) return JSON.stringify({ source_copper: { kind: "teardrop" } });
   const { priority, min_thickness, source_kicad } = zone.rules;
   // min_thickness 使用原始毫米参数数组，由 CopperOptions 统一校验并换算为 DBU。
-  // KiCad 异网区只避让实际铜；空 ACTUAL 不能变回完整边界占位。
+  // 普通铜统一以高区 BASE 占位，空 ACTUAL 也不释放预留范围。
   // 连接规则在扫描阶段保留嵌套数字，复用既有按种类热连接合同，不在写出时猜测。
   // 保留文件版本和源表达式，重铺只读取宿主显式设置的 island_policy。
   const source = { ...(source_kicad as Record<string, unknown>), file_version: version };
   return JSON.stringify({ priority, min_thickness, source_kicad: source, ...effective,
-    priority_geometry: "actual", pour_order: order });
+    priority_geometry: "base", pour_order: order });
 }
 
 /** 仅编辑导入需要按网和焊盘类型解析后续重铺的参数。 */

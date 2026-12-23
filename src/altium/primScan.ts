@@ -54,72 +54,15 @@ function readPadName(payload: Buffer): string {
   return payload.toString("latin1");
 }
 
-/**
- * Pads6 槽长（mm）。
- * APAD6（≥596B）：holeshape@262 + slot@263（与 hole_offset 布局一致）。
- * holeshape 1=方/矩形孔（金标平面 R），2=长圆槽（金标 O）。
- * 短块：兼容 `00 02 <i32 AU>` 扫描（AD001 P6）。勿对 APAD6 全文扫描——易误读（AD024 安装孔→假 _s42）。
- */
-function readPadHoleSlot(
-  sub5: Buffer,
-  drillMm: number,
-): { slotLenMm: number; slotRect: boolean; drillMm: number } {
+/** APAD6 的孔形枚举及宽度紧跟 29 组内层尺寸和形状。无主孔时忽略残留孔形。 */
+function readPadHoleSlot(sub5: Buffer, drillMm: number) {
   const none = { slotLenMm: 0, slotRect: false, drillMm };
-  // Pads6 主孔径为零时，APAD6 的孔形/宽度是残留参数，不构成钻孔。
-  if (sub5.length < 5 || drillMm <= 1e-9) return none;
-  // 槽长可短于 HOLESIZE（AD013 椭圆孔 HOLEWIDTH=0.838 < drill=1.499）；
-  // 仅要求与孔径可区分。禁止过大假值（AD024 全文误读 ~42）。
-  const acceptOval = (slot: number): number =>
-    slot > 0.05 && (drillMm <= 1e-9 || Math.abs(slot - drillMm) > 0.05) && slot < 50
-      ? slot
-      : 0;
-  const acceptRect = (slot: number): number =>
-    slot > 0.05 && slot < 50 ? slot : 0;
-  const finishRect = (slot: number) => {
-    return { slotLenMm: slot, slotRect: true, drillMm };
-  };
-  if (sub5.length >= 596) {
-    // APAD6：holeshape@262 + slot@263（KiCad 布局）。部分板 holeshape 不在精确
-    // 262（AD013 椭圆槽孔 ASCII HOLETYPE=2/HOLEWIDTH 有值、二进制 @262≠2）；
-    // 仅在 250..280 窄窗扫 `00 01/02 <i32>`，禁止全文扫（AD024 安装孔假 _s42）。
-    const holeShape = sub5[262] ?? 0;
-    const slotAt = auToMm(rdI32(sub5, 263));
-    if (holeShape === 1) {
-      const slot = acceptRect(slotAt);
-      if (slot > 0) return finishRect(slot);
-      if (drillMm > 1e-9) return finishRect(drillMm);
-      // SMD 缺省 holeshape=1 且无孔：不当成方孔，也不再窄窗误扫。
-      return none;
-    }
-    if (holeShape === 2) {
-      const slot = acceptOval(slotAt);
-      if (slot > 0) return { slotLenMm: slot, slotRect: false, drillMm };
-    }
-    for (let i = 251; i <= 279 && i + 4 < sub5.length; i++) {
-      if (sub5[i - 1] !== 0) continue;
-      if (sub5[i] === 1) {
-        const slot = acceptRect(auToMm(rdI32(sub5, i + 1)));
-        if (slot > 0) return finishRect(slot);
-      }
-      if (sub5[i] === 2) {
-        const slot = acceptOval(auToMm(rdI32(sub5, i + 1)));
-        if (slot > 0) return { slotLenMm: slot, slotRect: false, drillMm };
-      }
-    }
-    return none;
-  }
-  if (drillMm <= 1e-9) return none;
-  for (let i = 1; i + 4 < sub5.length; i++) {
-    if (sub5[i - 1] !== 0) continue;
-    if (sub5[i] === 1) {
-      const slot = acceptRect(auToMm(rdI32(sub5, i + 1)));
-      if (slot > 0) return finishRect(slot);
-    }
-    if (sub5[i] === 2) {
-      const slot = acceptOval(auToMm(rdI32(sub5, i + 1)));
-      if (slot > 0) return { slotLenMm: slot, slotRect: false, drillMm };
-    }
-  }
+  if (sub5.length < 267 || !(drillMm > 0)) return none;
+  const shape = sub5[262];
+  const width = auToMm(rdI32(sub5, 263));
+  // 方孔未给独立宽度时两边相等。长圆的两轴允许以任意顺序存放。
+  if (shape === 1) return { slotLenMm: width > 0 ? width : drillMm, slotRect: true, drillMm };
+  if (shape === 2 && width > 0) return { slotLenMm: width, slotRect: false, drillMm };
   return none;
 }
 
@@ -570,8 +513,9 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
         pad.sizeYMm = pad.drillMm;
       }
     } else {
-      pad.sizeXMm = 0.5;
-      pad.sizeYMm = 0.5;
+      // 零铜径无孔焊盘没有可替代的主尺寸，阻焊窗仍按分层基准外扩。
+      pad.sizeXMm = 0;
+      pad.sizeYMm = 0;
     }
     if (pad.sizeYMm <= 0) pad.sizeYMm = pad.sizeXMm;
     if (pad.sizeXMm <= 0) pad.sizeXMm = pad.sizeYMm;
@@ -637,9 +581,7 @@ export function parseAltiumArcs(
       polyIndex: rd16(b, 5),
       altiumLayer: b[0]!,
       keepout: b[2] === 2,
-      cxMm: auToMm(rdI32(b, 13)),
-      cyMm: auToMm(rdI32(b, 17)),
-      radiusMm: auToMm(rdI32(b, 21)),
+      cxMm: 0, cyMm: 0, radiusMm: 0,
       startDeg: 0,
       endDeg: 0,
       widthMm: auToMm(rdI32(b, 41)),
@@ -655,7 +597,13 @@ export function parseAltiumArcs(
     // 勿用 |end-start|≥359：359.74→0.256 是 0.5° 短弧（AD016 D_P 圆角）；
     // 2.121→1.909 是 359.79° 开弧（GND 圆环留缺口），也不是整圆。
     const span = (((arc.endDeg - arc.startDeg) % 360) + 360) % 360;
-    arc.fullCircle = (span < 1e-6 || span >= 360 - 1e-6) && arc.radiusMm > 0;
+    arc.fullCircle = span < 1e-6 || span >= 360 - 1e-6;
+    // 先保留丝印弧的原始 AU 精度，避免起点被两次取整。
+    const overlay = arc.altiumLayer === 33 || arc.altiumLayer === 34;
+    const length = overlay && !arc.keepout ? auToMmFlash : auToMm;
+    arc.cxMm = length(rdI32(b, 13));
+    arc.cyMm = length(rdI32(b, 17));
+    arc.radiusMm = length(rdI32(b, 21));
     if (net !== kNetNone && net < netNames.length) arc.netName = netNames[net]!;
     if (arc.radiusMm > 0) arcs.push(arc);
     streamIdx++;

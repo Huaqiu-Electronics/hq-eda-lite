@@ -3,7 +3,7 @@
  * Copper FIG_SHAPE rings retain native line/arc records in pad_geometry_contour_segment.
  */
 
-import { positionDbu } from "./position.js";
+import { padContourDbu, positionDbu } from "./position.js";
 import { writePadGeometryContour } from "../../board/padContour.js";
 import { LayerType } from "../../kicad/layers.js";
 import { mmToStore } from "../layers.js";
@@ -74,6 +74,8 @@ function smdBoardBottom(
 }
 
 function bottomOnly(pad: AllegroPad): boolean {
+  // 已按铜槽和放置解析的自由焊盘不再从工艺槽重选面别。
+  if (pad.copperSideResolved) return !!pad.onBottom;
   let copperSlots = 0;
   for (const layer of pad.layerGeometries) {
     if (layer.layerIndex >= 0) copperSlots++;
@@ -121,12 +123,12 @@ function reverseStackLayers(pad: AllegroPad, copper: number): AllegroPad {
 }
 
 /**
- * Native16 0x1c carries the starting copper index in the high byte. A component
+ * The 16.x and 17.2 single-slot 0x1c carries the starting copper index in the high byte. A component
  * instance reverses that local stack exactly once. Canonicalize an End-only
  * definition to Begin first so the writer can apply the resolved board side
  * to both copper and process layers without mutating the shared definition.
  */
-function native16Smd(pad: AllegroPad, copper: number, mirror: boolean): AllegroPad | undefined {
+function projectSingleSmd(pad: AllegroPad, copper: number, mirror: boolean): AllegroPad | undefined {
   if (pad.drillMm !== 0 || copper < 2) return;
   const slots = pad.layerGeometries.filter(g => g.layerIndex >= 0);
   if (slots.length !== 1 || !slots[0]!.figType) return;
@@ -134,7 +136,7 @@ function native16Smd(pad: AllegroPad, copper: number, mirror: boolean): AllegroP
   if (index !== 0 && index !== copper - 1) return;
   const end = index === copper - 1;
   const local = end ? reverseStackLayers(pad, copper) : pad;
-  return { ...local, onBottom: end !== mirror };
+  return { ...local, onBottom: end !== mirror, copperSideResolved:true };
 }
 
 function stackKeyOf(pad: AllegroPad): string {
@@ -319,7 +321,8 @@ function ensureStack(
       break;
     }
   }
-  const fromId = onBot ? bot : top + stackLayer;
+  // 镜像不改变通孔贯穿的范围，首槽可能已翻转至底层。
+  const fromId = onBot ? bot : thru ? top : top + stackLayer;
   const toId = onBot ? bot : thru ? bot : top + stackLayer;
   const sourceName = pad.stackName.trim();
   const stackId = ctx.edit.nextId("padstack_def", TableId.PadstackDef);
@@ -406,7 +409,13 @@ function ensureStack(
         const regular = Math.max(source.sizeXMm, source.sizeYMm);
         if (regular > 0.01 && !source.suppressRegular) {
           writeGeom(boardIndex, scope, source);
-          // Cadence Placement films ≈ outer copper pad flashes (not Assembly text).
+          // 与外层 PIN 共用实例变换和局部轮廓，装配层不参与铜区连通。
+          if (ctx.src.assemblyPinLayers?.has(boardIndex)) {
+            const front = boardIndex === top;
+            writeGeom(front ? LayerType.AssemblyTop : LayerType.AssemblyBottom,
+              front ? "Assembly_Top" : "Assembly_Bottom",source);
+          }
+          // 贴装层和装配层各有独立的图元归属。
           if (boardIndex === top) {
             writeGeom(LayerType.PlacementTop, "Placement_Top", source);
             if (pad.solderPadTop) writeGeom(9100, "SolderPad_Top", source);
@@ -528,7 +537,8 @@ export function writePads(ctx: WriteCtx): void {
       if (pad.drillMm <= 0.01 && pad.layerGeometries.length === 0) continue;
       // Explicit copper slots take precedence over solder mask, paste and other pins.
       const placeBot = !!place.onBottom;
-      const resolved = ctx.src.segLayout16 ? native16Smd(pad, ctx.copper, placeBot) : undefined;
+      const declared = ctx.src.segLayout16 || pad.layerGeometries[0]?.singleCopperSlot;
+      const resolved = declared ? projectSingleSmd(pad, ctx.copper, placeBot) : undefined;
       const sided: AllegroPad = resolved ?? {
         ...pad,
         onBottom: pad.drillMm > 0.01 ? pad.onBottom : smdBoardBottom(pad, placeBot, siblingPads),
@@ -614,8 +624,11 @@ export function writePads(ctx: WriteCtx): void {
       bucket = { sym: symId, node: ctx.edit.addNode(symId) };
       freeSym.set(pad.sourceDefKey, bucket);
     }
-    const stacked =
-      pad.onBottom && pad.drillMm > 0.01 ? reverseStackLayers(pad, ctx.copper) : pad;
+    // 无位号放置已变换坐标及角度，铜槽和工艺槽仍需从源局部面投影一次。
+    const declared = ctx.src.segLayout16 || pad.layerGeometries[0]?.singleCopperSlot;
+    const projected = declared ? projectSingleSmd(pad, ctx.copper, !!pad.onBottom) : undefined;
+    const stacked = projected ??
+      (pad.onBottom && pad.drillMm > 0.01 ? reverseStackLayers(pad, ctx.copper) : pad);
     const stackId = ensureStack(ctx, cache, stacked);
     const pinDefId = ctx.edit.nextId("symbol_pin_def", TableId.SymbolPinDef);
     ctx.edit.table("symbol_pin_def").add({
@@ -636,8 +649,8 @@ export function writePads(ctx: WriteCtx): void {
       symbol_pin_def_id: pinDefId,
       abs_x_mm: String(positionDbu(ctx.src.units, pad.xMm)),
       abs_y_mm: String(positionDbu(ctx.src.units, pad.yMm)),
-      layer_from_id: String(thru ? top : pad.onBottom ? bot : top),
-      layer_to_id: String(thru ? bot : pad.onBottom ? bot : top),
+      layer_from_id: String(thru ? top : stacked.onBottom ? bot : top),
+      layer_to_id: String(thru ? bot : stacked.onBottom ? bot : top),
       is_mechanical: "1",
     });
     ctx.edit.addNode(pinId);
@@ -666,8 +679,7 @@ export function padGeometryWriter(ctx: WriteCtx, stackNode: string, top: number,
       layer_scope: scope,
       layer_id: String(layerId),
       pad_use_type: padUseType,
-      figure_name: source.syntheticPaste ? "synthetic_paste" :
-        source.sourceFigType && source.sourceFigType > 0
+      figure_name: source.sourceFigType && source.sourceFigType > 0
           ? `allegro_fig_${source.sourceFigType}`
           : "",
       geometry_type: String(shape.geometryType),
@@ -685,8 +697,8 @@ export function padGeometryWriter(ctx: WriteCtx, stackNode: string, top: number,
     const writeNativeRing = (ring: AllegroPt[], seq: number) => {
       if (ring.length < 3) return;
       const first = ring[0]!, last = ring[ring.length - 1]!;
-      const closed = mmToStore(first.xMm) === mmToStore(last.xMm) &&
-        mmToStore(first.yMm) === mmToStore(last.yMm);
+      const closed = padContourDbu(first.xMm) === padContourDbu(last.xMm) &&
+        padContourDbu(first.yMm) === padContourDbu(last.yMm);
       const n = closed ? ring.length - 1 : ring.length;
       if (n < 3 && !ring[1]!.isArc && !last.isArc) return;
       const cid = ctx.edit.nextId("pad_geometry_contour", TableId.PadGeometryContour);
@@ -699,9 +711,9 @@ export function padGeometryWriter(ctx: WriteCtx, stackNode: string, top: number,
         ctx.edit.table("pad_geometry_contour_segment").add({
           id: ctx.edit.nextId("pad_geometry_contour_segment", TableId.PadGeometryContourSegment),
           contour_id: cid, seq_no: String(i - 1), segment_type: b.isArc ? "2" : "1",
-          x1: String(mmToStore(a.xMm)), y1: String(mmToStore(a.yMm)),
-          x2: String(mmToStore(b.xMm)), y2: String(mmToStore(b.yMm)),
-          cx: String(mmToStore(b.cxMm)), cy: String(mmToStore(b.cyMm)),
+          x1: String(padContourDbu(a.xMm)), y1: String(padContourDbu(a.yMm)),
+          x2: String(padContourDbu(b.xMm)), y2: String(padContourDbu(b.yMm)),
+          cx: String(padContourDbu(b.cxMm)), cy: String(padContourDbu(b.cyMm)),
           radius: String(mmToStore(b.radiusMm)), clockwise: b.clockwise ? "1" : "0",
         });
       }

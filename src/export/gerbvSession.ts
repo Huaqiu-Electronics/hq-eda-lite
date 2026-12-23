@@ -613,6 +613,7 @@ export function createGerbvSession(proj: ProjectTables, opts?: GerberExportOptio
     altiumSplitIslandsByLid,
     sampleOpts,
     exportProfile,
+    plottedDrillLabels: new Set<string>(),
     pinSuppressLayerIds,
     etchAfterPadsLayerIds,
     ensure,

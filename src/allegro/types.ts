@@ -8,6 +8,8 @@ export interface AllegroNet {
 }
 
 export interface AllegroComp {
+  /** 与放置记录双向校验的 COMP 键，仅用于导入期消歧。 */
+  componentKey?: number;
   key: number;
   definitionKey: number;
   refdes: string;
@@ -65,6 +67,8 @@ export function emptyPt(): AllegroPt {
 }
 
 export interface AllegroPadLayer {
+  /** 17.2 无孔单层栈，局部铜层号来自记录头。 */
+  singleCopperSlot?: boolean;
   layerIndex: number;
   sizeXMm: number;
   sizeYMm: number;
@@ -103,8 +107,6 @@ export interface AllegroPadLayer {
   regularRelief?: boolean;
   /** 正片源制片规则已证明此实例内层无连接，仅省略 Regular。 */
   suppressRegular?: boolean;
-  /** Named multi-paste (e.g. S315P4S130); export as G36 so compare sees offsets. */
-  syntheticPaste?: boolean;
 }
 
 export interface AllegroPadGeom {
@@ -138,6 +140,7 @@ export interface AllegroPad {
   sourceDefKey: number;
   sourceInstKey: number;
   boardLevel: boolean;
+  copperSideResolved?: boolean;
   isMechanical: boolean;
   angleDeg: number;
   onBottom: boolean;
@@ -167,7 +170,7 @@ export interface AllegroPoly {
   layerIndex: number;
   netName: string;
   pts: AllegroPt[];
-  /** Source SHAPE object key (@+4); used with ScanVoids dropBarePlanes. */
+  /** SHAPE 源键，标识独立铜岛及其 VOID 的父对象。 */
   sourceKey?: number;
   /** ETCH VOID rings. Empty for board outlines. */
   holes: AllegroPt[][];
@@ -203,11 +206,18 @@ export interface AllegroGfx {
    * film=只主层；side=主层+对应 Placement；side+all=再加 Placement All；
    * all3=Top+Bottom+All。
    */
+  filmMember172?: boolean;
   placementMember?: boolean;
+  filmMember16?: boolean;
+  fabSheet?: number;
+  placementAll?: boolean;
   placeWith?: "film" | "side" | "side+all" | "all3";
 }
 
 export interface AllegroText {
+  filmMember16?: boolean;
+  fabSheet?: number;
+  placementAll?: boolean;
   strokeGridMm?: number;
   text: string;
   refdes?: string;
@@ -230,7 +240,7 @@ export interface AllegroText {
   angleDeg: number;
   onBottom?: boolean;
   /** silk | assembly | dimension | tooling — maps to graphic_label layer. */
-  use?: "placement" | "silk" | "assembly" | "dimension" | "tooling" | "etch";
+  use?: "pastemask" | "soldermask" | "placement" | "silk" | "assembly" | "dimension" | "tooling" | "etch";
   /** use=etch 时的铜层序号（源 ETCH subclass，0=TOP）。 */
   copperLayer?: number;
   /** PACKAGE 纯数字针号（可兼写 PLACE；BOARD 丝印数字勿兼写）。 */
@@ -241,6 +251,9 @@ export interface AllegroText {
 
 export interface AllegroBoard {
   explicitPlacementTop?: boolean;
+  /** 独立装配胶片实际声明的 PIN 物理外层，按板上层序而非封装镜像选取。 */
+  assemblyPinLayers?: Set<number>;
+  drillSymbols?: {xMm:number; yMm:number; diameterMm:number; letter:string; widthMm:number; fabSheet?:number}[];
   sourcePath: string;
   versionText: string;
   magic: number;
@@ -251,6 +264,8 @@ export interface AllegroBoard {
   boardSubNames: string[];
   /** DRAWING FORMAT 子类名表（原始 subclass 序号，不能按坐标推层）。 */
   drawingSubNames: string[];
+  packageSubNames?: string[]; // PACKAGE GEOMETRY 自定义子类。
+  manufacturingSubNames?: string[]; // 当前板 MANUFACTURING 自定义子类。
   /**
    * Per-copper layer type from ETCH flags (bit 0x8000 → signal, else plane).
    * Empty when ETCH table absent — writers fall back to name-based roles.
@@ -266,23 +281,23 @@ export interface AllegroBoard {
    */
   suppressDynamicByLayer: boolean[];
   /**
-   * Cadence「Plot negative YES」per copper layer → layer_stack.plot_negative='1'.
+   * BRD FILM「Plot negative YES」per copper layer → layer_stack.plot_negative='1'.
    */
   plotNegByLayer: boolean[];
   /**
-   * 金标胶片 ETCH 在 PIN/VIA CLASS 之后 → layer_stack.fpc_layer='etch_after_pads'。
+   * BRD 铜胶片 ETCH 在 PIN/VIA CLASS 之后 → layer_stack.fpc_layer='etch_after_pads'。
    * 导出只读该字段，不读 Gerber 头。
    */
   etchAfterPadsByLayer: boolean[];
   /**
-   * 金标铜胶片 G04 含 BOARD GEOMETRY/OUTLINE → layer_stack.fpc_layer 含 film_outline。
+   * BRD 铜胶片 含 BOARD GEOMETRY/OUTLINE → layer_stack.fpc_layer 含 film_outline。
    * 导出只读该字段，把已导入板框描到对应铜层。
    */
   filmOutlineByLayer: boolean[];
-  /** 同胶片头 UndefLineWidth=0：源宽 0 的 film outline 链不出笔画。 */
+  /** 同片原生笔宽=0：源宽 0 的 film outline 链不出笔画。 */
   filmUndefZeroByLayer: boolean[];
   /**
-   * 金标铜胶片 G04 含 BOARD GEOMETRY/TOOLING_CORNERS → layer_stack.fpc_layer 含 film_tooling。
+   * BRD 铜胶片 含 BOARD GEOMETRY/TOOLING_CORNERS → layer_stack.fpc_layer 含 film_tooling。
    * 导出只读该字段，把已导入 0xFA 工艺字画到对应铜层。
    */
   filmToolingByLayer: boolean[];

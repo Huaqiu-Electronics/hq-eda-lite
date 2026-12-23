@@ -4,7 +4,7 @@ import { readCopperRuleRoot } from "./allegroGapRules";
 
 export type ThermalKind = "through" | "smd" | "via";
 export type ThermalPattern = "full" | "none" | "ortho" | "diag" | "eight";
-export type ThermalRule = { pattern: ThermalPattern; min: number; max: number; width: number; oversize: number; gap?: number; fixedWidth?: boolean };
+export type ThermalRule = { pattern: ThermalPattern; min: number; max: number; width: number; oversize: number; fixedWidth?: boolean; bridgeAngleDeg?: number };
 
 const patterns: Record<string, ThermalPattern> = {
   full: "full", "full contact": "full", full_contact: "full", none: "none",
@@ -66,8 +66,8 @@ export function resolveThermalOverride(raw: unknown, fallback: ThermalRule, kind
     }
   }
   const width = length("thermalWidthMm");
-  return { ...fallback, pattern, gap: length("thermalGapMm", fallback.gap),
-    width: width === undefined ? fallback.width : width || 100000,
+  // thermalGapMm 仅保留在源对象中追溯；有效间隙统一由同网约束器提供。
+  return { ...fallback, pattern, width: width === undefined ? fallback.width : width || 100000,
     oversize: width === undefined ? fallback.oversize : 0 };
 }
 
@@ -91,7 +91,7 @@ export function readThermalRules(values: Record<string, any>, connection: string
   const width = legacy && config.width_mm != null ? length(config.width_mm, true) || 100000
     : length(values.thermal_spoke_width ?? values.spoke_width ?? 100000);
   if (!width) throw boardError(409, "热焊盘辐条宽度必须大于 0");
-  const gap = config.gap_mm == null || config.gap_mm === -1 ? undefined : length(config.gap_mm, true);
+  // gap_mm 仍保留在 values 中，重铺不把来源间隙作为有效规则覆盖。
   const oversize = legacy && config.width_mode === "oversize" ? length(config.oversize_mm ?? 0, true) : 0;
   const row = (kind: ThermalKind): ThermalRule => {
     const item = (legacy || kind === "via" ? config[kind] : undefined) ?? {};
@@ -105,7 +105,7 @@ export function readThermalRules(values: Record<string, any>, connection: string
     const max = item.max ?? count;
     if (![min, max].every(n => Number.isInteger(n) && n >= 0 && n <= 8))
       throw boardError(409, "热焊盘连接数必须为 0 至 8");
-    return { pattern, min, max: Math.max(min, max), width, oversize, gap, fixedWidth: !(legacy && config.width_mode === "oversize") };
+    return { pattern, min, max: Math.max(min, max), width, oversize, fixedWidth: !(legacy && config.width_mode === "oversize") };
   };
   return { through: row("through"), smd: row("smd"), via: row("via") };
 }

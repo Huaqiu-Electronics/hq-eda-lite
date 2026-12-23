@@ -134,7 +134,7 @@ export function commitAsciiRegion(
   netNames: string[],
   regions: AltiumRegion[],
   state: { maxMidIdx: number; hasBottom: boolean },
-  /** 已提交焊盘：`PADINDEX` → `pads[i].compIndex`（AD005 键孔 Region 无 COMPONENT）。 */
+  /** 已提交焊盘可立即确定组件。未解析的引用在焊盘读完后处理。 */
   pads?: AltiumPad[],
 ): boolean {
   const boardCutout = asciiBool(props.get("ISBOARDCUTOUT") ?? "");
@@ -198,8 +198,9 @@ export function commitAsciiRegion(
   let padIndex: number | undefined;
   const padTok = (props.get("PADINDEX") ?? "").trim();
   if (padTok && padTok !== "-1") {
-    const pidx = Number.parseInt(padTok, 10);
-    if (Number.isFinite(pidx) && pidx >= 0) padIndex = pidx;
+    const pidx = Number(padTok);
+    // Region 的 PADINDEX 以 1 为首个焊盘，零值不引用任何焊盘。
+    if (Number.isSafeInteger(pidx) && pidx > 0) padIndex = pidx - 1;
   }
   if (compIndex < 0 && padIndex != null && pads && padIndex < pads.length) {
     const pci = pads[padIndex]!.compIndex;
@@ -246,18 +247,21 @@ export function commitAsciiRegion(
   return true;
 }
 
-/** Pads 流结束后：PADINDEX → pads[i].compIndex（AD005 键孔 ASCII 阻焊）。 */
+/** 按已换算的焊盘下标补齐实铜的网络及器件归属。 */
 export function resolveAsciiRegionCompFromPads(
   regions: AltiumRegion[],
   pads: AltiumPad[],
 ): void {
   if (!regions.length || !pads.length) return;
   for (const r of regions) {
-    if ((r.compIndex ?? -1) >= 0) continue;
     const pidx = r.padIndex;
     if (pidx == null || pidx < 0 || pidx >= pads.length) continue;
-    const pci = pads[pidx]!.compIndex;
-    if (pci >= 0) r.compIndex = pci;
+    const pad = pads[pidx]!;
+    // 显式器件和网络各自优先。附属实铜按父焊盘取网，不按名称或空间位置配对。
+    if ((r.compIndex ?? -1) < 0 && pad.compIndex >= 0) r.compIndex = pad.compIndex;
+    if (r.kind === 0 && !r.boardCutout && !r.keepout && r.polyIndex < 0 && !r.netName) {
+      r.netName = pad.netName;
+    }
   }
 }
 

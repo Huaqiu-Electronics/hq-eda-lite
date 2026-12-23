@@ -436,118 +436,6 @@ function readPin(
   return pad;
 }
 
-function pasteSquare(dx: number, dy: number, half: number): AllegroPadLayer {
-  const outline: AllegroPt[] = [];
-  for (const [x, y] of [
-    [dx - half, dy - half],
-    [dx + half, dy - half],
-    [dx + half, dy + half],
-    [dx - half, dy + half],
-    [dx - half, dy - half],
-  ] as const) {
-    const pt = emptyPt();
-    pt.xMm = x;
-    pt.yMm = y;
-    outline.push(pt);
-  }
-  return {
-    layerIndex: -3,
-    sizeXMm: half * 2,
-    sizeYMm: half * 2,
-    figType: 22,
-    outline,
-    syntheticPaste: true,
-  };
-}
-
-/**
- * Cadence named multi-flash paste when tech slot is empty:
- * - `S315P4S130` → 3.15 pad, 2×2 of 1.30
- * - `R40_120P2S40` → 0.40×1.20 pad, 2 of 0.40 along long axis
- */
-function expandNamedPasteArray(layers: AllegroPadLayer[], stackName: string): AllegroPadLayer[] {
-  if (layers.some((l) => l.layerIndex === -3 || l.layerIndex === -4)) return layers;
-  const name = stackName.trim();
-  const sq = /^S(\d+)P(\d+)S(\d+)$/i.exec(name);
-  const rect = /^R(\d+)_(\d+)P(\d+)S(\d+)$/i.exec(name);
-  const out = layers.slice();
-  if (sq) {
-    const pasteCount = Number(sq[2]);
-    const pasteMm = Number(sq[3]) / 100;
-    const padMm = Number(sq[1]) / 100;
-    if (pasteCount !== 4 || !(pasteMm > 0.05 && padMm > 2 * pasteMm)) return layers;
-    // 2×2：开窗间距约 0.3 mm（样板 03 金标中心距 1.6 = 1.3+0.3）。
-    const between = Math.min(0.3, Math.max(0.05, padMm - 2 * pasteMm));
-    const off = pasteMm / 2 + between / 2;
-    const half = pasteMm / 2;
-    for (const [dx, dy] of [
-      [-off, -off],
-      [-off, off],
-      [off, off],
-      [off, -off],
-    ] as const) {
-      out.push(pasteSquare(dx, dy, half));
-    }
-    return out;
-  }
-  if (rect) {
-    const pasteCount = Number(rect[3]);
-    const pasteMm = Number(rect[4]) / 100;
-    const padW = Number(rect[1]) / 100;
-    const padH = Number(rect[2]) / 100;
-    if (pasteCount !== 2 || !(pasteMm > 0.05)) return layers;
-    const alongY = padH >= padW;
-    const span = alongY ? padH : padW;
-    if (!(span > 2 * pasteMm)) return layers;
-    const between = Math.max(0.05, span - 2 * pasteMm);
-    const off = pasteMm / 2 + between / 2;
-    const half = pasteMm / 2;
-    const offsets = alongY
-      ? ([
-          [0, -off],
-          [0, off],
-        ] as const)
-      : ([
-          [-off, 0],
-          [off, 0],
-        ] as const);
-    for (const [dx, dy] of offsets) out.push(pasteSquare(dx, dy, half));
-    return out;
-  }
-  // 样板 03：U554_* 等热焊盘铜 FIG22 有、钢网槽空 → 克隆到 Paste_Top。
-  // 金标膏略小于铜（XOR 曾 file2 多 ~3.4/盘）→ 轮廓相对质心缩到 ~85%。
-  const cu = layers.find(
-    (l) => l.layerIndex >= 0 && l.figType === 22 && (l.outline?.length ?? 0) >= 3,
-  );
-  if (cu) {
-    let cx = 0;
-    let cy = 0;
-    for (const p of cu.outline) {
-      cx += p.xMm;
-      cy += p.yMm;
-    }
-    cx /= cu.outline.length;
-    cy /= cu.outline.length;
-    const scale = 0.85;
-    const outline = cu.outline.map((p) => {
-      const q = emptyPt();
-      q.xMm = cx + (p.xMm - cx) * scale;
-      q.yMm = cy + (p.yMm - cy) * scale;
-      return q;
-    });
-    out.push({
-      layerIndex: -3,
-      sizeXMm: cu.sizeXMm * scale,
-      sizeYMm: cu.sizeYMm * scale,
-      figType: 22,
-      outline,
-      syntheticPaste: true,
-    });
-    return out;
-  }
-  return layers;
-}
-
 export function readPins(index: NativeIndex, board: AllegroBoard, reader: PadReader): AllegroPad[] {
   const result: AllegroPad[] = [];
   let openChains = 0;
@@ -571,7 +459,8 @@ export function readPins(index: NativeIndex, board: AllegroBoard, reader: PadRea
       pad.figType = geom.figType;
       pad.hasCopper = geom.hasCopper;
       pad.keepUnusedInternal = !!geom.keepUnusedInternal;
-      pad.layerGeometries = expandNamedPasteArray(geom.layers, pad.stackName);
+      // 空技术槽保持为空。独立开口由胶片中声明的 PACKAGE 几何提供。
+      pad.layerGeometries = geom.layers;
       result.push(pad);
       current = index.word(at + 20);
     }

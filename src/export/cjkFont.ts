@@ -187,7 +187,11 @@ function familySearchDirs(): string[] {
  * 按字体族名在常见目录里找同名 .ttf/.otf（忽略大小写；空格可省略）。
  * @param strict 为 true 时仅认精确 stem（用于 bold/italic 样式面，禁止退回 Regular）。
  */
-function findFontByFamilyName(family: string, strict = false): string | null {
+function findFontByFamilyName(
+  family: string,
+  strict = false,
+  dirs?: string[],
+): string | null {
   const key = family.trim().toLowerCase();
   if (!key) return null;
   const compact = key.replace(/[\s_-]+/g, "");
@@ -202,7 +206,7 @@ function findFontByFamilyName(family: string, strict = false): string | null {
   const weightToken =
     /(bold|black|heavy|extrabold|demibold|semibold|medium|light|thin|italic|oblique)/;
   const wantWeight = weightToken.test(compact);
-  for (const dir of familySearchDirs()) {
+  for (const dir of dirs ?? familySearchDirs()) {
     if (!dir || !fs.existsSync(dir)) continue;
     let entries: string[] = [];
     try {
@@ -242,6 +246,8 @@ function findFontByFamilyName(family: string, strict = false): string | null {
     if (dirHits.softPlain.length) return dirHits.softPlain[0];
     if (dirHits.softWeight.length) return dirHits.softWeight[0];
   }
+  // 限定的字体目录不允许跨目录使用系统别名。
+  if (dirs) return null;
   const mapped = FAMILY_FILES[key];
   if (mapped) {
     for (const f of mapped) {
@@ -533,4 +539,22 @@ export function resolveProjectFontFile(
     if (hit) return hit;
   }
   return null;
+}
+
+/**
+ * 工程内没有正体粗字面时，先在指定的字体库中寻找同族粗体。
+ * 工程或 AD 字库只提供 Regular 时，用该版本合成，避免混用不同发行版的字形和字距。
+ * ASCII 和未携带字体表的工程也可独立解析，不需要读取其他 PCB 文件。
+ */
+export function resolveAltiumBoldBase(proj: ProjectTables, family: string): string | null {
+  const name = family.trim();
+  if (!name || /[\\/]/.test(name) || /\.(ttf|otf)$/i.test(name)) return null;
+  const dirs = [process.env.HQPCB_FONT_DIR, process.env.HQPCB_FONTS_DIR,
+    path.join(__dirname, "../../assets/fonts/altium")].filter((d): d is string => !!d);
+  // 仅接受精确文件名，不用族名前缀选择变体。
+  const nativeDirs = [...dirs, path.join(__dirname, "../../assets/fonts")];
+  return findFontByFamilyName(name + " Bold", true, nativeDirs)
+    ?? resolveProjectFontFile(proj, { family: name })
+    ?? findFontByFamilyName(name, true, dirs)
+    ?? findFontByFamilyName(name + " Regular", true, dirs);
 }

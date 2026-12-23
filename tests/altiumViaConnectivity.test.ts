@@ -1,3 +1,8 @@
+import { pinGeometry } from "../src/board/pinGeometry";
+import { commitAsciiPad } from "../src/altium/asciiPrim";
+import { parseAltiumPads } from "../src/altium/primScan";
+import { pushAltiumToBoard } from "../src/altium/write/push";
+import type { AltiumPad } from "../src/altium/types";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BoardEdit } from "../src/board/boardEdit";
@@ -81,5 +86,137 @@ test("octagonal apertures cut equal distances on both axes before rotation", () 
       assert.equal(Math.abs(a.x-b.x),0.625);
       assert.equal(Math.abs(a.y-b.y),0.625);
     }
+  }
+});
+
+test("APAD6 reads only the fixed shape and width, including narrow and long slots", () => {
+  // 其余内层尺寸可能也含有连续的 00 02 字节，不能通过扫描解释为槽孔。
+  for (const [shape, width, expected] of [[0,0,0],[2,100100,0.25425],[2,22000000,55.88],[1,0,0.254]] as const) {
+    const body = Buffer.alloc(126), ext = Buffer.alloc(651);
+    body[0] = 74;
+    body.writeInt32LE(100000,45);
+    for (const i of [21,25,29,33,37,41]) body.writeInt32LE(400000,i);
+    ext[255] = 2;
+    ext.writeInt32LE(200000,256);
+    ext[262] = shape;
+    ext.writeInt32LE(width,263);
+    const payload = [Buffer.from([2])];
+    for (const block of [Buffer.alloc(0),Buffer.alloc(0),Buffer.alloc(0),Buffer.alloc(0),body,ext]) {
+      const len = Buffer.alloc(4);
+      len.writeUInt32LE(block.length);
+      payload.push(len,block);
+    }
+    const pads: AltiumPad[] = [];
+    parseAltiumPads(Buffer.concat(payload),[],pads,null);
+    assert.equal(pads.length,1);
+    assert.equal(pads[0]!.slotLenMm,expected);
+    assert.equal(pads[0]!.slotRect,shape===1);
+  }
+});
+
+test("slotted plane contacts use formal contours and retain the drill axis after reload", () => {
+  const src = board();
+  src.copperCount = 4;
+  // 相同 X/Y 包围盒下，直连、隔离、矩形反焊盘和长圆热槽都必须独立分栈。
+  for (const [style,type,x,y] of [["Relief",2,0.85,0.65],["Relief",2,0.65,0.85],
+      ["Direct",2,0.85,0.65],["NoConnect",2,0.85,0.65],["NoConnect",1,0.85,0.65]] as const) {
+    const props = new Map(Object.entries({
+      X: (100 * src.pads.length) + "mil", Y: "0mil", LAYER: "MULTILAYER", NET: "0",
+      XSIZE: "70mil", YSIZE: "70mil", HOLESIZE: y+"mm", HOLEWIDTH: x+"mm",
+      HOLETYPE: String(type), PLATED: "TRUE", CCS: style, CPL: "512", CPC: "8mil",
+      CPR: "20mil", CAG: "10mil", CEN: "4", CCW: "10mil",
+    }));
+    assert.ok(commitAsciiPad(props, ["GND"], src.pads, {maxMidIdx: 0, hasBottom: false}));
+  }
+  const edit = new BoardEdit(buildEmptyHqpcbx(4));
+  pushAltiumToBoard(src, edit);
+  const saved = new BoardEdit(edit.serialize());
+  const cells = saved.rows("pad_geometry").filter(g=>g.layer_scope==="Inner_1" && ["3","4"].includes(g.pad_use_type));
+  assert.equal(cells.length,5);
+  const thermal = cells.filter(g=>g.pad_use_type==="4");
+  assert.equal(thermal.length,2);
+  const nodes = saved.rows("object_node");
+  const stackFor = (id: string) => nodes.find(n=>n.id===nodes.find(n=>n.object_id===id)?.parent_node_id)!.object_id!;
+  const calls: unknown[][] = [];
+  const render = thermalRegions(saved as unknown as ProjectTables);
+  const img = { addFlashThermalOval: (...args: unknown[])=>calls.push(args),
+    addFlashObround: (...args: unknown[])=>calls.push(args), addFlashRect: (...args: unknown[])=>calls.push(args) };
+  for (const g of cells) assert.equal(render(img as never,stackFor(g.id!),1,1e6,2e6,90,false,true),true);
+  assert.deepEqual(calls,[[1,2,2.174,2.374,0.254,0.254,90,false],[1,2,2.174,2.374,0.254,0.254,180,false],
+    [1,2,1.0564,1.2564,false],[1,2,1.0564,1.2564]]);
+  // 负片上的旋转长圆使用单次闪光，端点为局部偏移，不能作为两次孔心定位。
+  const oval = cells.find(g=>g.shape_class==="oval")!;
+  const rotated = {addFlashHorizOval: (...args: unknown[])=>calls.push(args)};
+  assert.ok(render(rotated as never,stackFor(oval.id!),1,1e6,2e6,45,false,true));
+  const [x,y,d,x1,y1,x2,y2,options] = calls.at(-1)!;
+  assert.deepEqual([x,y,d,options],[1,2,1.0564,{altiumOval:true}]);
+  assert.equal(x1,-Number(x2));
+  assert.equal(y1,-Number(y2));
+  assert.equal(Math.round(Math.hypot(Number(x2), Number(y2))*1e6),100000);
+  // 编辑某条弧的圆心一个 DBU 后，禁止继续使用旧宏。没有区域后端时明确返回失败。
+  const rings = saved.rows("pad_geometry_contour").filter(c=>c.pad_geometry_id===thermal[0]!.id);
+  const edges = saved.rows("pad_geometry_contour_segment");
+  assert.deepEqual(rings.map(c=>edges.filter(e=>e.contour_id===c.id).length),[4,8,4,8]);
+  const edge = edges.find(e=>e.contour_id===rings[1]!.id && e.segment_type==="2")!;
+  edge.cx = String(Number(edge.cx || 0)+1);
+  const changed = thermalRegions(saved as unknown as ProjectTables);
+  assert.equal(changed(img as never,stackFor(thermal[0]!.id!),1,0,0,0,false,true),false);
+});
+
+test("ROUND pads one manufacturing grid apart retain separate apertures in either order", () => {
+  // 同一 Y 尺寸。X 仅差一个 X45 单位，较短者必须保留长圆，栈身份不能被小数格式化合并。
+  for (const widths of [["2mm","1.99999mm"],["1.99999mm","2mm"]]) {
+    const src = emptyAltiumBoard();
+    src.copperCount = 2;
+    src.stack.copper = [1,32].map(altiumIndex=>({altiumIndex,name:String(altiumIndex),isPlane:false}));
+    for (const width of widths) {
+      const attrs = new Map(Object.entries({
+        X: (100 * src.pads.length)+"mil", Y:"0mil", LAYER:"MULTILAYER", SHAPE:"ROUND",
+        XSIZE:width, YSIZE:"2mm", HOLESIZE:"1mm", PLATED:"TRUE",
+      }));
+      assert.ok(commitAsciiPad(attrs,[],src.pads,{maxMidIdx:0,hasBottom:false}));
+    }
+    const edit = new BoardEdit(buildEmptyHqpcbx(2));
+    pushAltiumToBoard(src,edit);
+    const saved = new BoardEdit(edit.serialize());
+    const top = saved.rows("pad_geometry").filter(g=>g.layer_scope==="Begin");
+    assert.deepEqual(top.map(g=>[g.shape_class,+g.width_mm!,+g.height_mm!]).sort(),
+      [["circle",2000000,2000000],["oval",1999990,2000000]]);
+  }
+});
+
+test("slot rotation follows the stored drill axis even after a stack rename", () => {
+  const src = board();
+  src.copperCount = 4;
+  const attrs = new Map(Object.entries({
+    X:"2mm", Y:"5mm", LAYER:"MULTILAYER", NET:"0", XSIZE:"3mm", YSIZE:"3mm",
+    HOLETYPE:"2", HOLEWIDTH:"2.4mm", HOLESIZE:"1.6mm", PLATED:"TRUE",
+    ROTATION:"90", HOLEROTATION:"315", CCS:"NoConnect", CPC:"8mil", CPL:"0",
+  }));
+  assert.ok(commitAsciiPad(attrs, ["GND"], src.pads, {maxMidIdx:0,hasBottom:false}));
+  const edit = new BoardEdit(buildEmptyHqpcbx(4));
+  pushAltiumToBoard(src, edit);
+  const saved = new BoardEdit(edit.serialize());
+  const [pin] = saved.rows("component_pin");
+  const stack = saved.rows("padstack_def").find(r => Number(r.hole_rotation_deg) === 315)!;
+  assert.ok(pin && stack);
+  // 改名不能改变正式开窗。修改局部角时应当只叠加一次引脚角。
+  for (const [name,local,expected] of [["renamed",315,45],["renamed",225,315]] as const) {
+    stack.definition_key = stack.padstack_name = name;
+    stack.hole_rotation_deg = String(local);
+    const projection = pinGeometry(saved, {formalPadsOnly:true}).projectPin(pin);
+    assert.equal(projection.drillAngle, expected);
+    const calls: number[][] = [];
+    const image = {addFlashHorizOval: (...args: number[]) => calls.push(args)};
+    const render = thermalRegions(saved as unknown as ProjectTables);
+    assert.ok(render(image as never,stack.id!,1,projection.holeX,projection.holeY,
+      projection.drillAngle,false,true));
+    assert.equal(calls.length,1);
+    const [, , d, x1, y1, x2, y2] = calls[0]!;
+    assert.equal(d,2.0064);
+    assert.equal(x1,-x2!);
+    assert.equal(y1,-y2!);
+    assert.ok(x2! > 0);
+    assert.equal(Math.sign(y2!),expected === 45 ? 1 : -1);
   }
 });

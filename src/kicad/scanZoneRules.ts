@@ -143,11 +143,18 @@ export function parseZone(node: KicadNode, board: KicadBoard): KicadZone {
     const c = child(node, key);
     if (c) rules[key] = c.kids.slice(1).map((k) => (k.isList ? head(k) : k.atom));
   }
+  // KiCad 旧文件可能保留改名前的网号。铜区、所有岛和条件铜环须用同一个网。
+  // 显式空名表示无网，新网仅保留名称，不能借用已分配给别的网的旧编号。
+  const explicitName = child(node, "net_name");
+  const netName = explicitName ? atomAt(explicitName, 1) : readNetName(node);
+  const netId = explicitName
+    ? (netName && board.nets.find(net => net.name === netName)?.id) || 0
+    : readNetId(node);
   return {
     rules: { ...rules, ...readZoneThermal(node), ...readZoneIslands(node) },
     uuid: (prop1(node, "uuid") || prop1(node, "tstamp")).toLowerCase(),
-    netId: readNetId(node),
-    netName: readNetName(node),
+    netId,
+    netName,
     layer: keepout ? layer : physical[0] ?? layer,
     // 禁布区保留其原始层集合。普通铜区同一物理层只能建立一个 BASE。
     layers: keepout ? source : physical,

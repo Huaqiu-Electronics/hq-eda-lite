@@ -24,6 +24,33 @@ function maskRingIntersects(ring: readonly AltiumPt[]): boolean {
   return false;
 }
 
+/**
+ * 单环偏移自交时，用每条边的扫掠面与原面并集表示外扩。
+ * 两个半圆按 ARCRESOLUTION 以四段为一组离散。首尾点沿法线，直边与端帽连续。
+ */
+export function maskEdgeSweep(a: AltiumPt, b: AltiumPt, gap: number, resolution: number): AltiumPt[] | undefined {
+  if (!(gap > 0 && resolution > 0) || (a.xMm === b.xMm && a.yMm === b.yMm)) return undefined;
+  const groups = Math.ceil(Math.PI * gap / (4 * resolution));
+  if (!(groups >= 1 && groups <= (0x7fffffff - 2) / 8)) return undefined;
+  const count = 4 * groups;
+  const step = Math.PI / count;
+  const radius = gap / Math.cos(step / 2);
+  const normal = Math.atan2(b.yMm - a.yMm, b.xMm - a.xMm) + Math.PI / 2;
+  const ring: AltiumPt[] = [];
+  // 两端绕同一方向走半圈，闭合边由正式区域表补齐。
+  for (const [end, center] of [a, b].entries()) {
+    for (let k = 0; k <= count; k++) {
+      const angle = normal + Math.PI * end + k * step;
+      ring.push({
+        xMm: center.xMm + radius * Math.cos(angle),
+        yMm: center.yMm + radius * Math.sin(angle),
+        isArc: false, cxMm: 0, cyMm: 0, radiusMm: 0, clockwise: false,
+      });
+    }
+  }
+  return ring;
+}
+
 /** 直边区域的阻焊外扩。圆角以源 ARCRESOLUTION 定段，每段与半径 gapMm 的圆相切。 */
 export function offsetLinearMaskRegion(
   points: readonly AltiumPt[],
@@ -89,7 +116,7 @@ export function offsetLinearMaskRegion(
       });
     }
   }
-  // 狭槽闭合时交给原有的区域加描边路径，不能截取其中一个岛。
+  // 狭槽闭合时改用原面加边扫掠面，不能截取其中一个岛。
   if (concave && (maskRingIntersects(ring) || maskRingIntersects(outline))) return undefined;
   return outline;
 }

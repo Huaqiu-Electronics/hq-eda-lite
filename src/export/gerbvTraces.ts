@@ -5,6 +5,21 @@ import { MM_TO_DBU, mm, MASK_LAYER_TOP, MASK_LAYER_BOTTOM } from "./gerbvCommon"
 import { segFromRow, resolveTraceArcCenter, strokeSegs } from "./gerbvShapeGeometry";
 import type { GerbvSession } from "./gerbvSession";
 
+/** AD 走线存弧上中点，不能用到端点的距离判断它是否为圆心（120° 时相等）。 */
+export function altiumTraceArc(seg: SegInput): SegInput {
+  const { x1, y1, x2, y2, cx, cy } = seg;
+  if (cx == null || cy == null) throw Error("Altium 走线弧缺少中点");
+  const dx = x2 - x1, dy = y2 - y1, length = Math.hypot(dx, dy);
+  const radius = seg.rad ?? 0;
+  if (!(length > 0 && radius > 0)) throw Error("Altium 走线弧缺少有效弦或半径");
+  // 圆心在弦的垂直平分线上。弧中点沿有向弦法向移动一个半径即到圆心。
+  // 只取法向投影，消除独立 DBU 取整带来的切向误差。小弧弓高可以量化为零。
+  const nx = -dy / length, ny = dx / length;
+  const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+  const offset = (cx - mx) * nx + (cy - my) * ny + (seg.cw ? -radius : radius);
+  return { ...seg, cx: mx + nx * offset, cy: my + ny * offset };
+}
+
 /** 绘制走线与铜胶片带入的板框描边。 */
 export function renderGerbvTraces(context: GerbvSession) {
   const {
@@ -20,7 +35,7 @@ export function renderGerbvTraces(context: GerbvSession) {
     filmUndefZeroLayerIds,
   } = context;
   // —— traces（直线 / 弧 / 贝塞尔）——
-  // 几何只用 x1/y1/… 列；raw_geom_json 在 AD 导入里常是 net 元数据，禁止当几何。
+  // 几何只取正式子段，网络归属由路径持有。
   for (const row of proj.rows("trace_segment")) {
     const lid = cellInt(row, "layer_id");
     // Allegro Plot negative：不画正片走线。
@@ -30,7 +45,8 @@ export function renderGerbvTraces(context: GerbvSession) {
     // KiCad 的正式线宽也是光圈直径，细线不能按显示下限加粗。
     const width = mm(cellNum(row, "width_mm"));
     if (fromKicad && !(width > 0)) continue;
-    const w = fromKicad ? width : Math.max(0.05, width || 0.2);
+    const adArc = context.fromAltiumVendor && cellInt(row, "segment_type") === 2;
+    const w = fromKicad || adArc ? width : Math.max(0.05, width || 0.2);
     const rawSeg = segFromRow(
       row,
       "x1_mm",
@@ -42,7 +58,7 @@ export function renderGerbvTraces(context: GerbvSession) {
       "radius_mm",
       "extra_json"
     );
-    const seg = resolveTraceArcCenter(rawSeg);
+    const seg = adArc ? altiumTraceArc(rawSeg) : resolveTraceArcCenter(rawSeg);
     // min_width>0：Mask 走线稍后与焊盘同一批胀缩合并（GenerateLayerPoly tracks）。
     if (
       exportProfile.mergeMaskMinWidth &&
@@ -126,7 +142,7 @@ export function renderGerbvTraces(context: GerbvSession) {
         continue;
       }
     }
-    strokeSegs(ensure(lid), [seg], w, sampleOpts, fromKicad);
+    strokeSegs(ensure(lid), [seg], w, sampleOpts, fromKicad || adArc);
   }
 
   // Cadence 铜胶片若列出 BOARD GEOMETRY/OUTLINE，金标用未定义线宽描已导入板框。

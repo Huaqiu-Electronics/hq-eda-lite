@@ -5,12 +5,15 @@ import path from "node:path";
 import type { AltiumBoard, AltiumComp, AltiumText } from "./types.js";
 import { AltiumFontType, AltiumStrokeFont } from "./types.js";
 
-/** 仅对独立静态文字保留墨区。调用方核实左下捕捉点、零边距及无联合归属。 */
-export function setFreeTextInkSize(text: AltiumText, widthMm: number, heightMm: number): boolean {
-  // 旋转、镜像后的板坐标外框不直接作为局部尺寸。特殊串在导入后还会展开。
-  if (text.fmt.fontType !== AltiumFontType.TrueType || text.mirrored || text.angleDeg % 360 !== 0 ||
+/** 显式墨区左下角独立于缓存尺寸。调用方核实捕捉点和零边距。 */
+export function setFreeTextInkSize(text: AltiumText, widthMm: number, heightMm: number, grouped: boolean): boolean {
+  // 镜像与旋转在局部文字排版后执行。特殊串在导入后还会展开，不沿用其旧墨区。
+  if (text.fmt.fontType !== AltiumFontType.TrueType ||
       text.inverted || text.invertedRect || text.compIndex >= 0 || text.isDesignator || text.isComment ||
       text.text.includes("\n") || text.text.startsWith(".") || !(widthMm > 0 && heightMm > 0)) return false;
+  // 单个码点没有字间进给量，显示设备测得的墨区不能约束出片尺寸。
+  // 保留左下捕捉点，代理对与二进制导入一样按一个码点处理。
+  if (grouped || Array.from(text.text).length === 1) return true;
   text.inkSize = { widthMm, heightMm };
   return true;
 }
@@ -202,7 +205,13 @@ export function applyAltiumTextAnchor(
   // 这里只处理存储原点。无框时它是左下落笔点，显式对齐中心已由扫描器单独解析。
   const hasBox = w > 1e-6 || text.boxHeightMm > 1e-6;
   applyAltiumTextJustAlignOnly(text, hasBox ? code : 3);
-  if (!hasBox) return;
+  if (!hasBox) {
+    // 无显式墨区时 X/Y 为文字落笔基线。已命中高级捕捉的左下角不会进入此分支。
+    if (!text.inverted && !text.invertedRect && text.fmt.fontType === AltiumFontType.TrueType) {
+      text.textBaseline = "baseline";
+    }
+    return;
+  }
   // Sans 和 Serif 后续会在局部两轴各加一笔宽。内容区半宽加左内距等于框半宽。
   // 默认笔画字库的内距由排版计算，显式中心通过 applyAltiumTextJustAlignOnly 直接定位。
   const inset = bottomCenter ? Math.max(0, text.fmt.strokeWidthMm) : 0;

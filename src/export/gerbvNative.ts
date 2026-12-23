@@ -140,7 +140,7 @@ export interface GerbvImage {
     height: number,
     clear?: boolean
   ): GerbvImage;
-  /** KiCad AMHorizOval. End centers are offsets from (x,y), already rotated. */
+  /** KiCad AMHorizOval or Altium OVALD. End centers are offsets from (x,y), already rotated. */
   addFlashHorizOval?(
     x: number,
     y: number,
@@ -149,6 +149,7 @@ export interface GerbvImage {
     y1: number,
     x2: number,
     y2: number,
+    optsOrClear?: { altiumOval?: boolean } | boolean,
     clear?: boolean
   ): GerbvImage;
   addFlashRoundRect?(
@@ -176,6 +177,7 @@ export interface GerbvImage {
     rotationDeg?: number,
     clear?: boolean
   ): GerbvImage;
+  addFlashDrillSymbol?(x: number, y: number, diameter: number, width: number, letter: string, grid: number): boolean;
   addFlashFreePoly?(
     x: number,
     y: number,

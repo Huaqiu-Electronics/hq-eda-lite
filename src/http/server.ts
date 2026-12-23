@@ -77,7 +77,10 @@ import { slideTrack } from "../board/slideTrack";
 import { listBoardMetadata } from "../board/boardMetadata";
 import { queryComponentsSql, queryViasSql, queryBoardMetadataSql, readComponentFootprintSql, queryLineFiguresSql } from "../board/sqliteQueries";
 import { stitchVias } from "../board/stitchVias";
-import { editViaDetailed } from "../board/vias";
+import { checkComponentPlacement, checkViaPlacement } from "../board/placementChecks";
+import { editDrc, drcDelta, remainingRatlines } from "../service/editFeedback";
+import { createViaLayerRadiusLookup, editViaDetailed } from "../board/vias";
+import { copperClearance } from "../board/copperClearance";
 import { exportGerberZip } from "../export/gerber";
 import { exportProjectPng, type PngExportOpts } from "../export/png";
 import {
@@ -1709,6 +1712,30 @@ class LiteServer {
     return this.applyBoardMutation(rec, reason, (documents) => documents.edit(source, edit), source, fastPatch);
   }
 
+  // Keep both feedback snapshots under the same file lock as the mutation.
+  private editWithFeedback<T>(
+    rec: import("../session/hub").SessionRec, source: string, reason: string, requested: boolean,
+    edit: (board: BoardEdit) => T,
+    fastPatch?: (scene: CloudScene, result: T) => ReturnType<typeof moveInteriorVia>,
+  ) {
+    return this.applyBoardMutation(rec, reason, documents => {
+      const settings = requested && this.drcSettingsOf(rec as { drcSettingsService?: InstanceType<typeof DrcSettingsService> }).toJSON();
+      const before = requested && documents.readDatabase(source, db => editDrc(db, settings));
+      const value = documents.edit(source, edit);
+      if (!requested) return { value, feedback: {} };
+      try {
+        const feedback = documents.readDatabase(source, db => ({
+          drcDelta: drcDelta(before, editDrc(db, settings)),
+          remainingRatlines: remainingRatlines(db),
+        }));
+        return { value, feedback };
+      } catch {
+        // The edit already committed. Never tell the client to retry a successful write.
+        return { value, feedback: { feedbackError: "Edit succeeded but feedback is unavailable" } };
+      }
+    }, source, fastPatch && ((scene, result) => fastPatch(scene, result.value)));
+  }
+
   private applyBoardMutation<T>(
     rec: import("../session/hub").SessionRec,
     reason: string,
@@ -2117,6 +2144,7 @@ class LiteServer {
       res,
       {
         ok: false,
+        ...(error instanceof BoardError && error.details?.gate && { details: error.details }),
         error: error instanceof Error ? error.message : String(error),
       },
       status,
@@ -2229,9 +2257,9 @@ class LiteServer {
       }
       const source = rec.board;
       const prepared = await prepareComponentPlacement(body);
-      const component = await this.applyBoardEdit(
-        rec,
-        "component." + String(body.action || ""),
+      const { value: component, feedback } = await this.editWithFeedback(
+        rec, source, "component." + String(body.action || ""),
+        body.feedback === true || url.searchParams.get("feedback") === "1",
         (board) => {
           const comp = editComponent(board, prepared.args);
           if ("id" in comp) {
@@ -2249,16 +2277,20 @@ class LiteServer {
                 prepared.stepName || compRow.package_name || compRow.refdes,
               );
             }
+            if (compRow && (prepared.args.action === "place" || (prepared.args.action === "move" &&
+                ["x", "y", "dx", "dy", "angle", "side"].some(key => prepared.args[key] !== undefined)))) {
+              checkComponentPlacement(board, compRow);
+            }
             if (compRow) return componentView(compRow);
           }
           return comp;
         },
-        source,
       );
       writeJSON(res, {
         ok: true,
         session: rec.id,
         component,
+        ...feedback,
         ...(prepared.warnings && { warnings: prepared.warnings }),
         ...(prepared.libraryPart && {
           libraryPart: prepared.libraryPart,
@@ -2348,7 +2380,7 @@ class LiteServer {
     res: import("http").ServerResponse,
     url: URL,
   ) {
-    if (req.method !== "GET" && req.method !== "POST") {
+    if (req.method !== "GET" && req.method !== "POST" && req.method !== "DELETE") {
       writeJSON(res, { ok: false, error: "method not allowed" }, 405);
       return;
     }
@@ -2387,8 +2419,38 @@ class LiteServer {
       }
 
       const { body, rec } = await this.readEditableBodyAndSession(req, url);
-      const result = await this.applyBoardEdit(
-        rec, "via." + String(body.action || ""), board => editViaDetailed(board, body), rec.board,
+      if (req.method === "DELETE") {
+        const id = url.searchParams.get("id");
+        if ((body.action !== undefined && body.action !== "delete") ||
+            (id !== null && body.id !== undefined && id !== body.id)) {
+          throw boardError(400, "conflicting via delete request");
+        }
+        body.action = "delete";
+        if (body.id === undefined && id !== null) body.id = id;
+      } else if (body.action === undefined && body.id === undefined && body.x !== undefined && body.y !== undefined) {
+        body.action = "add";
+      }
+      const { value: result, feedback } = await this.editWithFeedback(
+        rec, rec.board, "via." + String(body.action || ""),
+        body.feedback === true || url.searchParams.get("feedback") === "1",
+        board => {
+          const change = editViaDetailed(board, body);
+          const changedGeometry = body.action === "add" || body.action === "move" ||
+            (body.action === "update" && ["padstack", "padstackId", "fromLayer", "toLayer", "drillMm", "padMm"]
+              .some(key => body[key] !== undefined));
+          if (changedGeometry && "padDiameter" in change.via) {
+            checkViaPlacement(board, change.via);
+            // updateVia and rerouting already check their proposed destination.
+            if (body.action === "add" || (body.action === "move" && !body.rerouteConnected)) {
+              const via = board.table("via").lookup("id", change.via.id)[0];
+              const clearance = copperClearance(board, undefined, createViaLayerRadiusLookup(board));
+              if (!clearance.canPlaceVia(via, { x: +via.x_mm, y: +via.y_mm })) {
+                throw boardError(409, "insufficient copper clearance at via destination", { gate: "via_clearance" });
+              }
+            }
+          }
+          return change;
+        },
         (scene, change) => {
           if (body.action === "move" && !body.rerouteConnected && "x" in change.via)
             return moveInteriorVia(scene, change.via.id, change.via.x, change.via.y);
@@ -2398,6 +2460,7 @@ class LiteServer {
         ok: true,
         session: rec.id,
         via: result.via,
+        ...feedback,
         ...(result.affectedTracks !== undefined
           ? { affectedTracks: result.affectedTracks }
           : {}),

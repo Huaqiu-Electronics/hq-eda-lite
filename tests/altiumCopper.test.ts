@@ -7,7 +7,7 @@ import { buildNetMaps, emptyStats } from "../src/altium/write/context";
 import { fillAltiumSheet } from "../src/altium/primScan";
 import { auToMmRaw } from "../src/altium/util";
 import { commitAsciiRegion } from "../src/altium/asciiRegion";
-import { writeCopper } from "../src/altium/write/copper";
+import { plotIslandRing, writeCopper } from "../src/altium/write/copper";
 
 // 使用正式 BoardEdit 表和序列化回读，检查导入后几何关系与填充状态的一致性。
 function square(x: number, size: number) {
@@ -70,11 +70,73 @@ test("a collapsed line ring has no area while an arc and its chord enclose coppe
   const actual = empty.rows("copper_pour_geometry").find(g => g.geom_role === "ACTUAL");
   assert.equal(actual?.fill_state, "0");
   assert.ok(empty.rows("copper_pour_region").every(r => r.geometry_id !== actual?.id));
+  // 斜线往返有多个不同坐标，但不能生成虚假的铜岛。
+  const line = [0, 2, 3, 4, 2, 0].map(x => ({ ...a!, xMm: x, yMm: 1 + 2 * x }));
+  assert.equal(write(1, [{ ...island, pts: line }]).rows("copper_pour")[0]!.is_filled, "0");
+  // 两瓣面积相消的交叉轮廓仍有非共线顶点，须保留。
+  const pts = square(1, 2);
+  assert.equal(write(1, [{ ...island, pts: [pts[0]!, pts[2]!, pts[1]!, pts[3]!] }])
+    .rows("copper_pour")[0]!.is_filled, "1");
   // 半圆保留原生弧，细分闭合弦只为满足下游三顶点约束。
   const arc = { ...b!, isArc: true, cxMm: 2, cyMm: 0, radiusMm: 1 };
   const filled = write(1, [{ ...island, pts: [a!, arc], arcResolutionMm: 0.001 }]);
   assert.equal(filled.rows("copper_pour")[0]!.is_filled, "1");
   assert.equal(filled.rows("copper_pour_segment").filter(s => s.segment_type === "2").length, 1);
+});
+
+test("fractional island vertices round ties to even in design AU before origin subtraction", () => {
+  // 原点为奇数 AU 时，先减原点再取偶会跨过 X45 分界。两轴使用相反符号。
+  for (const lower of [2, 3, 5000002, 5000003]) {
+    const origin = lower - 1;
+    const sheet = emptyAltiumBoard().sheet;
+    fillAltiumSheet(new Map([["ORIGINX", origin / 10000 + "mil"],
+      ["ORIGINY", -origin / 10000 + "mil"]]), sheet);
+    const half = auToMmRaw(lower + 0.5);
+    // 半格两侧均无吸附区间。相邻可表示值也须服从所在一侧的取整方向。
+    const step = 2 ** (Math.floor(Math.log2(half)) - 52);
+    const pts = [half - step, half, half + step].map(xMm => ({
+      ...island.pts[0]!, xMm, yMm: -xMm,
+    }));
+    const ring = plotIslandRing(pts, sheet);
+    const dbu = ring.map(p => [Math.round((p.xMm - sheet.xMm) * 1e6) || 0,
+      Math.round((p.yMm - sheet.yMm) * 1e6) || 0]);
+    assert.deepEqual(dbu, [[0, 0], lower % 2 ? [10, -10] : [0, 0], [10, -10]]);
+    assert.equal(pts[1]!.xMm, half);
+  }
+});
+
+test("ASCII fractional island and hole points survive formal table round-trip", () => {
+  const regions: AltiumRegion[] = [];
+  // 两岛同属一个 Polygon。首岛内孔的 Y 比精确半格多百万分之一 AU。
+  for (const start of [500002.5, 1500002.5]) {
+    const props = new Map([["LAYER", "TOP"], ["POLYGON", "0"], ["KIND", "0"]]);
+    for (const [i, p] of square(0, 1).entries()) {
+      props.set("MVX" + i, String(start + 500000 * p.xMm));
+      props.set("MVY" + i, String(500002.5 + 500000 * p.yMm));
+      if (!regions.length) {
+        props.set("H0VX" + i, String(600002.5 + 100000 * p.xMm));
+        props.set("H0VY" + i, String(600002.500001 + 100000 * p.yMm));
+      }
+    }
+    assert.ok(commitAsciiRegion(props, [], regions, { maxMidIdx: 0, hasBottom: false }));
+  }
+  const origin = new Map([["ORIGINX", "0.0001mil"], ["ORIGINY", "0.0001mil"]]);
+  const sheet = emptyAltiumBoard().sheet;
+  fillAltiumSheet(origin, sheet);
+  const edit = write(1, regions, origin);
+  const actual = edit.rows("copper_pour_geometry").find(g => g.geom_role === "ACTUAL")!;
+  const islands = edit.rows("copper_pour_region").filter(r => r.geometry_id === actual.id);
+  const segments = edit.rows("copper_pour_segment");
+  // 逐岛按正式外键回读，验证 X、Y 量化及孔归属，不依赖分配的主键值。
+  const result = islands.map(r => edit.rows("copper_pour_contour").filter(c => c.region_id === r.id)
+    .map(c => {
+      const first = segments.find(s => s.contour_id === c.id && s.seq_no === "0")!;
+      return [c.contour_type, Number(first.x1) - Math.round(sheet.xMm * 1e6),
+        Number(first.y1) - Math.round(sheet.yMm * 1e6)];
+    }));
+  assert.deepEqual(result, [
+    [["1", 1270000, 1270000], ["2", 1524000, 1524010]], [["1", 3810000, 1270000]],
+  ]);
 });
 
 test("cached islands use single precision after relative plot conversion on both axes", () => {

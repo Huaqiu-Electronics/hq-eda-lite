@@ -19,7 +19,20 @@ test("内半径仍为正的圆环不能作为实心圆参与并集", () => {
     parseKicadSexpr(`(primitives ${circle("none", width)})`), "circle", 0.1, 0.1,
     part => Number(prop1(part, "width")), () => undefined,
   );
-  assert.equal(face("0.399999"), undefined);
+  // 1 nm 的孔现在可由一条往返桥表达。验证孔的实际边界及反向绕数。
+  const ring = face("0.399999");
+  assert.ok(ring);
+  // 轮廓起边可变，按闭环顺序定位孔边与回程切口。
+  const point = (i: number) => ring[(i + ring.length) % ring.length];
+  const start = ring.findIndex(p => p.x === 0.199999 && p.y === 0);
+  assert.ok(start >= 0);
+  assert.deepEqual([0, 1, 2, 3, 4].map(i => point(start + i)), [
+    { x: 0.199999, y: 0 }, { x: 0.2, y: 0.000001 }, { x: 0.200001, y: 0 },
+    { x: 0.2, y: -0.000001 }, { x: 0.199999, y: 0 },
+  ]);
+  assert.deepEqual(point(start - 1), point(start + 5));
+  assert.ok(point(start - 1).x < point(start).x);
+  // 闭孔边界及奇数线宽仍沿用实心圆的整数半径。
   assert.ok(face("0.4")?.length);
   assert.deepEqual(face("0.400001"), face("0.4"));
   assert.notDeepEqual(face("0.400002"), face("0.4"));
@@ -62,6 +75,7 @@ for (const mode of ["lite", "v5"]) {
       assert.ok(macro);
       return macro[1];
     }
+    // 半线宽等于半径时，圆环与实心盘应产生相同光圈。
     const disk = outline("yes", "0.4");
     assert.equal(outline("none", "0.4"), disk);
     assert.equal(outline("none", "0.400001"), disk);

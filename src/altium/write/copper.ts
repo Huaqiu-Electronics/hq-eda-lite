@@ -5,7 +5,7 @@ import {
   mapAltiumLayerId,
   mmToStore,
 } from "../layers.js";
-import { auToMmRegion } from "../util.js";
+import { auToMmRaw, auToMmRegion } from "../util.js";
 import { TableId, WriteCtx, resolveNetName } from "./context.js";
 
 /** `ARCRESOLUTION`≤0.1 mil 时金标铜皮保留 G02/G03（AD005）。 */
@@ -69,14 +69,22 @@ function flattenCopperRegionArcs(
 
 function closedPts(pts: AltiumPt[]): AltiumPt[] {
   if (pts.length < 2) return [];
-  // 纯直线环在存储网格上至少要有三个不同的点。两点弓形另由下方拆弦处理。
+  // 三个不同点仍可能全部共线。只拒绝在整数存储坐标下退化为点或直线的环。
+  // 交叉环的有向面积可能相消，不能据此删掉有效的多岛或键孔。原生弧另行处理。
   if (!pts.some(p => p.isArc && p.radiusMm > 0)) {
-    const distinct = new Set<string>();
+    const x0 = mmToStore(pts[0]!.xMm), y0 = mmToStore(pts[0]!.yMm);
+    let dx = 0, dy = 0, enclosed = false;
     for (const p of pts) {
-      distinct.add(`${mmToStore(p.xMm)},${mmToStore(p.yMm)}`);
-      if (distinct.size === 3) break;
+      const x = mmToStore(p.xMm) - x0, y = mmToStore(p.yMm) - y0;
+      if (!dx && !dy) {
+        dx = x;
+        dy = y;
+      } else if (BigInt(dx) * BigInt(y) !== BigInt(dy) * BigInt(x)) {
+        enclosed = true;
+        break;
+      }
     }
-    if (distinct.size < 3) return [];
+    if (!enclosed) return [];
   }
   const out = [...pts];
   const a = out[0]!;
@@ -116,7 +124,14 @@ export function plotIslandRing(ring: AltiumPt[], sheet: AltiumSheet): AltiumPt[]
   // 没有图纸原点时不推断偏移。
   if (!origin) return ring;
   const relativeMm = (mm: number, originAu: number) => {
-    const au = Math.sign(mm) * Math.round(Math.abs(mm) * 10000 / 0.0254);
+    // Regions6 与 ASCII MVX/MVY 保留小数 AU。按扫描器的同一换算式精确核验半格，
+    // 避免毫米反算的浮点误差改变平局。先对绝对坐标取偶，再扣原点。
+    const value = Math.abs(mm);
+    const scaled = value * 10000 / 0.0254;
+    const lower = Math.floor(scaled);
+    const mid = auToMmRaw(lower + 0.5);
+    const units = value === mid ? lower + lower % 2 : value < mid ? lower : lower + 1;
+    const au = Math.sign(mm) * units;
     return auToMmRegion(au - originAu);
   };
   const out = ring.map(p => {
