@@ -1,3 +1,4 @@
+import { mergeDrawingCaps } from "./drawingCaps16.js";
 import { i32, u32 } from "./buf.js";
 import { readBoundaryRing } from "./ring16.js";
 import { rectangle } from "./filmShapes16.js";
@@ -62,6 +63,7 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
   }
   function list(owner: number, key: number, pkg: boolean, filled: boolean) {
     const seen = new Set<number>(), batch: AllegroGfx[] = [];
+    const shapes = new Map<number,AllegroGfx[]>();
     if (!owner || !key) return;
     while (key !== owner) {
       const at = figures.get(owner)?.get(key) ?? -1;
@@ -139,9 +141,30 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
           gfx.radiusMm = p.radiusMm;
         } else gfx.pts = ring.slice(1);
       } else continue;
+      // 只在同一父链的同一源层内合并，禁止跨放置或跨胶片借用图形。
+      if (filled && !v17 && type===0x28 && (use==="silk" || use==="assembly" || use==="placement")) {
+        if (!shapes.has(layer)) shapes.set(layer,[]);
+        shapes.get(layer)!.push(gfx);
+      }
       if (filled || widthMm > 0) batch.push(gfx);
     }
-    for (const item of batch) result.push(item);
+    const merged = new Map<AllegroGfx,AllegroGfx | undefined>();
+    for (const group of shapes.values()) {
+      // 先剔除与整圆严格分离的线性轮廓。其余候选交给几何核验，外接框只用于排除。
+      const disk=group.find(g=>g.pts.length===1 && g.pts[0]!.isArc && g.holes?.length);
+      if (!disk) continue;
+      const {cxMm:x,cyMm:y,radiusMm:r}=disk.pts[0]!;
+      const local=group.filter(g=>g.pts.some(p=>p.isArc) ||
+        !(g.pts.every(p=>p.xMm<x-r) || g.pts.every(p=>p.xMm>x+r) ||
+          g.pts.every(p=>p.yMm<y-r) || g.pts.every(p=>p.yMm>y+r)));
+      const face=mergeDrawingCaps(local);
+      if (!face) continue;
+      for (const g of local) merged.set(g,g===local[0] ? face : undefined);
+    }
+    for (const g of batch) {
+      const item=merged.has(g) ? merged.get(g) : g;
+      if (item) result.push(item);
+    }
   }
   list(u32(data,0x74),u32(data,0x78),false,false);
   list(u32(data,0x54),u32(data,0x58),false,true);

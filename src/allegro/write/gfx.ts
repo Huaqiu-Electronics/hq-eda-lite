@@ -552,31 +552,7 @@ function writeFilled(ctx: WriteCtx, gfx: AllegroGfx): void {
 }
 
 function writeFilledOn(ctx: WriteCtx, gfx: AllegroGfx, lid: number): void {
-  let minX = gfx.pts[0]!.xMm;
-  let maxX = minX;
-  let minY = gfx.pts[0]!.yMm;
-  let maxY = minY;
-  for (const pt of gfx.pts) {
-    minX = Math.min(minX, pt.xMm);
-    maxX = Math.max(maxX, pt.xMm);
-    minY = Math.min(minY, pt.yMm);
-    maxY = Math.max(maxY, pt.yMm);
-  }
-  const w = maxX - minX;
-  const h = maxY - minY;
-  const use = gfx.use || "silk";
-  // 仅小极性方闪→圆（F7 等）；PLACE_BOUND/FA 大方框金标为 G36 方，勿圆化。
-  // 真圆走 radiusMm（writeFilled）或下方轮廓。
-  if (
-    !gfx.holes && use !== "pastemask" &&
-    w > 0 &&
-    h > 0 &&
-    Math.abs(w - h) < 0.02 &&
-    w <= 1.5
-  ) {
-    writeCircleFilled(ctx, gfx, lid, (w + h) / 2, (minX + maxX) / 2, (minY + maxY) / 2);
-    return;
-  }
+  // 仅正式半径声明可生成圆闪，直边实填保持原拐点。
   const figId = ctx.edit.nextId("area_figure", TableId.AreaFigure);
   ctx.edit.table("area_figure").add({
     id: figId,
