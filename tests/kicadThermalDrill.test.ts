@@ -49,9 +49,9 @@ async function preview(t: TestContext, holeY = 4.47, native = false) {
 test("定位孔切掉桥边时撤销不足规定宽度的桥，旋转长槽按短轴和长轴分别避让", async t => {
   const { copper, plan, counts } = await preview(t);
   assert.deepEqual(counts, [3, 4]);
-  assert.deepEqual(plan.obstacles.filter(o => o.mechanical).map(o => o.clearance), [254000, 254000]);
-  // 孔半径 0.325 mm 加铜区间距 0.254 mm，探测内外两侧。
-  assert.ok(!copper(6.43, 4.47) && !copper(6.43, 3.90) && copper(6.43, 3.88));
+  assert.deepEqual(plan.obstacles.filter(o => o.mechanical).map(o => o.clearance), [200000, 200000]);
+  // KiCad 0.254 mm 只保留为来源；孔半径 0.325 mm 加 DesignRule 0.2 mm，探测内外两侧。
+  assert.ok(!copper(6.43, 4.47) && !copper(6.43, 3.94) && copper(6.43, 3.92));
   // 槽旋转 90° 后长轴沿 X，若用外接圆避让，短轴方向的探针会错误落在空白区。
   assert.ok(!copper(10.95, 2) && copper(10, 2.6));
   assert.ok(!copper(5.8, 5.1));

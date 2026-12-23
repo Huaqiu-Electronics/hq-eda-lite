@@ -61,47 +61,6 @@ function memberIds(value) {
   return value.trim().split(/\s+/).filter(Boolean)
 }
 
-// 每个弹窗单独保留用户选中的文件。插件只持有临时标识，预览和 Apply 发送相同文本。
-export function bindViaFiles(page, createInput = () => document.createElement('input')) {
-  const files = new Map()
-  let next = 0
-  const via = page.hqa.viaRules
-  const content = path => {
-    if (!files.has(path)) throw new Error('请重新选择 PSK 文件')
-    return files.get(path)
-  }
-  page.hq = { ...page.hq, chooseFile({ success, fail }) {
-    const input = createInput()
-    input.type = 'file'
-    input.accept = '.psk'
-    input.oncancel = () => success({ files: [] })
-    input.onchange = async () => {
-      const file = input.files?.[0]
-      if (!file) return success({ files: [] })
-      try {
-        if (file.size > 1024000) throw new Error('PSK 文件过大')
-        const path = 'psk-' + (++next)
-        files.set(path, await file.text())
-        success({ files: [{ path }] })
-      } catch (error) { fail({ error: error.message }) }
-    }
-    input.click()
-  } }
-  page.hqa = { ...page.hqa, async viaRules(payload) {
-    if (payload.operation === 'psk') {
-      if (!payload.path) return { directory: '' }
-      return via({ operation: 'psk', text: content(payload.path) })
-    }
-    if (payload.operation === 'apply' && payload.newPsk?.length) {
-      const newPsk = payload.newPsk.map(item => ({ name: item.name, text: content(item.path) }))
-      payload = { ...payload, newPsk }
-    }
-    const saved = await via(payload)
-    if (saved?.padstackNames) files.clear()
-    return saved
-  } }
-}
-
 export async function requestConstraints(req, session, send = fetch, snapshots) {
   if (!session) throw new Error('当前预览没有在线工程会话，无法读取或保存约束')
   const { resource, operation } = req
@@ -154,4 +113,133 @@ export async function requestConstraints(req, session, send = fetch, snapshots) 
     for (const row of data.rows) row.originalRule = row.rule
   }
   return section ? data.edit : data
+}
+
+// Match the service's XML length limit before sending any file contents.
+const MAX_PSK_CHARS = 256000
+const MAX_PSK_BYTES = MAX_PSK_CHARS * 4
+const RAW_VIA_CHOOSE = Symbol('rawViaChooseFile')
+const RAW_VIA_RULES = Symbol('rawViaRules')
+
+function isPskAccept(accept) {
+  if (typeof accept !== 'string') return false
+  const parts = accept.split(',').map(part => part.trim().toLowerCase()).filter(Boolean)
+  return parts.length > 0 && parts.every(part => part === '.psk' || part === '*.psk')
+}
+
+export function bindViaFiles(page, createInput = () => document.createElement('input')) {
+  const files = new Map()
+  let next = 0
+  const currentChoose = page?.hq?.chooseFile
+  const originalChoose = typeof currentChoose === 'function' && RAW_VIA_CHOOSE in currentChoose
+    ? currentChoose[RAW_VIA_CHOOSE]
+    : (typeof currentChoose === 'function' ? currentChoose : null)
+  const currentVia = page?.hqa?.viaRules
+  const rawVia = typeof currentVia === 'function' && RAW_VIA_RULES in currentVia
+    ? currentVia[RAW_VIA_RULES]
+    : { fn: typeof currentVia === 'function' ? currentVia : null, ctx: page?.hqa }
+
+  const content = path => {
+    if (typeof path !== 'string' || !files.has(path)) {
+      throw new Error('请重新选择 PSK 文件')
+    }
+    return files.get(path)
+  }
+
+  const chooseFile = function chooseViaFile(options = {}) {
+    const opts = options && typeof options === 'object' ? options : {}
+    const isPsk = opts.multiple !== true && isPskAccept(opts.accept)
+    if (!isPsk) {
+      if (originalChoose) return originalChoose.call(this, options)
+      opts.fail?.({ error: '无法打开文件选择器' })
+      return
+    }
+    let handled = false
+    const failWith = error => {
+      const message = error instanceof Error ? error.message : String(error || '读取 PSK 文件失败')
+      opts.fail?.({ error: message || '读取 PSK 文件失败' })
+    }
+    let input
+    try {
+      input = createInput()
+    } catch (error) {
+      failWith(error)
+      return
+    }
+    input.type = 'file'
+    input.accept = '.psk'
+    input.multiple = false
+    input.oncancel = () => {
+      if (handled) return
+      handled = true
+      opts.success?.({ files: [] })
+    }
+    input.onchange = async () => {
+      if (handled) return
+      handled = true
+      const file = input.files?.[0]
+      if (!file) return opts.success?.({ files: [] })
+      let path
+      try {
+        if (Number.isFinite(file.size) && file.size > MAX_PSK_BYTES) {
+          throw new Error('PSK 文件过大')
+        }
+        const text = await file.text()
+        if (typeof text !== 'string') throw new Error('无法读取 PSK 文件内容')
+        if (text.length > MAX_PSK_CHARS) {
+          throw new Error('PSK 文件过大')
+        }
+        path = 'psk-' + (++next)
+        files.set(path, text)
+      } catch (error) {
+        failWith(error)
+        return
+      }
+      opts.success?.({ files: [{ path }] })
+    }
+    try {
+      input.click()
+    } catch (error) {
+      if (handled) return
+      handled = true
+      failWith(error)
+    }
+  }
+  chooseFile[RAW_VIA_CHOOSE] = originalChoose
+
+  const viaRules = async function viaRulesWithFiles(payload) {
+    const callVia = body => {
+      if (typeof rawVia.fn !== 'function') throw new Error('当前工程不支持该约束操作')
+      return rawVia.fn.call(rawVia.ctx, body)
+    }
+    if (payload?.operation === 'psk') {
+      if (payload.path === undefined) {
+        if (typeof payload.text === 'string') return callVia(payload)
+        return { directory: '' }
+      }
+      const { path, ...rest } = payload
+      return callVia({ ...rest, text: content(path) })
+    }
+    let request = payload
+    const isApply = payload?.operation === 'apply'
+    const stagedBeforeApply = isApply ? [...files.keys()] : null
+    if (isApply && Array.isArray(payload.newPsk) && payload.newPsk.length) {
+      const newPsk = payload.newPsk.map(item => {
+        if (!item || typeof item !== 'object') throw new Error('请重新选择 PSK 文件')
+        if (item.path === undefined && typeof item.text === 'string') return item
+        const { path, ...rest } = item
+        return { ...rest, name: item.name, text: content(path) }
+      })
+      request = { ...payload, newPsk }
+    }
+    const saved = await callVia(request)
+    if (stagedBeforeApply && saved?.ok !== false && !saved?.error && Array.isArray(saved?.padstackNames)) {
+      for (const key of stagedBeforeApply) files.delete(key)
+    }
+    return saved
+  }
+  viaRules[RAW_VIA_RULES] = rawVia
+
+  page.hq = { ...page.hq, chooseFile }
+  page.hqa = { ...page.hqa, viaRules }
 }

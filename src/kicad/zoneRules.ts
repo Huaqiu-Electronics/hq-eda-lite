@@ -34,7 +34,8 @@ export function readZoneThermal(node: KicadNode): Record<string, unknown> {
   if (modes.length > 1 || modes.some(mode => !["yes", "no", "thru_hole_only"].includes(mode)))
     throw new Error("KiCad zone connect_pads 无效");
   const mode = modes[0];
-  // clearance 属于 connect_pads，热间隙与铜桥宽度属于 fill，均以毫米存储。
+  // connect_pads clearance 仅是 KiCad 来源参数：校验后由 source_kicad 保留，
+  // 不能写成普通铺铜的有效间距。热间隙与铜桥宽度仍作为造型来源保存。
   const length = (parent: KicadNode | undefined, key: string) => {
     const value = parent && child(parent, key);
     if (!value) return undefined;
@@ -46,8 +47,8 @@ export function readZoneThermal(node: KicadNode): Record<string, unknown> {
   // KiCad 的 connect_pads 只约束焊盘，过孔仍直连；按种类显式保存，避免误套通孔热规则。
   const through = mode === "yes" ? "full" : mode === "no" ? "none" : "diag";
   const smd = mode === "yes" || mode === "thru_hole_only" ? "full" : mode === "no" ? "none" : "ortho";
-  // 缺省间距继承矩阵；显式零与缺省分开，源规则快照仍保留原文。
-  return { clearance_mm: length(connect, "clearance"), thermal: { enabled: true,
+  length(connect, "clearance");
+  return { thermal: { enabled: true,
     gap_mm: length(fill, "thermal_gap") ?? 0.5, width_mm: length(fill, "thermal_bridge_width") ?? 0.5,
     through: { pattern: through }, smd: { pattern: smd }, via: { pattern: "full" } } };
 }

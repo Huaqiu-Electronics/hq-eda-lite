@@ -168,7 +168,8 @@ test("零同网间距有效，非法或冲突矩阵同时阻止重铺和 DRC", a
   assert.equal(runDrcSameNet(db).rows.length, 0);
   for (const value of [-1, 2148, "invalid"]) {
     update.run(value, name, layer);
-    assert.throws(() => svc.prepare(db, zone.id), /同网间距无效/);
+    // 普通铺铜和热连接都读取当前矩阵；基准解析可能先于热连接对象格报错。
+    assert.throws(() => svc.prepare(db, zone.id), /(?:铜区基准间距|同网间距)无效/);
     assert.throws(() => runDrcSameNet(db), /同网间距无效/);
   }
   update.run(0.2, name, layer);
