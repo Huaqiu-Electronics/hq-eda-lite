@@ -22,16 +22,8 @@ function nodeKeyFromEvent(e) {
 }
 
 function pageIndexFromId(id) {
-  var s = String(id || "");
-  var m = s.match(/page[_-]?(\d+)/i);
-  if (m) {
-    return Number(m[1]);
-  }
-  if (s.indexOf("PAGE") === 0) {
-    var n = Number(s.replace(/PAGE/i, ""));
-    return isFinite(n) ? Math.max(0, n - 1) : -1;
-  }
-  return -1;
+  var m = String(id || "").match(/^page[_-]?(\d+)$/i);
+  return m ? Number(m[1]) : -1;
 }
 
 Page({
@@ -92,7 +84,6 @@ Page({
       if (!key) {
         return;
       }
-      this.setData({ currentFileId: key });
       this.notifyPageSelect(key);
     },
 
@@ -101,21 +92,21 @@ Page({
       if (!key) {
         return;
       }
-      this.setData({ currentFileId: key });
       this.notifyPageSelect(key);
     },
 
     notifyPageSelect(key) {
       var idx = pageIndexFromId(key);
-      if (idx < 0 && this.data.pageIndexById && this.data.pageIndexById[key] != null) {
+      if (idx < 0 && this.data.pageIndexById && Object.prototype.hasOwnProperty.call(this.data.pageIndexById, key) && this.data.pageIndexById[key] != null) {
         idx = Number(this.data.pageIndexById[key]);
       }
       if (idx < 0) {
         idx = indexFromRows(this.data.pageIndexRows, key);
       }
-      if (idx < 0) {
+      if (!isFinite(idx) || idx < 0 || Math.floor(idx) !== idx) {
         return;
       }
+      this.setData({ currentFileId: key });
       if (typeof hqc !== "undefined" && hqc && typeof hqc.selectPage === "function") {
         hqc.selectPage({ index: idx });
       }
@@ -169,7 +160,7 @@ Page({
         }
       }
       if (idx < 0) {
-        var mPin = String(key).match(/^(?:pin|netpin)[_-](\d+)[_-](\d+)/i);
+        var mPin = String(key).match(/^(?:pin|netpin)[_-](\d+)[_-](\d+)$/i);
         if (mPin) {
           groupId = Number(mPin[1]);
           pinIndex = Number(mPin[2]);
@@ -177,7 +168,7 @@ Page({
         }
       }
       if (idx < 0) {
-        var m = String(key).match(/(?:obj|prim|net)[_-]?(\d+)/i);
+        var m = String(key).match(/^(?:obj|prim)[_-]?(\d+)$/i);
         if (m) {
           idx = Number(m[1]);
           groupId = idx;

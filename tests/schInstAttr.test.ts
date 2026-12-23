@@ -79,7 +79,7 @@ test("updateSchSymbolAttr Name on global instance", () => {
     schematic: "SCHEMATIC1",
     page: "PAGE1",
     kind: "global",
-  }).find((s) => s.id === 15941735);
+  }).find((s) => s.net === "GND" && s.attributes.some((a) => a.key === "Name"));
   assert.ok(sym);
   const prev = sym.net;
   updateSchSymbolAttr(work, {
