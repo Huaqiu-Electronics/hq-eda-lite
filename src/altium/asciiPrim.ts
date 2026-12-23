@@ -135,7 +135,11 @@ export function commitAsciiTrack(
 ): boolean {
   const layer = altiumLayerFromName(props.get("LAYER") ?? "");
   if (layer <= 0) return false;
-  let widthMm = asciiLenMm(props.get("WIDTH") ?? "");
+  // 只对实际丝印描边使用光圈网格。铜层、禁布及其他图层保持原有单位换算。
+  const keepout = asciiBool(props.get("KEEPOUT") ?? "") || layer === 56;
+  const overlay = (layer === 33 || layer === 34) && !keepout;
+  const width = props.get("WIDTH") ?? "";
+  let widthMm = overlay ? altiumPlotMmFromAu(asciiLenAu(width)) : asciiLenMm(width);
   if (widthMm <= 0) widthMm = 0.15;
   const maskModeTok = (props.get("SOLDERMASKEXPANSIONMODE") ?? "None")
     .trim()
@@ -158,7 +162,7 @@ export function commitAsciiTrack(
     widthMm,
     altiumLayer: layer,
     netName: asciiNetName(netNames, props.get("NET") ?? ""),
-    keepout: asciiBool(props.get("KEEPOUT") ?? "") || layer === 56,
+    keepout,
     solderMaskExpMode,
   });
   noteCopperLayer(layer, state);
@@ -638,8 +642,6 @@ export function commitAsciiArc(
 ): boolean {
   const layer = altiumLayerFromName(props.get("LAYER") ?? "");
   if (layer <= 0) return false;
-  let widthMm = asciiLenMm(props.get("WIDTH") ?? "");
-  if (widthMm <= 0) widthMm = 0.15;
   const startDeg = Number.parseFloat(
     (props.get("STARTANGLE") ?? "").trim() || "0",
   );
@@ -655,6 +657,9 @@ export function commitAsciiArc(
   const keepout = asciiBool(props.get("KEEPOUT") ?? "") || layer === 56;
   // 同 Arcs6，丝印弧的圆心及半径要保留到写表时统一换算。
   const overlay = (layer === 33 || layer === 34) && !keepout;
+  const width = props.get("WIDTH") ?? "";
+  let widthMm = overlay ? altiumPlotMmFromAu(asciiLenAu(width)) : asciiLenMm(width);
+  if (widthMm <= 0) widthMm = 0.15;
   const coord = overlay ? asciiCoordMmFlash : asciiCoordMm;
   const radiusMm = (overlay ? asciiLenMmFlash : asciiLenMm)(props.get("RADIUS") ?? "");
   if (radiusMm <= 0) return false;

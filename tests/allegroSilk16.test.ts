@@ -51,6 +51,22 @@ function placedSource() {
   return b;
 }
 
+test("已放置实例的 OUTLINE 只按显式铜层出片，不重复板级线", () => {
+  const b = placedSource();
+  put(b,336,0xfd010014);
+  const read = () => silkLines16(b,{units},192,new Set([92]),new Map(),
+    [{use:"etch",onBottom:false,copperLayer:3,widthMm:0.15}]);
+  const g = read()[0]!;
+  assert.deepEqual([g.use,g.layerIndex,g.widthMm,g.pts[1]!.clockwise],["etch",3,0.025,true]);
+  put(b,412,0);
+  assert.equal(read()[0]!.widthMm,0.15);
+  // 将同一条 LINE 迁回板级链，不能再作为实例发布。
+  put(b,292,92);
+  put(b,0x5c,101,93);
+  put(b,344,101,101);
+  assert.deepEqual(read(),[]);
+});
+
 test("Native16 placed silk retains thin strokes, signed coordinates and the original directed arc", () => {
   const b = placedSource();
   const { lines } = run(b);

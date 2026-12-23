@@ -40,7 +40,7 @@ import { applyPhysicalDesignators, expandAltiumSpecialText, loadAltiumProjectPar
 import type { AltiumBoard, AltiumComp, AltiumLine, AltiumSeg, AltiumVia } from "./types.js";
 import { emptyAltiumBoard } from "./types.js";
 import {
-  alignAltiumPadCenters, altiumOriginQuant,
+  alignAltiumPadCenters, altiumOriginQuant, altiumPlotMmFromAu,
   auToMm,
   auToMmDia,
   auToMmFlash,
@@ -182,7 +182,9 @@ function parseTracks(
     const y1Au = rdI32(b, 17);
     const x2Au = rdI32(b, 21);
     const y2Au = rdI32(b, 25);
-    let widthMm = auToMm(rdI32(b, 29));
+    // 丝印的圆形光圈由 WIDTH 直接定义，不对笔宽使用坐标吸附。
+    const overlay = (layer === 33 || layer === 34) && b[2] !== 2;
+    let widthMm = (overlay ? altiumPlotMmFromAu : auToMm)(rdI32(b, 29));
     if (widthMm <= 0) widthMm = 0.15;
     const maskMode = maskModesByStreamIdx?.get(streamIdx) ?? 0;
     const cu = altiumCopperIndex(layer, copperCount, stackCopper);

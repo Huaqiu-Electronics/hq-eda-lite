@@ -375,7 +375,9 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
     const botX = body.length >= 45 ? altiumPlotMmFromAu(rdI32(body, 37)) : 0;
     const botY = body.length >= 45 ? altiumPlotMmFromAu(rdI32(body, 41)) : 0;
     const pad: AltiumPad = {
-      planeContact: binaryContact(body, 67),
+      // 扩展孔形有效时将长圆 X 尺寸交给热槽换算。普通钻孔尺寸仍按原路径写入。
+      planeContact: binaryContact(body, 67, subs[5]!.length >= 267 && subs[5]![262] === 2
+        ? rdI32(subs[5]!, 263) : 0),
       name: readPadName(subs[0]!).trim(),
       altiumLayer: body[0]!,
       xMm: auToMmFlash(rdI32(body, 13)),
@@ -577,6 +579,8 @@ export function parseAltiumArcs(
       pos += 5 + subLen;
       continue;
     }
+    // 丝印开弧和整圆的笔宽与 Track 共用 X45 光圈网格，禁布仍沿用普通长度。
+    const overlay = (b[0] === 33 || b[0] === 34) && b[2] !== 2;
     const arc: AltiumArc = {
       polyIndex: rd16(b, 5),
       altiumLayer: b[0]!,
@@ -584,7 +588,7 @@ export function parseAltiumArcs(
       cxMm: 0, cyMm: 0, radiusMm: 0,
       startDeg: 0,
       endDeg: 0,
-      widthMm: auToMm(rdI32(b, 41)),
+      widthMm: (overlay ? altiumPlotMmFromAu : auToMm)(rdI32(b, 41)),
       netName: "",
       fullCircle: false,
       solderMaskExpMode: maskModesByStreamIdx?.get(streamIdx) ?? 0,
@@ -599,8 +603,7 @@ export function parseAltiumArcs(
     const span = (((arc.endDeg - arc.startDeg) % 360) + 360) % 360;
     arc.fullCircle = span < 1e-6 || span >= 360 - 1e-6;
     // 先保留丝印弧的原始 AU 精度，避免起点被两次取整。
-    const overlay = arc.altiumLayer === 33 || arc.altiumLayer === 34;
-    const length = overlay && !arc.keepout ? auToMmFlash : auToMm;
+    const length = overlay ? auToMmFlash : auToMm;
     arc.cxMm = length(rdI32(b, 13));
     arc.cyMm = length(rdI32(b, 17));
     arc.radiusMm = length(rdI32(b, 21));

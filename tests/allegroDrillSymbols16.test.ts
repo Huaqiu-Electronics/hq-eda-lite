@@ -24,6 +24,7 @@ function sample(style: number, code: number, dx = 80, dy = 80, edit?: (d: Buffer
   put(356, 20);
   put(364, dx);
   put(368, dy);
+  // 样式字只回显工具号首字节，其余三字节来自独立的 +68 槽。
   put(380, ((code & 255) << 16) | style);
   put(388, 1 << 16);
   put(408, code);
@@ -52,10 +53,21 @@ test("NC 圆标保留独立字框，空格只产生圆，未知样式与冲突�
   assert.equal(unequal.texts[0]?.heightMm,30);
   assert.equal(sample(2,32).texts.length,0);
   assert.equal(sample(2,32).gfx.length,1);
-  for (const x of [sample(99,68),sample(2,0x330044),
+  for (const x of [sample(99,68),sample(2,0x1f44),
       sample(2,68,80,80,d=>d.writeUInt32LE(0x120033,200)),
       sample(2,68,80,80,d=>d.writeUInt32LE(70,408))])
     assert.deepEqual(x,{circles:[],gfx:[],texts:[]});
+});
+
+test("孔栈工具号在首个 NUL 截止，空标识仍保留独立孔形", () => {
+  // 比较全部图形与标签，确保终止符后的字节不改变单字圆标或八边形。
+  assert.deepEqual(sample(2,0x330044),sample(2,68));
+  assert.deepEqual(sample(3,0x380051),sample(3,81));
+  assert.deepEqual(sample(6,0x5200),sample(6,0));
+  assert.equal(sample(6,0x5200).gfx.length,1);
+  // 满四字节的标识不要求额外的 NUL，也不能越界读取下一字段。
+  assert.deepEqual(sample(2,0x38003251),sample(2,0x3251));
+  assert.equal(sample(2,0x34333251).texts[0]?.text,"Q234");
 });
 
 test("加号与十字均为两笔，方框闭合，多字节工具号保持顺序", () => {

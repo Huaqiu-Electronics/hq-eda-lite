@@ -6,6 +6,17 @@ import { readBoundaryRing, voidCircle } from "../src/allegro/ring16";
 import { padContourDbu, positionDbu } from "../src/allegro/write/position";
 import { allegroRectHole } from "../src/export/gerbvPourApertures";
 
+test("整圆两个非轴向端点在半格处共享横坐标，保留圆心、半径和描边", () => {
+  for (const cx of [1.838503,-10.167442]) {
+    const pts = voidCircle(cx,0,0.265151,0.0254);
+    assert.equal(pts[1]!.xMm, cx-0.265151/2);
+    assert.equal(pts[1]!.xMm, pts[2]!.xMm);
+    assert.equal(pts[1]!.yMm, -pts[2]!.yMm);
+    assert.deepEqual(pts[3],pts[0]);
+    assert.ok(pts.every(p => p.isArc && p.cxMm === cx && p.radiusMm === 0.265151 && p.widthMm === 0.0254));
+  }
+});
+
 test("永久整圆与 ACTUAL 的同一源圆心在半 DBU 处得到相同的三弧端点", () => {
   const units = new AllegroUnits(kAlgUnitMils,1000);
   const b = Buffer.alloc(96);

@@ -135,9 +135,8 @@ function tryVoidCircle(
   segLayout16: boolean,
 ): AllegroPt[] | null {
   if (!node.isArc || node.fileOff < 0) return null;
-  const endGap = Math.abs(node.sx - node.ex) + Math.abs(node.sy - node.ey);
-  const closed = node.exactRadius ? endGap === 0 : endGap <= 20;
-  if (!closed || (node.next !== voidKey && node.next !== 0)) return null;
+  // 整圆要求相同的源端点及链尾，短弧不按距离补闭。
+  if (node.sx !== node.ex || node.sy !== node.ey || (node.next !== voidKey && node.next !== 0)) return null;
   const base = node.fileOff;
   const ext0 = segLayout16 ? 64 : 68;
   if (base + ext0 + 16 > data.length) return null;

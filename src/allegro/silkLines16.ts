@@ -54,7 +54,7 @@ export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units">, st
         b.radiusMm = mm(arc.r);
         b.clockwise = h === 0x40000001;
       }
-      if (widthMm > 0) result.push({ layerIndex: 0, use: film?.use ?? "silk", onBottom, widthMm,
+      if (widthMm > 0) result.push({ layerIndex: film?.copperLayer ?? 0, use: film?.use ?? "silk", onBottom, widthMm,
         closed: false, filled: false, placedLine: true, pts: [a, b], placeWith: film?.use === "assembly" ? "film" : pkg ? "side+all" : undefined });
       key = u32(data, i + 8);
     }
@@ -116,6 +116,8 @@ export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units">, st
         }
       } else if (h === 0xfd010014) {
         for (const film of outlineFilms) {
+          // 板级 LINE 已由胶片轮廓发布，铜片只补投影经过归属校验的放置实例。
+          if (film.use === "etch" && !pkg) continue;
           for (const g of path(at, film.onBottom, false, film)) pending.push(g);
         }
       }

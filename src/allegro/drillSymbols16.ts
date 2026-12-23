@@ -101,7 +101,11 @@ export function readDrillSymbols16(index: NativeIndex, board: AllegroBoard, code
   const w = (at: number) => index.word(at);
   function stack(at: number, x: number, y: number, angle = 0) {
     if (at < 0 || at+72 > index.data.length || !w(at+16)) return;
-    const style = w(at+40), letter = w(at+68);
+    const style = w(at+40);
+    // 0x1c 的工具号是最多四字节的 C 字符串，终止符之后可能保留旧字符。
+    let length = 0;
+    while (length < 4 && index.data[at+68+length]) length++;
+    const letter = length ? index.data.readUIntLE(at+68,length) : 0;
     // 孔栈和样式字中的工具号首字符必须一致，零表示无字形。
     if (((style >>> 16)&255) !== (letter & 255)) return;
     add(x,y,w(at+24)|0,w(at+28)|0,letter,style & 255,angle);
