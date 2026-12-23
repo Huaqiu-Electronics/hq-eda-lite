@@ -454,6 +454,10 @@ curl -s "localhost:18760/api/sch/netlist?session=SID&format=json"
 | 走线带过孔 | `POST /api/pcb/track` 的 `vias` 数组接收过孔坐标和可选焊盘栈，沿用走线网络 |
 | 移线推孔 | `POST /api/pcb/track/slide`，传入 `pathId,segmentId,delta`。走线创建结果和场景的 `traces` 都提供这两个 ID。`delta` 沿线段起点到终点的左法线取正，`shoveVias=true` 允许推开异网过孔，`clearance` 默认 0.2 mm |
 
+器件放置、移动和过孔几何编辑会在提交前校验。默认同面器件间距为 0.2 mm，器件和过孔板边间距分别为 0.3 和 0.5 mm，最小钻孔为 0.2 mm，最小焊环为 0.15 mm，默认禁止在 SMD 焊盘内打孔。工程可通过 `global` 表中的 `pcb_lite.policy` 覆盖默认值。保留板外暂存和已有 AD 过孔栈复用的兼容逻辑。校验拒绝时可查看 `details.gate`，本次修改不会写入。
+
+在器件或过孔编辑的 JSON 请求体中传 `"feedback": true`，或使用查询参数 `?feedback=1`，可额外取得 `drcDelta` 和 `remainingRatlines`。这会在同一文件锁内运行编辑前后的 DRC。若已写入但反馈计算失败，响应会包含 `feedbackError`，无需重试写入。删除过孔也支持 `DELETE /api/pcb/via?session=…&id=…`。
+
 以仓库样例的可写副本为例，下面的 Python 调用将 R1 翻到底层，再在 GND 网络上添加一个过孔。成功写入后可以关闭会话，用新会话打开同一文件核对结果。
 
 ```python
