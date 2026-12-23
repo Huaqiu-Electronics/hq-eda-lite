@@ -139,8 +139,14 @@ function squareToShortSide(pts: AllegroGfx["pts"]): AllegroGfx["pts"] {
   ];
 }
 
-function writeStrokedOnLid(ctx: WriteCtx, gfx: AllegroGfx, lid: number): void {
+/** V5 使用 llround，负坐标恰在半 DBU 时也向远离零的方向取整。 */
+function drillDbu(mm: number): number {
+  return mm < 0 ? -mmToStore(-mm) : mmToStore(mm);
+}
+
+function writeStrokedOnLid(ctx: WriteCtx, gfx: AllegroGfx, lid: number, drillNodes?: Map<number,string>): void {
   if (gfx.pts.length < 2) return;
+  const coord = gfx.drillGroup ? drillDbu : mmToStore;
   let minX = gfx.pts[0]!.xMm;
   let maxX = minX;
   let minY = gfx.pts[0]!.yMm;
@@ -156,15 +162,18 @@ function writeStrokedOnLid(ctx: WriteCtx, gfx: AllegroGfx, lid: number): void {
     id: pathId,
     layer_id: String(lid),
     source_shape_type: "3",
-    usage_raw: usageRaw(gfx),
-    origin_x_mm: String(mmToStore(minX)),
-    origin_y_mm: String(mmToStore(minY)),
+    usage_raw: gfx.drillGroup ? "ALLEGRO_DRILL_STROKE" : usageRaw(gfx),
+    origin_x_mm: String(coord(gfx.drillXMm ?? minX)),
+    origin_y_mm: String(coord(gfx.drillYMm ?? minY)),
     width_mm: String(mmToStore(maxX - minX)),
     height_mm: String(mmToStore(maxY - minY)),
     line_width_mm: String(mmToStore(gfx.widthMm && gfx.widthMm > 0 ? gfx.widthMm : 0.025)),
     is_closed: gfx.closed ? "1" : "",
   });
-  ctx.edit.addNode(pathId);
+  // 孔标只按原生投影的首笔分组，十字的两轴仍是独立开放路径。
+  const parent = gfx.drillGroup ? drillNodes?.get(gfx.drillGroup) : undefined;
+  const node = ctx.edit.addNode(pathId,parent);
+  if (gfx.drillGroup && !parent) drillNodes?.set(gfx.drillGroup,node);
   const last = gfx.closed ? gfx.pts.length : gfx.pts.length - 1;
   for (let s = 0; s < last; s++) {
     const a = gfx.pts[s]!;
@@ -179,10 +188,10 @@ function writeStrokedOnLid(ctx: WriteCtx, gfx: AllegroGfx, lid: number): void {
         cx_mm: String(mmToStore(b.cxMm)), cy_mm: String(mmToStore(b.cyMm)),
         radius_mm: String(mmToStore(b.radiusMm)), clockwise: b.clockwise ? "1" : "0",
       } : {}),
-      x1_mm: String(mmToStore(a.xMm)),
-      y1_mm: String(mmToStore(a.yMm)),
-      x2_mm: String(mmToStore(b.xMm)),
-      y2_mm: String(mmToStore(b.yMm)),
+      x1_mm: String(coord(a.xMm)),
+      y1_mm: String(coord(a.yMm)),
+      x2_mm: String(coord(b.xMm)),
+      y2_mm: String(coord(b.yMm)),
     });
   }
   ctx.stats.lineWritten++;
@@ -609,7 +618,7 @@ function textLayerId(text: AllegroText): number {
   return bot ? LayerType.SilkBottom : LayerType.SilkTop;
 }
 
-function writeTexts(ctx: WriteCtx): void {
+function writeTexts(ctx: WriteCtx, drillNodes: Map<number,string>): void {
   const mhComps = (ctx.src.comps || []).filter((c) => /^MH/i.test(c.refdes || ""));
   for (const text of ctx.src.texts || []) {
     // 原生等宽文字的缩进和尾空格参与定位。只用去空格结果判空。
@@ -660,13 +669,14 @@ function writeTexts(ctx: WriteCtx): void {
       ) {
         strokeMm = Math.max(strokeMm, 0.1524);
       }
+      const coord = text.drillLetter || text.drillGroup ? drillDbu : mmToStore;
       const labelId = ctx.edit.nextId("graphic_label", TableId.GraphicLabel);
       ctx.edit.table("graphic_label").add({
         id: labelId,
         layer_id: String(lid),
-        origin_x_mm: String(mmToStore(text.xMm)),
-        origin_y_mm: String(mmToStore(text.yMm)),
-        font_family: "StrokeSans",
+        origin_x_mm: String(coord(text.xMm)),
+        origin_y_mm: String(coord(text.yMm)),
+        font_family: text.drillLetter ? "Allegro NC" : "StrokeSans",
         font_type: "stroke",
         stroke_font: "allegro",
         is_use_ttfonts: "",
@@ -687,7 +697,7 @@ function writeTexts(ctx: WriteCtx): void {
         text_height_mm: String(mmToStore(heightMm)),
         line_gap: String(mmToStore(heightMm * 1.2)),
         text_align: text.align || "left",
-        text_baseline: "baseline",
+        text_baseline: text.drillLetter ? "center" : "baseline",
         origin_type: "0",
         orientation: "0",
         text: body,
@@ -695,7 +705,7 @@ function writeTexts(ctx: WriteCtx): void {
         is_mirrored: text.mirror ? "1" : "",
         is_inverted: "",
         is_special_deal: "",
-        properties_json: JSON.stringify({
+        properties_json: text.drillGroup || text.drillLetter ? "" : JSON.stringify({
           strokeGridMm: text.strokeGridMm,
           charWidthMm: text.charWidthMm && text.charWidthMm > 0 ? text.charWidthMm : heightMm,
           // Cadence 光标 = CharWidth + CharacterSpace；js-gerbv allegro fixedAdvance。
@@ -707,7 +717,7 @@ function writeTexts(ctx: WriteCtx): void {
                 : heightMm,
         }),
       });
-      ctx.edit.addNode(labelId);
+      ctx.edit.addNode(labelId,text.drillGroup ? drillNodes.get(text.drillGroup) : undefined);
       ctx.stats.lineWritten++;
     }
   }
@@ -741,12 +751,14 @@ function writeFabNcLegend(ctx: WriteCtx): void {
 }
 
 export function writeGfx(ctx: WriteCtx): void {
+  const drillNodes = new Map<number,string>();
   for (const gfx of ctx.src.gfx) {
     const use = gfx.use || "silk";
     if (use === "keepout") continue;
-    if (gfx.filled) writeFilled(ctx, gfx);
+    if (gfx.drillGroup) writeStrokedOnLid(ctx,gfx,fabricationLayer(gfx.fabSheet),drillNodes);
+    else if (gfx.filled) writeFilled(ctx, gfx);
     else writeStroked(ctx, gfx);
   }
   writeFabNcLegend(ctx);
-  writeTexts(ctx);
+  writeTexts(ctx,drillNodes);
 }

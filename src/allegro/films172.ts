@@ -16,6 +16,9 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
   if (data.length < 0xb4 || start < 0 || (u32(data,0) >>> 8) !== 0x1404) return;
   const films: Index = new Map(), groups: Index = new Map(), layers: Index = new Map();
   const labels: Index = new Map(), strings: Index = new Map(), instances: Index = new Map();
+  // 17.2 的放置记录在 +12 引用 FDEF。同键不同定义不能污染当前元件的图形链。
+  const definitions = new Map<number,number>();
+  for (const c of board.comps) if (c.definitionKey) definitions.set(c.key,c.definitionKey);
   const placed = new Set(board.comps.map(c => c.key).filter(Boolean));
   let font = -1;
   for (let i = start; i+16 <= data.length; i+=4) {
@@ -23,7 +26,8 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
     if (type === 0x38 && i+28 <= data.length) put(films,id,i);
     if (type === 0x39) put(groups,id,i);
     if (type === 0x3a) put(layers,id,i);
-    if (type === 0x2d && placed.has(id) && i+56 <= data.length) put(instances,id,i);
+    if (type === 0x2d && placed.has(id) && i+56 <= data.length &&
+        (!definitions.has(id) || definitions.get(id) === u32(data,i+12))) put(instances,id,i);
     // 无 class 的载荷不是 STR。只有带所有者的 STR_WRAP 能进入文字链。
     if ((type === 0x30 && (h&0xff0000) && u32(data,i+12)) || type === 3) put(labels,id,i);
     if (type === 0x31 && (h&0xff0000) && i+24 <= data.length) put(strings,id,i);
@@ -79,7 +83,7 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
     const members = new Map([...film.boardLayers!].map(k => [k,film]));
     // The copper writer owns track geometry. Here it only needs the explicit board outline.
     const view = film.use === "outline" ? { ...film,boardLayers:new Set([0xfd01]) } : film;
-    const lines = silkLines16(data,board,start,placed,new Map(),[],members,view);
+    const lines = silkLines16(data,board,start,placed,new Map(),[],members,view,definitions);
     const use = film.use;
     if (use === "outline") {
       if (!lines.length) continue;
@@ -98,7 +102,7 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
         for (const via of board.vias) via.layerGeometries = via.layerGeometries.filter(l => l.layerIndex !== slot);
     }
     for (const line of lines) board.gfx.push({ ...line,filmMember16:true });
-    for (const shape of drawingShapes16(data,start,board,placed,members)) board.gfx.push({ ...shape,filmMember16:true });
+    for (const shape of drawingShapes16(data,start,board,placed,members,definitions)) board.gfx.push({ ...shape,filmMember16:true });
     if (use === "dimension") readDrillSymbols172(data,start,board,film.boardLayers!,film.widthMm);
     if (font < 0) continue;
     // STR_WRAP links are anchored by the board or the placed symbol. Check the reverse string link too.

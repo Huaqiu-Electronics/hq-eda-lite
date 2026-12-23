@@ -177,6 +177,9 @@ export interface GerbvImage {
     rotationDeg?: number,
     clear?: boolean
   ): GerbvImage;
+  /** 独立笔画和工具号均以孔心为原点，单位为毫米。 */
+  addFlashDrillPaths?(x: number, y: number, width: number, paths: number[][][],
+    label?: { text: string; x: number; y: number; size: number }): boolean;
   addFlashDrillSymbol?(x: number, y: number, diameter: number, width: number, letter: string, grid: number): boolean;
   addFlashFreePoly?(
     x: number,

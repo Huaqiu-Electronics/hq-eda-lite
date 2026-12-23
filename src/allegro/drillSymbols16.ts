@@ -2,12 +2,19 @@ import type { NativeIndex } from "./objects.js";
 import { emptyPt, type AllegroBoard } from "./types.js";
 import { chain, type OutlineFilm16 } from "./silkFilm16.js";
 
+/** 千分之一度。整 30° 的有理分量精确求值，防止半格端点跨过舍入边界。 */
+function slotSin(angle: number): number {
+  if (angle % 30000) return Math.sin(angle*Math.PI/180000);
+  const s = Math.sqrt(3)/2;
+  return [0,0.5,s,1,s,0.5,0,-0.5,-s,-1,-s,-0.5][((angle/30000)%12+12)%12]!;
+}
+
 /** 两种布局只共享 NC 样式的几何定义，各自解析实例、孔栈和图例。 */
 export function drillProjector(board: AllegroBoard, widthMm: number, fabSheet?: number) {
   const result: NonNullable<AllegroBoard["drillSymbols"]> = [];
   const page = fabSheet ? {fabSheet} : {};
   const mm = (v: number) => board.units.rawToMm(v);
-  function add(x: number,y: number,dx: number,dy: number,code: number,style: number, angle = 0) {
+  function add(x: number,y: number,dx: number,dy: number,code: number,style: number, angle = 0, rotateRect = false) {
     if (dx <= 0 || dy <= 0) return;
     const xMm = mm(Math.round(x)), yMm = mm(Math.round(y));
     // 工具号为小端打包字符。样式中只冗余存首字节，拒绝嵌入零及非打印字节。
@@ -29,12 +36,17 @@ export function drillProjector(board: AllegroBoard, widthMm: number, fabSheet?: 
     }
     const r = dx/2, h = dy/2;
     const point = (a: number, b: number) => ({...emptyPt(),xMm:xMm+mm(Math.round(a)),yMm:yMm+mm(Math.round(b))});
+    // 首笔序号只在当前板内有效。同一坐标的不同孔标也独立建树。
+    const drillGroup = board.gfx.length+1;
     const stroke = (closed: boolean, ...v: [number,number][]) => board.gfx.push({
       layerIndex:0, use:"dimension", ...page, filmMember16:true, widthMm, filled:false, closed,
+      drillGroup,drillXMm:xMm,drillYMm:yMm,
       pts:v.map(([a,b]) => point(a,b)),
     });
     // NC 样式号来自孔栈或图例，十字的两笔不相连。半径、角点在局部源网格上量化。
-    switch (style) {
+    // 两轴严格相等时只剩两段半圆，按完整的 36 笔圆周发布。
+    const roundSlot = (style === 11 || style === 12) && dx === dy;
+    switch (roundSlot ? 2 : style) {
       case 0: break; // 独立字符
       case 2:
         // 与标准 NC 圆标一致，从右端沿顺时针每十度落笔，独立文字不改变外环。
@@ -51,18 +63,26 @@ export function drillProjector(board: AllegroBoard, widthMm: number, fabSheet?: 
         stroke(false,[0,r],[0,-r]);
         break;
       case 5: stroke(true,[r,r],[r,-r],[-r,-r],[-r,r]); break;
-      case 6: stroke(true,[r,h],[r,-h],[-r,-h],[-r,h]); break;
+      case 6: {
+        const vertices: [number,number][] = [[r,h],[r,-h],[-r,-h],[-r,h]];
+        // 物理矩形孔的轮廓随实例旋转，工具号仍水平排版。
+        const c = slotSin(90000-angle), s = slotSin(angle);
+        stroke(true,...(rotateRect ? vertices.map(([x,y]): [number,number] => [x*c-y*s,x*s+y*c])
+          : vertices));
+        break;
+      }
       case 7: stroke(true,[r,0],[0,-r],[-r,0],[0,r]); break;
       case 11: case 12: {
         // NC 长槽由两段公切线和两组十度笔画组成，旋转仅作用于外形。
         const radius = style === 11 ? h : r, span = (style === 11 ? r : h) - radius;
         if (span <= 0) return;
-        const theta = (angle - (style === 12 ? 90000 : 0))*Math.PI/180000;
+        const theta = angle - (style === 12 ? 90000 : 0);
+        const c = slotSin(90000-theta), d = slotSin(theta);
         const ends: [number,number][] = [];
         for (const side of [1,-1]) for (let i = 0; i <= 18; i++) {
-          const t = i*Math.PI/18;
-          const u = side*(span+radius*Math.sin(t)), v = side*radius*Math.cos(t);
-          ends.push([u*Math.cos(theta)-v*Math.sin(theta), u*Math.sin(theta)+v*Math.cos(theta)]);
+          const t = i*10000;
+          const u = side*(span+radius*slotSin(t)), v = side*radius*slotSin(90000-t);
+          ends.push([u*c-v*d, u*d+v*c]);
         }
         stroke(true,...ends);
         break;
@@ -86,8 +106,8 @@ export function drillProjector(board: AllegroBoard, widthMm: number, fabSheet?: 
     }
     // 十字标识的文字位于右上象限。其余文字以孔心居中，无边框的字占完整单元格。
     const size = mm(style === 0 ? dx : style === 2 ? h : [6,11,12].includes(style) ? Math.min(r,h) : r);
-    board.texts.push({text:letter,xMm:style === 4 ? xMm+letter.length*size/2 : xMm,
-      yMm:style === 4 ? yMm : yMm-size/2,align:"center",heightMm:size,charWidthMm:size,
+    board.texts.push({...(style ? {drillGroup} : {drillLetter:true}),text:letter,xMm:style === 4 ? xMm+letter.length*size/2 : xMm,
+      yMm:!style || style === 4 ? yMm : yMm-size/2,align:"center",heightMm:size,charWidthMm:size,
       advanceMm:size,strokeGridMm:mm(1),strokeMm:widthMm,angleDeg:0,use:"dimension",...page,filmMember16:true});
   }
   return {add,result};
@@ -99,7 +119,7 @@ export function readDrillSymbols16(index: NativeIndex, board: AllegroBoard, code
   const {add,result} = drillProjector(board,widthMm,fabSheet);
   if (!(widthMm > 0)) return result;
   const w = (at: number) => index.word(at);
-  function stack(at: number, x: number, y: number, angle = 0) {
+  function stack(at: number, x: number, y: number, angle = 0, mirrored = false) {
     if (at < 0 || at+72 > index.data.length || !w(at+16)) return;
     const style = w(at+40);
     // 0x1c 的工具号是最多四字节的 C 字符串，终止符之后可能保留旧字符。
@@ -108,7 +128,14 @@ export function readDrillSymbols16(index: NativeIndex, board: AllegroBoard, code
     const letter = length ? index.data.readUIntLE(at+68,length) : 0;
     // 孔栈和样式字中的工具号首字符必须一致，零表示无字形。
     if (((style >>> 16)&255) !== (letter & 255)) return;
-    add(x,y,w(at+24)|0,w(at+28)|0,letter,style & 255,angle);
+    // Native16 普通圆钻的槽形符号方向属孔栈。物理槽孔按实例角度旋转。
+    const kind = style & 255;
+    const holeType = w(at+44);
+    const fixed = holeType === 0x10000 && (kind === 11 || kind === 12);
+    // 钻孔偏移随局部 PIN 的镜像与旋转，独立于孔标外框方向。
+    const u = (w(at+32)|0)*(mirrored ? -1 : 1), v = w(at+36)|0;
+    const c = slotSin(90000-angle), s = slotSin(angle);
+    add(x+u*c-v*s,y+u*s+v*c,w(at+24)|0,w(at+28)|0,letter,kind,fixed ? 0 : angle,holeType === 0x10800);
   }
   for (const via of board.vias) {
     // 过孔的物理层跨已完成镜像，不能用名义上的栈层号分片。
@@ -124,11 +151,12 @@ export function readDrillSymbols16(index: NativeIndex, board: AllegroBoard, code
     const def = index.find(0x0d,pad.sourcePinKey), place = index.find(0x2d,pad.sourceInstKey);
     if (def < 0 || place < 0) continue;
     // 以放置实例为原点，在 BRD 整数网格上只舍入一次，包含无位号机械孔。
-    const x = (w(def+16)|0) * ((w(place) >>> 16) === 1 ? -1 : 1), y = w(def+20)|0;
+    const mirrored = (w(place) >>> 16) === 1;
+    const x = (w(def+16)|0) * (mirrored ? -1 : 1), y = w(def+20)|0;
     const rad = (w(place+24)|0) * Math.PI / 180000;
     stack(index.find(0x1c,w(def+24)), (w(place+28)|0)+x*Math.cos(rad)-y*Math.sin(rad),
       (w(place+32)|0)+x*Math.sin(rad)+y*Math.cos(rad),
-      (w(place+24)|0) + ((w(place) >>> 16) === 1 ? -1 : 1)*(w(def+36)|0));
+      (w(place+24)|0) + (mirrored ? -1 : 1)*(w(def+36)|0),mirrored);
   }
   const legends = new Map<number,number>();
   for (let i=index.objectStart; i+56<=index.data.length; i+=4) {
@@ -141,7 +169,8 @@ export function readDrillSymbols16(index: NativeIndex, board: AllegroBoard, code
   for (const at of chain(index.data,legends,w(0xbc),w(0xc0))) {
     if (!codes.has(w(at)>>>16) ||
         (w(at+20)>>>8)!==(w(at+24)&255)) continue;
-    add(w(at+28)|0,w(at+32)|0,w(at+36)|0,w(at+40)|0,w(at+24),w(at+20)&255,w(at+52)|0);
+    // 独立矩形图例在 +52 保存外框角度，工具号仍水平排版。
+    add(w(at+28)|0,w(at+32)|0,w(at+36)|0,w(at+40)|0,w(at+24),w(at+20)&255,w(at+52)|0,true);
   }
   return result;
 }

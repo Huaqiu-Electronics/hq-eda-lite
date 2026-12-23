@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readDrillSymbols16 } from "../src/allegro/drillSymbols16";
+import { renderGraphicPaths } from "../src/export/gerbvGraphicPaths";
+import { writeGfx } from "../src/allegro/write/gfx";
+import { drillProjector, readDrillSymbols16 } from "../src/allegro/drillSymbols16";
 import { mmToStore } from "../src/allegro/layers";
 import { fabricationPages16, type OutlineFilm16 } from "../src/allegro/silkFilm16";
 import { rectangle } from "../src/allegro/filmShapes16";
@@ -83,11 +85,57 @@ test("加号与十字均为两笔，方框闭合，多字节工具号保持顺�
   assert.equal(sample(2,0x323351).texts[0]?.text,"Q32");
 });
 
+test("等轴槽保留完整圆周和工具号，尺寸相差一格仍保留公切线", () => {
+  for (const style of [11,12]) {
+    const round = sample(style,0x3348,80,80);
+    assert.equal(round.gfx[0]?.pts.length,36);
+    assert.equal(round.gfx[0]?.closed,true);
+    assert.equal(round.texts[0]?.text,"H3");
+    assert.equal(round.texts[0]?.drillGroup,round.gfx[0]?.drillGroup);
+    const slot = sample(style,0,style===11 ? 81 : 80,style===12 ? 81 : 80);
+    assert.equal(slot.gfx[0]?.pts.length,38);
+  }
+});
+
+test("槽端整 30 度与 120 度的半格按源网格统一量化", () => {
+  const g = sample(11,0,10,6).gfx[0]!;
+  // 半径为 3，公切线半长为 2。30° 的 X 为 3.5，120° 的 Y 为 -1.5。
+  assert.equal(g.pts[3]?.xMm,-96);
+  assert.equal(g.pts[12]?.yMm,19);
+});
+
+test("普通圆钻与物理槽孔共用孔心变换，只有槽孔旋转外形", () => {
+  function project(mode: number, style = 11, mirrored = false, offset = false) {
+    const d = Buffer.alloc(1024);
+    const put = (at:number,v:number) => d.writeUInt32LE(v,at);
+    put(256,0x0d); put(260,51); put(272,10); put(280,53);
+    put(400,mirrored ? 0x1002d : 0x2d); put(404,52); put(424,90000); put(428,100); put(432,200);
+    put(560,0x1c); put(564,53); put(576,40); put(584,80); put(588,40);
+    put(600,style); put(604,mode);
+    if (offset) { put(592,4); put(596,6); }
+    const index = new NativeIndex(d,new Map(),192);
+    // 仅隔离孔栈投影，放置键和 PIN 归属由外层扫描提供。
+    for (const [kind,key,at] of [[0x0d,51,256],[0x2d,52,400],[0x1c,53,560]] as const)
+      index.records.set(kind,new Map([[key,[at]]]));
+    const board = { units:new AllegroUnits(3,1), vias:[], gfx:[], texts:[],
+      pads:[{drillMm:1,sourcePinKey:51,sourceInstKey:52}] } as unknown as AllegroBoard;
+    readDrillSymbols16(index,board,new Set(),0.1);
+    const g=board.gfx[0]!;
+    return [g.drillXMm,g.drillYMm,g.pts[0]!.xMm,g.pts[0]!.yMm];
+  }
+  assert.deepEqual(project(0x10000),[100,210,120,230]);
+  assert.deepEqual(project(0x10400),[100,210,80,230]);
+  // 矩形符号使用源孔型和旋转。局部 XY 偏移先镜像，再随实例旋转。
+  assert.deepEqual(project(0x10000,6,false,true),[94,214,134,234]);
+  assert.deepEqual(project(0x10800,6,false,true),[94,214,74,254]);
+  assert.deepEqual(project(0x10800,6,true,true),[94,186,74,226]);
+});
+
 test("板级图例回到哨兵后才能发布，其槽口转角不旋转工具号", () => {
-  const legend = (next: number) => sample(99,0,0,0,d=>{
+  const legend = (next: number, style = 11) => sample(99,0,0,0,d=>{
     // 首键 73 在 500 字节处，+52 保存千分之一度。
     for (const [at,v] of [[188,72],[192,73],[500,0x7000c],[504,73],[508,next],
-        [520,0x480b],[524,0x3348],[536,120],[540,40],[552,90000]] as const)
+        [520,0x4800 | style],[524,0x3348],[536,120],[540,40],[552,90000]] as const)
       d.writeUInt32LE(v,at);
   });
   const closed = legend(72);
@@ -96,6 +144,9 @@ test("板级图例回到哨兵后才能发布，其槽口转角不旋转工具�
   assert.equal(closed.gfx[0]?.pts[0]?.yMm,40);
   assert.equal(closed.gfx[0]?.pts[37]?.yMm,-40);
   assert.equal(closed.texts[0]?.angleDeg,0);
+  const rect = legend(72,6);
+  assert.deepEqual(rect.gfx[0]?.pts.map(p => [p.xMm,p.yMm]),[[-20,60],[20,60],[20,-60],[-20,-60]]);
+  assert.equal(rect.texts[0]?.angleDeg,0);
   assert.deepEqual(legend(73),{circles:[],gfx:[],texts:[]});
   assert.deepEqual(legend(0),{circles:[],gfx:[],texts:[]});
 });
@@ -133,4 +184,60 @@ test("绘图 RECT 的状态位 0x20 保留对角，板框校验仍独立", () =>
     ([x,y])=>[units.rawToMm(x!),units.rawToMm(y!)]));
   data.writeUInt32LE(0x21,16);
   assert.equal(rectangle(data,0,units,true),undefined);
+});
+
+/** 同心对象用正式父节点区分。损坏的组必须保持普通线段和文字的后备绘制。 */
+test("NC 路径从孔栈到对象树和闪绘完整往返，缺段时不吞文字", () => {
+  type Row = Record<string,string>;
+  const tables: Record<string,Row[]> = {};
+  const rows = (table: string) => tables[table] ??= [];
+  const nextId = () => String(++seq);
+  let seq = 0;
+  const edit = {
+    nextId, table: (t: string) => ({ add: (row: Row) => rows(t).push(row) }),
+    addNode(object_id: string, parent_node_id = "0") {
+      const id = nextId();
+      rows("object_node").push({id,object_id,parent_node_id});
+      return id;
+    },
+  };
+  const src = { units:new AllegroUnits(3,1), gfx:[], texts:[] } as unknown as AllegroBoard;
+  const { add } = drillProjector(src,0.1);
+  add(-10,2,8,8,65,4);
+  add(-10,2,8,8,0,5);
+  add(-10,2,8,8,72,0);
+  writeGfx({src,edit,stats:{lineWritten:0}} as unknown as Parameters<typeof writeGfx>[0]);
+  assert.equal(rows("graphic_path").length,3);
+  assert.equal(rows("graphic_label").length,2);
+  assert.ok(rows("graphic_label").every(r => !r.properties_json));
+  assert.equal(rows("object_node").filter(r => r.parent_node_id !== "0").length,2);
+  function render() {
+    const flashes: unknown[][] = [], lines: unknown[][] = [];
+    const plottedDrillLabels = new Set<string>();
+    const img = { addFlashDrillPaths(...args: unknown[]) { flashes.push(args); return true; },
+      addLine(...args: unknown[]) { lines.push(args); } };
+    renderGraphicPaths({proj:{rows},ensure:()=>img,isCopperKeepoutPlot:()=>false,
+      plottedDrillLabels,pins:{owners:new Map()}} as unknown as Parameters<typeof renderGraphicPaths>[0]);
+    return { flashes, lines, plottedDrillLabels };
+  }
+  const result = render();
+  assert.equal(result.lines.length,0);
+  assert.equal(result.flashes.length,3);
+  assert.equal(result.plottedDrillLabels.size,2);
+  assert.deepEqual(result.flashes.find(a => (a[4] as Row)?.text === "A"),
+    [-10,2,0.1,[[[4,0],[-4,0]],[[0,4],[0,-4]]],{text:"A",x:2,y:0,size:4}]);
+  assert.deepEqual(result.flashes.find(a => (a[4] as Row)?.text === "H"),
+    [-10,2,0.1,[],{text:"H",x:0,y:-4,size:8}]);
+  rows("graphic_path_segment")[1]!.seq_no="2";
+  const broken = render();
+  assert.equal(broken.lines.length,2);
+  assert.equal(broken.flashes.length,2);
+  assert.equal(broken.plottedDrillLabels.size,1);
+  assert.ok(!broken.plottedDrillLabels.has(rows("graphic_label")[0]!.id!));
+  // 半 DBU 的负端点与 V5 的 llround 一致。只有孔标路径使用该转换。
+  const negative = { units:new AllegroUnits(1,10000), gfx:[], texts:[] } as unknown as AllegroBoard;
+  drillProjector(negative,0.1).add(0,0,50,50,0,4);
+  writeGfx({src:negative,edit,stats:{lineWritten:0}} as unknown as Parameters<typeof writeGfx>[0]);
+  const last = rows("graphic_path_segment").pop()!;
+  assert.deepEqual([last.y1_mm,last.y2_mm],["64","-64"]);
 });

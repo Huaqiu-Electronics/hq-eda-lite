@@ -526,6 +526,26 @@ test("17.2 PIN mask excludes only that side's VIA slot and requires an intact gr
   assert.deepEqual(slots(b),[0,-1,-2,-3,-4]);
 });
 
+test("17.2 放置键重名时按 FDEF 验证，定义相同的冲突仍拒绝", () => {
+  const b = filmSource([0xfd01,0xfb0d,0xf709],10);
+  put(b,0,0x140400);
+  put(b,496,0x2d,150,0,177);
+  put(b,548,151);
+  put(b,600,0xf7090030,151,150,150,0,0x30001,0,152,0,0,1500,-500,0,90000);
+  put(b,660,0xf7090031,152,151,1500,-500,0x30000,0x3241);
+  put(b,724,0x80036,170,0,0,1);
+  put(b,764,700,500,200,0,0,100);
+  put(b,852,0x2d,150,0,178);
+  function labels() {
+    const board = { ...run(b).board, gfx:[], texts:[], vias:[], comps:[{key:150,definitionKey:177}] } as unknown as import("../src/allegro/types.js").AllegroBoard;
+    projectFilms172(b,192,board);
+    return board.texts.map(t=>t.text);
+  }
+  assert.deepEqual(labels(),["A2"]);
+  put(b,864,177);
+  assert.deepEqual(labels(),[]);
+});
+
 test("17.2 outline uses LINE +24 and exact edge widths; STR_WRAP strips its terminator", () => {
   const b = filmSource([0xfd01,0xfb0d,0xf709],10);
   put(b,0,0x140400);
