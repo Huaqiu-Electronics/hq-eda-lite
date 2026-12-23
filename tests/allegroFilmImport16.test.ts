@@ -67,11 +67,9 @@ for (const [name, expected] of [
     }
     // 字块按胶片展开。直接检查导入端的尺度，四位小数会在字间累积误差。
     const labels = p.rows("graphic_label").filter(l => l.text === "cut out");
-    // 两面阻焊也显式包含 OUTLINE，逐层核对，不能用新增的标签抵消缺失的铜层。
-    const maskIds = labels.map(l => Number(l.layer_id)).filter(id => id === 1000 || id === 1001);
-    assert.deepEqual(maskIds.sort(), name === "29_Kinoma-Create-v2" ? [1000,1001] : []);
-    assert.equal(labels.length - maskIds.length, name === "29_Kinoma-Create-v2" ? 8 : 0);
-    assert.equal(new Set(labels.map(l => Number(l.layer_id))).size, labels.length);
+    // 逐层校验 OUTLINE，29 的两面钢网和制板图均显式声明了板框，任何工艺层都不能抵消缺失的铜层。
+    const ids = labels.map(l => Number(l.layer_id)).sort((a,b) => a-b);
+    assert.deepEqual(ids,name === "29_Kinoma-Create-v2" ? [0,1,2,3,4,5,6,7,1000,1001,1002,1003,1004,1005,2002,2003,6000] : []);
     for (const label of labels) {
       const metrics = JSON.parse(label.properties_json!);
       assert.equal(Number(label.stroke_width_mm), 152400);

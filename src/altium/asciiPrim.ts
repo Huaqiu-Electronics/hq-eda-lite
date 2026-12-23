@@ -638,8 +638,6 @@ export function commitAsciiArc(
 ): boolean {
   const layer = altiumLayerFromName(props.get("LAYER") ?? "");
   if (layer <= 0) return false;
-  const radiusMm = asciiLenMm(props.get("RADIUS") ?? "");
-  if (radiusMm <= 0) return false;
   let widthMm = asciiLenMm(props.get("WIDTH") ?? "");
   if (widthMm <= 0) widthMm = 0.15;
   const startDeg = Number.parseFloat(
@@ -653,17 +651,23 @@ export function commitAsciiArc(
     .toLowerCase();
   const solderMaskExpMode =
     maskModeTok === "manual" ? 2 : maskModeTok === "rule" ? 1 : 0;
+  const fullCircle = span < 1e-6 || span >= 360 - 1e-6;
+  const keepout = asciiBool(props.get("KEEPOUT") ?? "") || layer === 56;
+  // 同 Arcs6，丝印整圆的圆心及半径要保留到写表时统一换算。
+  const circle = (layer === 33 || layer === 34) && fullCircle && !keepout;
+  const coord = circle ? asciiCoordMmFlash : asciiCoordMm;
+  const radiusMm = (circle ? asciiLenMmFlash : asciiLenMm)(props.get("RADIUS") ?? "");
+  if (radiusMm <= 0) return false;
   arcs.push({
-    cxMm: asciiCoordMm(props, "X"),
-    cyMm: asciiCoordMm(props, "Y"),
+    cxMm: coord(props, "X"),
+    cyMm: coord(props, "Y"),
     radiusMm,
     startDeg,
     endDeg,
     widthMm,
     altiumLayer: layer,
     netName: asciiNetName(netNames, props.get("NET") ?? ""),
-    fullCircle: span < 1e-6 || span >= 360 - 1e-6,
-    keepout: asciiBool(props.get("KEEPOUT") ?? "") || layer === 56,
+    fullCircle, keepout,
     solderMaskExpMode,
   });
   return true;

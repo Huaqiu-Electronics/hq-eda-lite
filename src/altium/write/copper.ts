@@ -5,7 +5,7 @@ import {
   mapAltiumLayerId,
   mmToStore,
 } from "../layers.js";
-import { auToMmRegion } from "../util.js";
+import { auToMmRaw, auToMmRegion } from "../util.js";
 import { TableId, WriteCtx, resolveNetName } from "./context.js";
 
 /** `ARCRESOLUTION`≤0.1 mil 时金标铜皮保留 G02/G03（AD005）。 */
@@ -124,7 +124,14 @@ export function plotIslandRing(ring: AltiumPt[], sheet: AltiumSheet): AltiumPt[]
   // 没有图纸原点时不推断偏移。
   if (!origin) return ring;
   const relativeMm = (mm: number, originAu: number) => {
-    const au = Math.sign(mm) * Math.round(Math.abs(mm) * 10000 / 0.0254);
+    // Regions6 与 ASCII MVX/MVY 保留小数 AU。按扫描器的同一换算式精确核验半格，
+    // 避免毫米反算的浮点误差改变平局。先对绝对坐标取偶，再扣原点。
+    const value = Math.abs(mm);
+    const scaled = value * 10000 / 0.0254;
+    const lower = Math.floor(scaled);
+    const mid = auToMmRaw(lower + 0.5);
+    const units = value === mid ? lower + lower % 2 : value < mid ? lower : lower + 1;
+    const au = Math.sign(mm) * units;
     return auToMmRegion(au - originAu);
   };
   const out = ring.map(p => {

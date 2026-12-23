@@ -51,6 +51,72 @@ function readBoth(frame: boolean, width: number, snap: boolean, font = 1, explic
   return [texts[0]!, ascii];
 }
 
+for (const kind of ["stroke", "TrueType", "centered TrueType"]) {
+  test(`free ${kind} anchors and positive height retain source AU before plotting`, () => {
+    const data = Buffer.alloc(257);
+    data[0] = 5;
+    data.writeUInt32LE(252, 1);
+    const body = data.subarray(5);
+    body[0] = 33;
+    const centered = kind === "centered TrueType";
+    if (kind !== "stroke") body[43] = body[160] = 1;
+    if (centered) {
+      body[132] = 5;
+      body[240] = 1;
+      body.writeInt32LE(1000001, 244);
+      body.writeInt32LE(-2000002, 248);
+    }
+    body.writeInt32LE(1000003, 13);
+    body.writeInt32LE(-2000004, 17);
+    body.writeInt32LE(400005, 21);
+    body.writeUInt16LE(1, 25);
+    body.writeInt32LE(100000, 36);
+    const texts: AltiumText[] = [];
+    parseAltiumTexts(data, new Map([[0, "XY"]]), texts, null);
+    assert.equal(texts.length, 1);
+    const ascii = emptyText();
+    assert.ok(fillAsciiText(new Map(Object.entries({
+      LAYER: "TOPOVERLAY", TEXT: "XY", WIDTH: "10mil",
+      ...(kind === "stroke" ? { FONT: "DEFAULT" } : { TEXTKIND: "1", USETTFONTS: "TRUE" }),
+      ...(centered ? {
+        TTFINVERTEDTEXTJUSTIFY: "5", ADVANCESNAPPING: "TRUE",
+        JUSTIFICATIONCENETERX: "100.0001mil", JUSTIFICATIONCENETERY: "-200.0002mil",
+      } : {}),
+      X: "100.0003mil", Y: "-200.0004mil", HEIGHT: "40.0005mil",
+    })), ascii).ok);
+    for (const t of [texts[0]!, ascii]) {
+      assert.ok(Math.abs(t.xMm - (centered ? 2.54000254 : 2.54000762)) < 1e-12);
+      assert.ok(Math.abs(t.yMm + (centered ? 5.08000508 : 5.08001016)) < 1e-12);
+      assert.ok(Math.abs(t.heightMm - 1.0160127) < 1e-12);
+    }
+  });
+}
+
+test("both source axes survive reopening and only a complete AU origin enables stroke plotting", () => {
+  const board = emptyAltiumBoard();
+  board.copperCount = 2;
+  // 两个源坐标均落在图纸的零毫米格上，不能从毫米字段反推它们。
+  Object.assign(board.sheet, { valid: true, xMm: 0, yMm: 0, originAu: { x: -1, y: 0 } });
+  board.texts.push(readBoth(false, 0, false)[0]!);
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  pushAltiumToBoard(board, edit);
+  const saved = new BoardEdit(edit.serialize());
+  const meta = saved.rows("project_meta");
+  assert.equal(meta.find(r => r.key === "altium_origin_x_au")?.value, "-1");
+  assert.equal(meta.find(r => r.key === "altium_origin_y_au")?.value, "0");
+  function silk(axes: typeof meta) {
+    const project = { path: "", kind: "hqpcbx", rows: (name: string) => name === "project_meta" ? axes : saved.rows(name),
+      tableNames: () => [], stepBlob: () => null };
+    return String(projectToGerberFiles(project, { vendor: "altium" }).files.find(f => f.name === "SilkTop.GTO")!.data);
+  }
+  const old = silk(meta.filter(r => !String(r.key).startsWith("altium_origin_")));
+  assert.notEqual(silk(meta), old);
+  assert.equal(silk(meta.filter(r => r.key !== "altium_origin_y_au")), old);
+  for (const value of ["", "0.5", "2147483648"]) {
+    assert.equal(silk(meta.map(r => r.key === "altium_origin_y_au" ? { ...r, value } : r)), old);
+  }
+});
+
 test("free stroked text ignores cached box width and stored justification center", () => {
   for (const width of [20, 400]) for (const snap of [false, true]) {
     for (const t of readBoth(false, width, snap)) {
@@ -166,25 +232,26 @@ test("free inverted TrueType retains the source baseline and its separate lower-
   body[43] = body[160] = 1;
   body[110] = body[123] = 1;
   body[132] = 3;
-  body.writeInt32LE(50000, 13);
-  body.writeInt32LE(260000, 17);
-  body.writeInt32LE(400000, 21);
-  body.writeInt32LE(1000000, 124);
-  body.writeInt32LE(600000, 128);
-  body.writeInt32LE(200000, 248);
+  body.writeInt32LE(50001, 13);
+  body.writeInt32LE(260002, 17);
+  body.writeInt32LE(400003, 21);
+  body.writeInt32LE(1000004, 124);
+  body.writeInt32LE(600005, 128);
+  body.writeInt32LE(200006, 248);
   const texts: AltiumText[] = [];
   parseAltiumTexts(data, new Map([[0, "g"]]), texts, null);
   const ascii = emptyText();
   assert.ok(fillAsciiText(new Map(Object.entries({
-    LAYER: "TOPOVERLAY", TEXT: "g", X: "5mil", Y: "26mil", HEIGHT: "40mil",
+    LAYER: "TOPOVERLAY", TEXT: "g", X: "5.0001mil", Y: "26.0002mil", HEIGHT: "40.0003mil",
     TEXTKIND: "1", USETTFONTS: "TRUE", INVERTED: "TRUE", USEINVERTEDRECTANGLE: "TRUE",
-    TTFINVERTEDTEXTJUSTIFY: "3", INVRECTWIDTH: "100mil", INVRECTHEIGHT: "60mil",
-    JUSTIFICATIONCENETERX: "0mil", JUSTIFICATIONCENETERY: "20mil",
+    TTFINVERTEDTEXTJUSTIFY: "3", INVRECTWIDTH: "100.0004mil", INVRECTHEIGHT: "60.0005mil",
+    JUSTIFICATIONCENETERX: "0mil", JUSTIFICATIONCENETERY: "20.0006mil",
   })), ascii).ok);
   for (const t of [texts[0]!, ascii]) {
     assert.equal(t.textBaseline, "baseline");
-    assert.deepEqual(t.boxOrigin, { xMm: 0, yMm: 0.508 });
-    assert.ok(Math.abs(t.xMm - 0.127) < 1e-12 && Math.abs(t.yMm - 0.6604) < 1e-12);
+    const au = (mm: number) => Math.round(mm * 10000 / 0.0254);
+    assert.deepEqual([t.xMm, t.yMm, t.heightMm, t.boxOrigin!.xMm, t.boxOrigin!.yMm,
+      t.boxWidthMm, t.boxHeightMm].map(au), [50001, 260002, 400003, 0, 200006, 1000004, 600005]);
   }
 });
 

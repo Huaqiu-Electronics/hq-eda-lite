@@ -26,7 +26,7 @@ function liveKeys(data: Buffer, at: number) {
 }
 
 /** 首个数组回指 TABLE，后续页逐一回指前驱。每一页独立排除空闲槽。 */
-function groupKeys(data: Buffer, arrays: ReadonlyMap<number,number>, table: number) {
+export function groupKeys(data: Buffer, arrays: ReadonlyMap<number,number>, table: number) {
   const pages = new Set<number>(), keys = new Set<number>();
   let previous = u32(data,table+4), key = u32(data,table+20);
   while (key) {

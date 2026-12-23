@@ -8,6 +8,8 @@ export interface AllegroNet {
 }
 
 export interface AllegroComp {
+  /** 与放置记录双向校验的 COMP 键，仅用于导入期消歧。 */
+  componentKey?: number;
   key: number;
   definitionKey: number;
   refdes: string;
@@ -65,6 +67,8 @@ export function emptyPt(): AllegroPt {
 }
 
 export interface AllegroPadLayer {
+  /** 17.2 无孔单层栈，局部铜层号来自记录头。 */
+  singleCopperSlot?: boolean;
   layerIndex: number;
   sizeXMm: number;
   sizeYMm: number;
@@ -103,8 +107,6 @@ export interface AllegroPadLayer {
   regularRelief?: boolean;
   /** 正片源制片规则已证明此实例内层无连接，仅省略 Regular。 */
   suppressRegular?: boolean;
-  /** Named multi-paste (e.g. S315P4S130); export as G36 so compare sees offsets. */
-  syntheticPaste?: boolean;
 }
 
 export interface AllegroPadGeom {
@@ -138,6 +140,7 @@ export interface AllegroPad {
   sourceDefKey: number;
   sourceInstKey: number;
   boardLevel: boolean;
+  copperSideResolved?: boolean;
   isMechanical: boolean;
   angleDeg: number;
   onBottom: boolean;
@@ -206,12 +209,14 @@ export interface AllegroGfx {
   filmMember172?: boolean;
   placementMember?: boolean;
   filmMember16?: boolean;
+  fabSheet?: number;
   placementAll?: boolean;
   placeWith?: "film" | "side" | "side+all" | "all3";
 }
 
 export interface AllegroText {
   filmMember16?: boolean;
+  fabSheet?: number;
   placementAll?: boolean;
   strokeGridMm?: number;
   text: string;
@@ -246,7 +251,9 @@ export interface AllegroText {
 
 export interface AllegroBoard {
   explicitPlacementTop?: boolean;
-  drillSymbols?: {xMm:number; yMm:number; diameterMm:number; letter:string; widthMm:number}[];
+  /** 独立装配胶片实际声明的 PIN 物理外层，按板上层序而非封装镜像选取。 */
+  assemblyPinLayers?: Set<number>;
+  drillSymbols?: {xMm:number; yMm:number; diameterMm:number; letter:string; widthMm:number; fabSheet?:number}[];
   sourcePath: string;
   versionText: string;
   magic: number;
@@ -257,6 +264,8 @@ export interface AllegroBoard {
   boardSubNames: string[];
   /** DRAWING FORMAT 子类名表（原始 subclass 序号，不能按坐标推层）。 */
   drawingSubNames: string[];
+  packageSubNames?: string[]; // PACKAGE GEOMETRY 自定义子类。
+  manufacturingSubNames?: string[]; // 当前板 MANUFACTURING 自定义子类。
   /**
    * Per-copper layer type from ETCH flags (bit 0x8000 → signal, else plane).
    * Empty when ETCH table absent — writers fall back to name-based roles.

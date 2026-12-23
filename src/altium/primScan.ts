@@ -581,9 +581,7 @@ export function parseAltiumArcs(
       polyIndex: rd16(b, 5),
       altiumLayer: b[0]!,
       keepout: b[2] === 2,
-      cxMm: auToMm(rdI32(b, 13)),
-      cyMm: auToMm(rdI32(b, 17)),
-      radiusMm: auToMm(rdI32(b, 21)),
+      cxMm: 0, cyMm: 0, radiusMm: 0,
       startDeg: 0,
       endDeg: 0,
       widthMm: auToMm(rdI32(b, 41)),
@@ -599,7 +597,13 @@ export function parseAltiumArcs(
     // 勿用 |end-start|≥359：359.74→0.256 是 0.5° 短弧（AD016 D_P 圆角）；
     // 2.121→1.909 是 359.79° 开弧（GND 圆环留缺口），也不是整圆。
     const span = (((arc.endDeg - arc.startDeg) % 360) + 360) % 360;
-    arc.fullCircle = (span < 1e-6 || span >= 360 - 1e-6) && arc.radiusMm > 0;
+    arc.fullCircle = span < 1e-6 || span >= 360 - 1e-6;
+    // 先保留丝印整圆的原始 AU 精度，避免起点被两次取整。
+    const overlay = arc.altiumLayer === 33 || arc.altiumLayer === 34;
+    const length = overlay && arc.fullCircle && !arc.keepout ? auToMmFlash : auToMm;
+    arc.cxMm = length(rdI32(b, 13));
+    arc.cyMm = length(rdI32(b, 17));
+    arc.radiusMm = length(rdI32(b, 21));
     if (net !== kNetNone && net < netNames.length) arc.netName = netNames[net]!;
     if (arc.radiusMm > 0) arcs.push(arc);
     streamIdx++;

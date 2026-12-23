@@ -1,7 +1,9 @@
 import { projectFilms172 } from "../src/allegro/films172.js";
 import { drawingShapes16 } from "../src/allegro/drawingShapes16.js";
 import { linkBases16 } from "../src/allegro/baseLinks16.js";
-import type { AllegroPoly } from "../src/allegro/types.js";
+import { readPins } from "../src/allegro/padScan.js";
+import { NativeIndex } from "../src/allegro/objects.js";
+import { type AllegroBoard, emptyPt, type AllegroPoly } from "../src/allegro/types.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { silkFilm16 } from "../src/allegro/silkFilm16.js";
@@ -17,9 +19,16 @@ function put(b: Buffer, at: number, ...words: number[]) {
 function run(b: Buffer) {
   const board = { units, comps: [], copperCount: 2, plotNegByLayer: [false, false], filmOutlineByLayer: [true, true] };
   const widths = new Map<string, number>();
-  const { placed, outlines, silkFaces, outlineFilms, drawingFilms } = silkFilm16(b, 192, board, widths);
+  const { placed, outlines, silkFaces, outlineFilms, drawingFilms, processFilms } = silkFilm16(b, 192, board, widths);
   const lines = silkLines16(b, board, 192, placed, widths, outlineFilms, drawingFilms);
   const drawings = drawingShapes16(b, 192, board, placed, drawingFilms);
+  // 与正式导入保持一致，独立工艺片使用本片的板级与实例链及笔宽。
+  for (const target of processFilms?.values() ?? []) {
+    if (!target?.boardLayers) continue;
+    const members = new Map([...target.boardLayers].map(c => [c,target]));
+    lines.unshift(...silkLines16(b,board,192,placed,widths,[],members,target));
+    drawings.push(...drawingShapes16(b,192,board,placed,members));
+  }
   return { drawings, lines, placed, outlines, board, widths, silkFaces };
 }
 
@@ -64,7 +73,8 @@ test("Native16 placed silk retains thin strokes, signed coordinates and the orig
 test("Native16 text is selected by placement and reciprocal references, even for an unnamed part", () => {
   const b = placedSource();
   put(b, 300, 95);
-  put(b, 512, 0x80036, 120, 0, 1);
+  put(b,0xd4,119,120);
+  put(b,512,0x80036,120,119,1);
   put(b, 548, 500, 400, 100);
   put(b, 600, 0xfa0d0030, 95, 92, 96, 0, 0x01010001, -500, 300);
   put(b, 660, 0xfa0d0031, 96, 95, -500, 300, 3 << 16);
@@ -88,6 +98,26 @@ function filmSource(codes: number[], width = 104) {
   codes.forEach((c,i) => put(b, 384 + 16*i, (c << 16) | 0x3a, 63+i, i+1 === codes.length ? 62 : 64+i));
   return b;
 }
+
+test("独立板框的默认笔宽不得读取内嵌名称", () => {
+  for (const magic of [0x130204,0x130c03,0x131003,0x131504]) {
+    const data = filmSource([0xfd01],123);
+    put(data,0,magic);
+    put(data,292,345);
+    const result = silkFilm16(data,192,run(data).board,new Map());
+    assert.equal(result.outlineFilms[0]?.widthMm,magic===0x131504 ? 0.123 : 0.345);
+  }
+});
+
+test("放置键相同时检查 COMP 回指，仍有两个合法候选时不发布", () => {
+  const data=placedSource();
+  put(data,268,201);
+  put(data,640,0x2d,92,91,202);
+  const read=()=>silkLines16(data,{units},192,new Set([92]),new Map(),[],new Map(),undefined,new Map([[92,201]]));
+  assert.equal(read().length,1);
+  put(data,652,201);
+  assert.equal(read().length,0);
+});
 
 test("copper text uses only the unique same-layer film and its versioned pen slot", () => {
   for (const magic of [0x130204,0x130c03,0x131003,0x131504]) {
@@ -118,8 +148,8 @@ test("Native16 film membership selects separate outline paths and preserves zero
   assert.deepEqual(run(filmSource([...copper,0xf101])).outlines, []);
   assert.deepEqual(run(filmSource([0xfd01,0x106,0x10c,0x12])).outlines, []);
   const mask = run(filmSource([0xfd01,0xfc12,0xfc0c,0xf309,0xed01]));
-  assert.deepEqual(mask.outlines.map(g=>[g.use,g.onBottom]), [["soldermask",true]]);
-  assert.equal(run(filmSource([0xfd01,0xfb12,0xfb0c,0xed09])).outlines[0]!.use, "pastemask");
+  assert.deepEqual(mask.drawings.map(g=>[g.use,g.onBottom]), [["soldermask",true]]);
+  assert.equal(run(filmSource([0xfd01,0xfb12,0xfb0c,0xed09])).drawings[0]!.use, "pastemask");
   const silk = filmSource([0xf001,0xf609,0xfd01,0xfa0d]);
   assert.equal(run(silk).widths.get("SILK_BOTTOM"),0.104);
   put(silk,328,90);
@@ -309,7 +339,8 @@ test("Native16 projects LINE on PIN-only mask and paste films using explicit wid
 test("Native16 board-owned PACKAGE text requires a resolved film and reciprocal string", () => {
   const b = filmSource([0xfd01,0xf101,0xf709]);
   put(b,0x8c,94,95);
-  put(b,512,0x80036,120,0,1);
+  put(b,0xd4,119,120);
+  put(b,512,0x80036,120,119,1);
   put(b,548,500,400,100);
   put(b,568,50);
   put(b,600,0xf7090030,95,94,96,0,0x10001,-500,300,0,225000);
@@ -499,4 +530,54 @@ test("17.2 outline uses LINE +24 and exact edge widths; STR_WRAP strips its term
   put(b,668,999);
   assert.deepEqual(filmBoard172(b).gfx,[]);
   assert.deepEqual(filmBoard172(b).texts,[]);
+});
+
+test("工艺片保持带状态 RECT 的后继、SHAPE 的弧弦孔和完整父链", () => {
+  const b = filmSource([0xfd01,0xfd0c,0xee01]);
+  put(b,0x78,93);
+  put(b,512,0xfd0a0224,93,91,90);
+  put(b,0x54,110,111);
+  put(b,568,0xee010228,111,110,110,0,0,0,115,112,0,1);
+  put(b,620,21,112,113,111,0,0,0,0,1000,0);
+  put(b,668,21,113,114,111,0,0,1000,0,0,1000);
+  put(b,716,21,114,111,111,0,0,0,1000,0,0);
+  put(b,764,0xee010034,115,111,111,0,116);
+  put(b,804,1,116,117,115,0,0,100,200,300,200);
+  [200,200,100].forEach((value,i) => {
+    const bits = Buffer.alloc(8);
+    bits.writeDoubleLE(value);
+    put(b,844+i*8,bits.readUInt32LE(4),bits.readUInt32LE());
+  });
+  put(b,896,22,117,115,115,0,0,300,200,100,200);
+  const figures = run(b).drawings;
+  assert.deepEqual(figures.map(g => g.pts.length),[4,3]);
+  assert.deepEqual(figures[1]!.holes![0]!.map(p => p.isArc),[true,false]);
+  // 拒绝断链、错父键、两直线折返和不闭合的弦。
+  for (const [at,n] of [[520,93],[524,110],[804,21],[908,111],[928,101]] as const) {
+    const bad = Buffer.from(b);
+    put(bad,at,n);
+    assert.equal(run(bad).drawings.length,1);
+  }
+});
+
+test("空钢网槽不按名称展开，也不缩放铜 FIG22", () => {
+  const b = Buffer.alloc(768);
+  put(b,192,0x2d,101);
+  put(b,232,102);
+  put(b,288,0x32,102,0,0,0,101,101,0,103);
+  put(b,384,0x0d,103,201,0,0,0,104);
+  put(b,480,0x1c,104,0,202);
+  put(b,528,1<<16);
+  const names = new Map([[201,"1"],[202,"S315P4S130"]]);
+  const index = new NativeIndex(b,names,192);
+  index.owners.set(101,100);
+  const outline = [[0,0],[1,0],[0,1]].map(([xMm,yMm]) => ({...emptyPt(),xMm:xMm!,yMm:yMm!}));
+  const layers = [{layerIndex:0,sizeXMm:1,sizeYMm:1,figType:22,outline}];
+  const reader = {read: () => ({xMm:1,yMm:1,drillMm:0,figType:22,hasCopper:true,layers})};
+  for (const name of ["S315P4S130","R40_120P2S40","other"]) {
+    names.set(202,name);
+    const [pin] = readPins(index,{units,notes:[]} as unknown as AllegroBoard,reader);
+    assert.equal(pin!.stackName,name);
+    assert.deepEqual(pin!.layerGeometries.map(g => g.layerIndex),[0]);
+  }
 });

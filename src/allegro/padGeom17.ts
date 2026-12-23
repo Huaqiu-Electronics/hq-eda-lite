@@ -188,12 +188,18 @@ export function readPadGeom17(
   let outW = 0;
   let outH = 0;
   let outFig = 0;
-  const layerTotal = Math.max(1, copperCount);
+  // 17.2 单铜槽从物理槽零读取，高字节只描述其在局部叠层中的位置。
+  const first = data[padOff+3]!;
+  const single = magic === 0x00140400 && padOff+68 <= data.length &&
+    u32(data,padOff+44) === 1 && rawDrill === 0;
+  if (single && first >= copperCount) return null;
+  const layerTotal = single ? 1 : Math.max(1, copperCount);
   for (let layerIndex = 0; layerIndex < layerTotal; layerIndex++) {
     const slot = readSlot(data, padOff, copperBase + layerIndex * kCuStride, units);
     if (!slot) continue;
     const layer: AllegroPadLayer = {
-      layerIndex,
+      singleCopperSlot: single,
+      layerIndex: single ? first : layerIndex,
       sizeXMm: units.rawToMm(slot.w),
       sizeYMm: units.rawToMm(slot.h),
       figType: slot.figType,

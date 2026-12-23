@@ -5,15 +5,16 @@ import { AllegroUnits } from "../src/allegro/units";
 
 const units = new AllegroUnits(1, 1000);
 function fixture() {
-  const b = Buffer.alloc(544);
+  const b = Buffer.alloc(704);
   function put(at: number, ...words: number[]) {
     words.forEach((w,i) => b.writeUInt32LE(w >>> 0, at + 4*i));
   }
   put(0,0x130c03);
   put(0x8c,80,81);
   // 文字链包含独立属性记录，字体表有一个字块，笔宽未定义。
-  put(160,0x80036,70,0,1);
-  put(196,79900,59800,20100,100000,0,0);
+  put(0xd4,69,70);
+  put(544,0x80036,70,69,1);
+  put(580,79900,59800,20100,100000,0,0);
   put(240,0x150003,81,82);
   put(280,0xfd010030,82,80,83,0,0x01020001,-1000,2000,0,90000);
   put(336,0xfd010031,83,82,-1000,2000,3<<16);
@@ -25,6 +26,17 @@ function fixture() {
   return b;
 }
 
+test("字体按板头定义链读取，拒绝链外同型载荷、断链和多表", () => {
+  const b = fixture();
+  [0x80036,71,69,1].forEach((w,i) => b.writeUInt32LE(w,620+4*i));
+  const read = () => readOutlineText16(b,160,units,[6]).map(t => t.text);
+  assert.deepEqual(read(),["AB"]);
+  for (const next of [70,71,72]) {
+    b.writeUInt32LE(next,552);
+    assert.deepEqual(read(),[]);
+  }
+});
+
 test("板级 OUTLINE 文字按各胶片宽度展开，保留源字宽与进给", () => {
   const b = fixture();
   const labels = readOutlineText16(b,160,units,[6,undefined,0,4]);
@@ -33,7 +45,7 @@ test("板级 OUTLINE 文字按各胶片宽度展开，保留源字宽与进给",
   assert.equal(labels[0]!.charWidthMm,units.rawToMm(59800));
   assert.equal(labels[0]!.advanceMm,units.rawToMm(59800)+units.rawToMm(20100));
   // 非零源宽度优先，未启用 OUTLINE 的层仍不能出字。
-  b.writeUInt32LE(5000,216);
+  b.writeUInt32LE(5000,600);
   assert.deepEqual(readOutlineText16(b,160,units,[0,undefined]).map(t=>t.strokeMm),[units.rawToMm(5000)]);
 });
 
@@ -58,7 +70,7 @@ test("断链、循环、源键冲突、内容坐标不符和字块缺失均不�
 test("板级丝印保留负坐标，字串面别必须与包装一致", () => {
   for (const head of [0xf0010030, 0xf1010030]) {
     const b = fixture();
-    b.writeUInt32LE(5000, 216);
+    b.writeUInt32LE(5000, 600);
     // 只修改包装，不同步修改字串图层时，应拒绝这对记录。
     b.writeUInt32LE(head, 280);
     assert.deepEqual(readOutlineText16(b, 160, units, []), []);
@@ -71,7 +83,7 @@ test("板级丝印保留负坐标，字串面别必须与包装一致", () => {
 
 test("放置文字链独立验尾，拒绝定义与断链，保留针号属性", () => {
   const b = fixture();
-  b.writeUInt32LE(5000, 216);
+  b.writeUInt32LE(5000, 600);
   b.writeUInt32LE(0xf7090030, 384);
   b.writeUInt32LE(0xf7090031, 440);
   b.write("12", 464);
@@ -96,13 +108,13 @@ test("零宽丝印字使用本面制片声明，不能从其他胶片借用笔�
   assert.deepEqual(read(), []);
   widths.set("SILK_BOTTOM", 6);
   assert.equal(read()[0]!.strokeMm, 6 * units.unitToMm());
-  b.writeUInt32LE(5000, 216);
+  b.writeUInt32LE(5000, 600);
   assert.equal(read()[0]!.strokeMm, units.rawToMm(5000));
 });
 
 test("板外 ETCH 层名按源层序和 02 字串互指还原，不重复普通字串", () => {
   const b = fixture();
-  b.writeUInt32LE(5000, 216);
+  b.writeUInt32LE(5000, 600);
   b.writeUInt32LE(0x01060030, 280);
   b.writeUInt32LE(0x01060231, 336);
   const read = (count: number) => readOutlineText16(b, 160, units, [], new Set(), new Map(), count);
@@ -113,4 +125,50 @@ test("板外 ETCH 层名按源层序和 02 字串互指还原，不重复普通�
     b.writeUInt32LE(h, 336);
     assert.deepEqual(read(2), []);
   }
+});
+
+test("PIN 文字链须独立回指引脚，完整引脚链须回到放置实例", () => {
+  const b = fixture();
+  const put = (at: number, ...words: number[]) =>
+    words.forEach((v,i) => b.writeUInt32LE(v >>> 0,at+4*i));
+  // 91 是放置实例，92 是带高字节状态的 PIN。84 是该 PIN 所有的文字。
+  put(480,0x2d,91);
+  put(520,92,91);
+  put(612,0x080c0032,92,0,0,0,91,91);
+  put(664,84);
+  put(384,0xf1010030,84,92);
+  put(440,0xf1010031);
+  const view = { use:"assembly" as const, onBottom:false, widthMm:0.127, process:true };
+  const labels = (src: Buffer, layer=0xf101) => readOutlineText16(src,160,units,[],
+    new Set([91]),new Map(),0,new Map(),new Map([[layer,view]]),view).map(x => x.text);
+  assert.deepEqual(labels(b),["CD"]);
+  assert.deepEqual(labels(b,0xf001),[]);
+  // 分别破坏 PIN 尾键、父键、文字尾键和字串回指。
+  for (const [at,value] of [[632,92],[636,99],[392,91],[448,92]]) {
+    const bad = Buffer.from(b);
+    bad.writeUInt32LE(value!,at!);
+    assert.deepEqual(labels(bad),[]);
+  }
+});
+
+test("多页 PTR_ARRAY 内的键不能伪造第二个文字包装，断链仍拒绝重键", () => {
+  const b = Buffer.concat([fixture(),Buffer.alloc(960)]);
+  function put(at: number, ...words: number[]) {
+    words.forEach((w,i) => b.writeUInt32LE(w >>> 0, at + 4*i));
+  }
+  // 末页前四个对象键按字节扫描恰好与有效包装 82 冲突。
+  put(704,0x110002c,130,0,0,0,131);
+  put(740,0x37,131,130,132,100,1,0,133);
+  put(1168,0x37,132,131,0,100,4,0,0x9a10030,82,134,135);
+  const read = () => readOutlineText16(b,160,units,[6]).map(t=>t.text);
+  assert.deepEqual(read(),["AB"]);
+  put(1176,130);
+  assert.deepEqual(read(),[]);
+  put(1176,131);
+  put(1192,5);
+  assert.deepEqual(read(),[]);
+  // 真实重复记录位于有效页以外，仍须拒绝。
+  put(1192,0);
+  put(1600,0xfd010030,82,80,83);
+  assert.deepEqual(read(),[]);
 });

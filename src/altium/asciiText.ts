@@ -274,6 +274,15 @@ export function fillAsciiText(
     !!props.get("JUSTIFICATIONCENETERX")?.trim() && !!props.get("JUSTIFICATIONCENETERY")?.trim();
   // 左下捕捉点和字号基线独立。边距或联合对象会改变矩形的含义。
   const lengthAu = (key: string) => asciiLenAu(props.get(key) ?? "");
+  // 与 Texts6 一致，先保留自由文字的落笔点、字号和显式对齐点。
+  const free = !isFrame && !text.inverted && !text.invertedRect;
+  const freeTtf = free && text.fmt.fontType === AltiumFontType.TrueType;
+  if (freeTtf || (free && stroke)) {
+    text.xMm = auToMmRaw(lengthAu("X"));
+    text.yMm = auToMmRaw(lengthAu("Y"));
+    const height = lengthAu("HEIGHT");
+    if (height > 0) text.heightMm = auToMmRaw(height);
+  }
   const inkAnchor = hasAxes && !isFrame && justCode === 3 &&
     asciiBool(props.get("ADVANCESNAPPING") ?? "") &&
     asciiLenMm(props.get("TEXTBORDERMARGIN") ?? "0mil") === 0 &&
@@ -291,8 +300,9 @@ export function fillAsciiText(
     }
   }
   const hasJc = hasAxes && (isFrame || text.invertedRect || centeredTtf || inkAnchor);
-  const jcX = hasJc ? asciiLenMm(props.get("JUSTIFICATIONCENETERX") ?? "") : 0;
-  const jcY = hasJc ? asciiLenMm(props.get("JUSTIFICATIONCENETERY") ?? "") : 0;
+  const anchorMm = (key: string) => freeTtf ? auToMmRaw(lengthAu(key)) : asciiLenMm(props.get(key) ?? "");
+  const jcX = hasJc ? anchorMm("JUSTIFICATIONCENETERX") : 0;
+  const jcY = hasJc ? anchorMm("JUSTIFICATIONCENETERY") : 0;
   // 只有框角需要判定是否另有落点。无框时，即使两坐标相等，中心对齐方式仍然有效。
   const jcMoved =
     hasJc &&
@@ -309,7 +319,16 @@ export function fillAsciiText(
     applyAutoKnockout(text, asciiLenMm(border));
   } else if (hasJc && !isFrame && text.invertedRect && justCode === 3 &&
       text.fmt.fontType === AltiumFontType.TrueType) {
-    text.boxOrigin = { xMm: jcX, yMm: jcY };
+    // 与 Texts6 保持相同的整数源精度。缺尺寸时保留按两角计算的框。
+    const raw = (key: string) => auToMmRaw(lengthAu(key));
+    text.xMm = raw("X");
+    text.yMm = raw("Y");
+    text.boxOrigin = { xMm: raw("JUSTIFICATIONCENETERX"), yMm: raw("JUSTIFICATIONCENETERY") };
+    if (lengthAu("HEIGHT") > 0) text.heightMm = raw("HEIGHT");
+    if (lengthAu("INVRECTWIDTH") > 0 && lengthAu("INVRECTHEIGHT") > 0) {
+      text.boxWidthMm = raw("INVRECTWIDTH");
+      text.boxHeightMm = raw("INVRECTHEIGHT");
+    }
     text.textBaseline = "baseline";
   } else if (inkAnchor || jcMoved || (hasJc && centeredTtf)) {
     text.xMm = jcX;

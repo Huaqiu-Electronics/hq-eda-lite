@@ -6,7 +6,8 @@ import { emptyPt, type AllegroBoard, type AllegroGfx } from "./types.js";
 /** Native16 has separate unfilled and filled drawing lists.
  * SHAPE flags at +40 are independent of the width of the first segment. */
 export function drawingShapes16(data: Buffer, start: number, board: Pick<AllegroBoard, "units">,
-                                placed: ReadonlySet<number>, films: ReadonlyMap<number, import("./silkFilm16.js").OutlineFilm16>): AllegroGfx[] {
+                                placed: ReadonlySet<number>, films: ReadonlyMap<number, import("./silkFilm16.js").OutlineFilm16>,
+                                compKeys?: ReadonlyMap<number,number>): AllegroGfx[] {
   const result: AllegroGfx[] = [];
   if (!films.size || start < 0 || data.length < 0x7c) return result;
   // 17.2 RECT gains one word, instance list and SHAPE first-edge fields gain two.
@@ -21,10 +22,12 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
   }
   for (let i = start; i + 16 <= data.length; i += 4) {
     const tag = u32(data,i), type = tag & 65535;
-    if (type === 0x2d && placed.has(u32(data,i+4)) && i+56+shift*2 <= data.length) put(instances,i);
+    const id = u32(data,i+4);
+    if (type === 0x2d && placed.has(id) && i+56+shift*2 <= data.length &&
+        (!compKeys?.has(id) || compKeys.get(id) === u32(data,i+12))) put(instances,i);
     if (type === 0x34 && i+24+shift <= data.length) put(voids,i);
-    // 0x0228 participates in the same list, but has a distinct payload.
-    if (type === 0x28 || type === 0x24 || type === 0x0e || type === 0x228 || type === 0x20e) {
+    // 状态位 0x02 不改变父键和 next。非成员 RECT 也须参与整链校验。
+    if (type === 0x28 || type === 0x24 || type === 0x0e || type === 0x228 || type === 0x20e || type === 0x224) {
       const parent = u32(data,i+12);
       if (placed.has(parent) || parent === u32(data,0x54) || parent === u32(data,0x74)) {
         if (!figures.has(parent)) figures.set(parent,new Map());
@@ -62,7 +65,7 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
         gfx.pts = [pt(x,v),pt(u,v),pt(u,y),pt(x,y)];
         gfx.holes = [];
       } else if (type === 0x24 && !filled) {
-        const rect = rectangle(data,at+shift,board.units);
+        const rect = rectangle(data,at+shift,board.units,true);
         if (!rect) return;
         // The stored diagonal is in the unrotated frame. Rotate around the first corner.
         const rad = i32(data,at+48+shift) * Math.PI / 180000;
@@ -71,7 +74,7 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
           const x = p.xMm - a.xMm, y = p.yMm - a.yMm;
           return { ...p, xMm: a.xMm + x*c - y*s, yMm: a.yMm + x*s + y*c };
         });
-      } else if ((type === 0x28 || (use === "placement" && type === 0x228)) && u32(data,at+(v17 ? 20 : 40)) === Number(filled)) {
+      } else if ((type === 0x28 || ((use === "placement" || film.process) && type === 0x228)) && u32(data,at+(v17 ? 20 : 40)) === Number(filled)) {
         const first = u32(data,at+32+shift*2);
         const ring = readBoundaryRing(data,board.units,edges,id,first,"outline",shift,false);
         if (!ring) return;
@@ -82,7 +85,7 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
           const hole = voids.get(k) ?? -1;
           if (hole < 0 || visited.has(k) || u32(data,hole+12) !== id || (u32(data,hole) >>> 16) !== layer) return;
           visited.add(k);
-          const inner = readBoundaryRing(data,board.units,edges,k,u32(data,hole+20+shift),"outline",shift,false);
+          const inner = readBoundaryRing(data,board.units,edges,k,u32(data,hole+20+shift),"drawingHole",shift,false);
           if (!inner) return;
           const firstHole = edges.get(u32(data,hole+20+shift))!;
           gfx.holes.push(u32(data,firstHole+8) === k && inner[1]!.isArc ? inner.slice(-1) : inner.slice(1));

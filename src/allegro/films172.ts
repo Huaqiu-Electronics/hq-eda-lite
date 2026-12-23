@@ -1,11 +1,12 @@
 import { i32, u32 } from "./buf.js";
-import { chain, type OutlineFilm16 } from "./silkFilm16.js";
+import { readDrillSymbols172 } from "./drillSymbols172.js";
+import { chain, processFilm16, type OutlineFilm16 } from "./silkFilm16.js";
 import { silkLines16 } from "./silkLines16.js";
 import { drawingShapes16 } from "./drawingShapes16.js";
 import type { AllegroBoard } from "./types.js";
 
 type Index = Map<number,number>;
-type Film = OutlineFilm16 & { use: "silk" | "soldermask" | "outline"; copper?: number };
+type Film = OutlineFilm16 & { use: "silk" | "soldermask" | "pastemask" | "assembly" | "dimension" | "outline"; copper?: number };
 function put(table: Index, key: number, at: number) {
   if (key) table.set(key,table.has(key) ? -1 : at);
 }
@@ -23,8 +24,9 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
     if (type === 0x39) put(groups,id,i);
     if (type === 0x3a) put(layers,id,i);
     if (type === 0x2d && placed.has(id) && i+56 <= data.length) put(instances,id,i);
-    if (type === 0x30 || type === 3) put(labels,id,i);
-    if (type === 0x31 && i+24 <= data.length) put(strings,id,i);
+    // 无 class 的载荷不是 STR。只有带所有者的 STR_WRAP 能进入文字链。
+    if ((type === 0x30 && (h&0xff0000) && u32(data,i+12)) || type === 3) put(labels,id,i);
+    if (type === 0x31 && (h&0xff0000) && i+24 <= data.length) put(strings,id,i);
     if (h === 0x80036 && i+32 <= data.length && u32(data,i+16) && i+32+64*u32(data,i+16) <= data.length)
       font = font === -1 ? i : -2;
   }
@@ -36,11 +38,30 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
     const ids = chain(data,layers,group,u32(data,g+12));
     const codes = new Set(ids.map(i => u32(data,i) >>> 16));
     const raw = i32(data,at+24);
-    if (raw < 0 || ids.length !== codes.size || !codes.has(0xfd01)) continue;
+    if (raw < 0 || ids.length !== codes.size) continue;
+    const member = processFilm16(codes,board.boardSubNames,board.drawingSubNames,board.copperCount,board.manufacturingSubNames);
+    // 17.2 也允许无板框的技术片。独立丝印的位号可省，制造笔层必须来自当前板。
+    function publish(use: Film["use"], onBottom: boolean, copper?: number) {
+      const key = [use,onBottom,copper].join("/");
+      targets.set(key,targets.has(key) ? null : { use,onBottom,copper,boardLayers:codes,
+        process:use !== "outline",widthMm:board.units.rawToMm(raw) });
+    }
+    if (member && (member.use === "silk" || member.use === "assembly" ||
+        member.use === "pastemask" || member.use === "soldermask" || member.use === "dimension")) {
+      publish(member.use,member.onBottom);
+      continue;
+    }
+    if (!codes.has(0xfd01)) continue;
     function select(use: Film["use"], onBottom: boolean, members: number[], copper?: number) {
       if (codes.size !== members.length+1 || !members.every(k => codes.has(k))) return;
-      const key = [use,onBottom,copper].join("/");
-      targets.set(key,targets.has(key) ? null : { use,onBottom,copper,boardLayers:codes,widthMm:board.units.rawToMm(raw) });
+      publish(use,onBottom,copper);
+    }
+    for (const bottom of [false,true]) {
+      const side = bottom ? 256 : 0;
+      const art = [...codes].filter(c => !((c&255) === 7 && board.manufacturingSubNames?.[c>>>8]));
+      if (art.includes(0xf709-side) && art.includes(0xf101-side) &&
+          art.every(c => [0xfd01,0xf709-side,0xf101-side,0xfb0d-side].includes(c)))
+        publish("silk",bottom);
     }
     select("silk",false,[0xfb0d,0xf709]);
     select("silk",true,[0xfa0d,0xf609]);
@@ -69,12 +90,16 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
     const onBottom = film.onBottom;
     board.gfx = board.gfx.filter(g => g.use !== use || !!g.onBottom !== onBottom);
     board.texts = board.texts.filter(t => t.use !== use || !!t.onBottom !== onBottom);
-    // A PIN-only mask excludes VIA CLASS. Leave copper and paste slots intact.
-    if (use === "soldermask") for (const via of board.vias) {
-      via.layerGeometries = via.layerGeometries.filter(l => l.layerIndex !== (onBottom ? -2 : -1));
+    // PIN 与 VIA CLASS 独立。仅删去未入选的本面工艺槽，保留导体槽。
+    if (use === "soldermask" || use === "pastemask") {
+      const side=Number(onBottom), paste=use === "pastemask";
+      const slot=(paste ? -3 : -1)-side;
+      if (!members.has((paste ? 0xfb12 : 0xfd12)-256*side))
+        for (const via of board.vias) via.layerGeometries = via.layerGeometries.filter(l => l.layerIndex !== slot);
     }
-    for (const line of lines) board.gfx.push({ ...line,filmMember172:true });
-    for (const shape of drawingShapes16(data,start,board,placed,members)) board.gfx.push({ ...shape,placedLine:true,filmMember172:true });
+    for (const line of lines) board.gfx.push({ ...line,filmMember16:true });
+    for (const shape of drawingShapes16(data,start,board,placed,members)) board.gfx.push({ ...shape,filmMember16:true });
+    if (use === "dimension") readDrillSymbols172(data,start,board,film.boardLayers!,film.widthMm);
     if (font < 0) continue;
     // STR_WRAP links are anchored by the board or the placed symbol. Check the reverse string link too.
     const heads = new Map([[u32(data,0x8c),u32(data,0x90)]]);
@@ -95,7 +120,7 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
         const item = font+32+(block-1)*64, heightMm = mm(item+8), charWidthMm = mm(item+12);
         const advanceMm = charWidthMm+mm(item+16), strokeMm = mm(item+28) || film.widthMm;
         if (!text || heightMm<=0 || charWidthMm<=0 || advanceMm<=0 || strokeMm<=0) continue;
-        board.texts.push({ use,onBottom,text,refdes:((h>>>16)&255) === 13 ? text : undefined,
+        board.texts.push({ use,onBottom,text,filmMember16:true,refdes:((h>>>16)&255) === 13 ? text : undefined,
           heightMm,charWidthMm,advanceMm,strokeMm,strokeGridMm:board.units.rawToMm(1),
           xMm:mm(at+40),yMm:mm(at+44),angleDeg:i32(data,at+52)/1000,mirror:!!data[at+23],
           align:align === 3 ? "center" : align === 2 ? "right" : "left" });

@@ -470,6 +470,15 @@ export function parseAltiumTexts(
       }
     }
     text.text = text.text.replace(/\r\n/g, "\n");
+    // 自由文字的落笔点与字号在字形变换之前保留源 AU 精度。
+    const free = !isFrame && !text.inverted && !text.invertedRect;
+    const freeTtf = free && text.fmt.fontType === AltiumFontType.TrueType;
+    if (freeTtf || (free && text.fmt.fontType === AltiumFontType.Stroke)) {
+      text.xMm = auToMmRaw(rdI32(body, 13));
+      text.yMm = auToMmRaw(rdI32(body, 17));
+      const height = rdI32(body, 21);
+      if (height > 0) text.heightMm = auToMmRaw(height);
+    }
     if (text.heightMm < 0) text.heightMm = 1;
     // Texts6 bodyLen≥252：@244/@248 为 JustificationCenter（ASCII JUSTIFICATIONCENETER*）。
     // 高级捕捉的 5 是墨区中心，6 是底边中点。两者的锚点均独立于缓存宽度。
@@ -492,11 +501,21 @@ export function parseAltiumTexts(
     }
     let usedJc = false;
     if (body.length >= 252 && (isFrame || text.invertedRect || centeredTtf || inkAnchor)) {
-      const jcX = auToMm(rdI32(body, 244));
-      const jcY = auToMm(rdI32(body, 248));
+      const anchorMm = freeTtf ? auToMmRaw : auToMm;
+      const jcX = anchorMm(rdI32(body, 244));
+      const jcY = anchorMm(rdI32(body, 248));
       // 自由反白字的左下框角和字形落笔点独立。落笔点已含边距和字形下伸量。
       if (!isFrame && text.invertedRect && justCode === 3 && text.fmt.fontType === AltiumFontType.TrueType) {
-        text.boxOrigin = { xMm: jcX, yMm: jcY };
+        // 反白字的基线与框角分别保存，边距和字面尺寸必须在同一个 AU 网格上。
+        const raw = (offset: number) => auToMmRaw(rdI32(body, offset));
+        text.xMm = raw(13);
+        text.yMm = raw(17);
+        text.boxOrigin = { xMm: raw(244), yMm: raw(248) };
+        if (rdI32(body, 21) > 0) text.heightMm = raw(21);
+        if (rdI32(body, 124) > 0 && rdI32(body, 128) > 0) {
+          text.boxWidthMm = raw(124);
+          text.boxHeightMm = raw(128);
+        }
         text.textBaseline = "baseline";
         usedJc = true;
       } else if (inkAnchor || centeredTtf || Math.abs(jcX - storedXMm) > 1e-6 || Math.abs(jcY - storedYMm) > 1e-6) {

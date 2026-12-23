@@ -8,7 +8,7 @@ export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units">, st
                             widths: ReadonlyMap<string, number>,
                             outlineFilms: readonly OutlineFilm16[] = [],
                             films: ReadonlyMap<number, OutlineFilm16> = new Map(),
-                            view?: OutlineFilm16): AllegroGfx[] {
+                            view?: OutlineFilm16, compKeys?: ReadonlyMap<number,number>): AllegroGfx[] {
   if (start < 0 || data.length < 0x64) return [];
   // 17.2 inserts two words before instance lists and one before LINE/edge payloads.
   const v17 = (u32(data,0) >>> 16) === 0x14;
@@ -23,7 +23,8 @@ export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units">, st
   if (root) heads.set(root, u32(data, 0x60));
   for (let i = start; i + 24 + shift <= data.length; i += 4) {
     const h = u32(data, i), id = u32(data, i + 4);
-    if ((h & 0xffff) === 0x2d && owners.has(id) && i + 40 + shift*2 <= data.length) put(heads, id, u32(data, i + 36 + shift*2));
+    if ((h & 0xffff) === 0x2d && owners.has(id) && (!compKeys?.has(id) || compKeys.get(id) === u32(data,i+12)) &&
+        i + 40 + shift*2 <= data.length) put(heads, id, u32(data, i + 36 + shift*2));
     if ((h & 0xffff) === 0x14) put(lines, id, i);
     if ((h >= 0x15 && h <= 0x17) || h === 1 || h === 0x40000001) put(edges, id, i);
   }

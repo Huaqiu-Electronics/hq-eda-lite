@@ -30,7 +30,7 @@ export function readRing16(data: Buffer, units: AllegroUnits, edges: ReadonlyMap
 
 /** 17.2 段头多一个字，父键与下一段的位置不变。 */
 export function readBoundaryRing(data: Buffer, units: AllegroUnits, edges: ReadonlyMap<number,number>,
-                                 parent: number, key: number, role: "outline" | "void", shift: 0 | 4,
+                                 parent: number, key: number, role: "outline" | "void" | "drawingHole", shift: 0 | 4,
                                  requireZeroWidth = true) {
   const points: AllegroPt[] = [], seen = new Set<number>();
   while (key !== parent) {
@@ -87,6 +87,10 @@ export function readBoundaryRing(data: Buffer, units: AllegroUnits, edges: Reado
     if (!b.isArc || !c.isArc || (a.xMm === b.xMm && a.yMm === b.yMm) ||
         (b.cxMm === c.cxMm && b.cyMm === c.cyMm && b.radiusMm === c.radiusMm &&
          b.clockwise !== c.clockwise)) return;
+  } else if (role === "drawingHole" && points.length === 3) {
+    // 工艺图形的内环可由一条有向弧与其非零弦闭合，顺序由源链决定。
+    const [a,b,c] = points as [AllegroPt,AllegroPt,AllegroPt];
+    if (b.isArc === c.isArc || (a.xMm === b.xMm && a.yMm === b.yMm)) return;
   } else if (points.length < 4) return;
   if (points[0]!.xMm !== points.at(-1)!.xMm ||
       points[0]!.yMm !== points.at(-1)!.yMm) return;

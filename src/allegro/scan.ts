@@ -17,6 +17,8 @@ import {
   readEtchLayerEntries,
   readBoardGeometrySubNames,
   readDrawingFormatSubNames,
+  readPackageSubNames,
+  readManufacturingSubNames,
   syntheticEtchLayerNames,
 } from "./layers.js";
 import { NativeIndex, readObjects } from "./objects.js";
@@ -185,6 +187,8 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     copperCount: layerNames.length,
     layerNames,
     boardSubNames: readBoardGeometrySubNames(data, names, objectStart),
+    packageSubNames: readPackageSubNames(data,names,objectStart),
+    manufacturingSubNames: readManufacturingSubNames(data,names,objectStart),
     drawingSubNames: readDrawingFormatSubNames(data, names, objectStart),
     layerTypes,
     viaSuppressByLayer: plot.layers.map(p => p.suppress),
@@ -256,30 +260,30 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
   if (allegro17) projectFilms172(data,objectStart,board);
   // 板级 OUTLINE 标签单独验证完整源链，按胶片明确选择的层写入。
   if (film) {
-    const { placed, outlines, silkFaces, outlineFilms, drawingFilms } = film;
+    const { placed, compKeys, outlines, silkFaces, outlineFilms, drawingFilms } = film;
     const view = film.placementFilm;
     if (view?.boardLayers) {
       board.explicitPlacementTop = true;
       const members = new Map([...view.boardLayers].map(code => [code,view]));
       // Resolve membership separately from the production films, without merging
       // their default widths or inheriting automatic placement decorations.
-      const graphics = drawingShapes16(data,objectStart,board,placed,members);
-      const lines = silkLines16(data,board,objectStart,placed,widths,[],members,view);
+      const graphics = drawingShapes16(data,objectStart,board,placed,members, compKeys);
+      const lines = silkLines16(data,board,objectStart,placed,widths,[],members,view, compKeys);
       for (const g of [...graphics,...lines]) board.gfx.push({ ...g, placeWith: "film", placementMember: true });
-      const texts = readOutlineText16(data,objectStart,units,[],placed,widths,0,silkFaces,members,view);
+      const texts = readOutlineText16(data,objectStart,units,[],placed,widths,0,silkFaces,members,view, compKeys);
       for (const label of texts) board.texts.push(label);
     }
     if (drawingFilms.size) {
       board.gfx = board.gfx.filter(g => g.use === "assembly" ? !drawingFilms.has(g.onBottom ? 0xfc09 : 0xfd09)
         : g.use !== "silk" || !drawingFilms.has(g.onBottom ? 0xf609 : 0xf709));
       board.texts = board.texts.filter(t => t.use !== "assembly" || !drawingFilms.has(t.onBottom ? 0xfc0d : 0xfd0d));
-      for (const g of drawingShapes16(data,objectStart,board,placed,drawingFilms)) board.gfx.push(g);
+      for (const g of drawingShapes16(data,objectStart,board,placed,drawingFilms, compKeys)) board.gfx.push(g);
     }
     // Resolved faces take labels only from the board and placed-instance text chains.
     board.texts = board.texts.filter(t => t.use !== "silk" || !silkFaces.has(!!t.onBottom));
-    for (const line of silkLines16(data, board, objectStart, placed, widths, outlineFilms, drawingFilms)) board.gfx.push(line);
+    for (const line of silkLines16(data, board, objectStart, placed, widths, outlineFilms, drawingFilms, undefined, compKeys)) board.gfx.push(line);
     for (const outline of outlines) board.gfx.push(outline);
-    const labels = readOutlineText16(data, objectStart, units, outlineWidths, placed, widths, board.copperCount, silkFaces, drawingFilms);
+    const labels = readOutlineText16(data, objectStart, units, outlineWidths, placed, widths, board.copperCount, silkFaces, drawingFilms, undefined, compKeys);
     for (const label of labels) {
       if (label.use === "silk" && label.refdes && silkFaces.get(!!label.onBottom) === false) continue;
       board.texts.push(label);
@@ -288,17 +292,23 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     for (const target of film.processFilms?.values() ?? []) {
       if (!target?.boardLayers || target.use === "outline") continue;
       const members = new Map([...target.boardLayers].map(code => [code,target]));
-      // 未列入本面 VIA CLASS 时，仅剔除过孔的该面阻焊槽。焊盘、导体及钢网槽不变。
-      if (target.use === "soldermask" && !members.has(target.onBottom ? 0xfc12 : 0xfd12)) {
-        const slot = target.onBottom ? -2 : -1;
-        for (const via of board.vias) via.layerGeometries = via.layerGeometries.filter(l => l.layerIndex !== slot);
+      // VIA 的阻焊与钢网技术槽独立。仅在该片未声明本面 VIA CLASS 时排除对应槽。
+      if (target.use === "soldermask" || target.use === "pastemask") {
+        const paste = target.use === "pastemask", side = Number(target.onBottom);
+        const viaCode = (paste ? 0xfb12 : 0xfd12) - side*256;
+        const slot = (paste ? -3 : -1) - side;
+        if (!members.has(viaCode)) {
+          for (const via of board.vias) via.layerGeometries = via.layerGeometries.filter(l => l.layerIndex !== slot);
+        }
       }
-      if (target.use === "dimension" && nativeIndex) {
-        board.drillSymbols = readDrillSymbols16(nativeIndex, board, target.boardLayers, target.widthMm);
+      // 正式装配层的焊盘直接引用物理外层的普通槽，不复制热槽、过孔或避让槽。
+      if (target.use === "assembly") {
+        const layer = target.onBottom ? board.copperCount-1 : 0;
+        if (members.has(layer*256+12)) (board.assemblyPinLayers ??= new Set()).add(layer);
       }
-      const graphics = drawingShapes16(data, objectStart, board, placed, members);
-      const lines = silkLines16(data, board, objectStart, placed, widths, [], members, target);
-      const texts = readOutlineText16(data, objectStart, units, [], placed, widths, 0, silkFaces, members, target);
+      const graphics = drawingShapes16(data, objectStart, board, placed, members, compKeys);
+      const lines = silkLines16(data, board, objectStart, placed, widths, [], members, target, compKeys);
+      const texts = readOutlineText16(data, objectStart, units, [], placed, widths, 0, silkFaces, members, target, compKeys);
       if (target.use === "etch" && target.copperLayer !== undefined) {
         const copperLayer = target.copperLayer;
         // 图框线和图签跟随同一物理层的制片宽度。原有导体不能被覆盖。
@@ -307,13 +317,41 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
         continue;
       }
       // 不从其它工艺片复制图形。贴装三片须分别匹配。
-      const {use,onBottom,placementAll} = target;
-      const other = (g: {use?: string; onBottom?: boolean; placementAll?: boolean}) =>
+      const {use,onBottom,placementAll,fabSheet} = target;
+      const page = fabSheet ? {fabSheet} : {};
+      const other = (g: {use?: string; onBottom?: boolean; placementAll?: boolean; fabSheet?: number}) =>
+        g.fabSheet !== fabSheet ||
         (g.use ?? "silk") !== use || !!g.onBottom !== onBottom || !!g.placementAll !== !!placementAll;
       board.gfx = board.gfx.filter(other);
       board.texts = board.texts.filter(other);
-      for (const g of [...graphics,...lines]) board.gfx.push({ ...g, filmMember16:true, placementAll });
-      for (const label of texts) board.texts.push({ ...label, use, filmMember16:true, placementAll });
+      // 清理旧图层后再展开 NC 符号，保留新建的独立笔画和文字。
+      if (target.use === "dimension" && nativeIndex) {
+        const markers = readDrillSymbols16(nativeIndex, board, target.boardLayers, target.widthMm, target);
+        for (const marker of markers) (board.drillSymbols ??= []).push(marker);
+      }
+      // 已有独立装配片时，旧放置轮廓不得跨层生成装配图形。
+      if (use === "assembly") {
+        for (const g of board.gfx) {
+          if (g.use === "placement" && !!g.onBottom === onBottom && !g.filled && !g.radiusMm &&
+              !g.placementMember && !g.filmMember16 && g.placeWith === "side+all") delete g.placeWith;
+        }
+      }
+      // 双面片不接受自动副本。原三面对象仍分别保留在单面贴装层。
+      if (placementAll && members.has(12)) {
+        const sides: typeof board.gfx = [];
+        for (const g of board.gfx) {
+          if (g.filmMember16 || g.placementMember) continue;
+          if (g.placeWith === "all3" && g.use === "placement") {
+            sides.push({ ...g, onBottom:!g.onBottom, placeWith:"side" });
+            g.placeWith = "side";
+          } else if (g.placeWith === "side+all" || (!g.placeWith && g.use === "placement")) {
+            g.placeWith = "side";
+          }
+        }
+        for (const g of sides) board.gfx.push(g);
+      }
+      for (const g of [...graphics,...lines]) board.gfx.push({ ...g, filmMember16:true, placementAll, ...page });
+      for (const label of texts) board.texts.push({ ...label, use, filmMember16:true, placementAll, ...page });
     }
   }
   // 制片声明只决定层选择，文字归属已由板级 STR_WRAP 链核实。

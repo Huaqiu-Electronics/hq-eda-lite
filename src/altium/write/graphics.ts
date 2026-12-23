@@ -2,6 +2,7 @@ import type { AltiumBoard, AltiumLine, AltiumPt } from "../types.js";
 import { AltiumFontType, AltiumStrokeFont } from "../types.js";
 import { isAltiumCopperLayer, LayerType, mapAltiumLayerId, mmToStore } from "../layers.js";
 import { TableId, WriteCtx } from "./context.js";
+import { auToMmTrack } from "../util.js";
 import { writeRoutedArc } from "./traces.js";
 import { maskContour } from "./maskContour.js";
 import { resolveFontId } from "./fonts.js";
@@ -64,7 +65,20 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
     writeLine(ctx, line.x1Mm, line.y1Mm, line.x2Mm, line.y2Mm, line.widthMm, layerId);
   }
 
-  for (const arc of src.arcs) {
+  for (const source of src.arcs) {
+    let arc = source;
+    const origin = src.sheet.originAu;
+    if (origin && arc.fullCircle && !arc.keepout && (arc.altiumLayer === 33 || arc.altiumLayer === 34)) {
+      // 先投影最右端的起点与独立的半径，再还原正式圆心。保留小于绘图格的实体。
+      const au = (mm: number) => Math.round(mm * 10000 / 0.0254);
+      const r = au(arc.radiusMm);
+      const radiusMm = auToMmTrack(r);
+      if (radiusMm > 0) {
+        arc = { ...source, radiusMm,
+          cxMm: src.sheet.xMm + auToMmTrack(au(source.cxMm) + r - origin.x) - radiusMm,
+          cyMm: src.sheet.yMm + auToMmTrack(au(source.cyMm) - origin.y) };
+      }
+    }
     const layerId = mapAltiumLayerId(arc.altiumLayer, copper, stackCu);
     if (layerId == null || !(arc.radiusMm > 0)) continue;
     // 铜层禁布由源 KEEPOUT 指定。有效整圆不能因笔宽较小而被删除。

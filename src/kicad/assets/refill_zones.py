@@ -827,6 +827,34 @@ def refill(board, settings):
     return normalize_curves(data, pcb, design)
 
 
+def pinned_project(source, rules):
+    """Resolve detached settings only from a complete, revision-locked input set."""
+    folder = source.parent / 'kicad-source'
+    index = folder / source.with_suffix('.sources.json').name
+    if not index.exists() and not index.is_symlink():
+        return None, None
+    if rules or source.with_suffix('.kicad_dru').exists():
+        raise ValueError('Cannot combine detached project with external rules')
+    metadata = json.loads(index.read_text(encoding='utf-8'))
+    if not isinstance(metadata, dict) or not re.fullmatch('[0-9a-f]{40}', str(metadata.get('commit'))):
+        raise ValueError(f'Invalid source revision in {index}')
+    # Never take paths from the index. Require exactly one same-stem project.
+    projects = [folder / source.with_suffix(ext).name for ext in ('.kicad_pro', '.pro')]
+    projects = [p for p in projects if p.exists() or p.is_symlink()]
+    if len(projects) != 1:
+        raise ValueError(f'Expected one detached project for {source.name}')
+    project = projects[0]
+    custom = project.with_suffix('.kicad_dru')
+    names = {source.name, project.name}
+    if custom.exists() or custom.is_symlink():
+        names.add(custom.name)
+    hashes = metadata.get('sha256')
+    if not isinstance(hashes, dict) or hashes.keys() != names:
+        raise ValueError(f'Incomplete or unexpected input set in {index}')
+    print(f"KiCad source revision {metadata['commit']}", file=sys.stderr)
+    return project, hashes
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('board', type=Path)
@@ -838,6 +866,11 @@ def main():
     project = args.project or source.with_suffix('.kicad_pro')
     if not args.project and not project.exists() and source.with_suffix('.pro').is_file():
         project = source.with_suffix('.pro')
+    hashes = None
+    if not args.project and not project.exists() and not project.is_symlink():
+        detached, hashes = pinned_project(source, args.rules)
+        if detached:
+            project = detached
     if project.suffix not in ('.kicad_pro', '.pro'):
         parser.error('Expected a .kicad_pro or .pro project')
     rules = args.rules or project.with_suffix('.kicad_dru')
@@ -857,7 +890,10 @@ def main():
     for suffix, path in files.items():
         copy = board.with_suffix(suffix)
         shutil.copyfile(path, copy)
-        print(f'{suffix} SHA-256 {hashlib.sha256(copy.read_bytes()).hexdigest()}', file=sys.stderr)
+        digest = hashlib.sha256(copy.read_bytes()).hexdigest()
+        if hashes is not None and hashes[copy.name] != digest:
+            raise ValueError(f'SHA-256 mismatch for {copy.name}')
+        print(f'{suffix} SHA-256 {digest}', file=sys.stderr)
     # Do not let unreadable settings silently select the engine's defaults.
     settings = {}
     if project.suffix == '.pro':
