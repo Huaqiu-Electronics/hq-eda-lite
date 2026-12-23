@@ -477,6 +477,9 @@ export function extrudeBoard3DFrom2D(sc2d, opts = {}) {
     }
   }
 
+  // Fit physical board outlines, excluding documentation and off-board graphics.
+  const boardBounds = boardN ? { minX, minY, maxX, maxY } : null
+
   // —— 铺铜（按 region 配对外环+孔；必须 earcut，禁止凸扇填凹）——
   const pourBuckets = new Map()
   for (const c of sc2d.coppers || []) {
@@ -748,7 +751,6 @@ export function extrudeBoard3DFrom2D(sc2d, opts = {}) {
   }
 
   // —— 丝印文字：graphic_label → silk_labels（Canvas 贴图，对齐 V5 from2d texts）——
-  const layerById = new Map((sc2d.layers || []).map((l) => [l.id, l]))
   const maxSilkText = opts.maxSilkText ?? 2500
   const silkLabels = []
   let silkTextN = 0
@@ -757,24 +759,16 @@ export function extrudeBoard3DFrom2D(sc2d, opts = {}) {
     const raw = String(t.text || '').trim()
     if (!raw) continue
     if (!textVisibleByView(t, opts)) continue
-    const lid = t.layer_id
-    const layer = lid != null ? layerById.get(lid) : null
-    const grp = String(layer?.group || '').toLowerCase()
-    // 导体/平面上的字不抬到丝印 Z；其余（丝印/装配/文档/未知）均画
-    if (grp === 'conductor' || grp === 'plane') continue
+    const useLid = t.layer_id
+    if (!silkLayerIds.has(useLid)) continue
     const sizeMm = t.size > 0 ? t.size : 1.2
     if (!(sizeMm > 0.05)) continue
-    let useLid = lid != null ? lid : 1004
-    if (!silkLayerIds.has(useLid)) {
-      const n = String(layer?.name || '').toLowerCase()
-      const botName = n.includes('bot') || n.includes('bottom') || n.startsWith('b.')
-      useLid = botName || !!t.mirrored ? 1005 : 1004
-    }
     const [z0, z1] = silkZOf(useLid)
     const bot = silkBotIds.has(useLid)
     const cy = tipBaselineCy(t.y, sizeMm, t.baseline)
     silkLabels.push({
       text: raw,
+      maxWidth: t.maxWidth,
       x: t.x,
       y: cy,
       z: (z0 + z1) * 0.5,
@@ -913,6 +907,7 @@ export function extrudeBoard3DFrom2D(sc2d, opts = {}) {
     })
   }
 
+  if (boardBounds) ({ minX, minY, maxX, maxY } = boardBounds)
   const have = Number.isFinite(minX)
   const cx = have ? (minX + maxX) * 0.5 : 0
   const cy = have ? (minY + maxY) * 0.5 : 0
@@ -940,7 +935,7 @@ export function extrudeBoard3DFrom2D(sc2d, opts = {}) {
       id: l.id,
       name: l.name,
       group: l.group,
-      visible: l.visible !== false,
+      visible: opts.layerOn?.[l.id] ?? (l.visible !== false),
     })),
     steps,
     /** 丝印文字标签；board3dView 用 CanvasTexture 平面绘制（可读字，非空框） */
