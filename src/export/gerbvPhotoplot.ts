@@ -31,6 +31,27 @@ export function projectPhotoplotOutline(proj: ProjectTables): SegInput[] | undef
   return segments;
 }
 
+/** PIN 胶片的板框限单一闭合矩形，不用铜皮或焊盘包围盒补缺。 */
+export function solderPadFrame(proj: ProjectTables) {
+  const figures = proj.rows("area_figure").filter(r => Number(r.layer_id) === 3000 &&
+    r.usage_raw === "BOARD_GEOMETRY" && /^allegro_board_outline_\d+$/.test(r.figure_name ?? ""));
+  if (figures.length !== 1) return;
+  const rings = proj.rows("area_figure_contour").filter(r => r.area_figure_id === figures[0]!.id);
+  if (rings.length !== 1 || Number(rings[0]!.contour_type) !== 1) return;
+  const edges = proj.rows("area_figure_segment").filter(r => r.contour_id === rings[0]!.id)
+    .sort((a, b) => cellInt(a, "seq_no") - cellInt(b, "seq_no"));
+  if (edges.length !== 4) return;
+  const xs = edges.map(e => cellInt(e, "x1")), ys = edges.map(e => cellInt(e, "y1"));
+  for (const [i, e] of edges.entries()) {
+    const j = (i + 1) % 4;
+    if (cellInt(e, "segment_type") !== 1 || cellInt(e, "x2") !== xs[j] || cellInt(e, "y2") !== ys[j]) return;
+    // 每条边只改变一个坐标，且不能折回相同顶点。
+    if ((xs[i] === xs[j]) === (ys[i] === ys[j])) return;
+    if (xs[i] === xs[(i + 2) % 4] || ys[i] === ys[(i + 2) % 4]) return;
+  }
+  return { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
+}
+
 /** Paint the dark frame and the union of clear ACTUAL islands before dark pad/void exposures. */
 export function renderPhotoplotWindows(
   image: GerbvImage,

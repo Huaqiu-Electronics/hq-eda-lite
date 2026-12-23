@@ -1,4 +1,4 @@
-/** KiCad S-expression parser (list / atom / quoted; skip `;` comments). */
+/** KiCad S-expression parser (list / atom / quoted; skip line-leading # comments). */
 
 export type KicadNode = {
   isList: boolean;
@@ -6,15 +6,23 @@ export type KicadNode = {
   kids: KicadNode[];
 };
 
+/** DSNLEXER 的空白集合不包含非断行空格等 Unicode 字符。 */
+function isSeparatorSpace(c: string): boolean {
+  return c === " " || c === "\t" || c === "\r" || c === "\n" || c === "\0";
+}
+
 function skipWs(text: string, i: { v: number }): void {
   const n = text.length;
+  let lineStart = i.v === 0;
   while (i.v < n) {
     const c = text[i.v];
-    if (c === ";") {
+    // 井号仅在本行第一个非空白位置开始注释，行内的 #PWR 是合法原子。
+    if (lineStart && c === "#") {
       while (i.v < n && text[i.v] !== "\n") i.v++;
       continue;
     }
-    if (!/\s/.test(c)) break;
+    if (!isSeparatorSpace(c)) break;
+    if (c === "\n") lineStart = true;
     i.v++;
   }
 }
@@ -49,7 +57,8 @@ function parseAtom(text: string, i: { v: number }): string {
   const start = i.v;
   while (i.v < n) {
     const c = text[i.v];
-    if (/\s/.test(c) || c === "(" || c === ")" || c === ";") break;
+    // 位号、网络名和用户文字中都可以出现未加引号的分号。
+    if (isSeparatorSpace(c) || c === "(" || c === ")") break;
     i.v++;
   }
   if (i.v === start) throw new Error("empty atom");

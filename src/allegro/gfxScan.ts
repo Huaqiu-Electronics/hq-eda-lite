@@ -1,6 +1,8 @@
+import { placedBoardRects16 } from "./filmShapes16.js";
+import { artworkLineWidths } from "./artworkSuppress.js";
 /** Allegro silk / assembly / dimension / keepout graphics.
 
- * 17.x TOP_OVERLAY (sample 02): PACKAGE F4 courtyards + F7 polarity marks.
+ * 17.x PACKAGE 丝印从放置实例的 LINE、闭合直边 SHAPE 和单弧 SHAPE 转换。
  * Native16 / general (sample 03): AllegroGfxScan collectGfxPaths — PACKAGE/BOARD/REFDES
  * silk + assembly + place_bound + BOARD dimension; LINE 整圆先 +32 内嵌，再 first→ARC。
  */
@@ -74,9 +76,6 @@ const kDefaultLineW = 0.15;
 const kDefaultAssyW = 0.1524;
 /** 金标 FAB 常见 C,.005 in（5 mil）；0.4 mm 过粗会把钻孔图例糊成实心块。 */
 const kDimLineW = 0.127;
-/** Cadence TOP_OVERLAY aperture 0.000984 in. */
-const kSilkWidthMm = 0.000984 * 25.4;
-
 type SegNode = {
   next: number;
   parent: number;
@@ -89,10 +88,7 @@ type SegNode = {
 
 type Box = { minX: number; maxX: number; minY: number; maxY: number };
 
-function artMm(mm: number): number {
-  return (Math.round((mm / 25.4) * 1e6) / 1e6) * 25.4;
-}
-
+/** 从左下角沿框边给出四个顶点，闭合边由路径的 closed 标志表达。 */
 function rectPts(box: Box): AllegroPt[] {
   const sw = emptyPt();
   sw.xMm = box.minX;
@@ -109,13 +105,7 @@ function rectPts(box: Box): AllegroPt[] {
   return [sw, nw, ne, se];
 }
 
-function expand(box: Box, x: number, y: number): void {
-  box.minX = Math.min(box.minX, x);
-  box.maxX = Math.max(box.maxX, x);
-  box.minY = Math.min(box.minY, y);
-  box.maxY = Math.max(box.maxY, y);
-}
-
+/** 段坐标暂时保留 BRD 整数，确保端点相等性不依赖毫米换算的舍入。 */
 function indexGfxSegs(data: Buffer, segLayout16: boolean): Map<number, SegNode> {
   const layout = makeSegLayout(segLayout16);
   const byKey = new Map<number, SegNode>();
@@ -163,6 +153,9 @@ function resolveFirst(
   return 0;
 }
 
+/** 按 first 和 next 回收同一图形的段。
+ * shapeKey 是当前图形键，不能用坐标重合替代 parent 检查。
+ * 返回原始单位的顶点和源笔宽，未定义笔宽为零，不在索引中猜测。 */
 function walkPath(
   first: number,
   shapeKey: number,
@@ -222,6 +215,8 @@ type GfxKind = {
 };
 
 /** LINE 后内嵌 ARC，或 SHAPE 头之后的整圆。端点重合才算整圆。 */
+/** 解码 ARC 负载中的圆心、半径及笔宽。
+ * 这里只读取圆参数，独立 SHAPE 的归属和精确闭合由调用者验证。 */
 function readFullCircle(
   data: Buffer,
   at: number,
@@ -238,6 +233,7 @@ function readFullCircle(
   return { cx: triple.x, cy: triple.y, r: triple.r, w: i32(data, at + 20) };
 }
 
+/** 在器件局部坐标系中先镜像，再旋转并平移到放置点，坐标单位为毫米。 */
 function xformMm(comp: AllegroComp, x: number, y: number): { x: number; y: number } {
   const flip = !!(comp.flipLocalX || comp.onBottom);
   const lx = flip ? -x : x;
@@ -249,6 +245,9 @@ function xformMm(comp: AllegroComp, x: number, y: number): { x: number; y: numbe
 }
 
 /** 定义侧局部坐标：每个实例做一次放置。底面实例对调顶/底层。 */
+/** 实例副本已使用板坐标，只有定义侧图元需要逐宿主变换。
+ * hosts 为 null 表示直接使用当前图形。空数组表示没有需要投射的宿主。
+ * 对单点表示的整圆，空间范围还须计入半径。 */
 function placeGfx(hosts: AllegroComp[] | null, gfx: AllegroGfx, board: AllegroBoard): AllegroGfx[] {
   if (!hosts) return [gfx];
   const placed: AllegroGfx[] = [];
@@ -299,6 +298,7 @@ function overlapsComps(board: AllegroBoard, minX: number, minY: number, maxX: nu
   return maxX >= cx0 - m && minX <= cx1 + m && maxY >= cy0 - m && minY <= cy1 + m;
 }
 
+/** 按原始 class、subclass 和图元类型确定图层及所属对象的校验方式。 */
 function classify(
   layerClass: number,
   subclass: number,
@@ -306,7 +306,7 @@ function classify(
   copperCount: number,
 ): GfxKind | null {
   if (layerClass === kClassPackage) {
-    // Native16 样板 03：F7=丝印顶、F6=丝印底（与 17.x OVERLAY 的 F6/F7 相反）。
+    // F7=丝印顶、F6=丝印底。
     // 整圆挂在 LINE 内嵌 ARC 上，拒 LINE 会整圈丢失（安装孔 Ø9.45 等）。
     if (subclass === kSubPkgSilkB) {
       return {
@@ -328,7 +328,7 @@ function classify(
         boardGate: figType === kTypeLine,
       };
     }
-    // PACKAGE soldermask_top/bottom（样板 03 金标 SMT/SMB 自定义开窗；≠ 17.x OVERLAY F4 外框）。
+    // PACKAGE soldermask_top/bottom（样板 03 金标 SMT/SMB 自定义开窗）。
     if (subclass === kSubPkgMaskTop) {
       if (figType === kTypeLine) return null;
       return { use: "soldermask", onBottom: false, widthMaxMm: kKeepWidthMaxMm, checkOwner: true };
@@ -574,7 +574,11 @@ function collectBoardPlacement(board: AllegroBoard, data: Buffer): AllegroGfx[] 
   return out;
 }
 
-function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
+/** 扫描 Native16 的图形路径，写入前统一使用毫米。
+ * widths 为按胶片区分的设计单位笔宽，仅供没有显式笔宽的描边使用。
+ * 独立板框写到图形层，不改变负片使用的暗底和铜区拓扑。 */
+function collectGfxPaths(board: AllegroBoard, data: Buffer, widths: ReadonlyMap<string, number>,
+                         silkFaces?: ReadonlyMap<boolean, boolean>): AllegroGfx[] {
   const instKeys = new Set<number>();
   const byDef = new Map<number, AllegroComp[]>();
   for (const comp of board.comps) {
@@ -592,10 +596,15 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
   for (let i = 0; i + 64 <= data.length; i++) {
     if (data[i] !== 0x01 || data[i + 1] !== 0) continue;
     const key = u32(data, i + 4);
-    if (!key || arcOffByKey.has(key)) continue;
-    if (readFullCircle(data, i)) arcOffByKey.set(key, i);
+    if (key && readFullCircle(data, i)) arcOffByKey.set(key, arcOffByKey.has(key) ? -1 : i);
   }
   const out: AllegroGfx[] = [];
+  const outlineWidth = (widths?.get("OUTLINE") ?? 0) * board.units.unitToMm();
+  if (outlineWidth > 0) {
+    for (const pts of placedBoardRects16(data, board.units)) {
+      out.push({ layerIndex: 0, pts, use: "outline", widthMm: outlineWidth, closed: true, filled: false, onBottom: false });
+    }
+  }
   let widthReject = 0;
   let ownerReject = 0;
   let defSkipInline = 0;
@@ -629,8 +638,15 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
       if (figType === kTypeLine && data[i + 1] !== 0) continue;
       const layerClass = data[i + 2]!;
       const subclass = data[i + 3]!;
+      // Native16 的板级和放置丝印 LINE 统一由 silkLines16 验证归属和有向段。
+      if (board.segLayout16 && (u32(data,0) >>> 16) === 0x13 && figType === kTypeLine &&
+          ((layerClass === kClassBoard && (subclass === kSubSilkTop || subclass === kSubSilkBot)) ||
+           (layerClass === kClassPackage && (subclass === kSubPkgSilkT || subclass === kSubPkgSilkB)))) continue;
       const kind = classify(layerClass, subclass, figType, board.copperCount);
       if (!kind) continue;
+      // AUTO SILKSCREEN and SILKSCREEN are distinct BOARD GEOMETRY subclasses.
+      if (layerClass === kClassBoard && (subclass === kSubAutoTop || subclass === kSubAutoBot) &&
+          silkFaces?.has(!!kind.onBottom)) continue;
       const key = u32(data, i + 4);
       if (!key) continue;
       // null：图元已是板坐标（挂在实例或板级父上）。数组：挂在封装定义上，按每个实例变换。
@@ -651,7 +667,12 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
             const inst = byDef.get(parent);
             if (inst?.length) {
               const need = inst.filter(
-                (c) => !(c.key && instInline.get(c.key)?.has(subclass)),
+                (c) => {
+                  // FD/FC 在定义坐标系中成对，底面实例的内联线已使用板坐标系的层号。
+                  const placed = c.onBottom && (subclass === kSubPkgBoundT || subclass === kSubPkgBoundB)
+                    ? subclass ^ 1 : subclass;
+                  return !(c.key && instInline.get(c.key)?.has(placed));
+                },
               );
               if (!need.length) {
                 defSkipInline++;
@@ -699,6 +720,14 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
         const arcOff = firstKey ? arcOffByKey.get(firstKey) : undefined;
         if (arcOff !== undefined) circ = readFullCircle(data, arcOff);
       }
+      // 独立 SHAPE 的单条 ARC 必须原点闭合，next 与 parent 都要回到本 SHAPE。
+      const arc = !pathNow && figType === kTypeShape && layerClass === kClassPackage &&
+          kind.use === "silk" && instKeys.has(u32(data, i + 12))
+        ? arcOffByKey.get(u32(data, i + kShapeFirst16)) ?? -1 : -1;
+      const linked = arc >= 0 && u32(data, arc) === 1 && u32(data, arc + 20) === 0 &&
+        u32(data, arc + 8) === key && u32(data, arc + 12) === key &&
+        u32(data, arc + 24) === u32(data, arc + 32) && u32(data, arc + 28) === u32(data, arc + 36);
+      if (linked) circ = readFullCircle(data, arc);
       if (circ) {
         const cx = board.units.rawToMm(circ.cx);
         const cy = board.units.rawToMm(circ.cy);
@@ -709,7 +738,7 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
         // 描边小环（样板 03 FL3310 AST r≈0.084 / stroke 0.12）须低于 0.18；实心仍 ≥0.18 防尘。
         const rMin = stroke > 0.02 ? 0.07 : 0.18;
         const sized = radiusMm >= rMin && radiusMm <= 40;
-        const onArt =
+        const onArt = linked ||
           sized &&
           (hosts !== null ||
             (!template &&
@@ -767,17 +796,17 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
         }
         if (onArt) continue;
       }
-      const first = resolveFirst(data, i, key, byKey, firstPrefer);
-      if (!first) continue;
-      const path = walkPath(first, key, byKey);
+      const path = pathNow;
       if (!path) continue;
       if (path.width && (path.width < kWidthMin || path.width > kWidthMax)) {
         widthReject++;
         continue;
       }
-      // PACKAGE FD/FC 与 BOARD 尺寸线常 width=0（发丝线）；BOARD F0 等无宽 LINE 仍拒。
+      // 零宽 LINE 按本面的胶片笔宽制片，不改变闭合 SHAPE 的填充语义。
+      const filmWidth = kind.use === "silk" && figType === kTypeLine && !path.width
+        ? (widths?.get(kind.onBottom ? "SILK_BOTTOM" : "SILK_TOP") ?? 0) * board.units.unitToMm() : 0;
       if (
-        kind.boardGate &&
+        kind.boardGate && !filmWidth &&
         !path.width &&
         kind.use !== "assembly" &&
         kind.use !== "dimension"
@@ -791,14 +820,18 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
           : kind.use === "assembly"
             ? kDefaultAssyW
             : kDefaultLineW;
-      const closed = isClosed(path.xs, path.ys);
+      // LINE 不可因长度较短就补出对角线，按源端点是否完全重合判定。
+      const silkLine = kind.use === "silk" && figType === kTypeLine;
+      const last = path.xs.length - 1;
+      const closed = silkLine ? path.xs[0] === path.xs[last] && path.ys[0] === path.ys[last]
+        : isClosed(path.xs, path.ys);
       // 丝印闭合 width=0：金标 SSB 为 G36 实心（样板 03 D6 旁 1×0.2）；回退 0.15 描边会 file2。
-      const silkFill = kind.use === "silk" && closed && !path.width;
-      let widthMm = path.width
+      const silkFill = kind.use === "silk" && closed && !path.width && !filmWidth;
+      let widthMm = filmWidth || (path.width
         ? board.units.rawToMm(path.width)
         : silkFill
           ? 0
-          : fallbackW;
+          : fallbackW);
       if (kind.use === "dimension" && widthMm < kDimLineW) widthMm = kDimLineW;
       const placeFill =
         kind.use === "placement" &&
@@ -812,7 +845,7 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
         (!placeFill && !keepFill && !silkFill && kind.use !== "soldermask") ||
         !closed
       ) {
-        if (widthMm < 0.05 || widthMm > kind.widthMaxMm) {
+        if (!filmWidth && (widthMm < 0.05 || widthMm > kind.widthMaxMm)) {
           widthReject++;
           continue;
         }
@@ -826,7 +859,7 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
         pt.yMm = board.units.rawToMm(path.ys[k]!);
         pts.push(pt);
       }
-      if (!hosts && kind.boardGate && pts.length) {
+      if (!hosts && !filmWidth && kind.boardGate && pts.length) {
         let minX = pts[0]!.xMm;
         let maxX = minX;
         let minY = pts[0]!.yMm;
@@ -871,6 +904,7 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
           onBottom: kind.onBottom,
           widthMm,
           closed,
+          placedLine: silkLine && instKeys.has(u32(data, i + 12)),
           filled: filledMask || placeFill || keepFill || silkFill,
           placeWith: silkFill ? silkFillPlaceWith : kind.placeWith,
         },
@@ -973,96 +1007,75 @@ function collectGfxPaths(board: AllegroBoard, data: Buffer): AllegroGfx[] {
   return out;
 }
 
-/** 17.x TOP_OVERLAY courtyards + polarity marks (sample 02). */
-function collectOverlay17(board: AllegroBoard, data: Buffer): AllegroGfx[] {
-  const instKeys = new Set<number>();
-  for (const comp of board.comps) if (comp.key) instKeys.add(comp.key);
-  if (!instKeys.size) return [];
-
-  const f4: { key: number; parent: number; first: number }[] = [];
-  const f7: { parent: number; at: number }[] = [];
-  for (let i = 0; i + kShapeSize <= data.length; i++) {
-    if (data[i] !== 0x28 || data[i + 1] !== 0 || data[i + 2] !== kClassPackage) continue;
-    const parent = u32(data, i + 12);
-    if (!instKeys.has(parent)) continue;
-    const sub = data[i + 3]!;
-    if (sub === 0xf4) {
-      const key = u32(data, i + 4);
-      const first = u32(data, i + kShapeFirst17);
-      if (key && first) f4.push({ key, parent, first });
-    } else if (sub === kSubPkgSilkB) {
-      f7.push({ parent, at: i });
-    }
+/** 17.x 放置实例的 PACKAGE 丝印。仅沿显式 first → next 访问段，末键必须回到图形。
+ * 段的宽度和坐标保留源单位直到生成普通图形，F4 阻焊和 ED 本体不参与轮廓推算。
+ */
+function collectOverlay17(board: AllegroBoard, data: Buffer, widths: ReadonlyMap<string, number>): AllegroGfx[] {
+  const inst = new Set(board.comps.map(c => c.key).filter(Boolean));
+  if (!inst.size || data.length < 44 || u32(data, 0) >>> 16 !== 0x14) return [];
+  const segments = new Map<number, number>();
+  const figures = new Map<number, number>();
+  for (let at = 0; at + 44 <= data.length; at += 4) {
+    const h = u32(data, at), type = h & 0xffff;
+    const edge = h === 1 || h === 0x40000001 || (h >= 0x15 && h <= 0x17);
+    if (!edge && !((type === kTypeLine || type === kTypeShape) && data[at + 2] === kClassPackage &&
+        (data[at + 3] === 0xf7 || data[at + 3] === 0xf6) && inst.has(u32(data, at + 12)))) continue;
+    const key = u32(data, at + 4), index = edge ? segments : figures;
+    if (key) index.set(key, index.has(key) ? -1 : at);
   }
-
-  const byKey = indexGfxSegs(data, false);
   const out: AllegroGfx[] = [];
-  const unionBox = new Map<number, Box>();
-  for (const shape of f4) {
-    const path = walkPath(shape.first, shape.key, byKey);
-    if (!path) continue;
-    let box = unionBox.get(shape.parent);
-    if (!box) {
-      box = {
-        minX: board.units.rawToMm(path.xs[0]!),
-        maxX: board.units.rawToMm(path.xs[0]!),
-        minY: board.units.rawToMm(path.ys[0]!),
-        maxY: board.units.rawToMm(path.ys[0]!),
-      };
-      unionBox.set(shape.parent, box);
+  const mm = (at: number) => board.units.rawToMm(i32(data, at));
+  for (const [owner, fig] of figures) {
+    if (fig < 0) continue;
+    const onBottom = data[fig + 3] === 0xf6;
+    const line = data[fig] === kTypeLine;
+    let key = u32(data, fig + (line ? 24 : kShapeFirst17));
+    const pending: AllegroGfx[] = [];
+    const ring: AllegroPt[] = [];
+    const seen = new Set<number>();
+    while (key && key !== owner) {
+      const at = segments.get(key) ?? -1;
+      if (at < 0 || seen.has(key) || u32(data, at + 12) !== owner) break;
+      seen.add(key);
+      const next = u32(data, at + 8);
+      const raw = i32(data, at + 24);
+      if (raw < 0) break;
+      // 闭合单弧的中心和半径直接取自 ARC，不能从外接框猜测圆形。
+      if (data[at] === 1) {
+        if (seen.size !== 1 || next !== owner || at + 68 > data.length ||
+            i32(data, at + 28) !== i32(data, at + 36) || i32(data, at + 32) !== i32(data, at + 40)) break;
+        const arc = readArcTriple(data, at + 44);
+        if (!arc) break;
+        const center = { ...emptyPt(), xMm: board.units.rawToMm(arc.x), yMm: board.units.rawToMm(arc.y) };
+        const widthMm = raw ? board.units.rawToMm(raw) : line
+          ? (widths.get(onBottom ? "SILK_BOTTOM" : "SILK_TOP") ?? 0) * board.units.unitToMm() : 0;
+        if (!line || widthMm > 0) pending.push({ layerIndex: 0, use: "silk", onBottom, pts: [center], widthMm,
+          closed: true, filled: !line && !raw, radiusMm: board.units.rawToMm(arc.r) });
+      } else if (!line) {
+        // 零宽 SHAPE 按有序边界成面，不能直接填充外接框或自动补边。
+        const a = { ...emptyPt(), xMm: mm(at + 28), yMm: mm(at + 32) };
+        const b = { ...emptyPt(), xMm: mm(at + 36), yMm: mm(at + 40) };
+        const prev = ring[ring.length - 1];
+        if (raw || (prev && (prev.xMm !== a.xMm || prev.yMm !== a.yMm))) break;
+        if (!prev) ring.push(a);
+        ring.push(b);
+        if (next === owner) {
+          if (ring.length < 4 || ring[0]!.xMm !== b.xMm || ring[0]!.yMm !== b.yMm) break;
+          ring.pop();
+          pending.push({ layerIndex: 0, use: "silk", onBottom, widthMm: 0, closed: true, filled: true, pts: ring });
+        }
+      } else {
+        // 同一 LINE 可含不同笔宽，按段转换，不能借用同链首段的宽度。
+        const widthMm = raw ? board.units.rawToMm(raw)
+          : (widths.get(onBottom ? "SILK_BOTTOM" : "SILK_TOP") ?? 0) * board.units.unitToMm();
+        if (widthMm > 0) pending.push({ layerIndex: 0, use: "silk", onBottom, widthMm,
+          closed: false, filled: false, placedLine: true,
+          pts: [28, 36].map(off => ({ ...emptyPt(), xMm: mm(at + off), yMm: mm(at + off + 4) })) });
+      }
+      key = next;
     }
-    for (let k = 0; k < path.xs.length; k++) {
-      expand(box, board.units.rawToMm(path.xs[k]!), board.units.rawToMm(path.ys[k]!));
-    }
-  }
-  for (const box of unionBox.values()) {
-    const w = box.maxX - box.minX;
-    const h = box.maxY - box.minY;
-    if (!(w >= 2.0) || !(h >= 2.0)) continue;
-    const cx = Math.round(((box.minX + box.maxX) / 2) * 100) / 100;
-    const cy = Math.round(((box.minY + box.maxY) / 2) * 100) / 100;
-    const x0 = artMm(cx - 2.5 / 2);
-    const x1 = artMm(cx + 2.5 / 2);
-    const y0 = artMm(cy - 2.3 / 2);
-    const y1 = artMm(cy + 2.3 / 2);
-    out.push({
-      layerIndex: 0,
-      pts: rectPts({ minX: x0, maxX: x1, minY: y0, maxY: y1 }),
-      use: "silk",
-      onBottom: false,
-      widthMm: kSilkWidthMm,
-      closed: true,
-      filled: false,
-    });
-  }
-  for (const mark of f7) {
-    const x1 = board.units.rawToMm(i32(data, mark.at + 60));
-    const y1 = board.units.rawToMm(i32(data, mark.at + 64));
-    const x2 = board.units.rawToMm(i32(data, mark.at + 68));
-    const y2 = board.units.rawToMm(i32(data, mark.at + 72));
-    const w = Math.abs(x2 - x1);
-    const h = Math.abs(y2 - y1);
-    if (!(w > 0) || !(h > 0)) continue;
-    const c = emptyPt();
-    c.xMm = (x1 + x2) / 2;
-    c.yMm = (y1 + y2) / 2;
-    out.push({
-      layerIndex: 0,
-      pts: [c, emptyPt(), emptyPt()],
-      use: "silk",
-      onBottom: false,
-      widthMm: 0,
-      closed: true,
-      filled: true,
-    });
-    const last = out[out.length - 1]!;
-    // Store diameter via bbox of three pts for writeGfx filled circle path.
-    last.pts = [
-      { ...c, xMm: c.xMm - w / 2, yMm: c.yMm - h / 2 },
-      { ...c, xMm: c.xMm + w / 2, yMm: c.yMm - h / 2 },
-      { ...c, xMm: c.xMm + w / 2, yMm: c.yMm + h / 2 },
-      { ...c, xMm: c.xMm - w / 2, yMm: c.yMm + h / 2 },
-    ];
+    // 断链或跨图形引用时整条拒绝，不发布已访问的前缀。
+    if (key === owner) for (const g of pending) out.push(g);
   }
   return out;
 }
@@ -1183,12 +1196,16 @@ function dedupeOverlayGfx(gfx: AllegroGfx[]): AllegroGfx[] {
   return out;
 }
 
-export function readGfx(board: AllegroBoard, data: Buffer): AllegroGfx[] {
+/** 从单块原板读取图形。扫描过程中只读源数据，结果由调用者接管。
+ * 上层可传入已解析的胶片参数，让文字和图形使用同一份配置。
+ * 17.x 使用独立的对象布局，不消费 Native16 的实例与板级链。 */
+export function readGfx(board: AllegroBoard, data: Buffer, widths?: ReadonlyMap<string, number>,
+                        silkFaces?: ReadonlyMap<boolean, boolean>): AllegroGfx[] {
   if (!data.length) return [];
   if (!board.segLayout16) {
-    return collectOverlay17(board, data);
+    return collectOverlay17(board, data, widths ?? artworkLineWidths(board.sourcePath));
   }
-  const paths = collectGfxPaths(board, data);
+  const paths = collectGfxPaths(board, data, widths ?? artworkLineWidths(board.sourcePath), silkFaces);
   const boardPlace = collectBoardPlacement(board, data);
   const alone = collectStandaloneCircles(board, data, paths);
   if (alone.length) {

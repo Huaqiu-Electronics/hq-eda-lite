@@ -3,6 +3,9 @@ import test from "node:test";
 import {
   loadPadGeometryOuterEdges, loadPadGeometryOuterRings, padContourPoints, type PadContourEdge,
 } from "../src/board/padContour";
+import { createGerbvPadFlash } from "../src/export/gerbvPadFlash";
+import type { GerbvSession } from "../src/export/gerbvSession";
+import type { PinPadGeom } from "../src/export/gerbvPadState";
 import type { GerbvImage } from "../src/export/gerbvNative";
 import { emitLargePadRegion } from "../src/export/gerbvPadRegion";
 
@@ -64,4 +67,32 @@ test("a broken copper contour cannot silently close across missing geometry", ()
   edges[6]!.x2++;
   const img = { appendRegionLpc() { assert.fail("unexpected region"); } } as unknown as GerbvImage;
   assert.throws(() => emitLargePadRegion(img, pad(edges)), /Invalid custom copper pad contour at segment 6/);
+});
+
+test("Allegro asymmetric custom pads rotate around the pin on every layer", () => {
+  const context = { exportProfile: { vendor: "allegro", sample: { freePolySnapMm: 0 } } } as GerbvSession;
+  const openings: { X: number; Y: number }[][] = [];
+  const flash = createGerbvPadFlash(context, 0, 0, (_, points) => openings.push(points));
+  const local = [{ x: -1, y: 0 }, { x: 2, y: 0 }, { x: 1, y: 4 }, { x: 0, y: 3 }];
+  // 同一焊盘在铜、阻焊、钢网和贴装图上的坐标必须一致，底面只镜像一次。
+  for (const mirrored of [false, true]) {
+    for (const angle of [90, 270]) {
+      const sign = angle === 90 ? 1 : -1;
+      const expected = local.map(({ x, y }) => [0 - sign * y, sign * (mirrored ? -x : x) + 0]);
+      const img = { addFlashFreePoly(x: number, y: number, pts: typeof local, rot: number) {
+        assert.deepEqual([x, y, rot], [7, 11, 0]);
+        assert.deepEqual(pts.map((q) => [q.x, q.y].map((v) => Math.round(v) + 0)), expected);
+      } } as unknown as GerbvImage;
+      for (const layer of [0, 1000, 1001, 1002, 1003, 2004, 2006]) {
+        const pin = { layer, x: 7e6, y: 11e6, angle, mirrored, customMerged: true,
+          customPts: local.map(({ x, y }) => ({ x: x * 1e6, y: y * 1e6 })) } as unknown as PinPadGeom;
+        flash(img, pin, false, undefined, false);
+        if (layer === 1000 || layer === 1001) {
+          flash(img, pin, false, undefined, true);
+          assert.deepEqual(openings.pop(), expected.map(([x, y]) =>
+            ({ X: 7e6 + x! * 1e6, Y: 11e6 + y! * 1e6 })));
+        }
+      }
+    }
+  }
 });

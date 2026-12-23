@@ -127,11 +127,12 @@ export function writePours(ctx: WriteCtx): void {
     // Persist only deliberate conductor-layer mappings from the imported source stack.
     if (layerId < 0) continue;
     const net = resolveNetName(nets, pour.netName);
-    let minX = pour.pts[0]!.xMm;
-    let minY = pour.pts[0]!.yMm;
+    const base = pour.sourceOuter ?? pour.pts;
+    let minX = base[0]!.xMm;
+    let minY = base[0]!.yMm;
     let maxX = minX;
     let maxY = minY;
-    for (const p of pour.pts) {
+    for (const p of base) {
       minX = Math.min(minX, p.xMm);
       minY = Math.min(minY, p.yMm);
       maxX = Math.max(maxX, p.xMm);
@@ -148,7 +149,8 @@ export function writePours(ctx: WriteCtx): void {
       is_filled: "1",
       width_mm: String(mmToStore(maxX - minX)),
       height_mm: String(mmToStore(maxY - minY)),
-      raw_geom_json: "",
+      zone_row_id: pourId,
+      island_index: "0",
       net_id: net.id > 0 ? String(net.id) : "",
       min_x: String(mmToStore(minX)),
       min_y: String(mmToStore(minY)),
@@ -157,7 +159,7 @@ export function writePours(ctx: WriteCtx): void {
     });
     const pourNode = edit.addNode(pourId);
     const holes = pour.holes ?? [];
-    addGeom(ctx, pourNode, pourId, "BASE", pour.pts, pour.sourceHoles ?? holes);
+    addGeom(ctx, pourNode, pourId, "BASE", base, pour.sourceHoles ?? holes);
     addGeom(ctx, pourNode, pourId, "ACTUAL", pour.pts, holes);
     pourWritten++;
   }

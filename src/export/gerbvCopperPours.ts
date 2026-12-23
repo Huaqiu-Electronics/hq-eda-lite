@@ -1,17 +1,17 @@
+import { rectClearIndex } from "./gerbvRectClear";
 import Clipper from "../kicadToVenus/vendor/clipper.cjs";
-import { cellInt, cellNum } from "../../orm";
+import { cellInt } from "../../orm";
 import { pinGeometry } from "../board/pinGeometry";
 import {
   allegroClearObround, canFlashHole, emitPlaneHoleFlash, planeFlashFromHole, type PourFlash,
 } from "./gerbvPourApertures";
 import { chainSegments, type SegInput } from "./geomSample";
 import { pourLpcOptsFromProfile } from "./gerberExportProfile";
-import { MM_TO_DBU, benchMark, isHoleContour, dbuMm, mm, BENCH } from "./gerbvCommon";
+import { benchMark, isHoleContour, dbuMm, mm, BENCH } from "./gerbvCommon";
 import {
   segFromRow,
   pointInRing,
   pointInOrOnRing,
-  segsToLpcCmds,
   fillRegionWithHoleSegs,
 } from "./gerbvShapeGeometry";
 import type { GerbvSession } from "./gerbvSession";
@@ -168,23 +168,14 @@ export function renderGerbvCopperPours(context: GerbvSession) {
     lid: number;
     netId: string;
     pourId: string;
-    pourBox: { minX: number; minY: number; maxX: number; maxY: number } | null;
     outers: SegInput[][];
     holes: SegInput[][];
   };
   const pourNetById = new Map<string, string>();
-  const pourBoxById = new Map<string, { minX: number; minY: number; maxX: number; maxY: number }>();
   for (const row of proj.rows("copper_pour")) {
     const id = String(row.id || "").trim();
     if (!id || id === "0") continue;
     pourNetById.set(id, String(row.net_id ?? "").trim());
-    const minX = cellNum(row, "min_x");
-    const minY = cellNum(row, "min_y");
-    const maxX = cellNum(row, "max_x");
-    const maxY = cellNum(row, "max_y");
-    if (maxX > minX && maxY > minY) {
-      pourBoxById.set(id, { minX, minY, maxX, maxY });
-    }
   }
   const prepared: PreparedPour[] = [];
   for (const [rid, list] of byRegion) {
@@ -208,14 +199,13 @@ export function renderGerbvCopperPours(context: GerbvSession) {
       lid,
       netId,
       pourId,
-      pourBox: pourBoxById.get(pourId) ?? null,
       outers,
       holes,
     });
   }
 
   // Inner-layer via antipads：VOID/LPC 已清孔后再 flash 会复铜。
-  // 是否跳过由 exportProfile.skipViaInPourHole 决定（KiCad=true；Allegro/Altium=false）。
+  // KiCad 的开窗只描述当前铜区，不能据此删除单独存在的过孔铜环。
   // Allegro 正片金标对紧凑 VOID 内 via 仍 Dark；skip 会少 D03（07 SIG / 多板内层）。
   const outerCopper = new Set<number>();
   if (copperLids.length >= 1) outerCopper.add(copperLids[0]!);
@@ -408,7 +398,7 @@ export function renderGerbvCopperPours(context: GerbvSession) {
    * skip with a layer-wide same-net check — that re-flashes every antipad).
    */
   const skipViaInPourHole = (lid: number, netId: string, xMm: number, yMm: number): boolean => {
-    if (!exportProfile.skipViaInPourHole) return false;
+    if (fromKicad || !exportProfile.skipViaInPourHole) return false;
     const list = pourHolesByLayer.get(lid);
     if (!list) return false;
     let inCompact = false;
@@ -443,7 +433,7 @@ export function renderGerbvCopperPours(context: GerbvSession) {
   // 铺铜只消费 copper_pour_* 表段；禁止 sibling filled_polygon / raw_geom_json 旁路。
   // Allegro「全 Dark→再 Clear」曾试：邻网带孔外环重叠时延后 LPC 会误清邻铜
   //（06 0.5→142 / 24→1546），且 16 仍 ~420；保持内联 VOID + 带孔先画。
-  prepared.sort((a, b) => {
+  const orderPours = (a: PreparedPour, b: PreparedPour) => {
     // 带孔主铺铜先画，避免后画碎岛被巨型 LPC 清掉。
     const ah = a.holes.length > 0 ? 0 : 1;
     const bh = b.holes.length > 0 ? 0 : 1;
@@ -468,105 +458,37 @@ export function renderGerbvCopperPours(context: GerbvSession) {
       if (!Number.isFinite(b.minX)) return 0;
       return (b.maxX - b.minX) * (b.maxY - b.minY);
     };
-    // Altium 同层同 BASE 外框的后写 Polygon 必须后画：后铺岛盖住先铺 LPC 孔环
-    //（AD090 顶层两枚同轮廓，孔半径 2.297 再 2.220）。ACTUAL 岛框可因挖孔略有差别。
-    if (
-      exportProfile.vendor === "altium" &&
-      a.lid === b.lid &&
-      a.pourId !== b.pourId &&
-      a.pourBox &&
-      b.pourBox &&
-      a.pourBox.minX === b.pourBox.minX &&
-      a.pourBox.minY === b.pourBox.minY &&
-      a.pourBox.maxX === b.pourBox.maxX &&
-      a.pourBox.maxY === b.pourBox.maxY
-    ) {
-      return 0;
-    }
     return areaApprox(b) - areaApprox(a);
-  });
-  const pins = pinGeometry(proj);
+  };
+  const pins = pinGeometry(proj, { formalPadsOnly: fromKicad || exportProfile.vendor === "allegro" });
   const deferredClears: Array<{ lid: number; flash: PourFlash }> = [];
 
-  // Altium 同层同 BASE 外框的多枚 Polygon：金标是岛铜并集。后写岛的 LPC 孔
-  // 不得清掉先写岛仍保留的铜（AD090 顶层热焊盘辐条 vs 后铺圆孔）。
+  // 仅合成同层、同网的 ACTUAL 实铜曝光。不得根据编辑框猜测岛的归属。
+  // 所有权和导入时的独立区域保持不变，其他网的孔也不参与此布尔运算。
   if (exportProfile.vendor === "altium") {
     type StorePt = { X: number; Y: number };
-    const ringArea = (ring: StorePt[]): number => {
-      let a = 0;
+    // 在整数 DBU 上计算两倍有向面积，避免大坐标小孔的乘积相消。
+    const twiceArea = (ring: StorePt[]): bigint => {
+      let a = 0n;
       for (let i = 0; i < ring.length; i++) {
         const p = ring[i]!;
         const q = ring[(i + 1) % ring.length]!;
-        a += p.X * q.Y - q.X * p.Y;
+        a += BigInt(p.X) * BigInt(q.Y) - BigInt(q.X) * BigInt(p.Y);
       }
-      return a * 0.5;
+      return a;
     };
     const orient = (ring: StorePt[], ccw: boolean): StorePt[] => {
-      const a = ringArea(ring);
-      if (ccw ? a >= 0 : a <= 0) return ring;
+      const a = twiceArea(ring);
+      if (ccw ? a >= 0n : a <= 0n) return ring;
       return ring.slice().reverse();
     };
-    const segsToStoreRing = (segs: SegInput[]): StorePt[] => {
-      const cmds = segsToLpcCmds(segs, {
-        ...pourLpcOptsFromProfile(exportProfile),
-        altiumProfile: true,
-        sample: sampleOpts,
-      });
-      const ring: StorePt[] = [];
-      const pushMm = (x: number, y: number) => {
-        const X = Math.round(x * MM_TO_DBU);
-        const Y = Math.round(y * MM_TO_DBU);
-        const last = ring[ring.length - 1];
-        if (last && last.X === X && last.Y === Y) return;
-        ring.push({ X, Y });
-      };
-      for (const raw of cmds) {
-        const c = raw as {
-          t: string;
-          x: number;
-          y: number;
-          cx?: number;
-          cy?: number;
-          cw?: boolean;
-        };
-        if (c.t === "A" && c.cx != null && c.cy != null) {
-          const x1 = ring.length ? ring[ring.length - 1]!.X / MM_TO_DBU : c.x;
-          const y1 = ring.length ? ring[ring.length - 1]!.Y / MM_TO_DBU : c.y;
-          const r = Math.hypot(x1 - c.cx, y1 - c.cy);
-          const a0 = Math.atan2(y1 - c.cy, x1 - c.cx);
-          const a1 = Math.atan2(c.y - c.cy, c.x - c.cx);
-          let delta = a1 - a0;
-          if (c.cw) {
-            while (delta > 0) delta -= Math.PI * 2;
-            if (delta === 0) delta = -Math.PI * 2;
-          } else {
-            while (delta < 0) delta += Math.PI * 2;
-            if (delta === 0) delta = Math.PI * 2;
-          }
-          const nCh = Math.max(
-            8,
-            Math.min(64, Math.ceil((r * Math.abs(delta)) / 0.05)),
-          );
-          for (let i = 1; i <= nCh; i++) {
-            if (i === nCh) pushMm(c.x, c.y);
-            else {
-              const a = a0 + (delta * i) / nCh;
-              pushMm(c.cx + r * Math.cos(a), c.cy + r * Math.sin(a));
-            }
-          }
-        } else {
-          pushMm(c.x, c.y);
-        }
-      }
-      if (
-        ring.length >= 2 &&
-        ring[0]!.X === ring[ring.length - 1]!.X &&
-        ring[0]!.Y === ring[ring.length - 1]!.Y
-      ) {
-        ring.pop();
-      }
-      return ring;
-    };
+    // 直接使用正式直线段的整数端点。含弧或不闭合的轮廓走原生段输出。
+    const closedLines = (segs: SegInput[]) => segs.length >= 3 && segs.every((edge,i) => {
+      const next = segs[(i + 1) % segs.length]!;
+      return edge.st === 1 && Number.isSafeInteger(edge.x1) && Number.isSafeInteger(edge.y1)
+        && edge.x2 === next.x1 && edge.y2 === next.y1;
+    });
+    const segsToStoreRing = (segs: SegInput[]) => segs.map(e => ({X:e.x1,Y:e.y1}));
     const ringToSegs = (ring: StorePt[]): SegInput[] => {
       const segs: SegInput[] = [];
       for (let i = 0; i < ring.length; i++) {
@@ -582,17 +504,11 @@ export function renderGerbvCopperPours(context: GerbvSession) {
       }
       return segs;
     };
-    const boxKey = (
-      lid: number,
-      box: { minX: number; minY: number; maxX: number; maxY: number } | null,
-    ): string | null => {
-      if (!box || !(box.maxX > box.minX) || !(box.maxY > box.minY)) return null;
-      return `${lid}|${box.minX}|${box.minY}|${box.maxX}|${box.maxY}`;
-    };
     const groups = new Map<string, PreparedPour[]>();
     for (const item of prepared) {
-      const key = boxKey(item.lid, item.pourBox);
-      if (!key) continue;
+      if (!netIdPresent(item.netId) || altiumNegPlaneIds.has(item.lid)) continue;
+      if (!actualGeom.has(regionGeom.get(item.rid) ?? "")) continue;
+      const key = item.lid + "/" + item.netId;
       const list = groups.get(key) ?? [];
       list.push(item);
       groups.set(key, list);
@@ -602,9 +518,9 @@ export function renderGerbvCopperPours(context: GerbvSession) {
     for (const items of groups.values()) {
       const pourIds = new Set(items.map((p) => p.pourId));
       if (pourIds.size < 2) continue;
+      if (items.some(p => !p.outers.every(closedLines) || !p.holes.every(closedLines))) continue;
       const paths: StorePt[][] = [];
       for (const item of items) {
-        drop.add(item);
         for (const outer of item.outers) {
           const ring = segsToStoreRing(outer);
           if (ring.length >= 3) paths.push(orient(ring, true));
@@ -618,7 +534,7 @@ export function renderGerbvCopperPours(context: GerbvSession) {
       const engine = new Clipper.Clipper();
       engine.AddPaths(paths, Clipper.PolyType.ptSubject, true);
       const tree = new Clipper.PolyTree();
-      engine.Execute(
+      const ok = engine.Execute(
         Clipper.ClipType.ctUnion,
         tree,
         Clipper.PolyFillType.pftNonZero,
@@ -629,8 +545,13 @@ export function renderGerbvCopperPours(context: GerbvSession) {
         Childs: () => PolyNode[];
         IsHole: () => boolean;
       };
+      // 只有成功构造完整输出后才替换原曝光集合。
+      if (!ok || !tree.Childs().length) continue;
+      for (const item of items) drop.add(item);
       const sample = items[0]!;
       let seq = 0;
+      // 非零并集的输入绕向与 AD 出片顺序分开处理。Gerber 坐标中外环顺时针、
+      // 孔环逆时针，孔内的岛递归按外环输出。曝光极性仍由外环与孔的角色决定。
       const walk = (node: PolyNode) => {
         const contour = node.Contour() || [];
         if (contour.length < 3) return;
@@ -639,18 +560,17 @@ export function renderGerbvCopperPours(context: GerbvSession) {
         for (const child of node.Childs()) {
           if (!child.IsHole()) continue;
           const hc = child.Contour() || [];
-          if (hc.length >= 3) holes.push(ringToSegs(orient(hc, false)));
+          if (hc.length >= 3) holes.push(ringToSegs(orient(hc, true)));
           for (const island of child.Childs()) {
             if (!island.IsHole()) islands.push(island);
           }
         }
         added.push({
-          rid: `altium-union-${sample.lid}-${seq++}`,
+          rid: `altium-union-${sample.lid}-${sample.netId}-${seq++}`,
           lid: sample.lid,
           netId: sample.netId,
           pourId: sample.pourId,
-          pourBox: sample.pourBox,
-          outers: [ringToSegs(orient(contour, true))],
+          outers: [ringToSegs(orient(contour, false))],
           holes,
         });
         for (const island of islands) walk(island);
@@ -666,6 +586,7 @@ export function renderGerbvCopperPours(context: GerbvSession) {
     }
   }
 
+  prepared.sort(orderPours);
   const photoplot = exportProfile.vendor === "allegro" && planeNegLayerIds.size
     ? projectPhotoplotOutline(proj)
     : undefined;
@@ -678,7 +599,9 @@ export function renderGerbvCopperPours(context: GerbvSession) {
     }
   }
 
-  for (const { rid, lid, outers, holes } of prepared) {
+  // 仅共边的矩形开窗随相邻 DARK 完成后曝光，其余矩形维持内联顺序。
+  const pendingRects = new Map<number, PourFlash[]>();
+  for (const [index, { rid, lid, outers, holes }] of prepared.entries()) {
     // Altium 负片平面：仍跳过正片铺铜（开窗走 AD 规则路径）。
     if (altiumNegPlaneIds.has(lid)) continue;
     // 负片暗孔在全部 ACTUAL 开窗之后曝光，盘闪仍由 padstack 路径负责。
@@ -714,8 +637,13 @@ export function renderGerbvCopperPours(context: GerbvSession) {
         // ACTUAL defines the void independently of nearby pads, nets and thermal connectivity.
         const flash = planeFlashFromHole(hs, context) ??
           (exportProfile.vendor === "allegro" ? allegroClearObround(hs) : null);
-        if (flash && canFlashHole(img, flash)) clearFlashes.push(flash);
-        else polyHoles.push(hs);
+        if (!flash || !canFlashHole(img, flash)) polyHoles.push(hs);
+        else if (flash.shape === "rect" && exportProfile.vendor === "allegro") {
+          const at = rectClearIndex(hs, prepared, index);
+          const list = pendingRects.get(at) ?? [];
+          list.push(flash);
+          pendingRects.set(at, list);
+        } else clearFlashes.push(flash);
       }
     } else {
       polyHoles.push(...holes);
@@ -730,9 +658,11 @@ export function renderGerbvCopperPours(context: GerbvSession) {
     for (let i = 1; i < outers.length; i++) {
       fillRegionWithHoleSegs(img, outers[i], [], false, 0.1, false, cadenceLpc);
     }
-    // Later pours repaint earlier clears (TOP square pads sat in a 1.5 mm clear
-    // that the next island covered). Punch every circular antipad after all pours.
-    for (const flash of clearFlashes) deferredClears.push({ lid, flash });
+    for (const flash of pendingRects.get(index) ?? []) emitPlaneHoleFlash(img, flash, true);
+    for (const flash of clearFlashes) {
+      if (flash.shape === "rect") emitPlaneHoleFlash(img, flash, true);
+      else deferredClears.push({ lid, flash });
+    }
     // 每条铺铜的进度记账属于本循环（rid/holes 只在此作用域有效）。
     emittedRegions.add(rid);
     pourFillN++;

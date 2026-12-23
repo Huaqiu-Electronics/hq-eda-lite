@@ -558,18 +558,19 @@ test("prepares board and keepout contours and resolves layer-specific pad and vi
     const pin = withOverrides.padObstacles.find(row => row.id === "411");
     const via = withOverrides.viaObstacles.find(row => row.id === "421");
     assert.deepEqual([pin?.thermal?.pattern, pin?.thermal?.width, pin?.clearanceDbu], ["ortho", dbu(0.15), dbu(0.12)]);
-    assert.deepEqual([via?.thermal?.pattern, via?.thermal?.width, via?.clearanceDbu], ["diag", dbu(0.1), dbu(0.23)]);
+    assert.deepEqual([via?.thermal?.pattern, via?.thermal?.width, via?.clearanceDbu], ["diag", dbu(0.1), dbu(0.17)]);
     assert.equal(withOverrides.padObstacles.find(row => row.id === "410")?.thermal, undefined);
     const withExtras = prepareCopperInput(db, "21", {
       values: { source_allegro_rules: { smd_oversize_mm: 0.05, via_oversize_mm: 0.08 } },
     });
     assert.equal(withExtras.padObstacles.find(row => row.id === "410")?.clearanceDbu, dbu(0.36));
-    assert.equal(withExtras.padObstacles.find(row => row.id === "411")?.clearanceDbu, dbu(0.17));
+    // 热连接只用同网矩阵；来源造型附加值和实例间隙不再覆盖它。
+    assert.equal(withExtras.padObstacles.find(row => row.id === "411")?.clearanceDbu, dbu(0.12));
     assert.equal(withExtras.padObstacles.find(row => row.id === "410")?.baseClearanceDbu, dbu(0.31));
-    assert.equal(withExtras.viaObstacles.find(row => row.id === "421")?.baseClearanceDbu, dbu(0.23));
+    assert.equal(withExtras.viaObstacles.find(row => row.id === "421")?.baseClearanceDbu, dbu(0.17));
 
     assert.equal(withExtras.viaObstacles.find(row => row.id === "420")?.clearanceDbu, dbu(0.50));
-    assert.equal(withExtras.viaObstacles.find(row => row.id === "421")?.clearanceDbu, dbu(0.23));
+    assert.equal(withExtras.viaObstacles.find(row => row.id === "421")?.clearanceDbu, dbu(0.17));
     db.prepare('UPDATE "global" SET value=? WHERE id=30').run(JSON.stringify({
       version: 1, via_connections: {},
       source_allegro: { layers: ["Top", "Bottom"], areas: [{

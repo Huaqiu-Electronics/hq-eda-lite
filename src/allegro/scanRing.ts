@@ -15,6 +15,10 @@ import { inBoard, type ArcLayout, type BoardBox, type SegLayout } from "./scanLa
 import { emptyPt, type AllegroPt } from "./types.js";
 import type { AllegroUnits } from "./units.js";
 
+/** 源段的两个端点与圆心保留 Allegro 坐标单位。
+ * 圆心可含小数，不能经整数坐标函数截断。
+ * radiusMm 已换成毫米，后续写轮廓时不可再乘板单位。
+ */
 export interface SegNode {
   next: number;
   parent: number;
@@ -32,6 +36,7 @@ export interface SegNode {
   radiusMm: number;
 }
 
+/** 同一段键可能被不同的父对象引用，查找时需要同时提供 parent。 */
 export type SegMap = Map<number, SegNode[]>;
 
 export function addSeg(map: SegMap, key: number, node: SegNode): void {
@@ -56,12 +61,14 @@ export function findSeg(map: SegMap, key: number, parent: number): SegNode | und
   return undefined;
 }
 
+/** 给混合线弧图复制索引列表，追加 ARC 时保持直线图独立。 */
 export function cloneSegMap(map: SegMap): SegMap {
   const out: SegMap = new Map();
   for (const [key, list] of map) out.set(key, list.slice());
   return out;
 }
 
+/** 按版本布局提取直线候选。exempt 包含允许超出板内坐标范围的父对象键。 */
 export function indexSegNodes(
   data: Buffer,
   box: BoardBox,
@@ -102,6 +109,9 @@ export function indexSegNodes(
   return map;
 }
 
+/** 建立 ARC 索引。起点、终点和方向都按记录顺序存放。
+ * 同一字段在旧布局内保存半径，在原生布局内保存双精度圆参数。
+ */
 export function indexArcNodes(
   data: Buffer,
   box: BoardBox,
@@ -137,6 +147,8 @@ export function indexArcNodes(
       centerY: 0,
       radiusMm: 0,
     };
+    // 端点来自整数格，校验原生半径时必须在相同的源单位下比较两端。
+    // 校验完成前不将圆心或弦长量化为目标工程的整数 DBU。
     const legacy = f32(data, i + arcLay.legacyOff);
     const native = readArcTriple(data, i + arcLay.legacyOff);
     const chord = Math.hypot(ex - sx, ey - sy);
@@ -159,6 +171,7 @@ export function indexArcNodes(
   }
 }
 
+/** 旧布局只有半径，利用弦中垂线与有向边确定圆心。参数均为源坐标单位。 */
 function centerFromChord(
   sx: number,
   sy: number,
@@ -188,6 +201,10 @@ function centerFromChord(
   return { cx: cands[pick]![0]!, cy: cands[pick]![1]!, clockwise: preferCw };
 }
 
+/** 从父对象声明的首段沿 next 访问。返回的 xs、ys、arcs 按同一索引对齐。
+ * 首项是起点，后续项携带进入该点的边属性。
+ * 链遍历结束不代表几何闭合，调用方应独立检查端点。
+ */
 export function walkSegRing(
   first: number,
   shapeKey: number,
@@ -260,10 +277,11 @@ export function walkSegRing(
         }
       }
       if (ok && radiusMm > 0) {
-        const scale = units.unitToMm() / units.divOrDef();
         attr.isArc = true;
-        attr.cxMm = cx * scale;
-        attr.cyMm = cy * scale;
+        // 与 ScanRing.cpp 和原生半径保持相同的先乘后除顺序。
+        // 先约分比例会使恰在半 DBU 的圆心落到另一侧，改变正式轮廓。
+        attr.cxMm = units.rawToMm(cx);
+        attr.cyMm = units.rawToMm(cy);
         attr.radiusMm = radiusMm;
         attr.clockwise = clockwise;
       }
@@ -275,6 +293,7 @@ export function walkSegRing(
   return { xs, ys, arcs };
 }
 
+/** 闭合检查按毫米执行，防止不同板单位改变坐标差的量纲。 */
 export function isClosedRing(xs: number[], ys: number[], units: AllegroUnits): boolean {
   if (xs.length < 3 || xs.length !== ys.length) return false;
   const dx = Math.abs(units.rawToMm(xs[0]!) - units.rawToMm(xs[xs.length - 1]!));
@@ -282,6 +301,7 @@ export function isClosedRing(xs: number[], ys: number[], units: AllegroUnits): b
   return dx + dy <= kRingCloseMm;
 }
 
+/** 补显式终点时保留已有入弧信息，避免将最后一条弧误作直线。 */
 export function closeRingMm(pts: AllegroPt[]): void {
   if (pts.length < 3) return;
   const head = pts[0]!;
@@ -294,6 +314,9 @@ export function closeRingMm(pts: AllegroPt[]): void {
   }
 }
 
+/** 将源端点转换为正式线弧轮廓。中心和半径已由遍历阶段换算为毫米。
+ * 仅填充区域需要闭合，开放的图形路径保留独立首尾。
+ */
 export function makePolyPts(
   xs: number[],
   ys: number[],
@@ -324,6 +347,7 @@ export function makePolyPts(
   return pts;
 }
 
+/** 使用有向面积比较两对端点在对边直线两侧的位置。 */
 function edgesCross(
   ax: number,
   ay: number,

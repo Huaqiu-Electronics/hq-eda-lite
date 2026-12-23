@@ -162,6 +162,12 @@ export function convertToNewOverbarNotation(raw: string): string {
 
 /** 导入结束时展开板级文字。写出阶段只消费已经替换过的正文。 */
 export function expandImportedBoardText(board: KicadBoard): void {
+  // KiCad TITLE_BLOCK::GetCurrentDate 采用本地公历日期。整板共用一次取值，
+  // 避免跨午夜时不同文字得到不同值，发行日期 DATE 仍来自标题栏。
+  const today = new Date();
+  board.sheet.textVars.CURRENT_DATE ??= [
+    today.getFullYear(), today.getMonth() + 1, today.getDate(),
+  ].map(n => String(n).padStart(2, "0")).join("-");
   // 与 KiCad parseEDA_TEXT 同：旧 overbar 在变量展开前改成 ~{}。
   if (board.version > 0 && board.version < 20210606) {
     for (const text of board.texts) {

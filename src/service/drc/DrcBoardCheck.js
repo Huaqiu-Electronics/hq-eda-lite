@@ -80,6 +80,7 @@ function checkPair(item, area, spaceMm, settings, rows) {
     refDesA: item.refDes || "",
     refDesB: "",
     layer: item.layerName || "",
+    layerId: item.layerFrom ?? area.layerId ?? null,
     actualValue: actualMm.toFixed(4),
     ruleValue: spaceMm.toFixed(4),
     level: levelText(settings, actualMm, spaceMm),

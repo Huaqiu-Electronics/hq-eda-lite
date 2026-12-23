@@ -1,0 +1,203 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { normalizeCoveredAllegroVoids } from "../src/allegro/coveredVoids";
+import { emptyPt, type AllegroBoard, type AllegroPt } from "../src/allegro/types";
+
+const point = (xMm:number,yMm:number) => ({...emptyPt(),xMm,yMm});
+const box = (r:number) => [point(-r,-r),point(r,-r),point(r,r),point(-r,r)];
+function slot() {
+  // 到达点持有弧属性。两弧均顺时针，下弧从右到左，上弧从左到右。
+  return [point(1,-1),{...point(-1,-1),isArc:true,clockwise:true,cyMm:-1,radiusMm:1},
+    point(-1,1),{...point(1,1),isArc:true,clockwise:true,cyMm:1,radiusMm:1}];
+}
+
+function fixture(hole: AllegroPt[]) {
+  const cover = box(5);
+  // 外环的上边改为远离孔的局部弧，两段公切线仍在孔的左右。
+  cover.splice(3,0,point(1,5),{...point(-1,5),isArc:true,cyMm:5,radiusMm:1});
+  return {notes:[],plotNegByLayer:[false],pours:[
+    {netName:"GND",layerIndex:0,sourceKey:1,pts:box(9),holes:[hole]},
+    {netName:"GND",layerIndex:0,sourceKey:2,pts:cover,holes:[]},
+  ]} as unknown as AllegroBoard;
+}
+
+/** 与原生整圆的三段弧表达一致，最后一段回到首点。 */
+function disk(r:number, x=0) {
+  return [0,1,2,0].map(i => {
+    const angle = 2*Math.PI*i/3;
+    return {...point(x+r*Math.cos(angle),r*Math.sin(angle)), isArc:true, cxMm:x, radiusMm:r};
+  });
+}
+
+test("同网直边贯穿两个半圆时仅保留未覆盖侧的长圆弧段", () => {
+  for (const reverse of [true,false]) {
+    const ring = slot();
+    if (reverse) ring.push({...ring[0]!});
+    const board = fixture(ring), [owner,cover] = board.pours;
+    cover!.pts = [point(-5,-5),point(0.6,-5),point(0.6,5),point(-5,5)];
+    if (reverse) board.pours.reverse();
+    normalizeCoveredAllegroVoids(board);
+    const trimmed = owner!.holes[0]!;
+    assert.equal(trimmed.length,ring.length);
+    assert.deepEqual(trimmed.slice(0,4).map(p => [p.xMm,p.yMm]),[[1,-1],[0.6,-1.8],[0.6,1.8],[1,1]]);
+    assert.deepEqual(trimmed.filter(p => p.isArc).map(p => [p.cyMm,p.radiusMm,p.clockwise]),
+      [[-1,1,true],[1,1,true]]);
+    assert.equal(owner!.sourceHoles![0],ring);
+    normalizeCoveredAllegroVoids(board);
+    assert.deepEqual(owner!.holes,[trimmed]);
+  }
+});
+
+test("相切、多边切入、覆盖岛有孔或参与网络不同时不裁剪长圆", () => {
+  for (const mode of ["tangent","short","void","other","negative","second"]) {
+    const ring=slot(), board=fixture(ring), cover=board.pours[1]!;
+    const x=mode==="tangent" ? 1 : 0.6;
+    const y=mode==="short" ? 1.8 : 5;
+    cover.pts=[point(-5,-5),point(x,-5),point(x,y),point(-5,y)];
+    if (mode==="void") cover.holes.push(box(0.25));
+    if (mode==="other") cover.netName="PWR";
+    if (mode==="negative") board.plotNegByLayer[0]=true;
+    if (mode==="second") board.pours.push({...cover,sourceKey:3});
+    normalizeCoveredAllegroVoids(board);
+    assert.equal(board.pours[0]!.holes[0],ring,mode);
+  }
+});
+
+test("同心孔取交集只改变 ACTUAL，保留中心避让和各自的原始环",()=>{
+  for (const reverse of [true,false]) {
+    const original=disk(2), small=disk(1), b=fixture(original);
+    const [owner,other]=b.pours;
+    other!.holes=[small];
+    if (reverse) b.pours.reverse();
+    normalizeCoveredAllegroVoids(b);
+    assert.deepEqual(owner!.holes,[small]);
+    // 替换后的内孔归本岛所有，后续编辑不能联动另一个岛。
+    assert.notEqual(owner!.holes[0],small);
+    assert.deepEqual(owner!.sourceHoles,[original]);
+    assert.equal(other!.holes[0],small);
+    normalizeCoveredAllegroVoids(b);
+    assert.deepEqual(owner!.sourceHoles,[original]);
+    assert.equal(b.pours.length,2);
+  }
+});
+
+test("异网、异层、反相、偏心及环带不完整时均保留大孔",()=>{
+  const cases:((b:AllegroBoard)=>void)[]=[
+    b=>{b.pours[1]!.netName="PWR";},
+    b=>{b.pours[1]!.layerIndex=1; b.plotNegByLayer.push(false);},
+    b=>{b.plotNegByLayer[0]=true;},
+    b=>{b.pours[1]!.sourceKey=1;},
+    // 即使仅相差 1 nm，偏心孔也不能按同心圆求交。
+    b=>{b.pours[1]!.holes=[disk(1,0.000001)];},
+    b=>{b.pours[1]!.holes.push(disk(0.1,1.6));},
+    b=>{b.pours[1]!.pts=box(2);},
+    b=>{b.pours[1]!.holes[0]![2]!.clockwise=true;},
+    b=>{b.pours[1]!.holes[0]![2]!.xMm+=0.000001;},
+    b=>{b.pours[1]!.holes[0]!.forEach(p=>p.widthMm=0.1);},
+  ];
+  for (const change of cases) {
+    const original=disk(2), b=fixture(original);
+    b.pours[1]!.holes=[disk(1)];
+    change(b);
+    normalizeCoveredAllegroVoids(b);
+    assert.equal(b.pours[0]!.holes[0],original);
+    assert.equal(b.pours[0]!.sourceHoles,undefined);
+  }
+});
+
+test("同网实铜完整覆盖长圆时仅整理 ACTUAL，闭合边和横向长圆一致",()=>{
+  const a=slot(), b=slot();
+  // 改变起点并显式闭合，避免把重复首点计算为第五条边。
+  b.push(b.shift()!);
+  b.unshift({...b.at(-1)!,isArc:false});
+  const horizontal=a.map(p=>({...p,xMm:-p.yMm,yMm:p.xMm,cxMm:-p.cyMm,cyMm:p.cxMm}));
+  for(const hole of [a,b,horizontal]) {
+    const board=fixture(hole);
+    normalizeCoveredAllegroVoids(board);
+    assert.equal(board.pours[0]!.holes.length,0);
+    assert.equal(board.pours[0]!.sourceHoles![0],hole);
+    assert.equal(board.pours.length,2);
+  }
+});
+
+test("支撑圆、内孔或边界可能接触时保留开窗，负片和异网不参与证明",()=>{
+  // 四条边本身不能证明开窗是长圆，还要核对两条弧的方向和半径。
+  const cases:((b:AllegroBoard)=>void)[]=[
+    b=>{b.pours[1]!.pts[4]!.radiusMm=3;},
+    b=>{b.pours[1]!.holes.push(box(0.25));},
+    b=>{b.pours[1]!.pts=box(2);},
+    b=>{b.pours[1]!.netName="PWR";},
+    b=>{b.plotNegByLayer[0]=true;},
+    b=>{b.pours[0]!.holes[0]![1]!.clockwise=false;},
+    b=>{b.pours[0]!.holes[0]![1]!.radiusMm=0.5;},
+  ];
+  for(const change of cases) {
+    const b=fixture(slot());
+    change(b);
+    normalizeCoveredAllegroVoids(b);
+    assert.equal(b.pours[0]!.holes.length,1);
+  }
+});
+
+test("同网直边横贯矩形时保留未覆盖侧，跨岛与绕向无关",()=>{
+  for (const reverse of [true,false]) {
+    const ring=box(2), board=fixture(ring), [owner,cover]=board.pours;
+    cover!.pts=[point(-4,1),point(4,1),point(4,4),point(-4,4)];
+    if (reverse) { cover!.pts.reverse(); board.pours.reverse(); }
+    normalizeCoveredAllegroVoids(board);
+    assert.deepEqual(owner!.holes[0]!.map(p=>p.yMm),[-2,-2,1,1]);
+    assert.equal(owner!.sourceHoles![0],ring);
+    normalizeCoveredAllegroVoids(board);
+    assert.deepEqual(owner!.holes[0]!.map(p=>p.yMm),[-2,-2,1,1]);
+  }
+});
+
+test("覆盖岛内孔、多边切入和接触端点都不能证明矩形的差集",()=>{
+  for (const mode of ["inner","corner","touch","foreign","negative","stroke"]) {
+    const ring=box(2), board=fixture(ring), cover=board.pours[1]!;
+    const x=mode==="touch" ? 2 : mode==="corner" ? 1 : 4;
+    cover.pts=[point(-4,1),point(x,1),point(x,4),point(-4,4)];
+    if (mode==="inner") cover.holes.push(box(1.5));
+    if (mode==="foreign") cover.netName="VCC";
+    if (mode==="negative") board.plotNegByLayer[0]=true;
+    if (mode==="stroke") ring[0]!.widthMm=0.05;
+    normalizeCoveredAllegroVoids(board);
+    assert.equal(board.pours[0]!.holes[0],ring,mode);
+  }
+});
+
+test("开窗弧按同网直边的两个真交点顺序分段，保留弧向与原网格",()=>{
+  for (const mode of ["cut","reverse","tangent","miss","negative","foreign","arc","hole"]) {
+    // 半圆从左至右顺时针经过上方，两条竖边与其相交于 (±3,4)。
+    const ring=[point(-5,0),{...point(5,0),isArc:true,clockwise:true,radiusMm:5},
+      point(5,-1),point(-5,-1)];
+    if (mode==="reverse") {
+      ring[1]!.clockwise=false;
+      ring[0]!.xMm=5;ring[1]!.xMm=-5;
+      ring[2]!.xMm=-5;ring[3]!.xMm=5;
+    }
+    const board=fixture(ring), [owner,cover]=board.pours;
+    Object.assign(board,{units:{rawToMm:(v:number)=>v/100}});
+    const x=mode==="tangent" ? 5 : 3, top=mode==="miss" ? 2 : 6;
+    // 相切用例的底边放在半圆以下，避免底边自身又穿过两次圆弧。
+    const bottom=mode==="tangent" ? -2 : 1;
+    cover!.pts=[point(-x,bottom),point(x,bottom),point(x,top),point(-x,top)];
+    if (mode==="negative") board.plotNegByLayer[0]=true;
+    if (mode==="arc") Object.assign(cover!.pts[1]!,{isArc:true,cyMm:bottom,radiusMm:x});
+    if (mode==="hole") cover!.holes.push(box(1).map(p=>({...p,yMm:p.yMm+4})));
+    if (mode==="foreign") cover!.netName="VCC";
+    normalizeCoveredAllegroVoids(board);
+    if (mode!=="cut" && mode!=="reverse") {
+      assert.equal(owner!.holes[0],ring,mode);
+      continue;
+    }
+    const split=owner!.holes[0]!;
+    const first=mode==="cut" ? -3 : 3;
+    assert.equal(split.length,6);
+    assert.deepEqual(split.slice(1,3).map(p=>[p.xMm,p.yMm]),[[first,4],[-first,4]]);
+    assert.ok(split.slice(1,4).every(p=>p.isArc && p.radiusMm===5 && p.clockwise===(mode==="cut")));
+    assert.equal(owner!.sourceHoles![0],ring);
+    normalizeCoveredAllegroVoids(board);
+    assert.deepEqual(owner!.holes[0],split);
+  }
+});

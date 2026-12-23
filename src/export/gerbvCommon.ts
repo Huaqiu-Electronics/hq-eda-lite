@@ -199,20 +199,10 @@ export function isHoleContour(contourType: number): boolean {
   return contourType === 2 || contourType > 2;
 }
 
-/**
- * 是否 KiCad 导入工程：图元名 / 叠构模板带 `kicad_`（Lite zone、V5 outline 等）。
- * 用于关闭 Allegro plane 片膜焊盘网过滤（KiCad power 层仍为正片全 flash）。
- */
+/** 两路导入均写出板级绘图设置。仅识别正式来源，不检查标签、图元或焊盘名称。 */
 export function projectLooksLikeKicad(proj: ProjectTables): boolean {
-  for (const row of proj.rows("layer_stack_template")) {
-    if (String(row.template_key || "").toLowerCase().includes("kicad")) return true;
-  }
-  for (const table of ["area_figure", "copper_pour", "graphic_label"] as const) {
-    for (const row of proj.rows(table)) {
-      const name = String(row.figure_name || row.label_name || row.text || "");
-      if (name.toLowerCase().includes("kicad_")) return true;
-      if (String(row.origin || "").toLowerCase() === "kicad") return true;
-    }
-  }
-  return false;
+  return proj.rows("global").some(row => row.key === "kicad.plot.useauxorigin")
+    || proj.rows("layer_stack_template").some(row => row.template_key === "kicad_import")
+    || proj.rows("copper_pour_geometry").some(row =>
+      row.origin === "kicad" || row.origin === "kicad_filled_polygon");
 }

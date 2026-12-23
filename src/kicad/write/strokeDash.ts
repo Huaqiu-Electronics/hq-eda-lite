@@ -3,6 +3,9 @@
  * 导出前拆成实线短段）。SH_RECT / SH_SIMPLE 按边重启图案；本模块按单段展开。
  */
 
+import { dbu } from "../layers";
+import type { KicadBoard } from "../types";
+
 export type DashSeg = { x1Mm: number; y1Mm: number; x2Mm: number; y2Mm: number };
 
 /** ISO 128-2 默认；与 pcbplotparams / RENDER_SETTINGS 一致。 */
@@ -32,6 +35,31 @@ export function strokePatternMm(
   if (t === "dash_dot") return [dash, gap, dot, gap];
   if (t === "dash_dot_dot") return [dash, gap, dot, gap, dot, gap];
   return undefined;
+}
+
+/** 在 PlotRect 规范化角序前，按 KiCad MakeEffectiveShapes 保留每条虚线边的起笔点。 */
+export function splitDashedRectangles(board: KicadBoard): void {
+  board.polys = board.polys.filter(poly => {
+    const pts = poly.pts;
+    if (!poly.fromRect || poly.filled || poly.holes?.length ||
+        pts.length !== 4 || pts.some(p => p.isArc)) return true;
+    const widthMm = poly.widthMm > 0 ? poly.widthMm : 0.12;
+    const { strokeType, layer, ownerRef } = poly;
+    if (!strokePatternMm(strokeType, widthMm, board.setup.dashLengthRatio, board.setup.gapLengthRatio))
+      return true;
+    // 直角倍数旋转后用变换后的对角点先走水平边。非正交旋转保留多边形点序。
+    const [a, b, c, d] = pts;
+    const verticalFirst = dbu(a.xMm) === dbu(b.xMm) && dbu(b.yMm) === dbu(c.yMm) &&
+      dbu(c.xMm) === dbu(d.xMm) && dbu(d.yMm) === dbu(a.yMm);
+    const ring = verticalFirst ? [a, d, c, b] : pts;
+    // 每条边进入普通直线写入器，独立应用线型和板级虚线比例。
+    for (const [index, start] of ring.entries()) {
+      const end = ring[(index + 1) % ring.length];
+      board.graphics.push({ layer, ownerRef, strokeType, widthMm,
+        x1Mm: start.xMm, y1Mm: start.yMm, x2Mm: end.xMm, y2Mm: end.yMm });
+    }
+    return false;
+  });
 }
 
 /**

@@ -1,6 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { scanBranches17 } from "../src/allegro/trackScan17";
+import { shapeNetLink } from "../src/allegro/polyScan.js";
+
+test("ETCH SHAPE uses only its parent branch even when other words name valid networks", () => {
+  const data = Buffer.alloc(80);
+  const branches = new Map([[12, "SIGNAL"], [13, ""], [20, "GND"]]);
+  // +8 can be the next branch. Neither the successor nor the bounds declare ownership.
+  for (const offset of [8,64,68]) data.writeUInt32LE(20,offset);
+  data.writeUInt32LE(12,12);
+  assert.deepEqual(shapeNetLink(data,0,branches), { name: "SIGNAL", linked: true });
+  data.writeUInt32LE(13,12);
+  assert.deepEqual(shapeNetLink(data,0,branches), { name: "", linked: true });
+  data.writeUInt32LE(14,12);
+  assert.deepEqual(shapeNetLink(data,0,branches), { name: "", linked: false });
+});
 
 test("Allegro branch identity requires the complete record header", () => {
   const records = Buffer.alloc(128);

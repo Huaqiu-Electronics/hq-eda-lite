@@ -5,12 +5,18 @@ export type CopperReport = {
   coordinate_grid_dbu: number; construction_guard_dbu: number; source_domain_verified: boolean;
   full_contact_rounds: number; full_contact_rejected: number; full_contact_scanned: number;
   publication_source_reused: boolean; publication_rounding: boolean; min_width_dbu: number; quantization_dbu: number;
+  /** 包含在 thermal_ms 内，按当前精度的最后一轮生成累计。 */
+  thermal_timing_ms?: Record<string, number>;
+  thermal_counts?: Record<string, number>;
   thermal: { source: string; count: number; min: number; max: number; ok: boolean }[];
   islands?: { connected: number; isolated: number; regions: { index: number; connected: boolean }[]; removed?: number };
   thermal_refined: boolean; coarse_trial_ms: number; thermal_isolation_before_opening: boolean;
   thermal_generation_passes: number; island_filter_passes: number; elapsed_ms: number;
   /** 普通铜准备和发布子阶段耗时，包含在外层计时内。 */
   ordinary_timing_ms?: Record<string, number>;
+  /** 障碍扩边的连续子阶段，均已包含在 expand_ms 内。 */
+  expand_timing_ms?: Record<string, number>;
+  higher_offset_cache?: { hits: number; misses: number; empty: number; evictions: number; skipped: number; retained_bytes: number };
   /** 几何适配器各阶段累计毫秒及跨 JS/WASM 边界的顶点数，已包含在外层耗时。 */
   wasm_profile?: ReturnType<typeof import("../../geometry/clipRegionBool").newClipProfile>;
   /** Full阶段墙钟分解及其内部谓词成本；scan_ms包含predicate时间，不可重复相加。 */

@@ -36,10 +36,10 @@ export function pushKicadToBoard(src: KicadBoard, edit: BoardEdit, purpose: "edi
   writeStack(ctx);
   writeTraces(ctx, src);
   writeVias(ctx, src);
-  writeComponents(ctx, src);
+  writeComponents(ctx, src, purpose);
   writeGraphicsLines(ctx);
   writeGraphicsExtras(ctx);
-  writeAreas(ctx, src);
+  writeAreas(ctx, src, purpose);
   // 两种用途都写 BASE 和 ACTUAL，不能按焊盘连通方式替换已保存的铜岛。
   writeCopper(ctx, purpose);
 

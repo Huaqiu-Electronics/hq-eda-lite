@@ -6,11 +6,12 @@ import { writeCopper } from "./copper.js";
 import {
   writeBodies,
   writeBoardOutline,
-  writeComponentCopperOpenings,
   writeGraphics,
-  writeKeepoutAreas,
-  writeSoldermaskEdgeOpenings,
 } from "./graphics.js";
+import {
+  writeKeepoutAreas,
+  writeComponentCopperOpenings,
+} from "./graphicAreas.js";
 import { writeModels } from "./models.js";
 import { writePads } from "./pads.js";
 import { writeNetClasses, writePairs } from "./pairs.js";
@@ -51,7 +52,7 @@ export function pushAltiumToBoard(
   };
 
   writeStack(ctx);
-  // 供 toGerbv 对阻焊/锡膏闪点做 f32 trunc（铜层用裸坐标，见 scan xMmMask）。
+  // 记录设计原点。各层不再按焊盘外形重新量化中心。
   {
     const meta = ctx.edit.table("project_meta");
     if (src.sheet.valid) {
@@ -292,7 +293,6 @@ export function pushAltiumToBoard(
   writeGraphics(ctx, src);
   writeBoardOutline(ctx, src);
   writeKeepoutAreas(ctx, src);
-  writeSoldermaskEdgeOpenings(ctx, src);
   writeComponentCopperOpenings(ctx, src);
   writeBodies(ctx, src);
   writeCopper(ctx);

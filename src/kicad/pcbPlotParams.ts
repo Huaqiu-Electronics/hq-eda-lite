@@ -85,12 +85,12 @@ export const DEFAULT_KICAD_PCB_PLOT_PARAMS: KicadPcbPlotParams = {
  *
  * 板级：`none` → 双侧开窗；yes → 盖油；no → 开窗。
  * 单孔（forVia）：`none` / `(front none)(back none)` → **继承板级**（返回 null）；
- * 仅 `yes`/`no` 为显式覆盖（0687 `front/back no` 开窗；0032/0591 `none` 仍盖油≡金标）。
+ * 单孔 front、back 只覆盖所列面，嵌套 yes 和 no 分别显式盖油和开窗。
  * @returns null 表示节点不存在，或单孔未定义（继承板级）。
  */
 export function parseKicadTentingSides(
   tentNode: KicadNode | null | undefined,
-  opts?: { forVia?: boolean },
+  opts?: { forVia?: boolean; defaults?: { tentTop: boolean; tentBot: boolean } },
 ): { front: boolean; back: boolean } | null {
   if (!tentNode) return null;
   const forVia = !!opts?.forVia;
@@ -115,23 +115,14 @@ export function parseKicadTentingSides(
     const t = kid.atom.trim().toLowerCase();
     if (t) toks.push(t);
   }
-  if (front !== undefined || back !== undefined) {
-    // 嵌套：两侧皆 none → 继承；单侧显式时另一侧也须有值，缺省按开窗 false
-    // 不出现「只写 front no」而 back 静默开窗——KiCad 双侧同写。
-    if (front === undefined && back === undefined) return forVia ? null : { front: false, back: false };
-    return { front: front === true, back: back === true };
-  }
-  if (toks.length === 0 || toks.includes("none")) {
-    // 板级 none=双侧开窗；单孔扁平 none=未定义→继承板级（0591 金标仍盖油）。
-    if (forVia) return null;
-    return { front: false, back: false };
-  }
-  if (toks.includes("both")) {
-    return { front: true, back: true };
-  }
+  // 单孔扁平语法只列出盖油面。未列出的面、none 和嵌套 none 均逐面继承。
+  // 板级扁平语法从双面开窗开始，嵌套 no 是明确开窗，不能回退到板级。
+  if (toks.includes("both") || toks.includes("front")) front = true;
+  if (toks.includes("both") || toks.includes("back")) back = true;
+  if (forVia && front === undefined && back === undefined) return null;
   return {
-    front: toks.includes("front"),
-    back: toks.includes("back"),
+    front: front ?? (forVia ? opts?.defaults?.tentTop ?? true : false),
+    back: back ?? (forVia ? opts?.defaults?.tentBot ?? true : false),
   };
 }
 

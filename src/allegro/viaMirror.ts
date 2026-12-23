@@ -41,6 +41,11 @@ export function mirrorViaSpan(via: AllegroVia, copperCount: number): void {
     next.layerIndex = mirrorLayerIndex(layer.layerIndex, copperCount);
     next.offsetXMm = -(layer.offsetXMm ?? 0);
     next.outline = layer.outline.map(mirrorPt);
+    // 局部槽随过孔翻面，不能改动其它实例共享的源符号。
+    const t = layer.thermal;
+    if (t) next.thermal = { ...t, x: -t.x, mirrored: !t.mirrored,
+      rings: t.rings.map(r => r.map(mirrorPt)) };
+    if (layer.antipad) next.antipad = { ...layer.antipad, x: -layer.antipad.x };
     return next;
   });
   let from = -1;

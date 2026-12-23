@@ -381,6 +381,10 @@ function copyOnePkg(name, srcRoot, dstRoot, prebuilds) {
       const sourceLib = path.dirname(src);
       const targetLib = path.dirname(cadenceDst);
       const glyphFiles = ["hershey-newstroke.json"];
+      // AD 笔画进给与字形共用同一张表，随当前排版实现一起打包。
+      if (body.includes("./altium-stroke-fonts.json")) glyphFiles.push("altium-stroke-fonts.json");
+      // 设备轮廓与排版器必须来自同一份 js-gerbv。
+      if (body.includes("./altium-device-outline.js")) glyphFiles.push("altium-device-outline.js");
       // 完整 Newstroke 表随依赖它的渲染器一起复制，兼容只带基础表的发布包。
       if (body.includes("./kicad-newstroke.js")) {
         glyphFiles.push("kicad-newstroke.js", "kicad-newstroke.txt.gz", "kicad-newstroke.NOTICE");
@@ -408,6 +412,8 @@ function copyOnePkg(name, srcRoot, dstRoot, prebuilds) {
     if (gerbvRepoLib) {
       const backendFiles = [
         "backend/export-rs274x.js",
+        // 多轮廓光圈的预览与 RS-274X 使用相同的正式外环。
+        "backend/export-png.js",
         "backend/image.js",
         "backend/index.js",
         // Mask zone 中等孔数 cut-in（CUTIN_HOLE_LIMIT）；勿被 npm 包旧值覆盖
@@ -685,7 +691,7 @@ function main() {
   if (fs.existsSync(kicadAssetsSrc)) {
     fs.mkdirSync(kicadAssetsDst, { recursive: true });
     for (const name of fs.readdirSync(kicadAssetsSrc)) {
-      if (!name.endsWith(".hqpcbx")) continue;
+      if (!name.endsWith(".hqpcbx") && name !== "refill_zones.py") continue;
       fs.copyFileSync(
         path.join(kicadAssetsSrc, name),
         path.join(kicadAssetsDst, name),

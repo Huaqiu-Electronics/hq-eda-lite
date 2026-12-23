@@ -1,0 +1,105 @@
+import { i32, u32 } from "./buf.js";
+import { chain, type OutlineFilm16 } from "./silkFilm16.js";
+import { silkLines16 } from "./silkLines16.js";
+import { drawingShapes16 } from "./drawingShapes16.js";
+import type { AllegroBoard } from "./types.js";
+
+type Index = Map<number,number>;
+type Film = OutlineFilm16 & { use: "silk" | "soldermask" | "outline"; copper?: number };
+function put(table: Index, key: number, at: number) {
+  if (key) table.set(key,table.has(key) ? -1 : at);
+}
+
+/** 17.2 FILM -> group -> ordered class/subclass list. No name or coordinate inference. */
+export function projectFilms172(data: Buffer, start: number, board: AllegroBoard) {
+  if (data.length < 0xb4 || start < 0 || (u32(data,0) >>> 8) !== 0x1404) return;
+  const films: Index = new Map(), groups: Index = new Map(), layers: Index = new Map();
+  const labels: Index = new Map(), strings: Index = new Map(), instances: Index = new Map();
+  const placed = new Set(board.comps.map(c => c.key).filter(Boolean));
+  let font = -1;
+  for (let i = start; i+16 <= data.length; i+=4) {
+    const h = u32(data,i), type = h & 65535, id = u32(data,i+4);
+    if (type === 0x38 && i+28 <= data.length) put(films,id,i);
+    if (type === 0x39) put(groups,id,i);
+    if (type === 0x3a) put(layers,id,i);
+    if (type === 0x2d && placed.has(id) && i+56 <= data.length) put(instances,id,i);
+    if (type === 0x30 || type === 3) put(labels,id,i);
+    if (type === 0x31 && i+24 <= data.length) put(strings,id,i);
+    if (h === 0x80036 && i+32 <= data.length && u32(data,i+16) && i+32+64*u32(data,i+16) <= data.length)
+      font = font === -1 ? i : -2;
+  }
+  const targets = new Map<string, Film | null>();
+  for (const at of chain(data,films,u32(data,0xac),u32(data,0xb0))) {
+    const group = u32(data,at+12), g = groups.get(group) ?? -1;
+    if (g < 0 || u32(data,g+8) !== u32(data,at+4)) continue;
+    // A repeated class is an ambiguous declaration, even when all required codes occur.
+    const ids = chain(data,layers,group,u32(data,g+12));
+    const codes = new Set(ids.map(i => u32(data,i) >>> 16));
+    const raw = i32(data,at+24);
+    if (raw < 0 || ids.length !== codes.size || !codes.has(0xfd01)) continue;
+    function select(use: Film["use"], onBottom: boolean, members: number[], copper?: number) {
+      if (codes.size !== members.length+1 || !members.every(k => codes.has(k))) return;
+      const key = [use,onBottom,copper].join("/");
+      targets.set(key,targets.has(key) ? null : { use,onBottom,copper,boardLayers:codes,widthMm:board.units.rawToMm(raw) });
+    }
+    select("silk",false,[0xfb0d,0xf709]);
+    select("silk",true,[0xfa0d,0xf609]);
+    select("soldermask",false,[0xfd0c,0xf409]);
+    select("soldermask",true,[0xfc0c,0xf309]);
+    for (let j = 0; j < board.copperCount; j++) {
+      if (board.plotNegByLayer[j]) continue;
+      const etch = [j*256+6,j*256+12,j*256+18];
+      select("outline",false,etch,j);
+      if (!j) select("outline",false,[...etch,0xf409],j);
+    }
+  }
+  for (const film of targets.values()) {
+    if (!film) continue;
+    const members = new Map([...film.boardLayers!].map(k => [k,film]));
+    // The copper writer owns track geometry. Here it only needs the explicit board outline.
+    const view = film.use === "outline" ? { ...film,boardLayers:new Set([0xfd01]) } : film;
+    const lines = silkLines16(data,board,start,placed,new Map(),[],members,view);
+    const use = film.use;
+    if (use === "outline") {
+      if (!lines.length) continue;
+      board.filmOutlineByLayer[film.copper!] = false;
+      for (const line of lines) board.gfx.push({ ...line, use:"etch", layerIndex:film.copper! });
+      continue;
+    }
+    const onBottom = film.onBottom;
+    board.gfx = board.gfx.filter(g => g.use !== use || !!g.onBottom !== onBottom);
+    board.texts = board.texts.filter(t => t.use !== use || !!t.onBottom !== onBottom);
+    // A PIN-only mask excludes VIA CLASS. Leave copper and paste slots intact.
+    if (use === "soldermask") for (const via of board.vias) {
+      via.layerGeometries = via.layerGeometries.filter(l => l.layerIndex !== (onBottom ? -2 : -1));
+    }
+    for (const line of lines) board.gfx.push({ ...line,filmMember172:true });
+    for (const shape of drawingShapes16(data,start,board,placed,members)) board.gfx.push({ ...shape,placedLine:true,filmMember172:true });
+    if (font < 0) continue;
+    // STR_WRAP links are anchored by the board or the placed symbol. Check the reverse string link too.
+    const heads = new Map([[u32(data,0x8c),u32(data,0x90)]]);
+    for (const [id,off] of instances) if (off >= 0) heads.set(id,u32(data,off+52));
+    const mm = (addr: number) => board.units.rawToMm(i32(data,addr));
+    for (const [owner,head] of heads) {
+      const list = chain(data,labels,owner,head);
+      for (const at of list) {
+        const h = u32(data,at);
+        if ((h & 65535) !== 0x30 || !members.has(h >>> 16) || at+56 > data.length || u32(data,at+12) !== owner) continue;
+        const str = strings.get(u32(data,at+28)) ?? -1;
+        if (str < 0 || u32(data,str) !== h+1 || u32(data,str+8) !== u32(data,at+4) ||
+            u32(data,str+12) !== u32(data,at+40) || u32(data,str+16) !== u32(data,at+44)) continue;
+        // The length includes a trailing NUL. It contributes no advance to centered text.
+        const length = u32(data,str+20) >>> 16, block = data[at+20]!, align = data[at+22]!;
+        if (!length || str+24+length > data.length || !block || block > u32(data,font+16) || align < 1 || align > 3) continue;
+        const text = data.toString("latin1",str+24,str+24+length).split("\0")[0]!;
+        const item = font+32+(block-1)*64, heightMm = mm(item+8), charWidthMm = mm(item+12);
+        const advanceMm = charWidthMm+mm(item+16), strokeMm = mm(item+28) || film.widthMm;
+        if (!text || heightMm<=0 || charWidthMm<=0 || advanceMm<=0 || strokeMm<=0) continue;
+        board.texts.push({ use,onBottom,text,refdes:((h>>>16)&255) === 13 ? text : undefined,
+          heightMm,charWidthMm,advanceMm,strokeMm,strokeGridMm:board.units.rawToMm(1),
+          xMm:mm(at+40),yMm:mm(at+44),angleDeg:i32(data,at+52)/1000,mirror:!!data[at+23],
+          align:align === 3 ? "center" : align === 2 ? "right" : "left" });
+      }
+    }
+  }
+}

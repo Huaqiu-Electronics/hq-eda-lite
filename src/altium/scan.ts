@@ -1,3 +1,4 @@
+import { binaryContact } from "./planeContact.js";
 /** loadAltiumBoard orchestration (mirrors AltiumPcbScan.cpp). */
 
 import fs from "node:fs";
@@ -47,7 +48,6 @@ import {
   auToMmTrack,
   parseLenMm,
   propGet,
-  quantizeFlashXyAltiumF32,
   readPropRecords,
   rd16,
   rd32,
@@ -122,6 +122,7 @@ function inferCopperCount(boardProps: PropMap): number {
   return Math.max(2, signal > 0 ? signal : 2);
 }
 
+// 缺少正式叠构时，底层编号不能直接当成导体数。
 function copperFromTracks(data: Buffer, fallback: number): number {
   let maxIdx = -1;
   let hasBot = false;
@@ -144,6 +145,7 @@ function copperFromTracks(data: Buffer, fallback: number): number {
   return need;
 }
 
+// 走线和图形线共用 Tracks6，解析时按铜层索引分流。
 function parseTracks(
   data: Buffer,
   netNames: string[],
@@ -184,31 +186,21 @@ function parseTracks(
     if (widthMm <= 0) widthMm = 0.15;
     const maskMode = maskModesByStreamIdx?.get(streamIdx) ?? 0;
     const cu = altiumCopperIndex(layer, copperCount, stackCopper);
-    const copperTrack = cu >= 0;
-    const x1Mm =
-      copperTrack && origin
-        ? auToMmFromOrigin(x1Au, origin.xAu, origin.xMm)
-        : copperTrack
-          ? auToMmTrack(x1Au)
-          : auToMm(x1Au);
-    const y1Mm =
-      copperTrack && origin
-        ? auToMmFromOrigin(y1Au, origin.yAu, origin.yMm)
-        : copperTrack
-          ? auToMmTrack(y1Au)
-          : auToMm(y1Au);
-    const x2Mm =
-      copperTrack && origin
-        ? auToMmFromOrigin(x2Au, origin.xAu, origin.xMm)
-        : copperTrack
-          ? auToMmTrack(x2Au)
-          : auToMm(x2Au);
-    const y2Mm =
-      copperTrack && origin
-        ? auToMmFromOrigin(y2Au, origin.yAu, origin.yMm)
-        : copperTrack
-          ? auToMmTrack(y2Au)
-          : auToMm(y2Au);
+    // 上下丝印与铜走线共用相对设计原点的绘图网格。
+    const plotTrack = cu >= 0 || layer === 33 || layer === 34;
+    // D01 先扣图纸原点，再与 D03 闪点共用相对毫米换算。
+    const x1Mm = plotTrack && origin
+      ? auToMmFromOrigin(x1Au, origin.xAu, origin.xMm)
+      : plotTrack ? auToMmTrack(x1Au) : auToMm(x1Au);
+    const y1Mm = plotTrack && origin
+      ? auToMmFromOrigin(y1Au, origin.yAu, origin.yMm)
+      : plotTrack ? auToMmTrack(y1Au) : auToMm(y1Au);
+    const x2Mm = plotTrack && origin
+      ? auToMmFromOrigin(x2Au, origin.xAu, origin.xMm)
+      : plotTrack ? auToMmTrack(x2Au) : auToMm(x2Au);
+    const y2Mm = plotTrack && origin
+      ? auToMmFromOrigin(y2Au, origin.yAu, origin.yMm)
+      : plotTrack ? auToMmTrack(y2Au) : auToMm(y2Au);
     if (cu >= 0) {
       const seg: AltiumSeg = {
         polyIndex: rd16(b, 5),
@@ -248,6 +240,7 @@ function parseTracks(
  * Vias6 分层盘径：`body[74]` PADMODE，`body[75+4*slot]` 直径 AU。
  * SIMPLE 不写 `layerSizeMm`；0mil → drillMm。
  */
+// 物理层顺序与 Via 数据的固定尺寸槽号分开处理。
 function applyViaBinaryLayerSizes(
   b: Buffer,
   via: AltiumVia,
@@ -291,6 +284,7 @@ function applyViaBinaryLayerSizes(
   if (differ) via.layerSizeMm = sizes;
 }
 
+// 先解析孔心和孔径，层间几何共用同一个过孔对象。
 function parseVias(
   data: Buffer,
   netNames: string[],
@@ -335,8 +329,7 @@ function parseVias(
       if (startL > 0) via.startAltiumLayer = startL;
       if (endL > 0) via.endAltiumLayer = endL;
     }
-    // 正式 CPL 位掩码：Vias6 body[58]（与 ASCII CPL 对齐；AD082 实测）。
-    if (b.length > 58) via.planeCpl = b[58]! & 0xff;
+    via.planeContact = binaryContact(b, 31);
     // REMOVEDPADS：body[209+copperIdx]≠0（与 ASCII SerializeLayerHash 逐层一致；AD046）。
     if (b.length >= 209 + 32) {
       const um = Array.from(b.subarray(209, 209 + 32), (v) => v !== 0);
@@ -345,14 +338,9 @@ function parseVias(
     applyViaBinaryLayerSizes(b, via, stackCu, copperCount);
     // Via 阻焊：body[66]=CSEV（1=Rule 2=Manual），body[54]=CSE/Manual AU（对齐 Pads6
     // mode@102 / man@90；AD044 Manual+CSE → 开窗=size+2×CSE，勿套板规）。
-    if (b.length > 66) {
-      const csev = b[66] ?? 0;
-      if (csev === 2) {
-        via.solderExpMm = b.length >= 58 ? auToMm(rdI32(b, 54)) : 0;
-        via.solderFromRule = false;
-      } else if (csev === 1) {
-        via.solderFromRule = true;
-      }
+    if (b.length >= 58) {
+      via.solderExpMm = auToMm(rdI32(b, 54));
+      via.solderFromRule = b[66] !== 2;
     }
     // Vias6 316/321-byte layout: body[258] is the 0/1 FromHoleEdge flag.
     // 308-byte records use this offset for other data (AD046: 40/67/242).
@@ -384,6 +372,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   board.sourcePath = absolute;
   board.projectParams = loadAltiumProjectParams(absolute);
 
+  // Board6 属性提供原始 ORIGIN 和层映射所需的元数据。
   const boardData = cfb.stream("Board6/Data");
   let boardProps: PropMap = new Map();
   if (boardData.length > 0) {
@@ -399,10 +388,12 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   if (board.stack.copper.length >= 2) {
     board.copperCount = board.stack.copper.length;
   }
+  // 图纸毫米用于存储，原始 AU 用于相对坐标换算。
   fillAltiumSheet(boardProps, board.sheet);
   fillAltiumPlanePullback(boardProps, board);
   fillAltiumPlaneNets(boardProps, board.stack);
 
+  // 网络记录顺序对应二进制图元中的网络编号。
   const netRows = readPropRecords(cfb.stream("Nets6/Data"));
   const netNames: string[] = [];
   let netIndex = 0;
@@ -436,6 +427,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
     board.comps.push(comp);
   }
 
+  // 扩展属性按原语流位置关联，不能按输出实体重新编号。
   const tracksData = cfb.stream("Tracks6/Data");
   const extPrimDataEarly = cfb.stream("ExtendedPrimitiveInformation/Data");
   const trackMaskModes = parseExtendedMaskModes(extPrimDataEarly, "Track");
@@ -445,6 +437,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   if (board.stack.copper.length < 2) {
     board.copperCount = copperFromTracks(tracksData, board.copperCount);
   }
+  // 轨迹两端必须采用同一对原点，避免直线端点错位。
   parseTracks(
     tracksData,
     netNames,
@@ -471,6 +464,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
     board.notes,
     arcMaskModes,
   );
+  // 文本记录同时引用外部宽字符串和组合对象。
   const wideStrings = parseAltiumWideStrings(cfb.stream("WideStrings6/Data"));
   const smartUnions = parseAltiumSmartUnions(cfb.stream("SmartUnions/Data"));
   parseAltiumTexts(
@@ -481,6 +475,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
     smartUnions,
   );
   rewriteAltiumLayerStackTableFromBoard6(board.texts, boardProps, smartUnions);
+  // 特殊字符串展开前必须先解析物理位号。
   applyPhysicalDesignators(board);
   for (const text of board.texts) {
     const comp = text.compIndex >= 0 && text.compIndex < board.comps.length ? board.comps[text.compIndex]! : null;
@@ -496,9 +491,18 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
       `prjpcb params: ${Object.keys(board.projectParams).sort().join(",")}`,
     );
   }
+  // Polygon 提供编辑轮廓，已填充区域在读取区域流后按归属挂接。
   parseAltiumPolys(cfb.stream("Polygons6/Data"), netNames, board.polys, board.notes);
-  parseAltiumRegions(cfb.stream("BoardRegions/Data"), netNames, false, false, board.regions, board.notes);
+  // Board6 VX 定义板边。独立层叠区域仅在缺少板边时提供轮廓。
+  const outline = boardOutlineFromProps(boardProps);
+  if (outline) {
+    board.regions.push(outline);
+  } else {
+    parseAltiumRegions(cfb.stream("BoardRegions/Data"), netNames, false, false, board.regions, board.notes);
+    for (const region of board.regions) region.boardOutline = region.boardCutout;
+  }
 
+  // 形状流保存原生圆弧，离散区域流提供已填充铜岛。
   const shapeRegions = cfb.stream("ShapeBasedRegions6/Data");
   const regions6 = cfb.stream("Regions6/Data");
   const extPrimData = extPrimDataEarly;
@@ -542,6 +546,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   );
   parseAltiumDims(cfb.stream("Dimensions6/Data"), board.dims, board.notes);
 
+  // 组件实体的轮廓与模型资源分开读取。
   const shapeBodies = cfb.stream("ShapeBasedComponentBodies6/Data");
   const compBodies = cfb.stream("ComponentBodies6/Data");
   if (shapeBodies.length > 0) {
@@ -555,58 +560,13 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   parseAltiumPairs(cfb.stream("DifferentialPairs6/Data"), board.diffPairs, board.notes);
   parseAltiumRules(cfb.stream("Rules6/Data"), board.rules, board.notes);
 
-  // Board6 VX/VY 是 Gerber Profile 外框。BoardRegions 层叠切割可以是另一条折线
-  //（AD084 金标起点对齐 VX，不对齐 Layer Stack Region）。较小的 boardCutout 仍作挖槽。
-  {
-    const outline = boardOutlineFromProps(boardProps);
-    if (outline && outline.pts.length >= 3) {
-      const bboxArea = (pts: { xMm: number; yMm: number }[]) => {
-        let minX = pts[0]!.xMm;
-        let maxX = minX;
-        let minY = pts[0]!.yMm;
-        let maxY = minY;
-        for (const p of pts) {
-          minX = Math.min(minX, p.xMm);
-          maxX = Math.max(maxX, p.xMm);
-          minY = Math.min(minY, p.yMm);
-          maxY = Math.max(maxY, p.yMm);
-        }
-        return Math.max(0, (maxX - minX) * (maxY - minY));
-      };
-      const outlineArea = bboxArea(outline.pts);
-      let maxCut: (typeof board.regions)[number] | null = null;
-      let maxCutArea = 0;
-      for (const r of board.regions) {
-        if (!r.boardCutout || r.pts.length < 3) continue;
-        const area = bboxArea(r.pts);
-        if (area > maxCutArea) {
-          maxCutArea = area;
-          maxCut = r;
-        }
-      }
-      if (maxCut && maxCutArea >= outlineArea * 0.5) {
-        maxCut.pts = outline.pts;
-        maxCut.holes = [];
-        maxCut.name = "BoardOutline";
-        board.notes.push(
-          `板框：Profile 用 Board6 VX 外框（${outline.pts.length} 点）。`,
-        );
-      } else {
-        board.regions.push(outline);
-        board.notes.push(
-          `板框：自 Board6 VX 合成外框 boardCutout（${outline.pts.length} 点）。`,
-        );
-      }
-    }
-  }
-
   let haveCut = false;
   let minX = 0;
   let minY = 0;
   let maxX = 0;
   let maxY = 0;
   for (const region of board.regions) {
-    if (!region.boardCutout || region.pts.length < 3) continue;
+    if (!region.boardOutline || region.pts.length < 3) continue;
     for (const pt of region.pts) {
       if (!haveCut) {
         minX = maxX = pt.xMm;
@@ -639,19 +599,14 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
     );
   }
 
-  // flash：方焊盘 squareDiv → B Mask；矩形 rectMul（f32(rel*0.0254)）→ F Paste
-  // （两步 milTrunc 会把同组 171.425 打成 .42499；rectMul 可同时对齐 174.52499）。
-  // 先统一图纸中的盘心，再计算阻焊位置。
   if (board.sheet.valid) {
     const sx = board.sheet.xMm;
     const sy = board.sheet.yMm;
-    alignAltiumPadCenters(board.pads, altiumOriginQuant(boardProps, sx, sy));
-    for (const pad of board.pads) {
-      const square = Math.abs(pad.sizeXMm - pad.sizeYMm) <= 1e-3;
-      const q = quantizeFlashXyAltiumF32(pad.xMm, pad.yMm, sx, sy, square ? "squareDiv" : "rectMul");
-      pad.xMmMask = q.xMm;
-      pad.yMmMask = q.yMm;
-    }
+    const designOrigin = altiumOriginQuant(boardProps, sx, sy);
+    // 阻焊与锡膏继承正式盘心，形状和长宽不改变坐标。
+    alignAltiumPadCenters(board.pads, designOrigin);
+    // 过孔各层共用同一中心，铜盘、孔与开窗同步定位。
+    alignAltiumPadCenters(board.vias, designOrigin);
   }
 
   if (

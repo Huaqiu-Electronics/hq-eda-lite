@@ -14,8 +14,8 @@ export type CopperRules = {
   fixed: boolean;
   priority: number;
   order: number;
-  /** 普通铜的异网优先级占位形状；原生板默认 BASE，KiCad 导入为 ACTUAL。 */
-  priorityGeometry: "base" | "actual";
+  /** 普通铜的异网优先级占位形状；所有来源统一使用 BASE。 */
+  priorityGeometry: "base";
 };
 
 /** 对齐 CopperPattern / CopperSourceTag 的当前原生后端支持边界。 */
@@ -68,9 +68,10 @@ export class CopperOptions {
     const fixed = values.fixed_copper === true || kind === "fixed" || kind === "teardrop";
     const priority = raw.priority ?? 0, order = raw.pour_order ?? 0;
     if (![priority, order].every(Number.isSafeInteger)) throw boardError(409, "铺铜优先级或次序无效");
-    // 来源适配只选择占位材料，不能改变优先级、间距或外部 ACTUAL 完成资格。
-    const priorityGeometry = values.priority_geometry ?? "base";
-    if (!["base", "actual"].includes(priorityGeometry)) throw boardError(409, "铜区优先级占位形状无效");
+    // 兼容旧 KiCad 文件的 actual 标记，统一按 BASE 生成有效规则和快照。
+    const priorityGeometry = "base";
+    if (!["base", "actual"].includes(values.priority_geometry ?? "base")) throw boardError(409, "铜区优先级占位形状无效");
+    values.priority_geometry = priorityGeometry;
     let minWidth = 200000;
     // KiCad 参数数组中的宽度以 mm 表示；统一计划只接收整数 DBU。
     if (values.min_width_mm != null) minWidth = this.length(values.min_width_mm, true);

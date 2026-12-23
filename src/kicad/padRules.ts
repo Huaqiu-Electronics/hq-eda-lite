@@ -93,7 +93,7 @@ export function applyPadRules(board: KicadBoard, kicadPath?: string): void {
           targetPad.zoneConnect =
             localConnect >= 0 ? localConnect : targetFp.zoneConnect;
           // 热桥角是焊盘局部角度，与封装旋转分开，显式 0° 不能被默认值覆盖。
-          // 保留实际角度，方向枚举在按网络和层汇总铜区时解析。
+          // 保留实际角度，重铺时逐焊盘解析，铜区汇总仅提供兼容缺省值。
           const angle = child(sourcePad, "thermal_bridge_angle");
           if (angle) {
             const raw = atomAt(angle, 1);

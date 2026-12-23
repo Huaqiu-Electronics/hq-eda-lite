@@ -16,6 +16,7 @@ export class NativeIndex {
     readonly objectStart: number,
   ) {
     for (let at = objectStart; at + 120 <= data.length; at += 4) this.indexAt(at);
+    this.linkStatusNets();
     this.definitions();
   }
 
@@ -47,9 +48,32 @@ export class NativeIndex {
     return this.names.get(this.word(netAt + 12)) ?? "";
   }
 
+  // 0x21b 与普通 NET 同链。只发布从头部首键可达、且全链回到哨兵的记录。
+  private linkStatusNets(): void {
+    const extra = this.records.get(0x21b);
+    if (!extra) return;
+    this.records.delete(0x21b);
+    const nets = this.records.get(0x1b) ?? new Map<number, number[]>();
+    const sentinel = this.word(0x64);
+    let key = this.word(0x68);
+    const seen = new Set<number>();
+    while (key && key !== sentinel && !seen.has(key)) {
+      if (extra.has(key) && nets.has(key)) return;
+      const offsets = extra.get(key) ?? nets.get(key);
+      if (offsets?.length !== 1) return;
+      seen.add(key);
+      key = this.word(offsets[0]! + 8);
+    }
+    // 断链、循环及链外同值载荷均不能扩大网络集合。
+    if (!sentinel || key !== sentinel) return;
+    for (const [id, offsets] of extra) if (seen.has(id)) nets.set(id, offsets);
+    this.records.set(0x1b, nets);
+  }
+
   private indexAt(at: number): void {
     const head = this.word(at);
-    const type = head & 255;
+    // 带状态的网络头先与普通记录隔离，名称键和头部链都要有效。
+    const type = head === 0x21b ? head : head & 255;
     const key = this.word(at + 4);
     if (key === 0) return;
     let valid = false;
@@ -58,7 +82,7 @@ export class NativeIndex {
       valid = ((head >>> 16) & 255) === 0x12 && ((head >>> 8) & 255) <= 2;
     } else if ((head & 65535) === type) {
       if (type === 7) valid = this.names.has(this.word(at + 20));
-      if (type === 0x1b) valid = this.names.has(this.word(at + 12));
+      if (type === 0x1b || type === 0x21b) valid = this.names.has(this.word(at + 12));
       if (type === 0x2b || type === 0x0d) valid = this.names.has(this.word(at + 8));
       if (type === 4) valid = this.word(at + 12) !== 0;
       if (type === 0x1c) {

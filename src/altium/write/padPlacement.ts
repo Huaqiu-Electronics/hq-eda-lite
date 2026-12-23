@@ -23,19 +23,16 @@ export function padToLocal(
   host: AltiumComp | null,
 ): { x: number; y: number; rot: number } {
   const flash = padFlashXy(pad);
-  // 无孔圆角矩形关于中心旋转 180° 后几何不变；保留源角度供孔偏移定位。
-  const symmetricRot = pad.cornerRMm > 1e-9 && !pad.thruHole
-    ? ((pad.angleDeg % 180) + 180) % 180
-    : pad.angleDeg;
+  // 完整板角决定光圈的原始朝向。对称复用只能在分层输出时进行。
   if (!host) {
-    return { x: flash.x, y: flash.y, rot: symmetricRot };
+    return { x: flash.x, y: flash.y, rot: pad.angleDeg };
   }
   const dx = flash.x - host.xMm;
   const dy = flash.y - host.yMm;
   const rad = (-host.angleDeg * Math.PI) / 180;
   const c = Math.cos(rad);
   const s = Math.sin(rad);
-  const delta = symmetricRot - host.angleDeg;
+  const delta = pad.angleDeg - host.angleDeg;
   return {
     x: dx * c - dy * s,
     y: dx * s + dy * c,

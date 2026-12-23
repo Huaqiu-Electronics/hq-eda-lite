@@ -10,14 +10,25 @@ import { readTracks17 } from "./trackScan17.js";
 
 class TrackIndex {
   readonly records = new Map<number, number[]>();
+  // 制片声明与路径是不同的引用域。重复键不挑选首条。
+  readonly films = new Map<number, number>();
+  readonly packages = new Map<number, number>();
   constructor(
     readonly data: Buffer,
     first: number,
+    names: ReadonlyMap<number, string>,
   ) {
     for (let at = first; at + 80 <= data.length; at += 4) {
       const head = u32(data, at);
       const type = head & 255;
       if (((head >>> 8) & 255) > 2 || u32(data, at + 4) === 0) continue;
+      const key = u32(data, at + 4);
+      if ((head & 65535) === 0x38 && names.has(u32(data, at+16)) ||
+          head === 0x39 || (head & 65535) === 0x3a && !u32(data, at+12)) {
+        this.films.set(key, this.films.has(key) ? -1 : at);
+      }
+      if ((head & 0xffffff) === 0x090014)
+        this.packages.set(key, this.packages.has(key) ? -1 : at);
       const typed =
         type === 1 ||
         type === 5 ||
@@ -30,14 +41,51 @@ class TrackIndex {
         type === 0x33 ||
         type === 0x2e ||
         type === 0x0e;
-      const named = head === 4 || head === 0x1b;
+      // Like NativeIndex, validate NET +12 against the string table. A key in
+      // a reference array is not a second NET. Empty names remain valid.
+      // 路径只从已发布的 NET 发起。对象阶段已核验带状态网络的头部链。
+      const named = head === 4 || ((head === 0x1b || head === 0x21b) && names.has(u32(data, at + 12)));
       if ((type === 5 || type === 0x14) && ((head >>> 16) & 255) !== 6) continue;
       if (!typed && !named) continue;
-      const key = u32(data, at + 4);
       const list = this.records.get(key);
       if (list) list.push(at);
       else this.records.set(key, [at]);
     }
+  }
+
+  /** 0x38→0x39 双向引用后，逐项回溯 0x3a 直到本胶片的表头。 */
+  packageLayers(copper: number): Map<number, number> {
+    const layers = new Map<number, number>();
+    const declared = new Set<number>(), ambiguous = new Set<number>();
+    for (const [key,at] of this.films) {
+      if (at < 0 || (this.word(at) & 65535) !== 0x38) continue;
+      const root = this.word(at+12), list = this.films.get(root) ?? -1;
+      if (list < 0 || this.word(list) !== 0x39 || this.word(list+8) !== key) continue;
+      const seen = new Set<number>(), classes = new Set<number>();
+      let cursor = this.word(list+12);
+      while (cursor !== root && !seen.has(cursor)) {
+        const pos = this.films.get(cursor) ?? -1;
+        if (pos < 0 || (this.word(pos) & 65535) !== 0x3a) break;
+        seen.add(cursor);
+        classes.add(this.word(pos) >>> 16);
+        cursor = this.word(pos+8);
+      }
+      if (cursor !== root) continue;
+      // 只接受唯一导体。同一导体多张出片，或同一子类投往多层时不猜归属。
+      const etch = [...classes].filter(v => (v & 255) === 6);
+      if (etch.length !== 1) continue;
+      const layer = etch[0]! >>> 8;
+      if (layer >= copper) continue;
+      if (declared.has(layer)) ambiguous.add(layer);
+      declared.add(layer);
+      for (const v of classes) {
+        if ((v & 255) !== 9) continue;
+        const sub = v >>> 8;
+        layers.set(sub, layers.has(sub) ? -1 : layer);
+      }
+    }
+    for (const [sub,lid] of layers) if (lid < 0 || ambiguous.has(lid)) layers.delete(sub);
+    return layers;
   }
 
   word(at: number): number {
@@ -106,50 +154,60 @@ function blankSeg(): AllegroSeg {
   };
 }
 
-/** Replace board.segs with chain-proven tracks and ETCH lines. Throws on a broken chain. */
-export function readTracks(board: AllegroBoard, data: Buffer, objectStart: number): void {
+/** Read ETCH paths using the same string table that validated the board's NET records. */
+export function readTracks(
+  board: AllegroBoard,
+  data: Buffer,
+  objectStart: number,
+  names: ReadonlyMap<number, string>,
+): void {
   if (!board.segLayout16) {
     readTracks17(board, data);
     return;
   }
-  const index = new TrackIndex(data, objectStart);
+  const index = new TrackIndex(data, objectStart, names);
   const paths = new Map<number, string>();
   let skippedNets = 0;
   let brokenBranches = 0;
-  for (const net of board.nets) {
-    const netAt = index.find(net.key, 0, 0x1b);
-    if (netAt < 0) {
-      // Ambiguous / missing NET record — skip copper paths for this net.
-      skippedNets++;
-      continue;
-    }
-    let branch = index.word(netAt + 24);
+  // Native16 stores unassigned copper under the header's BRANCH list, separately
+  // from the NET records. The list sentinel is the parent, never a synthetic NET.
+  const walk = (owner: number, first: number, name: string, target: Map<number, string>): boolean => {
     const branches = new Set<number>();
-    while (branch !== 0 && branch !== net.key && !branches.has(branch)) {
-      const at = index.find(branch, net.key, 4);
-      if (at < 0) break;
+    let branch = first;
+    while (branch && branch !== owner) {
+      const at = index.find(branch, owner, 4);
+      if (at < 0 || branches.has(branch)) return false;
       branches.add(branch);
       let child = index.word(at + 16);
       const children = new Set<number>();
-      while (child !== 0 && child !== branch && !children.has(child)) {
+      while (child && child !== branch) {
         const member = index.find(child, branch, -1);
-        if (member < 0) break;
-        const type = index.word(member) & 255;
-        if (type === 5 && ((index.word(member) >>> 16) & 255) === 6) {
-          paths.set(child, net.name);
-        }
+        if (member < 0 || children.has(child)) return false;
+        // TrackIndex only indexes type 5 for ETCH. Other members advance the list only.
+        if ((index.word(member) & 255) === 5) target.set(child, name);
         children.add(child);
         child = index.word(member + 8);
       }
-      if (child !== 0 && child !== branch) {
-        brokenBranches++;
-        break;
-      }
       branch = index.word(at + 8);
     }
-    if (branch !== 0 && branch !== net.key) {
-      brokenBranches++;
+    return true;
+  };
+  for (const net of board.nets) {
+    const netAt = index.find(net.key, 0, 0x1b);
+    if (netAt < 0) {
+      skippedNets++;
+      continue;
     }
+    if (!walk(net.key, index.word(netAt + 24), net.name, paths)) brokenBranches++;
+  }
+  const sentinel = index.word(0x3c);
+  const root = index.word(0x40);
+  const unassigned = new Map<number, string>();
+  if (sentinel && root) {
+    // Never publish a partially traversed header list or overwrite a named path.
+    if (walk(sentinel, root, "", unassigned)) {
+      for (const key of unassigned.keys()) if (!paths.has(key)) paths.set(key, "");
+    } else brokenBranches++;
   }
 
   const keys = [...paths.keys()].sort((a, b) => a - b);
@@ -187,6 +245,7 @@ export function readTracks(board: AllegroBoard, data: Buffer, objectStart: numbe
       skippedTracks++;
       continue;
     }
+    const start = result.length, previousArcs = arcs;
     let next = index.word(at + 48);
     const seen = new Set<number>();
     while (next !== 0 && next !== key && !seen.has(next)) {
@@ -204,20 +263,32 @@ export function readTracks(board: AllegroBoard, data: Buffer, objectStart: numbe
       result.push(seg);
       next = index.word(segAt + 8);
     }
+    // Broken or cyclic segment chains cannot define part of a board-level stroke.
+    if (unassigned.has(key) && next !== 0 && next !== key) {
+      result.length = start;
+      arcs = previousArcs;
+    }
   }
 
   let lineSegs = 0;
   let linePaths = 0;
   let skippedLines = 0;
-  const lineKeys = [...index.records.keys()].sort((a, b) => a - b);
+  const layers = index.packageLayers(board.copperCount);
+  const placed = new Set(board.comps.map(c => c.key));
+  const lineKeys = [...new Set([...index.records.keys(), ...index.packages.keys()])].sort((a,b) => a-b);
   for (const key of lineKeys) {
-    const at = index.find(key, 0, 0x14);
+    const pkg = index.packages.has(key);
+    if (pkg && index.records.has(key)) continue;
+    const at = pkg ? index.packages.get(key)! : index.find(key, 0, 0x14);
     if (at < 0) continue;
     const head = index.word(at);
-    if (((head >>> 8) & 255) !== 0 || ((head >>> 16) & 255) !== 6) continue;
-    const layer = (head >>> 24) & 255;
-    if (layer >= board.copperCount) continue;
+    const sub = head >>> 24;
+    if (!pkg && (head & 0xffffff) !== 0x060014) continue;
+    const layer = pkg ? layers.get(sub) : sub;
+    if (layer === undefined || layer >= board.copperCount) continue;
     const parent = index.word(at + 12);
+    // PACKAGE 的已放置 LINE 已经是世界坐标，不重新变换，也不继承引脚网名。
+    if (pkg && !placed.has(parent)) continue;
     if (parent !== 0 && board.fpDefKeys.has(parent)) continue;
     let next = index.word(at + 20);
     const seen = new Set<number>();
@@ -237,7 +308,11 @@ export function readTracks(board: AllegroBoard, data: Buffer, objectStart: numbe
       added++;
       next = index.word(segAt + 8);
     }
-    if (lineBroken || (next !== 0 && next !== key)) skippedLines++;
+    if (lineBroken || (next !== 0 && next !== key)) {
+      skippedLines++;
+      // 制片叠加线必须按完整父链发布，不能留下断链前缀。
+      if (pkg) { result.length -= added; continue; }
+    }
     if (added > 0) {
       linePaths++;
       lineSegs += added;

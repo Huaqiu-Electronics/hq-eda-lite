@@ -1,3 +1,5 @@
+import { positionDbu } from "./position.js";
+import { padGeometryWriter } from "./pads.js";
 import { copperLayerId, mmToStore } from "../layers.js";
 import type { AllegroPadLayer } from "../types.js";
 import { TableId, resolveNetName, type WriteCtx } from "./context.js";
@@ -23,7 +25,13 @@ function copperKey(layers: AllegroPadLayer[]): string {
     .filter((l) => l.layerIndex >= 0)
     .map((l) => {
       const c = Math.max(l.clearSizeXMm ?? 0, l.clearSizeYMm ?? 0);
-      return `${l.layerIndex}:${l.sizeXMm.toFixed(4)}:${c.toFixed(4)}`;
+      const t = l.thermalConnected && l.thermal, a = l.antipadActive && l.antipad;
+      // 同一栈的不同实例可以分别落在实铜、内孔或异网岛内。
+      const slot = t ? ["T", t.key, +!!t.mirrored, ...[t.x, t.y,
+        l.thermalSizeXMm!, l.thermalSizeYMm!].map(mmToStore)] :
+        a ? ["A", a.fig, ...[a.x, a.y, a.w, a.h].map(mmToStore)] : [];
+      return [l.layerIndex, mmToStore(Math.max(l.sizeXMm, l.sizeYMm)), mmToStore(c),
+        mmToStore(Math.max(l.thermalSizeXMm ?? 0, l.thermalSizeYMm ?? 0)), ...slot].join(":");
     })
     .join("|");
 }
@@ -52,6 +60,7 @@ function ensureViaStack(
     layer_to_id: String(to),
   });
   const stackNode = ctx.edit.addNode(stackId);
+  const writeGeom = padGeometryWriter(ctx, stackNode, from, to);
   const byIndex = new Map<number, AllegroPadLayer>();
   for (const layer of layers) {
     if (layer.layerIndex >= 0) byIndex.set(layer.layerIndex, layer);
@@ -100,12 +109,25 @@ function ensureViaStack(
     if (regular > 0.01) {
       writeCircle(lid, scope, regular, "1");
     }
+    const a = src.antipadActive && src.antipad;
+    if (a) {
+      writeGeom(lid, scope, { ...src, figType: a.fig, sourceFigType: a.fig,
+        sizeXMm: a.w, sizeYMm: a.h, offsetXMm: a.x, offsetYMm: a.y, outline: [] }, "3");
+      continue;
+    }
     // pad_use_type 3 = AntiPad — plane CLEAR flash (gold Negative D03).
     // Keep AntiPad even when Regular is null (positive-plane clearance only).
     if (clear > 0.05 && clear >= regular - 1e-4) {
       writeCircle(lid, scope, clear, "3");
     }
-    // pad_use_type 4 = Thermal（slot+2 type23）；PlotNeg CLEAR 优先。
+    // 形定义中的每个外环独立落库，包络尺寸不参与热开窗投影。
+    const t = src.thermalConnected && src.thermal;
+    if (t) {
+      writeGeom(lid, scope, { ...src, figType: 2, sourceFigType: 23,
+        sizeXMm: src.thermalSizeXMm!, sizeYMm: src.thermalSizeYMm!,
+        offsetXMm: t.x, offsetYMm: t.y, outline: [] }, "4");
+      continue;
+    }
     const thermal = Math.max(src.thermalSizeXMm ?? 0, src.thermalSizeYMm ?? 0);
     if (thermal > 0.01 && thermal < 5) {
       writeCircle(lid, scope, thermal, "4");
@@ -174,8 +196,11 @@ export function writeVias(ctx: WriteCtx): void {
     const stackId = ensureViaStack(ctx, cache, sizeMm, drillMm, from, to, layers);
     const net = resolveNetName(ctx.nets, via.netName);
     const viaId = ctx.edit.nextId("via", TableId.Via);
-    const x = mmToStore(via.xMm);
-    const y = mmToStore(via.yMm);
+    // Square and circular pads share this centre with incident routes.
+    // Quantize once before computing the bounding box so the stored position and
+    // the spatial index describe exactly the same via on every conductor.
+    const x = positionDbu(ctx.src.units, via.xMm);
+    const y = positionDbu(ctx.src.units, via.yMm);
     const half = mmToStore(sizeMm * 0.5);
     ctx.edit.table("via").add({
       id: viaId,

@@ -914,7 +914,53 @@
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
   display: flex; flex-direction: column; position: relative;
 }
-.drc-view-dlg { width: min(1100px, 96vw); height: min(520px, 90vh); }
+.drc-view-dlg {
+  width: min(1100px, 96vw); height: min(520px, 90vh);
+  overflow: hidden; min-width: 480px; min-height: 220px;
+}
+.drc-view-dlg .drc-head { cursor: move; }
+.drc-view-dlg .drc-x { right: 14px; }
+.drc-table thead tr.drc-head-row th { top: 0; z-index: 3; }
+.drc-table thead tr.drc-filter-row th {
+  top: 23px; z-index: 2; padding: 0; background: #15191e; height: 22px;
+}
+.drc-col-filter {
+  display: flex; align-items: center; width: 100%; height: 22px;
+  padding: 0 4px 0 6px; border: 0; background: transparent;
+  color: #e8eef6; font: inherit; font-size: 11px; cursor: pointer;
+}
+.drc-col-filter-val {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left;
+}
+.drc-col-filter-arrow {
+  flex: 0 0 auto; width: 0; height: 0; margin-left: 4px;
+  border-left: 3.5px solid transparent; border-right: 3.5px solid transparent;
+  border-top: 4.5px solid #9aa8b8;
+}
+.drc-col-menu {
+  position: fixed; z-index: 96; max-height: 240px; overflow: auto;
+  background: #1c2128; color: #e8eef6; border: 1px solid #4a5564;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4);
+}
+.drc-col-menu-item {
+  display: block; width: 100%; padding: 4px 8px; border: 0;
+  background: transparent; color: inherit; font: inherit; font-size: 12px;
+  text-align: left; cursor: pointer; white-space: nowrap;
+}
+.drc-col-menu-item:hover,
+.drc-col-menu-item.on { background: #1a3a5c; color: #f3f7fb; }
+.drc-resize { position: absolute; z-index: 4; }
+.drc-resize-n, .drc-resize-s { left: 10px; right: 10px; height: 6px; cursor: ns-resize; }
+.drc-resize-n { top: 0; }
+.drc-resize-s { bottom: 0; }
+.drc-resize-e, .drc-resize-w { top: 10px; bottom: 10px; width: 6px; cursor: ew-resize; }
+.drc-resize-e { right: 0; }
+.drc-resize-w { left: 0; }
+.drc-resize-ne, .drc-resize-nw, .drc-resize-se, .drc-resize-sw { width: 12px; height: 12px; }
+.drc-resize-ne { top: 0; right: 0; cursor: nesw-resize; }
+.drc-resize-nw { top: 0; left: 0; cursor: nwse-resize; }
+.drc-resize-se { right: 0; bottom: 0; cursor: nwse-resize; }
+.drc-resize-sw { left: 0; bottom: 0; cursor: nesw-resize; }
 .drc-settings-dlg { width: 455px; height: min(560px, 90vh); }
 .drc-head {
   display: flex; align-items: center; justify-content: center;
@@ -1016,6 +1062,128 @@
 .badge.b1 { background: #c0392b; color: #fff; }
 .badge.b2 { background: #d4a017; color: #111; }
 .badge.b3 { background: #27ae60; color: #fff; }
+
+/* DRC 弹窗挂在 body 上，拿不到 .shell 的 --text/--muted，这里单独给高对比色。 */
+.drc-mask {
+  --text: #e8eef6;
+  --muted: #c5d0dc;
+  --line: #4a5564;
+  --panel-2: #323b48;
+  color: #e8eef6;
+}
+.drc-dlg,
+.drc-dlg .drc-title,
+.drc-dlg .rule-row,
+.drc-dlg .rule-label,
+.drc-dlg .map-row,
+.drc-dlg .chip,
+.drc-dlg .drc-tabs button,
+.drc-dlg .drc-table,
+.drc-dlg .level-dlg,
+.drc-dlg .level-row {
+  color: #e8eef6;
+}
+.drc-dlg .drc-x,
+.drc-dlg .mapping-title,
+.drc-dlg .drc-empty,
+.drc-dlg .drc-table th,
+.drc-dlg .drc-tabs button {
+  color: #c5d0dc;
+}
+.drc-dlg .drc-tabs button.on { color: #f3f7fb; }
+.drc-dlg .chip {
+  background: #323b48;
+  border-color: #4a5564;
+  color: #e8eef6;
+}
+.drc-dlg .rule-label.na { color: #9aabbc; }
+html[data-pcb-theme="light"] .drc-mask {
+  --text: #1a2332;
+  --muted: #3d4d61;
+  --line: #c5d0de;
+  --panel-2: #e8eef7;
+  color: #1a2332;
+}
+html[data-pcb-theme="light"] .drc-dlg,
+html[data-pcb-theme="light"] .level-dlg {
+  background: #ffffff;
+  color: #1a2332;
+  border-color: #c5d0de;
+}
+html[data-pcb-theme="light"] .drc-head,
+html[data-pcb-theme="light"] .mapping-title,
+html[data-pcb-theme="light"] .drc-table th {
+  background: #eef2f7;
+  color: #1a2332;
+}
+html[data-pcb-theme="light"] .settings-pane,
+html[data-pcb-theme="light"] .drc-table-wrap {
+  background: #f7f9fc;
+}
+html[data-pcb-theme="light"] .drc-tabs button {
+  background: #e8eef7;
+  color: #1a2332;
+}
+html[data-pcb-theme="light"] .drc-tabs button.on {
+  background: #ffffff;
+  color: #1a2332;
+}
+html[data-pcb-theme="light"] .drc-dlg .chip {
+  background: #e8eef7;
+  border-color: #c5d0de;
+  color: #1a2332;
+}
+html[data-pcb-theme="light"] .rule-row,
+html[data-pcb-theme="light"] .map-row,
+html[data-pcb-theme="light"] .drc-table td {
+  color: #1a2332;
+  border-bottom-color: #d5dde8;
+}
+html[data-pcb-theme="light"] .rule-row.sel,
+html[data-pcb-theme="light"] .drc-table tbody tr.sel {
+  background: #d6e6fb;
+  color: #123056;
+}
+html[data-pcb-theme="light"] .drc-dlg .drc-title,
+html[data-pcb-theme="light"] .drc-dlg .rule-row,
+html[data-pcb-theme="light"] .drc-dlg .rule-label,
+html[data-pcb-theme="light"] .drc-dlg .map-row,
+html[data-pcb-theme="light"] .drc-dlg .drc-table,
+html[data-pcb-theme="light"] .drc-dlg .drc-table td,
+html[data-pcb-theme="light"] .drc-dlg .level-row,
+html[data-pcb-theme="light"] .level-dlg .drc-title {
+  color: #1a2332;
+}
+html[data-pcb-theme="light"] .drc-dlg .drc-x,
+html[data-pcb-theme="light"] .drc-dlg .drc-empty,
+html[data-pcb-theme="light"] .drc-dlg .drc-table th,
+html[data-pcb-theme="light"] .drc-dlg .drc-tabs button,
+html[data-pcb-theme="light"] .drc-dlg .rule-label.na,
+html[data-pcb-theme="light"] .level-dlg .drc-x,
+html[data-pcb-theme="light"] .level-row .sym {
+  color: #3d4d61;
+}
+html[data-pcb-theme="light"] .drc-dlg .drc-tabs button.on {
+  color: #1a2332;
+}
+html[data-pcb-theme="light"] .level-row input {
+  background: #ffffff;
+  color: #1a2332;
+  border-color: #c5d0de;
+}
+html[data-pcb-theme="light"] .drc-table thead tr.drc-filter-row th { background: #f7f9fc; }
+html[data-pcb-theme="light"] .drc-col-filter { color: #1a2332; }
+html[data-pcb-theme="light"] .drc-col-filter-arrow { border-top-color: #5a6a7e; }
+html[data-pcb-theme="light"] .drc-col-menu {
+  background: #ffffff;
+  color: #1a2332;
+  border-color: #c5d0de;
+}
+html[data-pcb-theme="light"] .drc-col-menu-item:hover,
+html[data-pcb-theme="light"] .drc-col-menu-item.on {
+  background: #d6e6fb;
+  color: #123056;
+}
 
 @media (max-width: 1200px) {
   .shell .body { grid-template-columns: 240px 1fr 250px; }

@@ -7,7 +7,7 @@ import type { PadShapeInput } from "../../board/copper/padShape";
 import { parseNetIdFromJson } from "../../board/trackGeometry";
 import { readBoardAreas } from "./areaInput";
 import { DesignRuleObjectType } from "../DesignRuleService";
-import { spacingResolver } from "./gapRules";
+import { spacingResolver, thermalSpacingResolver } from "./gapRules";
 import { readViaThermalOverrides, resolveThermalOverride, type ThermalKind, type ThermalRule } from "./thermalRules";
 
 type GeometryRow = Record<string, unknown>;
@@ -176,6 +176,8 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
   if (options.avoid === false)
     return { ...input, ...areas, mechanicalHoles, padObstacles: [], viaObstacles: [], padAnchors, viaAnchors };
   const spacing = spacingResolver(db, input.netId, input.layer, options.clearance, options.values);
+  // 热连接独立读取同网矩阵，铜区普通间距和导入的 pad/zone 间隙均不能覆盖它。
+  const thermalSpacing = thermalSpacingResolver(db, input.netId, input.layer);
   const foreign = (net: number) => input.netId <= 0 || input.netId !== net;
   const fallback: ThermalRule = {
     pattern: options.connection === "none" ? "none" : "full", min: 2, max: 4, width: 100000, oversize: 0,
@@ -185,16 +187,17 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
   // 铜区和焊盘栈都来自 KiCad 才切换行为，避免原生板复用导入封装时改变重铺结果。
   const imported = !!options.values?.source_kicad;
   const padObstacles = project.rows("component_pin").flatMap(pin => {
-    if ((!imported && +pin.is_mechanical) || isUnplacedOwned(pins.owners, pin.id)) return [];
+    if (isUnplacedOwned(pins.owners, pin.id)) return [];
     const netId = ruleNet(pin.net_id);
     const projected = pins.projectPin(pin);
     // KiCad 的长槽以钻孔中心和自身尺寸定位，不能使用铜盘偏移或最大外径代替。
-    const drill: PadShapeInput | undefined = imported && projected.isKicad && projected.hole > 0 ? {
+    const mechanical = !projected.plated && (!projected.isKicad || imported);
+    const drill: PadShapeInput | undefined = (mechanical || (imported && projected.isKicad)) && projected.hole > 0 ? {
       x: projected.holeX, y: projected.holeY, angle: projected.drillAngle,
       w: projected.slotW ?? projected.hole, h: projected.slotH ?? projected.hole,
-      shape: projected.slot ? "oval" : "circle",
+      shape: projected.slotRect ? "rect" : projected.slot ? "oval" : "circle",
     } : undefined;
-    // 原生机械引脚沿用跳过语义。导入孔只参与几何避让，不进入网络间距解析。
+    // 无镀层钻孔只参与间距避让，不生成连接锚点。
     if (+pin.is_mechanical || (drill && !projected.plated)) {
       if (drill) mechanicalHoles.push(drill);
       return [];
@@ -205,7 +208,7 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
     const kind: ThermalKind = pin.layer_from_id === pin.layer_to_id ? "smd" : "through";
     // 仅同网引脚解析单焊盘连接覆盖，异网铜始终走障碍物路径。
     const thermal = foreign(netId) ? undefined : resolveThermalOverride(
-      pinDefs.get(pin.symbol_pin_def_id)?.raw_pin_obj, options.thermal?.[kind] ?? fallback, kind, true);
+      pinDefs.get(pin.symbol_pin_def_id)?.raw_pin_obj, options.thermal?.[kind] ?? fallback, kind, true, imported && projected.isKicad);
     const type = +pin.is_test_point ? DesignRuleObjectType.eTestPin :
       pin.layer_from_id === pin.layer_to_id ? DesignRuleObjectType.eSmdPin : DesignRuleObjectType.eThroughPin;
     if (thermal?.pattern === "full") {
@@ -213,7 +216,7 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
       padAnchors.push(...pads.map(pad => ({ id: pin.id, netId, kind, thermal, clearanceDbu, baseClearanceDbu, pad })));
       return [];
     }
-    const rule = thermal?.pattern !== "none" && thermal?.gap != null ? { clearanceDbu: thermal.gap, baseClearanceDbu: thermal.gap, ruleName: "thermal" }
+    const rule = thermal && thermal.pattern !== "none" ? thermalSpacing(type, `焊盘 ${pin.id}`)
       : spacing(type, netId, `焊盘 ${pin.id}`);
     // 钻孔和铜盘分开传递，偏心钻孔不能随铜盘中心平移。
     return pads.map(pad => ({
@@ -239,7 +242,7 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
         x: Number(via.x_mm), y: Number(via.y_mm), diameterDbu });
       return [];
     }
-    const rule = thermal?.pattern !== "none" && thermal?.gap != null ? { clearanceDbu: thermal.gap, baseClearanceDbu: thermal.gap, ruleName: "thermal" }
+    const rule = thermal && thermal.pattern !== "none" ? thermalSpacing(type, `过孔 ${via.id}`)
       : spacing(type, netId, `过孔 ${via.id}`);
     return [{
       id: via.id, netId, x: Number(via.x_mm), y: Number(via.y_mm), diameterDbu,

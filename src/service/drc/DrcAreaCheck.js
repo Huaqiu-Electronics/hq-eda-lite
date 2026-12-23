@@ -59,6 +59,7 @@ function appendRow(rows, type, item, area, actual, rule, settings, gap) {
     refDesA: item.refDes || "",
     refDesB: "",
     layer: item.layerName || area.layerName || "",
+    layerId: item.layerFrom ?? area.layerId ?? null,
     actualValue: actualMm != null ? actualMm.toFixed(4) : String(actual),
     ruleValue: ruleMm != null ? ruleMm.toFixed(4) : String(rule),
     level: actualMm != null && ruleMm != null ? levelText(settings, actualMm, ruleMm) : "High",

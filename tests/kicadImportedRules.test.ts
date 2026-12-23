@@ -12,7 +12,7 @@ import { ClipperRuntime } from "../src/geometry/clipperRuntime";
 
 /** 导入后重新打开，检查工作库和实际送入重铺器的 DBU 数值。 */
 async function prepare(t: TestContext, opts: {
-  gap?: string; angle?: string; shape?: string; mode?: string; setup?: string; project?: object;
+  extraPad?: string; gap?: string; angle?: string; shape?: string; mode?: string; setup?: string; project?: object;
 }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ki-rules-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -24,7 +24,7 @@ async function prepare(t: TestContext, opts: {
     (net 1 "GND") (net 2 "SIG")
     (footprint "J" (layer "F.Cu") (at 0 0)
       (pad "1" thru_hole ${opts.shape ?? "oval"} (at 3 3) (size 1 1) (drill 0.5)
-        (layers "*.Cu" "*.Mask") (net 1 "GND") ${opts.angle ?? ""}))
+        (layers "*.Cu" "*.Mask") (net 1 "GND") ${opts.angle ?? ""}) ${opts.extraPad ?? ""})
     (via (at 7 4) (size 1) (drill 0.5) (layers "F.Cu" "B.Cu") (net 2))
     (zone (net 1) (net_name "GND") (layer "B.Cu") (min_thickness 0.1)
       (connect_pads ${opts.mode ?? ""} ${opts.gap == null ? "" : "(clearance " + opts.gap + ")"})
@@ -43,20 +43,24 @@ async function prepare(t: TestContext, opts: {
   return { plan, rules, gap: via.clearance, edge: copperBoardGap(db, 1), stats };
 }
 
-test("局部间距、铜桥宽度和板边规则独立生效", async t => {
-  // 0.254 mm 属于铜区，0.2 mm 只属于板框，热桥宽度由 fill 声明。
+test("KiCad 局部间距仅供追溯，普通间距、铜桥宽度和板边规则各自生效", async t => {
+  // connect_pads 的 0.254 mm 仅保留来源；普通间距取工程 0.15 mm，板框取 0.2 mm。
   const r = await prepare(t, { gap: "0.254",
     project: { board: { design_settings: { rules: { min_copper_edge_clearance: 0.2, min_clearance: 0.15 } } } } });
-  assert.equal(r.gap, 254000);
+  assert.equal(r.gap, 150000);
   assert.equal(r.edge, 200000);
-  assert.equal(r.rules.values.clearance_mm, 0.254);
+  assert.equal(r.rules.values.clearance_mm, undefined);
+  assert.equal(r.rules.clearance, undefined);
   assert.deepEqual(r.rules.values.source_kicad.connect_pads, ["connect_pads", ["clearance", "0.254"]]);
   assert.equal(r.plan.thermals![0].pattern, "ortho");
   assert.equal(r.plan.thermals![0].width, 400000);
 });
 
 test("零间距、缺省、无效输入和过大间距分别处理", async t => {
-  assert.equal((await prepare(t, { gap: "0" })).rules.clearance, 0);
+  const zero = await prepare(t, { gap: "0" });
+  assert.equal(zero.rules.clearance, undefined);
+  assert.equal(zero.gap, 200000);
+  assert.deepEqual(zero.rules.values.source_kicad.connect_pads, ["connect_pads", ["clearance", "0"]]);
   const r = await prepare(t, {});
   assert.equal(r.rules.clearance, undefined);
   assert.equal(r.gap, 200000);
@@ -79,7 +83,7 @@ test("铜区不得放宽工程最小间距和网类规则", async t => {
   const project = { board: { design_settings: { rules: { min_clearance: 0.32 } } },
     net_settings: { classes: [{ name: "Default", clearance: 0.21 }] } };
   assert.equal((await prepare(t, { gap: "0.1", project })).gap, 320000);
-  assert.equal((await prepare(t, { gap: "0.508", project })).gap, 508000);
+  assert.equal((await prepare(t, { gap: "0.508", project })).gap, 320000);
 });
 
 test("焊盘角度优先于形状，直连与隔离不生成热桥", async t => {
@@ -94,18 +98,28 @@ test("焊盘角度优先于形状，直连与隔离不生成热桥", async t => 
 });
 
 test("铜区间距跨越不同网类时不降低更严格的规则", async t => {
-  // SIG 的 0.42 mm 不能被 GND 铜区的 0.254 mm 全局覆盖。
+  // SIG 的 0.42 mm 直接来自网类矩阵，GND 铜区的 0.254 mm 仅保留为来源快照。
   const project = { net_settings: {
     classes: [{ name: "Default", clearance: 0.2 }, { name: "Signal", clearance: 0.42 }],
     netclass_assignments: { SIG: "Signal" },
   } };
   const r = await prepare(t, { gap: "0.254", project });
   assert.equal(r.gap, 420000);
-  assert.ok(r.stats.notes.some(n => n.includes("最严值")));
+  assert.ok(!r.stats.notes.some(n => n.includes("最严值")));
+  assert.equal(r.rules.values.clearance_mm, undefined);
 });
 
-test("无法用正交或对角表达的热桥角度给出提示", async t => {
+test("显式热桥角度保留到焊盘，非法值拒绝", async t => {
   const r = await prepare(t, { angle: "(thermal_bridge_angle 30)" });
-  assert.ok(r.stats.notes.some(n => n.includes("热桥方向")));
+  assert.equal(r.plan.thermals![0].bridgeAngleDeg, 30);
   await assert.rejects(prepare(t, { angle: "(thermal_bridge_angle invalid)" }), /thermal_bridge_angle 无效/);
+});
+
+test("同一 KiCad 铜区的圆形和长圆通孔分别确定热桥方向，显式角度优先", async t => {
+  const extraPad = '(pad "2" thru_hole circle (at 6 3) (size 1 1) (drill 0.5) (layers "*.Cu" "*.Mask") (net 1 "GND"))';
+  const r = await prepare(t, { extraPad });
+  assert.deepEqual(r.plan.thermals!.map(p => p.pattern), ["ortho", "diag"]);
+  const explicit = await prepare(t, { angle: "(thermal_bridge_angle 45)",
+    extraPad: extraPad.slice(0, -1) + " (thermal_bridge_angle 0))" });
+  assert.deepEqual(explicit.plan.thermals!.map(p => [p.pattern, p.bridgeAngleDeg]), [["diag", 45], ["ortho", 0]]);
 });

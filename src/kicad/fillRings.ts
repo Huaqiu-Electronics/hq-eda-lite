@@ -355,3 +355,16 @@ export function assembleRingsMm(rings: KicadPt[][]): FillRingIsland[] | null {
   if (!pts.length) return [];
   return assemble(pts);
 }
+
+/** 只处理制造 BASE 的直线布尔结果。ACTUAL 的往返桥和热连接保持原有段序。 */
+export function assembleBaseRingsMm(paths: KicadPt[][]): FillRingIsland[] | null {
+  const rings: Pt[][] = [];
+  for (const path of paths) {
+    // 同一点出入多次时拆出完整的有向闭环。相反绕向的子环可能是与外环共点的内孔。
+    const parts = splitTouch(ptsToEdges(path));
+    if (!parts?.length) return null;
+    rings.push(...parts);
+  }
+  // 在完整集合中按严格包含和相对绕向恢复归属，顶点位于边界时使用下一非边界点。
+  return assemble(rings);
+}

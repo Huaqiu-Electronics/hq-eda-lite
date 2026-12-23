@@ -140,7 +140,7 @@ export interface GerbvImage {
     height: number,
     clear?: boolean
   ): GerbvImage;
-  /** KiCad AMHorizOval. End centers are offsets from (x,y), already rotated. */
+  /** KiCad AMHorizOval or Altium OVALD. End centers are offsets from (x,y), already rotated. */
   addFlashHorizOval?(
     x: number,
     y: number,
@@ -149,6 +149,7 @@ export interface GerbvImage {
     y1: number,
     x2: number,
     y2: number,
+    optsOrClear?: { altiumOval?: boolean } | boolean,
     clear?: boolean
   ): GerbvImage;
   addFlashRoundRect?(
@@ -168,6 +169,15 @@ export interface GerbvImage {
     rotationDeg: number,
     clear?: boolean
   ): GerbvImage;
+  /** 一个光圈内的多条独立实心外环，共用局部原点、角度和曝光极性。 */
+  addFlashMultiPoly?(
+    x: number,
+    y: number,
+    rings: { x: number; y: number }[][],
+    rotationDeg?: number,
+    clear?: boolean
+  ): GerbvImage;
+  addFlashDrillSymbol?(x: number, y: number, diameter: number, width: number, letter: string, grid: number): boolean;
   addFlashFreePoly?(
     x: number,
     y: number,
@@ -223,6 +233,7 @@ export interface GerbvImage {
       strokeFont?: string;
       /** 等宽字盒 advance（mm/字）；Altium Stroke 用，KiCad 勿设 */
       fixedAdvance?: number;
+      strokeGridMm?: number;
       /** altium=.Fnt；allegro=ansifont 且关 KiCad fudge；默认 kicad */
       layout?: "altium" | "kicad" | "allegro";
     }

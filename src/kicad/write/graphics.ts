@@ -4,7 +4,7 @@ import {
   kicadPlotFontFile,
   linebreakOutlineTextMm,
 } from "../linebreakOutlineText";
-import { plotKicadArcMm } from "../kicadGerberPlot";
+import { mmToIu, plotKicadArcMm } from "../kicadGerberPlot";
 import type { KicadArc } from "../types";
 import { resolveText } from "../scanUtil";
 import {
@@ -162,6 +162,8 @@ function writeOpenStrokeSeg(
   parentId: string,
 ): void {
   const { edit } = ctx;
+  // 曲线细分和虚线端点可能恰落在半纳米处。翻转 Y 后仍按
+  // KiROUND / V5 mmToStore 对称取整，避免负坐标偏向零。
   const minX = Math.min(seg.x1Mm, seg.x2Mm);
   const minY = Math.min(seg.y1Mm, seg.y2Mm);
   const maxX = Math.max(seg.x1Mm, seg.x2Mm);
@@ -172,11 +174,11 @@ function writeOpenStrokeSeg(
     layer_id: String(layerId),
     source_shape_type: String(SOURCE_LINE),
     usage_raw: usage,
-    origin_x_mm: String(dbu(minX)),
-    origin_y_mm: String(dbu(minY)),
-    width_mm: String(dbu(maxX - minX)),
-    height_mm: String(dbu(maxY - minY)),
-    line_width_mm: String(dbu(widthMm)),
+    origin_x_mm: String(mmToIu(minX)),
+    origin_y_mm: String(mmToIu(minY)),
+    width_mm: String(mmToIu(maxX - minX)),
+    height_mm: String(mmToIu(maxY - minY)),
+    line_width_mm: String(mmToIu(widthMm)),
     is_closed: "",
   });
   const segId = edit.nextId(
@@ -188,10 +190,10 @@ function writeOpenStrokeSeg(
     graphic_path_id: pathId,
     seq_no: "0",
     segment_type: "1",
-    x1_mm: String(dbu(seg.x1Mm)),
-    y1_mm: String(dbu(seg.y1Mm)),
-    x2_mm: String(dbu(seg.x2Mm)),
-    y2_mm: String(dbu(seg.y2Mm)),
+    x1_mm: String(mmToIu(seg.x1Mm)),
+    y1_mm: String(mmToIu(seg.y1Mm)),
+    x2_mm: String(mmToIu(seg.x2Mm)),
+    y2_mm: String(mmToIu(seg.y2Mm)),
   });
   edit.addNode(pathId, parentId);
 }
@@ -600,15 +602,9 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
         );
       }
     }
-    // 与 V5 KicadGfxWrite 对齐：丢掉首尾空行；多行拆成多条 label；
-    // 行距 = height * 1.68 * 0.9583；Y 翻转后 ox = x - along*sinA。
+    // KiCad 在计算整段锚点时计入首行及中间空行。跳过空标签应在定位之后，
+    // 否则居中内容每丢一行偏移半个行距。末尾仅去掉一个存储终止符。
     const lines = display.split("\n");
-    // gr_text：去掉首空行；尾部只剥一个空行（存储用 `\n`）。
-    // `Channel 7\n\n` 须保留一行空行，否则 middle 锚点少半个 pitch（032）。
-    // 文本框保留首空行：002 `${TITLE}\n${REVISION}` 在标题为空时修订号仍在第二行。
-    if (!text.isTextBox) {
-      while (lines.length && lines[0] === "") lines.shift();
-    }
     if (lines.length && lines[lines.length - 1] === "") lines.pop();
     if (!lines.length) continue;
     // stroke：H×1.68×0.9583；outline：EDA_TEXT::GetInterline = H×1.68（0310 Verdana 实测）。
@@ -671,7 +667,7 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
 
     for (let lineIdx = 0; lineIdx < emitLines.length; lineIdx++) {
       const line = emitLines[lineIdx];
-      if (line === "" && emitLines.length > 1) continue;
+      if (line === "") continue;
       const along = keepKnockoutBlock ? 0 : v0 - lineIdx * pitch;
       const ox = text.xMm - along * sinA;
       const oy = text.yMm + along * cosA;

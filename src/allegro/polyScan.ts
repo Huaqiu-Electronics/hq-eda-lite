@@ -2,8 +2,10 @@
 
 import { i32, u32 } from "./buf.js";
 import { NativeIndex } from "./objects.js";
+import { voidCircle } from "./ring16.js";
+import { readFilmShapes16 } from "./filmShapes16.js";
 import { readStringTable } from "./strings.js";
-import { bindPourNets17, scanBranches17 } from "./trackScan17.js";
+import { scanBranches17 } from "./trackScan17.js";
 import {
   kClassBoard,
   kClassBoundary,
@@ -29,7 +31,7 @@ import {
   kVoidParentOff,
   kVoidSize,
 } from "./scanLimits.js";
-import { expandBoxPct, inBoard, makeArcLayout, makeBoardBox, makeSegLayout, type BoardBox } from "./scanLayout.js";
+import { expandBoxPct, inBoard, makeArcLayout, makeBoardBox, makeSegLayout } from "./scanLayout.js";
 import {
   cloneSegMap,
   closeRingMm,
@@ -38,7 +40,6 @@ import {
   indexSegNodes,
   isClosedRing,
   makePolyPts,
-  ringIsBadPour,
   walkSegRing,
   type SegMap,
   type SegNode,
@@ -48,10 +49,6 @@ import type { AllegroUnits } from "./units.js";
 
 interface PourCand {
   poly: AllegroPoly;
-  minX: number;
-  maxX: number;
-  minY: number;
-  maxY: number;
   shapeKey: number;
 }
 
@@ -68,13 +65,30 @@ function blankOutline(): OutlinePick {
   return { score: 0, poly: null, minX: 0, maxX: 0, minY: 0, maxY: 0 };
 }
 
-function netMaps(board: AllegroBoard, data: Buffer): {
+function netMaps(board: AllegroBoard, data: Buffer, index: NativeIndex | null): {
   netByKey: Map<number, string>;
   netByBranch: Map<number, string>;
 } {
   const netByKey = new Map<number, string>();
   for (const net of board.nets) {
-    if (net.key && net.name.trim()) netByKey.set(net.key, net.name.trim());
+    if (net.key && (board.segLayout16 || net.name.trim())) netByKey.set(net.key, net.name.trim());
+  }
+  if (board.segLayout16) {
+    // BRANCH 与子项的父键都在 +12。仅接受唯一、完整、有 NET 归属的记录。
+    const netByBranch = new Map<number, string>();
+    const ambiguous = new Set<number>();
+    for (const [key, offsets] of index?.records.get(kTypeBranch) ?? []) {
+      for (const at of offsets) {
+        if (u32(data, at) !== kTypeBranch) continue;
+        const name = netByKey.get(u32(data, at + 12));
+        if (name === undefined) continue;
+        if (netByBranch.has(key)) ambiguous.add(key);
+        netByBranch.set(key, name);
+      }
+    }
+    // 歧义键不能根据附近走线或过孔的数量选网。
+    for (const key of ambiguous) netByBranch.delete(key);
+    return { netByKey, netByBranch };
   }
   return { netByKey, netByBranch: scanBranches17(data, netByKey) };
 }
@@ -106,66 +120,11 @@ function collectExempt(data: Buffer): Set<number> {
   return keys;
 }
 
-function voidHasSegChain(voidKey: number, byKeyArc: SegMap): boolean {
-  if (!voidKey) return false;
-  for (const nodes of byKeyArc.values()) {
-    for (const node of nodes) {
-      if (node.parent === voidKey) return true;
-    }
-  }
-  return false;
-}
 
-function resolveVoidFirst(
-  data: Buffer,
-  voidOff: number,
-  voidKey: number,
-  byKeyArc: SegMap,
-): number {
-  for (const off of [kVoidFirstOff, kVoidFirstAlt]) {
-    const first = u32(data, voidOff + off);
-    if (first && findSeg(byKeyArc, first, voidKey)) return first;
-  }
-  return 0;
-}
-
-/**
- * SHAPE → 网名 / 对象链。
- * 槽位顺序与 V5 ScanShapes 一致（+68/+64/+12/+8）。
- * Cadence 可存在 string-table 空名 NET：BRANCH→NET 仍是正式链接，不能当伪 SHAPE 丢掉。
- */
-function shapeNetLink(
-  data: Buffer,
-  at: number,
-  netByKey: Map<number, string>,
-  netByBranch: Map<number, string>,
-  index: NativeIndex | null,
-): { name: string; linked: boolean } {
-  for (const off of [68, 64, 12, 8]) {
-    const link = u32(data, at + off);
-    if (!link) continue;
-    const named = netByKey.get(link) || netByBranch.get(link) || "";
-    if (named) return { name: named, linked: true };
-    if (!index) continue;
-    const branchAt = index.find(4, link);
-    if (branchAt >= 0) {
-      const netA = index.word(branchAt + 12);
-      const netB = index.word(branchAt + 8);
-      for (const netKey of [netA, netB]) {
-        if (!netKey) continue;
-        const netAt = index.find(0x1b, netKey);
-        if (netAt < 0) continue;
-        const name = index.names.get(index.word(netAt + 12)) ?? "";
-        return { name, linked: true };
-      }
-    }
-    const netAt = index.find(0x1b, link);
-    if (netAt >= 0) {
-      const name = index.names.get(index.word(netAt + 12)) ?? "";
-      return { name, linked: true };
-    }
-  }
-  return { name: "", linked: false };
+/** ETCH SHAPE 在两版均以 +12 为父键。+8 是后继，包围盒也没有网络语义。 */
+export function shapeNetLink(data: Buffer, at: number, netByBranch: ReadonlyMap<number, string>) {
+  const parent = u32(data, at + kShapeParentOff);
+  return { name: netByBranch.get(parent) ?? "", linked: netByBranch.has(parent) };
 }
 
 function tryVoidCircle(
@@ -197,22 +156,7 @@ function tryVoidCircle(
   const cyMm = cy * scale;
   const radMm = node.exactRadius ? node.radiusMm : useRad * scale;
   if (!(radMm > 0)) return null;
-  const pts: AllegroPt[] = [];
-  for (let i = 0; i < 3; i++) {
-    const a = (2 * Math.PI * i) / 3;
-    const pt = emptyPt();
-    pt.xMm = cxMm + radMm * Math.cos(a);
-    pt.yMm = cyMm + radMm * Math.sin(a);
-    pt.isArc = true;
-    pt.cxMm = cxMm;
-    pt.cyMm = cyMm;
-    pt.radiusMm = radMm;
-    pt.clockwise = false;
-    pt.widthMm = units.rawToMm(node.width);
-    pts.push(pt);
-  }
-  closeRingMm(pts);
-  return pts.length >= 3 ? pts : null;
+  return voidCircle(cxMm, cyMm, radMm, units.rawToMm(node.width));
 }
 
 function attachVoids(
@@ -222,43 +166,27 @@ function attachVoids(
   pours: PourCand[],
   segLayout16: boolean,
 ): number {
-  const idx = new Map<number, number>();
-  for (let i = 0; i < pours.length; i++) {
-    const key = pours[i]!.shapeKey;
-    if (!key) continue;
-    const span = Math.max(pours[i]!.maxX - pours[i]!.minX, pours[i]!.maxY - pours[i]!.minY);
-    const prev = idx.get(key);
-    if (prev === undefined) {
-      idx.set(key, i);
-      continue;
-    }
-    const prevSpan = Math.max(
-      pours[prev]!.maxX - pours[prev]!.minX,
-      pours[prev]!.maxY - pours[prev]!.minY,
-    );
-    if (span > prevSpan) idx.set(key, i);
-  }
+  // 调用前已隔离重键对象，父形和孔还须属于同一物理层。
+  const idx = new Map(pours.map(p => [p.shapeKey, p]));
   if (!idx.size) return 0;
   let total = 0;
-  for (let i = 0; i + kVoidSize <= data.length; i++) {
+  for (let i = 0; i + kVoidSize <= data.length; i += 4) {
     if (data[i] !== kTypeVoid || data[i + 1] !== 0 || data[i + 2] !== kClassEtch) continue;
     const voidKey = u32(data, i + 4);
     if (!voidKey || voidKey > kKeyMax) continue;
-    if (!voidHasSegChain(voidKey, byKeyArc)) continue;
     const parent = u32(data, i + kVoidParentOff);
-    const hostAt = idx.get(parent);
-    if (hostAt === undefined) continue;
-    const host = pours[hostAt]!;
-    const first = resolveVoidFirst(data, i, voidKey, byKeyArc);
+    const host = idx.get(parent);
+    if (!host || host.poly.layerIndex !== data[i + 3]) continue;
+    // 版本确定首段槽。另一槽可能是恰好与合法键等值的数据。
+    const first = u32(data, i + (segLayout16 ? kVoidFirstOff : kVoidFirstAlt));
+    if (!first || !findSeg(byKeyArc, first, voidKey)) continue;
     let hole: AllegroPt[] = [];
-    if (first) {
-      const ring = walkSegRing(first, voidKey, byKeyArc, units);
-      if (ring && isClosedRing(ring.xs, ring.ys, units)) {
-        hole = makePolyPts(ring.xs, ring.ys, ring.arcs, units, true);
-      } else {
-        const arc = findSeg(byKeyArc, first, voidKey);
-        if (arc) hole = tryVoidCircle(data, arc, voidKey, units, segLayout16) ?? [];
-      }
+    const ring = walkSegRing(first, voidKey, byKeyArc, units);
+    if (ring && isClosedRing(ring.xs, ring.ys, units)) {
+      hole = makePolyPts(ring.xs, ring.ys, ring.arcs, units, true);
+    } else {
+      const arc = findSeg(byKeyArc, first, voidKey);
+      if (arc) hole = tryVoidCircle(data, arc, voidKey, units, segLayout16) ?? [];
     }
     closeRingMm(hole);
     if (hole.length < 3) continue;
@@ -268,68 +196,6 @@ function attachVoids(
   return total;
 }
 
-/** Drop huge ETCH shells with almost no VOIDs when the layer still has many siblings (ScanVoids::dropBarePlanes). */
-function dropBarePlanes(
-  etch: PourCand[],
-  placeSpanX: number,
-  placeSpanY: number,
-): number {
-  const placeSpan = Math.max(1, Math.max(placeSpanX, placeSpanY));
-  const layerCount = new Map<number, number>();
-  for (const cand of etch) {
-    layerCount.set(cand.poly.layerIndex, (layerCount.get(cand.poly.layerIndex) ?? 0) + 1);
-  }
-  let dropped = 0;
-  const kept: PourCand[] = [];
-  for (const cand of etch) {
-    if (cand.poly.sourceKey) {
-      kept.push(cand);
-      continue;
-    }
-    const span = Math.max(cand.maxX - cand.minX, cand.maxY - cand.minY);
-    const huge = span * 5 >= placeSpan * 4;
-    const bare = cand.poly.holes.length < 8;
-    const hasSiblings = (layerCount.get(cand.poly.layerIndex) ?? 0) >= 3;
-    if (huge && bare && hasSiblings) {
-      dropped++;
-      continue;
-    }
-    kept.push(cand);
-  }
-  etch.length = 0;
-  etch.push(...kept);
-  return dropped;
-}
-
-function insideOutline(pourBox: BoardBox, cand: PourCand): boolean {
-  const marginX = Math.max(1000, Math.trunc((pourBox.xMax - pourBox.xMin) / 50));
-  const marginY = Math.max(1000, Math.trunc((pourBox.yMax - pourBox.yMin) / 50));
-  const cx = Math.trunc((cand.minX + cand.maxX) / 2);
-  const cy = Math.trunc((cand.minY + cand.maxY) / 2);
-  if (
-    cx < pourBox.xMin - marginX ||
-    cx > pourBox.xMax + marginX ||
-    cy < pourBox.yMin - marginY ||
-    cy > pourBox.yMax + marginY
-  ) {
-    return false;
-  }
-  const spillX = Math.max(0, pourBox.xMin - cand.minX) + Math.max(0, cand.maxX - pourBox.xMax);
-  const spillY = Math.max(0, pourBox.yMin - cand.minY) + Math.max(0, cand.maxY - pourBox.yMax);
-  const spanX = Math.max(1, cand.maxX - cand.minX);
-  const spanY = Math.max(1, cand.maxY - cand.minY);
-  const ovX0 = Math.max(cand.minX, pourBox.xMin);
-  const ovX1 = Math.min(cand.maxX, pourBox.xMax);
-  const ovY0 = Math.max(cand.minY, pourBox.yMin);
-  const ovY1 = Math.min(cand.maxY, pourBox.yMax);
-  if (ovX1 > ovX0 && ovY1 > ovY0) {
-    const ov = (ovX1 - ovX0) * (ovY1 - ovY0);
-    const boxA =
-      Math.max(1, pourBox.xMax - pourBox.xMin) * Math.max(1, pourBox.yMax - pourBox.yMin);
-    if (boxA > 0 && ov * 5 >= boxA * 4) return true;
-  }
-  return spillX * 2 <= spanX && spillY * 2 <= spanY;
-}
 
 /**
  * BRANCH 必须在 +12 引用真实 NET 对象键（BRANCH→NET 对象链）。
@@ -359,20 +225,21 @@ function collectBranchKeys(
   return keys;
 }
 
-function rectPts(minX: number, minY: number, maxX: number, maxY: number): AllegroPt[] {
-  const corners: Array<[number, number]> = [
-    [minX, minY],
-    [maxX, minY],
-    [maxX, maxY],
-    [minX, maxY],
-    [minX, minY],
-  ];
-  return corners.map(([x, y]) => {
-    const p = emptyPt();
-    p.xMm = x;
-    p.yMm = y;
-    return p;
-  });
+/** 16.x FRECT 以首角为旋转中心，角度是千分之一度。局部对角点不是板坐标外包。 */
+export function etchRectangle(data: Buffer, at: number, units: AllegroUnits, native16: boolean) {
+  if (at < 0 || at + (native16 ? 60 : kFrectSize) > data.length) return;
+  const x = i32(data,at+28), y = i32(data,at+32);
+  const w = i32(data,at+36)-x, h = i32(data,at+40)-y;
+  if (w <= 0 || h <= 0) return;
+  const angle = native16 ? i32(data,at+56) : 0;
+  const turn = ((angle % 360000) + 360000) % 360000;
+  const rad = turn * Math.PI / 180000;
+  // 正交旋转使用整数轴向量，避免在存储单位边界引入三角误差。
+  const c = [1,0,-1,0][turn / 90000] ?? Math.cos(rad);
+  const s = [0,1,0,-1][turn / 90000] ?? Math.sin(rad);
+  const point = (u:number,v:number) => ({ ...emptyPt(),
+    xMm: units.rawToMm(x+u*c-v*s), yMm: units.rawToMm(y+u*s+v*c) });
+  return [point(0,0),point(w,0),point(w,h),point(0,h),point(0,0)];
 }
 
 /** ETCH FRECTANGLE → 实心铺铜。金标按 G36 填充，不是描边。 */
@@ -401,22 +268,18 @@ function appendEtchFrects(
     if (!parent || !branches.has(parent) || board.fpDefKeys.has(parent)) continue;
     const layer = data[i + 3] ?? 0;
     if (layer >= board.copperCount) continue;
-    const minX = board.units.rawToMm(i32(data, i + 28));
-    const minY = board.units.rawToMm(i32(data, i + 32));
-    const maxX = board.units.rawToMm(i32(data, i + 36));
-    const maxY = board.units.rawToMm(i32(data, i + 40));
-    if (!(maxX > minX && maxY > minY)) continue;
-    if (!inBoard(minX, minY, box) || !inBoard(maxX, maxY, box)) continue;
-    const netName =
-      (index ? index.netName(parent) : "") ||
-      netByBranch.get(parent) ||
-      netByKey.get(parent) ||
-      "";
+    // Native16 的空网也必须由完整、唯一的 BRANCH 父链声明。
+    if (board.segLayout16 && !netByBranch.has(parent)) continue;
+    const pts = etchRectangle(data,i,board.units,board.segLayout16);
+    if (!pts) continue;
+    if (!board.segLayout16 && pts.some(p => !inBoard(board.units.mmToRaw(p.xMm),board.units.mmToRaw(p.yMm),box))) continue;
+    const netName = board.segLayout16 ? netByBranch.get(parent)! :
+      (netByBranch.get(parent) || netByKey.get(parent) || "");
     pours.push({
       layerIndex: layer,
       netName,
       sourceKey: key,
-      pts: rectPts(minX, minY, maxX, maxY),
+      pts,
       holes: [],
     });
     seen.add(key);
@@ -429,7 +292,6 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
   const units = board.units;
   const layout16 = board.segLayout16;
   const shapeFirstOff = layout16 ? kShapeFirstOff16 : kShapeFirstOff17;
-  const { netByKey, netByBranch } = netMaps(board, data);
   // Native16：用对象索引识别 BRANCH→NET（含空名 NET）；17.x 无此索引需求。
   let nativeIndex: NativeIndex | null = null;
   if (layout16) {
@@ -438,6 +300,7 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
       nativeIndex = new NativeIndex(data, names, objectStart);
     }
   }
+  const { netByKey, netByBranch } = netMaps(board, data, nativeIndex);
   const netLinkedKeys = new Set<number>();
   const box = makeBoardBox(board);
   const soft = expandBoxPct(box, 35);
@@ -458,8 +321,6 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
   let official = blankOutline();
   let boardPick = blankOutline();
   let rejectedOpen = 0;
-  let rejectedBox = 0;
-  let rejectedCore = 0;
 
   const overlap = (minX: number, maxX: number, minY: number, maxY: number) => {
     const ix0 = Math.max(minX, box.coreXMin);
@@ -471,10 +332,10 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
   };
 
   for (let i = 0; i + kShapeSize <= data.length; i++) {
-    // Match V5 ScanShapes: type byte only. byte1 may be 0 or flags (e.g. 2);
-    // closed-ring / findSeg rejects ASCII false positives.
     if (data[i] !== kTypeShape) continue;
     const layerClass = data[i + 2]!;
+    // 普通和带 0x02 标志的 ETCH SHAPE 均按字对齐。
+    if (layerClass === kClassEtch && ((i & 3) || (data[i + 1] !== 0 && data[i + 1] !== 2))) continue;
     if (layerClass !== kClassEtch && layerClass !== kClassBoard) continue;
     const key = u32(data, i + 4);
     if (!key || key > kKeyMax) continue;
@@ -497,6 +358,26 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
     }
     if (!ringOk) {
       rejectedOpen++;
+      continue;
+    }
+    // 正式铜岛先于板框选取处理。原生弧的端点跨度不能表示岛的面积。
+    if (layerClass === kClassEtch) {
+      if (board.fpDefKeys.has(u32(data, i + kShapeParentOff))) continue;
+      const {xs,ys,arcs: edges} = ring;
+      if (xs[0] !== xs.at(-1) || ys[0] !== ys.at(-1)) continue;
+      // 只对纯直线环检查原始坐标的零面积退化。
+      if (!edges.some(p => p.isArc)) {
+        let twiceArea = 0n;
+        for (let j = 1; j < xs.length; ++j) {
+          twiceArea += BigInt(xs[j-1]!)*BigInt(ys[j]!) - BigInt(ys[j-1]!)*BigInt(xs[j]!);
+        }
+        if (twiceArea === 0n) continue;
+      }
+      const pts = makePolyPts(xs, ys, edges, units, true);
+      if (pts.length < 3) continue;
+      const link = shapeNetLink(data, i, netByBranch);
+      if (link.linked) netLinkedKeys.add(key);
+      etch.push({shapeKey:key, poly:{layerIndex:subclass, netName:link.name, sourceKey:key, pts, holes:[]}});
       continue;
     }
     let minX = ring.xs[0]!;
@@ -533,10 +414,7 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
         maxY,
       };
     }
-    if (!allIn) {
-      if (layerClass === kClassEtch) rejectedBox++;
-      continue;
-    }
+    if (!allIn) continue;
     const spanOk =
       spanX >= spanMinX && spanY >= spanMinY && spanX <= spanMaxX && spanY <= spanMaxY;
     const score = overlap(minX, maxX, minY, maxY);
@@ -555,81 +433,26 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
         maxY,
       };
     }
-    if (layerClass !== kClassEtch) continue;
-    if (board.fpDefKeys.has(u32(data, i + kShapeParentOff))) continue;
-    if (spanX < 100 || spanY < 100 || spanX > spanMaxX || spanY > spanMaxY) continue;
-    // 勿在此用 placement-core overlap 拒绝（14：L6/L7 平面 y<core 的 4 块真 pour 被
-    // 误杀，V5 全保留）。板内归属统一由扫描后的 insideOutline(pourBox=core∪板框)
-    // 过滤，与 V5 ScanShapeEmit 同口径；原点附近假阳性由中心+溢出检验挡住。
-    const nativeCurves = ring.arcs.some((edge) => edge.isArc);
-    if (!nativeCurves && ringIsBadPour(ring.xs, ring.ys, units)) continue;
-    const pts = makePolyPts(ring.xs, ring.ys, ring.arcs, units, true);
-    if (pts.length < 3) continue;
-    const link = shapeNetLink(data, i, netByKey, netByBranch, nativeIndex);
-    if (link.linked) netLinkedKeys.add(key);
-    etch.push({
-      shapeKey: key,
-      minX,
-      maxX,
-      minY,
-      maxY,
-      poly: {
-        layerIndex: subclass,
-        netName: link.name,
-        sourceKey: key,
-        pts,
-        holes: [],
-      },
-    });
   }
 
+  // 同键对象无法唯一拥有 VOID。先隔离冲突，再按文件顺序挂孔。
+  const uses = new Map<number, number>();
+  for (const p of etch) uses.set(p.shapeKey, (uses.get(p.shapeKey) ?? 0) + 1);
+  const count = etch.length;
+  let write = 0;
+  for (const p of etch) if (uses.get(p.shapeKey) === 1) etch[write++] = p;
+  etch.length = write;
+  if (count !== write) board.notes.push(`ambiguous ETCH records: ${count - write}`);
   const holes = attachVoids(data, arcs, units, etch, layout16);
-  const bareDropped = dropBarePlanes(etch, placeSpanX, placeSpanY);
-  // SHAPE sourceKey is unique in-file. Byte-scan collisions can reuse a real key
-  // with a different first-seg and emit a fragment ring; keep one per key
-  // (most voids, then largest AABB) — identity dedupe, same as V5 ScanShapeEmit.
-  {
-    const best = new Map<number, number>();
-    for (let i = 0; i < etch.length; i++) {
-      const key = etch[i]!.poly.sourceKey ?? 0;
-      if (!key) continue;
-      const prev = best.get(key);
-      if (prev === undefined) {
-        best.set(key, i);
-        continue;
-      }
-      const cand = etch[i]!;
-      const cur = etch[prev]!;
-      const holeGain = cand.poly.holes.length - cur.poly.holes.length;
-      if (holeGain > 0) {
-        best.set(key, i);
-        continue;
-      }
-      if (holeGain < 0) continue;
-      const a = Math.max(0, cand.maxX - cand.minX) * Math.max(0, cand.maxY - cand.minY);
-      const b = Math.max(0, cur.maxX - cur.minX) * Math.max(0, cur.maxY - cur.minY);
-      if (a > b) best.set(key, i);
-    }
-    if (best.size > 0) {
-      const keep = new Set<number>();
-      for (const idx of best.values()) keep.add(idx);
-      for (let i = 0; i < etch.length; i++) {
-        if (!(etch[i]!.poly.sourceKey ?? 0)) keep.add(i);
-      }
-      const uniq: PourCand[] = [];
-      for (let i = 0; i < etch.length; i++) {
-        if (keep.has(i)) uniq.push(etch[i]!);
-      }
-      etch.length = 0;
-      etch.push(...uniq);
-    }
-  }
   // BOARD LINE 的 OUTLINE / DESIGN_OUTLINE 是金标板框源；SHAPE 扫描收不到这类记录。
-  const lineOutlines: AllegroPoly[] = [];
+  const lineOutlines = nativeIndex ? readFilmShapes16(data, nativeIndex.objectStart, units) : [];
+  const hasBoardShapes = lineOutlines.length > 0;
   for (let i = 0; i + kLineSize <= data.length; i++) {
     if (data[i] !== kTypeLine || data[i + 1] !== 0 || data[i + 2] !== kClassBoard) continue;
     const subclass = data[i + 3]!;
     if (subclass !== kSubOutline && subclass !== kSubDesignOut) continue;
+    // 板级 LINE 的哨兵与 SHAPE 不同，封装局部线不能替代板级胶片轮廓。
+    if (hasBoardShapes && u32(data, i + 12) !== u32(data, 0x5c)) continue;
     const key = u32(data, i + 4);
     if (!key || key > kKeyMax) continue;
     const first = u32(data, i + (layout16 ? 20 : 24));
@@ -672,46 +495,13 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
       };
     }
   }
-  // Prefer true BOARD/OUTLINE. boardPick is a large board-class shell heuristic and
-  // can be a truncated island (board 46: pick yMax≪core → BOTTOM edge pours fail
-  // insideOutline). Always union soft(+35%) with placement core so edge Dynamic
-  // Shapes stay. **勿**在无板框时把 pourBox 收成纯 core：样板 14 outline=0 时曾把
-  // L6 负 y 岛（net133，y≈−35…−11）误杀 → via_suppressed 过杀 Ø0.508 约百闪、LYR6 XOR~1500。
+  // 板框与实际铜形分别发布，板框范围不裁切已验证的源岛。
   const outline = official.poly && official.poly.pts.length >= 3 ? official : boardPick;
-  let pourBox: BoardBox = {
-    ...soft,
-    xMin: Math.min(soft.xMin, box.coreXMin),
-    xMax: Math.max(soft.xMax, box.coreXMax),
-    yMin: Math.min(soft.yMin, box.coreYMin),
-    yMax: Math.max(soft.yMax, box.coreYMax),
-    fromPlace: box.fromPlace,
-  };
-  if (outline.poly && outline.poly.pts.length >= 3) {
-    const outArea = Math.max(1, outline.maxX - outline.minX) * Math.max(1, outline.maxY - outline.minY);
-    if (outArea * 2 >= placeArea) {
-      pourBox = {
-        ...soft,
-        xMin: Math.min(outline.minX, soft.xMin, box.coreXMin),
-        xMax: Math.max(outline.maxX, soft.xMax, box.coreXMax),
-        yMin: Math.min(outline.minY, soft.yMin, box.coreYMin),
-        yMax: Math.max(outline.maxY, soft.yMax, box.coreYMax),
-        fromPlace: box.fromPlace,
-      };
-    }
-  }
-  // Keep near-board planes (TOP/BOTTOM GND). Gold artwork fills Dynamic Shape as
-  // LPD plane + LPC clearances; dropping the plane makes TOP XOR ~board area.
-  // Incomplete VOIDs still leave residual XOR; prefer plane over empty.
-  const keptPolys: AllegroPoly[] = [];
-  let rejectedPlane = 0;
-  for (const cand of etch) {
-    if (!insideOutline(pourBox, cand)) continue;
-    keptPolys.push(cand.poly);
-  }
+  const keptPolys = etch.map(cand => cand.poly);
   // Do not AABB-clip ETCH tracks to outline: V5 keeps all segs; clipping
   // dropped board-28 BOTTOM ~half of D01 vs gold (2627→1452).
   board.pours = keptPolys;
-  bindPourNets17(board);
+  // 两种布局均保留父分支声明的网络，包括无过孔网络和空网。
   // Native16：无 BRANCH/NET 对象链的空名 ETCH SHAPE 多为字节扫描假阳性。
   // 有正式 BRANCH→NET（含 string-table 空名）则保留几何，与 V5 不按空名丢 pour 对齐。
   let unnamedDrop = 0;
@@ -752,7 +542,7 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
     .join(",");
   const tag = layout16 ? "pours16" : "pours17";
   board.notes.push(
-    `${tag}: etch=${keptPolys.length} holes=${holes} named=${named} unnamedDrop=${unnamedDrop} openReject=${rejectedOpen} boxReject=${rejectedBox} coreReject=${rejectedCore} planeReject=${rejectedPlane} bareDrop=${bareDropped} frect=${frectAdded} layers=${layers} outline=${outline.poly ? outline.poly.pts.length : 0}`,
+    `${tag}: etch=${keptPolys.length} holes=${holes} named=${named} unnamedDrop=${unnamedDrop} openReject=${rejectedOpen} frect=${frectAdded} layers=${layers} outline=${outline.poly ? outline.poly.pts.length : 0}`,
   );
   return keptPolys;
 }

@@ -56,9 +56,12 @@ export function flipKicadBoardYToHq(board: KicadBoard): void {
       if (pad.padstackLayers) {
         for (const geom of Object.values(pad.padstackLayers)) {
           if (geom.drillOffsetYMm != null) geom.drillOffsetYMm = -geom.drillOffsetYMm;
+          for (const pt of geom.customPts ?? []) flipPt(pt);
         }
       }
       for (const pt of pad.customPts) flipPt(pt);
+      // 描边与锚盘使用同一局部坐标系。
+      for (const stroke of pad.maskStrokes ?? []) for (const pt of stroke.points) flipPt(pt);
     }
     for (const model of fp.models) {
       model.offsetYMm = -model.offsetYMm;

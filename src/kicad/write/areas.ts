@@ -216,11 +216,16 @@ export function writeNonCopperZone(
   }
 }
 
-export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
+export function writeAreas(ctx: WriteCtx, src: KicadBoard, purpose: "edit" | "gerber" = "edit") {
   // Edge.Cuts 已在扫描后完成 Y 翻转，保留原始圆心和方向供板域及重铺共用。
   const rings = chainOutline([
     ...src.graphics.filter(l => /^Edge\.Cuts$/i.test(l.layer) && !l.isTarget),
     ...src.arcs.filter(a => /^Edge\.Cuts$/i.test(a.layer) && a.radiusMm > 0),
+    // 未填充圆的中心线就是板界；笔宽只供制造描边，不能扩大实体孔径。
+    // 复用整圆弧的双半圆写法，同时支持圆形外框与封装圆孔。
+    ...src.circles.filter(c => !c.filled && /^Edge\.Cuts$/i.test(c.layer) && c.radiusMm > 0)
+      .map(c => ({ ...c, x1Mm: c.cxMm + c.radiusMm, y1Mm: c.cyMm,
+        x2Mm: c.cxMm + c.radiusMm, y2Mm: c.cyMm, clockwise: false, fullCircle: true })),
   ]);
   // 未填充的 Edge.Cuts 矩形与折线是闭合板界，不能只把封装开槽当作主板框。
   for (const poly of src.polys) {
@@ -309,9 +314,10 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard) {
       width_mm: String(mmToStore(maxX - minX)),
       height_mm: String(mmToStore(maxY - minY)),
       is_filled: "1",
-      raw_geom_json: JSON.stringify({
+      // 只有编辑用途保留源属性，制造路径直接消费正式几何。
+      raw_geom_json: purpose === "edit" ? JSON.stringify({
         keepoutRules: zone.keepoutRules || "",
-      }),
+      }) : "",
     });
     ctx.board.addNode(figId);
     // 禁布区同样遵守 zone 的多环语义，孔洞内部允许铺铜。

@@ -8,6 +8,7 @@ import { CurveMath } from "../src/geometry/curveMath";
 import { EngineeringCover } from "../src/geometry/engineeringCover";
 import { CopperNativeRun, type CopperPlan } from "../src/board/copper/nativeRun";
 import { CopperRouteLimits } from "../src/board/copper/routeLimits";
+import { ThermalProof } from "../src/board/copper/thermalProof";
 import { ThermalShape } from "../src/board/copper/thermalShape";
 import { ThermalGeometry, type CopperThermal } from "../src/board/copper/thermalGeometry";
 import { SqliteBoard } from "../src/board/sqliteBoard";
@@ -54,7 +55,7 @@ test("manufacturing opening removes a thin copper cap beside the full thermal is
 });
 
 test("higher BASE reserves ordinary copper, but only higher ACTUAL blocks a thermal bridge", () => {
-  const input = plan(), base = rect(2510000, 1900000, 230000, 200000);
+  const input = plan(), base = rect(2510000, 1900000, 180000, 200000);
   input.obstacles.push({ curves: base, clearance: 0, priorityId: "99" });
   input.higherCopper = [{ id: "99", clearance: 0, base, actual: [] }];
   const emptyActual = new CopperNativeRun().run(input);
@@ -210,7 +211,7 @@ test("route-only prohibition preserves ordinary copper and vetoes full thermal f
 
 test("copper-only prohibition reserves ordinary copper without vetoing thermal routes", () => {
   const input = plan();
-  input.limits = { copperOut: rect(2510000, 1900000, 230000, 200000), routeOut: [] };
+  input.limits = { copperOut: rect(2510000, 1900000, 180000, 200000), routeOut: [] };
   const result = new CopperNativeRun().run(input);
   assert.equal(result.report.thermal[0].count, 4);
   assert.equal(math.contains(result.curves, { x: 2600000, y: 2000000 }), true);
@@ -235,7 +236,7 @@ test("route keepin unions regions, preserves holes and checks round endcaps beyo
 
 test("thermal electrical safety strips shaping extras but ordinary copper retains full gap", () => {
   const input = plan();
-  input.obstacles.push({ curves: rect(2580000, 2080000, 100000, 100000), clearance: 100000, baseClearance: 0 });
+  input.obstacles.push({ curves: rect(2540000, 2080000, 40000, 100000), clearance: 100000, baseClearance: 0 });
   const aligned = new CopperNativeRun().run(input);
   assert.equal(aligned.report.thermal[0].count, 4);
   assert.equal(math.contains(aligned.curves, { x: 2600000, y: 2000000 }), true);
@@ -257,4 +258,27 @@ test("track electrical radius differs from ordinary shaping radius and survives 
   assert.equal(legacy.report.thermal[0].count, 0);
   assert.throws(() => new CopperNativeRun().run({ ...input,
     tracks: [{ edge, radius: 140000, electricalRadius: 140001 }] }), /electrical_radius_range/);
+});
+
+test("full-width landing must start within one quarter of the spoke width", () => {
+  const input = plan(pad({ min: 0 }));
+  input.limits = { copperOut: rect(2510000, 1900000, 230000, 200000), routeOut: [] };
+  assert.equal(new CopperNativeRun().run(input).report.thermal[0].count, 3);
+});
+
+test("an early full-width landing succeeds even if the far end is blocked", () => {
+  const input = plan();
+  input.obstacles.push({ curves: rect(2720000, 1900000, 300000, 200000), clearance: 0 });
+  input.minWidth = 0;
+  const result = new CopperNativeRun().run(input);
+  assert.equal(result.report.thermal[0].count, 4);
+  assert.equal(math.contains(result.curves, { x: 2730000, y: 2000000 }), false);
+});
+
+test("two separated islands cannot jointly prove a full-width landing", () => {
+  const proof = new ThermalProof(new ClipRegionBool(100));
+  const grown = rect(1300000, 1300000, 1400000, 1400000);
+  const split = [...rect(2700000, 1900000, 25000, 99999), ...rect(2700000, 2000001, 25000, 99999)];
+  assert.equal([...proof.windows(pad(), 0, grown, split)].length, 0);
+  assert.equal([...proof.windows(pad(), 0, grown, rect(2700000, 1900000, 25000, 200000))].length, 1);
 });

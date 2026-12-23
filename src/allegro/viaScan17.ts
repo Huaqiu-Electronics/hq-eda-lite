@@ -38,6 +38,7 @@ export function readVias17(board: AllegroBoard, data: Buffer): AllegroVia[] {
   const figures = readFiguresForPad(data, new Set(), board.units, false);
 
   const vias: AllegroVia[] = [];
+  let definitionVias = 0;
   for (let i = 0; i + kViaSize <= data.length; i++) {
     // Native16 accepts via flags <= 2. 17.2 artwork includes flag==2 vias
     // (ScanTracks' flags==0 filter drops them; they are real copper flashes).
@@ -46,6 +47,12 @@ export function readVias17(board: AllegroBoard, data: Buffer): AllegroVia[] {
     const subclass = data[i + 3]!;
     // bit7=属性位：144/128/176 等仍是板级过孔（14 金标少闪 ~340×C0.559）。
     if (!viaSubclassInRange(subclass)) continue;
+    // 与 ETCH 及 Native16 的 VIA 一致。+12 是直接父键，+8 只是同链下一项。
+    const owner = u32(data, i + 12);
+    if (owner && board.fpDefKeys.has(owner)) {
+      definitionVias++;
+      continue;
+    }
     const key = u32(data, i + 4);
     const pad = u32(data, i + viaLay.padOff);
     const x = i32(data, i + viaLay.xOff);
@@ -91,6 +98,6 @@ export function readVias17(board: AllegroBoard, data: Buffer): AllegroVia[] {
     }
     vias.push(via);
   }
-  board.notes.push(`vias17: explicit placed=${vias.length}`);
+  board.notes.push(`vias17: explicit placed=${vias.length} definition_only=${definitionVias}`);
   return vias;
 }

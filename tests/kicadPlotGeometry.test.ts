@@ -1,0 +1,99 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { loadProject } from "../orm";
+import { convertKicadForGerber } from "../src/kicad/convert";
+import { projectToGerberFiles } from "../src/export/toGerbv";
+
+// 两个同号焊盘属于不同封装。标题栏注释乱序、缺号，不可按文件中出现次序取值。
+const source = `(kicad_pcb (version 20241229) (generator "pcbnew")
+  (title_block (title "Board") (comment 4 "Author") (comment 1 "First"))
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user))
+  (setup) (net 0 "") (net 1 "/bus/CLK") (net 2 "GND")
+  (footprint "J" (at 20 10 -90) (layer "F.Cu")
+    (property "Reference" "J1" (at 0 0) (layer "F.SilkS") (hide yes))
+    (fp_rect (start -2 -1) (end 2 1)
+      (stroke (width 0.1) (type dash)) (fill no) (layer "F.SilkS"))
+    (fp_text user "\${NET_NAME(01)} \${SHORT_NET_NAME(01)}" (at 1 1) (layer "F.SilkS")
+      (effects (font (size 1 1) (thickness 0.1))))
+    (fp_text user "\${TITLE}|\${COMMENT1}|\${COMMENT3}|\${COMMENT4}" (at 1 3)
+      (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.1))))
+    (pad "01" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "/bus/CLK")))
+  (footprint "J" (at 40 10) (layer "F.Cu")
+    (property "Reference" "J2" (at 0 0) (layer "F.SilkS") (hide yes))
+    (fp_text user "\${NET_NAME(01)} \${NET_NAME(1)}" (at 1 1) (layer "F.SilkS")
+      (effects (font (size 1 1) (thickness 0.1))))
+    (pad "01" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 2 "GND")))
+  (gr_text "X" (at 30 20) (layer "F.SilkS")
+    (effects (font (size -0.003 -0.002) (thickness 0.05)))))`;
+
+for (const mode of ["lite", "v5"]) {
+  const cli = process.env.HQPCB_CLI;
+  test(`KiCad ${mode} 封装文字按所属焊盘与标题栏展开，虚线矩形保留旋转后起点`, {
+    skip: mode === "v5" && !cli,
+  }, t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-plot-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const kicadPath = path.join(dir, "board.kicad_pcb");
+    const hqpcbxPath = path.join(dir, "board.hqpcbx");
+    fs.writeFileSync(kicadPath, source);
+    if (mode === "lite") convertKicadForGerber({ kicadPath, hqpcbxPath });
+    else execFileSync(cli!, ["convert", kicadPath, hqpcbxPath], { timeout: 60000 });
+
+    const project = loadProject(hqpcbxPath);
+    // 从持久化标签读回结果，防止把变量解析推迟到 Gerber 写出时。
+    const labels = new Map(project.rows("graphic_label").map(l => [l.text, l]));
+    assert.ok(labels.has("/bus/CLK CLK"));
+    assert.ok(labels.has("GND ${NET_NAME(1)}"));
+    assert.ok(labels.has("Board|First||Author"));
+    // KiCad 将两个负尺寸分别限到 1 µm，正式表按纳米存储。
+    assert.equal(Number(labels.get("X")?.font_size_mm), 1000);
+    assert.equal(Number(labels.get("X")?.text_width_mm), 1000);
+    // (-2,-1) 绕封装原点旋转 -90° 到 (21,8)。第一段从右向左走 1.1 mm。
+    const strokes = project.rows("graphic_path_segment");
+    assert.ok(strokes.some(s => Number(s.x1_mm) === 21000000 && Number(s.y1_mm) === -8000000 &&
+      Number(s.x2_mm) === 19900000 && Number(s.y2_mm) === -8000000));
+    const silk = projectToGerberFiles(project).files.find(f => f.name === "SilkTop.GTO");
+    assert.ok(silk);
+    assert.match(silk.data.toString(), /X0*21000000Y-0*8000000D02\*\s*(?:G01)?X0*19900000Y-0*8000000D01\*/);
+  });
+}
+
+// 旧尺寸线的单位、位置与测量结果在 KiCad 读入后更新，原文字保留旧值。
+const dimensions = `(kicad_pcb (version 20171130) (host pcbnew "5")
+  (layers (0 F.Cu signal) (31 B.Cu signal) (37 F.SilkS user))
+  (setup) (net 0 "")
+  (dimension 25.4 (width 0.15) (layer F.SilkS)
+    (gr_text "25.400 mm" (at 1 1) (layer F.SilkS) (effects (font (size 1 1) (thickness 0.15))))
+    (feature1 (pts (xy 35.4 15) (xy 35.4 9))) (feature2 (pts (xy 10 15) (xy 10 9)))
+    (crossbar (pts (xy 10 10) (xy 35.4 10))))
+  (dimension 12.7 (width 0.15) (layer F.SilkS)
+    (gr_text "12.700 mm" (at 2 2) (layer F.SilkS) (effects (font (size 2 2) (thickness 0.25))))
+    (feature1 (pts (xy 15 25) (xy 9 25))) (feature2 (pts (xy 15 37.7) (xy 9 37.7)))
+    (crossbar (pts (xy 10 37.7) (xy 10 25)))))`;
+
+for (const mode of ["lite", "v5"]) {
+  const cli = process.env.HQPCB_CLI;
+  test(`KiCad ${mode} 旧版标注按测量端点重算数值和外侧文字位置`, {
+    skip: mode === "v5" && !cli,
+  }, t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-dim-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const kicadPath = path.join(dir, "dim.kicad_pcb");
+    const hqpcbxPath = path.join(dir, "dim.hqpcbx");
+    fs.writeFileSync(kicadPath, dimensions);
+    if (mode === "lite") convertKicadForGerber({ kicadPath, hqpcbxPath });
+    else execFileSync(cli!, ["convert", kicadPath, hqpcbxPath], { timeout: 60000 });
+
+    const labels = loadProject(hqpcbxPath).rows("graphic_label");
+    const actual = labels.map(l => [l.text, Number(l.origin_x_mm), Number(l.origin_y_mm),
+      Number(l.rotation_deg || 0)]).sort();
+    assert.deepEqual(actual, [
+      ["0.5000 in", 7750000, -31350000, 90],
+      ["1.0000 in", 22700000, -8850000, 0],
+    ]);
+  });
+}

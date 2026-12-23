@@ -20,6 +20,7 @@ const { ConstraintsService, GlobalKeyType } = require("../ConstraintsService");
 const { DesignRuleService, DesignRuleObjectType } = require("../DesignRuleService");
 const { ObjectService } = require("../ObjectService");
 const { ObjectRuleService } = require("../ObjectRuleService");
+const { thermalSpacingResolver } = require("../copper/gapRules");
 const { pinGeometry } = require("../../board/pinGeometry");
 const { shapeDistance, arcPoints, arcThroughPoints, shapeBox, inPoly, pointSeg } = require("./drcGeometry");
 const {
@@ -858,26 +859,12 @@ function runDrcSameNet(db, options = {}) {
     };
   }
 
-  const constraints = new ConstraintsService(db);
-  const rules = new ObjectRuleService({
-    db,
-    constraintsService: constraints,
-    designRuleService: new DesignRuleService(db),
-    objectService: new ObjectService(db),
-  });
+  // 和重铺共用网络→网类→全局的同网矩阵；缓存仅在本次检查内有效。
   const ruleCache = new Map();
-  const ruleOf = (a, b, layer) => {
-    const key = `${Math.min(a.ruleType, b.ruleType)}|${Math.max(a.ruleType, b.ruleType)}|${Math.min(a.netId, b.netId)}|${Math.max(a.netId, b.netId)}|${layer}`;
-    if (ruleCache.has(key)) return ruleCache.get(key);
-    let rule = fallbackMm;
-    try {
-      const r = rules.getRuleSpaceOfConductors(a.ruleType, a.netId, layer, b.ruleType, b.netId, layer, db);
-      if (r && r.space > 0) rule = r.space;
-    } catch {
-      /* 规则读取失败走回退 */
-    }
-    ruleCache.set(key, rule);
-    return rule;
+  const ruleOf = (copper, pad, layer) => {
+    const key = `${copper.netId}|${layer}`;
+    if (!ruleCache.has(key)) ruleCache.set(key, thermalSpacingResolver(db, copper.netId, layer, fallbackMm));
+    return ruleCache.get(key)(pad.ruleType).clearanceDbu / DBU_PER_MM;
   };
 
   /** @type {Map<string, any>} */

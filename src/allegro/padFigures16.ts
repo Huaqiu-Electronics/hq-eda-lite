@@ -301,18 +301,20 @@ function ringToOutline(
 }
 
 /** 按显式引用收集唯一 SHAPE，重键全部排除。 */
-function shapeOffsets(data: Buffer, keys: Set<number>): Map<number, number> {
+function shapeOffsets(data: Buffer, keys: Set<number>, edges: SegMap): Map<number, number> {
   const found = new Map<number, number>();
   const repeated = new Set<number>();
   for (let offset = 0; offset + kShapeSize <= data.length; offset++) {
     // byte1=0：常规铜 FIG_SHAPE；byte1=2：钢网/阻焊等工艺层（与 padFig17 一致）。
-    // 仅收 padstack 显式 figKey，故放宽不会误收段载荷里的 0x28。
     // 样板 03 U554 PM_T（5.54×3.43）为 byte1=2；拒之则走铜×0.85 合成膏，PMT ≈6.9。
     if (data[offset] !== 0x28 || (data[offset + 1] !== 0 && data[offset + 1] !== 2)) {
       continue;
     }
     const key = u32(data, offset + 4);
     if (!keys.has(key)) continue;
+    // 段内的 next 低字也可能是 0x0228，其后紧跟 parent。先核实首段回指再判断重键。
+    const first = u32(data, offset + kShapeFirstOff16);
+    if (!first || !findSeg(edges, first, key)) continue;
     if (found.has(key)) {
       repeated.add(key);
       continue;
@@ -331,12 +333,10 @@ export function readFigures(
 ): Map<number, AllegroPt[]> {
   const result = new Map<number, AllegroPt[]>();
   if (!keys.size) return result;
-  const offsets = shapeOffsets(data, keys);
-  if (!offsets.size) return result;
   const map = indexSegments(data, units, keys);
+  const offsets = shapeOffsets(data, keys, map);
   for (const [shapeKey, at] of offsets) {
     const first = u32(data, at + kShapeFirstOff16);
-    if (!first || !findSeg(map, first, shapeKey)) continue;
     const ring = walkRing(first, shapeKey, map, units);
     if (!ring) continue;
     const pts = ringToOutline(ring.xs, ring.ys, ring.arcs, units);
