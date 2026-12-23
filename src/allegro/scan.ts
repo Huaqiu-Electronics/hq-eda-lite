@@ -288,6 +288,11 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     for (const target of film.processFilms?.values() ?? []) {
       if (!target?.boardLayers || target.use === "outline") continue;
       const members = new Map([...target.boardLayers].map(code => [code,target]));
+      // 未列入本面 VIA CLASS 时，仅剔除过孔的该面阻焊槽。焊盘、导体及钢网槽不变。
+      if (target.use === "soldermask" && !members.has(target.onBottom ? 0xfc12 : 0xfd12)) {
+        const slot = target.onBottom ? -2 : -1;
+        for (const via of board.vias) via.layerGeometries = via.layerGeometries.filter(l => l.layerIndex !== slot);
+      }
       if (target.use === "dimension" && nativeIndex) {
         board.drillSymbols = readDrillSymbols16(nativeIndex, board, target.boardLayers, target.widthMm);
       }

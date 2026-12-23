@@ -34,6 +34,13 @@ export function readOutlineText16(data: Buffer, start: number, units: AllegroUni
         h !== 0xf9010031 && h !== 0xf2090031 && h !== 0xfc0d0031 && h !== 0xfd0d0031 && h !== 0xfa020031 && h !== 0xfb020031) continue;
     // A STR_WRAP needs a non-null string pointer. An embedded key is not a second wrapper.
     if (kind === 0x30 && !u32(data, i+12)) continue;
+    // 图形文字必须有图层类。无类的 0x30 数值也能出现在索引数组中，不能占用包装键。
+    if (kind === 0x30 && !(h & 0xff0000)) continue;
+    // STR 键的低位可能恰为 0x30。包装与字串互指时，键所在字不是另一条包装。
+    if (kind === 0x30 && i >= start+4 && (u32(data,i-4) & 65535) === 0x31) {
+      const wrap = links.get(u32(data,i+4)) ?? -1;
+      if (wrap >= 0 && u32(data,wrap)+1 === u32(data,i-4) && u32(data,wrap+12) === h) continue;
+    }
     const dest = kind === 0x31 || etch ? strings : links;
     const id = u32(data, i + 4);
     if (id) dest.set(id, dest.has(id) ? -1 : i);

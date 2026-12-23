@@ -4,6 +4,15 @@ import { processFilm16 } from "../src/allegro/silkFilm16";
 
 const names = ["PLACEMENT_ALL", "ASSEMBLY_BOTTOM", "PLACEMENT_BOTTOM"];
 const formats = ["FILM_LABEL_OUTLINE", "drawing"];
+
+test("阻焊片按本面 PIN、BOARD 和显式成员选择，图签可以跨面共用", () => {
+  assert.deepEqual(decode(0xfc04,0x104,0xfd01,0xfc0c,0xed01), { use:"soldermask", onBottom:true });
+  assert.deepEqual(decode(0x104,0xfd01,0xfd0c,0xee01,0xf409,0xfd12), { use:"soldermask", onBottom:false });
+  // 异面 VIA、铜层、未知图签和无归属的 BOARD 均不接受。
+  for (const extra of [0xfc12,0x0006,0x704,0x701])
+    assert.equal(decode(0x104,0xfd01,0xfd0c,0xee01,extra),undefined);
+  assert.equal(decode(0x104,0xfd01,0xfc0c,0xee01),undefined);
+});
 const decode = (...codes: number[]) => processFilm16(new Set(codes), names, formats, 4);
 
 test("制片用途由原板成员决定，图签序号和层名均来自本板", () => {

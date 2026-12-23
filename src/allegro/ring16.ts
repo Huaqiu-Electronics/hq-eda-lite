@@ -56,8 +56,12 @@ export function readBoundaryRing(data: Buffer, units: AllegroUnits, edges: Reado
         if (Math.abs(r - arc.r) > 1) return;
       }
       end.isArc = true;
-      end.cxMm = units.rawToMm(arc.x);
-      end.cyMm = units.rawToMm(arc.y);
+      // 永久整圆与 ScanVoids、ACTUAL 使用同一换算顺序。
+      // 先换算一个源单位，再乘圆心，避免半 DBU 端点因乘除顺序不同跨过舍入边界。
+      const circle = role === "void" && points.length === 1 && u32(data,at+8) === parent &&
+        xMm === end.xMm && yMm === end.yMm;
+      end.cxMm = circle ? arc.x * units.rawToMm(1) : units.rawToMm(arc.x);
+      end.cyMm = circle ? arc.y * units.rawToMm(1) : units.rawToMm(arc.y);
       end.radiusMm = units.rawToMm(arc.r);
       end.clockwise = !!(u32(data, at) & 0x40000000);
     }

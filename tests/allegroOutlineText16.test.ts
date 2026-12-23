@@ -37,6 +37,16 @@ test("板级 OUTLINE 文字按各胶片宽度展开，保留源字宽与进给",
   assert.deepEqual(readOutlineText16(b,160,units,[0,undefined]).map(t=>t.strokeMm),[units.rawToMm(5000)]);
 });
 
+test("STR 键低字与包装类型相同，互指证明它是字串字段", () => {
+  const b = fixture();
+  b.writeUInt32LE(0x1aa70030,292);
+  b.writeUInt32LE(0x1aa70030,340);
+  assert.deepEqual(readOutlineText16(b,160,units,[6]).map(t => t.text), ["AB"]);
+  // 破坏回指，不能用同一键的无效记录代替包装。
+  b.writeUInt32LE(99,344);
+  assert.deepEqual(readOutlineText16(b,160,units,[6]), []);
+});
+
 test("断链、循环、源键冲突、内容坐标不符和字块缺失均不出字", () => {
   for (const [at,w] of [[144,99],[288,81],[288,91],[344,81],[348,0],[300,0x10002],[388,82]] as const) {
     const b=fixture();
