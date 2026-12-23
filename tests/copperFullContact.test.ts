@@ -48,13 +48,13 @@ test("material changes include deleted hole interiors and recover conservatively
   assert.deepEqual(changes.update([]), []);
 });
 
-test("Full origin accepts interior and closed boundary, but rejects a partial overlap", () => {
+test("Full accepts interior, closed boundary and positive-area pad-edge overlap", () => {
   const clip = new ClipRegionBool(), current = rect(500000, 0, 9500000, 10000000);
   const interior = via("1", 1000000), boundary = via("2", 500000), partial = via("3", 400000);
   const full = new FullContact([interior, boundary, partial], base, clip);
-  assert.deepEqual(full.scan(current).map(item => item.id), ["3"]);
+  assert.deepEqual(full.scan(current).map(item => item.id), []);
   assert.deepEqual(full.scan(current), []);
-  assert.equal(full.rounds, 1);
+  assert.equal(full.rounds, 0);
 });
 
 test("separated Full inside BASE stays inactive; exact tangent circle envelope is not separated", () => {
@@ -120,13 +120,13 @@ test("local material keeps enclosing islands and holes and matches whole materia
 });
 
 test("Full repair cascades from original sources and stops without mutating the plan", () => {
-  const contacts = [via("1", -100000, 200000, 400000), via("2", 400000)];
+  const contacts = [via("1", -300000, 200000, 400000), via("2", 100000)];
   const plan = { base, board: [], obstacles: [], tracks: [], minWidth: 200000, contacts };
   const original = structuredClone(plan);
   const result = new CopperNativeRun().run(plan);
   assert.equal(result.report.full_contact_rounds, 2);
   assert.equal(result.report.full_contact_rejected, 2);
-  assert.equal(math.contains(result.curves, { x: 500000, y: 5000000 }), false);
+  assert.equal(math.contains(result.curves, { x: 200000, y: 5000000 }), false);
   assert.equal(math.contains(result.curves, { x: 2000000, y: 5000000 }), true);
   assert.deepEqual(plan, original);
 });
