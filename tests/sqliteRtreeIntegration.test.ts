@@ -13,6 +13,7 @@ import { openHqpcbxText } from "../orm/openHqpcbxProject";
 import { BoardEdit } from "../src/board/boardEdit";
 import { listBoardMetadata } from "../src/board/boardMetadata";
 import { editComponentFootprint, readComponentFootprint } from "../src/board/componentFootprint";
+import { checkComponentPlacement, checkViaPlacement } from "../src/board/placementChecks";
 import { editComponent } from "../src/board/components";
 import { layerId } from "../src/board/footprintXml";
 import { importFootprintXml } from "../src/board/footprint";
@@ -489,4 +490,107 @@ test("SQL edits and computed writes invalidate both the serialized rows and the 
     assert.ok(!hit(72) && hit(74));
     assert.equal(new BoardEdit(board.exportText()).rows("via").find(r => r.id === via.id)?.x_mm, "74000000");
   } finally { board.close(); }
+});
+
+test("Placement checks reject invalid Component and Via edits atomically and return opt-in feedback", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pcb-placement-"));
+  const file = path.join(dir, "board.hqpcbx");
+  fs.copyFileSync(SAMPLE, file);
+  const sessions = new SessionHub({ mode: "multi", baseUrl: "http://127.0.0.1" });
+  const lite = new LiteServer({
+    assets: path.join(__dirname, "../pcbview"), plugins: path.join(__dirname, "../plugins"), sessions,
+  });
+  const server = http.createServer((req, res) => lite.dispatch(req, res));
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const base = "http://127.0.0.1:" + (server.address() as { port: number }).port;
+  try {
+    const session = (await httpJson(base + "/api/session", "POST", { board: file })).json.session.id;
+    const api = base + "/api/pcb/";
+    const move = (body: object) => httpJson(api + "component", "PATCH", { session, ref: "C1", ...body });
+    const via = (body: object) => httpJson(api + "via", "POST", { session, ...body });
+    const state = async () => [
+      sessions.documents.historyState(file),
+      (await httpJson(api + "components?session=" + session)).json.components,
+      (await httpJson(api + "vias?session=" + session)).json.vias,
+    ];
+    const rejected = (response: Awaited<ReturnType<typeof httpJson>>, gate: string, status = 409) => {
+      assert.equal(response.status, status, JSON.stringify(response.json));
+      assert.equal(response.json.details.gate, gate);
+    };
+    const before = await state();
+    rejected(await move({ x: 12, y: -12 }), "placement_clearance");
+    rejected(await move({ x: 1.5, y: -20 }), "placement_board_edge");
+    rejected(await via({ action: "add", net: "VCC", x: 11, y: -12 }), "via_in_pad");
+    rejected(await via({ action: "add", net: "GND", x: 0.2, y: -20 }), "via_board_edge");
+    assert.deepEqual(await state(), before);
+
+    const placed = await move({ x: 12, y: -12, side: "bottom", feedback: true });
+    assert.equal(placed.status, 200, JSON.stringify(placed.json));
+    assert.equal(placed.json.drcDelta.delta, placed.json.drcDelta.afterErrors - placed.json.drcDelta.beforeErrors);
+    const rats = placed.json.remainingRatlines;
+    assert.equal(rats.total, rats.unroutedNets.reduce((n, r) => n + r.unroutedRatlines, 0));
+    assert.ok(rats.total > 0);
+    const added = await httpJson(api + "via?feedback=1", "POST", { session, net: "GND", x: 45, y: -20 });
+    assert.equal(added.status, 200);
+    assert.equal(added.json.drcDelta.beforeErrors, placed.json.drcDelta.afterErrors);
+    assert.deepEqual(added.json.remainingRatlines, rats);
+    const id = added.json.via.id;
+    const after = await state();
+    rejected(await via({ action: "add", net: "GND", x: 45, y: -20 }), "via_clearance");
+    rejected(await via({ action: "move", id, x: 11, y: -12 }), "via_in_pad");
+    rejected(await via({ action: "update", id, drillMm: 0.1 }), "via_drill_min", 400);
+    rejected(await via({ action: "update", id, drillMm: 0.6 }), "via_annular_ring", 400);
+    assert.deepEqual(await state(), after);
+    const deleted = await httpJson(api + "via?session=" + session + "&id=" + id, "DELETE");
+    assert.equal(deleted.json.via.deleted, true);
+    assert.equal(deleted.json.drcDelta, undefined);
+    assert.equal(fs.readFileSync(file, "utf8"), fs.readFileSync(SAMPLE, "utf8"));
+  } finally {
+    for (const rec of sessions.list()) sessions.close(rec.id);
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Keepout flags, board policy, layer spans and FPT offset pads use projected geometry", () => {
+  const board = new BoardEdit(fs.readFileSync(SAMPLE, "utf8"));
+  const zone = board.rows("area_figure").find(f => f.figure_type === "0")!;
+  // Simple parametric rectangle, independent of sample area contours.
+  board.table("area_figure").add({ ...zone, id: "123456", figure_type: "2",
+    origin_x_mm: "30000000", origin_y_mm: "-25000000", width_mm: "5000000", height_mm: "5000000",
+    raw_geom_json: JSON.stringify({ layers: [0], noVias: true, noComponents: true }) });
+  const part = board.rows("component_instance").find(r => r.refdes === "C1")!;
+  editComponent(board, { action: "move", ref: "C1", x: 32, y: -22 });
+  assert.throws(() => checkComponentPlacement(board, part), { status: 409, details: { gate: "placement_keepout", keepoutId: "123456" } });
+  const check = (x: number, y: number) => {
+    const { via } = editViaDetailed(board, { action: "add", x, y, net: "GND" });
+    assert.ok("padDiameter" in via);
+    checkViaPlacement(board, via);
+  };
+  assert.throws(() => check(32, -24), { status: 409, details: { gate: "via_keepout", keepoutId: "123456" } });
+  const keepout = board.rows("area_figure").find(r => r.id === "123456")!;
+  keepout.raw_geom_json = JSON.stringify({ layers: [42] });
+  checkComponentPlacement(board, part);
+  check(31, -24);
+  keepout.raw_geom_json = "{}";
+  keepout.usage_raw = "B.Cu";
+  checkComponentPlacement(board, part);
+  assert.throws(() => check(31.5, -24), { status: 409, details: { gate: "via_keepout", keepoutId: "123456" } });
+  keepout.usage_raw = "";
+  keepout.raw_geom_json = JSON.stringify({ keepoutRules: "vias=allowed;footprints=allowed" });
+  checkComponentPlacement(board, part);
+  check(33, -24);
+
+  const xml = `<Footprint Name="Offset"><Units Type="Millimeter"/>
+    <Padstacks><Padstack Name="P"><DesignLayer Name="Top">
+      <RegularPad Geometry="Circle" Diameter="1" OffsetX="2"/>
+    </DesignLayer></Padstack></Padstacks><Pins><Pin Number="1" Padstack="P"/></Pins></Footprint>`;
+  editComponent(board, { action: "place", ref: "P1", x: 40, y: -20, side: "bottom", angle: 90, fptXml: xml });
+  check(40, -20);
+  assert.throws(() => check(40, -22), (error: any) => error.status === 409 && error.details.gate === "via_in_pad");
+  board.table("global").add({ key: "pcb_lite.policy", value: JSON.stringify({ allowViaInPad: true }) });
+  check(40, -22);
+  const policy = board.rows("global").find(r => r.key === "pcb_lite.policy")!;
+  policy.value = JSON.stringify({ minAnnularRingMm: 0.25 });
+  assert.throws(() => check(35, -18), (error: any) => error.details.gate === "via_annular_ring");
 });
