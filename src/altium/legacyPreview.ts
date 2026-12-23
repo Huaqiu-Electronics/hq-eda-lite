@@ -1,3 +1,4 @@
+import { originalPadCenter } from "./util.js";
 import fs from "node:fs";
 import { isOleCompoundFile } from "./cfb.js";
 import { BoardEdit } from "../board/boardEdit.js";
@@ -33,7 +34,10 @@ export function matchLegacyReferences(scene: CloudScene, board: AltiumBoard): st
     if (!owner) return;
     const matches = pins.get(key(owner.id, pad.name, pad.netName));
     if (!matches) return;
-    const i = matches.findIndex(p => same(p.x, pad.xMm) && same(p.y, pad.yMm));
+    const original = originalPadCenter(pad);
+    const i = matches.findIndex(p =>
+      (same(p.x, pad.xMm) && same(p.y, pad.yMm)) ||
+      (original && same(p.x, original.xMm) && same(p.y, original.yMm)));
     if (i < 0) return;
     matches.splice(i, 1);
   }
