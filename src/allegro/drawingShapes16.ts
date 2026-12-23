@@ -13,6 +13,7 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
   // 17.2 RECT gains one word, instance list and SHAPE first-edge fields gain two.
   const v17 = (u32(data,0) >>> 16) === 0x14;
   const shift = v17 ? 4 : 0;
+  const hatches = new Map<number,number>();
   const voids = new Map<number, number>();
   const figures = new Map<number,Map<number,number>>();
   const edges = new Map<number,number>(), instances = new Map<number,number>();
@@ -25,6 +26,7 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
     const id = u32(data,i+4);
     if (type === 0x2d && placed.has(id) && i+56+shift*2 <= data.length &&
         (!compKeys?.has(id) || compKeys.get(id) === u32(data,i+12))) put(instances,i);
+    if (!v17 && type === 0x20 && films.has(tag >>> 16)) put(hatches,i);
     if (type === 0x34 && i+24+shift <= data.length) put(voids,i);
     // 状态位 0x02 不改变父键和 next。非成员 RECT 也须参与整链校验。
     if (type === 0x28 || type === 0x24 || type === 0x0e || type === 0x228 || type === 0x20e || type === 0x224) {
@@ -35,6 +37,28 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
       }
     }
     if (tag === 1 || tag === 0x40000001 || (tag >= 21 && tag <= 23)) put(edges,i);
+  }
+  // 交叉填充的外框与内部笔画各自成链。内部笔画可以不相接，不补线、不重算间距。
+  function strokes(owner: number, first: number, film: AllegroGfx, boundary: boolean) {
+    const seen = new Set<number>(), paths: AllegroGfx[] = [];
+    for (let k = first; k !== owner;) {
+      const at = edges.get(k) ?? -1;
+      if (!k || at < 0 || seen.has(k) || at+40 > data.length || u32(data,at+12) !== owner) return;
+      seen.add(k);
+      const width = i32(data,at+20);
+      if (width <= 0 || (u32(data,at) & 255) === 1) return;
+      const mm = (offset: number) => board.units.rawToMm(i32(data,at+offset));
+      const a = { ...emptyPt(), xMm:mm(24), yMm:mm(28) };
+      const b = { ...emptyPt(), xMm:mm(32), yMm:mm(36) };
+      const prev = paths.at(-1)?.pts[1];
+      if (boundary && prev && (prev.xMm !== a.xMm || prev.yMm !== a.yMm)) return;
+      paths.push({ ...film, widthMm:board.units.rawToMm(width), closed:false, filled:false, pts:[a,b] });
+      k = u32(data,at+8);
+    }
+    if (!paths.length) return;
+    const a = paths[0]!.pts[0]!, b = paths.at(-1)!.pts[1]!;
+    if (boundary && (paths.length < 3 || a.xMm !== b.xMm || a.yMm !== b.yMm)) return;
+    return paths;
   }
   function list(owner: number, key: number, pkg: boolean, filled: boolean) {
     const seen = new Set<number>(), batch: AllegroGfx[] = [];
@@ -53,6 +77,18 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
       const widthMm = filled ? 0 : film.widthMm;
       const gfx: AllegroGfx = { layerIndex: 0, use, onBottom, widthMm, closed: true,
         filled, pts: [] };
+      // 模式 2 只用同层互指的 0x20 和完整直线链。带 VOID 或未知载荷不作实填。
+      if (!v17 && filled && type === 0x28 && u32(data,at+40) === 2) {
+        const hatch = u32(data,at+36), pos = hatches.get(hatch) ?? -1;
+        if (u32(data,at+28) || pos < 0 || (u32(data,pos) >>> 16) !== layer || u32(data,pos+8) !== id) continue;
+        const frame = strokes(id,u32(data,at+32),gfx,true);
+        const lines = strokes(hatch,u32(data,pos+12),gfx,false);
+        if (frame && lines) {
+          for (const item of frame) batch.push(item);
+          for (const item of lines) batch.push(item);
+        }
+        continue;
+      }
       if ((type === 0x0e || type === 0x20e) && filled && (use === "placement" || film.process)) {
         if (at + 60 > data.length) return;
         const mm = (off: number) => board.units.rawToMm(i32(data,at+off));
