@@ -38,7 +38,7 @@ export function readViaThermalOverrides(db: DatabaseSync) {
 }
 
 /** 从 Pad 定义或 Via 实例覆盖解析最终规则。旧 Lite KiCad 文件保留源格式数字和 -1 缺省值。 */
-export function resolveThermalOverride(raw: unknown, fallback: ThermalRule, kind: ThermalKind, legacyPin = false, kicadPin = false): ThermalRule {
+export function resolveThermalOverride(raw: unknown, fallback: ThermalRule, kind: ThermalKind, legacyPin = false): ThermalRule {
   if (raw == null || raw === "") return fallback;
   const rule = object(raw, "焊盘局部连接规则");
   let mode = rule.zoneConnection;
@@ -65,22 +65,9 @@ export function resolveThermalOverride(raw: unknown, fallback: ThermalRule, kind
       case "tht_thermal": pattern = kind === "smd" ? "full" : "diag"; break;
     }
   }
-  // 老工程也保留了焊盘源形状。铜区的通孔/贴片汇总方向只作缺失信息时的回退。
-  let bridgeAngleDeg: number | undefined;
-  if (kicadPin && kind !== "via" && (pattern === "ortho" || pattern === "diag")) {
-    const angle = rule.thermalBridgeAngle;
-    if (angle != null) {
-      if (typeof angle !== "number" || !Number.isFinite(angle)) throw boardError(409, "thermalBridgeAngle 无效");
-      bridgeAngleDeg = angle % 360;
-      pattern = angle % 90 === 0 ? "ortho" : "diag";
-    } else if (rule.kicadPadShape) {
-      pattern = rule.kicadPadShape === "circle" ? "diag" : "ortho";
-    }
-  }
   const width = length("thermalWidthMm");
   // thermalGapMm 仅保留在源对象中追溯；有效间隙统一由同网约束器提供。
-  return { ...fallback, pattern, ...(bridgeAngleDeg == null ? {} : { bridgeAngleDeg }),
-    width: width === undefined ? fallback.width : width || 100000,
+  return { ...fallback, pattern, width: width === undefined ? fallback.width : width || 100000,
     oversize: width === undefined ? fallback.oversize : 0 };
 }
 

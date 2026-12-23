@@ -52,7 +52,7 @@ test("KiCad 局部间距仅供追溯，普通间距、铜桥宽度和板边规�
   assert.equal(r.rules.values.clearance_mm, undefined);
   assert.equal(r.rules.clearance, undefined);
   assert.deepEqual(r.rules.values.source_kicad.connect_pads, ["connect_pads", ["clearance", "0.254"]]);
-  assert.equal(r.plan.thermals![0].pattern, "ortho");
+  assert.equal(r.plan.thermals![0].pattern, "diag");
   assert.equal(r.plan.thermals![0].width, 400000);
 });
 
@@ -86,10 +86,9 @@ test("铜区不得放宽工程最小间距和网类规则", async t => {
   assert.equal((await prepare(t, { gap: "0.508", project })).gap, 320000);
 });
 
-test("焊盘角度优先于形状，直连与隔离不生成热桥", async t => {
-  // 显式 0° 的圆焊盘和显式 45° 的椭圆焊盘都与各自缺省方向相反。
+test("焊盘形状和局部角度不改写铜区模式，直连与隔离不生成热桥", async t => {
   const circle = await prepare(t, { shape: "circle", angle: "(thermal_bridge_angle 0)" });
-  assert.equal(circle.plan.thermals![0].pattern, "ortho");
+  assert.equal(circle.plan.thermals![0].pattern, "diag");
   const oval = await prepare(t, { angle: "(thermal_bridge_angle 45)" });
   assert.equal(oval.plan.thermals![0].pattern, "diag");
   for (const mode of ["yes", "no"]) {
@@ -109,17 +108,18 @@ test("铜区间距跨越不同网类时不降低更严格的规则", async t => 
   assert.equal(r.rules.values.clearance_mm, undefined);
 });
 
-test("显式热桥角度保留到焊盘，非法值拒绝", async t => {
+test("焊盘 thermal_bridge_angle 不转换为有效热桥模式", async t => {
   const r = await prepare(t, { angle: "(thermal_bridge_angle 30)" });
-  assert.equal(r.plan.thermals![0].bridgeAngleDeg, 30);
-  await assert.rejects(prepare(t, { angle: "(thermal_bridge_angle invalid)" }), /thermal_bridge_angle 无效/);
+  assert.equal(r.plan.thermals![0].pattern, "diag");
+  assert.equal(r.plan.thermals![0].bridgeAngleDeg, undefined);
+  assert.equal((await prepare(t, { angle: "(thermal_bridge_angle invalid)" })).plan.thermals![0].pattern, "diag");
 });
 
-test("同一 KiCad 铜区的圆形和长圆通孔分别确定热桥方向，显式角度优先", async t => {
+test("同一 KiCad 铜区的圆形和长圆通孔统一继承 through 模式", async t => {
   const extraPad = '(pad "2" thru_hole circle (at 6 3) (size 1 1) (drill 0.5) (layers "*.Cu" "*.Mask") (net 1 "GND"))';
   const r = await prepare(t, { extraPad });
-  assert.deepEqual(r.plan.thermals!.map(p => p.pattern), ["ortho", "diag"]);
+  assert.deepEqual(r.plan.thermals!.map(p => p.pattern), ["diag", "diag"]);
   const explicit = await prepare(t, { angle: "(thermal_bridge_angle 45)",
     extraPad: extraPad.slice(0, -1) + " (thermal_bridge_angle 0))" });
-  assert.deepEqual(explicit.plan.thermals!.map(p => [p.pattern, p.bridgeAngleDeg]), [["diag", 45], ["ortho", 0]]);
+  assert.deepEqual(explicit.plan.thermals!.map(p => [p.pattern, p.bridgeAngleDeg]), [["diag", undefined], ["diag", undefined]]);
 });

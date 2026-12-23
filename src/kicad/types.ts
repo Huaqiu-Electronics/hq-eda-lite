@@ -197,8 +197,6 @@ export type KicadPad = {
   /** 显式空表也禁止按旧文件格式补充连接。 */
   hasZoneLayerConnections?: boolean;
   zoneConnect: number;
-  /** 焊盘局部坐标下的热桥角度（度），缺省时由原始焊盘形状决定。 */
-  thermalBridgeAngle?: number;
   thermalGapMm: number;
   thermalWidthMm: number;
   hasSolderMaskMargin: boolean;

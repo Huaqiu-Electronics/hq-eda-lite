@@ -208,7 +208,7 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
     const kind: ThermalKind = pin.layer_from_id === pin.layer_to_id ? "smd" : "through";
     // 仅同网引脚解析单焊盘连接覆盖，异网铜始终走障碍物路径。
     const thermal = foreign(netId) ? undefined : resolveThermalOverride(
-      pinDefs.get(pin.symbol_pin_def_id)?.raw_pin_obj, options.thermal?.[kind] ?? fallback, kind, true, imported && projected.isKicad);
+      pinDefs.get(pin.symbol_pin_def_id)?.raw_pin_obj, options.thermal?.[kind] ?? fallback, kind, true);
     const type = +pin.is_test_point ? DesignRuleObjectType.eTestPin :
       pin.layer_from_id === pin.layer_to_id ? DesignRuleObjectType.eSmdPin : DesignRuleObjectType.eThroughPin;
     if (thermal?.pattern === "full") {
