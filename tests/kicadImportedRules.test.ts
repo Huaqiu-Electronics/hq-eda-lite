@@ -43,20 +43,24 @@ async function prepare(t: TestContext, opts: {
   return { plan, rules, gap: via.clearance, edge: copperBoardGap(db, 1), stats };
 }
 
-test("局部间距、铜桥宽度和板边规则独立生效", async t => {
-  // 0.254 mm 属于铜区，0.2 mm 只属于板框，热桥宽度由 fill 声明。
+test("KiCad 局部间距仅供追溯，普通间距、铜桥宽度和板边规则各自生效", async t => {
+  // connect_pads 的 0.254 mm 仅保留来源；普通间距取工程 0.15 mm，板框取 0.2 mm。
   const r = await prepare(t, { gap: "0.254",
     project: { board: { design_settings: { rules: { min_copper_edge_clearance: 0.2, min_clearance: 0.15 } } } } });
-  assert.equal(r.gap, 254000);
+  assert.equal(r.gap, 150000);
   assert.equal(r.edge, 200000);
-  assert.equal(r.rules.values.clearance_mm, 0.254);
+  assert.equal(r.rules.values.clearance_mm, undefined);
+  assert.equal(r.rules.clearance, undefined);
   assert.deepEqual(r.rules.values.source_kicad.connect_pads, ["connect_pads", ["clearance", "0.254"]]);
   assert.equal(r.plan.thermals![0].pattern, "ortho");
   assert.equal(r.plan.thermals![0].width, 400000);
 });
 
 test("零间距、缺省、无效输入和过大间距分别处理", async t => {
-  assert.equal((await prepare(t, { gap: "0" })).rules.clearance, 0);
+  const zero = await prepare(t, { gap: "0" });
+  assert.equal(zero.rules.clearance, undefined);
+  assert.equal(zero.gap, 200000);
+  assert.deepEqual(zero.rules.values.source_kicad.connect_pads, ["connect_pads", ["clearance", "0"]]);
   const r = await prepare(t, {});
   assert.equal(r.rules.clearance, undefined);
   assert.equal(r.gap, 200000);
@@ -79,7 +83,7 @@ test("铜区不得放宽工程最小间距和网类规则", async t => {
   const project = { board: { design_settings: { rules: { min_clearance: 0.32 } } },
     net_settings: { classes: [{ name: "Default", clearance: 0.21 }] } };
   assert.equal((await prepare(t, { gap: "0.1", project })).gap, 320000);
-  assert.equal((await prepare(t, { gap: "0.508", project })).gap, 508000);
+  assert.equal((await prepare(t, { gap: "0.508", project })).gap, 320000);
 });
 
 test("焊盘角度优先于形状，直连与隔离不生成热桥", async t => {
@@ -94,14 +98,15 @@ test("焊盘角度优先于形状，直连与隔离不生成热桥", async t => 
 });
 
 test("铜区间距跨越不同网类时不降低更严格的规则", async t => {
-  // SIG 的 0.42 mm 不能被 GND 铜区的 0.254 mm 全局覆盖。
+  // SIG 的 0.42 mm 直接来自网类矩阵，GND 铜区的 0.254 mm 仅保留为来源快照。
   const project = { net_settings: {
     classes: [{ name: "Default", clearance: 0.2 }, { name: "Signal", clearance: 0.42 }],
     netclass_assignments: { SIG: "Signal" },
   } };
   const r = await prepare(t, { gap: "0.254", project });
   assert.equal(r.gap, 420000);
-  assert.ok(r.stats.notes.some(n => n.includes("最严值")));
+  assert.ok(!r.stats.notes.some(n => n.includes("最严值")));
+  assert.equal(r.rules.values.clearance_mm, undefined);
 });
 
 test("显式热桥角度保留到焊盘，非法值拒绝", async t => {

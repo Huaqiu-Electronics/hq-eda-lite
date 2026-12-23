@@ -38,31 +38,12 @@ function indexDirections(ctx: WriteCtx) {
 /** 生成 Lite 已支持的铜区字段，不改写原始表达式或已有填充多边形。 */
 export function importedZoneRules(ctx: WriteCtx) {
   const directions = indexDirections(ctx);
-  const { setup, netClasses } = ctx.src;
-  // 显式 clearance_mm 会跳过矩阵。工程有独立网类时，不能放宽较严的异网约束。
-  const assigned = netClasses.filter(n => n.hasClearance && n.netNames.some(name => ctx.nets.idByName.has(name)));
-  const defaultGap = netClasses.find(n => n.name === "Default" && n.hasClearance)?.clearanceMm
-    ?? (setup.hasClearance ? setup.clearanceMm : undefined);
-  const gaps = assigned.map(n => n.clearanceMm);
-  if (defaultGap != null) gaps.push(defaultGap);
-  const upper = Math.max(0, ...gaps);
-  const lower = Math.min(defaultGap ?? 0.2, ...gaps);
   const warnings = new Set<string>();
 
   return (zone: KicadZone, net: number, layer: number) => {
     if (zone.isTeardrop) return {};
-    const raw = zone.rules.clearance_mm as number | undefined;
-    let clearance = raw;
-    if (raw != null && raw < upper) {
-      // 全部约束都更严时保留逐对象查询。交错时单个标量无法表达不同的下限。
-      clearance = raw <= lower ? undefined : upper;
-      if (clearance != null && !warnings.has("clearance")) {
-        ctx.stats.notes.push("KiCad 铜区间距介于多个网类间距之间，按最严值写出，请复核异网间距");
-        warnings.add("clearance");
-      }
-    }
     const thermal = zone.rules.thermal as Thermal | undefined;
-    if (!thermal) return { clearance_mm: clearance };
+    if (!thermal) return {};
     const result = { ...thermal };
     for (const kind of ["through", "smd"] as const) {
       if (!["diag", "ortho"].includes(thermal[kind].pattern)) continue;
@@ -77,6 +58,6 @@ export function importedZoneRules(ctx: WriteCtx) {
         warnings.add(key);
       }
     }
-    return { clearance_mm: clearance, thermal: result };
+    return { thermal: result };
   };
 }
