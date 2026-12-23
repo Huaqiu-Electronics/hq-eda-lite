@@ -598,9 +598,9 @@ export function parseAltiumArcs(
     // 2.121→1.909 是 359.79° 开弧（GND 圆环留缺口），也不是整圆。
     const span = (((arc.endDeg - arc.startDeg) % 360) + 360) % 360;
     arc.fullCircle = span < 1e-6 || span >= 360 - 1e-6;
-    // 先保留丝印整圆的原始 AU 精度，避免起点被两次取整。
+    // 先保留丝印弧的原始 AU 精度，避免起点被两次取整。
     const overlay = arc.altiumLayer === 33 || arc.altiumLayer === 34;
-    const length = overlay && arc.fullCircle && !arc.keepout ? auToMmFlash : auToMm;
+    const length = overlay && !arc.keepout ? auToMmFlash : auToMm;
     arc.cxMm = length(rdI32(b, 13));
     arc.cyMm = length(rdI32(b, 17));
     arc.radiusMm = length(rdI32(b, 21));

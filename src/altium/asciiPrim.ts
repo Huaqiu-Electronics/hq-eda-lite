@@ -653,10 +653,10 @@ export function commitAsciiArc(
     maskModeTok === "manual" ? 2 : maskModeTok === "rule" ? 1 : 0;
   const fullCircle = span < 1e-6 || span >= 360 - 1e-6;
   const keepout = asciiBool(props.get("KEEPOUT") ?? "") || layer === 56;
-  // 同 Arcs6，丝印整圆的圆心及半径要保留到写表时统一换算。
-  const circle = (layer === 33 || layer === 34) && fullCircle && !keepout;
-  const coord = circle ? asciiCoordMmFlash : asciiCoordMm;
-  const radiusMm = (circle ? asciiLenMmFlash : asciiLenMm)(props.get("RADIUS") ?? "");
+  // 同 Arcs6，丝印弧的圆心及半径要保留到写表时统一换算。
+  const overlay = (layer === 33 || layer === 34) && !keepout;
+  const coord = overlay ? asciiCoordMmFlash : asciiCoordMm;
+  const radiusMm = (overlay ? asciiLenMmFlash : asciiLenMm)(props.get("RADIUS") ?? "");
   if (radiusMm <= 0) return false;
   arcs.push({
     cxMm: coord(props, "X"),

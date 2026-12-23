@@ -1,4 +1,4 @@
-import type { AltiumBoard, AltiumLine, AltiumPt } from "../types.js";
+import type { AltiumArc, AltiumBoard, AltiumLine, AltiumPt, AltiumSheet } from "../types.js";
 import { AltiumFontType, AltiumStrokeFont } from "../types.js";
 import { isAltiumCopperLayer, LayerType, mapAltiumLayerId, mmToStore } from "../layers.js";
 import { TableId, WriteCtx } from "./context.js";
@@ -53,6 +53,33 @@ export function writeLine(
   ctx.stats.lineWritten++;
 }
 
+/** 将丝印开弧按图纸原点投影。缺原点或投影退化时，由调用方保留源几何。 */
+function projectOpenArc(arc: AltiumArc, sheet: AltiumSheet) {
+  const origin = sheet.originAu;
+  if (!origin || arc.keepout || (arc.altiumLayer !== 33 && arc.altiumLayer !== 34)) return;
+  const au = (mm: number) => Math.round(mm * 10000 / 0.0254);
+  const r = au(arc.radiusMm);
+  const x = au(arc.cxMm) - origin.x;
+  const y = au(arc.cyMm) - origin.y;
+  // 同 V5 llround，先在源整数网格上构造两个端点，负半格远离零取整。
+  const round = (v: number) => Math.sign(v) * Math.round(Math.abs(v));
+  const offset = (deg: number) => {
+    const a = deg * (Math.PI / 180);
+    return { dx: round(r * Math.cos(a)), dy: round(r * Math.sin(a)) };
+  };
+  const start = offset(arc.startDeg);
+  const end = offset(arc.endDeg);
+  const x1 = sheet.xMm + auToMmTrack(x + start.dx);
+  const y1 = sheet.yMm + auToMmTrack(y + start.dy);
+  const x2 = sheet.xMm + auToMmTrack(x + end.dx);
+  const y2 = sheet.yMm + auToMmTrack(y + end.dy);
+  // IJ 是起点到圆心的向量，独立取整，不能用两个投影点相减。
+  const i = auToMmTrack(-start.dx);
+  const j = auToMmTrack(-start.dy);
+  if ((x1 === x2 && y1 === y2) || (!i && !j)) return;
+  return { x1, y1, x2, y2, cxMm: x1 + i, cyMm: y1 + j, radiusMm: Math.hypot(i, j) };
+}
+
 export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
   const copper = ctx.copper;
   const stackCu = src.stack.copper;
@@ -105,10 +132,16 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
       x2 = arc.cxMm - arc.radiusMm;
       y2 = arc.cyMm;
     } else {
-      x1 = arc.cxMm + arc.radiusMm * Math.cos(rad(arc.startDeg));
-      y1 = arc.cyMm + arc.radiusMm * Math.sin(rad(arc.startDeg));
-      x2 = arc.cxMm + arc.radiusMm * Math.cos(rad(arc.endDeg));
-      y2 = arc.cyMm + arc.radiusMm * Math.sin(rad(arc.endDeg));
+      const projected = projectOpenArc(arc, src.sheet);
+      if (projected) {
+        ({ x1, y1, x2, y2 } = projected);
+        arc = { ...arc, cxMm: projected.cxMm, cyMm: projected.cyMm, radiusMm: projected.radiusMm };
+      } else {
+        x1 = arc.cxMm + arc.radiusMm * Math.cos(rad(arc.startDeg));
+        y1 = arc.cyMm + arc.radiusMm * Math.sin(rad(arc.startDeg));
+        x2 = arc.cxMm + arc.radiusMm * Math.cos(rad(arc.endDeg));
+        y2 = arc.cyMm + arc.radiusMm * Math.sin(rad(arc.endDeg));
+      }
     }
     const minX = Math.min(x1, x2, arc.cxMm - arc.radiusMm);
     const minY = Math.min(y1, y2, arc.cyMm - arc.radiusMm);
