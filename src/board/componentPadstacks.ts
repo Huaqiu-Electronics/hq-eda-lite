@@ -16,7 +16,7 @@ import {
 } from "./padOutline";
 import { writePadGeometryContour } from "./padContour";
 import { conductorLayers } from "./layerSpan";
-import { normalizePadShape } from "./pinGeometry";
+import { normalizePadShape, padstackXmlBody } from "./pinGeometry";
 
 function stackRows(board: BoardEdit, id: string) {
   const stack = board.table("padstack_def").lookup("id", id)[0];
@@ -356,7 +356,7 @@ export function editComponentPadstacks(
       root ||
       (stack.raw_definition?.trim()
         ? parseFootprintXml(
-            "<Footprint>" + stack.raw_definition + "</Footprint>",
+            "<Footprint>" + padstackXmlBody(stack.raw_definition) + "</Footprint>",
           )
         : undefined);
     const matches =
