@@ -1,4 +1,5 @@
 /** 按同层同网独立实铜的完整覆盖关系归一 ACTUAL 矩形和长圆开窗。 */
+import { voidCirclePoint } from "./ring16.js";
 import { mmToStore } from "./layers.js";
 import type { AllegroBoard, AllegroPoly, AllegroPt } from "./types.js";
 
@@ -100,11 +101,11 @@ function diskKey(ring: AllegroPt[]): string | undefined {
   const a = ring[0]!;
   if (!a.isArc || !(a.radiusMm > 0)) return;
   for (const [i,p] of ring.entries()) {
-    const angle = 2 * Math.PI * (i % 3) / 3;
+    const expected = voidCirclePoint(a.cxMm,a.cyMm,a.radiusMm,i);
     if (!p.isArc || p.clockwise || p.cxMm !== a.cxMm || p.cyMm !== a.cyMm ||
         p.radiusMm !== a.radiusMm || p.widthMm !== a.widthMm ||
-        mmToStore(p.xMm) !== mmToStore(a.cxMm + a.radiusMm * Math.cos(angle)) ||
-        mmToStore(p.yMm) !== mmToStore(a.cyMm + a.radiusMm * Math.sin(angle))) return;
+        mmToStore(p.xMm) !== mmToStore(expected.xMm) ||
+        mmToStore(p.yMm) !== mmToStore(expected.yMm)) return;
   }
   return [a.cxMm, a.cyMm, a.widthMm].join(":");
 }

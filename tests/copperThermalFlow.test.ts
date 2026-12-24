@@ -78,6 +78,25 @@ test("group minimum retracts all bridges; maximum limits selected directions", (
   assert.equal(math.contains(limited.curves, { x: 2000000, y: 2600000 }), false);
 });
 
+test("each thermal bridge avoids the same-net isolation of neighboring thermal pads", () => {
+  const make = (id: string, y: number): CopperThermal => {
+    const center = { x: 2000000, y };
+    return {
+      id, center, body: rect(center.x - 875000, center.y - 225000, 1750000, 450000),
+      shape: { x: center.x, y: center.y, w: 1750000, h: 450000, angle: 0, shape: "rect" },
+      w: 1750000, h: 450000, gap: 200000, width: 500000, angle: 0,
+      pattern: "ortho", min: 0, max: 4,
+    };
+  };
+  const upper = make("71", 2000000), lower = make("72", 2650000);
+  const input = { ...plan(upper), thermals: [upper, lower] };
+  const result = new CopperNativeRun().run(input);
+  assert.deepEqual(result.report.thermal.map(row => [row.source, row.count]), [["71", 1], ["72", 1]]);
+  // 两焊盘净距恰为 0.2 mm；0.5 mm 横桥比 0.45 mm 焊盘每侧宽 0.025 mm，必须被相邻隔离区否决。
+  assert.equal(math.contains(result.curves, { x: 2600000, y: 2250000 }), false);
+  assert.equal(math.contains(result.curves, { x: 2600000, y: 2400000 }), false);
+});
+
 test("final bridge landings root ordinary islands without re-closing after island filtering", () => {
   const input = plan();
   input.base.push(...rect(5000000, 0, 1000000, 1000000));

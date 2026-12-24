@@ -1,3 +1,9 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { loadProject } from "../orm";
+import { convertAltiumPcbToHqpcbx } from "../src/altium/convert";
+import { projectToAltiumProfileComparison, projectToGerberFiles } from "../src/export/toGerbv";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { emptyAltiumBoard } from "../src/altium/types";
@@ -51,4 +57,33 @@ test("a filled cutout on the keepout layer uses the source arc resolution", () =
   // 0.6 mm 半圆在 0.0127 mm 外切误差下包含 8 个切线交点和两个端点。
   assert.equal(saved.rows("area_figure")[0]!.figure_name, "board_cutout");
   assert.equal(saved.rows("area_figure_segment").length, 12);
+});
+
+test("reopen a padless board and compare a split ASCII Profile without altering fabrication files", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "profile-contract-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pcbPath = path.join(dir, "empty.PcbDoc");
+  const hqpcbxPath = path.join(dir, "empty.hqpcbx");
+  // 顶点表分散于多条 Board 记录。首笔绝对 X 为零，但相对于图纸原点不为零。
+  const vertices = [[0, 10], [0, 400], [600, 400], [600, 10], [0, 10]];
+  const source = ["|RECORD=Board|ORIGINX=300mil|ORIGINY=100mil",
+    ...vertices.map(([x, y], i) => "|RECORD=Board|KIND" + i + "=0|VX" + i + "=" + x + "mil|VY" + i + "=" + y + "mil")
+  ].join("\r\n");
+  fs.writeFileSync(pcbPath, source);
+  convertAltiumPcbToHqpcbx({ pcbPath, hqpcbxPath, overwrite: true });
+  const project = loadProject(hqpcbxPath);
+  const regular = projectToGerberFiles(project, { vendor: "auto" });
+  const { manufacturing, comparison } = projectToAltiumProfileComparison(project, pcbPath);
+  assert.deepEqual(manufacturing, regular);
+  assert.equal(comparison.name, "BoardOutline.comparison.txt");
+  assert.match(comparison.text, /^G04 COMPARISON ONLY - NOT FOR FABRICATION\*/);
+  assert.match(comparison.text, /\nY-228600D02\*\nY762000D01\*/);
+  assert.deepEqual(regular.files.map(f => f.name), ["BoardOutline.GKO"]);
+  assert.match(regular.files[0].data.toString(), /G01X0+Y0*254000D02\*/);
+
+  // 同一份已重开工程不能接收其他版本的原点或轮廓，哪怕只偏离一格 AU。
+  fs.writeFileSync(pcbPath, source.replace("300mil", "300.0001mil"));
+  assert.throws(() => projectToAltiumProfileComparison(project, pcbPath), /原点/);
+  fs.writeFileSync(pcbPath, source.replace("600mil", "600.0001mil"));
+  assert.throws(() => projectToAltiumProfileComparison(project, pcbPath), /顶点不符/);
 });

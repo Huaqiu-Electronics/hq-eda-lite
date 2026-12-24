@@ -725,6 +725,45 @@ function projectToGerberFiles(
   return { files };
 }
 
+/**
+ * 显式的 AD 指令兼容验收。转换后的轮廓会合并重复顶点、拆开弧尾直线，
+ * 无法从几何唯一恢复源表顺序，故须提供本通路对应的原 PcbDoc。
+ * 先正常出片，再逐笔核对 X36 工程轮廓和源顶点，任何不一致均拒绝复现。
+ * 比对文本可能含省轴或不等半径弧，始终与可交付的 files 分开。
+ */
+export function projectToAltiumProfileComparison(proj: ProjectTables, pcbDoc: string) {
+  // 空板也有 AD 导入器写入的整数原点，不能依靠焊盘栈命名来判断来源。
+  const origin = altiumStrokeOrigin(proj);
+  if (!origin) throw Error("需要带图纸原点的 AD 工程");
+
+  // 仅在显式请求时加载读取器。二进制和 ASCII 各自只读自己的 Board 记录。
+  const { isAltiumAsciiPcbDoc } = require("../altium/scan") as typeof import("../altium/scan");
+  let record: string;
+  if (isAltiumAsciiPcbDoc(pcbDoc)) {
+    const fs = require("node:fs") as typeof import("node:fs");
+    const rows = fs.readFileSync(pcbDoc, "latin1").match(/^\|RECORD=Board\|[^\r\n]*/gm);
+    // ASCII 会按属性分成多条 Board 记录，合并后由解析器检查重复和缺失的顶点。
+    if (!rows?.length) throw Error("缺少 ASCII Board 记录");
+    record = rows.join("|");
+  } else {
+    const { AltiumCfb } = require("../altium/cfb") as typeof import("../altium/cfb");
+    const cfb = new AltiumCfb();
+    cfb.open(pcbDoc);
+    const data = cfb.stream("Board6/Data");
+    if (data.length < 4 || data.readUInt32LE(0) > data.length - 4) throw Error("Board6 被截断");
+    record = data.toString("latin1", 4, 4 + data.readUInt32LE(0)).replace(/\0+$/, "");
+  }
+
+  const manufacturing = projectToGerberFiles(proj, { vendor: "auto" });
+  const outlines = manufacturing.files.filter(f => f.name === "BoardOutline.GKO");
+  if (outlines.length !== 1) throw Error("需要唯一的工程板框文件");
+  const { comparisonProfile } = require("@huaqiu/js-gerbv/lib/altium-profile-comparison.js") as {
+    comparisonProfile(record: string, origin: { x: number; y: number }, exported: string): string;
+  };
+  const text = comparisonProfile(record, origin, outlines[0].data.toString("ascii"));
+  return { manufacturing, comparison: { name: "BoardOutline.comparison.txt", text } };
+}
+
 export {
   projectToGerberFiles,
   projectToGerbvLayers,

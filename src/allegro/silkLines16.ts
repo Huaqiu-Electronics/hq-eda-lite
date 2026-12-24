@@ -17,6 +17,8 @@ export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units">, st
   const root = u32(data, 0x5c);
   const heads = new Map<number, number>();
   const lines = new Map<number, number>(), edges = new Map<number, number>();
+  // 同一段键可能出现在其他载荷中。仅冲突键按 LINE 回指分桶，同父重键仍拒绝。
+  const byOwner = new Map<number,Map<number,number>>();
   const put = (map: Map<number, number>, key: number, at: number) => {
     if (key) map.set(key, map.has(key) ? -1 : at);
   };
@@ -26,7 +28,17 @@ export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units">, st
     if ((h & 0xffff) === 0x2d && owners.has(id) && (!compKeys?.has(id) || compKeys.get(id) === u32(data,i+12)) &&
         i + 40 + shift*2 <= data.length) put(heads, id, u32(data, i + 36 + shift*2));
     if ((h & 0xffff) === 0x14) put(lines, id, i);
-    if ((h >= 0x15 && h <= 0x17) || h === 1 || h === 0x40000001) put(edges, id, i);
+    if (id && ((h >= 0x15 && h <= 0x17) || h === 1 || h === 0x40000001)) {
+      const previous = edges.get(id);
+      if (previous === undefined) edges.set(id,i);
+      else {
+        if (previous >= 0) {
+          byOwner.set(id,new Map([[u32(data,previous+12),previous]]));
+          edges.set(id,-1);
+        }
+        put(byOwner.get(id)!,u32(data,i+12),i);
+      }
+    }
   }
   const mm = (v: number) => board.units.rawToMm(v);
   const point = (at: number) => ({ ...emptyPt(), xMm: mm(i32(data, at)), yMm: mm(i32(data, at+4)) });
@@ -37,7 +49,7 @@ export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units">, st
     const id = u32(data, at + 4), seen = new Set<number>(), result: AllegroGfx[] = [];
     let key = u32(data, at + 20 + shift);
     while (key !== id) {
-      const i = edges.get(key) ?? -1;
+      const i = byOwner.get(key)?.get(id) ?? edges.get(key) ?? -1;
       if (i < 0 || i + 40 + shift > data.length || seen.has(key) || u32(data, i + 12) !== id) return [];
       seen.add(key);
       const raw = i32(data, i + 20 + shift);
@@ -54,7 +66,7 @@ export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units">, st
         b.radiusMm = mm(arc.r);
         b.clockwise = h === 0x40000001;
       }
-      if (widthMm > 0) result.push({ layerIndex: 0, use: film?.use ?? "silk", onBottom, widthMm,
+      if (widthMm > 0) result.push({ layerIndex: film?.copperLayer ?? 0, use: film?.use ?? "silk", onBottom, widthMm,
         closed: false, filled: false, placedLine: true, pts: [a, b], placeWith: film?.use === "assembly" ? "film" : pkg ? "side+all" : undefined });
       key = u32(data, i + 8);
     }
@@ -116,6 +128,8 @@ export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units">, st
         }
       } else if (h === 0xfd010014) {
         for (const film of outlineFilms) {
+          // 板级 LINE 已由胶片轮廓发布，铜片只补投影经过归属校验的放置实例。
+          if (film.use === "etch" && !pkg) continue;
           for (const g of path(at, film.onBottom, false, film)) pending.push(g);
         }
       }

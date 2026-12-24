@@ -60,8 +60,11 @@ export class ThermalGeometry {
     counts.candidates = 0;
     if (!pads.length) return { curves: ordinary, roots: [] as CurveSet, report: [] as { source: string; count: number; min: number; max: number; ok: boolean }[] };
     const routes = new CopperRouteLimits(this.clip, limits);
-    const groups: ThermalGroup[] = pads.map(pad => {
-      const grown = this.shape.expand(pad, 0), window = this.window(pad, grown, minWidth);
+    const sources = pads.map((pad, owner) => ({ pad, owner, grown: this.shape.expand(pad, 0) }));
+    const isolation = sources.flatMap(source => source.grown.map(region => ({ owner: source.owner, region })));
+    const isolationIndex = new BoxIndex(isolation.map(source => this.math.ringBox(source.region.outer)));
+    const groups: ThermalGroup[] = sources.map(({ pad, owner, grown }) => {
+      const window = this.window(pad, grown, minWidth);
       stamp("window_ms");
       const nearby = this.local(ordinary, window);
       stamp("ordinary_query_ms");
@@ -69,7 +72,14 @@ export class ThermalGeometry {
       stamp("ordinary_clip_ms");
       const permitted = this.local(safe, window);
       stamp("safe_query_ms");
-      const allowed = this.clip.run("intersection", window, permitted);
+      let allowed = this.clip.run("intersection", window, permitted);
+      // 自己的热桥必须穿过自己的隔离环，但不能借此进入相邻热焊盘的同网隔离区。
+      // ThermalPad 不在普通障碍集合中，因此需要在逐焊盘许可域里补上其他热焊盘。
+      const siblings = [...new Set(window.flatMap(region =>
+        isolationIndex.query(this.math.ringBox(region.outer))))]
+        .filter(index => isolation[index].owner !== owner)
+        .map(index => isolation[index].region);
+      if (siblings.length) allowed = this.clip.run("difference", allowed, siblings);
       stamp("safe_clip_ms");
       const spokes: Spoke[] = [];
       const directions = this.directions(pad);

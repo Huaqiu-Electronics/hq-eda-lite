@@ -208,6 +208,10 @@ export interface AllegroGfx {
    */
   filmMember172?: boolean;
   placementMember?: boolean;
+  /** 临时孔标序号只用于建立父子关系，孔心是所有笔画的原点。 */
+  drillGroup?: number;
+  drillXMm?: number;
+  drillYMm?: number;
   filmMember16?: boolean;
   fabSheet?: number;
   placementAll?: boolean;
@@ -215,6 +219,8 @@ export interface AllegroGfx {
 }
 
 export interface AllegroText {
+  drillLetter?: boolean;
+  drillGroup?: number;
   filmMember16?: boolean;
   fabSheet?: number;
   placementAll?: boolean;

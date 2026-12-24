@@ -142,3 +142,39 @@ test("overlay open arcs store independent XY and IJ across zero degrees", async 
       ["25579610", "25220400", "25579610", "25579610", "25400000", "25400010", "0"]);
   }
 });
+
+test("overlay tracks and arcs quantize the aperture once in source AU", async () => {
+  const { commitAsciiArc, commitAsciiTrack } = await import("../src/altium/asciiPrim.js");
+  const { parseAltiumArcs } = await import("../src/altium/primScan.js");
+  // 两侧的近格值要分别保留。铜线、禁布和缺省笔宽不走丝印光圈换算。
+  for (const [layer, number, keepout, width, expected] of [
+    ["TOPOVERLAY", 33, false, 59100, 0.15011],
+    ["BOTTOMOVERLAY", 34, false, 59800, 0.15189],
+    ["TOPOVERLAY", 33, false, 6538, 0.01661],
+    ["TOP", 1, false, 59100, 0.1501],
+    ["BOTTOMOVERLAY", 34, true, 59800, 0.1519],
+    ["TOPOVERLAY", 33, false, 0, 0.15],
+  ] as const) {
+    const props = new Map([["LAYER", layer], ["WIDTH", (width / 10000) + "mil"],
+      ["KEEPOUT", keepout ? "TRUE" : "FALSE"], ["RADIUS", "10mil"], ["ENDANGLE", "90"]]);
+    const tracks: Parameters<typeof commitAsciiTrack>[2] = [];
+    assert.ok(commitAsciiTrack(props, [], tracks, { maxMidIdx: 0, hasBottom: false }));
+    assert.equal(tracks[0]!.widthMm, expected);
+    const src = emptyAltiumBoard();
+    assert.ok(commitAsciiArc(props, [], src.arcs));
+    // Arcs6 的半径和线宽分属两个字段，线宽既不随原点变化也不应改变半径。
+    const record = Buffer.alloc(50);
+    record[0] = 1;
+    record.writeUInt32LE(45, 1);
+    const body = record.subarray(5);
+    body[0] = number;
+    body[2] = keepout ? 2 : 0;
+    body.writeUInt16LE(0xffff, 3);
+    body.writeInt32LE(100000, 21);
+    body.writeDoubleLE(90, 33);
+    body.writeInt32LE(width, 41);
+    parseAltiumArcs(record, [], src.arcs, null);
+    assert.deepEqual(src.arcs.map(arc => arc.widthMm), [expected, expected]);
+    assert.deepEqual(src.arcs.map(arc => arc.radiusMm), [0.254, 0.254]);
+  }
+});

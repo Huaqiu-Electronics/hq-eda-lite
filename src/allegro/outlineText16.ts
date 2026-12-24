@@ -43,6 +43,8 @@ export function readOutlineText16(data: Buffer, start: number, units: AllegroUni
   const pinTexts = view && (films.has(0xf101) || films.has(0xf001));
   const pins = new Map<number,number>();
   const defs = new Map<number,number>();
+  // 延后核验两处冲突的包装，允许 STR 在包装之前出现。
+  const pairs = new Map<number,readonly [number,number]>();
   const pages = pointerPages(data,start);
   for (let i = start; i + 24 <= data.length; i += 4) {
     const h = u32(data, i), kind = h & 0xffff;
@@ -61,7 +63,7 @@ export function readOutlineText16(data: Buffer, start: number, units: AllegroUni
       continue;
     }
     // PIN 实例的 +52 是独立的文字首键，+20 和 +24 分别是下一引脚和所属放置。
-    if (pinTexts && (h & 0xffffff) === 0x0c0032 && i+56 <= data.length) {
+    if ((h & 0xffffff) === 0x0c0032 && i+56 <= data.length) {
       const id = u32(data,i+4);
       if (id) pins.set(id,pins.has(id) ? -1 : i);
       continue;
@@ -74,14 +76,33 @@ export function readOutlineText16(data: Buffer, start: number, units: AllegroUni
     if (kind === 0x30 && !u32(data, i+12)) continue;
     // 图形文字必须有图层类。无类的 0x30 数值也能出现在索引数组中，不能占用包装键。
     if (kind === 0x30 && !(h & 0xff0000)) continue;
-    // STR 键的低位可能恰为 0x30。包装与字串互指时，键所在字不是另一条包装。
-    if (kind === 0x30 && i >= start+4 && (u32(data,i-4) & 65535) === 0x31) {
-      const wrap = links.get(u32(data,i+4)) ?? -1;
-      if (wrap >= 0 && u32(data,wrap)+1 === u32(data,i-4) && u32(data,wrap+12) === h) continue;
-    }
     const dest = kind === 0x31 || etch ? strings : links;
     const id = u32(data, i + 4);
-    if (id) dest.set(id, dest.has(id) ? -1 : i);
+    if (!id) continue;
+    const prev = dest.get(id);
+    if (dest === links && prev !== undefined) {
+      if (prev >= 0 && kind === 0x30 && (u32(data,prev)&65535) === 0x30) pairs.set(id,[prev,i]);
+      else pairs.delete(id);
+    }
+    dest.set(id,prev === undefined ? i : -1);
+  }
+  // 键字也可能长得像 0x30。只有其所属记录能独立验证时才剔除。
+  function embedded(at: number, other: number) {
+    const key = u32(data,at);
+    if (at >= start+40 && instances.get(u32(data,at-36)) === at-40) {
+      const pin = pins.get(key) ?? -1;
+      return pin >= 0 && u32(data,pin+24) === u32(data,at-36);
+    }
+    if (at < start+4) return false;
+    const tag = u32(data,at-4);
+    // 属性的 next 恰是该包装键。字串则须同层互指，原点逐字相同。
+    if ((tag&65535) === 3) return links.get(key) === at-4;
+    return other+32 <= data.length && tag === u32(data,other)+1 && u32(data,other+12) === key &&
+      u32(data,at+8) === u32(data,other+24) && u32(data,at+12) === u32(data,other+28);
+  }
+  for (const [key,[a,b]] of pairs) {
+    const left = embedded(a,b), right = embedded(b,a);
+    if (left !== right) links.set(key,left ? b : a);
   }
   if (data.length < 0xdc || !strings.size) return [];
   // 以 +0xd8 首键遍历到 +0xd4 尾键，链上只允许一份字表。

@@ -98,6 +98,10 @@ export class FullContact {
       } else {
         if (!object.center) throw new Error("copper.full_origin_missing");
         if (this.state(material, object.center) >= 0) continue;
+        // 铜区边界允许穿过 Full 焊盘：圆心可以在 BASE 外，只要焊盘本体与普通铜有正面积接触。
+        // 只接受真实本体交集；clearance 包络相切仍进入后续失连处理。
+        const nearby = this.measure("body_local_query_ms", () => this.local.near(material, object.body));
+        if (this.measure("body_intersection_ms", () => this.clip.run("intersection", object.body, nearby).length > 0)) continue;
         if (this.state(this.base, object.center) >= 0 && !this.touches(object, material, gap)) continue;
       }
       this.active.add(object);

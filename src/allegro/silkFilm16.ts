@@ -292,8 +292,14 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
   for (const [layer,raw] of etchWidths) {
     if (raw >= 0) widths.set(`ETCH/${layer}`,raw / board.units.unitsDiv);
   }
-  if (selected.size) {
-    const shapes = readFilmShapes16(data, start, board.units).filter(p => p.layerIndex === kSubDesignOut);
+  if (selected.size || board.filmOutlineByLayer.some(Boolean)) {
+    const allShapes = readFilmShapes16(data, start, board.units);
+    // 板级形状存在时，机械扫描只收板级 LINE。实例 FD01 线另按铜片声明展开。
+    if (allShapes.length) for (const [copperLayer,raw] of etchWidths) {
+      if (!board.filmOutlineByLayer[copperLayer] || raw < 0) continue;
+      outlineFilms.push({use:"etch",onBottom:false,copperLayer,widthMm:board.units.rawToMm(raw)});
+    }
+    const shapes = allShapes.filter(p => p.layerIndex === kSubDesignOut);
     for (const {use, onBottom, layerIndex, raw, codes} of selected.values()) {
       if (raw < 0) continue;
       let widthMm = board.units.rawToMm(raw);

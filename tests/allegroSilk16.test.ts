@@ -51,6 +51,22 @@ function placedSource() {
   return b;
 }
 
+test("已放置实例的 OUTLINE 只按显式铜层出片，不重复板级线", () => {
+  const b = placedSource();
+  put(b,336,0xfd010014);
+  const read = () => silkLines16(b,{units},192,new Set([92]),new Map(),
+    [{use:"etch",onBottom:false,copperLayer:3,widthMm:0.15}]);
+  const g = read()[0]!;
+  assert.deepEqual([g.use,g.layerIndex,g.widthMm,g.pts[1]!.clockwise],["etch",3,0.025,true]);
+  put(b,412,0);
+  assert.equal(read()[0]!.widthMm,0.15);
+  // 将同一条 LINE 迁回板级链，不能再作为实例发布。
+  put(b,292,92);
+  put(b,0x5c,101,93);
+  put(b,344,101,101);
+  assert.deepEqual(read(),[]);
+});
+
 test("Native16 placed silk retains thin strokes, signed coordinates and the original directed arc", () => {
   const b = placedSource();
   const { lines } = run(b);
@@ -510,6 +526,26 @@ test("17.2 PIN mask excludes only that side's VIA slot and requires an intact gr
   assert.deepEqual(slots(b),[0,-1,-2,-3,-4]);
 });
 
+test("17.2 放置键重名时按 FDEF 验证，定义相同的冲突仍拒绝", () => {
+  const b = filmSource([0xfd01,0xfb0d,0xf709],10);
+  put(b,0,0x140400);
+  put(b,496,0x2d,150,0,177);
+  put(b,548,151);
+  put(b,600,0xf7090030,151,150,150,0,0x30001,0,152,0,0,1500,-500,0,90000);
+  put(b,660,0xf7090031,152,151,1500,-500,0x30000,0x3241);
+  put(b,724,0x80036,170,0,0,1);
+  put(b,764,700,500,200,0,0,100);
+  put(b,852,0x2d,150,0,178);
+  function labels() {
+    const board = { ...run(b).board, gfx:[], texts:[], vias:[], comps:[{key:150,definitionKey:177}] } as unknown as import("../src/allegro/types.js").AllegroBoard;
+    projectFilms172(b,192,board);
+    return board.texts.map(t=>t.text);
+  }
+  assert.deepEqual(labels(),["A2"]);
+  put(b,864,177);
+  assert.deepEqual(labels(),[]);
+});
+
 test("17.2 outline uses LINE +24 and exact edge widths; STR_WRAP strips its terminator", () => {
   const b = filmSource([0xfd01,0xfb0d,0xf709],10);
   put(b,0,0x140400);
@@ -580,4 +616,73 @@ test("空钢网槽不按名称展开，也不缩放铜 FIG22", () => {
     assert.equal(pin!.stackName,name);
     assert.deepEqual(pin!.layerGeometries.map(g => g.layerIndex),[0]);
   }
+});
+
+test("LINE 只接收唯一回指本父键的段，重复同父拒绝整链", () => {
+  const b = placedSource();
+  const read = () => silkLines16(b,{units},192,new Set([92]),new Map());
+  const original = read();
+  assert.equal(original.length,1);
+  // 即使另一个载荷含相同的段头与段键，也必须保留原有向弧。
+  put(b,512,0x16,94,96,96);
+  assert.deepEqual(read(),original);
+  put(b,600,0x16,94,93,93);
+  assert.deepEqual(read(),[]);
+});
+
+test("模式 2 的闭合边框和独立填充线按源宽成组提交", () => {
+  const b = Buffer.alloc(1024);
+  put(b,0,0x131504);
+  put(b,0x54,100,101);
+  put(b,192,0xf1010028,101,100,100,0,0,0,0,110,120,2);
+  put(b,256,0x15,110,111,101,0,25,0,0,500,0);
+  put(b,296,0x16,111,112,101,0,25,500,0,0,500);
+  put(b,336,0x17,112,101,101,0,25,0,500,0,0);
+  // 填充线独立于外框，保留每段实际端点。
+  put(b,384,0xf1010020,120,101,121);
+  put(b,424,0x15,121,122,120,0,30,0,100,400,100);
+  put(b,464,0x15,122,120,120,0,35,0,200,300,200);
+  const read = () => drawingShapes16(b,192,{units},new Set(),
+    new Map([[0xf101,{use:"silk",onBottom:false,widthMm:0.15}]]));
+  const paths = read();
+  assert.deepEqual(paths.map(g=>g.widthMm),[0.025,0.025,0.025,0.03,0.035]);
+  assert.ok(paths.every(g=>!g.closed && !g.filled && g.pts.length===2));
+  assert.deepEqual(paths[4]!.pts.map(p=>[p.xMm,p.yMm]),[[0,0.2],[0.3,0.2]]);
+  // 异层、错父、自环、开口、缺线均不能退化成实填或部分出片。
+  for (const [at,value] of [[384,0xf0010020],[392,99],[472,122],[368,1],[396,120]] as const) {
+    const old = b.readUInt32LE(at);
+    put(b,at,value);
+    assert.deepEqual(read(),[]);
+    put(b,at,old);
+  }
+});
+
+test("文字链能区分 PIN 首键、属性键、先出现的 STR 键和真实重键", () => {
+  const b = placedSource();
+  put(b,0xd4,119,120);
+  put(b,512,0x80036,120,119,1);
+  put(b,548,500,400,100);
+  put(b,600,0xfa0d0030,95,92,96,0,0x01010001,-500,300);
+  put(b,660,0xfa0d0031,96,95,-500,300,3<<16);
+  b.write("C*",684);
+  const read = () => readOutlineText16(b,192,units,[],new Set([92]),new Map([["SILK_BOTTOM",0.12]])).map(t=>t.text);
+  // 实例 PIN 首键的下一字是文字首键。只有 PIN 回指正确才能排除假包装。
+  put(b,296,0x21510030,95,0,99);
+  put(b,768,0xc0032,0x21510030,0,0,0,92,92);
+  assert.deepEqual(read(),["C*"]);
+  put(b,792,93);
+  assert.deepEqual(read(),[]);
+  // 属性键后面恰好是下一包装的键。
+  put(b,296,0,0x16e20030);
+  put(b,832,0x1990003,0x16e20030,95,3,11);
+  assert.deepEqual(read(),["C*"]);
+  // 字串位于包装之前，须核对回指、图层和原点。
+  put(b,300,95);
+  put(b,832,0,0,0,0,0);
+  put(b,612,0x19830030);
+  b.copy(b,456,660,688);
+  put(b,460,0x19830030);
+  assert.deepEqual(read(),["C*"]);
+  b.copy(b,864,600,640);
+  assert.deepEqual(read(),[]);
 });
