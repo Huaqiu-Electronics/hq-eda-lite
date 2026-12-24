@@ -2001,18 +2001,30 @@ class LiteServer {
         // 工程锁贯穿冻结、计算与发布；外部文件变化必须拒绝旧快照。
         const hash = () => crypto.createHash("sha256").update(fs.readFileSync(source)).digest("hex");
         const before = hash();
+        const timingMs = { prepare: 0, repour: 0, publish: 0 };
         try {
           const results = await documents.computeEdit(source, db => {
+            const start = performance.now();
             const ids = body?.scope === "all" ? batch.list(db).map(row => String(row.id)) :
               multi ? body?.pourIds : [body?.pourId];
-            return batch.prepare(db, ids as string[], body?.minWidthMm);
+            const input = batch.prepare(db, ids as string[], body?.minWidthMm);
+            timingMs.prepare = performance.now() - start;
+            return input;
           }, async prepared => {
+            // 各层并行，整板重铺耗时只取计算阶段的墙钟时间。
+            const start = performance.now();
             const computed = await computeCopperLayers(prepared.sources, prepared.completed);
+            timingMs.repour = performance.now() - start;
             if (this.sessions?.get(rec.id) !== rec || rec.board !== source || hash() !== before)
               throw boardError(409, "铺铜期间工程已变更，请重新执行");
             return computed;
-          }, (db, prepared, computed) => batch.publish(db, prepared.sources, computed));
-          return multi ? { results, completed: results.length } : results[0];
+          }, (db, prepared, computed) => {
+            const start = performance.now();
+            const output = batch.publish(db, prepared.sources, computed);
+            timingMs.publish = performance.now() - start;
+            return output;
+          });
+          return multi ? { results, completed: results.length, timingMs } : { ...results[0], timingMs };
         } catch (error) {
           if (error instanceof Error && !("status" in error)) throw boardError(409, error.message);
           throw error;

@@ -83,6 +83,14 @@ export class CopperFillSvc {
       for (const hole of input.mechanicalHoles)
         plan.obstacles.push({ ...this.geometry.pad(hole, "NPTH", gap), mechanical: true });
     }
+    // 同一批次中走线实体宽度固定，间距只改变避让半径。
+    const trackBody = (item: typeof input.trackAnchors[number]) => {
+      const cached = inputCache?.trackBodies.get(item.id);
+      if (cached) return cached;
+      const body = this.geometry.trackAnchor({ ...item, clearanceDbu: 0 });
+      inputCache?.trackBodies.set(item.id, body);
+      return body;
+    };
     plan.contacts = [
       ...input.padAnchors.map(item => ({
         id: item.id, net, layer, kind: item.kind, center: { x: item.pad.x, y: item.pad.y },
@@ -96,7 +104,7 @@ export class CopperFillSvc {
       })),
       ...input.trackAnchors.map(item => ({
         id: item.id, net, layer, kind: "track" as const,
-        body: this.geometry.trackAnchor({ ...item, clearanceDbu: 0 }), clearance: item.clearanceDbu, baseClearance: item.baseClearanceDbu,
+        body: trackBody(item), clearance: item.clearanceDbu, baseClearance: item.baseClearanceDbu,
         connection: { pattern: "full" as const, min: 0, max: 0, width: 0, oversize: 0 }, source: { ...item },
       })),
     ];
@@ -106,13 +114,25 @@ export class CopperFillSvc {
     stamp("anchor_geometry_ms");
     plan.contacts.push(...input.trackObstacles.map(item => ({
       id: item.id, net: item.netId, layer, kind: "track" as const,
-      body: this.geometry.trackAnchor({ ...item, clearanceDbu: 0 }), clearance: item.clearanceDbu, baseClearance: item.baseClearanceDbu,
+      body: trackBody(item), clearance: item.clearanceDbu, baseClearance: item.baseClearanceDbu,
       connection: { pattern: "none" as const, min: 0, max: 0, width: 0, oversize: 0 }, source: { ...item },
     })));
-    plan.tracks = input.trackObstacles.map(track => this.geometry.track(track));
+    plan.tracks = input.trackObstacles.map(track => {
+      const result = this.geometry.track(track);
+      const edge = inputCache?.trackEdges.get(track.id);
+      if (edge) result.edge = edge;
+      else inputCache?.trackEdges.set(track.id, result.edge);
+      return result;
+    });
     stamp("track_geometry_ms");
     for (const { id: pinId, netId, kind, pad, drill, clearanceDbu, baseClearanceDbu, holeDbu, holeX, holeY, thermal } of input.padObstacles) {
-      const obstacle = { ...this.geometry.pad(pad, pinId, clearanceDbu), baseClearance: baseClearanceDbu };
+      let shape = inputCache?.padBodies.get(pad);
+      if (!shape) {
+        const { curves, sampledPad } = this.geometry.pad(pad, pinId, clearanceDbu);
+        shape = { curves, sampledPad };
+        inputCache?.padBodies.set(pad, shape);
+      }
+      const obstacle = { ...shape, clearance: clearanceDbu, baseClearance: baseClearanceDbu };
       plan.contacts.push({ id: pinId, net: netId, layer,
         kind,
         center: { x: pad.x, y: pad.y }, body: obstacle.curves, clearance: clearanceDbu, baseClearance: baseClearanceDbu,
@@ -129,8 +149,11 @@ export class CopperFillSvc {
     stamp("pad_geometry_ms");
     for (const via of input.viaObstacles) {
       const diameter = Math.max(via.diameterDbu, via.holeDbu);
-      const obstacle = { ...this.geometry.circularObstacle(via.x, via.y, diameter, via.clearanceDbu),
-        baseClearance: via.baseClearanceDbu };
+      const key = via.id + ":" + diameter;
+      const curves = inputCache?.viaBodies.get(key) ??
+        this.geometry.circularObstacle(via.x, via.y, diameter, via.clearanceDbu).curves;
+      inputCache?.viaBodies.set(key, curves);
+      const obstacle = { curves, clearance: via.clearanceDbu, baseClearance: via.baseClearanceDbu };
       plan.contacts.push({ id: via.id, net: via.netId, layer, kind: "via",
         center: { x: via.x, y: via.y }, body: obstacle.curves, clearance: via.clearanceDbu, baseClearance: via.baseClearanceDbu,
         connection: via.thermal ? { ...via.thermal } : { pattern: "none", min: 0, max: 0, width: 0, oversize: 0 },

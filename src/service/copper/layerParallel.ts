@@ -25,7 +25,12 @@ export async function computeCopperLayers(sources: CopperPrepared[], existing: M
       parentPort.postMessage({ok:true,result:computeCopperLayer(workerData.sources,workerData.existing)});
     } catch(error) { parentPort.postMessage({ok:false,message:String(error && error.message || error),status:error && error.status}); } })();`;
   const run = (layer: CopperPrepared[]) => new Promise<LayerOutput>((resolve, reject) => {
-    const worker = new Worker(code, { eval: true, workerData: { module: require.resolve("./layerCompute"), runtime: require.resolve("../../geometry/clipperRuntime"), sources: layer, existing } });
+    // FullContact 只扫描全连接对象。热连接、避让分别由 thermals、obstacles 和 tracks 传递。
+    // 保留主线程的完整诊断快照，避免跨线程复制无关的走线实体。
+    const sources = layer.map(source => ({
+      ...source, plan: { ...source.plan, contacts: source.plan.contacts?.filter(c => c.connection.pattern === "full") },
+    }));
+    const worker = new Worker(code, { eval: true, workerData: { module: require.resolve("./layerCompute"), runtime: require.resolve("../../geometry/clipperRuntime"), sources, existing } });
     workers.add(worker);
     let message: { ok: boolean; result?: LayerOutput; message?: string; status?: number } | undefined;
     worker.once("message", value => { message = value; });

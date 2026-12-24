@@ -1,5 +1,6 @@
 /** 铺铜诊断纯值合同；时间单位毫秒，几何长度单位 DBU。 */
 export type CopperReport = {
+  separated_contacts?: number; obstacle_candidates?: number; obstacle_total?: number;
   ok: boolean; offset_mode: string; material_representation: string; chord_error_dbu: number;
   clearance_margin_dbu: number; native_only: boolean; native_arcs: number; engineering_alignment: string;
   coordinate_grid_dbu: number; construction_guard_dbu: number; source_domain_verified: boolean;

@@ -75,7 +75,23 @@ export class FullContact {
       edge.center?.y === first.center!.y && edge.radius === first.radius);
     if (circle) return this.measure("circle_touch_ms", () => this.circleTouches(material, first.center!, first.radius + gap));
     const envelope = this.measure("envelope_offset_ms", () => this.clip.offset(object.body, gap));
-    return this.measure("envelope_intersection_ms", () => this.clip.run("intersection", envelope, material).length > 0);
+    return this.measure("envelope_intersection_ms", () => this.clip.run("intersection", envelope, this.local.forIntersection(material, envelope)).length > 0);
+  }
+
+  /** 圆心已严格在铜外。若覆盖圆心和完整本体的闭框内没有材料边界，
+   * 则框内绕数恒为零。任何候选边（包括相切）仍走原来的整数求交。 */
+  private separated(material: CurveSet, object: CopperContact): boolean {
+    const { x, y } = object.center!;
+    const box = { minX: x, maxX: x, minY: y, maxY: y };
+    for (const region of object.body) for (const edge of region.outer) {
+      const r = edge.center ? edge.radius! : 0;
+      const p = edge.center ?? edge.a;
+      box.minX = Math.min(box.minX, edge.a.x, edge.b.x, p.x - r);
+      box.maxX = Math.max(box.maxX, edge.a.x, edge.b.x, p.x + r);
+      box.minY = Math.min(box.minY, edge.a.y, edge.b.y, p.y - r);
+      box.maxY = Math.max(box.maxY, edge.a.y, edge.b.y, p.y + r);
+    }
+    return this.material.edges(material, box).length === 0;
   }
 
   /** 比较完整材料变化后复查依赖对象；audit 强制全量，用于最终发布门禁和对照验证。 */
@@ -98,15 +114,17 @@ export class FullContact {
           this.calls.track_proof_hits = (this.calls.track_proof_hits ?? 0) + 1;
           continue;
         }
-        const nearby = this.measure("track_local_query_ms", () => this.local.near(material, object.body));
+        const nearby = this.measure("track_local_query_ms", () => this.local.forIntersection(material, object.body));
         if (this.measure("track_intersection_ms", () => this.clip.run("intersection", object.body, nearby).length)) continue;
       } else {
         if (!object.center) throw new Error("copper.full_origin_missing");
         if (this.state(material, object.center) >= 0) continue;
         // 铜区边界允许穿过 Full 焊盘：圆心可以在 BASE 外，只要焊盘本体与普通铜有正面积接触。
         // 只接受真实本体交集；clearance 包络相切仍进入后续失连处理。
-        const nearby = this.measure("body_local_query_ms", () => this.local.near(material, object.body));
-        if (this.measure("body_intersection_ms", () => this.clip.run("intersection", object.body, nearby).length > 0)) continue;
+        if (!this.separated(material, object)) {
+          const nearby = this.measure("body_local_query_ms", () => this.local.forIntersection(material, object.body));
+          if (this.measure("body_intersection_ms", () => this.clip.run("intersection", object.body, nearby).length > 0)) continue;
+        } else this.calls.separated = (this.calls.separated ?? 0) + 1;
         if (this.state(this.base, object.center) >= 0 && !this.touches(object, material, gap)) continue;
       }
       this.active.add(object);

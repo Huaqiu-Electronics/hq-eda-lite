@@ -22,6 +22,34 @@ function via(id: string, x: number, radius = 200000, clearance = 100000): Copper
     connection: { pattern: "full", min: 0, max: 0, width: 0, oversize: 0 }, source: {} };
 }
 
+test("Full skips disjoint bodies but checks partial contact with the center outside", () => {
+  const clip = new ClipRegionBool();
+  const full = new FullContact([via("pad", 1000000, 200000, 100000)], base, clip);
+  assert.deepEqual(full.scan(rect(3000000, 4000000, 1000000, 2000000)), []);
+  assert.equal(full.calls.separated, 1);
+  assert.equal(full.calls.body_intersection_ms, undefined);
+  assert.deepEqual(full.scan(rect(1100000, 4000000, 1000000, 2000000), true), []);
+  assert.equal(full.calls.body_intersection_ms, 1);
+});
+
+test("layer index preserves per-zone gaps, ordering and dynamic higher copper", () => {
+  const runner = new CopperNativeRun();
+  const obstacles = Array.from({ length: 70 }, (_, i) => ({
+    curves: rect(10200000 + 1000000 * i, 4000000, 100000, 100000), clearance: 10000,
+  }));
+  const tracks = obstacles.map(o => ({ edge: o.curves[0].outer[0], radius: 30000 }));
+  const plan = { base, board: [], obstacles, tracks, minWidth: 0 };
+  const second = { ...plan, obstacles: obstacles.map(o => ({ ...o, clearance: 400000 })).reverse() };
+  const high = { id: "x", base: rect(2000000, 2000000, 200000, 200000), actual: [], clearance: 0 };
+  const run = () => runner.run({ ...second, higherCopper: [high],
+    obstacles: [...second.obstacles, { curves: high.base, clearance: 0, priorityId: high.id }] });
+  const expected = run();
+  runner.indexLayer([plan, second]);
+  const indexed = run();
+  assert.deepEqual(indexed.curves, expected.curves);
+  assert.ok(indexed.report.obstacle_candidates! < indexed.report.obstacle_total!);
+});
+
 test("incremental Full skips distant unchanged islands and matches full scans including a removed hole", () => {
   const clip = new ClipRegionBool();
   const objects = [via("near", 1000000), via("far", 8000000)];
@@ -102,6 +130,23 @@ test("track interior proof avoids intersection but boundary and missed endpoints
   assert.equal(crossing.calls.track_intersection_ms, 1);
   const tangent = new FullContact([track], base, clip);
   assert.deepEqual(tangent.scan(rect(1000000, 4200000, 8000000, 100000)), [track]);
+});
+
+test("contact intersections retain enclosing, touching and crossing holes across repeated queries", () => {
+  const clip = new ClipRegionBool(), local = new LocalMaterial();
+  const holes = Array.from({ length: 9 }, (_, i) => rect(500000 + i * 1000000, 500000, 500000, 500000)[0]);
+  const material = clip.run("difference", base, holes);
+  for (const body of [
+    rect(600000, 600000, 100000, 100000),
+    rect(1000000, 600000, 100000, 100000),
+    rect(1700000, 600000, 400000, 100000),
+    [...rect(600000, 600000, 100000, 100000), ...rect(8300000, 600000, 400000, 100000)],
+  ]) {
+    const candidate = local.forIntersection(material, body);
+    assert.equal(candidate[0].holes.length, body.length);
+    assert.deepEqual(clip.run("intersection", body, candidate), clip.run("intersection", body, material));
+    assert.equal(material[0].holes.length, 9);
+  }
 });
 
 test("local material keeps enclosing islands and holes and matches whole material intersection", () => {

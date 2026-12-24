@@ -5,7 +5,7 @@ import { CurveMath } from "../../geometry/curveMath";
 import { BoxIndex } from "../../geometry/boxIndex";
 import { RegionCheck } from "../../geometry/regionCheck";
 import { ClipRegionBool, newClipProfile } from "../../geometry/clipRegionBool";
-import type { CurveEdge, CurveSet } from "../../geometry/curveTypes";
+import type { CurveBox, CurveEdge, CurveSet } from "../../geometry/curveTypes";
 import { checkEngineeringOutput } from "../../geometry/engineeringOutput";
 import { ThermalGeometry, type CopperThermal } from "./thermalGeometry";
 import { FullContact } from "./fullContact";
@@ -14,7 +14,13 @@ import type { CopperReport } from "./copperReport";
 import type { CopperContact, CopperHigher } from "./planObjects";
 
 export type CopperObstacle = { curves: CurveSet; clearance: number; baseClearance?: number; sampledPad?: boolean; priorityId?: string; mechanical?: boolean };
+type Track = { edge: CurveEdge; radius: number; electricalRadius?: number };
+type Candidates<T> = (bounds: CurveBox, guard: number) => T[];
+
 export type CopperPlan = {
+  /** 只在层工作线程内构造，动态优先级铜形始终另行检查。 */
+  localObstacles?: Candidates<CopperObstacle>;
+  localTracks?: Candidates<Track>;
   /** 已解析的铜区级规则快照；不含数据库句柄或延迟解析器。 */
   ruleSnapshot?: Record<string, unknown>;
   limits?: { copperOut: CurveSet; routeOut: CurveSet; routeIn?: CurveSet };
@@ -25,7 +31,7 @@ export type CopperPlan = {
   /** 铜到板边的最小距离，单位 DBU。外边界内缩，板内开槽向外扩。 */
   boardClearance?: number;
   obstacles: CopperObstacle[];
-  tracks: { edge: CurveEdge; radius: number; electricalRadius?: number }[];
+  tracks: Track[];
   minWidth: number;
   /** 来源 KiCad 当前层已有填充时，完整保留其本身就小于最小宽度的独立 BASE 分量。 */
   preserveNarrowSource?: boolean;
@@ -96,6 +102,74 @@ export class CopperNativeRun {
       throw new Error("copper.native_track_support");
   }
 
+  /** 同层冻结几何按引用共享。索引只做粗筛，逐区间距、顺序和精确相交判断保持不变。 */
+  indexLayer(plans: CopperPlan[]) {
+    if (plans.length < 2) return;
+    const check = new RegionCheck();
+    const build = <T>(items: (plan: CopperPlan) => T[], key: (item: T) => object,
+      margin: (item: T) => number, bounds: (item: T) => CurveBox,
+      assign: (plan: CopperPlan, query: Candidates<T>) => void) => {
+      if (!plans.some(plan => items(plan).length >= 64)) return;
+      const ids = new Map<object, number>(), boxes: CurveBox[] = [], margins: number[] = [];
+      const groups = plans.map(plan => {
+        const rows = items(plan), positions = new Map<number, number>();
+        for (const [i, item] of rows.entries()) {
+          const shape = key(item), gap = margin(item);
+          let id = ids.get(shape);
+          if (id === undefined) {
+            id = boxes.length;
+            ids.set(shape, id);
+            boxes.push(bounds(item));
+            margins.push(gap);
+          }
+          margins[id] = Math.max(margins[id], gap);
+          // 同区重复实体不能按引用消重，退回完整扫描。
+          if (positions.has(id)) return;
+          positions.set(id, i);
+        }
+        return { plan, rows, positions };
+      });
+      const index = new BoxIndex(boxes.map((b, i) => ({
+        minX: b.minX - margins[i], maxX: b.maxX + margins[i],
+        minY: b.minY - margins[i], maxY: b.maxY + margins[i],
+      })));
+      for (const group of groups) {
+        if (!group) continue;
+        const { plan, rows, positions } = group;
+        assign(plan, (b, guard) => {
+          const hits = index.query({ minX: b.minX - guard, maxX: b.maxX + guard,
+            minY: b.minY - guard, maxY: b.maxY + guard });
+          if (hits.length >= rows.length / 2) return rows;
+          const selected = hits.map(id => positions.get(id)).filter(i => i !== undefined);
+          return selected.sort((a, b) => a - b).map(i => rows[i]);
+        });
+      }
+    };
+    build<CopperObstacle>(p => p.obstacles, item => item.curves, item => {
+      this.validateGap(item);
+      return item.clearance;
+    }, item => this.bounds(check.normalize(item.curves).flatMap(r => r.outer)),
+    (plan, query) => { plan.localObstacles = query; });
+    build<Track>(p => p.tracks, t => t.edge, t => {
+      this.validateRadius(t);
+      return t.radius;
+    }, t => this.bounds([t.edge]), (plan, query) => { plan.localTracks = query; });
+  }
+
+  private validateGap(item: CopperObstacle) {
+    if (!Number.isSafeInteger(item.clearance) || item.clearance < 0) throw new Error("copper.native_clearance");
+    const gap = item.baseClearance ?? item.clearance;
+    if (!Number.isSafeInteger(gap) || gap < 0 || gap > item.clearance) throw new Error("copper.electrical_gap_range");
+    return gap;
+  }
+
+  private validateRadius(track: Track) {
+    this.validateTrack(track.edge, track.radius);
+    const electrical = track.electricalRadius ?? track.radius;
+    if (!Number.isFinite(electrical) || electrical <= 0 || electrical > track.radius) throw new Error("copper.electrical_radius_range");
+    return electrical;
+  }
+
   run(plan: CopperPlan): { curves: CurveSet; report: CopperReport } {
     const start = performance.now(), stages: Record<string, number> = {};
     let phase = start;
@@ -147,10 +221,11 @@ export class CopperNativeRun {
       if (openingRadius) openedBlockers.push(...boolean.offset(copperOut, guard + openingRadius));
     }
     markExpansion("limits_ms");
-    for (const item of plan.obstacles) {
-      if (!Number.isSafeInteger(item.clearance) || item.clearance < 0) throw new Error("copper.native_clearance");
-      const gap = item.baseClearance ?? item.clearance;
-      if (!Number.isSafeInteger(gap) || gap < 0 || gap > item.clearance) throw new Error("copper.electrical_gap_range");
+    const obstacles = plan.localObstacles
+      ? plan.localObstacles(bounds, guard).concat(plan.obstacles.slice(plan.obstacles.length - (plan.higherCopper?.length ?? 0)))
+      : plan.obstacles;
+    for (const item of obstacles) {
+      const gap = this.validateGap(item);
       const source = check.normalize(item.curves);
       if (!this.intersects(bounds, this.bounds(source.flatMap(region => region.outer)), item.clearance + guard)) continue;
       const clearance = item.clearance + guard;
@@ -172,10 +247,9 @@ export class CopperNativeRun {
       });
     }
     markExpansion("obstacles_ms");
-    for (const track of plan.tracks) {
-      this.validateTrack(track.edge, track.radius);
-      const electrical = track.electricalRadius ?? track.radius;
-      if (!Number.isFinite(electrical) || electrical <= 0 || electrical > track.radius) throw new Error("copper.electrical_radius_range");
+    const tracks = plan.localTracks?.(bounds, guard) ?? plan.tracks;
+    for (const track of tracks) {
+      const electrical = this.validateRadius(track);
       if (!this.intersects(bounds, this.bounds([track.edge]), track.radius + guard)) continue;
       const radius = track.radius + guard;
       physicalBlockers.push(...this.material(JSON.stringify(["track", electrical, track.edge]), () => this.turf.stroke(track.edge, electrical)));
@@ -223,9 +297,10 @@ export class CopperNativeRun {
       };
       boolean.withOffsetSource(high.actual, () => {
         physicalBlockers.push(...expand(gap));
-        heatBlockers.push(...expand(gap + guard));
+        const heat = expand(gap + guard);
+        heatBlockers.push(...heat);
         // BASE 许可窗内仍必须避让本批真实高区导体及当前完整造型间距。
-        blockers.push(...expand(high.clearance + guard));
+        blockers.push(...(high.clearance === gap ? heat : expand(high.clearance + guard)));
         if (openingRadius) openedBlockers.push(...expand(high.clearance + guard + openingRadius));
       });
     }
@@ -346,7 +421,9 @@ export class CopperNativeRun {
       engineering_alignment: "integer_dbu", coordinate_grid_dbu: 1, construction_guard_dbu: guard,
       source_domain_verified: true,
       full_contact_rounds: full.rounds, full_contact_rejected: full.denied.length,
-      full_contact_scanned: full.scanned,
+      full_contact_scanned: full.scanned, separated_contacts: full.calls.separated ?? 0,
+      obstacle_candidates: obstacles.length + tracks.length,
+      obstacle_total: plan.obstacles.length + plan.tracks.length,
       wasm_profile: boolean.profile, ordinary_timing_ms: ordinary.timing, expand_timing_ms: expansion,
       higher_offset_cache: memo,
       full_timing_ms: fullStages, full_predicate_ms: full.timing,

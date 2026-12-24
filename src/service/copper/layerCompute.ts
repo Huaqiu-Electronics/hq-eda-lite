@@ -1,10 +1,13 @@
+import { CopperNativeRun } from "../../board/copper/nativeRun";
 import type { CurveSet } from "../../geometry/curveTypes";
 import { CopperFillSvc, type CopperPrepared } from "./fillService";
 
 /** 在单层按既定优先级计算；输入均为冻结值，工作线程不访问数据库。 */
 export function computeCopperLayer(sources: CopperPrepared[], existing: Map<string, CurveSet>) {
   const service = new CopperFillSvc(), completed = new Map(existing);
-  return sources.map(source => {
+  const layer = sources.map(source => ({ ...source, plan: { ...source.plan } }));
+  new CopperNativeRun().indexLayer(layer.map(source => source.plan));
+  return layer.map(source => {
     try {
       const output = service.fill(source, completed);
       completed.set(source.id, output.curves);

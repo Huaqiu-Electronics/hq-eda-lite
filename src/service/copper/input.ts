@@ -1,3 +1,4 @@
+import type { CurveEdge, CurveSet } from "../../geometry/curveTypes";
 import type { DatabaseSync } from "node:sqlite";
 import { boardError, dbu, type Row } from "../../board/boardEdit";
 import { conductorLayers, copperSpan, normalizeCopperLayerId } from "../../board/layerSpan";
@@ -70,12 +71,25 @@ function ruleNet(value: unknown): number {
   return Math.max(0, id);
 }
 
+/** TraceSegment Arc 的 cx/cy 是弧上中点；量化后三点共线时不再表示有效圆弧。 */
+function validTrackArc(track: Omit<TrackRow, "net_id" | "raw_geom_json">): boolean {
+  if (!(Number(track.radius_mm) > 0)) return false;
+  const ax = Number(track.x1_mm), ay = Number(track.y1_mm);
+  const bx = Number(track.x2_mm), by = Number(track.y2_mm);
+  const mx = Number(track.cx_mm), my = Number(track.cy_mm);
+  if (![ax, ay, bx, by, mx, my].every(Number.isSafeInteger)) return false;
+  if (ax === bx && ay === by) return ax !== mx || ay !== my;
+  return (BigInt(mx) - BigInt(ax)) * (BigInt(by) - BigInt(ay)) !==
+    (BigInt(my) - BigInt(ay)) * (BigInt(bx) - BigInt(ax));
+}
+
 
 /**
  * 从当前 SQLite 连接读取单铜区与走线间距。保留 BASE 的原始整数线段和紧凑环，
  * 供后续 TypeScript 几何算法解码；本阶段只装配异网走线。
  */
-export function prepareCopperTrackInput(db: DatabaseSync, pourId: string, options: CopperInputOpts = {}) {
+export function prepareCopperTrackInput(db: DatabaseSync, pourId: string, options: CopperInputOpts = {},
+  tracksByLayer?: Map<number, TrackRow[]>) {
   if (!/^[1-9]\d*$/.test(pourId)) throw boardError(400, "请输入有效的铜区 ID");
   const pour = db.prepare(`
     SELECT layer_id, CAST(net_id AS TEXT) AS net_id, raw_geom_json FROM copper_pour WHERE id = ?
@@ -87,7 +101,7 @@ export function prepareCopperTrackInput(db: DatabaseSync, pourId: string, option
   const { geometry, base } = readBase(db, pourId);
   const spacing = options.avoid === false ? undefined : spacingResolver(db, net, layer, options.clearance, options.values);
 
-  const tracks = options.avoid === false ? [] : db.prepare(`
+  const tracks = options.avoid === false ? [] : tracksByLayer?.get(layer) ?? db.prepare(`
     SELECT CAST(s.id AS TEXT) AS id, s.segment_type, s.x1_mm, s.y1_mm, s.x2_mm, s.y2_mm,
       s.cx_mm, s.cy_mm, s.radius_mm, s.clockwise,
       COALESCE(NULLIF(s.width_mm, 0), p.width_mm) AS width_dbu,
@@ -99,14 +113,19 @@ export function prepareCopperTrackInput(db: DatabaseSync, pourId: string, option
     WHERE COALESCE(NULLIF(s.layer_id, -1), NULLIF(p.layer_id, -1)) = ?
     ORDER BY s.id
   `).all(layer) as TrackRow[];
+  if (options.avoid !== false) tracksByLayer?.set(layer, tracks);
   const trackAnchors: (Omit<TrackRow, "net_id" | "raw_geom_json"> & { clearanceDbu: number; baseClearanceDbu: number })[] = [];
   const trackObstacles = tracks.flatMap(({ net_id, raw_geom_json, ...track }) => {
+    const kind = Number(track.segment_type), width = Number(track.width_dbu);
+    // 对齐 V5 AvoidTrackLoad：零长度 Line、非法 Arc 及无宽段不进入连接或避让材料。
+    if (!(width > 0) || (kind !== 1 && kind !== 2) ||
+        (kind === 1 && Number(track.x1_mm) === Number(track.x2_mm) && Number(track.y1_mm) === Number(track.y2_mm)) ||
+        (kind === 2 && !validTrackArc(track))) return [];
     const obstacleNet = ruleNet(ruleNet(net_id ?? 0) || parseNetIdFromJson(String(raw_geom_json ?? "")));
     if (net > 0 && net === obstacleNet) {
-      if (Number(track.width_dbu) > 0) trackAnchors.push({ ...track, ...spacing!(DesignRuleObjectType.eTrack, obstacleNet, `走线 ${track.id}`) });
+      trackAnchors.push({ ...track, ...spacing!(DesignRuleObjectType.eTrack, obstacleNet, `走线 ${track.id}`) });
       return [];
     }
-    if (Number(track.width_dbu) <= 0) throw boardError(409, `走线 ${track.id} 缺少有效线宽`);
     return [{ ...track, netId: obstacleNet, ...spacing!(DesignRuleObjectType.eTrack, obstacleNet, `走线 ${track.id}`) }];
   });
   return {
@@ -152,7 +171,12 @@ export function createCopperInputCache(db: DatabaseSync) {
   let viaRules: ReturnType<typeof readViaThermalOverrides> | undefined;
   let diameters: ReturnType<typeof viaPadDiametersByLayer> | undefined;
   let drills: ReturnType<typeof viaDrillDiameters> | undefined;
-  return { project,
+  // 缓存仅在本批次冻结输入期间有效，避让和热连接规则仍逐铜区解析。
+  const projections = new Map<string, ReturnType<ReturnType<typeof pinGeometry>["projectPin"]>>();
+  return { project, projections,
+    padBodies: new WeakMap<PadShapeInput, { curves: CurveSet; sampledPad?: boolean }>(),
+    viaBodies: new Map<string, CurveSet>(), trackEdges: new Map<string, CurveEdge>(),
+    trackBodies: new Map<string, CurveSet>(), tracksByLayer: new Map<number, TrackRow[]>(),
     layers: () => layers ??= conductorLayers(project),
     pins: () => pins ??= pinGeometry(project),
     pinDefs: () => pinDefs ??= new Map(project.rows("symbol_pin_def").map(row => [row.id, row])),
@@ -163,7 +187,7 @@ export function createCopperInputCache(db: DatabaseSync) {
 
 export function prepareCopperInput(db: DatabaseSync, pourId: string, options: CopperInputOpts = {},
   cache = createCopperInputCache(db)) {
-  const input = prepareCopperTrackInput(db, pourId, options);
+  const input = prepareCopperTrackInput(db, pourId, options, cache.tracksByLayer);
   const layer = String(input.layer);
   const { project } = cache;
   const copperLayers = cache.layers();
@@ -189,7 +213,8 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
   const padObstacles = project.rows("component_pin").flatMap(pin => {
     if (isUnplacedOwned(pins.owners, pin.id)) return [];
     const netId = ruleNet(pin.net_id);
-    const projected = pins.projectPin(pin);
+    const projected = cache.projections.get(pin.id) ?? pins.projectPin(pin);
+    cache.projections.set(pin.id, projected);
     // KiCad 的长槽以钻孔中心和自身尺寸定位，不能使用铜盘偏移或最大外径代替。
     const mechanical = !projected.plated && (!projected.isKicad || imported);
     const drill: PadShapeInput | undefined = (mechanical || (imported && projected.isKicad)) && projected.hole > 0 ? {
