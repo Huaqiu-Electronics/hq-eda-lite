@@ -38,9 +38,14 @@ export class FullContact {
     }
     return false;
   }
-  constructor(private readonly objects: CopperContact[], base: CurveSet, private readonly clip: ClipRegionBool) {
+  private readonly objects: CopperContact[];
+  constructor(objects: CopperContact[], base: CurveSet, private readonly clip: ClipRegionBool,
+    ignoreExternalFull = false) {
     this.base = clip.run("union", base);
-    this.scopes = new ContactScopes(objects);
+    // KiCad 已填充小区只消费真正进入 BASE 的 Full 对象；区外同网焊盘不能以 clearance 反向吃掉整个小区。
+    this.objects = ignoreExternalFull ? objects.filter(object => object.connection.pattern !== "full" ||
+      clip.run("intersection", object.body, this.base).length > 0) : objects;
+    this.scopes = new ContactScopes(this.objects);
   }
 
   /** Full与热桥共享整数点状态，保留原查询接口。 */

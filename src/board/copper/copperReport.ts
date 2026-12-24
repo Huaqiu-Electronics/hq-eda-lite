@@ -5,6 +5,10 @@ export type CopperReport = {
   coordinate_grid_dbu: number; construction_guard_dbu: number; source_domain_verified: boolean;
   full_contact_rounds: number; full_contact_rejected: number; full_contact_scanned: number;
   publication_source_reused: boolean; publication_rounding: boolean; min_width_dbu: number; quantization_dbu: number;
+  /** 对齐 V5 EmptyActual：非空、障碍完全覆盖或显式规则删除全部材料。 */
+  empty_cause: "not_empty" | "blocker_cover" | "rule_removed";
+  /** 最终普通铜发布各阶段的区域数，用于证明空结果形成于哪一阶段。 */
+  ordinary_publication?: { safe_regions: number; eroded_regions: number; restored_regions: number; output_regions: number };
   /** 包含在 thermal_ms 内，按当前精度的最后一轮生成累计。 */
   thermal_timing_ms?: Record<string, number>;
   thermal_counts?: Record<string, number>;

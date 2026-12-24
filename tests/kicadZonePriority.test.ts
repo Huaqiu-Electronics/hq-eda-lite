@@ -32,7 +32,7 @@ function imported(t: TestContext, zones: string, setup = "") {
   return opened.database;
 }
 
-test("KiCad 高区空填充仍以 BASE 占位，低区不可回填", async t => {
+test("KiCad 高区默认保留 BASE，占位配方显式改为 ACTUAL 时才释放空域", async t => {
   const db = imported(t, `
     (zone (net 2) (net_name "VCC") (layer "F.Cu") (priority 5) (min_thickness 20)
       (polygon (pts (xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10))))
@@ -42,16 +42,14 @@ test("KiCad 高区空填充仍以 BASE 占位，低区不可回填", async t => 
   const batch = new CopperBatch(), zones = batch.list(db);
   const rows = db.prepare("SELECT raw_geom_json FROM copper_pour").all();
   for (const row of rows) assert.equal(JSON.parse(String(row.raw_geom_json)).priority_geometry, "base");
-  // 模拟旧版 KiCad 导入，批量和单区重铺均不可恢复 ACTUAL 占位。
-  db.exec("UPDATE copper_pour SET raw_geom_json=json_set(raw_geom_json,'$.priority_geometry','actual')");
   const results = batch.run(db, zones.map(z => z.id));
   assert.deepEqual(results.map(r => r.islands), [0, 0]);
-  // 单独重铺低区时也必须保留高区 BASE。
-  assert.equal(batch.run(db, [zones[1].id])[0].islands, 0);
+  db.exec("UPDATE copper_pour SET raw_geom_json=json_set(raw_geom_json,'$.priority_geometry','actual')");
+  assert.equal(batch.run(db, [zones[1].id])[0].islands, 1);
   assert.equal(runDrcDiffNet(db).rows.length, 0);
 });
 
-test("KiCad 部分填充仍预留 BASE 中被最小铜宽移除的窄臂", async t => {
+test("KiCad 部分填充仍由 BASE 预留被最小铜宽移除的高区窄臂", async t => {
   const db = imported(t, `
     (zone (net 2) (net_name "VCC") (layer "F.Cu") (priority 5) (min_thickness 0.8)
       (polygon (pts (xy 0 0) (xy 4 0) (xy 4 1.8) (xy 10 1.8)
@@ -74,15 +72,16 @@ test("优先级占位规则保留原生缺省值并拒绝未知形状", () => {
   // 非法枚举必须在准备阶段失败，避免拼写错误静默恢复为整片边界占位。
   const options = new CopperOptions();
   assert.equal(options.read("{}").priorityGeometry, "base");
-  assert.equal(options.read('{"priority_geometry":"actual"}').priorityGeometry, "base");
+  assert.equal(options.read('{"priority_geometry":"actual"}').priorityGeometry, "actual");
   assert.throws(() => options.read('{"priority_geometry":"unknown"}'), /占位形状无效/);
 });
 
-test("KiCad 窄三角独立执行最小宽度，邻区重叠也不能补宽", async t => {
+test("KiCad 已有填充的完整窄三角不被最小宽度开运算整体删除", async t => {
   const db = imported(t, `
     (segment (start 0.4 0.1) (end 1 0.1) (width 0.2) (layer "F.Cu") (net 1))
     (zone (net 1) (net_name "GND") (layer "F.Cu") (priority 54) (min_thickness 0.25)
-      (polygon (pts (xy 0 0) (xy 0.25 0) (xy 0.25 0.25))))
+      (polygon (pts (xy 0 0) (xy 0.25 0) (xy 0.25 0.25)))
+      (filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 0.25 0) (xy 0.25 0.25))))
     (zone (net 1) (net_name "GND") (layer "F.Cu") (priority 46) (min_thickness 0.25)
       (polygon (pts (xy -0.5 -0.5) (xy 1 -0.5) (xy 1 1) (xy -0.5 1)))))`);
   await ClipperRuntime.load();
@@ -90,8 +89,8 @@ test("KiCad 窄三角独立执行最小宽度，邻区重叠也不能补宽", as
   const prepared = batch.prepare(db, zones.map(zone => zone.id));
   const parallel = await computeCopperLayers(prepared.sources, prepared.completed);
   const results = batch.run(db, zones.map(zone => zone.id));
-  // 0.25 mm 直角三角形的内切圆直径约 0.146 mm，只允许邻区保留铜。
-  assert.deepEqual(results.map(result => result.islands), [0, 1]);
+  // 来源填充证明整个小区是有意材料；不借邻区补宽，也不能把它整体删空。
+  assert.deepEqual(results.map(result => result.islands), [1, 1]);
   for (const zone of zones)
     assert.deepEqual(parallel.get(zone.id)!.curves, new CopperSource().read(db, zone.id, "ACTUAL").curves);
   assert.equal(runDrcDiffNet(db).rows.length, 0);
@@ -129,7 +128,7 @@ function setPolicy(db: ReturnType<typeof imported>, id: string, policy: string, 
     .run(policy, area, id);
 }
 
-test("KiCad 同网过孔只搭接边缘时按 Full 资格避让，旧布尔来源和新快照一致", async t => {
+test("KiCad 同网过孔与 BASE 正面积搭接时保留 Full，旧布尔来源和新快照一致", async t => {
   const db = imported(t, `
     (via (at -0.1 2) (size 1) (drill 0.5) (layers "F.Cu" "B.Cu") (net 1))
     (zone (net 1) (layer "F.Cu") (min_thickness 0.1)
@@ -138,15 +137,15 @@ test("KiCad 同网过孔只搭接边缘时按 Full 资格避让，旧布尔来�
   const batch = new CopperBatch(), id = batch.list(db)[0].id;
   const { sources, completed } = batch.prepare(db, [id]);
   const output = (await computeCopperLayers(sources, completed)).get(id)!;
-  assert.equal(output.report.full_contact_rejected, 1);
+  assert.equal(output.report.full_contact_rejected, 0);
   assert.equal(output.curves.length, 1);
   // 旧工程的来源标记也不能绕过资格判定。
   db.prepare("UPDATE copper_pour SET raw_geom_json=json_set(raw_geom_json, '$.source_kicad', json('true')) WHERE id=?").run(id);
-  assert.equal(batch.run(db, [id])[0].report.full_contact_rejected, 1);
+  assert.equal(batch.run(db, [id])[0].report.full_contact_rejected, 0);
   assert.deepEqual(new CopperSource().read(db, id, "ACTUAL").curves, output.curves);
 });
 
-test("KiCad 高区去掉无接触铜岛后低区仍不可回填，预览与两条批次路径一致", async t => {
+test("KiCad 高区去掉无接触铜岛后低区仍遵守 BASE 占位，预览与两条批次路径一致", async t => {
   const db = imported(t, dividedZone("") + `
     (zone (net 1) (layer "F.Cu") (min_thickness 0.25)
       (polygon (pts (xy 6 1) (xy 9 1) (xy 9 4) (xy 6 4))))`);
@@ -157,7 +156,7 @@ test("KiCad 高区去掉无接触铜岛后低区仍不可回填，预览与两�
   const parallel = await computeCopperLayers(prepared.sources, prepared.completed);
   const results = batch.run(db, ids);
   assert.deepEqual(results.map(r => r.islands), [1, 0]);
-  // 高区只保留带接触的左半边，右半边仍属于 BASE。
+  // 高区只保留带接触的左半边，但右半边仍属于优先级 BASE。
   assert.ok(parallel.get(ids[0])!.curves[0].outer.every(edge => edge.a.x < 5_000_000));
   for (const id of ids) {
     const saved = new CopperSource().read(db, id, "ACTUAL").curves;

@@ -7,7 +7,7 @@ import { RingRestore } from "../../geometry/ringRestore";
 /** 同次计算固定准备域；几何同步只读借用，不保存上轮恢复后的铜作为输入。 */
 export type OrdinaryDomain = {
   safe: CurveSet; eroded: CurveSet; blockers: CurveSet; openedBlockers: CurveSet;
-  thermalOpenings: CurveSet; radius: number; guard: number;
+  thermalOpenings: CurveSet; narrowSource: CurveSet; radius: number; guard: number;
 };
 type FullSource = { object: CopperContact; physical: CurveSet; blocked: CurveSet; opened: CurveSet };
 
@@ -39,10 +39,12 @@ export class OrdinaryCopper {
   private readonly safeParts: RegionDifference;
   private readonly erodedParts: RegionDifference;
   private readonly restore: RingRestore;
+  private publication = { safe_regions: 0, eroded_regions: 0, restored_regions: 0, output_regions: 0 };
   constructor(private readonly clip: ClipRegionBool, fixed: OrdinaryDomain) {
     // 复制集合容器，隔离后续 push；环与边限定在当前同步命令内只读借用。
     this.fixed = { ...fixed, safe: [...fixed.safe], eroded: [...fixed.eroded],
-      blockers: [...fixed.blockers], openedBlockers: [...fixed.openedBlockers], thermalOpenings: [...fixed.thermalOpenings] };
+      blockers: [...fixed.blockers], openedBlockers: [...fixed.openedBlockers], thermalOpenings: [...fixed.thermalOpenings],
+      narrowSource: [...fixed.narrowSource] };
     this.safeParts = new RegionDifference(clip, this.fixed.safe, this.fixed.blockers);
     this.erodedParts = new RegionDifference(clip, this.fixed.eroded, this.fixed.openedBlockers);
     this.restore = new RingRestore(clip, fixed.radius);
@@ -77,9 +79,14 @@ export class OrdinaryCopper {
     const safe = this.measure(phase + "safe_ms", () => complete
       ? this.publishDifference(this.safeParts, d.safe, d.blockers, blocked)
       : this.safeParts.material(blocked));
+    if (complete) this.publication = { safe_regions: safe.length, eroded_regions: 0, restored_regions: 0, output_regions: 0 };
     if (!safe.length) return safe;
-    if (!d.radius) return this.measure(phase + "thermal_ms",
-      () => this.clip.run("difference", safe, d.thermalOpenings));
+    if (!d.radius) {
+      const output = this.measure(phase + "thermal_ms", () => this.clip.run("difference", safe, d.thermalOpenings));
+      if (complete) this.publication = { safe_regions: safe.length, eroded_regions: safe.length,
+        restored_regions: safe.length, output_regions: output.length };
+      return output;
+    }
     const opened = this.sources.flatMap(s => s.opened);
     const eroded = this.measure(phase + "eroded_ms", () => complete
       ? this.publishDifference(this.erodedParts, d.eroded, d.openedBlockers, opened)
@@ -87,7 +94,16 @@ export class OrdinaryCopper {
     // 即使差集命中也保留整区偏移、最终裁界和调用方的接触复核。
     const restored = this.measure(phase + "offset_ms", () => complete
       ? this.clip.offset(eroded, d.radius) : this.restore.material(eroded));
-    return this.measure(phase + "intersection_ms", () => this.clip.run("intersection", restored, safe));
+    let output = this.measure(phase + "intersection_ms", () => this.clip.run("intersection", restored, safe));
+    // KiCad 已有填充证明整个小 BASE 是有意材料；只豁免该分量自身的开运算，仍服从所有实际障碍和热隔离。
+    if (d.narrowSource.length) {
+      let retained = this.clip.run("intersection", safe, d.narrowSource);
+      if (d.thermalOpenings.length) retained = this.clip.run("difference", retained, d.thermalOpenings);
+      if (retained.length) output = this.clip.run("union", output, retained);
+    }
+    if (complete) this.publication = { safe_regions: safe.length, eroded_regions: eroded.length,
+      restored_regions: restored.length, output_regions: output.length };
+    return output;
   }
 
   /** 完整物理避让形状仅用于最终输出域核对，不作为普通铜输入。 */
@@ -99,7 +115,8 @@ export class OrdinaryCopper {
   /** 统计只说明实际工作量，不参与接受几何。 */
   report() { return { updated: this.safeParts.updates + this.erodedParts.updates,
     reused: this.safeParts.reused + this.erodedParts.reused,
-    identityHits: this.restore.identityHits, restored: this.restore.created, restoreReused: this.restore.reused }; }
+    identityHits: this.restore.identityHits, restored: this.restore.created, restoreReused: this.restore.reused,
+    publication: { ...this.publication } }; }
 
   /** 供回归核对来源身份和规则；返回深拷贝，调用者不能修改账本。 */
   ledger(): CopperContact[] { return structuredClone(this.sources.map(source => source.object)); }

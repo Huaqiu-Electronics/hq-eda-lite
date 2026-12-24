@@ -27,6 +27,10 @@ export type CopperPlan = {
   obstacles: CopperObstacle[];
   tracks: { edge: CurveEdge; radius: number; electricalRadius?: number }[];
   minWidth: number;
+  /** 来源 KiCad 当前层已有填充时，完整保留其本身就小于最小宽度的独立 BASE 分量。 */
+  preserveNarrowSource?: boolean;
+  /** KiCad 来源填充证明可占用的重叠优先级范围；只裁优先级 BASE，不直接发布。 */
+  priorityPermit?: CurveSet;
   anchors?: CurveSet;
   /** 未设置时保留全部，零删除全部失连岛，正数为失连岛保留面积下限（DBU²）。 */
   islandMinArea?: number;
@@ -99,7 +103,8 @@ export class CopperNativeRun {
     const check = new RegionCheck();
     const boolean = this.turf, guard = boolean.constructionGuard;
     boolean.profile = newClipProfile();
-    let current = boolean.run("union", check.normalize(plan.base));
+    const sourceBase = boolean.run("union", check.normalize(plan.base));
+    let current = sourceBase;
     if (!current.length) throw new Error("copper.native_base");
     const physicalBoard = plan.board.length ? boolean.run("union", check.normalize(plan.board)) : [];
     if (plan.board.length) current = boolean.run("intersection", current, physicalBoard);
@@ -119,6 +124,8 @@ export class CopperNativeRun {
     if (pads.length && plan.board.length) heatDomain = boolean.run("intersection", heatDomain, board);
     const heatSafeBase = boolean.offset(heatDomain, -guard);
     const openingRadius = plan.minWidth ? Math.max(1, Math.floor(plan.minWidth / 2)) : 0;
+    const narrowSource = plan.preserveNarrowSource && openingRadius
+      ? sourceBase.filter(region => !boolean.offset([region], -guard - openingRadius).length) : [];
     // 本区所有 BASE 分量共同开运算，其他铜区的边界不参与本区最小宽度恢复。
     const erodedBase = boolean.offset(allowed, -guard - openingRadius);
     current = heatDomain === allowed ? heatSafeBase : boolean.offset(allowed, -guard);
@@ -155,8 +162,13 @@ export class CopperNativeRun {
           physicalBlockers.push(...expand(gap));
           heatBlockers.push(...expand(gap + guard));
         }
-        blockers.push(...expand(clearance));
-        if (openingRadius) openedBlockers.push(...expand(clearance + openingRadius));
+        const reserve = (delta: number) => {
+          const material = expand(delta);
+          return item.priorityId && plan.priorityPermit?.length
+            ? boolean.run("difference", material, plan.priorityPermit) : material;
+        };
+        blockers.push(...reserve(clearance));
+        if (openingRadius) openedBlockers.push(...reserve(clearance + openingRadius));
       });
     }
     markExpansion("obstacles_ms");
@@ -212,6 +224,9 @@ export class CopperNativeRun {
       boolean.withOffsetSource(high.actual, () => {
         physicalBlockers.push(...expand(gap));
         heatBlockers.push(...expand(gap + guard));
+        // BASE 许可窗内仍必须避让本批真实高区导体及当前完整造型间距。
+        blockers.push(...expand(high.clearance + guard));
+        if (openingRadius) openedBlockers.push(...expand(high.clearance + guard + openingRadius));
       });
     }
     memo.retained_bytes = this.higherBytes;
@@ -222,12 +237,12 @@ export class CopperNativeRun {
     markExpansion("thermal_isolation_ms");
     stamp("expand_ms");
     const ordinary = new OrdinaryCopper(boolean, { safe: current, eroded: erodedBase,
-      blockers, openedBlockers, thermalOpenings, radius: openingRadius, guard });
+      blockers, openedBlockers, thermalOpenings, narrowSource, radius: openingRadius, guard });
     current = ordinary.material();
     stamp("opening_ms");
     const fullStart = performance.now();
     // Full 表示直连意图，所有来源都需要在普通铜上完成接触资格检查。
-    const full = new FullContact(plan.contacts ?? [], plan.base, boolean);
+    const full = new FullContact(plan.contacts ?? [], plan.base, boolean, plan.preserveNarrowSource === true);
     const fullStages: Record<string, number> = { initialize_ms: performance.now() - fullStart, contact_plane_ms: 0,
       scan_ms: 0, rejected_expand_ms: 0, ordinary_rebuild_ms: 0 };
     // 资格只读取普通铜减去完整热隔离区；后续生成的新热桥不能反向证明 Full。
@@ -274,7 +289,7 @@ export class CopperNativeRun {
     const thermalCounts: Record<string, number> = {};
     const safeStart = performance.now();
     const heatSafe = boolean.run("difference", heatSafeBase, heatBlockers);
-    // Full收敛后生成一次；高区ACTUAL只约束物理热桥，BASE继续约束普通铜。
+    // Full收敛后生成一次；BASE约束普通铜，高区ACTUAL还会在来源许可窗内恢复真实物理避让。
     thermalTiming.safe_domain_ms = performance.now() - safeStart;
     const generated = thermal.generate(pads, current, heatSafe, plan.minWidth, plan.limits,
       thermalTiming, thermalCounts);
@@ -315,6 +330,8 @@ export class CopperNativeRun {
     // 只认真实电气根和显式面积下限；整区都无连接时也允许得到空 ACTUAL。
     const curves = threshold === undefined ? published : published.filter((region, index) =>
       regions![index].connected || (threshold > 0 && this.islandArea(region) >= threshold));
+    const emptyCause = curves.length ? "not_empty" as const
+      : components.publication.safe_regions === 0 ? "blocker_cover" as const : "rule_removed" as const;
     const islands = regions && {
       connected: regions.filter(region => region.connected).length,
       isolated: regions.filter(region => !region.connected).length,
@@ -335,7 +352,8 @@ export class CopperNativeRun {
       full_timing_ms: fullStages, full_predicate_ms: full.timing,
       check_timing_ms: checks,
       publication_source_reused: true, publication_rounding: false,
-      min_width_dbu: plan.minWidth, quantization_dbu: 0, thermal: generated.report, islands,
+      min_width_dbu: plan.minWidth, quantization_dbu: 0, empty_cause: emptyCause,
+      ordinary_publication: components.publication, thermal: generated.report, islands,
       thermal_timing_ms: thermalTiming, thermal_counts: thermalCounts,
       thermal_refined: false, coarse_trial_ms: 0, thermal_isolation_before_opening: true, thermal_generation_passes: pads.length ? 1 : 0, island_filter_passes: threshold === undefined ? 0 : 1,
       full_predicate_calls: full.calls, ...stages, elapsed_ms: performance.now() - start } };

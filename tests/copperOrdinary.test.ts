@@ -145,7 +145,7 @@ test("ordinary source ledger preserves the old full-area recipe across batches a
     const safe = clip.offset(base, -guard), eroded = clip.offset(base, -guard - radius);
     const blockers = clip.offset(hole, guard), opened = [...clip.offset(hole, guard + radius), ...thermal];
     const original = structuredClone({ safe, eroded, blockers, opened, thermal });
-    const field = new OrdinaryCopper(clip, { safe, eroded, blockers, openedBlockers: opened,
+    const field = new OrdinaryCopper(clip, { safe, eroded, blockers, openedBlockers: opened, narrowSource: [],
       thermalOpenings: thermal, radius, guard });
     const reference = () => {
       const allowed = clip.run("difference", safe, blockers);
