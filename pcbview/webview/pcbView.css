@@ -978,6 +978,18 @@ body {
 .drc-table thead tr.drc-filter-row th:where(:not(.web-hqml-root, .web-hqml-root *)) {
   top: 23px; z-index: 2; padding: 0; background: #15191e; height: 22px;
 }
+.drc-table thead th:where(:not(.web-hqml-root, .web-hqml-root *)) { position: sticky; }
+.drc-col-resizer:where(:not(.web-hqml-root, .web-hqml-root *)) {
+  position: absolute; top: 0; right: 0; width: 7px; height: 100%;
+  cursor: col-resize; z-index: 6; user-select: none;
+}
+.drc-col-resizer:hover:where(:not(.web-hqml-root, .web-hqml-root *)),
+body.drc-col-resizing .drc-col-resizer:where(:not(.web-hqml-root, .web-hqml-root *)) {
+  background: rgba(61, 139, 253, 0.4);
+}
+body.drc-col-resizing:where(:not(.web-hqml-root, .web-hqml-root *)) {
+  cursor: col-resize; user-select: none;
+}
 .drc-col-filter:where(:not(.web-hqml-root, .web-hqml-root *)) {
   display: flex; align-items: center; width: 100%; height: 22px;
   padding: 0 4px 0 6px; border: 0; background: transparent;
@@ -1041,7 +1053,7 @@ body {
   border: 1px solid var(--line); background: #15191e; border-radius: 2px; position: relative;
 }
 .drc-table:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  width: 100%; border-collapse: collapse; font-size: 11px; table-layout: fixed;
+  width: auto; border-collapse: collapse; font-size: 11px; table-layout: fixed;
 }
 .drc-table th:where(:not(.web-hqml-root, .web-hqml-root *)),
 .drc-table td:where(:not(.web-hqml-root, .web-hqml-root *)) {

@@ -3,7 +3,7 @@
  * @brief JS 版导体间距 DRC：Different / Same net clearance。
  *
  * Different net（对齐 V5 DrcDiffCheck）：
- *   Track / Via / Pin / Copper 全量异网对，扫描线邻域 + 同网矩阵间距。
+ *   Track / Via / Pin / Copper 异网对；RTree 按包络框+最大间距取邻域，几何精算分批多线程。
  *
  * Same net（仅热焊盘处；辐条本身不参与检查）：
  *   仅检查铜皮与「产生热焊盘」的同网焊盘/过孔之间的环带间距，是否满足约束中的同网络间距；
@@ -22,7 +22,7 @@ const { ObjectService } = require("../ObjectService");
 const { ObjectRuleService } = require("../ObjectRuleService");
 const { thermalSpacingResolver } = require("../copper/gapRules");
 const { pinGeometry } = require("../../board/pinGeometry");
-const { shapeDistance, arcPoints, arcThroughPoints, shapeBox } = require("./drcGeometry");
+const { arcPoints, arcThroughPoints, shapeBox } = require("./drcGeometry");
 const {
   DBU_PER_MM,
   DEFAULT_SETTINGS,
@@ -35,7 +35,9 @@ const {
   ConnGraph,
   finishItem: finishWithBox,
 } = require("./drcCommon");
-const { thermalRuleResolver, thermalClearance } = require("./DrcThermalGap");
+const { thermalRuleResolver } = require("./DrcThermalGap");
+const { buildRTree, queryNeighbors, pairKey } = require("./drcRtree");
+const { runParallelJobs } = require("./drcParallel");
 
 const TYPE_NAME = "Different net clearance";
 const SAME_TYPE_NAME = "Same net clearance";
@@ -534,9 +536,7 @@ function runDrcClearance(db, options = {}) {
 
   const maxSpaceMm = maxSpacingMm(db, fallbackMm);
   const maxSpaceDbu = maxSpaceMm * DBU_PER_MM;
-
-  // 扫描线：按 minX 排序，仅向后看，保证每对只处理一次。
-  items.sort((a, b) => a.minX - b.minX);
+  const tree = buildRTree(items);
 
   const ruleCache = new Map();
   const ruleOf = (a, b, layer) => {
@@ -557,18 +557,23 @@ function runDrcClearance(db, options = {}) {
 
   /** @type {Map<string, any>} 同一对象对只保留最低公共层（V5 每对仅一行）。 */
   const found = new Map();
+  const seen = new Set();
+  const jobs = [];
   let pairs = 0;
   let truncated = false;
-  outer: for (let i = 0; i < items.length; i++) {
+  for (let i = 0; i < items.length; i++) {
     const a = items[i];
     if (a.netId <= 0) continue;
-    for (let j = i + 1; j < items.length; j++) {
+    const neighbors = queryNeighbors(tree, a, maxSpaceDbu);
+    for (const j of neighbors) {
+      if (j === i) continue;
+      const key = pairKey(i, j);
+      if (seen.has(key)) continue;
+      seen.add(key);
       const b = items[j];
-      if (b.minX > a.maxX + maxSpaceDbu) break;
       if (b.netId <= 0) continue;
       const sameNet = a.netId === b.netId;
       if (mode === ClearanceMode.SameNet ? !sameNet : sameNet) continue;
-      if (b.minY > a.maxY + maxSpaceDbu || b.maxY < a.minY - maxSpaceDbu) continue;
       const layer = sharedLayer(a, b);
       if (layer < 0) continue;
       if (mode === ClearanceMode.SameNet && connGraph.isConn(a, b)) continue;
@@ -577,46 +582,50 @@ function runDrcClearance(db, options = {}) {
       if (a.maxX + ruleDbu < b.minX || b.maxX + ruleDbu < a.minX || a.maxY + ruleDbu < b.minY || b.maxY + ruleDbu < a.minY) continue;
       if (++pairs > MAX_PAIRS) {
         truncated = true;
-        break outer;
+        break;
       }
-      const gap = shapeDistance(a.shape, b.shape, ruleDbu);
-      if (!gap.ok) continue;
-      const actualMm = gap.d / DBU_PER_MM;
-      if (round4(actualMm) + 1e-12 >= round4(ruleMm)) continue;
+      jobs.push({ i: Math.min(i, j), j: Math.max(i, j), layer, ruleMm, ruleDbu });
+    }
+    if (truncated) break;
+  }
 
-      const pt = (x, y) => `(${(x / DBU_PER_MM).toFixed(4)},${(y / DBU_PER_MM).toFixed(4)})`;
-      const row = {
-        type: typeName,
-        object: `${a.objectType}:${a.objectId} / ${b.objectType}:${b.objectId}`,
-        netA: a.netName,
-        netB: b.netName,
-        refDesA: a.refDes || "",
-        refDesB: b.refDes || "",
-        layer: a.layerName || b.layerName,
-        actualValue: actualMm.toFixed(4),
-        level: levelText(settings, actualMm, ruleMm),
-        ruleValue: ruleMm.toFixed(4),
-        coordinate: `${pt(gap.ax, gap.ay)}-${pt(gap.bx, gap.by)}`,
-        status: "Unmodified",
-        objectIdA: a.objectId,
-        objectIdB: b.objectId,
-        objectTypeA: a.objectType,
-        objectTypeB: b.objectType,
-        layerId: layer,
-        pointA: pt(gap.ax, gap.ay),
-        pointB: pt(gap.bx, gap.by),
-        ax: gap.ax / DBU_PER_MM,
-        ay: gap.ay / DBU_PER_MM,
-        bx: gap.bx / DBU_PER_MM,
-        by: gap.by / DBU_PER_MM,
-      };
-      const key = `${a.objectType}:${a.objectId}|${b.objectType}:${b.objectId}`;
-      const prev = found.get(key);
-      if (!prev || row.layerId < prev.layerId) found.set(key, row);
-      if (found.size >= maxIssues) {
-        truncated = true;
-        break outer;
-      }
+  const hits = truncated && jobs.length === 0 ? [] : runParallelJobs("diff", items, [], jobs, options);
+  const pt = (x, y) => `(${(x / DBU_PER_MM).toFixed(4)},${(y / DBU_PER_MM).toFixed(4)})`;
+  for (const hit of hits) {
+    const a = items[hit.i];
+    const b = items[hit.j];
+    const gap = hit.gap;
+    const row = {
+      type: typeName,
+      object: `${a.objectType}:${a.objectId} / ${b.objectType}:${b.objectId}`,
+      netA: a.netName,
+      netB: b.netName,
+      refDesA: a.refDes || "",
+      refDesB: b.refDes || "",
+      layer: a.layerName || b.layerName,
+      actualValue: hit.actualMm.toFixed(4),
+      level: levelText(settings, hit.actualMm, hit.ruleMm),
+      ruleValue: hit.ruleMm.toFixed(4),
+      coordinate: `${pt(gap.ax, gap.ay)}-${pt(gap.bx, gap.by)}`,
+      status: "Unmodified",
+      objectIdA: a.objectId,
+      objectIdB: b.objectId,
+      objectTypeA: a.objectType,
+      objectTypeB: b.objectType,
+      layerId: hit.layer,
+      pointA: pt(gap.ax, gap.ay),
+      pointB: pt(gap.bx, gap.by),
+      ax: gap.ax / DBU_PER_MM,
+      ay: gap.ay / DBU_PER_MM,
+      bx: gap.bx / DBU_PER_MM,
+      by: gap.by / DBU_PER_MM,
+    };
+    const key = `${a.objectType}:${a.objectId}|${b.objectType}:${b.objectId}`;
+    const prev = found.get(key);
+    if (!prev || row.layerId < prev.layerId) found.set(key, row);
+    if (found.size >= maxIssues) {
+      truncated = true;
+      break;
     }
   }
 
@@ -672,11 +681,24 @@ function runDrcSameNet(db, options = {}) {
 
   /** @type {Map<string, any>} */
   const found = new Map();
+  const seen = new Set();
+  const jobs = [];
   let pairs = 0;
   let truncated = false;
+  const indexOf = new Map(items.map((it, idx) => [it, idx]));
+  const padTree = buildRTree(pads);
+  const maxSpaceDbu = maxSpacingMm(db, fallbackMm) * DBU_PER_MM;
 
-  outer: for (const copper of coppers) {
-    for (const pad of pads) {
+  for (const copper of coppers) {
+    const neighbors = queryNeighbors(padTree, copper, maxSpaceDbu);
+    for (const padIdx of neighbors) {
+      const pad = pads[padIdx];
+      const i = indexOf.get(copper);
+      const j = indexOf.get(pad);
+      if (i == null || j == null) continue;
+      const key = pairKey(i, j);
+      if (seen.has(key)) continue;
+      seen.add(key);
       if (pad.netId !== copper.netId) continue;
       const layer = sharedLayer(copper, pad);
       if (layer < 0) continue;
@@ -685,11 +707,6 @@ function runDrcSameNet(db, options = {}) {
         : pad.ruleType === DesignRuleObjectType.eSmdPin ? "smd" : "through";
       const thermal = thermalOf(copper.objectId, pad.objectId, kind);
       if (!thermal) continue;
-
-      if (++pairs > MAX_PAIRS) {
-        truncated = true;
-        break outer;
-      }
 
       const ruleMm = ruleOf(copper, pad, layer);
       const ruleDbu = ruleMm * DBU_PER_MM;
@@ -702,19 +719,26 @@ function runDrcSameNet(db, options = {}) {
         continue;
       }
 
-      const gap = thermalClearance(copper.shape, pad, thermal, ruleDbu);
-      if (!gap.ok) continue;
-      const actualMm = gap.d / DBU_PER_MM;
-      if (round4(actualMm) + 1e-12 >= round4(ruleMm)) continue;
-
-      const row = makeIssueRow(SAME_TYPE_NAME, copper, pad, layer, actualMm, ruleMm, gap, settings);
-      const key = `${copper.objectType}:${copper.objectId}|${pad.objectType}:${pad.objectId}`;
-      const prev = found.get(key);
-      if (!prev || row.layerId < prev.layerId) found.set(key, row);
-      if (found.size >= maxIssues) {
+      if (++pairs > MAX_PAIRS) {
         truncated = true;
-        break outer;
+        break;
       }
+      jobs.push({ i, j, layer, ruleMm, ruleDbu, thermal });
+    }
+    if (truncated) break;
+  }
+
+  const hits = runParallelJobs("same", items, [], jobs, options);
+  for (const hit of hits) {
+    const copper = items[hit.i];
+    const pad = items[hit.j];
+    const row = makeIssueRow(SAME_TYPE_NAME, copper, pad, hit.layer, hit.actualMm, hit.ruleMm, hit.gap, settings);
+    const key = `${copper.objectType}:${copper.objectId}|${pad.objectType}:${pad.objectId}`;
+    const prev = found.get(key);
+    if (!prev || row.layerId < prev.layerId) found.set(key, row);
+    if (found.size >= maxIssues) {
+      truncated = true;
+      break;
     }
   }
 

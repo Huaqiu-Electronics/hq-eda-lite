@@ -924,6 +924,14 @@
 .drc-table thead tr.drc-filter-row th {
   top: 23px; z-index: 2; padding: 0; background: #15191e; height: 22px;
 }
+.drc-table thead th { position: sticky; }
+.drc-col-resizer {
+  position: absolute; top: 0; right: 0; width: 7px; height: 100%;
+  cursor: col-resize; z-index: 6; user-select: none;
+}
+.drc-col-resizer:hover,
+body.drc-col-resizing .drc-col-resizer { background: rgba(61, 139, 253, 0.4); }
+body.drc-col-resizing { cursor: col-resize; user-select: none; }
 .drc-col-filter {
   display: flex; align-items: center; width: 100%; height: 22px;
   padding: 0 4px 0 6px; border: 0; background: transparent;
@@ -980,7 +988,7 @@
   border: 1px solid var(--line); background: #15191e; border-radius: 2px; position: relative;
 }
 .drc-table {
-  width: 100%; border-collapse: collapse; font-size: 11px; table-layout: fixed;
+  width: auto; border-collapse: collapse; font-size: 11px; table-layout: fixed;
 }
 .drc-table th, .drc-table td {
   padding: 3px 6px; border: 1px solid #2a3038; text-align: center;

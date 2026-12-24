@@ -1329,8 +1329,11 @@ async function main() {
     layerFilter: 'all',
     colFilters: null,
     colMenu: null,
+    colWidths: null,
     viewGeom: null,
   }
+  const DRC_COL_DEFAULT_WIDTHS = [44, 130, 190, 70, 70, 60, 60, 80, 80, 80, 60, 210, 80]
+  const DRC_COL_MIN_WIDTH = 28
   const DRC_IMPLEMENTED = new Set([
     'Different net clearance',
     'Same net clearance',
@@ -2140,6 +2143,59 @@ async function main() {
     document.addEventListener('mousedown', onDoc, true)
   }
 
+  function drcColWidths() {
+    if (!Array.isArray(drc.colWidths) || drc.colWidths.length !== DRC_COL_DEFAULT_WIDTHS.length) {
+      drc.colWidths = DRC_COL_DEFAULT_WIDTHS.slice()
+    }
+    return drc.colWidths
+  }
+
+  function applyDrcColWidths(table) {
+    if (!table) return
+    const widths = drcColWidths()
+    const cols = table.querySelectorAll('colgroup col')
+    let total = 0
+    widths.forEach((wd, i) => {
+      total += wd
+      if (cols[i]) cols[i].style.width = wd + 'px'
+    })
+    table.style.width = total + 'px'
+  }
+
+  /** 表头右侧拖拽调节列宽，筛选刷新后仍保留用户宽度。 */
+  function bindDrcColResize(wrap) {
+    wrap.querySelectorAll('.drc-col-resizer').forEach((handle) => {
+      handle.addEventListener('mousedown', (e) => {
+        if (e.button != null && e.button !== 0) return
+        e.preventDefault()
+        e.stopPropagation()
+        closeDrcColMenu()
+        const idx = Number(handle.dataset.idx)
+        const table = wrap.querySelector('.drc-table')
+        const widths = drcColWidths()
+        if (!Number.isFinite(idx) || idx < 0 || idx >= widths.length) return
+        const startX = e.clientX
+        const startW = widths[idx]
+        document.body.classList.add('drc-col-resizing')
+        const onMove = (ev) => {
+          widths[idx] = Math.max(DRC_COL_MIN_WIDTH, Math.round(startW + (ev.clientX - startX)))
+          applyDrcColWidths(table)
+        }
+        const onUp = () => {
+          document.body.classList.remove('drc-col-resizing')
+          window.removeEventListener('mousemove', onMove)
+          window.removeEventListener('mouseup', onUp)
+        }
+        window.addEventListener('mousemove', onMove)
+        window.addEventListener('mouseup', onUp)
+      })
+      handle.addEventListener('click', (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+      })
+    })
+  }
+
   function bindDrcColFilters(wrap, titleEl) {
     wrap.querySelectorAll('.drc-col-filter').forEach((btn) => {
       btn.addEventListener('click', (e) => {
@@ -2166,7 +2222,8 @@ async function main() {
     const cols = en
       ? ['#', 'Type', 'Object', 'Net A', 'Net B', 'RefDes A', 'RefDes B', 'Layer', 'Actual', 'Rule', 'Level', 'Coordinate', 'Status']
       : ['序号', '类型', '对象', '网络A', '网络B', '位号A', '位号B', '层', '实际值(mm)', '规则值(mm)', '等级', '坐标(mm)', '状态']
-    const widths = [44, 130, 190, 70, 70, 60, 60, 80, 80, 80, 60, 210, 80]
+    const widths = drcColWidths()
+    const tableW = widths.reduce((sum, wd) => sum + wd, 0)
     if (titleEl) titleEl.textContent = drcReportTitle(en)
     if (drc.error) {
       wrap.innerHTML = ''
@@ -2192,21 +2249,22 @@ async function main() {
     }
     const filterByIdx = new Map(DRC_COL_FILTERS.map((c) => [c.idx, c]))
     let html =
-      '<table class="drc-table"><colgroup>' +
+      `<table class="drc-table" style="width:${tableW}px"><colgroup>` +
       widths.map((wd) => `<col style="width:${wd}px">`).join('') +
       '</colgroup><thead><tr class="drc-head-row">' +
-      cols.map((c) => `<th>${escHtml(c)}</th>`).join('') +
+      cols.map((c, idx) => `<th>${escHtml(c)}<span class="drc-col-resizer" data-idx="${idx}"></span></th>`).join('') +
       '</tr><tr class="drc-filter-row">' +
       cols.map((_, idx) => {
         const col = filterByIdx.get(idx)
-        if (!col) return '<th></th>'
+        const resizer = `<span class="drc-col-resizer" data-idx="${idx}"></span>`
+        if (!col) return `<th>${resizer}</th>`
         const cur = (drc.colFilters && drc.colFilters[col.key]) || 'all'
         const shown = cur === 'all' ? '' : (drcColFilterOptions(col.key).find(([v]) => v === cur)?.[1] || cur)
         return (
           `<th><button type="button" class="drc-col-filter" data-key="${escHtml(col.key)}" title="${escHtml(shown || 'All')}">` +
           `<span class="drc-col-filter-val">${escHtml(shown)}</span>` +
           `<span class="drc-col-filter-arrow" aria-hidden="true"></span>` +
-          `</button></th>`
+          `</button>${resizer}</th>`
         )
       }).join('') +
       '</tr></thead><tbody>'
@@ -2222,6 +2280,7 @@ async function main() {
     html += '</tbody></table>'
     wrap.innerHTML = html
     bindDrcColFilters(wrap, titleEl)
+    bindDrcColResize(wrap)
     if (!visible.length) {
       const empty = document.createElement('p')
       empty.className = 'drc-empty'

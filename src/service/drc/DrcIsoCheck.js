@@ -13,11 +13,12 @@
 
 const { hasTable, hasColumn, safeAll, num, DBU_PER_MM } = require("./drcCommon");
 const { loadConductors } = require("./DrcDiffCheck");
-const { shapeDistance, inPoly } = require("./drcGeometry");
+const { inPoly } = require("./drcGeometry");
+const { buildRTree, queryNeighbors, pairKey } = require("./drcRtree");
+const { runParallelJobs } = require("./drcParallel");
 
 const TYPE_NAME = "Isolated copper";
 const SNAP_DBU = 0.1 * DBU_PER_MM;
-const CELL_DBU = 5 * DBU_PER_MM;
 
 function nodeKey(type, id) {
   let normalized = String(type || "").trim().toLowerCase();
@@ -91,54 +92,36 @@ function aabbNear(a, b, snap) {
   return !(a.maxX + snap < b.minX || b.maxX + snap < a.minX || a.maxY + snap < b.minY || b.maxY + snap < a.minY);
 }
 
-function shapesTouch(a, b, snap) {
-  if (!aabbNear(a, b, snap)) return false;
-  const gap = shapeDistance(a.shape, b.shape, snap);
-  return gap.ok && gap.d <= snap;
-}
-
-function cellRange(minV, maxV) {
-  const lo = Math.floor(minV / CELL_DBU);
-  const hi = Math.floor(maxV / CELL_DBU);
-  return [lo, hi];
-}
-
-function buildSpatial(items) {
-  /** @type {Map<string, number[]>} */
-  const grid = new Map();
-  for (const it of items) {
-    const idx = it._idx;
-    const [x0, x1] = cellRange(it.minX - SNAP_DBU, it.maxX + SNAP_DBU);
-    const [y0, y1] = cellRange(it.minY - SNAP_DBU, it.maxY + SNAP_DBU);
-    for (let x = x0; x <= x1; x++) {
-      for (let y = y0; y <= y1; y++) {
-        const key = `${it.netId}|${x}|${y}`;
-        let list = grid.get(key);
-        if (!list) grid.set(key, (list = []));
-        list.push(idx);
-      }
-    }
-  }
-  return grid;
-}
-
-function queryNeighbors(grid, item) {
+function buildTouchMap(items, options) {
+  const tree = buildRTree(items);
   const seen = new Set();
-  const out = [];
-  const [x0, x1] = cellRange(item.minX - SNAP_DBU, item.maxX + SNAP_DBU);
-  const [y0, y1] = cellRange(item.minY - SNAP_DBU, item.maxY + SNAP_DBU);
-  for (let x = x0; x <= x1; x++) {
-    for (let y = y0; y <= y1; y++) {
-      const list = grid.get(`${item.netId}|${x}|${y}`);
-      if (!list) continue;
-      for (const idx of list) {
-        if (seen.has(idx)) continue;
-        seen.add(idx);
-        out.push(idx);
-      }
+  const jobs = [];
+  for (let i = 0; i < items.length; i++) {
+    const a = items[i];
+    if (!(a.netId > 0)) continue;
+    for (const j of queryNeighbors(tree, a, SNAP_DBU)) {
+      if (j === i) continue;
+      const key = pairKey(i, j);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const b = items[j];
+      if (b.netId !== a.netId) continue;
+      if (!overlapLayer(a, b)) continue;
+      if (!aabbNear(a, b, SNAP_DBU)) continue;
+      jobs.push({ i: Math.min(i, j), j: Math.max(i, j), snap: SNAP_DBU });
     }
   }
-  return out;
+  const hits = runParallelJobs("iso", items, [], jobs, options);
+  /** @type {Map<number, number[]>} */
+  const touch = new Map();
+  for (const hit of hits) {
+    if (!hit.touch) continue;
+    if (!touch.has(hit.i)) touch.set(hit.i, []);
+    if (!touch.has(hit.j)) touch.set(hit.j, []);
+    touch.get(hit.i).push(hit.j);
+    touch.get(hit.j).push(hit.i);
+  }
+  return touch;
 }
 
 function graphReachesPin(copper, edges, adjacency) {
@@ -161,7 +144,7 @@ function graphReachesPin(copper, edges, adjacency) {
   return false;
 }
 
-function geomReachesPin(copperItem, items, grid) {
+function geomReachesPin(copperItem, items, touch) {
   if (!copperItem || copperItem.netId <= 0) return false;
   const pending = [copperItem._idx];
   const visited = new Set();
@@ -171,13 +154,8 @@ function geomReachesPin(copperItem, items, grid) {
     visited.add(index);
     const current = items[index];
     if (String(current.objectType || "").includes("Pin")) return true;
-    for (const next of queryNeighbors(grid, current)) {
-      if (visited.has(next) || next === index) continue;
-      const other = items[next];
-      if (other.netId !== current.netId) continue;
-      if (!overlapLayer(current, other)) continue;
-      if (!shapesTouch(current, other, SNAP_DBU)) continue;
-      pending.push(next);
+    for (const next of touch.get(index) || []) {
+      if (!visited.has(next)) pending.push(next);
     }
   }
   return false;
@@ -212,9 +190,10 @@ function copperAnchorMm(shape, fallbackX, fallbackY) {
 
 /**
  * @param {import("node:sqlite").DatabaseSync} db
+ * @param {{ items?: object[] }} [options]
  * @returns {{ ok: true, type: string, rows: object[], findings: number, elapsedMs: number }}
  */
-function runDrcIsoCopper(db) {
+function runDrcIsoCopper(db, options = {}) {
   const started = Date.now();
   if (!hasTable(db, "copper_pour")) {
     return { ok: true, type: TYPE_NAME, rows: [], findings: 0, elapsedMs: Date.now() - started };
@@ -231,7 +210,7 @@ function runDrcIsoCopper(db) {
     adjacency.get(e.second).push(i);
   }
 
-  const { items } = loadConductors(db);
+  const items = Array.isArray(options.items) ? options.items : loadConductors(db).items;
   items.forEach((it, i) => {
     it._idx = i;
   });
@@ -239,7 +218,7 @@ function runDrcIsoCopper(db) {
   for (const it of items) {
     if (it.objectType === "Copper") byCopperId.set(String(it.objectId), it);
   }
-  const grid = buildSpatial(items.filter((it) => it.netId > 0));
+  const touch = buildTouchMap(items);
 
   const findings = [];
   for (const copper of coppers) {
@@ -249,7 +228,7 @@ function runDrcIsoCopper(db) {
     }
     if (graphReachesPin(copper, edges, adjacency)) continue;
     const item = byCopperId.get(copper.id);
-    if (item && geomReachesPin(item, items, grid)) continue;
+    if (item && geomReachesPin(item, items, touch)) continue;
     findings.push(copper);
   }
   findings.sort((a, b) => a.minX - b.minX || a.minY - b.minY || String(a.id).localeCompare(String(b.id)));

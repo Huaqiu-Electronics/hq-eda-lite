@@ -6,20 +6,20 @@
 "use strict";
 
 const { DesignRuleService, DesignRuleObjectType } = require("../DesignRuleService");
-const { shapeDistance } = require("./drcGeometry");
 const {
   DBU_PER_MM,
   DEFAULT_SETTINGS,
   levelText,
   boardSpaceMm,
   ptMm,
-  round4,
 } = require("./drcCommon");
 const { loadCutouts, loadCavities } = require("./drcAreaLoad");
 const { loadConductors, capShape } = require("./DrcDiffCheck");
 const { loadHoles } = require("./DrcHoleCheck");
 const { shapeBox } = require("./drcGeometry");
 const { finishItem: finishWithBox } = require("./drcCommon");
+const { buildRTree, queryNeighbors } = require("./drcRtree");
+const { runParallelJobs } = require("./drcParallel");
 
 const CUTOUT_TYPE = "Board cutout";
 const CAVITY_TYPE = "Cavity";
@@ -50,55 +50,6 @@ function holeItems(db) {
   );
 }
 
-function checkPair(item, area, spaceMm, settings, rows) {
-  if (!Number.isFinite(spaceMm) || spaceMm < 0) return;
-  const margin = spaceMm * DBU_PER_MM;
-  if (
-    item.maxX + margin < area.minX ||
-    area.maxX + margin < item.minX ||
-    item.maxY + margin < area.minY ||
-    area.maxY + margin < item.minY
-  ) {
-    return;
-  }
-  const span = Math.max(
-    1,
-    margin,
-    item.maxX - item.minX + item.maxY - item.minY + area.maxX - area.minX + area.maxY - area.minY,
-  );
-  const gap = shapeDistance(item.shape, area.shape, span);
-  if (!gap.ok || !Number.isFinite(gap.d)) return;
-  const actualMm = gap.d / DBU_PER_MM;
-  if (round4(actualMm) + 1e-9 >= round4(spaceMm)) return;
-
-  const type = area.ruleType === DesignRuleObjectType.eCavity ? CAVITY_TYPE : CUTOUT_TYPE;
-  rows.push({
-    type,
-    object: `${item.objectType}:${item.objectId} / ${area.objectType}:${area.objectId}`,
-    netA: item.netName || "",
-    netB: "",
-    refDesA: item.refDes || "",
-    refDesB: "",
-    layer: item.layerName || "",
-    layerId: item.layerFrom ?? area.layerId ?? null,
-    actualValue: actualMm.toFixed(4),
-    ruleValue: spaceMm.toFixed(4),
-    level: levelText(settings, actualMm, spaceMm),
-    coordinate: `${ptMm(gap.ax, gap.ay)}-${ptMm(gap.bx, gap.by)}`,
-    status: "Unmodified",
-    objectIdA: item.objectId,
-    objectIdB: area.objectId,
-    objectTypeA: item.objectType,
-    objectTypeB: area.objectType,
-    pointA: ptMm(gap.ax, gap.ay),
-    pointB: ptMm(gap.bx, gap.by),
-    ax: gap.ax / DBU_PER_MM,
-    ay: gap.ay / DBU_PER_MM,
-    bx: gap.bx / DBU_PER_MM,
-    by: gap.by / DBU_PER_MM,
-  });
-}
-
 /**
  * @param {import("node:sqlite").DatabaseSync} db
  * @param {{ settings?: object, items?: any[], checkCutout?: boolean, checkCavity?: boolean }} [options]
@@ -120,19 +71,78 @@ function runDrcBoard(db, options = {}) {
   const rows = [];
   /** @type {Map<string, number|null>} */
   const spaces = new Map();
-
+  const tree = buildRTree(areas);
+  const jobs = [];
+  let maxMargin = 0;
+  const ruleTypes = new Set(items.map((item) => normalizeRuleType(item)));
   for (const area of areas) {
-    for (const item of items) {
-      const type = normalizeRuleType(item);
+    for (const type of ruleTypes) {
       const key = `${area.ruleType}|${type}`;
-      if (!spaces.has(key)) {
-        spaces.set(key, boardSpaceMm(db, designRule, area.ruleType, type));
-      }
+      if (!spaces.has(key)) spaces.set(key, boardSpaceMm(db, designRule, area.ruleType, type));
       const space = spaces.get(key);
-      // 缺规则时跳过该对，避免整板因缺矩阵失败（Lite 与严格 C++ 略宽松）。
-      if (space == null) continue;
-      checkPair(item, area, space, settings, rows);
+      if (space != null && space > maxMargin) maxMargin = space;
     }
+  }
+  const maxMarginDbu = maxMargin * DBU_PER_MM;
+  const seen = new Set();
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    for (const j of queryNeighbors(tree, item, maxMarginDbu)) {
+      const pair = `${i}:${j}`;
+      if (seen.has(pair)) continue;
+      seen.add(pair);
+      const area = areas[j];
+      const type = normalizeRuleType(item);
+      const space = spaces.get(`${area.ruleType}|${type}`);
+      // 缺规则时跳过该对，避免整板因缺矩阵失败（Lite 与严格 C++ 略宽松）。
+      if (space == null || !Number.isFinite(space) || space < 0) continue;
+      const margin = space * DBU_PER_MM;
+      if (
+        item.maxX + margin < area.minX ||
+        area.maxX + margin < item.minX ||
+        item.maxY + margin < area.minY ||
+        area.maxY + margin < item.minY
+      ) {
+        continue;
+      }
+      const span = Math.max(
+        1,
+        margin,
+        item.maxX - item.minX + item.maxY - item.minY + area.maxX - area.minX + area.maxY - area.minY,
+      );
+      jobs.push({ i, j, spaceMm: space, span });
+    }
+  }
+  const hits = runParallelJobs("board", items, areas, jobs, options);
+  for (const hit of hits) {
+    const item = items[hit.i];
+    const area = areas[hit.j];
+    const gap = hit.gap;
+    rows.push({
+      type: area.ruleType === DesignRuleObjectType.eCavity ? CAVITY_TYPE : CUTOUT_TYPE,
+      object: `${item.objectType}:${item.objectId} / ${area.objectType}:${area.objectId}`,
+      netA: item.netName || "",
+      netB: "",
+      refDesA: item.refDes || "",
+      refDesB: "",
+      layer: item.layerName || "",
+      layerId: item.layerFrom ?? area.layerId ?? null,
+      actualValue: hit.actualMm.toFixed(4),
+      ruleValue: hit.spaceMm.toFixed(4),
+      level: levelText(settings, hit.actualMm, hit.spaceMm),
+      coordinate: `${ptMm(gap.ax, gap.ay)}-${ptMm(gap.bx, gap.by)}`,
+      status: "Unmodified",
+      objectIdA: item.objectId,
+      objectIdB: area.objectId,
+      objectTypeA: item.objectType,
+      objectTypeB: area.objectType,
+      pointA: ptMm(gap.ax, gap.ay),
+      pointB: ptMm(gap.bx, gap.by),
+      ax: gap.ax / DBU_PER_MM,
+      ay: gap.ay / DBU_PER_MM,
+      bx: gap.bx / DBU_PER_MM,
+      by: gap.by / DBU_PER_MM,
+    });
   }
 
   return {

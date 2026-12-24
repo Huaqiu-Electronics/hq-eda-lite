@@ -2,14 +2,13 @@
  * @file DrcAreaCheck.js
  * @brief Route keepout / Route keepin（含铜皮），对齐 PCB_V5 DrcAreaEval。
  *
- * Route keepout：铜皮/走线/过孔材料侵入禁布区（相切允许）。
+ * Route keepout：铜皮/走线/过孔材料侵入禁布区（相切允许）。Keepout 只检查自身作用层。
  * Route keepin：导体须落在允许区内，且与边界净距满足 Keepin↔对象板级间距。
  */
 
 "use strict";
 
 const { DesignRuleService, DesignRuleObjectType } = require("../DesignRuleService");
-const { shapeIntrudes, shapeInsidePoly, shapeBoundaryDistance } = require("./drcGeometry");
 const {
   DBU_PER_MM,
   DEFAULT_SETTINGS,
@@ -17,8 +16,10 @@ const {
   boardSpaceMm,
   ptMm,
 } = require("./drcCommon");
-const { loadKeepins, loadKeepouts, keepoutBlocks, isRouteKeepin } = require("./drcAreaLoad");
+const { loadKeepins, loadKeepouts, keepoutBlocks, keepoutAppliesTo, isRouteKeepin } = require("./drcAreaLoad");
 const { loadConductors } = require("./DrcDiffCheck");
+const { buildRTree, queryNeighbors } = require("./drcRtree");
+const { runParallelJobs } = require("./drcParallel");
 
 const KEEPOUT_TYPE = "Route keepout";
 const KEEPIN_TYPE = "Route keepin";
@@ -78,64 +79,98 @@ function appendRow(rows, type, item, area, actual, rule, settings, gap) {
   });
 }
 
-function runKeepout(items, areas, rows, settings) {
-  for (const item of items) {
-    for (const area of areas) {
+function runKeepout(items, areas, rows, settings, options) {
+  if (!areas.length || !items.length) return;
+  const tree = buildRTree(areas);
+  const seen = new Set();
+  const jobs = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    // 侵入判定只关心包络框相交；相切允许，扩 0 即可覆盖接触。
+    for (const j of queryNeighbors(tree, item, 0)) {
+      const key = `${i}:${j}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const area = areas[j];
+      if (!keepoutAppliesTo(item, area)) continue;
       if (!keepoutBlocks(item.objectType, area)) continue;
-      if (!shapeIntrudes(area.shape, item.shape)) continue;
-      appendRow(
-        rows,
-        KEEPOUT_TYPE,
-        item,
-        area,
-        "enters keepout",
-        "outside keepout; touching allowed (Track/Via/Copper)",
-        settings,
-        null,
-      );
+      jobs.push({ i, j });
     }
+  }
+  const hits = runParallelJobs("keepout", items, areas, jobs, options);
+  for (const hit of hits) {
+    appendRow(
+      rows,
+      KEEPOUT_TYPE,
+      items[hit.i],
+      areas[hit.j],
+      "enters keepout",
+      "outside keepout; touching allowed (Track/Via/Copper)",
+      settings,
+      null,
+    );
   }
 }
 
-function runKeepin(db, designRule, items, areas, rows, settings) {
+function runKeepin(db, designRule, items, areas, rows, settings, options) {
   if (!areas.length) return;
   // 优先 Route Keepin 层；没有则用全部 Keepin。
   const routeAreas = areas.filter(isRouteKeepin);
   const targets = routeAreas.length ? routeAreas : areas;
+  const tree = buildRTree(targets);
+  const jobs = [];
+  const itemMeta = [];
 
-  for (const item of items) {
-    let matched = false;
-    let contained = false;
-    let hit = targets[0];
-    let bestGap = null;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
     const ruleMm = boardSpaceMm(db, designRule, DesignRuleObjectType.eKeepin, keepinRuleType(item));
     const space = ruleMm != null && ruleMm >= 0 ? ruleMm : 0;
     const spaceDbu = space * DBU_PER_MM;
+    itemMeta[i] = { space, spaceDbu };
+    const seen = new Set();
+    // 完全落在 keepin 内时，对象框必与区域框相交；再向外扩规则间距覆盖贴边。
+    for (const j of queryNeighbors(tree, item, spaceDbu)) {
+      if (seen.has(j)) continue;
+      seen.add(j);
+      jobs.push({ i, j, spaceDbu });
+    }
+  }
 
-    for (const area of targets) {
+  const hits = runParallelJobs("keepin", items, targets, jobs, options);
+  const byItem = new Map();
+  for (const hit of hits) {
+    if (!byItem.has(hit.i)) byItem.set(hit.i, []);
+    byItem.get(hit.i).push(hit);
+  }
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const { space, spaceDbu } = itemMeta[i];
+    const candidates = byItem.get(i) || [];
+    let matched = candidates.length > 0 || targets.length > 0;
+    let contained = false;
+    let hitArea = targets[0];
+    let bestGap = null;
+    if (!targets.length) continue;
+
+    for (const cand of candidates) {
       matched = true;
-      hit = area;
-      const poly = area.shape.parts.find((p) => p.t === "poly");
-      if (!poly) continue;
-      const inside = shapeInsidePoly(item.shape, poly);
-      if (!inside) continue;
+      hitArea = targets[cand.j];
+      if (!cand.inside) continue;
       contained = true;
       if (space <= 0) {
-        // 零间距：完全在内即通过。
-        hit = area;
         bestGap = { ok: true, d: Infinity };
         break;
       }
-      const gap = shapeBoundaryDistance(item.shape, poly, spaceDbu + 1);
-      if (!gap.ok) continue;
+      const gap = cand.gap;
+      if (!gap || !gap.ok) continue;
       if (gap.d + 1e-9 >= spaceDbu) {
-        hit = area;
+        hitArea = targets[cand.j];
         bestGap = gap;
         break;
       }
-      // 边距不足，记录最近违例。
       if (!bestGap || gap.d < bestGap.d) {
-        hit = area;
+        hitArea = targets[cand.j];
         bestGap = gap;
       }
     }
@@ -144,10 +179,10 @@ function runKeepin(db, designRule, items, areas, rows, settings) {
     if (contained && bestGap && (space <= 0 || bestGap.d + 1e-9 >= spaceDbu)) continue;
 
     if (!contained) {
-      appendRow(rows, KEEPIN_TYPE, item, hit, "extends outside keepin", `inside keepin >= ${space.toFixed(4)}`, settings, null);
+      appendRow(rows, KEEPIN_TYPE, item, hitArea, "extends outside keepin", `inside keepin >= ${space.toFixed(4)}`, settings, null);
     } else {
       const actualMm = bestGap ? bestGap.d / DBU_PER_MM : 0;
-      appendRow(rows, KEEPIN_TYPE, item, hit, actualMm, space, settings, bestGap);
+      appendRow(rows, KEEPIN_TYPE, item, hitArea, actualMm, space, settings, bestGap);
     }
   }
 }
@@ -166,8 +201,8 @@ function runDrcArea(db, options = {}) {
   /** @type {object[]} */
   const rows = [];
 
-  if (checkKeepout) runKeepout(items, loadKeepouts(db), rows, settings);
-  if (checkKeepin) runKeepin(db, designRule, items, loadKeepins(db), rows, settings);
+  if (checkKeepout) runKeepout(items, loadKeepouts(db), rows, settings, options);
+  if (checkKeepin) runKeepin(db, designRule, items, loadKeepins(db), rows, settings, options);
 
   return {
     ok: true,
