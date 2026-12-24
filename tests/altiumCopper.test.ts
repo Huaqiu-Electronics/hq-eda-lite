@@ -8,6 +8,7 @@ import { fillAltiumSheet } from "../src/altium/primScan";
 import { auToMmRaw } from "../src/altium/util";
 import { commitAsciiRegion } from "../src/altium/asciiRegion";
 import { plotIslandRing, writeCopper } from "../src/altium/write/copper";
+import { CopperOptions } from "../src/service/copper/options";
 
 // 使用正式 BoardEdit 表和序列化回读，检查导入后几何关系与填充状态的一致性。
 function square(x: number, size: number) {
@@ -204,6 +205,7 @@ test("standalone copper preserves BASE and plots the ACTUAL outer ring and hole 
     writeCopper({src, edit, board: edit, copper: 2, nets: buildNetMaps(src), stats: emptyStats(),
       compNodeByIndex: new Map(), compIdByIndex: new Map(), fontIdByKey: new Map()});
     const saved = new BoardEdit(edit.serialize());
+    assert.equal(new CopperOptions().read(saved.rows("copper_pour")[0]!.raw_geom_json, false).fixed, true);
     const segs = saved.rows("copper_pour_segment");
     assert.equal(segs.length, 16);
     assert.deepEqual(saved.rows("copper_pour_geometry").map(g => g.geom_role), ["BASE", "ACTUAL"]);

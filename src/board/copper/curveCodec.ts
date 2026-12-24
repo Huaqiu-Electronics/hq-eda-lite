@@ -4,6 +4,7 @@ import type { CurveEdge, CurveRing, CurveSet } from "../../geometry/curveTypes";
 import { CopperRingCodec } from "./ringCodec";
 import { resolveCopperTraceArc } from "./traceArc";
 import { checkEngineeringOutput } from "../../geometry/engineeringOutput";
+import { RegionNormalize } from "../../geometry/regionNormalize";
 
 export type CopperContour = { role: number; ringData?: unknown; segments: Record<string, unknown>[] };
 
@@ -11,6 +12,7 @@ export type CopperContour = { role: number; ringData?: unknown; segments: Record
 export class CopperCurveCodec {
   private math = new CurveMath();
   private codec = new CopperRingCodec();
+  private normalizer = new RegionNormalize();
   edge(row: Record<string, unknown>, track = false): CurveEdge {
     const suffix = track ? "_mm" : "";
     const edge: CurveEdge = {
@@ -32,8 +34,11 @@ export class CopperCurveCodec {
     const blob = this.codec.bytes(contour.ringData);
     if (blob.length && contour.segments.length) throw new Error("copper.ring_duplicate_material");
     const ring = blob.length ? this.math.lines(this.codec.decode(blob)) : contour.segments.map(row => this.edge(row));
-    if (!output) new RegionCheck().ring(ring);
-    return ring;
+    if (output) return ring;
+    // V5 RegionNorm 只清理本次计算的输入，不回写或猜改持久化 BASE。
+    const normalized = this.normalizer.clean(ring);
+    new RegionCheck().ring(normalized);
+    return normalized;
   }
   regions(regions: CopperContour[][], output = false): CurveSet {
     const material = regions.map(contours => {

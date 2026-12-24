@@ -5,7 +5,7 @@ import { CopperFillSvc, type CopperPrepared } from "./fillService";
 /** 在单层按既定优先级计算；输入均为冻结值，工作线程不访问数据库。 */
 export function computeCopperLayer(sources: CopperPrepared[], existing: Map<string, CurveSet>) {
   const service = new CopperFillSvc(), completed = new Map(existing);
-  const layer = sources.map(source => ({ ...source, plan: { ...source.plan } }));
+  const layer = sources.map(source => ({ ...source, plan: { ...source.plan, frozenLayer: true } }));
   new CopperNativeRun().indexLayer(layer.map(source => source.plan));
   return layer.map(source => {
     try {

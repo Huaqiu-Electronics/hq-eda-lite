@@ -1,6 +1,6 @@
 import { CurveMath } from "../../geometry/curveMath";
 import { BoxIndex } from "../../geometry/boxIndex";
-import type { CurvePoint, CurveSet } from "../../geometry/curveTypes";
+import type { CurvePoint, CurveRing, CurveSet } from "../../geometry/curveTypes";
 import { ClipRegionBool } from "../../geometry/clipRegionBool";
 import { EngineeringCover } from "../../geometry/engineeringCover";
 import type { PadShapeInput } from "./padShape";
@@ -58,21 +58,21 @@ export class ThermalGeometry {
     };
     counts.pads = pads.length;
     counts.candidates = 0;
-    if (!pads.length) return { curves: ordinary, roots: [] as CurveSet, report: [] as { source: string; count: number; min: number; max: number; ok: boolean }[] };
+    if (!pads.length) return { curves: ordinary, additions: [] as CurveSet, roots: [] as CurveSet,
+      report: [] as { source: string; count: number; min: number; max: number; ok: boolean }[] };
     const routes = new CopperRouteLimits(this.clip, limits);
     const sources = pads.map((pad, owner) => ({ pad, owner, grown: this.shape.expand(pad, 0) }));
     const isolation = sources.flatMap(source => source.grown.map(region => ({ owner: source.owner, region })));
     const isolationIndex = new BoxIndex(isolation.map(source => this.math.ringBox(source.region.outer)));
+    const windows = sources.map(({ pad, grown }) => this.window(pad, grown, minWidth));
+    stamp("window_ms");
+    const planes = this.clipWindows(ordinary, windows, counts);
+    stamp("ordinary_clip_ms");
+    const permitted = this.clipWindows(safe, windows, counts);
+    stamp("safe_clip_ms");
     const groups: ThermalGroup[] = sources.map(({ pad, owner, grown }) => {
-      const window = this.window(pad, grown, minWidth);
-      stamp("window_ms");
-      const nearby = this.local(ordinary, window);
-      stamp("ordinary_query_ms");
-      const plane = this.clip.run("intersection", window, nearby);
-      stamp("ordinary_clip_ms");
-      const permitted = this.local(safe, window);
-      stamp("safe_query_ms");
-      let allowed = this.clip.run("intersection", window, permitted);
+      const window = windows[owner], plane = planes[owner];
+      let allowed = permitted[owner];
       // 自己的热桥必须穿过自己的隔离环，但不能借此进入相邻热焊盘的同网隔离区。
       // ThermalPad 不在普通障碍集合中，因此需要在逐焊盘许可域里补上其他热焊盘。
       const siblings = [...new Set(window.flatMap(region =>
@@ -94,10 +94,13 @@ export class ThermalGeometry {
       // 数量下限作用于整组；不足时不保留部分桥，也不保留其孤岛根。
       return { pad, spokes: spokes.length >= pad.min ? spokes : [] };
     });
-    // 每条入选热桥均已用实际裁剪后的铜验证桥带和落脚连接。统一合并，岛归属由调用方计算。
-    const curves = this.clip.run("union", ordinary, groups.flatMap(group => group.spokes.flatMap(spoke => spoke.metal)));
+    // 每条入选热桥均已用实际裁剪后的铜验证桥带和落脚连接。保留新增材料供调用方
+    // 独立审核，避免将已经由障碍域裁出的整片普通铜再次送入物理障碍求交。
+    const additions = groups.flatMap(group => group.spokes.flatMap(spoke => spoke.metal));
+    counts.additions = additions.length;
+    const curves = this.clip.run("union", ordinary, additions);
     stamp("join_ms");
-    return { curves, roots: groups.flatMap(group => group.spokes.flatMap(spoke => spoke.landing)),
+    return { curves, additions, roots: groups.flatMap(group => group.spokes.flatMap(spoke => spoke.landing)),
       report: groups.map(({ pad, spokes }) => ({ source: pad.id, count: spokes.length,
         min: pad.min, max: pad.max, ok: spokes.length >= pad.min })) };
   }
@@ -122,6 +125,44 @@ export class ThermalGeometry {
       if (metal.length) return { landing, metal };
     }
     return undefined;
+  }
+
+  /** 仅合并共用大外环且闭界严格分离的矩形窗口。仍按焊盘原序处理落脚与隔离规则。 */
+  private clipWindows(material: CurveSet, windows: CurveSet[], counts: Record<string, number>): CurveSet[] {
+    const intersect = this.clip.localIntersection();
+    const nearby = windows.map(window => this.local(material, window));
+    const boxes = windows.map(window => this.math.ringBox(window[0].outer));
+    const groups = new Map<CurveRing, number[][]>();
+    const result: CurveSet[] = new Array(windows.length);
+    const single = (i: number) => { result[i] = intersect(windows[i], nearby[i]); };
+    for (const [i, local] of nearby.entries()) {
+      let largest: CurveRing | undefined;
+      for (const { outer } of local) if (outer.length > (largest?.length ?? 512)) largest = outer;
+      if (!largest) { single(i); continue; }
+      let batches = groups.get(largest);
+      if (!batches) groups.set(largest, batches = []);
+      const batch = batches.find(ids => ids.length < 32 &&
+        ids.every(j => !this.math.overlap(boxes[i], boxes[j], 2)));
+      if (batch) batch.push(i);
+      else batches.push([i]);
+    }
+    for (const batches of groups.values()) for (const ids of batches) {
+      if (ids.length === 1) { single(ids[0]); continue; }
+      const query = ids.flatMap(i => windows[i]);
+      const clipped = intersect(query, this.local(material, query));
+      for (const i of ids) result[i] = [];
+      let valid = true;
+      for (const region of clipped) {
+        const b = this.math.ringBox(region.outer);
+        const owner = ids.find(i => boxes[i].minX <= b.minX && boxes[i].minY <= b.minY &&
+          boxes[i].maxX >= b.maxX && boxes[i].maxY >= b.maxY);
+        if (owner === undefined) { valid = false; break; }
+        result[owner].push(region);
+      }
+      if (!valid) ids.forEach(single);
+      else counts.window_clips_saved = (counts.window_clips_saved ?? 0) + ids.length - 1;
+    }
+    return result;
   }
 
   /** 局部索引只筛选完整原环和孔，不裁出任意边界片段作为材料。 */

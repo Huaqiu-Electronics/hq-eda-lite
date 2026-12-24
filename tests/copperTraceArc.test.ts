@@ -7,6 +7,7 @@ import { ClipperRuntime } from "../src/geometry/clipperRuntime";
 import { checkEngineeringOutput } from "../src/geometry/engineeringOutput";
 import { engineeringRound, engineeringArcCount, ENGINEERING_GUARD_DBU } from "../src/geometry/engineeringPrecision";
 import { RegionCheck } from "../src/geometry/regionCheck";
+import { RegionNormalize } from "../src/geometry/regionNormalize";
 
 before(() => ClipperRuntime.load());
 const codec = new CopperCurveCodec(), math = new CurveMath();
@@ -56,6 +57,25 @@ test("engineering publication accepts shared endpoints without changing values; 
   assert.throws(() => new RegionCheck().normalize(material), /ring_self_intersection/);
   const ring = new (require("../src/board/copper/ringCodec").CopperRingCodec)().encode(material[0].outer.map(edge => edge.a));
   assert.deepEqual(codec.regions([[{ role: 1, ringData: ring, segments: [] }]], true), material);
+});
+
+test("V5 input normalization removes zero lines and fits arc support within the curve budget", () => {
+  const normalizer = new RegionNormalize();
+  const rectangle = math.lines([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }]);
+  rectangle.push({ a: { x: 0, y: 0 }, b: { x: 0, y: 0 } });
+  const cleaned = normalizer.clean(rectangle);
+  assert.equal(cleaned.length, 4);
+  assert.doesNotThrow(() => new RegionCheck().ring(cleaned));
+
+  const supported = normalizer.clean([
+    { a: { x: 0, y: 0 }, b: { x: 1000, y: 0 } },
+    { a: { x: 1000, y: 0 }, b: { x: 1000, y: 1000 }, center: { x: 991, y: 500 }, radius: 500, clockwise: false },
+    { a: { x: 1000, y: 1000 }, b: { x: 0, y: 1000 } },
+    { a: { x: 0, y: 1000 }, b: { x: 0, y: 0 } },
+  ]);
+  assert.doesNotThrow(() => new RegionCheck().ring(supported));
+  assert.ok(Math.abs(math.distance(supported[1].a, supported[1].center!) - supported[1].radius!) <= 2);
+  assert.ok(Math.abs(math.distance(supported[1].b, supported[1].center!) - supported[1].radius!) <= 2);
 });
 
 test("engineering publication rejects overlap, crossing, fractional coordinates and invalid holes", () => {

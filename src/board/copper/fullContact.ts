@@ -91,16 +91,56 @@ export class FullContact {
       box.minY = Math.min(box.minY, edge.a.y, edge.b.y, p.y - r);
       box.maxY = Math.max(box.maxY, edge.a.y, edge.b.y, p.y + r);
     }
-    return this.material.edges(material, box).length === 0;
+    if (!this.material.edges(material, box).length) return true;
+    // 同心圆盘的方框四角可能有铜。用包含所有采样点和端点的外接圆
+    // 再排除一次，保留 2 DBU 的采样和端点取整余量。
+    const ring = object.body.length === 1 ? object.body[0].outer : [];
+    const radius = ring[0]?.radius;
+    if (!radius || !Number.isSafeInteger(radius * 2) || !ring.every(edge =>
+      edge.center?.x === x && edge.center.y === y && edge.radius === radius &&
+      Math.hypot(edge.a.x - x, edge.a.y - y) <= radius + 1 &&
+      Math.hypot(edge.b.x - x, edge.b.y - y) <= radius + 1)) return false;
+    return !this.circleTouches(material, object.center!, radius + 2);
+  }
+
+  private readonly proofs = new WeakMap<CopperContact, { body: CurveSet; point?: CurvePoint }>();
+
+  /** 正面积证据只取自两份材料的严格内部。保留整数余量，边界和细缝交给原布尔运算。
+   * 上轮命中点只作为候选；每次都用本轮普通铜重新验证。 */
+  private overlapProof(object: CopperContact, material: CurveSet) {
+    let entry = this.proofs.get(object);
+    if (!entry) {
+      entry = { body: this.clip.contactPolygon(object.body) };
+      this.proofs.set(object, entry);
+    }
+    const inside = (set: CurveSet, p: CurvePoint) =>
+      this.material.state(set, p) === 1 && !this.material.edges(set, {
+        minX: p.x - 4, maxX: p.x + 4, minY: p.y - 4, maxY: p.y + 4,
+      }).length;
+    if (entry.point && inside(material, entry.point)) return true;
+    const center = object.center!;
+    for (const { outer } of entry.body) {
+      const step = Math.max(1, Math.ceil(outer.length / 16));
+      for (let i = 0; i < outer.length; i += step) {
+        const a = outer[i].a;
+        const p = { x: Math.round((15 * a.x + center.x) / 16), y: Math.round((15 * a.y + center.y) / 16) };
+        if (inside(entry.body, p) && inside(material, p)) {
+          entry.point = p;
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   /** 比较完整材料变化后复查依赖对象；audit 强制全量，用于最终发布门禁和对照验证。 */
-  scan(material: CurveSet, audit = false): CopperContact[] {
+  scan(material: CurveSet, audit: boolean | "probe" = false): CopperContact[] {
     // 强制全量复核不依赖变化快照，也不替换增量扫描的材料版本。
     const pending = audit ? undefined : this.measure("change_query_ms", () => {
       const changed = this.changes.update(material);
       return changed === undefined ? undefined : this.scopes.query(changed);
     });
+    const intersect = this.clip.localIntersection();
     const added: CopperContact[] = [];
     for (const [index, object] of this.objects.entries()) {
       if (pending && !pending.has(index)) continue;
@@ -115,18 +155,24 @@ export class FullContact {
           continue;
         }
         const nearby = this.measure("track_local_query_ms", () => this.local.forIntersection(material, object.body));
-        if (this.measure("track_intersection_ms", () => this.clip.run("intersection", object.body, nearby).length)) continue;
+        if (this.measure("track_intersection_ms", () => intersect(object.body, nearby).length)) continue;
       } else {
         if (!object.center) throw new Error("copper.full_origin_missing");
         if (this.state(material, object.center) >= 0) continue;
         // 铜区边界允许穿过 Full 焊盘：圆心可以在 BASE 外，只要焊盘本体与普通铜有正面积接触。
         // 只接受真实本体交集；clearance 包络相切仍进入后续失连处理。
         if (!this.separated(material, object)) {
+          if (!audit && this.measure("overlap_proof_ms", () => this.overlapProof(object, material))) {
+            this.calls.overlap_hits = (this.calls.overlap_hits ?? 0) + 1;
+            continue;
+          }
           const nearby = this.measure("body_local_query_ms", () => this.local.forIntersection(material, object.body));
-          if (this.measure("body_intersection_ms", () => this.clip.run("intersection", object.body, nearby).length > 0)) continue;
+          if (this.measure("body_intersection_ms", () => intersect(object.body, nearby).length > 0)) continue;
         } else this.calls.separated = (this.calls.separated ?? 0) + 1;
         if (this.state(this.base, object.center) >= 0 && !this.touches(object, material, gap)) continue;
       }
+      // 候选发布失败只返回首个失连对象，不改变拒绝集合和增量材料快照。
+      if (audit === "probe") return [object];
       this.active.add(object);
       // V5 失连走线造型和空隙各消费一次附加值，焊盘/过孔使用完整造型间距。
       const denied = object.kind === "track" ? { ...object, clearance: object.clearance * 2 - gap } : object;

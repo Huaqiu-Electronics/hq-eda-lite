@@ -13,6 +13,8 @@ function inside(ring: CurveRing, parent: CurveRing): boolean {
   for (const edge of ring) for (const [x, y] of [[2 * edge.a.x, 2 * edge.a.y], [edge.a.x + edge.b.x, edge.a.y + edge.b.y]]) {
     let winding = 0, boundary = false;
     for (const { a, b } of parent) {
+      // 射线高度不在闭区间内时不可能命中边界，也不贡献绕数。
+      if (y < 2 * Math.min(a.y, b.y) || y > 2 * Math.max(a.y, b.y)) continue;
       const c = BigInt(b.x - a.x) * BigInt(y - 2 * a.y) - BigInt(b.y - a.y) * BigInt(x - 2 * a.x);
       if (c === 0n && x >= 2 * Math.min(a.x, b.x) && x <= 2 * Math.max(a.x, b.x) &&
           y >= 2 * Math.min(a.y, b.y) && y <= 2 * Math.max(a.y, b.y)) { boundary = true; break; }
@@ -43,11 +45,24 @@ export function checkEngineeringOutput(material: CurveSet): CurveSet {
     }
     if (area === 0n || (area > 0n) !== (part === 0)) throw new Error("geom.ring_area");
   }
-  const index = new BoxIndex(edges.map(box));
-  for (let i = 0; i < edges.length; i++) {
-    const { a, b } = edges[i];
-    for (const j of index.query(box(edges[i]))) {
-      if (j >= i) continue;
+  // 按 X 扫描闭区间，保留端点相切。区间过密时回退空间树，避免全量两两扫描。
+  const boxes = edges.map(box);
+  const order = edges.map((_, i) => i).sort((a, b) => boxes[a].minX - boxes[b].minX);
+  const active: number[] = [];
+  let index: BoxIndex | undefined;
+  for (const i of order) {
+    const { a, b } = edges[i], bounds = boxes[i];
+    if (!index && active.length > 1024) index = new BoxIndex(boxes);
+    let count = 0;
+    for (const j of index ? index.query(bounds) : active) {
+      const other = boxes[j];
+      if (index) {
+        if (other.minX > bounds.minX || (other.minX === bounds.minX && j >= i)) continue;
+      } else {
+        if (other.maxX < bounds.minX) continue;
+        active[count++] = j;
+        if (other.maxY < bounds.minY || other.minY > bounds.maxY) continue;
+      }
       const { a: c, b: d } = edges[j];
       const x = cross(a, b, c), y = cross(a, b, d), u = cross(c, d, a), v = cross(c, d, b);
       if (x === 0n && y === 0n) {
@@ -60,6 +75,7 @@ export function checkEngineeringOutput(material: CurveSet): CurveSet {
       if (((x >= 0n && y <= 0n) || (x <= 0n && y >= 0n)) &&
           ((u >= 0n && v <= 0n) || (u <= 0n && v >= 0n))) throw new Error("geom.ring_self_intersection");
     }
+    if (!index) { active.length = count; active.push(i); }
   }
   for (const region of material) {
     const boxes = region.holes.map(ring => ring.reduce((bounds, edge) => ({ minX: Math.min(bounds.minX, edge.a.x),

@@ -115,7 +115,7 @@ export class OrdinaryCopper {
   /** 统计只说明实际工作量，不参与接受几何。 */
   report() { return { updated: this.safeParts.updates + this.erodedParts.updates,
     reused: this.safeParts.reused + this.erodedParts.reused,
-    identityHits: this.restore.identityHits, restored: this.restore.created, restoreReused: this.restore.reused,
+    islandHits: this.restore.islandHits, identityHits: this.restore.identityHits, restored: this.restore.created, restoreReused: this.restore.reused,
     publication: { ...this.publication } }; }
 
   /** 供回归核对来源身份和规则；返回深拷贝，调用者不能修改账本。 */

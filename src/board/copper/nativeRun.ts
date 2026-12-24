@@ -1,3 +1,4 @@
+import { IsolationCheck } from "./isolationCheck";
 import { packOffset, unpackOffset } from "./packedOffset";
 import { deflateRawSync } from "node:zlib";
 import { performance } from "node:perf_hooks";
@@ -21,6 +22,7 @@ export type CopperPlan = {
   /** 只在层工作线程内构造，动态优先级铜形始终另行检查。 */
   localObstacles?: Candidates<CopperObstacle>;
   localTracks?: Candidates<Track>;
+  frozenLayer?: boolean;
   /** 已解析的铜区级规则快照；不含数据库句柄或延迟解析器。 */
   ruleSnapshot?: Record<string, unknown>;
   limits?: { copperOut: CurveSet; routeOut: CurveSet; routeIn?: CurveSet };
@@ -52,6 +54,20 @@ export class CopperNativeRun {
   // 每层 worker 独立持有。单独限额，避免大铜皮与普通焊盘互相淘汰。
   private readonly higherOffsets = new Map<string, { data: Float64Array; bytes: number }>();
   private higherBytes = 0;
+  private readonly actualIds = new WeakMap<CurveSet, number>();
+  private nextActualId = 0;
+
+  private actualKey(actual: CurveSet, frozen: boolean) {
+    // 工作线程内每个已完成 ACTUAL 只读，替换曲线集合时自然分配新身份。
+    // 独立调用方可原地修改几何，仍按完整内容匹配。
+    if (frozen) {
+      let id = this.actualIds.get(actual);
+      if (id === undefined) this.actualIds.set(actual, id = ++this.nextActualId);
+      return "f" + id;
+    }
+    const json = JSON.stringify(actual);
+    return json.length > 4096 ? "z" + deflateRawSync(json, { level: 1 }).toString("latin1") : json;
+  }
   constructor(private readonly turf = new ClipRegionBool(), private readonly higherLimit = 64 * 1024 * 1024) {}
 
   /** 仅在同一次批次内复用完整输入一致的展开材料；按估算字节限制保留量。 */
@@ -171,6 +187,10 @@ export class CopperNativeRun {
   }
 
   run(plan: CopperPlan): { curves: CurveSet; report: CopperReport } {
+    return this.turf.withInputCache(() => this.runCached(plan));
+  }
+
+  private runCached(plan: CopperPlan): { curves: CurveSet; report: CopperReport } {
     const start = performance.now(), stages: Record<string, number> = {};
     let phase = start;
     const stamp = (name: string) => { const now = performance.now(); stages[name] = now - phase; phase = now; };
@@ -235,7 +255,7 @@ export class CopperNativeRun {
           () => boolean.offset(source, delta));
         if (!item.priorityId) {
           physicalBlockers.push(...expand(gap));
-          heatBlockers.push(...expand(gap + guard));
+          if (pads.length) heatBlockers.push(...expand(gap + guard));
         }
         const reserve = (delta: number) => {
           const material = expand(delta);
@@ -255,7 +275,7 @@ export class CopperNativeRun {
       physicalBlockers.push(...this.material(JSON.stringify(["track", electrical, track.edge]), () => this.turf.stroke(track.edge, electrical)));
       const heatTrack = this.material(JSON.stringify(["track", radius, track.edge]), () => this.turf.stroke(track.edge, radius));
       blockers.push(...heatTrack);
-      heatBlockers.push(...this.material(JSON.stringify(["track", electrical + guard, track.edge]),
+      if (pads.length) heatBlockers.push(...this.material(JSON.stringify(["track", electrical + guard, track.edge]),
         () => this.turf.stroke(track.edge, electrical + guard)));
       if (openingRadius) openedBlockers.push(...this.material(JSON.stringify(["track", radius + openingRadius, track.edge]),
         () => this.turf.stroke(track.edge, radius + openingRadius)));
@@ -266,10 +286,7 @@ export class CopperNativeRun {
       const gap = high.baseClearance ?? high.clearance;
       if (!Number.isSafeInteger(gap) || gap < 0 || gap > high.clearance) throw new Error("copper.priority_gap_range");
       if (!high.actual.length) { memo.empty++; continue; }
-      // 同一 runner 的曲线精度和连接方式固定。以完整几何（含孔）和距离区分版本，不能仅用铜区 ID。
-      // 大轮廓的 JSON 键可能比偏移结果更大。无损压缩后仍按完整内容匹配。
-      const json = JSON.stringify(high.actual);
-      const source = json.length > 4096 ? "z" + deflateRawSync(json, { level: 1 }).toString("latin1") : json;
+      const source = this.actualKey(high.actual, plan.frozenLayer === true);
       const expand = (delta: number) => {
         const key = delta + ":" + source;
         const hit = this.higherOffsets.get(key);
@@ -297,8 +314,8 @@ export class CopperNativeRun {
       };
       boolean.withOffsetSource(high.actual, () => {
         physicalBlockers.push(...expand(gap));
-        const heat = expand(gap + guard);
-        heatBlockers.push(...heat);
+        const heat = pads.length || high.clearance === gap ? expand(gap + guard) : [];
+        if (pads.length) heatBlockers.push(...heat);
         // BASE 许可窗内仍必须避让本批真实高区导体及当前完整造型间距。
         blockers.push(...(high.clearance === gap ? heat : expand(high.clearance + guard)));
         if (openingRadius) openedBlockers.push(...expand(high.clearance + guard + openingRadius));
@@ -313,18 +330,30 @@ export class CopperNativeRun {
     stamp("expand_ms");
     const ordinary = new OrdinaryCopper(boolean, { safe: current, eroded: erodedBase,
       blockers, openedBlockers, thermalOpenings, narrowSource, radius: openingRadius, guard });
-    current = ordinary.material();
+    // 无直连走线时先按完整发布配方计算。若所有直连中心均在扣除热隔离后的
+    // 普通铜内，来源账本不会变化，可直接复用该完整结果。否则回到原迭代。
+    const contacts = (plan.contacts ?? []).filter(c => c.connection.pattern === "full");
+    const trial = (!contacts.length || (pads.length && contacts.every(c => c.kind !== "track" && c.center)))
+      ? ordinary.publish() : undefined;
+    current = trial ?? ordinary.material();
     stamp("opening_ms");
     const fullStart = performance.now();
     // Full 表示直连意图，所有来源都需要在普通铜上完成接触资格检查。
     const full = new FullContact(plan.contacts ?? [], plan.base, boolean, plan.preserveNarrowSource === true);
     const fullStages: Record<string, number> = { initialize_ms: performance.now() - fullStart, contact_plane_ms: 0,
       scan_ms: 0, rejected_expand_ms: 0, ordinary_rebuild_ms: 0 };
+    const trialPlane = trial && (nominalIsolation.length ? boolean.run("difference", trial, nominalIsolation) : trial);
+    const reuse = trialPlane !== undefined && contacts.every(c => full.state(trialPlane, c.center!) === 1);
+    if (trial && !reuse) current = ordinary.material();
+    const isolation = !reuse && nominalIsolation.length ? new IsolationCheck(nominalIsolation) : undefined;
     // 资格只读取普通铜减去完整热隔离区；后续生成的新热桥不能反向证明 Full。
 
-    while (true) {
+    let verified: CurveSet | undefined;
+    let attempted = false;
+    while (!reuse) {
       let tick = performance.now();
-      const contactPlane = nominalIsolation.length ? boolean.run("difference", current, nominalIsolation) : current;
+      const contactPlane = isolation && !isolation.disjoint(current)
+        ? boolean.run("difference", current, nominalIsolation) : current;
       fullStages.contact_plane_ms += performance.now() - tick;
       tick = performance.now();
       const added = full.scan(contactPlane);
@@ -333,21 +362,60 @@ export class CopperNativeRun {
       tick = performance.now();
       ordinary.append(added);
       fullStages.rejected_expand_ms += performance.now() - tick;
+      // 少量新增或进入第二轮时，尝试一次完整发布。只有独立全量审核通过才
+      // 省去末轮临时恢复与裁剪，失败后仍由原增量路径决定后续失连来源。
+      if (!attempted && (added.length <= 8 || full.rounds >= 2)) {
+        attempted = true;
+        const start = performance.now();
+        const candidate = ordinary.publish();
+        const built = performance.now();
+        const plane = nominalIsolation.length ? boolean.run("difference", candidate, nominalIsolation) : candidate;
+        if (!full.scan(plane, "probe").length) {
+          verified = plane;
+          fullStages.publication_ms = built - start;
+          fullStages.final_scan_ms = performance.now() - built;
+          full.timing.final_audit_ms = performance.now() - start;
+          break;
+        }
+        fullStages.failed_probe_ms = performance.now() - start;
+      }
       tick = performance.now();
       current = ordinary.material();
       fullStages.ordinary_rebuild_ms += performance.now() - tick;
     }
     // 局部失效证明不能替代最终完整材料验收；发现遗漏必须停止发布。
-    const auditStart = performance.now();
-    current = ordinary.publish();
-    fullStages.publication_ms = performance.now() - auditStart;
-    const finalScanStart = performance.now();
-    const auditPlane = nominalIsolation.length ? boolean.run("difference", current, nominalIsolation) : current;
-    if (full.scan(auditPlane, true).length) throw new Error("copper.full_incremental_mismatch");
-    fullStages.final_scan_ms = performance.now() - finalScanStart;
-    full.timing.final_audit_ms = performance.now() - auditStart;
+    let auditPlane = verified;
+    if (!auditPlane) {
+      const auditStart = performance.now();
+      if (!reuse) current = ordinary.publish();
+      fullStages.publication_ms = performance.now() - auditStart;
+      const finalScanStart = performance.now();
+      auditPlane = reuse ? trialPlane : nominalIsolation.length ? boolean.run("difference", current, nominalIsolation) : current;
+      let missing = full.scan(auditPlane, true), fallbackRounds = 0, fallbackSources = 0;
+      // 增量变化查询可能保守漏过级联失连。全量审核已经给出权威遗漏来源，
+      // 将其加入原始来源账本后重新完整发布；每轮至少消费一个未拒绝 Full，
+      // 因此轮数受联系人总数约束，不以局部派生铜作为下一轮输入。
+      while (missing.length) {
+        if (++fallbackRounds > contacts.length) throw new Error("copper.full_audit_nonconvergent");
+        fallbackSources += missing.length;
+        ordinary.append(missing);
+        const publishStart = performance.now();
+        current = ordinary.publish();
+        fullStages.publication_ms += performance.now() - publishStart;
+        auditPlane = nominalIsolation.length ? boolean.run("difference", current, nominalIsolation) : current;
+        missing = full.scan(auditPlane, true);
+      }
+      full.calls.audit_fallback_rounds = fallbackRounds;
+      full.calls.audit_fallback_sources = fallbackSources;
+      fullStages.final_scan_ms = performance.now() - finalScanStart;
+      full.timing.final_audit_ms = performance.now() - auditStart;
+    }
+    full.calls.initial_publication_reused = reuse ? 1 : 0;
+    full.calls.early_publication = verified ? 1 : 0;
+    full.calls.isolation_skips = isolation?.skips ?? 0;
     const components = ordinary.report();
     // 身份命中属于环复用子集，初始差集命中按两个材料域独立计数。
+    full.calls.restored_island_hits = components.islandHits;
     full.calls.ordinary_identity_hits = components.identityHits;
     full.calls.ordinary_initial_hits = ordinary.initialHits;
     // 有新增避让时只复用点列，区别于直接复用差集结果。
@@ -363,7 +431,7 @@ export class CopperNativeRun {
     const thermalTiming: Record<string, number> = { physical_check_ms: performance.now() - phase };
     const thermalCounts: Record<string, number> = {};
     const safeStart = performance.now();
-    const heatSafe = boolean.run("difference", heatSafeBase, heatBlockers);
+    const heatSafe = pads.length ? boolean.run("difference", heatSafeBase, heatBlockers) : [];
     // Full收敛后生成一次；BASE约束普通铜，高区ACTUAL还会在来源许可窗内恢复真实物理避让。
     thermalTiming.safe_domain_ms = performance.now() - safeStart;
     const generated = thermal.generate(pads, current, heatSafe, plan.minWidth, plan.limits,
@@ -392,7 +460,10 @@ export class CopperNativeRun {
     checkStamp("topology_ms");
     const outside = boolean.run("difference", current, heatDomain);
     checkStamp("outside_ms");
-    const overlap = boolean.run("intersection", current, physicalBlockers);
+    // 普通铜由 clearance+guard 障碍域构造，物理障碍严格包含在该禁布预算内。
+    // 后段只有热桥会新增材料；对新增量执行完整物理障碍审核即可覆盖可能的越界来源。
+    const overlap = generated.additions.length
+      ? boolean.run("intersection", generated.additions, physicalBlockers) : [];
     checkStamp("obstacle_overlap_ms");
     // 从原来源按原间距重建验收材料；构造guard不作为间距放宽或面积容差。
     if (outside.length || overlap.length) throw new Error("copper.native_output_domain");

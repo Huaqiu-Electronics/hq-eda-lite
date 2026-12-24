@@ -7,6 +7,7 @@ import { FullContact } from "../src/board/copper/fullContact";
 import { CopperNativeRun } from "../src/board/copper/nativeRun";
 import { LocalMaterial } from "../src/geometry/localMaterial";
 import { MaterialChanges } from "../src/geometry/materialChanges";
+import { checkEngineeringOutput } from "../src/geometry/engineeringOutput";
 import type { CopperContact } from "../src/board/copper/planObjects";
 
 before(() => ClipperRuntime.load());
@@ -21,6 +22,48 @@ function via(id: string, x: number, radius = 200000, clearance = 100000): Copper
     body: [{ outer: math.circle(center, radius), holes: [] }], clearance, baseClearance: clearance,
     connection: { pattern: "full", min: 0, max: 0, width: 0, oversize: 0 }, source: {} };
 }
+
+test("Full rechecks a previous interior witness against changed copper and audits independently", () => {
+  const clip = new ClipRegionBool(), pad = via("disk", 1000000);
+  const full = new FullContact([pad], base, clip);
+  const partial = rect(1100000, 4900000, 200000, 200000);
+  assert.deepEqual(full.scan(partial), []);
+  assert.equal(full.calls.overlap_hits, 1);
+  assert.deepEqual(full.scan(partial, true), []);
+  assert.equal(full.calls.body_intersection_ms, 1);
+  assert.deepEqual(full.scan(rect(1200000, 4900000, 200000, 200000)), [pad]);
+});
+
+test("Full excludes a disk corner but checks the tangent and an overlapping edge", () => {
+  const clip = new ClipRegionBool();
+  for (const [x, y, calls] of [[1190000, 5190000, 0], [1200000, 4900000, 1], [1190000, 4900000, 1]]) {
+    const full = new FullContact([via("disk", 1000000)], base, clip);
+    const material = rect(x, y, 200000, 200000);
+    const rejected = full.scan(material, true);
+    assert.equal(full.calls.body_intersection_ms ?? 0, calls);
+    assert.equal(rejected.length, clip.run("intersection", via("disk", 1000000).body, material).length ? 0 : 1);
+  }
+});
+
+test("local intersections keep outer and hole winding separate across windows", () => {
+  const clip = new ClipRegionBool(), intersect = clip.localIntersection();
+  const ring = math.lines(Array.from({ length: 128 }, (_, i) => ({
+    x: Math.round(5000000 + 2000000 * Math.cos(i * Math.PI / 64)),
+    y: Math.round(5000000 + 2000000 * Math.sin(i * Math.PI / 64)),
+  })));
+  for (const x of [2000000, 4000000, 6000000]) {
+    const body = rect(x, 4000000, 2000000, 2000000);
+    for (const local of [[{ outer: ring, holes: [] }], [{ outer: base[0].outer, holes: [ring] }]]) {
+      assert.deepEqual(intersect(body, local), clip.run("intersection", body, local));
+    }
+  }
+});
+
+test("dense output sweep checks late crossings after switching to the spatial tree", () => {
+  const rows = Array.from({ length: 600 }, (_, i) => rect(0, i * 100, 10000, 50)[0]);
+  assert.doesNotThrow(() => checkEngineeringOutput(rows));
+  assert.throws(() => checkEngineeringOutput([...rows, ...rect(5000, 59925, 100, 100)]), /self_intersection/);
+});
 
 test("Full skips disjoint bodies but checks partial contact with the center outside", () => {
   const clip = new ClipRegionBool();

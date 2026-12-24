@@ -9,12 +9,24 @@ import { RegionDifference } from "../src/geometry/regionDifference";
 import type { CurveRegion } from "../src/geometry/curveTypes";
 import { InteriorCuts } from "../src/geometry/interiorCuts";
 import { RingRestore } from "../src/geometry/ringRestore";
+import { IsolationCheck } from "../src/board/copper/isolationCheck";
 
 before(() => ClipperRuntime.load());
 const math = new CurveMath();
 const rect = (x: number, y: number, w: number, h: number) => [{
   outer: math.lines([{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }]), holes: [],
 }];
+
+test("thermal separation requires no crossing, no touching and no containment", () => {
+  const cut = new IsolationCheck(rect(1000, 1000, 2000, 2000));
+  assert.equal(cut.disjoint(rect(0, 0, 999, 999)), true);
+  assert.equal(cut.disjoint(rect(0, 0, 1000, 1000)), false);
+  assert.equal(cut.disjoint(rect(0, 0, 5000, 5000)), false);
+  assert.equal(cut.disjoint(rect(1100, 1100, 500, 500)), false);
+  assert.equal(cut.disjoint(rect(0, 1800, 5000, 200)), false);
+  const frame = new ClipRegionBool().run("difference", rect(0, 0, 5000, 5000), rect(500, 500, 3500, 3500));
+  assert.equal(cut.disjoint(frame), true);
+});
 
 test("inner-hole closures retain original contributions, holes in cuts, and boundary fallback", () => {
   const clip = new ClipRegionBool(), source: CurveRegion = rect(0, 0, 10000000, 10000000)[0];

@@ -34,6 +34,45 @@ function plan(p: CopperThermal = pad()): CopperPlan {
   return { base: rect(0, 0, 4000000, 4000000), board: [], tracks: [], obstacles: [], minWidth: 200000, thermals: [p] };
 }
 
+test("separated windows share a large contour and preserve individual thermal landings", () => {
+  const clip = new ClipRegionBool(), geometry = new ThermalGeometry(clip);
+  const outer = math.lines(Array.from({ length: 640 }, (_, i) => ({
+    x: Math.round(10000000 * Math.cos(i * Math.PI / 320)),
+    y: Math.round(10000000 * Math.sin(i * Math.PI / 320)),
+  })));
+  const material = [{ outer, holes: [] }];
+  const pads = [-4000000, 4000000].map(x => {
+    const center = { x, y: 0 };
+    return pad({ id: String(x), center, body: [{ outer: math.circle(center, 500000), holes: [] }] });
+  });
+  const counts: Record<string, number> = {};
+  const both = geometry.generate(pads, material, material, 200000, undefined, {}, counts);
+  const separate = pads.map(p => geometry.generate([p], material, material, 200000));
+  assert.equal(counts.window_clips_saved, 2);
+  assert.deepEqual(both.report, separate.flatMap(s => s.report));
+  assert.equal(counts.additions, both.additions.length);
+  assert.deepEqual(both.additions, separate.flatMap(s => s.additions));
+  assert.deepEqual(both.curves, clip.run("union", material, both.additions));
+  assert.ok(both.roots.length > 0);
+  assert.deepEqual(both.roots, separate.flatMap(s => s.roots));
+});
+
+test("initial publication reuse requires a Full center strictly inside ordinary copper", () => {
+  const run = (x: number) => {
+    const center = { x, y: 2000000 };
+    return new CopperNativeRun().run({ ...plan(), contacts: [{
+      id: "via", layer: 0, net: 1, kind: "via", center, source: {},
+      body: [{ outer: math.circle(center, 50000), holes: [] }],
+      clearance: 100000, baseClearance: 100000,
+      connection: { pattern: "full", min: 0, max: 0, width: 0, oversize: 0 },
+    }] });
+  };
+  const inside = run(500000);
+  assert.equal(inside.report.full_predicate_calls?.initial_publication_reused, 1);
+  assert.deepEqual(inside.curves, new CopperNativeRun().run(plan()).curves);
+  assert.equal(run(2000000).report.full_predicate_calls?.initial_publication_reused, 0);
+});
+
 test("thermal body is excluded from ACTUAL while full-width bridges and ordinary copper remain", () => {
   const result = new CopperNativeRun().run(plan());
   assert.equal(math.contains(result.curves, { x: 2000000, y: 2000000 }), false);

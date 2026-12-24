@@ -40,6 +40,22 @@ test("multiple rings retain direct holes and nested islands", () => {
   assert.equal(clip.profile.offset_input_hits, 0);
 });
 
+test("readonly input scope reuses integer and WASM rings but never survives the scope", () => {
+  const clip = new ClipRegionBool(), independent = new ClipRegionBool();
+  const body = disk(0, 500000);
+  clip.withInputCache(() => {
+    const first = clip.run("union", body);
+    assert.deepEqual(clip.run("union", body), first);
+    // 新集合容器保留原环身份，验证环级缓存而不只是集合级缓存。
+    assert.deepEqual(clip.run("intersection", [body[0]], body), first);
+  });
+  assert.ok(clip.profile.input_set_hits > 0);
+  assert.ok(clip.profile.input_ring_hits > 0);
+  assert.ok(clip.profile.wasm_ring_hits > 0);
+  body[0] = disk(1000000, 100000)[0];
+  assert.deepEqual(clip.run("union", body), independent.run("union", body));
+});
+
 test("each zone owns an independent WASM profile", () => {
   const engine = new CopperNativeRun();
   const plan = { base: disk(0, 1000000), board: [], obstacles: [], tracks: [], minWidth: 0 };

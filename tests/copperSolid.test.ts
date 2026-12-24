@@ -48,6 +48,22 @@ test("batch input snapshot preserves per-zone rule resolution", () => {
   } finally { db.close(); }
 });
 
+test("V5-aligned input skips a quantized collinear midpoint arc", () => {
+  const opened = openHqpcbxFile("samples/copper_solid_compare.hqpcbx");
+  assert.ok(opened.database);
+  const db = opened.database;
+  try {
+    const pour = db.prepare("SELECT CAST(id AS TEXT) id,layer_id FROM copper_pour LIMIT 1").get()!;
+    const track = db.prepare("SELECT CAST(id AS TEXT) id FROM trace_segment WHERE layer_id=? LIMIT 1").get(pour.layer_id);
+    assert.ok(track);
+    db.prepare(`UPDATE trace_segment SET segment_type=2,x1_mm=0,y1_mm=0,x2_mm=1000,y2_mm=1000,
+      cx_mm=500,cy_mm=500,radius_mm=1000 WHERE id=?`).run(track.id);
+    const input = prepareCopperInput(db, String(pour.id));
+    assert.equal(input.trackObstacles.some(item => item.id === String(track.id)), false);
+    assert.equal(input.trackAnchors.some(item => item.id === String(track.id)), false);
+  } finally { db.close(); }
+});
+
 function insertAreaRing(db: DatabaseSync, contourId: number, seed: number, ring: CopperPoint[]) {
   const insert = db.prepare(`
     INSERT INTO area_figure_segment(id,contour_id,seq_no,x1,y1,x2,y2) VALUES(?,?,?,?,?,?,?)
@@ -95,7 +111,7 @@ test("V5 compact BASE rings produce the same solid copper as line segments", () 
   }
 });
 
-test("worker failure leaves the draft and undo history unchanged", async () => {
+test("V5-aligned input skips a zero-length track without failing repour", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lite-copper-worker-failure-"));
   const file = path.join(dir, "board.hqpcbx");
   fs.copyFileSync("samples/copper_solid_compare.hqpcbx", file);
@@ -116,12 +132,11 @@ test("worker failure leaves the draft and undo history unchanged", async () => {
     const id = sessions.documents.readDatabase(file, db => String(db.prepare("SELECT CAST(id AS TEXT) id FROM copper_pour").get()?.id));
     const snapshot = () => sessions.documents.readDatabase(file, db => db.prepare(
       "SELECT CAST(id AS TEXT) id,source_rev,generation,fill_state FROM copper_pour_geometry ORDER BY id").all());
-    const before = snapshot(), history = sessions.documents.historyState(file);
+    const before = snapshot();
     const response = await post(`/api/pcb/copper/repour?session=${opened.session.id}`, { pourId: id });
-    assert.equal(response.status, 409);
-    assert.match((await response.json()).error, /copper.native_track_zero/);
-    assert.deepEqual(snapshot(), before);
-    assert.deepEqual(sessions.documents.historyState(file), history);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).ok, true);
+    assert.notDeepEqual(snapshot(), before);
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     sessions.documents.discard(file);

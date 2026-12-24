@@ -14,7 +14,8 @@ export const CLIP_CLEAR_DBU = ENGINEERING_GUARD_DBU;
 export function newClipProfile() {
   return { ring_convert_ms: 0, wasm_input_ms: 0, wasm_execute_ms: 0, wasm_output_ms: 0,
     wasm_release_ms: 0, boolean_calls: 0, offset_calls: 0, input_vertices: 0, output_vertices: 0,
-    offset_source_hits: 0, offset_input_hits: 0 };
+    offset_source_hits: 0, offset_input_hits: 0, input_set_hits: 0, input_ring_hits: 0,
+    wasm_ring_hits: 0, input_cache_skips: 0 };
 }
 
 /** 原版 Clipper2 WASM 的 PCB 平面适配器；内存仅限一次同步调用。 */
@@ -29,6 +30,32 @@ export class ClipRegionBool {
   private readonly scale = CLIP_SCALE;
   private readonly math = new CurveMath();
   private readonly prepared = new WeakMap<CurveSet, number[][]>();
+  private inputCache?: {
+    sets: WeakMap<CurveSet, number[][]>;
+    outers: WeakMap<CurveRing, number[]>;
+    holes: WeakMap<CurveRing, number[]>;
+    wasm: WeakMap<number[], Path64>;
+    seenWasm: WeakSet<number[]>;
+    owned: Path64[];
+    bytes: number;
+  };
+
+  /** 一次上层计算内的输入均为只读。复用整数点列和单环 WASM 输入，
+   * 退出（包括异常）即释放，不让原地修改的独立调用命中旧几何。 */
+  withInputCache<T>(run: () => T): T {
+    const previous = this.inputCache;
+    const scope: NonNullable<typeof this.inputCache> = {
+      sets: new WeakMap(), outers: new WeakMap(), holes: new WeakMap(), wasm: new WeakMap(), seenWasm: new WeakSet(),
+      owned: [], bytes: 0,
+    };
+    this.inputCache = scope;
+    try { return run(); } finally {
+      this.inputCache = previous;
+      const start = performance.now();
+      for (const path of scope.owned) path.delete();
+      this.profile.wasm_release_ms += performance.now() - start;
+    }
+  }
 
   /** 缓存不可变输入的 JS 点列，避免长期持有 WASM 堆对象。 */
   prepare(set: CurveSet) { this.prepared.set(set, this.rings(set)); }
@@ -118,6 +145,25 @@ export class ClipRegionBool {
     return this.execute(op, this.prepared.get(left) ?? this.rings(left), this.prepared.get(right) ?? this.rings(right));
   }
 
+  /** 同一轮局部求交只读借用材料。不同窗口可共享大环的整数点列，
+   * 外环与孔独立缓存，窗口和 WASM 容器仍逐次创建。 */
+  localIntersection() {
+    const outer = new WeakMap<CurveRing, number[]>(), holes = new WeakMap<CurveRing, number[]>();
+    const points = (ring: CurveRing, positive: boolean) => {
+      if (ring.length < 64) return this.ring(ring, positive);
+      const cache = positive ? outer : holes;
+      const hit = cache.get(ring);
+      if (hit) return hit;
+      const value = this.ring(ring, positive);
+      cache.set(ring, value);
+      return value;
+    };
+    return (body: CurveSet, local: CurveSet) => {
+      const right = local.flatMap(r => [points(r.outer, true), ...r.holes.map(h => points(h, false))]);
+      return this.execute("intersection", this.rings(body), right);
+    };
+  }
+
   /** 仅跨调用复用 JS 点列；WASM 容器在本次同步布尔操作结束时全部释放。 */
   private execute(op: Exclude<CurveOp, "positive">, left: number[][], right: number[][]): CurveSet {
     const subject = this.paths(left);
@@ -161,8 +207,24 @@ export class ClipRegionBool {
     try {
       for (const ring of rings) {
         this.profile.input_vertices += ring.length / 2;
-        const path = m.MakePath64(ring);
-        try { paths.push_back(path); } finally { path.delete(); }
+        let path = this.inputCache?.wasm.get(ring), temporary = false;
+        if (path) this.profile.wasm_ring_hits++;
+        else {
+          path = m.MakePath64(ring);
+          const bytes = ring.length * 8 + 64;
+          if (this.inputCache?.seenWasm.has(ring) && this.inputCache.bytes + bytes <= 16 * 1024 * 1024) {
+            this.inputCache.wasm.set(ring, path);
+            this.inputCache.owned.push(path);
+            this.inputCache.bytes += bytes;
+          } else {
+            temporary = true;
+            if (this.inputCache) {
+              if (this.inputCache.seenWasm.has(ring)) this.profile.input_cache_skips++;
+              else this.inputCache.seenWasm.add(ring);
+            }
+          }
+        }
+        try { paths.push_back(path); } finally { if (temporary) path.delete(); }
       }
       this.profile.wasm_input_ms += performance.now() - start;
       return paths;
@@ -170,7 +232,11 @@ export class ClipRegionBool {
   }
 
   private rings(set: CurveSet): number[][] {
-    return set.flatMap(({ outer, holes }) => [this.ring(outer, true), ...holes.map(hole => this.ring(hole, false))]);
+    const hit = this.inputCache?.sets.get(set);
+    if (hit) { this.profile.input_set_hits++; return hit; }
+    const result = set.flatMap(({ outer, holes }) => [this.ring(outer, true), ...holes.map(hole => this.ring(hole, false))]);
+    this.inputCache?.sets.set(set, result);
+    return result;
   }
 
   private sample(edge: CurveEdge) {
@@ -202,10 +268,25 @@ export class ClipRegionBool {
     return result;
   }
 
+  /** 用与布尔求交完全相同的采样、整数舍入和环方向生成局部接触判定的边。 */
+  contactPolygon(body: CurveSet): CurveSet {
+    const lines = (ring: CurveRing, positive: boolean) => {
+      const xy = this.ring(ring, positive);
+      const points = [];
+      for (let i = 0; i < xy.length; i += 2) points.push({ x: xy[i], y: xy[i + 1] });
+      return this.math.lines(points);
+    };
+    return body.map(r => ({ outer: lines(r.outer, true), holes: r.holes.map(h => lines(h, false)) }));
+  }
+
   private ring(ring: CurveRing, outer: boolean): number[] {
+    const cache = outer ? this.inputCache?.outers : this.inputCache?.holes;
+    const hit = cache?.get(ring);
+    if (hit) { this.profile.input_ring_hits++; return hit; }
     const start = performance.now();
     const result = this.convertRing(ring, outer);
     this.profile.ring_convert_ms += performance.now() - start;
+    cache?.set(ring, result);
     return result;
   }
 
