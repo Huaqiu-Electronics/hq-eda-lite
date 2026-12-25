@@ -168,20 +168,36 @@ const publishDrawing = window.bindDrawingContext?.("schematic",
   ids => applySelection(selectedGroupIds.filter(id => ids.has(String(id))), selectedPinIndex)
 );
 
-function selectPageIndex(i) {
+/**
+ * @param {number} i
+ * @param {{ keepSelection?: boolean }} [opts]
+ * @returns {boolean} 是否换页
+ */
+function ensurePage(i, opts) {
+  const keepSelection = !!(opts && opts.keepSelection);
   const n = Number(i) | 0;
-  if (!doc.pages || !doc.pages.length) return;
-  pageIndex = Math.max(0, Math.min(n, doc.pages.length - 1));
-  pageSel.value = String(pageIndex);
-  selectedGroupId = null;
-  selectedGroupIds = [];
-  selectedPinIndex = null;
-  publishDrawing?.();
-  schPanels?.showSelection?.(null);
+  if (!doc.pages || !doc.pages.length) return false;
+  const next = Math.max(0, Math.min(n, doc.pages.length - 1));
+  const changed = next !== pageIndex;
+  if (!changed && keepSelection) return false;
+  pageIndex = next;
+  if (pageSel) pageSel.value = String(pageIndex);
+  if (!keepSelection) {
+    selectedGroupId = null;
+    selectedGroupIds = [];
+    selectedPinIndex = null;
+    publishDrawing?.();
+    schPanels?.showSelection?.(null);
+  }
   updateTitleHud();
-  fit();
+  if (changed) fit();
   rememberView();
-  schPanels?.refreshData?.();
+  schPanels?.syncPageChrome?.();
+  return changed;
+}
+
+function selectPageIndex(i) {
+  ensurePage(i, { keepSelection: false });
 }
 
 function screenToWorld(sx, sy) {
@@ -539,7 +555,11 @@ function pickInRect(wx1, wy1, wx2, wy2, mode) {
   return hits;
 }
 
-function selectSymbol(gid) {
+function selectSymbol(gid, extra) {
+  const page = extra && extra.pageIndex;
+  if (page != null && isFinite(Number(page)) && Number(page) >= 0) {
+    ensurePage(Number(page), { keepSelection: true });
+  }
   applySelection(gid, null);
 }
 
@@ -547,6 +567,10 @@ function selectPin(args) {
   const gid = Number(args && args.groupId);
   const pinIndex = Number(args && args.pinIndex);
   if (!isFinite(gid) || gid < 0) return;
+  const page = args && args.pageIndex;
+  if (page != null && isFinite(Number(page)) && Number(page) >= 0) {
+    ensurePage(Number(page), { keepSelection: true });
+  }
   applySelection(gid, pinIndex);
 }
 

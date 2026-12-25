@@ -157,8 +157,59 @@ Page({
       this.notifyObjSelect(key);
     },
 
+    notifyNetSelect(row) {
+      var cur = pageIndexFromId(this.data.currentFileId);
+      var hits = row && Array.isArray(row.wireHits) ? row.wireHits : [];
+      var pick = null;
+      var i;
+      for (i = 0; i < hits.length; i++) {
+        if (Number(hits[i].pageIndex) === cur) {
+          pick = hits[i];
+          break;
+        }
+      }
+      if (!pick && hits.length) {
+        pick = hits[0];
+      }
+      if (!pick && row && row.groupId != null && Number(row.groupId) >= 0) {
+        pick = {
+          pageIndex: row.pageIndex,
+          groupId: row.groupId,
+          pinIndex: row.pinIndex
+        };
+      }
+      if (!pick) {
+        return;
+      }
+      if (
+        pick.pinIndex != null &&
+        Number(pick.pinIndex) >= 0 &&
+        typeof hqc !== "undefined" &&
+        hqc &&
+        typeof hqc.selectPin === "function"
+      ) {
+        hqc.selectPin({
+          groupId: Number(pick.groupId),
+          pinIndex: Number(pick.pinIndex),
+          pageIndex: Number(pick.pageIndex)
+        });
+        return;
+      }
+      if (typeof hqc !== "undefined" && hqc && typeof hqc.selectObj === "function") {
+        hqc.selectObj({
+          index: Number(pick.groupId),
+          pageIndex: Number(pick.pageIndex)
+        });
+      }
+    },
+
     notifyObjSelect(key) {
       var row = rowFromRows(this.data.objIndexRows, key);
+      if (row && row.kind === "net") {
+        this.notifyNetSelect(row);
+        return;
+      }
+      var pageIndex = row && row.pageIndex != null ? Number(row.pageIndex) : -1;
       var idx = row ? Number(row.index) : -1;
       var pinIndex = row && row.pinIndex != null ? Number(row.pinIndex) : -1;
       var groupId = row && row.groupId != null ? Number(row.groupId) : idx;
@@ -169,17 +220,19 @@ Page({
         }
       }
       if (idx < 0) {
-        var mPin = String(key).match(/^(?:pin|netpin)[_-](\d+)[_-](\d+)/i);
+        var mPin = String(key).match(/^(?:pin|netpin)[_-](\d+)[_-](\d+)[_-](\d+)$/i);
         if (mPin) {
-          groupId = Number(mPin[1]);
-          pinIndex = Number(mPin[2]);
+          pageIndex = Number(mPin[1]);
+          groupId = Number(mPin[2]);
+          pinIndex = Number(mPin[3]);
           idx = groupId;
         }
       }
       if (idx < 0) {
-        var m = String(key).match(/(?:obj|prim|net)[_-]?(\d+)/i);
+        var m = String(key).match(/^obj[_-](\d+)[_-](\d+)$/i);
         if (m) {
-          idx = Number(m[1]);
+          pageIndex = Number(m[1]);
+          idx = Number(m[2]);
           groupId = idx;
         }
       }
@@ -192,11 +245,15 @@ Page({
         hqc &&
         typeof hqc.selectPin === "function"
       ) {
-        hqc.selectPin({ groupId: groupId, pinIndex: pinIndex });
+        hqc.selectPin({
+          groupId: groupId,
+          pinIndex: pinIndex,
+          pageIndex: pageIndex
+        });
         return;
       }
       if (typeof hqc !== "undefined" && hqc && typeof hqc.selectObj === "function") {
-        hqc.selectObj({ index: idx });
+        hqc.selectObj({ index: idx, pageIndex: pageIndex });
       }
     }
   }
