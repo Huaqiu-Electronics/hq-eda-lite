@@ -918,7 +918,9 @@ function paintPrim(p) {
     const w = Math.abs(b.x - a.x);
     const h = Math.abs(b.y - a.y);
     if (p.filled) {
-      ctx.fillStyle = color + "33";
+      ctx.fillStyle = p.fillColor
+        ? displayColor(p.fillColor, p.fillColor, p.fillColor)
+        : color + "33";
       ctx.fillRect(x, y, w, h);
     }
     ctx.strokeStyle = color;
@@ -950,7 +952,9 @@ function paintPrim(p) {
     }
     if (p.closed) ctx.closePath();
     if (p.filled) {
-      ctx.fillStyle = color;
+      ctx.fillStyle = p.fillColor
+        ? displayColor(p.fillColor, p.fillColor, p.fillColor)
+        : color;
       ctx.fill();
     }
     ctx.strokeStyle = color;
@@ -993,7 +997,10 @@ function paintPrim(p) {
     ctx.font = ht + "px IBM Plex Sans, sans-serif";
     const align = p.textAlign === "center" || p.textAlign === "right" ? p.textAlign : "left";
     const baseline =
-      p.textBaseline === "top" || p.textBaseline === "middle" || p.textBaseline === "alphabetic"
+      p.textBaseline === "top" ||
+      p.textBaseline === "middle" ||
+      p.textBaseline === "bottom" ||
+      p.textBaseline === "alphabetic"
         ? p.textBaseline
         : "alphabetic";
     ctx.textAlign = align;
@@ -1276,6 +1283,7 @@ function paintNoConnectMarkers(page) {
       const pin = pins[i];
       if (!pin || pin.x == null || pin.y == null) continue;
       if (!isPlacedSymbol(g) && isPowerPinType(pin.type)) continue;
+      if (pin.noConnect) continue;
       if (connected.has(g.id + ":" + i)) continue;
       const s = worldToScreen(pin.x, pin.y);
       ctx.strokeRect(s.x - half, s.y - half, half * 2, half * 2);

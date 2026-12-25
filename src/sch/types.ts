@@ -26,7 +26,7 @@ export type SchSelKind = "lone" | "symbol" | "wire";
 export type Pt = { x: number; y: number };
 
 export type SchTextAlign = "left" | "center" | "right";
-export type SchTextBaseline = "top" | "alphabetic" | "middle";
+export type SchTextBaseline = "top" | "alphabetic" | "middle" | "bottom";
 
 export type SchPrim = {
   kind: SchPrimKind;
@@ -48,6 +48,8 @@ export type SchPrim = {
   /** image：data URL（如 data:image/png;base64,...）。 */
   imageSrc?: string;
   filled?: boolean;
+  /** 实心填充色（HQSch `(fc …)`）；缺省时预览用描边色半透明。 */
+  fillColor?: string;
   closed?: boolean;
   zIndex?: number;
   groupId?: number;
@@ -66,6 +68,8 @@ export type SchPinRow = {
   /** 管脚线段起点（页坐标）。 */
   x0?: number;
   y0?: number;
+  /** 实例 portinst `(nc 1)`：只画 X，不画未连接方框。 */
+  noConnect?: boolean;
 };
 
 export type SchSelGroup = {
