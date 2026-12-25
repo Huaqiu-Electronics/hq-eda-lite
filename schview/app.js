@@ -1,8 +1,23 @@
 /**
  * HQSch 预览：/api/sch/scene + 左右 HQML 面板 + 深浅色 / 中英文切换。
  */
-import { createSchPanels } from "./panels.js?v=bindinput-1";
+import { createSchPanels } from "./panels.js?v=selection-2";
 import { saveSchView, readSchView } from "./viewState.js";
+import {
+  PIN_CONNECT_TOL,
+  parseNonNegInt,
+  parseNonNegNumber,
+  normalizeGroupIds,
+  distPointSeg,
+  isFinitePoint,
+  groupBounds,
+  pinBounds,
+  groupTargetBounds,
+  netBounds,
+  focusBoundsInView,
+  buildPageNetIndex,
+  resolveNetSelection,
+} from "./interaction.js";
 
 const qs = new URLSearchParams(location.search);
 const sessionId = (qs.get("session") || "").trim();
@@ -124,6 +139,10 @@ let selectedGroupId = null;
 let selectedGroupIds = [];
 /** @type {number|null} */
 let selectedPinIndex = null;
+/** @type {{ id:string, netKey:string, netName:string, groupIds:number[], pinRefs:any[] }|null} */
+let selectedNet = null;
+/** @type {string} */
+let selectedNetNodeId = "";
 /** @type {Record<string, boolean>} */
 let selectFilters = {
   all: true,
@@ -169,13 +188,15 @@ const publishDrawing = window.bindDrawingContext?.("schematic",
 );
 
 function selectPageIndex(i) {
-  const n = Number(i) | 0;
-  if (!doc.pages || !doc.pages.length) return;
-  pageIndex = Math.max(0, Math.min(n, doc.pages.length - 1));
+  const idx = parseNonNegInt(i);
+  if (idx == null || !doc.pages || !doc.pages.length) return;
+  pageIndex = Math.max(0, Math.min(idx, doc.pages.length - 1));
   pageSel.value = String(pageIndex);
   selectedGroupId = null;
   selectedGroupIds = [];
   selectedPinIndex = null;
+  selectedNet = null;
+  selectedNetNodeId = "";
   publishDrawing?.();
   schPanels?.showSelection?.(null);
   updateTitleHud();
@@ -191,39 +212,33 @@ function screenToWorld(sx, sy) {
   };
 }
 
-function groupBounds(page, gid) {
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  for (const p of page.prims || []) {
-    // 接点圆点没有分组，只作标记，不进入任何选中框。
-    if (!p || p.role === "junction") continue;
-    if (typeof p.groupId !== "number" || p.groupId !== gid) continue;
-    for (const pt of p.pts || []) {
-      if (!pt) continue;
-      minX = Math.min(minX, pt.x);
-      minY = Math.min(minY, pt.y);
-      maxX = Math.max(maxX, pt.x);
-      maxY = Math.max(maxY, pt.y);
-    }
+function pageFitScale() {
+  const page = currentPage();
+  const b = page && page.box;
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (!b || !(b.w > 0) || !(b.h > 0) || !(w > 0) || !(h > 0)) return 0;
+  const pad = 28;
+  const sx = (w - pad * 2) / Math.max(1e-3, b.w);
+  const sy = (h - pad * 2) / Math.max(1e-3, b.h);
+  return Math.max(0.05, Math.min(sx, sy));
+}
+
+function focusTargetBounds(bounds, opts) {
+  if (!bounds) return false;
+  const res = focusBoundsInView(
+    camera,
+    bounds,
+    canvas.clientWidth,
+    canvas.clientHeight,
+    opts
+  );
+  if (res.changed) {
+    camera = res.camera;
+    rememberView();
   }
-  if (!isFinite(minX)) return null;
-  return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+  return res.changed;
 }
-
-function distPointSeg(px, py, ax, ay, bx, by) {
-  const dx = bx - ax;
-  const dy = by - ay;
-  const len2 = dx * dx + dy * dy;
-  if (len2 < 1e-9) return Math.hypot(px - ax, py - ay);
-  let t = ((px - ax) * dx + (py - ay) * dy) / len2;
-  t = Math.max(0, Math.min(1, t));
-  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
-}
-
-/** 电气吸附容差（页坐标）。 */
-const PIN_CONNECT_TOL = 8;
 
 /**
  * @param {string|number|null|undefined} type
@@ -416,40 +431,48 @@ function findGroup(gid) {
  * @param {number[]|number|null|undefined} gids
  * @param {number|null|undefined} pinIndex
  * @param {string} [statusTag]
+ * @param {{ net?:any|null, netNodeId?:string }} [opts]
  */
-function applySelection(gids, pinIndex, statusTag) {
-  let ids = [];
-  if (Array.isArray(gids)) {
-    ids = gids
-      .map((x) => Number(x))
-      .filter((x) => isFinite(x) && x >= 0);
-  } else if (gids != null && isFinite(Number(gids))) {
-    ids = [Number(gids)];
-  }
-  // de-dup keep order
-  const seen = new Set();
-  selectedGroupIds = [];
-  for (const id of ids) {
-    if (seen.has(id)) continue;
-    seen.add(id);
-    selectedGroupIds.push(id);
-  }
+function applySelection(gids, pinIndex, statusTag, opts) {
+  selectedGroupIds = normalizeGroupIds(gids);
   selectedGroupId = selectedGroupIds.length ? selectedGroupIds[0] : null;
-  selectedPinIndex =
-    selectedGroupIds.length === 1 &&
-    pinIndex != null &&
-    isFinite(Number(pinIndex)) &&
-    Number(pinIndex) >= 0
-      ? Number(pinIndex)
-      : null;
-  publishDrawing?.();
+  const nextNet = opts && opts.net ? opts.net : null;
+  selectedNet = nextNet;
   const g = selectedGroupId == null ? null : findGroup(selectedGroupId);
+  const parsedPin = parseNonNegInt(pinIndex);
+  selectedPinIndex =
+    !selectedNet &&
+    selectedGroupIds.length === 1 &&
+    g &&
+    parsedPin != null &&
+    Array.isArray(g.pins) &&
+    parsedPin < g.pins.length
+      ? parsedPin
+      : null;
+  selectedNetNodeId = selectedNet
+    ? String(selectedNet.id || "")
+    : selectedPinIndex != null && opts && opts.netNodeId
+      ? String(opts.netNodeId)
+      : "";
+  publishDrawing?.();
   schPanels?.showSelection?.(
-    selectedGroupIds.length <= 1 ? g : g,
-    selectedPinIndex
+    selectedNet ? null : g,
+    selectedPinIndex,
+    selectedNet
+      ? { net: selectedNet }
+      : selectedNetNodeId
+        ? { netNodeId: selectedNetNodeId }
+        : undefined
   );
   const langZh = lang !== "en";
-  if (selectedGroupIds.length > 1) {
+  if (selectedNet) {
+    const wc = selectedGroupIds.length;
+    setStatus(
+      langZh
+        ? `已选中网络 ${selectedNet.netName}（${wc} 段导线）`
+        : `Selected net ${selectedNet.netName} (${wc} wire(s))`
+    );
+  } else if (selectedGroupIds.length > 1) {
     const tag = statusTag || (langZh ? "框选" : "Box");
     setStatus(
       langZh
@@ -459,7 +482,7 @@ function applySelection(gids, pinIndex, statusTag) {
   } else if (g && selectedPinIndex != null) {
     const pin = (g.pins || [])[selectedPinIndex];
     const label = pin
-      ? `${pin.number || ""}${pin.name ? " " + pin.name : ""}`.trim()
+      ? `${pin.number != null && String(pin.number).trim() !== "" ? pin.number : selectedPinIndex + 1}${pin.name ? " " + pin.name : ""}`.trim()
       : String(selectedPinIndex);
     setStatus(langZh ? `已选中管脚 ${label}` : `Selected pin ${label}`);
   } else if (g) {
@@ -472,6 +495,43 @@ function applySelection(gids, pinIndex, statusTag) {
     setStatus(langZh ? "未选中" : "Nothing selected");
   }
   paint();
+}
+
+function getSelectionState() {
+  if (selectedNet) {
+    return {
+      group: null,
+      pinIndex: null,
+      net: selectedNet,
+      netNodeId: selectedNet.id || "",
+    };
+  }
+  if (selectedGroupId == null) return null;
+  const g = findGroup(selectedGroupId);
+  if (!g) return null;
+  return {
+    group: g,
+    pinIndex: selectedPinIndex,
+    net: null,
+    netNodeId: selectedNetNodeId || "",
+  };
+}
+
+function syncSelectionToPanels() {
+  const st = getSelectionState();
+  if (!st) {
+    schPanels?.showSelection?.(null);
+    return;
+  }
+  schPanels?.showSelection?.(
+    st.net ? null : st.group,
+    st.pinIndex,
+    st.net
+      ? { net: st.net }
+      : st.netNodeId
+        ? { netNodeId: st.netNodeId }
+        : undefined
+  );
 }
 
 function rectsOverlap(a, b) {
@@ -540,14 +600,42 @@ function pickInRect(wx1, wy1, wx2, wy2, mode) {
 }
 
 function selectSymbol(gid) {
-  applySelection(gid, null);
+  const id = parseNonNegNumber(gid);
+  if (id == null) return;
+  const g = findGroup(id);
+  if (!g) return;
+  focusTargetBounds(groupTargetBounds(currentPage(), g));
+  applySelection(id, null);
 }
 
 function selectPin(args) {
-  const gid = Number(args && args.groupId);
-  const pinIndex = Number(args && args.pinIndex);
-  if (!isFinite(gid) || gid < 0) return;
-  applySelection(gid, pinIndex);
+  const gid = parseNonNegNumber(args && args.groupId);
+  const pinIdx = parseNonNegInt(args && args.pinIndex);
+  if (gid == null || pinIdx == null) return;
+  const page = currentPage();
+  const g = findGroup(gid);
+  if (!g || !Array.isArray(g.pins) || pinIdx >= g.pins.length) return;
+  let validNetNodeId = "";
+  if (args && args.netNodeId) {
+    const netIdx = buildPageNetIndex(page, PIN_CONNECT_TOL);
+    const info = netIdx.netPinById.get(String(args.netNodeId));
+    if (info && info.groupId === gid && info.pinIndex === pinIdx) {
+      validNetNodeId = info.netNodeId;
+    }
+  }
+  const target = pinBounds(g, pinIdx) || groupTargetBounds(page, g);
+  focusTargetBounds(target, { desiredFraction: 0.16, minScale: pageFitScale() });
+  applySelection(gid, pinIdx, undefined, { netNodeId: validNetNodeId });
+}
+
+function selectNet(args) {
+  const page = currentPage();
+  const netIdx = buildPageNetIndex(page, PIN_CONNECT_TOL);
+  const net = resolveNetSelection(page, args, netIdx);
+  if (!net || !net.groupIds.length) return;
+  const target = netBounds(page, net.groupIds, net.pinRefs);
+  focusTargetBounds(target, { desiredFraction: 0.5 });
+  applySelection(net.groupIds, null, undefined, { net });
 }
 
 function setSelectFilters(args) {
@@ -1165,7 +1253,104 @@ function paintGroupHighlight(page, gid) {
   ctx.restore();
 }
 
+function paintNetHighlight(page) {
+  const ids = new Set(selectedGroupIds);
+  if (!ids.size) return;
+  const glowColor = theme === "dark" ? "rgba(255, 212, 64, 0.35)" : "rgba(255, 136, 0, 0.32)";
+  const coreColor = theme === "dark" ? "#ffd84d" : "#ff7a00";
+  const drawnGroups = new Set();
+
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.setLineDash([]);
+
+  for (const p of page.prims || []) {
+    if (!p || p.role === "junction") continue;
+    if (typeof p.groupId !== "number" || !ids.has(p.groupId)) continue;
+    if (p.role !== "wire" && p.role !== "wireAlias" && p.kind !== "line" && p.kind !== "poly") {
+      continue;
+    }
+    const pts = p.pts || [];
+    if (pts.length < 2) continue;
+    let validCount = 0;
+    const drawPath = () => {
+      validCount = 0;
+      ctx.beginPath();
+      for (let i = 0; i < pts.length; i++) {
+        if (!isFinitePoint(pts[i])) continue;
+        const q = worldToScreen(pts[i].x, pts[i].y);
+        if (validCount === 0) ctx.moveTo(q.x, q.y);
+        else ctx.lineTo(q.x, q.y);
+        validCount++;
+      }
+      if (validCount < 2) return false;
+      if (p.closed) ctx.closePath();
+      ctx.stroke();
+      return true;
+    };
+    ctx.strokeStyle = glowColor;
+    ctx.lineWidth = Math.max(8, strokeWidth(p.width) + 6);
+    if (!drawPath()) continue;
+    ctx.strokeStyle = coreColor;
+    ctx.lineWidth = Math.max(2.5, strokeWidth(p.width) + 1.5);
+    drawPath();
+    drawnGroups.add(p.groupId);
+  }
+
+  for (const gid of ids) {
+    if (drawnGroups.has(gid)) continue;
+    const g = findGroup(gid);
+    const cps = g && Array.isArray(g.connPts) ? g.connPts.filter(isFinitePoint) : [];
+    if (cps.length >= 2) {
+      const drawConn = () => {
+        ctx.beginPath();
+        const p0 = worldToScreen(cps[0].x, cps[0].y);
+        ctx.moveTo(p0.x, p0.y);
+        for (let i = 1; i < cps.length; i++) {
+          const q = worldToScreen(cps[i].x, cps[i].y);
+          ctx.lineTo(q.x, q.y);
+        }
+        ctx.stroke();
+      };
+      ctx.strokeStyle = glowColor;
+      ctx.lineWidth = 8;
+      drawConn();
+      ctx.strokeStyle = coreColor;
+      ctx.lineWidth = 2.5;
+      drawConn();
+      drawnGroups.add(gid);
+    } else {
+      paintGroupHighlight(page, gid);
+    }
+  }
+
+  const pinRefs = selectedNet && Array.isArray(selectedNet.pinRefs) ? selectedNet.pinRefs : [];
+  for (const ref of pinRefs) {
+    const g = findGroup(ref.groupId);
+    if (!g) continue;
+    const pb = pinBounds(g, ref.pinIndex);
+    if (!pb) continue;
+    const pin = Array.isArray(g.pins) ? g.pins[ref.pinIndex] : null;
+    const hx = pin && isFinitePoint({ x: pin.x, y: pin.y }) ? Number(pin.x) : pb.x;
+    const hy = pin && isFinitePoint({ x: pin.x, y: pin.y }) ? Number(pin.y) : pb.y;
+    const s = worldToScreen(hx, hy);
+    ctx.strokeStyle = coreColor;
+    ctx.fillStyle = glowColor;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function paintSelection(page) {
+  if (selectedNet && selectedGroupIds.length) {
+    paintNetHighlight(page);
+    return;
+  }
   if (selectedPinIndex != null && selectedGroupId != null) {
     const g = findGroup(selectedGroupId);
     if (g && Array.isArray(g.pins)) {
@@ -1368,8 +1553,49 @@ async function loadScene(opts = {}) {
       restored = readSchView(window.sessionStorage, viewKey, doc.pages, canvas.clientWidth, canvas.clientHeight);
     } catch { /* Fall back to fit on the first page. */ }
   }
+  const prevPageIndex = pageIndex;
   pageIndex = restored?.index ?? Math.min(pageIndex, doc.pages.length - 1);
   if (restored) camera = restored.camera;
+  const activePage = currentPage();
+  if (prevPageIndex !== pageIndex) {
+    selectedGroupId = null;
+    selectedGroupIds = [];
+    selectedPinIndex = null;
+    selectedNet = null;
+    selectedNetNodeId = "";
+  } else if (selectedNet) {
+    const refreshedNet = resolveNetSelection(activePage, {
+      nodeId: selectedNet.id,
+      netKey: selectedNet.netKey,
+      netName: selectedNet.netName,
+    });
+    if (refreshedNet && refreshedNet.groupIds.length) {
+      selectedNet = refreshedNet;
+      selectedGroupIds = refreshedNet.groupIds.slice();
+      selectedGroupId = selectedGroupIds[0];
+      selectedNetNodeId = refreshedNet.id || "";
+    } else {
+      selectedGroupId = null;
+      selectedGroupIds = [];
+      selectedPinIndex = null;
+      selectedNet = null;
+      selectedNetNodeId = "";
+    }
+  } else if (selectedGroupIds.length) {
+    const validIds = selectedGroupIds.filter((gid) => !!findGroup(gid));
+    selectedGroupIds = validIds;
+    selectedGroupId = validIds.length ? validIds[0] : null;
+    if (!selectedGroupIds.length || selectedGroupIds.length > 1) {
+      selectedPinIndex = null;
+      selectedNetNodeId = "";
+    } else if (selectedPinIndex != null) {
+      const g = findGroup(selectedGroupId);
+      if (!g || !Array.isArray(g.pins) || selectedPinIndex >= g.pins.length) {
+        selectedPinIndex = null;
+        selectedNetNodeId = "";
+      }
+    }
+  }
   imageCache.clear();
   // 预热图框 bitmap，避免首帧空白
   for (const pg of doc.pages || []) {
@@ -1485,7 +1711,10 @@ function setTheme(next) {
   // online / 离线双 scene：都重新 load，保证线色与壳主题一致。
   loadScene()
     .then(() => schPanels?.start?.())
-    .then(() => applyThemeChrome())
+    .then(() => {
+      syncSelectionToPanels();
+      applyThemeChrome();
+    })
     .catch((e) => {
       setStatus(String(e && e.message ? e.message : e));
     });
@@ -1501,11 +1730,11 @@ function setLang(next) {
     setStatus(t().statusOk(doc.pages.length));
   }
   syncUrlPrefs();
-  schPanels?.start?.().catch(() => {});
+  schPanels?.start?.().then(() => syncSelectionToPanels()).catch(() => {});
 }
 
 pageSel.addEventListener("change", () => {
-  selectPageIndex(Number(pageSel.value) | 0);
+  selectPageIndex(pageSel.value);
 });
 
 document.getElementById("btnFit").addEventListener("click", () => { fit(); rememberView(); });
@@ -1688,6 +1917,8 @@ schPanels = createSchPanels({
   setPageIndex: selectPageIndex,
   selectSymbol,
   selectPin,
+  selectNet,
+  getSelectionState,
   setSelectFilters,
   setGridOptions,
   getTheme: () => theme,
