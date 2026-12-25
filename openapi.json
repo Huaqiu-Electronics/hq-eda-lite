@@ -3696,7 +3696,7 @@
         ],
         "operationId": "move_sch_part",
         "summary": "移动元件",
-        "description": "`x`/`y` 为绝对纸面坐标（mil，**Y 向下**）。省略时按 `dx`/`dy` 相对移动。用 `schematic`、`page` 和实例 `id` 或 `ref` 定位。只改实例 `(at)`，局部属性与管脚不平移。SSE `sch.part.move`。亦支持 `/api/session/{id}/sch/part/move`。",
+        "description": "`x`/`y` 为绝对纸面坐标（mil，**Y 向下**）。省略时按 `dx`/`dy` 相对移动。用 `schematic`、`page` 和实例 `id` 或 `ref` 定位。默认只移实例；保持接线时显式传 preserveConnections=true，无法保持连接时拒绝写入。SSE `sch.part.move`。亦支持 `/api/session/{id}/sch/part/move`。",
         "requestBody": {
           "required": true,
           "content": {
@@ -3739,6 +3739,11 @@
                     "type": "number",
                     "description": "相对 y（mil，Y 向下）"
                   },
+                  "preserveConnections": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "同步调整导线并验证移动前后的电气连接"
+                  },
                   "snap_to_grid": {
                     "type": "boolean",
                     "default": false
@@ -3768,7 +3773,8 @@
                     "id": 12,
                     "page": "PAGE1",
                     "dx": 100,
-                    "dy": 0
+                    "dy": 0,
+                    "preserveConnections": true
                   }
                 }
               }
@@ -3782,8 +3788,14 @@
           "400": {
             "description": "缺少坐标或 id/ref"
           },
+          "403": {
+            "description": "当前预览只读"
+          },
           "404": {
             "description": "元件不存在"
+          },
+          "409": {
+            "description": "会话或连接发生冲突"
           }
         }
       }
@@ -12314,6 +12326,60 @@
           }
         },
         "operationId": "get_schview"
+      }
+    },
+    "/api/sch/connectivity": {
+      "post": {
+        "tags": [
+          "sch"
+        ],
+        "operationId": "compare_sch_connectivity",
+        "summary": "保存或比较当前会话的电气连接快照",
+        "description": "编辑前用 snapshot 获取 token。编辑后在同一会话用 compare 和该 token 比较引脚连接。每个会话只保留最近一次快照。比较不写文件，也不会撤销编辑。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "session",
+                  "action"
+                ],
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "snapshot",
+                      "compare"
+                    ]
+                  },
+                  "token": {
+                    "type": "string",
+                    "description": "compare 时必填，取自 snapshot 响应"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "返回 counts 和 token 或 comparison。比较成功不代表连接未变。"
+          },
+          "400": {
+            "description": "参数错误或不是 HQSch 会话"
+          },
+          "404": {
+            "description": "会话不存在"
+          },
+          "409": {
+            "description": "快照失效或属于其他会话"
+          }
+        }
       }
     }
   },

@@ -150,7 +150,9 @@ import {
   listSchPinsFromScene,
   listSchWiresFromScene,
 } from "../sch/schQuery";
-import { exportHqpcbNetlist } from "../sch/exportHqpcbNetlist";
+import { buildHqpcbNetlist, exportHqpcbNetlist } from "../sch/exportHqpcbNetlist";
+import { moveSchPartConnected } from "../sch/schConnectedMove";
+import { compareConnectivity } from "../sch/schConnectivity";
 import { convertKicadPcbToHqpcbx, convertKicadSchToHqsch, convertKicadSymToHqschLib } from "../kicad";
 import { convertAltiumPcbToHqpcbx, convertAltiumSchToHqsch } from "../altium";
 import { convertAllegroBrdToHqpcbx } from "../allegro";
@@ -252,6 +254,11 @@ class LiteServer {
   bridge: HostBridge;
   scene: SceneCache;
   schScene: SchSceneCache;
+  private schBaselines = new WeakMap<import("../session/hub").SessionRec, {
+    token: string;
+    board: string;
+    netlist: ReturnType<typeof buildHqpcbNetlist>;
+  }>();
   schviewRoot: string;
   sessions: import("../session/hub").SessionHub | null;
   httpServer: http.Server | null;
@@ -344,6 +351,7 @@ class LiteServer {
     }
     if (p === "/api/pcb/scene") return this.handleScene(req, res, u);
     if (p === "/api/sch/scene") return this.handleSchScene(req, res, u);
+    if (p === "/api/sch/connectivity") return this.handleSchConnectivity(req, res);
     if (p === "/api/sch/pins" || p === "/api/sch/pin") {
       return this.handleSchPins(req, res, u);
     }
@@ -3604,6 +3612,44 @@ class LiteServer {
     }
   }
 
+  // A baseline belongs to the actual session record, never just a reusable session ID.
+  // Comparisons are read-only and do not advance the baseline on failure or success.
+  async handleSchConnectivity(req: http.IncomingMessage, res: http.ServerResponse) {
+    if (req.method !== "POST") return writeJSON(res, { ok: false, error: "POST only" }, 405);
+    try {
+      const body = await readJSON(req).catch(() => null) as Record<string, unknown> | null;
+      if (!body || typeof body.session !== "string" || !body.session.trim() ||
+          (body.action !== "snapshot" && body.action !== "compare")) {
+        throw boardError(400, "provide session and action (snapshot or compare)");
+      }
+      const sid = body.session.trim();
+      const rec = this.sessions?.get(sid);
+      if (!rec) throw boardError(404, "unknown session");
+      const board = rec.board;
+      if (!isHqschPath(board)) throw boardError(400, "connectivity requires .HQSch");
+      const result = await withBoardFileLock(board, () => {
+        if (this.sessions?.get(sid) !== rec || rec.board !== board)
+          throw boardError(409, "schematic session has changed");
+        const previous = this.schBaselines.get(rec);
+        if (body.action === "compare" &&
+            (!previous || previous.board !== board || body.token !== previous.token))
+          throw boardError(409, "missing or stale connectivity snapshot for this session");
+        const netlist = buildHqpcbNetlist(board);
+        const counts = { components: netlist.components.length, nets: netlist.nets.length,
+          pins: netlist.nets.reduce((total, net) => total + net.nodes.length, 0) };
+        if (body.action === "snapshot") {
+          const token = crypto.randomUUID();
+          this.schBaselines.set(rec, { token, board, netlist });
+          return { token, counts };
+        }
+        return { counts, comparison: compareConnectivity(previous!.netlist, netlist) };
+      });
+      writeJSON(res, { ok: true, session: sid, ...result });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
   /**
    * POST /api/sch/part/move — 移动元件。x/y 绝对，或 dx/dy。SSE `sch.part.move`。
    */
@@ -3644,11 +3690,15 @@ class LiteServer {
       if (!isHqschPath(rec.board)) {
         throw boardError(403, "editing requires writable .HQSch");
       }
-      const moved = await withBoardFileLock(rec.board, () => {
-        if (this.sessions?.get(sid) !== rec) {
+      if (body.preserveConnections !== undefined && typeof body.preserveConnections !== "boolean")
+        throw boardError(400, "preserveConnections must be a boolean");
+      const move = body.preserveConnections === true ? moveSchPartConnected : moveSchPart;
+      const board = rec.board;
+      const moved = await withBoardFileLock(board, () => {
+        if (this.sessions?.get(sid) !== rec || rec.board !== board) {
           throw boardError(409, "editing session has changed");
         }
-        return moveSchPart(rec.board, {
+        return move(board, {
           schematic: (body.schematic ?? body.sch) as string | undefined,
           page:
             (body.page as string | undefined) ||

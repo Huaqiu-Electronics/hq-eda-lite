@@ -74,6 +74,14 @@ curl -sS -X POST "$BASE/api/sch/page/delete" -H 'Content-Type: application/json'
 
 连接符 / 图元 / 层次块：`/api/sch/symbol`、`/api/sch/graphic`、`/api/sch/block`（见 openapi）。
 
+## 移动器件并核对电气连接
+
+在可写的 `.HQSch` 副本操作。用实际会话、页面及器件标识替换示例。直接调用 REST 时，保持连线需要显式开启 `preserveConnections`。
+
+1. 向 `POST /api/sch/connectivity` 发送 `{"session":"SID","action":"snapshot"}`，保存返回的 `token`。
+2. 向 `POST /api/sch/part/move` 发送 `{"session":"SID","schematic":"SCHEMATIC1","page":"PAGE1","id":10000001,"dx":100,"dy":0,"preserveConnections":true}`。使用相对位移或绝对坐标 `x,y`，单位 mil。核对 `verification.ok` 和线端位置，冲突时不要自动退回断线移动。
+3. 向 `POST /api/sch/connectivity` 发送 `{"session":"SID","action":"compare","token":"TOKEN"}`，检查 `comparison`。令牌绑定当前会话和文件，再次创建快照会替换旧基准。过期时不能用移动后的新快照证明修改前后连接一致。
+
 ## 网表 / PNG
 
 ```bash

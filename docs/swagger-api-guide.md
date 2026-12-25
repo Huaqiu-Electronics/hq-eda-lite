@@ -3303,10 +3303,21 @@ curl -s "http://127.0.0.1:18760/api/sch/part?session=SID"
 | `404` | `application/json` / text | 元件不存在 |
 
 ---
+#### `POST /api/sch/connectivity`
+
+对同一 `.HQSch` 会话的编辑前后网表做比较。此接口不修改图纸。把下列 `SID` 和 `TOKEN` 换成实际值。
+
+1. 编辑前发送 `{"session":"SID","action":"snapshot"}`，保存响应的 `token`。同一会话再次创建快照会替换旧快照。
+2. 调用下方的保线移动接口，检查响应中的 `verification.ok`。
+3. 发送 `{"session":"SID","action":"compare","token":"TOKEN"}`。顶层 `ok` 表示请求成功，`comparison.ok` 才表示连接一致。若为 `false`，检查 `comparison.counts` 和明细中的断开、短接及网络名变化。
+
+令牌缺失、失效或不属于当前会话的基准时，比较请求返回 `409`。此时应恢复编辑前的基准再验证，不能用编辑后的快照代替。
+
+---
 #### `POST /api/sch/part/move`
 
 - **摘要**：移动元件 ｜ **operationId**：`move_sch_part`
-- **详细说明**：`x`/`y` 为绝对纸面坐标（mil，**Y 向下**）。省略时按 `dx`/`dy` 相对移动。用 `schematic`、`page` 和实例 `id` 或 `ref` 定位。只改实例 `(at)`，局部属性与管脚不平移。SSE `sch.part.move`。亦支持 `/api/session/{id}/sch/part/move`。
+- **详细说明**：`x`/`y` 为绝对纸面坐标（mil，**Y 向下**）。省略时按 `dx`/`dy` 相对移动。用 `schematic`、`page` 和实例 `id` 或 `ref` 定位。默认只移动实例。需要同时调整引脚连线时，用可写的 `.HQSch` 会话，并设置 `preserveConnections` 为 `true`。SSE `sch.part.move`。亦支持 `/api/session/{id}/sch/part/move`。
 
 **JSON 请求体字段** （请求体必填）：
 - **必填顶级字段**：`session`
@@ -3322,6 +3333,7 @@ curl -s "http://127.0.0.1:18760/api/sch/part?session=SID"
 | `y` | number | 否 | — | 绝对 y（mil，Y 向下） |
 | `dx` | number | 否 | — | 相对 x（mil） |
 | `dy` | number | 否 | — | 相对 y（mil，Y 向下） |
+| `preserveConnections` | boolean | 否 | `false` | 开启后校验移动前后的连接。如果无法保持连接，则拒绝写入。 |
 | `snap_to_grid` | boolean | 否 | 默认: `false` | — |
 | `grid` | number | 否 | 默认: `10` | — |
 
@@ -3344,7 +3356,8 @@ curl -s "http://127.0.0.1:18760/api/sch/part?session=SID"
   "id": 12,
   "page": "PAGE1",
   "dx": 100,
-  "dy": 0
+  "dy": 0,
+  "preserveConnections": true
 }
 ```
 
@@ -3352,8 +3365,10 @@ curl -s "http://127.0.0.1:18760/api/sch/part?session=SID"
 
 | HTTP 状态码 | Content-Type | 说明 |
 | --- | --- | --- |
-| `200` | `application/json` / text | 已移动；返回 parts[] |
+| `200` | `application/json` / text | 返回 `parts[]`。保线移动还返回 `adjustedWires`、`insertedWires` 和 `verification` |
 | `400` | `application/json` / text | 缺少坐标或 id/ref |
+| `403` | `application/json` | 预览只读或会话文件不可编辑 |
+| `409` | `application/json` | 会话或连接冲突，检查后再操作 |
 | `404` | `application/json` / text | 元件不存在 |
 
 ---
