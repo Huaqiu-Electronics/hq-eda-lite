@@ -36,6 +36,12 @@ curl -sS -X POST "$BASE/api/pcb/gerber" -H 'Content-Type: application/json' \
 
 可选 `vendor` / `exportVendor`（缺省 `kicad`；`auto` 推断）。
 
+### PCB 下单工艺包
+
+在当前板会话向 `POST /api/pcb/gerber` 发送 `{"session":"SID","orderPackage":"preview"}`，用实际 PCB 会话 ID 替换 SID。不要传 `out`。检查 `facts`、`files` 和 `digest`，向用户说明尺寸（mm）、铜重（oz）、缺失项和 `warnings`。需要本地文件内容时改用 `orderPackage: "open"`，每项多出 Base64 的 `data`。两次摘要不一致须重新预览，不在对话中展示文件字节。
+
+本地生成工艺包不上传文件，后续外发前需用户明确确认。
+
 ## PNG
 
 ```bash

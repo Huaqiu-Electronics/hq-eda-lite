@@ -300,7 +300,10 @@ function sheetOutlineLines(board: AltiumBoard): AltiumLine[] {
  */
 export function writeBoardOutline(ctx: WriteCtx, src: AltiumBoard): void {
   const outlineLayer = LayerType.Outline;
-  const cutouts = src.regions.filter((r) => r.boardCutout && r.pts.length >= 3);
+  // Board6 may also contain split stack regions. They are not routed holes.
+  const hasProfile = src.regions.some(r => r.boardCutout && r.name === "BoardOutline" && r.pts.length >= 3);
+  const cutouts = src.regions.filter(r => r.boardCutout && r.pts.length >= 3 &&
+    !(hasProfile && /^Layer Stack Region(?:\s|$)/i.test(r.name || "")));
   // 保留源顶点和弧向，机械层图形与板框没有边的归属关系。
   for (const region of cutouts) {
     const isOuter = region.boardOutline === true;

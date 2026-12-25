@@ -81,6 +81,7 @@ import { checkComponentPlacement, checkViaPlacement } from "../board/placementCh
 import { editDrc, drcDelta, remainingRatlines } from "../service/editFeedback";
 import { createViaLayerRadiusLookup, editViaDetailed } from "../board/vias";
 import { copperClearance } from "../board/copperClearance";
+import { pcbOrderPackage } from "../export/pcbOrder";
 import { exportGerberZip } from "../export/gerber";
 import { exportProjectPng, type PngExportOpts } from "../export/png";
 import {
@@ -5241,6 +5242,12 @@ class LiteServer {
           (u && (u.searchParams.get("vendor") || u.searchParams.get("exportVendor"))) ||
           "auto",
       ).trim();
+      if (body?.orderPackage === "preview" || body?.orderPackage === "open") {
+        if (!sessionId || outPath) throw new Error("下单只支持当前板会话");
+        const project = this.sessionDraft(sessionId)?.database.project(abs) ?? loadProject(abs);
+        writeJSON(res, { ok: true, ...pcbOrderPackage(project, body.orderPackage === "open") });
+        return;
+      }
       const gerberOpts = { vendor: vendorRaw || "auto" };
       const result = await exportGerberZip(
         abs,

@@ -24,6 +24,69 @@ function sampleSchPath() {
   return bundledSamplePath("music.HQSch");
 }
 
+// Both modes prepare local fabrication files without uploading the board.
+const orderSchemas = {
+  PcbOrderFacts: {
+    type: "object",
+    description: "从当前板读取的工艺。缺失的可选数值表示无法确定，不代表零或表单默认值。",
+    required: ["layers", "widthMm", "heightMm", "materials", "warnings"],
+    properties: {
+      layers: { type: "integer", enum: [1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20], description: "铜层数" },
+      widthMm: { type: "number", description: "板框宽度（mm）" },
+      heightMm: { type: "number", description: "板框长度（mm）" },
+      thicknessMm: { type: "number", description: "物理叠层总厚度（mm），含有效阻焊层" },
+      minTrackMm: { type: "number", description: "铜层最小走线宽度（mm），不代表实测线距" },
+      minViaDrillMm: { type: "number", description: "最小过孔钻径（mm）" },
+      outerOz: { type: "number", description: "外层铜重档位（oz）" },
+      innerOz: { type: "number", description: "内层铜重档位（oz）" },
+      materials: { type: "array", items: { type: "string" }, description: "介质材料名称，去重" },
+      warnings: { type: "array", items: { type: "string" }, description: "提交前需人工核实的工艺提示" },
+    },
+  },
+  PcbOrderPackage: {
+    type: "object",
+    required: ["ok", "facts", "files", "digest"],
+    properties: {
+      ok: { type: "boolean", enum: [true] },
+      facts: { $ref: "#/components/schemas/PcbOrderFacts" },
+      files: {
+        type: "array",
+        description: "Gerber 与钻孔文件。preview 仅列清单，open 每项附带 data。",
+        items: {
+          type: "object", required: ["name", "bytes"],
+          properties: {
+            name: { type: "string", example: "board.gtl" },
+            bytes: { type: "integer", minimum: 0, description: "原始字节数" },
+            data: { type: "string", format: "byte", description: "仅 open 返回，文件内容以 Base64 编码" },
+          },
+        },
+      },
+      digest: { type: "string", pattern: "^[0-9a-f]{64}$", description: "工艺及生产文件的 SHA-256 摘要，供预览与导出比对" },
+    },
+  },
+  GerberExportError: {
+    type: "object", required: ["ok", "error"],
+    properties: { ok: { type: "boolean", enum: [false] }, error: { type: "string" } },
+  },
+};
+
+// Small synthetic excerpt for Swagger UI. Both modes describe the same board.
+const orderPreviewExample = {
+  ok: true,
+  facts: {
+    layers: 2, widthMm: 60, heightMm: 40, minTrackMm: 0.25, minViaDrillMm: 0.4,
+    materials: [], warnings: [],
+  },
+  files: [{ name: "Drill.drl", bytes: 4 }],
+  digest: "0".repeat(64),
+};
+
+function gerberError(description: string, error: string) {
+  return { description, content: { "application/json": {
+    schema: { $ref: "#/components/schemas/GerberExportError" }, example: { ok: false, error },
+  } } };
+}
+
 /**
  * @param {{version?:string, sessionMode?:string, sampleBoard?:string}} [opts]
  * @returns {object}
@@ -113,7 +176,7 @@ function buildOpenApi(opts) {
       { name: "host", description: "浏览器 Guest host op" },
       { name: "docs", description: "本 OpenAPI / Swagger" },
     ],
-    components: { schemas: { ...footprintSchemas, ...copperSchemas } },
+    components: { schemas: { ...footprintSchemas, ...copperSchemas, ...orderSchemas } },
     paths: {
       "/api/health": {
         get: {
@@ -2836,18 +2899,28 @@ function buildOpenApi(opts) {
         },
         post: {
           tags: ["pcb"],
-          summary: "导出 Gerber zip（POST）",
+          operationId: "export_gerber_post",
+          summary: "导出 Gerber ZIP 或生成 PCB 下单工艺包",
           description:
-            "同 GET；body 可带 `session` / `path` / `out` / `vendor`。" +
-            "有 `out` 时服务端写盘返回 JSON。响应头 `X-PCB-Gerber-Vendor` 为实际套件。",
+            "普通导出可传 session 或 path。指定 out 写盘并返回 JSON，否则返回 ZIP 和 X-PCB-Gerber-Vendor 响应头。\n\n" +
+            "下单工艺包请传当前 PCB 会话的 session 与 orderPackage，不传 out。preview 获取工艺和生产文件清单，open 额外返回文件内容。" +
+            "两种模式均在本地执行，不上传或创建订单。",
           requestBody: {
             required: false,
             content: {
               "application/json": {
                 schema: {
                   type: "object",
+                  oneOf: [
+                    { title: "普通导出", not: { required: ["orderPackage"] } },
+                    { title: "下单工艺包", required: ["session", "orderPackage"], not: { required: ["out"] } },
+                  ],
                   properties: {
-                    session: { type: "string" },
+                    session: { type: "string", description: "当前板的 PCB Lite 会话 ID" },
+                    orderPackage: {
+                      type: "string", enum: ["preview", "open"],
+                      description: "下单工艺包模式需当前板会话，不能指定 out。省略此字段时走普通 Gerber 导出。",
+                    },
                     path: { type: "string", example: sample },
                     out: {
                       type: "string",
@@ -2863,6 +2936,14 @@ function buildOpenApi(opts) {
                   },
                 },
                 examples: {
+                  preview: {
+                    summary: "下单预览，替换为实际 PCB 会话 ID",
+                    value: { session: "SID", orderPackage: "preview" },
+                  },
+                  open: {
+                    summary: "生成含文件内容的工艺包，仅在本地返回",
+                    value: { session: "SID", orderPackage: "open" },
+                  },
                   by_path: {
                     summary: "按样例板路径并写盘",
                     value: {
@@ -2884,18 +2965,41 @@ function buildOpenApi(opts) {
           },
           responses: {
             "200": {
-              description: "有 out → JSON；无 out → zip",
+              description: "工艺包或写盘导出返回 JSON，普通下载返回 ZIP",
               content: {
                 "application/json": {
-                  schema: { type: "object" },
+                  schema: {
+                    oneOf: [
+                      { $ref: "#/components/schemas/PcbOrderPackage" },
+                      {
+                        title: "普通 Gerber 写盘结果", type: "object", required: ["ok", "path", "bytes"],
+                        properties: {
+                          ok: { type: "boolean", enum: [true] }, path: { type: "string" }, bytes: { type: "integer" },
+                          fileCount: { type: "integer" }, fileNames: { type: "array", items: { type: "string" } },
+                          vendor: { type: "string" }, board: { type: "string" }, session: { type: "string" },
+                        },
+                      },
+                    ],
+                  },
+                  examples: {
+                    preview: { summary: "工艺预览节选，摘要为示意值", value: orderPreviewExample },
+                    open: {
+                      summary: "含 Base64 的工艺包节选，仅演示结构",
+                      value: { ...orderPreviewExample, files: [{ name: "Drill.drl", bytes: 4, data: "TTQ4Cg==" }] },
+                    },
+                    saved: {
+                      summary: "普通 ZIP 写盘",
+                      value: { ok: true, path: "/tmp/board.gerbers.zip", bytes: 8192 },
+                    },
+                  },
                 },
                 "application/zip": {
                   schema: { type: "string", format: "binary" },
                 },
               },
             },
-            "400": { description: "缺参数 / 无效路径" },
-            "500": { description: "导出失败" },
+            "400": gerberError("板会话、输入文件或输出路径解析失败", "missing path= or session="),
+            "500": gerberError("工艺包无板会话、与 out 同传、板框或叠层异常、孔型不支持，或导出失败", "下单只支持当前板会话"),
           },
         },
       },

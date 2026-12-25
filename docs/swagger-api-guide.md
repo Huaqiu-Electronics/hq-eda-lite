@@ -1,7 +1,6 @@
 # hqpcb-lite Swagger API 操作手册（AI Agent 专用详尽版）
 
-> **文档定位**：本文档面向大模型 / AI Coding Agent / 自动化工作流引擎编写，提供**零歧义执行协议**、**端到端任务编排剧本**与**全部 81 个路径 / 105 个 HTTP 操作的逐字段 Schema 规范**。
-> **适用范围**：覆盖远端 `origin/main` 全部 Swagger 接口（含 PCB / SCH / Session / EDA 导入导出 / 插件宿主）以及新增的**芯灵 Open API 在线封装库、本地 KiCad `Lib:Name` 解析与 3D STEP 自动烘焙**能力。不包含任何未合入 `origin/main` 的实验性草稿路由。
+> 本手册提供调用步骤和示例。最新字段以同版本的 `openapi.json` 和运行服务的 `/swagger` 为准。查找“PCB 下单工艺包”可查看生产文件预览和导出。
 
 ---
 
@@ -23,7 +22,7 @@
   - [Playbook 6：无副作用只读审计与批量离线导出（PNG / Gerber / HTML / Scene / STEP）](#playbook-6无副作用只读审计与批量离线导出png--gerber--html--scene--step)
   - [Playbook 7：浏览器工作台联调与 SSE 事件流同步](#playbook-7浏览器工作台联调与-sse-事件流同步)
   - [Playbook 8：插件列表查询与 Browser Guest Host 桥接](#playbook-8插件列表查询与-browser-guest-host-桥接)
-- [3. 全量 81 路径 / 105 HTTP 操作详尽参考](#3-全量-81-路径--105-http-操作详尽参考)
+- [3. HTTP 操作参考](#3-http-操作参考)
 - [4. 核心数据模型（Schemas）完整字段字典](#4-核心数据模型schemas完整字段字典)
 
 ---
@@ -304,7 +303,7 @@ Altium 原理图导入会加载层次子页。`session.viewUrl` 打开预览，`
 
 ---
 
-## 3. 全量 81 路径 / 105 HTTP 操作详尽参考
+## 3. HTTP 操作参考
 
 ### 3.1 元信息与 PCB 查看器（meta）
 
@@ -1929,42 +1928,48 @@ curl -s "http://127.0.0.1:18760/api/pcb/gerber?session=SID&path=%2Fprivate%2Ftmp
 ---
 #### `POST /api/pcb/gerber`
 
-- **摘要**：导出 Gerber zip（POST）
-- **详细说明**：同 GET；body 可带 `session` / `path` / `out` / `vendor`。有 `out` 时服务端写盘返回 JSON。响应头 `X-PCB-Gerber-Vendor` 为实际套件。
+##### PCB 下单工艺包
 
-**JSON 请求体字段** （请求体可选）：
+先用 `POST /api/session` 打开板文件，使用返回的 `session.id` 替换下面的 `SID`。在 Swagger 选择 `preview` 或 `open` 示例。只传当前板会话和 `orderPackage`，不要传 `out`。这两个请求均在本地执行。
 
-| 字段路径 | 类型 / 约束 | 必填 | 默认 / 示例 | 说明 |
-| --- | --- | --- | --- | --- |
-| `session` | string | 否 | — | — |
-| `path` | string | 否 | 示例: `"/private/abs/path/to/pcb-lite/samples/04_all_basics.hqpcbx"` | — |
-| `out` | string | 否 | 示例: `"/tmp/board.gerbers.zip"` | 落盘绝对路径（.zip） |
-| `vendor` | string enum:["kicad", "altium", "allegro", "auto"] | 否 | 示例: `"auto"` | 导出参数集；亦接受 exportVendor / gerberVendor |
+| 请求体 | HTTP 200 返回 |
+|---|---|
+| `{"session":"SID","orderPackage":"preview"}` | 工艺、文件清单、摘要 |
+| `{"session":"SID","orderPackage":"open"}` | 同样的结构，每个文件另含 Base64 编码的 `data` |
 
-**请求体示例：**
-- *按样例板路径并写盘*
-```json
-{
-  "path": "/private/abs/path/to/pcb-lite/samples/04_all_basics.hqpcbx",
-  "out": "/tmp/board.gerbers.zip"
-}
-```
-- *Allegro 工程自动选套*
-```json
-{
-  "path": "/private/abs/path/to/pcb-lite/samples/04_all_basics.hqpcbx",
-  "vendor": "auto",
-  "out": "/tmp/board.gerbers.zip"
-}
+```bash
+curl -sS http://127.0.0.1:18760/api/pcb/gerber \
+  -H 'Content-Type: application/json' \
+  -d '{"session":"SID","orderPackage":"preview"}'
 ```
 
-**响应说明：**
+成功时 `ok` 为 `true`。以下字段来自当前板会话。缺少可靠数据时会省略相应可选字段，请勿按零值处理。
 
-| HTTP 状态码 | Content-Type | 说明 |
-| --- | --- | --- |
-| `200` | `application/json`, `application/zip` | 有 out → JSON；无 out → zip |
-| `400` | `application/json` / text | 缺参数 / 无效路径 |
-| `500` | `application/json` / text | 导出失败 |
+| 返回字段 | 说明 |
+|---|---|
+| `facts.layers`、`facts.widthMm`、`facts.heightMm` | 铜层数和板框宽、长（mm） |
+| `facts.thicknessMm` | 可选，物理叠层总厚度（mm），包含有效阻焊层 |
+| `facts.minTrackMm`、`facts.minViaDrillMm` | 可选，最小走线宽度和过孔钻径（mm）。线宽不代表实测线距 |
+| `facts.outerOz`、`facts.innerOz` | 可选，外层和内层铜重档位（oz） |
+| `facts.materials`、`facts.warnings` | 介质材料名和待核对的工艺提示，均为字符串数组 |
+| `files[]` | Gerber 和钻孔文件，`name` 是文件名，`bytes` 为原始字节数。仅 `open` 返回 `data` |
+| `digest` | 工艺和生产文件的 SHA-256 摘要。预览和导出不一致时应重新确认 |
+
+核心服务仅在本地生成工艺包。调用方负责确认参数及后续报价。
+
+##### 普通 Gerber 导出
+
+省略 `orderPackage`，通过 `session` 或 `path` 指定板文件。可选 `vendor` 为 `auto`、`kicad`、`altium`、`allegro`，也接受 `exportVendor` 或 `gerberVendor`。默认自动选择。
+
+```json
+{"session":"SID","vendor":"auto","out":"/tmp/board.gerbers.zip"}
+```
+
+指定 `out` 时写入服务端 ZIP 文件，返回 JSON 路径和文件统计。省略 `out` 直接返回 `application/zip`，响应头 `X-PCB-Gerber-Vendor` 标记套件。
+
+##### 故障排查
+
+错误响应为 `{"ok":false,"error":"原因"}`。HTTP 400 表示板会话、输入文件或输出路径解析失败。HTTP 500 可能是工艺包没有可用板会话、与有效的 ZIP 输出路径同时指定、板框不完整、叠层不匹配、盲埋孔或微孔不支持，或导出失败。检查 `error` 后修正输入。
 
 ---
 #### `POST /api/pcb/html`
