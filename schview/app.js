@@ -168,20 +168,36 @@ const publishDrawing = window.bindDrawingContext?.("schematic",
   ids => applySelection(selectedGroupIds.filter(id => ids.has(String(id))), selectedPinIndex)
 );
 
-function selectPageIndex(i) {
+/**
+ * @param {number} i
+ * @param {{ keepSelection?: boolean }} [opts]
+ * @returns {boolean} 是否换页
+ */
+function ensurePage(i, opts) {
+  const keepSelection = !!(opts && opts.keepSelection);
   const n = Number(i) | 0;
-  if (!doc.pages || !doc.pages.length) return;
-  pageIndex = Math.max(0, Math.min(n, doc.pages.length - 1));
-  pageSel.value = String(pageIndex);
-  selectedGroupId = null;
-  selectedGroupIds = [];
-  selectedPinIndex = null;
-  publishDrawing?.();
-  schPanels?.showSelection?.(null);
+  if (!doc.pages || !doc.pages.length) return false;
+  const next = Math.max(0, Math.min(n, doc.pages.length - 1));
+  const changed = next !== pageIndex;
+  if (!changed && keepSelection) return false;
+  pageIndex = next;
+  if (pageSel) pageSel.value = String(pageIndex);
+  if (!keepSelection) {
+    selectedGroupId = null;
+    selectedGroupIds = [];
+    selectedPinIndex = null;
+    publishDrawing?.();
+    schPanels?.showSelection?.(null);
+  }
   updateTitleHud();
-  fit();
+  if (changed) fit();
   rememberView();
-  schPanels?.refreshData?.();
+  schPanels?.syncPageChrome?.();
+  return changed;
+}
+
+function selectPageIndex(i) {
+  ensurePage(i, { keepSelection: false });
 }
 
 function screenToWorld(sx, sy) {
@@ -539,7 +555,11 @@ function pickInRect(wx1, wy1, wx2, wy2, mode) {
   return hits;
 }
 
-function selectSymbol(gid) {
+function selectSymbol(gid, extra) {
+  const page = extra && extra.pageIndex;
+  if (page != null && isFinite(Number(page)) && Number(page) >= 0) {
+    ensurePage(Number(page), { keepSelection: true });
+  }
   applySelection(gid, null);
 }
 
@@ -547,6 +567,10 @@ function selectPin(args) {
   const gid = Number(args && args.groupId);
   const pinIndex = Number(args && args.pinIndex);
   if (!isFinite(gid) || gid < 0) return;
+  const page = args && args.pageIndex;
+  if (page != null && isFinite(Number(page)) && Number(page) >= 0) {
+    ensurePage(Number(page), { keepSelection: true });
+  }
   applySelection(gid, pinIndex);
 }
 
@@ -894,7 +918,9 @@ function paintPrim(p) {
     const w = Math.abs(b.x - a.x);
     const h = Math.abs(b.y - a.y);
     if (p.filled) {
-      ctx.fillStyle = color + "33";
+      ctx.fillStyle = p.fillColor
+        ? displayColor(p.fillColor, p.fillColor, p.fillColor)
+        : color + "33";
       ctx.fillRect(x, y, w, h);
     }
     ctx.strokeStyle = color;
@@ -926,7 +952,9 @@ function paintPrim(p) {
     }
     if (p.closed) ctx.closePath();
     if (p.filled) {
-      ctx.fillStyle = color;
+      ctx.fillStyle = p.fillColor
+        ? displayColor(p.fillColor, p.fillColor, p.fillColor)
+        : color;
       ctx.fill();
     }
     ctx.strokeStyle = color;
@@ -969,7 +997,10 @@ function paintPrim(p) {
     ctx.font = ht + "px IBM Plex Sans, sans-serif";
     const align = p.textAlign === "center" || p.textAlign === "right" ? p.textAlign : "left";
     const baseline =
-      p.textBaseline === "top" || p.textBaseline === "middle" || p.textBaseline === "alphabetic"
+      p.textBaseline === "top" ||
+      p.textBaseline === "middle" ||
+      p.textBaseline === "bottom" ||
+      p.textBaseline === "alphabetic"
         ? p.textBaseline
         : "alphabetic";
     ctx.textAlign = align;
@@ -1252,6 +1283,7 @@ function paintNoConnectMarkers(page) {
       const pin = pins[i];
       if (!pin || pin.x == null || pin.y == null) continue;
       if (!isPlacedSymbol(g) && isPowerPinType(pin.type)) continue;
+      if (pin.noConnect) continue;
       if (connected.has(g.id + ":" + i)) continue;
       const s = worldToScreen(pin.x, pin.y);
       ctx.strokeRect(s.x - half, s.y - half, half * 2, half * 2);

@@ -342,14 +342,19 @@ test("pin name and number follow canvas side after rotate", () => {
   const outName = flat.text("OUTA");
   assert.ok(!outName.textAngle);
   assert.equal(outName.textAlign, "right");
-  assert.equal(outName.textBaseline, "middle");
+  assert.equal(outName.textBaseline, "alphabetic");
   assert.ok(outName.pts[0].x < out.x0);
-  assert.ok(Math.abs(outName.pts[0].y - out.y0) < 0.5);
+  const outFh = outName.fontHt && outName.fontHt > 0 ? outName.fontHt : 8;
+  assert.ok(Math.abs(outName.pts[0].y - (out.y0 + outFh * 0.36)) < 0.6);
   const outNum = flat.text("1");
   assert.ok(!outNum.textAngle);
   assert.equal(outNum.textAlign, "center");
+  assert.equal(outNum.textBaseline, "top");
   const outMidY = (out.y0 + out.y) / 2;
-  assert.ok(outNum.pts[0].y < outMidY);
+  const numFh = outNum.fontHt && outNum.fontHt > 0 ? outNum.fontHt : 8;
+  assert.ok(
+    Math.abs(outNum.pts[0].y - (outMidY - 2 - numFh)) < 0.6
+  );
 
   const vcc = flat.pin("VCC");
   const vccName = flat.text("VCC");

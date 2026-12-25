@@ -102,7 +102,8 @@ async function buildAssetBlobMap(pluginId) {
  * @param {() => object} host.getDoc
  * @param {() => number} host.getPageIndex
  * @param {(i:number) => void} host.setPageIndex
- * @param {(gid:number|null) => void} [host.selectSymbol]
+ * @param {(gid:number|null, extra?:{pageIndex?:number}) => void} [host.selectSymbol]
+ * @param {(args:{groupId?:number,pinIndex?:number,pageIndex?:number}) => void} [host.selectPin]
  * @param {() => string} host.getTheme
  * @param {() => string} host.getLang
  * @param {(msg:string) => void} [host.setStatus]
@@ -283,29 +284,74 @@ export function createSchPanels(host) {
     return { fileTree, pageIndexRows };
   }
 
+  /** 电源/离页符/端口/标题栏/层次块：不是 part 实例。 */
+  function isSpecialSymbolKind(kind) {
+    return (
+      kind === "power" ||
+      kind === "offpage" ||
+      kind === "port" ||
+      kind === "title" ||
+      kind === "block"
+    );
+  }
+
+  function isPartSymbol(group) {
+    return !!(group && group.kind === "symbol" && !isSpecialSymbolKind(group.symbolKind));
+  }
+
+  function isNamedNetSymbol(group) {
+    const k = group && group.symbolKind;
+    return k === "power" || k === "offpage" || k === "port";
+  }
+
+  function occPathOf(page) {
+    const raw = page && page.occPath;
+    if (raw == null || String(raw).trim() === "") return "/";
+    return String(raw);
+  }
+
+  function schematicNameOf(page) {
+    const key = String((page && (page.baseKey || page.title)) || "");
+    const first = key.split("/")[0].trim();
+    return first || "";
+  }
+
+  function asciiUpper(s) {
+    return String(s || "").replace(/[a-z]/g, (c) =>
+      String.fromCharCode(c.charCodeAt(0) - 32)
+    );
+  }
+
+  function pinHotspot(group, pin, index) {
+    let x = pin && pin.x;
+    let y = pin && pin.y;
+    if (x == null || y == null) {
+      const c = (group.connPts || [])[index];
+      if (!c) return null;
+      x = c.x;
+      y = c.y;
+    }
+    if (x == null || y == null) return null;
+    return { x, y };
+  }
+
   /**
-   * 将导线端点吸附到最近元件管脚，供网络树第三层显示 REF.NUM。
+   * 导线端点吸附到最近 part 管脚，供网络树第三层显示 REF.NUM。
    * @param {any} page
    * @param {{x:number,y:number}} pt
    * @param {number} tol
    */
-  function nearestSymbolPin(page, pt, tol) {
+  function nearestPartPin(page, pt, tol) {
     /** @type {{ groupId:number, ref:string, pinIndex:number, number:string, d:number }|null} */
     let best = null;
     for (const g of page.groups || []) {
-      if (!g || g.kind !== "symbol") continue;
+      if (!isPartSymbol(g)) continue;
       const pins = g.pins || [];
       for (let i = 0; i < pins.length; i++) {
         const pin = pins[i] || {};
-        let x = pin.x;
-        let y = pin.y;
-        if (x == null || y == null) {
-          const c = (g.connPts || [])[i];
-          if (!c) continue;
-          x = c.x;
-          y = c.y;
-        }
-        const d = Math.hypot(pt.x - x, pt.y - y);
+        const hot = pinHotspot(g, pin, i);
+        if (!hot) continue;
+        const d = Math.hypot(pt.x - hot.x, pt.y - hot.y);
         if (d <= tol && (!best || d < best.d)) {
           best = {
             groupId: g.id,
@@ -320,6 +366,293 @@ export function createSchPanels(host) {
     return best;
   }
 
+  /**
+   * 空网名时从邻近电源/离页符/端口取 Name。
+   * @param {any} page
+   * @param {{x:number,y:number}} pt
+   * @param {number} tol
+   * @returns {string}
+   */
+  function nearestNamedNet(page, pt, tol) {
+    let best = null;
+    for (const g of page.groups || []) {
+      if (!g || g.kind !== "symbol" || !isNamedNetSymbol(g)) continue;
+      const name = asciiUpper(String(g.title || g.value || "").trim());
+      if (!name || name.startsWith("$")) continue;
+      const spots = [];
+      const pins = g.pins || [];
+      for (let i = 0; i < pins.length; i++) {
+        const hot = pinHotspot(g, pins[i], i);
+        if (hot) spots.push(hot);
+      }
+      if (!spots.length && Array.isArray(g.connPts)) {
+        for (const c of g.connPts) if (c) spots.push(c);
+      }
+      for (const s of spots) {
+        const d = Math.hypot(pt.x - s.x, pt.y - s.y);
+        if (d <= tol && (!best || d < best.d)) best = { name, d };
+      }
+    }
+    return best ? best.name : "";
+  }
+
+  /**
+   * 全设计元件树：根原理图(总数) → occ 文件夹 → 元件 → 管脚。
+   * @param {object} doc
+   * @param {any[]} pages
+   * @param {any[]} objIndexRows
+   */
+  function buildComponentTree(doc, pages, objIndexRows) {
+    /** @type {Map<string, { schematic: string, parts: { pageIndex:number, g:any }[] }>} */
+    const byOcc = new Map();
+
+    function ensureOcc(path, schematic) {
+      let rec = byOcc.get(path);
+      if (!rec) {
+        rec = { schematic: schematic || "", parts: [] };
+        byOcc.set(path, rec);
+      } else if (schematic && !rec.schematic) {
+        rec.schematic = schematic;
+      }
+      return rec;
+    }
+
+    function ensureAncestors(path) {
+      if (!path || path === "/") return;
+      const segs = path.split("/").filter(Boolean);
+      let acc = "";
+      for (let i = 0; i < segs.length; i++) {
+        acc += "/" + segs[i];
+        ensureOcc(acc, "");
+      }
+    }
+
+    ensureOcc("/", String((doc && doc.rootSchematic) || ""));
+    (pages || []).forEach((page, pageIndex) => {
+      const occ = occPathOf(page);
+      const sch = schematicNameOf(page);
+      ensureAncestors(occ);
+      ensureOcc(occ, sch);
+      for (const g of page.groups || []) {
+        if (!isPartSymbol(g)) continue;
+        byOcc.get(occ).parts.push({ pageIndex, g });
+      }
+    });
+
+    const rootSch =
+      String((doc && doc.rootSchematic) || "").trim() ||
+      (byOcc.get("/") && byOcc.get("/").schematic) ||
+      schematicNameOf(pages[0]) ||
+      "SCHEMATIC";
+    let total = 0;
+    for (const rec of byOcc.values()) total += rec.parts.length;
+
+    const rootNode = {
+      id: "comp_root",
+      title: `${rootSch}(${total})`,
+      icon: ICONS.sheet,
+      children: [],
+    };
+    /** @type {Map<string, any>} */
+    const folderByPath = new Map();
+    folderByPath.set("", rootNode);
+    folderByPath.set("/", rootNode);
+
+    const paths = Array.from(byOcc.keys()).sort((a, b) => {
+      const da = a === "/" ? 0 : a.split("/").filter(Boolean).length;
+      const db = b === "/" ? 0 : b.split("/").filter(Boolean).length;
+      if (da !== db) return da - db;
+      return a.localeCompare(b);
+    });
+
+    for (const path of paths) {
+      if (path === "/" || path === "") continue;
+      const nFind = path.lastIndexOf("/");
+      const parentPath = nFind <= 0 ? "/" : path.slice(0, nFind);
+      const last = path.slice(nFind + 1);
+      const sch = byOcc.get(path).schematic || last;
+      const folder = {
+        id: "occ_" + path.replace(/\W/g, "_"),
+        title: `${last} (${sch})`,
+        icon: ICONS.folder,
+        children: [],
+      };
+      const parent = folderByPath.get(parentPath) || rootNode;
+      parent.children.push(folder);
+      folderByPath.set(path, folder);
+    }
+
+    function comparePart(a, b) {
+      const ra = asciiUpper(a.g.title || a.g.id);
+      const rb = asciiUpper(b.g.title || b.g.id);
+      return ra.localeCompare(rb, undefined, { numeric: true, sensitivity: "base" });
+    }
+
+    for (const path of paths) {
+      const rec = byOcc.get(path);
+      rec.parts.sort(comparePart);
+      const folder = folderByPath.get(path) || rootNode;
+      for (const { pageIndex, g } of rec.parts) {
+        const ref = String(g.title || g.id);
+        const refUp = asciiUpper(ref);
+        const valUp = g.value ? asciiUpper(g.value) : "";
+        const objId = `obj_${pageIndex}_${g.id}`;
+        objIndexRows.push({
+          id: objId,
+          index: Number(g.id),
+          groupId: Number(g.id),
+          pageIndex,
+        });
+        const pinKids = (g.pins || []).map((pin, i) => {
+          const num = String((pin && pin.number) || i + 1);
+          const pinId = `pin_${pageIndex}_${g.id}_${i}`;
+          objIndexRows.push({
+            id: pinId,
+            index: Number(g.id),
+            groupId: Number(g.id),
+            pinIndex: i,
+            pageIndex,
+          });
+          return {
+            id: pinId,
+            title: `${refUp}.${num}`,
+            icon: ICONS.pin,
+            groupId: Number(g.id),
+            pinIndex: i,
+            pageIndex,
+          };
+        });
+        folder.children.push({
+          id: objId,
+          title: valUp ? `${refUp} (${valUp})` : refUp,
+          icon: ICONS.component,
+          children: pinKids.length ? pinKids : undefined,
+          groupId: Number(g.id),
+          pageIndex,
+        });
+      }
+    }
+
+    return [rootNode];
+  }
+
+  /**
+   * 全设计网络树：Net(N) → 网名(大写，跨页同名合并) → REF.PIN。
+   * @param {any[]} pages
+   * @param {any[]} objIndexRows
+   */
+  function buildNetTree(pages, objIndexRows) {
+    /** @type {Map<string, {id:string,title:string,icon:string,children:any[],wireHits:any[],_seen:Set<string>}>} */
+    const netMap = new Map();
+    const pinTol = 8;
+
+    (pages || []).forEach((page, pageIndex) => {
+      const wires = (page.groups || []).filter((g) => g && g.kind === "wire");
+      for (const g of wires) {
+        let name = asciiUpper(String(g.title || "").trim());
+        if (!name || name.startsWith("$")) {
+          name = "";
+          for (const pt of g.connPts || []) {
+            if (!pt) continue;
+            name = nearestNamedNet(page, pt, pinTol);
+            if (name) break;
+          }
+        }
+        if (!name) name = `N${pageIndex}_${g.id}`;
+        let node = netMap.get(name);
+        if (!node) {
+          node = {
+            id: `net_${name}`,
+            title: name,
+            icon: ICONS.net,
+            children: [],
+            wireHits: [],
+            _seen: new Set(),
+          };
+          netMap.set(name, node);
+        }
+        node.wireHits.push({ pageIndex, groupId: Number(g.id) });
+        for (const pt of g.connPts || []) {
+          if (!pt) continue;
+          const hit = nearestPartPin(page, pt, pinTol);
+          if (!hit) continue;
+          const refUp = asciiUpper(hit.ref);
+          const pinTitle = `${refUp}.${hit.number}`;
+          if (node._seen.has(pinTitle)) continue;
+          node._seen.add(pinTitle);
+          const pinId = `netpin_${pageIndex}_${hit.groupId}_${hit.pinIndex}`;
+          objIndexRows.push({
+            id: pinId,
+            index: hit.groupId,
+            groupId: hit.groupId,
+            pinIndex: hit.pinIndex,
+            pageIndex,
+          });
+          node.children.push({
+            id: pinId,
+            title: pinTitle,
+            icon: ICONS.pin,
+            groupId: hit.groupId,
+            pinIndex: hit.pinIndex,
+            pageIndex,
+          });
+        }
+      }
+    });
+
+    const netChildren = Array.from(netMap.values())
+      .map((n) => {
+        const { _seen, ...rest } = n;
+        rest.children.sort((a, b) =>
+          String(a.title).localeCompare(String(b.title), undefined, {
+            numeric: true,
+            sensitivity: "base",
+          })
+        );
+        objIndexRows.push({
+          id: rest.id,
+          kind: "net",
+          netName: rest.title,
+          wireHits: rest.wireHits,
+          pageIndex: rest.wireHits.length ? rest.wireHits[0].pageIndex : 0,
+          groupId: rest.wireHits.length ? rest.wireHits[0].groupId : -1,
+          index: rest.wireHits.length ? rest.wireHits[0].groupId : -1,
+        });
+        return rest;
+      })
+      .sort((a, b) =>
+        String(a.title).localeCompare(String(b.title), undefined, {
+          numeric: true,
+          sensitivity: "base",
+        })
+      );
+
+    return [
+      {
+        id: "net_root",
+        title: `Net(${netChildren.length})`,
+        icon: ICONS.net,
+        children: netChildren,
+      },
+    ];
+  }
+
+  function pageChrome(doc, pageIndex) {
+    const pages = (doc && doc.pages) || [];
+    const pageTitle = (pages[pageIndex] && pages[pageIndex].title) || "PAGE1";
+    const pageLeaf =
+      String(pageTitle).indexOf("/") >= 0
+        ? String(pageTitle).split("/").pop()
+        : pageTitle;
+    return {
+      currentFileId: `page_${Math.max(0, pageIndex)}`,
+      pageName: pageLeaf || pageTitle,
+      pageNo: String((pageIndex | 0) + 1),
+      pageCount: String(pages.length || 1),
+      ...themeIcons(),
+    };
+  }
+
   function buildTrees(doc, pageIndex) {
     const pages = (doc && doc.pages) || [];
     const fileName = doc && doc.path ? String(doc.path).split(/[/\\]/).pop() : "Schematic";
@@ -328,109 +661,11 @@ export function createSchPanels(host) {
     const pageIndexRows = built.pageIndexRows;
     const pageIndexById = built.pageIndexById || {};
 
-    const page = pages[pageIndex] || pages[0] || { groups: [], title: "" };
-    const groups = page.groups || [];
-    const symbols = groups.filter((g) => g && g.kind === "symbol");
-    const wires = groups.filter((g) => g && g.kind === "wire");
-
-    /** @type {{ id:string, index:number, groupId?:number, pinIndex?:number }[]} */
+    /** @type {{ id:string, index:number, groupId?:number, pinIndex?:number, pageIndex?:number, kind?:string, wireHits?:any[] }[]} */
     const objIndexRows = [];
-
-    const componentTree = [
-      {
-        id: "comp_root",
-        title: `${String(page.title || "SCHEMATIC").split("/").pop()}(${symbols.length})`,
-        icon: ICONS.sheet,
-        children: symbols.map((g) => {
-          const ref = String(g.title || g.id);
-          objIndexRows.push({ id: `obj_${g.id}`, index: Number(g.id), groupId: Number(g.id) });
-          const pinKids = (g.pins || []).map((pin, i) => {
-            const num = String((pin && pin.number) || i + 1);
-            const pinId = `pin_${g.id}_${i}`;
-            objIndexRows.push({
-              id: pinId,
-              index: Number(g.id),
-              groupId: Number(g.id),
-              pinIndex: i,
-            });
-            return {
-              id: pinId,
-              title: `${ref}.${num}`,
-              icon: ICONS.pin,
-              groupId: Number(g.id),
-              pinIndex: i,
-            };
-          });
-          return {
-            id: `obj_${g.id}`,
-            title: g.value ? `${ref} (${g.value})` : ref,
-            icon: ICONS.component,
-            children: pinKids.length ? pinKids : undefined,
-          };
-        }),
-      },
-    ];
-
-    /** @type {Map<string, {id:string,title:string,icon:string,children:any[], _seen:Set<string>}>} */
-    const netMap = new Map();
-    const pinTol = 8;
-    for (const g of wires) {
-      const name = String(g.title || "").trim() || `N${g.id}`;
-      let node = netMap.get(name);
-      if (!node) {
-        node = {
-          id: `net_${name}`,
-          title: name,
-          icon: ICONS.net,
-          children: [],
-          _seen: new Set(),
-        };
-        netMap.set(name, node);
-      }
-      for (const pt of g.connPts || []) {
-        if (!pt) continue;
-        const hit = nearestSymbolPin(page, pt, pinTol);
-        if (!hit) continue;
-        const pinTitle = `${hit.ref}.${hit.number}`;
-        if (node._seen.has(pinTitle)) continue;
-        node._seen.add(pinTitle);
-        const pinId = `netpin_${hit.groupId}_${hit.pinIndex}`;
-        objIndexRows.push({
-          id: pinId,
-          index: hit.groupId,
-          groupId: hit.groupId,
-          pinIndex: hit.pinIndex,
-        });
-        node.children.push({
-          id: pinId,
-          title: pinTitle,
-          icon: ICONS.pin,
-          groupId: hit.groupId,
-          pinIndex: hit.pinIndex,
-        });
-      }
-    }
-    const netChildren = Array.from(netMap.values())
-      .map((n) => {
-        const { _seen, ...rest } = n;
-        rest.children.sort((a, b) => String(a.title).localeCompare(String(b.title)));
-        return rest;
-      })
-      .sort((a, b) => String(a.title).localeCompare(String(b.title)));
-    const netTree = [
-      {
-        id: "net_root",
-        title: `Net(${netChildren.length})`,
-        icon: ICONS.net,
-        children: netChildren,
-      },
-    ];
-
-    const pageTitle = (pages[pageIndex] && pages[pageIndex].title) || "PAGE1";
-    const pageLeaf =
-      String(pageTitle).indexOf("/") >= 0
-        ? String(pageTitle).split("/").pop()
-        : pageTitle;
+    const componentTree = buildComponentTree(doc, pages, objIndexRows);
+    const netTree = buildNetTree(pages, objIndexRows);
+    const chrome = pageChrome(doc, pageIndex);
 
     return {
       fileTree,
@@ -439,14 +674,10 @@ export function createSchPanels(host) {
       componentTreeAll: componentTree,
       netTree,
       netTreeAll: netTree,
-      currentFileId: `page_${Math.max(0, pageIndex)}`,
       pageIndexRows,
       pageIndexById,
       objIndexRows,
-      pageName: pageLeaf || pageTitle,
-      pageNo: String((pageIndex | 0) + 1),
-      pageCount: String(pages.length || 1),
-      ...themeIcons(),
+      ...chrome,
     };
   }
 
@@ -460,7 +691,7 @@ export function createSchPanels(host) {
       selectObj(args) {
         const idx = Number(args && args.index);
         if (!isFinite(idx) || idx < 0) return;
-        host.selectSymbol?.(idx);
+        host.selectSymbol?.(idx, args || {});
       },
       selectPin(args) {
         host.selectPin?.(args || {});
@@ -544,10 +775,17 @@ export function createSchPanels(host) {
       compPinRows: pins,
     });
     if (leftApi && typeof leftApi.setData === "function") {
+      const pi = Number(host.getPageIndex?.()) | 0;
+      const netTitle = group.kind === "wire" ? asciiUpper(String(group.title || "").trim()) : "";
       leftApi.setData({
         currentComponentId:
-          pinSel >= 0 ? `pin_${group.id}_${pinSel}` : `obj_${group.id}`,
-        currentNetId: pinSel >= 0 ? `netpin_${group.id}_${pinSel}` : "",
+          pinSel >= 0 ? `pin_${pi}_${group.id}_${pinSel}` : `obj_${pi}_${group.id}`,
+        currentNetId:
+          pinSel >= 0
+            ? `netpin_${pi}_${group.id}_${pinSel}`
+            : netTitle
+              ? `net_${netTitle}`
+              : "",
       });
     }
   }
@@ -644,10 +882,34 @@ export function createSchPanels(host) {
     }
   }
 
+  /** 换页时只更新页码/文件树高亮，不重建元件树和网络树。 */
+  function syncPageChrome() {
+    const chrome = pageChrome(host.getDoc(), host.getPageIndex());
+    if (leftApi && typeof leftApi.setData === "function") {
+      leftApi.setData({
+        currentFileId: chrome.currentFileId,
+        pageName: chrome.pageName,
+        pageNo: chrome.pageNo,
+        pageCount: chrome.pageCount,
+        host_theme: chrome.host_theme,
+        treeExpandIcon: chrome.treeExpandIcon,
+        treeCollapseIcon: chrome.treeCollapseIcon,
+      });
+    }
+    if (rightApi && typeof rightApi.setData === "function") {
+      rightApi.setData({
+        pageName: chrome.pageName,
+        pageNo: chrome.pageNo,
+        pageCount: chrome.pageCount,
+        host_theme: chrome.host_theme,
+      });
+    }
+  }
+
   async function start() {
     await Promise.all([mountLeft(), mountRight()]);
     refreshData();
   }
 
-  return { start, refreshData, mountLeft, mountRight, showSelection };
+  return { start, refreshData, syncPageChrome, mountLeft, mountRight, showSelection };
 }

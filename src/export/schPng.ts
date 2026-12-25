@@ -349,7 +349,7 @@ function drawTextBitmap(
   y: number,
   fontHt: number,
   align: "left" | "center" | "right",
-  baseline: "top" | "alphabetic" | "middle",
+  baseline: "top" | "alphabetic" | "middle" | "bottom",
   c: RGBA
 ) {
   const s = String(text || "");
@@ -362,7 +362,7 @@ function drawTextBitmap(
   if (align === "center") ox = x - total / 2;
   else if (align === "right") ox = x - total;
   let oy = y;
-  if (baseline === "alphabetic") oy = y - gh;
+  if (baseline === "alphabetic" || baseline === "bottom") oy = y - gh;
   else if (baseline === "middle") oy = y - gh / 2;
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
@@ -558,16 +558,10 @@ function paintPrim(
     const a = worldToScreen(cam, pts[0].x, pts[0].y);
     const b = worldToScreen(cam, pts[1].x, pts[1].y);
     if (p.filled) {
-      fillRect(
-        data,
-        cam.w,
-        cam.h,
-        a.x,
-        a.y,
-        b.x,
-        b.y,
-        withAlpha(color, Math.round(color.a * 0.2))
-      );
+      const fill = p.fillColor
+        ? parseColor(p.fillColor, fallback)
+        : withAlpha(color, Math.round(color.a * 0.2));
+      fillRect(data, cam.w, cam.h, a.x, a.y, b.x, b.y, fill);
     }
     strokeRect(data, cam.w, cam.h, a.x, a.y, b.x, b.y, lw, color);
     return;
@@ -585,7 +579,8 @@ function paintPrim(
   if (p.kind === "poly" && pts.length >= 2) {
     const sp = pts.map((q) => worldToScreen(cam, q.x, q.y));
     if (p.filled && sp.length >= 3) {
-      fillPolygon(data, cam.w, cam.h, sp, color);
+      const fill = p.fillColor ? parseColor(p.fillColor, fallback) : color;
+      fillPolygon(data, cam.w, cam.h, sp, fill);
     }
     for (let i = 1; i < sp.length; i++) {
       drawLine(
