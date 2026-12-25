@@ -130,6 +130,15 @@ test("差分对与普通网络、电源地、另一差分对的矩阵选择与�
   check("PairPair", 0.36);
 });
 
+test("异网铺铜按层和对象类型缓存，保留零值，未命中时与 DRC 一致", t => {
+  const { db } = fixture(t);
+  db.exec("UPDATE designrule_space SET space=0 WHERE object2=2 AND rulename='Base'");
+  const gap = spacingResolver(db, 1, 0);
+  assert.equal(gap(DesignRuleObjectType.eTrack, 2, "走线").clearanceDbu, 0);
+  assert.equal(gap(DesignRuleObjectType.eThroughVia, 2, "过孔").clearanceDbu, dbu(0.2));
+  assert.equal(spacingResolver(db, 1, 1)(DesignRuleObjectType.eTrack, 2, "走线").clearanceDbu, dbu(0.2));
+});
+
 test("未配置的铜间距不能静默回退到较小值，错误包含规则名和层号", t => {
   const { db } = fixture(t);
   db.exec("UPDATE designrule_space SET space=-1 WHERE rulename='Net' AND object2=2");
