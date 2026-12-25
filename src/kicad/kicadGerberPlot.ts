@@ -19,6 +19,41 @@ export function iuToMm(iu: number): number {
   return iu / IU_PER_MM;
 }
 
+/** KiCad RotatePoint（Y 向下，整数 nm）。0/90/180/270 走精确轴交换。 */
+export function kicadRotateIu(
+  x: number,
+  y: number,
+  angleDeg: number,
+): { x: number; y: number } {
+  let a = angleDeg;
+  while (a < 0) a += 360;
+  while (a >= 360) a -= 360;
+  if (a === 0) return { x, y };
+  if (a === 90) return { x: y, y: -x };
+  if (a === 180) return { x: -x, y: -y };
+  if (a === 270) return { x: -y, y: x };
+  const rad = (a * Math.PI) / 180;
+  const s = Math.sin(rad);
+  const c = Math.cos(rad);
+  return { x: kiRound(y * s + x * c), y: kiRound(y * c - x * s) };
+}
+
+/**
+ * KiCad FlashPadCustom：局部轮廓先按焊盘绝对角转到板坐标，再转回局部写 AM。
+ * 非正交角两次 KiROUND 会留下 1 nm 差（0198 LPS4018 225° → 1.014999）。
+ * 入参/出参为 HQ Y-up 毫米。
+ */
+export function kicadFreePolyPlotLocalMm(
+  pts: { x: number; y: number }[],
+  orientDeg: number,
+): { x: number; y: number }[] {
+  return pts.map((p) => {
+    const down = kicadRotateIu(mmToIu(p.x), mmToIu(-p.y), orientDeg);
+    const local = kicadRotateIu(down.x, down.y, -orientDeg);
+    return { x: iuToMm(local.x), y: iuToMm(-local.y) };
+  });
+}
+
 /** KiCad RotatePoint（Y 向下）：封装局部 IU 点绕原点旋转后再加板坐标。 */
 export function mapLocalIuMm(
   lxMm: number,
@@ -27,33 +62,8 @@ export function mapLocalIuMm(
   oyMm: number,
   angleDeg: number,
 ): { x: number; y: number } {
-  const x = mmToIu(lxMm);
-  const y = mmToIu(lyMm);
-  let a = angleDeg;
-  while (a < 0) a += 360;
-  while (a >= 360) a -= 360;
-  let rx = x;
-  let ry = y;
-  if (a === 0) {
-    rx = x;
-    ry = y;
-  } else if (a === 90) {
-    rx = y;
-    ry = -x;
-  } else if (a === 180) {
-    rx = -x;
-    ry = -y;
-  } else if (a === 270) {
-    rx = -y;
-    ry = x;
-  } else {
-    const rad = (a * Math.PI) / 180;
-    const s = Math.sin(rad);
-    const c = Math.cos(rad);
-    rx = kiRound(y * s + x * c);
-    ry = kiRound(y * c - x * s);
-  }
-  return { x: oxMm + iuToMm(rx), y: oyMm + iuToMm(ry) };
+  const rotated = kicadRotateIu(mmToIu(lxMm), mmToIu(lyMm), angleDeg);
+  return { x: oxMm + iuToMm(rotated.x), y: oyMm + iuToMm(rotated.y) };
 }
 
 function hypot2(x: number, y: number): number {

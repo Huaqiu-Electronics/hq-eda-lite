@@ -88,7 +88,7 @@ function parsePad(node: KicadNode): KicadPad | null {
     const roundRatio = roundrect ? numReal(atomAt(roundrect, 1)) : 0;
     // 空角名也要 FreePoly（009）；chamfer_ratio=0 切角直角 + 其余圆角（066）。
     if (ratio > 1e-12 || roundRatio > 1e-12) {
-      const ring = chamferedRectPts(sizeX, sizeY, ratio, corners, roundRatio);
+      const ring = chamferedRectPts(sizeX, sizeY, ratio, corners, roundRatio, at.angle);
       if (ring.length >= 3) {
         customPts = ring.map((p) => ({ xMm: p.x, yMm: p.y, isArc: false }));
         outShape = "custom";

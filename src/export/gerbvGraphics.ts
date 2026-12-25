@@ -6,6 +6,7 @@ import {
   chainSegments,
   circlePoly,
   ellipsePoly,
+  kicadMaskCirclePoly,
   rectPoly,
   regularPolygon,
   roundRectPoly,
@@ -124,11 +125,13 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
     }
   }
 
-  // Cadence 贴装/装配胶片先画区域开窗，再描边。开窗若盖住先画的 PLACE_BOUND
-  // 笔画，金标仍保留后画的线段（09 Placement_All 水平边 y=23.1902）。
+  // Cadence 贴装/装配/丝印胶片先画区域，再描边。丝印金标在 G36/LPC 之后才走线；
+  // 先描边再 LPC 会清掉落在开窗里的丝印笔画。
   const allegroArtworkLayers =
     exportProfile.vendor === "allegro"
       ? new Set([
+          SILK_LAYER_TOP,
+          SILK_LAYER_BOTTOM,
           LayerType.AssemblyTop,
           LayerType.AssemblyBottom,
           LayerType.PlacementTop,
@@ -251,15 +254,30 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
 
   const emittedFigs = new Set<string>();
   // 带孔外环先画、再画岛：否则后画的 %LPC*% 孔会清掉已填充的丝印 Logo（AD001 region_13 孔 ⊃ region_11）。
+  const figSortArea = (id: string, fig: { width: number; height: number }) => {
+    const stored = Math.abs(fig.width / MM_TO_DBU) * Math.abs(fig.height / MM_TO_DBU);
+    if (stored > 0) return stored;
+    // Allegro 丝印框宽高常为 0。后画的 LPC 孔会清掉已落入框内的小岛（33 TSLK）。
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const contour of contoursByFig.get(id) || []) {
+      if (isHoleContour(contour.type)) continue;
+      for (const seg of contour.segs) {
+        minX = Math.min(minX, seg.x1, seg.x2);
+        minY = Math.min(minY, seg.y1, seg.y2);
+        maxX = Math.max(maxX, seg.x1, seg.x2);
+        maxY = Math.max(maxY, seg.y1, seg.y2);
+      }
+    }
+    if (!Number.isFinite(minX) || !Number.isFinite(minY)) return 0;
+    return Math.abs(maxX - minX) * Math.abs(maxY - minY) / (MM_TO_DBU * MM_TO_DBU);
+  };
   const areaFigOrder = [...areaFigs.entries()].sort(([idA, a], [idB, b]) => {
     const listA = contoursByFig.get(idA) || [];
     const listB = contoursByFig.get(idB) || [];
     const holesA = listA.some((c) => isHoleContour(c.type)) ? 1 : 0;
     const holesB = listB.some((c) => isHoleContour(c.type)) ? 1 : 0;
     if (holesA !== holesB) return holesB - holesA;
-    const areaA = Math.abs(a.width / MM_TO_DBU) * Math.abs(a.height / MM_TO_DBU);
-    const areaB = Math.abs(b.width / MM_TO_DBU) * Math.abs(b.height / MM_TO_DBU);
-    return areaB - areaA;
+    return figSortArea(idB, b) - figSortArea(idA, a);
   });
   // render_cache：face 仍可解析时画文件 cache。KiCad ResolveFont 后 GetRenderCache
   // 在缺字替换（Microdigital→Verdana）时重建字形，金标不含文件 cache 顶点（0586/0684）。
@@ -348,7 +366,7 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
       if (outers.length) {
         // A zone hole is only transparent within its zone. It must not clear
         // independent mask apertures or legends already plotted underneath.
-        const kicadArtworkZone = /^kicad_(mask|silk)_zone$/.test(fig.name);
+        const kicadArtworkZone = /^kicad_(mask|silk|paste)_zone$/.test(fig.name);
         // Altium 阻焊/丝印带孔 area_figure：金标用同轮廓挖空（非层全局 %LPC*%）。
         // LPC 会清掉先画的焊盘开窗（AD004 安装孔旁 Logo：中心 3.1 孔误清 4.1 flash → ~7.5）。
         // KiCad Mask zone 亦走 localHoles（cut-in/keyhole）；勿 LPC（0242 大假孔误清）。
@@ -366,7 +384,13 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
           typeof img.addFlashCircle === "function" && holes.every(([s, ...tail]) =>
             !tail.length && s?.st === 2 && (s.rad ?? 0) > 0 && s.cx != null && s.cy != null &&
             s.x1 === s.x2 && s.y1 === s.y2);
+        // Allegro 丝印金标把 VOID 写成独立 LPC G36，不用 cut-in 并进外环。
+        // 09/32 底丝印的弓形开窗与同目录金标差在这一步。
+        const allegroSilkLpc =
+          exportProfile.vendor === "allegro" &&
+          (lid === SILK_LAYER_TOP || lid === SILK_LAYER_BOTTOM);
         const altiumArtworkLocalHole =
+          !allegroSilkLpc &&
           !clearCircles && holes.length > 0 &&
           !/_lpc(?:_|$)/.test(fig.name) &&
           (lid === SILK_LAYER_TOP ||
@@ -542,6 +566,33 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
         // AD005 丝印实心点（altium_silk_dot）：金标 %ADD*C0.15*%D03；勿走 ring/弦化。
         if (fig.usage.includes("altium_silk_dot") && typeof img.addFlashCircle === "function") {
           img.addFlashCircle(dbuMm(fig.ox), dbuMm(fig.oy), diamMm, false);
+          emittedFigs.add(figId);
+          continue;
+        }
+        // PlotSolderMaskLayer / GenerateLayerPoly：min_width>0 时填充圆走
+        // TransformCircleToPolygon，半径 = r + stroke/2，再与其它开窗胀缩合并。
+        const isMaskLid =
+          lid === MASK_LAYER_TOP || lid === MASK_LAYER_BOTTOM;
+        if (maskAsPoly && isMaskLid) {
+          const radius = Math.trunc(fig.diameter / 2);
+          const circle = (extra: number) => {
+            const ring = kicadMaskCirclePoly(
+              fig.ox,
+              fig.oy,
+              radius + extra,
+              maskMaxErrDbu,
+            );
+            return ring.xs.map((x, j) => ({
+              X: Math.round(x),
+              Y: Math.round(ring.ys[j]!),
+            }));
+          };
+          const exact = circle(0);
+          pushMaskOpening(
+            lid,
+            exact,
+            maskHalfNm > 0 ? circle(maskHalfNm) : exact,
+          );
           emittedFigs.add(figId);
           continue;
         }

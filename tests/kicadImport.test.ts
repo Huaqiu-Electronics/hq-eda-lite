@@ -761,3 +761,43 @@ test("KiCad invalidates board and footprint glyphs regardless of installed font 
   assert.match(silk.data.toString(), /G36\*/);
   assert.doesNotMatch(silk.data.toString(), /X0*1000000Y-0*1000000D0[12]/);
 });
+
+test("KiCad text box and table cell without justify stay center", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lite-kicad-box-justify-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const kicadPath = path.join(tmp, "box-justify.kicad_pcb");
+  const hqpcbxPath = path.join(tmp, "box-justify.hqpcbx");
+  // parseEDA_TEXT 在读 (effects) 时先复位 center/center。0078 铜层表格单元格无 justify。
+  fs.writeFileSync(kicadPath, `(kicad_pcb (version 20240108) (generator pcbnew)
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user))
+    (setup)
+    (gr_text_box "CTR" (start 10 20) (end 20 24) (margins 1 1 1 1)
+      (layer "F.SilkS") (border no)
+      (effects (font (size 1 1) (thickness 0.15))))
+    (gr_text_box "TOP" (start 10 30) (end 20 34) (margins 1 1 1 1)
+      (layer "F.SilkS") (border no)
+      (effects (font (size 1 1) (thickness 0.15)) (justify left top)))
+    (table (column_count 1) (layer "F.Cu")
+      (border (external yes) (header no) (stroke (width 0.1) (type solid)))
+      (separators (rows no) (cols no) (stroke (width 0.1) (type solid)))
+      (column_widths 10) (row_heights 4)
+      (cells
+        (table_cell "CELL" (start 10 40) (end 20 44) (margins 1 1 1 1) (span 1 1)
+          (layer "F.Cu")
+          (effects (font (size 1 1) (thickness 0.15)))))))`);
+  convertKicadPcbToHqpcbx({ kicadPath, hqpcbxPath });
+  const labels = loadProject(hqpcbxPath).rows("graphic_label");
+  const byText = Object.fromEntries(labels.map((r) => [String(r.text), r]));
+  assert.equal(byText.CTR.text_align, "center");
+  assert.equal(byText.CTR.text_baseline, "middle");
+  assert.equal(Number(byText.CTR.origin_x_mm), 15e6);
+  assert.equal(Number(byText.CTR.origin_y_mm), -22e6);
+  assert.equal(byText.TOP.text_align, "left");
+  assert.equal(byText.TOP.text_baseline, "top");
+  assert.equal(Number(byText.TOP.origin_x_mm), 11e6);
+  assert.equal(Number(byText.TOP.origin_y_mm), -31e6);
+  assert.equal(byText.CELL.text_align, "center");
+  assert.equal(byText.CELL.text_baseline, "middle");
+  assert.equal(Number(byText.CELL.origin_x_mm), 15e6);
+  assert.equal(Number(byText.CELL.origin_y_mm), -42e6);
+});
