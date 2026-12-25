@@ -703,6 +703,10 @@ test("KiCad plot font file follows fontconfig, not filename stem", () => {
   const missing = resolveKicadPlotFont("DefinitelyMissingFaceXYZ");
   assert.equal(missing.substituted, true);
   assert.match(String(missing.file || ""), /Verdana/i);
+  // 0781 金标：缺 DejaVu Sans Mono 时按 Courier New 出片，不用当前 fontconfig 的 Inconsolata。
+  const dejaVuMono = resolveKicadPlotFont("DejaVu Sans Mono");
+  assert.equal(dejaVuMono.substituted, true);
+  assert.match(String(dejaVuMono.file || ""), /Courier New\.ttf$/i);
   // 0225：Helvetica Black 无 bold 开关，FindFont 仍按粗体替换 Verdana Bold。
   const black = resolveKicadPlotFont("Helvetica Black");
   assert.equal(black.substituted, true);

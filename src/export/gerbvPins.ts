@@ -15,8 +15,22 @@ import type { GerbvSession } from "./gerbvSession";
 import type { GerbvCopperState } from "./gerbvCopperPours";
 import type { GerbvPadState } from "./gerbvPadState";
 
+export type GerbvPinRenderOpts = {
+  skipLayers?: ReadonlySet<number>;
+  onlyLayers?: ReadonlySet<number>;
+  skipDrills?: boolean;
+};
+
 /** 按导入的 padstack 绘制元件引脚及通孔钻孔。 */
-export function renderGerbvPins(context: GerbvSession & GerbvCopperState & GerbvPadState) {
+export function renderGerbvPins(
+  context: GerbvSession & GerbvCopperState & GerbvPadState,
+  opts?: GerbvPinRenderOpts,
+) {
+  const skipLayers = opts?.skipLayers;
+  const onlyLayers = opts?.onlyLayers;
+  const skipDrills = !!opts?.skipDrills;
+  const allowPadLayer = (lid: number) =>
+    (!onlyLayers || onlyLayers.has(lid)) && !skipLayers?.has(lid);
   const {
     proj,
     pins,
@@ -98,6 +112,7 @@ export function renderGerbvPins(context: GerbvSession & GerbvCopperState & Gerbv
       // KiCad 仍 flash 铜盘。阻焊/锡膏开窗仍保留。
       const layerKey = normalizeCopperLayerId(p.layer);
       const padLid = Number(p.layer);
+      if (!allowPadLayer(padLid)) continue;
       // PIN 负片的正式几何仅由独立暗底工序清除一次。
       if (padLid === 9100 && context.exportProfile.vendor === "allegro") continue;
       // Altium Internal Plane 负片开窗：hole+2×PlaneClearance（圆）或 pad+2×clr（异形）。
@@ -337,6 +352,7 @@ export function renderGerbvPins(context: GerbvSession & GerbvCopperState & Gerbv
       }
       // Altium：通孔不进锡膏（AD Paste Gerber ≈ SMD 数）；KiCad 由 pad.layers 决定，勿改。
       const lid = Number(p.layer);
+      if (!allowPadLayer(lid)) continue;
       if (
         fromAltium &&
         hole > 0 &&
@@ -410,7 +426,7 @@ export function renderGerbvPins(context: GerbvSession & GerbvCopperState & Gerbv
     // Altium 负片平面：padstack mid=0 / 未写平面层 pad_geometry 时，与 via
     // flashLayers（平面层恒 true）同口径，仍按 hole+2×PlaneClearance / Relief
     // 开窗。否则 NPTH 安装孔等（仅 Top 铜、mid/bot=0）整层漏闪（AD063 C,4.9×4）。
-    if (fromAltium && hole > 0 && altiumNegPlaneIds.size > 0) {
+    if (fromAltium && hole > 0 && altiumNegPlaneIds.size > 0 && !onlyLayers) {
       const holeMm = dbuMm(hole);
       if (holeMm > 1e-9) {
         const planeCovered = new Set<number>();
@@ -552,7 +568,7 @@ export function renderGerbvPins(context: GerbvSession & GerbvCopperState & Gerbv
         }
       }
     }
-    if (hole > 0) {
+    if (hole > 0 && !skipDrills) {
       const span =
         // KiCad 封装孔贯穿板厚，盲埋孔来自独立 via 表，不读取编辑器的引脚快照。
         !fromKicad && def && footprintViaId(def)

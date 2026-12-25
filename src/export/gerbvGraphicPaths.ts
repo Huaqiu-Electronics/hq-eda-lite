@@ -18,8 +18,21 @@ import type { GerbvPadState } from "./gerbvPadState";
 
 export const PATH_SHAPE_CIRCLE = 4;
 
+export type GraphicPathRenderOpts = {
+  skipLayers?: ReadonlySet<number>;
+  onlyLayers?: ReadonlySet<number>;
+  skipDrillSymbols?: boolean;
+};
+
 /** 统一绘制 graphic_path 与 line_figure，返回区域去重和负片描边所需的信息。 */
-export function renderGraphicPaths(context: GerbvSession & GerbvCopperState & GerbvPadState) {
+export function renderGraphicPaths(
+  context: GerbvSession & GerbvCopperState & GerbvPadState,
+  opts?: GraphicPathRenderOpts,
+) {
+  const skipLayers = opts?.skipLayers;
+  const onlyLayers = opts?.onlyLayers;
+  const allowStrokeLayer = (lid: number) =>
+    (!onlyLayers || onlyLayers.has(lid)) && !skipLayers?.has(lid);
   const {
     proj,
     ensure,
@@ -175,7 +188,7 @@ export function renderGraphicPaths(context: GerbvSession & GerbvCopperState & Ge
   // 以正式父子关系确定孔标，不能按邻近位置、孔径或图层文字推测工具号。
   const drillNodes = new Map<string,string>();
   const drillLabels = new Map<string,string>();
-  if ([...pathMeta.values()].some(p => p.usage === "allegro_drill_symbol")) {
+  if (!opts?.skipDrillSymbols && [...pathMeta.values()].some(p => p.usage === "allegro_drill_symbol")) {
     const nodes = proj.rows("object_node");
     for (const row of nodes) {
       const id = String(row.object_id);
@@ -213,6 +226,7 @@ export function renderGraphicPaths(context: GerbvSession & GerbvCopperState & Ge
   }
   // 无边框的工具号直接使用孔心和居中字框，不创建空路径或虚构父对象。
   for (const [id,row] of labels) {
+    if (opts?.skipDrillSymbols) break;
     if (row.font_family !== "Allegro NC" || isUnplacedOwned(pins.owners,id)) continue;
     const size = toolSize(row,"center"), width = mm(cellNum(row,"stroke_width_mm"));
     if (!size || !(width > 0)) continue;
@@ -223,7 +237,7 @@ export function renderGraphicPaths(context: GerbvSession & GerbvCopperState & Ge
   // 只处理导入器显式声明的孔标树。同心、相交或同层的其他图元均独立绘制。
   const grouped = new Set<string>();
   const nc = "allegro_drill_stroke";
-  if ([...pathMeta.values()].some(m => m.usage === nc)) {
+  if (!opts?.skipDrillSymbols && [...pathMeta.values()].some(m => m.usage === nc)) {
     const rows = proj.rows("object_node");
     const roots = new Map<string,string>();
     const children = new Map<string,string[]>();
@@ -283,6 +297,7 @@ export function renderGraphicPaths(context: GerbvSession & GerbvCopperState & Ge
   }
   let hasProfileStrokes = false;
   for (const [pid, m] of pathMeta) {
+    if (!allowStrokeLayer(m.layer)) continue;
     if (grouped.has(pid) || isUnplacedOwned(pins.owners, pid)) continue;
     // KiCad 填充 poly 仍描边（常见 width=0.01）；跳过会在 Mask logo 等处留下
     // 1px file1_only 细缝。仅跳过真正零宽占位。勿把缺省线宽抬到 ≥0.05。
@@ -365,6 +380,7 @@ export function renderGraphicPaths(context: GerbvSession & GerbvCopperState & Ge
       layer: SILK_LAYER_TOP,
       width: 0.12,
     };
+    if (!allowStrokeLayer(m.layer)) continue;
     if (!segs.length) continue;
     segs.sort((a, b) => a.seq - b.seq);
     if (

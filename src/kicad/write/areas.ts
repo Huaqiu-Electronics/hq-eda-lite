@@ -338,9 +338,11 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard, purpose: "edit" | "ge
     if (layerId == null) continue;
     const onSilk = /silk/i.test(poly.layer);
     const onCu = /(^|[.])Cu$/i.test(poly.layer);
-    // 非 cache 丝印/铜：bowtie→多 island；outer+hole→同 figure 的孔轮廓。
+    const onMask = /mask/i.test(poly.layer);
+    const onPaste = /paste/i.test(poly.layer);
+    // 非 cache 填充 poly：KiCad PlotShape 一律 Fracture。自交环拆成多岛；弧边先离散再判交。
     const islands =
-      (onSilk || onCu) && !poly.isRenderCache && !onEdge && !poly.holes?.length
+      (onSilk || onCu || onMask || onPaste) && !poly.isRenderCache && !onEdge && !poly.holes?.length
         ? fractureFilledPoly(poly.pts)
         : null;
     const chunks: { outer: KicadPt[]; holes: KicadPt[][] }[] = islands?.length

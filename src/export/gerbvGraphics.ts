@@ -124,7 +124,25 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
     }
   }
 
-  const { pathMeta, strokeCirclePath, hasProfileStrokes } = renderGraphicPaths(context);
+  // Cadence 贴装/装配胶片先画区域开窗，再描边。开窗若盖住先画的 PLACE_BOUND
+  // 笔画，金标仍保留后画的线段（09 Placement_All 水平边 y=23.1902）。
+  const allegroArtworkLayers =
+    exportProfile.vendor === "allegro"
+      ? new Set([
+          LayerType.AssemblyTop,
+          LayerType.AssemblyBottom,
+          LayerType.PlacementTop,
+          LayerType.PlacementBottom,
+          LayerType.PlacementAll,
+          2100,
+          2101,
+          2102,
+        ])
+      : null;
+  const { pathMeta, strokeCirclePath, hasProfileStrokes } = renderGraphicPaths(
+    context,
+    allegroArtworkLayers ? { skipLayers: allegroArtworkLayers } : undefined,
+  );
   tBench = benchMark("graphic_path+line", tBench);
 
   // —— area_figure：多轮廓（外环+孔），边=直线/弧/贝塞尔 ——
@@ -788,6 +806,13 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
   }
 
   tBench = benchMark("area_figure", tBench);
+
+  if (allegroArtworkLayers) {
+    renderGraphicPaths(context, {
+      onlyLayers: allegroArtworkLayers,
+      skipDrillSymbols: true,
+    });
+  }
 
   // 禁止 graphic_object.geom_json / raw_geom_json 几何兜底（等于用金标旁路数据）。
   // 图形一律走 area_figure / graphic_path / line_figure 段表。

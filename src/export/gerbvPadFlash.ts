@@ -25,7 +25,23 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
       X: Math.round(ox + v * cosA - poly.ys[i]! * sinA),
       Y: Math.round(oy + poly.xs[i]! * sinA + poly.ys[i]! * cosA),
     }));
+  // KiCad EDA_ANGLE::IsCardinal 只认精确 0/90/180/270。180.0000128 仍走 RotRect。
+  const isExactCardinal = (angleDeg: number): boolean => {
+    let test = angleDeg;
+    while (test < 0) test += 90;
+    while (test >= 90) test -= 90;
+    return test === 0;
+  };
+  const isExactCardinal90 = (angleDeg: number): boolean => {
+    let test = Math.abs(angleDeg);
+    while (test >= 180) test -= 180;
+    return test === 90;
+  };
   const orthogFlash = (angleDeg: number): { flash: boolean; swap: boolean } => {
+    if (fromKicad) {
+      if (!isExactCardinal(angleDeg)) return { flash: false, swap: false };
+      return { flash: true, swap: isExactCardinal90(angleDeg) };
+    }
     const a = ((angleDeg % 180) + 180) % 180;
     if (a < 0.05 || a > 179.95) return { flash: true, swap: false };
     if (Math.abs(a - 90) < 0.05) return { flash: true, swap: true };
@@ -39,6 +55,10 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
     swapped: boolean,
   ): number => {
     const a = ((angleDeg % 360) + 360) % 360;
+    if (fromKicad) {
+      if (swapped) return isExactCardinal90(a) && Math.abs(a - 90) < Math.abs(a - 270) ? 180 : 0;
+      return 0;
+    }
     if (swapped) return Math.abs(a - 90) < 0.05 ? 180 : 0;
     return 0;
   };
