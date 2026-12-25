@@ -76,7 +76,7 @@ export function mergeKicadPro(proPath: string, board: KicadBoard) {
       // 扫描已处理旧式上划线和板级变量，只展开仍引用工程变量的正文。
       for (const text of board.texts) {
         if (text.ownerRef || !text.text.includes("${")) continue;
-        if (Array.from(text.text.matchAll(/\$\{([^{}]+)\}/g)).some(m => project.has(m[1])))
+        if (Array.from(text.text.matchAll(/\$\{([^{}]*)\}/g)).some(m => m[1] && project.has(m[1])))
           text.text = resolveBoardText(text.text, board.sheet, board.sourcePath);
       }
     }

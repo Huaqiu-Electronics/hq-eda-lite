@@ -2,6 +2,7 @@ title: "Constraints&Design rules"
 modal: true
 statusText: "Constraints"
 window:
+  showHomeButton: false
   width: 1060
   height: 779
 data:

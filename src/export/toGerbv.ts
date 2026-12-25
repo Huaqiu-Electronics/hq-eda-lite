@@ -9,6 +9,7 @@
  */
 import { cellInt, cellNum, type ProjectTables } from "../../orm";
 import { conductorLayers } from "../board/layerSpan";
+import { LayerType } from "../kicad/layers";
 import { solderPadFrame } from "./gerbvPhotoplot";
 import { isUnplacedOwned } from "../board/objectViews";
 import {
@@ -69,9 +70,33 @@ function projectToGerbvLayers(
   renderGerbvTraces(session);
   const padState = createGerbvPadState({ ...session, ...copper });
   const context = { ...session, ...copper, ...padState, tBench };
-  context.tBench = renderGerbvPins(context);
+  // Cadence 贴装/装配胶片在区域开窗之后才闪 PIN。先闪后清会吃掉与开窗重叠的盘
+  //（09 Placement_All 上 L29 矩形盘）。铜、阻焊、钢网仍保持先盘后图形。
+  const allegroArtworkLayers =
+    session.exportProfile.vendor === "allegro"
+      ? new Set([
+          LayerType.AssemblyTop,
+          LayerType.AssemblyBottom,
+          LayerType.PlacementTop,
+          LayerType.PlacementBottom,
+          LayerType.PlacementAll,
+          2100,
+          2101,
+          2102,
+        ])
+      : undefined;
+  context.tBench = renderGerbvPins(
+    context,
+    allegroArtworkLayers ? { skipLayers: allegroArtworkLayers } : undefined,
+  );
   context.tBench = renderGerbvVias(context);
   context.tBench = renderGerbvGraphics(context);
+  if (allegroArtworkLayers) {
+    context.tBench = renderGerbvPins(context, {
+      onlyLayers: allegroArtworkLayers,
+      skipDrills: true,
+    });
+  }
   return finishGerbvImages(context);
 }
 
@@ -344,6 +369,7 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
       angle: number;
       lineGap: number;
       fontFile?: string;
+      fontFaceIndex?: number;
       /** 字体族名，嵌入字体的落盘路径可能只有摘要 */
       fontFamily?: string;
       /** TTF is_bold：无 Bold 字重时 js-gerbv FreeType 合成粗体 */
@@ -491,6 +517,7 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
       if (!fontFile && !isAltiumLabel) {
         const plot = resolveKicadPlotFont(family, { bold, italic });
         fontFile = plot.file;
+        textOpts.fontFaceIndex = plot.faceIndex;
       }
       // 优先使用工程内匹配的样式，缺失时再按同一族和样式寻找可用字体。
       if (!fontFile) {

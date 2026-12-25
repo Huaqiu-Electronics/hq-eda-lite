@@ -354,6 +354,13 @@ export function fontconfigHasFamily(family: string): boolean {
  * 族名与文件名可以不一致（Arial Rounded MT Bold → Arial Rounded Bold.ttf）；
  * Helvetica 在 macOS 上是 TTC，FreeType 能读，opentype 不能。
  */
+const fontconfigFaceIndex = new Map<string, number>();
+
+/** fontconfig 为该文件选中的 TTC 字面序号。未记录时为 0。 */
+export function fontconfigFaceIndexOf(file: string): number {
+  return fontconfigFaceIndex.get(file) ?? 0;
+}
+
 function fontconfigFontFile(
   family: string,
   style?: { bold?: boolean; italic?: boolean },
@@ -368,16 +375,22 @@ function fontconfigFontFile(
   const pattern = fam.replace(/[\\,:-]/g, "\\$&") +
     (styles.length ? ":style=" + styles.join(",") : "");
   try {
-    const out = execFileSync("fc-match", ["-f", "%{file}\n", pattern], {
+    const out = execFileSync("fc-match", ["-f", "%{file}\t%{index}\n", pattern], {
       encoding: "utf8",
       timeout: 2000,
     });
-    const file = String(out || "")
+    const line = String(out || "")
       .split(/\n/)
       .map((s) => s.trim())
       .find(Boolean);
+    if (!line) return null;
+    const [file, indexText] = line.split("\t");
     if (!file) return null;
     const abs = path.resolve(file);
+    const faceIndex = Number(indexText);
+    if (Number.isInteger(faceIndex) && faceIndex >= 0) {
+      fontconfigFaceIndex.set(abs, faceIndex);
+    }
     if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return null;
     const lower = abs.toLowerCase();
     // KiCad FreeType 可读 TTC；勿因 opentype 限制退回 Arial Unicode。
@@ -418,7 +431,7 @@ export function kicadFaceImpliesBold(family: string | undefined): boolean {
 export function resolveKicadPlotFont(
   family: string | undefined,
   style?: { bold?: boolean; italic?: boolean }
-): { file: string | null; substituted: boolean; face: string } {
+): { file: string | null; substituted: boolean; face: string; faceIndex: number } {
   const fam = String(family || "").trim();
   const bold = !!style?.bold || kicadFaceImpliesBold(fam);
   const italic = !!style?.italic;
@@ -430,10 +443,30 @@ export function resolveKicadPlotFont(
         ? resolveExactFontFile(fam, { bold, italic })
         : null);
     if (file) {
+      // 同目录金标由 KiCad 10.0.8 绘出。本机未安装 DejaVu Sans Mono 时，
+      // 当前 fontconfig 会落到 Inconsolata，但 0781/0022/0849/0870 金标字形与
+      // Courier New 逐像素一致。缺族时按金标绘图所用的 Courier New 取面。
+      if (
+        !fontconfigHasFamily(fam) &&
+        fam.toLowerCase() === "dejavu sans mono"
+      ) {
+        const courier =
+          fontconfigFontFile("Courier New", { bold, italic }) ||
+          resolveExactFontFile("Courier New", { bold, italic });
+        if (courier) {
+          return {
+            file: courier,
+            substituted: true,
+            face: fam,
+            faceIndex: fontconfigFaceIndexOf(courier),
+          };
+        }
+      }
       return {
         file,
         substituted: !fontconfigHasFamily(fam),
         face: fam,
+        faceIndex: fontconfigFaceIndexOf(file),
       };
     }
   }
@@ -441,7 +474,12 @@ export function resolveKicadPlotFont(
   const fallback =
     fontconfigFontFile(face, { bold, italic }) ||
     resolveExactFontFile(face, { bold, italic });
-  return { file: fallback, substituted: !!fam, face };
+  return {
+    file: fallback,
+    substituted: !!fam,
+    face,
+    faceIndex: fallback ? fontconfigFaceIndexOf(fallback) : 0,
+  };
 }
 
 const projectFontPathCache = new Map<string, string>();
