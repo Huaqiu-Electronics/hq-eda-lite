@@ -89,6 +89,37 @@ export class ClipRegionBool {
     }
   }
 
+  // 同层常见圆盘和矩形的采样点列仅相差整数平移。键保留全部相对坐标、
+  // 顺序和偏移量；只复用单个无孔凸轮廓，不对任意复杂多边形作平移假设。
+  private readonly templates = new Map<string, number[]>();
+  primitiveOffset(set: CurveSet, delta: number): CurveSet {
+    if (set.length !== 1 || set[0].holes.length || delta <= 0) return this.offset(set, delta);
+    const ring = set[0].outer;
+    const disk = ring.length === 2 && ring[0].center && ring[1].center &&
+      ring[0].center.x === ring[1].center.x && ring[0].center.y === ring[1].center.y &&
+      ring[0].radius === ring[1].radius && ring[0].clockwise === ring[1].clockwise;
+    const rect = ring.length === 4 && ring.every(e => !e.center && (e.a.x === e.b.x || e.a.y === e.b.y));
+    if (!disk && !rect) return this.offset(set, delta);
+    const xy = this.ring(ring, true);
+    if (xy.length > 256) return this.offset(set, delta);
+    const x = xy[0], y = xy[1];
+    const key = delta + ":" + xy.map((v,i) => v - (i % 2 ? y : x)).join(",");
+    const cached = this.templates.get(key);
+    if (cached) {
+      const points = [];
+      for (let i = 0; i < cached.length; i += 2) {
+        points.push({ x: engineeringRound(x + cached[i]), y: engineeringRound(y + cached[i+1]) });
+      }
+      return [{ outer: this.math.lines(points), holes: [] }];
+    }
+    const result = this.offset(set, delta);
+    if (result.length === 1 && !result[0].holes.length && result[0].outer.length <= 256) {
+      if (this.templates.size >= 512) this.templates.delete(this.templates.keys().next().value!);
+      this.templates.set(key, result[0].outer.flatMap(({a}) => [a.x - x, a.y - y]));
+    }
+    return result;
+  }
+
   /** 合并材料后偏移，正值外扩、负值内缩。各半径始终从同一原始并集独立展开。 */
   offset(set: CurveSet, delta: number): CurveSet {
     if (!Number.isFinite(delta)) throw new Error("geom.clip_delta");
@@ -98,6 +129,12 @@ export class ClipRegionBool {
     if (shared) shared.normalized = source;
     if (!delta) return source;
     if (delta < 0) return this.grow(this.rings(source), delta, true);
+    return this.growRegions(source, delta, shared);
+  }
+
+  // 差集输出已经是 Clipper PolyTree 的非重叠外岛和孔。
+  growRegions(source: CurveSet, delta: number, shared?: typeof this.offsetSource,
+    prepared?: { outer: CurveRing; inset: CurveSet }): CurveSet {
     // 单个无孔外环的每次正偏移读取相同路径。保留原先两次并集，不改变整数圆整或输出顺序。
     if (shared && source.length === 1 && !source[0].holes.length) {
       if (shared.path) this.profile.offset_input_hits++;
@@ -107,10 +144,20 @@ export class ClipRegionBool {
     // 对齐 EngClip::splitGrow：外岛外扩、各自孔内缩，再局部扣孔，最后全局并集。
     const grown = source.flatMap(region => {
       const outer = this.grow([this.ring(region.outer, true)], delta, true);
-      const holes = region.holes.flatMap(hole => this.grow([this.ring(hole, true)], -delta, true));
+      const holes = prepared?.outer === region.outer ? prepared.inset : this.insetHoles(region.holes, delta);
       return holes.length ? this.run("difference", outer, holes) : outer;
     });
     return this.run("union", grown);
+  }
+
+  // 已经是 PolyTree 的单个输出环，按独立正环输入，孔使用负半径。
+  insetHoles(holes: CurveRing[], delta: number) {
+    return holes.flatMap(hole => this.grow([this.ring(hole, true)], -delta, true));
+  }
+
+  prepareRingOffset(ring: CurveRing, delta: number) {
+    const path = this.ring(ring, true);
+    return { key: delta + ":" + JSON.stringify(path), run: () => this.grow([path], delta, true) };
   }
 
   private grow(rings: number[][], delta: number, closed: boolean): CurveSet {
@@ -166,6 +213,7 @@ export class ClipRegionBool {
 
   /** 仅跨调用复用 JS 点列；WASM 容器在本次同步布尔操作结束时全部释放。 */
   private execute(op: Exclude<CurveOp, "positive">, left: number[][], right: number[][]): CurveSet {
+    if (op === "intersection" && (!left.length || !right.length)) return [];
     const subject = this.paths(left);
     let clip: Paths64 | undefined;
     try {
@@ -290,8 +338,22 @@ export class ClipRegionBool {
     return result;
   }
 
-  private convertRing(ring: CurveRing, outer: boolean): number[] {
-    const points = this.clean(ring);
+  // 以首点为原点作三角剖分。任一乘积或部分和超出精确整数范围时，
+  // 从头用 BigInt 计算，避免大坐标或细长环发生方向误判。
+  private positive(points: number[]): boolean {
+    let sum = 0;
+    for (let i = 4; i < points.length; i += 2) {
+      const p = (points[i - 2] - points[0]) * (points[i + 1] - points[1]);
+      const q = (points[i - 1] - points[1]) * (points[i] - points[0]);
+      const term = p - q;
+      sum += term;
+      if (!Number.isSafeInteger(p) || !Number.isSafeInteger(q) ||
+          !Number.isSafeInteger(term) || !Number.isSafeInteger(sum)) return this.positiveBig(points);
+    }
+    return sum > 0;
+  }
+
+  private positiveBig(points: number[]): boolean {
     // 相邻边共用顶点，只做一次整数转换；包含末点回到首点的闭合边。
     let area = 0n, ax = BigInt(points[points.length - 2]), ay = BigInt(points[points.length - 1]);
     for (let i = 0; i < points.length; i += 2) {
@@ -299,7 +361,12 @@ export class ClipRegionBool {
       area += ax * by - bx * ay;
       ax = bx; ay = by;
     }
-    if ((area > 0n) === outer) return points;
+    return area > 0n;
+  }
+
+  private convertRing(ring: CurveRing, outer: boolean): number[] {
+    const points = this.clean(ring);
+    if (this.positive(points) === outer) return points;
     const reverse: number[] = [];
     for (let i = points.length - 2; i >= 0; i -= 2) reverse.push(points[i], points[i + 1]);
     return reverse;

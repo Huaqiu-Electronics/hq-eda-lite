@@ -63,6 +63,12 @@ export class SqliteBoard {
   /** 在草稿建表事务内对齐正式库的轮廓查询索引，避免逐环读回 ACTUAL 时扫描全部线段。 */
   private createTable(name: string, section: Section) {
     const table = new HqpcbxTable(this.db, name, section.header, section.rows);
+    if (name === "copper_pour_contour") {
+      const columns = this.db.prepare("PRAGMA table_info(copper_pour_contour)").all().map(row => row.name);
+      if (columns.includes("region_id") && columns.includes("seq_no")) {
+        this.db.exec("CREATE INDEX idx_copper_contour_region ON copper_pour_contour(region_id, seq_no)");
+      }
+    }
     if (name === "copper_pour_segment") {
       // 交换文件可能只携带部分列。仅为具备完整索引列的草稿建索引，不改导出格式。
       const columns = this.db.prepare("PRAGMA table_info(copper_pour_segment)").all().map(row => row.name);

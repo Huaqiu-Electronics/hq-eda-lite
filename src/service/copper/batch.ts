@@ -23,7 +23,7 @@ export class CopperBatch {
     if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== "string" || !/^[1-9]\d*$/.test(id)) || new Set(ids).size !== ids.length)
       throw boardError(400, "重铺目标必须为不重复的铜区 ID 字符串列表");
     const reads = new CopperBatchReads(db), service = new CopperFillSvc(reads);
-    const inputCache = createCopperInputCache(db);
+    const inputCache = createCopperInputCache(db, ids);
     const sources = ids.map(id => service.prepare(db, id, minWidthMm, inputCache)).sort((a, b) => service.before(a, b) ? -1 : 1);
     const targets = new Set(ids), completed = new Map<string, CurveSet>();
     for (const source of sources) for (const high of source.higher) {
@@ -40,7 +40,7 @@ export class CopperBatch {
     if (results.size !== sources.length || sources.some(source => !results.has(source.id)))
       throw boardError(409, "copper.batch_result_count");
     const store = new CopperStore(db);
-    return sources.map(source => store.write(source, results.get(source.id)!));
+    return store.writeBatch(sources.map(source => ({ source, output: results.get(source.id)! })));
   }
   run(db: DatabaseSync, ids: string[], minWidthMm?: unknown) {
     db.exec("SAVEPOINT lite_copper_repour");
@@ -53,7 +53,7 @@ export class CopperBatch {
         return { source, output };
       });
       const store = new CopperStore(db);
-      const published = results.map(({ source, output }) => store.write(source, output));
+      const published = store.writeBatch(results);
       db.exec("RELEASE lite_copper_repour");
       return published;
     } catch (error) {

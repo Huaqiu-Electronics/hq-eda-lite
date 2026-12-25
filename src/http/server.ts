@@ -1767,14 +1767,17 @@ class LiteServer {
   /** 长时间纯值计算期间持有工程锁，成功后才发布草稿和画面。 */
   private applyBoardAsyncMutation<T>(
     rec: import("../session/hub").SessionRec, reason: string,
-    mutate: (documents: import("../session/boardDocuments").BoardDocuments) => Promise<T>, source = rec.board,
+    mutate: (documents: import("../session/boardDocuments").BoardDocuments) => Promise<T>, source = rec.board, mark?: (stage: string) => void,
   ) {
     return withBoardFileLock(source, async () => {
+      mark?.("lock");
       if (this.sessions?.get(rec.id) !== rec || rec.board !== source)
         throw boardError(409, "editing session has changed");
       const hubs = this.boardHubs(source), baseline = this.capturePatchBaseline(source, hubs);
+      mark?.("baseline");
       const result = await mutate(this.sessions.documents);
       this.publishBoardDelta(source, rec.id, reason, hubs, baseline, result);
+      mark?.("notify");
       return result;
     });
   }
@@ -1983,6 +1986,13 @@ class LiteServer {
       writeJSON(res, { ok: false, error: "method not allowed" }, 405);
       return;
     }
+    let tick = performance.now();
+    const stages: Record<string, number> = {};
+    const mark = (stage: string) => {
+      const now = performance.now();
+      stages[stage] = now - tick;
+      tick = now;
+    };
     try {
       const sid = url.searchParams.get("session") || "";
       if (!sid) throw boardError(400, "session is required");
@@ -1991,7 +2001,8 @@ class LiteServer {
       if (path.extname(source).toLowerCase() !== ".hqpcbx")
         throw boardError(403, "铺铜仅支持 .hqpcbx 工程会话");
       if (req.method === "GET") {
-        const zones = this.sessions!.documents.readDatabase(source, db => new CopperBatch().list(db));
+        const zones = this.sessions!.documents.readDatabase(source, db => new CopperBatch().list(db),
+          ["copper_pour", "copper_pour_geometry"]);
         writeJSON(res, { ok: true, zones });
         return;
       }
@@ -2005,11 +2016,13 @@ class LiteServer {
       if (multi && (body?.pourId != null || (body?.scope === "all" && body?.pourIds != null)))
         throw boardError(400, "请仅指定一种重铺目标");
       if (!multi && typeof body?.pourId !== "string") throw boardError(400, "铜区 ID 必须为字符串");
+      mark("request");
       const result = await this.applyBoardAsyncMutation(rec, "board.copper.repour", async documents => {
         const batch = new CopperBatch();
         // 工程锁贯穿冻结、计算与发布；外部文件变化必须拒绝旧快照。
         const hash = () => crypto.createHash("sha256").update(fs.readFileSync(source)).digest("hex");
         const before = hash();
+        mark("hashBefore");
         const timingMs = { prepare: 0, repour: 0, publish: 0 };
         try {
           const results = await documents.computeEdit(source, db => {
@@ -2018,28 +2031,33 @@ class LiteServer {
               multi ? body?.pourIds : [body?.pourId];
             const input = batch.prepare(db, ids as string[], body?.minWidthMm);
             timingMs.prepare = performance.now() - start;
+            mark("prepare");
             return input;
           }, async prepared => {
             // 各层并行，整板重铺耗时只取计算阶段的墙钟时间。
             const start = performance.now();
             const computed = await computeCopperLayers(prepared.sources, prepared.completed);
             timingMs.repour = performance.now() - start;
+            mark("repour");
             if (this.sessions?.get(rec.id) !== rec || rec.board !== source || hash() !== before)
               throw boardError(409, "铺铜期间工程已变更，请重新执行");
+            mark("hashAfter");
             return computed;
           }, (db, prepared, computed) => {
             const start = performance.now();
             const output = batch.publish(db, prepared.sources, computed);
             timingMs.publish = performance.now() - start;
+            mark("publish");
             return output;
-          });
+          }, mark);
           return multi ? { results, completed: results.length, timingMs } : { ...results[0], timingMs };
         } catch (error) {
           if (error instanceof Error && !("status" in error)) throw boardError(409, error.message);
           throw error;
         }
-      }, source);
-      writeJSON(res, { ok: true, ...result });
+      }, source, mark);
+      mark("unlock");
+      writeJSON(res, { ok: true, ...result, stages });
     } catch (error) {
       this.writeBoardError(res, error);
     }

@@ -8,7 +8,7 @@ import type { PadShapeInput } from "../../board/copper/padShape";
 import { parseNetIdFromJson } from "../../board/trackGeometry";
 import { readBoardAreas } from "./areaInput";
 import { DesignRuleObjectType } from "../DesignRuleService";
-import { spacingResolver, thermalSpacingResolver } from "./gapRules";
+import { createSpacingReads, spacingResolver, thermalSpacingResolver } from "./gapRules";
 import { readViaThermalOverrides, resolveThermalOverride, type ThermalKind, type ThermalRule } from "./thermalRules";
 
 type GeometryRow = Record<string, unknown>;
@@ -26,6 +26,7 @@ type TrackRow = {
   width_dbu: number | null;
   net_id: string | null;
   raw_geom_json: string;
+  effective_layer: number;
 };
 type CopperContour = {
   role: number;
@@ -72,7 +73,7 @@ function ruleNet(value: unknown): number {
 }
 
 /** TraceSegment Arc 的 cx/cy 是弧上中点；量化后三点共线时不再表示有效圆弧。 */
-function validTrackArc(track: Omit<TrackRow, "net_id" | "raw_geom_json">): boolean {
+function validTrackArc(track: Omit<TrackRow, "net_id" | "raw_geom_json" | "effective_layer">): boolean {
   if (!(Number(track.radius_mm) > 0)) return false;
   const ax = Number(track.x1_mm), ay = Number(track.y1_mm);
   const bx = Number(track.x2_mm), by = Number(track.y2_mm);
@@ -89,7 +90,7 @@ function validTrackArc(track: Omit<TrackRow, "net_id" | "raw_geom_json">): boole
  * 供后续 TypeScript 几何算法解码；本阶段只装配异网走线。
  */
 export function prepareCopperTrackInput(db: DatabaseSync, pourId: string, options: CopperInputOpts = {},
-  tracksByLayer?: Map<number, TrackRow[]>) {
+  tracksByLayer = new Map<number, TrackRow[]>(), reads?: ReturnType<typeof createSpacingReads>, targetIds?: string[]) {
   if (!/^[1-9]\d*$/.test(pourId)) throw boardError(400, "请输入有效的铜区 ID");
   const pour = db.prepare(`
     SELECT layer_id, CAST(net_id AS TEXT) AS net_id, raw_geom_json FROM copper_pour WHERE id = ?
@@ -99,23 +100,25 @@ export function prepareCopperTrackInput(db: DatabaseSync, pourId: string, option
   if (!Number.isSafeInteger(layer) || layer < 0) throw boardError(409, "铜区所在层无效");
   const net = ruleNet(pour.net_id);
   const { geometry, base } = readBase(db, pourId);
-  const spacing = options.avoid === false ? undefined : spacingResolver(db, net, layer, options.clearance, options.values);
+  const spacing = options.avoid === false ? undefined : spacingResolver(db, net, layer, options.clearance, options.values, reads);
 
-  const tracks = options.avoid === false ? [] : tracksByLayer?.get(layer) ?? db.prepare(`
-    SELECT CAST(s.id AS TEXT) AS id, s.segment_type, s.x1_mm, s.y1_mm, s.x2_mm, s.y2_mm,
-      s.cx_mm, s.cy_mm, s.radius_mm, s.clockwise,
-      COALESCE(NULLIF(s.width_mm, 0), p.width_mm) AS width_dbu,
-      CAST(p.net_id AS TEXT) AS net_id, s.raw_geom_json
-    FROM trace_segment AS s
-    LEFT JOIN object_node AS n ON n.object_id = s.id
-    LEFT JOIN object_node AS parent ON parent.id = n.parent_node_id
-    LEFT JOIN trace_path AS p ON p.id = parent.object_id
-    WHERE COALESCE(NULLIF(s.layer_id, -1), NULLIF(p.layer_id, -1)) = ?
-    ORDER BY s.id
-  `).all(layer) as TrackRow[];
-  if (options.avoid !== false) tracksByLayer?.set(layer, tracks);
-  const trackAnchors: (Omit<TrackRow, "net_id" | "raw_geom_json"> & { clearanceDbu: number; baseClearanceDbu: number })[] = [];
-  const trackObstacles = tracks.flatMap(({ net_id, raw_geom_json, ...track }) => {
+  if (options.avoid !== false && !tracksByLayer.has(layer)) {
+    const layers = new Set([layer]);
+    if (!tracksByLayer.size && targetIds && targetIds.length > 1) {
+      for (let i = 0; i < targetIds.length; i += 500) {
+        const ids = targetIds.slice(i, i + 500);
+        const rows = db.prepare(`SELECT DISTINCT layer_id FROM copper_pour WHERE id IN (${ids.map(() => "?").join(",")})`).all(...ids);
+        for (const row of rows) {
+          const n = Number(row.layer_id);
+          if (Number.isSafeInteger(n) && n >= 0) layers.add(n);
+        }
+      }
+    }
+    readTracks(db, [...layers], tracksByLayer);
+  }
+  const tracks = options.avoid === false ? [] : tracksByLayer.get(layer)!;
+  const trackAnchors: (Omit<TrackRow, "net_id" | "raw_geom_json" | "effective_layer"> & { clearanceDbu: number; baseClearanceDbu: number })[] = [];
+  const trackObstacles = tracks.flatMap(({ net_id, raw_geom_json, effective_layer, ...track }) => {
     const kind = Number(track.segment_type), width = Number(track.width_dbu);
     // 对齐 V5 AvoidTrackLoad：零长度 Line、非法 Arc 及无宽段不进入连接或避让材料。
     if (!(width > 0) || (kind !== 1 && kind !== 2) ||
@@ -134,6 +137,28 @@ export function prepareCopperTrackInput(db: DatabaseSync, pourId: string, option
   };
 }
 
+// 在首次需要走线时合并本批目标层的对象树查询。按段 ID 顺序分组，空层也要缓存。
+function readTracks(db: DatabaseSync, layers: number[], cache: Map<number, TrackRow[]>) {
+  for (let i = 0; i < layers.length; i += 500) {
+    const group = layers.slice(i, i + 500);
+    const effective = "COALESCE(NULLIF(s.layer_id, -1), NULLIF(p.layer_id, -1))";
+    const rows = db.prepare(`
+      SELECT CAST(s.id AS TEXT) AS id, s.segment_type, s.x1_mm, s.y1_mm, s.x2_mm, s.y2_mm,
+        s.cx_mm, s.cy_mm, s.radius_mm, s.clockwise, ${effective} AS effective_layer,
+        COALESCE(NULLIF(s.width_mm, 0), p.width_mm) AS width_dbu,
+        CAST(p.net_id AS TEXT) AS net_id, s.raw_geom_json
+      FROM trace_segment AS s
+      LEFT JOIN object_node AS n ON n.object_id = s.id
+      LEFT JOIN object_node AS parent ON parent.id = n.parent_node_id
+      LEFT JOIN trace_path AS p ON p.id = parent.object_id
+      WHERE ${effective} IN (${group.map(() => "?").join(",")})
+      ORDER BY s.id
+    `).all(...group) as TrackRow[];
+    for (const layer of group) cache.set(layer, []);
+    for (const row of rows) cache.get(Number(row.effective_layer))!.push(row);
+  }
+}
+
 /** 装配单区实心铺铜的板域和异网导体输入，保留原始线弧及投影后的焊盘参数（DBU）。 */
 export type CopperInputOpts = {
   clearance?: number; connection?: "solid" | "none" | "thermal"; avoid?: boolean;
@@ -142,7 +167,7 @@ export type CopperInputOpts = {
 };
 
 /** 同一重铺批次共享只读表快照，批次完成或数据库变更后不得复用。 */
-export function createCopperInputCache(db: DatabaseSync) {
+export function createCopperInputCache(db: DatabaseSync, targetIds?: string[]) {
   const tables = new Map<string, Row[]>();
   // 草稿只装载交换文件中存在的表；缺失的空表与 ProjectTables.rows 一样返回空数组。
   const present = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all()
@@ -173,7 +198,8 @@ export function createCopperInputCache(db: DatabaseSync) {
   let drills: ReturnType<typeof viaDrillDiameters> | undefined;
   // 缓存仅在本批次冻结输入期间有效，避让和热连接规则仍逐铜区解析。
   const projections = new Map<string, ReturnType<ReturnType<typeof pinGeometry>["projectPin"]>>();
-  return { project, projections,
+  return { project, projections, targetIds, spacingReads: createSpacingReads(db),
+    areasByLayer: new Map<number, ReturnType<typeof readBoardAreas>>(),
     padBodies: new WeakMap<PadShapeInput, { curves: CurveSet; sampledPad?: boolean }>(),
     viaBodies: new Map<string, CurveSet>(), trackEdges: new Map<string, CurveEdge>(),
     trackBodies: new Map<string, CurveSet>(), tracksByLayer: new Map<number, TrackRow[]>(),
@@ -187,11 +213,12 @@ export function createCopperInputCache(db: DatabaseSync) {
 
 export function prepareCopperInput(db: DatabaseSync, pourId: string, options: CopperInputOpts = {},
   cache = createCopperInputCache(db)) {
-  const input = prepareCopperTrackInput(db, pourId, options, cache.tracksByLayer);
+  const input = prepareCopperTrackInput(db, pourId, options, cache.tracksByLayer, cache.spacingReads, cache.targetIds);
   const layer = String(input.layer);
   const { project } = cache;
   const copperLayers = cache.layers();
-  const areas = readBoardAreas(db, input.layer, copperLayers);
+  const areas = cache.areasByLayer.get(input.layer) ?? readBoardAreas(db, input.layer, copperLayers);
+  cache.areasByLayer.set(input.layer, areas);
   const pins = cache.pins();
   const padAnchors: { id: string; netId: number; kind: ThermalKind; thermal: ThermalRule; clearanceDbu: number; baseClearanceDbu: number; pad: ReturnType<typeof pins.projectPin>["pads"][number] }[] = [];
   const viaAnchors: { id: string; netId: number; thermal: ThermalRule; clearanceDbu: number; baseClearanceDbu: number; x: number; y: number; diameterDbu: number }[] = [];
@@ -199,7 +226,7 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
   const mechanicalHoles: PadShapeInput[] = [];
   if (options.avoid === false)
     return { ...input, ...areas, mechanicalHoles, padObstacles: [], viaObstacles: [], padAnchors, viaAnchors };
-  const spacing = spacingResolver(db, input.netId, input.layer, options.clearance, options.values);
+  const spacing = spacingResolver(db, input.netId, input.layer, options.clearance, options.values, cache.spacingReads);
   // 热连接独立读取同网矩阵，铜区普通间距和导入的 pad/zone 间隙均不能覆盖它。
   const thermalSpacing = thermalSpacingResolver(db, input.netId, input.layer);
   const foreign = (net: number) => input.netId <= 0 || input.netId !== net;

@@ -64,17 +64,51 @@ export function copperBoardGap(db: DatabaseSync, layer: number): number {
   return dbu(mm);
 }
 
+// 只在一次同步 prepare 内复用网络记录。层矩阵、附加间距和热连接仍按铜区解析。
+class FrozenConstraints extends ConstraintsService {
+  private readonly nets = new Map<number, ReturnType<InstanceType<typeof ConstraintsService>["getNetRecordPoOfNet"]>>();
+  private readonly pairs = new Map<number, string>();
+  override getNetRecordPoOfNet(id: number, sql?: DatabaseSync) {
+    if (sql) return super.getNetRecordPoOfNet(id, sql);
+    if (!this.nets.has(id)) this.nets.set(id, super.getNetRecordPoOfNet(id));
+    return this.nets.get(id)!;
+  }
+  override getNetDiffPairName(id: number, sql?: DatabaseSync) {
+    if (sql) return super.getNetDiffPairName(id, sql);
+    if (!this.pairs.has(id)) this.pairs.set(id, super.getNetDiffPairName(id));
+    return this.pairs.get(id)!;
+  }
+}
+
+class FrozenDesign extends DesignRuleService {
+  private spacing?: string;
+  override getSpacingDefault(sql?: DatabaseSync) {
+    if (sql) return super.getSpacingDefault(sql);
+    return this.spacing ??= super.getSpacingDefault();
+  }
+}
+
+export function createSpacingReads(db: DatabaseSync) {
+  const rules = new ObjectRuleService({ db, constraintsService: new FrozenConstraints(db),
+    designRuleService: new FrozenDesign(db) });
+  const byNet = new Map<number, Map<number, string[]>>();
+  return { rules, forNet(net: number) {
+    let bindings = byNet.get(net);
+    if (!bindings) byNet.set(net, bindings = new Map());
+    return bindings;
+  } };
+}
+
 /** 解析铜区所在层的 Copper 矩阵；显式铜区值优先，缺项继承基准值。 */
 export function spacingResolver(db: DatabaseSync, net: number, layer: number, override?: number,
-  values?: Record<string, unknown>) {
+  values?: Record<string, unknown>, reads?: ReturnType<typeof createSpacingReads>) {
   if (override != null) return () => ({ ruleName: "explicit", clearanceDbu: override, baseClearanceDbu: override });
   checkAllegroAreas(readCopperRuleRoot(db)?.source_allegro, layer);
   const extras = readAllegroGapExtras(values?.source_allegro_rules as Record<string, unknown> | undefined);
   const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row => row.name));
-  const constraints = new ConstraintsService(db);
-  const design = new DesignRuleService(db);
-  const rules = new ObjectRuleService({ db, constraintsService: constraints, designRuleService: design });
-  const bindings = new Map<number, string[]>();
+  const snapshot = reads ?? createSpacingReads(db);
+  const rules = snapshot.rules;
+  const bindings = snapshot.forNet(net);
   const matrix = new Map<string, Map<number, number>>();
   if (tables.has("designrule_space")) {
     const copper = DesignRuleObjectType.eCopper;

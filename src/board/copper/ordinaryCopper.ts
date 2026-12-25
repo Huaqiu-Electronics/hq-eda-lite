@@ -3,6 +3,8 @@ import type { CurveSet } from "../../geometry/curveTypes";
 import type { CopperContact } from "./planObjects";
 import { RegionDifference } from "../../geometry/regionDifference";
 import { RingRestore } from "../../geometry/ringRestore";
+import { CurveMath } from "../../geometry/curveMath";
+import { LocalMaterial } from "../../geometry/localMaterial";
 
 /** 同次计算固定准备域；几何同步只读借用，不保存上轮恢复后的铜作为输入。 */
 export type OrdinaryDomain = {
@@ -26,7 +28,7 @@ export class OrdinaryCopper {
 
   // 新增 Full 后保持一次完整求差，避免改变交点取整顺序。
   private publishDifference(parts: RegionDifference, base: CurveSet, fixed: CurveSet, extra: CurveSet) {
-    const initial = this.sources.length === 0 ? parts.initialDifference() : undefined;
+    const initial = this.sources.length === 0 ? parts.initialDifference(true) : undefined;
     if (initial) { this.initialHits++; return initial; }
     const combined = parts.withAdditions(extra);
     if (combined) { this.preparedHits++; return combined; }
@@ -61,9 +63,9 @@ export class OrdinaryCopper {
     const additions = objects.map(source => {
       const object = structuredClone(source), gap = object.clearance + this.fixed.guard;
       // 同一来源三种半径独立展开，仅复用偏移前的规范化输入。
-      return this.clip.withOffsetSource(object.body, () => ({ object, physical: this.clip.offset(object.body, object.clearance),
-        blocked: this.clip.offset(object.body, gap),
-        opened: this.fixed.radius ? this.clip.offset(object.body, gap + this.fixed.radius) : [] }));
+      return this.clip.withOffsetSource(object.body, () => ({ object, physical: this.clip.primitiveOffset(object.body, object.clearance),
+        blocked: this.clip.primitiveOffset(object.body, gap),
+        opened: this.fixed.radius ? this.clip.primitiveOffset(object.body, gap + this.fixed.radius) : [] }));
     });
     for (const entry of additions) {
       this.sources.push(entry); this.seen.add(entry.object.id);
@@ -71,7 +73,58 @@ export class OrdinaryCopper {
     }
   }
 
-  /** 原固定障碍先于累计 Full 来源；恢复、热孔及最终裁界顺序与原整区算法完全一致。 */
+  // 只用于失连预筛。最终普通铜是恢复域与安全域的交集；
+  // 有窄源豁免时不能用单独的恢复域作上界。盘的间距命中还要局部裁回安全域。
+  trackEnvelope(select?: (eroded: CurveSet, blockers: CurveSet) => Set<CopperContact>): CurveSet {
+    const d = this.fixed;
+    if (!d.radius || d.narrowSource.length) throw new Error("copper.invalid_track_envelope");
+    const opened = this.sources.flatMap(s => s.opened);
+    if (!select) return this.restore.material(this.erodedParts.material(opened));
+    const blockers = opened.length ? d.openedBlockers.concat(opened) : d.openedBlockers;
+    const candidates = select(d.eroded, blockers);
+    if (!candidates.size) return [];
+    const windows = [...candidates].flatMap(o => this.window(o, d.radius + d.guard + (o.kind === "track" ? 0 : o.baseClearance!)));
+    // 窗口仅作索引查询，不切断边。完整保留影响候选本体、间距及恢复半径的输入。
+    const eroded = this.measure("prepare_eroded_ms", () => this.clip.run("difference",
+      this.local.near(d.eroded, windows), this.local.near(blockers, windows)));
+    const nearby = this.local.forIntersection(eroded, windows);
+    return this.measure("prepare_offset_ms", () => this.restore.material(nearby));
+  }
+
+  private readonly local = new LocalMaterial();
+  private window(object: CopperContact, pad: number): CurveSet {
+    const math = new CurveMath();
+    return object.body.map(r => {
+      const box = math.ringBox(r.outer), center = object.center ?? r.outer[0].a;
+      const x = Math.min(box.minX, center.x) - pad, y = Math.min(box.minY, center.y) - pad;
+      const u = Math.max(box.maxX, center.x) + pad, v = Math.max(box.maxY, center.y) + pad;
+      return { outer: math.lines([{ x, y }, { x: u, y }, { x: u, y: v }, { x, y: v }]), holes: [] };
+    });
+  }
+
+  // 首轮只检查中心在 BASE 外的盘。选入离本体一个恢复半径内的完整环，不用窗口切边。
+  externalEnvelope(objects: CopperContact[]): CurveSet {
+    const d = this.fixed;
+    if (!d.radius || d.narrowSource.length || this.sources.length) throw new Error("copper.invalid_external_envelope");
+    const windows = objects.flatMap(o => this.window(o, d.radius + d.guard));
+    if (!windows.length) return [];
+    const eroded = this.measure("prepare_eroded_ms", () => this.clip.run("difference",
+      this.local.near(d.eroded, windows), this.local.near(d.openedBlockers, windows)));
+    const nearby = this.local.forIntersection(eroded, windows);
+    return this.measure("prepare_offset_ms", () => this.clip.growRegions(nearby, d.radius));
+  }
+
+  // 恢复域中有铜不代表安全域允许。只有存在失连候选时才在盘的间距窗口复核。
+  gapMaterial(object: CopperContact, plane: CurveSet): CurveSet {
+    const d = this.fixed, window = this.window(object, object.baseClearance! + d.guard);
+    const nearby = (set: CurveSet) => this.local.forIntersection(set, window);
+    const patch = this.clip.run("intersection", window, nearby(plane));
+    if (!patch.length) return [];
+    const blockers = [...nearby(d.blockers), ...this.sources.flatMap(s => nearby(s.blocked))];
+    const safe = this.clip.run("difference", nearby(d.safe), blockers);
+    return this.clip.run("intersection", patch, safe);
+  }
+
   material(complete = false): CurveSet {
     const d = this.fixed;
     const blocked = this.sources.flatMap(s => s.blocked);
@@ -91,9 +144,9 @@ export class OrdinaryCopper {
     const eroded = this.measure(phase + "eroded_ms", () => complete
       ? this.publishDifference(this.erodedParts, d.eroded, d.openedBlockers, opened)
       : this.erodedParts.material(opened));
-    // 即使差集命中也保留整区偏移、最终裁界和调用方的接触复核。
-    const restored = this.measure(phase + "offset_ms", () => complete
-      ? this.clip.offset(eroded, d.radius) : this.restore.material(eroded));
+    // 发布从完整差集逐环恢复。只有同半径、同序的完整路径能命中，整区并集和裁界照常执行。
+    const restored = this.measure(phase + "offset_ms", () => complete && !this.restore.created
+      ? this.clip.growRegions(eroded, d.radius) : this.restore.material(eroded));
     let output = this.measure(phase + "intersection_ms", () => this.clip.run("intersection", restored, safe));
     // KiCad 已有填充证明整个小 BASE 是有意材料；只豁免该分量自身的开运算，仍服从所有实际障碍和热隔离。
     if (d.narrowSource.length) {

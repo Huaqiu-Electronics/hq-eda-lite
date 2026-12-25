@@ -3,23 +3,45 @@ import type { CurveEdge, CurveRing, CurveSet } from "./curveTypes";
 
 type Point = { x: number; y: number };
 const same = (a: Point, b: Point) => a.x === b.x && a.y === b.y;
+// 只需要行列式符号。两个乘积都精确时直接比较，否则回退整数运算。
+function orientation(ax: number, ay: number, bx: number, by: number) {
+  const p = ax * by, q = ay * bx;
+  if (Number.isSafeInteger(p) && Number.isSafeInteger(q)) return Math.sign(p - q);
+  const exact = BigInt(ax) * BigInt(by) - BigInt(ay) * BigInt(bx);
+  return exact > 0n ? 1 : exact < 0n ? -1 : 0;
+}
 const cross = (a: Point, b: Point, c: Point) =>
-  BigInt(b.x - a.x) * BigInt(c.y - a.y) - BigInt(b.y - a.y) * BigInt(c.x - a.x);
+  orientation(b.x - a.x, b.y - a.y, c.x - a.x, c.y - a.y);
+
+// 大外环按高度分带，查询孔的水平射线只遍历覆盖该高度的闭边。
+function rayEdges(parent: CurveRing) {
+  let low = Infinity, high = -Infinity;
+  for (const {a} of parent) { low = Math.min(low, a.y); high = Math.max(high, a.y); }
+  const bands: CurveRing[] = Array.from({ length: 256 }, () => []);
+  const band = (y: number) => Math.max(0, Math.min(255, Math.floor((y - low) * 256 / (high - low + 1))));
+  let budget = parent.length * 8;
+  for (const edge of parent) {
+    const first = band(Math.min(edge.a.y, edge.b.y)), last = band(Math.max(edge.a.y, edge.b.y));
+    if ((budget -= last - first + 1) < 0) return undefined;
+    for (let i = first; i <= last; i++) bands[i].push(edge);
+  }
+  return (y: number) => bands[band(y)];
+}
 const box = ({ a, b }: CurveEdge) => ({ minX: Math.min(a.x, b.x), minY: Math.min(a.y, b.y),
   maxX: Math.max(a.x, b.x), maxY: Math.max(a.y, b.y) });
 
 /** 双倍坐标查询避免中点取整；边界歧义继续试原边，匹配 PilotForest 的父环侧证据。 */
-function inside(ring: CurveRing, parent: CurveRing): boolean {
+function inside(ring: CurveRing, parent: CurveRing, query?: (y: number) => CurveRing): boolean {
   for (const edge of ring) for (const [x, y] of [[2 * edge.a.x, 2 * edge.a.y], [edge.a.x + edge.b.x, edge.a.y + edge.b.y]]) {
     let winding = 0, boundary = false;
-    for (const { a, b } of parent) {
+    for (const { a, b } of query?.(y / 2) ?? parent) {
       // 射线高度不在闭区间内时不可能命中边界，也不贡献绕数。
       if (y < 2 * Math.min(a.y, b.y) || y > 2 * Math.max(a.y, b.y)) continue;
-      const c = BigInt(b.x - a.x) * BigInt(y - 2 * a.y) - BigInt(b.y - a.y) * BigInt(x - 2 * a.x);
-      if (c === 0n && x >= 2 * Math.min(a.x, b.x) && x <= 2 * Math.max(a.x, b.x) &&
+      const c = orientation(b.x - a.x, b.y - a.y, x - 2 * a.x, y - 2 * a.y);
+      if (c === 0 && x >= 2 * Math.min(a.x, b.x) && x <= 2 * Math.max(a.x, b.x) &&
           y >= 2 * Math.min(a.y, b.y) && y <= 2 * Math.max(a.y, b.y)) { boundary = true; break; }
-      if (2 * a.y <= y && 2 * b.y > y && c > 0n) winding++;
-      else if (2 * a.y > y && 2 * b.y <= y && c < 0n) winding--;
+      if (2 * a.y <= y && 2 * b.y > y && c > 0) winding++;
+      else if (2 * a.y > y && 2 * b.y <= y && c < 0) winding--;
     }
     if (!boundary) return winding !== 0;
   }
@@ -64,16 +86,16 @@ export function checkEngineeringOutput(material: CurveSet): CurveSet {
         if (other.maxY < bounds.minY || other.minY > bounds.maxY) continue;
       }
       const { a: c, b: d } = edges[j];
-      const x = cross(a, b, c), y = cross(a, b, d), u = cross(c, d, a), v = cross(c, d, b);
-      if (x === 0n && y === 0n) {
+      const x = cross(a, b, c), y = cross(a, b, d);
+      if (x === 0 && y === 0) {
         if (Math.min(Math.max(a.x, b.x), Math.max(c.x, d.x)) > Math.max(Math.min(a.x, b.x), Math.min(c.x, d.x)) ||
             Math.min(Math.max(a.y, b.y), Math.max(c.y, d.y)) > Math.max(Math.min(a.y, b.y), Math.min(c.y, d.y)))
           throw new Error("geom.output_overlapping_edges");
         continue;
       }
       if (same(a, c) || same(a, d) || same(b, c) || same(b, d)) continue;
-      if (((x >= 0n && y <= 0n) || (x <= 0n && y >= 0n)) &&
-          ((u >= 0n && v <= 0n) || (u <= 0n && v >= 0n))) throw new Error("geom.ring_self_intersection");
+      if (x * y > 0) continue;
+      if (cross(c, d, a) * cross(c, d, b) <= 0) throw new Error("geom.ring_self_intersection");
     }
     if (!index) { active.length = count; active.push(i); }
   }
@@ -82,8 +104,9 @@ export function checkEngineeringOutput(material: CurveSet): CurveSet {
       minY: Math.min(bounds.minY, edge.a.y), maxX: Math.max(bounds.maxX, edge.a.x), maxY: Math.max(bounds.maxY, edge.a.y) }),
       { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity }));
     const holes = new BoxIndex(boxes);
+    const query = region.outer.length >= 512 && region.holes.length >= 16 ? rayEdges(region.outer) : undefined;
     for (const [i, hole] of region.holes.entries()) {
-      if (!inside(hole, region.outer)) throw new Error("geom.hole_outside");
+      if (!inside(hole, region.outer, query)) throw new Error("geom.hole_outside");
       for (const j of holes.query(boxes[i])) if (j < i && (inside(hole, region.holes[j]) || inside(region.holes[j], hole)))
         throw new Error("geom.holes_overlap");
     }

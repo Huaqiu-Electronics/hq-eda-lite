@@ -163,10 +163,11 @@ test("expanded obstacles are reused only for matching geometry and clearance", (
   const plan = { base: rect(0, 0, 1000000, 1000000), board: [], tracks: [], minWidth: 0 };
   const first = engine.run({ ...plan, obstacles: [obstacle] });
   const again = engine.run({ ...plan, obstacles: [obstacle] });
-  assert.equal(bool.count, 2);
+  // 无热桥时只展开带 guard 的障碍，省去未使用的物理审核偏移。
+  assert.equal(bool.count, 1);
   assert.deepEqual(again.curves, first.curves);
   const changed = engine.run({ ...plan, obstacles: [{ ...obstacle, clearance: 90000 }] });
-  assert.equal(bool.count, 4);
+  assert.equal(bool.count, 2);
   assert.equal(math.contains(first.curves, { x: 220000, y: 400000 }), true);
   assert.equal(math.contains(changed.curves, { x: 220000, y: 400000 }), false);
 });

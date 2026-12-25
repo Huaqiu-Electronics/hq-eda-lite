@@ -45,6 +45,8 @@ export class CurveMath {
     }, 0);
   }
   box(edge: CurveEdge): CurveBox {
+    if (!edge.center) return { minX: Math.min(edge.a.x, edge.b.x), minY: Math.min(edge.a.y, edge.b.y),
+      maxX: Math.max(edge.a.x, edge.b.x), maxY: Math.max(edge.a.y, edge.b.y) };
     const points = [edge.a, edge.b];
     if (edge.center) for (let i = 0; i < 4; i++) {
       const p = { x: edge.center.x + edge.radius * Math.cos(i * Math.PI / 2), y: edge.center.y + edge.radius * Math.sin(i * Math.PI / 2) };
@@ -57,11 +59,13 @@ export class CurveMath {
     return a.minX <= b.maxX + pad && b.minX <= a.maxX + pad && a.minY <= b.maxY + pad && b.minY <= a.maxY + pad;
   }
   ringBox(ring: CurveRing): CurveBox {
-    return ring.reduce((box, edge) => {
+    const box = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+    for (const edge of ring) {
       const next = this.box(edge);
-      return { minX: Math.min(box.minX, next.minX), minY: Math.min(box.minY, next.minY),
-        maxX: Math.max(box.maxX, next.maxX), maxY: Math.max(box.maxY, next.maxY) };
-    }, { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity });
+      box.minX = Math.min(box.minX, next.minX); box.minY = Math.min(box.minY, next.minY);
+      box.maxX = Math.max(box.maxX, next.maxX); box.maxY = Math.max(box.maxY, next.maxY);
+    }
+    return box;
   }
   winding(ring: CurveRing, point: CurvePoint): number {
     let count = 0;
