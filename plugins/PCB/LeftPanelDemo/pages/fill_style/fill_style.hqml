@@ -110,4 +110,16 @@
     <div class="dlg-btn" style="width:80px;height:24px" on-click="cancelFillStyle">{{ cancelLabel }}</div>
   </div>
 
+  <div hq-if="showCloseConfirm" class="close-confirm-overlay">
+    <div class="close-confirm-dialog">
+      <div class="close-confirm-title">{{ unsavedChangesTitle }}</div>
+      <div class="close-confirm-text">{{ unsavedChangesText }}</div>
+      <div class="close-confirm-actions">
+        <div class="dlg-btn" on-click="saveBeforeClose">{{ saveLabel }}</div>
+        <div class="dlg-btn" on-click="discardAndClose">{{ discardLabel }}</div>
+        <div class="dlg-btn" on-click="cancelClose">{{ cancelLabel }}</div>
+      </div>
+    </div>
+  </div>
+
 </div>

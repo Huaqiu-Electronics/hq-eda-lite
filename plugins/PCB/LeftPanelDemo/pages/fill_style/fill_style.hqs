@@ -2,6 +2,7 @@
  * @file fill_style.hqs
  * @brief 填充样式对话框：Display Mode（Line/Hatch）+ Angle/Pitch/Width；
  *        OK 时经 hqa.confirmFillStyle 把配置回传宿主（main.js），再关闭自身。
+ *        标题栏关闭在草稿相对打开快照有改动时先询问是否保存。
  */
 
 function ds(e) {
@@ -65,11 +66,62 @@ function optionAt(list, idx, fallback) {
   return isFinite(num) ? num : fallback;
 }
 
+/**
+ * 把当前页草稿收成可比较快照；色值统一小写，避免大小写误判为改动。
+ * @param {object} data 页面 data。
+ * @returns {object} 填充样式草稿快照。
+ */
+function snapshotFillStyle(data) {
+  var d = data || {};
+  var snap = {
+    colorValue: String(d.colorValue || "").toLowerCase(),
+    modeValue: String(d.modeValue || "line"),
+    angleValue: String(Number(d.angleValue) || 0),
+    pitchIndex: String(d.pitchIndex != null ? d.pitchIndex : "0"),
+    widthIndex: String(d.widthIndex != null ? d.widthIndex : "0"),
+    alphaValue: String(Number(d.alphaValue) || 0),
+  };
+  // 自定义色板共 9 格，右键取色后即使未点确定也算未保存改动。
+  for (var i = 0; i < 9; i++) {
+    snap["customColor" + i] = String(d["customColor" + i] || "").toLowerCase();
+  }
+  return snap;
+}
+
+/**
+ * 比较打开时快照与当前草稿；任一显示字段不同即视为未保存。
+ * @param {object} baseline 打开时快照。
+ * @param {object} current 当前快照。
+ * @returns {boolean} 有改动为 true。
+ */
+function fillStyleDirty(baseline, current) {
+  if (!baseline || !current) {
+    return false;
+  }
+  var keys = Object.keys(current);
+  for (var i = 0; i < keys.length; i++) {
+    var key = keys[i];
+    if (String(baseline[key] || "") !== String(current[key] || "")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 关闭填充样式窗口；宿主 dlg 缺失时不抛错。 */
+function closeFillStyleDialog(page) {
+  if (page && page.dlg && typeof page.dlg.close === "function") {
+    page.dlg.close();
+  }
+}
+
 Page({
   data: {},
 
   onLoad(option) {
     console.log("[fill_style] onLoad", option);
+    // 打开瞬间的颜色/填充字段作为未保存判定基线。
+    this._fillStyleBaseline = snapshotFillStyle(this.data);
   },
 
   methods: {
@@ -149,15 +201,45 @@ Page({
       if (this.hqa && typeof this.hqa.confirmFillStyle === "function") {
         this.hqa.confirmFillStyle(payload);
       }
-      if (this.dlg && typeof this.dlg.close === "function") {
-        this.dlg.close();
-      }
+      closeFillStyleDialog(this);
     },
 
     cancelFillStyle() {
-      if (this.dlg && typeof this.dlg.close === "function") {
-        this.dlg.close();
+      closeFillStyleDialog(this);
+    },
+
+    /**
+     * 标题栏关闭：草稿未改直接关；有改动则弹出保存确认，由页面决定是否真正关闭。
+     */
+    closeDialog() {
+      if (this.data && this.data.showCloseConfirm) {
+        return;
       }
+      if (!this._fillStyleBaseline) {
+        this._fillStyleBaseline = snapshotFillStyle(this.data);
+      }
+      if (!fillStyleDirty(this._fillStyleBaseline, snapshotFillStyle(this.data))) {
+        closeFillStyleDialog(this);
+        return;
+      }
+      this.setData({ showCloseConfirm: true });
+    },
+
+    /** 关闭确认中选择保存：写回当前草稿后关窗。 */
+    saveBeforeClose() {
+      this.setData({ showCloseConfirm: false });
+      this.confirmFillStyle();
+    },
+
+    /** 关闭确认中选择不保存：丢弃草稿并关窗。 */
+    discardAndClose() {
+      this.setData({ showCloseConfirm: false });
+      closeFillStyleDialog(this);
+    },
+
+    /** 关闭确认中选择取消：保留草稿继续编辑。 */
+    cancelClose() {
+      this.setData({ showCloseConfirm: false });
     },
   },
 });

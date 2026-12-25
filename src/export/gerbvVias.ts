@@ -51,7 +51,7 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
     fromKicad,
     kicadPlot,
     maskAsPoly,
-    pushMaskStrokeCircle,
+    pushMaskViaCircle,
   } = context;
   let { tBench } = context;
   // —— vias ——
@@ -447,13 +447,7 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
           const d = viaStackPads?.get(topL);
           const diam = (d != null && d > 0 ? mm(d) : outer) + clr;
           if (maskAsPoly) {
-            pushMaskStrokeCircle(
-              MASK_LAYER_TOP,
-              x * MM_TO_DBU,
-              y * MM_TO_DBU,
-              diam,
-              diam,
-            );
+            pushMaskViaCircle(MASK_LAYER_TOP, x, y, diam);
           } else {
             ensure(MASK_LAYER_TOP).addFlashCircle(x, y, diam);
           }
@@ -462,13 +456,7 @@ export function renderGerbvVias(context: GerbvSession & GerbvCopperState & Gerbv
           const d = viaStackPads?.get(botL);
           const diam = (d != null && d > 0 ? mm(d) : outer) + clr;
           if (maskAsPoly) {
-            pushMaskStrokeCircle(
-              MASK_LAYER_BOTTOM,
-              x * MM_TO_DBU,
-              y * MM_TO_DBU,
-              diam,
-              diam,
-            );
+            pushMaskViaCircle(MASK_LAYER_BOTTOM, x, y, diam);
           } else {
             ensure(MASK_LAYER_BOTTOM).addFlashCircle(x, y, diam);
           }

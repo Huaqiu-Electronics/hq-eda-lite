@@ -346,7 +346,9 @@ export function resolveText(
       if (!vars.has(lk)) vars.set(lk, v);
     }
   }
-  let out = raw.replace(/\$\{([^{}]+)\}/g, (tok, name: string) => {
+  let out = raw.replace(/\$\{([^{}]*)\}/g, (tok, name: string) => {
+    // ExpandTextVars 丢弃空记号 `${}`；未知名仍保留原文。
+    if (!name) return "";
     const hit = vars.get(name.trim().toLowerCase());
     return hit === undefined ? tok : hit;
   });

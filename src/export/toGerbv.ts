@@ -36,6 +36,8 @@ import {
   type GerberLayerFile,
   layerFileName,
   type LayerKind,
+  MASK_LAYER_BOTTOM,
+  MASK_LAYER_TOP,
 } from "./gerbvCommon";
 import { fillPolyPoints, addMirroredText } from "./gerbvShapeGeometry";
 import type { PinPadGeom } from "./gerbvPadState";
@@ -97,6 +99,7 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
     kicadPlot,
     flashPadOntoImage,
     maskAsPoly,
+    fromKicad,
     meta,
     images,
     drillGroups,
@@ -172,6 +175,18 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
     // 导入侧只在 cache 有效时置位（缺字替换 → false，金标机有字 → 保留 cache）。
     if (props?.kicadRenderCache === true) continue;
     const lid = cellInt(row, "layer_id", 1004);
+    // min_width 合并已把笔画阻焊字收成开窗多边形，这里不再用孔径描一次。
+    if (
+      maskAsPoly &&
+      fromKicad &&
+      (lid === MASK_LAYER_TOP || lid === MASK_LAYER_BOTTOM) &&
+      !String(row.font_type || "").toLowerCase().includes("true") &&
+      !cellInt(row, "is_use_ttfonts") &&
+      !cellInt(row, "is_inverted") &&
+      !cellInt(row, "is_inverted_rect")
+    ) {
+      continue;
+    }
     // Internal Plane TTF：金标暗绘 G36 NonConductor（AD013）；负片层上暗=开窗，勿 LPC 跳过。
     const img = ensure(lid);
     if (typeof img.addText !== "function") {

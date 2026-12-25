@@ -3116,6 +3116,7 @@ function eventDataset(event) {
 function menuVisibility(menu) {
   return {
     activeMenu: menu,
+    showViaDeleteMenu: false,
     showSetupMenu: menu === "setup",
     showEditMenu: menu === "edit",
     showImportMenu: menu === "import",
@@ -3249,7 +3250,7 @@ function reloadConstraintNetClassRows(page) {
       constraintNetClassGroups: groups,
       constraintNetClassExpandedMap: expandedMap,
     };
-    // 后台加载网络类不能替换类间矩阵中尚未提交的草稿。
+    // 后台加载网络类时，若矩阵正在写回或写回失败，保留当前矩阵内容。
     const matrixDraft = constraintEntry(page, "netClassClass");
     if (!matrixDraft || !matrixDraft.dirty) Object.assign(nextState, {
       constraintNetClassClassColumns: matrix.columns, constraintNetClassClassRows: matrix.rows,
@@ -4286,7 +4287,7 @@ function constraintSubmitRows(page, section) {
   });
 }
 
-/** @brief 当前 Constraints 的 Apply 与 Designrule 的按钮分别管理。 */
+/** @brief 同步约束页只读锁定与提示；Design rule 仍单独使用 Apply。 */
 function syncConstraintApply(page, section) {
   var entries = page._constraintEdits || {};
   if (section && entries[section] && entries[section].displayRows) {
@@ -4296,7 +4297,8 @@ function syncConstraintApply(page, section) {
   var entry = entries[selected];
   var columns = {};
   Object.keys(entries).forEach(function (key) {
-    var state = entries[key], locked = !!state.busy || !!state.snapshot.readOnly || state.snapshot.canWrite === false;
+    // 写回进行中仍允许继续改当前页，避免快速连改丢失后一次输入。
+    var state = entries[key], locked = !!state.snapshot.readOnly || state.snapshot.canWrite === false;
     if (state.columnLock !== locked) {
       state.columnLock = locked;
       Object.assign(columns, constraintWriteColumns(key, state.snapshot.rules || {}, locked));
@@ -4305,13 +4307,52 @@ function syncConstraintApply(page, section) {
       });
     }
   });
-  var on = !!entry && !!entry.dirty && !entry.busy && !entry.snapshot.readOnly && entry.snapshot.canWrite !== false;
   var readNote = selected === "part" ? page.data.partReadNote : selected === "ruleArea" ? page.data.ruleAreaReadNote : "";
   if (readNote && entry && entry.snapshot.readOnly) readNote = "工程为只读；" + readNote;
-  setPageView(page, Object.assign(columns, { constraintApplyOn: on, constraintApplyOff: !on,
+  setPageView(page, Object.assign(columns, {
     constraintReloadOff: !!entry && entry.busy,
-    constraintWriteNote: readNote || (entry && entry.busy ? "正在提交约束…" : entry && entry.snapshot.readOnly ? "工程为只读" :
-      entry && entry.dirty ? "约束已修改，点击 Apply 写回工程" : "修改约束后点击 Apply，再保存工程") }));
+    constraintWriteNote: readNote || (entry && entry.busy ? "正在将约束写入工程…" : entry && entry.snapshot.readOnly ? "工程为只读" :
+      entry && entry.dirty ? "约束尚未写入工程，再次修改会重试，或点 Reload 放弃" : "修改约束后立即写入工程；保存工程文件后持久化") }));
+}
+
+/** @brief 把当前约束页的本地改动立即写回工程数据库。
+ * @param page 约束窗口页面实例。
+ * @param section 约束子页键；空值时使用当前选中页。
+ */
+function flushConstraintEdit(page, section) {
+  if (!page || page._constraintsClosed) return;
+  var key = section || String(page.data.selectedConstraintPage || "").replace("constraint.", "");
+  if (!key || key === "part" || key === "ruleArea") {
+    syncConstraintApply(page, key);
+    return;
+  }
+  syncConstraintApply(page, key);
+  var entry = constraintEntry(page, key);
+  if (!entry || !entry.dirty || entry.snapshot.readOnly || entry.snapshot.canWrite === false) return;
+  // 上一笔写回尚未结束时只记待提交，完成后用最新界面内容再写一次。
+  if (entry.busy) { entry.pendingFlush = true; return; }
+  applyConstraintDraft(page, key);
+}
+
+/** @brief 写回成功后把新主键补到仍停留在界面上的分组，避免连改时重复插入。 */
+function bindConstraintRecordIds(page, section, snapshot) {
+  if (!snapshot || !snapshot.rows || section === "nets" || section === "netClassClass") return;
+  var key = constraintGroupKey(section), groups = page.data[key] || [];
+  var next = groups.map(function (group) {
+    if (section === "pinPair") {
+      var members = (group.members || []).map(function (member) {
+        var netId = member._netId || constraintNetId({ snapshot: snapshot }, group.netName);
+        var record = snapshot.rows.find(function (item) { return item.pinpair === member.pinPair && item.netid === netId; });
+        return record ? Object.assign({}, member, { _recordId: record.id }) : member;
+      });
+      return Object.assign({}, group, { members: members });
+    }
+    var name = String(section === "matchGroup" ? group.matchGroupName : group.name);
+    var record = snapshot.rows.find(function (item) { return item.name === name; });
+    return record ? Object.assign({}, group, { _recordId: record.id }) : group;
+  });
+  var patch = {}; patch[key] = next;
+  setPageView(page, Object.assign(patch, rebuildConstraintGroups(page, section, patch)));
 }
 
 /** @brief 只处理真实约束业务单元格，过滤行仍由原筛选逻辑处理。 */
@@ -4321,7 +4362,7 @@ function editConstraintCell(page, detail) {
   var section = String(page.data.selectedConstraintPage || "").replace("constraint.", "");
   if (["nets", "netClass", "netClassClass", "diffPair", "netGroup", "pinPair", "matchGroup"].indexOf(section) < 0) return false;
   var entry = constraintEntry(page, section);
-  if (!entry || entry.busy || entry.snapshot.readOnly) return true;
+  if (!entry || entry.snapshot.readOnly) return true;
   var value = normalizeEditedValue(detail.value), patch = {};
   if (section === "nets") {
     var fields = constraintFields(section), path = Object.keys(fields).map(function (key) { return fields[key]; }).find(function (item) { return item.split(".")[1] === field; });
@@ -4359,46 +4400,71 @@ function editConstraintCell(page, detail) {
     if (!changed) return true;
     Object.assign(patch, rebuildConstraintGroups(page, section, patch));
   }
-  patch.currentStatus = "约束已编辑，点击上方 Apply 写回工程";
+  patch.currentStatus = "约束已修改，正在写入工程";
   setPageView(page, patch);
-  syncConstraintApply(page, section);
+  flushConstraintEdit(page, section);
   return true;
 }
 
-/** @brief 提交当前页；依赖版本变化时仅在本页基线未变化的情况下自动重取版本。 */
-function applyConstraintDraft(page) {
-  var section = String(page.data.selectedConstraintPage || "").replace("constraint.", "");
+/** @brief 提交指定约束页；写回期间若界面又被改动，则按最新内容继续提交。
+ * @param page 约束窗口页面实例。
+ * @param section 要写入的约束子页；空值时使用当前选中页。
+ */
+function applyConstraintDraft(page, section) {
+  section = section || String(page.data.selectedConstraintPage || "").replace("constraint.", "");
   var entry = constraintEntry(page, section);
   syncConstraintApply(page, section);
   if (!entry || !entry.dirty || entry.busy || entry.snapshot.readOnly || entry.snapshot.canWrite === false || !page.hqa.constraintRules) return;
-  entry.busy = true; syncConstraintApply(page);
+  entry.busy = true; entry.pendingFlush = false; syncConstraintApply(page);
+  var submittedDisplay = projectConstraintRows(page, section);
   var submitted = constraintSubmitRows(page, section);
-  page.hqa.constraintRules({ section: section, operation: "read" }).then(function (current) {
-    if (page._constraintsClosed) return null;
-    if (JSON.stringify(current.rows) !== JSON.stringify(entry.snapshot.rows)) throw new Error("此页数据已由其他操作修改；草稿已保留，请重新加载后编辑");
-    return page.hqa.constraintRules({ section: section, operation: "apply", documentKey: entry.snapshot.documentKey,
-      revision: current.revision, rows: submitted });
-  }).then(function (saved) {
+  // hqa 返回的 thenable 不支持链式 then：第二个 then 会被静默丢弃，因此读、写两步必须嵌套。
+  function fail(error) {
+    if (page._constraintsClosed) return;
+    // 失败时解除 busy 并保留界面内容，下一次修改可重试。
+    entry.busy = false; entry.pendingFlush = false;
+    setPageView(page, { currentStatus: "约束未写入：" + String(error && error.message || error) });
+    syncConstraintApply(page);
+  }
+  /** @brief 写入成功后收尾；saved 是宿主事务提交后的新快照。 */
+  function finish(saved) {
     if (page._constraintsClosed || !saved) return;
-    entry.busy = false; entry.dirty = false; entry.snapshot = saved;
+    var latestDisplay = projectConstraintRows(page, section);
+    // 以界面投影是否偏离本次提交为准，避免重复 flush 把同一内容再写一遍。
+    var changedDuringWrite = JSON.stringify(latestDisplay) !== JSON.stringify(submittedDisplay);
+    entry.busy = false; entry.pendingFlush = false; entry.snapshot = saved;
+    // 写回期间又改过界面时，先绑定新主键再按最新内容继续写，避免回读覆盖后一次编辑。
+    if (changedDuringWrite) {
+      bindConstraintRecordIds(page, section, saved);
+      entry.displayRows = submittedDisplay;
+      entry.baseline = JSON.stringify(submittedDisplay);
+      setPageView(page, { currentStatus: "约束已部分写入，正在提交后续修改" });
+      flushConstraintEdit(page, section);
+      return;
+    }
+    entry.dirty = false;
     var loaded = Object.assign({}, page.data.constraintPagesLoaded);
-    // 保留其他页未提交的草稿；清洁缓存失效后按需从 SQL 回读。
+    // 保留其他页尚未写完的内容；清洁缓存失效后按需从 SQL 回读。
     Object.keys(page._constraintEdits).forEach(function (key) {
       var other = page._constraintEdits[key];
       if (key === section || !other.dirty) { delete page._constraintEdits[key]; loaded["constraint." + key] = false; }
     });
-    var refresh = { constraintPagesLoaded: loaded, currentStatus: "约束已写回工程；请保存工程文件" };
+    var refresh = { constraintPagesLoaded: loaded, currentStatus: "约束已写入工程；请保存工程文件" };
     if (loaded["constraint.nets"] === false) refresh.constraintNetsLoadedTabs = {};
     setPageView(page, refresh);
     syncConstraintApply(page);
     if (section === "nets") reloadConstraintNetsAllRows(page);
     else reloadConstraintServiceRows(page, "constraint." + section);
-  }).catch(function (error) {
+  }
+  page.hqa.constraintRules({ section: section, operation: "read" }).then(function (current) {
     if (page._constraintsClosed) return;
-    entry.busy = false;
-    setPageView(page, { currentStatus: "约束未提交：" + String(error && error.message || error) });
-    syncConstraintApply(page);
-  });
+    // then 回调内抛出的异常只会记日志，需显式交给 fail 解除 busy。
+    try {
+      if (JSON.stringify(current.rows) !== JSON.stringify(entry.snapshot.rows)) throw new Error("此页数据已由其他操作修改；当前界面内容已保留，请重新加载后编辑");
+      page.hqa.constraintRules({ section: section, operation: "apply", documentKey: entry.snapshot.documentKey,
+        revision: current.revision, rows: submitted }).then(finish, fail);
+    } catch (error) { fail(error); }
+  }, fail);
 }
 
 /** @brief 打开真实网络成员编辑弹窗；未加载目标页时先异步读取。 */
@@ -4407,8 +4473,8 @@ function openConstraintDialog(page, section, id, nets) {
   var selected = (nets || []).filter(function (value, index, values) { return values.indexOf(value) === index; });
   var fromNets = section === "netClass" && !id && selected.length > 0;
   console.log("[constraints] member dialog request", section, "loaded=" + !!entry, "nets=" + selected.length);
-  if (entry && (entry.busy || entry.snapshot.readOnly)) {
-    setPageView(page, Object.assign(menuVisibility(""), { currentStatus: entry.busy ? "约束正在提交，请稍后重试" : "工程为只读，不能创建或编辑约束" }));
+  if (entry && entry.snapshot.readOnly) {
+    setPageView(page, Object.assign(menuVisibility(""), { currentStatus: "工程为只读，不能创建或编辑约束" }));
     return;
   }
   // 与 V4 一样先显示名称输入；查询只用于后续校验，不阻塞右键弹窗出现。
@@ -4440,14 +4506,14 @@ function openConstraintDialog(page, section, id, nets) {
     constraintDialogHint: (entry.snapshot.nets || []).map(function (net) { return net.id + " = " + net.name; }).join("； ") }));
 }
 
-/** @brief 确认成员弹窗，只写入当前页草稿，真实持久化仍需 Apply。 */
+/** @brief 确认成员弹窗后立即把当前页约束写入工程。 */
 function confirmConstraintDialog(page) {
   var dialog = page._constraintDialog;
   if (!dialog) return;
   var section = dialog.section, entry = constraintEntry(page, section);
-  if (!entry || entry.busy || entry.snapshot.readOnly) {
+  if (!entry || entry.snapshot.readOnly) {
     setPageView(page, { constraintDialogError: !entry ? "网络类数据尚未就绪，请稍后重试；读取失败时请重新加载" :
-      entry.busy ? "约束正在提交，请稍后重试" : "工程为只读，不能创建或编辑约束", constraintNameError: true });
+      "工程为只读，不能创建或编辑约束", constraintNameError: true });
     return;
   }
   var name = String(page.data.constraintDialogName || "").trim();
@@ -4508,14 +4574,14 @@ function confirmConstraintDialog(page) {
     });
   }
   var patch = { showConstraintDialog: false, selectedConstraintPage: "constraint." + section,
-    selectedPage: "constraint." + section, constraintPageValue: "constraint." + section, currentStatus: "草稿已更新，点击上方 Apply 写回工程" };
+    selectedPage: "constraint." + section, constraintPageValue: "constraint." + section, currentStatus: "约束已修改，正在写入工程" };
   Object.assign(patch, pageState("constraint." + section, page.data.selectedDesignPage, "constraint." + section));
   patch[key] = groups;
   var expanded = "constraint" + section.charAt(0).toUpperCase() + section.slice(1) + "ExpandedMap";
   patch[expanded] = Object.assign({}, page.data[expanded], { [group.id]: true });
   setPageView(page, Object.assign(patch, rebuildConstraintGroups(page, section, patch)));
   page._constraintDialog = null;
-  syncConstraintApply(page, section);
+  flushConstraintEdit(page, section);
 }
 
 /** @brief 把创建及成员菜单绑定到真实工程数据，保留原有展开和删除逻辑。 */
@@ -4529,10 +4595,10 @@ function constraintMenu(page, section, command, menu) {
     if (!ids.length) { setPageView(page, { currentStatus: "请先选择工程网络" }); return true; }
     openConstraintDialog(page, creation[command], "", ids); return true;
   }
-  if (!entry || entry.busy || entry.snapshot.readOnly) return true;
+  if (!entry || entry.snapshot.readOnly) return true;
   var matrixDraft = constraintEntry(page, "netClassClass");
-  if (section === "netClass" && command === "delete-net-class" && matrixDraft && matrixDraft.dirty) {
-    setPageView(page, { currentStatus: "类间矩阵有未提交草稿，请先 Apply 或 Reload 后再删除网络类" }); return true;
+  if (section === "netClass" && command === "delete-net-class" && matrixDraft && (matrixDraft.dirty || matrixDraft.busy)) {
+    setPageView(page, { currentStatus: "类间矩阵仍在写入或写入失败，请稍后重试或 Reload 后再删除网络类" }); return true;
   }
   if (command === "new-match-group-pinpair" || command === "add-pinpair" || command === "create-match-group") {
     setPageView(page, Object.assign(menuVisibility(""), { currentStatus: "当前数据字典的 Match group 成员为网络 ID；引脚对匹配组尚无对应存储字段" })); return true;
@@ -4546,13 +4612,13 @@ function constraintMenu(page, section, command, menu) {
   return false;
 }
 
-/** @brief 用户显式重载；有草稿时需再次点击以确认放弃，失败时原草稿仍保留。 */
+/** @brief 用户显式重载；若上次写回失败留下未入库内容，需再次点击确认放弃。 */
 function reloadConstraintDraft(page) {
   var section = String(page.data.selectedConstraintPage || "").replace("constraint.", ""), entry = constraintEntry(page, section);
   if (entry && entry.busy) return;
   if (entry && entry.dirty && !entry.reloadArmed) {
     entry.reloadArmed = true;
-    setPageView(page, { currentStatus: "当前页有未提交草稿，再次点击 Reload 确认放弃并重新读取" }); return;
+    setPageView(page, { currentStatus: "当前页有尚未写入工程的修改，再次点击 Reload 确认放弃并重新读取" }); return;
   }
   var loaded = Object.assign({}, page.data.constraintPagesLoaded); loaded["constraint." + section] = false;
   setPageView(page, { constraintPagesLoaded: loaded });
@@ -4907,6 +4973,7 @@ Page({
     viaPadRows: [], viaQualifiedRows: [], viaSpace1Rows: [], viaSpace2Rows: [], viaBbColumns: [],
     viaPadSelectedNames: [], viaSelected: "", viaBbSelected: "", viaSpaceSelected: "", viaSpace1: "", viaSpace2: "",
     showViaPadAddMenu: false, showViaPadSelectionMenu: false, viaPadMenuX: 0, viaPadMenuY: 0,
+    showViaDeleteMenu: false,
     viaDefaultNames: [], viaDefaultIndex: -1, viaEditDisabled: true, viaApplyDisabled: true,
     showViaDialog: false, viaDialogTitle: "", viaDialogError: "", viaDialogName: "",
     viaNewMode: false, viaPickMode: false, viaBbMode: false,
@@ -4923,8 +4990,8 @@ Page({
     diffRuleRows: [], diffRuleNames: [], diffSelected: "", diffDefaultIndex: -1,
     spacingRuleRows: [], spacingLayerRows: [], spacingSelected: "", spacingLayer: "all",
     designRuleName: "", designEditDisabled: true, designApplyDisabled: true, designReloadDisabled: false,
-    constraintApplyOn: false, constraintApplyOff: true, constraintReloadOff: false,
-    constraintWriteNote: "修改约束后点击 Apply，再保存工程", showConstraintDialog: false,
+    constraintReloadOff: false,
+    constraintWriteNote: "修改约束后立即写入工程；保存工程文件后持久化", showConstraintDialog: false,
     constraintDialogTitle: "", constraintDialogName: "", constraintDialogMembers: "", constraintDialogError: "", constraintDialogHint: "",
     constraintDialogLabel: "名称 / Pin pair", constraintMemberEdit: true,
     constraintNameOnly: false, constraintNameError: false,
@@ -4969,9 +5036,7 @@ Page({
   },
 
   methods: {
-    /** @brief 将当前 Constraints 页草稿提交到绑定工程。 */
-    onConstraintApply() { applyConstraintDraft(this); },
-    /** @brief 显式重新读取当前 Constraints 页；草稿放弃需要二次点击确认。 */
+    /** @brief 显式重新读取当前 Constraints 页；未写入内容放弃需要二次点击确认。 */
     onConstraintReload() { reloadConstraintDraft(this); },
     /** @brief 确认真实网络成员编辑。 */
     onConstraintDialogConfirm() { confirmConstraintDialog(this); },
@@ -5190,7 +5255,7 @@ Page({
       try {
       const detail = event && event.detail ? event.detail : {};
       const entry = constraintEntry(this, "nets");
-      if (detail.field === "ratsDisplay" && (!entry || entry.busy || entry.snapshot.readOnly)) return;
+      if (detail.field === "ratsDisplay" && (!entry || entry.snapshot.readOnly)) return;
       const row = detail.row || {};
       const rowId = String(row.id || "");
       const field = String(detail.field || "");
@@ -5224,7 +5289,7 @@ Page({
         constraintNetsPropertyRows: withNetPropertyFilterRow(nextRows, String(this.data.netPropertyFilterText || ""), this.data && this.data.selectedNetIds),
         currentStatus: "Toggled Rats for " + String(row.netName || rowId),
       });
-      } finally { syncConstraintApply(this, "nets"); }
+      } finally { flushConstraintEdit(this, "nets"); }
     },
 
     onNetsBlankRightClick(event) {
@@ -5530,7 +5595,7 @@ Page({
         showNetClassMemberContextMenu: false,
         currentStatus: String(command || "Net class menu"),
       });
-      } finally { syncConstraintApply(this, "netClass"); }
+      } finally { flushConstraintEdit(this, "netClass"); }
     },
 
     onNetClassContextMenuVisibleChange(event) {
@@ -5736,7 +5801,7 @@ Page({
         showDiffPairMemberContextMenu: false,
         currentStatus: String(command || "Differential pair menu"),
       });
-      } finally { syncConstraintApply(this, "diffPair"); }
+      } finally { flushConstraintEdit(this, "diffPair"); }
     },
 
     onDiffPairContextMenuVisibleChange(event) {
@@ -5950,7 +6015,7 @@ Page({
         showNetGroupMemberContextMenu: false,
         currentStatus: String(command || "Net group menu"),
       });
-      } finally { syncConstraintApply(this, "netGroup"); }
+      } finally { flushConstraintEdit(this, "netGroup"); }
     },
 
     onNetGroupContextMenuVisibleChange(event) {
@@ -6156,7 +6221,7 @@ Page({
         showMatchGroupMemberContextMenu: false,
         currentStatus: String(command || "Match group menu"),
       });
-      } finally { syncConstraintApply(this, "matchGroup"); }
+      } finally { flushConstraintEdit(this, "matchGroup"); }
     },
 
     onMatchGroupContextMenuVisibleChange(event) {
@@ -6370,7 +6435,7 @@ Page({
         showPinPairMemberContextMenu: false,
         currentStatus: String(command || "Pin pair menu"),
       });
-      } finally { syncConstraintApply(this, "pinPair"); }
+      } finally { flushConstraintEdit(this, "pinPair"); }
     },
 
     onPinPairContextMenuVisibleChange(event) {
@@ -6643,6 +6708,7 @@ Page({
     },
 
     onCellEdit(event) {
+      try {
       const detail = event && event.detail ? event.detail : {};
       if (/^ra-(member|group)-/.test(String(detail.row && detail.row.id || "")) && blockPendingConstraint(this, "ruleArea")) return;
       var widthRowId = String(detail.row && detail.row.id || "");
@@ -7047,6 +7113,10 @@ Page({
           "constraintNetsPhysicalRows",
           "constraintNetsPropertyRows",
           "constraintNetsElectricalRows",
+          "constraintNetsSpacingAllRows",
+          "constraintNetsPhysicalAllRows",
+          "constraintNetsPropertyAllRows",
+          "constraintNetsElectricalAllRows",
         ];
         this.hqa.pickColor(String(editedValue || "") || "#ffffff").then(function (color) {
           const value = String(color || "");
@@ -7061,7 +7131,7 @@ Page({
           });
           patch.currentStatus = "Net color changed: " + netName;
           page.setData(patch);
-          syncConstraintApply(page, "nets");
+          flushConstraintEdit(page, "nets");
         });
         return;
       }
@@ -7069,6 +7139,10 @@ Page({
       const patch = patchEditedRows(this.data, detail);
       patch.currentStatus = "Edited " + String(detail.field || "cell") + " = " + String(editedValue || "");
       this.setData(patch);
+      } finally {
+        // Design rule 编辑也会走到这里；仅当约束页确有差异时才写库。
+        flushConstraintEdit(this);
+      }
     },
 
     onViaReload() { requestViaRules(this, false); },
@@ -7099,7 +7173,7 @@ Page({
     onViaPadMenuCommand(event) {
       this.setData({ showViaPadAddMenu: false, showViaPadSelectionMenu: false });
       if (this.data.viaEditDisabled) return;
-      var command = eventDataset(event).command;
+      var command = viaDetail(event).command;
       if (command === "add") this.onViaPadAdd();
       if (command === "delete") this.onViaPadDelete();
     },
@@ -7126,11 +7200,32 @@ Page({
       if (!this._viaDraft.defaultVia) this._viaDraft.defaultVia = name;
       this.setData({ viaSelected: name }); viaChanged(this);
     },
-    onViaDelete() {
-      if (this.data.viaEditDisabled) return;
+    onViaRightClick(event) {
+      if (!this.data.showDesignVia || this.data.viaEditDisabled || this.data.showViaDialog) return;
+      var detail = viaDetail(event);
+      var name = detail.row && detail.row.name;
+      // 仅允许删除右键命中的行，空白处不沿用上一次选择。
+      if (!name || !this._viaDraft || this._viaDraft.viaNames.indexOf(name) < 0) return;
+      if (!Number.isFinite(detail.globalX) || !Number.isFinite(detail.globalY)) return;
+      this.setData(Object.assign(menuVisibility(""), {
+        viaSelected: name, showViaDeleteMenu: true,
+        showViaPadAddMenu: false, showViaPadSelectionMenu: false,
+        viaPadMenuX: detail.globalX + 2, viaPadMenuY: detail.globalY + 2
+      }));
+      renderViaRules(this);
+    },
+    onViaDeleteMenuVisible(event) {
+      if (!viaDetail(event).visible) this.setData({ showViaDeleteMenu: false });
+    },
+    onViaDelete(event) {
+      this.setData({ showViaDeleteMenu: false });
+      if (viaDetail(event).command !== "delete" || !this.data.showDesignVia ||
+          this.data.viaEditDisabled || this.data.showViaDialog || !this._viaDraft) return;
       var name = this.data.viaSelected;
+      if (this._viaDraft.viaNames.indexOf(name) < 0) return;
       this._viaDraft.viaNames = this._viaDraft.viaNames.filter(function (item) { return item !== name; });
       if (this._viaDraft.defaultVia === name) this._viaDraft.defaultVia = this._viaDraft.viaNames[0] || "";
+      this.setData({ viaSelected: "" });
       viaChanged(this);
     },
     onViaPadDelete() {

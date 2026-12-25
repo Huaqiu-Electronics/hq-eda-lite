@@ -1,0 +1,50 @@
+/** 系统颜色和系统文字共用草稿，确认前不修改当前工程。 */
+Page({
+  data: {},
+  methods: {
+    /** 取色器只编辑 RGB，透明度统一由百分比滑块控制。 */
+    chooseColor() {
+      if (!this.data.allowColor || this.saving) return;
+      var page = this;
+      this.hqa.pickColor(0, this.data.colorValue).then(function (color) {
+        if (color) page.setData({ colorValue: String(color) });
+      });
+    },
+
+    /** 以滑块事件中的整数百分比更新弹窗草稿，保留完全透明的零值。 */
+    onOpacityChange(e) {
+      var value = Number(e.detail.value);
+      if (!isFinite(value)) return;
+      this.setData({ alphaValue: String(Math.max(0, Math.min(100, Math.round(value)))) });
+    },
+
+    confirmFillStyle() {
+      if (this.saving) return;
+      var payload = {
+        color: String(this.data.colorValue || ""),
+        alpha: Number(this.data.alphaValue),
+      };
+      // 保持弹窗及宿主回调有效，命令失败时保留草稿供重新提交。
+      this.saving = true;
+      var page = this;
+      var failed = function () {
+        page.saving = false;
+        page.setData({ saveFailed: true });
+      };
+      try {
+        this.hqa.confirmFillStyle(payload).then(function (result) {
+          if (!result || !result.ok) return failed();
+          page.dlg.close();
+        }, failed);
+      } catch (error) {
+        failed();
+      }
+    },
+
+    cancelFillStyle() {
+      if (this.dlg && typeof this.dlg.close === "function") {
+        this.dlg.close();
+      }
+    },
+  },
+});

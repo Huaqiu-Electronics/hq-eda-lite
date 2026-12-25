@@ -36,5 +36,10 @@ Page({
         this.dlg.close();
       }
     },
+
+    /** 标题栏关闭按取消处理，避免未确认颜色被写回。 */
+    closeDialog() {
+      this.cancelColor();
+    },
   },
 });

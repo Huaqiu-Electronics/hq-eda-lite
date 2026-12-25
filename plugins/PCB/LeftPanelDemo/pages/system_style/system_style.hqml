@@ -1,0 +1,17 @@
+<div class="dialog-page" style="width:470px">
+  <div hq-if="allowColor" class="group-panel" style="display:flex;width:450px;height:48px;align-items:center">
+    <div class="dlg-btn" style="width:108px;height:24px" on-click="chooseColor">{{ colorDialogTitle }}</div>
+    <div style="width:266px;height:22px;background-color:{{ colorValue }}" on-click="chooseColor"></div>
+  </div>
+  <div class="group-panel" style="display:flex;width:450px;height:48px;align-items:center">
+    <div style="width:108px;height:22px">{{ opacityLabel }}</div>
+    <slider style="width:266px;height:22px" min="0" max="100" step="1" live="true" hq-model="alphaValue" on-change="onOpacityChange" />
+    <div style="width:54px;height:22px;text-align:right">{{ alphaValue }}%</div>
+  </div>
+  <div hq-if="saveFailed" style="height:20px">{{ saveFailedLabel }}</div>
+  <div class="button-row" style="display:flex;height:30px">
+    <div class="dlg-btn" style="width:80px;height:24px" on-click="confirmFillStyle">{{ okLabel }}</div>
+    <div class="dlg-btn" style="width:80px;height:24px" on-click="cancelFillStyle">{{ cancelLabel }}</div>
+  </div>
+
+</div>

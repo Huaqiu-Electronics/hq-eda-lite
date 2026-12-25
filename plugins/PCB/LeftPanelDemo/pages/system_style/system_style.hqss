@@ -1,0 +1,39 @@
+:root {
+  --hqml-spacing: 1px;
+}
+
+.dialog-page {
+  width: 470px;
+  padding: 8px;
+  background-color: var(--hq-surface-elevated);
+  color: var(--hq-text);
+}
+
+.group-panel {
+  padding: 8px;
+  border: 1px solid var(--hq-border);
+  border-radius: 1px;
+  background-color: var(--hq-surface);
+}
+
+.button-row {
+  display: flex;
+  justify-content: center;
+  gap: 40px;
+  margin-top: 8px;
+  height: 30px;
+}
+
+.dlg-btn {
+  width: 80px;
+  height: 24px;
+  min-width: 80px;
+  min-height: 24px;
+  background-color: var(--hq-surface);
+  color: var(--hq-text);
+  font-size: 12px;
+  line-height: 24px;
+  text-align: center;
+  vertical-align: middle;
+  border-radius: 4px;
+}

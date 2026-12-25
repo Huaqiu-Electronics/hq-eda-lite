@@ -7,6 +7,7 @@
 }
 
 .dialog-page {
+  position: relative;
   width: 470px;
   height: 450px;
   min-height:450px;
@@ -289,4 +290,46 @@
   text-align: center;
   vertical-align: middle;
   border-radius: 4px;
+}
+
+/* 标题栏关闭未保存时的确认层，盖住色板与填充选项。 */
+.close-confirm-overlay {
+  position: absolute;
+  z-index: 20;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: rgba(0, 0, 0, 0.42);
+}
+
+.close-confirm-dialog {
+  width: 320px;
+  padding: 12px;
+  border: 1px solid var(--hq-border);
+  border-radius: 4px;
+  background-color: var(--hq-surface-elevated);
+  color: var(--hq-text);
+}
+
+.close-confirm-title {
+  height: 20px;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.close-confirm-text {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.close-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
 }

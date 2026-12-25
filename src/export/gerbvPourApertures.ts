@@ -69,7 +69,11 @@ export function allegroRectHole(segs: SegInput[]): PourFlash | null {
   return rect ? { x: rect.cx, y: rect.cy, w: rect.w, h: rect.h, shape: "rect" } : null;
 }
 
-/** Existing rectangular and circular aperture paths shared by positive and negative planes. */
+/** Existing circular aperture paths shared by positive and negative planes.
+ * Allegro four-edge VOID rectangles currently flash as CLEAR R. Same-directory
+ * gold uses CLEAR R on most films; 36/37 inner films plot one 33.02 x 17.78 mm
+ * opening as LPC G36. A same-size R versus G36 raster differs at 2540 DPI.
+ */
 export function planeFlashFromHole(
   segs: SegInput[],
   { exportProfile, sampleOpts }: Pick<GerbvSession, "exportProfile" | "sampleOpts">,

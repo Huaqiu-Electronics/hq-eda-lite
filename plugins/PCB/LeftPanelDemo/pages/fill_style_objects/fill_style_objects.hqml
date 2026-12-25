@@ -1,0 +1,42 @@
+<div class="dialog-page" style="width:470px;height:310px;min-height:310px">
+  <div class="group-panel" style="display:flex;width:450px;height:48px;align-items:center">
+    <div style="width:108px;height:22px">{{ opacityLabel }}</div>
+    <slider style="width:266px;height:22px" min="0" max="100" step="1" live="true" hq-model="alphaValue" on-change="onOpacityChange" />
+    <div style="width:54px;height:22px;text-align:right">{{ alphaValue }}%</div>
+  </div>
+  <div class="bottom-row" style="display:flex;height:162px">
+    <div class="group-panel mode-panel" style="width:450px;height:160px">
+      <div class="panel-title" style="height:12px">{{ displayModeLabel }}</div>
+      <div class="mode-row" style="display:flex;height:76px">
+        <div class="mode-item" style="width:54px" on-click="selectDisplayMode" data-mode="outline">
+          <div hq-if="modeOutline" class="mode-preview mode-preview-active" style="width:42px;height:42px" on-click="selectDisplayMode" data-mode="outline"><div class="preview-canvas" style="width:36px;height:36px"><div class="preview-outline-edge outline-top" style="width:36px;height:2px;background-color:{{ colorValue }}"></div><div class="preview-outline-edge outline-bottom" style="width:36px;height:2px;background-color:{{ colorValue }}"></div><div class="preview-outline-edge outline-left" style="width:2px;height:36px;background-color:{{ colorValue }}"></div><div class="preview-outline-edge outline-right" style="width:2px;height:36px;background-color:{{ colorValue }}"></div></div></div>
+          <div hq-if="modeOutlineOff" class="mode-preview" style="width:42px;height:42px" on-click="selectDisplayMode" data-mode="outline"><div class="preview-canvas" style="width:36px;height:36px"><div class="preview-outline-edge outline-top" style="width:36px;height:2px;background-color:{{ colorValue }}"></div><div class="preview-outline-edge outline-bottom" style="width:36px;height:2px;background-color:{{ colorValue }}"></div><div class="preview-outline-edge outline-left" style="width:2px;height:36px;background-color:{{ colorValue }}"></div><div class="preview-outline-edge outline-right" style="width:2px;height:36px;background-color:{{ colorValue }}"></div></div></div>
+          <div class="mode-name" style="height:18px">{{ outlineLabel }}</div>
+        </div>
+        <div class="mode-item" style="width:54px" on-click="selectDisplayMode" data-mode="solid">
+          <div hq-if="modeSolid" class="mode-preview mode-preview-active" style="width:42px;height:42px" on-click="selectDisplayMode" data-mode="solid"><div class="preview-canvas" style="width:36px;height:36px;background-color:{{ colorValue }}"></div></div>
+          <div hq-if="modeSolidOff" class="mode-preview" style="width:42px;height:42px" on-click="selectDisplayMode" data-mode="solid"><div class="preview-canvas" style="width:36px;height:36px;background-color:{{ colorValue }}"></div></div>
+          <div class="mode-name" style="height:18px">{{ solidLabel }}</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div hq-if="saveFailed" style="height:20px">{{ saveFailedLabel }}</div>
+  <div class="button-row" style="display:flex;height:30px">
+    <div class="dlg-btn" style="width:80px;height:24px" on-click="confirmFillStyle">{{ okLabel }}</div>
+    <div class="dlg-btn" style="width:80px;height:24px" on-click="cancelFillStyle">{{ cancelLabel }}</div>
+  </div>
+
+  <div hq-if="showCloseConfirm" class="close-confirm-overlay">
+    <div class="close-confirm-dialog">
+      <div class="close-confirm-title">{{ unsavedChangesTitle }}</div>
+      <div class="close-confirm-text">{{ unsavedChangesText }}</div>
+      <div class="close-confirm-actions">
+        <div class="dlg-btn" on-click="saveBeforeClose">{{ saveLabel }}</div>
+        <div class="dlg-btn" on-click="discardAndClose">{{ discardLabel }}</div>
+        <div class="dlg-btn" on-click="cancelClose">{{ cancelLabel }}</div>
+      </div>
+    </div>
+  </div>
+
+</div>

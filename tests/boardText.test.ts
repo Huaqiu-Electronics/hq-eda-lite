@@ -82,6 +82,12 @@ test("undefined text variable stays literal", () => {
   );
 });
 
+test("empty ${} token is dropped like KiCad ExpandTextVars", () => {
+  const s = sheet({ textVars: { VERSION: "1.0" } });
+  assert.equal(resolveBoardText("${}", s, "board.kicad_pcb"), "");
+  assert.equal(resolveBoardText("A${}B", s, "board.kicad_pcb"), "AB");
+});
+
 test("expandImportedBoardText keeps non-empty VERSION on board silk text", () => {
   const board = {
     sourcePath: "mainboard.kicad_pcb",

@@ -1,0 +1,114 @@
+/** All Objects 独立弹窗，仅提交对象不透明度与轮廓、实填模式。 */
+function snapshotObjectsStyle(data) {
+  var d = data || {};
+  return {
+    modeValue: String(d.modeValue || "solid"),
+    alphaValue: String(Number(d.alphaValue) || 0),
+  };
+}
+
+/** 比较打开快照与当前草稿；模式或透明度变化视为未保存。 */
+function objectsStyleDirty(baseline, current) {
+  if (!baseline || !current) {
+    return false;
+  }
+  return String(baseline.modeValue || "") !== String(current.modeValue || "")
+    || String(baseline.alphaValue || "") !== String(current.alphaValue || "");
+}
+
+/** 关闭 All Objects 弹窗；宿主 dlg 缺失时不抛错。 */
+function closeObjectsStyleDialog(page) {
+  if (page && page.dlg && typeof page.dlg.close === "function") {
+    page.dlg.close();
+  }
+}
+
+Page({
+  data: {},
+  onLoad() {
+    // 打开瞬间的模式与透明度作为未保存判定基线。
+    this._objectsStyleBaseline = snapshotObjectsStyle(this.data);
+  },
+  methods: {
+    selectDisplayMode(e) {
+      var outline = e.currentTarget.dataset.mode === "outline";
+      this.setData({
+        modeValue: outline ? "outline" : "solid",
+        modeOutline: outline, modeOutlineOff: !outline,
+        modeSolid: !outline, modeSolidOff: outline,
+      });
+    },
+
+    /** 以滑块事件中的整数百分比更新弹窗草稿，保留完全透明的零值。 */
+    onOpacityChange(e) {
+      var value = Number(e.detail.value);
+      if (!isFinite(value)) return;
+      this.setData({ alphaValue: String(Math.max(0, Math.min(100, Math.round(value)))) });
+    },
+
+    confirmFillStyle() {
+      if (this.saving) return;
+      var payload = {
+        mode: String(this.data.modeValue || "solid"),
+        color: String(this.data.colorValue || ""),
+        alpha: Number(this.data.alphaValue) || 0,
+        angle: Number(this.data.angleValue) || 0,
+        pitch: this.data.pitchValue,
+        width: this.data.widthValue,
+      };
+      // 保持弹窗及宿主回调有效，命令失败时保留草稿供重新提交。
+      this.saving = true;
+      var page = this;
+      var failed = function () {
+        page.saving = false;
+        page.setData({ saveFailed: true });
+      };
+      try {
+        this.hqa.confirmFillStyle(payload).then(function (result) {
+          if (!result || !result.ok) return failed();
+          page.dlg.close();
+        }, failed);
+      } catch (error) {
+        failed();
+      }
+    },
+
+    cancelFillStyle() {
+      closeObjectsStyleDialog(this);
+    },
+
+    /**
+     * 标题栏关闭：草稿未改直接关；有改动则询问是否保存。
+     */
+    closeDialog() {
+      if (this.saving || (this.data && this.data.showCloseConfirm)) {
+        return;
+      }
+      if (!this._objectsStyleBaseline) {
+        this._objectsStyleBaseline = snapshotObjectsStyle(this.data);
+      }
+      if (!objectsStyleDirty(this._objectsStyleBaseline, snapshotObjectsStyle(this.data))) {
+        closeObjectsStyleDialog(this);
+        return;
+      }
+      this.setData({ showCloseConfirm: true });
+    },
+
+    /** 关闭确认中选择保存：提交当前草稿。 */
+    saveBeforeClose() {
+      this.setData({ showCloseConfirm: false });
+      this.confirmFillStyle();
+    },
+
+    /** 关闭确认中选择不保存：丢弃草稿并关窗。 */
+    discardAndClose() {
+      this.setData({ showCloseConfirm: false });
+      closeObjectsStyleDialog(this);
+    },
+
+    /** 关闭确认中选择取消：保留草稿继续编辑。 */
+    cancelClose() {
+      this.setData({ showCloseConfirm: false });
+    },
+  },
+});

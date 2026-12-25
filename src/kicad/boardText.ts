@@ -5,6 +5,7 @@
  * （041：company=`${COMPANY}` → the78mole）。已定义的 property 即使值为空
  * 也展开成空串（002：VERSION=""，rev=`${VERSION}` → 丝印不画字面 `${VERSION}`；
  * 与 KiCad 10 光绘一致）。未定义的 `${NAME}` 仍保留原文。
+ * 空记号 `${}` 按 ExpandTextVars 丢弃，不画字面量。
  */
 import type { KicadBoard, KicadSheetMeta } from "./types";
 
@@ -38,13 +39,16 @@ export function resolveBoardText(
     return vars[token];
   };
   const applyProps = (text: string) =>
-    text.replace(/\$\{([^{}]+)\}/g, (full, token: string) => {
+    text.replace(/\$\{([^{}]*)\}/g, (full, token: string) => {
+      // ExpandTextVars：`${}` 的 token 为空，整段记号删除。
+      if (!token) return "";
       const v = propValue(token);
       return v !== undefined ? v : full;
     });
   let output = raw;
   for (let depth = 0; depth < 10 && output.includes("${"); depth++) {
-    const next = output.replace(/\$\{([^{}]+)\}/g, (full, token: string) => {
+    const next = output.replace(/\$\{([^{}]*)\}/g, (full, token: string) => {
+      if (!token) return "";
       const hit = fieldOf(token);
       if (hit !== undefined) {
         const expanded = applyProps(hit);

@@ -238,19 +238,7 @@
   color: var(--title-text);
 }
 
-.via-pad-popup {
-  position: relative;
-  width: 120px;
-  height: 26px;
-  background: var(--menu-popup-bg);
-}
-
-.via-pad-popup-selection { height: 52px; }
-
 @media (prefers-color-scheme: dark) {
-  .via-pad-popup { background: #000000; }
-  .via-pad-popup .menu-command { color: #ffffff; }
-  .via-pad-popup .menu-command:hover { background: #333333; color: #ffffff; }
   .constraints-page picker {
     background-color: #000000;
     --hqml-picker-option-background: #000000;
@@ -1634,10 +1622,9 @@
 .bb-add-icon { left:131px; top:0; }
 .bb-delete-icon { left:159px; top:0; }
 
-/* Constraints 的提交入口位于本区标题行，颜色沿用现有主题。 */
-.constraint-save-note { position:absolute; left:198px; top:3px; width:630px; height:20px; line-height:20px; color:var(--hq-accent); overflow:hidden; }
-.constraint-apply { position:absolute; left:974px; top:1px; width:62px; height:22px; z-index:5; }
-.constraint-reload { position:absolute; left:900px; top:1px; width:62px; height:22px; z-index:5; }
+/* Constraints 改动即时写库，标题行只保留说明与重新读取。 */
+.constraint-save-note { position:absolute; left:198px; top:3px; width:760px; height:20px; line-height:20px; color:var(--hq-accent); overflow:hidden; }
+.constraint-reload { position:absolute; left:974px; top:1px; width:62px; height:22px; z-index:5; }
 .constraint-edit-dialog { left:260px; top:150px; width:540px; height:310px; }
 .constraint-dialog-title { width:482px; }
 .constraint-dialog-name-label { position:absolute; left:16px; top:44px; width:508px; height:22px; }

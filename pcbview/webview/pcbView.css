@@ -966,74 +966,7 @@ body {
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
   display: flex; flex-direction: column; position: relative;
 }
-.drc-view-dlg:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  width: min(1100px, 96vw); height: min(520px, 90vh);
-  overflow: hidden; min-width: 480px; min-height: 220px;
-}
-.drc-view-dlg .drc-head:where(:not(.web-hqml-root, .web-hqml-root *)) { cursor: move; }
-.drc-view-dlg .drc-x:where(:not(.web-hqml-root, .web-hqml-root *)) { right: 14px; }
-.drc-table thead tr.drc-head-row th:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  top: 0; z-index: 3;
-}
-.drc-table thead tr.drc-filter-row th:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  top: 23px; z-index: 2; padding: 0; background: #15191e; height: 22px;
-}
-.drc-table thead th:where(:not(.web-hqml-root, .web-hqml-root *)) { position: sticky; }
-.drc-col-resizer:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  position: absolute; top: 0; right: 0; width: 7px; height: 100%;
-  cursor: col-resize; z-index: 6; user-select: none;
-}
-.drc-col-resizer:hover:where(:not(.web-hqml-root, .web-hqml-root *)),
-body.drc-col-resizing .drc-col-resizer:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  background: rgba(61, 139, 253, 0.4);
-}
-body.drc-col-resizing:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  cursor: col-resize; user-select: none;
-}
-.drc-col-filter:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  display: flex; align-items: center; width: 100%; height: 22px;
-  padding: 0 4px 0 6px; border: 0; background: transparent;
-  color: #e8eef6; font: inherit; font-size: 11px; cursor: pointer;
-}
-.drc-col-filter-val:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left;
-}
-.drc-col-filter-arrow:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  flex: 0 0 auto; width: 0; height: 0; margin-left: 4px;
-  border-left: 3.5px solid transparent; border-right: 3.5px solid transparent;
-  border-top: 4.5px solid #9aa8b8;
-}
-.drc-col-menu:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  position: fixed; z-index: 96; max-height: 240px; overflow: auto;
-  background: #1c2128; color: #e8eef6; border: 1px solid #4a5564;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4);
-}
-.drc-col-menu-item:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  display: block; width: 100%; padding: 4px 8px; border: 0;
-  background: transparent; color: inherit; font: inherit; font-size: 12px;
-  text-align: left; cursor: pointer; white-space: nowrap;
-}
-.drc-col-menu-item:hover:where(:not(.web-hqml-root, .web-hqml-root *)),
-.drc-col-menu-item.on:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  background: #1a3a5c; color: #f3f7fb;
-}
-.drc-resize:where(:not(.web-hqml-root, .web-hqml-root *)) { position: absolute; z-index: 4; }
-.drc-resize-n:where(:not(.web-hqml-root, .web-hqml-root *)),
-.drc-resize-s:where(:not(.web-hqml-root, .web-hqml-root *)) { left: 10px; right: 10px; height: 6px; cursor: ns-resize; }
-.drc-resize-n:where(:not(.web-hqml-root, .web-hqml-root *)) { top: 0; }
-.drc-resize-s:where(:not(.web-hqml-root, .web-hqml-root *)) { bottom: 0; }
-.drc-resize-e:where(:not(.web-hqml-root, .web-hqml-root *)),
-.drc-resize-w:where(:not(.web-hqml-root, .web-hqml-root *)) { top: 10px; bottom: 10px; width: 6px; cursor: ew-resize; }
-.drc-resize-e:where(:not(.web-hqml-root, .web-hqml-root *)) { right: 0; }
-.drc-resize-w:where(:not(.web-hqml-root, .web-hqml-root *)) { left: 0; }
-.drc-resize-ne:where(:not(.web-hqml-root, .web-hqml-root *)),
-.drc-resize-nw:where(:not(.web-hqml-root, .web-hqml-root *)),
-.drc-resize-se:where(:not(.web-hqml-root, .web-hqml-root *)),
-.drc-resize-sw:where(:not(.web-hqml-root, .web-hqml-root *)) { width: 12px; height: 12px; }
-.drc-resize-ne:where(:not(.web-hqml-root, .web-hqml-root *)) { top: 0; right: 0; cursor: nesw-resize; }
-.drc-resize-nw:where(:not(.web-hqml-root, .web-hqml-root *)) { top: 0; left: 0; cursor: nwse-resize; }
-.drc-resize-se:where(:not(.web-hqml-root, .web-hqml-root *)) { right: 0; bottom: 0; cursor: nwse-resize; }
-.drc-resize-sw:where(:not(.web-hqml-root, .web-hqml-root *)) { left: 0; bottom: 0; cursor: nesw-resize; }
+.drc-view-dlg:where(:not(.web-hqml-root, .web-hqml-root *)) { width: min(1100px, 96vw); height: min(520px, 90vh); }
 .drc-settings-dlg:where(:not(.web-hqml-root, .web-hqml-root *)) { width: 455px; height: min(560px, 90vh); }
 .drc-head:where(:not(.web-hqml-root, .web-hqml-root *)) {
   display: flex; align-items: center; justify-content: center;
@@ -1053,7 +986,7 @@ body.drc-col-resizing:where(:not(.web-hqml-root, .web-hqml-root *)) {
   border: 1px solid var(--line); background: #15191e; border-radius: 2px; position: relative;
 }
 .drc-table:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  width: auto; border-collapse: collapse; font-size: 11px; table-layout: fixed;
+  width: 100%; border-collapse: collapse; font-size: 11px; table-layout: fixed;
 }
 .drc-table th:where(:not(.web-hqml-root, .web-hqml-root *)),
 .drc-table td:where(:not(.web-hqml-root, .web-hqml-root *)) {
@@ -1139,141 +1072,6 @@ body.drc-col-resizing:where(:not(.web-hqml-root, .web-hqml-root *)) {
 .badge.b1:where(:not(.web-hqml-root, .web-hqml-root *)) { background: #c0392b; color: #fff; }
 .badge.b2:where(:not(.web-hqml-root, .web-hqml-root *)) { background: #d4a017; color: #111; }
 .badge.b3:where(:not(.web-hqml-root, .web-hqml-root *)) { background: #27ae60; color: #fff; }
-
-/* DRC 弹窗挂在 body 上，拿不到 .shell 的 --text/--muted，这里单独给高对比色。 */
-.drc-mask:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  --text: #e8eef6;
-  --muted: #c5d0dc;
-  --line: #4a5564;
-  --panel-2: #323b48;
-  color: #e8eef6;
-}
-.drc-dlg:where(:not(.web-hqml-root, .web-hqml-root *)),
-.drc-dlg .drc-title:where(:not(.web-hqml-root, .web-hqml-root *)),
-.drc-dlg .rule-row:where(:not(.web-hqml-root, .web-hqml-root *)),
-.drc-dlg .rule-label:where(:not(.web-hqml-root, .web-hqml-root *)),
-.drc-dlg .map-row:where(:not(.web-hqml-root, .web-hqml-root *)),
-.drc-dlg .chip:where(:not(.web-hqml-root, .web-hqml-root *)),
-.drc-dlg .drc-tabs button:where(:not(.web-hqml-root, .web-hqml-root *)),
-.drc-dlg .drc-table:where(:not(.web-hqml-root, .web-hqml-root *)),
-.drc-dlg .level-dlg:where(:not(.web-hqml-root, .web-hqml-root *)),
-.drc-dlg .level-row:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  color: #e8eef6;
-}
-.drc-dlg .drc-x:where(:not(.web-hqml-root, .web-hqml-root *)),
-.drc-dlg .mapping-title:where(:not(.web-hqml-root, .web-hqml-root *)),
-.drc-dlg .drc-empty:where(:not(.web-hqml-root, .web-hqml-root *)),
-.drc-dlg .drc-table th:where(:not(.web-hqml-root, .web-hqml-root *)),
-.drc-dlg .drc-tabs button:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  color: #c5d0dc;
-}
-.drc-dlg .drc-tabs button.on:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  color: #f3f7fb;
-}
-.drc-dlg .chip:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  background: #323b48;
-  border-color: #4a5564;
-  color: #e8eef6;
-}
-.drc-dlg .rule-label.na:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  color: #9aabbc;
-}
-html[data-pcb-theme="light"] .drc-mask:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  --text: #1a2332;
-  --muted: #3d4d61;
-  --line: #c5d0de;
-  --panel-2: #e8eef7;
-  color: #1a2332;
-}
-html[data-pcb-theme="light"] .drc-dlg:where(:not(.web-hqml-root, .web-hqml-root *)),
-html[data-pcb-theme="light"] .level-dlg:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  background: #ffffff;
-  color: #1a2332;
-  border-color: #c5d0de;
-}
-html[data-pcb-theme="light"] .drc-head:where(:not(.web-hqml-root, .web-hqml-root *)),
-html[data-pcb-theme="light"] .mapping-title:where(:not(.web-hqml-root, .web-hqml-root *)),
-html[data-pcb-theme="light"] .drc-table th:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  background: #eef2f7;
-  color: #1a2332;
-}
-html[data-pcb-theme="light"] .settings-pane:where(:not(.web-hqml-root, .web-hqml-root *)),
-html[data-pcb-theme="light"] .drc-table-wrap:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  background: #f7f9fc;
-}
-html[data-pcb-theme="light"] .drc-tabs button:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  background: #e8eef7;
-  color: #1a2332;
-}
-html[data-pcb-theme="light"] .drc-tabs button.on:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  background: #ffffff;
-  color: #1a2332;
-}
-html[data-pcb-theme="light"] .drc-dlg .chip:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  background: #e8eef7;
-  border-color: #c5d0de;
-  color: #1a2332;
-}
-html[data-pcb-theme="light"] .rule-row:where(:not(.web-hqml-root, .web-hqml-root *)),
-html[data-pcb-theme="light"] .map-row:where(:not(.web-hqml-root, .web-hqml-root *)),
-html[data-pcb-theme="light"] .drc-table td:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  color: #1a2332;
-  border-bottom-color: #d5dde8;
-}
-html[data-pcb-theme="light"] .rule-row.sel:where(:not(.web-hqml-root, .web-hqml-root *)),
-html[data-pcb-theme="light"] .drc-table tbody tr.sel:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  background: #d6e6fb;
-  color: #123056;
-}
-html[data-pcb-theme="light"] .drc-dlg .drc-title:where(:not(.web-hqml-root, .web-hqml-root *)),
-html[data-pcb-theme="light"] .drc-dlg .rule-row:where(:not(.web-hqml-root, .web-hqml-root *)),
-html[data-pcb-theme="light"] .drc-dlg .rule-label:where(:not(.web-hqml-root, .web-hqml-root *)),
-html[data-pcb-theme="light"] .drc-dlg .map-row:where(:not(.web-hqml-root, .web-hqml-root *)),
-html[data-pcb-theme="light"] .drc-dlg .drc-table:where(:not(.web-hqml-root, .web-hqml-root *)),
-html[data-pcb-theme="light"] .drc-dlg .drc-table td:where(:not(.web-hqml-root, .web-hqml-root *)),
-html[data-pcb-theme="light"] .drc-dlg .level-row:where(:not(.web-hqml-root, .web-hqml-root *)),
-html[data-pcb-theme="light"] .level-dlg .drc-title:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  color: #1a2332;
-}
-html[data-pcb-theme="light"] .drc-dlg .drc-x:where(:not(.web-hqml-root, .web-hqml-root *)),
-html[data-pcb-theme="light"] .drc-dlg .drc-empty:where(:not(.web-hqml-root, .web-hqml-root *)),
-html[data-pcb-theme="light"] .drc-dlg .drc-table th:where(:not(.web-hqml-root, .web-hqml-root *)),
-html[data-pcb-theme="light"] .drc-dlg .drc-tabs button:where(:not(.web-hqml-root, .web-hqml-root *)),
-html[data-pcb-theme="light"] .drc-dlg .rule-label.na:where(:not(.web-hqml-root, .web-hqml-root *)),
-html[data-pcb-theme="light"] .level-dlg .drc-x:where(:not(.web-hqml-root, .web-hqml-root *)),
-html[data-pcb-theme="light"] .level-row .sym:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  color: #3d4d61;
-}
-html[data-pcb-theme="light"] .drc-dlg .drc-tabs button.on:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  color: #1a2332;
-}
-html[data-pcb-theme="light"] .level-row input:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  background: #ffffff;
-  color: #1a2332;
-  border-color: #c5d0de;
-}
-html[data-pcb-theme="light"] .drc-table thead tr.drc-filter-row th:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  background: #f7f9fc;
-}
-html[data-pcb-theme="light"] .drc-col-filter:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  color: #1a2332;
-}
-html[data-pcb-theme="light"] .drc-col-filter-arrow:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  border-top-color: #5a6a7e;
-}
-html[data-pcb-theme="light"] .drc-col-menu:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  background: #ffffff;
-  color: #1a2332;
-  border-color: #c5d0de;
-}
-html[data-pcb-theme="light"] .drc-col-menu-item:hover:where(:not(.web-hqml-root, .web-hqml-root *)),
-html[data-pcb-theme="light"] .drc-col-menu-item.on:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  background: #d6e6fb;
-  color: #123056;
-}
-html[data-pcb-theme="light"] .drc-table td:where(:not(.web-hqml-root, .web-hqml-root *)) {
-  color: #1a2332;
-}
 
 @media (max-width: 1200px) {
   .shell .body:where(:not(.web-hqml-root, .web-hqml-root *)) { grid-template-columns: 240px 1fr 250px; }

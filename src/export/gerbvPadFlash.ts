@@ -135,31 +135,8 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
           Number(p.radius) || 0,
           Math.min(p.w, p.h || p.w) / 2,
         );
-        // 满圆角 RR（≈正圆）：走 circle 弦化，避免 CornerList+Square 把圆撑成 n~136。
-        if (
-          Math.abs(p.w - (p.h || p.w)) < 0.5 &&
-          rr >= Math.min(p.w, p.h || p.w) / 2 - 0.5
-        ) {
-          const exact = polyToNmRing(
-            kicadMaskCirclePoly(0, 0, hw, maskMaxErrDbu),
-            p.x,
-            p.y,
-            cosPad,
-            sinPad,
-          );
-          const inflated =
-            half > 0
-              ? polyToNmRing(
-                  kicadMaskCirclePoly(0, 0, hw + half, maskMaxErrDbu),
-                  p.x,
-                  p.y,
-                  cosPad,
-                  sinPad,
-                )
-              : exact;
-          pushMaskOpening(lidEarly, exact, inflated);
-          return;
-        }
+        // 满圆角方焊盘仍是 ROUNDRECT：KiCad 走 TransformRoundChamferedRectToPolygon，
+        // 不是 TransformCircleToPolygon。本地 CLI 孤立 0.5 焊盘合并后 n=65、bbox=0.5。
         poly = kicadMaskRoundRectPoly(
           -hw,
           -hh,

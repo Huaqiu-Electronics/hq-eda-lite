@@ -34,8 +34,11 @@ data:
   statusLayerSchemaLoaded: "Layer schema loaded"
   statusInputLayerSetName: "Input layer set name"
   statusSaveDialogUnavailable: "Save dialog unavailable"
-  statusImportLayerSetMock: "Import layer set (mock)"
-  statusExportLayerSetMock: "Export layer set (mock)"
+  statusImportLayerSetFail: "Import layer appearance failed"
+  statusExportLayerSetFail: "Export layer appearance failed"
+  statusImportLayerSetOk: "Imported display scheme"
+  statusExportLayerSetOk: "Exported layer appearance"
+  statusLayerSetCancelled: "Layer appearance file cancelled"
   statusConfigureFillStyle: "Configure fill style"
   statusFillStyleDialogUnavailable: "Fill style dialog unavailable"
   host_theme: "light"
@@ -118,8 +121,6 @@ data:
     - "userLayer10"
   layerSets:
     - "Default"
-    - "Assembly"
-    - "Review"
   layerTree:
     - id: "group_conductor"
       title: "Conductor"

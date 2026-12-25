@@ -492,6 +492,14 @@ function showLayerSystemMenu(page, items, detail, onResult) {
   }
 }
 
+/**
+ * @brief 把层树眼睛开关写回正式可见性（perm），保存工程后重启可恢复。
+ * @param {Object} page 左侧层面板页。
+ * @param {Array} tree 当前层树。
+ * @param {string} key 层或组节点 id。
+ * @param {boolean} visible 是否显示。
+ * @returns {void}
+ */
 function applyLayerVisibleCmdletForKey(page, tree, key, visible) {
   if (!page || !page.hqa || typeof page.hqa.setLayerVisible !== "function") {
     return;
@@ -500,12 +508,13 @@ function applyLayerVisibleCmdletForKey(page, tree, key, visible) {
   if (!node) {
     return;
   }
+  // 层显隐属于工程显示配置，须 perm 落库；temp 仅会话覆盖，保存/重启会丢。
   if (isLayerTreeNode(node)) {
-    page.hqa.setLayerVisible(String(key), visible, "temp");
+    page.hqa.setLayerVisible(String(key), visible, "perm");
     return;
   }
   forEachLayerNode(node.children, function (layerId) {
-    page.hqa.setLayerVisible(layerId, visible, "temp");
+    page.hqa.setLayerVisible(layerId, visible, "perm");
   });
 }
 
@@ -533,12 +542,19 @@ function applyLayerDisplayBulkCmdlet(page, tree, stylePatch) {
   page.hqa.applyLayerDisplayBulkFromTree(tree, stylePatch);
 }
 
+/**
+ * @brief 按当前层树把全部叶子层可见性同步到正式配置。
+ * @param {Object} page 左侧层面板页。
+ * @param {Array} tree 当前层树。
+ * @returns {void}
+ */
 function applyLayerVisibleCmdlet(page, tree) {
   if (!page || !page.hqa || typeof page.hqa.setLayerVisible !== "function") {
     return;
   }
+  // 全开/全关、Only This 回退路径与单键眼睛一致，写 perm 以便保存后重开恢复。
   forEachVisibleLayerNode(tree, function (id, visible) {
-    page.hqa.setLayerVisible(id, visible, "temp");
+    page.hqa.setLayerVisible(id, visible, "perm");
   });
 }
 
@@ -666,15 +682,22 @@ Page({
     },
 
     onLayerSetChange(e) {
-      var v = e && e.detail ? e.detail.value : "";
-      var idx = v && typeof v === "object" && v.value != null ? v.value : v;
+      var detail = e && e.detail ? e.detail : {};
+      var v = detail.value;
+      var idx = detail.index != null ? detail.index : (v && typeof v === "object" && v.value != null ? v.value : v);
       var n = toIndex(idx);
-      var list = Array.isArray(this.data.layerSets) ? this.data.layerSets : [];
+      var list = listOf(this.data.layerSets);
       var name = list[n] || list[0] || "Default";
+      // picker 已先改 selectedLayerSetIndex，上一方案名交给宿主用内部记录判断。
+      var prevName = "";
       this.setData({
         selectedLayerSetIndex: String(n >= 0 ? n : 0),
         status: "Layer set -> " + name,
       });
+      // 只有切换显示方案才把已存储快照写回层显示界面。
+      if (this.hqa && typeof this.hqa.applyLayerSet === "function") {
+        this.hqa.applyLayerSet(name, prevName);
+      }
     },
 
     saveLayerSet() {
@@ -689,11 +712,21 @@ Page({
     },
 
     importLayerSet() {
-      this.setData({ status: String(this.data.statusImportLayerSetMock || "Import layer set (mock)") });
+      // 导入只按方案名写入下拉列表，页面层显示等切换方案后再刷新。
+      if (this.hqa && typeof this.hqa.importLayerAppearance === "function") {
+        this.hqa.importLayerAppearance();
+        return;
+      }
+      this.setData({ status: String(this.data.statusImportLayerSetFail || "Import layer appearance failed") });
     },
 
     exportLayerSet() {
-      this.setData({ status: String(this.data.statusExportLayerSetMock || "Export layer set (mock)") });
+      // 导出当前工程层显示到用户选择的 JSON 文件。
+      if (this.hqa && typeof this.hqa.exportLayerAppearance === "function") {
+        this.hqa.exportLayerAppearance();
+        return;
+      }
+      this.setData({ status: String(this.data.statusExportLayerSetFail || "Export layer appearance failed") });
     },
 
     openFillStyleDialog() {
@@ -814,7 +847,8 @@ Page({
         status: target.title + " visible -> " + boolText(nextOn),
       });
       if (this.hqa && typeof this.hqa.setLayerVisible === "function" && isLayerTreeNode(node)) {
-        this.hqa.setLayerVisible(key, nextOn, "temp");
+        // 色块点击切换显隐，与眼睛开关同样写入工程正式配置。
+        this.hqa.setLayerVisible(key, nextOn, "perm");
       }
     },
 
@@ -966,7 +1000,7 @@ Page({
       // 优先传 layerType 整型，避免「Soldermask Top」等层名被 cmdlet 空格拆词失败。
       var keepArg = keepTypes.length ? keepTypes : keepIds;
       if (this.hqa && typeof this.hqa.setOnlyThisLayers === "function") {
-        this.hqa.setOnlyThisLayers(keepArg, "temp");
+        this.hqa.setOnlyThisLayers(keepArg, "perm");
       } else {
         applyLayerVisibleCmdlet(this, tree);
       }
@@ -1016,7 +1050,8 @@ Page({
       };
       if (typeof this.setViewData === "function") this.setViewData(patch);
       else this.setData(patch);
-      for (var i = 0; i < ids.length; i++) this.hqa.setLayerVisible(ids[i], on, "temp");
+      // S/P 批量显隐属于用户层显示操作，须随工程保存。
+      for (var i = 0; i < ids.length; i++) this.hqa.setLayerVisible(ids[i], on, "perm");
     },
 
     toggleRowSelectable(e) {
@@ -1044,7 +1079,7 @@ Page({
       row.visibleText = boolText(row.visible);
       setRows(this, "layerRows", rows, row.title + " visible -> " + row.visibleText);
       if (row.id && row.isLayer && this.hqa && typeof this.hqa.setLayerVisible === "function") {
-        this.hqa.setLayerVisible(String(row.id), row.visible, "temp");
+        this.hqa.setLayerVisible(String(row.id), row.visible, "perm");
       }
     },
 
