@@ -410,6 +410,8 @@ export interface AltiumRegion {
 export interface AltiumPoly {
   /** AD 铺铜次序，独立于 Region 引用的 Polygon 记录下标。 */
   pourIndex?: number;
+  /** 仅在 Polygon 启用 REMOVENECKS 且阈值有效时提供。 */
+  neckWidthMm?: number;
   name: string;
   netName: string;
   altiumLayer: number;

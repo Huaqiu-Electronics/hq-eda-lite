@@ -288,10 +288,13 @@ export function writeCopper(ctx: WriteCtx): void {
       maxY = Math.max(maxY, p.yMm);
     }
     const pourId = edit.nextId("copper_pour", TableId.CopperPour);
+    const minWidthMm = planeSplit ? undefined : poly.neckWidthMm;
     const pour = edit.table("copper_pour").add({
       id: pourId,
       // 保持源记录顺序和岛归属；交给重铺服务按较小的 POURINDEX 优先处理。
-      ...(poly.pourIndex === undefined ? {} : { raw_geom_json: JSON.stringify({ pour_order: poly.pourIndex }) }),
+      ...(poly.pourIndex === undefined && minWidthMm === undefined ? {} : {
+        raw_geom_json: JSON.stringify({ pour_order: poly.pourIndex, min_width_mm: minWidthMm }),
+      }),
       owner_type: "",
       obj_type: "2",
       shape_type: "3",

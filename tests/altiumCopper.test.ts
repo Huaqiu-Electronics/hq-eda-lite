@@ -18,7 +18,7 @@ function square(x: number, size: number) {
 }
 
 // 三层叠构中的第二层为分割平面，首尾均为普通信号层。
-function write(layer: number, islands: AltiumRegion[], props?: Map<string, string>, pourIndex?: number) {
+function write(layer: number, islands: AltiumRegion[], props?: Map<string, string>, pourIndex?: number, neckWidthMm?: number) {
   const src = emptyAltiumBoard();
   if (props) fillAltiumSheet(props, src.sheet);
   src.stack.copper = [1, 39, 32].map((altiumIndex) => ({
@@ -26,7 +26,7 @@ function write(layer: number, islands: AltiumRegion[], props?: Map<string, strin
     hasCopper: true, copperMm: 0.035, hasDiel: false, dielMm: 0,
     dielMaterial: "", dielConst: 0, dielType: 0,
   }));
-  src.polys.push({ name: "pour", netName: "GND", altiumLayer: layer, pourIndex,
+  src.polys.push({ name: "pour", netName: "GND", altiumLayer: layer, pourIndex, neckWidthMm,
     pts: square(0, 10), holes: [], islands });
   const edit = new BoardEdit(buildEmptyHqpcbx(3));
   writeCopper({ src, edit, board: edit, copper: 3, nets: buildNetMaps(src), stats: emptyStats(),
@@ -51,6 +51,34 @@ test("AD binary and ASCII polygons preserve POURINDEX through HQPCBX reload", ()
     assert.equal(JSON.parse(row.raw_geom_json || "{}").pour_order, expected);
     assert.equal(new CopperOptions().read(row.raw_geom_json).order, expected ?? 0);
   }
+});
+
+test("AD neck removal threshold survives binary and ASCII import, reload and rule resolution", () => {
+  const binary: AltiumPoly = { name: "", netName: "", altiumLayer: 1, pts: [], holes: [], islands: [] };
+  for (const [enabled, width, expected] of [
+    ["TRUE", "5mil", 0.127], ["true", " 0.15 mm ", 0.15], ["TRUE", "0.005in", 0.127],
+    ["FALSE", "5mil", undefined], ["", "5mil", undefined], ["TRUE", "", undefined],
+    ["TRUE", "5bad", undefined], ["TRUE", "-5mil", undefined], ["TRUE", "0mil", undefined],
+    ["TRUE", "1e20mm", undefined],
+  ] as const) {
+    const props = new Map([["LAYER","TOP"], ["VX0","0mil"], ["VY0","0mil"], ["VX1","100mil"],
+      ["VY1","0mil"], ["VX2","100mil"], ["VY2","100mil"], ["POURINDEX","25"],
+      ["REMOVENECKS",enabled], ["NECKWIDTHTHRESHOLD",width]]);
+    const ascii: AltiumPoly[] = [];
+    assert.ok(commitAsciiPolygon(props, [], ascii, { maxMidIdx: 0, hasBottom: false }));
+    assert.ok(fillAltiumPolyFromProps(props, [], binary));
+    for (const poly of [binary, ascii[0]!]) {
+      assert.equal(poly.neckWidthMm, expected);
+      const row = write(1, [], undefined, poly.pourIndex, poly.neckWidthMm).rows("copper_pour")[0]!;
+      const rules = new CopperOptions().read(row.raw_geom_json);
+      assert.equal(rules.order, 25);
+      assert.equal(rules.minWidth, (expected ?? 0.2) * 1_000_000);
+    }
+  }
+  const readWidth = (layer: number) => new CopperOptions().read(
+    write(layer, [], undefined, undefined, 0.127).rows("copper_pour")[0]!.raw_geom_json).minWidth;
+  assert.equal(readWidth(1), 127000);
+  assert.equal(readWidth(39), 200000);
 });
 
 const island: AltiumRegion = {
