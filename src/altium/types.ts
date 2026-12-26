@@ -512,6 +512,9 @@ export interface AltiumDiffPair {
 }
 
 export interface AltiumRule {
+  netScope?: string;
+  /** OBJECTCLEARANCES 中的对象对，值从 AD 内部单位转换为毫米。 */
+  objectClearances?: Record<string, number>;
   name: string;
   kind: string;
   style: string;

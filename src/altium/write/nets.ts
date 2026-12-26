@@ -7,8 +7,6 @@ export function writeNets(ctx: WriteCtx): void {
     table.add({
       id: String(id),
       netname: name,
-      diffnetspace: "RF-0.2",
-      samenetspace: "RF-0.2",
     });
   }
   ctx.stats.notes.push(`nets: ${entries.length}`);

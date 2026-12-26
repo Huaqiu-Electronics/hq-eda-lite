@@ -301,9 +301,9 @@ export function pushAltiumToBoard(
   writeComponentCopperOpenings(ctx, src);
   writeBodies(ctx, src);
   writeCopper(ctx);
-  writeRules(ctx, src);
   writeNetClasses(ctx, src);
   writePairs(ctx, src);
+  writeRules(ctx, src);
   writeModels(ctx, src);
 
   stats.notes.push(
