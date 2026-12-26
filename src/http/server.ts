@@ -2002,7 +2002,7 @@ class LiteServer {
         throw boardError(403, "铺铜仅支持 .hqpcbx 工程会话");
       if (req.method === "GET") {
         const zones = this.sessions!.documents.readDatabase(source, db => new CopperBatch().list(db),
-          ["copper_pour", "copper_pour_geometry"]);
+          ["copper_pour", "copper_pour_geometry", "project_meta"]);
         writeJSON(res, { ok: true, zones });
         return;
       }

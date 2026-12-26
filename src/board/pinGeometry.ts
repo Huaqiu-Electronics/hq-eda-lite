@@ -305,6 +305,7 @@ export function pinGeometry(project: Project, options: { formalPadsOnly?: boolea
         slotW: slotWH?.w,
         slotH: slotWH?.h,
         slotRect: !!slotWH?.rect,
+        hasFormalPads: geometry.length > 0,
         isKicad,
         holeX,
         holeY,

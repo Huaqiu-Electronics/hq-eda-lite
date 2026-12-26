@@ -226,16 +226,22 @@ export class ClipRegionBool {
     }
   }
 
-  private boolean(op: Exclude<CurveOp, "positive">, subject: Paths64, clip?: Paths64): CurveSet {
+  // 仅用于来源环自交时提取与主轮廓同向的材料，忽略反向回折产生的负绕数。
+  positiveOutline(ring: CurveRing): CurveSet {
+    const subject = this.paths([this.ring(ring, true)]);
+    try { return this.boolean("positive", subject); } finally { subject.delete(); }
+  }
+
+  private boolean(op: CurveOp, subject: Paths64, clip?: Paths64): CurveSet {
     const start = performance.now();
     const m = ClipperRuntime.get(), engine = new m.Clipper64(), tree = new m.PolyPath64();
     try {
       engine.AddSubject(subject);
       if (clip) { if (op === "union") engine.AddSubject(clip); else engine.AddClip(clip); }
-      const kind = op === "union" ? m.ClipType.Union : op === "difference" ? m.ClipType.Difference : m.ClipType.Intersection;
+      const kind = op === "union" || op === "positive" ? m.ClipType.Union : op === "difference" ? m.ClipType.Difference : m.ClipType.Intersection;
       const ready = performance.now();
       this.profile.wasm_input_ms += ready - start;
-      if (!engine.ExecutePoly(kind, m.FillRule.NonZero, tree)) throw new Error("geom.clip_failed");
+      if (!engine.ExecutePoly(kind, op === "positive" ? m.FillRule.Positive : m.FillRule.NonZero, tree)) throw new Error("geom.clip_failed");
       const done = performance.now();
       this.profile.boolean_calls++;
       this.profile.wasm_execute_ms += done - ready;

@@ -22,6 +22,7 @@ import {
   auToMmFlash,
   parseLenAu,
   decodePackedName,
+  isTrue,
   parseLenMm,
   parseProps,
   rd16,
@@ -313,8 +314,22 @@ export function altiumPourIndex(props: PropMap): number | undefined {
   return Number.isSafeInteger(order) ? order : undefined;
 }
 
+/** 显式单位按规则数值直接换算，避免 Gerber 坐标吸附改变阈值。 */
+export function altiumNeckWidthMm(props: PropMap, enabled = isTrue(props.get("REMOVENECKS") ?? ""),
+  defaultUnit: "mm" | "mil" = "mm"): number | undefined {
+  if (!enabled) return undefined;
+  const text = props.get("NECKWIDTHTHRESHOLD")?.trim();
+  const match = text?.match(/^([+]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(mm|cm|mils?|in|inch|inches)?$/i);
+  if (!match) return undefined;
+  const unit = match[2]?.toLowerCase() ?? defaultUnit;
+  const factor = unit === "mm" ? 1 : unit === "cm" ? 10 : unit.startsWith("mil") ? 0.0254 : 25.4;
+  const dbu = Math.round(Number(match[1]) * factor * 1_000_000);
+  return dbu > 0 && dbu <= 0x7fffffff ? dbu / 1_000_000 : undefined;
+}
+
 export function fillAltiumPolyFromProps(props: PropMap, netNames: string[], poly: AltiumPoly): boolean {
   poly.pourIndex = altiumPourIndex(props);
+  poly.neckWidthMm = altiumNeckWidthMm(props);
   poly.name = "";
   poly.netName = "";
   poly.altiumLayer = 1;

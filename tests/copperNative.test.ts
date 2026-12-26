@@ -11,10 +11,22 @@ import { BoxIndex } from "../src/geometry/boxIndex";
 import { CLIP_CHORD_DBU, ClipRegionBool } from "../src/geometry/clipRegionBool";
 import { CopperRingCodec } from "../src/board/copper/ringCodec";
 import { CopperNativeRun } from "../src/board/copper/nativeRun";
+import { OrdinaryCopper } from "../src/board/copper/ordinaryCopper";
 import { CopperPadShape } from "../src/board/copper/padShape";
 import type { CurveSet } from "../src/geometry/curveTypes";
 
 const math = new CurveMath(), bool = new RegionBool(), offset = new CurveOffset();
+test("V5 octagon uses the larger dimension and rounds the radius before rotating vertices", () => {
+  const shape = new CopperPadShape();
+  const pad = { x: 100, y: 200, w: 80, h: 40, angle: 0, shape: "octagon" };
+  const [region] = shape.build(pad);
+  assert.deepEqual(region.outer.map(({ a }) => [a.x, a.y]),
+    [[140, 216], [116, 240], [84, 240], [60, 216], [60, 184], [84, 160], [116, 160], [140, 184]]);
+  assert.deepEqual(shape.build({ ...pad, shape: "octagonal", w: 40, h: 80 }), [region]);
+  assert.deepEqual(shape.build({ ...pad, h: 80 }), [region]);
+  assert.deepEqual(shape.build({ ...pad, angle: 15 })[0].outer[0].a, { x: 143, y: 206 });
+});
+
 function rect(x: number, y: number, w: number, h: number): CurveSet {
   return [{ outer: math.lines([{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }]), holes: [] }];
 }
@@ -151,6 +163,23 @@ test("box index returns all touching candidates in original order", () => {
       box.minY <= query.maxY && box.maxY >= query.minY ? [i] : []);
     assert.deepEqual(index.query(query), expected);
   }
+});
+
+test("derived crossings retry from the plan and persistent crossings fail closed", t => {
+  const plan = { base: rect(0, 0, 1000000, 1000000), board: [], obstacles: [], tracks: [], minWidth: 0 };
+  const publish = OrdinaryCopper.prototype.publish;
+  let failures = 2;
+  const stub = t.mock.method(OrdinaryCopper.prototype, "publish", function (this: OrdinaryCopper) {
+    if (failures-- <= 0) return publish.call(this);
+    return [...rect(100000, 100000, 400000, 400000), ...rect(300000, 300000, 400000, 400000)];
+  });
+  const result = new CopperNativeRun().run(plan);
+  assert.equal(result.report.chord_error_dbu, 50);
+  assert.equal(result.curves.length, 1);
+  assert.equal(stub.mock.callCount(), 3);
+  failures = 10;
+  assert.throws(() => new CopperNativeRun().run(plan), /geom.ring_self_intersection/);
+  assert.equal(stub.mock.callCount(), 6);
 });
 
 test("expanded obstacles are reused only for matching geometry and clearance", () => {

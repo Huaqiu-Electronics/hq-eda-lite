@@ -410,6 +410,8 @@ export interface AltiumRegion {
 export interface AltiumPoly {
   /** AD 铺铜次序，独立于 Region 引用的 Polygon 记录下标。 */
   pourIndex?: number;
+  /** 仅在 Polygon 启用 REMOVENECKS 且阈值有效时提供。 */
+  neckWidthMm?: number;
   name: string;
   netName: string;
   altiumLayer: number;
@@ -510,6 +512,9 @@ export interface AltiumDiffPair {
 }
 
 export interface AltiumRule {
+  netScope?: string;
+  /** OBJECTCLEARANCES 中的对象对，值从 AD 内部单位转换为毫米。 */
+  objectClearances?: Record<string, number>;
   name: string;
   kind: string;
   style: string;
