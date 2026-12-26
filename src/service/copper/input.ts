@@ -240,8 +240,17 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
   const padObstacles = project.rows("component_pin").flatMap(pin => {
     if (isUnplacedOwned(pins.owners, pin.id)) return [];
     const netId = ruleNet(pin.net_id);
-    const projected = cache.projections.get(pin.id) ?? pins.projectPin(pin);
-    cache.projections.set(pin.id, projected);
+    let projected = cache.projections.get(pin.id);
+    if (!projected) {
+      projected = pins.projectPin(pin);
+      // 铺铜轮廓和热焊盘接口均以顺时针为正。只转换本轮私有投影一次，
+      // 不修改世界坐标轮廓或自定义焊盘的局部点变换。
+      for (const pad of projected.pads) {
+        if (pad.shape !== "custom" && !pad.outline?.length && !pad.customPts?.length)
+          pad.angle = -pad.worldAngle;
+      }
+      cache.projections.set(pin.id, projected);
+    }
     // KiCad 的长槽以钻孔中心和自身尺寸定位，不能使用铜盘偏移或最大外径代替。
     const mechanical = !projected.plated && (!projected.isKicad || imported);
     const drill: PadShapeInput | undefined = (mechanical || (imported && projected.isKicad)) && projected.hole > 0 ? {

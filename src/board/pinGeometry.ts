@@ -224,6 +224,8 @@ export function pinGeometry(project: Project, options: { formalPadsOnly?: boolea
           w: Number(g.width_mm) || Number(g.diameter_mm) || 0,
           h: Number(g.height_mm) || Number(g.diameter_mm) || 0,
           angle: padAngle,
+          /** 板级逆时针角（度）。KiCad 入库时已反向，保留原 angle 供旧接口使用。 */
+          worldAngle: isKicad && !isFpt ? -padAngle : padAngle,
           /** 底面封装 is_mirrored；FreePoly AM 旋转补偿用（100 XTAL）。 */
           mirrored: sign < 0,
           /** symbol_pin_def 相对角；与 mirrored 一起决定 FreePoly +180。 */
@@ -274,6 +276,7 @@ export function pinGeometry(project: Project, options: { formalPadsOnly?: boolea
             w: wMm * 1e6,
             h: hMm * 1e6,
             angle,
+            worldAngle: isKicad && !isFpt ? -angle : angle,
             mirrored: sign < 0,
             localRotDeg: Number(def?.rotation_deg || 0),
             shape: normalizePadShape(raw.shape),
