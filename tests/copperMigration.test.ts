@@ -27,6 +27,28 @@ function database() {
   return db;
 }
 
+test("whole-board repour preserves AD split planes and repours ordinary zones", () => {
+  const db = database();
+  try {
+    for (const id of [1, 2, 3, 4]) zone(db, id, box(), {}, 1, id === 3 ? 0 : 1);
+    db.exec(`INSERT INTO project_meta(key,value) VALUES('altium_plane_slots','1=3;4=1');
+      UPDATE copper_pour_geometry SET origin='altium' WHERE pour_id IN (2,3);
+      UPDATE copper_pour SET figure_name='altium_split_plane_4' WHERE id=4;`);
+    const batch = new CopperBatch();
+    batch.run(db, ["1", "2"]);
+    db.exec(`UPDATE copper_pour_geometry SET origin=CASE pour_id WHEN 1 THEN 'altium_split_plane'
+      ELSE 'altium_island' END WHERE geom_role='ACTUAL'`);
+    const planes = () => db.prepare("SELECT CAST(id AS TEXT),generation,origin FROM copper_pour_geometry WHERE pour_id IN (1,2) AND geom_role='ACTUAL' ORDER BY pour_id").all();
+    const before = planes();
+    assert.equal(before.length, 2);
+    assert.equal(batch.list(db, { includeSplitPlanes: true }).length, 4);
+    const ids = batch.list(db).map(z => z.id);
+    assert.deepEqual(ids, ["3", "4"]);
+    assert.equal(batch.run(db, ids).length, 2);
+    assert.deepEqual(planes(), before);
+  } finally { db.close(); }
+});
+
 test("batch source reuse preserves dependency plans and refreshes on the next batch", () => {
   const db = database();
   try {
