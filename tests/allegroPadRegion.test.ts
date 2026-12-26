@@ -1,3 +1,6 @@
+import { padGeometryWriter } from "../src/allegro/write/pads";
+import type { WriteCtx } from "../src/allegro/write/context";
+import { emptyPt } from "../src/allegro/types";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -66,7 +69,7 @@ test("a broken copper contour cannot silently close across missing geometry", ()
   const edges = circularSegment(50);
   edges[6]!.x2++;
   const img = { appendRegionLpc() { assert.fail("unexpected region"); } } as unknown as GerbvImage;
-  assert.throws(() => emitLargePadRegion(img, pad(edges)), /Invalid custom copper pad contour at segment 6/);
+  assert.throws(() => emitLargePadRegion(img, pad(edges)), /Invalid custom pad contour at segment 6/);
 });
 
 test("Allegro asymmetric custom pads rotate around the pin on every layer", () => {
@@ -94,5 +97,43 @@ test("Allegro asymmetric custom pads rotate around the pin on every layer", () =
         }
       }
     }
+  }
+});
+
+test("Allegro 阻焊两面保留原始闭合弧，超出 AM4 容量时可直接输出区域", () => {
+  // 直线链和闭合圆弧共用同一局部坐标，折线采样只能发生在投影阶段。
+  const source = circularSegment(43);
+  const outline = (edges: PadContourEdge[]) => [{ ...emptyPt(), xMm: 1 }, ...edges.map(edge => ({
+    ...emptyPt(), xMm: edge.x2 / 1e6, yMm: edge.y2 / 1e6,
+    radiusMm: edge.rad / 1e6, isArc: edge.st === 2, clockwise: edge.cw,
+  }))];
+  for (const [lid, scope] of [[1000, "Solder_Top"], [1001, "Solder_Bottom"]] as const) {
+    const rows: Record<string, Record<string, string>[]> = {};
+    let id = 0;
+    const edit = {
+      nextId: () => String(++id),
+      addNode() {},
+      table: (name: string) => ({ add: (row: Record<string, string>) => (rows[name] ??= []).push(row) }),
+    };
+    padGeometryWriter({ edit } as unknown as WriteCtx, "77", 0, 1)(lid, scope, {
+      layerIndex: -1, sizeXMm: 1, sizeYMm: 1, figType: 22, outline: outline(source),
+    });
+    const [geom] = rows.pad_geometry!;
+    assert.equal(Number(geom!.layer_id), lid);
+    const edges = loadPadGeometryOuterEdges({ rows: name => rows[name] ?? [] }).get(geom!.id!)!;
+    assert.deepEqual(edges, source);
+    let regions = 0;
+    const img = { appendRegionLpc() { regions++; } } as unknown as GerbvImage;
+    assert.equal(emitLargePadRegion(img, pad(edges)), true);
+    assert.equal(regions, 1);
+
+    // 同一闭合弧恰好满足容量时，使用源坐标生成宏顶点，闭合点不重复计数。
+    padGeometryWriter({ edit } as unknown as WriteCtx, "77", 0, 1)(lid, scope, {
+      layerIndex: -1, sizeXMm: 1, sizeYMm: 1, figType: 22, outline: outline(circularSegment(41)),
+    });
+    const other = rows.pad_geometry![1]!;
+    const lines = loadPadGeometryOuterEdges({ rows: name => rows[name] ?? [] }).get(other.id!)!;
+    assert.equal(lines.length, 50);
+    assert.ok(lines.every(edge => edge.st === 1));
   }
 });

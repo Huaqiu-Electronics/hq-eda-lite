@@ -1,6 +1,6 @@
 /**
  * KiCad 10 Pcbnew Gerber 出图几何：IU=1nm。
- * 圆弧按 CalcArcCenter + ThickArc 重建端点；圆半径取 KiROUND(Distance)。
+ * 圆弧保留源局部整数圆心，按 ThickArc 重建端点；圆半径取 KiROUND(Distance)。
  * 与随包金标 Edge/丝印笔画对齐，不在导出侧改坐标。
  */
 
@@ -255,22 +255,11 @@ export function plotKicadArcMm(
   const ex = mmToIu(x2Mm);
   const ey = mmToIu(y2Mm);
   if (sx === ex && sy === ey) return undefined;
-  let icx: number;
-  let icy: number;
-  let mx = 0;
-  let my = 0;
-  if (mid) {
-    mx = mmToIu(mid.xMm);
-    my = mmToIu(mid.yMm);
-    const c = calcArcCenterIu(sx, sy, mx, my, ex, ey);
-    icx = kiRound(c.x);
-    icy = kiRound(c.y);
-  } else {
-    icx = mmToIu(cxMm);
-    icy = mmToIu(cyMm);
-    mx = sx;
-    my = sy;
-  }
+  // 中点只判扫角，支撑圆已在源局部坐标解析并随图元变换。
+  const icx = mmToIu(cxMm);
+  const icy = mmToIu(cyMm);
+  const mx = mid ? mmToIu(mid.xMm) : sx;
+  const my = mid ? mmToIu(mid.yMm) : sy;
   const startAngle = angleFromVec(sx - icx, sy - icy);
   const endAngle = angleFromVec(ex - icx, ey - icy);
   let angle = endAngle - startAngle;
