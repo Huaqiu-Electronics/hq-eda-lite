@@ -444,28 +444,37 @@ function collectRefdesTexts(
 
 /** 板级工艺字只能由 STR_WRAP 主链和 SGRAPHIC 的双向引用共同证明。 */
 export function boardToolingTexts(data: Buffer, magic: number): Map<number, number> {
+  return boardTextWraps(data,magic,false);
+}
+
+/** 普通 ETCH 与工艺字均按板级包装链读取。02 标志的 ETCH 正文另由轮廓文字扫描器发布。 */
+function boardTextWraps(data: Buffer, magic: number, etch: boolean): Map<number, number> {
   const layout = layoutOf(magic);
   const result = new Map<number, number>();
   if (data.length < 0x94) return result;
   const strings = new Map<number, number>();
   const links = new Map<number, number>();
   // 同键冲突保留为无效记录，不按扫描先后选择。
-  function add(table: Map<number, number>, at: number) {
-    const key = u32(data, at + 4);
+  function add(table: Map<number, number>, at: number, key = u32(data, at + 4)) {
     if (key) table.set(key, table.has(key) ? -1 : at);
   }
   for (let i = 0; i + 12 <= data.length; i += 4) {
-    if ((u32(data, i) & 0xffff) === kTypeSGraphic) add(strings, i);
+    const h = u32(data,i);
+    // ETCH 和 BOARD 可复用正文键。联合成员码与正文键索引，低 32 位为正文键。
+    if ((h & 0xffff) === kTypeSGraphic || (etch && (h & 0xffffff) === 0x060231))
+      add(strings,i,u32(data,i+4)+(etch ? (h >>> 16)*0x100000000 : 0));
   }
   for (let i = 0; i + 12 <= data.length; i += 4) {
     const h = u32(data, i);
     if ((h & 0xffff) === 3) { add(links, i); continue; }
     if ((h & 0xffff) !== kTypeStrWrap || i + layout.wrapSize > data.length) continue;
-    const sg = strings.get(u32(data, i + layout.ptrOff));
-    // 载荷中的同值键必须先通过类别、子类、字符串回指三项校验。
-    if (sg === undefined || sg < 0 || u32(data, sg) !== h + 1 ||
-        u32(data, sg + 8) !== u32(data, i + 4)) continue;
-    add(links, i);
+    const ptr = u32(data,i+layout.ptrOff);
+    const sg = strings.get(ptr+(etch ? (h >>> 16)*0x100000000 : 0));
+    if (!ptr || sg === undefined || sg < 0 || u32(data,sg+4) !== ptr || u32(data,sg+8) !== u32(data,i+4)) continue;
+    const tag = u32(data,sg);
+    // 带标志的字串可连接主链，不能在这里二次出片。
+    if (tag !== h+1 && !(etch && (h & 0xffffff) === 0x060030 && tag === h+0x201)) continue;
+    add(links,i);
   }
   const tail = u32(data, 0x8c);
   let key = u32(data, 0x90);
@@ -475,7 +484,11 @@ export function boardToolingTexts(data: Buffer, magic: number): Map<number, numb
     const at = links.get(key);
     if (!key || at === undefined || at < 0 || seen.has(key)) return new Map();
     seen.add(key);
-    if (u32(data, at) === 0xfa010030) result.set(at, strings.get(u32(data, at + layout.ptrOff))!);
+    const h = u32(data,at);
+    if (etch ? (h & 0xffffff) === 0x060030 : h === 0xfa010030) {
+      const sg = strings.get(u32(data,at+layout.ptrOff)+(etch ? (h >>> 16)*0x100000000 : 0))!;
+      if (u32(data,sg) === h+1) result.set(at,sg);
+    }
     key = u32(data, at + 8);
   }
   return result;
@@ -548,16 +561,19 @@ function collectEtchTexts(
   }
   const out: AllegroText[] = [], boardLabels: AllegroText[] = [];
   if (!etchStrings.size && !boardStrings.size) return out;
+  // 16.x 的定义模板可以含有完整的 ETCH 字串对，唯有板头主链能证明板级归属。
+  const native = (magic >>> 16) === 0x13 ? boardTextWraps(data,magic,true) : undefined;
   const seen = new Set<string>();
   for (let i = 0; i + layout.wrapSize <= data.length; i++) {
     if (data[i] !== kTypeStrWrap || data[i + 1] !== 0) continue;
     const isEtch = data[i + 2] === kClassEtchText;
-    // BOARD GEOMETRY/<铜层名>：头部子类名表条目与铜层同名 → 字落该铜层（47「TOP/BOTTOM」）。
+    // 16.x 的 BOARD 字由胶片链单独解析，此处只映射其它布局。
     const boardCopper = data[i + 2] === kClassBoard ? boardSubToCopper?.get(data[i + 3]!) : undefined;
     if (!isEtch && boardCopper === undefined) continue;
     const sub = isEtch ? data[i + 3]! : boardCopper!;
     if (sub >= copperCount) continue;
-    const sgAt = (isEtch ? etchStrings : boardStrings).get(u32(data, i + layout.ptrOff));
+    const sgAt = isEtch && native ? native.get(i) :
+      (isEtch ? etchStrings : boardStrings).get(u32(data, i + layout.ptrOff));
     if (sgAt === undefined) continue;
     const body = readSgText(data, sgAt, layout.textOff);
     if (!body) continue;
@@ -602,7 +618,8 @@ export function readTexts(board: AllegroBoard, data: Buffer, filmWidths: Readonl
   const refs = collectRefdesTexts(filmWidths, data, board.units, board.magic, fonts);
   const tooling = collectToolingTexts(data, board.units, board.magic, fonts);
   const boardSubToCopper = new Map<number, number>();
-  (board.boardSubNames ?? []).forEach((n, idx) => {
+  // 16.x 以 FILM 成员为准。同名既不能给未选中的层补字，也不能重复发布已选中的字。
+  if ((board.magic & kMagicMask) >= kMagic17) (board.boardSubNames ?? []).forEach((n, idx) => {
     const ci = board.layerNames.findIndex((l) => l.toLowerCase() === n.toLowerCase());
     if (n && ci >= 0) boardSubToCopper.set(idx, ci);
   });

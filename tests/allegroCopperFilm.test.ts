@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { copperFilms } from "../src/allegro/copperFilm";
 import { copperPlotOptions, filmYesFlagsForLayers } from "../src/allegro/artworkSuppress";
+import { AllegroUnits } from "../src/allegro/units";
+import { silkFilm16 } from "../src/allegro/silkFilm16";
 
 const start = 0x100;
 const names = new Map([[41,"plane-a"],[42,"drawing"],[43,"Other"]]);
@@ -78,4 +80,41 @@ test("抑制和热闪替代按原始片名和极性绑定，不能靠子类尾�
     assert.equal(options(s).pins.regularReliefs.size,0);
   }
   assert.deepEqual(filmYesFlagsForLayers(["TOP","SIG9","GND"],new Set(["L2","L3_GND"])),[false,false,false]);
+});
+
+test("铜片图签由完整的成员链决定，内置子类和任意已登记子类可共用", () => {
+  const group = [0xfd01,...copper,0xfc04,0x104];
+  const resolve = (b: Buffer, formats = ["unused","custom"]) => {
+    const board = {comps:[], copperCount:2, plotNegByLayer:[false,true], filmOutlineByLayer:[false,true],
+      drawingSubNames:formats, units:new AllegroUnits(3,1000)};
+    return [...(silkFilm16(b,start,board,new Map(),read(b)).processFilms?.values() ?? [])]
+      .filter(f => f?.use === "etch");
+  };
+  for (const inline of [false,true]) {
+    const films = resolve(fixture([group],inline));
+    assert.equal(films.length,1);
+    assert.equal(films[0]?.copperLayer,1);
+    assert.equal(films[0]?.widthMm,0.75);
+    assert.deepEqual([...films[0]!.boardLayers!],[0xfc04,0x104]);
+  }
+  // 未登记、混层、断链、重复候选和混合图均不得发布部分标签。
+  assert.deepEqual(resolve(fixture([group]),["custom"]),[]);
+  for (const bad of [[group,group],[group,copper],[[...group,0xf709]],[[...group,0x104]],
+      [[0xfd01,0x112,0xc,0x106,0xfc04]],[[...copper,0xfc04]]]) assert.deepEqual(resolve(fixture(bad)),[]);
+  const broken=fixture([group]);
+  broken.writeUInt32LE(0,start+80+5*16+8);
+  assert.deepEqual(resolve(broken),[]);
+});
+
+test("BOARD 与 DRAWING FORMAT 按独立子类表验证并保留完整成员码", () => {
+  const data = fixture([[...copper,0xfd01,0x104,0x201,0xfc04]]);
+  const pick = (boardSubNames: string[]) => {
+    const board = {comps:[], copperCount:2, plotNegByLayer:[false,true], filmOutlineByLayer:[false,true],
+      boardSubNames, drawingSubNames:["A","B","C"], units:new AllegroUnits(3,1000)};
+    const films = silkFilm16(data,start,board,new Map(),read(data)).processFilms;
+    return [...(films?.values() ?? [])].find(f => f?.use === "etch")?.boardLayers;
+  };
+  assert.deepEqual(pick(["A","B","any"]),new Set([0x104,0x201,0xfc04]));
+  assert.equal(pick(["A","B"]),undefined);
+  assert.equal(pick(["A","B",""]),undefined);
 });

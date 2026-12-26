@@ -50,6 +50,7 @@ import type { AllegroUnits } from "./units.js";
 interface PourCand {
   poly: AllegroPoly;
   shapeKey: number;
+  firstVoid: number;
 }
 
 interface OutlinePick {
@@ -159,21 +160,11 @@ function tryVoidCircle(
   const base = node.fileOff;
   const ext0 = segLayout16 ? 64 : 68;
   if (base + ext0 + 16 > data.length) return null;
-  const x0 = i32(data, base + ext0);
-  const y0 = i32(data, base + ext0 + 4);
-  const x1 = i32(data, base + ext0 + 8);
-  const y1 = i32(data, base + ext0 + 12);
-  const cx = node.exactRadius ? node.centerX : 0.5 * (x0 + x1);
-  const cy = node.exactRadius ? node.centerY : 0.5 * (y0 + y1);
-  const rad = Math.hypot(node.sx - cx, node.sy - cy);
-  const radBox = 0.5 * Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0));
-  const useRad = Math.max(rad, radBox);
-  if (useRad < 1) return null;
+  // 原生整圆必须提供有效圆参数。尾部外接框包含描边，不可据此猜中心或半径。
+  if (node.parent !== voidKey || !node.exactRadius || !(node.radiusMm > 0) ||
+      (node.sx === node.centerX && node.sy === node.centerY)) return null;
   const scale = units.rawToMm(1);
-  const cxMm = cx * scale;
-  const cyMm = cy * scale;
-  const radMm = node.exactRadius ? node.radiusMm : useRad * scale;
-  if (!(radMm > 0)) return null;
+  const cxMm = node.centerX * scale, cyMm = node.centerY * scale, radMm = node.radiusMm;
   return voidCircle(cxMm, cyMm, radMm, units.rawToMm(node.width));
 }
 
@@ -187,7 +178,7 @@ function attachVoids(
   // 调用前已隔离重键对象，父形和孔还须属于同一物理层。
   const idx = new Map(pours.map(p => [p.shapeKey, p]));
   if (!idx.size) return 0;
-  let total = 0;
+  const offsets = new Map<number, number>();
   for (let i = 0; i + kVoidSize <= data.length; i += 4) {
     if (data[i] !== kTypeVoid || data[i + 1] !== 0 || data[i + 2] !== kClassEtch) continue;
     const voidKey = u32(data, i + 4);
@@ -195,6 +186,28 @@ function attachVoids(
     const parent = u32(data, i + kVoidParentOff);
     const host = idx.get(parent);
     if (!host || host.poly.layerIndex !== data[i + 3]) continue;
+    // 同类 VOID 重键时，段的父键也无法区分两个孔。
+    offsets.set(voidKey, offsets.has(voidKey) ? -1 : i);
+  }
+  // 先验证整个孔链再发布成员。孤立回指、跨岛跳转和循环不能发布一个碰巧有效的前缀。
+  const linked = new Set<number>();
+  for (const host of pours) {
+    if (!host.firstVoid) continue;
+    const chain = new Set<number>();
+    let key = host.firstVoid;
+    while (key !== host.shapeKey) {
+      const at = offsets.get(key) ?? -1;
+      if (at < 0 || chain.has(key) || u32(data,at+kVoidParentOff) !== host.shapeKey) break;
+      chain.add(key);
+      key = u32(data,at+8);
+    }
+    if (key === host.shapeKey) for (const member of chain) linked.add(member);
+  }
+  let total = 0;
+  // 源文件顺序决定正式孔序号，链表只证明归属。
+  for (const [voidKey,i] of offsets) {
+    if (i < 0 || !linked.has(voidKey)) continue;
+    const host = idx.get(u32(data,i+kVoidParentOff))!;
     // 版本确定首段槽。另一槽可能是恰好与合法键等值的数据。
     const first = u32(data, i + (segLayout16 ? kVoidFirstOff : kVoidFirstAlt));
     if (!first || !findSeg(byKeyArc, first, voidKey)) continue;
@@ -397,7 +410,9 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
       if (pts.length < 3) continue;
       const link = shapeNetLink(data, i, netByBranch);
       if (link.linked) netLinkedKeys.add(key);
-      etch.push({shapeKey:key, poly:{layerIndex:subclass, netName:link.name, sourceKey:key, pts, holes:[]}});
+      // SHAPE 的首孔槽紧邻首段槽之前，16.x 为 +28，17.x 为 +36。
+      etch.push({shapeKey:key, firstVoid:u32(data,i+shapeFirstOff-4),
+        poly:{layerIndex:subclass, netName:link.name, sourceKey:key, pts, holes:[]}});
       continue;
     }
     let minX = ring.xs[0]!;

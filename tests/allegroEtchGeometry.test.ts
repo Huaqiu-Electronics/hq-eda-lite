@@ -59,6 +59,9 @@ test("铜岛与孔要求源端点和尾键同时闭合，不能靠邻近或截�
     assert.equal(ring.arcs[2]!.clockwise,false);
     assert.equal(ring.arcs[2]!.radiusMm,back.radiusMm);
   }
+  // 有旧浮点半径但没有原生圆心的记录，也不能把弧替换成直线或拟合弧。
+  assert.equal(read({...back,exactRadius:false},last),null);
+  assert.equal(read({...back,radiusMm:0},last),null);
   // 一个源单位的内部断口和尾部断口都小于制图闭合容差。
   assert.equal(read({...back,ex:101},last),null);
   assert.equal(read(back,{...last,ey:1}),null);
@@ -115,6 +118,13 @@ test("单弧实铜外环独立挂孔，封装定义、断链和跨父键的单�
   }
   assert.deepEqual(scan([]).map(p=>[p.sourceKey,p.pts.length,p.holes.length]),[[111,5,1]]);
   assert.equal(scan([999]).length,0);
+  // 外接框刻意给出另一半径。圆参数失效时不得反推一个看似可用的热隔离孔。
+  [15000,15000,25000,25000].forEach((v,i)=>put(832+68+4*i,v));
+  assert.equal(scan([])[0]!.holes[0]![1]!.radiusMm,1);
+  const high = data.readUInt32LE(832+60);
+  put(832+60,0);
+  assert.equal(scan([])[0]!.holes.length,0);
+  put(832+60,high);
   put(520,301);
   assert.equal(scan([]).length,0);
   put(520,111); put(524,112);

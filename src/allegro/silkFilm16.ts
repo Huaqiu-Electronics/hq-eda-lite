@@ -1,3 +1,4 @@
+import type { CopperFilm } from "./copperFilm.js";
 import { i32, u32 } from "./buf.js";
 import { readFilmShapes16 } from "./filmShapes16.js";
 import { kSubDesignOut } from "./scanLimits.js";
@@ -127,11 +128,6 @@ export function processFilm16(codes: ReadonlySet<number>, names: readonly string
   const board = (name: string) => content.find(c => (c & 255) === 1 && names?.[c >>> 8] === name);
   const matches = (...required: (number | undefined)[]) => content.length === required.length &&
     required.every(c => c !== undefined && content.includes(c));
-  // 铜片中的 DRAWING FORMAT 是附加绘图，不能替代原有走线、铺铜和板框。
-  for (let layer=0; layer<copperCount; layer++) {
-    if (matches(layer*256+6,layer*256+12,layer*256+18))
-      return { use:"etch", onBottom:false, copperLayer:layer };
-  }
   // PIN 物理层从零编号，底层取原叠层的最后一层。
   const bottomPin = (copperCount - 1) * 256 + 0x0c;
   if (matches(board("PLACEMENT_TOP"),0xfd0a,0x000c,0xfd09,0xfb09,0xf709))
@@ -159,7 +155,7 @@ export function chain(data: Buffer, table: Index, root: number, first: number, n
 
 /** Native16 artwork uses a film list, a per-film layer list and separate placed symbol chains. */
 export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard, "comps" | "units" | "copperCount" | "plotNegByLayer" | "filmOutlineByLayer"> & Partial<Pick<AllegroBoard, "boardSubNames" | "drawingSubNames" | "manufacturingSubNames" | "packageSubNames">>,
-                           widths: Map<string, number>) {
+                           widths: Map<string, number>, copper: readonly (CopperFilm | undefined)[] = []) {
   const placed = new Set(board.comps.map(c => c.key).filter(Boolean));
   // 坐标或对象数组内也可能存在 0x2D 和相同实例键，必须同时指向已验证的 COMP。
   const compKeys = new Map<number,number>();
@@ -198,6 +194,16 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
   // 原生铜片内嵌名称占 20 字节。只对已核验的记录布局读取零宽文字的笔宽。
   const layout = u32(data,0) & 0xffffff00;
   const penOffset = [0x130200,0x130c00,0x131000].includes(layout) ? 36 : layout === 0x131500 ? 24 : 0;
+  // 铜片和图签共用同一份选择结果及原始笔宽，不能从被排除的同层候选借用成员。
+  for (const [copperLayer,film] of copper.entries()) {
+    const formats = film?.drawingFormats;
+    if (!film || !formats?.length || copperLayer >= board.copperCount) continue;
+    // 内置子类有固定编号。用户子类必须全部登记，不能只发布可识别的子集。
+    if (!formats.every(c => (c & 255) === 1 ? board.boardSubNames?.[c >>> 8] :
+        (c >>> 8) >= 0xf9 || board.drawingSubNames?.[c >>> 8])) continue;
+    processFilms.set("etch/"+copperLayer,{ use:"etch", onBottom:false, copperLayer,
+      process:true, boardLayers:new Set(formats), widthMm:board.units.rawToMm(film.width) });
+  }
   const etchWidths = new Map<number,number>();
   for (const film of chain(data, films, u32(data,0xac), u32(data,0xb0))) {
     const group = u32(data,film+12), at = groups.get(group) ?? -1;
@@ -217,10 +223,9 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
     if (target) {
       const id = [target.use, target.onBottom, target.placementAll, target.copperLayer].join("/");
       // 内嵌名称布局的工艺笔宽在 +36，字符串键布局在 +24。
-      const offset = target.use === "etch" ? widthOffset : penOffset;
-      if (!offset || film+offset+4 > data.length) continue;
-      const raw = i32(data,film+offset);
-      const boardLayers = target.use === "etch" ? new Set([...codes].filter(c => (c & 255) === 4)) : codes;
+      if (!penOffset || film+penOffset+4 > data.length) continue;
+      const raw = i32(data,film+penOffset);
+      const boardLayers = codes;
       if (target.use === "dimension") {
         fabrication.push({...target, process:true, boardLayers, widthMm:board.units.rawToMm(raw)});
         continue;

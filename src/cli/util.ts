@@ -17,13 +17,24 @@ export function ensureExt(file: string, ext: string, label: string): string {
   return a;
 }
 
-export function writeAtomicFile(dest: string, data: string | Buffer): void {
+/** Publish a complete file. A hard link publishes without replacing an existing destination. */
+export function writeAtomicFile(
+  dest: string, data: string | Buffer | Iterable<string>, overwrite = true,
+): void {
   const out = absPath(dest);
   fs.mkdirSync(path.dirname(out), { recursive: true });
   const tmp = out + "." + randomUUID() + ".tmp";
   try {
-    fs.writeFileSync(tmp, data);
-    fs.renameSync(tmp, out);
+    const fd = fs.openSync(tmp, "wx");
+    try {
+      // Large text exports may exceed the JavaScript engine's single-string limit.
+      const chunks = typeof data === "string" || Buffer.isBuffer(data) ? [data] : data;
+      for (const chunk of chunks) fs.writeFileSync(fd, chunk);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (overwrite) fs.renameSync(tmp, out);
+    else fs.linkSync(tmp, out);
   } finally {
     try {
       fs.rmSync(tmp, { force: true });

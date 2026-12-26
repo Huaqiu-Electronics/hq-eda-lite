@@ -380,3 +380,5 @@ CLI 与 REST 转换逻辑同源；CLI **不**经过 HTTP。
 ## 10. 版本
 
 见 [package.json](./package.json) 的 `version`，以及 [RELEASE_NOTES.md](./RELEASE_NOTES.md)。
+
+导出 KiCad PCB：`hqpcb-lite-cli hqpcb-kicad Board.hqpcb Board.kicad_pcb`，也支持 `.hqpcbx` 输入。

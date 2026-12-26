@@ -254,7 +254,7 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
   }
   // Graphics and text share the completed layer map from either source layout.
   const widths = artworkLineWidths(absolute);
-  const film = native16 ? silkFilm16(data, objectStart, board, widths) : undefined;
+  const film = native16 ? silkFilm16(data, objectStart, board, widths, films) : undefined;
   board.gfx = readGfx(board, data, widths, film?.silkFaces);
   readTexts(board, data, widths);
   if (allegro17) projectFilms172(data,objectStart,board);

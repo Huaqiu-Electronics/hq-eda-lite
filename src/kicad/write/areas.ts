@@ -1,3 +1,5 @@
+import { kicadUnionMm } from "../kicadClipperSync";
+import { assembleRingsMm, decodeFillRings } from "../fillRings";
 import { zonePolygons } from "./zonePolygons";
 import { CurveMath } from "../../geometry/curveMath";
 import type { KicadArc, KicadBoard, KicadLine, KicadPt } from "../types";
@@ -124,7 +126,8 @@ function writeContour(
   if (ring.length >= 2) {
     const a = ring[0];
     const b = ring[ring.length - 1];
-    if (Math.hypot(a.xMm - b.xMm, a.yMm - b.yMm) < 1e-6) {
+    // 按落库的整数端点判闭合，保留恰好 1 nm 的真实末边。
+    if (mmToStore(a.xMm) === mmToStore(b.xMm) && mmToStore(a.yMm) === mmToStore(b.yMm)) {
       if (b.isArc) closeArc = b;
       ring = ring.slice(0, -1);
     }
@@ -162,9 +165,15 @@ export function writeNonCopperZone(
   sourceLayer: string,
   rings: KicadPt[][],
 ): void {
-  for (const ring of rings) {
-    // KiCad PlotZone 按 filled_polygon 自接触割线整环 G36，不拆桥再 cut-in。
-    // 拆桥后重切会在外缘插入新顶点（0328 Mask 1px 边条约 0.68 mm²）。
+  // 与 V5 共用阻焊面的存储契约。完整解码后再写入，孔只属于直接外环。
+  const mask = layerId === LAYER.SoldermaskTop || layerId === LAYER.SoldermaskBottom;
+  const islands = rings.flatMap((outer) => {
+    if (!mask) return [{ outer, holes: [] }];
+    const parts = decodeFillRings(outer);
+    if (!parts) throw new Error("KiCad 阻焊填充的往返边无法解为有效闭环");
+    return parts;
+  });
+  for (const { outer, holes } of islands) {
     const id = ctx.board.nextId("area_figure", TBL.AreaFigure);
     ctx.board.table("area_figure").add({
       id,
@@ -172,7 +181,7 @@ export function writeNonCopperZone(
       figure_type: "0",
       figure_name: /paste/i.test(sourceLayer)
         ? "kicad_paste_zone"
-        : /mask/i.test(sourceLayer)
+        : mask
           ? "kicad_mask_zone"
           : "kicad_silk_zone",
       geometry_type: "4",
@@ -182,7 +191,8 @@ export function writeNonCopperZone(
       is_filled: "1",
     });
     ctx.board.addNode(id);
-    writeContour(ctx, id, ring, 1, 0);
+    writeContour(ctx, id, outer, 1, 0);
+    holes.forEach((hole, i) => writeContour(ctx, id, hole, 2, i + 1));
     ctx.stats.filledWritten++;
   }
 }
@@ -299,7 +309,7 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard, purpose: "edit" | "ge
 
   // filled polys → area（含 Edge.Cuts 上 fill yes 的开槽/切口，须 G36 实心而非描边环）。
   // 丝印/铜自交 poly：金标 Fracture 为多外环或外环+孔（048 logo:trnx_logo F.Cu）；
-  // Edge/cache 不拆。孔走 contour_type=2 → %LPC*%。
+  // Edge/cache 不拆。铜图形的孔只归属当前外环。
   for (const poly of src.polys) {
     if (!poly.filled || poly.pts.length < 3) continue;
     const onEdge = /edge\.cuts/i.test(poly.layer);
@@ -311,14 +321,21 @@ export function writeAreas(ctx: WriteCtx, src: KicadBoard, purpose: "edit" | "ge
     const onCu = /(^|[.])Cu$/i.test(poly.layer);
     const onMask = /mask/i.test(poly.layer);
     const onPaste = /paste/i.test(poly.layer);
-    // 非 cache 填充 poly：KiCad PlotShape 一律 Fracture。自交环拆成多岛；弧边先离散再判交。
-    const islands =
-      (onSilk || onCu || onMask || onPaste) && !poly.isRenderCache && !onEdge && !poly.holes?.length
-        ? fractureFilledPoly(poly.pts)
-        : null;
-    const chunks: { outer: KicadPt[]; holes: KicadPt[][] }[] = islands?.length
-      ? islands
-      : [{ outer: poly.pts, holes: poly.holes || [] }];
+    // KiCad PlotShape 对每个直线铜图形独立求非零绕数并集，简单外环也需规范绕向。
+    // 不把矩形、原生弧段、缓存铜区或已有孔关系的面转成直线多边形。
+    const shape = !poly.isRenderCache && !onEdge && !poly.holes?.length;
+    let chunks = [{ outer: poly.pts, holes: poly.holes || [] }];
+    if (shape && onCu && !poly.fromRect && !poly.pts.some(p => p.isArc)) {
+      // 扫描已翻转 Y，先恢复 KiCad 板坐标。布尔运算完成后再翻回宿主坐标。
+      const paths = kicadUnionMm(poly.pts.map(p => ({ x: p.xMm, y: -p.yMm })), []);
+      const islands = assembleRingsMm(paths.map(r => r.map(p => ({ xMm: p.x, yMm: -p.y }))));
+      if (!islands) throw new Error("KiCad 铜图形的外环与孔无法分组");
+      // 空并集表示退化或折返抵消，不能再写回原始点列。
+      chunks = islands;
+    } else if (shape && (onSilk || onCu || onMask || onPaste)) {
+      const parts = fractureFilledPoly(poly.pts);
+      if (parts?.length) chunks = parts;
+    }
     for (const chunk of chunks) {
       const figId = ctx.board.nextId("area_figure", TBL.AreaFigure);
       // EdgeCutout / render_cache / 普通填充共用 area_figure 段表。

@@ -222,6 +222,8 @@ export function walkSegRing(
     seen.add(key);
     const node = findSeg(map, key, shapeKey);
     if (!node) break;
+    // 原生铜区不能把损坏的圆弧降为直线，或从旧格式浮点槽推测弧心。
+    if (copper && node.isArc && (!node.exactRadius || !(node.radiusMm > 0))) return null;
     let sx = node.sx;
     let sy = node.sy;
     let ex = node.ex;

@@ -682,9 +682,10 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
         layer_id: String(layerId),
         origin_x_mm: String(dbu(ox)),
         origin_y_mm: String(dbu(oy)),
-        font_family: useTtf ? face : "StrokeSans",
+        // KiCad 无 face 时的正式字库是 Newstroke；显式标识供 V5 重开和其它读取端使用。
+        font_family: useTtf ? face : "StrokeNewstroke",
         font_type: useTtf ? "truetype" : "stroke",
-        stroke_font: useTtf ? "" : "sansserif",
+        stroke_font: useTtf ? "" : "newstroke",
         is_use_ttfonts: useTtf ? "1" : "0",
         is_bold: text.bold ? "1" : "",
         is_italic: text.italic ? "1" : "",
