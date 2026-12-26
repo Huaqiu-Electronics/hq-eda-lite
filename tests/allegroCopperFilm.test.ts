@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { copperFilms } from "../src/allegro/copperFilm";
+import { emptyPt, type AllegroGfx } from "../src/allegro/types";
+import { copperFilms, resolveOutlinePens } from "../src/allegro/copperFilm";
 import { copperPlotOptions, filmYesFlagsForLayers } from "../src/allegro/artworkSuppress";
 import { AllegroUnits } from "../src/allegro/units";
 import { silkFilm16 } from "../src/allegro/silkFilm16";
@@ -97,6 +98,18 @@ test("铜片图签由完整的成员链决定，内置子类和任意已登记�
     assert.equal(films[0]?.widthMm,0.75);
     assert.deepEqual([...films[0]!.boardLayers!],[0xfc04,0x104]);
   }
+  // 角标和图签可独立于 OUTLINE 组成完整的板外图形，成员次序不影响归属。
+  for (const codes of [[0xfa01, ...copper, 0xfc04], [0xfc04, ...copper, 0xfa01]]) {
+    const result = resolve(fixture([codes]));
+    assert.equal(result.length, 1);
+    assert.equal(result[0]!.copperLayer, 1);
+    assert.deepEqual(result[0]!.boardLayers, new Set([0xfa01, 0xfc04]));
+    const withBar = resolve(fixture([[...codes, 0xfc01]]));
+    assert.deepEqual(withBar[0]?.boardLayers, new Set([0xfa01, 0xfc04, 0xfc01]));
+    assert.deepEqual(resolve(fixture([[...codes, 0x201]])), []);
+    assert.deepEqual(resolve(fixture([[...codes, 0xfa01]])), []);
+  }
+  assert.deepEqual(resolve(fixture([[0xfa01, ...copper]])), []);
   // 未登记、混层、断链、重复候选和混合图均不得发布部分标签。
   assert.deepEqual(resolve(fixture([group]),["custom"]),[]);
   for (const bad of [[group,group],[group,copper],[[...group,0xf709]],[[...group,0x104]],
@@ -117,4 +130,35 @@ test("BOARD 与 DRAWING FORMAT 按独立子类表验证并保留完整成员码"
   assert.deepEqual(pick(["A","B","any"]),new Set([0x104,0x201,0xfc04]));
   assert.equal(pick(["A","B"]),undefined);
   assert.equal(pick(["A","B",""]),undefined);
+});
+
+test("不同铜片的板框按各自制片笔宽展开，保留显式宽度、开链和闭合弧", () => {
+  const b = fixture([[0xfd01, 18, 12, 6], [0xfd01, ...copper]]);
+  const films = read(b);
+  const first = emptyPt(), end = { ...emptyPt(), xMm: 3 };
+  const close = { ...emptyPt(), isArc: true, cxMm: 1.5, radiusMm: 1.5, clockwise: true };
+  const shape = { layerIndex: 0xfd, netName: "", holes: [], lineWidthMm: 0, pts: [first, end, close] };
+  const explicit = { ...shape, lineWidthMm: 0.2, pts: [first, end] };
+  const board = { units: new AllegroUnits(3, 1000), gfx: [] as AllegroGfx[],
+    filmOutlineByLayer: [true, true], filmOutlines: [shape, explicit] };
+  // 同宽仍走共享路径，不能重复落图。
+  resolveOutlinePens(board, films);
+  assert.equal(board.gfx.length, 0);
+  assert.deepEqual(board.filmOutlineByLayer, [true, true]);
+  b.writeUInt32LE(125, start + 256 + 24);
+  resolveOutlinePens(board, read(b));
+  assert.deepEqual(board.gfx.map(p => [p.layerIndex, p.widthMm, p.closed]),
+    [[0, 0.75, true], [0, 0.2, false], [1, 0.125, true], [1, 0.2, false]]);
+  assert.deepEqual(board.gfx[0]!.pts, [end, close]);
+  assert.deepEqual(board.gfx[1]!.pts, [first, end]);
+  assert.deepEqual(board.filmOutlineByLayer, [false, false]);
+  assert.deepEqual(shape.pts, [first, end, close]);
+  resolveOutlinePens(board, read(b));
+  assert.equal(board.gfx.length, 4);
+  // 明示零宽不绘制未定义笔宽，但仍应保留指定线宽。
+  board.gfx.length = 0;
+  board.filmOutlineByLayer = [true, true];
+  b.writeUInt32LE(0, start + 256 + 24);
+  resolveOutlinePens(board, read(b));
+  assert.deepEqual(board.gfx.map(p => [p.layerIndex, p.widthMm]), [[0, 0.75], [0, 0.2], [1, 0.2]]);
 });

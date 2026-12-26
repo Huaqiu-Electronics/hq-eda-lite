@@ -199,7 +199,7 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
     const formats = film?.drawingFormats;
     if (!film || !formats?.length || copperLayer >= board.copperCount) continue;
     // 内置子类有固定编号。用户子类必须全部登记，不能只发布可识别的子集。
-    if (!formats.every(c => (c & 255) === 1 ? board.boardSubNames?.[c >>> 8] :
+    if (!formats.every(c => (c & 255) === 1 ? c === 0xfa01 || c === 0xfc01 || board.boardSubNames?.[c >>> 8] :
         (c >>> 8) >= 0xf9 || board.drawingSubNames?.[c >>> 8])) continue;
     processFilms.set("etch/"+copperLayer,{ use:"etch", onBottom:false, copperLayer,
       process:true, boardLayers:new Set(formats), widthMm:board.units.rawToMm(film.width) });

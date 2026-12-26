@@ -1,3 +1,4 @@
+import { positionDbu } from "./position.js";
 import { LayerType } from "../../kicad/layers.js";
 import { V5_LAYER_TYPE } from "../../board/v5Layers.js";
 import { copperLayerId, mmToStore } from "../layers.js";
@@ -43,8 +44,9 @@ function writeRingSegments(ctx: WriteCtx, ring: AllegroPt[], contourId: string):
     };
     if (edge.isArc && edge.radiusMm > 0) {
       row.segment_type = "2";
-      row.cx = String(mmToStore(edge.cxMm));
-      row.cy = String(mmToStore(edge.cyMm));
+      // 圆形开窗与同源过孔必须使用相同的中心量化，半径仍为尺寸。
+      row.cx = String(positionDbu(ctx.src.units, edge.cxMm));
+      row.cy = String(positionDbu(ctx.src.units, edge.cyMm));
       row.radius = String(mmToStore(edge.radiusMm));
       row.clockwise = edge.clockwise ? "1" : "0";
     }

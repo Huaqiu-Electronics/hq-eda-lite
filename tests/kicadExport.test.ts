@@ -63,3 +63,49 @@ test("exports editable KiCad PCB from text and SQLite inputs without duplicating
   assert.equal(pad.roundRatio, 0.25);
   assert.deepEqual([pad.xMm, pad.yMm], [orig.footprints[0].pads[0].xMm, orig.footprints[0].pads[0].yMm]);
 });
+
+test("exports resolved fabrication geometry and zone fills in KiCad coordinates", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hqpcb-kicad-fabrication-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const source = path.join(dir, "geometry.kicad_pcb");
+  const input = path.join(dir, "geometry.hqpcbx");
+  const output = path.join(dir, "exported.kicad_pcb");
+
+  fs.writeFileSync(source, `(kicad_pcb (version 20240108) (generator "export_test")
+    (general (thickness 1.6))
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+    (setup (pad_to_mask_clearance 0.055) (solder_mask_min_width 0.08) (tenting front))
+    (net 1 "GND")
+    (footprint "Test:Geometry" (at 7 5) (layer "F.Cu")
+      (pad "1" thru_hole oval (at 0 0 90) (size 1.4 1.8) (drill 0.7 (offset 0.12 0.24)) (layers "*.Cu" "*.Mask") (net 1 "GND"))
+      (pad "" np_thru_hole circle (at 2 0) (size 1.8 1.8) (drill 1.8) (layers "*.Cu" "*.Mask"))
+      (pad "2" smd rect (at 0 3) (size 2 1) (layers "F.Cu" "F.Paste") (solder_paste_margin -0.1) (net 1 "GND"))
+      (pad "3" smd rect (at 2 3) (size 1 1) (layers "F.Cu"))
+      (pad "" smd rect (at 4 3) (size 1 0.5) (layers "B.Paste")))
+    (via (at 5 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1) (tenting (front no) (back yes)))
+    (gr_text "Back" (at 15 10) (layer "B.SilkS")
+      (effects (font (size 1.4 0.9) (thickness 0.15)) (justify mirror)))
+    (zone (net 1) (net_name "GND") (layer "F.Cu") (hatch edge 0.5)
+      (connect_pads (clearance 0.2)) (min_thickness 0.25)
+      (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3))
+      (polygon (pts (xy 12 2) (xy 15 2) (xy 15 4) (xy 12 4)))
+      (filled_areas_thickness no)
+      (filled_polygon (layer "F.Cu") (pts (xy 12 2) (xy 15 2) (xy 15 4) (xy 12 4))))
+  )`);
+
+  convertKicadPcbToHqpcbx({ kicadPath: source, hqpcbxPath: input });
+  exportProjectToKicad({ input, output });
+  const pcb = fs.readFileSync(output, "utf8");
+
+  // Plotting must not stroke the saved zone border or invent openings on copper-only pads.
+  assert.match(pcb, /\(filled_areas_thickness no\) \(filled_polygon/);
+  assert.match(pcb, /\(setup \(pad_to_mask_clearance 0\.055\) \(solder_mask_min_width 0\.08\) \(tenting front\)\)/);
+  assert.match(pcb, /\(via .*\(tenting \(front no\) \(back yes\)\)\)/);
+  assert.match(pcb, /\(pad "1" thru_hole oval .*\(offset 0\.12 0\.24\)\) \(layers "\*\.Cu"/);
+  assert.match(pcb, /\(pad "" np_thru_hole circle/);
+  assert.match(pcb, /\(pad "2" smd rect .*\(layers "F\.Cu"\) \(net/);
+  assert.match(pcb, /\(pad "" smd rect \(at 0 3\) \(size 1\.8 0\.8\) \(layers "F\.Paste"\)\)/);
+  assert.match(pcb, /\(pad "3" smd rect .*\(layers "F\.Cu"\)\)/);
+  assert.match(pcb, /\(pad "" smd rect \(at 4 3\) \(size 1 0\.5\) \(layers "B\.Paste"\)\)/);
+  assert.match(pcb, /\(gr_text "Back" \(at 15 10\).*\(size 1\.4 0\.9\)/);
+});

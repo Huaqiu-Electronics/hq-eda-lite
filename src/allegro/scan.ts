@@ -35,7 +35,7 @@ import { readTexts } from "./textScan.js";
 import { readTracks } from "./trackScan.js";
 import { loadAuditStackup } from "./auditStackup.js";
 import { artworkLineWidths, readCopperPlotOptions } from "./artworkSuppress.js";
-import { copperFilms } from "./copperFilm.js";
+import { copperFilms, resolveOutlinePens } from "./copperFilm.js";
 import { AllegroImportError, type AllegroBoard } from "./types.js";
 import { AllegroUnits } from "./units.js";
 import { readVias } from "./viaScan.js";
@@ -354,6 +354,8 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
       for (const label of texts) board.texts.push({ ...label, use, filmMember16:true, placementAll, ...page });
     }
   }
+  // 独立工艺片解析后，仅剩未发布的铜层使用共享板框。
+  if (native16) resolveOutlinePens(board, films);
   // 制片声明只决定层选择，文字归属已由板级 STR_WRAP 链核实。
   if (!board.texts.some(t => t.use === "tooling")) board.filmToolingByLayer.fill(false);
   board.notes.push(

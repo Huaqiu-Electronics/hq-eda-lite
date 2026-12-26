@@ -4,7 +4,7 @@
  */
 function kicadExportTables() {
   return [
-    "project_meta", "layer", "layer_stack_template", "layer_stack", "constraint_net", "object_node",
+    "project_meta", "global", "layer", "layer_stack_template", "layer_stack", "constraint_net", "object_node",
     "trace_path", "trace_segment", "via", "padstack_def", "pad_geometry", "drill_geometry",
     "component_instance", "component_pin", "symbol_pin_def", "pad_geometry_contour",
     "pad_geometry_contour_segment", "graphic_path", "graphic_path_segment", "graphic_label",
@@ -69,6 +69,20 @@ function ownerOf(ctx, id) {
     seen.add(parent);
     parent = ctx.parents.get(parent);
   }
+}
+
+function plotSetup(rows) {
+  const globals = new Map(data(rows, "global").map(row => [row.key, row.value]));
+  const get = key => globals.get("kicad.plot." + key);
+  const numeric = (key, value) => value != null && value !== "" && Number.isFinite(Number(value))
+    ? " (" + key + " " + Number(value) + ")" : "";
+  const tenting = get("via_tenting");
+  const defaultTenting = ["front", "back", "front back", "none"].includes(tenting) ? tenting
+    : get("viasonmask") === "1" ? "none" : "front back";
+  const maskClearance = Number(get("pad_to_mask_clearance")) || 0;
+  const tokens = numeric("pad_to_mask_clearance", maskClearance) +
+    numeric("solder_mask_min_width", get("solder_mask_min_width") || globals.get("kicad.solder_mask_min_width"));
+  return { defaultTenting, maskClearance, kicadImported: globals.has("kicad.plot.viasonmask"), section: "(setup" + tokens + " (tenting " + defaultTenting + "))" };
 }
 
 function boardLayers(rows) {
@@ -287,8 +301,17 @@ function exportVias(ctx, rows) {
     }
     const through = (start === "F.Cu" && end === "B.Cu") || (start === "B.Cu" && end === "F.Cu");
     const type = Number(row.ismicro) ? " micro" : through ? "" : " blind";
+    const isTented = (value, face) => value == null || value === ""
+      ? ctx.defaultTenting.includes(face) : Number(value) === 1;
+    const front = isTented(row.is_tented_top, "front");
+    const back = isTented(row.is_tented_bottom, "back");
+    const followsBoard = front === ctx.defaultTenting.includes("front") &&
+      back === ctx.defaultTenting.includes("back");
+    // In a via override an omitted side inherits the board setting.
+    const override = followsBoard ? "" :
+      " (tenting (front " + (front ? "yes" : "no") + ") (back " + (back ? "yes" : "no") + "))";
     return "(via" + type + " " + at(point(row.x_mm, row.y_mm)) + " (size " + mm(diameter) + ") (drill " +
-      mm(hole) + ") (layers " + quote(start) + " " + quote(end) + ") (net " + netOf(ctx, row).id + "))";
+      mm(hole) + ") (layers " + quote(start) + " " + quote(end) + ") (net " + netOf(ctx, row).id + ")" + override + ")";
   });
 }
 
@@ -311,49 +334,19 @@ function padShape(pad) {
   return ["rect", "rect", "circle", "roundrect", "oval", "custom"][Number(pad.geometry_type)] || "rect";
 }
 
-function padLayers(ctx, pads, p, side, hole, npth, tech) {
-  if (npth) return ["*.Cu", "*.Mask"];
-  if (hole && !tech.length) return ["*.Cu", "*.Mask"];
-  const layers = new Set(pads.map(g => layerOf(ctx, g.layer_id)).filter(Boolean));
-  if (hole && layers.size <= 2) layers.add("*.Cu");
-  for (const layer of tech) layers.add(layer);
-  if (!hole && !tech.length) {
-    const face = layerOf(ctx, p.layer_id) === "B.Cu" ? "B" : layerOf(ctx, p.layer_id) === "F.Cu" ? "F" : side;
-    layers.add(face + ".Mask");
-    layers.add(face + ".Paste");
-  }
-  // Filter after iteration. Qt and Node differ when a Set is modified mid-iteration.
-  return Array.from(layers).filter(layer => !layers.has("*.Cu") || layer.slice(-3) !== ".Cu");
+function padDimensions(row) {
+  const w = Number(row.width_mm || row.diameter_mm) || 0;
+  return [w, Number(row.height_mm || row.diameter_mm) || w];
 }
 
-function exportPad(ctx, owner, pin) {
-  const def = ctx.pinDefs.get(pin.symbol_pin_def_id);
-  if (!def) return "";
-  const stack = ctx.stacks.get(def.padstack_def_id) || {};
-  const [pads, drill] = stackGeometry(ctx, def.padstack_def_id);
-  const side = Number(owner.is_mirrored) ? "B" : "F";
-  const copper = pads.filter(g => Number(g.pad_use_type) === 1 && /[.]Cu$/.test(layerOf(ctx, g.layer_id) || ""));
-  const tech = pads.filter(g => [1, 2].includes(Number(g.pad_use_type)))
-    .map(g => layerOf(ctx, g.layer_id)).filter(layer => /[.](Mask|Paste)$/.test(layer || ""));
-  const p = copper.find(g => layerOf(ctx, g.layer_id) === side + ".Cu") || copper[0];
-  const hole = Number(drill && drill.diameter_mm || 0);
-  const slot = hole && Number(drill.slot_width_mm) > 0 && Number(drill.slot_height_mm) > 0;
-  const mechanical = Number(pin.is_mechanical) || Number(def.is_mechanical);
-  const nonPlated = hole && (Number(stack.drill_type) === 2 || (mechanical && !p));
-  if (!p && !hole) { ctx.notes.add("Pins without pad geometry were omitted."); return ""; }
-  const shapeRow = p || {geometry_type: slot ? 4 : 2};
+function encodePadShape(ctx, shapeRow, hole, pinNumber) {
   let shape = padShape(shapeRow);
-  let w = Number(shapeRow.width_mm || shapeRow.diameter_mm || (slot && drill.slot_width_mm) || hole);
-  let h = Number(shapeRow.height_mm || shapeRow.diameter_mm || (slot && drill.slot_height_mm) || hole);
-  if (!(w > 0 && h > 0)) throw new Error("Pad has invalid dimensions: " + def.pin_number);
-  const layers = padLayers(ctx, copper, shapeRow, side, hole, nonPlated, tech);
-  const angle = -Number(owner.angle_deg || 0) - Number(def.rotation_deg || 0);
-  const location = localPoint(owner, point(pin.abs_x_mm, pin.abs_y_mm));
-  const offsetX = Number(shapeRow.offset_x_mm) || 0, offsetY = Number(shapeRow.offset_y_mm) || 0;
+  let [w, h] = padDimensions(shapeRow);
+  if (!(w > 0 && h > 0)) throw new Error("Pad has invalid dimensions: " + pinNumber);
   let round = "", primitives = "";
   if (shape === "roundrect") {
     const ratio = Math.min(0.5, Math.max(0, Number(shapeRow.corner_radius_mm) / Math.min(w, h) || 0));
-    if (ratio) round = " (roundrect_rratio " + ratio.toFixed(6) + ")";
+    if (ratio) round = " (roundrect_rratio " + ratio.toFixed(10) + ")";
     else shape = "rect";
   }
   if (shape === "custom") {
@@ -383,19 +376,98 @@ function exportPad(ctx, owner, pin) {
     primitives = rings.filter(r => !r.hole).map(r => "(gr_poly " +
       pointList(cutHoles(r.points, rings.filter(holeRing => holeRing.hole).map(holeRing => holeRing.points))) +
       " (width 0) (fill yes))").join(" ");
-    if (!primitives) throw new Error("Custom pad is missing its outline: " + def.pin_number);
+    if (!primitives) throw new Error("Custom pad is missing its outline: " + pinNumber);
     // Anchor is deliberately small. The explicit outline defines the physical copper.
     w = h = Math.min(w, h, Math.max(hole, 1000));
     primitives = " (options (clearance outline) (anchor circle)) (primitives " + primitives + ")";
   }
-  const drillToken = !hole ? "" : " (drill " + (slot
-    ? "oval " + mm(drill.slot_width_mm) + " " + mm(drill.slot_height_mm) : mm(hole)) +
-    (offsetX || offsetY ? " (offset " + xy([-offsetX, -offsetY]) + ")" : "") + ")";
+  return { shape, size: "(size " + mm(w) + " " + mm(h) + ")", details: round + primitives };
+}
+
+/** Keep standard openings on the electrical pad when its shape produces the
+ * authored opening. An independent aperture carries any remaining geometry. */
+function matchingAperture(ctx, copper, opening, layer, hole) {
+  const [w, h] = padDimensions(copper);
+  const [openW, openH] = padDimensions(opening);
+  const similar = (a, b) => Math.abs(a - b) <= 2;
+  if ((Number(copper.offset_x_mm) || 0) !== (Number(opening.offset_x_mm) || 0) ||
+      (Number(copper.offset_y_mm) || 0) !== (Number(opening.offset_y_mm) || 0)) return false;
+  const grow = layer.slice(-5) === ".Mask" ? ctx.maskClearance : 0;
+  const shape = padShape(copper);
+  if (shape === "custom") return false;
+  const radius = Number(copper.corner_radius_mm || 0);
+  // KiCad rounds square corners when a positive mask clearance expands them.
+  const expectedShape = shape === "rect" && grow > 0 ? "roundrect" : shape;
+  const expectedRadius = expectedShape === "roundrect" ? Math.max(0, radius + grow) : 0;
+  return similar(w + 2 * grow, openW) && similar(h + 2 * grow, openH) &&
+    expectedShape === padShape(opening) && similar(expectedRadius, Number(opening.corner_radius_mm || 0)) &&
+    (hole || !(Number(copper.offset_x_mm) || Number(copper.offset_y_mm)));
+}
+
+function exportPad(ctx, owner, pin) {
+  const def = ctx.pinDefs.get(pin.symbol_pin_def_id);
+  if (!def) return [];
+  const stack = ctx.stacks.get(def.padstack_def_id) || {};
+  const [pads, drill] = stackGeometry(ctx, def.padstack_def_id);
+  const side = Number(owner.is_mirrored) ? "B" : "F";
+  const copper = pads.filter(g => Number(g.pad_use_type) === 1 && /[.]Cu$/.test(layerOf(ctx, g.layer_id) || ""));
+  const p = copper.find(g => layerOf(ctx, g.layer_id) === side + ".Cu") || copper[0];
+  const hole = Number(drill && drill.diameter_mm || 0);
+  const slot = hole && Number(drill.slot_width_mm) > 0 && Number(drill.slot_height_mm) > 0;
+  const mechanical = Number(pin.is_mechanical) || Number(def.is_mechanical);
+  const nonPlated = hole && (Number(stack.drill_type) === 2 || mechanical);
+  const drillW = slot ? Number(drill.slot_width_mm) : hole;
+  const drillH = slot ? Number(drill.slot_height_mm) : hole;
+  const name = nonPlated ? "" : def.pin_number;
+  const angle = -Number(owner.angle_deg || 0) - Number(def.rotation_deg || 0);
+  const location = localPoint(owner, point(pin.abs_x_mm, pin.abs_y_mm));
+  const shapeRow = p || {geometry_type: slot ? 4 : 2, width_mm: drillW, height_mm: drillH};
+  const offsetX = Number(shapeRow.offset_x_mm) || 0, offsetY = Number(shapeRow.offset_y_mm) || 0;
+  const copperLayers = Array.from(new Set(copper.map(g => layerOf(ctx, g.layer_id))));
+  const layers = hole && ctx.stack.every(layer => copperLayers.includes(layer)) ? ["*.Cu"] : copperLayers;
+  const apertures = [];
+  const tech = pads.filter(g => [1, 2].includes(Number(g.pad_use_type)) &&
+    /[.](Mask|Paste|SilkS)$/.test(layerOf(ctx, g.layer_id) || ""));
+  for (const opening of tech) {
+    const layer = layerOf(ctx, opening.layer_id);
+    const [w, h] = padDimensions(opening);
+    if (!(w > 0 && h > 0)) continue;
+    if ((p || hole) && matchingAperture(ctx, shapeRow, opening, layer, hole)) {
+      if (!layers.includes(layer)) layers.push(layer);
+      continue;
+    }
+    // A fabrication-layer-only pad retains asymmetrical or custom apertures
+    // without adding copper, acquiring a net, or reapplying the board clearance.
+    const spec = encodePadShape(ctx, opening, hole, def.pin_number);
+    const off = point(opening.offset_x_mm, opening.offset_y_mm);
+    const radians = Number(def.rotation_deg || 0) * Math.PI / 180;
+    const center = [location[0] + off[0] * Math.cos(radians) + off[1] * Math.sin(radians),
+      location[1] - off[0] * Math.sin(radians) + off[1] * Math.cos(radians)];
+    apertures.push('(pad "" smd ' + spec.shape + " " + at(center, angle) + " " + spec.size +
+      " (layers " + quote(layer) + ")" + spec.details + ")");
+  }
+  if (!p && !hole) {
+    if (!apertures.length) ctx.notes.add("Pins without pad geometry were omitted.");
+    return apertures;
+  }
+  if (!tech.length && !ctx.kicadImported) {
+    if (hole) {
+      if (!layers.length) layers.push("*.Cu");
+      layers.push("*.Mask");
+    } else {
+      const face = layerOf(ctx, p.layer_id) === "B.Cu" ? "B" : layerOf(ctx, p.layer_id) === "F.Cu" ? "F" : side;
+      layers.push(face + ".Mask", face + ".Paste");
+    }
+  }
+  const spec = encodePadShape(ctx, shapeRow, hole, def.pin_number);
+  const drillToken = !hole ? "" : " (drill " + (slot ? "oval " + mm(drillW) + " " + mm(drillH) : mm(hole)) +
+    (offsetX || offsetY ? " (offset " + xy([offsetX, offsetY]) + ")" : "") + ")";
   const net = netOf(ctx, pin);
   const type = nonPlated ? "np_thru_hole" : hole ? "thru_hole" : "smd";
-  return "(pad " + quote(nonPlated ? "" : def.pin_number) + " " + type + " " + shape + " " + at(location, angle) +
-    " (size " + mm(w) + " " + mm(h) + ")" + drillToken + " (layers " + layers.map(quote).join(" ") + ")" +
-    (net.id && !nonPlated ? " (net " + net.id + " " + quote(net.name) + ")" : "") + round + primitives + ")";
+  const primary = "(pad " + quote(name) + " " + type + " " + spec.shape + " " + at(location, angle) +
+    " " + spec.size + drillToken + " (layers " + layers.map(quote).join(" ") + ")" +
+    (net.id && !nonPlated ? " (net " + net.id + " " + quote(net.name) + ")" : "") + spec.details + ")";
+  return [primary].concat(apertures);
 }
 
 function sortedEdges(segments, suffix, source) {
@@ -403,17 +475,17 @@ function sortedEdges(segments, suffix, source) {
     .map(row => edge(row, suffix, source));
 }
 
-function labelText(row) {
-  const extra = json(row.properties_json);
+function labelText(row, extra) {
   const height = Number(extra.sizeYMm) * 1e6 || Number(row.font_size_mm) || Number(row.text_height_mm) || 1000000;
-  const width = Number(extra.sizeXMm) * 1e6 || height;
+  const width = Number(extra.sizeXMm || extra.charWidthMm) * 1e6 || height;
   const thickness = Number(row.stroke_width_mm) || 150000;
   const horizontal = extra.hAlign || row.text_align;
   const vertical = extra.vAlign || row.text_baseline;
   const justify = [horizontal === "left" || horizontal === "right" ? horizontal : "",
     vertical === "top" || vertical === "bottom" ? vertical : "",
     Number(row.is_mirrored) || extra.kicadMirror ? "mirror" : ""].filter(Boolean).join(" ");
-  return "(effects (font (size " + mm(width) + " " + mm(height) + ") (thickness " + mm(thickness) + ")" +
+  const face = extra.kicadFace || (Number(row.is_use_ttfonts) ? row.font_family : "");
+  return "(effects (font" + (face ? " (face " + quote(face) + ")" : "") + " (size " + mm(height) + " " + mm(width) + ") (thickness " + mm(thickness) + ")" +
     (Number(row.is_bold) ? " bold" : "") + (Number(row.is_italic) ? " italic" : "") + ")" +
     (justify ? " (justify " + justify + ")" : "") + ")";
 }
@@ -478,9 +550,12 @@ function graphics(ctx, rows) {
     if (!row.text) return [];
     const property = owner && Number(row.is_designator) ? "Reference" : owner && Number(row.is_comment) ? "Value" : "";
     const key = property ? "property " + quote(property) : prefix + "text" + (owner ? " user" : "");
-    const suffix = Number(row.rotation_deg || 0);
-    return ["(" + key + " " + quote(row.text) + " " + at(p(point(row.origin_x_mm, row.origin_y_mm)), suffix) +
-      " (layer " + quote(layer) + ") " + labelText(row) + ")"];
+    const extra = json(row.properties_json);
+    // Both importers add half a turn for HQ's mirrored text convention.
+    const angle = Number(row.rotation_deg || 0) - (extra.kicadMirror ? 180 : 0);
+    const knockout = Number(row.is_inverted) ? " knockout" : "";
+    return ["(" + key + " " + quote(row.text) + " " + at(p(point(row.origin_x_mm, row.origin_y_mm)), angle) +
+      " (layer " + quote(layer) + knockout + ") " + labelText(row, extra) + ")"];
   });
   return items;
 }
@@ -520,15 +595,15 @@ function exportFootprints(ctx, rows) {
           quote(side + ".Fab") + ") (effects (font (size 1 1) (thickness 0.15)) hide))");
       }
     }
-    items.push(...(assigned.get(owner.id) || []).map(pin => exportPad(ctx, owner, pin)).filter(Boolean));
+    for (const pin of assigned.get(owner.id) || []) items.push(...exportPad(ctx, owner, pin));
     fps.push("(footprint " + quote(owner.package_name || "HQPCB:Footprint") + " (layer " + quote(side + ".Cu") + ") " +
       at(point(owner.x_mm, owner.y_mm), -Number(owner.angle_deg || 0)) + "\n    " + items.join("\n    ") + "\n  )");
   }
   for (const pin of free) {
     const owner = {x_mm: pin.abs_x_mm, y_mm: pin.abs_y_mm, is_mirrored: layerOf(ctx, pin.layer_from_id) === "B.Cu" ? "1" : "0"};
-    const pad = exportPad(ctx, owner, pin);
-    if (pad) fps.push("(footprint \"HQPCB:Standalone_Pad\" (layer " + quote(Number(owner.is_mirrored) ? "B.Cu" : "F.Cu") +
-      ") " + at(point(owner.x_mm, owner.y_mm)) + " " + pad + ")");
+    const pads = exportPad(ctx, owner, pin);
+    if (pads.length) fps.push("(footprint \"HQPCB:Standalone_Pad\" (layer " + quote(Number(owner.is_mirrored) ? "B.Cu" : "F.Cu") +
+      ") " + at(point(owner.x_mm, owner.y_mm)) + " " + pads.join(" ") + ")");
   }
   return fps;
 }
@@ -589,9 +664,11 @@ function exportZones(ctx, rows, points) {
       ctx.notes.add("Copper pours without an exportable boundary were omitted.");
       return [];
     }
+    // Cached HQ polygons already contain the full outline. KiCad otherwise adds a
+    // stroke of min_thickness when reading a zone without the format marker.
     return boundary.map((ring, i) => "(zone (net " + net.id + ") (net_name " + quote(net.name) +
       ") (layer " + quote(layer) + ") " + zoneSettings(row, fill.length > 0) + " (polygon " +
-      pointList(ring) + ")" + (i === 0 ? fill.map(r => " (filled_polygon (layer " + quote(layer) + ") " +
+      pointList(ring) + ")" + (i === 0 && fill.length ? " (filled_areas_thickness no)" + fill.map(r => " (filled_polygon (layer " + quote(layer) + ") " +
         pointList(r) + ")").join("") : "") + ")");
   });
 }
@@ -602,9 +679,11 @@ function exportZones(ctx, rows, points) {
  */
 function exportKicadBoard(rows, copperPoints) {
   const stack = boardLayers(rows);
+  const setup = plotSetup(rows);
   const components = byId(data(rows, "component_instance"));
   // QJSEngine and Node share the serializer. Avoid object spread in the embedded engine.
-  const ctx = Object.assign({}, stack, { components, nets: netTable(rows), parents: objectParents(rows), notes: new Set(),
+  const ctx = Object.assign({}, stack, { components, defaultTenting: setup.defaultTenting,
+    maskClearance: setup.maskClearance * 1e6, kicadImported: setup.kicadImported, nets: netTable(rows), parents: objectParents(rows), notes: new Set(),
     footprintItems: new Map(Array.from(components.keys(), id => [id, []])),
     pinDefs: byId(data(rows, "symbol_pin_def")), stacks: byId(data(rows, "padstack_def")),
     padContours: group(data(rows, "pad_geometry_contour"), r => r.pad_geometry_id),
@@ -616,7 +695,7 @@ function exportKicadBoard(rows, copperPoints) {
   const thickness = material.reduce((sum, r) => sum + (Number(r.thickness) || 0), 0) || 1.6;
   const boardGraphics = graphics(ctx, rows);
   const sections = ["(general (thickness " + Number(thickness.toFixed(6)) + "))", '(paper "A4")',
-    stack.definitions, "(setup (pad_to_mask_clearance 0))", ...ctx.nets.declarations,
+    stack.definitions, setup.section, ...ctx.nets.declarations,
     ...boardGraphics, ...exportFootprints(ctx, rows), ...exportTracks(ctx, rows), ...exportVias(ctx, rows),
     ...exportZones(ctx, rows, copperPoints || {})];
   // Keep large boards in chunks through publication, avoiding a single engine-sized string.

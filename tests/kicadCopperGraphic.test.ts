@@ -148,3 +148,32 @@ for (const route of ["lite", "v5"]) {
     assert.deepEqual(points.sort(), [[12,-2],[12,-8],[18,-2],[18,-8]].map(p => p.map(x => x*1e6)).sort());
   });
 }
+
+
+for (const route of ["lite", "v5"]) {
+  test(`${route} 同心实心铜圆与独立描边环都出图，重复实心图形保留重数`, {
+    skip: route === "v5" && !process.env.HQPCB_CLI,
+  }, t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-cu-circles-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const kicadPath = path.join(dir, "circles.kicad_pcb");
+    const hqpcbxPath = path.join(dir, "circles.hqpcbx");
+    fs.writeFileSync(kicadPath, `(kicad_pcb (version 20240108) (generator pcbnew)
+      (layers (0 "F.Cu" signal) (31 "B.Cu" signal)) (setup) (net 0 "")
+      (footprint "Marker" (layer "F.Cu") (at 10 20 90)
+        (fp_circle (center 0 0) (end 1 0) (stroke (width 0.2) (type solid)) (fill none) (layer "F.Cu"))
+        (fp_circle (center 0 0) (end 0.5 0) (stroke (width 0) (type solid)) (fill solid) (layer "F.Cu"))
+        (fp_circle (center 0 0) (end 0.5 0) (stroke (width 0) (type solid)) (fill solid) (layer "F.Cu"))))`);
+    if (route === "lite") convertKicadForGerber({ kicadPath, hqpcbxPath });
+    else execFileSync(process.env.HQPCB_CLI!, ["convert", kicadPath, hqpcbxPath], { timeout: 60000 });
+    const project = loadProject(hqpcbxPath);
+    const disks = project.rows("area_figure").filter(r => r.figure_name === "kicad_filled_circle");
+    assert.equal(disks.length, 2);
+    assert.ok(disks.every(r => Number(r.diameter_mm) === 1_000_000));
+    const {files} = projectToGerberFiles(project);
+    const copper = files.find(f => f.name === "CopperTop.GTL")!.data.toString();
+    assert.match(copper, /C,0\.500000\*/);
+    assert.match(copper, /C,0\.200000\*/);
+    assert.equal((copper.match(/G02X/g) ?? []).length, 6);
+  });
+}

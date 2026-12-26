@@ -573,7 +573,9 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
     let poly: Polyline | null = null;
     if (gt === 2 && fig.diameter > 0) {
       const key = `${lid}:${Math.round(fig.ox)}:${Math.round(fig.oy)}`;
-      if (circlePathKeys.has(key)) {
+      // KiCad import stores a filled circle only as an area, and an
+      // independent outline as a path. A shared centre is not an identity.
+      if (!fromKicad && circlePathKeys.has(key)) {
         emittedFigs.add(figId);
         continue;
       }
