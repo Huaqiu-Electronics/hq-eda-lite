@@ -3,7 +3,7 @@ import Clipper from "../kicadToVenus/vendor/clipper.cjs";
 import { cellInt } from "../../orm";
 import { pinGeometry } from "../board/pinGeometry";
 import {
-  allegroClearObround, canFlashHole, emitPlaneHoleFlash, planeFlashFromHole, type PourFlash,
+  allegroCircleHole, allegroClearObround, canFlashHole, isOutlineOffset, emitPlaneHoleFlash, planeFlashFromHole, type PourFlash,
 } from "./gerbvPourApertures";
 import { chainSegments, type SegInput } from "./geomSample";
 import { pourLpcOptsFromProfile } from "./gerberExportProfile";
@@ -15,7 +15,7 @@ import {
   fillRegionWithHoleSegs,
 } from "./gerbvShapeGeometry";
 import type { GerbvSession } from "./gerbvSession";
-import { projectPhotoplotOutline, renderPhotoplotWindows } from "./gerbvPhotoplot";
+import { projectPhotoplotOutline, renderPhotoplotWindows, solderPadFrame } from "./gerbvPhotoplot";
 
 /** 按铺铜正式段表绘制铜区，保留焊盘及过孔后续使用的铜区索引。 */
 export function renderGerbvCopperPours(context: GerbvSession) {
@@ -284,6 +284,11 @@ export function renderGerbvCopperPours(context: GerbvSession) {
     }
   }
   const circleFromSegs = (segs: SegInput[]): PourHole["circle"] | undefined => {
+    // 岛内判定与制片共用完整圆的判据，不能让局部同心弧覆盖热桥。
+    if (exportProfile.vendor === "allegro") {
+      const circle = allegroCircleHole(segs);
+      return circle ? { cx: circle.x, cy: circle.y, r: circle.w / 2 } : undefined;
+    }
     const arcs = segs.filter((s) => (s.st | 0) === 2 && Number(s.rad) > 0);
     if (arcs.length < 3) return undefined;
     const r0 = Number(arcs[0]!.rad);
@@ -600,6 +605,9 @@ export function renderGerbvCopperPours(context: GerbvSession) {
   }
 
   // 仅共边的矩形开窗随相邻 DARK 完成后曝光，其余矩形维持内联顺序。
+  // 导入器已将板框和 ACTUAL 分别落成正式段。闭合板框的等距外扩保留为区域，
+  // 不把轮廓重新量化为一个中心点和两项光圈尺寸。负片及其它来源维持原路径。
+  const frame = exportProfile.vendor === "allegro" ? solderPadFrame(proj) : undefined;
   const pendingRects = new Map<number, PourFlash[]>();
   for (const [index, { rid, lid, outers, holes }] of prepared.entries()) {
     // Altium 负片平面：仍跳过正片铺铜（开窗走 AD 规则路径）。
@@ -639,6 +647,10 @@ export function renderGerbvCopperPours(context: GerbvSession) {
           (exportProfile.vendor === "allegro" ? allegroClearObround(hs) : null);
         if (!flash || !canFlashHole(img, flash)) polyHoles.push(hs);
         else if (flash.shape === "rect" && exportProfile.vendor === "allegro") {
+          if (frame && isOutlineOffset(hs, frame)) {
+            polyHoles.push(hs);
+            continue;
+          }
           const at = rectClearIndex(hs, prepared, index);
           const list = pendingRects.get(at) ?? [];
           list.push(flash);

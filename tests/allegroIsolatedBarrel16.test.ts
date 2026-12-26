@@ -56,3 +56,47 @@ test("保留未用盘、其它岛、同网走线、非整圆和 DYNAMIC 都不�
     assert.equal(b.pads[0]!.layerGeometries[0]!.suppressRegular, undefined, String(edit));
   }
 });
+
+test("两条半圆的公共直径是辅助弦，实际直边和弧才是边界", () => {
+  // 整数勾股数组覆盖水平、垂直与斜直径。独立按半平面和距离验证。
+  for (const [x,y] of [[5,0],[0,5],[3,4],[3,-4],[-4,-3]]) {
+    for (const clockwise of [false,true]) {
+      const disk = [[x,y],[-x,-y],[x,y]].map(([xMm,yMm]) => ({
+        ...emptyPt(), xMm, yMm, isArc: true, radiusMm: 5, clockwise,
+      }));
+      // 去掉最后半圆，沿真实直径返回起点。
+      const cap = disk.map((p,i) => ({...p,isArc:i === 1}));
+      for (let a=-6; a<=6; ++a) for (let b=-6; b<=6; ++b) {
+        const d = a*a + b*b;
+        const side = (x*b-y*a)*(clockwise ? -1 : 1);
+        const inDisk = d === 25 ? undefined : d < 25;
+        const inCap = side === 0 && d <= 25 ? undefined : side > 0 && inDisk;
+        for (const ring of [disk,disk.slice(0,2)])
+          assert.equal(ringContainsPin(ring,a*1e6,b*1e6),inDisk);
+        assert.equal(ringContainsPin(cap,a*1e6,b*1e6),inCap);
+      }
+    }
+  }
+});
+
+test("双弧孔的圆心按所属岛选槽，内嵌同网铜岛可恢复热连接", () => {
+  const b = source();
+  const island = b.pours[0]!;
+  island.holes = [[hole[0]!,hole[2]!,hole[4]!]];
+  resolveThermalPins(b);
+  assert.equal(b.pads[0]!.layerGeometries[0]!.suppressRegular,true);
+
+  // 负片同网引脚位于第一岛的内孔时仅激活避让槽。
+  for (const nested of [false,true]) {
+    const board = source();
+    board.plotNegByLayer[1] = true;
+    board.pours[0]!.holes = island.holes;
+    if (nested) board.pours.push({...island,pts:island.holes[0]!,holes:[]});
+    const layer = board.pads[0]!.layerGeometries[0]!;
+    layer.thermal = {key:27,rings:[outer],x:0,y:0};
+    resolveThermalPins(board);
+    const result = board.pads[0]!.layerGeometries[0]!;
+    assert.equal(!!result.thermalConnected,nested);
+    assert.equal(!!result.antipadActive,!nested);
+  }
+});

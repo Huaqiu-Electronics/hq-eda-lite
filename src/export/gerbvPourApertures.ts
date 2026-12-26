@@ -69,20 +69,60 @@ export function allegroRectHole(segs: SegInput[]): PourFlash | null {
   return rect ? { x: rect.cx, y: rect.cy, w: rect.w, h: rect.h, shape: "rect" } : null;
 }
 
-/** Existing circular aperture paths shared by positive and negative planes.
- * Allegro four-edge VOID rectangles currently flash as CLEAR R. Same-directory
- * gold uses CLEAR R on most films; 36/37 inner films plot one 33.02 x 17.78 mm
- * opening as LPC G36. A same-size R versus G36 raster differs at 2540 DPI.
+/**
+ * 板框与孔都由四条轴向直边闭合。只有四条对应边在整数 DBU 上有相同的
+ * 正外扩量时，孔才是该板框的等距外轮廓。不能仅按中心、外包或尺寸认定。
  */
+export function isOutlineOffset(
+  segs: SegInput[],
+  frame: { minX: number; minY: number; maxX: number; maxY: number },
+): boolean {
+  if (!axisAlignedRectMmFromSegs(segs)) return false;
+  const xs = segs.map(e => e.x1), ys = segs.map(e => e.y1);
+  const distance = frame.minX - Math.min(...xs);
+  return distance > 0 && Math.max(...xs) - frame.maxX === distance &&
+    frame.minY - Math.min(...ys) === distance && Math.max(...ys) - frame.maxY === distance;
+}
+
+/**
+ * ACTUAL 只有在整条边界是同一个圆时才能改用圆光圈。
+ * 热焊盘窄桥插入的直边、回折或异心弧必须留在原轮廓中。
+ */
+export function allegroCircleHole(segs: readonly SegInput[]): PourFlash | null {
+  const first = segs[0];
+  if (!first || first.cw == null) return null;
+  const { cx, cy, rad, cw } = first;
+  if (cx == null || cy == null || rad == null || rad <= 0 ||
+      ![cx, cy, rad].every(Number.isSafeInteger)) return null;
+
+  // 正式圆弧的圆心、半径定义支撑圆。源端点按板单位取整，只用于确定方向和角区间。
+  const half = (x: number, y: number) => y > 0 || (y === 0 && x > 0) ? 0 : 1;
+  let turns = 0;
+  for (let i = 0; i < segs.length; ++i) {
+    const a = segs[i]!, next = segs[(i + 1) % segs.length]!;
+    if (a.st !== 2 || a.cx !== cx || a.cy !== cy || a.rad !== rad || a.cw !== cw ||
+        a.x2 !== next.x1 || a.y2 !== next.y1) return null;
+    const x = a.x1 - cx, y = a.y1 - cy, u = a.x2 - cx, v = a.y2 - cy;
+    if (![x, y, u, v].every(Number.isSafeInteger) || (!x && !y)) return null;
+    // 按极角顺序计算跨越 +X 射线的次数，半开区间使切分点落在轴上时只计一次。
+    const side = half(x, y) - half(u, v);
+    const cross = BigInt(x) * BigInt(v) - BigInt(y) * BigInt(u);
+    if (!side && !cross) return null;
+    if ((side ? side > 0 : cross < 0n) !== cw) turns++;
+  }
+  if (turns !== 1) return null;
+  return { x: mm(cx), y: mm(cy), w: mm(2 * rad), h: mm(2 * rad), shape: "circle" };
+}
+
+/** 光圈候选只描述孔本身，正片的板框等距轮廓由调用方保留原段。 */
 export function planeFlashFromHole(
   segs: SegInput[],
   { exportProfile, sampleOpts }: Pick<GerbvSession, "exportProfile" | "sampleOpts">,
 ): PourFlash | null {
-  if (segs.length < 3) return null;
   if (exportProfile.vendor === "allegro") {
-    const rect = allegroRectHole(segs);
-    if (rect) return rect;
+    return allegroRectHole(segs) ?? allegroCircleHole(segs);
   }
+  if (segs.length < 3) return null;
   const arcs = segs.filter((s) => (s.st | 0) === 2 && Number(s.rad) > 0);
   // Native16 via antipads are typically 3–4 arc rings; keep complex cutouts as LPC.
   if (arcs.length < 3 || segs.length > 12) return null;

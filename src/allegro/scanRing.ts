@@ -203,13 +203,14 @@ function centerFromChord(
 
 /** 从父对象声明的首段沿 next 访问。返回的 xs、ys、arcs 按同一索引对齐。
  * 首项是起点，后续项携带进入该点的边属性。
- * 链遍历结束不代表几何闭合，调用方应独立检查端点。
+ * 铜岛和孔要求原坐标逐段相接且首尾闭合，制图路径仍由调用方检查端点。
  */
 export function walkSegRing(
   first: number,
   shapeKey: number,
   map: SegMap,
   units: AllegroUnits,
+  copper = false,
 ): { xs: number[]; ys: number[]; arcs: AllegroPt[] } | null {
   const xs: number[] = [];
   const ys: number[] = [];
@@ -233,9 +234,12 @@ export function walkSegRing(
     } else {
       const lx = xs[xs.length - 1]!;
       const ly = ys[ys.length - 1]!;
-      const d1 = Math.abs(sx - lx) + Math.abs(sy - ly);
-      const d2 = Math.abs(ex - lx) + Math.abs(ey - ly);
-      if (d2 < d1) {
+      // 只有共享端点才能连接铜段。禁止用距离选择一个端点填平断口。
+      const forward = sx === lx && sy === ly;
+      if (copper && !forward && (ex !== lx || ey !== ly)) return null;
+      const reverse = copper ? !forward :
+        Math.abs(ex - lx) + Math.abs(ey - ly) < Math.abs(sx - lx) + Math.abs(sy - ly);
+      if (reverse) {
         const tx = sx;
         sx = ex;
         ex = tx;
@@ -289,6 +293,9 @@ export function walkSegRing(
     arcs.push(attr);
     key = node.next;
   }
+  // 无效尾键或子循环不能被截成一个碰巧闭合的岛。单段整圆由 VOID 分支处理。
+  if (copper && (xs.length < 3 || (key !== shapeKey && key !== 0) ||
+      xs[0] !== xs.at(-1) || ys[0] !== ys.at(-1))) return null;
   if (xs.length < 2) return null;
   return { xs, ys, arcs };
 }

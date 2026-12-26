@@ -127,6 +127,25 @@ export function shapeNetLink(data: Buffer, at: number, netByBranch: ReadonlyMap<
   return { name: netByBranch.get(parent) ?? "", linked: netByBranch.has(parent) };
 }
 
+/** 单条原生 ARC 也可构成实铜外环。保留原起点、方向和描边，孔仍按独立 VOID 链挂接。 */
+export function etchCircle(node: SegNode, owner: number, units: AllegroUnits): AllegroPt[] | undefined {
+  if (!node.isArc || !node.exactRadius || !(node.radiusMm > 0) || node.parent !== owner ||
+      (node.next !== owner && node.next !== 0) || node.sx !== node.ex || node.sy !== node.ey) return;
+  let dx = node.sx - node.centerX, dy = node.sy - node.centerY;
+  if (!dx && !dy) return;
+  const first = { ...emptyPt(), xMm: units.rawToMm(node.sx), yMm: units.rawToMm(node.sy) };
+  const arc = { ...first, isArc:true, clockwise:node.clockwise, widthMm:units.rawToMm(node.width),
+    cxMm:units.rawToMm(node.centerX), cyMm:units.rawToMm(node.centerY), radiusMm:node.radiusMm };
+  const pts = [first], sign = node.clockwise ? -1 : 1;
+  // 在源单位中旋转半径向量，避免先将圆心舍入至整数，也不把圆弧离散成折线。
+  for (let j = 1; j < 4; j++) {
+    [dx,dy] = [-sign*dy, sign*dx];
+    pts.push({ ...arc, xMm:units.rawToMm(node.centerX+dx), yMm:units.rawToMm(node.centerY+dy) });
+  }
+  pts.push(arc);
+  return pts;
+}
+
 function tryVoidCircle(
   data: Buffer,
   node: SegNode,
@@ -180,8 +199,8 @@ function attachVoids(
     const first = u32(data, i + (segLayout16 ? kVoidFirstOff : kVoidFirstAlt));
     if (!first || !findSeg(byKeyArc, first, voidKey)) continue;
     let hole: AllegroPt[] = [];
-    const ring = walkSegRing(first, voidKey, byKeyArc, units);
-    if (ring && isClosedRing(ring.xs, ring.ys, units)) {
+    const ring = walkSegRing(first, voidKey, byKeyArc, units, true);
+    if (ring) {
       hole = makePolyPts(ring.xs, ring.ys, ring.arcs, units, true);
     } else {
       const arc = findSeg(byKeyArc, first, voidKey);
@@ -343,36 +362,38 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
     // 对齐 V5 readRing：先试混合段图（byKeyArc），失败再试纯直线（byKey）。
     // 不可在 arcs 缺首段时直接 reject——板框/ETCH 真环可能只在 lines 图可闭合
     //（41 L8 缺岛；BOARD 坏弧断链）。
-    let ring = findSeg(arcs, first, key)
-      ? walkSegRing(first, key, arcs, units)
+    const copper = layerClass === kClassEtch;
+    if (copper && board.fpDefKeys.has(u32(data, i + kShapeParentOff))) continue;
+    const head = findSeg(arcs, first, key);
+    const circle = copper && head ? etchCircle(head, key, units) : undefined;
+    let ring = head && !circle
+      ? walkSegRing(first, key, arcs, units, copper)
       : null;
-    let ringOk = !!ring && isClosedRing(ring.xs, ring.ys, units);
+    let ringOk = !!ring && (copper || isClosedRing(ring.xs, ring.ys, units));
     if (
-      !ringOk &&
+      !circle && !ringOk &&
       (layerClass === kClassBoard || layerClass === kClassEtch) &&
       findSeg(lines, first, key)
     ) {
-      ring = walkSegRing(first, key, lines, units);
-      ringOk = !!ring && isClosedRing(ring.xs, ring.ys, units);
+      ring = walkSegRing(first, key, lines, units, copper);
+      ringOk = !!ring && (copper || isClosedRing(ring.xs, ring.ys, units));
     }
-    if (!ringOk) {
+    if (!circle && !ringOk) {
       rejectedOpen++;
       continue;
     }
     // 正式铜岛先于板框选取处理。原生弧的端点跨度不能表示岛的面积。
     if (layerClass === kClassEtch) {
-      if (board.fpDefKeys.has(u32(data, i + kShapeParentOff))) continue;
-      const {xs,ys,arcs: edges} = ring;
-      if (xs[0] !== xs.at(-1) || ys[0] !== ys.at(-1)) continue;
-      // 只对纯直线环检查原始坐标的零面积退化。
-      if (!edges.some(p => p.isArc)) {
+      // 整圆走正式线弧写入路径。只对纯直线环检查原始坐标的零面积退化。
+      if (ring && !ring.arcs.some(p => p.isArc)) {
+        const {xs,ys} = ring;
         let twiceArea = 0n;
         for (let j = 1; j < xs.length; ++j) {
           twiceArea += BigInt(xs[j-1]!)*BigInt(ys[j]!) - BigInt(ys[j-1]!)*BigInt(xs[j]!);
         }
         if (twiceArea === 0n) continue;
       }
-      const pts = makePolyPts(xs, ys, edges, units, true);
+      const pts = circle ?? makePolyPts(ring!.xs, ring!.ys, ring!.arcs, units, true);
       if (pts.length < 3) continue;
       const link = shapeNetLink(data, i, netByBranch);
       if (link.linked) netLinkedKeys.add(key);

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { etchRectangle } from "../src/allegro/polyScan.js";
+import type { AllegroBoard } from "../src/allegro/types.js";
+import { etchCircle, etchRectangle, readPours } from "../src/allegro/polyScan.js";
 import { AllegroUnits } from "../src/allegro/units.js";
 import { mmToStore } from "../src/allegro/layers.js";
 import { walkSegRing, type SegNode } from "../src/allegro/scanRing.js";
@@ -35,4 +36,87 @@ test("ETCH FRECT uses the first corner as anchor, including for negative angles"
   assert.equal(etchRectangle(data,0,units,false)![2]!.xMm,4);
   data.writeInt32LE(1000,36);
   assert.equal(etchRectangle(data,0,units,true),undefined);
+});
+
+test("铜岛与孔要求源端点和尾键同时闭合，不能靠邻近或截断拼接", () => {
+  const units = new AllegroUnits(1, 100);
+  const line = (sx:number, sy:number, ex:number, ey:number, next:number): SegNode => ({
+    sx, sy, ex, ey, next, parent:81, width:0, fileOff:0,
+    isArc:false, clockwise:false, exactRadius:false, centerX:0, centerY:0, radiusMm:0,
+  });
+  // 第二条段逆向存储，接续时必须同时翻转弧方向，圆心和半径不变。
+  const back = { ...line(0,100,100,0,13), isArc:true, exactRadius:true,
+    clockwise:true, radiusMm:units.rawToMm(100) };
+  const last = line(0,100,0,0,81);
+  function read(second:SegNode, tail:SegNode) {
+    return walkSegRing(11,81,new Map([[11,[line(0,0,100,0,12)]],
+      [12,[second]],[13,[tail]]]),units,true);
+  }
+  for (const next of [81,0]) {
+    const ring = read(back,{...last,next})!;
+    assert.deepEqual(ring.xs,[0,100,0,0]);
+    assert.deepEqual(ring.ys,[0,0,100,0]);
+    assert.equal(ring.arcs[2]!.clockwise,false);
+    assert.equal(ring.arcs[2]!.radiusMm,back.radiusMm);
+  }
+  // 一个源单位的内部断口和尾部断口都小于制图闭合容差。
+  assert.equal(read({...back,ex:101},last),null);
+  assert.equal(read(back,{...last,ey:1}),null);
+  for (const next of [11,12,404])
+    assert.equal(read(back,{...last,next}),null);
+});
+
+test("单弧 ETCH 外环保留起点、方向、非整数圆心和原生半径", () => {
+  const units = new AllegroUnits(3,1000);
+  const node: SegNode = { next:81, parent:81, sx:4, sy:6, ex:4, ey:6, width:2, fileOff:0,
+    isArc:true, clockwise:false, exactRadius:true, centerX:2.5, centerY:4,
+    radiusMm:units.rawToMm(2.5) };
+  for (const next of [0,81]) for (const clockwise of [true,false]) {
+    const pts = etchCircle({...node,next,clockwise},81,units)!;
+    const expected = [[4,6],[0.5,5.5],[1,2],[4.5,2.5],[4,6]];
+    if (clockwise) expected.reverse();
+    assert.deepEqual(pts.map(p => [p.xMm,p.yMm]),expected.map(q => q.map(v => units.rawToMm(v))));
+    // 第一个点是移动起点，实际闭合弧位于末项。
+    assert.equal(pts[0]!.isArc,false);
+    for (const p of pts.slice(1)) {
+      assert.deepEqual([p.isArc,p.clockwise,p.cxMm,p.cyMm,p.radiusMm,p.widthMm],
+        [true,clockwise,units.rawToMm(2.5),units.rawToMm(4),node.radiusMm,units.rawToMm(2)]);
+    }
+  }
+  // 不从包围盒推圆，不把断链、短弧、错父键或零长直线扩展成实铜。
+  for (const patch of [{next:82},{parent:82},{ex:5},{ey:7},{exactRadius:false},{isArc:false},
+    {radiusMm:0},{centerX:4,centerY:6}]) {
+    assert.equal(etchCircle({...node,...patch},81,units),undefined);
+  }
+});
+
+test("单弧实铜外环独立挂孔，封装定义、断链和跨父键的单弧不能成为板级铜岛", () => {
+  const data = Buffer.alloc(1600);
+  const put = (at:number, v:number) => data.writeUInt32LE(v,at);
+  // 17.x 圆参数为高字在前的双精度数，坐标及首段槽沿用原始布局。
+  function arc(at:number, owner:number, id:number, radius:number) {
+    put(at,1); put(at+4,id); put(at+8,owner); put(at+12,owner);
+    for (const k of [28,36]) { put(at+k,20000+radius); put(at+k+4,20000); }
+    for (const [j,v] of [20000,20000,radius].entries()) {
+      const buf=Buffer.alloc(8);
+      buf.writeDoubleLE(v);
+      put(at+44+8*j,buf.readUInt32LE(4));
+      put(at+48+8*j,buf.readUInt32LE(0));
+    }
+  }
+  put(256,0x060028); put(260,111); put(268,999); put(292,222); put(296,300);
+  arc(512,111,300,10000);
+  put(768,0x060034); put(772,222); put(776,111); put(780,111); put(792,400);
+  arc(832,222,400,1000);
+  function scan(defs: number[]) {
+    const board = {units:new AllegroUnits(3,1000),segLayout16:false,copperCount:2,
+      nets:[],comps:[],notes:[],fpDefKeys:new Set(defs)} as unknown as AllegroBoard;
+    return readPours(board,data);
+  }
+  assert.deepEqual(scan([]).map(p=>[p.sourceKey,p.pts.length,p.holes.length]),[[111,5,1]]);
+  assert.equal(scan([999]).length,0);
+  put(520,301);
+  assert.equal(scan([]).length,0);
+  put(520,111); put(524,112);
+  assert.equal(scan([]).length,0);
 });

@@ -4,33 +4,42 @@ import type { AllegroBoard, AllegroPt, AllegroPadLayer } from "./types.js";
 
 /** DBU 整数射线判定。弧与弦围成的弓形包含查询点时需额外翻转一次奇偶性。 */
 export function ringContainsPin(ring: AllegroPt[], x: number, y: number): boolean | undefined {
-  if (ring.length < 3) return;
+  // 两个不同端点可以用两条弧，或一条弧及其弦，围成非退化区域。
+  if (ring.length < 2 || (ring.length === 2 && !ring.some(p => p.isArc))) return;
   let inside = false;
   // 显式重复首点时，闭合边已经存于尾点，不能再把首点作为一条零长弧。
   const repeated = ring[0]!.xMm === ring.at(-1)!.xMm && ring[0]!.yMm === ring.at(-1)!.yMm;
+  if (repeated && ring.length < 3) return;
   for (let i = repeated ? 1 : 0; i < ring.length; i++) {
     const p = ring[(i + ring.length - 1) % ring.length]!, q = ring[i]!;
     const ax = mmToStore(p.xMm) - x, ay = mmToStore(p.yMm) - y;
     const bx = mmToStore(q.xMm) - x, by = mmToStore(q.yMm) - y;
     // 与原生通路的有符号 64 位行列式使用相同的可验证范围。
     if (Math.max(Math.abs(ax),Math.abs(ay),Math.abs(bx),Math.abs(by)) > 0x7fffffff) return;
+    // 源端点一定在边界上，即使半径与端点在源板上分别取整。
+    if (!bx && !by) return;
+    if (!q.isArc && ((ay > 0 && by > 0) || (ay < 0 && by < 0))) continue;
+    const det = BigInt(ax)*BigInt(by) - BigInt(bx)*BigInt(ay);
+    const onChord = !det && Math.min(ax,bx) <= 0 && Math.max(ax,bx) >= 0 &&
+      Math.min(ay,by) <= 0 && Math.max(ay,by) >= 0;
     if (q.isArc) {
       const dx = mmToStore(q.cxMm) - x, dy = mmToStore(q.cyMm) - y;
       const r = mmToStore(q.radiusMm);
-      if (Math.max(Math.abs(dx),Math.abs(dy),r) > 0x7fffffff) return;
+      if (r <= 0 || Math.max(Math.abs(dx),Math.abs(dy),r) > 0x7fffffff) return;
+      if (ax === bx && ay === by) return;
       const dist = BigInt(dx)**2n + BigInt(dy)**2n - BigInt(r)**2n;
-      if (r <= 0 || dist === 0n) return;
-      if (dist < 0n) {
-        // 顺时针弧在有向弦左侧。弦上的退化情形留作未决。
-        const side = BigInt(ax)*BigInt(by) - BigInt(bx)*BigInt(ay);
-        if (!side) return;
-        if ((side > 0n) === q.clockwise) inside = !inside;
+      // 弦是辅助线。点恰在弦上时按向右、再向上的符号次序选侧，
+      // 即 det + (ay-by)ε + (bx-ax)ε² 的符号；不移动坐标或设置容差。
+      if (onChord && dist >= 0n) return;
+      const left = det ? det > 0n : ay !== by ? ay > by : bx > ax;
+      if (left === q.clockwise) {
+        // 支撑圆的另一段不属于本弧，不能把它判成铜区边界。
+        if (!dist) return;
+        if (dist < 0n) inside = !inside;
       }
-    }
-    if ((ay > 0 && by > 0) || (ay < 0 && by < 0)) continue;
-    const det = BigInt(ax) * BigInt(by) - BigInt(bx) * BigInt(ay);
-    if (!det && Math.min(ax,bx) <= 0 && Math.max(ax,bx) >= 0) return;
-    if ((ay > 0) !== (by > 0) && (det > 0n) === (by > ay)) inside = !inside;
+    } else if (onChord) return;
+    // 半开水平射线只计严格在右侧的交点；过查询点的辅助弦不计。
+    if (det && (ay > 0) !== (by > 0) && (det > 0n) === (by > ay)) inside = !inside;
   }
   return inside;
 }
