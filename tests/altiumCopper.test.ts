@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BoardEdit } from "../src/board/boardEdit";
 import { buildEmptyHqpcbx } from "../src/kicad/skeleton";
-import { emptyAltiumBoard, type AltiumRegion } from "../src/altium/types";
+import { emptyAltiumBoard, type AltiumPoly, type AltiumRegion } from "../src/altium/types";
 import { buildNetMaps, emptyStats } from "../src/altium/write/context";
-import { fillAltiumSheet } from "../src/altium/primScan";
+import { fillAltiumPolyFromProps, fillAltiumSheet } from "../src/altium/primScan";
 import { auToMmRaw } from "../src/altium/util";
-import { commitAsciiRegion } from "../src/altium/asciiRegion";
+import { commitAsciiPolygon, commitAsciiRegion } from "../src/altium/asciiRegion";
 import { plotIslandRing, writeCopper } from "../src/altium/write/copper";
 import { CopperOptions } from "../src/service/copper/options";
 
@@ -18,7 +18,7 @@ function square(x: number, size: number) {
 }
 
 // 三层叠构中的第二层为分割平面，首尾均为普通信号层。
-function write(layer: number, islands: AltiumRegion[], props?: Map<string, string>) {
+function write(layer: number, islands: AltiumRegion[], props?: Map<string, string>, pourIndex?: number) {
   const src = emptyAltiumBoard();
   if (props) fillAltiumSheet(props, src.sheet);
   src.stack.copper = [1, 39, 32].map((altiumIndex) => ({
@@ -26,13 +26,32 @@ function write(layer: number, islands: AltiumRegion[], props?: Map<string, strin
     hasCopper: true, copperMm: 0.035, hasDiel: false, dielMm: 0,
     dielMaterial: "", dielConst: 0, dielType: 0,
   }));
-  src.polys.push({ name: "pour", netName: "GND", altiumLayer: layer,
+  src.polys.push({ name: "pour", netName: "GND", altiumLayer: layer, pourIndex,
     pts: square(0, 10), holes: [], islands });
   const edit = new BoardEdit(buildEmptyHqpcbx(3));
   writeCopper({ src, edit, board: edit, copper: 3, nets: buildNetMaps(src), stats: emptyStats(),
     compNodeByIndex: new Map(), compIdByIndex: new Map(), fontIdByKey: new Map() });
   return new BoardEdit(edit.serialize());
 }
+
+test("AD binary and ASCII polygons preserve POURINDEX through HQPCBX reload", () => {
+  const props = new Map([["LAYER", "TOP"], ["NET", "0"], ["VX0","0mil"], ["VY0","0mil"],
+    ["VX1","100mil"], ["VY1","0mil"], ["VX2","100mil"], ["VY2","100mil"]]);
+  const binary: AltiumPoly = { name: "", netName: "", altiumLayer: 1, pts: [], holes: [], islands: [] };
+  for (const [raw, expected] of [["143",143], [" 75 ",75], ["0",0], ["-1",undefined],
+    ["12x",undefined], ["9007199254740992",undefined], [undefined,undefined]] as const) {
+    if (raw === undefined) props.delete("POURINDEX");
+    else props.set("POURINDEX", raw);
+    const ascii: AltiumPoly[] = [];
+    assert.ok(commitAsciiPolygon(props, ["GND"], ascii, { maxMidIdx: 0, hasBottom: false }));
+    assert.ok(fillAltiumPolyFromProps(props, ["GND"], binary));
+    assert.equal(ascii[0]!.pourIndex, expected);
+    assert.equal(binary.pourIndex, expected);
+    const row = write(1, [], undefined, binary.pourIndex).rows("copper_pour")[0]!;
+    assert.equal(JSON.parse(row.raw_geom_json || "{}").pour_order, expected);
+    assert.equal(new CopperOptions().read(row.raw_geom_json).order, expected ?? 0);
+  }
+});
 
 const island: AltiumRegion = {
   name: "", altiumLayer: 1, netName: "", polyIndex: 0, kind: 0,

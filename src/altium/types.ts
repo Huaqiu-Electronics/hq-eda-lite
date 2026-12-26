@@ -408,6 +408,8 @@ export interface AltiumRegion {
 }
 
 export interface AltiumPoly {
+  /** AD 铺铜次序，独立于 Region 引用的 Polygon 记录下标。 */
+  pourIndex?: number;
   name: string;
   netName: string;
   altiumLayer: number;

@@ -306,7 +306,15 @@ export function fillPtsFromVxProps(
   }
 }
 
+export function altiumPourIndex(props: PropMap): number | undefined {
+  const raw = props.get("POURINDEX")?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return undefined;
+  const order = Number(raw);
+  return Number.isSafeInteger(order) ? order : undefined;
+}
+
 export function fillAltiumPolyFromProps(props: PropMap, netNames: string[], poly: AltiumPoly): boolean {
+  poly.pourIndex = altiumPourIndex(props);
   poly.name = "";
   poly.netName = "";
   poly.altiumLayer = 1;

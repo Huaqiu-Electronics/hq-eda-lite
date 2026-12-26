@@ -290,6 +290,8 @@ export function writeCopper(ctx: WriteCtx): void {
     const pourId = edit.nextId("copper_pour", TableId.CopperPour);
     const pour = edit.table("copper_pour").add({
       id: pourId,
+      // 保持源记录顺序和岛归属；交给重铺服务按较小的 POURINDEX 优先处理。
+      ...(poly.pourIndex === undefined ? {} : { raw_geom_json: JSON.stringify({ pour_order: poly.pourIndex }) }),
       owner_type: "",
       obj_type: "2",
       shape_type: "3",
