@@ -118,6 +118,8 @@ export type KicadCircle = {
 /** Board/fp text item, including designator/value and optional TTF face. */
 export type KicadText = {
   text: string;
+  /** 板级文字展开前的 KiCad 变量正文，供再次导出时由 KiCad 求值。 */
+  sourceText?: string;
   xMm: number;
   yMm: number;
   angleDeg: number;

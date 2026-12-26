@@ -1,5 +1,5 @@
 /**
- * HQ design rows → editable KiCad 8 board. Kept independent of Node and Qt so
+ * HQ design rows → editable KiCad board. Kept independent of Node and Qt so
  * Lite and the native KiCad plugin use the same coordinates and format.
  */
 function kicadExportTables() {
@@ -71,8 +71,21 @@ function ownerOf(ctx, id) {
   }
 }
 
-function plotSetup(rows) {
-  const globals = new Map(data(rows, "global").map(row => [row.key, row.value]));
+function titleBlock(globals) {
+  const title = json(globals.get("kicad.text.title_block"));
+  const fields = [["title", title.title], ["date", title.date], ["rev", title.revision], ["company", title.company]];
+  const parts = fields.filter(([, value]) => typeof value === "string" && value)
+    .map(([key, value]) => "(" + key + " " + quote(value) + ")");
+  if (Array.isArray(title.comments)) {
+    for (let i = 0; i < Math.min(title.comments.length, 9); i++) {
+      const value = title.comments[i];
+      if (typeof value === "string" && value) parts.push("(comment " + (i + 1) + " " + quote(value) + ")");
+    }
+  }
+  return parts.length ? "(title_block " + parts.join(" ") + ")" : "";
+}
+
+function plotSetup(globals) {
   const get = key => globals.get("kicad.plot." + key);
   const numeric = (key, value) => value != null && value !== "" && Number.isFinite(Number(value))
     ? " (" + key + " " + Number(value) + ")" : "";
@@ -386,7 +399,7 @@ function encodePadShape(ctx, shapeRow, hole, pinNumber) {
 
 /** Keep standard openings on the electrical pad when its shape produces the
  * authored opening. An independent aperture carries any remaining geometry. */
-function matchingAperture(ctx, copper, opening, layer, hole) {
+function matchingAperture(ctx, copper, opening, layer) {
   const [w, h] = padDimensions(copper);
   const [openW, openH] = padDimensions(opening);
   const similar = (a, b) => Math.abs(a - b) <= 2;
@@ -400,8 +413,7 @@ function matchingAperture(ctx, copper, opening, layer, hole) {
   const expectedShape = shape === "rect" && grow > 0 ? "roundrect" : shape;
   const expectedRadius = expectedShape === "roundrect" ? Math.max(0, radius + grow) : 0;
   return similar(w + 2 * grow, openW) && similar(h + 2 * grow, openH) &&
-    expectedShape === padShape(opening) && similar(expectedRadius, Number(opening.corner_radius_mm || 0)) &&
-    (hole || !(Number(copper.offset_x_mm) || Number(copper.offset_y_mm)));
+    expectedShape === padShape(opening) && similar(expectedRadius, Number(opening.corner_radius_mm || 0));
 }
 
 function exportPad(ctx, owner, pin) {
@@ -432,7 +444,7 @@ function exportPad(ctx, owner, pin) {
     const layer = layerOf(ctx, opening.layer_id);
     const [w, h] = padDimensions(opening);
     if (!(w > 0 && h > 0)) continue;
-    if ((p || hole) && matchingAperture(ctx, shapeRow, opening, layer, hole)) {
+    if ((p || hole) && matchingAperture(ctx, shapeRow, opening, layer)) {
       if (!layers.includes(layer)) layers.push(layer);
       continue;
     }
@@ -460,8 +472,11 @@ function exportPad(ctx, owner, pin) {
     }
   }
   const spec = encodePadShape(ctx, shapeRow, hole, def.pin_number);
-  const drillToken = !hole ? "" : " (drill " + (slot ? "oval " + mm(drillW) + " " + mm(drillH) : mm(hole)) +
-    (offsetX || offsetY ? " (offset " + xy([offsetX, offsetY]) + ")" : "") + ")";
+  const offsetToken = offsetX || offsetY ? " (offset " + xy([offsetX, offsetY]) + ")" : "";
+  // KiCad stores the pad-shape offset under drill even for SMD pads. A
+  // drill clause containing only an offset does not add a hole.
+  const drillSize = slot ? " oval " + mm(drillW) + " " + mm(drillH) : hole ? " " + mm(hole) : "";
+  const drillToken = drillSize || offsetToken ? " (drill" + drillSize + offsetToken + ")" : "";
   const net = netOf(ctx, pin);
   const type = nonPlated ? "np_thru_hole" : hole ? "thru_hole" : "smd";
   const primary = "(pad " + quote(name) + " " + type + " " + spec.shape + " " + at(location, angle) +
@@ -490,6 +505,34 @@ function labelText(row, extra) {
     (justify ? " (justify " + justify + ")" : "") + ")";
 }
 
+/** Restore a board text block only while the editable HQ labels still agree.
+ * Any line edit, removal or relative move falls back to the current HQ labels. */
+function joinedBoardLabels(ctx, rows) {
+  const blocks = new Map();
+  for (const row of rows) {
+    const extra = json(row.properties_json);
+    const block = extra.kicadBlock;
+    if (!block || !block.id || ownerOf(ctx, row.id)) continue;
+    const [x, y] = point(row.origin_x_mm, row.origin_y_mm);
+    const entry = { row, block, style: labelText(row, extra), anchor: [x + block.dx, y + block.dy] };
+    if (!blocks.has(block.id)) blocks.set(block.id, []);
+    blocks.get(block.id).push(entry);
+  }
+
+  const joined = new Map();
+  for (const entries of blocks.values()) {
+    const head = entries.find(item => item.row.id === item.block.id);
+    if (!head || typeof head.block.text !== "string" || entries.length !== head.block.count) continue;
+    const valid = entries.every(({row, block, style, anchor}) =>
+      Number.isFinite(block.dx) && Number.isFinite(block.dy) && equal(anchor, head.anchor) &&
+      row.text === block.line && row.layer_id === head.row.layer_id && row.rotation_deg === head.row.rotation_deg &&
+      row.is_inverted === head.row.is_inverted && style === head.style);
+    if (!valid) continue;
+    for (const {row} of entries) joined.set(row.id, row.id === head.row.id ? head : null);
+  }
+  return joined;
+}
+
 /** Group owned shapes inside their footprint so KiCad moves them with the component. */
 function graphics(ctx, rows) {
   const items = [];
@@ -497,6 +540,11 @@ function graphics(ctx, rows) {
   const areaContours = group(data(rows, "area_figure_contour"), row => row.area_figure_id);
   const areaSegments = group(data(rows, "area_figure_segment"), row => row.contour_id);
   const outlineEdges = new Set();
+  const outlineCircles = [];
+  const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const duplicatesCircle = edges => edges.length && outlineCircles.some(circle =>
+    edges.every(e => e.kind === 2 && e.center && distance(e.center, circle.center) <= 2 &&
+      [e.a, e.b].every(p => Math.abs(distance(p, circle.center) - circle.radius) <= 2)));
   const renderEdge = (e, prefix, layer, tail, p) => {
     if (layer === "Edge.Cuts" && prefix === "gr_") {
       // Imports can retain both source strokes and an equivalent editable outline.
@@ -521,8 +569,12 @@ function graphics(ctx, rows) {
     else items.push(...output);
   };
   for (const row of data(rows, "graphic_path")) target(row, (prefix, layer, p) =>
-    sortedEdges(paths.get(row.id), "_mm", "graphic").map(e =>
-      renderEdge(e, prefix, layer, stroke(Number(row.line_width_mm) || 50000, layer), p)));
+    sortedEdges(paths.get(row.id), "_mm", "graphic").map(e => {
+      if (prefix === "gr_" && layer === "Edge.Cuts" && e.kind === 2 && e.center && equal(e.a, e.b)) {
+        outlineCircles.push({center: e.center, radius: distance(e.a, e.center)});
+      }
+      return renderEdge(e, prefix, layer, stroke(Number(row.line_width_mm) || 50000, layer), p);
+    }));
   for (const row of data(rows, "area_figure")) {
     const contours = areaContours.get(row.id) || [];
     const rings = contours.map(c => ({hole: Number(c.contour_type) === 2,
@@ -540,21 +592,35 @@ function graphics(ctx, rows) {
           xy(p([c[0] + Number(row.diameter_mm || row.width_mm) / 2, c[1]])) + ") " + tail +
           " (fill " + (fill ? "solid" : "none") + "))"];
       }
-      if (!fill) return flattenMap(rings, r => r.edges.map(e => renderEdge(e, prefix, layer, tail, p)));
+      if (!fill) return flattenMap(rings, r => {
+        // HQ's editable outline may split the same imported circle into several arcs.
+        const editableOutline = prefix === "gr_" && layer === "Edge.Cuts" &&
+          /^(BoardOutline$|kicad_board_outline_)/.test(row.figure_name || "");
+        return editableOutline && duplicatesCircle(r.edges)
+          ? [] : r.edges.map(e => renderEdge(e, prefix, layer, tail, p));
+      });
       const holes = rings.filter(r => r.hole).map(r => ringFromEdges(r.edges)).filter(r => r.length > 2);
       return rings.filter(r => !r.hole).map(r => ringFromEdges(r.edges)).filter(r => r.length > 2)
         .map(ring => "(" + prefix + "poly " + pointList(cutHoles(ring, holes.slice()).map(p)) + " " + tail + " (fill solid))");
     });
   }
-  for (const row of data(rows, "graphic_label")) target(row, (prefix, layer, p, owner) => {
-    if (!row.text) return [];
+  const labels = data(rows, "graphic_label");
+  const joined = joinedBoardLabels(ctx, labels);
+  for (const row of labels) target(row, (prefix, layer, p, owner) => {
+    const block = joined.get(row.id);
+    if (block === null || (!block && !row.text)) return [];
     const property = owner && Number(row.is_designator) ? "Reference" : owner && Number(row.is_comment) ? "Value" : "";
     const key = property ? "property " + quote(property) : prefix + "text" + (owner ? " user" : "");
     const extra = json(row.properties_json);
     // Both importers add half a turn for HQ's mirrored text convention.
     const angle = Number(row.rotation_deg || 0) - (extra.kicadMirror ? 180 : 0);
     const knockout = Number(row.is_inverted) ? " knockout" : "";
-    return ["(" + key + " " + quote(row.text) + " " + at(p(point(row.origin_x_mm, row.origin_y_mm)), angle) +
+    const position = p(block ? block.anchor : point(row.origin_x_mm, row.origin_y_mm));
+    const placement = at(position, angle);
+    // HQ stores the drawn footprint angle. Prevent KiCad from flipping an
+    // already laid-out label a second time on load.
+    const upright = owner && (angle <= -90 || angle > 90) ? placement.slice(0, -1) + " unlocked)" : placement;
+    return ["(" + key + " " + quote(block ? block.block.text : row.text) + " " + upright +
       " (layer " + quote(layer) + knockout + ") " + labelText(row, extra) + ")"];
   });
   return items;
@@ -679,7 +745,8 @@ function exportZones(ctx, rows, points) {
  */
 function exportKicadBoard(rows, copperPoints) {
   const stack = boardLayers(rows);
-  const setup = plotSetup(rows);
+  const globals = new Map(data(rows, "global").map(row => [row.key, row.value]));
+  const setup = plotSetup(globals);
   const components = byId(data(rows, "component_instance"));
   // QJSEngine and Node share the serializer. Avoid object spread in the embedded engine.
   const ctx = Object.assign({}, stack, { components, defaultTenting: setup.defaultTenting,
@@ -694,7 +761,7 @@ function exportKicadBoard(rows, copperPoints) {
   const material = data(rows, "layer_stack").filter(r => !/mask|paste|silk/i.test(r.layer_type || ""));
   const thickness = material.reduce((sum, r) => sum + (Number(r.thickness) || 0), 0) || 1.6;
   const boardGraphics = graphics(ctx, rows);
-  const sections = ["(general (thickness " + Number(thickness.toFixed(6)) + "))", '(paper "A4")',
+  const sections = ["(general (thickness " + Number(thickness.toFixed(6)) + "))", '(paper "A4")', titleBlock(globals),
     stack.definitions, setup.section, ...ctx.nets.declarations,
     ...boardGraphics, ...exportFootprints(ctx, rows), ...exportTracks(ctx, rows), ...exportVias(ctx, rows),
     ...exportZones(ctx, rows, copperPoints || {})];

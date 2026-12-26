@@ -180,6 +180,7 @@ export function expandImportedBoardText(board: KicadBoard): void {
   }
   for (const text of board.texts) {
     if (text.ownerRef || !text.text.includes("$")) continue;
+    text.sourceText ??= text.text;
     text.text = resolveBoardText(text.text, board.sheet, board.sourcePath);
   }
 }
