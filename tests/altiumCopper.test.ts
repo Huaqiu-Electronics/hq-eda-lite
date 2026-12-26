@@ -86,6 +86,39 @@ const island: AltiumRegion = {
   boardCutout: false, keepout: false, pts: square(1, 3), holes: [],
 };
 
+test("AD 严格嵌套且有源铜面的异网内区先铺，保留源序号与岛归属", () => {
+  const inside = square(2, 3).map(p => ({ ...p, yMm: p.yMm + 2 }));
+  const outer = square(0, 10);
+  function orders(opts: { net?: string; filled?: boolean; holes?: typeof outer[]; boundary?: typeof outer;
+    child?: typeof outer; layer?: number; order?: number } = {}) {
+    const src = emptyAltiumBoard();
+    const layer = opts.layer ?? 1;
+    src.stack.copper = [1, 32].map(altiumIndex => ({
+      altiumIndex, name: String(altiumIndex), isPlane: false, hasCopper: true, copperMm: 0.035,
+      hasDiel: false, dielMm: 0, dielMaterial: "", dielConst: 0, dielType: 0,
+    }));
+    src.polys.push({ name: "outer", altiumLayer: 1, netName: "GND", pourIndex: 3,
+      pts: opts.boundary ?? outer, holes: opts.holes ?? [], islands: [island] },
+    { name: "inner", altiumLayer: layer, netName: opts.net ?? "VCC", pourIndex: opts.order ?? 9,
+      pts: opts.child ?? inside, holes: [], islands: opts.filled === false ? [] :
+        [{ ...island, pts: opts.child ?? inside, altiumLayer: layer, polyIndex: 1 }] });
+    const edit = new BoardEdit(buildEmptyHqpcbx(2));
+    writeCopper({ src, edit, board: edit, copper: 2, nets: buildNetMaps(src), stats: emptyStats(),
+      compNodeByIndex: new Map(), compIdByIndex: new Map(), fontIdByKey: new Map() });
+    return new BoardEdit(edit.serialize()).rows("copper_pour").map(row => {
+      const raw = JSON.parse(row.raw_geom_json);
+      return [row.figure_name, raw.pour_order, raw.source_pour_index];
+    });
+  }
+  assert.deepEqual(orders(), [["outer", 9, 3], ["inner", 3, 9]]);
+  const notch = [[0,0],[10,0],[10,10],[4,10],[4,1],[3,1],[3,10],[0,10]]
+    .map(([xMm, yMm]) => ({ ...outer[0], xMm, yMm }));
+  for (const opts of [{ net: "GND" }, { net: "" }, { filled: false }, { layer: 32 },
+    { holes: [inside] }, { child: square(2, 3) }, { boundary: notch }])
+    assert.deepEqual(orders(opts), [["outer", 3, undefined], ["inner", 9, undefined]]);
+  assert.deepEqual(orders({ order: 3 }), [["outer", 3, undefined], ["inner", 3, undefined]]);
+});
+
 test("only a split plane can publish its boundary without cached islands", () => {
   const plane = write(39, []);
   assert.equal(plane.rows("copper_pour")[0]!.is_filled, "1");

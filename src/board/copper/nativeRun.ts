@@ -489,26 +489,35 @@ export class CopperNativeRun {
     const generated = thermal.generate(pads, current, heatSafe, plan.minWidth, plan.limits,
       thermalTiming, thermalCounts);
     // 粗预算不足只触发从原始计划细化，不能把粗离散失败当作无桥证明。
-    if (boolean.curveError > 100 && generated.report.some(row => !row.ok)) {
+    const refine = (thermalFailure: boolean, chordError = 100) => {
       const coarseMs = performance.now() - start;
-      const refined = new CopperNativeRun(new ClipRegionBool(100)).run(plan);
+      const refined = new CopperNativeRun(new ClipRegionBool(chordError)).run({ ...plan, preparedHigher: undefined });
       // 细化重算的总成本包含粗算，两套独立适配器只在返回时汇总一次。
       const profile = refined.report.wasm_profile;
       if (profile) for (const key of Object.keys(profile) as (keyof typeof profile)[]) {
         profile[key] += boolean.profile[key];
       }
-      refined.report.thermal_refined = true;
-      refined.report.coarse_trial_ms = coarseMs;
+      refined.report.thermal_refined = thermalFailure || !!refined.report.thermal_refined;
+      refined.report.coarse_trial_ms = coarseMs + (refined.report.coarse_trial_ms ?? 0);
       refined.report.elapsed_ms = performance.now() - start;
       return refined;
-    }
+    };
+    if (boolean.curveError > 100 && generated.report.some(row => !row.ok)) return refine(true);
     current = generated.curves;
     stamp("thermal_ms");
     const checks: Record<string, number> = {};
     let checkPhase = performance.now();
     const checkStamp = (name: string) => { const now = performance.now(); checks[name] = now - checkPhase; checkPhase = now; };
     // 精确结果必须在许可域内且不穿障；不用整板周长乘容差掩盖局部越界。
-    checkEngineeringOutput(current);
+    try { checkEngineeringOutput(current); } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      // 仅对派生铜面的自交从原计划重算。100 DBU 仍自交时再减半一次，终检仍须通过。
+      if (error.message === "geom.ring_self_intersection" && boolean.curveError > 50)
+        return refine(false, boolean.curveError > 100 ? 100 : 50);
+      if (error.message !== "geom.ring_area" || boolean.curveError <= 100) throw error;
+      // 整数布尔输出环方向异常时从原始计划提高精度重算，不直接反转环或丢弃孔。
+      return refine(false);
+    }
     checkStamp("topology_ms");
     const outside = boolean.run("difference", current, heatDomain);
     checkStamp("outside_ms");

@@ -33,6 +33,43 @@ function rectangle(x1: number, y1: number, x2: number, y2: number) {
   };
 }
 
+for (const key of ["ad_npth", "kicad_ab12", "native_npth"]) test(`${key}: NPTH keeps the hole and blocks foreign copper only on flashed layers`, () => {
+  const opened = openHqpcbxFile("samples/copper_solid_compare.hqpcbx");
+  assert.ok(opened.database);
+  const db = opened.database;
+  try {
+    // 复用样板中有钻孔及双面铜盘的焊盘栈。
+    db.exec(`UPDATE via SET is_mechanical=1;
+      UPDATE drill_geometry SET drill_type=2;
+      UPDATE padstack_def SET definition_key='${key}', drill_type=2 WHERE object_type=2;
+      UPDATE symbol_pin_def SET padstack_def_id=(SELECT id FROM padstack_def WHERE object_type=2 LIMIT 1),
+        padstack_object_type=2;
+      UPDATE component_pin SET layer_to_id=1, is_mechanical=${key === "kicad_ab12" ? 1 : 0};`);
+    const id = String(db.prepare("SELECT CAST(id AS TEXT) id FROM copper_pour").get()!.id);
+    const input = prepareCopperInput(db, id);
+    assert.equal(input.mechanicalHoles.length, 1);
+    assert.equal(input.padObstacles.length, 1);
+    assert.equal(input.padObstacles[0].holeDbu, 0);
+    assert.equal(input.padObstacles[0].drill, undefined);
+    assert.ok(previewSolidCopper(db, id).islands.length > 0);
+    db.exec("UPDATE component_pin SET net_id=1");
+    const same = prepareCopperInput(db, id);
+    assert.equal(same.mechanicalHoles.length, 1);
+    assert.equal(same.padObstacles.length + same.padAnchors.length, 0);
+    db.exec("UPDATE component_pin SET net_id=2");
+    const diameter = input.mechanicalHoles[0].w;
+    db.prepare("UPDATE pad_geometry SET shape_class='circle', width_mm=?, height_mm=? WHERE layer_id=0")
+      .run(diameter, diameter);
+    assert.equal(prepareCopperInput(db, id).padObstacles.length, 0);
+    db.exec("UPDATE pad_geometry SET offset_x_mm=100000 WHERE layer_id=0");
+    assert.equal(prepareCopperInput(db, id).padObstacles.length, 1);
+    db.exec("UPDATE pad_geometry SET pad_use_type=0 WHERE layer_id=0");
+    const noFlash = prepareCopperInput(db, id);
+    assert.equal(noFlash.mechanicalHoles.length, 1);
+    assert.equal(noFlash.padObstacles.length, 0);
+  } finally { db.close(); }
+});
+
 test("batch input snapshot preserves per-zone rule resolution", () => {
   const opened = openHqpcbxFile("samples/copper_solid_compare.hqpcbx");
   assert.ok(opened.database);

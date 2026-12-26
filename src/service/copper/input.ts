@@ -235,8 +235,6 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
   };
   const pinDefs = cache.pinDefs();
   const viaRules = cache.viaRules();
-  // 铜区和焊盘栈都来自 KiCad 才切换行为，避免原生板复用导入封装时改变重铺结果。
-  const imported = !!options.values?.source_kicad;
   const padObstacles = project.rows("component_pin").flatMap(pin => {
     if (isUnplacedOwned(pins.owners, pin.id)) return [];
     const netId = ruleNet(pin.net_id);
@@ -251,20 +249,29 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
       }
       cache.projections.set(pin.id, projected);
     }
-    // KiCad 的长槽以钻孔中心和自身尺寸定位，不能使用铜盘偏移或最大外径代替。
-    const mechanical = !projected.plated && (!projected.isKicad || imported);
-    const drill: PadShapeInput | undefined = (mechanical || (imported && projected.isKicad)) && projected.hole > 0 ? {
+    // 非镀孔按钻孔中心及槽尺寸跨层避让。镀孔保留原有的 KiCad 热连接钻孔配方。
+    const npth = !projected.plated;
+    const drill: PadShapeInput | undefined = (npth || (options.values?.source_kicad && projected.isKicad)) && projected.hole > 0 ? {
       x: projected.holeX, y: projected.holeY, angle: projected.drillAngle,
       w: projected.slotW ?? projected.hole, h: projected.slotH ?? projected.hole,
       shape: projected.slotRect ? "rect" : projected.slot ? "oval" : "circle",
     } : undefined;
-    // 无镀层钻孔只参与间距避让，不生成连接锚点。
-    if (+pin.is_mechanical || (drill && !projected.plated)) {
+    if (npth) {
       if (drill) mechanicalHoles.push(drill);
-      return [];
+      // 仅正式铜层图元参与电气避让。机械标记不排除铜盘，非镀孔不生成同网连接。
+      if (!drill || !projected.hasFormalPads || !foreign(netId)) return [];
     }
     // 先收集通孔再按铜层筛选焊盘，避免内层没有 flash 时丢失机械孔。
-    const pads = projected.pads.filter(pad => normalizeCopperLayerId(pad.layer) === layer);
+    const pads = projected.pads.filter(pad => {
+      if (normalizeCopperLayerId(pad.layer) !== layer) return false;
+      if (!npth || !drill) return true;
+      if (pad.syntheticPaste) return false;
+      // 与孔同心且完全被钻掉的圆盘或同向槽盘没有剩余铜。偏心盘仍须独立避让。
+      if (pad.x !== drill.x || pad.y !== drill.y || pad.outline?.length || pad.customPts?.length) return true;
+      if (drill.shape === "circle" && pad.shape === "circle" && pad.w === pad.h) return pad.w > drill.w;
+      return !(pad.shape === drill.shape && pad.w === drill.w && pad.h === drill.h &&
+        (pad.angle - drill.angle) % 180 === 0);
+    });
     if (!pads.length) return [];
     const kind: ThermalKind = pin.layer_from_id === pin.layer_to_id ? "smd" : "through";
     // 仅同网引脚解析单焊盘连接覆盖，异网铜始终走障碍物路径。
@@ -281,7 +288,7 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
       : spacing(type, netId, `焊盘 ${pin.id}`);
     // 钻孔和铜盘分开传递，偏心钻孔不能随铜盘中心平移。
     return pads.map(pad => ({
-      id: pin.id, netId, kind, pad, drill, holeDbu: projected.hole,
+      id: pin.id, netId, kind, pad, drill: npth ? undefined : drill, holeDbu: npth ? 0 : projected.hole,
       holeX: projected.holeX, holeY: projected.holeY, thermal, ...rule,
     }));
   });
