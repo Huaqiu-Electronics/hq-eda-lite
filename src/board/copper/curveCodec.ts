@@ -1,3 +1,4 @@
+import { ClipRegionBool } from "../../geometry/clipRegionBool";
 import { CurveMath } from "../../geometry/curveMath";
 import { RegionCheck } from "../../geometry/regionCheck";
 import type { CurveEdge, CurveRing, CurveSet } from "../../geometry/curveTypes";
@@ -40,6 +41,26 @@ export class CopperCurveCodec {
     new RegionCheck().ring(normalized);
     return normalized;
   }
+  // 只在已确认的 AD 输入上处理回折边。禁止更改持久化来源、修补 ACTUAL 或跳过输出校验。
+  sourceRegions(regions: CopperContour[][], origin: () => string): CurveSet {
+    return regions.flatMap(contours => {
+      try { return this.regions([contours]); } catch (error) {
+        if (!(error instanceof Error) || error.message !== "geom.ring_self_intersection" ||
+            contours.length !== 1 || contours[0].role !== 1) throw error;
+        const kind = origin();
+        if (kind !== "altium" && kind !== "altium_region") throw error;
+        const ring = this.normalizer.clean(this.ring(contours[0], true));
+        if (Math.abs(this.math.area(ring)) <= 1) throw error;
+        const clip = new ClipRegionBool();
+        // 固定图元是避让障碍，两种绕向均须保留。板框与可铺域只允许主绕向。
+        const material = kind === "altium_region" ? clip.run("union", [{ outer: ring, holes: [] }]) : clip.positiveOutline(ring);
+        if (!material.length) throw error;
+        // 交点取整可能令极小回折岛反向。按 PolyTree 岛孔角色规范方向，再做完整整数拓扑检查。
+        return checkEngineeringOutput(new RegionCheck().normalize(material));
+      }
+    });
+  }
+
   regions(regions: CopperContour[][], output = false): CurveSet {
     const material = regions.map(contours => {
       const outer = contours.filter(contour => contour.role === 1);

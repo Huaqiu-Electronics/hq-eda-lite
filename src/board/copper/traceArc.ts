@@ -11,6 +11,13 @@ export function resolveCopperTraceArc(edge: CurveEdge): CurveEdge {
     return edge;
   const u = { x: mid.x - edge.a.x, y: mid.y - edge.a.y };
   const v = { x: edge.b.x - edge.a.x, y: edge.b.y - edge.a.y };
+  // AD 短弧中点量化到弦中点时，三点外接圆会失真。仅在来源半径
+  // 证明弓高不超过 1 DBU、且中点与弦中点相差不超过 1 DBU 时使用弦。
+  const half = Math.hypot(v.x, v.y) / 2;
+  if (half > 1 && Number.isSafeInteger(edge.radius) && edge.radius >= half &&
+      Math.hypot(u.x - v.x / 2, u.y - v.y / 2) <= 1 &&
+      half * half <= edge.radius + Math.sqrt(edge.radius ** 2 - half ** 2))
+    return { a: edge.a, b: edge.b };
   let center: { x: number; y: number };
   if (v.x === 0 && v.y === 0) {
     // 起终点重合时，弧中点为直径另一端；方向仍由原记录提供。

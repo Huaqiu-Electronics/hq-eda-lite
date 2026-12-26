@@ -2,6 +2,7 @@ import { RegionCheck } from "../../geometry/regionCheck";
 import { CurveMath } from "../../geometry/curveMath";
 import type { CurvePoint, CurveRing, CurveSet } from "../../geometry/curveTypes";
 import { ClipRegionBool } from "../../geometry/clipRegionBool";
+import { engineeringRound } from "../../geometry/engineeringPrecision";
 
 export type PadShapeInput = {
   x: number; y: number; w: number; h: number; angle: number; mirrored?: boolean; shape: string; radius?: number;
@@ -77,6 +78,17 @@ export class CopperPadShape {
       if (pad.outline?.length >= 3) return customOutline(pad.outline, id);
       if (pad.customPts?.length >= 3 && pad.customMerged) return customOutline(pad.customPts.map(world), id);
       throw new Error(`copper.native_custom_pad_not_migrated: ${id}`);
+    }
+    if (shape === "octagon" || shape === "octagonal") {
+      // 对齐 V5 PadShapeBuild 和 AreaExpand::regPoly：先取整外接半径，再取整相对圆心的坐标。
+      const half = Math.PI / 8;
+      const radius = engineeringRound(Math.max(pad.w, pad.h) * 0.5 / Math.cos(half));
+      const points = Array.from({ length: 8 }, (_, i) => {
+        const angle = radians + half + i * Math.PI / 4;
+        return { x: pad.x + engineeringRound(radius * Math.cos(angle)),
+          y: pad.y + engineeringRound(radius * Math.sin(angle)) };
+      });
+      return [{ outer: m.lines(points), holes: [] }];
     }
     if (!["rect", "square", "oval", "rounded_rectangle"].includes(shape)) throw new Error(`copper.native_pad_unsupported: ${shape}`);
     const radius = shape === "oval" ? Math.min(pad.w, pad.h) / 2 : shape === "rounded_rectangle" ? pad.radius : 0;

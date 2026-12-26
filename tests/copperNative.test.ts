@@ -16,6 +16,17 @@ import { CopperPadShape } from "../src/board/copper/padShape";
 import type { CurveSet } from "../src/geometry/curveTypes";
 
 const math = new CurveMath(), bool = new RegionBool(), offset = new CurveOffset();
+test("V5 octagon uses the larger dimension and rounds the radius before rotating vertices", () => {
+  const shape = new CopperPadShape();
+  const pad = { x: 100, y: 200, w: 80, h: 40, angle: 0, shape: "octagon" };
+  const [region] = shape.build(pad);
+  assert.deepEqual(region.outer.map(({ a }) => [a.x, a.y]),
+    [[140, 216], [116, 240], [84, 240], [60, 216], [60, 184], [84, 160], [116, 160], [140, 184]]);
+  assert.deepEqual(shape.build({ ...pad, shape: "octagonal", w: 40, h: 80 }), [region]);
+  assert.deepEqual(shape.build({ ...pad, h: 80 }), [region]);
+  assert.deepEqual(shape.build({ ...pad, angle: 15 })[0].outer[0].a, { x: 143, y: 206 });
+});
+
 function rect(x: number, y: number, w: number, h: number): CurveSet {
   return [{ outer: math.lines([{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }]), holes: [] }];
 }
