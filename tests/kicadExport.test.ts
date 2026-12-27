@@ -144,3 +144,79 @@ test("exports resolved fabrication geometry and zone fills in KiCad coordinates"
   assert.match(editedPcb, /\(gr_text "Changed on the board"/);
   assert.ok(!editedPcb.includes('(gr_text "${TITLE}'));
 });
+
+test("fits an off-page native design without changing its relative geometry", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hqpcb-kicad-sheet-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const source = path.join(dir, "off-page.kicad_pcb");
+  const converted = path.join(dir, "design.hqpcbx");
+  const native = path.join(dir, "native.hqpcb");
+  const imported = path.join(dir, "roundtrip.kicad_pcb");
+  const output = path.join(dir, "fitted.kicad_pcb");
+
+  // The PCB and its drawing are both above the KiCad page before fitting.
+  fs.writeFileSync(source, `(kicad_pcb (version 20240108) (generator "export_test")
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user) (44 "Edge.Cuts" user))
+    (net 1 "SIG")
+    (gr_rect (start 320 -250) (end 398 -180)
+      (stroke (width 0.05) (type solid)) (fill none) (layer "Edge.Cuts"))
+    (gr_text "Drill chart" (at 430 -240) (layer "F.SilkS")
+      (effects (font (size 1.5 1.5) (thickness 0.15))))
+    (footprint "Test:Pad" (at 345 -235 90) (layer "F.Cu")
+      (pad "1" smd rect (at 1 0 90) (size 2 1) (layers "F.Cu" "F.Mask") (net 1 "SIG")))
+    (segment (start 345 -236) (end 352 -236) (width 0.3) (layer "F.Cu") (net 1))
+    (via (at 352 -236) (size 0.7) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1))
+    (zone (net 1) (net_name "SIG") (layer "F.Cu") (hatch edge 0.5)
+      (connect_pads (clearance 0.2)) (min_thickness 0.25)
+      (filled_areas_thickness no) (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3))
+      (polygon (pts (xy 360 -233) (xy 369 -233) (xy 369 -224) (xy 360 -224)))
+      (filled_polygon (layer "F.Cu") (pts (xy 361 -232) (xy 368 -232) (xy 368 -225) (xy 361 -225))))
+  )`);
+  convertKicadPcbToHqpcbx({ kicadPath: source, hqpcbxPath: converted });
+  exportProjectToKicad({ input: converted, output: imported });
+  assert.equal(loadKicadBoardFile(imported).vias[0].yMm, -236);
+
+  // Use the same normalized geometry as a native HQ design, without KiCad plot metadata.
+  const opened = openHqpcbxFile(converted);
+  assert.equal(opened.ok, true);
+  if (!opened.ok) return;
+  try {
+    opened.database.exec("DELETE FROM \"global\" WHERE key LIKE 'kicad.plot.%'");
+    // Store the annotation on the native drawing layer used by drill charts.
+    opened.database.prepare("UPDATE graphic_label SET layer_id = 6000 WHERE text = ?").run("Drill chart");
+    opened.database.prepare("VACUUM INTO ?").run(native);
+  } finally {
+    opened.database.close();
+  }
+  exportProjectToKicad({ input: native, output });
+  const fitted = loadKicadBoardFile(output);
+  const [via] = fitted.vias;
+  const dx = via.xMm - 352;
+  const dy = via.yMm + 236;
+  const rounded = (n: number) => Number(n.toFixed(6));
+  assert.match(fs.readFileSync(output, "utf8"), /\(paper "A4"\)/);
+  assert.notEqual(dy, 0);
+  const outline = fitted.graphics.filter(line => line.layer === "Edge.Cuts");
+  assert.equal(outline.length, 4);
+  for (const line of outline) {
+    assert.ok(Math.min(line.x1Mm, line.x2Mm) > 0 && Math.max(line.x1Mm, line.x2Mm) < 297);
+    assert.ok(Math.min(line.y1Mm, line.y2Mm) > 0 && Math.max(line.y1Mm, line.y2Mm) < 210);
+  }
+
+  // Footprint-local pad coordinates stay fixed, while all board-space geometry moves together.
+  assert.deepEqual([rounded(fitted.footprints[0].xMm - dx), rounded(fitted.footprints[0].yMm - dy)], [345, -235]);
+  assert.deepEqual([fitted.footprints[0].pads[0].xMm, fitted.footprints[0].pads[0].yMm], [1, 0]);
+  assert.deepEqual([fitted.segments[0].x2Mm, fitted.segments[0].y2Mm], [via.xMm, via.yMm]);
+  const legend = fitted.texts.find(label => label.text === "Drill chart");
+  assert.ok(legend && legend.xMm < 297 && legend.yMm > 0);
+  assert.deepEqual([rounded(legend.xMm - dx), rounded(legend.yMm - dy)], [430, -240]);
+  const zone = fitted.zones[0];
+  const outlineCorner = zone.outline[0];
+  assert.deepEqual([rounded(outlineCorner.xMm - dx), rounded(outlineCorner.yMm - dy)], [360, -233]);
+  const fillCorner = zone.fills[0].pts[0];
+  assert.deepEqual([rounded(fillCorner.xMm - dx), rounded(fillCorner.yMm - dy)], [361, -232]);
+
+  // Plotting with the auxiliary origin recovers the original fabrication coordinates.
+  assert.deepEqual([fitted.setup.plotParams.auxOriginXMm, fitted.setup.plotParams.auxOriginYMm],
+    [rounded(dx), rounded(dy)]);
+});

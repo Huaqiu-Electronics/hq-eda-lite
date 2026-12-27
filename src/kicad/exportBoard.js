@@ -98,6 +98,44 @@ function plotSetup(globals) {
   return { defaultTenting, maskClearance, kicadImported: globals.has("kicad.plot.viasonmask"), section: "(setup" + tokens + " (tenting " + defaultTenting + "))" };
 }
 
+/** Bounds use HQ board coordinates (nanometers, with Y up). */
+function drawingBounds() {
+  const bounds = {left: Infinity, right: -Infinity, bottom: Infinity, top: -Infinity};
+  return { bounds, include([x, y], radius = 0) {
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(radius)) return;
+    bounds.left = Math.min(bounds.left, x - radius);
+    bounds.right = Math.max(bounds.right, x + radius);
+    bounds.bottom = Math.min(bounds.bottom, y - radius);
+    bounds.top = Math.max(bounds.top, y + radius);
+  } };
+}
+
+/** Reserve the standard worksheet border and the title block below the PCB. */
+function fitDrawing({left, right, bottom, top}) {
+  const size = 1000000, border = 15 * size, footer = 45 * size;
+  const sizes = [["A4", 297, 210], ["A3", 420, 297], ["A2", 594, 420],
+    ["A1", 841, 594], ["A0", 1189, 841]];
+  if (!Number.isFinite(left)) return {page: '(paper "A4")', offset: [0, 0]};
+  const neededW = Math.ceil((right - left + 2 * border) / size);
+  const neededH = Math.ceil((top - bottom + border + footer) / size);
+  const standard = sizes.find(([, w, h]) => w >= neededW && h >= neededH);
+  // The KiCad PCB editor accepts custom paper up to 48 inches on either axis.
+  const maxPage = 1219.2;
+  const [name, w, h] = standard || ["User", Math.min(neededW, maxPage), Math.min(neededH, maxPage)];
+  const page = "(paper " + quote(name) + (standard ? "" : " " + w + " " + h) + ")";
+  const width = w * size, height = h * size;
+  if (left >= border && right <= width - border && top <= -border && bottom >= footer - height) {
+    return {page, offset: [0, 0]};
+  }
+  const dx = Math.round((width - left - right) / 2);
+  const dy = Math.round((footer - border - height - top - bottom) / 2);
+  return {page, offset: [dx, dy], oversized: w < neededW || h < neededH};
+}
+
+function boardRing(ctx, ring) {
+  return ctx.measure || ctx.offset ? ring.map(ctx.world) : ring;
+}
+
 function boardLayers(rows) {
   // Layer rows reflect the physical order. Old exports may only have project_meta.
   const copper = data(rows, "layer").filter(row => Number(row.is_conductor) === 1)
@@ -268,6 +306,41 @@ function cutHoles(outer, holes) {
   return ring;
 }
 
+/** Include stroke width and the circle extrema that lie on the emitted arc. */
+function measureEdge(measure, e, width) {
+  if (!measure) return;
+  const padding = Math.max(0, width) / 2;
+  measure(e.a, padding);
+  measure(e.b, padding);
+  if (e.controls) for (const p of e.controls) measure(p, padding);
+  if (e.kind === 2 && e.center && equal(e.a, e.b)) {
+    measure(e.center, Math.hypot(e.a[0] - e.center[0], e.a[1] - e.center[1]) + padding);
+    return;
+  }
+  if (!e.mid) return;
+  measure(e.mid, padding);
+  // Use the same three points written to KiCad, even for rows storing a midpoint
+  // in the center fields. Relative coordinates avoid loss at large board offsets.
+  const [ax, ay] = e.a;
+  const bx = e.mid[0] - ax, by = e.mid[1] - ay;
+  const cx = e.b[0] - ax, cy = e.b[1] - ay;
+  const d = 2 * (bx * cy - by * cx);
+  if (!d) return;
+  const b2 = bx * bx + by * by, c2 = cx * cx + cy * cy;
+  const x = ax + (cy * b2 - by * c2) / d, y = ay + (bx * c2 - cx * b2) / d;
+  const radius = Math.hypot(ax - x, ay - y);
+  const turn = Math.PI * 2;
+  const angle = p => Math.atan2(p[1] - y, p[0] - x);
+  const start = angle(e.a);
+  const fromStart = a => (a - start + turn) % turn;
+  const end = fromStart(angle(e.b));
+  const counterclockwise = fromStart(angle(e.mid)) <= end;
+  for (const [dx, dy, a] of [[1, 0, 0], [0, 1, Math.PI / 2], [-1, 0, Math.PI], [0, -1, -Math.PI / 2]]) {
+    const delta = fromStart(a);
+    if (counterclockwise ? delta <= end : delta >= end) measure([x + dx * radius, y + dy * radius], padding);
+  }
+}
+
 function lineLike(e, prefix, tail, transform) {
   const p = transform || (p => p);
   if (e.kind === 2 && e.mid && !equal(e.a, e.b)) {
@@ -292,12 +365,13 @@ function exportTracks(ctx, rows) {
     const width = Number(row.width_mm || (path && path.width_mm));
     if (!layer || width <= 0) return "";
     const e = edge(row, "_mm", "trace");
-    if (layer.slice(-3) !== ".Cu") return lineLike(e, "gr_", stroke(width, layer));
+    measureEdge(ctx.measure, e, width);
+    if (layer.slice(-3) !== ".Cu") return lineLike(e, "gr_", stroke(width, layer), ctx.world);
     const tail = "(width " + mm(width) + ") (layer " + quote(layer) + ") (net " + netOf(ctx, row, path).id + ")";
-    if (!e.controls) return lineLike(e, "", tail);
+    if (!e.controls) return lineLike(e, "", tail, ctx.world);
     // KiCad has no Bézier track type. Preserve the net using connected chords.
     const vertices = ringFromEdges([e]).concat([e.b]);
-    return vertices.slice(1).map((b, i) => lineLike({a: vertices[i], b}, "", tail));
+    return vertices.slice(1).map((b, i) => lineLike({a: vertices[i], b}, "", tail, ctx.world));
   });
 }
 
@@ -323,7 +397,9 @@ function exportVias(ctx, rows) {
     // In a via override an omitted side inherits the board setting.
     const override = followsBoard ? "" :
       " (tenting (front " + (front ? "yes" : "no") + ") (back " + (back ? "yes" : "no") + "))";
-    return "(via" + type + " " + at(point(row.x_mm, row.y_mm)) + " (size " + mm(diameter) + ") (drill " +
+    const center = point(row.x_mm, row.y_mm);
+    if (ctx.measure) ctx.measure(center, diameter / 2);
+    return "(via" + type + " " + at(ctx.world(center)) + " (size " + mm(diameter) + ") (drill " +
       mm(hole) + ") (layers " + quote(start) + " " + quote(end) + ") (net " + netOf(ctx, row).id + ")" + override + ")";
   });
 }
@@ -440,6 +516,14 @@ function exportPad(ctx, owner, pin) {
   const apertures = [];
   const tech = pads.filter(g => [1, 2].includes(Number(g.pad_use_type)) &&
     /[.](Mask|Paste|SilkS)$/.test(layerOf(ctx, g.layer_id) || ""));
+  if (ctx.measure && (p || hole || tech.length)) {
+    const padCenter = point(pin.abs_x_mm, pin.abs_y_mm);
+    for (const geometry of [shapeRow, ...tech]) {
+      const [w, h] = padDimensions(geometry);
+      const offset = point(geometry.offset_x_mm, geometry.offset_y_mm);
+      ctx.measure(padCenter, Math.hypot(w, h) / 2 + Math.hypot(...offset));
+    }
+  }
   for (const opening of tech) {
     const layer = layerOf(ctx, opening.layer_id);
     const [w, h] = padDimensions(opening);
@@ -545,7 +629,7 @@ function graphics(ctx, rows) {
   const duplicatesCircle = edges => edges.length && outlineCircles.some(circle =>
     edges.every(e => e.kind === 2 && e.center && distance(e.center, circle.center) <= 2 &&
       [e.a, e.b].every(p => Math.abs(distance(p, circle.center) - circle.radius) <= 2)));
-  const renderEdge = (e, prefix, layer, tail, p) => {
+  const renderEdge = (e, prefix, layer, tail, p, width) => {
     if (layer === "Edge.Cuts" && prefix === "gr_") {
       // Imports can retain both source strokes and an equivalent editable outline.
       // Their outline segments may have opposite windings, so key undirected edges.
@@ -554,6 +638,7 @@ function graphics(ctx, rows) {
       if (outlineEdges.has(key)) return "";
       outlineEdges.add(key);
     }
+    measureEdge(ctx.measure, e, width);
     return lineLike(e, prefix, tail, p);
   };
   const target = (row, make) => {
@@ -563,7 +648,11 @@ function graphics(ctx, rows) {
       return;
     }
     const owner = ownerOf(ctx, row.id);
-    const p = owner ? point => localPoint(owner, point) : point => point;
+    if (owner && owner.placed_flag === "0") return;
+    const p = owner ? coordinate => {
+      if (ctx.measure) ctx.measure(coordinate);
+      return localPoint(owner, coordinate);
+    } : ctx.world;
     const output = make(owner ? "fp_" : "gr_", layer, p, owner);
     if (owner) ctx.footprintItems.get(owner.id).push(...output);
     else items.push(...output);
@@ -573,7 +662,8 @@ function graphics(ctx, rows) {
       if (prefix === "gr_" && layer === "Edge.Cuts" && e.kind === 2 && e.center && equal(e.a, e.b)) {
         outlineCircles.push({center: e.center, radius: distance(e.a, e.center)});
       }
-      return renderEdge(e, prefix, layer, stroke(Number(row.line_width_mm) || 50000, layer), p);
+      const width = Number(row.line_width_mm) || 50000;
+      return renderEdge(e, prefix, layer, stroke(width, layer), p, width);
     }));
   for (const row of data(rows, "area_figure")) {
     const contours = areaContours.get(row.id) || [];
@@ -584,12 +674,15 @@ function graphics(ctx, rows) {
       continue;
     }
     target(row, (prefix, layer, p) => {
-      const tail = stroke(Number(row.line_width_mm) || (layer === "Edge.Cuts" ? 50000 : 0), layer);
+      const width = Number(row.line_width_mm) || (layer === "Edge.Cuts" ? 50000 : 0);
+      const tail = stroke(width, layer);
       const fill = Number(row.is_filled) !== 0 && layer !== "Edge.Cuts";
       if (!contours.length && Number(row.geometry_type) === 2) {
         const c = point(row.origin_x_mm, row.origin_y_mm);
+        const radius = Number(row.diameter_mm || row.width_mm) / 2;
+        if (ctx.measure) ctx.measure(c, radius + width / 2);
         return ["(" + prefix + "circle (center " + xy(p(c)) + ") (end " +
-          xy(p([c[0] + Number(row.diameter_mm || row.width_mm) / 2, c[1]])) + ") " + tail +
+          xy(p([c[0] + radius, c[1]])) + ") " + tail +
           " (fill " + (fill ? "solid" : "none") + "))"];
       }
       if (!fill) return flattenMap(rings, r => {
@@ -597,7 +690,7 @@ function graphics(ctx, rows) {
         const editableOutline = prefix === "gr_" && layer === "Edge.Cuts" &&
           /^(BoardOutline$|kicad_board_outline_)/.test(row.figure_name || "");
         return editableOutline && duplicatesCircle(r.edges)
-          ? [] : r.edges.map(e => renderEdge(e, prefix, layer, tail, p));
+          ? [] : r.edges.map(e => renderEdge(e, prefix, layer, tail, p, width));
       });
       const holes = rings.filter(r => r.hole).map(r => ringFromEdges(r.edges)).filter(r => r.length > 2);
       return rings.filter(r => !r.hole).map(r => ringFromEdges(r.edges)).filter(r => r.length > 2)
@@ -615,12 +708,22 @@ function graphics(ctx, rows) {
     // Both importers add half a turn for HQ's mirrored text convention.
     const angle = Number(row.rotation_deg || 0) - (extra.kicadMirror ? 180 : 0);
     const knockout = Number(row.is_inverted) ? " knockout" : "";
-    const position = p(block ? block.anchor : point(row.origin_x_mm, row.origin_y_mm));
+    const anchor = block ? block.anchor : point(row.origin_x_mm, row.origin_y_mm);
+    const content = block ? block.block.text : row.text;
+    if (ctx.measure) {
+      const lines = content.split("\n");
+      const height = Number(row.font_size_mm || row.text_height_mm) || 1000000;
+      const widest = lines.reduce((length, line) => Math.max(length, line.length), 0);
+      const approximateWidth = widest * (Number(extra.charWidthMm) * 1e6 || height);
+      ctx.measure(anchor, Math.hypot(Math.max(Number(row.text_width_mm) || 0, approximateWidth),
+        lines.length * Math.max(height, Number(row.line_gap) || 0)));
+    }
+    const position = p(anchor);
     const placement = at(position, angle);
     // HQ stores the drawn footprint angle. Prevent KiCad from flipping an
     // already laid-out label a second time on load.
     const upright = owner && (angle <= -90 || angle > 90) ? placement.slice(0, -1) + " unlocked)" : placement;
-    return ["(" + key + " " + quote(block ? block.block.text : row.text) + " " + upright +
+    return ["(" + key + " " + quote(content) + " " + upright +
       " (layer " + quote(layer) + knockout + ") " + labelText(row, extra) + ")"];
   });
   return items;
@@ -637,7 +740,7 @@ function keepout(ctx, row, rings) {
     "(" + key + " " + (settings.get(key) === "allowed" ? "allowed" : "not_allowed") + ")");
   return rings.filter(r => !r.hole).map(r => ringFromEdges(r.edges)).filter(r => r.length >= 3)
     .map(ring => "(zone (net 0) (net_name \"\") " + layers + " (hatch edge 0.5) (keepout " +
-      permissions.join(" ") + ") (polygon " + pointList(ring) + "))");
+      permissions.join(" ") + ") (polygon " + pointList(boardRing(ctx, ring)) + "))");
 }
 
 function exportFootprints(ctx, rows) {
@@ -663,13 +766,13 @@ function exportFootprints(ctx, rows) {
     }
     for (const pin of assigned.get(owner.id) || []) items.push(...exportPad(ctx, owner, pin));
     fps.push("(footprint " + quote(owner.package_name || "HQPCB:Footprint") + " (layer " + quote(side + ".Cu") + ") " +
-      at(point(owner.x_mm, owner.y_mm), -Number(owner.angle_deg || 0)) + "\n    " + items.join("\n    ") + "\n  )");
+      at(ctx.world(point(owner.x_mm, owner.y_mm)), -Number(owner.angle_deg || 0)) + "\n    " + items.join("\n    ") + "\n  )");
   }
   for (const pin of free) {
     const owner = {x_mm: pin.abs_x_mm, y_mm: pin.abs_y_mm, is_mirrored: layerOf(ctx, pin.layer_from_id) === "B.Cu" ? "1" : "0"};
     const pads = exportPad(ctx, owner, pin);
     if (pads.length) fps.push("(footprint \"HQPCB:Standalone_Pad\" (layer " + quote(Number(owner.is_mirrored) ? "B.Cu" : "F.Cu") +
-      ") " + at(point(owner.x_mm, owner.y_mm)) + " " + pads.join(" ") + ")");
+      ") " + at(ctx.world(point(owner.x_mm, owner.y_mm))) + " " + pads.join(" ") + ")");
   }
   return fps;
 }
@@ -734,8 +837,8 @@ function exportZones(ctx, rows, points) {
     // stroke of min_thickness when reading a zone without the format marker.
     return boundary.map((ring, i) => "(zone (net " + net.id + ") (net_name " + quote(net.name) +
       ") (layer " + quote(layer) + ") " + zoneSettings(row, fill.length > 0) + " (polygon " +
-      pointList(ring) + ")" + (i === 0 && fill.length ? " (filled_areas_thickness no)" + fill.map(r => " (filled_polygon (layer " + quote(layer) + ") " +
-        pointList(r) + ")").join("") : "") + ")");
+      pointList(boardRing(ctx, ring)) + ")" + (i === 0 && fill.length ? " (filled_areas_thickness no)" +
+        fill.map(r => " (filled_polygon (layer " + quote(layer) + ") " + pointList(boardRing(ctx, r)) + ")").join("") : "") + ")");
   });
 }
 
@@ -751,7 +854,6 @@ function exportKicadBoard(rows, copperPoints) {
   // QJSEngine and Node share the serializer. Avoid object spread in the embedded engine.
   const ctx = Object.assign({}, stack, { components, defaultTenting: setup.defaultTenting,
     maskClearance: setup.maskClearance * 1e6, kicadImported: setup.kicadImported, nets: netTable(rows), parents: objectParents(rows), notes: new Set(),
-    footprintItems: new Map(Array.from(components.keys(), id => [id, []])),
     pinDefs: byId(data(rows, "symbol_pin_def")), stacks: byId(data(rows, "padstack_def")),
     padContours: group(data(rows, "pad_geometry_contour"), r => r.pad_geometry_id),
     padSegments: group(data(rows, "pad_geometry_contour_segment"), r => r.contour_id),
@@ -760,11 +862,33 @@ function exportKicadBoard(rows, copperPoints) {
   ctx.drills = new Map(data(rows, "drill_geometry").map(r => [r.padstack_def_id || ctx.parents.get(r.id), r]));
   const material = data(rows, "layer_stack").filter(r => !/mask|paste|silk/i.test(r.layer_type || ""));
   const thickness = material.reduce((sum, r) => sum + (Number(r.thickness) || 0), 0) || 1.6;
-  const boardGraphics = graphics(ctx, rows);
-  const sections = ["(general (thickness " + Number(thickness.toFixed(6)) + "))", '(paper "A4")', titleBlock(globals),
-    stack.definitions, setup.section, ...ctx.nets.declarations,
-    ...boardGraphics, ...exportFootprints(ctx, rows), ...exportTracks(ctx, rows), ...exportVias(ctx, rows),
-    ...exportZones(ctx, rows, copperPoints || {})];
+  const writeGeometry = () => {
+    ctx.footprintItems = new Map(Array.from(components.keys(), id => [id, []]));
+    const boardGraphics = graphics(ctx, rows);
+    return boardGraphics.concat(exportFootprints(ctx, rows), exportTracks(ctx, rows),
+      exportVias(ctx, rows), exportZones(ctx, rows, copperPoints || {}));
+  };
+  // A KiCad round trip retains its source coordinate system for absolute Gerber comparisons.
+  const measurement = setup.kicadImported ? null : drawingBounds();
+  ctx.measure = measurement && measurement.include;
+  ctx.world = coordinate => {
+    if (ctx.measure) ctx.measure(coordinate);
+    return coordinate;
+  };
+  let geometry = writeGeometry();
+  const placement = measurement ? fitDrawing(measurement.bounds) : {page: '(paper "A4")', offset: [0, 0]};
+  let settings = setup.section;
+  if (placement.oversized) ctx.notes.add("Drawing exceeds KiCad's maximum paper size.");
+  if (placement.offset.some(Boolean)) {
+    ctx.measure = null;
+    ctx.offset = placement.offset;
+    ctx.world = ([x, y]) => [x + ctx.offset[0], y + ctx.offset[1]];
+    geometry = writeGeometry();
+    // Give fabrication jobs a reference back to the original HQ coordinate system.
+    settings = settings.slice(0, -1) + " (aux_axis_origin " + xy(ctx.offset) + "))";
+  }
+  const sections = ["(general (thickness " + Number(thickness.toFixed(6)) + "))", placement.page, titleBlock(globals),
+    stack.definitions, settings, ...ctx.nets.declarations].concat(geometry);
   // Keep large boards in chunks through publication, avoiding a single engine-sized string.
   const chunks = ['(kicad_pcb (version 20240108) (generator "hqpcb")\n'];
   for (const section of sections) if (section) chunks.push("  " + section + "\n");
