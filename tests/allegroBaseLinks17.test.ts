@@ -11,7 +11,7 @@ function fixture() {
   put(0,0x140400);
   put(128,0x150028,81);
   put(164,87,101,0,0,82);
-  put(224,0xc002c,82,81);
+  put(224,0xc002c,82,81,81);
   put(252,83);
   // 17.2 数组中可有版本索引与空槽。对象引用必须按 NET、ETCH 类型核实。
   put(320,0x37,83,82,0,100,5,0,71,0,11,4,12);
@@ -92,6 +92,43 @@ test("17.2 requires agreement between the ETCH links and the entire TABLE", () =
       assert.equal(island.sourceOuter,undefined,String(offset));
       assert.deepEqual(island.sourceHoles,[]);
       assert.deepEqual(island.holes,[[],[]]);
+    }
+  }
+});
+
+test("17.2 validates each BOUNDARY owner through indirect TABLE links", () => {
+  const data = fixture();
+  // +8 为后继，+12 为所属边界。+16 不是寻表指针。
+  data.writeUInt32LE(95, 180);
+  for (const [at, key, next] of [[1500,95,96],[1540,96,82]] as const) {
+    [0x26,key,next,81,999].forEach((v,i) => data.writeUInt32LE(v,at+4*i));
+  }
+  assert.ok(decode(data).every(p => p.sourceOuter?.length === 5));
+  // 仍有可见 TABLE 也不能修复断链，更不能把别的边界分配给这两个岛。
+  for (const [at, bad] of [[1512,99],[1552,99],[1548,95],[1508,97],[1544,95],[232,99],[236,99]] as const) {
+    const bytes = Buffer.from(data);
+    bytes.writeUInt32LE(bad,at);
+    for (const p of decode(bytes)) {
+      assert.equal(p.sourceOuter,undefined);
+      assert.deepEqual(p.holes,[[],[]]);
+    }
+  }
+});
+
+test("a broken BOUNDARY must not promote dynamic island clearances to BASE voids", () => {
+  const data = fixture();
+  // 岛回链仍然有效。破坏边界到表的联系，整组都不能继承表上的永久孔。
+  for (const [shape,owner,link,key] of [[780,11,1480,91],[860,12,1520,92]] as const) {
+    data.writeUInt32LE(key,shape+52);
+    [0x26,key,owner,owner,82].forEach((v,i) => data.writeUInt32LE(v,link+i*4));
+  }
+  for (const [at, bad] of [[180,0],[232,999],[236,999]] as const) {
+    const bytes = Buffer.from(data);
+    bytes.writeUInt32LE(bad,at);
+    for (const p of decode(bytes)) {
+      assert.equal(p.sourceOuter,undefined);
+      assert.deepEqual(p.sourceHoles,[]);
+      assert.deepEqual(p.holes,[[],[]]);
     }
   }
 });
