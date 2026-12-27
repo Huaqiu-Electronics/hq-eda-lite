@@ -75,3 +75,23 @@ test("17.2 rejects foreign layouts, incomplete groups and broken void geometry",
     assert.ok(decode(data).every(p => !p.sourceOuter && !p.sourceHoles),String(offset));
   }
 });
+
+test("17.2 requires agreement between the ETCH links and the entire TABLE", () => {
+  const data = fixture();
+  // 正向表分别指向 11 和 12。每条 0x26 链由对应的岛键封尾。
+  for (const [shape,owner,link,key] of [[780,11,1480,91],[860,12,1520,92]] as const) {
+    data.writeUInt32LE(key,shape+52);
+    [0x26,key,owner,owner,82].forEach((v,i) => data.writeUInt32LE(v,link+i*4));
+  }
+  assert.ok(decode(data).every(p => p.sourceOuter?.length === 5));
+  // 丢失尾岛、错误归属、回链成环、错表及单侧缺少引用均不得发布部分 BASE。
+  for (const [offset,value] of [[364,0],[1532,11],[1528,92],[1536,81],[912,0]] as const) {
+    const broken = Buffer.from(data);
+    broken.writeUInt32LE(value,offset);
+    for (const island of decode(broken)) {
+      assert.equal(island.sourceOuter,undefined,String(offset));
+      assert.deepEqual(island.sourceHoles,[]);
+      assert.deepEqual(island.holes,[[],[]]);
+    }
+  }
+});
