@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { zoneLayerName } from "./scanZoneRules";
 import { emptyPt, type KicadBoard, type KicadZone } from "./types";
 
 type MissingFill = { uuid: string; layer: string; pts: [number, number][] };
@@ -57,7 +58,7 @@ export function materializeMissingZoneFills(board: KicadBoard, pcbPath: string):
       const zone = byUuid.get(normUuid(fill.uuid));
       if (!zone || !Array.isArray(fill.pts) || fill.pts.length < 3) continue;
       zone.fills.push({
-        layer: fill.layer,
+        layer: zoneLayerName(fill.layer, board), // 与扫描缓存同一物理层名，非标叠层才能命中写出过滤。
         pts: fill.pts.map(([x, y]) => emptyPt(x, y)), // 仍是 KiCad 坐标，后续统一翻转 Y。
       });
     }
