@@ -53,11 +53,24 @@ test("single-board trim respects BASE, permanent holes and component ownership",
     const {board,audit}=rebuildContours25(source,gaps,508);
     assert.equal(JSON.stringify(source.pours),before);
     assert.equal(audit.arcs.length,287);
-    assert.equal(audit.trims.filter(t=>t.layer===0).length,49);
-    assert.equal(audit.trims.filter(t=>t.layer===1).length,21);
+    assert.equal(audit.trims.filter(t=>t.layer===0).length,55);
+    assert.equal(audit.trims.filter(t=>t.layer===1).length,29);
     assert.equal(audit.trims.filter(t=>t.kind==="permanent").length,1);
     assert.equal(audit.trims.filter(t=>t.kind==="throat").length,1);
     assert.equal(audit.trims.filter(t=>t.kind==="continuation").length,3);
+    // The same net and offset on both sides of a via permit a change of basis.
+    // Directed paths with opposite short outgoing turns must stay distinct.
+    for (const [kind,count] of Object.entries({"via-cut":6,"via-tangent":4,"double-jog":1,
+      "cap":1,"diagonal":1,"plane-diagonal":2,"fold":1,"pad-pair":1,"shared-wall":1,"hole-end":1})) {
+      assert.equal(audit.trims.filter(t=>t.kind===kind).length,count,kind);
+    }
+    assert.equal(audit.trims.find(t=>t.kind==="double-jog")!.after,
+      "1821772/1050942 1820502/1049672 1820502/1048511");
+    // A coincident arc alone cannot supply a route or its net ownership.
+    const bare={...source,segs:source.segs.filter(s=>s.sourcePathKey!==20528)};
+    const other=rebuildContours25(bare,gaps,508).audit.trims;
+    assert.equal(other.filter(t=>t.kind==="via-tangent").length,3);
+    assert.ok(!other.some(t=>t.after.includes("2340587/991750")));
     for (const [i,p] of board.pours.entries()) {
       assert.equal(p.sourceOuter,source.pours[i].sourceOuter);
       assert.equal(p.sourceHoles,source.pours[i].sourceHoles);
@@ -73,3 +86,24 @@ test("single-board trim respects BASE, permanent holes and component ownership",
     assert.equal(rebuildContours25(isolated,gaps,508).audit.trims.some(t=>t.kind==="throat"),false);
     assert.equal(rebuildContours25(source,gaps).audit.trims.length,0);
   });
+
+// A 45 degree foreign offset intersects the next diagonal at a right angle.
+// Rotating the contour origin must preserve both tangencies. Cutting the
+// supporting segment short, or introducing another owner, blocks the edit.
+test("diagonal plane clipping requires two finite legs and a unique offset",()=>{
+  const p=(xMm:number,yMm:number)=>({...emptyPt(),xMm,yMm});
+  const pts=[p(0,0),p(20,0),p(40,20),p(0,20)];
+  const plane:Parameters<typeof clipContours>[5][number]={h:[10,10],tip:[10,0],axis:[-1,0],diag:[1,-1],reach:10};
+  const run=(shift:number,reach:number,count:number)=>{
+    const ring=pts.slice(shift).concat(pts.slice(0,shift));
+    const log:ClipEvent[]=[];
+    const planes=Array.from({length:count},()=>({...plane,reach}));
+    const out=clipContours(ring,[],1,2,new Map(),planes,new Map(),[],[],[],log);
+    if (!log.length) assert.deepEqual(out,ring);
+    return log;
+  };
+  assert.equal(run(0,10,1)[0].after,"10/0 14/-4 16/-4");
+  for (let i=1;i<4;i++) assert.deepEqual(run(i,10,1),run(0,10,1));
+  assert.equal(run(0,9,1).length,0);
+  assert.equal(run(0,10,2).length,0);
+});

@@ -1,5 +1,5 @@
 import { KicadNode, atomAt, child, prop1 } from "./sexp";
-import { arcFromSME, parseArc, parseCircle, readLayer, readStrokeWidth } from "./scanUtil";
+import { arcFromSME, parseArc, parseCircle, readLayer, readStrokeType, readStrokeWidth } from "./scanUtil";
 import { cubicBezierPolylineMaxError } from "../geometry/bezier";
 import { KicadArc, KicadBoard, KicadCircle } from "./types";
 import { calcArcCenterIu, iuToMm, kiRound, mmToIu } from "./kicadGerberPlot";
@@ -98,6 +98,7 @@ export function parseArcNode(node: KicadNode): KicadArc | null {
   return {
     ...parsed,
     widthMm: readStrokeWidth(node, 0.15),
+    strokeType: readStrokeType(node),
     // 层由调用方按 readLayerList 展开；此处仅保留单层兼容字段。
     layer: readLayer(node) || prop1(node, "layer"),
     ownerRef: parsed.ownerRef || "",
@@ -146,6 +147,7 @@ export function parseCircleNode(node: KicadNode): KicadCircle | null {
   return {
     ...parsed,
     ...closedShapePaint(node),
+    strokeType: readStrokeType(node),
     // 层由调用方按 readLayerList 展开。
     layer: readLayer(node) || prop1(node, "layer"),
     ownerRef: "",

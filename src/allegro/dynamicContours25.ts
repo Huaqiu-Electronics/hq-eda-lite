@@ -1,6 +1,7 @@
 /** 单板 25.1 制片对照。只在调用者明确提供原生动态组的间距后重建 ACTUAL 副本。 */
 import { supported, intersectsCell, joinClearanceArcs, supportIndex, type ArcJoin, type XY } from "./clearanceArcs25.js";
-import { returnIndex, adjacentPlanes, clipContours, sourceRings, padCornerIndex, type ClipCorner, type ClipEvent } from "./clipContours25.js";
+import { returnIndex, clipContours, padCornerIndex, type ClipCorner, type ClipEvent } from "./clipContours25.js";
+import { trackRelief, sourceRings, adjacentPlanes } from "./trackRelief25.js";
 import { isLayout25 } from "./layout25.js";
 import type { AllegroBoard, AllegroPt, AllegroSeg } from "./types.js";
 
@@ -38,6 +39,22 @@ function paths(board: AllegroBoard, dbu: Scale) {
   return [...byKey.values()].filter(seq => seq.every((e,i) => !i || e.a.join()===seq[i-1].b.join()));
 }
 
+// 直边必须完整落在唯一异网 TRACK 的有限偏移段上，且导体在指定一侧。
+// 此约束排除矩形焊盘间延长线相交的直角，不能仅凭 ACTUAL 上的四分之一圆改写。
+function trackWall(tracks:Leg[][], layer:number, net:string, gap:number) {
+  const axes=tracks.flat().filter(e=>axis(e.d) && !e.source.isArc && e.source.layerIndex===layer &&
+    e.source.netName && e.source.netName!==net && e.width>0);
+  return (from:XY,to:XY,side:number)=>{
+    const [x,y]=sub(to,from), d:XY=[Math.sign(x),Math.sign(y)];
+    const normal:XY=[-side*d[1],side*d[0]];
+    return axes.filter(e=>{
+      if (!dot(e.d,d) || dot(sub(e.a,to),normal)!==gap+e.width/2) return false;
+      const [a,b]=dot(e.d,d)>0?[e.a,e.b]:[e.b,e.a];
+      return dot(sub(from,a),d)>=0 && dot(sub(b,to),d)>=0;
+    }).length===1;
+  };
+}
+
 function indexTurns(all: Leg[][], layer: number, net: string, gap: number) {
   const index: Turns = new Map();
   const corners: ClipCorner[]=[];
@@ -66,13 +83,24 @@ function indexTurns(all: Leg[][], layer: number, net: string, gap: number) {
       shortIn,shortOut,terminal:!next,sign,following,retain:shortOut && !!next && following!==-sign};
     // 原始线段的反向等角转折使相邻偏移交点相差整段原始位移。
     const entering = i>1 ? turn(seq[i-2],prev) : 0;
-    const side = (at: XY, far: XY, jog: boolean) => ({
-      at, far, jog: jog ? {far, inner:sub(item.tip,sub(h,far))} : undefined
-    });
+    const side = (at:XY, far:XY, jog:boolean, step:number) => {
+      if (!jog) return {at,far};
+      const inner=sub(item.tip,sub(h,far));
+      const edge=seq[i+(step>0?1:-2)], followingEdge=seq[i+(step>0?2:-3)];
+      const again=step>0?turn(edge,followingEdge):followingEdge?turn(followingEdge,edge):0;
+      // 两个连续内折占去相同的切回量，中间段不足时两个交点反序。
+      let fold:XY|undefined;
+      if (again===-sign && dot(edge.d,edge.d)<4*setback**2 && !axis(edge.d)) {
+        const atEnd=step>0?edge.b:edge.a, delta=sub(atEnd,far);
+        const extra=Math.round(r*(2-Math.SQRT2));
+        fold=[inner[0]+delta[0]-Math.sign(delta[0])*extra,inner[1]+delta[1]-Math.sign(delta[1])*extra];
+      }
+      return {at,far,jog:{far,inner,fold}};
+    };
     // 同向两折的内侧各切回一次。两切点相遇或反向时不构造独立偏移段。
     const ordered = (leg:Leg, adjacent:number) => adjacent!==sign || dot(leg.d,leg.d)>4*setback**2;
-    corners.push({...item, ordered:ordered(prev,entering) && ordered(leg,following), first:side(P,prev.a,shortIn && entering===-sign),
-      last:side(Q,leg.b,shortOut && following===-sign)});
+    corners.push({...item, net:leg.source.netName, ordered:ordered(prev,entering) && ordered(leg,following), first:side(P,prev.a,shortIn && entering===-sign,-1),
+      last:side(Q,leg.b,shortOut && following===-sign,1)});
     const axial=axis(prev.d)?P:Q;
     const k=axial.join();
     clips.set(k,[...clips.get(k) ?? [],item]);
@@ -158,6 +186,7 @@ export function rebuildContours25(board: AllegroBoard, gaps: ReadonlyMap<number,
   const build=(layer:number,net:string,gap:number)=>{
     const circles=supportIndex(board,layer,gap,dbu);
     const clipping=tool ? {
+      track:trackWall(tracks,layer,net,gap),
       continuations:returnIndex(tracks,layer,net,gap),
       planes:adjacentPlanes(board,layer,net,gap,scale),
       pads:padCornerIndex(board,layer,gap,dbu,circles)
@@ -166,6 +195,7 @@ export function rebuildContours25(board: AllegroBoard, gaps: ReadonlyMap<number,
   };
   const cache=new Map<string,ReturnType<typeof build>>();
   const sources=new Map<string,ReturnType<typeof sourceRings>>();
+  const relief=new Map<string,ReturnType<typeof trackRelief>>();
   const pours=board.pours.map(p=>{
     const group=p.sourceBaseKey, island=p.sourceKey, layer=p.layerIndex;
     if (!group || !island || !p.sourceOuter?.length || !p.sourceHoles || !p.netName) return p;
@@ -180,6 +210,14 @@ export function rebuildContours25(board: AllegroBoard, gaps: ReadonlyMap<number,
       const islands=board.pours.filter(q=>q.sourceBaseKey===group && q.layerIndex===layer && q.netName===p.netName);
       sources.set(owner,sourceRings(islands.flatMap(q=>[q.pts,...q.holes]),scale));
     }
+    if (clipping && !relief.has(owner)) {
+      const nets=new Map<string,string>();
+      for (const v of board.vias) if (v.layerFromIndex<=layer && v.layerToIndex>=layer) {
+        const key=[dbu(v.xMm),dbu(v.yMm)].join();
+        nets.set(key,nets.has(key)?"":v.netName);
+      }
+      relief.set(owner,trackRelief(sources.get(owner)!,clipping.pads.get("round")??[],bends.corners,tracks,layer,gap,scale,nets,tool,p.netName));
+    }
     const permanent=clipping ? sourceRings(p.sourceHoles,scale) : [];
     const rebuild=(ring: AllegroPt[],hole: number)=>{
       if (ring.length<4 || point(ring[0],dbu).join()!==point(ring[ring.length-1],dbu).join()) return ring;
@@ -188,7 +226,7 @@ export function rebuildContours25(board: AllegroBoard, gaps: ReadonlyMap<number,
       const joined=joinTurns(merged,bends,dbu,scale,turns);
       const trims: ClipEvent[]=[];
       const result=clipping ? clipContours(joined,bends.corners,scale,tool,clipping.pads,
-        clipping.planes,clipping.continuations,sources.get(owner)!,permanent,arcs,trims) : joined;
+        clipping.planes,clipping.continuations,sources.get(owner)!,permanent,arcs,trims,clipping.track,relief.get(owner)) : joined;
       if (result.length<2 || result.some((p,i)=>point(p,dbu).join()===point(result[(i+1)%result.length],dbu).join())) return ring;
       // 确认整环没有退化边之后才能发布本环的审计记录，回退时不留下未写入的裁剪。
       const where={layer,group,island,hole};

@@ -33,6 +33,7 @@ import { readOutlineText16 } from "./outlineText16.js";
 import { createPadReader, readPins } from "./padScan.js";
 import { readPours } from "./polyScan.js";
 import { normalizeCoveredAllegroVoids } from "./coveredVoids.js";
+import { expandHatchStrokes16 } from "./hatchStrokes16.js";
 import { readStringTable } from "./strings.js";
 import { readTexts } from "./textScan.js";
 import { readTracks } from "./trackScan.js";
@@ -382,5 +383,6 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
   normalizeCoveredAllegroVoids(board);
   resolveThermalPins(board, native16 ? plot.layers.map(p => p.pins) : undefined);
   if (explicitPins && plot.solderPadStacks?.size) resolveTopSolderPad(board, plot.solderPadStacks);
+  if (native16) expandHatchStrokes16(data, objectStart, board);
   return board;
 }

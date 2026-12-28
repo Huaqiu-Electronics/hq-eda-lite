@@ -32,7 +32,10 @@ export function flipKicadBoardYToHq(board: KicadBoard): void {
     if (arc.myMm != null) arc.myMm = -arc.myMm;
     arc.clockwise = !arc.clockwise;
   }
-  for (const circle of board.circles) circle.cyMm = -circle.cyMm;
+  for (const circle of board.circles) {
+    circle.cyMm = -circle.cyMm;
+    if (circle.startYMm != null) circle.startYMm = -circle.startYMm;
+  }
   for (const text of board.texts) {
     // Texts: flip Y only (keep angle — matches V5).
     text.yMm = -text.yMm;

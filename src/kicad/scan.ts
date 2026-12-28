@@ -7,6 +7,7 @@
  * - type 为 dash/dot/dash_dot/dash_dot_dot 时写入 strokeType，write/graphics 再按
  *   pcbplotparams 的 dashed_line_*_ratio（默认 12/3，correction=1 → mark=11w/gap=4w）
  *   在每条边上独立展开为短实线段（KiCad SH_RECT 不跨角连续图案）。
+ *   虚线圆/弧按 STROKE_PARAMS::Stroke(SH_ARC) 从起笔点沿圆周展开。
  * - solid/default/缺省不设 strokeType，闭合描边仍走单条 is_closed graphic_path。
  * - 虚线墨段必须各自独立 path：toGerbv.createPolyline 会把同 path 间隙连成实线。
  *
@@ -192,10 +193,16 @@ function transformLocalCircle(
   angleDeg: number,
 ): KicadCircle {
   const ctr = mapLocalIuMm(circle.cxMm, circle.cyMm, ox, oy, angleDeg);
+  const start =
+    circle.startXMm != null && circle.startYMm != null
+      ? mapLocalIuMm(circle.startXMm, circle.startYMm, ox, oy, angleDeg)
+      : undefined;
   return {
     ...circle,
     cxMm: ctr.x,
     cyMm: ctr.y,
+    startXMm: start?.x,
+    startYMm: start?.y,
   };
 }
 

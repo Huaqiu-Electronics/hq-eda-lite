@@ -13,6 +13,7 @@ import {
   addRootNode,
 } from "./context";
 import {
+  expandDashedArc,
   expandDashedSegment,
   strokePatternMm,
   type DashSeg,
@@ -280,14 +281,44 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
   let circleWritten = 0;
   let labelWritten = 0;
 
+  const dashRatio = board.setup.dashLengthRatio;
+  const gapRatio = board.setup.gapLengthRatio;
+
   for (const source of board.arcs) {
     const arc = plottedArc(source);
     const layerId = mapKicadLayer(arc.layer, copper, copperNames);
     if (layerId === undefined || !(arc.radiusMm > 0)) continue;
-    // 整圆 arc：toGerbv.strokeSegs 会滤掉 start==end 段，必须走 source_shape_type=4。
+    const widthMm =
+      arc.widthMm > 0
+        ? arc.widthMm
+        : /edge\.cuts/i.test(arc.layer)
+          ? 0.1
+          : 0.15;
+    const parent = arc.ownerRef ? (parentByRef.get(arc.ownerRef) ?? "0") : "0";
     const fullCircle =
       !!arc.fullCircle ||
       Math.hypot(arc.x1Mm - arc.x2Mm, arc.y1Mm - arc.y2Mm) <= 1e-9;
+    const arcPattern = strokePatternMm(arc.strokeType, widthMm, dashRatio, gapRatio);
+    // 虚线弧：KiCad PlotShape 走 MakeEffectiveShapes + STROKE_PARAMS，拆成短实线段。
+    if (arcPattern) {
+      for (const dash of expandDashedArc(
+        arc.cxMm,
+        arc.cyMm,
+        arc.radiusMm,
+        arc.x1Mm,
+        arc.y1Mm,
+        arc.x2Mm,
+        arc.y2Mm,
+        arcPattern,
+        arc.strokeType,
+        fullCircle,
+      )) {
+        writeOpenStrokeSeg(ctx, layerId, arc.layer, widthMm, dash, parent);
+        arcWritten++;
+      }
+      continue;
+    }
+    // 整圆 arc：toGerbv.strokeSegs 会滤掉 start==end 段，必须走 source_shape_type=4。
     if (fullCircle) {
       const pathId = edit.nextId("graphic_path", TableId.GraphicPath);
       const diam = dbu(arc.radiusMm * 2);
@@ -328,8 +359,7 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
         cy_mm: String(dbu(arc.cyMm)),
         radius_mm: String(dbu(arc.radiusMm)),
       });
-      const parent = arc.ownerRef ? parentByRef.get(arc.ownerRef) : undefined;
-      edit.addNode(pathId, parent ?? "0");
+      edit.addNode(pathId, parent);
       arcWritten++;
       continue;
     }
@@ -375,8 +405,7 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
       radius_mm: String(dbu(arc.radiusMm)),
       clockwise: arc.clockwise ? "1" : "0",
     });
-    const parent = arc.ownerRef ? parentByRef.get(arc.ownerRef) : undefined;
-    edit.addNode(pathId, parent ?? "0");
+    edit.addNode(pathId, parent);
     arcWritten++;
   }
 
@@ -387,6 +416,42 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
     if (circle.filled) continue;
     const layerId = mapKicadLayer(circle.layer, copper, copperNames);
     if (layerId === undefined || !(circle.radiusMm > 0)) continue;
+    const widthMm =
+      circle.widthMm > 0
+        ? circle.widthMm
+        : /edge\.cuts/i.test(circle.layer)
+          ? 0.1
+          : 0.15;
+    const parent = circle.ownerRef
+      ? (parentByRef.get(circle.ownerRef) ?? "0")
+      : "0";
+    const circlePattern = strokePatternMm(
+      circle.strokeType,
+      widthMm,
+      dashRatio,
+      gapRatio,
+    );
+    // 空心虚线圆：MakeEffectiveShapes 生成 SHAPE_ARC(center, end, 360°)。
+    if (circlePattern) {
+      const startX = circle.startXMm ?? circle.cxMm + circle.radiusMm;
+      const startY = circle.startYMm ?? circle.cyMm;
+      for (const dash of expandDashedArc(
+        circle.cxMm,
+        circle.cyMm,
+        circle.radiusMm,
+        startX,
+        startY,
+        startX,
+        startY,
+        circlePattern,
+        circle.strokeType,
+        true,
+      )) {
+        writeOpenStrokeSeg(ctx, layerId, circle.layer, widthMm, dash, parent);
+        circleWritten++;
+      }
+      continue;
+    }
     // 与 V5 KicadGfxWrite 一致：origin = 圆心；width/height = 直径。
     // toGerbv 对 source_shape_type=4 按圆心+直径描环。
     const pathId = edit.nextId("graphic_path", TableId.GraphicPath);
@@ -428,15 +493,10 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
       cy_mm: String(dbu(circle.cyMm)),
       radius_mm: String(dbu(circle.radiusMm)),
     });
-    const parent = circle.ownerRef
-      ? parentByRef.get(circle.ownerRef)
-      : undefined;
-    edit.addNode(pathId, parent ?? "0");
+    edit.addNode(pathId, parent);
     circleWritten++;
   }
 
-  const dashRatio = board.setup.dashLengthRatio;
-  const gapRatio = board.setup.gapLengthRatio;
   for (const poly of board.polys) {
     // 纯填充只走 area_figure（含 Edge.Cuts）；fill+width 时仍写轮廓描边。
     if (poly.filled && !(poly.widthMm > 0)) continue;

@@ -105,3 +105,64 @@ export function expandDashedSegment(
   }
   return out;
 }
+
+/** KiCad SH_ARC 虚线：写出坐标已是 HQ Y-up，先回到 KiCad Y-down 再按 STROKE_PARAMS 走角。 */
+export function expandDashedArc(
+  cxMm: number,
+  cyMm: number,
+  radiusMm: number,
+  startXMm: number,
+  startYMm: number,
+  endXMm: number,
+  endYMm: number,
+  pattern: number[],
+  strokeType: string | undefined,
+  fullCircle = false,
+): DashSeg[] {
+  if (!(radiusMm > 0) || !pattern.length) return [];
+  const style = (strokeType || "").trim().toLowerCase();
+  const wrapAround = pattern.length;
+  const circ = 2 * Math.PI * radiusMm;
+  // 写出前已 flip Y；角度行走必须与 KiCad Y-down 的 EDA_ANGLE 同向。
+  const cyK = -cyMm;
+  const startYK = -startYMm;
+  const endYK = -endYMm;
+  let startAngle = Math.atan2(startYK - cyK, startXMm - cxMm);
+  let endAngle = Math.atan2(endYK - cyK, endXMm - cxMm);
+  if (fullCircle || Math.abs(endAngle - startAngle) <= 1e-12) {
+    endAngle = startAngle + 2 * Math.PI;
+  }
+  if (startAngle > endAngle) {
+    if (endAngle < 0) endAngle += 2 * Math.PI;
+    else startAngle -= 2 * Math.PI;
+  }
+  const step = (0.5 * Math.PI) / 180;
+  const out: DashSeg[] = [];
+  const point = (angle: number) => ({
+    xMm: cxMm + radiusMm * Math.cos(angle),
+    yMm: -(cyK + radiusMm * Math.sin(angle)),
+  });
+  for (let i = 0; i < 10000 && startAngle < endAngle - 1e-15; i++) {
+    const theta = (2 * Math.PI * pattern[i % wrapAround]) / circ;
+    const markEnd = Math.min(startAngle + theta, endAngle);
+    if (i % 2 === 0) {
+      const subdivide =
+        style === "dash" ||
+        ((style === "dash_dot" || style === "dash_dot_dot") && i % wrapAround === 0);
+      if (subdivide) {
+        for (let current = startAngle; current < markEnd - 1e-15; current += step) {
+          const next = Math.min(current + step, markEnd);
+          const a = point(current);
+          const b = point(next);
+          out.push({ x1Mm: a.xMm, y1Mm: a.yMm, x2Mm: b.xMm, y2Mm: b.yMm });
+        }
+      } else {
+        const a = point(startAngle);
+        const b = point(markEnd);
+        out.push({ x1Mm: a.xMm, y1Mm: a.yMm, x2Mm: b.xMm, y2Mm: b.yMm });
+      }
+    }
+    startAngle = markEnd;
+  }
+  return out;
+}

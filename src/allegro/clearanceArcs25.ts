@@ -96,7 +96,7 @@ export function supported(a: XY, b: XY, edge: AllegroPt, c: Support, scale: numb
 }
 
 /** 保留两个原生落格端点。支撑圆心在弦中垂线的正交投影是等距约束下的唯一最近圆心。 */
-function join(a: XY, b: XY, edge: AllegroPt, c: Support, scale: number): AllegroPt | undefined {
+export function fitClearanceArc(a: XY, b: XY, edge: AllegroPt, c: Support, scale: number): AllegroPt | undefined {
   const [x,y] = a, [X,Y] = b;
   const dx = X-x, dy = Y-y;
   if (!dx && !dy) return;
@@ -138,7 +138,7 @@ export function joinClearanceArcs(points: AllegroPt[], index: Index, scale: numb
     const angle = (k: number) => Math.atan2(xy[k][1]-c.center[1],xy[k][0]-c.center[0]);
     const angles = [...chain,j].map(k => sweep(angle(prev),angle(k),points[i].clockwise));
     if (angles.some((v,k) => v <= (angles[k-1] ?? 0))) continue;
-    const arc = join(xy[prev],xy[j],points[j],c,scale);
+    const arc = fitClearanceArc(xy[prev],xy[j],points[j],c,scale);
     if (!arc) continue;
     chain.forEach(k => deleted.add(k));
     changed.set(j,arc);
@@ -146,4 +146,42 @@ export function joinClearanceArcs(points: AllegroPt[], index: Index, scale: numb
       kinds: [...c.kinds].sort(), joints: chain.map(k => xy[k])});
   }
   return points.map((p,i) => changed.get(i) ?? p).filter((_,i) => !deleted.has(i));
+}
+
+// 矩形盘的两种半格取整只能由实际的轴向切点和支撑圆共同消歧。
+// 此索引独立于拆弧索引，不会让矩形盘的四角变成圆焊盘。
+export function padCornerIndex(board:AllegroBoard, layer:number,gap:number,dbu:(mm:number)=>number,roundPads:Index) {
+  const parts=new Map(board.comps.map(c=>[c.key,c]));
+  const index:Index=new Map();
+  // 通过孔、圆焊盘与矩形角均以原生尺寸和实际所在层为准。轴向分割点可能已被合并。
+  const circles=new Set([...roundPads.values()].flat().filter(t=>t.kinds.has("via") || t.kinds.has("pad")));
+  index.set("round",[...circles]);
+  const offsets=(size:number)=>[...new Set([Math.floor(size/2),Math.ceil(size/2)])];
+  for (const pad of board.pads) {
+    const part=parts.get(pad.sourceInstKey);
+    if (!part || part.onBottom || part.angleDeg%90 || pad.angleDeg%90 || !pad.hasCopper || pad.boardLevel) continue;
+    const slots=pad.layerGeometries.filter(g=>g.layerIndex>=0 &&
+      (g.singleCopperSlot ? (pad.onBottom?board.copperCount-1:0)===layer : g.layerIndex===layer));
+    const g=slots[0];
+    if (slots.length!==1 || (g.figType!==6 && g.figType!==5) || g.offsetXMm || g.offsetYMm || g.sizeXMm<=0 || g.sizeYMm<=0) continue;
+    const x=dbu(pad.xMm), y=dbu(pad.yMm);
+    const [u,v]=[[x,y],[-y,x],[-x,-y],[y,-x]][((part.angleDeg/90)%4+4)%4];
+    const rotated=(part.angleDeg+pad.angleDeg)%180;
+    const W=dbu(rotated?g.sizeYMm:g.sizeXMm), H=dbu(rotated?g.sizeXMm:g.sizeYMm);
+    for (const dx of offsets(W)) for (const dy of offsets(H)) for (const i of [-1,1]) for (const j of [-1,1]) {
+      const h:XY=[dbu(part.xMm)+u+i*dx,dbu(part.yMm)+v+j*dy];
+      const corner:Support={center:h,radius:gap,kinds:new Set()};
+      corner.kinds.add("rect");
+      corner.kinds.add(["size",pad.sourceInstKey,pad.sourcePinKey,dx,dy].join("/"));
+      corner.kinds.add(["pin",pad.sourceInstKey,pad.sourcePinKey].join("/"));
+      for (const pt of [[h[0]+i*gap,h[1]],[h[0],h[1]+j*gap]]) {
+        const key=pt.join();
+        const existing=index.get(key)?.find(t=>t.center.join()===h.join());
+        if (existing) for (const kind of corner.kinds) existing.kinds.add(kind);
+        else index.set(key,[...index.get(key)??[],corner]);
+      }
+    }
+  }
+  index.set("rectangles",[...new Set([...index.values()].flat().filter(c=>c.kinds.has("rect")))]);
+  return index;
 }
