@@ -52,6 +52,7 @@ export type CopperPlan = {
   obstacles: CopperObstacle[];
   tracks: Track[];
   minWidth: number;
+  altiumRemoveNecks?: boolean;
   /** 来源 KiCad 当前层已有填充时，完整保留其本身就小于最小宽度的独立 BASE 分量。 */
   preserveNarrowSource?: boolean;
   /** KiCad 来源填充证明可占用的重叠优先级范围；只裁优先级 BASE，不直接发布。 */
@@ -59,6 +60,8 @@ export type CopperPlan = {
   anchors?: CurveSet;
   /** 未设置时保留全部，零删除全部失连岛，正数为失连岛保留面积下限（DBU²）。 */
   islandMinArea?: number;
+  /** AD 按独立外环过滤，与接网状态和失连岛净面积策略相互独立。 */
+  minPolygonArea?: number;
   thermals?: CopperThermal[];
 };
 
@@ -88,7 +91,7 @@ export class CopperNativeRun {
     const json = JSON.stringify(actual);
     return json.length > 4096 ? "z" + deflateRawSync(json, { level: 1 }).toString("latin1") : json;
   }
-  constructor(private readonly turf = new ClipRegionBool(), private readonly higherLimit = 64 * 1024 * 1024) {}
+  constructor(private readonly clipper = new ClipRegionBool(), private readonly higherLimit = 64 * 1024 * 1024) {}
 
   /** 仅在同一次批次内复用完整输入一致的展开材料；按估算字节限制保留量。 */
   private material(key: string, build: () => CurveSet): CurveSet {
@@ -212,17 +215,17 @@ export class CopperNativeRun {
   }
 
   run(plan: CopperPlan): { curves: CurveSet; report: CopperReport } {
-    return this.turf.withInputCache(() => this.runCached(plan));
+    return this.clipper.withInputCache(() => this.runCached(plan));
   }
 
   private runCached(plan: CopperPlan): { curves: CurveSet; report: CopperReport } {
-    const prepared = this.turf.curveError === CLIP_CHORD_DBU ? plan.preparedHigher : undefined;
+    const prepared = this.clipper.curveError === CLIP_CHORD_DBU ? plan.preparedHigher : undefined;
     const precomputed = prepared?.elapsed ?? 0;
     const start = performance.now() - precomputed, stages: Record<string, number> = {};
     let phase = start + precomputed;
     const stamp = (name: string) => { const now = performance.now(); stages[name] = now - phase; phase = now; };
     const check = new RegionCheck();
-    const boolean = this.turf, guard = boolean.constructionGuard;
+    const boolean = this.clipper, guard = boolean.constructionGuard;
     boolean.profile = newClipProfile();
     const sourceBase = boolean.run("union", check.normalize(plan.base));
     let current = sourceBase;
@@ -314,13 +317,13 @@ export class CopperNativeRun {
       if (!this.intersects(bounds, box, track.radius + guard)) continue;
       const thermalTrack = nearHeat(box, electrical);
       const radius = track.radius + guard;
-      if (thermalTrack) physicalBlockers.push(...this.material(JSON.stringify(["track", electrical, track.edge]), () => this.turf.stroke(track.edge, electrical)));
-      const heatTrack = this.material(JSON.stringify(["track", radius, track.edge]), () => this.turf.stroke(track.edge, radius));
+      if (thermalTrack) physicalBlockers.push(...this.material(JSON.stringify(["track", electrical, track.edge]), () => this.clipper.stroke(track.edge, electrical)));
+      const heatTrack = this.material(JSON.stringify(["track", radius, track.edge]), () => this.clipper.stroke(track.edge, radius));
       blockers.push(...heatTrack);
       if (thermalTrack) heatBlockers.push(...this.material(JSON.stringify(["track", electrical + guard, track.edge]),
-        () => this.turf.stroke(track.edge, electrical + guard)));
+        () => this.clipper.stroke(track.edge, electrical + guard)));
       if (openingRadius) openedBlockers.push(...this.material(JSON.stringify(["track", radius + openingRadius, track.edge]),
-        () => this.turf.stroke(track.edge, radius + openingRadius)));
+        () => this.clipper.stroke(track.edge, radius + openingRadius)));
     }
     markExpansion("tracks_ms");
     const memo = { hits: 0, misses: 0, empty: 0, evictions: 0, skipped: 0, retained_bytes: this.higherBytes };
@@ -397,6 +400,8 @@ export class CopperNativeRun {
     expansion.higher_actual_ms += precomputed;
     stages.expand_ms += precomputed;
     const ordinary = new OrdinaryCopper(boolean, { safe: current, eroded: erodedBase,
+      neckAnchors: plan.altiumRemoveNecks && openingRadius ? plan.anchors ?? [] : undefined,
+      meetsArea: plan.minPolygonArea === undefined ? undefined : ring => this.ringArea(ring) >= plan.minPolygonArea!,
       blockers, openedBlockers, thermalOpenings, narrowSource, radius: openingRadius, guard });
     // 首轮完整发布；大量失连时用局部增量判定级联，再回到独立完整审核。
     // 拒绝集合单调增长，失连对象只追加一次，禁止从上轮裁剪结果继续偏移。
@@ -534,13 +539,17 @@ export class CopperNativeRun {
     if (outside.length || overlap.length) throw new Error("copper.native_output_domain");
     // 与 CopperIntRows 一致，发布完整原整数点，禁止末尾取整或二次Union修面。
     const published = current;
-    const diagnose = plan.anchors !== undefined || plan.islandMinArea !== undefined || pads.length > 0;
+    const filter = plan.islandMinArea !== undefined || plan.minPolygonArea !== undefined;
+    const diagnose = plan.anchors !== undefined || filter || pads.length > 0;
     const regions = diagnose ? this.islandConnectivity(
       published, [...(plan.anchors ?? []), ...generated.roots]) : undefined;
     const threshold = plan.islandMinArea;
-    // 只认真实电气根和显式面积下限；整区都无连接时也允许得到空 ACTUAL。
-    const curves = threshold === undefined ? published : published.filter((region, index) =>
-      regions![index].connected || (threshold > 0 && this.islandArea(region) >= threshold));
+    const curves = !filter ? published : published.filter((region, index) => {
+      // AD 过滤也作用于已连接的小块，外环不扣孔。原有失连岛策略仍按净面积计算。
+      if (plan.minPolygonArea !== undefined && this.ringArea(region.outer) < plan.minPolygonArea) return false;
+      if (threshold === undefined || regions![index].connected) return true;
+      return threshold > 0 && this.ringArea(region.outer) - region.holes.reduce((s, h) => s + this.ringArea(h), 0) >= threshold;
+    });
     if (plan.frozenLayer) this.checkedOutputs.add(curves);
     const emptyCause = curves.length ? "not_empty" as const
       : components.publication.safe_regions === 0 ? "blocker_cover" as const : "rule_removed" as const;
@@ -548,7 +557,7 @@ export class CopperNativeRun {
       connected: regions.filter(region => region.connected).length,
       isolated: regions.filter(region => !region.connected).length,
       regions,
-      ...(threshold === undefined ? {} : { removed: published.length - curves.length }),
+      ...(filter ? { removed: published.length - curves.length } : {}),
     };
     checkStamp("island_connectivity_ms");
     stamp("check_ms");
@@ -569,7 +578,7 @@ export class CopperNativeRun {
       min_width_dbu: plan.minWidth, quantization_dbu: 0, empty_cause: emptyCause,
       ordinary_publication: components.publication, thermal: generated.report, islands,
       thermal_timing_ms: thermalTiming, thermal_counts: thermalCounts,
-      thermal_refined: false, coarse_trial_ms: 0, thermal_isolation_before_opening: true, thermal_generation_passes: pads.length ? 1 : 0, island_filter_passes: threshold === undefined ? 0 : 1,
+      thermal_refined: false, coarse_trial_ms: 0, thermal_isolation_before_opening: true, thermal_generation_passes: pads.length ? 1 : 0, island_filter_passes: filter ? 1 : 0,
       full_predicate_calls: full.calls, ...stages, elapsed_ms: performance.now() - start } };
   }
 
@@ -579,18 +588,15 @@ export class CopperNativeRun {
     return curves.map((region, ordinal) => {
       // 仅排除闭界严格分离的锚点；最终接触仍由真实几何正面积交集判断。
       const candidates = index.query(this.math.ringBox(region.outer)).map(i => anchors[i]);
-      const roots = this.turf.run("union", candidates);
-      return { index: ordinal, connected: roots.length > 0 && this.turf.run("intersection", [region], roots).length > 0 };
+      const roots = this.clipper.run("union", candidates);
+      return { index: ordinal, connected: roots.length > 0 && this.clipper.run("intersection", [region], roots).length > 0 };
     });
   }
 
-  /** 按局部原点计算外环减孔的面积，避免大坐标抵消。面积单位为 DBU²。 */
-  private islandArea(region: CurveSet[number]) {
-    const area = (ring: typeof region.outer) => {
-      const origin = ring[0].a;
-      return Math.abs(ring.reduce((sum, edge) => sum +
-        this.math.cross(this.math.sub(edge.a, origin), this.math.sub(edge.b, origin)), 0)) / 2;
-    };
-    return area(region.outer) - region.holes.reduce((sum, hole) => sum + area(hole), 0);
+  /** 按局部原点计算发布直线环面积，避免大坐标抵消。面积单位为 DBU²。 */
+  private ringArea(ring: CurveSet[number]["outer"]) {
+    const origin = ring[0].a;
+    return Math.abs(ring.reduce((sum, edge) => sum +
+      this.math.cross(this.math.sub(edge.a, origin), this.math.sub(edge.b, origin)), 0)) / 2;
   }
 }

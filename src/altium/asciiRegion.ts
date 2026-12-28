@@ -1,5 +1,5 @@
 /** ASCII Polygon、独立 Region、孔与板框。板框和曲线沿用通用 VX 解析。 */
-import { altiumLayerFromName, altiumNeckWidthMm, altiumPourIndex, fillPtsFromVxProps } from "./primScan.js";
+import { altiumLayerFromName, altiumMinPolygonArea, altiumNeckWidthMm, altiumPourIndex, fillPtsFromVxProps } from "./primScan.js";
 import { asciiBool, asciiLenAu, asciiLenMm, asciiLenMmFlash, asciiNetName, noteCopperLayer } from "./asciiFields.js";
 import { auToMmRaw, type PropMap } from "./util.js";
 import { bindRegionAngles } from "./types.js";
@@ -42,6 +42,8 @@ export function commitAsciiPolygon(
   const poly: AltiumPoly = {
     pourIndex: altiumPourIndex(props),
     neckWidthMm: altiumNeckWidthMm(props, asciiBool(props.get("REMOVENECKS") ?? ""), "mil"),
+    minPolygonArea: altiumMinPolygonArea(props, asciiBool(props.get("REMOVEISLANDSBYAREA") ?? "")),
+    removeDead: asciiBool(props.get("REMOVEDEAD") ?? ""),
     name: (props.get("NAME") ?? "").trim(),
     netName: asciiNetName(netNames, props.get("NET") ?? ""),
     altiumLayer: layer,
@@ -158,9 +160,9 @@ export function commitAsciiRegion(
   }
   const mask = altiumLayer >= 35 && altiumLayer <= 38;
   // 独立实铜与阻焊共用主环和弧索引。原始 AU 留到扣除图纸原点后再量化。
-  const solidCopper = altiumLayer >= 1 && altiumLayer <= 32 && polyIndex < 0 &&
-    Number(props.get("KIND") ?? 0) === 0;
-  const pts = ((boardCutout || (!keepout && (mask || solidCopper))) && indexedShapePoints(props)) || [];
+  const copperRegion = altiumLayer >= 1 && altiumLayer <= 32 && polyIndex < 0 &&
+    [0, 1].includes(Number(props.get("KIND") ?? 0));
+  const pts = ((boardCutout || (!keepout && (mask || copperRegion))) && indexedShapePoints(props)) || [];
   // 板内开槽与外板框使用相同的 AU 精度，圆心、半径和端点不能单独吸附。
   const regionMm = boardCutout ? asciiLenMmFlash : asciiLenMm;
   if (!pts.length) fillPtsFromVxProps(props, regionMm, pts);

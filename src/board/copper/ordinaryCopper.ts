@@ -1,15 +1,18 @@
 import { ClipRegionBool } from "../../geometry/clipRegionBool";
-import type { CurveSet } from "../../geometry/curveTypes";
+import type { CurveRing, CurveSet } from "../../geometry/curveTypes";
 import type { CopperContact } from "./planObjects";
 import { RegionDifference } from "../../geometry/regionDifference";
 import { RingRestore } from "../../geometry/ringRestore";
 import { CurveMath } from "../../geometry/curveMath";
 import { LocalMaterial } from "../../geometry/localMaterial";
+import { trimAltiumNecks } from "./altiumNecks";
 
 /** 同次计算固定准备域；几何同步只读借用，不保存上轮恢复后的铜作为输入。 */
 export type OrdinaryDomain = {
   safe: CurveSet; eroded: CurveSet; blockers: CurveSet; openedBlockers: CurveSet;
   thermalOpenings: CurveSet; narrowSource: CurveSet; radius: number; guard: number;
+  neckAnchors?: CurveSet;
+  meetsArea?: (ring: CurveRing) => boolean;
 };
 type FullSource = { object: CopperContact; physical: CurveSet; blocked: CurveSet; opened: CurveSet };
 
@@ -148,6 +151,9 @@ export class OrdinaryCopper {
     const restored = this.measure(phase + "offset_ms", () => complete && !this.restore.created
       ? this.clip.growRegions(eroded, d.radius) : this.restore.material(eroded));
     let output = this.measure(phase + "intersection_ms", () => this.clip.run("intersection", restored, safe));
+    // 局部预筛仍使用恢复域上界。每次完整发布时修剪，随后执行原有的同网连接审核。
+    if (complete && d.neckAnchors) output = this.measure("neck_trim_ms", () =>
+      trimAltiumNecks(this.clip, eroded, output, d.radius, d.neckAnchors, d.meetsArea));
     // KiCad 已有填充证明整个小 BASE 是有意材料；只豁免该分量自身的开运算，仍服从所有实际障碍和热隔离。
     if (d.narrowSource.length) {
       let retained = this.clip.run("intersection", safe, d.narrowSource);

@@ -925,7 +925,7 @@ function meanEdgeLenMm(ring: Pt2[]): number {
   return n ? sum / n : 0;
 }
 
-/** Douglas-Peucker 降点（平面 mm）；依赖 @turf/turf 时 dist 独立打包易丢模块。 */
+/** Douglas-Peucker 降点，使用毫米平面坐标。 */
 export function simplifyRingPts(ring: Pt2[], toleranceMm: number): Pt2[] {
   if (ring.length < 8 || !(toleranceMm > 0)) return ring;
   const tol2 = toleranceMm * toleranceMm;
