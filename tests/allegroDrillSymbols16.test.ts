@@ -228,6 +228,8 @@ test("NC 路径从孔栈到对象树和闪绘完整往返，缺段时不吞文�
     const img = { addFlashDrillPaths(...args: unknown[]) { flashes.push(args); return true; },
       addLine(...args: unknown[]) { lines.push(args); } };
     renderGraphicPaths({proj:{rows},ensure:()=>img,isCopperKeepoutPlot:()=>false,
+      // NC 符号属于 Allegro 正片图形。缺段回退到普通线段时也需要完整的极性上下文。
+      exportProfile:{vendor:"allegro"},planeNegLayerIds:new Set(),altiumNegPlaneIds:new Set(),
       plottedDrillLabels,pins:{owners:new Map()}} as unknown as Parameters<typeof renderGraphicPaths>[0]);
     return { flashes, lines, plottedDrillLabels };
   }

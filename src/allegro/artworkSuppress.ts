@@ -180,8 +180,9 @@ export function copperPlotOptions(text: string, films: (CopperFilm | undefined)[
 }
 
 export function readCopperPlotOptions(brdPath: string, films: (CopperFilm | undefined)[]) {
-  const text = readPhotoplotLog(path.join(path.dirname(brdPath),"audit","photoplot.log")) ?? "";
-  return { layers: copperPlotOptions(text,films), ...outlineOptions(text) };
+  const logged = readPhotoplotLog(path.join(path.dirname(brdPath),"audit","photoplot.log"));
+  const text = logged ?? "";
+  return { layers: copperPlotOptions(text,films), logPresent: logged != null, ...outlineOptions(text) };
 }
 
 /** 只在本次导入使用，作用域为单一铜胶片。 */

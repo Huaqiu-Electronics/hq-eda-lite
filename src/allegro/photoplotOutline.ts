@@ -6,14 +6,47 @@ import type { AllegroUnits } from "./units.js";
 
 type RawPoint = { x: number; y: number };
 
-// This SHAPE belongs to the artwork definition, separate from BOARD GEOMETRY's outline.
+// SHAPE (16.5/16.6) and RECT (16.0/16.3) both belong to the artwork definition.
 const kPhotoplotShape = 0xfd070028;
+const kPhotoplotRect = 0xfd070024;
+const kRectSize = 36;
 
 function samePoint(a: RawPoint, b: RawPoint): boolean {
   return a.x === b.x && a.y === b.y;
 }
 
-export function readPhotoplotOutline(
+function ringFromRaw(points: RawPoint[], units: AllegroUnits): AllegroPt[] {
+  return points.map(({ x, y }) => ({ ...emptyPt(), xMm: units.rawToMm(x), yMm: units.rawToMm(y) }));
+}
+
+/** True when the BRD contains any Photoplot Outline SHAPE or RECT record. */
+export function hasPhotoplotDefinition(data: Buffer, objectStart: number): boolean {
+  for (let at = objectStart; at + 4 <= data.length; at += 4) {
+    const word = u32(data, at);
+    if (word === kPhotoplotShape || word === kPhotoplotRect) return true;
+  }
+  return false;
+}
+
+function readPhotoplotRect(
+  data: Buffer,
+  units: AllegroUnits,
+  objectStart: number,
+): AllegroPt[] | undefined {
+  let rect = -1;
+  for (let at = objectStart; at + kRectSize <= data.length; at += 4) {
+    if (u32(data, at) !== kPhotoplotRect) continue;
+    if (rect >= 0) return;
+    rect = at;
+  }
+  if (rect < 0 || !u32(data, rect + 4) || u32(data, rect + 16)) return;
+  const x = i32(data, rect + 20), y = i32(data, rect + 24);
+  const u = i32(data, rect + 28), v = i32(data, rect + 32);
+  if (x === u || y === v) return;
+  return ringFromRaw([{ x, y }, { x, y: v }, { x: u, y: v }, { x: u, y }, { x, y }], units);
+}
+
+function readPhotoplotShape(
   data: Buffer,
   units: AllegroUnits,
   objectStart: number,
@@ -58,5 +91,23 @@ export function readPhotoplotOutline(
   // Opposite corners must differ on both axes to reject closed collinear chains.
   if (points[0]!.x === points[2]!.x || points[0]!.y === points[2]!.y) return;
   points.push(points[0]!);
-  return points.map(({ x, y }) => ({ ...emptyPt(), xMm: units.rawToMm(x), yMm: units.rawToMm(y) }));
+  return ringFromRaw(points, units);
+}
+
+export function readPhotoplotOutline(
+  data: Buffer,
+  units: AllegroUnits,
+  objectStart: number,
+): AllegroPt[] | undefined {
+  let shapes = 0, rects = 0;
+  for (let at = objectStart; at + 4 <= data.length; at += 4) {
+    const word = u32(data, at);
+    if (word === kPhotoplotShape) shapes++;
+    else if (word === kPhotoplotRect) rects++;
+  }
+  // Mixed or duplicate definitions cannot share one dark background.
+  if (shapes && rects) return;
+  if (rects) return readPhotoplotRect(data, units, objectStart);
+  if (shapes) return readPhotoplotShape(data, units, objectStart);
+  return;
 }

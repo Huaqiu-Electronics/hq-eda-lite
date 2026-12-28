@@ -34,14 +34,17 @@ export function renderGerbvTraces(context: GerbvSession) {
     filmOutlineLayerIds,
     filmUndefZeroLayerIds,
   } = context;
+  const allegroNeg = (lid: number) =>
+    exportProfile.vendor === "allegro" && planeNegLayerIds.has(lid) && !altiumNegPlaneIds.has(lid);
   // —— traces（直线 / 弧 / 贝塞尔）——
   // 几何只取正式子段，网络归属由路径持有。
   for (const row of proj.rows("trace_segment")) {
     const lid = cellInt(row, "layer_id");
-    // Allegro Plot negative：不画正片走线。
+    // Allegro Plot negative：走线按金标 LPC 清除。
     // Altium Internal Plane：plane 层 Track 金标为 NonConductor 开窗（按原 width 描边；
     // AD057 C,0.254×17 + C,0.5×3；AD013/025/052… 同构；含与板边重合的 2×pullback 段）。
-    if (planeNegLayerIds.has(lid) && !altiumNegPlaneIds.has(lid)) continue;
+    if (planeNegLayerIds.has(lid) && !altiumNegPlaneIds.has(lid) && !allegroNeg(lid)) continue;
+    const clear = allegroNeg(lid);
     // KiCad 的正式线宽也是光圈直径，细线不能按显示下限加粗。
     const width = mm(cellNum(row, "width_mm"));
     if (fromKicad && !(width > 0)) continue;
@@ -101,6 +104,7 @@ export function renderGerbvTraces(context: GerbvSession) {
             w,
             sampleOpts,
             fromKicad,
+            clear,
           );
         } else if (plot.kind === "poly") {
           const lines: SegInput[] = [];
@@ -117,7 +121,7 @@ export function renderGerbvTraces(context: GerbvSession) {
               rad: 0,
             });
           }
-          strokeSegs(ensure(lid), lines, w, sampleOpts, fromKicad);
+          strokeSegs(ensure(lid), lines, w, sampleOpts, fromKicad, clear);
         } else {
           strokeSegs(
             ensure(lid),
@@ -137,12 +141,13 @@ export function renderGerbvTraces(context: GerbvSession) {
             w,
             sampleOpts,
             fromKicad,
+            clear,
           );
         }
         continue;
       }
     }
-    strokeSegs(ensure(lid), [seg], w, sampleOpts, fromKicad || adArc);
+    strokeSegs(ensure(lid), [seg], w, sampleOpts, fromKicad || adArc, clear);
   }
 
   // Cadence 铜胶片若列出 BOARD GEOMETRY/OUTLINE，金标用未定义线宽描已导入板框。
@@ -187,7 +192,7 @@ export function renderGerbvTraces(context: GerbvSession) {
           if (!segs.length) continue;
           const srcW = figWidthMm.get(contourFig.get(cid) ?? "") ?? 0;
           const w = srcW > 0 ? srcW : filmUndefZeroLayerIds.has(lid) ? 0 : undefStrokeMm;
-          if (w > 0) strokeSegs(img, segs, w, sampleOpts, fromKicad);
+          if (w > 0) strokeSegs(img, segs, w, sampleOpts, fromKicad, allegroNeg(lid));
         }
       }
     }

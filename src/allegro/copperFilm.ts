@@ -12,7 +12,7 @@ export interface CopperFilm {
   outline: boolean;
   tooling: boolean;
   composite: boolean;
-  /** 16.x 独立铜片明确声明的 DRAWING FORMAT 和 BOARD 子类，随唯一候选一起选定。 */
+  /** 独立铜片明确声明的 DRAWING FORMAT、BOARD、PACKAGE 和 PLATING_BAR 等附加成员。 */
   drawingFormats?: readonly number[];
 }
 
@@ -44,15 +44,18 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
     const layer = copper[0]! >>> 8;
     if (copper.length !== 3 || layer >= layers.length || copper.some(c => (c >>> 8) !== layer)) continue;
     const name = offset === 36 ? data.toString("latin1",at+16,at+36).split("\0")[0] : names.get(u32(data,at+16));
-    // 仅保留完整独立铜片的绘图成员。两类子类号在各自的板级表中校验。
-    const drawing = codes.filter(c => (c & 255) === 4 || ((c & 255) === 1 && (c >>> 8) < 0xf9));
-    const framed = layout < 0x140000 && codes.includes(0xfd01) && drawing.some(c => (c & 255) === 4) &&
-      codes.length === 4 + drawing.length;
-    // TOOLING_CORNERS 与 TITLE_BLOCK 可独立于 OUTLINE 制片。可附加 PLATING_BAR。
-    // 其他附加子类需要各自的投影规则，不能把混合工艺片当作普通铜片。
-    const toolingFrame = layout < 0x140000 && codes.length === copper.length + 2 + Number(codes.includes(0xfc01)) &&
-      codes.includes(0xfa01) && codes.includes(0xfc04);
-    const formats = framed ? drawing : toolingFrame ? codes.filter(c => [0xfa01, 0xfc04, 0xfc01].includes(c)) : undefined;
+    // 独立铜片上除本层导体、OUTLINE 和同层 ANTI ETCH 以外的成员，按胶片声明整组发布。
+    const extras = codes.filter(c => {
+      const kind = c & 255, sub = c >>> 8;
+      if (kind === 6 || kind === 12 || kind === 18) return false;
+      if (c === 0xfd01) return false;
+      if (kind === 0x14 && sub === layer) return false;
+      return true;
+    });
+    const anti = codes.filter(c => (c & 255) === 0x14 && (c >>> 8) === layer).length;
+    const formats = extras.length &&
+      codes.length === 3 + extras.length + Number(codes.includes(0xfd01)) + anti
+      ? extras : undefined;
     choices[layer]!.push({
       ...(formats ? { drawingFormats: formats } : {}),
       name: (name ?? "").trim().toUpperCase(), width: i32(data,at+offset),

@@ -32,7 +32,7 @@ export function boardFilm16(
   // 放置后的 LINE 已在板坐标系中。定义侧 FDEF 不能参与投影。
   for (let i = start; i + 16 <= data.length; i += 4) {
     const h = u32(data, i);
-    if (h === 0xfd070028) return;
+    if (h === 0xfd070028 || h === 0xfd070024) return;
     const kind = h & 255;
     const key = u32(data, i + 4);
     if (kind === 0x2d && ((h >>> 8) & 255) <= 2 && members.has(key) && i + 40 <= data.length) {

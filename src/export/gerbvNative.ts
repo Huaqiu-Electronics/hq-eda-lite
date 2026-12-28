@@ -103,7 +103,8 @@ export interface GerbvImage {
     x2: number,
     y2: number,
     width: number,
-    clockwise?: boolean
+    clockwise?: boolean,
+    clear?: boolean
   ): GerbvImage;
   addBezier2?(
     x1: number,
@@ -198,8 +199,8 @@ export interface GerbvImage {
   ): GerbvImage;
   name?: string;
   zIndex?: number;
-  createPolygon?(x: number, y: number): GerbvPolygon;
-  createPolyline?(x: number, y: number, width: number): GerbvPolyline;
+  createPolygon?(x: number, y: number, clear?: boolean): GerbvPolygon;
+  createPolyline?(x: number, y: number, width: number, clear?: boolean): GerbvPolyline;
   setLayerColor?(color: string | { r: number; g: number; b: number; a?: number }): GerbvImage;
   setColor?(color: string | { r: number; g: number; b: number; a?: number }): GerbvImage;
   setObjectColor?(
@@ -228,6 +229,8 @@ export interface GerbvImage {
       /** TTF/OTF 绝对路径（非 TTC） */
       fontFile?: string;
       inverted?: boolean;
+      /** 笔画按 LPC 清除（Allegro 负片图签）。 */
+      clear?: boolean;
       /** 先本地 X 镜像再旋转（阴文 knockout AABB 须用此序） */
       mirrorX?: boolean;
       /** 镜像 Newstroke：字形 X 用 KiROUND（默认 trunc；B Silk +1nm） */
@@ -248,7 +251,7 @@ export interface GerbvImage {
   appendRegionLpc?(
     outerCmds: object[],
     holeCmdsList?: object[][],
-    opts?: { collapseNearCircle?: boolean }
+    opts?: { collapseNearCircle?: boolean; clear?: boolean }
   ): GerbvImage;
   exportRs274x(): Buffer;
   exportDrill(): Buffer;

@@ -370,6 +370,8 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
         cellInt(row, "is_inverted") !== 0 ||
         cellInt(row, "is_inverted_rect") !== 0,
       invertedRect: cellInt(row, "is_inverted_rect") !== 0,
+      // Cadence Mode Negative 把图签笔画按 LPC 清除，不画阴文 knockout 框。
+      clear: exportProfile.vendor === "allegro" && context.planeNegLayerIds.has(lid),
     };
     // 基线锚定的反白字使用独立框角。历史九点对齐文字仍围绕原来的锚点排版。
     if (isAltiumLabel && wantTtf && textOpts.invertedRect && baseline === "baseline") {

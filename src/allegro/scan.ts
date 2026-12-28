@@ -26,8 +26,9 @@ import {
 import { NativeIndex, readObjects } from "./objects.js";
 import { readObjects17 } from "./objects17.js";
 import { readPads17 } from "./padScan17.js";
-import { readPhotoplotOutline } from "./photoplotOutline.js";
+import { hasPhotoplotDefinition, readPhotoplotOutline } from "./photoplotOutline.js";
 import { boardFilm16 } from "./boardFilm16.js";
+import { drawingExtents16 } from "./drawingExtents16.js";
 import { readOutlineText16 } from "./outlineText16.js";
 import { createPadReader, readPins } from "./padScan.js";
 import { readPours } from "./polyScan.js";
@@ -239,8 +240,13 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
     board.nets = objects.nets;
     board.comps = objects.comps;
     board.fpDefKeys = objects.fpDefKeys;
-    // 负片引用板框时需先解析放置实例及其定义。
-    if (masked >= 0x00130200 && plot.boardOutline && !board.photoplotOutline) {
+    // 负片引用板框时需先解析放置实例及其定义。显式胶片框损坏时不能改用板框。
+    const filmDefined = hasPhotoplotDefinition(data, objectStart);
+    const boardFallback = plot.boardOutline || (!plot.logPresent && board.plotNegByLayer.some(Boolean));
+    if (masked >= 0x00130200 && !board.photoplotOutline && !filmDefined && board.plotNegByLayer.some(Boolean)) {
+      board.photoplotOutline = drawingExtents16(data, objectStart, board);
+    }
+    if (masked >= 0x00130200 && boardFallback && !board.photoplotOutline && !filmDefined) {
       board.photoplotOutline = boardFilm16(data, objectStart, board);
     }
     board.notes.push(objects.note);
@@ -266,7 +272,7 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
   const film = native16 ? silkFilm16(data, objectStart, board, widths, films) : undefined;
   board.gfx = readGfx(board, data, widths, film?.silkFaces);
   readTexts(board, data, widths);
-  if (explicitPins) projectFilms172(data,objectStart,board);
+  if (explicitPins) projectFilms172(data,objectStart,board,films);
   // 板级 OUTLINE 标签单独验证完整源链，按胶片明确选择的层写入。
   if (film) {
     const { placed, compKeys, outlines, silkFaces, outlineFilms, drawingFilms } = film;

@@ -5,6 +5,7 @@ import { chain, processFilm16, type OutlineFilm16 } from "./silkFilm16.js";
 import { silkLines16 } from "./silkLines16.js";
 import { drawingShapes16 } from "./drawingShapes16.js";
 import type { AllegroBoard } from "./types.js";
+import type { CopperFilm } from "./copperFilm.js";
 
 type Index = Map<number,number>;
 type Film = OutlineFilm16 & { use: "silk" | "soldermask" | "pastemask" | "assembly" | "dimension" | "outline"; copper?: number };
@@ -13,7 +14,8 @@ function put(table: Index, key: number, at: number) {
 }
 
 /** 17.2 FILM -> group -> ordered class/subclass list. No name or coordinate inference. */
-export function projectFilms172(data: Buffer, start: number, board: AllegroBoard) {
+export function projectFilms172(data: Buffer, start: number, board: AllegroBoard,
+                               copperFilms?: readonly (CopperFilm | undefined)[]) {
   if (data.length < 0xb4 || start < 0) return;
   const header = listShift(u32(data,0));
   const newer = isLayout25(u32(data,0));
@@ -140,4 +142,48 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
       }
     }
   }
+  if (!copperFilms) return;
+  const valid = (code: number) => {
+    const kind = code & 255, sub = code >>> 8;
+    if (kind === 1) return code === 0xfa01 || code === 0xfc01 || code === 0xfc04 ||
+      (sub < 0xf9 && !!board.boardSubNames?.[sub]);
+    if (kind === 4) return sub >= 0xf9 || !!board.drawingSubNames?.[sub];
+    if (kind === 9) return !!board.packageSubNames?.[sub];
+    return false;
+  };
+  copperFilms.forEach((film, layer) => {
+    const formats = film?.drawingFormats;
+    if (!film || !formats?.length || layer >= board.copperCount || !formats.every(valid)) return;
+    const target: OutlineFilm16 = { use: "etch", onBottom: false, copperLayer: layer, process: true,
+      boardLayers: new Set(formats), widthMm: board.units.rawToMm(film.width) };
+    const members = new Map(formats.map(code => [code, target]));
+    const lines = silkLines16(data, board, start, placed, new Map(), [], members, target, definitions);
+    const shapes = drawingShapes16(data, start, board, placed, members, definitions);
+    for (const g of [...shapes, ...lines]) board.gfx.push({ ...g, use: "etch", layerIndex: layer, filmMember16: true });
+    if (font < 0) return;
+    const heads = new Map([[u32(data, header + 0x8c), u32(data, header + 0x90)]]);
+    for (const [id, off] of instances) if (off >= 0) heads.set(id, u32(data, off + 52));
+    const mm = (addr: number) => board.units.rawToMm(i32(data, addr));
+    for (const [owner, head] of heads) {
+      const list = chain(data, labels, owner, head);
+      for (const at of list) {
+        const h = u32(data, at);
+        if ((h & 65535) !== 0x30 || !members.has(h >>> 16) || at + extra + 56 > data.length || u32(data, at + 12) !== owner) continue;
+        const str = strings.get(u32(data, at + extra + 28)) ?? -1;
+        if (str < 0 || u32(data, str) !== h + 1 || u32(data, str + 8) !== u32(data, at + 4) ||
+            u32(data, str + 12) !== u32(data, at + extra + 40) || u32(data, str + 16) !== u32(data, at + extra + 44)) continue;
+        const length = u32(data, str + 20) >>> 16, block = data[at + 20]!, align = data[at + 22]!;
+        if (!length || str + 24 + extra + length > data.length || !block || block > u32(data, font + 16) || align < 1 || align > 3) continue;
+        const text = data.toString("latin1", str + 24 + extra, str + 24 + extra + length).split("\0")[0]!;
+        const item = font + 32 + extra + (block - 1) * 64, heightMm = mm(item + 8), charWidthMm = mm(item + 12);
+        const advanceMm = charWidthMm + mm(item + 16), strokeMm = mm(item + 28) || target.widthMm;
+        if (!text || heightMm <= 0 || charWidthMm <= 0 || advanceMm <= 0 || strokeMm <= 0) continue;
+        board.texts.push({ use: "etch", onBottom: false, copperLayer: layer, text, filmMember16: true,
+          heightMm, charWidthMm, advanceMm, strokeMm, strokeGridMm: board.units.rawToMm(1),
+          xMm: mm(at + extra + 40), yMm: mm(at + extra + 44), angleDeg: i32(data, at + extra + 52) / 1000,
+          mirror: newer ? !!(data[at + 23]! & 2) : !!data[at + 23],
+          align: align === 3 ? "center" : align === 2 ? "right" : "left" });
+      }
+    }
+  });
 }

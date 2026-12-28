@@ -345,9 +345,11 @@ export function createGerbvSession(proj: ProjectTables, opts?: GerberExportOptio
     if (Number(row.pin_suppressed) === 2) {
       dynamicSuppressLayerIds.add(lid);
     }
-    if (Number(row.plot_negative) === 1 && (planeLayerIds.has(lid) || isPlaneRow)) {
+    // Allegro 负片极性只认 FILM Plot negative，不依赖 ETCH 平面类型。
+    if (Number(row.plot_negative) === 1 &&
+        (exportProfile.vendor === "allegro" || planeLayerIds.has(lid) || isPlaneRow)) {
       planeNegLayerIds.add(lid);
-      planeLayerIds.add(lid);
+      if (isPlaneRow) planeLayerIds.add(lid);
     }
     const fpc = String(row.fpc_layer || "");
     if (fpc.split(/\s+/).includes("etch_after_pads")) {

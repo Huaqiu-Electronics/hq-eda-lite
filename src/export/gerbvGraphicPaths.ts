@@ -43,7 +43,12 @@ export function renderGraphicPaths(
     maskAsPoly,
     pushMaskStrokeCircle,
     pushMaskStrokeSegs,
+    planeNegLayerIds,
+    altiumNegPlaneIds,
+    exportProfile,
   } = context;
+  const allegroNeg = (lid: number) =>
+    exportProfile.vendor === "allegro" && planeNegLayerIds.has(lid) && !altiumNegPlaneIds.has(lid);
   // —— graphic_path：填充圆/多边形走 area_figure；此处一律描边（含闭合轮廓）——
   // source_shape_type=4 圆：按 diameter=min(w,h) parametric 两段半圆弧输出。
   // Altium（usage_raw 含 altium）：origin 是包围盒左下角，圆心 = origin + diam/2
@@ -343,7 +348,7 @@ export function renderGraphicPaths(
     } else {
       // A declared placement stroke can be narrower than the generic plotter minimum.
       strokeSegs(ensure(m.layer), strokeSegList, strokeW, sampleOpts,
-        context.fromKicad || m.usage === "allegro_placement");
+        context.fromKicad || m.usage === "allegro_placement", allegroNeg(m.layer));
     }
     hasProfileStrokes ||= m.profileStroke;
   }
@@ -392,7 +397,7 @@ export function renderGraphicPaths(
     ) {
       pushMaskStrokeSegs(m.layer, segs, m.width, false);
     } else {
-      strokeSegs(ensure(m.layer), segs, m.width, sampleOpts, context.fromKicad);
+      strokeSegs(ensure(m.layer), segs, m.width, sampleOpts, context.fromKicad, allegroNeg(m.layer));
     }
   }
 

@@ -304,9 +304,12 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
     const planeFillClearance =
       planeClearanceFig &&
       (altiumNegPlaneIds.has(lid) || planeNegLayerIds.has(lid));
+    const allegroNeg = exportProfile.vendor === "allegro" &&
+      planeNegLayerIds.has(lid) && !altiumNegPlaneIds.has(lid);
     if (
       (altiumNegPlaneIds.has(lid) || planeNegLayerIds.has(lid)) &&
-      !planeFillClearance
+      !planeFillClearance &&
+      !allegroNeg
     ) {
       continue;
     }
@@ -417,6 +420,7 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
           // 阻焊键孔：金标 2.5°+5°k 半步弦；用负 chordMm 走 5° 角步（见 segsToLpcCmds）。
           ...(isMaskLayer ? { altiumArcChordMm: -1 } : {}),
           sample: sampleOpts,
+          clear: allegroNeg,
         };
         // 无孔单环轴对齐矩形 → R 光圈 flash（AD003 丝印 Fill；AD004 铜/阻焊 Fill）。
         // 铜/Mask 仅限 altium_fill*：全层 flash 曾抬 AD001/AD002 XOR；J4 底层 Fill
@@ -585,7 +589,7 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
       if (diamMm > 0 && !strokeOnly) {
         // AD005 丝印实心点（altium_silk_dot）：金标 %ADD*C0.15*%D03；勿走 ring/弦化。
         if (fig.usage.includes("altium_silk_dot") && typeof img.addFlashCircle === "function") {
-          img.addFlashCircle(dbuMm(fig.ox), dbuMm(fig.oy), diamMm, false);
+          img.addFlashCircle(dbuMm(fig.ox), dbuMm(fig.oy), diamMm, allegroNeg);
           emittedFigs.add(figId);
           continue;
         }
@@ -626,7 +630,7 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
           const createPolygon = (img as unknown as { createPolygon?: Function })
             .createPolygon;
           if (typeof createPolygon === "function" && r > 0) {
-            const area = createPolygon.call(img, cx + r, cy);
+            const area = createPolygon.call(img, cx + r, cy, allegroNeg);
             if (area && typeof area.addPolygonArc === "function") {
               area.addPolygonArc(cx, cy, cx + r, cy, false);
               if (typeof area.endArea === "function") area.endArea();
@@ -768,7 +772,7 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
           false,
         );
       } else {
-        fillRegionWithHoles(img, poly, [], strokeOnly);
+        fillRegionWithHoles(img, poly, [], strokeOnly, 0.1, allegroNeg);
       }
       emittedFigs.add(figId);
     }

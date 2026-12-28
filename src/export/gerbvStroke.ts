@@ -3,11 +3,11 @@ import { chainSegments, type GeomSampleOpts, type SegInput } from "./geomSample"
 import { dbuMm } from "./gerbvCommon";
 
 /** Stroke a DBU vertex chain with a millimetre pen width. */
-export function strokePoly(img: GerbvImage, xsDbu: number[], ysDbu: number[], widthMm: number, exactWidth = false) {
+export function strokePoly(img: GerbvImage, xsDbu: number[], ysDbu: number[], widthMm: number, exactWidth = false, clear = false) {
   if (xsDbu.length < 2) return;
   const w = exactWidth ? widthMm : Math.max(0.01, widthMm);
   if (typeof img.createPolyline === "function") {
-    const pl = img.createPolyline(dbuMm(xsDbu[0]), dbuMm(ysDbu[0]), w);
+    const pl = img.createPolyline(dbuMm(xsDbu[0]), dbuMm(ysDbu[0]), w, clear);
     for (let i = 1; i < xsDbu.length; i++) {
       pl.addPolylineLine(dbuMm(xsDbu[i]), dbuMm(ysDbu[i]));
     }
@@ -20,7 +20,8 @@ export function strokePoly(img: GerbvImage, xsDbu: number[], ysDbu: number[], wi
       dbuMm(ysDbu[i]),
       dbuMm(xsDbu[i + 1]),
       dbuMm(ysDbu[i + 1]),
-      w
+      w,
+      clear
     );
   }
 }
@@ -85,6 +86,7 @@ export function strokeSegs(
   widthMm: number,
   sample?: GeomSampleOpts,
   exactWidth = false,
+  clear = false,
 ) {
   if (!segs.length) return;
   const wMm = exactWidth ? widthMm : Math.max(0.01, widthMm);
@@ -101,7 +103,8 @@ export function strokeSegs(
     const pl = img.createPolyline(
       dbuMm(first.x1),
       dbuMm(first.y1),
-      wMm
+      wMm,
+      clear
     );
     appendPolylineEdges(pl, segs, sample);
     pl.endPolyline();
@@ -121,7 +124,8 @@ export function strokeSegs(
         dbuMm(s.x2),
         dbuMm(s.y2),
         wMm,
-        !!s.cw
+        !!s.cw,
+        clear
       );
       continue;
     }
@@ -156,7 +160,7 @@ export function strokeSegs(
     if (st === 2 || st === 3 || st === 4 || st === 5) {
       // 使用当前导出配置的采样精度，避免对不同板源强制同一弦长。
       const densified = chainSegments([s], sample);
-      strokePoly(img, densified.xs, densified.ys, widthMm, exactWidth);
+      strokePoly(img, densified.xs, densified.ys, widthMm, exactWidth, clear);
       continue;
     }
     img.addLine(
@@ -164,7 +168,8 @@ export function strokeSegs(
       dbuMm(s.y1),
       dbuMm(s.x2),
       dbuMm(s.y2),
-      wMm
+      wMm,
+      clear
     );
   }
 }

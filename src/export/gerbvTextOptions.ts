@@ -25,6 +25,8 @@ export type GerbvTextOptions = {
   italic?: boolean;
   inverted?: boolean;
   invertedRect?: boolean;
+  /** Allegro 负片：笔画按 LPC 清除，不画 knockout 框。 */
+  clear?: boolean;
   knockoutMargin?: number;
   mirrorX?: boolean;
   /** 镜像 Newstroke：字形 X 用 KiROUND（见 js-gerbv add-text） */

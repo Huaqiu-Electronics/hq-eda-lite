@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readPhotoplotOutline } from "../src/allegro/photoplotOutline";
+import { hasPhotoplotDefinition, readPhotoplotOutline } from "../src/allegro/photoplotOutline";
 import { AllegroUnits } from "../src/allegro/units";
 
 const shapeKey = 0x40;
@@ -39,6 +39,32 @@ test("Allegro Photoplot Outline preserves the linked native rectangle", () => {
     ring?.map((p) => [p.xMm, p.yMm]),
     expected.map(([x, y]) => [units.rawToMm(x!), units.rawToMm(y!)]),
   );
+});
+
+function sourceRectRecord(): Buffer {
+  const source = Buffer.alloc(36);
+  source.writeUInt32LE(0xfd070024, 0);
+  source.writeUInt32LE(0x40, 4);
+  source.writeInt32LE(-170000, 20);
+  source.writeInt32LE(-180000, 24);
+  source.writeInt32LE(1130000, 28);
+  source.writeInt32LE(760000, 32);
+  return source;
+}
+
+test("Allegro Photoplot Outline reads a unique native RECT definition", () => {
+  const units = new AllegroUnits();
+  const ring = readPhotoplotOutline(sourceRectRecord(), units, 0);
+  const expected = [[-170000, -180000], [-170000, 760000], [1130000, 760000], [1130000, -180000], [-170000, -180000]];
+  assert.deepEqual(
+    ring?.map((p) => [p.xMm, p.yMm]),
+    expected.map(([x, y]) => [units.rawToMm(x!), units.rawToMm(y!)]),
+  );
+  assert.equal(hasPhotoplotDefinition(sourceRectRecord(), 0), true);
+  const degenerate = sourceRectRecord();
+  degenerate.writeInt32LE(-170000, 28);
+  assert.equal(readPhotoplotOutline(degenerate, units, 0), undefined);
+  assert.equal(readPhotoplotOutline(Buffer.concat([sourceRectRecord(), sourceRectRecord()]), units, 0), undefined);
 });
 
 test("Allegro Photoplot Outline requires a unique rectangle and exact reciprocal links", () => {

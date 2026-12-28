@@ -45,7 +45,7 @@ const read = (b: Buffer) => copperFilms(b,start,names,layers);
 test("FILM 以内嵌名或字符串键定位，保留物理层、绘制次序、笔宽和极性", () => {
   for (const inline of [true,false]) {
     const b = fixture([[0xfd01,...copper,0xfa01]],inline);
-    assert.deepEqual(read(b),[undefined,{name:"PLANE-A",width:750,etchAfterPads:true,
+    assert.deepEqual(read(b),[undefined,{drawingFormats:[0xfa01],name:"PLANE-A",width:750,etchAfterPads:true,
       negative:true,outline:true,tooling:true,composite:false}]);
   }
   const reversed = fixture([[...copper].reverse()]);
@@ -109,11 +109,23 @@ test("铜片图签由完整的成员链决定，内置子类和任意已登记�
     assert.deepEqual(resolve(fixture([[...codes, 0x201]])), []);
     assert.deepEqual(resolve(fixture([[...codes, 0xfa01]])), []);
   }
-  assert.deepEqual(resolve(fixture([[0xfa01, ...copper]])), []);
+  const toolingOnly = resolve(fixture([[0xfa01, ...copper]]));
+  assert.equal(toolingOnly.length, 1);
+  assert.deepEqual(toolingOnly[0]!.boardLayers, new Set([0xfa01]));
+  // DRAWING FORMAT 可不依附 OUTLINE。成员须在本板 DRAWING FORMAT 表中登记。
+  const titled = resolve(fixture([[...copper, 0x4]]), ["TITLE_TOP"]);
+  assert.equal(titled.length, 1);
+  assert.deepEqual(titled[0]!.boardLayers, new Set([0x4]));
+  const plated = resolve(fixture([[0xfd01, ...copper, 0xfc01]]));
+  assert.equal(plated.length, 1);
+  assert.deepEqual(plated[0]!.boardLayers, new Set([0xfc01]));
+  const filmOutline = resolve(fixture([[...copper, 0xfc04]]));
+  assert.equal(filmOutline.length, 1);
+  assert.deepEqual(filmOutline[0]!.boardLayers, new Set([0xfc04]));
   // 未登记、混层、断链、重复候选和混合图均不得发布部分标签。
   assert.deepEqual(resolve(fixture([group]),["custom"]),[]);
   for (const bad of [[group,group],[group,copper],[[...group,0xf709]],[[...group,0x104]],
-      [[0xfd01,0x112,0xc,0x106,0xfc04]],[[...copper,0xfc04]]]) assert.deepEqual(resolve(fixture(bad)),[]);
+      [[0xfd01,0x112,0xc,0x106,0xfc04]]]) assert.deepEqual(resolve(fixture(bad)),[]);
   const broken=fixture([group]);
   broken.writeUInt32LE(0,start+80+5*16+8);
   assert.deepEqual(resolve(broken),[]);
