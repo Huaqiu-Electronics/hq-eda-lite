@@ -1,3 +1,4 @@
+import { isLayout25, listShift } from "./layout25.js";
 import type { OutlineFilm16 } from "./silkFilm16.js";
 import { i32, readArcTriple, u32 } from "./buf.js";
 import { emptyPt, type AllegroBoard, type AllegroGfx } from "./types.js";
@@ -11,10 +12,12 @@ export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units">, st
                             view?: OutlineFilm16, compKeys?: ReadonlyMap<number,number>): AllegroGfx[] {
   if (start < 0 || data.length < 0x64) return [];
   // 17.2 inserts two words before instance lists and one before LINE/edge payloads.
-  const v17 = (u32(data,0) >>> 16) === 0x14;
+  const header = listShift(u32(data,0));
+  const v17 = (u32(data,0) >>> 16) === 0x14 || isLayout25(u32(data,0));
   if (v17 ? !view : (u32(data,0) >>> 16) !== 0x13) return [];
   const shift = v17 ? 4 : 0;
-  const root = u32(data, 0x5c);
+  if (data.length < header + 0x64) return [];
+  const root = u32(data, header + 0x5c);
   const heads = new Map<number, number>();
   const lines = new Map<number, number>(), edges = new Map<number, number>();
   // 同一段键可能出现在其他载荷中。仅冲突键按 LINE 回指分桶，同父重键仍拒绝。
@@ -38,7 +41,7 @@ export function silkLines16(data: Buffer, board: Pick<AllegroBoard, "units">, st
     }
     put(owners.get(id)!, u32(data, at + 12), at);
   };
-  if (root) heads.set(root, u32(data, 0x60));
+  if (root) heads.set(root, u32(data, header + 0x60));
   for (let i = start; i + 24 + shift <= data.length; i += 4) {
     const h = u32(data, i), id = u32(data, i + 4);
     if ((h & 0xffff) === 0x2d && owners.has(id) && (!compKeys?.has(id) || compKeys.get(id) === u32(data,i+12)) &&

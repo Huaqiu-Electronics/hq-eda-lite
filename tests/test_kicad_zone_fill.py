@@ -71,7 +71,7 @@ class ZoneConnections(unittest.TestCase):
             def GetNumber(self):
                 return '9'
 
-            def GetPosition(self):
+            def GetFPRelativePosition(self):
                 return SimpleNamespace(x=1000, y=2000)
 
         class Via:
@@ -100,7 +100,7 @@ class ZoneConnections(unittest.TestCase):
             module['zone_connections'](pcb, design, tokens)
 
         class PadDup(Pad):
-            def GetPosition(self):
+            def GetFPRelativePosition(self):
                 return SimpleNamespace(x=1000, y=5000)
 
         design.GetTracks = lambda: [Via()]

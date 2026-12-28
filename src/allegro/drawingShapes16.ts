@@ -1,3 +1,4 @@
+import { isLayout25, listShift } from "./layout25.js";
 import { mergeDrawingCaps } from "./drawingCaps16.js";
 import { i32, u32 } from "./buf.js";
 import { readBoundaryRing } from "./ring16.js";
@@ -12,7 +13,9 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
   const result: AllegroGfx[] = [];
   if (!films.size || start < 0 || data.length < 0x7c) return result;
   // 17.2 RECT gains one word, instance list and SHAPE first-edge fields gain two.
-  const v17 = (u32(data,0) >>> 16) === 0x14;
+  const header = listShift(u32(data,0));
+  const v17 = (u32(data,0) >>> 16) === 0x14 || isLayout25(u32(data,0));
+  if (data.length < header + 0x7c) return result;
   const shift = v17 ? 4 : 0;
   const hatches = new Map<number,number>();
   const voids = new Map<number, number>();
@@ -32,7 +35,7 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
     // 状态位 0x02 不改变父键和 next。非成员 RECT 也须参与整链校验。
     if (type === 0x28 || type === 0x24 || type === 0x0e || type === 0x228 || type === 0x20e || type === 0x224) {
       const parent = u32(data,i+12);
-      if (placed.has(parent) || parent === u32(data,0x54) || parent === u32(data,0x74)) {
+      if (placed.has(parent) || parent === u32(data, header + 0x54) || parent === u32(data, header + 0x74)) {
         if (!figures.has(parent)) figures.set(parent,new Map());
         put(figures.get(parent)!,i);
       }
@@ -179,8 +182,8 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
       if (item) result.push(item);
     }
   }
-  list(u32(data,0x74),u32(data,0x78),false,false);
-  list(u32(data,0x54),u32(data,0x58),false,true);
+  list(u32(data, header + 0x74),u32(data, header + 0x78),false,false);
+  list(u32(data, header + 0x54),u32(data, header + 0x58),false,true);
   for (const [id,at] of instances) {
     if (at < 0) continue;
     list(id,u32(data,at+48+shift*2),true,false);

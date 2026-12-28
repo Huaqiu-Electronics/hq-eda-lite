@@ -1,3 +1,4 @@
+import { listShift } from "./layout25.js";
 import { i32, u32 } from "./buf.js";
 import { drillProjector } from "./drillSymbols16.js";
 import { chain } from "./silkFilm16.js";
@@ -6,6 +7,8 @@ import type { AllegroBoard } from "./types.js";
 /** 17.2 孔栈与 NC 图例都使用分离的样式和工具号，坐标取自放置实例。 */
 export function readDrillSymbols172(data: Buffer, start: number, board: AllegroBoard, members: ReadonlySet<number>, width: number) {
   if (!(width>0) || data.length<0xc4) return;
+  const header = listShift(u32(data,0));
+  if (data.length < header + 0xc4) return;
   const {add,result} = drillProjector(board,width);
   const w = (at: number) => u32(data,at);
   const stacks = new Map<number,number>(), pins = new Map<number,number>(), legends = new Map<number,number>();
@@ -47,7 +50,7 @@ export function readDrillSymbols172(data: Buffer, start: number, board: AllegroB
     stack(w(def+24),raw(x),raw(y),Math.round(angle*1000));
   }
   // 与 16.x 共用链头，17.2 孔心和尺寸相对旧图例后移两个字。
-  for (const at of chain(data,legends,w(0xbc),w(0xc0))) {
+  for (const at of chain(data,legends,w(header+0xbc),w(header+0xc0))) {
     if (!members.has(w(at)>>>16)) continue;
     add(i32(data,at+36),i32(data,at+40),i32(data,at+44),i32(data,at+48),w(at+24),w(at+20),i32(data,at+60));
   }

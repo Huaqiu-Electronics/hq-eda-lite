@@ -1,7 +1,8 @@
+import { isLayout25 } from "./layout25.js";
 import { readDrillSymbols16 } from "./drillSymbols16.js";
 import { linkBases16, linkBases172 } from "./baseLinks16.js";
 import { resolveThermalPins, resolveTopSolderPad } from "./thermalConnection.js";
-/** Load an Allegro `.brd` into memory DTOs. Native16 for 0x131000–0x140000; 17.2 for 0x140400–0x140700. */
+/** Load an Allegro `.brd` into memory DTOs. Native16 for 0x131000–0x140000; 17.2 and 25.1 have separate header layouts. */
 
 import fs from "node:fs";
 import path from "node:path";
@@ -120,10 +121,13 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
     layerNames = etch.map((e) => e.name);
     layerTypes = etch.map((e) => e.layerType);
   } catch (e) {
+    if (isLayout25(masked)) throw e;
     notes.push(`显式 ETCH 表不可用：${e instanceof Error ? e.message : String(e)}`);
     layerNames = [];
     layerTypes = [];
   }
+  // 25.1 必须提供板内的显式导体层表，不能从旁文件或孔栈补层。
+  if (isLayout25(masked) && layerNames.length < 2) throw new AllegroImportError("25.1 ETCH 导体层不足。");
   if (layerNames.length < 2) {
     // Cadence audit/stackup.txt 带真名+CONDUCTOR/PLANE（0x130c 无显式 ETCH 表）。
     // 优先于字符串表/合成 L2…，否则层名与金标 ETCH 对不上。
@@ -139,7 +143,7 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
       layerSource = "string-table";
     }
   }
-  {
+  if (!isLayout25(masked)) {
     const peek = peekCopperCountFromPadstacks(data, objectStart);
     const hasTop = layerNames.some((n) => /^top$/i.test(n));
     const hasBot = layerNames.some((n) => /^bottom$/i.test(n));
@@ -215,10 +219,10 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
   };
   // Native16: 16.0–16.6 (`0x130200`…`0x1315xx`); 17.2 artwork `0x140400`–`0x140700`.
   const native16 = masked >= 0x00130000 && masked < 0x00140000;
-  const allegro17 = masked >= 0x00140400 && masked <= 0x00140700;
-  if (!native16 && !allegro17) {
+  const explicitPins = (masked >= 0x00140400 && masked <= 0x00140700) || isLayout25(masked);
+  if (!native16 && !explicitPins) {
     throw new AllegroImportError(
-      `未支持的 Allegro magic 0x${masked.toString(16)}（需 Native16 或 17.2 0x140400–0x140700）`,
+      `未支持的 Allegro magic 0x${masked.toString(16)}（需 Native16、17.2 0x140400–0x140700 或 25.1 0x160100）`,
     );
   }
   let nativeIndex: NativeIndex | undefined;
@@ -258,7 +262,7 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
   const film = native16 ? silkFilm16(data, objectStart, board, widths, films) : undefined;
   board.gfx = readGfx(board, data, widths, film?.silkFaces);
   readTexts(board, data, widths);
-  if (allegro17) projectFilms172(data,objectStart,board);
+  if (explicitPins) projectFilms172(data,objectStart,board);
   // 板级 OUTLINE 标签单独验证完整源链，按胶片明确选择的层写入。
   if (film) {
     const { placed, compKeys, outlines, silkFaces, outlineFilms, drawingFilms } = film;
@@ -364,9 +368,9 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
   );
   // Coverage checks require all ACTUAL islands and the resolved film polarity.
   if (native16) linkBases16(data, objectStart, board);
-  else if (allegro17) linkBases172(data, objectStart, board);
+  else if (explicitPins) linkBases172(data, objectStart, board);
   normalizeCoveredAllegroVoids(board);
   resolveThermalPins(board, native16 ? plot.layers.map(p => p.pins) : undefined);
-  if (allegro17 && plot.solderPadStacks?.size) resolveTopSolderPad(board, plot.solderPadStacks);
+  if (explicitPins && plot.solderPadStacks?.size) resolveTopSolderPad(board, plot.solderPadStacks);
   return board;
 }

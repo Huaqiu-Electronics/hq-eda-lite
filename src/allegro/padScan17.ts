@@ -1,3 +1,4 @@
+import { isLayout25 } from "./layout25.js";
 /**
  * 17.x placed pins (AllegroPadScan.cpp essentials).
  */
@@ -30,7 +31,7 @@ interface PinNode {
   number: string;
   x: number;
   y: number;
-  /** PIN @+40 毫度 → 度（图元相对角；90/270 时导出正交闪点须换 W/H）。 */
+  /** PIN @+40（25.1 为 +44） 毫度 → 度（图元相对角；90/270 时导出正交闪点须换 W/H）。 */
   angleDeg: number;
   pad: number;
   definition: number;
@@ -72,8 +73,8 @@ function indexPins(
     const x = i32(data, i + layout.xOff);
     const y = i32(data, i + layout.yOff);
     if (Math.abs(x) > localMax || Math.abs(y) > localMax) continue;
-    // 相对角在 PIN+40（毫度）；仅接受 ±360° 内，排除未校验窗口的噪声。
-    const angleRaw = i32(data, i + 40);
+    // 25.1 增加 FDEF 引用，相对角随局部原点后移一字，单位仍为毫度。
+    const angleRaw = i32(data, i + (isLayout25(u32(data,0)) ? 44 : 40));
     const angleDeg = Math.abs(angleRaw) <= 360000 ? angleRaw / 1000 : 0;
     pinByKey.set(key, {
       number: num.trim(),
@@ -98,6 +99,9 @@ function pickPinLayout17(
 ): { layout: PinLayout; pinByKey: Map<number, PinNode> } {
   const layout16: PinLayout = { xOff: 16, yOff: 20, padOff: 24 };
   const layout17: PinLayout = { xOff: 20, yOff: 24, padOff: 28 };
+  if (isLayout25(u32(data,0))) {
+    return { layout: layout17, pinByKey: indexPins(data, names, pads, layout17, localMax) };
+  }
   const pin16 = indexPins(data, names, pads, layout16, localMax);
   // 17.2 的栈键固定在 +24，不能让 +28 载荷碰巧命中另一孔栈而切换布局。
   if ((u32(data,0)&0xffffff00)===0x140400) return { layout: layout16, pinByKey: pin16 };
@@ -220,7 +224,7 @@ function indexPadSizes17(
 
 // 先关联定义、放置与网络，再展开局部引脚和板级机械脚。
 export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number, string>): void {
-  const native172 = data.length >= 4 && (u32(data,0) & 0xffffff00) === 0x140400;
+  const directPin = data.length >= 4 && ((u32(data,0) & 0xffffff00) === 0x140400 || isLayout25(u32(data,0)));
   const padSizes = indexPadSizes17(data, names, board, false);
   const pads = new Set(padSizes.keys());
   const localMax = pinLocalMax(board);
@@ -269,7 +273,7 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
     let parent = 0;
     const at28 = u32(data, i + 28);
     if (fpRef.has(at28)) parent = at28;
-    else if (!native172 && at28 === 0) {
+    else if (!directPin && at28 === 0) {
       for (const slot of [5, 4]) {
         const cand = u32(data, i + 4 + slot * 4);
         if (fpRef.has(cand)) {
@@ -281,7 +285,7 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
     if (!parent) continue;
     let start = 0;
     // 17.2 的 +32 指向走线或接触链，+36 才是此实例脚所引用的 PIN。
-    for (const slot of native172 ? [8] : [7, 8]) {
+    for (const slot of directPin ? [8] : [7, 8]) {
       const cand = u32(data, i + 4 + slot * 4);
       if (pinByKey.has(cand)) {
         start = cand;
@@ -290,7 +294,7 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
     }
     if (!start) continue;
     // PIN.next 串联定义成员。不能把同封装其他未放置的定义脚也视为本实例脚。
-    const chain = native172 ? [start] : walkPins(start, pinByKey);
+    const chain = directPin ? [start] : walkPins(start, pinByKey);
     let bucket = pinsByFp.get(parent);
     if (!bucket) {
       bucket = new Map();
@@ -361,7 +365,8 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
     if (defBucket) {
       const nums = symNums.get(comp.key);
       for (const [k, node] of defBucket) {
-        if (node.number && nums?.has(node.number)) continue;
+        // An unnamed mechanical PIN can occur in both the placement and FDEF.
+        if (symBucket?.has(k) || (node.number && nums?.has(node.number))) continue;
         ordered.push({ key: k, node });
       }
     }

@@ -1,3 +1,4 @@
+import { isLayout25, listShift } from "./layout25.js";
 /** Decode ordered copper artwork directly from the board's FILM list. */
 import { i32, u32 } from "./buf.js";
 import type { AllegroBoard } from "./types.js";
@@ -20,9 +21,10 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
                             layers: readonly string[]): (CopperFilm | undefined)[] {
   const choices: CopperFilm[][] = layers.map(() => []);
   const layout = u32(data,0) & 0xffffff00;
+  const header = listShift(layout);
   const offset = [0x130200,0x130c00,0x131000].includes(layout) ? 36 :
-    [0x131500,0x140400].includes(layout) ? 24 : 0;
-  if (!offset || data.length < 0xb4 || start < 0) return layers.map(() => undefined);
+    [0x131500,0x140400].includes(layout) || isLayout25(layout) ? 24 : 0;
+  if (!offset || data.length < header + 0xb4 || start < 0) return layers.map(() => undefined);
   const films = new Map<number,number>(), groups = new Map<number,number>(), members = new Map<number,number>();
   for (let at=start; at+16<=data.length; at+=4) {
     const type = u32(data,at) & 0xffff;
@@ -31,7 +33,7 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
     const key = u32(data,at+4);
     if (key) table.set(key,table.has(key) ? -1 : at);
   }
-  for (const at of chain(data,films,u32(data,0xac),u32(data,0xb0))) {
+  for (const at of chain(data,films,u32(data, header + 0xac),u32(data, header + 0xb0))) {
     if (at+offset+4 > data.length) continue;
     const group = u32(data,at+12), pos = groups.get(group) ?? -1;
     if (pos < 0 || u32(data,pos+8) !== u32(data,at+4)) continue;

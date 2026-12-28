@@ -1,3 +1,4 @@
+import { isLayout25 } from "./layout25.js";
 /** 17.x padstack geometry (AllegroPadGeom.cpp, kCuBaseOld=0x3fc, stride 0x90). */
 
 import { i32, u32 } from "./buf.js";
@@ -122,7 +123,7 @@ function readSlot(
   const figKey = type === kFigShape ? u32(data, base + 32) : 0;
   // 17.2 的 type,0,w,h 槽用有符号源单位记录焊盘相对 PIN 的偏移。
   const magic = u32(data, 0) & kMagicMask;
-  const hasOffset = magic >= 0x00140400 && magic <= 0x00140700 &&
+  const hasOffset = ((magic >= 0x00140400 && magic <= 0x00140700) || isLayout25(magic)) &&
     a === 0 && base + 28 <= data.length;
   return {
     w: Math.abs(width),
@@ -190,7 +191,7 @@ export function readPadGeom17(
   let outFig = 0;
   // 17.2 单铜槽从物理槽零读取，高字节只描述其在局部叠层中的位置。
   const first = data[padOff+3]!;
-  const single = magic === 0x00140400 && padOff+68 <= data.length &&
+  const single = (magic === 0x00140400 || isLayout25(magic)) && padOff+68 <= data.length &&
     u32(data,padOff+44) === 1 && rawDrill === 0;
   if (single && first >= copperCount) return null;
   const layerTotal = single ? 1 : Math.max(1, copperCount);

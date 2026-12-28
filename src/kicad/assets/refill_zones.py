@@ -477,7 +477,8 @@ def pad_connection_key(item):
     parent = item.GetParentFootprint()
     if parent is None:
         raise ValueError("A pad needs a parent footprint")
-    pos = item.GetPosition()
+    # Source pad (at) is footprint-local; GetPosition() is board-absolute.
+    pos = item.GetFPRelativePosition()
     return (b'pad', uuid.UUID(item.m_Uuid.AsString()), uuid.UUID(parent.m_Uuid.AsString()),
             item.GetNumber(), int(pos.x), int(pos.y))
 
