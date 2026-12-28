@@ -9,7 +9,6 @@
  * 不拷贝 samples/。字典脚本 HQPCBLite_Table_Initialization.sql 拷入 dist/orm/generated/。
  * 另拷：skills/、client/（含 requirements.txt）、assets/、fonts/。
  * 瘦身：不跑完整 npm install；按需从 lite/node_modules 拷贝并裁剪。
- *   @turf/turf → 仅 turf.min.js（不展开其百余子包）；跳过冗余 jsts 源码包
  *   去掉 *.map / *.d.ts；occt wasm 默认 gzip
  *   PCB_DIST_PREBUILDS=all|current|win32-x64,darwin-arm64  （默认 current）
  *   PCB_DIST_OCCT=0  去掉 pcbview/webview/vendor/occt（默认保留 gzip）
@@ -197,10 +196,7 @@ function listPkgDeps(dir) {
 function collectProdClosure(roots) {
   /** @type {Map<string, string>} */
   const out = new Map();
-  // jsts：@turf/jsts 自带 dist/jsts.min.js，无需再 vendor 完整源码包
-  const skip = new Set(["node-addon-api", "node-api-headers", "jsts"]);
-  // @turf/turf：用 turf.min.js 单文件，不展开其 dependency 闭包
-  const noExpand = new Set(["@turf/turf"]);
+  const skip = new Set(["node-addon-api", "node-api-headers"]);
   /** @type {{ name: string, from?: string }[]} */
   const queue = roots.map((name) => ({ name }));
   while (queue.length) {
@@ -214,7 +210,6 @@ function collectProdClosure(roots) {
       continue;
     }
     out.set(item.name, root);
-    if (noExpand.has(item.name)) continue;
     for (const dep of listPkgDeps(root)) {
       if (!out.has(dep) && !skip.has(dep)) {
         queue.push({ name: dep, from: root });
@@ -268,37 +263,6 @@ function copyOnePkg(name, srcRoot, dstRoot, prebuilds) {
       "favicon-32x32.png",
     ]);
     copyPkgFiltered(srcRoot, dstRoot, (_abs, rel) => keep.has(rel));
-    return;
-  }
-
-  // js-gerbv / 业务侧 require('@turf/turf')：单文件 UMD，避免拉齐百余 @turf/* 子包
-  if (name === "@turf/turf") {
-    const minSrc = path.join(srcRoot, "turf.min.js");
-    if (!fs.existsSync(minSrc)) {
-      throw new Error("@turf/turf missing turf.min.js — cannot slim-vendor");
-    }
-    fs.mkdirSync(dstRoot, { recursive: true });
-    fs.copyFileSync(minSrc, path.join(dstRoot, "turf.min.js"));
-    const license = path.join(srcRoot, "LICENSE");
-    if (fs.existsSync(license)) {
-      fs.copyFileSync(license, path.join(dstRoot, "LICENSE"));
-    }
-    const srcPkg = JSON.parse(
-      fs.readFileSync(path.join(srcRoot, "package.json"), "utf8")
-    );
-    // 不可带 "type":"module"，否则 turf.min.js 的 UMD 在 require 下导出为空
-    const slimPkg = {
-      name: srcPkg.name,
-      version: srcPkg.version,
-      description: srcPkg.description,
-      license: srcPkg.license,
-      main: "./turf.min.js",
-      browser: "./turf.min.js",
-    };
-    fs.writeFileSync(
-      path.join(dstRoot, "package.json"),
-      JSON.stringify(slimPkg, null, 2) + "\n"
-    );
     return;
   }
 
@@ -808,7 +772,6 @@ function main() {
     prebuilds: String(process.env.PCB_DIST_PREBUILDS || "current"),
     occt: occtOn,
     occtWasm: occtOn ? "occt-import-js.wasm.gz" : null,
-    turf: "turf.min.js",
     client: fs.existsSync(path.join(DIST, "client", "python")),
     skills: fs.existsSync(path.join(DIST, "skills")),
     assets: fs.existsSync(path.join(DIST, "assets")),

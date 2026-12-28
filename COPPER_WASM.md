@@ -2,8 +2,8 @@
 
 ## 实现
 
-铺铜使用固定版本 `clipper2-wasm@0.4.0`，不再调用 Turf/JSTS 做区域布尔和偏移。
-`@turf/turf` 仍供其他功能使用；用户原先安装的 `clipper2-js` 不参与生产铺铜。
+铺铜使用固定版本 `clipper2-wasm@0.4.0` 做区域布尔运算和轮廓偏移。
+KiCad 自定义焊盘、阴文和条码处理使用独立的 `polygon-clipping` 依赖。
 
 - `src/geometry/clipperRuntime.ts`：每个 Node 线程异步初始化一个 WASM 模块。HTTP 铜区接口和分层工作线程自动等待；直接调用同步铺铜服务前须 `await ClipperRuntime.load()`。
 - `src/geometry/clipRegionBool.ts`：并集、差集、求交、圆角偏移、圆头描边；使用 NonZero 填充规则和 PolyTree 恢复孔内岛。

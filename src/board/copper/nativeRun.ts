@@ -91,7 +91,7 @@ export class CopperNativeRun {
     const json = JSON.stringify(actual);
     return json.length > 4096 ? "z" + deflateRawSync(json, { level: 1 }).toString("latin1") : json;
   }
-  constructor(private readonly turf = new ClipRegionBool(), private readonly higherLimit = 64 * 1024 * 1024) {}
+  constructor(private readonly clipper = new ClipRegionBool(), private readonly higherLimit = 64 * 1024 * 1024) {}
 
   /** 仅在同一次批次内复用完整输入一致的展开材料；按估算字节限制保留量。 */
   private material(key: string, build: () => CurveSet): CurveSet {
@@ -215,17 +215,17 @@ export class CopperNativeRun {
   }
 
   run(plan: CopperPlan): { curves: CurveSet; report: CopperReport } {
-    return this.turf.withInputCache(() => this.runCached(plan));
+    return this.clipper.withInputCache(() => this.runCached(plan));
   }
 
   private runCached(plan: CopperPlan): { curves: CurveSet; report: CopperReport } {
-    const prepared = this.turf.curveError === CLIP_CHORD_DBU ? plan.preparedHigher : undefined;
+    const prepared = this.clipper.curveError === CLIP_CHORD_DBU ? plan.preparedHigher : undefined;
     const precomputed = prepared?.elapsed ?? 0;
     const start = performance.now() - precomputed, stages: Record<string, number> = {};
     let phase = start + precomputed;
     const stamp = (name: string) => { const now = performance.now(); stages[name] = now - phase; phase = now; };
     const check = new RegionCheck();
-    const boolean = this.turf, guard = boolean.constructionGuard;
+    const boolean = this.clipper, guard = boolean.constructionGuard;
     boolean.profile = newClipProfile();
     const sourceBase = boolean.run("union", check.normalize(plan.base));
     let current = sourceBase;
@@ -317,13 +317,13 @@ export class CopperNativeRun {
       if (!this.intersects(bounds, box, track.radius + guard)) continue;
       const thermalTrack = nearHeat(box, electrical);
       const radius = track.radius + guard;
-      if (thermalTrack) physicalBlockers.push(...this.material(JSON.stringify(["track", electrical, track.edge]), () => this.turf.stroke(track.edge, electrical)));
-      const heatTrack = this.material(JSON.stringify(["track", radius, track.edge]), () => this.turf.stroke(track.edge, radius));
+      if (thermalTrack) physicalBlockers.push(...this.material(JSON.stringify(["track", electrical, track.edge]), () => this.clipper.stroke(track.edge, electrical)));
+      const heatTrack = this.material(JSON.stringify(["track", radius, track.edge]), () => this.clipper.stroke(track.edge, radius));
       blockers.push(...heatTrack);
       if (thermalTrack) heatBlockers.push(...this.material(JSON.stringify(["track", electrical + guard, track.edge]),
-        () => this.turf.stroke(track.edge, electrical + guard)));
+        () => this.clipper.stroke(track.edge, electrical + guard)));
       if (openingRadius) openedBlockers.push(...this.material(JSON.stringify(["track", radius + openingRadius, track.edge]),
-        () => this.turf.stroke(track.edge, radius + openingRadius)));
+        () => this.clipper.stroke(track.edge, radius + openingRadius)));
     }
     markExpansion("tracks_ms");
     const memo = { hits: 0, misses: 0, empty: 0, evictions: 0, skipped: 0, retained_bytes: this.higherBytes };
@@ -588,8 +588,8 @@ export class CopperNativeRun {
     return curves.map((region, ordinal) => {
       // 仅排除闭界严格分离的锚点；最终接触仍由真实几何正面积交集判断。
       const candidates = index.query(this.math.ringBox(region.outer)).map(i => anchors[i]);
-      const roots = this.turf.run("union", candidates);
-      return { index: ordinal, connected: roots.length > 0 && this.turf.run("intersection", [region], roots).length > 0 };
+      const roots = this.clipper.run("union", candidates);
+      return { index: ordinal, connected: roots.length > 0 && this.clipper.run("intersection", [region], roots).length > 0 };
     });
   }
 
