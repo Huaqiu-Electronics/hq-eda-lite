@@ -10,7 +10,7 @@ lite = Path(__file__).resolve().parents[1]
 module = runpy.run_path(str(lite / "src/kicad/assets/refill_zones.py"))
 replace = module['replace_fills']
 polygons = module['filled_polygons']
-A, B = UUID(int=1), UUID(int=2)
+A, B, FP = UUID(int=1), UUID(int=2), UUID(int=3)
 HEADER = b'(kicad_pcb (version 20260206)\r\n'
 
 
@@ -65,34 +65,82 @@ class ZoneConnections(unittest.TestCase):
             def GetZoneLayerOverride(self, layer):
                 return {0: 0, 4: 1, 2: 2}[layer]
 
-        class Via(Pad):
+            def GetParentFootprint(self):
+                return SimpleNamespace(m_Uuid=SimpleNamespace(AsString=lambda: str(FP)))
+
+            def GetNumber(self):
+                return '9'
+
+            def GetPosition(self):
+                return SimpleNamespace(x=1000, y=2000)
+
+        class Via:
             m_Uuid = SimpleNamespace(AsString=lambda: str(B))
+
+            def GetRemoveUnconnected(self):
+                return True
+
+            def GetZoneLayerOverride(self, layer):
+                return {0: 0, 4: 1, 2: 2}[layer]
+
+            def GetPosition(self):
+                return SimpleNamespace(x=3000, y=4000)
 
         pcb = SimpleNamespace(PCB_VIA=Via, ZLO_FORCE_FLASHED=1)
         design = SimpleNamespace(GetTracks=lambda: [object(), Via()], GetPads=lambda: [Pad()],
                                  GetEnabledLayers=lambda: SimpleNamespace(CuStack=lambda: [0, 4, 2]))
         tokens = {0: 'F.Cu', 4: 'In1.Cu', 2: 'B.Cu'}
         result = module['zone_connections'](pcb, design, tokens)
-        self.assertEqual(result, {(kind, key): b'(zone_layer_connections "In1.Cu")'
-                                  for kind, key in [(b'via', B), (b'pad', A)]})
+        self.assertEqual(result, {
+            (b'pad', A, FP, '9', 1000, 2000): b'(zone_layer_connections "In1.Cu")',
+            (b'via', B, 3000, 4000): b'(zone_layer_connections "In1.Cu")',
+        })
         design.GetTracks = lambda: [Via(), Via()]
         with self.assertRaises(ValueError):
             module['zone_connections'](pcb, design, tokens)
 
+        class PadDup(Pad):
+            def GetPosition(self):
+                return SimpleNamespace(x=1000, y=5000)
+
+        design.GetTracks = lambda: [Via()]
+        design.GetPads = lambda: [Pad(), PadDup()]
+        dup = module['zone_connections'](pcb, design, tokens)
+        self.assertEqual(set(dup), {
+            (b'pad', A, FP, '9', 1000, 2000),
+            (b'pad', A, FP, '9', 1000, 5000),
+            (b'via', B, 3000, 4000),
+        })
+
     def test_refresh_by_identity_and_preserve_nested_properties(self):
         stale = b'(zone_layer_connections "In1.Cu")'
         new = b'(zone_layer_connections "B.Cu")'
-        via = b'(via (tstamp 02)(remove_unused_layers))'
-        pad = b'(pad "9" thru_hole circle (uuid "' + str(A).encode() + b'")(remove_unused_layers yes)' + stale + b')'
-        data = HEADER + via + b'(footprint "x" (property "x" ' + stale + b')' + pad + b'))'
-        updates = {(b'pad', A): b'(zone_layer_connections)', (b'via', B): new}
+        via = b'(via (at 0.003 0.004) (tstamp 02)(remove_unused_layers))'
+        pad = (b'(pad "9" thru_hole circle (at 0.001 0.002) (uuid "' + str(A).encode()
+               + b'")(remove_unused_layers yes)' + stale + b')')
+        data = HEADER + via + b'(footprint "x" (uuid "' + str(FP).encode() + b'") (property "x" ' + stale + b')' + pad + b'))'
+        updates = {
+            (b'pad', A, FP, '9', 1000, 2000): b'(zone_layer_connections)',
+            (b'via', B, 3000, 4000): new,
+        }
         update = module['replace_connections']
-        expect = data.replace(pad, pad.replace(stale, updates[b'pad', A])).replace(via, via[:-1] + new + b')')
+        expect = data.replace(pad, pad.replace(stale, updates[b'pad', A, FP, '9', 1000, 2000])).replace(via, via[:-1] + new + b')')
         self.assertEqual(update(data, updates), expect)
         self.assertEqual(update(expect, updates), expect)
         for bad in (data.replace(pad, b''), data.replace(pad, pad * 2), data.replace(stale, stale * 2)):
             with self.assertRaises(ValueError):
                 update(bad, updates)
+
+        pad2 = pad.replace(b'(at 0.001 0.002)', b'(at 0.001 0.005)')
+        dup = HEADER + via + b'(footprint "x" (uuid "' + str(FP).encode() + b'") ' + pad + pad2 + b'))'
+        dup_updates = {
+            (b'pad', A, FP, '9', 1000, 2000): b'(zone_layer_connections)',
+            (b'pad', A, FP, '9', 1000, 5000): b'(zone_layer_connections "B.Cu")',
+            (b'via', B, 3000, 4000): new,
+        }
+        rewritten = update(dup, dup_updates)
+        self.assertIn(b'(at 0.001 0.002)' + b' (uuid "' + str(A).encode() + b'")(remove_unused_layers yes)(zone_layer_connections)', rewritten)
+        self.assertIn(b'(at 0.001 0.005)' + b' (uuid "' + str(A).encode() + b'")(remove_unused_layers yes)(zone_layer_connections "B.Cu")', rewritten)
 
 
 class PatternedCurves(unittest.TestCase):

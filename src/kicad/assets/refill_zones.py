@@ -62,6 +62,74 @@ def item_id(item, fields):
     return uuid.UUID(value)
 
 
+def kiround_nm(token):
+    # Match KiCad KiROUND: half away from zero, source millimetres to integer nm.
+    value = float(token) * 1000000.0
+    return int(value + 0.5) if value >= 0 else int(value - 0.5)
+
+
+def child_list(item, fields, tag):
+    matches = [(a, b) for name, a, b in fields if name == tag]
+    if len(matches) != 1:
+        raise ValueError(f"A board item needs exactly one {tag.decode()} list")
+    a, b = matches[0]
+    return item[a:b]
+
+
+def list_atoms(node):
+    inner = node[1:-1].strip()
+    atoms = []
+    token = bytearray()
+    quoted = False
+    escape = False
+    for byte in inner:
+        ch = bytes([byte])
+        if quoted:
+            token.extend(ch)
+            if escape:
+                escape = False
+            elif ch == b'\\':
+                escape = True
+            elif ch == b'"':
+                quoted = False
+            continue
+        if ch == b'"':
+            quoted = True
+            token.extend(ch)
+            continue
+        if ch in b' \t\r\n':
+            if token:
+                atoms.append(bytes(token))
+                token.clear()
+            continue
+        token.extend(ch)
+    if quoted:
+        raise ValueError("Unterminated string in board item")
+    if token:
+        atoms.append(bytes(token))
+    return atoms
+
+
+def decode_atom(atom):
+    if atom.startswith(b'"') and atom.endswith(b'"'):
+        return json.loads(atom.decode('utf-8'))
+    return atom.decode('utf-8')
+
+
+def item_at_nm(item, fields):
+    atoms = list_atoms(child_list(item, fields, b'at'))
+    if len(atoms) < 3:
+        raise ValueError("A board item needs an at position")
+    return kiround_nm(atoms[1]), kiround_nm(atoms[2])
+
+
+def pad_number(item):
+    atoms = list_atoms(item)
+    if len(atoms) < 2 or atoms[0] != b'pad':
+        raise ValueError("Expected a pad list")
+    return decode_atom(atoms[1])
+
+
 def is_teardrop(zone, fields):
     # Generated zones have an explicit attr. KiCad 10 deliberately omits
     # their UUIDs, so they must be regenerated as a set, never paired by order.
@@ -405,16 +473,34 @@ def resolve_drills(data, drills):
     return b''.join(chunks)
 
 
+def pad_connection_key(item):
+    parent = item.GetParentFootprint()
+    if parent is None:
+        raise ValueError("A pad needs a parent footprint")
+    pos = item.GetPosition()
+    return (b'pad', uuid.UUID(item.m_Uuid.AsString()), uuid.UUID(parent.m_Uuid.AsString()),
+            item.GetNumber(), int(pos.x), int(pos.y))
+
+
+def via_connection_key(item):
+    pos = item.GetPosition()
+    return (b'via', uuid.UUID(item.m_Uuid.AsString()), int(pos.x), int(pos.y))
+
+
 def zone_connections(pcb, design, copper):
     # Mirror KiCad's pad/via serializer. FlashLayer also counts tracks and
     # preserved end layers, which do not belong in zone_layer_connections.
+    # Source boards can reuse a pad UUID; footprint, number and position
+    # distinguish those pads without changing unique-UUID boards.
     result = {}
     vias = (item for item in design.GetTracks() if isinstance(item, pcb.PCB_VIA))
-    for kind, items in ((b'pad', design.GetPads()), (b'via', vias)):
+    for kind, items, key_of in (
+            (b'pad', design.GetPads(), pad_connection_key),
+            (b'via', vias, via_connection_key)):
         for item in items:
             if not item.GetRemoveUnconnected():
                 continue
-            key = kind, uuid.UUID(item.m_Uuid.AsString())
+            key = key_of(item)
             if key in result:
                 raise ValueError(f"Duplicate KiCad connection identity {key}")
             forced = [copper[layer] for layer in design.GetEnabledLayers().CuStack()
@@ -429,11 +515,23 @@ def connection_items(data):
     # and direct pads inside a footprint participate in the board refill.
     for tag, start, end in children(data, b'kicad_pcb'):
         if tag == b'via':
-            yield tag, start, end
+            yield tag, start, end, None
         elif tag in (b'footprint', b'module'):
-            for kind, a, b in children(data[start:end], tag):
+            footprint = data[start:end]
+            parent = item_id(footprint, list(children(footprint, tag)))
+            for kind, a, b in children(footprint, tag):
                 if kind == b'pad':
-                    yield kind, start + a, start + b
+                    yield kind, start + a, start + b, parent
+
+
+def source_connection_key(kind, item, fields, parent):
+    ident = item_id(item, fields)
+    x, y = item_at_nm(item, fields)
+    if kind == b'pad':
+        if parent is None:
+            raise ValueError("A pad needs a parent footprint")
+        return kind, ident, parent, pad_number(item), x, y
+    return kind, ident, x, y
 
 
 def replace_connections(data, connections):
@@ -442,14 +540,14 @@ def replace_connections(data, connections):
     remaining = connections.copy()
     chunks = []
     cursor = 0
-    for kind, start, end in connection_items(data):
+    for kind, start, end, parent in connection_items(data):
         item = data[start:end]
         fields = list(children(item, kind))
         if not any(tag in (b'remove_unused_layers', b'zone_layer_connections') for tag, _, _ in fields):
             continue
         if not any(tag in (b'uuid', b'tstamp') for tag, _, _ in fields):
             continue
-        key = kind, item_id(item, fields)
+        key = source_connection_key(kind, item, fields, parent)
         if key not in connections:
             continue
         caches = [(a, b) for tag, a, b in fields if tag == b'zone_layer_connections']

@@ -18,7 +18,7 @@ import { reverseStrokeRingWithArcs, strokeRingPts } from "./write/graphics";
 import { pushKicadToBoard } from "./write/push";
 import { splitDashedRectangles } from "./write/strokeDash";
 
-import { hasKicadProject, withZoneSource, type RefillZones } from "./refillZones";
+import { withZoneSource, type RefillZones } from "./refillZones";
 import { materializeMissingZoneFills } from "./fillMissingZones";
 
 export type ConvertOpts = {
@@ -35,16 +35,14 @@ export function convertKicadPcbToHqpcbx(options: ConvertOpts): ImportStats {
   return convertBoard(options, "edit");
 }
 
-/** 制造导入按源工程重铺铜区，禁止导出时按宿主铺铜参数重建热桥。 */
+/** 制造导入保留源板已有 filled_polygon；显式 refillZones 才按工程重铺。 */
 export function convertKicadForGerber(options: ConvertOpts): ImportStats {
   return convertBoard(options, "gerber");
 }
 
-/** 制造导入在源工程可用时重铺；编辑导入仍只在显式请求时重铺。 */
-function zoneRefill(options: ConvertOpts, purpose: "edit" | "gerber"): RefillZones | undefined {
-  if (options.refillZones !== undefined) return options.refillZones;
-  if (purpose === "gerber" && hasKicadProject(options.kicadPath)) return true;
-  return undefined;
+/** 两种用途都只在显式请求时重铺。直导保存已有缓存。 */
+function zoneRefill(options: ConvertOpts, _purpose: "edit" | "gerber"): RefillZones | undefined {
+  return options.refillZones;
 }
 
 /** 两种用途共享解析、单位转换、段表写入及原子发布。 */

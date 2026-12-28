@@ -81,7 +81,8 @@ export function isAllegroBrdFile(filePath: string): boolean {
     .subarray(sniff, Math.min(data.length, sniff + kVerStrLen))
     .toString("latin1");
   const tag = region.slice(0, 3);
-  // Newer headers use a different version prefix, gated by the same board kind check.
+  // DBDoctor can overwrite every editor tag in a 17.2 board’s fixed version slot.
+  if (masked === 0x00140400 && region.startsWith("dbdv17-2")) return true;
   const buildChain = masked >= 0x00150000 && tag === "dbd";
   // Some 16.0 DRA/BRD sniff as `netv16-…/.allv16` (SLUGS) — accept embedded allv/batv.
   if (tag === "all" || tag === "bat" || buildChain) return true;
