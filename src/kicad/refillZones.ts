@@ -1,10 +1,30 @@
-/** 仅在明确请求时用 KiCad 源工程规则计算铜区。默认导入不依赖 Python。 */
+/** 用 KiCad 源工程规则计算铜区。未提供工程时，默认导入不启动 Python。 */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 export type RefillZones = boolean | { project?: string; rules?: string };
+
+function kicadPython(): string {
+  if (process.env.KICAD_PYTHON) return process.env.KICAD_PYTHON;
+  const mac = "/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/3.9/bin/python3";
+  if (fs.existsSync(mac)) return mac;
+  return "python3";
+}
+
+/** 同目录工程，或 kicad-source 里按提交锁定的同名工程。 */
+export function hasKicadProject(source: string): boolean {
+  const abs = path.resolve(source);
+  const dir = path.dirname(abs);
+  const stem = path.basename(abs).replace(/\.kicad_pcb$/i, "").replace(/\.kicad_pro$/i, "").replace(/\.pro$/i, "");
+  if (fs.existsSync(path.join(dir, stem + ".kicad_pro")) || fs.existsSync(path.join(dir, stem + ".pro")))
+    return true;
+  const folder = path.join(dir, "kicad-source");
+  const index = path.join(folder, stem + ".sources.json");
+  if (!fs.existsSync(index)) return false;
+  return fs.existsSync(path.join(folder, stem + ".kicad_pro")) || fs.existsSync(path.join(folder, stem + ".pro"));
+}
 
 /** 两种导入都在同一同步作用域读完 PCB、工程设置与规则，返回后移除隔离目录。 */
 export function withZoneSource<T>(source: string, option: RefillZones | undefined, read: (file: string) => T): T {
@@ -18,7 +38,10 @@ export function withZoneSource<T>(source: string, option: RefillZones | undefine
       if (option.project) args.push("--project", path.resolve(option.project));
       if (option.rules) args.push("--rules", path.resolve(option.rules));
     }
-    execFileSync(process.env.KICAD_PYTHON || "python3", args, { stdio: ["ignore", "ignore", "inherit"] });
+    const env = { ...process.env };
+    delete env.PYTHONPATH; // 避免加载到另一版本 KiCad 的 pcbnew。
+    delete env.PYTHONHOME;
+    execFileSync(kicadPython(), args, { stdio: ["ignore", "ignore", "inherit"], env });
     return read(path.join(folder, path.basename(source)));
   } finally {
     // 重铺或解析错误直接向上传播，不回读旧缓存。
