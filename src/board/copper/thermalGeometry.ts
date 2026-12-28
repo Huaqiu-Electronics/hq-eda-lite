@@ -47,6 +47,18 @@ export class ThermalGeometry {
     return pads.length ? this.clip.run("union", pads.flatMap(pad => this.shape.expand(pad, extra))) : [];
   }
 
+  windowIndex(pads: CopperThermal[], minWidth: number) {
+    return new BoxIndex(pads.map(pad =>
+      this.math.ringBox(this.window(pad, this.shape.expand(pad, 0), minWidth)[0].outer)));
+  }
+
+  // 热桥许可只在 generate 使用的闭窗口内查询。保留所有相交障碍的完整原环。
+  nearWindows(pads: CopperThermal[], minWidth: number, obstacles: CurveSet, windows?: BoxIndex): CurveSet {
+    if (!pads.length || obstacles.length < 128) return obstacles;
+    const index = windows ?? this.windowIndex(pads, minWidth);
+    return obstacles.filter(region => index.query(this.math.ringBox(region.outer)).length);
+  }
+
   generate(pads: CopperThermal[], ordinary: CurveSet, safe: CurveSet, minWidth: number,
     limits?: { routeOut: CurveSet; routeIn?: CurveSet },
     timing: Record<string, number> = {}, counts: Record<string, number> = {}) {
@@ -141,7 +153,7 @@ export class ThermalGeometry {
       if (!largest) { single(i); continue; }
       let batches = groups.get(largest);
       if (!batches) groups.set(largest, batches = []);
-      const batch = batches.find(ids => ids.length < 32 &&
+      const batch = batches.find(ids => ids.length < 128 &&
         ids.every(j => !this.math.overlap(boxes[i], boxes[j], 2)));
       if (batch) batch.push(i);
       else batches.push([i]);

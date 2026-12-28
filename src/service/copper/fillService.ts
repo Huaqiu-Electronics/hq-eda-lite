@@ -66,7 +66,7 @@ export class CopperFillSvc {
     if (rules.mode === 0) { timing.total_ms = performance.now() - started; return result; }
     const input = prepareCopperInput(db, id, rules, inputCache);
     stamp("object_input_ms");
-    plan.board = input.boardOutlines.flatMap(area => this.codec.regions([area.rings]));
+    plan.board = input.boardOutlines.flatMap(area => this.codec.sourceRegions([area.rings], () => new CopperSource().baseOrigin(db, id)));
     // 读取实时规则，单区预览和分层 worker 使用同一份板边距离快照。
     if (plan.board.length) {
       plan.boardClearance = copperBoardGap(db, layer);

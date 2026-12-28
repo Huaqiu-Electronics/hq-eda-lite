@@ -23,6 +23,8 @@ import {
   type ConvertResult,
 } from "../src/cli/convert";
 
+import { exportProjectToKicad } from "../src/kicad/exportProject";
+
 function usage(exit = 1): never {
   process.stderr.write(
     "usage: hqpcb-lite-cli <command> [flags|positional]\n" +
@@ -38,6 +40,7 @@ function usage(exit = 1): never {
       "  kicad-gerber   KiCad .kicad_pcb → Gerber ZIP（经 .hqpcbx）\n" +
       "  hqpcbx-html    已有 .hqpcbx → HTML（不生成）\n" +
       "  hqpcbx-png     已有 .hqpcbx → PNG（不生成）\n" +
+      "  hqpcb-kicad    .hqpcb / .hqpcbx → .kicad_pcb\n" +
       "  hqpcbx-gerber  已有 .hqpcbx → Gerber ZIP（不生成）\n" +
       "  help           显示本帮助\n" +
       "\n" +
@@ -454,6 +457,18 @@ async function main() {
       ...(vendor ? { vendor } : {}),
     });
     printOk(flags, result, "gerber");
+    return;
+  }
+
+  if (cmd === "hqpcb-kicad" || cmd === "hqpcbx-kicad") {
+    const { inn, out } = requireInOut(cmd, flags);
+    const result = exportProjectToKicad({ input: inn, output: out, overwrite: wantOverwrite(flags) });
+    // Match the other commands by keeping machine output on stdout.
+    if (flags.json) process.stdout.write(JSON.stringify({ ok: true, command: cmd, ...result }) + "\n");
+    else {
+      process.stderr.write("ok kicad=" + result.output + " bytes=" + result.bytes + "\n");
+      for (const note of result.notes) process.stderr.write(note + "\n");
+    }
     return;
   }
 

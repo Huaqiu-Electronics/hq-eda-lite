@@ -224,6 +224,18 @@ function transformLocalText(
   };
 }
 
+/** 在板坐标中处理实心铜矩形。圆角和非铜层保留独立的绘制规则。 */
+function normalizeCopperRect(poly: KicadPoly, angleDeg: number): KicadPoly {
+  if (!poly.fromRect || !poly.filled || poly.pts.length !== 4 || poly.pts[0].isArc ||
+      !/\.Cu$/i.test(poly.layer)) return poly;
+  // EDA_SHAPE::rotate 将斜放矩形转成多边形，进入单图形非零绕数求并。
+  if (angleDeg % 90 !== 0) return { ...poly, fromRect: false };
+  const [a, , b] = poly.pts;
+  // 直角旋转完成后再规范起止角，首边按 GetRectCorners 从左上角向右。
+  return { ...poly, pts: roundedRectStrokePts(Math.min(a.xMm, b.xMm), Math.min(a.yMm, b.yMm),
+    Math.max(a.xMm, b.xMm), Math.max(a.yMm, b.yMm), 0) };
+}
+
 function transformLocalPoly(
   poly: KicadPoly,
   ox: number,
@@ -234,7 +246,7 @@ function transformLocalPoly(
   const rad = (angleDeg * Math.PI) / 180;
   const c = Math.cos(rad);
   const s = Math.sin(rad);
-  return {
+  return normalizeCopperRect({
     ...poly,
     pts: poly.pts.map((p) => {
       const x = ox + p.xMm * c + p.yMm * s;
@@ -244,7 +256,7 @@ function transformLocalPoly(
       const cy = oy - (p.cxMm ?? 0) * s + (p.cyMm ?? 0) * c;
       return { ...p, xMm: x, yMm: y, cxMm: cx, cyMm: cy };
     }),
-  };
+  }, angleDeg);
 }
 
 /**
@@ -536,7 +548,8 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
     };
     for (const layer of resolved) {
       const widthMm = polygonPlotWidth(gr, resolved, layer, base.widthMm, board.setup.solderMaskMarginMm);
-      board.polys.push({ ...base, pts: clonePts(base.pts), layer, widthMm });
+      // 各层单独转换，避免影响共用源矩形的其他层。
+      board.polys.push(normalizeCopperRect({ ...base, pts: clonePts(base.pts), layer, widthMm }, 0));
     }
   }
   // dimension：嵌套 gr_text 不在根上；须先展开几何+文字（0009/0835 Edge）。
@@ -678,7 +691,8 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
     // 板文件中的封装 zone 已使用板坐标和实际层范围（含背面封装）。
     // 不走 fp 图形的局部变换，否则会重复旋转、平移或交换禁铺层。
     for (const z of children(fpNode, "zone")) {
-      board.zones.push(parseZone(z, board));
+      // PlotBoardLayers 只输出板级普通区。封装内仅保留禁布规则，不能把缓存岛当成板级开窗或铜面。
+      if (child(z, "keepout")) board.zones.push(parseZone(z, board));
     }
   }
 

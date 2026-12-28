@@ -11,6 +11,28 @@ import { RegionNormalize } from "../src/geometry/regionNormalize";
 
 before(() => ClipperRuntime.load());
 const codec = new CopperCurveCodec(), math = new CurveMath();
+test("AD quantized short arcs use the chord only within the source radius error budget", () => {
+  const row = { segment_type: 2, x1_mm: 916566080, y1_mm: 382254000, x2_mm: 916569301, y2_mm: 382254002,
+    cx_mm: 916567690, cy_mm: 382254001, radius_mm: 2540000, clockwise: 0 };
+  assert.deepEqual(codec.edge(row, true), { a: { x: row.x1_mm, y: row.y1_mm }, b: { x: row.x2_mm, y: row.y2_mm } });
+  assert.ok(codec.edge({ ...row, radius_mm: 500000 }, true).center);
+  assert.ok(codec.edge({ ...row, cy_mm: row.cy_mm + 2 }, true).center);
+});
+
+test("AD input resolves retraced boundaries without changing stored segments or accepting invalid outputs", () => {
+  const points = [[0, 0], [10000, 0], [10000, 10000], [0, 10000], [0, 5000], [100, 5100], [-100, 5100]];
+  const segments = points.map(([x1, y1], i) => {
+    const [x2, y2] = points[(i + 1) % points.length];
+    return { segment_type: 1, x1, y1, x2, y2 };
+  });
+  const data = [[{ role: 1, segments }]], before = structuredClone(data);
+  assert.throws(() => codec.sourceRegions(data, () => "kicad"), /self_intersection/);
+  assert.throws(() => codec.regions(data, true), /self_intersection/);
+  const resolved = codec.sourceRegions(data, () => "altium");
+  assert.ok(math.contains(resolved, { x: 5000, y: 5000 }));
+  assert.deepEqual(data, before);
+});
+
 const arc = { segment_type: 2, x1_mm: 7000000, y1_mm: 5000000, x2_mm: 5000000, y2_mm: 7000000,
   cx_mm: 6414214, cy_mm: 6414214, radius_mm: 2000000, clockwise: 0 };
 

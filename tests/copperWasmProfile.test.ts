@@ -9,6 +9,22 @@ before(() => ClipperRuntime.load());
 const math = new CurveMath();
 const disk = (x: number, radius: number) => [{ outer: math.circle({ x, y: 0 }, radius), holes: [] }];
 
+test("translated obstacle offsets match independent integer geometry across quadrants", () => {
+  const shared = new ClipRegionBool(), reference = new ClipRegionBool();
+  for (const x of [0, 1234567, -999999, 1900000000, -1900000000]) {
+    const y = -x;
+    for (const outer of [
+      math.circle({ x, y }, 125000), math.circle({ x, y }, 120000.5),
+      math.lines([{ x, y }, { x: x + 123400, y }, { x: x + 123400, y: y + 80000 }, { x, y: y + 80000 }]),
+    ]) {
+      const body = [{ outer, holes: [] }];
+      for (const gap of [0, 16032, 100000, 206032]) {
+        assert.deepEqual(shared.primitiveOffset(body, gap), reference.offset(body, gap));
+      }
+    }
+  }
+});
+
 test("scoped WASM input matches independent offsets and cannot survive exceptions", () => {
   const clip = new ClipRegionBool(), independent = new ClipRegionBool();
   const body = disk(-500000, 200000);
@@ -74,15 +90,15 @@ test("higher ACTUAL offsets reuse only matching geometry and clearance", () => {
   const high = { id: "1", base: actual, actual, clearance: 10000 };
   const plan = { base: disk(0, 1000000), board: [], obstacles: [], tracks: [], minWidth: 0, higherCopper: [high] };
   const run = () => runner.run(plan).report.higher_offset_cache!;
-  assert.equal(run().misses, 2);
-  assert.equal(run().hits, 2);
+  assert.equal(run().misses, 1);
+  assert.equal(run().hits, 1);
   high.clearance = 20000;
-  assert.equal(run().misses, 2);
+  assert.equal(run().misses, 1);
   actual[0] = disk(3200000, 120000)[0];
-  assert.equal(run().misses, 2);
-  assert.equal(run().hits, 2);
+  assert.equal(run().misses, 1);
+  assert.equal(run().hits, 1);
   const small = new CopperNativeRun(new ClipRegionBool(), 1);
-  assert.equal(small.run(plan).report.higher_offset_cache!.skipped, 2);
+  assert.equal(small.run(plan).report.higher_offset_cache!.skipped, 1);
   assert.deepEqual(small.run(plan).curves, runner.run(plan).curves);
   actual.length = 0;
   assert.equal(run().empty, 1);

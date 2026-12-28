@@ -265,10 +265,14 @@ function buildSchOfflineModule(
     /import\s*\{\s*openPluginPanel\s*\}\s*from\s*["'][^"']+["']\s*;?/,
     ""
   );
-  panels = stripModuleExports(panels);
+  const interactionImport = /import\s*\{[^}]*\}\s*from\s*["']\.\/interaction\.js["']\s*;?/;
+  const interaction = stripModuleExports(fs.readFileSync(path.join(schviewRoot, "interaction.js"), "utf8"))
+    .replace(/^export const /gm, "const ");
+  panels = stripModuleExports(panels.replace(interactionImport, ""));
 
   const viewState = stripModuleExports(fs.readFileSync(path.join(schviewRoot, "viewState.js"), "utf8"));
   let app = fs.readFileSync(appPath, "utf8");
+  app = app.replace(interactionImport, "");
   app = app.replace(/^import .*from "\.\/viewState\.js";/m, "");
   app = app.replace(
     /import\s*\{\s*createSchPanels\s*\}\s*from\s*["'][^"']+["']\s*;?/,
@@ -291,6 +295,8 @@ function buildSchOfflineModule(
     layerStack +
     "\n" +
     webHqml +
+    "\n" +
+    interaction +
     "\n" +
     panels +
     "\n" +

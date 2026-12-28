@@ -29,20 +29,52 @@ Page({
     },
 
     onSelectPin(e) {
-      var idx = Number(ds(e).index);
-      if (!isFinite(idx) || idx < 0) {
+      var rawIdx = ds(e).index;
+      if (rawIdx == null || typeof rawIdx === "boolean" || (typeof rawIdx === "string" && rawIdx.replace(/\s+/g, "") === "")) {
+        return;
+      }
+      var idx = Number(rawIdx);
+      if (!isFinite(idx) || idx < 0 || Math.floor(idx) !== idx) {
         return;
       }
       var rows = (this.data.compPinRows || []).slice();
+      var targetRow = null;
+      var targetPos = -1;
       for (var i = 0; i < rows.length; i++) {
-        rows[i] = Object.assign({}, rows[i], { selected: i === idx });
+        var r = rows[i] || {};
+        var rowIdx = r.index != null ? Number(r.index) : i;
+        var hit = rowIdx === idx;
+        if (hit && targetPos < 0) {
+          targetPos = i;
+          targetRow = r;
+        }
+        rows[i] = Object.assign({}, r, { selected: hit });
+      }
+      if (targetPos < 0) {
+        return;
+      }
+      var rawGid = targetRow && targetRow.groupId != null ? targetRow.groupId : this.data.selectedGroupId;
+      if (rawGid == null || typeof rawGid === "boolean" || (typeof rawGid === "string" && rawGid.replace(/\s+/g, "") === "")) {
+        return;
+      }
+      var groupId = Number(rawGid);
+      if (!isFinite(groupId) || groupId < 0) {
+        return;
+      }
+      var rawPinIdx = targetRow && targetRow.pinIndex != null ? targetRow.pinIndex : idx;
+      if (rawPinIdx == null || typeof rawPinIdx === "boolean" || (typeof rawPinIdx === "string" && rawPinIdx.replace(/\s+/g, "") === "")) {
+        return;
+      }
+      var pinIndex = Number(rawPinIdx);
+      if (!isFinite(pinIndex) || pinIndex < 0 || Math.floor(pinIndex) !== pinIndex) {
+        return;
       }
       this.setData({ compPinRows: rows, selectedPinIndex: idx });
       if (typeof hqc !== "undefined" && hqc && typeof hqc.selectPin === "function") {
         hqc.selectPin({
-          groupId: Number(this.data.selectedGroupId),
-          pinIndex: idx,
-          pin: rows[idx] || null
+          groupId: groupId,
+          pinIndex: pinIndex,
+          pin: targetRow
         });
       }
     },

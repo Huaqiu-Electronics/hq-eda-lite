@@ -516,9 +516,86 @@ function rectRing(w: number, h: number): Pt2[] {
   ];
 }
 
+/** Gerber 出图 `GetPlotterArcHighDef()`：`(IU_PER_MILS/10)*2` = 5080 IU。 */
+const KICAD_PLOTTER_ARC_HIGH_DEF_IU = 5080;
+const RECT_CHAMFER_TOP_LEFT = 1;
+const RECT_CHAMFER_TOP_RIGHT = 2;
+const RECT_CHAMFER_BOTTOM_LEFT = 4;
+const RECT_CHAMFER_BOTTOM_RIGHT = 8;
+
+function rescaleIu(numerator: number, value: number, denominator: number): number {
+  const n = BigInt(Math.trunc(numerator)) * BigInt(Math.trunc(value));
+  const d = BigInt(Math.trunc(denominator));
+  const half = d / 2n;
+  if ((n < 0n) !== (d < 0n)) return Number((n - half) / d);
+  return Number((n + half) / d);
+}
+
+function rotatePointIu(x: number, y: number, angleDeg: number): { x: number; y: number } {
+  let a = angleDeg;
+  while (a < 0) a += 360;
+  while (a >= 360) a -= 360;
+  if (a === 0) return { x, y };
+  if (a === 90) return { x: y, y: -x };
+  if (a === 180) return { x: -x, y: -y };
+  if (a === 270) return { x: -y, y: x };
+  const rad = (a * Math.PI) / 180;
+  const s = Math.sin(rad);
+  const c = Math.cos(rad);
+  return { x: kiRound(y * s + x * c), y: kiRound(y * c - x * s) };
+}
+
+function resizeIu(x: number, y: number, newLength: number): { x: number; y: number } {
+  if (x === 0 && y === 0) return { x: 0, y: 0 };
+  let nx: number;
+  let ny: number;
+  if (Math.abs(x) === Math.abs(y)) {
+    nx = ny = Math.abs(newLength) * Math.SQRT1_2;
+  } else {
+    const x2 = x * x;
+    const y2 = y * y;
+    const l2 = x2 + y2;
+    const n2 = newLength * newLength;
+    nx = Math.sqrt((n2 * x2) / l2);
+    ny = Math.sqrt((n2 * y2) / l2);
+  }
+  const sx = x < 0 ? -kiRound(nx) : kiRound(nx);
+  const sy = y < 0 ? -kiRound(ny) : kiRound(ny);
+  const sign = newLength < 0 ? -1 : 1;
+  return { x: sx * sign, y: sy * sign };
+}
+
+function arcSegCount(radius: number, errorMax: number, angleDeg = 360): number {
+  const r = Math.max(1, radius);
+  const err = Math.max(1, errorMax);
+  const rel = err / r;
+  let arcInc = ((180 / Math.PI) * Math.acos(Math.max(-1, Math.min(1, 1 - rel)))) * 2;
+  arcInc = Math.min(360 / 8, arcInc);
+  return Math.max(kiRound(Math.abs(angleDeg) / arcInc), 2);
+}
+
+function reflectPointIu(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): { x: number; y: number } {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const l2 = dx * dx + dy * dy;
+  if (!l2) return { x: px, y: py };
+  const t = dx * (px - ax) + dy * (py - ay);
+  const cx = ax + rescaleIu(t, dx, l2);
+  const cy = ay + rescaleIu(t, dy, l2);
+  return { x: 2 * cx - px, y: 2 * cy - py };
+}
+
 /**
- * KiCad `(chamfer_ratio …)(chamfer corner…)`：在矩形角切出斜角。
- * 角名相对焊盘局部坐标（+X 右、+Y 上；与 Gerber FreePoly/Outline5P 一致）。
+ * KiCad `(chamfer_ratio …)(chamfer corner…)`：按 `TransformRoundChamferedRectToPolygon`
+ * / `CornerListToPolygon` 密化。点环先按文件 Y 向下写出，随后板级 flip 取反 Y。
+ * 出图会先按焊盘角旋转再转回局部，IU 取整会留下 1nm 差，导入侧做同样往返。
  *
  * `roundRatio`（`roundrect_rratio`）：未切角的角保留圆角（010 Paste：
  * size 1×0.9 + rratio 0.1 + chamfer top_left → FreePoly 含 3 段圆角，勿成尖角六边形）。
@@ -529,107 +606,129 @@ export function chamferedRectPts(
   chamferRatio: number,
   corners: Iterable<string>,
   roundRatio = 0,
+  padAngleDeg = 0,
 ): Pt2[] {
-  const hx = wMm * 0.5;
-  const hy = hMm * 0.5;
-  if (!(hx > 0) || !(hy > 0)) return [];
-  const cut = Math.max(0, chamferRatio) * Math.min(wMm, hMm);
+  const sizeX = mmToIu(wMm);
+  const sizeY = mmToIu(hMm);
+  if (!(sizeX > 0) || !(sizeY > 0)) return [];
   const set = new Set(
     [...corners].map((c) => c.toLowerCase().replace(/-/g, "_")),
   );
-  // 空 (chamfer) 仍走下方四角圆角弧（009 CHAMFERED_RECT FreePoly）；勿早退成尖角矩形。
-  // chamfer_ratio=0 仍可与 roundrect 组合：切角变直角、其余角保留圆角（066 TSSOP bridges）。
-  if (!(cut > 1e-12) && !(roundRatio > 1e-12)) return rectRing(wMm, hMm);
-
-  const bl = set.has("bottom_left") || set.has("left_bottom");
-  const br = set.has("bottom_right") || set.has("right_bottom");
-  const tr = set.has("top_right") || set.has("right_top");
-  const tl = set.has("top_left") || set.has("left_top");
-
-  // 圆角半径：与 KiCad roundrect 一致 = rratio×min(w,h)；勿超过半边。
-  let r = Math.max(0, roundRatio) * Math.min(wMm, hMm);
-  r = Math.min(r, hx - 1e-9, hy - 1e-9);
-  // 90° 弧段数：round(full/4)，小圆角仍 ≥4（009/010）；大 r 加密（033 r≈1.07 → 8）。
-  const arcSteps = Math.max(
-    4,
-    Math.round(circleSegmentsForRadius(r, 0.005) / 4),
-  );
-
-  /**
-   * 点环先按 Y 向下写出（随后 flipKicadBoardYToHq 取反 Y → Outline5P Y 向上）。
-   * 角名仍按 KiCad Y 向上：此处 Y 符号已预翻。
-   * 圆角：从边终点沿圆弧扫到邻边（四分之一圆）。
-   */
-  const pts: Pt2[] = [];
-  const pushArc = (
-    cx: number,
-    cy: number,
-    a0: number,
-    a1: number,
-  ) => {
-    // a0→a1 短扫角（通常 ±π/2）
-    let sweep = a1 - a0;
-    while (sweep > Math.PI) sweep -= 2 * Math.PI;
-    while (sweep < -Math.PI) sweep += 2 * Math.PI;
-    for (let i = 0; i <= arcSteps; i++) {
-      const t = i / arcSteps;
-      const a = a0 + sweep * t;
-      pts.push({ x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) });
-    }
-  };
-
-  // 预翻 Y 系：+Y 向下。KiCad bottom_left → 本系「上」侧（+y）。
-  // bl 角中心在 (-hx+r, +hy-r)；来边从左（π）到上（π/2）→ 扫 −π/2。
-  // cut≈0：切角退化为单点直角（066 chamfer_ratio 0 + rratio）。
-  if (bl) {
-    if (cut > 1e-12) {
-      pts.push({ x: -hx, y: hy - cut });
-      pts.push({ x: -hx + cut, y: hy });
-    } else {
-      pts.push({ x: -hx, y: hy });
-    }
-  } else if (r > 1e-12) {
-    pushArc(-hx + r, hy - r, Math.PI, Math.PI / 2);
-  } else {
-    pts.push({ x: -hx, y: hy });
+  let chamferCorners = 0;
+  if (set.has("top_left") || set.has("left_top")) chamferCorners |= RECT_CHAMFER_TOP_LEFT;
+  if (set.has("top_right") || set.has("right_top")) chamferCorners |= RECT_CHAMFER_TOP_RIGHT;
+  if (set.has("bottom_left") || set.has("left_bottom")) chamferCorners |= RECT_CHAMFER_BOTTOM_LEFT;
+  if (set.has("bottom_right") || set.has("right_bottom")) chamferCorners |= RECT_CHAMFER_BOTTOM_RIGHT;
+  const radius = kiRound(Math.min(sizeX, sizeY) * Math.max(0, roundRatio));
+  // 空 (chamfer) 仍走四角圆角（009）；chamfer_ratio=0 切角变直角、其余圆角（066）。
+  if (!(chamferRatio > 1e-12) && !(radius > 0) && chamferCorners === 0) {
+    return rectRing(wMm, hMm);
   }
-  if (br) {
-    if (cut > 1e-12) {
-      pts.push({ x: hx - cut, y: hy });
-      pts.push({ x: hx, y: hy - cut });
-    } else {
-      pts.push({ x: hx, y: hy });
+
+  const hx = Math.trunc(sizeX / 2);
+  const hy = Math.trunc(sizeY / 2);
+  type Corner = { x: number; y: number; r: number };
+  const cornerList: Corner[] = [
+    { x: -hx, y: -hy, r: radius },
+    { x: hx, y: -hy, r: radius },
+    { x: hx, y: hy, r: radius },
+    { x: -hx, y: hy, r: radius },
+  ];
+  if (chamferCorners) {
+    const shorter = Math.min(sizeX, sizeY);
+    const chamfer = Math.max(0, kiRound(chamferRatio * shorter));
+    const chamId = [
+      RECT_CHAMFER_TOP_LEFT,
+      RECT_CHAMFER_TOP_RIGHT,
+      RECT_CHAMFER_BOTTOM_RIGHT,
+      RECT_CHAMFER_BOTTOM_LEFT,
+    ];
+    const sign = [0, 1, -1, 0, 0, -1, 1, 0];
+    for (let cc = 0, pos = 0; cc < 4; cc++, pos++) {
+      if (!(chamferCorners & chamId[cc])) continue;
+      cornerList[pos].r = 0;
+      if (chamfer === 0) continue;
+      cornerList.splice(pos + 1, 0, { ...cornerList[pos] });
+      cornerList[pos].x += sign[(2 * cc) & 7] * chamfer;
+      cornerList[pos].y += sign[(2 * cc - 2) & 7] * chamfer;
+      cornerList[pos + 1].x += sign[(2 * cc + 1) & 7] * chamfer;
+      cornerList[pos + 1].y += sign[(2 * cc - 1) & 7] * chamfer;
+      pos++;
     }
-  } else if (r > 1e-12) {
-    pushArc(hx - r, hy - r, Math.PI / 2, 0);
-  } else {
-    pts.push({ x: hx, y: hy });
-  }
-  if (tr) {
-    if (cut > 1e-12) {
-      pts.push({ x: hx, y: -hy + cut });
-      pts.push({ x: hx - cut, y: -hy });
-    } else {
-      pts.push({ x: hx, y: -hy });
+    const chamferCnt = [1, 2, 4, 8].filter((bit) => chamferCorners & bit).length;
+    if (chamferCnt > 1 && 2 * chamfer >= shorter) {
+      const kept: Corner[] = [];
+      for (const c of cornerList) {
+        const prev = kept[kept.length - 1];
+        if (prev && prev.x === c.x && prev.y === c.y) continue;
+        kept.push(c);
+      }
+      if (kept.length > 1 && kept[0].x === kept[kept.length - 1].x && kept[0].y === kept[kept.length - 1].y) {
+        kept.pop();
+      }
+      cornerList.length = 0;
+      cornerList.push(...kept);
     }
-  } else if (r > 1e-12) {
-    pushArc(hx - r, -hy + r, 0, -Math.PI / 2);
-  } else {
-    pts.push({ x: hx, y: -hy });
   }
-  if (tl) {
-    if (cut > 1e-12) {
-      pts.push({ x: -hx + cut, y: -hy });
-      pts.push({ x: -hx, y: -hy + cut });
+
+  const outline: { x: number; y: number }[] = [];
+  let incomingX = cornerList[0].x - cornerList[cornerList.length - 1].x;
+  let incomingY = cornerList[0].y - cornerList[cornerList.length - 1].y;
+  for (let n = 0; n < cornerList.length; n++) {
+    const cur = cornerList[n];
+    const next = cornerList[(n + 1) % cornerList.length];
+    const outgoingX = next.x - cur.x;
+    const outgoingY = next.y - cur.y;
+    if (!cur.r) {
+      outline.push({ x: cur.x, y: cur.y });
     } else {
-      pts.push({ x: -hx, y: -hy });
+      let endAngle = 90;
+      let tanAngle2 = 1;
+      if (!((incomingX === 0 && outgoingY === 0) || (incomingY === 0 && outgoingX === 0))) {
+        const cosNum = incomingX * outgoingX + incomingY * outgoingY;
+        const cosDen = Math.hypot(incomingX, incomingY) * Math.hypot(outgoingX, outgoingY);
+        const angle = Math.acos(Math.max(-1, Math.min(1, cosNum / cosDen)));
+        tanAngle2 = Math.tan((Math.PI - angle) / 2);
+        endAngle = (angle * 180) / Math.PI;
+      }
+      const rad = cur.r;
+      const numSegs = Math.max(16, arcSegCount(rad, KICAD_PLOTTER_ARC_HIGH_DEF_IU));
+      const angDelta = 360 / numSegs;
+      let lastSeg = endAngle;
+      if (lastSeg > 0) {
+        while (lastSeg > angDelta) lastSeg -= angDelta;
+      } else {
+        while (lastSeg < -angDelta) lastSeg += angDelta;
+      }
+      let angPos = lastSeg === 0 ? angDelta : (angDelta + lastSeg) / 2;
+      const arcTransition = tanAngle2 > 0 ? Math.trunc(rad / tanAngle2) : 0;
+      const incR = resizeIu(incomingX, incomingY, arcTransition);
+      const arcStart = { x: cur.x - incR.x, y: cur.y - incR.y };
+      const perp = resizeIu(-incomingY, incomingX, rad);
+      const arcCenter = { x: arcStart.x + perp.x, y: arcStart.y + perp.y };
+      const arcEnd = reflectPointIu(arcStart.x, arcStart.y, cur.x, cur.y, arcCenter.x, arcCenter.y);
+      outline.push(arcStart);
+      const origin = { x: arcStart.x - arcCenter.x, y: arcStart.y - arcCenter.y };
+      for (; angPos < endAngle; angPos += angDelta) {
+        const pt = rotatePointIu(origin.x, origin.y, -angPos);
+        outline.push({ x: pt.x + arcCenter.x, y: pt.y + arcCenter.y });
+      }
+      outline.push(arcEnd);
     }
-  } else if (r > 1e-12) {
-    pushArc(-hx + r, -hy + r, -Math.PI / 2, -Math.PI);
-  } else {
-    pts.push({ x: -hx, y: -hy });
+    incomingX = outgoingX;
+    incomingY = outgoingY;
   }
-  return pts;
+
+  // FlashPadChamferRoundRect：世界角旋转后再转回局部，AM 顶点带 KiROUND 残差。
+  if (padAngleDeg) {
+    for (const p of outline) {
+      const fwd = rotatePointIu(p.x, p.y, padAngleDeg);
+      const back = rotatePointIu(fwd.x, fwd.y, -padAngleDeg);
+      p.x = back.x;
+      p.y = back.y;
+    }
+  }
+  return outline.map((p) => ({ x: p.x / 1e6, y: p.y / 1e6 }));
 }
 
 function rectFromCorners(x1: number, y1: number, x2: number, y2: number): Pt2[] {

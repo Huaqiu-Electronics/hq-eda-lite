@@ -557,3 +557,10 @@ OpenAPI：`/openapi.json`（与仓库内 `openapi.json` 同源生成）。示例
 表名与列元数据在 [`orm/generated/`](orm/generated/)（`VIEW_TABLES` / `TABLE_META`）。过渡 stub 可用 `npm run gen-orm-stub` 从样例 `.hqpcbx` 再生；正式由数据字典导出覆盖同目录。
 
 空间索引在 [`orm/RTreeJS/`](orm/RTreeJS/)，说明见 [`orm/README.md`](orm/README.md)。运行实现为 `RTreeDAO.ts`、`RTreeSQLBuilder.ts`、`RTreeStrategy.ts`；`RTreeDAO` 从 `orm` 导出，默认虚表 `hq_eda_objects_rtree`：空表按 Morton 码打包直写 shadow 表，小批量走 `INSERT OR REPLACE`，大批量优先原地改节点 MBR，纯平移只偏移子树并重聚合祖先。
+
+
+### 导出到 KiCad
+
+`hqpcb-lite-cli hqpcb-kicad Board.hqpcb Board.kicad_pcb` 将已保存的 PCB 导出为 KiCad 板文件。也接受 `.hqpcbx` 输入，可用 `--overwrite` 覆盖输出，或用 `--json` 获取输出路径和导出提示。
+
+导出的板文件可在 KiCad PCB 编辑器中继续编辑。板级布线规则、独立工程设置和原理图不包含在 `.kicad_pcb` 内。

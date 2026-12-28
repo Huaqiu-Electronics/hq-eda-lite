@@ -1,11 +1,11 @@
 import { LayerType } from "../kicad/layers";
-import { fractureIsland } from "../kicad/fractureRing";
 import { cellInt, cellNum } from "../../orm";
 import { isUnplacedOwned } from "../board/objectViews";
 import {
   chainSegments,
   circlePoly,
   ellipsePoly,
+  kicadMaskCirclePoly,
   rectPoly,
   regularPolygon,
   roundRectPoly,
@@ -18,7 +18,6 @@ import {
   benchMark,
   isHoleContour,
   dbuMm,
-  mm,
   MASK_LAYER_TOP,
   MASK_LAYER_BOTTOM,
   PASTE_LAYER_TOP,
@@ -40,7 +39,18 @@ import type { GerbvCopperState } from "./gerbvCopperPours";
 import type { GerbvPadState } from "./gerbvPadState";
 
 import { PATH_SHAPE_CIRCLE, renderGraphicPaths } from "./gerbvGraphicPaths";
-import { maskTextIslands } from "./maskTextPoly";
+import { fractureIsland } from "../kicad/fractureRing";
+import { finishMaskOpenings } from "./gerbvMask";
+
+/** 只串接导入后同一面的直线环，圆弧仍由原生弧段路径输出。 */
+export function kicadAreaRing(outer: SegInput[], holes: SegInput[][]) {
+  if ([outer, ...holes].some(chain => chain.some(s => s.st !== 1))) return null;
+  // 正式段以整数 DBU 存储，KiCad 以向下为正 Y。切口两条边必须严格互逆。
+  const points = (chain: SegInput[]) => chain.map(s => ({ x: s.x1, y: -s.y1 }));
+  const ring = fractureIsland(points(outer), holes.map(points));
+  if (!ring) throw new Error("KiCad 图形的孔无法连接到所属外环");
+  return ring.map(p => ({ X: p.x, Y: -p.y }));
+}
 
 /** 绘制线型图元与区域，并发布合并后的阻焊开窗。 */
 export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & GerbvPadState) {
@@ -58,10 +68,7 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
     fromKicad,
     pushMaskOpening,
     pushMaskArea,
-    pushMaskPaths,
     fromAltiumVendor,
-    maskOpenings,
-    mergeMaskOpenings,
     maskHalfNm,
     maskMaxErrDbu,
   } = context;
@@ -124,11 +131,13 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
     }
   }
 
-  // Cadence 贴装/装配胶片先画区域开窗，再描边。开窗若盖住先画的 PLACE_BOUND
-  // 笔画，金标仍保留后画的线段（09 Placement_All 水平边 y=23.1902）。
+  // Cadence 贴装/装配/丝印胶片先画区域，再描边。丝印金标在 G36/LPC 之后才走线；
+  // 先描边再 LPC 会清掉落在开窗里的丝印笔画。
   const allegroArtworkLayers =
     exportProfile.vendor === "allegro"
       ? new Set([
+          SILK_LAYER_TOP,
+          SILK_LAYER_BOTTOM,
           LayerType.AssemblyTop,
           LayerType.AssemblyBottom,
           LayerType.PlacementTop,
@@ -251,15 +260,30 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
 
   const emittedFigs = new Set<string>();
   // 带孔外环先画、再画岛：否则后画的 %LPC*% 孔会清掉已填充的丝印 Logo（AD001 region_13 孔 ⊃ region_11）。
+  const figSortArea = (id: string, fig: { width: number; height: number }) => {
+    const stored = Math.abs(fig.width / MM_TO_DBU) * Math.abs(fig.height / MM_TO_DBU);
+    if (stored > 0) return stored;
+    // Allegro 丝印框宽高常为 0。后画的 LPC 孔会清掉已落入框内的小岛（33 TSLK）。
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const contour of contoursByFig.get(id) || []) {
+      if (isHoleContour(contour.type)) continue;
+      for (const seg of contour.segs) {
+        minX = Math.min(minX, seg.x1, seg.x2);
+        minY = Math.min(minY, seg.y1, seg.y2);
+        maxX = Math.max(maxX, seg.x1, seg.x2);
+        maxY = Math.max(maxY, seg.y1, seg.y2);
+      }
+    }
+    if (!Number.isFinite(minX) || !Number.isFinite(minY)) return 0;
+    return Math.abs(maxX - minX) * Math.abs(maxY - minY) / (MM_TO_DBU * MM_TO_DBU);
+  };
   const areaFigOrder = [...areaFigs.entries()].sort(([idA, a], [idB, b]) => {
     const listA = contoursByFig.get(idA) || [];
     const listB = contoursByFig.get(idB) || [];
     const holesA = listA.some((c) => isHoleContour(c.type)) ? 1 : 0;
     const holesB = listB.some((c) => isHoleContour(c.type)) ? 1 : 0;
     if (holesA !== holesB) return holesB - holesA;
-    const areaA = Math.abs(a.width / MM_TO_DBU) * Math.abs(a.height / MM_TO_DBU);
-    const areaB = Math.abs(b.width / MM_TO_DBU) * Math.abs(b.height / MM_TO_DBU);
-    return areaB - areaA;
+    return figSortArea(idB, b) - figSortArea(idA, a);
   });
   // render_cache：face 仍可解析时画文件 cache。KiCad ResolveFont 后 GetRenderCache
   // 在缺字替换（Microdigital→Verdana）时重建字形，金标不含文件 cache 顶点（0586/0684）。
@@ -348,7 +372,7 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
       if (outers.length) {
         // A zone hole is only transparent within its zone. It must not clear
         // independent mask apertures or legends already plotted underneath.
-        const kicadArtworkZone = /^kicad_(mask|silk)_zone$/.test(fig.name);
+        const kicadArtworkZone = /^kicad_(mask|silk|paste)_zone$/.test(fig.name);
         // Altium 阻焊/丝印带孔 area_figure：金标用同轮廓挖空（非层全局 %LPC*%）。
         // LPC 会清掉先画的焊盘开窗（AD004 安装孔旁 Logo：中心 3.1 孔误清 4.1 flash → ~7.5）。
         // KiCad Mask zone 亦走 localHoles（cut-in/keyhole）；勿 LPC（0242 大假孔误清）。
@@ -366,7 +390,13 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
           typeof img.addFlashCircle === "function" && holes.every(([s, ...tail]) =>
             !tail.length && s?.st === 2 && (s.rad ?? 0) > 0 && s.cx != null && s.cy != null &&
             s.x1 === s.x2 && s.y1 === s.y2);
+        // Allegro 丝印金标把 VOID 写成独立 LPC G36，不用 cut-in 并进外环。
+        // 09/32 底丝印的弓形开窗与同目录金标差在这一步。
+        const allegroSilkLpc =
+          exportProfile.vendor === "allegro" &&
+          (lid === SILK_LAYER_TOP || lid === SILK_LAYER_BOTTOM);
         const altiumArtworkLocalHole =
+          !allegroSilkLpc &&
           !clearCircles && holes.length > 0 &&
           !/_lpc(?:_|$)/.test(fig.name) &&
           (lid === SILK_LAYER_TOP ||
@@ -422,6 +452,18 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
               rect.h,
               false,
             );
+            emittedFigs.add(figId);
+            continue;
+          }
+        }
+        // 孔已由导入器逐岛归组。按源坐标系连接正式轮廓，避免通用切口在斜边插点。
+        const maskZone = isMaskLayer && fig.name === "kicad_mask_zone";
+        const copperGraphic = fromKicad && fig.name === "kicad_filled_poly" && context.copperLids.includes(lid);
+        if (!strokeOnly && (maskZone || copperGraphic) && outers.length === 1 && holes.length) {
+          const ring = kicadAreaRing(outers[0]!, holes);
+          if (ring) {
+            if (maskZone && maskAsPoly) pushMaskArea(lid, ring, []);
+            else fillRegionWithHoles(img, { xs: ring.map(p => p.X), ys: ring.map(p => p.Y) }, [], false);
             emittedFigs.add(figId);
             continue;
           }
@@ -531,7 +573,9 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
     let poly: Polyline | null = null;
     if (gt === 2 && fig.diameter > 0) {
       const key = `${lid}:${Math.round(fig.ox)}:${Math.round(fig.oy)}`;
-      if (circlePathKeys.has(key)) {
+      // KiCad import stores a filled circle only as an area, and an
+      // independent outline as a path. A shared centre is not an identity.
+      if (!fromKicad && circlePathKeys.has(key)) {
         emittedFigs.add(figId);
         continue;
       }
@@ -542,6 +586,33 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
         // AD005 丝印实心点（altium_silk_dot）：金标 %ADD*C0.15*%D03；勿走 ring/弦化。
         if (fig.usage.includes("altium_silk_dot") && typeof img.addFlashCircle === "function") {
           img.addFlashCircle(dbuMm(fig.ox), dbuMm(fig.oy), diamMm, false);
+          emittedFigs.add(figId);
+          continue;
+        }
+        // PlotSolderMaskLayer / GenerateLayerPoly：min_width>0 时填充圆走
+        // TransformCircleToPolygon，半径 = r + stroke/2，再与其它开窗胀缩合并。
+        const isMaskLid =
+          lid === MASK_LAYER_TOP || lid === MASK_LAYER_BOTTOM;
+        if (maskAsPoly && isMaskLid) {
+          const radius = Math.trunc(fig.diameter / 2);
+          const circle = (extra: number) => {
+            const ring = kicadMaskCirclePoly(
+              fig.ox,
+              fig.oy,
+              radius + extra,
+              maskMaxErrDbu,
+            );
+            return ring.xs.map((x, j) => ({
+              X: Math.round(x),
+              Y: Math.round(ring.ys[j]!),
+            }));
+          };
+          const exact = circle(0);
+          pushMaskOpening(
+            lid,
+            exact,
+            maskHalfNm > 0 ? circle(maskHalfNm) : exact,
+          );
           emittedFigs.add(figId);
           continue;
         }
@@ -703,107 +774,8 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
     }
   }
 
-  // 笔画字在 min_width 合并前收成开窗。孔径描边不进入 GenerateLayerPoly。
-  if (maskAsPoly && fromKicad) {
-    for (const row of proj.rows("graphic_label")) {
-      const lid = cellInt(row, "layer_id");
-      if (lid !== MASK_LAYER_TOP && lid !== MASK_LAYER_BOTTOM) continue;
-      const text = String(row.text || "");
-      if (!text || isUnplacedOwned(pins.owners, String(row.id || "").trim())) continue;
-      let props: Record<string, unknown> | null = null;
-      try {
-        props = JSON.parse(String(row.properties_json || "{}"));
-      } catch {}
-      if (props?.kicadRenderCache === true) continue;
-      const fontType = String(row.font_type || "").toLowerCase();
-      if (fontType.includes("true") || cellInt(row, "is_use_ttfonts")) continue;
-      if (cellInt(row, "is_inverted") || cellInt(row, "is_inverted_rect")) continue;
-      const heightMm = Math.max(mm(cellNum(row, "font_size_mm")), mm(cellNum(row, "text_height_mm")));
-      const sizeMm = heightMm > 0 ? heightMm : 0.4;
-      let strokeMm = mm(cellNum(row, "stroke_width_mm"));
-      let charWidthMm = Number(props?.charWidthMm) > 0 ? Number(props?.charWidthMm) : sizeMm;
-      if (!(strokeMm > 0) && Number(props?.thicknessMm) > 0) strokeMm = Number(props?.thicknessMm);
-      if (!(strokeMm > 0)) strokeMm = sizeMm * 0.12;
-      const maxPen = 0.25 * Math.min(Math.abs(sizeMm), Math.abs(charWidthMm));
-      if (maxPen > 0 && strokeMm > maxPen) strokeMm = maxPen;
-      const alignRaw = String(row.text_align || "left").toLowerCase();
-      const align: "left" | "center" | "right" =
-        alignRaw === "center" || alignRaw === "middle" ? "center" : alignRaw === "right" ? "right" : "left";
-      const baseline = String(row.text_baseline || row.origin_type || "").toLowerCase();
-      let valign: "baseline" | "bottom" | "center" | "top" = "baseline";
-      if (baseline.includes("top")) valign = "top";
-      else if (baseline.includes("bottom")) valign = "bottom";
-      else if (baseline.includes("center") || baseline.includes("middle")) valign = "center";
-      let angle = ((Number(row.rotation_deg) || 0) % 360 + 360) % 360;
-      const mirrored = cellInt(row, "is_mirrored") !== 0 || props?.kicadMirror === true;
-      if (props?.kicadMirror === true && cellInt(row, "is_mirrored") === 0) {
-        angle = ((angle - 180) % 360 + 360) % 360;
-      }
-      const islands = maskTextIslands(
-        mm(cellNum(row, "origin_x_mm")),
-        mm(cellNum(row, "origin_y_mm")),
-        text,
-        {
-          height: sizeMm,
-          charWidth: charWidthMm,
-          strokeWidth: strokeMm,
-          align,
-          valign,
-          angle,
-          italic: cellInt(row, "is_italic") !== 0,
-          mirrorX: mirrored,
-          layout: "kicad",
-        },
-        maskHalfNm,
-        maskMaxErrDbu,
-      );
-      const toNm = (p: { x: number; y: number }) => ({
-        X: Math.round(p.x * 1e6),
-        Y: Math.round(p.y * 1e6),
-      });
-      const orient = (ring: { X: number; Y: number }[], ccw: boolean) => {
-        let area = 0;
-        for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-          area += ring[j]!.X * ring[i]!.Y - ring[i]!.X * ring[j]!.Y;
-        }
-        if ((ccw && area < 0) || (!ccw && area > 0)) return ring.slice().reverse();
-        return ring;
-      };
-      const pathsOf = (island: { outer: { x: number; y: number }[]; holes: { x: number; y: number }[][] }) => [
-        orient(island.outer.map(toNm), true),
-        ...island.holes.map((hole) => orient(hole.map(toNm), false)),
-      ];
-      const count = Math.max(islands.exact.length, islands.inflated.length);
-      for (let i = 0; i < count; i++) {
-        const exact = islands.exact[i];
-        const inflated = islands.inflated[i] ?? exact;
-        if (!exact || exact.outer.length < 3) continue;
-        pushMaskPaths(lid, pathsOf(exact), inflated ? pathsOf(inflated) : undefined);
-      }
-    }
-  }
-
-  // 最小阻焊桥布尔运算已经确定每个岛及其直接孔。KiCad 在出图前
-  // 按岛连接这些孔，同层的其他开窗不能被全局清除极性覆盖。
-  if (maskAsPoly && maskOpenings.size) {
-    for (const [maskLid, openings] of maskOpenings) {
-      const merged = mergeMaskOpenings(openings);
-      const img = ensure(maskLid);
-      for (const poly of merged) {
-        if (poly.outer.length < 3) continue;
-        if (fromKicad && poly.holes.length) {
-          // Fracture 在 Y 向下的整数网格运行。恢复原绕向后再排序、求交。
-          const source = (ring: typeof poly.outer) => ring.map(({ X, Y }) => ({ x: X, y: -Y })).reverse();
-          const ring = fractureIsland(source(poly.outer), poly.holes.map(source));
-          if (!ring) throw new Error("KiCad 阻焊开窗的孔无法连接到所属外环");
-          fillRegionWithHoles(img, { xs: ring.map(p => p.x), ys: ring.map(p => -p.y) }, [], false);
-          continue;
-        }
-        const line = (path: typeof poly.outer) => ({ xs: path.map(p => p.X), ys: path.map(p => p.Y) });
-        fillRegionWithHoles(img, line(poly.outer), poly.holes.map(line), false);
-      }
-    }
-  }
+  // 所有图形发布后再处理阻焊文字及最小阻焊桥。
+  finishMaskOpenings(context);
 
   tBench = benchMark("area_figure", tBench);
 

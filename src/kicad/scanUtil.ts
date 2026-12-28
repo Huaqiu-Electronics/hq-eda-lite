@@ -530,6 +530,7 @@ export function parsePad(padNode: KicadNode): KicadPad | undefined {
           ratio,
           corners,
           roundRatio,
+          pad.angleDeg,
         );
         if (ring.length >= 3) {
           pad.customPts = ring.map((p) => emptyPt(p.x, p.y));

@@ -52,7 +52,7 @@ export const copperSchemas = {
     properties: {
       pourId: id,
       pourIds: { type: "array", minItems: 1, uniqueItems: true, items: id },
-      scope: { type: "string", enum: ["all"], description: "全部带 BASE 的动态铜区，排除固定铜区" },
+      scope: { type: "string", enum: ["all"], description: "全部带 BASE 的动态铜区，排除固定铜区和 AD 分割平面，保留其原有 ACTUAL" },
       minWidthMm: width,
     },
     oneOf: [

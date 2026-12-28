@@ -542,6 +542,8 @@ async function main() {
         node.textContent = t[key]
       }
     })
+    updateDrawer('left')
+    updateDrawer('right')
     const langBtn = $('#btn-lang')
     if (langBtn) langBtn.textContent = lang === 'zh' ? 'EN' : '中文'
     const brand = $('#pcb-brand')
@@ -1420,6 +1422,8 @@ async function main() {
           await pluginHost.startRuler()
           rulerActive = true
           rulerBtn.classList.add('active')
+          bodyEl?.classList.remove('right-collapsed')
+          updateDrawer('right')
           setRightDockTab('command')
           setStatus(lang === 'en' ? 'Ruler: click two points (Esc to exit)' : '尺子：点击两点（Esc 退出）')
         } catch (e) {
@@ -1483,20 +1487,27 @@ async function main() {
     panels?.refresh?.()
   })
   const bodyEl = $('#pcb-body') || root?.querySelector('.body')
-  function wireDrawer(btnId, collapsedClass, openGlyph, closeGlyph) {
-    const btn = $(btnId)
+  function updateDrawer(side) {
+    const btn = $('#btn-drawer-' + side)
     if (!btn || !bodyEl) return
-    btn.addEventListener('click', () => {
-      const on = bodyEl.classList.toggle(collapsedClass)
-      btn.textContent = on ? openGlyph : closeGlyph
-      btn.title = on ? (lang === 'zh' ? '展开面板' : 'Expand') : lang === 'zh' ? '折叠面板' : 'Collapse'
+    const collapsed = bodyEl.classList.contains(side + '-collapsed')
+    const left = side === 'left'
+    btn.textContent = collapsed === left ? '›' : '‹'
+    btn.setAttribute('aria-expanded', String(!collapsed))
+    btn.title = lang === 'zh'
+      ? (collapsed ? '展开' : '收起') + (left ? '左侧面板' : '右侧面板')
+      : (collapsed ? 'Expand ' : 'Collapse ') + side + ' panel'
+    btn.setAttribute('aria-label', btn.title)
+  }
+  for (const side of ['left', 'right']) {
+    $('#btn-drawer-' + side)?.addEventListener('click', () => {
+      bodyEl.classList.toggle(side + '-collapsed')
+      updateDrawer(side)
       rn.invalidate()
       schedulePaint()
       if (mode === '3d') view3d?.resize?.()
     })
   }
-  wireDrawer('#btn-drawer-left', 'left-collapsed', '›', '‹')
-  wireDrawer('#btn-drawer-right', 'right-collapsed', '‹', '›')
 
   /** 右侧底栏：命令 / 属性（对齐 PCB_V5 右侧 dock 切换）。 */
   function setRightDockTab(tab) {

@@ -8,6 +8,8 @@ import {
   benchMark,
   dbuMm,
   mm,
+  MASK_LAYER_TOP,
+  MASK_LAYER_BOTTOM,
   PASTE_LAYER_TOP,
   PASTE_LAYER_BOTTOM,
 } from "./gerbvCommon";
@@ -412,8 +414,9 @@ export function renderGerbvPins(
       // 导出不再加 0.065：AD002 手动 0 的开窗与铜同尺寸，金标也不外扩。
       // 盘心含正式孔偏移。不能按焊盘长宽再次改变铜层、阻焊或锡膏坐标。
       const flash = p;
-      // Apply the format limit only after pin suppression and plane connectivity have been resolved.
-      if (context.exportProfile.vendor === "allegro" && copperOrder.includes(layerKey) &&
+      // 阻焊直出与铜层受同一 AM4 限制。需要合并的开窗仍交给阻焊合并流程。
+      const directMask = !maskAsPoly && (lid === MASK_LAYER_TOP || lid === MASK_LAYER_BOTTOM);
+      if (context.exportProfile.vendor === "allegro" && (copperOrder.includes(layerKey) || directMask) &&
           emitLargePadRegion(ensure(lid), flash)) continue;
       flashPadOntoImage(
         ensure(lid),

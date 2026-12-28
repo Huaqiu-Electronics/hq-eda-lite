@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { BoardEdit, boardError, safeRealpath, writeBoardFile } from "../board/boardEdit";
 import { SqliteBoard } from "../board/sqliteBoard";
+import { parseSections } from "../board/sections";
+import { HqpcbxTable } from "../../orm/hqpcbxTable";
 import type { DatabaseSync } from "node:sqlite";
 
 const MAX_HISTORY = 50;
@@ -61,14 +63,22 @@ export class BoardDocuments {
   }
 
   /** 读活动草稿；没有草稿时从原工程临时构造数据库。 */
-  readDatabase<T>(file: string, read: (db: DatabaseSync) => T): T {
+  readDatabase<T>(file: string, read: (db: DatabaseSync) => T, onlyTables?: readonly string[]): T {
     const key = safeRealpath(file);
     const draft = this.drafts.get(key);
     if (draft) return draft.database.readDatabase(read);
     const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
     const connection = new DatabaseSync(":memory:", { readBigInts: true });
     try {
-      return new SqliteBoard(connection, fs.readFileSync(key, "utf8")).readDatabase(read);
+      const text = fs.readFileSync(key, "utf8");
+      if (!onlyTables) return new SqliteBoard(connection, text).readDatabase(read);
+      // 临时只读查询仅装载声明的表，仍使用同一套转义、默认值和 64 位主键规则。
+      const sections = parseSections(text);
+      for (const name of onlyTables) {
+        const section = sections.tables.get(name);
+        if (section) new HqpcbxTable(connection, name, section.header, section.rows).write([], [], section.rows);
+      }
+      return read(connection);
     } finally {
       connection.close();
     }
@@ -83,21 +93,26 @@ export class BoardDocuments {
    * compute 仅接收冻结值；命令保存点覆盖三阶段，失败不增加历史，不保留首次临时草稿。
    */
   async computeEdit<Input, Output, Result>(file: string, prepare: (db: DatabaseSync) => Input,
-    compute: (input: Input) => Promise<Output>, publish: (db: DatabaseSync, input: Input, output: Output) => Result): Promise<Result> {
+    compute: (input: Input) => Promise<Output>, publish: (db: DatabaseSync, input: Input, output: Output) => Result,
+    mark?: (stage: string) => void): Promise<Result> {
     const key = safeRealpath(file), draft = this.drafts.get(key), version = draft?.version;
     let connection: DatabaseSync | undefined;
     let retained = false;
     try {
       const source = draft ? undefined : fs.readFileSync(key);
       const text = source?.toString("utf8");
+      mark?.("readSource");
       let database = draft?.database;
       if (!database) {
         const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
         connection = new DatabaseSync(":memory:", { readBigInts: true });
         database = new SqliteBoard(connection, text!);
+        mark?.("loadDatabase");
       }
       const beforeText = draft ? database.exportText() : text!;
+      mark?.("snapshot");
       const result = await database.computeDatabase(async db => {
+        mark?.("savepoint");
         const input = prepare(db);
         const output = await compute(input);
         // 异步计算期间不暴露首次连接；已有草稿换代后不得发布旧快照。
@@ -107,19 +122,23 @@ export class BoardDocuments {
         if (source && sourceHash(fs.readFileSync(key)) !== sourceHash(source)) {
           throw boardError(409, "计算期间工程文件已变更，请重新执行");
         }
+        mark?.("verifySource");
         return publish(db, input, output);
       });
+      mark?.("releaseAndRefreshIndex");
       // 保存点成功释放后，才登记撤销历史、版本和首次连接所有权。
       if (draft) {
         draft.undoStack.push(beforeText);
         if (draft.undoStack.length > MAX_HISTORY) draft.undoStack.shift();
         draft.redoStack.length = 0;
         draft.version = ++this.version;
+        mark?.("history");
         return result;
       }
       this.drafts.set(key, { sourceHash: sourceHash(source!), database, version: ++this.version,
         undoStack: [text!], redoStack: [] });
       retained = true;
+      mark?.("history");
       return result;
     } finally {
       if (!retained) connection?.close();

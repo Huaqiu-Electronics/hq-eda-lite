@@ -175,6 +175,11 @@ export function writeConstraints(ctx: WriteCtx, src: KicadBoard) {
 /** global 负 id 追加 kicad.plot.*；同键则覆盖 value。 */
 function writeKicadPlotGlobals(ctx: WriteCtx, src: KicadBoard) {
   const entries = kicadPlotParamsToGlobalEntries(src.setup.plotParams);
+  const { title, date, revision, company, comments } = src.sheet;
+  // 原生标题栏保留变量引用，出片时由 KiCad 求值。
+  if (title || date || revision || company || comments.length) {
+    entries.push({ key: "kicad.text.title_block", value: JSON.stringify({ title, date, revision, company, comments }) });
+  }
   const table = ctx.board.table("global");
   let minId = 0;
   for (const r of table.rows) {

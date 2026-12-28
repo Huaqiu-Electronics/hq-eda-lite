@@ -25,8 +25,8 @@ export class SchDocument {
   // A unique token prevents cache hits across close/reopen even with the same mtime.
   revision = Symbol();
 
-  constructor(file: string) {
-    this.contents = fs.readFileSync(file, "utf8");
+  constructor(file: string, snapshot?: string) {
+    this.contents = snapshot ?? fs.readFileSync(file, "utf8");
   }
 
   get text() { return this.contents; }

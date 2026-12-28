@@ -208,7 +208,10 @@ export function renderGraphicPaths(
         cellNum(label,"origin_y_mm") !== y || cellNum(label,"rotation_deg") || cellInt(label,"is_mirrored") ||
         label.stroke_font !== "allegro" || label.text_align !== "center" || label.text_baseline !== "center" ||
         mm(cellNum(label,"stroke_width_mm")) !== w ||
-        ["font_size_mm","text_width_mm","text_height_mm"].some(k => cellNum(label,k) !== Math.round(d*MM_TO_DBU/2))) return false;
+        // 字框边长是入库直径的一半。直径为奇数 nm 时，先还原整数 DBU 再取半，
+        // 避免 d*1e6 的浮点误差把 510552.5 收成 510552（29 孔标 S）。
+        ["font_size_mm","text_width_mm","text_height_mm"].some(k =>
+          cellNum(label,k) !== Math.round(Math.round(d * MM_TO_DBU) / 2))) return false;
     let grid = 0;
     try { grid = Number(JSON.parse(label.properties_json || "{}").strokeGridMm); } catch { return false; }
     if (!img.addFlashDrillSymbol(dbuMm(x),dbuMm(y),d,w,label.text,grid)) return false;

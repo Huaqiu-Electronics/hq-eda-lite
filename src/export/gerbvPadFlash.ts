@@ -3,7 +3,7 @@ import type { GerbvSession } from "./gerbvSession";
 import type { PinPadGeom } from "./gerbvPadState";
 import { ellipsePoly, kicadMaskCirclePoly, kicadMaskOvalPoly, kicadMaskRoundRectPoly,
   roundRectPoly, type Polyline } from "./geomSample";
-import { kiRound } from "../kicad/kicadGerberPlot";
+import { kiRound, kicadFreePolyPlotLocalMm } from "../kicad/kicadGerberPlot";
 import { mergeCustomPadOutline } from "../kicad/customPadUnion";
 import { MM_TO_DBU, dbuMm, MASK_LAYER_TOP, MASK_LAYER_BOTTOM } from "./gerbvCommon";
 import { fillPolyPoints, fillRotatedPolyCcw } from "./gerbvShapeGeometry";
@@ -269,7 +269,12 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
           }
         }
         // 顶点已映射到板坐标轴，光圈宏不再重复旋转。
-        const flashPts = allegro ? ptsMm.map(toBoardOffset) : ptsMm;
+        // KiCad 自定义盘 AM 顶点来自 Rotate(+θ) 再 Rotate(−θ) 的整数 nm 往返。
+        const flashPts = allegro
+          ? ptsMm.map(toBoardOffset)
+          : fromKicad
+            ? kicadFreePolyPlotLocalMm(ptsMm, rotDeg)
+            : ptsMm;
         if (allegro) rotDeg = 0;
         const techAsG36 =
           exportProfile.vendor === "allegro" &&

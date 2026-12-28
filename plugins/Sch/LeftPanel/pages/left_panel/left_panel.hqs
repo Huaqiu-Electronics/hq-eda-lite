@@ -11,9 +11,44 @@ function detailOf(e) {
   return e && e.detail ? e.detail : {};
 }
 
+function hasOwn(obj, key) {
+  return !!obj && Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function parseNonNegInt(v) {
+  if (v == null || typeof v === "boolean") {
+    return -1;
+  }
+  if (typeof v === "string" && v.replace(/\s+/g, "") === "") {
+    return -1;
+  }
+  var n = Number(v);
+  if (!isFinite(n) || n < 0 || Math.floor(n) !== n) {
+    return -1;
+  }
+  return n;
+}
+
+function parseNonNegNumber(v) {
+  if (v == null || typeof v === "boolean") {
+    return -1;
+  }
+  if (typeof v === "string" && v.replace(/\s+/g, "") === "") {
+    return -1;
+  }
+  var n = Number(v);
+  if (!isFinite(n) || n < 0) {
+    return -1;
+  }
+  return n;
+}
+
 function nodeKeyFromEvent(e) {
   var d = detailOf(e);
   var raw = d.key != null ? d.key : d.id != null ? d.id : d.nodeKey;
+  if ((raw == null || raw === "") && d.node) {
+    raw = d.node.id != null ? d.node.id : d.node.key;
+  }
   if (raw == null || raw === "") {
     var data = ds(e);
     raw = data.key != null ? data.key : data.id;
@@ -22,16 +57,8 @@ function nodeKeyFromEvent(e) {
 }
 
 function pageIndexFromId(id) {
-  var s = String(id || "");
-  var m = s.match(/^page[_-]?(\d+)$/i);
-  if (m) {
-    return Number(m[1]);
-  }
-  if (s.indexOf("PAGE") === 0) {
-    var n = Number(s.replace(/PAGE/i, ""));
-    return isFinite(n) ? Math.max(0, n - 1) : -1;
-  }
-  return -1;
+  var m = String(id || "").match(/^page[_-]?(\d+)$/i);
+  return m ? parseNonNegInt(m[1]) : -1;
 }
 
 Page({
@@ -92,7 +119,9 @@ Page({
       if (!key) {
         return;
       }
-      this.notifyPageSelect(key);
+      if (this.notifyPageSelect(key)) {
+        this.setData({ currentFileId: key });
+      }
     },
 
     onFileNodeClick(e) {
@@ -100,24 +129,29 @@ Page({
       if (!key) {
         return;
       }
-      this.notifyPageSelect(key);
+      if (this.notifyPageSelect(key)) {
+        this.setData({ currentFileId: key });
+      }
     },
 
     notifyPageSelect(key) {
-      var idx = pageIndexFromId(key);
-      if (idx < 0 && this.data.pageIndexById && this.data.pageIndexById[key] != null) {
-        idx = Number(this.data.pageIndexById[key]);
+      var idx = -1;
+      if (hasOwn(this.data.pageIndexById, key)) {
+        idx = parseNonNegInt(this.data.pageIndexById[key]);
       }
       if (idx < 0) {
         idx = indexFromRows(this.data.pageIndexRows, key);
       }
       if (idx < 0) {
-        return;
+        idx = pageIndexFromId(key);
       }
-      this.setData({ currentFileId: key });
+      if (idx < 0) {
+        return false;
+      }
       if (typeof hqc !== "undefined" && hqc && typeof hqc.selectPage === "function") {
         hqc.selectPage({ index: idx });
       }
+      return true;
     },
 
     onComponentSelect(e) {
@@ -125,8 +159,14 @@ Page({
       if (!key) {
         return;
       }
-      this.setData({ currentComponentId: key });
-      this.notifyObjSelect(key);
+      var res = this.notifyObjSelect(key);
+      if (res) {
+        var patch = { currentComponentId: key };
+        if (res.kind === "symbol") {
+          patch.currentNetId = "";
+        }
+        this.setData(patch);
+      }
     },
 
     onComponentNodeClick(e) {
@@ -134,8 +174,14 @@ Page({
       if (!key) {
         return;
       }
-      this.setData({ currentComponentId: key });
-      this.notifyObjSelect(key);
+      var res = this.notifyObjSelect(key);
+      if (res) {
+        var patch = { currentComponentId: key };
+        if (res.kind === "symbol") {
+          patch.currentNetId = "";
+        }
+        this.setData(patch);
+      }
     },
 
     onNetSelect(e) {
@@ -143,8 +189,14 @@ Page({
       if (!key) {
         return;
       }
-      this.setData({ currentNetId: key });
-      this.notifyObjSelect(key);
+      var res = this.notifyNetSelect(key);
+      if (res) {
+        var patch = { currentNetId: key };
+        if (res.kind === "net") {
+          patch.currentComponentId = "";
+        }
+        this.setData(patch);
+      }
     },
 
     onNetNodeClick(e) {
@@ -152,108 +204,127 @@ Page({
       if (!key) {
         return;
       }
-      this.setData({ currentNetId: key });
-      this.notifyObjSelect(key);
+      var res = this.notifyNetSelect(key);
+      if (res) {
+        var patch = { currentNetId: key };
+        if (res.kind === "net") {
+          patch.currentComponentId = "";
+        }
+        this.setData(patch);
+      }
     },
 
-    notifyNetSelect(row) {
-      var cur = pageIndexFromId(this.data.currentFileId);
-      var hits = row && Array.isArray(row.wireHits) ? row.wireHits : [];
-      var pick = null;
-      var i;
-      for (i = 0; i < hits.length; i++) {
-        if (Number(hits[i].pageIndex) === cur) {
-          pick = hits[i];
-          break;
+    notifyNetSelect(key) {
+      var netRow = hasOwn(this.data.netIndexById, key) ? this.data.netIndexById[key] : null;
+      if (!netRow) {
+        var foundNet = rowFromRows(this.data.netIndexRows, key);
+        if (foundNet) {
+          netRow = foundNet;
         }
       }
-      if (!pick && hits.length) {
-        pick = hits[0];
+      var row = rowFromRows(this.data.objIndexRows, key);
+      if (!netRow && row && row.kind === "net") {
+        netRow = row;
       }
-      if (!pick && row && row.groupId != null && Number(row.groupId) >= 0) {
-        pick = {
-          pageIndex: row.pageIndex,
-          groupId: row.groupId,
-          pinIndex: row.pinIndex
-        };
+      if (netRow) {
+        if (typeof hqc !== "undefined" && hqc && typeof hqc.selectNet === "function") {
+          hqc.selectNet({
+            pageIndices: netRow.pageIndices,
+            nodeId: String(netRow.nodeId || netRow.id || key),
+            netKey: netRow.netKey != null ? String(netRow.netKey) : "",
+            netName: netRow.netName != null ? String(netRow.netName) : "",
+            groupIds: Array.isArray(netRow.groupIds) ? netRow.groupIds.slice() : []
+          });
+          return { kind: "net" };
+        }
+        return null;
       }
-      if (!pick) {
-        return;
+      if (row && row.pinIndex != null) {
+        var gid = parseNonNegNumber(row.groupId != null ? row.groupId : row.index);
+        var pidx = parseNonNegInt(row.pinIndex);
+        if (gid < 0 || pidx < 0) {
+          return null;
+        }
+        if (typeof hqc !== "undefined" && hqc && typeof hqc.selectPin === "function") {
+          hqc.selectPin({
+            pageIndex: row.pageIndex,
+            groupId: gid,
+            pinIndex: pidx,
+            netKey: row.netKey != null ? String(row.netKey) : "",
+            netName: row.netName != null ? String(row.netName) : "",
+            netNodeId: row.netNodeId != null ? String(row.netNodeId) : key
+          });
+          return { kind: "pin" };
+        }
+        return null;
       }
-      if (
-        pick.pinIndex != null &&
-        Number(pick.pinIndex) >= 0 &&
-        typeof hqc !== "undefined" &&
-        hqc &&
-        typeof hqc.selectPin === "function"
-      ) {
-        hqc.selectPin({
-          groupId: Number(pick.groupId),
-          pinIndex: Number(pick.pinIndex),
-          pageIndex: Number(pick.pageIndex)
-        });
-        return;
+      // Legacy trees may only provide a netpin_<group>_<pin> key.
+      if (!row && /^netpin[_-]\d+[_-]\d+$/i.test(key)) {
+        return this.notifyObjSelect(key);
       }
-      if (typeof hqc !== "undefined" && hqc && typeof hqc.selectObj === "function") {
-        hqc.selectObj({
-          index: Number(pick.groupId),
-          pageIndex: Number(pick.pageIndex)
-        });
-      }
+      // Do NOT regex-extract digits from `net_*` keys as a symbol groupId.
+      return null;
     },
 
     notifyObjSelect(key) {
-      var row = rowFromRows(this.data.objIndexRows, key);
+      var sKey = String(key || "");
+      var row = rowFromRows(this.data.objIndexRows, sKey);
       if (row && row.kind === "net") {
-        this.notifyNetSelect(row);
-        return;
-      }
-      var pageIndex = row && row.pageIndex != null ? Number(row.pageIndex) : -1;
-      var idx = row ? Number(row.index) : -1;
-      var pinIndex = row && row.pinIndex != null ? Number(row.pinIndex) : -1;
-      var groupId = row && row.groupId != null ? Number(row.groupId) : idx;
-      if (idx < 0) {
-        if (this.data.objIndexById && this.data.objIndexById[key] != null) {
-          idx = Number(this.data.objIndexById[key]);
-          groupId = idx;
+        if (typeof hqc !== "undefined" && hqc && typeof hqc.selectNet === "function") {
+          hqc.selectNet({
+            nodeId: String(row.id || sKey),
+            netKey: row.netKey != null ? String(row.netKey) : "",
+            netName: row.netName != null ? String(row.netName) : "",
+            groupIds: Array.isArray(row.groupIds) ? row.groupIds.slice() : []
+          });
+          return { kind: "net" };
         }
+        return null;
       }
-      if (idx < 0) {
-        var mPin = String(key).match(/^(?:pin|netpin)[_-](?:(\d+)[_-])?(\d+)[_-](\d+)$/i);
+      var idx = row ? parseNonNegNumber(row.index) : -1;
+      var pinIndex = row && row.pinIndex != null ? parseNonNegInt(row.pinIndex) : -1;
+      var groupId = row && row.groupId != null ? parseNonNegNumber(row.groupId) : idx;
+      if (idx < 0 && hasOwn(this.data.objIndexById, sKey)) {
+        idx = parseNonNegNumber(this.data.objIndexById[sKey]);
+        groupId = idx;
+      }
+      if (idx < 0 && !/^net[_-]/i.test(sKey)) {
+        var mPin = sKey.match(/^(?:pin|netpin)[_-](\d+)[_-](\d+)$/i);
         if (mPin) {
-          pageIndex = mPin[1] == null ? pageIndexFromId(this.data.currentFileId) : Number(mPin[1]);
-          groupId = Number(mPin[2]);
-          pinIndex = Number(mPin[3]);
+          groupId = parseNonNegNumber(mPin[1]);
+          pinIndex = parseNonNegInt(mPin[2]);
           idx = groupId;
         }
       }
-      if (idx < 0) {
-        var m = String(key).match(/^obj[_-](?:(\d+)[_-])?(\d+)$/i);
+      if (idx < 0 && !/^net[_-]/i.test(sKey)) {
+        var m = sKey.match(/^(?:obj|prim)[_-]?(\d+)$/i);
         if (m) {
-          pageIndex = m[1] == null ? pageIndexFromId(this.data.currentFileId) : Number(m[1]);
-          idx = Number(m[2]);
+          idx = parseNonNegNumber(m[1]);
           groupId = idx;
         }
       }
       if (idx < 0) {
-        return;
+        return null;
       }
-      if (
-        pinIndex >= 0 &&
-        typeof hqc !== "undefined" &&
-        hqc &&
-        typeof hqc.selectPin === "function"
-      ) {
-        hqc.selectPin({
-          groupId: groupId,
-          pinIndex: pinIndex,
-          pageIndex: pageIndex
-        });
-        return;
+      if (pinIndex >= 0) {
+        if (typeof hqc !== "undefined" && hqc && typeof hqc.selectPin === "function") {
+          var pinPayload = { groupId: groupId, pinIndex: pinIndex };
+          if (row && row.pageIndex != null) pinPayload.pageIndex = row.pageIndex;
+          if (row && row.netKey != null) pinPayload.netKey = String(row.netKey);
+          if (row && row.netName != null) pinPayload.netName = String(row.netName);
+          if (row && row.netNodeId != null) pinPayload.netNodeId = String(row.netNodeId);
+          hqc.selectPin(pinPayload);
+          return { kind: "pin" };
+        }
+        return null;
       }
       if (typeof hqc !== "undefined" && hqc && typeof hqc.selectObj === "function") {
-        hqc.selectObj({ index: idx, pageIndex: pageIndex });
+        var payload = { index: idx };
+        if (row && row.pageIndex != null) payload.pageIndex = row.pageIndex;
+        hqc.selectObj(payload);
+        return { kind: "symbol" };
       }
+      return null;
     }
   }
 });
@@ -274,8 +345,7 @@ function indexFromRows(rows, key) {
   if (!row) {
     return -1;
   }
-  var n = Number(row.index);
-  return isFinite(n) ? n : -1;
+  return parseNonNegInt(row.index);
 }
 
 function cloneTree(nodes) {

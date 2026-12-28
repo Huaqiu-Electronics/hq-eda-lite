@@ -4,7 +4,7 @@ import type { KicadBoard, KicadFp, KicadPad, KicadSeg } from "../types";
 import { LayerType, mapKicadLayer, mmToStore, mmToStoreGerber6 } from "../layers";
 import { linkedFace } from "../padFace";
 import { KICAD_ARC_HIGH_DEF_IU, kicadInflatePathsRoundMm, padUnionMm, type Pt2 } from "../kicadClipperSync";
-import { growOutlineRound } from "../customPadUnion";
+import { growOutlineRound, mergeCustomPadOutline } from "../customPadUnion";
 import { writePadGeometryContour } from "../../board/padContour";
 import { TBL } from "./ids";
 import { WriteCtx, resolveNet } from "./context";
@@ -555,7 +555,27 @@ function ensurePadstack(
     // （abs + ratio×size.x）。勿用 (margin.x+margin.y)/2——0708 0.45×0.8 + ratio −0.05
     // 均值 −0.03125 会把 FreePoly 缩到 0.3875×0.7375，金标是 margin.x=−0.0225 → 0.405×0.755。
     const pasteCustomMargin = pasteAbs + pasteRatio * copperWmm;
-    const pasteOutline = lgt === 5 ? customOutlinePts(pasteCustomMargin, "paste", lg.customPts ?? []) : undefined;
+    let pasteOutline = lgt === 5 ? customOutlinePts(pasteCustomMargin, "paste", lg.customPts ?? []) : undefined;
+    // 负锡膏余量时 KiCad 把 dummy custom 的锚盘改成 padPlotsSize（两轴各自
+    // size+2×margin）。FlashPadCustom 再 MergePrimitives，把内缩轮廓与该锚盘求并。
+    // 0242 J4：各向同性 −0.12 后 Y 到 0.980，并上 2.16×1.98 锚盘后 Y 回到 0.990。
+    if (
+      pasteOutline &&
+      pasteOutline.length >= 3 &&
+      pasteCustomMargin < -1e-12 &&
+      !lg.polygonFromStandardPad
+    ) {
+      const anchor = mergeCustomPadOutline(
+        pad.customAnchor || "rect",
+        pasteWmm,
+        pasteHmm,
+        [],
+      );
+      if (anchor.length >= 3) {
+        const united = linkedFace(padUnionMm([pasteOutline, anchor]));
+        if (united && united.length >= 3) pasteOutline = united;
+      }
+    }
     let pasteW = mmToStore(pasteWmm);
     let pasteH = mmToStore(pasteHmm);
     if (pasteOutline && pasteOutline.length >= 3) {

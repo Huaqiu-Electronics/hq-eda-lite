@@ -1,12 +1,12 @@
 /**
- * KiCad silk `gr_poly` self-intersection Fracture (pcb_plot / SHAPE_POLY_SET).
- * polygon-clipping `union` of a self-touching ring yields either:
- * - multiple outer islands (bowtie → two dark G36), or
- * - one outer + holes (write dark outer + contour_type=2 → %LPC*%).
- * Blind remesh previously blew 085 to ~2.6 mm² when holes were also painted dark.
+ * KiCad filled `gr_poly` Fracture：SHAPE_POLY_SET::Simplify 走 Clipper2 Union。
+ * 弧边先按 ARC_HIGH_DEF 收成弦环，才能看见弧与近闭合边的自交。
+ * 布尔后 Clipper 顶点仍带源弧标记；Gerber PlotPoly 遇到弧标记时画完整原生弧。
  */
-import polygonClipping from "polygon-clipping";
 import type { KicadPt } from "./types";
+import { mmToStore } from "./layers";
+import { kicadUnionMm } from "./kicadClipperSync";
+import { assembleRingsMm } from "./fillRings";
 
 export type FracturedIsland = {
   /** Outer ring (mm). */
@@ -28,23 +28,45 @@ function arcSegmentCount(radiusMm: number, sweepRad: number): number {
   return Math.max(Math.round(arcDeg / Math.max(arcInc, 1e-9)), 2);
 }
 
-/** 弧参数在终点。闭合边若带 isArc，从末点回到首点。 */
-function tessellateRing(pts: KicadPt[]): KicadPt[] {
-  if (!pts.some((p) => p.isArc && (p.radiusMm ?? 0) > 0)) return pts;
+type FlatRing = { pts: KicadPt[]; tags: number[] };
+
+function iuKey(p: { xMm: number; yMm: number }): string {
+  return mmToStore(p.xMm) + "," + mmToStore(p.yMm);
+}
+
+function sameIu(p: { xMm: number; yMm: number }, xMm: number, yMm: number): boolean {
+  return mmToStore(p.xMm) === mmToStore(xMm) && mmToStore(p.yMm) === mmToStore(yMm);
+}
+
+/** 弧参数在终点。起终点与弦内点都带源弧序号，对齐 KiCad convertToClipper2 的 Z 标记。 */
+function tessellateRing(pts: KicadPt[]): FlatRing {
+  if (!pts.some((p) => p.isArc && (p.radiusMm ?? 0) > 0)) {
+    return { pts, tags: pts.map(() => -1) };
+  }
   const out: KicadPt[] = [];
+  const tags: number[] = [];
   const n = pts.length;
-  const push = (xMm: number, yMm: number) => {
+  let arcSeq = 0;
+  const push = (xMm: number, yMm: number, tag: number) => {
     const last = out[out.length - 1];
-    if (last && Math.hypot(last.xMm - xMm, last.yMm - yMm) < 1e-12) return;
+    if (last && Math.hypot(last.xMm - xMm, last.yMm - yMm) < 1e-12) {
+      if (tag >= 0) tags[tags.length - 1] = tag;
+      return;
+    }
     out.push({ xMm, yMm });
+    tags.push(tag);
   };
-  push(pts[0]!.xMm, pts[0]!.yMm);
+  const closeArc = pts[0]!.isArc && (pts[0]!.radiusMm ?? 0) > 0;
+  push(pts[0]!.xMm, pts[0]!.yMm, closeArc ? 0 : -1);
   for (let i = 0; i < n; i++) {
     const a = pts[i]!;
     const b = pts[(i + 1) % n]!;
-    if (b.isArc && (b.radiusMm ?? 0) > 0 && b.cxMm != null && b.cyMm != null) {
-      const cx = b.cxMm;
-      const cy = b.cyMm;
+    const arcHere = !!(b.isArc && (b.radiusMm ?? 0) > 0 && b.cxMm != null && b.cyMm != null);
+    const arcIndex = arcHere ? arcSeq++ : -1;
+    if (arcHere) {
+      tags[tags.length - 1] = arcIndex;
+      const cx = b.cxMm!;
+      const cy = b.cyMm!;
       const r = b.radiusMm!;
       let a0 = Math.atan2(a.yMm - cy, a.xMm - cx);
       let a1 = Math.atan2(b.yMm - cy, b.xMm - cx);
@@ -57,12 +79,13 @@ function tessellateRing(pts: KicadPt[]): KicadPt[] {
       const steps = arcSegmentCount(r, sweep);
       for (let s = 1; s < steps; s++) {
         const ang = a0 + sweep * s / steps;
-        push(cx + r * Math.cos(ang), cy + r * Math.sin(ang));
+        push(cx + r * Math.cos(ang), cy + r * Math.sin(ang), arcIndex);
       }
     }
-    if (i + 1 < n) push(b.xMm, b.yMm);
+    if (i + 1 < n) push(b.xMm, b.yMm, arcHere ? arcIndex : -1);
+    else if (arcHere) tags[0] = arcIndex;
   }
-  return out.length >= 3 ? out : pts;
+  return out.length >= 3 ? { pts: out, tags } : { pts, tags: pts.map(() => -1) };
 }
 
 type SrcArc = {
@@ -97,60 +120,121 @@ function collectArcs(pts: KicadPt[]): SrcArc[] {
   return arcs;
 }
 
-function angleOnSweep(ang: number, a0: number, sweep: number): boolean {
-  let d = ang - a0;
-  if (sweep >= 0) {
-    while (d < 0) d += 2 * Math.PI;
-    while (d >= 2 * Math.PI) d -= 2 * Math.PI;
-    return d <= sweep + 1e-9;
+/** KiCad SHAPE_LINE_CHAIN::Area(false)：Y 向下板坐标，逆时针为正。 */
+function kicadAreaIu(pts: KicadPt[]): number {
+  const n = pts.length;
+  if (n < 3) return 0;
+  let area = 0;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = mmToStore(pts[i]!.xMm);
+    const yi = -mmToStore(pts[i]!.yMm);
+    const xj = mmToStore(pts[j]!.xMm);
+    const yj = -mmToStore(pts[j]!.yMm);
+    area += (xj + xi) * (yj - yi);
   }
-  while (d > 0) d -= 2 * Math.PI;
-  while (d <= -2 * Math.PI) d += 2 * Math.PI;
-  return d >= sweep - 1e-9;
+  return -area * 0.5;
 }
 
-/** Clipper 布尔后弧点仍带原弧 Z。离圆 >5nm 的近起点 extra xy 不算弧点。 */
-function arcIndexOf(p: KicadPt, arcs: SrcArc[]): number {
-  for (let i = 0; i < arcs.length; i++) {
-    const arc = arcs[i]!;
-    if (Math.abs(Math.hypot(p.xMm - arc.cxMm, p.yMm - arc.cyMm) - arc.radiusMm) > 5e-6) continue;
-    let a0 = Math.atan2(arc.y1Mm - arc.cyMm, arc.x1Mm - arc.cxMm);
-    let a1 = Math.atan2(arc.y2Mm - arc.cyMm, arc.x2Mm - arc.cxMm);
-    let sweep = a1 - a0;
-    if (arc.clockwise) {
-      while (sweep >= 0) sweep -= 2 * Math.PI;
-    } else {
-      while (sweep <= 0) sweep += 2 * Math.PI;
-    }
-    const ang = Math.atan2(p.yMm - arc.cyMm, p.xMm - arc.cxMm);
-    if (angleOnSweep(ang, a0, sweep)) return i;
+function reverseArc(arc: SrcArc): SrcArc {
+  return {
+    x1Mm: arc.x2Mm,
+    y1Mm: arc.y2Mm,
+    x2Mm: arc.x1Mm,
+    y2Mm: arc.y1Mm,
+    cxMm: arc.cxMm,
+    cyMm: arc.cyMm,
+    radiusMm: arc.radiusMm,
+    clockwise: !arc.clockwise,
+  };
+}
+
+/** Clipper 交点落在源弧弦上时沿用该弧标记，对应 KiCad Z 回调。 */
+function onArcChord(p: KicadPt, a: KicadPt, b: KicadPt): boolean {
+  const px = mmToStore(p.xMm);
+  const py = mmToStore(p.yMm);
+  const ax = mmToStore(a.xMm);
+  const ay = mmToStore(a.yMm);
+  const bx = mmToStore(b.xMm);
+  const by = mmToStore(b.yMm);
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len = Math.hypot(dx, dy);
+  if (len < 1) return px === ax && py === ay;
+  const cross = dx * (py - ay) - dy * (px - ax);
+  if (Math.abs(cross) > len) return false;
+  const dot = (px - ax) * dx + (py - ay) * dy;
+  return dot >= -len && dot <= len * len + len;
+}
+
+function tagUnknown(p: KicadPt, flat: FlatRing): number {
+  let hit = -1;
+  for (let i = 0; i < flat.pts.length; i++) {
+    const tag = flat.tags[i]!;
+    const next = (i + 1) % flat.pts.length;
+    // 弧弦两端都带同一弧标记；弧终点到下一直线顶点的边不是弧弦。
+    if (tag < 0 || flat.tags[next] !== tag) continue;
+    const a = flat.pts[i]!;
+    const b = flat.pts[next]!;
+    if (!onArcChord(p, a, b)) continue;
+    if (hit >= 0 && hit !== tag) return -1;
+    hit = tag;
   }
-  return -1;
+  return hit;
+}
+
+function restorePt(p: KicadPt, srcByIu: Map<string, KicadPt>): KicadPt {
+  const src = srcByIu.get(iuKey(p));
+  return src ? { xMm: src.xMm, yMm: src.yMm } : { xMm: p.xMm, yMm: p.yMm };
 }
 
 /**
- * 对齐 GERBER_PLOTTER::PlotPoly：遇到 ArcIndex 时 LineTo(arc.P0) 再画完整原弧，
- * 并跳过同弧后续离散点。Simplify 留下的残弧岛因此会画出整段弦弧月牙。
+ * 对齐 KiCad fixIndicesRotation + PlotPoly：
+ * 起点若落在弧中段则右旋；遇到弧标记时先 LineTo 存档弧 P0，再画完整原生弧。
  */
-function plotReconstruct(ring: KicadPt[], arcs: SrcArc[]): KicadPt[] {
-  if (!arcs.length || ring.length < 3) return ring;
-  const idx = ring.map((p) => arcIndexOf(p, arcs));
-  if (idx.every((v) => v < 0)) return ring;
-  const out: KicadPt[] = [{ xMm: ring[0]!.xMm, yMm: ring[0]!.yMm }];
-  const push = (pt: KicadPt) => {
+function plotReconstruct(
+  ring: KicadPt[],
+  tags: number[],
+  arcs: SrcArc[],
+  srcByIu: Map<string, KicadPt>,
+): KicadPt[] {
+  if (!arcs.length || ring.length < 3 || tags.length !== ring.length) return ring;
+  const n = ring.length;
+  let start = 0;
+  let guard = 0;
+  while (guard++ <= n) {
+    const ai = tags[start]!;
+    if (ai < 0) break;
+    const arc = arcs[ai]!;
+    if (sameIu(ring[start]!, arc.x1Mm, arc.y1Mm)) break;
+    start = (start + n - 1) % n;
+  }
+  const seq = Array.from({ length: n }, (_, i) => (start + i) % n);
+  const ptAt = (idx: number) => restorePt(ring[idx]!, srcByIu);
+  const out: KicadPt[] = [ptAt(seq[0]!)];
+  const pushLine = (pt: KicadPt) => {
     const last = out[out.length - 1]!;
-    if (Math.hypot(last.xMm - pt.xMm, last.yMm - pt.yMm) < 1e-9 && !pt.isArc) return;
-    out.push(pt);
+    if (Math.hypot(last.xMm - pt.xMm, last.yMm - pt.yMm) < 1e-9) return;
+    out.push({ xMm: pt.xMm, yMm: pt.yMm });
   };
-  for (let i = 1; i < ring.length; i++) {
-    const ai = idx[i]!;
+  let i = 1;
+  while (i < n) {
+    const ai = tags[seq[i]!]!;
     if (ai < 0) {
-      push({ xMm: ring[i]!.xMm, yMm: ring[i]!.yMm });
+      pushLine(ptAt(seq[i]!));
+      i++;
       continue;
     }
-    const arc = arcs[ai]!;
-    push({ xMm: arc.x1Mm, yMm: arc.y1Mm });
-    push({
+    let j = i;
+    while (j + 1 < n && tags[seq[j + 1]!] === ai) j++;
+    const first = ptAt(seq[i]!);
+    const last = ptAt(seq[j]!);
+    let arc = arcs[ai]!;
+    // Clipper 环可能沿存档弧反向走；PlotPoly 仍画存档方向，反向残段先对调端点。
+    if (sameIu(first, arc.x2Mm, arc.y2Mm) && sameIu(last, arc.x1Mm, arc.y1Mm)) {
+      arc = reverseArc(arc);
+    }
+    pushLine({ xMm: arc.x1Mm, yMm: arc.y1Mm });
+    out.push({
       xMm: arc.x2Mm,
       yMm: arc.y2Mm,
       isArc: true,
@@ -159,20 +243,22 @@ function plotReconstruct(ring: KicadPt[], arcs: SrcArc[]): KicadPt[] {
       radiusMm: arc.radiusMm,
       clockwise: arc.clockwise,
     });
-    while (i + 1 < ring.length && idx[i + 1] === ai) i++;
+    i = j + 1;
   }
   return out.length >= 3 ? out : ring;
 }
 
-function ringArea(pts: KicadPt[]): number {
-  let a = 0;
-  const n = pts.length;
-  for (let i = 0; i < n; i++) {
-    const p = pts[i];
-    const q = pts[(i + 1) % n];
-    a += p.xMm * q.yMm - q.xMm * p.yMm;
-  }
-  return a / 2;
+function tagRing(
+  ring: KicadPt[],
+  tagByIu: Map<string, number>,
+  flat: FlatRing,
+): number[] {
+  return ring.map((p) => {
+    const known = tagByIu.get(iuKey(p));
+    if (known != null && known >= 0) return known;
+    if (known != null) return tagUnknown(p, flat);
+    return tagUnknown(p, flat);
+  });
 }
 
 function cross(o: KicadPt, p: KicadPt, q: KicadPt): number {
@@ -201,22 +287,6 @@ export function ringSelfIntersects(pts: KicadPt[]): boolean {
   return false;
 }
 
-function openRing(coords: [number, number][]): KicadPt[] {
-  const out: KicadPt[] = [];
-  const n = coords.length;
-  // polygon-clipping closes rings; drop duplicate tail.
-  const last =
-    n > 1 &&
-    Math.abs(coords[0][0] - coords[n - 1][0]) < 1e-12 &&
-    Math.abs(coords[0][1] - coords[n - 1][1]) < 1e-12
-      ? n - 1
-      : n;
-  for (let i = 0; i < last; i++) {
-    out.push({ xMm: coords[i][0], yMm: coords[i][1] });
-  }
-  return out;
-}
-
 /**
  * Fracture a self-intersecting filled ring into simple island(s).
  * Returns null when the ring is already simple or Clipper yields nothing useful.
@@ -225,48 +295,33 @@ export function fractureFilledPoly(pts: KicadPt[]): FracturedIsland[] | null {
   if (pts.length < 3) return null;
   // 弧边先离散。KiCad SHAPE_LINE_CHAIN 带弧做 Fracture，弦近似会漏掉 0718 阻焊弧段自交。
   const flat = tessellateRing(pts);
-  if (flat.length < 4 || !ringSelfIntersects(flat)) return null;
-  const ring: [number, number][] = flat.map((p) => [p.xMm, p.yMm]);
-  const a0 = flat[0]!;
-  const aN = flat[flat.length - 1]!;
-  if (Math.hypot(a0.xMm - aN.xMm, a0.yMm - aN.yMm) > 1e-9) {
-    ring.push([a0.xMm, a0.yMm]);
-  }
-  let result: [number, number][][][];
+  if (flat.pts.length < 4 || !ringSelfIntersects(flat.pts)) return null;
+  let paths: { x: number; y: number }[][];
   try {
-    result = polygonClipping.union([ring]);
+    paths = kicadUnionMm(flat.pts.map((p) => ({ x: p.xMm, y: p.yMm })), []);
   } catch {
     return null;
   }
-  if (!result || !result.length) return null;
-  const islands: FracturedIsland[] = [];
-  for (const poly of result) {
-    if (!poly.length) continue;
-    const outer = openRing(poly[0] as [number, number][]);
-    if (outer.length < 3) continue;
-    const holes: KicadPt[][] = [];
-    for (let i = 1; i < poly.length; i++) {
-      const h = openRing(poly[i] as [number, number][]);
-      if (h.length >= 3) holes.push(h);
-    }
-    islands.push({ outer, holes });
+  const assembled = assembleRingsMm(paths.map((r) => r.map((p) => ({ xMm: p.x, yMm: p.y }))));
+  if (!assembled?.length) return null;
+  const tagByIu = new Map<string, number>();
+  const srcByIu = new Map<string, KicadPt>();
+  for (const p of pts) {
+    const key = iuKey(p);
+    if (!srcByIu.has(key)) srcByIu.set(key, p);
   }
+  for (let i = 0; i < flat.pts.length; i++) {
+    const key = iuKey(flat.pts[i]!);
+    if (!tagByIu.has(key) || tagByIu.get(key)! < 0) tagByIu.set(key, flat.tags[i]!);
+    if (!srcByIu.has(key)) srcByIu.set(key, flat.pts[i]!);
+  }
+  const srcArcs = collectArcs(pts);
+  // convertToClipper2(outline) 要求 Area>=0，否则 Reverse 后再入 Clipper，存档弧随之反向。
+  const arcs = kicadAreaIu(flat.pts) < 0 ? srcArcs.map(reverseArc) : srcArcs;
+  const islands: FracturedIsland[] = assembled.map((island) => ({
+    outer: plotReconstruct(island.outer, tagRing(island.outer, tagByIu, flat), arcs, srcByIu),
+    holes: island.holes.map((h) => plotReconstruct(h, tagRing(h, tagByIu, flat), arcs, srcByIu)),
+  }));
   if (!islands.length) return null;
-  const arcs = collectArcs(pts);
-  if (arcs.length) {
-    for (const island of islands) {
-      island.outer = plotReconstruct(island.outer, arcs);
-      island.holes = island.holes.map((h) => plotReconstruct(h, arcs));
-    }
-  }
-  // No-op: Clipper echoed one hole-free ring with the same area → keep caller path.
-  if (
-    islands.length === 1 &&
-    islands[0].holes.length === 0 &&
-    Math.abs(Math.abs(ringArea(islands[0].outer)) - Math.abs(ringArea(flat))) <
-      1e-6
-  ) {
-    return null;
-  }
   return islands;
 }

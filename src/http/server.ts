@@ -81,6 +81,7 @@ import { checkComponentPlacement, checkViaPlacement } from "../board/placementCh
 import { editDrc, drcDelta, remainingRatlines } from "../service/editFeedback";
 import { createViaLayerRadiusLookup, editViaDetailed } from "../board/vias";
 import { copperClearance } from "../board/copperClearance";
+import { pcbOrderPackage } from "../export/pcbOrder";
 import { exportGerberZip } from "../export/gerber";
 import { exportProjectPng, type PngExportOpts } from "../export/png";
 import {
@@ -150,7 +151,9 @@ import {
   listSchPinsFromScene,
   listSchWiresFromScene,
 } from "../sch/schQuery";
-import { exportHqpcbNetlist } from "../sch/exportHqpcbNetlist";
+import { buildHqpcbNetlist, exportHqpcbNetlist } from "../sch/exportHqpcbNetlist";
+import { moveSchPartConnected } from "../sch/schConnectedMove";
+import { compareConnectivity } from "../sch/schConnectivity";
 import { convertKicadPcbToHqpcbx, convertKicadSchToHqsch, convertKicadSymToHqschLib } from "../kicad";
 import { convertAltiumPcbToHqpcbx, convertAltiumSchToHqsch } from "../altium";
 import { convertAllegroBrdToHqpcbx } from "../allegro";
@@ -252,6 +255,11 @@ class LiteServer {
   bridge: HostBridge;
   scene: SceneCache;
   schScene: SchSceneCache;
+  private schBaselines = new WeakMap<import("../session/hub").SessionRec, {
+    token: string;
+    board: string;
+    netlist: ReturnType<typeof buildHqpcbNetlist>;
+  }>();
   schviewRoot: string;
   sessions: import("../session/hub").SessionHub | null;
   httpServer: http.Server | null;
@@ -348,6 +356,7 @@ class LiteServer {
     }
     if (p === "/api/pcb/scene") return this.handleScene(req, res, u);
     if (p === "/api/sch/scene") return this.handleSchScene(req, res, u);
+    if (p === "/api/sch/connectivity") return this.handleSchConnectivity(req, res);
     if (p === "/api/sch/pins" || p === "/api/sch/pin") {
       return this.handleSchPins(req, res, u);
     }
@@ -1767,14 +1776,17 @@ class LiteServer {
   /** 长时间纯值计算期间持有工程锁，成功后才发布草稿和画面。 */
   private applyBoardAsyncMutation<T>(
     rec: import("../session/hub").SessionRec, reason: string,
-    mutate: (documents: import("../session/boardDocuments").BoardDocuments) => Promise<T>, source = rec.board,
+    mutate: (documents: import("../session/boardDocuments").BoardDocuments) => Promise<T>, source = rec.board, mark?: (stage: string) => void,
   ) {
     return withBoardFileLock(source, async () => {
+      mark?.("lock");
       if (this.sessions?.get(rec.id) !== rec || rec.board !== source)
         throw boardError(409, "editing session has changed");
       const hubs = this.boardHubs(source), baseline = this.capturePatchBaseline(source, hubs);
+      mark?.("baseline");
       const result = await mutate(this.sessions.documents);
       this.publishBoardDelta(source, rec.id, reason, hubs, baseline, result);
+      mark?.("notify");
       return result;
     });
   }
@@ -1983,6 +1995,13 @@ class LiteServer {
       writeJSON(res, { ok: false, error: "method not allowed" }, 405);
       return;
     }
+    let tick = performance.now();
+    const stages: Record<string, number> = {};
+    const mark = (stage: string) => {
+      const now = performance.now();
+      stages[stage] = now - tick;
+      tick = now;
+    };
     try {
       const sid = url.searchParams.get("session") || "";
       if (!sid) throw boardError(400, "session is required");
@@ -1991,7 +2010,8 @@ class LiteServer {
       if (path.extname(source).toLowerCase() !== ".hqpcbx")
         throw boardError(403, "铺铜仅支持 .hqpcbx 工程会话");
       if (req.method === "GET") {
-        const zones = this.sessions!.documents.readDatabase(source, db => new CopperBatch().list(db));
+        const zones = this.sessions!.documents.readDatabase(source, db => new CopperBatch().list(db),
+          ["copper_pour", "copper_pour_geometry", "project_meta"]);
         writeJSON(res, { ok: true, zones });
         return;
       }
@@ -2005,11 +2025,13 @@ class LiteServer {
       if (multi && (body?.pourId != null || (body?.scope === "all" && body?.pourIds != null)))
         throw boardError(400, "请仅指定一种重铺目标");
       if (!multi && typeof body?.pourId !== "string") throw boardError(400, "铜区 ID 必须为字符串");
+      mark("request");
       const result = await this.applyBoardAsyncMutation(rec, "board.copper.repour", async documents => {
         const batch = new CopperBatch();
         // 工程锁贯穿冻结、计算与发布；外部文件变化必须拒绝旧快照。
         const hash = () => crypto.createHash("sha256").update(fs.readFileSync(source)).digest("hex");
         const before = hash();
+        mark("hashBefore");
         const timingMs = { prepare: 0, repour: 0, publish: 0 };
         try {
           const results = await documents.computeEdit(source, db => {
@@ -2018,28 +2040,33 @@ class LiteServer {
               multi ? body?.pourIds : [body?.pourId];
             const input = batch.prepare(db, ids as string[], body?.minWidthMm);
             timingMs.prepare = performance.now() - start;
+            mark("prepare");
             return input;
           }, async prepared => {
             // 各层并行，整板重铺耗时只取计算阶段的墙钟时间。
             const start = performance.now();
             const computed = await computeCopperLayers(prepared.sources, prepared.completed);
             timingMs.repour = performance.now() - start;
+            mark("repour");
             if (this.sessions?.get(rec.id) !== rec || rec.board !== source || hash() !== before)
               throw boardError(409, "铺铜期间工程已变更，请重新执行");
+            mark("hashAfter");
             return computed;
           }, (db, prepared, computed) => {
             const start = performance.now();
             const output = batch.publish(db, prepared.sources, computed);
             timingMs.publish = performance.now() - start;
+            mark("publish");
             return output;
-          });
+          }, mark);
           return multi ? { results, completed: results.length, timingMs } : { ...results[0], timingMs };
         } catch (error) {
           if (error instanceof Error && !("status" in error)) throw boardError(409, error.message);
           throw error;
         }
-      }, source);
-      writeJSON(res, { ok: true, ...result });
+      }, source, mark);
+      mark("unlock");
+      writeJSON(res, { ok: true, ...result, stages });
     } catch (error) {
       this.writeBoardError(res, error);
     }
@@ -3612,6 +3639,44 @@ class LiteServer {
     }
   }
 
+  // A baseline belongs to the actual session record, never just a reusable session ID.
+  // Comparisons are read-only and do not advance the baseline on failure or success.
+  async handleSchConnectivity(req: http.IncomingMessage, res: http.ServerResponse) {
+    if (req.method !== "POST") return writeJSON(res, { ok: false, error: "POST only" }, 405);
+    try {
+      const body = await readJSON(req).catch(() => null) as Record<string, unknown> | null;
+      if (!body || typeof body.session !== "string" || !body.session.trim() ||
+          (body.action !== "snapshot" && body.action !== "compare")) {
+        throw boardError(400, "provide session and action (snapshot or compare)");
+      }
+      const sid = body.session.trim();
+      const rec = this.sessions?.get(sid);
+      if (!rec) throw boardError(404, "unknown session");
+      const board = rec.board;
+      if (!isHqschPath(board)) throw boardError(400, "connectivity requires .HQSch");
+      const result = await withBoardFileLock(board, () => {
+        if (this.sessions?.get(sid) !== rec || rec.board !== board)
+          throw boardError(409, "schematic session has changed");
+        const previous = this.schBaselines.get(rec);
+        if (body.action === "compare" &&
+            (!previous || previous.board !== board || body.token !== previous.token))
+          throw boardError(409, "missing or stale connectivity snapshot for this session");
+        const netlist = buildHqpcbNetlist(board);
+        const counts = { components: netlist.components.length, nets: netlist.nets.length,
+          pins: netlist.nets.reduce((total, net) => total + net.nodes.length, 0) };
+        if (body.action === "snapshot") {
+          const token = crypto.randomUUID();
+          this.schBaselines.set(rec, { token, board, netlist });
+          return { token, counts };
+        }
+        return { counts, comparison: compareConnectivity(previous!.netlist, netlist) };
+      });
+      writeJSON(res, { ok: true, session: sid, ...result });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
   /**
    * POST /api/sch/part/move — 移动元件。x/y 绝对，或 dx/dy。SSE `sch.part.move`。
    */
@@ -3652,11 +3717,15 @@ class LiteServer {
       if (!isHqschPath(rec.board)) {
         throw boardError(403, "editing requires writable .HQSch");
       }
-      const moved = await withBoardFileLock(rec.board, () => {
-        if (this.sessions?.get(sid) !== rec) {
+      if (body.preserveConnections !== undefined && typeof body.preserveConnections !== "boolean")
+        throw boardError(400, "preserveConnections must be a boolean");
+      const move = body.preserveConnections === true ? moveSchPartConnected : moveSchPart;
+      const board = rec.board;
+      const moved = await withBoardFileLock(board, () => {
+        if (this.sessions?.get(sid) !== rec || rec.board !== board) {
           throw boardError(409, "editing session has changed");
         }
-        return moveSchPart(rec.board, {
+        return move(board, {
           schematic: (body.schematic ?? body.sch) as string | undefined,
           page:
             (body.page as string | undefined) ||
@@ -5253,6 +5322,12 @@ class LiteServer {
           (u && (u.searchParams.get("vendor") || u.searchParams.get("exportVendor"))) ||
           "auto",
       ).trim();
+      if (body?.orderPackage === "preview" || body?.orderPackage === "open") {
+        if (!sessionId || outPath) throw new Error("下单只支持当前板会话");
+        const project = this.sessionDraft(sessionId)?.database.project(abs) ?? loadProject(abs);
+        writeJSON(res, { ok: true, ...pcbOrderPackage(project, body.orderPackage === "open") });
+        return;
+      }
       const gerberOpts = { vendor: vendorRaw || "auto" };
       const result = await exportGerberZip(
         abs,

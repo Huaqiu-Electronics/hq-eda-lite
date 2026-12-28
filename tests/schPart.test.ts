@@ -14,6 +14,7 @@ import {
   rotateSchPart,
 } from "../src/sch/hqschPartEdit";
 import { loadHqschScene } from "../src/sch/fromHqsch";
+import { listSchPins } from "../src/sch/schQuery";
 
 const SAMPLE = path.join(__dirname, "../samples/Sample.HQSch");
 const HQ_LIB = path.join(__dirname, "../samples/libs/RC0603FR-075K1L.HQSchLib");
@@ -255,8 +256,14 @@ test("rotateSchPart advances rot and rebakes portinst", () => {
   const afterSlice = after.slice(afterAt, afterAt + 80000);
   const hot2 = /\(hot\s+(-?[\d.]+)\s+(-?[\d.]+)/.exec(afterSlice);
   assert.ok(hot2);
-  assert.equal(Number(hot2[1]), Number(hot[2]));
-  assert.equal(Number(hot2[2]), -Number(hot[1]));
+  // portinst stores a Y-up offset. Verify the rotation against both the file and viewer.
+  assert.equal(Number(hot2[1]), -Number(hot[2]));
+  assert.equal(Number(hot2[2]), Number(hot[1]));
+  const pins = listSchPins(work, { page: "PAGE1", ref: placed.ref });
+  const baked = [...afterSlice.matchAll(/\(hot\s+(-?[\d.]+)\s+(-?[\d.]+)/g)].slice(0, pins.length);
+  assert.deepEqual(pins.map(p => p.number), ["1", "2", "3", "4", "8"]);
+  assert.deepEqual(pins.map(p => [p.x, p.y]),
+    baked.map(m => [100 + Number(m[1]), -100 - Number(m[2])]));
   const abs = rotateSchPart(work, { ref: placed.ref, page: "PAGE1", rot: 0 });
   assert.equal(abs.parts[0].rot, 0);
 });

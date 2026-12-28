@@ -1,8 +1,10 @@
+import { parallelOffset172 } from "./parallelOffset172.js";
 import { u32 } from "./buf.js";
 import { readBoundaryRing } from "./ring16.js";
 import type { AllegroBoard, AllegroPoly, AllegroPt } from "./types.js";
 
-type CopperBoard = Pick<AllegroBoard, "units" | "pours" | "nets" | "copperCount">;
+type CopperBoard = Pick<AllegroBoard, "units" | "pours" | "nets" | "copperCount">
+  & Partial<Pick<AllegroBoard, "segs" | "vias">>;
 
 /** Native16 PTR_ARRAY has 100 physical slots. Its free list uses one-based links. */
 function liveKeys(data: Buffer, at: number) {
@@ -62,6 +64,39 @@ function members172(data: Buffer, arrays: ReadonlyMap<number,number>, table: num
     keys.add(k);
   }
   return keys;
+}
+
+/** 17.2 ETCH 可通过 0x26 回指所属 TABLE。只有记录归属、尾键和表键均能核实才接受。
+ * 反查全部 ETCH，不能仅遍历数组中的成员，否则缺失的槽会让残组伪装成完整组。
+ */
+function reverseMembers172(data: Buffer, shapes: ReadonlyMap<number,number>,
+                           links: ReadonlyMap<number,number>, tables: ReadonlyMap<number,number>) {
+  const byTable = new Map<number,Set<number>>();
+  const declared = new Set<number>();
+  for (const [owner, at] of shapes) {
+    if (at < 0 || at + 56 > data.length) continue;
+    let key = u32(data, at+52);
+    if (!key) continue;
+    declared.add(owner);
+    const seen = new Set<number>();
+    let table = 0;
+    while (key !== owner) {
+      const link = links.get(key) ?? -1;
+      if (link < 0 || link+20 > data.length || seen.has(key) || u32(data,link+12) !== owner) break;
+      seen.add(key);
+      const target = u32(data,link+16);
+      if (tables.has(target)) {
+        if (table || tables.get(target)! < 0) break;
+        table = target;
+      }
+      key = u32(data,link+8);
+    }
+    if (key !== owner || !table) continue;
+    const members = byTable.get(table) ?? new Set<number>();
+    members.add(owner);
+    byTable.set(table, members);
+  }
+  return { byTable, declared };
 }
 
 /** BOUNDARY 的 +28（17.2 为 +36） 是永久 VOID 链，+8 回到所属外形。禁止把 ETCH 派生孔混入。 */
@@ -146,6 +181,17 @@ function linkBoundaries(data: Buffer, start: number, board: CopperBoard,
   for (const p of board.pours) {
     if (p.sourceKey) actual.set(p.sourceKey, actual.has(p.sourceKey) ? undefined : p);
   }
+  const reverse = shift ? reverseMembers172(data, shapes, links, tables) : undefined;
+  // 0x26 已独立证明岛属于动态表。若边界链断开，不能让写入器把
+  // ACTUAL 派生避让当成永久孔。后续只有完整组能用 BASE 的孔替换空集。
+  if (reverse) {
+    for (const members of reverse.byTable.values()) {
+      for (const key of members) {
+        const island = actual.get(key);
+        if (island) island.sourceHoles = [];
+      }
+    }
+  }
   const owners = new Map<number, number>();
   const groups = new Map<number, Set<number>>();
   for (const [id, at] of bases) {
@@ -156,7 +202,9 @@ function linkBoundaries(data: Buffer, start: number, board: CopperBoard,
     const visited = new Set<number>();
     while (tableId && links.has(tableId)) {
       const link = links.get(tableId)!;
-      if (link < 0 || tables.has(tableId) || visited.has(tableId)) {
+      // 17.2 每个 0x26 都必须属于当前边界。+16 指向关联对象，不能用于寻表。
+      if (link < 0 || tables.has(tableId) || visited.has(tableId) ||
+          (shift && u32(data,link+12) !== id)) {
         tableId = 0;
         break;
       }
@@ -165,14 +213,30 @@ function linkBoundaries(data: Buffer, start: number, board: CopperBoard,
     }
     if (!tableId) continue;
     const table = tables.get(tableId) ?? -1;
-    if (table < 0 || u32(data, table + 8) !== id) continue;
+    // 17.2 TABLE 的链尾和所属对象都回到 BOUNDARY。
+    if (table < 0 || u32(data, table + 8) !== id || (shift && u32(data,table+12) !== id)) continue;
     const keys = shift ? members172(data, arrays, table, shapes, nets) : groupKeys(data, arrays, table);
     if (!keys) continue;
+    if (reverse) {
+      const back = reverse.byTable.get(tableId);
+      const forward = [...keys].filter(k => shapes.has(k));
+      // 未声明反向关系的旧表仍按正向引用处理。有回链时必须整组一致。
+      if (back ? back.size !== forward.length || forward.some(k => !back.has(k))
+               : forward.some(k => reverse.declared.has(k))) {
+        // 保留各岛的实际段与避让孔，防止写入器把派生开窗复制为永久孔。
+        for (const key of [...forward, ...(back ?? [])]) {
+          const island = actual.get(key);
+          if (island) island.sourceHoles = [];
+        }
+        continue;
+      }
+    }
     groups.set(id, keys);
     for (const key of keys) {
       if (actual.has(key)) owners.set(key, owners.has(key) ? -1 : id);
     }
   }
+  let update: ReturnType<typeof parallelOffset172> | undefined;
   for (const [id, keys] of groups) {
     const at = bases.get(id)!, layer = data[at + 3]!;
     const netKeys = [...keys].filter(k => nets.has(k));
@@ -194,6 +258,11 @@ function linkBoundaries(data: Buffer, start: number, board: CopperBoard,
     for (const p of members) {
       p.sourceOuter = outer;
       p.sourceHoles = holes;
+      // 只处理 17.2 明确的 0x0d01 动态边界状态，未知状态沿用原始实铜。
+      if (shift && u32(data, at + 20) === 0x0d01 && board.segs?.length) {
+        update ??= parallelOffset172(data, board.segs, board.units, board.vias);
+        update(p);
+      }
     }
   }
 }

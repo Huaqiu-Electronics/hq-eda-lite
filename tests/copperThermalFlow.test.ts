@@ -34,6 +34,13 @@ function plan(p: CopperThermal = pad()): CopperPlan {
   return { base: rect(0, 0, 4000000, 4000000), board: [], tracks: [], obstacles: [], minWidth: 200000, thermals: [p] };
 }
 
+test("thermal window filtering preserves enclosing and crossing obstacles in input order", () => {
+  const geometry = new ThermalGeometry(new ClipRegionBool());
+  const near = [...rect(0, 0, 4000000, 4000000), ...rect(0, 2000000, 6000000, 100000)];
+  const far = Array.from({length: 128}, (_, i) => rect(8000000 + i * 5000, 0, 1000, 1000)[0]);
+  assert.deepEqual(geometry.nearWindows([pad()], 200000, [near[0], ...far, near[1]]), near);
+});
+
 test("separated windows share a large contour and preserve individual thermal landings", () => {
   const clip = new ClipRegionBool(), geometry = new ThermalGeometry(clip);
   const outer = math.lines(Array.from({ length: 640 }, (_, i) => ({
