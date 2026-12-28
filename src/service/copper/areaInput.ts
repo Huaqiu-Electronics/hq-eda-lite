@@ -6,8 +6,9 @@ import { expandZoneLayers, LayerType, mapKicadLayer } from "../../kicad/layers";
 export function readBoardAreas(db: DatabaseSync, layer: number, copperLayers: string[]) {
   const areas = db.prepare(`
     SELECT CAST(id AS TEXT) AS id, layer_id, usage_raw, raw_geom_json FROM area_figure
-    WHERE layer_id IN (?, ?) OR layer_id BETWEEN ? AND ? ORDER BY id
-  `).all(LayerType.Outline, LayerType.RouteKeepin, LayerType.Keepout1, LayerType.Keepout1 + 999);
+    WHERE layer_id IN (?, ?) OR layer_id BETWEEN ? AND ?
+      OR (layer_id = ? AND raw_geom_json LIKE '%"source_copper"%') ORDER BY id
+  `).all(LayerType.Outline, LayerType.RouteKeepin, LayerType.Keepout1, LayerType.Keepout1 + 999, layer);
   const contours = db.prepare(`
     SELECT CAST(id AS TEXT) AS id, contour_type FROM area_figure_contour
     WHERE area_figure_id = ? ORDER BY seq_no, id
@@ -16,9 +17,9 @@ export function readBoardAreas(db: DatabaseSync, layer: number, copperLayers: st
     SELECT segment_type, x1, y1, x2, y2, cx, cy, radius, clockwise
     FROM area_figure_segment WHERE contour_id = ? ORDER BY seq_no, id
   `);
-  const read = (id: string) => {
+  const read = (id: string, preserveShortEdges = false) => {
     const rings = contours.all(id).map(contour => ({
-      role: Number(contour.contour_type), segments: segments.all(String(contour.id)),
+      role: Number(contour.contour_type), segments: segments.all(String(contour.id)), preserveShortEdges,
     }));
     if (!rings.some(ring => ring.role === 1) ||
         rings.some(ring => !ring.segments.length || (ring.role !== 1 && ring.role !== 2)))
@@ -26,11 +27,22 @@ export function readBoardAreas(db: DatabaseSync, layer: number, copperLayers: st
     return { id, rings };
   };
   const boardOutlines = [];
+  const fixedFills: (ReturnType<typeof read> & { netId: number })[] = [];
   const keepouts = [];
   const routeOut = [];
   const routeIn = [];
   for (const area of areas) {
     const id = String(area.id);
+    if (Number(area.layer_id) === layer) {
+      let meta;
+      try { meta = JSON.parse(String(area.raw_geom_json)); }
+      catch { throw boardError(409, `固定铜块 ${id} 的来源无效`); }
+      if (meta?.source_copper?.format !== "altium" || meta.source_copper.kind !== "fill") continue;
+      if (!Number.isSafeInteger(meta.netId) || meta.netId < 0)
+        throw boardError(409, `固定铜块 ${id} 的网络 ID 无效`);
+      fixedFills.push({ ...read(id), netId: meta.netId });
+      continue;
+    }
     if (Number(area.layer_id) === LayerType.Outline) {
       boardOutlines.push(read(id));
       continue;
@@ -63,10 +75,10 @@ export function readBoardAreas(db: DatabaseSync, layer: number, copperLayers: st
     const copper = legacy || uses.get("copperpour") === "not_allowed";
     const route = legacy || uses.get("tracks") === "not_allowed";
     if (!copper && !route) continue;
-    const geometry = read(id);
+    const geometry = read(id, copper && !route);
     if (copper) keepouts.push(geometry);
     if (route) routeOut.push(geometry);
   }
-  return { boardOutlines, keepouts, routeOut, routeIn };
+  return { boardOutlines, keepouts, routeOut, routeIn, fixedFills };
 }
 

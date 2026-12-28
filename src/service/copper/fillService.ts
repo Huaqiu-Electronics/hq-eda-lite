@@ -57,9 +57,12 @@ export class CopperFillSvc {
     plan.ruleSnapshot = { values: structuredClone(rules.values), mode: rules.mode,
       minWidth: rules.minWidth, clearance: rules.clearance, avoid: rules.avoid,
       connection: rules.connection, thermal: structuredClone(rules.thermal),
-      islandMinArea: rules.islandMinArea, fixed: rules.fixed, priority: rules.priority, order: rules.order,
+      islandMinArea: rules.islandMinArea, minPolygonArea: rules.minPolygonArea,
+      fixed: rules.fixed, priority: rules.priority, order: rules.order,
       priorityGeometry: rules.priorityGeometry };
     if (net > 0) plan.islandMinArea = rules.islandMinArea;
+    plan.minPolygonArea = rules.minPolygonArea;
+    plan.altiumRemoveNecks = rules.values.altium_remove_necks === true;
     const result: CopperPrepared = { id, revision: Number(source.slot.source_rev), layer, net, rules, plan, higher: [], prepareTiming: timing };
     if (!Number.isSafeInteger(result.revision) || result.revision < 0) throw boardError(409, "BASE 修订无效");
     stamp("snapshot_ms");
@@ -111,6 +114,20 @@ export class CopperFillSvc {
     // 兼容现有孤岛计算；正式对象快照保留身份，不再独立重建第二套几何。
     if (net > 0) plan.anchors = plan.contacts.filter(item => item.connection.pattern === "full")
       .flatMap(item => item.body);
+    // 固定铜块使用本层铜对铜规则。只有明确同网才可连接，无网铜区仍须避让。
+    if (input.fixedFills.length) {
+      const spacing = spacingResolver(db, net, layer, rules.clearance, rules.values, inputCache?.spacingReads);
+      for (const fill of input.fixedFills) {
+        const curves = inputCache?.fillBodies.get(fill.id) ?? this.codec.regions([fill.rings]);
+        inputCache?.fillBodies.set(fill.id, curves);
+        if (net > 0 && net === fill.netId) {
+          plan.anchors!.push(...curves);
+          continue;
+        }
+        const gap = spacing(DesignRuleObjectType.eCopper, fill.netId, `固定铜块 ${fill.id}`);
+        plan.obstacles.push({ curves, clearance: gap.clearanceDbu, baseClearance: gap.baseClearanceDbu });
+      }
+    }
     stamp("anchor_geometry_ms");
     plan.contacts.push(...input.trackObstacles.map(item => ({
       id: item.id, net: item.netId, layer, kind: "track" as const,
@@ -194,11 +211,17 @@ export class CopperFillSvc {
     for (const row of rows) {
       const id = String(row.id), net = Math.max(0, Number(row.net_id));
       if (id === target.id) continue;
-      // 同网邻区既不参与优先级避让，也不能用它的 BASE 为本区证明连接或铜宽。
-      if (net > 0 && net === target.net) continue;
       const rules = this.reads ? this.reads.options({ id, net_id: String(row.net_id), raw_geom_json: row.raw_geom_json })
         : new CopperOptions().read(row.raw_geom_json, false);
       if (rules.mode === 0) continue;
+      if (net > 0 && net === target.net) {
+        // 仅明确的 AD 固定实铜可作为连接点，动态邻区的 BASE 不能证明连接。
+        if (target.plan.islandMinArea === 0 && rules.fixed && rules.values.source_copper?.format === "altium") {
+          const material = (this.reads ? this.reads.base(id) : new CopperSource().read(db, id)).curves;
+          target.plan.anchors!.push(...material);
+        }
+        continue;
+      }
       const candidate = { id, net, rules } as CopperPrepared;
       if (!rules.fixed && !this.before(candidate, target)) continue;
       const base = (this.reads ? this.reads.base(id) : new CopperSource().read(db, id)).curves;

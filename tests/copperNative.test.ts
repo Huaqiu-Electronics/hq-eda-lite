@@ -13,9 +13,43 @@ import { CopperRingCodec } from "../src/board/copper/ringCodec";
 import { CopperNativeRun } from "../src/board/copper/nativeRun";
 import { OrdinaryCopper } from "../src/board/copper/ordinaryCopper";
 import { CopperPadShape } from "../src/board/copper/padShape";
+import { ThermalShape } from "../src/board/copper/thermalShape";
 import type { CurveSet } from "../src/geometry/curveTypes";
 
 const math = new CurveMath(), bool = new RegionBool(), offset = new CurveOffset();
+test("AD octagons match Gerber D107 and rotate the chamfered rectangle about the pad center", () => {
+  const shape = new CopperPadShape();
+  const pad = { isAltium: true, x: 80137000, y: 111125000, w: 1574800, h: 1574800, angle: -270, shape: "octagon" };
+  const vertices = (p: typeof pad) => shape.build(p)[0].outer.map(({ a }) =>
+    [Math.round(a.x - p.x), Math.round(a.y - p.y)]);
+  // AD089 J2.1 顶层 Gerber 的 OCTAGOND107 宏，局部坐标换算为 DBU。
+  assert.deepEqual(vertices(pad).sort(), [
+    [-393700,-787400],[393700,-787400],[787400,-393700],[787400,393700],
+    [393700,787400],[-393700,787400],[-787400,393700],[-787400,-393700],
+  ].sort());
+  const wide = { ...pad, shape: "octagonal", w: 3000000, h: 2000000, angle: 0 };
+  assert.deepEqual(vertices(wide), [
+    [-1000000,-1000000],[1000000,-1000000],[1500000,-500000],[1500000,500000],
+    [1000000,1000000],[-1000000,1000000],[-1500000,500000],[-1500000,-500000],
+  ]);
+  assert.deepEqual(vertices({ ...wide, angle: 30 })[0], [-1366025,-366025]);
+  assert.deepEqual(vertices({ ...wide, w: wide.h, h: wide.w, angle: 90 }).sort(), vertices(wide).sort());
+});
+
+test("AD octagon thermal clearance is measured normal to the original chamfer", () => {
+  const shape = { isAltium: true, x: 0, y: 0, w: 2000000, h: 2000000, angle: 0, shape: "octagon" };
+  const body = new CopperPadShape().build(shape);
+  const isolation = new ThermalShape(new ClipRegionBool()).expand({
+    ...shape, shape, id: "J2.1", body, center: { x: 0, y: 0 }, gap: 200000,
+    width: 100000, pattern: "ortho", min: 2, max: 4,
+  }, 0);
+  // 斜边 x+y=1500000，沿法向外扩 0.2 mm。
+  const boundary = 750000 + 200000 / Math.SQRT2;
+  for (const d of [-2000, 2000]) {
+    assert.equal(math.contains(isolation, { x: boundary + d, y: boundary + d }), d < 0);
+  }
+});
+
 test("V5 octagon uses the larger dimension and rounds the radius before rotating vertices", () => {
   const shape = new CopperPadShape();
   const pad = { x: 100, y: 200, w: 80, h: 40, angle: 0, shape: "octagon" };
@@ -274,6 +308,48 @@ test("Clipper2 WASM repour keeps thermal spokes, checks connections and leaves i
   assert.equal(filtered.curves.length, 1);
   assert.equal(filtered.report.islands?.removed, 1);
   assert.deepEqual(filtered.report.thermal, result.report.thermal);
+});
+
+test("AD neck removal trims the closed end between clearances without widening the rule or severing a contact", () => {
+  const engine = new CopperNativeRun(), clip = new ClipRegionBool();
+  const plan = { base: rect(-1500000, 0, 3000000, 1600000), board: [], tracks: [], minWidth: 127000,
+    obstacles: [[-500000, 500000], [500000, 500000], [0, 0]].map(([x,y]) =>
+      ({ curves: [{ outer: math.circle({x,y}, 150000), holes: [] }], clearance: 254000 })) };
+  const plain = engine.run(plan).curves;
+  const neck = engine.run({ ...plan, altiumRemoveNecks: true });
+  const tip = rect(-10000, 440000, 20000, 20000);
+  assert.equal(neck.report.min_width_dbu, 127000);
+  assert.equal(neck.curves.length, 1);
+  assert.ok(clip.run("intersection", plain, tip).length);
+  assert.equal(clip.run("intersection", neck.curves, tip).length, 0);
+  assert.equal(clip.run("difference", neck.curves, plain).length, 0);
+  const anchored = engine.run({ ...plan, altiumRemoveNecks: true, anchors: tip, islandMinArea: 0 });
+  assert.ok(clip.run("intersection", anchored.curves, tip).length);
+  const limit = Math.floor((area(plain) + area(neck.curves)) / 2);
+  const filtered = { ...plan, altiumRemoveNecks: true, minPolygonArea: limit };
+  assert.equal(engine.run(filtered).curves.length, 0);
+  const root = rect(-50000, 1200000, 100000, 100000);
+  assert.deepEqual(engine.run({ ...filtered, anchors: root }).curves, plain);
+  assert.equal(engine.run({ ...filtered, anchors: root, minPolygonArea: Math.ceil(area(plain)) + 1 }).curves.length, 0);
+  const corridor = { ...plan, obstacles: [], base: rect(0, 0, 2000000, 160000) };
+  assert.deepEqual(engine.run({ ...corridor, altiumRemoveNecks: true }).curves, engine.run(corridor).curves);
+});
+
+test("AD outer area threshold removes small connected islands, preserves holes and keeps equality", () => {
+  const engine = new CopperNativeRun();
+  const large = rect(0, 0, 2000000, 2000000);
+  large[0].holes.push(math.reverseRing(rect(200000, 200000, 1600000, 1600000)[0].outer));
+  const plan = { base: [...large, ...rect(3000000, 0, 1000000, 1000000)], board: [], tracks: [],
+    minWidth: 0, obstacles: [], anchors: rect(3200000, 100000, 100000, 100000) };
+  const base = engine.run(plan);
+  assert.equal(base.report.islands?.connected, 1);
+  const threshold = Math.abs(math.area(base.curves.find(r => r.holes.length)!.outer));
+  const result = engine.run({ ...plan, minPolygonArea: threshold });
+  assert.equal(result.curves.length, 1);
+  assert.equal(result.curves[0].holes.length, 1);
+  assert.equal(result.report.islands?.removed, 1);
+  assert.equal(engine.run({ ...plan, minPolygonArea: threshold + 1 }).curves.length, 0);
+  assert.equal(engine.run({ ...plan, minPolygonArea: threshold, islandMinArea: 0 }).curves.length, 0);
 });
 
 test("Clipper2 WASM island diagnostics distinguish copper contact from an edge touch and preserve both islands", () => {

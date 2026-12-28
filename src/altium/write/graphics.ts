@@ -392,6 +392,9 @@ export function writeAreaRing(
   name: string,
   opts?: {
     figureType?: number;
+    usageRaw?: string;
+    keepoutRules?: string;
+    fillNetId?: number;
     /** 面轮廓按源类型区分矩形与路径，不能仅凭四个顶点判断。 */
     sourceShapeType?: 1 | 3;
     diameterMm?: number;
@@ -415,6 +418,11 @@ export function writeAreaRing(
     layer_id: String(layerId),
     figure_name: name,
     figure_type: String(opts?.figureType ?? 0),
+    ...(opts?.usageRaw ? { usage_raw: opts.usageRaw } : {}),
+    ...(opts?.keepoutRules ? { raw_geom_json: JSON.stringify({ keepoutRules: opts.keepoutRules }) } : {}),
+    ...(opts?.fillNetId !== undefined ? { raw_geom_json: JSON.stringify({
+      source_copper: { format: "altium", kind: "fill" }, netId: opts.fillNetId,
+    }) } : {}),
     geometry_type: "4",
     source_shape_type: String(opts?.sourceShapeType ?? SOURCE_PATH),
     is_filled: opts?.isFilled === false ? "0" : "1",

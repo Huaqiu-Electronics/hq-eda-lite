@@ -412,6 +412,10 @@ export interface AltiumPoly {
   pourIndex?: number;
   /** 仅在 Polygon 启用 REMOVENECKS 且阈值有效时提供。 */
   neckWidthMm?: number;
+  /** 启用 REMOVEISLANDSBYAREA 时的最小外环面积（平方 DBU）。 */
+  minPolygonArea?: number;
+  /** REMOVEDEAD 与按面积过滤可独立开启。 */
+  removeDead?: boolean;
   name: string;
   netName: string;
   altiumLayer: number;

@@ -218,6 +218,7 @@ export function pinGeometry(project: Project, options: { formalPadsOnly?: boolea
         return {
           layer,
           isFpt,
+          isAltium,
           x: cx,
           y: cy,
           outline,
@@ -271,6 +272,7 @@ export function pinGeometry(project: Project, options: { formalPadsOnly?: boolea
           pads.push({
             layer: pin.layer_from_id,
             isFpt,
+            isAltium,
             x,
             y,
             w: wMm * 1e6,
