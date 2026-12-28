@@ -289,7 +289,7 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
       };
       slot(at + base + (baseOff - 2) * 28, clearProbe);
       // 负片上的避让由独立源槽定义，可以小于普通焊盘。
-      if (clearProbe.figType === 2 || clearProbe.figType === 11) {
+      if ([2, 5, 6, 11].includes(clearProbe.figType)) {
         layer.antipad = { fig: clearProbe.figType, w: clearProbe.sizeXMm, h: clearProbe.sizeYMm,
           x: clearProbe.offsetXMm ?? 0, y: clearProbe.offsetYMm ?? 0 };
       }

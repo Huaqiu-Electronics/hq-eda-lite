@@ -107,8 +107,83 @@ export function fitClearanceArc(a: XY, b: XY, edge: AllegroPt, c: Support, scale
   if (supported(a,b,result,c,scale)) return result;
 }
 
+/** 将同一点的两条半径方向投到同一个支撑圆，检查两个 DBU 量化误差圆是否相交。
+ * 每次落格的最大位移为半格对角线，所以弦长平方至多为 2 DBU²。
+ * 只在同向拆弧已逐段通过 supported 和端点量化单元检查后使用。
+ */
+function sameRadialSample(p: XY, from: XY, to: XY, radius: number) {
+  const x = p[0]-from[0], y = p[1]-from[1], u = p[0]-to[0], v = p[1]-to[1];
+  const a = Math.hypot(x,y), b = Math.hypot(u,v);
+  if (!a || !b) return false;
+  return ((x/a-u/b)**2 + (y/a-v/b)**2)*radius**2 <= 2;
+}
+
+/** 轴向切点连接有限直线时，圆心同时位于切点法线和整弦中垂线上。
+ * 反向遍历时反转直线和转向。切向、支撑半径及大小弧分支必须一致。
+ */
+function tangentCenter(a: XY, b: XY, next: XY, clockwise: boolean, c: Support): XY | undefined {
+  const x = a[0]-c.center[0], y = a[1]-c.center[1];
+  const dx = next[0]-a[0], dy = next[1]-a[1];
+  if (x*y || Math.abs(x)+Math.abs(y)!==c.radius || x*dx+y*dy!==0 ||
+      (x*dy-y*dx)*(clockwise?-1:1)<=0) return;
+  const u = b[0]-a[0], v = b[1]-a[1], denom = -2*(x*u+y*v);
+  if (denom<=0) return;
+  const t = (u*u+v*v)/denom;
+  return [a[0]-x*t,a[1]-y*t];
+}
+
+type JoinedFit = {arc: AllegroPt; incoming?: AllegroPt; outgoing?: AllegroPt};
+
+/** 仅处理已确认的整条轴向拆弧链。端点和支撑圆都用源板 DBU。
+ * 圆心落在整弦中垂线上。除受切线约束的端点外，原生半径与两个
+ * 落格端点到支撑中心的距离各计一次，轴点不重复加权。
+ */
+function joinedArc(points: AllegroPt[], xy: XY[], run: number[], c: Support, scale: number): JoinedFit | undefined {
+  const n = points.length, i = run[0], j = run[run.length-1];
+  const a = xy[i], b = xy[j], edge = points[j];
+  const [u,v] = c.center;
+  const x = a[0]-u, y = a[1]-v, X = b[0]-u, Y = b[1]-v;
+  const dx = X-x, dy = Y-y, side = Math.sign(x*Y-y*X);
+  if (!side || x*x+y*y===X*X+Y*Y) return;
+  if (!x || !y || !X || !Y) {
+    const next = (j+1)%n;
+    const start = !points[i].isArc && tangentCenter(a,b,xy[(i+n-1)%n],!edge.clockwise,c);
+    const end = !points[next].isArc && tangentCenter(b,a,xy[next],edge.clockwise,c);
+    const center = start || end;
+    if (!center || (start && end)) return;
+    const r = Math.hypot(a[0]-center[0],a[1]-center[1]);
+    const arc = {...edge, cxMm:center[0]/scale, cyMm:center[1]/scale, radiusMm:r/scale};
+    if (!supported(a,b,arc,c,scale)) return;
+    return start ? {arc,incoming:points[(i+n-1)%n]} : {arc,outgoing:points[next]};
+  }
+  const r = (c.radius + Math.hypot(x,y) + Math.hypot(X,Y))/3;
+  const chord = Math.hypot(dx,dy);
+  if (2*r<=chord || Math.round(r)!==c.radius) return;
+  const offset = side*Math.sqrt((r-chord/2)*(r+chord/2))/chord;
+  const center: XY = [u+(x+X)/2-dy*offset, v+(y+Y)/2+dx*offset];
+  // 整链对支撑圆校验，或整链对原生各段校验。不能只选一端，也不能
+  // 在同一条链内按点切换基准。共享轴点须同时检查两侧的半径方向。
+  const matches = (k: number, source: XY) => sameRadialSample(xy[k],source,center,c.radius);
+  if (!run.every(k=>matches(k,c.center))) {
+    for (let t=1;t<run.length;t++) {
+      const segment = points[run[t]];
+      const source: XY = [segment.cxMm*scale,segment.cyMm*scale];
+      if (!matches(run[t-1],source) || !matches(run[t],source)) return;
+    }
+  }
+  return {arc:{...edge, cxMm:center[0]/scale, cyMm:center[1]/scale, radiusMm:r/scale}};
+}
+
 /** 点属性属于到达该点的边。按环序一次处理整条同向链，不跨孔、不吞并整圆。 */
 export function joinClearanceArcs(points: AllegroPt[], index: Index, scale: number, log: ArcJoin[]): AllegroPt[] {
+  const plan = prepareClearanceArcs(points,index,scale,log);
+  return plan.finish(plan.contour);
+}
+
+/** 裁剪使用等距投影保持原支撑。制片圆心只属于首尾未变的合弧，
+ * 裁去一端后必须保留裁剪产生的新圆心，不把原弦参数移到新弦。 */
+export function prepareClearanceArcs(points: AllegroPt[], index: Index, scale: number, log: ArcJoin[]) {
+  const fits = new Map<AllegroPt,JoinedFit & {start: XY}>();
   const n = points.length;
   const xy = points.map((p): XY => [Math.round(p.xMm*scale),Math.round(p.yMm*scale)]);
   const cuts = new Map<number, Support>();
@@ -140,12 +215,28 @@ export function joinClearanceArcs(points: AllegroPt[], index: Index, scale: numb
     if (angles.some((v,k) => v <= (angles[k-1] ?? 0))) continue;
     const arc = fitClearanceArc(xy[prev],xy[j],points[j],c,scale);
     if (!arc) continue;
+    const fitted = joinedArc(points,xy,[prev,...chain,j],c,scale);
+    if (fitted) fits.set(arc,{start:xy[prev],...fitted});
     chain.forEach(k => deleted.add(k));
     changed.set(j,arc);
     log.push({start: xy[prev], end: xy[j], center: c.center, radius: c.radius,
       kinds: [...c.kinds].sort(), joints: chain.map(k => xy[k])});
   }
-  return points.map((p,i) => changed.get(i) ?? p).filter((_,i) => !deleted.has(i));
+  const contour = points.map((p,i) => changed.get(i) ?? p).filter((_,i) => !deleted.has(i));
+  function finish(ring: AllegroPt[]) {
+    if (!fits.size) return ring;
+    return ring.map((p,i)=>{
+      const fit = fits.get(p);
+      if (!fit) return p;
+      const prev = ring[(i+ring.length-1)%ring.length];
+      if (Math.round(prev.xMm*scale)!==fit.start[0] || Math.round(prev.yMm*scale)!==fit.start[1]) return p;
+      // 轴端还依赖相邻直线。该线被替换后，旧切向约束不再生效。
+      if (fit.incoming && (prev.isArc || ring[(i+ring.length-2)%ring.length]!==fit.incoming)) return p;
+      if (fit.outgoing && ring[(i+1)%ring.length]!==fit.outgoing) return p;
+      return fit.arc;
+    });
+  }
+  return {contour,finish};
 }
 
 // 矩形盘的两种半格取整只能由实际的轴向切点和支撑圆共同消歧。

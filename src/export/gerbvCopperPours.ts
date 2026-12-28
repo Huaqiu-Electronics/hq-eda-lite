@@ -600,7 +600,11 @@ export function renderGerbvCopperPours(context: GerbvSession) {
     for (const lid of planeNegLayerIds) {
       const islands = prepared.filter((p) => p.lid === lid && actualGeom.has(regionGeom.get(p.rid) ?? ""));
       const windows = islands.flatMap((p) => p.outers);
-      if (!windows.length) continue;
+      if (!windows.length) {
+        // 没有任何铜形的负片仍铺满暗底。
+        if (!prepared.some((p) => p.lid === lid)) renderPhotoplotWindows(ensure(lid), photoplot, []);
+        continue;
+      }
       const depths = photoplotNestingDepths(islands.map((p) => ({
         outers: p.outers.map(ringMmFromSegs), holes: p.holes.map(ringMmFromSegs),
       })));

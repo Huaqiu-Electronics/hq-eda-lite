@@ -80,9 +80,19 @@ function isolatedBarrel(board: AllegroBoard, net: string, lid: number, x: number
 }
 
 /** 每个放置引脚单独求值，缓存的源栈不能被一个实例的连通结果污染。 */
-export function resolveThermalPins(board: AllegroBoard, films?: PinFilm[]) {
+export function resolveThermalPins(board: AllegroBoard, films?: PinFilm[], trackRelief = false) {
   const negative = board.plotNegByLayer.some(Boolean);
   if (!negative && !board.viaSuppressByLayer?.some(Boolean) && !films?.some(f => f.darkFlashes.size)) return;
+  // 17.2 负片上，同网走线端点落在孔心时该实例使用普通盘清除。
+  const trackEnds = new Set<string>();
+  const endKey = (lid: number, net: string, x: number, y: number) => `${lid}|${x}|${y}|${net}`;
+  if (trackRelief) for (const s of board.segs) {
+    if (!board.plotNegByLayer[s.layerIndex] || !s.netName) continue;
+    trackEnds.add(endKey(s.layerIndex, s.netName, mmToStore(s.x1Mm), mmToStore(s.y1Mm)));
+    trackEnds.add(endKey(s.layerIndex, s.netName, mmToStore(s.x2Mm), mmToStore(s.y2Mm)));
+  }
+  const onTrack = (lid: number, net: string, x: number, y: number) =>
+    trackEnds.size > 0 && !!net && trackEnds.has(endKey(lid, net, x, y));
   function resolve(l: AllegroPadLayer, lid: number, net: string, x: number, y: number, stack?: string) {
     // 任一独立同网实铜岛包含引脚即可。孔仅对所属岛生效，边界不猜。
     let uncertain = false;
@@ -103,10 +113,12 @@ export function resolveThermalPins(board: AllegroBoard, films?: PinFilm[]) {
       }
       if (l.thermal) return { ...l, thermalConnected: true };
       // 仅当前同网实铜岛证明连通，且当前胶片声明替代的实例可用普通盘。
-      if (stack && (l.figType === 11 || l.figType === 2) && films?.[lid]?.regularReliefs.has(stack))
+      if (stack && [2, 5, 6, 11].includes(l.figType) && films?.[lid]?.regularReliefs.has(stack))
         return { ...l, regularRelief: true };
       return l;
     }
+    if (!uncertain && onTrack(lid, net, x, y))
+      return [2, 5, 6, 11].includes(l.figType) ? { ...l, regularRelief: true } : l;
     // 无同网岛时只发布 AntiPad；不拿热槽半径代替异网开口。
     return !uncertain && l.antipad ? { ...l, antipadActive: true } : l;
   }
@@ -117,6 +129,7 @@ export function resolveThermalPins(board: AllegroBoard, films?: PinFilm[]) {
       const lid = l.layerIndex;
       if (!board.plotNegByLayer[lid]) return l;
       if (l.thermal) return resolve(l, lid, via.netName, x, y);
+      if (trackRelief && l.antipad || onTrack(lid, via.netName, x, y)) return resolve(l, lid, via.netName, x, y, via.stackName);
       if (via.stackName && films?.[lid]?.regularReliefs.has(via.stackName))
         return resolve(l, lid, via.netName, x, y, via.stackName);
       return l;

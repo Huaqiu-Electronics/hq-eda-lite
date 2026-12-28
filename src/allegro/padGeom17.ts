@@ -177,6 +177,7 @@ export function readPadGeom17(
   units: AllegroUnits,
   copperCount: number,
   figures: Map<number, AllegroPt[]>,
+  thermals?: (first: number, name: number) => AllegroPt[][] | undefined,
 ): AllegroPadGeom | null {
   if (padOff < 0 || padOff + 40 > data.length) return null;
   const magic = u32(data, 0) & kMagicMask;
@@ -217,8 +218,31 @@ export function readPadGeom17(
     }
     const layerOff = copperBase + layerIndex * kCuStride;
     normalizeDonutLayer(data, padOff + layerOff, units, layer);
-    // +0x48 FLASH/AntiPad：尺寸 ≥ regular 才认（同 16.x clearProbe 口径）。
-    const anti = readSubSlot17(data, padOff, layerOff + 0x48, units);
+    // 17.2 每层四槽依次为 AntiPad、Thermal、Regular、保留槽。
+    // AntiPad 与 Thermal 位于本层 Regular 之前，+0x48 已是下一层的 AntiPad。
+    const slots172 = magic === 0x00140400;
+    const antiOff = layerOff + (slots172 ? -0x48 : 0x48);
+    const thermOff = layerOff + (slots172 ? -0x24 : 0x6c);
+    if (slots172 && padOff + layerOff + 36 <= data.length) {
+      const a = padOff + antiOff, t = padOff + thermOff;
+      const aType = i32(data, a), fig = aType === kFigOblong12 ? kFigOblong2 : aType;
+      const aw = i32(data, a + 8), ah = i32(data, a + 12);
+      if ([2, 5, 6, 11].includes(fig) && i32(data, a + 4) === 0 && aw > 0 && ah > 0) {
+        layer.antipad = { fig, w: units.rawToMm(aw), h: units.rawToMm(ah),
+          x: units.rawToMm(i32(data, a + 20)), y: units.rawToMm(i32(data, a + 24)) };
+      }
+      if (thermals && i32(data, t) === 23 && i32(data, t + 4) === 0 && i32(data, t + 8) > 0 && i32(data, t + 12) > 0) {
+        const key = u32(data, t + 32);
+        const rings = thermals(key, u32(data, t + 28));
+        if (rings) {
+          layer.thermal = { key, rings, x: units.rawToMm(i32(data, t + 20)), y: units.rawToMm(i32(data, t + 24)) };
+          layer.thermalSizeXMm = units.rawToMm(i32(data, t + 8));
+          layer.thermalSizeYMm = units.rawToMm(i32(data, t + 12));
+        }
+      }
+    }
+    // AntiPad：尺寸 ≥ regular 才认（同 16.x clearProbe 口径）。
+    const anti = readSubSlot17(data, padOff, antiOff, units);
     if (
       anti &&
       Math.max(anti.wMm, anti.hMm) >= Math.max(layer.sizeXMm, layer.sizeYMm) - 1e-6
@@ -226,10 +250,10 @@ export function readPadGeom17(
       layer.clearSizeXMm = anti.wMm;
       layer.clearSizeYMm = anti.hMm;
     }
-    // +0x6c THERMAL：OD 尺寸（type 23/2 均按 (type,0,w,h) 编码）。
-    const therm = readSubSlot17(data, padOff, layerOff + 0x6c, units);
+    // THERMAL：OD 尺寸（type 23/2 均按 (type,0,w,h) 编码）。
+    const therm = readSubSlot17(data, padOff, thermOff, units);
     if (
-      therm &&
+      therm && !layer.thermal &&
       therm.wMm > 0.01 && therm.wMm < 5 &&
       therm.hMm > 0.01 && therm.hMm < 5
     ) {

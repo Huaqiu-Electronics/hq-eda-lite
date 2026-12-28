@@ -92,6 +92,8 @@ function projectToGerbvLayers(
     allegroArtworkLayers ? { skipLayers: allegroArtworkLayers } : undefined,
   );
   context.tBench = renderGerbvVias(context);
+  if (session.exportProfile.vendor === "allegro" && session.etchAfterPadsLayerIds.size)
+    renderGerbvTraces(session, true);
   context.tBench = renderGerbvGraphics(context);
   if (allegroArtworkLayers) {
     context.tBench = renderGerbvPins(context, {

@@ -7,6 +7,8 @@ import { i32, u32 } from "./buf.js";
 import { copperBaseForMagic, indexPadstackOffsets, readPadGeom17 } from "./padGeom17.js";
 import { readPinLinks17 } from "./pinLinks17.js";
 import { readFiguresForPad } from "./padFig17.js";
+import { readThermalFigures } from "./thermalFigures16.js";
+import { readStringTable } from "./strings.js";
 import { makeBoardBox } from "./scanLayout.js";
 import {
   AllegroImportError,
@@ -173,6 +175,7 @@ function indexPadSizes17(
     }
   }
   const figMap = readFiguresForPad(data, figures, board.units, layout16);
+  const thermals = board.plotNegByLayer?.some(Boolean) ? readThermalFigures(data, board.units, readStringTable(data).objectStart, 4) : undefined;
   for (let i = 0; i + 40 <= data.length; i++) {
     if (data[i] !== kTypePad || data[i + 1] !== 0 || data[i + 2]! > 0x20) continue;
     const key = u32(data, i + 4);
@@ -195,7 +198,7 @@ function indexPadSizes17(
       keepUnusedInternal: layerMode === 257,
     };
     nameByKey.set(key, name);
-    const geom = readPadGeom17(data, i, board.units, board.copperCount, figMap);
+    const geom = readPadGeom17(data, i, board.units, board.copperCount, figMap, thermals);
     if (geom) {
       size.xMm = geom.xMm;
       size.yMm = geom.yMm;

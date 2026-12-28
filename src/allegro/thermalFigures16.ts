@@ -1,10 +1,10 @@
 import { u32 } from "./buf.js";
-import { readRing16 } from "./ring16.js";
+import { readBoundaryRing } from "./ring16.js";
 import type { AllegroPt } from "./types.js";
 import type { AllegroUnits } from "./units.js";
 
 /** 一次建立 FDEF、定义铜形及其子段索引。热符号的每个外环独立闭合。 */
-export function readThermalFigures(data: Buffer, units: AllegroUnits, start: number) {
+export function readThermalFigures(data: Buffer, units: AllegroUnits, start: number, shift: 0 | 4 = 0) {
   const shapes = new Map<number, number>(), defs = new Map<number, number>();
   const edges = new Map<number, number>(), cache = new Map<number, AllegroPt[][]>();
   let indexed = false;
@@ -40,7 +40,9 @@ export function readThermalFigures(data: Buffer, units: AllegroUnits, start: num
       const at = shapes.get(key) ?? -1;
       if (at < 0 || seen.has(key) || u32(data, at + 12) !== owner) return;
       seen.add(key);
-      const pts = readRing16(data, units, edges, key, u32(data, at + 32));
+      // 17.2 SHAPE 首段键在 +40，段载荷整体后移一字。
+      if (at + 44 > data.length) return;
+      const pts = readBoundaryRing(data, units, edges, key, u32(data, at + (shift ? 40 : 32)), "outline", shift, false);
       if (!pts) return;
       rings.push(pts);
       key = u32(data, at + 8);

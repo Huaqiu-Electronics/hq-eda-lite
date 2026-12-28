@@ -18,7 +18,7 @@ export interface CopperFilm {
 
 /** Only the typed header chain owns films. Subclasses are zero-based physical layer IDs. */
 export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<number,string>,
-                            layers: readonly string[]): (CopperFilm | undefined)[] {
+                            layers: readonly string[], plotted?: ReadonlySet<string>): (CopperFilm | undefined)[] {
   const choices: CopperFilm[][] = layers.map(() => []);
   const layout = u32(data,0) & 0xffffff00;
   const header = listShift(layout);
@@ -68,6 +68,11 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
   return choices.map((list,i) => {
     // A composite drawing cannot override a dedicated copper film. Never use file order to break ties.
     if (list.some(f => !f.composite)) list = list.filter(f => !f.composite);
+    // 出片日志只记录了其中一张时，以实际出片的胶片为准。
+    if (list.length > 1 && plotted) {
+      const used = list.filter(f => plotted.has(f.name));
+      if (used.length === 1) list = used;
+    }
     if (list.length > 1) list = list.filter(f => f.name === layers[i]!.trim().toUpperCase());
     const film = list[0];
     return list.length === 1 && film?.name && film.width >= 0 ? film : undefined;

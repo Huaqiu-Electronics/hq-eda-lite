@@ -1,5 +1,5 @@
 /** 单板 25.1 制片对照。只在调用者明确提供原生动态组的间距后重建 ACTUAL 副本。 */
-import { supported, intersectsCell, joinClearanceArcs, supportIndex, type ArcJoin, type XY } from "./clearanceArcs25.js";
+import { supported, intersectsCell, prepareClearanceArcs, supportIndex, type ArcJoin, type XY } from "./clearanceArcs25.js";
 import { returnIndex, clipContours, padCornerIndex, type ClipCorner, type ClipEvent } from "./clipContours25.js";
 import { trackRelief, sourceRings, adjacentPlanes } from "./trackRelief25.js";
 import { isLayout25 } from "./layout25.js";
@@ -222,11 +222,12 @@ export function rebuildContours25(board: AllegroBoard, gaps: ReadonlyMap<number,
     const rebuild=(ring: AllegroPt[],hole: number)=>{
       if (ring.length<4 || point(ring[0],dbu).join()!==point(ring[ring.length-1],dbu).join()) return ring;
       const arcs: ArcJoin[]=[], turns: Turn[]=[];
-      const merged=joinClearanceArcs(ring.slice(1),circles,scale,arcs);
-      const joined=joinTurns(merged,bends,dbu,scale,turns);
+      const merged=prepareClearanceArcs(ring.slice(1),circles,scale,arcs);
+      const joined=joinTurns(merged.contour,bends,dbu,scale,turns);
       const trims: ClipEvent[]=[];
-      const result=clipping ? clipContours(joined,bends.corners,scale,tool,clipping.pads,
+      const clipped=clipping ? clipContours(joined,bends.corners,scale,tool,clipping.pads,
         clipping.planes,clipping.continuations,sources.get(owner)!,permanent,arcs,trims,clipping.track,relief.get(owner)) : joined;
+      const result=merged.finish(clipped);
       if (result.length<2 || result.some((p,i)=>point(p,dbu).join()===point(result[(i+1)%result.length],dbu).join())) return ring;
       // 确认整环没有退化边之后才能发布本环的审计记录，回退时不留下未写入的裁剪。
       const where={layer,group,island,hole};

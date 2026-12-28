@@ -184,6 +184,12 @@ function exactBlocks(text: string) {
   return blocks;
 }
 
+/** 出片日志中唯一出现的胶片名，用于在同层多张铜片中确定实际出片的一张。 */
+export function plottedFilmNames(brdPath: string): Set<string> {
+  const blocks = exactBlocks(findPhotoplotLog(brdPath) ?? "");
+  return new Set([...blocks].filter(([, body]) => body).map(([name]) => name));
+}
+
 /** The BRD owns polarity and identifies the only eligible plot block. */
 export function copperPlotOptions(text: string, films: (CopperFilm | undefined)[]) {
   const blocks = exactBlocks(text);

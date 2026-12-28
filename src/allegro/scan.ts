@@ -38,7 +38,7 @@ import { readStringTable } from "./strings.js";
 import { readTexts } from "./textScan.js";
 import { readTracks } from "./trackScan.js";
 import { loadAuditStackup } from "./auditStackup.js";
-import { artworkLineWidths, readCopperPlotOptions } from "./artworkSuppress.js";
+import { artworkLineWidths, plottedFilmNames, readCopperPlotOptions } from "./artworkSuppress.js";
 import { copperFilms, resolveOutlinePens } from "./copperFilm.js";
 import { AllegroImportError, type AllegroBoard } from "./types.js";
 import { AllegroUnits } from "./units.js";
@@ -186,7 +186,7 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
   const segLayout16 =
     masked < 0x00140000 || versionText.startsWith("allv16") || versionText.startsWith("batv16");
   // Only the board defines layer identity and draw order. Plot settings use the exact film name.
-  const films = copperFilms(data,objectStart,names,layerNames);
+  const films = copperFilms(data,objectStart,names,layerNames,plottedFilmNames(absolute));
   const plot = readCopperPlotOptions(absolute,films);
   const outlineWidths = films.map(f => f?.outline ? f.width / units.unitsDiv : undefined);
   notes.push(`BRD 铜胶片 ${films.filter(Boolean).length}/${layerNames.length}`);
@@ -385,7 +385,8 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
   if (native16) linkBases16(data, objectStart, board);
   else if (explicitPins) linkBases172(data, objectStart, board);
   normalizeCoveredAllegroVoids(board);
-  resolveThermalPins(board, native16 ? plot.layers.map(p => p.pins) : undefined);
+  resolveThermalPins(board, native16 || masked === 0x00140400 ? plot.layers.map(p => p.pins) : undefined,
+    masked === 0x00140400);
   if (explicitPins && plot.solderPadStacks?.size) resolveTopSolderPad(board, plot.solderPadStacks);
   if (native16) expandHatchStrokes16(data, objectStart, board);
   else if (masked >= 0x00140400 && masked <= 0x00140700) board.photoplotOutline = drawingExtents17(data, objectStart, board);

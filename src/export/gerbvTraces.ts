@@ -21,7 +21,7 @@ export function altiumTraceArc(seg: SegInput): SegInput {
 }
 
 /** 绘制走线与铜胶片带入的板框描边。 */
-export function renderGerbvTraces(context: GerbvSession) {
+export function renderGerbvTraces(context: GerbvSession, afterPads = false) {
   const {
     proj,
     planeNegLayerIds,
@@ -36,10 +36,13 @@ export function renderGerbvTraces(context: GerbvSession) {
   } = context;
   const allegroNeg = (lid: number) =>
     exportProfile.vendor === "allegro" && planeNegLayerIds.has(lid) && !altiumNegPlaneIds.has(lid);
+  // 负片胶片把 ETCH 排在 PIN/VIA 之后时，走线清除须晚于避让暗闪。
+  const late = (lid: number) => allegroNeg(lid) && context.etchAfterPadsLayerIds.has(lid);
   // —— traces（直线 / 弧 / 贝塞尔）——
   // 几何只取正式子段，网络归属由路径持有。
   for (const row of proj.rows("trace_segment")) {
     const lid = cellInt(row, "layer_id");
+    if (late(lid) !== afterPads) continue;
     // Allegro Plot negative：走线按金标 LPC 清除。
     // Altium Internal Plane：plane 层 Track 金标为 NonConductor 开窗（按原 width 描边；
     // AD057 C,0.254×17 + C,0.5×3；AD013/025/052… 同构；含与板边重合的 2×pullback 段）。
@@ -158,7 +161,7 @@ export function renderGerbvTraces(context: GerbvSession) {
   }
 
   // Cadence 铜胶片若列出 BOARD GEOMETRY/OUTLINE，金标用未定义线宽描已导入板框。
-  if (filmOutlineLayerIds.size > 0) {
+  if (!afterPads && filmOutlineLayerIds.size > 0) {
     const outlineFigIds = new Set<string>();
     /** 源 LINE 线宽。hqpcbx `diameter_mm` 与其它长度字段同为 DBU，导出描边用 mm；0 = 源未定义宽。 */
     const figWidthMm = new Map<string, number>();
