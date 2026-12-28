@@ -168,6 +168,7 @@ export function readObjects(index: NativeIndex, units: AllegroUnits): {
     const onBottom = (index.word(at) >>> 16) === 1;
     comps.push({
       key,
+      componentKey: index.word(compAt + 4),
       definitionKey: defKey,
       refdes,
       packageName: defAt < 0 ? "" : (index.names.get(index.word(defAt + 8)) ?? ""),

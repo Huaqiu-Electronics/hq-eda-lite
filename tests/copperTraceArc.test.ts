@@ -7,9 +7,32 @@ import { ClipperRuntime } from "../src/geometry/clipperRuntime";
 import { checkEngineeringOutput } from "../src/geometry/engineeringOutput";
 import { engineeringRound, engineeringArcCount, ENGINEERING_GUARD_DBU } from "../src/geometry/engineeringPrecision";
 import { RegionCheck } from "../src/geometry/regionCheck";
+import { RegionNormalize } from "../src/geometry/regionNormalize";
 
 before(() => ClipperRuntime.load());
 const codec = new CopperCurveCodec(), math = new CurveMath();
+test("AD quantized short arcs use the chord only within the source radius error budget", () => {
+  const row = { segment_type: 2, x1_mm: 916566080, y1_mm: 382254000, x2_mm: 916569301, y2_mm: 382254002,
+    cx_mm: 916567690, cy_mm: 382254001, radius_mm: 2540000, clockwise: 0 };
+  assert.deepEqual(codec.edge(row, true), { a: { x: row.x1_mm, y: row.y1_mm }, b: { x: row.x2_mm, y: row.y2_mm } });
+  assert.ok(codec.edge({ ...row, radius_mm: 500000 }, true).center);
+  assert.ok(codec.edge({ ...row, cy_mm: row.cy_mm + 2 }, true).center);
+});
+
+test("AD input resolves retraced boundaries without changing stored segments or accepting invalid outputs", () => {
+  const points = [[0, 0], [10000, 0], [10000, 10000], [0, 10000], [0, 5000], [100, 5100], [-100, 5100]];
+  const segments = points.map(([x1, y1], i) => {
+    const [x2, y2] = points[(i + 1) % points.length];
+    return { segment_type: 1, x1, y1, x2, y2 };
+  });
+  const data = [[{ role: 1, segments }]], before = structuredClone(data);
+  assert.throws(() => codec.sourceRegions(data, () => "kicad"), /self_intersection/);
+  assert.throws(() => codec.regions(data, true), /self_intersection/);
+  const resolved = codec.sourceRegions(data, () => "altium");
+  assert.ok(math.contains(resolved, { x: 5000, y: 5000 }));
+  assert.deepEqual(data, before);
+});
+
 const arc = { segment_type: 2, x1_mm: 7000000, y1_mm: 5000000, x2_mm: 5000000, y2_mm: 7000000,
   cx_mm: 6414214, cy_mm: 6414214, radius_mm: 2000000, clockwise: 0 };
 
@@ -56,6 +79,25 @@ test("engineering publication accepts shared endpoints without changing values; 
   assert.throws(() => new RegionCheck().normalize(material), /ring_self_intersection/);
   const ring = new (require("../src/board/copper/ringCodec").CopperRingCodec)().encode(material[0].outer.map(edge => edge.a));
   assert.deepEqual(codec.regions([[{ role: 1, ringData: ring, segments: [] }]], true), material);
+});
+
+test("V5 input normalization removes zero lines and fits arc support within the curve budget", () => {
+  const normalizer = new RegionNormalize();
+  const rectangle = math.lines([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }]);
+  rectangle.push({ a: { x: 0, y: 0 }, b: { x: 0, y: 0 } });
+  const cleaned = normalizer.clean(rectangle);
+  assert.equal(cleaned.length, 4);
+  assert.doesNotThrow(() => new RegionCheck().ring(cleaned));
+
+  const supported = normalizer.clean([
+    { a: { x: 0, y: 0 }, b: { x: 1000, y: 0 } },
+    { a: { x: 1000, y: 0 }, b: { x: 1000, y: 1000 }, center: { x: 991, y: 500 }, radius: 500, clockwise: false },
+    { a: { x: 1000, y: 1000 }, b: { x: 0, y: 1000 } },
+    { a: { x: 0, y: 1000 }, b: { x: 0, y: 0 } },
+  ]);
+  assert.doesNotThrow(() => new RegionCheck().ring(supported));
+  assert.ok(Math.abs(math.distance(supported[1].a, supported[1].center!) - supported[1].radius!) <= 2);
+  assert.ok(Math.abs(math.distance(supported[1].b, supported[1].center!) - supported[1].radius!) <= 2);
 });
 
 test("engineering publication rejects overlap, crossing, fractional coordinates and invalid holes", () => {

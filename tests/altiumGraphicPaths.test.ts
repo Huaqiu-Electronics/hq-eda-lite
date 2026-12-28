@@ -64,3 +64,117 @@ test("overlay tracks use the same AU origin as conductor tracks", async () => {
     assert.equal(line.y1Mm, 25.4 - 0.00063);
   }
 });
+
+test("overlay circles project the right endpoint and radius independently in AU", async () => {
+  const { commitAsciiArc } = await import("../src/altium/asciiPrim.js");
+  const { fillAltiumSheet, parseAltiumArcs } = await import("../src/altium/primScan.js");
+  for (const binary of [false, true]) {
+    const src = emptyAltiumBoard();
+    fillAltiumSheet(new Map([["ORIGINX", "1000mil"], ["ORIGINY", "1000mil"]]), src.sheet);
+    // X 和半径各比整格多 1 AU，分别投影会丢掉相加后应出现的 10 nm。
+    if (binary) {
+      const data = Buffer.alloc(50);
+      data[0] = 1;
+      data.writeUInt32LE(45, 1);
+      const body = data.subarray(5);
+      body[0] = 33;
+      body.writeUInt16LE(0xffff, 3);
+      body.writeInt32LE(10000001, 13);
+      body.writeInt32LE(10000002, 17);
+      body.writeInt32LE(100001, 21);
+      body.writeDoubleLE(360, 33);
+      body.writeInt32LE(50000, 41);
+      parseAltiumArcs(data, [], src.arcs, null);
+    } else {
+      assert.ok(commitAsciiArc(new Map([
+        ["LAYER", "BOTTOMOVERLAY"], ["LOCATION.X", "1000.0001mil"], ["Y", "1000.0002mil"],
+        ["RADIUS", "10.0001mil"], ["WIDTH", "5mil"], ["STARTANGLE", "0"], ["ENDANGLE", "360"],
+      ]), [], src.arcs));
+    }
+    const edit = new BoardEdit(buildEmptyHqpcbx(2));
+    pushAltiumToBoard(src, edit);
+    const saved = new BoardEdit(edit.serialize());
+    // 检查正式包围盒、圆心和路径端点一致，避免只有 Gerber 正确。
+    const circle = saved.rows("graphic_path").find(row => row.usage_raw === "altium_arc")!;
+    const edge = saved.rows("graphic_path_segment").find(row => row.graphic_path_id === circle.id)!;
+    assert.deepEqual([circle.origin_x_mm, circle.origin_y_mm, circle.width_mm, circle.height_mm],
+      ["25146010", "25146010", "508000", "508000"]);
+    assert.deepEqual([edge.cx_mm, edge.cy_mm, edge.radius_mm, edge.x1_mm, edge.y1_mm, edge.x2_mm],
+      ["25400010", "25400010", "254000", "25654010", "25400010", "25146010"]);
+  }
+});
+
+test("overlay open arcs store independent XY and IJ across zero degrees", async () => {
+  const { commitAsciiArc } = await import("../src/altium/asciiPrim.js");
+  const { fillAltiumSheet, parseAltiumArcs } = await import("../src/altium/primScan.js");
+  for (const binary of [false, true]) {
+    const src = emptyAltiumBoard();
+    fillAltiumSheet(new Map([["ORIGINX", "1000mil"], ["ORIGINY", "1000mil"]]), src.sheet);
+    // 两种入口均需保存源 AU。弧跨零度，向量在两端的 Y 分量符号相反。
+    if (binary) {
+      const data = Buffer.alloc(50);
+      data[0] = 1;
+      data.writeUInt32LE(45, 1);
+      const body = data.subarray(5);
+      body[0] = 33;
+      body.writeUInt16LE(0xffff, 3);
+      body.writeInt32LE(10000001, 13);
+      body.writeInt32LE(10000001, 17);
+      body.writeInt32LE(100001, 21);
+      body.writeDoubleLE(315, 25);
+      body.writeDoubleLE(45, 33);
+      body.writeInt32LE(50000, 41);
+      parseAltiumArcs(data, [], src.arcs, null);
+    } else {
+      assert.ok(commitAsciiArc(new Map([
+        ["LAYER", "BOTTOMOVERLAY"], ["LOCATION.X", "1000.0001mil"], ["Y", "1000.0001mil"],
+        ["RADIUS", "10.0001mil"], ["WIDTH", "5mil"], ["STARTANGLE", "315"], ["ENDANGLE", "45"],
+      ]), [], src.arcs));
+    }
+    const edit = new BoardEdit(buildEmptyHqpcbx(2));
+    pushAltiumToBoard(src, edit);
+    const saved = new BoardEdit(edit.serialize());
+    // 圆心由投影后的起点与偏移恢复。单独投影源圆心会得到不同的 Y 坐标。
+    const arc = saved.rows("graphic_path").find(row => row.usage_raw === "altium_arc")!;
+    const seg = saved.rows("graphic_path_segment").find(row => row.graphic_path_id === arc.id)!;
+    assert.equal(arc.source_shape_type, "3");
+    assert.deepEqual([seg.x1_mm, seg.y1_mm, seg.x2_mm, seg.y2_mm, seg.cx_mm, seg.cy_mm, seg.clockwise],
+      ["25579610", "25220400", "25579610", "25579610", "25400000", "25400010", "0"]);
+  }
+});
+
+test("overlay tracks and arcs quantize the aperture once in source AU", async () => {
+  const { commitAsciiArc, commitAsciiTrack } = await import("../src/altium/asciiPrim.js");
+  const { parseAltiumArcs } = await import("../src/altium/primScan.js");
+  // 两侧的近格值要分别保留。铜线、禁布和缺省笔宽不走丝印光圈换算。
+  for (const [layer, number, keepout, width, expected] of [
+    ["TOPOVERLAY", 33, false, 59100, 0.15011],
+    ["BOTTOMOVERLAY", 34, false, 59800, 0.15189],
+    ["TOPOVERLAY", 33, false, 6538, 0.01661],
+    ["TOP", 1, false, 59100, 0.1501],
+    ["BOTTOMOVERLAY", 34, true, 59800, 0.1519],
+    ["TOPOVERLAY", 33, false, 0, 0.15],
+  ] as const) {
+    const props = new Map([["LAYER", layer], ["WIDTH", (width / 10000) + "mil"],
+      ["KEEPOUT", keepout ? "TRUE" : "FALSE"], ["RADIUS", "10mil"], ["ENDANGLE", "90"]]);
+    const tracks: Parameters<typeof commitAsciiTrack>[2] = [];
+    assert.ok(commitAsciiTrack(props, [], tracks, { maxMidIdx: 0, hasBottom: false }));
+    assert.equal(tracks[0]!.widthMm, expected);
+    const src = emptyAltiumBoard();
+    assert.ok(commitAsciiArc(props, [], src.arcs));
+    // Arcs6 的半径和线宽分属两个字段，线宽既不随原点变化也不应改变半径。
+    const record = Buffer.alloc(50);
+    record[0] = 1;
+    record.writeUInt32LE(45, 1);
+    const body = record.subarray(5);
+    body[0] = number;
+    body[2] = keepout ? 2 : 0;
+    body.writeUInt16LE(0xffff, 3);
+    body.writeInt32LE(100000, 21);
+    body.writeDoubleLE(90, 33);
+    body.writeInt32LE(width, 41);
+    parseAltiumArcs(record, [], src.arcs, null);
+    assert.deepEqual(src.arcs.map(arc => arc.widthMm), [expected, expected]);
+    assert.deepEqual(src.arcs.map(arc => arc.radiusMm), [0.254, 0.254]);
+  }
+});

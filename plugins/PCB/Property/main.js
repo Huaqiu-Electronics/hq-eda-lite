@@ -520,7 +520,7 @@ function showFootprintLeaf(leaf) {
     dimension("Length", "length");
     dimension("Width", "width");
   } else if (leaf.rect_angle != null) {
-    add("Rect angle", componentFixedText(leaf.rect_angle, 4), "rect_angle");
+    add("Rect angle", componentAngleFixedText(leaf.rect_angle, 4), "rect_angle");
     dimension("Rect height", "rect_height");
     dimension("Rect width", "rect_width");
   } else if (leaf.radius != null) {
@@ -1082,7 +1082,7 @@ function appendV4ObjectRows(rows, used, kindInfo, typed) {
     appendV4RatRows(rows, used, typed);
     return true;
   case "component":
-    appendV4RawRow(rows, "Angle", componentFixedText(fieldValue(typed, "rotation_degrees"), 4));
+    appendV4RawRow(rows, "Angle", componentAngleFixedText(fieldValue(typed, "rotation_degrees"), 4));
     // V5 component SQLite has no V4 Top/BottomFootprint Height from/to fields yet.
     appendV4RawRow(rows, "BottomFootprint Height(From)", "0.0000");
     appendV4RawRow(rows, "BottomFootprint Height(To)", "0.0000");
@@ -1114,7 +1114,7 @@ function appendV4ObjectRows(rows, used, kindInfo, typed) {
     appendV4RawRow(rows, "m_x", propertyLengthMm(componentPinCoordinateNumber(typed, "x"), 4));
     appendV4RawRow(rows, "m_y", propertyLengthMm(componentPinCoordinateNumber(typed, "y"), 4));
     appendV4Row(rows, used, "", "Layer", componentPinLayerText(typed), "layer");
-    appendV4RawRow(rows, "Angle", componentFixedText(componentPinAngleNumber(typed), 4));
+    appendV4RawRow(rows, "Angle", componentAngleFixedText(componentPinAngleNumber(typed), 4));
     return true;
   case "component_pin_detail":
     appendV4Row(rows, used, "Pin", "Number", fieldValue(typed, "pin_number"), "pin_number");
@@ -1238,7 +1238,7 @@ function appendV4ObjectRows(rows, used, kindInfo, typed) {
     if (isSlotDrillHole(typed)) {
       appendV4RawRow(rows, "Width", propertyLengthMm(drillSlotDimension(typed, "width"), 4));
       appendV4RawRow(rows, "Height", propertyLengthMm(drillSlotDimension(typed, "height"), 4));
-      appendV4RawRow(rows, "Angle", componentFixedText(fieldValue(typed, "param_rotation_deg"), 4));
+      appendV4RawRow(rows, "Angle", componentAngleFixedText(fieldValue(typed, "param_rotation_deg"), 4));
     } else {
       appendV4RawRow(rows, "Radius", propertyLengthMm(fieldValue(typed, "radius_mm"), 4));
     }
@@ -1312,7 +1312,7 @@ function appendV4ViaRows(rows, used, typed) {
   appendV4RawRow(rows, "Thermal connection", "");
   appendV4RawRow(rows, "m_x", propertyLengthMm(viaCoordinateNumber(typed, "center_x"), 4));
   appendV4RawRow(rows, "m_y", propertyLengthMm(viaCoordinateNumber(typed, "center_y"), 4));
-  appendV4RawRow(rows, "Angle", componentFixedText(firstExistingValue(typed, ["rotation_degrees", "rotation_deg"], 0), 4));
+  appendV4RawRow(rows, "Angle", componentAngleFixedText(firstExistingValue(typed, ["rotation_degrees", "rotation_deg"], 0), 4));
   const fromId = firstExistingValue(typed, ["start_layer_row_id", "layer_row_id"]);
   const toId = fieldValue(typed, "end_layer_row_id");
   appendV4Row(rows, used, "", "Layer", propertyLayerSpanText(
@@ -1348,7 +1348,7 @@ function appendV4SilkscreenRows(rows, used, typed) {
   appendV4Row(rows, used, "", "Layer", textLayerText(typed), "layer");
   appendV4RawRow(rows, "Negative", "Positive");
   appendV4RawRow(rows, "Ref-Des", firstExistingValue(typed, ["owner_reference", "text"], ""));
-  appendV4RawRow(rows, "angle", componentFixedText(fieldValue(typed, "rotation_degrees"), 4));
+  appendV4RawRow(rows, "angle", componentAngleFixedText(fieldValue(typed, "rotation_degrees"), 4));
   appendV4RawRow(rows, "font", propertyLengthMm(textHeightMm(typed), 4));
   appendV4RawRow(rows, "mirror", textMirrorText(typed));
   appendV4RawRow(rows, "type", "RefDes silk");
@@ -1358,7 +1358,7 @@ function appendV4TeardropRows(rows, used, typed) {
   appendV4Row(rows, used, "", "Layer", firstExistingValue(typed, ["layer_name", "layer_id"]), "layer");
   appendV4RawRow(rows, "Locked", truthyValue(fieldValue(typed, "is_locked")) ? "True" : "False");
   appendV4RawRow(rows, "Net", firstExistingValue(typed, ["net_name", "figure_name", "usage_raw"], ""));
-  appendV4RawRow(rows, "Teardrop angle", componentFixedText(fieldValue(typed, "rotation_deg"), 4));
+  appendV4RawRow(rows, "Teardrop angle", componentAngleFixedText(fieldValue(typed, "rotation_deg"), 4));
 }
 
 /** @brief 显示独立丝印面和器件丝印面共用的 AreaFigure 字段。 */
@@ -1385,7 +1385,7 @@ function appendV4CopperRows(rows, typed) {
     ? point.map(function (value) { return propertyLengthMm(value / DBU_PER_MM, 3); }).join(",")
     : "";
 
-  appendV4RawRow(rows, "Area", "");
+  appendV4RawRow(rows, "Area", copperAreaText(root.base || {}, intent));
   appendV4RawRow(rows, "Coordinate", coordinate);
   appendV4RawRow(rows, "Dynamic", Number(root.update_mode) === 1 || truthyValue(options.repourable) ? "True" : "False");
   appendV4RawRow(rows, "Layer", firstExistingValue(typed, ["layer_name", "layer_id"], ""));
@@ -1402,6 +1402,64 @@ function appendV4CopperRows(rows, typed) {
   const hasDeleteIsolated = firstExistingValue(options, ["delete_isolated", "removeIslands"], false);
   appendV4RawRow(rows, "Delete isolated copper", truthyValue(hasDeleteIsolated) ? "True" : "False");
   appendCopperThermalRows(rows, areaThermalOptions({ fill_options_json: options }), "copper");
+}
+
+function copperAreaText(base, intent) {
+  let area;
+  if (Number(intent.kind) === 1 && intent.radius > 0) {
+    const radius = Number(intent.radius) / DBU_PER_MM;
+    area = Math.PI * radius * radius;
+  } else if (Number(intent.kind) === 2 && intent.width > 0 && intent.height > 0) {
+    area = (intent.width / DBU_PER_MM) * (intent.height / DBU_PER_MM);
+  } else {
+    area = copperRingAreaMm2(base.outline);
+  }
+  const holes = base.holes || [];
+  if (!Array.isArray(holes)) return "";
+  for (const hole of holes) {
+    area -= copperRingAreaMm2(hole);
+  }
+  return Number.isFinite(area) && area >= 0 ? componentFixedText(area, 3) + propertyT("(sq mm)") : "";
+}
+
+function copperRingAreaMm2(ring) {
+  if (!ring || !Array.isArray(ring.points) || ring.points.length < 3) return NaN;
+  // 平移至局部原点再做叉积，避免小轮廓离板原点较远时损失精度。
+  const origin = ring.points[0];
+  function cross(start, end) {
+    if (!origin || !start || !end) return NaN;
+    return (start.x - origin.x) * (end.y - origin.y) - (start.y - origin.y) * (end.x - origin.x);
+  }
+  let twiceArea = 0;
+  const segments = ring.segments;
+  if (Array.isArray(segments) && segments.length && segments.every(s => s && (s.kind === 1 || s.kind === 2))) {
+    for (const segment of segments) {
+      twiceArea += cross(segment.start, segment.end);
+      if (segment.kind === 2) twiceArea += copperArcTwiceArea(segment);
+    }
+  } else {
+    for (let i = 1; i + 1 < ring.points.length; ++i) {
+      twiceArea += cross(ring.points[i], ring.points[i + 1]);
+    }
+  }
+  return Math.abs(twiceArea) / (2 * DBU_PER_MM * DBU_PER_MM);
+}
+
+// 弦的叉积已计入轮廓面积，此处只补圆弓形的有符号面积（两倍，平方 DBU）。
+function copperArcTwiceArea(segment) {
+  if (!segment.start || !segment.end || !segment.center) return NaN;
+  const x = segment.start.x - segment.center.x;
+  const y = segment.start.y - segment.center.y;
+  const endX = segment.end.x - segment.center.x;
+  const endY = segment.end.y - segment.center.y;
+  const direction = segment.clockwise ? -1 : 1;
+  let sweep = direction * Math.abs(segment.sweep_angle) * Math.PI / 180;
+  if (!sweep) {
+    sweep = Math.atan2(x * endY - y * endX, x * endX + y * endY);
+    if (sweep * direction <= 0) sweep += direction * 2 * Math.PI;
+  }
+  const radiusSquared = segment.radius_x > 0 ? segment.radius_x * segment.radius_x : x * x + y * y;
+  return radiusSquared * (sweep - Math.sin(sweep));
 }
 
 function appendV4AreaRows(rows, used, typed) {
@@ -1983,7 +2041,7 @@ function propertyValueText(value, field) {
     return formatLengthValue(value, field);
   }
   if (isAngleField(field)) {
-    return formatNumber(value) + " " + propertyT("deg");
+    return formatNumber(normalizedComponentAngleDegrees(value)) + " " + propertyT("deg");
   }
   if (typeof value === "object") {
     try {
@@ -2280,6 +2338,25 @@ function componentFixedText(value, digits) {
     return Number(0).toFixed(digits);
   }
   return number.toFixed(digits);
+}
+
+/**
+ * @brief 将显示角度归一到 [0, 360) 度，与 Component report 的旋转角口径一致。
+ * @param {*} value 原始角度值（度），允许为负或超过一圈。
+ * @returns {number} 归一化后的角度；非有限值按 0 度处理。
+ */
+function normalizedComponentAngleDegrees(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) {
+    return 0;
+  }
+  const normalized = ((number % 360) + 360) % 360;
+  return normalized === 0 ? 0 : normalized;
+}
+
+/** @brief 按固定小数位显示归一化后的角度（度），仅影响显示，不改动存储值。 */
+function componentAngleFixedText(value, digits) {
+  return componentFixedText(normalizedComponentAngleDegrees(value), digits);
 }
 
 function truthyValue(value) {

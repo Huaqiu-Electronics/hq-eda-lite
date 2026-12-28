@@ -3,10 +3,15 @@ import assert from "node:assert/strict";
 import { ClipperRuntime } from "../src/geometry/clipperRuntime";
 import { ClipRegionBool } from "../src/geometry/clipRegionBool";
 import { CurveMath } from "../src/geometry/curveMath";
+import { parallelGrow } from "../src/service/copper/layerCompute";
+import { unpackOffset } from "../src/board/copper/packedOffset";
 import { FullContact } from "../src/board/copper/fullContact";
-import { CopperNativeRun } from "../src/board/copper/nativeRun";
+import { CopperNativeRun, higherScanBands } from "../src/board/copper/nativeRun";
+import { OrdinaryCopper } from "../src/board/copper/ordinaryCopper";
+import { BoxIndex } from "../src/geometry/boxIndex";
 import { LocalMaterial } from "../src/geometry/localMaterial";
 import { MaterialChanges } from "../src/geometry/materialChanges";
+import { checkEngineeringOutput } from "../src/geometry/engineeringOutput";
 import type { CopperContact } from "../src/board/copper/planObjects";
 
 before(() => ClipperRuntime.load());
@@ -21,6 +26,161 @@ function via(id: string, x: number, radius = 200000, clearance = 100000): Copper
     body: [{ outer: math.circle(center, radius), holes: [] }], clearance, baseClearance: clearance,
     connection: { pattern: "full", min: 0, max: 0, width: 0, oversize: 0 }, source: {} };
 }
+
+test("Full reuses the rectangular clearance but checks each new copper plane", () => {
+  const pad = { ...via("rect", 1000000), body: rect(800000, 4800000, 400000, 400000) };
+  const full = new FullContact([pad], base, new ClipRegionBool());
+  const near = rect(1250000, 4800000, 100000, 400000);
+  assert.deepEqual(full.scan(near, "probe"), [pad]);
+  assert.deepEqual(full.scan(rect(1500000, 4800000, 100000, 400000), true), []);
+  assert.deepEqual(full.scan(near, true), [pad]);
+  assert.equal(full.calls.envelope_offset_ms, 1);
+  assert.equal(full.calls.envelope_hits, 2);
+});
+
+test("switching from track prefilter includes unscanned pads even when the plane is unchanged", () => {
+  const clip = new ClipRegionBool(), pad = via("outside", 12000000);
+  const full = new FullContact([pad], base, clip);
+  assert.deepEqual(full.scan(base, false, true), []);
+  assert.deepEqual(full.scan(base), [pad]);
+  assert.deepEqual(full.scan(base, true), []);
+});
+
+test("parallel high copper expansion matches ordered islands, surviving holes and collapsed holes", async () => {
+  const clip = new ClipRegionBool();
+  const holes = Array.from({ length: 17 }, (_, i) =>
+    math.reverseRing(rect(200000 + 500000 * i, 200000, i % 3 ? 400000 : 80000, 400000)[0].outer));
+  const source = [...rect(-3000000, 0, 500000, 500000), { outer: base[0].outer, holes },
+    ...rect(850000, 350000, 40000, 40000)];
+  for (const [delta, workers] of [[30000, 1], [50000, 3], [250000, 2]]) {
+    const result = await parallelGrow(source, 1, delta, workers);
+    assert.deepEqual(unpackOffset(result), clip.growRegions(source, delta));
+  }
+});
+
+test("high copper holes include distant X, touching heights and later consumers without changing the cache", () => {
+  const holes = Array.from({ length: 128 }, (_, i) =>
+    math.reverseRing(rect(8000000, 1000 + 2000 * i, 500, 500)[0].outer));
+  const input = [{ outer: base[0].outer, holes }];
+  const early = { minX: 0, maxX: 1000, minY: 500, maxY: 900 };
+  const late = { ...early, minY: 15500, maxY: 16000 };
+  const shared = higherScanBands(input, new BoxIndex([early, late]), 100);
+  assert.deepEqual(shared[0].holes, [holes[0], holes[7]]);
+  assert.equal(shared[0].outer, input[0].outer);
+  assert.deepEqual(higherScanBands(input, early, 100)[0].holes, [holes[0]]);
+  assert.equal(input[0].holes.length, 128);
+});
+
+test("a pad gap touching only unsafe copper cannot trigger an early rejection", () => {
+  const clip = new ClipRegionBool(), pad = via("disk", 1000000);
+  const plane = rect(1250000, 4900000, 200000, 200000);
+  const field = new OrdinaryCopper(clip, { safe: base, eroded: base, radius: 100000, guard: 6032,
+    blockers: rect(1200000, 4700000, 600000, 600000), openedBlockers: [], thermalOpenings: [], narrowSource: [] });
+  const full = new FullContact([pad], base, clip);
+  assert.deepEqual(full.scan(plane, false, false, { gapMaterial: o => field.gapMaterial(o, plane) }), []);
+  assert.equal(full.rounds, 0);
+  // 完整复核不采用预筛回调。
+  assert.deepEqual(full.scan(plane, true, false, { gapMaterial: () => [] }), [pad]);
+});
+
+test("Full opening keeps a track inside a hole for local review and skips distant islands", () => {
+  const clip = new ClipRegionBool();
+  const track: CopperContact = { ...via("track", 5000000), kind: "track",
+    body: rect(4800000, 4900000, 400000, 200000), source: { x1_mm: 5000000, y1_mm: 5000000 } };
+  const cut = rect(4000000, 4000000, 2000000, 2000000);
+  const eroded = clip.run("difference", base, cut);
+  const full = new FullContact([track], base, clip);
+  assert.equal(full.candidates(base, [], true).size, 0);
+  assert.ok(full.candidates(base, cut, true).has(track));
+  const field = new OrdinaryCopper(clip, { safe: base, eroded: [...eroded, ...rect(20000000, 0, 1000000, 1000000)],
+    radius: 100000, guard: 6032, blockers: [], openedBlockers: [], thermalOpenings: [], narrowSource: [] });
+  const local = field.trackEnvelope((plane, blockers) => full.candidates(plane, blockers, true));
+  assert.deepEqual(local, clip.growRegions(eroded, 100000));
+  assert.equal(full.scan(local, true)[0]?.id, track.id);
+});
+
+test("external pad prefilter retains a boundary connection and still audits the interior", () => {
+  const clip = new ClipRegionBool(), connected = via("crossing", -100000), distant = via("outside", -1000000);
+  const inside = via("inside", 5000000);
+  const full = new FullContact([connected, distant, inside], base, clip);
+  const field = new OrdinaryCopper(clip, { safe: base, eroded: clip.offset(base, -100000),
+    radius: 100000, guard: 6032, blockers: [], openedBlockers: [], thermalOpenings: [], narrowSource: [] });
+  assert.deepEqual(full.externalPads(), [connected, distant]);
+  const envelope = field.externalEnvelope(full.externalPads());
+  assert.deepEqual(full.scan(envelope, false, false, { externalOnly: true }), [distant]);
+  assert.deepEqual(full.scan(field.publish(), true), []);
+  assert.deepEqual(field.publish(), clip.growRegions(clip.offset(base, -100000), 100000));
+});
+
+test("Full rechecks a previous interior witness against changed copper and audits independently", () => {
+  const clip = new ClipRegionBool(), pad = via("disk", 1000000);
+  const full = new FullContact([pad], base, clip);
+  const partial = rect(1100000, 4900000, 200000, 200000);
+  assert.deepEqual(full.scan(partial), []);
+  assert.equal(full.calls.overlap_hits, 1);
+  assert.deepEqual(full.scan(partial, true), []);
+  assert.equal(full.calls.body_intersection_ms, 1);
+  assert.deepEqual(full.scan(rect(1200000, 4900000, 200000, 200000)), [pad]);
+});
+
+test("Full excludes a disk corner but checks the tangent and an overlapping edge", () => {
+  const clip = new ClipRegionBool();
+  for (const [x, y, calls] of [[1190000, 5190000, 0], [1200000, 4900000, 1], [1190000, 4900000, 1]]) {
+    const full = new FullContact([via("disk", 1000000)], base, clip);
+    const material = rect(x, y, 200000, 200000);
+    const rejected = full.scan(material, true);
+    assert.equal(full.calls.body_intersection_ms ?? 0, calls);
+    assert.equal(rejected.length, clip.run("intersection", via("disk", 1000000).body, material).length ? 0 : 1);
+  }
+});
+
+test("local intersections keep outer and hole winding separate across windows", () => {
+  const clip = new ClipRegionBool(), intersect = clip.localIntersection();
+  const ring = math.lines(Array.from({ length: 128 }, (_, i) => ({
+    x: Math.round(5000000 + 2000000 * Math.cos(i * Math.PI / 64)),
+    y: Math.round(5000000 + 2000000 * Math.sin(i * Math.PI / 64)),
+  })));
+  for (const x of [2000000, 4000000, 6000000]) {
+    const body = rect(x, 4000000, 2000000, 2000000);
+    for (const local of [[{ outer: ring, holes: [] }], [{ outer: base[0].outer, holes: [ring] }]]) {
+      assert.deepEqual(intersect(body, local), clip.run("intersection", body, local));
+    }
+  }
+});
+
+test("dense output sweep checks late crossings after switching to the spatial tree", () => {
+  const rows = Array.from({ length: 600 }, (_, i) => rect(0, i * 100, 10000, 50)[0]);
+  assert.doesNotThrow(() => checkEngineeringOutput(rows));
+  assert.throws(() => checkEngineeringOutput([...rows, ...rect(5000, 59925, 100, 100)]), /self_intersection/);
+});
+
+test("Full skips disjoint bodies but checks partial contact with the center outside", () => {
+  const clip = new ClipRegionBool();
+  const full = new FullContact([via("pad", 1000000, 200000, 100000)], base, clip);
+  assert.deepEqual(full.scan(rect(3000000, 4000000, 1000000, 2000000)), []);
+  assert.equal(full.calls.separated, 1);
+  assert.equal(full.calls.body_intersection_ms, undefined);
+  assert.deepEqual(full.scan(rect(1100000, 4000000, 1000000, 2000000), true), []);
+  assert.equal(full.calls.body_intersection_ms, 1);
+});
+
+test("layer index preserves per-zone gaps, ordering and dynamic higher copper", () => {
+  const runner = new CopperNativeRun();
+  const obstacles = Array.from({ length: 70 }, (_, i) => ({
+    curves: rect(10200000 + 1000000 * i, 4000000, 100000, 100000), clearance: 10000,
+  }));
+  const tracks = obstacles.map(o => ({ edge: o.curves[0].outer[0], radius: 30000 }));
+  const plan = { base, board: [], obstacles, tracks, minWidth: 0 };
+  const second = { ...plan, obstacles: obstacles.map(o => ({ ...o, clearance: 400000 })).reverse() };
+  const high = { id: "x", base: rect(2000000, 2000000, 200000, 200000), actual: [], clearance: 0 };
+  const run = () => runner.run({ ...second, higherCopper: [high],
+    obstacles: [...second.obstacles, { curves: high.base, clearance: 0, priorityId: high.id }] });
+  const expected = run();
+  runner.indexLayer([plan, second]);
+  const indexed = run();
+  assert.deepEqual(indexed.curves, expected.curves);
+  assert.ok(indexed.report.obstacle_candidates! < indexed.report.obstacle_total!);
+});
 
 test("incremental Full skips distant unchanged islands and matches full scans including a removed hole", () => {
   const clip = new ClipRegionBool();
@@ -48,13 +208,13 @@ test("material changes include deleted hole interiors and recover conservatively
   assert.deepEqual(changes.update([]), []);
 });
 
-test("Full origin accepts interior and closed boundary, but rejects a partial overlap", () => {
+test("Full accepts interior, closed boundary and positive-area pad-edge overlap", () => {
   const clip = new ClipRegionBool(), current = rect(500000, 0, 9500000, 10000000);
   const interior = via("1", 1000000), boundary = via("2", 500000), partial = via("3", 400000);
   const full = new FullContact([interior, boundary, partial], base, clip);
-  assert.deepEqual(full.scan(current).map(item => item.id), ["3"]);
+  assert.deepEqual(full.scan(current).map(item => item.id), []);
   assert.deepEqual(full.scan(current), []);
-  assert.equal(full.rounds, 1);
+  assert.equal(full.rounds, 0);
 });
 
 test("separated Full inside BASE stays inactive; exact tangent circle envelope is not separated", () => {
@@ -102,6 +262,39 @@ test("track interior proof avoids intersection but boundary and missed endpoints
   assert.equal(crossing.calls.track_intersection_ms, 1);
   const tangent = new FullContact([track], base, clip);
   assert.deepEqual(tangent.scan(rect(1000000, 4200000, 8000000, 100000)), [track]);
+  assert.equal(tangent.calls.track_intersection_ms, 1);
+  const hole = clip.run("difference", base, rect(500000, 3500000, 9000000, 1500000));
+  const isolated = new FullContact([track], base, clip);
+  assert.deepEqual(isolated.scan(hole), [track]);
+  assert.equal(isolated.calls.track_outside, 1);
+  assert.equal(isolated.calls.track_intersection_ms ?? 0, 0);
+});
+
+test("integer ring orientation survives large translated coordinates and cancellation", () => {
+  const clip = new ClipRegionBool();
+  for (const region of [rect(1900000000, 1800000000, 10, 2)[0],
+    rect(-2000000000, -2000000000, 4000000000, 4000000000)[0]]) {
+    const reversed = math.reverseRing(region.outer);
+    const polygon = clip.contactPolygon([{ outer: reversed, holes: [] }]);
+    assert.deepEqual(polygon[0].outer.map(e => e.a), reversed.map(e => e.a).reverse());
+  }
+});
+
+test("contact intersections retain enclosing, touching and crossing holes across repeated queries", () => {
+  const clip = new ClipRegionBool(), local = new LocalMaterial();
+  const holes = Array.from({ length: 9 }, (_, i) => rect(500000 + i * 1000000, 500000, 500000, 500000)[0]);
+  const material = clip.run("difference", base, holes);
+  for (const body of [
+    rect(600000, 600000, 100000, 100000),
+    rect(1000000, 600000, 100000, 100000),
+    rect(1700000, 600000, 400000, 100000),
+    [...rect(600000, 600000, 100000, 100000), ...rect(8300000, 600000, 400000, 100000)],
+  ]) {
+    const candidate = local.forIntersection(material, body);
+    assert.equal(candidate[0].holes.length, body.length);
+    assert.deepEqual(clip.run("intersection", body, candidate), clip.run("intersection", body, material));
+    assert.equal(material[0].holes.length, 9);
+  }
 });
 
 test("local material keeps enclosing islands and holes and matches whole material intersection", () => {
@@ -120,13 +313,13 @@ test("local material keeps enclosing islands and holes and matches whole materia
 });
 
 test("Full repair cascades from original sources and stops without mutating the plan", () => {
-  const contacts = [via("1", -100000, 200000, 400000), via("2", 400000)];
+  const contacts = [via("1", -300000, 200000, 400000), via("2", 100000)];
   const plan = { base, board: [], obstacles: [], tracks: [], minWidth: 200000, contacts };
   const original = structuredClone(plan);
   const result = new CopperNativeRun().run(plan);
   assert.equal(result.report.full_contact_rounds, 2);
   assert.equal(result.report.full_contact_rejected, 2);
-  assert.equal(math.contains(result.curves, { x: 500000, y: 5000000 }), false);
+  assert.equal(math.contains(result.curves, { x: 200000, y: 5000000 }), false);
   assert.equal(math.contains(result.curves, { x: 2000000, y: 5000000 }), true);
   assert.deepEqual(plan, original);
 });

@@ -242,7 +242,9 @@ test("POST /api/sch/wire places wire via HTTP session", async () => {
     assert.equal(body.wire.net, "HTTP_WIRE");
     assert.equal(body.wire.start.x, 400);
     assert.equal(body.wire.start.y, -100);
-    assert.equal(countSchWires(work, "PAGE1", "SCHEMATIC1"), before + 1);
+    assert.equal(countSchWires(work, "PAGE1", "SCHEMATIC1"), before);
+    const query = await fetch("http://127.0.0.1:" + port + "/api/sch/wires?session=" + sid + "&net=HTTP_WIRE");
+    assert.equal((await query.json()).wires.length, 1);
   } finally {
     if (sessions.currentId) sessions.close(sessions.currentId);
     await new Promise<void>((resolve, reject) =>
@@ -370,7 +372,7 @@ test("POST /api/sch/wire broadcasts scene.reload on SCH SSE", async () => {
       reject(e);
     });
 
-    // 等 hello 后再写盘，避免竞态丢事件
+    // 等 hello 后再编辑，避免竞态丢事件
     setTimeout(() => {
       void fetch("http://127.0.0.1:" + port + "/api/sch/wire", {
         method: "POST",

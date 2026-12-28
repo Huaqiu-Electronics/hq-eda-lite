@@ -34,6 +34,52 @@ function plan(p: CopperThermal = pad()): CopperPlan {
   return { base: rect(0, 0, 4000000, 4000000), board: [], tracks: [], obstacles: [], minWidth: 200000, thermals: [p] };
 }
 
+test("thermal window filtering preserves enclosing and crossing obstacles in input order", () => {
+  const geometry = new ThermalGeometry(new ClipRegionBool());
+  const near = [...rect(0, 0, 4000000, 4000000), ...rect(0, 2000000, 6000000, 100000)];
+  const far = Array.from({length: 128}, (_, i) => rect(8000000 + i * 5000, 0, 1000, 1000)[0]);
+  assert.deepEqual(geometry.nearWindows([pad()], 200000, [near[0], ...far, near[1]]), near);
+});
+
+test("separated windows share a large contour and preserve individual thermal landings", () => {
+  const clip = new ClipRegionBool(), geometry = new ThermalGeometry(clip);
+  const outer = math.lines(Array.from({ length: 640 }, (_, i) => ({
+    x: Math.round(10000000 * Math.cos(i * Math.PI / 320)),
+    y: Math.round(10000000 * Math.sin(i * Math.PI / 320)),
+  })));
+  const material = [{ outer, holes: [] }];
+  const pads = [-4000000, 4000000].map(x => {
+    const center = { x, y: 0 };
+    return pad({ id: String(x), center, body: [{ outer: math.circle(center, 500000), holes: [] }] });
+  });
+  const counts: Record<string, number> = {};
+  const both = geometry.generate(pads, material, material, 200000, undefined, {}, counts);
+  const separate = pads.map(p => geometry.generate([p], material, material, 200000));
+  assert.equal(counts.window_clips_saved, 2);
+  assert.deepEqual(both.report, separate.flatMap(s => s.report));
+  assert.equal(counts.additions, both.additions.length);
+  assert.deepEqual(both.additions, separate.flatMap(s => s.additions));
+  assert.deepEqual(both.curves, clip.run("union", material, both.additions));
+  assert.ok(both.roots.length > 0);
+  assert.deepEqual(both.roots, separate.flatMap(s => s.roots));
+});
+
+test("initial publication reuse requires a Full center strictly inside ordinary copper", () => {
+  const run = (x: number) => {
+    const center = { x, y: 2000000 };
+    return new CopperNativeRun().run({ ...plan(), contacts: [{
+      id: "via", layer: 0, net: 1, kind: "via", center, source: {},
+      body: [{ outer: math.circle(center, 50000), holes: [] }],
+      clearance: 100000, baseClearance: 100000,
+      connection: { pattern: "full", min: 0, max: 0, width: 0, oversize: 0 },
+    }] });
+  };
+  const inside = run(500000);
+  assert.equal(inside.report.full_predicate_calls?.initial_publication_reused, 1);
+  assert.deepEqual(inside.curves, new CopperNativeRun().run(plan()).curves);
+  assert.equal(run(2000000).report.full_predicate_calls?.initial_publication_reused, 0);
+});
+
 test("thermal body is excluded from ACTUAL while full-width bridges and ordinary copper remain", () => {
   const result = new CopperNativeRun().run(plan());
   assert.equal(math.contains(result.curves, { x: 2000000, y: 2000000 }), false);
@@ -76,6 +122,25 @@ test("group minimum retracts all bridges; maximum limits selected directions", (
   assert.equal(limited.report.thermal[0].count, 1);
   assert.equal(math.contains(limited.curves, { x: 2600000, y: 2000000 }), true);
   assert.equal(math.contains(limited.curves, { x: 2000000, y: 2600000 }), false);
+});
+
+test("each thermal bridge avoids the same-net isolation of neighboring thermal pads", () => {
+  const make = (id: string, y: number): CopperThermal => {
+    const center = { x: 2000000, y };
+    return {
+      id, center, body: rect(center.x - 875000, center.y - 225000, 1750000, 450000),
+      shape: { x: center.x, y: center.y, w: 1750000, h: 450000, angle: 0, shape: "rect" },
+      w: 1750000, h: 450000, gap: 200000, width: 500000, angle: 0,
+      pattern: "ortho", min: 0, max: 4,
+    };
+  };
+  const upper = make("71", 2000000), lower = make("72", 2650000);
+  const input = { ...plan(upper), thermals: [upper, lower] };
+  const result = new CopperNativeRun().run(input);
+  assert.deepEqual(result.report.thermal.map(row => [row.source, row.count]), [["71", 1], ["72", 1]]);
+  // 两焊盘净距恰为 0.2 mm；0.5 mm 横桥比 0.45 mm 焊盘每侧宽 0.025 mm，必须被相邻隔离区否决。
+  assert.equal(math.contains(result.curves, { x: 2600000, y: 2250000 }), false);
+  assert.equal(math.contains(result.curves, { x: 2600000, y: 2400000 }), false);
 });
 
 test("final bridge landings root ordinary islands without re-closing after island filtering", () => {

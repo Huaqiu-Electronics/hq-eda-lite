@@ -53,6 +53,12 @@ let gLeftPanelSetDataBatch = null;
 let gVisSetDataBenchDone = false;
 /** 下次层表重查时强制整树替换（击败 tree-view 在稳定 node-key 下缓存旧 title）。 */
 let gForceLayerTreeReload = false;
+/** 显示方案快照：键为下拉名称，值为导入/保存时的层显示 JSON；切换方案才写回界面。 */
+let gLayerAppearanceSchemes = {};
+/** 当前已应用到层显示界面的方案名；不能读页面 selectedLayerSetIndex，picker 会先改选中项再发事件。 */
+let gActiveLayerSetName = "Default";
+/** 正在把方案写回 LayerSchema 时置位，避免切换过程中的二次刷新互相覆盖。 */
+let gApplyingLayerAppearanceScheme = false;
 // 当前面板的工作层由绑定主窗确认。SQL 仍提供层树，首个快照前也提供初始工作层。
 const layerBinding = {
   windowName: "", target: "", workspaceId: "", revision: 0,
@@ -394,7 +400,7 @@ function layerTreeFromQueryRows(rows) {
       selectable: selectable,
       color: String(row.color || "#ffffff"),
       alpha: Number(row.alpha) || 255,
-      fillMode: String(row.fill_method || "solid"),
+      fillMode: appearanceFillMode(row.fill_method, "solid"),
       fillAngle: Number(row.fill_angle) || 0,
       fillPitch: Number(row.fill_pitch) || 5,
       fillWidth: Number(row.fill_width) || 1,
@@ -963,7 +969,7 @@ function viewTreeFromQueryRows(rows) {
       continue;
     }
     var visible = boolFromSql(row.visible);
-    var fillMode = String(row.fill_method || "solid").trim().toLowerCase() || "solid";
+    var fillMode = appearanceFillMode(row.fill_method, "solid");
     var node = {
       id: viewId,
       viewType: Number(row.view_type) || 0,
@@ -971,7 +977,8 @@ function viewTreeFromQueryRows(rows) {
       kind: "view",
       visible: visible,
       color: String(row.color || "#ffffff"),
-      alpha: Number(row.alpha) || 255,
+      // 全透明是有效值，重新读取显示项时保留零。
+      alpha: row.alpha == null || row.alpha === "" ? 255 : Number(row.alpha),
       outline: fillMode === "outline",
       fillMode: fillMode,
       fillAngle: Number(row.fill_angle) || 0,
@@ -1356,6 +1363,11 @@ function installWorkspaceRebindRefresh(runtime) {
           };
         }
         invalidateLayerQueries();
+        // 换板开始即丢弃旧方案快照，避免套到新工程。
+        if (phase === "begin") {
+          gLayerAppearanceSchemes = {};
+          gActiveLayerSetName = "Default";
+        }
       }
     } catch (e) {
       phase = "";
@@ -1377,31 +1389,96 @@ function installWorkspaceRebindRefresh(runtime) {
 }
 
 /**
- * 把命名结果写回左侧 dock 的 Layer sets 下拉框：重名直接选中，否则追加并选中。
+ * 读取左侧面板当前显示方案名称列表。
+ * @returns {Array<string>} 下拉框中的方案名，缺省至少含 Default。
  */
-function applyLayerSetName(name) {
+function listPanelLayerSets() {
   var container = gLeftPanelContainer;
-  var trimmed = String(name || "").trim();
-  if (!trimmed || !container || container.closed || !container.data) {
-    return;
-  }
-  var src = container.data.layerSets;
+  var src = container && container.data ? container.data.layerSets : null;
   var sets = [];
   if (src && typeof src === "object" && typeof src.length === "number") {
     for (var i = 0; i < src.length; i++) {
-      sets.push(String(src[i]));
+      var item = String(src[i] || "").trim();
+      if (item) {
+        sets.push(item);
+      }
     }
   }
+  if (!sets.length) {
+    sets.push("Default");
+  }
+  return sets;
+}
+
+/**
+ * 读取下拉框当前选中的显示方案名。
+ * @returns {string} 当前方案名；面板未就绪时回退 Default。
+ */
+function currentPanelLayerSetName() {
+  var container = gLeftPanelContainer;
+  var sets = listPanelLayerSets();
+  var idx = 0;
+  if (container && container.data) {
+    idx = Number(container.data.selectedLayerSetIndex);
+    if (!isFinite(idx) || idx < 0) {
+      idx = 0;
+    }
+  }
+  return sets[idx] || sets[0] || "Default";
+}
+
+/**
+ * 把方案名写入下拉列表；导入时只追加不改选中项，避免立刻刷新层显示。
+ * @param {string} name 方案名。
+ * @param {boolean} select 为 true 时选中该方案。
+ * @param {string} status 写入后的状态栏文案。
+ * @returns {boolean} 面板可写时为 true。
+ */
+function writeLayerSetDropdown(name, select, status) {
+  var container = gLeftPanelContainer;
+  var trimmed = String(name || "").trim();
+  if (!trimmed || !container || container.closed || !container.data) {
+    return false;
+  }
+  var sets = listPanelLayerSets();
   var idx = sets.indexOf(trimmed);
   if (idx < 0) {
     sets.push(trimmed);
     idx = sets.length - 1;
   }
-  container.setData({
-    layerSets: sets,
-    selectedLayerSetIndex: String(idx),
-    status: "Layer set saved -> " + trimmed,
-  });
+  var patch = { layerSets: sets };
+  if (select) {
+    patch.selectedLayerSetIndex = String(idx);
+    gActiveLayerSetName = trimmed;
+  }
+  if (status) {
+    patch.status = String(status);
+  }
+  container.setData(patch);
+  return true;
+}
+
+/**
+ * 保存当前显示为命名方案：先快照再选中，界面保持当前层显示。
+ * @param {string} name 用户输入的方案名。
+ * @returns {void}
+ */
+function applyLayerSetName(name) {
+  var trimmed = String(name || "").trim();
+  if (!trimmed) {
+    return;
+  }
+  captureCurrentAppearance(
+    gRuntime,
+    function (payload) {
+      payload.name = trimmed;
+      gLayerAppearanceSchemes[trimmed] = payload;
+      writeLayerSetDropdown(trimmed, true, "Layer set saved -> " + trimmed);
+    },
+    function () {
+      setLeftPanelStatus("statusSaveDialogUnavailable", "Save dialog unavailable");
+    }
+  );
 }
 
 /**
@@ -1797,7 +1874,11 @@ function updateTreeNodeStyle(nodes, targetId, style) {
     }
     if (String(node.id || "") === targetId) {
       node.color = String(style.color || node.color || "");
-      node.alpha = Number(style.alpha) || Number(node.alpha) || 0;
+      if (node.kind === "view" && style.alpha != null && isFinite(Number(style.alpha))) {
+        node.alpha = Number(style.alpha);
+      } else {
+        node.alpha = Number(style.alpha) || Number(node.alpha) || 0;
+      }
       node.fillMode = String(style.mode || node.fillMode || "solid");
       node.fillAngle = Number(style.angle) || 0;
       node.fillPitch = Math.max(1, Number(style.pitch) || 5);
@@ -2130,7 +2211,7 @@ function applyFillStyle(style, target) {
           width: width,
         });
       } else if (scope === "view" && targetId) {
-        setViewDisplay(targetId, {
+        return setViewDisplay(targetId, {
           color: String(cfg.color || ""),
           alpha: Number(cfg.alpha),
           mode: mode,
@@ -2142,6 +2223,8 @@ function applyFillStyle(style, target) {
       return;
     }
   }
+  // 对象被移除时不能将其样式误用到所有图层。
+  if (targetId && targetInfo.scope === "view") return 1;
   var allTree = listFromMaybeArray(container.data.layerTree);
   updateAllTreeNodeStyles(allTree, {
     mode: mode,
@@ -2181,7 +2264,7 @@ function applyFillStyle(style, target) {
 /**
  * 打开独立取色对话框，并返回在用户确认或取消时完成的 thenable。
  */
-function openColorPickDialog(runtime, currentColor) {
+function openColorPickDialog(runtime, currentColor, rgbOnly) {
   var colorDialogTitle =
     gLeftPanelContainer && gLeftPanelContainer.data
       ? String(gLeftPanelContainer.data.colorDialogTitle || "Select Color")
@@ -2191,7 +2274,7 @@ function openColorPickDialog(runtime, currentColor) {
       ? runtime.chooseColor({
           title: colorDialogTitle,
           color: String(currentColor || "#ffffff"),
-          showAlphaChannel: true,
+          showAlphaChannel: !rgbOnly,
         })
       : { ok: false, cancel: true, color: "" };
   // WebView chooseColor 可能返回 thenable；桌面为同步 {ok,color}。
@@ -2233,6 +2316,12 @@ function openFillStyleDialog(runtime, options) {
   var opts = options && typeof options === "object" ? options : {};
   var compact = !!opts.compact;
   var target = opts.target && typeof opts.target === "object" ? opts.target : null;
+  // 右键事件中的节点来自树控件代理。按当前工程的最新快照恢复样式。
+  var workspaceId = layerBinding.workspaceId;
+  if (target && target.scope === "view" && gLeftPanelContainer && gLeftPanelContainer.data) {
+    var latest = findTreeNodeById(gLeftPanelContainer.data.viewTree, target.id);
+    if (latest) target = Object.assign({}, target, latest);
+  }
   var current = target && target.id
     ? {
         mode: target.fillMode,
@@ -2245,8 +2334,21 @@ function openFillStyleDialog(runtime, options) {
     : gLeftPanelContainer && gLeftPanelContainer.data
     ? gLeftPanelContainer.data.fillStyleConfig || {}
     : {};
+  // 按工程返回的显示项分组和顺序区分编辑权限，不依赖翻译、展开状态或图层名称。
+  var group = !compact && target && target.scope === "view" && gLeftPanelContainer &&
+    listFromMaybeArray(gLeftPanelContainer.data.viewTree).find(function (item) {
+      return item && !!findTreeNodeById(item.children, target.id);
+    });
+  var objectsOnly = group && group.topViewType === 0;
+  var system = group && (group.topViewType === 1 || group.topViewType === 2);
+  // System Text 末三项仅开放不透明度，颜色沿用工程值。
+  var opacityOnly = system && group.topViewType === 2 &&
+    listFromMaybeArray(group.children).slice(-3).some(function (node) { return node.id === target.id; });
+  var originalAlpha = current.alpha == null ? 255 : Number(current.alpha);
+  var opacity = alpha255ToUiPercent(originalAlpha);
   var showOutlineSolid = !compact;
   var currentMode = String(current.mode || "line");
+  if (objectsOnly && currentMode !== "outline") currentMode = "solid";
   if (!showOutlineSolid && currentMode !== "line" && currentMode !== "hatch") {
     currentMode = "line";
   }
@@ -2291,16 +2393,54 @@ function openFillStyleDialog(runtime, options) {
     widthIndex: String(widthIndex >= 0 ? widthIndex : 0),
     widthValue: String(Number(current.width) || 1),
   };
+  if (system) {
+    modalCtx.colorValue = normalizeLayerColorArg(current.color, originalAlpha).color;
+    modalCtx.allowColor = !opacityOnly;
+    modalCtx.colorDialogTitle = gLeftPanelContainer.data.colorDialogTitle || "Select Color";
+  }
   var r = runtime.showMPModal(
-    compact ? FILL_STYLE_COMPACT_BUNDLE : FILL_STYLE_BUNDLE,
+    system ? (opacityOnly ? "system_opacity" : "system_color") :
+      compact ? FILL_STYLE_COMPACT_BUNDLE : objectsOnly ? "fill_style_objects" : FILL_STYLE_BUNDLE,
     {
       confirmFillStyle: function (style) {
         var payload = style && typeof style === "object" ? Object.assign({}, style) : {};
-        payload.alpha = uiPercentToAlpha255(payload.alpha);
-        applyFillStyle(payload, target);
+        if (objectsOnly || system) {
+          // 系统项没有填充编辑器，保留原参数。分离 RGB 与滑块，防止旧 ARGB 覆盖新透明度。
+          if (system) {
+            payload.mode = current.mode;
+            payload.angle = current.angle;
+            payload.pitch = current.pitch;
+            payload.width = current.width;
+          }
+          var rgb = system && !opacityOnly ? payload.color : current.color;
+          payload.color = normalizeLayerColorArg(rgb, originalAlpha).color;
+          var percent = Number(payload.alpha);
+          payload.alpha = !isFinite(percent) || percent === opacity
+            ? originalAlpha : uiPercentToAlpha255(Math.max(0, Math.min(100, percent)));
+        } else {
+          payload.alpha = uiPercentToAlpha255(payload.alpha);
+        }
+        if (!objectsOnly && !system) {
+          applyFillStyle(payload, target);
+          return;
+        }
+        // 等命令结束后读取工程值，防止界面临时值被误认为已保存。
+        if (layerBinding.switching || workspaceId !== layerBinding.workspaceId) return { ok: false };
+        return Promise.resolve(applyFillStyle(payload, target)).then(function (rc) {
+          if (Number(rc) !== 0 || layerBinding.switching || workspaceId !== layerBinding.workspaceId)
+            return { ok: false };
+          return runtime.query(SQL_VIEW_OPTIONS).then(function (ds) {
+            if (layerBinding.switching || workspaceId !== layerBinding.workspaceId) return { ok: false };
+            var row = queryRowsAsObjects(ds).find(function (item) { return item.view_id === target.id; });
+            if (!row) return { ok: false };
+            // 使用服务返回的 alpha 和填充模式刷新面板，后续右键沿用该工程的值。
+            applyViewOptionsQueryResult(ds);
+            return { ok: Number(row.alpha) === payload.alpha && String(row.fill_method).toLowerCase() === payload.mode };
+          });
+        });
       },
       pickColor: function (_index, currentColor) {
-        return openColorPickDialog(runtime, currentColor);
+        return openColorPickDialog(runtime, currentColor, system);
       },
     },
     modalCtx
@@ -2312,10 +2452,565 @@ function openFillStyleDialog(runtime, options) {
   return Number(r.dialogId) || 0;
 }
 
+/**
+ * 把面板状态栏写成指定 i18n 键对应文案。
+ * @param {string} key 页面 data / i18n 键。
+ * @param {string} fallback 键缺失时的英文回退。
+ * @returns {void}
+ */
+function setLeftPanelStatus(key, fallback) {
+  var container = gLeftPanelContainer;
+  if (!container || container.closed || typeof container.setData !== "function") {
+    return;
+  }
+  var data = container.data || {};
+  var text = data[key] != null && String(data[key]).length ? String(data[key]) : String(fallback || "");
+  container.setData({ status: text });
+}
+
+/**
+ * 规范化层/视图填充模式，只保留 layer_schema.display 可写回的标签。
+ * @param {*} mode 原始填充标签；隐藏层查询应已给出隐藏前模式，不再依赖 invisible。
+ * @param {string} fallback 非法时使用的模式。
+ * @returns {string} outline|solid|line|hatch
+ */
+function appearanceFillMode(mode, fallback) {
+  var m = String(mode || "").trim().toLowerCase();
+  // 边框填充必须原样保留，不能在快照阶段改成 solid。
+  if (m === "outline" || m === "solid" || m === "line" || m === "hatch") {
+    return m;
+  }
+  var fb = String(fallback || "solid").trim().toLowerCase();
+  if (fb === "outline" || fb === "solid" || fb === "line" || fb === "hatch") {
+    return fb;
+  }
+  return "solid";
+}
+
+/**
+ * 从 chooseFile 结果取首个绝对路径。
+ * @param {*} picked chooseFile 返回对象。
+ * @returns {string} 绝对路径；取消或失败时为空串。
+ */
+function firstChosenFilePath(picked) {
+  var files = picked && picked.files ? picked.files : [];
+  if (!files || typeof files.length !== "number" || files.length < 1) {
+    return "";
+  }
+  var first = files[0] || {};
+  return String(first.path || "").trim();
+}
+
+/**
+ * 读取用户选中的 UTF-8 文本。
+ * @param {*} runtime 插件 runtime。
+ * @param {string} path 绝对路径。
+ * @returns {string} 文件内容；失败为空串。
+ */
+function readAppearanceFile(runtime, path) {
+  var rt = runtime || gRuntime;
+  // 用户选择的绝对路径须走 readFile；带超时接口只解析插件根内相对路径。
+  if (!rt || typeof rt.readFile !== "function") {
+    return "";
+  }
+  return String(rt.readFile(path) || "");
+}
+
+/**
+ * 解析导入文件中的布尔开关。
+ * @param {*} value JSON 中的 visible/selectable。
+ * @param {boolean} fallback 字段缺失时的默认值。
+ * @returns {boolean} 解析后的开关。
+ */
+function appearanceFlag(value, fallback) {
+  if (value === undefined || value === null || value === "") {
+    return !!fallback;
+  }
+  if (value === false || value === 0) {
+    return false;
+  }
+  return boolFromSql(value) || value === true;
+}
+
+/**
+ * 按顺序执行导入写回任务，避免 cmdlet 并发踩同一层配置。
+ * @param {Array<Function>} jobs 每项返回 thenable 或同步结果。
+ * @param {number} index 当前任务下标。
+ * @param {Function} onDone 全部成功回调。
+ * @param {Function} onFail 任一项失败回调。
+ * @returns {void}
+ */
+function runAppearanceJobs(jobs, index, onDone, onFail) {
+  if (index >= jobs.length) {
+    onDone();
+    return;
+  }
+  var result;
+  try {
+    result = jobs[index]();
+  } catch (err) {
+    onFail(err);
+    return;
+  }
+  var next = function (rc) {
+    if (rc != null && Number(rc) !== 0) {
+      onFail(rc);
+      return;
+    }
+    runAppearanceJobs(jobs, index + 1, onDone, onFail);
+  };
+  if (result && typeof result.then === "function") {
+    result.then(next, onFail);
+    return;
+  }
+  next(result);
+}
+
+/**
+ * 判断对象是否为可保存的层显示方案。
+ * @param {*} payload 导入或快照对象。
+ * @returns {boolean} 含 layers 列表时为 true。
+ */
+function isAppearancePayload(payload) {
+  return !!(payload && typeof payload === "object" && payload.layers && typeof payload.layers.length === "number");
+}
+
+/**
+ * 从文件路径取出不含扩展名的方案名。
+ * @param {string} path 绝对路径。
+ * @returns {string} 文件主名；无法解析时为空串。
+ */
+function appearanceSchemeNameFromPath(path) {
+  var base = String(path || "").replace(/\\/g, "/").split("/").pop() || "";
+  return base.replace(/\.json$/i, "").trim();
+}
+
+/**
+ * 导入方案名：优先 JSON 的 name，否则用文件主名。
+ * @param {*} payload 已解析 JSON。
+ * @param {string} path 源文件路径。
+ * @returns {string} 非空方案名；都缺失时为空串。
+ */
+function resolveImportedSchemeName(payload, path) {
+  var fileName = appearanceSchemeNameFromPath(path);
+  var named = payload && payload.name != null ? String(payload.name).trim() : "";
+  // 导出若仍写 Default，多次导入会互相覆盖；此时改用文件主名区分方案。
+  if (named && named !== "Default") {
+    return named;
+  }
+  if (fileName) {
+    return fileName;
+  }
+  return named || "Default";
+}
+
+/**
+ * 把当前查询结果编成层显示方案快照。
+ * @param {*} layerDs 层表查询结果。
+ * @param {*} viewDs 显示项查询结果。
+ * @param {*} grayDs 灰度查询结果。
+ * @param {string} name 方案名。
+ * @returns {object} 可写入下拉方案库的 JSON 对象。
+ */
+function buildAppearancePayload(layerDs, viewDs, grayDs, name) {
+  var layerRows = queryRowsAsObjects(layerDs);
+  var viewRows = queryRowsAsObjects(viewDs);
+  var grayRows = queryRowsAsObjects(grayDs);
+  var payload = {
+    format: "pcb.layer_appearance",
+    version: 1,
+    name: String(name || currentPanelLayerSetName() || "Default"),
+    viewGray: grayRows.length ? boolFromSql(grayRows[0].grayscale) : false,
+    layers: [],
+    views: [],
+  };
+  for (var i = 0; i < layerRows.length; i++) {
+    var row = layerRows[i] || {};
+    var layerId = String(row.layer_id || "").trim();
+    if (!layerId) {
+      continue;
+    }
+    payload.layers.push({
+      id: layerId,
+      visible: boolFromSql(row.visible),
+      selectable: boolFromSql(row.selectable),
+      color: String(row.color || "#ffffff"),
+      alpha: Number(row.alpha) || 255,
+      fillMode: appearanceFillMode(row.fill_method, "solid"),
+      fillAngle: Number(row.fill_angle) || 0,
+      fillPitch: Math.max(1, Number(row.fill_pitch) || 5),
+      fillWidth: Math.max(1, Number(row.fill_width) || 1),
+    });
+  }
+  for (var v = 0; v < viewRows.length; v++) {
+    var view = viewRows[v] || {};
+    var viewId = String(view.view_id || "").trim();
+    if (!viewId) {
+      continue;
+    }
+    payload.views.push({
+      id: viewId,
+      visible: boolFromSql(view.visible),
+      color: String(view.color || "#ffffff"),
+      alpha: Number(view.alpha) || 255,
+      fillMode: appearanceFillMode(view.fill_method, "solid"),
+      fillAngle: Number(view.fill_angle) || 0,
+      fillPitch: Math.max(1, Number(view.fill_pitch) || 5),
+      fillWidth: Math.max(1, Number(view.fill_width) || 1),
+    });
+  }
+  return payload;
+}
+
+/**
+ * 若 Default 尚无快照，把当前层显示记为 Default。
+ * @param {*} runtime 插件 runtime。
+ * @returns {void}
+ */
+function rememberDefaultAppearance(runtime) {
+  if (gLayerAppearanceSchemes.Default) {
+    return;
+  }
+  captureCurrentAppearance(
+    runtime,
+    function (payload) {
+      if (!gLayerAppearanceSchemes.Default) {
+        payload.name = "Default";
+        gLayerAppearanceSchemes.Default = payload;
+      }
+    },
+    function () {}
+  );
+}
+
+/**
+ * 查询当前工程层显示并生成方案快照。
+ * @param {*} runtime 插件 runtime。
+ * @param {Function} onOk 成功回调，参数为方案对象。
+ * @param {Function} onFail 查询失败回调。
+ * @returns {void}
+ */
+function captureCurrentAppearance(runtime, onOk, onFail) {
+  var rt = runtime || gRuntime;
+  if (!rt || typeof rt.query !== "function") {
+    if (typeof onFail === "function") {
+      onFail("query unavailable");
+    }
+    return;
+  }
+  // runtime.query 是桥接 thenable，沿用嵌套 then，避免 QJSEngine 下 Promise 不回调。
+  whenLeftPanelQueriesReady(
+    rt,
+    function (layerDs, viewDs, grayDs) {
+      if (typeof onOk === "function") {
+        onOk(buildAppearancePayload(layerDs, viewDs, grayDs, gActiveLayerSetName || currentPanelLayerSetName()));
+      }
+    },
+    onFail
+  );
+}
+
+/**
+ * 把方案快照写回当前工程 LayerSchema；仅在切换显示方案时调用。
+ * @param {*} runtime 插件 runtime。
+ * @param {object} payload 已存储的方案。
+ * @param {Function} onOk 写回并刷新面板后的成功回调。
+ * @param {Function} onFail 查询或写回失败回调。
+ * @returns {void}
+ */
+function applyAppearancePayload(runtime, payload, onOk, onFail) {
+  var rt = runtime || gRuntime;
+  var fail = typeof onFail === "function" ? onFail : function () {};
+  if (!rt || typeof rt.query !== "function" || !isAppearancePayload(payload)) {
+    fail("invalid appearance");
+    return;
+  }
+  rt.query(SQL_LAYER_SCHEMA_LAYERS).then(
+    function (layerDs) {
+      rt.query(SQL_VIEW_OPTIONS).then(
+        function (viewDs) {
+          var currentLayers = {};
+          var layerRows = queryRowsAsObjects(layerDs);
+          for (var i = 0; i < layerRows.length; i++) {
+            var lid = String((layerRows[i] && layerRows[i].layer_id) || "").trim();
+            if (lid) {
+              currentLayers[lid] = true;
+            }
+          }
+          var currentViews = {};
+          var viewRows = queryRowsAsObjects(viewDs);
+          for (var v = 0; v < viewRows.length; v++) {
+            var vid = String((viewRows[v] && viewRows[v].view_id) || "").trim();
+            if (vid) {
+              currentViews[vid] = true;
+            }
+          }
+          var jobs = [];
+          for (var li = 0; li < payload.layers.length; li++) {
+            (function (item) {
+              var id = String((item && item.id) || "").trim();
+              if (!id || !currentLayers[id]) {
+                return;
+              }
+              // 先写颜色/填充，再写显隐和可选，避免 display 覆盖隐藏态。
+              jobs.push(function () {
+                return setLayerDisplay(id, {
+                  color: String(item.color || "#ffffff"),
+                  alpha: item.alpha,
+                  mode: appearanceFillMode(item.fillMode, "solid"),
+                  angle: item.fillAngle,
+                  pitch: item.fillPitch,
+                  width: item.fillWidth,
+                });
+              });
+              jobs.push(function () {
+                return executeLayerCommand(
+                  rt,
+                  "layer_schema.visible " + id + " " + (appearanceFlag(item.visible, true) ? "1" : "0") + " perm"
+                );
+              });
+              jobs.push(function () {
+                return executeLayerCommand(
+                  rt,
+                  "layer_schema.selectable " + id + " " + (appearanceFlag(item.selectable, true) ? "1" : "0") + " perm"
+                );
+              });
+            })(payload.layers[li] || {});
+          }
+          var views = payload.views && typeof payload.views.length === "number" ? payload.views : [];
+          for (var vi = 0; vi < views.length; vi++) {
+            (function (item) {
+              var id = String((item && item.id) || "").trim();
+              if (!id || !currentViews[id]) {
+                return;
+              }
+              jobs.push(function () {
+                return setViewDisplay(id, {
+                  color: String(item.color || "#ffffff"),
+                  alpha: item.alpha,
+                  mode: appearanceFillMode(item.fillMode, "solid"),
+                  angle: item.fillAngle,
+                  pitch: item.fillPitch,
+                  width: item.fillWidth,
+                });
+              });
+              jobs.push(function () {
+                return setViewVisible(id, appearanceFlag(item.visible, true));
+              });
+            })(views[vi] || {});
+          }
+          if (payload.viewGray === true || payload.viewGray === false) {
+            jobs.push(function () {
+              return setViewGray(payload.viewGray === true);
+            });
+          }
+          if (!jobs.length) {
+            fail("no matching layers");
+            return;
+          }
+          runAppearanceJobs(
+            jobs,
+            0,
+            function () {
+              gForceLayerTreeReload = true;
+              reloadLeftPanelDataFromQuery(rt);
+              if (typeof onOk === "function") {
+                onOk();
+              }
+            },
+            function (err) {
+              gForceLayerTreeReload = true;
+              reloadLeftPanelDataFromQuery(rt);
+              fail(err);
+            }
+          );
+        },
+        fail
+      );
+    },
+    fail
+  );
+}
+
+/**
+ * 切换显示方案：先记住离开前的当前显示，再把目标方案写回层显示界面。
+ * @param {string} name 目标方案名。
+ * @param {string} previousName 切换前的方案名；页面已改选中项时必须传入。
+ * @returns {void}
+ */
+function applyLayerSetScheme(name, previousName) {
+  var trimmed = String(name || "").trim();
+  var rt = gRuntime;
+  if (!trimmed || gApplyingLayerAppearanceScheme) {
+    return;
+  }
+  // picker 会先把 selectedLayerSetIndex 写成新值，上一方案只能用插件内记录。
+  var previous = String(gActiveLayerSetName || previousName || "").trim() || "Default";
+  if (previous === trimmed) {
+    return;
+  }
+  gApplyingLayerAppearanceScheme = true;
+  var startApply = function () {
+    var payload = gLayerAppearanceSchemes[trimmed];
+    if (!payload) {
+      // 尚未保存过的方案名保持当前界面，只更新下拉选中项。
+      writeLayerSetDropdown(trimmed, true, "Layer set -> " + trimmed);
+      gApplyingLayerAppearanceScheme = false;
+      return;
+    }
+    applyAppearancePayload(
+      rt,
+      payload,
+      function () {
+        writeLayerSetDropdown(trimmed, true, "Layer set -> " + trimmed);
+        gApplyingLayerAppearanceScheme = false;
+      },
+      function () {
+        writeLayerSetDropdown(previous, true, "");
+        setLeftPanelStatus("statusImportLayerSetFail", "Import layer appearance failed");
+        gApplyingLayerAppearanceScheme = false;
+      }
+    );
+  };
+  // 离开当前方案前先快照，切回去时才能恢复用户刚才看到的层显示。
+  captureCurrentAppearance(
+    rt,
+    function (payload) {
+      payload.name = previous;
+      gLayerAppearanceSchemes[previous] = payload;
+      startApply();
+    },
+    function () {
+      startApply();
+    }
+  );
+}
+
+/**
+ * 导出当前工程层显示（层树 + 显示项 + 灰度）为 JSON。
+ * @param {*} runtime 插件 runtime。
+ * @returns {void}
+ */
+function exportLayerAppearance(runtime) {
+  var rt = runtime || gRuntime;
+  if (!rt || typeof rt.query !== "function" || typeof rt.chooseFile !== "function") {
+    setLeftPanelStatus("statusExportLayerSetFail", "Export layer appearance failed");
+    return;
+  }
+  if (typeof rt.writeFile !== "function") {
+    setLeftPanelStatus("statusExportLayerSetFail", "Export layer appearance failed");
+    return;
+  }
+  captureCurrentAppearance(
+    rt,
+    function (payload) {
+      var picked = rt.chooseFile({
+        title: "Export Layer Appearance",
+        accept: ".json",
+        mode: "save",
+        multiple: false,
+      }) || {};
+      if (!picked.ok) {
+        setLeftPanelStatus("statusLayerSetCancelled", "Layer appearance file cancelled");
+        return;
+      }
+      var path = firstChosenFilePath(picked);
+      if (!path) {
+        setLeftPanelStatus("statusExportLayerSetFail", "Export layer appearance failed");
+        return;
+      }
+      if (!/\.json$/i.test(path)) {
+        path += ".json";
+      }
+      // 用导出文件主名作为方案名，避免多次导出都叫 Default 导致导入互相覆盖。
+      var exportName = appearanceSchemeNameFromPath(path);
+      if (exportName) {
+        payload.name = exportName;
+      }
+      var text = "";
+      try {
+        text = JSON.stringify(payload, null, 2);
+      } catch (serErr) {
+        setLeftPanelStatus("statusExportLayerSetFail", "Export layer appearance failed");
+        return;
+      }
+      if (!rt.writeFile(path, text + "\n")) {
+        setLeftPanelStatus("statusExportLayerSetFail", "Export layer appearance failed");
+        return;
+      }
+      setLeftPanelStatus("statusExportLayerSetOk", "Exported layer appearance");
+    },
+    function () {
+      setLeftPanelStatus("statusExportLayerSetFail", "Export layer appearance failed");
+    }
+  );
+}
+
+/**
+ * 导入层显示 JSON：只按方案名存入下拉列表，不改当前层显示界面。
+ * @param {*} runtime 插件 runtime。
+ * @returns {void}
+ */
+function importLayerAppearance(runtime) {
+  var rt = runtime || gRuntime;
+  if (!rt || typeof rt.chooseFile !== "function") {
+    setLeftPanelStatus("statusImportLayerSetFail", "Import layer appearance failed");
+    return;
+  }
+  var picked = rt.chooseFile({
+    title: "Import Layer Appearance",
+    accept: ".json",
+    mode: "open",
+    multiple: false,
+  }) || {};
+  if (!picked.ok) {
+    setLeftPanelStatus("statusLayerSetCancelled", "Layer appearance file cancelled");
+    return;
+  }
+  var path = firstChosenFilePath(picked);
+  if (!path) {
+    setLeftPanelStatus("statusImportLayerSetFail", "Import layer appearance failed");
+    return;
+  }
+  var raw = readAppearanceFile(rt, path);
+  var payload = null;
+  try {
+    payload = JSON.parse(String(raw || ""));
+  } catch (parseErr) {
+    payload = null;
+  }
+  if (!isAppearancePayload(payload)) {
+    setLeftPanelStatus("statusImportLayerSetFail", "Import layer appearance failed");
+    return;
+  }
+  var name = resolveImportedSchemeName(payload, path);
+  if (!name) {
+    setLeftPanelStatus("statusImportLayerSetFail", "Import layer appearance failed");
+    return;
+  }
+  payload.name = name;
+  gLayerAppearanceSchemes[name] = payload;
+  // 只把名称加入显示方案列表，选中项与层树保持导入前状态。
+  if (!writeLayerSetDropdown(name, false, "Imported layer appearance -> " + name)) {
+    setLeftPanelStatus("statusImportLayerSetFail", "Import layer appearance failed");
+    return;
+  }
+  setLeftPanelStatus("statusImportLayerSetOk", "Imported layer appearance");
+}
+
 function leftPanelHostMethods(runtime) {
   return {
     openSaveLayerSetDialog: function () {
       return openInputNameDialog(gRuntime || runtime);
+    },
+    importLayerAppearance: function () {
+      return importLayerAppearance(gRuntime || runtime);
+    },
+    exportLayerAppearance: function () {
+      return exportLayerAppearance(gRuntime || runtime);
+    },
+    applyLayerSet: function (name, previousName) {
+      return applyLayerSetScheme(name, previousName);
     },
     openFillStyleDialog: function () {
       return openFillStyleDialog(gRuntime || runtime, { compact: true });
@@ -2407,6 +3102,7 @@ function leftPanelHostMethods(runtime) {
       if (!id) {
         return Promise.resolve(1);
       }
+      // 左侧面板用户显隐须传 perm；省略 scope 时保持 temp，避免工具临时开层被保存。
       var rt = gRuntime || runtime;
       if (!rt || typeof rt.executeCmdlet !== "function") {
         console.log("[LeftPanelDemo] executeCmdlet unavailable for setLayerVisible");
@@ -2583,6 +3279,7 @@ function presentLeftPanel(runtime, HB, layerDs, viewDs, grayDs) {
   });
   if (container.dlg) {
     gLeftPanelContainer = container;
+    gActiveLayerSetName = "Default";
     // 兜底：若 prepareState 未带上业务字段，再一次 setData（仍单帧）。
     var needPush = false;
     for (var k = 0; k < seedKeys.length; k++) {
@@ -2598,6 +3295,8 @@ function presentLeftPanel(runtime, HB, layerDs, viewDs, grayDs) {
     gLastPanelLang = normLang(container.data && (container.data.host_lang || container.data.hostLang || container.data.lang));
     gLastPanelTheme = normTheme(container.data && container.data.host_theme);
     startLanguagePolling(runtime);
+    // 记下开面板时的 Default，之后切回该方案才能还原层显示。
+    rememberDefaultAppearance(runtime);
     console.log("[LeftPanelDemo] active left panel container ready (data-first hostCtx)");
   }
   return container.dlg ? 0 : 1;
@@ -2632,6 +3331,7 @@ function openLeftPanel(runtime) {
       // 切 PCB Tab 再开：必须整树替换，勿走指纹跳过。
       gForceLayerTreeReload = true;
       reloadLeftPanelDataFromQuery(runtime);
+      rememberDefaultAppearance(runtime);
       return 0;
     }
     gLeftPanelContainer.closed = true;

@@ -2,123 +2,19 @@
 
 import { LayerType } from "../../kicad/layers.js";
 import { copperLayerId, mmToStore } from "../layers.js";
-import type { AllegroComp, AllegroGfx, AllegroPt, AllegroText } from "../types.js";
+import type { AllegroGfx, AllegroText } from "../types.js";
 import { TableId, type WriteCtx } from "./context.js";
 
-/** 金标 PLACE_BOUND ≈ max(轮廓, 焊盘包围盒+0.25mm/边)。 */
-const PLACE_BOUND_PAD_MARGIN_MM = 0.25;
+import { V5_LAYER_TYPE } from "../../board/v5Layers.js";
+import {
+  expandToPadPlaceBound, isSolidSmallCircle, sameSolidCircle, shouldSkipDuplicateSolidCircle,
+  hasSilkOpenTwin, hasAssemblyOpenTwin, isAxisAlignedRect, expandAxisAlignedRect,
+  largerSilkPlaceCover, padBoundNearFaFill,
+} from "./gfxPlacement.js";
 
-function gfxAabb(pts: AllegroPt[]): { minX: number; maxX: number; minY: number; maxY: number; w: number; h: number; cx: number; cy: number } {
-  let minX = pts[0]!.xMm;
-  let maxX = minX;
-  let minY = pts[0]!.yMm;
-  let maxY = minY;
-  for (const pt of pts) {
-    minX = Math.min(minX, pt.xMm);
-    maxX = Math.max(maxX, pt.xMm);
-    minY = Math.min(minY, pt.yMm);
-    maxY = Math.max(maxY, pt.yMm);
-  }
-  return {
-    minX,
-    maxX,
-    minY,
-    maxY,
-    w: maxX - minX,
-    h: maxY - minY,
-    cx: (minX + maxX) / 2,
-    cy: (minY + maxY) / 2,
-  };
-}
-
-function findCompNearGfx(ctx: WriteCtx, cx: number, cy: number, onBottom: boolean): AllegroComp | null {
-  let best: AllegroComp | null = null;
-  let bestD = 1.0;
-  for (const c of ctx.src.comps) {
-    if (!!c.onBottom !== onBottom) continue;
-    const d = Math.hypot(c.xMm - cx, c.yMm - cy);
-    if (d < bestD) {
-      bestD = d;
-      best = c;
-    }
-  }
-  return best;
-}
-
-/** 元件焊盘铜皮在板坐标下的轴对齐包围盒（含焊盘自身角度）。 */
-function componentPadAabbMm(ctx: WriteCtx, comp: AllegroComp): { w: number; h: number } | null {
-  const pads = ctx.src.pads.filter((p) => p.refdes === comp.refdes);
-  if (!pads.length) return null;
-  const rad = (((comp.angleDeg % 360) + 360) % 360) * (Math.PI / 180);
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (const p of pads) {
-    // PLACE_BOUND 包络取各层几何最大外形（D5 铜 2.5、阻焊 2.65 → 用 2.65）。
-    let sizeX = p.sizeXMm;
-    let sizeY = p.sizeYMm;
-    for (const g of p.layerGeometries || []) {
-      if (g.sizeXMm > sizeX) sizeX = g.sizeXMm;
-      if (g.sizeYMm > sizeY) sizeY = g.sizeYMm;
-    }
-    const pa = ((p.angleDeg % 180) + 180) % 180;
-    const sx = pa > 45 && pa < 135 ? sizeY : sizeX;
-    const sy = pa > 45 && pa < 135 ? sizeX : sizeY;
-    const hx = sx / 2;
-    const hy = sy / 2;
-    for (const [lx, ly] of [
-      [p.xMm - hx, p.yMm - hy],
-      [p.xMm + hx, p.yMm - hy],
-      [p.xMm + hx, p.yMm + hy],
-      [p.xMm - hx, p.yMm + hy],
-    ] as const) {
-      const bx = comp.xMm + lx * cos - ly * sin;
-      const by = comp.yMm + lx * sin + ly * cos;
-      minX = Math.min(minX, bx);
-      maxX = Math.max(maxX, bx);
-      minY = Math.min(minY, by);
-      maxY = Math.max(maxY, by);
-    }
-  }
-  if (!Number.isFinite(minX)) return null;
-  return { w: maxX - minX, h: maxY - minY };
-}
-
-/** 闭合框按焊盘包络应得的 PLACE_BOUND 宽高（不改点）。 */
-function padPlaceBoundSize(
-  ctx: WriteCtx,
-  gfx: AllegroGfx,
-  outlineW: number,
-  outlineH: number,
-  cx: number,
-  cy: number,
-): { w: number; h: number } | null {
-  const comp = findCompNearGfx(ctx, cx, cy, !!gfx.onBottom);
-  if (!comp) return null;
-  const pad = componentPadAabbMm(ctx, comp);
-  if (!pad) return null;
-  return {
-    w: Math.max(outlineW, pad.w + 2 * PLACE_BOUND_PAD_MARGIN_MM),
-    h: Math.max(outlineH, pad.h + 2 * PLACE_BOUND_PAD_MARGIN_MM),
-  };
-}
-
-/**
- * 将闭合框外扩到 max(轮廓, 焊盘包围盒+0.25mm/边)。
- * 样板 03：R513 FC 2×1.25→3.80×2.00；D5 FD 7.11×6.22→10.0×6.22；LED FD 1.6×0.8→2.79×1.29。
- */
-function expandToPadPlaceBound(ctx: WriteCtx, gfx: AllegroGfx, pts: AllegroGfx["pts"]): AllegroGfx["pts"] {
-  if (pts.length < 3 || !isAxisAlignedRect(pts)) return pts;
-  const box = gfxAabb(pts);
-  const target = padPlaceBoundSize(ctx, gfx, box.w, box.h, box.cx, box.cy);
-  if (!target) return pts;
-  const mx = (target.w - box.w) / 2;
-  const my = (target.h - box.h) / 2;
-  if (mx < 1e-4 && my < 1e-4) return pts;
-  return expandAxisAlignedRect(pts, mx, my);
+/** 同一页的线、面、文字和钻孔标记统一落在正式物理层上。 */
+function fabricationLayer(sheet = 0): number {
+  return sheet ? V5_LAYER_TYPE.UserLayer1 + sheet - 1 : LayerType.DimensionTop;
 }
 
 function layerIdFor(gfx: AllegroGfx): number {
@@ -127,7 +23,7 @@ function layerIdFor(gfx: AllegroGfx): number {
   if (use === "placement") return bot ? LayerType.PlacementBottom : LayerType.PlacementTop;
   if (use === "assembly") return bot ? LayerType.AssemblyBottom : LayerType.AssemblyTop;
   if (use === "outline") return LayerType.Outline;
-  if (use === "dimension") return LayerType.DimensionTop;
+  if (use === "dimension") return fabricationLayer(gfx.fabSheet);
   if (use === "keepout") return LayerType.Keepout1;
   if (use === "soldermask") return bot ? LayerType.SoldermaskBottom : LayerType.SoldermaskTop;
   if (use === "pastemask") return bot ? LayerType.PastemaskBottom : LayerType.PastemaskTop;
@@ -243,8 +139,14 @@ function squareToShortSide(pts: AllegroGfx["pts"]): AllegroGfx["pts"] {
   ];
 }
 
-function writeStrokedOnLid(ctx: WriteCtx, gfx: AllegroGfx, lid: number): void {
+/** V5 使用 llround，负坐标恰在半 DBU 时也向远离零的方向取整。 */
+function drillDbu(mm: number): number {
+  return mm < 0 ? -mmToStore(-mm) : mmToStore(mm);
+}
+
+function writeStrokedOnLid(ctx: WriteCtx, gfx: AllegroGfx, lid: number, drillNodes?: Map<number,string>): void {
   if (gfx.pts.length < 2) return;
+  const coord = gfx.drillGroup ? drillDbu : mmToStore;
   let minX = gfx.pts[0]!.xMm;
   let maxX = minX;
   let minY = gfx.pts[0]!.yMm;
@@ -260,15 +162,18 @@ function writeStrokedOnLid(ctx: WriteCtx, gfx: AllegroGfx, lid: number): void {
     id: pathId,
     layer_id: String(lid),
     source_shape_type: "3",
-    usage_raw: usageRaw(gfx),
-    origin_x_mm: String(mmToStore(minX)),
-    origin_y_mm: String(mmToStore(minY)),
+    usage_raw: gfx.drillGroup ? "ALLEGRO_DRILL_STROKE" : usageRaw(gfx),
+    origin_x_mm: String(coord(gfx.drillXMm ?? minX)),
+    origin_y_mm: String(coord(gfx.drillYMm ?? minY)),
     width_mm: String(mmToStore(maxX - minX)),
     height_mm: String(mmToStore(maxY - minY)),
     line_width_mm: String(mmToStore(gfx.widthMm && gfx.widthMm > 0 ? gfx.widthMm : 0.025)),
     is_closed: gfx.closed ? "1" : "",
   });
-  ctx.edit.addNode(pathId);
+  // 孔标只按原生投影的首笔分组，十字的两轴仍是独立开放路径。
+  const parent = gfx.drillGroup ? drillNodes?.get(gfx.drillGroup) : undefined;
+  const node = ctx.edit.addNode(pathId,parent);
+  if (gfx.drillGroup && !parent) drillNodes?.set(gfx.drillGroup,node);
   const last = gfx.closed ? gfx.pts.length : gfx.pts.length - 1;
   for (let s = 0; s < last; s++) {
     const a = gfx.pts[s]!;
@@ -283,10 +188,10 @@ function writeStrokedOnLid(ctx: WriteCtx, gfx: AllegroGfx, lid: number): void {
         cx_mm: String(mmToStore(b.cxMm)), cy_mm: String(mmToStore(b.cyMm)),
         radius_mm: String(mmToStore(b.radiusMm)), clockwise: b.clockwise ? "1" : "0",
       } : {}),
-      x1_mm: String(mmToStore(a.xMm)),
-      y1_mm: String(mmToStore(a.yMm)),
-      x2_mm: String(mmToStore(b.xMm)),
-      y2_mm: String(mmToStore(b.yMm)),
+      x1_mm: String(coord(a.xMm)),
+      y1_mm: String(coord(a.yMm)),
+      x2_mm: String(coord(b.xMm)),
+      y2_mm: String(coord(b.yMm)),
     });
   }
   ctx.stats.lineWritten++;
@@ -577,195 +482,6 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
   }
 }
 
-/** 实心小圆：半径 0.18–0.35 且线宽 ≥1.5·r（自交成盘）。 */
-function isSolidSmallCircle(gfx: AllegroGfx): boolean {
-  const r = gfx.radiusMm || 0;
-  if (r < 0.18 || r > 0.35) return false;
-  const lw = gfx.widthMm || 0;
-  return lw >= 1.5 * r;
-}
-
-function sameSolidCircle(
-  a: AllegroGfx,
-  b: AllegroGfx,
-  cx: number,
-  cy: number,
-  maxDistMm: number,
-): boolean {
-  if (!isSolidSmallCircle(b) || !b.pts[0]) return false;
-  if (!!b.onBottom !== !!a.onBottom) return false;
-  if (Math.abs((b.radiusMm || 0) - (a.radiusMm || 0)) > 0.05) return false;
-  return Math.hypot(b.pts[0].xMm - cx, b.pts[0].yMm - cy) < maxDistMm;
-}
-
-function shouldSkipDuplicateSolidCircle(
-  ctx: WriteCtx,
-  gfx: AllegroGfx,
-  cx: number,
-  cy: number,
-): boolean {
-  const use = gfx.use || "silk";
-  if (use === "silk") {
-    let assyTwin = false;
-    let silkNear = false;
-    for (const other of ctx.src.gfx) {
-      if (other === gfx) continue;
-      if (other.use === "assembly" && sameSolidCircle(gfx, other, cx, cy, 0.15)) assyTwin = true;
-      if (other.use === "silk" && sameSolidCircle(gfx, other, cx, cy, 1.5)) {
-        const d = Math.hypot(other.pts[0]!.xMm - cx, other.pts[0]!.yMm - cy);
-        if (d > 0.15) silkNear = true;
-      }
-    }
-    return assyTwin && silkNear;
-  }
-  if (use === "assembly" && gfx.placeWith && gfx.placeWith !== "film") {
-    let silkTwin = false;
-    let filmNear = false;
-    for (const other of ctx.src.gfx) {
-      if (other === gfx) continue;
-      if (other.use === "silk" && sameSolidCircle(gfx, other, cx, cy, 0.15)) silkTwin = true;
-      if (
-        other.use === "assembly" &&
-        other.placeWith === "film" &&
-        sameSolidCircle(gfx, other, cx, cy, 1.2)
-      ) {
-        const d = Math.hypot(other.pts[0]!.xMm - cx, other.pts[0]!.yMm - cy);
-        if (d > 0.15) filmNear = true;
-      }
-    }
-    return silkTwin && filmNear;
-  }
-  return false;
-}
-
-/** 同面、开轮廓、中心与包围盒接近的丝印副本（PACKAGE 极性/笔画常双挂 silk+assembly）。 */
-function hasSilkOpenTwin(
-  ctx: WriteCtx,
-  gfx: AllegroGfx,
-  minX: number,
-  maxX: number,
-  minY: number,
-  maxY: number,
-): boolean {
-  return hasOpenTwinUse(ctx, gfx, minX, maxX, minY, maxY, "silk");
-}
-
-/** 同面开轮廓装配副本（丝印「P」双挂时金标 SSB 亦不收）。 */
-function hasAssemblyOpenTwin(
-  ctx: WriteCtx,
-  gfx: AllegroGfx,
-  minX: number,
-  maxX: number,
-  minY: number,
-  maxY: number,
-): boolean {
-  return hasOpenTwinUse(ctx, gfx, minX, maxX, minY, maxY, "assembly");
-}
-
-function hasOpenTwinUse(
-  ctx: WriteCtx,
-  gfx: AllegroGfx,
-  minX: number,
-  maxX: number,
-  minY: number,
-  maxY: number,
-  otherUse: "silk" | "assembly",
-): boolean {
-  const cx = (minX + maxX) / 2;
-  const cy = (minY + maxY) / 2;
-  const bw = maxX - minX;
-  const bh = maxY - minY;
-  if (bw > 1.5 || bh > 1.5) return false;
-  for (const other of ctx.src.gfx) {
-    if (other === gfx || other.use !== otherUse) continue;
-    if (!!other.onBottom !== !!gfx.onBottom) continue;
-    if (other.closed || other.radiusMm) continue;
-    if (!other.pts.length) continue;
-    let oMinX = other.pts[0]!.xMm;
-    let oMaxX = oMinX;
-    let oMinY = other.pts[0]!.yMm;
-    let oMaxY = oMinY;
-    for (const pt of other.pts) {
-      oMinX = Math.min(oMinX, pt.xMm);
-      oMaxX = Math.max(oMaxX, pt.xMm);
-      oMinY = Math.min(oMinY, pt.yMm);
-      oMaxY = Math.max(oMaxY, pt.yMm);
-    }
-    if (Math.abs(oMaxX - oMinX - bw) > 0.15 || Math.abs(oMaxY - oMinY - bh) > 0.15) {
-      continue;
-    }
-    const ocx = (oMinX + oMaxX) / 2;
-    const ocy = (oMinY + oMaxY) / 2;
-    if (Math.hypot(ocx - cx, ocy - cy) < 0.2) return true;
-  }
-  return false;
-}
-
-/**
- * 轴对齐矩形框（可安全按 bbox 外扩）：各段水平/竖直，允许一处 ≤0.75 mm 的极性切角（0.5×0.5）
- * （样板 03 5.00×5.00 丝印框 6 段、一角斜切；金标 PLACE 仍是 5.16 整方）。
- */
-function isAxisAlignedRect(pts: AllegroGfx["pts"]): boolean {
-  const n = pts.length;
-  if (n < 4) return false;
-  let minX = pts[0]!.xMm;
-  let maxX = minX;
-  let minY = pts[0]!.yMm;
-  let maxY = minY;
-  for (const p of pts) {
-    minX = Math.min(minX, p.xMm);
-    maxX = Math.max(maxX, p.xMm);
-    minY = Math.min(minY, p.yMm);
-    maxY = Math.max(maxY, p.yMm);
-  }
-  const perim = 2 * (maxX - minX + (maxY - minY));
-  if (!(perim > 0)) return false;
-  let len = 0;
-  let diag = 0;
-  for (let i = 0; i < n; i++) {
-    const a = pts[i]!;
-    const b = pts[(i + 1) % n]!;
-    const dx = Math.abs(a.xMm - b.xMm);
-    const dy = Math.abs(a.yMm - b.yMm);
-    const l = Math.hypot(dx, dy);
-    len += l;
-    if (dx > 1e-3 && dy > 1e-3) {
-      if (l > 0.75) return false;
-      diag++;
-    }
-  }
-  if (diag > 1) return false;
-  return len >= perim * 0.9 && len <= perim * 1.02;
-}
-
-function expandAxisAlignedRect(
-  pts: AllegroGfx["pts"],
-  marginXMm: number,
-  marginYMm: number = marginXMm,
-): AllegroGfx["pts"] {
-  let minX = pts[0]!.xMm;
-  let maxX = minX;
-  let minY = pts[0]!.yMm;
-  let maxY = minY;
-  for (const pt of pts) {
-    minX = Math.min(minX, pt.xMm);
-    maxX = Math.max(maxX, pt.xMm);
-    minY = Math.min(minY, pt.yMm);
-    maxY = Math.max(maxY, pt.yMm);
-  }
-  const x0 = minX - marginXMm;
-  const x1 = maxX + marginXMm;
-  const y0 = minY - marginYMm;
-  const y1 = maxY + marginYMm;
-  return [
-    { ...pts[0]!, xMm: x0, yMm: y0 },
-    { ...pts[0]!, xMm: x1, yMm: y0 },
-    { ...pts[0]!, xMm: x1, yMm: y1 },
-    { ...pts[0]!, xMm: x0, yMm: y1 },
-    { ...pts[0]!, xMm: x0, yMm: y0 },
-  ];
-}
-
 function writeCircleFilled(ctx: WriteCtx, gfx: AllegroGfx, lid: number, diamMm: number, cx: number, cy: number): void {
   const figId = ctx.edit.nextId("area_figure", TableId.AreaFigure);
   ctx.edit.table("area_figure").add({
@@ -788,78 +504,12 @@ function writeCircleFilled(ctx: WriteCtx, gfx: AllegroGfx, lid: number, diamMm: 
   ctx.stats.filledWritten++;
 }
 
-function largerSilkPlaceCover(ctx: WriteCtx, gfx: AllegroGfx, bw: number, bh: number, cx: number, cy: number): boolean {
-  for (const other of ctx.src.gfx) {
-    if (other === gfx || other.use !== "silk" || !other.closed || !other.placeWith) continue;
-    if (!!other.onBottom !== !!gfx.onBottom || other.pts.length < 3) continue;
-    let oMinX = other.pts[0]!.xMm;
-    let oMaxX = oMinX;
-    let oMinY = other.pts[0]!.yMm;
-    let oMaxY = oMinY;
-    for (const pt of other.pts) {
-      oMinX = Math.min(oMinX, pt.xMm);
-      oMaxX = Math.max(oMaxX, pt.xMm);
-      oMinY = Math.min(oMinY, pt.yMm);
-      oMaxY = Math.max(oMaxY, pt.yMm);
-    }
-    const ow = oMaxX - oMinX;
-    const oh = oMaxY - oMinY;
-    // 须严格更大：同尺寸丝印与 FA/FB 互 skip 会两边都不写（样板 03 @9.0,129.3 金标 3.2×2 丢失）。
-    // 曾试 bw-0.02 近等让位：PLACE_BOT/ALL 升到 5.5/16.6（拒）。
-    if (ow < bw + 0.05 || oh < bh + 0.05) continue;
-    const ocx = (oMinX + oMaxX) / 2;
-    const ocy = (oMinY + oMaxY) / 2;
-    if (Math.hypot(ocx - cx, ocy - cy) < 0.5) return true;
-  }
-  return false;
-}
-
-/** FC film 扩框后与同中心 FA 近尺寸 → 勿再写 PLACE（R0402 叠环）。 */
-function padBoundNearFaFill(
-  ctx: WriteCtx,
-  gfx: AllegroGfx,
-  pts: AllegroGfx["pts"],
-  tolMm: number,
-): boolean {
-  if (pts.length < 3) return false;
-  let minX = pts[0]!.xMm;
-  let maxX = minX;
-  let minY = pts[0]!.yMm;
-  let maxY = minY;
-  for (const pt of pts) {
-    minX = Math.min(minX, pt.xMm);
-    maxX = Math.max(maxX, pt.xMm);
-    minY = Math.min(minY, pt.yMm);
-    maxY = Math.max(maxY, pt.yMm);
-  }
-  const bw = maxX - minX;
-  const bh = maxY - minY;
-  const pcx = 0.5 * (minX + maxX);
-  const pcy = 0.5 * (minY + maxY);
-  for (const other of ctx.src.gfx) {
-    if (other === gfx || other.use !== "placement" || !other.filled || other.pts.length < 3) continue;
-    if (!!other.onBottom !== !!gfx.onBottom) continue;
-    let oMinX = other.pts[0]!.xMm;
-    let oMaxX = oMinX;
-    let oMinY = other.pts[0]!.yMm;
-    let oMaxY = oMinY;
-    for (const pt of other.pts) {
-      oMinX = Math.min(oMinX, pt.xMm);
-      oMaxX = Math.max(oMaxX, pt.xMm);
-      oMinY = Math.min(oMinY, pt.yMm);
-      oMaxY = Math.max(oMaxY, pt.yMm);
-    }
-    const ow = oMaxX - oMinX;
-    const oh = oMaxY - oMinY;
-    if (Math.abs(ow - bw) > tolMm || Math.abs(oh - bh) > tolMm) continue;
-    const ocx = 0.5 * (oMinX + oMaxX);
-    const ocy = 0.5 * (oMinY + oMaxY);
-    if (Math.hypot(ocx - pcx, ocy - pcy) < 0.5) return true;
-  }
-  return false;
-}
-
 function writeFilled(ctx: WriteCtx, gfx: AllegroGfx): void {
+  // 铜片指定的实填角标与同片描边共用物理层，不能进入默认丝印分支。
+  if (gfx.use === "etch") {
+    writeFilledOn(ctx, gfx, copperLayerId(gfx.layerIndex, ctx.copper));
+    return;
+  }
   if (gfx.filmMember16) {
     writeFilledOn(ctx, gfx, gfx.placementAll ? LayerType.PlacementAll : layerIdFor(gfx));
     return;
@@ -916,31 +566,7 @@ function writeFilled(ctx: WriteCtx, gfx: AllegroGfx): void {
 }
 
 function writeFilledOn(ctx: WriteCtx, gfx: AllegroGfx, lid: number): void {
-  let minX = gfx.pts[0]!.xMm;
-  let maxX = minX;
-  let minY = gfx.pts[0]!.yMm;
-  let maxY = minY;
-  for (const pt of gfx.pts) {
-    minX = Math.min(minX, pt.xMm);
-    maxX = Math.max(maxX, pt.xMm);
-    minY = Math.min(minY, pt.yMm);
-    maxY = Math.max(maxY, pt.yMm);
-  }
-  const w = maxX - minX;
-  const h = maxY - minY;
-  const use = gfx.use || "silk";
-  // 仅小极性方闪→圆（F7 等）；PLACE_BOUND/FA 大方框金标为 G36 方，勿圆化。
-  // 真圆走 radiusMm（writeFilled）或下方轮廓。
-  if (
-    !gfx.holes && use !== "pastemask" &&
-    w > 0 &&
-    h > 0 &&
-    Math.abs(w - h) < 0.02 &&
-    w <= 1.5
-  ) {
-    writeCircleFilled(ctx, gfx, lid, (w + h) / 2, (minX + maxX) / 2, (minY + maxY) / 2);
-    return;
-  }
+  // 仅正式半径声明可生成圆闪，直边实填保持原拐点。
   const figId = ctx.edit.nextId("area_figure", TableId.AreaFigure);
   ctx.edit.table("area_figure").add({
     id: figId,
@@ -992,12 +618,12 @@ function textLayerId(text: AllegroText): number {
   if (text.use === "placement") return text.onBottom ? LayerType.PlacementBottom : LayerType.PlacementTop;
   const use = text.use || "silk";
   const bot = !!text.onBottom;
-  if (use === "dimension") return LayerType.DimensionTop;
+  if (use === "dimension") return fabricationLayer(text.fabSheet);
   if (use === "assembly") return bot ? LayerType.AssemblyBottom : LayerType.AssemblyTop;
   return bot ? LayerType.SilkBottom : LayerType.SilkTop;
 }
 
-function writeTexts(ctx: WriteCtx): void {
+function writeTexts(ctx: WriteCtx, drillNodes: Map<number,string>): void {
   const mhComps = (ctx.src.comps || []).filter((c) => /^MH/i.test(c.refdes || ""));
   for (const text of ctx.src.texts || []) {
     // 原生等宽文字的缩进和尾空格参与定位。只用去空格结果判空。
@@ -1048,13 +674,14 @@ function writeTexts(ctx: WriteCtx): void {
       ) {
         strokeMm = Math.max(strokeMm, 0.1524);
       }
+      const coord = text.drillLetter || text.drillGroup ? drillDbu : mmToStore;
       const labelId = ctx.edit.nextId("graphic_label", TableId.GraphicLabel);
       ctx.edit.table("graphic_label").add({
         id: labelId,
         layer_id: String(lid),
-        origin_x_mm: String(mmToStore(text.xMm)),
-        origin_y_mm: String(mmToStore(text.yMm)),
-        font_family: "StrokeSans",
+        origin_x_mm: String(coord(text.xMm)),
+        origin_y_mm: String(coord(text.yMm)),
+        font_family: text.drillLetter ? "Allegro NC" : "StrokeSans",
         font_type: "stroke",
         stroke_font: "allegro",
         is_use_ttfonts: "",
@@ -1075,7 +702,7 @@ function writeTexts(ctx: WriteCtx): void {
         text_height_mm: String(mmToStore(heightMm)),
         line_gap: String(mmToStore(heightMm * 1.2)),
         text_align: text.align || "left",
-        text_baseline: "baseline",
+        text_baseline: text.drillLetter ? "center" : "baseline",
         origin_type: "0",
         orientation: "0",
         text: body,
@@ -1083,7 +710,7 @@ function writeTexts(ctx: WriteCtx): void {
         is_mirrored: text.mirror ? "1" : "",
         is_inverted: "",
         is_special_deal: "",
-        properties_json: JSON.stringify({
+        properties_json: text.drillGroup || text.drillLetter ? "" : JSON.stringify({
           strokeGridMm: text.strokeGridMm,
           charWidthMm: text.charWidthMm && text.charWidthMm > 0 ? text.charWidthMm : heightMm,
           // Cadence 光标 = CharWidth + CharacterSpace；js-gerbv allegro fixedAdvance。
@@ -1095,7 +722,7 @@ function writeTexts(ctx: WriteCtx): void {
                 : heightMm,
         }),
       });
-      ctx.edit.addNode(labelId);
+      ctx.edit.addNode(labelId,text.drillGroup ? drillNodes.get(text.drillGroup) : undefined);
       ctx.stats.lineWritten++;
     }
   }
@@ -1103,8 +730,8 @@ function writeTexts(ctx: WriteCtx): void {
 
 /** 圆和字分别存入标准对象。对象树保留从属关系，修改后仍可分开绘制。 */
 function writeFabNcLegend(ctx: WriteCtx): void {
-  const layer_id = String(LayerType.DimensionTop);
   for (const g of ctx.src.drillSymbols ?? []) {
+    const layer_id = String(fabricationLayer(g.fabSheet));
     const id = ctx.edit.nextId("graphic_path", TableId.GraphicPath);
     const diameter = String(mmToStore(g.diameterMm));
     const width = String(mmToStore(g.widthMm));
@@ -1129,12 +756,14 @@ function writeFabNcLegend(ctx: WriteCtx): void {
 }
 
 export function writeGfx(ctx: WriteCtx): void {
+  const drillNodes = new Map<number,string>();
   for (const gfx of ctx.src.gfx) {
     const use = gfx.use || "silk";
     if (use === "keepout") continue;
-    if (gfx.filled) writeFilled(ctx, gfx);
+    if (gfx.drillGroup) writeStrokedOnLid(ctx,gfx,fabricationLayer(gfx.fabSheet),drillNodes);
+    else if (gfx.filled) writeFilled(ctx, gfx);
     else writeStroked(ctx, gfx);
   }
   writeFabNcLegend(ctx);
-  writeTexts(ctx);
+  writeTexts(ctx,drillNodes);
 }

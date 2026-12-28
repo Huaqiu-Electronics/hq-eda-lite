@@ -16,6 +16,9 @@ Item {
     property string pageType: "physical"
     /** 当前页面的只读行快照；每行必须提供稳定的 nodeId。 */
     property var rows: []
+    // 选行和提交都会返回新的行数组。表格只跟踪行数，行内容仍由各行的 rowData 读取。
+    // 同行数快照不重建鼠标区域和输入框，双击的两次按下可落在同一个单元格。
+    readonly property int gridRowCount: safeRows().length
     /** 当前选择的稳定节点标识集合；由宿主快照提供，支持后续多选删除。 */
     property var selectedNodeIds: []
     /** 宿主主题 token；键为 surface、text、mutedText、border、header、selection、hover、focus、conductor、dielectric、onAccent、fpc。 */
@@ -35,10 +38,36 @@ Item {
     /** 拖选中的首末行下标，-1 表示使用宿主已确认的选择。 */
     property int dragStart: -1
     property int dragEnd: -1
-    onPageTypeChanged: dragStart = -1
+    // 旧单元格提交和选行分别回传快照，期间按节点身份保留本次选区。
+    property var pendingSelection: []
+    property string selectionError: ""
+    onPageTypeChanged: {
+        dragStart = -1
+        pendingSelection = []
+    }
+    onSelectionErrorChanged: {
+        if (selectionError.length)
+            pendingSelection = []
+    }
+    onSelectedNodeIdsChanged: {
+        if (pendingSelection.length && selectionMatches(pendingSelection))
+            pendingSelection = []
+    }
 
     /** 当前正在编辑的输入框，冻结区和滚动区共用。 */
     property Item activeCellEditor: null
+
+    // 厚度允许零、小数和科学计数法。单位换算及当前工程单位的匹配仍由宿主负责。
+    RegularExpressionValidator {
+        id: thicknessValidator
+        regularExpression: /^\s*\+?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?:\s*(?:mm|mil|in|um|cm|dbu))?\s*$/i
+    }
+
+    // 电气参数不带长度单位，保留铜电导率常用的 5.8e7 等写法。
+    RegularExpressionValidator {
+        id: electricalValidator
+        regularExpression: /^\s*\+?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*$/
+    }
 
     /** 页面请求检查是否有未保存修改时，用此序号触发当前编辑框提交草稿。 */
     property string closeEditToken: ""
@@ -155,11 +184,23 @@ Item {
         return String(row.nodeId !== undefined ? row.nodeId : (row.id !== undefined ? row.id : ""))
     }
 
+    /** 宿主对正向和反向拖选均按从上到下的顺序返回节点。 */
+    function selectionMatches(ids) {
+        if (!selectedNodeIds || selectedNodeIds.length !== ids.length)
+            return false
+        for (let i = 0; i < ids.length; ++i) {
+            if (selectedNodeIds[i] !== ids[i])
+                return false
+        }
+        return true
+    }
+
     function isNodeSelected(row, index) {
         if (dragStart >= 0)
             return index >= Math.min(dragStart, dragEnd) && index <= Math.max(dragStart, dragEnd)
         const nodeId = nodeIdFor(row)
-        return nodeId.length > 0 && selectedNodeIds && selectedNodeIds.indexOf(nodeId) >= 0
+        const ids = pendingSelection.length ? pendingSelection : selectedNodeIds
+        return nodeId.length > 0 && !!ids && ids.indexOf(nodeId) >= 0
     }
 
     function layerKind(row) {
@@ -232,11 +273,19 @@ Item {
 
     /** 结束拖选并提交两个端点，连续范围由宿主按有序草稿重建。 */
     function finishSelection() {
-        const first = nodeIdFor(safeRows()[dragStart])
-        const last = nodeIdFor(safeRows()[dragEnd])
-        dragStart = -1
-        if (!first.length || !last.length)
+        const rowsNow = safeRows()
+        const first = nodeIdFor(rowsNow[dragStart])
+        const last = nodeIdFor(rowsNow[dragEnd])
+        if (!first.length || !last.length) {
+            dragStart = -1
             return
+        }
+        // 在撤掉拖选色之前接管显示，双击的第二次按下也不会露出旧行。
+        const ids = []
+        for (let i = Math.min(dragStart, dragEnd); i <= Math.max(dragStart, dragEnd); ++i)
+            ids.push(nodeIdFor(rowsNow[i]))
+        pendingSelection = selectionMatches(ids) ? [] : ids
+        dragStart = -1
         // 同一个 TableView 的焦点域可能仍指向旧输入框，选行前显式结束编辑。
         if (activeCellEditor)
             activeCellEditor.finishEdit(true)
@@ -250,8 +299,8 @@ Item {
         // 鼠标左键拖动选择，滚轮和滚动条继续由 TableView 处理。
         preventStealing: true
         onPressed: {
-            root.dragStart = rangeArea.layerIndex
             root.dragEnd = rangeArea.layerIndex
+            root.dragStart = rangeArea.layerIndex
         }
         onPositionChanged: function(mouse) {
             if (root.dragStart < 0)
@@ -478,7 +527,7 @@ Item {
                 anchors.bottomMargin: root.physicalPage ? root.hBarHeight : 0
                 width: parent.width
                 clip: true
-                model: root.safeRows()
+                model: root.gridRowCount
                 // TableView 会复用离屏 delegate；不保留整表的 100 行控件。
                 reuseItems: true
                 rowHeightProvider: function() { return root.rowHeight }
@@ -557,13 +606,18 @@ Item {
                                             return
                                         const rowData = frozenRowDelegate ? frozenRowDelegate.rowData : null
                                         const value = text
-                                        const sameRow = frozenCell.editingNodeId === root.nodeIdFor(rowData)
+                                        const sameRow = rowData && frozenCell.editingNodeId === root.nodeIdFor(rowData)
                                         // 先清除活动身份，隐藏导致的失焦不会重复提交。
                                         root.activeCellEditor = null
                                         frozenCell.editing = false
                                         focus = false
                                         if (commit && sameRow)
                                             root.commitCellEdit(rowData, frozenCell.modelData.key, value)
+                                    }
+                                    // 同行数切换模板或复用行时，旧节点的名称不能带入新节点。
+                                    onVisibleChanged: {
+                                        if (!visible && root.activeCellEditor === this)
+                                            finishEdit(false)
                                     }
                                     onEditingFinished: finishEdit(true)
                                     onAccepted: finishEdit(true)
@@ -646,7 +700,7 @@ Item {
                 anchors.bottom: hBarTrack.top
                 visible: root.physicalPage
                 clip: true
-                model: root.safeRows()
+                model: root.gridRowCount
                 // 与冻结区保持同一虚拟化策略，避免滚动时重建整列 delegate。
                 reuseItems: true
                 rowHeightProvider: function() { return root.rowHeight }
@@ -750,6 +804,15 @@ Item {
                                 }
                                 TextInput {
                                     id: mainCellEditor
+                                    // 键入和粘贴共用校验，层名称、材料等文本列不受影响。
+                                    validator: {
+                                        const key = mainCell.modelData.key
+                                        if (key === "thickness")
+                                            return thicknessValidator
+                                        if (key === "conductivity" || key === "dielectricConstant" || key === "lossTangent")
+                                            return electricalValidator
+                                        return null
+                                    }
                                     anchors.fill: parent
                                     anchors.leftMargin: 10
                                     anchors.rightMargin: 8
@@ -766,13 +829,27 @@ Item {
                                             return
                                         const rowData = mainRowDelegate ? mainRowDelegate.rowData : null
                                         const value = text
-                                        const sameRow = mainCell.editingNodeId === root.nodeIdFor(rowData)
+                                        const sameRow = rowData && mainCell.editingNodeId === root.nodeIdFor(rowData)
+                                        // 指数溢出时格式仍然合法，避免将无穷值发往宿主触发表格重载。
+                                        const submit = commit && sameRow && acceptableInput
+                                                && (validator !== electricalValidator || Number.isFinite(Number(value)))
+                                        const field = mainCell.modelData.key
                                         // 先清除活动身份，隐藏导致的失焦不会重复提交。
                                         root.activeCellEditor = null
                                         mainCell.editing = false
                                         focus = false
-                                        if (commit && sameRow)
-                                            root.commitCellEdit(rowData, mainCell.modelData.key, value)
+                                        if (submit)
+                                            root.commitCellEdit(rowData, field, value)
+                                    }
+                                    // 空串、小数点等中间态失焦时不会发 editingFinished，放弃草稿并显示原值。
+                                    onActiveFocusChanged: {
+                                        if (!activeFocus && !acceptableInput)
+                                            finishEdit(false)
+                                    }
+                                    // 表格滚动复用行时解除旧编辑器，防止回到原行后重新显示未提交文本。
+                                    onVisibleChanged: {
+                                        if (!visible && root.activeCellEditor === this)
+                                            finishEdit(false)
                                     }
                                     onEditingFinished: finishEdit(true)
                                     onAccepted: finishEdit(true)
@@ -788,11 +865,11 @@ Item {
                                     readonly property bool darkTheme: root.colorScheme !== "light"
                                     visible: root.physicalPage
                                              && (field === "unusedPinSuppression" || field === "unusedViaSuppression")
-                                             && layerRow && typeof layerRow[field] === "boolean"
-                                    enabled: root.fieldsWritable && layerRow && layerRow.editable === true
+                                             && !!layerRow && typeof layerRow[field] === "boolean"
+                                    enabled: root.fieldsWritable && !!layerRow && layerRow.editable === true
                                     anchors.centerIn: parent
                                     z: 1
-                                    checked: visible && layerRow[field]
+                                    checked: visible && !!layerRow && layerRow[field] === true
                                     indicator: Rectangle {
                                         implicitWidth: 16
                                         implicitHeight: 16

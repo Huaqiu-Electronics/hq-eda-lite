@@ -32,8 +32,9 @@ function outlines(data: Buffer, start: number): number[] {
 }
 
 /** 以原生对角点展开 RECT。此处只接受已验证的零宽描边布局。 */
-export function rectangle(data: Buffer, at: number, units: AllegroUnits) {
-  if (u32(data, at + 16) !== 0) return;
+export function rectangle(data: Buffer, at: number, units: AllegroUnits, drawing = false) {
+  // 仅绘图链中的 RECT 允许状态 0x20，铜片和板框解析规则保持不变。
+  if (u32(data, at + 16) & ~(drawing ? 0x20 : 0)) return;
   const mm = (offset: number) => units.rawToMm(i32(data, at + offset));
   const x = mm(20), y = mm(24), u = mm(28), v = mm(32);
   if (x === u || y === v) return;

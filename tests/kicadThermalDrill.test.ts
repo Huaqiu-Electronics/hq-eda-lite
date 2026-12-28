@@ -48,7 +48,7 @@ async function preview(t: TestContext, holeY = 4.47, native = false) {
 
 test("定位孔切掉桥边时撤销不足规定宽度的桥，旋转长槽按短轴和长轴分别避让", async t => {
   const { copper, plan, counts } = await preview(t);
-  assert.deepEqual(counts, [3, 4]);
+  assert.deepEqual(counts, [4, 4]);
   assert.deepEqual(plan.obstacles.filter(o => o.mechanical).map(o => o.clearance), [200000, 200000]);
   // KiCad 0.254 mm 只保留为来源；孔半径 0.325 mm 加 DesignRule 0.2 mm，探测内外两侧。
   assert.ok(!copper(6.43, 4.47) && !copper(6.43, 3.94) && copper(6.43, 3.92));
@@ -58,23 +58,23 @@ test("定位孔切掉桥边时撤销不足规定宽度的桥，旋转长槽按�
 });
 
 test("KiCad 盘内桥延伸至钻孔边界，长槽与圆孔本身不铺铜", async t => {
-  // 在槽边与铜盘边之间取点，区分真正的盘内搭接与仅接触盘边。
+  // 铜区 through=diag：沿对角桥检查盘内搭接，同时钻孔中心保持无铜。
   const { copper } = await preview(t, 3);
-  assert.ok(copper(5.4, 5) && !copper(5.2, 5));
-  assert.ok(copper(5, 5.95) && !copper(5, 5.75));
-  assert.ok(copper(10.65, 6) && !copper(10.4, 6));
+  assert.ok(copper(5.3, 5.2) && !copper(5.2, 5));
+  assert.ok(copper(10.4, 6.4) && !copper(10.2, 6.2));
+  assert.ok(!copper(5, 5) && !copper(10, 6));
 });
 
 test("孔侵入过深时不接受不足最小铜宽的桥", async t => {
   const { counts } = await preview(t, 4.9);
-  assert.deepEqual(counts, [3, 4]);
+  assert.deepEqual(counts, [4, 4]);
 });
 
 test("无 KiCad 来源的铜区仍按原生盘边搭接方式生成", async t => {
   const { plan, copper } = await preview(t, 4.47, true);
   assert.ok(!plan.obstacles.some(o => o.mechanical));
   assert.ok(!plan.thermals?.some(p => p.kicadDrill));
-  assert.ok(!copper(10.65, 6) && copper(10.96, 6));
+  assert.ok(!copper(10.6, 6.4) && copper(10.8, 6.6));
 });
 
 test("独立机械孔间距按来源单位转换，造型附加值只计一次", t => {

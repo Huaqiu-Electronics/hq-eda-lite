@@ -389,6 +389,29 @@ export function pinNumberLabel(pin, index) {
   return String(index + 1);
 }
 
+// Infer generated wire labels from a nearby port or power symbol before
+// indexing, so the tree and canvas resolve the same electrical network.
+function wireWithLabel(wire, labels) {
+  const title = String(wire.title || "").trim();
+  if (title && !title.startsWith("$")) return wire;
+  for (const pt of wire.connPts || []) {
+    if (!isFinitePoint(pt)) continue;
+    let distance = 8;
+    let name = "";
+    for (const label of labels) {
+      for (const spot of label.points) {
+        const d = Math.hypot(pt.x - spot.x, pt.y - spot.y);
+        if (d <= distance) {
+          name = label.name;
+          distance = d;
+        }
+      }
+    }
+    if (name) return { ...wire, title: name };
+  }
+  return title ? { ...wire, title: "" } : wire;
+}
+
 /**
  * Collect symbol pin entries once for fast matching.
  * @param {any} page
@@ -547,12 +570,20 @@ export function buildPageNetIndex(page, tol = PIN_CONNECT_TOL) {
   }
 
   const symbolPins = collectSymbolPins(page);
+  const labels = page.groups
+    .filter(g => g?.kind === "symbol" && ["power", "offpage", "port"].includes(g.symbolKind))
+    .map(g => {
+      const pins = (g.pins || []).filter(isFinitePoint);
+      return { name: String(g.title || g.value || "").trim(),
+        points: pins.length ? pins : (g.connPts || []).filter(isFinitePoint) };
+    })
+    .filter(label => label.name && !label.name.startsWith("$"));
 
   for (const g of page.groups) {
     if (!g || g.kind !== "wire") continue;
     const gid = parseNonNegNumber(g.id);
     if (gid == null) continue;
-    const ident = netIdentityForWire(g);
+    const ident = netIdentityForWire(wireWithLabel(g, labels));
     if (!ident) continue;
 
     let net = byKey.get(ident.netKey);
@@ -752,7 +783,7 @@ export function buildFileTreeOcc(fileName, doc, icons = DEFAULT_ICONS) {
       const kids = (node.children || []).map((c) => navToUi(c)).filter(Boolean);
       return {
         id: leafId,
-        title: String(node.title || "PAGE1"),
+        title: String(node.title || "PAGE1") + (doc.pages?.[idx]?.dirty ? "*" : ""),
         icon: icons.page,
         children: kids.length ? kids : undefined,
       };
@@ -821,13 +852,13 @@ export function buildFileTreeFlat(fileName, pages, icons = DEFAULT_ICONS) {
       }
       folder.children.push({
         id: leafId,
-        title: leafTitle,
+        title: leafTitle + (pg?.dirty ? "*" : ""),
         icon: icons.page,
       });
     } else {
       looseLeaves.push({
         id: leafId,
-        title: parts[0] || raw,
+        title: (parts[0] || raw) + (pg?.dirty ? "*" : ""),
         icon: icons.page,
       });
     }
@@ -862,7 +893,7 @@ export function buildFileTreeFlat(fileName, pages, icons = DEFAULT_ICONS) {
 export function buildSchTrees(doc, pageIndex, extra = {}, icons = DEFAULT_ICONS) {
   const pages = Array.isArray(doc && doc.pages) ? doc.pages : [];
   const fileName = doc && doc.path ? String(doc.path).split(/[/\\]/).pop() : "Schematic";
-  const built = buildFileTreeOcc(fileName, doc, icons);
+  const built = buildFileTreeOcc(fileName + (doc?.dirty ? "*" : ""), doc, icons);
 
   if (!pages.length) {
     return {

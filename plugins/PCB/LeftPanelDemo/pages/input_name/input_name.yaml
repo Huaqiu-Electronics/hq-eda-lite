@@ -5,6 +5,8 @@ statusText: "Input name"
 window:
   width: 200
   height: 86
+  # 独立命名弹窗不是子页，隐藏顶栏回首页按钮。
+  showHomeButton: false
 data:
   nameLabel: "Name"
   okLabel: "OK"

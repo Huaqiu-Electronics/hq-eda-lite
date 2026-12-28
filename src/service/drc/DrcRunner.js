@@ -11,6 +11,7 @@ const { runDrcRouteKeepout, runDrcRouteKeepin } = require("./DrcAreaCheck");
 const { runDrcHole } = require("./DrcHoleCheck");
 const { runDrcBoardCutout, runDrcCavity } = require("./DrcBoardCheck");
 const { DEFAULT_SETTINGS } = require("./drcCommon");
+const { beginDrcParallel, endDrcParallel } = require("./drcParallel");
 const {
   initDefault,
   checksFromSettings,
@@ -38,6 +39,7 @@ function runDrcAll(db, options = {}) {
   const shared = { settings: levels, fallbackMm: options.fallbackMm };
 
   const needConductors =
+    checks.isolatedCopper ||
     checks.differentNet ||
     checks.sameNet ||
     checks.routeKeepout ||
@@ -45,43 +47,48 @@ function runDrcAll(db, options = {}) {
     checks.boardCutout ||
     checks.cavity;
 
-  const items = needConductors ? loadConductors(db).items : [];
-  /** @type {object[]} */
-  const rows = [];
-  /** @type {Record<string, { count: number, elapsedMs: number, enabled: boolean }>} */
-  const summary = {};
+  beginDrcParallel();
+  try {
+    const items = needConductors ? loadConductors(db).items : [];
+    /** @type {object[]} */
+    const rows = [];
+    /** @type {Record<string, { count: number, elapsedMs: number, enabled: boolean }>} */
+    const summary = {};
 
-  const take = (key, enabled, result) => {
-    const list = enabled && Array.isArray(result?.rows) ? result.rows : [];
-    if (enabled) rows.push(...list);
-    summary[key] = {
-      count: list.length,
-      elapsedMs: result?.elapsedMs || 0,
-      enabled: !!enabled,
+    const take = (key, enabled, result) => {
+      const list = enabled && Array.isArray(result?.rows) ? result.rows : [];
+      if (enabled) rows.push(...list);
+      summary[key] = {
+        count: list.length,
+        elapsedMs: result?.elapsedMs || 0,
+        enabled: !!enabled,
+      };
     };
-  };
 
-  take(Names.IsoCopper, checks.isolatedCopper, checks.isolatedCopper ? runDrcIsoCopper(db) : null);
-  take(Names.DiffNet, checks.differentNet, checks.differentNet ? runDrcDiffNet(db, { ...shared, items }) : null);
-  take(Names.SameNet, checks.sameNet, checks.sameNet ? runDrcSameNet(db, { ...shared, items }) : null);
-  take(Names.RouteKeepout, checks.routeKeepout, checks.routeKeepout ? runDrcRouteKeepout(db, { ...shared, items }) : null);
-  take(Names.RouteKeepin, checks.routeKeepin, checks.routeKeepin ? runDrcRouteKeepin(db, { ...shared, items }) : null);
-  take(Names.Hole, checks.hole, checks.hole ? runDrcHole(db, shared) : null);
-  take(Names.BoardCutout, checks.boardCutout, checks.boardCutout ? runDrcBoardCutout(db, { ...shared, items }) : null);
-  take(Names.Cavity, checks.cavity, checks.cavity ? runDrcCavity(db, { ...shared, items }) : null);
+    take(Names.IsoCopper, checks.isolatedCopper, checks.isolatedCopper ? runDrcIsoCopper(db, { items }) : null);
+    take(Names.DiffNet, checks.differentNet, checks.differentNet ? runDrcDiffNet(db, { ...shared, items }) : null);
+    take(Names.SameNet, checks.sameNet, checks.sameNet ? runDrcSameNet(db, { ...shared, items }) : null);
+    take(Names.RouteKeepout, checks.routeKeepout, checks.routeKeepout ? runDrcRouteKeepout(db, { ...shared, items }) : null);
+    take(Names.RouteKeepin, checks.routeKeepin, checks.routeKeepin ? runDrcRouteKeepin(db, { ...shared, items }) : null);
+    take(Names.Hole, checks.hole, checks.hole ? runDrcHole(db, shared) : null);
+    take(Names.BoardCutout, checks.boardCutout, checks.boardCutout ? runDrcBoardCutout(db, { ...shared, items }) : null);
+    take(Names.Cavity, checks.cavity, checks.cavity ? runDrcCavity(db, { ...shared, items }) : null);
 
-  const enabledCount = Object.values(summary).filter((s) => s.enabled).length;
-  return {
-    ok: true,
-    type: "DRC",
-    rows,
-    conductors: items.length,
-    summary,
-    checks,
-    enabledCount,
-    truncated: false,
-    elapsedMs: Date.now() - started,
-  };
+    const enabledCount = Object.values(summary).filter((s) => s.enabled).length;
+    return {
+      ok: true,
+      type: "DRC",
+      rows,
+      conductors: items.length,
+      summary,
+      checks,
+      enabledCount,
+      truncated: false,
+      elapsedMs: Date.now() - started,
+    };
+  } finally {
+    endDrcParallel();
+  }
 }
 
 module.exports = { runDrcAll };

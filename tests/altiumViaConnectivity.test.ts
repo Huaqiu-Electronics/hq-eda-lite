@@ -46,6 +46,33 @@ test("Pads6, Vias6 and ASCII preserve explicit plane slots and finished dimensio
   assert.deepEqual(planeOpenings(src,{...contact, slots:0},"GND",0.2,0,3).map(r=>r.diameter),[606400,606400]);
 });
 
+test("odd slot diameter and span are halved in AU only on connected relief layers", () => {
+  // Pads6 的 CCS 从字节 67 开始，孔径在主记录，独立 X 尺寸由扩展段给出。
+  const raw = Buffer.alloc(97);
+  raw[67] = 1;
+  raw.writeUInt16LE(512,94);
+  raw.writeUInt16LE(4,72);
+  // 端圆半跨距和孔半径同时有半 AU 余数，两种输入应分别截去余数。
+  for (const [at,value] of [[45,393701],[68,100000],[74,100000],[78,200000],[82,80000]] as const)
+    raw.writeInt32LE(value,at);
+  const ascii = asciiContact(new Map(Object.entries({...fields,CCW:"10mil",CPR:"20mil",
+    HOLETYPE:"2",HOLEWIDTH:"118.1102mil",HOLESIZE:"39.3701mil"})))!;
+  assert.deepEqual(binaryContact(raw,67,1181102),ascii);
+  // 二进制缺扩展宽度时，不能从焊盘包围盒补出长轴。
+  const legacy = binaryContact(raw,67)!;
+  assert.equal(legacy.slot,undefined);
+  // 旧调用只给出已量化的毫米值，必须维持原四瓣栈的整数尺寸。
+  assert.deepEqual(planeOpenings(board(),legacy,"GND",1,1,1,3),
+    [{layer:1,diameter:2524000,inner:2016000,gap:254000,span:2000000}]);
+  // 同一孔栈跨两个内电层，只有掩码选中的 PLANE10 使用热隔离。
+  // 未连接的 PLANE1 按成品孔径与 CPC 生成反焊盘，不能沿用热槽截半的中心。
+  const rows = planeOpenings(board(),ascii,"GND",1,0,3,3);
+  assert.deepEqual(rows,[
+    {layer:1,diameter:2523998,inner:2015998,gap:254000,span:1999996},
+    {layer:2,diameter:1406400,inner:0,gap:0,span:2000000,rect:false},
+  ]);
+});
+
 test("same drill, different plane geometry survives serialization without source attributes", () => {
   const src = board();
   for (const [netName, style, slots] of [["", "direct", 512], ["GND", "direct", 512],
@@ -142,7 +169,8 @@ test("slotted plane contacts use formal contours and retain the drill axis after
   const img = { addFlashThermalOval: (...args: unknown[])=>calls.push(args),
     addFlashObround: (...args: unknown[])=>calls.push(args), addFlashRect: (...args: unknown[])=>calls.push(args) };
   for (const g of cells) assert.equal(render(img as never,stackFor(g.id!),1,1e6,2e6,90,false,true),true);
-  assert.deepEqual(calls,[[1,2,2.174,2.374,0.254,0.254,90,false],[1,2,2.174,2.374,0.254,0.254,180,false],
+  // 0.65 mm 为 255906 AU。外半径 427953 AU 落在 1087001 DBU，不能提前截成五位毫米。
+  assert.deepEqual(calls,[[1,2,2.174002,2.374002,0.254,0.254,90,false],[1,2,2.174002,2.374002,0.254,0.254,180,false],
     [1,2,1.0564,1.2564,false],[1,2,1.0564,1.2564]]);
   // 负片上的旋转长圆使用单次闪光，端点为局部偏移，不能作为两次孔心定位。
   const oval = cells.find(g=>g.shape_class==="oval")!;

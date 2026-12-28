@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { boardError } from "../../board/boardEdit";
-import { LayerType, mapKicadLayer } from "../../kicad/layers";
+import { expandZoneLayers, LayerType, mapKicadLayer } from "../../kicad/layers";
 
 /** 保留区域孔和层作用域；普通铜与热桥路由用途独立读取，不从 BASE 推断路由许可。 */
 export function readBoardAreas(db: DatabaseSync, layer: number, copperLayers: string[]) {
@@ -42,7 +42,8 @@ export function readBoardAreas(db: DatabaseSync, layer: number, copperLayers: st
       continue;
     }
     const layers = String(area.usage_raw ?? "").split(",").map(value => value.trim()).filter(Boolean);
-    if (layers.length && !layers.some(name => name.toLowerCase() === "*.cu" ||
+    const concreteLayers = expandZoneLayers(layers, copperLayers.length);
+    if (layers.length && !concreteLayers.some(name =>
         mapKicadLayer(name, copperLayers.length) === layer)) continue;
     let rules: unknown;
     try {

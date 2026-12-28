@@ -18,8 +18,21 @@ import type { GerbvPadState } from "./gerbvPadState";
 
 export const PATH_SHAPE_CIRCLE = 4;
 
+export type GraphicPathRenderOpts = {
+  skipLayers?: ReadonlySet<number>;
+  onlyLayers?: ReadonlySet<number>;
+  skipDrillSymbols?: boolean;
+};
+
 /** 统一绘制 graphic_path 与 line_figure，返回区域去重和负片描边所需的信息。 */
-export function renderGraphicPaths(context: GerbvSession & GerbvCopperState & GerbvPadState) {
+export function renderGraphicPaths(
+  context: GerbvSession & GerbvCopperState & GerbvPadState,
+  opts?: GraphicPathRenderOpts,
+) {
+  const skipLayers = opts?.skipLayers;
+  const onlyLayers = opts?.onlyLayers;
+  const allowStrokeLayer = (lid: number) =>
+    (!onlyLayers || onlyLayers.has(lid)) && !skipLayers?.has(lid);
   const {
     proj,
     ensure,
@@ -175,7 +188,7 @@ export function renderGraphicPaths(context: GerbvSession & GerbvCopperState & Ge
   // 以正式父子关系确定孔标，不能按邻近位置、孔径或图层文字推测工具号。
   const drillNodes = new Map<string,string>();
   const drillLabels = new Map<string,string>();
-  if ([...pathMeta.values()].some(p => p.usage === "allegro_drill_symbol")) {
+  if (!opts?.skipDrillSymbols && [...pathMeta.values()].some(p => p.usage === "allegro_drill_symbol")) {
     const nodes = proj.rows("object_node");
     for (const row of nodes) {
       const id = String(row.object_id);
@@ -195,16 +208,100 @@ export function renderGraphicPaths(context: GerbvSession & GerbvCopperState & Ge
         cellNum(label,"origin_y_mm") !== y || cellNum(label,"rotation_deg") || cellInt(label,"is_mirrored") ||
         label.stroke_font !== "allegro" || label.text_align !== "center" || label.text_baseline !== "center" ||
         mm(cellNum(label,"stroke_width_mm")) !== w ||
-        ["font_size_mm","text_width_mm","text_height_mm"].some(k => cellNum(label,k) !== Math.round(d*MM_TO_DBU/2))) return false;
+        // 字框边长是入库直径的一半。直径为奇数 nm 时，先还原整数 DBU 再取半，
+        // 避免 d*1e6 的浮点误差把 510552.5 收成 510552（29 孔标 S）。
+        ["font_size_mm","text_width_mm","text_height_mm"].some(k =>
+          cellNum(label,k) !== Math.round(Math.round(d * MM_TO_DBU) / 2))) return false;
     let grid = 0;
     try { grid = Number(JSON.parse(label.properties_json || "{}").strokeGridMm); } catch { return false; }
     if (!img.addFlashDrillSymbol(dbuMm(x),dbuMm(y),d,w,label.text,grid)) return false;
     context.plottedDrillLabels.add(String(label.id));
     return true;
   }
+  // NC 字体的方形单元和对齐方式由标签的正式字段给出。
+  function toolSize(row: Record<string,string>, baseline: string) {
+    const size = cellNum(row,"text_height_mm");
+    if (!row.text || !(size > 0) || cellNum(row,"rotation_deg") || cellInt(row,"is_mirrored") ||
+        cellInt(row,"is_inverted") || cellInt(row,"is_bold") || cellInt(row,"is_italic") ||
+        row.stroke_font !== "allegro" || row.text_align !== "center" || row.text_baseline !== baseline ||
+        cellNum(row,"font_size_mm") !== size || cellNum(row,"text_width_mm") !== size*row.text.length) return 0;
+    return mm(size);
+  }
+  // 无边框的工具号直接使用孔心和居中字框，不创建空路径或虚构父对象。
+  for (const [id,row] of labels) {
+    if (opts?.skipDrillSymbols) break;
+    if (row.font_family !== "Allegro NC" || isUnplacedOwned(pins.owners,id)) continue;
+    const size = toolSize(row,"center"), width = mm(cellNum(row,"stroke_width_mm"));
+    if (!size || !(width > 0)) continue;
+    const img = ensure(cellInt(row,"layer_id"));
+    if (img.addFlashDrillPaths?.(mm(cellNum(row,"origin_x_mm")),mm(cellNum(row,"origin_y_mm")),width,
+        [],{text:row.text,x:0,y:-size/2,size})) context.plottedDrillLabels.add(id);
+  }
+  // 只处理导入器显式声明的孔标树。同心、相交或同层的其他图元均独立绘制。
+  const grouped = new Set<string>();
+  const nc = "allegro_drill_stroke";
+  if (!opts?.skipDrillSymbols && [...pathMeta.values()].some(m => m.usage === nc)) {
+    const rows = proj.rows("object_node");
+    const roots = new Map<string,string>();
+    const children = new Map<string,string[]>();
+    for (const row of rows) {
+      const id = String(row.object_id);
+      if (pathMeta.get(id)?.usage !== nc) continue;
+      if (!row.parent_node_id || row.parent_node_id === "0") roots.set(String(row.id),id);
+    }
+    for (const row of rows) {
+      const root = roots.get(String(row.parent_node_id));
+      if (!root) continue;
+      if (!children.has(root)) children.set(root,[]);
+      children.get(root)!.push(String(row.object_id));
+    }
+    for (const root of roots.values()) flashGroup(root,children.get(root) ?? []);
+  }
+
+  // 先完整验证，再一次性标记已画对象。编辑后不满足条件时仍走普通图元流程。
+  function flashGroup(root: string, children: string[]) {
+    const m = pathMeta.get(root)!;
+    if (!(m.width > 0)) return;
+    const paths: number[][][] = [];
+    let labelId: string | undefined;
+    let label: { text: string; x: number; y: number; size: number } | undefined;
+    for (const id of [root,...children]) {
+      if (isUnplacedOwned(pins.owners,id)) return;
+      const row = labels.get(id);
+      if (row) {
+        const size = toolSize(row,"baseline");
+        if (labelId || !size || cellInt(row,"layer_id") !== m.layer ||
+            mm(cellNum(row,"stroke_width_mm")) !== m.width) return;
+        labelId = id;
+        label = { text: row.text, size, x: mm(cellNum(row,"origin_x_mm")-m.ox),
+          y: mm(cellNum(row,"origin_y_mm")-m.oy) };
+        continue;
+      }
+      const p = pathMeta.get(id), segs = pathSegs.get(id);
+      if (!p || p.usage !== nc || p.shape !== 3 || p.layer !== m.layer || p.width !== m.width ||
+          p.ox !== m.ox || p.oy !== m.oy || !segs?.length) return;
+      segs.sort((a,b) => a.seq-b.seq);
+      const first = segs[0]!;
+      let x = first.x1, y = first.y1;
+      const points = [[mm(x-m.ox),mm(y-m.oy)]];
+      for (const seg of segs) {
+        if (seg.st !== 1 || seg.seq !== points.length-1 || seg.x1 !== x || seg.y1 !== y) return;
+        x = seg.x2;
+        y = seg.y2;
+        points.push([mm(x-m.ox),mm(y-m.oy)]);
+      }
+      if (p.closed && (x !== first.x1 || y !== first.y1)) return;
+      paths.push(points);
+    }
+    if (!ensure(m.layer).addFlashDrillPaths?.(mm(m.ox),mm(m.oy),m.width,paths,label)) return;
+    grouped.add(root);
+    for (const id of children) grouped.add(id);
+    if (labelId) context.plottedDrillLabels.add(labelId);
+  }
   let hasProfileStrokes = false;
   for (const [pid, m] of pathMeta) {
-    if (isUnplacedOwned(pins.owners, pid)) continue;
+    if (!allowStrokeLayer(m.layer)) continue;
+    if (grouped.has(pid) || isUnplacedOwned(pins.owners, pid)) continue;
     // KiCad 填充 poly 仍描边（常见 width=0.01）；跳过会在 Mask logo 等处留下
     // 1px file1_only 细缝。仅跳过真正零宽占位。勿把缺省线宽抬到 ≥0.05。
     if (m.closed && !(m.width > 1e-9)) continue;
@@ -286,6 +383,7 @@ export function renderGraphicPaths(context: GerbvSession & GerbvCopperState & Ge
       layer: SILK_LAYER_TOP,
       width: 0.12,
     };
+    if (!allowStrokeLayer(m.layer)) continue;
     if (!segs.length) continue;
     segs.sort((a, b) => a.seq - b.seq);
     if (

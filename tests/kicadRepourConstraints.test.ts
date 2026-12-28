@@ -76,6 +76,15 @@ test("封装禁铺区使用板坐标，保留层、用途与孔洞，转换不�
   }
 });
 
+test("F&B.Cu 禁铺区同时约束顶层和底层重铺", async t => {
+  const db = imported(t, `${rectangle}
+    (zone (net 0) (net_name "") (layers "F&B.Cu")
+      (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed))
+      (polygon (pts (xy 9 9) (xy 12 9) (xy 12 12) (xy 9 12)))))`);
+  assert.equal(readBoardAreas(db, 0, ["F.Cu", "B.Cu"]).keepouts.length, 1);
+  assert.equal(readBoardAreas(db, 1, ["F.Cu", "B.Cu"]).keepouts.length, 1);
+});
+
 test("板级和封装 Edge.Cuts 圆写成双弧孔，重铺避让圆孔及板边间距", async t => {
   const db = imported(t, `${rectangle}
     (gr_circle (center 5 5) (end 6 5) (stroke (width 0.6) (type solid)) (layer "Edge.Cuts") (fill none))

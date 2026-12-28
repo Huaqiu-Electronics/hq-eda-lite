@@ -6,6 +6,17 @@ import { readBoundaryRing, voidCircle } from "../src/allegro/ring16";
 import { padContourDbu, positionDbu } from "../src/allegro/write/position";
 import { allegroRectHole } from "../src/export/gerbvPourApertures";
 
+test("整圆两个非轴向端点在半格处共享横坐标，保留圆心、半径和描边", () => {
+  for (const cx of [1.838503,-10.167442]) {
+    const pts = voidCircle(cx,0,0.265151,0.0254);
+    assert.equal(pts[1]!.xMm, cx-0.265151/2);
+    assert.equal(pts[1]!.xMm, pts[2]!.xMm);
+    assert.equal(pts[1]!.yMm, -pts[2]!.yMm);
+    assert.deepEqual(pts[3],pts[0]);
+    assert.ok(pts.every(p => p.isArc && p.cxMm === cx && p.radiusMm === 0.265151 && p.widthMm === 0.0254));
+  }
+});
+
 test("永久整圆与 ACTUAL 的同一源圆心在半 DBU 处得到相同的三弧端点", () => {
   const units = new AllegroUnits(kAlgUnitMils,1000);
   const b = Buffer.alloc(96);
@@ -34,16 +45,30 @@ test("local pad contour coordinates round half DBU away from zero", () => {
   assert.equal(padContourDbu(-0.0000004), 0);
 });
 
-test("half-nanometre coordinates retain nearest-even film words, including negative positions", () => {
+test("mil positions round-trip through integer nm and retain the original six-place inch word", () => {
   const units = new AllegroUnits(kAlgUnitMils, 10000);
-  // At this resolution a source unit is 2.54 nm. Sweep both signs and every phase of the lattice.
   for (let raw = -1000; raw <= 1000; raw++) {
     const x = positionDbu(units, units.rawToMm(raw));
+    assert.equal(units.mmToRaw(x / 1e6), raw);
+    // Only an exact half word can need the other adjacent nm (at most 0.9 nm away).
     const residual = Math.abs(50 * x - raw * 127);
-    assert.ok(residual <= 25);
-    if (residual !== 25) continue;
-    assert.equal(Math.abs(x % 2), 1);
-    assert.equal(Math.round(x / 25.4) % 2 === 0, true);
+    assert.ok(residual <= (Math.abs(raw % 10) === 5 ? 45 : 25));
+    const word = raw / units.unitsDiv * 0.001 * 1e6;
+    const lower = Math.floor(word);
+    const expected = word - lower === 0.5 && lower % 2 === 0 ? lower : Math.round(word);
+    assert.ok(Math.round(x / 25.4) === expected);
+  }
+});
+
+test("pin, trace and void centres agree for both native coordinate conversion orders", () => {
+  const units = new AllegroUnits(kAlgUnitMils, 10000);
+  // Include both ties to even and a mil-to-inch conversion just above a tie.
+  for (const [raw, nm] of [[25, 63], [75, 191], [28759095, 73048102],
+    [11814565, 30008996], [20001575, 50804001], [6107875, 15514003]] as const) {
+    for (const sign of [-1, 1]) {
+      assert.equal(positionDbu(units, units.rawToMm(sign * raw)), sign * nm);
+      assert.equal(positionDbu(units, sign * raw * units.rawToMm(1)), sign * nm);
+    }
   }
 });
 

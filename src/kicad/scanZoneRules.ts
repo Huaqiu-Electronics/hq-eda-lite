@@ -48,7 +48,7 @@ function readZonePts(node: KicadNode) {
 }
 
 /** 目标层和填充岛使用同一导体名，在旧版描边外扩之前合并同层别名。 */
-function zoneLayerName(name: string, board: KicadBoard): string {
+export function zoneLayerName(name: string, board: KicadBoard): string {
   const id = mapKicadLayer(name, board.copperCount, board.copperLayerNames);
   if (id === undefined || id >= board.copperCount) return name;
   return board.copperLayerNames[id] ?? name;

@@ -114,11 +114,13 @@ export function prop1(node: KicadNode, name: string): string {
   return c ? atomAt(c, 1) : "";
 }
 
-export function parseKicadSexpr(text: string): KicadNode {
+// SES 要求完整的单根文件；保留 KiCad 读取首个表达式的兼容行为。
+export function parseKicadSexpr(text: string, strict = false): KicadNode {
   const i = { v: 0 };
   const root = parseNode(text, i);
   if (!root.isList) throw new Error("root is not a list");
   skipWs(text, i);
+  if (strict && i.v !== text.length) throw new Error("unexpected content after root");
   return root;
 }
 

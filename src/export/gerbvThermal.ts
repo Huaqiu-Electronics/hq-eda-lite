@@ -204,18 +204,20 @@ function exactSlotRelief(rings: SegInput[][]) {
   const cx = first.cx ?? 0, cy = first.cy ?? 0;
   if (!(ro > ri && ri > 0) || (cx > 0 ? cy !== 0 : cx !== 0 || cy <= 0)) return;
   const span = 2 * (cx - cy);
-  // CCW 经 altiumPlotMmFromAu 转成 X45 毫米网格，整辐宽是 10 DBU 的整数倍。
-  // 两坐标各量化半个 DBU，半宽投影误差不超过 1/√2 DBU，故 5 DBU 网格至多一解。
+  // 两个端点分量投影的误差至多 1/√2 DBU，加上半辐宽量化的 0.5 DBU，
+  // 仍小于半个 AU（1.27 DBU）。保留旧工程 5 DBU 半辐宽的独立校验。
   const projection = cx ? first.x1 - cx + first.y1 : first.y1 - cy - first.x1;
-  const half = 5 * Math.round(projection / (5 * Math.SQRT2));
-  if (!(half > 0 && 2 * half * half < ri * ri)) return;
+  const projected = projection / Math.SQRT2;
+  const au = Math.round(projected * 50 / 127);
   // 投影只给候选参数。全部坐标和方向必须逐项恒等，不采用误差阈值。
-  const matches = slotReliefRings(span, ro, ri, half).every((r,q) => r.every((e,i) => {
+  const matches = (half: number) => half > 0 && 2 * half * half < ri * ri &&
+    slotReliefRings(span, ro, ri, half).every((r,q) => r.every((e,i) => {
       const s = rings[q]![i]!;
       return s.st === e.st && s.x1 === e.x1 && s.x2 === e.x2 && s.y1 === e.y1 && s.y2 === e.y2 &&
         (s.cx ?? 0) === e.cx && (s.cy ?? 0) === e.cy && (s.rad ?? 0) === e.rad && !s.radY && !!s.cw === e.cw;
     }));
-  if (!matches) return;
+  const half = [Math.round(au * 127 / 50), 5 * Math.round(projected / 5)].find(matches);
+  if (!half) return;
   return { short: 2*ro/1e6, long: (2*ro + Math.abs(span))/1e6, air: (ro-ri)/1e6,
     width: 2*half/1e6, rotation: cy ? 90 : 0 };
 }

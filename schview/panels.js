@@ -3,7 +3,8 @@
  */
 import { openPluginPanel } from "/webview/webHqml.js?v=bindinput-1";
 import {
-  buildSchTrees,
+  buildFileTreeOcc,
+  buildPageNetIndex,
   buildSelectionViewState,
   parseNonNegInt,
   parseNonNegNumber,
@@ -108,7 +109,8 @@ async function buildAssetBlobMap(pluginId) {
  * @param {() => object} host.getDoc
  * @param {() => number} host.getPageIndex
  * @param {(i:number) => void} host.setPageIndex
- * @param {(gid:number|null) => void} [host.selectSymbol]
+ * @param {(gid:number|null, extra?:{pageIndex?:number}) => void} [host.selectSymbol]
+ * @param {(args:{groupId?:number,pinIndex?:number,pageIndex?:number}) => void} [host.selectPin]
  * @param {() => string} host.getTheme
  * @param {() => string} host.getLang
  * @param {(msg:string) => void} [host.setStatus]
@@ -138,8 +140,250 @@ export function createSchPanels(host) {
     net: "icons/net.svg",
   };
 
+  /** 电源/离页符/端口/标题栏/层次块：不是 part 实例。 */
+  function isSpecialSymbolKind(kind) {
+    return (
+      kind === "power" ||
+      kind === "offpage" ||
+      kind === "port" ||
+      kind === "title" ||
+      kind === "block"
+    );
+  }
+
+  function isPartSymbol(group) {
+    return !!(group && group.kind === "symbol" && !isSpecialSymbolKind(group.symbolKind));
+  }
+
+  function occPathOf(page) {
+    const raw = page && page.occPath;
+    if (raw == null || String(raw).trim() === "") return "/";
+    return String(raw);
+  }
+
+  function schematicNameOf(page) {
+    const key = String((page && (page.baseKey || page.title)) || "");
+    const first = key.split("/")[0].trim();
+    return first || "";
+  }
+
+  function asciiUpper(s) {
+    return String(s || "").replace(/[a-z]/g, (c) =>
+      String.fromCharCode(c.charCodeAt(0) - 32)
+    );
+  }
+
+  function buildComponentTree(doc, pages, objIndexRows) {
+    /** @type {Map<string, { schematic: string, parts: { pageIndex:number, g:any }[] }>} */
+    const byOcc = new Map();
+
+    function ensureOcc(path, schematic) {
+      let rec = byOcc.get(path);
+      if (!rec) {
+        rec = { schematic: schematic || "", parts: [] };
+        byOcc.set(path, rec);
+      } else if (schematic && !rec.schematic) {
+        rec.schematic = schematic;
+      }
+      return rec;
+    }
+
+    function ensureAncestors(path) {
+      if (!path || path === "/") return;
+      const segs = path.split("/").filter(Boolean);
+      let acc = "";
+      for (let i = 0; i < segs.length; i++) {
+        acc += "/" + segs[i];
+        ensureOcc(acc, "");
+      }
+    }
+
+    ensureOcc("/", String((doc && doc.rootSchematic) || ""));
+    (pages || []).forEach((page, pageIndex) => {
+      const occ = occPathOf(page);
+      const sch = schematicNameOf(page);
+      ensureAncestors(occ);
+      ensureOcc(occ, sch);
+      for (const g of page.groups || []) {
+        if (!isPartSymbol(g)) continue;
+        byOcc.get(occ).parts.push({ pageIndex, g });
+      }
+    });
+
+    const rootSch =
+      String((doc && doc.rootSchematic) || "").trim() ||
+      (byOcc.get("/") && byOcc.get("/").schematic) ||
+      schematicNameOf(pages[0]) ||
+      "SCHEMATIC";
+    let total = 0;
+    for (const rec of byOcc.values()) total += rec.parts.length;
+
+    const rootNode = {
+      id: "comp_root",
+      title: `${rootSch}(${total})`,
+      icon: ICONS.sheet,
+      children: [],
+    };
+    /** @type {Map<string, any>} */
+    const folderByPath = new Map();
+    folderByPath.set("", rootNode);
+    folderByPath.set("/", rootNode);
+
+    const paths = Array.from(byOcc.keys()).sort((a, b) => {
+      const da = a === "/" ? 0 : a.split("/").filter(Boolean).length;
+      const db = b === "/" ? 0 : b.split("/").filter(Boolean).length;
+      if (da !== db) return da - db;
+      return a.localeCompare(b);
+    });
+
+    for (const path of paths) {
+      if (path === "/" || path === "") continue;
+      const nFind = path.lastIndexOf("/");
+      const parentPath = nFind <= 0 ? "/" : path.slice(0, nFind);
+      const last = path.slice(nFind + 1);
+      const sch = byOcc.get(path).schematic || last;
+      const folder = {
+        id: "occ_" + path.replace(/\W/g, "_"),
+        title: `${last} (${sch})`,
+        icon: ICONS.folder,
+        children: [],
+      };
+      const parent = folderByPath.get(parentPath) || rootNode;
+      parent.children.push(folder);
+      folderByPath.set(path, folder);
+    }
+
+    function comparePart(a, b) {
+      const ra = asciiUpper(a.g.title || a.g.id);
+      const rb = asciiUpper(b.g.title || b.g.id);
+      return ra.localeCompare(rb, undefined, { numeric: true, sensitivity: "base" });
+    }
+
+    for (const path of paths) {
+      const rec = byOcc.get(path);
+      rec.parts.sort(comparePart);
+      const folder = folderByPath.get(path) || rootNode;
+      for (const { pageIndex, g } of rec.parts) {
+        const ref = String(g.title || g.id);
+        const refUp = asciiUpper(ref);
+        const valUp = g.value ? asciiUpper(g.value) : "";
+        const objId = `obj_${pageIndex}_${g.id}`;
+        objIndexRows.push({
+          id: objId,
+          index: Number(g.id),
+          groupId: Number(g.id),
+          pageIndex,
+        });
+        const pinKids = (g.pins || []).map((pin, i) => {
+          const num = String((pin && pin.number) || i + 1);
+          const pinId = `pin_${pageIndex}_${g.id}_${i}`;
+          objIndexRows.push({
+            id: pinId,
+            index: Number(g.id),
+            groupId: Number(g.id),
+            pinIndex: i,
+            pageIndex,
+          });
+          return {
+            id: pinId,
+            title: `${refUp}.${num}`,
+            icon: ICONS.pin,
+            groupId: Number(g.id),
+            pinIndex: i,
+            pageIndex,
+          };
+        });
+        folder.children.push({
+          id: objId,
+          title: valUp ? `${refUp} (${valUp})` : refUp,
+          icon: ICONS.component,
+          children: pinKids.length ? pinKids : undefined,
+          groupId: Number(g.id),
+          pageIndex,
+        });
+      }
+    }
+
+    return [rootNode];
+  }
+
+  /**
+   * 全设计网络树：Net(N) → 网名(大写，跨页同名合并) → REF.PIN。
+   * @param {any[]} pages
+   * @param {any[]} objIndexRows
+   */
+  function buildNetTree(pages, objIndexRows) {
+    const nets = new Map();
+    pages.forEach((page, pageIndex) => {
+      const parts = new Set((page.groups || []).filter(isPartSymbol).map(g => Number(g.id)));
+      for (const net of buildPageNetIndex(page).nets) {
+        // Named nets span pages. Unnamed wire group IDs are local to one page.
+        const id = net.netKey.startsWith("u:") ? net.id + "_" + pageIndex : net.id;
+        let node = nets.get(id);
+        if (!node) {
+          node = { id, title: asciiUpper(net.netName), icon: ICONS.net, children: [], pageIndices: [] };
+          nets.set(id, node);
+          objIndexRows.push({ id, kind: "net", netKey: net.netKey, netName: net.netName,
+            nodeId: net.id, pageIndices: node.pageIndices });
+        }
+        node.pageIndices.push(pageIndex);
+        for (const pin of net.pinRefs) {
+          if (!parts.has(pin.groupId)) continue;
+          const pinId = pin.id + "_" + pageIndex;
+          objIndexRows.push({ id: pinId, index: pin.groupId, groupId: pin.groupId,
+            pinIndex: pin.pinIndex, netNodeId: pin.id, netKey: net.netKey, pageIndex });
+          node.children.push({ id: pinId, title: asciiUpper(pin.title), icon: ICONS.pin });
+        }
+      }
+    });
+    const compare = (a, b) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: "base" });
+    const children = [...nets.values()].sort(compare);
+    for (const net of children) net.children.sort(compare);
+    return [{ id: "net_root", title: 'Net(' + children.length + ')', icon: ICONS.net, children }];
+  }
+
+  function pageChrome(doc, pageIndex) {
+    const pages = (doc && doc.pages) || [];
+    const pageTitle = (pages[pageIndex] && pages[pageIndex].title) || "PAGE1";
+    const pageLeaf =
+      String(pageTitle).indexOf("/") >= 0
+        ? String(pageTitle).split("/").pop()
+        : pageTitle;
+    return {
+      currentFileId: `page_${Math.max(0, pageIndex)}`,
+      pageName: pageLeaf || pageTitle,
+      pageNo: String((pageIndex | 0) + 1),
+      pageCount: String(pages.length || 1),
+      ...themeIcons(),
+    };
+  }
+
   function buildTrees(doc, pageIndex) {
-    return buildSchTrees(doc, pageIndex, themeIcons(), ICONS);
+    const pages = (doc && doc.pages) || [];
+    const fileName = doc && doc.path ? String(doc.path).split(/[/\\]/).pop() : "Schematic";
+    const built = buildFileTreeOcc(fileName + (doc?.dirty ? "*" : ""), doc, ICONS);
+    const fileTree = built.fileTree;
+    const pageIndexRows = built.pageIndexRows;
+    const pageIndexById = built.pageIndexById || {};
+
+    /** @type {{ id:string, index:number, groupId?:number, pinIndex?:number, pageIndex?:number, kind?:string, pageIndices?:number[], netKey?:string, netName?:string, nodeId?:string, netNodeId?:string }[]} */
+    const objIndexRows = [];
+    const componentTree = buildComponentTree(doc, pages, objIndexRows);
+    const netTree = buildNetTree(pages, objIndexRows);
+    const chrome = pageChrome(doc, pageIndex);
+
+    return {
+      fileTree,
+      fileTreeAll: fileTree,
+      componentTree,
+      componentTreeAll: componentTree,
+      netTree,
+      netTreeAll: netTree,
+      pageIndexRows,
+      pageIndexById,
+      objIndexRows,
+      ...chrome,
+    };
   }
 
   function makeHqc() {
@@ -152,13 +396,15 @@ export function createSchPanels(host) {
       selectObj(args) {
         const idx = parseNonNegNumber(args && args.index);
         if (idx == null) return;
-        host.selectSymbol?.(idx);
+        host.selectSymbol?.(idx, args);
       },
       selectPin(args) {
         host.selectPin?.(args || {});
       },
       selectNet(args) {
-        host.selectNet?.(args || {});
+        const pages = args?.pageIndices;
+        const pageIndex = pages?.includes(host.getPageIndex()) ? host.getPageIndex() : pages?.[0];
+        host.selectNet?.({ ...args, pageIndex });
       },
       refreshTrees() {
         refreshData();
@@ -192,6 +438,16 @@ export function createSchPanels(host) {
    * @param {number|null|undefined} pinIndex selected pin row index
    * @param {{ net?:object|null, netNodeId?:string }} [meta]
    */
+  function workspaceSelection(patch) {
+    const pi = host.getPageIndex();
+    const component = patch.currentComponentId || "";
+    const net = patch.currentNetId || "";
+    return {
+      currentComponentId: component.replace(/^(obj|pin)_/, (_, kind) => kind + "_" + pi + "_"),
+      currentNetId: /^(netpin_|net_u_)/.test(net) ? net + "_" + pi : net,
+    };
+  }
+
   function showSelection(group, pinIndex, meta) {
     const net = meta && meta.net ? meta.net : null;
     const selection =
@@ -212,7 +468,7 @@ export function createSchPanels(host) {
       rightApi.setData(state.rightPatch);
     }
     if (leftApi && typeof leftApi.setData === "function") {
-      leftApi.setData(state.leftPatch);
+      leftApi.setData(workspaceSelection(state.leftPatch));
     }
   }
 
@@ -302,7 +558,7 @@ export function createSchPanels(host) {
       host.getLang?.() === "en" ? "en" : "zh"
     );
     if (leftApi && typeof leftApi.setData === "function") {
-      leftApi.setData(Object.assign({}, patch, selView.leftPatch));
+      leftApi.setData(Object.assign({}, patch, workspaceSelection(selView.leftPatch)));
     }
     if (rightApi && typeof rightApi.setData === "function") {
       rightApi.setData(
@@ -319,10 +575,34 @@ export function createSchPanels(host) {
     }
   }
 
+  /** 换页时只更新页码/文件树高亮，不重建元件树和网络树。 */
+  function syncPageChrome() {
+    const chrome = pageChrome(host.getDoc(), host.getPageIndex());
+    if (leftApi && typeof leftApi.setData === "function") {
+      leftApi.setData({
+        currentFileId: chrome.currentFileId,
+        pageName: chrome.pageName,
+        pageNo: chrome.pageNo,
+        pageCount: chrome.pageCount,
+        host_theme: chrome.host_theme,
+        treeExpandIcon: chrome.treeExpandIcon,
+        treeCollapseIcon: chrome.treeCollapseIcon,
+      });
+    }
+    if (rightApi && typeof rightApi.setData === "function") {
+      rightApi.setData({
+        pageName: chrome.pageName,
+        pageNo: chrome.pageNo,
+        pageCount: chrome.pageCount,
+        host_theme: chrome.host_theme,
+      });
+    }
+  }
+
   async function start() {
     await Promise.all([mountLeft(), mountRight()]);
     refreshData();
   }
 
-  return { start, refreshData, mountLeft, mountRight, showSelection };
+  return { start, refreshData, syncPageChrome, mountLeft, mountRight, showSelection };
 }

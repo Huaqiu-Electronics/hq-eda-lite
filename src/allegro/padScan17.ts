@@ -81,7 +81,8 @@ function indexPins(
       y,
       angleDeg,
       pad,
-      definition: u32(data, i + 16),
+      // 17.2 紧凑 PIN 的 +16 是有符号 X，归属来自 0x32 所指的放置实例。
+      definition: (u32(data,0)&0xffffff00)===0x140400 ? 0 : u32(data, i + 16),
       next: u32(data, i + 12),
       keyOff: i + 4,
     });
@@ -98,6 +99,8 @@ function pickPinLayout17(
   const layout16: PinLayout = { xOff: 16, yOff: 20, padOff: 24 };
   const layout17: PinLayout = { xOff: 20, yOff: 24, padOff: 28 };
   const pin16 = indexPins(data, names, pads, layout16, localMax);
+  // 17.2 的栈键固定在 +24，不能让 +28 载荷碰巧命中另一孔栈而切换布局。
+  if ((u32(data,0)&0xffffff00)===0x140400) return { layout: layout16, pinByKey: pin16 };
   const pin17 = indexPins(data, names, pads, layout17, localMax);
   const use16 = pin16.size > pin17.size;
   return { layout: use16 ? layout16 : layout17, pinByKey: use16 ? pin16 : pin17 };
@@ -217,6 +220,7 @@ function indexPadSizes17(
 
 // 先关联定义、放置与网络，再展开局部引脚和板级机械脚。
 export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number, string>): void {
+  const native172 = data.length >= 4 && (u32(data,0) & 0xffffff00) === 0x140400;
   const padSizes = indexPadSizes17(data, names, board, false);
   const pads = new Set(padSizes.keys());
   const localMax = pinLocalMax(board);
@@ -265,7 +269,7 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
     let parent = 0;
     const at28 = u32(data, i + 28);
     if (fpRef.has(at28)) parent = at28;
-    else if (at28 === 0) {
+    else if (!native172 && at28 === 0) {
       for (const slot of [5, 4]) {
         const cand = u32(data, i + 4 + slot * 4);
         if (fpRef.has(cand)) {
@@ -276,7 +280,8 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
     }
     if (!parent) continue;
     let start = 0;
-    for (const slot of [7, 8]) {
+    // 17.2 的 +32 指向走线或接触链，+36 才是此实例脚所引用的 PIN。
+    for (const slot of native172 ? [8] : [7, 8]) {
       const cand = u32(data, i + 4 + slot * 4);
       if (pinByKey.has(cand)) {
         start = cand;
@@ -284,7 +289,8 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
       }
     }
     if (!start) continue;
-    const chain = walkPins(start, pinByKey);
+    // PIN.next 串联定义成员。不能把同封装其他未放置的定义脚也视为本实例脚。
+    const chain = native172 ? [start] : walkPins(start, pinByKey);
     let bucket = pinsByFp.get(parent);
     if (!bucket) {
       bucket = new Map();

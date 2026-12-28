@@ -22,6 +22,7 @@ import {
   auToMmFlash,
   parseLenAu,
   decodePackedName,
+  isTrue,
   parseLenMm,
   parseProps,
   rd16,
@@ -306,7 +307,29 @@ export function fillPtsFromVxProps(
   }
 }
 
+export function altiumPourIndex(props: PropMap): number | undefined {
+  const raw = props.get("POURINDEX")?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return undefined;
+  const order = Number(raw);
+  return Number.isSafeInteger(order) ? order : undefined;
+}
+
+/** 显式单位按规则数值直接换算，避免 Gerber 坐标吸附改变阈值。 */
+export function altiumNeckWidthMm(props: PropMap, enabled = isTrue(props.get("REMOVENECKS") ?? ""),
+  defaultUnit: "mm" | "mil" = "mm"): number | undefined {
+  if (!enabled) return undefined;
+  const text = props.get("NECKWIDTHTHRESHOLD")?.trim();
+  const match = text?.match(/^([+]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(mm|cm|mils?|in|inch|inches)?$/i);
+  if (!match) return undefined;
+  const unit = match[2]?.toLowerCase() ?? defaultUnit;
+  const factor = unit === "mm" ? 1 : unit === "cm" ? 10 : unit.startsWith("mil") ? 0.0254 : 25.4;
+  const dbu = Math.round(Number(match[1]) * factor * 1_000_000);
+  return dbu > 0 && dbu <= 0x7fffffff ? dbu / 1_000_000 : undefined;
+}
+
 export function fillAltiumPolyFromProps(props: PropMap, netNames: string[], poly: AltiumPoly): boolean {
+  poly.pourIndex = altiumPourIndex(props);
+  poly.neckWidthMm = altiumNeckWidthMm(props);
   poly.name = "";
   poly.netName = "";
   poly.altiumLayer = 1;
@@ -375,7 +398,9 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
     const botX = body.length >= 45 ? altiumPlotMmFromAu(rdI32(body, 37)) : 0;
     const botY = body.length >= 45 ? altiumPlotMmFromAu(rdI32(body, 41)) : 0;
     const pad: AltiumPad = {
-      planeContact: binaryContact(body, 67),
+      // 扩展孔形有效时将长圆 X 尺寸交给热槽换算。普通钻孔尺寸仍按原路径写入。
+      planeContact: binaryContact(body, 67, subs[5]!.length >= 267 && subs[5]![262] === 2
+        ? rdI32(subs[5]!, 263) : 0),
       name: readPadName(subs[0]!).trim(),
       altiumLayer: body[0]!,
       xMm: auToMmFlash(rdI32(body, 13)),
@@ -577,16 +602,16 @@ export function parseAltiumArcs(
       pos += 5 + subLen;
       continue;
     }
+    // 丝印开弧和整圆的笔宽与 Track 共用 X45 光圈网格，禁布仍沿用普通长度。
+    const overlay = (b[0] === 33 || b[0] === 34) && b[2] !== 2;
     const arc: AltiumArc = {
       polyIndex: rd16(b, 5),
       altiumLayer: b[0]!,
       keepout: b[2] === 2,
-      cxMm: auToMm(rdI32(b, 13)),
-      cyMm: auToMm(rdI32(b, 17)),
-      radiusMm: auToMm(rdI32(b, 21)),
+      cxMm: 0, cyMm: 0, radiusMm: 0,
       startDeg: 0,
       endDeg: 0,
-      widthMm: auToMm(rdI32(b, 41)),
+      widthMm: (overlay ? altiumPlotMmFromAu : auToMm)(rdI32(b, 41)),
       netName: "",
       fullCircle: false,
       solderMaskExpMode: maskModesByStreamIdx?.get(streamIdx) ?? 0,
@@ -599,7 +624,12 @@ export function parseAltiumArcs(
     // 勿用 |end-start|≥359：359.74→0.256 是 0.5° 短弧（AD016 D_P 圆角）；
     // 2.121→1.909 是 359.79° 开弧（GND 圆环留缺口），也不是整圆。
     const span = (((arc.endDeg - arc.startDeg) % 360) + 360) % 360;
-    arc.fullCircle = (span < 1e-6 || span >= 360 - 1e-6) && arc.radiusMm > 0;
+    arc.fullCircle = span < 1e-6 || span >= 360 - 1e-6;
+    // 先保留丝印弧的原始 AU 精度，避免起点被两次取整。
+    const length = overlay ? auToMmFlash : auToMm;
+    arc.cxMm = length(rdI32(b, 13));
+    arc.cyMm = length(rdI32(b, 17));
+    arc.radiusMm = length(rdI32(b, 21));
     if (net !== kNetNone && net < netNames.length) arc.netName = netNames[net]!;
     if (arc.radiusMm > 0) arcs.push(arc);
     streamIdx++;

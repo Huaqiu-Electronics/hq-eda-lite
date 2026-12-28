@@ -92,15 +92,6 @@ export function applyPadRules(board: KicadBoard, kicadPath?: string): void {
           const localConnect = connection(sourcePad);
           targetPad.zoneConnect =
             localConnect >= 0 ? localConnect : targetFp.zoneConnect;
-          // 热桥角是焊盘局部角度，与封装旋转分开，显式 0° 不能被默认值覆盖。
-          // 保留实际角度，重铺时逐焊盘解析，铜区汇总仅提供兼容缺省值。
-          const angle = child(sourcePad, "thermal_bridge_angle");
-          if (angle) {
-            const raw = atomAt(angle, 1);
-            if (angle.kids.length !== 2 || !raw.trim() || !Number.isFinite(Number(raw)))
-              throw new Error("KiCad pad thermal_bridge_angle 无效");
-            targetPad.thermalBridgeAngle = Number(raw);
-          }
           targetPad.thermalGapMm = thermalLength(sourcePad, "thermal_gap");
           targetPad.thermalWidthMm = thermalLength(sourcePad, "thermal_bridge_width");
           const padMask = child(sourcePad, "solder_mask_margin");

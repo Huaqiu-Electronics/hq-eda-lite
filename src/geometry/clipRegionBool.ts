@@ -14,7 +14,8 @@ export const CLIP_CLEAR_DBU = ENGINEERING_GUARD_DBU;
 export function newClipProfile() {
   return { ring_convert_ms: 0, wasm_input_ms: 0, wasm_execute_ms: 0, wasm_output_ms: 0,
     wasm_release_ms: 0, boolean_calls: 0, offset_calls: 0, input_vertices: 0, output_vertices: 0,
-    offset_source_hits: 0, offset_input_hits: 0 };
+    offset_source_hits: 0, offset_input_hits: 0, input_set_hits: 0, input_ring_hits: 0,
+    wasm_ring_hits: 0, input_cache_skips: 0 };
 }
 
 /** 原版 Clipper2 WASM 的 PCB 平面适配器；内存仅限一次同步调用。 */
@@ -29,6 +30,32 @@ export class ClipRegionBool {
   private readonly scale = CLIP_SCALE;
   private readonly math = new CurveMath();
   private readonly prepared = new WeakMap<CurveSet, number[][]>();
+  private inputCache?: {
+    sets: WeakMap<CurveSet, number[][]>;
+    outers: WeakMap<CurveRing, number[]>;
+    holes: WeakMap<CurveRing, number[]>;
+    wasm: WeakMap<number[], Path64>;
+    seenWasm: WeakSet<number[]>;
+    owned: Path64[];
+    bytes: number;
+  };
+
+  /** 一次上层计算内的输入均为只读。复用整数点列和单环 WASM 输入，
+   * 退出（包括异常）即释放，不让原地修改的独立调用命中旧几何。 */
+  withInputCache<T>(run: () => T): T {
+    const previous = this.inputCache;
+    const scope: NonNullable<typeof this.inputCache> = {
+      sets: new WeakMap(), outers: new WeakMap(), holes: new WeakMap(), wasm: new WeakMap(), seenWasm: new WeakSet(),
+      owned: [], bytes: 0,
+    };
+    this.inputCache = scope;
+    try { return run(); } finally {
+      this.inputCache = previous;
+      const start = performance.now();
+      for (const path of scope.owned) path.delete();
+      this.profile.wasm_release_ms += performance.now() - start;
+    }
+  }
 
   /** 缓存不可变输入的 JS 点列，避免长期持有 WASM 堆对象。 */
   prepare(set: CurveSet) { this.prepared.set(set, this.rings(set)); }
@@ -62,6 +89,37 @@ export class ClipRegionBool {
     }
   }
 
+  // 同层常见圆盘和矩形的采样点列仅相差整数平移。键保留全部相对坐标、
+  // 顺序和偏移量；只复用单个无孔凸轮廓，不对任意复杂多边形作平移假设。
+  private readonly templates = new Map<string, number[]>();
+  primitiveOffset(set: CurveSet, delta: number): CurveSet {
+    if (set.length !== 1 || set[0].holes.length || delta <= 0) return this.offset(set, delta);
+    const ring = set[0].outer;
+    const disk = ring.length === 2 && ring[0].center && ring[1].center &&
+      ring[0].center.x === ring[1].center.x && ring[0].center.y === ring[1].center.y &&
+      ring[0].radius === ring[1].radius && ring[0].clockwise === ring[1].clockwise;
+    const rect = ring.length === 4 && ring.every(e => !e.center && (e.a.x === e.b.x || e.a.y === e.b.y));
+    if (!disk && !rect) return this.offset(set, delta);
+    const xy = this.ring(ring, true);
+    if (xy.length > 256) return this.offset(set, delta);
+    const x = xy[0], y = xy[1];
+    const key = delta + ":" + xy.map((v,i) => v - (i % 2 ? y : x)).join(",");
+    const cached = this.templates.get(key);
+    if (cached) {
+      const points = [];
+      for (let i = 0; i < cached.length; i += 2) {
+        points.push({ x: engineeringRound(x + cached[i]), y: engineeringRound(y + cached[i+1]) });
+      }
+      return [{ outer: this.math.lines(points), holes: [] }];
+    }
+    const result = this.offset(set, delta);
+    if (result.length === 1 && !result[0].holes.length && result[0].outer.length <= 256) {
+      if (this.templates.size >= 512) this.templates.delete(this.templates.keys().next().value!);
+      this.templates.set(key, result[0].outer.flatMap(({a}) => [a.x - x, a.y - y]));
+    }
+    return result;
+  }
+
   /** 合并材料后偏移，正值外扩、负值内缩。各半径始终从同一原始并集独立展开。 */
   offset(set: CurveSet, delta: number): CurveSet {
     if (!Number.isFinite(delta)) throw new Error("geom.clip_delta");
@@ -71,6 +129,12 @@ export class ClipRegionBool {
     if (shared) shared.normalized = source;
     if (!delta) return source;
     if (delta < 0) return this.grow(this.rings(source), delta, true);
+    return this.growRegions(source, delta, shared);
+  }
+
+  // 差集输出已经是 Clipper PolyTree 的非重叠外岛和孔。
+  growRegions(source: CurveSet, delta: number, shared?: typeof this.offsetSource,
+    prepared?: { outer: CurveRing; inset: CurveSet }): CurveSet {
     // 单个无孔外环的每次正偏移读取相同路径。保留原先两次并集，不改变整数圆整或输出顺序。
     if (shared && source.length === 1 && !source[0].holes.length) {
       if (shared.path) this.profile.offset_input_hits++;
@@ -80,10 +144,20 @@ export class ClipRegionBool {
     // 对齐 EngClip::splitGrow：外岛外扩、各自孔内缩，再局部扣孔，最后全局并集。
     const grown = source.flatMap(region => {
       const outer = this.grow([this.ring(region.outer, true)], delta, true);
-      const holes = region.holes.flatMap(hole => this.grow([this.ring(hole, true)], -delta, true));
+      const holes = prepared?.outer === region.outer ? prepared.inset : this.insetHoles(region.holes, delta);
       return holes.length ? this.run("difference", outer, holes) : outer;
     });
     return this.run("union", grown);
+  }
+
+  // 已经是 PolyTree 的单个输出环，按独立正环输入，孔使用负半径。
+  insetHoles(holes: CurveRing[], delta: number) {
+    return holes.flatMap(hole => this.grow([this.ring(hole, true)], -delta, true));
+  }
+
+  prepareRingOffset(ring: CurveRing, delta: number) {
+    const path = this.ring(ring, true);
+    return { key: delta + ":" + JSON.stringify(path), run: () => this.grow([path], delta, true) };
   }
 
   private grow(rings: number[][], delta: number, closed: boolean): CurveSet {
@@ -118,8 +192,28 @@ export class ClipRegionBool {
     return this.execute(op, this.prepared.get(left) ?? this.rings(left), this.prepared.get(right) ?? this.rings(right));
   }
 
+  /** 同一轮局部求交只读借用材料。不同窗口可共享大环的整数点列，
+   * 外环与孔独立缓存，窗口和 WASM 容器仍逐次创建。 */
+  localIntersection() {
+    const outer = new WeakMap<CurveRing, number[]>(), holes = new WeakMap<CurveRing, number[]>();
+    const points = (ring: CurveRing, positive: boolean) => {
+      if (ring.length < 64) return this.ring(ring, positive);
+      const cache = positive ? outer : holes;
+      const hit = cache.get(ring);
+      if (hit) return hit;
+      const value = this.ring(ring, positive);
+      cache.set(ring, value);
+      return value;
+    };
+    return (body: CurveSet, local: CurveSet) => {
+      const right = local.flatMap(r => [points(r.outer, true), ...r.holes.map(h => points(h, false))]);
+      return this.execute("intersection", this.rings(body), right);
+    };
+  }
+
   /** 仅跨调用复用 JS 点列；WASM 容器在本次同步布尔操作结束时全部释放。 */
   private execute(op: Exclude<CurveOp, "positive">, left: number[][], right: number[][]): CurveSet {
+    if (op === "intersection" && (!left.length || !right.length)) return [];
     const subject = this.paths(left);
     let clip: Paths64 | undefined;
     try {
@@ -132,16 +226,22 @@ export class ClipRegionBool {
     }
   }
 
-  private boolean(op: Exclude<CurveOp, "positive">, subject: Paths64, clip?: Paths64): CurveSet {
+  // 仅用于来源环自交时提取与主轮廓同向的材料，忽略反向回折产生的负绕数。
+  positiveOutline(ring: CurveRing): CurveSet {
+    const subject = this.paths([this.ring(ring, true)]);
+    try { return this.boolean("positive", subject); } finally { subject.delete(); }
+  }
+
+  private boolean(op: CurveOp, subject: Paths64, clip?: Paths64): CurveSet {
     const start = performance.now();
     const m = ClipperRuntime.get(), engine = new m.Clipper64(), tree = new m.PolyPath64();
     try {
       engine.AddSubject(subject);
       if (clip) { if (op === "union") engine.AddSubject(clip); else engine.AddClip(clip); }
-      const kind = op === "union" ? m.ClipType.Union : op === "difference" ? m.ClipType.Difference : m.ClipType.Intersection;
+      const kind = op === "union" || op === "positive" ? m.ClipType.Union : op === "difference" ? m.ClipType.Difference : m.ClipType.Intersection;
       const ready = performance.now();
       this.profile.wasm_input_ms += ready - start;
-      if (!engine.ExecutePoly(kind, m.FillRule.NonZero, tree)) throw new Error("geom.clip_failed");
+      if (!engine.ExecutePoly(kind, op === "positive" ? m.FillRule.Positive : m.FillRule.NonZero, tree)) throw new Error("geom.clip_failed");
       const done = performance.now();
       this.profile.boolean_calls++;
       this.profile.wasm_execute_ms += done - ready;
@@ -161,8 +261,24 @@ export class ClipRegionBool {
     try {
       for (const ring of rings) {
         this.profile.input_vertices += ring.length / 2;
-        const path = m.MakePath64(ring);
-        try { paths.push_back(path); } finally { path.delete(); }
+        let path = this.inputCache?.wasm.get(ring), temporary = false;
+        if (path) this.profile.wasm_ring_hits++;
+        else {
+          path = m.MakePath64(ring);
+          const bytes = ring.length * 8 + 64;
+          if (this.inputCache?.seenWasm.has(ring) && this.inputCache.bytes + bytes <= 16 * 1024 * 1024) {
+            this.inputCache.wasm.set(ring, path);
+            this.inputCache.owned.push(path);
+            this.inputCache.bytes += bytes;
+          } else {
+            temporary = true;
+            if (this.inputCache) {
+              if (this.inputCache.seenWasm.has(ring)) this.profile.input_cache_skips++;
+              else this.inputCache.seenWasm.add(ring);
+            }
+          }
+        }
+        try { paths.push_back(path); } finally { if (temporary) path.delete(); }
       }
       this.profile.wasm_input_ms += performance.now() - start;
       return paths;
@@ -170,7 +286,11 @@ export class ClipRegionBool {
   }
 
   private rings(set: CurveSet): number[][] {
-    return set.flatMap(({ outer, holes }) => [this.ring(outer, true), ...holes.map(hole => this.ring(hole, false))]);
+    const hit = this.inputCache?.sets.get(set);
+    if (hit) { this.profile.input_set_hits++; return hit; }
+    const result = set.flatMap(({ outer, holes }) => [this.ring(outer, true), ...holes.map(hole => this.ring(hole, false))]);
+    this.inputCache?.sets.set(set, result);
+    return result;
   }
 
   private sample(edge: CurveEdge) {
@@ -202,15 +322,44 @@ export class ClipRegionBool {
     return result;
   }
 
+  /** 用与布尔求交完全相同的采样、整数舍入和环方向生成局部接触判定的边。 */
+  contactPolygon(body: CurveSet): CurveSet {
+    const lines = (ring: CurveRing, positive: boolean) => {
+      const xy = this.ring(ring, positive);
+      const points = [];
+      for (let i = 0; i < xy.length; i += 2) points.push({ x: xy[i], y: xy[i + 1] });
+      return this.math.lines(points);
+    };
+    return body.map(r => ({ outer: lines(r.outer, true), holes: r.holes.map(h => lines(h, false)) }));
+  }
+
   private ring(ring: CurveRing, outer: boolean): number[] {
+    const cache = outer ? this.inputCache?.outers : this.inputCache?.holes;
+    const hit = cache?.get(ring);
+    if (hit) { this.profile.input_ring_hits++; return hit; }
     const start = performance.now();
     const result = this.convertRing(ring, outer);
     this.profile.ring_convert_ms += performance.now() - start;
+    cache?.set(ring, result);
     return result;
   }
 
-  private convertRing(ring: CurveRing, outer: boolean): number[] {
-    const points = this.clean(ring);
+  // 以首点为原点作三角剖分。任一乘积或部分和超出精确整数范围时，
+  // 从头用 BigInt 计算，避免大坐标或细长环发生方向误判。
+  private positive(points: number[]): boolean {
+    let sum = 0;
+    for (let i = 4; i < points.length; i += 2) {
+      const p = (points[i - 2] - points[0]) * (points[i + 1] - points[1]);
+      const q = (points[i - 1] - points[1]) * (points[i] - points[0]);
+      const term = p - q;
+      sum += term;
+      if (!Number.isSafeInteger(p) || !Number.isSafeInteger(q) ||
+          !Number.isSafeInteger(term) || !Number.isSafeInteger(sum)) return this.positiveBig(points);
+    }
+    return sum > 0;
+  }
+
+  private positiveBig(points: number[]): boolean {
     // 相邻边共用顶点，只做一次整数转换；包含末点回到首点的闭合边。
     let area = 0n, ax = BigInt(points[points.length - 2]), ay = BigInt(points[points.length - 1]);
     for (let i = 0; i < points.length; i += 2) {
@@ -218,7 +367,12 @@ export class ClipRegionBool {
       area += ax * by - bx * ay;
       ax = bx; ay = by;
     }
-    if ((area > 0n) === outer) return points;
+    return area > 0n;
+  }
+
+  private convertRing(ring: CurveRing, outer: boolean): number[] {
+    const points = this.clean(ring);
+    if (this.positive(points) === outer) return points;
     const reverse: number[] = [];
     for (let i = points.length - 2; i >= 0; i -= 2) reverse.push(points[i], points[i + 1]);
     return reverse;

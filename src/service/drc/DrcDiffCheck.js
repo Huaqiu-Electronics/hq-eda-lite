@@ -3,11 +3,11 @@
  * @brief JS 版导体间距 DRC：Different / Same net clearance。
  *
  * Different net（对齐 V5 DrcDiffCheck）：
- *   Track / Via / Pin / Copper 全量异网对，扫描线邻域 + 同网矩阵间距。
+ *   Track / Via / Pin / Copper 异网对；RTree 按包络框+最大间距取邻域，几何精算分批多线程。
  *
- * Same net（铜皮热焊盘专用，对齐铺铜同网间距语义）：
+ * Same net（仅热焊盘处；辐条本身不参与检查）：
  *   仅检查铜皮与「产生热焊盘」的同网焊盘/过孔之间的环带间距，是否满足约束中的同网络间距；
- *   不检查走线-走线等其它同网导体对。环带沿热焊盘辐条间隙方向射线采样，避免辐条搭接把距离算成 0。
+ *   不检查走线-走线等其它同网导体对。剔除辐条区域后量铜皮与焊盘之间的隔离间距（见 DrcThermalGap.js）。
  *
  * 用法：
  *   const { runDrcDiffNet, runDrcSameNet } = require("./drc/DrcDiffCheck");
@@ -16,13 +16,13 @@
 
 "use strict";
 
-const { ConstraintsService, GlobalKeyType } = require("../ConstraintsService");
+const { ConstraintsService } = require("../ConstraintsService");
 const { DesignRuleService, DesignRuleObjectType } = require("../DesignRuleService");
 const { ObjectService } = require("../ObjectService");
 const { ObjectRuleService } = require("../ObjectRuleService");
 const { thermalSpacingResolver } = require("../copper/gapRules");
 const { pinGeometry } = require("../../board/pinGeometry");
-const { shapeDistance, arcPoints, arcThroughPoints, shapeBox, inPoly, pointSeg } = require("./drcGeometry");
+const { arcPoints, arcThroughPoints, shapeBox } = require("./drcGeometry");
 const {
   DBU_PER_MM,
   DEFAULT_SETTINGS,
@@ -35,6 +35,9 @@ const {
   ConnGraph,
   finishItem: finishWithBox,
 } = require("./drcCommon");
+const { thermalRuleResolver } = require("./DrcThermalGap");
+const { buildRTree, queryNeighbors, pairKey } = require("./drcRtree");
+const { runParallelJobs } = require("./drcParallel");
 
 const TYPE_NAME = "Different net clearance";
 const SAME_TYPE_NAME = "Same net clearance";
@@ -53,8 +56,6 @@ const VIA_RULE_TYPES = new Set([
   DesignRuleObjectType.eMicroVia,
   DesignRuleObjectType.eTestVia,
 ]);
-const THERMAL_PATTERNS = new Set(["ortho", "diag", "eight"]);
-const CONNECTION_MODES = new Set(["none", "thermal", "solid", "tht_thermal"]);
 
 /** 数据库行适配成 pinGeometry 需要的 `{ rows(name) }`（全部单元格转字符串，与 .hqpcbx 一致）。 */
 function dbProject(db) {
@@ -311,6 +312,7 @@ function loadVias(db, names, items) {
         refDes: "",
         connKey: `via:${v.oid}`,
         shape: capShape(num(v.x_mm), num(v.y_mm), num(v.x_mm), num(v.y_mm), radius),
+        frame: { x: num(v.x_mm), y: num(v.y_mm), angle: 0, w: radius * 2, h: radius * 2, rectangular: false },
       }),
     );
   }
@@ -363,6 +365,15 @@ function loadPins(db, names, items) {
           refDes: String(owner?.refdes ?? ""),
           connKey: `pin:${pin.id}`,
           shape,
+          // 热焊盘辐条方向的基准，与铺铜引擎一致。
+          frame: {
+            x: num(p.x),
+            y: num(p.y),
+            angle: (-num(p.angle) * Math.PI) / 180,
+            w: num(p.w),
+            h: num(p.h),
+            rectangular: ["rect", "square", "oval", "rounded_rectangle"].includes(p.shape),
+          },
         }),
       );
     }
@@ -457,197 +468,6 @@ function sharedLayer(a, b) {
 /* Same net：铜皮热焊盘                                                 */
 /* ------------------------------------------------------------------ */
 
-/** @param {unknown} text */
-function parseJsonObject(text) {
-  if (text == null || text === "") return null;
-  if (typeof text === "object" && !Array.isArray(text)) return text;
-  try {
-    const value = JSON.parse(String(text));
-    return value && typeof value === "object" && !Array.isArray(value) ? value : null;
-  } catch {
-    return null;
-  }
-}
-
-/** 读取铜区热焊盘样式；无热焊盘目标时返回 null（对齐 copper/thermalRules 遗留 KiCad 判定）。 */
-function readPourThermalConfig(rawGeomJson) {
-  const raw = parseJsonObject(rawGeomJson);
-  if (!raw) return null;
-  let values = raw;
-  if (raw.fill_options_json != null) values = parseJsonObject(raw.fill_options_json) || {};
-  else if (raw.fill_options != null) values = parseJsonObject(raw.fill_options) || raw.fill_options || {};
-  const legacy = values.pad_connection == null && values.thermal_relief == null;
-  const connection = String(values.pad_connection ?? (values.thermal_relief ? "thermal" : "solid")).toLowerCase();
-  // 显式 thermal，或旧 KiCad 仅写 thermal 对象时，才进入热焊盘检查。
-  if (connection !== "thermal" && !(legacy && values.thermal != null)) return null;
-  const thermal = values.thermal && typeof values.thermal === "object" ? values.thermal : {};
-  const count = num(values.thermal_spoke_count ?? values.spoke_count, 4);
-  const defaultPattern = (kind) => {
-    // 对齐 readThermalRules：KiCad 遗留 via 默认 full；其它按辐条数/种类。
-    if (legacy && kind === "via" && values.source_kicad) return "";
-    if (legacy && thermal.enabled === false) return "";
-    if (count === 8) return "eight";
-    return kind === "smd" ? "ortho" : "diag";
-  };
-  const row = (kind) => {
-    const item = (legacy || kind === "via" ? thermal[kind] : undefined);
-    const local = item && typeof item === "object" && !Array.isArray(item) ? item : {};
-    const key = String(local.pattern ?? "").trim().toLowerCase();
-    const map = {
-      ortho: "ortho",
-      orthogonal: "ortho",
-      diag: "diag",
-      diagonal: "diag",
-      eight: "eight",
-      "8way": "eight",
-      "8_way": "eight",
-      "8 way contact": "eight",
-      full: "",
-      "full contact": "",
-      full_contact: "",
-      none: "",
-    };
-    const pattern = local.pattern == null ? defaultPattern(kind) : Object.prototype.hasOwnProperty.call(map, key) ? map[key] : "";
-    return THERMAL_PATTERNS.has(pattern) ? pattern : "";
-  };
-  const config = { through: row("through"), smd: row("smd"), via: row("via") };
-  if (!config.through && !config.smd && !config.via) return null;
-  return config;
-}
-
-/**
- * 解析焊盘/过孔局部 zoneConnection 覆盖后的热焊盘样式。
- * @returns {""|"ortho"|"diag"|"eight"}
- */
-function resolveThermalPattern(rawOverride, fallbackPattern, kind) {
-  let pattern = THERMAL_PATTERNS.has(fallbackPattern) ? fallbackPattern : "";
-  const rule = parseJsonObject(rawOverride);
-  if (!rule) return pattern;
-  let mode = rule.zoneConnection;
-  if (typeof mode === "number") {
-    if (mode === -1) mode = undefined;
-    else mode = ["none", "thermal", "solid", "tht_thermal"][mode];
-  }
-  if (mode == null || mode === "") return pattern;
-  const normalized = String(mode).trim().toLowerCase();
-  if (!CONNECTION_MODES.has(normalized)) return pattern;
-  if (normalized === "solid") return "";
-  if (normalized === "none") return "";
-  if (normalized === "tht_thermal") return kind === "smd" ? "" : "diag";
-  return kind === "smd" ? "ortho" : kind === "via" ? (pattern || "diag") : "diag";
-}
-
-/** 铜区 raw_geom_json：pourId → thermal patterns | null。 */
-function loadPourThermalMap(db) {
-  /** @type {Map<string, {through:string,smd:string,via:string}|null>} */
-  const map = new Map();
-  if (!hasTable(db, "copper_pour")) return map;
-  for (const row of safeAll(db, "SELECT CAST(id AS TEXT) AS oid, raw_geom_json FROM copper_pour")) {
-    map.set(row.oid, readPourThermalConfig(row.raw_geom_json));
-  }
-  return map;
-}
-
-/** pinId → raw_pin_obj 文本。 */
-function loadPinThermalRaw(db) {
-  /** @type {Map<string, string>} */
-  const map = new Map();
-  if (!hasTable(db, "component_pin") || !hasTable(db, "symbol_pin_def")) return map;
-  for (const row of safeAll(
-    db,
-    "SELECT CAST(p.id AS TEXT) AS pid, d.raw_pin_obj AS raw FROM component_pin p " +
-      "LEFT JOIN symbol_pin_def d ON CAST(d.id AS TEXT)=CAST(p.symbol_pin_def_id AS TEXT)",
-  )) {
-    if (row.raw) map.set(row.pid, String(row.raw));
-  }
-  return map;
-}
-
-/** viaId → 实例连接覆盖对象。 */
-function loadViaThermalRaw(db) {
-  /** @type {Map<string, object>} */
-  const map = new Map();
-  if (!hasTable(db, "global")) return map;
-  for (const row of safeAll(db, `SELECT value FROM global WHERE id=${Number(GlobalKeyType.eCopperRuleData)} LIMIT 1`)) {
-    const root = parseJsonObject(row.value);
-    if (!root || root.version !== 1) continue;
-    const connections = root.via_connections;
-    if (!connections || typeof connections !== "object") continue;
-    for (const [id, value] of Object.entries(connections)) {
-      const rule = parseJsonObject(value);
-      if (rule) map.set(String(id), rule);
-    }
-  }
-  return map;
-}
-
-/** 点是否落在导体形状铜区内。 */
-function pointInShape(shape, x, y) {
-  for (const p of shape.parts || []) {
-    if (p.t === "poly") {
-      if (inPoly(x, y, p)) return true;
-      continue;
-    }
-    if (p.t === "cap") {
-      const hit = pointSeg(x, y, p.ax, p.ay, p.bx, p.by);
-      if (hit.d <= p.r + 1e-6) return true;
-    }
-  }
-  return false;
-}
-
-/** 热焊盘环带采样角：取辐条夹角中线，测量铜皮到焊盘的空气间距。 */
-function thermalGapAngles(pattern) {
-  if (pattern === "eight") {
-    const out = [];
-    for (let i = 0; i < 8; i++) out.push(Math.PI / 8 + (i * Math.PI) / 4);
-    return out;
-  }
-  if (pattern === "ortho") {
-    return [Math.PI / 4, (3 * Math.PI) / 4, (5 * Math.PI) / 4, (7 * Math.PI) / 4];
-  }
-  // diag 及缺省：辐条在 45°，间隙在轴向。
-  return [0, Math.PI / 2, Math.PI, (3 * Math.PI) / 2];
-}
-
-/**
- * 沿射线测量焊盘外缘到铜皮的环带间距。
- * @returns {{ ok: boolean, d: number, ax: number, ay: number, bx: number, by: number }}
- */
-function thermalAnnularGap(copperShape, padShape, pattern, limitDbu) {
-  const box = shapeBox(padShape);
-  const cx = (box.minX + box.maxX) / 2;
-  const cy = (box.minY + box.maxY) / 2;
-  const padReach = Math.hypot(box.maxX - box.minX, box.maxY - box.minY) / 2 + 1;
-  const maxT = Math.max(limitDbu * 2, padReach + limitDbu, 1);
-  const step = Math.max(500, Math.min(5000, maxT / 400));
-  let best = null;
-  for (const angle of thermalGapAngles(pattern)) {
-    const dx = Math.cos(angle);
-    const dy = Math.sin(angle);
-    let padExit = -1;
-    for (let t = 0; t <= maxT; t += step) {
-      const x = cx + dx * t;
-      const y = cy + dy * t;
-      const insidePad = pointInShape(padShape, x, y);
-      if (padExit < 0) {
-        if (!insidePad) padExit = Math.max(0, t - step);
-        continue;
-      }
-      if (pointInShape(copperShape, x, y)) {
-        const d = Math.max(0, t - padExit);
-        const ax = cx + dx * padExit;
-        const ay = cy + dy * padExit;
-        if (!best || d < best.d) best = { ok: true, d, ax, ay, bx: x, by: y };
-        break;
-      }
-    }
-  }
-  if (best) return best;
-  // 射线未打到铜皮时回退到普通形状距离（例如热焊盘未生成或铜皮过远）。
-  return shapeDistance(copperShape, padShape, limitDbu);
-}
-
 function makeIssueRow(typeName, a, b, layer, actualMm, ruleMm, gap, settings) {
   const pt = (x, y) => `(${(x / DBU_PER_MM).toFixed(4)},${(y / DBU_PER_MM).toFixed(4)})`;
   return {
@@ -716,9 +536,7 @@ function runDrcClearance(db, options = {}) {
 
   const maxSpaceMm = maxSpacingMm(db, fallbackMm);
   const maxSpaceDbu = maxSpaceMm * DBU_PER_MM;
-
-  // 扫描线：按 minX 排序，仅向后看，保证每对只处理一次。
-  items.sort((a, b) => a.minX - b.minX);
+  const tree = buildRTree(items);
 
   const ruleCache = new Map();
   const ruleOf = (a, b, layer) => {
@@ -739,18 +557,23 @@ function runDrcClearance(db, options = {}) {
 
   /** @type {Map<string, any>} 同一对象对只保留最低公共层（V5 每对仅一行）。 */
   const found = new Map();
+  const seen = new Set();
+  const jobs = [];
   let pairs = 0;
   let truncated = false;
-  outer: for (let i = 0; i < items.length; i++) {
+  for (let i = 0; i < items.length; i++) {
     const a = items[i];
     if (a.netId <= 0) continue;
-    for (let j = i + 1; j < items.length; j++) {
+    const neighbors = queryNeighbors(tree, a, maxSpaceDbu);
+    for (const j of neighbors) {
+      if (j === i) continue;
+      const key = pairKey(i, j);
+      if (seen.has(key)) continue;
+      seen.add(key);
       const b = items[j];
-      if (b.minX > a.maxX + maxSpaceDbu) break;
       if (b.netId <= 0) continue;
       const sameNet = a.netId === b.netId;
       if (mode === ClearanceMode.SameNet ? !sameNet : sameNet) continue;
-      if (b.minY > a.maxY + maxSpaceDbu || b.maxY < a.minY - maxSpaceDbu) continue;
       const layer = sharedLayer(a, b);
       if (layer < 0) continue;
       if (mode === ClearanceMode.SameNet && connGraph.isConn(a, b)) continue;
@@ -759,46 +582,50 @@ function runDrcClearance(db, options = {}) {
       if (a.maxX + ruleDbu < b.minX || b.maxX + ruleDbu < a.minX || a.maxY + ruleDbu < b.minY || b.maxY + ruleDbu < a.minY) continue;
       if (++pairs > MAX_PAIRS) {
         truncated = true;
-        break outer;
+        break;
       }
-      const gap = shapeDistance(a.shape, b.shape, ruleDbu);
-      if (!gap.ok) continue;
-      const actualMm = gap.d / DBU_PER_MM;
-      if (round4(actualMm) + 1e-12 >= round4(ruleMm)) continue;
+      jobs.push({ i: Math.min(i, j), j: Math.max(i, j), layer, ruleMm, ruleDbu });
+    }
+    if (truncated) break;
+  }
 
-      const pt = (x, y) => `(${(x / DBU_PER_MM).toFixed(4)},${(y / DBU_PER_MM).toFixed(4)})`;
-      const row = {
-        type: typeName,
-        object: `${a.objectType}:${a.objectId} / ${b.objectType}:${b.objectId}`,
-        netA: a.netName,
-        netB: b.netName,
-        refDesA: a.refDes || "",
-        refDesB: b.refDes || "",
-        layer: a.layerName || b.layerName,
-        actualValue: actualMm.toFixed(4),
-        level: levelText(settings, actualMm, ruleMm),
-        ruleValue: ruleMm.toFixed(4),
-        coordinate: `${pt(gap.ax, gap.ay)}-${pt(gap.bx, gap.by)}`,
-        status: "Unmodified",
-        objectIdA: a.objectId,
-        objectIdB: b.objectId,
-        objectTypeA: a.objectType,
-        objectTypeB: b.objectType,
-        layerId: layer,
-        pointA: pt(gap.ax, gap.ay),
-        pointB: pt(gap.bx, gap.by),
-        ax: gap.ax / DBU_PER_MM,
-        ay: gap.ay / DBU_PER_MM,
-        bx: gap.bx / DBU_PER_MM,
-        by: gap.by / DBU_PER_MM,
-      };
-      const key = `${a.objectType}:${a.objectId}|${b.objectType}:${b.objectId}`;
-      const prev = found.get(key);
-      if (!prev || row.layerId < prev.layerId) found.set(key, row);
-      if (found.size >= maxIssues) {
-        truncated = true;
-        break outer;
-      }
+  const hits = truncated && jobs.length === 0 ? [] : runParallelJobs("diff", items, [], jobs, options);
+  const pt = (x, y) => `(${(x / DBU_PER_MM).toFixed(4)},${(y / DBU_PER_MM).toFixed(4)})`;
+  for (const hit of hits) {
+    const a = items[hit.i];
+    const b = items[hit.j];
+    const gap = hit.gap;
+    const row = {
+      type: typeName,
+      object: `${a.objectType}:${a.objectId} / ${b.objectType}:${b.objectId}`,
+      netA: a.netName,
+      netB: b.netName,
+      refDesA: a.refDes || "",
+      refDesB: b.refDes || "",
+      layer: a.layerName || b.layerName,
+      actualValue: hit.actualMm.toFixed(4),
+      level: levelText(settings, hit.actualMm, hit.ruleMm),
+      ruleValue: hit.ruleMm.toFixed(4),
+      coordinate: `${pt(gap.ax, gap.ay)}-${pt(gap.bx, gap.by)}`,
+      status: "Unmodified",
+      objectIdA: a.objectId,
+      objectIdB: b.objectId,
+      objectTypeA: a.objectType,
+      objectTypeB: b.objectType,
+      layerId: hit.layer,
+      pointA: pt(gap.ax, gap.ay),
+      pointB: pt(gap.bx, gap.by),
+      ax: gap.ax / DBU_PER_MM,
+      ay: gap.ay / DBU_PER_MM,
+      bx: gap.bx / DBU_PER_MM,
+      by: gap.by / DBU_PER_MM,
+    };
+    const key = `${a.objectType}:${a.objectId}|${b.objectType}:${b.objectId}`;
+    const prev = found.get(key);
+    if (!prev || row.layerId < prev.layerId) found.set(key, row);
+    if (found.size >= maxIssues) {
+      truncated = true;
+      break;
     }
   }
 
@@ -838,26 +665,11 @@ function runDrcSameNet(db, options = {}) {
   const maxIssues = options.maxIssues > 0 ? options.maxIssues : MAX_ISSUES;
   const items = Array.isArray(options.items) ? options.items : loadConductors(db).items;
 
-  const pourThermal = loadPourThermalMap(db);
-  const pinRaw = loadPinThermalRaw(db);
-  const viaRaw = loadViaThermalRaw(db);
-
-  const coppers = items.filter((it) => it.ruleType === DesignRuleObjectType.eCopper && it.netId > 0 && pourThermal.get(it.objectId));
+  const thermalOf = thermalRuleResolver(db);
+  const coppers = items.filter((it) => it.ruleType === DesignRuleObjectType.eCopper && it.netId > 0);
   const pads = items.filter(
     (it) => it.netId > 0 && (PIN_RULE_TYPES.has(it.ruleType) || VIA_RULE_TYPES.has(it.ruleType)),
   );
-  if (!coppers.length || !pads.length) {
-    return {
-      ok: true,
-      type: SAME_TYPE_NAME,
-      rows: [],
-      conductors: items.length,
-      pairs: 0,
-      truncated: false,
-      maxSpaceMm: fallbackMm,
-      elapsedMs: Date.now() - started,
-    };
-  }
 
   // 和重铺共用网络→网类→全局的同网矩阵；缓存仅在本次检查内有效。
   const ruleCache = new Map();
@@ -869,27 +681,32 @@ function runDrcSameNet(db, options = {}) {
 
   /** @type {Map<string, any>} */
   const found = new Map();
+  const seen = new Set();
+  const jobs = [];
   let pairs = 0;
   let truncated = false;
+  const indexOf = new Map(items.map((it, idx) => [it, idx]));
+  const padTree = buildRTree(pads);
+  const maxSpaceDbu = maxSpacingMm(db, fallbackMm) * DBU_PER_MM;
 
-  outer: for (const copper of coppers) {
-    const thermal = pourThermal.get(copper.objectId);
-    if (!thermal) continue;
-    for (const pad of pads) {
+  for (const copper of coppers) {
+    const neighbors = queryNeighbors(padTree, copper, maxSpaceDbu);
+    for (const padIdx of neighbors) {
+      const pad = pads[padIdx];
+      const i = indexOf.get(copper);
+      const j = indexOf.get(pad);
+      if (i == null || j == null) continue;
+      const key = pairKey(i, j);
+      if (seen.has(key)) continue;
+      seen.add(key);
       if (pad.netId !== copper.netId) continue;
       const layer = sharedLayer(copper, pad);
       if (layer < 0) continue;
-
-      const isVia = VIA_RULE_TYPES.has(pad.ruleType);
-      const kind = isVia ? "via" : pad.ruleType === DesignRuleObjectType.eSmdPin ? "smd" : "through";
-      const fallbackPattern = thermal[kind] || "";
-      const pattern = resolveThermalPattern(isVia ? viaRaw.get(pad.objectId) : pinRaw.get(pad.objectId), fallbackPattern, kind);
-      if (!THERMAL_PATTERNS.has(pattern)) continue;
-
-      if (++pairs > MAX_PAIRS) {
-        truncated = true;
-        break outer;
-      }
+      const kind = VIA_RULE_TYPES.has(pad.ruleType)
+        ? "via"
+        : pad.ruleType === DesignRuleObjectType.eSmdPin ? "smd" : "through";
+      const thermal = thermalOf(copper.objectId, pad.objectId, kind);
+      if (!thermal) continue;
 
       const ruleMm = ruleOf(copper, pad, layer);
       const ruleDbu = ruleMm * DBU_PER_MM;
@@ -902,20 +719,26 @@ function runDrcSameNet(db, options = {}) {
         continue;
       }
 
-      // 沿辐条间隙方向量环带，避免热焊盘辐条搭接把间距算成 0。
-      const gap = thermalAnnularGap(copper.shape, pad.shape, pattern, ruleDbu);
-      if (!gap.ok) continue;
-      const actualMm = gap.d / DBU_PER_MM;
-      if (round4(actualMm) + 1e-12 >= round4(ruleMm)) continue;
-
-      const row = makeIssueRow(SAME_TYPE_NAME, copper, pad, layer, actualMm, ruleMm, gap, settings);
-      const key = `${copper.objectType}:${copper.objectId}|${pad.objectType}:${pad.objectId}`;
-      const prev = found.get(key);
-      if (!prev || row.layerId < prev.layerId) found.set(key, row);
-      if (found.size >= maxIssues) {
+      if (++pairs > MAX_PAIRS) {
         truncated = true;
-        break outer;
+        break;
       }
+      jobs.push({ i, j, layer, ruleMm, ruleDbu, thermal });
+    }
+    if (truncated) break;
+  }
+
+  const hits = runParallelJobs("same", items, [], jobs, options);
+  for (const hit of hits) {
+    const copper = items[hit.i];
+    const pad = items[hit.j];
+    const row = makeIssueRow(SAME_TYPE_NAME, copper, pad, hit.layer, hit.actualMm, hit.ruleMm, hit.gap, settings);
+    const key = `${copper.objectType}:${copper.objectId}|${pad.objectType}:${pad.objectId}`;
+    const prev = found.get(key);
+    if (!prev || row.layerId < prev.layerId) found.set(key, row);
+    if (found.size >= maxIssues) {
+      truncated = true;
+      break;
     }
   }
 

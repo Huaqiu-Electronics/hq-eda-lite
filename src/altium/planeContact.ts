@@ -14,17 +14,35 @@ export interface PlaneContact {
   air: number;
   width: number;
   entries: number;
+  /** 仅扫描期间保留的长圆热槽半尺寸，单位 DBU，半跨距的符号决定轴向。 */
+  slot?: { span: number; outer: number; inner: number; spoke: number };
+}
+
+/** 先在整数 AU 内取半，再用 1 AU = 127/50 DBU 计算端圆和半辐宽。 */
+function slotRelief(x: number, y: number, expansion: number, air: number, width: number) {
+  if (!(x > 0 && y > 0 && x !== y && expansion >= 0 && air > 0 && width >= 2)) return;
+  const dbu = (n: number) => Math.floor((n * 127 + 25) / 50);
+  const inner = Math.floor(Math.min(x, y) / 2) + expansion;
+  return {
+    span: Math.sign(x - y) * dbu(Math.floor(Math.abs(x - y) / 2)),
+    outer: dbu(inner + air), inner: dbu(inner), spoke: dbu(Math.floor(width / 2)),
+  };
 }
 
 /** Pad 与 Via 的 CCS 至 CPL 布局相同，偏移分别从 67 和 31 起算。 */
-export function binaryContact(b: Buffer, at: 31 | 67): PlaneContact | undefined {
+export function binaryContact(b: Buffer, at: 31 | 67, slotAu = 0): PlaneContact | undefined {
   if (b.length < at + 30) return;
   const style = b[at] === 2 ? "direct" : b[at] === 1 ? "relief" : undefined;
   const len = (i: number) => altiumPlotMmFromAu(b.readInt32LE(at + i));
   // 无网孔只有隔离间隙时也能确定反焊盘。缺失样式不能用于任何有网孔。
   if (!style) return clearanceOnly(len(15));
+  // 仅 APAD6 的长圆孔可带独立 X 轴，过孔及其它孔不读取该字段。
+  const entries = b.readUInt16LE(at + 5);
+  const slot = at === 67 && style === "relief" && entries === 4 && slotAu > 0
+    ? slotRelief(slotAu, b.readInt32LE(45), b.readInt32LE(at+11), b.readInt32LE(at+7), b.readInt32LE(at+1))
+    : undefined;
   return { style, slots: b.readUInt16LE(at + 27), clearance: len(15),
-    expansion: len(11), air: len(7), width: len(1), entries: b.readUInt16LE(at + 5) };
+    expansion: len(11), air: len(7), width: len(1), entries, ...(slot ? {slot} : {}) };
 }
 
 function clearanceOnly(clearance: number): PlaneContact | undefined {
@@ -39,9 +57,14 @@ export function asciiContact(props: PropMap): PlaneContact | undefined {
   if (style !== "direct" && style !== "relief" && style !== "noconnect") return clearanceOnly(clearance);
   const raw = props.get("CPL")?.trim();
   if (!raw || !/^\d+$/.test(raw) || Number(raw) > 65535 || !props.has("CPC")) return clearanceOnly(clearance);
-  const len = (k: string) => altiumPlotMmFromAu(asciiLenAu(props.get(k) ?? ""));
+  const au = (k: string) => asciiLenAu(props.get(k) ?? "");
+  const len = (k: string) => altiumPlotMmFromAu(au(k));
+  const entries = ["CPR", "CAG", "CCW"].every(k => props.get(k)?.trim()) ? Number(props.get("CEN")) : 0;
+  // 长圆和矩形槽不能共用辐条模型。孔形、气隙和辐宽均从本焊盘取值。
+  const slot = style === "relief" && entries === 4 && Number(props.get("HOLETYPE")) === 2
+    ? slotRelief(au("HOLEWIDTH"), au("HOLESIZE"), au("CPR"), au("CAG"), au("CCW")) : undefined;
   return { style, slots: Number(raw), clearance,
-    expansion: len("CPR"), air: len("CAG"), width: len("CCW"), entries: ["CPR", "CAG", "CCW"].every(k => props.get(k)?.trim()) ? Number(props.get("CEN")) : 0 };
+    expansion: len("CPR"), air: len("CAG"), width: len("CCW"), entries, ...(slot ? {slot} : {}) };
 }
 
 export interface PlaneOpening {
@@ -74,12 +97,14 @@ export function planeOpenings(board: AltiumBoard, contact: PlaneContact | undefi
       out.push({layer, diameter: 0, inner: 0, gap: 0});
     } else {
       // 只发布能由四段闭合的四辐热隔离。奇数直径不能无损表示整数 DBU 半径。
-      const inner = short + 2 * mmToStore(contact.expansion);
-      const diameter = inner + 2 * mmToStore(contact.air);
-      const gap = mmToStore(contact.width);
-      if (contact.entries !== 4 || contact.expansion < 0 || span % 2 || inner % 2 || gap % 2 || gap <= 0 || diameter <= inner ||
+      const relief = !rect && slot > 0 && contact.slot?.span ? contact.slot : undefined;
+      const inner = relief ? 2 * relief.inner : short + 2 * mmToStore(contact.expansion);
+      const diameter = relief ? 2 * relief.outer : inner + 2 * mmToStore(contact.air);
+      const gap = relief ? 2 * relief.spoke : mmToStore(contact.width);
+      const centers = relief ? 2 * relief.span : span;
+      if (contact.entries !== 4 || contact.expansion < 0 || centers % 2 || inner % 2 || gap % 2 || gap <= 0 || diameter <= inner ||
           inner <= 0 || 2 * gap * gap >= inner * inner) return [];
-      out.push({layer, diameter, inner, gap, ...(span ? {span} : {})});
+      out.push({layer, diameter, inner, gap, ...(centers ? {span: centers} : {})});
     }
   }
   return out;

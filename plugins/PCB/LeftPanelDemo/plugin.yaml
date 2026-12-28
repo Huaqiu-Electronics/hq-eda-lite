@@ -7,6 +7,7 @@ entry:
   - main.js
 permissions:
   - io::read
+  - io::write
 i18n:
   defaultLocale: zh-CN
   locales:
@@ -18,6 +19,16 @@ pages:
   left_panel: pages/left_panel/left_panel
   input_name: pages/input_name/input_name
   fill_style: pages/fill_style/fill_style
+  fill_style_objects: pages/fill_style_objects/fill_style_objects
+  system_color: pages/system_style/system_style
+  system_opacity:
+    path: pages/system_style/system_style
+    config:
+      window:
+        width: 470
+        height: 136
+      data:
+        allowColor: false
   fill_style_compact:
     path: pages/fill_style/fill_style
     config:

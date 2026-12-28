@@ -411,6 +411,8 @@ function copyOnePkg(name, srcRoot, dstRoot, prebuilds) {
     ].find((p) => fs.existsSync(path.join(p, "backend", "export-rs274x.js")));
     if (gerbvRepoLib) {
       const backendFiles = [
+        // 只供显式调用的 AD 板框兼容验收，默认出片不加载。
+        "altium-profile-comparison.js",
         "backend/export-rs274x.js",
         // 多轮廓光圈的预览与 RS-274X 使用相同的正式外环。
         "backend/export-png.js",
@@ -691,7 +693,7 @@ function main() {
   if (fs.existsSync(kicadAssetsSrc)) {
     fs.mkdirSync(kicadAssetsDst, { recursive: true });
     for (const name of fs.readdirSync(kicadAssetsSrc)) {
-      if (!name.endsWith(".hqpcbx") && name !== "refill_zones.py") continue;
+      if (!name.endsWith(".hqpcbx") && name !== "refill_zones.py" && name !== "fill_missing_zones.py") continue;
       fs.copyFileSync(
         path.join(kicadAssetsSrc, name),
         path.join(kicadAssetsDst, name),

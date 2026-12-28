@@ -9,12 +9,43 @@ import { RegionDifference } from "../src/geometry/regionDifference";
 import type { CurveRegion } from "../src/geometry/curveTypes";
 import { InteriorCuts } from "../src/geometry/interiorCuts";
 import { RingRestore } from "../src/geometry/ringRestore";
+import { IsolationCheck } from "../src/board/copper/isolationCheck";
 
 before(() => ClipperRuntime.load());
 const math = new CurveMath();
 const rect = (x: number, y: number, w: number, h: number) => [{
   outer: math.lines([{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }]), holes: [],
 }];
+
+test("opening a difference tree preserves holes, nested islands and separate components", () => {
+  const clip = new ClipRegionBool();
+  const frame = clip.run("difference", rect(0, 0, 5000000, 5000000), rect(500000, 500000, 4000000, 4000000));
+  const source = clip.run("union", frame, [...rect(1000000, 1000000, 500000, 500000),
+    ...rect(6000000, 0, 800000, 800000)]);
+  assert.deepEqual(clip.growRegions(source, 100000), clip.offset(source, 100000));
+});
+
+test("track envelope cannot replace final clipping or bypass narrow-source exemptions", () => {
+  const clip = new ClipRegionBool(), safe = rect(0, 0, 1000000, 1000000);
+  const domain = { safe, eroded: safe, radius: 100000, guard: 6032, blockers: [],
+    openedBlockers: [], narrowSource: [], thermalOpenings: [] };
+  const field = new OrdinaryCopper(clip, domain);
+  assert.ok(clip.run("difference", field.trackEnvelope(), safe).length);
+  assert.deepEqual(clip.run("difference", field.publish(), safe), []);
+  assert.throws(() => new OrdinaryCopper(clip, { ...domain, narrowSource: safe }).trackEnvelope(),
+    /invalid_track_envelope/);
+});
+
+test("thermal separation requires no crossing, no touching and no containment", () => {
+  const cut = new IsolationCheck(rect(1000, 1000, 2000, 2000));
+  assert.equal(cut.disjoint(rect(0, 0, 999, 999)), true);
+  assert.equal(cut.disjoint(rect(0, 0, 1000, 1000)), false);
+  assert.equal(cut.disjoint(rect(0, 0, 5000, 5000)), false);
+  assert.equal(cut.disjoint(rect(1100, 1100, 500, 500)), false);
+  assert.equal(cut.disjoint(rect(0, 1800, 5000, 200)), false);
+  const frame = new ClipRegionBool().run("difference", rect(0, 0, 5000, 5000), rect(500, 500, 3500, 3500));
+  assert.equal(cut.disjoint(frame), true);
+});
 
 test("inner-hole closures retain original contributions, holes in cuts, and boundary fallback", () => {
   const clip = new ClipRegionBool(), source: CurveRegion = rect(0, 0, 10000000, 10000000)[0];
@@ -145,7 +176,7 @@ test("ordinary source ledger preserves the old full-area recipe across batches a
     const safe = clip.offset(base, -guard), eroded = clip.offset(base, -guard - radius);
     const blockers = clip.offset(hole, guard), opened = [...clip.offset(hole, guard + radius), ...thermal];
     const original = structuredClone({ safe, eroded, blockers, opened, thermal });
-    const field = new OrdinaryCopper(clip, { safe, eroded, blockers, openedBlockers: opened,
+    const field = new OrdinaryCopper(clip, { safe, eroded, blockers, openedBlockers: opened, narrowSource: [],
       thermalOpenings: thermal, radius, guard });
     const reference = () => {
       const allowed = clip.run("difference", safe, blockers);

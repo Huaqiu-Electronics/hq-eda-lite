@@ -118,6 +118,8 @@ export type KicadCircle = {
 /** Board/fp text item, including designator/value and optional TTF face. */
 export type KicadText = {
   text: string;
+  /** 板级文字展开前的 KiCad 变量正文，供再次导出时由 KiCad 求值。 */
+  sourceText?: string;
   xMm: number;
   yMm: number;
   angleDeg: number;
@@ -197,8 +199,6 @@ export type KicadPad = {
   /** 显式空表也禁止按旧文件格式补充连接。 */
   hasZoneLayerConnections?: boolean;
   zoneConnect: number;
-  /** 焊盘局部坐标下的热桥角度（度），缺省时由原始焊盘形状决定。 */
-  thermalBridgeAngle?: number;
   thermalGapMm: number;
   thermalWidthMm: number;
   hasSolderMaskMargin: boolean;

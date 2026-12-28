@@ -105,7 +105,7 @@ function readClassSubNames(
   data: Buffer,
   names: Map<number, string>,
   objectStart: number,
-  layerClass: 1 | 4,
+  layerClass: 1 | 4 | 7 | 9,
 ): string[] {
   const magic = u32(data, 0) & 0xffffff00;
   const inlineNames = magic === 0x00130c00;
@@ -278,4 +278,14 @@ export function syntheticEtchLayerNames(count: number): string[] {
   for (let i = 2; i < n; i++) out.push(`L${i}`);
   out.push("BOTTOM");
   return out;
+}
+
+/** MANUFACTURING 的附加绘图也要按本板子类序号校验。 */
+export function readManufacturingSubNames(data: Buffer, names: Map<number,string>, start: number): string[] {
+  return readClassSubNames(data,names,start,7);
+}
+
+/** PACKAGE GEOMETRY 的附加绘图子类逐板编号。 */
+export function readPackageSubNames(data: Buffer, names: Map<number,string>, start: number): string[] {
+  return readClassSubNames(data,names,start,9);
 }

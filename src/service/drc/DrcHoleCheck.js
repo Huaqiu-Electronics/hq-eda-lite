@@ -20,6 +20,7 @@ const {
   loadNames,
 } = require("./drcCommon");
 const { segmentsToRing } = require("./DrcDiffCheck");
+const { buildRTree, queryNeighbors } = require("./drcRtree");
 
 const TYPE_NAME = "Hole";
 
@@ -160,23 +161,61 @@ function runDrcHole(db, options = {}) {
   }
 
   const edges = loadCopperEdges(db);
+  const pours = [];
+  const pourIndex = new Map();
+  for (const edge of edges) {
+    let pour = pourIndex.get(edge.id);
+    if (!pour) {
+      pour = {
+        id: edge.id,
+        layer: edge.layer,
+        minX: Math.min(edge.x1, edge.x2),
+        minY: Math.min(edge.y1, edge.y2),
+        maxX: Math.max(edge.x1, edge.x2),
+        maxY: Math.max(edge.y1, edge.y2),
+        edges: [],
+      };
+      pourIndex.set(edge.id, pour);
+      pours.push(pour);
+    } else {
+      pour.minX = Math.min(pour.minX, edge.x1, edge.x2);
+      pour.minY = Math.min(pour.minY, edge.y1, edge.y2);
+      pour.maxX = Math.max(pour.maxX, edge.x1, edge.x2);
+      pour.maxY = Math.max(pour.maxY, edge.y1, edge.y2);
+    }
+    pour.edges.push(edge);
+  }
+  const tree = buildRTree(pours);
+  const ruleDbu = copperRule * DBU_PER_MM;
   for (const hole of holes) {
     let best = null;
-    for (const edge of edges) {
-      if (!layerOverlap(hole.fromLayer, hole.toLayer, edge.layer, edge.layer)) continue;
-      const hit = pointSeg(hole.x, hole.y, edge.x1, edge.y1, edge.x2, edge.y2);
-      const actualDbu = hit.d - hole.radius;
-      const actualMm = actualDbu / DBU_PER_MM;
-      if (actualMm >= copperRule - 1e-9) continue;
-      if (!best || actualMm < best.actualMm) {
-        best = {
-          edge,
-          actualMm,
-          ax: hole.x,
-          ay: hole.y,
-          bx: hit.x,
-          by: hit.y,
-        };
+    const holeBox = {
+      minX: hole.x - hole.radius,
+      minY: hole.y - hole.radius,
+      maxX: hole.x + hole.radius,
+      maxY: hole.y + hole.radius,
+    };
+    const nearby = queryNeighbors(tree, holeBox, ruleDbu);
+    const seenPour = new Set();
+    for (const idx of nearby) {
+      if (seenPour.has(idx)) continue;
+      seenPour.add(idx);
+      for (const edge of pours[idx].edges) {
+        if (!layerOverlap(hole.fromLayer, hole.toLayer, edge.layer, edge.layer)) continue;
+        const hit = pointSeg(hole.x, hole.y, edge.x1, edge.y1, edge.x2, edge.y2);
+        const actualDbu = hit.d - hole.radius;
+        const actualMm = actualDbu / DBU_PER_MM;
+        if (actualMm >= copperRule - 1e-9) continue;
+        if (!best || actualMm < best.actualMm) {
+          best = {
+            edge,
+            actualMm,
+            ax: hole.x,
+            ay: hole.y,
+            bx: hit.x,
+            by: hit.y,
+          };
+        }
       }
     }
     if (!best) continue;

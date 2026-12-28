@@ -33,6 +33,43 @@ function rectangle(x1: number, y1: number, x2: number, y2: number) {
   };
 }
 
+for (const key of ["ad_npth", "kicad_ab12", "native_npth"]) test(`${key}: NPTH keeps the hole and blocks foreign copper only on flashed layers`, () => {
+  const opened = openHqpcbxFile("samples/copper_solid_compare.hqpcbx");
+  assert.ok(opened.database);
+  const db = opened.database;
+  try {
+    // 复用样板中有钻孔及双面铜盘的焊盘栈。
+    db.exec(`UPDATE via SET is_mechanical=1;
+      UPDATE drill_geometry SET drill_type=2;
+      UPDATE padstack_def SET definition_key='${key}', drill_type=2 WHERE object_type=2;
+      UPDATE symbol_pin_def SET padstack_def_id=(SELECT id FROM padstack_def WHERE object_type=2 LIMIT 1),
+        padstack_object_type=2;
+      UPDATE component_pin SET layer_to_id=1, is_mechanical=${key === "kicad_ab12" ? 1 : 0};`);
+    const id = String(db.prepare("SELECT CAST(id AS TEXT) id FROM copper_pour").get()!.id);
+    const input = prepareCopperInput(db, id);
+    assert.equal(input.mechanicalHoles.length, 1);
+    assert.equal(input.padObstacles.length, 1);
+    assert.equal(input.padObstacles[0].holeDbu, 0);
+    assert.equal(input.padObstacles[0].drill, undefined);
+    assert.ok(previewSolidCopper(db, id).islands.length > 0);
+    db.exec("UPDATE component_pin SET net_id=1");
+    const same = prepareCopperInput(db, id);
+    assert.equal(same.mechanicalHoles.length, 1);
+    assert.equal(same.padObstacles.length + same.padAnchors.length, 0);
+    db.exec("UPDATE component_pin SET net_id=2");
+    const diameter = input.mechanicalHoles[0].w;
+    db.prepare("UPDATE pad_geometry SET shape_class='circle', width_mm=?, height_mm=? WHERE layer_id=0")
+      .run(diameter, diameter);
+    assert.equal(prepareCopperInput(db, id).padObstacles.length, 0);
+    db.exec("UPDATE pad_geometry SET offset_x_mm=100000 WHERE layer_id=0");
+    assert.equal(prepareCopperInput(db, id).padObstacles.length, 1);
+    db.exec("UPDATE pad_geometry SET pad_use_type=0 WHERE layer_id=0");
+    const noFlash = prepareCopperInput(db, id);
+    assert.equal(noFlash.mechanicalHoles.length, 1);
+    assert.equal(noFlash.padObstacles.length, 0);
+  } finally { db.close(); }
+});
+
 test("batch input snapshot preserves per-zone rule resolution", () => {
   const opened = openHqpcbxFile("samples/copper_solid_compare.hqpcbx");
   assert.ok(opened.database);
@@ -45,6 +82,22 @@ test("batch input snapshot preserves per-zone rule resolution", () => {
       assert.deepEqual(prepareCopperInput(db, id, options, cache), prepareCopperInput(db, id, options));
     }
     assert.deepEqual(prepareCopperInput(db, id, {}, createCopperInputCache(db)), prepareCopperInput(db, id));
+  } finally { db.close(); }
+});
+
+test("V5-aligned input skips a quantized collinear midpoint arc", () => {
+  const opened = openHqpcbxFile("samples/copper_solid_compare.hqpcbx");
+  assert.ok(opened.database);
+  const db = opened.database;
+  try {
+    const pour = db.prepare("SELECT CAST(id AS TEXT) id,layer_id FROM copper_pour LIMIT 1").get()!;
+    const track = db.prepare("SELECT CAST(id AS TEXT) id FROM trace_segment WHERE layer_id=? LIMIT 1").get(pour.layer_id);
+    assert.ok(track);
+    db.prepare(`UPDATE trace_segment SET segment_type=2,x1_mm=0,y1_mm=0,x2_mm=1000,y2_mm=1000,
+      cx_mm=500,cy_mm=500,radius_mm=1000 WHERE id=?`).run(track.id);
+    const input = prepareCopperInput(db, String(pour.id));
+    assert.equal(input.trackObstacles.some(item => item.id === String(track.id)), false);
+    assert.equal(input.trackAnchors.some(item => item.id === String(track.id)), false);
   } finally { db.close(); }
 });
 
@@ -95,7 +148,7 @@ test("V5 compact BASE rings produce the same solid copper as line segments", () 
   }
 });
 
-test("worker failure leaves the draft and undo history unchanged", async () => {
+test("V5-aligned input skips a zero-length track without failing repour", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lite-copper-worker-failure-"));
   const file = path.join(dir, "board.hqpcbx");
   fs.copyFileSync("samples/copper_solid_compare.hqpcbx", file);
@@ -116,12 +169,11 @@ test("worker failure leaves the draft and undo history unchanged", async () => {
     const id = sessions.documents.readDatabase(file, db => String(db.prepare("SELECT CAST(id AS TEXT) id FROM copper_pour").get()?.id));
     const snapshot = () => sessions.documents.readDatabase(file, db => db.prepare(
       "SELECT CAST(id AS TEXT) id,source_rev,generation,fill_state FROM copper_pour_geometry ORDER BY id").all());
-    const before = snapshot(), history = sessions.documents.historyState(file);
+    const before = snapshot();
     const response = await post(`/api/pcb/copper/repour?session=${opened.session.id}`, { pourId: id });
-    assert.equal(response.status, 409);
-    assert.match((await response.json()).error, /copper.native_track_zero/);
-    assert.deepEqual(snapshot(), before);
-    assert.deepEqual(sessions.documents.historyState(file), history);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).ok, true);
+    assert.notDeepEqual(snapshot(), before);
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     sessions.documents.discard(file);
@@ -470,6 +522,47 @@ test("minimum copper width removes a narrow neck and retains pad clearance", () 
   assert.deepEqual(geometry.run({
     ...plan, obstacles: [{ curves: board, clearance: 0 }], minWidth: dbu(.5),
   }).curves, []);
+});
+
+test("standard pad obstacles and anchors share the board angle across repeated pours", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(readFileSync("orm/generated/HQPCBLite_Table_Initialization.sql", "utf8"));
+    db.exec(`
+      INSERT INTO layer(id,layer_id,is_conductor,conductor_index) VALUES (1,0,1,0);
+      INSERT INTO constraint_net(id,netname) VALUES (1,'GND'),(2,'VCC');
+      INSERT INTO copper_pour(id,layer_id,net_id) VALUES(21,0,1);
+      INSERT INTO copper_pour_geometry(id,pour_id,geom_role) VALUES(31,21,'BASE');
+      INSERT INTO copper_pour_region(id,geometry_id) VALUES(41,31);
+      INSERT INTO copper_pour_contour(id,region_id,ring_data) VALUES(51,41,x'0102');
+      INSERT INTO component_instance(id,placed_flag,angle_deg) VALUES(300,1,45);
+      INSERT INTO padstack_def(id,definition_key) VALUES(500,'ad_test');
+      INSERT INTO symbol_pin_def(id,padstack_def_id,rotation_deg) VALUES(400,500,90);
+      INSERT INTO component_pin(id,symbol_pin_def_id,net_id,layer_from_id,layer_to_id)
+        VALUES(410,400,2,0,0),(411,400,1,0,0);
+      INSERT INTO object_node(id,object_id,parent_node_id) VALUES
+        (1,500,0),(2,510,1),(3,300,0),(4,410,3),(5,411,3);
+      INSERT INTO pad_geometry(id,layer_id,pad_use_type,shape_class,width_mm,height_mm)
+        VALUES(510,0,1,'rect',900000,500000);
+    `);
+    function check(world: number) {
+      const cache = createCopperInputCache(db);
+      for (let pass = 0; pass < 2; pass++) {
+        const input = prepareCopperInput(db, "21", {}, cache);
+        for (const pad of [input.padObstacles[0].pad, input.padAnchors[0].pad]) {
+          assert.equal(pad.worldAngle, world);
+          assert.equal(pad.angle, -world);
+        }
+      }
+    }
+    check(135);
+    db.exec("UPDATE component_instance SET is_mirrored=1");
+    check(-45);
+    db.exec("UPDATE padstack_def SET definition_key='kicad_abcd'");
+    check(-135);
+    db.exec("UPDATE padstack_def SET definition_key='native'; UPDATE component_instance SET angle_deg=0,is_mirrored=0");
+    check(90);
+  } finally { db.close(); }
 });
 
 test("prepares board and keepout contours and resolves layer-specific pad and via clearances", () => {

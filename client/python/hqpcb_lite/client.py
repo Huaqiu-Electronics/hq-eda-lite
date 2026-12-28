@@ -909,6 +909,34 @@ class HqpcbLiteClient:
         payload = body if body is not None else kwargs.pop("json", None)
         return self._request("POST", path, json_body=payload, **kwargs)
 
+    def export_dsn(self, session: Optional[str] = None, path: Optional[str] = None, out: Optional[str] = None, **kwargs: Any) -> Any:
+        """导出 Specctra DSN (GET /api/pcb/dsn)."""
+        endpoint = "/api/pcb/dsn"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        if path is not None:
+            q["path"] = str(path)
+        if out is not None:
+            q["out"] = str(out)
+        payload = None
+        return self._request("GET", endpoint, query=q, json_body=payload, **kwargs)
+
+    def export_dsn_post(self, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """导出 Specctra DSN (POST /api/pcb/dsn)."""
+        path = "/api/pcb/dsn"
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, json_body=payload, **kwargs)
+
+    def import_ses(self, session: Optional[str] = None, body: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
+        """向 PCB 会话追加 Specctra SES 走线与过孔 (POST /api/pcb/import/ses)."""
+        path = "/api/pcb/import/ses"
+        q: Dict[str, str] = {}
+        if session is not None:
+            q["session"] = str(session)
+        payload = body if body is not None else kwargs.pop("json", None)
+        return self._request("POST", path, query=q, json_body=payload, **kwargs)
+
     def get_copper_create_options(self, session: str, **kwargs: Any) -> Any:
         """查询多边形铺铜可选层和网络 (GET /api/pcb/copper/create)."""
         path = "/api/pcb/copper/create"

@@ -384,6 +384,21 @@ test("buildSchTrees handles empty doc, occurrence duplicates, same-name symbols,
   assert.equal(stClear.leftPatch.currentNetId, "");
 });
 
+test("dirty markers follow the document and page, never the property name", () => {
+  const doc = { path: "Demo.HQSch", dirty: true, pages: [
+    { title: "S/A", groups: [] }, { title: "S/B", groups: [], dirty: true },
+  ] };
+  for (const navTree of [null, { kind: "sch", title: "S", children: [
+    { kind: "page", title: "A", pageIndex: 0 }, { kind: "page", title: "B", pageIndex: 1 },
+  ] }]) {
+    const trees = buildSchTrees({ ...doc, navTree }, 1);
+    const file = trees.fileTree[0].children[0];
+    assert.equal(file.title, "Demo.HQSch*");
+    assert.deepEqual(file.children[0].children.map(p => p.title), ["A", "B*"]);
+    assert.equal(trees.pageName, "B");
+  }
+});
+
 test("viewState persists camera per occurrence even when titles match", () => {
   const store = new Map();
   const storage = {

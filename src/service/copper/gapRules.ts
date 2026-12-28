@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { boardError, dbu } from "../../board/boardEdit";
+import { DEFAULT_CLEARANCE_MM } from "../../board/boardRules";
 import { ConstraintsService } from "../ConstraintsService";
 import { DesignRuleObjectType, DesignRuleService } from "../DesignRuleService";
 import { ObjectRuleService } from "../ObjectRuleService";
@@ -64,18 +65,49 @@ export function copperBoardGap(db: DatabaseSync, layer: number): number {
   return dbu(mm);
 }
 
-/** 解析铜区所在层的 Copper 矩阵；显式铜区值优先，缺项继承基准值。 */
+// 只在一次同步 prepare 内复用网络记录。层矩阵、附加间距和热连接仍按铜区解析。
+class FrozenConstraints extends ConstraintsService {
+  private readonly nets = new Map<number, ReturnType<InstanceType<typeof ConstraintsService>["getNetRecordPoOfNet"]>>();
+  private readonly pairs = new Map<number, string>();
+  override getNetRecordPoOfNet(id: number, sql?: DatabaseSync) {
+    if (sql) return super.getNetRecordPoOfNet(id, sql);
+    if (!this.nets.has(id)) this.nets.set(id, super.getNetRecordPoOfNet(id));
+    return this.nets.get(id)!;
+  }
+  override getNetDiffPairName(id: number, sql?: DatabaseSync) {
+    if (sql) return super.getNetDiffPairName(id, sql);
+    if (!this.pairs.has(id)) this.pairs.set(id, super.getNetDiffPairName(id));
+    return this.pairs.get(id)!;
+  }
+}
+
+class FrozenDesign extends DesignRuleService {
+  private spacing?: string;
+  override getSpacingDefault(sql?: DatabaseSync) {
+    if (sql) return super.getSpacingDefault(sql);
+    return this.spacing ??= super.getSpacingDefault();
+  }
+}
+
+export function createSpacingReads(db: DatabaseSync) {
+  const rules = new ObjectRuleService({ db, constraintsService: new FrozenConstraints(db),
+    designRuleService: new FrozenDesign(db) });
+  // 仅缓存本轮准备期间的基础间距，铜区自身的附加间距在命中后再加。
+  const gaps = new Map<string, { ruleName: string; space: number }>();
+  return { rules, gaps };
+}
+
+/** 显式铜区值优先；异网间距与 DRC 共用对象规则服务。 */
 export function spacingResolver(db: DatabaseSync, net: number, layer: number, override?: number,
-  values?: Record<string, unknown>) {
+  values?: Record<string, unknown>, reads?: ReturnType<typeof createSpacingReads>) {
   if (override != null) return () => ({ ruleName: "explicit", clearanceDbu: override, baseClearanceDbu: override });
   checkAllegroAreas(readCopperRuleRoot(db)?.source_allegro, layer);
   const extras = readAllegroGapExtras(values?.source_allegro_rules as Record<string, unknown> | undefined);
   const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row => row.name));
-  const constraints = new ConstraintsService(db);
-  const design = new DesignRuleService(db);
-  const rules = new ObjectRuleService({ db, constraintsService: constraints, designRuleService: design });
-  const bindings = new Map<number, string[]>();
+  const snapshot = reads ?? createSpacingReads(db);
+  const rules = snapshot.rules;
   const matrix = new Map<string, Map<number, number>>();
+  const invalidTypes = new Set<number>();
   if (tables.has("designrule_space")) {
     const copper = DesignRuleObjectType.eCopper;
     for (const row of db.prepare(`SELECT rulename,object1,object2,space FROM designrule_space
@@ -87,32 +119,37 @@ export function spacingResolver(db: DatabaseSync, net: number, layer: number, ov
       let entries = matrix.get(name);
       if (!entries) matrix.set(name, entries = new Map());
       entries.set(type, entries.has(type) && entries.get(type) !== value ? NaN : value);
+      if (Number.isNaN(entries.get(type))) invalidTypes.add(type);
     }
   }
-  // 保留同网热焊盘的网络、类和全局设置。异网规则与 DRC 用同一个优先级入口。
+  // 矩阵仅用于同网间距和非法配置检查，避免无效负值被规则服务当成缺项。
   const same = sameNetRule(db, net);
   const zone = rules.getSpaceRuleOfNet(net).ruleName;
   const source = matrix.get(zone);
-  const baseline = source?.size ? Math.max(...source.values()) : 100000;
+  const baseline = source?.size ? Math.max(...source.values()) : dbu(0.1);
   if (!Number.isFinite(baseline)) throw boardError(409, `铜区基准间距无效，请检查规则 ${zone} 第 ${layer + 1} 层的 Copper 间距`);
   return (objectType: number, obstacleNet: number, label: string) => {
-    let candidates = bindings.get(obstacleNet);
-    if (!candidates) {
-      candidates = net > 0 && net === obstacleNet ? [same] : rules.getCopperSpaceRules(net, obstacleNet);
-      bindings.set(obstacleNet, candidates);
-    }
-    // 异网按双方各自的有效规则和对象对规则取严，附加造型间距仅在选定矩阵后加一次。
-    let name = "", best: number | undefined;
-    for (const candidate of candidates) {
-      const value = matrix.get(candidate)?.get(objectType);
-      if (value === undefined) continue;
-      if (!Number.isFinite(value)) throw boardError(409, `${label} 的铜区间距无效，请检查规则 ${candidate} 第 ${layer + 1} 层的 Copper 间距`);
-      if (best === undefined || value > best) {
-        name = candidate;
-        best = value;
+    let name = "", baseClearanceDbu: number;
+    if (net > 0 && net === obstacleNet) {
+      const value = matrix.get(same)?.get(objectType);
+      if (value !== undefined) name = same;
+      baseClearanceDbu = value ?? baseline;
+    } else {
+      const key = `${net}|${layer}|${objectType}|${obstacleNet}`;
+      let result = snapshot.gaps.get(key);
+      if (!result) {
+        if (invalidTypes.has(objectType)) for (const candidate of rules.getCopperSpaceRules(net, obstacleNet)) {
+          if (Number.isNaN(matrix.get(candidate)?.get(objectType)))
+            throw boardError(409, `${label} 的铜区间距无效，请检查规则 ${candidate} 第 ${layer + 1} 层的 Copper 间距`);
+        }
+        const resolved = rules.getRuleSpaceOfConductors(DesignRuleObjectType.eCopper, net, layer,
+          objectType, obstacleNet, layer);
+        result = resolved.space >= 0 ? resolved : { ruleName: "builtin_default", space: DEFAULT_CLEARANCE_MM };
+        snapshot.gaps.set(key, result);
       }
+      name = result.ruleName;
+      baseClearanceDbu = dbu(result.space);
     }
-    const baseClearanceDbu = best ?? baseline;
     const clearanceDbu = baseClearanceDbu + (extras.get(objectType) ?? 0);
     if (!Number.isSafeInteger(clearanceDbu) || clearanceDbu > 0x7fffffff)
       throw boardError(409, `${label} 的铜区间距无效`);

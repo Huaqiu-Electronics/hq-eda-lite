@@ -100,6 +100,11 @@ button.filter-btn.selected:hover {
   margin-bottom: 4px;
 }
 
+.field-row-between {
+  width: 100%;
+  justify-content: space-between;
+}
+
 .field-label {
   width: 48px;
   flex-grow: 0;
@@ -132,6 +137,34 @@ button.filter-btn.selected:hover {
 
 .field-value {
   font-size: 12px;
+}
+
+/* 右侧列宽与 seg 三组按钮总宽一致：40+2+40+2+44 */
+.field-meta-value {
+  box-sizing: border-box;
+  width: 128px;
+  flex: 0 0 128px;
+  font-size: 12px;
+  line-height: 22px;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.seg-aligned {
+  width: 128px;
+  flex: 0 0 128px;
+  justify-content: flex-end;
+}
+
+.seg-aligned .seg-btn:nth-child(1),
+.seg-aligned .seg-btn:nth-child(2) {
+  width: 40px;
+}
+
+.seg-aligned .seg-btn:nth-child(3) {
+  width: 44px;
 }
 
 .field-unit {

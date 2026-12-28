@@ -16,7 +16,8 @@ import { CopperBatchReads } from "./batchReads";
 
 export type CopperPrepared = {
   id: string; revision: number; layer: number; net: number; rules: CopperRules; plan: CopperPlan;
-  higher: { id: string; base: CurveSet; clearance: number; baseClearance?: number }[];
+  higher: { id: string; base: CurveSet; clearance: number; baseClearance?: number;
+    priorityGeometry: "base" | "actual" }[];
   /** 准备阶段不重叠分段计时，单位毫秒；只传纯值到工作线程。 */
   prepareTiming?: Record<string, number>;
 };
@@ -41,7 +42,17 @@ export class CopperFillSvc {
     stamp("base_read_ms");
     if (rules.fixed) throw boardError(409, "固定铜形不支持重新铺铜");
     const layer = Number(row.layer_id), net = Math.max(0, Number(row.net_id));
-    const plan: CopperPlan = { base: source.curves, board: [], obstacles: [], tracks: [], minWidth: rules.minWidth };
+    let reference: ReturnType<CopperSource["read"]> | undefined;
+    if (rules.values.source_kicad) try {
+      reference = this.reads ? this.reads.reference(id) : new CopperSource().read(db, id, "ACTUAL", true);
+    } catch {
+      // 旧 KiCad 缓存可能含自交或退化环；它只提供可选许可，不能阻止从合法 BASE 重铺。
+      reference = undefined;
+    }
+    const permit = reference && Number(reference.slot.fill_state) === 2 && Number(reference.slot.source_rev) === Number(source.slot.source_rev)
+      ? reference.curves : [];
+    const plan: CopperPlan = { base: source.curves, board: [], obstacles: [], tracks: [], minWidth: rules.minWidth,
+      preserveNarrowSource: permit.length > 0, priorityPermit: permit };
     // 来源占位规则属于配方，必须与有效间距一起可追溯并能跨线程传递。
     plan.ruleSnapshot = { values: structuredClone(rules.values), mode: rules.mode,
       minWidth: rules.minWidth, clearance: rules.clearance, avoid: rules.avoid,
@@ -55,7 +66,7 @@ export class CopperFillSvc {
     if (rules.mode === 0) { timing.total_ms = performance.now() - started; return result; }
     const input = prepareCopperInput(db, id, rules, inputCache);
     stamp("object_input_ms");
-    plan.board = input.boardOutlines.flatMap(area => this.codec.regions([area.rings]));
+    plan.board = input.boardOutlines.flatMap(area => this.codec.sourceRegions([area.rings], () => new CopperSource().baseOrigin(db, id)));
     // 读取实时规则，单区预览和分层 worker 使用同一份板边距离快照。
     if (plan.board.length) {
       plan.boardClearance = copperBoardGap(db, layer);
@@ -72,6 +83,14 @@ export class CopperFillSvc {
       for (const hole of input.mechanicalHoles)
         plan.obstacles.push({ ...this.geometry.pad(hole, "NPTH", gap), mechanical: true });
     }
+    // 同一批次中走线实体宽度固定，间距只改变避让半径。
+    const trackBody = (item: typeof input.trackAnchors[number]) => {
+      const cached = inputCache?.trackBodies.get(item.id);
+      if (cached) return cached;
+      const body = this.geometry.trackAnchor({ ...item, clearanceDbu: 0 });
+      inputCache?.trackBodies.set(item.id, body);
+      return body;
+    };
     plan.contacts = [
       ...input.padAnchors.map(item => ({
         id: item.id, net, layer, kind: item.kind, center: { x: item.pad.x, y: item.pad.y },
@@ -85,7 +104,7 @@ export class CopperFillSvc {
       })),
       ...input.trackAnchors.map(item => ({
         id: item.id, net, layer, kind: "track" as const,
-        body: this.geometry.trackAnchor({ ...item, clearanceDbu: 0 }), clearance: item.clearanceDbu, baseClearance: item.baseClearanceDbu,
+        body: trackBody(item), clearance: item.clearanceDbu, baseClearance: item.baseClearanceDbu,
         connection: { pattern: "full" as const, min: 0, max: 0, width: 0, oversize: 0 }, source: { ...item },
       })),
     ];
@@ -95,13 +114,25 @@ export class CopperFillSvc {
     stamp("anchor_geometry_ms");
     plan.contacts.push(...input.trackObstacles.map(item => ({
       id: item.id, net: item.netId, layer, kind: "track" as const,
-      body: this.geometry.trackAnchor({ ...item, clearanceDbu: 0 }), clearance: item.clearanceDbu, baseClearance: item.baseClearanceDbu,
+      body: trackBody(item), clearance: item.clearanceDbu, baseClearance: item.baseClearanceDbu,
       connection: { pattern: "none" as const, min: 0, max: 0, width: 0, oversize: 0 }, source: { ...item },
     })));
-    plan.tracks = input.trackObstacles.map(track => this.geometry.track(track));
+    plan.tracks = input.trackObstacles.map(track => {
+      const result = this.geometry.track(track);
+      const edge = inputCache?.trackEdges.get(track.id);
+      if (edge) result.edge = edge;
+      else inputCache?.trackEdges.set(track.id, result.edge);
+      return result;
+    });
     stamp("track_geometry_ms");
     for (const { id: pinId, netId, kind, pad, drill, clearanceDbu, baseClearanceDbu, holeDbu, holeX, holeY, thermal } of input.padObstacles) {
-      const obstacle = { ...this.geometry.pad(pad, pinId, clearanceDbu), baseClearance: baseClearanceDbu };
+      let shape = inputCache?.padBodies.get(pad);
+      if (!shape) {
+        const { curves, sampledPad } = this.geometry.pad(pad, pinId, clearanceDbu);
+        shape = { curves, sampledPad };
+        inputCache?.padBodies.set(pad, shape);
+      }
+      const obstacle = { ...shape, clearance: clearanceDbu, baseClearance: baseClearanceDbu };
       plan.contacts.push({ id: pinId, net: netId, layer,
         kind,
         center: { x: pad.x, y: pad.y }, body: obstacle.curves, clearance: clearanceDbu, baseClearance: baseClearanceDbu,
@@ -118,8 +149,11 @@ export class CopperFillSvc {
     stamp("pad_geometry_ms");
     for (const via of input.viaObstacles) {
       const diameter = Math.max(via.diameterDbu, via.holeDbu);
-      const obstacle = { ...this.geometry.circularObstacle(via.x, via.y, diameter, via.clearanceDbu),
-        baseClearance: via.baseClearanceDbu };
+      const key = via.id + ":" + diameter;
+      const curves = inputCache?.viaBodies.get(key) ??
+        this.geometry.circularObstacle(via.x, via.y, diameter, via.clearanceDbu).curves;
+      inputCache?.viaBodies.set(key, curves);
+      const obstacle = { curves, clearance: via.clearanceDbu, baseClearance: via.baseClearanceDbu };
       plan.contacts.push({ id: via.id, net: via.netId, layer, kind: "via",
         center: { x: via.x, y: via.y }, body: obstacle.curves, clearance: via.clearanceDbu, baseClearance: via.baseClearanceDbu,
         connection: via.thermal ? { ...via.thermal } : { pattern: "none", min: 0, max: 0, width: 0, oversize: 0 },
@@ -171,7 +205,7 @@ export class CopperFillSvc {
       const { clearanceDbu: clearance, baseClearanceDbu: baseClearance } = spacing(DesignRuleObjectType.eCopper, net, `铜区 ${id}`);
       // 固定铜的 BASE 本身就是实际铜形，不依赖动态批次的完成结果。
       if (rules.fixed) target.plan.obstacles.push({ curves: base, clearance, baseClearance });
-      else target.higher.push({ id, base, clearance, baseClearance });
+      else target.higher.push({ id, base, clearance, baseClearance, priorityGeometry: rules.priorityGeometry });
     }
   }
   fill(prepared: CopperPrepared, completed: Map<string, CurveSet> = new Map()) {
@@ -181,8 +215,9 @@ export class CopperFillSvc {
     for (const high of prepared.higher) {
       // has 区分合法空数组和未完成依赖，禁止用空值回退绕开批次一致性。
       if (!completed.has(high.id)) throw boardError(409, `copper.layer_missing_higher_actual: ${high.id}`);
-      // 普通铜始终预留冻结 BASE。真实导体由 higherCopper 单独提供给热连接和物理校验。
-      obstacles.push({ curves: high.base, clearance: high.clearance, priorityId: high.id });
+      // BASE 是默认占位；actual 配方仍可供非 KiCad 原生调用方显式选择。
+      obstacles.push({ curves: high.priorityGeometry === "actual" ? completed.get(high.id)! : high.base,
+        clearance: high.clearance, priorityId: high.id });
     }
     const result = this.geometry.run({ ...prepared.plan, obstacles, higherCopper });
     return { ...result, report: { ...result.report, prepare_timing_ms: prepared.prepareTiming }, state: 2 };

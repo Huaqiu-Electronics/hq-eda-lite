@@ -23,6 +23,9 @@ import {
   type ConvertResult,
 } from "../src/cli/convert";
 
+import { exportDsnFile, importSesFile } from "../src/cli/specctra";
+import { exportProjectToKicad } from "../src/kicad/exportProject";
+
 function usage(exit = 1): never {
   process.stderr.write(
     "usage: hqpcb-lite-cli <command> [flags|positional]\n" +
@@ -38,7 +41,11 @@ function usage(exit = 1): never {
       "  kicad-gerber   KiCad .kicad_pcb → Gerber ZIP（经 .hqpcbx）\n" +
       "  hqpcbx-html    已有 .hqpcbx → HTML（不生成）\n" +
       "  hqpcbx-png     已有 .hqpcbx → PNG（不生成）\n" +
+      "  hqpcb-kicad    .hqpcb / .hqpcbx → .kicad_pcb\n" +
       "  hqpcbx-gerber  已有 .hqpcbx → Gerber ZIP（不生成）\n" +
+      "  export-dsn     .hqpcb / .hqpcbx / .kicad_pcb → .dsn（别名 hqpcb-dsn / hqpcbx-dsn / kicad-dsn）\n" +
+      "  import-ses     --in Board.hqpcbx --ses Route.ses --out Routed.hqpcbx\n" +
+      "  ses-hqpcbx     --in Route.ses --hqpcbx Board.hqpcbx --out Routed.hqpcbx\n" +
       "  help           显示本帮助\n" +
       "\n" +
       "input/output（两种模式兼容）:\n" +
@@ -454,6 +461,36 @@ async function main() {
       ...(vendor ? { vendor } : {}),
     });
     printOk(flags, result, "gerber");
+    return;
+  }
+
+  // SES 只追加到指定工程，沿用其他转换命令的显式输出和覆盖保护。
+  if (["export-dsn", "hqpcb-dsn", "hqpcbx-dsn", "kicad-dsn", "import-ses", "ses-hqpcbx"].includes(cmd)) {
+    const { inn, out } = requireInOut(cmd, flags);
+    const opts = { ...midOpts(flags), input: inn, output: out };
+    const result = cmd === "import-ses" || cmd === "ses-hqpcbx"
+      ? importSesFile({ ...opts, ses: String(flags.ses || "").trim() })
+      : exportDsnFile(opts);
+    if (flags.json) process.stdout.write(JSON.stringify({ ok: true, command: cmd, ...result }) + "\n");
+    else {
+      process.stderr.write(`ok ${cmd}=${result.output} bytes=${result.bytes}\n`);
+      if ("wireCount" in result) {
+        process.stderr.write(`wires=${result.wireCount} segments=${result.segmentCount} vias=${result.viaCount} inferred=${result.inferredViaCount}\n`);
+        if (result.unboundNets.length) process.stderr.write("unbound nets: " + result.unboundNets.join(", ") + "\n");
+      }
+    }
+    return;
+  }
+
+  if (cmd === "hqpcb-kicad" || cmd === "hqpcbx-kicad") {
+    const { inn, out } = requireInOut(cmd, flags);
+    const result = exportProjectToKicad({ input: inn, output: out, overwrite: wantOverwrite(flags) });
+    // Match the other commands by keeping machine output on stdout.
+    if (flags.json) process.stdout.write(JSON.stringify({ ok: true, command: cmd, ...result }) + "\n");
+    else {
+      process.stderr.write("ok kicad=" + result.output + " bytes=" + result.bytes + "\n");
+      for (const note of result.notes) process.stderr.write(note + "\n");
+    }
     return;
   }
 

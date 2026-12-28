@@ -1,4 +1,10 @@
 <div class="constraints-page">
+  <dropdown hq-if="showViaDeleteMenu" trigger="contextmenu" virtual-triggering="true" virtual-coordinate="global" open-model="showViaDeleteMenu" virtual-x="{{ viaPadMenuX }}" virtual-y="{{ viaPadMenuY }}" placement="bottom-start" on-command="onViaDelete" on-visible-change="onViaDeleteMenuVisible">
+    <div class="nets-context-menu-trigger"></div>
+    <dropdown-menu>
+      <dropdown-item command="delete" label="Delete" disabled="{{ viaEditDisabled }}">Delete</dropdown-item>
+    </dropdown-menu>
+  </dropdown>
   <dropdown hq-if="showWidthMenu" trigger="contextmenu" virtual-triggering="true" virtual-coordinate="global" open-model="showWidthMenu" virtual-x="{{ widthMenuX }}" virtual-y="{{ widthMenuY }}" placement="bottom-start" on-command="onWidthMenuCommand" on-visible-change="onWidthMenuVisible">
     <div class="nets-context-menu-trigger"></div>
     <dropdown-menu>
@@ -7,19 +13,17 @@
       <dropdown-item command="rename" label="Rename" disabled="{{ widthNoRename }}">Rename</dropdown-item>
     </dropdown-menu>
   </dropdown>
-  <dropdown hq-if="showViaPadAddMenu" trigger="contextmenu" virtual-triggering="true" virtual-coordinate="global" open-model="showViaPadAddMenu" virtual-x="{{ viaPadMenuX }}" virtual-y="{{ viaPadMenuY }}" placement="bottom-start" on-visible-change="onViaPadMenuVisible">
+  <dropdown hq-if="showViaPadAddMenu" trigger="contextmenu" virtual-triggering="true" virtual-coordinate="global" open-model="showViaPadAddMenu" virtual-x="{{ viaPadMenuX }}" virtual-y="{{ viaPadMenuY }}" placement="bottom-start" on-command="onViaPadMenuCommand" on-visible-change="onViaPadMenuVisible">
     <div class="nets-context-menu-trigger"></div>
     <dropdown-menu>
-      <div class="via-pad-popup"><div class="menu-command menu-row-0" on-click="onViaPadMenuCommand" data-command="add">Add</div></div>
+      <dropdown-item command="add" label="Add" disabled="{{ viaEditDisabled }}">Add</dropdown-item>
     </dropdown-menu>
   </dropdown>
-  <dropdown hq-if="showViaPadSelectionMenu" trigger="contextmenu" virtual-triggering="true" virtual-coordinate="global" open-model="showViaPadSelectionMenu" virtual-x="{{ viaPadMenuX }}" virtual-y="{{ viaPadMenuY }}" placement="bottom-start" on-visible-change="onViaPadMenuVisible">
+  <dropdown hq-if="showViaPadSelectionMenu" trigger="contextmenu" virtual-triggering="true" virtual-coordinate="global" open-model="showViaPadSelectionMenu" virtual-x="{{ viaPadMenuX }}" virtual-y="{{ viaPadMenuY }}" placement="bottom-start" on-command="onViaPadMenuCommand" on-visible-change="onViaPadMenuVisible">
     <div class="nets-context-menu-trigger"></div>
     <dropdown-menu>
-      <div class="via-pad-popup via-pad-popup-selection">
-        <div class="menu-command menu-row-0" on-click="onViaPadMenuCommand" data-command="add">Add</div>
-        <div class="menu-command menu-row-1" on-click="onViaPadMenuCommand" data-command="delete">Delete</div>
-      </div>
+      <dropdown-item command="add" label="Add" disabled="{{ viaEditDisabled }}">Add</dropdown-item>
+      <dropdown-item command="delete" label="Delete" disabled="{{ viaEditDisabled }}">Delete</dropdown-item>
     </dropdown-menu>
   </dropdown>
   <div hq-if="showWidthNameEdit" class="rules-dialog-shade" on-click="onRulesDialogBackdrop">
@@ -319,11 +323,8 @@
   <div class="body stacked-body">
     <div class="workbench constraint-workbench">
       <div class="constraint-save-note">{{ constraintWriteNote }}</div>
+      <!-- 约束改动即时写库；Reload 仅用于从工程重新读取当前页。 -->
       <button class="constraint-reload v4-apply-button" on-click="onConstraintReload" disabled="{{ constraintReloadOff }}">Reload</button>
-      <div class="constraint-apply">
-        <div hq-if="constraintApplyOn" class="design-apply-page"><button class="v4-apply-button design-apply-ready" on-click="onConstraintApply">Apply</button></div>
-        <div hq-if="constraintApplyOff" class="design-apply-page"><button class="v4-apply-button design-apply-idle" disabled="true">Apply</button></div>
-      </div>
       <div class="left-stack">
         <div class="section-label">▾ Constraints</div>
         <div class="left-pane section-left-pane">
@@ -679,7 +680,7 @@
               <div class="section-title qualified-via-title">Qualified via</div>
               <div class="v4-icon-button qualified-via-add" on-click="onViaAdd"><img class="v4-action-icon" src="icons/rule_down.png" /></div>
               <div class="list-box design-table-surface qualified-via-list">
-                <virtual-table class="dark-virtual-table" items="viaQualifiedRows" row-key="id" row-height="22" header-visible="false" selection-mode="single" selection-checkboxes="false" style="width:219px;height:76px" on-cell-click="onViaClick">
+                <virtual-table class="dark-virtual-table" items="viaQualifiedRows" row-key="id" row-height="22" header-visible="false" selection-mode="single" selection-checkboxes="false" style="width:219px;height:76px" on-cell-click="onViaClick" on-cell-rightclick="onViaRightClick">
                   <table-column field="name" title=" " width="219" />
                 </virtual-table>
               </div>

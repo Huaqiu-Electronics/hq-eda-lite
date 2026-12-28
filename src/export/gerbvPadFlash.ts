@@ -3,7 +3,7 @@ import type { GerbvSession } from "./gerbvSession";
 import type { PinPadGeom } from "./gerbvPadState";
 import { ellipsePoly, kicadMaskCirclePoly, kicadMaskOvalPoly, kicadMaskRoundRectPoly,
   roundRectPoly, type Polyline } from "./geomSample";
-import { kiRound } from "../kicad/kicadGerberPlot";
+import { kiRound, kicadFreePolyPlotLocalMm } from "../kicad/kicadGerberPlot";
 import { mergeCustomPadOutline } from "../kicad/customPadUnion";
 import { MM_TO_DBU, dbuMm, MASK_LAYER_TOP, MASK_LAYER_BOTTOM } from "./gerbvCommon";
 import { fillPolyPoints, fillRotatedPolyCcw } from "./gerbvShapeGeometry";
@@ -25,7 +25,23 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
       X: Math.round(ox + v * cosA - poly.ys[i]! * sinA),
       Y: Math.round(oy + poly.xs[i]! * sinA + poly.ys[i]! * cosA),
     }));
+  // KiCad EDA_ANGLE::IsCardinal 只认精确 0/90/180/270。180.0000128 仍走 RotRect。
+  const isExactCardinal = (angleDeg: number): boolean => {
+    let test = angleDeg;
+    while (test < 0) test += 90;
+    while (test >= 90) test -= 90;
+    return test === 0;
+  };
+  const isExactCardinal90 = (angleDeg: number): boolean => {
+    let test = Math.abs(angleDeg);
+    while (test >= 180) test -= 180;
+    return test === 90;
+  };
   const orthogFlash = (angleDeg: number): { flash: boolean; swap: boolean } => {
+    if (fromKicad) {
+      if (!isExactCardinal(angleDeg)) return { flash: false, swap: false };
+      return { flash: true, swap: isExactCardinal90(angleDeg) };
+    }
     const a = ((angleDeg % 180) + 180) % 180;
     if (a < 0.05 || a > 179.95) return { flash: true, swap: false };
     if (Math.abs(a - 90) < 0.05) return { flash: true, swap: true };
@@ -39,6 +55,10 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
     swapped: boolean,
   ): number => {
     const a = ((angleDeg % 360) + 360) % 360;
+    if (fromKicad) {
+      if (swapped) return isExactCardinal90(a) && Math.abs(a - 90) < Math.abs(a - 270) ? 180 : 0;
+      return 0;
+    }
     if (swapped) return Math.abs(a - 90) < 0.05 ? 180 : 0;
     return 0;
   };
@@ -135,31 +155,8 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
           Number(p.radius) || 0,
           Math.min(p.w, p.h || p.w) / 2,
         );
-        // 满圆角 RR（≈正圆）：走 circle 弦化，避免 CornerList+Square 把圆撑成 n~136。
-        if (
-          Math.abs(p.w - (p.h || p.w)) < 0.5 &&
-          rr >= Math.min(p.w, p.h || p.w) / 2 - 0.5
-        ) {
-          const exact = polyToNmRing(
-            kicadMaskCirclePoly(0, 0, hw, maskMaxErrDbu),
-            p.x,
-            p.y,
-            cosPad,
-            sinPad,
-          );
-          const inflated =
-            half > 0
-              ? polyToNmRing(
-                  kicadMaskCirclePoly(0, 0, hw + half, maskMaxErrDbu),
-                  p.x,
-                  p.y,
-                  cosPad,
-                  sinPad,
-                )
-              : exact;
-          pushMaskOpening(lidEarly, exact, inflated);
-          return;
-        }
+        // 满圆角方焊盘仍是 ROUNDRECT：KiCad 走 TransformRoundChamferedRectToPolygon，
+        // 不是 TransformCircleToPolygon。本地 CLI 孤立 0.5 焊盘合并后 n=65、bbox=0.5。
         poly = kicadMaskRoundRectPoly(
           -hw,
           -hh,
@@ -272,7 +269,12 @@ export function createGerbvPadFlash(context: GerbvSession, maskHalfNm: number, m
           }
         }
         // 顶点已映射到板坐标轴，光圈宏不再重复旋转。
-        const flashPts = allegro ? ptsMm.map(toBoardOffset) : ptsMm;
+        // KiCad 自定义盘 AM 顶点来自 Rotate(+θ) 再 Rotate(−θ) 的整数 nm 往返。
+        const flashPts = allegro
+          ? ptsMm.map(toBoardOffset)
+          : fromKicad
+            ? kicadFreePolyPlotLocalMm(ptsMm, rotDeg)
+            : ptsMm;
         if (allegro) rotDeg = 0;
         const techAsG36 =
           exportProfile.vendor === "allegro" &&

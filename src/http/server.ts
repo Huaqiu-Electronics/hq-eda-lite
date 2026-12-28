@@ -81,6 +81,10 @@ import { checkComponentPlacement, checkViaPlacement } from "../board/placementCh
 import { editDrc, drcDelta, remainingRatlines } from "../service/editFeedback";
 import { createViaLayerRadiusLookup, editViaDetailed } from "../board/vias";
 import { copperClearance } from "../board/copperClearance";
+import { pcbOrderPackage } from "../export/pcbOrder";
+import { pickOutputPath, readJSON, writeFileAtomic, writeJSON } from "./io";
+import { handleDsn, readSes } from "./specctra";
+import { importSes } from "../board/ses";
 import { exportGerberZip } from "../export/gerber";
 import { exportProjectPng, type PngExportOpts } from "../export/png";
 import {
@@ -89,6 +93,7 @@ import {
 } from "../export/schPng";
 import { packSingleHtml } from "../export/singleHtml";
 import { SchSceneCache } from "../sch/cache";
+import { withSchDocuments, SchDocument } from "../session/schDocument";
 import { isHqschPath, loadHqschScene } from "../sch/fromHqsch";
 import {
   createEmptyHqsch,
@@ -149,7 +154,9 @@ import {
   listSchPinsFromScene,
   listSchWiresFromScene,
 } from "../sch/schQuery";
-import { exportHqpcbNetlist } from "../sch/exportHqpcbNetlist";
+import { buildHqpcbNetlist, exportHqpcbNetlist } from "../sch/exportHqpcbNetlist";
+import { moveSchPartConnected } from "../sch/schConnectedMove";
+import { compareConnectivity } from "../sch/schConnectivity";
 import { convertKicadPcbToHqpcbx, convertKicadSchToHqsch, convertKicadSymToHqschLib } from "../kicad";
 import { convertAltiumPcbToHqpcbx, convertAltiumSchToHqsch } from "../altium";
 import { convertAllegroBrdToHqpcbx } from "../allegro";
@@ -170,62 +177,6 @@ function isLoopback(req) {
     ra === "::ffff:127.0.0.1" ||
     ra.endsWith("127.0.0.1")
   );
-}
-
-/**
- * @param {import('http').ServerResponse} res
- * @param {any} obj
- * @param {number} [code]
- */
-function writeJSON(
-  res: import("http").ServerResponse,
-  obj: unknown,
-  code?: number
-) {
-  const body = JSON.stringify(obj);
-  res.writeHead(code || 200, {
-    "Content-Type": "application/json; charset=utf-8",
-    "Content-Length": Buffer.byteLength(body),
-  });
-  res.end(body);
-}
-
-/**
- * body/query 中的导出落盘路径：`out` | `output` | `save`。
- */
-function pickOutputPath(
-  body: Record<string, unknown>,
-  u: URL | null | undefined,
-  allowedExt?: string[]
-): string {
-  const raw = String(
-    (body && (body.out || body.output || body.save)) ||
-      (u && (u.searchParams.get("out") || u.searchParams.get("output") || u.searchParams.get("save"))) ||
-      ""
-  ).trim();
-  if (!raw) return "";
-  return validateOutputPath(path.resolve(raw), allowedExt);
-}
-
-function writeFileAtomic(abs: string, data: Buffer) {
-  fs.mkdirSync(path.dirname(abs), { recursive: true });
-  fs.writeFileSync(abs, data);
-}
-
-function readJSON(req) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    req.on("data", (c) => chunks.push(c));
-    req.on("end", () => {
-      try {
-        const raw = Buffer.concat(chunks).toString("utf8");
-        resolve(raw ? JSON.parse(raw) : {});
-      } catch (e) {
-        reject(e);
-      }
-    });
-    req.on("error", reject);
-  });
 }
 
 /**
@@ -251,6 +202,11 @@ class LiteServer {
   bridge: HostBridge;
   scene: SceneCache;
   schScene: SchSceneCache;
+  private schBaselines = new WeakMap<import("../session/hub").SessionRec, {
+    token: string;
+    board: string;
+    netlist: ReturnType<typeof buildHqpcbNetlist>;
+  }>();
   schviewRoot: string;
   sessions: import("../session/hub").SessionHub | null;
   httpServer: http.Server | null;
@@ -325,6 +281,10 @@ class LiteServer {
    * @param {import('http').ServerResponse} res
    */
   async dispatch(req, res) {
+    return withSchDocuments(file => this.sessions?.schDocument(file), () => this.routeRequest(req, res));
+  }
+
+  private async routeRequest(req, res) {
     const u = new URL(req.url || "/", "http://127.0.0.1");
     const p = u.pathname;
     if (p.startsWith("/api/pcb/copper/")) {
@@ -343,6 +303,7 @@ class LiteServer {
     }
     if (p === "/api/pcb/scene") return this.handleScene(req, res, u);
     if (p === "/api/sch/scene") return this.handleSchScene(req, res, u);
+    if (p === "/api/sch/connectivity") return this.handleSchConnectivity(req, res);
     if (p === "/api/sch/pins" || p === "/api/sch/pin") {
       return this.handleSchPins(req, res, u);
     }
@@ -587,6 +548,19 @@ class LiteServer {
     if (p === "/api/pcb/rules/object") return this.handleObjectRule(req, res, u);
     if (p === "/api/pcb/drc/run") return void this.handleDrcRun(req, res, u);
     if (p === "/api/pcb/drc/settings") return void this.handleDrcSettings(req, res, u);
+    if (p === "/api/pcb/dsn" || p === "/api/pcb/export/dsn") return handleDsn(this, req, res, u);
+    if (p === "/api/pcb/import/ses") {
+      if (req.method !== "POST") return writeJSON(res, { ok: false, error: "POST only" }, 405);
+      try {
+        const { body, rec } = await this.readEditableBodyAndSession(req, u);
+        const routes = readSes(body);
+        const result = await this.applyBoardEdit(rec, "ses.import", board => importSes(board, routes));
+        writeJSON(res, { ok: true, session: rec.id, board: rec.board, ...result });
+      } catch (error) {
+        this.writeBoardError(res, error);
+      }
+      return;
+    }
     if (p === "/api/pcb/gerber") return this.handlePcbGerber(req, res, u);
     if (p === "/api/pcb/png") return this.handlePcbPng(req, res, u);
     if (p === "/api/sch/png" || p === "/api/sch/export/png") {
@@ -1268,7 +1242,11 @@ class LiteServer {
       const existing = this.sessions?.list().find((s) =>
         s.id !== pub?.id && safeRealpath(s.board) === safeRealpath(hqschAbs)
       );
-      if (existing) this.afterSchEdit(existing.id, "sch.import.altium");
+      if (existing) {
+        const rec = this.sessions?.get(existing.id);
+        if (rec) rec.sch = new SchDocument(hqschAbs);
+        this.afterSchEdit(existing.id, "sch.import.altium");
+      }
       writeJSON(
         res,
         { ok: true, hqsch: hqschAbs, stats, ...(pub ? { session: pub } : {}) },
@@ -1633,7 +1611,7 @@ class LiteServer {
       hub.broadcast("scene.reload", { reason, session: sessionId });
   }
 
-  /** HQSch 写盘后：清 scene 缓存并向会话 SSE 推送 scene.reload（schview 自动刷新）。 */
+  /** HQSch 变更后：清 scene 缓存并向会话 SSE 推送 scene.reload（schview 自动刷新）。 */
   afterSchEdit(sessionId: string, reason: string) {
     const rec = this.sessions?.get(sessionId);
     if (!rec) return;
@@ -1758,14 +1736,17 @@ class LiteServer {
   /** 长时间纯值计算期间持有工程锁，成功后才发布草稿和画面。 */
   private applyBoardAsyncMutation<T>(
     rec: import("../session/hub").SessionRec, reason: string,
-    mutate: (documents: import("../session/boardDocuments").BoardDocuments) => Promise<T>, source = rec.board,
+    mutate: (documents: import("../session/boardDocuments").BoardDocuments) => Promise<T>, source = rec.board, mark?: (stage: string) => void,
   ) {
     return withBoardFileLock(source, async () => {
+      mark?.("lock");
       if (this.sessions?.get(rec.id) !== rec || rec.board !== source)
         throw boardError(409, "editing session has changed");
       const hubs = this.boardHubs(source), baseline = this.capturePatchBaseline(source, hubs);
+      mark?.("baseline");
       const result = await mutate(this.sessions.documents);
       this.publishBoardDelta(source, rec.id, reason, hubs, baseline, result);
+      mark?.("notify");
       return result;
     });
   }
@@ -1974,6 +1955,13 @@ class LiteServer {
       writeJSON(res, { ok: false, error: "method not allowed" }, 405);
       return;
     }
+    let tick = performance.now();
+    const stages: Record<string, number> = {};
+    const mark = (stage: string) => {
+      const now = performance.now();
+      stages[stage] = now - tick;
+      tick = now;
+    };
     try {
       const sid = url.searchParams.get("session") || "";
       if (!sid) throw boardError(400, "session is required");
@@ -1982,7 +1970,8 @@ class LiteServer {
       if (path.extname(source).toLowerCase() !== ".hqpcbx")
         throw boardError(403, "铺铜仅支持 .hqpcbx 工程会话");
       if (req.method === "GET") {
-        const zones = this.sessions!.documents.readDatabase(source, db => new CopperBatch().list(db));
+        const zones = this.sessions!.documents.readDatabase(source, db => new CopperBatch().list(db),
+          ["copper_pour", "copper_pour_geometry", "project_meta"]);
         writeJSON(res, { ok: true, zones });
         return;
       }
@@ -1996,29 +1985,48 @@ class LiteServer {
       if (multi && (body?.pourId != null || (body?.scope === "all" && body?.pourIds != null)))
         throw boardError(400, "请仅指定一种重铺目标");
       if (!multi && typeof body?.pourId !== "string") throw boardError(400, "铜区 ID 必须为字符串");
+      mark("request");
       const result = await this.applyBoardAsyncMutation(rec, "board.copper.repour", async documents => {
         const batch = new CopperBatch();
         // 工程锁贯穿冻结、计算与发布；外部文件变化必须拒绝旧快照。
         const hash = () => crypto.createHash("sha256").update(fs.readFileSync(source)).digest("hex");
         const before = hash();
+        mark("hashBefore");
+        const timingMs = { prepare: 0, repour: 0, publish: 0 };
         try {
           const results = await documents.computeEdit(source, db => {
+            const start = performance.now();
             const ids = body?.scope === "all" ? batch.list(db).map(row => String(row.id)) :
               multi ? body?.pourIds : [body?.pourId];
-            return batch.prepare(db, ids as string[], body?.minWidthMm);
+            const input = batch.prepare(db, ids as string[], body?.minWidthMm);
+            timingMs.prepare = performance.now() - start;
+            mark("prepare");
+            return input;
           }, async prepared => {
+            // 各层并行，整板重铺耗时只取计算阶段的墙钟时间。
+            const start = performance.now();
             const computed = await computeCopperLayers(prepared.sources, prepared.completed);
+            timingMs.repour = performance.now() - start;
+            mark("repour");
             if (this.sessions?.get(rec.id) !== rec || rec.board !== source || hash() !== before)
               throw boardError(409, "铺铜期间工程已变更，请重新执行");
+            mark("hashAfter");
             return computed;
-          }, (db, prepared, computed) => batch.publish(db, prepared.sources, computed));
-          return multi ? { results, completed: results.length } : results[0];
+          }, (db, prepared, computed) => {
+            const start = performance.now();
+            const output = batch.publish(db, prepared.sources, computed);
+            timingMs.publish = performance.now() - start;
+            mark("publish");
+            return output;
+          }, mark);
+          return multi ? { results, completed: results.length, timingMs } : { ...results[0], timingMs };
         } catch (error) {
           if (error instanceof Error && !("status" in error)) throw boardError(409, error.message);
           throw error;
         }
-      }, source);
-      writeJSON(res, { ok: true, ...result });
+      }, source, mark);
+      mark("unlock");
+      writeJSON(res, { ok: true, ...result, stages });
     } catch (error) {
       this.writeBoardError(res, error);
     }
@@ -2734,7 +2742,7 @@ class LiteServer {
 
   /**
    * DELETE /api/sch/pages 或 POST /api/sch/page/delete — 删除页面。
-   * body/query: {session, schematic?, page|name}；写盘后 SSE `sch.page.delete`。
+   * body/query: {session, schematic?, page|name}；编辑后 SSE `sch.page.delete`。
    */
   async handleSchPageDelete(
     req: import("http").IncomingMessage,
@@ -3056,7 +3064,7 @@ class LiteServer {
 
   /**
    * DELETE /api/sch/wire 或 POST /api/sch/wire/delete — 删除导线（按 id / ids，或端点）。
-   * 写盘后 SSE `scene.reload`（reason=`sch.wire.delete`）推到 schview。
+   * 编辑后 SSE `scene.reload`（reason=`sch.wire.delete`）推到 schview。
    */
   async handleSchWireDelete(
     req: import("http").IncomingMessage,
@@ -3377,7 +3385,7 @@ class LiteServer {
 
   /**
    * POST /api/sch/part — 放置元件（HQSchLib / kicad_sym / design cache）。
-   * 对齐 yuanlitu place_part；写盘后 SSE `sch.part.place`。
+   * 对齐 yuanlitu place_part；编辑后 SSE `sch.part.place`。
    */
   async handleSchPartPlace(
     req: import("http").IncomingMessage,
@@ -3591,6 +3599,44 @@ class LiteServer {
     }
   }
 
+  // A baseline belongs to the actual session record, never just a reusable session ID.
+  // Comparisons are read-only and do not advance the baseline on failure or success.
+  async handleSchConnectivity(req: http.IncomingMessage, res: http.ServerResponse) {
+    if (req.method !== "POST") return writeJSON(res, { ok: false, error: "POST only" }, 405);
+    try {
+      const body = await readJSON(req).catch(() => null) as Record<string, unknown> | null;
+      if (!body || typeof body.session !== "string" || !body.session.trim() ||
+          (body.action !== "snapshot" && body.action !== "compare")) {
+        throw boardError(400, "provide session and action (snapshot or compare)");
+      }
+      const sid = body.session.trim();
+      const rec = this.sessions?.get(sid);
+      if (!rec) throw boardError(404, "unknown session");
+      const board = rec.board;
+      if (!isHqschPath(board)) throw boardError(400, "connectivity requires .HQSch");
+      const result = await withBoardFileLock(board, () => {
+        if (this.sessions?.get(sid) !== rec || rec.board !== board)
+          throw boardError(409, "schematic session has changed");
+        const previous = this.schBaselines.get(rec);
+        if (body.action === "compare" &&
+            (!previous || previous.board !== board || body.token !== previous.token))
+          throw boardError(409, "missing or stale connectivity snapshot for this session");
+        const netlist = buildHqpcbNetlist(board);
+        const counts = { components: netlist.components.length, nets: netlist.nets.length,
+          pins: netlist.nets.reduce((total, net) => total + net.nodes.length, 0) };
+        if (body.action === "snapshot") {
+          const token = crypto.randomUUID();
+          this.schBaselines.set(rec, { token, board, netlist });
+          return { token, counts };
+        }
+        return { counts, comparison: compareConnectivity(previous!.netlist, netlist) };
+      });
+      writeJSON(res, { ok: true, session: sid, ...result });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
   /**
    * POST /api/sch/part/move — 移动元件。x/y 绝对，或 dx/dy。SSE `sch.part.move`。
    */
@@ -3631,11 +3677,15 @@ class LiteServer {
       if (!isHqschPath(rec.board)) {
         throw boardError(403, "editing requires writable .HQSch");
       }
-      const moved = await withBoardFileLock(rec.board, () => {
-        if (this.sessions?.get(sid) !== rec) {
+      if (body.preserveConnections !== undefined && typeof body.preserveConnections !== "boolean")
+        throw boardError(400, "preserveConnections must be a boolean");
+      const move = body.preserveConnections === true ? moveSchPartConnected : moveSchPart;
+      const board = rec.board;
+      const moved = await withBoardFileLock(board, () => {
+        if (this.sessions?.get(sid) !== rec || rec.board !== board) {
           throw boardError(409, "editing session has changed");
         }
-        return moveSchPart(rec.board, {
+        return move(board, {
           schematic: (body.schematic ?? body.sch) as string | undefined,
           page:
             (body.page as string | undefined) ||
@@ -3710,7 +3760,7 @@ class LiteServer {
 
   /**
    * POST /api/sch/symbol — 放置电源/地/离页符/端口。
-   * 定义来自 design cache 或 `.HQSchLib`；写盘后 SSE `sch.symbol.place`。
+   * 定义来自 design cache 或 `.HQSchLib`；编辑后 SSE `sch.symbol.place`。
    */
   async handleSchSymbolPlace(
     req: import("http").IncomingMessage,
@@ -4047,7 +4097,7 @@ class LiteServer {
   }
 
   /**
-   * POST /api/sch/graphic — 放置矩形/线段/多段线/圆/圆弧/文字。写盘后 SSE `sch.graphic.place`。
+   * POST /api/sch/graphic — 放置矩形/线段/多段线/圆/圆弧/文字。编辑后 SSE `sch.graphic.place`。
    */
   async handleSchGraphicPlace(
     req: import("http").IncomingMessage,
@@ -4612,7 +4662,7 @@ class LiteServer {
   }
 
   /**
-   * POST /api/sch/block — 新建层次块。写盘后 SSE `sch.block.place`。
+   * POST /api/sch/block — 新建层次块。编辑后 SSE `sch.block.place`。
    */
   async handleSchBlockPlace(
     req: import("http").IncomingMessage,
@@ -4857,7 +4907,7 @@ class LiteServer {
 
   /**
    * POST /api/sch/save — 保存 / 另存 .HQSch。
-   * 放置导线等编辑已即时写源文件；本接口用于显式确认、另存并切换会话路径。
+   * 保存内存中的整份原理图，另存成功后切换会话路径。
    * body: {session, path?, exportOnly?, returnText?}
    */
   async handleSchSave(
@@ -4894,12 +4944,14 @@ class LiteServer {
       }
       const dest = String((body && (body.path || body.dest || body.to)) || "").trim();
       const source = rec.board;
+      const doc = rec.sch;
+      if (!doc) throw boardError(409, "schematic session no longer active");
       if (body.exportOnly === true) {
         writeJSON(res, {
           ok: true,
           session: sid,
           board: source,
-          text: fs.readFileSync(source, "utf8"),
+          text: doc.text,
         });
         return;
       }
@@ -4912,7 +4964,7 @@ class LiteServer {
             readonly: true,
             message: readonlySchSaveMessage(source),
             suggestedName: saveAsSchFileName(source),
-            text: fs.readFileSync(source, "utf8"),
+            text: doc.text,
           },
           403
         );
@@ -4925,7 +4977,8 @@ class LiteServer {
         if (this.sessions?.get(sid) !== rec || rec.board !== source) {
           throw boardError(409, "saving session has changed");
         }
-        const resSave = saveHqschFile(source, dest || source);
+        const resSave = saveHqschFile(source, dest || source, doc.text);
+        doc.markSaved();
         if (dest && path.resolve(dest) !== path.resolve(rec.board)) {
           rec.board = path.resolve(dest);
         }
@@ -4938,7 +4991,7 @@ class LiteServer {
         board: rec.board,
         saved,
         ...(body.returnText === true
-          ? { text: fs.readFileSync(saved.path, "utf8") }
+          ? { text: doc.text }
           : {}),
       });
     } catch (error) {
@@ -5229,6 +5282,12 @@ class LiteServer {
           (u && (u.searchParams.get("vendor") || u.searchParams.get("exportVendor"))) ||
           "auto",
       ).trim();
+      if (body?.orderPackage === "preview" || body?.orderPackage === "open") {
+        if (!sessionId || outPath) throw new Error("下单只支持当前板会话");
+        const project = this.sessionDraft(sessionId)?.database.project(abs) ?? loadProject(abs);
+        writeJSON(res, { ok: true, ...pcbOrderPackage(project, body.orderPackage === "open") });
+        return;
+      }
       const gerberOpts = { vendor: vendorRaw || "auto" };
       const result = await exportGerberZip(
         abs,

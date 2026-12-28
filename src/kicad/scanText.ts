@@ -180,10 +180,14 @@ export function parseTextNode(
   }
   const layerNode = child(node, "layer");
   const layer = readLayer(node) || prop1(node, "layer");
-  // PCB_TEXTBOX 缺省 left/top，与普通 gr_text 的居中不同。
-  if ((kind === "gr_text_box" || kind === "fp_text_box" || kind === "table_cell") && !justify) {
+  // PCB_TEXTBOX 构造为 left/center；读入 (effects) 时 parseEDA_TEXT 先复位
+  // center/center，缺 (justify) 保持居中。0078 铜层表格无 justify 的单元格即此路径。
+  if (
+    (kind === "gr_text_box" || kind === "fp_text_box" || kind === "table_cell") &&
+    !effects
+  ) {
     textAlign = "left";
-    textBaseline = "top";
+    textBaseline = "middle";
   }
   const mirrored =
     !!justify &&

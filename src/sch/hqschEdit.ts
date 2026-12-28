@@ -1,3 +1,4 @@
+import { readSchText, writeSchText } from "../session/schDocument";
 /**
  * HQSch（version-4 sexpr）就地编辑：放置导线（对齐 yuanlitu PlaceWire）。
  * API 坐标：mil，Y 向下（与 /api/sch/scene DTO 一致）；落盘时翻转为文件 Y 向上。
@@ -441,7 +442,7 @@ export function placeSchWire(filePath: string, input: PlaceSchWireInput): PlaceS
   if (!abs) throw boardError(400, "missing HQSch path");
   if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
 
-  const src = fs.readFileSync(abs, "utf8");
+  const src = readSchText(abs);
   let root: SExpr;
   try {
     root = parseSexpr(src);
@@ -521,7 +522,7 @@ export function placeSchWire(filePath: string, input: PlaceSchWireInput): PlaceS
   const after = src.slice(insertAt);
   const needLeadingNl = !before.endsWith("\n");
   const next = before + (needLeadingNl ? "\n" : "") + blocks + after;
-  fs.writeFileSync(abs, next, "utf8");
+  writeSchText(abs, next);
 
   return { schematic: schName, page: pageName, net: netName, segments };
 }
@@ -553,7 +554,7 @@ export function normalizeSchWireGeometry(input: PlaceSchWireInput): {
 export function listSchPages(
   filePath: string
 ): { schematic: string; page: string }[] {
-  const src = fs.readFileSync(filePath, "utf8");
+  const src = readSchText(filePath);
   const root = parseSexpr(src);
   if (!isList(root) || root.tag !== "hqsch") return [];
   const out: { schematic: string; page: string }[] = [];
@@ -571,7 +572,7 @@ export function countSchWires(
   pageName?: string,
   schematicName?: string
 ): number {
-  const src = fs.readFileSync(filePath, "utf8");
+  const src = readSchText(filePath);
   const root = parseSexpr(src);
   if (!isList(root)) return 0;
   const { page } = resolvePage(root, pageName, schematicName);
@@ -587,7 +588,7 @@ export function peekWireNet(
   pageName?: string,
   schematicName?: string
 ): string | null {
-  const src = fs.readFileSync(filePath, "utf8");
+  const src = readSchText(filePath);
   const root = parseSexpr(src);
   if (!isList(root)) return null;
   const { page } = resolvePage(root, pageName, schematicName);
@@ -605,7 +606,7 @@ export function readWireById(
   pageName?: string,
   schematicName?: string
 ): { nm: string; start: SchPt; end: SchPt } | null {
-  const src = fs.readFileSync(filePath, "utf8");
+  const src = readSchText(filePath);
   const root = parseSexpr(src);
   if (!isList(root)) return null;
   const { page } = resolvePage(root, pageName, schematicName);
@@ -831,7 +832,7 @@ export function deleteSchWire(filePath: string, input: DeleteSchWireInput): Dele
   if (!abs) throw boardError(400, "missing HQSch path");
   if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
 
-  let src = fs.readFileSync(abs, "utf8");
+  let src = readSchText(abs);
   let root: SExpr;
   try {
     root = parseSexpr(src);
@@ -937,7 +938,7 @@ export function deleteSchWire(filePath: string, input: DeleteSchWireInput): Dele
 
   // 按删除顺序（用户传入顺序）再排一次返回
   deleted.reverse();
-  fs.writeFileSync(abs, src, "utf8");
+  writeSchText(abs, src);
   return { schematic: schName, page: pageName, deleted };
 }
 

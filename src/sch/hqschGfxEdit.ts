@@ -1,3 +1,4 @@
+import { readSchText, writeSchText } from "../session/schDocument";
 /**
  * HQSch 纸面基础图元：线段、矩形、多段线、圆（ellipseinst）、圆弧、文字。
  * API 坐标 mil、Y 向下；落盘 Y 向上（与导线/元件一致）。
@@ -707,7 +708,7 @@ export function listSchGraphics(
 ): SchGraphicItem[] {
   const abs = String(filePath || "").trim();
   if (!abs || !fs.existsSync(abs)) return [];
-  const src = fs.readFileSync(abs, "utf8");
+  const src = readSchText(abs);
   let root: SExpr;
   try {
     root = parseSexpr(src);
@@ -742,7 +743,7 @@ export function placeSchGraphic(
 ): { schematic: string; page: string; graphic: SchGraphicItem } {
   const abs = String(filePath || "").trim();
   if (!abs || !fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
-  let src = fs.readFileSync(abs, "utf8");
+  let src = readSchText(abs);
   const root = parseSexpr(src);
   if (!isList(root) || root.tag !== "hqsch") throw boardError(400, "invalid HQSch");
   const pageWant =
@@ -761,7 +762,7 @@ export function placeSchGraphic(
   const indent = detectIndent(src, insertAt);
   const block = formatInstBlock(indent, id, spec);
   src = src.slice(0, insertAt) + block + src.slice(insertAt);
-  fs.writeFileSync(abs, src, "utf8");
+  writeSchText(abs, src);
   const listed = listSchGraphics(abs, {
     schematic: resolved.schematic,
     page: resolved.name,
@@ -784,7 +785,7 @@ export function updateSchGraphic(
     (input.schematic ?? input.sch) !== undefined
       ? String(input.schematic ?? input.sch)
       : "";
-  let src = fs.readFileSync(abs, "utf8");
+  let src = readSchText(abs);
   const hit = findInstSpanGlobal(src, id | 0, schWant.trim(), pageWant.trim());
   if (!hit) throw boardError(404, "graphic not found: id=" + id);
   const current = listSchGraphics(abs, {
@@ -799,7 +800,7 @@ export function updateSchGraphic(
   const block = formatInstBlock(indent, id, spec);
   const rm = expandRemoveSpan(src, hit.open, hit.close);
   src = src.slice(0, rm.from) + block + src.slice(rm.to);
-  fs.writeFileSync(abs, src, "utf8");
+  writeSchText(abs, src);
   const graphic = listSchGraphics(abs, {
     schematic: hit.schematic,
     page: hit.page,
@@ -828,7 +829,7 @@ export function deleteSchGraphics(
     (input.schematic ?? input.sch) !== undefined
       ? String(input.schematic ?? input.sch)
       : "";
-  let src = fs.readFileSync(abs, "utf8");
+  let src = readSchText(abs);
   const deleted: SchGraphicItem[] = [];
   const unique = [...new Set(ids)];
   for (const id of unique) {
@@ -844,6 +845,6 @@ export function deleteSchGraphics(
     src = src.slice(0, rm.from) + src.slice(rm.to);
   }
   if (!deleted.length) throw boardError(404, "graphic not found");
-  fs.writeFileSync(abs, src, "utf8");
+  writeSchText(abs, src);
   return { deleted };
 }

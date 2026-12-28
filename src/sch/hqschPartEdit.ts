@@ -1,3 +1,4 @@
+import { readSchText, writeSchText } from "../session/schDocument";
 /**
  * HQSch 放置 / 删除元件（对齐 yuanlitu place_part / DeleteObjectById）。
  * 支持：设计 cache 已有 package、`.HQSchLib`、`.kicad_sym`。
@@ -87,7 +88,7 @@ export type RotateSchPartInput = {
   ref?: unknown;
   /** 绝对档位 0–3。给出时忽略 delta。 */
   rot?: unknown;
-  /** 相对档位，缺省 1（顺时针 90° 的文件约定：每档 (x,y)→(y,−x)）。 */
+  /** 相对档位，缺省 1（文件 Y 向上坐标逆时针 90°：每档 (x,y)→(−y,x)，与 fromHqsch.mapLocal 对齐）。 */
   delta?: unknown;
 };
 
@@ -432,7 +433,7 @@ function findCachePackage(root: SList, pkgName: string): SList | null {
 function loadFromHqschLib(libPath: string, partName: string): LoadedPackage {
   const abs = path.resolve(libPath);
   if (!fs.existsSync(abs)) throw boardError(404, "library not found: " + abs);
-  const src = fs.readFileSync(abs, "utf8");
+  const src = readSchText(abs);
   let root: SExpr;
   try {
     root = parseSexpr(src);
@@ -600,6 +601,8 @@ function formatPartBlock(
   const pad = indent;
   const pad2 = indent + "  ";
   const pad3 = indent + "    ";
+  const mir = opts.mirror ? 1 : 0;
+  const rot = normQuarter(opts.rot);
   const lines: string[] = [];
   lines.push(pad + "(part " + qAtom(opts.ref));
   lines.push(pad2 + "(c 0.8 0.2 0 1)");
@@ -634,9 +637,9 @@ function formatPartBlock(
   lines.push(
     pad2 +
       "(mirror " +
-      opts.mirror +
+      mir +
       ") (rot " +
-      opts.rot +
+      rot +
       ") (nm " +
       qAtom("INS" + opts.id) +
       ") (nmchg 0)"
@@ -683,6 +686,9 @@ function formatPartBlock(
   lines.push(pad2 + ")");
   lines.push(pad2 + '(clib "") (cview "") (cvtype 1) (prim 2) (al 0) (from "")');
   for (const pin of opts.pins) {
+    // portinst hot/start 为相对 part(at) 的文件偏移（Y 向上），与 fromHqsch.mapLocal / exportHqpcbNetlist 一致。
+    const hot = localToFileOffset(pin.hot, rot, mir);
+    const start = localToFileOffset(pin.start, rot, mir);
     lines.push(pad2 + "(portinst");
     lines.push(
       pad3 +
@@ -695,18 +701,18 @@ function formatPartBlock(
     lines.push(
       pad3 +
         "(hot " +
-        fmtNum(pin.hot.x) +
+        fmtNum(hot.x) +
         " " +
-        fmtNum(pin.hot.y) +
+        fmtNum(hot.y) +
         " 1)"
     );
     lines.push(pad3 + "(nm " + qAtom(pin.name) + ")");
     lines.push(
       pad3 +
         "(start " +
-        fmtNum(pin.start.x) +
+        fmtNum(start.x) +
         " " +
-        fmtNum(pin.start.y) +
+        fmtNum(start.y) +
         " 1)"
     );
     lines.push(pad3 + "(type " + pin.type + ") (shape " + pin.shape + ")");
@@ -750,7 +756,7 @@ export function placeSchPart(filePath: string, input: PlaceSchPartInput): PlaceS
   if (!abs) throw boardError(400, "missing HQSch path");
   if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
 
-  let src = fs.readFileSync(abs, "utf8");
+  let src = readSchText(abs);
   let root: SExpr;
   try {
     root = parseSexpr(src);
@@ -779,7 +785,10 @@ export function placeSchPart(filePath: string, input: PlaceSchPartInput): PlaceS
   if (grid <= 0) throw boardError(400, "grid must be > 0");
   const x = snapCoord(asFiniteNumber(input.x, "x"), grid, snap);
   const y = snapCoord(asFiniteNumber(input.y, "y"), grid, snap);
-  const rot = input.rot !== undefined && input.rot !== null ? Math.trunc(asFiniteNumber(input.rot, "rot")) : 0;
+  const rot =
+    input.rot !== undefined && input.rot !== null
+      ? normQuarter(asFiniteNumber(input.rot, "rot"))
+      : 0;
   const mirror =
     input.mirror !== undefined && input.mirror !== null
       ? Math.trunc(asFiniteNumber(input.mirror, "mirror"))
@@ -858,7 +867,7 @@ export function placeSchPart(filePath: string, input: PlaceSchPartInput): PlaceS
   const after = src.slice(insertAt);
   const needLeadingNl = !before.endsWith("\n");
   const next = before + (needLeadingNl ? "\n" : "") + block + after;
-  fs.writeFileSync(abs, next, "utf8");
+  writeSchText(abs, next);
 
   return {
     schematic: schName,
@@ -942,18 +951,25 @@ function normQuarter(n: number): number {
   return ((Math.trunc(n) % 4) + 4) % 4;
 }
 
-/** 本地 Y 向下的烘焙坐标，转一档：(x,y) → (y, −x)。 */
-function bakeLocalQuarter(x: number, y: number, turns: number): SchPt {
+/** 文件坐标（Y 向上）逆时针转一档：(x,y) → (−y, x)，对齐 fromHqsch.rot90。 */
+function rotateFileQuarter(x: number, y: number, turns: number): SchPt {
   let px = x;
   let py = y;
   const n = normQuarter(turns);
   for (let i = 0; i < n; i++) {
-    const nx = py;
-    const ny = -px;
+    const nx = -py;
+    const ny = px;
     px = nx;
     py = ny;
   }
   return { x: px, y: py };
+}
+
+/** 符号局部（nview，Y 向下）→ 相对 part(at) 的文件坐标偏移（Y 向上），对齐 fromHqsch.mapLocal。 */
+function localToFileOffset(local: SchPt, rot: number, mir: number): SchPt {
+  const x = mir ? -local.x : local.x;
+  const y = -local.y;
+  return rotateFileQuarter(x, y, rot);
 }
 
 function readHeadRot(text: string): number {
@@ -979,17 +995,131 @@ function writeHeadRot(text: string, rot: number): string {
   return head + "(rot " + rot + ")" + tail;
 }
 
-function replaceBakedPoint(text: string, tag: "hot" | "start", turns: number): string {
-  if (normQuarter(turns) === 0) return text;
-  const re = new RegExp(
-    "\\(" + tag + "\\s+(-?[\\d.]+)\\s+(-?[\\d.]+)(\\s+[^)]*)?\\)",
-    "g"
+const NUM_PATTERN = "[-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?";
+const POINT_LIST_RE = new RegExp(
+  "^\\((hot|start)\\s+(" + NUM_PATTERN + ")\\s+(" + NUM_PATTERN + ")(\\s+[^)]*)?\\)$"
+);
+
+function isSexprDelim(ch: string | undefined): boolean {
+  return (
+    ch === undefined ||
+    ch === " " ||
+    ch === "\t" ||
+    ch === "\r" ||
+    ch === "\n" ||
+    ch === "(" ||
+    ch === ")"
   );
-  return text.replace(re, (_m, xs: string, ys: string, rest: string | undefined) => {
-    const p = bakeLocalQuarter(Number(xs), Number(ys), turns);
-    const tail = rest && rest.trim() ? " " + rest.trim() : " 1";
-    return "(" + tag + " " + fmtNum(p.x) + " " + fmtNum(p.y) + tail + ")";
-  });
+}
+
+function isTokenBoundary(src: string, idx: number): boolean {
+  return idx === 0 || isSexprDelim(src[idx - 1]) || src[idx - 1] === '"';
+}
+
+function isListTag(src: string, idx: number, tag: string): boolean {
+  return src.startsWith("(" + tag, idx) && isSexprDelim(src[idx + 1 + tag.length]);
+}
+
+function skipStringLiteral(src: string, start: number): number {
+  let i = start + 1;
+  while (i < src.length) {
+    if (src[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (src[i] === '"') return i + 1;
+    i++;
+  }
+  return src.length;
+}
+
+function skipLineComment(src: string, start: number): number {
+  let i = start + 1;
+  while (i < src.length && src[i] !== "\n") i++;
+  return i;
+}
+
+function rotatePointList(listText: string, turns: number): string {
+  const m = POINT_LIST_RE.exec(listText);
+  if (!m) return listText;
+  const p = rotateFileQuarter(Number(m[2]), Number(m[3]), turns);
+  const tail = m[4] && m[4].trim() ? " " + m[4].trim() : " 1";
+  return "(" + m[1] + " " + fmtNum(p.x) + " " + fmtNum(p.y) + tail + ")";
+}
+
+function rotateSinglePortinst(span: string, turns: number): string {
+  let out = "";
+  let depth = 0;
+  let i = 0;
+  while (i < span.length) {
+    const ch = span[i];
+    if (ch === '"') {
+      const end = skipStringLiteral(span, i);
+      out += span.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === ";" && isTokenBoundary(span, i)) {
+      const end = skipLineComment(span, i);
+      out += span.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === "(") {
+      if (depth === 1 && (isListTag(span, i, "hot") || isListTag(span, i, "start"))) {
+        const close = findMatchingClose(span, i);
+        out += rotatePointList(span.slice(i, close + 1), turns);
+        i = close + 1;
+        continue;
+      }
+      depth++;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === ")") depth--;
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function rotatePortinstPoints(partText: string, turns: number): string {
+  if (normQuarter(turns) === 0) return partText;
+  let out = "";
+  let depth = 0;
+  let i = 0;
+  while (i < partText.length) {
+    const ch = partText[i];
+    if (ch === '"') {
+      const end = skipStringLiteral(partText, i);
+      out += partText.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === ";" && isTokenBoundary(partText, i)) {
+      const end = skipLineComment(partText, i);
+      out += partText.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === "(") {
+      if (depth === 1 && isListTag(partText, i, "portinst")) {
+        const close = findMatchingClose(partText, i);
+        out += rotateSinglePortinst(partText.slice(i, close + 1), turns);
+        i = close + 1;
+        continue;
+      }
+      depth++;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === ")") depth--;
+    out += ch;
+    i++;
+  }
+  return out;
 }
 
 function provided(v: unknown): boolean {
@@ -1081,7 +1211,7 @@ export function rotateSchPart(filePath: string, input: RotateSchPartInput): Rota
   if (!abs) throw boardError(400, "missing HQSch path");
   if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
 
-  let src = fs.readFileSync(abs, "utf8");
+  let src = readSchText(abs);
   let root: SExpr;
   try {
     root = parseSexpr(src);
@@ -1121,13 +1251,12 @@ export function rotateSchPart(filePath: string, input: RotateSchPartInput): Rota
     const rot = nextRot(previousRot, input.rot, input.delta);
     const turns = normQuarter(rot - previousRot);
     let next = writeHeadRot(text, rot);
-    next = replaceBakedPoint(next, "hot", turns);
-    next = replaceBakedPoint(next, "start", turns);
+    next = rotatePortinstPoints(next, turns);
     src = src.slice(0, t.open) + next + src.slice(t.close + 1);
     parts.push({ id: t.id, ref: t.ref, rot, previousRot });
   }
   parts.reverse();
-  fs.writeFileSync(abs, src, "utf8");
+  writeSchText(abs, src);
   return { schematic: resolved.schematic, page: resolved.name, parts };
 }
 
@@ -1137,7 +1266,7 @@ export function moveSchPart(filePath: string, input: MoveSchPartInput): MoveSchP
   if (!abs) throw boardError(400, "missing HQSch path");
   if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
 
-  let src = fs.readFileSync(abs, "utf8");
+  let src = readSchText(abs);
   let root: SExpr;
   try {
     root = parseSexpr(src);
@@ -1181,7 +1310,7 @@ export function moveSchPart(filePath: string, input: MoveSchPartInput): MoveSchP
     });
   }
   parts.reverse();
-  fs.writeFileSync(abs, src, "utf8");
+  writeSchText(abs, src);
   return { schematic: resolved.schematic, page: resolved.name, parts };
 }
 
@@ -1191,7 +1320,7 @@ export function deleteSchPart(filePath: string, input: DeleteSchPartInput): Dele
   if (!abs) throw boardError(400, "missing HQSch path");
   if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
 
-  let src = fs.readFileSync(abs, "utf8");
+  let src = readSchText(abs);
   let root: SExpr;
   try {
     root = parseSexpr(src);
@@ -1233,7 +1362,7 @@ export function deleteSchPart(filePath: string, input: DeleteSchPartInput): Dele
     deleted.push({ id: t.id, ref: t.ref, pkg: t.pkg, lib: t.lib });
   }
   deleted.reverse();
-  fs.writeFileSync(abs, src, "utf8");
+  writeSchText(abs, src);
   return { schematic: resolved.schematic, page: resolved.name, deleted };
 }
 
@@ -1243,7 +1372,7 @@ export function listSchParts(
   opts?: { schematic?: string; page?: string; ref?: string }
 ): SchPartListItem[] {
   const abs = String(filePath || "").trim();
-  const src = fs.readFileSync(abs, "utf8");
+  const src = readSchText(abs);
   const root = parseSexpr(src);
   if (!isList(root) || root.tag !== "hqsch") return [];
   const out: SchPartListItem[] = [];

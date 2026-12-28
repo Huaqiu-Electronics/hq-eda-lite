@@ -50,6 +50,7 @@ import type { AllegroUnits } from "./units.js";
 interface PourCand {
   poly: AllegroPoly;
   shapeKey: number;
+  firstVoid: number;
 }
 
 interface OutlinePick {
@@ -127,6 +128,25 @@ export function shapeNetLink(data: Buffer, at: number, netByBranch: ReadonlyMap<
   return { name: netByBranch.get(parent) ?? "", linked: netByBranch.has(parent) };
 }
 
+/** 单条原生 ARC 也可构成实铜外环。保留原起点、方向和描边，孔仍按独立 VOID 链挂接。 */
+export function etchCircle(node: SegNode, owner: number, units: AllegroUnits): AllegroPt[] | undefined {
+  if (!node.isArc || !node.exactRadius || !(node.radiusMm > 0) || node.parent !== owner ||
+      (node.next !== owner && node.next !== 0) || node.sx !== node.ex || node.sy !== node.ey) return;
+  let dx = node.sx - node.centerX, dy = node.sy - node.centerY;
+  if (!dx && !dy) return;
+  const first = { ...emptyPt(), xMm: units.rawToMm(node.sx), yMm: units.rawToMm(node.sy) };
+  const arc = { ...first, isArc:true, clockwise:node.clockwise, widthMm:units.rawToMm(node.width),
+    cxMm:units.rawToMm(node.centerX), cyMm:units.rawToMm(node.centerY), radiusMm:node.radiusMm };
+  const pts = [first], sign = node.clockwise ? -1 : 1;
+  // 在源单位中旋转半径向量，避免先将圆心舍入至整数，也不把圆弧离散成折线。
+  for (let j = 1; j < 4; j++) {
+    [dx,dy] = [-sign*dy, sign*dx];
+    pts.push({ ...arc, xMm:units.rawToMm(node.centerX+dx), yMm:units.rawToMm(node.centerY+dy) });
+  }
+  pts.push(arc);
+  return pts;
+}
+
 function tryVoidCircle(
   data: Buffer,
   node: SegNode,
@@ -135,27 +155,16 @@ function tryVoidCircle(
   segLayout16: boolean,
 ): AllegroPt[] | null {
   if (!node.isArc || node.fileOff < 0) return null;
-  const endGap = Math.abs(node.sx - node.ex) + Math.abs(node.sy - node.ey);
-  const closed = node.exactRadius ? endGap === 0 : endGap <= 20;
-  if (!closed || (node.next !== voidKey && node.next !== 0)) return null;
+  // 整圆要求相同的源端点及链尾，短弧不按距离补闭。
+  if (node.sx !== node.ex || node.sy !== node.ey || (node.next !== voidKey && node.next !== 0)) return null;
   const base = node.fileOff;
   const ext0 = segLayout16 ? 64 : 68;
   if (base + ext0 + 16 > data.length) return null;
-  const x0 = i32(data, base + ext0);
-  const y0 = i32(data, base + ext0 + 4);
-  const x1 = i32(data, base + ext0 + 8);
-  const y1 = i32(data, base + ext0 + 12);
-  const cx = node.exactRadius ? node.centerX : 0.5 * (x0 + x1);
-  const cy = node.exactRadius ? node.centerY : 0.5 * (y0 + y1);
-  const rad = Math.hypot(node.sx - cx, node.sy - cy);
-  const radBox = 0.5 * Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0));
-  const useRad = Math.max(rad, radBox);
-  if (useRad < 1) return null;
+  // 原生整圆必须提供有效圆参数。尾部外接框包含描边，不可据此猜中心或半径。
+  if (node.parent !== voidKey || !node.exactRadius || !(node.radiusMm > 0) ||
+      (node.sx === node.centerX && node.sy === node.centerY)) return null;
   const scale = units.rawToMm(1);
-  const cxMm = cx * scale;
-  const cyMm = cy * scale;
-  const radMm = node.exactRadius ? node.radiusMm : useRad * scale;
-  if (!(radMm > 0)) return null;
+  const cxMm = node.centerX * scale, cyMm = node.centerY * scale, radMm = node.radiusMm;
   return voidCircle(cxMm, cyMm, radMm, units.rawToMm(node.width));
 }
 
@@ -169,7 +178,7 @@ function attachVoids(
   // 调用前已隔离重键对象，父形和孔还须属于同一物理层。
   const idx = new Map(pours.map(p => [p.shapeKey, p]));
   if (!idx.size) return 0;
-  let total = 0;
+  const offsets = new Map<number, number>();
   for (let i = 0; i + kVoidSize <= data.length; i += 4) {
     if (data[i] !== kTypeVoid || data[i + 1] !== 0 || data[i + 2] !== kClassEtch) continue;
     const voidKey = u32(data, i + 4);
@@ -177,12 +186,34 @@ function attachVoids(
     const parent = u32(data, i + kVoidParentOff);
     const host = idx.get(parent);
     if (!host || host.poly.layerIndex !== data[i + 3]) continue;
+    // 同类 VOID 重键时，段的父键也无法区分两个孔。
+    offsets.set(voidKey, offsets.has(voidKey) ? -1 : i);
+  }
+  // 先验证整个孔链再发布成员。孤立回指、跨岛跳转和循环不能发布一个碰巧有效的前缀。
+  const linked = new Set<number>();
+  for (const host of pours) {
+    if (!host.firstVoid) continue;
+    const chain = new Set<number>();
+    let key = host.firstVoid;
+    while (key !== host.shapeKey) {
+      const at = offsets.get(key) ?? -1;
+      if (at < 0 || chain.has(key) || u32(data,at+kVoidParentOff) !== host.shapeKey) break;
+      chain.add(key);
+      key = u32(data,at+8);
+    }
+    if (key === host.shapeKey) for (const member of chain) linked.add(member);
+  }
+  let total = 0;
+  // 源文件顺序决定正式孔序号，链表只证明归属。
+  for (const [voidKey,i] of offsets) {
+    if (i < 0 || !linked.has(voidKey)) continue;
+    const host = idx.get(u32(data,i+kVoidParentOff))!;
     // 版本确定首段槽。另一槽可能是恰好与合法键等值的数据。
     const first = u32(data, i + (segLayout16 ? kVoidFirstOff : kVoidFirstAlt));
     if (!first || !findSeg(byKeyArc, first, voidKey)) continue;
     let hole: AllegroPt[] = [];
-    const ring = walkSegRing(first, voidKey, byKeyArc, units);
-    if (ring && isClosedRing(ring.xs, ring.ys, units)) {
+    const ring = walkSegRing(first, voidKey, byKeyArc, units, true);
+    if (ring) {
       hole = makePolyPts(ring.xs, ring.ys, ring.arcs, units, true);
     } else {
       const arc = findSeg(byKeyArc, first, voidKey);
@@ -344,40 +375,44 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
     // 对齐 V5 readRing：先试混合段图（byKeyArc），失败再试纯直线（byKey）。
     // 不可在 arcs 缺首段时直接 reject——板框/ETCH 真环可能只在 lines 图可闭合
     //（41 L8 缺岛；BOARD 坏弧断链）。
-    let ring = findSeg(arcs, first, key)
-      ? walkSegRing(first, key, arcs, units)
+    const copper = layerClass === kClassEtch;
+    if (copper && board.fpDefKeys.has(u32(data, i + kShapeParentOff))) continue;
+    const head = findSeg(arcs, first, key);
+    const circle = copper && head ? etchCircle(head, key, units) : undefined;
+    let ring = head && !circle
+      ? walkSegRing(first, key, arcs, units, copper)
       : null;
-    let ringOk = !!ring && isClosedRing(ring.xs, ring.ys, units);
+    let ringOk = !!ring && (copper || isClosedRing(ring.xs, ring.ys, units));
     if (
-      !ringOk &&
+      !circle && !ringOk &&
       (layerClass === kClassBoard || layerClass === kClassEtch) &&
       findSeg(lines, first, key)
     ) {
-      ring = walkSegRing(first, key, lines, units);
-      ringOk = !!ring && isClosedRing(ring.xs, ring.ys, units);
+      ring = walkSegRing(first, key, lines, units, copper);
+      ringOk = !!ring && (copper || isClosedRing(ring.xs, ring.ys, units));
     }
-    if (!ringOk) {
+    if (!circle && !ringOk) {
       rejectedOpen++;
       continue;
     }
     // 正式铜岛先于板框选取处理。原生弧的端点跨度不能表示岛的面积。
     if (layerClass === kClassEtch) {
-      if (board.fpDefKeys.has(u32(data, i + kShapeParentOff))) continue;
-      const {xs,ys,arcs: edges} = ring;
-      if (xs[0] !== xs.at(-1) || ys[0] !== ys.at(-1)) continue;
-      // 只对纯直线环检查原始坐标的零面积退化。
-      if (!edges.some(p => p.isArc)) {
+      // 整圆走正式线弧写入路径。只对纯直线环检查原始坐标的零面积退化。
+      if (ring && !ring.arcs.some(p => p.isArc)) {
+        const {xs,ys} = ring;
         let twiceArea = 0n;
         for (let j = 1; j < xs.length; ++j) {
           twiceArea += BigInt(xs[j-1]!)*BigInt(ys[j]!) - BigInt(ys[j-1]!)*BigInt(xs[j]!);
         }
         if (twiceArea === 0n) continue;
       }
-      const pts = makePolyPts(xs, ys, edges, units, true);
+      const pts = circle ?? makePolyPts(ring!.xs, ring!.ys, ring!.arcs, units, true);
       if (pts.length < 3) continue;
       const link = shapeNetLink(data, i, netByBranch);
       if (link.linked) netLinkedKeys.add(key);
-      etch.push({shapeKey:key, poly:{layerIndex:subclass, netName:link.name, sourceKey:key, pts, holes:[]}});
+      // SHAPE 的首孔槽紧邻首段槽之前，16.x 为 +28，17.x 为 +36。
+      etch.push({shapeKey:key, firstVoid:u32(data,i+shapeFirstOff-4),
+        poly:{layerIndex:subclass, netName:link.name, sourceKey:key, pts, holes:[]}});
       continue;
     }
     let minX = ring.xs[0]!;

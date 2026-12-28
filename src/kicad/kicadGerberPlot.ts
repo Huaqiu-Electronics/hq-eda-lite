@@ -1,6 +1,6 @@
 /**
  * KiCad 10 Pcbnew Gerber 出图几何：IU=1nm。
- * 圆弧按 CalcArcCenter + ThickArc 重建端点；圆半径取 KiROUND(Distance)。
+ * 圆弧保留源局部整数圆心，按 ThickArc 重建端点；圆半径取 KiROUND(Distance)。
  * 与随包金标 Edge/丝印笔画对齐，不在导出侧改坐标。
  */
 
@@ -19,6 +19,41 @@ export function iuToMm(iu: number): number {
   return iu / IU_PER_MM;
 }
 
+/** KiCad RotatePoint（Y 向下，整数 nm）。0/90/180/270 走精确轴交换。 */
+export function kicadRotateIu(
+  x: number,
+  y: number,
+  angleDeg: number,
+): { x: number; y: number } {
+  let a = angleDeg;
+  while (a < 0) a += 360;
+  while (a >= 360) a -= 360;
+  if (a === 0) return { x, y };
+  if (a === 90) return { x: y, y: -x };
+  if (a === 180) return { x: -x, y: -y };
+  if (a === 270) return { x: -y, y: x };
+  const rad = (a * Math.PI) / 180;
+  const s = Math.sin(rad);
+  const c = Math.cos(rad);
+  return { x: kiRound(y * s + x * c), y: kiRound(y * c - x * s) };
+}
+
+/**
+ * KiCad FlashPadCustom：局部轮廓先按焊盘绝对角转到板坐标，再转回局部写 AM。
+ * 非正交角两次 KiROUND 会留下 1 nm 差（0198 LPS4018 225° → 1.014999）。
+ * 入参/出参为 HQ Y-up 毫米。
+ */
+export function kicadFreePolyPlotLocalMm(
+  pts: { x: number; y: number }[],
+  orientDeg: number,
+): { x: number; y: number }[] {
+  return pts.map((p) => {
+    const down = kicadRotateIu(mmToIu(p.x), mmToIu(-p.y), orientDeg);
+    const local = kicadRotateIu(down.x, down.y, -orientDeg);
+    return { x: iuToMm(local.x), y: iuToMm(-local.y) };
+  });
+}
+
 /** KiCad RotatePoint（Y 向下）：封装局部 IU 点绕原点旋转后再加板坐标。 */
 export function mapLocalIuMm(
   lxMm: number,
@@ -27,33 +62,8 @@ export function mapLocalIuMm(
   oyMm: number,
   angleDeg: number,
 ): { x: number; y: number } {
-  const x = mmToIu(lxMm);
-  const y = mmToIu(lyMm);
-  let a = angleDeg;
-  while (a < 0) a += 360;
-  while (a >= 360) a -= 360;
-  let rx = x;
-  let ry = y;
-  if (a === 0) {
-    rx = x;
-    ry = y;
-  } else if (a === 90) {
-    rx = y;
-    ry = -x;
-  } else if (a === 180) {
-    rx = -x;
-    ry = -y;
-  } else if (a === 270) {
-    rx = -y;
-    ry = x;
-  } else {
-    const rad = (a * Math.PI) / 180;
-    const s = Math.sin(rad);
-    const c = Math.cos(rad);
-    rx = kiRound(y * s + x * c);
-    ry = kiRound(y * c - x * s);
-  }
-  return { x: oxMm + iuToMm(rx), y: oyMm + iuToMm(ry) };
+  const rotated = kicadRotateIu(mmToIu(lxMm), mmToIu(lyMm), angleDeg);
+  return { x: oxMm + iuToMm(rotated.x), y: oyMm + iuToMm(rotated.y) };
 }
 
 function hypot2(x: number, y: number): number {
@@ -245,22 +255,11 @@ export function plotKicadArcMm(
   const ex = mmToIu(x2Mm);
   const ey = mmToIu(y2Mm);
   if (sx === ex && sy === ey) return undefined;
-  let icx: number;
-  let icy: number;
-  let mx = 0;
-  let my = 0;
-  if (mid) {
-    mx = mmToIu(mid.xMm);
-    my = mmToIu(mid.yMm);
-    const c = calcArcCenterIu(sx, sy, mx, my, ex, ey);
-    icx = kiRound(c.x);
-    icy = kiRound(c.y);
-  } else {
-    icx = mmToIu(cxMm);
-    icy = mmToIu(cyMm);
-    mx = sx;
-    my = sy;
-  }
+  // 中点只判扫角，支撑圆已在源局部坐标解析并随图元变换。
+  const icx = mmToIu(cxMm);
+  const icy = mmToIu(cyMm);
+  const mx = mid ? mmToIu(mid.xMm) : sx;
+  const my = mid ? mmToIu(mid.yMm) : sy;
   const startAngle = angleFromVec(sx - icx, sy - icy);
   const endAngle = angleFromVec(ex - icx, ey - icy);
   let angle = endAngle - startAngle;

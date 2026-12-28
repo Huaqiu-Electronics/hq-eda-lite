@@ -1,0 +1,30 @@
+title: "Display Mode"
+modal: true
+statusText: "Fill style"
+window:
+  width: 470
+  height: 310
+data:
+  opacityLabel: "Opacity"
+  alphaValue: "100"
+  displayModeLabel: "Display Mode"
+  outlineLabel: "Outline"
+  solidLabel: "Solid"
+  modeValue: "solid"
+  modeOutline: false
+  modeOutlineOff: true
+  modeSolid: true
+  modeSolidOff: false
+  colorValue: "#ffffff"
+  angleValue: "0"
+  pitchValue: "5"
+  widthValue: "1"
+  okLabel: "OK"
+  cancelLabel: "Cancel"
+  saveLabel: "Save"
+  discardLabel: "Don't Save"
+  unsavedChangesTitle: "Unsaved Changes"
+  unsavedChangesText: "Save fill style changes before closing?"
+  showCloseConfirm: false
+  saveFailed: false
+  saveFailedLabel: "Could not verify display settings. Please retry."

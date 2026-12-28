@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BoardEdit } from "../src/board/boardEdit";
 import { buildEmptyHqpcbx } from "../src/kicad/skeleton";
-import { emptyAltiumBoard, type AltiumRegion } from "../src/altium/types";
+import { emptyAltiumBoard, type AltiumPoly, type AltiumRegion } from "../src/altium/types";
 import { buildNetMaps, emptyStats } from "../src/altium/write/context";
-import { fillAltiumSheet } from "../src/altium/primScan";
+import { fillAltiumPolyFromProps, fillAltiumSheet } from "../src/altium/primScan";
 import { auToMmRaw } from "../src/altium/util";
-import { commitAsciiRegion } from "../src/altium/asciiRegion";
-import { writeCopper } from "../src/altium/write/copper";
+import { commitAsciiPolygon, commitAsciiRegion } from "../src/altium/asciiRegion";
+import { plotIslandRing, writeCopper } from "../src/altium/write/copper";
+import { CopperOptions } from "../src/service/copper/options";
 
 // 使用正式 BoardEdit 表和序列化回读，检查导入后几何关系与填充状态的一致性。
 function square(x: number, size: number) {
@@ -17,7 +18,7 @@ function square(x: number, size: number) {
 }
 
 // 三层叠构中的第二层为分割平面，首尾均为普通信号层。
-function write(layer: number, islands: AltiumRegion[], props?: Map<string, string>) {
+function write(layer: number, islands: AltiumRegion[], props?: Map<string, string>, pourIndex?: number, neckWidthMm?: number) {
   const src = emptyAltiumBoard();
   if (props) fillAltiumSheet(props, src.sheet);
   src.stack.copper = [1, 39, 32].map((altiumIndex) => ({
@@ -25,7 +26,7 @@ function write(layer: number, islands: AltiumRegion[], props?: Map<string, strin
     hasCopper: true, copperMm: 0.035, hasDiel: false, dielMm: 0,
     dielMaterial: "", dielConst: 0, dielType: 0,
   }));
-  src.polys.push({ name: "pour", netName: "GND", altiumLayer: layer,
+  src.polys.push({ name: "pour", netName: "GND", altiumLayer: layer, pourIndex, neckWidthMm,
     pts: square(0, 10), holes: [], islands });
   const edit = new BoardEdit(buildEmptyHqpcbx(3));
   writeCopper({ src, edit, board: edit, copper: 3, nets: buildNetMaps(src), stats: emptyStats(),
@@ -33,10 +34,90 @@ function write(layer: number, islands: AltiumRegion[], props?: Map<string, strin
   return new BoardEdit(edit.serialize());
 }
 
+test("AD binary and ASCII polygons preserve POURINDEX through HQPCBX reload", () => {
+  const props = new Map([["LAYER", "TOP"], ["NET", "0"], ["VX0","0mil"], ["VY0","0mil"],
+    ["VX1","100mil"], ["VY1","0mil"], ["VX2","100mil"], ["VY2","100mil"]]);
+  const binary: AltiumPoly = { name: "", netName: "", altiumLayer: 1, pts: [], holes: [], islands: [] };
+  for (const [raw, expected] of [["143",143], [" 75 ",75], ["0",0], ["-1",undefined],
+    ["12x",undefined], ["9007199254740992",undefined], [undefined,undefined]] as const) {
+    if (raw === undefined) props.delete("POURINDEX");
+    else props.set("POURINDEX", raw);
+    const ascii: AltiumPoly[] = [];
+    assert.ok(commitAsciiPolygon(props, ["GND"], ascii, { maxMidIdx: 0, hasBottom: false }));
+    assert.ok(fillAltiumPolyFromProps(props, ["GND"], binary));
+    assert.equal(ascii[0]!.pourIndex, expected);
+    assert.equal(binary.pourIndex, expected);
+    const row = write(1, [], undefined, binary.pourIndex).rows("copper_pour")[0]!;
+    assert.equal(JSON.parse(row.raw_geom_json || "{}").pour_order, expected);
+    assert.equal(new CopperOptions().read(row.raw_geom_json).order, expected ?? 0);
+  }
+});
+
+test("AD neck removal threshold survives binary and ASCII import, reload and rule resolution", () => {
+  const binary: AltiumPoly = { name: "", netName: "", altiumLayer: 1, pts: [], holes: [], islands: [] };
+  for (const [enabled, width, expected] of [
+    ["TRUE", "5mil", 0.127], ["true", " 0.15 mm ", 0.15], ["TRUE", "0.005in", 0.127],
+    ["FALSE", "5mil", undefined], ["", "5mil", undefined], ["TRUE", "", undefined],
+    ["TRUE", "5bad", undefined], ["TRUE", "-5mil", undefined], ["TRUE", "0mil", undefined],
+    ["TRUE", "1e20mm", undefined],
+  ] as const) {
+    const props = new Map([["LAYER","TOP"], ["VX0","0mil"], ["VY0","0mil"], ["VX1","100mil"],
+      ["VY1","0mil"], ["VX2","100mil"], ["VY2","100mil"], ["POURINDEX","25"],
+      ["REMOVENECKS",enabled], ["NECKWIDTHTHRESHOLD",width]]);
+    const ascii: AltiumPoly[] = [];
+    assert.ok(commitAsciiPolygon(props, [], ascii, { maxMidIdx: 0, hasBottom: false }));
+    assert.ok(fillAltiumPolyFromProps(props, [], binary));
+    for (const poly of [binary, ascii[0]!]) {
+      assert.equal(poly.neckWidthMm, expected);
+      const row = write(1, [], undefined, poly.pourIndex, poly.neckWidthMm).rows("copper_pour")[0]!;
+      const rules = new CopperOptions().read(row.raw_geom_json);
+      assert.equal(rules.order, 25);
+      assert.equal(rules.minWidth, (expected ?? 0.2) * 1_000_000);
+    }
+  }
+  const readWidth = (layer: number) => new CopperOptions().read(
+    write(layer, [], undefined, undefined, 0.127).rows("copper_pour")[0]!.raw_geom_json).minWidth;
+  assert.equal(readWidth(1), 127000);
+  assert.equal(readWidth(39), 200000);
+});
+
 const island: AltiumRegion = {
   name: "", altiumLayer: 1, netName: "", polyIndex: 0, kind: 0,
   boardCutout: false, keepout: false, pts: square(1, 3), holes: [],
 };
+
+test("AD 严格嵌套且有源铜面的异网内区先铺，保留源序号与岛归属", () => {
+  const inside = square(2, 3).map(p => ({ ...p, yMm: p.yMm + 2 }));
+  const outer = square(0, 10);
+  function orders(opts: { net?: string; filled?: boolean; holes?: typeof outer[]; boundary?: typeof outer;
+    child?: typeof outer; layer?: number; order?: number } = {}) {
+    const src = emptyAltiumBoard();
+    const layer = opts.layer ?? 1;
+    src.stack.copper = [1, 32].map(altiumIndex => ({
+      altiumIndex, name: String(altiumIndex), isPlane: false, hasCopper: true, copperMm: 0.035,
+      hasDiel: false, dielMm: 0, dielMaterial: "", dielConst: 0, dielType: 0,
+    }));
+    src.polys.push({ name: "outer", altiumLayer: 1, netName: "GND", pourIndex: 3,
+      pts: opts.boundary ?? outer, holes: opts.holes ?? [], islands: [island] },
+    { name: "inner", altiumLayer: layer, netName: opts.net ?? "VCC", pourIndex: opts.order ?? 9,
+      pts: opts.child ?? inside, holes: [], islands: opts.filled === false ? [] :
+        [{ ...island, pts: opts.child ?? inside, altiumLayer: layer, polyIndex: 1 }] });
+    const edit = new BoardEdit(buildEmptyHqpcbx(2));
+    writeCopper({ src, edit, board: edit, copper: 2, nets: buildNetMaps(src), stats: emptyStats(),
+      compNodeByIndex: new Map(), compIdByIndex: new Map(), fontIdByKey: new Map() });
+    return new BoardEdit(edit.serialize()).rows("copper_pour").map(row => {
+      const raw = JSON.parse(row.raw_geom_json);
+      return [row.figure_name, raw.pour_order, raw.source_pour_index];
+    });
+  }
+  assert.deepEqual(orders(), [["outer", 9, 3], ["inner", 3, 9]]);
+  const notch = [[0,0],[10,0],[10,10],[4,10],[4,1],[3,1],[3,10],[0,10]]
+    .map(([xMm, yMm]) => ({ ...outer[0], xMm, yMm }));
+  for (const opts of [{ net: "GND" }, { net: "" }, { filled: false }, { layer: 32 },
+    { holes: [inside] }, { child: square(2, 3) }, { boundary: notch }])
+    assert.deepEqual(orders(opts), [["outer", 3, undefined], ["inner", 9, undefined]]);
+  assert.deepEqual(orders({ order: 3 }), [["outer", 3, undefined], ["inner", 3, undefined]]);
+});
 
 test("only a split plane can publish its boundary without cached islands", () => {
   const plane = write(39, []);
@@ -82,6 +163,61 @@ test("a collapsed line ring has no area while an arc and its chord enclose coppe
   const filled = write(1, [{ ...island, pts: [a!, arc], arcResolutionMm: 0.001 }]);
   assert.equal(filled.rows("copper_pour")[0]!.is_filled, "1");
   assert.equal(filled.rows("copper_pour_segment").filter(s => s.segment_type === "2").length, 1);
+});
+
+test("fractional island vertices round ties to even in design AU before origin subtraction", () => {
+  // 原点为奇数 AU 时，先减原点再取偶会跨过 X45 分界。两轴使用相反符号。
+  for (const lower of [2, 3, 5000002, 5000003]) {
+    const origin = lower - 1;
+    const sheet = emptyAltiumBoard().sheet;
+    fillAltiumSheet(new Map([["ORIGINX", origin / 10000 + "mil"],
+      ["ORIGINY", -origin / 10000 + "mil"]]), sheet);
+    const half = auToMmRaw(lower + 0.5);
+    // 半格两侧均无吸附区间。相邻可表示值也须服从所在一侧的取整方向。
+    const step = 2 ** (Math.floor(Math.log2(half)) - 52);
+    const pts = [half - step, half, half + step].map(xMm => ({
+      ...island.pts[0]!, xMm, yMm: -xMm,
+    }));
+    const ring = plotIslandRing(pts, sheet);
+    const dbu = ring.map(p => [Math.round((p.xMm - sheet.xMm) * 1e6) || 0,
+      Math.round((p.yMm - sheet.yMm) * 1e6) || 0]);
+    assert.deepEqual(dbu, [[0, 0], lower % 2 ? [10, -10] : [0, 0], [10, -10]]);
+    assert.equal(pts[1]!.xMm, half);
+  }
+});
+
+test("ASCII fractional island and hole points survive formal table round-trip", () => {
+  const regions: AltiumRegion[] = [];
+  // 两岛同属一个 Polygon。首岛内孔的 Y 比精确半格多百万分之一 AU。
+  for (const start of [500002.5, 1500002.5]) {
+    const props = new Map([["LAYER", "TOP"], ["POLYGON", "0"], ["KIND", "0"]]);
+    for (const [i, p] of square(0, 1).entries()) {
+      props.set("MVX" + i, String(start + 500000 * p.xMm));
+      props.set("MVY" + i, String(500002.5 + 500000 * p.yMm));
+      if (!regions.length) {
+        props.set("H0VX" + i, String(600002.5 + 100000 * p.xMm));
+        props.set("H0VY" + i, String(600002.500001 + 100000 * p.yMm));
+      }
+    }
+    assert.ok(commitAsciiRegion(props, [], regions, { maxMidIdx: 0, hasBottom: false }));
+  }
+  const origin = new Map([["ORIGINX", "0.0001mil"], ["ORIGINY", "0.0001mil"]]);
+  const sheet = emptyAltiumBoard().sheet;
+  fillAltiumSheet(origin, sheet);
+  const edit = write(1, regions, origin);
+  const actual = edit.rows("copper_pour_geometry").find(g => g.geom_role === "ACTUAL")!;
+  const islands = edit.rows("copper_pour_region").filter(r => r.geometry_id === actual.id);
+  const segments = edit.rows("copper_pour_segment");
+  // 逐岛按正式外键回读，验证 X、Y 量化及孔归属，不依赖分配的主键值。
+  const result = islands.map(r => edit.rows("copper_pour_contour").filter(c => c.region_id === r.id)
+    .map(c => {
+      const first = segments.find(s => s.contour_id === c.id && s.seq_no === "0")!;
+      return [c.contour_type, Number(first.x1) - Math.round(sheet.xMm * 1e6),
+        Number(first.y1) - Math.round(sheet.yMm * 1e6)];
+    }));
+  assert.deepEqual(result, [
+    [["1", 1270000, 1270000], ["2", 1524000, 1524010]], [["1", 3810000, 1270000]],
+  ]);
 });
 
 test("cached islands use single precision after relative plot conversion on both axes", () => {
@@ -149,6 +285,7 @@ test("standalone copper preserves BASE and plots the ACTUAL outer ring and hole 
     writeCopper({src, edit, board: edit, copper: 2, nets: buildNetMaps(src), stats: emptyStats(),
       compNodeByIndex: new Map(), compIdByIndex: new Map(), fontIdByKey: new Map()});
     const saved = new BoardEdit(edit.serialize());
+    assert.equal(new CopperOptions().read(saved.rows("copper_pour")[0]!.raw_geom_json, false).fixed, true);
     const segs = saved.rows("copper_pour_segment");
     assert.equal(segs.length, 16);
     assert.deepEqual(saved.rows("copper_pour_geometry").map(g => g.geom_role), ["BASE", "ACTUAL"]);
