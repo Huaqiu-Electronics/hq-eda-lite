@@ -135,6 +135,14 @@ test("plugin metadata matches DSH contract", async () => {
   assert.deepEqual(inject, ["skills", "tools", "sessions"]);
 });
 
+test("plugin declares active geometry libraries without legacy geometry dependencies", () => {
+  const { dependencies } = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "package.json"), "utf8"));
+  assert.ok(dependencies["clipper2-wasm"]);
+  assert.ok(dependencies["polygon-clipping"]);
+  assert.equal(dependencies["clipper2-js"], undefined);
+  assert.equal(dependencies["@turf/turf"], undefined);
+});
+
 test("parseSkillFrontmatter supports single-line and folded block descriptions", async () => {
   const { parseSkillFrontmatter } = await getPlugin();
   const folded = parseSkillFrontmatter(
