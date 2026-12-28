@@ -146,7 +146,7 @@ function buildOpenApi(opts) {
         "PCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\n" +
         "Sch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。\n" +
         "Sch 新建：`POST /api/sch/new` 写出空白 `.HQSch` 并返回 `session`（含 viewUrl）。\n" +
-        "Sch 保存：`POST /api/sch/save`（另存 `path=` 并切换会话；编辑已即时写源文件）。\n" +
+        "Sch 保存：`POST /api/sch/save`（另存 `path=` 并切换会话；编辑只更新内存，关闭前按需保存）。\n" +
         "Sch 纸面图元：`GET|POST /api/sch/graphic`（line/rect/polyline/circle/arc/text）；`POST /api/sch/graphic/update` 修改；`DELETE /api/sch/graphic` 或 `POST …/delete`（按 id/ids；SSE）。\n" +
         "Sch 管脚/导线查询：`GET /api/sch/pins`、`GET /api/sch/wires`（纸面 mil / Y 向下）。\n" +
         "Sch 页面：`GET|POST /api/sch/pages` 列举/新建；`POST /api/sch/page/rename` 改名；`DELETE /api/sch/pages` 或 `POST /api/sch/page/delete` 删除（SSE `scene.reload`）。\n" +
@@ -161,7 +161,7 @@ function buildOpenApi(opts) {
         "Sch Altium 原理图：`POST /api/sch/import/altium`（`.SchDoc` / `.PrjPcb` → `.hqsch`，含层次子页，默认建 schview 会话）。\n" +
         "Sch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\n" +
         "Sch 按页 PNG：`GET|POST /api/sch/png`（`page`/`pageIndex`/`pageName`；有 `out` 写盘，否则返回 image/png）。\n" +
-        "Sch SSE：`GET /api/sch/events?session=`；写盘后广播 `scene.reload`，schview 自动刷新。\n" +
+        "Sch SSE：`GET /api/sch/events?session=`；编辑后广播 `scene.reload`，schview 自动刷新。\n" +
         "PCB 芯灵在线封装库：`GET /api/pcb/library/categories` 分类树；`GET|POST /api/pcb/library/search` 分页检索器件；`GET|POST /api/pcb/library/detail` 查器件详情与 CAD/3D STEP 链接；`POST /api/pcb/components` 支持 `xinling` / `kicadFootprint` / `footprintUrl` 放置并自动烘焙 3D STEP。\n" +
         "单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
       version,
@@ -910,7 +910,7 @@ function buildOpenApi(opts) {
           summary: "新建空白页面",
           description:
             "在指定 schematic 下追加空白 page（对齐 yuanlitu onNewPage）。" +
-            "省略 `page`/`name` 时自动 PAGE2、PAGE3…。写盘后 SSE 广播 `scene.reload`（reason=`sch.page.add`）。",
+            "省略 `page`/`name` 时自动 PAGE2、PAGE3…。编辑后 SSE 广播 `scene.reload`（reason=`sch.page.add`）。",
           requestBody: {
             required: true,
             content: {
@@ -945,7 +945,7 @@ function buildOpenApi(opts) {
           tags: ["sch"],
           summary: "删除原理图页面",
           description:
-            "删除指定 schematic 下的 page（不允许删最后一页）。写盘后 SSE `scene.reload`（reason=`sch.page.delete`）。" +
+            "删除指定 schematic 下的 page（不允许删最后一页）。编辑后 SSE `scene.reload`（reason=`sch.page.delete`）。" +
             "亦支持 `POST /api/sch/page/delete`、`/api/session/{id}/sch/pages/delete`。",
           parameters: [
             { name: "session", in: "query", schema: { type: "string" } },
@@ -1022,7 +1022,7 @@ function buildOpenApi(opts) {
           tags: ["sch"],
           summary: "重命名原理图页面",
           description:
-            "将 `page`/`from` 改为 `name`/`to`。写盘后 SSE 广播 `scene.reload`（reason=`sch.page.rename`）。" +
+            "将 `page`/`from` 改为 `name`/`to`。编辑后 SSE 广播 `scene.reload`（reason=`sch.page.rename`）。" +
             "亦支持 `/api/session/{id}/sch/pages/rename`。",
           requestBody: {
             required: true,
@@ -1095,7 +1095,7 @@ function buildOpenApi(opts) {
           description:
             "支持 `kind`：line、rect、polyline、circle、arc、text。坐标 mil，**Y 向下**；落盘嵌套 `(line …)` 等。" +
             "线：`x1,y1,x2,y2` 或 `start`/`end`；矩形/圆/弧：`min`/`max` 或 `x,y,w,h`；圆也可 `x,y,w` 作直径；" +
-            "多段线：`points`；文字：`text`/`s` 与 `x`,`y`。写盘后 SSE `sch.graphic.place`。",
+            "多段线：`points`；文字：`text`/`s` 与 `x`,`y`。编辑后 SSE `sch.graphic.place`。",
           requestBody: {
             required: true,
             content: {
@@ -1496,7 +1496,7 @@ function buildOpenApi(opts) {
             },
           },
           responses: {
-            "201": { description: "已追加并写盘" },
+            "201": { description: "已追加到内存" },
             "400": { description: "参数无效、非正交或零长度" },
             "403": { description: "会话只读或非 .HQSch" },
             "404": { description: "未知会话、页或文件" },
@@ -1509,7 +1509,7 @@ function buildOpenApi(opts) {
           summary: "删除导线（.HQSch）",
           description:
             "按 `id`/`ids`（place 返回）或端点 `x1,y1,x2,y2`（mil，Y 向下）删除导线。" +
-            "父 net/bus 仅含该 wire 时整块移除。写盘后 SSE `scene.reload`（reason=`sch.wire.delete`）。" +
+            "父 net/bus 仅含该 wire 时整块移除。编辑后 SSE `scene.reload`（reason=`sch.wire.delete`）。" +
             "亦支持 `POST /api/sch/wire/delete`。",
           parameters: [
             { name: "session", in: "query", schema: { type: "string" } },
@@ -1559,7 +1559,7 @@ function buildOpenApi(opts) {
             },
           },
           responses: {
-            "200": { description: "已删除并写盘；返回 deleted[]" },
+            "200": { description: "已从内存删除；返回 deleted[]" },
             "400": { description: "缺少 id/端点" },
             "403": { description: "会话只读或非 .HQSch" },
             "404": { description: "未知会话或导线" },
@@ -1596,7 +1596,7 @@ function buildOpenApi(opts) {
             },
           },
           responses: {
-            "200": { description: "已删除并写盘" },
+            "200": { description: "已从内存删除" },
             "400": { description: "参数无效" },
             "403": { description: "会话只读或非 .HQSch" },
             "404": { description: "未知会话或导线" },
@@ -1628,7 +1628,7 @@ function buildOpenApi(opts) {
           description:
             "对齐 yuanlitu `place_part`：从 `.HQSchLib` / `.kicad_sym` 或设计 cache 放置元件。" +
             "坐标 mil，**Y 向下**。必要时写入 `(cache (package …))`。" +
-            "写盘后 SSE `scene.reload`（reason=`sch.part.place`）。",
+            "编辑后 SSE `scene.reload`（reason=`sch.part.place`）。",
           requestBody: {
             required: true,
             content: {
@@ -2142,7 +2142,7 @@ function buildOpenApi(opts) {
           description:
             "对齐 yuanlitu `place_symbol`：从 design cache 或 `.HQSchLib` 放置 global/offpage/port。" +
             "`kind` 为 power/ground 时写成 global，网络名默认 VCC/GND。坐标 mil，**Y 向下**。" +
-            "写盘后 SSE `scene.reload`（reason=`sch.symbol.place`）。不删除库定义。",
+            "编辑后 SSE `scene.reload`（reason=`sch.symbol.place`）。不删除库定义。",
           requestBody: {
             required: true,
             content: {
@@ -2362,8 +2362,8 @@ function buildOpenApi(opts) {
             "`x`/`y` 为左上角，mil，**Y 向下**；省略 `w`/`h` 时为 200×200。" +
             "`pins[].side` 为 left|right|top|bottom，或直接给 `x`/`y`。" +
             "`cview` 还不是文件里的原理图时，会补一张空白 PAGE1；已有原理图则只多一条出现记录。" +
-            "写盘后 SSE `scene.reload`，schview 的项目树和页下拉跟着刷新。" +
-            "同页引用重复返回 409。写盘后 SSE `scene.reload`（reason=`sch.block.place`）。",
+            "编辑后 SSE `scene.reload`，schview 的项目树和页下拉跟着刷新。" +
+            "同页引用重复返回 409。编辑后 SSE `scene.reload`（reason=`sch.block.place`）。",
           requestBody: {
             required: true,
             content: {
@@ -3893,7 +3893,7 @@ function buildOpenApi(opts) {
           tags: ["sch"],
           summary: "保存 / 另存 HQSch",
           description:
-            "显式保存当前会话的 `.HQSch`。放置导线等编辑已即时写源文件；无 `path` 时确认当前路径，" +
+            "显式保存当前会话的 `.HQSch`。编辑只更新内存，关闭前按需保存；无 `path` 时保存到当前路径，" +
             "有 `path` 时另存并切换会话板路径。亦支持 `/api/session/{id}/save`（kind=sch）。" +
             "`exportOnly` 只返回全文；`returnText` 成功响应带全文。",
           requestBody: {

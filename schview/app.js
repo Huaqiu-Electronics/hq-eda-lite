@@ -187,22 +187,38 @@ const publishDrawing = window.bindDrawingContext?.("schematic",
   ids => applySelection(selectedGroupIds.filter(id => ids.has(String(id))), selectedPinIndex)
 );
 
-function selectPageIndex(i) {
-  const idx = parseNonNegInt(i);
-  if (idx == null || !doc.pages || !doc.pages.length) return;
-  pageIndex = Math.max(0, Math.min(idx, doc.pages.length - 1));
-  pageSel.value = String(pageIndex);
-  selectedGroupId = null;
-  selectedGroupIds = [];
-  selectedPinIndex = null;
-  selectedNet = null;
-  selectedNetNodeId = "";
-  publishDrawing?.();
-  schPanels?.showSelection?.(null);
+/**
+ * @param {number} i
+ * @param {{ keepSelection?: boolean }} [opts]
+ * @returns {boolean} 是否换页
+ */
+function ensurePage(i, opts) {
+  const keepSelection = !!(opts && opts.keepSelection);
+  const n = Number(i) | 0;
+  if (!doc.pages || !doc.pages.length) return false;
+  const next = Math.max(0, Math.min(n, doc.pages.length - 1));
+  const changed = next !== pageIndex;
+  if (!changed && keepSelection) return false;
+  pageIndex = next;
+  if (pageSel) pageSel.value = String(pageIndex);
+  if (!keepSelection) {
+    selectedGroupId = null;
+    selectedGroupIds = [];
+    selectedPinIndex = null;
+    selectedNet = null;
+    selectedNetNodeId = "";
+    publishDrawing?.();
+    schPanels?.showSelection?.(null);
+  }
   updateTitleHud();
-  fit();
+  if (changed) fit();
   rememberView();
-  schPanels?.refreshData?.();
+  schPanels?.syncPageChrome?.();
+  return changed;
+}
+
+function selectPageIndex(i) {
+  if (!ensurePage(i, { keepSelection: false })) paint();
 }
 
 function screenToWorld(sx, sy) {
@@ -599,7 +615,15 @@ function pickInRect(wx1, wy1, wx2, wy2, mode) {
   return hits;
 }
 
-function selectSymbol(gid) {
+function locatePage(args) {
+  const index = parseNonNegInt(args?.pageIndex);
+  if (index != null && index !== pageIndex && index < doc.pages.length) {
+    ensurePage(index, { keepSelection: true });
+  }
+}
+
+function selectSymbol(gid, args) {
+  locatePage(args);
   const id = parseNonNegNumber(gid);
   if (id == null) return;
   const g = findGroup(id);
@@ -609,6 +633,7 @@ function selectSymbol(gid) {
 }
 
 function selectPin(args) {
+  locatePage(args);
   const gid = parseNonNegNumber(args && args.groupId);
   const pinIdx = parseNonNegInt(args && args.pinIndex);
   if (gid == null || pinIdx == null) return;
@@ -629,6 +654,7 @@ function selectPin(args) {
 }
 
 function selectNet(args) {
+  locatePage(args);
   const page = currentPage();
   const netIdx = buildPageNetIndex(page, PIN_CONNECT_TOL);
   const net = resolveNetSelection(page, args, netIdx);
@@ -797,7 +823,7 @@ function updateTitleHud() {
   const page = currentPage();
   const file = doc.path ? doc.path.split(/[/\\]/).pop() : "HQSch";
   titleEl.textContent =
-    file + " · " + (page.navTitle || page.title || "");
+    file + (doc.dirty ? "*" : "") + " · " + (page.navTitle || page.title || "") + (page.dirty ? "*" : "");
   setHud(
     t().hud(
       doc.fmt,
@@ -982,7 +1008,9 @@ function paintPrim(p) {
     const w = Math.abs(b.x - a.x);
     const h = Math.abs(b.y - a.y);
     if (p.filled) {
-      ctx.fillStyle = color + "33";
+      ctx.fillStyle = p.fillColor
+        ? displayColor(p.fillColor, p.fillColor, p.fillColor)
+        : color + "33";
       ctx.fillRect(x, y, w, h);
     }
     ctx.strokeStyle = color;
@@ -1014,7 +1042,9 @@ function paintPrim(p) {
     }
     if (p.closed) ctx.closePath();
     if (p.filled) {
-      ctx.fillStyle = color;
+      ctx.fillStyle = p.fillColor
+        ? displayColor(p.fillColor, p.fillColor, p.fillColor)
+        : color;
       ctx.fill();
     }
     ctx.strokeStyle = color;
@@ -1057,7 +1087,10 @@ function paintPrim(p) {
     ctx.font = ht + "px IBM Plex Sans, sans-serif";
     const align = p.textAlign === "center" || p.textAlign === "right" ? p.textAlign : "left";
     const baseline =
-      p.textBaseline === "top" || p.textBaseline === "middle" || p.textBaseline === "alphabetic"
+      p.textBaseline === "top" ||
+      p.textBaseline === "middle" ||
+      p.textBaseline === "bottom" ||
+      p.textBaseline === "alphabetic"
         ? p.textBaseline
         : "alphabetic";
     ctx.textAlign = align;
@@ -1437,6 +1470,7 @@ function paintNoConnectMarkers(page) {
       const pin = pins[i];
       if (!pin || pin.x == null || pin.y == null) continue;
       if (!isPlacedSymbol(g) && isPowerPinType(pin.type)) continue;
+      if (pin.noConnect) continue;
       if (connected.has(g.id + ":" + i)) continue;
       const s = worldToScreen(pin.x, pin.y);
       ctx.strokeRect(s.x - half, s.y - half, half * 2, half * 2);
@@ -1466,7 +1500,7 @@ function fillPageSelect() {
   (doc.pages || []).forEach((pg, i) => {
     const opt = document.createElement("option");
     opt.value = String(i);
-    opt.textContent = pg.navTitle || pg.title || t().pageFallback(i + 1);
+    opt.textContent = (pg.navTitle || pg.title || t().pageFallback(i + 1)) + (pg.dirty ? "*" : "");
     pageSel.appendChild(opt);
   });
   pageSel.value = String(pageIndex);
@@ -1534,7 +1568,7 @@ async function loadScene(opts = {}) {
     else throw new Error(t().missingQuery);
     params.set("theme", theme);
 
-    // 禁止浏览器缓存旧 gzip scene，否则 SSE 刷新仍看到写盘前画面
+    // 禁止浏览器缓存旧 gzip scene，否则 SSE 刷新仍看到编辑前画面
     const res = await fetch("/api/sch/scene?" + params.toString(), {
       cache: "no-store",
       headers: { "Cache-Control": "no-cache", Pragma: "no-cache" },
@@ -1615,7 +1649,7 @@ async function loadScene(opts = {}) {
 }
 
 /**
- * 订阅会话 SSE：HQSch 写盘（如放置导线）后服务端广播 scene.reload，浏览器自动拉 scene。
+ * 订阅会话 SSE：HQSch 编辑（如放置导线）后服务端广播 scene.reload，浏览器自动拉 scene。
  * 离线嵌入页 / 无 session 时跳过。
  */
 function connectSchEvents() {

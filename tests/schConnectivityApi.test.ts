@@ -60,6 +60,10 @@ test("HQSch HTTP keeps pin 1 wired, guards readonly and stale snapshots, detects
   assert.deepEqual(fs.readFileSync(hqsch),original);
   const moved = await post(move,request);
   assert.equal(moved.parts[0].x,1200);
+  assert.deepEqual(fs.readFileSync(hqsch), original);
+  assert.ok(sessions.get(session)?.sch?.dirtyPages.has("SCHEMATIC1/PAGE1"));
+  await post("/api/sch/save", {session});
+  assert.equal(pin("R1").x, a.x + 200);
   assert.deepEqual(nodes(),expected);
   const at = pin("R1");
   const segments = listSchWires(hqsch);
@@ -69,5 +73,7 @@ test("HQSch HTTP keeps pin 1 wired, guards readonly and stale snapshots, detects
   assert.equal((await check()).comparison.ok,true);
   await post(move,{...request,dx:30,dy:50,preserveConnections:false});
   assert.equal((await check()).comparison.ok,false);
+  assert.deepEqual(nodes(),expected);
+  await post("/api/sch/save", {session});
   assert.notDeepEqual(nodes(),expected);
 });

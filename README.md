@@ -344,7 +344,7 @@ curl -sS -X POST http://127.0.0.1:18760/api/sch/import/altium \
 curl -s -X POST localhost:18760/api/sch/new -H 'Content-Type: application/json' \
   -d '{"path":"/abs/out/untitled.HQSch","paper":"B","overwrite":true}'
 
-# 保存 / 另存（导线等编辑已即时写源文件；path= 另存并切换会话）
+# 保存 / 另存（导线等编辑只更新内存，关闭前按需保存；path= 另存并切换会话）
 curl -s -X POST localhost:18760/api/sch/save -H 'Content-Type: application/json' \
   -d '{"session":"SID"}'
 curl -s -X POST localhost:18760/api/sch/save -H 'Content-Type: application/json' \
@@ -363,7 +363,7 @@ curl -s -X POST localhost:18760/api/session -H 'Content-Type: application/json' 
 
 ### HQSch 放置导线
 
-对齐华秋 EDA「放置 → 导线」与 yuanlitu `PlaceWire`：可写会话下 `POST /api/sch/wire`（亦支持 `/api/session/{id}/sch/wire`）。坐标 **mil、Y 向下**；段须水平或竖直；`snap_to_grid` 默认 true（网格 10 mil）。写盘后经 **`GET /api/sch/events?session=`** 广播 `scene.reload`，schview 自动重拉 `/api/sch/scene`（保留当前缩放）。
+对齐华秋 EDA「放置 → 导线」与 yuanlitu `PlaceWire`：可写会话下 `POST /api/sch/wire`（亦支持 `/api/session/{id}/sch/wire`）。坐标 **mil、Y 向下**；段须水平或竖直；`snap_to_grid` 默认 true（网格 10 mil）。编辑后经 **`GET /api/sch/events?session=`** 广播 `scene.reload`，schview 自动重拉 `/api/sch/scene`（保留当前缩放）。
 
 出线前可用查询 API 取纸面坐标（与 scene / wire 同系）：
 

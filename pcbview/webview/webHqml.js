@@ -1210,6 +1210,21 @@ export function mountHqml(hqml, page, mount, hqc, opts) {
     }
   }
 
+  /**
+   * bindinput：输入过程中回调业务（如左侧面板搜索过滤）。
+   * @param {HTMLElement} el
+   * @param {string} handlerName
+   * @param {string} hqModel
+   */
+  function bindInput(el, handlerName, hqModel) {
+    if (!handlerName) return
+    el.addEventListener('input', () => {
+      const v = el.type === 'checkbox' ? el.checked : el.value
+      if (hqModel) pathSet(data, hqModel, v)
+      callHandler(handlerName, { detail: { value: v }, currentTarget: el })
+    })
+  }
+
   function callHandler(name, arg) {
     const fn = api[name] || methods[name]
     if (typeof fn !== 'function') return

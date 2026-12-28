@@ -34,7 +34,9 @@ curl -sS -X POST "$BASE/api/sch/save" -H 'Content-Type: application/json' \
 # 另存：加 "path":"/abs/copy.HQSch"
 ```
 
-导线等编辑常**即时写盘**；SSE `GET /api/sch/events?session=` → `scene.reload`，schview 重拉 scene。
+编辑只更新会话内存。文件名、已修改的页名和对应视图标题显示星号。关闭或切换会话前，AI 根据用户意图决定是否调用 POST /api/sch/save 保存整份文件。未保存的修改随会话关闭丢失，exportOnly 不会保存或清除星号。
+
+SSE `GET /api/sch/events?session=` → `scene.reload`，schview 重拉 scene。
 
 ## 查询（出线前常用）
 

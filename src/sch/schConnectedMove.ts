@@ -2,10 +2,11 @@
  * HQSch 保持连接的元件拖拽移动（P0 drag）。
  * - 优先读取文件内实例电气坐标 `(part (at ...) (portinst (hot ...)))`，不依赖显示坐标；
  * - 复用 `moveSchPart` 执行实例 `(at)` 更新；
- * - 先复制同目录临时副本，修改与校验通过后再原子 `rename` 替换，任何失败原文件字节不变；
+ * - 先创建内存或文件副本，修改与校验通过后再提交，任何失败原文件字节不变；
  * - 仅修改受影响的导线端点，必要时在同一 `(net ...)` 内插入正交折点，保留其余导线、网名与原件；
  * - 遇到分支、T 接、总线、别名、非正交、冲突或歧义时拒绝执行。
  */
+import { currentSchDocument, SchDocument, withSchDocuments } from "../session/schDocument";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -1727,7 +1728,8 @@ function patchWiresOnFile(
   plans: WirePlan[],
   selected: RouteCandidate[]
 ): { adjustedWires: AdjustedWireInfo[]; insertedWires: InsertedWireInfo[] } {
-  const { src } = readAndValidateFile(filePath);
+  const draft = currentSchDocument(filePath);
+  const src = draft?.text ?? readAndValidateFile(filePath).src;
   const root = parseRootOrThrow(src);
   const resolved = resolveUniquePage(root, pageName, schName);
 
@@ -1866,7 +1868,8 @@ function patchWiresOnFile(
     const next = applyTextEdits(src, edits);
     // 落盘前再解析一次，确保结构合法。
     parseRootOrThrow(next);
-    fs.writeFileSync(filePath, next, "utf8");
+    if (draft) draft.applyEdit(next);
+    else fs.writeFileSync(filePath, next, "utf8");
   }
 
   return { adjustedWires, insertedWires };
@@ -1880,7 +1883,7 @@ function patchWiresOnFile(
  * 保持连接关系地移动原理图器件。
  * - 支持 `id` / `ref` + 可选 `page` / `schematic`；
  * - 支持 `x`/`y`（绝对纸面坐标 mil，Y 向下）或 `dx`/`dy`（相对位移）；
- * - 先复制同目录临时副本，调用 `moveSchPart` 并调整关联导线与必要正交折点，
+ * - 先创建内存或文件副本，调用 `moveSchPart` 并调整关联导线与必要正交折点，
  *   通过 `buildHqpcbNetlist` + `compareConnectivity` 校验无断开、短接、重命名后原子替换。
  */
 export function moveSchPartConnected(
@@ -1891,9 +1894,9 @@ export function moveSchPartConnected(
   if (!absRaw) throw boardError(400, "missing HQSch path");
   const abs = path.resolve(absRaw);
 
-  const origSnap = readAndValidateFile(abs);
-  const { buf, src } = origSnap;
-  const origMode = origSnap.stat.mode;
+  const doc = currentSchDocument(abs);
+  const origSnap = doc ? undefined : readAndValidateFile(abs);
+  const src = doc?.text ?? origSnap!.src;
   const root = parseRootOrThrow(src);
 
   const schWant = resolveRequestedSchematic(input);
@@ -2027,20 +2030,12 @@ export function moveSchPartConnected(
     }
   }
 
-  const tmpPath = path.join(
-    path.dirname(abs),
-    `.${path.basename(abs)}.drag-${randomUUID()}.tmp`
-  );
-
-  try {
-    // 使用 wx 独占创建，拒绝跟随预设符号链接；写入已读取校验的原始字节与权限。
-    fs.writeFileSync(tmpPath, buf, { flag: "wx", mode: origMode });
-
-    // 基于私有临时副本计算 before 网表，杜绝读原件与写临时件之间的竞态偏差。
-    const beforeNetlist = buildHqpcbNetlist(tmpPath);
+  // Run movement and verification on an isolated snapshot. Publish only after both succeed.
+  function verifyMove(workPath: string) {
+    const beforeNetlist = buildHqpcbNetlist(workPath);
 
     // 仅传递唯一校验后的 id + 目标页与坐标参数，避免 moveSchPart 误动同名器件。
-    const moveResult = moveSchPart(tmpPath, {
+    const moveResult = moveSchPart(workPath, {
       schematic: resolved.schName,
       page: resolved.pageName,
       id: targetPart.id,
@@ -2063,7 +2058,7 @@ export function moveSchPartConnected(
     const { adjustedWires, insertedWires } = isNoOp
       ? { adjustedWires: [] as AdjustedWireInfo[], insertedWires: [] as InsertedWireInfo[] }
       : patchWiresOnFile(
-          tmpPath,
+          workPath,
           resolved.schName,
           resolved.pageName,
           targetPart.id,
@@ -2072,19 +2067,13 @@ export function moveSchPartConnected(
           selectedCandidates
         );
 
-    const afterNetlist = buildHqpcbNetlist(tmpPath);
+    const afterNetlist = buildHqpcbNetlist(workPath);
     const verification = compareConnectivity(beforeNetlist, afterNetlist);
     if (!verification.ok) {
       throw boardError(
         409,
         "connectivity verification failed: " + verification.summary.join("; ")
       );
-    }
-
-    if (!isNoOp) {
-      assertTempIsRegularFile(tmpPath);
-      assertFileUnchangedBeforeCommit(abs, origSnap);
-      fs.renameSync(tmpPath, abs);
     }
 
     return {
@@ -2097,6 +2086,29 @@ export function moveSchPartConnected(
       insertedWires,
       verification,
     };
+  }
+
+  if (doc) {
+    const draft = new SchDocument(abs, src);
+    const result = withSchDocuments(file => file === abs ? draft : undefined, () => verifyMove(abs));
+    if (!isNoOp) doc.applyEdit(draft.text);
+    return result;
+  }
+
+  if (!origSnap) throw boardError(409, "missing source snapshot");
+  const tmpPath = path.join(
+    path.dirname(abs),
+    '.' + path.basename(abs) + '.drag-' + randomUUID() + '.tmp'
+  );
+  try {
+    fs.writeFileSync(tmpPath, origSnap.buf, { flag: "wx", mode: origSnap.stat.mode });
+    const result = verifyMove(tmpPath);
+    if (!isNoOp) {
+      assertTempIsRegularFile(tmpPath);
+      assertFileUnchangedBeforeCommit(abs, origSnap);
+      fs.renameSync(tmpPath, abs);
+    }
+    return result;
   } finally {
     try {
       fs.rmSync(tmpPath, { force: true });

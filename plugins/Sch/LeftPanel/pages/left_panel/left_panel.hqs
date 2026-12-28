@@ -229,7 +229,8 @@ Page({
       if (netRow) {
         if (typeof hqc !== "undefined" && hqc && typeof hqc.selectNet === "function") {
           hqc.selectNet({
-            nodeId: String(netRow.id || key),
+            pageIndices: netRow.pageIndices,
+            nodeId: String(netRow.nodeId || netRow.id || key),
             netKey: netRow.netKey != null ? String(netRow.netKey) : "",
             netName: netRow.netName != null ? String(netRow.netName) : "",
             groupIds: Array.isArray(netRow.groupIds) ? netRow.groupIds.slice() : []
@@ -246,6 +247,7 @@ Page({
         }
         if (typeof hqc !== "undefined" && hqc && typeof hqc.selectPin === "function") {
           hqc.selectPin({
+            pageIndex: row.pageIndex,
             groupId: gid,
             pinIndex: pidx,
             netKey: row.netKey != null ? String(row.netKey) : "",
@@ -307,6 +309,7 @@ Page({
       if (pinIndex >= 0) {
         if (typeof hqc !== "undefined" && hqc && typeof hqc.selectPin === "function") {
           var pinPayload = { groupId: groupId, pinIndex: pinIndex };
+          if (row && row.pageIndex != null) pinPayload.pageIndex = row.pageIndex;
           if (row && row.netKey != null) pinPayload.netKey = String(row.netKey);
           if (row && row.netName != null) pinPayload.netName = String(row.netName);
           if (row && row.netNodeId != null) pinPayload.netNodeId = String(row.netNodeId);
@@ -316,7 +319,9 @@ Page({
         return null;
       }
       if (typeof hqc !== "undefined" && hqc && typeof hqc.selectObj === "function") {
-        hqc.selectObj({ index: idx });
+        var payload = { index: idx };
+        if (row && row.pageIndex != null) payload.pageIndex = row.pageIndex;
+        hqc.selectObj(payload);
         return { kind: "symbol" };
       }
       return null;

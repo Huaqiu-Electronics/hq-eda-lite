@@ -169,7 +169,9 @@ test("POST /api/sch/lib/part into session cache broadcasts SSE", async () => {
     });
 
     assert.equal(reload.reason, "sch.lib.part");
-    const listed = listLibEntries(work);
+    assert.ok(!listLibEntries(work).some(e => e.name === "SSE_PART"));
+    const query = await fetch("http://127.0.0.1:" + port + "/api/sch/lib?session=" + sid);
+    const listed = (await query.json()).entries as ReturnType<typeof listLibEntries>;
     assert.ok(listed.some((e) => e.kind === "package" && e.name === "SSE_PART"));
   } finally {
     for (const id of [...sessions.map.keys()]) sessions.close(id);

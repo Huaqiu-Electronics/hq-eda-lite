@@ -1,3 +1,4 @@
+import { readSchText } from "../session/schDocument";
 import { UnionFind } from "./unionFind";
 /**
  * HQSch → HQPCB 网表（.vnt XML）。
@@ -519,7 +520,7 @@ export function buildHqpcbNetlist(
 ): HqpcbNetlist {
   const abs = path.resolve(absPath);
   if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
-  const raw = fs.readFileSync(abs, "utf8");
+  const raw = readSchText(abs);
   if (raw.charCodeAt(0) === 0x78 || raw.includes("\0")) {
     throw boardError(400, "HQSch binary/zlib not supported (need version-4 sexpr)");
   }

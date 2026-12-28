@@ -1,3 +1,4 @@
+import { readSchText, writeSchText } from "../session/schDocument";
 /**
  * 纸面 part / 连接符号实例上的 (attrs (attr KEY VALUE …)) 列举与增删改。
  * API 坐标 mil、Y 向下；(at …) 落盘为文件 Y 向上。
@@ -466,7 +467,7 @@ function locateSymbol(
 function readBoard(filePath: string): { abs: string; src: string; root: SList } {
   const abs = String(filePath || "").trim();
   if (!abs || !fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
-  const src = fs.readFileSync(abs, "utf8");
+  const src = readSchText(abs);
   const root = parseSexpr(src);
   if (!isList(root) || root.tag !== "hqsch") throw boardError(400, "invalid HQSch");
   return { abs, src, root };
@@ -612,7 +613,7 @@ function writePartAttrs(
     nextText = syncPartScalars(nextText, r.key, r.value);
   }
   src = src.slice(0, hit.open) + nextText + src.slice(hit.close + 1);
-  fs.writeFileSync(abs, src, "utf8");
+  writeSchText(abs, src);
   const listed = listSchPartAttrs(abs, {
     schematic: hit.schematic,
     page: hit.page,
@@ -708,7 +709,7 @@ function writeSymbolAttrs(
   const nextRows = mutate(rows);
   const nextText = replaceAttrsInInst(text, nextRows);
   src = src.slice(0, hit.open) + nextText + src.slice(hit.close + 1);
-  fs.writeFileSync(abs, src, "utf8");
+  writeSchText(abs, src);
   const listed = listSchSymbolAttrs(abs, {
     schematic: hit.schematic,
     page: hit.page,

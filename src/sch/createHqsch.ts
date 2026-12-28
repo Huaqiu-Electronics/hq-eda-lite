@@ -239,12 +239,13 @@ export function readonlySchSaveMessage(filePath: string): string {
 }
 
 /**
- * 将 HQSch 写入目标路径（同路径则为确认落盘/重写；另存为复制）。
- * 编辑（如 placeSchWire）已即时写源文件；本函数用于显式保存 / 另存。
+ * 通过临时文件替换目标路径，避免原地截断。
+ * 会话保存传入最新内存快照，独立文件调用默认复制源文件。
  */
 export function saveHqschFile(
   source: string,
-  destination: string
+  destination: string,
+  snapshot?: string
 ): { path: string; bytes: number } {
   const src = path.resolve(source);
   const dest = path.resolve(destination);
@@ -257,7 +258,7 @@ export function saveHqschFile(
   if (!fs.existsSync(src)) {
     throw new Error("schematic not found: " + src);
   }
-  const text = fs.readFileSync(src, "utf8");
+  const text = snapshot ?? fs.readFileSync(src, "utf8");
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   const tmp = dest + "." + randomUUID() + ".tmp";
   try {
