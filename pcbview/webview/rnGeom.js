@@ -165,7 +165,7 @@ export function stampCharQuad(buf, x0, x1, u0, v0, u1, v1, cx, cy, scale, cosA, 
   }
 }
 
-export function stampTipLine(buf, atlas, text, hAlign, mirrored, cx, cy, scale, angle, tipKind, obj) {
+export function stampTipLine(buf, atlas, text, hAlign, mirrored, cx, cy, scale, angle, tipKind, obj, maxWidth) {
   if (!(scale > 0) || !text) return
   const line = String(text)
   let textWem = 0
@@ -186,7 +186,8 @@ export function stampTipLine(buf, atlas, text, hAlign, mirrored, cx, cy, scale, 
   if (hAlign === 1) pen = 0
   else if (hAlign === 2) pen = -textWem
   else pen = -textWem * 0.5
-  const xSign = mirrored ? -1 : 1
+  const fitX = maxWidth > 0 && textWem > 0 ? Math.min(1, maxWidth / (textWem * scale)) : 1
+  const xSign = mirrored ? -fitX : fitX
   const cosA = Math.cos(angle)
   const sinA = Math.sin(angle)
   for (const g of glyphs) {
@@ -196,8 +197,10 @@ export function stampTipLine(buf, atlas, text, hAlign, mirrored, cx, cy, scale, 
     }
     const x0 = xSign * pen
     const x1 = xSign * (pen + g.advanceEm)
-    const u0 = mirrored ? g.u1 : g.u0
-    const u1 = mirrored ? g.u0 : g.u1
+    // The mirrored coordinates already flip the glyph. Flipping UVs again
+    // would reverse glyph order but leave each character facing forward.
+    const u0 = g.u0
+    const u1 = g.u1
     stampCharQuad(buf, x0, x1, u0, g.v0, u1, g.v1, cx, cy, scale, cosA, sinA, tipKind, obj)
     pen += g.advanceEm
   }

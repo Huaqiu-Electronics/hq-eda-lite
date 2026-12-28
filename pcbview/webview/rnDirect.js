@@ -449,7 +449,7 @@ function buildMesh(scene, opts, atlas, classStyle) {
       // 对齐 QSql：缺省 left/top，勿 center（锚点会偏半宽）
       const ha = tipHAlign(t.align)
       const cy = tipBaselineCy(t.y, sizeMm, t.baseline)
-      stampTipLine(buf, atlas, t.text || '', ha, !!t.mirrored, t.x, cy, sizeMm, ang, 3.4, obj)
+      stampTipLine(buf, atlas, t.text || '', ha, !!t.mirrored, t.x, cy, sizeMm, ang, 3.4, obj, t.maxWidth)
     }
   }
 
