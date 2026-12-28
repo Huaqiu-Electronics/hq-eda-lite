@@ -129,6 +129,22 @@ function readPhotoplotLog(logPath: string): string | null {
   }
 }
 
+/** 同目录 Gerber 与历史 audit 目录都可能保存本次出片日志。内容冲突时不选用。 */
+export function findPhotoplotLogInDir(dir: string): string | null {
+  const hits = ["audit/photoplot.log", "Gerber/photoplot.log", "photoplot.log"]
+    .map((rel) => path.join(dir, rel))
+    .filter((file) => fs.existsSync(file));
+  if (!hits.length) return null;
+  const texts = hits.map((file) => readPhotoplotLog(file));
+  if (texts.some((text) => text == null)) return null;
+  if (texts.some((text) => text !== texts[0])) return null;
+  return texts[0]!;
+}
+
+export function findPhotoplotLog(brdPath: string): string | null {
+  return findPhotoplotLogInDir(path.dirname(brdPath));
+}
+
 /**
  * 导入落库：photoplot Suppress YES|DYNAMIC → via_suppressed。
  * 导出禁止再读 log（只读 layer_stack / GerberExportProfile）。
@@ -180,7 +196,7 @@ export function copperPlotOptions(text: string, films: (CopperFilm | undefined)[
 }
 
 export function readCopperPlotOptions(brdPath: string, films: (CopperFilm | undefined)[]) {
-  const logged = readPhotoplotLog(path.join(path.dirname(brdPath),"audit","photoplot.log"));
+  const logged = findPhotoplotLog(brdPath);
   const text = logged ?? "";
   return { layers: copperPlotOptions(text,films), logPresent: logged != null, ...outlineOptions(text) };
 }
@@ -243,13 +259,10 @@ export function loadArtworkPlotNegative(
   layerNames: string[],
 ): { flags: boolean[]; note: string; boardOutline?: boolean; solderPadStacks?: Set<string>;
      pinFilms?: PinFilm[] } {
-  let logPath = path.resolve(logOrBoardDir);
-  if (!logPath.endsWith("photoplot.log")) {
-    const asFile = path.join(logPath, "photoplot.log");
-    const asAudit = path.join(logPath, "audit", "photoplot.log");
-    logPath = fs.existsSync(asFile) ? asFile : asAudit;
-  }
-  const text = readPhotoplotLog(logPath);
+  const resolved = path.resolve(logOrBoardDir);
+  const text = resolved.endsWith("photoplot.log")
+    ? readPhotoplotLog(resolved)
+    : findPhotoplotLogInDir(resolved);
   if (text == null) {
     return {
       flags: layerNames.map(() => false),
@@ -277,7 +290,7 @@ export function loadArtworkPlotNegative(
 /** 丝印和独立板框的未定义笔宽，值为设计单位。重复声明不选用。 */
 export function artworkLineWidths(brdPath: string): Map<string, number> {
   const widths = new Map<string, number>();
-  const log = readPhotoplotLog(path.join(path.dirname(brdPath), "audit", "photoplot.log"));
+  const log = findPhotoplotLog(brdPath);
   if (!log) return widths;
   const films = Array.from(log.matchAll(FILM));
   const seen = new Set<string>();
