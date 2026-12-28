@@ -1,11 +1,12 @@
 /**
- * HQSch scene gzip 缓存（mtime + theme 命中）。
+ * HQSch scene gzip 缓存（会话版本或文件 mtime + theme 命中）。
  */
+import { currentSchDocument } from "../session/schDocument";
 import fs from "fs";
 import { hqschSceneToGzip, loadHqschScene } from "./fromHqsch";
 
 class SchSceneCache {
-  map: Map<string, { mtimeMs: number; gzip: Buffer }>;
+  map: Map<string, { version: number | symbol; gzip: Buffer }>;
 
   constructor() {
     this.map = new Map();
@@ -26,8 +27,9 @@ class SchSceneCache {
     theme: "light" | "dark" = "light"
   ): Buffer {
     const key = absSch + "::" + theme;
+    const version = currentSchDocument(absSch)?.revision ?? mtimeMs;
     const hit = this.map.get(key);
-    if (hit && hit.mtimeMs === mtimeMs && hit.gzip && hit.gzip.length) {
+    if (hit && hit.version === version && hit.gzip && hit.gzip.length) {
       return hit.gzip;
     }
     if (!fs.existsSync(absSch)) {
@@ -35,7 +37,7 @@ class SchSceneCache {
     }
     const doc = loadHqschScene(absSch, { dark: theme === "dark" });
     const gzip = hqschSceneToGzip(doc);
-    this.map.set(key, { mtimeMs, gzip });
+    this.map.set(key, { version, gzip });
     return gzip;
   }
 }

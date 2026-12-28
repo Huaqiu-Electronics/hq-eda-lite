@@ -1,3 +1,4 @@
+import { readSchText, writeSchText } from "../session/schDocument";
 /**
  * HQSch 新建 / 删除 / 列举层次块（页面上的 drawn）。
  * API 坐标：mil，Y 向下，(x,y) 为方框左上角；落盘 Y 向上，(min) 为左上、(max) 为右下。
@@ -251,7 +252,7 @@ export function listSchBlocks(
   opts?: { schematic?: string; page?: string; ref?: string; cview?: string }
 ): SchBlockItem[] {
   const abs = String(filePath || "").trim();
-  const src = fs.readFileSync(abs, "utf8");
+  const src = readSchText(abs);
   const root = parseSexpr(src);
   if (!isList(root) || root.tag !== "hqsch") return [];
   const wantSch = opts?.schematic?.trim() || "";
@@ -487,7 +488,7 @@ export function placeSchBlock(filePath: string, input: PlaceSchBlockInput): Plac
   if (!abs) throw boardError(400, "missing HQSch path");
   if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
 
-  const src0 = fs.readFileSync(abs, "utf8");
+  const src0 = readSchText(abs);
   const root = parseSexpr(src0);
   if (!isList(root)) throw boardError(400, "invalid HQSch root");
 
@@ -598,7 +599,7 @@ export function placeSchBlock(filePath: string, input: PlaceSchBlockInput): Plac
   const needNl = !before.endsWith("\n");
   let written = before + (needNl ? "\n" : "") + block + after;
   const ensured = ensureChildSchematic(written, cview);
-  fs.writeFileSync(abs, ensured.src, "utf8");
+  writeSchText(abs, ensured.src);
   return { ...item, schematicCreated: ensured.created, childPage: ensured.created ? "PAGE1" : "" };
 }
 
@@ -659,7 +660,7 @@ export function deleteSchBlock(filePath: string, input: DeleteSchBlockInput): De
   if (!abs) throw boardError(400, "missing HQSch path");
   if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
 
-  let src = fs.readFileSync(abs, "utf8");
+  let src = readSchText(abs);
   const root = parseSexpr(src);
   if (!isList(root)) throw boardError(400, "invalid HQSch root");
 
@@ -718,7 +719,7 @@ export function deleteSchBlock(filePath: string, input: DeleteSchBlockInput): De
     src = dropped.src;
     if (dropped.removed) removedSchematics.push(name);
   }
-  fs.writeFileSync(abs, src, "utf8");
+  writeSchText(abs, src);
   const first = targets[0];
   return { schematic: first.schematic, page: first.page, deleted, removedSchematics };
 }
@@ -791,7 +792,7 @@ export function moveSchBlock(filePath: string, input: MoveSchBlockInput): MoveSc
   if (!abs) throw boardError(400, "missing HQSch path");
   if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
 
-  let src = fs.readFileSync(abs, "utf8");
+  let src = readSchText(abs);
   const root = parseSexpr(src);
   if (!isList(root)) throw boardError(400, "invalid HQSch root");
 
@@ -857,7 +858,7 @@ export function moveSchBlock(filePath: string, input: MoveSchBlockInput): MoveSc
     });
   }
   blocks.reverse();
-  fs.writeFileSync(abs, src, "utf8");
+  writeSchText(abs, src);
   const first = targets[0];
   return { schematic: first.schematic, page: first.page, blocks };
 }

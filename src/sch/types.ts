@@ -115,6 +115,7 @@ export type SchPageFrame = {
 };
 
 export type SchPageDto = {
+  dirty?: boolean;
   title: string;
   /** Occurrence 视图路径（如 `/`、`/ES8312`）；缺省表示非 occ 展开页。 */
   occPath?: string;
@@ -141,6 +142,7 @@ export type SchNavTreeNode = {
 };
 
 export type SchSceneDoc = {
+  dirty?: boolean;
   fmt: "sch-dto-1";
   version: number;
   path: string;

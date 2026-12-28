@@ -1,3 +1,4 @@
+import { readSchText, writeSchText } from "../session/schDocument";
 /**
  * HQSch 放置 / 删除连接符号（电源/地/页间/端口）。
  * 对齐 yuanlitu place_symbol（kind 1 全局 / 2 页间 / 3 端口）。
@@ -409,7 +410,7 @@ function loadSymbolFromHqschLib(
 ): { block: string; lib: string; pinType: number; nameOff: SchPt } {
   const abs = path.resolve(libPath);
   if (!fs.existsSync(abs)) throw boardError(404, "library not found: " + abs);
-  const src = fs.readFileSync(abs, "utf8");
+  const src = readSchText(abs);
   let root: SExpr;
   try {
     root = parseSexpr(src);
@@ -533,7 +534,7 @@ export function placeSchSymbol(
   if (!abs) throw boardError(400, "missing HQSch path");
   if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
 
-  let src = fs.readFileSync(abs, "utf8");
+  let src = readSchText(abs);
   let root: SExpr;
   try {
     root = parseSexpr(src);
@@ -657,7 +658,7 @@ export function placeSchSymbol(
   const before = src.slice(0, insertAt);
   const after = src.slice(insertAt);
   const needLeadingNl = !before.endsWith("\n");
-  fs.writeFileSync(abs, before + (needLeadingNl ? "\n" : "") + block + after, "utf8");
+  writeSchText(abs, before + (needLeadingNl ? "\n" : "") + block + after);
 
   return {
     schematic: resolved.schematic,
@@ -938,7 +939,7 @@ export function rotateSchSymbol(
   if (!abs) throw boardError(400, "missing HQSch path");
   if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
 
-  let src = fs.readFileSync(abs, "utf8");
+  let src = readSchText(abs);
   const root = parseSexpr(src);
   if (!isList(root)) throw boardError(400, "invalid HQSch root");
 
@@ -958,7 +959,7 @@ export function rotateSchSymbol(
   let next = writeHeadRot(text, rot);
   next = orbitNameAt(next, readInstanceAt(text), turns);
   src = src.slice(0, target.open) + next + src.slice(target.close + 1);
-  fs.writeFileSync(abs, src, "utf8");
+  writeSchText(abs, src);
   return {
     schematic: target.schematic,
     page: target.page,
@@ -984,7 +985,7 @@ export function moveSchSymbol(
   if (!abs) throw boardError(400, "missing HQSch path");
   if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
 
-  let src = fs.readFileSync(abs, "utf8");
+  let src = readSchText(abs);
   const root = parseSexpr(src);
   if (!isList(root)) throw boardError(400, "invalid HQSch root");
 
@@ -1004,7 +1005,7 @@ export function moveSchSymbol(
     dest.file.y - previousFile.y
   );
   src = src.slice(0, target.open) + next + src.slice(target.close + 1);
-  fs.writeFileSync(abs, src, "utf8");
+  writeSchText(abs, src);
   return {
     schematic: target.schematic,
     page: target.page,
@@ -1032,7 +1033,7 @@ export function deleteSchSymbol(
   if (!abs) throw boardError(400, "missing HQSch path");
   if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
 
-  let src = fs.readFileSync(abs, "utf8");
+  let src = readSchText(abs);
   const root = parseSexpr(src);
   if (!isList(root)) throw boardError(400, "invalid HQSch root");
 
@@ -1082,7 +1083,7 @@ export function deleteSchSymbol(
     deleted.push({ id: t.id, kind: t.kind, symbol: t.symbol, net: t.net });
   }
   deleted.reverse();
-  fs.writeFileSync(abs, src, "utf8");
+  writeSchText(abs, src);
   return { schematic: resolved.schematic, page: resolved.name, deleted };
 }
 
@@ -1092,7 +1093,7 @@ export function listSchSymbols(
   opts?: { schematic?: string; page?: string; kind?: string; symbol?: string }
 ): SchSymbolListItem[] {
   const abs = String(filePath || "").trim();
-  const src = fs.readFileSync(abs, "utf8");
+  const src = readSchText(abs);
   const root = parseSexpr(src);
   if (!isList(root) || root.tag !== "hqsch") return [];
   const out: SchSymbolListItem[] = [];

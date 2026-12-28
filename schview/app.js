@@ -733,7 +733,7 @@ function updateTitleHud() {
   const page = currentPage();
   const file = doc.path ? doc.path.split(/[/\\]/).pop() : "HQSch";
   titleEl.textContent =
-    file + " · " + (page.navTitle || page.title || "");
+    file + (doc.dirty ? "*" : "") + " · " + (page.navTitle || page.title || "") + (page.dirty ? "*" : "");
   setHud(
     t().hud(
       doc.fmt,
@@ -1313,7 +1313,7 @@ function fillPageSelect() {
   (doc.pages || []).forEach((pg, i) => {
     const opt = document.createElement("option");
     opt.value = String(i);
-    opt.textContent = pg.navTitle || pg.title || t().pageFallback(i + 1);
+    opt.textContent = (pg.navTitle || pg.title || t().pageFallback(i + 1)) + (pg.dirty ? "*" : "");
     pageSel.appendChild(opt);
   });
   pageSel.value = String(pageIndex);
@@ -1381,7 +1381,7 @@ async function loadScene(opts = {}) {
     else throw new Error(t().missingQuery);
     params.set("theme", theme);
 
-    // 禁止浏览器缓存旧 gzip scene，否则 SSE 刷新仍看到写盘前画面
+    // 禁止浏览器缓存旧 gzip scene，否则 SSE 刷新仍看到编辑前画面
     const res = await fetch("/api/sch/scene?" + params.toString(), {
       cache: "no-store",
       headers: { "Cache-Control": "no-cache", Pragma: "no-cache" },
@@ -1421,7 +1421,7 @@ async function loadScene(opts = {}) {
 }
 
 /**
- * 订阅会话 SSE：HQSch 写盘（如放置导线）后服务端广播 scene.reload，浏览器自动拉 scene。
+ * 订阅会话 SSE：HQSch 编辑（如放置导线）后服务端广播 scene.reload，浏览器自动拉 scene。
  * 离线嵌入页 / 无 session 时跳过。
  */
 function connectSchEvents() {

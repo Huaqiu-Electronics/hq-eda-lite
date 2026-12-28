@@ -187,7 +187,7 @@ export function createSchPanels(host) {
           .filter(Boolean);
         return {
           id: leafId,
-          title: String(node.title || "PAGE1"),
+          title: String(node.title || "PAGE1") + (doc.pages?.[idx]?.dirty ? "*" : ""),
           icon: ICONS.page,
           children: kids.length ? kids : undefined,
         };
@@ -253,13 +253,13 @@ export function createSchPanels(host) {
         }
         folder.children.push({
           id: leafId,
-          title: leafTitle,
+          title: leafTitle + (pg?.dirty ? "*" : ""),
           icon: ICONS.page,
         });
       } else {
         looseLeaves.push({
           id: leafId,
-          title: parts[0] || raw,
+          title: (parts[0] || raw) + (pg?.dirty ? "*" : ""),
           icon: ICONS.page,
         });
       }
@@ -656,7 +656,7 @@ export function createSchPanels(host) {
   function buildTrees(doc, pageIndex) {
     const pages = (doc && doc.pages) || [];
     const fileName = doc && doc.path ? String(doc.path).split(/[/\\]/).pop() : "Schematic";
-    const built = buildFileTreeOcc(fileName, doc);
+    const built = buildFileTreeOcc(fileName + (doc?.dirty ? "*" : ""), doc);
     const fileTree = built.fileTree;
     const pageIndexRows = built.pageIndexRows;
     const pageIndexById = built.pageIndexById || {};

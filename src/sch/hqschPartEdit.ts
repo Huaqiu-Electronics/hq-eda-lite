@@ -1,3 +1,4 @@
+import { readSchText, writeSchText } from "../session/schDocument";
 /**
  * HQSch 放置 / 删除元件（对齐 yuanlitu place_part / DeleteObjectById）。
  * 支持：设计 cache 已有 package、`.HQSchLib`、`.kicad_sym`。
@@ -432,7 +433,7 @@ function findCachePackage(root: SList, pkgName: string): SList | null {
 function loadFromHqschLib(libPath: string, partName: string): LoadedPackage {
   const abs = path.resolve(libPath);
   if (!fs.existsSync(abs)) throw boardError(404, "library not found: " + abs);
-  const src = fs.readFileSync(abs, "utf8");
+  const src = readSchText(abs);
   let root: SExpr;
   try {
     root = parseSexpr(src);
@@ -750,7 +751,7 @@ export function placeSchPart(filePath: string, input: PlaceSchPartInput): PlaceS
   if (!abs) throw boardError(400, "missing HQSch path");
   if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
 
-  let src = fs.readFileSync(abs, "utf8");
+  let src = readSchText(abs);
   let root: SExpr;
   try {
     root = parseSexpr(src);
@@ -858,7 +859,7 @@ export function placeSchPart(filePath: string, input: PlaceSchPartInput): PlaceS
   const after = src.slice(insertAt);
   const needLeadingNl = !before.endsWith("\n");
   const next = before + (needLeadingNl ? "\n" : "") + block + after;
-  fs.writeFileSync(abs, next, "utf8");
+  writeSchText(abs, next);
 
   return {
     schematic: schName,
@@ -1081,7 +1082,7 @@ export function rotateSchPart(filePath: string, input: RotateSchPartInput): Rota
   if (!abs) throw boardError(400, "missing HQSch path");
   if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
 
-  let src = fs.readFileSync(abs, "utf8");
+  let src = readSchText(abs);
   let root: SExpr;
   try {
     root = parseSexpr(src);
@@ -1127,7 +1128,7 @@ export function rotateSchPart(filePath: string, input: RotateSchPartInput): Rota
     parts.push({ id: t.id, ref: t.ref, rot, previousRot });
   }
   parts.reverse();
-  fs.writeFileSync(abs, src, "utf8");
+  writeSchText(abs, src);
   return { schematic: resolved.schematic, page: resolved.name, parts };
 }
 
@@ -1137,7 +1138,7 @@ export function moveSchPart(filePath: string, input: MoveSchPartInput): MoveSchP
   if (!abs) throw boardError(400, "missing HQSch path");
   if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
 
-  let src = fs.readFileSync(abs, "utf8");
+  let src = readSchText(abs);
   let root: SExpr;
   try {
     root = parseSexpr(src);
@@ -1181,7 +1182,7 @@ export function moveSchPart(filePath: string, input: MoveSchPartInput): MoveSchP
     });
   }
   parts.reverse();
-  fs.writeFileSync(abs, src, "utf8");
+  writeSchText(abs, src);
   return { schematic: resolved.schematic, page: resolved.name, parts };
 }
 
@@ -1191,7 +1192,7 @@ export function deleteSchPart(filePath: string, input: DeleteSchPartInput): Dele
   if (!abs) throw boardError(400, "missing HQSch path");
   if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
 
-  let src = fs.readFileSync(abs, "utf8");
+  let src = readSchText(abs);
   let root: SExpr;
   try {
     root = parseSexpr(src);
@@ -1233,7 +1234,7 @@ export function deleteSchPart(filePath: string, input: DeleteSchPartInput): Dele
     deleted.push({ id: t.id, ref: t.ref, pkg: t.pkg, lib: t.lib });
   }
   deleted.reverse();
-  fs.writeFileSync(abs, src, "utf8");
+  writeSchText(abs, src);
   return { schematic: resolved.schematic, page: resolved.name, deleted };
 }
 
@@ -1243,7 +1244,7 @@ export function listSchParts(
   opts?: { schematic?: string; page?: string; ref?: string }
 ): SchPartListItem[] {
   const abs = String(filePath || "").trim();
-  const src = fs.readFileSync(abs, "utf8");
+  const src = readSchText(abs);
   const root = parseSexpr(src);
   if (!isList(root) || root.tag !== "hqsch") return [];
   const out: SchPartListItem[] = [];

@@ -1,8 +1,8 @@
+import { readSchText, currentSchDocument } from "../session/schDocument";
 /**
  * HQSch version-4 明文 sexpr → SchPageDto 风格 scene（子集预览）。
  * 对齐 SchDtoBuild：导线 / 页标注 / part+nview / global|port|offpage / drawn 层次块 / titleblk。
  */
-import fs from "fs";
 import path from "path";
 import zlib from "zlib";
 import {
@@ -2513,7 +2513,7 @@ export function loadHqschScene(
   const dark = !!(opts && opts.dark);
   const theme = themeColors(dark);
   const abs = path.resolve(absPath);
-  const raw = fs.readFileSync(abs, "utf8");
+  const raw = readSchText(abs);
   // 拒绝明显 Binary / zlib
   if (raw.charCodeAt(0) === 0x78 || raw.includes("\0")) {
     throw new Error(
@@ -2579,8 +2579,13 @@ export function loadHqschScene(
   if (!pages.length) {
     throw new Error("HQSch has no drawable pages: " + abs);
   }
+  const draft = currentSchDocument(abs);
+  if (draft?.dirty) {
+    for (const page of pages) page.dirty = draft.dirtyPages.has(page.baseKey || page.title);
+  }
   const occNav = buildOccNavTree(root, pageIndexByKey);
   return {
+    dirty: draft?.dirty,
     fmt: "sch-dto-1",
     version: version || 4,
     path: abs,

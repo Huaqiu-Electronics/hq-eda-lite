@@ -89,6 +89,7 @@ import {
 } from "../export/schPng";
 import { packSingleHtml } from "../export/singleHtml";
 import { SchSceneCache } from "../sch/cache";
+import { withSchDocuments, SchDocument } from "../session/schDocument";
 import { isHqschPath, loadHqschScene } from "../sch/fromHqsch";
 import {
   createEmptyHqsch,
@@ -325,6 +326,10 @@ class LiteServer {
    * @param {import('http').ServerResponse} res
    */
   async dispatch(req, res) {
+    return withSchDocuments(file => this.sessions?.schDocument(file), () => this.routeRequest(req, res));
+  }
+
+  private async routeRequest(req, res) {
     const u = new URL(req.url || "/", "http://127.0.0.1");
     const p = u.pathname;
     if (p.startsWith("/api/pcb/copper/")) {
@@ -1268,7 +1273,11 @@ class LiteServer {
       const existing = this.sessions?.list().find((s) =>
         s.id !== pub?.id && safeRealpath(s.board) === safeRealpath(hqschAbs)
       );
-      if (existing) this.afterSchEdit(existing.id, "sch.import.altium");
+      if (existing) {
+        const rec = this.sessions?.get(existing.id);
+        if (rec) rec.sch = new SchDocument(hqschAbs);
+        this.afterSchEdit(existing.id, "sch.import.altium");
+      }
       writeJSON(
         res,
         { ok: true, hqsch: hqschAbs, stats, ...(pub ? { session: pub } : {}) },
@@ -1633,7 +1642,7 @@ class LiteServer {
       hub.broadcast("scene.reload", { reason, session: sessionId });
   }
 
-  /** HQSch 写盘后：清 scene 缓存并向会话 SSE 推送 scene.reload（schview 自动刷新）。 */
+  /** HQSch 变更后：清 scene 缓存并向会话 SSE 推送 scene.reload（schview 自动刷新）。 */
   afterSchEdit(sessionId: string, reason: string) {
     const rec = this.sessions?.get(sessionId);
     if (!rec) return;
@@ -2746,7 +2755,7 @@ class LiteServer {
 
   /**
    * DELETE /api/sch/pages 或 POST /api/sch/page/delete — 删除页面。
-   * body/query: {session, schematic?, page|name}；写盘后 SSE `sch.page.delete`。
+   * body/query: {session, schematic?, page|name}；编辑后 SSE `sch.page.delete`。
    */
   async handleSchPageDelete(
     req: import("http").IncomingMessage,
@@ -3068,7 +3077,7 @@ class LiteServer {
 
   /**
    * DELETE /api/sch/wire 或 POST /api/sch/wire/delete — 删除导线（按 id / ids，或端点）。
-   * 写盘后 SSE `scene.reload`（reason=`sch.wire.delete`）推到 schview。
+   * 编辑后 SSE `scene.reload`（reason=`sch.wire.delete`）推到 schview。
    */
   async handleSchWireDelete(
     req: import("http").IncomingMessage,
@@ -3389,7 +3398,7 @@ class LiteServer {
 
   /**
    * POST /api/sch/part — 放置元件（HQSchLib / kicad_sym / design cache）。
-   * 对齐 yuanlitu place_part；写盘后 SSE `sch.part.place`。
+   * 对齐 yuanlitu place_part；编辑后 SSE `sch.part.place`。
    */
   async handleSchPartPlace(
     req: import("http").IncomingMessage,
@@ -3722,7 +3731,7 @@ class LiteServer {
 
   /**
    * POST /api/sch/symbol — 放置电源/地/离页符/端口。
-   * 定义来自 design cache 或 `.HQSchLib`；写盘后 SSE `sch.symbol.place`。
+   * 定义来自 design cache 或 `.HQSchLib`；编辑后 SSE `sch.symbol.place`。
    */
   async handleSchSymbolPlace(
     req: import("http").IncomingMessage,
@@ -4059,7 +4068,7 @@ class LiteServer {
   }
 
   /**
-   * POST /api/sch/graphic — 放置矩形/线段/多段线/圆/圆弧/文字。写盘后 SSE `sch.graphic.place`。
+   * POST /api/sch/graphic — 放置矩形/线段/多段线/圆/圆弧/文字。编辑后 SSE `sch.graphic.place`。
    */
   async handleSchGraphicPlace(
     req: import("http").IncomingMessage,
@@ -4624,7 +4633,7 @@ class LiteServer {
   }
 
   /**
-   * POST /api/sch/block — 新建层次块。写盘后 SSE `sch.block.place`。
+   * POST /api/sch/block — 新建层次块。编辑后 SSE `sch.block.place`。
    */
   async handleSchBlockPlace(
     req: import("http").IncomingMessage,
@@ -4869,7 +4878,7 @@ class LiteServer {
 
   /**
    * POST /api/sch/save — 保存 / 另存 .HQSch。
-   * 放置导线等编辑已即时写源文件；本接口用于显式确认、另存并切换会话路径。
+   * 保存内存中的整份原理图，另存成功后切换会话路径。
    * body: {session, path?, exportOnly?, returnText?}
    */
   async handleSchSave(
@@ -4906,12 +4915,14 @@ class LiteServer {
       }
       const dest = String((body && (body.path || body.dest || body.to)) || "").trim();
       const source = rec.board;
+      const doc = rec.sch;
+      if (!doc) throw boardError(409, "schematic session no longer active");
       if (body.exportOnly === true) {
         writeJSON(res, {
           ok: true,
           session: sid,
           board: source,
-          text: fs.readFileSync(source, "utf8"),
+          text: doc.text,
         });
         return;
       }
@@ -4924,7 +4935,7 @@ class LiteServer {
             readonly: true,
             message: readonlySchSaveMessage(source),
             suggestedName: saveAsSchFileName(source),
-            text: fs.readFileSync(source, "utf8"),
+            text: doc.text,
           },
           403
         );
@@ -4937,7 +4948,8 @@ class LiteServer {
         if (this.sessions?.get(sid) !== rec || rec.board !== source) {
           throw boardError(409, "saving session has changed");
         }
-        const resSave = saveHqschFile(source, dest || source);
+        const resSave = saveHqschFile(source, dest || source, doc.text);
+        doc.markSaved();
         if (dest && path.resolve(dest) !== path.resolve(rec.board)) {
           rec.board = path.resolve(dest);
         }
@@ -4950,7 +4962,7 @@ class LiteServer {
         board: rec.board,
         saved,
         ...(body.returnText === true
-          ? { text: fs.readFileSync(saved.path, "utf8") }
+          ? { text: doc.text }
           : {}),
       });
     } catch (error) {

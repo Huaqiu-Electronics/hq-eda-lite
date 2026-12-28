@@ -23,7 +23,7 @@ function nodeKeyFromEvent(e) {
 
 function pageIndexFromId(id) {
   var s = String(id || "");
-  var m = s.match(/page[_-]?(\d+)/i);
+  var m = s.match(/^page[_-]?(\d+)$/i);
   if (m) {
     return Number(m[1]);
   }
@@ -92,7 +92,6 @@ Page({
       if (!key) {
         return;
       }
-      this.setData({ currentFileId: key });
       this.notifyPageSelect(key);
     },
 
@@ -101,7 +100,6 @@ Page({
       if (!key) {
         return;
       }
-      this.setData({ currentFileId: key });
       this.notifyPageSelect(key);
     },
 
@@ -116,6 +114,7 @@ Page({
       if (idx < 0) {
         return;
       }
+      this.setData({ currentFileId: key });
       if (typeof hqc !== "undefined" && hqc && typeof hqc.selectPage === "function") {
         hqc.selectPage({ index: idx });
       }
@@ -220,18 +219,18 @@ Page({
         }
       }
       if (idx < 0) {
-        var mPin = String(key).match(/^(?:pin|netpin)[_-](\d+)[_-](\d+)[_-](\d+)$/i);
+        var mPin = String(key).match(/^(?:pin|netpin)[_-](?:(\d+)[_-])?(\d+)[_-](\d+)$/i);
         if (mPin) {
-          pageIndex = Number(mPin[1]);
+          pageIndex = mPin[1] == null ? pageIndexFromId(this.data.currentFileId) : Number(mPin[1]);
           groupId = Number(mPin[2]);
           pinIndex = Number(mPin[3]);
           idx = groupId;
         }
       }
       if (idx < 0) {
-        var m = String(key).match(/^obj[_-](\d+)[_-](\d+)$/i);
+        var m = String(key).match(/^obj[_-](?:(\d+)[_-])?(\d+)$/i);
         if (m) {
-          pageIndex = Number(m[1]);
+          pageIndex = m[1] == null ? pageIndexFromId(this.data.currentFileId) : Number(m[1]);
           idx = Number(m[2]);
           groupId = idx;
         }
