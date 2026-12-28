@@ -48,7 +48,7 @@ describe("photoplot log discovery", () => {
       ].join("\n");
       fs.writeFileSync(path.join(dir, "Gerber", "photoplot.log"), body);
       const plot = readCopperPlotOptions(path.join(dir, "board.brd"), [
-        { name: "L4_SIG", negative: false, etchAfterPads: false, outline: false, width: 0, tooling: false },
+        { name: "L4_SIG", negative: false, etchAfterPads: false, outline: false, width: 0, tooling: false, composite: false },
       ]);
       assert.equal(plot.logPresent, true);
       assert.equal(plot.layers[0]?.suppress, true);

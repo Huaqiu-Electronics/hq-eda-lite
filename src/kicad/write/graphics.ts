@@ -301,18 +301,7 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
     const arcPattern = strokePatternMm(arc.strokeType, widthMm, dashRatio, gapRatio);
     // 虚线弧：KiCad PlotShape 走 MakeEffectiveShapes + STROKE_PARAMS，拆成短实线段。
     if (arcPattern) {
-      for (const dash of expandDashedArc(
-        arc.cxMm,
-        arc.cyMm,
-        arc.radiusMm,
-        arc.x1Mm,
-        arc.y1Mm,
-        arc.x2Mm,
-        arc.y2Mm,
-        arcPattern,
-        arc.strokeType,
-        fullCircle,
-      )) {
+      for (const dash of expandDashedArc(arc.cxMm, arc.cyMm, arc.radiusMm, arc.x1Mm, arc.y1Mm, arc.x2Mm, arc.y2Mm, arcPattern, arc.strokeType, fullCircle)) {
         writeOpenStrokeSeg(ctx, layerId, arc.layer, widthMm, dash, parent);
         arcWritten++;
       }
@@ -425,28 +414,12 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
     const parent = circle.ownerRef
       ? (parentByRef.get(circle.ownerRef) ?? "0")
       : "0";
-    const circlePattern = strokePatternMm(
-      circle.strokeType,
-      widthMm,
-      dashRatio,
-      gapRatio,
-    );
+    const circlePattern = strokePatternMm(circle.strokeType, widthMm, dashRatio, gapRatio);
     // 空心虚线圆：MakeEffectiveShapes 生成 SHAPE_ARC(center, end, 360°)。
     if (circlePattern) {
       const startX = circle.startXMm ?? circle.cxMm + circle.radiusMm;
       const startY = circle.startYMm ?? circle.cyMm;
-      for (const dash of expandDashedArc(
-        circle.cxMm,
-        circle.cyMm,
-        circle.radiusMm,
-        startX,
-        startY,
-        startX,
-        startY,
-        circlePattern,
-        circle.strokeType,
-        true,
-      )) {
+      for (const dash of expandDashedArc(circle.cxMm, circle.cyMm, circle.radiusMm, startX, startY, startX, startY, circlePattern, circle.strokeType, true)) {
         writeOpenStrokeSeg(ctx, layerId, circle.layer, widthMm, dash, parent);
         circleWritten++;
       }

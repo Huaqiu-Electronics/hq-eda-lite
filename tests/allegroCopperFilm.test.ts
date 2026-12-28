@@ -157,6 +157,9 @@ test("不同铜片的板框按各自制片笔宽展开，保留显式宽度、�
   resolveOutlinePens(board, films);
   assert.equal(board.gfx.length, 0);
   assert.deepEqual(board.filmOutlineByLayer, [true, true]);
+  assert.deepEqual(board.filmOutlines.map(p => p.lineWidthMm), [0.75, 0.2]);
+  assert.equal(shape.lineWidthMm, 0);
+  board.filmOutlines = [shape, explicit];
   b.writeUInt32LE(125, start + 256 + 24);
   resolveOutlinePens(board, read(b));
   assert.deepEqual(board.gfx.map(p => [p.layerIndex, p.widthMm, p.closed]),

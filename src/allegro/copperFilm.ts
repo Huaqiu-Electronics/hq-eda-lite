@@ -87,8 +87,12 @@ export function resolveOutlinePens(
   // 只处理明确来自 BOARD GEOMETRY/OUTLINE 的制片链，无原生笔宽字段的机械候选不参与。
   if (!pens.size || !paths.length || paths.some(p => p.layerIndex !== 0xfd || p.lineWidthMm === undefined || p.pts.length < 2)) return;
   if (!paths.some(p => p.lineWidthMm === 0)) return;
-  // 相同笔宽仍可共享既有板框。不同宽度必须按制片成员逐层保存。
-  if (new Set(pens.values()).size < 2) return;
+  // 相同笔宽仍可共享既有板框，但零宽段须写入该片声明的笔宽。不同宽度必须按制片成员逐层保存。
+  if (new Set(pens.values()).size < 2) {
+    const pen = pens.values().next().value!;
+    if (pen > 0) board.filmOutlines = paths.map(p => p.lineWidthMm ? p : { ...p, lineWidthMm: pen });
+    return;
+  }
   for (const [layerIndex, pen] of pens) {
     for (const path of paths) {
       const widthMm = path.lineWidthMm || pen;
