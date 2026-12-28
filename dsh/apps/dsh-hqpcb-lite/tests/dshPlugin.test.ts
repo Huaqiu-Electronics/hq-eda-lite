@@ -369,6 +369,33 @@ test("apply registers skills/tools without webServer and handles live service, a
     });
     assert.equal(previewUnsupported.status, 400);
 
+    // Exercise both commands through DSH with session-relative paths.
+    const exec = { sessionId: "sess-1" };
+    fs.writeFileSync(path.join(workDir, "small.kicad_pcb"), [
+      '(kicad_pcb (version 20240108) (generator pcbnew)',
+      '(layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))',
+      '(setup) (net 0 "") (net 1 "GND")',
+      '(gr_rect (start 0 0) (end 30 30) (stroke (width 0.05) (type default)) (fill none) (layer "Edge.Cuts"))',
+      '(footprint "Test" (layer "F.Cu") (at 10 10) (property "Reference" "R1")',
+      '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "GND"))))',
+    ].join("\n"));
+    const dsn = await cliTool.execute({
+      command: "export-dsn", inPath: "small.kicad_pcb", outPath: "small.dsn",
+      extraArgs: ["--hqpcbx", "small.hqpcbx"], overwrite: false,
+    }, exec);
+    assert.equal(dsn.ok, true, dsn.stderr);
+    assert.match(fs.readFileSync(path.join(workDir, "small.dsn"), "utf8"), /\(network/);
+    fs.writeFileSync(path.join(workDir, "small.ses"),
+      "(session b (routes (network_out (net GND (wire (path F.Cu 2200 0 0 10000 0))))))");
+    const routed = await cliTool.execute({
+      command: "import-ses", inPath: "small.hqpcbx", outPath: "routed.hqpcbx",
+      extraArgs: ["--ses", "small.ses"], overwrite: false,
+    }, exec);
+    assert.equal(routed.ok, true, routed.stderr);
+    assert.equal(routed.result.wireCount, 1);
+    assert.deepEqual(routed.result.unboundNets, []);
+    assert.ok(fs.statSync(path.join(workDir, "routed.hqpcbx")).size > 0);
+
     const cliHelp = await cliTool.execute({ command: "help" }, { sessionId: "sess-1" });
     assert.equal(cliHelp.ok, true);
     assert.equal(cliHelp.exitCode, 0);

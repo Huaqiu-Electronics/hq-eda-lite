@@ -1,6 +1,6 @@
 {
   "name": "dsh-hqpcb-lite",
-  "version": "0.1.0-20261222.1",
+  "version": "0.1.0-20261228.1",
   "private": true,
   "description": "Workspace for the DSH HQPCB Lite plugin",
   "packageManager": "pnpm@11.28.5",

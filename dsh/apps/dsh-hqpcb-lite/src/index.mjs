@@ -42,6 +42,12 @@ const CLI_COMMANDS = [
   'hqpcbx-html',
   'hqpcbx-png',
   'hqpcbx-gerber',
+  'export-dsn',
+  'hqpcb-dsn',
+  'hqpcbx-dsn',
+  'kicad-dsn',
+  'import-ses',
+  'ses-hqpcbx',
   'help',
 ]
 const PATH_FIELD_KEYS = [
@@ -55,6 +61,7 @@ const PATH_FIELD_KEYS = [
   'hqsch',
   'output',
   'brd',
+  'ses',
   'hqpcbx',
   'file',
   'fpt',
@@ -546,7 +553,7 @@ function resolveCliExtraArgs(extraArgs, cwd) {
   for (let i = 0; i < extraArgs.length; i++) {
     const arg = String(extraArgs[i])
     out.push(arg)
-    if (arg === '--hqpcbx' && i + 1 < extraArgs.length) {
+    if ((arg === '--hqpcbx' || arg === '--ses') && i + 1 < extraArgs.length) {
       i += 1
       const nextVal = String(extraArgs[i]).trim()
       out.push(path.isAbsolute(nextVal) ? path.resolve(nextVal) : path.resolve(cwd, nextVal))
@@ -674,7 +681,8 @@ function createTools(ctx, service, skills) {
     name: 'hqpcb_lite_cli',
     description:
       'Run hqpcb-lite-cli offline CAD conversions without starting the HTTP server. ' +
-      'Supports Altium .PcbDoc, KiCad .kicad_pcb, and .hqpcbx exports to HTML, PNG, or Gerber ZIP.',
+      'Supports Altium .PcbDoc, KiCad .kicad_pcb, and .hqpcbx exports to HTML, PNG, or Gerber ZIP. ' +
+      'Use export-dsn for SPECCTRA routing and import-ses with --ses to write a routed .hqpcbx.',
     parameters: {
       type: 'object',
       properties: {

@@ -4,6 +4,10 @@ DSH 工作区中的 PCB 与原理图预览插件。打开 .PrjPcb 可切换工�
 
 在仓库根目录执行 `pnpm install --frozen-lockfile`、`pnpm build`、`pnpm test` 和 `pnpm pack:plugin`。安装 dist 目录生成的 tgz 后，DSH 按 cordis.patch.yml 加载插件。应用与引擎使用同一插件版本。
 
+## SPECCTRA 布线交换
+
+用 `hqpcb_lite_cli` 的 `export-dsn` 命令将 .hqpcbx 或 .kicad_pcb 导出为 .dsn。回导时用 `import-ses`，将原始 .hqpcbx 作为 `inPath`，通过 `extraArgs` 传入 `["--ses", "Route.ses"]`，将 `outPath` 指向新的 .hqpcbx。相对路径以当前会话工作区为准。
+
 ## 在 DSH 中评审 AD 图纸
 
 打开 PCB 文件后，左右侧栏默认收起。点击画布边缘的浅灰箭头，可分别查看层和属性。打开原理图工程时可选择层级页。
