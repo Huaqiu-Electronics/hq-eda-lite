@@ -194,6 +194,7 @@ export function drawingExtents17(
   }
   const groups = new Map<number, Map<number, number>>();
   const shapes: number[] = [];
+  const rects: number[] = [];
   const seen = new Set<number>();
   for (let key = u32(data, 0x78); key !== root; key = u32(data, members.get(key)! + 8)) {
     const at = members.get(key);
@@ -203,9 +204,12 @@ export function drawingExtents17(
     if (head === kOutlineShape || head === 0xea010028) {
       shapes.push(at);
       groups.set(key, new Map());
+    } else if (head === 0xfd010024 || head === 0xea010024) {
+      // 17.2 板框可以是 RECT。对角点在 +24，相对 Native16 整体后移一字。
+      rects.push(at);
     } else if ((head >>> 16) === 0xfd01 || (head >>> 16) === 0xea01) return;
   }
-  if (!shapes.length) return;
+  if (!shapes.length && !rects.length) return;
   for (let at = start; at + 44 <= data.length; at += 4) {
     const head = u32(data, at);
     if (!isLine(head) && !isArc(head)) continue;
@@ -220,6 +224,14 @@ export function drawingExtents17(
     const owner = u32(data, at + 4);
     const walked = walkChain(data, owner, u32(data, at + kShapeFirstOff17), groups.get(owner)!, box, 4);
     if (!walked?.closed || walked.count < 3) return;
+  }
+  for (const at of rects) {
+    if (at + 40 > data.length) return;
+    const x = i32(data, at + 24), y = i32(data, at + 28);
+    const u = i32(data, at + 32), v = i32(data, at + 36);
+    if (x === u || y === v) return;
+    absorb(box, x, y);
+    absorb(box, u, v);
   }
   return frame(data, box, board.units);
 }
