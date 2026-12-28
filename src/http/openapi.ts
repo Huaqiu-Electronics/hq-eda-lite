@@ -2,6 +2,7 @@
  * hqpcb-lite OpenAPI 3.0（Swagger 示例默认用 samples/04_all_basics.hqpcbx）。
  */
 import { boardObjectPaths, footprintSchemas } from "./boardObjectApi";
+import { specctraPaths } from "./specctraApi";
 import { copperPaths, copperSchemas } from "./copperApi";
 import fs from "fs";
 import path from "path";
@@ -3264,6 +3265,7 @@ function buildOpenApi(opts) {
         },
       },
       ...boardObjectPaths,
+      ...specctraPaths,
       ...copperPaths,
       "/api/pcb/track": {
         post: {

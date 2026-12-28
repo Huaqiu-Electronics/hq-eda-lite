@@ -99,6 +99,58 @@ function normalizeNetNameInput(raw: unknown): string | undefined {
   return raw.trim();
 }
 
+/** 构造路径和线段的整型 DBU 数据，避免交互校验与批量导入使用不同的落库精度。 */
+export function trackRows(ptsDbu: { x: number; y: number }[], layer: number, width: number, resolvedNetId: string) {
+  const segCount = ptsDbu.length - 1;
+  const route = { net_id: resolvedNetId, layer_id: String(layer), width_mm: String(width) };
+  const legs = ptsDbu.slice(1).map((end, i) => ({
+    layer_id: route.layer_id, width_mm: route.width_mm, segment_type: "1",
+    x1_mm: String(ptsDbu[i].x), y1_mm: String(ptsDbu[i].y),
+    x2_mm: String(end.x), y2_mm: String(end.y),
+  }));
+  return { route, legs, segCount };
+}
+
+/** 仅写入已解析的几何及对象树。交互布线在调用前检查角度与间距，SES 保留外部布线结果。 */
+export function insertTrack(board: BoardEdit, resolvedNet: string, rows: ReturnType<typeof trackRows>) {
+  const { route, legs, segCount } = rows;
+  const resolvedNetId = route.net_id;
+  const pathId = board.nextId("trace_path", TABLE_TRACE_PATH);
+  const first = legs[0], last = legs[segCount - 1];
+  board.table("trace_path").add({
+    id: pathId,
+    ...route,
+    segment_count: String(segCount),
+    x1_mm: first.x1_mm,
+    y1_mm: first.y1_mm,
+    x2_mm: last.x2_mm,
+    y2_mm: last.y2_mm,
+  });
+  const parentNodeId = board.addNode(pathId);
+  // 兼容旧版仅从线段读取网络的路径，超出安全整数范围的 ID 保留文本。
+  const rawNetObj = {
+    net: resolvedNet,
+    netId: /^\d+$/.test(resolvedNetId) && Number.isSafeInteger(Number(resolvedNetId))
+      ? Number(resolvedNetId)
+      : resolvedNetId,
+  };
+  const segmentIds: string[] = [];
+  for (let i = 0; i < segCount; i++) {
+    // 使用前面校验过的整数坐标，保持每段的线宽与父路径一致。
+    const segId = board.nextId("trace_segment", TABLE_TRACE_SEG);
+    board.table("trace_segment").add({
+      id: segId,
+      ...legs[i],
+      seq_no: String(i),
+      raw_geom_json: JSON.stringify(rawNetObj),
+    });
+    board.addNode(segId, parentNodeId);
+    segmentIds.push(segId);
+  }
+
+  return { pathId, segmentIds };
+}
+
 /** 按目标网络及真实导体层解析规则。所有子操作共用调用方的编辑事务。 */
 export function appendTrackAndVias(
   board: BoardEdit,
@@ -175,51 +227,13 @@ export function appendTrackAndVias(
   const rules = createBoardClearanceResolver(board);
   const width = rules.trackWidth(resolvedNetId, layer, track.width);
   const widthMm = width / 1e6;
-  const segCount = ptsDbu.length - 1;
-  const route = { net_id: resolvedNetId, layer_id: String(layer), width_mm: String(width) };
+  const rows = trackRows(ptsDbu, layer, width, resolvedNetId);
+  const { route, legs, segCount } = rows;
   // 完整检查每一段，失败时连路径 ID 的高水位都不修改。
-  const legs = ptsDbu.slice(1).map((end, i) => ({
-    layer_id: route.layer_id, width_mm: route.width_mm, segment_type: "1",
-    x1_mm: String(ptsDbu[i].x), y1_mm: String(ptsDbu[i].y),
-    x2_mm: String(end.x), y2_mm: String(end.y),
-  }));
   copperClearance(board, undefined, createViaLayerRadiusLookup(board), rules)
     .checkTracks(new Map(legs.map(leg => [leg, route])));
 
-  // 几何与间距通过后才分配真实主键和对象节点。
-  const pathId = board.nextId("trace_path", TABLE_TRACE_PATH);
-  const first = ptsDbu[0];
-  const last = ptsDbu[ptsDbu.length - 1];
-  board.table("trace_path").add({
-    id: pathId,
-    ...route,
-    segment_count: String(segCount),
-    x1_mm: String(first.x),
-    y1_mm: String(first.y),
-    x2_mm: String(last.x),
-    y2_mm: String(last.y),
-  });
-  const parentNodeId = board.addNode(pathId);
-  // 兼容旧版仅从线段读取网络的路径，超出安全整数范围的 ID 保留文本。
-  const rawNetObj = {
-    net: resolvedNet,
-    netId: /^\d+$/.test(resolvedNetId) && Number.isSafeInteger(Number(resolvedNetId))
-      ? Number(resolvedNetId)
-      : resolvedNetId,
-  };
-  const segmentIds: string[] = [];
-  for (let i = 0; i < segCount; i++) {
-    // 使用前面校验过的整数坐标，保持每段的线宽与父路径一致。
-    const segId = board.nextId("trace_segment", TABLE_TRACE_SEG);
-    board.table("trace_segment").add({
-      id: segId,
-      ...legs[i],
-      seq_no: String(i),
-      raw_geom_json: JSON.stringify(rawNetObj),
-    });
-    board.addNode(segId, parentNodeId);
-    segmentIds.push(segId);
-  }
+  const { pathId, segmentIds } = insertTrack(board, resolvedNet, rows);
 
   // 随线创建的过孔只允许连接当前网络并跨越目标层。
   const vias = viaInputs.map((item) => {

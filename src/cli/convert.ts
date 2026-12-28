@@ -139,7 +139,7 @@ type PreparedHqpcbx = {
  * 解析并可选生成中间 hqpcbx。
  * 默认：已有 .hqpcbx 则 skip；CAD --in 且无现成工程则生成。
  */
-function prepareHqpcbx(opts: {
+export function prepareHqpcbx(opts: {
   pcb?: string;
   cad: CadKind;
   /** 输出用途由调用链明确指定，已有 HQPCBX 不再经过 CAD 导入。 */

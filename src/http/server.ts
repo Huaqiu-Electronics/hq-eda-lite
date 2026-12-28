@@ -82,6 +82,9 @@ import { editDrc, drcDelta, remainingRatlines } from "../service/editFeedback";
 import { createViaLayerRadiusLookup, editViaDetailed } from "../board/vias";
 import { copperClearance } from "../board/copperClearance";
 import { pcbOrderPackage } from "../export/pcbOrder";
+import { pickOutputPath, readJSON, writeFileAtomic, writeJSON } from "./io";
+import { handleDsn, readSes } from "./specctra";
+import { importSes } from "../board/ses";
 import { exportGerberZip } from "../export/gerber";
 import { exportProjectPng, type PngExportOpts } from "../export/png";
 import {
@@ -174,62 +177,6 @@ function isLoopback(req) {
     ra === "::ffff:127.0.0.1" ||
     ra.endsWith("127.0.0.1")
   );
-}
-
-/**
- * @param {import('http').ServerResponse} res
- * @param {any} obj
- * @param {number} [code]
- */
-function writeJSON(
-  res: import("http").ServerResponse,
-  obj: unknown,
-  code?: number
-) {
-  const body = JSON.stringify(obj);
-  res.writeHead(code || 200, {
-    "Content-Type": "application/json; charset=utf-8",
-    "Content-Length": Buffer.byteLength(body),
-  });
-  res.end(body);
-}
-
-/**
- * body/query 中的导出落盘路径：`out` | `output` | `save`。
- */
-function pickOutputPath(
-  body: Record<string, unknown>,
-  u: URL | null | undefined,
-  allowedExt?: string[]
-): string {
-  const raw = String(
-    (body && (body.out || body.output || body.save)) ||
-      (u && (u.searchParams.get("out") || u.searchParams.get("output") || u.searchParams.get("save"))) ||
-      ""
-  ).trim();
-  if (!raw) return "";
-  return validateOutputPath(path.resolve(raw), allowedExt);
-}
-
-function writeFileAtomic(abs: string, data: Buffer) {
-  fs.mkdirSync(path.dirname(abs), { recursive: true });
-  fs.writeFileSync(abs, data);
-}
-
-function readJSON(req) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    req.on("data", (c) => chunks.push(c));
-    req.on("end", () => {
-      try {
-        const raw = Buffer.concat(chunks).toString("utf8");
-        resolve(raw ? JSON.parse(raw) : {});
-      } catch (e) {
-        reject(e);
-      }
-    });
-    req.on("error", reject);
-  });
 }
 
 /**
@@ -601,6 +548,19 @@ class LiteServer {
     if (p === "/api/pcb/rules/object") return this.handleObjectRule(req, res, u);
     if (p === "/api/pcb/drc/run") return void this.handleDrcRun(req, res, u);
     if (p === "/api/pcb/drc/settings") return void this.handleDrcSettings(req, res, u);
+    if (p === "/api/pcb/dsn" || p === "/api/pcb/export/dsn") return handleDsn(this, req, res, u);
+    if (p === "/api/pcb/import/ses") {
+      if (req.method !== "POST") return writeJSON(res, { ok: false, error: "POST only" }, 405);
+      try {
+        const { body, rec } = await this.readEditableBodyAndSession(req, u);
+        const routes = readSes(body);
+        const result = await this.applyBoardEdit(rec, "ses.import", board => importSes(board, routes));
+        writeJSON(res, { ok: true, session: rec.id, board: rec.board, ...result });
+      } catch (error) {
+        this.writeBoardError(res, error);
+      }
+      return;
+    }
     if (p === "/api/pcb/gerber") return this.handlePcbGerber(req, res, u);
     if (p === "/api/pcb/png") return this.handlePcbPng(req, res, u);
     if (p === "/api/sch/png" || p === "/api/sch/export/png") {

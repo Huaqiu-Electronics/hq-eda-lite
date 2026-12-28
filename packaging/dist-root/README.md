@@ -173,6 +173,23 @@ curl -s -X POST http://127.0.0.1:18760/api/pcb/import/altium \
 
 ASCII `.PcbDoc` **不支持**。
 
+**Specctra DSN 导出与 SES 导入**
+
+用 `GET /api/pcb/dsn?session=<id>` 下载当前会话的 DSN。传 `path` 可直接读取磁盘上的 .hqpcbx 或 .hqpcb。POST 支持相同参数，传 `out` 时服务端写入 .dsn 并返回路径和字节数。
+
+```bash
+curl -fS "http://127.0.0.1:18760/api/pcb/dsn?session=<id>" -o board.dsn
+# 外部布线完成后，将生成的 SES 追加到原会话
+curl -fS http://127.0.0.1:18760/api/pcb/import/ses -H 'Content-Type: application/json' \
+  -d '{"session":"<id>","path":"/abs/board.ses"}'
+```
+
+DSN 沿用 PCB_V5 的简化双面模型，导出板框、已放置器件、引脚和网络，使用圆形引脚焊盘、0.8 mm 过孔、0.25 mm 线宽及间距，不含已有布线。
+
+SES 导入要求可编辑的 .hqpcbx 会话。可用 `text` 提交全文代替服务端 `path`。只追加 `network_out` 的走线和过孔，忽略器件布局。同网端点换层时自动补孔，缺少同名焊盘栈时创建外径 0.8 mm、钻径 0.4 mm 的通孔。重复导入会叠加布线。
+
+响应包含 `wireCount`、`segmentCount`、`viaCount` 和其中的补孔数 `inferredViaCount`。请检查 `unboundNets` 列出的未绑定网络（网络 ID 为 0），并运行 DRC。调用 `POST /api/session/{id}/undo` 可整批撤销，确认后用 `POST /api/pcb/save` 保存草稿。
+
 导出 HTML / Gerber / PNG、原理图 API 等见 `/swagger`，或：
 
 | 手册 | 内容 |
