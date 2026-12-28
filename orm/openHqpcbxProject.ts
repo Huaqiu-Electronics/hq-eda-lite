@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { bindPositional, parseColumnSpec, splitPipe } from "./codec/plainText";
+import { indexAreaFigures } from "./hqpcbxTable";
 import { RTreeDAO, createRTreeRow } from "./RTreeJS";
 import type { RTreeRow } from "./RTreeJS";
 import { parseSections, type BoardSections } from "../src/board/sections";
@@ -424,6 +425,7 @@ export function openHqpcbxText(text: string): OpenedTextProject {
     db.exec("PRAGMA foreign_keys = OFF");
     db.exec(script.sql);
     const imported = importTables(db, inspected.sections);
+    indexAreaFigures(db);
     const rtreeCount = buildRTree(db);
     return {
       ok: true,

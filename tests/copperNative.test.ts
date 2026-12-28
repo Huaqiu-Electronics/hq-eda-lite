@@ -335,6 +335,32 @@ test("AD neck removal trims the closed end between clearances without widening t
   assert.deepEqual(engine.run({ ...corridor, altiumRemoveNecks: true }).curves, engine.run(corridor).curves);
 });
 
+test("a whole connected AD rectangle at the nominal area limit keeps the checked inset copper only", () => {
+  const engine = new CopperNativeRun();
+  const plan = { altium: true, base: rect(0, 0, 635000, 2540000), board: [], tracks: [], obstacles: [],
+    minWidth: 152400, altiumRemoveNecks: true, anchors: rect(50000, 50000, 300000, 300000) };
+  const limit = { ...plan, minPolygonArea: 635000 * 2540000 };
+  const raw = engine.run(plan).curves;
+  assert.equal(raw.length, 1);
+  assert.ok(Math.abs(math.area(raw[0].outer)) < limit.minPolygonArea);
+  assert.deepEqual(engine.run(limit).curves, raw);
+  assert.equal(engine.run({ ...limit, minPolygonArea: limit.minPolygonArea + 1 }).curves.length, 0);
+  assert.equal(engine.run({ ...limit, altium: false }).curves.length, 0);
+  assert.equal(engine.run({ ...limit, anchors: [] }).curves.length, 0);
+  assert.equal(engine.run({ ...limit, obstacles: [{ curves: rect(0, 2000000, 500000, 800000), clearance: 0 }] }).curves.length, 0);
+});
+
+test("same-net ACTUAL connects an island only with positive copper overlap, never across holes", () => {
+  const engine = new CopperNativeRun(), plan = { base: rect(0, 0, 500000, 500000), board: [], tracks: [],
+    obstacles: [], minWidth: 0, islandMinArea: 0 };
+  const peer = rect(-1000000, -1000000, 3000000, 3000000);
+  assert.equal(engine.run({ ...plan, connectedCopper: peer }).curves.length, 1);
+  const hole = math.reverseRing(rect(-50000, -50000, 600000, 600000)[0].outer);
+  assert.equal(engine.run({ ...plan, connectedCopper: [{ ...peer[0], holes: [hole] }] }).curves.length, 0);
+  assert.equal(engine.run({ ...plan, connectedCopper: rect(500000, 0, 500000, 500000) }).curves.length, 0);
+  assert.equal(engine.run({ ...plan, connectedCopper: peer, minPolygonArea: 1e12 }).curves.length, 0);
+});
+
 test("AD outer area threshold removes small connected islands, preserves holes and keeps equality", () => {
   const engine = new CopperNativeRun();
   const large = rect(0, 0, 2000000, 2000000);

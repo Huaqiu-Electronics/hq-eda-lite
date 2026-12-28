@@ -85,12 +85,26 @@ function validTrackArc(track: Omit<TrackRow, "net_id" | "raw_geom_json" | "effec
 }
 
 
+// 本批同层共用线段校验和网络解析。预取的其它层直到真正使用时才校验。
+function resolveTracks(rows: TrackRow[]) {
+  return rows.flatMap(({ net_id, raw_geom_json, effective_layer, ...track }) => {
+    const kind = Number(track.segment_type), width = Number(track.width_dbu);
+    // 对齐 V5 AvoidTrackLoad：零长度 Line、非法 Arc 及无宽段不进入连接或避让材料。
+    if (!(width > 0) || (kind !== 1 && kind !== 2) ||
+        (kind === 1 && Number(track.x1_mm) === Number(track.x2_mm) && Number(track.y1_mm) === Number(track.y2_mm)) ||
+        (kind === 2 && !validTrackArc(track))) return [];
+    const obstacleNet = ruleNet(ruleNet(net_id ?? 0) || parseNetIdFromJson(String(raw_geom_json ?? "")));
+    return [{ track, obstacleNet }];
+  });
+}
+
 /**
  * 从当前 SQLite 连接读取单铜区与走线间距。保留 BASE 的原始整数线段和紧凑环，
  * 供后续 TypeScript 几何算法解码；本阶段只装配异网走线。
  */
 export function prepareCopperTrackInput(db: DatabaseSync, pourId: string, options: CopperInputOpts = {},
-  tracksByLayer = new Map<number, TrackRow[]>(), reads?: ReturnType<typeof createSpacingReads>, targetIds?: string[]) {
+  tracksByLayer = new Map<number, TrackRow[]>(), reads?: ReturnType<typeof createSpacingReads>, targetIds?: string[],
+  resolvedTracks = new Map<number, ReturnType<typeof resolveTracks>>()) {
   if (!/^[1-9]\d*$/.test(pourId)) throw boardError(400, "请输入有效的铜区 ID");
   const pour = db.prepare(`
     SELECT layer_id, CAST(net_id AS TEXT) AS net_id, raw_geom_json FROM copper_pour WHERE id = ?
@@ -116,20 +130,22 @@ export function prepareCopperTrackInput(db: DatabaseSync, pourId: string, option
     }
     readTracks(db, [...layers], tracksByLayer);
   }
-  const tracks = options.avoid === false ? [] : tracksByLayer.get(layer)!;
+  if (options.avoid !== false && !resolvedTracks.has(layer)) resolvedTracks.set(layer, resolveTracks(tracksByLayer.get(layer)!));
+  const tracks = options.avoid === false ? [] : resolvedTracks.get(layer)!;
   const trackAnchors: (Omit<TrackRow, "net_id" | "raw_geom_json" | "effective_layer"> & { clearanceDbu: number; baseClearanceDbu: number })[] = [];
-  const trackObstacles = tracks.flatMap(({ net_id, raw_geom_json, effective_layer, ...track }) => {
-    const kind = Number(track.segment_type), width = Number(track.width_dbu);
-    // 对齐 V5 AvoidTrackLoad：零长度 Line、非法 Arc 及无宽段不进入连接或避让材料。
-    if (!(width > 0) || (kind !== 1 && kind !== 2) ||
-        (kind === 1 && Number(track.x1_mm) === Number(track.x2_mm) && Number(track.y1_mm) === Number(track.y2_mm)) ||
-        (kind === 2 && !validTrackArc(track))) return [];
-    const obstacleNet = ruleNet(ruleNet(net_id ?? 0) || parseNetIdFromJson(String(raw_geom_json ?? "")));
+  // 间距只在当前铜区的同一走线网络内共用，不跨层、跨铜区借用附加间距。
+  const gaps = new Map<number, ReturnType<NonNullable<typeof spacing>>>();
+  const trackObstacles = tracks.flatMap(({ track, obstacleNet }) => {
+    let gap = gaps.get(obstacleNet);
+    if (!gap) {
+      gap = spacing!(DesignRuleObjectType.eTrack, obstacleNet, `走线 ${track.id}`);
+      gaps.set(obstacleNet, gap);
+    }
     if (net > 0 && net === obstacleNet) {
-      trackAnchors.push({ ...track, ...spacing!(DesignRuleObjectType.eTrack, obstacleNet, `走线 ${track.id}`) });
+      trackAnchors.push({ ...track, ...gap });
       return [];
     }
-    return [{ ...track, netId: obstacleNet, ...spacing!(DesignRuleObjectType.eTrack, obstacleNet, `走线 ${track.id}`) }];
+    return [{ ...track, netId: obstacleNet, ...gap }];
   });
   return {
     pourId, layer, netId: net, sourceRevision: Number(geometry.source_rev),
@@ -200,10 +216,12 @@ export function createCopperInputCache(db: DatabaseSync, targetIds?: string[]) {
   const projections = new Map<string, ReturnType<ReturnType<typeof pinGeometry>["projectPin"]>>();
   return { project, projections, targetIds, spacingReads: createSpacingReads(db),
     areasByLayer: new Map<number, ReturnType<typeof readBoardAreas>>(),
+    limitsByLayer: new Map<number, { copperOut: CurveSet; routeOut: CurveSet; routeIn: CurveSet }>(),
     fillBodies: new Map<string, CurveSet>(),
     padBodies: new WeakMap<PadShapeInput, { curves: CurveSet; sampledPad?: boolean }>(),
     viaBodies: new Map<string, CurveSet>(), trackEdges: new Map<string, CurveEdge>(),
     trackBodies: new Map<string, CurveSet>(), tracksByLayer: new Map<number, TrackRow[]>(),
+    resolvedTracks: new Map<number, ReturnType<typeof resolveTracks>>(),
     layers: () => layers ??= conductorLayers(project),
     pins: () => pins ??= pinGeometry(project),
     pinDefs: () => pinDefs ??= new Map(project.rows("symbol_pin_def").map(row => [row.id, row])),
@@ -214,7 +232,7 @@ export function createCopperInputCache(db: DatabaseSync, targetIds?: string[]) {
 
 export function prepareCopperInput(db: DatabaseSync, pourId: string, options: CopperInputOpts = {},
   cache = createCopperInputCache(db)) {
-  const input = prepareCopperTrackInput(db, pourId, options, cache.tracksByLayer, cache.spacingReads, cache.targetIds);
+  const input = prepareCopperTrackInput(db, pourId, options, cache.tracksByLayer, cache.spacingReads, cache.targetIds, cache.resolvedTracks);
   const layer = String(input.layer);
   const { project } = cache;
   const copperLayers = cache.layers();

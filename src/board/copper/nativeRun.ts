@@ -18,18 +18,28 @@ export type CopperObstacle = { curves: CurveSet; clearance: number; baseClearanc
 type Track = { edge: CurveEdge; radius: number; electricalRadius?: number };
 type Candidates<T> = (bounds: CurveBox, guard: number) => T[];
 
-/** 仅筛选已验证的高区直线孔。X 方向分离的孔也会引入扫描线，必须保留相同高度的孔。
- * 外环、孔内独立正岛和入选孔都按原顺序保留整环，禁止修改共享的偏移缓存。
+/** 已验证的直线材料按扫描高度筛选。X 方向分离仍会引入扫描线。
+ * 独立正岛和入选孔都按原顺序保留整环，禁止修改共享的偏移缓存。
  */
 export function higherScanBands(regions: CurveSet, range: BoxIndex | CurveBox, margin: number): CurveSet {
   const math = new CurveMath();
-  return regions.map(r => r.holes.length < 128 ? r : { outer: r.outer, holes: r.holes.filter(hole => {
-    const box = math.ringBox(hole);
+  const keep = (ring: CurveEdge[]) => {
+    const box = math.ringBox(ring);
     const minY = box.minY - margin, maxY = box.maxY + margin;
     return range instanceof BoxIndex
       ? range.query({ minX: -Infinity, maxX: Infinity, minY, maxY }).length > 0
       : minY <= range.maxY && maxY >= range.minY;
-  }) });
+  };
+  const selected: CurveSet = [];
+  for (const region of regions) {
+    if (!keep(region.outer)) continue;
+    if (!region.holes.length) selected.push(region);
+    else {
+      const holes = region.holes.filter(keep);
+      selected.push(holes.length === region.holes.length ? region : { outer: region.outer, holes });
+    }
+  }
+  return selected;
 }
 
 export type CopperPlan = {
@@ -37,9 +47,14 @@ export type CopperPlan = {
   localObstacles?: Candidates<CopperObstacle>;
   localTracks?: Candidates<Track>;
   higherWindows?: ReadonlyMap<string, BoxIndex>;
+  /** 同批次前序任务已通过工程校验的 ACTUAL 及其精确半径偏移。外部已有铜皮不参与交换。 */
+  upstreamOffsets?: WeakMap<CurveSet, Map<number, Float64Array>>;
+  exportOffsets?: { remaining: number; data: Map<string, Map<number, Float64Array>> };
   /** 层内并行预计算只匹配原始 ACTUAL 身份、离散精度和精确扩边半径。 */
   preparedHigher?: { actual: CurveSet; offsets: Map<number, Float64Array>; elapsed: number };
   frozenLayer?: boolean;
+  /** 只在层工作线程内借用本批次的空闲线程额度。 */
+  helpers?: Int32Array;
   /** 已解析的铜区级规则快照；不含数据库句柄或延迟解析器。 */
   ruleSnapshot?: Record<string, unknown>;
   limits?: { copperOut: CurveSet; routeOut: CurveSet; routeIn?: CurveSet };
@@ -58,6 +73,9 @@ export type CopperPlan = {
   /** KiCad 来源填充证明可占用的重叠优先级范围；只裁优先级 BASE，不直接发布。 */
   priorityPermit?: CurveSet;
   anchors?: CurveSet;
+  altium?: boolean;
+  /** 已按优先级完成、经过失连过滤的同网实际铜。不能作为细颈、热桥或 Full 的种子。 */
+  connectedCopper?: CurveSet;
   /** 未设置时保留全部，零删除全部失连岛，正数为失连岛保留面积下限（DBU²）。 */
   islandMinArea?: number;
   /** AD 按独立外环过滤，与接网状态和失连岛净面积策略相互独立。 */
@@ -79,6 +97,9 @@ export class CopperNativeRun {
   // 只标记本层已通过输出校验的直线铜岛；外部 ACTUAL 仍走完整输入规范化。
   private readonly checkedOutputs = new WeakSet<CurveSet>();
   private readonly actualBounds = new WeakMap<CurveSet, CurveBox>();
+  private readonly priorityInputs = new WeakMap<CurveSet, { source: CurveSet; box: CurveBox; key: string }>();
+  private readonly limitIds = new WeakMap<CurveSet, number>();
+  private nextLimitId = 0;
 
   private actualKey(actual: CurveSet, frozen: boolean) {
     // 工作线程内每个已完成 ACTUAL 只读，替换曲线集合时自然分配新身份。
@@ -277,10 +298,25 @@ export class CopperNativeRun {
       return windows.query({ minX: box.minX - margin, maxX: box.maxX + margin,
         minY: box.minY - margin, maxY: box.maxY + margin }).length > 0;
     };
+    let skippedVertices = 0;
+    const inBand = (regions: CurveSet) => {
+      if (pads.length) return regions;
+      const selected = higherScanBands(regions, bounds, guard);
+      const count = (set: CurveSet) => set.reduce((n, r) =>
+        n + r.outer.length + r.holes.reduce((v, h) => v + h.length, 0), 0);
+      skippedVertices += count(regions) - count(selected);
+      return selected;
+    };
     const copperOut = plan.limits?.copperOut ?? [];
     if (copperOut.length) {
-      blockers.push(...boolean.offset(copperOut, guard));
-      if (openingRadius) openedBlockers.push(...boolean.offset(copperOut, guard + openingRadius));
+      // 同一冻结层内，按禁铺几何身份和实际半径复用完整偏移，沿用材料缓存的容量限制。
+      let id = this.limitIds.get(copperOut);
+      if (plan.frozenLayer && id === undefined) this.limitIds.set(copperOut, id = ++this.nextLimitId);
+      const expand = (delta: number) => plan.frozenLayer
+        ? this.material("limits:" + id + ":" + delta, () => boolean.offset(copperOut, delta))
+        : boolean.offset(copperOut, delta);
+      blockers.push(...inBand(expand(guard)));
+      if (openingRadius) openedBlockers.push(...inBand(expand(guard + openingRadius)));
     }
     markExpansion("limits_ms");
     const obstacles = plan.localObstacles
@@ -288,13 +324,19 @@ export class CopperNativeRun {
       : plan.obstacles;
     for (const item of obstacles) {
       const gap = this.validateGap(item);
-      const source = check.normalize(item.curves);
-      const box = this.bounds(source.flatMap(region => region.outer));
+      // 冻结层的优先级占位可在多个下游铜区共享。每个真实几何身份仅规范化一次，
+      // 仍分别缓存各半径的扩边，许可窗口在本区独立扣除。
+      const frozen = item.priorityId && plan.frozenLayer;
+      const cached = frozen ? this.priorityInputs.get(item.curves) : undefined;
+      const source = cached?.source ?? check.normalize(item.curves);
+      const box = cached?.box ?? this.bounds(source.flatMap(region => region.outer));
+      const key = cached?.key ?? (frozen ? "priority:" + this.actualKey(item.curves, true) + ":" : undefined);
+      if (key && !cached) this.priorityInputs.set(item.curves, { source, box, key });
       if (!this.intersects(bounds, box, item.clearance + guard)) continue;
       const clearance = item.clearance + guard;
       // 各间距仍分别查展开缓存；全部命中时无需构造中间并集。
       boolean.withOffsetSource(source, () => {
-        const expand = (delta: number) => this.material(JSON.stringify(["offset", delta, source]),
+        const expand = (delta: number) => this.material(key ? key + delta : JSON.stringify(["offset", delta, source]),
           () => boolean.primitiveOffset(source, delta));
         if (!item.priorityId && nearHeat(box, gap)) {
           physicalBlockers.push(...expand(gap));
@@ -326,13 +368,14 @@ export class CopperNativeRun {
         () => this.clipper.stroke(track.edge, radius + openingRadius)));
     }
     markExpansion("tracks_ms");
-    const memo = { hits: 0, misses: 0, empty: 0, evictions: 0, skipped: 0, retained_bytes: this.higherBytes };
+    const memo = { hits: 0, transferred: 0, misses: 0, empty: 0, evictions: 0, skipped: 0, retained_bytes: this.higherBytes };
     for (const high of plan.higherCopper ?? []) {
       const gap = high.baseClearance ?? high.clearance;
       if (!Number.isSafeInteger(gap) || gap < 0 || gap > high.clearance) throw new Error("copper.priority_gap_range");
       if (!high.actual.length) { memo.empty++; continue; }
       // 只对本层已校验的直线 ACTUAL 粗筛。计入开运算和构造余量，闭界相切仍完整展开。
-      const checked = plan.frozenLayer && this.checkedOutputs.has(high.actual);
+      const upstream = boolean.curveError === CLIP_CHORD_DBU ? plan.upstreamOffsets?.get(high.actual) : undefined;
+      const checked = plan.frozenLayer && (this.checkedOutputs.has(high.actual) || !!upstream);
       if (checked) {
         let box = this.actualBounds.get(high.actual);
         if (!box) {
@@ -352,13 +395,15 @@ export class CopperNativeRun {
           this.higherOffsets.delete(key);
           this.higherOffsets.set(key, hit);
           // 冻结层内多次使用的小偏移共用已解包的几何，仍按原顺序提交全部高区。
-          return plan.frozenLayer && hit.data.byteLength <= 128 * 1024
+          return plan.frozenLayer && hit.data.byteLength <= 512 * 1024
             ? this.material("higher:" + key, () => unpackOffset(hit.data)) : unpackOffset(hit.data);
         }
-        memo.misses++;
         // 外扩时孔只会内缩。缓存按本层全部下游铜区筛选，不能限于首个查询者。
         const windows = checked && delta > 0 && plan.higherWindows?.get(high.id);
-        const packed = checked && prepared?.actual === high.actual ? prepared.offsets.get(delta) : undefined;
+        const transferred = checked ? upstream?.get(delta) : undefined;
+        if (transferred) { memo.hits++; memo.transferred++; }
+        else memo.misses++;
+        const packed = transferred ?? (checked && prepared?.actual === high.actual ? prepared.offsets.get(delta) : undefined);
         const input = !packed && windows ? higherScanBands(high.actual, windows, delta + guard) : high.actual;
         const curves = packed ? unpackOffset(packed) :
           delta > 0 && checked ? boolean.growRegions(input, delta) : boolean.offset(input, delta);
@@ -374,12 +419,20 @@ export class CopperNativeRun {
         }
         this.higherOffsets.set(key, { data, bytes });
         this.higherBytes += bytes;
+        // 仅前序分组导出。两端采用全层的同一份消费窗口，交接时按验证过的 ACTUAL 身份重新绑定。
+        const exchange = plan.exportOffsets;
+        if (checked && exchange && bytes <= exchange.remaining && boolean.curveError === CLIP_CHORD_DBU) {
+          const saved = exchange.data.get(high.id) ?? new Map<number, Float64Array>();
+          saved.set(delta, data);
+          exchange.data.set(high.id, saved);
+          exchange.remaining -= bytes;
+        }
         return curves;
       };
-      // 缓存保留全层共用的偏移。当前铜区只取扫描高度可能相交的完整孔，不改缓存。
+      // 缓存保留全层共用的偏移。当前铜区只取扫描高度可能相交的完整岛和孔，不改缓存。
       const expand = (delta: number) => {
         const regions = expanded(delta);
-        return checked && !pads.length ? higherScanBands(regions, bounds, guard) : regions;
+        return checked ? inBand(regions) : regions;
       };
       boolean.withOffsetSource(high.actual, () => {
         if (pads.length) physicalBlockers.push(...expand(gap));
@@ -399,13 +452,14 @@ export class CopperNativeRun {
     stamp("expand_ms");
     expansion.higher_actual_ms += precomputed;
     stages.expand_ms += precomputed;
+    const contacts = (plan.contacts ?? []).filter(c => c.connection.pattern === "full");
     const ordinary = new OrdinaryCopper(boolean, { safe: current, eroded: erodedBase,
+      cacheRecovery: contacts.length >= 64 && blockers.length >= 2000,
       neckAnchors: plan.altiumRemoveNecks && openingRadius ? plan.anchors ?? [] : undefined,
       meetsArea: plan.minPolygonArea === undefined ? undefined : ring => this.ringArea(ring) >= plan.minPolygonArea!,
       blockers, openedBlockers, thermalOpenings, narrowSource, radius: openingRadius, guard });
-    // 首轮完整发布；大量失连时用局部增量判定级联，再回到独立完整审核。
+    // 大量失连时先用局部材料判定级联，再回到独立完整发布和审核。
     // 拒绝集合单调增长，失连对象只追加一次，禁止从上轮裁剪结果继续偏移。
-    const contacts = (plan.contacts ?? []).filter(c => c.connection.pattern === "full");
     // 大量直连走线常有级联失连，首轮即建立分环恢复缓存，临时材料不直接发布。
     const trackCount = contacts.filter(c => c.kind === "track").length;
     const seedRings = trackCount > 256;
@@ -414,14 +468,30 @@ export class CopperNativeRun {
     let tracksOnly = canUseEnvelope &&
       trackCount >= 24 && contacts.length - trackCount <= (seedRings ? 256 : 128);
     const envelope = (seedRings || trackCount >= 16 && blockers.length >= 512) && canUseEnvelope;
-    const externalOnly = !trackCount && contacts.length >= 64 && !pads.length && canUseEnvelope;
+    const padPrefilter = !trackCount && !pads.length && canUseEnvelope &&
+      (contacts.length >= 64 || contacts.length > 0 && blockers.length >= 256);
     const init = performance.now();
-    const full = new FullContact(plan.contacts ?? [], plan.base, boolean, plan.preserveNarrowSource === true);
+    const full = new FullContact(plan.contacts ?? [], plan.base, boolean, plan.preserveNarrowSource === true,
+      plan.altium ? copperOut : undefined);
     const initialize_ms = performance.now() - init;
     let candidates: Set<CopperContact> | undefined;
     const prepareEnvelope = () => ordinary.trackEnvelope((base, cuts) => candidates = full.candidates(base, cuts, tracksOnly));
-    current = externalOnly ? ordinary.externalEnvelope(full.externalPads()) :
-      tracksOnly || envelope ? prepareEnvelope() : seedRings ? ordinary.material() : ordinary.publish();
+    // 大面积直连层没有区外焊盘时，原预筛为空。仅对少量内部候选进行局部试算。
+    // 命中后把避让加入首次完整求差。没有把握时按原流程先完整发布再审核。
+    const external = padPrefilter ? full.externalPads() : [];
+    let internal: CurveSet | undefined;
+    if (padPrefilter && !external.length && blockers.length >= 1500) {
+      const pending = full.candidates(erodedBase, openedBlockers, false);
+      if (pending.size && pending.size <= 64 && [...pending].every(o => o.kind === "via" &&
+          o.center && Number.isSafeInteger(o.baseClearance) && o.baseClearance! > 2 * guard && o.baseClearance! <= o.clearance)) {
+        const { restored, copper } = ordinary.viaEnvelope(pending);
+        const verified = full.interiorVias(pending, restored, copper);
+        if (verified?.size) { candidates = verified; internal = copper; }
+      }
+    }
+    const padTrial = padPrefilter && (contacts.length >= 64 || external.length > 0 || !!internal);
+    current = padTrial ? internal ?? ordinary.externalEnvelope(external) :
+      tracksOnly || envelope ? prepareEnvelope() : seedRings ? ordinary.material() : ordinary.publish(plan.helpers);
     stamp("opening_ms");
     // 初始化前移以取得区外焊盘，但计时仍归属 Full 阶段。
     stages.opening_ms -= initialize_ms;
@@ -430,7 +500,9 @@ export class CopperNativeRun {
       scan_ms: 0, rejected_expand_ms: 0, ordinary_rebuild_ms: 0, publication_ms: 0, final_scan_ms: 0 };
     const isolation = nominalIsolation.length ? new IsolationCheck(nominalIsolation) : undefined;
     let auditPlane: CurveSet;
-    let incremental = tracksOnly || envelope || seedRings || externalOnly;
+    let incremental = tracksOnly || envelope || seedRings || padTrial;
+    full.calls.publications = incremental ? 0 : 1;
+    full.calls.skipped_blocker_vertices = skippedVertices;
     for (;;) {
       const start = performance.now();
       const skip = isolation?.disjoint(current);
@@ -438,7 +510,8 @@ export class CopperNativeRun {
       const scan = performance.now();
       fullStages.contact_plane_ms += scan - start;
       const missing = full.scan(auditPlane, !incremental, incremental && tracksOnly, {
-        externalOnly, candidates, gapMaterial: envelope ? object => ordinary.gapMaterial(object, auditPlane) : undefined,
+        externalOnly: padTrial && !internal, candidates,
+        gapMaterial: envelope ? object => ordinary.gapMaterial(object, auditPlane) : undefined,
       });
       const scanned = performance.now();
       if (!incremental && !missing.length) {
@@ -447,11 +520,30 @@ export class CopperNativeRun {
         break;
       }
       fullStages.scan_ms += scanned - scan;
+      if (incremental && internal) full.calls.local_via_rejections = missing.length;
       if (full.rounds > contacts.length) throw new Error("copper.full_audit_nonconvergent");
-      if (missing.length) ordinary.append(missing);
+      let changed = false;
+      if (missing.length) {
+        // Full 仍记录所有失连对象。仅跳过最大扩边后仍在整个铜区扫描带之外的来源。
+        // 同高度的远端对象可能改变 Clipper 的扫描线及交点取整，不能按 X 排除。
+        const relevant = missing.filter(object => {
+          const margin = object.clearance + guard + openingRadius + 2 * boolean.curveError + 4;
+          return object.body.some(region => {
+            const box = this.bounds(region.outer);
+            return box.minY <= bounds.maxY + margin && box.maxY >= bounds.minY - margin;
+          });
+        });
+        full.calls.skipped_offset_sources = (full.calls.skipped_offset_sources ?? 0) + missing.length - relevant.length;
+        if (relevant.length) { ordinary.append(relevant); changed = true; }
+      }
       const rebuild = performance.now();
       fullStages.rejected_expand_ms += rebuild - scanned;
-      incremental = incremental && !externalOnly && (envelope ? missing.length > 0 && full.rounds < 3 :
+      // 预筛材料不能直接发布。若已有完整结果且此次拒绝未带来新障碍，仅重新全量审核。
+      if (!incremental && !changed) {
+        full.calls.unchanged_publications = (full.calls.unchanged_publications ?? 0) + 1;
+        continue;
+      }
+      incremental = incremental && !padTrial && (envelope ? missing.length > 0 && full.rounds < 3 :
         missing.length > 32 && full.rounds < 2);
       if (incremental) {
         // 大量走线级联失连时，第二轮同时检查焊盘，避免完整发布后才发现遗漏。
@@ -459,7 +551,8 @@ export class CopperNativeRun {
         current = tracksOnly || envelope ? prepareEnvelope() : ordinary.material();
         fullStages.ordinary_rebuild_ms += performance.now() - rebuild;
       } else {
-        current = ordinary.publish();
+        current = ordinary.publish(plan.helpers);
+        full.calls.publications++;
         fullStages.publication_ms += performance.now() - rebuild;
       }
     }
@@ -471,6 +564,7 @@ export class CopperNativeRun {
     full.calls.audit_without_rebuild = full.rounds === 0 ? 1 : 0;
     full.calls.early_publication = full.rounds ? 1 : 0;
     const components = ordinary.report();
+    full.calls.parallel_difference_hits = ordinary.parallelHits;
     // 身份命中属于环复用子集，初始差集命中按两个材料域独立计数。
     full.calls.restored_island_hits = components.islandHits;
     full.calls.ordinary_identity_hits = components.identityHits;
@@ -544,9 +638,29 @@ export class CopperNativeRun {
     const regions = diagnose ? this.islandConnectivity(
       published, [...(plan.anchors ?? []), ...generated.roots]) : undefined;
     const threshold = plan.islandMinArea;
+    // 只查询仍需判断的铜岛，避免给大量已连接的小区重复合并整张电源层。
+    if (threshold === 0 && plan.connectedCopper?.length && regions?.some(r => !r.connected)) {
+      const intersect = boolean.localIntersection();
+      const peers = plan.connectedCopper.map(r => ({ r, box: this.math.ringBox(r.outer) }));
+      for (const region of regions) {
+        if (region.connected) continue;
+        const island = published[region.index], box = this.math.ringBox(island.outer);
+        region.connected = peers.some(p => this.math.overlap(p.box, box) && intersect([island], [p.r]).length > 0);
+      }
+    }
     const curves = !filter ? published : published.filter((region, index) => {
       // AD 过滤也作用于已连接的小块，外环不扣孔。原有失连岛策略仍按净面积计算。
-      if (plan.minPolygonArea !== undefined && this.ringArea(region.outer) < plan.minPolygonArea) return false;
+      if (plan.minPolygonArea !== undefined && this.ringArea(region.outer) < plan.minPolygonArea) {
+        // AD 完整矩形恰好达到门槛时，构造内收与圆角不应使其降级。只比较资格，
+        // 发布仍用经检查的真实铜形。任何避让、板边裁切或分裂都不能借用原矩形面积。
+        if (!plan.altium || !regions![index].connected || published.length !== 1 || region.holes.length ||
+            sourceBase.length !== 1 || sourceBase[0].holes.length || sourceBase[0].outer.length !== 4 ||
+            !sourceBase[0].outer.every(e => !e.center && (e.a.x === e.b.x || e.a.y === e.b.y)) ||
+            this.ringArea(sourceBase[0].outer) < plan.minPolygonArea ||
+            boolean.run("difference", sourceBase, allowed).length) return false;
+        const uncut = openingRadius ? boolean.run("intersection", boolean.growRegions(erodedBase, openingRadius), safeBase) : safeBase;
+        if (uncut.length !== 1 || boolean.run("difference", uncut, published).length) return false;
+      }
       if (threshold === undefined || regions![index].connected) return true;
       return threshold > 0 && this.ringArea(region.outer) - region.holes.reduce((s, h) => s + this.ringArea(h), 0) >= threshold;
     });

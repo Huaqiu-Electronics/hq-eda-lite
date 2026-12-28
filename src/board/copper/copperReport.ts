@@ -1,6 +1,6 @@
 /** 铺铜诊断纯值合同；时间单位毫秒，几何长度单位 DBU。 */
 export type CopperReport = {
-  /** 同层所有铜区共用此诊断，不能跨铜区累加。input 含线程启动，output 含消息等待。 */
+  /** 同一层任务组内铜区共用此诊断，不能跨铜区累加。input 含线程启动，output 含消息等待。 */
   layer_timing_ms?: { queued: number; input: number; init: number; compute: number; output: number };
   separated_contacts?: number; obstacle_candidates?: number; obstacle_total?: number;
   ok: boolean; offset_mode: string; material_representation: string; chord_error_dbu: number;
@@ -23,7 +23,7 @@ export type CopperReport = {
   ordinary_timing_ms?: Record<string, number>;
   /** 障碍扩边的连续子阶段，均已包含在 expand_ms 内。 */
   expand_timing_ms?: Record<string, number>;
-  higher_offset_cache?: { hits: number; misses: number; empty: number; evictions: number; skipped: number; retained_bytes: number };
+  higher_offset_cache?: { hits: number; transferred?: number; misses: number; empty: number; evictions: number; skipped: number; retained_bytes: number };
   /** 几何适配器各阶段累计毫秒及跨 JS/WASM 边界的顶点数，已包含在外层耗时。 */
   wasm_profile?: ReturnType<typeof import("../../geometry/clipRegionBool").newClipProfile>;
   /** Full阶段墙钟分解及其内部谓词成本；scan_ms包含predicate时间，不可重复相加。 */

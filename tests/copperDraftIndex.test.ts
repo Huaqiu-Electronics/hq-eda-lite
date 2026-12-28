@@ -2,6 +2,54 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { SqliteBoard } from "../src/board/sqliteBoard";
+import { openHqpcbxText } from "../orm/openHqpcbxProject";
+import { HqpcbxTable } from "../orm/hqpcbxTable";
+import { readFileSync } from "node:fs";
+
+test("initial bulk load preserves SQLite coercion, 64-bit IDs, blob spelling and subsequent edits", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    const rows = Array.from({ length: 300 }, (_, i) =>
+      [String(9007199254740993n + BigInt(i)), i % 2 ? "01" : "3.5", "1.00", "A\\|B", "\\bAQI= "].join("|"));
+    rows[0] = "42||-0.000|plain";
+    const make = (name: string) => new HqpcbxTable(db, name,
+      "begin:" + name + "|id:INTEGER:-1|value:INTEGER:0|angle:REAL:0.0|label:TEXT:''|data:BLOB:", rows);
+    const fast = make("fast"), slow = make("slow");
+    const a = fast.loadInitial(db, rows), b = slow.write([], [], rows);
+    assert.deepEqual(a, b);
+    assert.deepEqual(fast.rows(a), slow.rows(b));
+    assert.deepEqual(fast.lines(a), rows);
+    db.exec("UPDATE fast SET angle=2.25 WHERE id=42; UPDATE slow SET angle=2.25 WHERE id=42");
+    assert.deepEqual(fast.lines(a), slow.lines(b));
+  } finally { db.close(); }
+});
+
+test("area reads use ordered parent indexes on opened projects and editable drafts", () => {
+  const text = readFileSync("samples/copper_solid_compare.hqpcbx", "utf8");
+  const db = new DatabaseSync(":memory:");
+  const project = openHqpcbxText(text).database!;
+  try {
+    const draft = new SqliteBoard(db, text);
+    for (const connection of [db, project]) for (const [table, parent] of [
+      ["area_figure_contour", "area_figure_id"], ["area_figure_segment", "contour_id"],
+    ]) {
+      const sql = `SELECT * FROM ${table} WHERE ${parent} = ? ORDER BY seq_no, id`;
+      const plan = connection.prepare("EXPLAIN QUERY PLAN " + sql).all("1").map(r => r.detail).join(" ");
+      assert.match(plan, /SEARCH .* USING INDEX idx_area_/);
+      assert.doesNotMatch(plan, /TEMP B-TREE/);
+    }
+    assert.equal(draft.exportText(), text);
+  } finally { db.close(); project.close(); }
+});
+
+test("partial area sections do not require index columns", () => {
+  const text = "begin:area_figure_contour|id:INTEGER:-1|area_figure_id:INTEGER:0\n1|2\nend:area_figure_contour";
+  const db = new DatabaseSync(":memory:");
+  try {
+    assert.equal(new SqliteBoard(db, text).exportText(), text);
+    assert.equal(db.prepare("PRAGMA index_list(area_figure_contour)").all().length, 0);
+  } finally { db.close(); }
+});
 
 test("draft contour reads use the segment index without changing interchange order", () => {
   // 故意打乱行序并设置同序号，分别检查 SQL 稳定排序和文本原序。
