@@ -1762,6 +1762,11 @@ async function main() {
     svg.id = 'pcb-drc-marks'
     svg.setAttribute('aria-hidden', 'true')
     svg.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3;overflow:hidden;display:none'
+    const highlights = document.createElementNS(SVG_NS, 'g')
+    highlights.id = 'pcb-drc-highlights'
+    const markers = document.createElementNS(SVG_NS, 'g')
+    markers.id = 'pcb-drc-markers'
+    svg.append(highlights, markers)
     host.appendChild(svg)
     drc.svg = svg
     return svg
@@ -1809,7 +1814,8 @@ async function main() {
       out += `<circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="${r}" fill="${sel ? 'rgba(255,212,0,0.18)' : 'rgba(231,76,60,0.12)'}" stroke="${col}" stroke-width="${sw}"/>`
       out += `<path d="M${(mx - r - 3).toFixed(1)} ${my.toFixed(1)}H${(mx + r + 3).toFixed(1)}M${mx.toFixed(1)} ${(my - r - 3).toFixed(1)}V${(my + r + 3).toFixed(1)}" stroke="${col}" stroke-width="1"/>`
     })
-    svg.innerHTML = out
+    svg.querySelector('#pcb-drc-markers').innerHTML = out
+    renderDrcHighlight()
     svg.style.display = 'block'
   }
 
@@ -1828,32 +1834,198 @@ async function main() {
     }
   }
 
-  /** 选中 DRC 行对应的铜皮/导体，画布高亮。 */
-  function highlightDrcRow(row) {
-    if (!row || !scene) return
-    const keys = new Set()
-    const hits = []
-    const wantCopper = (id) => {
-      const want = String(id || '')
-      if (!want) return
-      ;(scene.coppers || []).forEach((c, i) => {
-        if (c.hole) return
-        if (String(c.pour_id || '') !== want && String(c.region_id || '') !== want && String(c.id || '') !== want) return
-        const key = `copper:${i}`
-        if (keys.has(key)) return
-        keys.add(key)
-        hits.push({
-          kind: '面',
-          key,
-          net: c.net || '',
-          layer_id: c.layer_id,
-          objectId: c.pour_id || c.id,
-        })
-      })
+  const drcHighlightCache = new WeakMap()
+
+  function drcNumber(v) {
+    return String(Math.round(Number(v) * 1e6) / 1e6)
+  }
+
+  function drcRingPath(ring) {
+    if (!ring || ring.length < 3) return ''
+    return ring.map((p, i) => `${i ? 'L' : 'M'}${drcNumber(p[0])} ${drcNumber(p[1])}`).join('') + 'Z'
+  }
+
+  function drcCapsulePath(p) {
+    const r = Math.max(0, Number(p.r) || 0)
+    const n = drcNumber
+    const dx = p.bx - p.ax
+    const dy = p.by - p.ay
+    const len = Math.hypot(dx, dy)
+    if (len < 1e-9) {
+      return `M${n(p.ax - r)} ${n(p.ay)}A${n(r)} ${n(r)} 0 1 0 ${n(p.ax + r)} ${n(p.ay)}A${n(r)} ${n(r)} 0 1 0 ${n(p.ax - r)} ${n(p.ay)}Z`
     }
-    if (row.objectTypeA === 'Copper') wantCopper(row.objectIdA)
-    if (row.objectTypeB === 'Copper') wantCopper(row.objectIdB)
-    if (keys.size) applySelection(keys, hits)
+    const nx = (-dy / len) * r
+    const ny = (dx / len) * r
+    return `M${n(p.ax + nx)} ${n(p.ay + ny)}L${n(p.bx + nx)} ${n(p.by + ny)}` +
+      `A${n(r)} ${n(r)} 0 0 0 ${n(p.bx - nx)} ${n(p.by - ny)}` +
+      `L${n(p.ax - nx)} ${n(p.ay - ny)}` +
+      `A${n(r)} ${n(r)} 0 0 0 ${n(p.ax + nx)} ${n(p.ay + ny)}Z`
+  }
+
+  function buildDrcHighlight(objects) {
+    const group = ensureDrcSvg()?.querySelector('#pcb-drc-highlights')
+    if (!group) return
+    const prepared = objects.filter((o) => o.parts && o.parts.length).map((obj) => {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+      const add = (x, y, r = 0) => {
+        minX = Math.min(minX, x - r)
+        minY = Math.min(minY, y - r)
+        maxX = Math.max(maxX, x + r)
+        maxY = Math.max(maxY, y + r)
+      }
+      const paths = []
+      for (const p of obj.parts) {
+        if (p.t === 'cap') {
+          add(p.ax, p.ay, p.r)
+          add(p.bx, p.by, p.r)
+          paths.push({ d: drcCapsulePath(p), poly: false })
+        } else if (p.t === 'poly') {
+          for (const ring of [...(p.rings || []), ...(p.holes || [])]) {
+            for (const pt of ring) add(pt[0], pt[1])
+          }
+          paths.push({
+            d: [...(p.rings || []), ...(p.holes || [])].map(drcRingPath).join(''),
+            poly: true,
+            part: p,
+          })
+        }
+      }
+      return { obj, paths, minX, minY, maxX, maxY, area: (maxX - minX) * (maxY - minY) }
+    })
+    // 大面积对象先绘制，避免遮住另一个较小的对象。
+    prepared.sort((a, b) => b.area - a.area)
+
+    let defs = ''
+    let body = ''
+    for (const item of prepared) {
+      const side = item.obj.side === 'B' ? 'B' : 'A'
+      const color = side === 'A' ? '#ff4df0' : '#00e5ff'
+      const pattern = `pcb-drc-grid-${side}`
+      const mask = `pcb-drc-mask-${side}`
+      const outside = `pcb-drc-outside-${side}`
+      const n = drcNumber
+      const pad = 0.001
+      const box = `x="${n(item.minX - pad)}" y="${n(item.minY - pad)}" width="${n(Math.max(0, item.maxX - item.minX) + pad * 2)}" height="${n(Math.max(0, item.maxY - item.minY) + pad * 2)}"`
+
+      let shapes = ''
+      let inverseShapes = ''
+      let outlines = ''
+      item.paths.forEach((p, i) => {
+        const pathId = `pcb-drc-path-${side}-${i}`
+        defs += `<path id="${pathId}" d="${p.d}"/>`
+        outlines += `<use class="pcb-drc-outline" href="#${pathId}" fill="none" stroke="${color}" stroke-width="${3 / view.scale}" stroke-linejoin="round"/>`
+        if (p.poly && p.part.rings.length > 1) {
+          const sub = `pcb-drc-sub-${side}-${i}`
+          const holes = (p.part.holes || []).map(drcRingPath).join('')
+          defs += `<mask id="${sub}" maskUnits="userSpaceOnUse" ${box}>` +
+            p.part.rings.map((r) => `<path d="${drcRingPath(r)}" fill="white" fill-rule="evenodd"/>`).join('') +
+            (holes ? `<path d="${holes}" fill="black" fill-rule="evenodd"/>` : '') +
+            `</mask>`
+          shapes += `<rect ${box} fill="white" mask="url(#${sub})"/>`
+          inverseShapes += `<rect ${box} fill="black" mask="url(#${sub})"/>`
+        } else {
+          shapes += `<use href="#${pathId}" fill="white" fill-rule="evenodd"/>`
+          inverseShapes += `<use href="#${pathId}" fill="black" fill-rule="evenodd"/>`
+        }
+      })
+      defs += `<pattern id="${pattern}" patternUnits="userSpaceOnUse" width="6" height="6">` +
+        `<rect width="6" height="6" fill="${color}" fill-opacity="0.12"/>` +
+        `<path d="M0 3H6M3 0V6" fill="none" stroke="${color}" stroke-width="1.25" stroke-opacity="0.65"/>` +
+        `</pattern>` +
+        `<mask id="${mask}" class="pcb-drc-viewport" maskUnits="userSpaceOnUse"><g class="pcb-drc-world">${shapes}</g></mask>` +
+        `<mask id="${outside}" class="pcb-drc-viewport" maskUnits="userSpaceOnUse"><rect class="pcb-drc-viewport" fill="white"/><g class="pcb-drc-world">${inverseShapes}</g></mask>`
+      body += `<g data-drc-side="${side}" data-drc-type="${escHtml(item.obj.type)}">` +
+        `<rect class="pcb-drc-viewport" fill="url(#${pattern})" mask="url(#${mask})"/>` +
+        `<g mask="url(#${outside})" opacity="0.85"><g class="pcb-drc-world">${outlines}</g></g>` +
+        `</g>`
+    }
+    group.innerHTML = prepared.length ? `<defs>${defs}</defs>${body}` : ''
+  }
+
+  function renderDrcHighlight() {
+    const group = drc.svg?.querySelector('#pcb-drc-highlights')
+    if (!group) return
+    const row = drc.rows[drc.sel]
+    const h = drc.highlight
+    if (!row || !h || h.row !== row || !drcRowMatchesFilters(row) || layerOn[row.layerId] === false) {
+      group.style.display = 'none'
+      return
+    }
+    if (group._drcHighlight !== h) {
+      buildDrcHighlight(h.objects)
+      group._drcHighlight = h
+    }
+    const b = scene?.bounds
+    if (!b || !(view.scale > 0)) {
+      group.style.display = 'none'
+      return
+    }
+    const a = viewMirror ? -view.scale : view.scale
+    const d = -view.scale
+    const e = viewMirror ? canvas.clientWidth - view.ox + b.min_x * view.scale : view.ox - b.min_x * view.scale
+    const f = view.oy + b.max_y * view.scale
+    const transform = `matrix(${a} 0 0 ${d} ${e} ${f})`
+    group.querySelectorAll('.pcb-drc-world').forEach((g) => g.setAttribute('transform', transform))
+    group.querySelectorAll('.pcb-drc-outline').forEach((el) => el.setAttribute('stroke-width', String(3 / view.scale)))
+    group.querySelectorAll('.pcb-drc-viewport').forEach((el) => {
+      el.setAttribute('x', '0')
+      el.setAttribute('y', '0')
+      el.setAttribute('width', String(canvas.clientWidth))
+      el.setAttribute('height', String(canvas.clientHeight))
+    })
+    group.style.display = ''
+  }
+
+  /** 选中 DRC 行，获取并高亮该违例涉及的两个对象。 */
+  async function highlightDrcRow(row) {
+    const token = (drc.highlightToken || 0) + 1
+    drc.highlightToken = token
+    drc.highlight = null
+    if (!row || !scene) {
+      schedulePaint()
+      return
+    }
+    if (selectedKeys.size) applySelection(new Set(), [])
+    const meta = drc.meta
+    const cached = drcHighlightCache.get(row)
+    if (cached) {
+      drc.highlight = { row, objects: cached }
+      schedulePaint()
+      return
+    }
+    schedulePaint()
+    try {
+      const res = await fetch('/api/pcb/drc/highlight?' + drcApiQuery(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          highlightId: meta?.highlightId || '',
+          row: {
+            type: row.type,
+            layerId: row.layerId,
+            objectTypeA: row.objectTypeA,
+            objectIdA: row.objectIdA,
+            objectTypeB: row.objectTypeB,
+            objectIdB: row.objectIdB,
+          },
+        }),
+      })
+      const j = await res.json().catch(() => null)
+      if (!res.ok || !j || j.ok === false) throw new Error((j && (j.error || j.message)) || 'HTTP ' + res.status)
+      const objects = Array.isArray(j.objects) ? j.objects : []
+      drcHighlightCache.set(row, objects)
+      if (meta && j.highlightId) meta.highlightId = j.highlightId
+      if (token !== drc.highlightToken || drc.rows[drc.sel] !== row) return
+      drc.highlight = { row, objects }
+      if (objects.some((o) => !o.parts?.length)) {
+        setStatus(lang === 'en' ? 'Some DRC object geometry is unavailable' : '部分 DRC 对象无法获取几何图形')
+      }
+      schedulePaint()
+    } catch (e) {
+      if (token !== drc.highlightToken) return
+      console.warn('[boot] DRC highlight', e)
+      setStatus((lang === 'en' ? 'DRC highlight failed: ' : 'DRC 高亮失败：') + String(e?.message || e))
+    }
   }
 
   function selectDrcRow(i, focus) {
@@ -1881,6 +2053,8 @@ async function main() {
     drc.meta = null
     drc.error = ''
     drc.sel = -1
+    drc.highlight = null
+    drc.highlightToken = (drc.highlightToken || 0) + 1
     closeDrcDialog()
     schedulePaint()
     setStatus(lang === 'en' ? 'DRC marks cleared' : '已清除 DRC 标记')
@@ -1918,9 +2092,16 @@ async function main() {
     return label ? 'name:' + label : ''
   }
 
+  function drcObjectLabel(row) {
+    if (row.objectTypeA) {
+      return [row.objectTypeA, row.objectTypeB].filter(Boolean).join(' / ')
+    }
+    return String(row.object ?? '').replace(/:-?\d+(?=\s*\/|$)/g, '')
+  }
+
   const DRC_COL_FILTERS = [
     { idx: 1, key: 'type', value: (r) => String(r.type ?? '') },
-    { idx: 2, key: 'object', value: (r) => String(r.object ?? '') },
+    { idx: 2, key: 'object', value: (r) => drcObjectLabel(r) },
     { idx: 3, key: 'netA', value: (r) => String(r.netA ?? '') },
     { idx: 4, key: 'netB', value: (r) => String(r.netB ?? '') },
     { idx: 7, key: 'layer', value: (r) => drcLayerFilterKey(r), label: (r) => drcRowLayerLabel(r) || String(r.layer ?? '') },
@@ -2270,7 +2451,7 @@ async function main() {
       '</tr></thead><tbody>'
     for (const { row: r, i } of visible) {
       const cells = [
-        i + 1, r.type, r.object, r.netA, r.netB, r.refDesA, r.refDesB, drcRowLayerLabel(r) || r.layer, r.actualValue, r.ruleValue, r.level, r.coordinate, r.status,
+        i + 1, r.type, drcObjectLabel(r), r.netA, r.netB, r.refDesA, r.refDesB, drcRowLayerLabel(r) || r.layer, r.actualValue, r.ruleValue, r.level, r.coordinate, r.status,
       ]
       html +=
         `<tr data-i="${i}"${i === drc.sel ? ' class="sel"' : ''}>` +
@@ -2419,7 +2600,7 @@ async function main() {
       const res = await fetch('/api/pcb/drc/run?' + drcApiQuery(), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ highlight: true }),
       })
       let j = null
       let raw = ''

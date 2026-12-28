@@ -170,6 +170,23 @@ function padShape(p, isKicad) {
     const b = tf(0, (h - w) / 2);
     return capShape(a.x, a.y, b.x, b.y, w / 2);
   }
+  if (shape === "octagon" || shape === "octagonal") {
+    // 与 Gerber 导出一致：先在局部坐标中对四角做等长切角，再旋转到板坐标。
+    const hw = w / 2;
+    const hh = h / 2;
+    const cut = Math.min(hw, hh) / 2;
+    const octTf = padTransform(p, !p.isFpt);
+    return polyShape([[
+      [-hw + cut, -hh],
+      [hw - cut, -hh],
+      [hw, -hh + cut],
+      [hw, hh - cut],
+      [hw - cut, hh],
+      [-hw + cut, hh],
+      [-hw, hh - cut],
+      [-hw, -hh + cut],
+    ].map(([x, y]) => octTf(x, y))]);
+  }
   if (shape === "rounded_rectangle" || shape === "roundrect") {
     const r = Math.max(0, Math.min(num(p.radius), w / 2, h / 2));
     if (r > 0) {

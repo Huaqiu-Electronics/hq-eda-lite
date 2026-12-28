@@ -38,6 +38,7 @@ import { applyAdditionalRules, readAdditionalRules, type AdditionalRuleSection }
 import { applyConstraintChanges, readConstraintSnapshot } from "../service/constraintSnapshots";
 import { readConstraintParts, readObjectRule, readRuleAreas } from "../service/constraintReadViews";
 import { runDrcAll } from "../service/drc/DrcRunner";
+import * as drcHighlight from "../service/drc/drcHighlight";
 import { DrcSettingsService } from "../service/drc/DrcSettingsService";
 import { copperCreateOptions, createSolidCopper } from "../service/copper/create";
 import { CopperBatch } from "../service/copper/batch";
@@ -586,6 +587,7 @@ class LiteServer {
     if (p === "/api/pcb/constraints") return this.handleConstraintSnapshot(req, res, u);
     if (p === "/api/pcb/rules/object") return this.handleObjectRule(req, res, u);
     if (p === "/api/pcb/drc/run") return void this.handleDrcRun(req, res, u);
+    if (p === "/api/pcb/drc/highlight") return void this.handleDrcHighlight(req, res, u);
     if (p === "/api/pcb/drc/settings") return void this.handleDrcSettings(req, res, u);
     if (p === "/api/pcb/gerber") return this.handlePcbGerber(req, res, u);
     if (p === "/api/pcb/png") return this.handlePcbPng(req, res, u);
@@ -1906,18 +1908,57 @@ class LiteServer {
         throw boardError(403, "DRC 仅支持 .hqpcbx 工程会话");
       const svc = this.drcSettingsOf(session);
       let drcSettings = svc.toJSON();
+      let wantHighlight = false;
       if (req.method === "POST") {
-        const body = (await readJSON(req)) as { settings?: unknown; save?: unknown } | null;
+        const body = (await readJSON(req)) as { settings?: unknown; save?: unknown; highlight?: unknown } | null;
+        wantHighlight = body?.highlight === true;
         if (body?.settings) {
           const saved = svc.saveRuleJson(body.settings as string | object);
           if (!saved.ok) throw boardError(400, ("error" in saved ? saved.error : "") || "DRC settings invalid");
           drcSettings = svc.toJSON();
         }
       }
+      let highlightId: string | undefined;
       const result = this.sessions!.documents.readDatabase(board, (db) =>
-        runDrcAll(db, { drcSettings }),
+        runDrcAll(db, {
+          drcSettings,
+          ...(wantHighlight ? {
+            onGeometry: (items: any[], rows: any[]) => {
+              highlightId = drcHighlight.saveSnapshot(sid, board, drcHighlight.createSnapshot(items, rows));
+            },
+          } : {}),
+        }),
       );
-      writeJSON(res, { ...result, session: sid, settings: drcSettings });
+      writeJSON(res, { ...result, session: sid, settings: drcSettings, ...(highlightId ? { highlightId } : {}) });
+    } catch (error) {
+      this.writeBoardError(res, error);
+    }
+  }
+
+  /** 返回选中 DRC 条目中两个对象的几何，用于画布高亮。 */
+  private async handleDrcHighlight(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+    if (req.method !== "POST") {
+      writeJSON(res, { ok: false, error: "method not allowed" }, 405);
+      return;
+    }
+    try {
+      const { sid, board } = this.resolveDrcSession(url);
+      if (path.extname(board).toLowerCase() !== ".hqpcbx")
+        throw boardError(403, "DRC 仅支持 .hqpcbx 工程会话");
+      const body = (await readJSON(req)) as { highlightId?: string; row?: Record<string, any> } | null;
+      const row = body?.row;
+      if (!row || typeof row !== "object") throw boardError(400, "row is required");
+      let highlightId = body?.highlightId;
+      let snapshot = drcHighlight.getSnapshot(highlightId, sid, board);
+      if (!snapshot) {
+        snapshot = drcHighlight.createSnapshot([], []);
+        highlightId = drcHighlight.saveSnapshot(sid, board, snapshot);
+      }
+      const current = snapshot;
+      const objects = drcHighlight.needsDatabase(current, row)
+        ? this.sessions!.documents.readDatabase(board, (db) => drcHighlight.highlightObjects(current, db, row))
+        : drcHighlight.highlightObjects(current, null, row);
+      writeJSON(res, { ok: true, session: sid, highlightId, objects });
     } catch (error) {
       this.writeBoardError(res, error);
     }

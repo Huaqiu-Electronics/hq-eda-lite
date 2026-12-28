@@ -26,6 +26,7 @@ const {
  *   settings?: object,
  *   checks?: object,
  *   fallbackMm?: number,
+ *   onGeometry?: (items: any[], rows: any[]) => void,
  * }} [options]
  */
 function runDrcAll(db, options = {}) {
@@ -74,6 +75,7 @@ function runDrcAll(db, options = {}) {
     take(Names.BoardCutout, checks.boardCutout, checks.boardCutout ? runDrcBoardCutout(db, { ...shared, items }) : null);
     take(Names.Cavity, checks.cavity, checks.cavity ? runDrcCavity(db, { ...shared, items }) : null);
 
+    if (options.onGeometry) options.onGeometry(items, rows);
     const enabledCount = Object.values(summary).filter((s) => s.enabled).length;
     return {
       ok: true,
