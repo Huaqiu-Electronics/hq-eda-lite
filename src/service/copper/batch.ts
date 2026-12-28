@@ -44,6 +44,7 @@ export class CopperBatch {
         throw boardError(409, `copper.higher_actual_stale: ${high.id}`);
       completed.set(high.id, actual.curves);
     }
+    for (const source of sources) service.loadPeers(db, source, completed, targets);
     return { sources, completed };
   }
   /** 只在全部线程成功后写入完整结果；调用方提供事务和工程锁。 */

@@ -52,13 +52,43 @@ export class FullContact {
       this.material.state(material, { x: box.minX, y: box.minY }) < 0);
   }
   private readonly objects: CopperContact[];
+  private readonly joints = new Map<CopperContact, CopperContact[]>();
   constructor(objects: CopperContact[], base: CurveSet, private readonly clip: ClipRegionBool,
-    ignoreExternalFull = false) {
+    ignoreExternalFull = false, altiumCutouts?: CurveSet) {
     this.base = clip.run("union", base);
     // KiCad 已填充小区只消费真正进入 BASE 的 Full 对象；区外同网焊盘不能以 clearance 反向吃掉整个小区。
     this.objects = ignoreExternalFull ? objects.filter(object => object.connection.pattern !== "full" ||
       clip.run("intersection", object.body, this.base).length > 0) : objects;
     this.scopes = new ContactScopes(this.objects);
+    if (altiumCutouts?.length && this.objects.some(o => o.kind === "track")) {
+      const holes = clip.run("intersection", this.base, altiumCutouts);
+      if (holes.length) this.indexJoints(holes);
+    }
+  }
+
+  // AD 挖空只裁铜皮，不切断穿过挖空边缘的连续走线。仅接受两段等宽直线的
+  // 真实公共端点；分叉、跨网、不同层或浮点近似相接均不据此证明连接。
+  private indexJoints(holes: CurveSet) {
+    const ends = new Map<string, CopperContact[]>();
+    for (const o of this.objects) {
+      if (o.kind !== "track" || o.net <= 0 || o.connection.pattern !== "full") continue;
+      for (const suffix of ["1", "2"]) {
+        const x = Number(o.source[`x${suffix}_mm`]), y = Number(o.source[`y${suffix}_mm`]);
+        if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y) || this.material.state(holes, { x, y }) !== 1) continue;
+        const key = `${o.layer}:${o.net}:${x}:${y}`;
+        const list = ends.get(key) ?? [];
+        list.push(o);
+        ends.set(key, list);
+      }
+    }
+    for (const list of ends.values()) {
+      if (list.length !== 2) continue;
+      const [a, b] = list;
+      if (a === b || Number(a.source.segment_type) !== 1 || Number(b.source.segment_type) !== 1 ||
+          !(Number(a.source.width_dbu) > 0) || Number(a.source.width_dbu) !== Number(b.source.width_dbu)) continue;
+      this.joints.set(a, [...(this.joints.get(a) ?? []), b]);
+      this.joints.set(b, [...(this.joints.get(b) ?? []), a]);
+    }
   }
 
   /** Full与热桥共享整数点状态，保留原查询接口。 */
@@ -163,6 +193,27 @@ export class FullContact {
     return this.objects.filter(o => o.connection.pattern === "full" && o.center && this.state(this.base, o.center) < 0);
   }
 
+  /** 仅提前拒绝本体离恢复域足够远、且安全铜皮深入间距内的圆过孔。
+   * 任一失连候选落在两侧的舍入余量内时整批推迟，避免拆散同一轮失连。 */
+  interiorVias(pending: Set<CopperContact>, restored: CurveSet, copper: CurveSet) {
+    const confirmed = new Set<CopperContact>(), margin = this.clip.constructionGuard;
+    for (const via of pending) {
+      const center = via.center, gap = via.baseClearance!;
+      const ring = via.body.length === 1 && !via.body[0].holes.length ? via.body[0].outer : [];
+      const radius = ring[0]?.radius;
+      if (via.kind !== "via" || !center || ring.length !== 2 || !(radius > margin) || !Number.isSafeInteger(radius * 2) ||
+          !Number.isSafeInteger(gap) || gap <= 2 * margin || gap > via.clearance ||
+          !ring.every(e => e.center?.x === center.x && e.center.y === center.y && e.radius === radius))
+        return;
+      if (this.state(copper, center) >= 0 || this.circleTouches(copper, center, radius - margin)) continue;
+      if (!this.circleTouches(restored, center, radius + gap + margin) && this.state(restored, center) < 0) continue;
+      if (this.state(restored, center) >= 0 || this.circleTouches(restored, center, radius + margin) ||
+          !this.circleTouches(copper, center, radius + gap - margin)) return;
+      confirmed.add(via);
+    }
+    return confirmed;
+  }
+
   // 内缩域中已有接触证据的对象暂缓到完整审核。预筛只决定检查范围，不能授予最终连接。
   candidates(eroded: CurveSet, blockers: CurveSet, tracksOnly: boolean) {
     const pending = new Set<CopperContact>();
@@ -209,6 +260,11 @@ export class FullContact {
         } else {
           const nearby = this.measure("track_local_query_ms", () => this.local.forIntersection(material, object.body));
           if (this.measure("track_intersection_ms", () => intersect(object.body, nearby).length)) continue;
+        }
+        // 邻段必须本轮直接接触铜皮，不能让两条失连段互相证明。最终全量审核再次确认。
+        if (this.joints.get(object)?.some(peer => !this.active.has(peer) && this.trackProof(peer, material))) {
+          this.calls.joined_tracks = (this.calls.joined_tracks ?? 0) + 1;
+          continue;
         }
       } else {
         if (!object.center) throw new Error("copper.full_origin_missing");

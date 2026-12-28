@@ -93,6 +93,35 @@ function snapshot(db: DatabaseSync) {
     });
 }
 
+test("AD REMOVEDEAD only uses earlier same-net ACTUAL with a current revision", () => {
+  const db = database();
+  try {
+    const policy = { island_policy: "remove_unconnected" };
+    zone(db, 1, box(), { ...policy, pour_order: 1 });
+    zone(db, 2, box(9000000), { ...policy, pour_order: 2 });
+    zone(db, 3, box(30000000), policy);
+    zone(db, 4, box(8000000), policy, 1, 1);
+    zone(db, 5, box(8000000), { island_policy: "keep_all" });
+    db.exec("UPDATE copper_pour_geometry SET origin='altium'");
+    const batch = new CopperBatch(), service = new CopperFillSvc();
+    const { sources } = batch.prepare(db, ["2", "1"]);
+    assert.equal(sources[0].sameNet, undefined);
+    assert.deepEqual(sources[1].sameNet, ["1"]);
+    assert.throws(() => service.fill(sources[1]), /missing_same_net_actual/);
+    const first = sources[0];
+    first.plan.anchors = [{ outer: box(1000000, 1000000, 500000, 500000), holes: [] }];
+    const output = service.fill(first);
+    assert.equal(output.curves.length, 1);
+    batch.publish(db, [first], new Map([["1", output]]));
+    assert.equal(service.preview(db, "2").curves.length, 1);
+    db.exec("UPDATE copper_pour_geometry SET source_rev=4 WHERE pour_id=1 AND geom_role='BASE'");
+    assert.equal(service.preview(db, "2").curves.length, 0);
+    batch.run(db, ["1", "2"]);
+    assert.equal(actual(db, 1).curves.length, 0);
+    assert.equal(actual(db, 2).curves.length, 0);
+  } finally { db.close(); }
+});
+
 test("compact line rings preserve signed coordinates and verify the full stored value", () => {
   const codec = new CopperRingCodec();
   const ring = box(-2147483648, -1, 4294967295, 2147483648);
@@ -122,6 +151,33 @@ test("batched track reads preserve inherited layer, ordering and per-zone spacin
     assert.deepEqual([...cache.tracksByLayer.keys()].sort(), [0, 1, 2]);
     assert.deepEqual(cache.tracksByLayer.get(0)!.map(t => t.id), ["71", "73"]);
     assert.deepEqual(prepareCopperInput(db, "22", {}, cache).trackAnchors.map(t => t.id), ["72"]);
+    assert.deepEqual(prepareCopperInput(db, "21", { avoid: false }, cache).trackObstacles, []);
+    for (const clearance of [0, 123000]) {
+      const rows = prepareCopperInput(db, "21", { clearance }, cache).trackObstacles;
+      assert.deepEqual(rows.map(r => r.clearanceDbu), [clearance, clearance]);
+    }
+    db.exec("UPDATE trace_segment SET x2_mm=3000000 WHERE id=71");
+    assert.equal(prepareCopperInput(db, "21").trackObstacles[0].x2_mm, 3000000);
+  } finally { db.close(); }
+});
+
+test("keepout geometry is shared within a layer and refreshed in the next batch", () => {
+  const db = database();
+  try {
+    zone(db, 21); zone(db, 22); zone(db, 23, box(), {}, 2, 1);
+    db.exec(`INSERT INTO area_figure(id,layer_id) VALUES(91,5000);
+      INSERT INTO area_figure_contour(id,area_figure_id) VALUES(92,91)`);
+    const insert = db.prepare("INSERT INTO area_figure_segment(id,contour_id,seq_no,x1,y1,x2,y2) VALUES(?,92,?,?,?,?,?)");
+    box(1000000, 1000000, 500000, 500000).forEach(({ a, b }, i) => insert.run(100 + i, i, a.x, a.y, b.x, b.y));
+    const batch = new CopperBatch();
+    const [a, b, c] = batch.prepare(db, ["21", "22", "23"]).sources;
+    assert.equal(a.plan.limits!.copperOut.length, 1);
+    assert.strictEqual(a.plan.limits, b.plan.limits);
+    assert.notStrictEqual(a.plan.limits, c.plan.limits);
+    db.exec(`UPDATE area_figure SET raw_geom_json='{"keepoutRules":"copperpour=allowed"}' WHERE id=91`);
+    const fresh = batch.prepare(db, ["21"]).sources[0];
+    assert.equal(fresh.plan.limits!.copperOut.length, 0);
+    assert.equal(a.plan.limits!.copperOut.length, 1);
   } finally { db.close(); }
 });
 

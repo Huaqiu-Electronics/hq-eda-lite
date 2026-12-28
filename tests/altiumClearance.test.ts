@@ -7,7 +7,7 @@ import { fillAltiumRuleFromProps } from "../src/altium/ruleScan";
 import { pushAltiumToBoard } from "../src/altium/write/push";
 import { openHqpcbxText } from "../orm/openHqpcbxProject";
 import { DesignRuleService, DesignRuleObjectType as Type } from "../src/service/DesignRuleService";
-import { spacingResolver } from "../src/service/copper/gapRules";
+import { createSpacingReads, spacingResolver } from "../src/service/copper/gapRules";
 
 function rule(priority: number, gap: string, scope = "All", extra: Record<string,string> = {}) {
   const result = {} as AltiumRule;
@@ -70,6 +70,22 @@ test("AD scoped clearance uses priority, physical layer, net class and object ov
     const ds = new DesignRuleService(db);
     assert.equal(ds.getSpaceOfRuleLayerObjectTypes(ds.getSpacingDefault(),1,2,3),0.28);
     assert.equal(ds.getSpaceOfRuleLayerObjectTypes(ds.getSpacingDefault(),0,2,1),0.1);
+  } finally { db.close(); }
+});
+
+test("repour spacing reads keep layers distinct and refresh rule cells between batches", () => {
+  const db = convert([rule(10, "0.2mm")]);
+  try {
+    const via = (reads: ReturnType<typeof createSpacingReads>, layer: number, other: number) =>
+      spacingResolver(db, 1, layer, undefined, undefined, reads)(Type.eThroughVia, other).clearanceDbu;
+    const update = db.prepare("UPDATE designrule_space SET space=? WHERE layer=1 AND rulename='RF-0.2'");
+    update.run(0.25);
+    const batch = createSpacingReads(db);
+    assert.equal(via(batch, 0, 2), 200000);
+    assert.equal(via(batch, 1, 2), 250000);
+    assert.equal(via(batch, 1, 3), 250000);
+    update.run(0.32);
+    assert.equal(via(createSpacingReads(db), 1, 2), 320000);
   } finally { db.close(); }
 });
 

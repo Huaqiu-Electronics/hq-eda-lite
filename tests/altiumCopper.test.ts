@@ -112,6 +112,27 @@ test("AD REMOVEDEAD is independent of area filtering in binary and ASCII polygon
   }
 });
 
+test("AD region and fill keepouts retain their physical layers and a global keepout spans the stack", () => {
+  const src = emptyAltiumBoard();
+  src.stack.copper = [1, 7, 32].map(altiumIndex => ({
+    altiumIndex, name: String(altiumIndex), isPlane: false, hasCopper: true, copperMm: 0.035,
+    hasDiel: false, dielMm: 0, dielMaterial: "", dielConst: 0, dielType: 0,
+  }));
+  for (const altiumLayer of [1, 7, 56]) src.regions.push({ ...island, altiumLayer, polyIndex: -1, keepout: true });
+  src.fills.push({ altiumLayer: 32, netName: "", keepout: true, angleDeg: 0, x1Mm: 1, y1Mm: 2, x2Mm: 3, y2Mm: 4 });
+  const edit = new BoardEdit(buildEmptyHqpcbx(3));
+  writeKeepoutAreas({ src, edit, board: edit, copper: 3, nets: buildNetMaps(src), stats: emptyStats(),
+    compNodeByIndex: new Map(), compIdByIndex: new Map(), fontIdByKey: new Map() }, src);
+  const db = openHqpcbxText(edit.serialize()).database!;
+  try {
+    const layers = ["F.Cu", "In1.Cu", "B.Cu"];
+    const rows = db.prepare("SELECT CAST(id AS TEXT) id,usage_raw FROM area_figure ORDER BY id").all();
+    assert.deepEqual(rows.map(r => r.usage_raw || ""), ["F.Cu", "In1.Cu", "", "B.Cu"]);
+    for (const i of [0, 1, 2]) assert.deepEqual(readBoardAreas(db, i, layers).keepouts.map(k => k.id),
+      rows.filter(r => !r.usage_raw || r.usage_raw === layers[i]).map(r => r.id));
+  } finally { db.close(); }
+});
+
 test("AD rotated Fill uses its own net and layer, blocks foreign and floating copper and anchors REMOVEDEAD", async () => {
   await ClipperRuntime.load();
   const src = emptyAltiumBoard();

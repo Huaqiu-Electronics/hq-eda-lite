@@ -4,10 +4,76 @@ import { ClipperRuntime } from "../src/geometry/clipperRuntime";
 import { ClipRegionBool } from "../src/geometry/clipRegionBool";
 import { CurveMath } from "../src/geometry/curveMath";
 import { CopperNativeRun } from "../src/board/copper/nativeRun";
+import { nestClipperPaths } from "../src/geometry/engineeringOutput";
+import { engineeringStroke, StraightStroke } from "../src/geometry/engineeringStroke";
 
 before(() => ClipperRuntime.load());
 const math = new CurveMath();
 const disk = (x: number, radius: number) => [{ outer: math.circle({ x, y: 0 }, radius), holes: [] }];
+
+test("straight strokes keep the original integer body, caps and union across translations and half DBU", () => {
+  let seed = 128;
+  const sample = (n: number) => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % n);
+  for (const error of [1000, 100, 50, 1]) {
+    const clip = new ClipRegionBool(error), fast = new StraightStroke(error);
+    for (let i = 0; i < 170; i++) {
+      const x = (sample(3900000000) - 1950000000) + (i % 2) / 2;
+      const y = i % 7 ? sample(4000000) - 2000000 : -0.5;
+      const dx = i % 4 ? sample(4000000) - 2000000 : 0;
+      const dy = i % 4 === 1 ? 0 : sample(4000000) - 2000000;
+      const edge = { a: { x, y }, b: { x: x + dx, y: y + dy } };
+      const radius = [16, 240000.5, 90000, 127000, 48.5, 1000 + sample(400000)][i % 6];
+      const parts = engineeringStroke(edge, radius, error), raw = fast.paths(edge, radius);
+      if (raw) assert.deepEqual(raw, parts.map(p => p.outer.flatMap(e => [e.a.x, e.a.y])));
+      assert.deepEqual(clip.stroke(edge, radius), clip.run("union", parts));
+    }
+    const tiny = { a: { x: 0, y: 0 }, b: { x: 1, y: 0 } };
+    for (const edge of [tiny, math.circle({ x: -20, y: 10 }, 2000)[0]]) {
+      assert.equal(fast.paths(edge, 300), undefined);
+      assert.deepEqual(clip.stroke(edge, 300), clip.run("union", engineeringStroke(edge, 300, error)));
+    }
+  }
+});
+
+test("indexed clipping preserves PolyTree order, direct holes and islands inside holes", () => {
+  const square = (x: number, y: number, r: number) => math.lines([
+    { x: x - r, y: y - r }, { x: x + r, y: y - r }, { x: x + r, y: y + r }, { x: x - r, y: y + r },
+  ]);
+  const board = [{ outer: square(0, 0, 100000000), holes: [] }];
+  const cuts = Array.from({ length: 160 }, (_, i) => {
+    const x = (i % 16 - 8) * 10000000, y = (Math.floor(i / 16) - 5) * 10000000;
+    return { outer: square(x, y, 3000000), holes: i % 3 ? [] : [square(x, y, 1000000)] };
+  });
+  // 远处的闭环只增加输入规模，不与板域共享扫描高度。短输入仍由原生树给出基准。
+  const far = Array.from({ length: 128 }, (_, i) => ({
+    outer: math.lines(Array.from({ length: 400 }, (_, j) => {
+      const angle = 2 * Math.PI * j / 400;
+      return { x: i * 3000000 + Math.round(1000000 * Math.cos(angle)),
+        y: 200000000 + Math.round(1000000 * Math.sin(angle)) };
+    })), holes: [],
+  }));
+  const clip = new ClipRegionBool(), expected = clip.run("difference", board, cuts);
+  assert.equal(clip.profile.indexed_path_calls, 0);
+  assert.equal(expected[0].holes.length, 160);
+  assert.equal(expected.length, 55);
+  assert.deepEqual(clip.run("difference", board, cuts.concat(far)), expected);
+  assert.equal(clip.profile.indexed_path_calls, 1);
+  assert.equal(clip.profile.polytree_fallbacks, 0);
+  const small = cuts.slice(0, 4);
+  assert.deepEqual(clip.run("difference", board, small.concat(far)), clip.run("difference", board, small));
+  assert.equal(clip.profile.polytree_fallbacks, 1);
+});
+
+test("indexed nesting rejects ambiguous parentage and shared vertices", () => {
+  const outer = math.lines([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 0, y: 100 }]);
+  const hole = math.lines([{ x: 10, y: 10 }, { x: 10, y: 20 }, { x: 20, y: 10 }]);
+  assert.deepEqual(nestClipperPaths([outer, hole]), [{ outer, holes: [hole] }]);
+  assert.equal(nestClipperPaths([hole, outer]), undefined);
+  assert.equal(nestClipperPaths([hole]), undefined);
+  assert.equal(nestClipperPaths([outer, math.reverseRing(hole)]), undefined);
+  const touching = math.lines([{ x: 0, y: 0 }, { x: 10, y: 20 }, { x: 20, y: 10 }]);
+  assert.equal(nestClipperPaths([outer, touching]), undefined);
+});
 
 test("translated obstacle offsets match independent integer geometry across quadrants", () => {
   const shared = new ClipRegionBool(), reference = new ClipRegionBool();

@@ -2,15 +2,13 @@ import { Worker, parentPort } from "node:worker_threads";
 import { packOffset, unpackOffset } from "../../board/copper/packedOffset";
 import { ClipperRuntime } from "../../geometry/clipperRuntime";
 import { CLIP_CLEAR_DBU, ClipRegionBool } from "../../geometry/clipRegionBool";
-import { CopperNativeRun, higherScanBands } from "../../board/copper/nativeRun";
+import { CopperNativeRun, higherScanBands, type CopperPlan } from "../../board/copper/nativeRun";
 import type { CurveBox, CurveSet } from "../../geometry/curveTypes";
 import { BoxIndex } from "../../geometry/boxIndex";
 import { CurveMath } from "../../geometry/curveMath";
 import { CopperFillSvc, type CopperPrepared } from "./fillService";
 
-/** 在单层按既定优先级计算；输入均为冻结值，工作线程不访问数据库。 */
-export async function computeCopperLayer(sources: CopperPrepared[], existing: Map<string, CurveSet>, helpers?: Int32Array) {
-  const service = new CopperFillSvc(), completed = new Map(existing);
+export function consumerBands(sources: CopperPrepared[]) {
   // 偏移缓存供整层复用，必须包含所有消费同一高区的 BASE。热桥许可可能越出 BASE。
   const math = new CurveMath(), consumers = new Map<string, CurveBox[]>(), unrestricted = new Set<string>();
   for (const { plan, higher } of sources) {
@@ -23,9 +21,25 @@ export async function computeCopperLayer(sources: CopperPrepared[], existing: Ma
       consumers.set(high.id, all);
     }
   }
+  for (const id of unrestricted) consumers.delete(id);
+  return consumers;
+}
+
+/** 在单层按既定优先级计算；输入均为冻结值，工作线程不访问数据库。 */
+export async function computeCopperLayer(sources: CopperPrepared[], existing: Map<string, CurveSet>, helpers?: Int32Array,
+  bands = consumerBands(sources), upstream?: Map<string, Float64Array>,
+  offsets?: Map<string, Map<number, Float64Array>>, exportOffsets?: CopperPlan["exportOffsets"]) {
+  const service = new CopperFillSvc(), completed = new Map(existing);
+  const upstreamOffsets = new WeakMap<CurveSet, Map<number, Float64Array>>();
+  for (const [id, packed] of upstream ?? []) {
+    const actual = unpackOffset(packed);
+    completed.set(id, actual);
+    upstreamOffsets.set(actual, offsets?.get(id) ?? new Map());
+  }
   const higherWindows = new Map<string, BoxIndex>();
-  for (const [id, boxes] of consumers) if (!unrestricted.has(id)) higherWindows.set(id, new BoxIndex(boxes));
-  const layer: CopperPrepared[] = sources.map(source => ({ ...source, plan: { ...source.plan, frozenLayer: true, higherWindows } }));
+  for (const [id, boxes] of bands) higherWindows.set(id, new BoxIndex(boxes));
+  const layer: CopperPrepared[] = sources.map(source => ({ ...source, plan: { ...source.plan, frozenLayer: true,
+    higherWindows, helpers, upstreamOffsets, exportOffsets } }));
   new CopperNativeRun().indexLayer(layer.map(source => source.plan));
   const results: { id: string; output: ReturnType<CopperFillSvc["fill"]> }[] = [];
   const seen = new Set<CurveSet>();
@@ -57,6 +71,7 @@ async function prepareHigher(source: CopperPrepared, completed: Map<string, Curv
     if (!actual.some(r => r.holes.length >= 128)) continue;
     const start = performance.now();
     const delta = high.clearance + CLIP_CLEAR_DBU;
+    if (plan.upstreamOffsets?.get(actual)?.has(delta)) continue;
     const windows = plan.higherWindows?.get(high.id);
     const selected = windows ? higherScanBands(actual, windows, delta + CLIP_CLEAR_DBU) : actual;
     const region = selected.find(r => r.holes.length >= 128 && r.holes.reduce((n, h) => n + h.length, 0) >= 150000);
@@ -74,7 +89,7 @@ async function prepareHigher(source: CopperPrepared, completed: Map<string, Curv
         offsets.set(d, await parallelGrow(rings, index, d, Math.floor(count / deltas.length)));
       }));
       plan.preparedHigher = { actual, offsets, elapsed: performance.now() - start };
-    } finally { Atomics.store(helpers, 0, count); }
+    } finally { Atomics.add(helpers, 0, count); }
     return;
   }
 }

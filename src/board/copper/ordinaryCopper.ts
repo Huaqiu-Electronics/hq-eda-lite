@@ -6,12 +6,14 @@ import { RingRestore } from "../../geometry/ringRestore";
 import { CurveMath } from "../../geometry/curveMath";
 import { LocalMaterial } from "../../geometry/localMaterial";
 import { trimAltiumNecks } from "./altiumNecks";
+import { startDifference } from "./parallelDifference";
 
 /** 同次计算固定准备域；几何同步只读借用，不保存上轮恢复后的铜作为输入。 */
 export type OrdinaryDomain = {
   safe: CurveSet; eroded: CurveSet; blockers: CurveSet; openedBlockers: CurveSet;
   thermalOpenings: CurveSet; narrowSource: CurveSet; radius: number; guard: number;
   neckAnchors?: CurveSet;
+  cacheRecovery?: boolean;
   meetsArea?: (ring: CurveRing) => boolean;
 };
 type FullSource = { object: CopperContact; physical: CurveSet; blocked: CurveSet; opened: CurveSet };
@@ -22,6 +24,7 @@ export class OrdinaryCopper {
   readonly timing: Record<string, number> = {};
   initialHits = 0;
   preparedHits = 0;
+  parallelHits = 0;
   private measure(name: string, run: () => CurveSet): CurveSet {
     const start = performance.now();
     try { return run(); } finally {
@@ -117,6 +120,26 @@ export class OrdinaryCopper {
     return this.measure("prepare_offset_ms", () => this.clip.growRegions(nearby, d.radius));
   }
 
+  /** 内部直连过孔仅作资格预筛。保留完整来源环，窗口覆盖间距、恢复和端部修剪。
+   * 恢复域用来排除本体接触，另用安全域裁界和修剪后的材料核实间距内确实有铜。 */
+  viaEnvelope(objects: Set<CopperContact>) {
+    const d = this.fixed;
+    if (!d.radius || d.narrowSource.length || this.sources.length || d.thermalOpenings.length)
+      throw new Error("copper.invalid_via_envelope");
+    const windows = [...objects].flatMap(o => this.window(o, o.baseClearance! + d.guard + 5 * d.radius));
+    const near = (set: CurveSet) => this.local.near(set, windows);
+    const eroded = this.measure("prepare_eroded_ms", () =>
+      this.clip.run("difference", near(d.eroded), near(d.openedBlockers)));
+    const nearby = this.local.forIntersection(eroded, windows);
+    const restored = this.measure("prepare_offset_ms", () => this.clip.growRegions(nearby, d.radius));
+    const copper = this.measure("prepare_via_ms", () => {
+      const safe = this.clip.run("difference", near(d.safe), near(d.blockers));
+      const allowed = this.clip.run("intersection", restored, safe);
+      return d.neckAnchors ? trimAltiumNecks(this.clip, nearby, allowed, d.radius, d.neckAnchors) : allowed;
+    });
+    return { restored, copper };
+  }
+
   // 恢复域中有铜不代表安全域允许。只有存在失连候选时才在盘的间距窗口复核。
   gapMaterial(object: CopperContact, plane: CurveSet): CurveSet {
     const d = this.fixed, window = this.window(object, object.baseClearance! + d.guard);
@@ -128,13 +151,25 @@ export class OrdinaryCopper {
     return this.clip.run("intersection", patch, safe);
   }
 
-  material(complete = false): CurveSet {
+  material(complete = false, helpers?: Int32Array): CurveSet {
     const d = this.fixed;
     const blocked = this.sources.flatMap(s => s.blocked);
     const phase = complete ? "publish_" : "prepare_";
-    const safe = this.measure(phase + "safe_ms", () => complete
-      ? this.publishDifference(this.safeParts, d.safe, d.blockers, blocked)
-      : this.safeParts.material(blocked));
+    // 只并行完整发布。固定障碍和所有轮次新增的 Full 避让按原序一起提交，不分段求差。
+    const take = helpers && complete && d.radius && d.blockers.length >= 2000 &&
+      d.blockers.reduce((n, r) => n + r.outer.length + r.holes.reduce((m, h) => m + h.length, 0), 0) >= 300000
+      ? startDifference(helpers, this.clip, d.safe, blocked.length ? d.blockers.concat(blocked) : d.blockers) : undefined;
+    let opening: ReturnType<OrdinaryCopper["openMaterial"]> | undefined, failure: unknown;
+    if (take) {
+      try { opening = this.openMaterial(complete, phase); }
+      catch (error) { failure = error; }
+    }
+    const safe = this.measure(phase + "safe_ms", () => {
+      const result = take?.();
+      if (result) { this.parallelHits++; return result; }
+      return complete ? this.publishDifference(this.safeParts, d.safe, d.blockers, blocked)
+        : this.safeParts.material(blocked);
+    });
     if (complete) this.publication = { safe_regions: safe.length, eroded_regions: 0, restored_regions: 0, output_regions: 0 };
     if (!safe.length) return safe;
     if (!d.radius) {
@@ -143,13 +178,9 @@ export class OrdinaryCopper {
         restored_regions: safe.length, output_regions: output.length };
       return output;
     }
-    const opened = this.sources.flatMap(s => s.opened);
-    const eroded = this.measure(phase + "eroded_ms", () => complete
-      ? this.publishDifference(this.erodedParts, d.eroded, d.openedBlockers, opened)
-      : this.erodedParts.material(opened));
-    // 发布从完整差集逐环恢复。只有同半径、同序的完整路径能命中，整区并集和裁界照常执行。
-    const restored = this.measure(phase + "offset_ms", () => complete && !this.restore.created
-      ? this.clip.growRegions(eroded, d.radius) : this.restore.material(eroded));
+    // 安全域为空时沿用串行路径的提前返回。否则继续传播内缩或恢复错误。
+    if (take && !opening) throw failure;
+    const { eroded, restored } = opening ?? this.openMaterial(complete, phase);
     let output = this.measure(phase + "intersection_ms", () => this.clip.run("intersection", restored, safe));
     // 局部预筛仍使用恢复域上界。每次完整发布时修剪，随后执行原有的同网连接审核。
     if (complete && d.neckAnchors) output = this.measure("neck_trim_ms", () =>
@@ -165,11 +196,22 @@ export class OrdinaryCopper {
     return output;
   }
 
+  private openMaterial(complete: boolean, phase: string) {
+    const d = this.fixed, opened = this.sources.flatMap(s => s.opened);
+    const eroded = this.measure(phase + "eroded_ms", () => complete
+      ? this.publishDifference(this.erodedParts, d.eroded, d.openedBlockers, opened)
+      : this.erodedParts.material(opened));
+    // 发布从完整差集逐环恢复。只有同半径、同序的完整路径能命中，整区并集和裁界照常执行。
+    const restored = this.measure(phase + "offset_ms", () => complete && !d.cacheRecovery && !this.restore.created
+      ? this.clip.growRegions(eroded, d.radius) : this.restore.material(eroded));
+    return { eroded, restored };
+  }
+
   /** 完整物理避让形状仅用于最终输出域核对，不作为普通铜输入。 */
   physical(): CurveSet { return this.sources.flatMap(source => source.physical); }
 
   /** 分量资格材料不直接发布；最终从完整原始来源独立物化，不重复执行迁移期几何对照。 */
-  publish(): CurveSet { return this.material(true); }
+  publish(helpers?: Int32Array): CurveSet { return this.material(true, helpers); }
 
   /** 统计只说明实际工作量，不参与接受几何。 */
   report() { return { updated: this.safeParts.updates + this.erodedParts.updates,

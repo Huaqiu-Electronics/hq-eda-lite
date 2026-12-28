@@ -104,7 +104,7 @@ type SplitPipeExpected =
  */
 function splitPipe(line: string, expected?: SplitPipeExpected): string[] {
   if (!line.includes("|/")) {
-    return splitPipeMode(line, false);
+    return line.includes("\\") ? splitPipeMode(line, false) : line.split("|");
   }
   const plain = splitPipeMode(line, false);
   const decoded = splitPipeMode(line, true);

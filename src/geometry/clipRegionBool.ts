@@ -3,7 +3,8 @@ import { ClipperRuntime } from "./clipperRuntime";
 import { CurveMath } from "./curveMath";
 import type { CurveEdge, CurveOp, CurveRing, CurveSet } from "./curveTypes";
 import { ENGINEERING_ERROR_DBU, ENGINEERING_GUARD_DBU, engineeringRound, engineeringArcCount } from "./engineeringPrecision";
-import { engineeringStroke } from "./engineeringStroke";
+import { engineeringStroke, StraightStroke } from "./engineeringStroke";
+import { nestClipperPaths } from "./engineeringOutput";
 
 export const CLIP_SCALE = 1;
 export const CLIP_CHORD_DBU = ENGINEERING_ERROR_DBU;
@@ -15,7 +16,7 @@ export function newClipProfile() {
   return { ring_convert_ms: 0, wasm_input_ms: 0, wasm_execute_ms: 0, wasm_output_ms: 0,
     wasm_release_ms: 0, boolean_calls: 0, offset_calls: 0, input_vertices: 0, output_vertices: 0,
     offset_source_hits: 0, offset_input_hits: 0, input_set_hits: 0, input_ring_hits: 0,
-    wasm_ring_hits: 0, input_cache_skips: 0 };
+    wasm_ring_hits: 0, input_cache_skips: 0, indexed_path_calls: 0, polytree_fallbacks: 0 };
 }
 
 /** 原版 Clipper2 WASM 的 PCB 平面适配器；内存仅限一次同步调用。 */
@@ -66,9 +67,37 @@ export class ClipRegionBool {
     return extra => this.execute("difference", subject, extra.length ? clips.concat(this.rings(extra)) : clips);
   }
 
+  /** 只传递与串行差集完全相同的整数点列，孔方向和来源顺序均在本线程确定。 */
+  packDifference(base: CurveSet, fixed: CurveSet) {
+    const left = this.rings(base), right = this.rings(fixed);
+    const length = (n: number, path: number[]) => n + path.length + 1;
+    const data = new Float64Array(1 + left.reduce(length, 0) + right.reduce(length, 0));
+    let cursor = 0;
+    data[cursor++] = left.length;
+    for (const paths of [left, right]) for (const path of paths) {
+      data[cursor++] = path.length;
+      data.set(path, cursor);
+      cursor += path.length;
+    }
+    return data;
+  }
+
+  packedDifference(data: Float64Array) {
+    const left: number[][] = [], right: number[][] = [];
+    for (let i = 1; i < data.length;) {
+      const count = data[i++];
+      (left.length < data[0] ? left : right).push(Array.from(data.subarray(i, i + count)));
+      i += count;
+    }
+    return this.execute("difference", left, right);
+  }
+
+  private straight?: StraightStroke;
   /** 中心线圆头描边；输入和半径均使用 DBU。 */
   stroke(edge: CurveEdge, radius: number): CurveSet {
     if (!Number.isFinite(radius) || radius <= 0) throw new Error("geom.clip_radius");
+    const paths = (this.straight ??= new StraightStroke(this.curveError)).paths(edge, radius);
+    if (paths) return this.execute("union", paths, []);
     return this.run("union", engineeringStroke(edge, radius, this.curveError));
   }
 
@@ -214,11 +243,14 @@ export class ClipRegionBool {
   /** 仅跨调用复用 JS 点列；WASM 容器在本次同步布尔操作结束时全部释放。 */
   private execute(op: Exclude<CurveOp, "positive">, left: number[][], right: number[][]): CurveSet {
     if (op === "intersection" && (!left.length || !right.length)) return [];
+    const coordinates = (sum: number, ring: number[]) => sum + ring.length;
+    const indexed = left.length + right.length >= 128 &&
+      left.reduce(coordinates, 0) + right.reduce(coordinates, 0) >= 2 * 50000;
     const subject = this.paths(left);
     let clip: Paths64 | undefined;
     try {
       if (right.length) clip = this.paths(right);
-      return this.boolean(op, subject, clip);
+      return this.boolean(op, subject, clip, indexed);
     } finally {
       const start = performance.now();
       clip?.delete(); subject.delete();
@@ -232,27 +264,47 @@ export class ClipRegionBool {
     try { return this.boolean("positive", subject); } finally { subject.delete(); }
   }
 
-  private boolean(op: CurveOp, subject: Paths64, clip?: Paths64): CurveSet {
+  private boolean(op: CurveOp, subject: Paths64, clip?: Paths64, indexed = false): CurveSet {
     const start = performance.now();
-    const m = ClipperRuntime.get(), engine = new m.Clipper64(), tree = new m.PolyPath64();
+    const m = ClipperRuntime.get(), engine = new m.Clipper64();
+    const output = indexed ? new m.Paths64() : new m.PolyPath64();
     try {
       engine.AddSubject(subject);
       if (clip) { if (op === "union") engine.AddSubject(clip); else engine.AddClip(clip); }
       const kind = op === "union" || op === "positive" ? m.ClipType.Union : op === "difference" ? m.ClipType.Difference : m.ClipType.Intersection;
       const ready = performance.now();
       this.profile.wasm_input_ms += ready - start;
-      if (!engine.ExecutePoly(kind, op === "positive" ? m.FillRule.Positive : m.FillRule.NonZero, tree)) throw new Error("geom.clip_failed");
+      const fill = op === "positive" ? m.FillRule.Positive : m.FillRule.NonZero;
+      const ok = "size" in output ? engine.ExecutePath(kind, fill, output) : engine.ExecutePoly(kind, fill, output);
+      if (!ok) throw new Error("geom.clip_failed");
       const done = performance.now();
       this.profile.boolean_calls++;
       this.profile.wasm_execute_ms += done - ready;
-      const result = this.regions(tree);
+      const result = "size" in output ? this.indexedRegions(output) : this.regions(output);
       this.profile.wasm_output_ms += performance.now() - done;
-      return result;
+      if (result) return result;
     } finally {
       const start = performance.now();
-      tree.delete(); engine.delete();
+      output.delete(); engine.delete();
       this.profile.wasm_release_ms += performance.now() - start;
     }
+    // 歧义环不猜测孔归属。使用同一批原始整数输入重新构建原生树。
+    this.profile.polytree_fallbacks++;
+    return this.boolean(op, subject, clip);
+  }
+
+  private indexedRegions(paths: Paths64) {
+    this.profile.indexed_path_calls++;
+    const rings: CurveRing[] = [];
+    const count = paths.size();
+    // 分裂合并后仅余少量独立环时，原生树可能按内部来源登记顺序返回。
+    if (count > 1 && count < 128) return;
+    for (let i = 0; i < count; i++) {
+      // Paths64.get 返回独立的 Path64 副本，与 PolyPath64.polygon 的借用语义不同。
+      const path = paths.get(i);
+      try { rings.push(this.lines(path)); } finally { path.delete(); }
+    }
+    return nestClipperPaths(rings);
   }
 
   private paths(rings: number[][]): Paths64 {
@@ -384,9 +436,9 @@ export class ClipRegionBool {
     for (let i = 0; i < count; i++) {
       const node = tree.child(i);
       if (!node.isHole()) {
-        const outer = this.lines(node), holes: CurveRing[] = [];
+        const outer = this.lines(node.polygon()), holes: CurveRing[] = [];
         const children = node.count();
-        for (let j = 0; j < children; j++) holes.push(this.lines(node.child(j)));
+        for (let j = 0; j < children; j++) holes.push(this.lines(node.child(j).polygon()));
         result.push({ outer, holes });
       }
       // 深度优先追加，孔内岛仍排在父岛之后，避免每个子树分配中间数组。
@@ -395,8 +447,8 @@ export class ClipRegionBool {
     return result;
   }
 
-  private lines(node: PolyPath64): CurveRing {
-    const path: Path64 = node.polygon(), view = path.view();
+  private lines(path: Path64): CurveRing {
+    const view = path.view();
     this.profile.output_vertices += view.length / 3;
     // 直接连接相邻点；保留库的起点、方向、闭环共享点和全部顶点，不持有 WASM 视图。
     const edges: CurveRing = [];

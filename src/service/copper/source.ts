@@ -9,7 +9,7 @@ export class CopperSource {
     return String(row?.origin ?? "");
   }
   read(db: DatabaseSync, id: string, role = "BASE", normalizeActualInput = false) {
-    const slots = db.prepare(`SELECT CAST(id AS TEXT) AS id, source_rev, generation, fill_state FROM copper_pour_geometry
+    const slots = db.prepare(`SELECT CAST(id AS TEXT) AS id, source_rev, generation, fill_state, origin FROM copper_pour_geometry
       WHERE pour_id=? AND geom_role=?`).all(id, role);
     if (slots.length !== 1) throw boardError(409, `铜区 ${id} 缺少唯一 ${role} 槽位`);
     const slot = slots[0];

@@ -83,6 +83,14 @@ class FrozenConstraints extends ConstraintsService {
 
 class FrozenDesign extends DesignRuleService {
   private spacing?: string;
+  private readonly cells = new Map<string, number>();
+  // 不同网络对常继承相同的间距格。只复用规则服务的查询结果，仍逐对选择规则。
+  override getSpaceOfRuleLayerObjectTypes(name: string, layer: number, first: number, second: number, sql?: DatabaseSync | null) {
+    if (sql) return super.getSpaceOfRuleLayerObjectTypes(name, layer, first, second, sql);
+    const key = `${layer}|${first}|${second}|${name}`;
+    if (!this.cells.has(key)) this.cells.set(key, super.getSpaceOfRuleLayerObjectTypes(name, layer, first, second));
+    return this.cells.get(key)!;
+  }
   override getSpacingDefault(sql?: DatabaseSync) {
     if (sql) return super.getSpacingDefault(sql);
     return this.spacing ??= super.getSpacingDefault();

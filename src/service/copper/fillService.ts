@@ -6,6 +6,7 @@ import { CopperGeometry } from "../../board/copper/copperGeometry";
 import type { CopperPlan } from "../../board/copper/nativeRun";
 import type { CopperThermal } from "../../board/copper/thermalGeometry";
 import type { CurveSet } from "../../geometry/curveTypes";
+import { CurveMath } from "../../geometry/curveMath";
 import { createCopperInputCache, prepareCopperInput } from "./input";
 import { copperBoardGap, mechanicalGap, spacingResolver } from "./gapRules";
 import { CopperOptions, type CopperRules } from "./options";
@@ -16,6 +17,8 @@ import { CopperBatchReads } from "./batchReads";
 
 export type CopperPrepared = {
   id: string; revision: number; layer: number; net: number; rules: CopperRules; plan: CopperPlan;
+  /** 仅用于末轮连接检查。与异网高区分开，不扩边、不扣铜。 */
+  sameNet?: string[];
   higher: { id: string; base: CurveSet; clearance: number; baseClearance?: number;
     priorityGeometry: "base" | "actual" }[];
   /** 准备阶段不重叠分段计时，单位毫秒；只传纯值到工作线程。 */
@@ -62,6 +65,7 @@ export class CopperFillSvc {
       priorityGeometry: rules.priorityGeometry };
     if (net > 0) plan.islandMinArea = rules.islandMinArea;
     plan.minPolygonArea = rules.minPolygonArea;
+    plan.altium = source.slot.origin === "altium";
     plan.altiumRemoveNecks = rules.values.altium_remove_necks === true;
     const result: CopperPrepared = { id, revision: Number(source.slot.source_rev), layer, net, rules, plan, higher: [], prepareTiming: timing };
     if (!Number.isSafeInteger(result.revision) || result.revision < 0) throw boardError(409, "BASE 修订无效");
@@ -75,9 +79,15 @@ export class CopperFillSvc {
       plan.boardClearance = copperBoardGap(db, layer);
       plan.ruleSnapshot.boardClearance = plan.boardClearance;
     }
-    plan.limits = { copperOut: input.keepouts.flatMap(area => this.codec.regions([area.rings])),
-      routeOut: input.routeOut.flatMap(area => this.codec.regions([area.rings])),
-      routeIn: input.routeIn.flatMap(area => this.codec.regions([area.rings])) };
+    // 同层禁铺、禁布和布线许可只依赖本批区域快照。板框自交修复依赖 BASE 来源，仍逐区读取。
+    let limits = inputCache?.limitsByLayer.get(layer);
+    if (!limits) {
+      limits = { copperOut: input.keepouts.flatMap(area => this.codec.regions([area.rings])),
+        routeOut: input.routeOut.flatMap(area => this.codec.regions([area.rings])),
+        routeIn: input.routeIn.flatMap(area => this.codec.regions([area.rings])) };
+      inputCache?.limitsByLayer.set(layer, limits);
+    }
+    plan.limits = limits;
     stamp("area_geometry_ms");
     if (!rules.avoid) { timing.total_ms = performance.now() - started; return result; }
     // 非镀钻孔按机械孔间距避让，无电气网络，不可作为同网连接点或孤岛根。
@@ -206,6 +216,9 @@ export class CopperFillSvc {
     return BigInt(a.id) < BigInt(b.id);
   }
   private higher(db: DatabaseSync, target: CopperPrepared) {
+    const math = new CurveMath();
+    const boxes = target.plan.altium && target.plan.islandMinArea === 0
+      ? target.plan.base.map(r => math.ringBox(r.outer)) : [];
     const spacing = spacingResolver(db, target.net, target.layer, target.rules.clearance, target.rules.values);
     const rows = this.reads?.layer(target.layer) ?? db.prepare("SELECT CAST(id AS TEXT) AS id,CAST(net_id AS TEXT) AS net_id,raw_geom_json FROM copper_pour WHERE layer_id=? ORDER BY id").all(target.layer);
     for (const row of rows) {
@@ -215,10 +228,16 @@ export class CopperFillSvc {
         : new CopperOptions().read(row.raw_geom_json, false);
       if (rules.mode === 0) continue;
       if (net > 0 && net === target.net) {
-        // 仅明确的 AD 固定实铜可作为连接点，动态邻区的 BASE 不能证明连接。
+        // 固定实铜直接使用其形状，动态铜区仅登记依赖，不能用 BASE 证明连接。
         if (target.plan.islandMinArea === 0 && rules.fixed && rules.values.source_copper?.format === "altium") {
           const material = (this.reads ? this.reads.base(id) : new CopperSource().read(db, id)).curves;
           target.plan.anchors!.push(...material);
+        } else if (boxes.length && !rules.fixed && rules.values.island_policy === "remove_unconnected" &&
+            this.before({ id, net, rules } as CopperPrepared, target)) {
+          // 仅依赖已先行过滤失连岛的铜区，避免两个孤立区相互证明接网。
+          const peer = this.reads ? this.reads.base(id) : new CopperSource().read(db, id);
+          if (peer.slot.origin === "altium" && peer.curves.some(r => boxes.some(box => math.overlap(box, math.ringBox(r.outer)))))
+            (target.sameNet ??= []).push(id);
         }
         continue;
       }
@@ -231,6 +250,20 @@ export class CopperFillSvc {
       else target.higher.push({ id, base, clearance, baseClearance, priorityGeometry: rules.priorityGeometry });
     }
   }
+  loadPeers(db: DatabaseSync, source: CopperPrepared, completed: Map<string, CurveSet>, targets?: Set<string>) {
+    if (!source.sameNet) return;
+    source.sameNet = source.sameNet.filter(id => {
+      if (targets?.has(id)) return true;
+      const base = this.reads ? this.reads.base(id) : new CopperSource().read(db, id);
+      const slot = db.prepare("SELECT source_rev,fill_state,origin FROM copper_pour_geometry WHERE pour_id=? AND geom_role='ACTUAL'").get(id);
+      // 单区预览和局部重铺不从旧版或导入时的缓存岛推断已通过失连检查。
+      const valid = slot?.origin === "lite_native_ts" && Number(slot.fill_state) === 2 &&
+        Number(slot.source_rev) === Number(base.slot.source_rev);
+      // 同一对象可能已作为另一个异网铜区的障碍载入，不能因此跳过资格检查，也不能清空该障碍。
+      if (valid && !completed.has(id)) completed.set(id, new CopperSource().read(db, id, "ACTUAL").curves);
+      return valid;
+    });
+  }
   fill(prepared: CopperPrepared, completed: Map<string, CurveSet> = new Map()) {
     if (prepared.rules.mode === 0) return { curves: [] as CurveSet, state: 4, report: { ok: true, suppressed: true } };
     const obstacles = [...prepared.plan.obstacles];
@@ -242,7 +275,12 @@ export class CopperFillSvc {
       obstacles.push({ curves: high.priorityGeometry === "actual" ? completed.get(high.id)! : high.base,
         clearance: high.clearance, priorityId: high.id });
     }
-    const result = this.geometry.run({ ...prepared.plan, obstacles, higherCopper });
+    const connectedCopper = prepared.sameNet?.flatMap(id => {
+      const material = completed.get(id);
+      if (!material) throw boardError(409, `copper.layer_missing_same_net_actual: ${id}`);
+      return material;
+    });
+    const result = this.geometry.run({ ...prepared.plan, obstacles, higherCopper, connectedCopper });
     return { ...result, report: { ...result.report, prepare_timing_ms: prepared.prepareTiming }, state: 2 };
   }
   preview(db: DatabaseSync, id: string, minWidth?: number) {
@@ -255,6 +293,7 @@ export class CopperFillSvc {
         throw boardError(409, `copper.higher_actual_stale: ${high.id}`);
       completed.set(high.id, actual.curves);
     }
+    this.loadPeers(db, prepared, completed);
     return { prepared, ...this.fill(prepared, completed) };
   }
 }

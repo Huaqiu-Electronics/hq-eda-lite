@@ -4,6 +4,20 @@ import { bindPositional, encodeCell, parseColumnSpec, splitPipe } from "./codec/
 type Column = NonNullable<ReturnType<typeof parseColumnSpec>>;
 type Row = Record<string, string>;
 
+/** 区域按父对象逐环、逐段读取。正式工程和编辑草稿都在导入完成后建立内存索引。 */
+export function indexAreaFigures(db: DatabaseSync) {
+  for (const [table, parent, index] of [
+    ["area_figure_contour", "area_figure_id", "idx_area_contour_figure"],
+    ["area_figure_segment", "contour_id", "idx_area_segment_contour"],
+  ]) {
+    // 旧交换文件允许缺表或缺列。
+    const columns = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(row => row.name));
+    if ([parent, "seq_no", "id"].every(key => columns.has(key))) {
+      db.exec(`CREATE INDEX IF NOT EXISTS ${index} ON ${table}(${parent}, seq_no, id)`);
+    }
+  }
+}
+
 function identifier(name: string) {
   return '"' + name.replace(/"/g, '""') + '"';
 }
@@ -45,6 +59,7 @@ export class HqpcbxTable {
   private readonly primary?: Column;
   private readonly table: string;
   private readonly insert: StatementSync;
+  private readonly insertSql: string;
   private readonly update: StatementSync;
   private readonly remove: StatementSync;
   private readonly select: StatementSync;
@@ -62,7 +77,9 @@ export class HqpcbxTable {
       const id = this.columns[idIndex];
       const keys = new Set<string>();
       for (const line of originalLines) {
-        const value = splitPipe(line)[idIndex] || id.def;
+        // 大表通常以整数 ID 开头。仅取第一列，避免为主键检查再次解码整行和 BLOB。
+        const end = idIndex === 0 && id.type === "INTEGER" ? line.indexOf("|") : -1;
+        const value = (end > 0 && !line.includes("|/") ? line.slice(0, end) : splitPipe(line)[idIndex]) || id.def;
         if (id.type === "INTEGER" && !/^[+-]?\d+$/.test(value)) break;
         keys.add(fromSql(toSql(id, value)));
       }
@@ -76,9 +93,8 @@ export class HqpcbxTable {
     const cols = this.columns.map(c => identifier(c.name));
     const insertCols = this.primary ? cols : ["rowid", ...cols];
     const placeholders = insertCols.map(() => "?").join(",");
-    this.insert = db.prepare(
-      "INSERT INTO " + this.table + " (" + insertCols.join(",") + ") VALUES (" + placeholders + ") RETURNING *"
-    );
+    this.insertSql = "INSERT INTO " + this.table + " (" + insertCols.join(",") + ") VALUES (" + placeholders + ")";
+    this.insert = db.prepare(this.insertSql + " RETURNING *");
     this.insert.setReadBigInts(true);
     const key = this.primary ? identifier(this.primary.name) : "rowid";
     const assignments = cols.map(c => c + "=?").join(",");
@@ -91,6 +107,34 @@ export class HqpcbxTable {
 
   private normalized(values: string[]) {
     return this.columns.map((c, i) => values[i] === c.def ? "" : encodeCell(values[i])).join("|");
+  }
+
+  /** 只用于新建空表的首次装入。已按列亲和性绑定的值直接生成拼写提示，
+   * 可能被 SQLite 二次转换的旧数值文本仍由 RETURNING 确认实际存储值。 */
+  loadInitial(db: DatabaseSync, lines: readonly string[]): Format[] {
+    if (!this.primary || this.primary.type !== "INTEGER" || lines.length < 256)
+      return this.write([], [], lines);
+    const insert = db.prepare(this.insertSql);
+    const idIndex = this.columns.indexOf(this.primary);
+    return lines.map(line => {
+      const cells = splitPipe(line, this.columns);
+      let readBack = false;
+      const values = this.columns.map((column, i) => {
+        const value = toSql(column, cells[i] || column.def);
+        if (typeof value === "string" && (column.type !== "TEXT" || value.includes("\0"))) readBack = true;
+        return value;
+      });
+      const key = fromSql(values[idIndex]);
+      let normalized: string;
+      if (readBack) {
+        const stored = this.insert.get(...values)!;
+        normalized = this.normalized(this.columns.map(c => fromSql(stored[c.name])));
+      } else {
+        insert.run(...values);
+        normalized = this.normalized(values.map(fromSql));
+      }
+      return line === normalized ? { key } : { key, spelling: { raw: line, normalized } };
+    });
   }
 
   // Order and lexical hints belong to the interchange format. Cell values live in SQLite.
