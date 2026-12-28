@@ -6,8 +6,13 @@ import { engineeringRound } from "../../geometry/engineeringPrecision";
 
 export type PadShapeInput = {
   x: number; y: number; w: number; h: number; angle: number; mirrored?: boolean; shape: string; radius?: number;
+  isAltium?: boolean;
   outline?: CurvePoint[]; customPts?: CurvePoint[]; customMerged?: boolean;
 };
+
+export function isAltiumOctagon(pad: PadShapeInput): boolean {
+  return !!pad.isAltium && (pad.shape === "octagon" || pad.shape === "octagonal");
+}
 
 /** 自定义焊盘轮廓可能包含显式闭合点，或量化为同一 DBU 的连续顶点。 */
 function customOutline(points: CurvePoint[], id: string): CurveSet {
@@ -78,6 +83,17 @@ export class CopperPadShape {
       if (pad.outline?.length >= 3) return customOutline(pad.outline, id);
       if (pad.customPts?.length >= 3 && pad.customMerged) return customOutline(pad.customPts.map(world), id);
       throw new Error(`copper.native_custom_pad_not_migrated: ${id}`);
+    }
+    if (isAltiumOctagon(pad)) {
+      // AD Gerber 的 OCTAGON 以实际宽高为外框，每角沿两轴各切短边的 1/4。
+      const x = pad.w / 2, y = pad.h / 2, cut = Math.min(x, y) / 2;
+      const points = [
+        { x: -x + cut, y: -y }, { x: x - cut, y: -y },
+        { x, y: -y + cut }, { x, y: y - cut },
+        { x: x - cut, y }, { x: -x + cut, y },
+        { x: -x, y: y - cut }, { x: -x, y: -y + cut },
+      ].map(world);
+      return [{ outer: m.lines(points), holes: [] }];
     }
     if (shape === "octagon" || shape === "octagonal") {
       // 对齐 V5 PadShapeBuild 和 AreaExpand::regPoly：先取整外接半径，再取整相对圆心的坐标。

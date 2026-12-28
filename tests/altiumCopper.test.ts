@@ -9,6 +9,15 @@ import { auToMmRaw } from "../src/altium/util";
 import { commitAsciiPolygon, commitAsciiRegion } from "../src/altium/asciiRegion";
 import { plotIslandRing, writeCopper } from "../src/altium/write/copper";
 import { CopperOptions } from "../src/service/copper/options";
+import { writeKeepoutAreas } from "../src/altium/write/graphicAreas";
+import { openHqpcbxText } from "../orm/openHqpcbxProject";
+import { readBoardAreas } from "../src/service/copper/areaInput";
+import { CopperCurveCodec } from "../src/board/copper/curveCodec";
+import { ClipperRuntime } from "../src/geometry/clipperRuntime";
+import { ClipRegionBool } from "../src/geometry/clipRegionBool";
+import { CopperFillSvc } from "../src/service/copper/fillService";
+import { createCopperInputCache } from "../src/service/copper/input";
+import { writeNets } from "../src/altium/write/nets";
 
 // 使用正式 BoardEdit 表和序列化回读，检查导入后几何关系与填充状态的一致性。
 function square(x: number, size: number) {
@@ -18,7 +27,8 @@ function square(x: number, size: number) {
 }
 
 // 三层叠构中的第二层为分割平面，首尾均为普通信号层。
-function write(layer: number, islands: AltiumRegion[], props?: Map<string, string>, pourIndex?: number, neckWidthMm?: number) {
+function write(layer: number, islands: AltiumRegion[], props?: Map<string, string>, pourIndex?: number,
+  neckWidthMm?: number, minPolygonArea?: number) {
   const src = emptyAltiumBoard();
   if (props) fillAltiumSheet(props, src.sheet);
   src.stack.copper = [1, 39, 32].map((altiumIndex) => ({
@@ -26,7 +36,7 @@ function write(layer: number, islands: AltiumRegion[], props?: Map<string, strin
     hasCopper: true, copperMm: 0.035, hasDiel: false, dielMm: 0,
     dielMaterial: "", dielConst: 0, dielType: 0,
   }));
-  src.polys.push({ name: "pour", netName: "GND", altiumLayer: layer, pourIndex, neckWidthMm,
+  src.polys.push({ name: "pour", netName: "GND", altiumLayer: layer, pourIndex, neckWidthMm, minPolygonArea,
     pts: square(0, 10), holes: [], islands });
   const edit = new BoardEdit(buildEmptyHqpcbx(3));
   writeCopper({ src, edit, board: edit, copper: 3, nets: buildNetMaps(src), stats: emptyStats(),
@@ -72,6 +82,7 @@ test("AD neck removal threshold survives binary and ASCII import, reload and rul
       const row = write(1, [], undefined, poly.pourIndex, poly.neckWidthMm).rows("copper_pour")[0]!;
       const rules = new CopperOptions().read(row.raw_geom_json);
       assert.equal(rules.order, 25);
+      assert.equal(rules.values.altium_remove_necks, expected ? true : undefined);
       assert.equal(rules.minWidth, (expected ?? 0.2) * 1_000_000);
     }
   }
@@ -85,6 +96,136 @@ const island: AltiumRegion = {
   name: "", altiumLayer: 1, netName: "", polyIndex: 0, kind: 0,
   boardCutout: false, keepout: false, pts: square(1, 3), holes: [],
 };
+
+test("AD REMOVEDEAD is independent of area filtering in binary and ASCII polygons", () => {
+  const binary: AltiumPoly = { name: "", netName: "", altiumLayer: 1, pts: [], holes: [], islands: [] };
+  for (const value of ["TRUE", "FALSE", ""]) {
+    const props = new Map([["LAYER","TOP"], ["VX0","0mil"], ["VY0","0mil"], ["VX1","100mil"],
+      ["VY1","0mil"], ["VX2","100mil"], ["VY2","100mil"], ["REMOVEDEAD",value]]);
+    const ascii: AltiumPoly[] = [];
+    assert.ok(commitAsciiPolygon(props, [], ascii, { maxMidIdx: 0, hasBottom: false }));
+    assert.ok(fillAltiumPolyFromProps(props, [], binary));
+    for (const p of [binary, ascii[0]!]) {
+      assert.equal(p.removeDead, value === "TRUE");
+      assert.equal(p.minPolygonArea, undefined);
+    }
+  }
+});
+
+test("AD rotated Fill uses its own net and layer, blocks foreign and floating copper and anchors REMOVEDEAD", async () => {
+  await ClipperRuntime.load();
+  const src = emptyAltiumBoard();
+  const fill = { altiumLayer: 1, netName: "GND", keepout: false, angleDeg: 37,
+    x1Mm: 2, y1Mm: 3, x2Mm: 4, y2Mm: 4 };
+  src.fills.push(fill, { ...fill, altiumLayer: 32 }, { ...fill, altiumLayer: 37 },
+    { ...fill, netName: "", x1Mm: 7, x2Mm: 8 });
+  for (const netName of ["GND", "VCC", ""]) src.polys.push({ name: "zone", netName, altiumLayer: 1,
+    removeDead: true, pts: square(0, 10), holes: [], islands: [] });
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  const ctx = { src, edit, board: edit, copper: 2, nets: buildNetMaps(src), stats: emptyStats(),
+    compNodeByIndex: new Map(), compIdByIndex: new Map(), fontIdByKey: new Map() };
+  writeNets(ctx);
+  writeKeepoutAreas(ctx, src);
+  writeCopper(ctx);
+  const db = openHqpcbxText(edit.serialize()).database;
+  try {
+    const cache = createCopperInputCache(db), svc = new CopperFillSvc(), clip = new ClipRegionBool();
+    const fills = readBoardAreas(db, 0, ["0", "1"]).fixedFills;
+    assert.deepEqual(fills.map(f => f.netId), [ctx.nets.netIdByName.get("GND"), 0]);
+    assert.equal(readBoardAreas(db, 1, ["0", "1"]).fixedFills.length, 1);
+    const body = new CopperCurveCodec().regions([fills[0].rings]);
+    const [same, foreign, floating] = edit.rows("copper_pour").map(r => svc.prepare(db, r.id, undefined, cache));
+    assert.equal(same.plan.islandMinArea, 0);
+    assert.equal(same.plan.obstacles.length, 1);
+    assert.equal(foreign.plan.obstacles.length, 2);
+    assert.equal(floating.plan.islandMinArea, undefined);
+    assert.equal(floating.plan.obstacles.length, 2);
+    assert.ok(clip.run("intersection", svc.fill(same).curves, body).length);
+    // 单独计算三个铜区，排除彼此的动态优先级影响。
+    const standalone = { ...foreign, higher: [] };
+    assert.equal(svc.fill(standalone).curves.length, 0);
+    for (const item of [foreign, floating]) {
+      const result = svc.fill({ ...item, higher: [], plan: { ...item.plan, islandMinArea: undefined } });
+      assert.ok(result.curves.length);
+      assert.equal(clip.run("intersection", result.curves, body).length, 0);
+    }
+  } finally { db.close(); }
+});
+
+test("AD binary and ASCII area thresholds use squared AU, independently of REMOVEDEAD", () => {
+  const binary: AltiumPoly = { name: "", netName: "", altiumLayer: 1, pts: [], holes: [], islands: [] };
+  for (const [enabled, raw, expected] of [
+    ["TRUE", "250000000000.000000", 1612900000000], ["true", "465000930001.861440", 3000000000000],
+    ["FALSE", "250000000000", undefined], ["TRUE", "0", undefined], ["TRUE", "-1", undefined],
+    ["TRUE", "1e99", undefined], ["TRUE", "bad", undefined],
+  ] as const) {
+    const props = new Map([["LAYER","TOP"], ["VX0","0mil"], ["VY0","0mil"], ["VX1","100mil"],
+      ["VY1","0mil"], ["VX2","100mil"], ["VY2","100mil"], ["REMOVEDEAD","FALSE"],
+      ["REMOVEISLANDSBYAREA",enabled], ["AREATHRESHOLD",raw]]);
+    const ascii: AltiumPoly[] = [];
+    assert.ok(commitAsciiPolygon(props, [], ascii, { maxMidIdx: 0, hasBottom: false }));
+    assert.ok(fillAltiumPolyFromProps(props, [], binary));
+    for (const p of [binary, ascii[0]!]) {
+      assert.equal(p.minPolygonArea, expected);
+      const edit = write(1, [island], undefined, 1, 0.127, p.minPolygonArea);
+      const rules = new CopperOptions().read(edit.rows("copper_pour")[0]!.raw_geom_json);
+      assert.equal(rules.minPolygonArea, expected);
+      assert.equal(rules.islandMinArea, undefined);
+      assert.equal(rules.minWidth, 127000);
+      assert.equal(edit.rows("copper_pour_region").length, 2);
+    }
+  }
+  const plane = write(39, [], undefined, 1, 0.1, 1612900000000);
+  assert.equal(new CopperOptions().read(plane.rows("copper_pour")[0]!.raw_geom_json).minPolygonArea, undefined);
+  assert.throws(() => new CopperOptions().read({ min_polygon_area_dbu2: -1 }), /面积/);
+});
+
+test("AD Polygon Cutout survives reload as a pour-only exclusion on its physical layer", () => {
+  const src = emptyAltiumBoard();
+  src.stack.copper = [1, 39, 7, 32].map(altiumIndex => ({
+    altiumIndex, name: String(altiumIndex), isPlane: altiumIndex === 39, hasCopper: true,
+    copperMm: 0.035, hasDiel: false, dielMm: 0, dielMaterial: "", dielConst: 0, dielType: 0,
+  }));
+  const cut = { ...island, kind: 1, polyIndex: -1, pts: square(0, 10),
+    holes: [square(2, 1).map(p => ({ ...p, yMm: p.yMm + 2 }))] };
+  src.regions.push(cut, { ...cut, altiumLayer: 7 }, { ...cut, altiumLayer: 32 },
+    { ...cut, altiumLayer: 39 }, { ...cut, polyIndex: 0 }, { ...cut, boardCutout: true }, island);
+  const edit = new BoardEdit(buildEmptyHqpcbx(4));
+  writeKeepoutAreas({ src, edit, board: edit, copper: 4, nets: buildNetMaps(src), stats: emptyStats(),
+    compNodeByIndex: new Map(), compIdByIndex: new Map(), fontIdByKey: new Map() }, src);
+  const db = openHqpcbxText(edit.serialize()).database;
+  try {
+    assert.equal(edit.rows("area_figure").filter(a => Number(a.figure_type) === 2).length, 0);
+    const layers = ["0", "1", "2", "3"];
+    for (const i of [0, 1, 2, 3]) {
+      const areas = readBoardAreas(db, i, layers);
+      assert.equal(areas.routeOut.length, 0);
+      assert.equal(areas.keepouts.length, i === 1 ? 0 : 1);
+      if (i !== 1) assert.deepEqual(areas.keepouts[0].rings.map(r => r.role), [1, 2]);
+    }
+  } finally { db.close(); }
+});
+
+test("AD cutouts preserve a 2 DBU strip and insert the missing line to an arc entrance", () => {
+  const src = emptyAltiumBoard();
+  const strip = square(0, 1).map(p => ({ ...p, yMm: p.yMm * 0.000002 }));
+  const arc = square(2, 2).map((p, i) => i === 2 ? { ...p, isArc: true, cxMm: 4, cyMm: 1.5,
+    radiusMm: 0.5, entryDeg: -90, sweepDeg: 180 } : p);
+  for (const pts of [strip, arc]) src.regions.push({ ...island, kind: 1, polyIndex: -1, pts });
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  writeKeepoutAreas({ src, edit, board: edit, copper: 2, nets: buildNetMaps(src), stats: emptyStats(),
+    compNodeByIndex: new Map(), compIdByIndex: new Map(), fontIdByKey: new Map() }, src);
+  const db = openHqpcbxText(edit.serialize()).database;
+  try {
+    const areas = readBoardAreas(db, 0, ["0", "1"]);
+    const codec = new CopperCurveCodec();
+    const [thin, rounded] = areas.keepouts.map(a => codec.regions([a.rings])[0]!.outer);
+    assert.equal(thin.length, 4);
+    assert.deepEqual([...new Set(thin.map(e => e.a.y))].sort(), [0, 2]);
+    assert.equal(rounded.length, 5);
+    assert.deepEqual(rounded.find(e => e.center)?.a, { x: 4000000, y: 1000000 });
+  } finally { db.close(); }
+});
 
 test("AD 严格嵌套且有源铜面的异网内区先铺，保留源序号与岛归属", () => {
   const inside = square(2, 3).map(p => ({ ...p, yMm: p.yMm + 2 }));

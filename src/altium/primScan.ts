@@ -327,9 +327,20 @@ export function altiumNeckWidthMm(props: PropMap, enabled = isTrue(props.get("RE
   return dbu > 0 && dbu <= 0x7fffffff ? dbu / 1_000_000 : undefined;
 }
 
+/** 二进制和 ASCII Polygon 的 AREATHRESHOLD 都以平方 AU 保存，1 AU = 2.54 nm。 */
+export function altiumMinPolygonArea(props: PropMap, enabled = isTrue(props.get("REMOVEISLANDSBYAREA") ?? "")) {
+  if (!enabled) return undefined;
+  const raw = props.get("AREATHRESHOLD")?.trim();
+  if (!raw || !/^\+?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(raw)) return undefined;
+  const area = Math.round(Number(raw) * 2.54 ** 2);
+  return Number.isSafeInteger(area) && area > 0 ? area : undefined;
+}
+
 export function fillAltiumPolyFromProps(props: PropMap, netNames: string[], poly: AltiumPoly): boolean {
   poly.pourIndex = altiumPourIndex(props);
   poly.neckWidthMm = altiumNeckWidthMm(props);
+  poly.minPolygonArea = altiumMinPolygonArea(props);
+  poly.removeDead = isTrue(props.get("REMOVEDEAD") ?? "");
   poly.name = "";
   poly.netName = "";
   poly.altiumLayer = 1;

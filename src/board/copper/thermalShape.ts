@@ -2,7 +2,7 @@ import { CurveMath } from "../../geometry/curveMath";
 import { ClipRegionBool } from "../../geometry/clipRegionBool";
 import { engineeringRound } from "../../geometry/engineeringPrecision";
 import type { CurveSet } from "../../geometry/curveTypes";
-import { CopperPadShape, type PadShapeInput } from "./padShape";
+import { CopperPadShape, isAltiumOctagon, type PadShapeInput } from "./padShape";
 import type { CopperThermal } from "./thermalGeometry";
 
 /** 从原焊盘参数展开每一档隔离外形，禁止外扩已离散的名义隔离结果。 */
@@ -34,7 +34,8 @@ export class ThermalShape {
   expand(pad: CopperThermal, extra: number): CurveSet {
     const gap = pad.gap + extra;
     if (!Number.isSafeInteger(gap) || gap < 0) throw new Error("copper.thermal_gap");
-    if (pad.shape && pad.shape.shape !== "custom") {
+    // AD 八角盘要从原始轮廓等距外扩，放大外框再重新切角会改变斜边间距。
+    if (pad.shape && pad.shape.shape !== "custom" && !isAltiumOctagon(pad.shape)) {
       const shape: PadShapeInput = { ...pad.shape, w: pad.shape.w + 2 * gap, h: pad.shape.h + 2 * gap };
       if (shape.shape === "rounded_rectangle") shape.radius = (pad.shape.radius ?? 0) + gap;
       return this.clip.run("union", new CopperPadShape(this.clip).build(shape, pad.id));

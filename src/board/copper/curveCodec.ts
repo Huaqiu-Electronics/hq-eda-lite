@@ -7,7 +7,7 @@ import { resolveCopperTraceArc } from "./traceArc";
 import { checkEngineeringOutput } from "../../geometry/engineeringOutput";
 import { RegionNormalize } from "../../geometry/regionNormalize";
 
-export type CopperContour = { role: number; ringData?: unknown; segments: Record<string, unknown>[] };
+export type CopperContour = { role: number; ringData?: unknown; segments: Record<string, unknown>[]; preserveShortEdges?: boolean };
 
 /** 正式环材料解码。紧凑点环与原生段互斥；不拟合、离散或修补来源曲线。 */
 export class CopperCurveCodec {
@@ -37,7 +37,10 @@ export class CopperCurveCodec {
     const ring = blob.length ? this.math.lines(this.codec.decode(blob)) : contour.segments.map(row => this.edge(row));
     if (output) return ring;
     // V5 RegionNorm 只清理本次计算的输入，不回写或猜改持久化 BASE。
-    const normalized = this.normalizer.clean(ring);
+    const cleaned = this.normalizer.clean(ring);
+    // 极窄的挖空区两端可能只有 2 DBU。若清理折叠了直线环，直接校验原始整数边界。
+    const normalized = contour.preserveShortEdges && cleaned.length < 3 && ring.length >= 3 &&
+      ring.every(edge => !edge.center) ? ring : cleaned;
     new RegionCheck().ring(normalized);
     return normalized;
   }

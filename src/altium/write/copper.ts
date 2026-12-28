@@ -291,12 +291,16 @@ export function writeCopper(ctx: WriteCtx): void {
     }
     const pourId = edit.nextId("copper_pour", TableId.CopperPour);
     const minWidthMm = planeSplit ? undefined : poly.neckWidthMm;
+    const minPolygonArea = planeSplit ? undefined : poly.minPolygonArea;
+    // 无网铜区无法判定同网连接，不以缺少锚点为由清空整区。
+    const islandPolicy = !planeSplit && net.id > 0 && poly.removeDead ? "remove_unconnected" : undefined;
+    const options = { pour_order: poly.pourIndex, min_width_mm: minWidthMm,
+      altium_remove_necks: minWidthMm !== undefined ? true : undefined,
+      min_polygon_area_dbu2: minPolygonArea, island_policy: islandPolicy };
     const pour = edit.table("copper_pour").add({
       id: pourId,
       // 保持源记录顺序和岛归属，写完所有源岛后再解析嵌套铜区次序。
-      ...(poly.pourIndex === undefined && minWidthMm === undefined ? {} : {
-        raw_geom_json: JSON.stringify({ pour_order: poly.pourIndex, min_width_mm: minWidthMm }),
-      }),
+      ...(Object.values(options).some(value => value !== undefined) ? { raw_geom_json: JSON.stringify(options) } : {}),
       owner_type: "",
       obj_type: "2",
       shape_type: "3",

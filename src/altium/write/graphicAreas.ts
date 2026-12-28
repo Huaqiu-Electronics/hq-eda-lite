@@ -1,5 +1,6 @@
 import type { AltiumBoard, AltiumPt } from "../types.js";
 import {
+  altiumCopperIndex,
   isAltiumCopperLayer,
   isAltiumPlaneStackLayer,
   LayerType,
@@ -7,10 +8,11 @@ import {
   mapKeepoutLayer,
   mmToStore,
 } from "../layers.js";
-import { TableId, WriteCtx } from "./context.js";
+import { resolveNetName, TableId, WriteCtx } from "./context.js";
 import { boardSolderExpandMm, ruleExpandMm } from "./pads.js";
 import { plotIslandRing } from "./copper.js";
 import { maskContour } from "./maskContour.js";
+import { cleanAltiumRing } from "../ringClean.js";
 import { maskEdgeSweep, offsetLinearMaskRegion, splitMaskBridge } from "./regionMask.js";
 import Clipper from "../../kicadToVenus/vendor/clipper.cjs";
 
@@ -82,6 +84,21 @@ function insetAltiumRing(pts: AltiumPt[], gapMm: number): AltiumPt[] {
   return offsetAltiumRing(pts, -gapMm);
 }
 
+/** 直线环沿用铜区的回折清理。弧入口与前一顶点分离时保留显式接缝，避免改变支撑圆。 */
+function cutoutRing(points: AltiumPt[]): AltiumPt[] {
+  if (!points.some(p => p.isArc)) return cleanAltiumRing(points);
+  const closed = closeRing(points);
+  if (closed.length < 3) return points;
+  return closed.flatMap((p, i, ring) => {
+    if (!p.isArc || p.entryDeg == null || !p.sweepDeg || !(p.radiusMm > 0)) return [p];
+    const prev = ring[(i + ring.length - 1) % ring.length]!;
+    const angle = p.entryDeg * Math.PI / 180;
+    const xMm = p.cxMm + p.radiusMm * Math.cos(angle), yMm = p.cyMm + p.radiusMm * Math.sin(angle);
+    if (Math.hypot(xMm - prev.xMm, yMm - prev.yMm) <= 0.001) return [p];
+    return [{ xMm, yMm, isArc: false, cxMm: 0, cyMm: 0, radiusMm: 0, clockwise: false }, p];
+  });
+}
+
 /** Keepouts + non-copper free regions + fills → area_figure (mirrors AltiumGfxWrite). */
 export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
   const copper = ctx.copper;
@@ -108,6 +125,19 @@ export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
       );
       ctx.stats.areaWritten = (ctx.stats.areaWritten || 0) + 1;
       continue;
+    }
+    // 独立 Polygon Cutout 只禁止本物理层铺铜。缓存岛仍由 writeCopper 原样写入 ACTUAL。
+    if (!region.keepout && region.kind === 1 && region.polyIndex < 0 && !onPlane) {
+      const index = altiumCopperIndex(region.altiumLayer, copper, stackCu);
+      if (index >= 0 && index < copper) {
+        const usageRaw = index === 0 ? "F.Cu" : index === copper - 1 ? "B.Cu" : `In${index}.Cu`;
+        // 存为禁铺层上的普通区域，不能用 Route Keepout (2) 限制固定实铜。
+        const id = writeAreaRing(ctx, cutoutRing(region.pts), LayerType.Keepout1, `altium_polygon_cutout_${i}`, {
+          figureType: 0, isFilled: true, holes: region.holes.map(cutoutRing), usageRaw, keepoutRules: "copperpour=not_allowed",
+        });
+        if (id) ctx.stats.areaWritten = (ctx.stats.areaWritten || 0) + 1;
+        continue;
+      }
     }
     // Copper islands/outlines go through writeCopper, not solid area_figure.
     if (!region.keepout && isAltiumCopperLayer(region.altiumLayer, stackCu)) {
@@ -165,29 +195,12 @@ export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
       if (layerId == null) continue;
       ctx.stats.filledWritten = (ctx.stats.filledWritten || 0) + 1;
     }
-    // Rotated rectangle corners (AltiumFill angle).
-    const cx = 0.5 * (fill.x1Mm + fill.x2Mm);
-    const cy = 0.5 * (fill.y1Mm + fill.y2Mm);
-    const rad = (fill.angleDeg * Math.PI) / 180;
-    const c = Math.cos(rad);
-    const s = Math.sin(rad);
-    const xs = [fill.x1Mm, fill.x2Mm, fill.x2Mm, fill.x1Mm];
-    const ys = [fill.y1Mm, fill.y1Mm, fill.y2Mm, fill.y2Mm];
-    const corners: AltiumPt[] = [];
-    for (let k = 0; k < 4; k++) {
-      const dx = xs[k]! - cx;
-      const dy = ys[k]! - cy;
-      corners.push({
-        xMm: cx + dx * c - dy * s,
-        yMm: cy + dx * s + dy * c,
-        isArc: false,
-        cxMm: 0,
-        cyMm: 0,
-        radiusMm: 0,
-        clockwise: false,
-      });
-    }
+    const corners = fillCorners(fill.x1Mm, fill.y1Mm, fill.x2Mm, fill.y2Mm, fill.angleDeg);
+    // 固定 Fill 保留原图形和制造层，不再复制成另一个可重铺铜区。
+    const conductive = !fill.keepout && isAltiumCopperLayer(fill.altiumLayer, stackCu) &&
+      !isAltiumPlaneStackLayer(fill.altiumLayer, stackCu);
     writeAreaRing(ctx, corners, layerId, `altium_fill_${i}`, {
+      fillNetId: conductive ? resolveNetName(ctx.nets, fill.netName).id : undefined,
       sourceShapeType: 1,
       figureType,
       isFilled: true,

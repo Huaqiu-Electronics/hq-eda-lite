@@ -18,7 +18,7 @@ import { reverseStrokeRingWithArcs, strokeRingPts } from "./write/graphics";
 import { pushKicadToBoard } from "./write/push";
 import { splitDashedRectangles } from "./write/strokeDash";
 
-import { withZoneSource, type RefillZones } from "./refillZones";
+import { hasKicadProject, withZoneSource, type RefillZones } from "./refillZones";
 import { materializeMissingZoneFills } from "./fillMissingZones";
 
 export type ConvertOpts = {
@@ -35,9 +35,16 @@ export function convertKicadPcbToHqpcbx(options: ConvertOpts): ImportStats {
   return convertBoard(options, "edit");
 }
 
-/** 制造导入只用源板已完成的填充，禁止导出时按宿主铺铜参数重建热桥。 */
+/** 制造导入按源工程重铺铜区，禁止导出时按宿主铺铜参数重建热桥。 */
 export function convertKicadForGerber(options: ConvertOpts): ImportStats {
   return convertBoard(options, "gerber");
+}
+
+/** 制造导入在源工程可用时重铺；编辑导入仍只在显式请求时重铺。 */
+function zoneRefill(options: ConvertOpts, purpose: "edit" | "gerber"): RefillZones | undefined {
+  if (options.refillZones !== undefined) return options.refillZones;
+  if (purpose === "gerber" && hasKicadProject(options.kicadPath)) return true;
+  return undefined;
 }
 
 /** 两种用途共享解析、单位转换、段表写入及原子发布。 */
@@ -52,7 +59,8 @@ function convertBoard(options: ConvertOpts, purpose: "edit" | "gerber"): ImportS
   }
 
   // 只在源板读取阶段切换填充来源。两种输入共用解析、坐标转换和正式几何表。
-  const { board, projectName } = withZoneSource(kicadPath, options.refillZones, file => {
+  const refillZones = zoneRefill(options, purpose);
+  const { board, projectName } = withZoneSource(kicadPath, refillZones, file => {
     const pair = resolveKicadPair(file);
     if (!isKicadPcbFile(pair.pcbPath)) {
       throw new Error("not a .kicad_pcb file: " + pair.pcbPath);
@@ -61,7 +69,7 @@ function convertBoard(options: ConvertOpts, purpose: "edit" | "gerber"): ImportS
     if (pair.proPath) mergeKicadPro(pair.proPath, parsed);
     applyPadRules(parsed, pair.pcbPath);
     // 全量重铺已替换缓存。默认导入只补齐文件里完全没有 filled_polygon 的启用铜区。
-    if (!options.refillZones) materializeMissingZoneFills(parsed, pair.pcbPath);
+    if (!refillZones) materializeMissingZoneFills(parsed, pair.pcbPath);
     return { board: parsed, projectName: pair.proPath && path.basename(pair.proPath) };
   });
   if (purpose === "gerber") {
@@ -109,7 +117,7 @@ function convertBoard(options: ConvertOpts, purpose: "edit" | "gerber"): ImportS
   stats.netCount = board.nets.filter((n) => n.name).length;
   stats.outputPath = hqpcbxPath;
   if (projectName) stats.notes.push("merged " + projectName);
-  if (options.refillZones) stats.notes.push("refilled zones with KiCad");
+  if (refillZones) stats.notes.push("refilled zones with KiCad");
   stats.notes.push("wrote " + hqpcbxPath);
   return stats;
 }

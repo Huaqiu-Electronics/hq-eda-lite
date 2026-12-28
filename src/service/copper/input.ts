@@ -200,6 +200,7 @@ export function createCopperInputCache(db: DatabaseSync, targetIds?: string[]) {
   const projections = new Map<string, ReturnType<ReturnType<typeof pinGeometry>["projectPin"]>>();
   return { project, projections, targetIds, spacingReads: createSpacingReads(db),
     areasByLayer: new Map<number, ReturnType<typeof readBoardAreas>>(),
+    fillBodies: new Map<string, CurveSet>(),
     padBodies: new WeakMap<PadShapeInput, { curves: CurveSet; sampledPad?: boolean }>(),
     viaBodies: new Map<string, CurveSet>(), trackEdges: new Map<string, CurveEdge>(),
     trackBodies: new Map<string, CurveSet>(), tracksByLayer: new Map<number, TrackRow[]>(),

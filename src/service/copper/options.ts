@@ -11,6 +11,7 @@ export type CopperRules = {
   connection: "solid" | "none" | "thermal";
   thermal?: ReturnType<typeof readThermalRules>;
   islandMinArea?: number;
+  minPolygonArea?: number;
   fixed: boolean;
   priority: number;
   order: number;
@@ -98,7 +99,10 @@ export class CopperOptions {
     const avoid = values.avoid_enabled !== false;
     const thermal = validate && avoid && !fixed && mode !== 0 ? readThermalRules(values, connection) : undefined;
     const islandMinArea = validate && !fixed && mode !== 0 ? this.islandRule(values) : undefined;
-    return { raw, values, mode, minWidth, clearance, avoid, connection, thermal, islandMinArea, fixed, priority, order,
+    const minPolygonArea = validate && !fixed && mode !== 0 ? values.min_polygon_area_dbu2 : undefined;
+    if (minPolygonArea !== undefined && (!Number.isSafeInteger(minPolygonArea) || minPolygonArea <= 0))
+      throw boardError(409, "铜区外环面积下限无效");
+    return { raw, values, mode, minWidth, clearance, avoid, connection, thermal, islandMinArea, minPolygonArea, fixed, priority, order,
       priorityGeometry };
   }
 }
