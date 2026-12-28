@@ -22,7 +22,9 @@ export function normalizePlotText(board: KicadBoard): void {
     if (!text.ownerRef || !text.text.includes("${")) continue;
     const fp = owners.get(text.ownerRef);
     if (!fp) continue;
-    text.text = text.text.replace(/\$\{([^{}]+)\}/g, (full, token: string) => {
+    text.text = text.text.replace(/\$\{([^{}]*)\}/g, (full, token: string) => {
+      // ExpandTextVars：空记号 `${}` 删除，与板级展开同一口径。
+      if (!token) return "";
       // FOOTPRINT::ResolveTextVar 按焊盘号匹配，保留路径分隔符和前导零。
       const match = /^(SHORT_NET_NAME|NET_NAME)\((.*)\)$/.exec(token);
       if (match) {

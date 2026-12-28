@@ -27,6 +27,11 @@ data:
   widthLabel: "Width(px):"
   okLabel: "OK"
   cancelLabel: "Cancel"
+  saveLabel: "Save"
+  discardLabel: "Don't Save"
+  unsavedChangesTitle: "Unsaved Changes"
+  unsavedChangesText: "Save fill style changes before closing?"
+  showCloseConfirm: false
   dialogPageWidth: "470"
   dialogPageHeight: "450"
   openScene: "all_hatch"

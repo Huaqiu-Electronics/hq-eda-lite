@@ -37,6 +37,7 @@ function fixture(t, source = boardText) {
   };
   return {
     read, apply, text: () => board.exportText(),
+    request: (req: any) => requestConstraints(req, "sample", send, snapshots),
     patch: (section: string, payload: object) => board.editDatabase(db => applyConstraintChanges(db, section, payload)),
     reopen() {
       const text = board.exportText();
@@ -45,6 +46,64 @@ function fixture(t, source = boardText) {
       snapshots.clear();
     },
   };
+}
+
+/** 连接即时保存的约束页面，并在每次提交后回读工程数据。 */
+function constraintPage(f: ReturnType<typeof fixture>, section: string) {
+  const key = plugin.constraintGroupKey(section);
+  const errors: unknown[] = [];
+  let writes = 0;
+  const page: any = {
+    data: { selectedConstraintPage: "constraint." + section },
+    _constraintEdits: {},
+    setData(patch: object) { Object.assign(this.data, patch); },
+  };
+  const load = () => {
+    const { rows, edit } = f.read(section);
+    page.data[key] = plugin[section + "GroupsFromQueryRows"](plugin.prepareConstraintRows(section, rows, edit));
+    plugin.acceptConstraintRead(page, section, edit);
+    return page.data[key];
+  };
+  page.hqa = {
+    constraintRules: (values: any) => {
+      const resource = "constraints." + values.section;
+      const result = values.operation === "apply"
+        ? f.request({ resource, operation: "apply", payload: values })
+        : Promise.resolve(f.read(values.section).edit);
+      return result.then((saved: any) => {
+        if (values.operation === "apply") {
+          writes++;
+          // 插件完成回调后会重新加载页面；这里提供测试用的回读数据。
+          setImmediate(() => load());
+        }
+        return saved;
+      }, (error: unknown) => {
+        errors.push(error);
+        throw error;
+      });
+    },
+  };
+  const settle = async () => {
+    for (let i = 0; i < 100; i++) {
+      await new Promise(resolve => setImmediate(resolve));
+      if (!page._constraintEdits[section]?.busy) {
+        await new Promise(resolve => setImmediate(resolve));
+        break;
+      }
+    }
+    assert.deepEqual(errors, []);
+    assert.equal(!!page._constraintEdits[section]?.busy, false);
+  };
+  const commit = async () => {
+    await settle();
+    const rows = plugin.constraintSubmitRows(page, section);
+    const current = f.read(section).edit;
+    if (JSON.stringify(rows) === JSON.stringify(current.rows)) return current;
+    const saved = await f.apply(section, rows);
+    load();
+    return saved;
+  };
+  return { page, key, load, commit, settle, writes: () => writes };
 }
 
 test("只修改异网间距时保留原始空白、数值精度、层次网络名和省略的尾列", async t => {
@@ -87,22 +146,16 @@ test("默认过孔过滤普通焊盘，候选改名使旧网络版本失效", t 
 // 执行插件的查询投影、对话框和整页提交，确保页面临时 ID 不会进入工程。
 for (const section of ["pinPair", "matchGroup"]) test(section + " 新增、改名、迁移、延迟、删除及重开", async t => {
   const f = fixture(t);
-  const page = { data: { selectedConstraintPage: "constraint." + section },
-    _constraintEdits: {}, setData(patch) { Object.assign(this.data, patch); } };
-  const key = plugin.constraintGroupKey(section);
-  const load = () => {
-    const { rows, edit } = f.read(section);
-    page.data[key] = plugin[section + "GroupsFromQueryRows"](plugin.prepareConstraintRows(section, rows, edit));
-    plugin.acceptConstraintRead(page, section, edit);
-    return page.data[key];
-  };
-  const commit = () => f.apply(section, plugin.constraintSubmitRows(page, section));
+  const { page, key, load, commit, settle, writes } = constraintPage(f, section);
   const pair = section === "pinPair";
   load();
   plugin.openConstraintDialog(page, section, "", []);
   Object.assign(page.data, { constraintDialogName: "A", constraintDialogMembers: pair ? "1" : "1,2" });
   plugin.confirmConstraintDialog(page);
   assert.equal(page.data.showConstraintDialog, false);
+  await settle();
+  assert.equal(writes(), 1);
+  assert.equal(f.read(section).edit.rows.length, 1);
   const [created] = (await commit()).rows;
   assert.ok(Number(created.id) > 0);
   f.reopen();
@@ -160,26 +213,21 @@ const groups = { netClass: "netclass", netGroup: "netgroup", diffPair: "diffpair
 for (const [section, owner] of Object.entries(groups)) {
   test(section + " 使用 V5 新建分组、改名、替换成员与规则、重开、删除", async t => {
     const f = fixture(t);
-    const page = { data: { selectedConstraintPage: "constraint." + section },
-      _constraintEdits: {}, setData(patch) { Object.assign(this.data, patch); } };
-    const key = plugin.constraintGroupKey(section);
-    const load = () => {
-      const { rows, edit } = f.read(section);
-      page.data[key] = plugin[section + "GroupsFromQueryRows"](plugin.prepareConstraintRows(section, rows, edit));
-      plugin.acceptConstraintRead(page, section, edit);
-    };
-    const commit = () => f.apply(section, plugin.constraintSubmitRows(page, section));
-    const dialog = (id: string, name: string, ids: string) => {
+    const { page, key, load, commit, settle, writes } = constraintPage(f, section);
+    const dialog = async (id: string, name: string, ids: string) => {
+      const before = writes();
       plugin.openConstraintDialog(page, section, id, []);
       Object.assign(page.data, { constraintDialogName: name, constraintDialogMembers: ids });
       plugin.confirmConstraintDialog(page);
       assert.equal(page.data.showConstraintDialog, false);
+      await settle();
+      assert.equal(writes(), before + 1);
     };
     const nets = () => f.read("nets").edit.rows;
     // 删除后对照完整网络快照，确认没有改动其他类型的归属或电气参数。
     const initial = nets();
     load();
-    dialog("", "Group-A", "1,2");
+    await dialog("", "Group-A", "1,2");
     page.data[key][0].spacing.differentNetSpacing = "RF-0.2";
     if (section === "netGroup") page.data[key][0].properties.voltage = "3.3";
     if (section === "diffPair") page.data[key][0].electrical.staticTol = "0.23";
@@ -191,7 +239,7 @@ for (const [section, owner] of Object.entries(groups)) {
     if (section === "netGroup") assert.equal(created.voltage, 3.3);
     if (section === "diffPair") assert.equal(created.statictolerance, 0.23);
     load();
-    dialog(page.data[key][0].id, "Group-B", "3,2");
+    await dialog(page.data[key][0].id, "Group-B", "3,2");
     page.data[key][0].spacing.differentNetSpacing = "EdgeClr0.5";
     const modified = (await commit()).rows[0];
     assert.deepEqual(modified, { ...created, name: "Group-B", member: "3 2", diffnetspace: "EdgeClr0.5" });

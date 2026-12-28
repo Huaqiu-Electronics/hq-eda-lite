@@ -1,7 +1,6 @@
 # hqpcb-lite Swagger API 操作手册（AI Agent 专用详尽版）
 
-> **文档定位**：本文档面向大模型 / AI Coding Agent / 自动化工作流引擎编写，提供**零歧义执行协议**、**端到端任务编排剧本**与**全部 81 个路径 / 105 个 HTTP 操作的逐字段 Schema 规范**。
-> **适用范围**：覆盖远端 `origin/main` 全部 Swagger 接口（含 PCB / SCH / Session / EDA 导入导出 / 插件宿主）以及新增的**芯灵 Open API 在线封装库、本地 KiCad `Lib:Name` 解析与 3D STEP 自动烘焙**能力。不包含任何未合入 `origin/main` 的实验性草稿路由。
+> 本手册提供调用步骤和示例。最新字段以同版本的 `openapi.json` 和运行服务的 `/swagger` 为准。查找“PCB 下单工艺包”可查看生产文件预览和导出。
 
 ---
 
@@ -23,7 +22,7 @@
   - [Playbook 6：无副作用只读审计与批量离线导出（PNG / Gerber / HTML / Scene / STEP）](#playbook-6无副作用只读审计与批量离线导出png--gerber--html--scene--step)
   - [Playbook 7：浏览器工作台联调与 SSE 事件流同步](#playbook-7浏览器工作台联调与-sse-事件流同步)
   - [Playbook 8：插件列表查询与 Browser Guest Host 桥接](#playbook-8插件列表查询与-browser-guest-host-桥接)
-- [3. 全量 81 路径 / 105 HTTP 操作详尽参考](#3-全量-81-路径--105-http-操作详尽参考)
+- [3. HTTP 操作参考](#3-http-操作参考)
 - [4. 核心数据模型（Schemas）完整字段字典](#4-核心数据模型schemas完整字段字典)
 
 ---
@@ -53,9 +52,9 @@
    - 写接口（`/api/pcb/components`、`/api/pcb/components/footprint`、`/api/pcb/vias`、`/api/pcb/track`、`/api/pcb/track/slide`）立即修改内存草稿、记录 Undo 步骤并通过 SSE 增量通知 `/pcbview`；
    - **重要**：PCB 写接口修改内存草稿后，需调用 `POST /api/pcb/save` 将改动持久化到磁盘；放弃全部未保存修改可调用 `POST /api/session/{id}/discard`。
    - **Undo / Redo**：`POST /api/session/{id}/undo` 与 `POST /api/session/{id}/redo` 作用于同一工程共享的编辑栈。
-3. **原理图（`.HQSch`）即时写盘机制**：
-   - `/api/sch/*` 编辑接口（连线、放器件、改属性、图元、层次块、页操作）在服务端**即时写入磁盘文件**并广播 SSE `scene.reload` 刷新 `/schview`；
-   - `POST /api/sch/save` 主要用于显式确认存盘、另存为新路径（并切换当前 `session.board`）或返回纯文本（`exportOnly` / `returnText`）。
+3. **原理图（`.HQSch`）内存编辑与保存**：
+   - `/api/sch/*` 编辑接口（连线、放器件、改属性、图元、层次块、页操作）在服务端**修改会话中的原理图**并广播 SSE `scene.reload` 刷新 `/schview`；
+   - `POST /api/sch/save` 将所有修改页一起保存到当前文件、另存为新路径（并切换当前 `session.board`）或返回纯文本（`exportOnly` / `returnText`）。
 4. **只读保护**：
    - 若创建或打开会话时传 `readonly: true`，或者板自带 `DesignReadOnly` 标志，或工程文件不是 `.hqpcbx`（如旧版 `.hqpcb`），一切写操作统一返回 `403 Forbidden`。
 
@@ -68,7 +67,7 @@
 | **对象 ID** | 十进制 64 位整数序列化为**字符串（`string`）**（例如 `"123456789"`），切勿截断成 JS `number`。 | 整数 ID（`integer`），放置器件/符号/图元后从响应中读取。 |
 | **图层（`layer`）** | `0` = 顶层铜箔，`1` = 底层铜箔（多层板含内电层；**禁止硬编码**，先调 `GET /api/pcb/metadata` 或 `GET /api/pcb/components` 确认）。器件翻面用 `side: "top" \| "bottom"`。 | 按页区分（`schematic` 默认 `"SCHEMATIC1"`，`page` 如 `"PAGE1"`）；先用 `GET /api/sch/pages` 确认页面列表。 |
 | **旋转角度** | `angle` 为角度制浮点数（度），如 `0`、`90`、`180`、`270`。 | 离散档位 `rot`: `0`–`3`（每档 90°），或相对增量 `delta`（默认 `1`）。 |
-| **原子修订锁** | 仅 `POST /api/pcb/components/footprint` 要求先 `GET` 拿到 `revision` 字符串；写回时若板已被他人修改则返回 `409`。 | 每次请求按顺序执行并即时写盘。 |
+| **原子修订锁** | 仅 `POST /api/pcb/components/footprint` 要求先 `GET` 拿到 `revision` 字符串；写回时若板已被他人修改则返回 `409`。 | 关闭或切换会话前由调用方决定是否保存。关闭会丢弃未保存的修改。 |
 
 ### 1.4 AI Agent 调用铁律（Guardrails）
 
@@ -304,7 +303,7 @@ Altium 原理图导入会加载层次子页。`session.viewUrl` 打开预览，`
 
 ---
 
-## 3. 全量 81 路径 / 105 HTTP 操作详尽参考
+## 3. HTTP 操作参考
 
 ### 3.1 元信息与 PCB 查看器（meta）
 
@@ -1929,42 +1928,48 @@ curl -s "http://127.0.0.1:18760/api/pcb/gerber?session=SID&path=%2Fprivate%2Ftmp
 ---
 #### `POST /api/pcb/gerber`
 
-- **摘要**：导出 Gerber zip（POST）
-- **详细说明**：同 GET；body 可带 `session` / `path` / `out` / `vendor`。有 `out` 时服务端写盘返回 JSON。响应头 `X-PCB-Gerber-Vendor` 为实际套件。
+##### PCB 下单工艺包
 
-**JSON 请求体字段** （请求体可选）：
+先用 `POST /api/session` 打开板文件，使用返回的 `session.id` 替换下面的 `SID`。在 Swagger 选择 `preview` 或 `open` 示例。只传当前板会话和 `orderPackage`，不要传 `out`。这两个请求均在本地执行。
 
-| 字段路径 | 类型 / 约束 | 必填 | 默认 / 示例 | 说明 |
-| --- | --- | --- | --- | --- |
-| `session` | string | 否 | — | — |
-| `path` | string | 否 | 示例: `"/private/abs/path/to/pcb-lite/samples/04_all_basics.hqpcbx"` | — |
-| `out` | string | 否 | 示例: `"/tmp/board.gerbers.zip"` | 落盘绝对路径（.zip） |
-| `vendor` | string enum:["kicad", "altium", "allegro", "auto"] | 否 | 示例: `"auto"` | 导出参数集；亦接受 exportVendor / gerberVendor |
+| 请求体 | HTTP 200 返回 |
+|---|---|
+| `{"session":"SID","orderPackage":"preview"}` | 工艺、文件清单、摘要 |
+| `{"session":"SID","orderPackage":"open"}` | 同样的结构，每个文件另含 Base64 编码的 `data` |
 
-**请求体示例：**
-- *按样例板路径并写盘*
-```json
-{
-  "path": "/private/abs/path/to/pcb-lite/samples/04_all_basics.hqpcbx",
-  "out": "/tmp/board.gerbers.zip"
-}
-```
-- *Allegro 工程自动选套*
-```json
-{
-  "path": "/private/abs/path/to/pcb-lite/samples/04_all_basics.hqpcbx",
-  "vendor": "auto",
-  "out": "/tmp/board.gerbers.zip"
-}
+```bash
+curl -sS http://127.0.0.1:18760/api/pcb/gerber \
+  -H 'Content-Type: application/json' \
+  -d '{"session":"SID","orderPackage":"preview"}'
 ```
 
-**响应说明：**
+成功时 `ok` 为 `true`。以下字段来自当前板会话。缺少可靠数据时会省略相应可选字段，请勿按零值处理。
 
-| HTTP 状态码 | Content-Type | 说明 |
-| --- | --- | --- |
-| `200` | `application/json`, `application/zip` | 有 out → JSON；无 out → zip |
-| `400` | `application/json` / text | 缺参数 / 无效路径 |
-| `500` | `application/json` / text | 导出失败 |
+| 返回字段 | 说明 |
+|---|---|
+| `facts.layers`、`facts.widthMm`、`facts.heightMm` | 铜层数和板框宽、长（mm） |
+| `facts.thicknessMm` | 可选，物理叠层总厚度（mm），包含有效阻焊层 |
+| `facts.minTrackMm`、`facts.minViaDrillMm` | 可选，最小走线宽度和过孔钻径（mm）。线宽不代表实测线距 |
+| `facts.outerOz`、`facts.innerOz` | 可选，外层和内层铜重档位（oz） |
+| `facts.materials`、`facts.warnings` | 介质材料名和待核对的工艺提示，均为字符串数组 |
+| `files[]` | Gerber 和钻孔文件，`name` 是文件名，`bytes` 为原始字节数。仅 `open` 返回 `data` |
+| `digest` | 工艺和生产文件的 SHA-256 摘要。预览和导出不一致时应重新确认 |
+
+核心服务仅在本地生成工艺包。调用方负责确认参数及后续报价。
+
+##### 普通 Gerber 导出
+
+省略 `orderPackage`，通过 `session` 或 `path` 指定板文件。可选 `vendor` 为 `auto`、`kicad`、`altium`、`allegro`，也接受 `exportVendor` 或 `gerberVendor`。默认自动选择。
+
+```json
+{"session":"SID","vendor":"auto","out":"/tmp/board.gerbers.zip"}
+```
+
+指定 `out` 时写入服务端 ZIP 文件，返回 JSON 路径和文件统计。省略 `out` 直接返回 `application/zip`，响应头 `X-PCB-Gerber-Vendor` 标记套件。
+
+##### 故障排查
+
+错误响应为 `{"ok":false,"error":"原因"}`。HTTP 400 表示板会话、输入文件或输出路径解析失败。HTTP 500 可能是工艺包没有可用板会话、与有效的 ZIP 输出路径同时指定、板框不完整、叠层不匹配、盲埋孔或微孔不支持，或导出失败。检查 `error` 后修正输入。
 
 ---
 #### `POST /api/pcb/html`
@@ -2434,7 +2439,7 @@ curl -s "http://127.0.0.1:18760/api/sch/pages?session=SID"
 #### `POST /api/sch/pages`
 
 - **摘要**：新建空白页面
-- **详细说明**：在指定 schematic 下追加空白 page（对齐 yuanlitu onNewPage）。省略 `page`/`name` 时自动 PAGE2、PAGE3…。写盘后 SSE 广播 `scene.reload`（reason=`sch.page.add`）。
+- **详细说明**：在指定 schematic 下追加空白 page（对齐 yuanlitu onNewPage）。省略 `page`/`name` 时自动 PAGE2、PAGE3…。编辑后 SSE 广播 `scene.reload`（reason=`sch.page.add`）。
 
 **JSON 请求体字段** （请求体必填）：
 - **必填顶级字段**：`session`
@@ -2468,7 +2473,7 @@ curl -s "http://127.0.0.1:18760/api/sch/pages?session=SID"
 #### `DELETE /api/sch/pages`
 
 - **摘要**：删除原理图页面
-- **详细说明**：删除指定 schematic 下的 page（不允许删最后一页）。写盘后 SSE `scene.reload`（reason=`sch.page.delete`）。亦支持 `POST /api/sch/page/delete`、`/api/session/{id}/sch/pages/delete`。
+- **详细说明**：删除指定 schematic 下的 page（不允许删最后一页）。编辑后 SSE `scene.reload`（reason=`sch.page.delete`）。亦支持 `POST /api/sch/page/delete`、`/api/session/{id}/sch/pages/delete`。
 
 **Query / Path 参数：**
 
@@ -2544,7 +2549,7 @@ curl -s "http://127.0.0.1:18760/api/sch/pages?session=SID"
 #### `POST /api/sch/page/rename`
 
 - **摘要**：重命名原理图页面
-- **详细说明**：将 `page`/`from` 改为 `name`/`to`。写盘后 SSE 广播 `scene.reload`（reason=`sch.page.rename`）。亦支持 `/api/session/{id}/sch/pages/rename`。
+- **详细说明**：将 `page`/`from` 改为 `name`/`to`。编辑后 SSE 广播 `scene.reload`（reason=`sch.page.rename`）。亦支持 `/api/session/{id}/sch/pages/rename`。
 
 **JSON 请求体字段** （请求体必填）：
 - **必填顶级字段**：`session`
@@ -2610,7 +2615,7 @@ curl -s "http://127.0.0.1:18760/api/sch/graphic?session=SID"
 #### `POST /api/sch/graphic`
 
 - **摘要**：放置纸面图元
-- **详细说明**：支持 `kind`：line、rect、polyline、circle、arc、text。坐标 mil，**Y 向下**；落盘嵌套 `(line …)` 等。线：`x1,y1,x2,y2` 或 `start`/`end`；矩形/圆/弧：`min`/`max` 或 `x,y,w,h`；圆也可 `x,y,w` 作直径；多段线：`points`；文字：`text`/`s` 与 `x`,`y`。写盘后 SSE `sch.graphic.place`。
+- **详细说明**：支持 `kind`：line、rect、polyline、circle、arc、text。坐标 mil，**Y 向下**；落盘嵌套 `(line …)` 等。线：`x1,y1,x2,y2` 或 `start`/`end`；矩形/圆/弧：`min`/`max` 或 `x,y,w,h`；圆也可 `x,y,w` 作直径；多段线：`points`；文字：`text`/`s` 与 `x`,`y`。编辑后 SSE `sch.graphic.place`。
 
 **JSON 请求体字段** （请求体必填）：
 - **必填顶级字段**：`session`、`kind`
@@ -2961,7 +2966,7 @@ curl -s "http://127.0.0.1:18760/api/sch/wire?session=SID&page=PAGE1&net=-VAA"
 
 | HTTP 状态码 | Content-Type | 说明 |
 | --- | --- | --- |
-| `201` | `application/json` / text | 已追加并写盘 |
+| `201` | `application/json` / text | 已追加到内存 |
 | `400` | `application/json` / text | 参数无效、非正交或零长度 |
 | `403` | `application/json` / text | 会话只读或非 .HQSch |
 | `404` | `application/json` / text | 未知会话、页或文件 |
@@ -2972,7 +2977,7 @@ curl -s "http://127.0.0.1:18760/api/sch/wire?session=SID&page=PAGE1&net=-VAA"
 #### `DELETE /api/sch/wire`
 
 - **摘要**：删除导线（.HQSch）
-- **详细说明**：按 `id`/`ids`（place 返回）或端点 `x1,y1,x2,y2`（mil，Y 向下）删除导线。父 net/bus 仅含该 wire 时整块移除。写盘后 SSE `scene.reload`（reason=`sch.wire.delete`）。亦支持 `POST /api/sch/wire/delete`。
+- **详细说明**：按 `id`/`ids`（place 返回）或端点 `x1,y1,x2,y2`（mil，Y 向下）删除导线。父 net/bus 仅含该 wire 时整块移除。编辑后 SSE `scene.reload`（reason=`sch.wire.delete`）。亦支持 `POST /api/sch/wire/delete`。
 
 **Query / Path 参数：**
 
@@ -3021,7 +3026,7 @@ curl -s "http://127.0.0.1:18760/api/sch/wire?session=SID&page=PAGE1&net=-VAA"
 
 | HTTP 状态码 | Content-Type | 说明 |
 | --- | --- | --- |
-| `200` | `application/json` / text | 已删除并写盘；返回 deleted[] |
+| `200` | `application/json` / text | 已从内存删除；返回 deleted[] |
 | `400` | `application/json` / text | 缺少 id/端点 |
 | `403` | `application/json` / text | 会话只读或非 .HQSch |
 | `404` | `application/json` / text | 未知会话或导线 |
@@ -3067,7 +3072,7 @@ curl -s "http://127.0.0.1:18760/api/sch/wire?session=SID&page=PAGE1&net=-VAA"
 
 | HTTP 状态码 | Content-Type | 说明 |
 | --- | --- | --- |
-| `200` | `application/json` / text | 已删除并写盘 |
+| `200` | `application/json` / text | 已从内存删除 |
 | `400` | `application/json` / text | 参数无效 |
 | `403` | `application/json` / text | 会话只读或非 .HQSch |
 | `404` | `application/json` / text | 未知会话或导线 |
@@ -3105,7 +3110,7 @@ curl -s "http://127.0.0.1:18760/api/sch/part?session=SID"
 #### `POST /api/sch/part`
 
 - **摘要**：放置元件（.HQSch）
-- **详细说明**：对齐 yuanlitu `place_part`：从 `.HQSchLib` / `.kicad_sym` 或设计 cache 放置元件。坐标 mil，**Y 向下**。必要时写入 `(cache (package …))`。写盘后 SSE `scene.reload`（reason=`sch.part.place`）。
+- **详细说明**：对齐 yuanlitu `place_part`：从 `.HQSchLib` / `.kicad_sym` 或设计 cache 放置元件。坐标 mil，**Y 向下**。必要时写入 `(cache (package …))`。编辑后 SSE `scene.reload`（reason=`sch.part.place`）。
 
 **JSON 请求体字段** （请求体必填）：
 - **必填顶级字段**：`session`、`x`、`y`
@@ -3298,10 +3303,21 @@ curl -s "http://127.0.0.1:18760/api/sch/part?session=SID"
 | `404` | `application/json` / text | 元件不存在 |
 
 ---
+#### `POST /api/sch/connectivity`
+
+对同一 `.HQSch` 会话的编辑前后网表做比较。此接口不修改图纸。把下列 `SID` 和 `TOKEN` 换成实际值。
+
+1. 编辑前发送 `{"session":"SID","action":"snapshot"}`，保存响应的 `token`。同一会话再次创建快照会替换旧快照。
+2. 调用下方的保线移动接口，检查响应中的 `verification.ok`。
+3. 发送 `{"session":"SID","action":"compare","token":"TOKEN"}`。顶层 `ok` 表示请求成功，`comparison.ok` 才表示连接一致。若为 `false`，检查 `comparison.counts` 和明细中的断开、短接及网络名变化。
+
+令牌缺失、失效或不属于当前会话的基准时，比较请求返回 `409`。此时应恢复编辑前的基准再验证，不能用编辑后的快照代替。
+
+---
 #### `POST /api/sch/part/move`
 
 - **摘要**：移动元件 ｜ **operationId**：`move_sch_part`
-- **详细说明**：`x`/`y` 为绝对纸面坐标（mil，**Y 向下**）。省略时按 `dx`/`dy` 相对移动。用 `schematic`、`page` 和实例 `id` 或 `ref` 定位。只改实例 `(at)`，局部属性与管脚不平移。SSE `sch.part.move`。亦支持 `/api/session/{id}/sch/part/move`。
+- **详细说明**：`x`/`y` 为绝对纸面坐标（mil，**Y 向下**）。省略时按 `dx`/`dy` 相对移动。用 `schematic`、`page` 和实例 `id` 或 `ref` 定位。默认只移动实例。需要同时调整引脚连线时，用可写的 `.HQSch` 会话，并设置 `preserveConnections` 为 `true`。SSE `sch.part.move`。亦支持 `/api/session/{id}/sch/part/move`。
 
 **JSON 请求体字段** （请求体必填）：
 - **必填顶级字段**：`session`
@@ -3317,6 +3333,7 @@ curl -s "http://127.0.0.1:18760/api/sch/part?session=SID"
 | `y` | number | 否 | — | 绝对 y（mil，Y 向下） |
 | `dx` | number | 否 | — | 相对 x（mil） |
 | `dy` | number | 否 | — | 相对 y（mil，Y 向下） |
+| `preserveConnections` | boolean | 否 | `false` | 开启后校验移动前后的连接。如果无法保持连接，则拒绝写入。 |
 | `snap_to_grid` | boolean | 否 | 默认: `false` | — |
 | `grid` | number | 否 | 默认: `10` | — |
 
@@ -3339,7 +3356,8 @@ curl -s "http://127.0.0.1:18760/api/sch/part?session=SID"
   "id": 12,
   "page": "PAGE1",
   "dx": 100,
-  "dy": 0
+  "dy": 0,
+  "preserveConnections": true
 }
 ```
 
@@ -3347,8 +3365,10 @@ curl -s "http://127.0.0.1:18760/api/sch/part?session=SID"
 
 | HTTP 状态码 | Content-Type | 说明 |
 | --- | --- | --- |
-| `200` | `application/json` / text | 已移动；返回 parts[] |
+| `200` | `application/json` / text | 返回 `parts[]`。保线移动还返回 `adjustedWires`、`insertedWires` 和 `verification` |
 | `400` | `application/json` / text | 缺少坐标或 id/ref |
+| `403` | `application/json` | 预览只读或会话文件不可编辑 |
+| `409` | `application/json` | 会话或连接冲突，检查后再操作 |
 | `404` | `application/json` / text | 元件不存在 |
 
 ---
@@ -3660,7 +3680,7 @@ curl -s "http://127.0.0.1:18760/api/sch/symbol?session=SID"
 #### `POST /api/sch/symbol`
 
 - **摘要**：放置连接符号（.HQSch）
-- **详细说明**：对齐 yuanlitu `place_symbol`：从 design cache 或 `.HQSchLib` 放置 global/offpage/port。`kind` 为 power/ground 时写成 global，网络名默认 VCC/GND。坐标 mil，**Y 向下**。写盘后 SSE `scene.reload`（reason=`sch.symbol.place`）。不删除库定义。
+- **详细说明**：对齐 yuanlitu `place_symbol`：从 design cache 或 `.HQSchLib` 放置 global/offpage/port。`kind` 为 power/ground 时写成 global，网络名默认 VCC/GND。坐标 mil，**Y 向下**。编辑后 SSE `scene.reload`（reason=`sch.symbol.place`）。不删除库定义。
 
 **JSON 请求体字段** （请求体必填）：
 - **必填顶级字段**：`session`、`symbol`、`x`、`y`
@@ -3900,7 +3920,7 @@ curl -s "http://127.0.0.1:18760/api/sch/block?session=SID"
 #### `POST /api/sch/block`
 
 - **摘要**：新建层次块（.HQSch）
-- **详细说明**：在页面上写入 `(drawn …)`。`ref` 是块引用，`cview` 是它指向的原理图名称。`x`/`y` 为左上角，mil，**Y 向下**；省略 `w`/`h` 时为 200×200。`pins[].side` 为 left|right|top|bottom，或直接给 `x`/`y`。`cview` 还不是文件里的原理图时，会补一张空白 PAGE1；已有原理图则只多一条出现记录。写盘后 SSE `scene.reload`，schview 的项目树和页下拉跟着刷新。同页引用重复返回 409。写盘后 SSE `scene.reload`（reason=`sch.block.place`）。
+- **详细说明**：在页面上写入 `(drawn …)`。`ref` 是块引用，`cview` 是它指向的原理图名称。`x`/`y` 为左上角，mil，**Y 向下**；省略 `w`/`h` 时为 200×200。`pins[].side` 为 left|right|top|bottom，或直接给 `x`/`y`。`cview` 还不是文件里的原理图时，会补一张空白 PAGE1；已有原理图则只多一条出现记录。编辑后 SSE `scene.reload`，schview 的项目树和页下拉跟着刷新。同页引用重复返回 409。编辑后 SSE `scene.reload`（reason=`sch.block.place`）。
 
 **JSON 请求体字段** （请求体必填）：
 - **必填顶级字段**：`session`、`ref`、`cview`、`x`、`y`
@@ -4344,7 +4364,7 @@ curl -s "http://127.0.0.1:18760/api/sch/events?session=SID"
 #### `POST /api/sch/save`
 
 - **摘要**：保存 / 另存 HQSch
-- **详细说明**：显式保存当前会话的 `.HQSch`。放置导线等编辑已即时写源文件；无 `path` 时确认当前路径，有 `path` 时另存并切换会话板路径。亦支持 `/api/session/{id}/save`（kind=sch）。`exportOnly` 只返回全文；`returnText` 成功响应带全文。
+- **详细说明**：显式保存当前会话的 `.HQSch`。编辑只更新内存，关闭前按需保存；无 `path` 时保存到当前路径，有 `path` 时另存并切换会话板路径。亦支持 `/api/session/{id}/save`（kind=sch）。`exportOnly` 只返回全文；`returnText` 成功响应带全文。
 
 **JSON 请求体字段** （请求体可选）：
 - **必填顶级字段**：`session`

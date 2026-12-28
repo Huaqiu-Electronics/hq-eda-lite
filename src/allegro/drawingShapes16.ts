@@ -17,7 +17,7 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
   const hatches = new Map<number,number>();
   const voids = new Map<number, number>();
   const figures = new Map<number,Map<number,number>>();
-  const edges = new Map<number,number>(), instances = new Map<number,number>();
+  const edgesByParent = new Map<number,Map<number,number>>(), instances = new Map<number,number>();
   function put(map: Map<number,number>, at: number) {
     const key = u32(data,at+4);
     if (key) map.set(key,map.has(key) ? -1 : at);
@@ -37,10 +37,19 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
         put(figures.get(parent)!,i);
       }
     }
-    if (tag === 1 || tag === 0x40000001 || (tag >= 21 && tag <= 23)) put(edges,i);
+    if (tag === 1 || tag === 0x40000001 || (tag >= 21 && tag <= 23)) {
+      // 段键只在本 SHAPE、VOID 或填充线链内解析。不同父键的载荷不能遮掉有效段。
+      const parent = u32(data,i+12);
+      if (!parent) continue;
+      let bucket = edgesByParent.get(parent);
+      if (!bucket) edgesByParent.set(parent,bucket = new Map());
+      put(bucket,i);
+    }
   }
   // 交叉填充的外框与内部笔画各自成链。内部笔画可以不相接，不补线、不重算间距。
   function strokes(owner: number, first: number, film: AllegroGfx, boundary: boolean) {
+    const edges = edgesByParent.get(owner);
+    if (!edges) return;
     const seen = new Set<number>(), paths: AllegroGfx[] = [];
     for (let k = first; k !== owner;) {
       const at = edges.get(k) ?? -1;
@@ -114,6 +123,8 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
         });
       } else if ((type === 0x28 || ((use === "placement" || film.process) && type === 0x228)) && u32(data,at+(v17 ? 20 : 40)) === Number(filled)) {
         const first = u32(data,at+32+shift*2);
+        const edges = edgesByParent.get(id);
+        if (!edges) return;
         const ring = readBoundaryRing(data,board.units,edges,id,first,"outline",shift,false);
         if (!ring) return;
         // +28 is the VOID list, distinct from the outer segment key at +32.
@@ -123,9 +134,11 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
           const hole = voids.get(k) ?? -1;
           if (hole < 0 || visited.has(k) || u32(data,hole+12) !== id || (u32(data,hole) >>> 16) !== layer) return;
           visited.add(k);
-          const inner = readBoundaryRing(data,board.units,edges,k,u32(data,hole+20+shift),"drawingHole",shift,false);
+          const holeEdges = edgesByParent.get(k);
+          if (!holeEdges) return;
+          const inner = readBoundaryRing(data,board.units,holeEdges,k,u32(data,hole+20+shift),"drawingHole",shift,false);
           if (!inner) return;
-          const firstHole = edges.get(u32(data,hole+20+shift))!;
+          const firstHole = holeEdges.get(u32(data,hole+20+shift))!;
           gfx.holes.push(u32(data,firstHole+8) === k && inner[1]!.isArc ? inner.slice(-1) : inner.slice(1));
           k = u32(data,hole+8);
           if (!k) return;

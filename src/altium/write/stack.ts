@@ -39,6 +39,11 @@ export function writeStack(ctx: WriteCtx): void {
     });
   };
 
+  // Keep inferred stack values distinguishable from manufacturing requirements.
+  const defaults: string[] = [];
+  if (stack.copper.length !== copper || stack.copper.some(c => !c.hasCopper || !(c.copperMm > 0))) defaults.push("copper");
+  if (stack.copper.length !== copper || stack.copper.slice(1).some(c => !c.hasDiel || !(c.dielMm > 0))) defaults.push("dielectric");
+  ctx.edit.table("project_meta").add({ key: "altium_stack_defaults", value: defaults.join(",") });
   let cuRows = stack.copper.slice();
   if (cuRows.length > copper) {
     const bottom = cuRows[cuRows.length - 1]!;

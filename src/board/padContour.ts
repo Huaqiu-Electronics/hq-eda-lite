@@ -5,6 +5,9 @@
 import type { Row } from "./boardEdit";
 import { TableId } from "../kicad/write/ids";
 
+// 旧版 RS-274X AM 图元 4 的后续点上限，含闭合点。导入与制片使用同一约定。
+export const LEGACY_OUTLINE_MAX = 50;
+
 export type PtDbu = { x: number; y: number };
 
 type EditLike = {

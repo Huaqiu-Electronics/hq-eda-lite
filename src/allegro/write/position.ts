@@ -10,22 +10,31 @@ export function padContourDbu(mm: number): number {
 }
 
 /**
- * Quantize board positions once for traces, pin centres and vias. At a true
- * half-nanometre tie choose the odd neighbour. Where the 25.4 nm film grid
- * also ties, the position is 63.5 * (2k+1) nm, so this choice preserves
- * nearest-even rounding on that grid. Never apply the rule to dimensions.
+ * 在源网格上选择可逆的整数纳米坐标，避免先舍入到 nm 再换算到微英寸时跨过半格。
+ * 仅处理位置。半径、线宽和非网格变换结果仍直接换算。
  */
 export function positionDbu(units: AllegroUnits, mm: number, onGrid = false): number {
   const normal = mmToStore(mm);
-  if (units.boardUnits !== kAlgUnitMils || !units.unitsDiv) return normal;
+  const div = units.unitsDiv;
+  if (units.boardUnits !== kAlgUnitMils || !div) return normal;
   const raw = units.mmToRaw(mm);
   const twice = raw * 50800;
-  // The source grid is a rational number of nanometres. Reject non-ties exactly.
-  if (!Number.isSafeInteger(twice) || twice % units.unitsDiv !== 0) return normal;
-  const half = twice / units.unitsDiv;
-  if (half % 2 === 0) return normal;
-  // Computed positions off the source grid still use the ordinary DBU conversion.
-  if (!onGrid && mm !== units.rawToMm(raw) && mm !== half / 2e6 && mm * 2e6 !== half) return normal;
-  const base = Math.trunc(half / 2);
-  return base % 2 !== 0 ? base : base + Math.sign(half);
+  if (!Number.isSafeInteger(twice)) return normal;
+  const nm = twice / (2 * div);
+  // 源点可能按整坐标或按单个 DBU 的比例换算，均要求严格相等。
+  if (!onGrid && mm !== units.rawToMm(raw) && mm !== raw * units.rawToMm(1)
+      && mm !== nm / 1e6 && mm * 1e6 !== nm) return normal;
+  // 用整数判定半微英寸。保持制片的 mil → inch → 六位坐标字运算顺序，正好等距取偶。
+  const words = raw * 2000;
+  if (words % div === 0 && Math.abs((words / div) % 2) === 1) {
+    const word = raw / div * 0.001 * 1e6;
+    const lo = Math.floor(word);
+    const up = word - lo > 0.5 || (word - lo === 0.5 && lo % 2 !== 0);
+    const dbu = up ? Math.ceil(nm) : Math.floor(nm);
+    if (units.mmToRaw(dbu / 1e6) === raw) return dbu;
+  }
+  // 其他半纳米位置沿用奇数邻点。
+  if (twice % div !== 0 || (twice / div) % 2 === 0) return normal;
+  const base = Math.trunc(nm);
+  return base % 2 !== 0 ? base : base + Math.sign(nm);
 }

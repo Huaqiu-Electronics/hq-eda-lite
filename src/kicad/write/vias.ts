@@ -1,3 +1,4 @@
+import { createRoundViaStack } from "../../board/roundVia";
 import type { KicadBoard, KicadFp, KicadPad, KicadSeg, KicadVia } from "../types";
 import { resolveKicadViaTenting } from "../pcbPlotParams";
 import { mapKicadLayer, mmToStore } from "../layers";
@@ -206,21 +207,6 @@ function viaHitsPad(via: KicadVia, viaR: number, fp: KicadFp, pad: KicadPad): bo
   return Math.abs(lx) < hx + viaR - 1e-12 && Math.abs(ly) < hy + viaR - 1e-12;
 }
 
-function scopesForPads(
-  fromId: number,
-  toId: number,
-  padLayers: number[],
-): { scope: string; layer: number }[] {
-  const out: { scope: string; layer: number }[] = [];
-  for (const lid of padLayers) {
-    if (lid === fromId) out.push({ scope: "Begin", layer: lid });
-    else if (lid === toId && toId !== fromId)
-      out.push({ scope: "End", layer: lid });
-    else out.push({ scope: `Inner_${lid - fromId}`, layer: lid });
-  }
-  return out;
-}
-
 function ensureViaPadstack(
   ctx: WriteCtx,
   key: string,
@@ -237,43 +223,7 @@ function ensureViaPadstack(
   }
   if (cache.has(key)) return cache.get(key)!;
 
-  const stackId = ctx.edit.nextId("padstack_def", TBL.PadstackDef);
-  ctx.edit.table("padstack_def").add({
-    id: stackId,
-    padstack_name: key,
-    definition_key: key,
-    unit_name: "mm",
-    object_type: "2",
-    drill_type: drillMm > 0 ? "1" : "0",
-    layer_from_id: String(from),
-    layer_to_id: String(to),
-  });
-  const stackNode = ctx.edit.addNode(stackId);
-  const dia = mmToStore(sizeMm);
-  for (const s of scopesForPads(from, to, padLayers)) {
-    const gid = ctx.edit.nextId("pad_geometry", TBL.PadGeometry);
-    ctx.edit.table("pad_geometry").add({
-      id: gid,
-      layer_scope: s.scope,
-      layer_id: String(s.layer),
-      pad_use_type: "1",
-      geometry_type: "2",
-      width_mm: String(dia),
-      height_mm: String(dia),
-      diameter_mm: String(dia),
-    });
-    ctx.edit.addNode(gid, stackNode);
-  }
-  if (drillMm > 0) {
-    const did = ctx.edit.nextId("drill_geometry", TBL.DrillGeometry);
-    ctx.edit.table("drill_geometry").add({
-      id: did,
-      drill_name: key,
-      drill_type: "1",
-      diameter_mm: String(mmToStore(drillMm)),
-    });
-    ctx.edit.addNode(did, stackNode);
-  }
+  const stackId = createRoundViaStack(ctx.edit, key, sizeMm, drillMm, from, to, padLayers);
   cache.set(key, stackId);
   return stackId;
 }

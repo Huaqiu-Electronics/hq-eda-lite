@@ -505,6 +505,11 @@ function writeCircleFilled(ctx: WriteCtx, gfx: AllegroGfx, lid: number, diamMm: 
 }
 
 function writeFilled(ctx: WriteCtx, gfx: AllegroGfx): void {
+  // 铜片指定的实填角标与同片描边共用物理层，不能进入默认丝印分支。
+  if (gfx.use === "etch") {
+    writeFilledOn(ctx, gfx, copperLayerId(gfx.layerIndex, ctx.copper));
+    return;
+  }
   if (gfx.filmMember16) {
     writeFilledOn(ctx, gfx, gfx.placementAll ? LayerType.PlacementAll : layerIdFor(gfx));
     return;

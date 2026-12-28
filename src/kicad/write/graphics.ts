@@ -564,7 +564,10 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
       display = text.text;
     }
     // 与 KiCad PlotText 同：只丢真正空串；纯空格 knockout 仍要出 hull。
-    if (!display) continue;
+    const blockText = !text.ownerRef && !text.isTextBox
+      ? text.sourceText ?? (display.includes("\n") ? display : undefined)
+      : undefined;
+    if (!display && blockText === undefined) continue;
 
     const heightMm = text.heightMm > 0 ? text.heightMm : 1;
     const charWidthMm = text.charWidthMm > 0 ? text.charWidthMm : heightMm;
@@ -606,7 +609,7 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
     // 否则居中内容每丢一行偏移半个行距。末尾仅去掉一个存储终止符。
     const lines = display.split("\n");
     if (lines.length && lines[lines.length - 1] === "") lines.pop();
-    if (!lines.length) continue;
+    if (!lines.length && blockText === undefined) continue;
     // stroke：H×1.68×0.9583；outline：EDA_TEXT::GetInterline = H×1.68（0310 Verdana 实测）。
     const pitch =
       text.fontFace && !text.hasRenderCache
@@ -664,10 +667,14 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
     // 非 knockout 仍按行拆 label（与既有 toGerbv/V5 约定一致）。
     const keepKnockoutBlock = !!(text.knockout && lines.length > 1);
     const emitLines = keepKnockoutBlock ? [lines.join("\n")] : lines;
+    const visibleLines = emitLines.filter(line => line !== "").length;
+    // 变量在 HQ 中可展开为空，仍保留一条空标签以便 KiCad 重新求值。
+    if (blockText !== undefined && !visibleLines) emitLines.splice(0, emitLines.length, "");
+    let blockId: string | undefined;
 
     for (let lineIdx = 0; lineIdx < emitLines.length; lineIdx++) {
       const line = emitLines[lineIdx];
-      if (line === "") continue;
+      if (line === "" && !(blockText !== undefined && !visibleLines)) continue;
       const along = keepKnockoutBlock ? 0 : v0 - lineIdx * pitch;
       const ox = text.xMm - along * sinA;
       const oy = text.yMm + along * cosA;
@@ -675,6 +682,15 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
         ? Math.max(1, ...lines.map((l) => l.length))
         : Math.max(1, line.length);
       const labelId = edit.nextId("graphic_label", TableId.GraphicLabel);
+      // 标签继续按行存放。导出元数据记录组和局部锚点，用于识别仍完整的文本块。
+      const block = blockText === undefined ? undefined : {
+        id: blockId ?? labelId,
+        line,
+        dx: dbu(text.xMm) - dbu(ox),
+        dy: dbu(text.yMm) - dbu(oy),
+        ...(blockId === undefined ? { text: blockText, count: Math.max(1, visibleLines) } : {}),
+      };
+      if (block) blockId = block.id;
       const face = String(text.fontFace || "").trim();
       const useTtf = !!face;
       edit.table("graphic_label").add({
@@ -682,9 +698,10 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
         layer_id: String(layerId),
         origin_x_mm: String(dbu(ox)),
         origin_y_mm: String(dbu(oy)),
-        font_family: useTtf ? face : "StrokeSans",
+        // KiCad 无 face 时的正式字库是 Newstroke；显式标识供 V5 重开和其它读取端使用。
+        font_family: useTtf ? face : "StrokeNewstroke",
         font_type: useTtf ? "truetype" : "stroke",
-        stroke_font: useTtf ? "" : "sansserif",
+        stroke_font: useTtf ? "" : "newstroke",
         is_use_ttfonts: useTtf ? "1" : "0",
         is_bold: text.bold ? "1" : "",
         is_italic: text.italic ? "1" : "",
@@ -707,6 +724,7 @@ export function writeGraphicsExtras(ctx: WriteCtx): void {
           thicknessMm: Number(thicknessMm.toFixed(4)),
           charWidthMm: Number(charWidthMm.toFixed(4)),
           kicadMultiline: lines.length > 1,
+          ...(block ? { kicadBlock: block } : {}),
           kicadMirror: !!text.mirrored,
           kicadRenderCache: !!text.hasRenderCache,
           ...(useTtf ? { kicadFace: face } : {}),

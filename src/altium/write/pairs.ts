@@ -1,10 +1,6 @@
 import type { AltiumBoard } from "../types.js";
 import type { WriteCtx } from "./context.js";
 
-function rf(mm: number) {
-  return "RF-" + String(Number(mm.toPrecision(10)));
-}
-
 export function writePairs(ctx: WriteCtx, src: AltiumBoard): void {
   let pairId = 1;
   for (const pair of src.diffPairs) {
@@ -15,8 +11,6 @@ export function writePairs(ctx: WriteCtx, src: AltiumBoard): void {
       id: String(pairId++),
       name: pair.name,
       member: `${idPos} ${idNeg}`,
-      diffnetspace: "RF-0.2",
-      samenetspace: "RF-0.2",
       difftrackwidthrule: "",
       defaultvia: "",
     });
@@ -41,8 +35,6 @@ export function writeNetClasses(ctx: WriteCtx, src: AltiumBoard): void {
       id: String(classId),
       name: cls.name,
       member: memberIds.join(" "),
-      samenetspace: rf(0.2),
-      diffnetspace: rf(0.2),
       widthrule: "",
       defaultvia: "",
     });

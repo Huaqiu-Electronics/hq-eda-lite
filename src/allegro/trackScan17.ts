@@ -89,6 +89,109 @@ export function scanTrackKeys17(
   return { subclassByKey, netByTrack };
 }
 
+/** Both PIN and SHAPE start an incidence list at +32. A TRACK and a
+ * contact (0x09) have distinct endpoint layouts. Contacts participate in
+ * traversal only and never create an extra stroke. */
+function incident172(data: Buffer, owner: number, at: number,
+                           tracks: ReadonlyMap<number,number>, contacts: ReadonlyMap<number,number>) {
+  const seen = new Set<number>();
+  let key = u32(data,at+32);
+  while (key) {
+    if (seen.has(key) || tracks.has(key) === contacts.has(key)) return new Set<number>();
+    const edge = tracks.get(key) ?? contacts.get(key)!;
+    if (edge < 0) return new Set<number>();
+    const a = edge + (tracks.has(key) ? 36 : 28), b = a+12;
+    const first = u32(data,a) === owner, second = u32(data,b) === owner;
+    if (!first && !second) return new Set<number>();
+    // A track can begin and end on one island. Both slots then name the same successor.
+    const next = u32(data,(first ? a : b)+4);
+    if (first && second && next !== u32(data,b+4)) return new Set<number>();
+    seen.add(key);
+    key = next;
+  }
+  return seen;
+}
+
+/** A 17.2 thermal TRACK can declare a single straight bridge between PIN
+ * and ETCH SHAPE. Prove both references and the closed child chain before
+ * using the source width and position independently of component extents.
+ */
+function trackLinks172(data: Buffer, heads: Map<number,number>): Map<number, number> {
+  const result = new Map<number, number>();
+  if ((u32(data, 0) & 0xffffff00) !== 0x140400) return result;
+  const tracks = new Map<number,number>(), shapes = new Map<number,number>();
+  const contacts = new Map<number,number>();
+  const pins = new Map<number,number>(), ends = new Map<number,number>();
+  for (let i = 0; i + 16 <= data.length; i += 4) {
+    const tag = u32(data,i), kind = tag & 0x00ffffff;
+    let index: Map<number,number>;
+    if (kind === 0x060005 && i+kTrackSize <= data.length) index = tracks;
+    else if (kind === 0x060009 && i+48 <= data.length) index = contacts;
+    else if (kind === 0x060028 || kind === 0x060228) index = shapes;
+    else if (kind === 0x0c0032 || kind === 0x0c0232) index = pins;
+    else if ((tag & ~0x200) >= kTypeSegH && (tag & ~0x200) <= kTypeSegV &&
+             i+kSegSize <= data.length && u32(data,i+8) === u32(data,i+12)) index = ends;
+    else continue;
+    // A repeated key in a type domain cannot identify a unique object.
+    const key = u32(data,i+4);
+    if (key) index.set(key, index.has(key) ? -1 : i);
+  }
+  // Share a complete traversal across all spokes of one island.
+  const incident = new Map<number,Set<number>>();
+  function linked(owner: number, at: number, key: number) {
+    if (at+36 > data.length) return false;
+    if (!incident.has(at)) incident.set(at,incident172(data,owner,at,tracks,contacts));
+    return incident.get(at)!.has(key);
+  }
+  for (const [key, at] of tracks) {
+    if (at < 0) continue;
+    // TRACK +56 declares the first segment even for non-thermal paths.
+    heads.set(key,u32(data,at+56));
+    if (!(u32(data,at+16) & 0x8000)) continue;
+    const branch = u32(data,at+12), seg = ends.get(u32(data,at+56)) ?? -1;
+    if (!branch || seg < 0 || u32(data,seg+12) !== key) continue;
+    // A pad-to-via track may carry the same flag. Both objects must be
+    // on this branch and the shape must be on this physical layer.
+    const a = u32(data,at+36), b = u32(data,at+48);
+    if (shapes.has(a) === shapes.has(b) || pins.has(a) === pins.has(b)) continue;
+    const shape = shapes.get(a) ?? shapes.get(b) ?? -1;
+    const pin = pins.get(shapes.has(a) ? b : a) ?? -1;
+    if (shape < 0 || pin < 0 || data[shape+3] !== data[at+3]) continue;
+    if (u32(data,shape+12) !== branch || u32(data,pin+12) !== branch) continue;
+    if (linked(u32(data,pin+4),pin,key) && linked(u32(data,shape+4),shape,key)) result.set(key,seg);
+  }
+  return result;
+}
+
+/** Follow the declared TRACK chain within its own slots. File offsets are
+ * allocation order, so they do not determine path endpoints or sequence.
+ * Incomplete chains (including mixed arcs) must not be partially reordered.
+ */
+function orderTrack172(segs: AllegroSeg[], indices: number[], next: number[], head: number) {
+  if (indices.length < 2 || !head) return;
+  const parent = segs[indices[0]!]!.sourcePathKey;
+  const remaining = new Map<number,number>();
+  for (const i of indices) {
+    const key = segs[i]!.sourceKey;
+    if (!key || remaining.has(key)) return;
+    remaining.set(key,i);
+  }
+  const chain: AllegroSeg[] = [];
+  let key = head;
+  while (key !== parent) {
+    const i = remaining.get(key);
+    if (i === undefined) return;
+    remaining.delete(key);
+    const seg = segs[i]!, prev = chain[chain.length-1];
+    // Continuity only validates the declared successor, never selects it.
+    if (prev && (prev.x2Mm !== seg.x1Mm || prev.y2Mm !== seg.y1Mm)) return;
+    chain.push(seg);
+    key = next[i]!;
+  }
+  if (remaining.size) return;
+  indices.forEach((i,j) => { segs[i] = chain[j]!; });
+}
+
 export function scanSegments17(
   data: Buffer,
   subclassByKey: Map<number, number>,
@@ -98,6 +201,9 @@ export function scanSegments17(
   units: AllegroBoard["units"],
 ): AllegroSeg[] {
   const segs: AllegroSeg[] = [];
+  const heads = new Map<number,number>(), paths = new Map<number,number[]>();
+  const next: number[] = [];
+  const bridges = trackLinks172(data,heads);
   for (let i = 0; i + kSegSize <= data.length; i++) {
     const type = data[i]!;
     if (type !== kTypeSegH && type !== kTypeSegD && type !== kTypeSegV) continue;
@@ -111,16 +217,24 @@ export function scanSegments17(
     const ex = i32(data, field + layout.xyOff + 8);
     const ey = i32(data, field + layout.xyOff + 12);
     if (u32(data, field) === 0 || u32(data, field) > kKeyMax) continue;
-    if (width < kWidthMin || width > kWidthMax) continue;
-    if (sx === 0 && sy === 0 && ex === 0 && ey === 0) continue;
+    // A confirmed one-segment path cannot own additional detached records.
+    const bridge = bridges.get(parent);
+    if (bridge !== undefined && (bridge !== i || i32(data,field+layout.widthOff) <= 0)) continue;
+    if (bridge === undefined && (width < kWidthMin || width > kWidthMax)) continue;
     if (sx === ex && sy === ey) continue;
     if (type === kTypeSegH && sy !== ey) continue;
     if (type === kTypeSegV && sx !== ex) continue;
     const layerIndex = subclassByKey.get(parent);
     if (layerIndex === undefined) continue;
-    if (!inBoard(sx, sy, box) || !inBoard(ex, ey, box)) continue;
+    if (bridge === undefined && (!inBoard(sx, sy, box) || !inBoard(ex, ey, box))) continue;
     const widthMm = units.rawToMm(width | 0);
     if (!(widthMm > 0)) continue;
+    if (heads.has(parent)) {
+      const positions = paths.get(parent) ?? [];
+      positions.push(segs.length);
+      paths.set(parent,positions);
+      next[segs.length] = u32(data,i+8);
+    }
     segs.push({
       x1Mm: units.rawToMm(sx),
       y1Mm: units.rawToMm(sy),
@@ -138,6 +252,7 @@ export function scanSegments17(
       sourcePathKey: parent,
     });
   }
+  for (const [id,indices] of paths) orderTrack172(segs,indices,next,heads.get(id)!);
   return segs;
 }
 

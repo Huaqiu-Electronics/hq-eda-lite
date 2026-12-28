@@ -1,3 +1,4 @@
+import { readSchText, writeSchText } from "../session/schDocument";
 /**
  * HQSchLib / design cache：新建库、空白元件(package)、连接符号。
  * 对齐 yuanlitu WorkSpaceSession::onNewPart / onNewSymbol。
@@ -416,7 +417,7 @@ function buildEmptySymbolBlock(opts: {
 
 function loadLibRoot(abs: string): { src: string; root: SList } {
   if (!fs.existsSync(abs)) throw boardError(404, "library not found: " + abs);
-  const src = fs.readFileSync(abs, "utf8");
+  const src = readSchText(abs);
   let root: SExpr;
   try {
     root = parseSexpr(src);
@@ -552,7 +553,7 @@ export function createLibPart(
       "created package produced invalid sexpr: " + (e instanceof Error ? e.message : String(e))
     );
   }
-  fs.writeFileSync(abs, next, "utf8");
+  writeSchText(abs, next);
   return {
     name,
     refdes,
@@ -605,7 +606,7 @@ export function createLibSymbol(
       "created symbol produced invalid sexpr: " + (e instanceof Error ? e.message : String(e))
     );
   }
-  fs.writeFileSync(abs, next, "utf8");
+  writeSchText(abs, next);
   return { name, kind, libPath: abs, target: mode };
 }
 

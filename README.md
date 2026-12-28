@@ -260,6 +260,34 @@ curl -s -X POST localhost:18760/api/pcb/load \
 
 通过会话的 `viewUrl` 打开的查看器在编辑提交后接收 `scene.patch`，按场景版本替换变化的图元。首次加载、版本不连续、保存或放弃时读取完整场景。自建客户端可用 `GET /api/pcb/events?session=<id>&patch=1` 订阅，从首次场景响应的 `X-PCB-Revision` 检查 patch 的 `base`，应用后使用 `revision`。
 
+### Specctra DSN 导出与 SES 导入
+
+离线 CLI 支持直接导出 KiCad 板或已保存的华秋工程。前两条导出命令按输入格式任选其一。
+
+```bash
+dist/hqpcb-lite-cli kicad-dsn Board.kicad_pcb Board.dsn --hqpcbx Board.hqpcbx
+dist/hqpcb-lite-cli export-dsn Board.hqpcbx Board.dsn
+# 用外部布线工具生成 Board.ses 后再回导
+dist/hqpcb-lite-cli import-ses --in Board.hqpcbx --ses Board.ses --out Routed.hqpcbx --json
+```
+
+默认拒绝覆盖已有输出，`--overwrite` 或 `-f` 允许覆盖。`kicad-dsn` 会复用已存在的 `--hqpcbx`，要从 KiCad 重新转换请传 `--no-skip-hqpcbx --overwrite`。也可使用 `ses-hqpcbx Board.ses Routed.hqpcbx --hqpcbx Board.hqpcbx` 回导。
+
+用 `GET /api/pcb/dsn?session=<id>` 下载当前会话的 DSN。传 `path` 可直接读取磁盘上的 .hqpcbx 或 .hqpcb。POST 支持相同参数，传 `out` 时服务端写入 .dsn 并返回路径和字节数。
+
+```bash
+curl -fS "http://127.0.0.1:18760/api/pcb/dsn?session=<id>" -o board.dsn
+# 外部布线完成后，将生成的 SES 追加到原会话
+curl -fS http://127.0.0.1:18760/api/pcb/import/ses -H 'Content-Type: application/json' \
+  -d '{"session":"<id>","path":"/abs/board.ses"}'
+```
+
+DSN 沿用 PCB_V5 的简化双面模型，导出板框、已放置器件、引脚和网络，使用圆形引脚焊盘、0.8 mm 过孔、0.25 mm 线宽及间距，不含已有布线。
+
+SES 导入要求可编辑的 .hqpcbx 会话。可用 `text` 提交全文代替服务端 `path`。只追加 `network_out` 的走线和过孔，忽略器件布局。同网端点换层时自动补孔，缺少同名焊盘栈时创建外径 0.8 mm、钻径 0.4 mm 的通孔。重复导入会叠加布线。
+
+响应包含 `wireCount`、`segmentCount`、`viaCount` 和其中的补孔数 `inferredViaCount`。请检查 `unboundNets` 列出的未绑定网络（网络 ID 为 0），并运行 DRC。调用 `POST /api/session/{id}/undo` 可整批撤销，确认后用 `POST /api/pcb/save` 保存草稿。
+
 ### 走线 / 保存
 
 ```bash
@@ -344,7 +372,7 @@ curl -sS -X POST http://127.0.0.1:18760/api/sch/import/altium \
 curl -s -X POST localhost:18760/api/sch/new -H 'Content-Type: application/json' \
   -d '{"path":"/abs/out/untitled.HQSch","paper":"B","overwrite":true}'
 
-# 保存 / 另存（导线等编辑已即时写源文件；path= 另存并切换会话）
+# 保存 / 另存（导线等编辑只更新内存，关闭前按需保存；path= 另存并切换会话）
 curl -s -X POST localhost:18760/api/sch/save -H 'Content-Type: application/json' \
   -d '{"session":"SID"}'
 curl -s -X POST localhost:18760/api/sch/save -H 'Content-Type: application/json' \
@@ -363,7 +391,7 @@ curl -s -X POST localhost:18760/api/session -H 'Content-Type: application/json' 
 
 ### HQSch 放置导线
 
-对齐华秋 EDA「放置 → 导线」与 yuanlitu `PlaceWire`：可写会话下 `POST /api/sch/wire`（亦支持 `/api/session/{id}/sch/wire`）。坐标 **mil、Y 向下**；段须水平或竖直；`snap_to_grid` 默认 true（网格 10 mil）。写盘后经 **`GET /api/sch/events?session=`** 广播 `scene.reload`，schview 自动重拉 `/api/sch/scene`（保留当前缩放）。
+对齐华秋 EDA「放置 → 导线」与 yuanlitu `PlaceWire`：可写会话下 `POST /api/sch/wire`（亦支持 `/api/session/{id}/sch/wire`）。坐标 **mil、Y 向下**；段须水平或竖直；`snap_to_grid` 默认 true（网格 10 mil）。编辑后经 **`GET /api/sch/events?session=`** 广播 `scene.reload`，schview 自动重拉 `/api/sch/scene`（保留当前缩放）。
 
 出线前可用查询 API 取纸面坐标（与 scene / wire 同系）：
 
@@ -549,6 +577,8 @@ OpenAPI：`/openapi.json`（与仓库内 `openapi.json` 同源生成）。示例
 | `POST /api/sch/notify` | 手动推送 SCH `scene.reload` |
 | `POST /api/pcb/track` | 增加走线（`.hqpcbx`） |
 | `POST /api/pcb/save` | 保存工程。`directory` + `name` 即可，`session` 可省略；无工程时「没有打开的工程，不能保存。」；源文件只读返回 403 |
+| `GET/POST /api/pcb/dsn` | 导出 Specctra DSN（`session` 或 `path`） |
+| `POST /api/pcb/import/ses` | 向会话追加 SES 走线和过孔（`path` 或 `text`） |
 | `GET/POST /api/pcb/gerber` | 导出 Gerber zip（`session` 或 `path`） |
 | `/api/pcb/events?session=` | 会话 SSE |
 
@@ -557,3 +587,10 @@ OpenAPI：`/openapi.json`（与仓库内 `openapi.json` 同源生成）。示例
 表名与列元数据在 [`orm/generated/`](orm/generated/)（`VIEW_TABLES` / `TABLE_META`）。过渡 stub 可用 `npm run gen-orm-stub` 从样例 `.hqpcbx` 再生；正式由数据字典导出覆盖同目录。
 
 空间索引在 [`orm/RTreeJS/`](orm/RTreeJS/)，说明见 [`orm/README.md`](orm/README.md)。运行实现为 `RTreeDAO.ts`、`RTreeSQLBuilder.ts`、`RTreeStrategy.ts`；`RTreeDAO` 从 `orm` 导出，默认虚表 `hq_eda_objects_rtree`：空表按 Morton 码打包直写 shadow 表，小批量走 `INSERT OR REPLACE`，大批量优先原地改节点 MBR，纯平移只偏移子树并重聚合祖先。
+
+
+### 导出到 KiCad
+
+`hqpcb-lite-cli hqpcb-kicad Board.hqpcb Board.kicad_pcb` 将已保存的 PCB 导出为 KiCad 板文件。也接受 `.hqpcbx` 输入，可用 `--overwrite` 覆盖输出，或用 `--json` 获取输出路径和导出提示。
+
+导出的板文件可在 KiCad PCB 编辑器中继续编辑。板级布线规则、独立工程设置和原理图不包含在 `.kicad_pcb` 内。

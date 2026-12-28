@@ -7,6 +7,8 @@ import {
 } from "../layers.js";
 import { auToMmRaw, auToMmRegion } from "../util.js";
 import { TableId, WriteCtx, resolveNetName } from "./context.js";
+import { cleanAltiumRing } from "../ringClean.js";
+import { AltiumPourOrder } from "./pourOrder.js";
 
 /** `ARCRESOLUTION`≤0.1 mil 时金标铜皮保留 G02/G03（AD005）。 */
 const COPPER_KEEP_ARC_RES_MM = 0.00254;
@@ -68,6 +70,7 @@ function flattenCopperRegionArcs(
 }
 
 function closedPts(pts: AltiumPt[]): AltiumPt[] {
+  pts = cleanAltiumRing(pts);
   if (pts.length < 2) return [];
   // 三个不同点仍可能全部共线。只拒绝在整数存储坐标下退化为点或直线的环。
   // 交叉环的有向面积可能相消，不能据此删掉有效的多岛或键孔。原生弧另行处理。
@@ -259,6 +262,7 @@ export function writeCopper(ctx: WriteCtx): void {
   const stackCu = board.stack.copper;
   let pourWritten = 0;
   let holeContours = 0;
+  const order = new AltiumPourOrder();
 
   for (let polyIndex = 0; polyIndex < board.polys.length; polyIndex++) {
     const poly = board.polys[polyIndex]!;
@@ -286,8 +290,13 @@ export function writeCopper(ctx: WriteCtx): void {
       maxY = Math.max(maxY, p.yMm);
     }
     const pourId = edit.nextId("copper_pour", TableId.CopperPour);
+    const minWidthMm = planeSplit ? undefined : poly.neckWidthMm;
     const pour = edit.table("copper_pour").add({
       id: pourId,
+      // 保持源记录顺序和岛归属，写完所有源岛后再解析嵌套铜区次序。
+      ...(poly.pourIndex === undefined && minWidthMm === undefined ? {} : {
+        raw_geom_json: JSON.stringify({ pour_order: poly.pourIndex, min_width_mm: minWidthMm }),
+      }),
       owner_type: "",
       obj_type: "2",
       shape_type: "3",
@@ -368,8 +377,11 @@ export function writeCopper(ctx: WriteCtx): void {
     }
     // BASE 仅存编辑轮廓。是否已填充由 ACTUAL 是否含有效区域决定。
     if (actual.fill_state === "2") pour.is_filled = "1";
+    if (!planeSplit && net.id > 0 && islandSeq > 0 && poly.pourIndex !== undefined)
+      order.add(layerId, net.id, poly.pourIndex, outline, polyHoles, pour);
     pourWritten++;
   }
+  order.resolve();
 
   for (const region of board.regions) {
     if (
@@ -399,6 +411,11 @@ export function writeCopper(ctx: WriteCtx): void {
       net_id: net.id > 0 ? String(net.id) : "",
       obj_type: "2",
       shape_type: "3",
+      // 对齐 V5 AltiumCuWrite 的“静态自由实铜”语义：它已有确定 ACTUAL，
+      // 不是可按 Polygon 配方重新生成的动态铺铜，批量重铺必须跳过。
+      raw_geom_json: JSON.stringify({ fill_options: {
+        source_copper: { format: "altium", kind: "fixed" },
+      } }),
     });
     const pourNode = edit.addNode(pourId);
     const geomId = edit.nextId("copper_pour_geometry", TableId.CopperPourGeometry);

@@ -300,23 +300,59 @@ export function createGerbvPadState(context: GerbvSession & GerbvCopperState) {
     const rGeom = (diamMm * MM_TO_DBU) / 2;
     const halfW = (widthMm * MM_TO_DBU) / 2;
     const outerR = rGeom + halfW;
-    const poly = kicadMaskCirclePoly(ox, oy, outerR, maskMaxErrDbu);
-    const exact = poly.xs.map((x, j) => ({
-      X: Math.round(x),
-      Y: Math.round(poly.ys[j]!),
-    }));
+    const ring = (radius: number) => {
+      const poly = kicadMaskCirclePoly(ox, oy, radius, maskMaxErrDbu);
+      return poly.xs.map((x, j) => ({
+        X: Math.round(x),
+        Y: Math.round(poly.ys[j]!),
+      }));
+    };
+    const exact = ring(outerR);
+    // GenerateLayerPoly 把 clearance 加进笔宽后再 TransformRingToPolygon。
+    // 外扩圆按加大后的半径重新弦化，不能对已弦化的 16 边形做 Clipper 圆角偏移，
+    // 否则轴向伸出超过 KiCad 外扩圆，间距刚好比最小桥宽小的开窗会被误并。
+    const inflatedOuter = maskHalfNm > 0 ? ring(outerR + maskHalfNm) : exact;
     // 描边的内径由原始直径和笔宽决定。内孔能否在合并后留存由实际偏移量决定。
     const innerR = rGeom - halfW;
     if (innerR <= 0) {
-      pushMaskOpening(lid, exact);
+      pushMaskOpening(lid, exact, inflatedOuter);
       return;
     }
-    const holePoly = kicadMaskCirclePoly(ox, oy, innerR, maskMaxErrDbu);
-    const hole = holePoly.xs.map((x, j) => ({
-      X: Math.round(x),
-      Y: Math.round(holePoly.ys[j]!),
-    }));
-    pushMaskPaths(lid, [orientRingCcw(exact), orientRingCw(hole)]);
+    const hole = ring(innerR);
+    const inflatedInner = innerR - maskHalfNm;
+    if (!(inflatedInner > 0)) {
+      pushMaskOpening(lid, exact, inflatedOuter);
+      return;
+    }
+    pushMaskPaths(
+      lid,
+      [orientRingCcw(exact), orientRingCw(hole)],
+      [orientRingCcw(inflatedOuter), orientRingCw(ring(inflatedInner))],
+    );
+  };
+  /** 未盖油过孔：KiCad 按盘半径加阻焊扩张做实心圆，再进入 min_width 合并。 */
+  const pushMaskViaCircle = (
+    lid: number,
+    xMm: number,
+    yMm: number,
+    diamMm: number,
+  ) => {
+    if (!(diamMm > 0)) return;
+    const radius = (diamMm * MM_TO_DBU) / 2;
+    const ring = (extra: number) => {
+      const poly = kicadMaskCirclePoly(
+        xMm * MM_TO_DBU,
+        yMm * MM_TO_DBU,
+        radius + extra,
+        maskMaxErrDbu,
+      );
+      return poly.xs.map((x, j) => ({
+        X: Math.round(x),
+        Y: Math.round(poly.ys[j]!),
+      }));
+    };
+    const exact = ring(0);
+    pushMaskOpening(lid, exact, maskHalfNm > 0 ? ring(maskHalfNm) : exact);
   };
   const pushMaskStrokeSegs = (
     lid: number,
@@ -601,14 +637,18 @@ export function createGerbvPadState(context: GerbvSession & GerbvCopperState) {
     suppressConnected,
     flashPadOntoImage,
     maskAsPoly,
+    maskHalfNm,
+    maskMaxErrDbu,
     drillForSpan,
     viaSuppressConnected,
     viaUnusedMidSkip,
     pushMaskStrokeCircle,
+    pushMaskViaCircle,
     isCopperKeepoutPlot,
     pushMaskStrokeSegs,
     pushMaskOpening,
     pushMaskArea,
+    pushMaskPaths,
     maskOpenings,
     mergeMaskOpenings,
     drillGroups,

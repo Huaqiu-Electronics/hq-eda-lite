@@ -19,6 +19,7 @@ import { pushKicadToBoard } from "./write/push";
 import { splitDashedRectangles } from "./write/strokeDash";
 
 import { withZoneSource, type RefillZones } from "./refillZones";
+import { materializeMissingZoneFills } from "./fillMissingZones";
 
 export type ConvertOpts = {
   /** 使用源板同名工程，或显式给出对应版本的工程和规则。 */
@@ -59,6 +60,8 @@ function convertBoard(options: ConvertOpts, purpose: "edit" | "gerber"): ImportS
     const parsed = loadKicadBoardFile(pair.pcbPath);
     if (pair.proPath) mergeKicadPro(pair.proPath, parsed);
     applyPadRules(parsed, pair.pcbPath);
+    // 全量重铺已替换缓存。默认导入只补齐文件里完全没有 filled_polygon 的启用铜区。
+    if (!options.refillZones) materializeMissingZoneFills(parsed, pair.pcbPath);
     return { board: parsed, projectName: pair.proPath && path.basename(pair.proPath) };
   });
   if (purpose === "gerber") {

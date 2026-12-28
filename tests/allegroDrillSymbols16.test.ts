@@ -43,6 +43,17 @@ test("单位换算在精确半 DBU 处保持圆标直径与字框的关系", () 
   assert.equal(mmToStore(diameterMm/2),749999);
 });
 
+test("普通十字孔标保留奇数直径的半格端点，圆周顶点保留原生比例", () => {
+  const units = new AllegroUnits(1,100);
+  const cross = sample(4,0,6693,6693,undefined,units);
+  const width = units.rawToMm(6693);
+  assert.equal(cross.gfx[0]!.pts[0]!.xMm-cross.gfx[0]!.pts[1]!.xMm,width);
+  assert.equal(cross.gfx[1]!.pts[0]!.yMm-cross.gfx[1]!.pts[1]!.yMm,width);
+  const circle = sample(2,32,6693,6693,undefined,units).gfx[0]!;
+  const cx = units.rawToMm(-100);
+  assert.ok(Math.abs(circle.pts[1]!.xMm-cx-width/2*Math.cos(Math.PI/18))<1e-12);
+});
+
 test("NC 圆标保留独立字框，空格只产生圆，未知样式与冲突不造标", () => {
   assert.equal(sample(2,68).circles[0]?.letter,"D");
   const unequal = sample(2,68,80,60);

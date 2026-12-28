@@ -686,3 +686,23 @@ test("文字链能区分 PIN 首键、属性键、先出现的 STR 键和真实�
   b.copy(b,864,600,640);
   assert.deepEqual(read(),[]);
 });
+
+test("17.2 SHAPE 按父键解析轮廓段，同父重键拒绝整链", () => {
+  const b = Buffer.alloc(768);
+  put(b,0,0x140400);
+  put(b,0x74,100,101);
+  put(b,192,0xfd090028,101,100,100,0,0,0,0,0,0,110);
+  put(b,256,0x15,110,111,101,0,0,0,0,0,500,0);
+  put(b,304,0x16,111,112,101,0,0,0,500,0,0,500);
+  put(b,352,0x17,112,101,101,0,0,0,0,500,0,0);
+  const read = () => drawingShapes16(b,192,{units},new Set(),
+    new Map([[0xfd09,{use:"assembly",onBottom:false,widthMm:0.15,process:true}]]));
+  const original = read();
+  assert.equal(original.length,1);
+  assert.equal(original[0]!.pts.length,3);
+  put(b,416,1,111,111,0);
+  put(b,512,0x16,111,112,102);
+  assert.deepEqual(read(),original);
+  put(b,524,101);
+  assert.deepEqual(read(),[]);
+});

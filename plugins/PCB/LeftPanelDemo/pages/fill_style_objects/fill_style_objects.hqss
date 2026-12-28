@@ -1,0 +1,170 @@
+:root {
+  --hqml-spacing: 1px;
+}
+
+.dialog-page {
+  position: relative;
+  width: 470px;
+  height: 310px;
+  min-height:310px;
+  padding: 8px;
+  background-color: var(--hq-surface-elevated);
+  color: var(--hq-text);
+}
+
+.bottom-row {
+  display: flex;
+  width: 450px;
+}
+
+.group-panel {
+  padding: 8px;
+  border: 1px solid var(--hq-border);
+  border-radius: 1px;
+  background-color: var(--hq-surface);
+}
+
+.panel-title {
+  height: 12px;
+  color: var(--hq-text);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.mode-row {
+  display: flex;
+  gap: 12px;
+  margin-top: 22px;
+  height: 76px;
+}
+
+.mode-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 42px;
+  min-width: 42px;
+  max-width: 42px;
+}
+
+.mode-preview {
+  position: relative;
+  width: 42px;
+  height: 42px;
+  min-width: 42px;
+  min-height: 42px;
+  border: 1px solid transparent;
+  background-color: var(--hq-bg);
+}
+
+.preview-canvas {
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  overflow: hidden;
+}
+
+.preview-hline,
+.preview-vline,
+.preview-outline-edge {
+  position: absolute;
+  background-color: #ff1a2f;
+}
+
+.preview-outline-edge.outline-top {
+  left: 0;
+  top: 0;
+}
+
+.preview-outline-edge.outline-bottom {
+  left: 0;
+  top: 34px;
+}
+
+.preview-outline-edge.outline-left {
+  left: 0;
+  top: 0;
+}
+
+.preview-outline-edge.outline-right {
+  left: 34px;
+  top: 0;
+}
+
+.mode-preview-active {
+  border: 1px solid var(--hq-accent);
+}
+
+.mode-name {
+  height: 18px;
+  margin-top: 0;
+  color: var(--hq-text);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.button-row {
+  display: flex;
+  justify-content: center;
+  gap: 40px;
+  margin-top: 8px;
+  height: 30px;
+}
+
+.dlg-btn {
+  width: 80px;
+  height: 24px;
+  min-width: 80px;
+  min-height: 24px;
+  /*border: 0 solid var(--hq-border);*/
+  background-color: var(--hq-surface);
+  color: var(--hq-text);
+  font-size: 12px;
+  line-height: 24px;
+  text-align: center;
+  vertical-align: middle;
+  border-radius: 4px;
+}
+
+/* 标题栏关闭未保存时的确认层，盖住透明度与显示模式。 */
+.close-confirm-overlay {
+  position: absolute;
+  z-index: 20;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: rgba(0, 0, 0, 0.42);
+}
+
+.close-confirm-dialog {
+  width: 320px;
+  padding: 12px;
+  border: 1px solid var(--hq-border);
+  border-radius: 4px;
+  background-color: var(--hq-surface-elevated);
+  color: var(--hq-text);
+}
+
+.close-confirm-title {
+  height: 20px;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.close-confirm-text {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.close-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}

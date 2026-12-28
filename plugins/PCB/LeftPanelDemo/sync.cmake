@@ -33,6 +33,9 @@ if(PCB_BUILTIN_SYNC_FAMILY STREQUAL "RELEASE")
         left_panel
         input_name
         fill_style
+        fill_style_objects
+        system_color
+        system_opacity
         fill_style_compact
         color_pick
     )

@@ -4,11 +4,12 @@ import { CopperSource } from "./source";
 
 type ZoneRow = { id: string; net_id: string; raw_geom_json: unknown };
 
-/** 单次 prepare 的只读来源快照；发布前销毁，不缓存 ACTUAL 或跨批次复用。 */
+/** 单次 prepare 的只读来源快照；BASE 与 KiCad 来源许可只在本批缓存，发布前销毁且不跨批复用。 */
 export class CopperBatchReads {
   private readonly layers = new Map<number, ZoneRow[]>();
   private readonly rules = new Map<string, CopperRules>();
   private readonly bases = new Map<string, ReturnType<CopperSource["read"]>>();
+  private readonly references = new Map<string, ReturnType<CopperSource["read"]>>();
   constructor(private readonly db: DatabaseSync) {}
 
   /** 首次遇到某层才读取元数据；不提前解析无关铜区的规则和几何。 */
@@ -38,6 +39,16 @@ export class CopperBatchReads {
     if (!source) {
       source = new CopperSource().read(this.db, id);
       this.bases.set(id, source);
+    }
+    return source;
+  }
+
+  /** KiCad 来源 ACTUAL 只作为重叠优先级许可范围，按输入环规范化，不冒充正式发布结果。 */
+  reference(id: string): ReturnType<CopperSource["read"]> {
+    let source = this.references.get(id);
+    if (!source) {
+      source = new CopperSource().read(this.db, id, "ACTUAL", true);
+      this.references.set(id, source);
     }
     return source;
   }

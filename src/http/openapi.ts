@@ -2,6 +2,7 @@
  * hqpcb-lite OpenAPI 3.0（Swagger 示例默认用 samples/04_all_basics.hqpcbx）。
  */
 import { boardObjectPaths, footprintSchemas } from "./boardObjectApi";
+import { specctraPaths } from "./specctraApi";
 import { copperPaths, copperSchemas } from "./copperApi";
 import fs from "fs";
 import path from "path";
@@ -22,6 +23,69 @@ function sampleBoardPath() {
 
 function sampleSchPath() {
   return bundledSamplePath("music.HQSch");
+}
+
+// Both modes prepare local fabrication files without uploading the board.
+const orderSchemas = {
+  PcbOrderFacts: {
+    type: "object",
+    description: "从当前板读取的工艺。缺失的可选数值表示无法确定，不代表零或表单默认值。",
+    required: ["layers", "widthMm", "heightMm", "materials", "warnings"],
+    properties: {
+      layers: { type: "integer", enum: [1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20], description: "铜层数" },
+      widthMm: { type: "number", description: "板框宽度（mm）" },
+      heightMm: { type: "number", description: "板框长度（mm）" },
+      thicknessMm: { type: "number", description: "物理叠层总厚度（mm），含有效阻焊层" },
+      minTrackMm: { type: "number", description: "铜层最小走线宽度（mm），不代表实测线距" },
+      minViaDrillMm: { type: "number", description: "最小过孔钻径（mm）" },
+      outerOz: { type: "number", description: "外层铜重档位（oz）" },
+      innerOz: { type: "number", description: "内层铜重档位（oz）" },
+      materials: { type: "array", items: { type: "string" }, description: "介质材料名称，去重" },
+      warnings: { type: "array", items: { type: "string" }, description: "提交前需人工核实的工艺提示" },
+    },
+  },
+  PcbOrderPackage: {
+    type: "object",
+    required: ["ok", "facts", "files", "digest"],
+    properties: {
+      ok: { type: "boolean", enum: [true] },
+      facts: { $ref: "#/components/schemas/PcbOrderFacts" },
+      files: {
+        type: "array",
+        description: "Gerber 与钻孔文件。preview 仅列清单，open 每项附带 data。",
+        items: {
+          type: "object", required: ["name", "bytes"],
+          properties: {
+            name: { type: "string", example: "board.gtl" },
+            bytes: { type: "integer", minimum: 0, description: "原始字节数" },
+            data: { type: "string", format: "byte", description: "仅 open 返回，文件内容以 Base64 编码" },
+          },
+        },
+      },
+      digest: { type: "string", pattern: "^[0-9a-f]{64}$", description: "工艺及生产文件的 SHA-256 摘要，供预览与导出比对" },
+    },
+  },
+  GerberExportError: {
+    type: "object", required: ["ok", "error"],
+    properties: { ok: { type: "boolean", enum: [false] }, error: { type: "string" } },
+  },
+};
+
+// Small synthetic excerpt for Swagger UI. Both modes describe the same board.
+const orderPreviewExample = {
+  ok: true,
+  facts: {
+    layers: 2, widthMm: 60, heightMm: 40, minTrackMm: 0.25, minViaDrillMm: 0.4,
+    materials: [], warnings: [],
+  },
+  files: [{ name: "Drill.drl", bytes: 4 }],
+  digest: "0".repeat(64),
+};
+
+function gerberError(description: string, error: string) {
+  return { description, content: { "application/json": {
+    schema: { $ref: "#/components/schemas/GerberExportError" }, example: { ok: false, error },
+  } } };
 }
 
 /**
@@ -83,7 +147,7 @@ function buildOpenApi(opts) {
         "PCB：`POST /api/session` → `viewUrl` → `GET /api/pcb/scene?session=`。\n" +
         "Sch：`POST /api/session`（board=.HQSch）→ `/schview` → `GET /api/sch/scene?session=`。\n" +
         "Sch 新建：`POST /api/sch/new` 写出空白 `.HQSch` 并返回 `session`（含 viewUrl）。\n" +
-        "Sch 保存：`POST /api/sch/save`（另存 `path=` 并切换会话；编辑已即时写源文件）。\n" +
+        "Sch 保存：`POST /api/sch/save`（另存 `path=` 并切换会话；编辑只更新内存，关闭前按需保存）。\n" +
         "Sch 纸面图元：`GET|POST /api/sch/graphic`（line/rect/polyline/circle/arc/text）；`POST /api/sch/graphic/update` 修改；`DELETE /api/sch/graphic` 或 `POST …/delete`（按 id/ids；SSE）。\n" +
         "Sch 管脚/导线查询：`GET /api/sch/pins`、`GET /api/sch/wires`（纸面 mil / Y 向下）。\n" +
         "Sch 页面：`GET|POST /api/sch/pages` 列举/新建；`POST /api/sch/page/rename` 改名；`DELETE /api/sch/pages` 或 `POST /api/sch/page/delete` 删除（SSE `scene.reload`）。\n" +
@@ -98,7 +162,7 @@ function buildOpenApi(opts) {
         "Sch Altium 原理图：`POST /api/sch/import/altium`（`.SchDoc` / `.PrjPcb` → `.hqsch`，含层次子页，默认建 schview 会话）。\n" +
         "Sch 导出网表：`GET|POST /api/sch/netlist` → HQPCB `.vnt`（对齐 yuanlitu ExportMars）。\n" +
         "Sch 按页 PNG：`GET|POST /api/sch/png`（`page`/`pageIndex`/`pageName`；有 `out` 写盘，否则返回 image/png）。\n" +
-        "Sch SSE：`GET /api/sch/events?session=`；写盘后广播 `scene.reload`，schview 自动刷新。\n" +
+        "Sch SSE：`GET /api/sch/events?session=`；编辑后广播 `scene.reload`，schview 自动刷新。\n" +
         "PCB 芯灵在线封装库：`GET /api/pcb/library/categories` 分类树；`GET|POST /api/pcb/library/search` 分页检索器件；`GET|POST /api/pcb/library/detail` 查器件详情与 CAD/3D STEP 链接；`POST /api/pcb/components` 支持 `xinling` / `kicadFootprint` / `footprintUrl` 放置并自动烘焙 3D STEP。\n" +
         "单一 HTML：会话后 `POST /api/session/{id}/export/html`（或 `/api/pcb/html` / `/api/sch/html`），可选 `out=` 落盘。",
       version,
@@ -113,7 +177,7 @@ function buildOpenApi(opts) {
       { name: "host", description: "浏览器 Guest host op" },
       { name: "docs", description: "本 OpenAPI / Swagger" },
     ],
-    components: { schemas: { ...footprintSchemas, ...copperSchemas } },
+    components: { schemas: { ...footprintSchemas, ...copperSchemas, ...orderSchemas } },
     paths: {
       "/api/health": {
         get: {
@@ -847,7 +911,7 @@ function buildOpenApi(opts) {
           summary: "新建空白页面",
           description:
             "在指定 schematic 下追加空白 page（对齐 yuanlitu onNewPage）。" +
-            "省略 `page`/`name` 时自动 PAGE2、PAGE3…。写盘后 SSE 广播 `scene.reload`（reason=`sch.page.add`）。",
+            "省略 `page`/`name` 时自动 PAGE2、PAGE3…。编辑后 SSE 广播 `scene.reload`（reason=`sch.page.add`）。",
           requestBody: {
             required: true,
             content: {
@@ -882,7 +946,7 @@ function buildOpenApi(opts) {
           tags: ["sch"],
           summary: "删除原理图页面",
           description:
-            "删除指定 schematic 下的 page（不允许删最后一页）。写盘后 SSE `scene.reload`（reason=`sch.page.delete`）。" +
+            "删除指定 schematic 下的 page（不允许删最后一页）。编辑后 SSE `scene.reload`（reason=`sch.page.delete`）。" +
             "亦支持 `POST /api/sch/page/delete`、`/api/session/{id}/sch/pages/delete`。",
           parameters: [
             { name: "session", in: "query", schema: { type: "string" } },
@@ -959,7 +1023,7 @@ function buildOpenApi(opts) {
           tags: ["sch"],
           summary: "重命名原理图页面",
           description:
-            "将 `page`/`from` 改为 `name`/`to`。写盘后 SSE 广播 `scene.reload`（reason=`sch.page.rename`）。" +
+            "将 `page`/`from` 改为 `name`/`to`。编辑后 SSE 广播 `scene.reload`（reason=`sch.page.rename`）。" +
             "亦支持 `/api/session/{id}/sch/pages/rename`。",
           requestBody: {
             required: true,
@@ -1032,7 +1096,7 @@ function buildOpenApi(opts) {
           description:
             "支持 `kind`：line、rect、polyline、circle、arc、text。坐标 mil，**Y 向下**；落盘嵌套 `(line …)` 等。" +
             "线：`x1,y1,x2,y2` 或 `start`/`end`；矩形/圆/弧：`min`/`max` 或 `x,y,w,h`；圆也可 `x,y,w` 作直径；" +
-            "多段线：`points`；文字：`text`/`s` 与 `x`,`y`。写盘后 SSE `sch.graphic.place`。",
+            "多段线：`points`；文字：`text`/`s` 与 `x`,`y`。编辑后 SSE `sch.graphic.place`。",
           requestBody: {
             required: true,
             content: {
@@ -1433,7 +1497,7 @@ function buildOpenApi(opts) {
             },
           },
           responses: {
-            "201": { description: "已追加并写盘" },
+            "201": { description: "已追加到内存" },
             "400": { description: "参数无效、非正交或零长度" },
             "403": { description: "会话只读或非 .HQSch" },
             "404": { description: "未知会话、页或文件" },
@@ -1446,7 +1510,7 @@ function buildOpenApi(opts) {
           summary: "删除导线（.HQSch）",
           description:
             "按 `id`/`ids`（place 返回）或端点 `x1,y1,x2,y2`（mil，Y 向下）删除导线。" +
-            "父 net/bus 仅含该 wire 时整块移除。写盘后 SSE `scene.reload`（reason=`sch.wire.delete`）。" +
+            "父 net/bus 仅含该 wire 时整块移除。编辑后 SSE `scene.reload`（reason=`sch.wire.delete`）。" +
             "亦支持 `POST /api/sch/wire/delete`。",
           parameters: [
             { name: "session", in: "query", schema: { type: "string" } },
@@ -1496,7 +1560,7 @@ function buildOpenApi(opts) {
             },
           },
           responses: {
-            "200": { description: "已删除并写盘；返回 deleted[]" },
+            "200": { description: "已从内存删除；返回 deleted[]" },
             "400": { description: "缺少 id/端点" },
             "403": { description: "会话只读或非 .HQSch" },
             "404": { description: "未知会话或导线" },
@@ -1533,7 +1597,7 @@ function buildOpenApi(opts) {
             },
           },
           responses: {
-            "200": { description: "已删除并写盘" },
+            "200": { description: "已从内存删除" },
             "400": { description: "参数无效" },
             "403": { description: "会话只读或非 .HQSch" },
             "404": { description: "未知会话或导线" },
@@ -1565,7 +1629,7 @@ function buildOpenApi(opts) {
           description:
             "对齐 yuanlitu `place_part`：从 `.HQSchLib` / `.kicad_sym` 或设计 cache 放置元件。" +
             "坐标 mil，**Y 向下**。必要时写入 `(cache (package …))`。" +
-            "写盘后 SSE `scene.reload`（reason=`sch.part.place`）。",
+            "编辑后 SSE `scene.reload`（reason=`sch.part.place`）。",
           requestBody: {
             required: true,
             content: {
@@ -1761,6 +1825,32 @@ function buildOpenApi(opts) {
           },
         },
       },
+      "/api/sch/connectivity": {
+        post: {
+          tags: ["sch"],
+          operationId: "compare_sch_connectivity",
+          summary: "保存或比较当前会话的电气连接快照",
+          description: "编辑前用 snapshot 获取 token。编辑后在同一会话用 compare 和该 token 比较引脚连接。每个会话只保留最近一次快照。比较不写文件，也不会撤销编辑。",
+          requestBody: {
+            required: true,
+            content: { "application/json": { schema: {
+              type: "object",
+              required: ["session", "action"],
+              properties: {
+                session: { type: "string" },
+                action: { type: "string", enum: ["snapshot", "compare"] },
+                token: { type: "string", description: "compare 时必填，取自 snapshot 响应" },
+              },
+            } } },
+          },
+          responses: {
+            "200": { description: "返回 counts 和 token 或 comparison。比较成功不代表连接未变。" },
+            "400": { description: "参数错误或不是 HQSch 会话" },
+            "404": { description: "会话不存在" },
+            "409": { description: "快照失效或属于其他会话" },
+          },
+        },
+      },
       "/api/sch/part/move": {
         post: {
           tags: ["sch"],
@@ -1768,7 +1858,7 @@ function buildOpenApi(opts) {
           summary: "移动元件",
           description:
             "`x`/`y` 为绝对纸面坐标（mil，**Y 向下**）。省略时按 `dx`/`dy` 相对移动。" +
-            "用 `schematic`、`page` 和实例 `id` 或 `ref` 定位。只改实例 `(at)`，局部属性与管脚不平移。" +
+            "用 `schematic`、`page` 和实例 `id` 或 `ref` 定位。默认只移实例；保持接线时显式传 preserveConnections=true，无法保持连接时拒绝写入。" +
             "SSE `sch.part.move`。亦支持 `/api/session/{id}/sch/part/move`。",
           requestBody: {
             required: true,
@@ -1787,6 +1877,7 @@ function buildOpenApi(opts) {
                     y: { type: "number", description: "绝对 y（mil，Y 向下）" },
                     dx: { type: "number", description: "相对 x（mil）" },
                     dy: { type: "number", description: "相对 y（mil，Y 向下）" },
+                    preserveConnections: { type: "boolean", default: false, description: "同步调整导线并验证移动前后的电气连接" },
                     snap_to_grid: { type: "boolean", default: false },
                     grid: { type: "number", default: 10 },
                   },
@@ -1805,7 +1896,7 @@ function buildOpenApi(opts) {
                   },
                   delta: {
                     summary: "相对平移",
-                    value: { session: "SID", id: 12, page: "PAGE1", dx: 100, dy: 0 },
+                    value: { session: "SID", id: 12, page: "PAGE1", dx: 100, dy: 0, preserveConnections: true },
                   },
                 },
               },
@@ -1814,6 +1905,8 @@ function buildOpenApi(opts) {
           responses: {
             "200": { description: "已移动；返回 parts[]" },
             "400": { description: "缺少坐标或 id/ref" },
+            "403": { description: "当前预览只读" },
+            "409": { description: "会话或连接发生冲突" },
             "404": { description: "元件不存在" },
           },
         },
@@ -2050,7 +2143,7 @@ function buildOpenApi(opts) {
           description:
             "对齐 yuanlitu `place_symbol`：从 design cache 或 `.HQSchLib` 放置 global/offpage/port。" +
             "`kind` 为 power/ground 时写成 global，网络名默认 VCC/GND。坐标 mil，**Y 向下**。" +
-            "写盘后 SSE `scene.reload`（reason=`sch.symbol.place`）。不删除库定义。",
+            "编辑后 SSE `scene.reload`（reason=`sch.symbol.place`）。不删除库定义。",
           requestBody: {
             required: true,
             content: {
@@ -2270,8 +2363,8 @@ function buildOpenApi(opts) {
             "`x`/`y` 为左上角，mil，**Y 向下**；省略 `w`/`h` 时为 200×200。" +
             "`pins[].side` 为 left|right|top|bottom，或直接给 `x`/`y`。" +
             "`cview` 还不是文件里的原理图时，会补一张空白 PAGE1；已有原理图则只多一条出现记录。" +
-            "写盘后 SSE `scene.reload`，schview 的项目树和页下拉跟着刷新。" +
-            "同页引用重复返回 409。写盘后 SSE `scene.reload`（reason=`sch.block.place`）。",
+            "编辑后 SSE `scene.reload`，schview 的项目树和页下拉跟着刷新。" +
+            "同页引用重复返回 409。编辑后 SSE `scene.reload`（reason=`sch.block.place`）。",
           requestBody: {
             required: true,
             content: {
@@ -2836,18 +2929,28 @@ function buildOpenApi(opts) {
         },
         post: {
           tags: ["pcb"],
-          summary: "导出 Gerber zip（POST）",
+          operationId: "export_gerber_post",
+          summary: "导出 Gerber ZIP 或生成 PCB 下单工艺包",
           description:
-            "同 GET；body 可带 `session` / `path` / `out` / `vendor`。" +
-            "有 `out` 时服务端写盘返回 JSON。响应头 `X-PCB-Gerber-Vendor` 为实际套件。",
+            "普通导出可传 session 或 path。指定 out 写盘并返回 JSON，否则返回 ZIP 和 X-PCB-Gerber-Vendor 响应头。\n\n" +
+            "下单工艺包请传当前 PCB 会话的 session 与 orderPackage，不传 out。preview 获取工艺和生产文件清单，open 额外返回文件内容。" +
+            "两种模式均在本地执行，不上传或创建订单。",
           requestBody: {
             required: false,
             content: {
               "application/json": {
                 schema: {
                   type: "object",
+                  oneOf: [
+                    { title: "普通导出", not: { required: ["orderPackage"] } },
+                    { title: "下单工艺包", required: ["session", "orderPackage"], not: { required: ["out"] } },
+                  ],
                   properties: {
-                    session: { type: "string" },
+                    session: { type: "string", description: "当前板的 PCB Lite 会话 ID" },
+                    orderPackage: {
+                      type: "string", enum: ["preview", "open"],
+                      description: "下单工艺包模式需当前板会话，不能指定 out。省略此字段时走普通 Gerber 导出。",
+                    },
                     path: { type: "string", example: sample },
                     out: {
                       type: "string",
@@ -2863,6 +2966,14 @@ function buildOpenApi(opts) {
                   },
                 },
                 examples: {
+                  preview: {
+                    summary: "下单预览，替换为实际 PCB 会话 ID",
+                    value: { session: "SID", orderPackage: "preview" },
+                  },
+                  open: {
+                    summary: "生成含文件内容的工艺包，仅在本地返回",
+                    value: { session: "SID", orderPackage: "open" },
+                  },
                   by_path: {
                     summary: "按样例板路径并写盘",
                     value: {
@@ -2884,18 +2995,41 @@ function buildOpenApi(opts) {
           },
           responses: {
             "200": {
-              description: "有 out → JSON；无 out → zip",
+              description: "工艺包或写盘导出返回 JSON，普通下载返回 ZIP",
               content: {
                 "application/json": {
-                  schema: { type: "object" },
+                  schema: {
+                    oneOf: [
+                      { $ref: "#/components/schemas/PcbOrderPackage" },
+                      {
+                        title: "普通 Gerber 写盘结果", type: "object", required: ["ok", "path", "bytes"],
+                        properties: {
+                          ok: { type: "boolean", enum: [true] }, path: { type: "string" }, bytes: { type: "integer" },
+                          fileCount: { type: "integer" }, fileNames: { type: "array", items: { type: "string" } },
+                          vendor: { type: "string" }, board: { type: "string" }, session: { type: "string" },
+                        },
+                      },
+                    ],
+                  },
+                  examples: {
+                    preview: { summary: "工艺预览节选，摘要为示意值", value: orderPreviewExample },
+                    open: {
+                      summary: "含 Base64 的工艺包节选，仅演示结构",
+                      value: { ...orderPreviewExample, files: [{ name: "Drill.drl", bytes: 4, data: "TTQ4Cg==" }] },
+                    },
+                    saved: {
+                      summary: "普通 ZIP 写盘",
+                      value: { ok: true, path: "/tmp/board.gerbers.zip", bytes: 8192 },
+                    },
+                  },
                 },
                 "application/zip": {
                   schema: { type: "string", format: "binary" },
                 },
               },
             },
-            "400": { description: "缺参数 / 无效路径" },
-            "500": { description: "导出失败" },
+            "400": gerberError("板会话、输入文件或输出路径解析失败", "missing path= or session="),
+            "500": gerberError("工艺包无板会话、与 out 同传、板框或叠层异常、孔型不支持，或导出失败", "下单只支持当前板会话"),
           },
         },
       },
@@ -3131,6 +3265,7 @@ function buildOpenApi(opts) {
         },
       },
       ...boardObjectPaths,
+      ...specctraPaths,
       ...copperPaths,
       "/api/pcb/track": {
         post: {
@@ -3760,7 +3895,7 @@ function buildOpenApi(opts) {
           tags: ["sch"],
           summary: "保存 / 另存 HQSch",
           description:
-            "显式保存当前会话的 `.HQSch`。放置导线等编辑已即时写源文件；无 `path` 时确认当前路径，" +
+            "显式保存当前会话的 `.HQSch`。编辑只更新内存，关闭前按需保存；无 `path` 时保存到当前路径，" +
             "有 `path` 时另存并切换会话板路径。亦支持 `/api/session/{id}/save`（kind=sch）。" +
             "`exportOnly` 只返回全文；`returnText` 成功响应带全文。",
           requestBody: {

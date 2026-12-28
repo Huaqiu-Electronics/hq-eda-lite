@@ -1,7 +1,7 @@
 /** Rules6 (mirrors AltiumRuleScan.cpp). */
 
 import type { AltiumRule } from "./types.js";
-import { parseLenMm, parseProps, propGet, rd32, type PropMap } from "./util.js";
+import { auToMm, parseLenMm, parseProps, propGet, rd32, type PropMap } from "./util.js";
 
 const KEPT = new Set([
   "CLEARANCE",
@@ -76,6 +76,16 @@ export function fillAltiumRuleFromProps(props: PropMap, rule: AltiumRule): boole
   rule.drillMm = 0;
 
   const kindUp = kindRaw.toUpperCase();
+  if (kindUp === "CLEARANCE") {
+    rule.netScope = propGet(props, "NETSCOPE", "DifferentNets").trim().toLowerCase();
+    rule.objectClearances = {};
+    for (const entry of propGet(props, "OBJECTCLEARANCES").split(";")) {
+      const pair = /^ClearanceObj_(\w+)-ClearanceObj_(\w+):(\d+)$/i.exec(entry.trim());
+      if (!pair || Number(pair[3]) > 0x7fffffff) continue;
+      const key = [pair[1]!.toLowerCase(), pair[2]!.toLowerCase()].sort().join("-");
+      rule.objectClearances[key] = auToMm(Number(pair[3]));
+    }
+  }
   if (
     kindUp === "CLEARANCE" ||
     kindUp === "HOLETOHOLECLEARANCE" ||

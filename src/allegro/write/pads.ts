@@ -1,10 +1,10 @@
 /**
  * Padstacks, symbols, and pins (AllegroStackJob + AllegroPadShape + AllegroPinWrite).
- * Copper FIG_SHAPE rings retain native line/arc records in pad_geometry_contour_segment.
+ * Copper and oversized mask FIG_SHAPE rings retain native line/arc records in pad_geometry_contour_segment.
  */
 
 import { padContourDbu, positionDbu } from "./position.js";
-import { writePadGeometryContour } from "../../board/padContour.js";
+import { LEGACY_OUTLINE_MAX, writePadGeometryContour } from "../../board/padContour.js";
 import { LayerType } from "../../kicad/layers.js";
 import { mmToStore } from "../layers.js";
 import { emptyPt, type AllegroComp, type AllegroPad, type AllegroPadLayer, type AllegroPt } from "../types.js";
@@ -724,8 +724,14 @@ export function padGeometryWriter(ctx: WriteCtx, stackNode: string, top: number,
         writeNativeRing(source.outline, 0);
         return;
       }
-      // 工艺层仍提供原有的折线轮廓，铜层的光圈选择留给 Gerber 投影。
+      // 在源精度下采样。可用 AM4 的开窗须先采样再量化，否则圆心舍入会移动宏顶点。
       const ring = tessellatePadOutline(source.outline);
+      const mask = layerId === LayerType.SoldermaskTop || layerId === LayerType.SoldermaskBottom;
+      // 超过光圈容量的阻焊开窗改用完整原生线弧，不能用采样所得的弦代替弧段。
+      if (mask && ring.length > LEGACY_OUTLINE_MAX) {
+        writeNativeRing(source.outline, 0);
+        return;
+      }
       if (ring.length >= 3) {
         writePadGeometryContour(
           ctx.edit,

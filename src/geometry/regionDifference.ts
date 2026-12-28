@@ -70,7 +70,14 @@ export class RegionDifference {
     source.forEach((_, i) => this.dirty.add(i));
   }
   /** 仅供无新增来源的同步发布只读借用；缺失时必须完整求差。 */
-  initialDifference(): CurveSet | undefined { return this.initial; }
+  initialDifference(prepare = false): CurveSet | undefined {
+    // 完整发布先于增量时也保留固定差集；仅当索引未裁掉任何来源时可复用。
+    if (prepare && !this.initial && this.exactInput) {
+      this.difference = this.clip.prepareDifference(this.source, this.fixedParts[0]);
+      this.initial = this.difference([]);
+    }
+    return this.initial;
+  }
 
   /** 保留固定输入与累计来源的联合求差；未准备或多岛场景交给调用方走完整路径。 */
   withAdditions(extra: CurveSet): CurveSet | undefined { return this.difference?.(extra); }
@@ -85,8 +92,8 @@ export class RegionDifference {
       if (!this.dirty.has(i)) { this.reused++; continue; }
       const target = [this.source[i]];
       if (!this.cuts[i]) {
-        if (this.exactInput) this.difference = this.clip.prepareDifference(target, this.fixedParts[i]);
-        const prepared = this.difference?.([]) ?? this.clip.run("difference", target, this.fixedParts[i]);
+        if (this.exactInput && !this.difference) this.difference = this.clip.prepareDifference(target, this.fixedParts[i]);
+        const prepared = this.initial ?? this.difference?.([]) ?? this.clip.run("difference", target, this.fixedParts[i]);
         if (this.exactInput) this.initial = prepared;
         this.cuts[i] = new PreparedCuts(this.clip, prepared);
       }

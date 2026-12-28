@@ -537,7 +537,11 @@ export function segFromRow(
     cy: cellNum(row, cyk),
     rad: cellNum(row, radk),
     radY: cellNum(row, "radius_y", 0) || cellNum(row, "radius_y_mm", 0),
-    cw: cellInt(row, "clockwise") !== 0,
+    // CPR1 铜段只保留有符号 sweep_angle_deg：负扫角为顺时针。旧表仍写 clockwise。
+    cw:
+      row.clockwise != null && String(row.clockwise) !== ""
+        ? cellInt(row, "clockwise") !== 0
+        : (Number(row.sweep_angle_deg || 0) || 0) < 0,
     startAngleDeg: Number(row.start_angle_deg || 0) || 0,
     sweepAngleDeg: Number(row.sweep_angle_deg || 0) || 0,
     c2x: c2?.c2x,

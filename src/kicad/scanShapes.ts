@@ -2,6 +2,7 @@ import { KicadNode, atomAt, child, prop1 } from "./sexp";
 import { arcFromSME, parseArc, parseCircle, readLayer, readStrokeWidth } from "./scanUtil";
 import { cubicBezierPolylineMaxError } from "../geometry/bezier";
 import { KicadArc, KicadBoard, KicadCircle } from "./types";
+import { calcArcCenterIu, iuToMm, kiRound, mmToIu } from "./kicadGerberPlot";
 
 /** `gr_curve` / `fp_curve` 控制点 → graphics 折线段（KiCad Gerber 弦高 10nm）。 */
 export function pushCubicCurveLines(
@@ -85,6 +86,15 @@ export function clonePts(pts: { xMm: number; yMm: number; isArc?: boolean; cxMm?
 export function parseArcNode(node: KicadNode): KicadArc | null {
   const parsed = parseArc(node) || arcFromSME(node);
   if (!parsed) return null;
+  // PCB_SHAPE 在读入局部三点时就固定整数圆心；之后只做刚体变换。
+  // 若等到板坐标再求圆，平移和旋转会改变 CalcArcCenter 的误差取整。
+  if (parsed.mxMm != null && parsed.myMm != null && !parsed.fullCircle) {
+    const center = calcArcCenterIu(mmToIu(parsed.x1Mm), mmToIu(parsed.y1Mm),
+      mmToIu(parsed.mxMm), mmToIu(parsed.myMm), mmToIu(parsed.x2Mm), mmToIu(parsed.y2Mm));
+    parsed.cxMm = iuToMm(kiRound(center.x));
+    parsed.cyMm = iuToMm(kiRound(center.y));
+    parsed.radiusMm = Math.hypot(parsed.x1Mm - parsed.cxMm, parsed.y1Mm - parsed.cyMm);
+  }
   return {
     ...parsed,
     widthMm: readStrokeWidth(node, 0.15),

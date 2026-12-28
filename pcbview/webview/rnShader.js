@@ -370,7 +370,7 @@ void main() {
         fragColor = vec4(layerRgb, ring);
       } else {
         float w = max(fwidth(cov), 1e-3);
-        cov = smoothstep(0.18 - 0.5 * w, 0.48 + 0.5 * w, cov);
+        cov = smoothstep(0.5 - w, 0.5 + w, cov);
         if (cov < 0.02) {
           discard;
         }

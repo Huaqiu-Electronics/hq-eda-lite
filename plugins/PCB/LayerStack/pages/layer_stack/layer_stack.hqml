@@ -89,7 +89,7 @@
         </div>
 
         <div class="layer-stack-table">
-          <qml-loader class="layer-stack-grid" source="qml/LayerStackGrid.qml" prop-string-page-type="{{ selection.tab }}" prop-string-color-scheme="{{ host_theme }}" prop-string-edit-enabled="{{ gridEditEnabled }}" prop-string-close-edit-token="{{ closeEditToken }}" prop-list-rows="{{ activeGridRows }}" prop-list-selected-node-ids="{{ selection.selectedNodeIds }}" on-row-selected="onGridRowSelected" on-cell-edited="onGridCellEdited" on-close-edit-finished="onGridCloseEditFinished" />
+          <qml-loader class="layer-stack-grid" source="qml/LayerStackGrid.qml" prop-string-page-type="{{ selection.tab }}" prop-string-color-scheme="{{ host_theme }}" prop-string-edit-enabled="{{ gridEditEnabled }}" prop-string-close-edit-token="{{ closeEditToken }}" prop-string-selection-error="{{ loadError }}" prop-list-rows="{{ activeGridRows }}" prop-list-selected-node-ids="{{ selection.selectedNodeIds }}" on-row-selected="onGridRowSelected" on-cell-edited="onGridCellEdited" on-close-edit-finished="onGridCloseEditFinished" />
         </div>
         <div hq-for="validation.session" hq-for-item="validationError" class="error-panel">{{ validationError.message }}</div>
       </div>

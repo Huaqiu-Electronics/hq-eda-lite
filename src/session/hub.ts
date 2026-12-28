@@ -2,6 +2,7 @@
  * 会话中枢：一会话 = 一块板 + 一个 view URL。
  * mode=single：同时仅一个会话；mode=multi：可并存多个。
  */
+import { SchDocument } from "./schDocument";
 import crypto from "crypto";
 import { BoardDocuments } from "./boardDocuments";
 import { safeRealpath } from "../board/boardEdit";
@@ -18,6 +19,7 @@ export interface SessionRec {
   readonly: boolean;
   createdAt: string;
   sse: SseHub;
+  sch?: SchDocument;
 }
 
 class SessionHub {
@@ -62,6 +64,8 @@ class SessionHub {
       throw new Error("board not found: " + abs);
     }
 
+    const kind = docKindOf(abs);
+    const sch = kind === "sch" ? new SchDocument(abs) : undefined;
     if (this.mode === "single" && this.map.size > 0) {
       // 单会话：关闭既有，再开新
       for (const id of [...this.map.keys()]) {
@@ -80,7 +84,8 @@ class SessionHub {
     const rec = {
       id,
       board: abs,
-      kind: docKindOf(abs),
+      kind,
+      sch,
       readonly: opts.readonly != null ? !!opts.readonly : this.readonlyDefault,
       createdAt: new Date().toISOString(),
       sse: new SseHub(),
@@ -113,6 +118,14 @@ class SessionHub {
       this.currentId = next.done ? "" : next.value;
     }
     return true;
+  }
+
+  schDocument(file: string) {
+    const abs = path.resolve(file);
+    for (const rec of this.map.values()) {
+      if (rec.sch && (rec.board === abs || safeRealpath(rec.board) === safeRealpath(abs))) return rec.sch;
+    }
+    return undefined;
   }
 
   releaseBoard(file: string) {
@@ -180,6 +193,7 @@ class SessionHub {
       board: rec.board,
       kind,
       readonly: rec.readonly,
+      ...(rec.sch && { dirty: rec.sch.dirty, dirtyPages: [...rec.sch.dirtyPages] }),
       createdAt: rec.createdAt,
       viewUrl,
       mode: this.mode,

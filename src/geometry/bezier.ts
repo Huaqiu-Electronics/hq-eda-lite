@@ -90,8 +90,140 @@ function cubicBezierFlatEnough(
   );
 }
 
+type BezPt = { x: number; y: number };
+
+const kiRound = (v: number) => (v < 0 ? Math.trunc(v - 0.5) : Math.trunc(v + 0.5));
+const bezSub = (a: BezPt, b: BezPt): BezPt => ({ x: a.x - b.x, y: a.y - b.y });
+const bezAdd = (a: BezPt, b: BezPt): BezPt => ({ x: a.x + b.x, y: a.y + b.y });
+const bezMul = (a: BezPt, t: number): BezPt => ({ x: a.x * t, y: a.y * t });
+const bezDot = (a: BezPt, b: BezPt) => a.x * b.x + a.y * b.y;
+const bezCross = (a: BezPt, b: BezPt) => a.x * b.y - a.y * b.x;
+const bezLen2 = (a: BezPt) => a.x * a.x + a.y * a.y;
+
+/** KiCad BEZIER_POLY::isFlat，三次曲线。坐标为 IU。 */
+function cubicFlat(p: BezPt[], maxError: number): boolean {
+  const delta = bezSub(p[3]!, p[0]!);
+  const d21 = bezSub(p[1]!, p[0]!);
+  const d31 = bezSub(p[2]!, p[0]!);
+  const cross1 = bezCross(delta, d21);
+  const cross2 = bezCross(delta, d31);
+  const inv = 1 / bezLen2(delta);
+  const d1 = cross1 * cross1 * inv;
+  const d2 = cross2 * cross2 * inv;
+  const factor = cross1 * cross2 > 0 ? 3 / 4 : 4 / 9;
+  const tol = maxError * maxError;
+  return d1 * factor * factor <= tol && d2 * factor * factor <= tol;
+}
+
+function thirdDeviation(p: BezPt[]): number {
+  const delta = bezSub(p[1]!, p[0]!);
+  const len2 = bezLen2(delta);
+  if (len2 < 1e-6) return 0;
+  const len = Math.sqrt(len2);
+  const r = (p[1]!.y - p[0]!.y) / len;
+  const s = (p[0]!.x - p[1]!.x) / len;
+  const u = (p[1]!.x * p[0]!.y - p[0]!.x * p[1]!.y) / len;
+  return Math.abs(r * p[2]!.x + s * p[2]!.y + u);
+}
+
+function subdivideCubic(p: BezPt[], t: number): [BezPt[], BezPt[]] {
+  const left1 = bezAdd(p[0]!, bezMul(bezSub(p[1]!, p[0]!), t));
+  const tmp = bezAdd(p[1]!, bezMul(bezSub(p[2]!, p[1]!), t));
+  const left2 = bezAdd(left1, bezMul(bezSub(tmp, left1), t));
+  const right2 = bezAdd(p[2]!, bezMul(bezSub(p[3]!, p[2]!), t));
+  const right1 = bezAdd(tmp, bezMul(bezSub(right2, tmp), t));
+  const shared = bezAdd(left2, bezMul(bezSub(right1, left2), t));
+  return [
+    [p[0]!, left1, left2, shared],
+    [shared, right1, right2, p[3]!],
+  ];
+}
+
+function recursiveSegmentation(p: BezPt[], maxError: number, out: BezPt[]): void {
+  const stack: BezPt[][] = [p];
+  while (stack.length) {
+    const c = stack[stack.length - 1]!;
+    if (c[3]!.x === c[0]!.x && c[3]!.y === c[0]!.y) {
+      stack.pop();
+    } else if (cubicFlat(c, maxError)) {
+      out.push(c[3]!);
+      stack.pop();
+    } else {
+      const [left, right] = subdivideCubic(c, 0.5);
+      stack[stack.length - 1] = right;
+      stack.push(left);
+    }
+  }
+}
+
+function cubicParabolicApprox(start: BezPt[], maxError: number, out: BezPt[]): void {
+  let c = start;
+  for (;;) {
+    if (c.some((pt) => !Number.isFinite(pt.x) || !Number.isFinite(pt.y))) break;
+    if (cubicFlat(c, maxError)) {
+      out.push(c[3]!);
+      break;
+    }
+    const d = thirdDeviation(c);
+    const t = 2 * Math.sqrt(maxError / (3 * d));
+    if (!(t <= 1)) {
+      recursiveSegmentation(c, maxError, out);
+      break;
+    }
+    const [left, right] = subdivideCubic(c, t);
+    if (cubicFlat(left, maxError)) out.push(left[3]!);
+    else recursiveSegmentation(left, maxError, out);
+    c = right;
+  }
+}
+
+function inflectionCount(p: BezPt[]): number {
+  const d21 = bezSub(p[1]!, p[0]!);
+  const d32 = bezSub(p[2]!, p[1]!);
+  const d43 = bezSub(p[3]!, p[2]!);
+  const cross1 = bezCross(d21, d32) * bezCross(d32, d43);
+  const cross2 = bezCross(d21, d32) * bezCross(d21, d43);
+  if (cross1 < 0) return 1;
+  if (cross2 > 0) return 0;
+  const b1 = bezDot(d21, d32) > 0;
+  const b2 = bezDot(d32, d43) > 0;
+  if (b1 !== b2) return 0;
+  return -1;
+}
+
+function findInflections(p: BezPt[]): { n: number; t1: number; t2: number } {
+  const aV = {
+    x: -p[0]!.x + 3 * p[1]!.x - 3 * p[2]!.x + p[3]!.x,
+    y: -p[0]!.y + 3 * p[1]!.y - 3 * p[2]!.y + p[3]!.y,
+  };
+  const bV = {
+    x: 3 * p[0]!.x - 6 * p[1]!.x + 3 * p[2]!.x,
+    y: 3 * p[0]!.y - 6 * p[1]!.y + 3 * p[2]!.y,
+  };
+  const cV = { x: -3 * p[0]!.x + 3 * p[1]!.x, y: -3 * p[0]!.y + 3 * p[1]!.y };
+  const a = 3 * bezCross(aV, bV);
+  const b = 3 * bezCross(aV, cV);
+  const c = bezCross(bV, cV);
+  const r2 = b * b - 4 * a * c;
+  if (!(r2 >= 0) || a === 0) return { n: 0, t1: 0, t2: 0 };
+  const r = Math.sqrt(r2);
+  let t1 = (-b + r) / (2 * a);
+  let t2 = (-b - r) / (2 * a);
+  const in1 = t1 > 0 && t1 < 1;
+  const in2 = t2 > 0 && t2 < 1;
+  if (in1 && in2) {
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    if (t2 - t1 > 0.00001) return { n: 2, t1, t2 };
+    return { n: 1, t1, t2: 0 };
+  }
+  if (in1) return { n: 1, t1, t2: 0 };
+  if (in2) return { n: 1, t1: t2, t2: 0 };
+  return { n: 0, t1: 0, t2: 0 };
+}
+
 /**
- * 三次贝塞尔 → 折线顶点（含起终点），弦高误差对齐 KiCad `BEZIER_POLY` 默认 10nm。
+ * 三次贝塞尔 → 折线。控制点先按 KiCad plotter 收成整数 IU，
+ * 再走 BEZIER_POLY::GetPoly，Gerber 默认 maxError=10 IU。
  */
 export function cubicBezierPolylineMaxError(
   x1: number,
@@ -104,82 +236,41 @@ export function cubicBezierPolylineMaxError(
   y2: number,
   maxErrorMm = KICAD_BEZIER_MAX_ERROR_MM,
 ): Polyline {
-  const err = maxErrorMm > 0 ? maxErrorMm : KICAD_BEZIER_MAX_ERROR_MM;
-  const xs: number[] = [x1];
-  const ys: number[] = [y1];
-  type Cubic = {
-    x1: number;
-    y1: number;
-    c1x: number;
-    c1y: number;
-    c2x: number;
-    c2y: number;
-    x2: number;
-    y2: number;
-    depth: number;
-  };
-  const stack: Cubic[] = [
-    { x1, y1, c1x, c1y, c2x, c2y, x2, y2, depth: 0 },
+  const maxError = (maxErrorMm > 0 ? maxErrorMm : KICAD_BEZIER_MAX_ERROR_MM) * 1e6;
+  const ctrl: BezPt[] = [
+    { x: kiRound(x1 * 1e6), y: kiRound(y1 * 1e6) },
+    { x: kiRound(c1x * 1e6), y: kiRound(c1y * 1e6) },
+    { x: kiRound(c2x * 1e6), y: kiRound(c2y * 1e6) },
+    { x: kiRound(x2 * 1e6), y: kiRound(y2 * 1e6) },
   ];
-  const mid = (a: number, b: number) => (a + b) * 0.5;
-  while (stack.length) {
-    const c = stack.pop()!;
-    if (
-      c.depth >= 24 ||
-      cubicBezierFlatEnough(
-        c.x1,
-        c.y1,
-        c.c1x,
-        c.c1y,
-        c.c2x,
-        c.c2y,
-        c.x2,
-        c.y2,
-        err,
-      )
-    ) {
-      xs.push(c.x2);
-      ys.push(c.y2);
-      continue;
+  const out: BezPt[] = [ctrl[0]!];
+  const nInf = inflectionCount(ctrl);
+  if (nInf === 0) {
+    cubicParabolicApprox(ctrl, maxError, out);
+  } else {
+    const found = findInflections(ctrl);
+    if (found.n === 2) {
+      const [sub1, tmp] = subdivideCubic(ctrl, found.t1);
+      const again = findInflections(tmp);
+      if (again.n === 1 || again.n === 2) {
+        const [sub2, sub3] = subdivideCubic(tmp, again.t1);
+        cubicParabolicApprox(sub1, maxError, out);
+        recursiveSegmentation(sub2, maxError, out);
+        cubicParabolicApprox(sub3, maxError, out);
+      }
+    } else if (found.n === 1) {
+      const [sub1, sub2] = subdivideCubic(ctrl, found.t1);
+      cubicParabolicApprox(sub1, maxError, out);
+      cubicParabolicApprox(sub2, maxError, out);
+    } else {
+      cubicParabolicApprox(ctrl, maxError, out);
     }
-    const p01x = mid(c.x1, c.c1x);
-    const p01y = mid(c.y1, c.c1y);
-    const p12x = mid(c.c1x, c.c2x);
-    const p12y = mid(c.c1y, c.c2y);
-    const p23x = mid(c.c2x, c.x2);
-    const p23y = mid(c.c2y, c.y2);
-    const p012x = mid(p01x, p12x);
-    const p012y = mid(p01y, p12y);
-    const p123x = mid(p12x, p23x);
-    const p123y = mid(p12y, p23y);
-    const p0123x = mid(p012x, p123x);
-    const p0123y = mid(p012y, p123y);
-    const d = c.depth + 1;
-    // 先压右半再压左半，使弹出顺序从左到右。
-    stack.push({
-      x1: p0123x,
-      y1: p0123y,
-      c1x: p123x,
-      c1y: p123y,
-      c2x: p23x,
-      c2y: p23y,
-      x2: c.x2,
-      y2: c.y2,
-      depth: d,
-    });
-    stack.push({
-      x1: c.x1,
-      y1: c.y1,
-      c1x: p01x,
-      c1y: p01y,
-      c2x: p012x,
-      c2y: p012y,
-      x2: p0123x,
-      y2: p0123y,
-      depth: d,
-    });
   }
-  return { xs, ys };
+  // GetPoly 把每个近似点 KiROUND 回 IU。
+  return {
+    xs: out.map((p) => kiRound(p.x) / 1e6),
+    ys: out.map((p) => kiRound(p.y) / 1e6),
+  };
 }
 
 /**

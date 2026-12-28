@@ -35,7 +35,12 @@ export function drillProjector(board: AllegroBoard, widthMm: number, fabSheet?: 
       return;
     }
     const r = dx/2, h = dy/2;
-    const point = (a: number, b: number) => ({...emptyPt(),xMm:xMm+mm(Math.round(a)),yMm:yMm+mm(Math.round(b))});
+    // 普通孔标保留半径和正多边形顶点，在正式路径写入时量化。
+    // 源长槽的切点仍先落到局部网格。
+    const slot = style === 11 || style === 12;
+    const localMm = (v: number) => (slot ? Math.floor(v + 0.5) : v) *
+      board.units.unitToMm() / board.units.divOrDef();
+    const point = (a: number, b: number) => ({...emptyPt(),xMm:xMm+localMm(a),yMm:yMm+localMm(b)});
     // 首笔序号只在当前板内有效。同一坐标的不同孔标也独立建树。
     const drillGroup = board.gfx.length+1;
     const stroke = (closed: boolean, ...v: [number,number][]) => board.gfx.push({

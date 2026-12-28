@@ -1,3 +1,4 @@
+import { readSchText, writeSchText } from "../session/schDocument";
 /**
  * HQSch 页面新建 / 改名 / 删除（version-4 sexpr 就地编辑）。
  * 对齐 yuanlitu onNewPage / DeletePage。
@@ -208,7 +209,7 @@ function bumpPageNum(src: string, delta: number): string {
 function loadRoot(abs: string): { src: string; root: SList } {
   if (!abs) throw boardError(400, "missing HQSch path");
   if (!fs.existsSync(abs)) throw boardError(404, "board not found: " + abs);
-  const src = fs.readFileSync(abs, "utf8");
+  const src = readSchText(abs);
   let root: SExpr;
   try {
     root = parseSexpr(src);
@@ -267,7 +268,7 @@ export function addSchPage(filePath: string, input: AddSchPageInput = {}): AddSc
   const block = buildEmptyPageBlock(page, { paper: paper.paper, indent: "    " });
   let next = before + (needNl ? "\n" : "") + block + after;
   next = bumpPageNum(next, 1);
-  fs.writeFileSync(abs, next, "utf8");
+  writeSchText(abs, next);
   return {
     schematic,
     page,
@@ -332,7 +333,7 @@ export function renameSchPage(
     "(page " +
     qAtom(to) +
     src.slice(span.open + hm[0].length);
-  fs.writeFileSync(abs, rebuilt, "utf8");
+  writeSchText(abs, rebuilt);
   return {
     schematic,
     from,
@@ -353,7 +354,7 @@ function expandRemoveSpan(src: string, open: number, close: number): { from: num
 
 /**
  * 删除指定 schematic 下的页面。不允许删掉该 schematic 的最后一页。
- * 对齐 yuanlitu `VxDesign::DeletePage`（写盘后由 HTTP 层 SSE 推送）。
+ * 对齐 yuanlitu `VxDesign::DeletePage`（编辑后由 HTTP 层 SSE 推送）。
  */
 export function deleteSchPage(
   filePath: string,
@@ -385,7 +386,7 @@ export function deleteSchPage(
   const rem = expandRemoveSpan(src, span.open, span.close);
   let next = src.slice(0, rem.from) + src.slice(rem.to);
   next = bumpPageNum(next, -1);
-  fs.writeFileSync(abs, next, "utf8");
+  writeSchText(abs, next);
   return {
     schematic,
     page,

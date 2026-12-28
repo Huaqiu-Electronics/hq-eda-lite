@@ -693,7 +693,7 @@ function main() {
   if (fs.existsSync(kicadAssetsSrc)) {
     fs.mkdirSync(kicadAssetsDst, { recursive: true });
     for (const name of fs.readdirSync(kicadAssetsSrc)) {
-      if (!name.endsWith(".hqpcbx") && name !== "refill_zones.py") continue;
+      if (!name.endsWith(".hqpcbx") && name !== "refill_zones.py" && name !== "fill_missing_zones.py") continue;
       fs.copyFileSync(
         path.join(kicadAssetsSrc, name),
         path.join(kicadAssetsDst, name),

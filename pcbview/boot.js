@@ -360,11 +360,6 @@ async function main() {
   }
 
   const cfg = window.__PCBVIEW__ || {}
-  try {
-    await ensureBoardSession()
-  } catch (e) {
-    console.warn('[boot] session', e)
-  }
   const sceneUrl = cfg.sceneUrl || './stream.ndjson.gz'
   const title = cfg.title || 'PCBView'
   const readonly = cfg.readonly !== false
@@ -434,18 +429,6 @@ async function main() {
   let mode = '2d'
   let selectedKeys = new Set()
   let selectionHits = []
-  const publishDrawing = window.bindDrawingContext?.('pcb', () => ({ scene, hits: selectionHits }), ids => {
-    const owners = new Map(scene.components.map(c => [String(c.id), c.refdes]))
-    const hits = selectionHits.filter(h => {
-      if (!ids.size) return false
-      if (ids.has(h.key)) return true
-      if (!h.key.startsWith('pad:')) return !/^(comp|trace|via):/.test(h.key)
-      const pad = scene.pads[Number(h.key.slice(4))]
-      return ids.has('comp:' + (owners.get(String(pad?.root_id)) || pad?.refdes || h.refdes))
-    })
-    if (!hits.length) highlightNet = ''
-    applySelection(new Set(hits.map(h => h.key)), hits)
-  })
   let hoverKey = ''
   let highlightNet = ''
   const layerOn = {}
@@ -559,6 +542,8 @@ async function main() {
         node.textContent = t[key]
       }
     })
+    updateDrawer('left')
+    updateDrawer('right')
     const langBtn = $('#btn-lang')
     if (langBtn) langBtn.textContent = lang === 'zh' ? 'EN' : '中文'
     const brand = $('#pcb-brand')
@@ -866,7 +851,6 @@ async function main() {
     selectionHits = hits || []
     const sb = $('#sb-sel')
     if (sb) sb.textContent = `Sel: ${selectedKeys.size}`
-    publishDrawing?.()
     panels?.onSelectionChanged(selectionHits)
     jsPluginHost?.notifySelectionChanged?.()
     schedulePaint()
@@ -939,7 +923,7 @@ async function main() {
     schedulePaint()
   }
 
-  /** 从页面或 sceneUrl 解析板路径（hqpcb-web 在线 STEP 入口）。 */
+  /** 从 sceneUrl 解析板路径（hqpcb-web 在线 STEP 入口）。 */
   function boardPathOf() {
     try {
       const pagePath = new URLSearchParams(location.search || '').get('path')
@@ -956,6 +940,7 @@ async function main() {
     }
     return String(cfg.boardPath || cfg.path || '')
   }
+
 
   function bindBoardSession(session) {
     if (!session?.id) return
@@ -995,34 +980,6 @@ async function main() {
     bindBoardSession(j.session)
     return String(j.session.id)
   }
-
-  async function openBoardFile() {
-    const input = document.createElement('input')
-    input.type = 'file'
-    input.accept = '.hqpcbx,application/json'
-    input.addEventListener('change', async () => {
-      const file = input.files && input.files[0]
-      if (!file) return
-      setStatus(lang === 'en' ? 'Opening board…' : '正在打开工程…')
-      try {
-        const text = await file.text()
-        const res = await fetch('/api/pcb/open', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: file.name, text }),
-        })
-        const j = await res.json().catch(() => null)
-        if (!res.ok || !j || j.ok === false || !j.session?.viewUrl) {
-          throw new Error((j && (j.detail || j.error || j.message)) || 'HTTP ' + res.status)
-        }
-        location.href = j.session.viewUrl
-      } catch (e) {
-        setStatus((lang === 'en' ? 'Open failed: ' : '打开失败：') + (e?.message || e))
-      }
-    })
-    input.click()
-  }
-
   async function stepBlobUrlOf(defId) {
     try {
       const bin = await stepBytesFromCfg(defId)
@@ -2864,6 +2821,8 @@ async function main() {
           await pluginHost.startRuler()
           rulerActive = true
           rulerBtn.classList.add('active')
+          bodyEl?.classList.remove('right-collapsed')
+          updateDrawer('right')
           setRightDockTab('command')
           setStatus(lang === 'en' ? 'Ruler: click two points (Esc to exit)' : '尺子：点击两点（Esc 退出）')
         } catch (e) {
@@ -2927,20 +2886,27 @@ async function main() {
     panels?.refresh?.()
   })
   const bodyEl = $('#pcb-body') || root?.querySelector('.body')
-  function wireDrawer(btnId, collapsedClass, openGlyph, closeGlyph) {
-    const btn = $(btnId)
+  function updateDrawer(side) {
+    const btn = $('#btn-drawer-' + side)
     if (!btn || !bodyEl) return
-    btn.addEventListener('click', () => {
-      const on = bodyEl.classList.toggle(collapsedClass)
-      btn.textContent = on ? openGlyph : closeGlyph
-      btn.title = on ? (lang === 'zh' ? '展开面板' : 'Expand') : lang === 'zh' ? '折叠面板' : 'Collapse'
+    const collapsed = bodyEl.classList.contains(side + '-collapsed')
+    const left = side === 'left'
+    btn.textContent = collapsed === left ? '›' : '‹'
+    btn.setAttribute('aria-expanded', String(!collapsed))
+    btn.title = lang === 'zh'
+      ? (collapsed ? '展开' : '收起') + (left ? '左侧面板' : '右侧面板')
+      : (collapsed ? 'Expand ' : 'Collapse ') + side + ' panel'
+    btn.setAttribute('aria-label', btn.title)
+  }
+  for (const side of ['left', 'right']) {
+    $('#btn-drawer-' + side)?.addEventListener('click', () => {
+      bodyEl.classList.toggle(side + '-collapsed')
+      updateDrawer(side)
       rn.invalidate()
       schedulePaint()
       if (mode === '3d') view3d?.resize?.()
     })
   }
-  wireDrawer('#btn-drawer-left', 'left-collapsed', '›', '‹')
-  wireDrawer('#btn-drawer-right', 'right-collapsed', '‹', '›')
 
   /** 右侧底栏：命令 / 属性（对齐 PCB_V5 右侧 dock 切换）。 */
   function setRightDockTab(tab) {
@@ -3108,7 +3074,6 @@ async function main() {
   }
 
   function runMenuAction(action) {
-    if (action === 'pcb-open') return void openBoardFile()
     if (action === 'reload') return void requestReload()
     if (action === 'exit') {
       try {
@@ -3389,7 +3354,6 @@ async function main() {
 
   async function applyLoadedScene(next) {
     scene = next
-    publishDrawing?.()
     if (scene && !scene.browser) scene.browser = {}
     // 须在插件 query 前写入默认显隐，否则 LeftPanel 会把 Component Area 等全打开成杂框。
     ensureDefaultLayerOn(scene)
@@ -3487,7 +3451,6 @@ async function main() {
           .some(key => next[key]?.length !== scene[key]?.length)) applySelection([], [])
         lastPickStack = []
         scene = next
-        publishDrawing?.()
         if (!patchFrame) patchFrame = requestAnimationFrame(() => {
           patchFrame = 0
           ensureDefaultLayerOn(scene)

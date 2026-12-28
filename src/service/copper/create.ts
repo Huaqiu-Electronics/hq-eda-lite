@@ -64,6 +64,6 @@ export function createSolidCopper(db: DatabaseSync, body: unknown) {
   // 新区可能先于既有无网络铜区铺铜；整层按依赖重算，保留各区自己的规则和铜宽。
   // 调用方草稿事务同时覆盖 BASE 创建和整层发布，失败不会留下半成品。
   const batch = new CopperBatch();
-  const targets = batch.list(db).filter(zone => Number(zone.layer) === layer).map(zone => zone.id);
+  const targets = batch.list(db, { includeSplitPlanes: true }).filter(zone => Number(zone.layer) === layer).map(zone => zone.id);
   return batch.run(db, targets).find(result => result.pourId === String(id))!;
 }
