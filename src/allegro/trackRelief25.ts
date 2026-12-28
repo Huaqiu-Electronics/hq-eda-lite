@@ -5,7 +5,7 @@ import type { ClipCorner } from "./clipContours25.js";
 import type { AllegroPt, AllegroBoard } from "./types.js";
 
 type Node={q:XY;arc?:AllegroPt};
-type Change={offset:number;end:number;kind:string;nodes:Node[]};
+type Change={offset:number;end:number;kind:string;nodes:Node[];owner?:ClipCorner};
 type Get=(step:number)=>Node;
 type Leg={a:XY;b:XY;width:number;d:XY;source:{layerIndex:number;netName:string;isArc:boolean}};
 const sub=([x,y]:XY,[u,v]:XY):XY=>[x-u,y-v];
@@ -69,6 +69,82 @@ export function tangentCut(origin:XY,v:XY,sign:number,r:number,pad:Support,f:num
   const along=R*sin+f*sin*cos/(1+cos);
   const P=snap(sub(pad.center,add(mul(d,along),mul(n,h))));
   if (dot(sub(Q,P),d)>0 && intersectsCell(Q,pad)) return {P,Q};
+}
+
+/** 轴向偏移线进入圆的第一交点。只在 DBU 量化单元与支撑圆相交时落格。 */
+function entrance(via:Support, d:XY, sign:number, r:number) {
+  if (dot(d,d)!==1 || !(r>0 && r<via.radius)) return;
+  const along=Math.sqrt((via.radius-r)*(via.radius+r));
+  const at=snap(sub(via.center,add(mul(d,along),mul(perp(d,sign),r))));
+  if (intersectsCell(at,via)) return at;
+}
+
+// 原始折弯圆和过孔切线各占用一个工具端帽。仅当两个封闭端帽
+// 不相交时，直边存在独立支撑区间。必须在折弯伸长之前验证。
+export function openSpan(a:XY,b:XY,d:XY,tool:number) {
+  const v=sub(b,a);
+  return tool>0 && dot(d,d)===1 && cross(v,d)===0 && dot(v,d)>2*tool;
+}
+
+/** 原生同一 BASE 内的轴向末段。以完整的外折、有限直边与同网过孔
+ * 验证直交构造，不能从孤立的短线或过孔直径推断连接方式。 */
+function terminalContacts(rings:Node[][],corners:ClipCorner[],vias:Map<string,Support>,
+                          nets:Map<string,string>,scale:number,tool:number) {
+  const keys=new Set(corners.flatMap(c=>[c.first.at.join(),c.last.at.join()]));
+  const anchors=new Map<string,Node[][]>();
+  for (const ring of rings) for (let i=0;i<ring.length;i++) {
+    if (!keys.has(ring[i].q.join())) continue;
+    const at=(j:number)=>ring[(i+j+ring.length)%ring.length];
+    // 把前后两种遍历统一为从折弯到过孔，反向时弧属性跟随所属边。
+    for (const step of [1,-1]) {
+      if (!at(step>0?0:1).arc || at(step>0?1:0).arc) continue;
+      const seq:Node[]=[];
+      for (let j=-1;j<=3;j++) {
+        const {q}=at(j*step), edge=at(j*step+(step<0?1:0)).arc;
+        seq.push({q,arc:step<0 && edge?{...edge,clockwise:!edge.clockwise}:edge});
+      }
+      const key=seq[1].q.join();
+      anchors.set(key,[...anchors.get(key)??[],seq]);
+    }
+  }
+  const direct=new Set<string>();
+  const pending=new Map<string,{c:ClipCorner;via:Support;sign:number;cut:XY;key:string}[]>();
+  for (const c of corners) for (const sign of [c.sign,-c.sign]) {
+    if (c.retain || !c.ordered || !c.net) continue;
+    const [incoming,out]=sign===c.sign?[c.first,c.last]:[c.last,c.first];
+    const via=vias.get(out.far.join()),d=dir(sub(out.far,c.origin));
+    if (!via || nets.get(out.far.join())!==c.net || dot(d,d)!==1) continue;
+    const cut=entrance(via,d,sign,c.radius);
+    if (!cut || !openSpan(out.at,cut,d,tool)) continue;
+    const key=[via.radius,c.radius].join();
+    for (const [prev,turn,p,q,z] of anchors.get(out.at.join())??[]) {
+      if (!eq(prev.q,incoming.at) || !turn.arc || turn.arc.clockwise!==(sign<0) ||
+          !supported(prev.q,out.at,turn.arc,{center:c.origin,radius:c.radius,kinds:new Set()},scale)) continue;
+      if (q.arc) {
+        if (eq(p.q,cut) && q.arc.clockwise===(sign<0) && supported(cut,q.q,q.arc,via,scale)) direct.add(key);
+        continue;
+      }
+      if (!z.arc || z.arc.clockwise!==(sign<0) || !supported(q.q,z.q,z.arc,via,scale)) continue;
+      const hit=tangentCut(c.origin,d,sign,c.radius,via,tool);
+      if (!hit || !eq(hit.P,p.q) || !eq(hit.Q,q.q) || !openSpan(out.at,p.q,d,tool)) continue;
+      const id=[...c.tip,...p.q,...q.q].join();
+      pending.set(id,[...pending.get(id)??[],{c,via,sign,cut,key}]);
+    }
+  }
+  return (get:Get):Change|undefined=>{
+    const arc=get(3).arc;
+    if (!arc || get(0).arc || get(1).arc || get(2).arc) return;
+    const entries=pending.get([...get(0).q,...get(1).q,...get(2).q].join());
+    if (entries?.length!==1) return;
+    const {c,via,sign,cut,key}=entries[0];
+    const start=get(2).q,end=get(3).q;
+    // 与当前环重新核实合弧后的端点和大小弧分支，另一端始终不动。
+    if (!direct.has(key) || arc.clockwise!==(sign<0) || !supported(start,end,arc,via,scale)) return;
+    const branch=(p:XY)=>Math.sign(cross(sub(p,via.center),sub(end,via.center)));
+    if (!branch(cut) || branch(start)!==branch(cut)) return;
+    const fitted=fitClearanceArc(cut,end,arc,via,scale);
+    if (fitted) return {offset:0,end:3,kind:"terminal-contact",owner:c,nodes:[{q:c.tip},{q:cut},{q:end,arc:fitted}]};
+  };
 }
 
 export function trackRelief(rings:Node[][],round:Support[],corners:ClipCorner[],legs:Leg[][],
@@ -234,5 +310,6 @@ export function trackRelief(rings:Node[][],round:Support[],corners:ClipCorner[],
     }
     if (hits.length===1) return hits[0];
   }
-  return {via,tangent,fillet,doubleJog,diagonal};
+  const terminal=terminalContacts(rings,corners,vias,viaNets,scale,tool);
+  return {via,tangent,fillet,doubleJog,diagonal,terminal};
 }

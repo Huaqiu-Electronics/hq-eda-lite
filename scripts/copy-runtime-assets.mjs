@@ -381,6 +381,8 @@ function copyOnePkg(name, srcRoot, dstRoot, prebuilds) {
         // 多轮廓光圈的预览与 RS-274X 使用相同的正式外环。
         "backend/export-png.js",
         "backend/image.js",
+        // 区域轮廓与闪光共用出片坐标网格。
+        "backend/region-gerber.js",
         "backend/index.js",
         // Mask zone 中等孔数 cut-in（CUTIN_HOLE_LIMIT）；勿被 npm 包旧值覆盖
         "fill-holes.js",

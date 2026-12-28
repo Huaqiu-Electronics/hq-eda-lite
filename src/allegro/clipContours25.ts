@@ -9,7 +9,7 @@ export type ClipCorner = {net:string; retain:boolean; ordered:boolean; origin:XY
 export type ClipEvent = {origin:XY; path:number; kind:string; before:string; after:string};
 type Node = {q:XY; arc?:AllegroPt};
 type Window = (step:number)=>Node;
-type Proposal = {offset:number; end:number; nodes:Node[]; kind:string};
+type Proposal = {offset:number; end:number; nodes:Node[]; kind:string; owner?:ClipCorner};
 type Relief=ReturnType<typeof trackRelief>;
 type Index = Map<string,Support[]>;
 const sub=([x,y]:XY,[u,v]:XY):XY=>[x-u,y-v];
@@ -742,7 +742,7 @@ export function clipContours(pts:AllegroPt[],corners:ClipCorner[],scale:number,t
       for (const r of [holeEnd(flipped,index,tool,scale,holes),wallToCorner(flipped,index,tool,scale),padEdge(flipped,index,tool,scale),
         planeCut(flipped,planes,tool,scale)]) if (r) candidates.push(back(r,get));
       if (relief) {
-        for (const make of [relief.via,relief.doubleJog,relief.diagonal]) {
+        for (const make of [relief.via,relief.doubleJog,relief.diagonal,relief.terminal]) {
           candidates.push(make(get));
           const rev=make(flipped);
           if (rev) candidates.push(back(rev,get));
@@ -757,7 +757,7 @@ export function clipContours(pts:AllegroPt[],corners:ClipCorner[],scale:number,t
       if (options.length+pairs.length!==1) continue;
       const pair=pairs[0];
       const p=pair??options[0].p;
-      const c=pair ? {path:0,origin:get(0).q} : options[0].c;
+      const c=pair ? pair.owner??{path:0,origin:get(0).q} : options[0].c;
       const slots=Array.from({length:p.end-p.offset+1},(_,k)=>mod(i-1+p.offset+k));
       if (updated) {
         const ends=updated.get(c.path);

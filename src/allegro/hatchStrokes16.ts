@@ -70,19 +70,7 @@ export function expandHatchStrokes16(data: Buffer, start: number,
         seg.isArc = true;
         seg.cxMm = mm(arc.x); seg.cyMm = mm(arc.y); seg.radiusMm = mm(arc.r);
         seg.clockwise = !!(tag & 0x40000000);
-        if (x1 === x2 && y1 === y2) {
-          // 同端点弧为整圆，拆成四段同向四分之一弧。
-          const sign = seg.clockwise ? -1 : 1;
-          let dx = x1 - arc.x, dy = y1 - arc.y, px = x1, py = y1;
-          for (let q = 1; q <= 4; q++) {
-            [dx, dy] = [-sign * dy, sign * dx];
-            const qx = q === 4 ? x2 : arc.x + dx, qy = q === 4 ? y2 : arc.y + dy;
-            out.push({ ...seg, x1Mm: mm(px), y1Mm: mm(py), x2Mm: mm(qx), y2Mm: mm(qy) });
-            px = qx; py = qy;
-          }
-          k = u32(data, at + 8);
-          continue;
-        }
+        // 同端点弧为整圆，保留为一段。
       }
       out.push(seg);
       k = u32(data, at + 8);

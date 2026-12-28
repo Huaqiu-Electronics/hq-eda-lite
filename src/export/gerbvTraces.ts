@@ -61,7 +61,14 @@ export function renderGerbvTraces(context: GerbvSession) {
       "radius_mm",
       "extra_json"
     );
-    const seg = adArc ? altiumTraceArc(rawSeg) : resolveTraceArcCenter(rawSeg);
+    let seg = adArc ? altiumTraceArc(rawSeg) : resolveTraceArcCenter(rawSeg);
+    // Allegro 整圆走线的弧中点位于直径对端，圆心取两端中点。
+    if (exportProfile.vendor === "allegro" && rawSeg.st === 2 && rawSeg.x1 === rawSeg.x2 &&
+        rawSeg.y1 === rawSeg.y2 && (rawSeg.rad ?? 0) > 0 && rawSeg.cx != null && rawSeg.cy != null) {
+      const span = Math.hypot(rawSeg.cx - rawSeg.x1, rawSeg.cy - rawSeg.y1);
+      if (Math.abs(span - 2 * rawSeg.rad!) < Math.abs(span - rawSeg.rad!))
+        seg = { ...rawSeg, cx: (rawSeg.x1 + rawSeg.cx) / 2, cy: (rawSeg.y1 + rawSeg.cy) / 2 };
+    }
     // min_width>0：Mask 走线稍后与焊盘同一批胀缩合并（GenerateLayerPoly tracks）。
     if (
       exportProfile.mergeMaskMinWidth &&

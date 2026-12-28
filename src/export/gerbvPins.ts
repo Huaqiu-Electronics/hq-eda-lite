@@ -69,6 +69,9 @@ export function renderGerbvPins(
     drillForSpan,
   } = context;
   const renderThermal = thermalRegions(proj);
+  // 信号层负片只消费导入时已逐实例确定的开窗槽。
+  const renderResolved = context.exportProfile.vendor === "allegro" && planeNegLayerIds.size
+    ? thermalRegions(proj, false, true) : undefined;
   let { tBench } = context;
   for (const row of proj.rows("component_pin")) {
     const {
@@ -273,6 +276,9 @@ export function renderGerbvPins(
         }
         continue;
       }
+      if (renderResolved && !planeLayerIds.has(padLid) && planeNegLayerIds.has(padLid) &&
+          renderResolved(ensure(padLid), String(def?.padstack_def_id || ""), padLid, Number(holeX), Number(holeY),
+            drillAngle, p.mirrored)) continue;
       if (planeLayerIds.has(padLid) && !planeAllowsDarkNet(padLid, pinNet)) {
         // 负片：开窗用 %LPD*% 暗闪（金标 pgp/GND D03 全暗）。不读 fill_options。
         // 正片异网：勿盲跳过——交下方 suppressConnected（走线/岛铜/AntiPad 热孔）；

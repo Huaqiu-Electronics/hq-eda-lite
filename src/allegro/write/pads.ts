@@ -679,7 +679,9 @@ export function padGeometryWriter(ctx: WriteCtx, stackNode: string, top: number,
       layer_scope: scope,
       layer_id: String(layerId),
       pad_use_type: padUseType,
-      figure_name: source.sourceFigType && source.sourceFigType > 0
+      figure_name: padUseType === "4" && source.regularRelief ? `allegro_relief_${source.figType}`
+        : padUseType === "3" && source.antipadActive ? `allegro_antipad_${source.figType}`
+        : source.sourceFigType && source.sourceFigType > 0
           ? `allegro_fig_${source.sourceFigType}`
           : "",
       geometry_type: String(shape.geometryType),

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { returnIndex, clipContours, type ClipEvent } from "../src/allegro/clipContours25.js";
-import { tangentCut } from "../src/allegro/trackRelief25.js";
+import { openSpan, tangentCut } from "../src/allegro/trackRelief25.js";
 import { rebuildContours25 } from "../src/allegro/dynamicContours25.js";
 import { loadAllegroBoard } from "../src/allegro/scan.js";
 import { emptyPt } from "../src/allegro/types.js";
@@ -55,7 +55,21 @@ test("single-board trim respects BASE, permanent holes and component ownership",
     assert.equal(JSON.stringify(source.pours),before);
     assert.equal(audit.arcs.length,287);
     assert.equal(audit.trims.filter(t=>t.layer===0).length,56);
-    assert.equal(audit.trims.filter(t=>t.layer===1).length,30);
+    assert.equal(audit.trims.filter(t=>t.layer===1).length,33);
+    const contacts=audit.trims.filter(t=>t.kind==="terminal-contact");
+    assert.deepEqual(contacts.map(t=>t.path).sort(),[19595,23535,23535]);
+    const hit=contacts.find(t=>t.path===19595)!;
+    assert.equal(hit.after,"2451219/1264228 2444992/1264228 2444547/1279929");
+    // The opposite face on the same via and the short finite edge stay tangent.
+    const vertices=board.pours.find(p=>p.sourceKey===hit.island)!.holes
+      .flatMap(r=>r.map(p=>[Math.round(p.xMm*10000),Math.round(p.yMm*10000)].join()));
+    for (const pt of ["2204007,1287228","2204092,1287196","2474772,1292007","2474804,1292092"])
+      assert.ok(vertices.includes(pt),pt);
+    // Keep both transitions but remove the independent direct contact in this BASE.
+    const alone={...source,pours:source.pours.filter(p=>p.sourceKey===hit.island)
+      .map(p=>({...p,holes:[p.holes[hit.hole-1]]}))};
+    assert.ok(alone.pours[0].holes[0].length);
+    assert.ok(!rebuildContours25(alone,gaps,508).audit.trims.some(t=>t.kind==="terminal-contact"));
     assert.equal(audit.trims.filter(t=>t.kind==="permanent").length,1);
     assert.equal(audit.trims.filter(t=>t.kind==="throat").length,1);
     assert.equal(audit.trims.filter(t=>t.kind==="continuation").length,3);
@@ -135,4 +149,15 @@ test("a separated or degenerate support cannot produce a clipped tangent",()=>{
   assert.equal(tangentCut(pad.center,[1,0],1,11,pad,0),undefined);
   assert.equal(tangentCut(pad.center,[0,0],1,11,pad,4),undefined);
   assert.equal(tangentCut([10,22],[1,0],1,11,pad,4),undefined);
+});
+
+// The original finite edge must separate both closed tool disks before extension.
+test("terminal contact requires a forward span with disjoint tool ends",()=>{
+  assert.ok(openSpan([2,3],[13,3],[1,0],5));
+  assert.ok(openSpan([2,3],[2,-8],[0,-1],5));
+  assert.ok(!openSpan([2,3],[12,3],[1,0],5));
+  assert.ok(!openSpan([2,3],[11,3],[1,0],5));
+  assert.ok(!openSpan([2,3],[13,4],[1,0],5));
+  assert.ok(!openSpan([2,3],[13,3],[-1,0],5));
+  assert.ok(!openSpan([2,3],[13,3],[1,0],0));
 });

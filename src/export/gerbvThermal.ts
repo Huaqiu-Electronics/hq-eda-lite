@@ -6,7 +6,7 @@ import type { GerbvImage } from "./gerbvNative";
 import { segFromRow, segsToLpcCmds } from "./gerbvShapeGeometry";
 
 /** 只投影导入时已确定的独立热开窗。局部 DBU 与普通引脚使用同一镜像和旋转顺序。 */
-export function thermalRegions(proj: ProjectTables, explicitViaSlots = false) {
+export function thermalRegions(proj: ProjectTables, explicitViaSlots = false, resolvedOnly = false) {
   const geometries = proj.rows("pad_geometry").filter(g =>
     cellInt(g, "pad_use_type") === 4 || cellInt(g, "pad_use_type") === 3);
   const antipads = new Map<string, { x: number; y: number; w: number; h: number }>();
@@ -42,7 +42,9 @@ export function thermalRegions(proj: ProjectTables, explicitViaSlots = false) {
       const key = stack + "/" + cellInt(g, "layer_id");
       if (cellInt(g, "pad_use_type") === 3) {
         // 过孔兼容栈内的通用避让圆没有实例连通结论。
-        if (explicitViaSlots && !["allegro_fig_2", "allegro_fig_11"].includes(g.figure_name)) continue;
+        const resolved = /^allegro_antipad_\d+$/.test(g.figure_name ?? "");
+        if (resolvedOnly && !resolved) continue;
+        if (explicitViaSlots && !resolved && !["allegro_fig_2", "allegro_fig_11"].includes(g.figure_name)) continue;
         const type = cellInt(g, "geometry_type");
         const rectangle = type === 1 && g.shape_class === "rect";
         if (rectangle) rectangles.add(key);
@@ -57,8 +59,10 @@ export function thermalRegions(proj: ProjectTables, explicitViaSlots = false) {
         continue;
       }
       thermalSlots.add(key);
-      if (!explicitViaSlots && cellInt(g,"geometry_type") === 4 &&
-          (g.figure_name === "allegro_fig_11" || g.figure_name === "allegro_fig_12")) {
+      const type = cellInt(g,"geometry_type");
+      const relief = /^allegro_relief_\d+$/.test(g.figure_name ?? "") && (type === 2 || type === 4);
+      if (relief || (!explicitViaSlots && !resolvedOnly && type === 4 &&
+          (g.figure_name === "allegro_fig_11" || g.figure_name === "allegro_fig_12"))) {
         const w = cellInt(g, "width_mm"), h = cellInt(g, "height_mm");
         if (w > 0 && h > 0)
           reliefs.set(key, { x:cellInt(g,"offset_x_mm"), y:cellInt(g,"offset_y_mm"), w, h });

@@ -103,7 +103,7 @@ export function resolveThermalPins(board: AllegroBoard, films?: PinFilm[]) {
       }
       if (l.thermal) return { ...l, thermalConnected: true };
       // 仅当前同网实铜岛证明连通，且当前胶片声明替代的实例可用普通盘。
-      if (stack && !l.thermalSizeXMm && l.figType === 11 && films?.[lid]?.regularReliefs.has(stack))
+      if (stack && (l.figType === 11 || l.figType === 2) && films?.[lid]?.regularReliefs.has(stack))
         return { ...l, regularRelief: true };
       return l;
     }
@@ -113,9 +113,14 @@ export function resolveThermalPins(board: AllegroBoard, films?: PinFilm[]) {
   // 过孔扫描已将翻面实例映射到板层和板坐标。只对有完整符号的负片层选槽。
   for (const via of board.vias ?? []) {
     const x = mmToStore(via.xMm), y = mmToStore(via.yMm);
-    via.layerGeometries = via.layerGeometries.map(l =>
-      l.thermal && board.plotNegByLayer[l.layerIndex]
-        ? resolve(l, l.layerIndex, via.netName, x, y) : l);
+    via.layerGeometries = via.layerGeometries.map(l => {
+      const lid = l.layerIndex;
+      if (!board.plotNegByLayer[lid]) return l;
+      if (l.thermal) return resolve(l, lid, via.netName, x, y);
+      if (via.stackName && films?.[lid]?.regularReliefs.has(via.stackName))
+        return resolve(l, lid, via.netName, x, y, via.stackName);
+      return l;
+    });
   }
   const owners = new Map(board.comps.map(c => [c.key, c]));
   for (const pin of board.pads) {
