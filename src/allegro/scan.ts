@@ -5,6 +5,7 @@ import { resolveThermalPins, resolveTopSolderPad } from "./thermalConnection.js"
 /** Load an Allegro `.brd` into memory DTOs. Native16 for 0x131000–0x140000; 17.2 and 25.1 have separate header layouts. */
 
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { u32 } from "./buf.js";
 import { drawingShapes16 } from "./drawingShapes16.js";
@@ -90,7 +91,7 @@ export function isAllegroBrdFile(filePath: string): boolean {
   return /(?:^|[./])(allv|batv)\d/i.test(region);
 }
 
-export function loadAllegroBoard(filePath: string): AllegroBoard {
+export function loadAllegroBoard(filePath: string, expected?: { layout: number; digest: string }): AllegroBoard {
   const absolute = path.resolve(filePath);
   if (!fs.existsSync(absolute)) {
     throw new AllegroImportError("Allegro 文件不存在：" + filePath);
@@ -102,6 +103,9 @@ export function loadAllegroBoard(filePath: string): AllegroBoard {
   // Parse object offsets and coordinate scales from the same in-memory file image.
   const magic = u32(data, 0);
   const masked = maskedMagic(magic);
+  if (expected && (masked !== expected.layout || createHash("sha256").update(data).digest("hex") !== expected.digest)) {
+    throw new AllegroImportError("制片板版本或摘要与双 BRD 回执不符。");
+  }
   const sniff = sniffOffset(magic);
   const versionText = data
     .subarray(sniff, Math.min(data.length, sniff + kVerStrLen))

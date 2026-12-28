@@ -119,8 +119,8 @@ function incident172(data: Buffer, owner: number, at: number,
  * and ETCH SHAPE. Prove both references and the closed child chain before
  * using the source width and position independently of component extents.
  */
-function trackLinks172(data: Buffer, heads: Map<number,number>): Map<number, number> {
-  const result = new Map<number, number>();
+function trackLinks172(data: Buffer, heads: Map<number,number>) {
+  const result = new Map<number, { at: number; island: number }>();
   if ((u32(data, 0) & 0xffffff00) !== 0x140400 && !isLayout25(u32(data,0))) return result;
   const tracks = new Map<number,number>(), shapes = new Map<number,number>();
   const contactSize = isLayout25(u32(data,0)) ? 52 : 48;
@@ -162,7 +162,7 @@ function trackLinks172(data: Buffer, heads: Map<number,number>): Map<number, num
     const pin = pins.get(shapes.has(a) ? b : a) ?? -1;
     if (shape < 0 || pin < 0 || data[shape+3] !== data[at+3]) continue;
     if (u32(data,shape+12) !== branch || u32(data,pin+12) !== branch) continue;
-    if (linked(u32(data,pin+4),pin,key) && linked(u32(data,shape+4),shape,key)) result.set(key,seg);
+    if (linked(u32(data,pin+4),pin,key) && linked(u32(data,shape+4),shape,key)) result.set(key,{ at:seg, island:u32(data,shape+4) });
   }
   return result;
 }
@@ -223,7 +223,7 @@ export function scanSegments17(
     if (u32(data, field) === 0 || u32(data, field) > kKeyMax) continue;
     // A confirmed one-segment path cannot own additional detached records.
     const bridge = bridges.get(parent);
-    if (bridge !== undefined && (bridge !== i || i32(data,field+layout.widthOff) <= 0)) continue;
+    if (bridge !== undefined && (bridge.at !== i || i32(data,field+layout.widthOff) <= 0)) continue;
     if (bridge === undefined && (width < kWidthMin || width > kWidthMax)) continue;
     if (sx === ex && sy === ey) continue;
     if (type === kTypeSegH && sy !== ey) continue;
@@ -252,6 +252,7 @@ export function scanSegments17(
       cyMm: 0,
       radiusMm: 0,
       clockwise: false,
+      ...(bridge ? { thermalIsland: bridge.island } : {}),
       sourceKey: u32(data, field),
       sourcePathKey: parent,
     });

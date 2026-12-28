@@ -9,12 +9,15 @@ import type { ImportStats } from "../kicad/types.js";
 import { applyAllegroColorsToEdit, buildAllegroLayerColors } from "./colors.js";
 import { buildNetMaps } from "./write/context.js";
 import { isAllegroBrdFile, loadAllegroBoard } from "./scan.js";
+import { loadPair172 } from "./pair172.js";
 import { pushAllegroToBoard } from "./write/push.js";
 
 export type ConvertAllegroOpts = {
   brdPath: string;
   hqpcbxPath: string;
   overwrite?: boolean;
+  /** 经核验的 25.1 升版与 17.2 制片回执。默认仅导入当前文件。 */
+  compatibilityReceipt?: string;
 };
 
 export function convertAllegroBrdToHqpcbx(options: ConvertAllegroOpts): ImportStats {
@@ -29,7 +32,7 @@ export function convertAllegroBrdToHqpcbx(options: ConvertAllegroOpts): ImportSt
   if (!isAllegroBrdFile(brdPath)) {
     throw new Error("not an Allegro .brd: " + brdPath);
   }
-  const board = loadAllegroBoard(brdPath);
+  const board = options.compatibilityReceipt ? loadPair172(brdPath, options.compatibilityReceipt) : loadAllegroBoard(brdPath);
   const skeleton = buildEmptyHqpcbx(board.copperCount);
   const edit = new BoardEdit(skeleton);
   const brdBytes = fs.readFileSync(brdPath);

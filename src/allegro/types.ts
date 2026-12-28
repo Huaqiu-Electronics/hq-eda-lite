@@ -39,6 +39,8 @@ export interface AllegroSeg {
   clockwise: boolean;
   sourceKey: number;
   sourcePathKey: number;
+  /** PIN 和 SHAPE 均有回链的原生单段热桥。 */
+  thermalIsland?: number;
 }
 
 /** Point i describes the edge that arrives at this point (FIG / pour rings). */
@@ -172,6 +174,8 @@ export interface AllegroPoly {
   pts: AllegroPt[];
   /** SHAPE 源键，标识独立铜岛及其 VOID 的父对象。 */
   sourceKey?: number;
+  /** BOUNDARY 正反向成员表核实的源组键。 */
+  sourceBaseKey?: number;
   /** ETCH VOID rings. Empty for board outlines. */
   holes: AllegroPt[][];
   /** 动态铜岛对应的原始 BOUNDARY，不含派生避让与热连接。 */

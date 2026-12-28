@@ -258,6 +258,7 @@ function linkBoundaries(data: Buffer, start: number, board: CopperBoard,
     if (!holes) continue;
     // 同源岛复用不可变编辑边界，各岛原有的 ACTUAL 孔仍相互独立。
     for (const p of members) {
+      if (shift) p.sourceBaseKey = id;
       p.sourceOuter = outer;
       p.sourceHoles = holes;
       // 只处理 17.2 明确的 0x0d01 动态边界状态，未知状态沿用原始实铜。
