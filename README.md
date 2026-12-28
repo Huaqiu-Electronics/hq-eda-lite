@@ -262,6 +262,17 @@ curl -s -X POST localhost:18760/api/pcb/load \
 
 ### Specctra DSN 导出与 SES 导入
 
+离线 CLI 支持直接导出 KiCad 板或已保存的华秋工程。前两条导出命令按输入格式任选其一。
+
+```bash
+dist/hqpcb-lite-cli kicad-dsn Board.kicad_pcb Board.dsn --hqpcbx Board.hqpcbx
+dist/hqpcb-lite-cli export-dsn Board.hqpcbx Board.dsn
+# 用外部布线工具生成 Board.ses 后再回导
+dist/hqpcb-lite-cli import-ses --in Board.hqpcbx --ses Board.ses --out Routed.hqpcbx --json
+```
+
+默认拒绝覆盖已有输出，`--overwrite` 或 `-f` 允许覆盖。`kicad-dsn` 会复用已存在的 `--hqpcbx`，要从 KiCad 重新转换请传 `--no-skip-hqpcbx --overwrite`。也可使用 `ses-hqpcbx Board.ses Routed.hqpcbx --hqpcbx Board.hqpcbx` 回导。
+
 用 `GET /api/pcb/dsn?session=<id>` 下载当前会话的 DSN。传 `path` 可直接读取磁盘上的 .hqpcbx 或 .hqpcb。POST 支持相同参数，传 `out` 时服务端写入 .dsn 并返回路径和字节数。
 
 ```bash

@@ -232,6 +232,19 @@ npm run cli -- help
 | `hqpcbx-html` | `.hqpcbx` | `.html` |
 | `hqpcbx-png` | `.hqpcbx` | `.png` |
 | `hqpcbx-gerber` | `.hqpcbx` | Gerber `.zip` |
+| `export-dsn`（别名 `kicad-dsn`、`hqpcb-dsn`、`hqpcbx-dsn`） | `.kicad_pcb`、`.hqpcb` 或 `.hqpcbx` | `.dsn` |
+| `import-ses` | `.hqpcbx` 和 `--ses Board.ses` | 追加布线后的 `.hqpcbx` |
+
+离线 CLI 支持直接导出 KiCad 板或已保存的华秋工程。前两条导出命令按输入格式任选其一。
+
+```bash
+./hqpcb-lite-cli kicad-dsn Board.kicad_pcb Board.dsn --hqpcbx Board.hqpcbx
+./hqpcb-lite-cli export-dsn Board.hqpcbx Board.dsn
+# 用外部布线工具生成 Board.ses 后再回导
+./hqpcb-lite-cli import-ses --in Board.hqpcbx --ses Board.ses --out Routed.hqpcbx --json
+```
+
+默认拒绝覆盖已有输出，`--overwrite` 或 `-f` 允许覆盖。`kicad-dsn` 会复用已存在的 `--hqpcbx`，要从 KiCad 重新转换请传 `--no-skip-hqpcbx --overwrite`。也可使用 `ses-hqpcbx Board.ses Routed.hqpcbx --hqpcbx Board.hqpcbx` 回导。
 
 ### 4.3 两种参数写法（务必看清 npm）
 

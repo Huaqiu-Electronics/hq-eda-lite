@@ -14,7 +14,11 @@ export function exportDsnFile(opts: Options) {
   const source = absPath(opts.input);
   const output = ensureExt(opts.output, ".dsn", "output");
   assertOverwrite(output, opts.overwrite);
-  const prepared = path.extname(source).toLowerCase() === ".kicad_pcb"
+  const isKicad = path.extname(source).toLowerCase() === ".kicad_pcb";
+  // 强制重新生成时，已有中间文件也必须得到覆盖授权，不能因清理临时文件误删。
+  if (isKicad && opts.hqpcbx && opts.skipHqpcbx === false)
+    assertOverwrite(opts.hqpcbx, opts.overwrite, "hqpcbx");
+  const prepared = isKicad
     ? prepareHqpcbx({ ...opts, pcb: source, cad: "kicad", prefix: "kicad-dsn" })
     : undefined;
   try {
@@ -32,6 +36,8 @@ export function exportDsnFile(opts: Options) {
 export function importSesFile(opts: Options & { ses?: string }) {
   // 同时支持以板为输入的 --ses 和以 SES 为输入的 --hqpcbx。
   const sesInput = path.extname(opts.input).toLowerCase() === ".ses";
+  if (sesInput && !opts.hqpcbx) throw new Error("SES input requires --hqpcbx Board.hqpcbx");
+  if (!sesInput && !opts.ses) throw new Error("board input requires --ses Route.ses");
   const source = ensureExt(sesInput ? opts.hqpcbx : opts.input, ".hqpcbx", "board");
   const ses = ensureExt(sesInput ? opts.input : opts.ses, ".ses", "SES");
   const output = ensureExt(opts.output, ".hqpcbx", "output");
