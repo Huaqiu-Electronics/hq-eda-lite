@@ -52,6 +52,56 @@ export function solderPadFrame(proj: ProjectTables) {
   return { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
 }
 
+/** 负片上嵌在其它岛 VOID 内的 ACTUAL 岛，在宿主暗孔之后再开窗。 */
+export function renderNestedPhotoplotWindows(image: GerbvImage, windows: SegInput[][]): void {
+  if (!windows.length) return;
+  image.appendRegionLpc?.([], windows.map((ring) => segsToLpcCmds(ring)), { collapseNearCircle: false });
+}
+
+type Ring = { xs: number[]; ys: number[] };
+
+function bounds(r: Ring) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let i = 0; i < r.xs.length; i++) {
+    minX = Math.min(minX, r.xs[i]!); maxX = Math.max(maxX, r.xs[i]!);
+    minY = Math.min(minY, r.ys[i]!); maxY = Math.max(maxY, r.ys[i]!);
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+function inside(r: Ring, x: number, y: number) {
+  let hit = false;
+  for (let i = 0, j = r.xs.length - 1; i < r.xs.length; j = i++) {
+    const xi = r.xs[i]!, yi = r.ys[i]!, xj = r.xs[j]!, yj = r.ys[j]!;
+    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) hit = !hit;
+  }
+  return hit;
+}
+
+/** 每个岛的嵌套深度：其外环全部落在另一岛某个 VOID 内时，深度为该宿主深度加一。 */
+export function photoplotNestingDepths(islands: readonly { outers: Ring[]; holes: Ring[] }[]): number[] {
+  const outerBoxes = islands.map(i => bounds({ xs: i.outers.flatMap(o => o.xs), ys: i.outers.flatMap(o => o.ys) }));
+  const host = islands.map(() => -1);
+  islands.forEach((owner, h) => {
+    for (const hole of owner.holes) {
+      if (hole.xs.length < 3) continue;
+      const b = bounds(hole);
+      islands.forEach((island, i) => {
+        const o = outerBoxes[i]!;
+        if (i === h || host[i]! >= 0 || o.minX < b.minX || o.minY < b.minY || o.maxX > b.maxX || o.maxY > b.maxY) return;
+        if (island.outers.every(r => r.xs.length && r.xs.every((x, k) => inside(hole, x, r.ys[k]!)))) host[i] = h;
+      });
+    }
+  });
+  return islands.map((_, i) => {
+    let depth = 0;
+    for (let k = host[i]!; k >= 0; k = host[k]!) {
+      if (++depth > islands.length) return 0;
+    }
+    return depth;
+  });
+}
+
 /** Paint the dark frame and the union of clear ACTUAL islands before dark pad/void exposures. */
 export function renderPhotoplotWindows(
   image: GerbvImage,

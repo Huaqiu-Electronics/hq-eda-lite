@@ -15,7 +15,7 @@ import {
   fillRegionWithHoleSegs,
 } from "./gerbvShapeGeometry";
 import type { GerbvSession } from "./gerbvSession";
-import { projectPhotoplotOutline, renderPhotoplotWindows, solderPadFrame } from "./gerbvPhotoplot";
+import { photoplotNestingDepths, projectPhotoplotOutline, renderNestedPhotoplotWindows, renderPhotoplotWindows, solderPadFrame } from "./gerbvPhotoplot";
 
 /** 按铺铜正式段表绘制铜区，保留焊盘及过孔后续使用的铜区索引。 */
 export function renderGerbvCopperPours(context: GerbvSession) {
@@ -595,12 +595,21 @@ export function renderGerbvCopperPours(context: GerbvSession) {
   const photoplot = exportProfile.vendor === "allegro" && planeNegLayerIds.size
     ? projectPhotoplotOutline(proj)
     : undefined;
+  const negativeLevels = new Map<number, PreparedPour[][]>();
   if (photoplot) {
     for (const lid of planeNegLayerIds) {
-      const windows = prepared
-        .filter((p) => p.lid === lid && actualGeom.has(regionGeom.get(p.rid) ?? ""))
-        .flatMap((p) => p.outers);
-      if (windows.length) renderPhotoplotWindows(ensure(lid), photoplot, windows);
+      const islands = prepared.filter((p) => p.lid === lid && actualGeom.has(regionGeom.get(p.rid) ?? ""));
+      const windows = islands.flatMap((p) => p.outers);
+      if (!windows.length) continue;
+      const depths = photoplotNestingDepths(islands.map((p) => ({
+        outers: p.outers.map(ringMmFromSegs), holes: p.holes.map(ringMmFromSegs),
+      })));
+      if (depths.some((d) => d > 0)) {
+        const levels: PreparedPour[][] = [];
+        islands.forEach((p, i) => (levels[depths[i]!] ??= []).push(p));
+        negativeLevels.set(lid, levels);
+        renderPhotoplotWindows(ensure(lid), photoplot, levels[0]!.flatMap((p) => p.outers));
+      } else renderPhotoplotWindows(ensure(lid), photoplot, windows);
     }
   }
 
@@ -614,6 +623,7 @@ export function renderGerbvCopperPours(context: GerbvSession) {
     if (altiumNegPlaneIds.has(lid)) continue;
     // 负片暗孔在全部 ACTUAL 开窗之后曝光，盘闪仍由 padstack 路径负责。
     if (planeNegLayerIds.has(lid)) {
+      if (negativeLevels.get(lid)?.some((level) => level.some((p) => p.rid === rid))) continue;
       const img = ensure(lid);
       const cadenceLpc = {
         ...pourLpcOptsFromProfile(exportProfile),
@@ -684,6 +694,21 @@ export function renderGerbvCopperPours(context: GerbvSession) {
         `[gerber-bench] copper_pour fill ${pourFillN} regions (+${holes.length} holes) ${ms.toFixed(0)}ms`
       );
     }
+  }
+  for (const [lid, levels] of negativeLevels) {
+    const img = ensure(lid);
+    const cadenceLpc = { ...pourLpcOptsFromProfile(exportProfile), sample: sampleOpts };
+    levels.forEach((level, depth) => {
+      if (depth) renderNestedPhotoplotWindows(img, level.flatMap((p) => p.outers));
+      for (const { rid, holes } of level) {
+        for (const hs of holes) {
+          const flash = planeFlashFromHole(hs, context);
+          if (flash && canFlashHole(img, flash)) emitPlaneHoleFlash(img, flash, false);
+          else fillRegionWithHoleSegs(img, hs, [], false, 0.1, false, cadenceLpc);
+        }
+        emittedRegions.add(rid);
+      }
+    });
   }
   for (const { lid, flash } of deferredClears) {
     emitPlaneHoleFlash(ensure(lid), flash, true);

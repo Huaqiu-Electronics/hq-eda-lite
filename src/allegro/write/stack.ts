@@ -61,6 +61,8 @@ export function writeStack(ctx: WriteCtx): void {
         filmOutline.length === copper && filmOutline[i] ? "film_outline" : "",
         filmOutline.length === copper && filmOutline[i] && filmUndefZero[i] ? "film_undef_zero" : "",
         filmTooling.length === copper && filmTooling[i] ? "film_tooling" : "",
+        ctx.src.filmMetric ? "film_metric" : "",
+        ctx.src.filmInchDigits ? `film_inch_digits_${ctx.src.filmInchDigits}` : "",
       ]
         .filter(Boolean)
         .join(" "),

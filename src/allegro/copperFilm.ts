@@ -44,15 +44,16 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
     const layer = copper[0]! >>> 8;
     if (copper.length !== 3 || layer >= layers.length || copper.some(c => (c >>> 8) !== layer)) continue;
     const name = offset === 36 ? data.toString("latin1",at+16,at+36).split("\0")[0] : names.get(u32(data,at+16));
-    // 独立铜片上除本层导体、OUTLINE 和同层 ANTI ETCH 以外的成员，按胶片声明整组发布。
+    // 独立铜片上除本层导体和 OUTLINE 以外的成员，按胶片声明整组发布。
+    // Native16 同层 ANTI ETCH 成员同样出片，极性随该铜片。
+    const skipAnti = (c: number) => (layout >>> 16) !== 0x13 && (c & 255) === 0x14 && (c >>> 8) === layer;
     const extras = codes.filter(c => {
-      const kind = c & 255, sub = c >>> 8;
+      const kind = c & 255;
       if (kind === 6 || kind === 12 || kind === 18) return false;
       if (c === 0xfd01) return false;
-      if (kind === 0x14 && sub === layer) return false;
-      return true;
+      return !skipAnti(c);
     });
-    const anti = codes.filter(c => (c & 255) === 0x14 && (c >>> 8) === layer).length;
+    const anti = codes.filter(skipAnti).length;
     const formats = extras.length &&
       codes.length === 3 + extras.length + Number(codes.includes(0xfd01)) + anti
       ? extras : undefined;

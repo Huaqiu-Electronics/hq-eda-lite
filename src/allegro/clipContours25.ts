@@ -1,5 +1,6 @@
 /** 按原生等宽折线重建动态铜面已被裁短的外角。坐标和半径均为 DBU。 */
-import { intersectsCell, supported, type XY, type Support, type ArcJoin } from "./clearanceArcs25.js";
+import { fitClearanceArc, intersectsCell, supported, type XY, type Support, type ArcJoin } from "./clearanceArcs25.js";
+import { tangentCut } from "./trackRelief25.js";
 import type { Boundary, trackRelief } from "./trackRelief25.js";
 import { emptyPt, type AllegroPt } from "./types.js";
 
@@ -257,12 +258,36 @@ function jogCut(get:Window,c:ClipCorner,first:Side,last:Side,sign:number,scale:n
   if (cut) return {...cut,offset:j.idx,nodes:[...j.points,...cut.nodes],kind:"jog-cut"};
 }
 
+// 走线末端进入矩形盘时，盘角可能完全盖住最后一折的交点。
+// 以原始入边求切边，保留盘的另一端轴向切点及其后有限直边。
+function coveredTip(get:Window,c:ClipCorner,last:Side,v:XY,sign:number,tool:number,index:Index,scale:number):Proposal|undefined {
+  const bridge=get(2).arc,arc=get(3).arc,far=get(3).q,old=get(2).q;
+  if (!c.net || !bridge || !arc || get(4).arc || dot(v,v)!==2 || radiusOf(bridge,tool,scale)!==tool ||
+      bridge.clockwise===arc.clockwise || arc.clockwise!==(sign<0)) return;
+  const pads=index.get(JSON.stringify([c.net,...last.far]));
+  if (pads?.length!==4) return;
+  const d=unit(sub(get(4).q,far));
+  if (dot(d,d)!==1 || !eq(d,unit(sub(last.far,c.origin)))) return;
+  const options=pads.filter(p=>intersectsCell(far,p) && intersectsCell(old,p) &&
+    supported(old,far,arc,p,scale) && dot(sub(c.tip,p.center),sub(c.tip,p.center))<p.radius**2);
+  if (options.length!==1) return;
+  const pad=options[0], hit=tangentCut(c.origin,v,sign,c.radius,pad,tool);
+  // 轴向原切点必须落在支撑圆法线端点的量化格内。
+  const delta=sub(far,add(pad.center,mul(perp(d),-sign*pad.radius)));
+  if (delta.some(x=>2*Math.abs(x)>1)) return;
+  if (!hit || dot(sub(hit.P,get(0).q),v)<=0 || dot(sub(c.tip,hit.P),v)<=0 ||
+      sign*cross(sub(old,pad.center),sub(hit.Q,pad.center))<=0 ||
+      sign*cross(sub(hit.Q,pad.center),sub(far,pad.center))<=0) return;
+  const replacement=fitClearanceArc(hit.Q,far,arc,pad,scale);
+  if (replacement) return {offset:0,end:3,kind:"covered-tip",nodes:[line(hit.P),line(hit.Q),{q:far,arc:replacement}]};
+}
+
 function fromTangent(get:Window,c:ClipCorner,first:Side,last:Side,scale:number,tool:number,siblings:Node[][],index:Index,relief?:Relief) {
   if (!eq(get(0).q,first.at) || eq(get(1).q,last.at) || get(0).arc || last.jog) return;
   const incoming=unit(sub(c.tip,first.at)), d=unit(sub(last.at,c.tip));
   const sign=get(1).arc!.clockwise?-1:1;
   if (dot(sub(first.at,get(-1).q),incoming)<=0) return;
-  return transverse(get,c,d,sign,tool,scale) ?? padJoin(get,c,last,d,sign,tool,index,scale,relief)
+  return coveredTip(get,c,last,incoming,sign,tool,index,scale) ?? transverse(get,c,d,sign,tool,scale) ?? padJoin(get,c,last,d,sign,tool,index,scale,relief)
     ?? returnWall(get,c,first,d,sign,tool,index,scale)
     ?? throat(get,c,first,d,sign,tool,index,scale,siblings,last);
 }

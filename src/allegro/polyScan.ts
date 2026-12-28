@@ -488,6 +488,8 @@ function scanEtch(board: AllegroBoard, data: Buffer): AllegroPoly[] {
     if (subclass !== kSubOutline && subclass !== kSubDesignOut) continue;
     // 板级 LINE 的哨兵与 SHAPE 不同，封装局部线不能替代板级胶片轮廓。
     if (hasBoardShapes && u32(data, i + 12) !== u32(data, 0x5c)) continue;
+    // 定义侧 OUTLINE 线位于定义坐标系，板上只绘制放置实例的副本。
+    if (nativeIndex && board.fpDefKeys.has(u32(data, i + 12))) continue;
     const key = u32(data, i + 4);
     if (!key || key > kKeyMax) continue;
     const first = u32(data, i + (layout16 ? 20 : 24));

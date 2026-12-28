@@ -204,6 +204,7 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
       if (kind === 1) return c === 0xfa01 || c === 0xfc01 || c === 0xfc04 || (sub < 0xf9 && !!board.boardSubNames?.[sub]);
       if (kind === 4) return sub >= 0xf9 || !!board.drawingSubNames?.[sub];
       if (kind === 9) return !!board.packageSubNames?.[sub];
+      if (kind === 0x14) return sub === copperLayer;
       return false;
     })) continue;
     processFilms.set("etch/"+copperLayer,{ use:"etch", onBottom:false, copperLayer,

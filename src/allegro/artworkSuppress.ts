@@ -198,7 +198,24 @@ export function copperPlotOptions(text: string, films: (CopperFilm | undefined)[
 export function readCopperPlotOptions(brdPath: string, films: (CopperFilm | undefined)[]) {
   const logged = findPhotoplotLog(brdPath);
   const text = logged ?? "";
-  return { layers: copperPlotOptions(text,films), logPresent: logged != null, ...outlineOptions(text) };
+  return { layers: copperPlotOptions(text,films), logPresent: logged != null,
+    metricOutput: photoplotMetricOutput(text), inchDigits: photoplotInchDigits(text), ...outlineOptions(text) };
+}
+
+/** 出片日志明确声明 INCHES 且 FORMAT 小数位少于 6 时，返回该坐标小数位。 */
+export function photoplotInchDigits(text: string): number {
+  const units = [...text.matchAll(/^[ \t]*OUTPUT-UNITS[ \t]+(\S+)[ \t]*\r?$/gm)].map(m => m[1]!.toUpperCase());
+  if (!units.length || units.some(u => u !== "INCHES")) return 0;
+  const formats = new Set([...text.matchAll(/^[ \t]*FORMAT[ \t]+\d\.(\d)[ \t]*\r?$/gm)].map(m => Number(m[1])));
+  if (formats.size !== 1) return 0;
+  const digits = [...formats][0]!;
+  return digits >= 1 && digits < 6 ? digits : 0;
+}
+
+/** 出片日志参数段明确声明 OUTPUT-UNITS MM 时，胶片坐标按毫米网格输出。 */
+export function photoplotMetricOutput(text: string): boolean {
+  const units = [...text.matchAll(/^[ \t]*OUTPUT-UNITS[ \t]+(\S+)[ \t]*\r?$/gm)].map(m => m[1]!.toUpperCase());
+  return units.length > 0 && units.every(u => u === "MM");
 }
 
 /** 只在本次导入使用，作用域为单一铜胶片。 */

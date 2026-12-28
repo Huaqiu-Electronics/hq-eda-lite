@@ -311,6 +311,10 @@ export interface AllegroBoard {
    * 导出只读该字段，把已导入 0xFA 工艺字画到对应铜层。
    */
   filmToolingByLayer: boolean[];
+  /** 出片日志声明 OUTPUT-UNITS MM → layer_stack.fpc_layer 含 film_metric。 */
+  filmMetric?: boolean;
+  /** 出片日志声明的英寸坐标小数位 → layer_stack.fpc_layer 含 film_inch_digits_N。 */
+  filmInchDigits?: number;
   segLayout16: boolean;
   nets: AllegroNet[];
   comps: AllegroComp[];

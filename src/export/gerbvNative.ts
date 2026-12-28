@@ -309,6 +309,8 @@ export interface GerbvCreateImageOptions {
    * ADD 光圈线性尺寸经 inch 6 位量化再写 mm；KiCad/Altium 保持 false。
    */
   inchApertureQuantize?: boolean;
+  /** Allegro 出片 FORMAT 声明的英寸坐标小数位。 */
+  inchCoordDigits?: number;
 }
 
 export interface GerbvDocument {

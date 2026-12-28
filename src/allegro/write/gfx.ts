@@ -198,6 +198,11 @@ function writeStrokedOnLid(ctx: WriteCtx, gfx: AllegroGfx, lid: number, drillNod
 }
 
 function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
+  // 铜片成员描边与同片实填共用物理导体层。
+  if (gfx.use === "etch") {
+    writeStrokedOnLid(ctx, gfx, copperLayerId(gfx.layerIndex, ctx.copper));
+    return;
+  }
   if (gfx.filmMember16 && !gfx.radiusMm) {
     writeStrokedOnLid(ctx, gfx, gfx.placementAll ? LayerType.PlacementAll : layerIdFor(gfx));
     return;
@@ -208,11 +213,6 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
   }
   if ((gfx.use === "assembly" || gfx.filmMember172) && gfx.placedLine && !gfx.radiusMm) {
     writeStrokedOnLid(ctx, gfx, layerIdFor(gfx));
-    return;
-  }
-  // A film-specific board outline has its own explicit conductor and stroke.
-  if (gfx.use === "etch") {
-    writeStrokedOnLid(ctx, gfx, copperLayerId(gfx.layerIndex, ctx.copper));
     return;
   }
   const lids = layersOf(gfx).filter(id => !ctx.src.explicitPlacementTop || gfx.placementMember || id !== LayerType.PlacementTop);

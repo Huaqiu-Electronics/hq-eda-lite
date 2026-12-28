@@ -28,7 +28,7 @@ import { readObjects17 } from "./objects17.js";
 import { readPads17 } from "./padScan17.js";
 import { hasPhotoplotDefinition, readPhotoplotOutline } from "./photoplotOutline.js";
 import { boardFilm16 } from "./boardFilm16.js";
-import { drawingExtents16 } from "./drawingExtents16.js";
+import { drawingExtents16, drawingExtents17 } from "./drawingExtents16.js";
 import { readOutlineText16 } from "./outlineText16.js";
 import { createPadReader, readPins } from "./padScan.js";
 import { readPours } from "./polyScan.js";
@@ -209,6 +209,8 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
     filmOutlineByLayer: films.map(f => !!f?.outline),
     filmUndefZeroByLayer: films.map(f => !!f?.outline && f.width === 0),
     filmToolingByLayer: films.map(f => !!f?.tooling),
+    filmMetric: plot.metricOutput,
+    filmInchDigits: plot.inchDigits,
     segLayout16,
     nets: [],
     comps: [],
@@ -299,7 +301,9 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
     board.texts = board.texts.filter(t => t.use !== "silk" || !silkFaces.has(!!t.onBottom));
     for (const line of silkLines16(data, board, objectStart, placed, widths, outlineFilms, drawingFilms, undefined, compKeys)) board.gfx.push(line);
     for (const outline of outlines) board.gfx.push(outline);
-    const labels = readOutlineText16(data, objectStart, units, outlineWidths, placed, widths, board.copperCount, silkFaces, drawingFilms, undefined, compKeys);
+    const etchPens = new Map(widths);
+    films.forEach((f, layer) => { if (f) etchPens.set(`ETCH/${layer}`, f.width / units.unitsDiv); });
+    const labels = readOutlineText16(data, objectStart, units, outlineWidths, placed, etchPens, board.copperCount, silkFaces, drawingFilms, undefined, compKeys);
     for (const label of labels) {
       if (label.use === "silk" && label.refdes && silkFaces.get(!!label.onBottom) === false) continue;
       board.texts.push(label);
@@ -384,5 +388,6 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
   resolveThermalPins(board, native16 ? plot.layers.map(p => p.pins) : undefined);
   if (explicitPins && plot.solderPadStacks?.size) resolveTopSolderPad(board, plot.solderPadStacks);
   if (native16) expandHatchStrokes16(data, objectStart, board);
+  else if (masked >= 0x00140400 && masked <= 0x00140700) board.photoplotOutline = drawingExtents17(data, objectStart, board);
   return board;
 }

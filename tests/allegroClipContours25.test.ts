@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { returnIndex, clipContours, type ClipEvent } from "../src/allegro/clipContours25.js";
+import { tangentCut } from "../src/allegro/trackRelief25.js";
 import { rebuildContours25 } from "../src/allegro/dynamicContours25.js";
 import { loadAllegroBoard } from "../src/allegro/scan.js";
 import { emptyPt } from "../src/allegro/types.js";
@@ -53,19 +54,27 @@ test("single-board trim respects BASE, permanent holes and component ownership",
     const {board,audit}=rebuildContours25(source,gaps,508);
     assert.equal(JSON.stringify(source.pours),before);
     assert.equal(audit.arcs.length,287);
-    assert.equal(audit.trims.filter(t=>t.layer===0).length,55);
-    assert.equal(audit.trims.filter(t=>t.layer===1).length,29);
+    assert.equal(audit.trims.filter(t=>t.layer===0).length,56);
+    assert.equal(audit.trims.filter(t=>t.layer===1).length,30);
     assert.equal(audit.trims.filter(t=>t.kind==="permanent").length,1);
     assert.equal(audit.trims.filter(t=>t.kind==="throat").length,1);
     assert.equal(audit.trims.filter(t=>t.kind==="continuation").length,3);
     // The same net and offset on both sides of a via permit a change of basis.
     // Directed paths with opposite short outgoing turns must stay distinct.
     for (const [kind,count] of Object.entries({"via-cut":6,"via-tangent":4,"double-jog":1,
+      "covered-tip":1,"retained-jog":1,
       "cap":1,"diagonal":1,"plane-diagonal":2,"fold":1,"pad-pair":1,"shared-wall":1,"hole-end":1})) {
       assert.equal(audit.trims.filter(t=>t.kind===kind).length,count,kind);
     }
     assert.equal(audit.trims.find(t=>t.kind==="double-jog")!.after,
       "1821772/1050942 1820502/1049672 1820502/1048511");
+    assert.equal(audit.trims.find(t=>t.kind==="retained-jog")!.after,
+      "1821772/790942 1820105/789275 1820067/789165 1818226/786234");
+    assert.equal(audit.trims.find(t=>t.kind==="covered-tip")!.after,
+      "1869272/986882 1865350/991577 1865194/991605");
+    // Keep the same shape and endpoint but remove its electrical ownership.
+    const floating={...source,pads:source.pads.map(p=>p.refdes==="C35" && p.number==="2"?{...p,netName:""}:p)};
+    assert.ok(!rebuildContours25(floating,gaps,508).audit.trims.some(t=>t.kind==="covered-tip"));
     // A coincident arc alone cannot supply a route or its net ownership.
     const bare={...source,segs:source.segs.filter(s=>s.sourcePathKey!==20528)};
     const other=rebuildContours25(bare,gaps,508).audit.trims;
@@ -106,4 +115,24 @@ test("diagonal plane clipping requires two finite legs and a unique offset",()=>
   for (let i=1;i<4;i++) assert.deepEqual(run(i,10,1),run(0,10,1));
   assert.equal(run(0,9,1).length,0);
   assert.equal(run(0,10,2).length,0);
+});
+
+// Radius 21, offset 11 and tool 4 yield a 3:4:5 triangle for the common normal.
+// Moving, rotating or reflecting both supports must transform both contacts.
+test("the tool circle determines the two tangent rays independently of layout axes",()=>{
+  const pad={center:[50,50] as [number,number],radius:21,kinds:new Set<string>()};
+  assert.deepEqual(tangentCut(pad.center,[1,0],1,11,pad,4),{P:[32,39],Q:[33,37]});
+  assert.deepEqual(tangentCut(pad.center,[0,2],1,11,pad,4),{P:[61,32],Q:[63,33]});
+  assert.deepEqual(tangentCut(pad.center,[-1,0],-1,11,pad,4),{P:[68,39],Q:[67,37]});
+  // Translation and half-grid corner offsets are applied before quantization.
+  const center:[number,number]=[100.5,200.5];
+  assert.deepEqual(tangentCut(center,[1,0],1,11,{...pad,center},4),{P:[83,190],Q:[84,188]});
+});
+test("a separated or degenerate support cannot produce a clipped tangent",()=>{
+  const pad={center:[10,10] as [number,number],radius:21,kinds:new Set<string>()};
+  assert.equal(tangentCut(pad.center,[1,0],1,21,pad,4),undefined);
+  assert.equal(tangentCut(pad.center,[1,0],1,22,pad,4),undefined);
+  assert.equal(tangentCut(pad.center,[1,0],1,11,pad,0),undefined);
+  assert.equal(tangentCut(pad.center,[0,0],1,11,pad,4),undefined);
+  assert.equal(tangentCut([10,22],[1,0],1,11,pad,4),undefined);
 });

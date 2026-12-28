@@ -54,14 +54,21 @@ export function adjacentPlanes(board:AllegroBoard,layer:number,net:string,gap:nu
   return out;
 }
 
-// 局部横轴沿入边，纵轴从过孔指向原切点。斜向走线的偏移边满足
-// x+y=√2 r，过孔切线满足 ux+vy=R。量化仅在构造实际端点时发生。
-function solve(radius:number,r:number,slope:number) {
-  const h=Math.SQRT2*r, norm=Math.hypot(1,slope);
-  const x=(h-radius*norm)/(1-slope);
-  const cut:XY=[Math.round(x),Math.round(h-x)];
-  const tangent:XY=[Math.round(radius*slope/norm),Math.round(radius/norm)];
-  if (cut[0]>0 && cut[0]<tangent[0] && cut[1]>tangent[1]) return {cut,tangent};
+/** 走线沿 v 指向支撑圆，n 指向导体内侧。直线和支撑圆分别
+ * 增加工具半径 f，得到公切圆心。两切线的交点到各切点的距离
+ * 均为 f tan(θ/2)，只在输出两个点时落格，不用圆弧近似折线。 */
+export function tangentCut(origin:XY,v:XY,sign:number,r:number,pad:Support,f:number) {
+  const length=Math.hypot(...v);
+  if (!length || Math.abs(sign)!==1 || !(r>0)) return;
+  const d=mul(v,1/length),n=perp(d,sign);
+  const R=pad.radius, h=r+dot(sub(pad.center,origin),n);
+  if (!(f>0 && h>0 && h<R)) return;
+  const cos=(h+f)/(R+f),sin=Math.sqrt(1-cos*cos);
+  const ray=add(mul(d,sin),mul(n,cos));
+  const Q=snap(sub(pad.center,mul(ray,R)));
+  const along=R*sin+f*sin*cos/(1+cos);
+  const P=snap(sub(pad.center,add(mul(d,along),mul(n,h))));
+  if (dot(sub(Q,P),d)>0 && intersectsCell(Q,pad)) return {P,Q};
 }
 
 export function trackRelief(rings:Node[][],round:Support[],corners:ClipCorner[],legs:Leg[][],
@@ -75,8 +82,8 @@ export function trackRelief(rings:Node[][],round:Support[],corners:ClipCorner[],
     return [{a,b},{a:b,b:a}].filter(e=>vias.has(e.b.join()) && viaNets.get(e.b.join())===source.netName)
       .map(e=>({...e,r:gap+width/2,via:vias.get(e.b.join())!}));
   });
-  // 两个原生接点须分别是求交与相切的落格结果。表内只存无量纲斜率。
-  const slopes=new Map<string,Set<number>>();
+  // 只有同组内已有直边和切边同时符合工具构造时才能改变过孔的连接方式。
+  const confirmed=new Set<string>();
   for (const ring of rings) for (let i=0;i<ring.length;i++) {
     const at=(k:number)=>ring[(i+k+ring.length)%ring.length];
     const arc=at(0).arc;
@@ -93,17 +100,15 @@ export function trackRelief(rings:Node[][],round:Support[],corners:ClipCorner[],
         const local=(q:XY):XY=>[dot(sub(q,b),d),dot(sub(q,b),n)];
         const [x,y]=local(p(0));
         if (x<=0 || y<=x) continue;
-        const hit=solve(via.radius,r,x/y);
-        if (!hit || !eq(hit.tangent,[x,y]) || !eq(hit.cut,local(p(-1)))) continue;
+        const hit=tangentCut(b,v,-s,r,via,tool);
+        if (!hit || !eq(hit.Q,p(0)) || !eq(hit.P,p(-1))) continue;
         const [u,w]=local(p(-2));
         if (Math.abs(u+w-Math.SQRT2*r)>1 || dot(sub(p(-2),a),v)<0) continue;
-        const key=[via.radius,r].join(), set=slopes.get(key)??new Set<number>();
-        set.add(x/y);
-        slopes.set(key,set);
+        confirmed.add([via.radius,r].join());
       }
     }
   }
-  // 有多个原生切向、偏移交点反序、过孔弧换支或导体不唯一时均保留 ACTUAL。
+  // 缺少原生切线证据、偏移交点反序、过孔弧换支或导体不唯一时均保留 ACTUAL。
   const via=(get:Get)=>{
     const edge=get(1).arc,start=get(0).q,end=get(1).q;
     if (!edge || get(0).arc) return;
@@ -116,33 +121,24 @@ export function trackRelief(rings:Node[][],round:Support[],corners:ClipCorner[],
       if (!via || viaNets.get(side.far.join())!==c.net || !eq(sub(start,via.center),[n[0]*via.radius,n[1]*via.radius]) ||
           !eq(dir(sub(side.far,c.origin)),sub(d,n)) || dot(sub(start,c.origin),n)!==c.radius ||
           dot(sub(start,c.origin),d)<=0 || dot(sub(c.tip,start),d)<=0 || !supported(start,end,edge,via,scale)) continue;
-      const set=slopes.get([via.radius,c.radius].join());
-      if (set?.size!==1) continue;
-      const hit=solve(via.radius,c.radius,[...set][0]);
-      if (!hit || hit.cut[0]<=dot(sub(c.tip,start),d)) continue;
-      const xy=([x,y]:XY):XY=>[via.center[0]+x*d[0]+y*n[0],via.center[1]+x*d[1]+y*n[1]];
-      const q=xy(hit.tangent),far=sub(end,via.center);
-      if (dot(far,d)===0 || Math.sign(dot(far,d))!==
-          Math.sign(hit.tangent[1]*dot(far,d)-hit.tangent[0]*dot(far,n))) continue;
+      if (!confirmed.has([via.radius,c.radius].join())) continue;
+      const hit=tangentCut(c.origin,sub(d,n),edge.clockwise?-1:1,c.radius,via,tool);
+      if (!hit || dot(sub(hit.P,c.tip),d)<=0) continue;
+      const q=hit.Q,far=sub(end,via.center);
+      if (dot(far,d)===0 || Math.sign(dot(far,d))!==Math.sign(
+          dot(sub(q,via.center),n)*dot(far,d)-dot(sub(q,via.center),d)*dot(far,n))) continue;
       const arc=fitClearanceArc(q,end,edge,via,scale);
-      if (arc) matches.push({offset:0,end:1,kind:"via-tangent",nodes:[{q:c.tip},{q:xy(hit.cut)},{q},{q:end,arc}]});
+      if (arc) matches.push({offset:0,end:1,kind:"via-tangent",nodes:[{q:c.tip},{q:hit.P},{q},{q:end,arc}]});
     }
     if (matches.length===1) return matches[0];
   };
 
-  // 用等半径、等走线宽及相同间距的原生切向。改用目标偏移线
-  // 的法向为局部坐标轴，轴向与斜向情形只相差正交坐标变换。
+  // 已有同组工具证据时，直接在目标走线的局部坐标系中计算切点。
   function tangent(pad:Support,c:ClipCorner,d:XY,sign:number) {
     if (!pad.kinds.has("via") || viaNets.get(pad.center.join())!==c.net ||
-        !eq(dir(sub(pad.center,c.origin)),d)) return;
-    const set=slopes.get([pad.radius,c.radius].join());
-    if (set?.size!==1) return;
-    const hit=solve(pad.radius,c.radius,[...set][0]);
-    if (!hit) return;
-    const n=perp(d,-sign);
-    const xy=([x,y]:XY)=>snap(add(pad.center,mul(add(mul(d,x-y),mul(n,x+y)),1/Math.hypot(...d)/Math.SQRT2)));
-    const P=xy(hit.cut),Q=xy(hit.tangent);
-    if (dot(sub(P,c.tip),d)>0 && intersectsCell(Q,pad)) return {P,Q};
+        !eq(dir(sub(pad.center,c.origin)),d) || !confirmed.has([pad.radius,c.radius].join())) return;
+    const hit=tangentCut(c.origin,d,sign,c.radius,pad,tool);
+    if (hit && dot(sub(hit.P,c.tip),d)>0) return hit;
   }
 
   // 同组 ACTUAL 上验证直线和圆盘之间的相切工具。需要实际圆盘支撑、
@@ -178,7 +174,7 @@ export function trackRelief(rings:Node[][],round:Support[],corners:ClipCorner[],
     const sign=a.clockwise?-1:1;
     const x=get(0).q,y=get(1).q,z=get(2).q;
     const first=corners.filter(c=>c.sign===sign && c.last.jog && !c.retain && eq(c.first.at,x));
-    const last=corners.filter(c=>c.sign===sign && c.first.jog && !c.retain && eq(c.last.at,z));
+    const last=corners.filter(c=>c.sign===sign && c.first.jog && eq(c.last.at,z));
     const choices:Change[]=[];
     for (const c of first) for (const e of last) {
       const mid=c.last.jog!.inner;
@@ -187,9 +183,21 @@ export function trackRelief(rings:Node[][],round:Support[],corners:ClipCorner[],
       if (!supported(x,y,a,circle(c),scale) || !supported(y,z,b,circle(e),scale) ||
           sign*cross(sub(x,c.origin),sub(y,c.origin))<=0 || sign*cross(sub(y,e.origin),sub(z,e.origin))<=0) continue;
       const along=(p:XY,q:XY,v:XY)=>eq(dir(sub(q,p)),v) && Math.abs(cross(sub(q,p),v))<=1;
-      if (along(get(-1).q,x,dir(sub(c.tip,x))) && along(z,get(3).q,dir(sub(z,e.tip))) &&
-          along(c.tip,mid,dir(sub(c.last.far,c.origin))) && along(mid,e.tip,dir(sub(e.origin,e.first.far))))
+      const v=dir(sub(c.last.far,c.origin));
+      if (!along(get(-1).q,x,dir(sub(c.tip,x))) || !along(z,get(3).q,dir(sub(z,e.tip))) ||
+          !along(c.tip,mid,v) || !along(mid,e.tip,dir(sub(e.origin,e.first.far)))) continue;
+      if (!e.retain) {
         choices.push({offset:0,end:2,kind:"double-jog",nodes:[{q:c.tip},{q:mid},{q:e.tip}]});
+        continue;
+      }
+      // 同向下一折截断出段时，第二个外折仍由原支撑圆限定。
+      // 交点必须越过原内折，且切点落在原有弧段内，不能延长保留弧。
+      const support=circle(e),hit=tangentCut(c.origin,v,sign,c.radius,support,tool);
+      if (!hit || dot(sub(hit.P,mid),v)<=0 ||
+          sign*cross(sub(y,e.origin),sub(hit.Q,e.origin))<=0 ||
+          sign*cross(sub(hit.Q,e.origin),sub(z,e.origin))<=0) continue;
+      const arc=fitClearanceArc(hit.Q,z,b,support,scale);
+      if (arc) choices.push({offset:0,end:2,kind:"retained-jog",nodes:[{q:c.tip},{q:hit.P},{q:hit.Q},{q:z,arc}]});
     }
     if (choices.length===1) return choices[0];
   }

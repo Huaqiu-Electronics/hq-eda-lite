@@ -156,6 +156,9 @@ export function padCornerIndex(board:AllegroBoard, layer:number,gap:number,dbu:(
   // 通过孔、圆焊盘与矩形角均以原生尺寸和实际所在层为准。轴向分割点可能已被合并。
   const circles=new Set([...roundPads.values()].flat().filter(t=>t.kinds.has("via") || t.kinds.has("pad")));
   index.set("round",[...circles]);
+  // 用走线端点定位同网矩形盘。实际边界采用精确半宽，不能先把
+  // 奇数尺寸的两个分量分别凑整，再用已凑整的圆心求切线。
+  const exact:Index=new Map();
   const offsets=(size:number)=>[...new Set([Math.floor(size/2),Math.ceil(size/2)])];
   for (const pad of board.pads) {
     const part=parts.get(pad.sourceInstKey);
@@ -168,6 +171,12 @@ export function padCornerIndex(board:AllegroBoard, layer:number,gap:number,dbu:(
     const [u,v]=[[x,y],[-y,x],[-x,-y],[y,-x]][((part.angleDeg/90)%4+4)%4];
     const rotated=(part.angleDeg+pad.angleDeg)%180;
     const W=dbu(rotated?g.sizeYMm:g.sizeXMm), H=dbu(rotated?g.sizeXMm:g.sizeYMm);
+    const X=dbu(part.xMm)+u,Y=dbu(part.yMm)+v;
+    const id=JSON.stringify([pad.netName,X,Y]);
+    const group=exact.get(id)??[];
+    for (const i of [-1,1]) for (const j of [-1,1])
+      group.push({center:[X+i*W/2,Y+j*H/2],radius:gap,kinds:new Set(["rect"])});
+    exact.set(id,group);
     for (const dx of offsets(W)) for (const dy of offsets(H)) for (const i of [-1,1]) for (const j of [-1,1]) {
       const h:XY=[dbu(part.xMm)+u+i*dx,dbu(part.yMm)+v+j*dy];
       const corner:Support={center:h,radius:gap,kinds:new Set()};
@@ -183,5 +192,7 @@ export function padCornerIndex(board:AllegroBoard, layer:number,gap:number,dbu:(
     }
   }
   index.set("rectangles",[...new Set([...index.values()].flat().filter(c=>c.kinds.has("rect")))]);
+  // 半格支撑只用于精确端点索引，不能混入轴向整数切点候选集。
+  for (const [id,pads] of exact) index.set(id,pads);
   return index;
 }

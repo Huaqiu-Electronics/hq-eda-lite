@@ -304,6 +304,9 @@ export function createGerbvSession(proj: ProjectTables, opts?: GerberExportOptio
     .sort((a, b) => a[0] - b[0])
     .map(([lid]) => lid);
   let cuStack = 0;
+  /** 出片日志声明 OUTPUT-UNITS MM 的 Allegro 工程。 */
+  let metricFilm = false;
+  let inchCoordDigits = 0;
   for (const row of proj.rows("layer_stack")) {
     const typ = String(row.layer_type || "").toLowerCase();
     const func = String(row.function_name || "").toLowerCase();
@@ -360,6 +363,11 @@ export function createGerbvSession(proj: ProjectTables, opts?: GerberExportOptio
     }
     if (fpc.split(/\s+/).includes("film_undef_zero")) {
       filmUndefZeroLayerIds.add(lid);
+    }
+    if (fpc.split(/\s+/).includes("film_metric")) metricFilm = true;
+    for (const token of fpc.split(/\s+/)) {
+      const digits = /^film_inch_digits_([1-5])$/.exec(token);
+      if (digits) inchCoordDigits = Number(digits[1]);
     }
   }
   /** Direct + 同网：不写负片开窗（pad/via 分流；Relief=全开）。同网判定见 isAltiumPlaneSameNet。 */
@@ -580,8 +588,9 @@ export function createGerbvSession(proj: ProjectTables, opts?: GerberExportOptio
     originX: plotOrigin.originX,
     originY: plotOrigin.originY,
     splitFullCircles,
-    // Allegro 套 image.inchApertureQuantize；KiCad/Altium 为 false。
-    inchApertureQuantize: !!exportProfile.image.inchApertureQuantize,
+    // Allegro 套 image.inchApertureQuantize；KiCad/Altium 为 false。毫米出片保留毫米网格。
+    inchApertureQuantize: !!exportProfile.image.inchApertureQuantize && !metricFilm,
+    ...(inchCoordDigits ? { inchCoordDigits } : {}),
     // FreePoly 顶点 snap：GerberExportProfile.sample.freePolySnapMm
     freePolySnapMm: exportProfile.sample.freePolySnapMm,
   };
