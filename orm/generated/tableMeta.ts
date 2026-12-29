@@ -116,7 +116,8 @@ const TABLE_META = Object.freeze({
     { name: "layer_id", sqlType: "INTEGER", defaultValue: "-1" },
     { name: "placed_flag", sqlType: "INTEGER", defaultValue: "0" },
     { name: "highlight_flag", sqlType: "INTEGER", defaultValue: "0" },
-    { name: "custom_attr_raw", sqlType: "TEXT", defaultValue: "\"\"" }
+    { name: "custom_attr_raw", sqlType: "TEXT", defaultValue: "\"\"" },
+    { name: "group_id", sqlType: "INTEGER", defaultValue: "-1" }
     ],
   },
   "component_pin": {
@@ -276,23 +277,15 @@ const TABLE_META = Object.freeze({
     { name: "figure_name", sqlType: "TEXT", defaultValue: "\"\"" },
     { name: "geometry_type", sqlType: "INTEGER", defaultValue: "0" },
     { name: "layer_id", sqlType: "INTEGER", defaultValue: "-1" },
-    { name: "is_filled", sqlType: "INTEGER", defaultValue: "0" },
-    { name: "width_mm", sqlType: "INTEGER", defaultValue: "0" },
-    { name: "height_mm", sqlType: "INTEGER", defaultValue: "0" },
-    { name: "diameter_mm", sqlType: "INTEGER", defaultValue: "0" },
-    { name: "corner_radius_mm", sqlType: "INTEGER", defaultValue: "0" },
-    { name: "polygon_side_count", sqlType: "INTEGER", defaultValue: "0" },
-    { name: "raw_geom_json", sqlType: "TEXT", defaultValue: "\"\"" },
     { name: "net_id", sqlType: "INTEGER", defaultValue: "-1" },
     { name: "is_locked", sqlType: "INTEGER", defaultValue: "0" },
     { name: "is_highlighted", sqlType: "INTEGER", defaultValue: "0" },
-    { name: "zone_row_id", sqlType: "INTEGER", defaultValue: "-1" },
-    { name: "island_index", sqlType: "INTEGER", defaultValue: "0" },
     { name: "min_x", sqlType: "INTEGER", defaultValue: "0" },
     { name: "min_y", sqlType: "INTEGER", defaultValue: "0" },
     { name: "max_x", sqlType: "INTEGER", defaultValue: "0" },
     { name: "max_y", sqlType: "INTEGER", defaultValue: "0" },
-    { name: "is_teardrop", sqlType: "INTEGER", defaultValue: "0" }
+    { name: "is_teardrop", sqlType: "INTEGER", defaultValue: "0" },
+    { name: "properties_json", sqlType: "TEXT", defaultValue: "" }
     ],
   },
   "copper_pour_contour": {
@@ -301,9 +294,7 @@ const TABLE_META = Object.freeze({
     { name: "id", sqlType: "INTEGER", defaultValue: "-1" },
     { name: "region_id", sqlType: "INTEGER", defaultValue: "-1" },
     { name: "contour_type", sqlType: "INTEGER", defaultValue: "1" },
-    { name: "seq_no", sqlType: "INTEGER", defaultValue: "0" },
-    { name: "is_closed", sqlType: "INTEGER", defaultValue: "0" },
-    { name: "ring_data", sqlType: "BLOB", defaultValue: "" }
+    { name: "seq_no", sqlType: "INTEGER", defaultValue: "0" }
     ],
   },
   "copper_pour_geometry": {
@@ -317,7 +308,8 @@ const TABLE_META = Object.freeze({
     { name: "fill_state", sqlType: "INTEGER", defaultValue: "0" },
     { name: "options_hash", sqlType: "TEXT", defaultValue: "\"\"" },
     { name: "diagnostic", sqlType: "TEXT", defaultValue: "\"\"" },
-    { name: "origin", sqlType: "TEXT", defaultValue: "\"\"" }
+    { name: "origin", sqlType: "TEXT", defaultValue: "\"\"" },
+    { name: "precision_data", sqlType: "BLOB", defaultValue: "" }
     ],
   },
   "copper_pour_region": {
@@ -339,14 +331,11 @@ const TABLE_META = Object.freeze({
     { name: "y1", sqlType: "INTEGER", defaultValue: "0" },
     { name: "x2", sqlType: "INTEGER", defaultValue: "0" },
     { name: "y2", sqlType: "INTEGER", defaultValue: "0" },
-    { name: "cx", sqlType: "INTEGER", defaultValue: "0" },
-    { name: "cy", sqlType: "INTEGER", defaultValue: "0" },
-    { name: "radius", sqlType: "INTEGER", defaultValue: "0" },
-    { name: "radius_y", sqlType: "INTEGER", defaultValue: "0" },
-    { name: "start_angle_deg", sqlType: "REAL", defaultValue: "0.0" },
-    { name: "sweep_angle_deg", sqlType: "REAL", defaultValue: "0.0" },
-    { name: "clockwise", sqlType: "INTEGER", defaultValue: "0" },
-    { name: "extra_json", sqlType: "TEXT", defaultValue: "\"\"" }
+    { name: "cx", sqlType: "INTEGER", defaultValue: "NULL" },
+    { name: "cy", sqlType: "INTEGER", defaultValue: "NULL" },
+    { name: "radius", sqlType: "INTEGER", defaultValue: "NULL" },
+    { name: "sweep_angle_deg", sqlType: "REAL", defaultValue: "NULL" },
+    { name: "extra_json", sqlType: "TEXT", defaultValue: "NULL" }
     ],
   },
   "definitions": {
@@ -444,7 +433,10 @@ const TABLE_META = Object.freeze({
     { name: "shape_name", sqlType: "TEXT", defaultValue: "\"\"" },
     { name: "diameter_mm", sqlType: "INTEGER", defaultValue: "0" },
     { name: "slot_width_mm", sqlType: "INTEGER", defaultValue: "0" },
-    { name: "slot_height_mm", sqlType: "INTEGER", defaultValue: "0" }
+    { name: "slot_height_mm", sqlType: "INTEGER", defaultValue: "0" },
+    { name: "positive_tolerance", sqlType: "INTEGER", defaultValue: "0" },
+    { name: "negative_rolerance", sqlType: "INTEGER", defaultValue: "0" },
+    { name: "tool_size", sqlType: "INTEGER", defaultValue: "0" }
     ],
   },
   "global": {
@@ -492,6 +484,7 @@ const TABLE_META = Object.freeze({
     { name: "box_width_mm", sqlType: "INTEGER", defaultValue: "0" },
     { name: "box_height_mm", sqlType: "INTEGER", defaultValue: "0" },
     { name: "is_mult_line", sqlType: "INTEGER", defaultValue: "0" },
+    { name: "is_locked", sqlType: "INTEGER", defaultValue: "0" },
     { name: "properties_json", sqlType: "TEXT", defaultValue: "\"\"" }
     ],
   },
@@ -527,6 +520,7 @@ const TABLE_META = Object.freeze({
     { name: "dash_style", sqlType: "TEXT", defaultValue: "\"\"" },
     { name: "corner_usage", sqlType: "TEXT", defaultValue: "\"\"" },
     { name: "is_closed", sqlType: "INTEGER", defaultValue: "0" },
+    { name: "is_locked", sqlType: "INTEGER", defaultValue: "0" },
     { name: "raw_geom_json", sqlType: "TEXT", defaultValue: "\"\"" }
     ],
   },
@@ -759,6 +753,7 @@ const TABLE_META = Object.freeze({
     { name: "object_type", sqlType: "INTEGER", defaultValue: "0" },
     { name: "usage_raw", sqlType: "TEXT", defaultValue: "\"\"" },
     { name: "drill_type", sqlType: "INTEGER", defaultValue: "0" },
+    { name: "plating", sqlType: "INTEGER", defaultValue: "0" },
     { name: "drill_layer_name", sqlType: "TEXT", defaultValue: "\"\"" },
     { name: "layer_from_id", sqlType: "INTEGER", defaultValue: "-1" },
     { name: "layer_to_id", sqlType: "INTEGER", defaultValue: "-1" },
@@ -922,7 +917,8 @@ const TABLE_META = Object.freeze({
     { name: "cy_mm", sqlType: "INTEGER", defaultValue: "0" },
     { name: "radius_mm", sqlType: "INTEGER", defaultValue: "0" },
     { name: "clockwise", sqlType: "INTEGER", defaultValue: "0" },
-    { name: "raw_geom_json", sqlType: "TEXT", defaultValue: "\"\"" }
+    { name: "raw_geom_json", sqlType: "TEXT", defaultValue: "\"\"" },
+    { name: "analytic_arc", sqlType: "BLOB", defaultValue: "" }
     ],
   },
   "via": {
@@ -1155,6 +1151,13 @@ const TABLE_META = Object.freeze({
     { name: "keepout_expansion", sqlType: "INTEGER", defaultValue: "0" },
     { name: "regular_pad_reduction", sqlType: "INTEGER", defaultValue: "0" },
     { name: "solder_mask_expansion", sqlType: "INTEGER", defaultValue: "0" }
+    ],
+  },
+  "component_group": {
+    name: "component_group",
+    columns: [
+    { name: "id", sqlType: "INTEGER", defaultValue: "" },
+    { name: "name", sqlType: "TEXT", defaultValue: "" }
     ],
   }
 });
