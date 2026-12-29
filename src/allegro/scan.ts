@@ -124,7 +124,7 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
   const segLayout16 =
     masked < 0x00140000 || versionText.startsWith("allv16") || versionText.startsWith("batv16");
   const technical: TechnicalFilms = { pens: new Map() };
-  const films = copperFilms(data,objectStart,names,layerNames,technical);
+  const films = copperFilms(data,objectStart,names,layerNames,technical,etch);
   // 技术片接口以设计单位传递笔宽，写入图形时只做一次毫米换算。
   const widths = new Map([...technical.pens].map(([key,raw])=>[key,raw/units.unitsDiv]));
   const outlineWidths = films.map(f => f?.outline ? f.width / units.unitsDiv : undefined);
@@ -142,7 +142,7 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
     drawingSubNames: readDrawingFormatSubNames(data, names, objectStart),
     layerTypes,
     viaSuppressByLayer: films.map(f => !!f?.suppressUnused),
-    suppressDynamicByLayer: films.map(() => false),
+    suppressDynamicByLayer: films.map(f => !!f?.suppressDynamic),
     plotNegByLayer: films.map(f => !!f?.negative),
     filmPinByLayer: films.map(f => f ? f.pin : true),
     filmViaByLayer: films.map(f => f ? f.via : true),

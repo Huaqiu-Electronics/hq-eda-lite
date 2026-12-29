@@ -282,11 +282,11 @@ export interface AllegroBoard {
    */
   layerTypes: Array<"signal" | "plane">;
   /**
-   * photoplot Suppress YES|DYNAMIC → writers → layer_stack.via_suppressed（导出只读表）。
+   * BRD 胶片静态抑制或设计动态抑制 → writers → layer_stack.via_suppressed（导出只读表）。
    */
   viaSuppressByLayer: boolean[];
   /**
-   * photoplot Suppress DYNAMIC → writers → layer_stack.pin_suppressed=2。
+   * BRD 已核验内层的动态抑制 → writers → layer_stack.pin_suppressed=2。
    * YES 仍写 pin_suppressed=1；导出只读表，不读 log。
    */
   suppressDynamicByLayer: boolean[];

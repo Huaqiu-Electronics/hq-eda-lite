@@ -7,8 +7,10 @@ import { chain } from "./silkFilm16.js";
 export interface CopperFilm {
   name: string;
   negative: boolean;
-  /** 0x39 的保留未连接盘字节为零时才明确抑制。 */
+  /** 静态胶片或板级动态设置要求抑制未连接内层盘。 */
   suppressUnused?: boolean;
+  /** 组装层叠时用 2 区分动态连通和逐片静态抑制。 */
+  suppressDynamic?: boolean;
   width: number;
   etchAfterPads: boolean;
   outline: boolean;
@@ -30,7 +32,8 @@ export interface TechnicalFilms {
 
 /** Only the typed header chain owns films. Subclasses are zero-based physical layer IDs. */
 export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<number,string>,
-                            layers: readonly string[], technical?: TechnicalFilms): (CopperFilm | undefined)[] {
+                            layers: readonly string[], technical?: TechnicalFilms,
+                            etch?: readonly {name: string; flags: number}[]): (CopperFilm | undefined)[] {
   // 默认技术片笔宽来自同一制片链，保留原始数据库单位。
   if (technical) technical.topSolderPad=false;
   const solder: boolean[]=[];
@@ -41,6 +44,12 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
   const offset = [0x130200,0x130400,0x130c00,0x131000].includes(layout) ? 36 :
     [0x131500,0x140400].includes(layout) || isLayout25(layout) ? 24 : 0;
   if (!offset || data.length < header + 0xb4 || start < 0) return layers.map(() => undefined);
+  // +0x190 是设计选项字。仅在已核实的头布局和原生 ETCH 层序下解释动态开关。
+  // 16.6 的旧修订与 25.1 都不能按此规则展开内层。
+  const magic = u32(data,0);
+  const dynamic = (magic === 0x131504 || magic === 0x140400) &&
+    start >= 0x194 && data.length >= 0x194 && (u32(data,0x190) & 0x4000) !== 0 &&
+    etch?.length === layers.length && etch.every((e,i) => e.name === layers[i]);
   const films = new Map<number,number>(), groups = new Map<number,number>(), members = new Map<number,number>();
   for (let at=start; at+16<=data.length; at+=4) {
     const type = u32(data,at) & 0xffff;
@@ -108,7 +117,14 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
     if (list.some(f => !f.composite)) list = list.filter(f => !f.composite);
     if (list.length > 1) list = list.filter(f => f.name === layers[i]!.trim().toUpperCase());
     const film = list[0];
-    return list.length === 1 && film?.name && film.width >= 0 ? film : undefined;
+    if (list.length !== 1 || !film?.name || film.width < 0) return undefined;
+    // 16.6 修订 4 的动态模式覆盖内层的逐片开关。17.2 还分开声明 PIN 和 VIA，
+    // 当前层叠的动态模式同时控制两者，不能把单项授权扩大成双项。
+    if (dynamic && i > 0 && i < layers.length - 1 &&
+        (magic === 0x131504 || (etch![i]!.flags & 0x600) === 0x600)) {
+      return { ...film, suppressUnused: true, suppressDynamic: true };
+    }
+    return film;
   });
 }
 

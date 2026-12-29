@@ -37,6 +37,24 @@ export function strokePatternMm(
   return undefined;
 }
 
+/** PlotShape 的非实线分支只绘制边线。网格已单独展开，最小桥宽阻焊由整层成面。 */
+export function normalizePatternedFills(board: KicadBoard): void {
+  const { solderMaskMinWidthMm, dashLengthRatio, gapLengthRatio } = board.setup;
+  function keep(shape: KicadBoard["polys"][number] | KicadBoard["circles"][number]): boolean {
+    if (!shape.filled || !shape.strokeType) return true;
+    if (solderMaskMinWidthMm > 0 && (shape.layer === "F.Mask" || shape.layer === "B.Mask"))
+      return true;
+    if (!strokePatternMm(shape.strokeType, shape.widthMm, dashLengthRatio, gapLengthRatio))
+      return true;
+    // 零宽虚线没有出片面积，不能落入空心图形的默认笔宽。
+    if (shape.widthMm <= 0) return false;
+    shape.filled = false;
+    return true;
+  }
+  board.polys = board.polys.filter(keep);
+  board.circles = board.circles.filter(keep);
+}
+
 /** 在 PlotRect 规范化角序前，按 KiCad MakeEffectiveShapes 保留每条虚线边的起笔点。 */
 export function splitDashedRectangles(board: KicadBoard): void {
   board.polys = board.polys.filter(poly => {

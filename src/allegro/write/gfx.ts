@@ -3,6 +3,7 @@
 import { LayerType } from "../../kicad/layers.js";
 import { copperLayerId, mmToStore } from "../layers.js";
 import type { AllegroGfx, AllegroText } from "../types.js";
+import { positionDbu } from "./position.js";
 import { TableId, type WriteCtx } from "./context.js";
 
 import { V5_LAYER_TYPE } from "../../board/v5Layers.js";
@@ -144,9 +145,17 @@ function drillDbu(mm: number): number {
   return mm < 0 ? -mmToStore(-mm) : mmToStore(mm);
 }
 
+/** 原生制片路径的绝对坐标使用板网格的可逆换算。孔标的局部笔画与孔心须按同一规则量化。 */
+function strokeCoord(ctx: WriteCtx, gfx: AllegroGfx): (mm: number) => number {
+  if (gfx.drillGroup) return drillDbu;
+  if (!gfx.filmMember16) return mmToStore;
+  // 只对能精确还原的源坐标选取相邻纳米。离网位置按常规换算。
+  return mm => positionDbu(ctx.src.units, mm);
+}
+
 function writeStrokedOnLid(ctx: WriteCtx, gfx: AllegroGfx, lid: number, drillNodes?: Map<number,string>): void {
   if (gfx.pts.length < 2) return;
-  const coord = gfx.drillGroup ? drillDbu : mmToStore;
+  const coord = strokeCoord(ctx, gfx);
   let minX = gfx.pts[0]!.xMm;
   let maxX = minX;
   let minY = gfx.pts[0]!.yMm;
@@ -185,7 +194,7 @@ function writeStrokedOnLid(ctx: WriteCtx, gfx: AllegroGfx, lid: number, drillNod
       seq_no: String(s),
       segment_type: b.isArc ? "2" : "1",
       ...(b.isArc ? {
-        cx_mm: String(mmToStore(b.cxMm)), cy_mm: String(mmToStore(b.cyMm)),
+        cx_mm: String(coord(b.cxMm)), cy_mm: String(coord(b.cyMm)),
         radius_mm: String(mmToStore(b.radiusMm)), clockwise: b.clockwise ? "1" : "0",
       } : {}),
       x1_mm: String(coord(a.xMm)),
@@ -278,14 +287,16 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
       ) {
         lineW = 0.1524;
       }
+      // 整圆中心与路径端点同属板坐标，直径仍按尺寸写入。
+      const coord = strokeCoord(ctx, gfx);
       const pathId = ctx.edit.nextId("graphic_path", TableId.GraphicPath);
       ctx.edit.table("graphic_path").add({
         id: pathId,
         layer_id: String(lid),
         source_shape_type: "4",
         usage_raw: usageRaw(gfx),
-        origin_x_mm: String(mmToStore(c.xMm)),
-        origin_y_mm: String(mmToStore(c.yMm)),
+        origin_x_mm: String(coord(c.xMm)),
+        origin_y_mm: String(coord(c.yMm)),
         width_mm: String(mmToStore(diam)),
         height_mm: String(mmToStore(diam)),
         line_width_mm: String(mmToStore(lineW)),

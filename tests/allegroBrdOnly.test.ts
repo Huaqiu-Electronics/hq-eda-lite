@@ -46,6 +46,54 @@ test("BRD FILM suppression uses the linked group byte, independent of adjacent o
   assert.equal(read(),undefined);
 });
 
+/** 标志来自设计头和 ETCH 物理层，不能由片名、片序或相邻的布尔项推定。 */
+test("动态抑制保留外层及未授权层，逐片静态模式与板级模式分开", () => {
+  const data = Buffer.alloc(0x900);
+  const put = (at: number,value: number) => data.writeUInt32LE(value,at);
+  const etch = [0x88001,0x103,0x8003,0x108002].map((flags,i) => ({name:"layer"+i,flags}));
+  const names = new Map(etch.map((_,i) => [100+i,"film"+i]));
+  const start = 0x400;
+  put(0,0x131504);
+  put(0xac,99);
+  put(0xb0,100);
+  // 链从顶到底，各片有独立的组及 ETCH、PIN、VIA 成员。
+  for (let i=0;i<etch.length;i++) {
+    const film=start+i*256, group=film+64, first=300+3*i;
+    [0x38,100+i,i===3?99:101+i,200+i,100+i].forEach((v,j)=>put(film+j*4,v));
+    [0x39,200+i,100+i,first].forEach((v,j)=>put(group+j*4,v));
+    data[group+46]=Number(i!==2);
+    [6,12,18].forEach((kind,j) => {
+      const member=group+64+j*16;
+      put(member,((i<<8)+kind)*65536+0x3a);
+      put(member+4,first+j);
+      put(member+8,j===2?200+i:first+j+1);
+    });
+  }
+  const modes = (entries=etch) => copperFilms(data,start,names,etch.map(e=>e.name),undefined,entries)
+    .map(f => !f ? -1 : f.suppressDynamic ? 2 : Number(!!f.suppressUnused));
+  // 动态打开时，两个内层采用相同连通规则，关闭时分别回到原片设置。
+  put(0x190,0x2000);
+  assert.deepEqual(modes(),[0,0,1,0]);
+  put(0x190,0x6008);
+  assert.deepEqual(modes(),[0,2,2,0]);
+  assert.deepEqual(modes([...etch].reverse()),[0,0,1,0]);
+  put(0,0x131503);
+  assert.deepEqual(modes(),[0,0,1,0]);
+  // 17.2 的逐层授权位独立于 PLANE 类型和板级开关。
+  put(0,0x140400);
+  for (const flags of [0x100,0x300,0x500,0x700]) {
+    etch[1]!.flags=flags;
+    etch[2]!.flags=0x8600;
+    assert.deepEqual(modes(),[0,flags===0x700?2:0,2,0]);
+  }
+  put(0x190,0);
+  assert.deepEqual(modes(),[0,0,1,0]);
+  // 无效组回指不能借设计开关发布该片的连接状态。
+  put(0x190,0x4000);
+  put(start+256+64+8,100);
+  assert.deepEqual(modes(),[0,-1,2,0]);
+});
+
 test("17.2 ETCH FRECT rotates about its first corner and requires the final angle", () => {
   const units = new AllegroUnits(3,1000);
   const data = Buffer.alloc(68);

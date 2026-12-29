@@ -17,7 +17,7 @@ import type { ImportStats } from "./types";
 import { reverseStrokeRingWithArcs, strokeRingPts } from "./write/graphics";
 import { manufacturingSections } from "./write/copper";
 import { pushKicadToBoard } from "./write/push";
-import { splitDashedRectangles } from "./write/strokeDash";
+import { normalizePatternedFills, splitDashedRectangles } from "./write/strokeDash";
 
 import { gerberRefill, withZoneSource, type RefillZones } from "./refillZones";
 import { materializeMissingZoneFills } from "./fillMissingZones";
@@ -74,6 +74,7 @@ function convertBoard(options: ConvertOpts, purpose: "edit" | "gerber"): ImportS
   if (purpose === "gerber") {
     normalizePlotText(board);
     expandHatching(board);
+    normalizePatternedFills(board);
     splitDashedRectangles(board);
     normalizeMaskPolygons(board);
   }

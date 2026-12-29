@@ -1,6 +1,7 @@
 /** 独立日志诊断接口与 BRD 导入分开。导入只使用铜片链和原生组标志。 */
 import fs from "node:fs";
 import { copperFilms, type CopperFilm } from "./copperFilm.js";
+import { readEtchLayerEntries } from "./layers.js";
 import { readStringTable } from "./strings.js";
 import path from "node:path";
 import { usesBoardOutline } from "./boardFilm16.js";
@@ -152,7 +153,7 @@ export function loadArtworkViaSuppress(brdPath: string, layerNames: string[]): {
   note: string;
 } {
   const films = boardFilms(brdPath,layerNames);
-  return { flags: films.map(f=>!!f?.suppressUnused), dynamicFlags: films.map(()=>false),
+  return { flags: films.map(f=>!!f?.suppressUnused), dynamicFlags: films.map(f=>!!f?.suppressDynamic),
     note: "BRD 原生制片组未连盘设置" };
 }
 
@@ -160,7 +161,12 @@ function boardFilms(brdPath: string, layerNames: string[]) {
   if (!fs.existsSync(brdPath)) return layerNames.map(() => undefined);
   const data = fs.readFileSync(brdPath);
   const { names, objectStart } = readStringTable(data);
-  return copperFilms(data,objectStart,names,layerNames);
+  // 只有板内物理层与请求顺序一致时才能将设计选项映射到胶片。
+  // 独立诊断保留无 ETCH 表的旧胶片读取能力，主导入仍要求合法的 ETCH 表。
+  let etch;
+  try { etch = readEtchLayerEntries(data,names,objectStart); }
+  catch { etch = undefined; }
+  return copperFilms(data,objectStart,names,layerNames,undefined,etch);
 }
 /** Standalone API uses the same board decoder as the import pipeline. */
 export function loadArtworkEtchAfterPads(brdPath: string, layerNames: string[]) {
