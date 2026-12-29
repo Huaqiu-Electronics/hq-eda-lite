@@ -1119,52 +1119,98 @@ def knockout_silk(pcb, text, glyphs):
 
 
 def saved_silk_artwork(data, pcb, design):
-    """Convert only explicitly requested board silk caches on the manufacturing copy."""
+    """Replace matching text on the private manufacturing copy, in board coordinates."""
     labels = {}
-    for item in design.GetDrawings():
-        if (item.Type() != pcb.PCB_TEXT_T or item.GetLayer() not in (pcb.F_SilkS, pcb.B_SilkS)
+
+    def collect(item, parent):
+        if item.Type() == pcb.PCB_TEXT_T:
+            kind = b'gr_text' if parent is None else b'fp_text'
+        elif parent is not None and item.Type() == pcb.PCB_TEXTBOX_T and not item.IsBorderEnabled():
+            # A cache describes glyphs only. Removing a bordered box would lose its frame.
+            kind = b'fp_text_box'
+        else:
+            return
+        if (item.GetLayer() not in (pcb.F_SilkS, pcb.B_SilkS)
                 or not item.IsVisible() or not item.GetFontName()):
-            continue
-        key = uuid.UUID(item.m_Uuid.AsString())
+            return
+        key = parent, kind, uuid.UUID(item.m_Uuid.AsString())
         if key in labels:
             raise ValueError(f'Ambiguous silkscreen text identity {key}')
         labels[key] = item
+
+    for item in design.GetDrawings():
+        collect(item, None)
+    for footprint in design.GetFootprints():
+        # Fields (including reference, value and hidden legacy text) are not graphics.
+        parent = uuid.UUID(footprint.m_Uuid.AsString())
+        for item in footprint.GraphicalItems():
+            collect(item, parent)
     if not labels:
         return data
-    parts, last, used = [], 0, 0
-    for kind, a, b in children(data, b'kicad_pcb'):
-        if kind != b'gr_text':
-            continue
-        node = data[a:b]
+
+    def artwork(node, kind, parent):
         fields = list(children(node, kind))
         tags = {tag for tag, _, _ in fields}
         if b'render_cache' not in tags or not tags.intersection((b'uuid', b'tstamp')):
-            continue
-        item = labels.get(item_id(node, fields))
+            return None
+        key = parent, kind, item_id(node, fields)
+        item = labels.get(key)
         if item is None:
-            continue
+            return None
         cache = child_list(node, fields, b'render_cache')
         polygons = list(children(cache, b'render_cache'))
         if not polygons:
-            continue
-        # A board label keeps its final newline. Text boxes have separate line wrapping.
-        key = list_atoms(cache[:polygons[0][1]] + b')')
-        if (len(key) != 3 or decode_atom(key[1]) != item.GetShownText(True)
-                or float(key[2]) != item.GetDrawRotation().AsDegrees()):
-            continue
+            return None
+        # KiCad permits literal tabs in quoted cache keys. Let KiCad determine line
+        # wrapping and final newlines for the concrete item, without trimming either side.
+        atoms = list_atoms(cache[:polygons[0][1]] + b')')
+        if (len(atoms) != 3 or decode_atom(atoms[1].replace(b'\t', b'\\t')) != item.GetShownText(True)
+                or float(atoms[2]) != item.GetDrawRotation().AsDegrees()):
+            return None
         glyphs = saved_glyphs(pcb, cache, polygons)
         if not glyphs.OutlineCount():
             raise ValueError('No filled glyphs in silkscreen text cache')
         if item.IsKnockout():
             glyphs = knockout_silk(pcb, item, glyphs)
-        # Use the same non-copper island writer as mask artwork. These coordinates
-        # are already in board space, including any rotation and mirroring.
         faces = mask_island_faces(pcb.LSET.Name(item.GetLayer()), glyphs)
         if not faces:
             raise ValueError('Empty saved silkscreen artwork')
-        parts.extend((data[last:a], ''.join(faces).encode('utf-8')))
+        return ''.join(faces).encode('utf-8')
+
+    parts, last, used = [], 0, 0
+    for kind, a, b in children(data, b'kicad_pcb'):
+        if kind == b'gr_text':
+            faces = artwork(data[a:b], kind, None)
+            if faces is None:
+                continue
+            parts.extend((data[last:a], faces))
+            used += 1
+        elif kind in (b'footprint', b'module'):
+            block = data[a:b]
+            if b'render_cache' not in block:
+                continue
+            fields = list(children(block, kind))
+            if not any(tag in (b'uuid', b'tstamp') for tag, _, _ in fields):
+                continue
+            parent = item_id(block, fields)
+            keep, zones, cursor = [], [], 0
+            for tag, left, right in fields:
+                if tag not in (b'fp_text', b'fp_text_box'):
+                    continue
+                faces = artwork(block[left:right], tag, parent)
+                if faces is not None:
+                    keep.append(block[cursor:left])
+                    zones.append(faces)
+                    cursor = right
+            if not zones:
+                continue
+            # Cached footprint glyphs already include placement, rotation and mirroring.
+            # Emit the faces outside the footprint so the importer cannot place them twice.
+            parts.extend((data[last:a], *keep, block[cursor:], *zones))
+            used += len(zones)
+        else:
+            continue
         last = b
-        used += 1
     print(f'Saved silkscreen labels: {used}', file=sys.stderr)
     return b''.join(parts) + data[last:]
 
@@ -1343,7 +1389,7 @@ def main():
     parser.add_argument('--rules', type=Path, help='same-revision .kicad_dru (default next to project)')
     parser.add_argument('--editable', action='store_true', help='retain per-pad mask ownership for editing')
     parser.add_argument('--plot-date', type=plot_date, help='manufacturing date for CURRENT_DATE (YYYY-MM-DD)')
-    parser.add_argument('--silk-text', choices=('redraw', 'saved'), help='board silkscreen outline source')
+    parser.add_argument('--silk-text', choices=('redraw', 'saved'), help='board and footprint silkscreen outline source')
     args = parser.parse_args()
     if args.editable and args.silk_text:
         parser.error('--silk-text is only valid for manufacturing')

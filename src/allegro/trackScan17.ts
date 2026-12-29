@@ -317,6 +317,10 @@ function appendTrackArcs17(
     // ARC +44 储存圆心 X 的高字。三项都按高字在前的双精度原板单位解码。
     const circle = readArcTriple(data,i+44);
     if (!circle) continue;
+    // 端点必须落在源圆心和半径上。载荷里碰巧等于弧头的记录对不上这两个端点。
+    const tol = Math.max(1, circle.r * 1e-6);
+    if (Math.abs(Math.hypot(sx - circle.x, sy - circle.y) - circle.r) > tol ||
+        Math.abs(Math.hypot(ex - circle.x, ey - circle.y) - circle.r) > tol) continue;
     const scale = units.unitToMm() / units.divOrDef();
     const widthMm = units.rawToMm(width | 0);
     if (!(widthMm > 0)) continue;

@@ -128,6 +128,12 @@ function segment(
   if (!seg.isArc) return seg.x1Mm !== seg.x2Mm || seg.y1Mm !== seg.y2Mm;
   const arc = readArcTriple(index.data, at + 40);
   if (!arc) return false;
+  // 端点必须落在源圆心和半径上。
+  const sx = index.word(at + 24) | 0, sy = index.word(at + 28) | 0;
+  const ex = index.word(at + 32) | 0, ey = index.word(at + 36) | 0;
+  const tol = Math.max(1, arc.r * 1e-6);
+  if (Math.abs(Math.hypot(sx - arc.x, sy - arc.y) - arc.r) > tol ||
+      Math.abs(Math.hypot(ex - arc.x, ey - arc.y) - arc.r) > tol) return false;
   const scale = units.unitToMm() / units.divOrDef();
   seg.cxMm = arc.x * scale;
   seg.cyMm = arc.y * scale;

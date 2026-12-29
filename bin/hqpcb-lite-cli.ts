@@ -65,7 +65,7 @@ function usage(exit = 1): never {
       "  --out/-o PATH       输出路径\n" +
       "  --hqpcbx PATH       已有/中间 .hqpcbx；若文件已存在则默认跳过生成\n" +
       "  --refill-zones      KiCad 导入时重铺，需 KICAD_PYTHON，可传 --kicad-project FILE 和 --kicad-rules FILE\n" +
-      "  --kicad-silk-text saved|redraw  kicad-gerber 重铺时使用有效的板级丝印轮廓或重绘（默认）\n" +
+      "  --kicad-silk-text saved|redraw  kicad-gerber 重铺时使用有效的板级和封装丝印轮廓或重绘（默认）\n" +
       "  --kicad-plot-date YYYY-MM-DD  kicad-gerber 重铺时指定 CURRENT_DATE\n" +
       "  --no-refill-zones   制造导出保留源板 filled_polygon，不按工程重铺\n" +
       "  --skip-hqpcbx       强制跳过 CAD→hqpcbx（需已有工程）\n" +

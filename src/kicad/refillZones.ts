@@ -9,7 +9,7 @@ export type RefillZones = boolean | {
   project?: string;
   rules?: string;
   plotDate?: string;
-  /** 仅制造重铺可选。saved 将文字与角度均匹配的板级丝印轮廓转为面。 */
+  /** 仅制造重铺可选。saved 将文字与角度均匹配的板级和封装丝印轮廓转为面。 */
   silkText?: "redraw" | "saved";
 };
 
