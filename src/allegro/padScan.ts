@@ -307,6 +307,9 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
       }
       // 热符号名键在类型字前 4 字节，几何引用在其后 20 字节。
       const thermAt = at + base + (baseOff - 1) * 28;
+      // 整表范围已验证。名称、类型、尺寸、偏移和引用全部为零才是显式空槽。
+      if (index.data.subarray(thermAt - 4, thermAt + 24).every(byte => byte === 0))
+        layer.emptyThermalSlot = true;
       const thermType = index.word(thermAt) & 255;
       const tx = units.rawToMm(index.word(thermAt + 4) | 0);
       const ty = units.rawToMm(index.word(thermAt + 8) | 0);

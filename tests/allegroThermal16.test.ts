@@ -290,3 +290,72 @@ test("负片无热槽无避让槽时，胶片声明的普通盘直接作为清�
   assert.equal(board.pads[0]!.layerGeometries[1]!.regularRelief, undefined);
   assert.equal(board.pads[1]!.layerGeometries[0]!.regularRelief, undefined);
 });
+
+/** 单层 Native16 孔栈，普通盘、热槽、避让盘均有独立的原生字。 */
+function pinTable() {
+  const at = 640, reg = at + 112 + 11*28, data = Buffer.alloc(reg + 24);
+  const word = (pos:number, v:number) => data.writeUInt32LE(v,pos);
+  word(0,0x130c03);
+  word(at,0x1c); word(at+4,90); word(at+12,92); word(at+48,1<<16);
+  word(reg-56,12); word(reg-52,1400); word(reg-48,2400);
+  word(reg,12); word(reg+4,1500); word(reg+8,2500);
+  const read = () => createPadReader(new NativeIndex(data,
+    new Map([[91,"FLASH"],[92,"STACK"],[93,"FLASH"]]),128),units).read(90).layers[0]!;
+  return { data, reg, word, read };
+}
+
+test("Native16 七字全零才是空热槽，残留名称、偏移和失效几何引用都不得降级", () => {
+  const {word,reg,read} = pinTable();
+  assert.ok(read().emptyThermalSlot);
+  for (let off = -32; off <= -8; off += 4) {
+    word(reg+off,1);
+    assert.ok(!read().emptyThermalSlot);
+    word(reg+off,0);
+  }
+  word(reg-28,23); word(reg-24,200); word(reg-20,200); word(reg-8,100);
+  assert.ok(!read().thermal && !read().emptyThermalSlot);
+});
+
+test("显式空热槽仅对同网负片实铜内的通孔引脚选普通盘，局部内孔不消掉其它岛", () => {
+  const rect = (r:number) => [[-r,-r],[r,-r],[r,r],[-r,r]].map(([x,y]) =>
+    ({...emptyPt(),xMm:x!,yMm:y!}));
+  const l = pinTable().read();
+  const pin = {xMm:0,yMm:0,netName:"N",boardLevel:true,drillMm:1,layerGeometries:[l]};
+  const board = {plotNegByLayer:[true,false],copperCount:2,comps:[],vias:[{...pin}],
+    pours:[{layerIndex:0,netName:"N",pts:rect(4),holes:[rect(2)]},
+      {layerIndex:0,netName:"N",pts:rect(1),holes:[]}],
+    pads:[pin,{...pin,xMm:1.5},{...pin,netName:"F"},{...pin,xMm:4},{...pin,drillMm:0},
+      {...pin,layerGeometries:[{...l,layerIndex:1}]},
+      {...pin,layerGeometries:[{...l,emptyThermalSlot:undefined}]},
+      {...pin,layerGeometries:[{...l,thermal:{key:10,rings:[rect(1)]}}]}]} as unknown as AllegroBoard;
+  resolveThermalPins(board);
+  const slots = board.pads.map(p => p.layerGeometries[0]!);
+  assert.deepEqual(slots.map(s => s.regularRelief ? "R" : s.antipadActive ? "A" : s.thermalConnected ? "T" : "-"),
+    ["R","A","A","-","-","-","-","T"]);
+  assert.equal(slots[0]!.sizeXMm,1.5);
+  assert.equal(slots[1]!.antipad!.w,1.4);
+  assert.ok(!l.regularRelief && !board.vias[0]!.layerGeometries[0]!.regularRelief);
+});
+
+test("正片普通槽按 FDEF 名称键和闭合单环取形，字符串同名、断链及多环不能代替", () => {
+  const {word,reg,read,data} = pinTable();
+  symbol().copy(data,128);
+  word(reg,2); word(reg+8,1500); word(reg-4,91); word(reg-32,91);
+  word(reg-28,23); word(reg-24,200); word(reg-20,200); word(reg-8,100);
+  const multi = read();
+  word(128+88,80);
+  const exact = read();
+  word(reg-4,93);
+  const alias = read();
+  word(reg-4,91); word(reg-8,777);
+  const broken = read();
+  const pads = [exact,alias,multi,broken].map(l=>({
+    xMm:0,yMm:0,angleDeg:90,boardLevel:true,drillMm:1,layerGeometries:[l]}));
+  const board = {pads,comps:[],pours:[],vias:[],plotNegByLayer:[false],copperCount:1} as unknown as AllegroBoard;
+  resolveThermalPins(board);
+  const slots = board.pads.map(p=>p.layerGeometries[0]!);
+  assert.deepEqual(slots.map(l=>l.figType),[22,2,2,2]);
+  assert.equal(slots[0]!.sizeXMm,0.2);
+  assert.equal(slots[0]!.outline[1]!.radiusMm,0.1);
+  assert.equal(exact.sizeXMm,1.5);
+});

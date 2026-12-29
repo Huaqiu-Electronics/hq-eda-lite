@@ -82,7 +82,8 @@ function isolatedBarrel(board: AllegroBoard, net: string, lid: number, x: number
 /** 每个放置引脚单独求值，缓存的源栈不能被一个实例的连通结果污染。 */
 export function resolveThermalPins(board: AllegroBoard, films?: PinFilm[], trackRelief = false) {
   const negative = board.plotNegByLayer.some(Boolean);
-  if (!negative && !board.viaSuppressByLayer?.some(Boolean) && !films?.some(f => f.darkFlashes.size)) return;
+  if (!negative && !board.viaSuppressByLayer?.some(Boolean) && !films?.some(f => f.darkFlashes.size)
+      && !board.pads.some(p => p.layerGeometries.some(l => l.regularFlashName))) return;
   // 17.2 负片上，同网走线端点落在孔心时该实例使用普通盘清除。
   const trackEnds = new Set<string>();
   const endKey = (lid: number, net: string, x: number, y: number) => `${lid}|${x}|${y}|${net}`;
@@ -93,7 +94,7 @@ export function resolveThermalPins(board: AllegroBoard, films?: PinFilm[], track
   }
   const onTrack = (lid: number, net: string, x: number, y: number) =>
     trackEnds.size > 0 && !!net && trackEnds.has(endKey(lid, net, x, y));
-  function resolve(l: AllegroPadLayer, lid: number, net: string, x: number, y: number, stack?: string) {
+  function resolve(l: AllegroPadLayer, lid: number, net: string, x: number, y: number, stack?: string, emptyPinSlot = false) {
     // 任一独立同网实铜岛包含引脚即可。孔仅对所属岛生效，边界不猜。
     let uncertain = false;
     for (const p of board.pours) {
@@ -112,8 +113,8 @@ export function resolveThermalPins(board: AllegroBoard, films?: PinFilm[], track
         continue;
       }
       if (l.thermal) return { ...l, thermalConnected: true };
-      // 仅当前同网实铜岛证明连通，且当前胶片声明替代的实例可用普通盘。
-      if (stack && [2, 5, 6, 11].includes(l.figType) && films?.[lid]?.regularReliefs.has(stack))
+      // 负片同网实铜用热槽。通孔引脚显式空槽时以本层普通盘清除，避让盘留给未连接实例。
+      if ((emptyPinSlot || (stack && films?.[lid]?.regularReliefs.has(stack))) && [2, 5, 6, 11].includes(l.figType))
         return { ...l, regularRelief: true };
       return l;
     }
@@ -160,9 +161,11 @@ export function resolveThermalPins(board: AllegroBoard, films?: PinFilm[], track
       }
       if (!board.plotNegByLayer[lid]) {
         const rotation = (Math.round(((place?.angleDeg ?? 0) + pin.angleDeg)*1000) % 360000 + 360000) % 360000;
-        // 定义和正片均声明该非镜像闪光时，保留普通槽偏移、符号尺寸及单环原生线弧。
+        // Native16 普通槽、热槽和 FDEF 共用同一名称键。正片使用定义的单环，保留普通槽偏移。
+        const nativeFlash = l.sourceFigType === 2 && !!l.thermal?.key;
         if (l.regularFlashName && !place?.onBottom && !pin.onBottom && l.figType === 2 &&
-            films?.[lid]?.darkFlashes.get(l.regularFlashName)?.has(rotation) && l.thermal?.rings.length === 1) {
+            (nativeFlash || films?.[lid]?.darkFlashes.get(l.regularFlashName)?.has(rotation)) &&
+            l.thermal?.rings.length === 1) {
           return { ...l, figType:22, sourceFigType:23, sizeXMm:l.thermalSizeXMm!, sizeYMm:l.thermalSizeYMm!,
             outline:l.thermal.rings[0]! };
         }
@@ -176,7 +179,8 @@ export function resolveThermalPins(board: AllegroBoard, films?: PinFilm[], track
         }
         return l;
       }
-      return resolve(l, lid, pin.netName, x, y, pin.stackName);
+      const emptyPinSlot = !!l.emptyThermalSlot && !!l.antipad && l.sizeXMm > 0 && l.sizeYMm > 0;
+      return resolve(l, lid, pin.netName, x, y, pin.stackName, emptyPinSlot);
     });
   }
 }

@@ -35,6 +35,7 @@ import { readStringTable } from "./strings.js";
 import { readTexts } from "./textScan.js";
 import { readTracks } from "./trackScan.js";
 import { copperFilms, resolveOutlinePens, type TechnicalFilms } from "./copperFilm.js";
+import { readCopperPlotOptions } from "./artworkSuppress.js";
 import { AllegroImportError, type AllegroBoard } from "./types.js";
 import { AllegroUnits } from "./units.js";
 import { readVias } from "./viaScan.js";
@@ -326,9 +327,27 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
   if (native16) linkBases16(data, objectStart, board);
   else if (explicitPins) linkBases172(data, objectStart, board);
   normalizeCoveredAllegroVoids(board);
-  // 只采用本板制片链、孔栈和热连接，移动 BRD 不应改变转换结果。
-  resolveThermalPins(board, undefined, masked === 0x00140400);
-  if (explicitPins && technical.topSolderPad) resolveTopSolderPad(board);
+  // 同目录出片日志按原始片名和极性绑定。毫米出片保持毫米网格，负片无热闪时用普通盘清除。
+  const plot = readCopperPlotOptions(absolute, films);
+  board.filmMetric = plot.metricOutput;
+  // 金标按本次出片日志的 YES / NO / DYNAMIC 闪光。片名和极性都对上时，覆盖胶片静态字节。
+  plot.layers.forEach((layer, i) => {
+    if (!layer.declared) return;
+    board.viaSuppressByLayer[i] = layer.suppress;
+    board.suppressDynamicByLayer[i] = layer.dynamic;
+  });
+  // 低字节是修订号。masked 会把 16.6 修订 3 和修订 4 收成同一族，不能用来区分。
+  if (board.magic === 0x00131503 || masked === 0x00140400) {
+    const poured = new Set(board.pours.map(pour => pour.layerIndex));
+    for (let i = 1; i + 1 < board.suppressDynamicByLayer.length; i++) {
+      if (!board.suppressDynamicByLayer[i]) continue;
+      if (board.magic === 0x00131503) board.viaSuppressByLayer[i] = false;
+      else if (poured.has(i)) board.suppressDynamicByLayer[i] = false;
+    }
+  }
+  resolveThermalPins(board, plot.layers.map(layer => layer.pins), masked === 0x00140400);
+  if (explicitPins && technical.topSolderPad)
+    resolveTopSolderPad(board, plot.logPresent ? plot.solderPadStacks : undefined);
   if (native16) expandHatchStrokes16(data, objectStart, board);
   else if (masked >= 0x00140400 && masked <= 0x00140700 && !board.photoplotOutline?.length)
     board.photoplotOutline = drawingExtents17(data, objectStart, board);

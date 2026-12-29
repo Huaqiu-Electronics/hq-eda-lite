@@ -391,8 +391,7 @@ export function renderGerbvPins(
         viaSuppressLayerIds.has(padLid) &&
         !dynamicSuppressLayerIds.has(padLid) &&
         copperOrder.includes(layerKey) &&
-        !outerCopperKeys.has(layerKey) &&
-        pourIslandsByLayer.has(padLid)
+        !outerCopperKeys.has(layerKey)
       ) {
         const padR = mm(Math.max(Number(p.w), Number(p.h)) / 2);
         const stackId = String(def?.padstack_def_id || "");

@@ -1,4 +1,4 @@
-import type { kicadGlyphRegions } from "./kicadGlyphRegions";
+import type { kicadGlyphRegions, kicadKnockoutRegions } from "./kicadGlyphRegions";
 
 /** 同一字面、字号和排版锚点下共用的墨迹度量。 */
 export type InkGroup = Array<{
@@ -11,6 +11,8 @@ export type GerbvTextOptions = {
   height: number;
   charWidth: number;
   strokeWidth: number;
+  /** KiCad 反白笔画字的排版笔宽，挖空和边距仍使用限宽后的 strokeWidth。 */
+  layoutStrokeWidth?: number;
   align: "left" | "center" | "right";
   valign: "baseline" | "bottom" | "center" | "top";
   angle: number;
@@ -62,6 +64,8 @@ export type GerbvTextOptions = {
   ttfOutlineEngine?: "auto" | "freetype" | "coretext" | "bitmap" | "opentype";
   useFreeTypeHinting?: boolean;
   kicadGlyphRegions?: typeof kicadGlyphRegions;
+  /** 反白文字须一次提交整个外框和按字分组的笔画。 */
+  kicadKnockoutRegions?: typeof kicadKnockoutRegions;
   ttfHoleFill?: "lpc" | "nolpc" | "evenodd";
   /**
    * Altium Stroke 大框注释内缩/填行距（AD003 CURRENT/Spy）。

@@ -103,6 +103,8 @@ export interface AllegroPadLayer {
   /** 完整的局部热符号链。仅在所属负片岛已核实后写成该引脚的开窗。 */
   thermal?: { key: number; rings: AllegroPt[][]; x: number; y: number; mirrored?: boolean };
   thermalConnected?: boolean;
+  /** Native16 热槽完整且七个字均为空。符号链解析失败不等于空槽。 */
+  emptyThermalSlot?: boolean;
   /** 普通盘槽明确引用同层且已验证的符号定义。 */
   regularFlashName?: string;
   /** 负片同网连接按制片警告使用普通长圆盘。 */
