@@ -784,6 +784,33 @@ def normalize_curves(data, pcb, design):
     return visit(data, b'kicad_pcb', b'gr_curve')
 
 
+def mask_island_faces(name, polygons):
+    # The shapes now carry the plotted area. An ordinary gr_poly would
+    # acquire the drawing stroke and ERROR_OUTSIDE a second time. Use
+    # standard non-copper zone geometry, one island with its own holes.
+    faces = []
+
+    def coords(chain):
+        points = (chain.CPoint(j) for j in range(chain.PointCount()))
+        return ' '.join(f'(xy {mm(p.x)} {mm(p.y)})' for p in points)
+
+    for index in range(polygons.OutlineCount()):
+        island = polygons.UnitSet(index)
+        faces.append(f'\n(zone (layer "{name}") (hatch edge 0.5)'
+                     ' (filled_areas_thickness no) (fill yes)')
+        faces.append(f' (polygon (pts {coords(island.Outline(0))}))')
+        for hole in range(island.HoleCount(0)):
+            faces.append(f' (polygon (pts {coords(island.Hole(0, hole))}))')
+        island.Fracture()
+        if not island.OutlineCount():
+            raise ValueError(f"Empty mask artwork after fracture on {name}")
+        for sub in range(island.OutlineCount()):
+            faces.append(f' (filled_polygon (layer "{name}")'
+                         f' (pts {coords(island.Outline(sub))}))')
+        faces.append(')')
+    return faces
+
+
 def mask_artwork(data, pcb, design):
     """Convert mask artwork into board-coordinate faces on the private import copy.
 
@@ -857,7 +884,12 @@ def mask_artwork(data, pcb, design):
         for item in items:
             for target, delta in ((exact, 0), (expanded, half)):
                 if isinstance(item, pcb.PCB_TEXT):
-                    item.TransformTextToPolySet(target, delta, error, pcb.ERROR_OUTSIDE)
+                    # GenerateLayerPoly disables arc radius correction. SWIG
+                    # has no such guard. ERROR_INSIDE gives the same stroke
+                    # caps, but PCB_TEXT adds maxError to the clearance
+                    # separately for ordinary (non-knockout) text.
+                    clearance = delta if item.IsKnockout() else delta + error
+                    item.TransformTextToPolySet(target, clearance, error, pcb.ERROR_INSIDE)
                 else:
                     item.TransformShapeToPolySet(target, layer, delta, error, pcb.ERROR_OUTSIDE)
 
@@ -866,16 +898,7 @@ def mask_artwork(data, pcb, design):
         expanded.Simplify()
         expanded.Deflate(half, pcb.CORNER_STRATEGY_CHAMFER_ALL_CORNERS, error)
         expanded.BooleanAdd(exact)
-        expanded.Fracture()
-        # One standard polygon per island. Fracture links the holes to their
-        # own outer ring so the area writers can restore the contour hierarchy.
-        name = pcb.LSET.Name(layer)
-        for index in range(expanded.OutlineCount()):
-            chain = expanded.Outline(index)
-            points = (chain.CPoint(j) for j in range(chain.PointCount()))
-            coords = ' '.join(f'(xy {mm(p.x)} {mm(p.y)})' for p in points)
-            faces.append(f'\n(gr_poly (pts {coords}) (stroke (width 0) (type solid))'
-                         f' (fill yes) (layer "{name}"))')
+        faces.extend(mask_island_faces(pcb.LSET.Name(layer), expanded))
     pos = stripped.rindex(b')')
     return stripped[:pos] + ''.join(faces).encode('utf-8') + stripped[pos:]
 

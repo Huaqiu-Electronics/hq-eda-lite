@@ -232,6 +232,9 @@ class MaskArtwork(unittest.TestCase):
             def GetLayer(self):
                 return 2
 
+            def IsKnockout(self):
+                return knockout
+
             def TransformTextToPolySet(self, target, delta, error, side):
                 calls.append(('text', delta, error, side))
 
@@ -246,23 +249,39 @@ class MaskArtwork(unittest.TestCase):
                 self.exact = exact
                 calls.append('restore')
 
+            def UnitSet(self, index):
+                island = Faces()
+                island.index = index
+                island.fractured = False
+                return island
+
             def Fracture(self):
                 calls.append('fracture')
+                self.fractured = True
 
             def OutlineCount(self):
-                return 2
+                return 1 if hasattr(self, 'index') else 2
+
+            def HoleCount(self, index):
+                return 0 if self.index else 1
+
+            def Hole(self, index, hole):
+                return self.chain([(4, 4), (4, 8), (8, 8), (8, 4)])
 
             def Outline(self, index):
-                # First island contains a hole linked by a reciprocal edge.
-                pts = [(0, 0), (20, 0), (20, 20), (0, 20), (0, 0),
-                       (4, 4), (4, 8), (8, 8), (8, 4), (4, 4)]
-                if index:
+                pts = [(0, 0), (20, 0), (20, 20), (0, 20)]
+                if self.index:
                     pts = [(30, 0), (40, 0), (40, 10)]
+                elif self.fractured:
+                    pts.extend([(0, 0), (4, 4), (4, 8), (8, 8), (8, 4), (4, 4)])
+                return self.chain(pts)
+
+            def chain(self, pts):
                 return SimpleNamespace(PointCount=lambda: len(pts),
                                        CPoint=lambda j: SimpleNamespace(x=pts[j][0], y=pts[j][1]))
 
         pcb = SimpleNamespace(F_Mask=1, B_Mask=2, PCB_SHAPE=Shape, PCB_TEXT=Text,
-                              SHAPE_T_POLY=8, ERROR_OUTSIDE=1, SHAPE_POLY_SET=Faces,
+                              SHAPE_T_POLY=8, ERROR_INSIDE=0, ERROR_OUTSIDE=1, SHAPE_POLY_SET=Faces,
                               CORNER_STRATEGY_CHAMFER_ALL_CORNERS=3,
                               LSET=SimpleNamespace(Name=lambda layer: 'F.Mask' if layer == 1 else 'B.Mask'))
         settings = SimpleNamespace(m_SolderMaskMinWidth=100001, m_MaxError=2300)
@@ -273,16 +292,28 @@ class MaskArtwork(unittest.TestCase):
         data = HEADER + keep + (f'(footprint "part" (fp_poly (stroke (width 0)) (fill yes)'
                                 f' (layer "F.Mask") (uuid "{A}")))'
                                 f'(gr_text "mask" (layer "B.Mask") (uuid "{B}")))').encode()
+        knockout = False
         result = module['mask_artwork'](data, pcb, board)
         self.assertIn(keep, result)
         self.assertNotIn(b'(fp_poly', result)
         self.assertNotIn(b'(gr_text', result)
-        self.assertEqual(result.count(b'(layer "F.Mask")'), 2)
-        self.assertEqual(result.count(b'(layer "B.Mask")'), 2)
-        self.assertEqual(result.count(b'(xy 0.000004 0.000004)'), 4)
-        merge = ['union', ('deflate', 49999, 3, 2300), 'restore', 'fracture']
+        self.assertEqual(result.count(b'(gr_poly '), 1)  # unchanged copper
+        for layer in (b'F.Mask', b'B.Mask'):
+            tag = b'(layer "' + layer + b'")'
+            self.assertEqual(result.count(b'(zone ' + tag), 2)
+            self.assertEqual(result.count(b'(filled_polygon ' + tag), 2)
+        self.assertEqual(result.count(b'(filled_areas_thickness no)'), 4)
+        self.assertEqual(result.count(b'(polygon (pts '), 6)
+        self.assertEqual(result.count(b'(xy 0.000004 0.000004)'), 6)
+        merge = ['union', ('deflate', 49999, 3, 2300), 'restore', 'fracture', 'fracture']
         self.assertEqual(calls, [('shape', 1, 0, 2300, 1), ('shape', 1, 49999, 2300, 1)] + merge +
-                         [('text', 0, 2300, 1), ('text', 49999, 2300, 1)] + merge)
+                         [('text', 2300, 2300, 0), ('text', 52299, 2300, 0)] + merge)
+
+        knockout = True
+        calls.clear()
+        module['mask_artwork'](data, pcb, board)
+        self.assertEqual([c for c in calls if c[0] == 'text'],
+                         [('text', 0, 2300, 0), ('text', 49999, 2300, 0)])
 
 
 class CacheReplacement(unittest.TestCase):
