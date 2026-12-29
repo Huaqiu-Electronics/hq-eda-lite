@@ -2035,12 +2035,14 @@ class LiteServer {
         const before = hash();
         mark("hashBefore");
         const timingMs = { prepare: 0, repour: 0, publish: 0 };
+        let related: string[] = [];
         try {
           const results = await documents.computeEdit(source, db => {
             const start = performance.now();
             const ids = body?.scope === "all" ? batch.list(db).map(row => String(row.id)) :
               multi ? body?.pourIds : [body?.pourId];
             const input = batch.prepare(db, ids as string[], body?.minWidthMm, body);
+            related = input.related;
             timingMs.prepare = performance.now() - start;
             mark("prepare");
             return input;
@@ -2061,7 +2063,8 @@ class LiteServer {
             mark("publish");
             return output;
           }, mark);
-          return multi ? { results, completed: results.length, timingMs } : { ...results[0], timingMs };
+          const summary = { completed: results.length, related, timingMs };
+          return multi ? { results, ...summary } : { ...results.find(r => r.pourId === body.pourId), ...summary };
         } catch (error) {
           if (error instanceof Error && !("status" in error)) throw boardError(409, error.message);
           throw error;

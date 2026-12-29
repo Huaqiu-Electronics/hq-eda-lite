@@ -30,6 +30,10 @@ Page({
       this.updateSelection(this.data.zones, scope);
     },
 
+    onMinCopperSideChange(event) {
+      this.data.minCopperSideText = event.detail.value;
+    },
+
     onMinWidthChange(event) {
       // 提交前同步输入值，失焦时保留同一次点击的执行按钮。
       this.data.minWidthText = event.detail.value;
@@ -62,6 +66,14 @@ Page({
       const { zones, scope, minWidthText, applyDisabled } = this.data;
       if (applyDisabled) return;
       const body = scope === "all" ? { scope } : { pourIds: zones.filter(zone => zone.checked).map(zone => zone.id) };
+      const side = String(this.data.minCopperSideText ?? "").trim();
+      if (side) {
+        if (!(Number(side) >= 0 && Number(side) <= 94.906265)) {
+          this.setData({ statusHint: this.data.invalidSideLabel });
+          return;
+        }
+        body.minCopperSideMm = Number(side);
+      }
       const text = String(minWidthText ?? "").trim();
       if (text !== "") {
         const width = Number(text);
@@ -92,7 +104,9 @@ Page({
       this.updateSelection(zones, scope, { busy: true, statusHint: this.data.runningLabel });
       try {
         const result = await this.hqa.repour(body);
-        this.setData({ statusHint: this.data.doneLabel.replace("{count}", String(result.completed)) });
+        const related = result.related?.length ?? 0;
+        this.setData({ statusHint: this.data.doneLabel.replace("{count}", String(result.completed)) +
+          (related ? " " + this.data.relatedLabel.replace("{count}", String(related)) : "") });
       } catch (error) {
         this.setData({ statusHint: String(error?.message || error) });
       } finally {

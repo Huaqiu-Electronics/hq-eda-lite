@@ -1,7 +1,7 @@
 import { boardError, dbu } from "../../board/boardEdit";
 import { readThermalRules } from "./thermalRules";
 
-export type CornerOptions = { smooth_mode?: unknown; smooth_radius_mm?: unknown;
+export type CornerOptions = { minCopperSideMm?: unknown; smooth_mode?: unknown; smooth_radius_mm?: unknown;
   sharp_radius?: unknown; sharp_radius_mm?: unknown };
 
 export type CopperRules = {
@@ -18,6 +18,7 @@ export type CopperRules = {
   thermal?: ReturnType<typeof readThermalRules>;
   islandMinArea?: number;
   minPolygonArea?: number;
+  minCopperArea?: number;
   fixed: boolean;
   priority: number;
   order: number;
@@ -28,7 +29,7 @@ export type CopperRules = {
 /** 对齐 CopperPattern / CopperSourceTag 的当前原生后端支持边界。 */
 export class CopperOptions {
   /** 返回 DBU² 阈值，0 表示全删未连接岛，undefined 表示保留全部。 */
-  private islandRule(values: Record<string, any>) {
+  islandRule(values: Record<string, any>) {
     const policy = String(values.island_policy ?? "").trim().toLowerCase();
     if (!["", "keep_all", "remove_small", "remove_unconnected", "remove_detached"].includes(policy))
       throw boardError(409, "island_policy 必须是 keep_all、remove_small 或 remove_unconnected");
@@ -77,7 +78,12 @@ export class CopperOptions {
       const minWidth = this.length(minWidthMm, true);
       parsed = { ...parsed, min_width: minWidth, min_width_mm: minWidth / 1000000 };
     }
-    if (minWidthMm !== undefined || edits.length) {
+    if (overrides?.minCopperSideMm !== undefined) {
+      const side = this.length(overrides.minCopperSideMm, true);
+      if (!Number.isSafeInteger(side * side)) throw boardError(400, "删除过小铜皮的边长平方超出安全整数范围");
+      parsed = { ...parsed, min_copper_area: side * side };
+    }
+    if (minWidthMm !== undefined || edits.length || overrides?.minCopperSideMm !== undefined) {
       if (raw.fill_options_json != null) raw = { ...raw, fill_options_json: JSON.stringify(parsed) };
       else if (raw.fill_options != null) raw = { ...raw, fill_options: parsed };
       else raw = parsed;
@@ -139,9 +145,13 @@ export class CopperOptions {
     const thermal = validate && avoid && !fixed && mode !== 0 ? readThermalRules(values, connection) : undefined;
     const islandMinArea = validate && !fixed && mode !== 0 ? this.islandRule(values) : undefined;
     const minPolygonArea = validate && !fixed && mode !== 0 ? values.min_polygon_area_dbu2 : undefined;
+    // V5 主体面积在生成热桥前判断，AD 外环面积仍沿用自己的过滤阶段。
+    const minCopperArea = validate && !fixed && mode !== 0 ? values.min_copper_area : undefined;
+    if (minCopperArea !== undefined && (!Number.isSafeInteger(minCopperArea) || minCopperArea < 0))
+      throw boardError(409, "min_copper_area 必须是非负整数，单位平方 DBU");
     if (minPolygonArea !== undefined && (!Number.isSafeInteger(minPolygonArea) || minPolygonArea <= 0))
       throw boardError(409, "铜区外环面积下限无效");
     return { raw, values, mode, minWidth, clearance, avoid, connection, thermal, islandMinArea, minPolygonArea, fixed, priority, order,
-      priorityGeometry, ...corners };
+      priorityGeometry, minCopperArea, ...corners };
   }
 }

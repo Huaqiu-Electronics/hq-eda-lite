@@ -25,7 +25,7 @@
   </div>
   <div class="section-title">{{ copperTitle }}</div>
   <label class="option-row"><span class="option-label">{{ removeSmallLabel }}</span>
-    <input class="num-input" type="text" value="0.600" aria-label="{{ removeSmallLabel }}" disabled/>
+    <input class="num-input" type="number" min="0" step="any" hq-model="minCopperSideText" placeholder="{{ minWidthPlaceholder }}" disabled="{{ busy }}" aria-label="{{ removeSmallLabel }}" on-change="onMinCopperSideChange"/>
   </label>
   <label class="option-row"><span class="option-label">{{ minWidthLabel }}</span>
     <input class="num-input" type="number" hq-model="minWidthText" placeholder="{{ minWidthPlaceholder }}" disabled="{{ busy }}" aria-label="{{ minWidthLabel }}" on-change="onMinWidthChange"/>

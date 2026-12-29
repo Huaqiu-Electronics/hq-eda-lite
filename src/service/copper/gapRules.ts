@@ -127,7 +127,38 @@ export function nativeKeepoutGap(db: DatabaseSync, net: number, layer: number, o
 /** 显式铜区值优先；异网间距与 DRC 共用对象规则服务。 */
 export function spacingResolver(db: DatabaseSync, net: number, layer: number, override?: number,
   values?: Record<string, unknown>, reads?: ReturnType<typeof createSpacingReads>) {
-  if (override != null) return () => ({ ruleName: "explicit", clearanceDbu: override, baseClearanceDbu: override });
+  if (override != null) {
+    const explicit = { ruleName: "explicit", clearanceDbu: override, baseClearanceDbu: override };
+    // KiCad 的显式值只覆盖本区一侧，另一网络仍可通过网类或工程默认要求更大间距。
+    if (!values?.source_kicad || typeof values.source_kicad !== "object" || Array.isArray(values.source_kicad) ||
+        !db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='designrule_space'").get())
+      return () => explicit;
+    const { rules } = reads ?? createSpacingReads(db);
+    const names = new Map<number, string>();
+    const cells = new Map<string, number>();
+    const query = db.prepare(`SELECT space FROM designrule_space WHERE layer=? AND rulename=?
+      AND ((object1=? AND object2=?) OR (object1=? AND object2=?))`);
+    return (objectType: number, other: number, label: string) => {
+      if (other <= 0 || other === net) return explicit;
+      if (!names.has(other)) names.set(other, rules.getInheritedCopperSpaceRule(other));
+      const name = names.get(other), copper = DesignRuleObjectType.eCopper;
+      if (!name) return explicit;
+      const key = objectType + ":" + name;
+      if (!cells.has(key)) {
+        let gap = -1;
+        for (const row of query.all(layer, name, objectType, copper, copper, objectType)) {
+          const mm = Number(row.space);
+          if (row.space == null || row.space === "" || !Number.isFinite(mm) || mm < 0 ||
+              mm > 2147.483647 || (gap >= 0 && gap !== dbu(mm)))
+            throw boardError(409, `${label} 的异网铜间距无效或冲突：${name}`);
+          gap = dbu(mm);
+        }
+        cells.set(key, gap);
+      }
+      const gap = cells.get(key);
+      return gap > override ? { ruleName: name, clearanceDbu: gap, baseClearanceDbu: gap } : explicit;
+    };
+  }
   checkAllegroAreas(readCopperRuleRoot(db)?.source_allegro, layer);
   const extras = readAllegroGapExtras(values?.source_allegro_rules as Record<string, unknown> | undefined);
   const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row => row.name));

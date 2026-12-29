@@ -63,11 +63,12 @@ export class CopperFillSvc {
     plan.ruleSnapshot = { values: structuredClone(rules.values), mode: rules.mode,
       minWidth: rules.minWidth, clearance: rules.clearance, avoid: rules.avoid,
       connection: rules.connection, thermal: structuredClone(rules.thermal),
-      islandMinArea: rules.islandMinArea, minPolygonArea: rules.minPolygonArea,
+      islandMinArea: rules.islandMinArea, minPolygonArea: rules.minPolygonArea, minCopperArea: rules.minCopperArea,
       fixed: rules.fixed, priority: rules.priority, order: rules.order,
       priorityGeometry: rules.priorityGeometry };
     if (net > 0) plan.islandMinArea = rules.islandMinArea;
     plan.minPolygonArea = rules.minPolygonArea;
+    plan.minCopperArea = rules.minCopperArea;
     plan.altium = source.slot.origin === "altium";
     plan.altiumRemoveNecks = rules.values.altium_remove_necks === true;
     const result: CopperPrepared = { id, revision: Number(source.slot.source_rev), layer, net, rules, plan, higher: [], prepareTiming: timing };
@@ -146,6 +147,11 @@ export class CopperFillSvc {
     // 兼容现有孤岛计算；正式对象快照保留身份，不再独立重建第二套几何。
     if (net > 0) plan.anchors = plan.contacts.filter(item => item.connection.pattern === "full")
       .flatMap(item => item.body);
+    for (const dot of input.trackDisks) {
+      const disk = this.geometry.circularObstacle(dot.x, dot.y, dot.diameter, dot.clearanceDbu);
+      if (net > 0 && dot.netId === net) plan.anchors!.push(...disk.curves);
+      else plan.obstacles.push({ ...disk, baseClearance: dot.baseClearanceDbu });
+    }
     // 固定铜块使用本层铜对铜规则。只有明确同网才可连接，无网铜区仍须避让。
     if (input.fixedFills.length) {
       const spacing = spacingResolver(db, net, layer, rules.clearance, rules.values, inputCache?.spacingReads);
@@ -208,7 +214,7 @@ export class CopperFillSvc {
       });
     }
   }
-  before(a: CopperPrepared, b: CopperPrepared) {
+  before(a: Pick<CopperPrepared, "id" | "net" | "rules">, b: Pick<CopperPrepared, "id" | "net" | "rules">) {
     // 显式次序供导入器映射源决胜键，最终主键只为没有源次序的对象稳定排序。
     if ((a.net > 0) !== (b.net > 0)) return a.net > 0;
     if (a.rules.priority !== b.rules.priority) return a.rules.priority > b.rules.priority;
@@ -245,6 +251,9 @@ export class CopperFillSvc {
       if (!rules.fixed && !this.before(candidate, target)) continue;
       const base = (this.reads ? this.reads.base(id) : new CopperSource().read(db, id)).curves;
       const { clearanceDbu: clearance, baseClearanceDbu: baseClearance } = spacing(DesignRuleObjectType.eCopper, net, `铜区 ${id}`);
+      // 远处高区不参与本区避让，也不要求它在局部重铺前已有 ACTUAL。
+      if (!base.some(a => target.plan.base.some(b =>
+        math.overlap(math.ringBox(a.outer), math.ringBox(b.outer), clearance)))) continue;
       // 固定铜的 BASE 本身就是实际铜形，不依赖动态批次的完成结果。
       if (rules.fixed) target.plan.obstacles.push({ curves: base, clearance, baseClearance });
       else target.higher.push({ id, base, clearance, baseClearance, priorityGeometry: rules.priorityGeometry });

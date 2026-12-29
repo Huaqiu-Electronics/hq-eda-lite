@@ -15,6 +15,8 @@ import type { CurveRing } from "../src/geometry/curveTypes";
 import { ObjectService } from "../src/service/ObjectService";
 import { createSolidCopper, copperCreateOptions } from "../src/service/copper/create";
 import { CopperBatchReads } from "../src/service/copper/batchReads";
+import { cutBodyNecks } from "../src/board/copper/bodyNecks";
+import { ClipRegionBool } from "../src/geometry/clipRegionBool";
 import { createCopperInputCache, prepareCopperInput } from "../src/service/copper/input";
 
 const math = new CurveMath();
@@ -370,6 +372,91 @@ test("batch repour orders same-layer zones and requires current external higher 
     db.exec("UPDATE copper_pour_geometry SET source_rev=3 WHERE pour_id=21 AND geom_role='BASE'");
     assert.deepEqual(snapshot(db), stable);
   } finally { db.close(); }
+});
+
+test("local repour follows transitive clearance overlaps without copying option overrides", () => {
+  const db = database();
+  try {
+    zone(db, 21, box(0,0,2e6,2e6), {priority:4}, 1);
+    zone(db, 22, box(2.1e6,0,2e6,2e6), {priority:3}, 2);
+    zone(db, 23, box(4e6,0,2e6,2e6), {priority:2}, 3);
+    zone(db, 24, box(8e6,0,2e6,2e6), {}, 4);
+    zone(db, 25, box(), {}, 2, 1);
+    const batch = new CopperBatch();
+    const prepared = batch.prepare(db, ["21"], 0.15, {minCopperSideMm:0.5});
+    assert.deepEqual(prepared.related, ["22","23"]);
+    assert.deepEqual(prepared.sources.map(z => z.plan.minWidth), [150000,0,0]);
+    assert.deepEqual(prepared.sources.map(z => z.plan.minCopperArea), [250000000000,undefined,undefined]);
+    assert.deepEqual(batch.run(db, ["21"]).map(z => z.pourId), ["21","22","23"]);
+    db.exec("UPDATE copper_pour SET is_locked=1 WHERE id=23");
+    const stable = snapshot(db);
+    assert.throws(() => batch.run(db, ["21"]), /impact_locked: 23/);
+    assert.throws(() => batch.run(db, ["21", "22", "23", "24"]), /impact_locked: 23/);
+    assert.deepEqual(snapshot(db), stable);
+  } finally { db.close(); }
+});
+
+test("local repour skips holes, tangency, same net and unrelated layers", () => {
+  const db = database();
+  try {
+    zone(db, 21, box(), {priority:3}, 1);
+    db.prepare("INSERT INTO copper_pour_contour(id,region_id,contour_type,seq_no,is_closed,ring_data) VALUES(99,21,2,1,1,?)")
+      .run(new CopperRingCodec().encode(box(2e6,2e6,6e6,6e6).map(e=>e.a).reverse()));
+    zone(db, 22, box(3e6,3e6,2e6,2e6), {}, 2);
+    zone(db, 23, box(10.2e6,0,1e6,1e6), {}, 3);
+    zone(db, 24, box(), {}, 1);
+    zone(db, 25, box(), {}, 2, 1);
+    assert.deepEqual(new CopperBatch().prepare(db, ["21"]).related, []);
+  } finally { db.close(); }
+});
+
+test("V5 minimum copper area acts on the outer body and accepts an explicit zero", () => {
+  const db = database();
+  try {
+    zone(db, 21, box(0,0,1e6,1e6), {min_copper_area:2e12}, 0);
+    const batch = new CopperBatch();
+    const first = batch.run(db, ["21"])[0];
+    assert.equal(first.islands, 0);
+    assert.deepEqual(first.report["body_filter"], { before: 1, removed: 1 });
+    assert.equal(first.report["empty_cause"], "rule_removed");
+    const {sources} = batch.prepare(db, ["21"], undefined, {minCopperSideMm:0});
+    assert.equal(sources[0].rules.values.min_copper_area, 0);
+    const output = new CopperFillSvc().fill(sources[0]);
+    assert.equal(output.curves.length, 1);
+    batch.publish(db, sources, new Map([["21", output]]));
+    assert.equal(batch.prepare(db, ["21"]).sources[0].plan.minCopperArea, 0);
+    assert.equal(actual(db, 21).curves.length, 1);
+    assert.throws(() => batch.prepare(db, ["21"], undefined, {minCopperSideMm:-1}));
+  } finally { db.close(); }
+});
+
+test("body area preserves holes and remains independent of the AD minimum polygon area", () => {
+  const db = database();
+  try {
+    zone(db, 21, box(), {min_copper_area: 90e12}, 0);
+    db.prepare("INSERT INTO copper_pour_contour(id,region_id,contour_type,seq_no,is_closed,ring_data) VALUES(99,21,2,1,1,?)")
+      .run(new CopperRingCodec().encode(box(2e6,2e6,6e6,6e6).map(e=>e.a).reverse()));
+    const batch = new CopperBatch();
+    const base = () => new CopperSource().read(db, "21").curves;
+    const original = base();
+    assert.equal(batch.run(db, ["21"])[0].holes, 1);
+    db.exec("UPDATE copper_pour SET raw_geom_json=json_set(raw_geom_json,'$.min_polygon_area_dbu2',110000000000000)");
+    assert.equal(batch.run(db, ["21"])[0].islands, 0);
+    assert.deepEqual(base(), original);
+  } finally { db.close(); }
+});
+
+test("V5 body cut only splits facing edges strictly closer than 20 DBU", () => {
+  const shape = (w: number) => [{ holes: [], outer: math.lines([[0,0],[2000,0],[2000,1000],[3000,1000],
+    [3000,500],[4000,500],[4000,1500],[3000,1500],[3000,1000+w],[2000,1000+w],[2000,2000],[0,2000]]
+    .map(([x,y]) => ({x,y}))) }];
+  const clip = new ClipRegionBool();
+  for (const w of [6, 18, 19, 20, 21]) {
+    const source = shape(w), result = cutBodyNecks(source, clip);
+    assert.equal(result.length, w < 20 ? 2 : 1, String(w));
+    assert.equal(source[0].outer.length, 12);
+    if (w >= 20) assert.strictEqual(result, source);
+  }
 });
 
 test("batch publication rolls back all targets on SQL failure and invalid source rules", () => {

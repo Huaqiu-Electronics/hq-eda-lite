@@ -11,6 +11,7 @@ import { CopperFillSvc } from "../src/service/copper/fillService";
 import { computeCopperLayers } from "../src/service/copper/layerParallel";
 import { CopperSource } from "../src/service/copper/source";
 import { packCopperTrackPaths } from "../src/service/copper/trackPaths";
+import { runDrcDiffNet } from "../src/service/drc/DrcDiffCheck";
 
 /** 用正式表直接造工程输入，测试不依赖转换或显示。 */
 function board(t: TestContext) {
@@ -30,6 +31,93 @@ function board(t: TestContext) {
   ]));
   return db;
 }
+
+test("global graphic keepouts retain arcs, hollow circles and line width across copper layers", async t => {
+  const db = board(t);
+  await ClipperRuntime.load();
+  db.exec(`INSERT INTO graphic_path(id,layer_id,source_shape_type,line_width_mm,origin_x_mm,origin_y_mm,width_mm,height_mm,usage_raw)
+    VALUES(71,5000,2,200000,0,0,0,0,''),(72,5001,3,200000,0,0,0,0,''),
+      (73,5999,4,200000,9000000,9000000,3000001,3000001,''),
+      (74,0,2,200000,0,0,0,0,'DIVIDE_LINE'),(75,5000,2,200000,0,0,0,0,'');
+    INSERT INTO graphic_path_segment(id,graphic_path_id,x1_mm,y1_mm,x2_mm,y2_mm,segment_type,cx_mm,cy_mm,radius_mm)
+    VALUES(81,71,2000000,-1000000,2000000,13000000,1,0,0,0),
+      (82,72,7000000,4000000,3000000,4000000,2,5000000,4000000,2000000),
+      (84,74,6000000,8000000,6000000,11000000,1,0,0,0);
+    INSERT INTO object_node(id,object_id,parent_node_id) VALUES (203,75,201);
+    INSERT INTO trace_segment(id,layer_id,x1_mm,y1_mm,x2_mm,y2_mm,width_mm,raw_geom_json)
+      VALUES(61,5000,8000000,2000000,10000000,2000000,200000,'{"netId":"1"}')`);
+  const batch = new CopperBatch(), math = new CurveMath();
+  const {sources, completed} = batch.prepare(db, ["21", "22"]);
+  const circle = sources[0].plan.tracks.find(t => t.edge.radius === 1500000.5);
+  assert.equal(circle?.edge.a.x, 10500001);
+  const outputs = await computeCopperLayers(sources, completed);
+  for (const id of ["21", "22"]) {
+    const at = (x: number, y: number) => math.contains(outputs.get(id)!.curves, {x:x*1e6, y:y*1e6});
+    assert.ok(!at(2.25, 3) && at(2.4, 3));
+    assert.ok(!at(5, 6) && at(5, 4) && at(5, 2));
+    assert.ok(!at(10.5, 9) && at(9, 9));
+    assert.ok(!at(9, 2), "keepout ignores the source net");
+    assert.equal(at(6, 9), id === "22");
+    assert.ok(at(6.15, 9), "divider uses its width without extra clearance");
+  }
+  db.exec("UPDATE object_node SET parent_node_id=0 WHERE object_id=75");
+  assert.throws(() => batch.run(db, ["21"]), /missing_segments/);
+});
+
+test("positive-width dots act as foreign disks or same-net island anchors", async t => {
+  const db = board(t);
+  await ClipperRuntime.load();
+  db.exec(`INSERT INTO trace_segment(id,layer_id,x1_mm,y1_mm,x2_mm,y2_mm,width_mm,raw_geom_json)
+    VALUES (60,0,4000000,4000000,4000000,4000000,400001,'{"netId":"2"}'),
+           (61,0,8000000,4000000,8000000,4000000,200000,'{"netId":"1"}');
+    UPDATE copper_pour SET raw_geom_json='{"clearance":200000,"island_policy":"remove_unconnected"}' WHERE id=21`);
+  const fill = new CopperFillSvc(), math = new CurveMath();
+  const {curves} = fill.preview(db, "21");
+  assert.equal(curves.length, 1);
+  assert.equal(curves[0].holes.length, 1);
+  assert.ok(!math.contains(curves, {x:4390000, y:4000000}));
+  assert.ok(math.contains(curves, {x:4420000, y:4000000}));
+  db.exec("UPDATE trace_segment SET layer_id=1 WHERE id=61");
+  assert.equal(fill.preview(db, "21").curves.length, 0);
+});
+
+test("KiCad explicit clearance keeps the opposing net's larger rule and passes DRC", async t => {
+  const db = board(t);
+  await ClipperRuntime.load();
+  db.exec(`UPDATE constraint_net SET diffnetspace='high' WHERE id=2;
+    INSERT INTO designrule_space(id,object1,object2,space,layer,rulename) VALUES (1,1,2,0.5,0,'high');
+    INSERT INTO trace_segment(id,layer_id,x1_mm,y1_mm,x2_mm,y2_mm,width_mm,raw_geom_json)
+    VALUES(61,0,3000000,5000000,7000000,5000000,200000,'{"netId":"2"}')`);
+  for (const clearance of [200000, 600000]) {
+    db.prepare("UPDATE copper_pour SET raw_geom_json=? WHERE id=21")
+      .run(JSON.stringify({ source_kicad: {}, clearance, min_width:0 }));
+    new CopperBatch().run(db, ["21"]);
+    const hole = new CopperSource().read(db, "21", "ACTUAL").curves[0].holes[0];
+    const edge = hole.find(e => Math.min(e.a.x,e.b.x) <= 5e6 && Math.max(e.a.x,e.b.x) >= 5e6)!;
+    assert.equal(Math.abs(edge.a.y - 5e6) - 100000, Math.max(clearance, 500000) + 6032);
+    assert.equal(runDrcDiffNet(db).rows.length, 0);
+  }
+  db.exec(`UPDATE copper_pour SET raw_geom_json='{"clearance":200000}' WHERE id=21`);
+  assert.equal(new CopperFillSvc().prepare(db, "21").plan.tracks[0].radius, 300000);
+});
+
+test("KiCad clearance inherits only the opposing network's layer and object class, with conflict checks", async t => {
+  const db = board(t);
+  await ClipperRuntime.load();
+  db.exec(`UPDATE copper_pour SET raw_geom_json='{"source_kicad":{},"avoid_mm":0.2}' WHERE id=21;
+    UPDATE constraint_net SET diffnetspace='default', netclass='power' WHERE id=2;
+    INSERT INTO constraint_net_class(id,name,diffnetspace) VALUES (1,'power','high');
+    INSERT INTO designrule_space(id,object1,object2,space,layer,rulename) VALUES
+      (1,2,1,0.5,0,'high'),(2,1,2,0.7,1,'high'),(3,2,2,0.9,0,'high');
+    INSERT INTO trace_segment(id,layer_id,x1_mm,y1_mm,x2_mm,y2_mm,width_mm,raw_geom_json)
+      VALUES(61,0,3000000,5000000,7000000,5000000,200000,'{"netId":"2"}')`);
+  const radius = () => new CopperFillSvc().prepare(db, "21").plan.tracks[0].radius;
+  assert.equal(radius(), 600000);
+  db.exec("INSERT INTO designrule_space(id,object1,object2,space,layer,rulename) VALUES(4,1,2,0.4,0,'high')");
+  assert.throws(radius, /间距无效或冲突/);
+  db.exec("DROP TABLE designrule_space");
+  assert.equal(radius(), 300000);
+});
 
 test("V5 keepoutRect cuts copper only on its numeric layer, with the zone gap and explicit holes", async t => {
   const db = board(t);

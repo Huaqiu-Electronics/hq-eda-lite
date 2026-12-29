@@ -152,7 +152,7 @@ test("V5 compact BASE rings produce the same solid copper as line segments", () 
   }
 });
 
-test("V5-aligned input skips a zero-length track without failing repour", async () => {
+test("V5-aligned input accepts a positive-width zero-length track during repour", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lite-copper-worker-failure-"));
   const file = path.join(dir, "board.hqpcbx");
   fs.copyFileSync("samples/copper_solid_compare.hqpcbx", file);
@@ -319,6 +319,22 @@ test("repour command writes ACTUAL to the draft, supports undo and saves a reope
     assert.equal(batch.status, 200, JSON.stringify(batch.result));
     assert.equal(batch.result.completed, 2);
     const cornerTarget = { pourId: created.result.pourId };
+    const lower = await post(createRoute, { layer: 1, netId: "0", outline: shape, minCopperSideMm: 0.25 });
+    assert.equal(lower.status, 200, JSON.stringify(lower.result));
+    const local = await post(route, { ...cornerTarget, minCopperSideMm: 0.5 });
+    assert.equal(local.status, 200, JSON.stringify(local.result));
+    assert.equal(local.result.pourId, cornerTarget.pourId);
+    assert.equal(local.result.completed, 2);
+    assert.deepEqual(local.result.related, [lower.result.pourId]);
+    const floor = (pourId: string) => sessions.documents.readDatabase(file, db => JSON.parse(String(db.prepare(
+      "SELECT raw_geom_json FROM copper_pour WHERE id=?").get(pourId)?.raw_geom_json)).fill_options.min_copper_area);
+    assert.equal(floor(cornerTarget.pourId), 250000000000);
+    assert.equal(floor(lower.result.pourId), 62500000000);
+    assert.equal((await post(`/api/session/${session}/undo`)).status, 200);
+    assert.equal(floor(cornerTarget.pourId), undefined);
+    assert.equal(floor(lower.result.pourId), 62500000000);
+    assert.equal((await post(`/api/session/${session}/undo`)).status, 200);
+    assert.equal(countActual(), 2);
     assert.equal((await post(route, { ...cornerTarget, smooth_mode: "fillet", smooth_radius_mm: 0 })).status, 409);
     const smoothed = await post(route, { ...cornerTarget, smooth_mode: "chamfer", smooth_radius_mm: 0.4, sharp_radius_mm: 0.1 });
     assert.equal(smoothed.status, 200, JSON.stringify(smoothed.result));

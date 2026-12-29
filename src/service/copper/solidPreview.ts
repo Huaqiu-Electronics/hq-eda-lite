@@ -10,7 +10,9 @@ export function previewSolidCopperTracks(db: DatabaseSync, pourId: string) {
   const input = prepareCopperTrackInput(db, pourId), codec = new CopperCurveCodec();
   const geometry = new CopperGeometry();
   const result = geometry.run({
-    base: codec.regions(input.base), board: [], obstacles: [], minWidth: 0,
+    base: codec.regions(input.base), board: [], minWidth: 0,
+    obstacles: input.trackDisks.filter(dot => !input.netId || dot.netId !== input.netId)
+      .map(dot => geometry.circularObstacle(dot.x, dot.y, dot.diameter, dot.clearanceDbu)),
     tracks: packCopperTrackPaths(input.layer, input.trackObstacles.map(row =>
       ({ row, net: row.netId, sameNet: false }))).map(obstacleTrack),
   });

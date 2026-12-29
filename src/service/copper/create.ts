@@ -38,7 +38,7 @@ export function copperCreateOptions(db: DatabaseSync) {
 
 /** 在调用方的同一草稿事务中创建 BASE 并首次重铺。输入坐标和最小铜宽使用 mm。 */
 export function createSolidCopper(db: DatabaseSync, body: unknown) {
-  const input = body as { outline?: unknown; layer?: number; netId?: string; minWidthMm?: number;
+  const input = body as { outline?: unknown; layer?: number; netId?: string; minWidthMm?: number; minCopperSideMm?: number;
     smooth_mode?: string; smooth_radius_mm?: number; sharp_radius?: number; sharp_radius_mm?: number } | null;
   const outline = readOutline(input?.outline);
   const layer = input?.layer;

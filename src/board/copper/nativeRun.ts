@@ -1,4 +1,5 @@
 import { IsolationCheck } from "./isolationCheck";
+import { cutBodyNecks } from "./bodyNecks";
 import { packOffset, unpackOffset } from "./packedOffset";
 import { deflateRawSync } from "node:zlib";
 import { performance } from "node:perf_hooks";
@@ -85,6 +86,7 @@ export type CopperPlan = {
   islandMinArea?: number;
   /** AD 按独立外环过滤，与接网状态和失连岛净面积策略相互独立。 */
   minPolygonArea?: number;
+  minCopperArea?: number;
   thermals?: CopperThermal[];
 };
 
@@ -617,6 +619,14 @@ export class CopperNativeRun {
     const heatSafe = pads.length ? boolean.run("difference", heatSafeBase ?? safeBase, thermal.nearWindows(pads, plan.minWidth, heatBlockers, windows)) : [];
     // Full收敛后生成一次；BASE约束普通铜，高区ACTUAL还会在来源许可窗内恢复真实物理避让。
     thermalTiming.safe_domain_ms = performance.now() - safeStart;
+    // V5 按主体外环判定，不能用热桥补足不合格的小铜岛。
+    const areaFloor = plan.minCopperArea;
+    let bodyFilter: CopperReport["body_filter"];
+    if (areaFloor) {
+      const bodies = plan.minWidth ? current : cutBodyNecks(current, boolean);
+      current = bodies.filter(r => this.ringArea(r.outer) >= areaFloor);
+      bodyFilter = { before: bodies.length, removed: bodies.length - current.length };
+    }
     const generated = thermal.generate(pads, current, heatSafe, plan.minWidth, plan.limits,
       thermalTiming, thermalCounts);
     // 粗预算不足只触发从原始计划细化，不能把粗离散失败当作无桥证明。
@@ -723,6 +733,7 @@ export class CopperNativeRun {
       publication_source_reused: true, publication_rounding: false,
       min_width_dbu: plan.minWidth, quantization_dbu: 0, empty_cause: emptyCause,
       ordinary_publication: components.publication, thermal: generated.report, islands,
+      ...(bodyFilter && { body_filter: bodyFilter }),
       thermal_timing_ms: thermalTiming, thermal_counts: thermalCounts,
       thermal_refined: false, coarse_trial_ms: 0, thermal_isolation_before_opening: true, thermal_generation_passes: pads.length ? 1 : 0, island_filter_passes: filter ? 1 : 0,
       full_predicate_calls: full.calls, ...stages, elapsed_ms: performance.now() - start } };

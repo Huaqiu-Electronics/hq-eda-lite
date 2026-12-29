@@ -9,11 +9,15 @@ import type { PadShapeInput } from "../../board/copper/padShape";
 import { parseNetIdFromJson } from "../../board/trackGeometry";
 import { readBoardAreas } from "./areaInput";
 import { DesignRuleObjectType } from "../DesignRuleService";
-import { createSpacingReads, spacingResolver, thermalSpacingResolver } from "./gapRules";
+import { createSpacingReads, nativeKeepoutGap, spacingResolver, thermalSpacingResolver } from "./gapRules";
+import { graphicStrokes } from "./graphicStrokes";
 import { readViaThermalOverrides, resolveThermalOverride, type ThermalKind, type ThermalRule } from "./thermalRules";
 
 type GeometryRow = Record<string, unknown>;
-type TrackRow = {
+export type TrackRow = {
+  graphic?: boolean;
+  divider?: boolean;
+  pathGroup?: string;
   id: string;
   segment_type: number;
   x1_mm: number;
@@ -90,14 +94,16 @@ function validTrackArc(track: Omit<TrackRow, "net_id" | "raw_geom_json" | "effec
 function resolveTracks(rows: TrackRow[]) {
   return rows.flatMap(({ net_id, raw_geom_json, effective_layer, ...track }) => {
     const kind = Number(track.segment_type), width = Number(track.width_dbu);
-    // 对齐 V5 AvoidTrackLoad：零长度 Line、非法 Arc 及无宽段不进入连接或避让材料。
+    // 图形弧使用圆心，半圆的端点和圆心允许共线。正宽零长线在组装时转为圆盘。
     if (!(width > 0) || (kind !== 1 && kind !== 2) ||
-        (kind === 1 && Number(track.x1_mm) === Number(track.x2_mm) && Number(track.y1_mm) === Number(track.y2_mm)) ||
-        (kind === 2 && !validTrackArc(track))) return [];
-    const obstacleNet = ruleNet(ruleNet(net_id ?? 0) || parseNetIdFromJson(String(raw_geom_json ?? "")));
+        (kind === 2 && !track.graphic && !validTrackArc(track))) return [];
+    const global = Number(effective_layer) >= 5000 && Number(effective_layer) < 6000;
+    const obstacleNet = global || track.divider ? 0 : ruleNet(ruleNet(net_id ?? 0) || parseNetIdFromJson(String(raw_geom_json ?? "")));
     let pathGroup: unknown;
     try { pathGroup = JSON.parse(raw_geom_json)?.path_group; } catch {}
-    return [{ track: typeof pathGroup === "string" && pathGroup ? { ...track, pathGroup } : track, obstacleNet }];
+    const group = typeof pathGroup === "string" ? pathGroup : "";
+    const key = global ? `keepout:${effective_layer}:${group}` : group;
+    return [{ track: !track.graphic && key ? { ...track, pathGroup: key } : track, obstacleNet, global }];
   });
 }
 
@@ -133,17 +139,28 @@ export function prepareCopperTrackInput(db: DatabaseSync, pourId: string, option
     }
     readTracks(db, [...layers], tracksByLayer);
   }
-  if (options.avoid !== false && !resolvedTracks.has(layer)) resolvedTracks.set(layer, resolveTracks(tracksByLayer.get(layer)!));
+  if (options.avoid !== false && !resolvedTracks.has(layer))
+    resolvedTracks.set(layer, resolveTracks(tracksByLayer.get(layer)!));
   const tracks = options.avoid === false ? [] : resolvedTracks.get(layer)!;
   const trackAnchors: (ReturnType<typeof resolveTracks>[number]["track"] &
     { pathGroup?: string; clearanceDbu: number; baseClearanceDbu: number })[] = [];
   // 间距只在当前铜区的同一走线网络内共用，不跨层、跨铜区借用附加间距。
   const gaps = new Map<number, ReturnType<NonNullable<typeof spacing>>>();
-  const trackObstacles = tracks.flatMap(({ track, obstacleNet }) => {
-    let gap = gaps.get(obstacleNet);
+  let globalGap: number | undefined;
+  const trackDisks: { id: string; x: number; y: number; diameter: number; netId: number;
+    clearanceDbu: number; baseClearanceDbu: number }[] = [];
+  const trackObstacles = tracks.flatMap(({ track, obstacleNet, global }) => {
+    const fixed = track.divider ? 0 : global ? (globalGap ??= nativeKeepoutGap(db, net, layer, options.clearance, reads)) : undefined;
+    let gap = fixed === undefined ? gaps.get(obstacleNet)
+      : { ruleName: "keepout", clearanceDbu: fixed, baseClearanceDbu: fixed };
     if (!gap) {
       gap = spacing!(DesignRuleObjectType.eTrack, obstacleNet, `走线 ${track.id}`);
       gaps.set(obstacleNet, gap);
+    }
+    if (Number(track.segment_type) === 1 && track.x1_mm === track.x2_mm && track.y1_mm === track.y2_mm) {
+      trackDisks.push({ id: track.id, x: Number(track.x1_mm), y: Number(track.y1_mm),
+        diameter: 2 * Math.ceil(Number(track.width_dbu) / 2), netId: obstacleNet, ...gap });
+      return [];
     }
     if (net > 0 && net === obstacleNet) {
       trackAnchors.push({ ...track, ...gap });
@@ -153,7 +170,7 @@ export function prepareCopperTrackInput(db: DatabaseSync, pourId: string, option
   });
   return {
     pourId, layer, netId: net, sourceRevision: Number(geometry.source_rev),
-    rawOptions: String(pour.raw_geom_json ?? ""), base, trackObstacles, trackAnchors,
+    rawOptions: String(pour.raw_geom_json ?? ""), base, trackObstacles, trackAnchors, trackDisks,
   };
 }
 
@@ -172,10 +189,16 @@ function readTracks(db: DatabaseSync, layers: number[], cache: Map<number, Track
       LEFT JOIN object_node AS parent ON parent.id = n.parent_node_id
       LEFT JOIN trace_path AS p ON p.id = parent.object_id
       WHERE ${effective} IN (${group.map(() => "?").join(",")})
+        OR ${effective} BETWEEN 5000 AND 5999
       ORDER BY s.id
-    `).all(...group) as TrackRow[];
+    `).all(...group) as unknown as TrackRow[];
     for (const layer of group) cache.set(layer, []);
-    for (const row of rows) cache.get(Number(row.effective_layer))!.push(row);
+    for (const row of rows.concat(graphicStrokes(db, group))) {
+      const layer = Number(row.effective_layer);
+      if (layer >= 5000 && layer < 6000) {
+        for (const target of group) cache.get(target)!.push(row);
+      } else cache.get(layer)!.push(row);
+    }
   }
 }
 

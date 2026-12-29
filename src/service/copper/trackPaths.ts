@@ -54,7 +54,12 @@ export function packCopperTrackPaths(layer: number, parts: Part[], vias: ViaHint
     const rows = groups.get(key)!;
     const segments = rows.map(({ row }, i) => {
       let edge = edgeCache.get(row.id);
-      if (!edge) { edge = codec.edge(row, true); edgeCache.set(row.id, edge); }
+      if (!edge) {
+        // 图形段使用圆心；走线段的同名字段可能是弧上中点。
+        edge = row.graphic ? codec.edge({ ...row, x1: row.x1_mm, y1: row.y1_mm, x2: row.x2_mm,
+          y2: row.y2_mm, cx: row.cx_mm, cy: row.cy_mm, radius: row.radius_mm }) : codec.edge(row, true);
+        edgeCache.set(row.id, edge);
+      }
       for (const point of [edge.a, edge.b]) {
         const name = pointKey(point), linksAt = links.get(name);
         if (linksAt) linksAt.push(i);
