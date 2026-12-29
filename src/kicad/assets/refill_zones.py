@@ -519,8 +519,10 @@ def connection_items(data):
             yield tag, start, end, None
         elif tag in (b'footprint', b'module'):
             footprint = data[start:end]
-            parent = item_id(footprint, list(children(footprint, tag)))
-            for kind, a, b in children(footprint, tag):
+            fields = list(children(footprint, tag))
+            parent = (item_id(footprint, fields)
+                      if any(k in (b'uuid', b'tstamp') for k, _, _ in fields) else None)
+            for kind, a, b in fields:
                 if kind == b'pad':
                     yield kind, start + a, start + b, parent
 
@@ -529,8 +531,6 @@ def source_connection_key(kind, item, fields, parent):
     ident = item_id(item, fields)
     x, y = item_at_nm(item, fields)
     if kind == b'pad':
-        if parent is None:
-            raise ValueError("A pad needs a parent footprint")
         return kind, ident, parent, pad_number(item), x, y
     return kind, ident, x, y
 
@@ -538,6 +538,12 @@ def source_connection_key(kind, item, fields, parent):
 def replace_connections(data, connections):
     if not connections:
         return data
+    # A footprint may omit its UUID. KiCad assigns one on load, so a source
+    # pad can only be bound by its own complete, unambiguous identity here.
+    by_pad = {}
+    for key in connections:
+        if key[0] == b'pad':
+            by_pad.setdefault(key[:2] + key[3:], []).append(key)
     remaining = connections.copy()
     chunks = []
     cursor = 0
@@ -549,6 +555,13 @@ def replace_connections(data, connections):
         if not any(tag in (b'uuid', b'tstamp') for tag, _, _ in fields):
             continue
         key = source_connection_key(kind, item, fields, parent)
+        if kind == b'pad' and parent is None:
+            matches = by_pad.get(key[:2] + key[3:], [])
+            if len(matches) > 1:
+                raise ValueError(f"Ambiguous pad without footprint UUID {key}")
+            if not matches:
+                continue
+            key = matches[0]
         if key not in connections:
             continue
         caches = [(a, b) for tag, a, b in fields if tag == b'zone_layer_connections']
@@ -1002,7 +1015,9 @@ def main():
         settings = json.loads(board.with_suffix('.kicad_pro').read_text(encoding='utf-8-sig'))
         if not isinstance(settings, dict):
             raise ValueError('Expected a KiCad project object')
-    board.write_bytes(refill(board, settings))
+    data = refill(board, settings)
+    board.write_bytes(data)
+    print(f'Filled PCB SHA-256 {hashlib.sha256(data).hexdigest()}', file=sys.stderr, flush=True)
 
 
 if __name__ == '__main__':

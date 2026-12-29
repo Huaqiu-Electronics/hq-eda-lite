@@ -127,6 +127,16 @@ class ZoneConnections(unittest.TestCase):
         expect = data.replace(pad, pad.replace(stale, updates[b'pad', A, FP, '9', 1000, 2000])).replace(via, via[:-1] + new + b')')
         self.assertEqual(update(data, updates), expect)
         self.assertEqual(update(expect, updates), expect)
+        no_id = b'(uuid "' + str(FP).encode() + b'")'
+        self.assertEqual(update(data.replace(no_id, b''), updates), expect.replace(no_id, b''))
+        other = (b'pad', A, UUID(int=4), '9', 1000, 2000)
+        with self.assertRaisesRegex(ValueError, 'Ambiguous pad'):
+            update(data.replace(no_id, b''), {**updates, other: new})
+        with self.assertRaises(ValueError):
+            update(data.replace(no_id, no_id * 2), updates)
+        # Irrelevant footprints need no identity when only vias are being refreshed.
+        self.assertEqual(update(data.replace(no_id, b''), {(b'via', B, 3000, 4000): new}),
+                         data.replace(no_id, b'').replace(via, via[:-1] + new + b')'))
         for bad in (data.replace(pad, b''), data.replace(pad, pad * 2), data.replace(stale, stale * 2)):
             with self.assertRaises(ValueError):
                 update(bad, updates)
