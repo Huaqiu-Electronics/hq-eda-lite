@@ -35,6 +35,14 @@ Page({
       this.data.minWidthText = event.detail.value;
     },
 
+    onSmoothRadiusChange(event) {
+      this.data.smoothRadiusText = event.detail.value;
+    },
+
+    onSharpRadiusChange(event) {
+      this.data.sharpRadiusText = event.detail.value;
+    },
+
     onCanvasSelection() {
       const selected = new Set(this.hqa.selectedCopperIds());
       this.updateSelection(this.data.zones.map(zone => ({ ...zone, checked: selected.has(zone.id) })), this.data.scope);
@@ -62,6 +70,24 @@ Page({
           return;
         }
         body.minWidthMm = width;
+      }
+      const { smoothMode, smoothRadiusText, sharpRadiusText } = this.data;
+      if (smoothMode && smoothMode !== "keep") body.smooth_mode = smoothMode;
+      const smooth = String(smoothRadiusText ?? "").trim();
+      const sharp = String(sharpRadiusText ?? "").trim();
+      if (smooth && smoothMode !== "none") {
+        if (!(Number(smooth) >= 0.000001 && Number(smooth) <= 2147.483647)) {
+          this.setData({ statusHint: this.data.invalidSmoothLabel });
+          return;
+        }
+        body.smooth_radius_mm = Number(smooth);
+      }
+      if (sharp) {
+        if (!(Number(sharp) >= 0 && Number(sharp) <= 2147.483647)) {
+          this.setData({ statusHint: this.data.invalidSharpLabel });
+          return;
+        }
+        body.sharp_radius_mm = Number(sharp);
       }
       this.updateSelection(zones, scope, { busy: true, statusHint: this.data.runningLabel });
       try {

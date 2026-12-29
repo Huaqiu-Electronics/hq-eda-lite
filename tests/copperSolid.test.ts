@@ -314,6 +314,15 @@ test("repour command writes ACTUAL to the draft, supports undo and saves a reope
     const batch = await post(route, { scope: "all" });
     assert.equal(batch.status, 200, JSON.stringify(batch.result));
     assert.equal(batch.result.completed, 2);
+    const cornerTarget = { pourId: created.result.pourId };
+    assert.equal((await post(route, { ...cornerTarget, smooth_mode: "fillet", smooth_radius_mm: 0 })).status, 409);
+    const smoothed = await post(route, { ...cornerTarget, smooth_mode: "chamfer", smooth_radius_mm: 0.4, sharp_radius_mm: 0.1 });
+    assert.equal(smoothed.status, 200, JSON.stringify(smoothed.result));
+    const savedOptions = sessions.documents.readDatabase(file, db => JSON.parse(String(db.prepare(
+      "SELECT raw_geom_json FROM copper_pour WHERE id=?").get(cornerTarget.pourId)?.raw_geom_json)).fill_options);
+    assert.equal(savedOptions.smooth_mode, "chamfer");
+    assert.equal(savedOptions.smooth_radius_mm, 0.4);
+    assert.equal(savedOptions.sharp_radius_mm, 0.1);
     // SQL 重铺与点列编辑交替执行时，草稿不能重复插入已发布的对象节点。
     const line = await post(`/api/pcb/line?session=${session}`, {
       layerId: 1, points: [[1, -1], [2, -1], [2, -2]],

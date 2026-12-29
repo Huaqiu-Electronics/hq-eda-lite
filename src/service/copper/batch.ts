@@ -30,12 +30,12 @@ export class CopperBatch {
       return rules.fixed ? [] : [{ id: String(id), name, layer, minWidthMm: rules.minWidth / 1000000 }];
     });
   }
-  prepare(db: DatabaseSync, ids: string[], minWidthMm?: unknown) {
+  prepare(db: DatabaseSync, ids: string[], minWidthMm?: unknown, corners?: import("./options").CornerOptions) {
     if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== "string" || !/^[1-9]\d*$/.test(id)) || new Set(ids).size !== ids.length)
       throw boardError(400, "重铺目标必须为不重复的铜区 ID 字符串列表");
     const reads = new CopperBatchReads(db), service = new CopperFillSvc(reads);
     const inputCache = createCopperInputCache(db, ids);
-    const sources = ids.map(id => service.prepare(db, id, minWidthMm, inputCache)).sort((a, b) => service.before(a, b) ? -1 : 1);
+    const sources = ids.map(id => service.prepare(db, id, minWidthMm, inputCache, corners)).sort((a, b) => service.before(a, b) ? -1 : 1);
     const targets = new Set(ids), completed = new Map<string, CurveSet>();
     for (const source of sources) for (const high of source.higher) {
       if (targets.has(high.id) || completed.has(high.id)) continue;

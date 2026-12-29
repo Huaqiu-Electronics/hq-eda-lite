@@ -3,6 +3,12 @@ const id = { type: "string", pattern: "^[1-9][0-9]*$", description: "十进制�
 const session = [{ name: "session", in: "query", required: true,
   description: "POST /api/session 或导入接口返回的可编辑 .hqpcbx 会话 ID", schema: { type: "string", minLength: 1 } }];
 const width = { type: "number", minimum: 0, maximum: 2147.483647, description: "最小铜宽，单位 mm；重铺省略时使用各铜区既有设置" };
+const corners = {
+  smooth_mode: { type: "string", enum: ["none", "fillet", "chamfer"], description: "BASE 预平滑，重铺省略时沿用原设置" },
+  smooth_radius_mm: { ...width, description: "圆角半径或倒角切距，启用预平滑时必须大于零（mm）" },
+  sharp_radius_mm: { ...width, description: "普通铜锐角圆角半径（mm），0 关闭" },
+  sharp_radius: { type: "integer", minimum: 0, maximum: 2147483647, description: "锐角半径（DBU），与毫米值二选一" },
+};
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const json = (description: string, schema: object) => ({ description, content: { "application/json": { schema } } });
 const errors = {
@@ -45,6 +51,7 @@ export const copperSchemas = {
       layer: { type: "integer", description: "GET create 返回的导电层 id；同层允许创建多个铜区" },
       netId: { type: "string", pattern: "^(0|[1-9][0-9]*)$", description: "GET create 返回的工程网络 ID 字符串；0 表示无网络" },
       minWidthMm: { ...width, maximum: 2147, default: 0.25, description: "最小铜宽，单位 mm，默认 0.25" },
+      ...corners,
     },
   },
   CopperRepour: {
@@ -54,6 +61,7 @@ export const copperSchemas = {
       pourIds: { type: "array", minItems: 1, uniqueItems: true, items: id },
       scope: { type: "string", enum: ["all"], description: "全部带 BASE 的动态铜区，排除固定铜区和 AD 分割平面，保留其原有 ACTUAL" },
       minWidthMm: width,
+      ...corners,
     },
     oneOf: [
       { required: ["pourId"], not: { anyOf: [{ required: ["pourIds"] }, { required: ["scope"] }] } },

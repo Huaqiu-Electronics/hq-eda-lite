@@ -9,7 +9,7 @@ import type { CurveSet } from "../../geometry/curveTypes";
 import { CurveMath } from "../../geometry/curveMath";
 import { createCopperInputCache, prepareCopperInput } from "./input";
 import { copperBoardGap, mechanicalGap, spacingResolver } from "./gapRules";
-import { CopperOptions, type CopperRules } from "./options";
+import { CopperOptions, type CopperRules, type CornerOptions } from "./options";
 import { CopperSource } from "./source";
 import type { ThermalRule } from "./thermalRules";
 import { DesignRuleObjectType } from "../DesignRuleService";
@@ -31,7 +31,7 @@ export class CopperFillSvc {
   private readonly geometry = new CopperGeometry();
   constructor(private readonly reads?: CopperBatchReads) {}
   prepare(db: DatabaseSync, id: string, minWidthMm?: unknown,
-    inputCache?: ReturnType<typeof createCopperInputCache>): CopperPrepared {
+    inputCache?: ReturnType<typeof createCopperInputCache>, corners?: CornerOptions): CopperPrepared {
     // 同步读取数据库并冻结输入；返回值中的几何和规则不再借用数据库句柄。
     const started = performance.now(), timing: Record<string, number> = {};
     let phase = started;
@@ -39,7 +39,7 @@ export class CopperFillSvc {
     if (!/^[1-9]\d*$/.test(id) || BigInt(id) > 0x7fffffffffffffffn) throw boardError(400, "请输入有效的铜区 ID");
     const row = db.prepare("SELECT layer_id,CAST(net_id AS TEXT) AS net_id,raw_geom_json FROM copper_pour WHERE id=?").get(id);
     if (!row) throw boardError(404, "铜区不存在");
-    const rules = new CopperOptions().read(row.raw_geom_json, true, minWidthMm);
+    const rules = new CopperOptions().read(row.raw_geom_json, true, minWidthMm, corners);
     stamp("zone_rules_ms");
     const source = this.reads ? this.reads.base(id) : new CopperSource().read(db, id);
     stamp("base_read_ms");
@@ -55,6 +55,7 @@ export class CopperFillSvc {
     const permit = reference && Number(reference.slot.fill_state) === 2 && Number(reference.slot.source_rev) === Number(source.slot.source_rev)
       ? reference.curves : [];
     const plan: CopperPlan = { base: source.curves, board: [], obstacles: [], tracks: [], minWidth: rules.minWidth,
+      smoothMode: rules.smoothMode, smoothRadius: rules.smoothRadius, sharpRadius: rules.sharpRadius,
       preserveNarrowSource: permit.length > 0, priorityPermit: permit };
     // 来源占位规则属于配方，必须与有效间距一起可追溯并能跨线程传递。
     plan.ruleSnapshot = { values: structuredClone(rules.values), mode: rules.mode,

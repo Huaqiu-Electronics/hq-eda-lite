@@ -84,6 +84,28 @@ function zone(db: DatabaseSync, id: number, ring: CurveRing = box(), options = {
   }
 }
 function actual(db: DatabaseSync, id: number) { return new CopperSource().read(db, String(id), "ACTUAL"); }
+
+test("corner options persist through creation and repour without editing BASE", () => {
+  const db = database();
+  try {
+    db.exec("INSERT INTO layer(id,layer_id,is_conductor) VALUES(1,0,1)");
+    const batch = new CopperBatch(), source = new CopperSource();
+    const { pourId } = createSolidCopper(db, { layer: 0, netId: "0", minWidthMm: 0,
+      outline: [{x:0,y:0},{x:10,y:0},{x:10,y:10},{x:0,y:10}],
+      smooth_mode: "fillet", smooth_radius_mm: 1, sharp_radius_mm: 0.1 });
+    const original = source.read(db, pourId).curves;
+    const rounded = source.read(db, pourId, "ACTUAL").curves;
+    assert.equal(original[0].outer.length, 4);
+    assert.ok(rounded[0].outer.length > 8);
+    batch.run(db, [pourId]);
+    assert.deepEqual(source.read(db, pourId, "ACTUAL").curves, rounded);
+    const { sources } = batch.prepare(db, [pourId], undefined, { smooth_mode: "none", sharp_radius: 0 });
+    batch.publish(db, sources, new Map([[pourId, new CopperFillSvc().fill(sources[0])]]));
+    assert.deepEqual(source.read(db, pourId).curves, original);
+    assert.equal(source.read(db, pourId, "ACTUAL").curves[0].outer.length, 4);
+    assert.equal(batch.prepare(db, [pourId]).sources[0].plan.smoothMode, undefined);
+  } finally { db.close(); }
+});
 function snapshot(db: DatabaseSync) {
   return ["copper_pour", "copper_pour_geometry", "copper_pour_region", "copper_pour_contour", "copper_pour_segment", "object_node"]
     .map(table => {

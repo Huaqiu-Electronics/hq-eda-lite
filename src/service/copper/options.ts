@@ -1,11 +1,17 @@
 import { boardError, dbu } from "../../board/boardEdit";
 import { readThermalRules } from "./thermalRules";
 
+export type CornerOptions = { smooth_mode?: unknown; smooth_radius_mm?: unknown;
+  sharp_radius?: unknown; sharp_radius_mm?: unknown };
+
 export type CopperRules = {
   raw: Record<string, any>;
   values: Record<string, any>;
   mode: number;
   minWidth: number;
+  smoothMode?: "fillet" | "chamfer";
+  smoothRadius?: number;
+  sharpRadius?: number;
   clearance?: number;
   avoid: boolean;
   connection: "solid" | "none" | "thermal";
@@ -51,12 +57,27 @@ export class CopperOptions {
     if (!Number.isSafeInteger(result) || result > 0x7fffffff) throw boardError(409, "铺铜长度规则超出 DBU 范围");
     return result;
   }
-  read(json: unknown, validate = true, minWidthMm?: unknown): CopperRules {
+  read(json: unknown, validate = true, minWidthMm?: unknown, overrides?: CornerOptions): CopperRules {
     let raw = this.object(json || "{}", "铜区元数据");
     let parsed = this.object(raw.fill_options_json ?? raw.fill_options ?? raw, "铜区填充规则");
+    const fields = ["smooth_mode", "smooth_radius_mm", "sharp_radius", "sharp_radius_mm"] as const;
+    const edits = fields.filter(key => overrides?.[key] !== undefined);
+    if (edits.length) {
+      parsed = { ...parsed };
+      if (edits.includes("sharp_radius") || edits.includes("sharp_radius_mm")) {
+        delete parsed.sharp_radius;
+        delete parsed.sharp_radius_mm;
+      }
+      for (const key of edits) {
+        if (overrides[key] === null) throw boardError(400, key + " 不能为 null");
+        parsed[key] = overrides[key];
+      }
+    }
     if (minWidthMm !== undefined) {
       const minWidth = this.length(minWidthMm, true);
       parsed = { ...parsed, min_width: minWidth, min_width_mm: minWidth / 1000000 };
+    }
+    if (minWidthMm !== undefined || edits.length) {
       if (raw.fill_options_json != null) raw = { ...raw, fill_options_json: JSON.stringify(parsed) };
       else if (raw.fill_options != null) raw = { ...raw, fill_options: parsed };
       else raw = parsed;
@@ -88,11 +109,29 @@ export class CopperOptions {
     if (values.thermal_relief != null && typeof values.thermal_relief !== "boolean") throw boardError(409, "thermal_relief 必须为布尔值");
     const connection = values.pad_connection ?? (values.thermal_relief ? "thermal" : "solid");
     if (!["solid", "none", "thermal"].includes(connection)) throw boardError(409, "焊盘连接模式无效");
+    let corners: Pick<CopperRules, "smoothMode" | "smoothRadius" | "sharpRadius"> = {};
     if (validate && !fixed && mode !== 0) {
       if (mode === 2 || values.hatch != null || values.hatch_square != null) throw boardError(409, "copper.native_pattern_unsupported");
-      if (this.length(values.sharp_radius ?? 0) > 0 || this.length(values.sharp_radius_mm ?? 0, true) > 0)
-        throw boardError(409, "copper.native_sharp_unsupported");
-      if (values.smooth_mode && values.smooth_mode !== "none") throw boardError(409, "copper.native_smooth_not_migrated");
+      // 旧 KiCad 工程只保留嵌套的 fill 表达式，显式宿主选项优先。
+      const fill = values.source_kicad?.fill;
+      const field = (key: string) => Array.isArray(fill)
+        ? fill.find(item => Array.isArray(item) && item[0] === key)?.[1] : undefined;
+      const modeName = values.smooth_mode ?? field("smoothing") ?? "none";
+      if (typeof modeName !== "string") throw boardError(409, "smooth_mode 无效");
+      const smooth = modeName.trim().toLowerCase();
+      if (!["", "none", "fillet", "chamfer"].includes(smooth))
+        throw boardError(409, "smooth_mode 必须是 none、fillet 或 chamfer");
+      if (values.smooth_radius_mm !== undefined) this.length(values.smooth_radius_mm, true);
+      if (smooth === "fillet" || smooth === "chamfer") {
+        const radius = this.length(values.smooth_radius_mm ?? Number(field("radius")), true);
+        if (!radius) throw boardError(409, "smooth_radius_mm 必须为正");
+        corners = { smoothMode: smooth, smoothRadius: radius };
+      }
+      const sharp = this.length(values.sharp_radius ?? 0);
+      const sharpMm = this.length(values.sharp_radius_mm ?? 0, true);
+      if (values.sharp_radius != null && values.sharp_radius_mm != null && sharp !== sharpMm)
+        throw boardError(409, "sharp_radius 与 sharp_radius_mm 不一致");
+      if (sharp || sharpMm) corners.sharpRadius = sharp || sharpMm;
       if (values.unsupported_source_rules != null && (!Array.isArray(values.unsupported_source_rules) || values.unsupported_source_rules.length))
         throw boardError(409, "copper.source_rules_unsupported");
     }
@@ -103,6 +142,6 @@ export class CopperOptions {
     if (minPolygonArea !== undefined && (!Number.isSafeInteger(minPolygonArea) || minPolygonArea <= 0))
       throw boardError(409, "铜区外环面积下限无效");
     return { raw, values, mode, minWidth, clearance, avoid, connection, thermal, islandMinArea, minPolygonArea, fixed, priority, order,
-      priorityGeometry };
+      priorityGeometry, ...corners };
   }
 }

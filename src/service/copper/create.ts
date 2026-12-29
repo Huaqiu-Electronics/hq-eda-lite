@@ -5,6 +5,7 @@ import { outlineBounds, outlineIssue } from "../../geometry/integerOutline";
 import { TableId } from "../../kicad/write/ids";
 import { idAllocator, writeCopperGeometry } from "./repour";
 import { CopperBatch } from "./batch";
+import { CopperOptions } from "./options";
 
 function readOutline(value: unknown): CopperPoint[] {
   if (!Array.isArray(value) || value.length < 3 || value.length > 256)
@@ -37,7 +38,8 @@ export function copperCreateOptions(db: DatabaseSync) {
 
 /** 在调用方的同一草稿事务中创建 BASE 并首次重铺。输入坐标和最小铜宽使用 mm。 */
 export function createSolidCopper(db: DatabaseSync, body: unknown) {
-  const input = body as { outline?: unknown; layer?: number; netId?: string; minWidthMm?: number } | null;
+  const input = body as { outline?: unknown; layer?: number; netId?: string; minWidthMm?: number;
+    smooth_mode?: string; smooth_radius_mm?: number; sharp_radius?: number; sharp_radius_mm?: number } | null;
   const outline = readOutline(input?.outline);
   const layer = input?.layer;
   const netId = input?.netId;
@@ -53,7 +55,8 @@ export function createSolidCopper(db: DatabaseSync, body: unknown) {
   const id = idAllocator(db, "copper_pour", TableId.CopperPour)();
   const root = idAllocator(db, "object_node", TableId.ObjectNode)();
   const { minX, minY, maxX, maxY } = outlineBounds(outline);
-  const rules = JSON.stringify({ fill_mode: 1, fill_options: { min_width: dbu(minWidthMm), island_policy: "keep_all" } });
+  const settings = { fill_mode: 1, fill_options: { min_width: dbu(minWidthMm), island_policy: "keep_all" } };
+  const rules = JSON.stringify(new CopperOptions().read(JSON.stringify(settings), true, undefined, input).raw);
   db.prepare(`
     INSERT INTO copper_pour(id,obj_type,shape_type,figure_name,geometry_type,layer_id,net_id,
       width_mm,height_mm,raw_geom_json,min_x,min_y,max_x,max_y)

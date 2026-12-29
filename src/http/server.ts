@@ -2016,7 +2016,8 @@ class LiteServer {
         writeJSON(res, { ok: true, zones });
         return;
       }
-      const body = await readJSON(req) as { pourId?: unknown; pourIds?: unknown; scope?: unknown; minWidthMm?: unknown } | null;
+      const body = await readJSON(req) as ({ pourId?: unknown; pourIds?: unknown; scope?: unknown; minWidthMm?: unknown }
+        & import("../service/copper/options").CornerOptions) | null;
       if (body?.minWidthMm !== undefined && (typeof body.minWidthMm !== "number" ||
           !Number.isFinite(body.minWidthMm) || body.minWidthMm < 0 || body.minWidthMm > 0x7fffffff / 1000000)) {
         throw boardError(400, "最小宽度必须为有效的非负毫米值");
@@ -2039,7 +2040,7 @@ class LiteServer {
             const start = performance.now();
             const ids = body?.scope === "all" ? batch.list(db).map(row => String(row.id)) :
               multi ? body?.pourIds : [body?.pourId];
-            const input = batch.prepare(db, ids as string[], body?.minWidthMm);
+            const input = batch.prepare(db, ids as string[], body?.minWidthMm, body);
             timingMs.prepare = performance.now() - start;
             mark("prepare");
             return input;

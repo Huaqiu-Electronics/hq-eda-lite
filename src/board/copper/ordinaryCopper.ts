@@ -7,9 +7,11 @@ import { CurveMath } from "../../geometry/curveMath";
 import { LocalMaterial } from "../../geometry/localMaterial";
 import { trimAltiumNecks } from "./altiumNecks";
 import { startDifference } from "./parallelDifference";
+import { roundSharp } from "./corners";
 
 /** 同次计算固定准备域；几何同步只读借用，不保存上轮恢复后的铜作为输入。 */
 export type OrdinaryDomain = {
+  sharpRadius?: number; nominalIsolation?: CurveSet;
   safe: CurveSet; eroded: CurveSet; blockers: CurveSet; openedBlockers: CurveSet;
   thermalOpenings: CurveSet; narrowSource: CurveSet; radius: number; guard: number;
   neckAnchors?: CurveSet;
@@ -211,7 +213,14 @@ export class OrdinaryCopper {
   physical(): CurveSet { return this.sources.flatMap(source => source.physical); }
 
   /** 分量资格材料不直接发布；最终从完整原始来源独立物化，不重复执行迁移期几何对照。 */
-  publish(helpers?: Int32Array): CurveSet { return this.material(true, helpers); }
+  publish(helpers?: Int32Array): CurveSet {
+    const material = this.material(true, helpers);
+    const d = this.fixed;
+    if (!d.sharpRadius || !material.length) return material;
+    // 每轮直连审核前独立从普通铜造型；不能用上一轮圆角结果重建避让。
+    return this.measure("sharp_ms", () => roundSharp(this.clip, material, d.sharpRadius, d.safe,
+      [...d.blockers, ...this.sources.flatMap(s => s.blocked), ...(d.nominalIsolation ?? [])]));
+  }
 
   /** 统计只说明实际工作量，不参与接受几何。 */
   report() { return { updated: this.safeParts.updates + this.erodedParts.updates,

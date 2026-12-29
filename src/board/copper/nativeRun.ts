@@ -11,6 +11,7 @@ import { checkEngineeringOutput } from "../../geometry/engineeringOutput";
 import { ThermalGeometry, type CopperThermal } from "./thermalGeometry";
 import { FullContact } from "./fullContact";
 import { OrdinaryCopper } from "./ordinaryCopper";
+import { smoothBase } from "./corners";
 import type { CopperReport } from "./copperReport";
 import type { CopperContact, CopperHigher } from "./planObjects";
 
@@ -43,6 +44,9 @@ export function higherScanBands(regions: CurveSet, range: BoxIndex | CurveBox, m
 }
 
 export type CopperPlan = {
+  smoothMode?: "fillet" | "chamfer";
+  smoothRadius?: number;
+  sharpRadius?: number;
   /** 只在层工作线程内构造，动态优先级铜形始终另行检查。 */
   localObstacles?: Candidates<CopperObstacle>;
   localTracks?: Candidates<Track>;
@@ -248,7 +252,11 @@ export class CopperNativeRun {
     const check = new RegionCheck();
     const boolean = this.clipper, guard = boolean.constructionGuard;
     boolean.profile = newClipProfile();
-    const sourceBase = boolean.run("union", check.normalize(plan.base));
+    const normalized = check.normalize(plan.base);
+    const sourceBase = plan.smoothMode
+      ? smoothBase(boolean, normalized, plan.smoothMode, plan.smoothRadius)
+      : boolean.run("union", normalized);
+    const contactBase = plan.smoothMode ? sourceBase : plan.base;
     let current = sourceBase;
     if (!current.length) throw new Error("copper.native_base");
     const physicalBoard = plan.board.length ? boolean.run("union", check.normalize(plan.board)) : [];
@@ -262,7 +270,7 @@ export class CopperNativeRun {
     const allowed = current;
     if (!Number.isSafeInteger(plan.minWidth) || plan.minWidth < 0) throw new Error("copper.native_min_width");
     const thermal = new ThermalGeometry(boolean);
-    const pads = thermal.prepare(plan.thermals ?? [], plan.base);
+    const pads = thermal.prepare(plan.thermals ?? [], contactBase);
     const nominalIsolation = thermal.isolation(pads);
     // 相关热外形可越过BASE，但物理板域仍独立裁切；普通铜从原BASE计算。
     let heatDomain = pads.length ? boolean.run("union", allowed, nominalIsolation) : allowed;
@@ -454,6 +462,7 @@ export class CopperNativeRun {
     stages.expand_ms += precomputed;
     const contacts = (plan.contacts ?? []).filter(c => c.connection.pattern === "full");
     const ordinary = new OrdinaryCopper(boolean, { safe: current, eroded: erodedBase,
+      sharpRadius: plan.sharpRadius, nominalIsolation,
       cacheRecovery: contacts.length >= 64 && blockers.length >= 2000,
       neckAnchors: plan.altiumRemoveNecks && openingRadius ? plan.anchors ?? [] : undefined,
       meetsArea: plan.minPolygonArea === undefined ? undefined : ring => this.ringArea(ring) >= plan.minPolygonArea!,
@@ -462,16 +471,16 @@ export class CopperNativeRun {
     // 拒绝集合单调增长，失连对象只追加一次，禁止从上轮裁剪结果继续偏移。
     // 大量直连走线常有级联失连，首轮即建立分环恢复缓存，临时材料不直接发布。
     const trackCount = contacts.filter(c => c.kind === "track").length;
-    const seedRings = trackCount > 256;
+    const seedRings = !plan.sharpRadius && trackCount > 256;
     // 焊盘密集时仅预筛走线易增加完整发布轮数，直接让所有对象参与资格判定。
-    const canUseEnvelope = openingRadius > 0 && !narrowSource.length;
+    const canUseEnvelope = !plan.sharpRadius && openingRadius > 0 && !narrowSource.length;
     let tracksOnly = canUseEnvelope &&
       trackCount >= 24 && contacts.length - trackCount <= (seedRings ? 256 : 128);
     const envelope = (seedRings || trackCount >= 16 && blockers.length >= 512) && canUseEnvelope;
     const padPrefilter = !trackCount && !pads.length && canUseEnvelope &&
       (contacts.length >= 64 || contacts.length > 0 && blockers.length >= 256);
     const init = performance.now();
-    const full = new FullContact(plan.contacts ?? [], plan.base, boolean, plan.preserveNarrowSource === true,
+    const full = new FullContact(plan.contacts ?? [], contactBase, boolean, plan.preserveNarrowSource === true,
       plan.altium ? copperOut : undefined);
     const initialize_ms = performance.now() - init;
     let candidates: Set<CopperContact> | undefined;

@@ -8,6 +8,9 @@ data:
   showSelection: true
   showAll: false
   minWidthText: ""
+  smoothMode: keep
+  smoothRadiusText: ""
+  sharpRadiusText: ""
   zones: []
   busy: true
   applyDisabled: true
