@@ -167,7 +167,8 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
   const fabrication: OutlineFilm16[] = [];
   const processFilms = new Map<string, OutlineFilm16 | null>();
   const drawingFilms = new Map<number, OutlineFilm16>();
-  const inline = data.length >= 4 && (u32(data,0) & 0xffffff00) === 0x130200;
+  const layout0 = data.length >= 4 ? u32(data,0) & 0xffffff00 : 0;
+  const inline = layout0 === 0x130200 || layout0 === 0x130400;
   const widthOffset = inline ? 36 : 24;
   if (data.length < 0xb4 || start < 0 || (u32(data,0) >>> 16) !== 0x13) return { placed, compKeys, outlines, silkFaces, outlineFilms, drawingFilms };
   const defs: Index = new Map(), inst: Index = new Map(), films: Index = new Map();
@@ -193,7 +194,7 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
   const selected = new Map<string, Target & { raw: number; codes: Set<number> }>();
   // 原生铜片内嵌名称占 20 字节。只对已核验的记录布局读取零宽文字的笔宽。
   const layout = u32(data,0) & 0xffffff00;
-  const penOffset = [0x130200,0x130c00,0x131000].includes(layout) ? 36 : layout === 0x131500 ? 24 : 0;
+  const penOffset = [0x130200,0x130400,0x130c00,0x131000].includes(layout) ? 36 : layout === 0x131500 ? 24 : 0;
   // 铜片和图签共用同一份选择结果及原始笔宽，不能从被排除的同层候选借用成员。
   for (const [copperLayer,film] of copper.entries()) {
     const formats = film?.drawingFormats;

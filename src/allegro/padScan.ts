@@ -123,12 +123,12 @@ export function createPadReader(index: NativeIndex, units: AllegroUnits): PadRea
   ];
   /**
    * Native16 槽表布局由文件 magic 决定，禁止按 Regular/AntiPad 尺寸关系打分。
-   * 16.2/16.3（0x1302/0x130c）：表基址 +0x70，regular 从槽 11 起。
+   * 16.0/16.2/16.3（0x1302/0x1304/0x130c）：表基址 +0x70，regular 从槽 11 起。
    * 16.5/16.6（0x1310/0x1315）：表基址 +0x74，regular 从槽 12 起。
    */
   function padTableLayout(): { base: number; copperStart: number } {
     const magic = index.word(0) & 0xffffff00;
-    if (magic === 0x00130200 || magic === 0x00130c00) {
+    if (magic === 0x00130200 || magic === 0x00130400 || magic === 0x00130c00) {
       return { base: 0x70, copperStart: 11 };
     }
     return { base: 0x74, copperStart: 12 };

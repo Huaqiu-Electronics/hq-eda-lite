@@ -13,6 +13,13 @@ function kicadPython(): string {
   return "python3";
 }
 
+/** 制造导出：有同名工程就重铺。`false` 保留源板缓存。 */
+export function gerberRefill(source: string, option?: RefillZones): RefillZones | undefined {
+  if (option === false) return undefined;
+  if (option) return option;
+  return hasKicadProject(source) ? true : undefined;
+}
+
 /** 同目录工程，或 kicad-source 里按提交锁定的同名工程。 */
 export function hasKicadProject(source: string): boolean {
   const abs = path.resolve(source);

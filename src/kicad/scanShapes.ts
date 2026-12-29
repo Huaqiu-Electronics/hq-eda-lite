@@ -1,5 +1,5 @@
 import { KicadNode, atomAt, child, prop1 } from "./sexp";
-import { arcFromSME, parseArc, parseCircle, readLayer, readStrokeType, readStrokeWidth } from "./scanUtil";
+import { arcFromSME, parseArc, parseCircle, readLayer, readStrokeType, readStrokeWidth, readXy } from "./scanUtil";
 import { cubicBezierPolylineMaxError } from "../geometry/bezier";
 import { KicadArc, KicadBoard, KicadCircle } from "./types";
 import { calcArcCenterIu, iuToMm, kiRound, mmToIu } from "./kicadGerberPlot";
@@ -84,6 +84,20 @@ export function clonePts(pts: { xMm: number; yMm: number; isArc?: boolean; cxMm?
 }
 
 export function parseArcNode(node: KicadNode): KicadArc | null {
+  const pts = ["start", "mid", "end"].map(name => readXy(node, name));
+  // PCB_SHAPE::GetRadius 对重合的三点弧也返回至少 1 IU，描边端帽仍有铜。
+  // 先按 KiCad 的整数纳米解析，再判断同点，不能按毫米距离设置容差。
+  if (pts.every(p => p != null)) {
+    const points = pts.map(p => ({ x: mmToIu(p!.x), y: mmToIu(p!.y) }));
+    const first = points[0];
+    if (points.every(p => p.x === first.x && p.y === first.y)) {
+      const x = iuToMm(first.x), y = iuToMm(first.y);
+      return { x1Mm: x, y1Mm: y, x2Mm: x, y2Mm: y, mxMm: x, myMm: y,
+        cxMm: x, cyMm: y, radiusMm: iuToMm(1), clockwise: false, fullCircle: true,
+        widthMm: readStrokeWidth(node, 0.15), strokeType: readStrokeType(node),
+        layer: readLayer(node) || prop1(node, "layer"), ownerRef: "" };
+    }
+  }
   const parsed = parseArc(node) || arcFromSME(node);
   if (!parsed) return null;
   // PCB_SHAPE 在读入局部三点时就固定整数圆心；之后只做刚体变换。

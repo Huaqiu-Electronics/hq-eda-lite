@@ -81,3 +81,45 @@ test("Allegro Photoplot Outline requires a unique rectangle and exact reciprocal
     assert.equal(readPhotoplotOutline(source, units, 0), undefined);
   }
 });
+
+test("17.2 Photoplot Outline uses the shifted SHAPE first-segment and RECT corners", () => {
+  const units = new AllegroUnits();
+  const shape = Buffer.alloc(0x200);
+  shape.writeUInt32LE(0x00140400, 0);
+  shape.writeUInt32LE(0xfd070028, 0x100);
+  shape.writeUInt32LE(shapeKey, 0x104);
+  shape.writeUInt32LE(0x101, 0x128);
+  const vertices = [[-100, -200], [300, -200], [300, 400], [-100, 400]];
+  for (let i = 0; i < 4; i++) {
+    const at = 0x150 + i * 44;
+    const start = vertices[i]!;
+    const end = vertices[(i + 1) % 4]!;
+    shape.writeUInt32LE(0x15, at);
+    shape.writeUInt32LE(0x101 + i, at + 4);
+    shape.writeUInt32LE(i < 3 ? 0x102 + i : shapeKey, at + 8);
+    shape.writeUInt32LE(shapeKey, at + 12);
+    shape.writeInt32LE(start[0]!, at + 28);
+    shape.writeInt32LE(start[1]!, at + 32);
+    shape.writeInt32LE(end[0]!, at + 36);
+    shape.writeInt32LE(end[1]!, at + 40);
+  }
+  const expected = [[-100, -200], [300, -200], [300, 400], [-100, 400], [-100, -200]];
+  assert.deepEqual(
+    readPhotoplotOutline(shape, units, 0x100)?.map((p) => [p.xMm, p.yMm]),
+    expected.map(([x, y]) => [units.rawToMm(x!), units.rawToMm(y!)]),
+  );
+
+  const rect = Buffer.alloc(0x140);
+  rect.writeUInt32LE(0x00140400, 0);
+  rect.writeUInt32LE(0xfd070024, 0x100);
+  rect.writeUInt32LE(0x40, 0x104);
+  rect.writeInt32LE(-11804000, 0x118);
+  rect.writeInt32LE(-6355000, 0x11c);
+  rect.writeInt32LE(24705000, 0x120);
+  rect.writeInt32LE(19754000, 0x124);
+  assert.deepEqual(
+    readPhotoplotOutline(rect, units, 0x100)?.map((p) => [p.xMm, p.yMm]),
+    [[-11804000, -6355000], [-11804000, 19754000], [24705000, 19754000], [24705000, -6355000], [-11804000, -6355000]]
+      .map(([x, y]) => [units.rawToMm(x!), units.rawToMm(y!)]),
+  );
+});

@@ -13,19 +13,10 @@
 "use strict";
 
 const { CopperRingCodec } = require("../board/copper/ringCodec");
+const { TableId } = require("../kicad/write/ids");
 
-/** @brief 与 V5 ObjectNodeTableIds.h 一致的高 8 位表前缀（节选）。 */
-const ObjectNodeTableId = Object.freeze({
-  PadstackDef: 2,
-  SymbolPinDef: 3,
-  PadGeometry: 5,
-  ComponentInstance: 10,
-  ComponentPin: 11,
-  CopperPour: 21,
-  TracePath: 28,
-  TraceSegment: 31,
-  Via: 32,
-});
+/** @brief 复用写入器的表前缀，服务端只读副本不影响写入器。 */
+const ObjectNodeTableId = Object.freeze({ ...TableId });
 
 const K_NODE_TBL_SHIFT = 48;
 const K_NODE_TBL_MAX = 255;
@@ -151,17 +142,18 @@ function toIdBigInt(id) {
 }
 
 /**
- * @param {number} tableId
- * @param {number} localId
- * @returns {number}
+ * @brief 将表号和表内序号合成为 V5 对象 ID，保留低 48 位序号的全部精度。
+ * @param {number} tableId 1 到 255 的整数表号。
+ * @param {number} localId 1 到 2^48-1 的表内整数序号。
+ * @returns {number|bigint} 越界时返回 0，安全整数返回 number，更大的 ID 返回 bigint。
  */
 function makeNodeId(tableId, localId) {
   const t = BigInt(toNum(tableId));
   const l = BigInt(toNum(localId));
   if (t <= 0n || t > BigInt(K_NODE_TBL_MAX) || l <= 0n || l > K_NODE_LOCAL_MASK) return 0;
   const composed = (t << BigInt(K_NODE_TBL_SHIFT)) | l;
-  const asNum = Number(composed);
-  return Number.isSafeInteger(asNum) ? asNum : asNum;
+  // 超出安全范围后，提前转成 Number 会丢失低位，甚至进位到下一个表号。
+  return composed <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(composed) : composed;
 }
 
 /**

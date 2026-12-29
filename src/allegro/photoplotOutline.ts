@@ -1,6 +1,6 @@
 /** Read the native 16.x Photoplot Outline rectangle and preserve its source vertex order. */
 import { i32, u32 } from "./buf.js";
-import { kShapeFirstOff16, kShapeSize } from "./scanLimits.js";
+import { kShapeFirstOff16, kShapeFirstOff17, kShapeSize } from "./scanLimits.js";
 import { emptyPt, type AllegroPt } from "./types.js";
 import type { AllegroUnits } from "./units.js";
 
@@ -10,6 +10,11 @@ type RawPoint = { x: number; y: number };
 const kPhotoplotShape = 0xfd070028;
 const kPhotoplotRect = 0xfd070024;
 const kRectSize = 36;
+
+function layout17(data: Buffer): boolean {
+  const magic = data.length >= 4 ? u32(data, 0) & 0xffffff00 : 0;
+  return magic >= 0x00140400 && magic <= 0x00140700;
+}
 
 function samePoint(a: RawPoint, b: RawPoint): boolean {
   return a.x === b.x && a.y === b.y;
@@ -39,9 +44,10 @@ function readPhotoplotRect(
     if (rect >= 0) return;
     rect = at;
   }
-  if (rect < 0 || !u32(data, rect + 4) || u32(data, rect + 16)) return;
-  const x = i32(data, rect + 20), y = i32(data, rect + 24);
-  const u = i32(data, rect + 28), v = i32(data, rect + 32);
+  const shift = layout17(data) ? 4 : 0;
+  if (rect < 0 || rect + 36 + shift > data.length || !u32(data, rect + 4) || u32(data, rect + 16)) return;
+  const x = i32(data, rect + 20 + shift), y = i32(data, rect + 24 + shift);
+  const u = i32(data, rect + 28 + shift), v = i32(data, rect + 32 + shift);
   if (x === u || y === v) return;
   return ringFromRaw([{ x, y }, { x, y: v }, { x: u, y: v }, { x: u, y }, { x, y }], units);
 }
@@ -62,8 +68,9 @@ function readPhotoplotShape(
   const owner = u32(data, shape + 4);
   if (!owner) return;
   // The segment index covers only children which explicitly reference the source SHAPE.
+  const shift = layout17(data) ? 4 : 0;
   const byKey = new Map<number, number>();
-  for (let at = objectStart; at + 40 <= data.length; at += 4) {
+  for (let at = objectStart; at + 40 + shift <= data.length; at += 4) {
     const head = u32(data, at);
     if (head < 0x15 || head > 0x17 || u32(data, at + 12) !== owner) continue;
     const key = u32(data, at + 4);
@@ -73,14 +80,14 @@ function readPhotoplotShape(
 
   // Four straight edges must meet exactly and the last link must return to the SHAPE.
   if (byKey.size !== 4) return;
-  let key = u32(data, shape + kShapeFirstOff16);
+  let key = u32(data, shape + (shift ? kShapeFirstOff17 : kShapeFirstOff16));
   const points: RawPoint[] = [];
   let previous: RawPoint | undefined;
   for (let i = 0; i < 4; i++) {
     const at = byKey.get(key);
     if (at === undefined) return;
-    const start = { x: i32(data, at + 24), y: i32(data, at + 28) };
-    const end = { x: i32(data, at + 32), y: i32(data, at + 36) };
+    const start = { x: i32(data, at + 24 + shift), y: i32(data, at + 28 + shift) };
+    const end = { x: i32(data, at + 32 + shift), y: i32(data, at + 36 + shift) };
     if ((start.x === end.x) === (start.y === end.y)) return;
     if ((previous && !samePoint(previous, start)) || points.some((p) => samePoint(p, start))) return;
     points.push(start);

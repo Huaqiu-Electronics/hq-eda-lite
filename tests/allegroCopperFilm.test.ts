@@ -11,10 +11,10 @@ const names = new Map([[41,"plane-a"],[42,"drawing"],[43,"Other"]]);
 const layers = ["TOP","SIG9"];
 
 /** Build a typed sentinel chain with unrelated record keys and a real group backlink. */
-function fixture(rows: number[][], inline = false) {
+function fixture(rows: number[][], inline: boolean | number = false) {
   const b = Buffer.alloc(start+rows.length*256);
   const put = (offset:number, value:number) => b.writeUInt32LE(value,offset);
-  put(0,inline ? 0x130c03 : 0x131504);
+  put(0, inline === true ? 0x130c03 : inline === false ? 0x131504 : inline);
   put(0xac,99);
   put(0xb0,100);
   rows.forEach((codes,i) => {
@@ -43,7 +43,7 @@ const copper = [0x112,0x10c,0x106];
 const read = (b: Buffer) => copperFilms(b,start,names,layers);
 
 test("FILM 以内嵌名或字符串键定位，保留物理层、绘制次序、笔宽和极性", () => {
-  for (const inline of [true,false]) {
+  for (const inline of [true,false,0x130402]) {
     const b = fixture([[0xfd01,...copper,0xfa01]],inline);
     assert.deepEqual(read(b),[undefined,{drawingFormats:[0xfa01],name:"PLANE-A",width:750,etchAfterPads:true,
       negative:true,outline:true,tooling:true,composite:false}]);

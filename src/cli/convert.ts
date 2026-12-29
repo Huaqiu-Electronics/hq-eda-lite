@@ -8,6 +8,7 @@ import path from "node:path";
 import { convertAltiumPcbToHqpcbx } from "../altium/convert.js";
 import type { RefillZones } from "../kicad/refillZones.js";
 import { convertKicadForGerber, convertKicadPcbToHqpcbx } from "../kicad/convert.js";
+import { gerberRefill } from "../kicad/refillZones.js";
 import { emptyStats, type ImportStats } from "../kicad/types.js";
 import { packSingleHtml } from "../export/singleHtml.js";
 import { exportProjectPng, type PngExportOpts } from "../export/png.js";
@@ -432,7 +433,9 @@ async function runGerberPipeline(
   opts: { pcb?: string; out: string } & GerberConvertOpts
 ): Promise<ConvertResult> {
   // 重铺必须读源板，不能被同名的旧中间文件短路。
-  if (opts.refillZones && (cad !== "kicad" || !opts.pcb || isHqpcbxPath(opts.pcb) || opts.skipHqpcbx)) {
+  const refillZones = cad === "kicad" && opts.pcb && !isHqpcbxPath(opts.pcb)
+    ? gerberRefill(opts.pcb, opts.refillZones) : opts.refillZones;
+  if (refillZones && (cad !== "kicad" || !opts.pcb || isHqpcbxPath(opts.pcb) || opts.skipHqpcbx)) {
     throw new Error("refill requires KiCad import, incompatible with --skip-hqpcbx");
   }
   const zip = ensureExt(opts.out, ".zip", "gerber zip");
@@ -440,10 +443,10 @@ async function runGerberPipeline(
   const prepared = prepareHqpcbx({
     pcb: opts.pcb,
     cad,
-    kicadImport: input => convertKicadForGerber({ ...input, refillZones: opts.refillZones }),
+    kicadImport: input => convertKicadForGerber({ ...input, refillZones: refillZones ?? false }),
     hqpcbx: opts.hqpcbx,
     keepHqpcbx: opts.keepHqpcbx,
-    skipHqpcbx: opts.refillZones ? false : opts.skipHqpcbx,
+    skipHqpcbx: refillZones ? false : opts.skipHqpcbx,
     overwrite: opts.overwrite,
     prefix: cad === "kicad" ? "hqpcb-lite-kicad" : "hqpcb-lite-hqpcbx",
   });

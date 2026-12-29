@@ -264,6 +264,7 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
     board.nets = objects.nets;
     board.comps = objects.comps;
     board.fpDefKeys = objects.fpDefKeys;
+    board.photoplotOutline = readPhotoplotOutline(data, units, objectStart);
     board.notes.push(objects.note);
     readTracks(board, data, objectStart, names);
     readPads17(board, data, names);
@@ -389,6 +390,7 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
     masked === 0x00140400);
   if (explicitPins && plot.solderPadStacks?.size) resolveTopSolderPad(board, plot.solderPadStacks);
   if (native16) expandHatchStrokes16(data, objectStart, board);
-  else if (masked >= 0x00140400 && masked <= 0x00140700) board.photoplotOutline = drawingExtents17(data, objectStart, board);
+  else if (masked >= 0x00140400 && masked <= 0x00140700 && !board.photoplotOutline?.length)
+    board.photoplotOutline = drawingExtents17(data, objectStart, board);
   return board;
 }

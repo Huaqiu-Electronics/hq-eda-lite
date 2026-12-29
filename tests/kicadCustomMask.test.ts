@@ -41,8 +41,8 @@ for (const mode of ["lite", "v5"]) {
           (pad "4" smd roundrect (at 16 0) (size 3 3) (layers "F.Cu" "F.Mask")
             (roundrect_rratio 0) (chamfer_ratio 0.2) (chamfer top_left))
           ${minWidth ? custom(5, -0.032, neck) : ""}))`);
-      if (mode === "v5") execFileSync(cli!, ["convert", pcb, hq], { timeout: 90000 });
-      else convertKicadForGerber({ kicadPath: pcb, hqpcbxPath: hq });
+      if (mode === "v5") execFileSync(cli!, ["convert", pcb, hq, "--no-refill-zones"], { timeout: 90000 });
+      else convertKicadForGerber({ kicadPath: pcb, hqpcbxPath: hq, refillZones: false });
       const p = loadProject(hq);
       const geoms = p.rows("pad_geometry");
       const masks = geoms.filter(g => Number(g.layer_id) === 1000);

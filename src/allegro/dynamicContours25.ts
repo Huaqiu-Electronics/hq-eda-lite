@@ -2,6 +2,7 @@
 import { supported, intersectsCell, prepareClearanceArcs, supportIndex, type ArcJoin, type XY } from "./clearanceArcs25.js";
 import { returnIndex, clipContours, padCornerIndex, type ClipCorner, type ClipEvent } from "./clipContours25.js";
 import { trackRelief, sourceRings, adjacentPlanes } from "./trackRelief25.js";
+import { closeViaBridges } from "./compoundVia25.js";
 import { isLayout25 } from "./layout25.js";
 import type { AllegroBoard, AllegroPt, AllegroSeg } from "./types.js";
 
@@ -227,7 +228,8 @@ export function rebuildContours25(board: AllegroBoard, gaps: ReadonlyMap<number,
       const trims: ClipEvent[]=[];
       const clipped=clipping ? clipContours(joined,bends.corners,scale,tool,clipping.pads,
         clipping.planes,clipping.continuations,sources.get(owner)!,permanent,arcs,trims,clipping.track,relief.get(owner)) : joined;
-      const result=merged.finish(clipped);
+      const restored=clipping?closeViaBridges(clipped,arcs,clipping.pads.get("round")??[],tool,scale,relief.get(owner)?.buried):clipped;
+      const result=merged.finish(restored);
       if (result.length<2 || result.some((p,i)=>point(p,dbu).join()===point(result[(i+1)%result.length],dbu).join())) return ring;
       // 确认整环没有退化边之后才能发布本环的审计记录，回退时不留下未写入的裁剪。
       const where={layer,group,island,hole};

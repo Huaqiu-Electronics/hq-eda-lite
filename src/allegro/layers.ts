@@ -18,7 +18,7 @@ export function copperLayerId(layerIndex: number, copperCount: number): number {
  * Explicit ETCH subclass names for supported magics.
  * Unsupported versions return [] without error. Structural errors throw.
  *
- * 16.0 (`0x130200`) and 16.3 (`0x130c00`) store inline 32-byte ETCH names.
+ * 16.0 (`0x130200`), 16.2 (`0x130400`) and 16.3 (`0x130c00`) store inline 32-byte ETCH names.
  * 16.5/16.6 keep the same +0x45c tail key with 12-byte string-table entries.
  */
 /** Explicit ETCH subclass entry (12-byte: name key + flags + reserved). */
@@ -49,8 +49,8 @@ export function readEtchLayerEntries(
 ): EtchLayerEntry[] {
   if (data.length < 4) throw new Error("Allegro 头部截断");
   const magic = u32(data, 0) & 0xffffff00;
-  // 16.0/16.3 keep 32-byte inline names; 16.5/16.6 share the 12-byte keyed layout.
-  const inlineNames = magic === 0x00130200 || magic === 0x00130c00;
+  // 16.0/16.2/16.3 keep 32-byte inline names; 16.5/16.6 share the 12-byte keyed layout.
+  const inlineNames = magic === 0x00130200 || magic === 0x00130400 || magic === 0x00130c00;
   const v166 = magic === 0x00131500 || magic === 0x00131000;
   const v172 = magic >= 0x00140400 && magic <= 0x00140700;
   const v174 = magic === 0x00140900 || magic === 0x00140e00 || magic === 0x00141500;
@@ -110,7 +110,7 @@ function readClassSubNames(
   layerClass: 1 | 4 | 7 | 9,
 ): string[] {
   const magic = u32(data, 0) & 0xffffff00;
-  const inlineNames = magic === 0x00130200 || magic === 0x00130c00;
+  const inlineNames = magic === 0x00130200 || magic === 0x00130400 || magic === 0x00130c00;
   const v166 = magic === 0x00131500 || magic === 0x00131000;
   const v172 = magic >= 0x00140400 && magic <= 0x00140700;
   const v174 = magic === 0x00140900 || magic === 0x00140e00 || magic === 0x00141500;

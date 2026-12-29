@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { returnIndex, clipContours, type ClipEvent } from "../src/allegro/clipContours25.js";
+import { contact, toolSegments } from "../src/allegro/toolContact25.js";
+import type { ArcJoin, XY } from "../src/allegro/clearanceArcs25.js";
 import { openSpan, tangentCut } from "../src/allegro/trackRelief25.js";
 import { rebuildContours25 } from "../src/allegro/dynamicContours25.js";
 import { loadAllegroBoard } from "../src/allegro/scan.js";
@@ -55,7 +57,7 @@ test("single-board trim respects BASE, permanent holes and component ownership",
     assert.equal(JSON.stringify(source.pours),before);
     assert.equal(audit.arcs.length,287);
     assert.equal(audit.trims.filter(t=>t.layer===0).length,56);
-    assert.equal(audit.trims.filter(t=>t.layer===1).length,33);
+    assert.equal(audit.trims.filter(t=>t.layer===1).length,35);
     const contacts=audit.trims.filter(t=>t.kind==="terminal-contact");
     assert.deepEqual(contacts.map(t=>t.path).sort(),[19595,23535,23535]);
     const hit=contacts.find(t=>t.path===19595)!;
@@ -75,7 +77,7 @@ test("single-board trim respects BASE, permanent holes and component ownership",
     assert.equal(audit.trims.filter(t=>t.kind==="continuation").length,3);
     // The same net and offset on both sides of a via permit a change of basis.
     // Directed paths with opposite short outgoing turns must stay distinct.
-    for (const [kind,count] of Object.entries({"via-cut":6,"via-tangent":4,"double-jog":1,
+    for (const [kind,count] of Object.entries({"inner-contact":1,"paired-contact":1,"via-cut":7,"via-tangent":4,"double-jog":1,
       "covered-tip":1,"retained-jog":1,
       "cap":1,"diagonal":1,"plane-diagonal":2,"fold":1,"pad-pair":1,"shared-wall":1,"hole-end":1})) {
       assert.equal(audit.trims.filter(t=>t.kind===kind).length,count,kind);
@@ -160,4 +162,84 @@ test("terminal contact requires a forward span with disjoint tool ends",()=>{
   assert.ok(!openSpan([2,3],[13,4],[1,0],5));
   assert.ok(!openSpan([2,3],[13,3],[-1,0],5));
   assert.ok(!openSpan([2,3],[13,3],[1,0],0));
+});
+
+// The source arc must cross the cardinal point adjacent to the new contact.
+// Removing that split, moving it to the opposite axis or introducing ambiguity
+// must leave the original continuous fillet in place.
+test("axis split selects the tool quadrant and a single tangent intersection",()=>{
+  const center:XY=[0,0], radius=7772, pad={center,radius,kinds:new Set(["via"])};
+  const old:XY=[-6801,3762], far:XY=[-1916,-7532], axis:XY=[-7772,0], d:XY=[1,0];
+  const hit=contact([-7000,5228],d,1,pad,508)!;
+  const arc:ArcJoin={start:old,end:far,center,radius,joints:[axis],kinds:["via"]};
+  const build=(...joins:ArcJoin[])=>toolSegments(pad,d,1,hit,508,10000,old,far,joins,"edge");
+  const nodes=build(arc)!;
+  assert.deepEqual(nodes.map(n=>n.q),[[-6803,5228],[-6295,4720],[-6295,4561],[-6386,4430]]);
+  assert.deepEqual(nodes.map(n=>n.arc?.clockwise),[undefined,true,undefined,undefined]);
+  assert.deepEqual(build({...arc,start:far,end:old}),nodes);
+  assert.equal(build(),undefined);
+  assert.equal(build({...arc,joints:[[7772,0]]}),undefined);
+  assert.equal(build({...arc,end:[far[0]+1,far[1]]}),undefined);
+  assert.equal(build(arc,arc),undefined);
+});
+
+// The setback is quantized along the two rays before their coordinates are
+// rounded. Continuous tangents would produce a different vertex by one DBU.
+test("bisecting tangent is equivariant under quarter turns and reflection",()=>{
+  for (const s of [-1,1]) for (const turn of [false,true]) {
+    const map=([x,y]:XY):XY=>turn?[40000-y,40000+s*x]:[40000+s*x,40000+y];
+    const d:XY=turn?[0,s]:[s,0], center=map([0,0]), radius=13772;
+    const pad={center,radius,kinds:new Set(["pad"])};
+    const start=map([-9475,-9995]), end=map([-6057,12369]);
+    const join:ArcJoin={start,end,center,radius,joints:[map([-radius,0])],kinds:["pad"]};
+    const hit=contact(map([-9000,-11628]),d,-s,pad,508)!;
+    const run=(mode:"edge"|"slot")=>toolSegments(pad,d,-s,hit,508,10000,start,end,[join],mode);
+    const expected:XY[]=[[-8959,-11628],[-8451,-11120],[-8451,-11004],[-8550,-10797],[-8640,-10724]];
+    assert.deepEqual(run("edge")!.map(n=>n.q),expected.map(map));
+    assert.equal(run("slot"),undefined);
+  }
+});
+
+// The golden numbers are checked only in tests. The import reads a single BRD.
+test("compound arcs use the clipped chord and the two native supports", {skip:!fs.existsSync(fixture)},()=>{
+  const source=loadAllegroBoard(fixture);
+  const gaps=new Map(source.pours.filter(p=>p.netName==="GND").map(p=>[p.sourceBaseKey!,4772] as const));
+  const run=(src=source,tool=508)=>rebuildContours25(src,gaps,tool).board.pours
+    .flatMap(p=>[p.pts,...p.holes]).flatMap(r=>r.slice(1).map((p,i)=>({
+      ends:[r[i].xMm,r[i].yMm,p.xMm,p.yMm].map(v=>Math.round(v*10000)).join(),
+      params:p.isArc?[p.clockwise,...[p.cxMm,p.cyMm,p.radiusMm].map(v=>Math.round(v*1e6))]:[]
+    })));
+  const edges=run();
+  const check=(ends:number[],expected:(boolean|number)[])=>{
+    assert.deepEqual(edges.filter(t=>t.ends===ends.join()).map(t=>t.params),[expected]);
+  };
+  // The reverse tool arc meets two vias. Exercise both traversal directions.
+  check([2365750,901413,2350228,902038],[true,235800000,90199862,777210]);
+  check([2359772,909962,2344250,910587],[false,235200000,91000138,777210]);
+  const buried=[1957772,1444038,1942825,1441012];
+  check(buried,[true,194999996,144399964,777213]);
+  check([1945591,1330280,1946099,1329772],[false,194609900,133028000,50800]);
+  check([2044010,1328228,2044370,1327361],[true,204401043,132771994,50806]);
+  check([2578079,752327,2565709,739848],[true,257399961,74400028,927231]);
+  check([2440291,739848,2429073,735202],[true,243200035,74399999,927221]);
+  check([2566228,738944,2582291,748152],[true,257400085,74399921,927212]);
+  // Repoured 25.1 only. Check both traversal directions, incoming and outgoing
+  // fillets on a symmetric slot and two controls where the tool stays circular.
+  check([2751197,979228,2751705,978720],[true,275119700,97872000,50800]);
+  check([2751705,978720,2751705,978561],[]);
+  check([2751705,978561,2751614,978430],[]);
+  check([1733330,1254443,1733429,1254236],[]);
+  check([2018411,561866,2018200,561763],[]);
+  check([2018411,578134,2018200,578237],[]);
+  check([2406472,1093142,2406565,1092940],[]);
+  check([2406565,1092940,2406650,1092867],[]);
+  for (const [key,r] of [["2018127,578332,2019038,578642",50805],["2018127,561668,2019038,561358",50805],
+                         ["1903550,1443427,1903372,1443814",50809],["2944044,1154465,2943647,1154274",50793]] as const)
+    assert.deepEqual(edges.filter(t=>t.ends===key).map(e=>e.params[3]),[r]);
+  // A change of one DBU in half-width breaks internal tangency.
+  const wider={...source,segs:source.segs.map(s=>s.sourcePathKey===19825?{...s,widthMm:s.widthMm+0.0002}:s)};
+  assert.ok(!run(wider).some(e=>e.ends===buried.join()));
+  assert.ok(!run(source,509).some(e=>e.ends===buried.join()));
+  const noVia={...source,vias:source.vias.filter(v=>Math.round(v.xMm*10000)!==1956000 || Math.round(v.yMm*10000)!==1452000)};
+  assert.ok(!run(noVia).some(e=>e.ends===buried.join()));
 });

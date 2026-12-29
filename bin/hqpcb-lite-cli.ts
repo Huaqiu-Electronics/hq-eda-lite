@@ -65,6 +65,7 @@ function usage(exit = 1): never {
       "  --out/-o PATH       输出路径\n" +
       "  --hqpcbx PATH       已有/中间 .hqpcbx；若文件已存在则默认跳过生成\n" +
       "  --refill-zones      KiCad 导入时重铺，需 KICAD_PYTHON，可传 --kicad-project FILE 和 --kicad-rules FILE\n" +
+      "  --no-refill-zones   制造导出保留源板 filled_polygon，不按工程重铺\n" +
       "  --skip-hqpcbx       强制跳过 CAD→hqpcbx（需已有工程）\n" +
       "  --no-skip-hqpcbx    强制从 CAD 重新生成（即使 --hqpcbx 已存在）\n" +
       "  --keep-hqpcbx       保留生成的中间 hqpcbx\n" +
@@ -101,6 +102,7 @@ const BOOL_LONG = new Set([
   "keep-hqpcbx",
   "no-keep-hqpcbx",
   "refill-zones",
+  "no-refill-zones",
   "skip-hqpcbx",
   "no-skip-hqpcbx",
   "json",
@@ -130,7 +132,8 @@ function parseFlags(argv: string[]): { cmd: string; flags: FlagMap } {
     if (a.startsWith("--")) {
       const eq = a.indexOf("=");
       const key = (eq >= 0 ? a.slice(2, eq) : a.slice(2)).toLowerCase();
-      if (key === "refill-zones" && eq >= 0) throw new Error("use --refill-zones without a value");
+      if ((key === "refill-zones" || key === "no-refill-zones") && eq >= 0)
+        throw new Error("use --" + key + " without a value");
       if (BOOL_LONG.has(key)) {
         flags[key] = true;
         continue;
@@ -381,15 +384,19 @@ async function main() {
   if (cmd === "help" || cmd === "-h" || cmd === "--help") usage(0);
 
   // 只有从 KiCad 源板生成工程或制造文件的命令可以重铺。
-  const refillZones = flags["refill-zones"] ? {
+  if (flags["refill-zones"] && flags["no-refill-zones"])
+    throw new Error("use only one of --refill-zones or --no-refill-zones");
+  const refillZones = flags["no-refill-zones"] ? false : flags["refill-zones"] ? {
     project: flags["kicad-project"] as string | undefined,
     rules: flags["kicad-rules"] as string | undefined,
   } : undefined;
   if (refillZones && !["kicad-hqpcbx", "kicad-gerber"].includes(cmd))
     throw new Error("--refill-zones requires kicad-hqpcbx or kicad-gerber");
+  if (flags["no-refill-zones"] && !["kicad-hqpcbx", "kicad-gerber"].includes(cmd))
+    throw new Error("--no-refill-zones requires kicad-hqpcbx or kicad-gerber");
   for (const key of ["kicad-project", "kicad-rules"]) {
-    if (key in flags && (!refillZones || !flags[key]))
-      throw new Error("--" + key + " requires a file and --refill-zones");
+    if (key in flags && (refillZones === false || !flags[key]))
+      throw new Error("--" + key + " requires a file and refill");
   }
 
   if (cmd === "altium-hqpcbx") {

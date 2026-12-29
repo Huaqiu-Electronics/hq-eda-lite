@@ -22,7 +22,7 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
   const choices: CopperFilm[][] = layers.map(() => []);
   const layout = u32(data,0) & 0xffffff00;
   const header = listShift(layout);
-  const offset = [0x130200,0x130c00,0x131000].includes(layout) ? 36 :
+  const offset = [0x130200,0x130400,0x130c00,0x131000].includes(layout) ? 36 :
     [0x131500,0x140400].includes(layout) || isLayout25(layout) ? 24 : 0;
   if (!offset || data.length < header + 0xb4 || start < 0) return layers.map(() => undefined);
   const films = new Map<number,number>(), groups = new Map<number,number>(), members = new Map<number,number>();

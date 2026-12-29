@@ -22,6 +22,9 @@ test("显式重铺不能复用已有 HQPCBX，失败时不覆盖，常规导入�
   const hqpcbx = path.join(dir, "saved.hqpcbx");
   convertKicadForGerber({ kicadPath: pcb, hqpcbxPath: hqpcbx });
   const saved = fs.readFileSync(hqpcbx);
+  fs.writeFileSync(path.join(dir, "input.kicad_pro"), "{}");
+  assert.throws(() => convertKicadForGerber({ kicadPath: pcb, hqpcbxPath: hqpcbx, overwrite: true }), /ENOENT|refill|KiCad/);
+  assert.deepEqual(fs.readFileSync(hqpcbx), saved);
   const opts = { pcb, hqpcbx, out: path.join(dir, "plot.zip"), refillZones: true, overwrite: true };
   // 默认会复用中间工程，显式重铺必须重新导入。两种强制模式冲突时拒绝。
   await assert.rejects(convertKicadToGerber(opts), /ENOENT/);

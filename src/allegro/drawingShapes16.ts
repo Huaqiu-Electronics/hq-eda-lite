@@ -104,11 +104,13 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
         continue;
       }
       if ((type === 0x0e || type === 0x20e) && filled && (use === "placement" || film.process)) {
-        if (at + 60 > data.length) return;
+        if (at + (v17 ? 52 : 60) > data.length) return;
         const mm = (off: number) => board.units.rawToMm(i32(data,at+off));
-        const x = mm(28), y = mm(32), u = mm(36), v = mm(40);
+        // 17.2 FRECT 对角点相对 16.x 后移两个字，角度槽不参与制片。
+        const origin = v17 ? 36 : 28;
+        const x = mm(origin), y = mm(origin+4), u = mm(origin+8), v = mm(origin+12);
         if (x === u || y === v) return;
-        const rad = i32(data,at+56) * Math.PI / 180000;
+        const rad = v17 ? 0 : i32(data,at+56) * Math.PI / 180000;
         const c = Math.cos(rad), s = Math.sin(rad);
         const pt = (a: number, b: number) => ({ ...emptyPt(),
           xMm: x + (a-x)*c - (b-y)*s, yMm: y + (a-x)*s + (b-y)*c });

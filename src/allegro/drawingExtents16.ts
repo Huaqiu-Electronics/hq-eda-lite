@@ -178,7 +178,7 @@ function frame(data: Buffer, box: Box, units: AllegroBoard["units"]): AllegroPt[
 /** 17.2 无 Photoplot Outline 时，沿头部 +0x74 图形链取 OUTLINE / DESIGN_OUTLINE SHAPE 构造暗底。 */
 export function drawingExtents17(
   data: Buffer, start: number,
-  board: Pick<AllegroBoard, "units" | "photoplotOutline" | "plotNegByLayer">,
+  board: Pick<AllegroBoard, "units" | "photoplotOutline" | "plotNegByLayer" | "fpDefKeys">,
 ): AllegroPt[] | undefined {
   if (board.photoplotOutline?.length || !board.plotNegByLayer.some(Boolean) || data.length < 0x68c) return;
   const root = u32(data, 0x74);
@@ -209,7 +209,19 @@ export function drawingExtents17(
       rects.push(at);
     } else if ((head >>> 16) === 0xfd01 || (head >>> 16) === 0xea01) return;
   }
-  if (!shapes.length && !rects.length) return;
+  if (!shapes.length && !rects.length) {
+    // 图形链可以只挂非板框矩形。此时只接受板级唯一闭合 OUTLINE / DESIGN_OUTLINE。
+    const fallback: number[] = [];
+    for (let at = start; at + kShapeSize <= data.length; at += 4) {
+      const head = u32(data, at);
+      if (head !== kOutlineShape && head !== 0xea010028) continue;
+      if (board.fpDefKeys.has(u32(data, at + 12))) continue;
+      fallback.push(at);
+    }
+    if (fallback.length !== 1) return;
+    shapes.push(fallback[0]!);
+    groups.set(u32(data, fallback[0]! + 4), new Map());
+  }
   for (let at = start; at + 44 <= data.length; at += 4) {
     const head = u32(data, at);
     if (!isLine(head) && !isArc(head)) continue;

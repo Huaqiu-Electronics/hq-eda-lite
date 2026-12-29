@@ -1,6 +1,6 @@
 /** 动态面在走线转折处被同网过孔裁去。按同一 BASE 中可验证的
  * 直线、切线、过孔弧三段关系确定切向，交点在目标走线坐标系重新求解。 */
-import { fitClearanceArc, intersectsCell, supported, type Support, type XY } from "./clearanceArcs25.js";
+import { meanCircle, fitClearanceArc, intersectsCell, supported, type Support, type XY } from "./clearanceArcs25.js";
 import type { ClipCorner } from "./clipContours25.js";
 import type { AllegroPt, AllegroBoard } from "./types.js";
 
@@ -209,8 +209,118 @@ export function trackRelief(rings:Node[][],round:Support[],corners:ClipCorner[],
     if (matches.length===1) return matches[0];
   };
 
+  // 正交工具走过一个象限后，余角由两条切线相交。只在同一 BASE
+  // 已有相同方向关系的四分之一圆、双切线及圆盘支撑时使用这一构造。
+  // 全部点由目标圆心重新计算，原生证据只用来验证接法。
+  function quarter(pad:Support,d:XY,sign:number,C:XY,P:XY,Q:XY) {
+    if (dot(d,d)!==1 || !pad.kinds.has("via")) return;
+    const R=pad.radius, n=perp(d,-sign), ray=sub(pad.center,C);
+    const x=dot(ray,d), y=dot(ray,n);
+    if (!(x>0 && y>0)) return;
+    const at=snap(add(C,mul(d,tool)));
+    const mid=snap(add(add(C,mul(d,tool)),mul(n,tool*y/(R+tool+x))));
+    if (eq(mid,at) || eq(mid,Q) || cross(sub(mid,at),sub(Q,mid))*sign>=0) return;
+    const center=add(P,mul(n,tool));
+    if (!eq(add(center,mul(d,tool)),at)) return;
+    const local=(p:XY):XY=>[dot(sub(p,pad.center),d),dot(sub(p,pad.center),n)];
+    for (const ring of rings) for (let i=0;i<ring.length;i++) {
+      const arc=ring[i].arc;
+      if (!arc || arc.radiusMm*scale!==tool || ring.length<6) continue;
+      const step=arc.clockwise===(sign>0)?1:-1;
+      const node=(k:number)=>ring[(i+(step>0?k:-k-1)+ring.length)%ring.length];
+      const edge=(k:number)=>node(step>0?k:k-1).arc;
+      if (edge(1) || edge(2) || !edge(3) || edge(3)!.clockwise===arc.clockwise) continue;
+      const O=snap([arc.cxMm*scale,arc.cyMm*scale]), u=dir(sub(node(0).q,O)), v=perp(u,-sign);
+      if (dot(u,u)!==1 || !eq(node(0).q,add(O,mul(u,tool))) || !eq(node(-1).q,sub(O,mul(v,tool)))) continue;
+      const [a,b]=local(at), origin=sub(node(0).q,add(mul(u,a),mul(v,b)));
+      const via=vias.get(origin.join());
+      if (!via || via.radius!==R || eq(origin,pad.center)) continue;
+      const project=(p:XY)=>{
+        const [x,y]=local(p);
+        return add(origin,add(mul(u,x),mul(v,y)));
+      };
+      const arc3=edge(3)!;
+      if (eq(project(mid),node(1).q) && eq(project(Q),node(2).q) &&
+          supported(node(2).q,node(3).q,step>0?arc3:{...arc3,clockwise:!arc3.clockwise},via,scale))
+        return {at,mid,center};
+    }
+  }
+
+  // 末段为轴向，且起点端帽和过孔严格内切。末段整条胶囊由过孔
+  // 覆盖，没有独立的外轮廓。由前一条斜向偏移线和过孔求第一交点。
+  function buried(via:Support,far:XY,P:XY,Q:XY,sign:number) {
+    const options:XY[]=[];
+    for (const c of corners) {
+      const leg=sub(via.center,c.origin), R=via.radius;
+      if (!c.net || viaNets.get(via.center.join())!==c.net || leg[0]*leg[1] ||
+          Math.hypot(...leg)+c.radius!==R || eq(via.center,c.origin)) continue;
+      const prev=eq(c.last.far,via.center)?c.first:eq(c.first.far,via.center)?c.last:null;
+      if (!prev) continue;
+      const v=dir(sub(c.origin,prev.far));
+      if (dot(v,v)!==2 || cross(sub(P,far),v) || dot(sub(P,far),v)<=0) continue;
+      const cut=tangentCut(c.origin,v,sign,c.radius,via,tool);
+      if (!cut || !eq(cut.P,P) || !eq(cut.Q,Q)) continue;
+      const d=mul(v,1/Math.SQRT2), n=perp(d,sign);
+      const h=c.radius+dot(leg,n);
+      if (!(h>0 && h<R)) continue;
+      const D=snap(sub(via.center,add(mul(d,Math.sqrt(R*R-h*h)),mul(n,h))));
+      if (cross(sub(D,P),v) || dot(sub(D,P),v)<=0 || dot(sub(Q,D),v)<=0 ||
+          dot(sub(D,c.origin),v)>=0 || dot(sub(D,prev.far),v)<=0 || !intersectsCell(D,via)) continue;
+      options.push(D);
+    }
+    if (options.length===1) return options[0];
+  }
+
+  // 从原生中心线分别求真实交点 D 和公切 P、Q。入段的轴向折角
+  // 落格后，若偏移线与圆的交点恰好仍为 P，直裁和公切共享一个格点。
+  // 只接受 P 在有限边上、D 不在该格线上、P/Q 分属不同格点的情形。
+  function sharedCut(pad:Support,c:ClipCorner,d:XY,sign:number,tip:XY) {
+    if (dot(d,d)!==2 || c.retain || !c.ordered || !c.net || viaNets.get(pad.center.join())!==c.net ||
+        !eq(dir(sub(pad.center,c.origin)),d) || !pad.kinds.has("via")) return;
+    const hit=tangentCut(c.origin,d,sign,c.radius,pad,tool);
+    if (!hit || dot(sub(hit.P,tip),d)<=0 || cross(sub(hit.P,tip),d) || !intersectsCell(hit.P,pad)) return;
+    const n=perp(d,sign), R=pad.radius;
+    const entry=(h:number)=>snap(sub(pad.center,mul(add(mul(d,Math.sqrt(R*R-h*h)),mul(n,h)),1/Math.SQRT2)));
+    const h=dot(sub(pad.center,tip),n)/Math.SQRT2;
+    if (!(h>0 && h<R)) return;
+    const D=entry(c.radius);
+    if (!cross(sub(D,tip),d) || !intersectsCell(D,pad) || !eq(hit.P,entry(h))) return;
+    return {...hit,D};
+  }
+
+  // 内折保留两条轴向/斜向偏移线的共点。若同一圆另一端恰好是
+  // 同一末段的镜像切边，两个接法须作为一对迁移，不能重复插入切边。
+  function innerContact(get:Get):Change|undefined {
+    const arc=get(1).arc;
+    if (!arc || get(0).arc || get(-1).arc) return;
+    const sign=arc.clockwise?-1:1, a=get(0).q, b=get(1).q, tip=get(-1).q;
+    const choices:Change[]=[];
+    for (const c of corners) {
+      const side=c.sign===sign?c.first:c.last, pad=vias.get(side.far.join());
+      if (!pad || !eq(sub(c.origin,sub(c.tip,c.origin)),tip) ||
+          !confirmed.has([pad.radius,c.radius].join())) continue;
+      const d=dir(sub(pad.center,c.origin)), hit=sharedCut(pad,c,d,sign,tip);
+      if (!hit || !eq(hit.D,a) || !supported(a,b,arc,pad,scale)) continue;
+      const outer=sharedCut(pad,c,d,-sign,c.tip);
+      const paired=outer && eq(b,outer.Q) && !get(2).arc && eq(get(2).q,outer.P) &&
+        !get(3).arc && eq(get(3).q,c.tip);
+      const far=paired?outer.D:b;
+      const branch=(x:XY,y:XY)=>Math.sign(cross(sub(x,pad.center),sub(y,pad.center)));
+      if (!branch(a,b) || branch(a,b)!==branch(hit.Q,far)) continue;
+      const fitted=meanCircle(hit.Q,far,arc,pad,scale,[hit.Q,far]);
+      if (!fitted) continue;
+      const nodes:Node[]=[{q:tip},{q:hit.P},{q:hit.Q},{q:far,arc:fitted}];
+      if (paired) nodes.push({q:c.tip});
+      choices.push({offset:-1,end:paired?3:1,kind:paired?"paired-contact":"inner-contact",owner:c,nodes});
+    }
+    if (choices.length===1) return choices[0];
+  }
+
   // 已有同组工具证据时，直接在目标走线的局部坐标系中计算切点。
   function tangent(pad:Support,c:ClipCorner,d:XY,sign:number) {
+    // 折弯已覆盖整条斜段，恢复的延长线在 P 处与公切构造共点。
+    const cut=sharedCut(pad,c,d,sign,c.tip);
+    if (cut && dot(sub(cut.P,c.origin),d)<0) return cut;
     if (!pad.kinds.has("via") || viaNets.get(pad.center.join())!==c.net ||
         !eq(dir(sub(pad.center,c.origin)),d) || !confirmed.has([pad.radius,c.radius].join())) return;
     const hit=tangentCut(c.origin,d,sign,c.radius,pad,tool);
@@ -311,5 +421,5 @@ export function trackRelief(rings:Node[][],round:Support[],corners:ClipCorner[],
     if (hits.length===1) return hits[0];
   }
   const terminal=terminalContacts(rings,corners,vias,viaNets,scale,tool);
-  return {via,tangent,fillet,doubleJog,diagonal,terminal};
+  return {via,quarter,buried,innerContact,tangent,fillet,doubleJog,diagonal,terminal};
 }

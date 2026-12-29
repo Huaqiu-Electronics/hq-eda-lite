@@ -143,7 +143,7 @@ function joinedArc(points: AllegroPt[], xy: XY[], run: number[], c: Support, sca
   const a = xy[i], b = xy[j], edge = points[j];
   const [u,v] = c.center;
   const x = a[0]-u, y = a[1]-v, X = b[0]-u, Y = b[1]-v;
-  const dx = X-x, dy = Y-y, side = Math.sign(x*Y-y*X);
+  const side = Math.sign(x*Y-y*X);
   if (!side || x*x+y*y===X*X+Y*Y) return;
   if (!x || !y || !X || !Y) {
     const next = (j+1)%n;
@@ -156,6 +156,16 @@ function joinedArc(points: AllegroPt[], xy: XY[], run: number[], c: Support, sca
     if (!supported(a,b,arc,c,scale)) return;
     return start ? {arc,incoming:points[(i+n-1)%n]} : {arc,outgoing:points[next]};
   }
+  const arc = meanCircle(a,b,edge,c,scale,run.map(k=>xy[k]),run.map(k=>points[k]));
+  if (arc) return {arc};
+}
+
+// 裁剪后重新用实际弦长求圆心。未裁剪链还可验证每段原有法向。
+export function meanCircle(a: XY,b: XY,edge: AllegroPt,c: Support,scale: number,samples: XY[],sourceEdges?: AllegroPt[]) {
+  const [u,v] = c.center;
+  const x = a[0]-u, y = a[1]-v, X = b[0]-u, Y = b[1]-v;
+  const dx = X-x, dy = Y-y, side = Math.sign(x*Y-y*X);
+  if (!side || !x || !y || !X || !Y || x*x+y*y===X*X+Y*Y) return;
   const r = (c.radius + Math.hypot(x,y) + Math.hypot(X,Y))/3;
   const chord = Math.hypot(dx,dy);
   if (2*r<=chord || Math.round(r)!==c.radius) return;
@@ -163,15 +173,41 @@ function joinedArc(points: AllegroPt[], xy: XY[], run: number[], c: Support, sca
   const center: XY = [u+(x+X)/2-dy*offset, v+(y+Y)/2+dx*offset];
   // 整链对支撑圆校验，或整链对原生各段校验。不能只选一端，也不能
   // 在同一条链内按点切换基准。共享轴点须同时检查两侧的半径方向。
-  const matches = (k: number, source: XY) => sameRadialSample(xy[k],source,center,c.radius);
-  if (!run.every(k=>matches(k,c.center))) {
-    for (let t=1;t<run.length;t++) {
-      const segment = points[run[t]];
+  const matches = (k: number, source: XY) => sameRadialSample(samples[k],source,center,c.radius);
+  if (!samples.every((_,k)=>matches(k,c.center))) {
+    if (!sourceEdges) return;
+    for (let t=1;t<samples.length;t++) {
+      const segment = sourceEdges[t];
       const source: XY = [segment.cxMm*scale,segment.cyMm*scale];
-      if (!matches(run[t-1],source) || !matches(run[t],source)) return;
+      if (!matches(t-1,source) || !matches(t,source)) return;
     }
   }
-  return {arc:{...edge, cxMm:center[0]/scale, cyMm:center[1]/scale, radiusMm:r/scale}};
+  return {...edge,cxMm:center[0]/scale,cyMm:center[1]/scale,radiusMm:r/scale};
+}
+
+/** 被裁剪的拆弧必须仍由原来的支撑圆唯一解释。只改变了一端时，
+ * 由保留端、方向及支撑验证归属。被其他支撑完全取代的区间不能继承圆参数。 */
+function refitClip(a: XY,b: XY,edge: AllegroPt,chains: ArcJoin[],scale: number) {
+  if (!edge.isArc) return;
+  const choices = chains.filter(item=>{
+    const keepStart = a[0]===item.start[0] && a[1]===item.start[1];
+    const keepEnd = b[0]===item.end[0] && b[1]===item.end[1];
+    if (keepStart===keepEnd) return false;
+    const angle = (p:XY)=>Math.atan2(p[1]-item.center[1],p[0]-item.center[0]);
+    const distance = (p:XY)=>sweep(angle(item.start),angle(p),edge.clockwise);
+    const span = distance(item.end);
+    if (!item.joints.every(p=>distance(p)<span)) return false;
+    const c = {center:item.center,radius:item.radius,kinds:new Set(item.kinds)};
+    return intersectsCell(a,c) && intersectsCell(b,c) && supported(a,b,edge,c,scale);
+  });
+  if (choices.length!==1) return;
+  const {center,radius,joints} = choices[0];
+  const c = {center,radius,kinds:new Set<string>()};
+  const angle = (p: XY)=>Math.atan2(p[1]-center[1],p[0]-center[0]);
+  const start = angle(a), total = sweep(start,angle(b),edge.clockwise);
+  const retained = joints.filter(p=>sweep(start,angle(p),edge.clockwise)<total);
+  const pts = [a,...retained,b];
+  return meanCircle(a,b,edge,c,scale,pts);
 }
 
 /** 点属性属于到达该点的边。按环序一次处理整条同向链，不跨孔、不吞并整圆。 */
@@ -180,9 +216,10 @@ export function joinClearanceArcs(points: AllegroPt[], index: Index, scale: numb
   return plan.finish(plan.contour);
 }
 
-/** 裁剪使用等距投影保持原支撑。制片圆心只属于首尾未变的合弧，
- * 裁去一端后必须保留裁剪产生的新圆心，不把原弦参数移到新弦。 */
+/** 裁剪使用等距投影保持原支撑。原弦圆心仅用于未裁剪的原边。
+ * 支撑仍唯一但一端改变时，用实际弦重求圆心。 */
 export function prepareClearanceArcs(points: AllegroPt[], index: Index, scale: number, log: ArcJoin[]) {
+  const local: ArcJoin[] = [];
   const fits = new Map<AllegroPt,JoinedFit & {start: XY}>();
   const n = points.length;
   const xy = points.map((p): XY => [Math.round(p.xMm*scale),Math.round(p.yMm*scale)]);
@@ -219,16 +256,18 @@ export function prepareClearanceArcs(points: AllegroPt[], index: Index, scale: n
     if (fitted) fits.set(arc,{start:xy[prev],...fitted});
     chain.forEach(k => deleted.add(k));
     changed.set(j,arc);
-    log.push({start: xy[prev], end: xy[j], center: c.center, radius: c.radius,
+    local.push({start: xy[prev], end: xy[j], center: c.center, radius: c.radius,
       kinds: [...c.kinds].sort(), joints: chain.map(k => xy[k])});
   }
+  log.push(...local);
   const contour = points.map((p,i) => changed.get(i) ?? p).filter((_,i) => !deleted.has(i));
   function finish(ring: AllegroPt[]) {
-    if (!fits.size) return ring;
+    if (!local.length) return ring;
+    const position = (pt: AllegroPt): XY => [Math.round(pt.xMm*scale),Math.round(pt.yMm*scale)];
     return ring.map((p,i)=>{
       const fit = fits.get(p);
-      if (!fit) return p;
       const prev = ring[(i+ring.length-1)%ring.length];
+      if (!fit) return refitClip(position(prev),position(p),p,local,scale) ?? p;
       if (Math.round(prev.xMm*scale)!==fit.start[0] || Math.round(prev.yMm*scale)!==fit.start[1]) return p;
       // 轴端还依赖相邻直线。该线被替换后，旧切向约束不再生效。
       if (fit.incoming && (prev.isArc || ring[(i+ring.length-2)%ring.length]!==fit.incoming)) return p;

@@ -256,11 +256,12 @@ function collectBranchKeys(
   return keys;
 }
 
-/** 16.x FRECT 以首角为旋转中心，角度是千分之一度。局部对角点不是板坐标外包。 */
+/** 16.x FRECT 以首角为旋转中心，角度是千分之一度。17.2 对角点在 +36，不读角度槽。 */
 export function etchRectangle(data: Buffer, at: number, units: AllegroUnits, native16: boolean) {
   if (at < 0 || at + (native16 ? 60 : kFrectSize) > data.length) return;
-  const x = i32(data,at+28), y = i32(data,at+32);
-  const w = i32(data,at+36)-x, h = i32(data,at+40)-y;
+  const origin = native16 ? 28 : 36;
+  const x = i32(data,at+origin), y = i32(data,at+origin+4);
+  const w = i32(data,at+origin+8)-x, h = i32(data,at+origin+12)-y;
   if (w <= 0 || h <= 0) return;
   const angle = native16 ? i32(data,at+56) : 0;
   const turn = ((angle % 360000) + 360000) % 360000;
@@ -291,7 +292,8 @@ function appendEtchFrects(
   const box = expandBoxPct(makeBoardBox(board), 35);
   const seen = new Set(pours.map((p) => p.sourceKey ?? 0).filter((k) => k !== 0));
   let added = 0;
-  for (let i = 0; i + kFrectSize <= data.length; i += 4) {
+  const recordSize = board.segLayout16 ? 60 : kFrectSize;
+  for (let i = 0; i + recordSize <= data.length; i += 4) {
     if (data[i] !== kTypeFrect || (data[i + 1] ?? 0) > 2 || data[i + 2] !== kClassEtch) continue;
     const key = u32(data, i + 4);
     if (!key || key > kKeyMax || seen.has(key)) continue;

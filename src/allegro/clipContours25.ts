@@ -1,5 +1,6 @@
 /** 按原生等宽折线重建动态铜面已被裁短的外角。坐标和半径均为 DBU。 */
 import { fitClearanceArc, intersectsCell, supported, type XY, type Support, type ArcJoin } from "./clearanceArcs25.js";
+import { contact, curve, toolSegments, sub, add, mul, perp, eq, cross, dot, round, line, circle } from "./toolContact25.js";
 import { tangentCut } from "./trackRelief25.js";
 import type { Boundary, trackRelief } from "./trackRelief25.js";
 import { emptyPt, type AllegroPt } from "./types.js";
@@ -12,18 +13,8 @@ type Window = (step:number)=>Node;
 type Proposal = {offset:number; end:number; nodes:Node[]; kind:string; owner?:ClipCorner};
 type Relief=ReturnType<typeof trackRelief>;
 type Index = Map<string,Support[]>;
-const sub=([x,y]:XY,[u,v]:XY):XY=>[x-u,y-v];
-const add=([x,y]:XY,[u,v]:XY):XY=>[x+u,y+v];
-const mul=([x,y]:XY,s:number):XY=>[s*x,s*y];
 const unit=([x,y]:XY):XY=>[Math.sign(x),Math.sign(y)];
-const perp=([x,y]:XY):XY=>[-y,x];
-const eq=([x,y]:XY,[u,v]:XY)=>x===u && y===v;
-const cross=([x,y]:XY,[u,v]:XY)=>x*v-y*u;
-const dot=([x,y]:XY,[u,v]:XY)=>x*u+y*v;
-const round=([x,y]:XY):XY=>[Math.round(x),Math.round(y)];
 const reverse=(arc?:AllegroPt)=>arc?{...arc,clockwise:!arc.clockwise}:undefined;
-const line=(q:XY):Node=>({q});
-const circle=(center:XY,radius:number):Support=>({center,radius,kinds:new Set()});
 
 export { adjacentPlanes, sourceRings } from "./trackRelief25.js";
 export { padCornerIndex } from "./clearanceArcs25.js";
@@ -33,7 +24,6 @@ function onOffset(p:XY, h:XY, d:XY, radius:number) {
   const det=Math.abs(cross(d,sub(p,h)));
   return Math.abs(det-radius*Math.hypot(...d))*2<=Math.abs(d[0])+Math.abs(d[1]);
 }
-
 // 短折返段的偏移交点越过下一折时，25.1 会留下截弧，可能还有一条连接截线。
 // 只有两侧支撑线均可从同一条 TRACK 推出时才替换整个区间。
 function endOfJog(get:Window, at:number, step:number, side:Side, other:Side, c:ClipCorner) {
@@ -62,7 +52,6 @@ function jog(get:Window,c:ClipCorner,first:Side,last:Side):Proposal|undefined {
   if (!a || !b || !(a.points.length+b.points.length)) return;
   return {offset:a.idx,end:b.idx,nodes:[...a.points,line(c.tip),...b.points],kind:"jog"};
 }
-
 // 反向读取时将弧属性随边移动。返回的点序必须再次转换为原环的方向。
 function flip(get:Window):Window {
   return k=>({q:get(1-k).q,arc:reverse(get(2-k).arc)});
@@ -72,15 +61,6 @@ function back(p:Proposal,get:Window):Proposal {
     reverse(p.nodes[i+1].arc):get(1-p.end).arc})).reverse();
   return {...p,offset:1-p.end,end:1-p.offset,nodes};
 }
-
-// 落格端点确定弦中垂线。把解析圆心投影到该直线，保证输出弧与两端精确相接。
-function curve(start:XY,q:XY,center:XY,sign:number,scale:number):Node {
-  const d=sub(q,start);
-  const o=add(center,mul(d,dot(sub(mul(add(start,q),0.5),center),d)/dot(d,d)));
-  return {q,arc:{...emptyPt(),isArc:true,clockwise:sign<0,cxMm:o[0]/scale,cyMm:o[1]/scale,
-    radiusMm:Math.hypot(...sub(start,o))/scale}};
-}
-
 // 外角与正交截线之间的过渡可以是原生工具圆弧或两个依序旋转的切边。
 // 将外角恢复成偏移线交点后，用相同工具在两条正交线上重求切点。
 function transverse(get:Window,c:ClipCorner,d:XY,sign:number,tool:number,scale:number):Proposal|undefined {
@@ -121,21 +101,7 @@ function padSupport(get:Window,end:number,index:Index,scale:number) {
   if (options.length===1) return options[0];
 }
 
-// 求有向直线与圆的公切过渡。选进入扩张圆的交点，另一根对应返回支。
-// 正半径表示原生反向工具弧，半径为零时两条边直接相交。
-function contact(tip:XY,dir:XY,sign:number,pad:Support,r:number) {
-  const d=mul(dir,1/Math.hypot(...dir));
-  const shift=mul(perp(d),-sign*r);
-  const rel=sub(pad.center,add(tip,shift));
-  const h2=(pad.radius+r)**2-cross(d,rel)**2;
-  if (h2<=0) return;
-  const t=dot(rel,d)-Math.sqrt(h2);
-  const at=add(tip,mul(d,t)), center=add(at,shift);
-  const onPad=add(center,mul(sub(pad.center,center),r/(pad.radius+r)));
-  return {t,center,P:round(at),Q:round(onPad)};
-}
-
-function padJoin(get:Window,c:ClipCorner,last:Side,d:XY,sign:number,tool:number,index:Index,scale:number,relief?:Relief):Proposal|undefined {
+function padJoin(get:Window,c:ClipCorner,last:Side,d:XY,sign:number,tool:number,index:Index,scale:number,joins:ArcJoin[],relief?:Relief):Proposal|undefined {
   const small=get(2).arc;
   if (!small) return;
   const reverseArc=small.clockwise===(sign>0);
@@ -166,9 +132,15 @@ function padJoin(get:Window,c:ClipCorner,last:Side,d:XY,sign:number,tool:number,
   // 切点调整不得改变原生圆弧的大弧或小弧分支。
   if (Math.sign(cross(sub(Q,pad.center),sub(far,pad.center)))!==
       Math.sign(cross(sub(prev,pad.center),sub(far,pad.center)))) return;
+  if (reverseArc && radius===tool && pad.kinds.has("pad") && eq(last.far,pad.center)) {
+    const cut=toolSegments(pad,d,sign,hit,tool,scale,prev,far,joins,"terminal");
+    if (cut) return {offset:0,end,kind:"fillet",nodes:[line(c.tip),...cut,curve(Q,far,pad.center,sign,scale)]};
+  }
   const nodes=[line(c.tip),line(P)];
   if (bevel) nodes.push(line(Q));
-  if (radius) nodes.push(curve(P,Q,center,-sign,scale));
+  const split=radius===tool && relief?.quarter(pad,d,sign,center,P,Q);
+  if (split) nodes.push(curve(P,split.at,split.center,-sign,scale),line(split.mid),line(Q));
+  else if (radius) nodes.push(curve(P,Q,center,-sign,scale,radius));
   nodes.push(curve(Q,far,pad.center,sign,scale));
   return {offset:0,end,nodes,kind:bevel?"via-cut":radius?"fillet":"intersect"};
 }
@@ -240,11 +212,13 @@ function returnWall(get:Window,c:ClipCorner,first:Side,d:XY,sign:number,tool:num
   if (!space || space>=tool || (space>0 && !pad && !index.get(far.join())?.some(s=>s.kinds.has("rect")))) return;
   const radius=pad || index.get(far.join())?.some(s=>s.kinds.has("rect")) ? tool : 2*tool;
   const incoming=unit(sub(c.tip,first.at));
-  const contact=add(c.tip,mul(incoming,space-radius-radius/Math.SQRT2));
+  // 以原走线求斜向偏移线。折角已落格的 tip 不能再次用来求工具圆心。
+  const tip=add(c.origin,add(mul(normal,c.radius),mul(d,-c.radius*(Math.SQRT2-1))));
+  const contact=add(tip,mul(incoming,space-radius-radius/Math.SQRT2));
   const center=add(contact,mul(perp(incoming),-sign*radius/Math.SQRT2));
   const P=round(contact), Q=round(add(center,mul(normal,radius)));
   if (dot(sub(P,get(-1).q),incoming)<=0 || dot(sub(Q,far),d)<=0) return;
-  const nodes=[line(P),curve(P,Q,center,-sign,scale)];
+  const nodes=[line(P),curve(P,Q,center,-sign,scale,radius)];
   if (pad) nodes.push(line(base),curve(base,get(3).q,pad.center,sign,scale));
   return {offset:0,end:pad?3:2,nodes,kind:"return"};
 }
@@ -282,19 +256,19 @@ function coveredTip(get:Window,c:ClipCorner,last:Side,v:XY,sign:number,tool:numb
   if (replacement) return {offset:0,end:3,kind:"covered-tip",nodes:[line(hit.P),line(hit.Q),{q:far,arc:replacement}]};
 }
 
-function fromTangent(get:Window,c:ClipCorner,first:Side,last:Side,scale:number,tool:number,siblings:Node[][],index:Index,relief?:Relief) {
+function fromTangent(get:Window,c:ClipCorner,first:Side,last:Side,scale:number,tool:number,siblings:Node[][],index:Index,joins:ArcJoin[],relief?:Relief) {
   if (!eq(get(0).q,first.at) || eq(get(1).q,last.at) || get(0).arc || last.jog) return;
   const incoming=unit(sub(c.tip,first.at)), d=unit(sub(last.at,c.tip));
   const sign=get(1).arc!.clockwise?-1:1;
   if (dot(sub(first.at,get(-1).q),incoming)<=0) return;
-  return coveredTip(get,c,last,incoming,sign,tool,index,scale) ?? transverse(get,c,d,sign,tool,scale) ?? padJoin(get,c,last,d,sign,tool,index,scale,relief)
+  return coveredTip(get,c,last,incoming,sign,tool,index,scale) ?? transverse(get,c,d,sign,tool,scale) ?? padJoin(get,c,last,d,sign,tool,index,scale,joins,relief)
     ?? returnWall(get,c,first,d,sign,tool,index,scale)
     ?? throat(get,c,first,d,sign,tool,index,scale,siblings,last);
 }
 
 // 圆盘夹在同一矩形盘的两个角之间。若按最小工具求出的两个公切点
 // 都落在直边的开区间内，支撑从角圆切换为边，二者必须作为一对提交。
-function slot(get:Window,index:Index,tool:number,scale:number):Proposal|undefined {
+function slot(get:Window,index:Index,tool:number,scale:number,joins:ArcJoin[]):Proposal|undefined {
   const centerArc=get(3).arc;
   if (!centerArc || !get(1).arc || !get(5).arc || !get(2).arc || !get(4).arc) return;
   const sign=centerArc.clockwise?-1:1;
@@ -319,9 +293,11 @@ function slot(get:Window,index:Index,tool:number,scale:number):Proposal|undefine
   // 中段必须绕圆盘外侧，避免把小弧误接为大弧。
   const major=(x:XY,y:XY)=>sign*cross(sub(x,middle.center),sub(y,middle.center))<0;
   if (!major(get(2).q,get(3).q) || !major(u.Q,v.Q)) return;
+  const enter=toolSegments(middle,d,sign,u,tool,scale,get(2).q,get(3).q,joins,"slot")
+    ?? [line(u.P),curve(u.P,u.Q,u.center,-sign,scale,tool)];
   return {offset:0,end:5,kind:"pad-side",nodes:[get(0),curve(get(0).q,p,a.center,sign,scale),
-    line(u.P),curve(u.P,u.Q,u.center,-sign,scale),curve(u.Q,v.Q,middle.center,sign,scale),
-    curve(v.Q,v.P,v.center,-sign,scale),line(q),curve(q,get(5).q,b.center,sign,scale)]};
+    ...enter,curve(u.Q,v.Q,middle.center,sign,scale),
+    curve(v.Q,v.P,v.center,-sign,scale,tool),line(q),curve(q,get(5).q,b.center,sign,scale)]};
 }
 
 // 25.1 的双倍工具弧可能从斜线直接接到矩形避让直边。重算最小
@@ -422,8 +398,8 @@ function planeCut(get:Window,planes:Boundary[],tool:number,scale:number):Proposa
 
 // 圆形导体的避让与矩形角相接时，若最小工具的圆心投影进入盘边，
 // 将矩形圆角补至轴向切点，并把两圆之间的工具弧改为直线与圆的公切弧。
-function padEdge(get:Window,index:Index,tool:number,scale:number):Proposal|undefined {
-  if (slot(get,index,tool,scale)) return;
+function padEdge(get:Window,index:Index,tool:number,scale:number,joins:ArcJoin[]):Proposal|undefined {
+  if (slot(get,index,tool,scale,joins)) return;
   const bridge=get(2).arc;
   if (!bridge || radiusOf(bridge,tool,scale)!==2*tool || !get(1).arc || !get(3).arc) return;
   const sign=bridge.clockwise?1:-1;
@@ -440,8 +416,10 @@ function padEdge(get:Window,index:Index,tool:number,scale:number):Proposal|undef
   if (cross(sub(P,center),sub(Q,center))*sign>=0 || !intersectsCell(Q,disk) || eq(Q,far)) return;
   if (Math.sign(cross(sub(Q,disk.center),sub(far,disk.center)))!==
       Math.sign(cross(sub(get(2).q,disk.center),sub(far,disk.center)))) return;
-  return {offset:0,end:3,kind:"pad-edge",nodes:[get(0),curve(get(0).q,t,rect.center,sign,scale),line(P),
-    curve(P,Q,center,-sign,scale),curve(Q,far,disk.center,sign,scale)]};
+  const path=toolSegments(disk,d,sign,hit,tool,scale,get(2).q,far,joins,"edge")
+    ?? [line(P),curve(P,Q,center,-sign,scale)];
+  return {offset:0,end:3,kind:"pad-edge",nodes:[get(0),curve(get(0).q,t,rect.center,sign,scale),
+    ...path,curve(Q,far,disk.center,sign,scale)]};
 }
 
 // 永久孔的圆角在 ACTUAL 中可能只剩中间一截。按源孔边序求出两条原生切线，
@@ -703,8 +681,8 @@ function candidate(get:Window,c:ClipCorner,scale:number,tool:number,siblings:Nod
   if (both) return both;
   const rev=jogCut(flip(get),c,last,first,-sign,scale,tool);
   if (rev) return back(rev,get);
-  if (eq(a,first.at)) return fromTangent(get,c,first,last,scale,tool,siblings,index,relief);
-  const backward=fromTangent(flip(get),c,last,first,scale,tool,siblings,index,relief);
+  if (eq(a,first.at)) return fromTangent(get,c,first,last,scale,tool,siblings,index,joins,relief);
+  const backward=fromTangent(flip(get),c,last,first,scale,tool,siblings,index,joins,relief);
   if (backward) return back(backward,get);
   if (!eq(b,last.at) && !left && !right) return betweenPads(get,c,first,last,sign,index,tool,scale);
 }
@@ -737,12 +715,12 @@ export function clipContours(pts:AllegroPt[],corners:ClipCorner[],scale:number,t
       for (const {c,p} of returns(flipped,paths,scale)) options.push({c,p:back(p,get)});
       const candidates=[betweenWalls(get,index,tool,scale,track),commonWall(get,corners,scale),
         holeEnd(get,index,tool,scale,holes),permanent(get,index,tool,scale,holes),
-        slot(get,index,tool,scale),wallToCorner(get,index,tool,scale),
-        padEdge(get,index,tool,scale),planeCut(get,planes,tool,scale)];
-      for (const r of [holeEnd(flipped,index,tool,scale,holes),wallToCorner(flipped,index,tool,scale),padEdge(flipped,index,tool,scale),
+        slot(get,index,tool,scale,joins),wallToCorner(get,index,tool,scale),
+        padEdge(get,index,tool,scale,joins),planeCut(get,planes,tool,scale)];
+      for (const r of [holeEnd(flipped,index,tool,scale,holes),wallToCorner(flipped,index,tool,scale),padEdge(flipped,index,tool,scale,joins),
         planeCut(flipped,planes,tool,scale)]) if (r) candidates.push(back(r,get));
       if (relief) {
-        for (const make of [relief.via,relief.doubleJog,relief.diagonal,relief.terminal]) {
+        for (const make of [relief.via,relief.innerContact,relief.doubleJog,relief.diagonal,relief.terminal]) {
           candidates.push(make(get));
           const rev=make(flipped);
           if (rev) candidates.push(back(rev,get));

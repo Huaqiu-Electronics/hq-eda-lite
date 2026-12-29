@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { drawingExtents16 } from "../src/allegro/drawingExtents16";
+import { drawingExtents16, drawingExtents17 } from "../src/allegro/drawingExtents16";
 import { AllegroUnits, kAlgUnitMm } from "../src/allegro/units";
 
 const start = 0;
@@ -93,4 +93,31 @@ test("drawing extents rejects missing negatives, unequal margins and duplicate o
   two.writeUInt32LE(0x41, 304);
   assert.equal(drawingExtents16(two, start, board), undefined);
   void dup;
+});
+
+test("17.2 drawing extents falls back to the unique board DESIGN_OUTLINE when the chain has no outline", () => {
+  const b = Buffer.alloc(0x700);
+  const put = (at: number, ...words: number[]) =>
+    words.forEach((v, i) => b.writeUInt32LE(v >>> 0, at + 4 * i));
+  b.writeInt32LE(10, 0x684);
+  b.writeInt32LE(10, 0x688);
+  put(0x74, 0x90);
+  put(0x78, 0x50);
+  // Drawing chain member is a non-outline RECT, so the unique board shape must be used.
+  put(0x100, 0xf6010024, 0x50, 0x90, 0x90);
+  put(0x140, 0xea010028, 0x40, 0, 0x91, 0, 0, 0, 0, 0, 0, 0x101);
+  const vertices = [[-100, -200], [300, -200], [300, 400], [-100, 400]];
+  for (let i = 0; i < 4; i++) {
+    const at = 0x1a0 + i * 44;
+    const a = vertices[i]!, c = vertices[(i + 1) % 4]!;
+    put(at, 0x15, 0x101 + i, i < 3 ? 0x102 + i : 0x40, 0x40, 0);
+    b.writeInt32LE(a[0]!, at + 28);
+    b.writeInt32LE(a[1]!, at + 32);
+    b.writeInt32LE(c[0]!, at + 36);
+    b.writeInt32LE(c[1]!, at + 40);
+  }
+  const ring = drawingExtents17(b, start, board);
+  assert.deepEqual(ring?.map((p) => [p.xMm, p.yMm]), [
+    [-110, -210], [310, -210], [310, 410], [-110, 410], [-110, -210],
+  ]);
 });
