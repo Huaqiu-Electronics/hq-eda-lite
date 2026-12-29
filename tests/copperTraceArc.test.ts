@@ -33,6 +33,33 @@ test("AD input resolves retraced boundaries without changing stored segments or 
   assert.deepEqual(data, before);
 });
 
+test("AD point-touching triangular void preserves the boundary and excluded area", () => {
+  // YYIOP-3.0, translated to local integer coordinates.
+  const points = [[1640841,2719466], [3841400,2719466], [3841400,5633781], [3841400,6866316],
+    [3841398,8422909], [3841398,8935781], [3513316,8935781], [2835982,8941072],
+    [3173586,8938433], [2841273,8935781], [2835982,8941072], [2404182,8935781],
+    [2398891,8941072], [2206275,8184576], [1640841,7997375]];
+  const segments = points.map(([x1, y1], i) => {
+    const [x2, y2] = points[(i + 1) % points.length];
+    return { segment_type: 1, x1, y1, x2, y2 };
+  });
+  const data = [[{ role: 1, segments }]];
+  assert.throws(() => codec.regions(data), /ring_self_intersection/);
+  const material = codec.sourceRegions(data, () => "altium");
+  assert.equal(material.length, 1);
+  const { outer, holes } = material[0];
+  assert.equal(math.area(outer) + holes.reduce((sum, hole) => sum + math.area(hole), 0),
+    (26265588620973 - 1772299815) / 2);
+  assert.ok(!math.contains(material, { x: 2900000, y: 8938000 }));
+  assert.ok(math.contains(material, { x: 2900000, y: 8935000 }));
+  const plan = { base: material, board: [], obstacles: [], tracks: [], minWidth: 0 };
+  const geometry = new CopperGeometry();
+  assert.throws(() => geometry.run({ ...plan, base: [{ outer, holes }] }), /ring_self_intersection/);
+  const filled = geometry.run(structuredClone(plan)).curves;
+  assert.ok(!math.contains(filled, { x: 2900000, y: 8938000 }));
+  assert.ok(math.contains(filled, { x: 2900000, y: 8000000 }));
+});
+
 const arc = { segment_type: 2, x1_mm: 7000000, y1_mm: 5000000, x2_mm: 5000000, y2_mm: 7000000,
   cx_mm: 6414214, cy_mm: 6414214, radius_mm: 2000000, clockwise: 0 };
 

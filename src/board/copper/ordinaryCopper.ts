@@ -106,6 +106,18 @@ export class OrdinaryCopper {
   }
 
   private readonly local = new LocalMaterial();
+  /** 混合区的走线延后到盘/过孔预筛之后。只有整个走线窗口连同恢复半径和
+   * 整数余量均被内缩域的障碍覆盖，恢复后的普通铜才不可能碰到走线。
+   * 复用 viaEnvelope 的固定索引，新增避让只查本轮账本。不裁切障碍环或孔。 */
+  coveredTrack(object: CopperContact): boolean {
+    const d = this.fixed;
+    if (!d.radius || d.narrowSource.length || d.sharpRadius || !object.body.length) return false;
+    const windows = this.window(object, d.radius + d.guard);
+    const cuts = this.local.near(d.openedBlockers, windows);
+    for (const source of this.sources) cuts.push(...this.local.near(source.opened, windows));
+    return cuts.length > 0 && !this.clip.run("difference", windows, cuts).length;
+  }
+
   private window(object: CopperContact, pad: number): CurveSet {
     const math = new CurveMath();
     return object.body.map(r => {

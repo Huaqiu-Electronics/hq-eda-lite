@@ -4,6 +4,7 @@ import { CLIP_CHORD_DBU, CLIP_CLEAR_DBU } from "../../geometry/clipRegionBool";
 import { Worker } from "node:worker_threads";
 import type { CurveSet } from "../../geometry/curveTypes";
 import type { CopperPrepared } from "./fillService";
+import { workerSources } from "./workerSources";
 import { consumerBands, type computeCopperLayer } from "./layerCompute";
 
 type LayerOutput = Awaited<ReturnType<typeof computeCopperLayer>>;
@@ -184,12 +185,9 @@ export async function computeCopperLayers(sources: CopperPrepared[], existing: M
   helpers[0] = Math.min(8, Math.max(0, availableParallelism() - Math.min(MAX_PARALLEL_LAYERS, parallel)));
   const batchStart = performance.now();
   const run = (layer: CopperPrepared[], bands?: ReturnType<typeof consumerBands>,
-    offsets?: Map<string, Map<number, Float64Array>>, upstream?: Map<string, Float64Array>) => new Promise<LayerOutput>((resolve, reject) => {
-    // FullContact 只扫描全连接对象。热连接、避让分别由 thermals、obstacles 和 tracks 传递。
-    // 保留主线程的完整诊断快照，避免跨线程复制无关的走线实体。
-    const sources = layer.map(source => ({
-      ...source, plan: { ...source.plan, contacts: source.plan.contacts?.filter(c => c.connection.pattern === "full") },
-    }));
+    offsets?: Map<string, Map<number, Float64Array>>, upstream?: Map<string, Float64Array>,
+    inputs = existing) => new Promise<LayerOutput>((resolve, reject) => {
+    const sources = workerSources(layer);
     const sent = performance.now();
     const worker = acquire();
     workers.add(worker);
@@ -223,7 +221,7 @@ export async function computeCopperLayers(sources: CopperPrepared[], existing: M
       for (const data of upstream.values()) buffers.push(data.buffer as ArrayBuffer);
       for (const byRadius of offsets.values()) for (const data of byRadius.values()) buffers.push(data.buffer as ArrayBuffer);
     }
-    worker.postMessage({ sources, existing, helpers, bands, upstream, offsets: upstream && offsets }, buffers);
+    worker.postMessage({ sources, existing: inputs, helpers, bands, upstream, offsets: upstream && offsets }, buffers);
   });
   const compute = async (layer: CopperPrepared[]) => {
     const split = splits.get(layer);
@@ -231,14 +229,23 @@ export async function computeCopperLayers(sources: CopperPrepared[], existing: M
     const offsets = new Map<string, Map<number, Float64Array>>();
     const rows = (await Promise.all(split.prefix.map(part => run(part, split.bands, offsets)))).flat();
     const upstream = new Map<string, Float64Array>();
+    let inputs = existing;
     for (const { id, output } of rows) {
-      // 细化会切换独立适配器，不能把细化输出当成默认精度同线程的已校验缓存。
-      if ("chord_error_dbu" in output.report && output.report.chord_error_dbu !== CLIP_CHORD_DBU) return run(layer);
+      // 未裁减依赖时，细化铜形与串行一致，按外部几何传给下游并重新规范化。
+      // 禁止绑定默认精度的缓存。分组若曾裁减依赖，仍回退原整层计算。
+      if ("chord_error_dbu" in output.report && output.report.chord_error_dbu !== CLIP_CHORD_DBU) {
+        if (split.prefix.some(part => part.some(s => !layer.includes(s))) ||
+            split.tail.some(s => !layer.includes(s))) return run(layer);
+        if (inputs === existing) inputs = new Map(existing);
+        inputs.set(id, output.curves);
+        offsets.delete(id);
+        continue;
+      }
       const data = packOffset(output.curves, Infinity);
       if (!data) return run(layer);
       upstream.set(id, data);
     }
-    return split.tail.length ? rows.concat(await run(split.tail, split.bands, offsets, upstream)) : rows;
+    return split.tail.length ? rows.concat(await run(split.tail, split.bands, offsets, upstream, inputs)) : rows;
   };
   try {
     await Promise.all(Array.from({ length: Math.min(MAX_PARALLEL_LAYERS, layers.length) }, async () => {

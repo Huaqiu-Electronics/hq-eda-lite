@@ -1,4 +1,5 @@
 import { CurveMath } from "./curveMath";
+import { signedDoubleArea } from "./engineeringOutput";
 import type { CurveEdge, CurvePoint, CurveSet } from "./curveTypes";
 import { ENGINEERING_ERROR_DBU, engineeringArcCount, engineeringRound } from "./engineeringPrecision";
 
@@ -73,7 +74,7 @@ export function engineeringPathStroke(path: StrokePath, width: number, error = E
     if (unique.length > 1 && unique[0].x === unique.at(-1)!.x && unique[0].y === unique.at(-1)!.y) unique.pop();
     if (unique.length < 3) return;
     const outer = math.lines(unique);
-    const area = outer.reduce((sum, { a, b }) => sum + BigInt(a.x) * BigInt(b.y) - BigInt(a.y) * BigInt(b.x), 0n);
+    const area = signedDoubleArea(outer);
     if (area) parts.push({ outer: area > 0n ? outer : math.reverseRing(outer), holes: [] });
   };
   const line = (a: CurvePoint, b: CurvePoint, radius: number) => {

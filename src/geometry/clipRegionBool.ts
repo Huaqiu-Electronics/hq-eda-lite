@@ -10,6 +10,8 @@ export const CLIP_SCALE = 1;
 export const CLIP_CHORD_DBU = ENGINEERING_ERROR_DBU;
 // 弦高之外保留端点与整数舍入预算，由调用方补偿障碍外侧。
 export const CLIP_CLEAR_DBU = ENGINEERING_GUARD_DBU;
+const littleEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+type IntegerPath = number[] | Float64Array;
 
 /** 单个铜区的适配器计时与工作量。输入含临时单路径释放，release 只计批容器和结果树。 */
 export function newClipProfile() {
@@ -35,8 +37,8 @@ export class ClipRegionBool {
     sets: WeakMap<CurveSet, number[][]>;
     outers: WeakMap<CurveRing, number[]>;
     holes: WeakMap<CurveRing, number[]>;
-    wasm: WeakMap<number[], Path64>;
-    seenWasm: WeakSet<number[]>;
+    wasm: WeakMap<IntegerPath, Path64>;
+    seenWasm: WeakSet<IntegerPath>;
     owned: Path64[];
     bytes: number;
   };
@@ -83,10 +85,10 @@ export class ClipRegionBool {
   }
 
   packedDifference(data: Float64Array) {
-    const left: number[][] = [], right: number[][] = [];
+    const left: Float64Array[] = [], right: Float64Array[] = [];
     for (let i = 1; i < data.length;) {
       const count = data[i++];
-      (left.length < data[0] ? left : right).push(Array.from(data.subarray(i, i + count)));
+      (left.length < data[0] ? left : right).push(data.subarray(i, i + count));
       i += count;
     }
     return this.execute("difference", left, right);
@@ -249,9 +251,9 @@ export class ClipRegionBool {
   }
 
   /** 仅跨调用复用 JS 点列；WASM 容器在本次同步布尔操作结束时全部释放。 */
-  private execute(op: Exclude<CurveOp, "positive">, left: number[][], right: number[][]): CurveSet {
+  private execute(op: Exclude<CurveOp, "positive">, left: IntegerPath[], right: IntegerPath[]): CurveSet {
     if (op === "intersection" && (!left.length || !right.length)) return [];
-    const coordinates = (sum: number, ring: number[]) => sum + ring.length;
+    const coordinates = (sum: number, ring: IntegerPath) => sum + ring.length;
     const indexed = left.length + right.length >= 128 &&
       left.reduce(coordinates, 0) + right.reduce(coordinates, 0) >= 2 * 50000;
     const subject = this.paths(left);
@@ -315,7 +317,28 @@ export class ClipRegionBool {
     return nestClipperPaths(rings);
   }
 
-  private paths(rings: number[][]): Paths64 {
+  // 与 MakePath64 的 (x,y,0) Int64 布局一致。DBU 在有符号 32 位内时直接写
+  // 低字和符号扩展，避免开运算的百万级逐点 BigInt 分配。assign 同步复制。
+  private words = new Int32Array(0);
+  private makePath(ring: IntegerPath): Path64 {
+    const m = ClipperRuntime.get();
+    if (!littleEndian || ring.length > 262144 || ring.length % 2) return m.MakePath64(Array.from(ring));
+    const length = ring.length * 3;
+    if (this.words.length < length) this.words = new Int32Array(Math.max(1024, 2 ** Math.ceil(Math.log2(length))));
+    const words = this.words;
+    for (let i = 0, j = 0; i < ring.length; i += 2, j += 6) {
+      const x = ring[i], y = ring[i + 1];
+      if (x !== (x | 0) || y !== (y | 0)) return m.MakePath64(Array.from(ring));
+      words[j] = x; words[j + 1] = x >> 31;
+      words[j + 2] = y; words[j + 3] = y >> 31;
+      // z 的两个字始终为零。
+    }
+    const path = new m.Path64();
+    try { path.assign(new BigInt64Array(words.buffer, 0, length / 2)); return path; }
+    catch (error) { path.delete(); throw error; }
+  }
+
+  private paths(rings: IntegerPath[]): Paths64 {
     const start = performance.now();
     const m = ClipperRuntime.get(), paths = new m.Paths64();
     try {
@@ -324,7 +347,7 @@ export class ClipRegionBool {
         let path = this.inputCache?.wasm.get(ring), temporary = false;
         if (path) this.profile.wasm_ring_hits++;
         else {
-          path = m.MakePath64(ring);
+          path = this.makePath(ring);
           const bytes = ring.length * 8 + 64;
           if (this.inputCache?.seenWasm.has(ring) && this.inputCache.bytes + bytes <= 16 * 1024 * 1024) {
             this.inputCache.wasm.set(ring, path);
@@ -461,10 +484,13 @@ export class ClipRegionBool {
     // 直接连接相邻点；保留库的起点、方向、闭环共享点和全部顶点，不持有 WASM 视图。
     const edges: CurveRing = [];
     if (!view.length) return edges;
-    const first = { x: Number(view[0]) / this.scale, y: Number(view[1]) / this.scale };
+    const words = new Int32Array(view.buffer, view.byteOffset, view.length * 2);
+    const coord = (i: number) => littleEndian && words[2 * i + 1] === (words[2 * i] >> 31)
+      ? words[2 * i] : Number(view[i]);
+    const first = { x: coord(0) / this.scale, y: coord(1) / this.scale };
     let a = first;
     for (let i = 3; i < view.length; i += 3) {
-      const b = { x: Number(view[i]) / this.scale, y: Number(view[i + 1]) / this.scale };
+      const b = { x: coord(i) / this.scale, y: coord(i + 1) / this.scale };
       edges.push({ a, b });
       a = b;
     }

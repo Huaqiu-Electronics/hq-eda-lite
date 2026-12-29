@@ -75,7 +75,7 @@ function uniqueVertices(rings: CurveRing[]) {
 }
 
 // 平移到首点后，小环通常可用精确整数完成累加。任一乘积或和越界则从头计算。
-function signedDoubleArea(ring: CurveRing) {
+export function signedDoubleArea(ring: CurveRing) {
   if (!ring.length) return 0n;
   const origin = ring[0].a;
   let sum = 0;
