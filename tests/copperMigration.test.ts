@@ -9,7 +9,8 @@ import { CopperFillSvc } from "../src/service/copper/fillService";
 import type { CopperPlan } from "../src/board/copper/nativeRun";
 import { CopperBatch } from "../src/service/copper/batch";
 import { CopperSource } from "../src/service/copper/source";
-import { CopperRingCodec } from "../src/board/copper/ringCodec";
+import { writeRing } from "./copperFixture";
+import { copperProperties } from "../src/board/copper/fields";
 import { CurveMath } from "../src/geometry/curveMath";
 import type { CurveRing } from "../src/geometry/curveTypes";
 import { ObjectService } from "../src/service/ObjectService";
@@ -71,19 +72,14 @@ test("batch source reuse preserves dependency plans and refreshes on the next ba
   } finally { db.close(); }
 });
 function zone(db: DatabaseSync, id: number, ring: CurveRing = box(), options = {}, net = 1, layer = 0) {
-  db.prepare("INSERT INTO copper_pour(id,layer_id,net_id,raw_geom_json) VALUES(?,?,?,?)")
-    .run(id, layer, net, JSON.stringify({ min_width: 0, clearance: 200000, ...options }));
+  const { priority, pour_order, fill_mode, fixed_copper, ...values } = options as Record<string, any>;
+  db.prepare("INSERT INTO copper_pour(id,layer_id,net_id,properties_json) VALUES(?,?,?,?)")
+    .run(id, layer, net, copperProperties({ min_width: 0, clearance: 200000, ...values }, fixed_copper ? 1 : 2, priority, pour_order, fill_mode));
   db.prepare("INSERT INTO object_node(id,object_id,parent_node_id) VALUES(?,?,0)").run(id, id);
   db.prepare("INSERT INTO copper_pour_geometry(id,pour_id,geom_role,source_rev) VALUES(?,?,'BASE',3)").run(id, id);
   db.prepare("INSERT INTO copper_pour_region(id,geometry_id) VALUES(?,?)").run(id, id);
-  db.prepare("INSERT INTO copper_pour_contour(id,region_id,is_closed,ring_data) VALUES(?,?,1,?)")
-    .run(id, id, ring.every(e => !e.center) ? new CopperRingCodec().encode(ring.map(e => e.a)) : null);
-  if (ring.some(e => e.center)) {
-    const insert = db.prepare(`INSERT INTO copper_pour_segment(id,contour_id,seq_no,segment_type,x1,y1,x2,y2,cx,cy,radius,clockwise)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`);
-    ring.forEach((e, i) => insert.run(id * 100 + i, id, i, e.center ? 2 : 1, e.a.x, e.a.y, e.b.x, e.b.y,
-      e.center?.x ?? 0, e.center?.y ?? 0, e.radius ?? 0, Number(!!e.clockwise)));
-  }
+  db.prepare("INSERT INTO copper_pour_contour(id,region_id) VALUES(?,?)").run(id, id);
+  writeRing(db, id, ring);
 }
 function actual(db: DatabaseSync, id: number) { return new CopperSource().read(db, String(id), "ACTUAL"); }
 
@@ -146,19 +142,15 @@ test("AD REMOVEDEAD only uses earlier same-net ACTUAL with a current revision", 
   } finally { db.close(); }
 });
 
-test("compact line rings preserve signed coordinates and verify the full stored value", () => {
-  const codec = new CopperRingCodec();
-  const ring = box(-2147483648, -1, 4294967295, 2147483648);
-  const points = ring.map(e => e.a);
-  const data = codec.encodeRing(ring);
-  assert.deepEqual(data, codec.encode(points));
-  assert.ok(codec.verifyRing(data, ring));
-  assert.equal(codec.verifyRing(codec.encode([...points.slice(1), points[0]]), ring), false);
-  const wide = points.map(p => ({ x: p.x + 2 ** 32, y: p.y }));
-  assert.equal(codec.verifyRing(codec.encode(wide), ring), false);
-  assert.throws(() => codec.encodeRing(math.lines(wide)), /coordinate_range/);
-  data[24] ^= 1;
-  assert.throws(() => codec.verifyRing(data, ring), /payload_checksum/);
+test("ordered segments preserve signed coordinates and enforce the geometry range", () => {
+  const db = database();
+  try {
+    const ring = box(-2147483647, -1, 4294967294, 2147483648);
+    zone(db, 21, ring);
+    assert.deepEqual(new CopperSource().read(db, "21").curves[0].outer, ring);
+    writeRing(db, 21, box(0, 0, 2 ** 33, 1000000));
+    assert.throws(() => new CopperSource().read(db, "21"), /coordinate_range/);
+  } finally { db.close(); }
 });
 
 test("batched track reads preserve inherited layer, ordering and per-zone spacing", () => {
@@ -215,15 +207,15 @@ test("batch publication verifies every target after the last write and rolls bac
     const first = `SELECT c.id FROM copper_pour_contour c JOIN copper_pour_region r ON r.id=c.region_id
       JOIN copper_pour_geometry g ON g.id=r.geometry_id WHERE g.geom_role='ACTUAL' ORDER BY g.generation LIMIT 1`;
     for (const change of [
-      `UPDATE copper_pour_contour SET is_closed=0 WHERE id=(${first})`,
+      `UPDATE copper_pour_segment SET x2=x2+1 WHERE contour_id=(${first})`,
       `UPDATE copper_pour_contour SET seq_no=4 WHERE id=(${first})`,
-      `UPDATE copper_pour_contour SET ring_data=(SELECT ring_data FROM copper_pour_contour WHERE id=21) WHERE id=(${first})`,
-      `INSERT INTO copper_pour_segment(id,contour_id) VALUES(88,(${first}))`,
+      `UPDATE copper_pour_segment SET radius=0 WHERE contour_id=(${first})`,
+      `INSERT INTO copper_pour_segment(id,contour_id,seq_no) VALUES(88,(${first}),999)`,
     ]) {
       db.exec(`CREATE TRIGGER change_first AFTER UPDATE ON copper_pour
         WHEN (SELECT count(*) FROM copper_pour_geometry WHERE geom_role='ACTUAL')=2
         BEGIN ${change}; END`);
-      assert.throws(() => batch.run(db, ids), /dto_value_changed|duplicate_material/);
+      assert.throws(() => batch.run(db, ids), /dto_value_changed/);
       assert.deepEqual(snapshot(db), stable);
       db.exec("DROP TRIGGER change_first");
     }
@@ -294,7 +286,7 @@ test("create supports occupied layers and refreshes lower zones without changing
     const different = createSolidCopper(db, { layer: 0, netId: "2", outline });
     assert.deepEqual(new CopperSource().read(db, different.pourId, "ACTUAL").curves, []);
     // 模拟草稿调用方事务：同层旧区非法时，新增 BASE 和旧 ACTUAL 必须一起回滚。
-    db.prepare("UPDATE copper_pour_contour SET ring_data=NULL WHERE region_id=21").run();
+    db.prepare("DELETE FROM copper_pour_segment WHERE contour_id=21").run();
     const stable = snapshot(db);
     db.exec("BEGIN");
     assert.throws(() => createSolidCopper(db, { layer: 0, netId: "1", outline }));
@@ -318,7 +310,7 @@ test("repour reads island policies and publishes empty ACTUAL only for eligible 
   } finally { db.close(); }
 });
 
-test("Clipper2 WASM repour stores circular outlines and curved track clearance as compact line rings", () => {
+test("Clipper2 WASM repour stores circular outlines and curved track clearance as ordered line segments", () => {
   const db = database();
   try {
     zone(db, 21, math.circle({ x: 5000000, y: 5000000 }, 4000000));
@@ -335,16 +327,14 @@ test("Clipper2 WASM repour stores circular outlines and curved track clearance a
     assert.equal(math.contains(curves, { x: 7000000, y: 5000000 }), false);
     assert.equal(math.contains(curves, { x: 5000000, y: 5000000 }), true);
     assert.equal(db.prepare(`SELECT count(*) AS n FROM copper_pour_segment s JOIN copper_pour_contour c ON c.id=s.contour_id
-      JOIN copper_pour_region r ON r.id=c.region_id JOIN copper_pour_geometry g ON g.id=r.geometry_id WHERE g.geom_role='ACTUAL'`).get()?.n, 0);
+      JOIN copper_pour_region r ON r.id=c.region_id JOIN copper_pour_geometry g ON g.id=r.geometry_id WHERE g.geom_role='ACTUAL'`).get()?.n, curves[0].outer.length + curves[0].holes[0].length);
     assert.equal(db.prepare("SELECT count(*) AS n FROM object_node WHERE object_id IN (SELECT id FROM copper_pour_segment)").get()?.n, 0);
     assert.equal(result.report.offset_mode, "typescript_clipper2_wasm");
     db.exec("DELETE FROM trace_segment");
-    // 第二层纯线 BASE 不受第一层影响，ACTUAL 应直接写 PCBRING1。
+    // 第二层纯线 BASE 不受第一层影响，ACTUAL 应逐段保存。
     zone(db, 23, box(), {}, 1, 1);
     new CopperBatch().run(db, ["23"]);
-    const row = db.prepare(`SELECT ring_data FROM copper_pour_contour c JOIN copper_pour_region r ON r.id=c.region_id
-      JOIN copper_pour_geometry g ON g.id=r.geometry_id WHERE g.pour_id=23 AND g.geom_role='ACTUAL'`).get();
-    const points = new CopperRingCodec().decode(row?.ring_data);
+    const points = actual(db, 23).curves[0].outer.map(e => e.a);
     assert.equal(points.length, 4);
     assert.deepEqual(points.map(p => `${p.x},${p.y}`).sort(), box(6032, 6032, 9987936, 9987936).map(e => `${e.a.x},${e.a.y}`).sort());
     assert.equal(new ObjectService(db).getPtOfCopperId(23)[0].vecOutlines.length, 4);
@@ -365,7 +355,7 @@ test("batch repour orders same-layer zones and requires current external higher 
     assert.deepEqual(batch.list(db).map(row => row.minWidthMm), [0.25, 0.25, 0.25]);
     assert.equal(actual(db, 22).curves[0].holes.length, 1);
     assert.deepEqual(actual(db, 23).curves, []);
-    assert.equal(db.prepare("SELECT is_filled FROM copper_pour WHERE id=23").get()?.is_filled, 1);
+    assert.equal(actual(db, 23).slot.fill_state, 2);
     const stable = snapshot(db);
     db.exec("UPDATE copper_pour_geometry SET source_rev=4 WHERE pour_id=21 AND geom_role='BASE'");
     assert.throws(() => new CopperBatch().run(db, ["22"]), /higher_actual_stale/);
@@ -400,8 +390,8 @@ test("local repour skips holes, tangency, same net and unrelated layers", () => 
   const db = database();
   try {
     zone(db, 21, box(), {priority:3}, 1);
-    db.prepare("INSERT INTO copper_pour_contour(id,region_id,contour_type,seq_no,is_closed,ring_data) VALUES(99,21,2,1,1,?)")
-      .run(new CopperRingCodec().encode(box(2e6,2e6,6e6,6e6).map(e=>e.a).reverse()));
+    db.exec("INSERT INTO copper_pour_contour(id,region_id,contour_type,seq_no) VALUES(99,21,2,1)");
+    writeRing(db, 99, math.reverseRing(box(2e6,2e6,6e6,6e6)));
     zone(db, 22, box(3e6,3e6,2e6,2e6), {}, 2);
     zone(db, 23, box(10.2e6,0,1e6,1e6), {}, 3);
     zone(db, 24, box(), {}, 1);
@@ -434,13 +424,13 @@ test("body area preserves holes and remains independent of the AD minimum polygo
   const db = database();
   try {
     zone(db, 21, box(), {min_copper_area: 90e12}, 0);
-    db.prepare("INSERT INTO copper_pour_contour(id,region_id,contour_type,seq_no,is_closed,ring_data) VALUES(99,21,2,1,1,?)")
-      .run(new CopperRingCodec().encode(box(2e6,2e6,6e6,6e6).map(e=>e.a).reverse()));
+    db.exec("INSERT INTO copper_pour_contour(id,region_id,contour_type,seq_no) VALUES(99,21,2,1)");
+    writeRing(db, 99, math.reverseRing(box(2e6,2e6,6e6,6e6)));
     const batch = new CopperBatch();
     const base = () => new CopperSource().read(db, "21").curves;
     const original = base();
     assert.equal(batch.run(db, ["21"])[0].holes, 1);
-    db.exec("UPDATE copper_pour SET raw_geom_json=json_set(raw_geom_json,'$.min_polygon_area_dbu2',110000000000000)");
+    db.exec("UPDATE copper_pour SET properties_json=json_set(properties_json,'$.fill_options_json',json_set(properties_json->>'$.fill_options_json','$.min_polygon_area_dbu2',110000000000000) || '')");
     assert.equal(batch.run(db, ["21"])[0].islands, 0);
     assert.deepEqual(base(), original);
   } finally { db.close(); }
@@ -470,31 +460,31 @@ test("batch publication rolls back all targets on SQL failure and invalid source
     assert.throws(() => new CopperBatch().run(db, ["21", "22"], 0.25), /injected store failure/);
     assert.deepEqual(snapshot(db), stable);
     db.exec("DROP TRIGGER fail_second");
-    db.prepare("UPDATE copper_pour SET raw_geom_json=? WHERE id=22").run('{"pad_connection":"thermal","thermal_spoke_count":3}');
+    db.prepare("UPDATE copper_pour SET properties_json=? WHERE id=22").run(copperProperties({ pad_connection: "thermal", thermal_spoke_count: 3 }));
     const unsupported = snapshot(db);
     assert.throws(() => new CopperBatch().run(db, ["21", "22"]), /热焊盘辐条数/);
     assert.deepEqual(snapshot(db), unsupported);
-    db.prepare("UPDATE copper_pour SET raw_geom_json=? WHERE id=22").run('{"fill_mode":0}');
+    db.prepare("UPDATE copper_pour SET properties_json=? WHERE id=22").run(copperProperties({}, 2, 0, 0, 0));
     const [suppressed] = new CopperBatch().run(db, ["22"]);
     assert.equal(suppressed.fillState, 4);
-    assert.equal(db.prepare("SELECT is_filled FROM copper_pour WHERE id=22").get()?.is_filled, 0);
+    assert.equal(actual(db, 22).slot.fill_state, 4);
     assert.deepEqual(actual(db, 22).curves, []);
   } finally { db.close(); }
 });
 
-test("corrupt and duplicate compact material cannot overwrite existing ACTUAL", () => {
+test("corrupt and duplicate segments cannot overwrite existing ACTUAL", () => {
   const db = database();
   try {
     zone(db, 21);
     new CopperBatch().run(db, ["21"]);
-    db.exec("INSERT INTO copper_pour_segment(id,contour_id,x1,y1,x2,y2) VALUES(1,21,0,0,10000000,0)");
+    db.exec("INSERT INTO copper_pour_segment(id,contour_id,seq_no,x1,y1,x2,y2) VALUES(1,21,4,0,0,10000000,0)");
     const duplicate = snapshot(db);
-    assert.throws(() => new CopperBatch().run(db, ["21"]), /duplicate_material/);
+    assert.throws(() => new CopperBatch().run(db, ["21"]), /open_contour/);
     assert.deepEqual(snapshot(db), duplicate);
     db.exec("DELETE FROM copper_pour_segment WHERE id=1");
-    db.prepare("UPDATE copper_pour_contour SET ring_data=? WHERE id=21").run(Buffer.from("bad"));
+    db.exec("UPDATE copper_pour_segment SET segment_type=4 WHERE contour_id=21");
     const corrupt = snapshot(db);
-    assert.throws(() => new CopperBatch().run(db, ["21"]), /ring_payload/);
+    assert.throws(() => new CopperBatch().run(db, ["21"]), /native_segment_unsupported/);
     assert.deepEqual(snapshot(db), corrupt);
   } finally { db.close(); }
 });

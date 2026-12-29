@@ -9,7 +9,7 @@ import { RegionBool } from "../src/geometry/regionBool";
 import { RegionCheck } from "../src/geometry/regionCheck";
 import { BoxIndex } from "../src/geometry/boxIndex";
 import { CLIP_CHORD_DBU, ClipRegionBool } from "../src/geometry/clipRegionBool";
-import { CopperRingCodec } from "../src/board/copper/ringCodec";
+import { CopperCurveCodec } from "../src/board/copper/curveCodec";
 import { CopperNativeRun } from "../src/board/copper/nativeRun";
 import { OrdinaryCopper } from "../src/board/copper/ordinaryCopper";
 import { CopperPadShape } from "../src/board/copper/padShape";
@@ -107,15 +107,12 @@ test("native offset preserves round joins, erodes collapsed material and opens n
   new RegionCheck().normalize(opened);
 });
 
-test("PCBRING1 round trips integer points and rejects corruption or unsafe integers", () => {
-  const codec = new CopperRingCodec(), points = [{ x: -123, y: 2 }, { x: 99999999999, y: 7 }, { x: 5, y: 6 }];
-  const bytes = codec.encode(points);
-  assert.equal(bytes.toString("ascii", 0, 8), "PCBRING1");
-  assert.deepEqual(codec.decode(bytes), points);
-  assert.deepEqual(codec.decode("\\b" + bytes.toString("base64") + " "), points);
-  bytes[30] ^= 1;
-  assert.throws(() => codec.decode(bytes), /checksum/);
-  assert.throws(() => codec.encode([{ x: Number.MAX_SAFE_INTEGER + 1, y: 0 }, ...points]), /range/);
+test("public segments retain wide DBU coordinates and reject invalid line fields", () => {
+  const codec = new CopperCurveCodec();
+  const row = { segment_type: 1, x1: -123, y1: 2, x2: 99999999999, y2: 7 };
+  assert.deepEqual(codec.edge(row), { a: { x: -123, y: 2 }, b: { x: 99999999999, y: 7 } });
+  assert.throws(() => codec.edge({ ...row, cx: 0 }), /invalid_public_line/);
+  assert.throws(() => codec.edge({ ...row, x1: Number.MAX_SAFE_INTEGER + 1 }), /invalid_public_point/);
 });
 
 test("offset removes collapsed holes and topology rejects crossing or nested voids", () => {

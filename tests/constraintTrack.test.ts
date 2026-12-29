@@ -13,7 +13,6 @@ import { appendTrackAndVias } from "../src/board/hqpcbxEdit";
 import { slideTrack } from "../src/board/slideTrack";
 import { createBoardClearanceResolver } from "../src/board/boardRules";
 import { BoardEdit } from "../src/board/boardEdit";
-import { CopperRingCodec } from "../src/board/copper/ringCodec";
 import { trackPourClearance } from "../src/board/trackPourClearance";
 import { readConstraintSnapshot, applyConstraintChanges } from "../src/service/constraintSnapshots";
 import { readTrackWidthRules, applyTrackWidthRules } from "../src/service/trackWidthRules";
@@ -160,9 +159,14 @@ test("异网铜区按实际铜岛和孔检查间距，失效版本不能当作�
   // 外环 10 mm，内孔 6 mm，测试线离孔边至少 2 mm。
   for (const [role, low, high] of [[1,0,10],[2,2,8]]) {
     const pts = [[low,low],[high,low],[high,high],[low,high]].map(([x,y]) => ({ x: x*1e6, y: y*1e6 }));
-    const ring = new CopperRingCodec().encode(role === 1 ? pts : pts.reverse());
-    board.table("copper_pour_contour").add({ id: String(43+role), region_id:"43", contour_type:String(role),
-      ring_data: ring.toString("base64") });
+    if (role === 2) pts.reverse();
+    const id = String(43 + role);
+    board.table("copper_pour_contour").add({ id, region_id: "43", contour_type: String(role) });
+    pts.forEach((a, i) => {
+      const b = pts[(i + 1) % pts.length];
+      board.table("copper_pour_segment").add({ id: String(role * 100 + i), contour_id: id, seq_no: String(i),
+        segment_type: "1", x1: String(a.x), y1: String(a.y), x2: String(b.x), y2: String(b.y) });
+    });
   }
   const clear = trackPourClearance(board);
   assert.equal(clear(pour, a, b, 1000000), true);

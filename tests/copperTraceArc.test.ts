@@ -72,7 +72,7 @@ test("copper decodes trace midpoint arcs and retains center-based contour arcs",
   assert.equal(reversed.clockwise, true);
   const centered = { ...arc, cx_mm: 5000000, cy_mm: 5000000 };
   assert.deepEqual(codec.edge(centered, true).center, { x: 5000000, y: 5000000 });
-  assert.deepEqual(codec.edge({ segment_type: 2, x1: 7, y1: 5, x2: 5, y2: 7, cx: 5, cy: 5, radius: 2 }).center, { x: 5, y: 5 });
+  assert.deepEqual(codec.edge({ segment_type: 2, x1: 7, y1: 5, x2: 5, y2: 7, cx: 5, cy: 5, radius: 2, sweep_angle_deg: 90 }).center, { x: 5, y: 5 });
 });
 
 test("trace midpoint decoding handles major arcs, full circles and rejects collinear points", () => {
@@ -104,8 +104,9 @@ test("engineering publication accepts shared endpoints without changing values; 
   assert.equal(checkEngineeringOutput(material), material);
   assert.deepEqual(material, original);
   assert.throws(() => new RegionCheck().normalize(material), /ring_self_intersection/);
-  const ring = new (require("../src/board/copper/ringCodec").CopperRingCodec)().encode(material[0].outer.map(edge => edge.a));
-  assert.deepEqual(codec.regions([[{ role: 1, ringData: ring, segments: [] }]], true), material);
+  const segments = material[0].outer.map(({a,b}, seq_no) =>
+    ({ seq_no, segment_type: 1, x1: a.x, y1: a.y, x2: b.x, y2: b.y }));
+  assert.deepEqual(codec.regions([[{ role: 1, segments }]], true), material);
 });
 
 test("V5 input normalization removes zero lines and fits arc support within the curve budget", () => {

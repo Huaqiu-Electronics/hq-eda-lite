@@ -16,7 +16,7 @@ const triangle = ring([0,0],[10,0],[0,10]);
 const plan = { base: [{ outer: triangle, holes: [] }], board: [], minWidth: 0, obstacles: [], tracks: [] };
 
 test("V5 corner lengths, legacy KiCad, disabled defaults and invalid options", () => {
-  const read = (values: object) => new CopperOptions().read({ fill_options_json: JSON.stringify(values) });
+  const read = (values: object) => new CopperOptions().read({ version: 1, fill_options_json: JSON.stringify(values) });
   assert.equal(read({}).sharpRadius, undefined);
   assert.equal(read({sharp_radius_mm:0.1}).sharpRadius, 100000);
   assert.equal(read({sharp_radius:1234}).sharpRadius, 1234);

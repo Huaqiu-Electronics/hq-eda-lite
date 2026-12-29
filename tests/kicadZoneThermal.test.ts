@@ -92,7 +92,7 @@ test("改同网约束后重铺跟随新间隙，DRC 检出旧铜面，来源参�
     "(thermal_gap 0.75) (thermal_bridge_width 0.22)");
   await ClipperRuntime.load();
   const batch = new CopperBatch(), svc = new CopperFillSvc(), [zone] = batch.list(db);
-  const raw = () => ({ zone: db.prepare("SELECT raw_geom_json FROM copper_pour WHERE id=?").get(zone.id)!.raw_geom_json,
+  const raw = () => ({ zone: db.prepare("SELECT properties_json FROM copper_pour WHERE id=?").get(zone.id)!.properties_json,
     pins: db.prepare("SELECT raw_pin_obj FROM symbol_pin_def ORDER BY id").all() });
   const source = raw(), initial = svc.prepare(db, zone.id), math = new CurveMath();
   assert.deepEqual(initial.plan.thermals!.map(p => [p.pattern, p.gap, p.width, p.min, p.max]),
@@ -116,12 +116,7 @@ test("改同网约束后重铺跟随新间隙，DRC 检出旧铜面，来源参�
   assert.equal(math.contains(new CopperSource().read(db, zone.id, "ACTUAL").curves,
     { x: 4850000, y: -4000000 }), false);
   // 发布诊断可以更新，来源间隙及源规则快照必须逐值保留。
-  const after = raw(), options = (text: unknown) => {
-    const { fill_state, fill_diagnostic, last_fill_revision, ...values } = JSON.parse(String(text));
-    return values;
-  };
-  assert.deepEqual(options(after.zone), { ...options(source.zone), priority_geometry: "base" });
-  assert.deepEqual(after.pins, source.pins);
+  assert.deepEqual(raw(), source);
 });
 
 test("热连接按网络、网类、全局继承并区分层和对象类型，铜区间距不覆盖", async t => {

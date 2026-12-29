@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { CopperRingCodec } from "../src/board/copper/ringCodec";
+import { writePoints } from "./copperFixture";
+import { copperProperties } from "../src/board/copper/fields";
 import { ClipRegionBool } from "../src/geometry/clipRegionBool";
 import { ClipperRuntime } from "../src/geometry/clipperRuntime";
 import { CurveMath } from "../src/geometry/curveMath";
@@ -20,15 +21,15 @@ function board(t: TestContext) {
   db.exec(readFileSync("orm/generated/HQPCBLite_Table_Initialization.sql", "utf8"));
   db.exec(`INSERT INTO layer(id,layer_id,is_conductor,conductor_index) VALUES (1,0,1,0),(2,1,1,1);
     INSERT INTO constraint_net(id,netname) VALUES (1,'GND'),(2,'VCC');
-    INSERT INTO copper_pour(id,layer_id,net_id,raw_geom_json) VALUES
-      (21,0,1,'{"clearance":200000,"min_width":0}'),(22,1,1,'{"clearance":200000,"min_width":0}');
+    INSERT INTO copper_pour(id,layer_id,net_id) VALUES (21,0,1),(22,1,1);
     INSERT INTO object_node(id,object_id,parent_node_id) VALUES (201,21,0),(202,22,0);
     INSERT INTO copper_pour_geometry(id,pour_id,geom_role,source_rev) VALUES (31,21,'BASE',1),(32,22,'BASE',1);
     INSERT INTO copper_pour_region(id,geometry_id) VALUES (41,31),(42,32);
     INSERT INTO copper_pour_contour(id,region_id) VALUES (51,41),(52,42);`);
-  db.prepare("UPDATE copper_pour_contour SET ring_data=?").run(new CopperRingCodec().encode([
+  db.prepare("UPDATE copper_pour SET properties_json=?").run(copperProperties({ clearance: 200000, min_width: 0 }));
+  for (const id of [51, 52]) writePoints(db, id, [
     { x: 0, y: 0 }, { x: 12e6, y: 0 }, { x: 12e6, y: 12e6 }, { x: 0, y: 12e6 },
-  ]));
+  ]);
   return db;
 }
 
@@ -70,7 +71,7 @@ test("positive-width dots act as foreign disks or same-net island anchors", asyn
   db.exec(`INSERT INTO trace_segment(id,layer_id,x1_mm,y1_mm,x2_mm,y2_mm,width_mm,raw_geom_json)
     VALUES (60,0,4000000,4000000,4000000,4000000,400001,'{"netId":"2"}'),
            (61,0,8000000,4000000,8000000,4000000,200000,'{"netId":"1"}');
-    UPDATE copper_pour SET raw_geom_json='{"clearance":200000,"island_policy":"remove_unconnected"}' WHERE id=21`);
+    UPDATE copper_pour SET properties_json=json_set(properties_json,'$.fill_options_json','{"clearance":200000,"island_policy":"remove_unconnected"}') WHERE id=21`);
   const fill = new CopperFillSvc(), math = new CurveMath();
   const {curves} = fill.preview(db, "21");
   assert.equal(curves.length, 1);
@@ -89,7 +90,7 @@ test("KiCad explicit clearance keeps the opposing net's larger rule and passes D
     INSERT INTO trace_segment(id,layer_id,x1_mm,y1_mm,x2_mm,y2_mm,width_mm,raw_geom_json)
     VALUES(61,0,3000000,5000000,7000000,5000000,200000,'{"netId":"2"}')`);
   for (const clearance of [200000, 600000]) {
-    db.prepare("UPDATE copper_pour SET raw_geom_json=? WHERE id=21")
+    db.prepare("UPDATE copper_pour SET properties_json=json_set(properties_json,'$.fill_options_json',?) WHERE id=21")
       .run(JSON.stringify({ source_kicad: {}, clearance, min_width:0 }));
     new CopperBatch().run(db, ["21"]);
     const hole = new CopperSource().read(db, "21", "ACTUAL").curves[0].holes[0];
@@ -97,14 +98,14 @@ test("KiCad explicit clearance keeps the opposing net's larger rule and passes D
     assert.equal(Math.abs(edge.a.y - 5e6) - 100000, Math.max(clearance, 500000) + 6032);
     assert.equal(runDrcDiffNet(db).rows.length, 0);
   }
-  db.exec(`UPDATE copper_pour SET raw_geom_json='{"clearance":200000}' WHERE id=21`);
+  db.exec(`UPDATE copper_pour SET properties_json=json_set(properties_json,'$.fill_options_json','{"clearance":200000}') WHERE id=21`);
   assert.equal(new CopperFillSvc().prepare(db, "21").plan.tracks[0].radius, 300000);
 });
 
 test("KiCad clearance inherits only the opposing network's layer and object class, with conflict checks", async t => {
   const db = board(t);
   await ClipperRuntime.load();
-  db.exec(`UPDATE copper_pour SET raw_geom_json='{"source_kicad":{},"avoid_mm":0.2}' WHERE id=21;
+  db.exec(`UPDATE copper_pour SET properties_json=json_set(properties_json,'$.fill_options_json','{"source_kicad":{},"avoid_mm":0.2}') WHERE id=21;
     UPDATE constraint_net SET diffnetspace='default', netclass='power' WHERE id=2;
     INSERT INTO constraint_net_class(id,name,diffnetspace) VALUES (1,'power','high');
     INSERT INTO designrule_space(id,object1,object2,space,layer,rulename) VALUES
@@ -144,7 +145,7 @@ test("V5 keepoutRect cuts copper only on its numeric layer, with the zone gap an
   assert.ok(!math.contains(copper, point(5.1, 6)), "zone gap shrinks the hole");
   assert.ok(math.contains(copper, point(6, 6)), "the hole is not a copper obstacle");
   assert.ok(math.contains(source.read(db, "22", "ACTUAL").curves, point(3.5, 6)));
-  db.exec("UPDATE copper_pour SET raw_geom_json='{\"avoid_enabled\":false}' WHERE id=21");
+  db.exec("UPDATE copper_pour SET properties_json=json_set(properties_json,'$.fill_options_json','{\"avoid_enabled\":false}') WHERE id=21");
   assert.deepEqual(fill.prepare(db, "21").plan.obstacles, [], "native keepouts share V5's obstacle switch");
 });
 
@@ -159,7 +160,7 @@ test("a native package keepout uses world coordinates only when its owner is pla
     INSERT INTO area_figure_segment(id,contour_id,seq_no,x1,y1,x2,y2) VALUES
       (111,110,1,0,0,2000000,0),(112,110,2,2000000,0,2000000,1000000),
       (113,110,3,2000000,1000000,0,1000000),(114,110,4,0,1000000,0,0);
-    UPDATE copper_pour SET raw_geom_json='{"min_width":0}' WHERE id=21;`);
+    UPDATE copper_pour SET properties_json=json_set(properties_json,'$.fill_options_json','{"min_width":0}') WHERE id=21;`);
   await ClipperRuntime.load();
   const { prepared, curves } = new CopperFillSvc().preview(db, "21"), math = new CurveMath();
   assert.equal(prepared.plan.obstacles.length, 1);
@@ -249,7 +250,7 @@ test("grouped turn and layer-qualified via caps reach persisted ACTUAL and same-
     INSERT INTO pad_geometry(id,layer_id,pad_use_type,shape_class,width_mm,height_mm) VALUES (201,0,1,'circle',900000,900000);
     INSERT INTO object_node(id,object_id,parent_node_id) VALUES (901,200,0),(902,201,901);
     INSERT INTO via(id,net_id,padstackdef_id,x_mm,y_mm,layer_from_id,layer_to_id) VALUES (120,2,200,2000000,2000000,0,0);
-    UPDATE copper_pour SET raw_geom_json='{"clearance":200000,"min_width":160000}' WHERE id=21;`);
+    UPDATE copper_pour SET properties_json=json_set(properties_json,'$.fill_options_json','{"clearance":200000,"min_width":160000}') WHERE id=21;`);
   await ClipperRuntime.load();
   const fill = new CopperFillSvc(), batch = new CopperBatch(), source = new CopperSource(), math = new CurveMath();
   const top = fill.prepare(db, "21").plan;
@@ -283,10 +284,10 @@ test("rejected Full expands the whole path with the electrical gap and doubled s
   db.exec(`INSERT INTO trace_segment(id,layer_id,x1_mm,y1_mm,x2_mm,y2_mm,width_mm,raw_geom_json) VALUES
       (101,0,2000000,2000000,6000000,2000000,400000,'{"netId":1}'),
       (102,0,6000000,2000000,6000000,8000000,400000,'{"netId":1}');`);
-  db.prepare("UPDATE copper_pour_contour SET ring_data=? WHERE id=51").run(new CopperRingCodec().encode([
+  writePoints(db, 51, [
     { x: 6300000, y: 6500000 }, { x: 8000000, y: 6500000 },
     { x: 8000000, y: 7500000 }, { x: 6300000, y: 7500000 },
-  ]));
+  ]);
   await ClipperRuntime.load();
   const fill = new CopperFillSvc(), prepared = fill.prepare(db, "21"), math = new CurveMath();
   const [track] = prepared.plan.contacts!;

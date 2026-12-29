@@ -39,7 +39,7 @@ async function preview(t: TestContext, holeY = 4.47, native = false) {
     VALUES(2,7,0.5,0,'DrillThermal'),(2,7,0.5,1,'DrillThermal');
     UPDATE constraint_net SET samenetspace='DrillThermal'`);
   // 仅移除铜区来源，验证复用导入封装的原生铜区不会启用新行为。
-  if (native) db.exec("UPDATE copper_pour SET raw_geom_json=json_remove(raw_geom_json,'$.source_kicad')");
+  if (native) db.exec("UPDATE copper_pour SET properties_json=json_set(properties_json,'$.fill_options_json',json_remove(properties_json->>'$.fill_options_json','$.source_kicad') || '')");
   const result = new CopperFillSvc().preview(db, new CopperBatch().list(db)[0].id);
   const math = new CurveMath();
   const copper = (x: number, y: number) => math.contains(result.curves, { x: x * 1e6, y: -y * 1e6 });

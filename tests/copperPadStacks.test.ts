@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { CopperRingCodec } from "../src/board/copper/ringCodec";
+import { writePoints } from "./copperFixture";
+import { copperProperties } from "../src/board/copper/fields";
 import { ClipperRuntime } from "../src/geometry/clipperRuntime";
 import { CurveMath } from "../src/geometry/curveMath";
 import { CopperBatch } from "../src/service/copper/batch";
@@ -22,9 +23,10 @@ function board(t: TestContext) {
     INSERT INTO copper_pour_geometry(id,pour_id,geom_role,source_rev) VALUES (31,21,'BASE',1),(32,22,'BASE',1),(33,23,'BASE',1);
     INSERT INTO copper_pour_region(id,geometry_id) VALUES (41,31),(42,32),(43,33);
     INSERT INTO copper_pour_contour(id,region_id) VALUES (51,41),(52,42),(53,43);`);
-  db.prepare("UPDATE copper_pour_contour SET ring_data=?").run(new CopperRingCodec().encode([
+  db.prepare("UPDATE copper_pour SET properties_json=?").run(copperProperties({}));
+  for (const id of [51, 52, 53]) writePoints(db, id, [
     { x: 0, y: 0 }, { x: 10e6, y: 0 }, { x: 10e6, y: 10e6 }, { x: 0, y: 10e6 },
-  ]));
+  ]);
   return db;
 }
 
