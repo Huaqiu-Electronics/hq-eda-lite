@@ -122,6 +122,14 @@ test("铜片图签由完整的成员链决定，内置子类和任意已登记�
   const filmOutline = resolve(fixture([[...copper, 0xfc04]]));
   assert.equal(filmOutline.length, 1);
   assert.deepEqual(filmOutline[0]!.boardLayers, new Set([0xfc04]));
+  // 0xfb01 是内置 BOARD GEOMETRY 子类，不能因为用户子类表没有这一项就丢掉同片 OUTLINE50。
+  const notes = {comps:[], copperCount:2, plotNegByLayer:[false,true], filmOutlineByLayer:[false,false],
+    boardSubNames:["", "", "OUTLINE50"], drawingSubNames:[], units:new AllegroUnits(3,1000)};
+  const noted = [...(silkFilm16(fixture([[...copper, 0xfb01, 0x201]]), start, notes, new Map(),
+    read(fixture([[...copper, 0xfb01, 0x201]]))).processFilms?.values() ?? [])].filter(f => f?.use === "etch");
+  assert.equal(noted.length, 1);
+  assert.deepEqual(noted[0]!.boardLayers, new Set([0xfb01, 0x201]));
+  assert.deepEqual(resolve(fixture([[...copper, 0xfb01, 0x301]])), []);
   // 未登记、混层、断链、重复候选和混合图均不得发布部分标签。
   assert.deepEqual(resolve(fixture([group]),["custom"]),[]);
   for (const bad of [[group,group],[group,copper],[[...group,0xf709]],[[...group,0x104]],

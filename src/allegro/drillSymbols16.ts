@@ -9,12 +9,34 @@ function slotSin(angle: number): number {
   return [0,0.5,s,1,s,0.5,0,-0.5,-s,-1,-s,-0.5][((angle/30000)%12+12)%12]!;
 }
 
+/** 仅用于 Native16 的实体槽标。长轴方向为合成后的毫度，所有顶点相对孔心。 */
+function physicalDrillSlot16(angle: number, length: number, width: number): [number, number][] {
+  const radius = Math.round(width/2), span = Math.round(length/2)-radius;
+  // 整度方向只用于孔标外框。实际放置、孔心偏移和独立图例仍保留毫度。
+  const theta = Math.round(angle/1000)*1000;
+  const c = slotSin(90000-theta), d = slotSin(theta);
+  const cx = Math.round(span*c), cy = Math.round(span*d);
+  // 圆心和切点分别落格，再从第一切点相对于圆心的向量展开半圆。
+  const u = Math.round(span*c-radius*d)-cx, v = Math.round(span*d+radius*c)-cy;
+  const endX = Math.round(span*c+radius*d), endY = Math.round(span*d-radius*c);
+  const points: [number,number][] = [];
+  for (const side of [1,-1]) {
+    for (let i=0; i<=18; i++) {
+      const x = slotSin(90000-i*10000), y = slotSin(i*10000);
+      points.push([side*(cx+u*x+v*y),side*(cy+v*x-u*y)]);
+    }
+    // 半圆终点与独立切点不重合时，以真实短边连接到公切线。
+    if (cx-u!==endX || cy-v!==endY) points.push([side*endX,side*endY]);
+  }
+  return points;
+}
+
 /** 两种布局只共享 NC 样式的几何定义，各自解析实例、孔栈和图例。 */
 export function drillProjector(board: AllegroBoard, widthMm: number, fabSheet?: number) {
   const result: NonNullable<AllegroBoard["drillSymbols"]> = [];
   const page = fabSheet ? {fabSheet} : {};
   const mm = (v: number) => board.units.rawToMm(v);
-  function add(x: number,y: number,dx: number,dy: number,code: number,style: number, angle = 0, rotateRect = false) {
+  function add(x: number,y: number,dx: number,dy: number,code: number,style: number, angle = 0, rotateRect = false, physicalSlot16 = false) {
     if (dx <= 0 || dy <= 0) return;
     const xMm = mm(Math.round(x)), yMm = mm(Math.round(y));
     // 工具号为小端打包字符。样式中只冗余存首字节，拒绝嵌入零及非打印字节。
@@ -82,6 +104,10 @@ export function drillProjector(board: AllegroBoard, widthMm: number, fabSheet?: 
         const radius = style === 11 ? h : r, span = (style === 11 ? r : h) - radius;
         if (span <= 0) return;
         const theta = angle - (style === 12 ? 90000 : 0);
+        if (physicalSlot16) {
+          stroke(true,...physicalDrillSlot16(theta, Math.max(dx,dy), Math.min(dx,dy)));
+          break;
+        }
         const c = slotSin(90000-theta), d = slotSin(theta);
         const ends: [number,number][] = [];
         for (const side of [1,-1]) for (let i = 0; i <= 18; i++) {
@@ -140,7 +166,7 @@ export function readDrillSymbols16(index: NativeIndex, board: AllegroBoard, code
     // 钻孔偏移随局部 PIN 的镜像与旋转，独立于孔标外框方向。
     const u = (w(at+32)|0)*(mirrored ? -1 : 1), v = w(at+36)|0;
     const c = slotSin(90000-angle), s = slotSin(angle);
-    add(x+u*c-v*s,y+u*s+v*c,w(at+24)|0,w(at+28)|0,letter,kind,fixed ? 0 : angle,holeType === 0x10800);
+    add(x+u*c-v*s,y+u*s+v*c,w(at+24)|0,w(at+28)|0,letter,kind,fixed ? 0 : angle,holeType === 0x10800,holeType === 0x10400);
   }
   for (const via of board.vias) {
     // 过孔的物理层跨已完成镜像，不能用名义上的栈层号分片。

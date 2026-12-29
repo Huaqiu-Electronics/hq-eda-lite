@@ -203,7 +203,9 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
     // 内置子类有固定编号。用户子类必须全部登记，不能只发布可识别的子集。
     if (!formats.every(c => {
       const kind = c & 255, sub = c >>> 8;
-      if (kind === 1) return c === 0xfa01 || c === 0xfc01 || c === 0xfc04 || (sub < 0xf9 && !!board.boardSubNames?.[sub]);
+      // 内置 BOARD GEOMETRY 子类使用固定编号。0xfb01 不能因为不在用户子类表里而丢掉同片图形。
+      if (kind === 1) return [0xfa01, 0xfc01, 0xfc04, 0xfb01, 0xf901, 0xef01].includes(c) ||
+        (sub < 0xf9 && !!board.boardSubNames?.[sub]);
       if (kind === 4) return sub >= 0xf9 || !!board.drawingSubNames?.[sub];
       if (kind === 9) return !!board.packageSubNames?.[sub];
       if (kind === 0x14) return sub === copperLayer;

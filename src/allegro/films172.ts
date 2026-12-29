@@ -166,7 +166,8 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
   if (!copperFilms) return;
   const valid = (code: number) => {
     const kind = code & 255, sub = code >>> 8;
-    if (kind === 1) return code === 0xfa01 || code === 0xfc01 || code === 0xfc04 ||
+    // 内置 BOARD GEOMETRY 子类使用固定编号。0xfb01 与已登记的 OUTLINE50 等同片声明时必须整组发布。
+    if (kind === 1) return [0xfa01, 0xfc01, 0xfc04, 0xfb01, 0xf901, 0xef01].includes(code) ||
       (sub < 0xf9 && !!board.boardSubNames?.[sub]);
     if (kind === 4) return sub >= 0xf9 || !!board.drawingSubNames?.[sub];
     if (kind === 9) return !!board.packageSubNames?.[sub];

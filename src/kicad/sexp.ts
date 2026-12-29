@@ -4,6 +4,8 @@ export type KicadNode = {
   isList: boolean;
   atom: string;
   kids: KicadNode[];
+  /** 保留词法差异，例如裸 locked 是关键字，"locked" 是正文。 */
+  quoted?: boolean;
 };
 
 /** DSNLEXER 的空白集合不包含非断行空格等 Unicode 字符。 */
@@ -82,7 +84,8 @@ function parseNode(text: string, i: { v: number }): KicadNode {
       kids.push(parseNode(text, i));
     }
   }
-  return { isList: false, atom: parseAtom(text, i), kids: [] };
+  const quoted = text[i.v] === '"';
+  return { isList: false, atom: parseAtom(text, i), kids: [], quoted };
 }
 
 export function head(node: KicadNode): string {
