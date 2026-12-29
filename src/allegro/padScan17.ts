@@ -149,14 +149,16 @@ function indexPadSizes17(
   const byName = new Map<string, PadSize>();
   const copperBase = copperBaseForMagic(board.magic);
   const magicMasked = board.magic & 0xffffff00;
+  // 17.2 的 0x0005 也使用分层 Regular 槽。定义须经 PIN 和 SYMBOL 实例引用才会出盘。
+  const supported = (mode:number) => mode === 1 || mode === 257 || mode === 321 ||
+    (magicMasked === 0x140400 && mode === 5);
   const techBase = magicMasked >= 0x00150000 ? 0xe0 : 0xc0;
   const layerTotal = Math.max(1, board.copperCount);
   const figures = new Set<number>();
   for (let i = 0; i + 40 <= data.length; i++) {
     if (data[i] !== kTypePad || data[i + 1] !== 0 || data[i + 2]! > 0x20) continue;
     const layerMode = u32(data, i + 32);
-    // 1 / 257 常见；321（0x141）见于 Donut 等异形 padstack。
-    if (layerMode !== 1 && layerMode !== 257 && layerMode !== 321) continue;
+    if (!supported(layerMode)) continue;
     const name = (names.get(u32(data, i + 12)) ?? "").trim();
     if (!name) continue;
     // 铜层以 0x90 为步长，工艺角色在独立的 36 字节槽中。
@@ -181,7 +183,7 @@ function indexPadSizes17(
     const key = u32(data, i + 4);
     const name = (names.get(u32(data, i + 12)) ?? "").trim();
     const layerMode = u32(data, i + 32);
-    if (key === 0 || byKey.has(key) || !name || (layerMode !== 1 && layerMode !== 257 && layerMode !== 321)) {
+    if (key === 0 || byKey.has(key) || !name || !supported(layerMode)) {
       continue;
     }
     // Slot below the copper floor is a null pad (gold zero circle), not a 0.5 mm stub.

@@ -171,10 +171,16 @@ export function resolveThermalPins(board: AllegroBoard, films?: PinFilm[], track
 }
 
 /** 将指定 PIN 负片的实铜归属固化到实例，不能按栈名共享选择结果。 */
-export function resolveTopSolderPad(board: AllegroBoard, regularStacks: ReadonlySet<string>) {
+export function resolveTopSolderPad(board: AllegroBoard, regularStacks?: ReadonlySet<string>) {
   const owners = new Map(board.comps.map(c => [c.key, c]));
   for (const pin of board.pads) {
-    if (!regularStacks.has(pin.stackName)) continue;
+    // 原生独立负片按实例的顶层槽确认普通盘，不能借用同名栈的热槽。
+    if (regularStacks) {
+      if (!regularStacks.has(pin.stackName)) continue;
+    } else {
+      const top = pin.layerGeometries.filter(l => l.layerIndex === 0);
+      if (top.length !== 1 || top[0]!.thermal || top[0]!.antipad) continue;
+    }
     if (!pin.hasCopper || !pin.netName || pin.drillMm > 0 || pin.onBottom) continue;
     const place = pin.boardLevel ? undefined : owners.get(pin.sourceInstKey);
     if ((!pin.boardLevel && !place) || place?.onBottom) continue;

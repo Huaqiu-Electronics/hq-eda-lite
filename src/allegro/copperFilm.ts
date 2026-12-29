@@ -7,6 +7,8 @@ import { chain } from "./silkFilm16.js";
 export interface CopperFilm {
   name: string;
   negative: boolean;
+  /** 0x39 的保留未连接盘字节为零时才明确抑制。 */
+  suppressUnused?: boolean;
   width: number;
   etchAfterPads: boolean;
   outline: boolean;
@@ -16,9 +18,19 @@ export interface CopperFilm {
   drawingFormats?: readonly number[];
 }
 
+/** 独立技术片必须由同一制片链声明。重名或重复的声明不合并。 */
+export interface TechnicalFilms {
+  pens: Map<string,number>;
+  topSolderPad?: boolean;
+}
+
 /** Only the typed header chain owns films. Subclasses are zero-based physical layer IDs. */
 export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<number,string>,
-                            layers: readonly string[], plotted?: ReadonlySet<string>): (CopperFilm | undefined)[] {
+                            layers: readonly string[], technical?: TechnicalFilms): (CopperFilm | undefined)[] {
+  // 默认技术片笔宽来自同一制片链，保留原始数据库单位。
+  if (technical) technical.topSolderPad=false;
+  const solder: boolean[]=[];
+  const pending=new Map<string,number | undefined>();
   const choices: CopperFilm[][] = layers.map(() => []);
   const layout = u32(data,0) & 0xffffff00;
   const header = listShift(layout);
@@ -37,13 +49,25 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
     if (at+offset+4 > data.length) continue;
     const group = u32(data,at+12), pos = groups.get(group) ?? -1;
     if (pos < 0 || u32(data,pos+8) !== u32(data,at+4)) continue;
-    const codes = chain(data,members,group,u32(data,pos+12)).map(m => u32(data,m) >>> 16);
+    const entries=chain(data,members,group,u32(data,pos+12));
+    const codes = entries.map(m => u32(data,m) >>> 16);
     if (new Set(codes).size !== codes.length) continue;
+    const name = offset === 36 ? data.toString("latin1",at+16,at+36).split("\0")[0] : names.get(u32(data,at+16));
+    if (technical) {
+      // 独立负片只能含 PIN/TOP 和板级参考图元，禁止借用 ETCH 或 VIA 的参数。
+      if (name?.trim().toUpperCase()==="TOP_SOLDERPAD")
+        solder.push(!!(u32(data,at)&0x10000) && codes.includes(0x0c) &&
+          codes.every(code=>code===0x0c || (code&255)===1));
+      const top=codes.includes(0xf709) || codes.includes(0xf101);
+      const bottom=codes.includes(0xf609) || codes.includes(0xf001);
+      const outline=codes.includes(0xfd01) && codes.every(c=>c===0xfd01 || (c&255)===4);
+      const target=top!==bottom ? (top?"SILK_TOP":"SILK_BOTTOM") : outline?"OUTLINE":undefined;
+      if (target) pending.set(target,pending.has(target)?undefined:i32(data,at+offset));
+    }
     // ETCH, PIN and VIA must occur exactly once and address the same layer.
     const copper = codes.filter(c => [6,12,18].includes(c & 255));
     const layer = copper[0]! >>> 8;
     if (copper.length !== 3 || layer >= layers.length || copper.some(c => (c >>> 8) !== layer)) continue;
-    const name = offset === 36 ? data.toString("latin1",at+16,at+36).split("\0")[0] : names.get(u32(data,at+16));
     // 独立铜片上除本层导体和 OUTLINE 以外的成员，按胶片声明整组发布。
     // Native16 同层 ANTI ETCH 成员同样出片，极性随该铜片。
     const skipAnti = (c: number) => (layout >>> 16) !== 0x13 && (c & 255) === 0x14 && (c >>> 8) === layer;
@@ -57,7 +81,11 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
     const formats = extras.length &&
       codes.length === 3 + extras.length + Number(codes.includes(0xfd01)) + anti
       ? extras : undefined;
+    // 只读与当前 FILM 双向互指的完整组，成员不得重叠标志字段。
+    // +45 控制其他选项，不能把 +44 整个字当作布尔值。
+    const suppress=pos+48<=data.length && entries.every(m=>m<pos || m>=pos+48) && data[pos+46]===0;
     choices[layer]!.push({
+      ...(suppress ? { suppressUnused:true } : {}),
       ...(formats ? { drawingFormats: formats } : {}),
       name: (name ?? "").trim().toUpperCase(), width: i32(data,at+offset),
       negative: !!(u32(data,at) & 0x10000), etchAfterPads: (copper[0]! & 255) !== 6,
@@ -65,14 +93,12 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
       composite: codes.some(c => ![1,4,6,12,18].includes(c & 255)),
     });
   }
+  if (technical) technical.topSolderPad=solder.length===1 && solder[0]!;
+  for (const [key,width] of pending)
+    if (width!==undefined && width>=0) technical?.pens.set(key,width);
   return choices.map((list,i) => {
     // A composite drawing cannot override a dedicated copper film. Never use file order to break ties.
     if (list.some(f => !f.composite)) list = list.filter(f => !f.composite);
-    // 出片日志只记录了其中一张时，以实际出片的胶片为准。
-    if (list.length > 1 && plotted) {
-      const used = list.filter(f => plotted.has(f.name));
-      if (used.length === 1) list = used;
-    }
     if (list.length > 1) list = list.filter(f => f.name === layers[i]!.trim().toUpperCase());
     const film = list[0];
     return list.length === 1 && film?.name && film.width >= 0 ? film : undefined;

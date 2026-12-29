@@ -15,6 +15,7 @@ import { loadKicadBoardFile } from "./scan";
 import { buildEmptyHqpcbx } from "./skeleton";
 import type { ImportStats } from "./types";
 import { reverseStrokeRingWithArcs, strokeRingPts } from "./write/graphics";
+import { manufacturingSections } from "./write/copper";
 import { pushKicadToBoard } from "./write/push";
 import { splitDashedRectangles } from "./write/strokeDash";
 
@@ -98,7 +99,8 @@ function convertBoard(options: ConvertOpts, purpose: "edit" | "gerber"): ImportS
   }
 
   const skeleton = buildEmptyHqpcbx(board.copperCount);
-  const edit = new BoardEdit(skeleton);
+  // 制造文件与 V5 共用正式铜段列。编辑工程仍使用自身的铺铜服务表。
+  const edit = new BoardEdit(purpose === "gerber" ? manufacturingSections(skeleton) : skeleton);
   const stats = pushKicadToBoard(board, edit, purpose);
   const data = edit.serialize();
 

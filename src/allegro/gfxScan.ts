@@ -1,5 +1,4 @@
 import { placedBoardRects16 } from "./filmShapes16.js";
-import { artworkLineWidths } from "./artworkSuppress.js";
 /** Allegro silk / assembly / dimension / keepout graphics.
 
  * 17.x PACKAGE 丝印从放置实例的 LINE、闭合直边 SHAPE 和单弧 SHAPE 转换。
@@ -1203,9 +1202,9 @@ export function readGfx(board: AllegroBoard, data: Buffer, widths?: ReadonlyMap<
                         silkFaces?: ReadonlyMap<boolean, boolean>): AllegroGfx[] {
   if (!data.length) return [];
   if (!board.segLayout16) {
-    return collectOverlay17(board, data, widths ?? artworkLineWidths(board.sourcePath));
+    return collectOverlay17(board, data, widths ?? new Map<string,number>());
   }
-  const paths = collectGfxPaths(board, data, widths ?? artworkLineWidths(board.sourcePath), silkFaces);
+  const paths = collectGfxPaths(board, data, widths ?? new Map<string,number>(), silkFaces);
   const boardPlace = collectBoardPlacement(board, data);
   const alone = collectStandaloneCircles(board, data, paths);
   if (alone.length) {

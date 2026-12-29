@@ -87,6 +87,14 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
       if (!j) select("outline",false,[...etch,0xf409],j);
     }
   }
+  // 组合铜片的 DRAWING FORMAT 不替代同片的 BOARD GEOMETRY/OUTLINE。
+  // 按已解析的物理铜片投影板级与放置实例，定义侧图形不直接进入板坐标。
+  copperFilms?.forEach((film,layer) => {
+    if (!film?.outline || film.negative || !film.drawingFormats?.length) return;
+    const outline: Film = { use:"outline",onBottom:false,copper:layer,
+      boardLayers:new Set([0xfd01]),widthMm:board.units.rawToMm(film.width) };
+    targets.set(["outline",false,layer].join("/"),outline);
+  });
   for (const film of targets.values()) {
     if (!film) continue;
     const members = new Map([...film.boardLayers!].map(k => [k,film]));
@@ -95,9 +103,11 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
     const lines = silkLines16(data,board,start,placed,new Map(),[],members,view,definitions);
     const use = film.use;
     if (use === "outline") {
-      if (!lines.length) continue;
+      // OUTLINE 既可由 LINE 组成，也可由独立闭合 SHAPE 或 RECT 组成。
+      const shapes = drawingShapes16(data,start,board,placed,new Map([[0xfd01,view]]),definitions);
+      if (!lines.length && !shapes.length) continue;
       board.filmOutlineByLayer[film.copper!] = false;
-      for (const line of lines) board.gfx.push({ ...line, use:"etch", layerIndex:film.copper! });
+      for (const g of [...lines,...shapes]) board.gfx.push({ ...g, use:"etch", layerIndex:film.copper! });
       continue;
     }
     const onBottom = film.onBottom;

@@ -1,4 +1,5 @@
 import { assembleBaseRingsMm } from "../fillRings";
+import { parseSections } from "../../board/sections";
 import { CurveMath } from "../../geometry/curveMath";
 import { kicadUnionMm } from "../kicadClipperSync";
 import { fractureFilledPoly } from "../fractureFilledPoly";
@@ -8,6 +9,39 @@ import { zonePolygons } from "./zonePolygons";
 import type { KicadPt, KicadZone } from "../types";
 import { writeNonCopperZone } from "./areas";
 import { TableId, WriteCtx, addChildNode, addRootNode } from "./context";
+
+/** 只投影空模板的制造铜表。已有数据绝不能通过改表头迁移。 */
+export function manufacturingSections(template: string) {
+  const sections = parseSections(template);
+  // CPR1 用有符号圆弧扫角表示方向。各列的类型和默认值沿用模板字典。
+  const schema = {
+    copper_pour: "id owner_type obj_type shape_type figure_name geometry_type layer_id net_id is_locked is_highlighted min_x min_y max_x max_y is_teardrop",
+    copper_pour_contour: "id region_id contour_type seq_no",
+    copper_pour_segment: "id contour_id seq_no segment_type x1 y1 x2 y2 cx cy radius sweep_angle_deg extra_json",
+  };
+  for (const [name, fields] of Object.entries(schema)) {
+    const table = sections.tables.get(name);
+    if (!table || table.rows.length) throw new Error("Expected empty " + name);
+    const specs = new Map(table.header.split("|").slice(1).map(spec => [spec.split(":")[0], spec]));
+    const columns = fields.split(" ").map(field => {
+      const spec = specs.get(field);
+      if (!spec) throw new Error("Missing " + name + "." + field);
+      return spec;
+    });
+    // 主表仅存版本、来源和显示属性，所有轮廓、热桥和孔都由正式段承载。
+    if (name === "copper_pour") columns.push("properties_json:TEXT:''");
+    table.header = ["begin:" + name, ...columns].join("|");
+  }
+  return sections;
+}
+
+/** 与 V5 CopperSourceKind、CopperFillMode 一致。只认填充模式，不认边界 hatch。 */
+function manufacturingProperties(zone: KicadZone) {
+  const source = zone.rules.source_kicad as { fill?: unknown[] } | undefined;
+  const hatch = source?.fill?.some(v => Array.isArray(v) && v[0] === "mode" && v[1] === "hatch");
+  return JSON.stringify({ version: 1, source_kind: zone.isTeardrop ? 3 : 2,
+    fill_mode: hatch ? 2 : 1, priority: zone.rules.priority ?? 0 });
+}
 
 /** 去掉显式闭合终点。边界和填充均读完整个 pts，中途重访起点可能连接另一岛。 */
 function closedPts(pts: KicadPt[]): KicadPt[] {
@@ -81,6 +115,7 @@ function writeRingSegments(
   ctx: WriteCtx,
   ring: KicadPt[],
   contourId: string,
+  manufacturing: boolean,
 ): void {
   const n = ring.length;
   for (let i = 0; i < n; i++) {
@@ -106,7 +141,19 @@ function writeRingSegments(
       row.cx = String(dbu(b.cxMm));
       row.cy = String(dbu(b.cyMm));
       row.radius = String(dbu(b.radiusMm));
-      row.clockwise = b.clockwise ? "1" : "0";
+      if (manufacturing) {
+        // 先量化圆心与端点，再取有向夹角，避免圆心落在坐标轴上时丢失零值。
+        const x = Number(row.x1) - Number(row.cx), y = Number(row.y1) - Number(row.cy);
+        const u = Number(row.x2) - Number(row.cx), v = Number(row.y2) - Number(row.cy);
+        const cross = BigInt(x) * BigInt(v) - BigInt(y) * BigInt(u);
+        const dot = BigInt(x) * BigInt(u) + BigInt(y) * BigInt(v);
+        let angle = Math.atan2(Number(cross), Number(dot)) * 180 / Math.PI;
+        if (b.clockwise && angle > 0) angle -= 360;
+        if (!b.clockwise && angle < 0) angle += 360;
+        // 整圆须是专用单段。普通多段环中的零扫角不是可用的圆弧。
+        if (!angle || Math.abs(angle) >= 360) throw new Error("Invalid copper arc sweep");
+        row.sweep_angle_deg = String(angle);
+      } else row.clockwise = b.clockwise ? "1" : "0";
     }
     ctx.edit.table("copper_pour_segment").add(row);
   }
@@ -248,15 +295,13 @@ export function writeCopper(ctx: WriteCtx, purpose: "edit" | "gerber" = "edit"):
         figure_name: `kicad_zone_${pourWritten}`,
         geometry_type: "4",
         layer_id: String(layerId),
-        is_filled: "1",
-        width_mm: String(dbu(maxX - minX)),
-        height_mm: String(dbu(maxY - minY)),
-        // 制造导入连规则字段也不写。每层 ACTUAL 的有向边完整表达热桥及开窗。
-        ...(rules ? { raw_geom_json: rules(zone, netId, layerId) } : {}),
+        // 编辑态的后续重铺规则和旧版尺寸只属于编辑模板。
+        ...(rules ? {
+          is_filled: "1", width_mm: String(dbu(maxX - minX)), height_mm: String(dbu(maxY - minY)),
+          raw_geom_json: rules(zone, netId, layerId), zone_row_id: "", island_index: "0",
+        } : { properties_json: manufacturingProperties(zone) }),
         is_teardrop: zone.isTeardrop ? "1" : "0",
         net_id: netId > 0 ? String(netId) : "",
-        zone_row_id: "",
-        island_index: "0",
         min_x: String(dbu(minX)),
         min_y: String(dbu(minY)),
         max_x: String(dbu(maxX)),
@@ -299,10 +344,10 @@ export function writeCopper(ctx: WriteCtx, purpose: "edit" | "gerber" = "edit"):
             region_id: regionId,
             contour_type: index === 0 ? "1" : "2",
             seq_no: String(index),
-            is_closed: "1",
+            ...(rules ? { is_closed: "1" } : {}),
           });
           addChildNode(edit, contourId, pourNode);
-          writeRingSegments(ctx, ring, contourId);
+          writeRingSegments(ctx, ring, contourId, !rules);
         }
       }
 
@@ -343,10 +388,10 @@ export function writeCopper(ctx: WriteCtx, purpose: "edit" | "gerber" = "edit"):
           region_id: fRegionId,
           contour_type: "1",
           seq_no: "0",
-          is_closed: "1",
+          ...(rules ? { is_closed: "1" } : {}),
         });
         addChildNode(edit, fContourId, pourNode);
-        writeRingSegments(ctx, ring, fContourId);
+        writeRingSegments(ctx, ring, fContourId, !rules);
       }
       pourWritten++;
     }

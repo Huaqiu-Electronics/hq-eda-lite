@@ -256,14 +256,15 @@ function collectBranchKeys(
   return keys;
 }
 
-/** 16.x FRECT 以首角为旋转中心，角度是千分之一度。17.2 对角点在 +36，不读角度槽。 */
+/** FRECT 首角是旋转中心。17.2 的首角与毫度字段均向后移两个字。 */
 export function etchRectangle(data: Buffer, at: number, units: AllegroUnits, native16: boolean) {
-  if (at < 0 || at + (native16 ? 60 : kFrectSize) > data.length) return;
+  const native172 = !native16 && (u32(data,0) & 0xffffff00) === 0x140400;
+  if (at < 0 || at + (native16 ? 60 : native172 ? 68 : kFrectSize) > data.length) return;
   const origin = native16 ? 28 : 36;
   const x = i32(data,at+origin), y = i32(data,at+origin+4);
   const w = i32(data,at+origin+8)-x, h = i32(data,at+origin+12)-y;
   if (w <= 0 || h <= 0) return;
-  const angle = native16 ? i32(data,at+56) : 0;
+  const angle = native16 || native172 ? i32(data,at+origin+28) : 0;
   const turn = ((angle % 360000) + 360000) % 360000;
   const rad = turn * Math.PI / 180000;
   // 正交旋转使用整数轴向量，避免在存储单位边界引入三角误差。

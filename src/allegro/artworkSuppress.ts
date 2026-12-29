@@ -1,4 +1,4 @@
-/** BRD FILM defines copper identity and polarity. The plot log supplies per-film pad settings. */
+/** 独立日志诊断接口与 BRD 导入分开。导入只使用铜片链和原生组标志。 */
 import fs from "node:fs";
 import { copperFilms, type CopperFilm } from "./copperFilm.js";
 import { readStringTable } from "./strings.js";
@@ -145,19 +145,15 @@ export function findPhotoplotLog(brdPath: string): string | null {
   return findPhotoplotLogInDir(path.dirname(brdPath));
 }
 
-/**
- * 导入落库：photoplot Suppress YES|DYNAMIC → via_suppressed。
- * 导出禁止再读 log（只读 layer_stack / GerberExportProfile）。
- */
+/** 与主导入共用板内制片链。单独的日志诊断不会回写任何板参数。 */
 export function loadArtworkViaSuppress(brdPath: string, layerNames: string[]): {
   flags: boolean[];
   dynamicFlags: boolean[];
   note: string;
 } {
   const films = boardFilms(brdPath,layerNames);
-  const { layers } = readCopperPlotOptions(brdPath,films);
-  return { flags: layers.map(p => p.suppress), dynamicFlags: layers.map(p => p.dynamic),
-    note: "BRD FILM 对应的 photoplot 抑制声明" };
+  return { flags: films.map(f=>!!f?.suppressUnused), dynamicFlags: films.map(()=>false),
+    note: "BRD 原生制片组未连盘设置" };
 }
 
 function boardFilms(brdPath: string, layerNames: string[]) {

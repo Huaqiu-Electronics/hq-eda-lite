@@ -168,7 +168,8 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
   const processFilms = new Map<string, OutlineFilm16 | null>();
   const drawingFilms = new Map<number, OutlineFilm16>();
   const layout0 = data.length >= 4 ? u32(data,0) & 0xffffff00 : 0;
-  const inline = layout0 === 0x130200 || layout0 === 0x130400;
+  // 16.0/16.2/16.3/16.4 胶片名内联 20 字节，笔宽在 +36。16.3 若仍读 +24 会得到 0。
+  const inline = layout0 === 0x130200 || layout0 === 0x130400 || layout0 === 0x130c00 || layout0 === 0x131000;
   const widthOffset = inline ? 36 : 24;
   if (data.length < 0xb4 || start < 0 || (u32(data,0) >>> 16) !== 0x13) return { placed, compKeys, outlines, silkFaces, outlineFilms, drawingFilms };
   const defs: Index = new Map(), inst: Index = new Map(), films: Index = new Map();
