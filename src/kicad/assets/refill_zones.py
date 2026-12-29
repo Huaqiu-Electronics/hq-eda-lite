@@ -279,7 +279,26 @@ def setup_with_margins(setup, margins):
     return b''.join(chunks) + b')'
 
 
-def replace_fills(data, by_id, regenerated=None, margins=None):
+def empty_fill_state(field):
+    """Remove only the direct 'yes' flag from a KiCad fill with no physical islands."""
+    # Sub-lists hold mode, thermal dimensions and island rules. Keep them
+    # byte-for-byte, including their own yes/no atoms. Ignore quoted strings
+    # and line comments even if they contain a literal 'yes'.
+    atoms = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"|^[ \t]*#[^\r\n]*|[^\s()"]+', re.M)
+    def without_flag(part):
+        return atoms.sub(lambda m: b'' if m[0] == b'yes' else m[0], part)
+
+    chunks = []
+    cursor = 0
+    for _, a, b in children(field, b'fill'):
+        chunks.append(without_flag(field[cursor:a]))
+        chunks.append(field[a:b])
+        cursor = b
+    chunks.append(without_flag(field[cursor:]))
+    return b''.join(chunks)
+
+
+def replace_fills(data, by_id, regenerated=None, margins=None, *, editable=False):
     """Install physical fills by zone identity. None preserves the entire zone."""
     remaining = by_id.copy()
     chunks = []
@@ -336,6 +355,12 @@ def replace_fills(data, by_id, regenerated=None, margins=None):
                 if flag == b'yes':
                     chunks.extend((data[cursor:start + a], b'(filled_areas_thickness no)'))
                     cursor = start + b
+            elif tag == b'fill' and fill == b'' and not editable:
+                # Empty after a full-board refill is authoritative. Keeping
+                # (fill yes) with no polygons asks the missing-cache importer
+                # to fill this zone alone, losing other zones' interactions.
+                chunks.extend((data[cursor:start + a], empty_fill_state(zone[a:b])))
+                cursor = start + b
             elif tag in (b'filled_polygon', b'fill_segments'):
                 # Remove both legacy segment caches and polygon caches, even
                 # when the new result is empty. Never touch nested polygons.
@@ -1092,7 +1117,7 @@ def refill(board, settings, *, editable=False):
                 fills[key] = filled_polygons(pcb, zone, copper)
     print(f'KiCad {pcb.GetBuildVersion()}, {sum(v is not None for v in fills.values())} manufacturing zones', file=sys.stderr, flush=True)
     data = replace_connections(data, zone_connections(pcb, design, copper))
-    data = replace_fills(data, fills, regenerated, migrated_margins(settings, design))
+    data = replace_fills(data, fills, regenerated, migrated_margins(settings, design), editable=editable)
     # The manufacturing copy may replace pad openings by complete layer
     # faces. Editable imports must keep the mask ownership on each pad.
     merged = None if editable else pad_zone_mask(data, pcb, design)

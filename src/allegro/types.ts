@@ -294,6 +294,10 @@ export interface AllegroBoard {
    * BRD FILM「Plot negative YES」per copper layer → layer_stack.plot_negative='1'.
    */
   plotNegByLayer: boolean[];
+  /** 铜胶片声明 PIN 时为真。缺席则该层不写元件盘。无独立铜片时保持为真。 */
+  filmPinByLayer: boolean[];
+  /** 铜胶片声明 VIA CLASS 时为真。缺席则该层不写过孔盘。无独立铜片时保持为真。 */
+  filmViaByLayer: boolean[];
   /**
    * BRD 铜胶片 ETCH 在 PIN/VIA CLASS 之后 → layer_stack.fpc_layer='etch_after_pads'。
    * 导出只读该字段，不读 Gerber 头。

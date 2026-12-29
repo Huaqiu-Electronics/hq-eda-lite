@@ -35,6 +35,7 @@ import { readStringTable } from "./strings.js";
 import { readTexts } from "./textScan.js";
 import { readTracks } from "./trackScan.js";
 import { copperFilms, resolveOutlinePens, type TechnicalFilms } from "./copperFilm.js";
+import { readCopperPlotOptions } from "./artworkSuppress.js";
 import { AllegroImportError, type AllegroBoard } from "./types.js";
 import { AllegroUnits } from "./units.js";
 import { readVias } from "./viaScan.js";
@@ -144,6 +145,8 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
     viaSuppressByLayer: films.map(f => !!f?.suppressUnused),
     suppressDynamicByLayer: films.map(() => false),
     plotNegByLayer: films.map(f => !!f?.negative),
+    filmPinByLayer: films.map(f => f ? f.pin : true),
+    filmViaByLayer: films.map(f => f ? f.via : true),
     etchAfterPadsByLayer: films.map(f => !!f?.etchAfterPads),
     filmOutlineByLayer: films.map(f => !!f?.outline),
     filmUndefZeroByLayer: films.map(f => !!f?.outline && f.width === 0),
@@ -324,9 +327,12 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
   if (native16) linkBases16(data, objectStart, board);
   else if (explicitPins) linkBases172(data, objectStart, board);
   normalizeCoveredAllegroVoids(board);
-  // 制片单位和热连接只取 BRD 解析结果，独立日志诊断不参与转换。
-  resolveThermalPins(board, undefined, masked === 0x00140400);
-  if (explicitPins && technical.topSolderPad) resolveTopSolderPad(board);
+  // 同目录出片日志按原始片名和极性绑定。毫米出片保持毫米网格，负片无热闪时用普通盘清除。
+  const plot = readCopperPlotOptions(absolute, films);
+  board.filmMetric = plot.metricOutput;
+  resolveThermalPins(board, plot.layers.map(layer => layer.pins), masked === 0x00140400);
+  if (explicitPins && technical.topSolderPad)
+    resolveTopSolderPad(board, plot.logPresent ? plot.solderPadStacks : undefined);
   if (native16) expandHatchStrokes16(data, objectStart, board);
   else if (masked >= 0x00140400 && masked <= 0x00140700 && !board.photoplotOutline?.length)
     board.photoplotOutline = drawingExtents17(data, objectStart, board);

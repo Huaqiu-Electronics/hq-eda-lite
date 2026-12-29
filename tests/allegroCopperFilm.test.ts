@@ -42,11 +42,18 @@ function fixture(rows: number[][], inline: boolean | number = false) {
 const copper = [0x112,0x10c,0x106];
 const read = (b: Buffer) => copperFilms(b,start,names,layers);
 
+test("铜片可以只声明 ETCH 与 VIA CLASS，缺席的 PIN 不得补进该层", () => {
+  const film = read(fixture([[0x112, 0x106]]))[1];
+  assert.equal(film?.pin, false);
+  assert.equal(film?.via, true);
+  assert.equal(film?.name, "PLANE-A");
+});
+
 test("FILM 以内嵌名或字符串键定位，保留物理层、绘制次序、笔宽和极性", () => {
   for (const inline of [true,false,0x130402]) {
     const b = fixture([[0xfd01,...copper,0xfa01]],inline);
     assert.deepEqual(read(b),[undefined,{drawingFormats:[0xfa01],name:"PLANE-A",width:750,etchAfterPads:true,
-      negative:true,outline:true,tooling:true,composite:false}]);
+      negative:true,outline:true,tooling:true,composite:false,pin:true,via:true}]);
   }
   const reversed = fixture([[...copper].reverse()]);
   reversed.writeUInt32LE(0x01000038,start);
@@ -58,9 +65,10 @@ test("组合图不覆盖独立铜片，重复候选、混层、断链及父键�
   assert.equal(read(fixture([copper,[...copper,0xfd09]]))[1]?.name,"PLANE-A");
   assert.equal(read(fixture([copper,copper]))[1],undefined);
   assert.equal(copperFilms(fixture([copper,copper]),start,names,["TOP","drawing"])[1]?.name,"DRAWING");
-  for (const codes of [[0x112,12,0x106],[...copper,0x106],copper.slice(1)]) {
+  for (const codes of [[0x112,12,0x106],[...copper,0x106],[0x112,0x10c]]) {
     assert.equal(read(fixture([codes]))[1],undefined);
   }
+  assert.equal(read(fixture([copper.slice(1)]))[1]?.via, false);
   for (const [at,key] of [[8,100],[72,101],[88,999],[120,300]] as const) {
     const b = fixture([copper]);
     b.writeUInt32LE(key,start+at);

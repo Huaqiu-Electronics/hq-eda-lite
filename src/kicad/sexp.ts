@@ -84,6 +84,7 @@ function parseNode(text: string, i: { v: number }): KicadNode {
       kids.push(parseNode(text, i));
     }
   }
+  // parseAtom 会推进游标并去掉首尾引号。须在调用之前、跳过空白之后记录词法类型。
   const quoted = text[i.v] === '"';
   return { isList: false, atom: parseAtom(text, i), kids: [], quoted };
 }
@@ -106,6 +107,7 @@ export function children(node: KicadNode, name: string): KicadNode[] {
   return node.kids.filter((k) => k.isList && head(k) === name);
 }
 
+// atomAt 只提供文本值。需要区分同名关键字时应先检查对应子节点的 quoted。
 export function atomAt(node: KicadNode, index: number): string {
   if (!node.isList || index < 0 || index >= node.kids.length) return "";
   const kid = node.kids[index];

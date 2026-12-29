@@ -398,6 +398,8 @@ function ensureStack(
       const index = source.layerIndex;
       if (index >= 0 && index < copper && pad.hasCopper) {
         const boardIndex = onBot ? bot : top + index;
+        // 铜片未声明 PIN 时，该层不写元件盘。过孔仍由 VIA CLASS 成员决定。
+        if (ctx.src.filmPinByLayer?.[boardIndex] === false) continue;
         const scope = onBot
           ? "End"
           : index === 0

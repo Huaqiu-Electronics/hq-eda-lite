@@ -404,6 +404,25 @@ class CacheReplacement(unittest.TestCase):
         self.assertEqual(replace(HEADER + zone(A, cache) + zone(B) + b')', {B: cache, A: b''}),
                          HEADER + zone(A) + zone(B, cache) + b')')
 
+    def test_full_refill_keeps_empty_zone_empty_without_changing_connection_rules(self):
+        cache = b'(filled_polygon (layer "F.Cu"))'
+        rules = b'(connect_pads thru_hole_only (clearance 0.2))(min_thickness 0.15)'
+        options = b'(mode hatch)(thermal_gap 0.3)(thermal_bridge_width 0.2)(hatch_border_algorithm yes)'
+        fill = b'(fill yes ' + options + b')'
+        original = HEADER + zone(A, rules + fill + cache) + zone(B, fill) + b')'
+        fills = {A: b'', B: cache}
+        expected = HEADER + zone(A, rules + b'(fill  ' + options + b')') + zone(B, fill + cache) + b')'
+        self.assertEqual(replace(original, fills), expected)
+        self.assertEqual(replace(expected, fills), expected)
+        self.assertEqual(replace(original, fills, editable=True),
+                         HEADER + zone(A, rules + fill) + zone(B, fill + cache) + b')')
+        self.assertEqual(replace(original, {A: None, B: None}), original)
+
+    def test_only_direct_fill_state_changes_on_empty_result(self):
+        field = b'(fill\n # yes (fill yes)\n (mode hatch) yes(thermal_gap 0.4))'
+        data = HEADER + zone(A, b'(name "fill yes")' + field) + b')'
+        self.assertEqual(replace(data, {A: b''}), data.replace(b'yes(thermal', b'(thermal'))
+
     def test_uuid_and_tstamp_are_the_same_kicad_identity(self):
         header = b'(kicad_pcb (version 20221018)'
         identity = UUID('0b34abcd-aaf8-4f2d-88aa-839ae675ffab')

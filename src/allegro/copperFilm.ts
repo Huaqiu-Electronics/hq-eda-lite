@@ -14,6 +14,10 @@ export interface CopperFilm {
   outline: boolean;
   tooling: boolean;
   composite: boolean;
+  /** 胶片声明了本层 PIN。缺省表示该片不闪元件盘。 */
+  pin: boolean;
+  /** 胶片声明了本层 VIA CLASS。缺省表示该片不闪过孔。 */
+  via: boolean;
   /** 独立铜片明确声明的 DRAWING FORMAT、BOARD、PACKAGE 和 PLATING_BAR 等附加成员。 */
   drawingFormats?: readonly number[];
 }
@@ -64,10 +68,12 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
       const target=top!==bottom ? (top?"SILK_TOP":"SILK_BOTTOM") : outline?"OUTLINE":undefined;
       if (target) pending.set(target,pending.has(target)?undefined:i32(data,at+offset));
     }
-    // ETCH, PIN and VIA must occur exactly once and address the same layer.
+    // 铜片至少声明本层 ETCH。PIN 与 VIA CLASS 可以缺席，但不能指向其它层。
     const copper = codes.filter(c => [6,12,18].includes(c & 255));
     const layer = copper[0]! >>> 8;
-    if (copper.length !== 3 || layer >= layers.length || copper.some(c => (c >>> 8) !== layer)) continue;
+    const kinds = copper.map(c => c & 255);
+    if (!copper.length || !kinds.includes(6) || new Set(kinds).size !== kinds.length ||
+        layer >= layers.length || copper.some(c => (c >>> 8) !== layer)) continue;
     // 独立铜片上除本层导体和 OUTLINE 以外的成员，按胶片声明整组发布。
     // Native16 同层 ANTI ETCH 成员同样出片，极性随该铜片。
     const skipAnti = (c: number) => (layout >>> 16) !== 0x13 && (c & 255) === 0x14 && (c >>> 8) === layer;
@@ -79,7 +85,7 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
     });
     const anti = codes.filter(skipAnti).length;
     const formats = extras.length &&
-      codes.length === 3 + extras.length + Number(codes.includes(0xfd01)) + anti
+      codes.length === copper.length + extras.length + Number(codes.includes(0xfd01)) + anti
       ? extras : undefined;
     // 只读与当前 FILM 双向互指的完整组，成员不得重叠标志字段。
     // +45 控制其他选项，不能把 +44 整个字当作布尔值。
@@ -91,6 +97,7 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
       negative: !!(u32(data,at) & 0x10000), etchAfterPads: (copper[0]! & 255) !== 6,
       outline: codes.includes(0xfd01), tooling: codes.includes(0xfa01),
       composite: codes.some(c => ![1,4,6,12,18].includes(c & 255)),
+      pin: kinds.includes(12), via: kinds.includes(18),
     });
   }
   if (technical) technical.topSolderPad=solder.length===1 && solder[0]!;

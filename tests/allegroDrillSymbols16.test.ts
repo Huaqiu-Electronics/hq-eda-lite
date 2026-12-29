@@ -142,6 +142,57 @@ test("普通圆钻与物理槽孔共用孔心变换，只有槽孔旋转外形",
   assert.deepEqual(project(0x10800,6,true,true),[94,186,74,226]);
 });
 
+test("实体槽的方向只在孔标投影时取整度，切点独立落格并保留收口边", () => {
+  function project(rotation: number, vertical=false, mirror=false) {
+    const d = Buffer.alloc(1024);
+    const put = (at:number,v:number) => d.writeInt32LE(v,at);
+    put(256,0x0d); put(260,51); put(280,53); put(292,720);
+    put(400,mirror ? 0x1002d : 0x2d); put(404,52); put(424,rotation);
+    put(560,0x1c); put(564,53); put(576,41);
+    put(584,vertical ? 41 : 121); put(588,vertical ? 121 : 41);
+    put(592,10000); put(600,(65<<16) | (vertical ? 12 : 11)); put(604,0x10400); put(628,65);
+    const index = new NativeIndex(d,new Map(),192);
+    for (const [kind,key,at] of [[0x0d,51,256],[0x2d,52,400],[0x1c,53,560]] as const)
+      index.records.set(kind,new Map([[key,[at]]]));
+    const src = {units:new AllegroUnits(3,1),vias:[],gfx:[],texts:[],
+      pads:[{drillMm:1,sourcePinKey:51,sourceInstKey:52}]} as unknown as AllegroBoard;
+    readDrillSymbols16(index,src,new Set(),0.1);
+    const g=src.gfx[0]!;
+    // 孔心偏移必须按原始合成角度计算。底面先镜像，再应用实例旋转。
+    const a=(rotation+(mirror ? -720 : 720))*Math.PI/180000, u=mirror ? -10000 : 10000;
+    assert.deepEqual([g.drillXMm,g.drillYMm],[Math.round(u*Math.cos(a)),Math.round(u*Math.sin(a))]);
+    assert.equal(src.texts[0]?.angleDeg,0);
+    return g.pts.map(p=>[p.xMm-g.drillXMm!,p.yMm-g.drillYMm!]);
+  }
+  // 同一合成方向可以来自水平槽、转过直角的竖槽或镜像引脚。
+  // 固定引脚局部角为 720 毫度，能区分先量化各个角度与合成后量化。
+  const aligned=project(36000);
+  assert.equal(aligned.length,38);
+  assert.deepEqual(aligned[0],[19,41]);
+  assert.deepEqual(project(126000,true),aligned);
+  assert.deepEqual(project(37440,false,true),aligned);
+  assert.deepEqual(project(-36000,false,true)[0],[45,-7]);
+  // 合成 36.230° 后，半圆末点和下一段切线起点在 X 方向相差一格。
+  // 另一端应出现反向收口边，不能移动半圆端点来省略这两笔。
+  const closed=project(35510);
+  assert.equal(closed.length,40);
+  assert.deepEqual(closed.slice(18,20),[[44,7],[45,7]]);
+  assert.deepEqual(closed.slice(-2),[[-44,-7],[-45,-7]]);
+});
+
+test("独立槽形图例按自身毫度方向投影，不随孔栈角度量化", () => {
+  const legend=(angle:number) => sample(99,0,0,0,d=>{
+    for (const [at,v] of [[188,72],[192,73],[500,0x7000c],[504,73],[508,72],
+        [520,0x410b],[524,65],[536,12000],[540,4000],[552,angle]] as const)
+      d.writeUInt32LE(v,at);
+  }).gfx[0]!;
+  const a=36720*Math.PI/180000;
+  const p=legend(36720).pts[0]!;
+  assert.deepEqual([p.xMm,p.yMm],[Math.round(4000*Math.cos(a)-2000*Math.sin(a)),
+    Math.round(4000*Math.sin(a)+2000*Math.cos(a))]);
+  assert.notDeepEqual(p,legend(37000).pts[0]);
+});
+
 test("板级图例回到哨兵后才能发布，其槽口转角不旋转工具号", () => {
   const legend = (next: number, style = 11) => sample(99,0,0,0,d=>{
     // 首键 73 在 500 字节处，+52 保存千分之一度。
