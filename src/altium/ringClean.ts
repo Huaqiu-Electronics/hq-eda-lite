@@ -10,15 +10,21 @@ const side = (a: Point, b: Point, c: Point) => {
   return value > 0 ? 1 : value < 0 ? -1 : 0;
 };
 
-/** V5 AltiumRingClean 的直线环子集：合并近重点并解开导入器错连的长对角 X。 */
-export function cleanAltiumRing(source: AltiumPt[]): AltiumPt[] {
+/** 仅去除重复点。固定铜需保留原始边序，以便按绕向还原岛和孔。 */
+export function compactAltiumRing(source: AltiumPt[]): AltiumPt[] {
   // 弧参数属于到达顶点，重排顶点会破坏其合同；V5 对混合弧同样保持原样。
   if (source.length < 2 || source.some(point => point.isArc)) return source;
   // 只折叠已经量化到同一 DBU 的重复点；纳米级合法小孔仍须保留。
   // 长对角 X 的修复不依赖 V5 针对特定坏板使用的 15 µm 启发式阈值。
-  const near2 = 0;
-  let points = source.filter((point, index) => !index || distance2(dbu(source[index - 1]!), dbu(point)) > near2);
-  if (points.length > 1 && distance2(dbu(points[0]!), dbu(points.at(-1)!)) <= near2) points = points.slice(0, -1);
+  const points = source.filter((point, index) => !index || distance2(dbu(source[index - 1]!), dbu(point)) > 0);
+  if (points.length > 1 && distance2(dbu(points[0]!), dbu(points.at(-1)!)) === 0) points.pop();
+  return points;
+}
+
+/** V5 AltiumRingClean 的直线环子集：合并近重点并解开导入器错连的长对角 X。 */
+export function cleanAltiumRing(source: AltiumPt[], preserveArea = false): AltiumPt[] {
+  let points = compactAltiumRing(source);
+  if (points.length < 4 || points.some(point => point.isArc)) return points;
 
   const crosses = (p: Point[], i: number, j: number) => {
     const n = p.length;
@@ -69,6 +75,12 @@ export function cleanAltiumRing(source: AltiumPt[]): AltiumPt[] {
     for (const edge of edges) for (const candidate of [(edge + 1) % n, edge]) {
       const trial = remove(points, candidate);
       if (trial.length >= 3 && simple(trial)) { repaired = trial; break; }
+    }
+    if (preserveArea && repaired) {
+      // 删点改变的面积不能超过沿轮廓移动一个 DBU 的误差预算。
+      // 超出时交还原始边序，由固定铜写入器按非零绕数拆分，不再猜测接缝。
+      const perimeter = p.reduce((sum, a, i) => sum + Math.sqrt(distance2(a, p[(i + 1) % n]!)), 0);
+      if (Math.abs(area(repaired) - area(points)) > perimeter) return compactAltiumRing(source);
     }
     if (!repaired) {
       const candidates: AltiumPt[][] = [];
