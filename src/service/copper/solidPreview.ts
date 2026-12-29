@@ -3,6 +3,7 @@ import { CopperCurveCodec } from "../../board/copper/curveCodec";
 import { CopperGeometry } from "../../board/copper/copperGeometry";
 import { prepareCopperTrackInput } from "./input";
 import { CopperFillSvc } from "./fillService";
+import { obstacleTrack, packCopperTrackPaths } from "./trackPaths";
 
 /** 走线对照预览使用正式重铺的几何入口，只装配 BASE 与走线。 */
 export function previewSolidCopperTracks(db: DatabaseSync, pourId: string) {
@@ -10,7 +11,8 @@ export function previewSolidCopperTracks(db: DatabaseSync, pourId: string) {
   const geometry = new CopperGeometry();
   const result = geometry.run({
     base: codec.regions(input.base), board: [], obstacles: [], minWidth: 0,
-    tracks: input.trackObstacles.map(track => geometry.track(track)),
+    tracks: packCopperTrackPaths(input.layer, input.trackObstacles.map(row =>
+      ({ row, net: row.netId, sameNet: false }))).map(obstacleTrack),
   });
   return { pourId, sourceRevision: input.sourceRevision, islands: geometry.displayIslands(result.curves), curves: result.curves };
 }

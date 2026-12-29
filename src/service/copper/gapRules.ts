@@ -105,6 +105,25 @@ export function createSpacingReads(db: DatabaseSync) {
   return { rules, gaps };
 }
 
+/** V5 原生禁铺区使用铜区总间距：显式值优先，否则取本区分层 Copper 矩阵的最大值。 */
+export function nativeKeepoutGap(db: DatabaseSync, net: number, layer: number, override?: number,
+  reads = createSpacingReads(db)): number {
+  if (override !== undefined) return override;
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='designrule_space'").get()) return dbu(0.1);
+  const name = reads.rules.getSpaceRuleOfNet(net).ruleName, copper = DesignRuleObjectType.eCopper;
+  const rows = name ? db.prepare(`SELECT space FROM designrule_space
+    WHERE rulename=? AND layer=? AND (object1=? OR object2=?)`).all(name, layer, copper, copper) : [];
+  if (!rows.length) return dbu(0.1);
+  let gap = 0;
+  for (const { space } of rows) {
+    const mm = Number(space);
+    if (space == null || space === "" || !Number.isFinite(mm) || mm < 0 || mm > 2147.483647)
+      throw boardError(409, `原生禁铺区的铜区间距无效：${name}`);
+    gap = Math.max(gap, dbu(mm));
+  }
+  return gap;
+}
+
 /** 显式铜区值优先；异网间距与 DRC 共用对象规则服务。 */
 export function spacingResolver(db: DatabaseSync, net: number, layer: number, override?: number,
   values?: Record<string, unknown>, reads?: ReturnType<typeof createSpacingReads>) {

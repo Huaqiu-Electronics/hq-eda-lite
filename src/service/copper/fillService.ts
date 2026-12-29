@@ -4,16 +4,18 @@ import { boardError } from "../../board/boardEdit";
 import { CopperCurveCodec } from "../../board/copper/curveCodec";
 import { CopperGeometry } from "../../board/copper/copperGeometry";
 import type { CopperPlan } from "../../board/copper/nativeRun";
+import type { PadShapeInput } from "../../board/copper/padShape";
 import type { CopperThermal } from "../../board/copper/thermalGeometry";
 import type { CurveSet } from "../../geometry/curveTypes";
 import { CurveMath } from "../../geometry/curveMath";
 import { createCopperInputCache, prepareCopperInput } from "./input";
-import { copperBoardGap, mechanicalGap, spacingResolver } from "./gapRules";
+import { copperBoardGap, mechanicalGap, nativeKeepoutGap, spacingResolver } from "./gapRules";
 import { CopperOptions, type CopperRules, type CornerOptions } from "./options";
 import { CopperSource } from "./source";
 import type { ThermalRule } from "./thermalRules";
 import { DesignRuleObjectType } from "../DesignRuleService";
 import { CopperBatchReads } from "./batchReads";
+import { obstacleTrack, packCopperTrackPaths } from "./trackPaths";
 
 export type CopperPrepared = {
   id: string; revision: number; layer: number; net: number; rules: CopperRules; plan: CopperPlan;
@@ -91,37 +93,56 @@ export class CopperFillSvc {
     plan.limits = limits;
     stamp("area_geometry_ms");
     if (!rules.avoid) { timing.total_ms = performance.now() - started; return result; }
+    if (input.nativeKeepouts.length) {
+      const gap = nativeKeepoutGap(db, net, layer, rules.clearance, inputCache?.spacingReads);
+      for (const area of input.nativeKeepouts)
+        plan.obstacles.push({ curves: this.codec.regions([area.rings]), clearance: gap });
+    }
     // 非镀钻孔按机械孔间距避让，无电气网络，不可作为同网连接点或孤岛根。
     if (input.mechanicalHoles.length) {
       const gap = mechanicalGap(db, net, layer, rules.clearance, rules.values);
       for (const hole of input.mechanicalHoles)
-        plan.obstacles.push({ ...this.geometry.pad(hole, "NPTH", gap), mechanical: true });
+        plan.obstacles.push({ ...this.geometry.pad(hole, `NPTH ${hole.source} ${hole.id}`, gap), mechanical: true });
     }
-    // 同一批次中走线实体宽度固定，间距只改变避让半径。
-    const trackBody = (item: typeof input.trackAnchors[number]) => {
-      const cached = inputCache?.trackBodies.get(item.id);
+    // 铜盘实体取决于已冻结的实例外形，和本区的避让距/连接模式无关。
+    const padBody = (pad: PadShapeInput, padId: string) => {
+      const cached = inputCache?.padBodies.get(pad);
       if (cached) return cached;
-      const body = this.geometry.trackAnchor({ ...item, clearanceDbu: 0 });
-      inputCache?.trackBodies.set(item.id, body);
-      return body;
+      const { curves, sampledPad } = this.geometry.pad(pad, padId, 0);
+      const result = { curves, sampledPad };
+      inputCache?.padBodies.set(pad, result);
+      return result;
     };
     plan.contacts = [
       ...input.padAnchors.map(item => ({
         id: item.id, net, layer, kind: item.kind, center: { x: item.pad.x, y: item.pad.y },
-        body: this.geometry.pad(item.pad, item.id, 0).curves, clearance: item.clearanceDbu, baseClearance: item.baseClearanceDbu,
+        body: padBody(item.pad, item.id).curves, clearance: item.clearanceDbu, baseClearance: item.baseClearanceDbu,
         connection: { ...item.thermal }, source: { ...item.pad },
       })),
       ...input.viaAnchors.map(item => ({
-        id: item.id, net, layer, kind: "via" as const, center: { x: item.x, y: item.y },
-        body: this.geometry.circularObstacle(item.x, item.y, item.diameterDbu, 0).curves,
+        id: item.id, net, layer, kind: item.kind, center: { x: item.x, y: item.y },
+        body: padBody(item.pad, item.id).curves,
         clearance: item.clearanceDbu, baseClearance: item.baseClearanceDbu, connection: { ...item.thermal }, source: { ...item },
       })),
-      ...input.trackAnchors.map(item => ({
-        id: item.id, net, layer, kind: "track" as const,
-        body: trackBody(item), clearance: item.clearanceDbu, baseClearance: item.baseClearanceDbu,
-        connection: { pattern: "full" as const, min: 0, max: 0, width: 0, oversize: 0 }, source: { ...item },
-      })),
     ];
+    const trackPaths = packCopperTrackPaths(layer, [
+      ...input.trackAnchors.map(row => ({ row, net, sameNet: true })),
+      ...input.trackObstacles.map(row => ({ row, net: row.netId, sameNet: false })),
+    ], [...input.viaAnchors, ...input.viaObstacles], net, inputCache?.trackEdges);
+    for (const track of trackPaths) {
+      const { row, path, segmentIds, sameNet } = track;
+      // 同一个起始段不保证同一条路径，也不保证不同铜区选出的端帽一致。
+      const key = JSON.stringify([segmentIds, path.edges[0].a, path.startCap, path.endCap]);
+      const body = inputCache?.trackBodies.get(key) ?? this.geometry.trackBody(path);
+      inputCache?.trackBodies.set(key, body);
+      plan.contacts.push({
+        id: row.id, net: track.net, layer, kind: "track", body, trackPath: path, segmentIds,
+        clearance: row.clearanceDbu, baseClearance: row.baseClearanceDbu,
+        connection: { pattern: sameNet ? "full" : "none", min: 0, max: 0, width: 0, oversize: 0 }, source: { ...row },
+      });
+      if (!sameNet) plan.tracks.push(obstacleTrack(track));
+    }
+    stamp("track_geometry_ms");
     // 兼容现有孤岛计算；正式对象快照保留身份，不再独立重建第二套几何。
     if (net > 0) plan.anchors = plan.contacts.filter(item => item.connection.pattern === "full")
       .flatMap(item => item.body);
@@ -140,27 +161,8 @@ export class CopperFillSvc {
       }
     }
     stamp("anchor_geometry_ms");
-    plan.contacts.push(...input.trackObstacles.map(item => ({
-      id: item.id, net: item.netId, layer, kind: "track" as const,
-      body: trackBody(item), clearance: item.clearanceDbu, baseClearance: item.baseClearanceDbu,
-      connection: { pattern: "none" as const, min: 0, max: 0, width: 0, oversize: 0 }, source: { ...item },
-    })));
-    plan.tracks = input.trackObstacles.map(track => {
-      const result = this.geometry.track(track);
-      const edge = inputCache?.trackEdges.get(track.id);
-      if (edge) result.edge = edge;
-      else inputCache?.trackEdges.set(track.id, result.edge);
-      return result;
-    });
-    stamp("track_geometry_ms");
     for (const { id: pinId, netId, kind, pad, drill, clearanceDbu, baseClearanceDbu, holeDbu, holeX, holeY, thermal } of input.padObstacles) {
-      let shape = inputCache?.padBodies.get(pad);
-      if (!shape) {
-        const { curves, sampledPad } = this.geometry.pad(pad, pinId, clearanceDbu);
-        shape = { curves, sampledPad };
-        inputCache?.padBodies.set(pad, shape);
-      }
-      const obstacle = { ...shape, clearance: clearanceDbu, baseClearance: baseClearanceDbu };
+      const obstacle = { ...padBody(pad, pinId), clearance: clearanceDbu, baseClearance: baseClearanceDbu };
       plan.contacts.push({ id: pinId, net: netId, layer,
         kind,
         center: { x: pad.x, y: pad.y }, body: obstacle.curves, clearance: clearanceDbu, baseClearance: baseClearanceDbu,
@@ -171,25 +173,22 @@ export class CopperFillSvc {
         id: pinId, center: { x: pad.x, y: pad.y }, w: pad.w, h: pad.h, ...(drill ? { kicadDrill: drill } : {}),
         angle: -pad.angle * Math.PI / 180, shape: { ...pad }, rectangular: ["rect", "square", "oval", "rounded_rectangle"].includes(pad.shape),
       });
-      if (holeDbu > 0 && (!thermal || thermal.pattern === "none"))
-        plan.obstacles.push(this.geometry.circularObstacle(holeX, holeY, holeDbu, clearanceDbu));
     }
     stamp("pad_geometry_ms");
+    for (const hole of input.drillObstacles)
+      plan.obstacles.push({ ...this.geometry.pad(hole.drill, hole.id, hole.clearanceDbu), baseClearance: hole.baseClearanceDbu });
     for (const via of input.viaObstacles) {
-      const diameter = Math.max(via.diameterDbu, via.holeDbu);
-      const key = via.id + ":" + diameter;
-      const curves = inputCache?.viaBodies.get(key) ??
-        this.geometry.circularObstacle(via.x, via.y, diameter, via.clearanceDbu).curves;
-      inputCache?.viaBodies.set(key, curves);
-      const obstacle = { curves, clearance: via.clearanceDbu, baseClearance: via.baseClearanceDbu };
-      plan.contacts.push({ id: via.id, net: via.netId, layer, kind: "via",
+      const { pad, drill } = via;
+      const obstacle = { ...padBody(pad, via.id), clearance: via.clearanceDbu, baseClearance: via.baseClearanceDbu };
+      plan.contacts.push({ id: via.id, net: via.netId, layer, kind: via.kind,
         center: { x: via.x, y: via.y }, body: obstacle.curves, clearance: via.clearanceDbu, baseClearance: via.baseClearanceDbu,
         connection: via.thermal ? { ...via.thermal } : { pattern: "none", min: 0, max: 0, width: 0, oversize: 0 },
         source: { ...via },
       });
       this.addConductor(plan, obstacle, via.thermal, {
-        id: via.id, center: { x: via.x, y: via.y }, w: diameter, h: diameter, angle: 0,
-        shape: { x: via.x, y: via.y, w: diameter, h: diameter, angle: 0, shape: "circle" },
+        id: via.id, center: { x: via.x, y: via.y }, w: pad.w, h: pad.h, angle: -pad.angle * Math.PI / 180,
+        shape: pad, rectangular: ["rect", "square", "oval", "rounded_rectangle"].includes(pad.shape),
+        ...(rules.values.source_kicad && drill && drill.shape !== "circle" ? { kicadDrill: drill } : {}),
       });
     }
     stamp("via_geometry_ms");

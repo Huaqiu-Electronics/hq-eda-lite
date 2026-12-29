@@ -1,5 +1,6 @@
 import { CurveMath } from "../../geometry/curveMath";
 import type { CurveSet } from "../../geometry/curveTypes";
+import type { StrokePath } from "../../geometry/engineeringStroke";
 import { CLIP_CHORD_DBU, ClipRegionBool } from "../../geometry/clipRegionBool";
 import { CopperCurveCodec } from "./curveCodec";
 import { CopperNativeRun, type CopperObstacle, type CopperPlan } from "./nativeRun";
@@ -18,14 +19,19 @@ export class CopperGeometry {
   }
 
   track(row: Record<string, unknown> & { clearanceDbu: number }) {
-    return { edge: this.codec.edge(row, true), radius: Number(row.width_dbu) / 2 + row.clearanceDbu,
-      electricalRadius: Number(row.width_dbu) / 2 + Number(row.baseClearanceDbu ?? row.clearanceDbu) };
+    const halfWidth = Math.ceil(Number(row.width_dbu) / 2);
+    return { edge: this.codec.edge(row, true), radius: halfWidth + row.clearanceDbu,
+      electricalRadius: halfWidth + Number(row.baseClearanceDbu ?? row.clearanceDbu) };
   }
 
-  /** 连接诊断使用走线的实际铜宽，不加铺铜避让余量。 */
   trackAnchor(row: Parameters<CopperGeometry["track"]>[0]): CurveSet {
     const { edge, radius } = this.track(row);
     return this.planar.stroke(edge, radius);
+  }
+
+  /** Full 与孤岛连接使用完整路径的物理铜宽，不加铺铜避让余量。 */
+  trackBody(path: StrokePath): CurveSet {
+    return this.planar.strokePath(path, path.halfWidth);
   }
 
   pad(pad: PadShapeInput, id: string, clearance: number): CopperObstacle {

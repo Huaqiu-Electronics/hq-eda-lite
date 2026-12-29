@@ -3,7 +3,7 @@ import { ClipperRuntime } from "./clipperRuntime";
 import { CurveMath } from "./curveMath";
 import type { CurveEdge, CurveOp, CurveRing, CurveSet } from "./curveTypes";
 import { ENGINEERING_ERROR_DBU, ENGINEERING_GUARD_DBU, engineeringRound, engineeringArcCount } from "./engineeringPrecision";
-import { engineeringStroke, StraightStroke } from "./engineeringStroke";
+import { engineeringPathStroke, engineeringStroke, StraightStroke, type StrokePath } from "./engineeringStroke";
 import { nestClipperPaths } from "./engineeringOutput";
 
 export const CLIP_SCALE = 1;
@@ -99,6 +99,14 @@ export class ClipRegionBool {
     const paths = (this.straight ??= new StraightStroke(this.curveError)).paths(edge, radius);
     if (paths) return this.execute("union", paths, []);
     return this.run("union", engineeringStroke(edge, radius, this.curveError));
+  }
+
+  strokePath(path: StrokePath, radius: number): CurveSet {
+    if (!Number.isFinite(radius) || !(path.halfWidth > 0) || radius < path.halfWidth || !path.edges.length)
+      throw new Error("geom.clip_radius");
+    if (path.edges.length === 1 && !path.closed && path.startCap === "round" && path.endCap === "round")
+      return this.stroke(path.edges[0], radius);
+    return this.run("union", engineeringPathStroke(path, radius, this.curveError));
   }
 
   private offsetSource?: { input: CurveSet; normalized?: CurveSet; path?: Paths64 };

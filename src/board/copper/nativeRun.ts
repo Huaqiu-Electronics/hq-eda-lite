@@ -7,6 +7,7 @@ import { BoxIndex } from "../../geometry/boxIndex";
 import { RegionCheck } from "../../geometry/regionCheck";
 import { CLIP_CHORD_DBU, ClipRegionBool, newClipProfile } from "../../geometry/clipRegionBool";
 import type { CurveBox, CurveEdge, CurveSet } from "../../geometry/curveTypes";
+import type { StrokePath } from "../../geometry/engineeringStroke";
 import { checkEngineeringOutput } from "../../geometry/engineeringOutput";
 import { ThermalGeometry, type CopperThermal } from "./thermalGeometry";
 import { FullContact } from "./fullContact";
@@ -16,7 +17,7 @@ import type { CopperReport } from "./copperReport";
 import type { CopperContact, CopperHigher } from "./planObjects";
 
 export type CopperObstacle = { curves: CurveSet; clearance: number; baseClearance?: number; sampledPad?: boolean; priorityId?: string; mechanical?: boolean };
-type Track = { edge: CurveEdge; radius: number; electricalRadius?: number };
+type Track = { edge: CurveEdge; path?: StrokePath; radius: number; electricalRadius?: number };
 type Candidates<T> = (bounds: CurveBox, guard: number) => T[];
 
 /** 已验证的直线材料按扫描高度筛选。X 方向分离仍会引入扫描线。
@@ -175,11 +176,11 @@ export class CopperNativeRun {
   indexLayer(plans: CopperPlan[]) {
     if (plans.length < 2) return;
     const check = new RegionCheck();
-    const build = <T>(items: (plan: CopperPlan) => T[], key: (item: T) => object,
+    const build = <T>(items: (plan: CopperPlan) => T[], key: (item: T) => object | string,
       margin: (item: T) => number, bounds: (item: T) => CurveBox,
       assign: (plan: CopperPlan, query: Candidates<T>) => void) => {
       if (!plans.some(plan => items(plan).length >= 64)) return;
-      const ids = new Map<object, number>(), boxes: CurveBox[] = [], margins: number[] = [];
+      const ids = new Map<object | string, number>(), boxes: CurveBox[] = [], margins: number[] = [];
       const groups = plans.map(plan => {
         const rows = items(plan), positions = new Map<number, number>();
         for (const [i, item] of rows.entries()) {
@@ -219,10 +220,10 @@ export class CopperNativeRun {
       return item.clearance;
     }, item => this.bounds(check.normalize(item.curves).flatMap(r => r.outer)),
     (plan, query) => { plan.localObstacles = query; });
-    build<Track>(p => p.tracks, t => t.edge, t => {
+    build<Track>(p => p.tracks, t => t.path ? JSON.stringify(t.path) : t.edge, t => {
       this.validateRadius(t);
       return t.radius;
-    }, t => this.bounds([t.edge]), (plan, query) => { plan.localTracks = query; });
+    }, t => this.bounds(t.path?.edges ?? [t.edge]), (plan, query) => { plan.localTracks = query; });
   }
 
   private validateGap(item: CopperObstacle) {
@@ -233,9 +234,20 @@ export class CopperNativeRun {
   }
 
   private validateRadius(track: Track) {
-    this.validateTrack(track.edge, track.radius);
+    const edges = track.path?.edges ?? [track.edge];
+    if (!edges.length) throw new Error("copper.native_track_empty");
+    for (const edge of edges) this.validateTrack(edge, track.radius);
+    if (track.path) {
+      const { halfWidth, closed, startCap, endCap } = track.path;
+      if (!Number.isSafeInteger(halfWidth) || halfWidth <= 0 ||
+          [startCap, endCap].some(cap => cap !== "round" && cap !== "butt") ||
+          edges.some((edge, i) => i > 0 && (edge.a.x !== edges[i - 1].b.x || edge.a.y !== edges[i - 1].b.y)) ||
+          (closed && (edges[0].a.x !== edges.at(-1)!.b.x || edges[0].a.y !== edges.at(-1)!.b.y)))
+        throw new Error("copper.native_track_path");
+    }
     const electrical = track.electricalRadius ?? track.radius;
-    if (!Number.isFinite(electrical) || electrical <= 0 || electrical > track.radius) throw new Error("copper.electrical_radius_range");
+    if (!Number.isFinite(electrical) || electrical <= 0 || electrical > track.radius ||
+        (track.path && electrical < track.path.halfWidth)) throw new Error("copper.electrical_radius_range");
     return electrical;
   }
 
@@ -363,17 +375,17 @@ export class CopperNativeRun {
     const tracks = plan.localTracks?.(bounds, guard) ?? plan.tracks;
     for (const track of tracks) {
       const electrical = this.validateRadius(track);
-      const box = this.bounds([track.edge]);
+      const box = this.bounds(track.path?.edges ?? [track.edge]);
       if (!this.intersects(bounds, box, track.radius + guard)) continue;
       const thermalTrack = nearHeat(box, electrical);
       const radius = track.radius + guard;
-      if (thermalTrack) physicalBlockers.push(...this.material(JSON.stringify(["track", electrical, track.edge]), () => this.clipper.stroke(track.edge, electrical)));
-      const heatTrack = this.material(JSON.stringify(["track", radius, track.edge]), () => this.clipper.stroke(track.edge, radius));
-      blockers.push(...heatTrack);
-      if (thermalTrack) heatBlockers.push(...this.material(JSON.stringify(["track", electrical + guard, track.edge]),
-        () => this.clipper.stroke(track.edge, electrical + guard)));
-      if (openingRadius) openedBlockers.push(...this.material(JSON.stringify(["track", radius + openingRadius, track.edge]),
-        () => this.clipper.stroke(track.edge, radius + openingRadius)));
+      const shape = JSON.stringify(track.path ?? track.edge);
+      const expand = (r: number) => this.material(`track:${r}:${shape}`, () =>
+        track.path ? this.clipper.strokePath(track.path, r) : this.clipper.stroke(track.edge, r));
+      if (thermalTrack) physicalBlockers.push(...expand(electrical));
+      blockers.push(...expand(radius));
+      if (thermalTrack) heatBlockers.push(...expand(electrical + guard));
+      if (openingRadius) openedBlockers.push(...expand(radius + openingRadius));
     }
     markExpansion("tracks_ms");
     const memo = { hits: 0, transferred: 0, misses: 0, empty: 0, evictions: 0, skipped: 0, retained_bytes: this.higherBytes };

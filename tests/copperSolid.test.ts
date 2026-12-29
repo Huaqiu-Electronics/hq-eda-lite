@@ -47,15 +47,19 @@ for (const key of ["ad_npth", "kicad_ab12", "native_npth"]) test(`${key}: NPTH k
       UPDATE component_pin SET layer_to_id=1, is_mechanical=${key === "kicad_ab12" ? 1 : 0};`);
     const id = String(db.prepare("SELECT CAST(id AS TEXT) id FROM copper_pour").get()!.id);
     const input = prepareCopperInput(db, id);
-    assert.equal(input.mechanicalHoles.length, 1);
+    // 两个实例虽然引用同一焊盘栈，但位置不同；各自只提交一次物理孔。
+    const holeSources = (value: typeof input) => value.mechanicalHoles.map(({ source, x, y }) => [source, x, y]);
+    const expectedHoles = [["pin", 15000000, -4000000], ["via", 15000000, -9000000]];
+    assert.deepEqual(holeSources(input), expectedHoles);
     assert.equal(input.padObstacles.length, 1);
     assert.equal(input.padObstacles[0].holeDbu, 0);
     assert.equal(input.padObstacles[0].drill, undefined);
     assert.ok(previewSolidCopper(db, id).islands.length > 0);
     db.exec("UPDATE component_pin SET net_id=1");
     const same = prepareCopperInput(db, id);
-    assert.equal(same.mechanicalHoles.length, 1);
+    assert.deepEqual(holeSources(same), expectedHoles);
     assert.equal(same.padObstacles.length + same.padAnchors.length, 0);
+    assert.equal(same.viaObstacles.length + same.viaAnchors.length, 0);
     db.exec("UPDATE component_pin SET net_id=2");
     const diameter = input.mechanicalHoles[0].w;
     db.prepare("UPDATE pad_geometry SET shape_class='circle', width_mm=?, height_mm=? WHERE layer_id=0")
@@ -65,7 +69,7 @@ for (const key of ["ad_npth", "kicad_ab12", "native_npth"]) test(`${key}: NPTH k
     assert.equal(prepareCopperInput(db, id).padObstacles.length, 1);
     db.exec("UPDATE pad_geometry SET pad_use_type=0 WHERE layer_id=0");
     const noFlash = prepareCopperInput(db, id);
-    assert.equal(noFlash.mechanicalHoles.length, 1);
+    assert.deepEqual(holeSources(noFlash), expectedHoles);
     assert.equal(noFlash.padObstacles.length, 0);
   } finally { db.close(); }
 });

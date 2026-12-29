@@ -71,6 +71,12 @@ export class OrdinaryCopper {
     const additions = objects.map(source => {
       const object = structuredClone(source), gap = object.clearance + this.fixed.guard;
       // 同一来源三种半径独立展开，仅复用偏移前的规范化输入。
+      if (object.trackPath) {
+        const path = object.trackPath;
+        const grow = (delta: number) => this.clip.strokePath(path, path.halfWidth + delta);
+        return { object, physical: grow(object.clearance), blocked: grow(gap),
+          opened: this.fixed.radius ? grow(gap + this.fixed.radius) : [] };
+      }
       return this.clip.withOffsetSource(object.body, () => ({ object, physical: this.clip.primitiveOffset(object.body, object.clearance),
         blocked: this.clip.primitiveOffset(object.body, gap),
         opened: this.fixed.radius ? this.clip.primitiveOffset(object.body, gap + this.fixed.radius) : [] }));

@@ -7,6 +7,13 @@ import { ClipRegionBool } from "../../geometry/clipRegionBool";
 import type { CurvePoint, CurveSet } from "../../geometry/curveTypes";
 import type { CopperContact } from "./planObjects";
 
+function trackEnds(object: CopperContact): CurvePoint[] {
+  const edges = object.trackPath?.edges;
+  return edges?.length ? [edges[0].a, edges.at(-1)!.b] : ["1", "2"].map(suffix => ({
+    x: Number(object.source[`x${suffix}_mm`]), y: Number(object.source[`y${suffix}_mm`]),
+  }));
+}
+
 /** V5 PilotContact 的单次命令资格账本；拒绝集合只增不减，不让新热桥证明 Full。 */
 export class FullContact {
   readonly denied: CopperContact[] = [];
@@ -30,8 +37,7 @@ export class FullContact {
   private readonly scopes: ContactScopes;
   /** 同网走线仅在两个真实铜形都严格包含原始中心线端点时提前证明正面积接触。 */
   private trackProof(object: CopperContact, material: CurveSet, blockers?: CurveSet): boolean {
-    for (const suffix of ["1", "2"]) {
-      const point = { x: Number(object.source[`x${suffix}_mm`]), y: Number(object.source[`y${suffix}_mm`]) };
+    for (const point of trackEnds(object)) {
       if (![point.x, point.y].every(Number.isSafeInteger)) continue;
       // 边界点、孔内点及未命中只能进入完整求交，不能直接判为失连。
       if (this.material.state(material, point) === 1 && this.material.state(object.body, point) === 1 &&
@@ -72,8 +78,7 @@ export class FullContact {
     const ends = new Map<string, CopperContact[]>();
     for (const o of this.objects) {
       if (o.kind !== "track" || o.net <= 0 || o.connection.pattern !== "full") continue;
-      for (const suffix of ["1", "2"]) {
-        const x = Number(o.source[`x${suffix}_mm`]), y = Number(o.source[`y${suffix}_mm`]);
+      for (const { x, y } of trackEnds(o)) {
         if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y) || this.material.state(holes, { x, y }) !== 1) continue;
         const key = `${o.layer}:${o.net}:${x}:${y}`;
         const list = ends.get(key) ?? [];
@@ -84,7 +89,8 @@ export class FullContact {
     for (const list of ends.values()) {
       if (list.length !== 2) continue;
       const [a, b] = list;
-      if (a === b || Number(a.source.segment_type) !== 1 || Number(b.source.segment_type) !== 1 ||
+      if (a === b || (a.segmentIds?.length ?? 1) !== 1 || (b.segmentIds?.length ?? 1) !== 1 ||
+          Number(a.source.segment_type) !== 1 || Number(b.source.segment_type) !== 1 ||
           !(Number(a.source.width_dbu) > 0) || Number(a.source.width_dbu) !== Number(b.source.width_dbu)) continue;
       this.joints.set(a, [...(this.joints.get(a) ?? []), b]);
       this.joints.set(b, [...(this.joints.get(b) ?? []), a]);

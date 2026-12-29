@@ -1,8 +1,9 @@
 import type { CurveEdge, CurveSet } from "../../geometry/curveTypes";
 import type { DatabaseSync } from "node:sqlite";
-import { boardError, dbu, type Row } from "../../board/boardEdit";
+import { boardError, type Row } from "../../board/boardEdit";
 import { conductorLayers, copperSpan, normalizeCopperLayerId } from "../../board/layerSpan";
-import { isUnplacedOwned, viaDrillDiameters, viaPadDiametersByLayer } from "../../board/objectViews";
+import { isUnplacedOwned } from "../../board/objectViews";
+import { copperStacks } from "./padStacks";
 import { pinGeometry } from "../../board/pinGeometry";
 import type { PadShapeInput } from "../../board/copper/padShape";
 import { parseNetIdFromJson } from "../../board/trackGeometry";
@@ -94,7 +95,9 @@ function resolveTracks(rows: TrackRow[]) {
         (kind === 1 && Number(track.x1_mm) === Number(track.x2_mm) && Number(track.y1_mm) === Number(track.y2_mm)) ||
         (kind === 2 && !validTrackArc(track))) return [];
     const obstacleNet = ruleNet(ruleNet(net_id ?? 0) || parseNetIdFromJson(String(raw_geom_json ?? "")));
-    return [{ track, obstacleNet }];
+    let pathGroup: unknown;
+    try { pathGroup = JSON.parse(raw_geom_json)?.path_group; } catch {}
+    return [{ track: typeof pathGroup === "string" && pathGroup ? { ...track, pathGroup } : track, obstacleNet }];
   });
 }
 
@@ -132,7 +135,8 @@ export function prepareCopperTrackInput(db: DatabaseSync, pourId: string, option
   }
   if (options.avoid !== false && !resolvedTracks.has(layer)) resolvedTracks.set(layer, resolveTracks(tracksByLayer.get(layer)!));
   const tracks = options.avoid === false ? [] : resolvedTracks.get(layer)!;
-  const trackAnchors: (Omit<TrackRow, "net_id" | "raw_geom_json" | "effective_layer"> & { clearanceDbu: number; baseClearanceDbu: number })[] = [];
+  const trackAnchors: (ReturnType<typeof resolveTracks>[number]["track"] &
+    { pathGroup?: string; clearanceDbu: number; baseClearanceDbu: number })[] = [];
   // 间距只在当前铜区的同一走线网络内共用，不跨层、跨铜区借用附加间距。
   const gaps = new Map<number, ReturnType<NonNullable<typeof spacing>>>();
   const trackObstacles = tracks.flatMap(({ track, obstacleNet }) => {
@@ -208,26 +212,27 @@ export function createCopperInputCache(db: DatabaseSync, targetIds?: string[]) {
   };
   let layers: ReturnType<typeof conductorLayers> | undefined;
   let pins: ReturnType<typeof pinGeometry> | undefined;
+  let regularPins: ReturnType<typeof pinGeometry> | undefined;
   let pinDefs: Map<string, Row> | undefined;
   let viaRules: ReturnType<typeof readViaThermalOverrides> | undefined;
-  let diameters: ReturnType<typeof viaPadDiametersByLayer> | undefined;
-  let drills: ReturnType<typeof viaDrillDiameters> | undefined;
+  let stacks: ReturnType<typeof copperStacks> | undefined;
+  const getStacks = () => stacks ??= copperStacks(project, layers ??= conductorLayers(project));
   // 缓存仅在本批次冻结输入期间有效，避让和热连接规则仍逐铜区解析。
   const projections = new Map<string, ReturnType<ReturnType<typeof pinGeometry>["projectPin"]>>();
   return { project, projections, targetIds, spacingReads: createSpacingReads(db),
-    areasByLayer: new Map<number, ReturnType<typeof readBoardAreas>>(),
+    areasByLayer: new Map<string, ReturnType<typeof readBoardAreas>>(),
     limitsByLayer: new Map<number, { copperOut: CurveSet; routeOut: CurveSet; routeIn: CurveSet }>(),
     fillBodies: new Map<string, CurveSet>(),
     padBodies: new WeakMap<PadShapeInput, { curves: CurveSet; sampledPad?: boolean }>(),
-    viaBodies: new Map<string, CurveSet>(), trackEdges: new Map<string, CurveEdge>(),
+    trackEdges: new Map<string, CurveEdge>(),
     trackBodies: new Map<string, CurveSet>(), tracksByLayer: new Map<number, TrackRow[]>(),
     resolvedTracks: new Map<number, ReturnType<typeof resolveTracks>>(),
     layers: () => layers ??= conductorLayers(project),
-    pins: () => pins ??= pinGeometry(project),
+    pins: () => pins ??= pinGeometry(getStacks().pinProject, { formalPadsOnly: true }),
+    regularPins: () => regularPins ??= pinGeometry(getStacks().regularPinProject, { formalPadsOnly: true }),
     pinDefs: () => pinDefs ??= new Map(project.rows("symbol_pin_def").map(row => [row.id, row])),
     viaRules: () => viaRules ??= readViaThermalOverrides(db),
-    diameters: () => diameters ??= viaPadDiametersByLayer(project),
-    drills: () => drills ??= viaDrillDiameters(project) };
+    stacks: getStacks };
 }
 
 export function prepareCopperInput(db: DatabaseSync, pourId: string, options: CopperInputOpts = {},
@@ -236,15 +241,19 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
   const layer = String(input.layer);
   const { project } = cache;
   const copperLayers = cache.layers();
-  const areas = cache.areasByLayer.get(input.layer) ?? readBoardAreas(db, input.layer, copperLayers);
-  cache.areasByLayer.set(input.layer, areas);
+  const areaKey = `${input.layer}:${options.avoid !== false}`;
+  const areas = cache.areasByLayer.get(areaKey) ?? readBoardAreas(db, input.layer, copperLayers, options.avoid);
+  cache.areasByLayer.set(areaKey, areas);
   const pins = cache.pins();
-  const padAnchors: { id: string; netId: number; kind: ThermalKind; thermal: ThermalRule; clearanceDbu: number; baseClearanceDbu: number; pad: ReturnType<typeof pins.projectPin>["pads"][number] }[] = [];
-  const viaAnchors: { id: string; netId: number; thermal: ThermalRule; clearanceDbu: number; baseClearanceDbu: number; x: number; y: number; diameterDbu: number }[] = [];
+  type Anchor = { id: string; netId: number; kind: ThermalKind; thermal: ThermalRule;
+    clearanceDbu: number; baseClearanceDbu: number; pad: PadShapeInput };
+  const padAnchors: Anchor[] = [];
+  const viaAnchors: (Anchor & { x: number; y: number; diameterDbu: number })[] = [];
+  const drillObstacles: { id: string; drill: PadShapeInput; clearanceDbu: number; baseClearanceDbu: number }[] = [];
   // 非镀通孔跨越全部导体层，不能依赖当前层是否有铜焊盘来决定是否避让。
-  const mechanicalHoles: PadShapeInput[] = [];
+  const mechanicalHoles: (PadShapeInput & { id: string; source: "pin" | "via" })[] = [];
   if (options.avoid === false)
-    return { ...input, ...areas, mechanicalHoles, padObstacles: [], viaObstacles: [], padAnchors, viaAnchors };
+    return { ...input, ...areas, mechanicalHoles, drillObstacles, padObstacles: [], viaObstacles: [], padAnchors, viaAnchors };
   const spacing = spacingResolver(db, input.netId, input.layer, options.clearance, options.values, cache.spacingReads);
   // 热连接独立读取同网矩阵，铜区普通间距和导入的 pad/zone 间隙均不能覆盖它。
   const thermalSpacing = thermalSpacingResolver(db, input.netId, input.layer);
@@ -254,12 +263,18 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
   };
   const pinDefs = cache.pinDefs();
   const viaRules = cache.viaRules();
-  const padObstacles = project.rows("component_pin").flatMap(pin => {
+  const stacks = cache.stacks();
+  type PadObstacle = Omit<Anchor, "thermal"> & { thermal?: ThermalRule; drill?: PadShapeInput;
+    holeDbu: number; holeX: number; holeY: number };
+  const padObstacles: PadObstacle[] = project.rows("component_pin").flatMap(pin => {
     if (isUnplacedOwned(pins.owners, pin.id)) return [];
     const netId = ruleNet(pin.net_id);
     let projected = cache.projections.get(pin.id);
+    const stack = pinDefs.get(pin.symbol_pin_def_id)?.padstack_def_id || "";
     if (!projected) {
       projected = pins.projectPin(pin);
+      // AntiPad 只提供电气兼容外形，不能为 NPTH 凭空生成铜盘。
+      if (!projected.plated && stacks.pinFallbacks.has(stack)) projected = cache.regularPins().projectPin(pin);
       // 铺铜轮廓和热焊盘接口均以顺时针为正。只转换本轮私有投影一次，
       // 不修改世界坐标轮廓或自定义焊盘的局部点变换。
       for (const pad of projected.pads) {
@@ -268,15 +283,12 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
       }
       cache.projections.set(pin.id, projected);
     }
-    // 非镀孔按钻孔中心及槽尺寸跨层避让。镀孔保留原有的 KiCad 热连接钻孔配方。
+    // 所有钻孔都从显式栈子对象取形，圆/槽与铜盘中心和局部角相互独立。
     const npth = !projected.plated;
-    const drill: PadShapeInput | undefined = (npth || (options.values?.source_kicad && projected.isKicad)) && projected.hole > 0 ? {
-      x: projected.holeX, y: projected.holeY, angle: projected.drillAngle,
-      w: projected.slotW ?? projected.hole, h: projected.slotH ?? projected.hole,
-      shape: projected.slotRect ? "rect" : projected.slot ? "oval" : "circle",
-    } : undefined;
+    const drill = stacks.drillAt(stack, pin.id, projected.holeX, projected.holeY,
+      projected.isKicad ? projected.drillAngle : -projected.drillAngle);
     if (npth) {
-      if (drill) mechanicalHoles.push(drill);
+      if (drill) mechanicalHoles.push({ ...drill, id: pin.id, source: "pin" });
       // 仅正式铜层图元参与电气避让。机械标记不排除铜盘，非镀孔不生成同网连接。
       if (!drill || !projected.hasFormalPads || !foreign(netId)) return [];
     }
@@ -291,7 +303,15 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
       return !(pad.shape === drill.shape && pad.w === drill.w && pad.h === drill.h &&
         (pad.angle - drill.angle) % 180 === 0);
     });
-    if (!pads.length) return [];
+    if (!pads.length) {
+      if (!npth && drill && (drill.shape !== "circle" || !projected.hasFormalPads) &&
+          copperSpan(copperLayers, pin.layer_from_id, pin.layer_to_id).includes(layer)) {
+        if (!projected.hasFormalPads && netId > 0)
+          throw boardError(409, `无铜引脚 ${pin.id} 具有网络`);
+        drillObstacles.push({ id: pin.id, drill, ...spacing(DesignRuleObjectType.eThroughPin, netId, "槽孔 " + pin.id) });
+      }
+      return [];
+    }
     const kind: ThermalKind = pin.layer_from_id === pin.layer_to_id ? "smd" : "through";
     // 仅同网引脚解析单焊盘连接覆盖，异网铜始终走障碍物路径。
     const thermal = foreign(netId) ? undefined : resolveThermalOverride(
@@ -305,36 +325,59 @@ export function prepareCopperInput(db: DatabaseSync, pourId: string, options: Co
     }
     const rule = thermal && thermal.pattern !== "none" ? thermalSpacing(type, `焊盘 ${pin.id}`)
       : spacing(type, netId, `焊盘 ${pin.id}`);
-    // 钻孔和铜盘分开传递，偏心钻孔不能随铜盘中心平移。
+    // 一个物理孔只提交一次；即使引脚有多个铜外形也不能重复提交孔障碍。
+    if (!npth && drill && (!thermal || thermal.pattern === "none"))
+      drillObstacles.push({ id: pin.id, drill, ...rule });
+    const apronDrill = !npth && options.values?.source_kicad && projected.isKicad ? drill : undefined;
     return pads.map(pad => ({
-      id: pin.id, netId, kind, pad, drill: npth ? undefined : drill, holeDbu: npth ? 0 : projected.hole,
+      id: pin.id, netId, kind, pad, drill: apronDrill, holeDbu: npth || !drill ? 0 : Math.max(drill.w, drill.h),
       holeX: projected.holeX, holeY: projected.holeY, thermal, ...rule,
     }));
   });
-  const viaDiameters = cache.diameters();
-  const drills = cache.drills();
+  for (const { id, pad, net } of stacks.freePads(layer)) {
+    const netId = ruleNet(net), kind = "smd" as const;
+    const thermal = foreign(netId) ? undefined : options.thermal?.smd ?? fallback;
+    const type = DesignRuleObjectType.eSmdPin;
+    const gap = thermal && thermal.pattern !== "none" && thermal.pattern !== "full"
+      ? thermalSpacing(type, "独立焊盘 " + id) : spacing(type, netId, "独立焊盘 " + id);
+    if (thermal?.pattern === "full") padAnchors.push({ id, pad, kind, netId, thermal, ...gap });
+    else padObstacles.push({ id, pad, kind, netId, thermal, ...gap, holeDbu: 0, holeX: pad.x, holeY: pad.y });
+  }
   const viaObstacles = project.rows("via").flatMap(via => {
-    if (+via.is_mechanical || !copperSpan(copperLayers, via.layer_from_id, via.layer_to_id).includes(layer)) return [];
+    if (!copperSpan(copperLayers, via.layer_from_id, via.layer_to_id).includes(layer)) return [];
+    const { pad, drill, kind, hasCopper } = stacks.via(via, layer);
+    if (+via.is_mechanical) {
+      if (drill) mechanicalHoles.push({ ...drill, id: via.id, source: "via" });
+      return [];
+    }
     const netId = ruleNet(via.net_id);
-    const thermal = foreign(netId) ? undefined : resolveThermalOverride(
-      viaRules.get(via.id), options.thermal?.via ?? fallback, "via");
-    const diameterDbu = viaDiameters.get(via.padstackdef_id)?.get(layer);
-    if (!diameterDbu) throw boardError(409, `过孔 ${via.id} 缺少目标层焊盘尺寸`);
-    const type = +via.is_blind_buried ? DesignRuleObjectType.eBBVia :
+    const type = kind === "smd" ? DesignRuleObjectType.eSmdPin : kind === "through" ? DesignRuleObjectType.eThroughPin :
+      +via.is_blind_buried ? DesignRuleObjectType.eBBVia :
       +via.is_test_point ? DesignRuleObjectType.eTestVia :
         +via.ismicro ? DesignRuleObjectType.eMicroVia : DesignRuleObjectType.eThroughVia;
+    if (!pad) {
+      if (kind === "smd") return [];
+      if (!drill || (!hasCopper && netId > 0)) throw boardError(409, `过孔 ${via.id} 缺少目标层焊盘尺寸或有效钻孔`);
+      drillObstacles.push({ id: via.id, drill, ...spacing(type, netId, "钻孔 " + via.id) });
+      return [];
+    }
+    const thermal = foreign(netId) ? undefined : resolveThermalOverride(
+      viaRules.get(via.id), options.thermal?.[kind] ?? fallback, kind);
+    const diameterDbu = Math.max(pad.w, pad.h);
     if (thermal?.pattern === "full") {
-      viaAnchors.push({ id: via.id, netId, thermal,
+      viaAnchors.push({ id: via.id, netId, thermal, kind, pad,
         ...spacing(type, netId, `过孔 ${via.id}`),
-        x: Number(via.x_mm), y: Number(via.y_mm), diameterDbu });
+        x: pad.x, y: pad.y, diameterDbu });
       return [];
     }
     const rule = thermal && thermal.pattern !== "none" ? thermalSpacing(type, `过孔 ${via.id}`)
       : spacing(type, netId, `过孔 ${via.id}`);
-    return [{
-      id: via.id, netId, x: Number(via.x_mm), y: Number(via.y_mm), diameterDbu,
-      holeDbu: dbu(drills.get(via.padstackdef_id) ?? 0), thermal, ...rule,
-    }];
+    const covered = drill && pad.shape === "circle" && drill.shape === "circle" &&
+      pad.x === drill.x && pad.y === drill.y && pad.w >= drill.w;
+    if (drill && !covered && (!thermal || thermal.pattern === "none"))
+      drillObstacles.push({ id: via.id, drill, ...rule });
+    return [{ id: via.id, netId, kind, pad, drill, x: pad.x, y: pad.y, diameterDbu,
+      holeDbu: drill ? Math.max(drill.w, drill.h) : 0, thermal, ...rule }];
   });
-  return { ...input, ...areas, mechanicalHoles, padObstacles, viaObstacles, padAnchors, viaAnchors };
+  return { ...input, ...areas, mechanicalHoles, drillObstacles, padObstacles, viaObstacles, padAnchors, viaAnchors };
 }
