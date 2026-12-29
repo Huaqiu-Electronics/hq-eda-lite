@@ -101,6 +101,7 @@ function pairMates(edges: Edge[]): number[] | null {
   return mates;
 }
 
+// 两倍有向面积保留半格平方的三角面。非零性和方向都在整数域判定。
 function area2(ring: Pt[]): bigint {
   if (!ring.length) return 0n;
   const o = ring[0];
@@ -113,6 +114,7 @@ function area2(ring: Pt[]): bigint {
   return sum;
 }
 
+// 边界返回 -1，严格内部为 1，外部为 0。共点两环不能由这个共点确定归属。
 function inside(ring: Pt[], point: Pt): number {
   let parity = false;
   for (let i = 0; i < ring.length; i++) {
@@ -184,6 +186,7 @@ function side(a: Pt, b: Pt, p: Pt): number {
   return cross > 0n ? 1 : cross < 0n ? -1 : 0;
 }
 
+// 只证明包围盒的内部不相交，允许两盒共边或共点。返回 false 时仍可能互斥。
 function bboxSeparate(a: Pt[], b: Pt[]): boolean {
   if (!a.length || !b.length) return false;
   let loX = a[0].x, hiX = a[0].x, loY = a[0].y, hiY = a[0].y;
@@ -367,4 +370,52 @@ export function assembleBaseRingsMm(paths: KicadPt[][]): FillRingIsland[] | null
   }
   // 在完整集合中按严格包含和相对绕向恢复归属，顶点位于边界时使用下一非边界点。
   return assemble(rings);
+}
+
+/**
+ * 单一真交点把闭路径分成两条闭链。若两链内部不相交，各自的绕数绝对值为 1。
+ * 宿主 Clipper 只合并相同顶点，WASM 还会丢弃含一格短边的三角形。
+ * 在 DBU 上直接分离这两个面，其余拓扑仍交给完整的非零布尔。
+ */
+export function splitCrossedBase(path: KicadPt[]): FillRingIsland[] | null {
+  const pts = path.map(dbuPt), n = pts.length;
+  // 仅对投影有交集的边求交，保留原边索引以便按输入方向切开两个回路。
+  const edges = pts.map((a, index) => {
+    const b = pts[(index + 1) % n];
+    return { a, b, index, lo: a.x < b.x ? a.x : b.x, hi: a.x > b.x ? a.x : b.x,
+      bottom: a.y < b.y ? a.y : b.y, top: a.y > b.y ? a.y : b.y };
+  }).sort((u, v) => u.lo < v.lo ? -1 : u.lo > v.lo ? 1 : 0);
+  let crossing: { i: number; j: number; point: Pt } | undefined;
+  for (let k = 0; k < n; k++) {
+    const u = edges[k], { a, b } = u;
+    for (let l = k + 1; l < n && edges[l].lo <= u.hi; l++) {
+      const v = edges[l], { a: c, b: d } = v;
+      const gap = Math.abs(u.index - v.index);
+      if (gap === 1 || gap === n - 1 || u.top < v.bottom || v.top < u.bottom) continue;
+      const ab = side(a, b, c) * side(a, b, d), cd = side(c, d, a) * side(c, d, b);
+      if (ab > 0 || cd > 0) continue;
+      // 端点接触、重叠、多个交点不能按两个独立外环处理。
+      if (ab === 0 || cd === 0 || crossing) return null;
+      const dx = b.x - a.x, dy = b.y - a.y, ex = d.x - c.x, ey = d.y - c.y;
+      const den = dx * ey - dy * ex, num = (c.x - a.x) * ey - (c.y - a.y) * ex;
+      // 先算有理交点的绝对坐标，再按宿主整数转换向零截断。负坐标也只截断一次。
+      const point = { x: (a.x * den + dx * num) / den, y: (a.y * den + dy * num) / den };
+      // 量化后落到端点会产生零长边，须由完整布尔按接触拓扑处理。
+      if ([a, b, c, d].some(p => eq(p, point))) return null;
+      crossing = { i: Math.min(u.index, v.index), j: Math.max(u.index, v.index), point };
+    }
+  }
+  if (!crossing) return null;
+  const { i, j, point } = crossing;
+  // 两环共享同一个整数交点，闭合边从各自末端返回它，不额外写桥。
+  const first = [point, ...pts.slice(i + 1, j + 1)];
+  const second = [point, ...pts.slice(j + 1), ...pts.slice(0, i + 1)];
+  // 只有已证明两环内部互斥，才可把反向的环也作为材料岛独立定向。
+  if (!bboxSeparate(first, second)) return null;
+  for (const ring of [first, second]) {
+    const area = area2(ring);
+    if (!area) return null;
+    if (area < 0n) ring.reverse();
+  }
+  return assemble([first, second]);
 }

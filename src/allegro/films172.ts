@@ -1,7 +1,7 @@
 import { isLayout25, listShift } from "./layout25.js";
 import { i32, u32 } from "./buf.js";
 import { readDrillSymbols172 } from "./drillSymbols172.js";
-import { chain, processFilm16, type OutlineFilm16 } from "./silkFilm16.js";
+import { chain, fabricationPages16, processFilm16, type OutlineFilm16 } from "./silkFilm16.js";
 import { silkLines16 } from "./silkLines16.js";
 import { drawingShapes16 } from "./drawingShapes16.js";
 import type { AllegroBoard } from "./types.js";
@@ -43,6 +43,7 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
     if (h === 0x80036 && i+32 <= data.length && u32(data,i+16) && i+32+extra+64*u32(data,i+16) <= data.length)
       font = font === -1 ? i : -2;
   }
+  const fabrication: Film[]=[];
   const targets = new Map<string, Film | null>();
   for (const at of chain(data,films,u32(data, header + 0xac),u32(data, header + 0xb0))) {
     const group = u32(data,at+12), g = groups.get(group) ?? -1;
@@ -55,6 +56,10 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
     const member = processFilm16(codes,board.boardSubNames,board.drawingSubNames,board.copperCount,board.manufacturingSubNames);
     // 17.2 也允许无板框的技术片。独立丝印的位号可省，制造笔层必须来自当前板。
     function publish(use: Film["use"], onBottom: boolean, copper?: number) {
+      if (use==="dimension") {
+        fabrication.push({use,onBottom,boardLayers:codes,process:true,widthMm:board.units.rawToMm(raw)});
+        return;
+      }
       const key = [use,onBottom,copper].join("/");
       targets.set(key,targets.has(key) ? null : { use,onBottom,copper,boardLayers:codes,
         process:use !== "outline",widthMm:board.units.rawToMm(raw) });
@@ -95,6 +100,10 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
       boardLayers:new Set([0xfd01]),widthMm:board.units.rawToMm(film.width) };
     targets.set(["outline",false,layer].join("/"),outline);
   });
+  // 同用途的制板图按 MANUFACTURING 声明的 NCLEGEND 物理层跨独立发布。
+  for (const page of fabricationPages16(fabrication,board.manufacturingSubNames,board.copperCount)) {
+    targets.set("dimension/"+(page.fabSheet ?? 0), {...page,use:"dimension"});
+  }
   for (const film of targets.values()) {
     if (!film) continue;
     const members = new Map([...film.boardLayers!].map(k => [k,film]));
@@ -111,8 +120,10 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
       continue;
     }
     const onBottom = film.onBottom;
-    board.gfx = board.gfx.filter(g => g.use !== use || !!g.onBottom !== onBottom);
-    board.texts = board.texts.filter(t => t.use !== use || !!t.onBottom !== onBottom);
+    // 同一工艺层上的不同页共用板框，但不能互相清掉已生成的图元。
+    const page=film.fabSheet ? {fabSheet:film.fabSheet} : {};
+    board.gfx = board.gfx.filter(g => g.use !== use || !!g.onBottom !== onBottom || g.fabSheet!==film.fabSheet);
+    board.texts = board.texts.filter(t => t.use !== use || !!t.onBottom !== onBottom || t.fabSheet!==film.fabSheet);
     // PIN 与 VIA CLASS 独立。仅删去未入选的本面工艺槽，保留导体槽。
     if (use === "soldermask" || use === "pastemask") {
       const side=Number(onBottom), paste=use === "pastemask";
@@ -120,9 +131,9 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
       if (!members.has((paste ? 0xfb12 : 0xfd12)-256*side))
         for (const via of board.vias) via.layerGeometries = via.layerGeometries.filter(l => l.layerIndex !== slot);
     }
-    for (const line of lines) board.gfx.push({ ...line,filmMember16:true });
-    for (const shape of drawingShapes16(data,start,board,placed,members,definitions)) board.gfx.push({ ...shape,filmMember16:true });
-    if (use === "dimension") readDrillSymbols172(data,start,board,film.boardLayers!,film.widthMm);
+    for (const line of lines) board.gfx.push({ ...line,...page,filmMember16:true });
+    for (const shape of drawingShapes16(data,start,board,placed,members,definitions)) board.gfx.push({ ...shape,...page,filmMember16:true });
+    if (use === "dimension") readDrillSymbols172(data,start,board,film.boardLayers!,film.widthMm,film);
     if (font < 0) continue;
     // STR_WRAP links are anchored by the board or the placed symbol. Check the reverse string link too.
     const heads = new Map([[u32(data, header + 0x8c),u32(data, header + 0x90)]]);
@@ -143,7 +154,7 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
         const item = font+32+extra+(block-1)*64, heightMm = mm(item+8), charWidthMm = mm(item+12);
         const advanceMm = charWidthMm+mm(item+16), strokeMm = mm(item+28) || film.widthMm;
         if (!text || heightMm<=0 || charWidthMm<=0 || advanceMm<=0 || strokeMm<=0) continue;
-        board.texts.push({ use,onBottom,text,filmMember16:true,refdes:((h>>>16)&255) === 13 ? text : undefined,
+        board.texts.push({ use,onBottom,text,...page,filmMember16:true,refdes:((h>>>16)&255) === 13 ? text : undefined,
           heightMm,charWidthMm,advanceMm,strokeMm,strokeGridMm:board.units.rawToMm(1),
           xMm:mm(at+extra+40),yMm:mm(at+extra+44),angleDeg:i32(data,at+extra+52)/1000,
           // 25.1 镜像标志是样式高字节的 bit 1，bit 0 可以单独置位。

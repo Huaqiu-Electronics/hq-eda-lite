@@ -2,6 +2,7 @@
 """Prepare a private KiCad import directory with zone fills computed from design rules."""
 
 import argparse
+from collections import Counter
 from decimal import Decimal
 import hashlib
 import json
@@ -704,8 +705,19 @@ def normalize_curves(data, pcb, design):
     options = design.GetPlotOptions()
     tolerance = design.GetDesignSettings().m_MaxError
 
+    # These standard layers have no manufacturing destination in either
+    # KicadDtoLayer or mapKicadLayer. Keep their original cubic and UUID.
+    # A mixed or unknown layer list still needs the full plot conversion.
+    drawing_layers = {'Dwgs.User', 'Cmts.User', 'Eco1.User', 'Eco2.User', 'Margin'}
+    # Use KiCad's canonical layer names, never a substring of a custom copper alias.
+    drawing_layers.update(pcb.LSET.Name(index) for index in pcb.LSET.UserDefinedLayersMask().Seq())
+
     def lines(item, kind):
         fields = list(children(item, kind))
+        declarations = [item[a:b] for key, a, b in fields if key in (b'layer', b'layers')]
+        names = [decode_atom(atom) for decl in declarations for atom in list_atoms(decl)[1:]]
+        if names and drawing_layers.issuperset(names):
+            return item
         parts = {key: item[a:b] for key, a, b in fields}
         if b'stroke' not in parts:
             return item
@@ -754,7 +766,7 @@ def normalize_curves(data, pcb, design):
         # Only the private manufacturing input changes. Keep footprint ownership,
         # layer declarations and width. Do not duplicate an item's UUID.
         tag = 'gr_line' if kind == b'gr_curve' else 'fp_line'
-        layers = b' '.join(item[a:b] for key, a, b in fields if key in (b'layer', b'layers'))
+        layers = b' '.join(declarations)
         if not layers:
             raise ValueError('Missing Bezier layer')
         segments = []
@@ -809,6 +821,134 @@ def mask_island_faces(name, polygons):
                          f' (pts {coords(island.Outline(sub))}))')
         faces.append(')')
     return faces
+
+
+def merged_mask_faces(pcb, layer, exact, expanded, half, error):
+    # GenerateLayerPoly simplifies before chamfered deflation, then restores
+    # exact material so narrow openings cannot vanish.
+    expanded.Simplify()
+    expanded.Deflate(half, pcb.CORNER_STRATEGY_CHAMFER_ALL_CORNERS, error)
+    expanded.BooleanAdd(exact)
+    return mask_island_faces(pcb.LSET.Name(layer), expanded)
+
+
+def strip_mask_sources(data, pads, zones):
+    """Consume the complete mask inputs or leave the original private board intact."""
+    sides = {'F.Mask', 'B.Mask'}
+
+    def mask_names(names):
+        return frozenset(sides if '*.Mask' in names else sides.intersection(names))
+
+    def visit(block, root):
+        chunks, cursor = [], 0
+        for kind, a, b in children(block, root):
+            item = block[a:b]
+            if kind in (b'footprint', b'module', b'pad'):
+                replacement = visit(item, kind)
+                if replacement is None:
+                    return None
+            elif root == b'kicad_pcb' and kind == b'setup':
+                # The merged layer already accounts for minimum mask width.
+                replacement = setup_with_margins(item, {b'solder_mask_min_width': b'0'})
+            elif root == b'pad' and kind == b'layers':
+                values = list_atoms(item)[1:]
+                names = [decode_atom(value) for value in values]
+                mask = mask_names(names)
+                if not mask:
+                    continue
+                remaining = [v for v, name in zip(values, names) if name not in sides and name != '*.Mask']
+                if not remaining:  # a mask-only pad would become layerless
+                    return None
+                pads[mask] -= 1
+                replacement = b'(layers ' + b' '.join(remaining) + b')'
+            elif kind == b'zone':
+                fields = list(children(item, kind))
+                if any(tag == b'keepout' for tag, _, _ in fields):
+                    continue
+                names = {decode_atom(x) for tag, i, j in fields if tag in (b'layer', b'layers')
+                         for x in list_atoms(item[i:j])[1:]}
+                mask = mask_names(names)
+                if not mask:
+                    continue
+                if root != b'kicad_pcb' or names - sides - {'*.Mask'}:
+                    return None
+                # Legacy timestamps may be shared by opposite sides.
+                zones[item_id(item, fields), mask] -= 1
+                replacement = b''
+            else:
+                continue
+            chunks.extend((block[cursor:a], replacement))
+            cursor = b
+        return b''.join(chunks + [block[cursor:]])
+
+    stripped = visit(data, b'kicad_pcb')
+    if any(pads.values()) or any(zones.values()):
+        return None
+    return stripped
+
+
+def pad_zone_mask(data, pcb, design):
+    """Make final openings only when pads and board zones own the entire mask."""
+    settings = design.GetDesignSettings()
+    half = settings.m_SolderMaskMinWidth // 2 - 1
+    if half <= 0:
+        return None
+    layers = (pcb.F_Mask, pcb.B_Mask)
+
+    def sides(item):
+        return frozenset(pcb.LSET.Name(layer) for layer in layers if item.IsOnLayer(layer))
+
+    zones = [z for z in design.Zones() if not z.GetIsRuleArea() and sides(z)]
+    if not zones:
+        return None
+    # Width is a board setting. Never consume just one side or omit another
+    # contributor such as an untented via, a mask graphic or a footprint zone.
+    if any(map(sides, design.GetTracks())) or any(map(sides, design.GetDrawings())):
+        return None
+    allowed = (pcb.PAD_SHAPE_CIRCLE, pcb.PAD_SHAPE_OVAL, pcb.PAD_SHAPE_RECTANGLE)
+    pads = Counter()
+    for fp in design.GetFootprints():
+        if (any(map(sides, fp.GraphicalItems())) or any(map(sides, fp.GetFields()))
+                or any(map(sides, fp.Zones()))):
+            return None
+        for pad in fp.Pads():
+            mask = sides(pad)
+            if not mask:
+                continue
+            if pad.Padstack().Mode() != pcb.PADSTACK.MODE_NORMAL or pad.GetShape() not in allowed:
+                return None
+            pads[mask] += 1
+    if not pads:
+        return None
+    expected = Counter((uuid.UUID(z.m_Uuid.AsString()), sides(z)) for z in zones)
+    stripped = strip_mask_sources(data, pads, expected)
+    if stripped is None:
+        return None
+
+    faces = []
+    error = settings.m_MaxError
+    for layer in layers:
+        exact = pcb.SHAPE_POLY_SET()
+        expanded = pcb.SHAPE_POLY_SET()
+        for fp in design.GetFootprints():
+            # GenerateLayerPoly disables arc radius correction. SWIG exposes
+            # the same uncorrected caps as ERROR_INSIDE for these basic pads.
+            fp.TransformPadsToPolySet(exact, layer, 0, error, pcb.ERROR_INSIDE)
+            fp.TransformPadsToPolySet(expanded, layer, half, error, pcb.ERROR_INSIDE)
+        for zone in zones:
+            if not zone.IsOnLayer(layer):
+                continue
+            fill = zone.GetFill(layer)
+            if not fill:
+                continue
+            exact.Append(fill)
+            area = pcb.SHAPE_POLY_SET()
+            area.Append(fill)  # Inflate mutates its receiver, never modify GetFill().
+            area.Inflate(half, pcb.CORNER_STRATEGY_CHAMFER_ALL_CORNERS, error)
+            expanded.Append(area)
+        faces.extend(merged_mask_faces(pcb, layer, exact, expanded, half, error))
+    pos = stripped.rindex(b')')
+    return stripped[:pos] + ''.join(faces).encode('utf-8') + stripped[pos:]
 
 
 def mask_artwork(data, pcb, design):
@@ -893,17 +1033,12 @@ def mask_artwork(data, pcb, design):
                 else:
                     item.TransformShapeToPolySet(target, layer, delta, error, pcb.ERROR_OUTSIDE)
 
-        # GenerateLayerPoly joins the expanded shapes before chamfered
-        # deflation. Restore exact material so narrow strokes cannot vanish.
-        expanded.Simplify()
-        expanded.Deflate(half, pcb.CORNER_STRATEGY_CHAMFER_ALL_CORNERS, error)
-        expanded.BooleanAdd(exact)
-        faces.extend(mask_island_faces(pcb.LSET.Name(layer), expanded))
+        faces.extend(merged_mask_faces(pcb, layer, exact, expanded, half, error))
     pos = stripped.rindex(b')')
     return stripped[:pos] + ''.join(faces).encode('utf-8') + stripped[pos:]
 
 
-def refill(board, settings):
+def refill(board, settings, *, editable=False):
     import pcbnew as pcb
 
     legacy = board.with_suffix('.pro')
@@ -958,7 +1093,10 @@ def refill(board, settings):
     print(f'KiCad {pcb.GetBuildVersion()}, {sum(v is not None for v in fills.values())} manufacturing zones', file=sys.stderr, flush=True)
     data = replace_connections(data, zone_connections(pcb, design, copper))
     data = replace_fills(data, fills, regenerated, migrated_margins(settings, design))
-    data = mask_artwork(data, pcb, design)
+    # The manufacturing copy may replace pad openings by complete layer
+    # faces. Editable imports must keep the mask ownership on each pad.
+    merged = None if editable else pad_zone_mask(data, pcb, design)
+    data = mask_artwork(data, pcb, design) if merged is None else merged
     return normalize_curves(data, pcb, design)
 
 
@@ -996,6 +1134,7 @@ def main():
     parser.add_argument('output', type=Path, help='new directory owned and removed by the importer')
     parser.add_argument('--project', type=Path, help='same-revision .kicad_pro or legacy .pro (default next to PCB)')
     parser.add_argument('--rules', type=Path, help='same-revision .kicad_dru (default next to project)')
+    parser.add_argument('--editable', action='store_true', help='retain per-pad mask ownership for editing')
     args = parser.parse_args()
     source = args.board.absolute()
     project = args.project or source.with_suffix('.kicad_pro')
@@ -1038,7 +1177,7 @@ def main():
         settings = json.loads(board.with_suffix('.kicad_pro').read_text(encoding='utf-8-sig'))
         if not isinstance(settings, dict):
             raise ValueError('Expected a KiCad project object')
-    data = refill(board, settings)
+    data = refill(board, settings, editable=args.editable)
     board.write_bytes(data)
     print(f'Filled PCB SHA-256 {hashlib.sha256(data).hexdigest()}', file=sys.stderr, flush=True)
 

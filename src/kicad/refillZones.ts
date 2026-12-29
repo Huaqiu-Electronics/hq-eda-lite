@@ -34,13 +34,17 @@ export function hasKicadProject(source: string): boolean {
 }
 
 /** 两种导入都在同一同步作用域读完 PCB、工程设置与规则，返回后移除隔离目录。 */
-export function withZoneSource<T>(source: string, option: RefillZones | undefined, read: (file: string) => T): T {
+export function withZoneSource<T>(
+  source: string, option: RefillZones | undefined, read: (file: string) => T,
+  purpose: "edit" | "gerber" = "gerber",
+): T {
   if (!option) return read(source);
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-refill-"));
   try {
     const folder = path.join(scratch, "input");
     // -I 排除工作目录和用户包。所有路径分开传入，禁止通过 shell 拼接执行。
     const args = ["-I", path.join(__dirname, "assets", "refill_zones.py"), source, folder];
+    if (purpose === "edit") args.push("--editable");
     if (typeof option === "object") {
       if (option.project) args.push("--project", path.resolve(option.project));
       if (option.rules) args.push("--rules", path.resolve(option.rules));

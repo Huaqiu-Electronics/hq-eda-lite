@@ -104,13 +104,15 @@ export function drawingShapes16(data: Buffer, start: number, board: Pick<Allegro
         continue;
       }
       if ((type === 0x0e || type === 0x20e) && filled && (use === "placement" || film.process)) {
-        if (at + (v17 ? 52 : 60) > data.length) return;
+        // 与 ETCH FRECT 共用 17.2 布局，角度是末尾的有符号毫度字。
+        const native172=(u32(data,0)&0xffffff00)===0x140400;
+        if (at + (native172 ? 68 : v17 ? 52 : 60) > data.length) return;
         const mm = (off: number) => board.units.rawToMm(i32(data,at+off));
-        // 17.2 FRECT 对角点相对 16.x 后移两个字，角度槽不参与制片。
+        // 原生对角点相对于首角旋转，不能绕外包中心旋转。
         const origin = v17 ? 36 : 28;
         const x = mm(origin), y = mm(origin+4), u = mm(origin+8), v = mm(origin+12);
         if (x === u || y === v) return;
-        const rad = v17 ? 0 : i32(data,at+56) * Math.PI / 180000;
+        const rad = v17 && !native172 ? 0 : i32(data,at+origin+28) * Math.PI / 180000;
         const c = Math.cos(rad), s = Math.sin(rad);
         const pt = (a: number, b: number) => ({ ...emptyPt(),
           xMm: x + (a-x)*c - (b-y)*s, yMm: y + (a-x)*s + (b-y)*c });

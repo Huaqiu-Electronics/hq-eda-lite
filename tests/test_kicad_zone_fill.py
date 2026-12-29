@@ -154,6 +154,9 @@ class ZoneConnections(unittest.TestCase):
 
 
 class PatternedCurves(unittest.TestCase):
+    layers = SimpleNamespace(Name=lambda index: "User." + str(index),
+                             UserDefinedLayersMask=lambda: SimpleNamespace(Seq=lambda: [1, 2, 3]))
+
     def test_chain_carries_marks_and_gaps_over_vertices(self):
         walk = module['curve_strokes']
         points = [(0, 0), (3, 0), (3, 0), (3, 3), (3, 10)]
@@ -161,6 +164,18 @@ class PatternedCurves(unittest.TestCase):
             ((0, 0), (3, 0)), ((3, 0), (3, 2)), ((3, 5), (3, 6)), ((3, 9), (3, 10))])
         with self.assertRaises(ValueError):
             list(walk(points, [0, 0]))
+
+    def test_drawing_only_curves_remain_intact_without_tessellation(self):
+        # The stub deliberately has no PCB_SHAPE. No drawing-only curve
+        # should request a plot polyline, even for a grouped footprint.
+        design = SimpleNamespace(GetPlotOptions=lambda: None,
+                                 GetDesignSettings=lambda: SimpleNamespace(m_MaxError=100))
+        style = b'(stroke (width 0.2) (type solid))'
+        data = (HEADER + b'(gr_curve (layer Cmts.User)' + style + b')'
+                b'(footprint "K" (fp_curve (layer "Dwgs.User")' + style + b')'
+                b'(fp_curve (layers "Eco1.User" "Margin" "User.2")' + style + b')))')
+        pcb = SimpleNamespace(LSET=self.layers)
+        self.assertEqual(module['normalize_curves'](data, pcb, design), data)
 
     def test_board_and_footprint_curves_use_plot_or_pattern_tolerance(self):
         # A synthetic native shape supplies a fixed polyline. Its first two
@@ -180,7 +195,7 @@ class PatternedCurves(unittest.TestCase):
                 return [SimpleNamespace(x=x, y=0) for x in (0, 150000, 350000, 600000)]
 
         shape = Shape()
-        pcb = SimpleNamespace(FromMM=lambda mm: round(mm * 1e6), SHAPE_T_BEZIER=1,
+        pcb = SimpleNamespace(LSET=self.layers, FromMM=lambda mm: round(mm * 1e6), SHAPE_T_BEZIER=1,
                               PCB_SHAPE=lambda *_: shape, VECTOR2I=lambda x, y: (x, y))
         options = SimpleNamespace(GetDashedLineGapRatio=lambda: 1, GetDashedLineDashRatio=lambda: 3)
         board = SimpleNamespace(GetPlotOptions=lambda: options,
@@ -197,7 +212,51 @@ class PatternedCurves(unittest.TestCase):
         self.assertEqual(out.count(b'(fp_line '), 3)
         self.assertEqual(out.count(b'(start 0.4 0) (end 0.6 0)'), 2)
         self.assertEqual(out.count(b'(layer "F.SilkS")'), 9)
+        mixed = solid.replace(b'layer "F.SilkS"', b'layers "Dwgs.User" "F.Cu"')
+        copper = module['normalize_curves'](HEADER + mixed + b')', pcb, board)
+        self.assertEqual(copper.count(b'(gr_line '), 3)
+        self.assertEqual(copper.count(b'(layers "Dwgs.User" "F.Cu")'), 3)
         self.assertEqual(list(module['children'](out, b'kicad_pcb'))[-1][0], b'footprint')
+
+
+class MaskOwnership(unittest.TestCase):
+    def test_strip_only_matched_openings_and_mask_zones(self):
+        front = frozenset(['F.Mask'])
+        back = frozenset(['B.Mask'])
+        keep = (b'(zone (layer F.Mask) (keepout (pads not_allowed)))'
+                b'(zone (layer F.Cu) (tstamp 2))')
+        src = (HEADER + b'(setup (solder_mask_min_width 0.1)(pad_to_mask_clearance 0.05))'
+               b'(module X (pad 1 thru_hole circle (layers *.Cu *.Mask) (drill 0.3))'
+               b'(pad 2 smd rect (layers "F.Cu" "F.Paste" "F.Mask")))'
+               b'(zone (layer F.Mask) (tstamp 1))(zone (layer B.Mask) (tstamp 1))' + keep + b')')
+
+        def strip(board):
+            pads = module['Counter']([front | back, front])
+            zones = module['Counter']([(A, front), (A, back)])
+            return module['strip_mask_sources'](board, pads, zones)
+
+        result = strip(src)
+        self.assertIn(b'(layers *.Cu) (drill 0.3)', result)
+        self.assertIn(b'(layers "F.Cu" "F.Paste")', result)
+        self.assertIn(b'(pad_to_mask_clearance 0.05)', result)
+        self.assertIn(b'(solder_mask_min_width 0)', result)
+        self.assertIn(keep, result)
+        self.assertNotIn(b'(tstamp 1)', result)
+        for other in (src.replace(b'*.Cu *.Mask', b'*.Mask'),
+                      src.replace(b'*.Mask', b'B.Mask'),
+                      src.replace(b'layer B.Mask', b'layers B.Mask B.Paste'),
+                      src.replace(b'B.Mask) (tstamp 1', b'B.Mask) (tstamp 2')):
+            self.assertIsNone(strip(other))
+
+    def test_mask_tracks_or_graphics_prevent_partial_layer_replacement(self):
+        pcb = SimpleNamespace(F_Mask=1, B_Mask=2, LSET=SimpleNamespace(Name=str))
+        zone = SimpleNamespace(GetIsRuleArea=lambda: False, IsOnLayer=lambda layer: layer == 1)
+        other = SimpleNamespace(IsOnLayer=lambda layer: layer == 2)
+        for tracks, drawings in [([other], []), ([], [other])]:
+            board = SimpleNamespace(GetDesignSettings=lambda: SimpleNamespace(m_SolderMaskMinWidth=250000),
+                                    Zones=lambda: [zone], GetTracks=lambda: tracks,
+                                    GetDrawings=lambda: drawings)
+            self.assertIsNone(module['pad_zone_mask'](HEADER + b')', pcb, board))
 
 
 class MaskArtwork(unittest.TestCase):

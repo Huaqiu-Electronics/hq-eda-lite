@@ -1,4 +1,7 @@
-import { assembleBaseRingsMm } from "../fillRings";
+import { ClipRegionBool } from "../../geometry/clipRegionBool";
+import { CurveHits } from "../../geometry/curveHits";
+import type { CurveRing } from "../../geometry/curveTypes";
+import { assembleBaseRingsMm, splitCrossedBase } from "../fillRings";
 import { parseSections } from "../../board/sections";
 import { CurveMath } from "../../geometry/curveMath";
 import { kicadUnionMm } from "../kicadClipperSync";
@@ -91,16 +94,21 @@ function removeRetrace(ring: KicadPt[]): KicadPt[] {
   return ring;
 }
 
-/** 含弧 BASE 不走直线布尔，使用与宿主一致的外环逆时针、孔顺时针方向。 */
-function orientBase(ring: KicadPt[], hole: boolean): KicadPt[] {
+/** 原生曲边在 DBU 上做相交检查和方向判定。 */
+function baseEdges(ring: KicadPt[]): CurveRing {
   const point = (p: KicadPt) => ({ x: dbu(p.xMm), y: dbu(p.yMm) });
-  const area = new CurveMath().area(ring.map((start, i) => {
+  return ring.map((start, i) => {
     const end = ring[(i + 1) % ring.length];
     const a = point(start), b = point(end);
     // 有向面积计入圆弧与弦之间的面积。仅按端点判断会丢掉大弧的方向。
     return end.isArc ? { a, b, center: { x: dbu(end.cxMm!), y: dbu(end.cyMm!) },
       radius: dbu(end.radiusMm!), clockwise: end.clockwise } : { a, b };
-  }));
+  });
+}
+
+/** 简单含弧面保留正式弧段，外环逆时针、孔顺时针。 */
+function orientBase(ring: KicadPt[], hole: boolean, edges: CurveRing): KicadPt[] {
+  const area = new CurveMath().area(edges);
   if (area === 0 || (area < 0) === hole) return ring;
   // 原边的终点携带弧参数，反向后挂到原起点，闭合边与普通边处理相同。
   return ring.map((start, i) => {
@@ -108,6 +116,40 @@ function orientBase(ring: KicadPt[], hole: boolean): KicadPt[] {
     const { xMm, yMm } = start;
     return end.isArc ? { ...end, xMm, yMm, clockwise: !end.clockwise } : { xMm, yMm };
   }).reverse();
+}
+
+/** 非相邻边相交时无法直接保存为简单面。相邻边的公共端点属于合法接缝。 */
+function crossedBase(rings: CurveRing[]): boolean {
+  const math = new CurveMath(), hits = new CurveHits();
+  const items = rings.flatMap(ring => ring.map((edge, i) => ({ edge, i, ring, box: math.box(edge) })));
+  items.sort((a, b) => a.box.minX - b.box.minX);
+  for (let i = 0; i < items.length; i++) {
+    const a = items[i];
+    for (let j = i + 1; j < items.length && items[j].box.minX <= a.box.maxX; j++) {
+      const b = items[j], gap = Math.abs(a.i - b.i);
+      if (a.ring === b.ring && (gap === 1 || gap === a.ring.length - 1)) continue;
+      if (math.overlap(a.box, b.box) && hits.run(a.edge, b.edge).length) return true;
+    }
+  }
+  return false;
+}
+
+/** 制造 BASE 同 V5 的 KicadNonzero。只处理源边界，不重组 ACTUAL 的热桥和岛。 */
+function manufacturingBase(rings: KicadPt[][]): KicadPt[][][] {
+  if (rings.some(r => r.some(p => p.isArc))) {
+    const edges = rings.map(baseEdges);
+    if (!crossedBase(edges)) return [rings.map((r, i) => orientBase(r, i > 0, edges[i]))];
+    // EngRegion 按 GeomTol::curveTol 的 100 DBU 弦高离散非简单曲边。
+    const [face] = new ClipRegionBool(100).contactPolygon([{ outer: edges[0], holes: edges.slice(1) }]);
+    rings = [face.outer, ...face.holes].map(r => r.map(({ a }) => ({ xMm: a.x / 1e6, yMm: a.y / 1e6 })));
+    const split = rings.length === 1 && splitCrossedBase(rings[0]);
+    if (split) return split.map(part => [part.outer, ...part.holes]);
+  }
+  const path = (r: KicadPt[]) => r.map(p => ({ x: p.xMm, y: p.yMm }));
+  const paths = kicadUnionMm(path(rings[0]), rings.slice(1).map(path));
+  const parts = assembleBaseRingsMm(paths.map(r => r.map(p => ({ xMm: p.x, yMm: p.y }))));
+  if (!parts?.length) throw new Error("KiCad BASE 非零绕数成面失败");
+  return parts.map(part => [part.outer, ...part.holes]);
 }
 
 /** 末段只回到本环起点，不跨越相邻 polygon 的边界。 */
@@ -229,17 +271,10 @@ export function writeCopper(ctx: WriteCtx, purpose: "edit" | "gerber" = "edit"):
       stats.notes.push("zone net unmapped → 0: " + (name || zone.netId));
     }
 
-    // 制造路径同 V5 KicadNonzero，每个源边界只成面一次。含弧环保留正式弧段。
-    // ACTUAL 已包含热桥和孔的走向，不能与 BASE 一起求并集。
+    // 多层铜区只计算一次源 BASE，实际填充仍按层逐岛写入。
     let sourceBases = [[outline, ...holes]];
-    if (purpose === "gerber" && sourceBases[0].every(r => r.every(p => !p.isArc))) {
-      const path = (r: KicadPt[]) => r.map(p => ({ x: p.xMm, y: p.yMm }));
-      const paths = kicadUnionMm(path(outline), holes.map(path));
-      const parts = assembleBaseRingsMm(paths.map(r => r.map(p => ({ xMm: p.x, yMm: p.y }))));
-      if (!parts?.length) throw new Error("KiCad BASE 非零绕数成面失败");
-      sourceBases = parts.map(part => [part.outer, ...part.holes]);
-    } else if (purpose === "gerber") {
-      sourceBases = [sourceBases[0].map((ring, i) => orientBase(ring, i > 0))];
+    if (purpose === "gerber") {
+      sourceBases = manufacturingBase(sourceBases[0]);
     } else if (purpose === "edit" && !zone.isTeardrop && !holes.length && !outline.some(p => p.isArc)) {
       const parts = fractureFilledPoly(outline);
       if (parts) sourceBases = parts.map(part => [part.outer, ...part.holes]);

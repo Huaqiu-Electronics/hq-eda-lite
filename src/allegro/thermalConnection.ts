@@ -130,14 +130,19 @@ export function resolveThermalPins(board: AllegroBoard, films?: PinFilm[], track
       if (!board.plotNegByLayer[lid]) return l;
       if (l.thermal) return resolve(l, lid, via.netName, x, y);
       if (trackRelief && l.antipad || onTrack(lid, via.netName, x, y)) return resolve(l, lid, via.netName, x, y, via.stackName);
-      if (via.stackName && films?.[lid]?.regularReliefs.has(via.stackName))
+      if (via.stackName && films?.[lid]?.regularReliefs.has(via.stackName)) {
+        // 本层没有热槽和避让槽时，胶片声明的普通盘就是清除图形。
+        if (!l.antipad && [2, 5, 6, 11].includes(l.figType)) return { ...l, regularRelief: true };
         return resolve(l, lid, via.netName, x, y, via.stackName);
+      }
       return l;
     });
   }
   const owners = new Map(board.comps.map(c => [c.key, c]));
   for (const pin of board.pads) {
-    if (pin.drillMm <= 0 || !pin.layerGeometries.some(l => l.thermal || l.antipad)) continue;
+    if (pin.drillMm <= 0) continue;
+    const declaredRelief = !!pin.stackName && !!films?.some(f => f.regularReliefs.has(pin.stackName));
+    if (!declaredRelief && !pin.layerGeometries.some(l => l.thermal || l.antipad)) continue;
     const place = pin.boardLevel ? undefined : owners.get(pin.sourceInstKey);
     if (!pin.boardLevel && !place) continue;
     const angle = (place?.angleDeg ?? 0) * Math.PI / 180;
@@ -145,8 +150,14 @@ export function resolveThermalPins(board: AllegroBoard, films?: PinFilm[], track
     const x = mmToStore((place?.xMm ?? 0) + local * Math.cos(angle) - pin.yMm * Math.sin(angle));
     const y = mmToStore((place?.yMm ?? 0) + local * Math.sin(angle) + pin.yMm * Math.cos(angle));
     pin.layerGeometries = pin.layerGeometries.map(l => {
-      if (!l.thermal && !l.antipad) return l;
       const lid = (place?.onBottom || (pin.boardLevel && pin.onBottom)) ? board.copperCount - 1 - l.layerIndex : l.layerIndex;
+      // 负片本层既无热槽也无避让槽时，出片日志的普通盘替代不依赖其它层的槽。
+      if (!l.thermal && !l.antipad) {
+        if (board.plotNegByLayer[lid] && pin.stackName && films?.[lid]?.regularReliefs.has(pin.stackName) &&
+            [2, 5, 6, 11].includes(l.figType))
+          return { ...l, regularRelief: true };
+        return l;
+      }
       if (!board.plotNegByLayer[lid]) {
         const rotation = (Math.round(((place?.angleDeg ?? 0) + pin.angleDeg)*1000) % 360000 + 360000) % 360000;
         // 定义和正片均声明该非镜像闪光时，保留普通槽偏移、符号尺寸及单环原生线弧。

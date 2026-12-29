@@ -3,6 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { execFileSync } from "node:child_process";
+import { loadProject } from "../orm";
+import { convertKicadForGerber } from "../src/kicad/convert";
+import { splitCrossedBase } from "../src/kicad/fillRings";
 import { convertKicadPcbToHqpcbx } from "../src/kicad";
 import { openHqpcbxText } from "../orm/openHqpcbxProject";
 import { CopperSource } from "../src/service/copper/source";
@@ -127,3 +131,47 @@ test("固定泪滴保留全部铜岛，动态自交铜区拆岛，矩形板框�
   const roles = db.prepare("SELECT contour_type FROM area_figure_contour ORDER BY seq_no").all();
   assert.deepEqual(roles.map(row => Number(row.contour_type)), [1, 2]);
 });
+
+test("自交 BASE 在负坐标保留一格高的三角面，反向遍历结果相同", () => {
+  // 两直线交点 (-181/31, -130/31) 向零截断到 (-5, -4)，三角面高 1 DBU。
+  const ring = [[-13, -3], [-1, -5], [-6, -5], [-5, 0], [-13, 0]]
+    .map(([x, y]) => ({ xMm: x / 1e6, yMm: y / 1e6 }));
+  for (const points of [ring, ring.slice().reverse()]) {
+    const parts = splitCrossedBase(points)!;
+    assert.deepEqual(parts.map(p => p.outer.length).sort(), [3, 4]);
+    const triangle = parts.find(p => p.outer.length === 3)!;
+    assert.deepEqual(triangle.outer.map(p => [p.xMm * 1e6, p.yMm * 1e6]).sort(),
+      [[-5, -4], [-6, -5], [-1, -5]].sort());
+  }
+  // 接触已有端点不属于真交点，交给非零布尔处理。
+  const touch = [[-10, -4], [0, -4], [-5, -5], [-5, -4], [-10, 0]];
+  assert.equal(splitCrossedBase(touch.map(([x, y]) => ({ xMm: x / 1e6, yMm: y / 1e6 }))), null);
+});
+
+for (const route of ["lite", "v5"]) {
+  const cli = process.env.HQPCB_CLI;
+  test(`KiCad ${route} 自交曲边只分解 BASE，同一铜区保留独立的 ACTUAL`, {
+    skip: route === "v5" && !cli,
+  }, t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kicad-arc-base-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const kicadPath = path.join(dir, "arc.kicad_pcb"), hqpcbxPath = path.join(dir, "arc.hqpcbx");
+    // 圆弧穿过对角线。缓存三角形位于上方面内，不参与 BASE 的非零运算。
+    fs.writeFileSync(kicadPath, `(kicad_pcb (version 20241229) (generator pcbnew)
+      (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) (setup) (net 0 "") (net 1 "GND")
+      (zone (net 1) (net_name "GND") (layer "F.Cu")
+        (polygon (pts (xy 0 0) (xy 10 10) (xy 0 10)
+          (arc (start 0 10) (mid 2.928932 2.928932) (end 10 0))))
+        (filled_polygon (layer "F.Cu") (pts (xy 2 9) (xy 3 9) (xy 3 8)))))`);
+    if (route === "lite") convertKicadForGerber({ kicadPath, hqpcbxPath });
+    else execFileSync(cli!, ["convert", kicadPath, hqpcbxPath], { timeout: 60000 });
+    const board = loadProject(hqpcbxPath);
+    assert.equal(board.rows("copper_pour").length, 1);
+    const count = (role: string) => {
+      const geometry = board.rows("copper_pour_geometry").find(g => g.geom_role === role)!;
+      return board.rows("copper_pour_region").filter(r => r.geometry_id === geometry.id).length;
+    };
+    assert.equal(count("BASE"), 2);
+    assert.equal(count("ACTUAL"), 1);
+  });
+}

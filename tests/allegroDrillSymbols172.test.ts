@@ -50,3 +50,40 @@ test("17.2 孔标读取独立样式和工具号，并核对过孔回指及出片
   d.writeUInt32LE(0x00120033,via);
   assert.deepEqual(read(),[]);
 });
+
+test("17.2 多页孔标按实际层跨分别写入，图例外框独立绕孔心旋转",()=>{
+  const d=Buffer.alloc(1024), legend=640, stack=496;
+  const board={units,comps:[],pads:[],gfx:[],texts:[],copperCount:6,vias:[
+    {sourceKey:77,padKey:22,layerFromIndex:0,layerToIndex:5},
+    {sourceKey:78,padKey:22,layerFromIndex:0,layerToIndex:1},
+  ]} as unknown as AllegroBoard;
+  d.writeUInt32LE(0x140404);
+  // 两个实例共享同一孔栈，层跨来自实例。两个制片目标都需要保留。
+  for (const [i,at] of [256,352].entries()) {
+    d.writeUInt32LE(0x10120033,at);
+    d.writeUInt32LE(77+i,at+4);
+    d.writeInt32LE(2000+i*1000,at+32);
+    d.writeUInt32LE(22,at+44);
+  }
+  d.writeUInt32LE(0x1c,stack);
+  d.writeUInt32LE(22,stack+4);
+  d.writeUInt32LE(300,stack+64);
+  [800,800,2,65].forEach((v,i)=>d.writeUInt32LE(v,stack+92+4*i));
+  // NCLEGEND 的图形和实际钻孔互相独立，只在选中 0x307 的页上出图。
+  d.writeUInt32LE(93,0xbc);
+  d.writeUInt32LE(94,0xc0);
+  d.writeUInt32LE(0x0307000c,legend);
+  d.writeUInt32LE(94,legend+4);
+  d.writeUInt32LE(93,legend+8);
+  d.writeUInt32LE(6,legend+20);
+  d.writeUInt32LE(3000,legend+44);
+  d.writeUInt32LE(1000,legend+48);
+  d.writeInt32LE(90000,legend+60);
+  readDrillSymbols172(d,256,board,new Set([0x207]),0.1,{drillSpan:[0,5]});
+  readDrillSymbols172(d,256,board,new Set([0x307]),0.2,{drillSpan:[0,1],fabSheet:1});
+  assert.deepEqual(board.drillSymbols!.map(t=>[t.xMm,t.fabSheet??0,t.widthMm]),[[2,0,0.1],[3,1,0.2]]);
+  assert.equal(board.gfx.length,1);
+  assert.equal(board.gfx[0]!.fabSheet,1);
+  const p=board.gfx[0]!.pts[0]!;
+  assert.deepEqual([units.mmToRaw(p.xMm),units.mmToRaw(p.yMm)],[-500,1500]);
+});

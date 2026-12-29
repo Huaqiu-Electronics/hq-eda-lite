@@ -41,8 +41,11 @@ export function strokePatternMm(
 export function splitDashedRectangles(board: KicadBoard): void {
   board.polys = board.polys.filter(poly => {
     const pts = poly.pts;
-    if (!poly.fromRect || poly.filled || poly.holes?.length ||
-        pts.length !== 4 || pts.some(p => p.isArc)) return true;
+    if (!poly.fromRect || poly.holes?.length || pts.length !== 4 || pts.some(p => p.isArc))
+      return true;
+    // KiCad 虚线分支只描边。启用最小桥宽的阻焊改由 GenerateLayerPoly 整层成面。
+    if (poly.filled && board.setup.solderMaskMinWidthMm > 0 &&
+        (poly.layer === "F.Mask" || poly.layer === "B.Mask")) return true;
     const widthMm = poly.widthMm > 0 ? poly.widthMm : 0.12;
     const { strokeType, layer, ownerRef } = poly;
     if (!strokePatternMm(strokeType, widthMm, board.setup.dashLengthRatio, board.setup.gapLengthRatio))

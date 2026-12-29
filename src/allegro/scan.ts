@@ -35,6 +35,7 @@ import { readStringTable } from "./strings.js";
 import { readTexts } from "./textScan.js";
 import { readTracks } from "./trackScan.js";
 import { copperFilms, resolveOutlinePens, type TechnicalFilms } from "./copperFilm.js";
+import { readCopperPlotOptions } from "./artworkSuppress.js";
 import { AllegroImportError, type AllegroBoard } from "./types.js";
 import { AllegroUnits } from "./units.js";
 import { readVias } from "./viaScan.js";
@@ -324,8 +325,11 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
   if (native16) linkBases16(data, objectStart, board);
   else if (explicitPins) linkBases172(data, objectStart, board);
   normalizeCoveredAllegroVoids(board);
-  resolveThermalPins(board, undefined, masked === 0x00140400);
-  if (explicitPins && technical.topSolderPad) resolveTopSolderPad(board);
+  // 同目录出片日志按原始片名和极性绑定。负片无热闪时用普通盘清除。
+  const plot = readCopperPlotOptions(absolute, films);
+  resolveThermalPins(board, plot.layers.map(layer => layer.pins), masked === 0x00140400);
+  if (explicitPins && technical.topSolderPad)
+    resolveTopSolderPad(board, plot.logPresent ? plot.solderPadStacks : undefined);
   if (native16) expandHatchStrokes16(data, objectStart, board);
   else if (masked >= 0x00140400 && masked <= 0x00140700 && !board.photoplotOutline?.length)
     board.photoplotOutline = drawingExtents17(data, objectStart, board);

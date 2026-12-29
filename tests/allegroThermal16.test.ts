@@ -270,3 +270,23 @@ test("负片长圆替代限定同层同栈及本岛实铜，独立槽优先", ()
   assert.ok(slots[1]!.antipadActive);
   assert.ok(slots[4]!.thermalConnected);
 });
+
+test("负片无热槽无避让槽时，胶片声明的普通盘直接作为清除", () => {
+  const film = 'PROCESSING FILM < LAYER2_GND >\nPlot negative YES\n' +
+    'No thermal flash for padstack "P65X1P7SLT", regular pad used.\n';
+  const films = pinFilmDeclarations(film, ["TOP", "L2_GND", "L6_PWR"]);
+  const layer = { layerIndex: 1, figType: 11, sizeXMm: 1.5, sizeYMm: 2.55 };
+  const pin = {
+    xMm: 2, yMm: 0, drillMm: 0.65, netName: "GND", boardLevel: true,
+    stackName: "P65X1P7SLT",
+    layerGeometries: [layer, { ...layer, layerIndex: 2, antipad: { fig: 11, w: 1.5, h: 2.54, x: 0, y: 0 } }],
+  };
+  const board = {
+    comps: [], vias: [], plotNegByLayer: [false, true, true], copperCount: 3,
+    pours: [], pads: [pin, { ...pin, stackName: "other" }],
+  } as unknown as AllegroBoard;
+  resolveThermalPins(board, films);
+  assert.equal(board.pads[0]!.layerGeometries[0]!.regularRelief, true);
+  assert.equal(board.pads[0]!.layerGeometries[1]!.regularRelief, undefined);
+  assert.equal(board.pads[1]!.layerGeometries[0]!.regularRelief, undefined);
+});

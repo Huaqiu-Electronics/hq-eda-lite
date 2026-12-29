@@ -6,7 +6,7 @@ import type { AllegroBoard, AllegroPoly, AllegroPt } from "./types.js";
 type Pt = { x: number; y: number };
 type Box = { left: number; bottom: number; right: number; top: number };
 type Disk = { index: number; ring: AllegroPt[] };
-type Material = { ring: AllegroPt[]; key: number; outer: Pt[]; box: Box; holeCount: number; excluded: Box[]; disks: Map<string, Disk[]> };
+type Material = { linked:boolean; ring: AllegroPt[]; key: number; outer: Pt[]; box: Box; holeCount: number; excluded: Box[]; disks: Map<string, Disk[]> };
 
 function bounds(pts: readonly Pt[]): Box {
   const first = pts[0]!;
@@ -386,7 +386,8 @@ function materialFor(p: AllegroPoly): Material | undefined {
     list.push({index,ring});
     disks.set(key,list);
   });
-  return { ring:p.pts, key: p.sourceKey, outer, box: bounds(outer), holeCount:p.holes.length, excluded: holes as Box[], disks };
+  const linked=!!p.sourceBaseKey && p.sourceBaseKey!==p.sourceKey;
+  return { linked, ring:p.pts, key: p.sourceKey, outer, box: bounds(outer), holeCount:p.holes.length, excluded: holes as Box[], disks };
 }
 
 /** 同网材料取并集时，完整覆盖环带的两个同心开窗取交集。仍保留中心无铜区。 */
@@ -407,12 +408,18 @@ function intersectDisks(hole: AllegroPt[], owner: number, group: Material[]) {
 
 export function normalizeCoveredAllegroVoids(board: AllegroBoard): void {
   const groups = new Map<string, Material[]>();
+  const linked = new Map<string, Material[]>();
   for (const p of board.pours) {
     if (!p.netName || board.plotNegByLayer[p.layerIndex]) continue;
     const material = materialFor(p);
     if (!material) continue;
     const key = `${p.layerIndex}:${p.netName}`;
     const group = groups.get(key);
+    if (material.linked) {
+      const active=linked.get(key);
+      if (active) active.push(material);
+      else linked.set(key,[material]);
+    }
     if (group) group.push(material);
     else groups.set(key, [material]);
   }
@@ -423,7 +430,10 @@ export function normalizeCoveredAllegroVoids(board: AllegroBoard): void {
     if (!p.sourceKey || !p.netName || board.plotNegByLayer[p.layerIndex]) continue;
     const group = groups.get(`${p.layerIndex}:${p.netName}`);
     if (!group) continue;
-    const contour=splitCrossings(p.pts,p.sourceKey,group,grid,true);
+    // 只有经过原生 BOUNDARY 双向链核实的 ACTUAL 才参与动态面求交。
+    // 独立图形之间允许重叠，不能拿普通同网铜边切开另一个静态圆孔。
+    const dynamic = p.sourceBaseKey && p.sourceBaseKey!==p.sourceKey ? group : linked.get(`${p.layerIndex}:${p.netName}`) ?? [];
+    const contour=dynamic.length ? splitCrossings(p.pts,p.sourceKey,dynamic,grid,true) : p.pts;
     if (contour!==p.pts) {
       outer+=contour.length-p.pts.length;
       p.sourceOuter ??= p.pts;
@@ -444,7 +454,7 @@ export function normalizeCoveredAllegroVoids(board: AllegroBoard): void {
       if (slot !== hole) clipped++;
       // 跨岛的整圆也有交点；只在几何被裁剪时沿用新生成的边。
       if (slot !== hole || rect) return slot;
-      const disk=trimDisk(hole,p.sourceKey!,group,grid);
+      const disk=dynamic.length ? trimDisk(hole,p.sourceKey!,dynamic,grid) : hole;
       if (disk!==hole) { disks++; return disk; }
       const split = splitCrossings(hole,p.sourceKey!,group,grid);
       divided += split.length-hole.length;

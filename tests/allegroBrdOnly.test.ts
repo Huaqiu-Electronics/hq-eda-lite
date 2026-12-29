@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { copperFilms } from "../src/allegro/copperFilm";
+import { drawingShapes16 } from "../src/allegro/drawingShapes16";
 import { etchRectangle } from "../src/allegro/polyScan";
 import { AllegroUnits } from "../src/allegro/units";
 import { readArcTriple } from "../src/allegro/buf";
@@ -101,4 +102,26 @@ test("repoured BRD is the only board input", { skip: !fs.existsSync(source) }, t
     byKey.delete(a.sourceKey);
   }
   assert.equal(byKey.size,0);
+});
+
+test("17.2 工艺片 FRECT 读取末字并绕首角旋转，截断角度时拒绝整条链",()=>{
+  const units=new AllegroUnits(3,1000);
+  const at=0x100, layer=0xec09;
+  const data=Buffer.alloc(at+68);
+  data.writeUInt32LE(0x140404);
+  data.writeUInt32LE(101,0x54);
+  data.writeUInt32LE(102,0x58);
+  data.writeUInt32LE(layer*65536+0x0e,at);
+  [102,101,101].forEach((v,i)=>data.writeUInt32LE(v,at+4+4*i));
+  [1000,2000,4000,3000].forEach((n,i)=>data.writeInt32LE(n,at+36+i*4));
+  const film={use:"pastemask" as const,process:true,onBottom:true,widthMm:0};
+  const read=(bytes:Buffer)=>drawingShapes16(bytes,at,{units},new Set(),new Map([[layer,film]]));
+  for (const angle of [90000,180000,270000,-90000]) {
+    data.writeInt32LE(angle,at+64);
+    const expected=etchRectangle(data,at,units,false)!.slice(0,4).reverse();
+    const actual=read(data)[0]!.pts;
+    const xy=(p:{xMm:number,yMm:number})=>[units.mmToRaw(p.xMm)+0,units.mmToRaw(p.yMm)+0];
+    assert.deepEqual(actual.map(xy),expected.map(xy));
+    assert.deepEqual(read(data.subarray(0,at+67)),[]);
+  }
 });

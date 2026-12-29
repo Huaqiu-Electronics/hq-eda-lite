@@ -70,7 +70,7 @@ function convertBoard(options: ConvertOpts, purpose: "edit" | "gerber"): ImportS
     // 全量重铺已替换缓存。默认导入只补齐文件里完全没有 filled_polygon 的启用铜区。
     if (!refillZones) materializeMissingZoneFills(parsed, pair.pcbPath);
     return { board: parsed, projectName: pair.proPath && path.basename(pair.proPath) };
-  });
+  }, purpose);
   if (purpose === "gerber") {
     normalizePlotText(board);
     expandHatching(board);
