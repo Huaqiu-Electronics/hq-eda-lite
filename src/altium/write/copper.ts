@@ -1,4 +1,4 @@
-import { copperProperties } from "../../board/copper/fields";
+import { arcSweep, copperProperties } from "../../board/copper/fields";
 import type { AltiumPt, AltiumSheet } from "../types.js";
 import {
   isAltiumCopperLayer,
@@ -8,7 +8,6 @@ import {
 } from "../layers.js";
 import { auToMmRaw, auToMmRegion } from "../util.js";
 import { TableId, WriteCtx, resolveNetName } from "./context.js";
-import { copperSegment, fixedCopperRegions } from "./fixedCopper.js";
 import { cleanAltiumRing } from "../ringClean.js";
 import { AltiumPourOrder } from "./pourOrder.js";
 
@@ -71,8 +70,8 @@ function flattenCopperRegionArcs(
   return out;
 }
 
-function closedPts(pts: AltiumPt[], fixed = false): AltiumPt[] {
-  pts = cleanAltiumRing(pts, fixed);
+function closedPts(pts: AltiumPt[]): AltiumPt[] {
+  pts = cleanAltiumRing(pts);
   if (pts.length < 2) return [];
   // 三个不同点仍可能全部共线。只拒绝在整数存储坐标下退化为点或直线的环。
   // 交叉环的有向面积可能相消，不能据此删掉有效的多岛或键孔。原生弧另行处理。
@@ -162,9 +161,29 @@ function writeRingSegments(
   ring: AltiumPt[],
   contourId: string,
 ): void {
-  for (let i = 0; i < ring.length; i++) {
+  const n = ring.length;
+  for (let i = 0; i < n; i++) {
+    const a = ring[i]!;
+    const b = ring[(i + 1) % n]!;
     const id = ctx.edit.nextId("copper_pour_segment", TableId.CopperPourSegment);
-    ctx.edit.table("copper_pour_segment").add({ id, contour_id: contourId, ...copperSegment(ring, i) });
+    const row: Record<string, string> = {
+      id,
+      contour_id: contourId,
+      seq_no: String(i),
+      segment_type: "1",
+      x1: String(mmToStore(a.xMm)),
+      y1: String(mmToStore(a.yMm)),
+      x2: String(mmToStore(b.xMm)),
+      y2: String(mmToStore(b.yMm)),
+    };
+    if (b.isArc && b.radiusMm > 0) {
+      row.segment_type = "2";
+      row.cx = String(mmToStore(b.cxMm));
+      row.cy = String(mmToStore(b.cyMm));
+      row.radius = String(mmToStore(b.radiusMm));
+      row.sweep_angle_deg = arcSweep(row, b.clockwise);
+    }
+    ctx.edit.table("copper_pour_segment").add(row);
   }
 }
 
@@ -175,7 +194,6 @@ function writeRegionRings(
   regionId: string,
   outline: AltiumPt[],
   holes: AltiumPt[][],
-  validated = false,
 ): void {
   const { edit } = ctx;
   const contourId = edit.nextId("copper_pour_contour", TableId.CopperPourContour);
@@ -190,7 +208,7 @@ function writeRegionRings(
 
   let holeSeq = 0;
   for (const holePts of holes) {
-    const hole = validated ? holePts : closedPts(holePts);
+    const hole = closedPts(holePts);
     if (hole.length < 3) continue;
     holeSeq++;
     const holeContourId = edit.nextId("copper_pour_contour", TableId.CopperPourContour);
@@ -225,7 +243,6 @@ function writeActualIsland(
   seqNo: number,
   outline: AltiumPt[],
   holes: AltiumPt[][],
-  validated = false,
 ): void {
   const { edit } = ctx;
   const fRegionId = edit.nextId("copper_pour_region", TableId.CopperPourRegion);
@@ -235,7 +252,7 @@ function writeActualIsland(
     geometry_id: actual.id!,
   });
   edit.addNode(fRegionId, pourNode);
-  writeRegionRings(ctx, pourNode, fRegionId, outline, holes, validated);
+  writeRegionRings(ctx, pourNode, fRegionId, outline, holes);
   actual.fill_state = "2";
 }
 
@@ -374,7 +391,7 @@ export function writeCopper(ctx: WriteCtx): void {
     if (!isAltiumCopperLayer(region.altiumLayer, stackCu)) continue;
     if (isAltiumPlaneStackLayer(region.altiumLayer, stackCu)) continue;
     const outline = flattenCopperRegionArcs(
-      closedPts(region.pts, true),
+      closedPts(region.pts),
       region.arcResolutionMm ?? 0.0127,
     );
     if (outline.length < 3) continue;
@@ -405,26 +422,22 @@ export function writeCopper(ctx: WriteCtx): void {
       origin: "altium_region",
     });
     edit.addNode(geomId, pourNode);
-    const holes = region.holes.map(h =>
-      flattenCopperRegionArcs(closedPts(h, true), region.arcResolutionMm ?? 0.0127),
-    ).filter(h => h.length >= 3);
-    const { base, actual: islands } = fixedCopperRegions(
-      { outline, holes },
-      ring => closedPts(plotIslandRing(ring, board.sheet), true),
-      message => stats.notes.push(`固定铜 ${pourId} ${message}`),
+    const regionId = edit.nextId("copper_pour_region", TableId.CopperPourRegion);
+    edit.table("copper_pour_region").add({ id: regionId, seq_no: "0", geometry_id: geomId });
+    edit.addNode(regionId, pourNode);
+    const holes = region.holes.map((h) =>
+      flattenCopperRegionArcs(closedPts(h), region.arcResolutionMm ?? 0.0127),
     );
-    for (const [index, part] of base.entries()) {
-      const regionId = edit.nextId("copper_pour_region", TableId.CopperPourRegion);
-      edit.table("copper_pour_region").add({ id: regionId, seq_no: String(index), geometry_id: geomId });
-      edit.addNode(regionId, pourNode);
-      writeRegionRings(ctx, pourNode, regionId, part.outline, part.holes, true);
-      holeContours += part.holes.length;
-    }
+    writeRegionRings(ctx, pourNode, regionId, outline, holes);
+    holeContours += holes.filter((h) => h.length >= 3).length;
+    // 独立实铜没有父 Polygon，但其 ACTUAL 与缓存岛使用同一原点和制造网格。
     const actual = beginActual(ctx, pourNode, pourId, pourWritten + 1, "altium_region");
-    for (const [index, part] of islands.entries()) {
-      writeActualIsland(ctx, pourNode, actual, index + 1, part.outline, part.holes, true);
-      holeContours += part.holes.length;
-    }
+    const plotted = closedPts(plotIslandRing(outline, board.sheet));
+    const voids = holes.map(h => closedPts(plotIslandRing(h, board.sheet)));
+    // 量化使外环或某个孔退化时，整组保留设计坐标，不能只删掉孔。
+    const intact = plotted.length >= 3 && holes.every((h, i) => h.length < 3 || voids[i]!.length >= 3);
+    writeActualIsland(ctx, pourNode, actual, 1, intact ? plotted : outline, intact ? voids : holes);
+    holeContours += holes.filter(h => h.length >= 3).length;
     pourWritten++;
   }
 
