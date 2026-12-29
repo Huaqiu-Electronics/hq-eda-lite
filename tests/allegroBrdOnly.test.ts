@@ -61,6 +61,7 @@ test("动态抑制保留外层及未授权层，逐片静态模式与板级模�
     const film=start+i*256, group=film+64, first=300+3*i;
     [0x38,100+i,i===3?99:101+i,200+i,100+i].forEach((v,j)=>put(film+j*4,v));
     [0x39,200+i,100+i,first].forEach((v,j)=>put(group+j*4,v));
+    // 两个内层只有一层要求静态抑制，便于观察关闭动态模式后的状态。
     data[group+46]=Number(i!==2);
     [6,12,18].forEach((kind,j) => {
       const member=group+64+j*16;
@@ -76,7 +77,10 @@ test("动态抑制保留外层及未授权层，逐片静态模式与板级模�
   assert.deepEqual(modes(),[0,0,1,0]);
   put(0x190,0x6008);
   assert.deepEqual(modes(),[0,2,2,0]);
+  // 层名顺序或层数不一致时不能把某层的抑制位移给相邻层。
+  assert.deepEqual(modes(etch.slice(0,-1)),[0,0,1,0]);
   assert.deepEqual(modes([...etch].reverse()),[0,0,1,0]);
+  // 相同的设计头也不能令未验证的旧修订继承新修订的语义。
   put(0,0x131503);
   assert.deepEqual(modes(),[0,0,1,0]);
   // 17.2 的逐层授权位独立于 PLANE 类型和板级开关。
@@ -92,6 +96,9 @@ test("动态抑制保留外层及未授权层，逐片静态模式与板级模�
   put(0x190,0x4000);
   put(start+256+64+8,100);
   assert.deepEqual(modes(),[0,-1,2,0]);
+  // 制片主链断开时所有候选均不可用，包括此前完整的组。
+  put(start+3*256+8,100);
+  assert.deepEqual(modes(),[-1,-1,-1,-1]);
 });
 
 test("17.2 ETCH FRECT rotates about its first corner and requires the final angle", () => {
@@ -123,7 +130,9 @@ test("repoured BRD is the only board input", { skip: !fs.existsSync(source) }, t
     });
   }
   const board = loadAllegroBoard(input);
-  assert.deepEqual([...unexpected],[]);
+  // 同目录出片日志只补充毫米网格、热闪替代和本次抑制模式，不读取参考 Gerber。
+  const plotLogs = new Set(["audit/photoplot.log","Gerber/photoplot.log","photoplot.log"].map(rel => path.join(dir, rel)));
+  assert.deepEqual([...unexpected].filter(file => !plotLogs.has(file)),[]);
   assert.deepEqual(board.viaSuppressByLayer,[false,true,true,true,true,false]);
   // Unnumbered mechanical pins must remain distinct even when they share a stack.
   const holes = board.pads.filter(p => p.refdes==="J1" && p.isMechanical && !p.number);
