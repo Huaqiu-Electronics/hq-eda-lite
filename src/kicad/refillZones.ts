@@ -5,7 +5,13 @@ import os from "node:os";
 import path from "node:path";
 
 /** plotDate 指定制造作业的本地公历日期，省略时沿用 KiCad 当天日期。 */
-export type RefillZones = boolean | { project?: string; rules?: string; plotDate?: string };
+export type RefillZones = boolean | {
+  project?: string;
+  rules?: string;
+  plotDate?: string;
+  /** 仅制造重铺可选。saved 将文字与角度均匹配的板级丝印轮廓转为面。 */
+  silkText?: "redraw" | "saved";
+};
 
 function kicadPython(): string {
   if (process.env.KICAD_PYTHON) return process.env.KICAD_PYTHON;
@@ -49,6 +55,8 @@ export function withZoneSource<T>(
     if (typeof option === "object") {
       // 显式空串也交给共享脚本拒绝，避免悄悄使用当天日期。
       if (option.plotDate !== undefined) args.push("--plot-date", option.plotDate);
+      // 未指定时保留 KiCad 重新排版的默认行为。
+      if (option.silkText !== undefined) args.push("--silk-text", option.silkText);
       if (option.project) args.push("--project", path.resolve(option.project));
       if (option.rules) args.push("--rules", path.resolve(option.rules));
     }

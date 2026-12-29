@@ -841,7 +841,7 @@ def mask_island_faces(name, polygons):
             faces.append(f' (polygon (pts {coords(island.Hole(0, hole))}))')
         island.Fracture()
         if not island.OutlineCount():
-            raise ValueError(f"Empty mask artwork after fracture on {name}")
+            raise ValueError(f"Empty non-copper artwork after fracture on {name}")
         for sub in range(island.OutlineCount()):
             faces.append(f' (filled_polygon (layer "{name}")'
                          f' (pts {coords(island.Outline(sub))}))')
@@ -1064,7 +1064,112 @@ def mask_artwork(data, pcb, design):
     return stripped[:pos] + ''.join(faces).encode('utf-8') + stripped[pos:]
 
 
-def refill(board, settings, *, editable=False):
+def saved_glyphs(pcb, cache, polygons):
+    """KiCad parseRenderCache: first pts is the outline, further pts are holes."""
+    glyphs = pcb.SHAPE_POLY_SET()
+    for kind, a, b in polygons:
+        if kind != b'polygon':
+            raise ValueError('Expected a render_cache polygon')
+        poly = cache[a:b]
+        glyph = pcb.SHAPE_POLY_SET()
+        for tag, start, end in children(poly, kind):
+            if tag != b'pts':
+                raise ValueError('Expected render_cache points')
+            ring = poly[start:end]
+            chain = pcb.SHAPE_LINE_CHAIN()
+            for name, left, right in children(ring, tag):
+                # Font caches are flattened. Never silently discard an arc or a vertex.
+                if name != b'xy':
+                    raise ValueError('Expected a render_cache xy pair')
+                _, x, y = list_atoms(ring[left:right])
+                chain.Append(kiround_nm(x), kiround_nm(y))
+            chain.SetClosed(True)
+            if chain.PointCount() < 3:
+                raise ValueError('Incomplete render_cache contour')
+            if glyph.OutlineCount():
+                glyph.AddHole(chain)
+            else:
+                glyph.AddOutline(chain)
+        if not glyph.OutlineCount():
+            raise ValueError('Empty render_cache polygon')
+        # Resolve fractured outlines and counters before joining overlapping glyphs.
+        glyph.Simplify()
+        glyphs.Append(glyph)
+    glyphs.Simplify()
+    return glyphs
+
+
+def knockout_silk(pcb, text, glyphs):
+    """PCB_TEXT::buildBoundingHull in integer board coordinates, then subtract the glyphs."""
+    angle, origin = text.GetDrawRotation(), text.GetDrawPos()
+    local = pcb.SHAPE_POLY_SET(glyphs)
+    local.Rotate(pcb.EDA_ANGLE(-angle.AsDegrees(), pcb.DEGREES_T), origin)
+    margin = max((text.GetEffectiveTextPenWidth() + 1) // 2, (text.GetTextHeight() + 4) // 9)
+    box = local.BBox(margin)
+    first, right, bottom = box.GetOrigin(), box.GetRight(), box.GetBottom()
+    hull = pcb.SHAPE_POLY_SET()
+    hull.NewOutline()
+    hull.Append(first.x, first.y)
+    hull.Append(right, first.y)
+    hull.Append(right, bottom)
+    hull.Append(first.x, bottom)
+    hull.Rotate(angle, origin)
+    hull.BooleanSubtract(glyphs)
+    return hull
+
+
+def saved_silk_artwork(data, pcb, design):
+    """Convert only explicitly requested board silk caches on the manufacturing copy."""
+    labels = {}
+    for item in design.GetDrawings():
+        if (item.Type() != pcb.PCB_TEXT_T or item.GetLayer() not in (pcb.F_SilkS, pcb.B_SilkS)
+                or not item.IsVisible() or not item.GetFontName()):
+            continue
+        key = uuid.UUID(item.m_Uuid.AsString())
+        if key in labels:
+            raise ValueError(f'Ambiguous silkscreen text identity {key}')
+        labels[key] = item
+    if not labels:
+        return data
+    parts, last, used = [], 0, 0
+    for kind, a, b in children(data, b'kicad_pcb'):
+        if kind != b'gr_text':
+            continue
+        node = data[a:b]
+        fields = list(children(node, kind))
+        tags = {tag for tag, _, _ in fields}
+        if b'render_cache' not in tags or not tags.intersection((b'uuid', b'tstamp')):
+            continue
+        item = labels.get(item_id(node, fields))
+        if item is None:
+            continue
+        cache = child_list(node, fields, b'render_cache')
+        polygons = list(children(cache, b'render_cache'))
+        if not polygons:
+            continue
+        # A board label keeps its final newline. Text boxes have separate line wrapping.
+        key = list_atoms(cache[:polygons[0][1]] + b')')
+        if (len(key) != 3 or decode_atom(key[1]) != item.GetShownText(True)
+                or float(key[2]) != item.GetDrawRotation().AsDegrees()):
+            continue
+        glyphs = saved_glyphs(pcb, cache, polygons)
+        if not glyphs.OutlineCount():
+            raise ValueError('No filled glyphs in silkscreen text cache')
+        if item.IsKnockout():
+            glyphs = knockout_silk(pcb, item, glyphs)
+        # Use the same non-copper island writer as mask artwork. These coordinates
+        # are already in board space, including any rotation and mirroring.
+        faces = mask_island_faces(pcb.LSET.Name(item.GetLayer()), glyphs)
+        if not faces:
+            raise ValueError('Empty saved silkscreen artwork')
+        parts.extend((data[last:a], ''.join(faces).encode('utf-8')))
+        last = b
+        used += 1
+    print(f'Saved silkscreen labels: {used}', file=sys.stderr)
+    return b''.join(parts) + data[last:]
+
+
+def refill(board, settings, *, editable=False, silk_text="redraw"):
     import pcbnew as pcb
 
     legacy = board.with_suffix('.pro')
@@ -1123,6 +1228,8 @@ def refill(board, settings, *, editable=False):
     # faces. Editable imports must keep the mask ownership on each pad.
     merged = None if editable else pad_zone_mask(data, pcb, design)
     data = mask_artwork(data, pcb, design) if merged is None else merged
+    if silk_text == "saved" and not editable:
+        data = saved_silk_artwork(data, pcb, design)
     return normalize_curves(data, pcb, design)
 
 
@@ -1236,7 +1343,10 @@ def main():
     parser.add_argument('--rules', type=Path, help='same-revision .kicad_dru (default next to project)')
     parser.add_argument('--editable', action='store_true', help='retain per-pad mask ownership for editing')
     parser.add_argument('--plot-date', type=plot_date, help='manufacturing date for CURRENT_DATE (YYYY-MM-DD)')
+    parser.add_argument('--silk-text', choices=('redraw', 'saved'), help='board silkscreen outline source')
     args = parser.parse_args()
+    if args.editable and args.silk_text:
+        parser.error('--silk-text is only valid for manufacturing')
     if args.editable and args.plot_date:
         parser.error('--plot-date is only valid for manufacturing')
     source = args.board.absolute()
@@ -1282,7 +1392,7 @@ def main():
             raise ValueError('Expected a KiCad project object')
     if args.plot_date:
         apply_plot_date(board, settings, args.plot_date)
-    data = refill(board, settings, editable=args.editable)
+    data = refill(board, settings, editable=args.editable, silk_text=args.silk_text or 'redraw')
     board.write_bytes(data)
     print(f'Filled PCB SHA-256 {hashlib.sha256(data).hexdigest()}', file=sys.stderr, flush=True)
 
