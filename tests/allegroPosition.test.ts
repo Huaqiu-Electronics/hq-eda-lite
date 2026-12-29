@@ -8,7 +8,7 @@ import { writeGfx } from "../src/allegro/write/gfx.js";
 import { AllegroUnits, kAlgUnitMils, kAlgUnitMm } from "../src/allegro/units";
 import { mmToStore } from "../src/allegro/layers";
 import { readBoundaryRing, voidCircle } from "../src/allegro/ring16";
-import { padContourDbu, positionDbu } from "../src/allegro/write/position";
+import { arcCenterDbu, padContourDbu, positionDbu } from "../src/allegro/write/position";
 import { allegroRectHole } from "../src/export/gerbvPourApertures";
 
 test("整圆两个非轴向端点在半格处共享横坐标，保留圆心、半径和描边", () => {
@@ -153,5 +153,40 @@ test("普通路径、离网点与公制独立制片保持纳米舍入", () => {
       closed:false,filled:false,widthMm:0.15,pts:[{...emptyPt(),xMm:x},{...emptyPt(),yMm:1}]}]);
     assert.equal(segments.length,1);
     assert.equal(segments[0]!.x1_mm,String(mmToStore(x)));
+  }
+});
+
+test("一微英寸源格的铜区圆心按 I/J 相对偏移量化，同一圆心可从两侧起弧", () => {
+  const u = new AllegroUnits(kAlgUnitMils, 1000);
+  // 半格时必须先换算两个英寸坐标再相减。只对绝对圆心取偶会丢失其中一条弧。
+  for (const [start, center, word] of [
+    [805553, 802699.5, 802700], [799846, 802699.5, 802699],
+    [2314988, 2317810.5, 2317811], [2320633, 2317810.5, 2317811],
+    [2163280, 2161874.5, 2161874],
+    [3339824, 3339824.507282, 3339825], [1530000, 1537000.4985895, 1537000],
+  ] as const) {
+    for (const sign of [-1, 1]) {
+      const from = u.rawToMm(sign * start);
+      for (const mm of [u.rawToMm(sign * center), sign * center * u.rawToMm(1)]) {
+        const nm = arcCenterDbu(u, from, mm);
+        assert.equal(Math.round(nm / 25.4), sign * word);
+        assert.ok(Math.abs(mm * 1e6 - nm) < 1);
+      }
+    }
+  }
+});
+
+test("铜区相对圆心只消除一微英寸网格的二次舍入，离网起点、其他单位和整格保留原值", () => {
+  for (const u of [new AllegroUnits(kAlgUnitMils, 1000), new AllegroUnits(kAlgUnitMils, 10000),
+    new AllegroUnits(kAlgUnitMils, 100), new AllegroUnits(kAlgUnitMm, 1000)]) {
+    for (const center of [0, 1234, -54321, 802699.5, 3339824.507282]) {
+      const mm = u.rawToMm(center);
+      const from = u.rawToMm(805553);
+      // 非原生段（如整圆分段产生的辅助端点）不能被当作板上整格起点。
+      assert.equal(arcCenterDbu(u, from + u.rawToMm(0.25), mm), positionDbu(u, mm));
+      if (u.boardUnits !== kAlgUnitMils || u.unitsDiv !== 1000 || Number.isInteger(center)) {
+        assert.equal(arcCenterDbu(u, from, mm), positionDbu(u, mm));
+      }
+    }
   }
 });

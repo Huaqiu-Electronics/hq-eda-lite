@@ -199,7 +199,8 @@ export function copperPlotOptions(text: string, films: (CopperFilm | undefined)[
     let body = film ? blocks.get(film.name) ?? "" : "";
     if (PLOT_NEG.exec(body)?.[1]?.toUpperCase() !== (film?.negative ? "YES" : "NO")) body = "";
     const mode = SUPPRESS.exec(body)?.[1]?.toUpperCase();
-    return { suppress: mode === "YES" || mode === "DYNAMIC", dynamic: mode === "DYNAMIC", pins: pinOptions(body) };
+    return { declared: mode === "YES" || mode === "NO" || mode === "DYNAMIC",
+      suppress: mode === "YES" || mode === "DYNAMIC", dynamic: mode === "DYNAMIC", pins: pinOptions(body) };
   });
 }
 

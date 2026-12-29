@@ -389,6 +389,7 @@ export function renderGerbvPins(
       // 注意：不可对全部通孔（hole>0）豁免抑制——14/24/48 会 liteOnly 过闪数百 mm²。
       if (
         viaSuppressLayerIds.has(padLid) &&
+        !dynamicSuppressLayerIds.has(padLid) &&
         copperOrder.includes(layerKey) &&
         !outerCopperKeys.has(layerKey) &&
         pourIslandsByLayer.has(padLid)

@@ -38,3 +38,27 @@ export function positionDbu(units: AllegroUnits, mm: number, onGrid = false): nu
   const base = Math.trunc(nm);
   return base % 2 !== 0 ? base : base + Math.sign(nm);
 }
+
+/**
+ * 原板一格正好是一微英寸时，弧的 I/J 按圆心与起点的英寸差取整。
+ * 写表仍用绝对纳米坐标。先取最近纳米，仅在反算跨过半格时换用另一相邻纳米。
+ * 两个参数均为毫米。非原生起点、其他网格及尺寸不参与这次相对量化。
+ */
+export function arcCenterDbu(units: AllegroUnits, startMm: number, centerMm: number): number {
+  const normal = positionDbu(units, centerMm);
+  if (units.boardUnits !== kAlgUnitMils || units.unitsDiv !== 1000) return normal;
+  const start = units.mmToRaw(startMm);
+  const step = units.rawToMm(1);
+  if (startMm !== units.rawToMm(start) && startMm !== start * step) return normal;
+
+  // 原生圆心是浮点数。仅当半格值能精确复现输入的换算结果时才恢复该半格。
+  const raw = centerMm * units.unitsDiv / units.unitToMm();
+  const half = Math.floor(raw) + 0.5;
+  const center = centerMm === units.rawToMm(half) || centerMm === half * step ? half : raw;
+  const delta = (center / units.unitsDiv * 0.001 - start / units.unitsDiv * 0.001) * 1e6;
+  const lo = Math.floor(delta);
+  const word = start + lo + Number(delta - lo > 0.5 || (delta - lo === 0.5 && lo % 2 !== 0));
+  // 25.4 纳米的半格边界不能恰好落在整数纳米上。
+  const stored = Math.round(normal / 25.4);
+  return stored === word ? normal : stored < word ? Math.ceil(centerMm * 1e6) : Math.floor(centerMm * 1e6);
+}
