@@ -6,6 +6,7 @@ import { engineeringRound } from "../../geometry/engineeringPrecision";
 
 export type PadShapeInput = {
   x: number; y: number; w: number; h: number; angle: number; mirrored?: boolean; shape: string; radius?: number;
+  polygonSides?: number;
   isAltium?: boolean;
   outline?: CurvePoint[]; customPts?: CurvePoint[]; customMerged?: boolean;
 };
@@ -95,12 +96,15 @@ export class CopperPadShape {
       ].map(world);
       return [{ outer: m.lines(points), holes: [] }];
     }
-    if (shape === "octagon" || shape === "octagonal") {
+    if (shape === "octagon" || shape === "octagonal" || shape === "regularpolygon") {
       // 对齐 V5 PadShapeBuild 和 AreaExpand::regPoly：先取整外接半径，再取整相对圆心的坐标。
-      const half = Math.PI / 8;
+      const sides = pad.polygonSides ?? (shape === "regularpolygon" ? 0 : 8);
+      if (!Number.isSafeInteger(sides) || sides < 3 || sides > 1024)
+        throw new Error(`焊盘 ${id} 的正多边形边数无效`);
+      const half = Math.PI / sides;
       const radius = engineeringRound(Math.max(pad.w, pad.h) * 0.5 / Math.cos(half));
-      const points = Array.from({ length: 8 }, (_, i) => {
-        const angle = radians + half + i * Math.PI / 4;
+      const points = Array.from({ length: sides }, (_, i) => {
+        const angle = radians + half + i * 2 * half;
         return { x: pad.x + engineeringRound(radius * Math.cos(angle)),
           y: pad.y + engineeringRound(radius * Math.sin(angle)) };
       });

@@ -7,10 +7,11 @@ import { CopperStore } from "./store";
 import { CopperOptions } from "./options";
 import { createCopperInputCache } from "./input";
 import { CopperBatchReads } from "./batchReads";
+import { relatedCopper } from "./impact";
 
 /** 目标解析及批次提交。先完整计算再写入，任何失败保留整批原 ACTUAL。 */
 export class CopperBatch {
-  list(db: DatabaseSync, { includeSplitPlanes = false } = {}) {
+  list(db: DatabaseSync, { includeSplitPlanes = false } = {}, layerId?: number) {
     const options = new CopperOptions();
     // 有缓存岛的 AD 分割平面也可能标为 altium_island，按 BASE 来源和物理层补判。
     const slots = db.prepare("SELECT value FROM project_meta WHERE key='altium_plane_slots'").get()?.value;
@@ -24,19 +25,24 @@ export class CopperBatch {
       ,EXISTS(SELECT 1 FROM copper_pour_geometry g WHERE g.pour_id=p.id AND g.geom_role='BASE'
         AND g.origin='altium') AS imported
       FROM copper_pour p WHERE EXISTS(SELECT 1 FROM copper_pour_geometry g WHERE g.pour_id=p.id AND g.geom_role='BASE')
-      ORDER BY p.layer_id,p.id`).all().flatMap(({ raw_geom_json, id, name, layer, split, imported }) => {
+      ${layerId === undefined ? "" : "AND p.layer_id=?"}
+      ORDER BY p.layer_id,p.id`).all(...(layerId === undefined ? [] : [layerId])).flatMap(({ raw_geom_json, id, name, layer, split, imported }) => {
       if (!includeSplitPlanes && (split || (imported && planes.has(String(layer))))) return [];
       const rules = options.read(raw_geom_json, false);
       return rules.fixed ? [] : [{ id: String(id), name, layer, minWidthMm: rules.minWidth / 1000000 }];
     });
   }
-  prepare(db: DatabaseSync, ids: string[], minWidthMm?: unknown) {
+  prepare(db: DatabaseSync, ids: string[], minWidthMm?: unknown, corners?: import("./options").CornerOptions) {
     if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== "string" || !/^[1-9]\d*$/.test(id)) || new Set(ids).size !== ids.length)
       throw boardError(400, "重铺目标必须为不重复的铜区 ID 字符串列表");
     const reads = new CopperBatchReads(db), service = new CopperFillSvc(reads);
     const inputCache = createCopperInputCache(db, ids);
-    const sources = ids.map(id => service.prepare(db, id, minWidthMm, inputCache)).sort((a, b) => service.before(a, b) ? -1 : 1);
-    const targets = new Set(ids), completed = new Map<string, CurveSet>();
+    const sources = ids.map(id => service.prepare(db, id, minWidthMm, inputCache, corners));
+    const related = relatedCopper(db, sources, reads, service, layer => new Set(this.list(db, {}, layer).map(z => z.id)));
+    // 面板覆盖只作用于显式目标。新增依赖与显式目标共用快照、计算和整批回滚。
+    for (const id of related) sources.push(service.prepare(db, id, undefined, inputCache));
+    sources.sort((a, b) => service.before(a, b) ? -1 : 1);
+    const targets = new Set(sources.map(s => s.id)), completed = new Map<string, CurveSet>();
     for (const source of sources) for (const high of source.higher) {
       if (targets.has(high.id) || completed.has(high.id)) continue;
       const base = reads.base(high.id), actual = new CopperSource().read(db, high.id, "ACTUAL");
@@ -45,7 +51,7 @@ export class CopperBatch {
       completed.set(high.id, actual.curves);
     }
     for (const source of sources) service.loadPeers(db, source, completed, targets);
-    return { sources, completed };
+    return { sources, completed, related };
   }
   /** 只在全部线程成功后写入完整结果；调用方提供事务和工程锁。 */
   publish(db: DatabaseSync, sources: CopperPrepared[], results: Map<string, ReturnType<CopperFillSvc["fill"]>>) {

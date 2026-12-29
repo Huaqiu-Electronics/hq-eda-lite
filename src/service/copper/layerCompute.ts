@@ -1,7 +1,7 @@
 import { Worker, parentPort } from "node:worker_threads";
 import { packOffset, unpackOffset } from "../../board/copper/packedOffset";
 import { ClipperRuntime } from "../../geometry/clipperRuntime";
-import { CLIP_CLEAR_DBU, ClipRegionBool } from "../../geometry/clipRegionBool";
+import { CLIP_CHORD_DBU, CLIP_CLEAR_DBU, ClipRegionBool } from "../../geometry/clipRegionBool";
 import { CopperNativeRun, higherScanBands, type CopperPlan } from "../../board/copper/nativeRun";
 import type { CurveBox, CurveSet } from "../../geometry/curveTypes";
 import { BoxIndex } from "../../geometry/boxIndex";
@@ -42,67 +42,116 @@ export async function computeCopperLayer(sources: CopperPrepared[], existing: Ma
     higherWindows, helpers, upstreamOffsets, exportOffsets } }));
   new CopperNativeRun().indexLayer(layer.map(source => source.plan));
   const results: { id: string; output: ReturnType<CopperFillSvc["fill"]> }[] = [];
-  const seen = new Set<CurveSet>();
-  for (const source of layer) {
-    try {
-      if (helpers && Atomics.load(helpers, 0) >= 2) await prepareHigher(source, completed, existing, seen, helpers);
-      const output = service.fill(source, completed);
-      delete source.plan.preparedHigher;
-      completed.set(source.id, output.curves);
-      results.push({ id: source.id, output });
-    } catch (cause) {
-      const error = new Error(`铜区 ${source.id}（层 ${source.layer}）：${cause instanceof Error ? cause.message : String(cause)}`) as Error & { status?: number };
-      if (cause instanceof Error && "status" in cause) error.status = Number(cause.status);
-      throw error;
+  const seen = new Set<CurveSet>(), helper = new OffsetWorker();
+  try {
+    for (const source of layer) {
+      try {
+        if (helpers) await prepareHigher(source, completed, existing, seen, helpers, helper);
+        const output = service.fill(source, completed);
+        delete source.plan.preparedHigher;
+        completed.set(source.id, output.curves);
+        if ("chord_error_dbu" in output.report && output.report.chord_error_dbu !== CLIP_CHORD_DBU) seen.add(output.curves);
+        results.push({ id: source.id, output });
+      } catch (cause) {
+        const error = new Error(`铜区 ${source.id}（层 ${source.layer}）：${cause instanceof Error ? cause.message : String(cause)}`) as Error & { status?: number };
+        if (cause instanceof Error && "status" in cause) error.status = Number(cause.status);
+        throw error;
+      }
     }
-  }
+  } finally { helper.close(); }
   return results;
 }
 
-// 仅为同一批次已完成的大铜岛预计算独立孔。按原顺序拼接，外岛扣孔与最终并集仍由原流程完成。
+// 单层串行请求，每次只传一个独立半径，复用已经初始化的 WASM，层结束时释放。
+class OffsetWorker {
+  private worker?: Worker;
+  close() { void this.worker?.terminate(); }
+  grow(input: CurveSet, delta: number) {
+    const data = packOffset(input, Infinity)!;
+    const worker = this.worker ??= new Worker(`
+      const {workerData:file, parentPort}=require("node:worker_threads");
+      if (file.endsWith(".ts")) require("tsx/cjs");
+      const {growJob}=require(file);
+      parentPort.on("message", job => growJob(job).catch(error => {throw error}));`,
+      { eval: true, workerData: __filename });
+    return new Promise<Float64Array>((resolve, reject) => {
+      const exited = () => reject(new Error("copper.offset_worker_exit"));
+      worker.once("exit", exited);
+      worker.once("error", reject);
+      worker.once("message", result => {
+        worker.off("exit", exited);
+        worker.off("error", reject);
+        resolve(result);
+      });
+      worker.postMessage({ data, delta }, [data.buffer]);
+    });
+  }
+}
+
+// 仅为本批次已校验的大铜岛预计算。外岛扣孔与最终并集仍由原流程完成。
 async function prepareHigher(source: CopperPrepared, completed: Map<string, CurveSet>,
-  existing: Map<string, CurveSet>, seen: Set<CurveSet>, helpers: Int32Array) {
+  existing: Map<string, CurveSet>, seen: Set<CurveSet>, helpers: Int32Array, helper: OffsetWorker) {
   const { plan } = source;
-  if (!source.rules.mode) return;
+  if (!source.rules.mode || !Number.isSafeInteger(plan.minWidth) || plan.minWidth < 0) return;
+  let remaining = 8 * 1024 * 1024;
+  const vertices = (set: CurveSet) => set.reduce((n, r) =>
+    n + r.outer.length + r.holes.reduce((m, h) => m + h.length, 0), 0);
   for (const high of source.higher) {
     const actual = completed.get(high.id);
     if (!actual?.length || existing.get(high.id) === actual || seen.has(actual)) continue;
     seen.add(actual);
-    if (!actual.some(r => r.holes.length >= 128)) continue;
+    // 初次消费即登记。即使本轮额度不足，后续铜区也先查层缓存，避免重复预计算。
+    if (remaining <= 0 || !Atomics.load(helpers, 0) || !Number.isSafeInteger(high.clearance) ||
+        high.clearance < 0 || vertices(actual) < 16000) continue;
     const start = performance.now();
     const delta = high.clearance + CLIP_CLEAR_DBU;
     if (plan.upstreamOffsets?.get(actual)?.has(delta)) continue;
     const windows = plan.higherWindows?.get(high.id);
     const selected = windows ? higherScanBands(actual, windows, delta + CLIP_CLEAR_DBU) : actual;
     const region = selected.find(r => r.holes.length >= 128 && r.holes.reduce((n, h) => n + h.length, 0) >= 150000);
-    if (!region) continue;
+    if (!region && (!plan.minWidth || vertices(selected) < 16000)) continue;
     const deltas = [delta];
     if (plan.minWidth) deltas.push(delta + Math.max(1, Math.floor(plan.minWidth / 2)));
-    // 同一批次至多一个层借用额度；没有空闲核时直接走原同步路径。
-    const count = Atomics.exchange(helpers, 0, 0);
-    if (!count) return;
+    // 大孔群仍分段。普通大铜皮只借一个辅助线程计算开运算半径，层线程同时
+    // 计算普通避让半径。各层共用额度，两个半径始终从原始 ACTUAL 独立生成。
+    const free = Atomics.load(helpers, 0);
+    const split = region && free >= 2 * deltas.length;
+    if (!split && deltas.length === 1) continue;
+    const count = split ? 2 * deltas.length : 1;
+    if (!free || Atomics.compareExchange(helpers, 0, free, free - count) !== free) continue;
     try {
       const offsets = new Map<number, Float64Array>();
-      await Promise.all(deltas.map(async d => {
+      // 先投递较大半径，避免同步的普通半径计算阻塞投递。
+      await Promise.all(deltas.reverse().map(async d => {
         const rings = d === delta ? selected : windows ? higherScanBands(actual, windows, d + CLIP_CLEAR_DBU) : actual;
-        const index = rings.findIndex(r => r.outer === region.outer);
-        offsets.set(d, await parallelGrow(rings, index, d, Math.floor(count / deltas.length)));
+        if (split) {
+          const index = rings.findIndex(r => r.outer === region!.outer);
+          offsets.set(d, await parallelGrow(rings, index, d, count / deltas.length));
+        } else if (d === delta) {
+          offsets.set(d, packOffset(new ClipRegionBool().growRegions(rings, d), Infinity)!);
+        } else {
+          offsets.set(d, await helper.grow(rings, d));
+        }
       }));
-      plan.preparedHigher = { actual, offsets, elapsed: performance.now() - start };
+      const prepared = plan.preparedHigher ??= { offsets: new Map(), elapsed: 0 };
+      prepared.offsets.set(actual, offsets);
+      prepared.elapsed += performance.now() - start;
+      for (const data of offsets.values()) remaining -= data.byteLength;
     } finally { Atomics.add(helpers, 0, count); }
-    return;
   }
 }
 
-type GrowJob = { data: Float64Array; index: number; delta: number };
+type GrowJob = { data: Float64Array; index?: number; delta: number };
 
 // 每个半径一个合并线程，先处理外环与第一段孔，再按输入顺序收集其余分段。
 export async function growJob({ data, index, delta }: GrowJob) {
-  const rest = index >= 0 ? new Promise<Float64Array[]>(resolve => parentPort!.once("message", resolve)) : undefined;
+  const rest = index !== undefined && index >= 0 ? new Promise<Float64Array[]>(resolve => parentPort!.once("message", resolve)) : undefined;
   await ClipperRuntime.load();
   const clip = new ClipRegionBool(), regions = unpackOffset(data);
   let curves: CurveSet;
-  if (rest) {
+  if (index === undefined) {
+    curves = clip.growRegions(regions, delta);
+  } else if (rest) {
     const region = regions[index];
     const inset = clip.insetHoles(region.holes, delta);
     for (const part of await rest) for (const island of unpackOffset(part)) inset.push(island);

@@ -10,6 +10,8 @@ export type CopperReport = {
   publication_source_reused: boolean; publication_rounding: boolean; min_width_dbu: number; quantization_dbu: number;
   /** 对齐 V5 EmptyActual：非空、障碍完全覆盖或显式规则删除全部材料。 */
   empty_cause: "not_empty" | "blocker_cover" | "rule_removed";
+  /** 热桥生成前，按外环面积过滤的主体数量。 */
+  body_filter?: { before: number; removed: number };
   /** 最终普通铜发布各阶段的区域数，用于证明空结果形成于哪一阶段。 */
   ordinary_publication?: { safe_regions: number; eroded_regions: number; restored_regions: number; output_regions: number };
   /** 包含在 thermal_ms 内，按当前精度的最后一轮生成累计。 */

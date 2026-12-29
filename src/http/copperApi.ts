@@ -3,6 +3,14 @@ const id = { type: "string", pattern: "^[1-9][0-9]*$", description: "十进制�
 const session = [{ name: "session", in: "query", required: true,
   description: "POST /api/session 或导入接口返回的可编辑 .hqpcbx 会话 ID", schema: { type: "string", minLength: 1 } }];
 const width = { type: "number", minimum: 0, maximum: 2147.483647, description: "最小铜宽，单位 mm；重铺省略时使用各铜区既有设置" };
+const corners = {
+  minCopperSideMm: { type: "number", minimum: 0, maximum: 94.906265,
+    description: "删除过小铜皮的等效正方形边长（mm），先换算为 DBU 再平方，0 关闭，留空保留原值" },
+  smooth_mode: { type: "string", enum: ["none", "fillet", "chamfer"], description: "BASE 预平滑，重铺省略时沿用原设置" },
+  smooth_radius_mm: { ...width, description: "圆角半径或倒角切距，启用预平滑时必须大于零（mm）" },
+  sharp_radius_mm: { ...width, description: "普通铜锐角圆角半径（mm），0 关闭" },
+  sharp_radius: { type: "integer", minimum: 0, maximum: 2147483647, description: "锐角半径（DBU），与毫米值二选一" },
+};
 const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 const json = (description: string, schema: object) => ({ description, content: { "application/json": { schema } } });
 const errors = {
@@ -22,10 +30,12 @@ const result = {
     report: { type: "object", additionalProperties: true, description: "计算、精度、热焊盘和孤岛诊断" },
   },
 };
-const single = { allOf: [ref("CopperResult"), { type: "object", required: ["ok"], properties: { ok: { type: "boolean", enum: [true] } } }] };
+const related = { type: "array", items: id, description: "局部重铺同步更新的关联铜区 ID，不含显式目标" };
+const single = { allOf: [ref("CopperResult"), { type: "object", required: ["ok"], properties: {
+  ok: { type: "boolean", enum: [true] }, completed: { type: "integer", minimum: 1 }, related } }] };
 const batch = { type: "object", required: ["ok", "completed", "results"], properties: {
   ok: { type: "boolean", enum: [true] }, completed: { type: "integer", minimum: 1 },
-  results: { type: "array", items: ref("CopperResult") },
+  results: { type: "array", items: ref("CopperResult") }, related,
 } };
 
 export const copperSchemas = {
@@ -45,6 +55,7 @@ export const copperSchemas = {
       layer: { type: "integer", description: "GET create 返回的导电层 id；同层允许创建多个铜区" },
       netId: { type: "string", pattern: "^(0|[1-9][0-9]*)$", description: "GET create 返回的工程网络 ID 字符串；0 表示无网络" },
       minWidthMm: { ...width, maximum: 2147, default: 0.25, description: "最小铜宽，单位 mm，默认 0.25" },
+      ...corners,
     },
   },
   CopperRepour: {
@@ -54,6 +65,7 @@ export const copperSchemas = {
       pourIds: { type: "array", minItems: 1, uniqueItems: true, items: id },
       scope: { type: "string", enum: ["all"], description: "全部带 BASE 的动态铜区，排除固定铜区和 AD 分割平面，保留其原有 ACTUAL" },
       minWidthMm: width,
+      ...corners,
     },
     oneOf: [
       { required: ["pourId"], not: { anyOf: [{ required: ["pourIds"] }, { required: ["scope"] }] } },
@@ -101,7 +113,7 @@ export const copperPaths = {
     },
     post: {
       tags: ["pcb"], operationId: "repour_copper", summary: "重新铺铜：单区、指定批次或全部",
-      description: "目标三选一：pourId、pourIds 或 scope=all。ID 必须保留为字符串，先 GET 本接口查询。按依赖顺序计算，整批成功才发布，失败保留原 ACTUAL。单区/指定批次要求外部较高优先级铜区的 ACTUAL 与当前 BASE 匹配，否则返回 409；可用全部重铺重建依赖。无目标时返回 400。" + workflow,
+      description: "目标三选一：pourId、pourIds 或 scope=all。ID 必须保留为字符串，先 GET 本接口查询。局部重铺会按优先级联动同层受影响的铜区，参数仅覆盖显式目标。关联区锁定或外部高区 ACTUAL 过期时返回 409。整批成功才发布，失败保留原 ACTUAL。无目标时返回 400。" + workflow,
       parameters: session,
       requestBody: { required: true, content: { "application/json": { schema: ref("CopperRepour"), examples: {
         all: { summary: "重铺全部动态铜区", value: { scope: "all" } },

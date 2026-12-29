@@ -9,6 +9,37 @@ import { computeCopperLayers, independentGroups, splitPrefix } from "../src/serv
 import { computeCopperLayer, consumerBands } from "../src/service/copper/layerCompute";
 import { CurveMath } from "../src/geometry/curveMath";
 import { packOffset } from "../src/board/copper/packedOffset";
+import { workerSources } from "../src/service/copper/workerSources";
+
+test("layer messages share only matching conductors and retain all per-zone occurrences", () => {
+  const edge = { a: { x: 123, y: -100 }, b: { x: 234, y: 100 } };
+  const path = { edges: [edge], halfWidth: 10, closed: false, startCap: "round", endCap: "butt" } as const;
+  const body = [{ outer: new CurveMath().circle({ x: 0, y: 0 }, 1000), holes: [] }];
+  const zone = (id: string) => ({ id, plan: {
+    tracks: [structuredClone({ edge, path, radius: 30, electricalRadius: 25 })],
+    obstacles: [{ curves: body, clearance: 20, baseClearance: 15 }],
+    contacts: [{ id: "pad", net: 3, layer: 1, kind: "smd", body, clearance: 10,
+      connection: { pattern: "full" }, source: { name: "A" } }],
+  } } as unknown as CopperPrepared);
+  const input = Array.from({ length: 6 }, (_, i) => zone(String(i)));
+  input[1].plan.contacts!.push({ ...input[1].plan.contacts![0] });
+  input[2].plan.tracks[0].path!.endCap = "round";
+  input[3].plan.tracks[0].electricalRadius++;
+  input[4].plan.tracks[0].path!.edges[0].b.y++;
+  input[5].plan.tracks[0].path!.closed = true;
+  input[2].plan.obstacles[0].baseClearance++;
+  input[3].plan.contacts![0].clearance++;
+  const original = structuredClone(input);
+  const [a, b, ...others] = structuredClone(workerSources(input)).map(s => s.plan);
+  assert.equal(a.tracks[0], b.tracks[0]);
+  assert.equal(a.obstacles[0], b.obstacles[0]);
+  assert.equal(a.contacts[0], b.contacts[0]);
+  assert.notEqual(b.contacts[0], b.contacts[1]);
+  assert.notEqual(a.obstacles[0], others[0].obstacles[0]);
+  assert.notEqual(a.contacts[0], others[1].contacts[0]);
+  for (const plan of others) assert.notEqual(a.tracks[0], plan.tracks[0]);
+  assert.deepEqual(input, original);
+});
 
 test("separated bands can run before a shared lower zone without losing higher ACTUAL copper", async () => {
   const db = openHqpcbxFile("samples/copper_solid_compare.hqpcbx").database!;

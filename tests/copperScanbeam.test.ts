@@ -76,7 +76,7 @@ test("ordered, single inversion, ties and multiple crossings match stock Clipper
       return [x, y, x + w, y, x + w + dx, y + h, x + dx, y + h].map(n => n * scale);
     });
     const base = board.map(row => row.map(n => n * scale)), tree = trial % 2 === 0;
-    for (const op of ["Difference", "Intersection"] as const)
+    for (const op of ["Difference", "Intersection", "Union"] as const)
       assert.deepEqual(execute(fast, base, cuts, tree, op), execute(stock, base, cuts, tree, op), op + " case " + trial);
   }
 });

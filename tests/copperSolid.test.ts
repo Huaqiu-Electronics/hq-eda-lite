@@ -47,15 +47,19 @@ for (const key of ["ad_npth", "kicad_ab12", "native_npth"]) test(`${key}: NPTH k
       UPDATE component_pin SET layer_to_id=1, is_mechanical=${key === "kicad_ab12" ? 1 : 0};`);
     const id = String(db.prepare("SELECT CAST(id AS TEXT) id FROM copper_pour").get()!.id);
     const input = prepareCopperInput(db, id);
-    assert.equal(input.mechanicalHoles.length, 1);
+    // 两个实例虽然引用同一焊盘栈，但位置不同；各自只提交一次物理孔。
+    const holeSources = (value: typeof input) => value.mechanicalHoles.map(({ source, x, y }) => [source, x, y]);
+    const expectedHoles = [["pin", 15000000, -4000000], ["via", 15000000, -9000000]];
+    assert.deepEqual(holeSources(input), expectedHoles);
     assert.equal(input.padObstacles.length, 1);
     assert.equal(input.padObstacles[0].holeDbu, 0);
     assert.equal(input.padObstacles[0].drill, undefined);
     assert.ok(previewSolidCopper(db, id).islands.length > 0);
     db.exec("UPDATE component_pin SET net_id=1");
     const same = prepareCopperInput(db, id);
-    assert.equal(same.mechanicalHoles.length, 1);
+    assert.deepEqual(holeSources(same), expectedHoles);
     assert.equal(same.padObstacles.length + same.padAnchors.length, 0);
+    assert.equal(same.viaObstacles.length + same.viaAnchors.length, 0);
     db.exec("UPDATE component_pin SET net_id=2");
     const diameter = input.mechanicalHoles[0].w;
     db.prepare("UPDATE pad_geometry SET shape_class='circle', width_mm=?, height_mm=? WHERE layer_id=0")
@@ -65,7 +69,7 @@ for (const key of ["ad_npth", "kicad_ab12", "native_npth"]) test(`${key}: NPTH k
     assert.equal(prepareCopperInput(db, id).padObstacles.length, 1);
     db.exec("UPDATE pad_geometry SET pad_use_type=0 WHERE layer_id=0");
     const noFlash = prepareCopperInput(db, id);
-    assert.equal(noFlash.mechanicalHoles.length, 1);
+    assert.deepEqual(holeSources(noFlash), expectedHoles);
     assert.equal(noFlash.padObstacles.length, 0);
   } finally { db.close(); }
 });
@@ -148,7 +152,7 @@ test("V5 compact BASE rings produce the same solid copper as line segments", () 
   }
 });
 
-test("V5-aligned input skips a zero-length track without failing repour", async () => {
+test("V5-aligned input accepts a positive-width zero-length track during repour", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lite-copper-worker-failure-"));
   const file = path.join(dir, "board.hqpcbx");
   fs.copyFileSync("samples/copper_solid_compare.hqpcbx", file);
@@ -314,6 +318,31 @@ test("repour command writes ACTUAL to the draft, supports undo and saves a reope
     const batch = await post(route, { scope: "all" });
     assert.equal(batch.status, 200, JSON.stringify(batch.result));
     assert.equal(batch.result.completed, 2);
+    const cornerTarget = { pourId: created.result.pourId };
+    const lower = await post(createRoute, { layer: 1, netId: "0", outline: shape, minCopperSideMm: 0.25 });
+    assert.equal(lower.status, 200, JSON.stringify(lower.result));
+    const local = await post(route, { ...cornerTarget, minCopperSideMm: 0.5 });
+    assert.equal(local.status, 200, JSON.stringify(local.result));
+    assert.equal(local.result.pourId, cornerTarget.pourId);
+    assert.equal(local.result.completed, 2);
+    assert.deepEqual(local.result.related, [lower.result.pourId]);
+    const floor = (pourId: string) => sessions.documents.readDatabase(file, db => JSON.parse(String(db.prepare(
+      "SELECT raw_geom_json FROM copper_pour WHERE id=?").get(pourId)?.raw_geom_json)).fill_options.min_copper_area);
+    assert.equal(floor(cornerTarget.pourId), 250000000000);
+    assert.equal(floor(lower.result.pourId), 62500000000);
+    assert.equal((await post(`/api/session/${session}/undo`)).status, 200);
+    assert.equal(floor(cornerTarget.pourId), undefined);
+    assert.equal(floor(lower.result.pourId), 62500000000);
+    assert.equal((await post(`/api/session/${session}/undo`)).status, 200);
+    assert.equal(countActual(), 2);
+    assert.equal((await post(route, { ...cornerTarget, smooth_mode: "fillet", smooth_radius_mm: 0 })).status, 409);
+    const smoothed = await post(route, { ...cornerTarget, smooth_mode: "chamfer", smooth_radius_mm: 0.4, sharp_radius_mm: 0.1 });
+    assert.equal(smoothed.status, 200, JSON.stringify(smoothed.result));
+    const savedOptions = sessions.documents.readDatabase(file, db => JSON.parse(String(db.prepare(
+      "SELECT raw_geom_json FROM copper_pour WHERE id=?").get(cornerTarget.pourId)?.raw_geom_json)).fill_options);
+    assert.equal(savedOptions.smooth_mode, "chamfer");
+    assert.equal(savedOptions.smooth_radius_mm, 0.4);
+    assert.equal(savedOptions.sharp_radius_mm, 0.1);
     // SQL 重铺与点列编辑交替执行时，草稿不能重复插入已发布的对象节点。
     const line = await post(`/api/pcb/line?session=${session}`, {
       layerId: 1, points: [[1, -1], [2, -1], [2, -2]],

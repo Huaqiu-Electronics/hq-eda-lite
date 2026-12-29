@@ -7,9 +7,11 @@ import { CurveMath } from "../../geometry/curveMath";
 import { LocalMaterial } from "../../geometry/localMaterial";
 import { trimAltiumNecks } from "./altiumNecks";
 import { startDifference } from "./parallelDifference";
+import { roundSharp } from "./corners";
 
 /** 同次计算固定准备域；几何同步只读借用，不保存上轮恢复后的铜作为输入。 */
 export type OrdinaryDomain = {
+  sharpRadius?: number; nominalIsolation?: CurveSet;
   safe: CurveSet; eroded: CurveSet; blockers: CurveSet; openedBlockers: CurveSet;
   thermalOpenings: CurveSet; narrowSource: CurveSet; radius: number; guard: number;
   neckAnchors?: CurveSet;
@@ -69,6 +71,12 @@ export class OrdinaryCopper {
     const additions = objects.map(source => {
       const object = structuredClone(source), gap = object.clearance + this.fixed.guard;
       // 同一来源三种半径独立展开，仅复用偏移前的规范化输入。
+      if (object.trackPath) {
+        const path = object.trackPath;
+        const grow = (delta: number) => this.clip.strokePath(path, path.halfWidth + delta);
+        return { object, physical: grow(object.clearance), blocked: grow(gap),
+          opened: this.fixed.radius ? grow(gap + this.fixed.radius) : [] };
+      }
       return this.clip.withOffsetSource(object.body, () => ({ object, physical: this.clip.primitiveOffset(object.body, object.clearance),
         blocked: this.clip.primitiveOffset(object.body, gap),
         opened: this.fixed.radius ? this.clip.primitiveOffset(object.body, gap + this.fixed.radius) : [] }));
@@ -98,6 +106,18 @@ export class OrdinaryCopper {
   }
 
   private readonly local = new LocalMaterial();
+  /** 混合区的走线延后到盘/过孔预筛之后。只有整个走线窗口连同恢复半径和
+   * 整数余量均被内缩域的障碍覆盖，恢复后的普通铜才不可能碰到走线。
+   * 复用 viaEnvelope 的固定索引，新增避让只查本轮账本。不裁切障碍环或孔。 */
+  coveredTrack(object: CopperContact): boolean {
+    const d = this.fixed;
+    if (!d.radius || d.narrowSource.length || d.sharpRadius || !object.body.length) return false;
+    const windows = this.window(object, d.radius + d.guard);
+    const cuts = this.local.near(d.openedBlockers, windows);
+    for (const source of this.sources) cuts.push(...this.local.near(source.opened, windows));
+    return cuts.length > 0 && !this.clip.run("difference", windows, cuts).length;
+  }
+
   private window(object: CopperContact, pad: number): CurveSet {
     const math = new CurveMath();
     return object.body.map(r => {
@@ -120,11 +140,11 @@ export class OrdinaryCopper {
     return this.measure("prepare_offset_ms", () => this.clip.growRegions(nearby, d.radius));
   }
 
-  /** 内部直连过孔仅作资格预筛。保留完整来源环，窗口覆盖间距、恢复和端部修剪。
-   * 恢复域用来排除本体接触，另用安全域裁界和修剪后的材料核实间距内确实有铜。 */
+  /** 直连盘和过孔的局部材料仅供预筛。保留完整来源环，窗口覆盖间距、恢复和端部修剪。
+   * 非零开运算半径下热隔离已包含在 openedBlockers，名义隔离仍由调用方在扫描前扣除。 */
   viaEnvelope(objects: Set<CopperContact>) {
     const d = this.fixed;
-    if (!d.radius || d.narrowSource.length || this.sources.length || d.thermalOpenings.length)
+    if (!d.radius || d.narrowSource.length || this.sources.length)
       throw new Error("copper.invalid_via_envelope");
     const windows = [...objects].flatMap(o => this.window(o, o.baseClearance! + d.guard + 5 * d.radius));
     const near = (set: CurveSet) => this.local.near(set, windows);
@@ -135,7 +155,7 @@ export class OrdinaryCopper {
     const copper = this.measure("prepare_via_ms", () => {
       const safe = this.clip.run("difference", near(d.safe), near(d.blockers));
       const allowed = this.clip.run("intersection", restored, safe);
-      return d.neckAnchors ? trimAltiumNecks(this.clip, nearby, allowed, d.radius, d.neckAnchors) : allowed;
+      return d.neckAnchors ? trimAltiumNecks(this.clip, nearby, allowed, d.radius, d.neckAnchors, d.meetsArea) : allowed;
     });
     return { restored, copper };
   }
@@ -211,7 +231,14 @@ export class OrdinaryCopper {
   physical(): CurveSet { return this.sources.flatMap(source => source.physical); }
 
   /** 分量资格材料不直接发布；最终从完整原始来源独立物化，不重复执行迁移期几何对照。 */
-  publish(helpers?: Int32Array): CurveSet { return this.material(true, helpers); }
+  publish(helpers?: Int32Array): CurveSet {
+    const material = this.material(true, helpers);
+    const d = this.fixed;
+    if (!d.sharpRadius || !material.length) return material;
+    // 每轮直连审核前独立从普通铜造型；不能用上一轮圆角结果重建避让。
+    return this.measure("sharp_ms", () => roundSharp(this.clip, material, d.sharpRadius, d.safe,
+      [...d.blockers, ...this.sources.flatMap(s => s.blocked), ...(d.nominalIsolation ?? [])]));
+  }
 
   /** 统计只说明实际工作量，不参与接受几何。 */
   report() { return { updated: this.safeParts.updates + this.erodedParts.updates,

@@ -800,6 +800,11 @@ function zoneSettings(row, filled) {
   const connection = ["yes", "no", "thru_hole_only"].includes(connect[1]) ? " " + connect[1] : "";
   const fillTokens = ["thermal_gap", "thermal_bridge_width"].map(key =>
     "(" + key + " " + value(fill, key, 0.2) + ")");
+  const options = settings.fill_options_json ? json(settings.fill_options_json) : settings.fill_options || settings;
+  const smoothing = options.smooth_mode ?? entry(fill, "smoothing")?.[1];
+  const radius = number(options.smooth_radius_mm, value(fill, "radius", 0));
+  if ((smoothing === "fillet" || smoothing === "chamfer") && radius > 0)
+    fillTokens.push("(smoothing " + smoothing + ")", "(radius " + radius + ")");
   for (const key of ["hatch_thickness", "hatch_gap", "hatch_orientation", "hatch_smoothing_level", "hatch_smoothing_value"]) {
     if (entry(fill, key)) fillTokens.push("(" + key + " " + value(fill, key, 0) + ")");
   }

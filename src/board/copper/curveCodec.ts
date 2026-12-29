@@ -59,7 +59,14 @@ export class CopperCurveCodec {
         const material = kind === "altium_region" ? clip.run("union", [{ outer: ring, holes: [] }]) : clip.positiveOutline(ring);
         if (!material.length) throw error;
         // 交点取整可能令极小回折岛反向。按 PolyTree 岛孔角色规范方向，再做完整整数拓扑检查。
-        return checkEngineeringOutput(new RegionCheck().normalize(material));
+        // PolyTree 可能把点接触的孔和外环输出为一条路径。保留共端点，
+        // 仅按树中角色统一绕向，交叉、重叠和孔归属由整数输出校验判定。
+        const orient = (path: CurveRing, outer: boolean) =>
+          (this.math.area(path) > 0) === outer ? path : this.math.reverseRing(path);
+        const checked = checkEngineeringOutput(material.map(({ outer, holes }) => ({
+          outer: orient(outer, true), holes: holes.map(hole => orient(hole, false)),
+        })));
+        return checked.map(region => ({ ...region, altiumClipped: true }));
       }
     });
   }

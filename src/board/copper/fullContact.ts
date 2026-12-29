@@ -7,6 +7,13 @@ import { ClipRegionBool } from "../../geometry/clipRegionBool";
 import type { CurvePoint, CurveSet } from "../../geometry/curveTypes";
 import type { CopperContact } from "./planObjects";
 
+function trackEnds(object: CopperContact): CurvePoint[] {
+  const edges = object.trackPath?.edges;
+  return edges?.length ? [edges[0].a, edges.at(-1)!.b] : ["1", "2"].map(suffix => ({
+    x: Number(object.source[`x${suffix}_mm`]), y: Number(object.source[`y${suffix}_mm`]),
+  }));
+}
+
 /** V5 PilotContact 的单次命令资格账本；拒绝集合只增不减，不让新热桥证明 Full。 */
 export class FullContact {
   readonly denied: CopperContact[] = [];
@@ -30,8 +37,7 @@ export class FullContact {
   private readonly scopes: ContactScopes;
   /** 同网走线仅在两个真实铜形都严格包含原始中心线端点时提前证明正面积接触。 */
   private trackProof(object: CopperContact, material: CurveSet, blockers?: CurveSet): boolean {
-    for (const suffix of ["1", "2"]) {
-      const point = { x: Number(object.source[`x${suffix}_mm`]), y: Number(object.source[`y${suffix}_mm`]) };
+    for (const point of trackEnds(object)) {
       if (![point.x, point.y].every(Number.isSafeInteger)) continue;
       // 边界点、孔内点及未命中只能进入完整求交，不能直接判为失连。
       if (this.material.state(material, point) === 1 && this.material.state(object.body, point) === 1 &&
@@ -72,8 +78,7 @@ export class FullContact {
     const ends = new Map<string, CopperContact[]>();
     for (const o of this.objects) {
       if (o.kind !== "track" || o.net <= 0 || o.connection.pattern !== "full") continue;
-      for (const suffix of ["1", "2"]) {
-        const x = Number(o.source[`x${suffix}_mm`]), y = Number(o.source[`y${suffix}_mm`]);
+      for (const { x, y } of trackEnds(o)) {
         if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y) || this.material.state(holes, { x, y }) !== 1) continue;
         const key = `${o.layer}:${o.net}:${x}:${y}`;
         const list = ends.get(key) ?? [];
@@ -84,7 +89,8 @@ export class FullContact {
     for (const list of ends.values()) {
       if (list.length !== 2) continue;
       const [a, b] = list;
-      if (a === b || Number(a.source.segment_type) !== 1 || Number(b.source.segment_type) !== 1 ||
+      if (a === b || (a.segmentIds?.length ?? 1) !== 1 || (b.segmentIds?.length ?? 1) !== 1 ||
+          Number(a.source.segment_type) !== 1 || Number(b.source.segment_type) !== 1 ||
           !(Number(a.source.width_dbu) > 0) || Number(a.source.width_dbu) !== Number(b.source.width_dbu)) continue;
       this.joints.set(a, [...(this.joints.get(a) ?? []), b]);
       this.joints.set(b, [...(this.joints.get(b) ?? []), a]);
@@ -167,17 +173,21 @@ export class FullContact {
       entry = { body: this.clip.contactPolygon(object.body) };
       this.proofs.set(object, entry);
     }
+    // 长斜边的包围盒会覆盖许多远离实际边界的点。预筛按整数点到线段的
+    // 精确距离排除边界，6 DBU 圆覆盖原来的 ±4 DBU 方框。独立审核保持原判据。
     const inside = (set: CurveSet, p: CurvePoint) =>
-      this.material.state(set, p) === 1 && !this.material.edges(set, {
+      this.material.state(set, p) === 1 && (independent ? !this.material.edges(set, {
         minX: p.x - 4, maxX: p.x + 4, minY: p.y - 4, maxY: p.y + 4,
-      }).length;
+      }).length : !this.circleTouches(set, p, 6));
     if (!independent && entry.point && inside(material, entry.point)) return true;
     const center = object.center!;
-    for (const { outer } of entry.body) {
-      const step = Math.max(1, Math.ceil(outer.length / 16));
+    // 浅交叠可能只落在外缘。第二轮仅增加证明点，未命中仍须做完整求交。
+    for (const inset of independent ? [16] : [16, 256]) for (const { outer } of entry.body) {
+      const step = Math.max(1, Math.ceil(outer.length / (inset === 16 ? 16 : 64)));
       for (let i = 0; i < outer.length; i += step) {
         const a = outer[i].a;
-        const p = { x: Math.round((15 * a.x + center.x) / 16), y: Math.round((15 * a.y + center.y) / 16) };
+        const p = { x: Math.round(((inset - 1) * a.x + center.x) / inset),
+          y: Math.round(((inset - 1) * a.y + center.y) / inset) };
         if (inside(entry.body, p) && inside(material, p)) {
           entry.point = p;
           return true;
@@ -227,6 +237,32 @@ export class FullContact {
     }
     this.calls.envelope_candidates = (this.calls.envelope_candidates ?? 0) + pending.size;
     return pending;
+  }
+
+  private deny(object: CopperContact, gap: number) {
+    this.active.add(object);
+    // V5 失连走线造型和空隙各消费一次附加值，焊盘/过孔使用完整造型间距。
+    const denied = object.kind === "track" ? { ...object, clearance: object.clearance * 2 - gap } : object;
+    this.denied.push(denied);
+    return denied;
+  }
+
+  /** 只提前处理有完整覆盖证明的候选。挖空中的接续段必须在真实铜面上检查相邻段。 */
+  rejectCoveredTracks(pending: Set<CopperContact>, covered: (track: CopperContact) => boolean) {
+    const added: CopperContact[] = [];
+    for (const track of pending) {
+      if (track.kind !== "track" || track.connection.pattern !== "full" || !track.clearance ||
+          this.active.has(track) || this.joints.has(track)) continue;
+      const gap = track.baseClearance;
+      if (gap === undefined || !Number.isSafeInteger(gap) || gap < 0 || gap > track.clearance) continue;
+      this.scanned++;
+      if (covered(track)) added.push(this.deny(track, gap));
+    }
+    if (added.length) {
+      this.rounds++;
+      this.calls.covered_tracks = added.length;
+    }
+    return added;
   }
 
   /** 比较完整材料变化后复查依赖对象；audit 强制全量，用于最终发布门禁和对照验证。 */
@@ -290,10 +326,7 @@ export class FullContact {
       }
       // 候选发布失败只返回首个失连对象，不改变拒绝集合和增量材料快照。
       if (audit === "probe") return [object];
-      this.active.add(object);
-      // V5 失连走线造型和空隙各消费一次附加值，焊盘/过孔使用完整造型间距。
-      const denied = object.kind === "track" ? { ...object, clearance: object.clearance * 2 - gap } : object;
-      this.denied.push(denied); added.push(denied);
+      added.push(this.deny(object, gap));
     }
     if (added.length) this.rounds++;
     return added;

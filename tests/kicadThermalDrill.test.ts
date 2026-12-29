@@ -72,7 +72,8 @@ test("孔侵入过深时不接受不足最小铜宽的桥", async t => {
 
 test("无 KiCad 来源的铜区仍按原生盘边搭接方式生成", async t => {
   const { plan, copper } = await preview(t, 4.47, true);
-  assert.ok(!plan.obstacles.some(o => o.mechanical));
+  // 来源只控制热桥搭接方式；机械孔在原生铜区也必须避让。
+  assert.deepEqual(plan.obstacles.filter(o => o.mechanical).map(o => o.clearance), [200000, 200000]);
   assert.ok(!plan.thermals?.some(p => p.kicadDrill));
   assert.ok(!copper(10.6, 6.4) && copper(10.8, 6.6));
 });

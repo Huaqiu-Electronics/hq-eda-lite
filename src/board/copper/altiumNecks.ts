@@ -13,9 +13,12 @@ function ends(ring: CurveRing, radius: number) {
   const corners: number[] = [];
   const tangent = (i: number) => math.tangent(ring[(i + n) % n], 0);
   const turn = (i: number) => math.cross(tangent(i - 1), tangent(i));
+  if (!n) return [];
+  let previous = tangent(-1);
   for (let i = 0; i < n; i++) {
-    const a = tangent(i - 1), b = tangent(i);
-    if (math.cross(a, b) > 0 && dot(a, b) < Math.SQRT1_2) corners.push(i);
+    const b = tangent(i);
+    if (math.cross(previous, b) > 0 && dot(previous, b) < Math.SQRT1_2) corners.push(i);
+    previous = b;
   }
   const result: { center: CurvePoint; normal: CurvePoint; depth: number }[] = [];
   for (let k = 0; k < corners.length; k++) {
@@ -63,27 +66,40 @@ export function trimAltiumNecks(clip: ClipRegionBool, eroded: CurveSet, copper: 
   // 截面只允许穿过同一端部的两条边。旁边的铜岛、孔或通道触及其余三边时放弃该处。
   const index = new BoxIndex(cuts.map(c => c.box));
   const limit = 2 * radius;
-  for (const region of copper) for (const ring of [region.outer, ...region.holes]) for (const edge of ring) {
-    for (const id of index.query(math.box(edge))) {
-      const cut = cuts[id];
-      if (cut.blocked) continue;
-      const { x, y, center, depth } = cut;
-      const a = math.sub(edge.a, center), b = math.sub(edge.b, center);
-      const u = x * a.x + y * a.y, v = x * b.x + y * b.y;
-      const s = x * a.y - y * a.x, t = x * b.y - y * b.x;
-      if (Math.max(u, v) < depth || Math.min(u, v) > limit ||
-          Math.min(s, t) > limit || Math.max(s, t) < -limit) continue;
-      if (cut.boundary && cut.boundary !== ring) { cut.blocked = true; continue; }
-      cut.boundary = ring;
-      cut.owner = region;
-      const crosses = (u >= depth) !== (v >= depth);
-      if (crosses) {
-        const at = s + (t - s) * (depth - u) / (v - u);
-        if (Math.abs(at) >= limit - 1) { cut.blocked = true; continue; }
-        cut.crossings++;
+  const inspect = (cut: typeof cuts[number], region: CurveSet[number], ring: CurveRing, edge: CurveRing[number]) => {
+    const { x, y, center, depth } = cut;
+    const a = math.sub(edge.a, center), b = math.sub(edge.b, center);
+    const u = x * a.x + y * a.y, v = x * b.x + y * b.y;
+    const s = x * a.y - y * a.x, t = x * b.y - y * b.x;
+    if (Math.max(u, v) < depth || Math.min(u, v) > limit ||
+        Math.min(s, t) > limit || Math.max(s, t) < -limit) return;
+    if (cut.boundary && cut.boundary !== ring) { cut.blocked = true; return; }
+    cut.boundary = ring;
+    cut.owner = region;
+    const crosses = (u >= depth) !== (v >= depth);
+    if (crosses) {
+      const at = s + (t - s) * (depth - u) / (v - u);
+      if (Math.abs(at) >= limit - 1) { cut.blocked = true; return; }
+      cut.crossings++;
+    }
+    if (Math.max(u, v) >= limit - 1 || u >= depth && Math.abs(s) >= limit - 1 ||
+        v >= depth && Math.abs(t) >= limit - 1) cut.blocked = true;
+  };
+  // 恢复后的圆角由很多相邻短边组成。先按连续边的闭包围盒查一次，
+  // 命中后仍逐边复核。长边跨过密集区时退回单边查询，避免候选数放大。
+  for (const region of copper) for (const ring of [region.outer, ...region.holes]) {
+    for (let first = 0; first < ring.length; first += 16) {
+      const end = Math.min(first + 16, ring.length);
+      const bounds = math.ringBox(ring.slice(first, end));
+      const hits = index.query(bounds);
+      if (!hits.length) continue;
+      for (let i = first; i < end; i++) {
+        const edge = ring[i], box = math.box(edge);
+        for (const id of hits.length > 8 ? index.query(box) : hits) {
+          const cut = cuts[id];
+          if (!cut.blocked && math.overlap(box, cut.box)) inspect(cut, region, ring, edge);
+        }
       }
-      if (Math.max(u, v) >= limit - 1 || u >= depth && Math.abs(s) >= limit - 1 ||
-          v >= depth && Math.abs(t) >= limit - 1) cut.blocked = true;
     }
   }
   // 只裁剪命中的原岛。若多个相邻尖端同时收尾会断开通道、消灭整岛或改变孔数，保留原恢复结果。

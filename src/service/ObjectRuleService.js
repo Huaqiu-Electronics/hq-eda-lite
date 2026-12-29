@@ -433,14 +433,19 @@ class ObjectRuleService {
       const local = this.getSpaceRuleOfNet(id, sql);
       // 差分对与电源、另一差分对的缺省值由对象对决定，不能再混入差分对到单线的缺省值。
       if (local.type !== SpaceRuleType.eDefault) names.add(local.ruleName);
-      const net = this._constraints.getNetRecordPoOfNet(id, sql);
-      const cls = toStr(net.netclass);
-      const inherited = explicitRule(net.diffnetspace) ||
-        (cls && explicitRule(this._constraints.getNetClassRecordPoOfName(cls, sql).diffnetspace)) ||
-        this._designRule.getSpacingDefault(sql);
+      const inherited = this.getInheritedCopperSpaceRule(id, sql);
       if (inherited) names.add(inherited);
     }
     return [...names].filter(Boolean);
+  }
+
+  /** V5 异网单侧下限按网络、网类、工程默认依次继承。 */
+  getInheritedCopperSpaceRule(id, sql) {
+    const net = this._constraints.getNetRecordPoOfNet(id, sql);
+    const cls = toStr(net.netclass);
+    return explicitRule(net.diffnetspace) ||
+      (cls && explicitRule(this._constraints.getNetClassRecordPoOfName(cls, sql).diffnetspace)) ||
+      this._designRule.getSpacingDefault(sql);
   }
 
   /**

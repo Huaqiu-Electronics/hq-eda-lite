@@ -1,4 +1,5 @@
 import { CurveMath } from "./curveMath";
+import { signedDoubleArea } from "./engineeringOutput";
 import type { CurveEdge, CurvePoint, CurveSet } from "./curveTypes";
 import { ENGINEERING_ERROR_DBU, engineeringArcCount, engineeringRound } from "./engineeringPrecision";
 
@@ -43,8 +44,21 @@ export class StraightStroke {
   }
 }
 
-/** V5 EngStroke 单段 Round 走线：先解析扩宽，再离散外/内边界与圆帽。 */
+/** 纯值中心线与原端帽；扩张量不改变端帽类别。 */
+export type StrokePath = {
+  edges: CurveEdge[];
+  halfWidth: number;
+  closed: boolean;
+  startCap: "round" | "butt";
+  endCap: "round" | "butt";
+};
+
 export function engineeringStroke(edge: CurveEdge, width: number, error = ENGINEERING_ERROR_DBU): CurveSet {
+  return engineeringPathStroke({ edges: [edge], halfWidth: width, closed: false, startCap: "round", endCap: "round" }, width, error);
+}
+
+/** V5 EngStroke：解析扩宽段带、圆接头及独立端帽，然后一次求并。 */
+export function engineeringPathStroke(path: StrokePath, width: number, error = ENGINEERING_ERROR_DBU): CurveSet {
   const math = new CurveMath(), parts: CurveSet = [];
   const trace = (center: CurvePoint, radius: number, angle: number, sweep: number, outside: boolean) => {
     const count = engineeringArcCount(radius, sweep, error);
@@ -60,26 +74,52 @@ export function engineeringStroke(edge: CurveEdge, width: number, error = ENGINE
     if (unique.length > 1 && unique[0].x === unique.at(-1)!.x && unique[0].y === unique.at(-1)!.y) unique.pop();
     if (unique.length < 3) return;
     const outer = math.lines(unique);
-    const area = outer.reduce((sum, { a, b }) => sum + BigInt(a.x) * BigInt(b.y) - BigInt(a.y) * BigInt(b.x), 0n);
+    const area = signedDoubleArea(outer);
     if (area) parts.push({ outer: area > 0n ? outer : math.reverseRing(outer), holes: [] });
   };
-  if (!edge.center) {
-    const dx = edge.b.x - edge.a.x, dy = edge.b.y - edge.a.y, length = Math.hypot(dx, dy);
+  const line = (a: CurvePoint, b: CurvePoint, radius: number) => {
+    const dx = b.x - a.x, dy = b.y - a.y, length = Math.hypot(dx, dy);
     if (!(length > 0)) throw new Error("copper.native_track_zero");
-    const nx = -dy / length * width, ny = dx / length * width;
-    polygon([{ x: edge.a.x + nx, y: edge.a.y + ny }, { x: edge.b.x + nx, y: edge.b.y + ny },
-      { x: edge.b.x - nx, y: edge.b.y - ny }, { x: edge.a.x - nx, y: edge.a.y - ny }]
+    const x = -dy / length, y = dx / length, nx = x * radius, ny = y * radius;
+    polygon([{ x: a.x + nx, y: a.y + ny }, { x: b.x + nx, y: b.y + ny },
+      { x: b.x - nx, y: b.y - ny }, { x: a.x - nx, y: a.y - ny }]
       .map(p => ({ x: engineeringRound(p.x), y: engineeringRound(p.y) })));
-  } else {
-    const radius = edge.radius, sweep = math.sweep(edge);
-    const start = Math.atan2(edge.a.y - edge.center.y, edge.a.x - edge.center.x);
-    const outer = trace(edge.center, radius + width, start, sweep, true);
-    if (radius > width) outer.push(...trace(edge.center, radius - width, start + sweep, -sweep, false));
-    else outer.push({ x: engineeringRound(edge.center.x), y: engineeringRound(edge.center.y) });
-    polygon(outer);
-    if (width > radius) polygon([...trace(edge.center, width - radius, start + Math.PI, sweep, true),
-      { x: engineeringRound(edge.center.x), y: engineeringRound(edge.center.y) }]);
+    return { x, y };
+  };
+  const disk = (point: CurvePoint, radius: number) => {
+    if (radius > 0) polygon(trace(point, radius, 0, 2 * Math.PI, true));
+  };
+  const cap = (end: CurvePoint, normal: CurvePoint, kind: StrokePath["startCap"]) => {
+    if (kind === "round") return disk(end, width);
+    const delta = width - path.halfWidth;
+    if (!delta) return;
+    // 原平头端面的 Minkowski 和：纵向只增加 delta，端角也只使用 delta 半径。
+    const x = normal.x * path.halfWidth, y = normal.y * path.halfWidth;
+    const a = { x: end.x + x, y: end.y + y }, b = { x: end.x - x, y: end.y - y };
+    line(a, b, delta);
+    disk(a, delta);
+    disk(b, delta);
+  };
+  for (const [i, edge] of path.edges.entries()) {
+    let head: CurvePoint, tail: CurvePoint;
+    if (!edge.center) {
+      head = tail = line(edge.a, edge.b, width);
+    } else {
+      const radius = edge.radius!, sweep = math.sweep(edge);
+      const start = Math.atan2(edge.a.y - edge.center.y, edge.a.x - edge.center.x);
+      const end = Math.atan2(edge.b.y - edge.center.y, edge.b.x - edge.center.x);
+      head = { x: Math.cos(start), y: Math.sin(start) };
+      tail = { x: Math.cos(end), y: Math.sin(end) };
+      const outer = trace(edge.center, radius + width, start, sweep, true);
+      if (radius > width) outer.push(...trace(edge.center, radius - width, start + sweep, -sweep, false));
+      else outer.push({ x: engineeringRound(edge.center.x), y: engineeringRound(edge.center.y) });
+      polygon(outer);
+      if (width > radius) polygon([...trace(edge.center, width - radius, start + Math.PI, sweep, true),
+        { x: engineeringRound(edge.center.x), y: engineeringRound(edge.center.y) }]);
+    }
+    if (i > 0 || path.closed) disk(edge.a, width);
+    else cap(edge.a, head, path.startCap);
+    if (!path.closed && i === path.edges.length - 1) cap(edge.b, tail, path.endCap);
   }
-  for (const end of [edge.a, edge.b]) polygon(trace(end, width, 0, 2 * Math.PI, true));
   return parts;
 }
