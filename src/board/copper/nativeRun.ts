@@ -476,10 +476,21 @@ export class CopperNativeRun {
     const initialize_ms = performance.now() - init;
     let candidates: Set<CopperContact> | undefined;
     const prepareEnvelope = () => ordinary.trackEnvelope((base, cuts) => candidates = full.candidates(base, cuts, tracksOnly));
-    // 大面积直连层没有区外焊盘时，原预筛为空。仅对少量内部候选进行局部试算。
-    // 命中后把避让加入首次完整求差。没有把握时按原流程先完整发布再审核。
+    // 混合直连的大铜区只预筛盘和过孔。走线需要相邻段的连接证据，留到完整审核。
+    const mixed = !padPrefilter && !envelope && !tracksOnly && canUseEnvelope &&
+      blockers.length >= 2000 && contacts.length >= 64;
     const external = padPrefilter ? full.externalPads() : [];
     let internal: CurveSet | undefined;
+    if (mixed) {
+      const pending = new Set([...full.candidates(erodedBase, openedBlockers, false)]
+        .filter(o => o.kind !== "track" && o.center && Number.isSafeInteger(o.baseClearance) &&
+          o.baseClearance! >= 0 && o.baseClearance! <= o.clearance));
+      if (pending.size) {
+        candidates = pending;
+        internal = ordinary.viaEnvelope(pending).copper;
+      }
+    }
+    // 纯焊盘层没有区外焊盘时，仅对少量内部过孔进行局部试算。
     if (padPrefilter && !external.length && blockers.length >= 1500) {
       const pending = full.candidates(erodedBase, openedBlockers, false);
       if (pending.size && pending.size <= 64 && [...pending].every(o => o.kind === "via" &&
@@ -489,7 +500,7 @@ export class CopperNativeRun {
         if (verified?.size) { candidates = verified; internal = copper; }
       }
     }
-    const padTrial = padPrefilter && (contacts.length >= 64 || external.length > 0 || !!internal);
+    const padTrial = !!internal || (padPrefilter && (contacts.length >= 64 || external.length > 0));
     current = padTrial ? internal ?? ordinary.externalEnvelope(external) :
       tracksOnly || envelope ? prepareEnvelope() : seedRings ? ordinary.material() : ordinary.publish(plan.helpers);
     stamp("opening_ms");
@@ -520,7 +531,7 @@ export class CopperNativeRun {
         break;
       }
       fullStages.scan_ms += scanned - scan;
-      if (incremental && internal) full.calls.local_via_rejections = missing.length;
+      if (incremental && internal && !mixed) full.calls.local_via_rejections = missing.length;
       if (full.rounds > contacts.length) throw new Error("copper.full_audit_nonconvergent");
       let changed = false;
       if (missing.length) {

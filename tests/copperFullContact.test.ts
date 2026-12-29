@@ -74,6 +74,25 @@ test("interior via prefilter needs both separation from the restored plane and s
   assert.equal(full.rounds, 0);
 });
 
+test("mixed full contacts defer tracks and publish the same dense copper once", () => {
+  const target = via("target", 5000000, 200000, 200000);
+  const track: CopperContact = { ...via("track", 8000000), kind: "track",
+    body: rect(7900000, 4900000, 400000, 200000),
+    source: { x1_mm: 8000000, y1_mm: 5000000, x2_mm: 8200000, y2_mm: 5000000 } };
+  const plan = { base, board: [], tracks: [], minWidth: 100000,
+    obstacles: [{ curves: rect(4700000, 4700000, 600000, 600000), clearance: 10000 },
+      ...Array.from({ length: 2000 }, (_, i) => ({
+        curves: rect(200000 + (i % 50) * 50000, 200000 + Math.floor(i / 50) * 50000, 10000, 10000), clearance: 0,
+      }))] };
+  const reference = new CopperNativeRun().run({ ...plan, contacts: [target, track] });
+  const dense = new CopperNativeRun().run({ ...plan, contacts: [target, track,
+    ...Array.from({ length: 62 }, (_, i) => via(String(i), 7000000))] });
+  assert.equal(reference.report.full_predicate_calls.publications, 2);
+  assert.equal(dense.report.full_predicate_calls.publications, 1);
+  assert.equal(dense.report.full_contact_rejected, reference.report.full_contact_rejected);
+  assert.deepEqual(dense.curves, reference.curves);
+});
+
 test("dense internal via prefilter publishes once with the same rejection and copper as a full rebuild", () => {
   const target = via("target", 5000000, 200000, 200000);
   const shared = via("shared", 8000000);

@@ -64,6 +64,13 @@ test("indexed clipping preserves PolyTree order, direct holes and islands inside
   assert.equal(clip.profile.polytree_fallbacks, 1);
 });
 
+test("indexed nesting handles colliding low bits and exact large areas", () => {
+  const s = 2 ** 32;
+  const outer = math.lines([{ x: 0, y: 0 }, { x: s, y: 0 }, { x: 0, y: s }]);
+  const hole = math.lines([{ x: 1, y: 1 }, { x: 1, y: 2 }, { x: 2, y: 1 }]);
+  assert.deepEqual(nestClipperPaths([outer, hole]), [{ outer, holes: [hole] }]);
+});
+
 test("indexed nesting rejects ambiguous parentage and shared vertices", () => {
   const outer = math.lines([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 0, y: 100 }]);
   const hole = math.lines([{ x: 10, y: 10 }, { x: 10, y: 20 }, { x: 20, y: 10 }]);

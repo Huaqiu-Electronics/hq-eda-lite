@@ -55,23 +55,56 @@ function inside(ring: CurveRing, parent: CurveRing, query?: (y: number) => Curve
   return result;
 }
 
+function uniqueVertices(rings: CurveRing[]) {
+  const count = rings.reduce((n, ring) => n + ring.length, 0);
+  if (count > (1 << 23)) return false;
+  const capacity = 2 ** Math.ceil(Math.log2(Math.max(2, count * 2)));
+  const slots = new Array<Point | undefined>(capacity);
+  // 哈希只定位槽位，碰撞时比较完整 DBU 坐标。探测过长时回退原生树。
+  for (const ring of rings) for (const { a } of ring) {
+    let hash = Math.imul(a.x, 0x9e3779b1) ^ Math.imul(a.y, 0x85ebca77);
+    hash = Math.imul(hash ^ (hash >>> 16), 0x7feb352d);
+    let i = (hash ^ (hash >>> 15)) & (capacity - 1);
+    for (let probes = 0; slots[i]; probes++) {
+      if (probes >= 128 || same(slots[i]!, a)) return false;
+      i = (i + 1) & (capacity - 1);
+    }
+    slots[i] = a;
+  }
+  return true;
+}
+
+// 平移到首点后，小环通常可用精确整数完成累加。任一乘积或和越界则从头计算。
+function signedDoubleArea(ring: CurveRing) {
+  if (!ring.length) return 0n;
+  const origin = ring[0].a;
+  let sum = 0;
+  for (const { a, b } of ring) {
+    const p = (a.x - origin.x) * (b.y - origin.y);
+    const q = (a.y - origin.y) * (b.x - origin.x);
+    const term = p - q;
+    sum += term;
+    if (!Number.isSafeInteger(p) || !Number.isSafeInteger(q) ||
+        !Number.isSafeInteger(term) || !Number.isSafeInteger(sum)) {
+      let area = 0n;
+      for (const { a, b } of ring) area += BigInt(a.x) * BigInt(b.y) - BigInt(a.y) * BigInt(b.x);
+      return area;
+    }
+  }
+  return BigInt(sum);
+}
+
 /** 仅用于 Clipper64 ExecutePath 已裁剪的闭合直线环，不接受原始相交多边形。
  * 包围盒只筛选候选，整数绕数判定包含。无法唯一确定归属时交回 ExecutePoly。
  */
 export function nestClipperPaths(rings: CurveRing[]): CurveSet | undefined {
   // 相切或自接触可能涉及 Clipper 的分环归属。此时保留原生树的裁决。
-  const vertices = new Set<bigint>();
-  for (const ring of rings) for (const { a } of ring) {
-    const key = (BigInt(a.x) << 32n) + BigInt(a.y);
-    if (vertices.has(key)) return;
-    vertices.add(key);
-  }
+  if (!uniqueVertices(rings)) return;
   const math = new CurveMath();
   const boxes = rings.map(r => math.ringBox(r));
   const index = new BoxIndex(boxes);
   const nodes = rings.map(ring => {
-    let area = 0n;
-    for (const { a, b } of ring) area += BigInt(a.x) * BigInt(b.y) - BigInt(a.y) * BigInt(b.x);
+    const area = signedDoubleArea(ring);
     return { ring, hole: area < 0n, size: area < 0n ? -area : area, parent: -1, children: [] as number[],
       query: ring.length >= 512 ? rayEdges(ring) : undefined };
   });

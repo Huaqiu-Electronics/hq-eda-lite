@@ -120,11 +120,11 @@ export class OrdinaryCopper {
     return this.measure("prepare_offset_ms", () => this.clip.growRegions(nearby, d.radius));
   }
 
-  /** 内部直连过孔仅作资格预筛。保留完整来源环，窗口覆盖间距、恢复和端部修剪。
-   * 恢复域用来排除本体接触，另用安全域裁界和修剪后的材料核实间距内确实有铜。 */
+  /** 直连盘和过孔的局部材料仅供预筛。保留完整来源环，窗口覆盖间距、恢复和端部修剪。
+   * 非零开运算半径下热隔离已包含在 openedBlockers，名义隔离仍由调用方在扫描前扣除。 */
   viaEnvelope(objects: Set<CopperContact>) {
     const d = this.fixed;
-    if (!d.radius || d.narrowSource.length || this.sources.length || d.thermalOpenings.length)
+    if (!d.radius || d.narrowSource.length || this.sources.length)
       throw new Error("copper.invalid_via_envelope");
     const windows = [...objects].flatMap(o => this.window(o, o.baseClearance! + d.guard + 5 * d.radius));
     const near = (set: CurveSet) => this.local.near(set, windows);
@@ -135,7 +135,7 @@ export class OrdinaryCopper {
     const copper = this.measure("prepare_via_ms", () => {
       const safe = this.clip.run("difference", near(d.safe), near(d.blockers));
       const allowed = this.clip.run("intersection", restored, safe);
-      return d.neckAnchors ? trimAltiumNecks(this.clip, nearby, allowed, d.radius, d.neckAnchors) : allowed;
+      return d.neckAnchors ? trimAltiumNecks(this.clip, nearby, allowed, d.radius, d.neckAnchors, d.meetsArea) : allowed;
     });
     return { restored, copper };
   }
