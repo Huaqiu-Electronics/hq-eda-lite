@@ -218,7 +218,7 @@ function segmentsToRing(segments) {
     const x1 = num(s.x1);
     const y1 = num(s.y1);
     if (st !== 1 && num(s.radius) > 0) {
-      const pts = arcPoints(x1, y1, num(s.x2), num(s.y2), num(s.cx), num(s.cy), !!num(s.clockwise));
+      const pts = arcPoints(x1, y1, num(s.x2), num(s.y2), num(s.cx), num(s.cy), num(s.sweepAngleDeg ?? s.sweep_angle_deg) < 0);
       for (let i = 0; i < pts.length - 1; i++) ring.push(pts[i]);
     } else {
       ring.push({ x: x1, y: y1 });

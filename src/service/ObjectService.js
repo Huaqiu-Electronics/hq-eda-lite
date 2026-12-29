@@ -12,7 +12,6 @@
 
 "use strict";
 
-const { CopperRingCodec } = require("../board/copper/ringCodec");
 const { TableId } = require("../kicad/write/ids");
 
 /** @brief 复用写入器的表前缀，服务端只读副本不影响写入器。 */
@@ -168,45 +167,14 @@ function objectId2Kind(id) {
 
 /**
  * @param {string} [scope]
- * @param {boolean} [versioned]
  * @returns {string}
  */
-function copperRegionsSql(scope = "", versioned = true) {
-  const legacy =
-    "SELECT r.id,r.seq_no," +
-    (versioned ? "r.geometry_id" : "0 AS geometry_id") +
-    ",p.id AS pour_id FROM " +
-    scope +
-    "copper_pour_region r JOIN " +
-    scope +
-    "copper_pour p ON " +
-    "(r.id & 281474976710655)=(p.id & 281474976710655) WHERE p.is_filled=1";
-  if (!versioned) return "(" + legacy + ")";
-  const actual =
-    "SELECT r.id,r.seq_no,r.geometry_id,p.id AS pour_id FROM " +
-    scope +
-    "copper_pour_geometry g JOIN " +
-    scope +
-    "copper_pour p ON p.id=g.pour_id " +
-    "JOIN " +
-    scope +
-    "copper_pour_region r ON r.geometry_id=g.id " +
-    "WHERE g.geom_role='ACTUAL' AND g.fill_state=2 AND g.source_rev>0 " +
-    "AND g.source_rev=MAX(1,CASE WHEN json_valid(p.raw_geom_json) " +
-    "THEN COALESCE(CAST(json_extract(p.raw_geom_json,'$.last_fill_revision') AS INTEGER),1) " +
-    "ELSE 1 END)";
-  const guard =
-    " AND COALESCE(r.geometry_id,0)=0 AND NOT EXISTS(SELECT 1 FROM " +
-    scope +
-    "copper_pour_geometry g WHERE g.pour_id=" +
-    "CASE WHEN p.island_index>0 AND p.zone_row_id>0 THEN p.zone_row_id ELSE p.id END) " +
-    "AND NOT EXISTS(SELECT 1 FROM " +
-    scope +
-    "copper_pour owner WHERE owner.id=" +
-    "CASE WHEN p.island_index>0 AND p.zone_row_id>0 THEN p.zone_row_id ELSE p.id END " +
-    "AND CASE WHEN json_valid(owner.raw_geom_json) THEN " +
-    "json_extract(owner.raw_geom_json,'$.schema')='pcb.copper.base.v1' ELSE 0 END)";
-  return "(" + actual + " UNION ALL " + legacy + guard + ")";
+function copperRegionsSql(scope = "") {
+  return `(SELECT r.id,r.seq_no,r.geometry_id,g.pour_id FROM ${scope}copper_pour_geometry g
+    JOIN ${scope}copper_pour_region r ON r.geometry_id=g.id
+    LEFT JOIN ${scope}copper_pour_geometry b ON b.pour_id=g.pour_id AND b.geom_role='BASE'
+    WHERE g.geom_role='ACTUAL' AND g.fill_state=2 AND g.source_rev>0
+    AND (b.id IS NULL OR g.source_rev=MAX(1,b.source_rev)))`;
 }
 
 /**
@@ -910,14 +878,6 @@ class ObjectService {
             `SELECT * FROM ${TABLES.copperPourSegment} WHERE contour_id = ? ORDER BY seq_no, id`,
             [contourId]
           ) || [];
-        const codec = new CopperRingCodec();
-        if (codec.bytes(contour.ring_data).length) {
-          if (segments.length) throw new Error("copper.ring_duplicate_material");
-          const points = codec.decode(contour.ring_data);
-          // 仅向旧的值查询接口投影 Line；无效主键表明它们不是持久化叶对象。
-          segments = points.map((point, index) => ({ id: -1, contour_id: contour.id, seq_no: index, segment_type: 1,
-            x1: point.x, y1: point.y, x2: points[(index + 1) % points.length].x, y2: points[(index + 1) % points.length].y }));
-        }
         segments = mapRows(segments);
         segments.sort((a, b) => bySequence(a, b));
         if (segments.length === 0) continue;

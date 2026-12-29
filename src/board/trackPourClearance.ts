@@ -44,11 +44,11 @@ export function trackPourClearance(board: BoardEdit) {
     if (cache.has(id)) return cache.get(id);
     selected ??= selectActualCopper(board.rows("copper_pour_geometry"));
     const actual = selected.actual.get(id);
-    // 旧版铜形或非 Ready 的包围盒命中不能直接按空铜放行。
+    // 缺少有效 ACTUAL 时，包围盒命中不能直接按空铜放行。
     if (!actual || !board.hasTable("copper_pour_region")) return;
     const regions = ordered("copper_pour_region", "geometry_id", actual.id);
     const contours = regions.map(region => ordered("copper_pour_contour", "region_id", region.id).map(c => ({
-      role: Number(c.contour_type), ringData: c.ring_data,
+      role: Number(c.contour_type),
       segments: ordered("copper_pour_segment", "contour_id", c.id),
     })));
     // Ready 零岛合法。解码失败则保留旧有的保守拒绝行为。

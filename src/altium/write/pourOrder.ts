@@ -54,8 +54,8 @@ export class AltiumPourOrder {
       };
       entries.forEach(emit);
       sorted.forEach(({ order, row }, i) => {
-        if (entries[i].order !== order) row.raw_geom_json = JSON.stringify({
-          ...JSON.parse(row.raw_geom_json), source_pour_index: order, pour_order: entries[i].order,
+        if (entries[i].order !== order) row.properties_json = JSON.stringify({
+          ...JSON.parse(row.properties_json), source_pour_index: order, pour_order: entries[i].order,
         });
       });
     }

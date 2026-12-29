@@ -2,6 +2,7 @@ import { ClipRegionBool } from "../../geometry/clipRegionBool";
 import { CurveHits } from "../../geometry/curveHits";
 import type { CurveRing } from "../../geometry/curveTypes";
 import { assembleBaseRingsMm, splitCrossedBase } from "../fillRings";
+import { arcSweep, copperProperties } from "../../board/copper/fields";
 import { parseSections } from "../../board/sections";
 import { CurveMath } from "../../geometry/curveMath";
 import { kicadUnionMm } from "../kicadClipperSync";
@@ -195,7 +196,7 @@ function writeRingSegments(
         // 整圆须是专用单段。普通多段环中的零扫角不是可用的圆弧。
         if (!angle || Math.abs(angle) >= 360) throw new Error("Invalid copper arc sweep");
         row.sweep_angle_deg = String(angle);
-      } else row.clockwise = b.clockwise ? "1" : "0";
+      } else row.sweep_angle_deg = arcSweep(row, b.clockwise);
     }
     ctx.edit.table("copper_pour_segment").add(row);
   }
@@ -203,15 +204,16 @@ function writeRingSegments(
 
 /** 只写入铺铜服务支持的规则。KiCad 的 hatch 描边和 fill 参数不能当作 Lite 网格填充。 */
 function copperRules(zone: KicadZone, version: number, effective: Record<string, unknown>, order?: number): string {
-  if (zone.isTeardrop) return JSON.stringify({ source_copper: { kind: "teardrop" } });
-  const { priority, min_thickness, source_kicad } = zone.rules;
+  const { min_thickness, source_kicad } = zone.rules;
   // min_thickness 使用原始毫米参数数组，由 CopperOptions 统一校验并换算为 DBU。
   // 高区 BASE 保留优先级占位；来源 ACTUAL 在准备阶段只提供已证明的重叠许可范围。
   // 连接规则在扫描阶段保留嵌套数字，复用既有按种类热连接合同，不在写出时猜测。
   // 保留文件版本和源表达式，重铺只读取宿主显式设置的 island_policy。
   const source = { ...(source_kicad as Record<string, unknown>), file_version: version };
-  return JSON.stringify({ priority, min_thickness, source_kicad: source, ...effective,
-    priority_geometry: "base", pour_order: order });
+  const fill = (source_kicad as { fill?: unknown[] } | undefined)?.fill;
+  const hatch = fill?.some(v => Array.isArray(v) && v[0] === "mode" && v[1] === "hatch");
+  return copperProperties({ min_thickness, source_kicad: source, ...effective, priority_geometry: "base" },
+    zone.isTeardrop ? 3 : 2, Number(zone.rules.priority ?? 0), order, hatch ? 2 : 1);
 }
 
 /** 仅编辑导入需要按网和焊盘类型解析后续重铺的参数。 */
@@ -330,11 +332,7 @@ export function writeCopper(ctx: WriteCtx, purpose: "edit" | "gerber" = "edit"):
         figure_name: `kicad_zone_${pourWritten}`,
         geometry_type: "4",
         layer_id: String(layerId),
-        // 编辑态的后续重铺规则和旧版尺寸只属于编辑模板。
-        ...(rules ? {
-          is_filled: "1", width_mm: String(dbu(maxX - minX)), height_mm: String(dbu(maxY - minY)),
-          raw_geom_json: rules(zone, netId, layerId), zone_row_id: "", island_index: "0",
-        } : { properties_json: manufacturingProperties(zone) }),
+        properties_json: rules ? rules(zone, netId, layerId) : manufacturingProperties(zone),
         is_teardrop: zone.isTeardrop ? "1" : "0",
         net_id: netId > 0 ? String(netId) : "",
         min_x: String(dbu(minX)),
@@ -353,7 +351,7 @@ export function writeCopper(ctx: WriteCtx, purpose: "edit" | "gerber" = "edit"):
         geom_role: "BASE",
         // 首次导入即为有效的第 1 版边界。版本 0 表示未建立修订，不能作为有效填充依据。
         source_rev: "1",
-        fill_state: rings.length ? "2" : "0",
+        fill_state: rules ? "1" : rings.length ? "2" : "0",
         origin: "kicad",
       });
       addChildNode(edit, geomId, pourNode);
@@ -379,7 +377,6 @@ export function writeCopper(ctx: WriteCtx, purpose: "edit" | "gerber" = "edit"):
             region_id: regionId,
             contour_type: index === 0 ? "1" : "2",
             seq_no: String(index),
-            ...(rules ? { is_closed: "1" } : {}),
           });
           addChildNode(edit, contourId, pourNode);
           writeRingSegments(ctx, ring, contourId, !rules);
@@ -398,6 +395,7 @@ export function writeCopper(ctx: WriteCtx, purpose: "edit" | "gerber" = "edit"):
           geom_role: "ACTUAL",
           // KiCad 源填充与同次写入的 BASE 对应，DRC 只读取匹配当前版本的铜岛。
           source_rev: "1",
+          ...(rules ? { generation: "1" } : {}),
           fill_state: "2",
           origin: "kicad_filled_polygon",
         });
@@ -423,7 +421,6 @@ export function writeCopper(ctx: WriteCtx, purpose: "edit" | "gerber" = "edit"):
           region_id: fRegionId,
           contour_type: "1",
           seq_no: "0",
-          ...(rules ? { is_closed: "1" } : {}),
         });
         addChildNode(edit, fContourId, pourNode);
         writeRingSegments(ctx, ring, fContourId, !rules);
