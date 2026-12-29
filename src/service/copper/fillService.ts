@@ -39,13 +39,13 @@ export class CopperFillSvc {
     let phase = started;
     const stamp = (name: string) => { const now = performance.now(); timing[name] = now - phase; phase = now; };
     if (!/^[1-9]\d*$/.test(id) || BigInt(id) > 0x7fffffffffffffffn) throw boardError(400, "请输入有效的铜区 ID");
-    const row = db.prepare("SELECT layer_id,CAST(net_id AS TEXT) AS net_id,raw_geom_json FROM copper_pour WHERE id=?").get(id);
+    const row = db.prepare(`SELECT layer_id,CAST(net_id AS TEXT) AS net_id,properties_json,is_teardrop FROM copper_pour WHERE id=?`).get(id);
     if (!row) throw boardError(404, "铜区不存在");
-    const rules = new CopperOptions().read(row.raw_geom_json, true, minWidthMm, corners);
+    const rules = new CopperOptions().fromRow(row, true, minWidthMm, corners);
+    if (rules.fixed) throw boardError(409, "固定铜形不支持重新铺铜");
     stamp("zone_rules_ms");
     const source = this.reads ? this.reads.base(id) : new CopperSource().read(db, id);
     stamp("base_read_ms");
-    if (rules.fixed) throw boardError(409, "固定铜形不支持重新铺铜");
     const layer = Number(row.layer_id), net = Math.max(0, Number(row.net_id));
     let reference: ReturnType<CopperSource["read"]> | undefined;
     if (rules.values.source_kicad) try {
@@ -54,7 +54,8 @@ export class CopperFillSvc {
       // 旧 KiCad 缓存可能含自交或退化环；它只提供可选许可，不能阻止从合法 BASE 重铺。
       reference = undefined;
     }
-    const permit = reference && Number(reference.slot.fill_state) === 2 && Number(reference.slot.source_rev) === Number(source.slot.source_rev)
+    const permit = reference && Number(reference.slot.fill_state) === 2 && Number(reference.slot.source_rev) ===
+      Math.max(1, Number(source.slot.source_rev))
       ? reference.curves : [];
     const plan: CopperPlan = { base: source.curves, board: [], obstacles: [], tracks: [], minWidth: rules.minWidth,
       smoothMode: rules.smoothMode, smoothRadius: rules.smoothRadius, sharpRadius: rules.sharpRadius,
@@ -226,17 +227,17 @@ export class CopperFillSvc {
     const boxes = target.plan.altium && target.plan.islandMinArea === 0
       ? target.plan.base.map(r => math.ringBox(r.outer)) : [];
     const spacing = spacingResolver(db, target.net, target.layer, target.rules.clearance, target.rules.values);
-    const rows = this.reads?.layer(target.layer) ?? db.prepare("SELECT CAST(id AS TEXT) AS id,CAST(net_id AS TEXT) AS net_id,raw_geom_json FROM copper_pour WHERE layer_id=? ORDER BY id").all(target.layer);
+    const rows = this.reads?.layer(target.layer) ?? db.prepare(`SELECT CAST(id AS TEXT) AS id,CAST(net_id AS TEXT) AS net_id,properties_json,is_teardrop FROM copper_pour WHERE layer_id=? ORDER BY id`).all(target.layer);
     for (const row of rows) {
       const id = String(row.id), net = Math.max(0, Number(row.net_id));
       if (id === target.id) continue;
-      const rules = this.reads ? this.reads.options({ id, net_id: String(row.net_id), raw_geom_json: row.raw_geom_json })
-        : new CopperOptions().read(row.raw_geom_json, false);
+      const rules = this.reads ? this.reads.options({ ...row, id, net_id: String(row.net_id) })
+        : new CopperOptions().fromRow(row, false);
       if (rules.mode === 0) continue;
       if (net > 0 && net === target.net) {
         // 固定实铜直接使用其形状，动态铜区仅登记依赖，不能用 BASE 证明连接。
-        if (target.plan.islandMinArea === 0 && rules.fixed && rules.values.source_copper?.format === "altium") {
-          const material = (this.reads ? this.reads.base(id) : new CopperSource().read(db, id)).curves;
+        if (target.plan.islandMinArea != null && rules.fixed) {
+          const material = new CopperSource().fixed(db, id).curves;
           target.plan.anchors!.push(...material);
         } else if (boxes.length && !rules.fixed && rules.values.island_policy === "remove_unconnected" &&
             this.before({ id, net, rules } as CopperPrepared, target)) {
@@ -249,12 +250,13 @@ export class CopperFillSvc {
       }
       const candidate = { id, net, rules } as CopperPrepared;
       if (!rules.fixed && !this.before(candidate, target)) continue;
-      const base = (this.reads ? this.reads.base(id) : new CopperSource().read(db, id)).curves;
+      const base = (rules.fixed ? new CopperSource().fixed(db, id) :
+        this.reads ? this.reads.base(id) : new CopperSource().read(db, id)).curves;
       const { clearanceDbu: clearance, baseClearanceDbu: baseClearance } = spacing(DesignRuleObjectType.eCopper, net, `铜区 ${id}`);
       // 远处高区不参与本区避让，也不要求它在局部重铺前已有 ACTUAL。
       if (!base.some(a => target.plan.base.some(b =>
         math.overlap(math.ringBox(a.outer), math.ringBox(b.outer), clearance)))) continue;
-      // 固定铜的 BASE 本身就是实际铜形，不依赖动态批次的完成结果。
+      // 固定铜采用已校验的材料，不依赖动态批次的计算结果。
       if (rules.fixed) target.plan.obstacles.push({ curves: base, clearance, baseClearance });
       else target.higher.push({ id, base, clearance, baseClearance, priorityGeometry: rules.priorityGeometry });
     }
@@ -267,7 +269,7 @@ export class CopperFillSvc {
       const slot = db.prepare("SELECT source_rev,fill_state,origin FROM copper_pour_geometry WHERE pour_id=? AND geom_role='ACTUAL'").get(id);
       // 单区预览和局部重铺不从旧版或导入时的缓存岛推断已通过失连检查。
       const valid = slot?.origin === "lite_native_ts" && Number(slot.fill_state) === 2 &&
-        Number(slot.source_rev) === Number(base.slot.source_rev);
+        Number(slot.source_rev) === Math.max(1, Number(base.slot.source_rev));
       // 同一对象可能已作为另一个异网铜区的障碍载入，不能因此跳过资格检查，也不能清空该障碍。
       if (valid && !completed.has(id)) completed.set(id, new CopperSource().read(db, id, "ACTUAL").curves);
       return valid;
@@ -298,7 +300,7 @@ export class CopperFillSvc {
     for (const high of prepared.higher) {
       const base = new CopperSource().read(db, high.id), actual = new CopperSource().read(db, high.id, "ACTUAL");
       // 单区预览与正式批次使用相同的外部依赖资格，旧缓存不能参与几何计算。
-      if (![2, 4].includes(Number(actual.slot.fill_state)) || Number(actual.slot.source_rev) !== Number(base.slot.source_rev))
+      if (Number(actual.slot.fill_state) !== 2 || Number(actual.slot.source_rev) !== Math.max(1, Number(base.slot.source_rev)))
         throw boardError(409, `copper.higher_actual_stale: ${high.id}`);
       completed.set(high.id, actual.curves);
     }

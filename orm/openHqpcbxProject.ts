@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { bindPositional, parseColumnSpec, splitPipe } from "./codec/plainText";
+import { isCopperNull } from "./copperLayout";
 import { indexAreaFigures } from "./hqpcbxTable";
 import { RTreeDAO, createRTreeRow } from "./RTreeJS";
 import type { RTreeRow } from "./RTreeJS";
@@ -193,7 +194,11 @@ function importTables(db: DatabaseSync, sections: BoardSections): { tableCount: 
       for (const line of section.rows) {
         if (!line.trim()) continue;
         const row = bindPositional(header.columns, splitPipe(line, header.columns));
-        insert.run(...used.map((col) => toParam(byName.get(col.name)!.affinity, row[col.name] ?? "")));
+        insert.run(...used.map(col => {
+          const value = row[col.name] ?? "";
+          if (isCopperNull(name, col.name, value)) return null;
+          return toParam(byName.get(col.name)!.affinity, value);
+        }));
         rowCount++;
       }
     }

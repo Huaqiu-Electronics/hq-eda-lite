@@ -58,9 +58,19 @@ export class CopperOptions {
     if (!Number.isSafeInteger(result) || result > 0x7fffffff) throw boardError(409, "铺铜长度规则超出 DBU 范围");
     return result;
   }
+  /** 新版属性必须先验证外层版本，再读取内嵌选项。保留工程的扩展及来源字段。 */
+  fromRow(row: Record<string, unknown>, validate = true, minWidthMm?: unknown, overrides?: CornerOptions) {
+    const result = this.read(row.properties_json, validate, minWidthMm, overrides);
+    if (Number(row.is_teardrop)) result.fixed = true;
+    return result;
+  }
+
   read(json: unknown, validate = true, minWidthMm?: unknown, overrides?: CornerOptions): CopperRules {
-    let raw = this.object(json || "{}", "铜区元数据");
-    let parsed = this.object(raw.fill_options_json ?? raw.fill_options ?? raw, "铜区填充规则");
+    let raw = this.object(json, "properties_json");
+    if (raw.version !== 1) throw boardError(409, "copper.properties_version_unsupported");
+    if (raw.fill_options_json != null && typeof raw.fill_options_json !== "string")
+      throw boardError(409, "copper.invalid_fill_options_json");
+    let parsed = this.object(raw.fill_options_json ?? "{}", "铜区填充规则");
     const fields = ["smooth_mode", "smooth_radius_mm", "sharp_radius", "sharp_radius_mm"] as const;
     const edits = fields.filter(key => overrides?.[key] !== undefined);
     if (edits.length) {
@@ -84,16 +94,12 @@ export class CopperOptions {
       parsed = { ...parsed, min_copper_area: side * side };
     }
     if (minWidthMm !== undefined || edits.length || overrides?.minCopperSideMm !== undefined) {
-      if (raw.fill_options_json != null) raw = { ...raw, fill_options_json: JSON.stringify(parsed) };
-      else if (raw.fill_options != null) raw = { ...raw, fill_options: parsed };
-      else raw = parsed;
+      raw = { ...raw, fill_options_json: JSON.stringify(parsed) };
     }
-    // 结果状态不是输入配方；否则每次重铺的诊断计时都会改变 options_hash。
-    const { fill_state, last_fill_revision, fill_diagnostic, ...values } = parsed;
-    const mode = raw.fill_mode ?? (Array.isArray(raw.fill) && raw.fill.includes("hatch") ? 2 : 1);
+    const values = { ...parsed };
+    const mode = raw.fill_mode ?? 1;
     if (![0, 1, 2].includes(mode)) throw boardError(409, "铺铜填充模式无效");
-    const kind = values.source_copper?.kind;
-    const fixed = values.fixed_copper === true || kind === "fixed" || kind === "teardrop";
+    const fixed = raw.source_kind === 1 || raw.source_kind === 3;
     const priority = raw.priority ?? 0, order = raw.pour_order ?? 0;
     if (![priority, order].every(Number.isSafeInteger)) throw boardError(409, "铺铜优先级或次序无效");
     const priorityGeometry = values.priority_geometry ?? "base";

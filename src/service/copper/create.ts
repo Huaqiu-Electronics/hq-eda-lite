@@ -1,3 +1,4 @@
+import { copperProperties } from "../../board/copper/fields";
 import type { DatabaseSync } from "node:sqlite";
 import { boardError, dbu } from "../../board/boardEdit";
 import type { CopperPoint } from "../../board/copper/storedGeometry";
@@ -55,13 +56,11 @@ export function createSolidCopper(db: DatabaseSync, body: unknown) {
   const id = idAllocator(db, "copper_pour", TableId.CopperPour)();
   const root = idAllocator(db, "object_node", TableId.ObjectNode)();
   const { minX, minY, maxX, maxY } = outlineBounds(outline);
-  const settings = { fill_mode: 1, fill_options: { min_width: dbu(minWidthMm), island_policy: "keep_all" } };
-  const rules = JSON.stringify(new CopperOptions().read(JSON.stringify(settings), true, undefined, input).raw);
-  db.prepare(`
-    INSERT INTO copper_pour(id,obj_type,shape_type,figure_name,geometry_type,layer_id,net_id,
-      width_mm,height_mm,raw_geom_json,min_x,min_y,max_x,max_y)
-    VALUES(?,2,1,'Copper zone',4,?,?,?,?,?,?,?,?,?)
-  `).run(id, layer, netId, maxX - minX, maxY - minY, rules, minX, minY, maxX, maxY);
+  const attrs = copperProperties({ min_width: dbu(minWidthMm), island_policy: "keep_all" }, 5);
+  const rules = JSON.stringify(new CopperOptions().read(attrs, true, undefined, input).raw);
+  db.prepare(`INSERT INTO copper_pour(id,obj_type,shape_type,figure_name,geometry_type,layer_id,net_id,
+    properties_json,min_x,min_y,max_x,max_y) VALUES(?,2,1,'Copper zone',4,?,?,?,?,?,?,?)`)
+    .run(id, layer, netId, rules, minX, minY, maxX, maxY);
   db.prepare("INSERT INTO object_node(id,object_id,parent_node_id) VALUES(?,?,0)").run(root, id);
   writeCopperGeometry(db, String(id), String(root), "BASE", 1, 0, 0, [{ outer: outline, holes: [] }]);
   // 新区可能先于既有无网络铜区铺铜；整层按依赖重算，保留各区自己的规则和铜宽。

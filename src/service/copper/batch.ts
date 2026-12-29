@@ -19,16 +19,17 @@ export class CopperBatch {
       const match = /^(\d+)=(?:[1-9]|1[0-6])$/.exec(entry);
       return match ? [match[1]] : [];
     }));
-    return db.prepare(`SELECT CAST(p.id AS TEXT) AS id,p.figure_name AS name,CAST(p.layer_id AS TEXT) AS layer,p.raw_geom_json
+    return db.prepare(`SELECT CAST(p.id AS TEXT) AS id,p.figure_name AS name,CAST(p.layer_id AS TEXT) AS layer,p.properties_json,p.is_teardrop
       ,EXISTS(SELECT 1 FROM copper_pour_geometry g WHERE g.pour_id=p.id AND g.geom_role='ACTUAL'
         AND g.origin='altium_split_plane') AS split
       ,EXISTS(SELECT 1 FROM copper_pour_geometry g WHERE g.pour_id=p.id AND g.geom_role='BASE'
         AND g.origin='altium') AS imported
       FROM copper_pour p WHERE EXISTS(SELECT 1 FROM copper_pour_geometry g WHERE g.pour_id=p.id AND g.geom_role='BASE')
       ${layerId === undefined ? "" : "AND p.layer_id=?"}
-      ORDER BY p.layer_id,p.id`).all(...(layerId === undefined ? [] : [layerId])).flatMap(({ raw_geom_json, id, name, layer, split, imported }) => {
+      ORDER BY p.layer_id,p.id`).all(...(layerId === undefined ? [] : [layerId])).flatMap(row => {
+      const { id, name, layer, split, imported } = row;
       if (!includeSplitPlanes && (split || (imported && planes.has(String(layer))))) return [];
-      const rules = options.read(raw_geom_json, false);
+      const rules = options.fromRow(row, false);
       return rules.fixed ? [] : [{ id: String(id), name, layer, minWidthMm: rules.minWidth / 1000000 }];
     });
   }
@@ -46,7 +47,7 @@ export class CopperBatch {
     for (const source of sources) for (const high of source.higher) {
       if (targets.has(high.id) || completed.has(high.id)) continue;
       const base = reads.base(high.id), actual = new CopperSource().read(db, high.id, "ACTUAL");
-      if (![2, 4].includes(Number(actual.slot.fill_state)) || Number(actual.slot.source_rev) !== Number(base.slot.source_rev))
+      if (Number(actual.slot.fill_state) !== 2 || Number(actual.slot.source_rev) !== Math.max(1, Number(base.slot.source_rev)))
         throw boardError(409, `copper.higher_actual_stale: ${high.id}`);
       completed.set(high.id, actual.curves);
     }

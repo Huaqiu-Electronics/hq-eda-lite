@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { boardError } from "../../board/boardEdit";
 import { TableId } from "../../kicad/write/ids";
-import { CopperRingCodec } from "../../board/copper/ringCodec";
 import { CurveMath } from "../../geometry/curveMath";
 import type { CurveSet } from "../../geometry/curveTypes";
 import type { CopperPrepared } from "./fillService";
@@ -29,20 +28,26 @@ export class CopperStore {
   private readonly insertRegion: StatementSync;
   private readonly insertNode: StatementSync;
   private readonly insertContour: StatementSync;
+  private readonly insertSegment: StatementSync;
+  private readonly segments: StatementSync;
   private readonly slots: StatementSync;
   private readonly regions: StatementSync;
   private readonly contours: StatementSync;
   constructor(private db: DatabaseSync) {
     this.insertRegion = db.prepare("INSERT INTO copper_pour_region(id,geometry_id,seq_no) VALUES(?,?,?)");
     this.insertNode = db.prepare("INSERT INTO object_node(id,object_id,parent_node_id) VALUES(?,?,?)");
-    this.insertContour = db.prepare("INSERT INTO copper_pour_contour(id,region_id,contour_type,seq_no,is_closed,ring_data) VALUES(?,?,?,?,1,?)");
+    this.insertContour = db.prepare("INSERT INTO copper_pour_contour(id,region_id,contour_type,seq_no) VALUES(?,?,?,?)");
+    this.insertSegment = db.prepare(`INSERT INTO copper_pour_segment
+      (id,contour_id,seq_no,segment_type,x1,y1,x2,y2,cx,cy,radius,sweep_angle_deg,extra_json)
+      VALUES(?,?,?,1,?,?,?,?,NULL,NULL,NULL,NULL,NULL)`);
+    this.segments = db.prepare(`SELECT seq_no,segment_type,x1,y1,x2,y2,cx,cy,radius,sweep_angle_deg,extra_json
+      FROM copper_pour_segment WHERE contour_id=? ORDER BY seq_no,id`);
     this.slots = db.prepare(`SELECT CAST(id AS TEXT) AS id,source_rev,generation,fill_state
     FROM copper_pour_geometry WHERE pour_id=? AND geom_role='ACTUAL'`);
     this.regions = db.prepare(`SELECT CAST(id AS TEXT) AS id,seq_no
     FROM copper_pour_region WHERE geometry_id=? ORDER BY seq_no,id`);
-    this.contours = db.prepare(`SELECT contour_type,seq_no,is_closed,ring_data,
-    EXISTS(SELECT 1 FROM copper_pour_segment s WHERE s.contour_id=c.id) AS has_segments
-    FROM copper_pour_contour c WHERE region_id=? ORDER BY seq_no,id`);
+    this.contours = db.prepare(`SELECT CAST(id AS TEXT) AS id,contour_type,seq_no
+      FROM copper_pour_contour WHERE region_id=? ORDER BY seq_no,id`);
     this.generation = Number(db.prepare("SELECT COALESCE(MAX(generation),0) AS n FROM copper_pour_geometry").get()?.n);
     // 删除原代之前固定各表高水位，避免新结果复用正在撤销的记录身份。
     for (const [table, type] of [["copper_pour_geometry", TableId.CopperPourGeometry], ["copper_pour_region", TableId.CopperPourRegion],
@@ -57,7 +62,6 @@ export class CopperStore {
     if ((value & ((1n << 48n) - 1n)) === 0n) throw boardError(409, "铺铜记录 ID 已用尽");
     this.counters.set(table, value); return value;
   }
-  private readonly codec = new CopperRingCodec();
 
   // 调用者持有工程保存点。先读高水位，再按目标集合删除旧代，最后按原顺序分配新 ID。
   writeBatch(entries: { source: CopperPrepared; output: Output }[]) {
@@ -85,6 +89,8 @@ export class CopperStore {
 
   private remove(ids: string[], params: string) {
     const geometry = `SELECT id FROM copper_pour_geometry WHERE pour_id IN (${params}) AND geom_role='ACTUAL'`;
+    if (this.db.prepare(`SELECT 1 FROM copper_pour_geometry WHERE pour_id IN (${params})
+      AND precision_data IS NOT NULL LIMIT 1`).get(...ids)) throw boardError(409, "copper.precision_codec_required");
     if (!this.db.prepare(geometry).get(...ids)) return;
     const regions = `SELECT id FROM copper_pour_region WHERE geometry_id IN (${geometry})`;
     const contours = `SELECT id FROM copper_pour_contour WHERE region_id IN (${regions})`;
@@ -107,7 +113,8 @@ export class CopperStore {
     if (!current || Number(current.source_rev) !== source.revision) throw boardError(409, "铜区 BASE 已变更");
     if (!Number.isSafeInteger(++this.generation) || this.generation < 1) throw boardError(409, "铺铜代次无效");
     const revision = Math.max(1, source.revision), diagnostic = JSON.stringify(result.report);
-    const hash = createHash("sha256").update(JSON.stringify(source.rules.values)).digest("hex");
+    const options = source.rules.raw.fill_options_json ?? "{}";
+    const hash = createHash("sha256").update(options).digest("hex");
     const addNode = (id: bigint) => this.insertNode.run(this.id("object_node"), id, root);
     if (revision !== source.revision) db.prepare("UPDATE copper_pour_geometry SET source_rev=? WHERE pour_id=? AND geom_role='BASE'").run(revision, source.id);
     const geometry = this.id("copper_pour_geometry");
@@ -120,14 +127,15 @@ export class CopperStore {
       addNode(regionId);
       for (const [seq, ring] of [region.outer, ...region.holes].entries()) {
         const contourId = this.id("copper_pour_contour");
-        this.insertContour.run(contourId, regionId, seq ? 2 : 1, seq, this.codec.encodeRing(ring));
+        this.insertContour.run(contourId, regionId, seq ? 2 : 1, seq);
+        for (const [n, { a, b }] of ring.entries())
+          this.insertSegment.run(this.id("copper_pour_segment"), contourId, n, a.x, a.y, b.x, b.y);
         addNode(contourId);
       }
     }
     const { minX, minY, maxX, maxY } = actualCopperBounds(result.curves);
-    const raw = JSON.stringify({ ...source.rules.raw, fill_state: result.state, last_fill_revision: result.state === 2 ? revision : 0, fill_diagnostic: diagnostic });
-    db.prepare("UPDATE copper_pour SET is_filled=?,raw_geom_json=?,min_x=?,min_y=?,max_x=?,max_y=?,width_mm=?,height_mm=? WHERE id=?")
-      .run(Number(result.state === 2), raw, minX, minY, maxX, maxY, maxX - minX, maxY - minY, source.id);
+    db.prepare("UPDATE copper_pour SET properties_json=?,min_x=?,min_y=?,max_x=?,max_y=? WHERE id=?")
+      .run(JSON.stringify(source.rules.raw), minX, minY, maxX, maxY, source.id);
     return { pourId: source.id, geometryId: String(geometry), sourceRevision: revision, generation: this.generation,
       fillState: result.state, islands: result.curves.length, holes: result.curves.reduce((n, r) => n + r.holes.length, 0), report: result.report };
   }
@@ -147,9 +155,19 @@ export class CopperStore {
       const rings = [expected[i].outer, ...expected[i].holes];
       let index = 0;
       for (const row of this.contours.iterate(region.id)) {
-        if (row.has_segments) throw boardError(409, "copper.ring_duplicate_material");
-        if (index >= rings.length || Number(row.seq_no) !== index || Number(row.is_closed) !== 1 ||
-            Number(row.contour_type) !== (index ? 2 : 1) || !this.codec.verifyRing(row.ring_data, rings[index])) throw changed();
+        if (index >= rings.length || Number(row.seq_no) !== index ||
+            Number(row.contour_type) !== (index ? 2 : 1)) throw changed();
+        const ring = rings[index];
+        let n = 0;
+        for (const s of this.segments.iterate(row.id)) {
+          const edge = ring[n];
+          if (!edge || Number(s.seq_no) !== n || Number(s.segment_type) !== 1 ||
+              Number(s.x1) !== edge.a.x || Number(s.y1) !== edge.a.y ||
+              Number(s.x2) !== edge.b.x || Number(s.y2) !== edge.b.y ||
+              s.cx != null || s.cy != null || s.radius != null || s.sweep_angle_deg != null || s.extra_json != null) throw changed();
+          n++;
+        }
+        if (n !== ring.length) throw changed();
         index++;
       }
       if (index !== rings.length) throw changed();

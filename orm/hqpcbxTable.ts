@@ -1,4 +1,5 @@
 import type { DatabaseSync, SQLInputValue, SQLOutputValue, StatementSync } from "node:sqlite";
+import { isCopperNull } from "./copperLayout";
 import { bindPositional, encodeCell, parseColumnSpec, splitPipe } from "./codec/plainText";
 
 type Column = NonNullable<ReturnType<typeof parseColumnSpec>>;
@@ -22,7 +23,8 @@ function identifier(name: string) {
   return '"' + name.replace(/"/g, '""') + '"';
 }
 
-function toSql(column: Column, value: string): SQLInputValue {
+function toSql(table: string, column: Column, value: string): SQLInputValue {
+  if (isCopperNull(table, column.name, value)) return null;
   if (column.type === "INTEGER" && /^[+-]?\d+$/.test(value)) {
     const n = BigInt(value);
     if (BigInt.asIntN(64, n) !== n) throw new Error("integer outside SQLite range: " + column.name);
@@ -41,8 +43,9 @@ function fromSql(value: SQLOutputValue | SQLInputValue) {
   return value == null ? "" : String(value);
 }
 
-function defaultLiteral(column: Column) {
-  const value = toSql(column, column.def);
+function defaultLiteral(table: string, column: Column) {
+  const value = toSql(table, column, column.def);
+  if (value === null) return "NULL";
   if (value instanceof Uint8Array) return "X'" + Buffer.from(value).toString("hex") + "'";
   if (typeof value === "bigint" || typeof value === "number") return String(value);
   return "'" + String(value).replace(/'/g, "''") + "'";
@@ -81,14 +84,14 @@ export class HqpcbxTable {
         const end = idIndex === 0 && id.type === "INTEGER" ? line.indexOf("|") : -1;
         const value = (end > 0 && !line.includes("|/") ? line.slice(0, end) : splitPipe(line)[idIndex]) || id.def;
         if (id.type === "INTEGER" && !/^[+-]?\d+$/.test(value)) break;
-        keys.add(fromSql(toSql(id, value)));
+        keys.add(fromSql(toSql(name, id, value)));
       }
       // Legacy sections with repeated or noninteger IDs keep their file-order row identity.
       if ((id.type === "TEXT" || id.type === "INTEGER") && keys.size === originalLines.length)
         this.primary = id;
     }
     const declarations = this.columns.map(c =>
-      identifier(c.name) + " " + c.type + (c === this.primary ? " PRIMARY KEY" : "") + " DEFAULT " + defaultLiteral(c));
+      identifier(c.name) + " " + c.type + (c === this.primary ? " PRIMARY KEY" : "") + " DEFAULT " + defaultLiteral(name, c));
     db.exec("CREATE TABLE " + this.table + " (" + declarations.join(", ") + ")");
     const cols = this.columns.map(c => identifier(c.name));
     const insertCols = this.primary ? cols : ["rowid", ...cols];
@@ -120,7 +123,7 @@ export class HqpcbxTable {
       const cells = splitPipe(line, this.columns);
       let readBack = false;
       const values = this.columns.map((column, i) => {
-        const value = toSql(column, cells[i] || column.def);
+        const value = toSql(this.name, column, cells[i] || column.def);
         if (typeof value === "string" && (column.type !== "TEXT" || value.includes("\0"))) readBack = true;
         return value;
       });
@@ -152,7 +155,7 @@ export class HqpcbxTable {
         return current[i];
       }
       const row = bindPositional(this.columns, splitPipe(line, this.columns));
-      const values = this.columns.map(c => toSql(c, row[c.name]));
+      const values = this.columns.map(c => toSql(this.name, c, row[c.name]));
       const key = this.primary ? fromSql(values[this.columns.indexOf(this.primary)]) : String(i + 1);
       if (retained.has(key)) throw new Error("duplicate key in " + this.name + ": " + key);
       retained.add(key);

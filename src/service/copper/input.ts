@@ -1,3 +1,4 @@
+import type { CopperContour } from "../../board/copper/curveCodec";
 import type { CurveEdge, CurveSet } from "../../geometry/curveTypes";
 import type { DatabaseSync } from "node:sqlite";
 import { boardError, type Row } from "../../board/boardEdit";
@@ -13,7 +14,6 @@ import { createSpacingReads, nativeKeepoutGap, spacingResolver, thermalSpacingRe
 import { graphicStrokes } from "./graphicStrokes";
 import { readViaThermalOverrides, resolveThermalOverride, type ThermalKind, type ThermalRule } from "./thermalRules";
 
-type GeometryRow = Record<string, unknown>;
 export type TrackRow = {
   graphic?: boolean;
   divider?: boolean;
@@ -33,27 +33,21 @@ export type TrackRow = {
   raw_geom_json: string;
   effective_layer: number;
 };
-type CopperContour = {
-  role: number;
-  ringData: Uint8Array | string | null;
-  segments: GeometryRow[];
-};
 
 function readBase(db: DatabaseSync, pourId: string) {
   const geometry = db.prepare(`
-    SELECT CAST(id AS TEXT) AS id, source_rev FROM copper_pour_geometry
+    SELECT CAST(id AS TEXT) AS id, source_rev, precision_data IS NOT NULL AS precise FROM copper_pour_geometry
     WHERE pour_id = ? AND geom_role = 'BASE'
   `).get(pourId);
   if (!geometry) throw boardError(409, "铜区缺少 BASE 几何");
+  if (geometry.precise) throw boardError(409, "copper.precision_codec_required: " + pourId);
 
   const regions = db.prepare(`
     SELECT CAST(id AS TEXT) AS id FROM copper_pour_region
     WHERE geometry_id = ? ORDER BY seq_no, id
   `).all(String(geometry.id));
-  const hasRingData = db.prepare("PRAGMA table_info(copper_pour_contour)").all()
-    .some(column => column.name === "ring_data");
   const contours = db.prepare(`
-    SELECT CAST(id AS TEXT) AS id, contour_type, ${hasRingData ? "ring_data" : "NULL AS ring_data"} FROM copper_pour_contour
+    SELECT CAST(id AS TEXT) AS id, contour_type FROM copper_pour_contour
     WHERE region_id = ? ORDER BY seq_no, id
   `);
   const segments = db.prepare(`
@@ -61,12 +55,11 @@ function readBase(db: DatabaseSync, pourId: string) {
   `);
   const base = regions.map((region) => contours.all(String(region.id)).map((contour): CopperContour => ({
     role: Number(contour.contour_type),
-    ringData: contour.ring_data as CopperContour["ringData"],
     segments: segments.all(String(contour.id)),
   })));
   if (!base.length || base.some((region) =>
     region.filter((contour) => contour.role === 1).length !== 1 ||
-    region.some((contour) => !contour.segments.length && contour.ringData == null)))
+    region.some((contour) => !contour.segments.length)))
     throw boardError(409, "铜区 BASE 缺少完整的轮廓记录");
   return { geometry, base };
 }
@@ -108,7 +101,7 @@ function resolveTracks(rows: TrackRow[]) {
 }
 
 /**
- * 从当前 SQLite 连接读取单铜区与走线间距。保留 BASE 的原始整数线段和紧凑环，
+ * 从当前 SQLite 连接读取单铜区与走线间距。保留 BASE 的有序直线和圆弧段，
  * 供后续 TypeScript 几何算法解码；本阶段只装配异网走线。
  */
 export function prepareCopperTrackInput(db: DatabaseSync, pourId: string, options: CopperInputOpts = {},
@@ -116,7 +109,7 @@ export function prepareCopperTrackInput(db: DatabaseSync, pourId: string, option
   resolvedTracks = new Map<number, ReturnType<typeof resolveTracks>>()) {
   if (!/^[1-9]\d*$/.test(pourId)) throw boardError(400, "请输入有效的铜区 ID");
   const pour = db.prepare(`
-    SELECT layer_id, CAST(net_id AS TEXT) AS net_id, raw_geom_json FROM copper_pour WHERE id = ?
+    SELECT layer_id, CAST(net_id AS TEXT) AS net_id FROM copper_pour WHERE id = ?
   `).get(pourId);
   if (!pour) throw boardError(404, "铜区不存在");
   const layer = Number(pour.layer_id);
@@ -170,7 +163,7 @@ export function prepareCopperTrackInput(db: DatabaseSync, pourId: string, option
   });
   return {
     pourId, layer, netId: net, sourceRevision: Number(geometry.source_rev),
-    rawOptions: String(pour.raw_geom_json ?? ""), base, trackObstacles, trackAnchors, trackDisks,
+    base, trackObstacles, trackAnchors, trackDisks,
   };
 }
 

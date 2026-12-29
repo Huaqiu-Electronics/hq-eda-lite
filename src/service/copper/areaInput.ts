@@ -22,7 +22,7 @@ export function readBoardAreas(db: DatabaseSync, layer: number, copperLayers: st
   `);
   const read = (id: string, preserveShortEdges = false, allowMissing = false) => {
     const rings = contours.all(id).map(contour => ({
-      role: Number(contour.contour_type), segments: segments.all(String(contour.id)), preserveShortEdges,
+      area: true, role: Number(contour.contour_type), segments: segments.all(String(contour.id)), preserveShortEdges,
     }));
     if (allowMissing && !rings.length) return { id, rings };
     if (!rings.some(ring => ring.role === 1) ||
@@ -68,13 +68,13 @@ export function readBoardAreas(db: DatabaseSync, layer: number, copperLayers: st
       if (!geometry.rings.length) {
         const radius = Math.trunc(Number(area.diameter_mm) / 2);
         const w = Math.trunc(Number(area.width_mm) / 2), h = Math.trunc(Number(area.height_mm) / 2);
-        if (Number(area.geometry_type) === 2 && radius > 0) geometry.rings.push({ role: 1, preserveShortEdges: false, segments: [
+        if (Number(area.geometry_type) === 2 && radius > 0) geometry.rings.push({ area: true, role: 1, preserveShortEdges: false, segments: [
           { segment_type: 2, x1: x + radius, y1: y, x2: x - radius, y2: y, cx: x, cy: y, radius, clockwise: 0 },
           { segment_type: 2, x1: x - radius, y1: y, x2: x + radius, y2: y, cx: x, cy: y, radius, clockwise: 0 },
         ] });
         else if (Number(area.geometry_type) !== 2 && w > 0 && h > 0) {
           const corners = [[x - w, y - h], [x + w, y - h], [x + w, y + h], [x - w, y + h]];
-          geometry.rings.push({ role: 1, preserveShortEdges: false, segments: corners.map(([x1, y1], i) => {
+          geometry.rings.push({ area: true, role: 1, preserveShortEdges: false, segments: corners.map(([x1, y1], i) => {
             const [x2, y2] = corners[(i + 1) % corners.length];
             return { segment_type: 1, x1, y1, x2, y2 };
           }) });
