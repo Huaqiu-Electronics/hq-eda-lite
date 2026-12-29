@@ -207,6 +207,8 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
       if (kind === 4) return sub >= 0xf9 || !!board.drawingSubNames?.[sub];
       if (kind === 9) return !!board.packageSubNames?.[sub];
       if (kind === 0x14) return sub === copperLayer;
+      // DRC ERROR CLASS 与本层铜成员同片声明时一并出图。AL0192 内层因此才能带上 TITLE_BLOCK。
+      if (kind === 5) return true;
       return false;
     })) continue;
     processFilms.set("etch/"+copperLayer,{ use:"etch", onBottom:false, copperLayer,
