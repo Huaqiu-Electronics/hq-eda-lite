@@ -73,6 +73,12 @@ test("Native16 仅沿胶片成员和放置父链发布 PACKAGE 铜线，保留�
     write(688,0x39,31,30,32);
     write(768,0x0306003a,32,31,0);
   }),[]);
+  // 第二张片的组头带状态位时，仍须看见这张片并停止投影。
+  assert.deepEqual(filmLine(write=>{
+    write(608,0x06000038,30,0,31,700);
+    write(688,0x10039,31,30,32);
+    write(768,0x0306003a,32,31,0);
+  }),[]);
 });
 
 test("Native16 board BRANCH preserves unassigned copper, negative coordinates and path order", () => {

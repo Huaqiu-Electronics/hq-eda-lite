@@ -4,7 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-export type RefillZones = boolean | { project?: string; rules?: string };
+/** plotDate 指定制造作业的本地公历日期，省略时沿用 KiCad 当天日期。 */
+export type RefillZones = boolean | { project?: string; rules?: string; plotDate?: string };
 
 function kicadPython(): string {
   if (process.env.KICAD_PYTHON) return process.env.KICAD_PYTHON;
@@ -46,6 +47,8 @@ export function withZoneSource<T>(
     const args = ["-I", path.join(__dirname, "assets", "refill_zones.py"), source, folder];
     if (purpose === "edit") args.push("--editable");
     if (typeof option === "object") {
+      // 显式空串也交给共享脚本拒绝，避免悄悄使用当天日期。
+      if (option.plotDate !== undefined) args.push("--plot-date", option.plotDate);
       if (option.project) args.push("--project", path.resolve(option.project));
       if (option.rules) args.push("--rules", path.resolve(option.rules));
     }

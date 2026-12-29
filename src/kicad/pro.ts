@@ -63,21 +63,19 @@ export function mergeKicadPro(proPath: string, board: KicadBoard) {
     throw new Error("invalid .kicad_pro JSON: " + (e?.message || e));
   }
 
-  // 板属性（含显式空串）优先。工程提供后备值，封装字段留到所属实例解析。
+  // KiCad 优先采用工程字符串（含空值），未声明的变量仍取板属性。
+  // CURRENT_DATE 在解析正文前已由本地日期或制造作业日期确定。
   const vars = json.text_variables;
   if (vars && typeof vars === "object" && !Array.isArray(vars)) {
-    const project = new Map<string, string>();
-    for (const [key, value] of Object.entries(vars)) {
-      if (typeof value === "string" && !Object.prototype.hasOwnProperty.call(board.sheet.textVars, key))
-        project.set(key, value);
-    }
-    if (project.size) {
-      board.sheet.textVars = { ...Object.fromEntries(project), ...board.sheet.textVars };
-      // 扫描已处理旧式上划线和板级变量，只展开仍引用工程变量的正文。
+    const project = Object.entries(vars).filter(
+      (entry): entry is [string, string] => entry[0] !== "CURRENT_DATE" && typeof entry[1] === "string",
+    );
+    if (project.length) {
+      board.sheet.textVars = { ...board.sheet.textVars, ...Object.fromEntries(project) };
+      // 扫描时可能已把旧属性展开成普通文字。必须从保留的正文重新解析嵌套变量。
       for (const text of board.texts) {
-        if (text.ownerRef || !text.text.includes("${")) continue;
-        if (Array.from(text.text.matchAll(/\$\{([^{}]*)\}/g)).some(m => m[1] && project.has(m[1])))
-          text.text = resolveBoardText(text.text, board.sheet, board.sourcePath);
+        if (text.ownerRef || !text.sourceText) continue;
+        text.text = resolveBoardText(text.sourceText, board.sheet, board.sourcePath);
       }
     }
   }

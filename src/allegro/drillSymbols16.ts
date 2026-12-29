@@ -1,3 +1,4 @@
+import { ncGlyphStrokes } from "./ncGlyph.js";
 import type { NativeIndex } from "./objects.js";
 import { emptyPt, type AllegroBoard } from "./types.js";
 import { chain, type OutlineFilm16 } from "./silkFilm16.js";
@@ -135,8 +136,15 @@ export function drillProjector(board: AllegroBoard, widthMm: number, fabSheet?: 
       stroke(false,[0,b],[0,-b]);
       return;
     }
-    // 十字标识的文字位于右上象限。其余文字以孔心居中，无边框的字占完整单元格。
-    const size = mm(style === 0 ? dx : style === 2 ? h : [6,11,12].includes(style) ? Math.min(r,h) : r);
+    // 无框工具号占完整字框。矩形取短边，圆形的字框按独立高度定义。
+    const cell = style === 0 ? dx : style === 2 ? h : [6,11,12].includes(style) ? Math.min(r,h) : r;
+    if (style === 0 || letter.length > 1) {
+      const paths = ncGlyphStrokes(letter, cell, style === 4);
+      for (const path of paths) stroke(false, ...path);
+      if (paths.length) return;
+    }
+    // 带框单字符仍是可编辑的子标签。十字标识的文字位于右上象限。
+    const size = mm(cell);
     board.texts.push({...(style ? {drillGroup} : {drillLetter:true}),text:letter,xMm:style === 4 ? xMm+letter.length*size/2 : xMm,
       yMm:!style || style === 4 ? yMm : yMm-size/2,align:"center",heightMm:size,charWidthMm:size,
       advanceMm:size,strokeGridMm:mm(1),strokeMm:widthMm,angleDeg:0,use:"dimension",...page,filmMember16:true});

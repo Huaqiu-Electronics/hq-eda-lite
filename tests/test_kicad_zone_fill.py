@@ -18,6 +18,45 @@ def zone(key, fields=b''):
     return b'(zone (uuid "' + str(key).encode() + b'")' + fields + b')'
 
 
+class ManufacturingDate(unittest.TestCase):
+    def test_civil_date_format(self):
+        import argparse
+
+        parse = module['plot_date']
+        self.assertEqual(parse('2024-02-29'), '2024-02-29')
+        for value in ('', '20240229', '2024-2-29', '2023-02-29', '2024-02-29Z', '２０２４-02-29'):
+            with self.subTest(value=value), self.assertRaises(argparse.ArgumentTypeError):
+                parse(value)
+
+    def test_only_text_payloads_change(self):
+        # Mark expected text positions independently of all other occurrences.
+        template = b"""(kicad_pcb
+ # (gr_text "${CURRENT_DATE}")
+ (property "${CURRENT_DATE}" "@")
+ (title_block (date "@") (comment 1 "@"))
+ (footprint "${CURRENT_DATE}" (fp_text reference locked "ref-@")
+  (model "${CURRENT_DATE}") (property "Value" "val-@"))
+ (gr_text "locked" (render_cache "${CURRENT_DATE}" 0))
+ (gr_text locked "@ @"
+  (render_cache "${CURRENT_DATE}" 0))
+ (table (cells (table_cell "a@b")))
+ (dimension (format (override_value "@")))
+ (net 1 "${CURRENT_DATE}"))"""
+        source = template.replace(b'@', b'${CURRENT_DATE}')
+        result = module['dated_text'](source, '2024-02-29')
+        self.assertEqual(result, template.replace(b'@', b'2024-02-29'))
+
+    def test_editable_import_rejects_job_date(self):
+        import subprocess
+        import sys
+
+        script = lite / 'src/kicad/assets/refill_zones.py'
+        proc = subprocess.run([sys.executable, '-I', script, 'unused.kicad_pcb', 'unused',
+                               '--editable', '--plot-date', '2024-02-29'], capture_output=True)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn(b'only valid for manufacturing', proc.stderr)
+
+
 class LegacyProject(unittest.TestCase):
     def test_version_scope(self):
         valid = module['has_legacy_version']

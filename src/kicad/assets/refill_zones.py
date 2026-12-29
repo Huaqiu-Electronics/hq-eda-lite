@@ -2,6 +2,7 @@
 """Prepare a private KiCad import directory with zone fills computed from design rules."""
 
 import argparse
+import datetime
 from collections import Counter
 from decimal import Decimal
 import hashlib
@@ -1153,6 +1154,80 @@ def pinned_project(source, rules):
     return project, hashes
 
 
+def plot_date(value):
+    """Accept the civil date of a manufacturing job, without timezone conversion."""
+    if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', value):
+        raise argparse.ArgumentTypeError('Expected YYYY-MM-DD')
+    try:
+        return datetime.date.fromisoformat(value).isoformat()
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError('Invalid plot date') from exc
+
+
+def dated_text(data, date):
+    """Freeze CURRENT_DATE only in text payloads, before KiCad computes clearances."""
+    marker = b'${CURRENT_DATE}'
+    if marker not in data:
+        return data
+    replacement = date.encode('ascii')
+    containers = {b'footprint', b'module', b'table', b'cells', b'dimension', b'format', b'title_block'}
+    texts = {b'gr_text', b'gr_text_box', b'fp_text', b'fp_text_box', b'table_cell'}
+    # Field names, fp_text roles and title comment numbers precede the payload.
+    fields = {b'property': 2, b'comment': 2, b'title': 1, b'company': 1, b'date': 1,
+              b'rev': 1, b'override_value': 1}
+    atom = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"|(?P<comment>^[ \t]*#[^\r\n]*)|[^\s()"]+|[()"]', re.M)
+
+    def resolve(item, kind):
+        index = fields.get(kind, 2 if kind == b'fp_text' else 1)
+        for match in atom.finditer(item, 1):
+            token = match[0]
+            if token in (b'(', b')'):
+                break  # Nested effects, UUIDs and render caches are never payloads.
+            if match.lastgroup == 'comment':
+                continue
+            if index:
+                index -= 1
+                continue
+            if kind in texts and token == b'locked':
+                continue
+            return item[:match.start()] + token.replace(marker, replacement) + item[match.end():]
+        return item
+
+    def visit(block, parent):
+        result, cursor = [], 0
+        for kind, start, end in children(block, parent):
+            if block.find(marker, start, end) < 0:
+                continue
+            if kind in containers:
+                updated = visit(block[start:end], kind)
+            elif kind in texts or kind in fields:
+                updated = resolve(block[start:end], kind)
+            else:
+                continue
+            result.extend((block[cursor:start], updated))
+            cursor = end
+        result.append(block[cursor:])
+        return b''.join(result)
+
+    return visit(data, b'kicad_pcb')
+
+
+def apply_plot_date(board, settings, date):
+    # Only the already verified workspace copies are mutable. An unexpanded
+    # project variable may itself contain CURRENT_DATE (e.g. a revision label).
+    board.write_bytes(dated_text(board.read_bytes(), date))
+    variables = settings.get('text_variables')
+    if isinstance(variables, dict):
+        changed = False
+        for key, value in variables.items():
+            if isinstance(value, str) and '${CURRENT_DATE}' in value:
+                variables[key] = value.replace('${CURRENT_DATE}', date)
+                changed = True
+        if changed:
+            board.with_suffix('.kicad_pro').write_text(json.dumps(settings, ensure_ascii=False), encoding='utf-8')
+    print(f'KiCad plot date {date}', file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('board', type=Path)
@@ -1160,7 +1235,10 @@ def main():
     parser.add_argument('--project', type=Path, help='same-revision .kicad_pro or legacy .pro (default next to PCB)')
     parser.add_argument('--rules', type=Path, help='same-revision .kicad_dru (default next to project)')
     parser.add_argument('--editable', action='store_true', help='retain per-pad mask ownership for editing')
+    parser.add_argument('--plot-date', type=plot_date, help='manufacturing date for CURRENT_DATE (YYYY-MM-DD)')
     args = parser.parse_args()
+    if args.editable and args.plot_date:
+        parser.error('--plot-date is only valid for manufacturing')
     source = args.board.absolute()
     project = args.project or source.with_suffix('.kicad_pro')
     if not args.project and not project.exists() and source.with_suffix('.pro').is_file():
@@ -1202,6 +1280,8 @@ def main():
         settings = json.loads(board.with_suffix('.kicad_pro').read_text(encoding='utf-8-sig'))
         if not isinstance(settings, dict):
             raise ValueError('Expected a KiCad project object')
+    if args.plot_date:
+        apply_plot_date(board, settings, args.plot_date)
     data = refill(board, settings, editable=args.editable)
     board.write_bytes(data)
     print(f'Filled PCB SHA-256 {hashlib.sha256(data).hexdigest()}', file=sys.stderr, flush=True)

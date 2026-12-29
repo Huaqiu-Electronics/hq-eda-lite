@@ -23,8 +23,9 @@ class TrackIndex {
       const type = head & 255;
       if (((head >>> 8) & 255) > 2 || u32(data, at + 4) === 0) continue;
       const key = u32(data, at + 4);
+      // 组记录高位可以带状态。只认低 16 位 0x39，否则同层第二张铜片会从成员链上消失。
       if ((head & 65535) === 0x38 && names.has(u32(data, at+16)) ||
-          head === 0x39 || (head & 65535) === 0x3a && !u32(data, at+12)) {
+          (head & 65535) === 0x39 || (head & 65535) === 0x3a && !u32(data, at+12)) {
         this.films.set(key, this.films.has(key) ? -1 : at);
       }
       if ((head & 0xffffff) === 0x090014)
@@ -60,7 +61,7 @@ class TrackIndex {
     for (const [key,at] of this.films) {
       if (at < 0 || (this.word(at) & 65535) !== 0x38) continue;
       const root = this.word(at+12), list = this.films.get(root) ?? -1;
-      if (list < 0 || this.word(list) !== 0x39 || this.word(list+8) !== key) continue;
+      if (list < 0 || (this.word(list) & 65535) !== 0x39 || this.word(list+8) !== key) continue;
       const seen = new Set<number>(), classes = new Set<number>();
       let cursor = this.word(list+12);
       while (cursor !== root && !seen.has(cursor)) {

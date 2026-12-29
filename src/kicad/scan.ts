@@ -752,7 +752,8 @@ export function scanKicadBoard(root: KicadNode, sourcePath = ""): KicadBoard {
   for (const prop of children(root, "property")) {
     const name = atomAt(prop, 1);
     if (!name || child(prop, "at")) continue;
-    board.sheet.textVars[name] = atomAt(prop, 2);
+    // 内建 CURRENT_DATE 在正文展开时确定，不能由同名旧属性覆盖。
+    if (name !== "CURRENT_DATE") board.sheet.textVars[name] = atomAt(prop, 2);
   }
   // ${COMPANY} 等在导入时替换，写出只使用展开后的正文。
   expandImportedBoardText(board);
