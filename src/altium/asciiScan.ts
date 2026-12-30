@@ -1,3 +1,4 @@
+import { projectPlotSettings } from "./plot.js";
 /**
  * ASCII `|RECORD=` `.PcbDoc` 扫描（对齐 V5 AltiumAsciiScan.cpp + Meta）。
  */
@@ -316,13 +317,16 @@ function commitRecord(
     rawTracks: AsciiTrackRaw[];
     rulesByKey: Map<string, AltiumRule>;
     asciiDir: string;
-    state: { maxMidIdx: number; hasBottom: boolean };
+    state: { maxMidIdx: number; hasBottom: boolean; nativeGrid: boolean };
     stats: Record<string, number>;
   },
 ): void {
   const t = type.toLowerCase();
   if (t === "board") {
     for (const [k, v] of props) ctx.boardProps.set(k.toUpperCase(), v);
+    // 同二进制入口，未绑定输出工程时保留原有毫米换算。
+    ctx.state.nativeGrid = ctx.boardProps.has("ORIGINX") && ctx.boardProps.has("ORIGINY")
+      && projectPlotSettings(ctx.board.sourcePath).gridNm > 0;
     return;
   }
   // 按出现顺序维护供后续图元引用的网络索引。
@@ -382,13 +386,13 @@ function commitRecord(
   }
   // 暂存整数端点，待读到完整的层叠和图纸原点再投影。
   if (t === "track") {
-    if (commitAsciiTrack(props, ctx.netNames, ctx.rawTracks, ctx.state)) {
+    if (commitAsciiTrack(props, ctx.netNames, ctx.rawTracks, ctx.state, ctx.state.nativeGrid)) {
       ctx.stats.trackN++;
     }
     return;
   }
   if (t === "pad") {
-    if (commitAsciiPad(props, ctx.netNames, ctx.board.pads, ctx.state)) {
+    if (commitAsciiPad(props, ctx.netNames, ctx.board.pads, ctx.state, ctx.state.nativeGrid)) {
       ctx.stats.padN++;
     }
     return;
@@ -399,7 +403,7 @@ function commitRecord(
     return;
   }
   if (t === "arc") {
-    if (commitAsciiArc(props, ctx.netNames, ctx.board.arcs)) ctx.stats.arcN++;
+    if (commitAsciiArc(props, ctx.netNames, ctx.board.arcs, ctx.state.nativeGrid)) ctx.stats.arcN++;
     return;
   }
   if (t === "fill") {
@@ -473,7 +477,7 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
   // 原始走线与输出段分开，避免在不知道铜层数时提前分层。
   const rawTracks: AsciiTrackRaw[] = [];
   const rulesByKey = new Map<string, AltiumRule>();
-  const state = { maxMidIdx: -1, hasBottom: false };
+  const state = { maxMidIdx: -1, hasBottom: false, nativeGrid: false };
   const stats = {
     textCount: 0,
     skippedEmpty: 0,

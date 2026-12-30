@@ -1,3 +1,4 @@
+import { resolveInternalPads172 } from "./internalPads172.js";
 import { normalizeNestedFaces } from "./nestedFaces.js";
 import { isLayout25 } from "./layout25.js";
 import { readDrillSymbols16 } from "./drillSymbols16.js";
@@ -342,6 +343,7 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
     board.suppressDynamicByLayer[i] = layer.dynamic;
   });
   // 低字节是修订号。masked 会把 16.6 修订 3 和修订 4 收成同一族，不能用来区分。
+  const internal = new Set<number>();
   let dynamicPins = false, staticPins = false;
   for (let i = 1; i + 1 < etch.length; i++) {
     if (!board.suppressDynamicByLayer[i]) {
@@ -354,6 +356,7 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
     // 0x400 只去未连过孔，0x600 同时去未连引脚，无标志则两者均保留。
     const mask = etch[i]!.flags & 0x600;
     dynamicPins ||= mask === 0x600;
+    if (mask === 0x600 && !board.plotNegByLayer[i]) internal.add(i);
     board.viaSuppressByLayer[i] = !!(mask & 0x400);
     board.suppressDynamicByLayer[i] = mask === 0x400;
   }
@@ -365,6 +368,7 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
     }
   }
   resolveThermalPins(board, plot.layers.map(layer => layer.pins), masked === 0x00140400);
+  resolveInternalPads172(data,objectStart,board,internal);
   if (explicitPins && technical.topSolderPad)
     resolveTopSolderPad(board, plot.logPresent ? plot.solderPadStacks : undefined);
   if (native16) {

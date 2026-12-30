@@ -44,7 +44,9 @@ export function readVias17(board: AllegroBoard, data: Buffer): AllegroVia[] {
 
   const vias: AllegroVia[] = [];
   let definitionVias = 0;
-  for (let i = 0; i + kViaSize <= data.length; i++) {
+  // 17.2 对象按四字节存放，不能从相邻两个键的中间拼出过孔。
+  const step = board.magic === 0x140400 ? 4 : 1;
+  for (let i = 0; i + kViaSize <= data.length; i += step) {
     // Native16 accepts via flags <= 2. 17.2 artwork includes flag==2 vias
     // (ScanTracks' flags==0 filter drops them; they are real copper flashes).
     if (data[i] !== kTypeVia || data[i + 1]! > 2) continue;

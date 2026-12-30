@@ -1,3 +1,4 @@
+import { projectPlotSettings } from "./plot.js";
 import { appendTrack, expandMultiArcs } from "./multiLayer.js";
 import { binaryContact } from "./planeContact.js";
 /** loadAltiumBoard orchestration (mirrors AltiumPcbScan.cpp). */
@@ -42,7 +43,7 @@ import type { AltiumBoard, AltiumComp, AltiumLine, AltiumSeg, AltiumVia } from "
 import { emptyAltiumBoard } from "./types.js";
 import {
   alignAltiumPadCenters, altiumOriginQuant, altiumPlotMmFromAu,
-  auToMm,
+  auToMm, auToMmRaw,
   auToMmDia,
   auToMmFlash,
   auToMmFromOrigin,
@@ -158,6 +159,7 @@ function parseTracks(
   /** Tracks6 流序号 → solderMaskExpMode（ExtendedPrimitive TYPE=Mask）。 */
   maskModesByStreamIdx?: Map<number, number>,
   origin?: { xAu: number; yAu: number; xMm: number; yMm: number } | null,
+  nativeGrid = false,
 ): void {
   if (!data.length) return;
   let pos = 0;
@@ -185,7 +187,8 @@ function parseTracks(
     const y2Au = rdI32(b, 25);
     // 丝印的圆形光圈由 WIDTH 直接定义，不对笔宽使用坐标吸附。
     const overlay = (layer === 33 || layer === 34) && b[2] !== 2;
-    let widthMm = (overlay ? altiumPlotMmFromAu : auToMm)(rdI32(b, 29));
+    const copper = nativeGrid && layer >= 1 && layer <= 32 && b[2] !== 2;
+    let widthMm = (overlay ? altiumPlotMmFromAu : copper ? auToMmRaw : auToMm)(rdI32(b, 29));
     if (widthMm <= 0) widthMm = 0.15;
     const maskMode = maskModesByStreamIdx?.get(streamIdx) ?? 0;
     const cu = altiumCopperIndex(layer, copperCount, stackCopper);
@@ -447,6 +450,9 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
     board.copperCount = copperFromTracks(tracksData, board.copperCount);
   }
   // 轨迹两端必须采用同一对原点，避免直线端点错位。
+  // 原点与工程输出配置共同决定能否保留原始光圈精度。
+  const nativeGrid = boardProps.has("ORIGINX") && boardProps.has("ORIGINY")
+    && projectPlotSettings(absolute).gridNm > 0;
   parseTracks(
     tracksData,
     netNames,
@@ -457,6 +463,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
     board.stack.copper,
     trackMaskModes,
     altiumOriginQuant(boardProps, board.sheet.xMm, board.sheet.yMm),
+    nativeGrid,
   );
   parseVias(
     cfb.stream("Vias6/Data"),
@@ -465,13 +472,13 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
     board.stack.copper,
     board.copperCount,
   );
-  parseAltiumPads(cfb.stream("Pads6/Data"), netNames, board.pads, board.notes);
+  parseAltiumPads(cfb.stream("Pads6/Data"), netNames, board.pads, board.notes, nativeGrid);
   parseAltiumArcs(
     cfb.stream("Arcs6/Data"),
     netNames,
     board.arcs,
     board.notes,
-    arcMaskModes,
+    arcMaskModes, nativeGrid,
   );
   // 文本记录同时引用外部宽字符串和组合对象。
   const wideStrings = parseAltiumWideStrings(cfb.stream("WideStrings6/Data"));

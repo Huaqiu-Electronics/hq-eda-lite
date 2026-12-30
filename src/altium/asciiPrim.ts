@@ -15,7 +15,7 @@ import {
   type AltiumSeg,
   type AltiumVia,
 } from "./types.js";
-import { altiumPlotMmFromAu, altiumFillBounds, auToMmFromOrigin, auToMmTrack, type AltiumOriginQuant, type PropMap } from "./util.js";
+import { auToMmRaw, altiumPlotMmFromAu, altiumFillBounds, auToMmFromOrigin, auToMmTrack, type AltiumOriginQuant, type PropMap } from "./util.js";
 
 import { asciiBool, asciiLenAu, asciiLenMm, asciiLenMmFlash, asciiLenMmDia,
   asciiNetName, noteCopperLayer, parseRemovedPadsUm } from "./asciiFields.js";
@@ -51,8 +51,8 @@ function asciiCoordMmFlash(props: PropMap, key: string): number {
   return asciiLenMmFlash(props.get(`LOCATION.${key}`) ?? "");
 }
 
-function padApertureMm(text: string): number {
-  return altiumPlotMmFromAu(asciiLenAu(text));
+function padApertureMm(nativeGrid: boolean, text: string): number {
+  return (nativeGrid ? auToMmRaw : altiumPlotMmFromAu)(asciiLenAu(text));
 }
 
 // 零铜径仍可通过正外扩产生阻焊开窗。先验证源文本，缺失、坏值及舍入到零的小数均不是显式零。
@@ -65,21 +65,21 @@ function explicitZeroPad(layer: number, props: PropMap): boolean {
     .every(key => !props.get(key) || zero.test(props.get(key)!));
 }
 
-function asciiPadAxisMm(
+function asciiPadAxisMm(nativeGrid: boolean,
   props: PropMap,
   primary: string,
   fallA: string,
   fallB: string,
   fallC: string,
 ): number {
-  const primaryMm = padApertureMm(props.get(primary) ?? "");
+  const primaryMm = padApertureMm(nativeGrid, props.get(primary) ?? "");
   if (primaryMm > 0) return primaryMm;
-  const a = padApertureMm(props.get(fallA) ?? "");
+  const a = padApertureMm(nativeGrid, props.get(fallA) ?? "");
   if (a > 0) return a;
-  const b = padApertureMm(props.get(fallB) ?? "");
+  const b = padApertureMm(nativeGrid, props.get(fallB) ?? "");
   if (b > 0) return b;
   // 没有正的分层尺寸时，纯孔仍需主键的有符号尺寸计算阻焊开窗。
-  const mid = padApertureMm(props.get(fallC) ?? "");
+  const mid = padApertureMm(nativeGrid, props.get(fallC) ?? "");
   return mid > 0 || primaryMm >= 0 ? mid : primaryMm;
 }
 
@@ -133,14 +133,16 @@ export function commitAsciiTrack(
   netNames: string[],
   tracks: AsciiTrackRaw[],
   state: { maxMidIdx: number; hasBottom: boolean },
+  nativeGrid = false,
 ): boolean {
   const layer = altiumLayerFromName(props.get("LAYER") ?? "");
   if (layer <= 0) return false;
-  // 只对实际丝印描边使用光圈网格。铜层、禁布及其他图层保持原有单位换算。
+  // 丝印继续使用 X45，铜层按工程设置决定是否保留原始公称宽度。
   const keepout = asciiBool(props.get("KEEPOUT") ?? "") || layer === 56;
   const overlay = (layer === 33 || layer === 34) && !keepout;
   const width = props.get("WIDTH") ?? "";
-  let widthMm = overlay ? altiumPlotMmFromAu(asciiLenAu(width)) : asciiLenMm(width);
+  const copper = nativeGrid && layer <= 32 && !keepout;
+  let widthMm = overlay ? altiumPlotMmFromAu(asciiLenAu(width)) : (copper ? asciiLenMmFlash : asciiLenMm)(width);
   if (widthMm <= 0) widthMm = 0.15;
   const maskModeTok = (props.get("SOLDERMASKEXPANSIONMODE") ?? "None")
     .trim()
@@ -220,6 +222,7 @@ export function commitAsciiPad(
   netNames: string[],
   pads: AltiumPad[],
   state: { maxMidIdx: number; hasBottom: boolean },
+  nativeGrid = false,
 ): boolean {
   const pad = emptyPad();
   pad.planeContact = asciiContact(props);
@@ -233,14 +236,14 @@ export function commitAsciiPad(
   const hasMid = props.has("MIDXSIZE") || props.has("MIDYSIZE");
   const hasBot = props.has("BOTXSIZE") || props.has("BOTYSIZE");
   pad.sizeXMm = asciiPadAxisMm(
-    props,
+    nativeGrid, props,
     "XSIZE",
     "TOPXSIZE",
     "BOTXSIZE",
     "MIDXSIZE",
   );
   pad.sizeYMm = asciiPadAxisMm(
-    props,
+    nativeGrid, props,
     "YSIZE",
     "TOPYSIZE",
     "BOTYSIZE",
@@ -252,7 +255,7 @@ export function commitAsciiPad(
     fallbackMm: number,
   ): number => {
     if (!layerPresent) return fallbackMm;
-    if (props.has(key)) return padApertureMm(props.get(key) ?? "");
+    if (props.has(key)) return padApertureMm(nativeGrid, props.get(key) ?? "");
     return fallbackMm;
   };
   pad.sizeTopXMm = layerAxis("TOPXSIZE", hasTop, pad.sizeXMm);
@@ -270,9 +273,9 @@ export function commitAsciiPad(
       const xk = `MID${n}XSIZE`;
       const yk = `MID${n}YSIZE`;
       if (!props.has(xk) && !props.has(yk)) continue;
-      xs[n] = props.has(xk) ? padApertureMm(props.get(xk) ?? "") : pad.sizeMidXMm;
+      xs[n] = props.has(xk) ? padApertureMm(nativeGrid, props.get(xk) ?? "") : pad.sizeMidXMm;
       ys[n] = props.has(yk)
-        ? padApertureMm(props.get(yk) ?? "")
+        ? padApertureMm(nativeGrid, props.get(yk) ?? "")
         : xs[n]! > 1e-9
           ? xs[n]!
           : pad.sizeMidYMm;
@@ -643,7 +646,7 @@ export function commitAsciiVia(
 export function commitAsciiArc(
   props: PropMap,
   netNames: string[],
-  arcs: AltiumArc[],
+  arcs: AltiumArc[], nativeGrid = false,
 ): boolean {
   const layer = altiumLayerFromName(props.get("LAYER") ?? "");
   if (layer <= 0) return false;
@@ -663,7 +666,8 @@ export function commitAsciiArc(
   // 同 Arcs6，丝印弧的圆心及半径要保留到写表时统一换算。
   const overlay = (layer === 33 || layer === 34) && !keepout;
   const width = props.get("WIDTH") ?? "";
-  let widthMm = overlay ? altiumPlotMmFromAu(asciiLenAu(width)) : asciiLenMm(width);
+  const copper = nativeGrid && layer <= 32 && !keepout;
+  let widthMm = overlay ? altiumPlotMmFromAu(asciiLenAu(width)) : (copper ? asciiLenMmFlash : asciiLenMm)(width);
   if (widthMm <= 0) widthMm = 0.15;
   const coord = overlay ? asciiCoordMmFlash : asciiCoordMm;
   const radiusMm = (overlay ? asciiLenMmFlash : asciiLenMm)(props.get("RADIUS") ?? "");

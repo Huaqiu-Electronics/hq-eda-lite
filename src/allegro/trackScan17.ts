@@ -96,7 +96,7 @@ export function scanTrackKeys17(
  * list at +40, beside the padstack key. A TRACK and a contact (0x09) have
  * distinct endpoint layouts. Contacts participate in traversal only and
  * never create an extra stroke. */
-function incident172(data: Buffer, owner: number, at: number,
+export function incident172(data: Buffer, owner: number, at: number,
                            tracks: ReadonlyMap<number,number>, contacts: ReadonlyMap<number,number>,
                            headOff = 32) {
   const seen = new Set<number>();

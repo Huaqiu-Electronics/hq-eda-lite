@@ -17,7 +17,7 @@ import {
   mapAltiumLayerId,
 } from "./layers.js";
 import {
-  auToMm,
+  auToMm, auToMmRaw,
   altiumPlotMmFromAu,
   auToMmFlash,
   parseLenAu,
@@ -365,7 +365,9 @@ export function fillAltiumPolyFromProps(props: PropMap, netNames: string[], poly
   return poly.pts.length >= 3;
 }
 
-export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPad[], notes: string[] | null): void {
+export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPad[], notes: string[] | null, nativeGrid = false): void {
+  // 工程声明了相对英制制片时，光圈保持源长度到 DBU，避免先过 X45。
+  const axis = nativeGrid ? auToMmRaw : altiumPlotMmFromAu;
   if (!data.length) return;
   let pos = 0;
   let bad = 0;
@@ -402,12 +404,12 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
       bad++;
       continue;
     }
-    const topX = altiumPlotMmFromAu(rdI32(body, 21));
-    const topY = altiumPlotMmFromAu(rdI32(body, 25));
-    const midX = body.length >= 37 ? altiumPlotMmFromAu(rdI32(body, 29)) : 0;
-    const midY = body.length >= 41 ? altiumPlotMmFromAu(rdI32(body, 33)) : 0;
-    const botX = body.length >= 45 ? altiumPlotMmFromAu(rdI32(body, 37)) : 0;
-    const botY = body.length >= 45 ? altiumPlotMmFromAu(rdI32(body, 41)) : 0;
+    const topX = axis(rdI32(body, 21));
+    const topY = axis(rdI32(body, 25));
+    const midX = body.length >= 37 ? axis(rdI32(body, 29)) : 0;
+    const midY = body.length >= 41 ? axis(rdI32(body, 33)) : 0;
+    const botX = body.length >= 45 ? axis(rdI32(body, 37)) : 0;
+    const botY = body.length >= 45 ? axis(rdI32(body, 41)) : 0;
     const pad: AltiumPad = {
       // 扩展孔形有效时将长圆 X 尺寸交给热槽换算。普通钻孔尺寸仍按原路径写入。
       planeContact: binaryContact(body, 67, subs[5]!.length >= 267 && subs[5]![262] === 2
@@ -509,8 +511,8 @@ export function parseAltiumPads(data: Buffer, netNames: string[], pads: AltiumPa
       ys[1] = pad.sizeMidYMm;
       let any = false;
       for (let i = 0; i < 29; i++) {
-        const x = altiumPlotMmFromAu(rdI32(s5, i * 4));
-        const y = altiumPlotMmFromAu(rdI32(s5, 29 * 4 + i * 4));
+        const x = axis(rdI32(s5, i * 4));
+        const y = axis(rdI32(s5, 29 * 4 + i * 4));
         xs[i + 2] = x;
         ys[i + 2] = y;
         if (Math.abs(x - pad.sizeMidXMm) > 1e-9 || Math.abs(y - pad.sizeMidYMm) > 1e-9) {
@@ -593,6 +595,7 @@ export function parseAltiumArcs(
   notes: string[] | null,
   /** Arcs6 流序号 → solderMaskExpMode（ExtendedPrimitive TYPE=Mask）。 */
   maskModesByStreamIdx?: Map<number, number>,
+  nativeGrid = false,
 ): void {
   if (!data.length) return;
   let pos = 0;
@@ -615,6 +618,7 @@ export function parseAltiumArcs(
     }
     // 丝印开弧和整圆的笔宽与 Track 共用 X45 光圈网格，禁布仍沿用普通长度。
     const overlay = (b[0] === 33 || b[0] === 34) && b[2] !== 2;
+    const copper = nativeGrid && b[0]! >= 1 && b[0]! <= 32 && b[2] !== 2;
     const arc: AltiumArc = {
       polyIndex: rd16(b, 5),
       altiumLayer: b[0]!,
@@ -622,7 +626,7 @@ export function parseAltiumArcs(
       cxMm: 0, cyMm: 0, radiusMm: 0,
       startDeg: 0,
       endDeg: 0,
-      widthMm: (overlay ? altiumPlotMmFromAu : auToMm)(rdI32(b, 41)),
+      widthMm: (overlay ? altiumPlotMmFromAu : copper ? auToMmRaw : auToMm)(rdI32(b, 41)),
       netName: "",
       fullCircle: false,
       solderMaskExpMode: maskModesByStreamIdx?.get(streamIdx) ?? 0,
