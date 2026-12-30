@@ -11,6 +11,8 @@ export interface CopperFilm {
   suppressUnused?: boolean;
   /** 组装层叠时用 2 区分动态连通和逐片静态抑制。 */
   suppressDynamic?: boolean;
+  /** Native16 负片组中以数据库单位记录的矩形外扩量。 */
+  rectOversize?: number;
   width: number;
   etchAfterPads: boolean;
   outline: boolean;
@@ -28,6 +30,12 @@ export interface CopperFilm {
 export interface TechnicalFilms {
   pens: Map<string,number>;
   topSolderPad?: boolean;
+}
+
+/** 共用一条制片边界时，负片组须逐片给出一致的外扩量。 */
+export function negativeRectOversize(films: readonly (CopperFilm | undefined)[]): number {
+  const values = new Set(films.filter(f => f?.negative).map(f => f?.rectOversize));
+  return values.size === 1 ? values.values().next().value ?? 0 : 0;
 }
 
 /** Only the typed header chain owns films. Subclasses are zero-based physical layer IDs. */
@@ -100,7 +108,11 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
     // 只读与当前 FILM 双向互指的完整组，成员不得重叠标志字段。
     // +45 控制其他选项，不能把 +44 整个字当作布尔值。
     const suppress=pos+48<=data.length && entries.every(m=>m<pos || m>=pos+48) && data[pos+46]===0;
+    // 0x39 +56 是负片外扩量。成员占用组尾、截断和负值都不能解释为距离。
+    const margin = (layout >>> 16) === 0x13 && (u32(data,at) & 0x10000) &&
+      pos+60 <= data.length && entries.every(m=>m<pos || m>=pos+60) ? i32(data,pos+56) : -1;
     choices[layer]!.push({
+      ...(margin >= 0 ? { rectOversize: margin } : {}),
       ...(suppress ? { suppressUnused:true } : {}),
       ...(formats ? { drawingFormats: formats } : {}),
       name: (name ?? "").trim().toUpperCase(), width: i32(data,at+offset),

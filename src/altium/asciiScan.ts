@@ -2,6 +2,7 @@
  * ASCII `|RECORD=` `.PcbDoc` 扫描（对齐 V5 AltiumAsciiScan.cpp + Meta）。
  */
 
+import { ProjectShelf } from "./projectShelf.js";
 import { collectComponentClass } from "./classScan.js";
 import { emptyText, fillAsciiText, loadAsciiFallbackFonts } from "./asciiText.js";
 import fs from "node:fs";
@@ -308,6 +309,7 @@ function commitRecord(
   ctx: {
     board: AltiumBoard;
     boardProps: PropMap;
+    shelf: ProjectShelf;
     compsByIndex: AltiumComp[];
     netNames: string[];
     textLayerNames: string[];
@@ -406,6 +408,10 @@ function commitRecord(
   }
   // Polygon 是编辑轮廓，缓存岛属于单独的 Region 记录。
   if (t === "polygon") {
+    // 保留源槽位。搁置只阻止本对象及其子岛发布，不改变下一条的 POLYGON 下标。
+    if (ctx.shelf.check(ctx.board.sourcePath, ctx.boardProps, props, ctx.board.polys.length, ctx.board.notes)) {
+      props.set("SHELVED", "TRUE");
+    }
     if (commitAsciiPolygon(props, ctx.netNames, ctx.board.polys, ctx.state)) {
       ctx.stats.polyN++;
     }
@@ -482,6 +488,7 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
   };
 
   const ctx = {
+    shelf: new ProjectShelf(),
     board,
     boardProps,
     compsByIndex,
@@ -582,6 +589,8 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
     let attached = 0;
     const free = [];
     for (const region of board.regions) {
+      // 已搁置父对象的缓存岛也不能作为自由区域重新进入铜面。
+      if (region.kind === 0 && !region.keepout && !region.boardCutout && ctx.shelf.omitted.has(region.polyIndex)) continue;
       if (
         region.polyIndex >= 0 &&
         region.polyIndex < board.polys.length &&
@@ -599,7 +608,7 @@ export function loadAltiumAsciiBoard(filePath: string): AltiumBoard {
       }
       free.push(region);
     }
-    if (attached > 0) {
+    if (free.length !== board.regions.length) {
       board.regions = free;
       board.notes.push(`ASCII Region：合并避让后铜岛 ${attached} 处。`);
     }

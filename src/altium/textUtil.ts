@@ -199,9 +199,12 @@ export function applyAltiumTextAnchor(
 ): void {
   const w = Math.max(0, boxWidthMm);
   // 扫描器只为正式文本框保留宽高。底中对齐由源对齐码指定，与高级捕捉独立。
-  const bottomCenter = justCode === 6 && w > 0 && !text.inverted && !text.invertedRect &&
-    text.fmt.fontType === AltiumFontType.Stroke && text.fmt.strokeFont !== AltiumStrokeFont.Default;
-  const code = (justValid || bottomCenter) && justCode >= 1 && justCode <= 9 ? justCode : 3;
+  const strokeBox = w > 0 && !text.inverted && !text.invertedRect &&
+    text.fmt.fontType === AltiumFontType.Stroke;
+  // 多行框在局部坐标排版。对齐码独立于高级捕捉，内距由字库布局统一处理。
+  const paragraphs = strokeBox && /\n[\s\S]/.test(text.text);
+  const bottomCenter = strokeBox && !paragraphs && justCode === 6 && text.fmt.strokeFont !== AltiumStrokeFont.Default;
+  const code = (justValid || paragraphs || bottomCenter) && justCode >= 1 && justCode <= 9 ? justCode : 3;
   // 这里只处理存储原点。无框时它是左下落笔点，显式对齐中心已由扫描器单独解析。
   const hasBox = w > 1e-6 || text.boxHeightMm > 1e-6;
   applyAltiumTextJustAlignOnly(text, hasBox ? code : 3);
@@ -212,7 +215,7 @@ export function applyAltiumTextAnchor(
     }
     return;
   }
-  // Sans 和 Serif 后续会在局部两轴各加一笔宽。内容区半宽加左内距等于框半宽。
+  // 单行 Sans 和 Serif 后续会在局部两轴各加一笔宽。内容区半宽加左内距等于框半宽。
   // 默认笔画字库的内距由排版计算，显式中心通过 applyAltiumTextJustAlignOnly 直接定位。
   const inset = bottomCenter ? Math.max(0, text.fmt.strokeWidthMm) : 0;
   const h = text.boxHeightMm > 1e-6 ? text.boxHeightMm : text.heightMm > 0 ? text.heightMm : 1;

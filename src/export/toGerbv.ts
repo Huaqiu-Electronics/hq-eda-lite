@@ -559,9 +559,8 @@ function finishGerbvImages(context: GerbvSession & GerbvCopperState & GerbvPadSt
       textOpts.italic = true;
     }
 
-    // Default 正文的行高与内距由字形度量确定，旧式笔画填距只适用于其他字库或反白。
-    if (altiumStroke && hasTextBox && multiline && cellInt(row, "is_designator") === 0 &&
-        (labelStroke !== "default" || textOpts.inverted)) {
+    // 正字框的行高与内距由 .Fnt 度量确定，旧式笔画填距只适用于反白。
+    if (altiumStroke && hasTextBox && multiline && cellInt(row, "is_designator") === 0 && textOpts.inverted) {
       const nLines = text.replace(/(?:\r?\n)+$/, "").split(/\r?\n/).length;
       if (boxHeightMm < 2 * nLines * heightMm - 1e-6 &&
           strokeMm >= 0.25 - 1e-6 && boxHeightMm >= 2.5 * heightMm - 1e-6) {

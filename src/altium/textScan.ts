@@ -1,4 +1,5 @@
 /** Binary WideStrings6, SmartUnions and Texts6 readers. */
+import { altiumLayerFromName } from "./layers.js";
 import { AltiumFontType, AltiumStrokeFont, type AltiumSmartUnion, type AltiumText } from "./types.js";
 import { altiumPlotMmFromAu, auToMm, auToMmRaw, parseLenMm, parseProps, rd16, rd32, rdI32, utf16leString, type PropMap } from "./util.js";
 import {
@@ -68,98 +69,54 @@ function defaultText(): AltiumText {
   };
 }
 
-/**
- * SmartUnions/Data：记录头 `<type> 05 00 00` + `|PROP=…`。
- * UNIONTYPE=3 = Layer Stack Tables（与 UnionNames 一致）。
- */
+/** 四字节小端长度包含完整的属性正文。嵌套图元的层和联合编号不能覆盖父记录。 */
 export function parseAltiumSmartUnions(data: Buffer): AltiumSmartUnion[] {
   const out: AltiumSmartUnion[] = [];
-  if (!data.length) return out;
-  let i = 0;
-  while (i + 4 < data.length) {
-    if (
-      data[i + 1] === 0x05 &&
-      data[i + 2] === 0x00 &&
-      data[i + 3] === 0x00 &&
-      data[i + 4] === 0x7c
-    ) {
-      let next = i + 5;
-      while (
-        next + 4 < data.length &&
-        !(
-          data[next + 1] === 0x05 &&
-          data[next + 2] === 0x00 &&
-          data[next + 3] === 0x00 &&
-          data[next + 4] === 0x7c
-        )
-      ) {
-        next++;
-      }
-      if (!(next + 4 < data.length && data[next + 1] === 0x05)) next = data.length;
-      const props = parseProps(data.toString("latin1", i + 4, next));
-      out.push({
-        layer: (props.get("LAYER") ?? "").trim(),
-        unionIndex: Number.parseInt(props.get("UNIONINDEX") ?? "0", 10) || 0,
-        unionType: Number.parseInt(props.get("UNIONTYPE") ?? "0", 10) || 0,
-        x1Mm: parseLenMm(props.get("X1") ?? ""),
-        y1Mm: parseLenMm(props.get("Y1") ?? ""),
-        x2Mm: parseLenMm(props.get("X2") ?? ""),
-        y2Mm: parseLenMm(props.get("Y2") ?? ""),
-      });
-      i = next;
-      continue;
-    }
-    i++;
+  let pos = 0;
+  while (pos + 4 <= data.length) {
+    const size = rd32(data, pos);
+    pos += 4;
+    if (!size || pos + size > data.length) break;
+    const record = data.toString("latin1", pos, pos + size);
+    pos += size;
+    const nested = record.toUpperCase().indexOf("|SELECTION=", 1);
+    const props = parseProps(nested < 0 ? record : record.slice(0, nested));
+    if (!props.has("UNIONTYPE")) continue;
+    const units = props.get("UNITS");
+    out.push({
+      layer: (props.get("LAYER") ?? "").trim(),
+      unionIndex: Number(props.get("UNIONINDEX")) || 0,
+      unionType: Number(props.get("UNIONTYPE")) || 0,
+      units: units === "0" || units === "1" ? Number(units) : -1,
+      angle: Number(props.get("ROTATION") ?? 0),
+      x1Mm: parseLenMm(props.get("X1") ?? ""),
+      y1Mm: parseLenMm(props.get("Y1") ?? ""),
+      x2Mm: parseLenMm(props.get("X2") ?? ""),
+      y2Mm: parseLenMm(props.get("Y2") ?? ""),
+    });
   }
   return out;
 }
 
-/** Overlay 层叠表 SmartUnion（UNIONTYPE=3）AABB。 */
-function layerStackTableUnions(unions: AltiumSmartUnion[] | null | undefined): AltiumSmartUnion[] {
-  if (!unions?.length) return [];
-  return unions.filter(
-    (u) => u.unionType === 3 && /OVERLAY/i.test(u.layer || ""),
-  );
+function layerStackTableUnions(unions?: AltiumSmartUnion[] | null) {
+  return unions?.filter(u => u.unionType === 3 && u.unionIndex > 0) ?? [];
 }
 
-function textInLayerStackTableUnion(
-  xMm: number,
-  yMm: number,
-  altiumLayer: number,
-  unions: AltiumSmartUnion[],
-): boolean {
-  const want =
-    altiumLayer === 33 ? "TOPOVERLAY" : altiumLayer === 34 ? "BOTTOMOVERLAY" : "";
-  if (!want) return false;
-  for (const u of unions) {
-    if ((u.layer || "").toUpperCase() !== want) continue;
-    const minX = Math.min(u.x1Mm, u.x2Mm);
-    const maxX = Math.max(u.x1Mm, u.x2Mm);
-    const minY = Math.min(u.y1Mm, u.y2Mm);
-    const maxY = Math.max(u.y1Mm, u.y2Mm);
-    if (xMm >= minX - 1e-3 && xMm <= maxX + 1e-3 && yMm >= minY - 1e-3 && yMm <= maxY + 1e-3) {
-      return true;
-    }
-  }
-  return false;
+// Texts6 @119 指向联合对象，同一层上的重叠文字不能据坐标归入表格。
+function stackTableOf(text: AltiumText, unions: AltiumSmartUnion[]) {
+  if (!text.unionIndex) return;
+  const matches = unions.filter(u => u.unionIndex === text.unionIndex &&
+    u.unionType === 3 && altiumLayerFromName(u.layer) === text.altiumLayer);
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
-/**
- * 层叠表字：二进制 Texts6 存 X1（框左），金标落笔 X=X1+WIDTH；Y 已是基线。
- * 正式条件：SmartUnions UNIONTYPE=3 + Texts6 body[1]==8 + 无框。
- * （勿对 f1=12 误命中框内位号；AD003 无此类 Union 故 DUT f1=8 不受影响。）
- */
+/** 层叠表单元格的笔画从文字框左边缘沿局部横轴内移一个 WIDTH。 */
 export function applyAltiumLayerStackTableTextSwX(
-  text: AltiumText,
-  flags1: number,
-  stackUnions: AltiumSmartUnion[],
+  text: AltiumText, flags1: number, stackUnions: AltiumSmartUnion[],
 ): void {
-  if (!stackUnions.length) return;
-  if (flags1 !== 8) return;
-  if ((text.boxWidthMm || 0) > 1e-9 || (text.boxHeightMm || 0) > 1e-9) return;
+  if (flags1 !== 8 || text.boxWidthMm || text.boxHeightMm) return;
   const sw = text.fmt.strokeWidthMm;
-  if (!(sw > 0) || text.fmt.fontType !== AltiumFontType.Stroke) return;
-  if (!textInLayerStackTableUnion(text.xMm, text.yMm, text.altiumLayer, stackUnions)) return;
+  if (!(sw > 0) || text.fmt.fontType !== AltiumFontType.Stroke || !stackTableOf(text, stackUnions)) return;
   const rad = (text.angleDeg * Math.PI) / 180;
   text.xMm += sw * Math.cos(rad);
   text.yMm += sw * Math.sin(rad);
@@ -189,7 +146,6 @@ function listAltiumV9StackRows(boardProps: PropMap): AltiumV9StackRow[] {
     const f = byIdx.get(idx)!;
     const name = (f.get("NAME") ?? "").trim();
     if (!name) continue;
-    if (/paste/i.test(name)) continue;
     rows.push({
       name,
       copperMm: parseLenMm(f.get("COPTHICK") ?? ""),
@@ -201,19 +157,7 @@ function listAltiumV9StackRows(boardProps: PropMap): AltiumV9StackRow[] {
   return rows;
 }
 
-function formatStackThicknessMm(mm: number): string {
-  return `${mm.toFixed(3)}mm`;
-}
-
-function formatStackDielConst(v: number): string {
-  return String(Number(v.toFixed(3)));
-}
-
-/**
- * 二进制 Texts6 层叠表是缓存：Layer 列给每一行编号、Material 写 Copper、小数用逗号。
- * 金标 Gerber / ASCII 按 Board6 V9 现表绘制：仅铜层编号、Material=DIELMATERIAL、小数点。
- * 正式条件：SmartUnions UNIONTYPE=3 + Overlay + 无框。按 Name 列对齐 V9_STACK_LAYER*_NAME。
- */
+/** 逐表重建同一行的 V9 层叠数据，未声明单位时保留原厚度文字。 */
 export function rewriteAltiumLayerStackTableFromBoard6(
   texts: AltiumText[],
   boardProps: PropMap,
@@ -233,70 +177,56 @@ export function rewriteAltiumLayerStackTableFromBoard6(
     }
   }
 
-  const tableIdx: number[] = [];
-  for (let i = 0; i < texts.length; i++) {
-    const t = texts[i]!;
-    if (t.altiumLayer !== 33 && t.altiumLayer !== 34) continue;
-    if ((t.boxWidthMm || 0) > 1e-9 || (t.boxHeightMm || 0) > 1e-9) continue;
-    if (!textInLayerStackTableUnion(t.xMm, t.yMm, t.altiumLayer, unions)) continue;
-    tableIdx.push(i);
-  }
-  if (!tableIdx.length) return;
-
-  const headerY = Math.max(...tableIdx.map((i) => texts[i]!.yMm));
-  const header = tableIdx
-    .map((i) => texts[i]!)
-    .filter((t) => Math.abs(t.yMm - headerY) < 0.2);
-  const colX = (label: string): number | null => {
-    const hit = header.find((t) => t.text === label);
-    return hit ? hit.xMm : null;
-  };
-  const xLayer = colX("Layer");
-  const xName = colX("Name");
-  const xMaterial = colX("Material");
-  const xThickness = colX("Thickness");
-  const xConstant = colX("Constant");
-  if (xName == null) return;
-
-  const near = (a: number, b: number | null) => b != null && Math.abs(a - b) < 0.4;
   const drop = new Set<number>();
-
-  const rowYs: number[] = [];
-  for (const i of tableIdx) {
-    const y = texts[i]!.yMm;
-    if (Math.abs(y - headerY) < 0.2) continue;
-    if (!rowYs.some((yy) => Math.abs(yy - y) < 0.2)) rowYs.push(y);
-  }
-
-  for (const y of rowYs) {
-    const row = tableIdx.filter((i) => Math.abs(texts[i]!.yMm - y) < 0.2);
-    const nameCell = row
-      .map((i) => texts[i]!)
-      .find((t) => near(t.xMm, xName) || byName.has(t.text));
-    if (!nameCell) continue;
-    const layer = byName.get(nameCell.text);
-    if (!layer) continue;
-
-    for (const i of row) {
-      const t = texts[i]!;
-      if (near(t.xMm, xLayer)) {
-        const idx = copperIndexByName.get(layer.name);
-        if (idx) t.text = String(idx);
+  for (const table of unions) {
+    const angle = table.angle ?? 0;
+    if (!Number.isInteger(angle / 90)) continue;
+    const turn = ((angle / 90) % 4 + 4) % 4;
+    const rows = new Map<number, Map<number, number>>();
+    let valid = true;
+    // 直角旋转只交换轴和符号，行列坐标必须精确相等。
+    for (const [i, cell] of texts.entries()) {
+      if (cell.boxWidthMm || cell.boxHeightMm || stackTableOf(cell, unions) !== table) continue;
+      const x = [cell.xMm, cell.yMm, -cell.xMm, -cell.yMm][turn]!;
+      const y = [cell.yMm, -cell.xMm, -cell.yMm, cell.xMm][turn]!;
+      const row = rows.get(y) ?? new Map<number, number>();
+      if (row.has(x)) { valid = false; break; }
+      row.set(x, i);
+      rows.set(y, row);
+    }
+    if (!valid || !rows.size) continue;
+    // 表头列名唯一，Name 列和 V9 层名必须完整匹配。
+    const top = Math.max(...rows.keys());
+    const header = rows.get(top)!;
+    rows.delete(top);
+    const columns = new Map<string, number>();
+    for (const [x, i] of header) columns.set(texts[i]!.text, x);
+    const nameX = columns.get("Name");
+    if (columns.size !== header.size || nameX == null) continue;
+    for (const row of rows.values()) {
+      const id = row.get(nameX);
+      if (id == null) continue;
+      const layer = byName.get(texts[id]!.text);
+      if (!layer) continue;
+      // 缺列不补，明确为空的字段去掉缓存文字。
+      const write = (key: string, value: string) => {
+        const x = columns.get(key);
+        const i = x == null ? undefined : row.get(x);
+        if (i == null) return;
+        if (value) texts[i]!.text = value;
         else drop.add(i);
-      } else if (near(t.xMm, xMaterial)) {
-        if (layer.dielMaterial) t.text = layer.dielMaterial;
-        else drop.add(i);
-      } else if (near(t.xMm, xThickness)) {
-        const mm = layer.copperMm > 0 ? layer.copperMm : layer.dielMm;
-        if (mm > 0) t.text = formatStackThicknessMm(mm);
-        else drop.add(i);
-      } else if (near(t.xMm, xConstant)) {
-        if (layer.dielConst > 0) t.text = formatStackDielConst(layer.dielConst);
-        else drop.add(i);
+      };
+      write("Layer", String(copperIndexByName.get(layer.name) ?? ""));
+      write("Material", layer.dielMaterial);
+      write("Constant", layer.dielConst > 0 ? String(Number(layer.dielConst.toPrecision(4))) : "");
+      // UNITS 仅控制此表的厚度文字，与 Gerber 的文件单位互相独立。
+      const mm = layer.copperMm > 0 ? layer.copperMm : layer.dielMm;
+      if (table.units === 0 || table.units === 1) {
+        const value = table.units === 1 ? (mm / 0.0254).toFixed(2) + "mil" : mm.toFixed(3) + "mm";
+        write("Thickness", mm > 0 ? value : "");
       }
     }
   }
-
   if (!drop.size) return;
   const kept: AltiumText[] = [];
   for (let i = 0; i < texts.length; i++) {
@@ -336,6 +266,7 @@ export function parseAltiumTexts(
     pos += bodyLen;
     const text = defaultText();
     text.altiumLayer = body[0]!;
+    if (body.length >= 123) text.unionIndex = rdI32(body, 119);
     const flags1 = body.length >= 2 ? body[1]! : 0;
     if (body.length >= 9) {
       const comp = rd16(body, 7);
@@ -382,7 +313,8 @@ export function parseAltiumTexts(
     let isFrame = false;
     if (body.length >= 137) {
       // 与 ASCII 一样以完整框宽定位，反白边距不改变框锚点。
-      text.invertedRect = body[123]! !== 0;
+      // 旧 Texts6 的 @110 指定实际反白极性。矩形属性不会把正字变成负字。
+      text.invertedRect = body[123]! !== 0 && (body.length > 230 || text.inverted);
       const boxW = auToMm(rdI32(body, 124));
       const boxH = auToMm(rdI32(body, 128));
       justCode = body[132]!;
@@ -525,19 +457,23 @@ export function parseAltiumTexts(
         usedJc = true;
       }
     }
+    // 只有存在 @230 且明确标为自由字，才允许从固定反白框切换到自动边距。
+    const explicitRect = text.invertedRect && (isFrame || body.length <= 230);
     // 反白实心区域没有独立对齐点时以 X45 角点定位框。
-    if (!usedJc && isFrame && text.invertedRect && text.fmt.fontType === AltiumFontType.TrueType) {
+    if (!usedJc && explicitRect && text.fmt.fontType === AltiumFontType.TrueType) {
       text.xMm = altiumPlotMmFromAu(rdI32(body, 13));
       text.yMm = altiumPlotMmFromAu(rdI32(body, 17));
     }
     // Texts6 @111 为单边反白边距。无框自由字的缓存矩形会随特殊字符串展开而改变。
-    if (!usedJc && !isFrame && text.invertedRect && justCode === 5 &&
+    // 旧记录无 Frame 字节。INVERTED 单独启用时，单边距同样由 @111 给出。
+    const negative = text.invertedRect || (body.length <= 230 && text.inverted);
+    if (!usedJc && !explicitRect && negative && justCode === 5 &&
         text.fmt.fontType === AltiumFontType.TrueType && rdI32(body, 111) >= 0) {
       applyAutoKnockout(text, auToMm(rdI32(body, 111)));
     } else if (!usedJc) {
       applyAltiumTextAnchor(text, justCode, justValid, boxWidthMm);
     }
-    if (strokeJc6InsetAfterAnchor > 0) {
+    if (strokeJc6InsetAfterAnchor > 0 && (text.inverted || text.invertedRect || !/\n[\s\S]/.test(text.text))) {
       const d = strokeLocalInsetDeltaMm(
         text.angleDeg,
         strokeJc6InsetAfterAnchor,

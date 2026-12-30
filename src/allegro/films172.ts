@@ -3,6 +3,7 @@ import { i32, u32 } from "./buf.js";
 import { readDrillSymbols172 } from "./drillSymbols172.js";
 import { chain, fabricationPages16, processFilm16, type OutlineFilm16 } from "./silkFilm16.js";
 import { silkLines16 } from "./silkLines16.js";
+import { filmFrameFaces } from "./filmFrames.js";
 import { drawingShapes16 } from "./drawingShapes16.js";
 import type { AllegroBoard } from "./types.js";
 import type { CopperFilm } from "./copperFilm.js";
@@ -180,6 +181,10 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
       (sub < 0xf9 && !!board.boardSubNames?.[sub]);
     if (kind === 4) return sub >= 0xf9 || !!board.drawingSubNames?.[sub];
     if (kind === 7) return [0xfd07, 0xf807, 0xf707, 0xf007].includes(code) || !!board.manufacturingSubNames?.[sub];
+    // 17.2 的装配面、引脚编号和 KEEPIN/KEEPOUT 属于系统子类，不占用户字典项。
+    // 仅承认有明确定义的 class/subclass 对，未知成员仍阻止整组发布。
+    if (!newer && [0xf909, 0xfc09, 0xfd09, 0xfd0a, 0xfb0b, 0xfc0b, 0xfd0b,
+      0xfc0d, 0xfd0d, 0xfd0e].includes(code)) return true;
     if (kind === 9) return !!board.packageSubNames?.[sub];
     return false;
   };
@@ -191,7 +196,7 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
     const members = new Map(formats.map(code => [code, target]));
     const lines = silkLines16(data, board, start, placed, new Map(), [], members, target, definitions);
     const shapes = drawingShapes16(data, start, board, placed, members, definitions);
-    for (const g of [...shapes, ...lines]) board.gfx.push({ ...g, use: "etch", layerIndex: layer, filmMember16: true });
+    for (const g of [...shapes.flatMap(filmFrameFaces), ...lines]) board.gfx.push({ ...g, use: "etch", layerIndex: layer, filmMember16: true });
     if (font < 0) return;
     const heads = new Map([[u32(data, header + 0x8c), u32(data, header + 0x90)]]);
     for (const [id, off] of instances) if (off >= 0) heads.set(id, u32(data, off + 52));

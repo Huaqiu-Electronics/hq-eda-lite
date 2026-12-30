@@ -6,7 +6,7 @@ import test from "node:test";
 import { plottedFilmPolarities } from "../src/allegro/artworkSuppress";
 import { projectFilms172 } from "../src/allegro/films172";
 import type { AllegroBoard } from "../src/allegro/types";
-import { copperFilms } from "../src/allegro/copperFilm";
+import { copperFilms, negativeRectOversize } from "../src/allegro/copperFilm";
 import { drawingShapes16 } from "../src/allegro/drawingShapes16";
 import { etchRectangle } from "../src/allegro/polyScan";
 import { AllegroUnits } from "../src/allegro/units";
@@ -45,6 +45,18 @@ test("BRD FILM suppression uses the linked group byte, independent of adjacent o
     assert.ok(!read()?.suppressUnused);
   }
   data[group+46]=0;
+  // 负片组尾只在可达、完整且一致时生效。正片不可借用其值。
+  put(0,0x131504);
+  put(group+56,1234);
+  assert.equal(read()?.rectOversize,undefined);
+  put(film,0x01010038);
+  const neg=read()!;
+  assert.equal(negativeRectOversize([neg,{...neg,negative:false,rectOversize:8}]),1234);
+  assert.equal(negativeRectOversize([neg,{...neg,rectOversize:0}]),0);
+  assert.equal(negativeRectOversize([neg,{...neg,rectOversize:undefined}]),0);
+  data.copy(data,group+52,384,432);
+  data.fill(0,group+52+48,432);
+  assert.equal(read()?.rectOversize,undefined);
   put(group+8,101);
   assert.equal(read(),undefined);
 });
@@ -238,14 +250,19 @@ test("17.2 STR 键与属性头冲突不截断铜片文字链", () => {
   put(start+40,200); put(start+44,100); put(start+60,10);
   [0x14010030,100,99,99,0,0x10001,0,0x10003,0,0,123,234].forEach((v,k)=>put(at+4*k,v));
   [0x14010031,0x10003,100,123,234,0x20000,65].forEach((v,k)=>put(str+4*k,v));
-  const read=()=>{
+  const read=(extra:number[]=[])=>{
     const board={comps:[],copperCount:1,boardSubNames:{20:"ALL"},units:new AllegroUnits(),
       gfx:[],texts:[],fpDefKeys:new Set()} as unknown as AllegroBoard;
-    projectFilms172(data,start,board,[{name:"SIG",width:10,drawingFormats:[0x1401],negative:false,
+    projectFilms172(data,start,board,[{name:"SIG",width:10,drawingFormats:[0x1401,...extra],negative:false,
       etchAfterPads:false,outline:false,tooling:false,composite:false,pin:true,via:true}]);
     return board.texts.map(t=>t.text);
   };
   assert.deepEqual(read(),["A"]);
+  // 组合片中内置的装配、引脚编号与禁布区不依赖板级子类表。未知组合仍整组拒绝。
+  const common=[0xf909,0xfd0a,0xfb0b,0xfc0b,0xfd0b,0xfd0e];
+  assert.deepEqual(read([...common,0xfc09,0xfc0d]),["A"]);
+  assert.deepEqual(read([...common,0xfd09,0xfd0d]),["A"]);
+  assert.deepEqual(read([...common,0xfb0a]),[]);
   put(str+16,235);
   assert.deepEqual(read(),[]);
 });

@@ -37,6 +37,7 @@ function readPhotoplotRect(
   data: Buffer,
   units: AllegroUnits,
   objectStart: number,
+  margin: number,
 ): AllegroPt[] | undefined {
   let rect = -1;
   for (let at = objectStart; at + kRectSize <= data.length; at += 4) {
@@ -46,9 +47,14 @@ function readPhotoplotRect(
   }
   const shift = layout17(data) ? 4 : 0;
   if (rect < 0 || rect + 36 + shift > data.length || !u32(data, rect + 4) || u32(data, rect + 16)) return;
-  const x = i32(data, rect + 20 + shift), y = i32(data, rect + 24 + shift);
-  const u = i32(data, rect + 28 + shift), v = i32(data, rect + 32 + shift);
+  let x = i32(data, rect + 20 + shift), y = i32(data, rect + 24 + shift);
+  let u = i32(data, rect + 28 + shift), v = i32(data, rect + 32 + shift);
   if (x === u || y === v) return;
+  // 保持原始起点和绕向。先检查四边的有符号范围，再整体应用。
+  const dx = x < u ? margin : -margin, dy = y < v ? margin : -margin;
+  if (margin > 0 && [x-dx,y-dy,u+dx,v+dy].every(n=>n>=-2147483648 && n<=2147483647)) {
+    x -= dx; y -= dy; u += dx; v += dy;
+  }
   return ringFromRaw([{ x, y }, { x, y: v }, { x: u, y: v }, { x: u, y }, { x, y }], units);
 }
 
@@ -105,6 +111,7 @@ export function readPhotoplotOutline(
   data: Buffer,
   units: AllegroUnits,
   objectStart: number,
+  margin = 0,
 ): AllegroPt[] | undefined {
   let shapes = 0, rects = 0;
   for (let at = objectStart; at + 4 <= data.length; at += 4) {
@@ -114,7 +121,7 @@ export function readPhotoplotOutline(
   }
   // Mixed or duplicate definitions cannot share one dark background.
   if (shapes && rects) return;
-  if (rects) return readPhotoplotRect(data, units, objectStart);
+  if (rects) return readPhotoplotRect(data, units, objectStart, margin);
   if (shapes) return readPhotoplotShape(data, units, objectStart);
   return;
 }

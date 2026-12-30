@@ -138,6 +138,14 @@ export function emptyText(): AltiumText {
   };
 }
 
+/** ASCII 记录在扫描时按 Latin1 分隔。只对能逐字节往返的字体字段做 UTF-8 解码。 */
+function asciiFontName(value = "") {
+  const bytes = Buffer.from(value, "latin1");
+  if (bytes.toString("latin1") !== value) return value.trim();
+  const decoded = bytes.toString("utf8");
+  return (Buffer.from(decoded, "utf8").equals(bytes) ? decoded : value).trim();
+}
+
 export function fillAsciiText(
   props: PropMap,
   text: AltiumText,
@@ -198,7 +206,7 @@ export function fillAsciiText(
   text.fmt.bold = asciiBool(props.get("BOLD") ?? "");
   text.fmt.italic = asciiBool(props.get("ITALIC") ?? "");
 
-  const fontName = (props.get("FONTNAME") ?? "").trim();
+  const fontName = asciiFontName(props.get("FONTNAME"));
   if (text.fmt.fontType === AltiumFontType.TrueType) {
     text.fontFamily = fontName;
   } else if (text.fmt.fontType === AltiumFontType.Barcode) {
@@ -217,7 +225,7 @@ export function fillAsciiText(
     text.barcode.showText =
       !props.has("BARCODESHOWTEXT") ||
       asciiBool(props.get("BARCODESHOWTEXT") ?? "");
-    text.barcode.fontName = (props.get("BARCODEFONTNAME") ?? "").trim();
+    text.barcode.fontName = asciiFontName(props.get("BARCODEFONTNAME"));
     text.fontFamily = text.barcode.fontName;
   }
   normalizeAltiumFontFamily(text);
@@ -337,7 +345,7 @@ export function fillAsciiText(
   } else {
     applyAltiumTextAnchor(text, justCode, justValid, boxW);
   }
-  if (strokeJc6InsetAfterAnchor > 0) {
+  if (strokeJc6InsetAfterAnchor > 0 && (text.inverted || text.invertedRect || !/\n[\s\S]/.test(text.text))) {
     const d = strokeLocalInsetDeltaMm(
       text.angleDeg,
       strokeJc6InsetAfterAnchor,

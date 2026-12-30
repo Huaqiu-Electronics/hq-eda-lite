@@ -1,3 +1,4 @@
+import { normalizeNestedFaces } from "./nestedFaces.js";
 import { isLayout25 } from "./layout25.js";
 import { readDrillSymbols16 } from "./drillSymbols16.js";
 import { linkBases16, linkBases172 } from "./baseLinks16.js";
@@ -34,7 +35,7 @@ import { expandHatchStrokes16 } from "./hatchStrokes16.js";
 import { readStringTable } from "./strings.js";
 import { readTexts } from "./textScan.js";
 import { readTracks } from "./trackScan.js";
-import { copperFilms, resolveOutlinePens, type TechnicalFilms } from "./copperFilm.js";
+import { copperFilms, negativeRectOversize, resolveOutlinePens, type TechnicalFilms } from "./copperFilm.js";
 import { plottedFilmPolarities, readCopperPlotOptions } from "./artworkSuppress.js";
 import { AllegroImportError, type AllegroBoard } from "./types.js";
 import { AllegroUnits } from "./units.js";
@@ -179,7 +180,8 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
   let nativeIndex: NativeIndex | undefined;
   if (native16) {
     // Retain the source film boundary independently of the mechanical board outline.
-    if (masked >= 0x00130200) board.photoplotOutline = readPhotoplotOutline(data, units, objectStart);
+    if (masked >= 0x00130200)
+      board.photoplotOutline = readPhotoplotOutline(data, units, objectStart, negativeRectOversize(films));
     const index = nativeIndex = new NativeIndex(data, names, objectStart);
     // Pins, vias and tracks resolve their source references against this native object index.
     const objects = readObjects(index, units);
@@ -331,6 +333,8 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
   // 同目录出片日志按原始片名和极性绑定。毫米出片保持毫米网格，负片无热闪时用普通盘清除。
   const plot = readCopperPlotOptions(absolute, films);
   board.filmMetric = plot.metricOutput;
+  // 坐标格式只作用于出片网格，不改动导入后的设计坐标。
+  board.filmInchDigits = plot.inchDigits;
   // 金标按本次出片日志的 YES / NO / DYNAMIC 闪光。片名和极性都对上时，覆盖胶片静态字节。
   plot.layers.forEach((layer, i) => {
     if (!layer.declared) return;
@@ -363,7 +367,10 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
   resolveThermalPins(board, plot.layers.map(layer => layer.pins), masked === 0x00140400);
   if (explicitPins && technical.topSolderPad)
     resolveTopSolderPad(board, plot.logPresent ? plot.solderPadStacks : undefined);
-  if (native16) expandHatchStrokes16(data, objectStart, board);
+  if (native16) {
+    normalizeNestedFaces(board);
+    expandHatchStrokes16(data, objectStart, board);
+  }
   else if (masked >= 0x00140400 && masked <= 0x00140700 && !board.photoplotOutline?.length)
     board.photoplotOutline = drawingExtents17(data, objectStart, board);
   return board;

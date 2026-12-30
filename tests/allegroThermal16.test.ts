@@ -269,6 +269,13 @@ test("负片长圆替代限定同层同栈及本岛实铜，独立槽优先", ()
   assert.deepEqual(slots.map(l=>!!l.regularRelief),[true,false,false,false,false]);
   assert.ok(slots[1]!.antipadActive);
   assert.ok(slots[4]!.thermalConnected);
+  // Native16 未启用走线端点解析，过孔仍按各自网络和铜岛判定显式避让槽。
+  // 依次覆盖同网实铜、岛内孔、边界和异网实铜四种位置。
+  const via={...pin,stackName:"other"};
+  board.vias=[via,{...via,xMm:0},{...via,xMm:4},{...via,netName:"OTHER"}] as unknown as AllegroBoard["vias"];
+  resolveThermalPins(board);
+  // 位于边界时证据不足，不绑定避让槽。
+  assert.deepEqual(board.vias!.map(v=>!!v.layerGeometries[0]!.antipadActive),[false,true,false,true]);
 });
 
 test("负片无热槽无避让槽时，胶片声明的普通盘直接作为清除", () => {

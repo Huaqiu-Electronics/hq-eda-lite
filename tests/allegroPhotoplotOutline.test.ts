@@ -41,6 +41,7 @@ test("Allegro Photoplot Outline preserves the linked native rectangle", () => {
   );
 });
 
+// 旧版 RECT 的四个有符号坐标紧跟保留字，不包含 SHAPE 的首段键。
 function sourceRectRecord(): Buffer {
   const source = Buffer.alloc(36);
   source.writeUInt32LE(0xfd070024, 0);
@@ -122,4 +123,18 @@ test("17.2 Photoplot Outline uses the shifted SHAPE first-segment and RECT corne
     [[-11804000, -6355000], [-11804000, 19754000], [24705000, 19754000], [24705000, -6355000], [-11804000, -6355000]]
       .map(([x, y]) => [units.rawToMm(x!), units.rawToMm(y!)]),
   );
+});
+
+test("负片组外扩保持 RECT 原方向，溢出或 SHAPE 不调整", () => {
+  const units = new AllegroUnits(), rect = sourceRectRecord();
+  // 反向对角线用于检查扩边方向与闭合点，不依赖某一块板的实际边距。
+  rect.writeInt32LE(120,20);
+  rect.writeInt32LE(-80,28);
+  const points = (b:Buffer,m:number) => readPhotoplotOutline(b,units,0,m)?.map(q=>[q.xMm,q.yMm]);
+  assert.deepEqual(points(rect,17),[[137,-180017],[137,760017],[-97,760017],[-97,-180017],[137,-180017]]
+    .map(([x,y])=>[units.rawToMm(x!),units.rawToMm(y!)]));
+  // 任意一边越界，四边一起保留原坐标。
+  assert.deepEqual(points(rect,2147483647),points(rect,0));
+  // 由边链构成的 SHAPE 不采用 RECT 的外扩参数。
+  assert.deepEqual(points(sourceRectangle(),17),points(sourceRectangle(),0));
 });

@@ -299,6 +299,8 @@ export interface AltiumBarcode {
 }
 
 export interface AltiumText {
+  /** Texts6 所属联合编号，零或缺失表示未归组。 */
+  unionIndex?: number;
   text: string;
   xMm: number;
   yMm: number;
@@ -327,6 +329,9 @@ export interface AltiumText {
 
 /** SmartUnions/Data 一条（层叠表 UNIONTYPE=3 等）。 */
 export interface AltiumSmartUnion {
+  /** 仅供导入期重建层叠表。UNITS=0 毫米，1 mil。 */
+  units?: number;
+  angle?: number;
   layer: string;
   unionIndex: number;
   /** 3 = Layer Stack Tables（UnionNames）。 */

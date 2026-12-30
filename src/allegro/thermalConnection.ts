@@ -130,7 +130,8 @@ export function resolveThermalPins(board: AllegroBoard, films?: PinFilm[], track
       const lid = l.layerIndex;
       if (!board.plotNegByLayer[lid]) return l;
       if (l.thermal) return resolve(l, lid, via.netName, x, y);
-      if (trackRelief && l.antipad || onTrack(lid, via.netName, x, y)) return resolve(l, lid, via.netName, x, y, via.stackName);
+      // 避让槽由焊盘栈显式给出，是否启用走线端点解析不改变槽的存在。
+      if (l.antipad || onTrack(lid, via.netName, x, y)) return resolve(l, lid, via.netName, x, y, via.stackName);
       if (via.stackName && films?.[lid]?.regularReliefs.has(via.stackName)) {
         // 本层没有热槽和避让槽时，胶片声明的普通盘就是清除图形。
         if (!l.antipad && [2, 5, 6, 11].includes(l.figType)) return { ...l, regularRelief: true };
