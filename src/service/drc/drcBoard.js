@@ -8,7 +8,7 @@
 const { copperSpan } = require("../../board/layerSpan");
 const { pinGeometry } = require("../../board/pinGeometry");
 const { viaPadDiametersByLayer } = require("../../board/objectViews");
-const { selectActualCopper } = require("../../board/copper/storedGeometry");
+const { copperSlots, copperRules } = require("./drcCopper");
 const { copperStacks } = require("../copper/padStacks");
 const { ConstraintsService } = require("../ConstraintsService");
 const { DesignRuleService, DesignRuleObjectType } = require("../DesignRuleService");
@@ -138,6 +138,7 @@ class Board {
     Object.assign(this, adMetadata(this));
     this.parent = new Map();
     this.conductors = [];
+    this.precisionPours = [];
     this.openings = [];
     this.holes = [];
     this.regions = [];
@@ -187,23 +188,7 @@ class Board {
     ) {
       this.tracks();
     }
-    if (
-      needs(
-        "differentNet",
-        "sameNet",
-        "unconnectedNet",
-        "antenna",
-        "isolatedCopper",
-        "routeKeepin",
-        "routeKeepout",
-        "boardOutline",
-        "cutout",
-        "hole",
-        "cavity",
-      )
-    ) {
-      this.copper();
-    }
+    if (ids.some(id => copperRules.has(id))) this.copper();
     if (ids.some((id) => !["trackWidth", "trackLength", "singleNodeNet", "componentAngle"].includes(id))) {
       this.pads();
     }
@@ -246,8 +231,15 @@ class Board {
     const pours = this.rows("copper_pour");
     if (!pours.length) return;
 
+    const { actual, precision } = copperSlots(this.db);
+    const usable = pours.filter(pour => {
+      const roles = precision.get(pour.id);
+      if (!roles) return true;
+      this.precisionPours.push({ id: pour.id, roles, layer: +pour.layer_id, net: +pour.net_id || 0 });
+      return false;
+    });
+    if (!usable.length) return;
     if (this.tables.has("copper_pour_geometry") && this.tables.has("copper_pour_region")) {
-      const { actual } = selectActualCopper(this.rows("copper_pour_geometry"));
       const regionsByGeom = group(this.rows("copper_pour_region"), (r) => r.geometry_id);
       const contoursByRegion = group(this.rows("copper_pour_contour"), (c) => c.region_id);
       // 正式工程和编辑草稿均按 contour_id 建索引。逐环读取避免同时保留
@@ -259,7 +251,7 @@ class Board {
       if (query) query.setReadBigInts(true);
       const segsByContour = query ? undefined : group(this.rows("copper_pour_segment"), (s) => s.contour_id);
       const bySeq = (a, b) => (+a.seq_no || 0) - (+b.seq_no || 0);
-      for (const pour of pours) {
+      for (const pour of usable) {
         const geom = actual.get(pour.id);
         if (!geom) {
           this.warnings.add("部分铺铜缺少有效填充，需重新铺铜");
@@ -300,7 +292,7 @@ class Board {
 
     // 兼容无 copper_pour_geometry 的极简旧表。
     const objects = new ObjectService(this.db);
-    for (const pour of pours) {
+    for (const pour of usable) {
       const regions = objects.getPtOfCopperId(pour.id, this.db) || [];
       let i = 0;
       for (const region of regions) {

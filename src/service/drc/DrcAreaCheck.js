@@ -8,6 +8,8 @@
 
 "use strict";
 
+const { requireReadableCopper } = require("./drcCopper");
+
 const { DesignRuleService, DesignRuleObjectType } = require("../DesignRuleService");
 const {
   DBU_PER_MM,
@@ -192,6 +194,7 @@ function runKeepin(db, designRule, items, areas, rows, settings, options) {
  * @param {{ settings?: object, items?: any[], checkKeepout?: boolean, checkKeepin?: boolean }} [options]
  */
 function runDrcArea(db, options = {}) {
+  if (options.items) requireReadableCopper(db);
   const started = Date.now();
   const settings = { ...DEFAULT_SETTINGS, ...(options.settings || {}) };
   const checkKeepout = options.checkKeepout !== false;

@@ -16,6 +16,8 @@
 
 "use strict";
 
+const { requireReadableCopper } = require("./drcCopper");
+
 const { ConstraintsService } = require("../ConstraintsService");
 const { DesignRuleService, DesignRuleObjectType } = require("../DesignRuleService");
 const { ObjectService } = require("../ObjectService");
@@ -265,6 +267,7 @@ function loadPins(db, names, items) {
 
 /** 铺铜：当前有效结果的全部外环与孔。 */
 function loadCopper(db, names, items) {
+  requireReadableCopper(db);
   if (!hasTable(db, "copper_pour")) return;
   const objects = new ObjectService(db);
   for (const pour of safeAll(db, "SELECT CAST(id AS TEXT) AS oid, net_id, layer_id FROM copper_pour")) {
@@ -397,6 +400,7 @@ function makeIssueRow(typeName, a, b, layer, actualMm, ruleMm, gap, settings) {
  * }} [options]
  */
 function runDrcClearance(db, options = {}) {
+  if (options.items) requireReadableCopper(db);
   const started = Date.now();
   const settings = { ...DEFAULT_SETTINGS, ...(options.settings || {}) };
   const fallbackMm = options.fallbackMm > 0 ? options.fallbackMm : 0.2;
@@ -542,6 +546,7 @@ function runDrcDiffNet(db, options = {}) {
  * }} [options]
  */
 function runDrcSameNet(db, options = {}) {
+  if (options.items) requireReadableCopper(db);
   const started = Date.now();
   const settings = { ...DEFAULT_SETTINGS, ...(options.settings || {}) };
   const fallbackMm = options.fallbackMm > 0 ? options.fallbackMm : 0.2;

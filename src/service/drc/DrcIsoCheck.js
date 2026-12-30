@@ -11,6 +11,8 @@
 
 "use strict";
 
+const { requireReadableCopper } = require("./drcCopper");
+
 const { hasTable, hasColumn, safeAll, num, DBU_PER_MM } = require("./drcCommon");
 const { loadConductors } = require("./DrcDiffCheck");
 const { inPoly } = require("./drcGeometry");
@@ -194,6 +196,7 @@ function copperAnchorMm(shape, fallbackX, fallbackY) {
  * @returns {{ ok: true, type: string, rows: object[], findings: number, elapsedMs: number }}
  */
 function runDrcIsoCopper(db, options = {}) {
+  if (options.items) requireReadableCopper(db);
   const started = Date.now();
   if (!hasTable(db, "copper_pour")) {
     return { ok: true, type: TYPE_NAME, rows: [], findings: 0, elapsedMs: Date.now() - started };

@@ -5646,7 +5646,7 @@
           "pcb"
         ],
         "summary": "执行 DRC（统一 33 规则 AI 路由 + 兼容 V5 Settings 模式）",
-        "description": "对 .hqpcbx 会话执行 DRC，不修改工程。支持 AI 路由请求：{ rules: string[] | 'all' | 'settings', scope?: { netPattern?, netNames?, netIds?, layer?, layers?, layerNames?, refDesPattern?, bbox? }, params?: { [ruleId]: { minMm?, maxMm?, angles? } }, highlight?: boolean }，临时参数不写回用户设置。rules='settings' 只执行当前 Lite 会话启用项，未保存设置时使用 Lite 默认开关。它不代表 AD 原始规则。全关时未执行，passed=false。rules='all' 强制执行全部 33 项，ID 数组只执行所列规则。两者均不受会话开关限制。selection 返回 mode、source 及设置模式下的 disabled。丝印、阻焊和钢网间距检查未给 minMm 时 clearance.source 为 contactOnly，仅判断接触。传 { action: 'catalog' }（或 GET ?action=catalog）返回 33 条规则目录、参数定义及 settings.enabled、disabled 和 source。继续兼容旧版 { settings, save, highlight } 调用（save=false 时仅本次生效）。",
+        "description": "对 .hqpcbx 会话执行 DRC，不修改工程。支持 AI 路由请求：{ rules: string[] | 'all' | 'settings', scope?: { netPattern?, netNames?, netIds?, layer?, layers?, layerNames?, refDesPattern?, bbox? }, params?: { [ruleId]: { minMm?, maxMm?, angles? } }, highlight?: boolean }，临时参数不写回用户设置。rules='settings' 只执行当前 Lite 会话启用项，未保存设置时使用 Lite 默认开关。它不代表 AD 原始规则。全关时未执行，passed=false。rules='all' 强制执行全部 33 项，ID 数组只执行所列规则。两者均不受会话开关限制。selection 返回 mode、source 及设置模式下的 disabled。遇到无法解码的铜区精度数据，precision.code 为 copper.precision_codec_required，precision.pours 按 id 列出 roles 和 ruleIds。相关规则 partial=true，整体 summary.complete 和 summary.passed 均为 false。跳过这些铜面的几何检查以及关联网络的连通性判断，其余检查继续。丝印、阻焊和钢网间距检查未给 minMm 时 clearance.source 为 contactOnly，仅判断接触。传 { action: 'catalog' }（或 GET ?action=catalog）返回 33 条规则目录、参数定义及 settings.enabled、disabled 和 source。继续兼容旧版 { settings, save, highlight } 调用（save=false 时仅本次生效）。",
         "parameters": [
           {
             "name": "session",
