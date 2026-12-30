@@ -5,6 +5,8 @@
 
 "use strict";
 
+const { requireReadableCopper } = require("./drcCopper");
+
 const { DesignRuleService, DesignRuleObjectType } = require("../DesignRuleService");
 const {
   DBU_PER_MM,
@@ -55,6 +57,7 @@ function holeItems(db) {
  * @param {{ settings?: object, items?: any[], checkCutout?: boolean, checkCavity?: boolean }} [options]
  */
 function runDrcBoard(db, options = {}) {
+  if (options.items) requireReadableCopper(db);
   const started = Date.now();
   const settings = { ...DEFAULT_SETTINGS, ...(options.settings || {}) };
   const checkCutout = options.checkCutout !== false;

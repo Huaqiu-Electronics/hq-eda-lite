@@ -122,17 +122,19 @@ class Report {
     this.problems.add(reason);
   }
 
+  matchesNet(net) {
+    const scope = this.plan.scope;
+    if (!scope?.hasNetFilter) return true;
+    const name = String(this.board.names.get(net) || "");
+    return scope.netIds.has(String(net)) || scope.netNames.has(name.toLowerCase()) ||
+      scope.netPatterns.some(re => re.test(name));
+  }
+
   /** 判断单个对象是否命中 scope 的网络/位号过滤条件。 */
   matchesNetOrRef(item) {
     const scope = this.plan.scope;
     if (!scope || (!scope.hasNetFilter && !scope.hasRefFilter)) return true;
-    if (scope.hasNetFilter) {
-      const idMatch = scope.netIds.size > 0 && scope.netIds.has(String(item.net));
-      const netName = String(this.board.names.get(item.net) || "");
-      const nameMatch = scope.netNames.size > 0 && scope.netNames.has(netName.toLowerCase());
-      const patMatch = scope.netPatterns.length > 0 && scope.netPatterns.some((re) => re.test(netName));
-      if (!idMatch && !nameMatch && !patMatch) return false;
-    }
+    if (!this.matchesNet(item.net)) return false;
     if (scope.hasRefFilter) {
       const ref = String(item.ref || "");
       if (!scope.refDesPatterns.some((re) => re.test(ref))) return false;

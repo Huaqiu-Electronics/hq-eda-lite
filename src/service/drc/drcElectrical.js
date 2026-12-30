@@ -301,7 +301,10 @@ function connectivity(board) {
     }
     return v;
   }
+  // Dropping an undecodable pour can create false islands, antennas and opens.
+  // Exclude only those nets from connectivity; other geometric checks still run.
   const byNet = group(board.conductors, (a) => String(a.net));
+  for (const pour of board.precisionPours || []) byNet.delete(String(pour.net));
   for (const [net, items] of byNet) {
     if (!+net) continue;
     for (const [a, b] of pairs(items, 0)) {

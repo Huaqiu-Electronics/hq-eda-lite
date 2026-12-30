@@ -47,8 +47,13 @@ function runDrcAll(db, options = {}) {
         }
       },
     });
+    if (result.precision) {
+      summary.complete = false;
+      summary.passed = false;
+      summary.partial = true;
+    }
     for (const r of result.results) {
-      summary[rowTypes.get(r.id) ?? r.id] = { count: r.count, elapsedMs: r.elapsedMs, enabled: true };
+      summary[rowTypes.get(r.id) ?? r.id] = { count: r.count, elapsedMs: r.elapsedMs, enabled: true, ...(r.partial ? { partial: true } : {}) };
     }
     for (const row of result.rows) {
       if (!rowTypes.has(row.ruleId)) continue;

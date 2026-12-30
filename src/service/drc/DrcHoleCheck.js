@@ -5,6 +5,8 @@
 
 "use strict";
 
+const { requireReadableCopper } = require("./drcCopper");
+
 const { DesignRuleService, DesignRuleObjectType } = require("../DesignRuleService");
 const { ObjectService } = require("../ObjectService");
 const { pointSeg } = require("./drcGeometry");
@@ -147,6 +149,7 @@ function loadCopperEdges(db) {
  * @param {{ settings?: object }} [options]
  */
 function runDrcHole(db, options = {}) {
+  requireReadableCopper(db);
   const started = Date.now();
   const settings = { ...DEFAULT_SETTINGS, ...(options.settings || {}) };
   const designRule = new DesignRuleService(db);

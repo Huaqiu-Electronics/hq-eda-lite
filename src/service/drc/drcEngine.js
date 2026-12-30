@@ -6,10 +6,42 @@
 "use strict";
 
 const { Board } = require("./drcBoard");
+const { copperRules, PRECISION_CODE } = require("./drcCopper");
 const { drcCatalog, parseDrc, describeDrc } = require("./drcCatalog");
 const { Report, RuleLimitError } = require("./drcReport");
 const electrical = require("./drcElectrical");
 const physical = require("./drcPhysical");
+
+// A missing copper island can join objects across layers. A layer filter limits
+// displayed connectivity findings, not the graph used to establish them.
+const connectivityRules = new Set(["unconnectedNet", "isolatedCopper", "antenna"]);
+
+function recordPrecisionGaps(report, affected) {
+  const { board, id } = report;
+  if (!copperRules.has(id) || !board.precisionPours?.length) return;
+  const graph = connectivityRules.has(id);
+  const scope = report.plan.scope;
+  const ids = [];
+  for (const pour of board.precisionPours) {
+    if (!graph && !report.matchesLayerId(pour.layer)) continue;
+    // Either side of a clearance or hole pair can satisfy the net selector.
+    // Without decoded bounds we cannot safely exclude a pour based on bbox.
+    if (scope?.hasNetFilter && id !== "differentNet" && id !== "hole" &&
+        !report.matchesNet(pour.net)) continue;
+    let entry = affected.get(pour.id);
+    if (!entry) {
+      entry = { id: pour.id, roles: pour.roles, ruleIds: [] };
+      affected.set(pour.id, entry);
+    }
+    entry.ruleIds.push(id);
+    ids.push(pour.id);
+  }
+  if (!ids.length) return;
+  report.partial = true;
+  const names = ids.slice(0, 8).join(", ") + (ids.length > 8 ? "…" : "");
+  report.warn(`${PRECISION_CODE}：${ids.length} 个铜区缺少精度解码器（${names}），` +
+    (graph ? "已跳过关联网络的连通性判断" : "已跳过相关铜面"));
+}
 
 /**
  * @param {import("node:sqlite").DatabaseSync} db
@@ -68,6 +100,7 @@ function executeDrc(db, plan, options) {
   };
   const rows = [];
   const warnings = [...board.warnings];
+  const affected = new Map();
   const scope = plan.scope;
   if (scope?.hasNetFilter) {
     const matches = (id, name) => scope.netIds.has(String(id)) ||
@@ -94,6 +127,7 @@ function executeDrc(db, plan, options) {
   const results = plan.rules.map((id) => {
     const ruleStart = Date.now();
     const report = new Report(board, plan, id);
+    recordPrecisionGaps(report, affected);
     try {
       handlers[id](report);
     } catch (err) {
@@ -128,7 +162,7 @@ function executeDrc(db, plan, options) {
       warnings: [...report.problems],
     };
   });
-  const truncated = partial || rows.length < errors;
+  const truncated = results.some(r => r.truncated) || rows.length < errors;
   if (typeof options?.onBoard === "function") options.onBoard(board, rows);
   return {
     ok: true,
@@ -137,6 +171,7 @@ function executeDrc(db, plan, options) {
     selection: plan.selection,
     conductors: board.conductors.length,
     results,
+    ...(affected.size ? { precision: { code: PRECISION_CODE, pours: [...affected.values()] } } : {}),
     warnings,
     partial,
     truncated,
