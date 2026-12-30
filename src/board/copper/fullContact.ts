@@ -34,7 +34,7 @@ export class FullContact {
   private readonly material = new EngineeringMaterial();
   private readonly local = new LocalMaterial();
   private readonly changes = new MaterialChanges();
-  private readonly scopes: ContactScopes;
+  private scopes?: ContactScopes;
   /** 同网走线仅在两个真实铜形都严格包含原始中心线端点时提前证明正面积接触。 */
   private trackProof(object: CopperContact, material: CurveSet, blockers?: CurveSet): boolean {
     for (const point of trackEnds(object)) {
@@ -65,7 +65,6 @@ export class FullContact {
     // KiCad 已填充小区只消费真正进入 BASE 的 Full 对象；区外同网焊盘不能以 clearance 反向吃掉整个小区。
     this.objects = ignoreExternalFull ? objects.filter(object => object.connection.pattern !== "full" ||
       clip.run("intersection", object.body, this.base).length > 0) : objects;
-    this.scopes = new ContactScopes(this.objects);
     if (altiumCutouts?.length && this.objects.some(o => o.kind === "track")) {
       const holes = clip.run("intersection", this.base, altiumCutouts);
       if (holes.length) this.indexJoints(holes);
@@ -271,7 +270,7 @@ export class FullContact {
     // 强制全量复核不依赖变化快照，也不替换增量扫描的材料版本。
     const pending = audit || prefilter?.candidates ? undefined : this.measure("change_query_ms", () => {
       const changed = this.changes.update(material);
-      return changed === undefined ? undefined : this.scopes.query(changed);
+      return changed === undefined ? undefined : (this.scopes ??= new ContactScopes(this.objects)).query(changed);
     });
     const includePads = this.previousTracksOnly && !tracksOnly;
     if (!audit) this.previousTracksOnly = tracksOnly;

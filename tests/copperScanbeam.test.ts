@@ -55,6 +55,16 @@ test("ordered, single inversion, ties and multiple crossings match stock Clipper
   const stripe = (bottom: number, top: number, width = 10) =>
     [bottom, 900, top, -900, top + width, -900, bottom + width, 900];
   const cases = [
+    // Only the middle pair reaches its maximum. Both long sloping sides have
+    // already been advanced to this scanline when the short pair disappears.
+    [stripe(-800, -650), [-20, 400, 0, -400, 20, 400], stripe(800, 650)],
+    // Horizontal plateaus, multiple maxima and empty gaps in the active list.
+    [stripe(-900, -850), [-600, 700, -600, -650, -400, -650, -400, -100,
+      -100, -100, -100, -650, 0, -650, 0, 700], stripe(200, 250),
+      [400, 200, 420, -650, 600, -650, 600, 200], stripe(850, 800)],
+    // Consecutive heights alternate between ordered and crossing active edges.
+    [stripe(-750, 750), stripe(750, -750), stripe(-900, -880), stripe(900, 880),
+      [-120, 500, -80, 400, -60, -500, 50, -500, 50, 500]],
     [stripe(-20, -20), stripe(0, 0)], [stripe(-20, -10), stripe(0, 0)],
     [stripe(-20, -9), stripe(0, 0)], [stripe(-20, 100), stripe(0, 0), stripe(40, 40)],
     [stripe(-20, -20), stripe(0, 0), stripe(40, -100)],

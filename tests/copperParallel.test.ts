@@ -41,6 +41,30 @@ test("layer messages share only matching conductors and retain all per-zone occu
   assert.deepEqual(input, original);
 });
 
+test("frozen Full tracks keep joint width, path, segment identity and per-zone occurrences", () => {
+  const edge = { a: { x: -3000, y: -400 }, b: { x: 4000, y: -400 } };
+  const body = [{ outer: new CurveMath().circle(edge.a, 1000), holes: [] }];
+  const zone = (id: string) => ({ id, plan: { tracks: [], obstacles: [], contacts: [{
+    id: "17", net: 2, layer: 0, kind: "track", body, clearance: 200, baseClearance: 150,
+    segmentIds: ["17"], connection: { pattern: "full" },
+    source: { segment_type: 1n, width_dbu: 1200n, label: "diagnostic" },
+    trackPath: { edges: [structuredClone(edge)], halfWidth: 600, startCap: "round", endCap: "butt", closed: false },
+  }] } } as unknown as CopperPrepared);
+  const input = Array.from({length: 6}, (_, i) => zone(String(i)));
+  const contacts = input.map(s => s.plan.contacts![0]);
+  contacts[2].source.width_dbu = 1201n;
+  contacts[3].segmentIds = ["18"];
+  contacts[4].trackPath!.endCap = "round";
+  input[5].plan.contacts!.push({ ...contacts[5] });
+  const rows = structuredClone(workerSources(input)).map(s => s.plan.contacts);
+  assert.equal(rows[0][0], rows[1][0]);
+  assert.equal(rows[0][0].source.width_dbu, 1200n);
+  assert.equal(rows[0][0].source.segment_type, 1n);
+  for (const i of [2, 3, 4]) assert.notEqual(rows[i][0], rows[0][0]);
+  assert.notEqual(rows[5][0], rows[5][1]);
+  assert.equal(contacts[0].source.label, "diagnostic");
+});
+
 test("separated bands can run before a shared lower zone without losing higher ACTUAL copper", async () => {
   const db = openHqpcbxFile("samples/copper_solid_compare.hqpcbx").database!;
   try {

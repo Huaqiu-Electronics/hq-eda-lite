@@ -58,9 +58,15 @@ export class CurveMath {
   overlap(a: CurveBox, b: CurveBox, pad = 0) {
     return a.minX <= b.maxX + pad && b.minX <= a.maxX + pad && a.minY <= b.maxY + pad && b.minY <= a.maxY + pad;
   }
-  ringBox(ring: CurveRing): CurveBox {
+  ringBox(ring: CurveRing, first = 0, end = ring.length): CurveBox {
     const box = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
-    for (const edge of ring) {
+    for (let i = first; i < end; i++) {
+      const edge = ring[i];
+      if (!edge.center) {
+        box.minX = Math.min(box.minX, edge.a.x, edge.b.x); box.minY = Math.min(box.minY, edge.a.y, edge.b.y);
+        box.maxX = Math.max(box.maxX, edge.a.x, edge.b.x); box.maxY = Math.max(box.maxY, edge.a.y, edge.b.y);
+        continue;
+      }
       const next = this.box(edge);
       box.minX = Math.min(box.minX, next.minX); box.minY = Math.min(box.minY, next.minY);
       box.maxX = Math.max(box.maxX, next.maxX); box.maxY = Math.max(box.maxY, next.maxY);

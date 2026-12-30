@@ -64,6 +64,8 @@ export type CopperPlan = {
   /** 只在层工作线程内构造，动态优先级铜形始终另行检查。 */
   localObstacles?: Candidates<CopperObstacle>;
   localTracks?: Candidates<Track>;
+  trackKeys?: WeakMap<StrokePath, string>;
+  staticOffsets?: WeakMap<Track | CopperObstacle, Map<number, CurveSet>>;
   higherWindows?: ReadonlyMap<string, BoxIndex>;
   /** 同批次前序任务已通过工程校验的 ACTUAL 及其精确半径偏移。外部已有铜皮不参与交换。 */
   upstreamOffsets?: WeakMap<CurveSet, Map<number, Float64Array>>;
@@ -107,7 +109,7 @@ export class CopperNativeRun {
   private math = new CurveMath();
   private readonly expanded = new Map<string, { curves: CurveSet; bytes: number }>();
   private expandedBytes = 0;
-  private readonly expandedLimit = 16 * 1024 * 1024;
+  private readonly expandedLimit = 64 * 1024 * 1024;
   // 每层 worker 独立持有。单独限额，避免大铜皮与普通焊盘互相淘汰。
   private readonly higherOffsets = new Map<string, { data: Float64Array; bytes: number; curves?: CurveSet }>();
   private readonly bandBoxes = new WeakMap<CurveEdge[], CurveBox>();
@@ -117,8 +119,9 @@ export class CopperNativeRun {
   // 只标记本层已通过输出校验的直线铜岛；外部 ACTUAL 仍走完整输入规范化。
   private readonly checkedOutputs = new WeakSet<CurveSet>();
   private readonly actualBounds = new WeakMap<CurveSet, CurveBox>();
-  private readonly priorityInputs = new WeakMap<CurveSet, { source: CurveSet; box: CurveBox; key: string }>();
+  private readonly obstacleInputs = new WeakMap<CurveSet, { source: CurveSet; box: CurveBox; key: string }>();
   private readonly limitIds = new WeakMap<CurveSet, number>();
+  private readonly anchorIndexes = new WeakMap<CurveSet[number], { anchors: CurveSet; index: BoxIndex }>();
   private nextLimitId = 0;
 
   private actualKey(actual: CurveSet, frozen: boolean) {
@@ -236,15 +239,16 @@ export class CopperNativeRun {
     }, item => this.bounds(normalizeInput(check, item.curves).flatMap(r => r.outer)),
     (plan, query) => { plan.localObstacles = query; });
     const paths = new WeakMap<StrokePath, string>();
+    const validated = new WeakSet<Track>();
     build<Track>(p => p.tracks, t => {
       if (!t.path) return t.edge;
       let key = paths.get(t.path);
       if (!key) paths.set(t.path, key = JSON.stringify(t.path));
       return key;
     }, t => {
-      this.validateRadius(t);
+      if (!validated.has(t)) { this.validateRadius(t); validated.add(t); }
       return t.radius;
-    }, t => this.bounds(t.path?.edges ?? [t.edge]), (plan, query) => { plan.localTracks = query; });
+    }, t => this.bounds(t.path?.edges ?? [t.edge]), (plan, query) => { plan.localTracks = query; plan.trackKeys = paths; });
   }
 
   private validateGap(item: CopperObstacle) {
@@ -252,6 +256,45 @@ export class CopperNativeRun {
     const gap = item.baseClearance ?? item.clearance;
     if (!Number.isSafeInteger(gap) || gap < 0 || gap > item.clearance) throw new Error("copper.electrical_gap_range");
     return gap;
+  }
+
+  /** 等待同层上游期间，只展开冻结的原始障碍。实际命中仍由正式板域、间距和原序决定。 */
+  warmStatic(plan: CopperPlan) {
+    const clip = this.clipper, check = new RegionCheck();
+    const extra = plan.minWidth ? Math.max(1, Math.floor(plan.minWidth / 2)) : 0;
+    const table: NonNullable<CopperPlan["staticOffsets"]> = new WeakMap();
+    let remaining = 1800000;
+    const add = (item: Track | CopperObstacle, radius: number, build: (d: number) => CurveSet) => {
+      const values = new Map<number, CurveSet>();
+      for (const delta of extra ? [radius, radius + extra] : [radius]) {
+        const curves = build(delta);
+        for (const r of curves) {
+          remaining -= r.outer.length;
+          for (const h of r.holes) remaining -= h.length;
+        }
+        if (remaining < 0) return;
+        values.set(delta, curves);
+      }
+      table.set(item, values);
+    };
+    // 区外图元也可能在候选中。预热失败时交还请求路径，由它判断是否必须报错。
+    try {
+      for (const item of plan.tracks) {
+        if (remaining <= 0) break;
+        this.validateRadius(item);
+        add(item, item.radius + clip.constructionGuard, d =>
+          item.path ? clip.strokePath(item.path, d) : clip.stroke(item.edge, d));
+      }
+      for (const item of plan.obstacles) {
+        if (remaining <= 0) break;
+        if (item.priorityId) continue;
+        this.validateGap(item);
+        const source = normalizeInput(check, item.curves);
+        clip.withOffsetSource(source, () => add(item, item.clearance + clip.constructionGuard,
+          d => clip.primitiveOffset(source, d)));
+      }
+    } catch { return; }
+    plan.staticOffsets = table;
   }
 
   private validateRadius(track: Track) {
@@ -360,24 +403,26 @@ export class CopperNativeRun {
       if (openingRadius) openedBlockers.push(...inBand(expand(guard + openingRadius)));
     }
     markExpansion("limits_ms");
+    const preheated = plan.frozenLayer && boolean.curveError === CLIP_CHORD_DBU ? plan.staticOffsets : undefined;
     const obstacles = plan.localObstacles
       ? plan.localObstacles(bounds, guard).concat(plan.obstacles.slice(plan.obstacles.length - (plan.higherCopper?.length ?? 0)))
       : plan.obstacles;
     for (const item of obstacles) {
       const gap = this.validateGap(item);
-      // 冻结层的优先级占位可在多个下游铜区共享。每个真实几何身份仅规范化一次，
+      // 冻结层内相同的静态障碍和优先级占位可跨区共享。每个真实几何身份仅规范化一次，
       // 仍分别缓存各半径的扩边，许可窗口在本区独立扣除。
-      const frozen = item.priorityId && plan.frozenLayer;
-      const cached = frozen ? this.priorityInputs.get(item.curves) : undefined;
+      const frozen = plan.frozenLayer;
+      const cached = frozen ? this.obstacleInputs.get(item.curves) : undefined;
       const source = cached?.source ?? normalizeInput(check, item.curves);
       const box = cached?.box ?? this.bounds(source.flatMap(region => region.outer));
-      const key = cached?.key ?? (frozen ? "priority:" + this.actualKey(item.curves, true) + ":" : undefined);
-      if (key && !cached) this.priorityInputs.set(item.curves, { source, box, key });
+      const key = cached?.key ?? (frozen ? "obstacle:" + this.actualKey(item.curves, true) + ":" : undefined);
+      if (key && !cached) this.obstacleInputs.set(item.curves, { source, box, key });
       if (!this.intersects(bounds, box, item.clearance + guard)) continue;
       const clearance = item.clearance + guard;
       // 各间距仍分别查展开缓存；全部命中时无需构造中间并集。
       boolean.withOffsetSource(source, () => {
-        const expand = (delta: number) => this.material(key ? key + delta : JSON.stringify(["offset", delta, source]),
+        const expand = (delta: number) => preheated?.get(item)?.get(delta) ??
+          this.material(key ? key + delta : JSON.stringify(["offset", delta, source]),
           () => boolean.primitiveOffset(source, delta));
         if (!item.priorityId && nearHeat(box, gap)) {
           physicalBlockers.push(...expand(gap));
@@ -400,8 +445,9 @@ export class CopperNativeRun {
       if (!this.intersects(bounds, box, track.radius + guard)) continue;
       const thermalTrack = nearHeat(box, electrical);
       const radius = track.radius + guard;
-      const shape = JSON.stringify(track.path ?? track.edge);
-      const expand = (r: number) => this.material(`track:${r}:${shape}`, () =>
+      const shape = (plan.frozenLayer && track.path ? plan.trackKeys?.get(track.path) : undefined)
+        ?? JSON.stringify(track.path ?? track.edge);
+      const expand = (r: number) => preheated?.get(track)?.get(r) ?? this.material(`track:${r}:${shape}`, () =>
         track.path ? this.clipper.strokePath(track.path, r) : this.clipper.stroke(track.edge, r));
       if (thermalTrack) physicalBlockers.push(...expand(electrical));
       blockers.push(...expand(radius));
@@ -497,10 +543,20 @@ export class CopperNativeRun {
     expansion.higher_actual_ms += precomputed;
     stages.expand_ms += precomputed;
     const contacts = (plan.contacts ?? []).filter(c => c.connection.pattern === "full");
-    const ordinary = new OrdinaryCopper(boolean, { safe: current, eroded: erodedBase,
+    const anchors = plan.anchors ?? [];
+    const anchorIndex = () => {
+      const previous = this.anchorIndexes.get(anchors[0]);
+      if (previous && anchors.length === previous.anchors.length &&
+          anchors.every((r, i) => r === previous.anchors[i])) return previous.index;
+      const index = new BoxIndex(anchors.map(a => this.math.ringBox(a.outer)));
+      if (anchors.length) this.anchorIndexes.set(anchors[0], { anchors, index });
+      return index;
+    };
+    const shared = plan.frozenLayer && anchors.length >= 128 ? anchorIndex() : undefined;
+    const ordinary = new OrdinaryCopper(boolean, { safe: current, eroded: erodedBase, frozenLayer: plan.frozenLayer,
       sharpRadius: plan.sharpRadius, nominalIsolation,
       cacheRecovery: contacts.length >= 64 && blockers.length >= 2000,
-      neckAnchors: plan.altiumRemoveNecks && openingRadius ? plan.anchors ?? [] : undefined,
+      neckAnchors: plan.altiumRemoveNecks && openingRadius ? anchors : undefined, anchorIndex: shared,
       meetsArea: plan.minPolygonArea === undefined ? undefined : ring => this.ringArea(ring) >= plan.minPolygonArea!,
       blockers, openedBlockers, thermalOpenings, narrowSource, radius: openingRadius, guard });
     // 大量失连时先用局部材料判定级联，再回到独立完整发布和审核。
@@ -707,7 +763,7 @@ export class CopperNativeRun {
     const filter = plan.islandMinArea !== undefined || plan.minPolygonArea !== undefined;
     const diagnose = plan.anchors !== undefined || filter || pads.length > 0;
     const regions = diagnose ? this.islandConnectivity(
-      published, [...(plan.anchors ?? []), ...generated.roots]) : undefined;
+      published, [...anchors, ...generated.roots], generated.roots.length ? undefined : shared) : undefined;
     const threshold = plan.islandMinArea;
     // 只查询仍需判断的铜岛，避免给大量已连接的小区重复合并整张电源层。
     if (threshold === 0 && plan.connectedCopper?.length && regions?.some(r => !r.connected)) {
@@ -769,8 +825,8 @@ export class CopperNativeRun {
   }
 
   /** 每个外环及其孔是一个铜岛。只有正面积交集才算接网。 */
-  private islandConnectivity(curves: CurveSet, anchors: CurveSet) {
-    const index = new BoxIndex(anchors.map(anchor => this.math.ringBox(anchor.outer)));
+  private islandConnectivity(curves: CurveSet, anchors: CurveSet,
+    index = new BoxIndex(anchors.map(anchor => this.math.ringBox(anchor.outer)))) {
     return curves.map((region, ordinal) => {
       // 仅排除闭界严格分离的锚点；最终接触仍由真实几何正面积交集判断。
       const candidates = index.query(this.math.ringBox(region.outer)).map(i => anchors[i]);
