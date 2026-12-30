@@ -1,3 +1,29 @@
+# Lite DRC 试发版 · 2026-12-30
+
+本版基于 GitHub 主线 e77e1ca 和 DRC 本地改动。运行环境和启动步骤见 [README](./README.md)。
+
+## 如何调用
+
+打开 .hqpcbx 工程会话后，向 `POST /api/pcb/drc/run?session=<会话ID>` 提交 JSON。建议 AI 先查目录，再按用户要求选择检查范围。
+
+| 用途 | 请求体 |
+|---|---|
+| 查看 33 条规则及当前会话开关 | `{"action":"catalog"}` |
+| 仅执行已启用项 | `{"rules":"settings"}` |
+| 临时指定异网间距 0.2 mm | `{"rules":["differentNet"],"params":{"differentNet":{"minMm":0.2}}}` |
+| 强制全量检查 | `{"rules":"all","limit":20000}` |
+
+会话初始只启用 differentNet。通过 `GET /api/pcb/drc/settings?session=<会话ID>` 读取配置，修改后向同一地址 POST 提交 `{"settings":修改后的完整配置}`。指定规则或全量执行不会写回会话。全部关闭时按设置调用会返回未执行，不能判为通过。
+
+## 使用边界
+
+- Lite 开关独立于 AD 原始规则状态。导入时没有保留的规则、对象来源或间距条件无法自动还原。复杂 AD 双端条件需要核对转换数据，关键参数可在请求中明确指定。
+- 未提供工艺间距时，丝印等胶片检查的 contactOnly 仅检查接触。判定间距合规之前请明确 minMm。
+- 检查结果请看 summary.complete、summary.passed 和 warnings。ok 表示请求处理成功。默认最多返回 1000 条明细，limit 上限 20000，truncated 表示明细截断，partial 表示检查不完整。
+- 此版本未替换工程转换器或铺铜引擎。涉及微弧重铺的结果需复核输入几何。
+
+---
+
 # Release Notes — 0.1.0.20261209
 
 **首版**（2026-12-09）

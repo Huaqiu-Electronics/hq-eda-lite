@@ -22,11 +22,13 @@ const { ObjectService } = require("../ObjectService");
 const { ObjectRuleService } = require("../ObjectRuleService");
 const { thermalSpacingResolver } = require("../copper/gapRules");
 const { pinGeometry } = require("../../board/pinGeometry");
-const { arcPoints, arcThroughPoints, shapeBox } = require("./drcGeometry");
+const { shapeBox } = require("./drcGeometry");
+const { capShape, polyShape, effectiveTrack, trackShape, padShape, segmentsToRing } = require("./drcShapes");
 const {
   DBU_PER_MM,
   DEFAULT_SETTINGS,
   hasTable,
+  hasColumn,
   safeAll,
   num,
   round4,
@@ -86,146 +88,8 @@ function finishItem(item) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 形状构造                                                            */
+/* 形状构造（复用 drcShapes，保证与铺铜引擎一致）                       */
 /* ------------------------------------------------------------------ */
-
-function capShape(ax, ay, bx, by, r) {
-  return { parts: [{ t: "cap", ax, ay, bx, by, r }] };
-}
-
-function polyShape(rings, holes = []) {
-  return { parts: [{ t: "poly", rings, holes }] };
-}
-
-/** 走线段 → 胶囊并集（直线 1 个；圆弧采样成折线）。无效返回 null。 */
-function trackShape(seg) {
-  const width = num(seg.width_mm);
-  if (!(width > 0)) return null;
-  const x1 = num(seg.x1_mm);
-  const y1 = num(seg.y1_mm);
-  const x2 = num(seg.x2_mm);
-  const y2 = num(seg.y2_mm);
-  if (x1 === x2 && y1 === y2) return null;
-  const half = width / 2;
-  if (num(seg.segment_type) === 2 && num(seg.radius_mm) > 0) {
-    // 走线圆弧：cx_mm/cy_mm 是圆弧中间点（不是圆心），三点定弧。
-    const pts = arcThroughPoints(x1, y1, num(seg.cx_mm), num(seg.cy_mm), x2, y2);
-    const parts = [];
-    for (let i = 0; i + 1 < pts.length; i++) {
-      parts.push({ t: "cap", ax: pts[i].x, ay: pts[i].y, bx: pts[i + 1].x, by: pts[i + 1].y, r: half });
-    }
-    return { parts };
-  }
-  return capShape(x1, y1, x2, y2, half);
-}
-
-/** 焊盘局部坐标 → 世界坐标（与 pinGeometry 轮廓变换一致：x 先镜像再旋转）。 */
-function padTransform(p, clockwise) {
-  const theta = (num(p.angle) * (clockwise ? -1 : 1) * Math.PI) / 180;
-  const cos = Math.cos(theta);
-  const sin = Math.sin(theta);
-  const sign = p.mirrored ? -1 : 1;
-  const cx = num(p.x);
-  const cy = num(p.y);
-  return (lx, ly) => ({ x: cx + sign * lx * cos - ly * sin, y: cy + sign * lx * sin + ly * cos });
-}
-
-/** 焊盘 → 形状；尺寸无效返回 null。 */
-function padShape(p, isKicad) {
-  if (Array.isArray(p.outline) && p.outline.length >= 3) {
-    return polyShape([p.outline.map((pt) => ({ x: pt.x, y: pt.y }))]);
-  }
-  if (Array.isArray(p.customPts) && p.customPts.length >= 3) {
-    // 自定义轮廓保留原有局部坐标变换，不套用标准焊盘的角度约定。
-    const tf = padTransform(p, false);
-    return polyShape([p.customPts.map((pt) => tf(pt.x, pt.y))]);
-  }
-  // KiCad 导入已翻转 Y 和角度。标准焊盘与铺铜及 Gerber 一致，在板坐标中顺时针旋转。
-  // FPT 使用编辑器的逆时针角度，世界坐标轮廓在上方直接使用。
-  const tf = padTransform(p, isKicad && !p.isFpt);
-  const w = num(p.w);
-  const h = num(p.h);
-  if (!(w > 0) || !(h > 0)) return null;
-  const shape = String(p.shape || "rect");
-  const cx = num(p.x);
-  const cy = num(p.y);
-  if (shape === "circle" && Math.abs(w - h) < 1) return capShape(cx, cy, cx, cy, Math.max(w, h) / 2);
-  if (shape === "circle" || shape === "ellipse") {
-    const ring = [];
-    for (let i = 0; i < 48; i++) {
-      const a = (i / 48) * Math.PI * 2;
-      ring.push(tf((w / 2) * Math.cos(a), (h / 2) * Math.sin(a)));
-    }
-    return polyShape([ring]);
-  }
-  if (shape === "oval") {
-    // 长圆（stadium）：沿长轴一条中心线 + 半短边半径。
-    if (Math.abs(w - h) < 1) return capShape(cx, cy, cx, cy, Math.max(w, h) / 2);
-    if (w > h) {
-      const a = tf(-(w - h) / 2, 0);
-      const b = tf((w - h) / 2, 0);
-      return capShape(a.x, a.y, b.x, b.y, h / 2);
-    }
-    const a = tf(0, -(h - w) / 2);
-    const b = tf(0, (h - w) / 2);
-    return capShape(a.x, a.y, b.x, b.y, w / 2);
-  }
-  if (shape === "octagon" || shape === "octagonal") {
-    // 与 Gerber 导出一致：先在局部坐标中对四角做等长切角，再旋转到板坐标。
-    const hw = w / 2;
-    const hh = h / 2;
-    const cut = Math.min(hw, hh) / 2;
-    const octTf = padTransform(p, !p.isFpt);
-    return polyShape([[
-      [-hw + cut, -hh],
-      [hw - cut, -hh],
-      [hw, -hh + cut],
-      [hw, hh - cut],
-      [hw - cut, hh],
-      [-hw + cut, hh],
-      [-hw, hh - cut],
-      [-hw, -hh + cut],
-    ].map(([x, y]) => octTf(x, y))]);
-  }
-  if (shape === "rounded_rectangle" || shape === "roundrect") {
-    const r = Math.max(0, Math.min(num(p.radius), w / 2, h / 2));
-    if (r > 0) {
-      const ring = [];
-      const corners = [
-        [w / 2 - r, h / 2 - r, 0],
-        [-(w / 2 - r), h / 2 - r, Math.PI / 2],
-        [-(w / 2 - r), -(h / 2 - r), Math.PI],
-        [w / 2 - r, -(h / 2 - r), (Math.PI * 3) / 2],
-      ];
-      for (const [ox, oy, a0] of corners) {
-        for (let i = 0; i <= 8; i++) {
-          const a = a0 + (i / 8) * (Math.PI / 2);
-          ring.push(tf(ox + r * Math.cos(a), oy + r * Math.sin(a)));
-        }
-      }
-      return polyShape([ring]);
-    }
-  }
-  // rect / square / 未知：矩形四角。
-  return polyShape([[tf(-w / 2, -h / 2), tf(w / 2, -h / 2), tf(w / 2, h / 2), tf(-w / 2, h / 2)]]);
-}
-
-/** 铜区轮廓段 → 点环（圆弧密化）。 */
-function segmentsToRing(segments) {
-  const ring = [];
-  for (const s of segments) {
-    const st = num(s.segmentType ?? s.segment_type, 1);
-    const x1 = num(s.x1);
-    const y1 = num(s.y1);
-    if (st !== 1 && num(s.radius) > 0) {
-      const pts = arcPoints(x1, y1, num(s.x2), num(s.y2), num(s.cx), num(s.cy), num(s.sweepAngleDeg ?? s.sweep_angle_deg) < 0);
-      for (let i = 0; i < pts.length - 1; i++) ring.push(pts[i]);
-    } else {
-      ring.push({ x: x1, y: y1 });
-    }
-  }
-  return ring.length >= 3 ? ring : null;
-}
 
 /* ------------------------------------------------------------------ */
 /* 导体装载                                                            */
@@ -240,21 +104,23 @@ function loadTracks(db, names, items) {
     objectOfNode.set(n.id, n.object_id);
     nodeOfObject.set(n.object_id, n.parent_node_id);
   }
-  const pathNet = new Map();
-  for (const p of safeAll(db, "SELECT CAST(id AS TEXT) id, net_id FROM trace_path")) pathNet.set(p.id, num(p.net_id));
-
+  const paths = new Map();
+  // 使用父对象原始行，兼容只有 net_id 而没有层、线宽列的旧表。
+  const layer = hasColumn(db, "trace_path", "layer_id") ? "layer_id" : "NULL AS layer_id";
+  const width = hasColumn(db, "trace_path", "width_mm") ? "width_mm" : "NULL AS width_mm";
+  for (const p of safeAll(db, `SELECT CAST(id AS TEXT) AS path_id, net_id, ${layer}, ${width} FROM trace_path`)) {
+    paths.set(p.path_id, p);
+  }
   const rows = safeAll(
     db,
-    "SELECT CAST(id AS TEXT) AS oid, layer_id, segment_type, x1_mm, y1_mm, x2_mm, y2_mm, width_mm, cx_mm, cy_mm, radius_mm, clockwise, raw_geom_json FROM trace_segment WHERE COALESCE(width_mm,0) > 0",
+    "SELECT CAST(id AS TEXT) AS oid, layer_id, segment_type, x1_mm, y1_mm, x2_mm, y2_mm, width_mm, cx_mm, cy_mm, radius_mm, clockwise, raw_geom_json FROM trace_segment",
   );
-  for (const seg of rows) {
+  for (const row of rows) {
+    const path = paths.get(objectOfNode.get(nodeOfObject.get(row.oid)));
+    const seg = effectiveTrack(row, path);
     const shape = trackShape(seg);
-    if (!shape) continue;
-    let netId = 0;
-    const parentNode = nodeOfObject.get(seg.oid);
-    const pathObject = parentNode ? objectOfNode.get(parentNode) : undefined;
-    const pn = pathObject ? pathNet.get(pathObject) : 0;
-    if (pn > 0) netId = pn;
+    if (!shape || seg.layer_id == null || seg.layer_id === "" || Number(seg.layer_id) === -1) continue;
+    let netId = num(path?.net_id) > 0 ? num(path.net_id) : 0;
     let jsonNet = "";
     if (!netId && seg.raw_geom_json) {
       try {

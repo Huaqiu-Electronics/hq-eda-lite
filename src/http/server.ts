@@ -37,7 +37,9 @@ import { parseCircularPsk } from "../service/viaPadstacks";
 import { applyAdditionalRules, readAdditionalRules, type AdditionalRuleSection } from "../service/additionalDesignRules";
 import { applyConstraintChanges, readConstraintSnapshot } from "../service/constraintSnapshots";
 import { readConstraintParts, readObjectRule, readRuleAreas } from "../service/constraintReadViews";
-import { runDrcAll } from "../service/drc/DrcRunner";
+import { runDrcAll, runDrc } from "../service/drc/DrcRunner";
+import { describeDrc } from "../service/drc/drcCatalog";
+import { saveRuleJson as previewDrcRuleJson } from "../service/drc/DrcSettingsService";
 import * as drcHighlight from "../service/drc/drcHighlight";
 import { DrcSettingsService } from "../service/drc/DrcSettingsService";
 import { copperCreateOptions, createSolidCopper } from "../service/copper/create";
@@ -1877,7 +1879,7 @@ class LiteServer {
     }
   }
 
-  /** 对当前 .hqpcbx 会话按 Settings 启用项执行 DRC，不修改工程。 */
+  /** 对当前 .hqpcbx 会话执行 DRC（兼容 V5 Settings 模式与新版 33 规则 AI 路由模式），不修改工程。 */
   private async handleDrcRun(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
     if (req.method !== "GET" && req.method !== "POST") {
       writeJSON(res, { ok: false, error: "method not allowed" }, 405);
@@ -1889,11 +1891,45 @@ class LiteServer {
         throw boardError(403, "DRC 仅支持 .hqpcbx 工程会话");
       const svc = this.drcSettingsOf(session);
       let drcSettings = svc.toJSON();
+      const context = { drcSettings, settingsSource: svc.source };
+      if (req.method === "GET" && url.searchParams.get("action") === "catalog") {
+        writeJSON(res, { ...describeDrc(context), session: sid });
+        return;
+      }
       let wantHighlight = false;
+      let body: Record<string, unknown> | null = null;
       if (req.method === "POST") {
-        const body = (await readJSON(req)) as { settings?: unknown; save?: unknown; highlight?: unknown } | null;
+        const raw = await readJSON(req);
+        body = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
         wantHighlight = body?.highlight === true;
-        if (body?.settings) {
+        if (body?.action === "catalog") {
+          writeJSON(res, { ...describeDrc(context), session: sid });
+          return;
+        }
+      }
+      const UNIFIED_KEYS = ["action", "rules", "scope", "params", "limit", "levels", "netId", "layer", "bbox", "reviewed", "changedIds", "adRules"];
+      const isUnified = !!(body && UNIFIED_KEYS.some((k) => Object.prototype.hasOwnProperty.call(body, k)));
+      if (isUnified && body) {
+        let highlightId: string | undefined;
+        const result = this.sessions!.documents.readDatabase(board, (db) =>
+          runDrc(db, body, {
+            ...context,
+            ...(wantHighlight ? {
+              onBoard: (b: any, rows: any[]) => {
+                highlightId = drcHighlight.saveSnapshot(sid, board, drcHighlight.createBoardSnapshot(b, rows));
+              },
+            } : {}),
+          }),
+        );
+        writeJSON(res, { ...result, session: sid, ...(highlightId ? { highlightId } : {}) });
+        return;
+      }
+      if (body?.settings) {
+        if (body.save === false) {
+          const parsed = previewDrcRuleJson(body.settings as string | object);
+          if (!parsed.ok) throw boardError(400, ("error" in parsed ? parsed.error : "") || "DRC settings invalid");
+          drcSettings = parsed.settings;
+        } else {
           const saved = svc.saveRuleJson(body.settings as string | object);
           if (!saved.ok) throw boardError(400, ("error" in saved ? saved.error : "") || "DRC settings invalid");
           drcSettings = svc.toJSON();
@@ -1906,6 +1942,9 @@ class LiteServer {
           ...(wantHighlight ? {
             onGeometry: (items: any[], rows: any[]) => {
               highlightId = drcHighlight.saveSnapshot(sid, board, drcHighlight.createSnapshot(items, rows));
+            },
+            onBoard: (b: any, rows: any[]) => {
+              highlightId = drcHighlight.saveSnapshot(sid, board, drcHighlight.createBoardSnapshot(b, rows));
             },
           } : {}),
         }),

@@ -1,96 +1,65 @@
-/**
- * @file DrcRunner.js
- * @brief 按 DRC Settings 启用项聚合执行，对齐 PCB_V5 DrcCheckAsync 调度。
- */
-
 "use strict";
 
-const { loadConductors, runDrcDiffNet, runDrcSameNet } = require("./DrcDiffCheck");
-const { runDrcIsoCopper } = require("./DrcIsoCheck");
-const { runDrcRouteKeepout, runDrcRouteKeepin } = require("./DrcAreaCheck");
-const { runDrcHole } = require("./DrcHoleCheck");
-const { runDrcBoardCutout, runDrcCavity } = require("./DrcBoardCheck");
-const { DEFAULT_SETTINGS } = require("./drcCommon");
-const { beginDrcParallel, endDrcParallel } = require("./drcParallel");
-const {
-  initDefault,
-  checksFromSettings,
-  levelSettings,
-  Names,
-} = require("./DrcSettingsService");
+const { runDrc, executeDrc, drcCatalog, parseDrc } = require("./drcEngine");
+const { rulesFromSettings } = require("./drcCatalog");
+const { initDefault, checksFromSettings, levelSettings, Names } = require("./DrcSettingsService");
+const { levelText } = require("./drcCommon");
 
-/**
- * @param {import("node:sqlite").DatabaseSync} db
- * @param {{
- *   drcSettings?: object,
- *   settings?: object,
- *   checks?: object,
- *   fallbackMm?: number,
- *   onGeometry?: (items: any[], rows: any[]) => void,
- * }} [options]
- */
+const legacyNames = {
+  differentNet: Names.DiffNet, sameNet: Names.SameNet, isolatedCopper: Names.IsoCopper,
+  routeKeepout: Names.RouteKeepout, routeKeepin: Names.RouteKeepin, hole: Names.Hole,
+  boardCutout: Names.BoardCutout, cavity: Names.Cavity,
+};
+const ruleOf = key => key === "boardCutout" ? "cutout" : key;
+const rowTypes = new Map(Object.entries(legacyNames).map(([key, name]) => [ruleOf(key), name]));
+
+/** Settings 和显式请求共用执行器。旧调用保留展示名称、等级和未截断的编辑反馈。 */
 function runDrcAll(db, options = {}) {
-  const started = Date.now();
-  const drcSettings = options.drcSettings || initDefault();
-  const checks = {
-    ...checksFromSettings(drcSettings),
-    ...(options.checks || {}),
-  };
-  const levels = { ...DEFAULT_SETTINGS, ...levelSettings(drcSettings), ...(options.settings || {}) };
-  const shared = { settings: levels, fallbackMm: options.fallbackMm };
-
-  const needConductors =
-    checks.isolatedCopper ||
-    checks.differentNet ||
-    checks.sameNet ||
-    checks.routeKeepout ||
-    checks.routeKeepin ||
-    checks.boardCutout ||
-    checks.cavity;
-
-  beginDrcParallel();
-  try {
-    const items = needConductors ? loadConductors(db).items : [];
-    /** @type {object[]} */
-    const rows = [];
-    /** @type {Record<string, { count: number, elapsedMs: number, enabled: boolean }>} */
-    const summary = {};
-
-    const take = (key, enabled, result) => {
-      const list = enabled && Array.isArray(result?.rows) ? result.rows : [];
-      if (enabled) rows.push(...list);
-      summary[key] = {
-        count: list.length,
-        elapsedMs: result?.elapsedMs || 0,
-        enabled: !!enabled,
-      };
-    };
-
-    take(Names.IsoCopper, checks.isolatedCopper, checks.isolatedCopper ? runDrcIsoCopper(db, { items }) : null);
-    take(Names.DiffNet, checks.differentNet, checks.differentNet ? runDrcDiffNet(db, { ...shared, items }) : null);
-    take(Names.SameNet, checks.sameNet, checks.sameNet ? runDrcSameNet(db, { ...shared, items }) : null);
-    take(Names.RouteKeepout, checks.routeKeepout, checks.routeKeepout ? runDrcRouteKeepout(db, { ...shared, items }) : null);
-    take(Names.RouteKeepin, checks.routeKeepin, checks.routeKeepin ? runDrcRouteKeepin(db, { ...shared, items }) : null);
-    take(Names.Hole, checks.hole, checks.hole ? runDrcHole(db, shared) : null);
-    take(Names.BoardCutout, checks.boardCutout, checks.boardCutout ? runDrcBoardCutout(db, { ...shared, items }) : null);
-    take(Names.Cavity, checks.cavity, checks.cavity ? runDrcCavity(db, { ...shared, items }) : null);
-
-    if (options.onGeometry) options.onGeometry(items, rows);
-    const enabledCount = Object.values(summary).filter((s) => s.enabled).length;
-    return {
-      ok: true,
-      type: "DRC",
-      rows,
-      conductors: items.length,
-      summary,
-      checks,
-      enabledCount,
-      truncated: false,
-      elapsedMs: Date.now() - started,
-    };
-  } finally {
-    endDrcParallel();
+  const { onBoard, onGeometry, drcSettings = initDefault(), settings, checks: overrides, fallbackMm, ...request } = options;
+  if (["action", "rules", "scope", "params"].some(key => request[key] !== undefined)) {
+    return runDrc(db, request, { onBoard, drcSettings: options.drcSettings });
   }
+  const checks = { ...checksFromSettings(drcSettings), ...overrides };
+  const selected = new Set(rulesFromSettings(drcSettings));
+  for (const key of Object.keys(legacyNames)) {
+    if (checks[key]) selected.add(ruleOf(key));
+    else selected.delete(ruleOf(key));
+  }
+  const bands = { ...levelSettings(drcSettings), ...settings };
+  const levels = [bands.mediumLevel, bands.highLevel].sort((a, b) => a - b);
+  const summary = {};
+  for (const name of Object.values(legacyNames)) summary[name] = { count: 0, elapsedMs: 0, enabled: false };
+  let result;
+  if (selected.size) {
+    const plan = parseDrc({ rules: [...selected], levels });
+    // 编辑反馈消费所有明细。显式 AI 请求仍遵守 parseDrc 的分页上限。
+    plan.limit = Infinity;
+    if (Number.isFinite(fallbackMm) && fallbackMm > 0) plan.fallbackMm = fallbackMm;
+    result = executeDrc(db, plan, {
+      onBoard(board, rows) {
+        if (onBoard) onBoard(board, rows);
+        else if (onGeometry) {
+          const items = board.conductors.map(a => ({
+            objectId: a.id, objectType: a.kind, layerFrom: Math.min(...a.layers),
+            layerTo: Math.max(...a.layers), netId: a.net, netName: board.names.get(a.net) || "", shape: a.shape,
+          }));
+          onGeometry(items, rows);
+        }
+      },
+    });
+    for (const r of result.results) {
+      summary[rowTypes.get(r.id) ?? r.id] = { count: r.count, elapsedMs: r.elapsedMs, enabled: true };
+    }
+    for (const row of result.rows) {
+      if (!rowTypes.has(row.ruleId)) continue;
+      row.type = rowTypes.get(row.ruleId);
+      row.level = levelText(bands, Number(row.actualValue), Number(row.ruleValue));
+    }
+  } else {
+    if (onGeometry) onGeometry([], []);
+    result = { ok: true, type: "DRC", rows: [], results: [], warnings: [], conductors: 0, truncated: false, elapsedMs: 0 };
+  }
+  return { ...result, summary, checks, enabledCount: selected.size };
 }
 
-module.exports = { runDrcAll };
+module.exports = { runDrcAll, runDrc, executeDrc, drcCatalog, parseDrc };

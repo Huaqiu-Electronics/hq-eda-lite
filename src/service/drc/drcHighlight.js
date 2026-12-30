@@ -5,6 +5,7 @@
 "use strict";
 
 const crypto = require("node:crypto");
+const { arcPoints } = require("./drcGeometry");
 
 const MAX_SNAPSHOTS = 3;
 /** @type {Map<string, any>} */
@@ -34,6 +35,39 @@ function createSnapshot(items, rows) {
   return { map, extra: new Map() };
 }
 
+/** 从统一 DRC Board 对象构建全类别高亮快照（含阻焊/钢网/丝印/器件/板框/槽孔/圆弧走线）。 */
+function createBoardSnapshot(board, rows) {
+  const wanted = new Set();
+  for (const row of rows || []) {
+    if (row.objectTypeA) wanted.add(key(row.objectTypeA, row.objectIdA));
+    if (row.objectTypeB) wanted.add(key(row.objectTypeB, row.objectIdB));
+  }
+  const map = new Map();
+  const lists = [
+    board?.conductors,
+    board?.holes,
+    board?.openings,
+    board?.regions,
+    board?.components,
+    board?.silk,
+  ];
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const k = key(item.kind, item.id);
+      if (!wanted.has(k)) continue;
+      if (!map.has(k)) map.set(k, []);
+      const layers = Array.isArray(item.layers) && item.layers.length ? item.layers : [0];
+      map.get(k).push({
+        layerFrom: Math.min(...layers),
+        layerTo: Math.max(...layers),
+        shape: item.shape,
+      });
+    }
+  }
+  return { map, extra: new Map() };
+}
+
 function saveSnapshot(sid, board, snapshot) {
   const id = crypto.randomBytes(12).toString("hex");
   snapshots.set(id, { sid, board, snapshot });
@@ -58,6 +92,22 @@ function serialize(item) {
   for (const p of item.shape?.parts || []) {
     if (p.t === "cap") {
       parts.push({ t: "cap", ax: mm(p.ax), ay: mm(p.ay), bx: mm(p.bx), by: mm(p.by), r: mm(p.r) });
+    } else if (p.t === "arc") {
+      const sx = p.cx + p.radius * Math.cos(p.start);
+      const sy = p.cy + p.radius * Math.sin(p.start);
+      const ex = p.cx + p.radius * Math.cos(p.start + p.sweep);
+      const ey = p.cy + p.radius * Math.sin(p.start + p.sweep);
+      const pts = arcPoints(sx, sy, ex, ey, p.cx, p.cy, p.sweep < 0);
+      for (let i = 0; i + 1 < pts.length; i++) {
+        parts.push({
+          t: "cap",
+          ax: mm(pts[i].x),
+          ay: mm(pts[i].y),
+          bx: mm(pts[i + 1].x),
+          by: mm(pts[i + 1].y),
+          r: mm(p.r),
+        });
+      }
     } else if (p.t === "poly") {
       parts.push({ t: "poly", rings: (p.rings || []).map(ring), holes: (p.holes || []).map(ring) });
     }
@@ -92,6 +142,26 @@ function categoryOf(row, type) {
   return "";
 }
 
+const UNIFIED_TYPES = new Set([
+  "Pin",
+  "Via",
+  "Hole",
+  "Track",
+  "Copper",
+  "Solder",
+  "Paste",
+  "Component",
+  "Silk",
+  "Text",
+  "Board",
+  "Cutout",
+  "Cavity",
+  "Keepout",
+  "Route Keepin",
+  "Footprint Keepin",
+  "Height",
+]);
+
 function hasObject(row, side) {
   const type = row["objectType" + side];
   const id = row["objectId" + side];
@@ -103,10 +173,12 @@ function needsDatabase(snapshot, row) {
   for (const side of ["A", "B"]) {
     if (!hasObject(row, side)) continue;
     const type = row["objectType" + side];
+    const id = row["objectId" + side];
+    if (snapshot.map.has(key(type, id))) continue;
     const category = categoryOf(row, type);
     if (category) {
       if (!snapshot.extra.has(category)) return true;
-    } else if (!snapshot.map.has(key(type, row["objectId" + side]))) {
+    } else {
       return true;
     }
   }
@@ -114,14 +186,24 @@ function needsDatabase(snapshot, row) {
 }
 
 function loadMissing(snapshot, db, row) {
-  const d = require("./DrcDiffCheck");
   const missing = new Set();
   for (const side of ["A", "B"]) {
     if (!hasObject(row, side)) continue;
     const type = String(row["objectType" + side]);
-    if (!categoryOf(row, type) && !snapshot.map.has(key(type, row["objectId" + side]))) missing.add(type);
+    const id = row["objectId" + side];
+    if (snapshot.map.has(key(type, id))) continue;
+    if (!categoryOf(row, type) || type === "Hole") missing.add(type);
   }
   if (!missing.size) return;
+  if ([...missing].some((t) => UNIFIED_TYPES.has(t))) {
+    const { Board } = require("./drcBoard");
+    const { ruleIds } = require("./drcCatalog");
+    const board = new Board(db, ruleIds);
+    const loaded = createBoardSnapshot(board, [row]);
+    for (const [k, v] of loaded.map) snapshot.map.set(k, v);
+    return;
+  }
+  const d = require("./DrcDiffCheck");
   const { loadNames } = require("./drcCommon");
   const names = loadNames(db);
   /** @type {any[]} */
@@ -149,10 +231,13 @@ function highlightObjects(snapshot, db, row) {
     if (!hasObject(row, side)) continue;
     const type = String(row["objectType" + side]);
     const id = row["objectId" + side];
-    const category = categoryOf(row, type);
-    const candidates = category
-      ? extraItems(snapshot, db, category).filter((it) => String(it.objectId) === String(id))
-      : snapshot.map.get(key(type, id)) || [];
+    const fromMap = snapshot.map.get(key(type, id));
+    const category = fromMap ? "" : categoryOf(row, type);
+    const candidates = fromMap
+      ? fromMap
+      : category
+        ? extraItems(snapshot, db, category).filter((it) => String(it.objectId) === String(id))
+        : [];
     let selected = candidates;
     if (!category && row.layerId != null && row.layerId !== "") {
       const layer = Number(row.layerId);
@@ -173,6 +258,7 @@ function highlightObjects(snapshot, db, row) {
 
 module.exports = {
   createSnapshot,
+  createBoardSnapshot,
   saveSnapshot,
   getSnapshot,
   needsDatabase,
