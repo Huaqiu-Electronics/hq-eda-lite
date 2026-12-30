@@ -241,7 +241,7 @@ function ensureViaPadstack(
   return stackId;
 }
 
-export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
+export function writeVias(ctx: WriteCtx, src: AltiumBoard, gridNm = 0): void {
   const boardFirst = LayerType.Conductor1;
   const boardLast = boardFirst + ctx.copper - 1;
   // Pads6+Vias6 偶发同坐标同孔径双写（AD024 安装孔）：via 全层 top 径会盖掉
@@ -255,7 +255,11 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
   }
   const boardExp = hasScopeAllEnabledRule(src.rules, "SOLDERMASKEXPANSION")
     ? boardSolderExpandMm(src) : undefined;
-  for (const via of src.vias) {
+  for (const source of src.vias) {
+    // 英制制片的长度不经过 X45。公称盘与反焊盘各自只从 AU 转换一次。
+    const via = gridNm && source.diameterAu && source.diameterAu > 0
+      ? { ...source, sizeMm: source.diameterAu * 0.0254 / 10000 } : source;
+    const clear = gridNm && via.clearDiameterAu ? Math.floor((via.clearDiameterAu * 127 + 25) / 50) : 0;
     const viaRule = pickViaSolderMaskRule(src.rules, via);
     // Manual（CSEV=2）：跟 via.solderExpMm（可 0；AD044 CSE 0/0.7874mil）。
     // Rule/缺省：IsVia 规则或板规；SOLDERMASKFROMHOLE 仅规则路径。
@@ -295,7 +299,8 @@ export function writeVias(ctx: WriteCtx, src: AltiumBoard): void {
       sizeMm,
       drillMm,
     );
-    const openings = planeOpenings(src, via.planeContact, via.netName, via.drillMm, from, to);
+    const contact = clear && via.planeContact ? { ...via.planeContact, viaClearDiameter: clear } : via.planeContact;
+    const openings = planeOpenings(src, contact, via.netName, via.drillMm, from, to);
     const key = viaStackKey(
       via,
       maskExp,

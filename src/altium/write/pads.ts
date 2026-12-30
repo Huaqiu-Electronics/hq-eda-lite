@@ -47,7 +47,7 @@ export function boardSolderExpandMm(board: AltiumBoard): number {
   return ruleExpandMm(board.rules, "SOLDERMASKEXPANSION");
 }
 
-// 只接受完整的 InComponent('Ref') 谓词。复合条件和 IsVia 不能扩大为全板规则。
+// 仅匹配完整的位号或器件类谓词。复合条件和 IsVia 不能扩大为全板规则。
 function padExpandMm(board: AltiumBoard, pad: AltiumPad, solder: boolean): number {
   const stored = solder ? pad.solderExpMm : pad.pasteExpMm;
   if (!(solder ? pad.solderFromRule : pad.pasteFromRule)) return stored;
@@ -58,8 +58,13 @@ function padExpandMm(board: AltiumBoard, pad: AltiumPad, solder: boolean): numbe
     if (!rule.enabled || rule.kind.toUpperCase() !== kind) continue;
     if (selected && rule.priority >= selected.priority) continue;
     if (!rule.scopeAll) {
-      const m = /^InComponent\s*\(\s*'((?:[^']|'')+)'\s*\)$/i.exec(rule.scope1.trim());
-      if (!ref || !m || m[1]!.replace(/''/g, "'").toUpperCase() !== ref) continue;
+      let scope = rule.scope1.trim();
+      // 去掉外层括号后仍要求单一谓词完整匹配，类名中允许成对转义的单引号。
+      while (scope.startsWith("(") && scope.endsWith(")")) scope = scope.slice(1,-1).trim();
+      const m = /^InComponent(Class)?\s*\(\s*'((?:[^']|'')+)'\s*\)$/i.exec(scope);
+      if (!ref || !m) continue;
+      const name = m[2]!.replace(/''/g, "'").toUpperCase();
+      if (m[1] ? !board.componentClasses?.get(name)?.has(ref) : name !== ref) continue;
     }
     selected = rule;
   }

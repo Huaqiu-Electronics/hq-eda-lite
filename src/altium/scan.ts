@@ -1,3 +1,4 @@
+import { appendTrack, expandMultiArcs } from "./multiLayer.js";
 import { binaryContact } from "./planeContact.js";
 /** loadAltiumBoard orchestration (mirrors AltiumPcbScan.cpp). */
 
@@ -189,7 +190,8 @@ function parseTracks(
     const maskMode = maskModesByStreamIdx?.get(streamIdx) ?? 0;
     const cu = altiumCopperIndex(layer, copperCount, stackCopper);
     // 上下丝印与铜走线共用相对设计原点的绘图网格。
-    const plotTrack = cu >= 0 || layer === 33 || layer === 34;
+    const multi = layer === 74 && b[2] !== 2;
+    const plotTrack = cu >= 0 || multi || layer === 33 || layer === 34;
     // D01 先扣图纸原点，再与 D03 闪点共用相对毫米换算。
     const x1Mm = plotTrack && origin
       ? auToMmFromOrigin(x1Au, origin.xAu, origin.xMm)
@@ -203,7 +205,7 @@ function parseTracks(
     const y2Mm = plotTrack && origin
       ? auToMmFromOrigin(y2Au, origin.yAu, origin.yMm)
       : plotTrack ? auToMmTrack(y2Au) : auToMm(y2Au);
-    if (cu >= 0) {
+    if (cu >= 0 || multi) {
       const seg: AltiumSeg = {
         polyIndex: rd16(b, 5),
         x1Mm,
@@ -216,7 +218,7 @@ function parseTracks(
         keepout: b[2] === 2,
         solderMaskExpMode: maskMode,
       };
-      segs.push(seg);
+      appendTrack(segs, seg, copperCount, stackCopper);
     } else {
       if (mapAltiumLayerId(layer, copperCount, stackCopper) === null) {
         skipped++;
@@ -228,7 +230,7 @@ function parseTracks(
           y2Mm,
           widthMm,
           altiumLayer: layer,
-          keepout: false,
+          keepout: layer === 74 && b[2] === 2,
         });
       }
     }
@@ -332,6 +334,11 @@ function parseVias(
       if (endL > 0) via.endAltiumLayer = endL;
     }
     via.planeContact = binaryContact(b, 31);
+    // 与 ASCII 共用源单位。孔与两侧 CPC 先合成再一次转换到 DBU。
+    via.diameterAu = rdI32(b, 21);
+    if (b.length >= 50 && rdI32(b, 25) > 0 && rdI32(b, 46) > 0) {
+      via.clearDiameterAu = rdI32(b, 25) + 2 * rdI32(b, 46);
+    }
     // REMOVEDPADS：body[209+copperIdx]≠0（与 ASCII SerializeLayerHash 逐层一致；AD046）。
     if (b.length >= 209 + 32) {
       const um = Array.from(b.subarray(209, 209 + 32), (v) => v !== 0);
@@ -360,7 +367,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   }
 
   if (isAltiumAsciiPcbDoc(absolute)) {
-    return loadAltiumAsciiBoard(absolute);
+    return expandMultiArcs(loadAltiumAsciiBoard(absolute));
   }
 
   if (!isOleCompoundFile(absolute)) {
@@ -558,7 +565,8 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
   }
   parseAltiumModels(cfb, board.models, board.notes);
   parseAltiumEmbeddedFonts(cfb, board.embeddedFonts, board.notes);
-  parseAltiumClasses(cfb.stream("Classes6/Data"), board.netClasses, board.notes);
+  // 两种类共用数据流，器件类只在规则求值时使用。
+  parseAltiumClasses(cfb.stream("Classes6/Data"), board.netClasses, board.notes, board.componentClasses);
   parseAltiumPairs(cfb.stream("DifferentialPairs6/Data"), board.diffPairs, board.notes);
   parseAltiumRules(cfb.stream("Rules6/Data"), board.rules, board.notes);
 
@@ -627,7 +635,7 @@ export function loadAltiumBoard(filePath: string): AltiumBoard {
     board.notes.push("未解析到网络/器件/铜线/过孔/焊盘/铜皮/区域/填充（可能仅含未实现原语）。");
   }
 
-  return board;
+  return expandMultiArcs(board);
 }
 
 export { AltiumCfb, isOleCompoundFile } from "./cfb.js";

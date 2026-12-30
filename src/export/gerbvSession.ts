@@ -147,7 +147,12 @@ export function createGerbvSession(proj: ProjectTables, opts?: GerberExportOptio
   /** Via 专用 PlaneClearance（SCOPE=IsVia）；缺省回退板级 all。 */
   let altiumPlaneClearanceViaMm = 0;
   let altiumPlanePullbackMm = 0;
+  let gridNm = 0, gridX = NaN, gridY = NaN;
   for (const row of proj.rows("project_meta")) {
+    // 相对网格不会平移图纸。两个坐标显式存在才允许启用。
+    if (row.key === "gerber_grid_nm") gridNm = Number(row.value);
+    if (row.key === "altium_sheet_x_mm" && row.value?.trim()) gridX = Number(row.value);
+    if (row.key === "altium_sheet_y_mm" && row.value?.trim()) gridY = Number(row.value);
     if (row.key === "altium_plane_clearance_mm") {
       const v = Number(row.value);
       if (Number.isFinite(v) && v > 0) altiumPlaneClearanceMm = v;
@@ -582,6 +587,8 @@ export function createGerbvSession(proj: ProjectTables, opts?: GerberExportOptio
   // 整圆半弧拆分来自 Gerber 参数集 image.splitFullCircles（kicad=true / altium=false）。
   const splitFullCircles = !!exportProfile.image.splitFullCircles;
   const imageOpts = {
+    ...(fromAltiumVendor && [254, 2540, 25400].includes(gridNm) && Number.isFinite(gridX) && Number.isFinite(gridY)
+      ? { plotGridNm: gridNm, plotGridOriginX: gridX, plotGridOriginY: gridY } : {}),
     unit: exportProfile.image.unit,
     // gerberprecision / svgprecision 已叠进 exportProfile.image.precision
     precision: exportProfile.image.precision,

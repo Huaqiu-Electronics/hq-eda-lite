@@ -1,4 +1,4 @@
-import { arcSweep, copperProperties } from "../../board/copper/fields";
+import { arcSweep } from "../../board/copper/fields";
 import type { AltiumPt, AltiumSheet } from "../types.js";
 import {
   isAltiumCopperLayer,
@@ -256,6 +256,14 @@ function writeActualIsland(
   actual.fill_state = "2";
 }
 
+/** 已成面的岛、孔和热桥只进入 ACTUAL。主表仅保存正式标量，不传递源填充配方。
+ * 来源枚举与 V5 的 CopperSourceKind 一致，Polygon=5、Region=6。
+ */
+function materialProperties(sourceKind: 5 | 6, order = 0) {
+  return JSON.stringify({ version: 1, source_kind: sourceKind, fill_mode: 1,
+    update_mode: 0, priority: 0, pour_order: order, rule_keys: "" });
+}
+
 export function writeCopper(ctx: WriteCtx): void {
   const { src: board, edit, copper, nets, stats } = ctx;
   const stackCu = board.stack.copper;
@@ -289,17 +297,10 @@ export function writeCopper(ctx: WriteCtx): void {
       maxY = Math.max(maxY, p.yMm);
     }
     const pourId = edit.nextId("copper_pour", TableId.CopperPour);
-    const minWidthMm = planeSplit ? undefined : poly.neckWidthMm;
-    const minPolygonArea = planeSplit ? undefined : poly.minPolygonArea;
-    // 无网铜区无法判定同网连接，不以缺少锚点为由清空整区。
-    const islandPolicy = !planeSplit && net.id > 0 && poly.removeDead ? "remove_unconnected" : undefined;
-    const options = { min_width_mm: minWidthMm,
-      altium_remove_necks: minWidthMm !== undefined ? true : undefined,
-      min_polygon_area_dbu2: minPolygonArea, island_policy: islandPolicy };
     const pour = edit.table("copper_pour").add({
       id: pourId,
       // 保持源记录顺序和岛归属，写完所有源岛后再解析嵌套铜区次序。
-      properties_json: copperProperties(options, 2, 0, poly.pourIndex),
+      properties_json: materialProperties(5, poly.pourIndex),
       owner_type: "",
       obj_type: "2",
       shape_type: "3",
@@ -409,7 +410,7 @@ export function writeCopper(ctx: WriteCtx): void {
       shape_type: "3",
       // 对齐 V5 AltiumCuWrite 的“静态自由实铜”语义：它已有确定 ACTUAL，
       // 不是可按 Polygon 配方重新生成的动态铺铜，批量重铺必须跳过。
-      properties_json: copperProperties({ source_copper: { format: "altium", kind: "fixed" } }, 1),
+      properties_json: materialProperties(6),
     });
     const pourNode = edit.addNode(pourId);
     const geomId = edit.nextId("copper_pour_geometry", TableId.CopperPourGeometry);

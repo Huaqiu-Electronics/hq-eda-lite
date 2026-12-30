@@ -415,7 +415,12 @@ export function renderGerbvPins(
       // 有 pour 时必须抑制（24 L3），禁止整层放开。
       // 外层 pad 仍不走此门：外层无 pour 时连通判定过严会误杀金标仍闪的 SMD/通孔盘。
       // 注意：不可对全部通孔（hole>0）豁免抑制——14/24/48 会 liteOnly 过闪数百 mm²。
-      if (
+      // 正片内层只检查跨层焊盘。单层元件焊盘自身就是有效导体，不参加去盘。
+      if (context.midCopper) {
+        if (context.pinSuppressLayerIds.has(padLid) && !outerCopperKeys.has(layerKey) &&
+            pads.some(q => q.layer !== p.layer && copperOrder.includes(normalizeCopperLayerId(q.layer))) &&
+            !context.midCopper.connected(padLid,pinNet,p)) continue;
+      } else if (
         viaSuppressLayerIds.has(padLid) &&
         !dynamicSuppressLayerIds.has(padLid) &&
         copperOrder.includes(layerKey) &&

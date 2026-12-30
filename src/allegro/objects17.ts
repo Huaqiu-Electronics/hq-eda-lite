@@ -20,13 +20,18 @@ export function readObjects17(
   const refs = new Map<number, number[]>();
   const packages = new Map<number, string>();
   const netsMap = new Map<number, number>();
+  const compact = data.length >= 4 && u32(data,0) === 0x140400;
+  const duplicate = new Set<number>();
   const placed: number[] = [];
 
   for (let at = objectStart; at + 76 <= data.length; at += 4) {
     const type = u32(data, at);
     const key = u32(data, at + 4);
     if (key === 0) continue;
-    if ((type & 0xffff) === 0x1b && (type >>> 16) <= 0x20 && names.has(u32(data, at + 12))) {
+    // 0x21b 只登记为候选。是否属于本板完全由 NET 链决定。
+    const net = ((type & 0xffff) === 0x1b && (type >>> 16) <= 0x20) || (compact && type === 0x21b);
+    if (net && names.has(u32(data, at + 12))) {
+      if (compact && netsMap.has(key)) duplicate.add(key);
       netsMap.set(key, at);
     }
     if ((type & 0xffff) === 0x07 && names.get(u32(data, at + 28))) {
@@ -42,19 +47,22 @@ export function readObjects17(
   }
 
   const nets: AllegroNet[] = [];
-  // 25.1 NET is a sentinel-terminated list. The last named net is a live
-  // record too; its next field points to the board's list owner, not a NET.
+  // 17.2 头部 +0x64 为链主，+0x68 为首键。25.1 两个字段均后移 0x24。
+  // 末条记录仍可具名。只接受从首键可达并且能回到链主的完整 17.2 网络链。
   const ordered = new Map<number,number>();
-  const linked = data.length >= 4 && isLayout25(u32(data,0));
+  const linked = compact || (data.length >= 4 && isLayout25(u32(data,0)));
   if (linked) {
-    if (data.length < 0x90) throw new AllegroImportError("NET 链头不完整");
-    const owner = u32(data,0x88);
-    for (let key = u32(data,0x8c); key && key !== owner;) {
+    const header = compact ? 0x64 : 0x88;
+    if (data.length < header + 8) throw new AllegroImportError("NET 链头不完整");
+    const owner = u32(data,header);
+    let key = u32(data,header+4);
+    while (key && key !== owner) {
       const at = netsMap.get(key);
-      if (at === undefined || ordered.has(key)) throw new AllegroImportError("NET 链断开或成环");
+      if (at === undefined || duplicate.has(key) || ordered.has(key)) throw new AllegroImportError("NET 链断开或成环");
       ordered.set(key,at);
       key = u32(data,at+8);
     }
+    if (compact && ordered.size && (!owner || key !== owner)) throw new AllegroImportError("NET 链未回到链主");
   }
   for (const [key, netAt] of linked ? ordered : netsMap) {
     const next = u32(data, netAt + 8);

@@ -3,7 +3,24 @@
 import type { AltiumDiffPair, AltiumNetClass } from "./types.js";
 import { isTrue, parseProps, rd32 } from "./util.js";
 
-export function parseAltiumClasses(data: Buffer, classes: AltiumNetClass[], notes: string[] | null): void {
+/** Classes6 和 ASCII Class 通过连续 M 序号给出直接成员。超类的成员不是位号。 */
+export function collectComponentClass(props: Map<string, string>, classes: Map<string, Set<string>>) {
+  const name = props.get("NAME")?.trim().toUpperCase();
+  if (!name || isTrue(props.get("SUPERCLASS") ?? "")) return;
+  // 一块板可能多次声明同名类，成员按位号去重。
+  const members = classes.get(name) ?? new Set<string>();
+  for (let i = 0; i < props.size; i++) {
+    const value = props.get("M" + i);
+    // 空成员仍占序号，只有键不存在时才结束序列。
+    if (value === undefined) break;
+    const ref = value.trim().toUpperCase();
+    if (ref) members.add(ref);
+  }
+  classes.set(name, members);
+}
+
+export function parseAltiumClasses(data: Buffer, classes: AltiumNetClass[], notes: string[] | null,
+  components?: Map<string, Set<string>>): void {
   if (!data.length) return;
   let pos = 0;
   let skipped = 0;
@@ -23,6 +40,8 @@ export function parseAltiumClasses(data: Buffer, classes: AltiumNetClass[], note
     }
     seen++;
     const kind = Number.parseInt(props.get("KIND") ?? "-1", 10);
+    // 器件类单独建立索引，不能让位号进入网络类。
+    if (kind === 1 && components) collectComponentClass(props, components);
     if (kind !== 0 || isTrue(props.get("SUPERCLASS") ?? "")) continue;
     const cls: AltiumNetClass = { name: (props.get("NAME") ?? "").trim(), memberNames: [] };
     if (!cls.name) {
@@ -61,6 +80,7 @@ export function parseAltiumPairs(data: Buffer, pairs: AltiumDiffPair[], notes: s
       skipped++;
       continue;
     }
+    // 差分对按正负网名关联，无需查询器件类。
     const pair: AltiumDiffPair = {
       name: (props.get("NAME") ?? "").trim(),
       netPos: (props.get("POSITIVENETNAME") ?? "").trim(),

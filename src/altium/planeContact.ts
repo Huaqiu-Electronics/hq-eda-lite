@@ -7,6 +7,8 @@ import type { AltiumBoard } from "./types.js";
 
 /** 只存在于扫描阶段。实际连接槽按 Altium 的 Plane 编号索引，不能按栈顺序取位。 */
 export interface PlaneContact {
+  /** 圆形过孔的完整反焊盘直径，整数 DBU。与热隔离槽互相独立。 */
+  viaClearDiameter?: number;
   slots: number;
   style: "direct" | "relief" | "noconnect";
   clearance: number;
@@ -92,7 +94,7 @@ export function planeOpenings(board: AltiumBoard, contact: PlaneContact | undefi
     const connected = !!net.trim() && (contact.slots & (1 << bit)) !== 0;
     if (!connected || contact.style === "noconnect" || (rect && contact.style === "relief")) {
       const shape = slot > 0 ? { span, rect } : {};
-      out.push({layer, diameter: short + 2 * mmToStore(contact.clearance), inner: 0, gap: 0, ...shape});
+      out.push({layer, diameter: contact.viaClearDiameter ?? short + 2 * mmToStore(contact.clearance), inner: 0, gap: 0, ...shape});
     } else if (contact.style === "direct") {
       out.push({layer, diameter: 0, inner: 0, gap: 0});
     } else {

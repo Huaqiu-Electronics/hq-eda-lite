@@ -725,3 +725,22 @@ test("17.2 段的 next 低字与 LINE 类型重合时必须按放置回指解链
   put(b, 512, 0xfa0d0014, 93, 92, 92, 0, 0, 94);
   assert.deepEqual(read(), []);
 });
+
+// 同层的其它 FILM 也可能声明板框，只有已选定铜片可以把它投影为铜。
+test("17.2 同层未选中的铜片不贡献 OUTLINE 和笔宽", () => {
+  const b = filmSource([0xfd01,6,12,18],104);
+  put(b,0,0x140400);
+  // 17.2 LINE 的首段键在 +24，段宽为零时使用所选铜片的笔宽。
+  put(b,0x74,0,0);
+  put(b,0x5c,110,111);
+  put(b,600,0xfd010014,111,110,110,0,0,112);
+  put(b,664,0x15,112,111,111,0,0,0,0,0,1000,0);
+  const read = (outline: boolean) => {
+    const board = { ...run(b).board,gfx:[],texts:[],vias:[] } as unknown as AllegroBoard;
+    projectFilms172(b,192,board,[{name:"SELECTED",width:75,outline,negative:false,
+      etchAfterPads:false,tooling:false,composite:false,pin:true,via:true}]);
+    return board.gfx.filter(g=>g.use==="etch");
+  };
+  assert.equal(read(false).length,0);
+  assert.deepEqual(read(true).map(g=>g.widthMm),[0.075]);
+});

@@ -1,3 +1,5 @@
+import { indexFixedCopper } from "./midLayerAreas";
+import { MidLayerCopper } from "./midLayerCopper";
 import { rectClearIndex } from "./gerbvRectClear";
 import Clipper from "../kicadToVenus/vendor/clipper.cjs";
 import { cellInt } from "../../orm";
@@ -100,7 +102,8 @@ export function renderGerbvCopperPours(context: GerbvSession) {
     if (role === "ACTUAL") actualGeom.add(gid);
     else if (role === "BASE") baseGeom.add(gid);
   }
-  const useGeom = actualGeom.size ? actualGeom : baseGeom.size ? baseGeom : new Set(geomLayer.keys());
+  // AD 的编辑边界没有成品材料含义，即使整板没有 ACTUAL 也不能回填。
+  const useGeom = actualGeom.size || context.fromAltiumVendor ? actualGeom : baseGeom.size ? baseGeom : new Set(geomLayer.keys());
 
   const regionGeom = new Map<string, string>();
   for (const row of proj.rows("copper_pour_region")) {
@@ -177,6 +180,10 @@ export function renderGerbvCopperPours(context: GerbvSession) {
     if (!id || id === "0") continue;
     pourNetById.set(id, String(row.net_id ?? "").trim());
   }
+  // 层叠作用于出片，不能破坏原设计的内层盘或按填充面积猜测连通。
+  const midCopper = context.fromAltiumVendor && (viaSuppressLayerIds.size || context.pinSuppressLayerIds.size)
+    ? new MidLayerCopper() : undefined;
+  if (midCopper) indexFixedCopper(proj, new Set([...viaSuppressLayerIds, ...context.pinSuppressLayerIds]), midCopper);
   const prepared: PreparedPour[] = [];
   for (const [rid, list] of byRegion) {
     const gid = regionGeom.get(rid);
@@ -194,6 +201,8 @@ export function renderGerbvCopperPours(context: GerbvSession) {
       else outers.push(c.segs);
     }
     if (!outers.length) continue;
+    if (midCopper && (viaSuppressLayerIds.has(lid) || context.pinSuppressLayerIds.has(lid)))
+      for (const outer of outers) midCopper.addIsland(lid,netId,outer,holes);
     prepared.push({
       rid,
       lid,
@@ -465,7 +474,7 @@ export function renderGerbvCopperPours(context: GerbvSession) {
     };
     return areaApprox(b) - areaApprox(a);
   };
-  const pins = pinGeometry(proj, { formalPadsOnly: fromKicad || exportProfile.vendor === "allegro" });
+  const pins = pinGeometry(proj, { formalPadsOnly: fromKicad || context.fromAltiumVendor || exportProfile.vendor === "allegro" });
   const deferredClears: Array<{ lid: number; flash: PourFlash }> = [];
 
   // 仅合成同层、同网的 ACTUAL 实铜曝光。不得根据编辑框猜测岛的归属。
@@ -745,6 +754,7 @@ export function renderGerbvCopperPours(context: GerbvSession) {
 
   return {
     netIdPresent,
+    midCopper,
     viaOnIslandCopper,
     pins,
     pourIslandsByLayer,

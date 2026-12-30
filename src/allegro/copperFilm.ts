@@ -33,7 +33,8 @@ export interface TechnicalFilms {
 /** Only the typed header chain owns films. Subclasses are zero-based physical layer IDs. */
 export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<number,string>,
                             layers: readonly string[], technical?: TechnicalFilms,
-                            etch?: readonly {name: string; flags: number}[]): (CopperFilm | undefined)[] {
+                            etch?: readonly {name: string; flags: number}[],
+                            plotted?: ReadonlyMap<string,boolean>): (CopperFilm | undefined)[] {
   // 默认技术片笔宽来自同一制片链，保留原始数据库单位。
   if (technical) technical.topSolderPad=false;
   const solder: boolean[]=[];
@@ -113,16 +114,23 @@ export function copperFilms(data: Buffer, start: number, names: ReadonlyMap<numb
   for (const [key,width] of pending)
     if (width!==undefined && width>=0) technical?.pens.set(key,width);
   return choices.map((list,i) => {
+    // 同一导体层的多张原生铜片可能极性相反，出片记录必须唯一对应其中一张。
+    if (layout === 0x140400 && list.length > 1 && plotted) {
+      const selected = list.filter(f => plotted.get(f.name) === f.negative);
+      if (selected.length === 1) list = selected;
+    }
     // A composite drawing cannot override a dedicated copper film. Never use file order to break ties.
     if (list.some(f => !f.composite)) list = list.filter(f => !f.composite);
     if (list.length > 1) list = list.filter(f => f.name === layers[i]!.trim().toUpperCase());
     const film = list[0];
     if (list.length !== 1 || !film?.name || film.width < 0) return undefined;
-    // 16.6 修订 4 的动态模式覆盖内层的逐片开关。17.2 还分开声明 PIN 和 VIA，
-    // 当前层叠的动态模式同时控制两者，不能把单项授权扩大成双项。
-    if (dynamic && i > 0 && i < layers.length - 1 &&
-        (magic === 0x131504 || (etch![i]!.flags & 0x600) === 0x600)) {
-      return { ...film, suppressUnused: true, suppressDynamic: true };
+    // 板级动态模式覆盖组内的静态开关。此处保留 DYNAMIC 来源，
+    // 合并出片声明后再将内层 PIN / VIA 分别投影到工程层叠。
+    if (dynamic && i > 0 && i < layers.length - 1) {
+      const mask = etch![i]!.flags & 0x600;
+      // 仅 PIN 没有可表示的独立模式，不能因此抑制 VIA。
+      if (magic === 0x140400 && mask === 0x200) return film;
+      return { ...film, suppressUnused: magic === 0x131504 || !!(mask & 0x400), suppressDynamic: true };
     }
     return film;
   });

@@ -1,3 +1,4 @@
+import { appendTrack } from "./multiLayer.js";
 import { asciiContact } from "./planeContact.js";
 /**
  * ASCII `.PcbDoc` 几何原语（对齐 V5 AltiumAsciiPrim.cpp）。
@@ -188,8 +189,8 @@ export function flushAsciiTracks(
     const y1Mm = origin ? auToMmFromOrigin(track.y1Au, origin.yAu, origin.yMm) : auToMmTrack(track.y1Au);
     const x2Mm = origin ? auToMmFromOrigin(track.x2Au, origin.xAu, origin.xMm) : auToMmTrack(track.x2Au);
     const y2Mm = origin ? auToMmFromOrigin(track.y2Au, origin.yAu, origin.yMm) : auToMmTrack(track.y2Au);
-    if (cu >= 0) {
-      segs.push({
+    if (cu >= 0 || (track.altiumLayer === 74 && !track.keepout)) {
+      appendTrack(segs, {
         x1Mm,
         y1Mm,
         x2Mm,
@@ -199,7 +200,7 @@ export function flushAsciiTracks(
         netName: track.netName,
         keepout: false,
         solderMaskExpMode: track.solderMaskExpMode,
-      });
+      }, copperCount, stackCopper);
     } else {
       lines.push({
         x1Mm: plot ? x1Mm : track.x1Mm,
@@ -586,6 +587,10 @@ export function commitAsciiVia(
     if (endL > 0) via.endAltiumLayer = endL;
   }
   via.planeContact = asciiContact(props);
+  // 孔径与间隙不经毫米制片网格分别舍入，保留原始公称外径。
+  via.diameterAu = asciiLenAu(props.get("DIAMETER") ?? "");
+  const holeAu = asciiLenAu(props.get("HOLESIZE") ?? ""), gapAu = asciiLenAu(props.get("CPC") ?? "");
+  if (holeAu > 0 && gapAu > 0) via.clearDiameterAu = holeAu + 2 * gapAu;
   // 分层盘径：TOP/MID{n}/BOTTOM SIZE（0mil → 孔径；缺省键 → DIAMETER）。
   {
     const hasTop = props.has("TOPLAYERSIZE");

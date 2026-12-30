@@ -16,9 +16,12 @@ import {
   kTypeSegD,
   kTypeSegH,
   kTypeSegV,
+  kClassVia,
   kTypeTrack,
-  kWidthMax,
+  kTypeVia,
+  kViaSize,
   kWidthMin,
+  viaSubclassInRange,
 } from "./scanLimits.js";
 import { inBoard, makeBoardBox, makeSegLayout, type BoardBox, type SegLayout } from "./scanLayout.js";
 import type { AllegroBoard, AllegroSeg } from "./types.js";
@@ -89,15 +92,18 @@ export function scanTrackKeys17(
   return { subclassByKey, netByTrack };
 }
 
-/** Both PIN and SHAPE start an incidence list at +32. A TRACK and a
- * contact (0x09) have distinct endpoint layouts. Contacts participate in
- * traversal only and never create an extra stroke. */
+/** PIN and SHAPE start an incidence list at +32. A 17.2 VIA stores that
+ * list at +40, beside the padstack key. A TRACK and a contact (0x09) have
+ * distinct endpoint layouts. Contacts participate in traversal only and
+ * never create an extra stroke. */
 function incident172(data: Buffer, owner: number, at: number,
-                           tracks: ReadonlyMap<number,number>, contacts: ReadonlyMap<number,number>) {
+                           tracks: ReadonlyMap<number,number>, contacts: ReadonlyMap<number,number>,
+                           headOff = 32) {
   const seen = new Set<number>();
   // 25.1 moves CONTACT endpoints by one word. TRACK endpoints stay fixed.
   const contactOffset = isLayout25(u32(data,0)) ? 32 : 28;
-  let key = u32(data,at+32);
+  if (at + headOff + 4 > data.length) return seen;
+  let key = u32(data,at+headOff);
   while (key) {
     if (seen.has(key) || tracks.has(key) === contacts.has(key)) return new Set<number>();
     const edge = tracks.get(key) ?? contacts.get(key)!;
@@ -124,7 +130,7 @@ function trackLinks172(data: Buffer, heads: Map<number,number>) {
   const tracks = new Map<number,number>(), shapes = new Map<number,number>();
   const contactSize = isLayout25(u32(data,0)) ? 52 : 48;
   const contacts = new Map<number,number>();
-  const pins = new Map<number,number>(), ends = new Map<number,number>();
+  const pins = new Map<number,number>(), vias = new Map<number,number>(), ends = new Map<number,number>();
   for (let i = 0; i + 16 <= data.length; i += 4) {
     const tag = u32(data,i), kind = tag & 0x00ffffff;
     let index: Map<number,number>;
@@ -132,6 +138,8 @@ function trackLinks172(data: Buffer, heads: Map<number,number>) {
     else if (kind === 0x060009 && i+contactSize <= data.length) index = contacts;
     else if (kind === 0x060028 || kind === 0x060228) index = shapes;
     else if (kind === 0x0c0032 || kind === 0x0c0232) index = pins;
+    else if (data[i] === kTypeVia && data[i+1]! <= 2 && data[i+2] === kClassVia &&
+             viaSubclassInRange(data[i+3]!) && i+kViaSize <= data.length) index = vias;
     else if ((tag & ~0x200) >= kTypeSegH && (tag & ~0x200) <= kTypeSegV &&
              i+kSegSize <= data.length && u32(data,i+8) === u32(data,i+12)) index = ends;
     else continue;
@@ -141,9 +149,9 @@ function trackLinks172(data: Buffer, heads: Map<number,number>) {
   }
   // Share a complete traversal across all spokes of one island.
   const incident = new Map<number,Set<number>>();
-  function linked(owner: number, at: number, key: number) {
-    if (at+36 > data.length) return false;
-    if (!incident.has(at)) incident.set(at,incident172(data,owner,at,tracks,contacts));
+  function linked(owner: number, at: number, key: number, headOff = 32) {
+    if (at+headOff+4 > data.length) return false;
+    if (!incident.has(at)) incident.set(at,incident172(data,owner,at,tracks,contacts,headOff));
     return incident.get(at)!.has(key);
   }
   for (const [key, at] of tracks) {
@@ -153,15 +161,18 @@ function trackLinks172(data: Buffer, heads: Map<number,number>) {
     if (!(u32(data,at+16) & 0x8000)) continue;
     const branch = u32(data,at+12), seg = ends.get(u32(data,at+56)) ?? -1;
     if (!branch || seg < 0 || u32(data,seg+12) !== key) continue;
-    // A pad-to-via track may carry the same flag. Both objects must be
-    // on this branch and the shape must be on this physical layer.
+    // A pad-to-via track may carry the same flag. The other end must be a
+    // PIN or a VIA on this branch, and the shape must be on this physical layer.
     const a = u32(data,at+36), b = u32(data,at+48);
-    if (shapes.has(a) === shapes.has(b) || pins.has(a) === pins.has(b)) continue;
+    if (shapes.has(a) === shapes.has(b)) continue;
     const shape = shapes.get(a) ?? shapes.get(b) ?? -1;
-    const pin = pins.get(shapes.has(a) ? b : a) ?? -1;
-    if (shape < 0 || pin < 0 || data[shape+3] !== data[at+3]) continue;
-    if (u32(data,shape+12) !== branch || u32(data,pin+12) !== branch) continue;
-    if (linked(u32(data,pin+4),pin,key) && linked(u32(data,shape+4),shape,key)) result.set(key,{ at:seg, island:u32(data,shape+4) });
+    const other = shapes.has(a) ? b : a;
+    const pin = pins.get(other) ?? -1, via = vias.get(other) ?? -1;
+    if (shape < 0 || (pin >= 0) === (via >= 0) || data[shape+3] !== data[at+3]) continue;
+    const owner = pin >= 0 ? pin : via;
+    if (u32(data,shape+12) !== branch || u32(data,owner+kTrackBranchOff) !== branch) continue;
+    if (linked(u32(data,owner+4),owner,key,pin >= 0 ? 32 : 40) && linked(u32(data,shape+4),shape,key))
+      result.set(key,{ at:seg, island:u32(data,shape+4) });
   }
   return result;
 }
@@ -223,7 +234,8 @@ export function scanSegments17(
     // A confirmed one-segment path cannot own additional detached records.
     const bridge = bridges.get(parent);
     if (bridge !== undefined && (bridge.at !== i || i32(data,field+layout.widthOff) <= 0)) continue;
-    if (bridge === undefined && (width < kWidthMin || width > kWidthMax)) continue;
+    // 父键已是登记的 ETCH TRACK。原始单位上限会丢掉 mil 板上宽于 8 mil 的真铜段。
+    if (bridge === undefined && width < kWidthMin) continue;
     if (sx === ex && sy === ey) continue;
     if (type === kTypeSegH && sy !== ey) continue;
     if (type === kTypeSegV && sx !== ex) continue;
@@ -308,7 +320,8 @@ function appendTrackArcs17(
     const layerIndex = subclassByKey.get(parent);
     if (layerIndex === undefined || layerIndex >= board.copperCount) continue;
     const width = u32(data, i + 24);
-    if (width < kWidthMin || width > kWidthMax) continue;
+    // 父 TRACK 已登记。弧宽沿用源记录，不再用原始单位上限截断。
+    if (width < kWidthMin) continue;
     const sx = i32(data, i + 28);
     const sy = i32(data, i + 32);
     const ex = i32(data, i + 36);

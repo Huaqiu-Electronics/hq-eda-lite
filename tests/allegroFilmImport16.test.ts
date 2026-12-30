@@ -65,6 +65,13 @@ for (const [name, expected] of [
     for (const table of ["area_figure", "copper_pour", "pad_geometry", "trace_segment"] as const) {
       assert.ok(p.rows(table).every(r => !r.raw_geom_json && !r.fill_options_json));
     }
+    // 不能在外层列为空时把配方或轮廓转移到基础属性中。
+    for (const row of p.rows("copper_pour")) {
+      const props = JSON.parse(row.properties_json!);
+      assert.equal(props.version, 1);
+      for (const key of ["raw_geom_json", "fill_options_json", "raw_pin_obj"])
+        assert.ok(!Object.hasOwn(props, key));
+    }
     // 字块按胶片展开。直接检查导入端的尺度，四位小数会在字间累积误差。
     const labels = p.rows("graphic_label").filter(l => l.text === "cut out");
     // 逐层校验 OUTLINE，29 的两面钢网和制板图均显式声明了板框，任何工艺层都不能抵消缺失的铜层。

@@ -1,11 +1,13 @@
+import { projectPlotSettings } from "../plot.js";
 import type { AltiumBoard } from "../types.js";
 import type { WriteCtx } from "./context.js";
 
+// 厚度常量均为毫米，仅供未提供正厚度的层使用。
 const kMaskThickMm = 0.4 * 0.0254;
 const kDielThickMm = 0.2;
 const kCuThickMm = 0.035;
 
-export function writeStack(ctx: WriteCtx): void {
+export function writeStack(ctx: WriteCtx): number {
   const stack = ctx.src.stack;
   const copper = ctx.copper;
   const templateId = "1";
@@ -18,13 +20,22 @@ export function writeStack(ctx: WriteCtx): void {
     ordinal: "0",
   });
 
+  // 制片选项进入正式叠构，不删除焊盘栈，也不改变负片连接槽或编辑几何。
+  const { suppressMid: suppress, gridNm } = projectPlotSettings(ctx.src.sourcePath);
+  // 制片步长独立于编辑精度。工程没有原点时不假定零坐标。
+  if (ctx.src.sheet.valid && ctx.src.sheet.originAu && gridNm) {
+    ctx.edit.table("project_meta").add({ key: "gerber_grid_nm", value: String(gridNm) });
+  }
   let ordinal = 0;
+  // ordinal 是整个物理栈的序号，含介质与阻焊，不能用它作为导体编号。
   const addRow = (
     name: string,
     type: string,
     thick: number,
     material = "",
     diel = "",
+    unused = false,
+    signalRole = "",
   ) => {
     ctx.board.table("layer_stack").add({
       id: String(++ordinal),
@@ -32,10 +43,12 @@ export function writeStack(ctx: WriteCtx): void {
       ordinal: String(ordinal - 1),
       layer_name: name,
       layer_type: type,
+      ...(signalRole ? { function_name: signalRole } : {}),
       material,
       thickness: thick > 0 ? String(thick) : "",
       dielectric: diel,
       loss_tangent: "",
+      ...(unused ? { pin_suppressed: "1", via_suppressed: "1" } : {}),
     });
   };
 
@@ -72,8 +85,14 @@ export function writeStack(ctx: WriteCtx): void {
   if (stack.hasMaskTop) {
     addRow("Top Solder Mask", "soldermask", stack.maskTopMm || kMaskThickMm);
   }
+  // 物理链首尾不等于逻辑 TOP/BOTTOM 时，单独写出信号功能。不能把层挪到
+  // 首尾，否则会改变盲孔跨度。可编辑层名不参与此映射。
+  const top = cuRows.findIndex(c => c.altiumIndex === 1);
+  const bottom = cuRows.findIndex(c => c.altiumIndex === 32);
+  const explicitFaces = top >= 0 && bottom >= 0 && (top !== 0 || bottom !== cuRows.length - 1);
   for (let i = 0; i < cuRows.length; i++) {
     const cu = cuRows[i]!;
+    // 每对相邻导体只写一次介质，使用后一个导体携带的层间参数。
     if (i > 0) {
       const dielMm = cu.hasDiel && cu.dielMm > 0 ? cu.dielMm : kDielThickMm;
       addRow(
@@ -84,12 +103,16 @@ export function writeStack(ctx: WriteCtx): void {
         cu.dielConst > 0 ? String(cu.dielConst) : "",
       );
     }
+    // 物理外层和负片有单独的成像语义，内层去盘仅适用于中间信号槽。
     const thick =
       cu.hasCopper && cu.copperMm > 0 ? cu.copperMm : kCuThickMm;
     addRow(
       cu.name || (cu.isPlane ? `Plane ${i + 1}` : `Signal ${i + 1}`),
       cu.isPlane ? "plane" : "signal",
-      thick,
+      thick, "", "",
+      suppress && i > 0 && i + 1 < cuRows.length && !cu.isPlane &&
+        cu.altiumIndex >= 2 && cu.altiumIndex <= 31,
+      !explicitFaces ? "" : i === top ? "Top Signal" : i === bottom ? "Bottom Signal" : "",
     );
   }
   if (stack.hasMaskBot) {
@@ -100,6 +123,8 @@ export function writeStack(ctx: WriteCtx): void {
     );
   }
   ctx.stats.notes.push(`叠构：写入 ${ordinal} 层 stackup。`);
+  // 后续过孔建栈使用同一次读取的有效步长。
+  return ctx.src.sheet.valid && ctx.src.sheet.originAu ? gridNm : 0;
 }
 
 export function noteView(board: AltiumBoard): string {

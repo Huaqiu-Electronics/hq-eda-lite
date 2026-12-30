@@ -147,7 +147,10 @@ test("stroke filtering keeps full arcs and drops zero-length placeholders", () =
   const edge = { x1: 1000000, y1: 0, x2: 1000000, y2: 0, cx: 0, cy: 0, rad: 1000000 };
   strokeSegs(img, [{...edge, st: 1}, {...edge, st: 2, rad: 0},
     {...edge, st: 2, cx: edge.x1}, {...edge, st: 2, cw: true}], 0.1);
-  assert.deepEqual(draws, [[0, 0, 1, 0, 1, 0, 0.1, true]]);
+  // 最后一位为明确的曝光极性，暗绘整圆和清除整圆的方向相同。
+  assert.deepEqual(draws, [[0, 0, 1, 0, 1, 0, 0.1, true, false]]);
+  strokeSegs(img, [{...edge, st: 2, cw: true}], 0.1, undefined, false, true);
+  assert.deepEqual(draws[1], [0, 0, 1, 0, 1, 0, 0.1, true, true]);
   // 连续描边后端同样需要逐段保留自环，并在原来的起点继续绘制下一条直线。
   const path: unknown[][] = [];
   const continuous = { createPolyline: (...start: unknown[]) => {
@@ -159,7 +162,7 @@ test("stroke filtering keeps full arcs and drops zero-length placeholders", () =
     };
   } } as unknown as GerbvImage;
   strokeSegs(continuous, [{...edge, st: 2}, {...edge, st: 1, x2: 2000000}], 0.1);
-  assert.deepEqual(path, [[1, 0, 0.1], [0, 0, 1, 0, false], [2, 0], []]);
+  assert.deepEqual(path, [[1, 0, 0.1, false], [0, 0, 1, 0, false], [2, 0], []]);
 });
 
 test("through-hole pads retain direct, thermal and isolated connections on the same plane", () => {

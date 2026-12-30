@@ -51,7 +51,7 @@ export function pushAltiumToBoard(
     fontIdByKey: new Map(),
   };
 
-  writeStack(ctx);
+  const gridNm = writeStack(ctx);
   // 记录设计原点。各层不再按焊盘外形重新量化中心。
   {
     const meta = ctx.edit.table("project_meta");
@@ -292,7 +292,7 @@ export function pushAltiumToBoard(
   writeFonts(ctx, src);
   writeNets(ctx);
   writeTraces(ctx, src);
-  writeVias(ctx, src);
+  writeVias(ctx, src, gridNm);
   writeComponents(ctx, src);
   writePads(ctx, src);
   writeGraphics(ctx, src);

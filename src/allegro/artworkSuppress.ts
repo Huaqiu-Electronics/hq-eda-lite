@@ -1,4 +1,4 @@
-/** 独立日志诊断接口与 BRD 导入分开。导入只使用铜片链和原生组标志。 */
+/** 仅按片名和极性关联原生铜片与本次出片声明。 */
 import fs from "node:fs";
 import { copperFilms, type CopperFilm } from "./copperFilm.js";
 import { readEtchLayerEntries } from "./layers.js";
@@ -166,7 +166,7 @@ function boardFilms(brdPath: string, layerNames: string[]) {
   let etch;
   try { etch = readEtchLayerEntries(data,names,objectStart); }
   catch { etch = undefined; }
-  return copperFilms(data,objectStart,names,layerNames,undefined,etch);
+  return copperFilms(data,objectStart,names,layerNames,undefined,etch,plottedFilmPolarities(brdPath));
 }
 /** Standalone API uses the same board decoder as the import pipeline. */
 export function loadArtworkEtchAfterPads(brdPath: string, layerNames: string[]) {
@@ -184,6 +184,16 @@ function exactBlocks(text: string) {
     blocks.set(name,blocks.has(name) ? "" : block.slice(end+1));
   }
   return blocks;
+}
+
+/** 只接纳名称和极性均明确的出片记录，重名段由 exactBlocks 作废。 */
+export function plottedFilmPolarities(brdPath: string) {
+  const plotted = new Map<string,boolean>();
+  for (const [name,body] of exactBlocks(findPhotoplotLog(brdPath) ?? "")) {
+    const value = PLOT_NEG.exec(body)?.[1];
+    if (value) plotted.set(name,value.toUpperCase() === "YES");
+  }
+  return plotted;
 }
 
 /** 出片日志中唯一出现的胶片名，用于在同层多张铜片中确定实际出片的一张。 */

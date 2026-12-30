@@ -4,7 +4,7 @@ import { isLayout25 } from "./layout25.js";
  */
 
 import { i32, u32 } from "./buf.js";
-import { copperBaseForMagic, indexPadstackOffsets, readPadGeom17 } from "./padGeom17.js";
+import { copperBaseForMagic, indexPadstackOffsets, indexPadstackRefs, readPadGeom17 } from "./padGeom17.js";
 import { readPinLinks17 } from "./pinLinks17.js";
 import { readFiguresForPad } from "./padFig17.js";
 import { readThermalFigures } from "./thermalFigures16.js";
@@ -232,6 +232,11 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
   const directPin = data.length >= 4 && ((u32(data,0) & 0xffffff00) === 0x140400 || isLayout25(u32(data,0)));
   const padSizes = indexPadSizes17(data, names, board, false);
   const pads = new Set(padSizes.keys());
+  // 紧凑 PIN 可以通过实例栈指向定义。这里只登记单跳候选，实际归属在 SYMBOL 链上验证。
+  const refs = (board.magic & 0xffffff00) === 0x140400 ? indexPadstackRefs(data) : new Map<number, number>();
+  for (const [key, at] of refs) {
+    if (at >= 0 && u32(data, at + 12) && padSizes.has(u32(data, at + 8))) pads.add(key);
+  }
   const localMax = pinLocalMax(board);
   const { pinByKey } = pickPinLayout17(data, names, pads, localMax);
   if (!pinByKey.size) {
@@ -311,7 +316,13 @@ export function readPads17(board: AllegroBoard, data: Buffer, names: Map<number,
       symNums.set(parent, nums);
     }
     for (const pinKey of chain) {
-      const node = pinByKey.get(pinKey)!;
+      let node = pinByKey.get(pinKey)!;
+      if (!padSizes.has(node.pad)) {
+        // 0x32 +36 → PIN +24 → 0x2f，+12 必须回指当前 0x32。保留原脚键用于网络关联。
+        const at = refs.get(node.pad);
+        if (at === undefined || at < 0 || u32(data, at + 12) !== symKey) continue;
+        node = { ...node, pad: u32(data, at + 8) };
+      }
       if (node.number) {
         const prior = nums.get(node.number);
         if (prior !== undefined && prior !== pinKey) {

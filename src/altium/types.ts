@@ -50,6 +50,9 @@ export interface AltiumLine {
 }
 
 export interface AltiumVia {
+  /** 扫描阶段的公称直径与避空直径，整数 AU。建栈时只发布毫米几何。 */
+  diameterAu?: number;
+  clearDiameterAu?: number;
   planeContact?: import("./planeContact.js").PlaneContact;
   xMm: number;
   yMm: number;
@@ -624,6 +627,8 @@ export interface AltiumBoard {
   bodies: AltiumBody[];
   models: AltiumModel[];
   embeddedFonts: AltiumEmbeddedFont[];
+  // KIND=1 是器件类，仅导入求值期间持有位号集合。键和值均为大写。
+  componentClasses?: Map<string, Set<string>>;
   netClasses: AltiumNetClass[];
   diffPairs: AltiumDiffPair[];
   rules: AltiumRule[];
@@ -658,6 +663,7 @@ export function emptyAltiumBoard(): AltiumBoard {
     bodies: [],
     models: [],
     embeddedFonts: [],
+    componentClasses: new Map(),
     netClasses: [],
     diffPairs: [],
     rules: [],

@@ -37,6 +37,13 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
     if (type === 0x3a) put(layers,id,i);
     if (type === 0x2d && placed.has(id) && i+56 <= data.length &&
         (!definitions.has(id) || definitions.get(id) === u32(data,i+12))) put(instances,id,i);
+    // STR 的键可能伪装成属性或包装头。只有包装、字串双向互指且原点一致才排除。
+    if (!newer && (type === 3 || type === 0x30) && i >= start+4 && (u32(data,i-4)&65535) === 0x31) {
+      const wrap = labels.get(id) ?? -1;
+      if (wrap >= 0 && wrap+48 <= data.length && u32(data,wrap)+1 === u32(data,i-4) &&
+          u32(data,wrap+28) === h && u32(data,wrap+40) === u32(data,i+8) &&
+          u32(data,wrap+44) === u32(data,i+12)) continue;
+    }
     // 无 class 的载荷不是 STR。只有带所有者的 STR_WRAP 能进入文字链。
     if ((type === 0x30 && (h&0xff0000) && u32(data,i+12)) || type === 3) put(labels,id,i);
     if (type === 0x31 && (h&0xff0000) && i+24+extra <= data.length) put(strings,id,i);
@@ -85,6 +92,8 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
     select("silk",true,[0xfa0d,0xf609]);
     select("soldermask",false,[0xfd0c,0xf409]);
     select("soldermask",true,[0xfc0c,0xf309]);
+    // 主导入已有本层唯一铜片。其它同层 FILM 的板框和笔宽不能混入。
+    if (copperFilms) continue;
     for (let j = 0; j < board.copperCount; j++) {
       if (board.plotNegByLayer[j]) continue;
       const etch = [j*256+6,j*256+12,j*256+18];
@@ -95,7 +104,7 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
   // 组合铜片的 DRAWING FORMAT 不替代同片的 BOARD GEOMETRY/OUTLINE。
   // 按已解析的物理铜片投影板级与放置实例，定义侧图形不直接进入板坐标。
   copperFilms?.forEach((film,layer) => {
-    if (!film?.outline || film.negative || !film.drawingFormats?.length) return;
+    if (!film?.outline || film.negative) return;
     const outline: Film = { use:"outline",onBottom:false,copper:layer,
       boardLayers:new Set([0xfd01]),widthMm:board.units.rawToMm(film.width) };
     targets.set(["outline",false,layer].join("/"),outline);
@@ -166,10 +175,11 @@ export function projectFilms172(data: Buffer, start: number, board: AllegroBoard
   if (!copperFilms) return;
   const valid = (code: number) => {
     const kind = code & 255, sub = code >>> 8;
-    // 内置 BOARD GEOMETRY 子类使用固定编号。0xfb01 与已登记的 OUTLINE50 等同片声明时必须整组发布。
-    if (kind === 1) return [0xfa01, 0xfc01, 0xfc04, 0xfb01, 0xf901, 0xef01].includes(code) ||
+    // 内置 BOARD GEOMETRY 子类使用固定编号。0xea01 与 0xe901 不在用户子类表里，同片成员必须整组发布。
+    if (kind === 1) return [0xea01, 0xe901, 0xfa01, 0xfc01, 0xfc04, 0xfb01, 0xf901, 0xef01].includes(code) ||
       (sub < 0xf9 && !!board.boardSubNames?.[sub]);
     if (kind === 4) return sub >= 0xf9 || !!board.drawingSubNames?.[sub];
+    if (kind === 7) return [0xfd07, 0xf807, 0xf707, 0xf007].includes(code) || !!board.manufacturingSubNames?.[sub];
     if (kind === 9) return !!board.packageSubNames?.[sub];
     return false;
   };

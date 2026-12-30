@@ -393,8 +393,8 @@ export function writeAreaRing(
   opts?: {
     figureType?: number;
     usageRaw?: string;
-    keepoutRules?: string;
-    fillNetId?: number;
+    /** 导体 Fill 的网络或禁铺轮廓的物理作用层。几何只写入面积图形段。 */
+    copperOwner?: { layer: number; net: string };
     /** 面轮廓按源类型区分矩形与路径，不能仅凭四个顶点判断。 */
     sourceShapeType?: 1 | 3;
     diameterMm?: number;
@@ -419,10 +419,6 @@ export function writeAreaRing(
     figure_name: name,
     figure_type: String(opts?.figureType ?? 0),
     ...(opts?.usageRaw ? { usage_raw: opts.usageRaw } : {}),
-    ...(opts?.keepoutRules ? { raw_geom_json: JSON.stringify({ keepoutRules: opts.keepoutRules }) } : {}),
-    ...(opts?.fillNetId !== undefined ? { raw_geom_json: JSON.stringify({
-      source_copper: { format: "altium", kind: "fill" }, netId: opts.fillNetId,
-    }) } : {}),
     geometry_type: "4",
     source_shape_type: String(opts?.sourceShapeType ?? SOURCE_PATH),
     is_filled: opts?.isFilled === false ? "0" : "1",
@@ -434,7 +430,16 @@ export function writeAreaRing(
       opts?.diameterMm != null ? String(mmToStore(opts.diameterMm)) : "0",
     corner_usage: opts?.cornerUsage || "",
   });
-  const figNode = ctx.board.addNode(figId, opts?.parent ?? "0");
+  let parent = opts?.parent ?? "0";
+  if (opts?.copperOwner) {
+    // area_figure 没有网络列。图形父对象只承载物理层和网络，子对象保留全部轮廓与孔。
+    const owner = ctx.board.nextId("graphic_object", TableId.GraphicObject);
+    ctx.board.table("graphic_object").add({
+      id: owner, layer_id: String(opts.copperOwner.layer), net_name: opts.copperOwner.net,
+    });
+    parent = ctx.board.addNode(owner, parent);
+  }
+  const figNode = ctx.board.addNode(figId, parent);
   const cid = ctx.board.nextId("area_figure_contour", TableId.AreaFigureContour);
   ctx.board.table("area_figure_contour").add({
     id: cid,

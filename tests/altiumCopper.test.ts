@@ -63,7 +63,7 @@ test("AD binary and ASCII polygons preserve POURINDEX through HQPCBX reload", ()
   }
 });
 
-test("AD neck removal threshold survives binary and ASCII import, reload and rule resolution", () => {
+test("AD neck removal is parsed at import without embedding a new fill recipe", () => {
   const binary: AltiumPoly = { name: "", netName: "", altiumLayer: 1, pts: [], holes: [], islands: [] };
   for (const [enabled, width, expected] of [
     ["TRUE", "5mil", 0.127], ["true", " 0.15 mm ", 0.15], ["TRUE", "0.005in", 0.127],
@@ -82,13 +82,18 @@ test("AD neck removal threshold survives binary and ASCII import, reload and rul
       const row = write(1, [], undefined, poly.pourIndex, poly.neckWidthMm).rows("copper_pour")[0]!;
       const rules = new CopperOptions().read(row.properties_json);
       assert.equal(rules.order, 25);
-      assert.equal(rules.values.altium_remove_necks, expected ? true : undefined);
-      assert.equal(rules.minWidth, (expected ?? 0.2) * 1_000_000);
+      // 源成面规则不再带到导出或触发二次重铺。编辑器使用自身默认值。
+      assert.deepEqual(JSON.parse(row.properties_json), {
+        version: 1, source_kind: 5, fill_mode: 1, update_mode: 0, priority: 0, pour_order: 25, rule_keys: "",
+      });
+      assert.equal(rules.values.altium_remove_necks, undefined);
+      assert.equal(rules.minWidth, 200000);
     }
   }
+  // 信号层和分割平面均不应把源阈值当成后续编辑的最小铜宽。
   const readWidth = (layer: number) => new CopperOptions().read(
     write(layer, [], undefined, undefined, 0.127).rows("copper_pour")[0]!.properties_json).minWidth;
-  assert.equal(readWidth(1), 127000);
+  assert.equal(readWidth(1), 200000);
   assert.equal(readWidth(39), 200000);
 });
 
@@ -97,6 +102,7 @@ const island: AltiumRegion = {
   boardCutout: false, keepout: false, pts: square(1, 3), holes: [],
 };
 
+// 无连接和面积过小是独立的输入属性，解码时不能互相覆盖。
 test("AD REMOVEDEAD is independent of area filtering in binary and ASCII polygons", () => {
   const binary: AltiumPoly = { name: "", netName: "", altiumLayer: 1, pts: [], holes: [], islands: [] };
   for (const value of ["TRUE", "FALSE", ""]) {
@@ -156,14 +162,17 @@ test("AD rotated Fill uses its own net and layer, blocks foreign and floating co
     assert.equal(readBoardAreas(db, 1, ["0", "1"]).fixedFills.length, 1);
     const body = new CopperCurveCodec().regions([fills[0].rings]);
     const [same, foreign, floating] = edit.rows("copper_pour").map(r => svc.prepare(db, r.id, undefined, cache));
-    assert.equal(same.plan.islandMinArea, 0);
+    for (const row of edit.rows("area_figure")) assert.ok(!row.raw_geom_json);
+    for (const row of edit.rows("copper_pour")) assert.ok(!("fill_options_json" in JSON.parse(row.properties_json)));
+    assert.equal(same.plan.islandMinArea, undefined);
+    // 重铺引擎仍可显式选择清除孤岛；导入的 ACTUAL 不继承这项重铺策略。
     assert.equal(same.plan.obstacles.length, 1);
     assert.equal(foreign.plan.obstacles.length, 2);
     assert.equal(floating.plan.islandMinArea, undefined);
     assert.equal(floating.plan.obstacles.length, 2);
-    assert.ok(clip.run("intersection", svc.fill(same).curves, body).length);
+    assert.ok(clip.run("intersection", svc.fill({ ...same, plan: { ...same.plan, islandMinArea: 0 } }).curves, body).length);
     // 单独计算三个铜区，排除彼此的动态优先级影响。
-    const standalone = { ...foreign, higher: [] };
+    const standalone = { ...foreign, higher: [], plan: { ...foreign.plan, islandMinArea: 0 } };
     assert.equal(svc.fill(standalone).curves.length, 0);
     for (const item of [foreign, floating]) {
       const result = svc.fill({ ...item, higher: [], plan: { ...item.plan, islandMinArea: undefined } });
@@ -173,6 +182,7 @@ test("AD rotated Fill uses its own net and layer, blocks foreign and floating co
   } finally { db.close(); }
 });
 
+// 长度换算比例必须平方后才能用于面积。
 test("AD binary and ASCII area thresholds use squared AU, independently of REMOVEDEAD", () => {
   const binary: AltiumPoly = { name: "", netName: "", altiumLayer: 1, pts: [], holes: [], islands: [] };
   for (const [enabled, raw, expected] of [
@@ -190,9 +200,10 @@ test("AD binary and ASCII area thresholds use squared AU, independently of REMOV
       assert.equal(p.minPolygonArea, expected);
       const edit = write(1, [island], undefined, 1, 0.127, p.minPolygonArea);
       const rules = new CopperOptions().read(edit.rows("copper_pour")[0]!.properties_json);
-      assert.equal(rules.minPolygonArea, expected);
+      assert.equal(rules.minPolygonArea, undefined);
+      assert.ok(!("fill_options_json" in rules.raw));
       assert.equal(rules.islandMinArea, undefined);
-      assert.equal(rules.minWidth, 127000);
+      assert.equal(rules.minWidth, 200000);
       assert.equal(edit.rows("copper_pour_region").length, 2);
     }
   }
@@ -201,6 +212,7 @@ test("AD binary and ASCII area thresholds use squared AU, independently of REMOV
   assert.throws(() => new CopperOptions().read({ version: 1, fill_options_json: '{"min_polygon_area_dbu2":-1}' }), /面积/);
 });
 
+// 重新打开才会从持久化的图形父子关系恢复禁铺作用域。
 test("AD Polygon Cutout survives reload as a pour-only exclusion on its physical layer", () => {
   const src = emptyAltiumBoard();
   src.stack.copper = [1, 39, 7, 32].map(altiumIndex => ({
@@ -281,6 +293,7 @@ test("AD 严格嵌套且有源铜面的异网内区先铺，保留源序号与�
   assert.deepEqual(orders({ order: 3 }), [["outer", 3, undefined], ["inner", 3, undefined]]);
 });
 
+// 分割平面的边界定义分区，未成面的正片 Polygon 只有编辑范围。
 test("only a split plane can publish its boundary without cached islands", () => {
   const plane = write(39, []);
   assert.equal(plane.rows("copper_pour_geometry").find(g => g.geom_role === "ACTUAL")?.fill_state, "2");
@@ -293,6 +306,7 @@ test("only a split plane can publish its boundary without cached islands", () =>
     [["BASE", "1"], ["ACTUAL", "0"]]);
 });
 
+// 同一版次下孔归各自的岛，不能按整个铜区合并。
 test("one ACTUAL retains independent islands and their hole ownership", () => {
   const hole = square(2, 1).map(p => ({ ...p, yMm: p.yMm + 1 }));
   const edit = write(1, [{ ...island, holes: [hole] }, { ...island, netName: "GND", pts: square(6, 3) }]);
@@ -422,6 +436,7 @@ test("cached copper and holes use the original AU origin on both axes", () => {
     for (const table of ["copper_pour", "copper_pour_geometry"]) {
       for (const row of edit.rows(table)) {
         assert.ok(!row.raw_geom_json && !row.geom_json && !row.fill_options_json);
+        if (row.properties_json) assert.ok(!("fill_options_json" in JSON.parse(row.properties_json)));
       }
     }
   }

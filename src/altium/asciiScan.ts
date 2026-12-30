@@ -2,6 +2,7 @@
  * ASCII `|RECORD=` `.PcbDoc` 扫描（对齐 V5 AltiumAsciiScan.cpp + Meta）。
  */
 
+import { collectComponentClass } from "./classScan.js";
 import { emptyText, fillAsciiText, loadAsciiFallbackFonts } from "./asciiText.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -198,6 +199,8 @@ function commitMeta(
   if (t === "class") {
     const kind = Number.parseInt((props.get("KIND") ?? "-1").trim() || "-1", 10);
     const superClass = asciiBool(props.get("SUPERCLASS") ?? "");
+    // 旧版网络类及新版器件类的成员均直接来自当前文档。
+    if (kind === 1 && !superClass) collectComponentClass(props, board.componentClasses ??= new Map());
     if (kind !== 0 || superClass) return;
     const cls: AltiumNetClass = {
       name: (props.get("NAME") ?? "").trim(),

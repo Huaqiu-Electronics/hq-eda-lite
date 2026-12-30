@@ -35,7 +35,7 @@ import { readStringTable } from "./strings.js";
 import { readTexts } from "./textScan.js";
 import { readTracks } from "./trackScan.js";
 import { copperFilms, resolveOutlinePens, type TechnicalFilms } from "./copperFilm.js";
-import { readCopperPlotOptions } from "./artworkSuppress.js";
+import { plottedFilmPolarities, readCopperPlotOptions } from "./artworkSuppress.js";
 import { AllegroImportError, type AllegroBoard } from "./types.js";
 import { AllegroUnits } from "./units.js";
 import { readVias } from "./viaScan.js";
@@ -125,7 +125,8 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
   const segLayout16 =
     masked < 0x00140000 || versionText.startsWith("allv16") || versionText.startsWith("batv16");
   const technical: TechnicalFilms = { pens: new Map() };
-  const films = copperFilms(data,objectStart,names,layerNames,technical,etch);
+  const films = copperFilms(data,objectStart,names,layerNames,technical,etch,
+    masked === 0x140400 ? plottedFilmPolarities(absolute) : undefined);
   // 技术片接口以设计单位传递笔宽，写入图形时只做一次毫米换算。
   const widths = new Map([...technical.pens].map(([key,raw])=>[key,raw/units.unitsDiv]));
   const outlineWidths = films.map(f => f?.outline ? f.width / units.unitsDiv : undefined);
@@ -337,12 +338,26 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
     board.suppressDynamicByLayer[i] = layer.dynamic;
   });
   // 低字节是修订号。masked 会把 16.6 修订 3 和修订 4 收成同一族，不能用来区分。
-  if (board.magic === 0x00131503 || masked === 0x00140400) {
-    const poured = new Set(board.pours.map(pour => pour.layerIndex));
-    for (let i = 1; i + 1 < board.suppressDynamicByLayer.length; i++) {
-      if (!board.suppressDynamicByLayer[i]) continue;
-      if (board.magic === 0x00131503) board.viaSuppressByLayer[i] = false;
-      else if (poured.has(i)) board.suppressDynamicByLayer[i] = false;
+  let dynamicPins = false, staticPins = false;
+  for (let i = 1; i + 1 < etch.length; i++) {
+    if (!board.suppressDynamicByLayer[i]) {
+      staticPins ||= !!board.viaSuppressByLayer[i];
+      continue;
+    }
+    if (magic === 0x00131503) board.viaSuppressByLayer[i] = false;
+    if (magic !== 0x00140400) continue;
+    // DYNAMIC 指向本层 ETCH 的未连盘设置。显式 YES / NO 已在上面独立处理。
+    // 0x400 只去未连过孔，0x600 同时去未连引脚，无标志则两者均保留。
+    const mask = etch[i]!.flags & 0x600;
+    dynamicPins ||= mask === 0x600;
+    board.viaSuppressByLayer[i] = !!(mask & 0x400);
+    board.suppressDynamicByLayer[i] = mask === 0x400;
+  }
+  // DYNAMIC 只检查电气引脚。整栈保留位不能跨越同板的静态 YES 层。
+  if (dynamicPins && !staticPins) {
+    for (const pin of board.pads) {
+      if (pin.isMechanical && !pin.number && !pin.netName && pin.drillMm > 0)
+        pin.keepUnusedInternal = true;
     }
   }
   resolveThermalPins(board, plot.layers.map(layer => layer.pins), masked === 0x00140400);

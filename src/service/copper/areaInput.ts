@@ -5,13 +5,21 @@ import { engineeringRound } from "../../geometry/engineeringPrecision";
 
 /** 保留区域孔和层作用域；普通铜与热桥路由用途独立读取，不从 BASE 推断路由许可。 */
 export function readBoardAreas(db: DatabaseSync, layer: number, copperLayers: string[], avoid = true) {
+  // 正式图形父对象给出网络及实际作用层。固定 Fill 与禁铺区共用面积段，不读取几何载荷。
+  const owned = db.prepare(`
+    SELECT CAST(a.id AS TEXT) AS id, a.layer_id, g.net_name, c.id AS net_id
+    FROM graphic_object g JOIN object_node p ON p.object_id=g.id
+    JOIN object_node n ON n.parent_node_id=p.id JOIN area_figure a ON a.id=n.object_id
+    LEFT JOIN constraint_net c ON c.netname=g.net_name AND g.net_name <> ''
+    WHERE g.layer_id=? AND a.layer_id IN (?, ?) AND COALESCE(a.figure_type,0)=0 AND a.is_filled=1
+  `).all(layer, layer, LayerType.Keepout1);
   const areas = db.prepare(`
     SELECT CAST(id AS TEXT) AS id, layer_id, usage_raw, raw_geom_json, figure_type, geometry_type,
       origin_x_mm, origin_y_mm, width_mm, height_mm, diameter_mm, rotation_deg FROM area_figure
     WHERE layer_id IN (?, ?) OR layer_id BETWEEN ? AND ?
       OR raw_geom_json LIKE '%"keepoutRect"%'
-      OR (layer_id = ? AND raw_geom_json LIKE '%"source_copper"%') ORDER BY id
-  `).all(LayerType.Outline, LayerType.RouteKeepin, LayerType.Keepout1, LayerType.Keepout1 + 999, layer);
+    ORDER BY id
+  `).all(LayerType.Outline, LayerType.RouteKeepin, LayerType.Keepout1, LayerType.Keepout1 + 999);
   const contours = db.prepare(`
     SELECT CAST(id AS TEXT) AS id, contour_type FROM area_figure_contour
     WHERE area_figure_id = ? ORDER BY seq_no, id
@@ -36,6 +44,16 @@ export function readBoardAreas(db: DatabaseSync, layer: number, copperLayers: st
   const nativeKeepouts = [];
   const routeOut = [];
   const routeIn = [];
+  const exclusions = new Set<string>();
+  for (const owner of owned) {
+    const id = String(owner.id);
+    if (Number(owner.layer_id) === LayerType.Keepout1) {
+      exclusions.add(id);
+      continue;
+    }
+    if (owner.net_name && owner.net_id == null) throw boardError(409, `固定铜块 ${id} 的网络不存在`);
+    fixedFills.push({ ...read(id), netId: Number(owner.net_id ?? 0) });
+  }
   let placedAreas: Set<string> | undefined;
   for (const area of areas) {
     const id = String(area.id);
@@ -93,16 +111,6 @@ export function readBoardAreas(db: DatabaseSync, layer: number, copperLayers: st
       nativeKeepouts.push(geometry);
       continue;
     }
-    if (Number(area.layer_id) === layer) {
-      let meta;
-      try { meta = JSON.parse(String(area.raw_geom_json)); }
-      catch { throw boardError(409, `固定铜块 ${id} 的来源无效`); }
-      if (meta?.source_copper?.format !== "altium" || meta.source_copper.kind !== "fill") continue;
-      if (!Number.isSafeInteger(meta.netId) || meta.netId < 0)
-        throw boardError(409, `固定铜块 ${id} 的网络 ID 无效`);
-      fixedFills.push({ ...read(id), netId: meta.netId });
-      continue;
-    }
     if (Number(area.layer_id) === LayerType.Outline) {
       boardOutlines.push(read(id));
       continue;
@@ -117,6 +125,11 @@ export function readBoardAreas(db: DatabaseSync, layer: number, copperLayers: st
     const concreteLayers = expandZoneLayers(layers, copperLayers.length);
     if (layers.length && !concreteLayers.some(name =>
         mapKicadLayer(name, copperLayers.length) === layer)) continue;
+    // 禁铺层上的普通面积图形只裁铺铜，避免把窄缝用于禁止走线。
+    if (exclusions.has(id)) {
+      keepouts.push(read(id, true));
+      continue;
+    }
     let rules: unknown;
     try {
       rules = JSON.parse(String(area.raw_geom_json || "{}"))?.keepoutRules;

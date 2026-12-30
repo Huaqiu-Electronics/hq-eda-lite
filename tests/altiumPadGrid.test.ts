@@ -313,6 +313,47 @@ test("InComponent is evaluated before pad stack reuse and honors priority and ma
     .map(r => Number(r.width_mm)).sort((a,b) => a-b), [1016000,1116000]);
 });
 
+test("mask rules use direct class members, manual overrides and the complete predicate", async () => {
+  const { parseAltiumClasses } = await import("../src/altium/classScan");
+  const src = emptyAltiumBoard();
+  const record = (fields: string) => {
+    const bytes = Buffer.from(fields);
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(bytes.length);
+    return Buffer.concat([header, bytes]);
+  };
+  parseAltiumClasses(Buffer.concat([
+    record("|KIND=0|NAME=A'b|M0=U2|"),
+    record("|KIND=1|NAME=A'b|M0=u1|M1=U3|"),
+    record("|KIND=1|NAME=A'b|SUPERCLASS=TRUE|M0=U2|"),
+  ]), src.netClasses, null, src.componentClasses);
+  assert.deepEqual(src.netClasses.map(c => c.memberNames), [["U2"]]);
+  assert.deepEqual([...src.componentClasses!.get("A'B")!], ["U1", "U3"]);
+  for (const [i, refdes] of ["U1","U2","U3"].entries()) {
+    src.comps.push({refdes, pattern: "same", libRef: "", sourceDesc: "", fpDesc: "",
+      xMm: 0, yMm: 0, angleDeg: 0, onBottom: false, nameOn: false, commentOn: false});
+    assert.ok(commitAsciiPad(new Map(Object.entries({
+      LAYER: "TOP", COMPONENT: String(i), XSIZE: "40mil", YSIZE: "40mil",
+      X: (100 * i) + "mil", Y: "0mil", CSE: "0mil", CSEV: i === 2 ? "2" : "1",
+    })), [], src.pads, {maxMidIdx: 0, hasBottom: false}));
+  }
+  function rule(scope1: string, priority: number, gapMm: number) {
+    src.rules.push({ name: String(priority), kind: "SolderMaskExpansion", style: "", scope1,
+      scope2: "All", priority, gapMm, scopeAll: scope1 === "All", enabled: true, widthMm: 0,
+      minWidthMm: 0, maxWidthMm: 0, drillMm: 0 });
+  }
+  rule("All", 4, 0.0254);
+  rule("(InComponentClass('a''B'))", 3, 0.0762);
+  rule("InComponentClass('U2')", 2, -2);
+  rule("(InComponentClass('a''B')) And IsVia", 1, -2);
+  const edit = new BoardEdit(buildEmptyHqpcbx(2));
+  pushAltiumToBoard(src, edit);
+  const saved = new BoardEdit(edit.serialize());
+  // 同尺寸焊盘分别命中器件类、全板和手动零，必须在复用焊盘栈之前完成求值。
+  assert.deepEqual(saved.rows("pad_geometry").filter(r => r.layer_scope === "Solder_Top")
+    .map(r => Number(r.width_mm)).sort((a,b) => a-b), [1016000,1066800,1168400]);
+});
+
 test("top, shared inner and bottom pad corners survive stack reuse and mask expansion", () => {
   for (const binary of [false, true]) {
     const src = emptyAltiumBoard();

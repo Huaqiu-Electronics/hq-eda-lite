@@ -181,7 +181,7 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
     const rawLid = String(row.layer_id ?? "").trim();
     const parsedLid = rawLid === "" ? null : Number(rawLid);
     areaFigs.set(fid, {
-      figure_type: cellInt(row, "figure_type", -1),
+      figure_type: cellInt(row, "figure_type", fromAltiumVendor ? 0 : -1),
       geometry_type: cellInt(row, "geometry_type"),
       source_shape_type: cellInt(row, "source_shape_type"),
       layer_id:
@@ -295,14 +295,9 @@ export function renderGerbvGraphics(context: GerbvSession & GerbvCopperState & G
         : fig.layer_id !== null
           ? fig.layer_id
           : 3000;
-    // 负片平面：跳过正片 area_figure；但 Altium plane 层显式 Fill/Region
-    //（altium_fill* / altium_plane_clear*）金标为 NonConductor G36/%ADD*R* 开窗
-    //（AD012/074/079 Fill；AD013 Plane KIND=0/1 Region），须暗绘而非跳过。
-    const planeClearanceFig =
-      fig.name.startsWith("altium_fill") ||
-      fig.name.startsWith("altium_plane_clear");
-    const planeFillClearance =
-      planeClearanceFig &&
+    // AD 负片上的普通实心面积图形就是开窗。依据物理层、图形类型和填充位，
+    // 不依赖可改名的图形名称。禁止区和分割铜岛另有专用记录。
+    const planeFillClearance = fromAltiumVendor && fig.figure_type === 0 && fig.is_filled &&
       (altiumNegPlaneIds.has(lid) || planeNegLayerIds.has(lid));
     const allegroNeg = exportProfile.vendor === "allegro" &&
       planeNegLayerIds.has(lid) && !altiumNegPlaneIds.has(lid);

@@ -103,6 +103,22 @@ function cutoutRing(points: AltiumPt[]): AltiumPt[] {
 export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
   const copper = ctx.copper;
   const stackCu = src.stack.copper;
+  // 负片层显式无底网且没有分割面时，整个板域都是开窗。无网的分割面也有
+  // 自己的边界，不能因缺 NET 字段就吞掉。只采用源板形，不代入图纸大小。
+  for (const cu of stackCu) {
+    if (!cu.isPlane || cu.netName?.trim().toUpperCase() !== "(NO NET)") continue;
+    const onPlane = (item: { altiumLayer: number }) => item.altiumLayer === cu.altiumIndex;
+    if (src.polys.some(onPlane) || src.regions.some(onPlane) || src.fills.some(onPlane)) continue;
+    const lid = mapAltiumLayerId(cu.altiumIndex, copper, stackCu);
+    if (lid == null) continue;
+    for (const region of src.regions) {
+      if (!region.boardOutline || region.pts.length < 3) continue;
+      const id = writeAreaRing(ctx, region.pts, lid, "plane_clear", {
+        figureType: 0, isFilled: true, holes: region.holes,
+      });
+      if (id) ctx.stats.areaWritten = (ctx.stats.areaWritten || 0) + 1;
+    }
+  }
   // Keepout1 只表示用途。导体层上的禁区还要保留物理层，专用 Keep-Out 和 MultiLayer 才跨层。
   const usage = (layer: number) => {
     if (layer === 56 || layer === 74) return undefined;
@@ -136,10 +152,12 @@ export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
     // 独立 Polygon Cutout 只禁止本物理层铺铜。缓存岛仍由 writeCopper 原样写入 ACTUAL。
     if (!region.keepout && region.kind === 1 && region.polyIndex < 0 && !onPlane) {
       const usageRaw = usage(region.altiumLayer);
-      if (usageRaw) {
+      const layer = mapAltiumLayerId(region.altiumLayer, copper, stackCu);
+      if (usageRaw && layer != null) {
         // 存为禁铺层上的普通区域，不能用 Route Keepout (2) 限制固定实铜。
         const id = writeAreaRing(ctx, cutoutRing(region.pts), LayerType.Keepout1, `altium_polygon_cutout_${i}`, {
-          figureType: 0, isFilled: true, holes: region.holes.map(cutoutRing), usageRaw, keepoutRules: "copperpour=not_allowed",
+          figureType: 0, isFilled: true, holes: region.holes.map(cutoutRing), usageRaw,
+          copperOwner: { layer, net: "" },
         });
         if (id) ctx.stats.areaWritten = (ctx.stats.areaWritten || 0) + 1;
         continue;
@@ -208,7 +226,7 @@ export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
       !isAltiumPlaneStackLayer(fill.altiumLayer, stackCu);
     writeAreaRing(ctx, corners, layerId, `altium_fill_${i}`, {
       usageRaw: fill.keepout ? usage(fill.altiumLayer) : undefined,
-      fillNetId: conductive ? resolveNetName(ctx.nets, fill.netName).id : undefined,
+      copperOwner: conductive ? { layer: layerId, net: resolveNetName(ctx.nets, fill.netName).name } : undefined,
       sourceShapeType: 1,
       figureType,
       isFilled: true,

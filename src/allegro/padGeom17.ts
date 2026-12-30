@@ -307,3 +307,29 @@ export function indexPadstackOffsets(data: Buffer): Map<number, number> {
   }
   return map;
 }
+
+/** 0x2f 把实例键回指到过孔，并把 +8 指向真正的 0x1c 焊盘栈。 */
+export function indexPadstackRefs(data: Buffer): Map<number, number> {
+  const map = new Map<number, number>();
+  for (let i = 0; i + 16 <= data.length; i += 4) {
+    if (data[i] !== 0x2f || data[i + 1] !== 0) continue;
+    const key = u32(data, i + 4);
+    if (key !== 0 && key <= 0xffffffff) map.set(key, map.has(key) ? -1 : i);
+  }
+  return map;
+}
+
+export function resolvePadstackOffset(
+  data: Buffer,
+  padKey: number,
+  ownerKey: number,
+  pads: ReadonlyMap<number, number>,
+  refs: ReadonlyMap<number, number>,
+): number | undefined {
+  const direct = pads.get(padKey);
+  if (direct !== undefined) return direct;
+  const at = refs.get(padKey);
+  if (at === undefined || at < 0 || at + 16 > data.length) return undefined;
+  if (u32(data, at + 12) !== ownerKey) return undefined;
+  return pads.get(u32(data, at + 8));
+}

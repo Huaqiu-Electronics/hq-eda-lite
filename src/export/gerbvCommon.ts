@@ -156,6 +156,7 @@ export function buildCopperFileNameMap(
   // KiCad 比对表与 lite 一致：内层按物理序 CopperConductor{i+1}.Gi，不拆 Plane 名。
   const splitPlaneNames = vendor === "altium";
   const planeFlags: boolean[] = [];
+  const functions: string[] = [];
   for (const row of proj.rows("layer_stack")) {
     const typ = String(row.layer_type || "").toLowerCase();
     const func = String(row.function_name || "").toLowerCase();
@@ -166,18 +167,28 @@ export function buildCopperFileNameMap(
       func === "signal" ||
       func === "plane";
     if (!isCopperRow) continue;
+    functions.push(func);
     planeFlags.push(typ === "plane" || func === "plane");
+  }
+  // 物理链两端和逻辑制片面可不同。通过正式功能选择 GTL/GBL，内信号层仍按物理序连续编号。
+  let top = 0, bottom = copperOrder.length - 1;
+  if (splitPlaneNames && (functions.includes("top signal") || functions.includes("bottom signal"))) {
+    top = functions.indexOf("top signal");
+    bottom = functions.indexOf("bottom signal");
+    if (functions.length !== copperOrder.length || top < 0 || bottom < 0 ||
+        functions.lastIndexOf("top signal") !== top || functions.lastIndexOf("bottom signal") !== bottom)
+      throw Error("Ambiguous signal layer functions");
   }
   let signalMid = 0;
   let planeMid = 0;
   for (let i = 0; i < copperOrder.length; i++) {
     const lid = Number(normalizeCopperLayerId(copperOrder[i]!));
     if (!Number.isFinite(lid)) continue;
-    if (i === 0) {
+    if (i === top) {
       out.set(lid, "CopperTop.GTL");
       continue;
     }
-    if (i === copperOrder.length - 1) {
+    if (i === bottom) {
       out.set(lid, "CopperBottom.GBL");
       continue;
     }

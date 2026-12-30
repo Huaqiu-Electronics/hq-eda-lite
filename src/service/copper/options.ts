@@ -99,7 +99,9 @@ export class CopperOptions {
     const values = { ...parsed };
     const mode = raw.fill_mode ?? 1;
     if (![0, 1, 2].includes(mode)) throw boardError(409, "铺铜填充模式无效");
-    const fixed = raw.source_kind === 1 || raw.source_kind === 3;
+    // CopperSourceKind::Region 是已成面的独立实铜，和固定铜一样不参加重铺。
+    const fixed = raw.source_kind === 1 || raw.source_kind === 3 || raw.source_kind === 6;
+    // 优先级与同级铺铜次序分列，零是有效的源序号。
     const priority = raw.priority ?? 0, order = raw.pour_order ?? 0;
     if (![priority, order].every(Number.isSafeInteger)) throw boardError(409, "铺铜优先级或次序无效");
     const priorityGeometry = values.priority_geometry ?? "base";
@@ -119,6 +121,7 @@ export class CopperOptions {
       : values.clearance_mm != null ? this.length(values.clearance_mm, true) : undefined;
     if (values.avoid_enabled != null && typeof values.avoid_enabled !== "boolean") throw boardError(409, "avoid_enabled 必须为布尔值");
     if (values.thermal_relief != null && typeof values.thermal_relief !== "boolean") throw boardError(409, "thermal_relief 必须为布尔值");
+    // 连接模式只在编辑器重铺时求值。已导入的热桥由 ACTUAL 表保存。
     const connection = values.pad_connection ?? (values.thermal_relief ? "thermal" : "solid");
     if (!["solid", "none", "thermal"].includes(connection)) throw boardError(409, "焊盘连接模式无效");
     let corners: Pick<CopperRules, "smoothMode" | "smoothRadius" | "sharpRadius"> = {};

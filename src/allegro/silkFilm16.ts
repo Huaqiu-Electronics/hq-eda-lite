@@ -203,10 +203,11 @@ export function silkFilm16(data: Buffer, start: number, board: Pick<AllegroBoard
     // 内置子类有固定编号。用户子类必须全部登记，不能只发布可识别的子集。
     if (!formats.every(c => {
       const kind = c & 255, sub = c >>> 8;
-      // 内置 BOARD GEOMETRY 子类使用固定编号。0xfb01 不能因为不在用户子类表里而丢掉同片图形。
-      if (kind === 1) return [0xfa01, 0xfc01, 0xfc04, 0xfb01, 0xf901, 0xef01].includes(c) ||
+      // 内置 BOARD GEOMETRY 子类使用固定编号。0xea01 与 0xe901 不能因为不在用户子类表里而丢掉同片图形。
+      if (kind === 1) return [0xea01, 0xe901, 0xfa01, 0xfc01, 0xfc04, 0xfb01, 0xf901, 0xef01].includes(c) ||
         (sub < 0xf9 && !!board.boardSubNames?.[sub]);
       if (kind === 4) return sub >= 0xf9 || !!board.drawingSubNames?.[sub];
+      if (kind === 7) return [0xfd07, 0xf807, 0xf707, 0xf007].includes(c) || !!board.manufacturingSubNames?.[sub];
       if (kind === 9) return !!board.packageSubNames?.[sub];
       if (kind === 0x14) return sub === copperLayer;
       // DRC ERROR CLASS 与本层铜成员同片声明时一并出图。AL0192 内层因此才能带上 TITLE_BLOCK。

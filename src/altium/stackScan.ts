@@ -186,6 +186,7 @@ function enrichCopperFromV9(v9Layers: Map<number, PropMap>, copper: AltiumStackC
   return filled;
 }
 
+// 机械层别名固定占用 57 到 72 槽，空槽也保留位置。
 function parseUserAlias(boardProps: PropMap): { aliases: string[]; named: number } {
   const userAlias: string[] = new Array(16).fill("");
   let named = 0;
@@ -226,6 +227,7 @@ function appendStackNotes(
 
 export function parseAltiumStack(boardProps: PropMap, stack: AltiumStack, notes: string[] | null): void {
   stack.copper = [];
+  // 调用方可以复用扫描对象，必须清除上一份板的层与阻焊状态。
   stack.userAlias = [];
   stack.hasMaskTop = false;
   stack.hasMaskBot = false;
@@ -239,8 +241,23 @@ export function parseAltiumStack(boardProps: PropMap, stack: AltiumStack, notes:
   if (boardProps.size > 0 && boardProps.has("LAYER1NAME")) {
     let skippedPlane = 0;
     let index = 1;
-    for (let hop = 0; hop < 128 && index > 0; hop++) {
+    // TOP 是逻辑槽，不保证是物理链头。只沿双向一致的前驱找头，
+    // 再按 NEXT 保留真正的物理顺序，避免改变盲埋孔的跨度。
+    const seen = new Set<number>();
+    while (!seen.has(index)) {
+      seen.add(index);
+      // 前驱不指回本层时，两条链不能拼接。
+      const prev = Number(layerProp(boardProps, index, "PREV"));
+      if (!Number.isSafeInteger(prev) || prev <= 0 || seen.has(prev) ||
+          Number(layerProp(boardProps, prev, "NEXT")) !== index) break;
+      index = prev;
+    }
+    // 前驱搜索只找起点，正向遍历按槽号独立排重，容许同名层。
+    seen.clear();
+    while (index > 0 && !seen.has(index)) {
+      seen.add(index);
       const next = Number.parseInt(layerProp(boardProps, index, "NEXT").trim() || "0", 10);
+      // 逻辑信号槽和负片槽共享一条物理链，夹在其中的非导体不占铜序。
       const asSignal = index >= 1 && index <= 32;
       const asPlane = isInternalPlaneLayerIndex(index);
       if (asSignal || asPlane) {
@@ -256,12 +273,14 @@ export function parseAltiumStack(boardProps: PropMap, stack: AltiumStack, notes:
           dielConst: 0,
           dielType: 0,
         };
+        // 缺少显示名时仍用原始槽号确定层功能。
         if (!cu.name) {
           if (index === 1) cu.name = "Top Layer";
           else if (index === 32) cu.name = "Bottom Layer";
           else if (asPlane) cu.name = `Internal Plane ${index - 38}`;
           else cu.name = `Mid-Layer ${index - 1}`;
         }
+        // 铜厚和介质高度均按各自的单位转换为毫米。
         const copper = parseLenMm(layerProp(boardProps, index, "COPTHICK"));
         cu.hasCopper = copper > 0;
         cu.copperMm = copper;
@@ -277,6 +296,7 @@ export function parseAltiumStack(boardProps: PropMap, stack: AltiumStack, notes:
       }
       index = next;
     }
+    // 经典层链决定物理顺序，V9 仅补缺失的厚度。
     const enriched = enrichCopperFromV9(v9Layers, stack.copper);
     fillMaskFromV9(v9Layers, stack);
     if (enriched > 0 && notes) notes.push(`层叠：V9 补全厚度字段 ${enriched} 处。`);

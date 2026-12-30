@@ -3,6 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { plottedFilmPolarities } from "../src/allegro/artworkSuppress";
+import { projectFilms172 } from "../src/allegro/films172";
+import type { AllegroBoard } from "../src/allegro/types";
 import { copperFilms } from "../src/allegro/copperFilm";
 import { drawingShapes16 } from "../src/allegro/drawingShapes16";
 import { etchRectangle } from "../src/allegro/polyScan";
@@ -88,7 +91,10 @@ test("动态抑制保留外层及未授权层，逐片静态模式与板级模�
   for (const flags of [0x100,0x300,0x500,0x700]) {
     etch[1]!.flags=flags;
     etch[2]!.flags=0x8600;
-    assert.deepEqual(modes(),[0,flags===0x700?2:0,2,0]);
+    // 仅 PIN 保持独立片设置。未授权的层仍能识别动态来源，但没有过孔抑制权。
+    assert.deepEqual(modes(),[0,flags===0x300?0:2,2,0]);
+    const film = copperFilms(data,start,names,etch.map(e=>e.name),undefined,etch)[1]!;
+    assert.equal(!!film.suppressUnused,Boolean(flags & 0x400));
   }
   put(0x190,0);
   assert.deepEqual(modes(),[0,0,1,0]);
@@ -181,4 +187,65 @@ test("17.2 工艺片 FRECT 读取末字并绕首角旋转，截断角度时拒�
     assert.deepEqual(actual.map(xy),expected.map(xy));
     assert.deepEqual(read(data.subarray(0,at+67)),[]);
   }
+});
+
+// 同一块板的机械孔可使用不同的栈模式，有编号的 GND 引脚与机械孔不能共享保留位。
+const dynamicSource = path.resolve(__dirname, "../../temp-samples/Allegro_1000/boards/AR0343/plot.brd");
+test("17.2 DYNAMIC 只为无编号无网机械孔保留普通盘", { skip: !fs.existsSync(dynamicSource) }, () => {
+  const board = loadAllegroBoard(dynamicSource);
+  const holes = board.pads.filter(p => p.isMechanical && p.drillMm > 0 && !p.number && !p.netName);
+  const electrical = board.pads.filter(p => p.stackName === "C47H37" && p.number && p.netName);
+  assert.equal(holes.length, 10);
+  assert.equal(electrical.length, 12);
+  assert.ok(holes.every(p=>p.keepUnusedInternal));
+  assert.ok(electrical.every(p=>!p.keepUnusedInternal));
+});
+
+// 同层有名称等于层名的负片及一张实际出片的正片。日志不能给板内不存在的片提供极性。
+test("17.2 同层铜片只有唯一同名同极性记录可以消歧", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),"allegro-film-"));
+  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  const data = Buffer.alloc(1024), start=512;
+  const put=(off:number,n:number) => data.writeUInt32LE(n,off);
+  put(0,0x140400); put(0xac,99); put(0xb0,100);
+  for (const i of [0,1]) {
+    const at=start+192*i, first=300+i*3;
+    [i ? 0x38 : 0x10038,100+i,i ? 99 : 101,200+i,40+i].forEach((v,k)=>put(at+4*k,v));
+    [0x39,200+i,100+i,first].forEach((v,k)=>put(at+64+4*k,v));
+    [0x112,0x10c,0x106].forEach((code,k)=>{
+      const offset=at+128+16*k;
+      put(offset,code*65536+58); put(offset+4,first+k); put(offset+8,k===2 ? 200+i : first+k+1);
+    });
+  }
+  const read=(body:string) => {
+    fs.writeFileSync(path.join(dir,"photoplot.log"),body);
+    const log=plottedFilmPolarities(path.join(dir,"board.brd"));
+    return copperFilms(data,start,new Map([[40,"GND"],[41,"OUT"]]),["TOP","GND"],undefined,undefined,log)[1];
+  };
+  const positive="PROCESSING FILM <OUT>\nPlot negative NO\n";
+  assert.equal(read(positive)?.name,"OUT");
+  assert.equal(read(positive)?.negative,false);
+  for (const text of ["",positive+positive,positive.replace("NO","YES"),positive+"PROCESSING FILM <GND>\nPlot negative YES\n"])
+    assert.equal(read(text)?.name,"GND");
+});
+
+// STR 键低位与属性类型相同，只有字串和包装完整互指才能排除假属性。
+test("17.2 STR 键与属性头冲突不截断铜片文字链", () => {
+  const data=Buffer.alloc(1024), start=256, at=448, str=508;
+  const put=(off:number,n:number)=>data.writeUInt32LE(n,off);
+  put(0,0x140400); put(0x8c,99); put(0x90,100);
+  put(start,0x80036); put(start+16,1);
+  put(start+40,200); put(start+44,100); put(start+60,10);
+  [0x14010030,100,99,99,0,0x10001,0,0x10003,0,0,123,234].forEach((v,k)=>put(at+4*k,v));
+  [0x14010031,0x10003,100,123,234,0x20000,65].forEach((v,k)=>put(str+4*k,v));
+  const read=()=>{
+    const board={comps:[],copperCount:1,boardSubNames:{20:"ALL"},units:new AllegroUnits(),
+      gfx:[],texts:[],fpDefKeys:new Set()} as unknown as AllegroBoard;
+    projectFilms172(data,start,board,[{name:"SIG",width:10,drawingFormats:[0x1401],negative:false,
+      etchAfterPads:false,outline:false,tooling:false,composite:false,pin:true,via:true}]);
+    return board.texts.map(t=>t.text);
+  };
+  assert.deepEqual(read(),["A"]);
+  put(str+16,235);
+  assert.deepEqual(read(),[]);
 });

@@ -147,12 +147,22 @@ function linkBoundaries(data: Buffer, start: number, board: CopperBoard,
     const key = u32(data, at + 4);
     if (key) map.set(key, map.has(key) ? -1 : at);
   }
+  const v172 = shift && (u32(data,0)&0xffffff00) === 0x140400;
+  const arc = (at: number) => (u32(data,at)&~0x40000000) === 1;
   for (let i = start; i + 24 <= data.length; i += 4) {
     const tag = u32(data, i), kind = tag & 0xffffff;
     // 只有物理铜层中的 SHAPE / VOID 才可能是组成员。段载荷中的越界层号
     // 须在判重前排除，TABLE、PTR_ARRAY 和 0x26 引用没有该层号字段。
     if ((kind === 0x150028 || kind === 0x060028 || kind === 0x060228 ||
         (tag & 0xff00ff) === 0x150034) && (tag >>> 24) >= board.copperCount) continue;
+    // 两条 84 字节 ARC 同父、后继互接、端点连续时，前弧末字属于坐标载荷。
+    if (v172 && (kind === 0x150028 || kind === 0x060028 || kind === 0x060228)) {
+      const prev = i-80, next = i+4;
+      if (prev >= start && next+84 <= data.length && arc(prev) && arc(next) &&
+          u32(data,next+8) === u32(data,prev+4) && u32(data,prev+4) &&
+          u32(data,next+12) === u32(data,prev+12) && u32(data,prev+12) &&
+          u32(data,next+36) === u32(data,prev+28) && u32(data,next+40) === u32(data,prev+32)) continue;
+    }
     if (kind === 0x150028 && i + 52 + shift <= data.length) index(bases, i);
     else if (kind === 0x060028 || kind === 0x060228) index(shapes, i);
     else if (tag === 0xc002c) index(tables, i);

@@ -1,4 +1,4 @@
-import { arcSweep, copperProperties } from "../../board/copper/fields";
+import { arcSweep } from "../../board/copper/fields";
 import { arcCenterDbu } from "./position.js";
 import { LayerType } from "../../kicad/layers.js";
 import { V5_LAYER_TYPE } from "../../board/v5Layers.js";
@@ -7,6 +7,13 @@ import type { AllegroPt } from "../types.js";
 import { TableId, resolveNetName, type WriteCtx } from "./context.js";
 
 const kDupMm = 1e-4;
+
+// Allegro 的实铜和孔直接写入 ACTUAL 轮廓，基础属性不携带任何填充配方。
+// 编辑源与出片结果使用独立的几何版本，避免再套宿主的成面规则。
+const pourProperties = JSON.stringify({
+  version: 1, schema: "pcb.copper.base.v1", source_kind: 2, fill_mode: 1,
+  update_mode: 0, priority: 0, pour_order: 0, rule_keys: "",
+});
 
 /** Peel a duplicate close point and keep the arc that arrives back at the start. */
 function writeRingSegments(ctx: WriteCtx, ring: AllegroPt[], contourId: string): void {
@@ -20,12 +27,14 @@ function writeRingSegments(ctx: WriteCtx, ring: AllegroPt[], contourId: string):
     last--;
   }
   const count = last + 1;
-  // 两段对弧闭合成整圆（Cadence VOID 常见）；剥闭合点后只剩 2 段，不能当退化环丢掉。
+  // 两个不同端点之间，弧与弦也能围成有效铜区或孔。闭合弧由末点承载。
+  // 只保留源数据中已经闭合的两段环，不能用相距很近的端点拼弧。
   if (count < 2) return;
-  if (count < 3) {
+  if (count === 2) {
     const b = ring[1]!;
-    const close = closeEdge ?? head;
-    if (!(b.isArc && b.radiusMm > 0 && close.isArc && close.radiusMm > 0)) return;
+    if (!closeEdge || head.xMm !== tail.xMm || head.yMm !== tail.yMm) return;
+    if (head.xMm === b.xMm && head.yMm === b.yMm) return;
+    if (!(b.isArc && b.radiusMm > 0) && !(closeEdge.isArc && closeEdge.radiusMm > 0)) return;
   }
   // Each contour edge stores its arrival point's arc data, including a closing arc.
   for (let i = 0; i < count; i++) {
@@ -149,7 +158,7 @@ export function writePours(ctx: WriteCtx): void {
       figure_name: `al_pour_${pourWritten}`,
       geometry_type: "4",
       layer_id: String(layerId),
-      properties_json: copperProperties({}),
+      properties_json: pourProperties,
       net_id: net.id > 0 ? String(net.id) : "",
       min_x: String(mmToStore(minX)),
       min_y: String(mmToStore(minY)),

@@ -1,7 +1,7 @@
 /** 17.x byte-scan vias (ScanTracks::scanVias). */
 
 import { i32, u32 } from "./buf.js";
-import { indexPadstackOffsets, readPadGeom17 } from "./padGeom17.js";
+import { indexPadstackOffsets, indexPadstackRefs, readPadGeom17, resolvePadstackOffset } from "./padGeom17.js";
 import { readFiguresForPad } from "./padFig17.js";
 import { readThermalFigures } from "./thermalFigures16.js";
 import { readStringTable } from "./strings.js";
@@ -37,6 +37,7 @@ export function readVias17(board: AllegroBoard, data: Buffer): AllegroVia[] {
   }
 
   const padOffByKey = indexPadstackOffsets(data);
+  const padRefByKey = indexPadstackRefs(data);
   const figures = readFiguresForPad(data, new Set(), board.units, false);
   const strings = board.plotNegByLayer?.some(Boolean) ? readStringTable(data) : undefined;
   const thermals = strings ? readThermalFigures(data, board.units, strings.objectStart, 4) : undefined;
@@ -77,7 +78,7 @@ export function readVias17(board: AllegroBoard, data: Buffer): AllegroVia[] {
       layerToIndex: -1,
       layerGeometries: [],
     };
-    const padOff = padOffByKey.get(pad);
+    const padOff = resolvePadstackOffset(data, pad, key, padOffByKey, padRefByKey);
     if (padOff !== undefined) {
       if (strings) via.stackName = (strings.names.get(u32(data, padOff + 12)) ?? "").trim();
       const geom = readPadGeom17(data, padOff, board.units, board.copperCount, figures, thermals);

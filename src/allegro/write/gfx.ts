@@ -206,10 +206,38 @@ function writeStrokedOnLid(ctx: WriteCtx, gfx: AllegroGfx, lid: number, drillNod
   ctx.stats.lineWritten++;
 }
 
+/** 描边整圆只有一个中心点，工程用圆图元表达，不能按多段路径的顶点数过滤。 */
+function writeStrokeCircle(ctx: WriteCtx, gfx: AllegroGfx, lid: number,
+                           c: {xMm:number; yMm:number}, diam: number, lineW: number): void {
+  // 整圆中心与路径端点同属板坐标，直径仍按尺寸写入。
+  const coord = strokeCoord(ctx, gfx);
+  const pathId = ctx.edit.nextId("graphic_path", TableId.GraphicPath);
+  ctx.edit.table("graphic_path").add({
+    id: pathId,
+    layer_id: String(lid),
+    source_shape_type: "4",
+    usage_raw: usageRaw(gfx),
+    origin_x_mm: String(coord(c.xMm)),
+    origin_y_mm: String(coord(c.yMm)),
+    width_mm: String(mmToStore(diam)),
+    height_mm: String(mmToStore(diam)),
+    line_width_mm: String(mmToStore(lineW)),
+    is_closed: "1",
+  });
+  ctx.edit.addNode(pathId);
+  ctx.stats.lineWritten++;
+}
+
 function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
   // 铜片成员描边与同片实填共用物理导体层。
   if (gfx.use === "etch") {
-    writeStrokedOnLid(ctx, gfx, copperLayerId(gfx.layerIndex, ctx.copper));
+    const lid = copperLayerId(gfx.layerIndex, ctx.copper);
+    if (gfx.radiusMm && gfx.radiusMm > 0 && gfx.pts.length === 1) {
+      // 铜片只使用已从原段或本片解析的笔宽，不沿用丝印默认值。
+      if (gfx.widthMm && gfx.widthMm > 0) writeStrokeCircle(ctx, gfx, lid, gfx.pts[0]!, 2*gfx.radiusMm, gfx.widthMm);
+      return;
+    }
+    writeStrokedOnLid(ctx, gfx, lid);
     return;
   }
   if (gfx.filmMember16 && !gfx.radiusMm) {
@@ -287,23 +315,7 @@ function writeStroked(ctx: WriteCtx, gfx: AllegroGfx): void {
       ) {
         lineW = 0.1524;
       }
-      // 整圆中心与路径端点同属板坐标，直径仍按尺寸写入。
-      const coord = strokeCoord(ctx, gfx);
-      const pathId = ctx.edit.nextId("graphic_path", TableId.GraphicPath);
-      ctx.edit.table("graphic_path").add({
-        id: pathId,
-        layer_id: String(lid),
-        source_shape_type: "4",
-        usage_raw: usageRaw(gfx),
-        origin_x_mm: String(coord(c.xMm)),
-        origin_y_mm: String(coord(c.yMm)),
-        width_mm: String(mmToStore(diam)),
-        height_mm: String(mmToStore(diam)),
-        line_width_mm: String(mmToStore(lineW)),
-        is_closed: "1",
-      });
-      ctx.edit.addNode(pathId);
-      ctx.stats.lineWritten++;
+      writeStrokeCircle(ctx, gfx, lid, c, diam, lineW);
     }
     return;
   }

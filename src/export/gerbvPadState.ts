@@ -481,6 +481,12 @@ export function createGerbvPadState(context: GerbvSession & GerbvCopperState) {
       y2: mm(cellNum(row, "y2_mm")),
       net,
     };
+    // 内层制片取真实笔宽与有限弧段。网络只由父路径确定，不按端点距离吸附。
+    if (context.midCopper && (context.viaSuppressLayerIds.has(Number(layer)) ||
+        context.pinSuppressLayerIds.has(Number(layer)))) {
+      const route = segFromRow(row, "x1_mm","y1_mm","x2_mm","y2_mm","cx_mm","cy_mm","radius_mm");
+      context.midCopper.addRoute(Number(layer),net,resolveTraceArcCenter(route),cellNum(row,"width_mm"));
+    }
     list.push(segment);
     if (context.dynamicSuppressLayerIds.has(Number(layer)) && netIdPresent(net) && net !== "-1") {
       dynamicEnds.add(endpoint(layer, net, segment.x1, segment.y1));
@@ -586,7 +592,7 @@ export function createGerbvPadState(context: GerbvSession & GerbvCopperState) {
     return inRelief;
   };
   /**
-   * 过孔连通只认同网走线或盘心落在同网岛铜上。
+   * AD 制片索引检测物理笔画和所属铜岛，其他导入器沿用各自的同网连接定义。
    * 紧凑 Antipad 孔不等于热焊盘：30 L6 (174.53,65.99) 金标只有 Clear、无辐条、无 Dark。
    */
   const viaSuppressConnected = (
@@ -597,6 +603,11 @@ export function createGerbvPadState(context: GerbvSession & GerbvCopperState) {
     netId: string,
     padRadiusMm: number,
   ): boolean => {
+    if (context.midCopper) {
+      const diameter = Math.round(padRadiusMm * 2 * MM_TO_DBU);
+      return context.midCopper.connected(lid,netId,{ x:Math.round(x*MM_TO_DBU), y:Math.round(y*MM_TO_DBU),
+        shape:"circle", w:diameter, h:diameter, angle:0 });
+    }
     if (context.dynamicSuppressLayerIds.has(lid)) {
       // 导入的实铜岛已按孔洞分组。掠过孔心附近的走线不构成节点连接。
       return netIdPresent(netId) && netId !== "-1" &&
