@@ -50,7 +50,7 @@
     "react": "^18"
   },
   "dependencies": {
-    "@huaqiu/js-gerbv": "^0.2.34",
+    "@huaqiu/js-gerbv": "^0.2.37",
     "@xmldom/xmldom": "^0.9.12",
     "clipper2-wasm": "0.4.0",
     "jszip": "^3.10.1",

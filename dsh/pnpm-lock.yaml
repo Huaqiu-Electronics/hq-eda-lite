@@ -11,8 +11,8 @@ importers:
   apps/dsh-hqpcb-lite:
     dependencies:
       '@huaqiu/js-gerbv':
-        specifier: ^0.2.34
-        version: 0.2.34
+        specifier: ^0.2.37
+        version: 0.2.37
       '@xmldom/xmldom':
         specifier: ^0.9.12
         version: 0.9.12
@@ -203,8 +203,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@huaqiu/js-gerbv@0.2.34':
-    resolution: {integrity: sha512-FWXpYwhvmmySPXBRTDsexM9hpQNCnPa+nQ9Hp6j1zHTaorX1UFD37OYZJj2k/VeDoaQiGCwEjsfAnJ3VMERZhg==}
+  '@huaqiu/js-gerbv@0.2.37':
+    resolution: {integrity: sha512-kpwfZBFXIMMFMzBYAuWv0DQgpbyhE+unDgv66Sy6bfHGrXDoaBXfsgQmZBA0qXlJLDCv3tSMBf4uozfWD5MRZQ==}
     engines: {node: '>=20'}
 
   '@scarf/scarf@1.4.0':
@@ -519,7 +519,7 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
-  '@huaqiu/js-gerbv@0.2.34':
+  '@huaqiu/js-gerbv@0.2.37':
     dependencies:
       earcut: 3.2.4
       opentype.js: 1.3.4
