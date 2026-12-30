@@ -13,6 +13,8 @@ const drcHole = require("./drc/DrcHoleCheck");
 const drcBoard = require("./drc/DrcBoardCheck");
 const drcRunner = require("./drc/DrcRunner");
 const drcSettings = require("./drc/DrcSettingsService");
+const drcArc = require("./drc/arcDistance");
+const drcAd = require("./drc/adSpacing");
 
 export const ConstraintsService = constraints.ConstraintsService;
 export const GlobalKeyType = constraints.GlobalKeyType;
@@ -49,6 +51,16 @@ export const runDrcBoardCutout = drcBoard.runDrcBoardCutout;
 export const runDrcCavity = drcBoard.runDrcCavity;
 /** DRC：按 Settings 启用项聚合执行。 */
 export const runDrcAll = drcRunner.runDrcAll;
+/** DRC：统一 33 规则执行入口（支持 AI 路由 rules/scope/params/catalog）。 */
+export const runDrc = drcRunner.runDrc;
+/** DRC：全部 33 条规则元数据目录。 */
+export const drcCatalog = drcRunner.drcCatalog;
+/** DRC：请求校验与规划解析器。 */
+export const parseDrc = drcRunner.parseDrc;
+/** 几何：圆弧与胶囊/圆弧精确解析净距。 */
+export const arcDistance = drcArc.arcDistance;
+/** AD 间距规则作用域编译器。 */
+export const compileAdSpacing = drcAd.compileSpacing;
 
 export const DrcSettingsService = drcSettings.DrcSettingsService;
 export const DrcSettingsNames = drcSettings.Names;

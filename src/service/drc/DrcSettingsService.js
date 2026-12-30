@@ -20,8 +20,10 @@ const Names = Object.freeze({
   ComKeepout: "Component keepout",
   ComKeepin: "Component keepin",
   ComBoard: "Component board",
+  ComAngle: "Component angle",
   RouteKeepin: "Route keepin",
   RouteKeepout: "Route keepout",
+  BoardOutline: "Board outline",
   BoardCutout: "Board cutout",
   Cavity: "Cavity",
   Hole: "Hole",
@@ -35,6 +37,7 @@ const Names = Object.freeze({
   Silksceen: "Silksceen",
   SilkMiss: "Missing Ref-Des Symbol",
   SilkCross: "Ref-Des crossing",
+  SilkSilk: "Silkscreen-Silkscreen",
   SilkSolder: "Silksceen solder",
   SilkPaste: "Silksceen paste",
   SilkHole: "Silksceen Hole",
@@ -52,28 +55,67 @@ const Names = Object.freeze({
   SingleNodeNet: "Single node net",
 });
 
-/** Lite 已实现、可实际执行的规则名。 */
+/** Lite 已实现、可实际执行的规则名（全部 33 项统一规则覆盖范围）。 */
 const IMPLEMENTED = Object.freeze(
   new Set([
     Names.DiffNet,
     Names.SameNet,
+    Names.UnconNet,
+    Names.SingleNodeNet,
     Names.IsoCopper,
+    Names.ComArea,
+    Names.ComHeight,
+    Names.ComKeepout,
+    Names.ComKeepin,
+    Names.ComBoard,
+    Names.ComAngle,
     Names.RouteKeepin,
     Names.RouteKeepout,
+    Names.BoardOutline,
     Names.BoardCutout,
     Names.Cavity,
     Names.Hole,
+    Names.TrackWidth,
+    Names.TrackLength,
+    Names.Antenna,
+    Names.PadPad,
+    Names.ViaOnPin,
+    Names.Silksceen,
+    Names.SilkMiss,
+    Names.SilkCross,
+    Names.SilkSilk,
+    Names.Solder,
+    Names.SolderMiss,
+    Names.SolderSolder,
+    Names.SolderSilk,
+    Names.SolderAnnular,
+    Names.Paste,
+    Names.PasteMiss,
+    Names.PastePaste,
+    Names.PasteSilk,
+    Names.PasteAnnular,
   ]),
 );
 
-/** @param {string} name @param {boolean} enable @param {object[]} [subs] */
-function info(name, enable, subs = []) {
-  return { strName: name, bEnable: !!enable, vecSubInfos: subs.map((s) => ({ ...s })) };
+/** 严格布尔解析：仅 true / 1 / "true" / "1"（大小写及首尾空白不敏感）为 true。 */
+function parseBool(value) {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return value === 1;
+  if (typeof value === "string") {
+    const s = value.trim().toLowerCase();
+    return s === "true" || s === "1";
+  }
+  return false;
 }
 
-/** @param {string} name @param {string} value */
+/** @param {string} name @param {boolean} enable @param {object[]} [subs] */
+function info(name, enable, subs = []) {
+  return { strName: name, bEnable: parseBool(enable), vecSubInfos: subs.map((s) => ({ ...s })) };
+}
+
+/** @param {string} name @param {string|boolean|number} value */
 function subBool(name, value = "false") {
-  return { strName: name, type: "bool", strValue: String(value) };
+  return { strName: name, type: "bool", strValue: parseBool(value) ? "true" : "false" };
 }
 
 /** 与 V5 DrcSettings::initDefault 一致的默认集（仅 DiffNet 默认启用）。 */
@@ -93,8 +135,10 @@ function initDefault() {
       info(Names.ComKeepout, false),
       info(Names.ComKeepin, false),
       info(Names.ComBoard, false),
+      info(Names.ComAngle, false),
       info(Names.RouteKeepin, false),
       info(Names.RouteKeepout, false),
+      info(Names.BoardOutline, false),
       info(Names.BoardCutout, false),
       info(Names.Cavity, false),
       info(Names.TrackWidth, false),
@@ -103,7 +147,7 @@ function initDefault() {
       info(Names.ViaOnPin, false),
     ],
     m_vecNonConductorsInfos: [
-      info(Names.Silksceen, false, [subBool(Names.SilkMiss), subBool(Names.SilkCross)]),
+      info(Names.Silksceen, false, [subBool(Names.SilkMiss), subBool(Names.SilkCross), subBool(Names.SilkSilk)]),
       info(Names.SilkSolder, false),
       info(Names.SilkPaste, false),
       info(Names.SilkHole, false),
@@ -140,7 +184,7 @@ function deserialize(jsonText) {
   if (!jsonText || !String(jsonText).trim()) return null;
   try {
     const obj = typeof jsonText === "string" ? JSON.parse(jsonText) : jsonText;
-    if (!obj || typeof obj !== "object") return null;
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
     return obj;
   } catch {
     return null;
@@ -154,7 +198,7 @@ function deserialize(jsonText) {
  */
 function saveRuleJson(submitted) {
   const parsed = typeof submitted === "string" ? deserialize(submitted) : submitted;
-  if (!parsed || typeof parsed !== "object") {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     return { ok: false, error: "DRC settings JSON parse failed" };
   }
   const next = initDefault();
@@ -167,12 +211,15 @@ function saveRuleJson(submitted) {
     for (const targetInfo of target) {
       const src = source.find((s) => s && s.strName === targetInfo.strName);
       if (!src) continue;
-      targetInfo.bEnable = !!src.bEnable;
+      targetInfo.bEnable = parseBool(src.bEnable);
       if (!Array.isArray(src.vecSubInfos)) continue;
       for (const targetSub of targetInfo.vecSubInfos) {
         const sub = src.vecSubInfos.find((s) => s && s.strName === targetSub.strName);
         if (!sub) continue;
-        targetSub.strValue = String(sub.strValue ?? "");
+        targetSub.strValue =
+          targetSub.type === "bool"
+            ? parseBool(sub.strValue) ? "true" : "false"
+            : String(sub.strValue ?? "");
         if (sub.type != null) targetSub.type = sub.type;
       }
     }
@@ -180,10 +227,13 @@ function saveRuleJson(submitted) {
 
   const conductors = Array.isArray(parsed.m_vecConductorsInfos) ? parsed.m_vecConductorsInfos : [];
   const nonConductors = Array.isArray(parsed.m_vecNonConductorsInfos) ? parsed.m_vecNonConductorsInfos : [];
+  // 兼容跨组提交的旧/自定义快照：规范组放在最后合并，优先于回退组。
+  const movedToCond = nonConductors.filter((i) => i && (i.strName === Names.BoardOutline || i.strName === Names.ComAngle));
+  mergeGroup(next.m_vecConductorsInfos, movedToCond);
   mergeGroup(next.m_vecConductorsInfos, conductors);
   // Hole / PadPad 曾在导体组；兼容旧 JSON。
-  const moved = conductors.filter((i) => i && (i.strName === Names.Hole || i.strName === Names.PadPad));
-  mergeGroup(next.m_vecNonConductorsInfos, moved);
+  const movedToNonCond = conductors.filter((i) => i && (i.strName === Names.Hole || i.strName === Names.PadPad));
+  mergeGroup(next.m_vecNonConductorsInfos, movedToNonCond);
   mergeGroup(next.m_vecNonConductorsInfos, nonConductors);
   return { ok: true, settings: next };
 }
@@ -195,7 +245,7 @@ function ruleOn(settings, name) {
   for (const group of groups) {
     if (!Array.isArray(group)) continue;
     for (const infoItem of group) {
-      if (infoItem && infoItem.strName === key && infoItem.bEnable) return true;
+      if (infoItem && infoItem.strName === key && parseBool(infoItem.bEnable)) return true;
     }
   }
   return false;
@@ -208,9 +258,9 @@ function subRuleOn(settings, parent, child) {
   for (const group of groups) {
     if (!Array.isArray(group)) continue;
     for (const infoItem of group) {
-      if (!infoItem || infoItem.strName !== p || !infoItem.bEnable) continue;
+      if (!infoItem || infoItem.strName !== p || !parseBool(infoItem.bEnable)) continue;
       for (const sub of infoItem.vecSubInfos || []) {
-        if (sub.strName === c) return sub.strValue === "true" || sub.strValue === "1";
+        if (sub && sub.strName === c) return parseBool(sub.strValue);
       }
     }
   }
@@ -258,7 +308,7 @@ function displayLabel(strName) {
  */
 class DrcSettingsService {
   constructor() {
-    this._settings = initDefault();
+    this.resetToDefault();
   }
 
   settings() {
@@ -267,10 +317,12 @@ class DrcSettingsService {
 
   setSettings(next) {
     this._settings = cloneSettings(next);
+    this.source = "session";
   }
 
   resetToDefault() {
     this._settings = initDefault();
+    this.source = "liteDefaults";
   }
 
   /**
@@ -281,6 +333,7 @@ class DrcSettingsService {
     const result = saveRuleJson(jsonText);
     if (!result.ok) return result;
     this._settings = result.settings;
+    this.source = "session";
     return { ok: true };
   }
 
@@ -297,6 +350,7 @@ module.exports = {
   serialize,
   deserialize,
   saveRuleJson,
+  parseBool,
   ruleOn,
   subRuleOn,
   checksFromSettings,

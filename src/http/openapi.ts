@@ -2854,13 +2854,44 @@ function buildOpenApi(opts) {
       "/api/pcb/drc/run": {
         post: {
           tags: ["pcb"],
-          summary: "执行 DRC（当前仅：异网络导体间距 Different net clearance）",
+          summary: "执行 DRC（统一 33 规则 AI 路由 + 兼容 V5 Settings 模式）",
           description:
-            "对 .hqpcbx 会话执行 V5 同款异网导体间距检查（走线/过孔/引脚焊盘/铺铜，按对象规则取间距，默认回退 0.2 mm）。" +
-            "不修改工程。返回 rows（type/object/netA/netB/layer/actualValue/ruleValue/level/coordinate/…，" +
-            "含画布标记用毫米坐标 ax/ay/bx/by）。也接受 GET。",
+            "对 .hqpcbx 会话执行 DRC，不修改工程。" +
+            "支持 AI 路由请求：{ rules: string[] | 'all' | 'settings', scope?: { netPattern?, netNames?, netIds?, layer?, layers?, layerNames?, refDesPattern?, bbox? }, params?: { [ruleId]: { minMm?, maxMm?, angles? } }, highlight?: boolean }，临时参数不写回用户设置。" +
+            "rules='settings' 只执行当前 Lite 会话启用项，未保存设置时使用 Lite 默认开关。它不代表 AD 原始规则。全关时未执行，passed=false。" +
+            "rules='all' 强制执行全部 33 项，ID 数组只执行所列规则。两者均不受会话开关限制。" +
+            "selection 返回 mode、source 及设置模式下的 disabled。丝印、阻焊和钢网间距检查未给 minMm 时 clearance.source 为 contactOnly，仅判断接触。" +
+            "传 { action: 'catalog' }（或 GET ?action=catalog）返回 33 条规则目录、参数定义及 settings.enabled、disabled 和 source。" +
+            "继续兼容旧版 { settings, save, highlight } 调用（save=false 时仅本次生效）。",
           parameters: [{ name: "session", in: "query", required: true, schema: { type: "string" } }],
-          responses: { "200": { description: "ok=true，rows 为违例列表" } },
+          requestBody: {
+            required: false,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    action: { type: "string", enum: ["catalog", "run", "update"] },
+                    rules: { oneOf: [
+                      { type: "string", enum: ["settings", "all"] },
+                      { type: "array", minItems: 1, items: { type: "string" }, description: "规则 ID 见 catalog" },
+                    ] },
+                    scope: { type: "object", description: "按网络、层、位号或范围筛选" },
+                    params: { type: "object", additionalProperties: { type: "object" }, description: "按规则 ID 提供临时参数，长度单位为 mm" },
+                    limit: { type: "integer", minimum: 1, maximum: 20000, default: 1000 },
+                    highlight: { type: "boolean" },
+                  },
+                },
+                examples: {
+                  catalog: { value: { action: "catalog" } },
+                  enabled: { value: { rules: "settings" } },
+                  selected: { value: { rules: ["differentNet"], params: { differentNet: { minMm: 0.2 } } } },
+                  all: { value: { rules: "all" } },
+                },
+              },
+            },
+          },
+          responses: { "200": { description: "ok=true，返回 rows、summary/results 与可选 highlightId" } },
         },
       },
       "/api/pcb/gerber": {

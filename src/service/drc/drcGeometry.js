@@ -12,6 +12,9 @@
 
 "use strict";
 
+const { arcFromThreePoints } = require("../../geometry/traceArc");
+const { arcDistance } = require("./arcDistance");
+
 /** @param {number} a @param {number} b */
 const min = Math.min;
 const max = Math.max;
@@ -207,12 +210,54 @@ function inPoly(px, py, poly) {
   }
   return inOuter;
 }
+/** 弧部件包围盒（精确包含起点、终点及落在弧上的四个主轴极值点）。 */
+function arcBox(p) {
+  const r = Math.max(0, p.r || 0);
+  const rad = Math.max(0, p.radius || 0);
+  const TWO_PI = Math.PI * 2;
+  let a0 = p.start;
+  let sweep = p.sweep;
+  if (sweep < 0) {
+    a0 += sweep;
+    sweep = -sweep;
+  }
+  const isFull = sweep >= TWO_PI - 1e-14;
+  if (isFull) {
+    return [p.cx - rad - r, p.cy - rad - r, p.cx + rad + r, p.cy + rad + r];
+  }
+  let x0 = p.cx + rad * Math.cos(a0);
+  let y0 = p.cy + rad * Math.sin(a0);
+  let x1 = x0;
+  let y1 = y0;
+  const ex = p.cx + rad * Math.cos(a0 + sweep);
+  const ey = p.cy + rad * Math.sin(a0 + sweep);
+  if (ex < x0) x0 = ex;
+  if (ex > x1) x1 = ex;
+  if (ey < y0) y0 = ey;
+  if (ey > y1) y1 = ey;
+  for (const ang of [0, Math.PI / 2, Math.PI, (3 * Math.PI) / 2]) {
+    let diff = (ang - a0) % TWO_PI;
+    if (diff < 0) diff += TWO_PI;
+    if (diff <= sweep + 1e-12 || diff >= TWO_PI - 1e-12) {
+      const px = p.cx + rad * Math.cos(ang);
+      const py = p.cy + rad * Math.sin(ang);
+      if (px < x0) x0 = px;
+      if (px > x1) x1 = px;
+      if (py < y0) y0 = py;
+      if (py > y1) y1 = py;
+    }
+  }
+  return [x0 - r, y0 - r, x1 + r, y1 + r];
+}
+
 /** 部件 AABB。 */
 function partBox(p) {
   if (p._box) return p._box;
   let box;
   if (p.t === "cap") {
     box = [min(p.ax, p.bx) - p.r, min(p.ay, p.by) - p.r, max(p.ax, p.bx) + p.r, max(p.ay, p.by) + p.r];
+  } else if (p.t === "arc") {
+    box = arcBox(p);
   } else {
     let x0 = Infinity;
     let y0 = Infinity;
@@ -343,8 +388,46 @@ function polyPoly(a, b, limit) {
   return swap ? { d: best.d, ax: best.bx, ay: best.by, bx: best.ax, by: best.ay } : best;
 }
 
+/** 圆弧胶囊 - 多边形（解析圆弧到多边形每条边的精确最小距离 + 内部包含判定）。 */
+function arcPoly(arc, poly, limit) {
+  const idx = polyIndex(poly);
+  if (!idx.n) return null;
+  const b = partBox(arc);
+  const pad = Number.isFinite(limit) ? limit : Math.hypot(idx.x1 - idx.x0, idx.y1 - idx.y0);
+  let best = null;
+  queryEdges(
+    idx,
+    b[0] - pad,
+    b[1] - pad,
+    b[2] + pad,
+    b[3] + pad,
+    (x1, y1, x2, y2) => {
+      const s = arcDistance(arc, { t: "cap", ax: x1, ay: y1, bx: x2, by: y2, r: 0 });
+      if (best === null || s.d < best.d) best = s;
+      return s.d === 0;
+    },
+  );
+  if (best && best.d === 0) return best;
+  const start = arc.start;
+  const mid = arc.start + arc.sweep / 2;
+  const end = arc.start + arc.sweep;
+  for (const ang of [start, mid, end]) {
+    const px = arc.cx + arc.radius * Math.cos(ang);
+    const py = arc.cy + arc.radius * Math.sin(ang);
+    if (inPoly(px, py, poly)) return { d: 0, ax: px, ay: py, bx: px, by: py };
+  }
+  return best;
+}
+
 /** 两个部件的距离。 */
 function partDistance(a, b, limit) {
+  if (a.t === "arc" && (b.t === "arc" || b.t === "cap")) return arcDistance(a, b);
+  if (a.t === "cap" && b.t === "arc") return arcDistance(a, b);
+  if (a.t === "arc" && b.t === "poly") return arcPoly(a, b, limit);
+  if (a.t === "poly" && b.t === "arc") {
+    const r = arcPoly(b, a, limit);
+    return r ? { d: r.d, ax: r.bx, ay: r.by, bx: r.ax, by: r.ay } : null;
+  }
   if (a.t === "cap" && b.t === "cap") return capCap(a, b);
   if (a.t === "cap") return capPoly(a, b, limit);
   if (b.t === "cap") {
@@ -415,22 +498,14 @@ function arcPoints(sx, sy, ex, ey, cx, cy, clockwise, tol = 150) {
 /**
  * 起点 / 弧上中间点 / 终点 三点确定圆弧并采样为折线点（含两端）。
  * 走线段表 trace_segment 的 cx_mm/cy_mm 是圆弧中间点而不是圆心；方向由三点顺序决定。
- * 三点共线时退化为两段直线。
+ * 三点共线或退化微弧时回退为两段直线。
  * @param {number} tol 弦高容差 DBU
  * @returns {{x:number,y:number}[]}
  */
 function arcThroughPoints(sx, sy, mx, my, ex, ey, tol = 150) {
-  const d = 2 * (sx * (my - ey) + mx * (ey - sy) + ex * (sy - my));
-  if (Math.abs(d) < 1e-9) return [{ x: sx, y: sy }, { x: mx, y: my }, { x: ex, y: ey }];
-  const s2 = sx * sx + sy * sy;
-  const m2 = mx * mx + my * my;
-  const e2 = ex * ex + ey * ey;
-  const cx = (s2 * (my - ey) + m2 * (ey - sy) + e2 * (sy - my)) / d;
-  const cy = (s2 * (ex - mx) + m2 * (sx - ex) + e2 * (mx - sx)) / d;
-  // (M-S)×(E-M) < 0 → 顺时针（Y 向上坐标系）。
-  const cross = (mx - sx) * (ey - my) - (my - sy) * (ex - mx);
-  const pts = arcPoints(sx, sy, ex, ey, cx, cy, cross < 0, tol);
-  return pts;
+  const arc = arcFromThreePoints(sx, sy, mx, my, ex, ey);
+  if (!arc) return [{ x: sx, y: sy }, { x: mx, y: my }, { x: ex, y: ey }];
+  return arcPoints(sx, sy, ex, ey, arc.cx, arc.cy, arc.sweep < 0, tol);
 }
 
 /** 形状 AABB。 */
@@ -455,6 +530,10 @@ function shapeProbes(shape) {
   for (const p of shape.parts || []) {
     if (p.t === "cap") {
       pts.push({ x: p.ax, y: p.ay }, { x: p.bx, y: p.by });
+    } else if (p.t === "arc") {
+      for (const ang of [p.start, p.start + p.sweep / 2, p.start + p.sweep]) {
+        pts.push({ x: p.cx + p.radius * Math.cos(ang), y: p.cy + p.radius * Math.sin(ang) });
+      }
     } else if (p.t === "poly") {
       for (const ring of p.rings || []) for (const pt of ring) pts.push(pt);
       for (const ring of p.holes || []) for (const pt of ring) pts.push(pt);
@@ -509,6 +588,8 @@ function shapeInsidePoly(itemShape, areaPoly) {
 
 module.exports = {
   shapeDistance,
+  arcDistance,
+  arcFromThreePoints,
   arcPoints,
   arcThroughPoints,
   shapeBox,
