@@ -2,6 +2,7 @@
  * Offline PCBView boot — Canvas/WebGL via vendored pcb-webview (Cloud architecture).
  * Loads stream.ndjson(.gz), paints with createRnView, picks with select.js, 3D via board3dFrom2d.
  */
+import { drcStatus } from './drcStatus.mjs'
 import { createRnView, wheelZoomFactor } from './webview/rnView.js'
 import {
   pickAtPoint,
@@ -2378,10 +2379,7 @@ async function main() {
       const empty = document.createElement('p')
       empty.className = 'drc-empty'
       empty.style.cssText = 'position:static;padding:16px'
-      empty.textContent = en
-        ? 'Check finished: no violations found.'
-        : '检查完成：未发现违例。' +
-          (drc.meta?.enabledCount === 0 ? '（未启用任何已实现的检查项，请先打开 DRC 设置）' : '')
+      empty.textContent = drcStatus(drc.meta, en).empty
       wrap.appendChild(empty)
       return
     }
@@ -2454,6 +2452,28 @@ async function main() {
     head.appendChild(x)
     const body = document.createElement('div')
     body.className = 'drc-body'
+    const meta = drc.meta
+    if (meta && !drc.error) {
+      const status = drcStatus(meta, en)
+      if (status.state !== 'complete') {
+        const notice = document.createElement(status.details.length ? 'details' : 'div')
+        notice.className = 'drc-notice'
+        notice.style.cssText = 'flex:0 0 auto;max-height:40%;overflow:auto;overflow-wrap:anywhere;margin-bottom:8px;padding:7px 10px;background:#f59e0b22;border-left:3px solid #d97706;line-height:1.5'
+        const label = document.createElement(status.details.length ? 'summary' : 'strong')
+        label.textContent = status.title
+        notice.appendChild(label)
+        if (status.details.length) {
+          label.style.cursor = 'pointer'
+          label.textContent += en ? ' · Details' : ' · 查看详情'
+          const text = document.createElement('div')
+          text.style.cssText = 'white-space:pre-wrap;user-select:text;cursor:text'
+          text.textContent = status.details.join('\n')
+          notice.appendChild(text)
+          notice.open = true
+        }
+        body.appendChild(notice)
+      }
+    }
     const wrap = document.createElement('div')
     wrap.className = 'drc-table-wrap'
     renderDrcReportTable(wrap, title)
@@ -2464,13 +2484,17 @@ async function main() {
     body.appendChild(wrap)
     const foot = document.createElement('div')
     foot.className = 'drc-foot'
-    const meta = drc.meta
     const info = document.createElement('span')
     info.style.cssText = 'margin-right:auto;font-size:11px;opacity:.7;align-self:center'
-    info.textContent = meta
-      ? (en ? 'Conductors ' : '导体 ') + meta.conductors + (en ? ' · pairs ' : ' · 检查对 ') + meta.pairs +
-        (en ? ' · ' : ' · 耗时 ') + meta.elapsedMs + ' ms' + (meta.truncated ? (en ? ' · truncated' : ' · 结果已截断') : '')
-      : ''
+    if (meta) {
+      info.textContent = [
+        [en ? 'Enabled rules' : '已启用', meta.enabledCount],
+        [en ? 'Conductors' : '导体', meta.conductors],
+        [en ? 'Pairs' : '检查对', meta.pairs],
+        [en ? 'Time' : '耗时', meta.elapsedMs, ' ms'],
+      ].filter(([, value]) => value != null)
+        .map(([label, value, unit]) => label + ' ' + value + (unit || '')).join(' · ')
+    }
     foot.appendChild(info)
     const mk = (label, fn) => {
       const b = document.createElement('button')
@@ -2584,12 +2608,7 @@ async function main() {
       hideDrcBusy()
       openDrcDialog()
       schedulePaint()
-      const enabled = j.enabledCount != null ? j.enabledCount : ''
-      setStatus(
-        en
-          ? `DRC done: ${drc.rows.length} violation(s)` + (enabled !== '' ? ` · ${enabled} rule(s)` : '')
-          : `DRC 完成：${drc.rows.length} 个违例` + (enabled !== '' ? ` · 已启用 ${enabled} 项` : '')
-      )
+      setStatus(drcStatus(j, en).title)
     } catch (e) {
       console.warn('[boot] DRC', e)
       hideDrcBusy()
