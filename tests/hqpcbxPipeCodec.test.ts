@@ -100,3 +100,9 @@ test("splitPipe: Value with embedded pipes uses column affinity (0572 J8)", () =
   assert.equal(fields[7], "-113000000");
   assert.equal(fields[11], "1");
 });
+
+test("splitPipe preserves BLOB markers next to escaped pipes, backslashes, newlines and empty fields", () => {
+  const base64 = "AQ/+".repeat(65536);
+  const fields = splitPipe("1|a\\|b\\\\c\\nZ|\\b" + base64 + " |\\\\b" + base64 + " |\\q||x\\");
+  assert.deepEqual(fields, ["1", "a|b\\c\nZ", "\\b" + base64 + " ", "\\b" + base64 + " ", "\\q", "", "x\\"]);
+});

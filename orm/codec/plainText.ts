@@ -9,53 +9,33 @@
  * @returns {string[]}
  */
 function splitPipeMode(line: string, decodePipeSlash: boolean): string[] {
-  const out = [];
-  let cur = "";
-  for (let i = 0; i < line.length; ) {
-    const ch = line[i];
-    if (ch === "\\" && i + 1 < line.length) {
-      const n = line[i + 1];
-      if (n === "\\") {
-        cur += "\\";
-        i += 2;
-        continue;
-      }
-      if (n === "n") {
-        cur += "\n";
-        i += 2;
-        continue;
-      }
-      if (n === "|") {
-        cur += "|";
-        i += 2;
-        continue;
-      }
-      if (n === "b") {
-        cur += "\\b";
-        i += 2;
-        continue;
-      }
+  // BLOB 的 Base64 可能长达数十 MiB。只处理分隔符和转义，普通片段整段切出，
+  // 避免逐字符拼接在首次会话编辑、撤销或重做时产生大量临时字符串。
+  const out: string[] = [];
+  const tokens = /[\\|]/g;
+  let start = 0;
+  let field = "";
+  let token: RegExpExecArray | null;
+  while ((token = tokens.exec(line))) {
+    const i = token.index;
+    const next = line[i + 1];
+    if (token[0] === "\\") {
+      // 保留 \b 标记及未知转义，交给列类型解码。
+      if (next !== "\\" && next !== "n" && next !== "|") continue;
+      field += line.slice(start, i) + (next === "n" ? "\n" : next);
+      start = i + 2;
+      tokens.lastIndex = start;
+    } else if (decodePipeSlash && next === "/") {
+      field += line.slice(start, i) + "|";
+      start = i + 2;
+      tokens.lastIndex = start;
+    } else {
+      out.push(field + line.slice(start, i));
+      field = "";
+      start = i + 1;
     }
-    if (
-      decodePipeSlash &&
-      ch === "|" &&
-      i + 1 < line.length &&
-      line[i + 1] === "/"
-    ) {
-      cur += "|";
-      i += 2;
-      continue;
-    }
-    if (ch === "|") {
-      out.push(cur);
-      cur = "";
-      i++;
-      continue;
-    }
-    cur += ch;
-    i++;
   }
-  out.push(cur);
+  out.push(field + line.slice(start));
   return out;
 }
 
