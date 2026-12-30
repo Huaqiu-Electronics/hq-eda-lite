@@ -351,7 +351,7 @@ export class ClipRegionBool {
     // 分裂合并后仅余少量独立环时，原生树可能按内部来源登记顺序返回。
     if (count > 1 && count < 128) return;
     for (let i = 0; i < count; i++) {
-      // Paths64.get 返回独立的 Path64 副本，与 PolyPath64.polygon 的借用语义不同。
+      // Paths64.get 和 PolyPath64.polygon 都返回需要释放的 Path64 副本。
       const path = paths.get(i);
       try { rings.push(this.lines(path)); } finally { path.delete(); }
     }
@@ -499,15 +499,20 @@ export class ClipRegionBool {
     return reverse;
   }
 
-  /** 树节点和 polygon 都借用父树内存，不调用 delete；父树统一释放原生对象。 */
+  /** 树节点由父树持有，polygon() 返回的副本在复制坐标后释放。 */
+  private readPolygon(node: PolyPath64): CurveRing {
+    const path = node.polygon();
+    try { return this.lines(path); } finally { path.delete(); }
+  }
+
   private regions(tree: PolyPath64, result: CurveSet = []): CurveSet {
     const count = tree.count();
     for (let i = 0; i < count; i++) {
       const node = tree.child(i);
       if (!node.isHole()) {
-        const outer = this.lines(node.polygon()), holes: CurveRing[] = [];
+        const outer = this.readPolygon(node), holes: CurveRing[] = [];
         const children = node.count();
-        for (let j = 0; j < children; j++) holes.push(this.lines(node.child(j).polygon()));
+        for (let j = 0; j < children; j++) holes.push(this.readPolygon(node.child(j)));
         result.push({ outer, holes });
       }
       // 深度优先追加，孔内岛仍排在父岛之后，避免每个子树分配中间数组。
