@@ -134,6 +134,10 @@ export function fillAltiumRuleFromProps(props: PropMap, rule: AltiumRule): boole
     if (rule.widthMm <= 0) rule.widthMm = rule.minWidthMm;
   } else if (kindUp === "SOLDERMASKEXPANSION" || kindUp === "PASTEMASKEXPANSION") {
     rule.gapMm = firstLen(props, ["EXPANSION"]);
+    if (kindUp === "PASTEMASKEXPANSION") {
+      const percent = Number(propGet(props, "PERCENT"));
+      if (Number.isFinite(percent)) rule.pastePercent = percent;
+    }
     if (kindUp === "SOLDERMASKEXPANSION") {
       const fromHole = propGet(props, "SOLDERMASKFROMHOLE").trim().toUpperCase();
       rule.solderFromHole = fromHole === "TRUE" || fromHole === "1";

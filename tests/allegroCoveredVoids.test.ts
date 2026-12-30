@@ -229,6 +229,42 @@ test("同网实铜切入整圆时保留两段直边、源弧和剩余孔弧，BA
   }
 });
 
+test("直线切入和切出量化到内侧弧端时保留到达弧及另一段切口",()=>{
+  for (const reverse of [false,true]) {
+    const b=notchBoard(),[owner,cover]=b.pours;
+    // 原板每格 0.01 mm。交点严格落在边的内部，量化后才与端点重合。
+    // 此处不能先将半径归整为 5，否则正交穿越会被误当成端点接触。
+    const original=disk(5.002);
+    owner!.holes=[original];
+    // 左凹边的两个真交点量化到原弧两端，右臂另有两处独立交点。底部在孔外相连。
+    cover!.pts=[point(-7,-7),point(-7,7),point(-4,7),point(-4,3),
+      {...point(-4,-3),isArc:true,radiusMm:5},point(-4,-6),point(3,-6),
+      point(3,6),point(7,6),point(7,-7),point(-7,-7)];
+    if (reverse) b.pours.reverse();
+    normalizeCoveredAllegroVoids(b);
+    const result=owner!.holes[0]!;
+    assert.deepEqual(result.map(p=>[p.xMm,p.yMm,p.isArc]),
+      [[-4,3,true],[-4,-3,true],[3,-4,true],[3,4,false],[-4,3,true]]);
+    // 入口由孔弧抵达，出口由兄弟岛的凹弧抵达。省掉直边也必须保留两个不同的支撑圆。
+    assert.deepEqual(result.filter(p=>p.isArc).map(p=>p.radiusMm),[5.002,5,5.002,5.002]);
+    assert.equal(owner!.sourceHoles![0],original);
+  }
+});
+
+test("两个真实交点量化到同一点时不能生成零长裁剪路径",()=>{
+  const b=notchBoard(),[owner,cover]=b.pours;
+  // 两交点的横坐标符号相反，绝对值均不足半格。此时不能用量化点的符号区分出入口。
+  const original=disk(5.000001);
+  owner!.holes=[original];
+  cover!.pts=[point(-7,-7),point(-7,-5),point(7,-5),point(7,-7),point(-7,-7)];
+  normalizeCoveredAllegroVoids(b);
+  // 原圆允许在交点分段，但不能插入零长直线，也不能将两个交点分别写入。
+  const ring=owner!.holes[0]!;
+  assert.ok(ring.every(p=>p.isArc && p.radiusMm===5.000001));
+  assert.ok(ring.slice(1).every((p,i)=>p.xMm!==ring[i]!.xMm || p.yMm!==ring[i]!.yMm));
+  assert.ok(!b.notes.some(t=>t.includes("裁圆孔 1")));
+});
+
 test("内孔干涉、负片、异网、多重裁剪和非零笔宽保留原生整圆",()=>{
   for (const mode of ["hole","negative","foreign","otherLayer","two","stroke","touch"]) {
     const b=notchBoard(), [owner,cover]=b.pours;
@@ -265,6 +301,7 @@ test("两个实铜外弧在共同网格交点处分段，保持两侧圆心与�
 test("两个独立源形之间只保留原有分段，静态直边不改写原生整圆",()=>{
   for (const mode of ["unlinked","self","straight"]) {
     const b=notchBoard(), [owner,cover]=b.pours;
+    // BASE 自指无法证明动态岛归属。即使轮廓相交，也不应让静态面参与动态裁孔。
     cover!.sourceBaseKey=mode==="self" ? cover!.sourceKey : undefined;
     if (mode==="straight") cover!.pts[3]=point(3,-3);
     const ring=owner!.holes[0]!;

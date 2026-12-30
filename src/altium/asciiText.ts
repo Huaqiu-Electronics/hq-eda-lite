@@ -164,8 +164,23 @@ export function fillAsciiText(
   text.mirrored = asciiBool(props.get("MIRROR") ?? "");
   text.isDesignator = asciiBool(props.get("DESIGNATOR") ?? "");
   text.isComment = asciiBool(props.get("COMMENT") ?? "");
-  text.inverted = asciiBool(props.get("INVERTED") ?? "");
-  text.invertedRect = asciiBool(props.get("USEINVERTEDRECTANGLE") ?? "");
+  const useTt = asciiBool(props.get("USETTFONTS") ?? "");
+  const textKind = Number.parseInt((props.get("TEXTKIND") ?? "").trim() || "0", 10);
+  const barcodeKind = Number.parseInt(
+    (props.get("BARCODEKIND") ?? "").trim() || "0",
+    10,
+  );
+  if (textKind === AltiumFontType.Barcode) {
+    text.fmt.fontType = AltiumFontType.Barcode;
+  } else if (useTt || textKind === AltiumFontType.TrueType) {
+    text.fmt.fontType = AltiumFontType.TrueType;
+  } else {
+    text.fmt.fontType = AltiumFontType.Stroke;
+  }
+  // 普通笔画不读取 TrueType 的反白缓存。正式文本框仍由 MULTILINE 控制。
+  const ttf = text.fmt.fontType === AltiumFontType.TrueType;
+  text.inverted = ttf && asciiBool(props.get("INVERTED") ?? "");
+  text.invertedRect = ttf && asciiBool(props.get("USEINVERTEDRECTANGLE") ?? "");
   // ASCII MULTILINE=TRUE ↔ Texts6 isFrame（多板核对 0 误报）。无 Frame 时
   // INVRECT/X1X2 常是墨区 AABB，不能当文本框（AD046 LimeSDR-QPCIe / 旋转框字）。
   const isFrame = asciiBool(props.get("MULTILINE") ?? "");
@@ -185,19 +200,6 @@ export function fillAsciiText(
   }
   if (text.invertedRect) text.inverted = true;
 
-  const useTt = asciiBool(props.get("USETTFONTS") ?? "");
-  const textKind = Number.parseInt((props.get("TEXTKIND") ?? "").trim() || "0", 10);
-  const barcodeKind = Number.parseInt(
-    (props.get("BARCODEKIND") ?? "").trim() || "0",
-    10,
-  );
-  if (textKind === AltiumFontType.Barcode) {
-    text.fmt.fontType = AltiumFontType.Barcode;
-  } else if (useTt || textKind === AltiumFontType.TrueType) {
-    text.fmt.fontType = AltiumFontType.TrueType;
-  } else {
-    text.fmt.fontType = AltiumFontType.Stroke;
-  }
   text.fmt.strokeFont = parseAsciiStrokeFont(props.get("FONT") ?? "");
   // 笔宽在 STROKEWIDTH（AD 导出）；偶见 WIDTH。勿只读 WIDTH→笔宽 0→丝印大 XOR。
   text.fmt.strokeWidthMm = asciiLenMm(
@@ -216,7 +218,7 @@ export function fillAsciiText(
     text.barcode.fullHMm = asciiLenMm(props.get("BARCODEFULLHEIGHT") ?? "");
     text.barcode.marginXMm = asciiLenMm(props.get("BARCODEXMARGIN") ?? "");
     text.barcode.marginYMm = asciiLenMm(props.get("BARCODEYMARGIN") ?? "");
-    text.barcode.minWMm = asciiLenMm(props.get("BARCODEMINWIDTH") ?? "");
+    text.barcode.minWMm = auToMmRaw(asciiLenAu(props.get("BARCODEMINWIDTH") ?? ""));
     text.barcode.renderMode = Number.parseInt(
       (props.get("BARCODERENDERMODE") ?? "").trim() || "0",
       10,

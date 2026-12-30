@@ -495,6 +495,53 @@ function boardTextWraps(data: Buffer, magic: number, etch: boolean): Map<number,
   return result;
 }
 
+/** 17.2 的 OUTLINE 字只认板头，带状态的 ETCH 字还可来自板级 SHAPE 的属性链。 */
+export function filmTextLinks172(data:Buffer, strings:ReadonlyMap<number,number>) {
+  const result=new Map<number,number>();
+  if (!strings.size || data.length<0x94 || u32(data,0)!==0x140400) return result;
+  const head=u32(data,0x54);
+  const links=new Map<number,Map<number,number>>(), shapes=new Map<number,number>();
+  // 同一个键在不同父链上可能重用，同一父链上的重键不可解引用。
+  function add(group:Map<number,number>,key:number,at:number) {
+    if (key) group.set(key,group.has(key) ? -1 : at);
+  }
+  for (let at=0;at+16<=data.length;at+=4) {
+    const tag=u32(data,at)&65535, key=u32(data,at+4), owner=u32(data,at+12);
+    if (tag===0x28 && owner===head && at+76<=data.length) add(shapes,key,at);
+    if (!owner || !key || (tag!==3 && tag!==0x30)) continue;
+    if (!links.has(owner)) links.set(owner,new Map());
+    add(links.get(owner)!,key,at);
+  }
+  // 先验证完整闭链。链头为零、错误尾键或循环均不能发布部分文字。
+  function members(group:ReadonlyMap<number,number>|undefined,owner:number,key:number) {
+    const offsets=new Set<number>();
+    if (!owner || !group) return offsets;
+    while (key!==owner) {
+      const at=group.get(key);
+      if (at===undefined || at<0 || offsets.has(at)) return new Set<number>();
+      offsets.add(at);
+      key=u32(data,at+8);
+    }
+    return offsets;
+  }
+  function collect(owner:number,first:number) {
+    for (const at of members(links.get(owner),owner,first)) {
+      const tag=u32(data,at);
+      const outline=tag===0xfd010030 && owner===u32(data,0x8c);
+      if ((!outline && (tag&0xffffff)!==0x060030) || at+56>data.length) continue;
+      const sg=strings.get(u32(data,at+28));
+      // 同一物理层的正文必须回指包装，两个原点均用整数 DBU 校验。
+      if (sg===undefined || sg<0 || sg+24>data.length || u32(data,sg)!==tag+(outline?1:0x201) ||
+          u32(data,sg+8)!==u32(data,at+4) || u32(data,sg+12)!==u32(data,at+40) ||
+          u32(data,sg+16)!==u32(data,at+44)) continue;
+      result.set(at,sg);
+    }
+  }
+  collect(u32(data,0x8c),u32(data,0x90));
+  for (const at of members(shapes,head,u32(data,0x58))) collect(u32(data,at+4),u32(data,at+48));
+  return result;
+}
+
 /** 按 FontDef 还原板级工艺字，胶片选择独立处理。 */
 function collectToolingTexts(
   data: Buffer,
@@ -549,11 +596,19 @@ function collectEtchTexts(
   filmWidths: ReadonlyMap<string,number>,
   boardSubToCopper?: Map<number, number>,
   defKeys?: ReadonlySet<number>,
+  outlineLayers:readonly number[]=[],
 ): AllegroText[] {
   const layout = layoutOf(magic);
   // 两个来源的正文键分别索引。板级同名子类不能覆盖 ETCH 记录。
   const etchStrings = new Map<number, number>(), boardStrings = new Map<number, number>();
+  const flagged = new Map<number,number>();
   for (let i = 0; i + kSGraphicSize <= data.length; i++) {
+    if (data[i] === kTypeSGraphic && magic===0x140400 && !(i%4) &&
+        ((u32(data,i)&0xffffff)===0x060231 || (outlineLayers.length && u32(data,i)===0xfd010031))) {
+      const key=u32(data,i+4);
+      if (key) flagged.set(key,flagged.has(key) ? -1 : i);
+      continue;
+    }
     if (data[i] !== kTypeSGraphic || data[i + 1] !== 0) continue;
     const cls = data[i + 2];
     if (cls !== kClassEtchText && !(boardSubToCopper?.size && cls === kClassBoard)) continue;
@@ -562,7 +617,8 @@ function collectEtchTexts(
     if (key && !records.has(key)) records.set(key, i);
   }
   const out: AllegroText[] = [], boardLabels: AllegroText[] = [];
-  if (!etchStrings.size && !boardStrings.size) return out;
+  const selected=filmTextLinks172(data,flagged);
+  if (!etchStrings.size && !boardStrings.size && !selected.size) return out;
   // 16.x 的定义模板可以含有完整的 ETCH 字串对，唯有板头主链能证明板级归属。
   const native = (magic >>> 16) === 0x13 ? boardTextWraps(data,magic,true) : undefined;
   const seen = new Set<string>();
@@ -571,13 +627,14 @@ function collectEtchTexts(
     const isEtch = data[i + 2] === kClassEtchText;
     // 16.x 的 BOARD 字由胶片链单独解析，此处只映射其它布局。
     const boardCopper = data[i + 2] === kClassBoard ? boardSubToCopper?.get(data[i + 3]!) : undefined;
-    if (!isEtch && boardCopper === undefined) continue;
+    const outline=selected.has(i) && u32(data,i)===0xfd010030;
+    if (!isEtch && !outline && boardCopper === undefined) continue;
     // 17.x 包装 +12 为父键。定义侧模板文字不进入板级铜片。
     if (defKeys?.has(u32(data, i + 12))) continue;
-    const sub = isEtch ? data[i + 3]! : boardCopper!;
-    if (sub >= copperCount) continue;
+    const targets=outline ? outlineLayers : [isEtch ? data[i + 3]! : boardCopper!];
+    // 状态位只影响正文归属。字形、字距、旋转和笔宽由原 FontDef 路径解释。
     const sgAt = isEtch && native ? native.get(i) :
-      (isEtch ? etchStrings : boardStrings).get(u32(data, i + layout.ptrOff));
+      selected.get(i) ?? (isEtch ? etchStrings : boardStrings).get(u32(data, i + layout.ptrOff));
     if (sgAt === undefined) continue;
     // 前后空格占用字位，保留原文。
     const body = readSgText(data, sgAt, layout.textOff, true);
@@ -586,30 +643,34 @@ function collectEtchTexts(
     const yMm = units.rawToMm(i32(data, i + layout.xyOff + 4));
     if (!Number.isFinite(xMm) || !Number.isFinite(yMm)) continue;
     if (Math.abs(xMm) > kCoordAbsMaxMm || Math.abs(yMm) > kCoordAbsMaxMm) continue;
-    // 去重键保留源整数锚点，近邻文字不因毫米格式化而合并。
-    const dedupe = JSON.stringify([data[i+2],sub,body,i32(data,i+layout.xyOff),i32(data,i+layout.xyOff+4)]);
-    if (seen.has(dedupe)) continue;
-    seen.add(dedupe);
-    const metrics = refdesMetrics(data, i, fonts);
-    (isEtch ? out : boardLabels).push({
-      text: body,
-      strokeGridMm: units.rawToMm(1),
-      xMm,
-      yMm,
-      heightMm: metrics.heightMm,
-      charWidthMm: metrics.charWidthMm,
-      advanceMm: metrics.advanceMm,
-      // 铜片零宽文字保留未定义状态或使用明确的本层笔宽，不能由字高估算。
-      strokeMm: metrics.strokeFromZero ? (filmWidths.get(`ETCH/${sub}`) ?? 0) * units.unitToMm() : metrics.strokeMm,
-      strokeFromZero: metrics.strokeFromZero,
-      align: metrics.align,
-      mirror: metrics.mirror,
-      // 17.2 板级 ETCH 包装的角度在锚点之后，+36 仍是引用区。
-      angleDeg: magic === 0x140400 ? i32(data,i+52)/1000 : metrics.angleDeg,
-      onBottom: false,
-      use: "etch",
-      copperLayer: sub,
-    });
+    // 在板框几何被拆成各层路径之前，保留每张铜片独立的 OUTLINE 选择和制片笔宽。
+    for (const sub of targets) {
+      if (sub>=copperCount) continue;
+      // 去重键保留源整数锚点，近邻文字不因毫米格式化而合并。
+      const dedupe = JSON.stringify([data[i+2],sub,body,i32(data,i+layout.xyOff),i32(data,i+layout.xyOff+4)]);
+      if (seen.has(dedupe)) continue;
+      seen.add(dedupe);
+      const metrics = refdesMetrics(data, i, fonts);
+      (isEtch ? out : boardLabels).push({
+        text: body,
+        strokeGridMm: units.rawToMm(1),
+        xMm,
+        yMm,
+        heightMm: metrics.heightMm,
+        charWidthMm: metrics.charWidthMm,
+        advanceMm: metrics.advanceMm,
+        // 铜片零宽文字保留未定义状态或使用明确的本层笔宽，不能由字高估算。
+        strokeMm: metrics.strokeFromZero ? (filmWidths.get(`ETCH/${sub}`) ?? 0) * units.unitToMm() : metrics.strokeMm,
+        strokeFromZero: metrics.strokeFromZero,
+        align: metrics.align,
+        mirror: metrics.mirror,
+        // 17.2 板级 ETCH 包装的角度在锚点之后，+36 仍是引用区。
+        angleDeg: magic === 0x140400 ? i32(data,i+52)/1000 : metrics.angleDeg,
+        onBottom: false,
+        use: "etch",
+        copperLayer: sub,
+      });
+    }
   }
   // 与原生 collectEtchTexts 一致，先输出 ETCH，再按源顺序输出 BOARD GEOMETRY。
   return out.concat(boardLabels);
@@ -639,6 +700,7 @@ export function readTexts(board: AllegroBoard, data: Buffer, filmWidths: Readonl
     filmWidths,
     boardSubToCopper,
     (board.magic & kMagicMask) >= kMagic17 && (board.magic & kMagicMask) < kMagicLate17 ? board.fpDefKeys : undefined,
+    board.magic===0x140400 ? board.filmOutlineByLayer?.flatMap((use,i)=>use ? [i] : []) : [],
   );
   board.texts = refs.concat(tooling, etchTexts);
   const silk = refs.filter((t) => t.use === "silk").length;

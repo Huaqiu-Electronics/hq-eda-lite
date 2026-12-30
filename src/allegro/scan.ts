@@ -354,7 +354,11 @@ export function loadAllegroBoard(filePath: string, expected?: { layout: number; 
       staticPins ||= !!board.viaSuppressByLayer[i];
       continue;
     }
-    if (magic === 0x00131503) board.viaSuppressByLayer[i] = false;
+    if (magic === 0x00131503) {
+      // 16.6 修订 3 的动态引脚仅在正片信号内层逐实例选择。过孔单独处理。
+      board.viaSuppressByLayer[i] = false;
+      if ((etch[i]!.flags & 0x8000) && !board.plotNegByLayer[i]) internal.add(i);
+    }
     if (magic !== 0x00140400) continue;
     // DYNAMIC 指向本层 ETCH 的未连盘设置。显式 YES / NO 已在上面独立处理。
     // 0x400 只去未连过孔，0x600 同时去未连引脚，无标志则两者均保留。

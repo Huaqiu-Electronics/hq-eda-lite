@@ -104,15 +104,17 @@ export function incident172(data: Buffer, owner: number, at: number,
                            tracks: ReadonlyMap<number,number>, contacts: ReadonlyMap<number,number>,
                            headOff = 32) {
   const seen = new Set<number>();
-  // 25.1 moves CONTACT endpoints by one word. TRACK endpoints stay fixed.
-  const contactOffset = isLayout25(u32(data,0)) ? 32 : 28;
+  // 16.6 修订 3 的 TRACK / CONTACT 使用旧端点布局，25.1 仅后移 CONTACT。
+  const legacy = u32(data,0) === 0x131503;
+  const trackOffset = legacy ? 28 : 36;
+  const contactOffset = legacy ? 24 : isLayout25(u32(data,0)) ? 32 : 28;
   if (at + headOff + 4 > data.length) return seen;
   let key = u32(data,at+headOff);
   while (key) {
     if (seen.has(key) || tracks.has(key) === contacts.has(key)) return new Set<number>();
     const edge = tracks.get(key) ?? contacts.get(key)!;
     if (edge < 0) return new Set<number>();
-    const a = edge + (tracks.has(key) ? 36 : contactOffset), b = a+12;
+    const a = edge + (tracks.has(key) ? trackOffset : contactOffset), b = a+12;
     const first = u32(data,a) === owner, second = u32(data,b) === owner;
     if (!first && !second) return new Set<number>();
     // A track can begin and end on one island. Both slots then name the same successor.

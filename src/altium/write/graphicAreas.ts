@@ -11,6 +11,7 @@ import {
 import { resolveNetName, TableId, WriteCtx } from "./context.js";
 import { boardSolderExpandMm, ruleExpandMm } from "./pads.js";
 import { plotIslandRing } from "./copper.js";
+import { projectPlotSettings } from "../plot.js";
 import { maskContour } from "./maskContour.js";
 import { cleanAltiumRing } from "../ringClean.js";
 import { maskEdgeSweep, offsetLinearMaskRegion, splitMaskBridge } from "./regionMask.js";
@@ -270,10 +271,36 @@ export function writeKeepoutAreas(ctx: WriteCtx, src: AltiumBoard): void {
   }
 }
 
+/** 锡膏以原铜面为基准整体偏移。内外环反向，窄颈断开时返回全部实心岛。 */
+export function pasteIslands(pts: AltiumPt[], holes: AltiumPt[][], gap: number) {
+  if (!gap) return [{ pts, holes }];
+  const scale = 1e6;
+  const paths = [pts, ...holes].map((ring, i) => {
+    const path = tessellateAltiumRing(ring).map(p => ({
+      X: Math.round(p.x * scale), Y: Math.round(p.y * scale),
+    }));
+    if (Clipper.Clipper.Orientation(path) !== (i === 0)) path.reverse();
+    return path;
+  });
+  // 与阻焊偏移使用相同的纳米坐标和 1 微米圆弧误差。
+  const offset = new Clipper.ClipperOffset(2, 1000);
+  offset.AddPaths(paths, Clipper.JoinType.jtRound, Clipper.EndType.etClosedPolygon);
+  const tree = new Clipper.PolyTree();
+  offset.Execute(tree, gap * scale);
+  const islands: { pts: AltiumPt[]; holes: AltiumPt[][] }[] = [];
+  for (let node = tree.GetFirst(); node; node = node.GetNext()) {
+    if (node.IsHole()) continue;
+    islands.push({ pts: polyToAltiumPts(node.Contour(), scale),
+      holes: node.Childs().map(h => polyToAltiumPts(h.Contour(), scale)) });
+  }
+  return islands;
+}
+
 /** 外层铜的开窗模式属于源对象，手绘工艺层不能取消另一图元的曝光。 */
 export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): void {
   const copper = ctx.copper;
   const maskExp = boardSolderExpandMm(src);
+  const gridNm = projectPlotSettings(src.sourcePath).gridNm;
   const pasteExp = ruleExpandMm(src.rules, "PASTEMASKEXPANSION", "PasteMaskExpansion");
   const sideLayers = (altiumLayer: number) =>
     altiumLayer === 1
@@ -283,60 +310,61 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
         : null;
   for (let i = 0; i < src.fills.length; i++) {
     const fill = src.fills[i]!;
-    // 外层铜 Fill → 阻焊开窗：仅 SOLDERMASKEXPANSIONMODE=Rule/Manual（与 Region 同口径）。
-    // Mode=None 不开：AD097 两大假 R 闪 ~248；AD071 Rule 长条仍开。
     if (fill.keepout) continue;
-    if ((fill.solderMaskExpMode ?? 0) === 0) continue;
     const side = sideLayers(fill.altiumLayer);
-    if (!side?.mask) continue;
-    // Manual 用正式外扩（可为负）；Rule 用板规。收缩后无面积则不开窗（AD099 −39.3701mil）。
-    const fillMaskExp =
-      (fill.solderMaskExpMode ?? 0) === 2 && fill.solderMaskExpMm != null
-        ? fill.solderMaskExpMm
-        : maskExp;
-    const x1 = Math.min(fill.x1Mm, fill.x2Mm) - fillMaskExp;
-    const x2 = Math.max(fill.x1Mm, fill.x2Mm) + fillMaskExp;
-    const y1 = Math.min(fill.y1Mm, fill.y2Mm) - fillMaskExp;
-    const y2 = Math.max(fill.y1Mm, fill.y2Mm) + fillMaskExp;
-    if (!(x2 - x1 > 1e-9) || !(y2 - y1 > 1e-9)) continue;
-    writeAreaRing(ctx, fillCorners(x1, y1, x2, y2, fill.angleDeg), side.mask, `altium_fill_mask_${i}`, {
-      isFilled: true,
-    });
+    if (!side) continue;
+    // 在原始局部坐标中分别扩边，完全收缩的开窗不产生反向矩形。
+    for (const [kind, mode, manual, rule] of [
+      ["mask", fill.solderMaskExpMode, fill.solderMaskExpMm, maskExp],
+      ["paste", fill.pasteMaskExpMode, fill.pasteMaskExpMm, pasteExp],
+    ] as const) {
+      const layer = side[kind];
+      if (!layer || !mode) continue;
+      const gap = mode === 2 ? manual ?? 0 : rule;
+      const x1 = Math.min(fill.x1Mm, fill.x2Mm) - gap;
+      const x2 = Math.max(fill.x1Mm, fill.x2Mm) + gap;
+      const y1 = Math.min(fill.y1Mm, fill.y2Mm) - gap;
+      const y2 = Math.max(fill.y1Mm, fill.y2Mm) + gap;
+      if (x2 <= x1 || y2 <= y1) continue;
+      writeAreaRing(ctx, fillCorners(x1, y1, x2, y2, fill.angleDeg), layer,
+        `altium_fill_${kind}_${i}`, { isFilled: true });
+    }
   }
 
   for (let i = 0; i < src.regions.length; i++) {
     const region = src.regions[i]!;
     if (region.keepout || region.boardCutout || region.kind !== 0) continue;
     if (region.polyIndex >= 0) continue;
-    const ci = region.compIndex ?? -1;
-    const maskMode = region.solderMaskExpMode ?? 0;
-    // 仅 SOLDERMASKEXPANSIONMODE=Rule/Manual 开窗（器件与自由同一口径）。
-    // Mode=None 不开：AD059 器件区曾假 G36 ~108；禁一律自由开窗（伤 AD005/046）。
-    if (maskMode === 0) continue;
-    // Manual 用正式外扩；Rule 用板规（AD099 Region Manual 1.9685mil ≠ 板规 2.7559mil）。
-    const regionMaskExp =
-      maskMode === 2 && region.solderMaskExpMm != null
-        ? region.solderMaskExpMm
-        : maskExp;
+    // PADINDEX 是正式所属关系。两种开窗分别取值，显式 None 不继承。
+    const owner = region.padIndex == null ? undefined : src.pads[region.padIndex];
+    const sameLayer = owner?.altiumLayer === region.altiumLayer;
+    const padPaste = region.pasteMaskExpMode == null && sameLayer ? owner.pasteExpMm : undefined;
+    const bottom = region.altiumLayer === 32;
+    // 以孔边为基准的开窗由钻孔对象负责，盖油面不重复生成铜区开窗。
+    const padMask = region.solderMaskExpMode == null && sameLayer && !owner.solderFromHoleEdge &&
+      !owner.tentSolder && !(bottom && owner.tentSolderBot)
+      ? (bottom && owner.solderBotFromCuse ? owner.solderExpBotMm : owner.solderExpMm) : undefined;
+    const maskMode = region.solderMaskExpMode ?? (padMask == null ? 0 : 2);
+    if (!maskMode && !region.pasteMaskExpMode && padPaste == null) continue;
+    const regionMaskExp = maskMode === 2 ? region.solderMaskExpMm ?? padMask ?? 0 : maskExp;
     const side = sideLayers(region.altiumLayer);
     if (!side || region.pts.length < 3) continue;
-    const hasSmd =
-      ci >= 0 &&
-      src.pads.some(
-        (p) => p.compIndex === ci && !p.thruHole && !p.holeOnlyPad,
-      );
-    // 通孔安装孔键孔 Region（AD005 MP）：金标仅顶阻焊 G36；底仅焊盘 flash。
-    // 自由 Rule/Manual 铜区（AD046）不走此跳过。
-    const skipBotMaskThruOnly =
-      ci >= 0 && !hasSmd && region.altiumLayer === 32;
     // 先按原始角区间离散外环。凹弧属于同一条连续边界，只有源内环才是孔。
     const resolution = region.arcResolutionMm ?? 0.0127;
-    const boundary = maskContour(region.pts, resolution, src.sheet);
-    const inner = region.holes.map(h => maskContour(h, resolution, src.sheet, true));
-    if (side.mask && !skipBotMaskThruOnly) {
+    const boundary = maskContour(region.pts, resolution, src.sheet, false, gridNm);
+    const inner = region.holes.map(h => maskContour(h, resolution, src.sheet, true, gridNm));
+    // 两面均按区域本身的开窗模式处理，器件内其他焊盘的类型不参与。
+    const openMask = maskMode && side.mask;
+    if (openMask && regionMaskExp < 0) {
+      // 负值内缩会分裂或完全消去开窗，不能在空结果时重新绘制原始轮廓。
+      for (const [j, island] of pasteIslands(boundary, inner, regionMaskExp).entries()) {
+        writeAreaRing(ctx, island.pts, side.mask, `altium_region_mask_${i}_${j}`,
+          { isFilled: true, holes: island.holes });
+      }
+    } else if (openMask) {
       // 切口连接的内环应独立内缩，不能让外扩描边穿过孔。锡膏沿用原始开口。
       const split = regionMaskExp > 0 && inner.length === 0
-        ? splitMaskBridge(region.pts, (ring, hole) => maskContour(ring, resolution, src.sheet, hole))
+        ? splitMaskBridge(region.pts, (ring, hole) => maskContour(ring, resolution, src.sheet, hole, gridNm))
         : undefined;
       const expanded = offsetLinearMaskRegion(split?.boundary ?? boundary, regionMaskExp, resolution);
       const holes = (split && expanded ? [split.hole] : inner)
@@ -360,18 +388,13 @@ export function writeComponentCopperOpenings(ctx: WriteCtx, src: AltiumBoard): v
         }
       }
     }
-    // 锡膏：仅 SMD 器件铜区（AD004 L2）；通孔安装孔 Region（AD005 MP）金标无 Paste。
-    // 正式 PASTEMASKEXPANSIONMODE=None 不出（AD099 器件 Region）；缺字段仍按 SMD 出。
-    if (
-      side.paste &&
-      pasteExp >= -1e-9 &&
-      hasSmd &&
-      region.pasteMaskExpMode !== 0
-    ) {
-      // 显式内环只从源区域读取，锡膏不继承阻焊的外扩和孔内缩。
-      writeAreaRing(ctx, boundary, side.paste, `altium_region_paste_${i}`, {
-        isFilled: true, holes: inner,
-      });
+    // 未声明且没有所属焊盘时，不由阻焊或其他焊盘推断锡膏模式。
+    const pasteMode = region.pasteMaskExpMode ?? (padPaste != null ? 2 : 0);
+    if (!side.paste || !pasteMode) continue;
+    const gap = pasteMode === 2 ? region.pasteMaskExpMm ?? padPaste ?? 0 : pasteExp;
+    for (const [j, island] of pasteIslands(boundary, inner, gap).entries()) {
+      const name = `altium_region_paste_${i}` + (j ? `_${j}` : "");
+      writeAreaRing(ctx, island.pts, side.paste, name, { isFilled: true, holes: island.holes });
     }
   }
 

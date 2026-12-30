@@ -106,6 +106,10 @@ test("17.2 走线弧的 0x200 不改变弧向，封装局部弧和非法类型�
   assert.deepEqual(read(0x201,19),[]);
   assert.deepEqual(read(0x401),[]);
   assert.equal(read(0x201,13,0x60205).length,1);
+  // ETCH LINE 可以直接持有 ARC，封装定义的局部 LINE 和非零子型不能出片。
+  assert.equal(read(0x40000001,13,0x60014)[0]!.clockwise,true);
+  assert.deepEqual(read(1,19,0x60014),[]);
+  assert.deepEqual(read(1,13,0x60214),[]);
   assert.deepEqual(read(0x201,19,0x60205),[]);
   assert.deepEqual(read(0x201,13,0x60405),[]);
 });
@@ -196,4 +200,67 @@ test("17.2 圆角槽只按角位产生四分之一弧，零导体钻孔不会跨
   assert.equal(hole.drillMm,0.5);
   assert.equal(hole.hasCopper,false);
   assert.deepEqual(hole.layers,[]);
+});
+
+// 修订 3 的放置指向 COMP，旧属性无父键，只有闭合到本次放置的链才有效。
+function native166() {
+  const {board,words,data,run}=fixture();
+  data.fill(0);
+  words(0,0x131503);
+  board.comps[0]!.componentKey=51;
+  board.comps[1]!.componentKey=52;
+  // 两个放置复用脚定义 81。第一个放置经字串找到布尔属性，第二个只有字串。
+  // 单独变更其中一个属性就能检验错误地按脚定义共享保盘决定的实现。
+  words(100,0x2d,11,0,51);
+  words(144,101);
+  words(200,0x1002d,12,0,52);
+  words(244,103);
+  words(300,0xfb0d0030,101,102);
+  words(400,0x02830003,102,11,0x65);
+  words(448,0xfd0d0030,103,12);
+  words(500,0xc0032,21,0,0,0,0,11,0,81);
+  words(600,0xc0232,22,0,0,0,0,12,31,81);
+  // CONTACT 的第二端指向 TRACK，TRACK 的第一端回指 PIN。
+  words(700,0x1060009,31);
+  words(736,22,32);
+  words(800,0x1060205,32);
+  words(828,22,0);
+  board.viaSuppressByLayer.fill(false);
+  const suppressed=(i:number)=>board.pads[i]!.layerGeometries.filter(l=>l.suppressRegular).map(l=>l.layerIndex);
+  return {board,run,words,suppressed};
+}
+
+test("16.6 修订 3 按实例属性和反向端点选普通槽，底面映射只做一次",()=>{
+  const {board,run,suppressed}=native166();
+  const before=JSON.stringify(board.vias);
+  run();
+  assert.deepEqual(suppressed(0),[]);
+  assert.deepEqual(suppressed(1),[1]);
+  assert.equal(board.pads[1]!.layerGeometries[2]!.thermalSizeXMm,1.4);
+  assert.equal(board.pads[1]!.layerGeometries[2]!.clearSizeXMm,1.2);
+  assert.equal(JSON.stringify(board.vias),before);
+  const other=native166();
+  // 保持属性类型、链首和尾键不变，只改属性编号，排除把所有布尔属性都当作保盘。
+  other.words(412,0x64);
+  other.run();
+  assert.deepEqual(other.suppressed(0),[1,2]);
+});
+
+// 旧布局不允许在无效链上推断“未连接”，也不能把该规则用于修订 4。
+test("16.6 修订 3 遇到断链、重键、伪父键或机械脚时不丢原槽",()=>{
+  // 分别破坏属性后继、所属放置、COMP 键、接触端点和走线后继，再验证重键和版本隔离。
+  for (const edit of [[456,103],[456,11],[212,51],[736,21],[832,31],
+                      [900,0x1060009,31],[0,0x131504]] as const) {
+    const {board,words,run}=native166();
+    words(edit[0],...edit.slice(1));
+    const before=JSON.stringify(board);
+    run();
+    assert.equal(JSON.stringify(board),before);
+  }
+  for (const field of ["boardLevel","isMechanical","keepUnusedInternal"] as const) {
+    const {board,run,suppressed}=native166();
+    board.pads[1]![field]=true;
+    run();
+    assert.deepEqual(suppressed(1),[]);
+  }
 });

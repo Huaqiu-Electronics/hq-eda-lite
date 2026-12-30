@@ -1,4 +1,4 @@
-import { auToMmRegion, auToMmRaw } from "../util.js";
+import { auToMmTrack, auToMmRegion, auToMmRaw } from "../util.js";
 import type { AltiumPt, AltiumSheet } from "../types.js";
 
 /** 到达弧的有向扫角。跨越零度时保持原始方向，包括优弧。 */
@@ -18,7 +18,7 @@ function sweep(a: AltiumPt, b: AltiumPt): number {
  * 不修改扫描阶段的图元，纯直线保留各顶点，弧的分辨率不影响直线坐标。
  */
 export function maskContour(
-  pts: AltiumPt[], resolution: number, sheet: AltiumSheet, hole = false,
+  pts: AltiumPt[], resolution: number, sheet: AltiumSheet, hole = false, gridNm = 0,
 ): AltiumPt[] {
   if (pts.length < 2) return pts;
   // 有图纸原点时，纯直线和带弧轮廓的公共端点必须落在同一绘图网格。
@@ -41,8 +41,10 @@ export function maskContour(
     // 与实际铺铜岛共用相对图纸网格。先还原 AU 再减原点，避免世界坐标二次取整。
     const origin = sheet.originAu;
     if (origin) {
-      xMm = sheet.xMm + auToMmRegion(toAu(xMm) - origin.x);
-      yMm = sheet.yMm + auToMmRegion(toAu(yMm) - origin.y);
+      // 显式相对英制输出时，制造轮廓的端点与同层闪点共用制片精度。
+      const plot = (v: number) => gridNm === 254 ? auToMmTrack(v, gridNm) : auToMmRegion(v);
+      xMm = sheet.xMm + plot(toAu(xMm) - origin.x);
+      yMm = sheet.yMm + plot(toAu(yMm) - origin.y);
     }
     out.push({ xMm, yMm, isArc: false, cxMm: 0, cyMm: 0, radiusMm: 0, clockwise: false });
   }

@@ -71,3 +71,23 @@ test("17.2 NET 从板头抵达具名尾网，拒绝伪尾项、重键、断链�
   put(0x280,0x1b,12,99,2);
   assert.throws(read,/NET 链/);
 });
+
+// 和 0x0005 同一槽布局。只有通过 SYMBOL 引用的栈才会生成实例。
+test("17.2 的 0x0105 从分层槽取普通盘，未登记模式和无引用定义不出盘",()=>{
+  const read=(mode:number)=>readPins172(data=>{
+    data.writeUInt32LE(mode,128+32);
+    data.writeUInt32LE(500,128+64);
+    data.writeUInt32LE(2,128+44);
+    for (const off of [128+0x3fc,128+0x3fc+0x90]){
+      data.writeUInt32LE(2,off);
+      data.writeUInt32LE(800,off+8);
+      data.writeUInt32LE(800,off+12);
+    }
+    data.writeUInt32LE(0,1800+36);
+  });
+  const pads=read(0x105);
+  assert.deepEqual(pads.map(p=>p.number),["1","3"]);
+  assert.equal(pads[0]!.drillMm,0.5);
+  assert.deepEqual(pads[0]!.layerGeometries.filter(l=>l.layerIndex>=0).map(l=>[l.layerIndex,l.sizeXMm]),[[0,0.8],[1,0.8]]);
+  assert.deepEqual(read(0x205),[]);
+});

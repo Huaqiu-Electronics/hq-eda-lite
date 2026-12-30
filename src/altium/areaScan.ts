@@ -240,8 +240,12 @@ function parseOneRegion(
   region.holes = [];
   region.polyIndex = -1;
   region.compIndex = comp === 0xffff ? -1 : comp;
+  // 两种 Region 流共用一基 PADINDEX。零表示无所属焊盘。
+  const padIndex = Number(props.get("PADINDEX"));
+  if (Number.isSafeInteger(padIndex) && padIndex > 0) region.padIndex = padIndex - 1;
   region.netName = "";
-  {
+  // 缺字段的自定义区域允许继承所属 Pad 的 CSE；显式 None 禁止继承。
+  if (props.has("SOLDERMASKEXPANSIONMODE") || region.padIndex == null) {
     const mode = (props.get("SOLDERMASKEXPANSIONMODE") ?? "None").trim().toLowerCase();
     region.solderMaskExpMode =
       mode === "manual" ? 2 : mode === "rule" ? 1 : 0;
@@ -305,6 +309,7 @@ export function parseExtendedMaskModes(
 
 /** ExtendedPrimitive TYPE=Mask 的正式模式与 Manual 外扩值。 */
 export type AltiumMaskExt = {
+  hasMode?: boolean;
   mode: number;
   maskMm: number | null;
   pasteMode: number | null;
@@ -352,6 +357,7 @@ export function parseExtendedMaskInfo(
     const pasteTok = (props.get("PASTEMASKEXPANSIONMODE") ?? "").trim();
     const pasteManTok = (props.get("PASTEMASKEXPANSION_MANUAL") ?? "").trim();
     out.set(idx, {
+      hasMode: props.has("SOLDERMASKEXPANSIONMODE"),
       mode,
       maskMm: mode === 2 && maskTok ? parseLenMm(maskTok) : null,
       pasteMode: pasteTok ? maskModeFromTok(pasteTok) : null,
@@ -404,7 +410,7 @@ export function parseAltiumRegions(
     };
     if (parseOneRegion(data.subarray(pos + 5, pos + 5 + subLen), netNames, extended, onlyFree, region)) {
       const ext = maskInfoByStreamIdx?.get(streamIdx);
-      if (ext != null && ext.mode > 0) region.solderMaskExpMode = ext.mode;
+      if (ext && ext.hasMode !== false) region.solderMaskExpMode = ext.mode;
       if (ext?.maskMm != null) region.solderMaskExpMm = ext.maskMm;
       if (ext?.pasteMode != null) region.pasteMaskExpMode = ext.pasteMode;
       if (ext?.pasteMm != null) region.pasteMaskExpMm = ext.pasteMm;
@@ -461,6 +467,9 @@ export function parseAltiumFills(
     if (ext != null && ext.mode > 0) fill.solderMaskExpMode = ext.mode;
     else fill.solderMaskExpMode = 0;
     if (ext?.maskMm != null) fill.solderMaskExpMm = ext.maskMm;
+    // 同一 Fill 的阻焊和锡膏模式互相独立。
+    if (ext?.pasteMode != null) fill.pasteMaskExpMode = ext.pasteMode;
+    if (ext?.pasteMm != null) fill.pasteMaskExpMm = ext.pasteMm;
     fills.push(fill);
     streamIdx++;
     pos += 5 + subLen;

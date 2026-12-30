@@ -5,6 +5,7 @@ import { TableId, WriteCtx } from "./context.js";
 import { auToMmTrack } from "../util.js";
 import { writeRoutedArc } from "./traces.js";
 import { maskContour } from "./maskContour.js";
+import { barcodeAreas } from "./barcode.js";
 import { resolveFontId } from "./fonts.js";
 
 const SOURCE_LINE = 2;
@@ -190,12 +191,18 @@ export function writeGraphics(ctx: WriteCtx, src: AltiumBoard): void {
       if (text.isComment && !commentOn) continue;
       if (text.isDesignator && !nameOn) continue;
     }
-    if (text.fmt.fontType === AltiumFontType.Barcode) continue;
     // 零高笔划没有可绘制字形，不能由标签的默认字号生成新油墨。
     if (text.heightMm === 0 && text.fmt.fontType === AltiumFontType.Stroke) continue;
     // Internal Plane TTF：金标为负片暗绘 G36 开窗（AD013「2」/「B」），勿再屏蔽。
     const layerId = mapAltiumLayerId(text.altiumLayer, copper, stackCu);
     if (layerId == null) continue;
+    if (text.fmt.fontType === AltiumFontType.Barcode) {
+      // 条码内容只参与编码，不重复生成普通标签。
+      for (const ring of barcodeAreas(text)) {
+        writeAreaRing(ctx, ring, layerId, "altium_barcode", { isFilled: true, usageRaw: "altium_barcode" });
+      }
+      continue;
+    }
     const labelId = ctx.board.nextId("graphic_label", TableId.GraphicLabel);
     const fsz = mmToStore(text.heightMm > 0 ? text.heightMm : 1);
     const isTtf = text.fmt.fontType === AltiumFontType.TrueType;

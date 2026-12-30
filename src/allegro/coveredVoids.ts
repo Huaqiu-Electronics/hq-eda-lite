@@ -313,18 +313,28 @@ function subtractContour(c:AllegroPt,ring:AllegroPt[],grid:number):AllegroPt[]|u
       const a=travel(p,q,q);
       area+=(q.clockwise?-1:1)*q.radiusMm**2*(a-Math.sin(a));
     }
+    let enteredAtEnd=false;
     for (const hit of crossings(p,q,c)) {
       const point={...q,...location(hit,grid)};
-      if (same(point,p,grid) || same(point,q,grid)) return;
+      // 真交点量化到圆内顶点时，只有直线的零长残段可省。保留顶点的到达弧。
+      const atP=same(point,p,grid),atQ=same(point,q,grid);
+      if ((atP || atQ) && (q.isArc || (atP && atQ))) return;
       if (path) {
-        if (same(path.at(-1)!,point,grid)) return;
-        path.push(point);
+        if (atQ || (atP && (path.length<2 || !(side(p)<0)))) return;
+        if (!atP) {
+          if (same(path.at(-1)!,point,grid)) return;
+          path.push(point);
+        }
         paths.push(path);
         path=undefined;
-      } else path=[point];
+      } else {
+        if (atP || (atQ && !(side(q)<0))) return;
+        enteredAtEnd=atQ;
+        path=[atQ ? q : point];
+      }
     }
     if (Boolean(path)!==(side(q)<0)) return;
-    if (path) path.push(q);
+    if (path && !enteredAtEnd) path.push(q);
   }
   if (path || !paths.length || !(area<0)) return;
   // 每个出口沿逆时针孔弧接下一个入口。分裂成多个环或量化改变顺序则不改写。

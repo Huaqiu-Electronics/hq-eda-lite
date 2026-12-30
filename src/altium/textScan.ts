@@ -289,14 +289,15 @@ export function parseAltiumTexts(
     if (body.length >= 123) {
       text.isComment = body[40]! !== 0;
       text.isDesignator = body[41]! !== 0;
-      text.fmt.fontType = body[43]!;
+      // 新格式以扩展区的 TEXTKIND 为准。文字反白字段只属于 TrueType。
+      text.fmt.fontType = body.length >= 230 ? body[160]! : body[43]!;
       text.fmt.bold = body[44]! !== 0;
       text.fmt.italic = body[45]! !== 0;
       if (body.length >= 110) {
         const trimmed = utf16leString(body, 46, 32).trim();
         if (trimmed) text.fontFamily = trimmed;
       }
-      text.inverted = body[110]! !== 0;
+      text.inverted = text.fmt.fontType === AltiumFontType.TrueType && body[110]! !== 0;
     }
     normalizeAltiumFontFamily(text);
     let wideIndex = 0xffffffff;
@@ -314,7 +315,8 @@ export function parseAltiumTexts(
     if (body.length >= 137) {
       // 与 ASCII 一样以完整框宽定位，反白边距不改变框锚点。
       // 旧 Texts6 的 @110 指定实际反白极性。矩形属性不会把正字变成负字。
-      text.invertedRect = body[123]! !== 0 && (body.length > 230 || text.inverted);
+      text.invertedRect = text.fmt.fontType === AltiumFontType.TrueType && body[123]! !== 0 &&
+        (body.length > 230 || text.inverted);
       const boxW = auToMm(rdI32(body, 124));
       const boxH = auToMm(rdI32(body, 128));
       justCode = body[132]!;
@@ -368,15 +370,16 @@ export function parseAltiumTexts(
     if (body.length >= 230) {
       const kBc = 137;
       // body@137 起是扩展块（含 fontType）；仅 fontType=Barcode 才标 present。
-      text.fmt.fontType = body[kBc + 23]!;
       text.barcode.fullWMm = auToMm(rdI32(body, kBc));
       text.barcode.fullHMm = auToMm(rdI32(body, kBc + 4));
       text.barcode.marginXMm = auToMm(rdI32(body, kBc + 8));
       text.barcode.marginYMm = auToMm(rdI32(body, kBc + 12));
-      text.barcode.minWMm = auToMm(rdI32(body, kBc + 16));
+      text.barcode.minWMm = auToMmRaw(rdI32(body, kBc + 16));
       text.barcode.kind = body[kBc + 20]!;
       text.barcode.renderMode = body[kBc + 21]!;
       text.barcode.inverted = body[kBc + 22]! !== 0;
+      // 固定 32 个 UTF-16 码元的条码字体后紧随可读文字开关。
+      text.barcode.showText = body[kBc + 88]! !== 0;
       if (body.length >= kBc + 88) {
         text.barcode.fontName = utf16leString(body, kBc + 24, 32).trim();
       }

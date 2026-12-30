@@ -68,7 +68,16 @@ function padExpandMm(board: AltiumBoard, pad: AltiumPad, solder: boolean): numbe
     }
     selected = rule;
   }
+  if (!solder && selected?.pastePercent) {
+    return selected.gapMm + pasteAreaGap(pad.sizeXMm, pad.sizeYMm, selected.pastePercent);
+  }
   return selected?.gapMm ?? stored;
+}
+
+/** 等距改变两轴，解 (w + 2g)(h + 2g) = wh(1 + p/100)，收缩至零时取消开窗。 */
+export function pasteAreaGap(w: number, h: number, percent: number) {
+  if (percent <= -100) return -Math.min(w, h) / 2;
+  return (Math.sqrt((w - h) ** 2 + 4 * w * h * (1 + percent / 100)) - w - h) / 4;
 }
 
 function solderLayer(id: number) {

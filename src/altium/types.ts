@@ -389,7 +389,7 @@ export interface AltiumRegion {
   /** Owner component index (Regions6 body[7..8]); −1 = free. */
   compIndex?: number;
   /**
-   * 由 ASCII 的一基 PADINDEX 换算出的零基下标，未引用时不设置。
+   * 由二进制或 ASCII 的一基 PADINDEX 换算出的零基下标，未引用时不设置。
    * Region 可以夹在 Pad 记录之间，扫完后统一解析组件和网络。
    */
   padIndex?: number;
@@ -451,6 +451,9 @@ export interface AltiumFill {
   solderMaskExpMode?: number;
   /** Manual `SOLDERMASKEXPANSION_MANUAL`（mm）；可为负（AD099 −39.3701mil 收缩至无窗）。 */
   solderMaskExpMm?: number;
+  /** 锡膏独立开窗，0 关闭、1 板规、2 手动。 */
+  pasteMaskExpMode?: number;
+  pasteMaskExpMm?: number;
 }
 
 export interface AltiumDim {
@@ -545,6 +548,8 @@ export interface AltiumRule {
    * → 开窗 = drill+2×exp = 0.3048，非 size+2×exp）。
    */
   solderFromHole?: boolean;
+  /** 锡膏按铜盘面积调整的百分比，可为负。 */
+  pastePercent?: number;
   /** PlaneConnect `PAD.PLANECONNECTSTYLE`（All 规则分流）；空则回退 style。 */
   stylePad?: string;
   /** PlaneConnect `VIA.PLANECONNECTSTYLE`；空则回退 style。 */

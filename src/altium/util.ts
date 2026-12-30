@@ -89,8 +89,11 @@ export function auToMmRegion(au: number): number {
 export function auToMmTrack(au: number, gridNm = 0): number {
   // 相对英制 2.5 的中间坐标以微英寸表示。1 微英寸为 10 AU。
   if (gridNm === 254) {
-    const ticks = Math.floor((Math.abs(au) + 5) / 10);
-    const inch = Math.fround(ticks / 1e6);
+    // 先将双精度 mil 写成三位小数。半微英寸处不能先乘 1000，
+    // 否则浮点尾数会消失，所有中点都会被推往同一侧。
+    const a = Math.abs(au);
+    const mil = a % 10 === 5 ? Number((a / 10000).toFixed(3)) : Math.round(a / 10) / 1000;
+    const inch = Math.fround(mil / 1000);
     return Math.sign(au) * Math.round(inch * 1e5) * 0.000254;
   }
   // 非半格时两者一致。半格直接转十进制，避免乘 1e5 二次舍入。

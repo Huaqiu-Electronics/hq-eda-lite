@@ -149,9 +149,9 @@ function indexPadSizes17(
   const byName = new Map<string, PadSize>();
   const copperBase = copperBaseForMagic(board.magic);
   const magicMasked = board.magic & 0xffffff00;
-  // 17.2 的 0x0005 也使用分层 Regular 槽。定义须经 PIN 和 SYMBOL 实例引用才会出盘。
+  // 17.2 的 0x0005、0x0105 共用分层普通槽布局。定义须经 PIN 和 SYMBOL 实例引用才会出盘。
   const supported = (mode:number) => mode === 1 || mode === 257 || mode === 321 ||
-    (magicMasked === 0x140400 && mode === 5);
+    (magicMasked === 0x140400 && (mode === 5 || mode === 0x105));
   const techBase = magicMasked >= 0x00150000 ? 0xe0 : 0xc0;
   const layerTotal = Math.max(1, board.copperCount);
   const figures = new Set<number>();
@@ -196,7 +196,7 @@ function indexPadSizes17(
       hasCopper: false,
       name,
       fromGeom: false,
-      // 17.x layerMode 257：padstack 未勾选 Suppress unconnected internal pads。
+      // 0x0105 只证实了分层几何，不能据此扩大未连通保盘范围。
       keepUnusedInternal: layerMode === 257,
     };
     nameByKey.set(key, name);

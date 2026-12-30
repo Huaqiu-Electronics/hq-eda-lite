@@ -695,11 +695,10 @@ export function commitAsciiFill(
 ): boolean {
   const layer = altiumLayerFromName(props.get("LAYER") ?? "");
   if (layer <= 0) return false;
-  const maskModeTok = (props.get("SOLDERMASKEXPANSIONMODE") ?? "None")
-    .trim()
-    .toLowerCase();
-  const solderMaskExpMode =
-    maskModeTok === "manual" ? 2 : maskModeTok === "rule" ? 1 : 0;
+  // Fill 的两个制造层分别取模式，Manual 可为零或负值。
+  const mode = (s = "") => ({ manual: 2, rule: 1 }[s.trim().toLowerCase()] ?? 0);
+  const solderMaskExpMode = mode(props.get("SOLDERMASKEXPANSIONMODE"));
+  const pasteMaskExpMode = mode(props.get("PASTEMASKEXPANSIONMODE"));
   const angleDeg = Number.parseFloat((props.get("ROTATION") ?? "").trim() || "0");
   const fill: AltiumFill = {
     ...altiumFillBounds(
@@ -715,6 +714,8 @@ export function commitAsciiFill(
   if (solderMaskExpMode === 2 && props.has("SOLDERMASKEXPANSION_MANUAL")) {
     fill.solderMaskExpMm = asciiLenMm(props.get("SOLDERMASKEXPANSION_MANUAL") ?? "");
   }
+  fill.pasteMaskExpMode = pasteMaskExpMode;
+  if (pasteMaskExpMode === 2) fill.pasteMaskExpMm = asciiLenMm(props.get("PASTEMASKEXPANSION_MANUAL") ?? "0");
   fills.push(fill);
   return true;
 }
